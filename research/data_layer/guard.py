@@ -57,15 +57,19 @@ def ensure_parquet_max(path: Path, column: str = "date", max_date: date | None =
 
     limit = _limit(max_date)
     reject_holdout(path)
-    if _remember(path, limit, column):
+    key = (str(Path(path).resolve()), limit.isoformat(), column)
+    if key in _CHECKED:
         return
     connection = duckdb.connect()
-    observed = connection.execute(
-        f'SELECT max(CAST("{column}" AS DATE)) FROM read_parquet(?)',
-        [str(path)],
-    ).fetchone()[0]
-    connection.close()
+    try:
+        observed = connection.execute(
+            f'SELECT max(CAST("{column}" AS DATE)) FROM read_parquet(?)',
+            [str(path)],
+        ).fetchone()[0]
+    finally:
+        connection.close()
     require_on_or_before(observed, limit, f"{Path(path).name}.{column}")
+    _CHECKED.add(key)
 
 
 def ensure_glob_max(glob: str, column: str = "date", max_date: date | None = None) -> None:
@@ -78,14 +82,16 @@ def ensure_glob_max(glob: str, column: str = "date", max_date: date | None = Non
     key = (glob, limit.isoformat(), column)
     if key in _CHECKED:
         return
-    _CHECKED.add(key)
     connection = duckdb.connect()
-    observed = connection.execute(
-        f'SELECT max(CAST("{column}" AS DATE)) FROM read_parquet(?)',
-        [glob],
-    ).fetchone()[0]
-    connection.close()
+    try:
+        observed = connection.execute(
+            f'SELECT max(CAST("{column}" AS DATE)) FROM read_parquet(?)',
+            [glob],
+        ).fetchone()[0]
+    finally:
+        connection.close()
     require_on_or_before(observed, limit, f"{glob}.{column}")
+    _CHECKED.add(key)
 
 
 def ensure_csv_dates(path: Path, columns: tuple[str, ...], max_date: date | None = None) -> None:
@@ -93,7 +99,8 @@ def ensure_csv_dates(path: Path, columns: tuple[str, ...], max_date: date | None
     limit = _limit(max_date)
     reject_holdout(path)
     label = ",".join(columns)
-    if _remember(path, limit, label):
+    key = (str(Path(path).resolve()), limit.isoformat(), label)
+    if key in _CHECKED:
         return
     latest = None
     with Path(path).open(encoding="utf-8", newline="") as handle:
@@ -109,6 +116,7 @@ def ensure_csv_dates(path: Path, columns: tuple[str, ...], max_date: date | None
                 if latest is None or day > latest:
                     latest = day
     require_on_or_before(latest, limit, Path(path).name)
+    _CHECKED.add(key)
 
 
 def assert_payload_dates(payload: dict, max_date: date | None = None) -> None:

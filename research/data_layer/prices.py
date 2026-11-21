@@ -14,8 +14,6 @@ from pathlib import Path
 from .guard import SAMPLE_END, ensure_parquet_max, reject_holdout
 from .paths import DATA_DIR, ROOT
 
-sys.path.append(str(ROOT / ".runtime" / "audit-venv" / "Lib" / "site-packages"))
-
 
 def normalize_symbol(value: str) -> str:
     return value.strip().upper().replace(".", "-").replace("/", "-")
