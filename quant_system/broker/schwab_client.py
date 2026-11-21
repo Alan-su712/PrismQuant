@@ -194,6 +194,36 @@ class SchwabClient:
         bars.sort(key=lambda b: b.timestamp)
         return bars
 
+    def daily_bars(self, symbol: str, start: datetime, end: datetime) -> list[Bar]:
+        sym = symbol.strip().upper()
+        client = self._client()
+        resp = self._call(
+            f"读取 {sym} 日线",
+            client.get_price_history_every_day,
+            sym,
+            start_datetime=start,
+            end_datetime=end,
+            need_extended_hours_data=False,
+        )
+        payload = self._json(resp, f"读取 {sym} 日线")
+        if not isinstance(payload, dict):
+            return []
+        bars: list[Bar] = []
+        for item in payload.get("candles") or []:
+            if not isinstance(item, dict):
+                continue
+            ts = _to_utc_datetime(item.get("datetime"))
+            o = _to_float(item.get("open"))
+            h = _to_float(item.get("high"))
+            l = _to_float(item.get("low"))
+            c = _to_float(item.get("close"))
+            v = _to_float(item.get("volume"))
+            if c <= 0 or h <= 0 or l <= 0:
+                continue
+            bars.append(Bar(symbol=sym, timestamp=ts, open=o, high=h, low=l, close=c, volume=v))
+        bars.sort(key=lambda b: b.timestamp)
+        return bars
+
     def single_account_hash(self) -> str:
         client = self._client()
         resp = self._call("读取账户列表", client.get_account_numbers)

@@ -45,6 +45,18 @@ def filter_closed_bars(bars: Iterable[Bar], now: datetime) -> list[Bar]:
     return closed
 
 
+def filter_closed_daily_bars(bars: Iterable[Bar], now: datetime) -> list[Bar]:
+    """日线只保留美东日期严格早于今天的柱（今天的日线尚未收盘），并按美东日期去重（保留后者）。"""
+    today = (now.astimezone(ET) if now.tzinfo else now.replace(tzinfo=timezone.utc).astimezone(ET)).date()
+    by_day: dict[date, Bar] = {}
+    for bar in sorted(bars, key=lambda b: b.timestamp):
+        ts = bar.timestamp if bar.timestamp.tzinfo else bar.timestamp.replace(tzinfo=timezone.utc)
+        day = ts.astimezone(ET).date()
+        if day < today:
+            by_day[day] = bar
+    return [by_day[d] for d in sorted(by_day)]
+
+
 class BarStore:
     """每个标的保存最近 400 根已收盘 1 分钟 K 线的内存滚动窗口。"""
 

@@ -124,7 +124,9 @@ def check_order(
         if dev_pct > settings.max_limit_deviation_pct:
             return Rejected(sym, side, f"限价偏离中间价 {dev_pct:.2f}% 超限")
 
-        max_pos_notional = settings.capital_usd * settings.max_position_pct
+        is_defensive_leg = settings.strategy_mode == "etf_dual_momentum" and sym == settings.defensive_symbol
+        pos_pct = 1.0 if is_defensive_leg else settings.max_position_pct
+        max_pos_notional = settings.capital_usd * pos_pct
         if light == "yellow":
             max_pos_notional *= 0.5
         allowed_cap = min(settings.max_order_notional_usd, max_pos_notional, state.cash)

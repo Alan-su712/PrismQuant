@@ -15,12 +15,13 @@ from quant_system.broker.base import BrokerError, Quote
 from quant_system.broker.live_broker import LiveBroker
 from quant_system.broker.paper_broker import PaperBroker
 from quant_system.calendar import ET, is_regular_session
-from quant_system.config import Settings
-from quant_system.data.bars import Bar, BarStore
+from quant_system.config import DEFAULT_STRATEGY_MODE, Settings, settings_for_strategy
+from quant_system.data.bars import Bar, BarStore, filter_closed_daily_bars
 from quant_system.engine.journal import Journal, sanitize_text
 from quant_system.llm.risk_filter import LLMRiskFilter
-from quant_system.paths import KILL_SWITCH_PATH, LOGS_DIR, PAPER_LEDGER_PATH, STATUS_PATH
+from quant_system.paths import KILL_SWITCH_PATH, LOGS_DIR, PAPER_LEDGER_PATH, STATUS_PATH, SWING_STATE_PATH
 from quant_system.risk.gate import Approved, OrderIntent, Rejected, RiskState, check_order
+from quant_system.strategy.etf_dual_momentum import compute_target_weights_from_bars
 from quant_system.strategy.intraday_trend import IntradayTrendStrategy
 
 
@@ -104,6 +105,20 @@ class FakeMarketFeed:
             )
         return bars
 
+    def daily_bars(self, symbol: str, start: datetime, end: datetime) -> list[Bar]:
+        """300 根确定性日线（止于昨天，美东）；风险 ETF 漂移高于 SHY，供离线演练。"""
+        idx = self._symbols.index(symbol) if symbol in self._symbols else 0
+        drift = 0.00005 if symbol == "SHY" else 0.0002 + 0.00003 * idx
+        last_day = end.astimezone(ET).date() - timedelta(days=1)
+        px = 100.0
+        bars: list[Bar] = []
+        for step in range(300):
+            day = last_day - timedelta(days=299 - step)
+            px *= 1.0 + drift
+            ts = datetime(day.year, day.month, day.day, 5, tzinfo=timezone.utc)
+            bars.append(Bar(symbol=symbol, timestamp=ts, open=px, high=px, low=px, close=px, volume=1000.0))
+        return bars
+
 
 class TradingRunner:
     """交易主循环控制器。"""
@@ -121,6 +136,7 @@ class TradingRunner:
         status_path: Path | None = None,
         kill_switch_path: Path | None = None,
         clock: Callable[[], datetime] | None = None,
+        swing_state_path: Path | None = None,
     ) -> None:
         if mode not in {"paper", "live"}:
             raise ValueError(f"未知模式：{mode}")
@@ -139,6 +155,10 @@ class TradingRunner:
         self.safe_paused = False
         self._last_heartbeat_at: datetime | None = None
         self._last_signals: dict[str, dict] = {}
+        self.swing_state_path = Path(swing_state_path or SWING_STATE_PATH)
+        self._daily_bars_cache: dict[tuple[str, str], list[Bar]] = {}
+        self._target_cache: dict[str, dict[str, float]] = {}
+        self._cache_day: str | None = None
 
     def run_cycle(self, *, force_active: bool = False) -> dict:
         now = self._clock()
@@ -170,7 +190,8 @@ class TradingRunner:
                 for fill in self.broker.fills()[prev_fill_count:]:
                     self.journal.record("fill", fill, now=now)
 
-            for sym in self.settings.universe:
+            intraday = self.settings.strategy_mode == "intraday"
+            for sym in (self.settings.universe if intraday else ()):
                 have = len(self.bar_store.closed_bars(sym, now))
                 # 冷启动（热身柱不足 60 根）回看 5 天以跨过周末/节假日；热身后只增量回看 15 分钟
                 bar_start = now - (timedelta(days=5) if have < 60 else timedelta(minutes=15))
@@ -219,7 +240,12 @@ class TradingRunner:
             entry_intents: list[tuple[float, OrderIntent]] = []
             self._last_signals = {}
 
-            for sym in self.settings.universe:
+            if not intraday:
+                exit_intents, entry_intents, self._last_signals = self._swing_intents(
+                    now, quotes, positions, open_orders, cash, stopped_out, llm_lights
+                )
+
+            for sym in (self.settings.universe if intraday else ()):
                 pos = positions.get(sym)
                 closed = self.bar_store.closed_bars(sym, now)
                 signal = self.strategy.evaluate(
@@ -302,6 +328,7 @@ class TradingRunner:
                     "positions": len(self.broker.positions()),
                     "open_orders": len(self.broker.open_orders()),
                     "kill_switch": kill_active,
+                    "strategy_mode": self.settings.strategy_mode,
                 },
                 now=now,
             )
@@ -321,6 +348,133 @@ class TradingRunner:
             )
 
         return self._write_status(now, quotes, kill_active, session_open=True)
+
+    def _read_swing_state(self) -> dict:
+        try:
+            data = json.loads(self.swing_state_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    def _swing_targets(self, now: datetime, today_et: str, held: dict) -> dict[str, float]:
+        """今日目标权重；日线每个标的每个美东日最多拉取一次。"""
+        s = self.settings
+        if s.strategy_mode == "core_index":
+            n = len(s.universe)
+            return {sym: 1.0 / n for sym in s.universe}
+        if self._cache_day != today_et:
+            self._daily_bars_cache.clear()
+            self._target_cache.clear()
+            self._cache_day = today_et
+        if today_et in self._target_cache:
+            return self._target_cache[today_et]
+        bars_by_symbol: dict[str, list[Bar]] = {}
+        for sym in s.universe:
+            key = (sym, today_et)
+            if key not in self._daily_bars_cache:
+                raw = self.market.daily_bars(sym, now - timedelta(days=430), now)
+                self._daily_bars_cache[key] = filter_closed_daily_bars(raw, now)
+            bars_by_symbol[sym] = self._daily_bars_cache[key]
+        weights, _ranked = compute_target_weights_from_bars(bars_by_symbol, list(held))
+        self._target_cache[today_et] = weights
+        return weights
+
+    def _swing_intents(
+        self,
+        now: datetime,
+        quotes: dict[str, Quote],
+        positions: dict,
+        open_orders: list,
+        cash: float,
+        stopped_out: set[str],
+        llm_lights: dict[str, str],
+    ) -> tuple[list[tuple[OrderIntent, bool]], list[tuple[float, OrderIntent]], dict[str, dict]]:
+        """双速引擎：快层每 60 秒盯盘止损；慢层按月用已收盘日线调仓，持仓过夜不平仓。"""
+        s = self.settings
+        exits: list[tuple[OrderIntent, bool]] = []
+        entries: list[tuple[float, OrderIntent]] = []
+        signals: dict[str, dict] = {}
+        et_now = now.astimezone(ET)
+        today_et = et_now.strftime("%Y-%m-%d")
+        current_ym = et_now.strftime("%Y-%m")
+        held = {sym: p for sym, p in positions.items() if p.quantity > 1e-6}
+        open_sell = {o.symbol for o in open_orders if o.side == "SELL"}
+        open_buy = {o.symbol for o in open_orders if o.side == "BUY"}
+
+        # 快层：盘中硬止损（不受 LLM 状态影响）
+        stop_syms: set[str] = set()
+        for sym, pos in held.items():
+            if sym == s.defensive_symbol or sym in open_sell:
+                continue
+            q = quotes.get(sym)
+            if q is None or q.bid <= 0 or pos.avg_price <= 0:
+                continue
+            ret = (q.bid - pos.avg_price) / pos.avg_price
+            if ret <= -s.intraday_stop_loss_pct:
+                reason = f"盘中硬止损触发 ({ret:.2%})"
+                stop_syms.add(sym)
+                exits.append((
+                    OrderIntent(symbol=sym, side="SELL", quote=q, desired_quantity=pos.quantity, reason=reason),
+                    True,
+                ))
+                signals[sym] = {"action": "SELL", "reason": reason}
+                self.journal.record("signal", {"symbol": sym, "action": "SELL", "reason": reason}, now=now)
+
+        # 慢层：每个美东月只调仓一次，调仓完成前每个周期继续推进
+        if self._read_swing_state().get("last_rebalance_ym") == current_ym:
+            return exits, entries, signals
+        target = self._swing_targets(now, today_et, held)
+        if not target:
+            signals["_swing"] = {"action": "HOLD", "reason": "日线数据不足，本次不调仓"}
+            return exits, entries, signals
+
+        non_target = [sym for sym in held if sym not in target and sym not in stop_syms]
+        for sym in non_target:
+            if sym in open_sell:
+                continue
+            q = quotes.get(sym)
+            exits.append((
+                OrderIntent(symbol=sym, side="SELL", quote=q, desired_quantity=held[sym].quantity, reason="月度调仓轮出"),
+                False,
+            ))
+            signals[sym] = {"action": "SELL", "reason": "月度调仓轮出"}
+        pending_exit = bool(non_target) or bool(open_sell) or bool(stop_syms)
+        if pending_exit:
+            return exits, entries, signals
+
+        def blocked(sym: str) -> bool:
+            return sym in stopped_out or (s.llm_required and llm_lights.get(sym) == "red")
+
+        equity = cash + sum(
+            p.quantity * (quotes[sym].mid if sym in quotes and quotes[sym].mid > 0 else p.avg_price)
+            for sym, p in held.items()
+        )
+        settled = True
+        for sym, weight in sorted(target.items(), key=lambda kv: (-kv[1], kv[0])):
+            if sym in held or sym in open_buy or blocked(sym):
+                continue
+            light = llm_lights.get(sym, "missing")
+            full_cap = s.strategy_mode == "etf_dual_momentum" and sym == s.defensive_symbol
+            cap = s.capital_usd * (1.0 if full_cap else s.max_position_pct) * (0.5 if light == "yellow" else 1.0)
+            desired = min(equity * weight, cap, s.max_order_notional_usd, cash)
+            desired = math.floor(desired * 100 + 1e-9) / 100
+            if desired < s.min_order_notional_usd:
+                continue  # 金额过小无法下单，视为本月已处理
+            settled = False
+            entries.append((
+                weight,
+                OrderIntent(
+                    symbol=sym, side="BUY", quote=quotes.get(sym), desired_notional=desired,
+                    reason=f"月度调仓建仓 目标权重 {weight:.0%}",
+                ),
+            ))
+            signals[sym] = {"action": "BUY", "reason": f"月度调仓建仓 目标权重 {weight:.0%}", "strength": weight}
+        if settled:
+            _atomic_write_json(
+                self.swing_state_path, {"last_rebalance_ym": current_ym, "updated_at": now.isoformat()}
+            )
+            self.journal.record("rebalance", {"month": current_ym, "target": target}, now=now)
+        return exits, entries, signals
 
     def _refresh_risk_state(
         self,
@@ -400,6 +554,7 @@ class TradingRunner:
             equity += pos.quantity * px
         payload = {
             "mode": self.mode,
+            "strategy_mode": self.settings.strategy_mode,
             "updated_at": now.isoformat(),
             "updated_et": now.astimezone(ET).strftime("%Y-%m-%d %H:%M:%S ET"),
             "session_open": session_open,
@@ -440,9 +595,10 @@ def run(
     *,
     once: bool = False,
     fake_data: bool = False,
+    strategy: str | None = None,
     settings: Settings | None = None,
 ) -> int:
-    cfg = settings or Settings()
+    cfg = settings or settings_for_strategy(strategy or DEFAULT_STRATEGY_MODE)
     if mode not in {"paper", "live"}:
         raise ValueError(f"不支持的运行模式：{mode}")
 
