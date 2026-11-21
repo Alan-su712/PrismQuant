@@ -1,0 +1,39 @@
+# AI Quant root gitignore
+# Secrets & credentials (NEVER commit)
+*.dpapi
+.deepseek-key
+.sec-user-agent
+.env
+.env.*
+
+# Virtual environments & toolchains
+.venv/
+.venv-*/
+.research-python*/
+.dotnet-sdk-*/
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Sealed & generated data / runtime caches / archives
+.runtime/
+data_clean/
+holdout/
+archive/
+.codex-remote-attachments/
+
+# Logs & temporary state
+*.log
+*.tmp
+*.lock
+console/daily_logs/*.log
+console/daily_logs/*.lock
+
+# Legacy nested third-party repos
+Lean/
+QuantDinger/
+schwab-api/
+research/data/
+research/results/
+research/etf_trend/.git/
+research/experiments/v47_fcf_yield_momentum/snapshot_v47_original/.git/
