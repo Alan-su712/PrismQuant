@@ -1,0 +1,176 @@
+"""本机只读状态展示与强校验紧急停止 HTTP 服务（仅监听 127.0.0.1）。"""
+
+from __future__ import annotations
+
+import json
+import secrets
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlparse
+
+from quant_system.engine.journal import Journal
+from quant_system.engine.runner import disable_kill_switch, enable_kill_switch, is_kill_switch_active
+from quant_system.paths import (
+    KILL_SWITCH_PATH,
+    LIVE_LEDGER_PATH,
+    LOGS_DIR,
+    PAPER_LEDGER_PATH,
+    PAPER_VALIDATION_PATH,
+    STATUS_PATH,
+)
+
+DEFAULT_HOST = "127.0.0.1"
+DEFAULT_PORT = 8770
+HTML_PATH = Path(__file__).resolve().with_name("index.html")
+
+
+def _read_json(path: Path) -> dict | None:
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+def build_status_payload(
+    *,
+    status_path: Path | None = None,
+    paper_ledger_path: Path | None = None,
+    live_ledger_path: Path | None = None,
+    validation_path: Path | None = None,
+    kill_switch_path: Path | None = None,
+    logs_dir: Path | None = None,
+) -> dict:
+    journal = Journal(logs_dir or LOGS_DIR)
+    return {
+        "status": _read_json(Path(status_path or STATUS_PATH)),
+        "paper_ledger": _read_json(Path(paper_ledger_path or PAPER_LEDGER_PATH)),
+        "live_ledger": _read_json(Path(live_ledger_path or LIVE_LEDGER_PATH)),
+        "paper_validation": _read_json(Path(validation_path or PAPER_VALIDATION_PATH)),
+        "kill_switch": is_kill_switch_active(kill_switch_path or KILL_SWITCH_PATH),
+        "events": journal.recent_events(limit=50),
+    }
+
+
+def is_valid_origin(origin_header: str, expected_port: int) -> bool:
+    if not origin_header:
+        return False
+    parsed = urlparse(origin_header.strip())
+    return (
+        parsed.scheme == "http"
+        and parsed.hostname in {"127.0.0.1", "localhost"}
+        and parsed.port == expected_port
+    )
+
+
+class DashboardServer(ThreadingHTTPServer):
+    """带独立 CSRF Token 与路径配置的可测试看板服务器。"""
+
+    def __init__(
+        self,
+        server_address: tuple[str, int],
+        *,
+        status_path: Path | None = None,
+        paper_ledger_path: Path | None = None,
+        live_ledger_path: Path | None = None,
+        validation_path: Path | None = None,
+        kill_switch_path: Path | None = None,
+        logs_dir: Path | None = None,
+    ) -> None:
+        self.csrf_token = secrets.token_urlsafe(24)
+        self.status_path = Path(status_path or STATUS_PATH)
+        self.paper_ledger_path = Path(paper_ledger_path or PAPER_LEDGER_PATH)
+        self.live_ledger_path = Path(live_ledger_path or LIVE_LEDGER_PATH)
+        self.validation_path = Path(validation_path or PAPER_VALIDATION_PATH)
+        self.kill_switch_path = Path(kill_switch_path or KILL_SWITCH_PATH)
+        self.logs_dir = Path(logs_dir or LOGS_DIR)
+        super().__init__(server_address, _Handler)
+
+
+class _Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, format: str, *args) -> None:  # noqa: A002
+        return
+
+    def _send_json(self, payload: dict, status: int = 200) -> None:
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _send_html(self, html: str) -> None:
+        body = html.encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self) -> None:
+        path = urlparse(self.path).path
+        srv: DashboardServer = self.server  # type: ignore[assignment]
+        if path in {"/", "/index.html"}:
+            html = HTML_PATH.read_text(encoding="utf-8").replace("__AIQ_CSRF_TOKEN__", srv.csrf_token)
+            self._send_html(html)
+            return
+        if path == "/api/status":
+            payload = build_status_payload(
+                status_path=srv.status_path,
+                paper_ledger_path=srv.paper_ledger_path,
+                live_ledger_path=srv.live_ledger_path,
+                validation_path=srv.validation_path,
+                kill_switch_path=srv.kill_switch_path,
+                logs_dir=srv.logs_dir,
+            )
+            self._send_json(payload, 200)
+            return
+        self._send_json({"error": "未找到接口"}, 404)
+
+    def do_POST(self) -> None:
+        path = urlparse(self.path).path
+        srv: DashboardServer = self.server  # type: ignore[assignment]
+        if path not in {"/api/kill", "/api/resume"}:
+            self._send_json({"error": "未找到接口"}, 404)
+            return
+
+        origin = self.headers.get("Origin", "")
+        if not is_valid_origin(origin, srv.server_port):
+            self._send_json({"error": "Origin 校验失败：仅允许本机看板同端口请求"}, 403)
+            return
+
+        token = self.headers.get("X-AIQ-Token", "")
+        if not token or not secrets.compare_digest(token, srv.csrf_token):
+            self._send_json({"error": "安全令牌缺失或无效"}, 403)
+            return
+
+        if path == "/api/kill":
+            enable_kill_switch("网页看板手动触发紧急停止", path=srv.kill_switch_path)
+            self._send_json({"ok": True, "kill_switch": True}, 200)
+            return
+        disable_kill_switch(path=srv.kill_switch_path)
+        self._send_json({"ok": True, "kill_switch": False}, 200)
+
+
+def create_server(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT, **kwargs) -> DashboardServer:
+    if host not in {"127.0.0.1", "localhost"}:
+        raise ValueError("安全限制：看板只允许绑定本机回环地址 127.0.0.1")
+    return DashboardServer((host, port), **kwargs)
+
+
+def serve(port: int = DEFAULT_PORT) -> int:
+    server = create_server(DEFAULT_HOST, port)
+    print(f"AI Quant 2.0 看板已启动：http://{DEFAULT_HOST}:{server.server_port}/", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("看板已停止。", flush=True)
+    finally:
+        server.server_close()
+    return 0

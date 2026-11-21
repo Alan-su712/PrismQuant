@@ -1,0 +1,325 @@
+"""嘉信 API 薄封装：限流、统一错误处理、显式订单时间范围。"""
+
+from __future__ import annotations
+
+import json
+import math
+import re
+import threading
+import time
+from collections import deque
+from datetime import datetime, timedelta, timezone
+from typing import Callable
+
+from quant_system.broker.base import BrokerError, OpenOrder, Position, Quote
+from quant_system.data.bars import Bar
+
+TERMINAL_ORDER_STATUSES = {
+    "FILLED",
+    "CANCELED",
+    "CANCELLED",
+    "REJECTED",
+    "EXPIRED",
+    "REPLACED",
+}
+
+
+def _to_float(value, default: float = 0.0) -> float:
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return default
+    return num if math.isfinite(num) else default
+
+
+def _to_utc_datetime(raw, fallback: datetime | None = None) -> datetime:
+    if isinstance(raw, datetime):
+        return raw.astimezone(timezone.utc) if raw.tzinfo else raw.replace(tzinfo=timezone.utc)
+    if isinstance(raw, (int, float)):
+        stamp = float(raw)
+        if stamp > 10_000_000_000:
+            stamp /= 1000.0
+        if stamp > 0:
+            return datetime.fromtimestamp(stamp, timezone.utc)
+    if isinstance(raw, str) and raw.strip():
+        text = raw.strip()
+        if text.endswith("Z"):
+            text = text[:-1] + "+00:00"
+        try:
+            parsed = datetime.fromisoformat(text)
+            return parsed.astimezone(timezone.utc) if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+        except ValueError:
+            pass
+    return fallback or datetime.now(timezone.utc)
+
+
+class RateLimiter:
+    """线程安全的令牌桶/滑动窗口限流（默认不超过每秒 2 次请求）。"""
+
+    def __init__(self, max_per_second: float = 2.0) -> None:
+        self._interval = 1.0 / max(0.1, float(max_per_second))
+        self._lock = threading.Lock()
+        self._recent: deque[float] = deque()
+
+    def acquire(self) -> None:
+        while True:
+            with self._lock:
+                now = time.monotonic()
+                while self._recent and now - self._recent[0] >= 1.0:
+                    self._recent.popleft()
+                if len(self._recent) < 2:
+                    if not self._recent or (now - self._recent[-1]) >= self._interval * 0.5:
+                        self._recent.append(now)
+                        return
+                wait = max(0.05, self._interval - (now - self._recent[-1]))
+            time.sleep(wait)
+
+
+class SchwabClient:
+    """对 schwab-py 的受控只读/交易适配层。"""
+
+    def __init__(
+        self,
+        client_factory: Callable[[], object] | None = None,
+        *,
+        rate_limiter: RateLimiter | None = None,
+        clock: Callable[[], datetime] | None = None,
+    ) -> None:
+        self._client_factory = client_factory
+        self._limiter = rate_limiter or RateLimiter(max_per_second=2.0)
+        self._clock = clock or (lambda: datetime.now(timezone.utc))
+
+    def _client(self):
+        if self._client_factory is not None:
+            return self._client_factory()
+        from quant_system.broker import schwab_oauth
+
+        try:
+            return schwab_oauth.client()
+        except Exception as error:
+            raise BrokerError("auth", f"嘉信客户端未就绪：{error}") from None
+
+    def _call(self, action: str, fn, *args, **kwargs):
+        self._limiter.acquire()
+        try:
+            response = fn(*args, **kwargs)
+        except BrokerError:
+            raise
+        except Exception as error:
+            msg = str(error)
+            if "invalid_grant" in msg or "token" in msg.lower() and "expire" in msg.lower():
+                raise BrokerError("auth", "嘉信刷新令牌已失效，请重新授权") from None
+            raise BrokerError("network", f"嘉信{action}网络异常：{type(error).__name__}") from None
+        return self._unwrap(response, action)
+
+    def _unwrap(self, response, action: str):
+        code = int(getattr(response, "status_code", 200))
+        if code == 401:
+            raise BrokerError("auth", f"嘉信{action}未授权 (401)，需要重新授权")
+        if code == 403:
+            raise BrokerError("auth", f"嘉信{action}权限不足 (403)")
+        if code == 429:
+            raise BrokerError("rate_limit", f"嘉信{action}触发限流 (429)")
+        if code >= 500:
+            raise BrokerError("network", f"嘉信服务端异常 (HTTP {code})")
+        if code >= 400:
+            raise BrokerError("rejected", f"嘉信{action}被拒绝 (HTTP {code})")
+        return response
+
+    @staticmethod
+    def _json(response, action: str):
+        try:
+            return response.json()
+        except (ValueError, json.JSONDecodeError) as error:
+            raise BrokerError("other", f"嘉信{action}返回无效 JSON：{type(error).__name__}") from None
+
+    def quotes(self, symbols: list[str] | tuple[str, ...]) -> dict[str, Quote]:
+        wanted = [str(s).strip().upper() for s in symbols if str(s).strip()]
+        if not wanted:
+            return {}
+        client = self._client()
+        resp = self._call("读取实时报价", client.get_quotes, wanted)
+        payload = self._json(resp, "读取实时报价")
+        if not isinstance(payload, dict):
+            raise BrokerError("other", "嘉信报价返回结构无效")
+        now = self._clock()
+        out: dict[str, Quote] = {}
+        for sym in wanted:
+            node = payload.get(sym)
+            if not isinstance(node, dict):
+                continue
+            q = node.get("quote") if isinstance(node.get("quote"), dict) else node
+            bid = _to_float(q.get("bidPrice", q.get("bid")))
+            ask = _to_float(q.get("askPrice", q.get("ask")))
+            last = _to_float(q.get("lastPrice", q.get("mark", q.get("closePrice"))))
+            ts = _to_utc_datetime(
+                q.get("quoteTime", q.get("quoteTimeInLong", q.get("tradeTime", q.get("tradeTimeInLong")))),
+                fallback=now,
+            )
+            out[sym] = Quote(symbol=sym, bid=bid, ask=ask, last=last, timestamp=ts)
+        return out
+
+    def minute_bars(self, symbol: str, start: datetime, end: datetime) -> list[Bar]:
+        sym = symbol.strip().upper()
+        client = self._client()
+        resp = self._call(
+            f"读取 {sym} 分钟线",
+            client.get_price_history_every_minute,
+            sym,
+            start_datetime=start,
+            end_datetime=end,
+            need_extended_hours_data=False,
+        )
+        payload = self._json(resp, f"读取 {sym} 分钟线")
+        if not isinstance(payload, dict):
+            return []
+        candles = payload.get("candles") or []
+        bars: list[Bar] = []
+        for item in candles:
+            if not isinstance(item, dict):
+                continue
+            ts = _to_utc_datetime(item.get("datetime"))
+            o = _to_float(item.get("open"))
+            h = _to_float(item.get("high"))
+            l = _to_float(item.get("low"))
+            c = _to_float(item.get("close"))
+            v = _to_float(item.get("volume"))
+            if c <= 0 or h <= 0 or l <= 0:
+                continue
+            bars.append(Bar(symbol=sym, timestamp=ts, open=o, high=h, low=l, close=c, volume=v))
+        bars.sort(key=lambda b: b.timestamp)
+        return bars
+
+    def single_account_hash(self) -> str:
+        client = self._client()
+        resp = self._call("读取账户列表", client.get_account_numbers)
+        rows = self._json(resp, "读取账户列表")
+        if not isinstance(rows, list) or len(rows) != 1:
+            count = len(rows) if isinstance(rows, list) else 0
+            raise BrokerError("rejected", f"期望恰好 1 个授权账户，实际看到 {count} 个，已拒绝连接")
+        account_hash = str(rows[0].get("hashValue") or "").strip()
+        if not account_hash:
+            raise BrokerError("rejected", "嘉信账户哈希为空")
+        return account_hash
+
+    def account_snapshot(self, account_hash: str | None = None) -> tuple[str, float, dict[str, Position]]:
+        acct_hash = account_hash or self.single_account_hash()
+        client = self._client()
+        resp = self._call("读取账户资金与持仓", client.get_account, acct_hash, fields=["positions"])
+        payload = self._json(resp, "读取账户资金与持仓")
+        sec = payload.get("securitiesAccount") if isinstance(payload, dict) else None
+        if not isinstance(sec, dict):
+            raise BrokerError("other", "嘉信账户资料结构无效")
+        balances = sec.get("currentBalances") or sec.get("initialBalances") or {}
+        cash = _to_float(
+            balances.get("cashAvailableForTrading", balances.get("cashBalance")),
+            default=-1.0,
+        )
+        if cash < 0:
+            raise BrokerError("other", "嘉信账户缺少有效可用资金字段")
+        positions: dict[str, Position] = {}
+        for row in sec.get("positions") or []:
+            if not isinstance(row, dict):
+                continue
+            instrument = row.get("instrument") or {}
+            sym = str(instrument.get("symbol") or row.get("symbol") or "").strip().upper()
+            if not sym:
+                continue
+            short_qty = _to_float(row.get("shortQuantity"))
+            if short_qty > 1e-6:
+                raise BrokerError("blocked", f"检测到 {sym} 空头持仓 ({short_qty})，系统仅支持纯多头")
+            long_qty = _to_float(row.get("longQuantity", row.get("quantity")))
+            if long_qty <= 1e-6:
+                continue
+            avg_price = _to_float(row.get("averagePrice"))
+            mkt_val = _to_float(row.get("marketValue"))
+            positions[sym] = Position(symbol=sym, quantity=long_qty, avg_price=avg_price, market_value=mkt_val)
+        return acct_hash, cash, positions
+
+    def open_orders(self, account_hash: str, now: datetime | None = None) -> list[OpenOrder]:
+        ref = (now or self._clock()).astimezone(timezone.utc)
+        start = ref - timedelta(days=1)
+        client = self._client()
+        # 嘉信 GET /orders 接口要求显式提供 from_entered_datetime 与 to_entered_datetime
+        resp = self._call(
+            "查询未完成订单",
+            client.get_orders_for_account,
+            account_hash,
+            from_entered_datetime=start,
+            to_entered_datetime=ref,
+        )
+        rows = self._json(resp, "查询未完成订单")
+        if not isinstance(rows, list):
+            return []
+        orders: list[OpenOrder] = []
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            status = str(row.get("status") or "").upper()
+            if status in TERMINAL_ORDER_STATUSES:
+                continue
+            legs = row.get("orderLegCollection") or []
+            leg = legs[0] if legs and isinstance(legs[0], dict) else {}
+            inst = leg.get("instrument") or {}
+            sym = str(inst.get("symbol") or "").strip().upper()
+            side = str(leg.get("instruction") or "").strip().upper()
+            qty = _to_float(row.get("quantity", leg.get("quantity")))
+            filled = _to_float(row.get("filledQuantity"))
+            price = _to_float(row.get("price"))
+            oid = str(row.get("orderId") or "")
+            created = _to_utc_datetime(row.get("enteredTime"), fallback=ref)
+            orders.append(
+                OpenOrder(
+                    order_id=oid,
+                    symbol=sym,
+                    side=side,
+                    quantity=qty,
+                    filled_quantity=filled,
+                    limit_price=price,
+                    status=status,
+                    created_at=created,
+                )
+            )
+        return orders
+
+    def place_limit(
+        self,
+        account_hash: str,
+        symbol: str,
+        side: str,
+        qty: float,
+        limit_price: float,
+    ) -> str:
+        norm_side = side.strip().upper()
+        if norm_side not in {"BUY", "SELL"}:
+            raise BrokerError("rejected", f"不支持的委托方向：{side}")
+        clean_qty = round(float(qty), 4)
+        clean_price = round(float(limit_price), 2)
+        if clean_qty <= 0 or clean_price <= 0:
+            raise BrokerError("rejected", "下单数量或限价必须大于 0")
+        order_spec = {
+            "orderType": "LIMIT",
+            "session": "NORMAL",
+            "duration": "DAY",
+            "price": f"{clean_price:.2f}",
+            "orderStrategyType": "SINGLE",
+            "orderLegCollection": [
+                {
+                    "instruction": norm_side,
+                    "quantity": clean_qty,
+                    "instrument": {"symbol": symbol.strip().upper(), "assetType": "EQUITY"},
+                }
+            ],
+        }
+        client = self._client()
+        resp = self._call(f"提交 {symbol} 限价单", client.place_order, account_hash, order_spec)
+        headers = getattr(resp, "headers", {}) or {}
+        location = str(headers.get("Location") or headers.get("location") or "")
+        match = re.search(r"/orders/(\d+)", location)
+        if match:
+            return match.group(1)
+        return f"schwab-{int(time.time() * 1000)}"
+
+    def cancel(self, account_hash: str, order_id: str) -> None:
+        client = self._client()
+        self._call(f"撤销订单 {order_id}", client.cancel_order, order_id, account_hash)
