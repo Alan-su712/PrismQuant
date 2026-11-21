@@ -65,8 +65,10 @@ def test_risk_gate_all_rules():
     sell_intent = OrderIntent("SPY", "SELL", _quote(), desired_quantity=0.5, reason="stop")
     assert isinstance(check_order(sell_intent, loss_state, cfg), Approved)
 
-    # 4. 每日下单次数上限
-    assert isinstance(check_order(buy_intent, _state(orders_today=8), cfg), Rejected)
+    # 4. 每日下单次数上限只限制 BUY，不阻拦持仓止损/平仓 SELL
+    max_orders_state = _state(orders_today=8, positions={"SPY": Position("SPY", 0.5, 100.0)})
+    assert isinstance(check_order(OrderIntent("QQQ", "BUY", _quote("QQQ"), desired_notional=50.0), max_orders_state, cfg), Rejected)
+    assert isinstance(check_order(sell_intent, max_orders_state, cfg), Approved)
 
     # 5. 最大持仓数上限
     full_pos = {

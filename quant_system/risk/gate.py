@@ -77,9 +77,6 @@ def check_order(
     if not settings.allow_extended_hours_orders and not is_regular_session(state.now):
         return Rejected(sym, side, "当前不在美东常规交易时段 (09:30–16:00)，禁止下单")
 
-    if state.orders_today >= settings.max_orders_per_day:
-        return Rejected(sym, side, f"已达到每日最大下单次数上限 ({settings.max_orders_per_day})")
-
     if any(o.symbol == sym and o.side == side for o in state.open_orders):
         return Rejected(sym, side, f"{sym} 已存在同向未成交委托")
 
@@ -99,6 +96,9 @@ def check_order(
         return Rejected(sym, side, f"{sym} 中间价无效")
 
     if side == "BUY":
+        if state.orders_today >= settings.max_orders_per_day:
+            return Rejected(sym, side, f"已达到每日最大下单次数上限 ({settings.max_orders_per_day})")
+
         if state.daily_pnl <= -abs(settings.daily_loss_limit_usd):
             return Rejected(sym, side, f"当日亏损 ({state.daily_pnl:.2f} USD) 已触及停机线")
 
