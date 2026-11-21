@@ -10,7 +10,6 @@ from datetime import date
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.append(str(ROOT / ".runtime" / "audit-venv" / "Lib" / "site-packages"))
 sys.path.insert(0, str(ROOT / "research"))
 
 import duckdb

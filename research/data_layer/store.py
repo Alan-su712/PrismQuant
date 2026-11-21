@@ -20,8 +20,6 @@ from .paths import DATA_DIR, DERIVED_READY, FINSABER_GLOB, ROOT, companyfacts_pa
 from .prices import load_split_suffix, normalize_symbol
 from .shares import legacy_share_rows, v1_share_rows
 
-sys.path.append(str(ROOT / ".runtime" / "audit-venv" / "Lib" / "site-packages"))
-
 CUTOFF = date(2024, 12, 31)
 
 

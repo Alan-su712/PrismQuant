@@ -8,9 +8,10 @@ import unittest
 from datetime import date
 from pathlib import Path
 
-ROOT = Path(r"F:\AI Quant")
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "research"))
-sys.path.append(str(ROOT / ".runtime" / "audit-venv" / "Lib" / "site-packages"))
 
 from data_layer.evaluate import evaluate
 from data_layer.plausibility import (
@@ -49,6 +50,7 @@ class PlausibilityRuleTest(unittest.TestCase):
                 os.environ["AIQ_DATA_LAYER_VERSION"] = old
 
 
+@pytest.mark.slow
 class BerkshireClassTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

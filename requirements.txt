@@ -1,0 +1,9 @@
+numpy>=1.26
+pandas>=2.2,<4
+scipy
+scikit-learn>=1.4
+duckdb
+pyarrow
+tzdata
+schwab-py>=1.5.0,<2
+pytest

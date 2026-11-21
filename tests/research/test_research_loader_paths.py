@@ -6,7 +6,7 @@ import sys
 import unittest
 from pathlib import Path
 
-ROOT = Path(r"F:\AI Quant")
+ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "research"))
 
 from data_layer.paths import DATA_DIR, FINSABER_GLOB, companyfacts_path

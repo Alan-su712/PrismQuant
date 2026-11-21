@@ -15,9 +15,10 @@ import unittest
 from datetime import date
 from pathlib import Path
 
-ROOT = Path(r"F:\AI Quant")
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "research"))
-sys.path.append(str(ROOT / ".runtime" / "audit-venv" / "Lib" / "site-packages"))
 
 from data_layer.evaluate import evaluate
 from data_layer.status import (
@@ -61,6 +62,7 @@ def _pair_consistent(left, right) -> None:
         raise AssertionError("GOOGL and GOOG company caps differ by more than 1%")
 
 
+@pytest.mark.slow
 class DataLayerV1Test(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

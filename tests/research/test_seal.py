@@ -9,9 +9,10 @@ import zipfile
 from datetime import date
 from pathlib import Path
 
-ROOT = Path(r"F:\AI Quant")
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "research"))
-sys.path.append(str(ROOT / ".runtime" / "audit-venv" / "Lib" / "site-packages"))
 
 from data_layer.guard import (
     SAMPLE_END,
@@ -47,6 +48,7 @@ def _csv_max(path: Path) -> date | None:
     return latest
 
 
+@pytest.mark.slow
 class SealTest(unittest.TestCase):
     def test_default_price_loaders_end_by_2024(self):
         ensure_price_dataset(DATA_DIR)

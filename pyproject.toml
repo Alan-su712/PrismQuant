@@ -1,0 +1,6 @@
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "slow: 耗时较长的历史数据层全量扫描与封存校验测试",
+]
+addopts = "-m 'not slow'"
