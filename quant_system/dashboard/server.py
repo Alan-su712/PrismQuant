@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import secrets
+import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
@@ -164,9 +165,12 @@ def create_server(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT, **kwargs) 
     return DashboardServer((host, port), **kwargs)
 
 
-def serve(port: int = DEFAULT_PORT) -> int:
+def serve(port: int = DEFAULT_PORT, *, open_browser: bool = False) -> int:
     server = create_server(DEFAULT_HOST, port)
-    print(f"AI Quant 2.0 看板已启动：http://{DEFAULT_HOST}:{server.server_port}/", flush=True)
+    url = f"http://{DEFAULT_HOST}:{server.server_port}/"
+    print(f"AI Quant 2.0 看板已启动：{url}", flush=True)
+    if open_browser:
+        webbrowser.open(url)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

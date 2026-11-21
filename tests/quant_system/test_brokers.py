@@ -153,6 +153,13 @@ def test_schwab_client_and_live_broker_guards(tmp_path: Path):
     assert spec["orderLegCollection"][0]["quantity"] == 0.5
     assert spec["orderLegCollection"][0]["instrument"]["assetType"] == "EQUITY"
 
+    # 验证 LiveBroker 当日盈亏追踪与当日止损屏蔽记录
+    raw.cash = 42.0
+    lb.sync()
+    assert lb.daily_pnl() == -8.0
+    lb.mark_stopped_out("SPY")
+    assert "SPY" in lb.stopped_out_symbols()
+
     # 若远端突然出现未记录的持仓（例如网页手动改动），必须阻断停机
     raw.positions.append({"longQuantity": 1.0, "averagePrice": 400.0, "instrument": {"symbol": "QQQ"}})
     with pytest.raises(BrokerError) as exc_blk:

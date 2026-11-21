@@ -164,7 +164,11 @@ class TradingRunner:
         quotes: dict[str, Quote] = {}
         try:
             quotes = self.market.quotes(self.settings.universe)
+            prev_fill_count = len(self.broker.fills()) if hasattr(self.broker, "fills") else 0
             self.broker.sync(quotes if self.mode == "paper" else None)
+            if hasattr(self.broker, "fills"):
+                for fill in self.broker.fills()[prev_fill_count:]:
+                    self.journal.record("fill", fill, now=now)
 
             bar_start = now - timedelta(hours=3)
             for sym in self.settings.universe:

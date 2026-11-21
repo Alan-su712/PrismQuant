@@ -43,6 +43,8 @@ class LiveBroker:
                 "positions": {},
                 "pending_orders": {},
                 "orders_by_day": {},
+                "daily_equity": {},
+                "stopped_out_by_day": {},
                 "updated_at": self._clock().isoformat(),
             }
             self._save(data)
@@ -102,6 +104,44 @@ class LiveBroker:
         key = day_str or self._clock().astimezone(ET).date().isoformat()
         return int((self._ledger.get("orders_by_day") or {}).get(key, 0))
 
+    def daily_pnl(self, day_str: str | None = None) -> float:
+        key = day_str or self._clock().astimezone(ET).date().isoformat()
+        day_rec = (self._ledger.get("daily_equity") or {}).get(key)
+        if not isinstance(day_rec, dict):
+            return 0.0
+        start_eq = float(day_rec.get("start_equity", 0.0))
+        last_eq = float(day_rec.get("last_equity", start_eq))
+        return round(last_eq - start_eq, 4)
+
+    def mark_stopped_out(self, symbol: str, day_str: str | None = None) -> None:
+        key = day_str or self._clock().astimezone(ET).date().isoformat()
+        bucket = self._ledger.setdefault("stopped_out_by_day", {}).setdefault(key, [])
+        norm = symbol.strip().upper()
+        if norm not in bucket:
+            bucket.append(norm)
+            self._save()
+
+    def stopped_out_symbols(self, day_str: str | None = None) -> set[str]:
+        key = day_str or self._clock().astimezone(ET).date().isoformat()
+        return set((self._ledger.get("stopped_out_by_day") or {}).get(key, []))
+
+    def _update_daily_equity(self, cash_val: float, broker_positions: dict[str, Position]) -> None:
+        key = self._clock().astimezone(ET).date().isoformat()
+        pos_val = sum(
+            (p.market_value if p.market_value > 0 else p.quantity * p.avg_price)
+            for p in broker_positions.values()
+        )
+        equity = round(float(cash_val) + pos_val, 4)
+        daily = self._ledger.setdefault("daily_equity", {})
+        if key not in daily:
+            prev_eq = equity
+            if daily:
+                last_day = sorted(daily.keys())[-1]
+                prev_eq = float(daily[last_day].get("last_equity", equity))
+            daily[key] = {"start_equity": prev_eq, "last_equity": equity}
+        else:
+            daily[key]["last_equity"] = equity
+
     def sync(self, quotes: dict[str, Quote] | None = None) -> None:
         del quotes
         if self.is_blocked():
@@ -118,6 +158,7 @@ class LiveBroker:
         if not self._ledger.get("initialized"):
             self._ledger["positions"] = broker_qty_map
             self._ledger["initialized"] = True
+            self._update_daily_equity(cash_val, broker_positions)
             self._save()
             return
 
@@ -177,6 +218,7 @@ class LiveBroker:
 
         self._ledger["positions"] = expected_map
         self._ledger["pending_orders"] = pending
+        self._update_daily_equity(cash_val, broker_positions)
         self._save()
 
     def submit_limit(self, symbol: str, side: str, qty: float, limit_price: float) -> str:
