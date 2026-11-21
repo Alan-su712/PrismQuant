@@ -37,13 +37,23 @@ class LLMRiskFilter:
         self._client = client or DeepSeekClient(cap_usd=self._settings.llm_cost_cap_usd)
         self._headline_fetcher = headline_fetcher
         self._last_refresh_at: datetime | None = None
+        self._last_attempt_at: datetime | None = None
+        self._consecutive_failures = 0
         self._last_error: str = ""
         self._assessments: dict[str, RiskAssessment] = {}
 
+    def backoff_minutes(self) -> float:
+        if self._consecutive_failures <= 0:
+            return 0.0
+        return float(min(30, 5 * 2 ** (self._consecutive_failures - 1)))
+
     def needs_refresh(self, now: datetime) -> bool:
+        ref = now.astimezone(timezone.utc) if now.tzinfo else now.replace(tzinfo=timezone.utc)
+        if self._last_attempt_at is not None and self._consecutive_failures > 0:
+            if (ref - self._last_attempt_at) < timedelta(minutes=self.backoff_minutes()):
+                return False
         if self._last_refresh_at is None:
             return True
-        ref = now.astimezone(timezone.utc) if now.tzinfo else now.replace(tzinfo=timezone.utc)
         return (ref - self._last_refresh_at) >= timedelta(minutes=self._settings.llm_refresh_minutes)
 
     def is_fresh(self, now: datetime) -> bool:
@@ -103,10 +113,14 @@ class LLMRiskFilter:
             parsed = self._validate_response(payload, wanted)
         except (DeepSeekError, ValueError) as error:
             self._last_error = str(error)
+            self._last_attempt_at = ref
+            self._consecutive_failures += 1
             return {}
 
         self._assessments = parsed
         self._last_refresh_at = ref
+        self._last_attempt_at = ref
+        self._consecutive_failures = 0
         self._last_error = ""
         return dict(parsed)
 

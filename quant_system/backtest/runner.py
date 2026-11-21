@@ -167,7 +167,7 @@ def run_backtest(
                         llm_fresh=True,
                         llm_lights={s: "green" for s in bt_settings.universe},
                     )
-            broker.sync(last_quotes)
+            # 当前柱 t 产生的委托不在本柱撮合，统一在下一根柱 t+1 到达时由循环开头的 sync 撮合，避免同柱偷窥
             equity_curve.append((now.isoformat(), broker.mark_equity(last_quotes)))
 
         final_eq = equity_curve[-1][1] if equity_curve else bt_settings.capital_usd

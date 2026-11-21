@@ -46,7 +46,8 @@ def test_risk_gate_all_rules():
     # 正常放行（支持碎股）
     res = check_order(buy_intent, _state(), cfg)
     assert isinstance(res, Approved)
-    assert res.quantity == round(50.0 / res.limit_price, 4)
+    assert res.quantity == int(50.0 / res.limit_price * 10_000) / 10_000
+    assert res.notional_usd <= 50.0
 
     # 1. KILL_SWITCH
     assert isinstance(check_order(buy_intent, _state(kill_switch_active=True), cfg), Rejected)

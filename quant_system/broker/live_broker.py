@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Callable
 
 from quant_system.broker.base import BrokerError, OpenOrder, Position, Quote
-from quant_system.broker.schwab_client import SchwabClient
+from quant_system.broker.schwab_client import TERMINAL_ORDER_STATUSES, SchwabClient
 from quant_system.calendar import ET
 from quant_system.paths import LIVE_LEDGER_PATH
 
@@ -170,13 +170,30 @@ class LiveBroker:
         # 严格规则：只有存在未完成/刚完结的本系统委托才允许持仓按委托方向和数量变化；
         # 若远端持仓与账本不一致且无对应挂单能解释，直接阻断！
         resolved_ids = []
+        now_ts = self._clock()
         for oid, meta in pending.items():
             sym = str(meta["symbol"])
             side = str(meta["side"])
             qty = float(meta["quantity"])
             if oid in active_ids:
                 continue
-            # 订单已从 open_orders 消失：可能成交，也可能被撤单/拒绝
+            # 订单已从 open_orders 消失：可能成交，也可能被撤单/拒绝，也可能只是券商最终一致性延迟。
+            # 先给 15 秒宽限，并优先向券商查询该订单的终态，避免误判导致永久阻断。
+            try:
+                submitted = datetime.fromisoformat(str(meta.get("submitted_at")))
+                if submitted.tzinfo is None:
+                    submitted = submitted.replace(tzinfo=timezone.utc)
+                age_s = (now_ts - submitted).total_seconds()
+            except (TypeError, ValueError):
+                age_s = 999.0
+            status_known = False
+            try:
+                status, _filled = self._client.get_order_status(acct_hash, oid)
+                status_known = status in TERMINAL_ORDER_STATUSES
+            except (BrokerError, AttributeError):
+                status_known = False
+            if not status_known and age_s < 15.0:
+                continue
             prev_qty = expected_map.get(sym, 0.0)
             actual_qty = broker_qty_map.get(sym, 0.0)
             delta = round(actual_qty - prev_qty, 4)

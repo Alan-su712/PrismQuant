@@ -201,10 +201,18 @@ class DeepSeekClient:
         except DeepSeekError:
             raise
         except urllib.error.HTTPError as error:
+            # 401/403/429/5xx 等服务端拒绝：未产生模型计费，归还预留额度
+            if error.code in {401, 403, 408, 429} or error.code >= 500:
+                actual = 0.0
             raise DeepSeekError(f"DeepSeek 请求失败 HTTP {error.code}") from None
+        except urllib.error.URLError:
+            actual = 0.0
+            raise DeepSeekError("DeepSeek 网络连接失败") from None
         except json.JSONDecodeError:
             raise DeepSeekError("DeepSeek 返回非合法 JSON") from None
         except Exception as error:
+            if isinstance(error, (TimeoutError, ConnectionError, OSError)):
+                actual = 0.0
             raise DeepSeekError(f"DeepSeek 调用异常：{type(error).__name__}") from None
         finally:
             with self._ledger_lock():
