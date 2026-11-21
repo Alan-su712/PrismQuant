@@ -1,0 +1,281 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="aiq-csrf" content="__AIQ_CSRF_TOKEN__">
+  <title>AI Quant 2.0 交易监控看板</title>
+  <style>
+    :root {
+      --bg: #0f141b;
+      --card: #171e28;
+      --border: #263140;
+      --text: #e7edf5;
+      --muted: #93a3b8;
+      --green: #22c55e;
+      --yellow: #f59e0b;
+      --red: #ef4444;
+      --blue: #38bdf8;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 24px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    .wrap { max-width: 1180px; margin: 0 auto; }
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      margin-bottom: 20px;
+      padding-bottom: 16px;
+      border-bottom: 1px solid var(--border);
+    }
+    .title h1 { margin: 0; font-size: 22px; }
+    .title .sub { color: var(--muted); font-size: 13px; margin-top: 4px; }
+    .actions { display: flex; gap: 10px; align-items: center; }
+    .btn {
+      border: 0;
+      border-radius: 8px;
+      padding: 12px 20px;
+      font-size: 15px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .btn-kill { background: var(--red); color: #fff; }
+    .btn-kill:hover { opacity: 0.9; }
+    .btn-resume { background: #263140; color: var(--text); border: 1px solid #3a4a5e; }
+    .btn-resume:hover { background: #2f3d50; }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 14px;
+      margin-bottom: 18px;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px;
+      margin-bottom: 16px;
+    }
+    .metric-label { font-size: 12px; color: var(--muted); }
+    .metric-value { font-size: 24px; font-weight: 700; margin-top: 6px; }
+    .badge {
+      display: inline-block;
+      padding: 2px 9px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 700;
+    }
+    .badge-green { background: rgba(34, 197, 94, 0.16); color: var(--green); }
+    .badge-yellow { background: rgba(245, 158, 11, 0.16); color: var(--yellow); }
+    .badge-red { background: rgba(239, 68, 68, 0.18); color: var(--red); }
+    .badge-blue { background: rgba(56, 189, 248, 0.16); color: var(--blue); }
+    .badge-gray { background: rgba(147, 163, 184, 0.16); color: var(--muted); }
+    h2 { margin: 0 0 12px; font-size: 16px; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td {
+      text-align: left;
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    th { color: var(--muted); font-weight: 600; }
+    .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+    @media (max-width: 900px) { .two-col { grid-template-columns: 1fr; } }
+    .banner-stop {
+      background: rgba(239, 68, 68, 0.18);
+      border: 1px solid var(--red);
+      color: #fecaca;
+      padding: 12px 16px;
+      border-radius: 8px;
+      margin-bottom: 16px;
+      font-weight: 600;
+      display: none;
+    }
+    .empty { color: var(--muted); font-size: 13px; padding: 8px 0; }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <div class="topbar">
+    <div class="title">
+      <h1>AI Quant 2.0 本地监控看板</h1>
+      <div class="sub" id="updatedAt">正在连接本机服务…</div>
+    </div>
+    <div class="actions">
+      <button class="btn btn-resume" onclick="toggleKill('/api/resume')">解除停止</button>
+      <button class="btn btn-kill" onclick="toggleKill('/api/kill')">紧急停止 (KILL SWITCH)</button>
+    </div>
+  </div>
+
+  <div id="killBanner" class="banner-stop">紧急停止开关已激活：系统已禁止所有开新仓与自动下单。</div>
+
+  <div class="grid">
+    <div class="card">
+      <div class="metric-label">当前模式与交易状态</div>
+      <div class="metric-value" id="modeBadge">-</div>
+    </div>
+    <div class="card">
+      <div class="metric-label">账户总权益 (USD)</div>
+      <div class="metric-value" id="equityVal">-</div>
+    </div>
+    <div class="card">
+      <div class="metric-label">可用现金 (USD)</div>
+      <div class="metric-value" id="cashVal">-</div>
+    </div>
+    <div class="card">
+      <div class="metric-label">当日盈亏 (USD)</div>
+      <div class="metric-value" id="pnlVal">-</div>
+    </div>
+    <div class="card">
+      <div class="metric-label">7 天模拟验收</div>
+      <div class="metric-value" id="valBadge">-</div>
+    </div>
+  </div>
+
+  <div class="two-col">
+    <div class="card">
+      <h2>当前持仓与未成交订单</h2>
+      <div id="positionsBox" class="empty">暂无持仓</div>
+    </div>
+    <div class="card">
+      <h2>AI 风险灯与股票池信号</h2>
+      <div id="signalsBox" class="empty">等待策略运行数据…</div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>最近运行事件（最新 50 条）</h2>
+    <div id="eventsBox" class="empty">暂无日志</div>
+  </div>
+</div>
+
+<script>
+const CSRF = document.querySelector('meta[name="aiq-csrf"]').getAttribute('content');
+
+function lightBadge(light) {
+  if (light === 'green') return '<span class="badge badge-green">绿灯</span>';
+  if (light === 'yellow') return '<span class="badge badge-yellow">黄灯减半</span>';
+  if (light === 'red') return '<span class="badge badge-red">红灯禁买</span>';
+  return '<span class="badge badge-gray">未评估</span>';
+}
+
+function escapeHtml(text) {
+  return String(text ?? '')
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;');
+}
+
+async function toggleKill(endpoint) {
+  const res = await fetch(endpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-AIQ-Token': CSRF },
+    body: '{}',
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    alert(data.error || '操作失败');
+  }
+  await refresh();
+}
+
+async function refresh() {
+  try {
+    const res = await fetch('/api/status', { cache: 'no-store' });
+    const d = await res.json();
+    const s = d.status || {};
+    const kill = Boolean(d.kill_switch);
+    document.getElementById('killBanner').style.display = kill ? 'block' : 'none';
+    document.getElementById('updatedAt').textContent =
+      '最后刷新：' + (s.updated_et || '尚未运行') +
+      (s.safe_paused ? ' | 连续异常已安全暂停' : '');
+
+    const modeName = s.mode === 'live' ? '实盘' : (s.mode === 'paper' ? '模拟盘' : '未启动');
+    const sess = s.session_open ? '<span class="badge badge-green">交易中</span>' : '<span class="badge badge-gray">休市/盘外</span>';
+    document.getElementById('modeBadge').innerHTML = escapeHtml(modeName) + ' ' + sess;
+
+    const ledger = d.paper_ledger || {};
+    const eq = s.equity ?? ledger.cash ?? '-';
+    const cash = s.cash ?? ledger.cash ?? '-';
+    const pnl = Number(s.daily_pnl ?? 0);
+    document.getElementById('equityVal').textContent = typeof eq === 'number' ? '$' + eq.toFixed(2) : String(eq);
+    document.getElementById('cashVal').textContent = typeof cash === 'number' ? '$' + cash.toFixed(2) : String(cash);
+    const pnlEl = document.getElementById('pnlVal');
+    pnlEl.textContent = (pnl >= 0 ? '+$' : '-$') + Math.abs(pnl).toFixed(2);
+    pnlEl.style.color = pnl > 0 ? 'var(--green)' : (pnl < 0 ? 'var(--red)' : 'var(--text)');
+
+    const val = d.paper_validation || {};
+    document.getElementById('valBadge').innerHTML = val.pass
+      ? '<span class="badge badge-green">已通过</span>'
+      : '<span class="badge badge-yellow">未达标</span>';
+
+    const posMap = s.positions || ledger.positions || {};
+    const posKeys = Object.keys(posMap);
+    const orders = s.open_orders || ledger.open_orders || [];
+    let posHtml = '';
+    if (posKeys.length === 0) {
+      posHtml += '<div class="empty">当前空仓</div>';
+    } else {
+      posHtml += '<table><thead><tr><th>标的</th><th>股数</th><th>均价</th></tr></thead><tbody>';
+      for (const sym of posKeys) {
+        const p = posMap[sym];
+        posHtml += `<tr><td><b>${escapeHtml(sym)}</b></td><td>${escapeHtml(p.quantity)}</td><td>$${escapeHtml(p.avg_price)}</td></tr>`;
+      }
+      posHtml += '</tbody></table>';
+    }
+    if (orders.length > 0) {
+      posHtml += '<h2 style="margin-top:14px;">挂单</h2><table><thead><tr><th>标的</th><th>方向</th><th>数量</th><th>限价</th></tr></thead><tbody>';
+      for (const o of orders) {
+        posHtml += `<tr><td>${escapeHtml(o.symbol)}</td><td>${escapeHtml(o.side)}</td><td>${escapeHtml(o.quantity)}</td><td>$${escapeHtml(o.limit_price)}</td></tr>`;
+      }
+      posHtml += '</tbody></table>';
+    }
+    document.getElementById('positionsBox').innerHTML = posHtml;
+
+    const lights = ((s.llm || {}).lights) || {};
+    const signals = s.signals || {};
+    const syms = Array.from(new Set([...Object.keys(signals), ...Object.keys(lights)])).sort();
+    if (syms.length === 0) {
+      document.getElementById('signalsBox').innerHTML = '<div class="empty">暂无信号与风险评级</div>';
+    } else {
+      let sigHtml = '<table><thead><tr><th>标的</th><th>AI风险灯</th><th>策略信号</th><th>说明</th></tr></thead><tbody>';
+      for (const sym of syms) {
+        const l = lights[sym] || {};
+        const sg = signals[sym] || {};
+        const reason = l.reason || sg.reason || '';
+        sigHtml += `<tr><td><b>${escapeHtml(sym)}</b></td><td>${lightBadge(l.light)}</td><td>${escapeHtml(sg.action || 'HOLD')}</td><td>${escapeHtml(reason)}</td></tr>`;
+      }
+      sigHtml += '</tbody></table>';
+      document.getElementById('signalsBox').innerHTML = sigHtml;
+    }
+
+    const events = (d.events || []).slice().reverse();
+    if (events.length === 0) {
+      document.getElementById('eventsBox').innerHTML = '<div class="empty">暂无运行日志</div>';
+    } else {
+      let evHtml = '<table><thead><tr><th>时间</th><th>事件</th><th>详情</th></tr></thead><tbody>';
+      for (const ev of events) {
+        evHtml += `<tr><td>${escapeHtml(ev.time)}</td><td><span class="badge badge-blue">${escapeHtml(ev.event)}</span></td><td>${escapeHtml(JSON.stringify(ev.data))}</td></tr>`;
+      }
+      evHtml += '</tbody></table>';
+      document.getElementById('eventsBox').innerHTML = evHtml;
+    }
+  } catch (err) {
+    document.getElementById('updatedAt').textContent = '读取状态失败：' + err;
+  }
+}
+
+refresh();
+setInterval(refresh, 5000);
+</script>
+</body>
+</html>

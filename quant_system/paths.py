@@ -1,0 +1,24 @@
+"""统一推导项目与运行期目录路径，禁止硬编码绝对盘符。"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+RUNTIME = ROOT / ".runtime" / "quant_system"
+PAPER_DIR = RUNTIME / "paper"
+PAPER_LEDGER_PATH = PAPER_DIR / "ledger.json"
+LIVE_DIR = RUNTIME / "live"
+LIVE_LEDGER_PATH = LIVE_DIR / "ledger.json"
+LOGS_DIR = RUNTIME / "logs"
+CACHE_DIR = RUNTIME / "cache"
+BAR_CACHE_DIR = CACHE_DIR / "bars"
+LLM_DIR = RUNTIME / "llm"
+LLM_USAGE_PATH = LLM_DIR / "usage.json"
+LLM_LOCK_PATH = LLM_DIR / "usage.lock"
+STATUS_PATH = RUNTIME / "status.json"
+PAPER_VALIDATION_PATH = RUNTIME / "paper_validation.json"
+KILL_SWITCH_PATH = RUNTIME / "KILL_SWITCH"
+MINUTE_HISTORY_DIR = ROOT / "data_clean" / "pre2025" / "schwab" / "minute"
+DOCS_DIR = ROOT / "docs"
+BACKTEST_DIR = RUNTIME / "backtest"
