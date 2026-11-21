@@ -7838,3 +7838,7 @@ h1-pit-volmom-obs-K=8,2026-11-21,0.18541941559930514,否,观察项 K=8。不进�
 h1-pit-volmom-obs-K=12,2026-11-21,0.12661336754236382,否,观察项 K=12。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H1_report.md
 h1-pit-volmom-obs-SHY防御腿,2026-11-21,0.1435358604941451,否,观察项 SHY防御腿。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H1_report.md
 h1-pit-volmom-obs-退市处理0%,2026-11-21,0.426486902582352,否,观察项 退市处理0%。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H1_report.md
+h2-etf-dualmom-main,2026-11-21,0.4493039893932043,否,主结果。top_k=2；每边5bps；执行t+1；SHY防御腿,登记在先，已运行,docs/research/H2_report.md
+h2-etf-dualmom-obs-top_k=3,2026-11-21,0.5652791761705881,否,观察项 top_k=3。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H2_report.md
+h2-etf-dualmom-obs-12-1动量口径,2026-11-21,0.5911635665639966,否,观察项 12-1动量口径。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H2_report.md
+h2-etf-dualmom-obs-防御腿0%现金,2026-11-21,0.45020206617034086,否,观察项 防御腿0%现金。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H2_report.md
