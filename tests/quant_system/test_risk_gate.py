@@ -1,0 +1,114 @@
+"""硬风控闸门全规则拒绝/放行测试。"""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+
+from quant_system.broker.base import OpenOrder, Position, Quote
+from quant_system.calendar import ET
+from quant_system.config import Settings
+from quant_system.risk.gate import Approved, OrderIntent, Rejected, RiskState, check_order
+
+
+def _now() -> datetime:
+    return datetime(2026, 11, 19, 10, 30, tzinfo=ET)
+
+
+def _quote(sym: str = "SPY", bid: float = 99.98, ask: float = 100.02, age_s: float = 2.0) -> Quote:
+    return Quote(
+        symbol=sym,
+        bid=bid,
+        ask=ask,
+        last=(bid + ask) / 2,
+        timestamp=_now() - timedelta(seconds=age_s),
+    )
+
+
+def _state(**overrides) -> RiskState:
+    base = RiskState(
+        now=_now(),
+        kill_switch_active=False,
+        cash=100.0,
+        positions={},
+        open_orders=[],
+        orders_today=0,
+        daily_pnl=0.0,
+        llm_fresh=True,
+        llm_lights={"SPY": "green", "QQQ": "green"},
+    )
+    return RiskState(**{**base.__dict__, **overrides})
+
+
+def test_risk_gate_all_rules():
+    cfg = Settings()
+    buy_intent = OrderIntent(symbol="SPY", side="BUY", quote=_quote(), desired_notional=50.0, reason="trend")
+
+    # 正常放行（支持碎股）
+    res = check_order(buy_intent, _state(), cfg)
+    assert isinstance(res, Approved)
+    assert res.quantity == round(50.0 / res.limit_price, 4)
+
+    # 1. KILL_SWITCH
+    assert isinstance(check_order(buy_intent, _state(kill_switch_active=True), cfg), Rejected)
+
+    # 2. 非交易时段（周末/夜盘）
+    night = datetime(2026, 11, 19, 20, 0, tzinfo=ET)
+    night_q = Quote("SPY", 99.98, 100.02, 100.0, night)
+    assert isinstance(
+        check_order(OrderIntent("SPY", "BUY", night_q, desired_notional=50.0), _state(now=night), cfg),
+        Rejected,
+    )
+
+    # 3. 当日亏损线禁止 BUY，但允许 SELL 止损
+    loss_state = _state(daily_pnl=-5.0, positions={"SPY": Position("SPY", 0.5, 100.0)})
+    assert isinstance(check_order(buy_intent, loss_state, cfg), Rejected)
+    sell_intent = OrderIntent("SPY", "SELL", _quote(), desired_quantity=0.5, reason="stop")
+    assert isinstance(check_order(sell_intent, loss_state, cfg), Approved)
+
+    # 4. 每日下单次数上限
+    assert isinstance(check_order(buy_intent, _state(orders_today=8), cfg), Rejected)
+
+    # 5. 最大持仓数上限
+    full_pos = {
+        "QQQ": Position("QQQ", 0.1, 400.0),
+        "IWM": Position("IWM", 0.2, 200.0),
+    }
+    assert isinstance(check_order(buy_intent, _state(positions=full_pos), cfg), Rejected)
+
+    # 6. 报价过期与点差过大
+    assert isinstance(
+        check_order(OrderIntent("SPY", "BUY", _quote(age_s=20.0), desired_notional=50.0), _state(), cfg),
+        Rejected,
+    )
+    assert isinstance(
+        check_order(OrderIntent("SPY", "BUY", _quote(bid=99.0, ask=101.0), desired_notional=50.0), _state(), cfg),
+        Rejected,
+    )
+
+    # 7. 金额超过单笔上限或低于 $1
+    assert isinstance(
+        check_order(OrderIntent("SPY", "BUY", _quote(), desired_notional=80.0), _state(), cfg),
+        Rejected,
+    )
+    assert isinstance(
+        check_order(OrderIntent("SPY", "BUY", _quote(), desired_notional=0.5), _state(), cfg),
+        Rejected,
+    )
+
+    # 8. 严禁裸卖空或超额卖出
+    assert isinstance(check_order(sell_intent, _state(), cfg), Rejected)
+    over_sell = OrderIntent("SPY", "SELL", _quote(), desired_quantity=1.0)
+    assert isinstance(
+        check_order(over_sell, _state(positions={"SPY": Position("SPY", 0.5, 100.0)}), cfg),
+        Rejected,
+    )
+
+    # 9. LLM 红灯 / 过期禁止 BUY，但绝不阻拦 SELL
+    red_state = _state(llm_lights={"SPY": "red"}, positions={"SPY": Position("SPY", 0.5, 100.0)})
+    assert isinstance(check_order(OrderIntent("QQQ", "BUY", _quote("QQQ"), desired_notional=50.0), _state(llm_lights={"QQQ": "red"}), cfg), Rejected)
+    assert isinstance(check_order(OrderIntent("QQQ", "BUY", _quote("QQQ"), desired_notional=50.0), _state(llm_fresh=False), cfg), Rejected)
+    assert isinstance(check_order(sell_intent, red_state, cfg), Approved)
+
+    # 10. 已有同向挂单拦截
+    dup_order = [OpenOrder("O1", "SPY", "BUY", 0.2, 0.0, 100.0, "WORKING", _now())]
+    assert isinstance(check_order(buy_intent, _state(open_orders=dup_order), cfg), Rejected)
