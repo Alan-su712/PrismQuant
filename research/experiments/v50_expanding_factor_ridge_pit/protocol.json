@@ -1,0 +1,44 @@
+{
+  "version": "v50-expanding-factor-ridge-pit",
+  "mcap_mode": "v2",
+  "stage": "exploratory_walk_forward",
+  "data_end": "2024-12-31",
+  "signal_start": "2010-01-01",
+  "universe": "按信号日有效的历史标普500成分股；只纳入有点时证券映射、足够复权日线与点时财报数据的股票",
+  "factors": [
+    "free_cash_flow_asset",
+    "fcf_margin",
+    "roa",
+    "revenue_growth",
+    "net_income_growth",
+    "momentum_12_1"
+  ],
+  "factor_processing": "每个信号日内按历史成分股计算百分位排名；缺失值填横截面中性值0.5",
+  "learner": {
+    "type": "逐月扩展窗口岭回归",
+    "label": "信号后下一交易日收盘买入，到再下一月信号后的下一交易日收盘；当月有效股票收益的横截面百分位排名",
+    "minimum_matured_months": 36,
+    "sample_weighting": "每个历史月份内样本权重合计1；各历史月份权重相同；岭惩罚作用于未归一化的月份权重总和",
+    "ridge_alpha": 0.5,
+    "feature_selection_or_parameter_search": false
+  },
+  "baseline": "同一股票池、相同特征的等权因子排名",
+  "portfolio": {
+    "initial_balance_usd": 100000,
+    "positions": 50,
+    "max_weight_per_stock": 0.0199,
+    "long_only": true,
+    "leverage": false,
+    "rebalance": "月末收盘形成信号，下一交易日收盘执行",
+    "cost_bps_each_side": [5, 10]
+  },
+  "reporting_periods": {
+    "2013_2014": ["2013-01-01", "2014-12-31"],
+    "2015_2018": ["2015-01-01", "2018-12-31"],
+    "2019_2020": ["2019-01-01", "2020-12-31"],
+    "previously_exposed_2021_2024": ["2021-01-01", "2024-12-31"]
+  },
+  "selection_rule": "固定岭回归协议和等权基准均完整报告，不按结果调参或选择参数。",
+  "fresh_holdout": false,
+  "orders_sent": false
+}

@@ -1,0 +1,2915 @@
+{
+  "version": "v42-wiki-point-in-time-dynamic-factor-ic",
+  "research_status": "探索性研究；不能作为实盘验收或收益保证",
+  "data": {
+    "source": "Nasdaq Data Link WIKI/PRICES archived table; local archived CSV converted to Parquet",
+    "rows_used": 12948075,
+    "symbols": 3199,
+    "start": "1996-01-02",
+    "end": "2018-03-27",
+    "signal_months": 218,
+    "calendar_source": "Yahoo Finance SPY observed trading dates, independent of the WIKI stock universe",
+    "raw_archive": "Nasdaq Data Link WIKI/PRICES; 2018-03-27为末次价格日期",
+    "invalid_rows_excluded_before_parquet": 1,
+    "unique_ticker_day_duplicates": 0,
+    "cik_map": {
+      "matched_symbol_days": 164324,
+      "ambiguous_symbol_days": 0
+    },
+    "sec_fundamentals": {
+      "mapped_ciks": 923,
+      "sec_files_found": 835
+    },
+    "finsaber_symbol_overlap_for_cik_bridge": 742,
+    "finsaber_symbols_with_cik": 1018,
+    "wiki_symbols_total": 3199,
+    "return_basis": "Nasdaq WIKI adj_close; includes its historical split and dividend adjustments",
+    "data_end": "2018-03-27",
+    "benchmarks": {
+      "SPY": {
+        "source": "Yahoo Finance SPY dividend-adjusted close",
+        "rows": 5598,
+        "start": "1996-01-02",
+        "end": "2018-03-27"
+      },
+      "QQQ": {
+        "source": "Yahoo Finance QQQ dividend-adjusted close",
+        "rows": 4794,
+        "start": "1999-03-10",
+        "end": "2018-03-27"
+      },
+      "NASDAQ100_TOTAL_RETURN": {
+        "source": "FRED series NASDAQXNDX, source Nasdaq, Inc.",
+        "rows": 4798,
+        "start": "1999-03-04",
+        "end": "2018-03-27"
+      }
+    }
+  },
+  "method": {
+    "universe": "signal-date price history plus trailing 20-session average dollar volume >= $5m and close >= $5; SEC-factor models also require same-date CIK and filed-date fundamentals",
+    "financial_features": "growth: revenue growth, net income growth, revenue growth acceleration; quality: operating margin, FCF margin, ROA",
+    "momentum": "adj_close at signal date minus 21 sessions divided by adj_close 252 sessions earlier, minus 1",
+    "rebalance": "month-end signal after close; target weights applied at next observed SPY session close",
+    "forward_label": "next-session close to the 22nd session close after signal, a 21-session forward total return",
+    "weight_learning": "each group uses its last 36 matured monthly cross-sectional rank correlations; minimum 24 observations per group; learned weights shrink 50% toward equal thirds; otherwise equal thirds",
+    "no_lookahead_audits": {
+      "sec_filing_date": "SEC helper accepts filed < signal_date; same-day filings are excluded",
+      "price_execution": "signals use month-end data and execute at the next market close",
+      "dynamic_labels": "training labels are admitted only when label end date is on or before the current signal date",
+      "future_holdout": "data after 2018-03-27 is absent from this run"
+    },
+    "portfolio": {
+      "initial_balance_usd": 100000,
+      "positions": 50,
+      "per_stock_close_weight_cap": 0.0199,
+      "long_only": true,
+      "leverage": false,
+      "rebalance_cost_each_way_bps": [
+        5,
+        10
+      ],
+      "stale_quote_policy": "after six missing market sessions, position is valued at zero"
+    },
+    "windows": {
+      "development": [
+        "2001-01-01",
+        "2010-12-31"
+      ],
+      "historical_validation": [
+        "2011-01-01",
+        "2018-03-27"
+      ]
+    }
+  },
+  "signal_coverage": {
+    "momentum_all": 218,
+    "momentum_financial_universe": 97,
+    "equal_growth_quality_momentum": 97,
+    "dynamic_growth_quality_momentum": 0,
+    "walkforward_dynamic_growth_quality_momentum": 97
+  },
+  "dynamic_factor_weight_history": [
+    {
+      "date": "2010-02-26",
+      "weights": {
+        "quality": 0.3333333333333333,
+        "growth": 0.3333333333333333,
+        "momentum": 0.3333333333333333
+      },
+      "ic_mean": {
+        "quality": 0.0,
+        "growth": 0.0,
+        "momentum": 0.0
+      },
+      "matured_months": {
+        "quality": 0,
+        "growth": 0,
+        "momentum": 0
+      },
+      "latest_training_signal": null,
+      "latest_training_label_end": null
+    },
+    {
+      "date": "2010-03-31",
+      "weights": {
+        "quality": 0.3333333333333333,
+        "growth": 0.3333333333333333,
+        "momentum": 0.3333333333333333
+      },
+      "ic_mean": {
+        "quality": -0.13839416037647925,
+        "growth": -0.026824732501455197,
+        "momentum": 0.294173819596534
+      },
+      "matured_months": {
+        "quality": 1,
+        "growth": 1,
+        "momentum": 1
+      },
+      "latest_training_signal": "2010-02-26",
+      "latest_training_label_end": "2010-03-30"
+    },
+    {
+      "date": "2010-04-30",
+      "weights": {
+        "quality": 0.3333333333333333,
+        "growth": 0.3333333333333333,
+        "momentum": 0.3333333333333333
+      },
+      "ic_mean": {
+        "quality": -0.13839416037647925,
+        "growth": -0.026824732501455197,
+        "momentum": 0.294173819596534
+      },
+      "matured_months": {
+        "quality": 1,
+        "growth": 1,
+        "momentum": 1
+      },
+      "latest_training_signal": "2010-02-26",
+      "latest_training_label_end": "2010-03-30"
+    },
+    {
+      "date": "2010-05-28",
+      "weights": {
+        "quality": 0.3333333333333333,
+        "growth": 0.3333333333333333,
+        "momentum": 0.3333333333333333
+      },
+      "ic_mean": {
+        "quality": -0.09079002680738679,
+        "growth": -0.08933473944779444,
+        "momentum": 0.21747116518239512
+      },
+      "matured_months": {
+        "quality": 2,
+        "growth": 2,
+        "momentum": 2
+      },
+      "latest_training_signal": "2010-03-31",
+      "latest_training_label_end": "2010-05-03"
+    },
+    {
+      "date": "2010-06-30",
+      "weights": {
+        "quality": 0.3333333333333333,
+        "growth": 0.3333333333333333,
+        "momentum": 0.3333333333333333
+      },
+      "ic_mean": {
+        "quality": 0.093099434696036,
+        "growth": 0.08784457571990242,
+        "momentum": 0.02748216653186898
+      },
+      "matured_months": {
+        "quality": 4,
+        "growth": 4,
+        "momentum": 4
+      },
+      "latest_training_signal": "2010-05-28",
+      "latest_training_label_end": "2010-06-30"
+    },
+    {
+      "date": "2010-07-30",
+      "weights": {
+        "quality": 0.3333333333333333,
+        "growth": 0.3333333333333333,
+        "momentum": 0.3333333333333333
+      },
+      "ic_mean": {
+        "quality": 0.093099434696036,
+        "growth": 0.08784457571990242,
+        "momentum": 0.02748216653186898
+      },
+      "matured_months": {
+        "quality": 4,
+        "growth": 4,
+        "momentum": 4
+      },
+      "latest_training_signal": "2010-05-28",
+      "latest_training_label_end": "2010-06-30"
+    },
+    {
+      "date": "2010-08-31",
+      "weights": {
+        "quality": 0.3333333333333333,
+        "growth": 0.3333333333333333,
+        "momentum": 0.3333333333333333
+      },
+      "ic_mean": {
+        "quality": 0.06252143339863625,
+        "growth": 0.037226374331686345,
+        "momentum": 0.03711632274096028
+      },
+      "matured_months": {
+        "quality": 6,
+        "growth": 6,
+        "momentum": 6
+      },
+      "latest_training_signal": "2010-07-30",
+      "latest_training_label_end": "2010-08-31"
+    },
+    {
+      "date": "2010-09-30",
+      "weights": {
+        "quality": 0.3333333333333333,
+        "growth": 0.3333333333333333,
+        "momentum": 0.3333333333333333
+      },
+      "ic_mean": {
+        "quality": 0.06252143339863625,
+        "growth": 0.037226374331686345,
+        "momentum": 0.03711632274096028
+      },
+      "matured_months": {
+        "quality": 6,
+        "growth": 6,
+        "momentum": 6
+      },
+      "latest_training_signal": "2010-07-30",
+      "latest_training_label_end": "2010-08-31"
+    },
+    {
+      "date": "2010-10-29",
+      "weights": {
+        "quality": 0.3333333333333333,
+        "growth": 0.3333333333333333,
+        "momentum": 0.3333333333333333
+      },
+      "ic_mean": {
+        "quality": 0.0635604543155802,
+        "growth": 0.018376040651840488,
+        "momentum": 0.03036656887355318
+      },
+      "matured_months": {
+        "quality": 7,
+        "growth": 7,
+        "momentum": 7
+      },
+      "latest_training_signal": "2010-08-31",
+      "latest_training_label_end": "2010-10-01"
+    },
+    {
+      "date": "2010-11-30",
+      "weights": {
+        "quality": 0.3333333333333333,
+        "growth": 0.3333333333333333,
+        "momentum": 0.3333333333333333
+      },
+      "ic_mean": {
+        "quality": 0.07191421271360784,
+        "growth": 0.0015713692738469134,
+        "momentum": 0.05055184796497145
+      },
+      "matured_months": {
+        "quality": 8,
+        "growth": 8,
+        "momentum": 8
+      },
+      "latest_training_signal": "2010-09-30",
+      "latest_training_label_end": "2010-11-01"
+    },
+    {
+      "date": "2010-12-31",
+      "weights": {
+        "quality": 0.3333333333333333,
+        "growth": 0.3333333333333333,
+        "momentum": 0.3333333333333333
+      },
+      "ic_mean": {
+        "quality": 0.016616610129043318,
+        "growth": -0.05154616229434879,
+        "momentum": 0.025795238026527695
+      },
+      "matured_months": {
+        "quality": 10,
+        "growth": 10,
+        "momentum": 10
+      },
+      "latest_training_signal": "2010-11-30",
+      "latest_training_label_end": "2010-12-31"
+    },
+    {
+      "date": "2011-01-31",
+      "weights": {
+        "quality": 0.3333333333333333,
+        "growth": 0.3333333333333333,
+        "momentum": 0.3333333333333333
+      },
+      "ic_mean": {
+        "quality": 0.016616610129043318,
+        "growth": -0.05154616229434879,
+        "momentum": 0.025795238026527695
+      },
+      "matured_months": {
+        "quality": 10,
+        "growth": 10,
+        "momentum": 10
+      },
+      "latest_training_signal": "2010-11-30",
+      "latest_training_label_end": "2010-12-31"
+    },
+    {
+      "date": "2011-02-28",
+      "weights": {
+        "quality": 0.3333333333333333,
+        "growth": 0.3333333333333333,
+        "momentum": 0.3333333333333333
+      },
+      "ic_mean": {
+        "quality": 0.01760069606561599,
+        "growth": -0.0576925698468864,
+        "momentum": 0.012193091198063733
+      },
+      "matured_months": {
+        "quality": 11,
+        "growth": 11,
+        "momentum": 11
+      },
+      "latest_training_signal": "2010-12-31",
+      "latest_training_label_end": "2011-02-02"
+    },
+    {
+      "date": "2011-03-31",
+      "weights": {
+        "quality": 0.3333333333333333,
+        "growth": 0.3333333333333333,
+        "momentum": 0.3333333333333333
+      },
+      "ic_mean": {
+        "quality": 0.02010657536742409,
+        "growth": -0.047455051328020706,
+        "momentum": 0.025070857598823548
+      },
+      "matured_months": {
+        "quality": 13,
+        "growth": 13,
+        "momentum": 13
+      },
+      "latest_training_signal": "2011-02-28",
+      "latest_training_label_end": "2011-03-30"
+    },
+    {
+      "date": "2011-04-29",
+      "weights": {
+        "quality": 0.3333333333333333,
+        "growth": 0.3333333333333333,
+        "momentum": 0.3333333333333333
+      },
+      "ic_mean": {
+        "quality": 0.02010657536742409,
+        "growth": -0.047455051328020706,
+        "momentum": 0.025070857598823548
+      },
+      "matured_months": {
+        "quality": 13,
+        "growth": 13,
+        "momentum": 13
+      },
+      "latest_training_signal": "2011-02-28",
+      "latest_training_label_end": "2011-03-30"
+    },
+    {
+      "date": "2011-05-31",
+      "weights": {
+        "quality": 0.3333333333333333,
+        "growth": 0.3333333333333333,
+        "momentum": 0.3333333333333333
+      },
+      "ic_mean": {
+        "quality": 0.02465203971610876,
+        "growth": -0.04897639104500279,
+        "momentum": 0.013206526681331867
+      },
+      "matured_months": {
+        "quality": 14,
+        "growth": 14,
+        "momentum": 14
+      },
+      "latest_training_signal": "2011-03-31",
+      "latest_training_label_end": "2011-05-03"
+    },
+    {
+      "date": "2011-06-30",
+      "weights": {
+        "quality": 0.3333333333333333,
+        "growth": 0.3333333333333333,
+        "momentum": 0.3333333333333333
+      },
+      "ic_mean": {
+        "quality": 0.035319103956736465,
+        "growth": -0.04601562701983576,
+        "momentum": 0.025202375007036905
+      },
+      "matured_months": {
+        "quality": 16,
+        "growth": 16,
+        "momentum": 16
+      },
+      "latest_training_signal": "2011-05-31",
+      "latest_training_label_end": "2011-06-30"
+    },
+    {
+      "date": "2011-07-29",
+      "weights": {
+        "quality": 0.3333333333333333,
+        "growth": 0.3333333333333333,
+        "momentum": 0.3333333333333333
+      },
+      "ic_mean": {
+        "quality": 0.035319103956736465,
+        "growth": -0.04601562701983576,
+        "momentum": 0.025202375007036905
+      },
+      "matured_months": {
+        "quality": 16,
+        "growth": 16,
+        "momentum": 16
+      },
+      "latest_training_signal": "2011-05-31",
+      "latest_training_label_end": "2011-06-30"
+    },
+    {
+      "date": "2011-08-31",
+      "weights": {
+        "quality": 0.3333333333333333,
+        "growth": 0.3333333333333333,
+        "momentum": 0.3333333333333333
+      },
+      "ic_mean": {
+        "quality": 0.05133735328872691,
+        "growth": -0.056422204331227924,
+        "momentum": 0.022894271504377745
+      },
+      "matured_months": {
+        "quality": 18,
+        "growth": 18,
+        "momentum": 18
+      },
+      "latest_training_signal": "2011-07-29",
+      "latest_training_label_end": "2011-08-30"
+    },
+    {
+      "date": "2011-09-30",
+      "weights": {
+        "quality": 0.3333333333333333,
+        "growth": 0.3333333333333333,
+        "momentum": 0.3333333333333333
+      },
+      "ic_mean": {
+        "quality": 0.05133735328872691,
+        "growth": -0.056422204331227924,
+        "momentum": 0.022894271504377745
+      },
+      "matured_months": {
+        "quality": 18,
+        "growth": 18,
+        "momentum": 18
+      },
+      "latest_training_signal": "2011-07-29",
+      "latest_training_label_end": "2011-08-30"
+    },
+    {
+      "date": "2011-10-31",
+      "weights": {
+        "quality": 0.3333333333333333,
+        "growth": 0.3333333333333333,
+        "momentum": 0.3333333333333333
+      },
+      "ic_mean": {
+        "quality": 0.062119000637273894,
+        "growth": -0.06108683304628109,
+        "momentum": 0.021321966557801744
+      },
+      "matured_months": {
+        "quality": 19,
+        "growth": 19,
+        "momentum": 19
+      },
+      "latest_training_signal": "2011-08-31",
+      "latest_training_label_end": "2011-10-03"
+    },
+    {
+      "date": "2011-11-30",
+      "weights": {
+        "quality": 0.3333333333333333,
+        "growth": 0.3333333333333333,
+        "momentum": 0.3333333333333333
+      },
+      "ic_mean": {
+        "quality": 0.04980918012039977,
+        "growth": -0.045130999657726836,
+        "momentum": 0.014551654163799704
+      },
+      "matured_months": {
+        "quality": 20,
+        "growth": 20,
+        "momentum": 20
+      },
+      "latest_training_signal": "2011-09-30",
+      "latest_training_label_end": "2011-11-01"
+    },
+    {
+      "date": "2011-12-30",
+      "weights": {
+        "quality": 0.3333333333333333,
+        "growth": 0.3333333333333333,
+        "momentum": 0.3333333333333333
+      },
+      "ic_mean": {
+        "quality": 0.0467966973040522,
+        "growth": -0.043014228391251304,
+        "momentum": 0.013682842093386847
+      },
+      "matured_months": {
+        "quality": 21,
+        "growth": 21,
+        "momentum": 21
+      },
+      "latest_training_signal": "2011-10-31",
+      "latest_training_label_end": "2011-12-01"
+    },
+    {
+      "date": "2012-01-31",
+      "weights": {
+        "quality": 0.3333333333333333,
+        "growth": 0.3333333333333333,
+        "momentum": 0.3333333333333333
+      },
+      "ic_mean": {
+        "quality": 0.038724885151589866,
+        "growth": -0.05015192371743185,
+        "momentum": 0.00803697612503098
+      },
+      "matured_months": {
+        "quality": 22,
+        "growth": 22,
+        "momentum": 22
+      },
+      "latest_training_signal": "2011-11-30",
+      "latest_training_label_end": "2012-01-03"
+    },
+    {
+      "date": "2012-02-29",
+      "weights": {
+        "quality": 0.3333333333333333,
+        "growth": 0.3333333333333333,
+        "momentum": 0.3333333333333333
+      },
+      "ic_mean": {
+        "quality": 0.03686913529835168,
+        "growth": -0.040673799880354744,
+        "momentum": -0.003905830595892185
+      },
+      "matured_months": {
+        "quality": 23,
+        "growth": 23,
+        "momentum": 23
+      },
+      "latest_training_signal": "2011-12-30",
+      "latest_training_label_end": "2012-02-02"
+    },
+    {
+      "date": "2012-03-30",
+      "weights": {
+        "quality": 0.628437115631973,
+        "growth": 0.16666666666666666,
+        "momentum": 0.20489621770136038
+      },
+      "ic_mean": {
+        "quality": 0.03802737611336277,
+        "growth": -0.03775903133208305,
+        "momentum": 0.00314825151565842
+      },
+      "matured_months": {
+        "quality": 25,
+        "growth": 25,
+        "momentum": 25
+      },
+      "latest_training_signal": "2012-02-29",
+      "latest_training_label_end": "2012-03-30"
+    },
+    {
+      "date": "2012-04-30",
+      "weights": {
+        "quality": 0.628437115631973,
+        "growth": 0.16666666666666666,
+        "momentum": 0.20489621770136038
+      },
+      "ic_mean": {
+        "quality": 0.03802737611336277,
+        "growth": -0.03775903133208305,
+        "momentum": 0.00314825151565842
+      },
+      "matured_months": {
+        "quality": 25,
+        "growth": 25,
+        "momentum": 25
+      },
+      "latest_training_signal": "2012-02-29",
+      "latest_training_label_end": "2012-03-30"
+    },
+    {
+      "date": "2012-05-31",
+      "weights": {
+        "quality": 0.4600975146690631,
+        "growth": 0.16666666666666666,
+        "momentum": 0.37323581866427014
+      },
+      "ic_mean": {
+        "quality": 0.04076075068822087,
+        "growth": -0.03670933093752017,
+        "momentum": 0.028694712099195354
+      },
+      "matured_months": {
+        "quality": 27,
+        "growth": 27,
+        "momentum": 27
+      },
+      "latest_training_signal": "2012-04-30",
+      "latest_training_label_end": "2012-05-31"
+    },
+    {
+      "date": "2012-06-29",
+      "weights": {
+        "quality": 0.4600975146690631,
+        "growth": 0.16666666666666666,
+        "momentum": 0.37323581866427014
+      },
+      "ic_mean": {
+        "quality": 0.04076075068822087,
+        "growth": -0.03670933093752017,
+        "momentum": 0.028694712099195354
+      },
+      "matured_months": {
+        "quality": 27,
+        "growth": 27,
+        "momentum": 27
+      },
+      "latest_training_signal": "2012-04-30",
+      "latest_training_label_end": "2012-05-31"
+    },
+    {
+      "date": "2012-07-31",
+      "weights": {
+        "quality": 0.4544157236863574,
+        "growth": 0.16666666666666666,
+        "momentum": 0.37891760964697585
+      },
+      "ic_mean": {
+        "quality": 0.03761597624932852,
+        "growth": -0.03655908216644579,
+        "momentum": 0.02774649033688595
+      },
+      "matured_months": {
+        "quality": 28,
+        "growth": 28,
+        "momentum": 28
+      },
+      "latest_training_signal": "2012-05-31",
+      "latest_training_label_end": "2012-07-02"
+    },
+    {
+      "date": "2012-08-31",
+      "weights": {
+        "quality": 0.4637367867058034,
+        "growth": 0.16666666666666666,
+        "momentum": 0.36959654662752994
+      },
+      "ic_mean": {
+        "quality": 0.03726929663541021,
+        "growth": -0.03157971177169321,
+        "momentum": 0.025458817236325298
+      },
+      "matured_months": {
+        "quality": 30,
+        "growth": 30,
+        "momentum": 30
+      },
+      "latest_training_signal": "2012-07-31",
+      "latest_training_label_end": "2012-08-30"
+    },
+    {
+      "date": "2012-09-28",
+      "weights": {
+        "quality": 0.4637367867058034,
+        "growth": 0.16666666666666666,
+        "momentum": 0.36959654662752994
+      },
+      "ic_mean": {
+        "quality": 0.03726929663541021,
+        "growth": -0.03157971177169321,
+        "momentum": 0.025458817236325298
+      },
+      "matured_months": {
+        "quality": 30,
+        "growth": 30,
+        "momentum": 30
+      },
+      "latest_training_signal": "2012-07-31",
+      "latest_training_label_end": "2012-08-30"
+    },
+    {
+      "date": "2012-10-31",
+      "weights": {
+        "quality": 0.4678061451959965,
+        "growth": 0.16666666666666666,
+        "momentum": 0.36552718813733687
+      },
+      "ic_mean": {
+        "quality": 0.03499061984552515,
+        "growth": -0.029911980321672155,
+        "momentum": 0.023106412161716636
+      },
+      "matured_months": {
+        "quality": 31,
+        "growth": 31,
+        "momentum": 31
+      },
+      "latest_training_signal": "2012-08-31",
+      "latest_training_label_end": "2012-10-03"
+    },
+    {
+      "date": "2012-11-30",
+      "weights": {
+        "quality": 0.4402047665532278,
+        "growth": 0.16666666666666666,
+        "momentum": 0.39312856678010555
+      },
+      "ic_mean": {
+        "quality": 0.02893471018680768,
+        "growth": -0.030668123392132776,
+        "momentum": 0.02395501559327045
+      },
+      "matured_months": {
+        "quality": 32,
+        "growth": 32,
+        "momentum": 32
+      },
+      "latest_training_signal": "2012-09-28",
+      "latest_training_label_end": "2012-11-01"
+    },
+    {
+      "date": "2012-12-31",
+      "weights": {
+        "quality": 0.43129821006393443,
+        "growth": 0.16666666666666666,
+        "momentum": 0.40203512326939894
+      },
+      "ic_mean": {
+        "quality": 0.028960787720920228,
+        "growth": -0.02910684983598096,
+        "momentum": 0.025758289508365288
+      },
+      "matured_months": {
+        "quality": 33,
+        "growth": 33,
+        "momentum": 33
+      },
+      "latest_training_signal": "2012-10-31",
+      "latest_training_label_end": "2012-12-03"
+    },
+    {
+      "date": "2013-01-31",
+      "weights": {
+        "quality": 0.43065517209062487,
+        "growth": 0.16666666666666666,
+        "momentum": 0.4026781612427085
+      },
+      "ic_mean": {
+        "quality": 0.024320041165137567,
+        "growth": -0.03161829992374738,
+        "momentum": 0.021742648432048223
+      },
+      "matured_months": {
+        "quality": 34,
+        "growth": 34,
+        "momentum": 34
+      },
+      "latest_training_signal": "2012-11-30",
+      "latest_training_label_end": "2013-01-03"
+    },
+    {
+      "date": "2013-02-28",
+      "weights": {
+        "quality": 0.4219942970818128,
+        "growth": 0.16666666666666666,
+        "momentum": 0.41133903625152046
+      },
+      "ic_mean": {
+        "quality": 0.02004400947500867,
+        "growth": -0.03132570640499458,
+        "momentum": 0.019207538511432143
+      },
+      "matured_months": {
+        "quality": 35,
+        "growth": 35,
+        "momentum": 35
+      },
+      "latest_training_signal": "2012-12-31",
+      "latest_training_label_end": "2013-02-01"
+    },
+    {
+      "date": "2013-03-28",
+      "weights": {
+        "quality": 0.3971652892931523,
+        "growth": 0.16666666666666666,
+        "momentum": 0.43616804404018095
+      },
+      "ic_mean": {
+        "quality": 0.018808739532505264,
+        "growth": -0.03191190542087624,
+        "momentum": 0.021991373106311052
+      },
+      "matured_months": {
+        "quality": 36,
+        "growth": 36,
+        "momentum": 36
+      },
+      "latest_training_signal": "2013-01-31",
+      "latest_training_label_end": "2013-03-05"
+    },
+    {
+      "date": "2013-04-30",
+      "weights": {
+        "quality": 0.4909126733314757,
+        "growth": 0.16666666666666666,
+        "momentum": 0.34242066000185767
+      },
+      "ic_mean": {
+        "quality": 0.020921527534983882,
+        "growth": -0.02434801278741837,
+        "momentum": 0.011340284646116654
+      },
+      "matured_months": {
+        "quality": 36,
+        "growth": 36,
+        "momentum": 36
+      },
+      "latest_training_signal": "2013-03-28",
+      "latest_training_label_end": "2013-04-30"
+    },
+    {
+      "date": "2013-05-31",
+      "weights": {
+        "quality": 0.4011699228018871,
+        "growth": 0.16666666666666666,
+        "momentum": 0.43216341053144613
+      },
+      "ic_mean": {
+        "quality": 0.01214438929268585,
+        "growth": -0.03434508195678632,
+        "momentum": 0.013749471399984208
+      },
+      "matured_months": {
+        "quality": 36,
+        "growth": 36,
+        "momentum": 36
+      },
+      "latest_training_signal": "2013-04-30",
+      "latest_training_label_end": "2013-05-31"
+    },
+    {
+      "date": "2013-06-28",
+      "weights": {
+        "quality": 0.4011699228018871,
+        "growth": 0.16666666666666666,
+        "momentum": 0.43216341053144613
+      },
+      "ic_mean": {
+        "quality": 0.01214438929268585,
+        "growth": -0.03434508195678632,
+        "momentum": 0.013749471399984208
+      },
+      "matured_months": {
+        "quality": 36,
+        "growth": 36,
+        "momentum": 36
+      },
+      "latest_training_signal": "2013-04-30",
+      "latest_training_label_end": "2013-05-31"
+    },
+    {
+      "date": "2013-07-31",
+      "weights": {
+        "quality": 0.23638504912011807,
+        "growth": 0.16666666666666666,
+        "momentum": 0.5969482842132152
+      },
+      "ic_mean": {
+        "quality": 0.003772348248756908,
+        "growth": -0.0323882194927114,
+        "momentum": 0.023281838294337207
+      },
+      "matured_months": {
+        "quality": 36,
+        "growth": 36,
+        "momentum": 36
+      },
+      "latest_training_signal": "2013-06-28",
+      "latest_training_label_end": "2013-07-31"
+    },
+    {
+      "date": "2013-08-30",
+      "weights": {
+        "quality": 0.16666666666666666,
+        "growth": 0.16666666666666666,
+        "momentum": 0.6666666666666666
+      },
+      "ic_mean": {
+        "quality": -0.002090940217959092,
+        "growth": -0.04041142968504266,
+        "momentum": 0.019425893746331257
+      },
+      "matured_months": {
+        "quality": 36,
+        "growth": 36,
+        "momentum": 36
+      },
+      "latest_training_signal": "2013-07-31",
+      "latest_training_label_end": "2013-08-30"
+    },
+    {
+      "date": "2013-09-30",
+      "weights": {
+        "quality": 0.16666666666666666,
+        "growth": 0.16666666666666666,
+        "momentum": 0.6666666666666666
+      },
+      "ic_mean": {
+        "quality": -0.002090940217959092,
+        "growth": -0.04041142968504266,
+        "momentum": 0.019425893746331257
+      },
+      "matured_months": {
+        "quality": 36,
+        "growth": 36,
+        "momentum": 36
+      },
+      "latest_training_signal": "2013-07-31",
+      "latest_training_label_end": "2013-08-30"
+    },
+    {
+      "date": "2013-10-31",
+      "weights": {
+        "quality": 0.16666666666666666,
+        "growth": 0.16666666666666666,
+        "momentum": 0.6666666666666666
+      },
+      "ic_mean": {
+        "quality": -0.008801703838130219,
+        "growth": -0.03751641808438054,
+        "momentum": 0.01784819166042107
+      },
+      "matured_months": {
+        "quality": 36,
+        "growth": 36,
+        "momentum": 36
+      },
+      "latest_training_signal": "2013-09-30",
+      "latest_training_label_end": "2013-10-30"
+    },
+    {
+      "date": "2013-11-29",
+      "weights": {
+        "quality": 0.16666666666666666,
+        "growth": 0.16666666666666666,
+        "momentum": 0.6666666666666666
+      },
+      "ic_mean": {
+        "quality": -0.008801703838130219,
+        "growth": -0.03751641808438054,
+        "momentum": 0.01784819166042107
+      },
+      "matured_months": {
+        "quality": 36,
+        "growth": 36,
+        "momentum": 36
+      },
+      "latest_training_signal": "2013-09-30",
+      "latest_training_label_end": "2013-10-30"
+    },
+    {
+      "date": "2013-12-31",
+      "weights": {
+        "quality": 0.16666666666666666,
+        "growth": 0.16666666666666666,
+        "momentum": 0.6666666666666666
+      },
+      "ic_mean": {
+        "quality": -0.006753457517962369,
+        "growth": -0.028714361326987306,
+        "momentum": 0.020227890833659033
+      },
+      "matured_months": {
+        "quality": 36,
+        "growth": 36,
+        "momentum": 36
+      },
+      "latest_training_signal": "2013-10-31",
+      "latest_training_label_end": "2013-12-03"
+    },
+    {
+      "date": "2014-01-31",
+      "weights": {
+        "quality": 0.19042266026452975,
+        "growth": 0.16666666666666666,
+        "momentum": 0.6429106730688036
+      },
+      "ic_mean": {
+        "quality": 0.0012381229398809044,
+        "growth": -0.02227686220896263,
+        "momentum": 0.02482104681827808
+      },
+      "matured_months": {
+        "quality": 36,
+        "growth": 36,
+        "momentum": 36
+      },
+      "latest_training_signal": "2013-11-29",
+      "latest_training_label_end": "2014-01-02"
+    },
+    {
+      "date": "2014-02-28",
+      "weights": {
+        "quality": 0.1852887278016381,
+        "growth": 0.16666666666666666,
+        "momentum": 0.6480446055316952
+      },
+      "ic_mean": {
+        "quality": 0.0009930692301010828,
+        "growth": -0.016748530381027183,
+        "momentum": 0.025670714733000085
+      },
+      "matured_months": {
+        "quality": 36,
+        "growth": 36,
+        "momentum": 36
+      },
+      "latest_training_signal": "2013-12-31",
+      "latest_training_label_end": "2014-02-03"
+    },
+    {
+      "date": "2014-03-31",
+      "weights": {
+        "quality": 0.16666666666666666,
+        "growth": 0.16666666666666666,
+        "momentum": 0.6666666666666666
+      },
+      "ic_mean": {
+        "quality": -0.0023722910971261976,
+        "growth": -0.015748426442667777,
+        "momentum": 0.029873879564390495
+      },
+      "matured_months": {
+        "quality": 36,
+        "growth": 36,
+        "momentum": 36
+      },
+      "latest_training_signal": "2014-01-31",
+      "latest_training_label_end": "2014-03-05"
+    },
+    {
+      "date": "2014-04-30",
+      "weights": {
+        "quality": 0.16666666666666666,
+        "growth": 0.16666666666666666,
+        "momentum": 0.6666666666666666
+      },
+      "ic_mean": {
+        "quality": -0.0009489833577982695,
+        "growth": -0.020897250030398457,
+        "momentum": 0.02400781143429051
+      },
+      "matured_months": {
+        "quality": 36,
+        "growth": 36,
+        "momentum": 36
+      },
+      "latest_training_signal": "2014-02-28",
+      "latest_training_label_end": "2014-04-01"
+    },
+    {
+      "date": "2014-05-30",
+      "weights": {
+        "quality": 0.16666666666666666,
+        "growth": 0.16666666666666666,
+        "momentum": 0.6666666666666666
+      },
+      "ic_mean": {
+        "quality": -0.003609150576505413,
+        "growth": -0.021747348090199854,
+        "momentum": 0.018038483271179066
+      },
+      "matured_months": {
+        "quality": 36,
+        "growth": 36,
+        "momentum": 36
+      },
+      "latest_training_signal": "2014-03-31",
+      "latest_training_label_end": "2014-05-01"
+    },
+    {
+      "date": "2014-06-30",
+      "weights": {
+        "quality": 0.16666666666666666,
+        "growth": 0.16666666666666666,
+        "momentum": 0.6666666666666666
+      },
+      "ic_mean": {
+        "quality": -0.005067362440220797,
+        "growth": -0.017252843125813887,
+        "momentum": 0.02018396842591152
+      },
+      "matured_months": {
+        "quality": 36,
+        "growth": 36,
+        "momentum": 36
+      },
+      "latest_training_signal": "2014-04-30",
+      "latest_training_label_end": "2014-06-02"
+    },
+    {
+      "date": "2014-07-31",
+      "weights": {
+        "quality": 0.16666666666666666,
+        "growth": 0.16666666666666666,
+        "momentum": 0.6666666666666666
+      },
+      "ic_mean": {
+        "quality": -0.011865510294492366,
+        "growth": -0.01642243167312312,
+        "momentum": 0.014175889465781787
+      },
+      "matured_months": {
+        "quality": 36,
+        "growth": 36,
+        "momentum": 36
+      },
+      "latest_training_signal": "2014-06-30",
+      "latest_training_label_end": "2014-07-31"
+    },
+    {
+      "date": "2014-08-29",
+      "weights": {
+        "quality": 0.16666666666666666,
+        "growth": 0.16666666666666666,
+        "momentum": 0.6666666666666666
+      },
+      "ic_mean": {
+        "quality": -0.011865510294492366,
+        "growth": -0.01642243167312312,
+        "momentum": 0.014175889465781787
+      },
+      "matured_months": {
+        "quality": 36,
+        "growth": 36,
+        "momentum": 36
+      },
+      "latest_training_signal": "2014-06-30",
+      "latest_training_label_end": "2014-07-31"
+    },
+    {
+      "date": "2014-09-30",
+      "weights": {
+        "quality": 0.16666666666666666,
+        "growth": 0.16666666666666666,
+        "momentum": 0.6666666666666666
+      },
+      "ic_mean": {
+        "quality": -0.02329230364285355,
+        "growth": -0.010236156291267543,
+        "momentum": 0.014400348308815182
+      },
+      "matured_months": {
+        "quality": 36,
+        "growth": 36,
+        "momentum": 36
+      },
+      "latest_training_signal": "2014-07-31",
+      "latest_training_label_end": "2014-09-02"
+    },
+    {
+      "date": "2014-10-31",
+      "weights": {
+        "quality": 0.16666666666666666,
+        "growth": 0.16666666666666666,
+        "momentum": 0.6666666666666666
+      },
+      "ic_mean": {
+        "quality": -0.02049170771607835,
+        "growth": -0.013628113353339279,
+        "momentum": 0.01721291697538045
+      },
+      "matured_months": {
+        "quality": 36,
+        "growth": 36,
+        "momentum": 36
+      },
+      "latest_training_signal": "2014-09-30",
+      "latest_training_label_end": "2014-10-30"
+    },
+    {
+      "date": "2014-11-28",
+      "weights": {
+        "quality": 0.16666666666666666,
+        "growth": 0.16666666666666666,
+        "momentum": 0.6666666666666666
+      },
+      "ic_mean": {
+        "quality": -0.02049170771607835,
+        "growth": -0.013628113353339279,
+        "momentum": 0.01721291697538045
+      },
+      "matured_months": {
+        "quality": 36,
+        "growth": 36,
+        "momentum": 36
+      },
+      "latest_training_signal": "2014-09-30",
+      "latest_training_label_end": "2014-10-30"
+    },
+    {
+      "date": "2014-12-31",
+      "weights": {
+        "quality": 0.16666666666666666,
+        "growth": 0.16666666666666666,
+        "momentum": 0.6666666666666666
+      },
+      "ic_mean": {
+        "quality": -0.02046156775964607,
+        "growth": -0.010832697271177721,
+        "momentum": 0.02200853776032086
+      },
+      "matured_months": {
+        "quality": 36,
+        "growth": 36,
+        "momentum": 36
+      },
+      "latest_training_signal": "2014-11-28",
+      "latest_training_label_end": "2014-12-31"
+    },
+    {
+      "date": "2015-01-30",
+      "weights": {
+        "quality": 0.16666666666666666,
+        "growth": 0.16666666666666666,
+        "momentum": 0.6666666666666666
+      },
+      "ic_mean": {
+        "quality": -0.02046156775964607,
+        "growth": -0.010832697271177721,
+        "momentum": 0.02200853776032086
+      },
+      "matured_months": {
+        "quality": 36,
+        "growth": 36,
+        "momentum": 36
+      },
+      "latest_training_signal": "2014-11-28",
+      "latest_training_label_end": "2014-12-31"
+    },
+    {
+      "date": "2015-02-27",
+      "weights": {
+        "quality": 0.16666666666666666,
+        "growth": 0.16666666666666666,
+        "momentum": 0.6666666666666666
+      },
+      "ic_mean": {
+        "quality": -0.018549376970902625,
+        "growth": -0.012685971497058142,
+        "momentum": 0.03666406497518377
+      },
+      "matured_months": {
+        "quality": 36,
+        "growth": 36,
+        "momentum": 36
+      },
+      "latest_training_signal": "2014-12-31",
+      "latest_training_label_end": "2015-02-03"
+    },
+    {
+      "date": "2015-03-31",
+      "weights": {
+        "quality": 0.16666666666666666,
+        "growth": 0.16666666666666666,
+        "momentum": 0.6666666666666666
+      },
+      "ic_mean": {
+        "quality": -0.023733106457053427,
+        "growth": -0.006932483018580181,
+        "momentum": 0.0371013578210326
+      },
+      "matured_months": {
+        "quality": 36,
+        "growth": 36,
+        "momentum": 36
+      },
+      "latest_training_signal": "2015-02-27",
+      "latest_training_label_end": "2015-03-31"
+    },
+    {
+      "date": "2015-04-30",
+      "weights": {
+        "quality": 0.16666666666666666,
+        "growth": 0.16666666666666666,
+        "momentum": 0.6666666666666666
+      },
+      "ic_mean": {
+        "quality": -0.023733106457053427,
+        "growth": -0.006932483018580181,
+        "momentum": 0.0371013578210326
+      },
+      "matured_months": {
+        "quality": 36,
+        "growth": 36,
+        "momentum": 36
+      },
+      "latest_training_signal": "2015-02-27",
+      "latest_training_label_end": "2015-03-31"
+    },
+    {
+      "date": "2015-05-29",
+      "weights": {
+        "quality": 0.16666666666666666,
+        "growth": 0.16666666666666666,
+        "momentum": 0.6666666666666666
+      },
+      "ic_mean": {
+        "quality": -0.02665549882388557,
+        "growth": -0.008927092068000662,
+        "momentum": 0.018290535502746896
+      },
+      "matured_months": {
+        "quality": 36,
+        "growth": 36,
+        "momentum": 36
+      },
+      "latest_training_signal": "2015-03-31",
+      "latest_training_label_end": "2015-05-01"
+    },
+    {
+      "date": "2015-06-30",
+      "weights": {
+        "quality": 0.16666666666666666,
+        "growth": 0.16666666666666666,
+        "momentum": 0.6666666666666666
+      },
+      "ic_mean": {
+        "quality": -0.027190876877090195,
+        "growth": -0.001207925020217497,
+        "momentum": 0.021458424395095946
+      },
+      "matured_months": {
+        "quality": 36,
+        "growth": 36,
+        "momentum": 36
+      },
+      "latest_training_signal": "2015-05-29",
+      "latest_training_label_end": "2015-06-30"
+    },
+    {
+      "date": "2015-07-31",
+      "weights": {
+        "quality": 0.16666666666666666,
+        "growth": 0.1890794673169259,
+        "momentum": 0.6442538660164074
+      },
+      "ic_mean": {
+        "quality": -0.025647589162992836,
+        "growth": 0.0014103776966104496,
+        "momentum": 0.030053287166578697
+      },
+      "matured_months": {
+        "quality": 36,
+        "growth": 36,
+        "momentum": 36
+      },
+      "latest_training_signal": "2015-06-30",
+      "latest_training_label_end": "2015-07-31"
+    },
+    {
+      "date": "2015-08-31",
+      "weights": {
+        "quality": 0.16666666666666666,
+        "growth": 0.1890794673169259,
+        "momentum": 0.6442538660164074
+      },
+      "ic_mean": {
+        "quality": -0.025647589162992836,
+        "growth": 0.0014103776966104496,
+        "momentum": 0.030053287166578697
+      },
+      "matured_months": {
+        "quality": 36,
+        "growth": 36,
+        "momentum": 36
+      },
+      "latest_training_signal": "2015-06-30",
+      "latest_training_label_end": "2015-07-31"
+    },
+    {
+      "date": "2015-09-30",
+      "weights": {
+        "quality": 0.16666666666666666,
+        "growth": 0.16666666666666666,
+        "momentum": 0.6666666666666666
+      },
+      "ic_mean": {
+        "quality": -0.025556948973465735,
+        "growth": -0.001397104581975582,
+        "momentum": 0.03360829880426221
+      },
+      "matured_months": {
+        "quality": 36,
+        "growth": 36,
+        "momentum": 36
+      },
+      "latest_training_signal": "2015-07-31",
+      "latest_training_label_end": "2015-09-01"
+    },
+    {
+      "date": "2015-10-30",
+      "weights": {
+        "quality": 0.16666666666666666,
+        "growth": 0.16666666666666666,
+        "momentum": 0.6666666666666666
+      },
+      "ic_mean": {
+        "quality": -0.014306855306354005,
+        "growth": -0.0014021282590234395,
+        "momentum": 0.037274982769743684
+      },
+      "matured_months": {
+        "quality": 36,
+        "growth": 36,
+        "momentum": 36
+      },
+      "latest_training_signal": "2015-09-30",
+      "latest_training_label_end": "2015-10-30"
+    },
+    {
+      "date": "2015-11-30",
+      "weights": {
+        "quality": 0.16666666666666666,
+        "growth": 0.16666666666666666,
+        "momentum": 0.6666666666666666
+      },
+      "ic_mean": {
+        "quality": -0.014306855306354005,
+        "growth": -0.0014021282590234395,
+        "momentum": 0.037274982769743684
+      },
+      "matured_months": {
+        "quality": 36,
+        "growth": 36,
+        "momentum": 36
+      },
+      "latest_training_signal": "2015-09-30",
+      "latest_training_label_end": "2015-10-30"
+    },
+    {
+      "date": "2015-12-31",
+      "weights": {
+        "quality": 0.16666666666666666,
+        "growth": 0.24234990753274838,
+        "momentum": 0.5909834258005849
+      },
+      "ic_mean": {
+        "quality": -0.005602525000665518,
+        "growth": 0.00872933608680209,
+        "momentum": 0.04894086927774011
+      },
+      "matured_months": {
+        "quality": 36,
+        "growth": 36,
+        "momentum": 36
+      },
+      "latest_training_signal": "2015-11-30",
+      "latest_training_label_end": "2015-12-31"
+    },
+    {
+      "date": "2016-01-29",
+      "weights": {
+        "quality": 0.16666666666666666,
+        "growth": 0.24234990753274838,
+        "momentum": 0.5909834258005849
+      },
+      "ic_mean": {
+        "quality": -0.005602525000665518,
+        "growth": 0.00872933608680209,
+        "momentum": 0.04894086927774011
+      },
+      "matured_months": {
+        "quality": 36,
+        "growth": 36,
+        "momentum": 36
+      },
+      "latest_training_signal": "2015-11-30",
+      "latest_training_label_end": "2015-12-31"
+    },
+    {
+      "date": "2016-02-29",
+      "weights": {
+        "quality": 0.18681596466120937,
+        "growth": 0.23566722285214703,
+        "momentum": 0.5775168124866435
+      },
+      "ic_mean": {
+        "quality": 0.002559069437326439,
+        "growth": 0.008763442505074525,
+        "momentum": 0.05218018274253403
+      },
+      "matured_months": {
+        "quality": 36,
+        "growth": 36,
+        "momentum": 36
+      },
+      "latest_training_signal": "2015-12-31",
+      "latest_training_label_end": "2016-02-03"
+    },
+    {
+      "date": "2016-03-31",
+      "weights": {
+        "quality": 0.16666666666666666,
+        "growth": 0.18645002874792288,
+        "momentum": 0.6468833045854104
+      },
+      "ic_mean": {
+        "quality": -0.00012185294856432684,
+        "growth": 0.0013394202177782763,
+        "momentum": 0.03251276861334343
+      },
+      "matured_months": {
+        "quality": 36,
+        "growth": 36,
+        "momentum": 36
+      },
+      "latest_training_signal": "2016-02-29",
+      "latest_training_label_end": "2016-03-31"
+    },
+    {
+      "date": "2016-04-29",
+      "weights": {
+        "quality": 0.16666666666666666,
+        "growth": 0.18645002874792288,
+        "momentum": 0.6468833045854104
+      },
+      "ic_mean": {
+        "quality": -0.00012185294856432684,
+        "growth": 0.0013394202177782763,
+        "momentum": 0.03251276861334343
+      },
+      "matured_months": {
+        "quality": 36,
+        "growth": 36,
+        "momentum": 36
+      },
+      "latest_training_signal": "2016-02-29",
+      "latest_training_label_end": "2016-03-31"
+    },
+    {
+      "date": "2016-05-31",
+      "weights": {
+        "quality": 0.16666666666666666,
+        "growth": 0.16666666666666666,
+        "momentum": 0.6666666666666666
+      },
+      "ic_mean": {
+        "quality": -0.0065300779259598275,
+        "growth": -0.005979994706920772,
+        "momentum": 0.027834044650964465
+      },
+      "matured_months": {
+        "quality": 36,
+        "growth": 36,
+        "momentum": 36
+      },
+      "latest_training_signal": "2016-03-31",
+      "latest_training_label_end": "2016-05-02"
+    },
+    {
+      "date": "2016-06-30",
+      "weights": {
+        "quality": 0.21571678270194913,
+        "growth": 0.16666666666666666,
+        "momentum": 0.6176165506313842
+      },
+      "ic_mean": {
+        "quality": 0.004298323085449473,
+        "growth": -0.0034135026283040157,
+        "momentum": 0.039517302981139486
+      },
+      "matured_months": {
+        "quality": 36,
+        "growth": 36,
+        "momentum": 36
+      },
+      "latest_training_signal": "2016-05-31",
+      "latest_training_label_end": "2016-06-30"
+    },
+    {
+      "date": "2016-07-29",
+      "weights": {
+        "quality": 0.21571678270194913,
+        "growth": 0.16666666666666666,
+        "momentum": 0.6176165506313842
+      },
+      "ic_mean": {
+        "quality": 0.004298323085449473,
+        "growth": -0.0034135026283040157,
+        "momentum": 0.039517302981139486
+      },
+      "matured_months": {
+        "quality": 36,
+        "growth": 36,
+        "momentum": 36
+      },
+      "latest_training_signal": "2016-05-31",
+      "latest_training_label_end": "2016-06-30"
+    },
+    {
+      "date": "2016-08-31",
+      "weights": {
+        "quality": 0.23789566857416478,
+        "growth": 0.16666666666666666,
+        "momentum": 0.5954376647591686
+      },
+      "ic_mean": {
+        "quality": 0.004503060845245047,
+        "growth": -0.0023384773007595933,
+        "momentum": 0.02710668184841904
+      },
+      "matured_months": {
+        "quality": 36,
+        "growth": 36,
+        "momentum": 36
+      },
+      "latest_training_signal": "2016-07-29",
+      "latest_training_label_end": "2016-08-30"
+    },
+    {
+      "date": "2016-09-30",
+      "weights": {
+        "quality": 0.23789566857416478,
+        "growth": 0.16666666666666666,
+        "momentum": 0.5954376647591686
+      },
+      "ic_mean": {
+        "quality": 0.004503060845245047,
+        "growth": -0.0023384773007595933,
+        "momentum": 0.02710668184841904
+      },
+      "matured_months": {
+        "quality": 36,
+        "growth": 36,
+        "momentum": 36
+      },
+      "latest_training_signal": "2016-07-29",
+      "latest_training_label_end": "2016-08-30"
+    },
+    {
+      "date": "2016-10-31",
+      "weights": {
+        "quality": 0.2302182407335568,
+        "growth": 0.16666666666666666,
+        "momentum": 0.6031150925997765
+      },
+      "ic_mean": {
+        "quality": 0.00284108200060779,
+        "growth": -0.009165326301174023,
+        "momentum": 0.01951148787923072
+      },
+      "matured_months": {
+        "quality": 36,
+        "growth": 36,
+        "momentum": 36
+      },
+      "latest_training_signal": "2016-08-31",
+      "latest_training_label_end": "2016-10-03"
+    },
+    {
+      "date": "2016-11-30",
+      "weights": {
+        "quality": 0.23964251062214031,
+        "growth": 0.16666666666666666,
+        "momentum": 0.593690822711193
+      },
+      "ic_mean": {
+        "quality": 0.003069213149710777,
+        "growth": -0.004659022515163925,
+        "momentum": 0.01795975330926888
+      },
+      "matured_months": {
+        "quality": 36,
+        "growth": 36,
+        "momentum": 36
+      },
+      "latest_training_signal": "2016-09-30",
+      "latest_training_label_end": "2016-11-01"
+    },
+    {
+      "date": "2016-12-30",
+      "weights": {
+        "quality": 0.16666666666666666,
+        "growth": 0.16666666666666666,
+        "momentum": 0.6666666666666666
+      },
+      "ic_mean": {
+        "quality": -0.00322229869360523,
+        "growth": -0.011594634638343497,
+        "momentum": 0.010518526303008778
+      },
+      "matured_months": {
+        "quality": 36,
+        "growth": 36,
+        "momentum": 36
+      },
+      "latest_training_signal": "2016-10-31",
+      "latest_training_label_end": "2016-12-01"
+    },
+    {
+      "date": "2017-01-31",
+      "weights": {
+        "quality": 0.16666666666666666,
+        "growth": 0.16666666666666666,
+        "momentum": 0.6666666666666666
+      },
+      "ic_mean": {
+        "quality": -0.0012378429887064603,
+        "growth": -0.009794791749162908,
+        "momentum": 0.01105961142942644
+      },
+      "matured_months": {
+        "quality": 36,
+        "growth": 36,
+        "momentum": 36
+      },
+      "latest_training_signal": "2016-11-30",
+      "latest_training_label_end": "2017-01-03"
+    },
+    {
+      "date": "2017-02-28",
+      "weights": {
+        "quality": 0.16666666666666666,
+        "growth": 0.16666666666666666,
+        "momentum": 0.6666666666666666
+      },
+      "ic_mean": {
+        "quality": -0.0002608379526518182,
+        "growth": -0.007772498540775736,
+        "momentum": 0.012677606346260892
+      },
+      "matured_months": {
+        "quality": 36,
+        "growth": 36,
+        "momentum": 36
+      },
+      "latest_training_signal": "2016-12-30",
+      "latest_training_label_end": "2017-02-02"
+    },
+    {
+      "date": "2017-03-31",
+      "weights": {
+        "quality": 0.4238033229708914,
+        "growth": 0.29218966179552197,
+        "momentum": 0.2840070152335865
+      },
+      "ic_mean": {
+        "quality": 0.010619746140695179,
+        "growth": 0.005184100790013499,
+        "momentum": 0.0048461574158724895
+      },
+      "matured_months": {
+        "quality": 36,
+        "growth": 36,
+        "momentum": 36
+      },
+      "latest_training_signal": "2017-02-28",
+      "latest_training_label_end": "2017-03-30"
+    },
+    {
+      "date": "2017-04-28",
+      "weights": {
+        "quality": 0.4238033229708914,
+        "growth": 0.29218966179552197,
+        "momentum": 0.2840070152335865
+      },
+      "ic_mean": {
+        "quality": 0.010619746140695179,
+        "growth": 0.005184100790013499,
+        "momentum": 0.0048461574158724895
+      },
+      "matured_months": {
+        "quality": 36,
+        "growth": 36,
+        "momentum": 36
+      },
+      "latest_training_signal": "2017-02-28",
+      "latest_training_label_end": "2017-03-30"
+    },
+    {
+      "date": "2017-05-31",
+      "weights": {
+        "quality": 0.3335162724350986,
+        "growth": 0.32316683473474794,
+        "momentum": 0.3433168928301533
+      },
+      "ic_mean": {
+        "quality": 0.015127874934165638,
+        "growth": 0.01418951491558017,
+        "momentum": 0.016016474933732865
+      },
+      "matured_months": {
+        "quality": 36,
+        "growth": 36,
+        "momentum": 36
+      },
+      "latest_training_signal": "2017-04-28",
+      "latest_training_label_end": "2017-05-31"
+    },
+    {
+      "date": "2017-06-30",
+      "weights": {
+        "quality": 0.3846688859469738,
+        "growth": 0.3056019347934821,
+        "momentum": 0.30972917925954413
+      },
+      "ic_mean": {
+        "quality": 0.02020358073720536,
+        "growth": 0.012875969410367163,
+        "momentum": 0.013258466052224981
+      },
+      "matured_months": {
+        "quality": 36,
+        "growth": 36,
+        "momentum": 36
+      },
+      "latest_training_signal": "2017-05-31",
+      "latest_training_label_end": "2017-06-30"
+    },
+    {
+      "date": "2017-07-31",
+      "weights": {
+        "quality": 0.3846688859469738,
+        "growth": 0.3056019347934821,
+        "momentum": 0.30972917925954413
+      },
+      "ic_mean": {
+        "quality": 0.02020358073720536,
+        "growth": 0.012875969410367163,
+        "momentum": 0.013258466052224981
+      },
+      "matured_months": {
+        "quality": 36,
+        "growth": 36,
+        "momentum": 36
+      },
+      "latest_training_signal": "2017-05-31",
+      "latest_training_label_end": "2017-06-30"
+    },
+    {
+      "date": "2017-08-31",
+      "weights": {
+        "quality": 0.34638664594035085,
+        "growth": 0.30693196449684806,
+        "momentum": 0.34668138956280103
+      },
+      "ic_mean": {
+        "quality": 0.02659711947889106,
+        "growth": 0.020758142195478432,
+        "momentum": 0.026640739177566906
+      },
+      "matured_months": {
+        "quality": 36,
+        "growth": 36,
+        "momentum": 36
+      },
+      "latest_training_signal": "2017-07-31",
+      "latest_training_label_end": "2017-08-30"
+    },
+    {
+      "date": "2017-09-29",
+      "weights": {
+        "quality": 0.34638664594035085,
+        "growth": 0.30693196449684806,
+        "momentum": 0.34668138956280103
+      },
+      "ic_mean": {
+        "quality": 0.02659711947889106,
+        "growth": 0.020758142195478432,
+        "momentum": 0.026640739177566906
+      },
+      "matured_months": {
+        "quality": 36,
+        "growth": 36,
+        "momentum": 36
+      },
+      "latest_training_signal": "2017-07-31",
+      "latest_training_label_end": "2017-08-30"
+    },
+    {
+      "date": "2017-10-31",
+      "weights": {
+        "quality": 0.3101143950467468,
+        "growth": 0.3113800582923445,
+        "momentum": 0.37850554666090863
+      },
+      "ic_mean": {
+        "quality": 0.025078635093432364,
+        "growth": 0.025299908075904497,
+        "momentum": 0.03703530219663445
+      },
+      "matured_months": {
+        "quality": 36,
+        "growth": 36,
+        "momentum": 36
+      },
+      "latest_training_signal": "2017-09-29",
+      "latest_training_label_end": "2017-10-31"
+    },
+    {
+      "date": "2017-11-30",
+      "weights": {
+        "quality": 0.3101143950467468,
+        "growth": 0.3113800582923445,
+        "momentum": 0.37850554666090863
+      },
+      "ic_mean": {
+        "quality": 0.025078635093432364,
+        "growth": 0.025299908075904497,
+        "momentum": 0.03703530219663445
+      },
+      "matured_months": {
+        "quality": 36,
+        "growth": 36,
+        "momentum": 36
+      },
+      "latest_training_signal": "2017-09-29",
+      "latest_training_label_end": "2017-10-31"
+    },
+    {
+      "date": "2017-12-29",
+      "weights": {
+        "quality": 0.31332477044873,
+        "growth": 0.31105669379443457,
+        "momentum": 0.37561853575683535
+      },
+      "ic_mean": {
+        "quality": 0.022177999658656834,
+        "growth": 0.021835015520940717,
+        "momentum": 0.03159821627207098
+      },
+      "matured_months": {
+        "quality": 36,
+        "growth": 36,
+        "momentum": 36
+      },
+      "latest_training_signal": "2017-10-31",
+      "latest_training_label_end": "2017-12-01"
+    },
+    {
+      "date": "2018-01-31",
+      "weights": {
+        "quality": 0.33319508825722366,
+        "growth": 0.3364509753208206,
+        "momentum": 0.33035393642195576
+      },
+      "ic_mean": {
+        "quality": 0.026785533190678834,
+        "growth": 0.02730923160908756,
+        "momentum": 0.026328543530556803
+      },
+      "matured_months": {
+        "quality": 36,
+        "growth": 36,
+        "momentum": 36
+      },
+      "latest_training_signal": "2017-11-30",
+      "latest_training_label_end": "2018-01-03"
+    },
+    {
+      "date": "2018-02-28",
+      "weights": {
+        "quality": 0.3241832113575047,
+        "growth": 0.33718846996343954,
+        "momentum": 0.33862831867905563
+      },
+      "ic_mean": {
+        "quality": 0.026002989485132022,
+        "growth": 0.02814991064471747,
+        "momentum": 0.028387602317587968
+      },
+      "matured_months": {
+        "quality": 36,
+        "growth": 36,
+        "momentum": 36
+      },
+      "latest_training_signal": "2017-12-29",
+      "latest_training_label_end": "2018-02-01"
+    }
+  ],
+  "simulation_audit": {
+    "momentum_all": {
+      "5bp": {
+        "max_observed_close_weight": 0.0199,
+        "cap_enforcement_days": 4559,
+        "cap_sold_notional_fraction": 19.00580457512837,
+        "forced_zero_exits_after_six_missing_sessions": 25,
+        "first_invested_session": "2000-02-01"
+      },
+      "10bp": {
+        "max_observed_close_weight": 0.0199,
+        "cap_enforcement_days": 4559,
+        "cap_sold_notional_fraction": 19.011381139910505,
+        "forced_zero_exits_after_six_missing_sessions": 25,
+        "first_invested_session": "2000-02-01"
+      }
+    },
+    "momentum_financial_universe": {
+      "5bp": {
+        "max_observed_close_weight": 0.0199,
+        "cap_enforcement_days": 2031,
+        "cap_sold_notional_fraction": 4.742580396567922,
+        "forced_zero_exits_after_six_missing_sessions": 10,
+        "first_invested_session": "2010-03-01"
+      },
+      "10bp": {
+        "max_observed_close_weight": 0.0199,
+        "cap_enforcement_days": 2031,
+        "cap_sold_notional_fraction": 4.743980530164159,
+        "forced_zero_exits_after_six_missing_sessions": 10,
+        "first_invested_session": "2010-03-01"
+      }
+    },
+    "equal_growth_quality_momentum": {
+      "5bp": {
+        "max_observed_close_weight": 0.0199,
+        "cap_enforcement_days": 2031,
+        "cap_sold_notional_fraction": 3.888278202351487,
+        "forced_zero_exits_after_six_missing_sessions": 3,
+        "first_invested_session": "2010-03-01"
+      },
+      "10bp": {
+        "max_observed_close_weight": 0.0199,
+        "cap_enforcement_days": 2031,
+        "cap_sold_notional_fraction": 3.889406662336012,
+        "forced_zero_exits_after_six_missing_sessions": 3,
+        "first_invested_session": "2010-03-01"
+      }
+    },
+    "walkforward_dynamic_growth_quality_momentum": {
+      "5bp": {
+        "max_observed_close_weight": 0.0199,
+        "cap_enforcement_days": 2030,
+        "cap_sold_notional_fraction": 4.052332400505473,
+        "forced_zero_exits_after_six_missing_sessions": 7,
+        "first_invested_session": "2010-03-01"
+      },
+      "10bp": {
+        "max_observed_close_weight": 0.0199,
+        "cap_enforcement_days": 2030,
+        "cap_sold_notional_fraction": 4.053515489586694,
+        "forced_zero_exits_after_six_missing_sessions": 7,
+        "first_invested_session": "2010-03-01"
+      }
+    }
+  },
+  "strategies": {
+    "momentum_all": {
+      "5bp": {
+        "development_2001_2010": {
+          "start": "2001-01-01",
+          "requested_start": "2001-01-01",
+          "end": "2010-12-31",
+          "total_return": 0.2720100774999843,
+          "ending_balance_on_100k": 127201.00774999843,
+          "cagr": 0.02436173763155214,
+          "max_drawdown": -0.6288151031721623,
+          "sharpe": 0.2302125597530744
+        },
+        "validation_2011_2018_partial": {
+          "start": "2011-01-01",
+          "requested_start": "2011-01-01",
+          "end": "2018-03-27",
+          "total_return": 0.1608007669442013,
+          "ending_balance_on_100k": 116080.07669442012,
+          "cagr": 0.020828040288481064,
+          "max_drawdown": -0.5932754542351506,
+          "sharpe": 0.21174948423577686
+        }
+      },
+      "10bp": {
+        "development_2001_2010": {
+          "start": "2001-01-01",
+          "requested_start": "2001-01-01",
+          "end": "2010-12-31",
+          "total_return": 0.21059079121274782,
+          "ending_balance_on_100k": 121059.07912127477,
+          "cagr": 0.019302634073945057,
+          "max_drawdown": -0.63138155690509,
+          "sharpe": 0.21351425837100846
+        },
+        "validation_2011_2018_partial": {
+          "start": "2011-01-01",
+          "requested_start": "2011-01-01",
+          "end": "2018-03-27",
+          "total_return": 0.12132259985031957,
+          "ending_balance_on_100k": 112132.25998503195,
+          "cagr": 0.01595653844664402,
+          "max_drawdown": -0.5971069061469145,
+          "sharpe": 0.1938636863684397
+        }
+      }
+    },
+    "momentum_financial_universe": {
+      "5bp": {
+        "development_2001_2010": {
+          "start": "2010-03-01",
+          "requested_start": "2001-01-01",
+          "end": "2010-12-31",
+          "total_return": 0.2515485923725713,
+          "ending_balance_on_100k": 125154.85923725713,
+          "cagr": 0.30827075644416935,
+          "max_drawdown": -0.20015597739655522,
+          "sharpe": 1.1623673831544026
+        },
+        "validation_2011_2018_partial": {
+          "start": "2011-01-01",
+          "requested_start": "2011-01-01",
+          "end": "2018-03-27",
+          "total_return": 1.552709807293016,
+          "ending_balance_on_100k": 255270.9807293016,
+          "cagr": 0.13832676854269765,
+          "max_drawdown": -0.22880236540642462,
+          "sharpe": 0.7872161438048473
+        }
+      },
+      "10bp": {
+        "development_2001_2010": {
+          "start": "2010-03-01",
+          "requested_start": "2001-01-01",
+          "end": "2010-12-31",
+          "total_return": 0.24740431495391868,
+          "ending_balance_on_100k": 124740.43149539187,
+          "cagr": 0.3030845842484253,
+          "max_drawdown": -0.20081474156399148,
+          "sharpe": 1.1473924697160007
+        },
+        "validation_2011_2018_partial": {
+          "start": "2011-01-01",
+          "requested_start": "2011-01-01",
+          "end": "2018-03-27",
+          "total_return": 1.480564581000868,
+          "ending_balance_on_100k": 248056.45810008683,
+          "cagr": 0.1338239885806245,
+          "max_drawdown": -0.22952145487234366,
+          "sharpe": 0.7659880300349681
+        }
+      }
+    },
+    "equal_growth_quality_momentum": {
+      "5bp": {
+        "development_2001_2010": {
+          "start": "2010-03-01",
+          "requested_start": "2001-01-01",
+          "end": "2010-12-31",
+          "total_return": 0.23359325100994632,
+          "ending_balance_on_100k": 123359.32510099463,
+          "cagr": 0.2858259557952667,
+          "max_drawdown": -0.10870879098314223,
+          "sharpe": 1.4295105530811516
+        },
+        "validation_2011_2018_partial": {
+          "start": "2011-01-01",
+          "requested_start": "2011-01-01",
+          "end": "2018-03-27",
+          "total_return": 1.7377567476491853,
+          "ending_balance_on_100k": 273775.6747649185,
+          "cagr": 0.1493935693842401,
+          "max_drawdown": -0.27239337926687135,
+          "sharpe": 0.8858396365753887
+        }
+      },
+      "10bp": {
+        "development_2001_2010": {
+          "start": "2010-03-01",
+          "requested_start": "2001-01-01",
+          "end": "2010-12-31",
+          "total_return": 0.23026677263692652,
+          "ending_balance_on_100k": 123026.67726369265,
+          "cagr": 0.28167479531516215,
+          "max_drawdown": -0.10929837666475306,
+          "sharpe": 1.4128146126721155
+        },
+        "validation_2011_2018_partial": {
+          "start": "2011-01-01",
+          "requested_start": "2011-01-01",
+          "end": "2018-03-27",
+          "total_return": 1.6785990010903808,
+          "ending_balance_on_100k": 267859.9001090381,
+          "cagr": 0.14592761966274792,
+          "max_drawdown": -0.27291209993538157,
+          "sharpe": 0.8684727040119122
+        }
+      }
+    },
+    "walkforward_dynamic_growth_quality_momentum": {
+      "5bp": {
+        "development_2001_2010": {
+          "start": "2010-03-01",
+          "requested_start": "2001-01-01",
+          "end": "2010-12-31",
+          "total_return": 0.23359325100994632,
+          "ending_balance_on_100k": 123359.32510099463,
+          "cagr": 0.2858259557952667,
+          "max_drawdown": -0.10870879098314223,
+          "sharpe": 1.4295105530811516
+        },
+        "validation_2011_2018_partial": {
+          "start": "2011-01-01",
+          "requested_start": "2011-01-01",
+          "end": "2018-03-27",
+          "total_return": 1.5868648383977222,
+          "ending_balance_on_100k": 258686.4838397722,
+          "cagr": 0.1404203377394646,
+          "max_drawdown": -0.27239337926687135,
+          "sharpe": 0.8309250956510124
+        }
+      },
+      "10bp": {
+        "development_2001_2010": {
+          "start": "2010-03-01",
+          "requested_start": "2001-01-01",
+          "end": "2010-12-31",
+          "total_return": 0.23026677263692652,
+          "ending_balance_on_100k": 123026.67726369265,
+          "cagr": 0.28167479531516215,
+          "max_drawdown": -0.10929837666475306,
+          "sharpe": 1.4128146126721155
+        },
+        "validation_2011_2018_partial": {
+          "start": "2011-01-01",
+          "requested_start": "2011-01-01",
+          "end": "2018-03-27",
+          "total_return": 1.5228980489287847,
+          "ending_balance_on_100k": 252289.80489287846,
+          "cagr": 0.13647960104916912,
+          "max_drawdown": -0.27291209993538157,
+          "sharpe": 0.8113231842303692
+        }
+      }
+    }
+  },
+  "benchmarks": {
+    "SPY": {
+      "development_2001_2010": {
+        "start": "2001-01-01",
+        "requested_start": "2001-01-01",
+        "end": "2010-12-31",
+        "total_return": 0.1519453453550228,
+        "ending_balance_on_100k": 115194.53453550229,
+        "cagr": 0.014251622996159785,
+        "max_drawdown": -0.5518943382845735,
+        "sharpe": 0.17393454672553094
+      },
+      "validation_2011_2018_partial": {
+        "start": "2011-01-01",
+        "requested_start": "2011-01-01",
+        "end": "2018-03-27",
+        "total_return": 1.4004441783005168,
+        "ending_balance_on_100k": 240044.41783005168,
+        "cagr": 0.12868922636099867,
+        "max_drawdown": -0.18605424779275825,
+        "sharpe": 0.9175738759190254
+      }
+    },
+    "QQQ": {
+      "development_2001_2010": {
+        "start": "2001-01-01",
+        "requested_start": "2001-01-01",
+        "end": "2010-12-31",
+        "total_return": -0.03116520298803016,
+        "ending_balance_on_100k": 96883.479701197,
+        "cagr": -0.0031624067865423378,
+        "max_drawdown": -0.7039796408601615,
+        "sharpe": 0.13882160029364055
+      },
+      "validation_2011_2018_partial": {
+        "start": "2011-01-01",
+        "requested_start": "2011-01-01",
+        "end": "2018-03-27",
+        "total_return": 2.1656187503435587,
+        "ending_balance_on_100k": 316561.87503435585,
+        "cagr": 0.17270066527070438,
+        "max_drawdown": -0.161044294808937,
+        "sharpe": 1.0527474332019995
+      }
+    },
+    "NASDAQ100_TOTAL_RETURN": {
+      "development_2001_2010": {
+        "start": "2001-01-01",
+        "requested_start": "2001-01-01",
+        "end": "2010-12-31",
+        "total_return": -0.014083665763593878,
+        "ending_balance_on_100k": 98591.63342364061,
+        "cagr": -0.0014179546559980327,
+        "max_drawdown": -0.704925051965922,
+        "sharpe": 0.1499463843842536
+      },
+      "validation_2011_2018_partial": {
+        "start": "2011-01-01",
+        "requested_start": "2011-01-01",
+        "end": "2018-03-27",
+        "total_return": 2.2138010420453167,
+        "ending_balance_on_100k": 321380.1042045317,
+        "cagr": 0.17515222604998537,
+        "max_drawdown": -0.16128568801434418,
+        "sharpe": 1.0619650475842437
+      }
+    }
+  },
+  "aligned_benchmark_comparisons": {
+    "momentum_all": {
+      "development_2001_2010": {
+        "SPY": {
+          "strategy": {
+            "start": "2001-01-01",
+            "requested_start": "2001-01-01",
+            "end": "2010-12-31",
+            "total_return": 0.2720100774999843,
+            "ending_balance_on_100k": 127201.00774999843,
+            "cagr": 0.02436173763155214,
+            "max_drawdown": -0.6288151031721623,
+            "sharpe": 0.2302125597530744
+          },
+          "benchmark": {
+            "start": "2001-01-01",
+            "requested_start": "2001-01-01",
+            "end": "2010-12-31",
+            "total_return": 0.1519453453550228,
+            "ending_balance_on_100k": 115194.53453550229,
+            "cagr": 0.014251622996159785,
+            "max_drawdown": -0.5518943382845735,
+            "sharpe": 0.17393454672553094
+          }
+        },
+        "QQQ": {
+          "strategy": {
+            "start": "2001-01-01",
+            "requested_start": "2001-01-01",
+            "end": "2010-12-31",
+            "total_return": 0.2720100774999843,
+            "ending_balance_on_100k": 127201.00774999843,
+            "cagr": 0.02436173763155214,
+            "max_drawdown": -0.6288151031721623,
+            "sharpe": 0.2302125597530744
+          },
+          "benchmark": {
+            "start": "2001-01-01",
+            "requested_start": "2001-01-01",
+            "end": "2010-12-31",
+            "total_return": -0.03116520298803016,
+            "ending_balance_on_100k": 96883.479701197,
+            "cagr": -0.0031624067865423378,
+            "max_drawdown": -0.7039796408601615,
+            "sharpe": 0.13882160029364055
+          }
+        },
+        "NASDAQ100_TOTAL_RETURN": {
+          "strategy": {
+            "start": "2001-01-01",
+            "requested_start": "2001-01-01",
+            "end": "2010-12-31",
+            "total_return": 0.2720100774999843,
+            "ending_balance_on_100k": 127201.00774999843,
+            "cagr": 0.02436173763155214,
+            "max_drawdown": -0.6288151031721623,
+            "sharpe": 0.2302125597530744
+          },
+          "benchmark": {
+            "start": "2001-01-01",
+            "requested_start": "2001-01-01",
+            "end": "2010-12-31",
+            "total_return": -0.014083665763593878,
+            "ending_balance_on_100k": 98591.63342364061,
+            "cagr": -0.0014179546559980327,
+            "max_drawdown": -0.704925051965922,
+            "sharpe": 0.1499463843842536
+          }
+        }
+      },
+      "validation_2011_2018_partial": {
+        "SPY": {
+          "strategy": {
+            "start": "2011-01-01",
+            "requested_start": "2011-01-01",
+            "end": "2018-03-27",
+            "total_return": 0.1608007669442013,
+            "ending_balance_on_100k": 116080.07669442012,
+            "cagr": 0.020828040288481064,
+            "max_drawdown": -0.5932754542351506,
+            "sharpe": 0.21174948423577686
+          },
+          "benchmark": {
+            "start": "2011-01-01",
+            "requested_start": "2011-01-01",
+            "end": "2018-03-27",
+            "total_return": 1.4004441783005168,
+            "ending_balance_on_100k": 240044.41783005168,
+            "cagr": 0.12868922636099867,
+            "max_drawdown": -0.18605424779275825,
+            "sharpe": 0.9175738759190254
+          }
+        },
+        "QQQ": {
+          "strategy": {
+            "start": "2011-01-01",
+            "requested_start": "2011-01-01",
+            "end": "2018-03-27",
+            "total_return": 0.1608007669442013,
+            "ending_balance_on_100k": 116080.07669442012,
+            "cagr": 0.020828040288481064,
+            "max_drawdown": -0.5932754542351506,
+            "sharpe": 0.21174948423577686
+          },
+          "benchmark": {
+            "start": "2011-01-01",
+            "requested_start": "2011-01-01",
+            "end": "2018-03-27",
+            "total_return": 2.1656187503435587,
+            "ending_balance_on_100k": 316561.87503435585,
+            "cagr": 0.17270066527070438,
+            "max_drawdown": -0.161044294808937,
+            "sharpe": 1.0527474332019995
+          }
+        },
+        "NASDAQ100_TOTAL_RETURN": {
+          "strategy": {
+            "start": "2011-01-01",
+            "requested_start": "2011-01-01",
+            "end": "2018-03-27",
+            "total_return": 0.1608007669442013,
+            "ending_balance_on_100k": 116080.07669442012,
+            "cagr": 0.020828040288481064,
+            "max_drawdown": -0.5932754542351506,
+            "sharpe": 0.21174948423577686
+          },
+          "benchmark": {
+            "start": "2011-01-01",
+            "requested_start": "2011-01-01",
+            "end": "2018-03-27",
+            "total_return": 2.2138010420453167,
+            "ending_balance_on_100k": 321380.1042045317,
+            "cagr": 0.17515222604998537,
+            "max_drawdown": -0.16128568801434418,
+            "sharpe": 1.0619650475842437
+          }
+        }
+      }
+    },
+    "momentum_financial_universe": {
+      "development_2001_2010": {
+        "SPY": {
+          "strategy": {
+            "start": "2010-03-01",
+            "requested_start": "2010-03-01",
+            "end": "2010-12-31",
+            "total_return": 0.2515485923725713,
+            "ending_balance_on_100k": 125154.85923725713,
+            "cagr": 0.30827075644416935,
+            "max_drawdown": -0.20015597739655522,
+            "sharpe": 1.1623673831544026
+          },
+          "benchmark": {
+            "start": "2010-03-01",
+            "requested_start": "2010-03-01",
+            "end": "2010-12-31",
+            "total_return": 0.1578339111771505,
+            "ending_balance_on_100k": 115783.39111771506,
+            "cagr": 0.19184289290140133,
+            "max_drawdown": -0.15699633852478712,
+            "sharpe": 1.043741374477332
+          }
+        },
+        "QQQ": {
+          "strategy": {
+            "start": "2010-03-01",
+            "requested_start": "2010-03-01",
+            "end": "2010-12-31",
+            "total_return": 0.2515485923725713,
+            "ending_balance_on_100k": 125154.85923725713,
+            "cagr": 0.30827075644416935,
+            "max_drawdown": -0.20015597739655522,
+            "sharpe": 1.1623673831544026
+          },
+          "benchmark": {
+            "start": "2010-03-01",
+            "requested_start": "2010-03-01",
+            "end": "2010-12-31",
+            "total_return": 0.22801144913326565,
+            "ending_balance_on_100k": 122801.14491332657,
+            "cagr": 0.27886160509676605,
+            "max_drawdown": -0.1560932184318864,
+            "sharpe": 1.3449128057445072
+          }
+        },
+        "NASDAQ100_TOTAL_RETURN": {
+          "strategy": {
+            "start": "2010-03-01",
+            "requested_start": "2010-03-01",
+            "end": "2010-12-31",
+            "total_return": 0.2515485923725713,
+            "ending_balance_on_100k": 125154.85923725713,
+            "cagr": 0.30827075644416935,
+            "max_drawdown": -0.20015597739655522,
+            "sharpe": 1.1623673831544026
+          },
+          "benchmark": {
+            "start": "2010-03-01",
+            "requested_start": "2010-03-01",
+            "end": "2010-12-31",
+            "total_return": 0.22721841326825953,
+            "ending_balance_on_100k": 122721.84132682596,
+            "cagr": 0.27787264984781035,
+            "max_drawdown": -0.15759736234007782,
+            "sharpe": 1.330313880287775
+          }
+        }
+      },
+      "validation_2011_2018_partial": {
+        "SPY": {
+          "strategy": {
+            "start": "2011-01-01",
+            "requested_start": "2011-01-01",
+            "end": "2018-03-27",
+            "total_return": 1.552709807293016,
+            "ending_balance_on_100k": 255270.9807293016,
+            "cagr": 0.13832676854269765,
+            "max_drawdown": -0.22880236540642462,
+            "sharpe": 0.7872161438048473
+          },
+          "benchmark": {
+            "start": "2011-01-01",
+            "requested_start": "2011-01-01",
+            "end": "2018-03-27",
+            "total_return": 1.4004441783005168,
+            "ending_balance_on_100k": 240044.41783005168,
+            "cagr": 0.12868922636099867,
+            "max_drawdown": -0.18605424779275825,
+            "sharpe": 0.9175738759190254
+          }
+        },
+        "QQQ": {
+          "strategy": {
+            "start": "2011-01-01",
+            "requested_start": "2011-01-01",
+            "end": "2018-03-27",
+            "total_return": 1.552709807293016,
+            "ending_balance_on_100k": 255270.9807293016,
+            "cagr": 0.13832676854269765,
+            "max_drawdown": -0.22880236540642462,
+            "sharpe": 0.7872161438048473
+          },
+          "benchmark": {
+            "start": "2011-01-01",
+            "requested_start": "2011-01-01",
+            "end": "2018-03-27",
+            "total_return": 2.1656187503435587,
+            "ending_balance_on_100k": 316561.87503435585,
+            "cagr": 0.17270066527070438,
+            "max_drawdown": -0.161044294808937,
+            "sharpe": 1.0527474332019995
+          }
+        },
+        "NASDAQ100_TOTAL_RETURN": {
+          "strategy": {
+            "start": "2011-01-01",
+            "requested_start": "2011-01-01",
+            "end": "2018-03-27",
+            "total_return": 1.552709807293016,
+            "ending_balance_on_100k": 255270.9807293016,
+            "cagr": 0.13832676854269765,
+            "max_drawdown": -0.22880236540642462,
+            "sharpe": 0.7872161438048473
+          },
+          "benchmark": {
+            "start": "2011-01-01",
+            "requested_start": "2011-01-01",
+            "end": "2018-03-27",
+            "total_return": 2.2138010420453167,
+            "ending_balance_on_100k": 321380.1042045317,
+            "cagr": 0.17515222604998537,
+            "max_drawdown": -0.16128568801434418,
+            "sharpe": 1.0619650475842437
+          }
+        }
+      }
+    },
+    "equal_growth_quality_momentum": {
+      "development_2001_2010": {
+        "SPY": {
+          "strategy": {
+            "start": "2010-03-01",
+            "requested_start": "2010-03-01",
+            "end": "2010-12-31",
+            "total_return": 0.23359325100994632,
+            "ending_balance_on_100k": 123359.32510099463,
+            "cagr": 0.2858259557952667,
+            "max_drawdown": -0.10870879098314223,
+            "sharpe": 1.4295105530811516
+          },
+          "benchmark": {
+            "start": "2010-03-01",
+            "requested_start": "2010-03-01",
+            "end": "2010-12-31",
+            "total_return": 0.1578339111771505,
+            "ending_balance_on_100k": 115783.39111771506,
+            "cagr": 0.19184289290140133,
+            "max_drawdown": -0.15699633852478712,
+            "sharpe": 1.043741374477332
+          }
+        },
+        "QQQ": {
+          "strategy": {
+            "start": "2010-03-01",
+            "requested_start": "2010-03-01",
+            "end": "2010-12-31",
+            "total_return": 0.23359325100994632,
+            "ending_balance_on_100k": 123359.32510099463,
+            "cagr": 0.2858259557952667,
+            "max_drawdown": -0.10870879098314223,
+            "sharpe": 1.4295105530811516
+          },
+          "benchmark": {
+            "start": "2010-03-01",
+            "requested_start": "2010-03-01",
+            "end": "2010-12-31",
+            "total_return": 0.22801144913326565,
+            "ending_balance_on_100k": 122801.14491332657,
+            "cagr": 0.27886160509676605,
+            "max_drawdown": -0.1560932184318864,
+            "sharpe": 1.3449128057445072
+          }
+        },
+        "NASDAQ100_TOTAL_RETURN": {
+          "strategy": {
+            "start": "2010-03-01",
+            "requested_start": "2010-03-01",
+            "end": "2010-12-31",
+            "total_return": 0.23359325100994632,
+            "ending_balance_on_100k": 123359.32510099463,
+            "cagr": 0.2858259557952667,
+            "max_drawdown": -0.10870879098314223,
+            "sharpe": 1.4295105530811516
+          },
+          "benchmark": {
+            "start": "2010-03-01",
+            "requested_start": "2010-03-01",
+            "end": "2010-12-31",
+            "total_return": 0.22721841326825953,
+            "ending_balance_on_100k": 122721.84132682596,
+            "cagr": 0.27787264984781035,
+            "max_drawdown": -0.15759736234007782,
+            "sharpe": 1.330313880287775
+          }
+        }
+      },
+      "validation_2011_2018_partial": {
+        "SPY": {
+          "strategy": {
+            "start": "2011-01-01",
+            "requested_start": "2011-01-01",
+            "end": "2018-03-27",
+            "total_return": 1.7377567476491853,
+            "ending_balance_on_100k": 273775.6747649185,
+            "cagr": 0.1493935693842401,
+            "max_drawdown": -0.27239337926687135,
+            "sharpe": 0.8858396365753887
+          },
+          "benchmark": {
+            "start": "2011-01-01",
+            "requested_start": "2011-01-01",
+            "end": "2018-03-27",
+            "total_return": 1.4004441783005168,
+            "ending_balance_on_100k": 240044.41783005168,
+            "cagr": 0.12868922636099867,
+            "max_drawdown": -0.18605424779275825,
+            "sharpe": 0.9175738759190254
+          }
+        },
+        "QQQ": {
+          "strategy": {
+            "start": "2011-01-01",
+            "requested_start": "2011-01-01",
+            "end": "2018-03-27",
+            "total_return": 1.7377567476491853,
+            "ending_balance_on_100k": 273775.6747649185,
+            "cagr": 0.1493935693842401,
+            "max_drawdown": -0.27239337926687135,
+            "sharpe": 0.8858396365753887
+          },
+          "benchmark": {
+            "start": "2011-01-01",
+            "requested_start": "2011-01-01",
+            "end": "2018-03-27",
+            "total_return": 2.1656187503435587,
+            "ending_balance_on_100k": 316561.87503435585,
+            "cagr": 0.17270066527070438,
+            "max_drawdown": -0.161044294808937,
+            "sharpe": 1.0527474332019995
+          }
+        },
+        "NASDAQ100_TOTAL_RETURN": {
+          "strategy": {
+            "start": "2011-01-01",
+            "requested_start": "2011-01-01",
+            "end": "2018-03-27",
+            "total_return": 1.7377567476491853,
+            "ending_balance_on_100k": 273775.6747649185,
+            "cagr": 0.1493935693842401,
+            "max_drawdown": -0.27239337926687135,
+            "sharpe": 0.8858396365753887
+          },
+          "benchmark": {
+            "start": "2011-01-01",
+            "requested_start": "2011-01-01",
+            "end": "2018-03-27",
+            "total_return": 2.2138010420453167,
+            "ending_balance_on_100k": 321380.1042045317,
+            "cagr": 0.17515222604998537,
+            "max_drawdown": -0.16128568801434418,
+            "sharpe": 1.0619650475842437
+          }
+        }
+      }
+    },
+    "walkforward_dynamic_growth_quality_momentum": {
+      "development_2001_2010": {
+        "SPY": {
+          "strategy": {
+            "start": "2010-03-01",
+            "requested_start": "2010-03-01",
+            "end": "2010-12-31",
+            "total_return": 0.23359325100994632,
+            "ending_balance_on_100k": 123359.32510099463,
+            "cagr": 0.2858259557952667,
+            "max_drawdown": -0.10870879098314223,
+            "sharpe": 1.4295105530811516
+          },
+          "benchmark": {
+            "start": "2010-03-01",
+            "requested_start": "2010-03-01",
+            "end": "2010-12-31",
+            "total_return": 0.1578339111771505,
+            "ending_balance_on_100k": 115783.39111771506,
+            "cagr": 0.19184289290140133,
+            "max_drawdown": -0.15699633852478712,
+            "sharpe": 1.043741374477332
+          }
+        },
+        "QQQ": {
+          "strategy": {
+            "start": "2010-03-01",
+            "requested_start": "2010-03-01",
+            "end": "2010-12-31",
+            "total_return": 0.23359325100994632,
+            "ending_balance_on_100k": 123359.32510099463,
+            "cagr": 0.2858259557952667,
+            "max_drawdown": -0.10870879098314223,
+            "sharpe": 1.4295105530811516
+          },
+          "benchmark": {
+            "start": "2010-03-01",
+            "requested_start": "2010-03-01",
+            "end": "2010-12-31",
+            "total_return": 0.22801144913326565,
+            "ending_balance_on_100k": 122801.14491332657,
+            "cagr": 0.27886160509676605,
+            "max_drawdown": -0.1560932184318864,
+            "sharpe": 1.3449128057445072
+          }
+        },
+        "NASDAQ100_TOTAL_RETURN": {
+          "strategy": {
+            "start": "2010-03-01",
+            "requested_start": "2010-03-01",
+            "end": "2010-12-31",
+            "total_return": 0.23359325100994632,
+            "ending_balance_on_100k": 123359.32510099463,
+            "cagr": 0.2858259557952667,
+            "max_drawdown": -0.10870879098314223,
+            "sharpe": 1.4295105530811516
+          },
+          "benchmark": {
+            "start": "2010-03-01",
+            "requested_start": "2010-03-01",
+            "end": "2010-12-31",
+            "total_return": 0.22721841326825953,
+            "ending_balance_on_100k": 122721.84132682596,
+            "cagr": 0.27787264984781035,
+            "max_drawdown": -0.15759736234007782,
+            "sharpe": 1.330313880287775
+          }
+        }
+      },
+      "validation_2011_2018_partial": {
+        "SPY": {
+          "strategy": {
+            "start": "2011-01-01",
+            "requested_start": "2011-01-01",
+            "end": "2018-03-27",
+            "total_return": 1.5868648383977222,
+            "ending_balance_on_100k": 258686.4838397722,
+            "cagr": 0.1404203377394646,
+            "max_drawdown": -0.27239337926687135,
+            "sharpe": 0.8309250956510124
+          },
+          "benchmark": {
+            "start": "2011-01-01",
+            "requested_start": "2011-01-01",
+            "end": "2018-03-27",
+            "total_return": 1.4004441783005168,
+            "ending_balance_on_100k": 240044.41783005168,
+            "cagr": 0.12868922636099867,
+            "max_drawdown": -0.18605424779275825,
+            "sharpe": 0.9175738759190254
+          }
+        },
+        "QQQ": {
+          "strategy": {
+            "start": "2011-01-01",
+            "requested_start": "2011-01-01",
+            "end": "2018-03-27",
+            "total_return": 1.5868648383977222,
+            "ending_balance_on_100k": 258686.4838397722,
+            "cagr": 0.1404203377394646,
+            "max_drawdown": -0.27239337926687135,
+            "sharpe": 0.8309250956510124
+          },
+          "benchmark": {
+            "start": "2011-01-01",
+            "requested_start": "2011-01-01",
+            "end": "2018-03-27",
+            "total_return": 2.1656187503435587,
+            "ending_balance_on_100k": 316561.87503435585,
+            "cagr": 0.17270066527070438,
+            "max_drawdown": -0.161044294808937,
+            "sharpe": 1.0527474332019995
+          }
+        },
+        "NASDAQ100_TOTAL_RETURN": {
+          "strategy": {
+            "start": "2011-01-01",
+            "requested_start": "2011-01-01",
+            "end": "2018-03-27",
+            "total_return": 1.5868648383977222,
+            "ending_balance_on_100k": 258686.4838397722,
+            "cagr": 0.1404203377394646,
+            "max_drawdown": -0.27239337926687135,
+            "sharpe": 0.8309250956510124
+          },
+          "benchmark": {
+            "start": "2011-01-01",
+            "requested_start": "2011-01-01",
+            "end": "2018-03-27",
+            "total_return": 2.2138010420453167,
+            "ending_balance_on_100k": 321380.1042045317,
+            "cagr": 0.17515222604998537,
+            "max_drawdown": -0.16128568801434418,
+            "sharpe": 1.0619650475842437
+          }
+        }
+      }
+    }
+  },
+  "limitations": [
+    "Nasdaq页面说明该社区整理数据于2018-04停止维护，并不建议用于投资分析；本轮只用于独立历史诊断。",
+    "历史价格档案没有可核实的退市现金回收记录；持仓缺价六个交易日按全损处理。",
+    "点时财报仅对本地CIK交叉表覆盖的证券有效；交叉表覆盖少于完整WIKI股票池。",
+    "旧票代码复用与公司更名仍可能混淆证券身份，不能视为完整无幸存者偏差数据。",
+    "研究模型与历史验证期已用于探索；最终确认必须依靠冻结版本后的新前瞻模拟。"
+  ]
+}

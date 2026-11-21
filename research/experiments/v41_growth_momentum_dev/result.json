@@ -1,0 +1,504 @@
+{
+  "version": "v41-growth-momentum-development-only",
+  "data": {
+    "source": "FINSABER V2 local daily prices",
+    "start": "2000-01-03",
+    "end": "2020-12-31",
+    "symbols": 1018,
+    "development_cutoff": "2020-12-31",
+    "full_source_through": "2025-12-31; observations after cutoff are not evaluated in this iteration",
+    "invalid_price_rows_excluded": 6,
+    "membership_source": "local historical component snapshots; upstream provenance not verified",
+    "fundamental_source": "SEC companyfacts; observations filtered to filed date before signal date",
+    "return_basis": "split-adjusted close price return; dividends omitted for comparability with Schwab SPY/QQQ close"
+  },
+  "method": {
+    "rebalance": "monthly, signal at month-end close, apply target at next session close",
+    "universe": "latest available historical S&P 500 snapshot as of signal date",
+    "momentum": "12-month price change ending 1 month before signal date",
+    "quality": "equal rank average of revenue growth, operating margin, FCF margin, and ROA",
+    "combined_score": "50% quality rank + 50% 12-1 momentum rank",
+    "quality_gate": "先保留财务质量综合排名前50%，再按12-1动量排序选50只",
+    "positions": 50,
+    "per_stock_weight_cap_at_close": 0.0199,
+    "rebalance_target_per_stock": 0.0195,
+    "cap_timing": "按每日收盘市值执行；盘中价格跳动仍可能短暂超限",
+    "transaction_cost": "5bp/10bp for each dollar traded; no leverage; unused cash remains cash",
+    "growth_score": "50% revenue growth, net income growth, and revenue growth acceleration ranks + 50% 12-1 momentum",
+    "split": "development 2001-2015, validation 2016-2020; no 2021+ observation is evaluated"
+  },
+  "signal_coverage": {
+    "signal_months": 239,
+    "momentum_months": 239,
+    "quality_momentum_months": 130,
+    "growth_momentum_months": 130,
+    "quality_gate_momentum_months": 130
+  },
+  "missing_data_audit": {
+    "momentum_5bp": {
+      "missing_held_position_days": 229,
+      "forced_zero_exits_after_six_missing_sessions": 35,
+      "cap_sold_notional_fraction": 8.404639994876133,
+      "cap_enforcement_days": 4967,
+      "max_observed_close_weight": 0.0199
+    },
+    "momentum_10bp": {
+      "missing_held_position_days": 229,
+      "forced_zero_exits_after_six_missing_sessions": 35,
+      "cap_sold_notional_fraction": 8.40654189081566,
+      "cap_enforcement_days": 4967,
+      "max_observed_close_weight": 0.0199
+    },
+    "quality_momentum_5bp": {
+      "missing_held_position_days": 62,
+      "forced_zero_exits_after_six_missing_sessions": 10,
+      "cap_sold_notional_fraction": 3.1439923553577582,
+      "cap_enforcement_days": 2696,
+      "max_observed_close_weight": 0.0199
+    },
+    "quality_momentum_10bp": {
+      "missing_held_position_days": 62,
+      "forced_zero_exits_after_six_missing_sessions": 10,
+      "cap_sold_notional_fraction": 3.1446653529698607,
+      "cap_enforcement_days": 2696,
+      "max_observed_close_weight": 0.0199
+    },
+    "growth_momentum_5bp": {
+      "missing_held_position_days": 80,
+      "forced_zero_exits_after_six_missing_sessions": 13,
+      "cap_sold_notional_fraction": 3.3386705149829674,
+      "cap_enforcement_days": 2710,
+      "max_observed_close_weight": 0.0199
+    },
+    "growth_momentum_10bp": {
+      "missing_held_position_days": 80,
+      "forced_zero_exits_after_six_missing_sessions": 13,
+      "cap_sold_notional_fraction": 3.339406611521916,
+      "cap_enforcement_days": 2710,
+      "max_observed_close_weight": 0.0199
+    },
+    "quality_gate_momentum_5bp": {
+      "missing_held_position_days": 74,
+      "forced_zero_exits_after_six_missing_sessions": 12,
+      "cap_sold_notional_fraction": 3.0636256802511563,
+      "cap_enforcement_days": 2691,
+      "max_observed_close_weight": 0.0199
+    },
+    "quality_gate_momentum_10bp": {
+      "missing_held_position_days": 74,
+      "forced_zero_exits_after_six_missing_sessions": 12,
+      "cap_sold_notional_fraction": 3.0642826599524393,
+      "cap_enforcement_days": 2691,
+      "max_observed_close_weight": 0.0199
+    }
+  },
+  "strategies": {
+    "momentum": {
+      "5bp": {
+        "development_2001_2015": {
+          "start": "2001-01-02",
+          "end": "2015-12-31",
+          "total_return": 0.8099516337923656,
+          "cagr": 0.04036665603211653,
+          "max_drawdown": -0.603957999642599,
+          "sharpe": 0.2913449897614129
+        },
+        "validation_2016_2020": {
+          "start": "2016-01-04",
+          "end": "2020-12-31",
+          "total_return": 0.18729807347843108,
+          "cagr": 0.0349956804928111,
+          "max_drawdown": -0.38326585394869694,
+          "sharpe": 0.2694858787683667
+        }
+      },
+      "10bp": {
+        "development_2001_2015": {
+          "start": "2001-01-02",
+          "end": "2015-12-31",
+          "total_return": 0.714295746523923,
+          "cagr": 0.03660560688699821,
+          "max_drawdown": -0.6081395955251943,
+          "sharpe": 0.2745913306200308
+        },
+        "validation_2016_2020": {
+          "start": "2016-01-04",
+          "end": "2020-12-31",
+          "total_return": 0.16450246556217474,
+          "cagr": 0.030983382134034843,
+          "max_drawdown": -0.3872670492256066,
+          "sharpe": 0.2509730690474426
+        }
+      }
+    },
+    "quality_momentum": {
+      "5bp": {
+        "development_2001_2015": {
+          "start": "2001-01-02",
+          "end": "2015-12-31",
+          "total_return": 0.9279930228409736,
+          "cagr": 0.044760093763000386,
+          "max_drawdown": -0.25548696857392017,
+          "sharpe": 0.445869154024949
+        },
+        "validation_2016_2020": {
+          "start": "2016-01-04",
+          "end": "2020-12-31",
+          "total_return": 0.569556926644166,
+          "cagr": 0.09452382549601923,
+          "max_drawdown": -0.3269596079322643,
+          "sharpe": 0.5371629343042553
+        }
+      },
+      "10bp": {
+        "development_2001_2015": {
+          "start": "2001-01-02",
+          "end": "2015-12-31",
+          "total_return": 0.8938231396628249,
+          "cagr": 0.043514720154698816,
+          "max_drawdown": -0.25612247244506237,
+          "sharpe": 0.43527956090199615
+        },
+        "validation_2016_2020": {
+          "start": "2016-01-04",
+          "end": "2020-12-31",
+          "total_return": 0.5476336177253462,
+          "cagr": 0.09144349831365628,
+          "max_drawdown": -0.32719868511331496,
+          "sharpe": 0.5236901647542764
+        }
+      }
+    },
+    "growth_momentum": {
+      "5bp": {
+        "development_2001_2015": {
+          "start": "2001-01-02",
+          "end": "2015-12-31",
+          "total_return": 0.5660673624408843,
+          "cagr": 0.03037161173899028,
+          "max_drawdown": -0.3082190359588036,
+          "sharpe": 0.31861113196810065
+        },
+        "validation_2016_2020": {
+          "start": "2016-01-04",
+          "end": "2020-12-31",
+          "total_return": 0.391894744380072,
+          "cagr": 0.06849497137101568,
+          "max_drawdown": -0.36128685911504077,
+          "sharpe": 0.4267793282251647
+        }
+      },
+      "10bp": {
+        "development_2001_2015": {
+          "start": "2001-01-02",
+          "end": "2015-12-31",
+          "total_return": 0.5370064074400511,
+          "cagr": 0.029085111479810966,
+          "max_drawdown": -0.3092530571220228,
+          "sharpe": 0.30770867404646485
+        },
+        "validation_2016_2020": {
+          "start": "2016-01-04",
+          "end": "2020-12-31",
+          "total_return": 0.3687261208368928,
+          "cagr": 0.06490757289822824,
+          "max_drawdown": -0.36471931779800393,
+          "sharpe": 0.4103519258450977
+        }
+      }
+    },
+    "quality_gate_momentum": {
+      "5bp": {
+        "development_2001_2015": {
+          "start": "2001-01-02",
+          "end": "2015-12-31",
+          "total_return": 0.8434033967148573,
+          "cagr": 0.04163824791914905,
+          "max_drawdown": -0.2440233450646072,
+          "sharpe": 0.42615148859848867
+        },
+        "validation_2016_2020": {
+          "start": "2016-01-04",
+          "end": "2020-12-31",
+          "total_return": 0.42434591945157596,
+          "cagr": 0.07344022986322618,
+          "max_drawdown": -0.333032675015248,
+          "sharpe": 0.4464887383234551
+        }
+      },
+      "10bp": {
+        "development_2001_2015": {
+          "start": "2001-01-02",
+          "end": "2015-12-31",
+          "total_return": 0.8079150152830332,
+          "cagr": 0.040288532103271546,
+          "max_drawdown": -0.24483538747649125,
+          "sharpe": 0.41435334192023077
+        },
+        "validation_2016_2020": {
+          "start": "2016-01-04",
+          "end": "2020-12-31",
+          "total_return": 0.401363200273408,
+          "cagr": 0.06994731975251378,
+          "max_drawdown": -0.3344813219182655,
+          "sharpe": 0.4307316521961939
+        }
+      }
+    }
+  },
+  "benchmarks": {
+    "SPY": {
+      "validation_2016_2020": {
+        "start": "2016-10-31",
+        "end": "2020-12-31",
+        "total_return": 0.7590214067278287,
+        "cagr": 0.14514435195610909,
+        "max_drawdown": -0.34104746704498434,
+        "sharpe": 0.7844366155983732
+      }
+    },
+    "QQQ": {
+      "validation_2016_2020": {
+        "start": "2016-10-31",
+        "end": "2020-12-31",
+        "total_return": 1.6817676724506372,
+        "cagr": 0.2671050790110585,
+        "max_drawdown": -0.28559372098911295,
+        "sharpe": 1.148116823561483
+      }
+    }
+  },
+  "aligned_benchmark_comparisons": {
+    "momentum": {
+      "validation_2016_2020": {
+        "SPY": {
+          "benchmark": {
+            "start": "2016-10-31",
+            "end": "2020-12-31",
+            "total_return": 0.7590214067278287,
+            "cagr": 0.14514435195610909,
+            "max_drawdown": -0.34104746704498434,
+            "sharpe": 0.7844366155983732
+          },
+          "strategy_5bp": {
+            "start": "2016-10-31",
+            "end": "2020-12-31",
+            "total_return": 0.3128199730178354,
+            "cagr": 0.0674976119535522,
+            "max_drawdown": -0.38326585394869694,
+            "sharpe": 0.4090002196466372
+          },
+          "strategy_10bp": {
+            "start": "2016-10-31",
+            "end": "2020-12-31",
+            "total_return": 0.29136325220614623,
+            "cagr": 0.06328437713620105,
+            "max_drawdown": -0.3872670492256066,
+            "sharpe": 0.39088321907400736
+          }
+        },
+        "QQQ": {
+          "benchmark": {
+            "start": "2016-10-31",
+            "end": "2020-12-31",
+            "total_return": 1.6817676724506372,
+            "cagr": 0.2671050790110585,
+            "max_drawdown": -0.28559372098911295,
+            "sharpe": 1.148116823561483
+          },
+          "strategy_5bp": {
+            "start": "2016-10-31",
+            "end": "2020-12-31",
+            "total_return": 0.3128199730178354,
+            "cagr": 0.0674976119535522,
+            "max_drawdown": -0.38326585394869694,
+            "sharpe": 0.4090002196466372
+          },
+          "strategy_10bp": {
+            "start": "2016-10-31",
+            "end": "2020-12-31",
+            "total_return": 0.29136325220614623,
+            "cagr": 0.06328437713620105,
+            "max_drawdown": -0.3872670492256066,
+            "sharpe": 0.39088321907400736
+          }
+        }
+      }
+    },
+    "quality_momentum": {
+      "validation_2016_2020": {
+        "SPY": {
+          "benchmark": {
+            "start": "2016-10-31",
+            "end": "2020-12-31",
+            "total_return": 0.7590214067278287,
+            "cagr": 0.14514435195610909,
+            "max_drawdown": -0.34104746704498434,
+            "sharpe": 0.7844366155983732
+          },
+          "strategy_5bp": {
+            "start": "2016-10-31",
+            "end": "2020-12-31",
+            "total_return": 0.635362284407522,
+            "cagr": 0.1252865917355832,
+            "max_drawdown": -0.3269596079322643,
+            "sharpe": 0.6489974350797358
+          },
+          "strategy_10bp": {
+            "start": "2016-10-31",
+            "end": "2020-12-31",
+            "total_return": 0.6162667022204984,
+            "cagr": 0.12211925891011965,
+            "max_drawdown": -0.32719868511331496,
+            "sharpe": 0.6361263106507865
+          }
+        },
+        "QQQ": {
+          "benchmark": {
+            "start": "2016-10-31",
+            "end": "2020-12-31",
+            "total_return": 1.6817676724506372,
+            "cagr": 0.2671050790110585,
+            "max_drawdown": -0.28559372098911295,
+            "sharpe": 1.148116823561483
+          },
+          "strategy_5bp": {
+            "start": "2016-10-31",
+            "end": "2020-12-31",
+            "total_return": 0.635362284407522,
+            "cagr": 0.1252865917355832,
+            "max_drawdown": -0.3269596079322643,
+            "sharpe": 0.6489974350797358
+          },
+          "strategy_10bp": {
+            "start": "2016-10-31",
+            "end": "2020-12-31",
+            "total_return": 0.6162667022204984,
+            "cagr": 0.12211925891011965,
+            "max_drawdown": -0.32719868511331496,
+            "sharpe": 0.6361263106507865
+          }
+        }
+      }
+    },
+    "growth_momentum": {
+      "validation_2016_2020": {
+        "SPY": {
+          "benchmark": {
+            "start": "2016-10-31",
+            "end": "2020-12-31",
+            "total_return": 0.7590214067278287,
+            "cagr": 0.14514435195610909,
+            "max_drawdown": -0.34104746704498434,
+            "sharpe": 0.7844366155983732
+          },
+          "strategy_5bp": {
+            "start": "2016-10-31",
+            "end": "2020-12-31",
+            "total_return": 0.4605135501220239,
+            "cagr": 0.09516132662776133,
+            "max_drawdown": -0.36128685911504077,
+            "sharpe": 0.5327123379002087
+          },
+          "strategy_10bp": {
+            "start": "2016-10-31",
+            "end": "2020-12-31",
+            "total_return": 0.4398543608412442,
+            "cagr": 0.0914235871743887,
+            "max_drawdown": -0.36471931779800393,
+            "sharpe": 0.516728337211116
+          }
+        },
+        "QQQ": {
+          "benchmark": {
+            "start": "2016-10-31",
+            "end": "2020-12-31",
+            "total_return": 1.6817676724506372,
+            "cagr": 0.2671050790110585,
+            "max_drawdown": -0.28559372098911295,
+            "sharpe": 1.148116823561483
+          },
+          "strategy_5bp": {
+            "start": "2016-10-31",
+            "end": "2020-12-31",
+            "total_return": 0.4605135501220239,
+            "cagr": 0.09516132662776133,
+            "max_drawdown": -0.36128685911504077,
+            "sharpe": 0.5327123379002087
+          },
+          "strategy_10bp": {
+            "start": "2016-10-31",
+            "end": "2020-12-31",
+            "total_return": 0.4398543608412442,
+            "cagr": 0.0914235871743887,
+            "max_drawdown": -0.36471931779800393,
+            "sharpe": 0.516728337211116
+          }
+        }
+      }
+    },
+    "quality_gate_momentum": {
+      "validation_2016_2020": {
+        "SPY": {
+          "benchmark": {
+            "start": "2016-10-31",
+            "end": "2020-12-31",
+            "total_return": 0.7590214067278287,
+            "cagr": 0.14514435195610909,
+            "max_drawdown": -0.34104746704498434,
+            "sharpe": 0.7844366155983732
+          },
+          "strategy_5bp": {
+            "start": "2016-10-31",
+            "end": "2020-12-31",
+            "total_return": 0.48234004429028143,
+            "cagr": 0.09906685856366493,
+            "max_drawdown": -0.333032675015248,
+            "sharpe": 0.5443223063729563
+          },
+          "strategy_10bp": {
+            "start": "2016-10-31",
+            "end": "2020-12-31",
+            "total_return": 0.46186089039961886,
+            "cagr": 0.09540369345718758,
+            "max_drawdown": -0.3344813219182655,
+            "sharpe": 0.5289221972578689
+          }
+        },
+        "QQQ": {
+          "benchmark": {
+            "start": "2016-10-31",
+            "end": "2020-12-31",
+            "total_return": 1.6817676724506372,
+            "cagr": 0.2671050790110585,
+            "max_drawdown": -0.28559372098911295,
+            "sharpe": 1.148116823561483
+          },
+          "strategy_5bp": {
+            "start": "2016-10-31",
+            "end": "2020-12-31",
+            "total_return": 0.48234004429028143,
+            "cagr": 0.09906685856366493,
+            "max_drawdown": -0.333032675015248,
+            "sharpe": 0.5443223063729563
+          },
+          "strategy_10bp": {
+            "start": "2016-10-31",
+            "end": "2020-12-31",
+            "total_return": 0.46186089039961886,
+            "cagr": 0.09540369345718758,
+            "max_drawdown": -0.3344813219182655,
+            "sharpe": 0.5289221972578689
+          }
+        }
+      }
+    }
+  },
+  "limitations": [
+    "历史成分快照文件没有可核实的上游来源；成员覆盖和退市处理未达到正式验收标准。",
+    "FINSABER 数据集授权标签为 other；当前只作本地研究，不宣称可商用。",
+    "价格档案缺少独立退市收益字段；零价数据行已剔除，退市事件需进一步核实。",
+    "基准与策略均使用拆股复权收盘价，不含股息；这是可比的价格回报，不是总回报。",
+    "本轮只使用2001-2020开发与验证段；2021年后的行情不读取为策略结果。"
+  ]
+}

@@ -1,0 +1,43 @@
+{
+  "strategy_version": "V47-FWD-1",
+  "based_on": "V47 fcf_yield_only",
+  "status": "等待有效收盘行情",
+  "orders_sent": false,
+  "deepseek_called": false,
+  "curve": [],
+  "data_gaps": [],
+  "logs": [
+    {
+      "at": "2026-11-04T00:00:04+00:00",
+      "level": "error",
+      "message": "嘉信行情请求失败：ConnectError"
+    },
+    {
+      "at": "2026-11-05T09:28:58+00:00",
+      "level": "error",
+      "message": "当前交易日尚未收盘；未读取盘中价格作为收盘价"
+    },
+    {
+      "at": "2026-11-08T11:28:11+00:00",
+      "level": "error",
+      "message": "'last_market_date'"
+    },
+    {
+      "at": "2026-11-09T02:15:09+00:00",
+      "level": "error",
+      "message": "嘉信行情请求失败：OAuthError"
+    },
+    {
+      "at": "2026-11-10T00:00:04+00:00",
+      "level": "error",
+      "message": "嘉信行情请求失败：OAuthError"
+    },
+    {
+      "at": "2026-11-11T05:45:40+00:00",
+      "level": "error",
+      "message": "当前交易日尚未收盘；未读取盘中价格作为收盘价"
+    }
+  ],
+  "last_error": "当前交易日尚未收盘；未读取盘中价格作为收盘价",
+  "last_error_at": "2026-11-11T05:45:40+00:00"
+}

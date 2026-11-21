@@ -1,0 +1,2592 @@
+{
+  "version": "v43-pit-sp500-fundamental-momentum",
+  "stage": "frozen_final_holdout_once",
+  "status": "目标检查结果如实展示；未达标时不自动调参",
+  "strategy": "quality_momentum_50_50",
+  "holdout": [
+    "2021-01-01",
+    "2024-12-31"
+  ],
+  "initial_balance_usd": 100000,
+  "data": {
+    "rows": 6856591,
+    "symbols": 1470,
+    "duplicates": 0,
+    "first_session": "1995-01-03",
+    "last_session": "2024-12-31",
+    "no_trade_rows_excluded_from_tradable_prices": 33,
+    "source_row_counts": {
+      "yahoo": 4629138,
+      "crsp": 1054407,
+      "tiingo": 820256,
+      "wiki": 268709,
+      "crsp-splice": 50006,
+      "kaggle": 13846,
+      "crsp-patch": 13468,
+      "kaggle-splice": 5206,
+      "archive-tsaustin": 1321,
+      "archive-patch": 187,
+      "carried-patch": 29,
+      "nasdaq-patch": 9,
+      "wiki-patch": 5,
+      "tiingo-patch": 4
+    },
+    "point_in_time_membership": {
+      "interval_rows": 1804,
+      "unique_interval_tickers": 1743,
+      "active_member_count_min": 500,
+      "active_member_count_max": 506
+    },
+    "cik_bridge": {
+      "mapped_symbol_days": 138165,
+      "ambiguous_symbol_days": 0
+    },
+    "sec_companyfacts": {
+      "mapped_ciks": 931,
+      "sec_files_found": 878,
+      "financial_metric_points": 106227,
+      "signals_with_filing_cutoff": "filed < signal_date; period end <= signal_date"
+    },
+    "source_snapshot_sha256": {
+      "prices.parquet": "6c1c483a3ccbbbb3c6ff6fe34627b4d3fb6dd0d4514ec579cbd8fc80b9b82ba6",
+      "membership_intervals.parquet": "b9c4fbc7a7f4bcdcf14da91f0ef10c2987076047d6f3bef3017c14995c9998e3",
+      "no_trade_days.csv": "e6ce9efaeea91b3e3e8198a6a3b20bf56d217e82fe83c83b133fab27492de2f1",
+      "exit_gaps.csv": "7fd978df63316793d0b9c7497ba13aa48789f71c02b2db919e884fb0f215364a",
+      "recycled_tickers.csv": "58cf35bc54c5c7d93c5ea60039965bc4293cf8fdfb29bedef0b8aac369c16375"
+    }
+  },
+  "selection_frozen_from_development": {
+    "rule": "只用2011-2020开发期的三个预先固定非重叠区间，按每边10基点成本后相对QQQ的年化收益超额中位数选择；并列时选总换手率较低者。动量单因子只作诊断基准，不参与选择。",
+    "selected_strategy": "quality_momentum_50_50",
+    "freeze_record": {
+      "frozen_date": "2026-11-03",
+      "development_result_sha256": "b92ec141dc8fba021c29d266502ef44184608a2049fb26a32f0358fad6abd5fd",
+      "selection_rule": "只用2011-2020开发期的三个预先固定非重叠区间，按每边10基点成本后相对QQQ的年化收益超额中位数选择；并列时选总换手率较低者。动量单因子只作诊断基准，不参与选择。",
+      "selection_metric": -0.03752016178111073,
+      "total_two_way_turnover_fraction": 61.31845407630215,
+      "candidate_count": 4,
+      "all_candidates_had_zero_folds_above_QQQ": true
+    }
+  },
+  "coverage": {
+    "monthly_coverage": [
+      {
+        "date": "2010-01-29",
+        "point_in_time_members": 500,
+        "momentum_eligible": 498,
+        "financially_mapped_eligible": 18,
+        "signals_created": {
+          "equal_quality_growth_momentum": false,
+          "fundamental_momentum_50_50": false,
+          "quality_momentum_50_50": false,
+          "growth_momentum_50_50": false,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2010-02-26",
+        "point_in_time_members": 500,
+        "momentum_eligible": 498,
+        "financially_mapped_eligible": 131,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2010-03-31",
+        "point_in_time_members": 500,
+        "momentum_eligible": 499,
+        "financially_mapped_eligible": 222,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2010-04-30",
+        "point_in_time_members": 500,
+        "momentum_eligible": 499,
+        "financially_mapped_eligible": 225,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2010-05-28",
+        "point_in_time_members": 500,
+        "momentum_eligible": 499,
+        "financially_mapped_eligible": 227,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2010-06-30",
+        "point_in_time_members": 500,
+        "momentum_eligible": 499,
+        "financially_mapped_eligible": 231,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2010-07-30",
+        "point_in_time_members": 500,
+        "momentum_eligible": 498,
+        "financially_mapped_eligible": 239,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2010-08-31",
+        "point_in_time_members": 500,
+        "momentum_eligible": 499,
+        "financially_mapped_eligible": 248,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2010-09-30",
+        "point_in_time_members": 500,
+        "momentum_eligible": 499,
+        "financially_mapped_eligible": 253,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2010-10-29",
+        "point_in_time_members": 500,
+        "momentum_eligible": 499,
+        "financially_mapped_eligible": 254,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2010-11-30",
+        "point_in_time_members": 500,
+        "momentum_eligible": 499,
+        "financially_mapped_eligible": 256,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2010-12-31",
+        "point_in_time_members": 500,
+        "momentum_eligible": 499,
+        "financially_mapped_eligible": 259,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2011-01-31",
+        "point_in_time_members": 500,
+        "momentum_eligible": 498,
+        "financially_mapped_eligible": 261,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2011-02-28",
+        "point_in_time_members": 500,
+        "momentum_eligible": 498,
+        "financially_mapped_eligible": 290,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2011-03-31",
+        "point_in_time_members": 500,
+        "momentum_eligible": 498,
+        "financially_mapped_eligible": 317,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2011-04-29",
+        "point_in_time_members": 500,
+        "momentum_eligible": 498,
+        "financially_mapped_eligible": 320,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2011-05-31",
+        "point_in_time_members": 500,
+        "momentum_eligible": 498,
+        "financially_mapped_eligible": 320,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2011-06-30",
+        "point_in_time_members": 500,
+        "momentum_eligible": 499,
+        "financially_mapped_eligible": 325,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2011-07-29",
+        "point_in_time_members": 500,
+        "momentum_eligible": 498,
+        "financially_mapped_eligible": 326,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2011-08-31",
+        "point_in_time_members": 500,
+        "momentum_eligible": 498,
+        "financially_mapped_eligible": 332,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2011-09-30",
+        "point_in_time_members": 500,
+        "momentum_eligible": 498,
+        "financially_mapped_eligible": 333,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2011-10-31",
+        "point_in_time_members": 500,
+        "momentum_eligible": 498,
+        "financially_mapped_eligible": 336,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2011-11-30",
+        "point_in_time_members": 500,
+        "momentum_eligible": 497,
+        "financially_mapped_eligible": 336,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2011-12-30",
+        "point_in_time_members": 500,
+        "momentum_eligible": 496,
+        "financially_mapped_eligible": 337,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2012-01-31",
+        "point_in_time_members": 500,
+        "momentum_eligible": 496,
+        "financially_mapped_eligible": 337,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2012-02-29",
+        "point_in_time_members": 500,
+        "momentum_eligible": 496,
+        "financially_mapped_eligible": 341,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2012-03-30",
+        "point_in_time_members": 500,
+        "momentum_eligible": 496,
+        "financially_mapped_eligible": 343,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2012-04-30",
+        "point_in_time_members": 500,
+        "momentum_eligible": 496,
+        "financially_mapped_eligible": 344,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2012-05-31",
+        "point_in_time_members": 500,
+        "momentum_eligible": 495,
+        "financially_mapped_eligible": 342,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2012-06-29",
+        "point_in_time_members": 500,
+        "momentum_eligible": 496,
+        "financially_mapped_eligible": 345,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2012-07-31",
+        "point_in_time_members": 500,
+        "momentum_eligible": 496,
+        "financially_mapped_eligible": 346,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2012-08-31",
+        "point_in_time_members": 500,
+        "momentum_eligible": 496,
+        "financially_mapped_eligible": 346,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2012-09-28",
+        "point_in_time_members": 500,
+        "momentum_eligible": 496,
+        "financially_mapped_eligible": 346,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2012-10-31",
+        "point_in_time_members": 500,
+        "momentum_eligible": 495,
+        "financially_mapped_eligible": 347,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2012-11-30",
+        "point_in_time_members": 500,
+        "momentum_eligible": 494,
+        "financially_mapped_eligible": 346,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2012-12-31",
+        "point_in_time_members": 500,
+        "momentum_eligible": 497,
+        "financially_mapped_eligible": 348,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2013-01-31",
+        "point_in_time_members": 500,
+        "momentum_eligible": 496,
+        "financially_mapped_eligible": 347,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2013-02-28",
+        "point_in_time_members": 500,
+        "momentum_eligible": 496,
+        "financially_mapped_eligible": 354,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2013-03-28",
+        "point_in_time_members": 500,
+        "momentum_eligible": 496,
+        "financially_mapped_eligible": 357,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2013-04-30",
+        "point_in_time_members": 500,
+        "momentum_eligible": 497,
+        "financially_mapped_eligible": 358,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2013-05-31",
+        "point_in_time_members": 500,
+        "momentum_eligible": 497,
+        "financially_mapped_eligible": 355,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2013-06-28",
+        "point_in_time_members": 500,
+        "momentum_eligible": 496,
+        "financially_mapped_eligible": 355,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2013-07-31",
+        "point_in_time_members": 500,
+        "momentum_eligible": 495,
+        "financially_mapped_eligible": 356,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2013-08-30",
+        "point_in_time_members": 500,
+        "momentum_eligible": 495,
+        "financially_mapped_eligible": 356,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2013-09-30",
+        "point_in_time_members": 500,
+        "momentum_eligible": 496,
+        "financially_mapped_eligible": 357,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2013-10-31",
+        "point_in_time_members": 500,
+        "momentum_eligible": 497,
+        "financially_mapped_eligible": 358,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2013-11-29",
+        "point_in_time_members": 500,
+        "momentum_eligible": 497,
+        "financially_mapped_eligible": 359,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2013-12-31",
+        "point_in_time_members": 500,
+        "momentum_eligible": 496,
+        "financially_mapped_eligible": 357,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2014-01-31",
+        "point_in_time_members": 500,
+        "momentum_eligible": 497,
+        "financially_mapped_eligible": 358,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2014-02-28",
+        "point_in_time_members": 500,
+        "momentum_eligible": 498,
+        "financially_mapped_eligible": 366,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2014-03-31",
+        "point_in_time_members": 500,
+        "momentum_eligible": 498,
+        "financially_mapped_eligible": 366,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2014-04-30",
+        "point_in_time_members": 501,
+        "momentum_eligible": 499,
+        "financially_mapped_eligible": 365,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2014-05-30",
+        "point_in_time_members": 501,
+        "momentum_eligible": 498,
+        "financially_mapped_eligible": 364,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2014-06-30",
+        "point_in_time_members": 501,
+        "momentum_eligible": 499,
+        "financially_mapped_eligible": 365,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2014-07-31",
+        "point_in_time_members": 501,
+        "momentum_eligible": 499,
+        "financially_mapped_eligible": 365,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2014-08-29",
+        "point_in_time_members": 502,
+        "momentum_eligible": 500,
+        "financially_mapped_eligible": 365,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2014-09-30",
+        "point_in_time_members": 502,
+        "momentum_eligible": 500,
+        "financially_mapped_eligible": 366,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2014-10-31",
+        "point_in_time_members": 502,
+        "momentum_eligible": 500,
+        "financially_mapped_eligible": 366,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2014-11-28",
+        "point_in_time_members": 502,
+        "momentum_eligible": 501,
+        "financially_mapped_eligible": 365,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2014-12-31",
+        "point_in_time_members": 502,
+        "momentum_eligible": 501,
+        "financially_mapped_eligible": 365,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2015-01-30",
+        "point_in_time_members": 502,
+        "momentum_eligible": 501,
+        "financially_mapped_eligible": 365,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2015-02-27",
+        "point_in_time_members": 502,
+        "momentum_eligible": 501,
+        "financially_mapped_eligible": 370,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2015-03-31",
+        "point_in_time_members": 502,
+        "momentum_eligible": 501,
+        "financially_mapped_eligible": 377,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2015-04-30",
+        "point_in_time_members": 502,
+        "momentum_eligible": 502,
+        "financially_mapped_eligible": 374,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2015-05-29",
+        "point_in_time_members": 502,
+        "momentum_eligible": 502,
+        "financially_mapped_eligible": 366,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2015-06-30",
+        "point_in_time_members": 502,
+        "momentum_eligible": 500,
+        "financially_mapped_eligible": 367,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2015-07-31",
+        "point_in_time_members": 502,
+        "momentum_eligible": 496,
+        "financially_mapped_eligible": 369,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2015-08-31",
+        "point_in_time_members": 502,
+        "momentum_eligible": 496,
+        "financially_mapped_eligible": 370,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2015-09-30",
+        "point_in_time_members": 505,
+        "momentum_eligible": 499,
+        "financially_mapped_eligible": 372,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2015-10-30",
+        "point_in_time_members": 505,
+        "momentum_eligible": 499,
+        "financially_mapped_eligible": 373,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2015-11-30",
+        "point_in_time_members": 506,
+        "momentum_eligible": 498,
+        "financially_mapped_eligible": 372,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2015-12-31",
+        "point_in_time_members": 504,
+        "momentum_eligible": 496,
+        "financially_mapped_eligible": 373,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2016-01-29",
+        "point_in_time_members": 504,
+        "momentum_eligible": 497,
+        "financially_mapped_eligible": 374,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2016-02-29",
+        "point_in_time_members": 504,
+        "momentum_eligible": 497,
+        "financially_mapped_eligible": 386,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2016-03-31",
+        "point_in_time_members": 504,
+        "momentum_eligible": 497,
+        "financially_mapped_eligible": 391,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2016-04-29",
+        "point_in_time_members": 505,
+        "momentum_eligible": 497,
+        "financially_mapped_eligible": 390,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2016-05-31",
+        "point_in_time_members": 505,
+        "momentum_eligible": 497,
+        "financially_mapped_eligible": 387,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2016-06-30",
+        "point_in_time_members": 505,
+        "momentum_eligible": 500,
+        "financially_mapped_eligible": 388,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2016-07-29",
+        "point_in_time_members": 505,
+        "momentum_eligible": 501,
+        "financially_mapped_eligible": 391,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2016-08-31",
+        "point_in_time_members": 505,
+        "momentum_eligible": 501,
+        "financially_mapped_eligible": 391,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2016-09-30",
+        "point_in_time_members": 505,
+        "momentum_eligible": 501,
+        "financially_mapped_eligible": 394,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2016-10-31",
+        "point_in_time_members": 505,
+        "momentum_eligible": 502,
+        "financially_mapped_eligible": 397,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2016-11-30",
+        "point_in_time_members": 505,
+        "momentum_eligible": 503,
+        "financially_mapped_eligible": 397,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2016-12-30",
+        "point_in_time_members": 505,
+        "momentum_eligible": 503,
+        "financially_mapped_eligible": 397,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2017-01-31",
+        "point_in_time_members": 505,
+        "momentum_eligible": 503,
+        "financially_mapped_eligible": 399,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2017-02-28",
+        "point_in_time_members": 505,
+        "momentum_eligible": 503,
+        "financially_mapped_eligible": 407,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2017-03-31",
+        "point_in_time_members": 505,
+        "momentum_eligible": 504,
+        "financially_mapped_eligible": 412,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2017-04-28",
+        "point_in_time_members": 505,
+        "momentum_eligible": 504,
+        "financially_mapped_eligible": 410,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2017-05-31",
+        "point_in_time_members": 505,
+        "momentum_eligible": 504,
+        "financially_mapped_eligible": 403,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2017-06-30",
+        "point_in_time_members": 505,
+        "momentum_eligible": 504,
+        "financially_mapped_eligible": 404,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2017-07-31",
+        "point_in_time_members": 505,
+        "momentum_eligible": 505,
+        "financially_mapped_eligible": 408,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2017-08-31",
+        "point_in_time_members": 505,
+        "momentum_eligible": 504,
+        "financially_mapped_eligible": 409,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2017-09-29",
+        "point_in_time_members": 505,
+        "momentum_eligible": 504,
+        "financially_mapped_eligible": 411,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2017-10-31",
+        "point_in_time_members": 505,
+        "momentum_eligible": 504,
+        "financially_mapped_eligible": 412,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2017-11-30",
+        "point_in_time_members": 505,
+        "momentum_eligible": 504,
+        "financially_mapped_eligible": 411,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2017-12-29",
+        "point_in_time_members": 505,
+        "momentum_eligible": 503,
+        "financially_mapped_eligible": 411,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2018-01-31",
+        "point_in_time_members": 505,
+        "momentum_eligible": 504,
+        "financially_mapped_eligible": 412,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2018-02-28",
+        "point_in_time_members": 505,
+        "momentum_eligible": 504,
+        "financially_mapped_eligible": 418,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2018-03-29",
+        "point_in_time_members": 505,
+        "momentum_eligible": 504,
+        "financially_mapped_eligible": 422,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2018-04-30",
+        "point_in_time_members": 505,
+        "momentum_eligible": 504,
+        "financially_mapped_eligible": 424,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2018-05-31",
+        "point_in_time_members": 505,
+        "momentum_eligible": 504,
+        "financially_mapped_eligible": 423,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2018-06-29",
+        "point_in_time_members": 505,
+        "momentum_eligible": 504,
+        "financially_mapped_eligible": 424,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2018-07-31",
+        "point_in_time_members": 505,
+        "momentum_eligible": 505,
+        "financially_mapped_eligible": 424,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2018-08-31",
+        "point_in_time_members": 505,
+        "momentum_eligible": 505,
+        "financially_mapped_eligible": 426,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2018-09-28",
+        "point_in_time_members": 505,
+        "momentum_eligible": 505,
+        "financially_mapped_eligible": 427,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2018-10-31",
+        "point_in_time_members": 504,
+        "momentum_eligible": 504,
+        "financially_mapped_eligible": 428,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2018-11-30",
+        "point_in_time_members": 504,
+        "momentum_eligible": 502,
+        "financially_mapped_eligible": 431,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2018-12-31",
+        "point_in_time_members": 504,
+        "momentum_eligible": 504,
+        "financially_mapped_eligible": 434,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2019-01-31",
+        "point_in_time_members": 504,
+        "momentum_eligible": 504,
+        "financially_mapped_eligible": 434,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2019-02-28",
+        "point_in_time_members": 504,
+        "momentum_eligible": 504,
+        "financially_mapped_eligible": 465,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2019-03-29",
+        "point_in_time_members": 504,
+        "momentum_eligible": 502,
+        "financially_mapped_eligible": 472,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2019-04-30",
+        "point_in_time_members": 504,
+        "momentum_eligible": 501,
+        "financially_mapped_eligible": 470,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2019-05-31",
+        "point_in_time_members": 504,
+        "momentum_eligible": 501,
+        "financially_mapped_eligible": 467,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2019-06-28",
+        "point_in_time_members": 504,
+        "momentum_eligible": 499,
+        "financially_mapped_eligible": 465,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2019-07-31",
+        "point_in_time_members": 504,
+        "momentum_eligible": 499,
+        "financially_mapped_eligible": 467,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2019-08-30",
+        "point_in_time_members": 504,
+        "momentum_eligible": 499,
+        "financially_mapped_eligible": 468,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2019-09-30",
+        "point_in_time_members": 504,
+        "momentum_eligible": 499,
+        "financially_mapped_eligible": 468,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2019-10-31",
+        "point_in_time_members": 504,
+        "momentum_eligible": 499,
+        "financially_mapped_eligible": 468,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2019-11-29",
+        "point_in_time_members": 504,
+        "momentum_eligible": 499,
+        "financially_mapped_eligible": 469,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2019-12-31",
+        "point_in_time_members": 504,
+        "momentum_eligible": 499,
+        "financially_mapped_eligible": 470,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2020-01-31",
+        "point_in_time_members": 504,
+        "momentum_eligible": 499,
+        "financially_mapped_eligible": 470,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2020-02-28",
+        "point_in_time_members": 504,
+        "momentum_eligible": 499,
+        "financially_mapped_eligible": 474,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2020-03-31",
+        "point_in_time_members": 503,
+        "momentum_eligible": 501,
+        "financially_mapped_eligible": 478,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2020-04-30",
+        "point_in_time_members": 503,
+        "momentum_eligible": 499,
+        "financially_mapped_eligible": 476,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2020-05-29",
+        "point_in_time_members": 503,
+        "momentum_eligible": 500,
+        "financially_mapped_eligible": 474,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2020-06-30",
+        "point_in_time_members": 503,
+        "momentum_eligible": 501,
+        "financially_mapped_eligible": 476,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2020-07-31",
+        "point_in_time_members": 503,
+        "momentum_eligible": 501,
+        "financially_mapped_eligible": 476,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2020-08-31",
+        "point_in_time_members": 503,
+        "momentum_eligible": 501,
+        "financially_mapped_eligible": 476,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2020-09-30",
+        "point_in_time_members": 503,
+        "momentum_eligible": 501,
+        "financially_mapped_eligible": 476,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2020-10-30",
+        "point_in_time_members": 503,
+        "momentum_eligible": 500,
+        "financially_mapped_eligible": 475,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2020-11-30",
+        "point_in_time_members": 503,
+        "momentum_eligible": 500,
+        "financially_mapped_eligible": 475,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2020-12-31",
+        "point_in_time_members": 503,
+        "momentum_eligible": 500,
+        "financially_mapped_eligible": 475,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2021-01-29",
+        "point_in_time_members": 503,
+        "momentum_eligible": 500,
+        "financially_mapped_eligible": 475,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2021-02-26",
+        "point_in_time_members": 503,
+        "momentum_eligible": 500,
+        "financially_mapped_eligible": 479,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2021-03-31",
+        "point_in_time_members": 503,
+        "momentum_eligible": 503,
+        "financially_mapped_eligible": 483,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2021-04-30",
+        "point_in_time_members": 503,
+        "momentum_eligible": 503,
+        "financially_mapped_eligible": 482,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2021-05-28",
+        "point_in_time_members": 503,
+        "momentum_eligible": 503,
+        "financially_mapped_eligible": 479,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2021-06-30",
+        "point_in_time_members": 503,
+        "momentum_eligible": 502,
+        "financially_mapped_eligible": 479,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2021-07-30",
+        "point_in_time_members": 503,
+        "momentum_eligible": 502,
+        "financially_mapped_eligible": 480,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2021-08-31",
+        "point_in_time_members": 503,
+        "momentum_eligible": 502,
+        "financially_mapped_eligible": 480,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2021-09-30",
+        "point_in_time_members": 503,
+        "momentum_eligible": 502,
+        "financially_mapped_eligible": 480,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2021-10-29",
+        "point_in_time_members": 503,
+        "momentum_eligible": 502,
+        "financially_mapped_eligible": 480,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2021-11-30",
+        "point_in_time_members": 503,
+        "momentum_eligible": 502,
+        "financially_mapped_eligible": 480,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2021-12-31",
+        "point_in_time_members": 503,
+        "momentum_eligible": 502,
+        "financially_mapped_eligible": 479,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2022-01-31",
+        "point_in_time_members": 503,
+        "momentum_eligible": 502,
+        "financially_mapped_eligible": 479,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2022-02-28",
+        "point_in_time_members": 503,
+        "momentum_eligible": 500,
+        "financially_mapped_eligible": 481,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2022-03-31",
+        "point_in_time_members": 503,
+        "momentum_eligible": 501,
+        "financially_mapped_eligible": 482,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2022-04-29",
+        "point_in_time_members": 502,
+        "momentum_eligible": 500,
+        "financially_mapped_eligible": 482,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2022-05-31",
+        "point_in_time_members": 502,
+        "momentum_eligible": 501,
+        "financially_mapped_eligible": 480,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2022-06-30",
+        "point_in_time_members": 501,
+        "momentum_eligible": 500,
+        "financially_mapped_eligible": 479,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2022-07-29",
+        "point_in_time_members": 501,
+        "momentum_eligible": 500,
+        "financially_mapped_eligible": 478,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2022-08-31",
+        "point_in_time_members": 501,
+        "momentum_eligible": 500,
+        "financially_mapped_eligible": 478,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2022-09-30",
+        "point_in_time_members": 501,
+        "momentum_eligible": 499,
+        "financially_mapped_eligible": 477,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2022-10-31",
+        "point_in_time_members": 501,
+        "momentum_eligible": 499,
+        "financially_mapped_eligible": 477,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2022-11-30",
+        "point_in_time_members": 501,
+        "momentum_eligible": 500,
+        "financially_mapped_eligible": 478,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2022-12-30",
+        "point_in_time_members": 501,
+        "momentum_eligible": 500,
+        "financially_mapped_eligible": 479,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2023-01-31",
+        "point_in_time_members": 501,
+        "momentum_eligible": 500,
+        "financially_mapped_eligible": 478,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2023-02-28",
+        "point_in_time_members": 501,
+        "momentum_eligible": 500,
+        "financially_mapped_eligible": 481,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2023-03-31",
+        "point_in_time_members": 501,
+        "momentum_eligible": 500,
+        "financially_mapped_eligible": 481,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2023-04-28",
+        "point_in_time_members": 501,
+        "momentum_eligible": 500,
+        "financially_mapped_eligible": 481,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2023-05-31",
+        "point_in_time_members": 501,
+        "momentum_eligible": 500,
+        "financially_mapped_eligible": 480,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2023-06-30",
+        "point_in_time_members": 501,
+        "momentum_eligible": 500,
+        "financially_mapped_eligible": 480,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2023-07-31",
+        "point_in_time_members": 501,
+        "momentum_eligible": 500,
+        "financially_mapped_eligible": 480,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2023-08-31",
+        "point_in_time_members": 501,
+        "momentum_eligible": 499,
+        "financially_mapped_eligible": 479,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2023-09-29",
+        "point_in_time_members": 501,
+        "momentum_eligible": 499,
+        "financially_mapped_eligible": 479,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2023-10-31",
+        "point_in_time_members": 501,
+        "momentum_eligible": 498,
+        "financially_mapped_eligible": 478,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2023-11-30",
+        "point_in_time_members": 501,
+        "momentum_eligible": 498,
+        "financially_mapped_eligible": 478,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2023-12-29",
+        "point_in_time_members": 501,
+        "momentum_eligible": 499,
+        "financially_mapped_eligible": 478,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2024-01-31",
+        "point_in_time_members": 501,
+        "momentum_eligible": 499,
+        "financially_mapped_eligible": 479,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2024-02-29",
+        "point_in_time_members": 501,
+        "momentum_eligible": 499,
+        "financially_mapped_eligible": 484,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2024-03-28",
+        "point_in_time_members": 501,
+        "momentum_eligible": 499,
+        "financially_mapped_eligible": 484,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2024-04-30",
+        "point_in_time_members": 501,
+        "momentum_eligible": 497,
+        "financially_mapped_eligible": 482,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2024-05-31",
+        "point_in_time_members": 501,
+        "momentum_eligible": 498,
+        "financially_mapped_eligible": 481,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2024-06-28",
+        "point_in_time_members": 501,
+        "momentum_eligible": 498,
+        "financially_mapped_eligible": 481,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2024-07-31",
+        "point_in_time_members": 501,
+        "momentum_eligible": 497,
+        "financially_mapped_eligible": 480,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2024-08-30",
+        "point_in_time_members": 501,
+        "momentum_eligible": 497,
+        "financially_mapped_eligible": 481,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2024-09-30",
+        "point_in_time_members": 502,
+        "momentum_eligible": 497,
+        "financially_mapped_eligible": 481,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2024-10-31",
+        "point_in_time_members": 501,
+        "momentum_eligible": 497,
+        "financially_mapped_eligible": 481,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      },
+      {
+        "date": "2024-11-29",
+        "point_in_time_members": 501,
+        "momentum_eligible": 497,
+        "financially_mapped_eligible": 481,
+        "signals_created": {
+          "equal_quality_growth_momentum": true,
+          "fundamental_momentum_50_50": true,
+          "quality_momentum_50_50": true,
+          "growth_momentum_50_50": true,
+          "momentum_only": true
+        }
+      }
+    ],
+    "signal_months": 179,
+    "created_months": {
+      "quality_momentum_50_50": 178
+    }
+  },
+  "simulation_audit": {
+    "5bp": {
+      "first_invested_session": "2010-03-01",
+      "max_observed_weight": 0.025710078878253585,
+      "max_tradable_weight": 0.019900000000000004,
+      "max_untradable_weight": 0.025710078878253585,
+      "daily_cap_enforcement_sessions": 3313,
+      "cap_sell_turnover_fraction": 4.891848332207208,
+      "total_two_way_turnover_fraction": 82.53373603123676,
+      "deferred_exit_fills": 0,
+      "sessions_with_tradable_position_over_cap": 0,
+      "sessions_with_untradable_position_over_cap": 385
+    },
+    "10bp": {
+      "first_invested_session": "2010-03-01",
+      "max_observed_weight": 0.02576026571888461,
+      "max_tradable_weight": 0.019900000000000022,
+      "max_untradable_weight": 0.02576026571888461,
+      "daily_cap_enforcement_sessions": 3309,
+      "cap_sell_turnover_fraction": 4.888162663760858,
+      "total_two_way_turnover_fraction": 82.49788585822373,
+      "deferred_exit_fills": 0,
+      "sessions_with_tradable_position_over_cap": 0,
+      "sessions_with_untradable_position_over_cap": 398
+    }
+  },
+  "strategy_results": {
+    "5bp": {
+      "strategy": {
+        "start": "2021-01-04",
+        "base_close": "2020-12-31",
+        "end": "2024-12-31",
+        "total_return": 0.4942200517010671,
+        "ending_balance_on_100k": 149422.0051701067,
+        "cagr": 0.10561428168981268,
+        "max_drawdown": -0.2270312700986038,
+        "sharpe": 0.656458164838471
+      },
+      "aligned_vs_SPY": {
+        "strategy": {
+          "start": "2021-01-04",
+          "base_close": "2020-12-31",
+          "end": "2024-12-31",
+          "total_return": 0.4942200517010671,
+          "ending_balance_on_100k": 149422.0051701067,
+          "cagr": 0.10561428168981268,
+          "max_drawdown": -0.2270312700986038,
+          "sharpe": 0.656458164838471
+        },
+        "benchmark": {
+          "start": "2021-01-04",
+          "base_close": "2020-12-31",
+          "end": "2024-12-31",
+          "total_return": 0.6602157929595109,
+          "ending_balance_on_100k": 166021.57929595112,
+          "cagr": 0.13511832592932138,
+          "max_drawdown": -0.2449724419928807,
+          "sharpe": 0.8538012590549877
+        },
+        "excess_cagr": -0.029504044239508698
+      },
+      "aligned_vs_QQQ": {
+        "strategy": {
+          "start": "2021-01-04",
+          "base_close": "2020-12-31",
+          "end": "2024-12-31",
+          "total_return": 0.4942200517010671,
+          "ending_balance_on_100k": 149422.0051701067,
+          "cagr": 0.10561428168981268,
+          "max_drawdown": -0.2270312700986038,
+          "sharpe": 0.656458164838471
+        },
+        "benchmark": {
+          "start": "2021-01-04",
+          "base_close": "2020-12-31",
+          "end": "2024-12-31",
+          "total_return": 0.6705685140154838,
+          "ending_balance_on_100k": 167056.85140154837,
+          "cagr": 0.1368837866252146,
+          "max_drawdown": -0.3512246672915451,
+          "sharpe": 0.6855221410465119
+        },
+        "excess_cagr": -0.031269504935401926
+      }
+    },
+    "10bp": {
+      "strategy": {
+        "start": "2021-01-04",
+        "base_close": "2020-12-31",
+        "end": "2024-12-31",
+        "total_return": 0.4781515709468449,
+        "ending_balance_on_100k": 147815.1570946845,
+        "cagr": 0.10262984226155503,
+        "max_drawdown": -0.2284217665528363,
+        "sharpe": 0.6413752069390369
+      },
+      "aligned_vs_SPY": {
+        "strategy": {
+          "start": "2021-01-04",
+          "base_close": "2020-12-31",
+          "end": "2024-12-31",
+          "total_return": 0.4781515709468449,
+          "ending_balance_on_100k": 147815.1570946845,
+          "cagr": 0.10262984226155503,
+          "max_drawdown": -0.2284217665528363,
+          "sharpe": 0.6413752069390369
+        },
+        "benchmark": {
+          "start": "2021-01-04",
+          "base_close": "2020-12-31",
+          "end": "2024-12-31",
+          "total_return": 0.6602157929595109,
+          "ending_balance_on_100k": 166021.57929595112,
+          "cagr": 0.13511832592932138,
+          "max_drawdown": -0.2449724419928807,
+          "sharpe": 0.8538012590549877
+        },
+        "excess_cagr": -0.032488483667766355
+      },
+      "aligned_vs_QQQ": {
+        "strategy": {
+          "start": "2021-01-04",
+          "base_close": "2020-12-31",
+          "end": "2024-12-31",
+          "total_return": 0.4781515709468449,
+          "ending_balance_on_100k": 147815.1570946845,
+          "cagr": 0.10262984226155503,
+          "max_drawdown": -0.2284217665528363,
+          "sharpe": 0.6413752069390369
+        },
+        "benchmark": {
+          "start": "2021-01-04",
+          "base_close": "2020-12-31",
+          "end": "2024-12-31",
+          "total_return": 0.6705685140154838,
+          "ending_balance_on_100k": 167056.85140154837,
+          "cagr": 0.1368837866252146,
+          "max_drawdown": -0.3512246672915451,
+          "sharpe": 0.6855221410465119
+        },
+        "excess_cagr": -0.03425394436365958
+      }
+    }
+  },
+  "benchmarks": {
+    "SPY": {
+      "start": "2021-01-04",
+      "base_close": "2020-12-31",
+      "end": "2024-12-31",
+      "total_return": 0.6602157929595109,
+      "ending_balance_on_100k": 166021.57929595112,
+      "cagr": 0.13511832592932138,
+      "max_drawdown": -0.2449724419928807,
+      "sharpe": 0.8538012590549877
+    },
+    "QQQ": {
+      "start": "2021-01-04",
+      "base_close": "2020-12-31",
+      "end": "2024-12-31",
+      "total_return": 0.6705685140154838,
+      "ending_balance_on_100k": 167056.85140154837,
+      "cagr": 0.1368837866252146,
+      "max_drawdown": -0.3512246672915451,
+      "sharpe": 0.6855221410465119
+    }
+  },
+  "no_lookahead_audits": {
+    "sec_filing_date": "SEC helper filters filed < signal date and report end <= signal date",
+    "price_execution": "month-end signal after close; next SPY session close execution",
+    "universe": "constituent interval effective on the signal date; no future constituents used",
+    "forward_labels": "none; selected factor weights were fixed before holdout",
+    "data_hard_cap": "2024-12-31",
+    "protocol_sha256": "34a5e4e6e8f09f8ceffa407d6df8d44d1e9033de3ab806b58bea27feddda3911",
+    "script_sha256": "3ac20e64acc5ed62cb6d1b2887f86f826ab982b5da515026b56f365260e395a8"
+  },
+  "pass_criteria": {
+    "net_cagr_strictly_above_50_percent_at_5bp": false,
+    "beats_spy_same_window_at_5bp": false,
+    "beats_qqq_same_window_at_5bp": false
+  },
+  "limitations": [
+    "该公开社区档案具有逐日点时成分和本地交叉核验资料，但仍需独立验证其价格、股息与身份映射。",
+    "历史SEC财报通过日期-代码-CIK桥接；覆盖不足或代码身份歧义会减少候选范围。",
+    "每边5/10基点是成本情景，不是嘉信账户实际成交回报；市场冲击可能更高。",
+    "历史样本结果不代表未来收益或实盘表现。"
+  ]
+}

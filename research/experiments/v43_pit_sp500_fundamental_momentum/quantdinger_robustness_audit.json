@@ -1,0 +1,216 @@
+{
+  "version": "v43-quantdinger-robustness-audit",
+  "scope": "development_only",
+  "data_end": "2020-12-31",
+  "final_holdout_loaded_or_used": false,
+  "cost_bps_per_side": 10,
+  "selected_strategy": "quality_momentum_50_50",
+  "data_rows": 6025269,
+  "data_last_session": "2020-12-31",
+  "candidate_fold_excess_cagr_vs_qqq": {
+    "equal_quality_growth_momentum": {
+      "fold_1_2011_2012": -0.04961752968974098,
+      "fold_2_2013_2014": -0.06874543378959497,
+      "fold_3_2015_2016": -0.02424628998043543,
+      "fold_4_2017_2018": -0.04394582430976168,
+      "fold_5_2019_2020": -0.22666039802494176
+    },
+    "fundamental_momentum_50_50": {
+      "fold_1_2011_2012": -0.05553998185887399,
+      "fold_2_2013_2014": -0.06295890841472818,
+      "fold_3_2015_2016": -0.013051836979166564,
+      "fold_4_2017_2018": -0.04927254149555371,
+      "fold_5_2019_2020": -0.23743587633743424
+    },
+    "quality_momentum_50_50": {
+      "fold_1_2011_2012": -0.006088459731079299,
+      "fold_2_2013_2014": -0.032756141716589804,
+      "fold_3_2015_2016": -0.028429934454888395,
+      "fold_4_2017_2018": -0.04707054213307371,
+      "fold_5_2019_2020": -0.21548155383442902
+    },
+    "growth_momentum_50_50": {
+      "fold_1_2011_2012": -0.08959254195914568,
+      "fold_2_2013_2014": -0.05869522333710453,
+      "fold_3_2015_2016": -0.044907717639014466,
+      "fold_4_2017_2018": -0.08372544669092075,
+      "fold_5_2019_2020": -0.2756289336431106
+    }
+  },
+  "probability_of_backtest_overfitting": {
+    "available": true,
+    "probability": 0.1,
+    "samples": 10,
+    "medianLogit": 1.386294,
+    "logits": [
+      1.38629,
+      1.38629,
+      1.38629,
+      1.38629,
+      1.38629,
+      1.38629,
+      1.38629,
+      -0.40547,
+      1.38629,
+      1.38629
+    ]
+  },
+  "deflated_sharpe": {
+    "available": true,
+    "probability": 0.925815,
+    "observedSharpe": 0.050523,
+    "benchmarkSharpe": 0.021284,
+    "observations": 2517,
+    "skew": -0.423406,
+    "kurtosis": 13.989801
+  },
+  "block_bootstrap": {
+    "available": true,
+    "paths": 1000,
+    "observations": 2517,
+    "requestedBlockSize": 21,
+    "effectiveBlockSize": 14,
+    "uniqueTerminalReturns": 1000,
+    "terminalReturns": [
+      {
+        "value": 2.9377,
+        "count": 28
+      },
+      {
+        "value": 79.7173,
+        "count": 111
+      },
+      {
+        "value": 156.4969,
+        "count": 168
+      },
+      {
+        "value": 233.2765,
+        "count": 182
+      },
+      {
+        "value": 310.0562,
+        "count": 131
+      },
+      {
+        "value": 386.8358,
+        "count": 122
+      },
+      {
+        "value": 463.6154,
+        "count": 79
+      },
+      {
+        "value": 540.395,
+        "count": 53
+      },
+      {
+        "value": 617.1746,
+        "count": 37
+      },
+      {
+        "value": 693.9543,
+        "count": 23
+      },
+      {
+        "value": 770.7339,
+        "count": 24
+      },
+      {
+        "value": 847.5135,
+        "count": 13
+      },
+      {
+        "value": 924.2931,
+        "count": 8
+      },
+      {
+        "value": 1001.0727,
+        "count": 4
+      },
+      {
+        "value": 1077.8523,
+        "count": 6
+      },
+      {
+        "value": 1154.632,
+        "count": 2
+      },
+      {
+        "value": 1231.4116,
+        "count": 4
+      },
+      {
+        "value": 1308.1912,
+        "count": 1
+      },
+      {
+        "value": 1384.9708,
+        "count": 2
+      },
+      {
+        "value": 1461.7504,
+        "count": 0
+      },
+      {
+        "value": 1538.5301,
+        "count": 0
+      },
+      {
+        "value": 1615.3097,
+        "count": 1
+      },
+      {
+        "value": 1692.0893,
+        "count": 0
+      },
+      {
+        "value": 1768.8689,
+        "count": 1
+      }
+    ],
+    "percentiles": {
+      "1": 5.553,
+      "5": 61.4201,
+      "25": 167.686,
+      "50": 277.1171,
+      "75": 435.2633,
+      "95": 785.8651,
+      "99": 1136.0327
+    },
+    "drawdownPercentiles": {
+      "1": -54.8979,
+      "5": -44.6453,
+      "25": -34.5778,
+      "50": -28.3869,
+      "75": -23.8088,
+      "95": -18.7451,
+      "99": -15.8501
+    },
+    "lossProbability": 0.007
+  },
+  "selected_strategy_simulation_audit": {
+    "first_invested_session": "2010-03-01",
+    "max_observed_weight": 0.02576026571888461,
+    "max_tradable_weight": 0.019900000000000022,
+    "max_untradable_weight": 0.02576026571888461,
+    "daily_cap_enforcement_sessions": 2684,
+    "cap_sell_turnover_fraction": 4.361486257528308,
+    "total_two_way_turnover_fraction": 61.31845407630215,
+    "deferred_exit_fills": 0,
+    "sessions_with_tradable_position_over_cap": 0,
+    "sessions_with_untradable_position_over_cap": 76
+  },
+  "source_hashes": {
+    "quantdinger_statistics_py": "f3bf30de6d7b7a0a4454efc5f228c6bd6846a9313d4be8c50b50493cddd71246",
+    "v43_protocol_json": "34a5e4e6e8f09f8ceffa407d6df8d44d1e9033de3ab806b58bea27feddda3911",
+    "prices_parquet": "6c1c483a3ccbbbb3c6ff6fe34627b4d3fb6dd0d4514ec579cbd8fc80b9b82ba6",
+    "membership_intervals_parquet": "b9c4fbc7a7f4bcdcf14da91f0ef10c2987076047d6f3bef3017c14995c9998e3"
+  },
+  "method_caveats": [
+    "PBO 使用五个连续、非重叠两年区间的相对 QQQ 年化超额；样本较少，不能当作未来概率保证。",
+    "Deflated Sharpe 的试验数按四个预先声明的候选策略计算；它不覆盖未记录的人工试验。",
+    "区块自助法重采样已实现的开发期日收益，不是新的独立市场样本。",
+    "该审计不修改 V43 协议、模型参数或最终留出结果。"
+  ]
+}

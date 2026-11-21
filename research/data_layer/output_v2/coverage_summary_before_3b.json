@@ -1,0 +1,3444 @@
+{
+  "member_months": 89890,
+  "fcf_months": 66942,
+  "by_year": {
+    "2010": {
+      "rows": 2448,
+      "counts": {
+        "OK": 2301,
+        "MULTICLASS_PRICE_MISSING": 43,
+        "SHARES_JUMP": 29,
+        "SHARES_MISSING": 57,
+        "MCAP_IMPLAUSIBLE": 18
+      },
+      "ok_ratio": 0.9399509803921569,
+      "disqualified": true
+    },
+    "2011": {
+      "rows": 3692,
+      "counts": {
+        "OK": 3292,
+        "SHARES_MISSING": 149,
+        "MULTICLASS_PRICE_MISSING": 66,
+        "SHARES_JUMP": 84,
+        "MCAP_IMPLAUSIBLE": 52,
+        "STALE": 49
+      },
+      "ok_ratio": 0.8916576381365113,
+      "disqualified": true
+    },
+    "2012": {
+      "rows": 4026,
+      "counts": {
+        "OK": 3547,
+        "STALE": 88,
+        "MULTICLASS_PRICE_MISSING": 82,
+        "SHARES_MISSING": 176,
+        "SHARES_JUMP": 73,
+        "MCAP_IMPLAUSIBLE": 60
+      },
+      "ok_ratio": 0.881023348236463,
+      "disqualified": true
+    },
+    "2013": {
+      "rows": 4104,
+      "counts": {
+        "OK": 3696,
+        "SHARES_JUMP": 30,
+        "STALE": 103,
+        "MULTICLASS_PRICE_MISSING": 73,
+        "SHARES_MISSING": 169,
+        "MCAP_IMPLAUSIBLE": 33
+      },
+      "ok_ratio": 0.9005847953216374,
+      "disqualified": true
+    },
+    "2014": {
+      "rows": 4226,
+      "counts": {
+        "OK": 3817,
+        "STALE": 121,
+        "MULTICLASS_PRICE_MISSING": 67,
+        "SHARES_MISSING": 196,
+        "MCAP_IMPLAUSIBLE": 7,
+        "SHARES_JUMP": 18
+      },
+      "ok_ratio": 0.9032181732134406,
+      "disqualified": true
+    },
+    "2015": {
+      "rows": 4388,
+      "counts": {
+        "OK": 3918,
+        "STALE": 120,
+        "MULTICLASS_PRICE_MISSING": 63,
+        "SHARES_MISSING": 214,
+        "MCAP_IMPLAUSIBLE": 11,
+        "SHARES_JUMP": 62
+      },
+      "ok_ratio": 0.8928896991795807,
+      "disqualified": true
+    },
+    "2016": {
+      "rows": 4589,
+      "counts": {
+        "OK": 4140,
+        "STALE": 118,
+        "MULTICLASS_PRICE_MISSING": 64,
+        "SHARES_MISSING": 234,
+        "SHARES_JUMP": 33
+      },
+      "ok_ratio": 0.9021573327522336,
+      "disqualified": true
+    },
+    "2017": {
+      "rows": 4743,
+      "counts": {
+        "OK": 4245,
+        "STALE": 139,
+        "MULTICLASS_PRICE_MISSING": 64,
+        "SHARES_MISSING": 262,
+        "SHARES_JUMP": 33
+      },
+      "ok_ratio": 0.8950031625553447,
+      "disqualified": true
+    },
+    "2018": {
+      "rows": 4891,
+      "counts": {
+        "OK": 4369,
+        "STALE": 159,
+        "MULTICLASS_PRICE_MISSING": 72,
+        "SHARES_MISSING": 264,
+        "SHARES_JUMP": 19,
+        "MCAP_IMPLAUSIBLE": 8
+      },
+      "ok_ratio": 0.8932733592312411,
+      "disqualified": true
+    },
+    "2019": {
+      "rows": 5062,
+      "counts": {
+        "OK": 4554,
+        "STALE": 167,
+        "MULTICLASS_PRICE_MISSING": 60,
+        "SHARES_MISSING": 267,
+        "SHARES_JUMP": 14
+      },
+      "ok_ratio": 0.8996444093243777,
+      "disqualified": true
+    },
+    "2020": {
+      "rows": 5017,
+      "counts": {
+        "OK": 4556,
+        "STALE": 166,
+        "MULTICLASS_PRICE_MISSING": 28,
+        "SHARES_MISSING": 247,
+        "SHARES_JUMP": 20
+      },
+      "ok_ratio": 0.9081124177795495,
+      "disqualified": true
+    },
+    "2021": {
+      "rows": 5069,
+      "counts": {
+        "OK": 4606,
+        "STALE": 170,
+        "MULTICLASS_PRICE_MISSING": 24,
+        "SHARES_JUMP": 17,
+        "SHARES_MISSING": 252
+      },
+      "ok_ratio": 0.9086604853028211,
+      "disqualified": true
+    },
+    "2022": {
+      "rows": 5031,
+      "counts": {
+        "OK": 4589,
+        "STALE": 182,
+        "MULTICLASS_PRICE_MISSING": 24,
+        "SHARES_MISSING": 218,
+        "SHARES_JUMP": 18
+      },
+      "ok_ratio": 0.9121447028423773,
+      "disqualified": true
+    },
+    "2023": {
+      "rows": 5039,
+      "counts": {
+        "OK": 4637,
+        "STALE": 169,
+        "MULTICLASS_PRICE_MISSING": 24,
+        "SHARES_MISSING": 201,
+        "SHARES_JUMP": 8
+      },
+      "ok_ratio": 0.9202222663226831,
+      "disqualified": true
+    },
+    "2024": {
+      "rows": 4617,
+      "counts": {
+        "OK": 4239,
+        "SHARES_MISSING": 180,
+        "STALE": 157,
+        "MULTICLASS_PRICE_MISSING": 22,
+        "SHARES_JUMP": 19
+      },
+      "ok_ratio": 0.9181286549707602,
+      "disqualified": true
+    }
+  },
+  "by_year_bucket": {
+    "2010": {
+      "大": {
+        "rows": 801,
+        "counts": {
+          "OK": 798,
+          "MULTICLASS_PRICE_MISSING": 1,
+          "SHARES_JUMP": 2
+        },
+        "ok_ratio": 0.9962546816479401,
+        "disqualified": false
+      },
+      "中": {
+        "rows": 870,
+        "counts": {
+          "OK": 851,
+          "SHARES_JUMP": 9,
+          "MULTICLASS_PRICE_MISSING": 10
+        },
+        "ok_ratio": 0.9781609195402299,
+        "disqualified": false
+      },
+      "小": {
+        "rows": 653,
+        "counts": {
+          "OK": 652,
+          "SHARES_JUMP": 1
+        },
+        "ok_ratio": 0.998468606431853,
+        "disqualified": false
+      },
+      "未分档": {
+        "rows": 124,
+        "counts": {
+          "MULTICLASS_PRICE_MISSING": 32,
+          "SHARES_JUMP": 17,
+          "SHARES_MISSING": 57,
+          "MCAP_IMPLAUSIBLE": 18,
+          "OK": 0
+        },
+        "ok_ratio": 0.0,
+        "disqualified": true
+      }
+    },
+    "2011": {
+      "大": {
+        "rows": 1131,
+        "counts": {
+          "OK": 1063,
+          "SHARES_JUMP": 23,
+          "STALE": 38,
+          "MULTICLASS_PRICE_MISSING": 7
+        },
+        "ok_ratio": 0.9398762157382847,
+        "disqualified": true
+      },
+      "中": {
+        "rows": 1202,
+        "counts": {
+          "OK": 1180,
+          "SHARES_JUMP": 22
+        },
+        "ok_ratio": 0.9816971713810316,
+        "disqualified": false
+      },
+      "小": {
+        "rows": 1102,
+        "counts": {
+          "OK": 1049,
+          "SHARES_JUMP": 31,
+          "MCAP_IMPLAUSIBLE": 22
+        },
+        "ok_ratio": 0.9519056261343013,
+        "disqualified": false
+      },
+      "未分档": {
+        "rows": 257,
+        "counts": {
+          "SHARES_MISSING": 149,
+          "MULTICLASS_PRICE_MISSING": 59,
+          "MCAP_IMPLAUSIBLE": 30,
+          "SHARES_JUMP": 8,
+          "STALE": 11,
+          "OK": 0
+        },
+        "ok_ratio": 0.0,
+        "disqualified": true
+      }
+    },
+    "2012": {
+      "大": {
+        "rows": 1158,
+        "counts": {
+          "OK": 1056,
+          "MULTICLASS_PRICE_MISSING": 20,
+          "STALE": 64,
+          "SHARES_JUMP": 18
+        },
+        "ok_ratio": 0.9119170984455959,
+        "disqualified": true
+      },
+      "中": {
+        "rows": 1317,
+        "counts": {
+          "OK": 1287,
+          "SHARES_JUMP": 28,
+          "MULTICLASS_PRICE_MISSING": 2
+        },
+        "ok_ratio": 0.9772209567198178,
+        "disqualified": false
+      },
+      "小": {
+        "rows": 1259,
+        "counts": {
+          "OK": 1204,
+          "MCAP_IMPLAUSIBLE": 32,
+          "SHARES_JUMP": 23
+        },
+        "ok_ratio": 0.9563145353455124,
+        "disqualified": false
+      },
+      "未分档": {
+        "rows": 292,
+        "counts": {
+          "STALE": 24,
+          "MULTICLASS_PRICE_MISSING": 60,
+          "SHARES_MISSING": 176,
+          "SHARES_JUMP": 4,
+          "MCAP_IMPLAUSIBLE": 28,
+          "OK": 0
+        },
+        "ok_ratio": 0.0,
+        "disqualified": true
+      }
+    },
+    "2013": {
+      "大": {
+        "rows": 1194,
+        "counts": {
+          "OK": 1113,
+          "SHARES_JUMP": 9,
+          "STALE": 60,
+          "MULTICLASS_PRICE_MISSING": 12
+        },
+        "ok_ratio": 0.9321608040201005,
+        "disqualified": true
+      },
+      "中": {
+        "rows": 1322,
+        "counts": {
+          "OK": 1300,
+          "STALE": 14,
+          "SHARES_JUMP": 7,
+          "MULTICLASS_PRICE_MISSING": 1
+        },
+        "ok_ratio": 0.983358547655068,
+        "disqualified": false
+      },
+      "小": {
+        "rows": 1314,
+        "counts": {
+          "OK": 1283,
+          "SHARES_JUMP": 13,
+          "MCAP_IMPLAUSIBLE": 13,
+          "STALE": 5
+        },
+        "ok_ratio": 0.9764079147640792,
+        "disqualified": false
+      },
+      "未分档": {
+        "rows": 274,
+        "counts": {
+          "STALE": 24,
+          "MULTICLASS_PRICE_MISSING": 60,
+          "SHARES_MISSING": 169,
+          "MCAP_IMPLAUSIBLE": 20,
+          "SHARES_JUMP": 1,
+          "OK": 0
+        },
+        "ok_ratio": 0.0,
+        "disqualified": true
+      }
+    },
+    "2014": {
+      "大": {
+        "rows": 1275,
+        "counts": {
+          "OK": 1198,
+          "STALE": 60,
+          "MULTICLASS_PRICE_MISSING": 12,
+          "SHARES_JUMP": 5
+        },
+        "ok_ratio": 0.9396078431372549,
+        "disqualified": true
+      },
+      "中": {
+        "rows": 1332,
+        "counts": {
+          "OK": 1286,
+          "STALE": 36,
+          "SHARES_JUMP": 9,
+          "MULTICLASS_PRICE_MISSING": 1
+        },
+        "ok_ratio": 0.9654654654654654,
+        "disqualified": false
+      },
+      "小": {
+        "rows": 1343,
+        "counts": {
+          "OK": 1333,
+          "STALE": 1,
+          "MCAP_IMPLAUSIBLE": 6,
+          "SHARES_JUMP": 3
+        },
+        "ok_ratio": 0.992553983618764,
+        "disqualified": false
+      },
+      "未分档": {
+        "rows": 276,
+        "counts": {
+          "STALE": 24,
+          "MULTICLASS_PRICE_MISSING": 54,
+          "SHARES_MISSING": 196,
+          "MCAP_IMPLAUSIBLE": 1,
+          "SHARES_JUMP": 1,
+          "OK": 0
+        },
+        "ok_ratio": 0.0,
+        "disqualified": true
+      }
+    },
+    "2015": {
+      "大": {
+        "rows": 1324,
+        "counts": {
+          "OK": 1242,
+          "STALE": 60,
+          "MULTICLASS_PRICE_MISSING": 12,
+          "SHARES_JUMP": 10
+        },
+        "ok_ratio": 0.9380664652567976,
+        "disqualified": true
+      },
+      "中": {
+        "rows": 1366,
+        "counts": {
+          "OK": 1306,
+          "STALE": 36,
+          "SHARES_JUMP": 21,
+          "MULTICLASS_PRICE_MISSING": 3
+        },
+        "ok_ratio": 0.9560761346998536,
+        "disqualified": false
+      },
+      "小": {
+        "rows": 1412,
+        "counts": {
+          "OK": 1370,
+          "MCAP_IMPLAUSIBLE": 11,
+          "SHARES_JUMP": 31
+        },
+        "ok_ratio": 0.9702549575070821,
+        "disqualified": false
+      },
+      "未分档": {
+        "rows": 286,
+        "counts": {
+          "STALE": 24,
+          "MULTICLASS_PRICE_MISSING": 48,
+          "SHARES_MISSING": 214,
+          "OK": 0
+        },
+        "ok_ratio": 0.0,
+        "disqualified": true
+      }
+    },
+    "2016": {
+      "大": {
+        "rows": 1381,
+        "counts": {
+          "OK": 1294,
+          "STALE": 63,
+          "MULTICLASS_PRICE_MISSING": 12,
+          "SHARES_JUMP": 12
+        },
+        "ok_ratio": 0.9370021723388848,
+        "disqualified": true
+      },
+      "中": {
+        "rows": 1410,
+        "counts": {
+          "OK": 1372,
+          "STALE": 31,
+          "SHARES_JUMP": 7
+        },
+        "ok_ratio": 0.9730496453900709,
+        "disqualified": false
+      },
+      "小": {
+        "rows": 1489,
+        "counts": {
+          "OK": 1474,
+          "SHARES_JUMP": 14,
+          "MULTICLASS_PRICE_MISSING": 1
+        },
+        "ok_ratio": 0.989926124916051,
+        "disqualified": false
+      },
+      "未分档": {
+        "rows": 309,
+        "counts": {
+          "STALE": 24,
+          "MULTICLASS_PRICE_MISSING": 51,
+          "SHARES_MISSING": 234,
+          "OK": 0
+        },
+        "ok_ratio": 0.0,
+        "disqualified": true
+      }
+    },
+    "2017": {
+      "大": {
+        "rows": 1454,
+        "counts": {
+          "OK": 1356,
+          "STALE": 74,
+          "MULTICLASS_PRICE_MISSING": 12,
+          "SHARES_JUMP": 12
+        },
+        "ok_ratio": 0.9325997248968363,
+        "disqualified": true
+      },
+      "中": {
+        "rows": 1455,
+        "counts": {
+          "OK": 1411,
+          "STALE": 35,
+          "SHARES_JUMP": 9
+        },
+        "ok_ratio": 0.9697594501718213,
+        "disqualified": false
+      },
+      "小": {
+        "rows": 1490,
+        "counts": {
+          "OK": 1478,
+          "SHARES_JUMP": 12
+        },
+        "ok_ratio": 0.9919463087248322,
+        "disqualified": false
+      },
+      "未分档": {
+        "rows": 344,
+        "counts": {
+          "STALE": 30,
+          "MULTICLASS_PRICE_MISSING": 52,
+          "SHARES_MISSING": 262,
+          "OK": 0
+        },
+        "ok_ratio": 0.0,
+        "disqualified": true
+      }
+    },
+    "2018": {
+      "大": {
+        "rows": 1486,
+        "counts": {
+          "OK": 1384,
+          "STALE": 84,
+          "SHARES_JUMP": 6,
+          "MULTICLASS_PRICE_MISSING": 12
+        },
+        "ok_ratio": 0.9313593539703903,
+        "disqualified": true
+      },
+      "中": {
+        "rows": 1536,
+        "counts": {
+          "OK": 1496,
+          "STALE": 36,
+          "SHARES_JUMP": 4
+        },
+        "ok_ratio": 0.9739583333333334,
+        "disqualified": false
+      },
+      "小": {
+        "rows": 1499,
+        "counts": {
+          "OK": 1489,
+          "SHARES_JUMP": 9,
+          "MULTICLASS_PRICE_MISSING": 1
+        },
+        "ok_ratio": 0.9933288859239493,
+        "disqualified": false
+      },
+      "未分档": {
+        "rows": 370,
+        "counts": {
+          "STALE": 39,
+          "MULTICLASS_PRICE_MISSING": 59,
+          "SHARES_MISSING": 264,
+          "MCAP_IMPLAUSIBLE": 8,
+          "OK": 0
+        },
+        "ok_ratio": 0.0,
+        "disqualified": true
+      }
+    },
+    "2019": {
+      "大": {
+        "rows": 1536,
+        "counts": {
+          "OK": 1458,
+          "STALE": 72,
+          "MULTICLASS_PRICE_MISSING": 5,
+          "SHARES_JUMP": 1
+        },
+        "ok_ratio": 0.94921875,
+        "disqualified": true
+      },
+      "中": {
+        "rows": 1579,
+        "counts": {
+          "OK": 1528,
+          "STALE": 48,
+          "MULTICLASS_PRICE_MISSING": 1,
+          "SHARES_JUMP": 2
+        },
+        "ok_ratio": 0.967701076630779,
+        "disqualified": false
+      },
+      "小": {
+        "rows": 1577,
+        "counts": {
+          "OK": 1568,
+          "SHARES_JUMP": 9
+        },
+        "ok_ratio": 0.9942929613189601,
+        "disqualified": false
+      },
+      "未分档": {
+        "rows": 370,
+        "counts": {
+          "STALE": 47,
+          "MULTICLASS_PRICE_MISSING": 54,
+          "SHARES_MISSING": 267,
+          "SHARES_JUMP": 2,
+          "OK": 0
+        },
+        "ok_ratio": 0.0,
+        "disqualified": true
+      }
+    },
+    "2020": {
+      "大": {
+        "rows": 1596,
+        "counts": {
+          "OK": 1484,
+          "STALE": 84,
+          "SHARES_MISSING": 20,
+          "SHARES_JUMP": 8
+        },
+        "ok_ratio": 0.9298245614035088,
+        "disqualified": true
+      },
+      "中": {
+        "rows": 1565,
+        "counts": {
+          "OK": 1520,
+          "STALE": 36,
+          "SHARES_JUMP": 9
+        },
+        "ok_ratio": 0.9712460063897763,
+        "disqualified": false
+      },
+      "小": {
+        "rows": 1556,
+        "counts": {
+          "OK": 1552,
+          "STALE": 1,
+          "SHARES_JUMP": 3
+        },
+        "ok_ratio": 0.9974293059125964,
+        "disqualified": false
+      },
+      "未分档": {
+        "rows": 300,
+        "counts": {
+          "STALE": 45,
+          "MULTICLASS_PRICE_MISSING": 28,
+          "SHARES_MISSING": 227,
+          "OK": 0
+        },
+        "ok_ratio": 0.0,
+        "disqualified": true
+      }
+    },
+    "2021": {
+      "大": {
+        "rows": 1615,
+        "counts": {
+          "OK": 1536,
+          "STALE": 51,
+          "SHARES_MISSING": 24,
+          "SHARES_JUMP": 4
+        },
+        "ok_ratio": 0.9510835913312693,
+        "disqualified": false
+      },
+      "中": {
+        "rows": 1564,
+        "counts": {
+          "OK": 1500,
+          "STALE": 59,
+          "SHARES_JUMP": 5
+        },
+        "ok_ratio": 0.959079283887468,
+        "disqualified": false
+      },
+      "小": {
+        "rows": 1588,
+        "counts": {
+          "OK": 1570,
+          "SHARES_JUMP": 6,
+          "STALE": 12
+        },
+        "ok_ratio": 0.9886649874055415,
+        "disqualified": false
+      },
+      "未分档": {
+        "rows": 302,
+        "counts": {
+          "STALE": 48,
+          "MULTICLASS_PRICE_MISSING": 24,
+          "SHARES_MISSING": 228,
+          "SHARES_JUMP": 2,
+          "OK": 0
+        },
+        "ok_ratio": 0.0,
+        "disqualified": true
+      }
+    },
+    "2022": {
+      "大": {
+        "rows": 1597,
+        "counts": {
+          "OK": 1504,
+          "STALE": 60,
+          "SHARES_MISSING": 24,
+          "SHARES_JUMP": 9
+        },
+        "ok_ratio": 0.9417658108954289,
+        "disqualified": true
+      },
+      "中": {
+        "rows": 1530,
+        "counts": {
+          "OK": 1455,
+          "STALE": 72,
+          "SHARES_JUMP": 3
+        },
+        "ok_ratio": 0.9509803921568627,
+        "disqualified": false
+      },
+      "小": {
+        "rows": 1636,
+        "counts": {
+          "OK": 1630,
+          "SHARES_JUMP": 6
+        },
+        "ok_ratio": 0.9963325183374083,
+        "disqualified": false
+      },
+      "未分档": {
+        "rows": 268,
+        "counts": {
+          "STALE": 50,
+          "MULTICLASS_PRICE_MISSING": 24,
+          "SHARES_MISSING": 194,
+          "OK": 0
+        },
+        "ok_ratio": 0.0,
+        "disqualified": true
+      }
+    },
+    "2023": {
+      "大": {
+        "rows": 1613,
+        "counts": {
+          "OK": 1529,
+          "STALE": 60,
+          "SHARES_MISSING": 24
+        },
+        "ok_ratio": 0.9479231246125233,
+        "disqualified": true
+      },
+      "中": {
+        "rows": 1582,
+        "counts": {
+          "OK": 1510,
+          "STALE": 72
+        },
+        "ok_ratio": 0.95448798988622,
+        "disqualified": false
+      },
+      "小": {
+        "rows": 1604,
+        "counts": {
+          "OK": 1598,
+          "SHARES_JUMP": 6
+        },
+        "ok_ratio": 0.9962593516209476,
+        "disqualified": false
+      },
+      "未分档": {
+        "rows": 240,
+        "counts": {
+          "STALE": 37,
+          "MULTICLASS_PRICE_MISSING": 24,
+          "SHARES_MISSING": 177,
+          "SHARES_JUMP": 2,
+          "OK": 0
+        },
+        "ok_ratio": 0.0,
+        "disqualified": true
+      }
+    },
+    "2024": {
+      "大": {
+        "rows": 1471,
+        "counts": {
+          "OK": 1399,
+          "STALE": 44,
+          "SHARES_MISSING": 22,
+          "SHARES_JUMP": 6
+        },
+        "ok_ratio": 0.9510537049626104,
+        "disqualified": false
+      },
+      "中": {
+        "rows": 1492,
+        "counts": {
+          "OK": 1424,
+          "STALE": 66,
+          "SHARES_JUMP": 2
+        },
+        "ok_ratio": 0.9544235924932976,
+        "disqualified": false
+      },
+      "小": {
+        "rows": 1438,
+        "counts": {
+          "OK": 1416,
+          "STALE": 11,
+          "SHARES_JUMP": 11
+        },
+        "ok_ratio": 0.9847009735744089,
+        "disqualified": false
+      },
+      "未分档": {
+        "rows": 216,
+        "counts": {
+          "SHARES_MISSING": 158,
+          "STALE": 36,
+          "MULTICLASS_PRICE_MISSING": 22,
+          "OK": 0
+        },
+        "ok_ratio": 0.0,
+        "disqualified": true
+      }
+    }
+  },
+  "failed_years": {
+    "2010": {
+      "rows": 2448,
+      "counts": {
+        "OK": 2301,
+        "MULTICLASS_PRICE_MISSING": 43,
+        "SHARES_JUMP": 29,
+        "SHARES_MISSING": 57,
+        "MCAP_IMPLAUSIBLE": 18
+      },
+      "ok_ratio": 0.9399509803921569,
+      "disqualified": true
+    },
+    "2011": {
+      "rows": 3692,
+      "counts": {
+        "OK": 3292,
+        "SHARES_MISSING": 149,
+        "MULTICLASS_PRICE_MISSING": 66,
+        "SHARES_JUMP": 84,
+        "MCAP_IMPLAUSIBLE": 52,
+        "STALE": 49
+      },
+      "ok_ratio": 0.8916576381365113,
+      "disqualified": true
+    },
+    "2012": {
+      "rows": 4026,
+      "counts": {
+        "OK": 3547,
+        "STALE": 88,
+        "MULTICLASS_PRICE_MISSING": 82,
+        "SHARES_MISSING": 176,
+        "SHARES_JUMP": 73,
+        "MCAP_IMPLAUSIBLE": 60
+      },
+      "ok_ratio": 0.881023348236463,
+      "disqualified": true
+    },
+    "2013": {
+      "rows": 4104,
+      "counts": {
+        "OK": 3696,
+        "SHARES_JUMP": 30,
+        "STALE": 103,
+        "MULTICLASS_PRICE_MISSING": 73,
+        "SHARES_MISSING": 169,
+        "MCAP_IMPLAUSIBLE": 33
+      },
+      "ok_ratio": 0.9005847953216374,
+      "disqualified": true
+    },
+    "2014": {
+      "rows": 4226,
+      "counts": {
+        "OK": 3817,
+        "STALE": 121,
+        "MULTICLASS_PRICE_MISSING": 67,
+        "SHARES_MISSING": 196,
+        "MCAP_IMPLAUSIBLE": 7,
+        "SHARES_JUMP": 18
+      },
+      "ok_ratio": 0.9032181732134406,
+      "disqualified": true
+    },
+    "2015": {
+      "rows": 4388,
+      "counts": {
+        "OK": 3918,
+        "STALE": 120,
+        "MULTICLASS_PRICE_MISSING": 63,
+        "SHARES_MISSING": 214,
+        "MCAP_IMPLAUSIBLE": 11,
+        "SHARES_JUMP": 62
+      },
+      "ok_ratio": 0.8928896991795807,
+      "disqualified": true
+    },
+    "2016": {
+      "rows": 4589,
+      "counts": {
+        "OK": 4140,
+        "STALE": 118,
+        "MULTICLASS_PRICE_MISSING": 64,
+        "SHARES_MISSING": 234,
+        "SHARES_JUMP": 33
+      },
+      "ok_ratio": 0.9021573327522336,
+      "disqualified": true
+    },
+    "2017": {
+      "rows": 4743,
+      "counts": {
+        "OK": 4245,
+        "STALE": 139,
+        "MULTICLASS_PRICE_MISSING": 64,
+        "SHARES_MISSING": 262,
+        "SHARES_JUMP": 33
+      },
+      "ok_ratio": 0.8950031625553447,
+      "disqualified": true
+    },
+    "2018": {
+      "rows": 4891,
+      "counts": {
+        "OK": 4369,
+        "STALE": 159,
+        "MULTICLASS_PRICE_MISSING": 72,
+        "SHARES_MISSING": 264,
+        "SHARES_JUMP": 19,
+        "MCAP_IMPLAUSIBLE": 8
+      },
+      "ok_ratio": 0.8932733592312411,
+      "disqualified": true
+    },
+    "2019": {
+      "rows": 5062,
+      "counts": {
+        "OK": 4554,
+        "STALE": 167,
+        "MULTICLASS_PRICE_MISSING": 60,
+        "SHARES_MISSING": 267,
+        "SHARES_JUMP": 14
+      },
+      "ok_ratio": 0.8996444093243777,
+      "disqualified": true
+    },
+    "2020": {
+      "rows": 5017,
+      "counts": {
+        "OK": 4556,
+        "STALE": 166,
+        "MULTICLASS_PRICE_MISSING": 28,
+        "SHARES_MISSING": 247,
+        "SHARES_JUMP": 20
+      },
+      "ok_ratio": 0.9081124177795495,
+      "disqualified": true
+    },
+    "2021": {
+      "rows": 5069,
+      "counts": {
+        "OK": 4606,
+        "STALE": 170,
+        "MULTICLASS_PRICE_MISSING": 24,
+        "SHARES_JUMP": 17,
+        "SHARES_MISSING": 252
+      },
+      "ok_ratio": 0.9086604853028211,
+      "disqualified": true
+    },
+    "2022": {
+      "rows": 5031,
+      "counts": {
+        "OK": 4589,
+        "STALE": 182,
+        "MULTICLASS_PRICE_MISSING": 24,
+        "SHARES_MISSING": 218,
+        "SHARES_JUMP": 18
+      },
+      "ok_ratio": 0.9121447028423773,
+      "disqualified": true
+    },
+    "2023": {
+      "rows": 5039,
+      "counts": {
+        "OK": 4637,
+        "STALE": 169,
+        "MULTICLASS_PRICE_MISSING": 24,
+        "SHARES_MISSING": 201,
+        "SHARES_JUMP": 8
+      },
+      "ok_ratio": 0.9202222663226831,
+      "disqualified": true
+    },
+    "2024": {
+      "rows": 4617,
+      "counts": {
+        "OK": 4239,
+        "SHARES_MISSING": 180,
+        "STALE": 157,
+        "MULTICLASS_PRICE_MISSING": 22,
+        "SHARES_JUMP": 19
+      },
+      "ok_ratio": 0.9181286549707602,
+      "disqualified": true
+    }
+  },
+  "fail_text": "数据层不合格：后续使用市值类因子的策略暂不得使用该年份数据，需先解决",
+  "concentration": [
+    {
+      "symbol": "TAP",
+      "months": 178,
+      "years": [
+        2010,
+        2011,
+        2012,
+        2013,
+        2014,
+        2015,
+        2016,
+        2017,
+        2018,
+        2019,
+        2020,
+        2021,
+        2022,
+        2023,
+        2024
+      ],
+      "reasons": {
+        "SHARES_MISSING": 178
+      }
+    },
+    {
+      "symbol": "BRK-B",
+      "months": 177,
+      "years": [
+        2010,
+        2011,
+        2012,
+        2013,
+        2014,
+        2015,
+        2016,
+        2017,
+        2018,
+        2019,
+        2020,
+        2021,
+        2022,
+        2023,
+        2024
+      ],
+      "reasons": {
+        "MULTICLASS_PRICE_MISSING": 177
+      }
+    },
+    {
+      "symbol": "GOOGL",
+      "months": 173,
+      "years": [
+        2010,
+        2011,
+        2012,
+        2013,
+        2014,
+        2015,
+        2016,
+        2017,
+        2018,
+        2019,
+        2020,
+        2021,
+        2022,
+        2023,
+        2024
+      ],
+      "reasons": {
+        "SHARES_MISSING": 173
+      }
+    },
+    {
+      "symbol": "TSN",
+      "months": 169,
+      "years": [
+        2010,
+        2011,
+        2012,
+        2013,
+        2014,
+        2015,
+        2016,
+        2017,
+        2018,
+        2019,
+        2020,
+        2021,
+        2022,
+        2023,
+        2024
+      ],
+      "reasons": {
+        "SHARES_MISSING": 169
+      }
+    },
+    {
+      "symbol": "HRL",
+      "months": 168,
+      "years": [
+        2010,
+        2011,
+        2012,
+        2013,
+        2014,
+        2015,
+        2016,
+        2017,
+        2018,
+        2019,
+        2020,
+        2021,
+        2022,
+        2023,
+        2024
+      ],
+      "reasons": {
+        "SHARES_MISSING": 168
+      }
+    },
+    {
+      "symbol": "MKC",
+      "months": 167,
+      "years": [
+        2011,
+        2012,
+        2013,
+        2014,
+        2015,
+        2016,
+        2017,
+        2018,
+        2019,
+        2020,
+        2021,
+        2022,
+        2023,
+        2024
+      ],
+      "reasons": {
+        "SHARES_MISSING": 167
+      }
+    },
+    {
+      "symbol": "CMCSA",
+      "months": 163,
+      "years": [
+        2011,
+        2012,
+        2013,
+        2014,
+        2015,
+        2016,
+        2017,
+        2018,
+        2019,
+        2020,
+        2021,
+        2022,
+        2023,
+        2024
+      ],
+      "reasons": {
+        "STALE": 163
+      }
+    },
+    {
+      "symbol": "CME",
+      "months": 163,
+      "years": [
+        2011,
+        2012,
+        2013,
+        2014,
+        2015,
+        2016,
+        2017,
+        2018,
+        2019,
+        2020,
+        2021,
+        2022,
+        2023,
+        2024
+      ],
+      "reasons": {
+        "STALE": 163
+      }
+    },
+    {
+      "symbol": "RL",
+      "months": 163,
+      "years": [
+        2011,
+        2012,
+        2013,
+        2014,
+        2015,
+        2016,
+        2017,
+        2018,
+        2019,
+        2020,
+        2021,
+        2022,
+        2023,
+        2024
+      ],
+      "reasons": {
+        "SHARES_MISSING": 163
+      }
+    },
+    {
+      "symbol": "STZ",
+      "months": 163,
+      "years": [
+        2011,
+        2012,
+        2013,
+        2014,
+        2015,
+        2016,
+        2017,
+        2018,
+        2019,
+        2020,
+        2021,
+        2022,
+        2023,
+        2024
+      ],
+      "reasons": {
+        "SHARES_MISSING": 163
+      }
+    },
+    {
+      "symbol": "UPS",
+      "months": 163,
+      "years": [
+        2011,
+        2012,
+        2013,
+        2014,
+        2015,
+        2016,
+        2017,
+        2018,
+        2019,
+        2020,
+        2021,
+        2022,
+        2023,
+        2024
+      ],
+      "reasons": {
+        "STALE": 163
+      }
+    },
+    {
+      "symbol": "V",
+      "months": 163,
+      "years": [
+        2011,
+        2012,
+        2013,
+        2014,
+        2015,
+        2016,
+        2017,
+        2018,
+        2019,
+        2020,
+        2021,
+        2022,
+        2023,
+        2024
+      ],
+      "reasons": {
+        "STALE": 163
+      }
+    },
+    {
+      "symbol": "BF-B",
+      "months": 162,
+      "years": [
+        2011,
+        2012,
+        2013,
+        2014,
+        2015,
+        2016,
+        2017,
+        2018,
+        2019,
+        2020,
+        2021,
+        2022,
+        2023,
+        2024
+      ],
+      "reasons": {
+        "MULTICLASS_PRICE_MISSING": 162
+      }
+    },
+    {
+      "symbol": "ACN",
+      "months": 161,
+      "years": [
+        2011,
+        2012,
+        2013,
+        2014,
+        2015,
+        2016,
+        2017,
+        2018,
+        2019,
+        2020,
+        2021,
+        2022,
+        2023,
+        2024
+      ],
+      "reasons": {
+        "STALE": 161
+      }
+    },
+    {
+      "symbol": "EL",
+      "months": 160,
+      "years": [
+        2011,
+        2012,
+        2013,
+        2014,
+        2015,
+        2016,
+        2017,
+        2018,
+        2019,
+        2020,
+        2021,
+        2022,
+        2023,
+        2024
+      ],
+      "reasons": {
+        "SHARES_MISSING": 160
+      }
+    },
+    {
+      "symbol": "MA",
+      "months": 154,
+      "years": [
+        2012,
+        2013,
+        2014,
+        2015,
+        2016,
+        2017,
+        2018,
+        2019,
+        2020,
+        2021,
+        2022,
+        2023,
+        2024
+      ],
+      "reasons": {
+        "STALE": 154
+      }
+    },
+    {
+      "symbol": "F",
+      "months": 148,
+      "years": [
+        2012,
+        2013,
+        2014,
+        2015,
+        2016,
+        2017,
+        2018,
+        2019,
+        2020,
+        2021,
+        2022,
+        2023,
+        2024
+      ],
+      "reasons": {
+        "STALE": 148
+      }
+    },
+    {
+      "symbol": "WBD",
+      "months": 145,
+      "years": [
+        2010,
+        2011,
+        2012,
+        2013,
+        2014,
+        2015,
+        2016,
+        2017,
+        2018,
+        2019,
+        2020,
+        2021,
+        2022
+      ],
+      "reasons": {
+        "SHARES_MISSING": 145
+      }
+    },
+    {
+      "symbol": "META",
+      "months": 132,
+      "years": [
+        2013,
+        2014,
+        2015,
+        2016,
+        2017,
+        2018,
+        2019,
+        2020,
+        2021,
+        2022,
+        2023,
+        2024
+      ],
+      "reasons": {
+        "SHARES_MISSING": 129,
+        "MULTICLASS_PRICE_MISSING": 3
+      }
+    },
+    {
+      "symbol": "REGN",
+      "months": 131,
+      "years": [
+        2014,
+        2015,
+        2016,
+        2017,
+        2018,
+        2019,
+        2020,
+        2021,
+        2022,
+        2023,
+        2024
+      ],
+      "reasons": {
+        "STALE": 131
+      }
+    },
+    {
+      "symbol": "NWSA",
+      "months": 124,
+      "years": [
+        2014,
+        2015,
+        2016,
+        2017,
+        2018,
+        2019,
+        2020,
+        2021,
+        2022,
+        2023,
+        2024
+      ],
+      "reasons": {
+        "SHARES_MISSING": 123,
+        "STALE": 1
+      }
+    },
+    {
+      "symbol": "GOOG",
+      "months": 123,
+      "years": [
+        2014,
+        2015,
+        2016,
+        2017,
+        2018,
+        2019,
+        2020,
+        2021,
+        2022,
+        2023,
+        2024
+      ],
+      "reasons": {
+        "SHARES_MISSING": 123
+      }
+    },
+    {
+      "symbol": "UHS",
+      "months": 123,
+      "years": [
+        2014,
+        2015,
+        2016,
+        2017,
+        2018,
+        2019,
+        2020,
+        2021,
+        2022,
+        2023,
+        2024
+      ],
+      "reasons": {
+        "SHARES_MISSING": 123
+      }
+    },
+    {
+      "symbol": "VIAB",
+      "months": 118,
+      "years": [
+        2010,
+        2011,
+        2012,
+        2013,
+        2014,
+        2015,
+        2016,
+        2017,
+        2018,
+        2019
+      ],
+      "reasons": {
+        "SHARES_JUMP": 18,
+        "STALE": 100
+      }
+    },
+    {
+      "symbol": "BMY",
+      "months": 117,
+      "years": [
+        2010,
+        2011,
+        2012,
+        2013,
+        2014,
+        2015,
+        2016,
+        2017,
+        2018,
+        2019
+      ],
+      "reasons": {
+        "SHARES_MISSING": 117
+      }
+    },
+    {
+      "symbol": "CELG",
+      "months": 117,
+      "years": [
+        2010,
+        2011,
+        2012,
+        2013,
+        2014,
+        2015,
+        2016,
+        2017,
+        2018,
+        2019
+      ],
+      "reasons": {
+        "SHARES_MISSING": 117
+      }
+    },
+    {
+      "symbol": "NWS",
+      "months": 111,
+      "years": [
+        2015,
+        2016,
+        2017,
+        2018,
+        2019,
+        2020,
+        2021,
+        2022,
+        2023,
+        2024
+      ],
+      "reasons": {
+        "SHARES_MISSING": 110,
+        "STALE": 1
+      }
+    },
+    {
+      "symbol": "RTX",
+      "months": 110,
+      "years": [
+        2011,
+        2012,
+        2013,
+        2014,
+        2015,
+        2016,
+        2017,
+        2018,
+        2019,
+        2020
+      ],
+      "reasons": {
+        "MULTICLASS_PRICE_MISSING": 110
+      }
+    },
+    {
+      "symbol": "EXPE",
+      "months": 105,
+      "years": [
+        2011,
+        2012,
+        2013,
+        2014,
+        2015,
+        2016,
+        2017,
+        2018,
+        2019
+      ],
+      "reasons": {
+        "SHARES_MISSING": 105
+      }
+    },
+    {
+      "symbol": "NKE",
+      "months": 105,
+      "years": [
+        2011,
+        2013,
+        2016,
+        2017,
+        2018,
+        2019,
+        2020,
+        2021,
+        2022,
+        2023,
+        2024
+      ],
+      "reasons": {
+        "STALE": 104,
+        "SHARES_JUMP": 1
+      }
+    },
+    {
+      "symbol": "UAA",
+      "months": 97,
+      "years": [
+        2014,
+        2015,
+        2016,
+        2017,
+        2018,
+        2019,
+        2020,
+        2021,
+        2022
+      ],
+      "reasons": {
+        "SHARES_MISSING": 97
+      }
+    },
+    {
+      "symbol": "MRK",
+      "months": 96,
+      "years": [
+        2010,
+        2011,
+        2012,
+        2013,
+        2014,
+        2015,
+        2016,
+        2017,
+        2018,
+        2019
+      ],
+      "reasons": {
+        "MULTICLASS_PRICE_MISSING": 96
+      }
+    },
+    {
+      "symbol": "LEN",
+      "months": 95,
+      "years": [
+        2017,
+        2018,
+        2019,
+        2020,
+        2021,
+        2022,
+        2023,
+        2024
+      ],
+      "reasons": {
+        "SHARES_MISSING": 95
+      }
+    },
+    {
+      "symbol": "SPG",
+      "months": 94,
+      "years": [
+        2017,
+        2018,
+        2019,
+        2020,
+        2021,
+        2022,
+        2023,
+        2024
+      ],
+      "reasons": {
+        "STALE": 94
+      }
+    },
+    {
+      "symbol": "DISCK",
+      "months": 92,
+      "years": [
+        2014,
+        2015,
+        2016,
+        2017,
+        2018,
+        2019,
+        2020,
+        2021,
+        2022
+      ],
+      "reasons": {
+        "SHARES_MISSING": 92
+      }
+    },
+    {
+      "symbol": "AOS",
+      "months": 89,
+      "years": [
+        2017,
+        2018,
+        2019,
+        2020,
+        2021,
+        2022,
+        2023,
+        2024
+      ],
+      "reasons": {
+        "STALE": 89
+      }
+    },
+    {
+      "symbol": "CHTR",
+      "months": 85,
+      "years": [
+        2017,
+        2018,
+        2019,
+        2020,
+        2021,
+        2022,
+        2023,
+        2024
+      ],
+      "reasons": {
+        "STALE": 85
+      }
+    },
+    {
+      "symbol": "DISH",
+      "months": 75,
+      "years": [
+        2017,
+        2018,
+        2019,
+        2020,
+        2021,
+        2022,
+        2023
+      ],
+      "reasons": {
+        "SHARES_MISSING": 75
+      }
+    },
+    {
+      "symbol": "BALL",
+      "months": 74,
+      "years": [
+        2011,
+        2012,
+        2013,
+        2014,
+        2015,
+        2016,
+        2017
+      ],
+      "reasons": {
+        "MULTICLASS_PRICE_MISSING": 74
+      }
+    },
+    {
+      "symbol": "UA",
+      "months": 74,
+      "years": [
+        2016,
+        2017,
+        2018,
+        2019,
+        2020,
+        2021,
+        2022
+      ],
+      "reasons": {
+        "SHARES_MISSING": 74
+      }
+    }
+  ],
+  "v47_holdings": {
+    "holding_rows": 8850,
+    "matched_to_prior_session": 8850,
+    "affected": 265,
+    "affected_ratio": 0.029943502824858758,
+    "reasons": {
+      "SHARES_MISSING": 9,
+      "MULTICLASS_PRICE_MISSING": 86,
+      "MCAP_IMPLAUSIBLE": 105,
+      "SHARES_JUMP": 65
+    },
+    "note": "只读 adopted_holdings.csv。没有重算净值。"
+  },
+  "v2": {
+    "by_year": {
+      "2010": {
+        "rows": 2448,
+        "counts": {
+          "OK": 2301,
+          "MULTICLASS_PRICE_MISSING": 43,
+          "SHARES_JUMP": 29,
+          "SHARES_MISSING": 57,
+          "MCAP_IMPLAUSIBLE": 18
+        },
+        "ok_ratio": 0.9399509803921569,
+        "disqualified": true,
+        "share": {
+          "OK": 0.9399509803921569,
+          "SHARES_MISSING": 0.023284313725490197,
+          "MULTICLASS_PRICE_MISSING": 0.017565359477124183,
+          "STALE": 0.0,
+          "CIK_GAP": 0.0,
+          "MCAP_IMPLAUSIBLE": 0.007352941176470588,
+          "SHARES_JUMP": 0.01184640522875817
+        }
+      },
+      "2011": {
+        "rows": 3692,
+        "counts": {
+          "OK": 3292,
+          "SHARES_MISSING": 149,
+          "MULTICLASS_PRICE_MISSING": 66,
+          "SHARES_JUMP": 84,
+          "MCAP_IMPLAUSIBLE": 52,
+          "STALE": 49
+        },
+        "ok_ratio": 0.8916576381365113,
+        "disqualified": true,
+        "share": {
+          "OK": 0.8916576381365113,
+          "SHARES_MISSING": 0.04035752979414951,
+          "MULTICLASS_PRICE_MISSING": 0.017876489707475622,
+          "STALE": 0.013271939328277357,
+          "CIK_GAP": 0.0,
+          "MCAP_IMPLAUSIBLE": 0.014084507042253521,
+          "SHARES_JUMP": 0.02275189599133261
+        }
+      },
+      "2012": {
+        "rows": 4026,
+        "counts": {
+          "OK": 3547,
+          "STALE": 88,
+          "MULTICLASS_PRICE_MISSING": 82,
+          "SHARES_MISSING": 176,
+          "SHARES_JUMP": 73,
+          "MCAP_IMPLAUSIBLE": 60
+        },
+        "ok_ratio": 0.881023348236463,
+        "disqualified": true,
+        "share": {
+          "OK": 0.881023348236463,
+          "SHARES_MISSING": 0.04371584699453552,
+          "MULTICLASS_PRICE_MISSING": 0.02036761053154496,
+          "STALE": 0.02185792349726776,
+          "CIK_GAP": 0.0,
+          "MCAP_IMPLAUSIBLE": 0.014903129657228018,
+          "SHARES_JUMP": 0.018132141082960754
+        }
+      },
+      "2013": {
+        "rows": 4104,
+        "counts": {
+          "OK": 3696,
+          "SHARES_JUMP": 30,
+          "STALE": 103,
+          "MULTICLASS_PRICE_MISSING": 73,
+          "SHARES_MISSING": 169,
+          "MCAP_IMPLAUSIBLE": 33
+        },
+        "ok_ratio": 0.9005847953216374,
+        "disqualified": true,
+        "share": {
+          "OK": 0.9005847953216374,
+          "SHARES_MISSING": 0.04117933723196881,
+          "MULTICLASS_PRICE_MISSING": 0.017787524366471734,
+          "STALE": 0.02509746588693957,
+          "CIK_GAP": 0.0,
+          "MCAP_IMPLAUSIBLE": 0.00804093567251462,
+          "SHARES_JUMP": 0.007309941520467836
+        }
+      },
+      "2014": {
+        "rows": 4226,
+        "counts": {
+          "OK": 3817,
+          "STALE": 121,
+          "MULTICLASS_PRICE_MISSING": 67,
+          "SHARES_MISSING": 196,
+          "MCAP_IMPLAUSIBLE": 7,
+          "SHARES_JUMP": 18
+        },
+        "ok_ratio": 0.9032181732134406,
+        "disqualified": true,
+        "share": {
+          "OK": 0.9032181732134406,
+          "SHARES_MISSING": 0.04637955513487932,
+          "MULTICLASS_PRICE_MISSING": 0.01585423568386181,
+          "STALE": 0.028632276384287742,
+          "CIK_GAP": 0.0,
+          "MCAP_IMPLAUSIBLE": 0.001656412683388547,
+          "SHARES_JUMP": 0.004259346900141978
+        }
+      },
+      "2015": {
+        "rows": 4388,
+        "counts": {
+          "OK": 3918,
+          "STALE": 120,
+          "MULTICLASS_PRICE_MISSING": 63,
+          "SHARES_MISSING": 214,
+          "MCAP_IMPLAUSIBLE": 11,
+          "SHARES_JUMP": 62
+        },
+        "ok_ratio": 0.8928896991795807,
+        "disqualified": true,
+        "share": {
+          "OK": 0.8928896991795807,
+          "SHARES_MISSING": 0.0487693710118505,
+          "MULTICLASS_PRICE_MISSING": 0.014357338195077484,
+          "STALE": 0.027347310847766638,
+          "CIK_GAP": 0.0,
+          "MCAP_IMPLAUSIBLE": 0.0025068368277119417,
+          "SHARES_JUMP": 0.014129443938012761
+        }
+      },
+      "2016": {
+        "rows": 4589,
+        "counts": {
+          "OK": 4140,
+          "STALE": 118,
+          "MULTICLASS_PRICE_MISSING": 64,
+          "SHARES_MISSING": 234,
+          "SHARES_JUMP": 33
+        },
+        "ok_ratio": 0.9021573327522336,
+        "disqualified": true,
+        "share": {
+          "OK": 0.9021573327522336,
+          "SHARES_MISSING": 0.05099150141643059,
+          "MULTICLASS_PRICE_MISSING": 0.013946393549792983,
+          "STALE": 0.025713663107430812,
+          "CIK_GAP": 0.0,
+          "MCAP_IMPLAUSIBLE": 0.0,
+          "SHARES_JUMP": 0.007191109174112007
+        }
+      },
+      "2017": {
+        "rows": 4743,
+        "counts": {
+          "OK": 4245,
+          "STALE": 139,
+          "MULTICLASS_PRICE_MISSING": 64,
+          "SHARES_MISSING": 262,
+          "SHARES_JUMP": 33
+        },
+        "ok_ratio": 0.8950031625553447,
+        "disqualified": true,
+        "share": {
+          "OK": 0.8950031625553447,
+          "SHARES_MISSING": 0.0552393000210837,
+          "MULTICLASS_PRICE_MISSING": 0.013493569470799072,
+          "STALE": 0.029306346194391736,
+          "CIK_GAP": 0.0,
+          "MCAP_IMPLAUSIBLE": 0.0,
+          "SHARES_JUMP": 0.006957621758380772
+        }
+      },
+      "2018": {
+        "rows": 4891,
+        "counts": {
+          "OK": 4369,
+          "STALE": 159,
+          "MULTICLASS_PRICE_MISSING": 72,
+          "SHARES_MISSING": 264,
+          "SHARES_JUMP": 19,
+          "MCAP_IMPLAUSIBLE": 8
+        },
+        "ok_ratio": 0.8932733592312411,
+        "disqualified": true,
+        "share": {
+          "OK": 0.8932733592312411,
+          "SHARES_MISSING": 0.0539766918830505,
+          "MULTICLASS_PRICE_MISSING": 0.014720915968104683,
+          "STALE": 0.03250868942956451,
+          "CIK_GAP": 0.0,
+          "MCAP_IMPLAUSIBLE": 0.001635657329789409,
+          "SHARES_JUMP": 0.003884686158249847
+        }
+      },
+      "2019": {
+        "rows": 5062,
+        "counts": {
+          "OK": 4554,
+          "STALE": 167,
+          "MULTICLASS_PRICE_MISSING": 60,
+          "SHARES_MISSING": 267,
+          "SHARES_JUMP": 14
+        },
+        "ok_ratio": 0.8996444093243777,
+        "disqualified": true,
+        "share": {
+          "OK": 0.8996444093243777,
+          "SHARES_MISSING": 0.05274595021730541,
+          "MULTICLASS_PRICE_MISSING": 0.011853022520742789,
+          "STALE": 0.032990912682734096,
+          "CIK_GAP": 0.0,
+          "MCAP_IMPLAUSIBLE": 0.0,
+          "SHARES_JUMP": 0.002765705254839984
+        }
+      },
+      "2020": {
+        "rows": 5017,
+        "counts": {
+          "OK": 4556,
+          "STALE": 166,
+          "MULTICLASS_PRICE_MISSING": 28,
+          "SHARES_MISSING": 247,
+          "SHARES_JUMP": 20
+        },
+        "ok_ratio": 0.9081124177795495,
+        "disqualified": true,
+        "share": {
+          "OK": 0.9081124177795495,
+          "SHARES_MISSING": 0.04923260912896153,
+          "MULTICLASS_PRICE_MISSING": 0.0055810245166434125,
+          "STALE": 0.0330875024915288,
+          "CIK_GAP": 0.0,
+          "MCAP_IMPLAUSIBLE": 0.0,
+          "SHARES_JUMP": 0.003986446083316724
+        }
+      },
+      "2021": {
+        "rows": 5069,
+        "counts": {
+          "OK": 4606,
+          "STALE": 170,
+          "MULTICLASS_PRICE_MISSING": 24,
+          "SHARES_JUMP": 17,
+          "SHARES_MISSING": 252
+        },
+        "ok_ratio": 0.9086604853028211,
+        "disqualified": true,
+        "share": {
+          "OK": 0.9086604853028211,
+          "SHARES_MISSING": 0.0497139475241665,
+          "MULTICLASS_PRICE_MISSING": 0.004734661668968239,
+          "STALE": 0.033537186821858356,
+          "CIK_GAP": 0.0,
+          "MCAP_IMPLAUSIBLE": 0.0,
+          "SHARES_JUMP": 0.0033537186821858355
+        }
+      },
+      "2022": {
+        "rows": 5031,
+        "counts": {
+          "OK": 4589,
+          "STALE": 182,
+          "MULTICLASS_PRICE_MISSING": 24,
+          "SHARES_MISSING": 218,
+          "SHARES_JUMP": 18
+        },
+        "ok_ratio": 0.9121447028423773,
+        "disqualified": true,
+        "share": {
+          "OK": 0.9121447028423773,
+          "SHARES_MISSING": 0.043331345656927055,
+          "MULTICLASS_PRICE_MISSING": 0.004770423375074538,
+          "STALE": 0.03617571059431524,
+          "CIK_GAP": 0.0,
+          "MCAP_IMPLAUSIBLE": 0.0,
+          "SHARES_JUMP": 0.0035778175313059034
+        }
+      },
+      "2023": {
+        "rows": 5039,
+        "counts": {
+          "OK": 4637,
+          "STALE": 169,
+          "MULTICLASS_PRICE_MISSING": 24,
+          "SHARES_MISSING": 201,
+          "SHARES_JUMP": 8
+        },
+        "ok_ratio": 0.9202222663226831,
+        "disqualified": true,
+        "share": {
+          "OK": 0.9202222663226831,
+          "SHARES_MISSING": 0.039888866838658464,
+          "MULTICLASS_PRICE_MISSING": 0.004762849771780115,
+          "STALE": 0.03353840047628498,
+          "CIK_GAP": 0.0,
+          "MCAP_IMPLAUSIBLE": 0.0,
+          "SHARES_JUMP": 0.0015876165905933718
+        }
+      },
+      "2024": {
+        "rows": 4617,
+        "counts": {
+          "OK": 4239,
+          "SHARES_MISSING": 180,
+          "STALE": 157,
+          "MULTICLASS_PRICE_MISSING": 22,
+          "SHARES_JUMP": 19
+        },
+        "ok_ratio": 0.9181286549707602,
+        "disqualified": true,
+        "share": {
+          "OK": 0.9181286549707602,
+          "SHARES_MISSING": 0.03898635477582846,
+          "MULTICLASS_PRICE_MISSING": 0.004764998917045701,
+          "STALE": 0.034004764998917046,
+          "CIK_GAP": 0.0,
+          "MCAP_IMPLAUSIBLE": 0.0,
+          "SHARES_JUMP": 0.00411522633744856
+        }
+      }
+    },
+    "by_bucket": {
+      "2010": {
+        "大": {
+          "rows": 801,
+          "counts": {
+            "OK": 798,
+            "MULTICLASS_PRICE_MISSING": 1,
+            "SHARES_JUMP": 2
+          },
+          "ok_ratio": 0.9962546816479401,
+          "disqualified": false
+        },
+        "中": {
+          "rows": 870,
+          "counts": {
+            "OK": 851,
+            "SHARES_JUMP": 9,
+            "MULTICLASS_PRICE_MISSING": 10
+          },
+          "ok_ratio": 0.9781609195402299,
+          "disqualified": false
+        },
+        "小": {
+          "rows": 653,
+          "counts": {
+            "OK": 652,
+            "SHARES_JUMP": 1
+          },
+          "ok_ratio": 0.998468606431853,
+          "disqualified": false
+        },
+        "未分档": {
+          "rows": 124,
+          "counts": {
+            "MULTICLASS_PRICE_MISSING": 32,
+            "SHARES_JUMP": 17,
+            "SHARES_MISSING": 57,
+            "MCAP_IMPLAUSIBLE": 18,
+            "OK": 0
+          },
+          "ok_ratio": 0.0,
+          "disqualified": true
+        }
+      },
+      "2011": {
+        "大": {
+          "rows": 1131,
+          "counts": {
+            "OK": 1063,
+            "SHARES_JUMP": 23,
+            "STALE": 38,
+            "MULTICLASS_PRICE_MISSING": 7
+          },
+          "ok_ratio": 0.9398762157382847,
+          "disqualified": true
+        },
+        "中": {
+          "rows": 1202,
+          "counts": {
+            "OK": 1180,
+            "SHARES_JUMP": 22
+          },
+          "ok_ratio": 0.9816971713810316,
+          "disqualified": false
+        },
+        "小": {
+          "rows": 1102,
+          "counts": {
+            "OK": 1049,
+            "SHARES_JUMP": 31,
+            "MCAP_IMPLAUSIBLE": 22
+          },
+          "ok_ratio": 0.9519056261343013,
+          "disqualified": false
+        },
+        "未分档": {
+          "rows": 257,
+          "counts": {
+            "SHARES_MISSING": 149,
+            "MULTICLASS_PRICE_MISSING": 59,
+            "MCAP_IMPLAUSIBLE": 30,
+            "SHARES_JUMP": 8,
+            "STALE": 11,
+            "OK": 0
+          },
+          "ok_ratio": 0.0,
+          "disqualified": true
+        }
+      },
+      "2012": {
+        "大": {
+          "rows": 1158,
+          "counts": {
+            "OK": 1056,
+            "MULTICLASS_PRICE_MISSING": 20,
+            "STALE": 64,
+            "SHARES_JUMP": 18
+          },
+          "ok_ratio": 0.9119170984455959,
+          "disqualified": true
+        },
+        "中": {
+          "rows": 1317,
+          "counts": {
+            "OK": 1287,
+            "SHARES_JUMP": 28,
+            "MULTICLASS_PRICE_MISSING": 2
+          },
+          "ok_ratio": 0.9772209567198178,
+          "disqualified": false
+        },
+        "小": {
+          "rows": 1259,
+          "counts": {
+            "OK": 1204,
+            "MCAP_IMPLAUSIBLE": 32,
+            "SHARES_JUMP": 23
+          },
+          "ok_ratio": 0.9563145353455124,
+          "disqualified": false
+        },
+        "未分档": {
+          "rows": 292,
+          "counts": {
+            "STALE": 24,
+            "MULTICLASS_PRICE_MISSING": 60,
+            "SHARES_MISSING": 176,
+            "SHARES_JUMP": 4,
+            "MCAP_IMPLAUSIBLE": 28,
+            "OK": 0
+          },
+          "ok_ratio": 0.0,
+          "disqualified": true
+        }
+      },
+      "2013": {
+        "大": {
+          "rows": 1194,
+          "counts": {
+            "OK": 1113,
+            "SHARES_JUMP": 9,
+            "STALE": 60,
+            "MULTICLASS_PRICE_MISSING": 12
+          },
+          "ok_ratio": 0.9321608040201005,
+          "disqualified": true
+        },
+        "中": {
+          "rows": 1322,
+          "counts": {
+            "OK": 1300,
+            "STALE": 14,
+            "SHARES_JUMP": 7,
+            "MULTICLASS_PRICE_MISSING": 1
+          },
+          "ok_ratio": 0.983358547655068,
+          "disqualified": false
+        },
+        "小": {
+          "rows": 1314,
+          "counts": {
+            "OK": 1283,
+            "SHARES_JUMP": 13,
+            "MCAP_IMPLAUSIBLE": 13,
+            "STALE": 5
+          },
+          "ok_ratio": 0.9764079147640792,
+          "disqualified": false
+        },
+        "未分档": {
+          "rows": 274,
+          "counts": {
+            "STALE": 24,
+            "MULTICLASS_PRICE_MISSING": 60,
+            "SHARES_MISSING": 169,
+            "MCAP_IMPLAUSIBLE": 20,
+            "SHARES_JUMP": 1,
+            "OK": 0
+          },
+          "ok_ratio": 0.0,
+          "disqualified": true
+        }
+      },
+      "2014": {
+        "大": {
+          "rows": 1275,
+          "counts": {
+            "OK": 1198,
+            "STALE": 60,
+            "MULTICLASS_PRICE_MISSING": 12,
+            "SHARES_JUMP": 5
+          },
+          "ok_ratio": 0.9396078431372549,
+          "disqualified": true
+        },
+        "中": {
+          "rows": 1332,
+          "counts": {
+            "OK": 1286,
+            "STALE": 36,
+            "SHARES_JUMP": 9,
+            "MULTICLASS_PRICE_MISSING": 1
+          },
+          "ok_ratio": 0.9654654654654654,
+          "disqualified": false
+        },
+        "小": {
+          "rows": 1343,
+          "counts": {
+            "OK": 1333,
+            "STALE": 1,
+            "MCAP_IMPLAUSIBLE": 6,
+            "SHARES_JUMP": 3
+          },
+          "ok_ratio": 0.992553983618764,
+          "disqualified": false
+        },
+        "未分档": {
+          "rows": 276,
+          "counts": {
+            "STALE": 24,
+            "MULTICLASS_PRICE_MISSING": 54,
+            "SHARES_MISSING": 196,
+            "MCAP_IMPLAUSIBLE": 1,
+            "SHARES_JUMP": 1,
+            "OK": 0
+          },
+          "ok_ratio": 0.0,
+          "disqualified": true
+        }
+      },
+      "2015": {
+        "大": {
+          "rows": 1324,
+          "counts": {
+            "OK": 1242,
+            "STALE": 60,
+            "MULTICLASS_PRICE_MISSING": 12,
+            "SHARES_JUMP": 10
+          },
+          "ok_ratio": 0.9380664652567976,
+          "disqualified": true
+        },
+        "中": {
+          "rows": 1366,
+          "counts": {
+            "OK": 1306,
+            "STALE": 36,
+            "SHARES_JUMP": 21,
+            "MULTICLASS_PRICE_MISSING": 3
+          },
+          "ok_ratio": 0.9560761346998536,
+          "disqualified": false
+        },
+        "小": {
+          "rows": 1412,
+          "counts": {
+            "OK": 1370,
+            "MCAP_IMPLAUSIBLE": 11,
+            "SHARES_JUMP": 31
+          },
+          "ok_ratio": 0.9702549575070821,
+          "disqualified": false
+        },
+        "未分档": {
+          "rows": 286,
+          "counts": {
+            "STALE": 24,
+            "MULTICLASS_PRICE_MISSING": 48,
+            "SHARES_MISSING": 214,
+            "OK": 0
+          },
+          "ok_ratio": 0.0,
+          "disqualified": true
+        }
+      },
+      "2016": {
+        "大": {
+          "rows": 1381,
+          "counts": {
+            "OK": 1294,
+            "STALE": 63,
+            "MULTICLASS_PRICE_MISSING": 12,
+            "SHARES_JUMP": 12
+          },
+          "ok_ratio": 0.9370021723388848,
+          "disqualified": true
+        },
+        "中": {
+          "rows": 1410,
+          "counts": {
+            "OK": 1372,
+            "STALE": 31,
+            "SHARES_JUMP": 7
+          },
+          "ok_ratio": 0.9730496453900709,
+          "disqualified": false
+        },
+        "小": {
+          "rows": 1489,
+          "counts": {
+            "OK": 1474,
+            "SHARES_JUMP": 14,
+            "MULTICLASS_PRICE_MISSING": 1
+          },
+          "ok_ratio": 0.989926124916051,
+          "disqualified": false
+        },
+        "未分档": {
+          "rows": 309,
+          "counts": {
+            "STALE": 24,
+            "MULTICLASS_PRICE_MISSING": 51,
+            "SHARES_MISSING": 234,
+            "OK": 0
+          },
+          "ok_ratio": 0.0,
+          "disqualified": true
+        }
+      },
+      "2017": {
+        "大": {
+          "rows": 1454,
+          "counts": {
+            "OK": 1356,
+            "STALE": 74,
+            "MULTICLASS_PRICE_MISSING": 12,
+            "SHARES_JUMP": 12
+          },
+          "ok_ratio": 0.9325997248968363,
+          "disqualified": true
+        },
+        "中": {
+          "rows": 1455,
+          "counts": {
+            "OK": 1411,
+            "STALE": 35,
+            "SHARES_JUMP": 9
+          },
+          "ok_ratio": 0.9697594501718213,
+          "disqualified": false
+        },
+        "小": {
+          "rows": 1490,
+          "counts": {
+            "OK": 1478,
+            "SHARES_JUMP": 12
+          },
+          "ok_ratio": 0.9919463087248322,
+          "disqualified": false
+        },
+        "未分档": {
+          "rows": 344,
+          "counts": {
+            "STALE": 30,
+            "MULTICLASS_PRICE_MISSING": 52,
+            "SHARES_MISSING": 262,
+            "OK": 0
+          },
+          "ok_ratio": 0.0,
+          "disqualified": true
+        }
+      },
+      "2018": {
+        "大": {
+          "rows": 1486,
+          "counts": {
+            "OK": 1384,
+            "STALE": 84,
+            "SHARES_JUMP": 6,
+            "MULTICLASS_PRICE_MISSING": 12
+          },
+          "ok_ratio": 0.9313593539703903,
+          "disqualified": true
+        },
+        "中": {
+          "rows": 1536,
+          "counts": {
+            "OK": 1496,
+            "STALE": 36,
+            "SHARES_JUMP": 4
+          },
+          "ok_ratio": 0.9739583333333334,
+          "disqualified": false
+        },
+        "小": {
+          "rows": 1499,
+          "counts": {
+            "OK": 1489,
+            "SHARES_JUMP": 9,
+            "MULTICLASS_PRICE_MISSING": 1
+          },
+          "ok_ratio": 0.9933288859239493,
+          "disqualified": false
+        },
+        "未分档": {
+          "rows": 370,
+          "counts": {
+            "STALE": 39,
+            "MULTICLASS_PRICE_MISSING": 59,
+            "SHARES_MISSING": 264,
+            "MCAP_IMPLAUSIBLE": 8,
+            "OK": 0
+          },
+          "ok_ratio": 0.0,
+          "disqualified": true
+        }
+      },
+      "2019": {
+        "大": {
+          "rows": 1536,
+          "counts": {
+            "OK": 1458,
+            "STALE": 72,
+            "MULTICLASS_PRICE_MISSING": 5,
+            "SHARES_JUMP": 1
+          },
+          "ok_ratio": 0.94921875,
+          "disqualified": true
+        },
+        "中": {
+          "rows": 1579,
+          "counts": {
+            "OK": 1528,
+            "STALE": 48,
+            "MULTICLASS_PRICE_MISSING": 1,
+            "SHARES_JUMP": 2
+          },
+          "ok_ratio": 0.967701076630779,
+          "disqualified": false
+        },
+        "小": {
+          "rows": 1577,
+          "counts": {
+            "OK": 1568,
+            "SHARES_JUMP": 9
+          },
+          "ok_ratio": 0.9942929613189601,
+          "disqualified": false
+        },
+        "未分档": {
+          "rows": 370,
+          "counts": {
+            "STALE": 47,
+            "MULTICLASS_PRICE_MISSING": 54,
+            "SHARES_MISSING": 267,
+            "SHARES_JUMP": 2,
+            "OK": 0
+          },
+          "ok_ratio": 0.0,
+          "disqualified": true
+        }
+      },
+      "2020": {
+        "大": {
+          "rows": 1596,
+          "counts": {
+            "OK": 1484,
+            "STALE": 84,
+            "SHARES_MISSING": 20,
+            "SHARES_JUMP": 8
+          },
+          "ok_ratio": 0.9298245614035088,
+          "disqualified": true
+        },
+        "中": {
+          "rows": 1565,
+          "counts": {
+            "OK": 1520,
+            "STALE": 36,
+            "SHARES_JUMP": 9
+          },
+          "ok_ratio": 0.9712460063897763,
+          "disqualified": false
+        },
+        "小": {
+          "rows": 1556,
+          "counts": {
+            "OK": 1552,
+            "STALE": 1,
+            "SHARES_JUMP": 3
+          },
+          "ok_ratio": 0.9974293059125964,
+          "disqualified": false
+        },
+        "未分档": {
+          "rows": 300,
+          "counts": {
+            "STALE": 45,
+            "MULTICLASS_PRICE_MISSING": 28,
+            "SHARES_MISSING": 227,
+            "OK": 0
+          },
+          "ok_ratio": 0.0,
+          "disqualified": true
+        }
+      },
+      "2021": {
+        "大": {
+          "rows": 1615,
+          "counts": {
+            "OK": 1536,
+            "STALE": 51,
+            "SHARES_MISSING": 24,
+            "SHARES_JUMP": 4
+          },
+          "ok_ratio": 0.9510835913312693,
+          "disqualified": false
+        },
+        "中": {
+          "rows": 1564,
+          "counts": {
+            "OK": 1500,
+            "STALE": 59,
+            "SHARES_JUMP": 5
+          },
+          "ok_ratio": 0.959079283887468,
+          "disqualified": false
+        },
+        "小": {
+          "rows": 1588,
+          "counts": {
+            "OK": 1570,
+            "SHARES_JUMP": 6,
+            "STALE": 12
+          },
+          "ok_ratio": 0.9886649874055415,
+          "disqualified": false
+        },
+        "未分档": {
+          "rows": 302,
+          "counts": {
+            "STALE": 48,
+            "MULTICLASS_PRICE_MISSING": 24,
+            "SHARES_MISSING": 228,
+            "SHARES_JUMP": 2,
+            "OK": 0
+          },
+          "ok_ratio": 0.0,
+          "disqualified": true
+        }
+      },
+      "2022": {
+        "大": {
+          "rows": 1597,
+          "counts": {
+            "OK": 1504,
+            "STALE": 60,
+            "SHARES_MISSING": 24,
+            "SHARES_JUMP": 9
+          },
+          "ok_ratio": 0.9417658108954289,
+          "disqualified": true
+        },
+        "中": {
+          "rows": 1530,
+          "counts": {
+            "OK": 1455,
+            "STALE": 72,
+            "SHARES_JUMP": 3
+          },
+          "ok_ratio": 0.9509803921568627,
+          "disqualified": false
+        },
+        "小": {
+          "rows": 1636,
+          "counts": {
+            "OK": 1630,
+            "SHARES_JUMP": 6
+          },
+          "ok_ratio": 0.9963325183374083,
+          "disqualified": false
+        },
+        "未分档": {
+          "rows": 268,
+          "counts": {
+            "STALE": 50,
+            "MULTICLASS_PRICE_MISSING": 24,
+            "SHARES_MISSING": 194,
+            "OK": 0
+          },
+          "ok_ratio": 0.0,
+          "disqualified": true
+        }
+      },
+      "2023": {
+        "大": {
+          "rows": 1613,
+          "counts": {
+            "OK": 1529,
+            "STALE": 60,
+            "SHARES_MISSING": 24
+          },
+          "ok_ratio": 0.9479231246125233,
+          "disqualified": true
+        },
+        "中": {
+          "rows": 1582,
+          "counts": {
+            "OK": 1510,
+            "STALE": 72
+          },
+          "ok_ratio": 0.95448798988622,
+          "disqualified": false
+        },
+        "小": {
+          "rows": 1604,
+          "counts": {
+            "OK": 1598,
+            "SHARES_JUMP": 6
+          },
+          "ok_ratio": 0.9962593516209476,
+          "disqualified": false
+        },
+        "未分档": {
+          "rows": 240,
+          "counts": {
+            "STALE": 37,
+            "MULTICLASS_PRICE_MISSING": 24,
+            "SHARES_MISSING": 177,
+            "SHARES_JUMP": 2,
+            "OK": 0
+          },
+          "ok_ratio": 0.0,
+          "disqualified": true
+        }
+      },
+      "2024": {
+        "大": {
+          "rows": 1471,
+          "counts": {
+            "OK": 1399,
+            "STALE": 44,
+            "SHARES_MISSING": 22,
+            "SHARES_JUMP": 6
+          },
+          "ok_ratio": 0.9510537049626104,
+          "disqualified": false
+        },
+        "中": {
+          "rows": 1492,
+          "counts": {
+            "OK": 1424,
+            "STALE": 66,
+            "SHARES_JUMP": 2
+          },
+          "ok_ratio": 0.9544235924932976,
+          "disqualified": false
+        },
+        "小": {
+          "rows": 1438,
+          "counts": {
+            "OK": 1416,
+            "STALE": 11,
+            "SHARES_JUMP": 11
+          },
+          "ok_ratio": 0.9847009735744089,
+          "disqualified": false
+        },
+        "未分档": {
+          "rows": 216,
+          "counts": {
+            "SHARES_MISSING": 158,
+            "STALE": 36,
+            "MULTICLASS_PRICE_MISSING": 22,
+            "OK": 0
+          },
+          "ok_ratio": 0.0,
+          "disqualified": true
+        }
+      }
+    },
+    "top100": {
+      "2010": {
+        "rows": 1005,
+        "counts": {
+          "OK": 990,
+          "SHARES_JUMP": 14,
+          "MULTICLASS_PRICE_MISSING": 1
+        },
+        "ok_ratio": 0.9850746268656716,
+        "disqualified": false,
+        "names": 100
+      },
+      "2011": {
+        "rows": 1183,
+        "counts": {
+          "OK": 1114,
+          "SHARES_JUMP": 24,
+          "STALE": 38,
+          "MULTICLASS_PRICE_MISSING": 7
+        },
+        "ok_ratio": 0.9416737109044802,
+        "disqualified": true,
+        "names": 100
+      },
+      "2012": {
+        "rows": 1182,
+        "counts": {
+          "OK": 1084,
+          "MULTICLASS_PRICE_MISSING": 20,
+          "STALE": 64,
+          "SHARES_JUMP": 14
+        },
+        "ok_ratio": 0.9170896785109983,
+        "disqualified": true,
+        "names": 100
+      },
+      "2013": {
+        "rows": 1176,
+        "counts": {
+          "OK": 1095,
+          "SHARES_JUMP": 9,
+          "STALE": 60,
+          "MULTICLASS_PRICE_MISSING": 12
+        },
+        "ok_ratio": 0.9311224489795918,
+        "disqualified": true,
+        "names": 100
+      },
+      "2014": {
+        "rows": 1186,
+        "counts": {
+          "OK": 1105,
+          "STALE": 60,
+          "SHARES_MISSING": 1,
+          "MULTICLASS_PRICE_MISSING": 12,
+          "SHARES_JUMP": 8
+        },
+        "ok_ratio": 0.9317032040472175,
+        "disqualified": true,
+        "names": 100
+      },
+      "2015": {
+        "rows": 1176,
+        "counts": {
+          "OK": 1095,
+          "STALE": 60,
+          "MULTICLASS_PRICE_MISSING": 12,
+          "SHARES_JUMP": 9
+        },
+        "ok_ratio": 0.9311224489795918,
+        "disqualified": true,
+        "names": 100
+      },
+      "2016": {
+        "rows": 1173,
+        "counts": {
+          "OK": 1093,
+          "STALE": 63,
+          "MULTICLASS_PRICE_MISSING": 12,
+          "SHARES_JUMP": 5
+        },
+        "ok_ratio": 0.9317988064791134,
+        "disqualified": true,
+        "names": 100
+      },
+      "2017": {
+        "rows": 1184,
+        "counts": {
+          "OK": 1121,
+          "STALE": 50,
+          "MULTICLASS_PRICE_MISSING": 12,
+          "SHARES_JUMP": 1
+        },
+        "ok_ratio": 0.9467905405405406,
+        "disqualified": true,
+        "names": 100
+      },
+      "2018": {
+        "rows": 1178,
+        "counts": {
+          "OK": 1106,
+          "STALE": 60,
+          "MULTICLASS_PRICE_MISSING": 12
+        },
+        "ok_ratio": 0.9388794567062818,
+        "disqualified": true,
+        "names": 100
+      },
+      "2019": {
+        "rows": 1164,
+        "counts": {
+          "OK": 1103,
+          "SHARES_MISSING": 10,
+          "STALE": 36,
+          "MULTICLASS_PRICE_MISSING": 11,
+          "SHARES_JUMP": 4
+        },
+        "ok_ratio": 0.947594501718213,
+        "disqualified": true,
+        "names": 100
+      },
+      "2020": {
+        "rows": 1157,
+        "counts": {
+          "OK": 1100,
+          "STALE": 24,
+          "SHARES_MISSING": 22,
+          "MULTICLASS_PRICE_MISSING": 3,
+          "SHARES_JUMP": 8
+        },
+        "ok_ratio": 0.9507346585998271,
+        "disqualified": false,
+        "names": 100
+      },
+      "2021": {
+        "rows": 1191,
+        "counts": {
+          "OK": 1137,
+          "STALE": 26,
+          "SHARES_MISSING": 24,
+          "SHARES_JUMP": 4
+        },
+        "ok_ratio": 0.9546599496221663,
+        "disqualified": false,
+        "names": 100
+      },
+      "2022": {
+        "rows": 1183,
+        "counts": {
+          "OK": 1121,
+          "STALE": 36,
+          "SHARES_MISSING": 24,
+          "SHARES_JUMP": 2
+        },
+        "ok_ratio": 0.9475908706677938,
+        "disqualified": true,
+        "names": 100
+      },
+      "2023": {
+        "rows": 1164,
+        "counts": {
+          "OK": 1104,
+          "STALE": 36,
+          "SHARES_MISSING": 24
+        },
+        "ok_ratio": 0.9484536082474226,
+        "disqualified": true,
+        "names": 100
+      },
+      "2024": {
+        "rows": 1083,
+        "counts": {
+          "OK": 1022,
+          "STALE": 33,
+          "SHARES_MISSING": 22,
+          "SHARES_JUMP": 6
+        },
+        "ok_ratio": 0.9436749769159741,
+        "disqualified": true,
+        "names": 100
+      }
+    },
+    "missing_top30": [
+      {
+        "symbol": "TAP",
+        "months": 178,
+        "cumulative_share": 0.027656929770043505
+      },
+      {
+        "symbol": "BRK-B",
+        "months": 177,
+        "cumulative_share": 0.055158483530142945
+      },
+      {
+        "symbol": "GOOGL",
+        "months": 173,
+        "cumulative_share": 0.08203853325046613
+      },
+      {
+        "symbol": "TSN",
+        "months": 169,
+        "cumulative_share": 0.10829707893101305
+      },
+      {
+        "symbol": "HRL",
+        "months": 168,
+        "cumulative_share": 0.13440024860161592
+      },
+      {
+        "symbol": "MKC",
+        "months": 167,
+        "cumulative_share": 0.1603480422622747
+      },
+      {
+        "symbol": "CMCSA",
+        "months": 163,
+        "cumulative_share": 0.18567433188315724
+      },
+      {
+        "symbol": "CME",
+        "months": 163,
+        "cumulative_share": 0.21100062150403978
+      },
+      {
+        "symbol": "RL",
+        "months": 163,
+        "cumulative_share": 0.23632691112492232
+      },
+      {
+        "symbol": "STZ",
+        "months": 163,
+        "cumulative_share": 0.26165320074580484
+      },
+      {
+        "symbol": "UPS",
+        "months": 163,
+        "cumulative_share": 0.2869794903666874
+      },
+      {
+        "symbol": "V",
+        "months": 163,
+        "cumulative_share": 0.3123057799875699
+      },
+      {
+        "symbol": "BF-B",
+        "months": 162,
+        "cumulative_share": 0.3374766935985084
+      },
+      {
+        "symbol": "ACN",
+        "months": 161,
+        "cumulative_share": 0.3624922311995028
+      },
+      {
+        "symbol": "EL",
+        "months": 160,
+        "cumulative_share": 0.3873523927905531
+      },
+      {
+        "symbol": "MA",
+        "months": 154,
+        "cumulative_share": 0.4112802983219391
+      },
+      {
+        "symbol": "F",
+        "months": 148,
+        "cumulative_share": 0.43427594779366063
+      },
+      {
+        "symbol": "WBD",
+        "months": 145,
+        "cumulative_share": 0.45680546923555004
+      },
+      {
+        "symbol": "META",
+        "months": 132,
+        "cumulative_share": 0.47731510254816656
+      },
+      {
+        "symbol": "REGN",
+        "months": 131,
+        "cumulative_share": 0.49766935985083904
+      },
+      {
+        "symbol": "NWSA",
+        "months": 124,
+        "cumulative_share": 0.516935985083903
+      },
+      {
+        "symbol": "GOOG",
+        "months": 123,
+        "cumulative_share": 0.536047234307023
+      },
+      {
+        "symbol": "UHS",
+        "months": 123,
+        "cumulative_share": 0.555158483530143
+      },
+      {
+        "symbol": "VIAB",
+        "months": 118,
+        "cumulative_share": 0.5734928527035426
+      },
+      {
+        "symbol": "BMY",
+        "months": 117,
+        "cumulative_share": 0.5916718458669982
+      },
+      {
+        "symbol": "CELG",
+        "months": 117,
+        "cumulative_share": 0.6098508390304537
+      },
+      {
+        "symbol": "NWS",
+        "months": 111,
+        "cumulative_share": 0.6270975761342449
+      },
+      {
+        "symbol": "RTX",
+        "months": 110,
+        "cumulative_share": 0.644188937228092
+      },
+      {
+        "symbol": "EXPE",
+        "months": 105,
+        "cumulative_share": 0.6605034182722188
+      },
+      {
+        "symbol": "NKE",
+        "months": 105,
+        "cumulative_share": 0.6768178993163455
+      }
+    ],
+    "missing_months": 6436,
+    "multiclass_symbols": [
+      "BAC",
+      "BALL",
+      "BF-A",
+      "BF-B",
+      "BIIB",
+      "BMY",
+      "BRK-A",
+      "BRK-B",
+      "CELG",
+      "CTRA",
+      "DD",
+      "DISCK",
+      "FOX",
+      "FOXA",
+      "GEN",
+      "GL",
+      "GOOG",
+      "GOOGL",
+      "J",
+      "META",
+      "MRK",
+      "NWS",
+      "NWSA",
+      "RTX",
+      "UA",
+      "UAA",
+      "WBD",
+      "WTW"
+    ],
+    "excluding_multiclass": {
+      "2010": {
+        "rows": 2344,
+        "counts": {
+          "OK": 2283,
+          "SHARES_JUMP": 29,
+          "SHARES_MISSING": 14,
+          "MCAP_IMPLAUSIBLE": 18
+        },
+        "ok_ratio": 0.9739761092150171,
+        "disqualified": false
+      },
+      "2011": {
+        "rows": 3549,
+        "counts": {
+          "OK": 3265,
+          "SHARES_MISSING": 101,
+          "SHARES_JUMP": 82,
+          "MCAP_IMPLAUSIBLE": 52,
+          "STALE": 49
+        },
+        "ok_ratio": 0.9199774584389969,
+        "disqualified": true
+      },
+      "2012": {
+        "rows": 3882,
+        "counts": {
+          "OK": 3533,
+          "STALE": 88,
+          "SHARES_JUMP": 73,
+          "MCAP_IMPLAUSIBLE": 60,
+          "SHARES_MISSING": 128
+        },
+        "ok_ratio": 0.9100978876867594,
+        "disqualified": true
+      },
+      "2013": {
+        "rows": 3959,
+        "counts": {
+          "OK": 3673,
+          "SHARES_JUMP": 30,
+          "STALE": 103,
+          "SHARES_MISSING": 120,
+          "MCAP_IMPLAUSIBLE": 33
+        },
+        "ok_ratio": 0.9277595352361707,
+        "disqualified": true
+      },
+      "2014": {
+        "rows": 4043,
+        "counts": {
+          "OK": 3788,
+          "STALE": 121,
+          "SHARES_MISSING": 109,
+          "MCAP_IMPLAUSIBLE": 7,
+          "SHARES_JUMP": 18
+        },
+        "ok_ratio": 0.936928023744744,
+        "disqualified": true
+      },
+      "2015": {
+        "rows": 4186,
+        "counts": {
+          "OK": 3885,
+          "STALE": 120,
+          "SHARES_MISSING": 108,
+          "MCAP_IMPLAUSIBLE": 11,
+          "SHARES_JUMP": 62
+        },
+        "ok_ratio": 0.9280936454849499,
+        "disqualified": true
+      },
+      "2016": {
+        "rows": 4352,
+        "counts": {
+          "OK": 4094,
+          "STALE": 118,
+          "SHARES_MISSING": 108,
+          "SHARES_JUMP": 32
+        },
+        "ok_ratio": 0.9407169117647058,
+        "disqualified": true
+      },
+      "2017": {
+        "rows": 4491,
+        "counts": {
+          "OK": 4194,
+          "STALE": 139,
+          "SHARES_MISSING": 130,
+          "SHARES_JUMP": 28
+        },
+        "ok_ratio": 0.9338677354709419,
+        "disqualified": true
+      },
+      "2018": {
+        "rows": 4628,
+        "counts": {
+          "OK": 4311,
+          "STALE": 159,
+          "SHARES_MISSING": 132,
+          "SHARES_JUMP": 18,
+          "MCAP_IMPLAUSIBLE": 8
+        },
+        "ok_ratio": 0.9315038893690579,
+        "disqualified": true
+      },
+      "2019": {
+        "rows": 4792,
+        "counts": {
+          "OK": 4481,
+          "STALE": 167,
+          "SHARES_MISSING": 130,
+          "SHARES_JUMP": 14
+        },
+        "ok_ratio": 0.9351001669449082,
+        "disqualified": true
+      },
+      "2020": {
+        "rows": 4764,
+        "counts": {
+          "OK": 4460,
+          "STALE": 164,
+          "SHARES_MISSING": 120,
+          "SHARES_JUMP": 20
+        },
+        "ok_ratio": 0.9361880772460117,
+        "disqualified": true
+      },
+      "2021": {
+        "rows": 4817,
+        "counts": {
+          "OK": 4510,
+          "STALE": 170,
+          "SHARES_JUMP": 17,
+          "SHARES_MISSING": 120
+        },
+        "ok_ratio": 0.9362673863400457,
+        "disqualified": true
+      },
+      "2022": {
+        "rows": 4791,
+        "counts": {
+          "OK": 4473,
+          "STALE": 180,
+          "SHARES_MISSING": 120,
+          "SHARES_JUMP": 18
+        },
+        "ok_ratio": 0.9336255479023169,
+        "disqualified": true
+      },
+      "2023": {
+        "rows": 4811,
+        "counts": {
+          "OK": 4517,
+          "STALE": 169,
+          "SHARES_MISSING": 117,
+          "SHARES_JUMP": 8
+        },
+        "ok_ratio": 0.9388900436499689,
+        "disqualified": true
+      },
+      "2024": {
+        "rows": 4408,
+        "counts": {
+          "OK": 4129,
+          "SHARES_MISSING": 103,
+          "STALE": 157,
+          "SHARES_JUMP": 19
+        },
+        "ok_ratio": 0.9367059891107078,
+        "disqualified": true
+      }
+    },
+    "note": "排除多类别只是计数。95% 门槛没有改，也没有据此决定能否使用某一年。"
+  },
+  "v1_brk_in_affected": {
+    "affected": 76,
+    "brk_b_affected": 0,
+    "brk_b_holding_rows": 19,
+    "holding_rows": 8850
+  },
+  "v2_holdings_brk": {
+    "holding_rows": 8850,
+    "affected": 265,
+    "matched": 8850,
+    "ticker": "BRK-B",
+    "ticker_rows": 19,
+    "ticker_affected": 19
+  }
+}

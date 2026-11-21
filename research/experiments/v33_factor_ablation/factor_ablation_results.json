@@ -1,0 +1,436 @@
+{
+  "experiment": "FM-RANK-3.27-top50-factor-ablation-dev-only",
+  "data_cutoff": "2023-12-31",
+  "price_data_source_counts": {
+    "嘉信官方行情": 6041086,
+    "本地 Lean 日线": 0
+  },
+  "market_symbol_count": 4201,
+  "sec_match_count": 4172,
+  "fundamental_symbol_count": 3064,
+  "parameters": {
+    "holding_limit": 50,
+    "target_weight_per_stock": 0.0199,
+    "maximum_target_exposure": 0.9950000000000001,
+    "primary_strategy": "fundamental_momentum",
+    "factor_ablation": [
+      "fundamental_only",
+      "momentum_only",
+      "fundamental_momentum"
+    ],
+    "rebalance": "保留 v31 月度调仓和基本面/12减1月动量排序，只改变持仓数与单股目标权重",
+    "price_return_basis": "嘉信拆股复权收盘价；不含股息再投资",
+    "development_periods_only": [
+      "开发期一",
+      "开发期二"
+    ]
+  },
+  "development_results": {
+    "fundamental_momentum": {
+      "开发期一": {
+        "5bp": {
+          "start": "2017-11-01",
+          "end": "2020-12-31",
+          "days": 797,
+          "years": 3.164955509924709,
+          "cagr": 0.1483723334692182,
+          "max_drawdown": -0.3635393525773053,
+          "sharpe": 0.6408325254544591,
+          "turnover_annualized": 7.105786658552237,
+          "estimated_cost": 0.011244749318667195,
+          "multiple": 1.5493842564616893
+        },
+        "10bp": {
+          "start": "2017-11-01",
+          "end": "2020-12-31",
+          "days": 797,
+          "years": 3.164955509924709,
+          "cagr": 0.14429798043046893,
+          "max_drawdown": -0.36375963359341024,
+          "sharpe": 0.6279436186457825,
+          "turnover_annualized": 7.105786658552237,
+          "estimated_cost": 0.02248949863733439,
+          "multiple": 1.5320528485199494
+        }
+      },
+      "开发期二": {
+        "5bp": {
+          "start": "2021-01-04",
+          "end": "2023-12-29",
+          "days": 753,
+          "years": 2.9815195071868583,
+          "cagr": 0.06171478456047352,
+          "max_drawdown": -0.3286699663305027,
+          "sharpe": 0.35664865111667066,
+          "turnover_annualized": 7.751373098701079,
+          "estimated_cost": 0.011555435050630357,
+          "multiple": 1.1954817672491607
+        },
+        "10bp": {
+          "start": "2021-01-04",
+          "end": "2023-12-29",
+          "days": 753,
+          "years": 2.9815195071868583,
+          "cagr": 0.0576061846911049,
+          "max_drawdown": -0.33093227662978364,
+          "sharpe": 0.3423283204170278,
+          "turnover_annualized": 7.751373098701079,
+          "estimated_cost": 0.023110870101260714,
+          "multiple": 1.1817413342879879
+        }
+      }
+    },
+    "fundamental_only": {
+      "开发期一": {
+        "5bp": {
+          "start": "2017-11-01",
+          "end": "2020-12-31",
+          "days": 797,
+          "years": 3.164955509924709,
+          "cagr": 0.09906483650779663,
+          "max_drawdown": -0.34750754279033735,
+          "sharpe": 0.49900473018392977,
+          "turnover_annualized": 4.1114715028564515,
+          "estimated_cost": 0.0065063121934319755,
+          "multiple": 1.3484565630182266
+        },
+        "10bp": {
+          "start": "2017-11-01",
+          "end": "2020-12-31",
+          "days": 797,
+          "years": 3.164955509924709,
+          "cagr": 0.09680721491648892,
+          "max_drawdown": -0.348386220204136,
+          "sharpe": 0.49093418435845343,
+          "turnover_annualized": 4.1114715028564515,
+          "estimated_cost": 0.013012624386863951,
+          "multiple": 1.3397094159421759
+        }
+      },
+      "开发期二": {
+        "5bp": {
+          "start": "2021-01-04",
+          "end": "2023-12-29",
+          "days": 753,
+          "years": 2.9815195071868583,
+          "cagr": -0.015117489434349873,
+          "max_drawdown": -0.35496495689897845,
+          "sharpe": 0.05887123024203528,
+          "turnover_annualized": 4.812871022577753,
+          "estimated_cost": 0.007174834419694968,
+          "multiple": 0.9555986667964161
+        },
+        "10bp": {
+          "start": "2021-01-04",
+          "end": "2023-12-29",
+          "days": 753,
+          "years": 2.9815195071868583,
+          "cagr": -0.017485321738992643,
+          "max_drawdown": -0.35728189853765857,
+          "sharpe": 0.0489670798087524,
+          "turnover_annualized": 4.812871022577753,
+          "estimated_cost": 0.014349668839389935,
+          "multiple": 0.9487651413659561
+        }
+      }
+    },
+    "momentum_only": {
+      "开发期一": {
+        "5bp": {
+          "start": "2017-11-01",
+          "end": "2020-12-31",
+          "days": 797,
+          "years": 3.164955509924709,
+          "cagr": 0.24675614813269475,
+          "max_drawdown": -0.4419777483258712,
+          "sharpe": 0.8323505829178764,
+          "turnover_annualized": 9.700085877032562,
+          "estimated_cost": 0.015350170121628532,
+          "multiple": 2.00976021548485
+        },
+        "10bp": {
+          "start": "2017-11-01",
+          "end": "2020-12-31",
+          "days": 797,
+          "years": 3.164955509924709,
+          "cagr": 0.24072107668417697,
+          "max_drawdown": -0.44225568446879293,
+          "sharpe": 0.8177579245204839,
+          "turnover_annualized": 9.700085877032562,
+          "estimated_cost": 0.030700340243257063,
+          "multiple": 1.9791310316304174
+        }
+      },
+      "开发期二": {
+        "5bp": {
+          "start": "2021-01-04",
+          "end": "2023-12-29",
+          "days": 753,
+          "years": 2.9815195071868583,
+          "cagr": 0.0009419871439113603,
+          "max_drawdown": -0.4999137046215184,
+          "sharpe": 0.18397020104380887,
+          "turnover_annualized": 9.888211940762345,
+          "estimated_cost": 0.014740948396290475,
+          "multiple": 1.0028111750275879
+        },
+        "10bp": {
+          "start": "2021-01-04",
+          "end": "2023-12-29",
+          "days": 753,
+          "years": 2.9815195071868583,
+          "cagr": -0.003996953391922187,
+          "max_drawdown": -0.503454979858557,
+          "sharpe": 0.17031392589054475,
+          "turnover_annualized": 9.888211940762345,
+          "estimated_cost": 0.02948189679258095,
+          "multiple": 0.9881301353225738
+        }
+      }
+    }
+  },
+  "development_benchmarks": {
+    "SPY": {
+      "开发期一": {
+        "5bp": {
+          "start": "2017-11-01",
+          "end": "2020-12-31",
+          "days": 797,
+          "years": 3.164955509924709,
+          "cagr": 0.12412666074385093,
+          "max_drawdown": -0.34104746704498445,
+          "sharpe": 0.6363771049954153,
+          "turnover_annualized": 0.31596020761245674,
+          "estimated_cost": 0.0005,
+          "multiple": 1.4481981863277051
+        },
+        "10bp": {
+          "start": "2017-11-01",
+          "end": "2020-12-31",
+          "days": 797,
+          "years": 3.164955509924709,
+          "cagr": 0.12394895184952404,
+          "max_drawdown": -0.3410474670449848,
+          "sharpe": 0.6356645452130131,
+          "turnover_annualized": 0.31596020761245674,
+          "estimated_cost": 0.001,
+          "multiple": 1.447473725003879
+        }
+      },
+      "开发期二": {
+        "5bp": {
+          "start": "2021-01-04",
+          "end": "2023-12-29",
+          "days": 753,
+          "years": 2.9815195071868583,
+          "cagr": 0.08383612137690521,
+          "max_drawdown": -0.25360574407067005,
+          "sharpe": 0.542936735281965,
+          "turnover_annualized": 0.0,
+          "estimated_cost": 0.0,
+          "multiple": 1.2712902535572916
+        },
+        "10bp": {
+          "start": "2021-01-04",
+          "end": "2023-12-29",
+          "days": 753,
+          "years": 2.9815195071868583,
+          "cagr": 0.08383612137690521,
+          "max_drawdown": -0.25360574407067005,
+          "sharpe": 0.542936735281965,
+          "turnover_annualized": 0.0,
+          "estimated_cost": 0.0,
+          "multiple": 1.2712902535572916
+        }
+      }
+    },
+    "QQQ": {
+      "开发期一": {
+        "5bp": {
+          "start": "2017-11-01",
+          "end": "2020-12-31",
+          "days": 797,
+          "years": 3.164955509924709,
+          "cagr": 0.255153828348645,
+          "max_drawdown": -0.2855937209891136,
+          "sharpe": 1.0171756632199807,
+          "turnover_annualized": 0.31596020761245674,
+          "estimated_cost": 0.0005,
+          "multiple": 2.0529173813420702
+        },
+        "10bp": {
+          "start": "2017-11-01",
+          "end": "2020-12-31",
+          "days": 797,
+          "years": 3.164955509924709,
+          "cagr": 0.2549554058693675,
+          "max_drawdown": -0.2855937209891135,
+          "sharpe": 1.0165461959490474,
+          "turnover_annualized": 0.31596020761245674,
+          "estimated_cost": 0.001,
+          "multiple": 2.0518904091653063
+        }
+      },
+      "开发期二": {
+        "5bp": {
+          "start": "2021-01-04",
+          "end": "2023-12-29",
+          "days": 753,
+          "years": 2.9815195071868583,
+          "cagr": 0.0934715008180309,
+          "max_drawdown": -0.35617218247976334,
+          "sharpe": 0.49406446502972573,
+          "turnover_annualized": 0.0,
+          "estimated_cost": 0.0,
+          "multiple": 1.3052846305858397
+        },
+        "10bp": {
+          "start": "2021-01-04",
+          "end": "2023-12-29",
+          "days": 753,
+          "years": 2.9815195071868583,
+          "cagr": 0.0934715008180309,
+          "max_drawdown": -0.35617218247976334,
+          "sharpe": 0.49406446502972573,
+          "turnover_annualized": 0.0,
+          "estimated_cost": 0.0,
+          "multiple": 1.3052846305858397
+        }
+      }
+    }
+  },
+  "schwab_fee_adjusted_results": {
+    "fundamental_momentum": {
+      "开发期一": {
+        "5bp": {
+          "start": "2017-11-01",
+          "end": "2020-12-31",
+          "days": 797,
+          "years": 3.164955509924709,
+          "cagr": -0.02275722085116394,
+          "max_drawdown": -0.5488799438144758,
+          "sharpe": 0.0570232437689062,
+          "turnover_annualized": 7.105786658552237,
+          "estimated_cost": 0.4066445008171028,
+          "multiple": 0.9297330355133414,
+          "schwab_fee_estimate": {
+            "initial_capital_usd": 100000.0,
+            "order_count": 13715,
+            "commission_usd": 42827.399999999994,
+            "sec_section31_reference_usd": 16.433618530169294,
+            "finra_taf_reference_usd": 2.3643442380315216,
+            "slippage_usd": 906.5341719389639
+          }
+        },
+        "10bp": {
+          "start": "2017-11-01",
+          "end": "2020-12-31",
+          "days": 797,
+          "years": 3.164955509924709,
+          "cagr": -0.026980453736326404,
+          "max_drawdown": -0.5533307457230547,
+          "sharpe": 0.04144029670090934,
+          "turnover_annualized": 7.105786658552237,
+          "estimated_cost": 0.4147222834782074,
+          "multiple": 0.9170758992702831,
+          "schwab_fee_estimate": {
+            "initial_capital_usd": 100000.0,
+            "order_count": 13715,
+            "commission_usd": 42827.399999999994,
+            "sec_section31_reference_usd": 16.31846105812345,
+            "finra_taf_reference_usd": 2.349445581810112,
+            "slippage_usd": 1801.6123901726482
+          }
+        }
+      },
+      "开发期二": {
+        "5bp": {
+          "start": "2021-01-04",
+          "end": "2023-12-29",
+          "days": 753,
+          "years": 2.9815195071868583,
+          "cagr": 0.06165875003517396,
+          "max_drawdown": -0.32870366659439576,
+          "sharpe": 0.35645365666461926,
+          "turnover_annualized": 7.751373098701079,
+          "estimated_cost": 0.011646037223053018,
+          "multiple": 1.1952936599123394,
+          "schwab_fee_estimate": {
+            "initial_capital_usd": 100000.0,
+            "order_count": 12605,
+            "commission_usd": 0.0,
+            "sec_section31_reference_usd": 12.683994009652737,
+            "finra_taf_reference_usd": 3.9803032954928543,
+            "slippage_usd": 1253.2845593302386
+          }
+        },
+        "10bp": {
+          "start": "2021-01-04",
+          "end": "2023-12-29",
+          "days": 753,
+          "years": 2.9815195071868583,
+          "cagr": 0.05755035481093662,
+          "max_drawdown": -0.3309658705095002,
+          "sharpe": 0.34213319973403417,
+          "turnover_annualized": 7.751373098701079,
+          "estimated_cost": 0.023005852068477495,
+          "multiple": 1.1815553483621297,
+          "schwab_fee_estimate": {
+            "initial_capital_usd": 100000.0,
+            "order_count": 12605,
+            "commission_usd": 0.0,
+            "sec_section31_reference_usd": 12.437245500995354,
+            "finra_taf_reference_usd": 3.9019654233007968,
+            "slippage_usd": 2458.9224028795998
+          }
+        }
+      }
+    }
+  },
+  "position_weight_audit": {
+    "max_post_trade_open_weight": 0.0199,
+    "max_daily_close_weight": 0.0199,
+    "max_pre_trade_open_weight": 0.026616621771862924
+  },
+  "validity_and_universe_diagnostics": {
+    "purpose": "仅作预先限定的三组因子消融诊断，不是可部署策略，不是无偏历史验证或样本外成绩。",
+    "survivorship_bias_present": true,
+    "universe_method": "回测股票池由当前行情代码与当前股票名单取交集；缺少当前名单中的历史退市证券可能因此被排除。",
+    "current_universe_file": "research/data/schwab_all_stocks/current_stock_universe.csv",
+    "current_universe_rows": 5367,
+    "current_universe_unique_symbols": 5367,
+    "eligible_current_universe_symbols": 5357,
+    "backtest_market_symbols": 4201,
+    "sec_matched_symbols": 4172,
+    "symbols_with_usable_fundamentals": 3064,
+    "point_in_time_universe_file_present": false,
+    "delisted_security_coverage": "未验证；研究数据目录未发现独立的历史退市名单或退市回报文件，覆盖数量未知。",
+    "price_return_basis": "嘉信拆股复权日线，不含现金股息再投资。",
+    "schwab_history_probe": {
+      "source": "本机只读行情接口实测记录",
+      "NVDA": {
+        "daily_bars": 2514,
+        "start": "2016-10-31",
+        "end": "2026-10-30"
+      },
+      "FRC": {
+        "daily_bars": 0
+      },
+      "SIVB": {
+        "daily_bars": 0
+      },
+      "cache_written": false,
+      "interpretation": "可见行情历史不等于完整退市覆盖；至少FRC与SIVB在该只读查询中无历史日线。"
+    },
+    "schwab_order_fee_coverage": {
+      "included_strategy": [
+        "fundamental_momentum"
+      ],
+      "not_included_strategies": [
+        "fundamental_only",
+        "momentum_only"
+      ],
+      "limitation": "仅组合主策略有按嘉信历史费用估算的订单级结果；仅财务与仅动量目前只有每边5/10基点成本情景，不能比较嘉信历史佣金后的净收益。"
+    }
+  }
+}

@@ -1,0 +1,484 @@
+{
+  "version": "v40-pit-quality-momentum-1",
+  "data": {
+    "source": "FINSABER V2 local daily prices",
+    "start": "2000-01-03",
+    "end": "2025-12-31",
+    "symbols": 1018,
+    "invalid_price_rows_excluded": 6,
+    "membership_source": "local historical component snapshots; upstream provenance not verified",
+    "fundamental_source": "SEC companyfacts; observations filtered to filed date before signal date",
+    "return_basis": "split-adjusted close price return; dividends omitted for comparability with Schwab SPY/QQQ close"
+  },
+  "method": {
+    "rebalance": "monthly, signal at month-end close, apply target at next session close",
+    "universe": "latest available historical S&P 500 snapshot as of signal date",
+    "momentum": "12-month price change ending 1 month before signal date",
+    "quality": "equal rank average of revenue growth, operating margin, FCF margin, and ROA",
+    "combined_score": "50% quality rank + 50% 12-1 momentum rank",
+    "positions": 50,
+    "per_stock_weight_cap": 0.0199,
+    "transaction_cost": "5bp/10bp for each dollar traded; no leverage; unused cash remains cash",
+    "split": "development 2001-2015, validation 2016-2020, one-time holdout 2021-2025"
+  },
+  "signal_coverage": {
+    "signal_months": 299,
+    "momentum_months": 299,
+    "quality_momentum_months": 190
+  },
+  "missing_data_audit": {
+    "momentum_5bp": {
+      "missing_held_position_days": 301,
+      "forced_zero_exits_after_six_missing_sessions": 38
+    },
+    "momentum_10bp": {
+      "missing_held_position_days": 301,
+      "forced_zero_exits_after_six_missing_sessions": 38
+    },
+    "quality_momentum_5bp": {
+      "missing_held_position_days": 140,
+      "forced_zero_exits_after_six_missing_sessions": 14
+    },
+    "quality_momentum_10bp": {
+      "missing_held_position_days": 140,
+      "forced_zero_exits_after_six_missing_sessions": 14
+    }
+  },
+  "strategies": {
+    "momentum": {
+      "5bp": {
+        "development_2001_2015": {
+          "start": "2001-01-02",
+          "end": "2015-12-31",
+          "total_return": 0.8508372711744299,
+          "cagr": 0.04191790293644848,
+          "max_drawdown": -0.6230918375131304,
+          "sharpe": 0.2946475012726795
+        },
+        "validation_2016_2020": {
+          "start": "2016-01-04",
+          "end": "2020-12-31",
+          "total_return": 0.18918980292086585,
+          "cagr": 0.035325871215760474,
+          "max_drawdown": -0.40007494892968143,
+          "sharpe": 0.2685586860865408
+        },
+        "holdout_2021_2025": {
+          "start": "2021-01-04",
+          "end": "2025-12-31",
+          "total_return": 0.628066317249415,
+          "cagr": 0.10263853873998774,
+          "max_drawdown": -0.24635401079526997,
+          "sharpe": 0.5567079682685112
+        },
+        "common_2016_2025": {
+          "start": "2016-01-04",
+          "end": "2025-12-31",
+          "total_return": 0.9148286102957381,
+          "cagr": 0.06718583408996426,
+          "max_drawdown": -0.40007494892968143,
+          "sharpe": 0.40717558860331865
+        }
+      },
+      "10bp": {
+        "development_2001_2015": {
+          "start": "2001-01-02",
+          "end": "2015-12-31",
+          "total_return": 0.7528718801726237,
+          "cagr": 0.03814537195865442,
+          "max_drawdown": -0.6270652250297344,
+          "sharpe": 0.278643564371918
+        },
+        "validation_2016_2020": {
+          "start": "2016-01-04",
+          "end": "2020-12-31",
+          "total_return": 0.16620928822359926,
+          "cagr": 0.03128596814900342,
+          "max_drawdown": -0.40398775531330233,
+          "sharpe": 0.2507553142513613
+        },
+        "holdout_2021_2025": {
+          "start": "2021-01-04",
+          "end": "2025-12-31",
+          "total_return": 0.598142079389671,
+          "cagr": 0.09854554715607033,
+          "max_drawdown": -0.24702408550287014,
+          "sharpe": 0.5396955524226983
+        },
+        "common_2016_2025": {
+          "start": "2016-01-04",
+          "end": "2025-12-31",
+          "total_return": 0.8428367769767389,
+          "cagr": 0.06310008212006579,
+          "max_drawdown": -0.40398775531330233,
+          "sharpe": 0.3896509056825775
+        }
+      }
+    },
+    "quality_momentum": {
+      "5bp": {
+        "development_2001_2015": {
+          "start": "2001-01-02",
+          "end": "2015-12-31",
+          "total_return": 0.9581722214895401,
+          "cagr": 0.04584300661374385,
+          "max_drawdown": -0.262760642082999,
+          "sharpe": 0.44344112638477484
+        },
+        "validation_2016_2020": {
+          "start": "2016-01-04",
+          "end": "2020-12-31",
+          "total_return": 0.5843728967045703,
+          "cagr": 0.09658611132102868,
+          "max_drawdown": -0.3415203672377146,
+          "sharpe": 0.5324998514392244
+        },
+        "holdout_2021_2025": {
+          "start": "2021-01-04",
+          "end": "2025-12-31",
+          "total_return": 0.5184712525060988,
+          "cagr": 0.087341452118052,
+          "max_drawdown": -0.27780668848172185,
+          "sharpe": 0.5127007183369048
+        },
+        "common_2016_2025": {
+          "start": "2016-01-04",
+          "end": "2025-12-31",
+          "total_return": 1.37605183492283,
+          "cagr": 0.09048988591218143,
+          "max_drawdown": -0.3415203672377146,
+          "sharpe": 0.5166921564744689
+        }
+      },
+      "10bp": {
+        "development_2001_2015": {
+          "start": "2001-01-02",
+          "end": "2015-12-31",
+          "total_return": 0.9232089526450924,
+          "cagr": 0.044586977111261916,
+          "max_drawdown": -0.2633917942570805,
+          "sharpe": 0.4331373728913658
+        },
+        "validation_2016_2020": {
+          "start": "2016-01-04",
+          "end": "2020-12-31",
+          "total_return": 0.5621727595201431,
+          "cagr": 0.0934901798624912,
+          "max_drawdown": -0.3417399068715914,
+          "sharpe": 0.5195433622917566
+        },
+        "holdout_2021_2025": {
+          "start": "2021-01-04",
+          "end": "2025-12-31",
+          "total_return": 0.49637654751345495,
+          "cagr": 0.08415115974341458,
+          "max_drawdown": -0.2793264698269148,
+          "sharpe": 0.4982942228323028
+        },
+        "common_2016_2025": {
+          "start": "2016-01-04",
+          "end": "2025-12-31",
+          "total_return": 1.30826454074306,
+          "cagr": 0.08733508883916441,
+          "max_drawdown": -0.3417399068715914,
+          "sharpe": 0.5029595938675271
+        }
+      }
+    }
+  },
+  "benchmarks": {
+    "SPY": {
+      "validation_2016_2020": {
+        "start": "2016-10-31",
+        "end": "2020-12-31",
+        "total_return": 0.7590214067278287,
+        "cagr": 0.14514435195610909,
+        "max_drawdown": -0.34104746704498434,
+        "sharpe": 0.7844366155983732
+      },
+      "holdout_2021_2025": {
+        "start": "2021-01-04",
+        "end": "2025-12-31",
+        "total_return": 0.8490739987526774,
+        "cagr": 0.13113749317013523,
+        "max_drawdown": -0.2536057440706705,
+        "sharpe": 0.8057462403162723
+      },
+      "common_2016_2025": {
+        "start": "2016-10-31",
+        "end": "2025-12-31",
+        "total_return": 2.2082804046106794,
+        "cagr": 0.1356166975121169,
+        "max_drawdown": -0.34104746704498434,
+        "sharpe": 0.7848627683589386
+      }
+    },
+    "QQQ": {
+      "validation_2016_2020": {
+        "start": "2016-10-31",
+        "end": "2020-12-31",
+        "total_return": 1.6817676724506372,
+        "cagr": 0.2671050790110585,
+        "max_drawdown": -0.28559372098911295,
+        "sharpe": 1.148116823561483
+      },
+      "holdout_2021_2025": {
+        "start": "2021-01-04",
+        "end": "2025-12-31",
+        "total_return": 0.9860657592706346,
+        "cagr": 0.14746050132297395,
+        "max_drawdown": -0.35617218247976434,
+        "sharpe": 0.7214999567628281
+      },
+      "common_2016_2025": {
+        "start": "2016-10-31",
+        "end": "2025-12-31",
+        "total_return": 4.250961620651338,
+        "cagr": 0.19832451415832386,
+        "max_drawdown": -0.35617218247976434,
+        "sharpe": 0.9100648725686393
+      }
+    }
+  },
+  "aligned_benchmark_comparisons": {
+    "momentum": {
+      "validation_2016_2020": {
+        "SPY": {
+          "strategy_5bp": {
+            "start": "2016-10-31",
+            "end": "2020-12-31",
+            "total_return": 0.31241568145646137,
+            "cagr": 0.06741871089756568,
+            "max_drawdown": -0.40007494892968143,
+            "sharpe": 0.4003184074133806
+          },
+          "benchmark": {
+            "start": "2016-10-31",
+            "end": "2020-12-31",
+            "total_return": 0.7590214067278287,
+            "cagr": 0.14514435195610909,
+            "max_drawdown": -0.34104746704498434,
+            "sharpe": 0.7844366155983732
+          }
+        },
+        "QQQ": {
+          "strategy_5bp": {
+            "start": "2016-10-31",
+            "end": "2020-12-31",
+            "total_return": 0.31241568145646137,
+            "cagr": 0.06741871089756568,
+            "max_drawdown": -0.40007494892968143,
+            "sharpe": 0.4003184074133806
+          },
+          "benchmark": {
+            "start": "2016-10-31",
+            "end": "2020-12-31",
+            "total_return": 1.6817676724506372,
+            "cagr": 0.2671050790110585,
+            "max_drawdown": -0.28559372098911295,
+            "sharpe": 1.148116823561483
+          }
+        }
+      },
+      "holdout_2021_2025": {
+        "SPY": {
+          "strategy_5bp": {
+            "start": "2021-01-04",
+            "end": "2025-12-31",
+            "total_return": 0.628066317249415,
+            "cagr": 0.10263853873998774,
+            "max_drawdown": -0.24635401079526997,
+            "sharpe": 0.5569299931462808
+          },
+          "benchmark": {
+            "start": "2021-01-04",
+            "end": "2025-12-31",
+            "total_return": 0.8490739987526774,
+            "cagr": 0.13113749317013523,
+            "max_drawdown": -0.2536057440706705,
+            "sharpe": 0.8057462403162723
+          }
+        },
+        "QQQ": {
+          "strategy_5bp": {
+            "start": "2021-01-04",
+            "end": "2025-12-31",
+            "total_return": 0.628066317249415,
+            "cagr": 0.10263853873998774,
+            "max_drawdown": -0.24635401079526997,
+            "sharpe": 0.5569299931462808
+          },
+          "benchmark": {
+            "start": "2021-01-04",
+            "end": "2025-12-31",
+            "total_return": 0.9860657592706346,
+            "cagr": 0.14746050132297395,
+            "max_drawdown": -0.35617218247976434,
+            "sharpe": 0.7214999567628281
+          }
+        }
+      },
+      "common_2016_2025": {
+        "SPY": {
+          "strategy_5bp": {
+            "start": "2016-10-31",
+            "end": "2025-12-31",
+            "total_return": 1.1132464214552638,
+            "cagr": 0.08505169554889536,
+            "max_drawdown": -0.40007494892968143,
+            "sharpe": 0.4782779534309238
+          },
+          "benchmark": {
+            "start": "2016-10-31",
+            "end": "2025-12-31",
+            "total_return": 2.2082804046106794,
+            "cagr": 0.1356166975121169,
+            "max_drawdown": -0.34104746704498434,
+            "sharpe": 0.7848627683589386
+          }
+        },
+        "QQQ": {
+          "strategy_5bp": {
+            "start": "2016-10-31",
+            "end": "2025-12-31",
+            "total_return": 1.1132464214552638,
+            "cagr": 0.08505169554889536,
+            "max_drawdown": -0.40007494892968143,
+            "sharpe": 0.4782779534309238
+          },
+          "benchmark": {
+            "start": "2016-10-31",
+            "end": "2025-12-31",
+            "total_return": 4.250961620651338,
+            "cagr": 0.19832451415832386,
+            "max_drawdown": -0.35617218247976434,
+            "sharpe": 0.9100648725686393
+          }
+        }
+      }
+    },
+    "quality_momentum": {
+      "validation_2016_2020": {
+        "SPY": {
+          "strategy_5bp": {
+            "start": "2016-10-31",
+            "end": "2020-12-31",
+            "total_return": 0.6476668872263498,
+            "cagr": 0.12731266097154292,
+            "max_drawdown": -0.3415203672377146,
+            "sharpe": 0.6391093992802844
+          },
+          "benchmark": {
+            "start": "2016-10-31",
+            "end": "2020-12-31",
+            "total_return": 0.7590214067278287,
+            "cagr": 0.14514435195610909,
+            "max_drawdown": -0.34104746704498434,
+            "sharpe": 0.7844366155983732
+          }
+        },
+        "QQQ": {
+          "strategy_5bp": {
+            "start": "2016-10-31",
+            "end": "2020-12-31",
+            "total_return": 0.6476668872263498,
+            "cagr": 0.12731266097154292,
+            "max_drawdown": -0.3415203672377146,
+            "sharpe": 0.6391093992802844
+          },
+          "benchmark": {
+            "start": "2016-10-31",
+            "end": "2020-12-31",
+            "total_return": 1.6817676724506372,
+            "cagr": 0.2671050790110585,
+            "max_drawdown": -0.28559372098911295,
+            "sharpe": 1.148116823561483
+          }
+        }
+      },
+      "holdout_2021_2025": {
+        "SPY": {
+          "strategy_5bp": {
+            "start": "2021-01-04",
+            "end": "2025-12-31",
+            "total_return": 0.5184712525060988,
+            "cagr": 0.087341452118052,
+            "max_drawdown": -0.27780668848172185,
+            "sharpe": 0.5129051541305714
+          },
+          "benchmark": {
+            "start": "2021-01-04",
+            "end": "2025-12-31",
+            "total_return": 0.8490739987526774,
+            "cagr": 0.13113749317013523,
+            "max_drawdown": -0.2536057440706705,
+            "sharpe": 0.8057462403162723
+          }
+        },
+        "QQQ": {
+          "strategy_5bp": {
+            "start": "2021-01-04",
+            "end": "2025-12-31",
+            "total_return": 0.5184712525060988,
+            "cagr": 0.087341452118052,
+            "max_drawdown": -0.27780668848172185,
+            "sharpe": 0.5129051541305714
+          },
+          "benchmark": {
+            "start": "2021-01-04",
+            "end": "2025-12-31",
+            "total_return": 0.9860657592706346,
+            "cagr": 0.14746050132297395,
+            "max_drawdown": -0.35617218247976434,
+            "sharpe": 0.7214999567628281
+          }
+        }
+      },
+      "common_2016_2025": {
+        "SPY": {
+          "strategy_5bp": {
+            "start": "2016-10-31",
+            "end": "2025-12-31",
+            "total_return": 1.4709725462223395,
+            "cagr": 0.10372255778188788,
+            "max_drawdown": -0.3415203672377146,
+            "sharpe": 0.5666348648628105
+          },
+          "benchmark": {
+            "start": "2016-10-31",
+            "end": "2025-12-31",
+            "total_return": 2.2082804046106794,
+            "cagr": 0.1356166975121169,
+            "max_drawdown": -0.34104746704498434,
+            "sharpe": 0.7848627683589386
+          }
+        },
+        "QQQ": {
+          "strategy_5bp": {
+            "start": "2016-10-31",
+            "end": "2025-12-31",
+            "total_return": 1.4709725462223395,
+            "cagr": 0.10372255778188788,
+            "max_drawdown": -0.3415203672377146,
+            "sharpe": 0.5666348648628105
+          },
+          "benchmark": {
+            "start": "2016-10-31",
+            "end": "2025-12-31",
+            "total_return": 4.250961620651338,
+            "cagr": 0.19832451415832386,
+            "max_drawdown": -0.35617218247976434,
+            "sharpe": 0.9100648725686393
+          }
+        }
+      }
+    }
+  },
+  "limitations": [
+    "历史成分快照文件没有可核实的上游来源；成员覆盖和退市处理未达到正式验收标准。",
+    "FINSABER 数据集授权标签为 other；当前只作本地研究，不宣称可商用。",
+    "价格档案缺少独立退市收益字段；零价数据行已剔除，退市事件需进一步核实。",
+    "基准与策略均使用拆股复权收盘价，不含股息；这是可比的价格回报，不是总回报。",
+    "本次只运行预先固定的两种基线，不依据最终留出段调参。"
+  ]
+}

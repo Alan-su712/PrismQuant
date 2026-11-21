@@ -1,0 +1,515 @@
+{
+  "stepwise": {
+    "原始": {
+      "2011-2020": {
+        "cagr": 0.18029230956869102,
+        "vol": 0.2056525186882538,
+        "sharpe": 0.9107484105975194,
+        "max_drawdown": -0.43084620434678833,
+        "calmar": 0.418460944415269
+      },
+      "2021-2024": {
+        "cagr": 0.19478127253284994,
+        "vol": 0.17844511259293194,
+        "sharpe": 1.0898176486172981,
+        "max_drawdown": -0.18107543184873853,
+        "calmar": 1.0756913323037693
+      },
+      "全期": {
+        "cagr": 0.18441358658952178,
+        "vol": 0.1982451119142925,
+        "sharpe": 0.9551058436926055,
+        "max_drawdown": -0.43084620434678833,
+        "calmar": 0.42802648538847793
+      }
+    },
+    "+A": {
+      "2011-2020": {
+        "cagr": 0.18029230956869102,
+        "vol": 0.2056525186882538,
+        "sharpe": 0.9107484105975194,
+        "max_drawdown": -0.43084620434678833,
+        "calmar": 0.418460944415269
+      },
+      "2021-2024": {
+        "cagr": 0.19478127253284994,
+        "vol": 0.17844511259293194,
+        "sharpe": 1.0898176486172981,
+        "max_drawdown": -0.18107543184873853,
+        "calmar": 1.0756913323037693
+      },
+      "全期": {
+        "cagr": 0.18441358658952178,
+        "vol": 0.1982451119142925,
+        "sharpe": 0.9551058436926055,
+        "max_drawdown": -0.43084620434678833,
+        "calmar": 0.42802648538847793
+      }
+    },
+    "+A+B": {
+      "2011-2020": {
+        "cagr": 0.17978237467702418,
+        "vol": 0.2057007156465626,
+        "sharpe": 0.9084779002597815,
+        "max_drawdown": -0.43084620434678833,
+        "calmar": 0.41727737847799923
+      },
+      "2021-2024": {
+        "cagr": 0.1924351684202299,
+        "vol": 0.18018284368373796,
+        "sharpe": 1.0700871133516867,
+        "max_drawdown": -0.184418368351156,
+        "calmar": 1.0434707244226828
+      },
+      "全期": {
+        "cagr": 0.1833833435525274,
+        "vol": 0.1987284105288655,
+        "sharpe": 0.9488759595758662,
+        "max_drawdown": -0.43084620434678833,
+        "calmar": 0.4256352770487031
+      }
+    },
+    "+A+B+C": {
+      "2011-2020": {
+        "cagr": 0.12172997222635495,
+        "vol": 0.2224681629322063,
+        "sharpe": 0.6289611138277552,
+        "max_drawdown": -0.4611886716577219,
+        "calmar": 0.2639483137970455
+      },
+      "2021-2024": {
+        "cagr": 0.15135800480925532,
+        "vol": 0.1844939068574049,
+        "sharpe": 0.8586154075726652,
+        "max_drawdown": -0.19030636377677657,
+        "calmar": 0.7953386413645817
+      },
+      "全期": {
+        "cagr": 0.1301156324217827,
+        "vol": 0.21230080108115051,
+        "sharpe": 0.6839288523239347,
+        "max_drawdown": -0.4611886716577219,
+        "calmar": 0.2821310244982556
+      }
+    }
+  },
+  "adopted_audit": {
+    "first_invested_session": "2010-03-01",
+    "total_two_way_turnover_fraction": 55.59427326451856,
+    "annual_two_way_turnover": 3.747150453933457,
+    "commission_bps": 5.0,
+    "slippage_bps": 0.0,
+    "missing_quote_stock_days": 41,
+    "temporary_gap_stock_days": 8,
+    "terminal_gap_stock_days": 33,
+    "delist_events": 3,
+    "delist_return": -0.3,
+    "average_holding_calendar_days": 251.99813953488373,
+    "average_holding_trading_days": 173.68837209302325,
+    "average_closed_holding_calendar_days": 226.47173489278754,
+    "average_closed_holding_trading_days": 156.12085769980507,
+    "closed_lot_count": 1026,
+    "lot_count_including_open": 1075,
+    "held_stock_days_over_50pct": []
+  },
+  "ab_audit": {
+    "first_invested_session": "2010-03-01",
+    "total_two_way_turnover_fraction": 49.17764476921666,
+    "annual_two_way_turnover": 3.314658562826423,
+    "commission_bps": 5.0,
+    "slippage_bps": 0.0,
+    "missing_quote_stock_days": 41,
+    "temporary_gap_stock_days": 8,
+    "terminal_gap_stock_days": 33,
+    "delist_events": 3,
+    "delist_return": -0.3,
+    "average_holding_calendar_days": 298.3458149779736,
+    "average_holding_trading_days": 205.63325991189427,
+    "average_closed_holding_calendar_days": 271.0034924330617,
+    "average_closed_holding_trading_days": 186.82537834691502,
+    "closed_lot_count": 859,
+    "lot_count_including_open": 908,
+    "held_stock_days_over_50pct": []
+  },
+  "sensitivity_cagr": {
+    "0%": 0.13155093247545602,
+    "-30%": 0.1301156324217827,
+    "-100%": 0.12674654188459478
+  },
+  "cost_rows": [
+    {
+      "label": "0+0",
+      "commission_bps": 0.0,
+      "slippage_bps": 0.0,
+      "full_cagr": 0.13217559087398834,
+      "full_sharpe": 0.6925290571974874,
+      "turnover": 3.7483849343247524,
+      "holding_calendar_days": 226.47173489278754,
+      "holding_trading_days": 156.12085769980507,
+      "cagr": {
+        "2011-2020": 0.12377815619615484,
+        "2021-2024": 0.15344767359865497,
+        "全期": 0.13217559087398834
+      },
+      "sharpe": {
+        "2011-2020": 0.6371852898307879,
+        "2021-2024": 0.8684376056316506,
+        "全期": 0.6925290571974874
+      }
+    },
+    {
+      "label": "5+0",
+      "commission_bps": 5.0,
+      "slippage_bps": 0.0,
+      "full_cagr": 0.1301156324217827,
+      "full_sharpe": 0.6839288523239347,
+      "turnover": 3.747150453933457,
+      "holding_calendar_days": 226.47173489278754,
+      "holding_trading_days": 156.12085769980507,
+      "cagr": {
+        "2011-2020": 0.12172997222635495,
+        "2021-2024": 0.15135800480925532,
+        "全期": 0.1301156324217827
+      },
+      "sharpe": {
+        "2011-2020": 0.6289611138277552,
+        "2021-2024": 0.8586154075726652,
+        "全期": 0.6839288523239347
+      }
+    },
+    {
+      "label": "5+5",
+      "commission_bps": 5.0,
+      "slippage_bps": 5.0,
+      "full_cagr": 0.12806047908787055,
+      "full_sharpe": 0.6753309529150436,
+      "turnover": 3.7459202426867297,
+      "holding_calendar_days": 226.47173489278754,
+      "holding_trading_days": 156.12085769980507,
+      "cagr": {
+        "2011-2020": 0.11968658584833847,
+        "2021-2024": 0.14927315936805918,
+        "全期": 0.12806047908787055
+      },
+      "sharpe": {
+        "2011-2020": 0.6207399004254559,
+        "2021-2024": 0.8487926081090411,
+        "全期": 0.6753309529150436
+      }
+    },
+    {
+      "label": "5+10",
+      "commission_bps": 5.0,
+      "slippage_bps": 10.0,
+      "full_cagr": 0.12601011204776946,
+      "full_sharpe": 0.6667354678271921,
+      "turnover": 3.744694521504174,
+      "holding_calendar_days": 226.47173489278754,
+      "holding_trading_days": 156.12085769980507,
+      "cagr": {
+        "2011-2020": 0.11764797861513143,
+        "2021-2024": 0.14719311748455222,
+        "全期": 0.12601011204776946
+      },
+      "sharpe": {
+        "2011-2020": 0.6125217423899604,
+        "2021-2024": 0.8389693825352379,
+        "全期": 0.6667354678271921
+      }
+    },
+    {
+      "label": "5+20",
+      "commission_bps": 5.0,
+      "slippage_bps": 20.0,
+      "full_cagr": 0.12192365197100408,
+      "full_sharpe": 0.649552130089383,
+      "turnover": 3.742260814918399,
+      "holding_calendar_days": 226.47173489278754,
+      "holding_trading_days": 156.12085769980507,
+      "cagr": {
+        "2011-2020": 0.1135850136227039,
+        "2021-2024": 0.14304736743730695,
+        "全期": 0.12192365197100408
+      },
+      "sharpe": {
+        "2011-2020": 0.5960949048809887,
+        "2021-2024": 0.8193223345707846,
+        "全期": 0.649552130089383
+      }
+    }
+  ],
+  "shuffle": {
+    "n": 200,
+    "finite": 200,
+    "real": 0.6839288523239347,
+    "p95": 0.7471531972294944,
+    "p05": 0.5864640263394207,
+    "median": 0.6729606525487513,
+    "max": 0.7881071002173922,
+    "p": 0.42786069651741293,
+    "cagr_median": 0.10800303419462176
+  },
+  "bootstrap": {
+    "n_days": 3522,
+    "draws": 2000,
+    "block": 126,
+    "seed": 20261104,
+    "point": -0.15792428232292577,
+    "p2_5": -0.41992177434525935,
+    "p97_5": 0.14414908007122
+  },
+  "spots": [
+    {
+      "ticker": "AAPL",
+      "requested": "2014-05-30",
+      "session": "2014-05-30",
+      "share_end": "2014-04-11",
+      "share_filed": "2014-04-24",
+      "shares": 861381000.0,
+      "close": 22.60714340209961,
+      "split_factor_after_share_end": 28.0,
+      "old_cap": 19473363790.843964,
+      "new_cap": 545254186143.631,
+      "reference_cap": 540000000000.0,
+      "new_over_reference": 1.0097299743400574,
+      "magnitude_ok": true
+    },
+    {
+      "ticker": "AAPL",
+      "requested": "2019-12-31",
+      "session": "2019-12-31",
+      "share_end": "2019-10-18",
+      "share_filed": "2019-10-31",
+      "shares": 4443265000.0,
+      "close": 73.4124984741211,
+      "split_factor_after_share_end": 4.0,
+      "old_cap": 326191185032.61566,
+      "new_cap": 1304764740130.4626,
+      "reference_cap": 1300000000000.0,
+      "new_over_reference": 1.0036651847157405,
+      "magnitude_ok": true
+    },
+    {
+      "ticker": "AAPL",
+      "requested": "2020-07-31",
+      "session": "2020-07-31",
+      "share_end": "2020-04-17",
+      "share_filed": "2020-05-01",
+      "shares": 4334335000.0,
+      "close": 106.26000213623047,
+      "split_factor_after_share_end": 4.0,
+      "old_cap": 460566446359.1385,
+      "new_cap": 1842265785436.554,
+      "reference_cap": 1600000000000.0,
+      "new_over_reference": 1.1514161158978462,
+      "magnitude_ok": true
+    },
+    {
+      "ticker": "AMZN",
+      "requested": "2022-05-31",
+      "session": "2022-05-31",
+      "share_end": "2022-04-20",
+      "share_filed": "2022-04-29",
+      "shares": 508720481.0,
+      "close": 120.20950317382812,
+      "split_factor_after_share_end": 20.0,
+      "old_cap": 61153036275.36087,
+      "new_cap": 1223060725507.2173,
+      "reference_cap": 1200000000000.0,
+      "new_over_reference": 1.0192172712560144,
+      "magnitude_ok": true
+    },
+    {
+      "ticker": "GOOGL",
+      "requested": "2014-03-31",
+      "session": "2014-03-31",
+      "share_end": null,
+      "share_filed": null,
+      "shares": null,
+      "close": 27.890640258789062,
+      "split_factor_after_share_end": null,
+      "old_cap": null,
+      "new_cap": null,
+      "reference_cap": 380000000000.0,
+      "new_over_reference": null,
+      "magnitude_ok": null
+    },
+    {
+      "ticker": "GOOGL",
+      "requested": "2022-06-30",
+      "session": "2022-06-30",
+      "share_end": "2022-03-31",
+      "share_filed": "2022-04-27",
+      "shares": 658763000.0,
+      "close": 108.96299743652344,
+      "split_factor_after_share_end": 20.0,
+      "old_cap": 71780791080.27649,
+      "new_cap": 1435615821605.5298,
+      "reference_cap": 1500000000000.0,
+      "new_over_reference": 0.9570772144036865,
+      "magnitude_ok": true
+    },
+    {
+      "ticker": "NVDA",
+      "requested": "2021-06-30",
+      "session": "2021-06-30",
+      "share_end": "2021-05-21",
+      "share_filed": "2021-05-26",
+      "shares": 623000000.0,
+      "close": 20.002500534057617,
+      "split_factor_after_share_end": 40.0,
+      "old_cap": 12461557832.717896,
+      "new_cap": 498462313308.7158,
+      "reference_cap": 500000000000.0,
+      "new_over_reference": 0.9969246266174316,
+      "magnitude_ok": true
+    },
+    {
+      "ticker": "NVDA",
+      "requested": "2024-05-31",
+      "session": "2024-05-31",
+      "share_end": "2024-05-24",
+      "share_filed": "2024-05-29",
+      "shares": 2460000000.0,
+      "close": 109.63300323486328,
+      "split_factor_after_share_end": 10.0,
+      "old_cap": 269697187957.76367,
+      "new_cap": 2696971879577.6367,
+      "reference_cap": 2700000000000.0,
+      "new_over_reference": 0.9988784739176433,
+      "magnitude_ok": true
+    },
+    {
+      "ticker": "TSLA",
+      "requested": "2020-07-31",
+      "session": "2020-07-31",
+      "share_end": "2020-07-20",
+      "share_filed": "2020-07-28",
+      "shares": 186361726.0,
+      "close": 95.38400268554688,
+      "split_factor_after_share_end": 15.0,
+      "old_cap": 17775927373.26715,
+      "new_cap": 266638910599.00726,
+      "reference_cap": 280000000000.0,
+      "new_over_reference": 0.952281823567883,
+      "magnitude_ok": true
+    },
+    {
+      "ticker": "TSLA",
+      "requested": "2022-07-29",
+      "session": "2022-07-29",
+      "share_end": "2022-07-19",
+      "share_filed": "2022-07-25",
+      "shares": 1044490015.0,
+      "close": 297.1499938964844,
+      "split_factor_after_share_end": 3.0,
+      "old_cap": 310370201582.18884,
+      "new_cap": 931110604746.5665,
+      "reference_cap": 900000000000.0,
+      "new_over_reference": 1.0345673386072962,
+      "magnitude_ok": true
+    }
+  ],
+  "bias": {
+    "2011-2020": {
+      "months": 120,
+      "candidates": 40913,
+      "dropped_count": 0,
+      "dropped_share": 0.0,
+      "dropped_tickers": 0,
+      "kept_count": 40913,
+      "original_only_no_t_quote": 0,
+      "dropped_mean_12m": null,
+      "kept_mean_12m": 0.1534715112891958,
+      "dropped_return_n": 0,
+      "kept_return_n": 40913,
+      "entered_top50": 0,
+      "displaced_top50": 0,
+      "entered_mean_12m": null,
+      "displaced_mean_12m": null,
+      "entered_return_n": 0,
+      "displaced_return_n": 0
+    },
+    "2021-2024": {
+      "months": 46,
+      "candidates": 17758,
+      "dropped_count": 0,
+      "dropped_share": 0.0,
+      "dropped_tickers": 0,
+      "kept_count": 17758,
+      "original_only_no_t_quote": 0,
+      "dropped_mean_12m": null,
+      "kept_mean_12m": 0.06905125240308739,
+      "dropped_return_n": 0,
+      "kept_return_n": 17758,
+      "entered_top50": 0,
+      "displaced_top50": 0,
+      "entered_mean_12m": null,
+      "displaced_mean_12m": null,
+      "entered_return_n": 0,
+      "displaced_return_n": 0
+    },
+    "全期": {
+      "months": 166,
+      "candidates": 58671,
+      "dropped_count": 0,
+      "dropped_share": 0.0,
+      "dropped_tickers": 0,
+      "kept_count": 58671,
+      "original_only_no_t_quote": 0,
+      "dropped_mean_12m": null,
+      "kept_mean_12m": 0.1279199618474015,
+      "dropped_return_n": 0,
+      "kept_return_n": 58671,
+      "entered_top50": 0,
+      "displaced_top50": 0,
+      "entered_mean_12m": null,
+      "displaced_mean_12m": null,
+      "entered_return_n": 0,
+      "displaced_return_n": 0
+    }
+  },
+  "verdicts": {
+    "SPY含分红基准对比": [
+      "通过",
+      "本地 SPY adj_close 与 Yahoo 含分红价格的全期年化差不超过 0.02 个百分点。"
+    ],
+    "成本敏感性": [
+      "通过",
+      "手续费和滑点分开记账。判定用的扣费结果是每边手续费 5 bps、滑点 0，与冻结研究的每边 5 bps 相同。税没有计入。"
+    ],
+    "分年度表现": [
+      "通过",
+      "2011 到 2024 每个自然年都有收益、回撤和相对 SPY 的差额，并给了去掉最好年份后的年化。"
+    ],
+    "未来函数": [
+      "存疑",
+      "选股不再读取 t+1 报价。退市分类仍要看样本后段是否再也没有报价，这只进入收益记账，不进入选股。 信号再延后一天，全期年化变化 -0.05 个百分点。"
+    ],
+    "随机打乱": [
+      "失败",
+      "p=0.4279，真实夏普 0.684，打乱 95 分位 0.747。"
+    ],
+    "参数稳健性": [
+      "存疑",
+      "事先规则：任一 ±20% 情景的全期年化比基线低超过 5 个百分点，或夏普低超过 0.25，就标参数敏感。不从情景里挑参数。 本次触发了这个规则。"
+    ],
+    "数据质量": [
+      "存疑",
+      "退市原因和收购对价不在数据里。主结果按事先规定把原因无法判断的终端缺报价记为 -30%，没有另选更好看的假设。"
+    ]
+  },
+  "enter": false,
+  "quote_info": {
+    "rows": 6856591,
+    "real_quotes": 6856558,
+    "no_trade_rows": 33,
+    "carried_patch_rows": 29,
+    "duplicate_symbol_days": 0
+  },
+  "split_conflicts": 0,
+  "missing_member_tickers": 0,
+  "extreme_market_days": 401,
+  "extreme_held_days": 4,
+  "unadjusted_held": 0
+}

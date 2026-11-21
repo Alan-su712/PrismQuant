@@ -1,0 +1,17 @@
+{
+  "session": "2026-11-03",
+  "equity": "283310.22141573602",
+  "cash": "121731.73141573602",
+  "holdings": "161578.4900",
+  "lastLearn": {
+    "date": "2026-10-09",
+    "book": "RSI(2) reversion",
+    "shadowSharpe": "1.898",
+    "eligible": "5"
+  },
+  "learnCount": 76,
+  "paper": "ok",
+  "paperLog": "F:\\AI Quant\\console\\daily_logs\\2026-11-03-20261104-070011-adaptive-paper.log",
+  "note": "local-only",
+  "writtenAt": "2026-11-04T07:01:36"
+}
