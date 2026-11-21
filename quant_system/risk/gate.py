@@ -146,11 +146,11 @@ def check_order(
             )
 
         raw_qty = requested / limit_price
-        qty = (
-            round(raw_qty, settings.qty_decimals)
-            if settings.allow_fractional
-            else float(math.floor(raw_qty))
-        )
+        if settings.allow_fractional:
+            scale = 10 ** settings.qty_decimals
+            qty = math.floor(raw_qty * scale + 1e-9) / scale
+        else:
+            qty = float(math.floor(raw_qty))
         if qty <= 0:
             return Rejected(sym, side, "计算下单股数为 0")
         notional = round(qty * limit_price, 4)

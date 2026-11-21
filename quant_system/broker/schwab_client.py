@@ -57,6 +57,7 @@ class RateLimiter:
     """线程安全的令牌桶/滑动窗口限流（默认不超过每秒 2 次请求）。"""
 
     def __init__(self, max_per_second: float = 2.0) -> None:
+        self._limit = max(1, int(math.floor(max_per_second)))
         self._interval = 1.0 / max(0.1, float(max_per_second))
         self._lock = threading.Lock()
         self._recent: deque[float] = deque()
@@ -67,11 +68,14 @@ class RateLimiter:
                 now = time.monotonic()
                 while self._recent and now - self._recent[0] >= 1.0:
                     self._recent.popleft()
-                if len(self._recent) < 2:
-                    if not self._recent or (now - self._recent[-1]) >= self._interval * 0.5:
-                        self._recent.append(now)
-                        return
-                wait = max(0.05, self._interval - (now - self._recent[-1]))
+                wait = 0.0
+                if len(self._recent) >= self._limit:
+                    wait = max(0.01, 1.0 - (now - self._recent[0]))
+                elif self._recent and (now - self._recent[-1]) < self._interval:
+                    wait = max(0.01, self._interval - (now - self._recent[-1]))
+                if wait <= 0.0:
+                    self._recent.append(now)
+                    return
             time.sleep(wait)
 
 
@@ -323,3 +327,49 @@ class SchwabClient:
     def cancel(self, account_hash: str, order_id: str) -> None:
         client = self._client()
         self._call(f"撤销订单 {order_id}", client.cancel_order, order_id, account_hash)
+
+    def get_order_status(self, account_hash: str, order_id: str) -> tuple[str, float]:
+        """查询单笔订单终态与已成交数量，用于消除下单后的最终一致性延迟误判。"""
+        client = self._client()
+        resp = self._call(f"查询订单 {order_id}", client.get_order, order_id, account_hash)
+        payload = self._json(resp, f"查询订单 {order_id}")
+        if not isinstance(payload, dict):
+            raise BrokerError("other", "嘉信订单详情结构无效")
+        status = str(payload.get("status") or "").upper()
+        filled = _to_float(payload.get("filledQuantity"))
+        return status, filled
+
+    def daily_bars(self, symbol: str, days: int = 400) -> list[Bar]:
+        """读取日线（不含盘前盘后），用于动量排名与趋势判断。"""
+        sym = symbol.strip().upper()
+        end = self._clock()
+        start = end - timedelta(days=max(30, int(days)))
+        client = self._client()
+        resp = self._call(
+            f"读取 {sym} 日线",
+            client.get_price_history_every_day,
+            sym,
+            start_datetime=start,
+            end_datetime=end,
+            need_extended_hours_data=False,
+        )
+        payload = self._json(resp, f"读取 {sym} 日线")
+        if not isinstance(payload, dict):
+            return []
+        bars: list[Bar] = []
+        for item in payload.get("candles") or []:
+            if not isinstance(item, dict):
+                continue
+            ts = _to_utc_datetime(item.get("datetime"))
+            c = _to_float(item.get("close"))
+            h = _to_float(item.get("high"))
+            l = _to_float(item.get("low"))
+            if c <= 0 or h <= 0 or l <= 0:
+                continue
+            bars.append(Bar(
+                symbol=sym, timestamp=ts,
+                open=_to_float(item.get("open")), high=h, low=l, close=c,
+                volume=_to_float(item.get("volume")),
+            ))
+        bars.sort(key=lambda b: b.timestamp)
+        return bars

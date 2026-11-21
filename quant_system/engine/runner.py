@@ -170,8 +170,10 @@ class TradingRunner:
                 for fill in self.broker.fills()[prev_fill_count:]:
                     self.journal.record("fill", fill, now=now)
 
-            bar_start = now - timedelta(hours=3)
             for sym in self.settings.universe:
+                have = len(self.bar_store.closed_bars(sym, now))
+                # 冷启动（热身柱不足 60 根）回看 5 天以跨过周末/节假日；热身后只增量回看 15 分钟
+                bar_start = now - (timedelta(days=5) if have < 60 else timedelta(minutes=15))
                 bars = self.market.minute_bars(sym, bar_start, now)
                 if bars:
                     self.bar_store.update(sym, bars, now)
@@ -214,7 +216,7 @@ class TradingRunner:
             )
 
             exit_intents: list[tuple[OrderIntent, bool]] = []
-            entry_intents: list[OrderIntent] = []
+            entry_intents: list[tuple[float, OrderIntent]] = []
             self._last_signals = {}
 
             for sym in self.settings.universe:
@@ -256,24 +258,36 @@ class TradingRunner:
                         signal.stopped_out,
                     ))
                 elif signal.action == "BUY" and not self.safe_paused:
-                    entry_intents.append(
+                    entry_intents.append((
+                        signal.strength,
                         OrderIntent(
                             symbol=sym,
                             side="BUY",
                             quote=quotes.get(sym),
                             desired_notional=signal.target_notional,
                             reason=signal.reason,
-                        )
-                    )
+                        ),
+                    ))
 
             # 出场优先执行
             for intent, was_stopped in exit_intents:
                 self._execute_intent(intent, risk_state, now, stopped_out=was_stopped)
                 risk_state = self._refresh_risk_state(now, kill_active, llm_fresh, llm_lights)
 
-            # 再执行入场
+            # 再执行入场：信号强度高者优先，并按最新可用现金钳制金额，避免后序标的被误拒
             if not self.safe_paused:
-                for intent in entry_intents:
+                entry_intents.sort(key=lambda item: (-item[0], item[1].symbol))
+                for _strength, intent in entry_intents:
+                    clamped = min(intent.desired_notional, risk_state.cash)
+                    if clamped < intent.desired_notional:
+                        intent = OrderIntent(
+                            symbol=intent.symbol,
+                            side=intent.side,
+                            quote=intent.quote,
+                            desired_notional=math.floor(clamped * 100 + 1e-9) / 100,
+                            desired_quantity=intent.desired_quantity,
+                            reason=intent.reason,
+                        )
                     self._execute_intent(intent, risk_state, now, stopped_out=False)
                     risk_state = self._refresh_risk_state(now, kill_active, llm_fresh, llm_lights)
 
