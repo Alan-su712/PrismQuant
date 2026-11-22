@@ -7948,3 +7948,7 @@ h28-options-vrp-main,2026-11-22,0.37127057462564733,否,"主结果。SPY限定�
 h28-options-vrp-obs-无趋势过滤(仅VIX<VIX3M),2026-11-22,0.42437296057025564,否,观察项 无趋势过滤(仅VIX<VIX3M)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H28_report.md
 h28-options-vrp-obs-更高风险预算(40%最大风险抵押),2026-11-22,0.3441275471407442,否,观察项 更高风险预算(40%最大风险抵押)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H28_report.md
 h28-options-vrp-obs-无偏度平波动率对照(skew=0),2026-11-22,0.24990904045431855,否,观察项 无偏度平波动率对照(skew=0)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H28_report.md
+h29-core-vrp-overlay-main,2026-11-22,0.6921922066374686,否,"主结果。75% SPY核心 + 25% SHY抵押低换手持有到期VRP信用价差(零融资,含偏度与$0.65+4%成本)",登记在先，已运行,docs/research/H29_report.md
+h29-core-vrp-overlay-obs-75% SPY/QQQ等权 + 25% VRP,2026-11-22,0.7381232207071943,否,观察项 75% SPY/QQQ等权 + 25% VRP。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H29_report.md
+h29-core-vrp-overlay-obs-60% SPY + 40% VRP抵押,2026-11-22,0.5992563520621993,否,观察项 60% SPY + 40% VRP抵押。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H29_report.md
+h29-core-vrp-overlay-obs-纯75% SPY + 25% SHY(无期权叠加),2026-11-22,0.8689586863784614,否,观察项 纯75% SPY + 25% SHY(无期权叠加)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H29_report.md
