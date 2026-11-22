@@ -184,7 +184,7 @@ def main(argv: list[str] | None = None) -> int:
     p_bt.add_argument(
         "--mode",
         choices=list(AUDIT_REGISTRY.keys()) + ["intraday"],
-        default="h31",
+        default="h35",
     )
     sub.add_parser("validate-paper", help="检验是否满足 7 天模拟盘验收标准")
     sub.add_parser("connect", help="重新授权嘉信 OAuth（打开浏览器完成登录）")
@@ -194,6 +194,9 @@ def main(argv: list[str] | None = None) -> int:
     p_opt = sub.add_parser("collect-options", help="只读采集嘉信实时期权链快照并计算波动率曲面与限定风险价差")
     p_opt.add_argument("--symbols", nargs="+", default=None, help="标的列表（默认 SPY/QQQ/IWM 及核心科技股）")
     p_opt.add_argument("--strikes", type=int, default=24, help="每个到期日采集行权价数量")
+
+    p_leaps = sub.add_parser("scan-leaps", help="只读扫描嘉信实时深度实值 LEAPS 看涨替代合约（120-365 DTE, 0.80 Delta, 零融资）")
+    p_leaps.add_argument("--symbols", nargs="+", default=["SPY", "QQQ", "IWM"], help="扫描标的列表")
 
     p_8k = sub.add_parser("scan-8k", help="只读扫描 SEC EDGAR 最新 8-K 重大公告（可选 DeepSeek 结构化解读）")
     p_8k.add_argument("--symbols", nargs="+", default=["SPY", "MU", "NVDA", "GOOGL", "AVGO"], help="美股代码列表")
@@ -255,6 +258,30 @@ def main(argv: list[str] | None = None) -> int:
         syms = args.symbols or list(DEFAULT_OPTION_WATCHLIST)
         snaps = collect_live_option_snapshots(syms, strike_count=args.strikes)
         print(json.dumps(snaps, ensure_ascii=False, indent=2))
+        return 0
+    if cmd == "scan-leaps":
+        from dataclasses import asdict
+        from quant_system.broker import schwab_oauth
+        from quant_system.options.schwab_chain import parse_schwab_chain, scan_leaps_calls, summarize_surface
+
+        client = schwab_oauth.client()
+        out = []
+        for sym in args.symbols:
+            s = str(sym).strip().upper()
+            resp = client.get_option_chain(s, strike_count=30)
+            if int(getattr(resp, "status_code", 0)) != 200:
+                out.append({"symbol": s, "error": f"HTTP {getattr(resp, 'status_code', '?')}"})
+                continue
+            df = parse_schwab_chain(resp.json())
+            surf = summarize_surface(df)
+            cands = scan_leaps_calls(df, min_dte=120, max_dte=365, target_delta=0.80)
+            out.append({
+                "symbol": s,
+                "spot": surf.underlying_price,
+                "term_ratio_30_90": surf.term_ratio_30_90,
+                "leaps_candidates": [asdict(c) for c in cands[:3]],
+            })
+        print(json.dumps(out, ensure_ascii=False, indent=2))
         return 0
     if cmd == "scan-8k":
         from quant_system.altdata.sec_8k_reader import scan_8k_events

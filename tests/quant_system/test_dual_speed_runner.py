@@ -361,6 +361,6 @@ def test_cli_exposes_new_strategies_and_backtest_modes():
     from quant_system.strategy.registry import AUDIT_REGISTRY
 
     assert {"core_index", "ml_etf_allocator", "core_satellite_etf", "prior_ml_etf", "baa_canary", "us_vol_managed_core", "us_industry_momentum"} <= set(STRATEGY_CHOICES)
-    assert {f"h{i}" for i in range(1, 32)} == set(AUDIT_REGISTRY)
+    assert {f"h{i}" for i in range(1, 36)} == set(AUDIT_REGISTRY)
     src = Path("quant_system/__main__.py").read_text(encoding="utf-8")
     assert "AUDIT_REGISTRY" in src and "strategy_choices" in src
