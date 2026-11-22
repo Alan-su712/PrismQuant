@@ -95,7 +95,7 @@ def build_form4_panel(mkt, f4_index: PitForm4Index, lookback_days: int = 90) -> 
         if t < 252:
             continue
         day = mkt.dates[t].date()
-        members = mkt.member_at(t)
+        members = np.flatnonzero(mkt.member_at(t))
         cols: list[int] = []
         dvols: list[float] = []
         nb_list: list[int] = []
