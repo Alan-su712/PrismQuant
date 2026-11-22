@@ -117,5 +117,5 @@ def test_parse_schwab_chain_and_spread_scanner() -> None:
 
 def test_cli_exposes_options_and_8k_subcommands() -> None:
     src = Path("quant_system/__main__.py").read_text(encoding="utf-8")
-    for cmd in ("collect-options", "scan-8k", "paper-options"):
+    for cmd in ("collect-options", "scan-leaps", "scan-8k", "paper-options"):
         assert f'"{cmd}"' in src

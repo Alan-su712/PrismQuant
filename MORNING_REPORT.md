@@ -114,10 +114,14 @@
 | H29 75% SPY + 25% 低换手持有到期 VRP 叠加（0 融资） | 15.07%（2020–24 22.56%） | 0.692 | −39.9% | 0.062（波动 24.8%，较75/25增厚+4.26pp） | 1/6 |
 | H30 PIT SEC Form 4 高管集群增持（176万条真实申报） | 8.13% | 0.465 | −44.0% | 0.992（大盘股 P 买偏向困境价值股） | 0/6 |
 | H31 PIT 三柱 QGM（85%）+ SEC Form 4（15%）融合 | 15.04%（纯三柱 15.58%） | 0.762 | −37.4% | 0.100（20bps 14.31% > SPY） | 1/6 |
+| H32 SPY 180-DTE LEAPS 替换 + 波动率曲面体制（0 融资） | 7.95%（0成本 12.99%/0.922） | 0.601 | −27.4% | 0.122（日频闪烁 388 次被滑点吞噬） | 0/6 |
+| H33 在线因果 GMM 体制驱动双向凸性期权引擎（0 融资） | 9.47%（纯SHY危机 11.36%） | 0.630 | −37.5% | 0.403（危机确认后买高 IV Put 遭杀估值） | 0/6 |
+| H34 跨指数因果龙头(SPY/QQQ) × 270-DTE LEAPS（0 融资） | 13.24%（固定1.4x obs 16.19%） | 0.765 | −32.4% | 0.148（2020–24 16.38%/0.85 > SPY） | 0/6 |
+| H35 机构级杠铃凸性(80%龙头+16%VRP+3%VVIX盾牌) | 13.01%（2020–24 21.40%/0.94） | 0.706 | −33.6% | 0.455（纯 80% 龙头+20% SHY 夏普 0.900） | 0/6 |
 | **SPY 买入持有（2010–2024）** | **13.80%** | **0.844** | −33.7% | — | — |
 | QQQ 买入持有（事后参考，不是策略） | 18.55% | 0.936 | −35.1% | — | — |
 
-策略库总览见 [STRATEGY_LIBRARY.md](file:///F:/AI%20Quant/docs/research/STRATEGY_LIBRARY.md)，最新第 7 批报告见 [H28](file:///F:/AI%20Quant/docs/research/H28_report.md)–[H31](file:///F:/AI%20Quant/docs/research/H31_report.md)，总台账见 [RESEARCH_STATUS.md](file:///F:/AI%20Quant/docs/research/RESEARCH_STATUS.md)。
+策略库总览见 [STRATEGY_LIBRARY.md](file:///F:/AI%20Quant/docs/research/STRATEGY_LIBRARY.md)，最新第 8 批前沿期权报告见 [H32](file:///F:/AI%20Quant/docs/research/H32_report.md)–[H35](file:///F:/AI%20Quant/docs/research/H35_report.md)，总台账见 [RESEARCH_STATUS.md](file:///F:/AI%20Quant/docs/research/RESEARCH_STATUS.md)。
 
 ## 第 6 批（H22–H27）核心新增结论（回答“从所有美股中选”与“为什么不是每版越迭代越高”）
 
@@ -142,8 +146,8 @@
 
 ## 现在的状态
 
-- 研究预算 **0 个**（`research/trial_counter.txt` = 7958），2025 年及以后的 `holdout/` 数据从未被打开。预算数字只有你能改。
-- **统一策略库已升级（H1–H31 + 实时期权链/SEC 8-K 管道）**：`quant_system/strategy/registry.py` 统一管理 9 种可切换策略与 H1–H31 全部只读回测（`backtest --mode h31|...|h1`），并新增 `collect-options`（`采集期权链.bat`）、`paper-options`（零融资限定风险期权模拟盘）与 `scan-8k`（SEC 8-K 原文 DeepSeek 扫描）。可选模式（除默认 `core_index` 外均未通过验收，只做模拟观察）：`core_satellite_etf`（H20）、`prior_ml_etf`（H21）、`ml_etf_allocator`（H15）、`us_industry_momentum`（H9）、`baa_canary`（H5）、`us_vol_managed_core`（H7）、`etf_dual_momentum`（H2）、`intraday`。用法：`启动模拟盘.bat` 默认就是 `core_index`；想试别的，命令行加 `--strategy 名称`。
+- 研究预算 **0 个**（`research/trial_counter.txt` = 7974），2025 年及以后的 `holdout/` 数据从未被打开。预算数字只有你能改。
+- **统一策略库已升级（H1–H35 + 实时期权链/LEAPS/SEC 8-K 管道）**：`quant_system/strategy/registry.py` 统一管理 9 种可切换策略与 H1–H35 全部只读回测（`backtest --mode h35|...|h1`），并新增 `collect-options`（`采集期权链.bat`）、`scan-leaps`（实时 LEAPS 看涨扫描）、`paper-options`（零融资限定风险期权模拟盘）与 `scan-8k`（SEC 8-K 原文 DeepSeek 扫描）。可选模式（除默认 `core_index` 外均未通过验收，只做模拟观察）：`core_satellite_etf`（H20）、`prior_ml_etf`（H21）、`ml_etf_allocator`（H15）、`us_industry_momentum`（H9）、`baa_canary`（H5）、`us_vol_managed_core`（H7）、`etf_dual_momentum`（H2）、`intraday`。用法：`启动模拟盘.bat` 默认就是 `core_index`；想试别的，命令行加 `--strategy 名称`。
 - 线上默认策略**不变**：核心指数 SPY 50% + QQQ 50% 持有，每 60 秒盯盘，−8% 硬止损，DeepSeek 风险红黄绿灯，\$100 硬上限。它没有被"验证"能跑赢任何东西，但它至少等于买入持有，不会比大盘更差。
 - 周一开盘前清单：① 双击 `系统体检.bat` ② 双击 `启动模拟盘.bat` ③ 双击 `打开看板.bat`。
 - 本周日程：11-26（周四）感恩节休市；11-27（周五）半日市；从周一 11-23 启动，第 5 个交易日是 11-30。
