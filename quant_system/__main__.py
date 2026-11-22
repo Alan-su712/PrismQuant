@@ -180,7 +180,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("kill", help="立即激活紧急停止开关 (KILL_SWITCH)")
     sub.add_parser("resume", help="解除紧急停止开关")
     p_bt = sub.add_parser("backtest", help="只读回测（不记录试验台账）")
-    p_bt.add_argument("--mode", choices=["h2", "h1", "intraday"], default="h2")
+    p_bt.add_argument("--mode", choices=["h5", "h4", "h3", "h2", "h1", "intraday"], default="h5")
     sub.add_parser("validate-paper", help="检验是否满足 7 天模拟盘验收标准")
     sub.add_parser("connect", help="重新授权嘉信 OAuth（打开浏览器完成登录）")
     sub.add_parser("smoke", help="只读查询一次 SPY 报价检查令牌是否有效")
@@ -211,6 +211,15 @@ def main(argv: list[str] | None = None) -> int:
         print("已解除紧急停止开关。" if removed else "当前未处于紧急停止状态。")
         return 0
     if cmd == "backtest":
+        extra = {
+            "h5": "quant_system.backtest.baa_canary_audit",
+            "h4": "quant_system.backtest.pit_quality_compounders_audit",
+            "h3": "quant_system.backtest.pit_fip_momentum_audit",
+        }
+        if args.mode in extra:
+            import importlib
+
+            return _print_audit(args.mode.upper(), importlib.import_module(extra[args.mode]).run_audit())
         if args.mode == "h2":
             from quant_system.backtest.etf_dual_momentum_audit import run_audit as h2_audit
 
