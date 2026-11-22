@@ -7972,3 +7972,7 @@ h34-cross-index-leaps-main,2026-11-22,0.7646400683333466,否,主结果。跨指�
 h34-cross-index-leaps-obs-纯现货跨指数动量龙头(无LEAPS期权),2026-11-22,0.801725946406087,否,观察项 纯现货跨指数动量龙头(无LEAPS期权)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H34_report.md
 h34-cross-index-leaps-obs-无波动率缩放固定1.40x LEAPS,2026-11-22,0.8178350594823757,否,观察项 无波动率缩放固定1.40x LEAPS。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H34_report.md
 h34-cross-index-leaps-obs-更高目标Delta上限(1.80x),2026-11-22,0.7659275206733407,否,观察项 更高目标Delta上限(1.80x)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H34_report.md
+h35-barbell-convexity-main,2026-11-22,0.7062165002037383,否,"主结果。机构级杠铃凸性期权引擎(80%因果龙头+16%低换手VRP+3%VVIX早期尾部看跌,0融资)",登记在先，已运行,docs/research/H35_report.md
+h35-barbell-convexity-obs-纯80%因果龙头+20%SHY(无期权双引擎对照),2026-11-22,0.8997579883625464,否,观察项 纯80%因果龙头+20%SHY(无期权双引擎对照)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H35_report.md
+h35-barbell-convexity-obs-核心固定80% SPY(不含跨指数轮动),2026-11-22,0.6604165126834846,否,观察项 核心固定80% SPY(不含跨指数轮动)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H35_report.md
+h35-barbell-convexity-obs-不含VVIX尾部看跌盾牌(仅核心+VRP),2026-11-22,0.7121631765110668,否,观察项 不含VVIX尾部看跌盾牌(仅核心+VRP)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H35_report.md
