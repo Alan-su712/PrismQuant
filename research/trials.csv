@@ -7904,3 +7904,7 @@ h17-pit-ml-funddecay-main,2026-11-22,0.6681063233055581,否,主结果。26特征
 h17-pit-ml-funddecay-obs-半衰期60月,2026-11-22,0.657397254013235,否,观察项 半衰期60月。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H17_report.md
 h17-pit-ml-funddecay-obs-Top-12(keep=20),2026-11-22,0.6046970813207011,否,观察项 Top-12(keep=20)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H17_report.md
 h17-pit-ml-funddecay-obs-仅纯基本面6特征ML,2026-11-22,0.7227850435312118,否,观察项 仅纯基本面6特征ML。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H17_report.md
+h18-pit-ml-qcls-main,2026-11-22,0.595722180629853,否,主结果。26特征极端五分位Logistic+HistGBDT二分类，Top-15 dvol^0.75封顶12%,登记在先，已运行,docs/research/H18_report.md
+h18-pit-ml-qcls-obs-Top-25(cap=10%),2026-11-22,0.6930636742168786,否,观察项 Top-25(cap=10%)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H18_report.md
+h18-pit-ml-qcls-obs-仅Logistic分类,2026-11-22,0.6236352387270657,否,观察项 仅Logistic分类。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H18_report.md
+h18-pit-ml-qcls-obs-1月期极值分类,2026-11-22,0.6596358766704781,否,观察项 1月期极值分类。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H18_report.md
