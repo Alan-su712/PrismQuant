@@ -13,11 +13,10 @@ from quant_system.dashboard.server import DEFAULT_PORT, build_status_payload, se
 from quant_system.engine.paper_validation import validate_paper
 from quant_system.engine.runner import disable_kill_switch, enable_kill_switch, run
 from quant_system.paths import PAPER_VALIDATION_PATH
+from quant_system.strategy.registry import AUDIT_REGISTRY, strategy_choices
 
 LIVE_CONFIRM_PHRASE = "我确认使用真实资金交易"
-STRATEGY_CHOICES = [
-    "core_index", "etf_dual_momentum", "baa_canary", "us_vol_managed_core", "us_industry_momentum", "intraday",
-]
+STRATEGY_CHOICES = strategy_choices()
 
 
 def check_live_gate(
@@ -184,8 +183,8 @@ def main(argv: list[str] | None = None) -> int:
     p_bt = sub.add_parser("backtest", help="只读回测（不记录试验台账）")
     p_bt.add_argument(
         "--mode",
-        choices=["h11", "h10", "h9", "h8", "h7", "h6", "h5", "h4", "h3", "h2", "h1", "intraday"],
-        default="h11",
+        choices=list(AUDIT_REGISTRY.keys()) + ["intraday"],
+        default="h15",
     )
     sub.add_parser("validate-paper", help="检验是否满足 7 天模拟盘验收标准")
     sub.add_parser("connect", help="重新授权嘉信 OAuth（打开浏览器完成登录）")
@@ -217,29 +216,10 @@ def main(argv: list[str] | None = None) -> int:
         print("已解除紧急停止开关。" if removed else "当前未处于紧急停止状态。")
         return 0
     if cmd == "backtest":
-        extra = {
-            "h11": "quant_system.backtest.pit_pead_mcap_audit",
-            "h10": "quant_system.backtest.pit_residual_momentum_audit",
-            "h9": "quant_system.backtest.us_industry_momentum_audit",
-            "h8": "quant_system.backtest.pit_short_term_reversal_audit",
-            "h7": "quant_system.backtest.us_vol_managed_core_audit",
-            "h6": "quant_system.backtest.pit_quality_accel_trend_audit",
-            "h5": "quant_system.backtest.baa_canary_audit",
-            "h4": "quant_system.backtest.pit_quality_compounders_audit",
-            "h3": "quant_system.backtest.pit_fip_momentum_audit",
-        }
-        if args.mode in extra:
+        if args.mode in AUDIT_REGISTRY:
             import importlib
 
-            return _print_audit(args.mode.upper(), importlib.import_module(extra[args.mode]).run_audit())
-        if args.mode == "h2":
-            from quant_system.backtest.etf_dual_momentum_audit import run_audit as h2_audit
-
-            return _print_audit("H2", h2_audit())
-        if args.mode == "h1":
-            from quant_system.backtest.pit_momentum_audit import run_audit as h1_audit
-
-            return _print_audit("H1", h1_audit())
+            return _print_audit(args.mode.upper(), importlib.import_module(AUDIT_REGISTRY[args.mode]).run_audit())
         from quant_system.backtest.runner import run_backtest
 
         res = run_backtest()

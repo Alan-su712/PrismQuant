@@ -4,25 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from quant_system.strategy.baa_canary import BAA_G4_UNIVERSE
-from quant_system.strategy.etf_dual_momentum import ETF_DUAL_MOMENTUM_UNIVERSE
-from quant_system.strategy.us_industry_momentum import INDUSTRY_UNIVERSE
-from quant_system.strategy.us_vol_managed_core import H7_UNIVERSE
-
-CORE_INDEX_UNIVERSE: tuple[str, ...] = ("SPY", "QQQ")
-
-DEFAULT_UNIVERSE: tuple[str, ...] = (
-    "SPY",
-    "QQQ",
-    "IWM",
-    "DIA",
-    "AAPL",
-    "MSFT",
-    "NVDA",
-    "AMZN",
-    "META",
-    "GOOGL",
-)
+from quant_system.strategy.registry import CORE_INDEX_UNIVERSE, DEFAULT_UNIVERSE, STRATEGY_REGISTRY
 
 
 @dataclass(frozen=True)
@@ -55,59 +37,22 @@ class Settings:
     intraday_stop_loss_pct: float = 0.08
 
 
-# H1、H2 均未通过登记验收（见 docs/research/H1_report.md、H2_report.md），
+# H1–H15 均未通过严格登记验收（见 docs/research/STRATEGY_LIBRARY.md），
 # 因此默认立场是持有指数（RESEARCH_STATUS.md）：SPY 与 QQQ 各 50%。
 DEFAULT_STRATEGY_MODE = "core_index"
 DEFAULT_STRATEGY_VALIDATED = False
 
 
 def settings_for_strategy(strategy_mode: str) -> Settings:
-    """按策略模式生成对应的 Settings；未知模式直接报错。"""
-    if strategy_mode == "etf_dual_momentum":
-        return Settings(
-            strategy_mode="etf_dual_momentum",
-            universe=ETF_DUAL_MOMENTUM_UNIVERSE,
-            max_positions=2,
-            max_position_pct=0.60,
-            defensive_symbol="SHY",
-            intraday_stop_loss_pct=0.08,
-        )
-    if strategy_mode == "core_index":
-        return Settings(
-            strategy_mode="core_index",
-            universe=CORE_INDEX_UNIVERSE,
-            max_positions=2,
-            max_position_pct=0.60,
-            defensive_symbol="SHY",
-            intraday_stop_loss_pct=0.08,
-        )
-    if strategy_mode == "baa_canary":  # H5：低回撤但未通过收益验收，仅限模拟盘观察
-        return Settings(
-            strategy_mode="baa_canary",
-            universe=BAA_G4_UNIVERSE,
-            max_positions=3,
-            max_position_pct=1.0,
-            defensive_symbol="SHY",
-            intraday_stop_loss_pct=0.08,
-        )
-    if strategy_mode == "us_vol_managed_core":  # H7：未通过验收，仅限模拟盘观察
-        return Settings(
-            strategy_mode="us_vol_managed_core",
-            universe=H7_UNIVERSE,
-            max_positions=2,
-            max_position_pct=1.0,
-            defensive_symbol="SHY",
-            intraday_stop_loss_pct=0.08,
-        )
-    if strategy_mode == "us_industry_momentum":  # H9：未通过验收，仅限模拟盘观察
-        return Settings(
-            strategy_mode="us_industry_momentum",
-            universe=INDUSTRY_UNIVERSE,
-            max_positions=3,
-            max_position_pct=0.45,
-            defensive_symbol="SHY",
-            intraday_stop_loss_pct=0.08,
-        )
-    if strategy_mode == "intraday":
-        return Settings(strategy_mode="intraday", universe=DEFAULT_UNIVERSE)
-    raise ValueError(f"未知策略模式：{strategy_mode}")
+    """按统一策略库生成对应的 Settings；未知模式直接报错。"""
+    spec = STRATEGY_REGISTRY.get(strategy_mode)
+    if spec is None:
+        raise ValueError(f"未知策略模式：{strategy_mode}")
+    return Settings(
+        strategy_mode=spec.name,
+        universe=spec.universe,
+        max_positions=spec.max_positions,
+        max_position_pct=spec.max_position_pct,
+        defensive_symbol=spec.defensive_symbol,
+        intraday_stop_loss_pct=spec.intraday_stop_loss_pct,
+    )
