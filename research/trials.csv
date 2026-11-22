@@ -7860,3 +7860,7 @@ h6-pit-qaccel-main,2026-11-22,0.7209198091915792,否,主结果。K=25；每边5b
 h6-pit-qaccel-obs-等权1/K,2026-11-22,0.7046039651925654,否,观察项 等权1/K。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H6_report.md
 h6-pit-qaccel-obs-K=15,2026-11-22,0.7629644007900851,否,观察项 K=15。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H6_report.md
 h6-pit-qaccel-obs-无52周新高项(纯基本面加速),2026-11-22,0.6265029637519214,否,观察项 无52周新高项(纯基本面加速)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H6_report.md
+h7-us-volcore-main,2026-11-22,0.6918441904031188,否,主结果。目标波动率20%；每边5bps；执行t+1；SPY/QQQ/IWM + GLD/IEF/SHY,登记在先，已运行,docs/research/H7_report.md
+h7-us-volcore-obs-无波动率缩放(仅12月绝对动量),2026-11-22,0.6751926564309098,否,观察项 无波动率缩放(仅12月绝对动量)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H7_report.md
+h7-us-volcore-obs-目标波动率25%,2026-11-22,0.6748165406418102,否,观察项 目标波动率25%。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H7_report.md
+h7-us-volcore-obs-等权持有Top-2美股ETF,2026-11-22,0.6918002483625687,否,观察项 等权持有Top-2美股ETF。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H7_report.md
