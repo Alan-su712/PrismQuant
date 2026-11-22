@@ -305,7 +305,7 @@ def test_new_strategy_modes_run_with_fake_data(tmp_path, monkeypatch):
     monkeypatch.setattr(runner_mod, "STATUS_PATH", tmp_path / "status.json")
     monkeypatch.setattr(runner_mod, "SWING_STATE_PATH", tmp_path / "swing.json")
     monkeypatch.setattr(runner_mod, "LOGS_DIR", tmp_path / "logs")
-    for mode in ("baa_canary", "us_vol_managed_core", "us_industry_momentum", "ml_etf_allocator", "core_satellite_etf", "prior_ml_etf"):
+    for mode in ("causal_leader_80_20", "baa_canary", "us_vol_managed_core", "us_industry_momentum", "ml_etf_allocator", "core_satellite_etf", "prior_ml_etf"):
         assert run("paper", once=True, fake_data=True, strategy=mode) == 0
         status = json.loads((tmp_path / "status.json").read_text(encoding="utf-8"))
         assert status["strategy_mode"] == mode
@@ -360,7 +360,7 @@ def test_cli_exposes_new_strategies_and_backtest_modes():
     from quant_system.__main__ import STRATEGY_CHOICES
     from quant_system.strategy.registry import AUDIT_REGISTRY
 
-    assert {"core_index", "ml_etf_allocator", "core_satellite_etf", "prior_ml_etf", "baa_canary", "us_vol_managed_core", "us_industry_momentum"} <= set(STRATEGY_CHOICES)
+    assert {"core_index", "causal_leader_80_20", "ml_etf_allocator", "core_satellite_etf", "prior_ml_etf", "baa_canary", "us_vol_managed_core", "us_industry_momentum"} <= set(STRATEGY_CHOICES)
     assert {f"h{i}" for i in range(1, 36)} == set(AUDIT_REGISTRY)
     src = Path("quant_system/__main__.py").read_text(encoding="utf-8")
     assert "AUDIT_REGISTRY" in src and "strategy_choices" in src

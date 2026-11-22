@@ -156,6 +156,68 @@ def test_dashboard_origin_port_and_csrf_protection(tmp_path: Path):
         srv.server_close()
 
 
+def test_dashboard_radar_h19_options_and_refresh_csrf(tmp_path: Path):
+    radar_path = tmp_path / "risk_radar.json"
+    h19_path = tmp_path / "h19_watchlist.json"
+    opt_dir = tmp_path / "options_snapshots"
+    radar_path.write_text(json.dumps({"read_only": True, "account": {"liquidation_value_usd": 10000.0}}), encoding="utf-8")
+    h19_path.write_text(json.dumps({"source": "live_schwab_sec", "holdings": [{"rank": 1, "symbol": "AAPL"}]}), encoding="utf-8")
+
+    called = {"n": 0}
+
+    def _fake_refresh():
+        called["n"] += 1
+        data = {"read_only": True, "account": {"liquidation_value_usd": 10123.45}}
+        radar_path.write_text(json.dumps(data), encoding="utf-8")
+        return data
+
+    srv = create_server(
+        "127.0.0.1",
+        0,
+        status_path=tmp_path / "status.json",
+        paper_ledger_path=tmp_path / "paper.json",
+        live_ledger_path=tmp_path / "live.json",
+        validation_path=tmp_path / "val.json",
+        kill_switch_path=tmp_path / "KILL_SWITCH",
+        logs_dir=tmp_path / "logs",
+        risk_radar_path=radar_path,
+        h19_watchlist_path=h19_path,
+        options_snapshots_dir=opt_dir,
+        radar_refresher=_fake_refresh,
+    )
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{srv.server_port}"
+    try:
+        st = json.loads(urllib.request.urlopen(base + "/api/status").read().decode("utf-8"))
+        assert st["risk_radar"]["account"]["liquidation_value_usd"] == 10000.0
+        assert st["h19_watchlist"]["holdings"][0]["symbol"] == "AAPL"
+        assert st["options_snapshots"] is None
+
+        # /api/refresh-radar 同样受 Origin + CSRF 保护
+        req_bad = urllib.request.Request(
+            base + "/api/refresh-radar", data=b"{}", headers={"Origin": base, "X-AIQ-Token": "bad"}, method="POST"
+        )
+        with pytest.raises(urllib.error.HTTPError) as err:
+            urllib.request.urlopen(req_bad)
+        assert err.value.code == 403
+        assert called["n"] == 0
+
+        req_ok = urllib.request.Request(
+            base + "/api/refresh-radar",
+            data=b"{}",
+            headers={"Origin": base, "X-AIQ-Token": srv.csrf_token},
+            method="POST",
+        )
+        resp = json.loads(urllib.request.urlopen(req_ok).read().decode("utf-8"))
+        assert resp["ok"] is True
+        assert resp["risk_radar"]["account"]["liquidation_value_usd"] == 10123.45
+        assert called["n"] == 1
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
 def test_validate_paper_and_live_gate(tmp_path: Path):
     logs_dir = tmp_path / "logs"
     ledger_path = tmp_path / "paper.json"

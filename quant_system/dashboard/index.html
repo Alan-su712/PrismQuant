@@ -52,6 +52,61 @@
     .btn-kill:hover { opacity: 0.9; }
     .btn-resume { background: #263140; color: var(--text); border: 1px solid #3a4a5e; }
     .btn-resume:hover { background: #2f3d50; }
+    .btn-sm {
+      padding: 6px 12px;
+      font-size: 12px;
+      font-weight: 600;
+      border-radius: 6px;
+      background: rgba(56, 189, 248, 0.14);
+      color: var(--blue);
+      border: 1px solid rgba(56, 189, 248, 0.35);
+      cursor: pointer;
+    }
+    .btn-sm:hover { background: rgba(56, 189, 248, 0.24); }
+    .btn-sm:disabled { opacity: 0.5; cursor: wait; }
+    .card-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+    .card-head h2 { margin: 0; }
+    .mini-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+    .mini-kpi {
+      background: rgba(15, 20, 27, 0.65);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+    }
+    .mini-kpi .k { font-size: 11px; color: var(--muted); }
+    .mini-kpi .v { font-size: 16px; font-weight: 700; margin-top: 3px; }
+    .alert-list { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; }
+    .alert-item {
+      padding: 8px 12px;
+      border-radius: 7px;
+      font-size: 12.5px;
+      line-height: 1.45;
+    }
+    .alert-red { background: rgba(239, 68, 68, 0.14); border: 1px solid rgba(239, 68, 68, 0.5); color: #fecaca; }
+    .alert-yellow { background: rgba(245, 158, 11, 0.13); border: 1px solid rgba(245, 158, 11, 0.45); color: #fde68a; }
+    .alert-info { background: rgba(56, 189, 248, 0.10); border: 1px solid rgba(56, 189, 248, 0.35); color: #bae6fd; }
+    .scenario-box {
+      margin-top: 12px;
+      padding: 10px 12px;
+      border-radius: 8px;
+      background: rgba(15, 20, 27, 0.55);
+      border: 1px dashed var(--border);
+      font-size: 12.5px;
+      color: var(--muted);
+    }
+    .table-scroll { overflow-x: auto; }
     .grid {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
@@ -166,6 +221,34 @@
   </div>
 
   <div class="card">
+    <div class="card-head">
+      <h2>实盘持仓风控雷达 <span class="badge badge-blue">100% 只读 · 零下单 · 零融资</span></h2>
+      <div style="display:flex;align-items:center;gap:10px;">
+        <span id="radarTime" style="font-size:12px;color:var(--muted);">尚未扫描</span>
+        <button id="btnRefreshRadar" class="btn-sm" onclick="refreshRadar()">立即刷新雷达（只读 / $0）</button>
+      </div>
+    </div>
+    <div id="radarBox" class="empty">尚未生成实盘持仓风控快照：可点击右上角「立即刷新雷达」或双击 持仓风控雷达.bat。</div>
+  </div>
+
+  <div class="two-col">
+    <div class="card">
+      <div class="card-head">
+        <h2>H19 四柱学术因子月度选股清单 <span class="badge badge-gray">前向观察</span></h2>
+        <span id="h19Meta" style="font-size:12px;color:var(--muted);">-</span>
+      </div>
+      <div id="h19Box" class="empty">尚未生成观察清单：请双击 生成H19选股清单.bat。</div>
+    </div>
+    <div class="card">
+      <div class="card-head">
+        <h2>免费 OPRA 期权链快照沉淀</h2>
+        <span id="optMeta" style="font-size:12px;color:var(--muted);">-</span>
+      </div>
+      <div id="optBox" class="empty">尚未采集期权链快照：请每天收盘前双击 采集期权链.bat。</div>
+    </div>
+  </div>
+
+  <div class="card">
     <h2>最近运行事件（最新 50 条）</h2>
     <div id="eventsBox" class="empty">暂无日志</div>
   </div>
@@ -183,6 +266,7 @@ function lightBadge(light) {
 
 const STRATEGY_NAMES = {
   core_index: '核心指数 SPY/QQQ 各50%',
+  causal_leader_80_20: '因果龙头 80/20 SPY/QQQ+SHY（前向模拟观察）',
   ml_etf_allocator: 'ML ETF 元配置器（未验收）',
   core_satellite_etf: '核心-卫星机制自适应 ETF（未验收）',
   prior_ml_etf: '先验锚定 31-ETF ML（未验收）',
@@ -215,6 +299,185 @@ async function toggleKill(endpoint) {
     alert(data.error || '操作失败');
   }
   await refresh();
+}
+
+async function refreshRadar() {
+  const btn = document.getElementById('btnRefreshRadar');
+  btn.disabled = true;
+  btn.textContent = '正在只读拉取嘉信与 SEC…';
+  try {
+    const res = await fetch('/api/refresh-radar', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-AIQ-Token': CSRF },
+      body: '{}',
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) {
+      alert(data.error || '刷新风控雷达失败');
+    }
+    await refresh();
+  } catch (err) {
+    alert('请求失败：' + err);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '立即刷新雷达（只读 / $0）';
+  }
+}
+
+function fmtPct(v, digits = 1) {
+  return (typeof v === 'number' && Number.isFinite(v)) ? (v * 100).toFixed(digits) + '%' : '-';
+}
+
+function fmtNum(v, digits = 2) {
+  return (typeof v === 'number' && Number.isFinite(v)) ? v.toFixed(digits) : '-';
+}
+
+function renderRiskRadar(radar) {
+  const timeEl = document.getElementById('radarTime');
+  const box = document.getElementById('radarBox');
+  if (!radar || !radar.account) {
+    timeEl.textContent = '尚未扫描';
+    box.innerHTML = '<div class="empty">尚未生成实盘持仓风控快照：可点击右上角「立即刷新雷达」或双击 持仓风控雷达.bat。</div>';
+    return;
+  }
+  timeEl.textContent = '更新 UTC：' + (radar.generated_utc || '-');
+  const acc = radar.account;
+  let html = '<div class="mini-grid">';
+  html += `<div class="mini-kpi"><div class="k">真实账户净资产</div><div class="v">$${Number(acc.liquidation_value_usd || 0).toLocaleString('en-US', {minimumFractionDigits:2, maximumFractionDigits:2})}</div></div>`;
+  html += `<div class="mini-kpi"><div class="k">自有现金余额</div><div class="v" style="color:${acc.cash_balance_usd < 100 ? 'var(--yellow)' : 'var(--green)'}">$${Number(acc.cash_balance_usd || 0).toFixed(2)}</div></div>`;
+  html += `<div class="mini-kpi"><div class="k">已借融资余额</div><div class="v" style="color:${acc.is_borrowing_margin ? 'var(--red)' : 'var(--green)'}">$${Number(acc.margin_balance_usd || 0).toFixed(2)}</div></div>`;
+  html += `<div class="mini-kpi"><div class="k">可用融资额度（勿借）</div><div class="v" style="color:var(--muted)">$${Number(acc.available_funds_margin_usd || 0).toLocaleString('en-US', {maximumFractionDigits:0})}</div></div>`;
+  html += `<div class="mini-kpi"><div class="k">有效分散度 N_eff</div><div class="v" style="color:${acc.effective_holdings_n < 3 ? 'var(--red)' : 'var(--text)'}">${fmtNum(acc.effective_holdings_n, 2)} / ${escapeHtml(acc.n_positions)}只</div></div>`;
+  html += `<div class="mini-kpi"><div class="k">PDT 5日往返</div><div class="v" style="color:${acc.pdt_restricted ? 'var(--red)' : 'var(--green)'}">${escapeHtml(acc.round_trips)} 次${acc.pdt_restricted ? ' (受限)' : ''}</div></div>`;
+  html += '</div>';
+
+  const alerts = radar.alerts || [];
+  if (alerts.length > 0) {
+    html += '<div class="alert-list">';
+    for (const al of alerts) {
+      const cls = al.level === 'red' ? 'alert-red' : (al.level === 'yellow' ? 'alert-yellow' : 'alert-info');
+      html += `<div class="alert-item ${cls}"><b>${escapeHtml(al.title)}</b> — ${escapeHtml(al.detail)}</div>`;
+    }
+    html += '</div>';
+  }
+
+  const pos = radar.positions || [];
+  if (pos.length > 0) {
+    html += '<div class="table-scroll"><table><thead><tr><th>标的</th><th>权重</th><th>股数</th><th>市值</th><th>浮动盈亏</th><th>30D IV</th><th>期限比(30/90)</th><th>25D偏度</th><th>最新 8-K</th></tr></thead><tbody>';
+    for (const p of pos) {
+      const s = p.surface || {};
+      const pnl = Number(p.open_pnl_usd || 0);
+      const pnlColor = pnl > 0 ? 'var(--green)' : (pnl < 0 ? 'var(--red)' : 'var(--text)');
+      const tr = s.term_ratio_30_90;
+      const trBadge = (typeof tr === 'number' && tr > 1.0)
+        ? `<span class="badge badge-red">${tr.toFixed(2)} 倒挂</span>`
+        : (typeof tr === 'number' ? tr.toFixed(2) : '-');
+      const ivColor = (typeof s.iv_30d === 'number' && s.iv_30d >= 0.60) ? 'var(--yellow)' : 'var(--text)';
+      const k8 = p.latest_8k;
+      const k8Txt = k8 && k8.filing_date
+        ? escapeHtml(k8.filing_date + ' (' + (k8.items || []).join(',') + ')')
+        : '<span style="color:var(--muted)">-</span>';
+      html += `<tr>
+        <td><b>${escapeHtml(p.symbol)}</b></td>
+        <td style="color:${p.weight_pct >= 50 ? 'var(--red)' : (p.weight_pct >= 25 ? 'var(--yellow)' : 'var(--text)')};font-weight:${p.weight_pct >= 25 ? '700' : '400'}">${fmtNum(p.weight_pct, 1)}%</td>
+        <td>${fmtNum(p.quantity, 2)}</td>
+        <td>$${Number(p.market_value_usd || 0).toLocaleString('en-US', {minimumFractionDigits:2, maximumFractionDigits:2})}</td>
+        <td style="color:${pnlColor}">${pnl >= 0 ? '+$' : '-$'}${Math.abs(pnl).toFixed(2)} (${p.open_pnl_pct >= 0 ? '+' : ''}${fmtNum(p.open_pnl_pct, 1)}%)</td>
+        <td style="color:${ivColor}">${fmtPct(s.iv_30d, 1)}</td>
+        <td>${trBadge}</td>
+        <td>${typeof s.skew_25d === 'number' ? ((s.skew_25d >= 0 ? '+' : '') + (s.skew_25d * 100).toFixed(1) + '%') : '-'}</td>
+        <td>${k8Txt}</td>
+      </tr>`;
+    }
+    html += '</tbody></table></div>';
+  }
+
+  const bms = radar.benchmarks || {};
+  const bmKeys = Object.keys(bms);
+  if (bmKeys.length > 0) {
+    const bmParts = bmKeys.map(k => {
+      const b = bms[k] || {};
+      return `<b>${escapeHtml(k)}</b>: 30D IV ${fmtPct(b.iv_30d, 1)} / 期限比 ${fmtNum(b.term_ratio_30_90, 2)}`;
+    });
+    html += `<div style="margin-top:10px;font-size:12.5px;color:var(--muted);">大盘波动率基准：${bmParts.join(' &nbsp;|&nbsp; ')}</div>`;
+  }
+
+  const scens = radar.deconcentration_scenarios || [];
+  if (scens.length > 0) {
+    html += '<div class="scenario-box"><b>去集中度释放纯自有现金情景（纯算术参考，零融资，系统绝不自动下单）：</b>';
+    for (const sc of scens) {
+      const parts = (sc.targets || []).map(t =>
+        `降至 <b>${t.target_weight_pct}%</b> → 减约 ${fmtNum(t.trim_shares, 2)} 股，释放纯自有现金 <b>$${Number(t.freed_own_cash_usd).toLocaleString('en-US', {minimumFractionDigits:2, maximumFractionDigits:2})}</b>`
+      );
+      html += `<div style="margin-top:4px;">${escapeHtml(sc.symbol)}（当前 ${fmtNum(sc.current_weight_pct, 1)}%）：${parts.join('；')}</div>`;
+    }
+    html += '</div>';
+  }
+  box.innerHTML = html;
+}
+
+function renderH19Watchlist(wl, radar) {
+  const metaEl = document.getElementById('h19Meta');
+  const box = document.getElementById('h19Box');
+  if (!wl || !(wl.holdings || []).length) {
+    metaEl.textContent = '-';
+    box.innerHTML = '<div class="empty">尚未生成观察清单：请双击 生成H19选股清单.bat。</div>';
+    return;
+  }
+  metaEl.textContent = `${wl.as_of || '-'} · ${wl.n_eligible || 0}只打分`;
+  let html = '';
+  const heldSyms = ((radar && radar.positions) || []).map(p => p.symbol);
+  const ranks = wl.universe_ranks || {};
+  const heldRanks = heldSyms.filter(s => ranks[s]).map(s => ranks[s]).sort((a, b) => a.rank - b.rank);
+  if (heldRanks.length > 0) {
+    const chips = heldRanks.map(r => `<b>${escapeHtml(r.symbol)}</b> #${r.rank}/${r.total} (${r.score >= 0 ? '+' : ''}${fmtNum(r.score, 2)})`);
+    html += `<div class="alert-item alert-info" style="margin-bottom:10px;">你当前实盘持仓在 H19 体系排名：${chips.join(' · ')}</div>`;
+  }
+  html += '<div class="table-scroll"><table><thead><tr><th>#</th><th>标的</th><th>权重</th><th>综合分</th><th>质量</th><th>成长</th><th>动量</th><th>安全</th></tr></thead><tbody>';
+  for (const h of wl.holdings.slice(0, 15)) {
+    html += `<tr>
+      <td>${escapeHtml(h.rank)}</td>
+      <td><b>${escapeHtml(h.symbol)}</b></td>
+      <td>${fmtNum(h.weight_pct, 1)}%</td>
+      <td style="color:${h.score >= 0 ? 'var(--green)' : 'var(--red)'}">${h.score >= 0 ? '+' : ''}${fmtNum(h.score, 3)}</td>
+      <td>${fmtNum(h.quality, 2)}</td>
+      <td>${fmtNum(h.growth, 2)}</td>
+      <td>${fmtNum(h.momentum, 2)}</td>
+      <td>${fmtNum(h.safety, 2)}</td>
+    </tr>`;
+  }
+  html += '</tbody></table></div>';
+  html += `<div style="margin-top:8px;font-size:11.5px;color:var(--muted);">${escapeHtml(wl.note || '')}</div>`;
+  box.innerHTML = html;
+}
+
+function renderOptionsSnapshots(opt) {
+  const metaEl = document.getElementById('optMeta');
+  const box = document.getElementById('optBox');
+  if (!opt || !(opt.symbols || []).length) {
+    metaEl.textContent = '0 天';
+    box.innerHTML = '<div class="empty">尚未采集期权链快照：请每天收盘前双击 采集期权链.bat。</div>';
+    return;
+  }
+  metaEl.textContent = `已沉淀 ${opt.days_collected} 天 · 最新 ${opt.latest_date} · ${Number(opt.total_contracts || 0).toLocaleString('en-US')} 张合约`;
+  let html = '<div class="table-scroll"><table><thead><tr><th>标的</th><th>现价</th><th>30D IV</th><th>90D IV</th><th>期限比</th><th>25D偏度</th><th>合约数</th></tr></thead><tbody>';
+  for (const s of opt.symbols) {
+    const tr = s.term_ratio_30_90;
+    const trTxt = (typeof tr === 'number' && tr > 1.0)
+      ? `<span class="badge badge-red">${tr.toFixed(2)}</span>`
+      : fmtNum(tr, 2);
+    html += `<tr>
+      <td><b>${escapeHtml(s.symbol)}</b></td>
+      <td>${s.spot !== null && s.spot !== undefined ? '$' + fmtNum(s.spot, 2) : '-'}</td>
+      <td>${fmtPct(s.iv_30d, 1)}</td>
+      <td>${fmtPct(s.iv_90d, 1)}</td>
+      <td>${trTxt}</td>
+      <td>${typeof s.skew_25d === 'number' ? ((s.skew_25d >= 0 ? '+' : '') + (s.skew_25d * 100).toFixed(1) + '%') : '-'}</td>
+      <td>${escapeHtml(s.n_contracts)}</td>
+    </tr>`;
+  }
+  html += '</tbody></table></div>';
+  box.innerHTML = html;
 }
 
 async function refresh() {
@@ -317,6 +580,10 @@ async function refresh() {
       sigHtml += '</tbody></table>';
       document.getElementById('signalsBox').innerHTML = sigHtml;
     }
+
+    renderRiskRadar(d.risk_radar);
+    renderH19Watchlist(d.h19_watchlist, d.risk_radar);
+    renderOptionsSnapshots(d.options_snapshots);
 
     const events = (d.events || []).slice().reverse();
     if (events.length === 0) {

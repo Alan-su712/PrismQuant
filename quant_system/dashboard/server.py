@@ -14,17 +14,73 @@ from quant_system.engine.journal import Journal
 from quant_system.engine.paper_validation import paper_progress
 from quant_system.engine.runner import disable_kill_switch, enable_kill_switch, is_kill_switch_active
 from quant_system.paths import (
+    H19_WATCHLIST_PATH,
     KILL_SWITCH_PATH,
     LIVE_LEDGER_PATH,
     LOGS_DIR,
+    OPTIONS_SNAPSHOTS_DIR,
     PAPER_LEDGER_PATH,
     PAPER_VALIDATION_PATH,
+    RISK_RADAR_PATH,
     STATUS_PATH,
 )
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8770
 HTML_PATH = Path(__file__).resolve().with_name("index.html")
+_OPTIONS_SUMMARY_CACHE: dict[tuple, dict] = {}
+
+
+def _latest_options_summary(options_dir: Path) -> dict | None:
+    """纯本地读取期权链快照目录摘要（按文件时间戳缓存，不联网、不拖慢 5 秒轮询）。"""
+    if not options_dir.is_dir():
+        return None
+    day_dirs = sorted(
+        d for d in options_dir.iterdir()
+        if d.is_dir() and len(d.name) == 10 and d.name[4] == "-" and d.name[7] == "-"
+    )
+    if not day_dirs:
+        return None
+    latest_dir = day_dirs[-1]
+    parquets = sorted(latest_dir.glob("*.parquet"))
+    sig = (str(options_dir), len(day_dirs), latest_dir.name, tuple((p.name, p.stat().st_mtime_ns) for p in parquets))
+    cached = _OPTIONS_SUMMARY_CACHE.get(sig)
+    if cached is not None:
+        return cached
+
+    import math
+    import pandas as pd
+    from quant_system.options.schwab_chain import summarize_surface
+
+    rows: list[dict] = []
+    total_contracts = 0
+    for pq in parquets:
+        try:
+            df = pd.read_parquet(pq)
+            surf = summarize_surface(df)
+            total_contracts += int(surf.n_contracts)
+            spot = surf.underlying_price
+            rows.append({
+                "symbol": surf.symbol or pq.stem.upper(),
+                "spot": round(float(spot), 2) if (spot is not None and math.isfinite(float(spot))) else None,
+                "iv_30d": round(float(surf.iv_30d), 4) if surf.iv_30d is not None else None,
+                "iv_90d": round(float(surf.iv_90d), 4) if surf.iv_90d is not None else None,
+                "term_ratio_30_90": round(float(surf.term_ratio_30_90), 4) if surf.term_ratio_30_90 is not None else None,
+                "skew_25d": round(float(surf.skew_25d), 4) if surf.skew_25d is not None else None,
+                "n_contracts": int(surf.n_contracts),
+            })
+        except Exception:  # noqa: BLE001
+            continue
+    summary = {
+        "days_collected": len(day_dirs),
+        "latest_date": latest_dir.name,
+        "symbol_count": len(rows),
+        "total_contracts": total_contracts,
+        "symbols": rows,
+    }
+    _OPTIONS_SUMMARY_CACHE.clear()
+    _OPTIONS_SUMMARY_CACHE[sig] = summary
+    return summary
 
 
 def _read_json(path: Path) -> dict | None:
@@ -62,6 +118,9 @@ def build_status_payload(
     validation_path: Path | None = None,
     kill_switch_path: Path | None = None,
     logs_dir: Path | None = None,
+    risk_radar_path: Path | None = None,
+    h19_watchlist_path: Path | None = None,
+    options_snapshots_dir: Path | None = None,
 ) -> dict:
     journal = Journal(logs_dir or LOGS_DIR)
     return {
@@ -76,6 +135,9 @@ def build_status_payload(
         "paper_validation": _read_json(Path(validation_path or PAPER_VALIDATION_PATH)),
         "kill_switch": is_kill_switch_active(kill_switch_path or KILL_SWITCH_PATH),
         "events": journal.recent_events(limit=50),
+        "risk_radar": _read_json(Path(risk_radar_path or RISK_RADAR_PATH)),
+        "h19_watchlist": _read_json(Path(h19_watchlist_path or H19_WATCHLIST_PATH)),
+        "options_snapshots": _latest_options_summary(Path(options_snapshots_dir or OPTIONS_SNAPSHOTS_DIR)),
     }
 
 
@@ -103,6 +165,10 @@ class DashboardServer(ThreadingHTTPServer):
         validation_path: Path | None = None,
         kill_switch_path: Path | None = None,
         logs_dir: Path | None = None,
+        risk_radar_path: Path | None = None,
+        h19_watchlist_path: Path | None = None,
+        options_snapshots_dir: Path | None = None,
+        radar_refresher=None,
     ) -> None:
         self.csrf_token = secrets.token_urlsafe(24)
         self.status_path = Path(status_path or STATUS_PATH)
@@ -111,6 +177,10 @@ class DashboardServer(ThreadingHTTPServer):
         self.validation_path = Path(validation_path or PAPER_VALIDATION_PATH)
         self.kill_switch_path = Path(kill_switch_path or KILL_SWITCH_PATH)
         self.logs_dir = Path(logs_dir or LOGS_DIR)
+        self.risk_radar_path = Path(risk_radar_path or RISK_RADAR_PATH)
+        self.h19_watchlist_path = Path(h19_watchlist_path or H19_WATCHLIST_PATH)
+        self.options_snapshots_dir = Path(options_snapshots_dir or OPTIONS_SNAPSHOTS_DIR)
+        self.radar_refresher = radar_refresher
         super().__init__(server_address, _Handler)
 
 
@@ -153,6 +223,9 @@ class _Handler(BaseHTTPRequestHandler):
                 validation_path=srv.validation_path,
                 kill_switch_path=srv.kill_switch_path,
                 logs_dir=srv.logs_dir,
+                risk_radar_path=srv.risk_radar_path,
+                h19_watchlist_path=srv.h19_watchlist_path,
+                options_snapshots_dir=srv.options_snapshots_dir,
             )
             self._send_json(payload, 200)
             return
@@ -161,7 +234,7 @@ class _Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         path = urlparse(self.path).path
         srv: DashboardServer = self.server  # type: ignore[assignment]
-        if path not in {"/api/kill", "/api/resume"}:
+        if path not in {"/api/kill", "/api/resume", "/api/refresh-radar"}:
             self._send_json({"error": "未找到接口"}, 404)
             return
 
@@ -179,8 +252,24 @@ class _Handler(BaseHTTPRequestHandler):
             enable_kill_switch("网页看板手动触发紧急停止", path=srv.kill_switch_path)
             self._send_json({"ok": True, "kill_switch": True}, 200)
             return
-        disable_kill_switch(path=srv.kill_switch_path)
-        self._send_json({"ok": True, "kill_switch": False}, 200)
+        if path == "/api/resume":
+            disable_kill_switch(path=srv.kill_switch_path)
+            self._send_json({"ok": True, "kill_switch": False}, 200)
+            return
+
+        # /api/refresh-radar: 100% 只读刷新实盘持仓风控雷达（零下单、零 DeepSeek 费用）
+        try:
+            if srv.radar_refresher is not None:
+                report = srv.radar_refresher()
+            else:
+                from quant_system.risk_radar import build_risk_radar_report
+
+                report = build_risk_radar_report(
+                    include_8k=True, use_deepseek=False, save_path=srv.risk_radar_path
+                )
+            self._send_json({"ok": True, "risk_radar": report}, 200)
+        except Exception as err:  # noqa: BLE001
+            self._send_json({"ok": False, "error": f"刷新风控雷达失败：{type(err).__name__}: {err}"}, 500)
 
 
 def create_server(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT, **kwargs) -> DashboardServer:

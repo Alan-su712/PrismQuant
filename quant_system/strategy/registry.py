@@ -6,6 +6,10 @@ from dataclasses import dataclass
 from typing import Callable
 
 from quant_system.strategy.baa_canary import BAA_G4_UNIVERSE, compute_baa_weights_from_bars
+from quant_system.strategy.causal_leader_80_20 import (
+    CAUSAL_LEADER_UNIVERSE,
+    compute_causal_leader_weights_from_bars,
+)
 from quant_system.strategy.core_satellite_etf import (
     CORE_SATELLITE_UNIVERSE,
     compute_core_satellite_weights_from_bars,
@@ -81,6 +85,11 @@ def _prior_ml_etf_target(bars: dict, held: list[str]) -> dict[str, float]:
     return weights
 
 
+def _causal_leader_target(bars: dict, held: list[str]) -> dict[str, float]:
+    weights, _info = compute_causal_leader_weights_from_bars(bars, held)
+    return weights
+
+
 STRATEGY_REGISTRY: dict[str, StrategySpec] = {
     "core_index": StrategySpec(
         name="core_index",
@@ -95,6 +104,20 @@ STRATEGY_REGISTRY: dict[str, StrategySpec] = {
         research_id="default",
         paper_only=False,
         target_fn=None,
+    ),
+    "causal_leader_80_20": StrategySpec(
+        name="causal_leader_80_20",
+        label_cn="因果龙头 80/20 SPY/QQQ+SHY（前向模拟观察）",
+        universe=CAUSAL_LEADER_UNIVERSE,
+        max_positions=2,
+        max_position_pct=0.85,
+        defensive_symbol="SHY",
+        intraday_stop_loss_pct=0.08,
+        history_days=430,
+        validated=False,
+        research_id="H35-obs",
+        paper_only=True,
+        target_fn=_causal_leader_target,
     ),
     "ml_etf_allocator": StrategySpec(
         name="ml_etf_allocator",
