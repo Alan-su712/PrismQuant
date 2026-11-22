@@ -179,9 +179,8 @@ def simulate_leaps_regime(
             if pos is None:
                 exp_target = dates_py[d] + timedelta(days=target_dte)
                 exp_idx = int(np.searchsorted(vm.dates.values, np.datetime64(exp_target), side="left"))
-                if exp_idx >= len(vm.dates):
-                    exp_idx = len(vm.dates) - 1
-                actual_dte = max(30, (dates_py[exp_idx] - dates_py[d]).days)
+                exp_date = dates_py[exp_idx] if exp_idx < len(vm.dates) else exp_target
+                actual_dte = max(30, (exp_date - dates_py[d]).days)
                 t_yr = actual_dte / 365.0
                 atm = term_structure_iv(vix_dec, vix3m_dec, t_yr)
                 ks = find_call_strike_by_delta(
@@ -199,7 +198,7 @@ def simulate_leaps_regime(
                         cash_usd -= qty * cost_per_contract
                         total_fees += qty * fee_per_contract
                         n_trades += 1
-                        pos = _LeapsPos(strike=ks, qty=qty, expiry_idx=exp_idx, expiry_date=dates_py[exp_idx])
+                        pos = _LeapsPos(strike=ks, qty=qty, expiry_idx=exp_idx, expiry_date=exp_date)
                         mid_px, cur_delta = c_mid, c_delta
             else:
                 # Adjust quantity ONLY if effective delta drifted outside band
