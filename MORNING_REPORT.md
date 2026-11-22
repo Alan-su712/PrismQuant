@@ -75,9 +75,11 @@
 
 ---
 
-# 十五项严格研究汇总（H1–H15，含四轮严格因果机器学习；2010–2024，每边 5bps、t+1 成交，未碰 holdout）
+# 二十一项严格研究汇总（H1–H21，含 7 轮严格因果机器学习；2010–2024，每边 5bps、t+1 成交，未碰 holdout）
 
-你要求继续迭代模型、更新策略库并不断训练后，我又追加了四轮严格因果滚动机器学习模型（H12–H15：2002 年起清洗历史、所有预测 `label_end_idx <= t`、零未来函数、不调参、不碰 2025 年后封存数据）。**结果：十五项全部没有通过验收，ML 模型同样未能战胜 SPY。**
+你要求继续深挖并追问选股池是不是纳斯达克几百只股票后，我先把选股池事实说透，再连续完成了 H16–H21 六轮全新结构（超大盘 Top-100、26 特征基本面+价量衰减 ML、极端五分位二分类 ML、零拟合四柱学术因子、核心-卫星 ETF、先验锚定 31-ETF ML）。**结果：21 项全部未通过 6 项门槛验收；最强的 H19（零拟合四柱因子）跑出 14.47%、夏普 0.867、p=0.004，通过 2/6，彻底碾压了全部 7 轮拟合 ML。**
+
+> **回答选股池问题**：H1–H21 的个股策略全部运行在**点时标普 500（PIT S&P 500，1,707 只历史股票含破产/退市，每日约 500 只活跃股，其中约 173 只当前在纳斯达克挂牌）**，不是纳斯达克全市场。本地 `schwab_all_stocks` 虽有 3,245 只纳斯达克股票，但只含 2016–2024 当前存活股、缺失全部退市破产股，直接回测会制造严重幸存者偏差，所以绝不拿来充数。
 
 | 策略 | 年化 | 夏普 | 最大回撤 | 随机检验 p | 通过条数 |
 |---|---:|---:|---:|---:|---:|
@@ -96,10 +98,16 @@
 | H13 ML 梯度提升树 HGBDT（20特征/1M） | 9.69% | 0.534 | −41.8% | 0.948（OOS IC +0.0025） | 0/6 |
 | H14 ML 三模型集成（Ridge+HGBDT+ET，3M） | 9.86% | 0.590 | −39.0% | 0.814（3M IC +0.0078） | 0/6 |
 | H15 ML 23只ETF元配置器（逆波动率） | 11.06% | 0.705 | −35.4% | 0.383（OOS IC −0.0135） | 0/6 |
+| H16 超大盘 Top-100 集中趋势 | 11.55% | 0.751 | −28.3% | 0.311（校正后 1.000） | 0/6 |
+| H17 ML 26特征基本面+价量衰减 | 12.76% | 0.668 | −36.6% | 0.415（3M IC −0.0086） | 0/6 |
+| H18 ML 极端五分位二分类（3M） | 10.70% | 0.596 | −34.0% | 0.673（AUC 0.5000） | 0/6 |
+| **H19 四柱学术因子综合（零拟合）** | **14.47%** | **0.867** | **−35.1%** | **0.004**（校正 0.076） | **2/6** |
+| H20 核心-卫星机制自适应 ETF | 10.31% | 0.590 | −33.5% | 0.479（校正后 1.000） | 0/6 |
+| H21 ML 先验锚定残差（31-ETF） | 9.39% | 0.574 | −33.8% | 0.944（IC +0.0025 vs 先验 +0.0259） | 0/6 |
 | **SPY 买入持有** | **13.80%** | **0.844** | −33.7% | — | — |
 | QQQ 买入持有（事后参考，不是策略） | 18.55% | 0.936 | −35.1% | — | — |
 
-策略库总览见 [STRATEGY_LIBRARY.md](file:///F:/AI%20Quant/docs/research/STRATEGY_LIBRARY.md)，新增 ML 报告见 [H12](file:///F:/AI%20Quant/docs/research/H12_report.md)、[H13](file:///F:/AI%20Quant/docs/research/H13_report.md)、[H14](file:///F:/AI%20Quant/docs/research/H14_report.md)、[H15](file:///F:/AI%20Quant/docs/research/H15_report.md)，总台账见 [RESEARCH_STATUS.md](file:///F:/AI%20Quant/docs/research/RESEARCH_STATUS.md)。
+策略库总览见 [STRATEGY_LIBRARY.md](file:///F:/AI%20Quant/docs/research/STRATEGY_LIBRARY.md)，最新报告见 [H16](file:///F:/AI%20Quant/docs/research/H16_report.md)–[H21](file:///F:/AI%20Quant/docs/research/H21_report.md)（重点看 [H19](file:///F:/AI%20Quant/docs/research/H19_report.md)），总台账见 [RESEARCH_STATUS.md](file:///F:/AI%20Quant/docs/research/RESEARCH_STATUS.md)。
 
 ## 为什么没跑赢（直说）
 
@@ -117,8 +125,8 @@
 
 ## 现在的状态
 
-- 研究预算 **0 个**（`research/trial_counter.txt` = 7894），2025 年及以后的 `holdout/` 数据从未被打开。预算数字只有你能改。
-- **统一策略库已升级**：`quant_system/strategy/registry.py` 统一管理 7 种可切换策略与 H1–H15 全部只读回测（`backtest --mode h15|...|h1`）。可选模式（除默认 `core_index` 外均未通过验收，只做模拟观察）：`ml_etf_allocator`（H15）、`us_industry_momentum`（H9）、`baa_canary`（H5）、`us_vol_managed_core`（H7）、`etf_dual_momentum`（H2）、`intraday`。用法：`启动模拟盘.bat` 默认就是 `core_index`；想试别的，命令行加 `--strategy 名称`。
+- 研究预算 **0 个**（`research/trial_counter.txt` = 7918），2025 年及以后的 `holdout/` 数据从未被打开。预算数字只有你能改。
+- **统一策略库已升级（H1–H21）**：`quant_system/strategy/registry.py` 统一管理 9 种可切换策略与 H1–H21 全部只读回测（`backtest --mode h21|...|h1`）。可选模式（除默认 `core_index` 外均未通过验收，只做模拟观察）：`core_satellite_etf`（H20）、`prior_ml_etf`（H21）、`ml_etf_allocator`（H15）、`us_industry_momentum`（H9）、`baa_canary`（H5）、`us_vol_managed_core`（H7）、`etf_dual_momentum`（H2）、`intraday`。用法：`启动模拟盘.bat` 默认就是 `core_index`；想试别的，命令行加 `--strategy 名称`。
 - 线上默认策略**不变**：核心指数 SPY 50% + QQQ 50% 持有，每 60 秒盯盘，−8% 硬止损，DeepSeek 风险红黄绿灯，\$100 硬上限。它没有被"验证"能跑赢任何东西，但它至少等于买入持有，不会比大盘更差。
 - 周一开盘前清单：① 双击 `系统体检.bat` ② 双击 `启动模拟盘.bat` ③ 双击 `打开看板.bat`。
 - 本周日程：11-26（周四）感恩节休市；11-27（周五）半日市；从周一 11-23 启动，第 5 个交易日是 11-30。
