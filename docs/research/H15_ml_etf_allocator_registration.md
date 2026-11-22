@@ -43,3 +43,12 @@
 ## 运行记录
 
 运行结束后才填写。
+
+- 运行日期：2026-11-22
+- 代码位置：`quant_system/backtest/ml_etf_allocator_audit.py` 与 `quant_system/strategy/ml_etf_allocator.py`，运行前已提交冻结；运行命令 `python -m quant_system.backtest.ml_etf_allocator_audit --record`，只运行了这一次，没有改过任何参数。
+- 实际试验次数：4（主结果 1 + 观察项 3），台账计数 7890 → 7894。
+- 样本外 Rank IC：-0.0135（ICIR -0.048）
+- 结果文件：`docs/research/H15_report.md`、`.runtime/quant_system/backtest/h15_audit_result.json`
+- 是否使用 holdout：否
+- 判定：**拒绝**（0/6）。(a) 未通过：策略 11.06% / SPY 13.80% / PIT等权 12.28%；(b) 未通过：策略 0.705 / SPY 0.844；(c) 未通过：2010–2019: 策略 年化12.81%/夏普0.92 vs SPY 年化13.46%/夏普0.93；2020–2024: 策略 年化7.66%/夏普0.45 vs SPY 年化14.49%/夏普0.75；(d) 未通过：主结果超额 -2.74% / t+2超额 -2.67%；(e) 未通过：p=0.383（随机夏普均值 0.676，95分位 0.851）；(f) 未通过：策略 9.30% / SPY 13.79%
+
