@@ -24,6 +24,7 @@ def _qrow(end: date, filed: date, val: float, days: int = 90) -> dict:
 
 def _series_with_future():
     ni = [
+        {"start": None, "end": date(2020, 3, 31), "filed": date(2020, 5, 1), "value": 1.0, "days": 0, "form": "10-Q"},
         _qrow(date(2019, 3, 31), date(2019, 5, 1), 100.0),
         _qrow(date(2019, 6, 30), date(2019, 8, 1), 100.0),
         _qrow(date(2019, 9, 30), date(2019, 11, 1), 100.0),
@@ -50,7 +51,7 @@ def test_accounting_pit_zero_lookahead():
 
     # 去年同期为负时（比如 -50 -> +20），按总资产标准化依然有效且为 +0.07
     ser2 = _series_with_future()
-    ser2["net_income"][0]["value"] = -50.0
+    ser2["net_income"][1]["value"] = -50.0
     m2 = extract_pit_pead_metrics(ser2, date(2020, 6, 30), P)
     assert m2 is not None and abs(m2["sue_q"] - 0.20) < 1e-12  # (150 - (-50)) / 1000
 
