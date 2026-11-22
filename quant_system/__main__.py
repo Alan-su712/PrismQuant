@@ -184,12 +184,24 @@ def main(argv: list[str] | None = None) -> int:
     p_bt.add_argument(
         "--mode",
         choices=list(AUDIT_REGISTRY.keys()) + ["intraday"],
-        default="h27",
+        default="h31",
     )
     sub.add_parser("validate-paper", help="检验是否满足 7 天模拟盘验收标准")
     sub.add_parser("connect", help="重新授权嘉信 OAuth（打开浏览器完成登录）")
     sub.add_parser("smoke", help="只读查询一次 SPY 报价检查令牌是否有效")
     sub.add_parser("health", help="上线前只读体检（嘉信、DeepSeek、新闻、交易时间）")
+
+    p_opt = sub.add_parser("collect-options", help="只读采集嘉信实时期权链快照并计算波动率曲面与限定风险价差")
+    p_opt.add_argument("--symbols", nargs="+", default=None, help="标的列表（默认 SPY/QQQ/IWM 及核心科技股）")
+    p_opt.add_argument("--strikes", type=int, default=24, help="每个到期日采集行权价数量")
+
+    p_8k = sub.add_parser("scan-8k", help="只读扫描 SEC EDGAR 最新 8-K 重大公告（可选 DeepSeek 结构化解读）")
+    p_8k.add_argument("--symbols", nargs="+", default=["SPY", "MU", "NVDA", "GOOGL", "AVGO"], help="美股代码列表")
+    p_8k.add_argument("--deepseek", action="store_true", help="调用 DeepSeek 生成结构化风险灯与指引评估（消耗极少额度）")
+
+    p_popt = sub.add_parser("paper-options", help="运行一次限定风险期权模拟盘检查（零融资、绝不实盘下单）")
+    p_popt.add_argument("--symbol", default="SPY", help="期权标的（默认 SPY）")
+    p_popt.add_argument("--capital", type=float, default=2000.0, help="模拟盘初始自有现金（美元，默认 2000）")
 
     args = parser.parse_args(argv)
     cmd = args.command
@@ -237,6 +249,64 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_smoke()
     if cmd == "health":
         return cmd_health()
+    if cmd == "collect-options":
+        from quant_system.options.schwab_chain import DEFAULT_OPTION_WATCHLIST, collect_live_option_snapshots
+
+        syms = args.symbols or list(DEFAULT_OPTION_WATCHLIST)
+        snaps = collect_live_option_snapshots(syms, strike_count=args.strikes)
+        print(json.dumps(snaps, ensure_ascii=False, indent=2))
+        return 0
+    if cmd == "scan-8k":
+        from quant_system.altdata.sec_8k_reader import scan_8k_events
+
+        res = scan_8k_events(args.symbols, use_deepseek=bool(args.deepseek))
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0
+    if cmd == "paper-options":
+        from quant_system.options.paper_options import OptionsPaperBroker
+        from quant_system.options.schwab_chain import (
+            collect_live_option_snapshots,
+            scan_put_credit_spreads,
+            summarize_surface,
+        )
+        from quant_system.paths import PAPER_DIR
+
+        snaps = collect_live_option_snapshots([args.symbol], strike_count=24)
+        s0 = snaps[0] if snaps else {}
+        ledger = PAPER_DIR / "options_ledger.json"
+        broker = OptionsPaperBroker(ledger, initial_cash_usd=float(args.capital))
+        term = s0.get("term_ratio_30_90")
+        top_sp = s0.get("top_spread")
+        action = "观望（期限结构倒挂/数据不足）"
+        if not broker.open_spreads and term is not None and term < 1.0 and top_sp:
+            max_risk = float(broker.free_cash_usd) * 0.25
+            if float(top_sp["max_loss_usd"]) <= max_risk:
+                sp = broker.open_put_credit_spread(
+                    symbol=top_sp["symbol"],
+                    expiration=top_sp["expiration"],
+                    short_strike=float(top_sp["short_strike"]),
+                    long_strike=float(top_sp["long_strike"]),
+                    qty=1,
+                    net_credit_per_share=float(top_sp["net_credit_nat"]),
+                )
+                broker.save()
+                action = f"模拟开仓 1 张限定风险看跌信用价差 {sp.short_strike}/{sp.long_strike} ({sp.expiration})"
+            else:
+                action = f"观望（单张最大亏损 ${top_sp['max_loss_usd']:.0f} 超出 25% 风险预算 ${max_risk:.0f}）"
+        elif broker.open_spreads:
+            action = f"已有 {len(broker.open_spreads)} 笔未平仓模拟价差，维持监控"
+        out = {
+            "symbol": args.symbol.upper(),
+            "term_ratio_30_90": term,
+            "iv_30d": s0.get("iv_30d"),
+            "skew_25d": s0.get("skew_25d"),
+            "action": action,
+            "free_cash_usd": broker.free_cash_usd,
+            "locked_collateral_usd": broker.locked_collateral_usd,
+            "open_spreads": len(broker.open_spreads),
+        }
+        print(json.dumps(out, ensure_ascii=False, indent=2))
+        return 0
     return 2
 
 

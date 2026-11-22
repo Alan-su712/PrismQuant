@@ -1,4 +1,4 @@
-"""AI Quant 2.0 统一策略库注册表（在线模拟盘模式与 H1–H27 严格回测索引）。"""
+"""AI Quant 2.0 统一策略库注册表（在线模拟盘模式与 H1–H31 严格回测索引）。"""
 
 from __future__ import annotations
 
@@ -211,6 +211,10 @@ STRATEGY_REGISTRY: dict[str, StrategySpec] = {
 }
 
 AUDIT_REGISTRY: dict[str, str] = {
+    "h31": "quant_system.backtest.pit_qgm_form4_fusion_audit",
+    "h30": "quant_system.backtest.pit_sec_form4_insider_audit",
+    "h29": "quant_system.backtest.options_core_vrp_overlay_audit",
+    "h28": "quant_system.backtest.options_vrp_put_spread_audit",
     "h27": "quant_system.backtest.pit_qvm_credit_overlay_audit",
     "h26": "quant_system.backtest.all_us_stocks_ml_audit",
     "h25": "quant_system.backtest.all_us_stocks_trend_audit",
