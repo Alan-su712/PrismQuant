@@ -12,18 +12,16 @@ from quant_system.calendar import ET, is_trading_day
 from quant_system.paths import LOGS_DIR, PAPER_LEDGER_PATH, PAPER_VALIDATION_PATH
 
 
-def validate_paper(
+def paper_progress(
     *,
     logs_dir: Path | None = None,
     ledger_path: Path | None = None,
-    output_path: Path | None = None,
     min_calendar_days: int = 7,
     min_trading_days: int = 5,
 ) -> dict:
-    """校验模拟盘是否已满足至少 7 个日历日、5 个交易日且账本/日志一致。"""
+    """只读检查模拟盘进度：绝不写入 paper_validation.json。"""
     logs_root = Path(logs_dir or LOGS_DIR)
     ledger_file = Path(ledger_path or PAPER_LEDGER_PATH)
-    out_file = Path(output_path or PAPER_VALIDATION_PATH)
     reasons: list[str] = []
 
     calendar_days: set[date] = set()
@@ -65,7 +63,8 @@ def validate_paper(
                     day = dt.date()
                     calendar_days.add(day)
                     heartbeat_days.add(day)
-                    if is_trading_day(day):
+                    # 交易日只认盘中的 loop（证明真的在开盘时间跑过策略），盘外心跳不算
+                    if ev == "loop" and is_trading_day(day):
                         trading_days.add(day)
 
     if len(calendar_days) < min_calendar_days:
@@ -128,13 +127,38 @@ def validate_paper(
                     if abs(qty - actual_pos[sym]) > 1e-3:
                         reasons.append(f"{sym} 持仓数量复算不一致：{qty} vs {actual_pos[sym]}")
 
-    result = {
-        "pass": len(reasons) == 0,
-        "checked_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+    return {
+        "ready": len(reasons) == 0,
         "calendar_days": len(calendar_days),
+        "min_calendar_days": min_calendar_days,
         "trading_days": len(trading_days),
+        "min_trading_days": min_trading_days,
         "crashes": crashes,
         "reasons": reasons,
+    }
+
+
+def validate_paper(
+    *,
+    logs_dir: Path | None = None,
+    ledger_path: Path | None = None,
+    output_path: Path | None = None,
+    min_calendar_days: int = 7,
+    min_trading_days: int = 5,
+) -> dict:
+    """校验模拟盘是否已满足至少 7 个日历日、5 个交易日且账本/日志一致，并保存结论。"""
+    out_file = Path(output_path or PAPER_VALIDATION_PATH)
+    prog = paper_progress(
+        logs_dir=logs_dir, ledger_path=ledger_path,
+        min_calendar_days=min_calendar_days, min_trading_days=min_trading_days,
+    )
+    result = {
+        "pass": prog["ready"],
+        "checked_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+        "calendar_days": prog["calendar_days"],
+        "trading_days": prog["trading_days"],
+        "crashes": prog["crashes"],
+        "reasons": prog["reasons"],
     }
     out_file.parent.mkdir(parents=True, exist_ok=True)
     tmp: Path | None = None

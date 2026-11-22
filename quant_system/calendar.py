@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 ET = ZoneInfo("America/New_York")
+BJ = ZoneInfo("Asia/Shanghai")
 MARKET_OPEN = time(9, 30)
 REGULAR_CLOSE = time(16, 0)
 EARLY_CLOSE = time(13, 0)
@@ -125,3 +126,40 @@ def effective_flatten_time(day: date, default_flatten_et: str = "15:55") -> date
     configured = datetime.combine(day, time(hour, minute), tzinfo=ET)
     halfday_cap = close_dt - timedelta(minutes=5)
     return min(configured, halfday_cap)
+
+
+def next_session_info(now: datetime | None = None) -> dict:
+    """当前/下一个常规时段（美东与北京时间）及未来 7 天内的休市、半日市提醒。"""
+    ref = to_et(now) if now is not None else datetime.now(timezone.utc).astimezone(ET)
+    bounds = session_bounds(ref.date())
+    open_now = is_regular_session(ref)
+    if bounds is not None and ref < bounds[1]:
+        start_dt, end_dt = bounds
+    else:
+        day = ref.date()
+        found = None
+        for _ in range(14):
+            day += timedelta(days=1)
+            found = session_bounds(day)
+            if found is not None:
+                break
+        start_dt, end_dt = found  # type: ignore[misc]
+    alerts: list[str] = []
+    for offset in range(0, 8):
+        day = ref.date() + timedelta(days=offset)
+        if day.weekday() >= 5:
+            continue
+        if day in (nyse_holidays(day.year) | nyse_holidays(day.year + 1)):
+            alerts.append(f"{day.isoformat()} 为美股法定休市日")
+        elif is_early_close_day(day):
+            alerts.append(f"{day.isoformat()} 为半日市（美东 13:00 收盘）")
+    return {
+        "now_et": ref.strftime("%Y-%m-%d %H:%M:%S"),
+        "now_bj": ref.astimezone(BJ).strftime("%Y-%m-%d %H:%M:%S"),
+        "session_open": bool(open_now),
+        "current_or_next_open_et": start_dt.strftime("%Y-%m-%d %H:%M"),
+        "current_or_next_open_bj": start_dt.astimezone(BJ).strftime("%Y-%m-%d %H:%M"),
+        "current_or_next_close_et": end_dt.strftime("%Y-%m-%d %H:%M"),
+        "current_or_next_close_bj": end_dt.astimezone(BJ).strftime("%Y-%m-%d %H:%M"),
+        "upcoming_alerts": alerts,
+    }

@@ -9,7 +9,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
 
+from quant_system.calendar import next_session_info
 from quant_system.engine.journal import Journal
+from quant_system.engine.paper_validation import paper_progress
 from quant_system.engine.runner import disable_kill_switch, enable_kill_switch, is_kill_switch_active
 from quant_system.paths import (
     KILL_SWITCH_PATH,
@@ -35,6 +37,23 @@ def _read_json(path: Path) -> dict | None:
         return None
 
 
+def _system_info() -> dict:
+    """纯本机检查，不联网、不花钱。"""
+    try:
+        from quant_system.broker import schwab_oauth
+
+        schwab_ready = bool(schwab_oauth.ready())
+    except Exception:  # noqa: BLE001
+        schwab_ready = False
+    try:
+        from quant_system.secrets_store import has_secret
+
+        deepseek = bool(has_secret("deepseek_api_key", env_var="DEEPSEEK_API_KEY"))
+    except Exception:  # noqa: BLE001
+        deepseek = False
+    return {"schwab_ready": schwab_ready, "deepseek_configured": deepseek, "session_info": next_session_info()}
+
+
 def build_status_payload(
     *,
     status_path: Path | None = None,
@@ -46,6 +65,11 @@ def build_status_payload(
 ) -> dict:
     journal = Journal(logs_dir or LOGS_DIR)
     return {
+        "paper_progress": paper_progress(
+            logs_dir=logs_dir or LOGS_DIR,
+            ledger_path=paper_ledger_path or PAPER_LEDGER_PATH,
+        ),
+        "system": _system_info(),
         "status": _read_json(Path(status_path or STATUS_PATH)),
         "paper_ledger": _read_json(Path(paper_ledger_path or PAPER_LEDGER_PATH)),
         "live_ledger": _read_json(Path(live_ledger_path or LIVE_LEDGER_PATH)),

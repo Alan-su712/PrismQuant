@@ -88,7 +88,9 @@ class SchwabClient:
         *,
         rate_limiter: RateLimiter | None = None,
         clock: Callable[[], datetime] | None = None,
+        sleep_fn: Callable[[float], None] | None = None,
     ) -> None:
+        self._sleep = sleep_fn or time.sleep
         self._client_factory = client_factory
         self._limiter = rate_limiter or RateLimiter(max_per_second=2.0)
         self._clock = clock or (lambda: datetime.now(timezone.utc))
@@ -103,7 +105,20 @@ class SchwabClient:
         except Exception as error:
             raise BrokerError("auth", f"嘉信客户端未就绪：{error}") from None
 
-    def _call(self, action: str, fn, *args, **kwargs):
+    def _call(self, action: str, fn, *args, idempotent: bool = False, **kwargs):
+        """只有只读（idempotent）调用才会在网络类错误时重试；下单/撤单绝不重试。"""
+        attempts = 3 if idempotent else 1
+        delays = (0.5, 1.5)
+        for attempt in range(attempts):
+            try:
+                return self._call_once(action, fn, *args, **kwargs)
+            except BrokerError as error:
+                if error.category != "network" or attempt >= attempts - 1:
+                    raise
+                self._sleep(delays[attempt])
+        raise BrokerError("network", f"嘉信{action}重试耗尽")  # pragma: no cover
+
+    def _call_once(self, action: str, fn, *args, **kwargs):
         self._limiter.acquire()
         try:
             response = fn(*args, **kwargs)
@@ -142,7 +157,7 @@ class SchwabClient:
         if not wanted:
             return {}
         client = self._client()
-        resp = self._call("读取实时报价", client.get_quotes, wanted)
+        resp = self._call("读取实时报价", client.get_quotes, wanted, idempotent=True)
         payload = self._json(resp, "读取实时报价")
         if not isinstance(payload, dict):
             raise BrokerError("other", "嘉信报价返回结构无效")
@@ -173,6 +188,7 @@ class SchwabClient:
             start_datetime=start,
             end_datetime=end,
             need_extended_hours_data=False,
+            idempotent=True,
         )
         payload = self._json(resp, f"读取 {sym} 分钟线")
         if not isinstance(payload, dict):
@@ -194,8 +210,20 @@ class SchwabClient:
         bars.sort(key=lambda b: b.timestamp)
         return bars
 
-    def daily_bars(self, symbol: str, start: datetime, end: datetime) -> list[Bar]:
+    def daily_bars(
+        self,
+        symbol: str,
+        start: datetime | None = None,
+        end: datetime | None = None,
+        *,
+        days: int = 400,
+    ) -> list[Bar]:
+        """读取已提供区间的日线（不含盘前盘后）；未给区间时回看 days 天。"""
         sym = symbol.strip().upper()
+        if end is None:
+            end = self._clock()
+        if start is None:
+            start = end - timedelta(days=max(30, int(days)))
         client = self._client()
         resp = self._call(
             f"读取 {sym} 日线",
@@ -204,6 +232,7 @@ class SchwabClient:
             start_datetime=start,
             end_datetime=end,
             need_extended_hours_data=False,
+            idempotent=True,
         )
         payload = self._json(resp, f"读取 {sym} 日线")
         if not isinstance(payload, dict):
@@ -226,7 +255,7 @@ class SchwabClient:
 
     def single_account_hash(self) -> str:
         client = self._client()
-        resp = self._call("读取账户列表", client.get_account_numbers)
+        resp = self._call("读取账户列表", client.get_account_numbers, idempotent=True)
         rows = self._json(resp, "读取账户列表")
         if not isinstance(rows, list) or len(rows) != 1:
             count = len(rows) if isinstance(rows, list) else 0
@@ -239,7 +268,7 @@ class SchwabClient:
     def account_snapshot(self, account_hash: str | None = None) -> tuple[str, float, dict[str, Position]]:
         acct_hash = account_hash or self.single_account_hash()
         client = self._client()
-        resp = self._call("读取账户资金与持仓", client.get_account, acct_hash, fields=["positions"])
+        resp = self._call("读取账户资金与持仓", client.get_account, acct_hash, fields=["positions"], idempotent=True)
         payload = self._json(resp, "读取账户资金与持仓")
         sec = payload.get("securitiesAccount") if isinstance(payload, dict) else None
         if not isinstance(sec, dict):
@@ -281,6 +310,7 @@ class SchwabClient:
             account_hash,
             from_entered_datetime=start,
             to_entered_datetime=ref,
+            idempotent=True,
         )
         rows = self._json(resp, "查询未完成订单")
         if not isinstance(rows, list):
@@ -361,45 +391,10 @@ class SchwabClient:
     def get_order_status(self, account_hash: str, order_id: str) -> tuple[str, float]:
         """查询单笔订单终态与已成交数量，用于消除下单后的最终一致性延迟误判。"""
         client = self._client()
-        resp = self._call(f"查询订单 {order_id}", client.get_order, order_id, account_hash)
+        resp = self._call(f"查询订单 {order_id}", client.get_order, order_id, account_hash, idempotent=True)
         payload = self._json(resp, f"查询订单 {order_id}")
         if not isinstance(payload, dict):
             raise BrokerError("other", "嘉信订单详情结构无效")
         status = str(payload.get("status") or "").upper()
         filled = _to_float(payload.get("filledQuantity"))
         return status, filled
-
-    def daily_bars(self, symbol: str, days: int = 400) -> list[Bar]:
-        """读取日线（不含盘前盘后），用于动量排名与趋势判断。"""
-        sym = symbol.strip().upper()
-        end = self._clock()
-        start = end - timedelta(days=max(30, int(days)))
-        client = self._client()
-        resp = self._call(
-            f"读取 {sym} 日线",
-            client.get_price_history_every_day,
-            sym,
-            start_datetime=start,
-            end_datetime=end,
-            need_extended_hours_data=False,
-        )
-        payload = self._json(resp, f"读取 {sym} 日线")
-        if not isinstance(payload, dict):
-            return []
-        bars: list[Bar] = []
-        for item in payload.get("candles") or []:
-            if not isinstance(item, dict):
-                continue
-            ts = _to_utc_datetime(item.get("datetime"))
-            c = _to_float(item.get("close"))
-            h = _to_float(item.get("high"))
-            l = _to_float(item.get("low"))
-            if c <= 0 or h <= 0 or l <= 0:
-                continue
-            bars.append(Bar(
-                symbol=sym, timestamp=ts,
-                open=_to_float(item.get("open")), high=h, low=l, close=c,
-                volume=_to_float(item.get("volume")),
-            ))
-        bars.sort(key=lambda b: b.timestamp)
-        return bars

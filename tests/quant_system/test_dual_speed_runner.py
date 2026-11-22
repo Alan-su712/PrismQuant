@@ -212,7 +212,18 @@ def test_llm_red_blocks_buy_and_yellow_halves_size(tmp_path):
     clock.now = _at(2026, 11, 19, 10, 31)
     runner.run_cycle()
     assert set(broker.positions()) == {"QQQ"}
-    assert _state(tmp_path)["last_rebalance_ym"] == "2026-11"  # 红灯标的视为已处理
+    assert not _state(tmp_path)  # SPY 还被红灯拦着，本月调仓不算完成
+    runner.risk_filter.lights = {"QQQ": "yellow"}  # SPY 转绿
+    clock.now = _at(2026, 11, 19, 10, 32)
+    runner.run_cycle()
+    assert [o.symbol for o in broker.open_orders()] == ["SPY"]
+    assert not _state(tmp_path)  # 买单刚提交，还没成交
+    clock.now = _at(2026, 11, 19, 10, 33)
+    runner.run_cycle()
+    assert set(broker.positions()) == {"QQQ", "SPY"}
+    clock.now = _at(2026, 11, 19, 10, 34)
+    runner.run_cycle()
+    assert _state(tmp_path)["last_rebalance_ym"] == "2026-11"
 
 
 def test_fake_feed_daily_bars_and_default_fake_run(tmp_path, monkeypatch):

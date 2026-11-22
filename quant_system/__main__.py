@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import warnings
 from pathlib import Path
 
 from quant_system.config import DEFAULT_STRATEGY_MODE, Settings
@@ -76,7 +77,87 @@ def _print_audit(name: str, res: dict) -> int:
     return 0
 
 
+def cmd_health() -> int:
+    """上线前体检：全部只读，不下任何单，不消耗 DeepSeek 额度。"""
+    import urllib.request
+
+    from quant_system.calendar import next_session_info
+    from quant_system.engine.paper_validation import paper_progress
+    from quant_system.engine.runner import is_kill_switch_active
+    from quant_system.llm.deepseek_client import DeepSeekClient, api_key
+    from quant_system.llm.news import fetch_recent_headlines
+
+    ok_all = True
+
+    def line(ok: bool, text: str) -> None:
+        print(("【通过】" if ok else "【失败】") + text, flush=True)
+
+    # 1. 嘉信
+    from quant_system.broker.base import BrokerError
+    from quant_system.broker.schwab_client import SchwabClient
+
+    try:
+        quotes = SchwabClient().quotes(["SPY"])
+        spy = quotes.get("SPY")
+        good = spy is not None
+        line(good, f"嘉信行情：SPY 最新价 {spy.last:.2f}（买 {spy.bid:.2f} / 卖 {spy.ask:.2f}）" if good else "嘉信行情：响应中没有 SPY")
+        ok_all &= good
+    except BrokerError as error:
+        line(False, f"嘉信行情失败 [{error.category}]：{error}" + ("（请双击 重新授权嘉信.bat）" if error.category == "auth" else ""))
+        ok_all = False
+
+    # 2. DeepSeek（只查模型列表，0 费用）
+    key = api_key()
+    if not key:
+        line(False, "DeepSeek：未配置密钥")
+        ok_all = False
+    else:
+        try:
+            req = urllib.request.Request("https://api.deepseek.com/models", headers={"Authorization": f"Bearer {key}"})
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                names = [m.get("id") for m in (json.load(resp).get("data") or [])]
+            usage = DeepSeekClient().usage_summary()
+            line(True, f"DeepSeek：可连通（模型 {', '.join(str(n) for n in names)}）；预算已用 ${usage.get('spent_usd')} / ${usage.get('cap_usd')}")
+        except Exception as error:  # noqa: BLE001
+            line(False, f"DeepSeek 连接失败：{type(error).__name__}")
+            ok_all = False
+
+    # 3. 新闻
+    for sym in ("SPY", "QQQ"):
+        items, err = fetch_recent_headlines(sym)
+        title = items[0]["title"][:50] if items else (err or "无")
+        line(bool(items), f"新闻 {sym}：{len(items)} 条；首条：{title}")
+
+    # 4. 紧急停止与模拟盘进度
+    kill = is_kill_switch_active()
+    line(not kill, "紧急停止开关：" + ("已开启（需先解除）" if kill else "未开启"))
+    ok_all &= not kill
+    prog = paper_progress()
+    print(f"      模拟盘进度：日历 {prog['calendar_days']}/{prog['min_calendar_days']} 天，交易日 {prog['trading_days']}/{prog['min_trading_days']} 天", flush=True)
+
+    # 5. 交易时间
+    info = next_session_info()
+    print(f"      现在：美东 {info['now_et']} ｜ 北京 {info['now_bj']}", flush=True)
+    state = "交易中" if info["session_open"] else "休市"
+    print(f"      美股{state}；开盘 北京时间 {info['current_or_next_open_bj']}，收盘 北京时间 {info['current_or_next_close_bj']}", flush=True)
+    for alert in info["upcoming_alerts"]:
+        print(f"      提醒：{alert}", flush=True)
+    print("体检结论：" + ("可以启动模拟盘" if ok_all else "有失败项，请先处理"), flush=True)
+    return 0 if ok_all else 1
+
+
 def main(argv: list[str] | None = None) -> int:
+    warnings.filterwarnings("ignore", message=r"The httpx module is deprecated.*")
+    warnings.filterwarnings("ignore", message=r"schwab-py 2\.0 is coming.*")
+    # authlib 导入时会自己加一条 always 过滤器，所以提前在静默状态下导入一次，之后不会再刷屏
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        warnings.showwarning = lambda *_a, **_k: None  # authlib 会强行改成 always，这里直接吞掉输出
+        try:
+            import schwab.auth  # noqa: F401
+            import schwab.client  # noqa: F401
+        except Exception:  # noqa: BLE001
+            pass
     parser = argparse.ArgumentParser(prog="quant_system", description="AI Quant 2.0 控制台")
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -103,6 +184,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("validate-paper", help="检验是否满足 7 天模拟盘验收标准")
     sub.add_parser("connect", help="重新授权嘉信 OAuth（打开浏览器完成登录）")
     sub.add_parser("smoke", help="只读查询一次 SPY 报价检查令牌是否有效")
+    sub.add_parser("health", help="上线前只读体检（嘉信、DeepSeek、新闻、交易时间）")
 
     args = parser.parse_args(argv)
     cmd = args.command
@@ -152,6 +234,8 @@ def main(argv: list[str] | None = None) -> int:
         return connect_main()
     if cmd == "smoke":
         return cmd_smoke()
+    if cmd == "health":
+        return cmd_health()
     return 2
 
 
