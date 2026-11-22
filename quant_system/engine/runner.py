@@ -21,11 +21,8 @@ from quant_system.engine.journal import Journal, sanitize_text
 from quant_system.llm.risk_filter import LLMRiskFilter
 from quant_system.paths import KILL_SWITCH_PATH, LOGS_DIR, PAPER_LEDGER_PATH, STATUS_PATH, SWING_STATE_PATH
 from quant_system.risk.gate import Approved, OrderIntent, Rejected, RiskState, check_order
-from quant_system.strategy.baa_canary import compute_baa_weights_from_bars
-from quant_system.strategy.etf_dual_momentum import compute_target_weights_from_bars
-from quant_system.strategy.us_industry_momentum import compute_industry_weights_from_bars
-from quant_system.strategy.us_vol_managed_core import compute_vol_core_weights_from_bars
 from quant_system.strategy.intraday_trend import IntradayTrendStrategy
+from quant_system.strategy.registry import STRATEGY_REGISTRY
 
 
 def is_kill_switch_active(path: Path | None = None) -> bool:
@@ -371,25 +368,18 @@ class TradingRunner:
             self._cache_day = today_et
         if today_et in self._target_cache:
             return self._target_cache[today_et]
+        spec = STRATEGY_REGISTRY.get(s.strategy_mode)
+        history_days = spec.history_days if spec and spec.history_days > 0 else 430
         bars_by_symbol: dict[str, list[Bar]] = {}
         for sym in s.universe:
             key = (sym, today_et)
             if key not in self._daily_bars_cache:
-                raw = self.market.daily_bars(sym, now - timedelta(days=430), now)
+                raw = self.market.daily_bars(sym, now - timedelta(days=history_days), now)
                 self._daily_bars_cache[key] = filter_closed_daily_bars(raw, now)
             bars_by_symbol[sym] = self._daily_bars_cache[key]
-        if s.strategy_mode == "baa_canary":
-            weights, _state, _canary = compute_baa_weights_from_bars(bars_by_symbol)
-            if _state == "insufficient":
-                weights = {}
-            elif not weights:
-                weights = {s.defensive_symbol: 1.0}  # 金丝雀转负且配置为现金防御：持有短债作为现金
-        elif s.strategy_mode == "us_vol_managed_core":
-            weights, _info = compute_vol_core_weights_from_bars(bars_by_symbol)
-        elif s.strategy_mode == "us_industry_momentum":
-            weights, _ranked = compute_industry_weights_from_bars(bars_by_symbol, list(held))
-        else:
-            weights, _ranked = compute_target_weights_from_bars(bars_by_symbol, list(held))
+        if spec is None or spec.target_fn is None:
+            return {}
+        weights = spec.target_fn(bars_by_symbol, list(held))
         self._target_cache[today_et] = weights
         return weights
 

@@ -6,7 +6,7 @@
 
 默认策略叫 **`core_index`（持有指数）**：SPY 与 QQQ 各 50%，建仓后持仓过夜、不做日内买卖。
 
-为什么是它：我们做了 H1–H11 共 11 次严格登记的研究（单股动量、ETF 双动量、连续信息动量、现金流质量、BAA 金丝雀、质量加速、波动率管理、日频超跌反转、美股细分行业动量、三因子残差动量、季度盈利惊喜与点时市值），全部零未来函数、零调参、没碰 `holdout/`，**没有任何一个主动策略通过验收**（H9–H11 的年化都在 13.87%–14.08% 之间，只比 SPY 的 13.80% 高 0.07–0.28 个百分点，但波动率和最大回撤都更大、夏普更低、随机检验全部不显著、20bps 下也全部落后 SPY；QQQ 的 18.55% 是事后才知道的赢家，不能当目标），所以按 `docs/research/RESEARCH_STATUS.md` 的原则，默认立场是持有指数。它不是"阿尔法"，只是在没有被验证的主动策略之前，最诚实的起点。
+为什么是它：我们做了 H1–H15 共 15 次严格登记的研究（动量、ETF 轮动、现金流质量、BAA 金丝雀、波动率管理、日频超跌反转、三因子残差、PEAD 盈利惊喜，以及 H12–H15 四轮严格标签清洗的岭回归/梯度提升树/三模型集成/ETF 元配置器），全部零未来函数、零调参、没碰 `holdout/`，**没有任何一个主动策略通过验收**（规则类最高年化 14.08%、ML 类最高 11.06%，均未同时通过夏普、随机检验与 20bps 门槛；QQQ 的 18.55% 是事后赢家，不能当目标），所以按 `docs/research/STRATEGY_LIBRARY.md` 与 `RESEARCH_STATUS.md` 的原则，默认立场是持有指数。它不是"阿尔法"，只是在没有被验证的主动策略之前，最诚实的起点。
 
 引擎是"双速"的：
 - **快层（每 60 秒）**：读嘉信实时报价，盯盘；任何持仓相对成本价跌到 −8% 就立刻止损卖出（不看 AI 灯色）。
@@ -14,7 +14,7 @@
 - **AI 风险灯（DeepSeek，每 30 分钟刷新）**：红灯不开新仓，黄灯仓位减半，**永远不会拦截卖出/止损**；费用上限 \$10。
 - **硬风控**：本金上限 \$100、仅常规交易时段、仅限价单、点差/报价新鲜度/当日亏损停机线、紧急停止开关、只做多不做空。
 
-其余模式只能手动选择，**均未通过验收，仅供模拟观察**：`us_industry_momentum`（H9，美股细分行业动量）、`baa_canary`（H5，低回撤、年化低于大盘）、`us_vol_managed_core`（H7，波动率管理）、`etf_dual_momentum`、`intraday`（1 分钟日内趋势）。
+其余模式统一收口在 `quant_system/strategy/registry.py`，只能手动选择，**均未通过验收，仅供模拟观察**：`ml_etf_allocator`（H15，23 只 ETF 严格因果 Ridge+HGBDT）、`us_industry_momentum`（H9，美股细分行业动量）、`baa_canary`（H5，低回撤、年化低于大盘）、`us_vol_managed_core`（H7，波动率管理）、`etf_dual_momentum`、`intraday`（1 分钟日内趋势）。
 
 ## 每天怎么用（双击即可）
 
@@ -33,8 +33,8 @@
 ## 命令行（可选）
 
 ```text
-.venv\Scripts\python.exe -m quant_system paper [--strategy core_index|us_industry_momentum|baa_canary|us_vol_managed_core|etf_dual_momentum|intraday]
-.venv\Scripts\python.exe -m quant_system backtest --mode h11|h10|h9|h8|h7|h6|h5|h4|h3|h2|h1|intraday   # 只读重算，不写记录
+.venv\Scripts\python.exe -m quant_system paper [--strategy core_index|ml_etf_allocator|us_industry_momentum|baa_canary|us_vol_managed_core|etf_dual_momentum|intraday]
+.venv\Scripts\python.exe -m quant_system backtest --mode h15|h14|...|h1|intraday   # 只读重算，不写记录
 .venv\Scripts\python.exe -m quant_system smoke       # 只读查一次 SPY 报价
 .venv\Scripts\python.exe -m pytest tests -q          # 全部快速测试
 ```

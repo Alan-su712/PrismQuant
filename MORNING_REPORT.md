@@ -75,9 +75,9 @@
 
 ---
 
-# 十一项严格研究汇总（H1–H11，2010–2024，每边 5bps、t+1 成交，零未来函数、零调参、未碰 holdout）
+# 十五项严格研究汇总（H1–H15，含四轮严格因果机器学习；2010–2024，每边 5bps、t+1 成交，未碰 holdout）
 
-你选择第三条路继续扩大预算后，我又按同样的纪律（先登记、冻结代码、只跑一次、不调参、不碰 2025 年后的封存数据）连续检验了 H9、H10、H11。**结果：十一个全部没有通过验收，没有任何一个真正跑赢 SPY。**
+你要求继续迭代模型、更新策略库并不断训练后，我又追加了四轮严格因果滚动机器学习模型（H12–H15：2002 年起清洗历史、所有预测 `label_end_idx <= t`、零未来函数、不调参、不碰 2025 年后封存数据）。**结果：十五项全部没有通过验收，ML 模型同样未能战胜 SPY。**
 
 | 策略 | 年化 | 夏普 | 最大回撤 | 随机检验 p | 通过条数 |
 |---|---:|---:|---:|---:|---:|
@@ -92,10 +92,14 @@
 | H9 美股细分行业 Top-3 动量 | 14.08% | 0.686 | −38.2% | 0.311（校正后 1.000） | 1/6 |
 | H10 PIT 三因子残差动量 | 13.87% | 0.744 | −39.2% | 0.142（校正后 1.000） | 0/6 |
 | H11 季度盈利惊喜 + 点时市值 | 13.92% | 0.735 | −35.3% | 0.248（校正后 1.000） | 0/6 |
+| H12 ML 扩张岭回归（20特征/1M） | 8.66% | 0.496 | −38.3% | 0.988（OOS IC −0.0054） | 0/6 |
+| H13 ML 梯度提升树 HGBDT（20特征/1M） | 9.69% | 0.534 | −41.8% | 0.948（OOS IC +0.0025） | 0/6 |
+| H14 ML 三模型集成（Ridge+HGBDT+ET，3M） | 9.86% | 0.590 | −39.0% | 0.814（3M IC +0.0078） | 0/6 |
+| H15 ML 23只ETF元配置器（逆波动率） | 11.06% | 0.705 | −35.4% | 0.383（OOS IC −0.0135） | 0/6 |
 | **SPY 买入持有** | **13.80%** | **0.844** | −33.7% | — | — |
 | QQQ 买入持有（事后参考，不是策略） | 18.55% | 0.936 | −35.1% | — | — |
 
-详细报告：[H3](file:///F:/AI%20Quant/docs/research/H3_report.md)、[H4](file:///F:/AI%20Quant/docs/research/H4_report.md)、[H5](file:///F:/AI%20Quant/docs/research/H5_report.md)、[H6](file:///F:/AI%20Quant/docs/research/H6_report.md)、[H7](file:///F:/AI%20Quant/docs/research/H7_report.md)、[H8](file:///F:/AI%20Quant/docs/research/H8_report.md)、[H9](file:///F:/AI%20Quant/docs/research/H9_report.md)、[H10](file:///F:/AI%20Quant/docs/research/H10_report.md)、[H11](file:///F:/AI%20Quant/docs/research/H11_report.md)，总台账见 [RESEARCH_STATUS.md](file:///F:/AI%20Quant/docs/research/RESEARCH_STATUS.md)。
+策略库总览见 [STRATEGY_LIBRARY.md](file:///F:/AI%20Quant/docs/research/STRATEGY_LIBRARY.md)，新增 ML 报告见 [H12](file:///F:/AI%20Quant/docs/research/H12_report.md)、[H13](file:///F:/AI%20Quant/docs/research/H13_report.md)、[H14](file:///F:/AI%20Quant/docs/research/H14_report.md)、[H15](file:///F:/AI%20Quant/docs/research/H15_report.md)，总台账见 [RESEARCH_STATUS.md](file:///F:/AI%20Quant/docs/research/RESEARCH_STATUS.md)。
 
 ## 为什么没跑赢（直说）
 
@@ -108,12 +112,13 @@
 7. **多重检验的现实**：试了 11 次，只有 H5 和 H8 的原始 p 小于 0.05，保守校正后都在 0.1 以上，没有一个策略被证明有可复制的统计显著超额收益。
 8. **H8 是个有意思的反例**：不算成本时它年化 14.64%、夏普 0.936（日频超跌反弹确实存在），但一年单边换手 55 倍、交易 8248 笔，每边只要 5bps 成本就掉到 8.50%，20bps 变成 −8.02%。对 \$100 的个人账户，真实滑点更高，这条路走不通。
 9. **H9–H11 的真相**：去掉现金拖累和等权拖累（分别用集中行业轮动、剔除市场贝塔的三因子特质动量、季度盈利惊喜与点时市值加权），表面年化确实站到了 13.87%–14.08%，仅比 SPY 的 13.80% 高 0.07–0.28 个百分点；但代价是波动率升到 20%–23%（SPY 仅 17%）、回撤 −35.3% 到 −39.2%（SPY 仅 −33.7%）、夏普全部低于 SPY（0.69–0.74 对 0.844），随机检验 p=0.14–0.31（跑不赢同池随机选股），且 20bps 下全部输给 SPY。
-10. **分散 + 防御能换来什么**：SPY/QQQ/IWM/GLD/IEF/SHY 六只 ETF 等权，夏普 0.945、最大回撤 −20.0%，但年化只有 9.10%；H5 把回撤砍到 −15.2%。它们降低的是风险，不是提高年化。
+10. **H12–H15 机器学习的真实成绩**：把 20 个严格因果价量/波动/流动性特征喂给机器滚动训练，样本外 Rank IC 确实一路从岭回归 −0.0054 → HGBDT +0.0025 → 三模型 3 月集成 +0.0078 往上走，换手和波动也降下来；但这个级别的样本外信号远远盖不住交易成本和随机选股门槛（p=0.38–0.99），在 23 只 ETF 上（H15）更是只有 −0.0135。这用真实数据证明：在美股大盘池里仅靠日线历史量价喂模型，没法靠“不断训练”凭空炼出稳定跑赢 SPY/QQQ 的阿尔法。
+11. **分散 + 防御能换来什么**：SPY/QQQ/IWM/GLD/IEF/SHY 六只 ETF 等权，夏普 0.945、最大回撤 −20.0%，但年化只有 9.10%；H5 把回撤砍到 −15.2%。它们降低的是风险，不是提高年化。
 
 ## 现在的状态
 
-- 研究预算 **0 个**（`research/trial_counter.txt` = 7878），2025 年及以后的 `holdout/` 数据从未被打开。预算数字只有你能改。
-- 可手动选择的策略（**全部未通过验收，只做模拟观察**）：默认 `core_index`；另有 `us_industry_momentum`（H9，细分行业动量）、`baa_canary`（低回撤版）、`us_vol_managed_core`（波动率管理）、`etf_dual_momentum`、`intraday`。用法：`启动模拟盘.bat` 默认就是 `core_index`；想试别的，命令行加 `--strategy 名称`。只读重算回测：`backtest --mode h11|h10|h9|h8|h7|h6|h5|h4|h3|h2|h1`。
+- 研究预算 **0 个**（`research/trial_counter.txt` = 7894），2025 年及以后的 `holdout/` 数据从未被打开。预算数字只有你能改。
+- **统一策略库已升级**：`quant_system/strategy/registry.py` 统一管理 7 种可切换策略与 H1–H15 全部只读回测（`backtest --mode h15|...|h1`）。可选模式（除默认 `core_index` 外均未通过验收，只做模拟观察）：`ml_etf_allocator`（H15）、`us_industry_momentum`（H9）、`baa_canary`（H5）、`us_vol_managed_core`（H7）、`etf_dual_momentum`（H2）、`intraday`。用法：`启动模拟盘.bat` 默认就是 `core_index`；想试别的，命令行加 `--strategy 名称`。
 - 线上默认策略**不变**：核心指数 SPY 50% + QQQ 50% 持有，每 60 秒盯盘，−8% 硬止损，DeepSeek 风险红黄绿灯，\$100 硬上限。它没有被"验证"能跑赢任何东西，但它至少等于买入持有，不会比大盘更差。
 - 周一开盘前清单：① 双击 `系统体检.bat` ② 双击 `启动模拟盘.bat` ③ 双击 `打开看板.bat`。
 - 本周日程：11-26（周四）感恩节休市；11-27（周五）半日市；从周一 11-23 启动，第 5 个交易日是 11-30。

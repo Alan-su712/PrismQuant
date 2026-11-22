@@ -305,10 +305,36 @@ def test_new_strategy_modes_run_with_fake_data(tmp_path, monkeypatch):
     monkeypatch.setattr(runner_mod, "STATUS_PATH", tmp_path / "status.json")
     monkeypatch.setattr(runner_mod, "SWING_STATE_PATH", tmp_path / "swing.json")
     monkeypatch.setattr(runner_mod, "LOGS_DIR", tmp_path / "logs")
-    for mode in ("baa_canary", "us_vol_managed_core", "us_industry_momentum"):
+    for mode in ("baa_canary", "us_vol_managed_core", "us_industry_momentum", "ml_etf_allocator"):
         assert run("paper", once=True, fake_data=True, strategy=mode) == 0
         status = json.loads((tmp_path / "status.json").read_text(encoding="utf-8"))
         assert status["strategy_mode"] == mode
+
+
+def test_ml_etf_allocator_mode_cold_start_900d_window_and_cache(tmp_path):
+    from quant_system.strategy.ml_etf_allocator import ML_ETF_UNIVERSE
+
+    s = settings_for_strategy("ml_etf_allocator")
+    assert s.universe == ML_ETF_UNIVERSE and s.max_positions == 3 and s.max_position_pct == 0.50
+    clock = _Clock(_at(2026, 11, 19))
+    spans_seen = []
+
+    class _RecordingFeed(_Feed):
+        def daily_bars(self, symbol, start, end):
+            spans_seen.append((end - start).days)
+            return super().daily_bars(symbol, start, end)
+
+    drifts = {sym: 0.0001 * (i + 1) for i, sym in enumerate(ML_ETF_UNIVERSE)}
+    feed = _RecordingFeed(clock, drifts)
+    runner, broker = _runner(tmp_path, "ml_etf_allocator", clock, feed)
+    runner.run_cycle()
+    assert len(broker.open_orders()) == 3
+    assert len(feed.daily_calls) == len(ML_ETF_UNIVERSE)
+    assert all(d == 900 for d in spans_seen)
+    clock.now = _at(2026, 11, 19, 10, 31)
+    runner.run_cycle()
+    assert len(broker.positions()) == 3
+    assert len(feed.daily_calls) == len(ML_ETF_UNIVERSE)
 
 
 def test_industry_momentum_mode_cold_start_and_cache(tmp_path):
@@ -332,15 +358,9 @@ def test_industry_momentum_mode_cold_start_and_cache(tmp_path):
 
 def test_cli_exposes_new_strategies_and_backtest_modes():
     from quant_system.__main__ import STRATEGY_CHOICES
+    from quant_system.strategy.registry import AUDIT_REGISTRY
 
-    assert {"core_index", "baa_canary", "us_vol_managed_core", "us_industry_momentum"} <= set(STRATEGY_CHOICES)
+    assert {"core_index", "ml_etf_allocator", "baa_canary", "us_vol_managed_core", "us_industry_momentum"} <= set(STRATEGY_CHOICES)
+    assert {f"h{i}" for i in range(1, 16)} == set(AUDIT_REGISTRY)
     src = Path("quant_system/__main__.py").read_text(encoding="utf-8")
-    for key in (
-        "pit_pead_mcap_audit",
-        "pit_residual_momentum_audit",
-        "us_industry_momentum_audit",
-        "pit_short_term_reversal_audit",
-        "us_vol_managed_core_audit",
-        "pit_quality_accel_trend_audit",
-    ):
-        assert key in src
+    assert "AUDIT_REGISTRY" in src and "strategy_choices" in src

@@ -1,0 +1,190 @@
+"""AI Quant 2.0 统一策略库注册表（在线模拟盘模式与 H1–H15 严格回测索引）。"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Callable
+
+from quant_system.strategy.baa_canary import BAA_G4_UNIVERSE, compute_baa_weights_from_bars
+from quant_system.strategy.etf_dual_momentum import (
+    ETF_DUAL_MOMENTUM_UNIVERSE,
+    compute_target_weights_from_bars,
+)
+from quant_system.strategy.ml_etf_allocator import ML_ETF_UNIVERSE, compute_ml_etf_weights_from_bars
+from quant_system.strategy.us_industry_momentum import INDUSTRY_UNIVERSE, compute_industry_weights_from_bars
+from quant_system.strategy.us_vol_managed_core import H7_UNIVERSE, compute_vol_core_weights_from_bars
+
+CORE_INDEX_UNIVERSE: tuple[str, ...] = ("SPY", "QQQ")
+
+DEFAULT_UNIVERSE: tuple[str, ...] = (
+    "SPY", "QQQ", "IWM", "DIA", "AAPL", "MSFT", "NVDA", "AMZN", "META", "GOOGL",
+)
+
+TargetFn = Callable[[dict, list[str]], dict[str, float]]
+
+
+@dataclass(frozen=True)
+class StrategySpec:
+    name: str
+    label_cn: str
+    universe: tuple[str, ...]
+    max_positions: int
+    max_position_pct: float
+    defensive_symbol: str
+    intraday_stop_loss_pct: float
+    history_days: int
+    validated: bool
+    research_id: str
+    paper_only: bool
+    target_fn: TargetFn | None
+
+
+def _baa_target(bars: dict, _held: list[str]) -> dict[str, float]:
+    weights, state, _canary = compute_baa_weights_from_bars(bars)
+    if state == "insufficient":
+        return {}
+    return weights if weights else {"SHY": 1.0}
+
+
+def _vol_core_target(bars: dict, _held: list[str]) -> dict[str, float]:
+    weights, _info = compute_vol_core_weights_from_bars(bars)
+    return weights
+
+
+def _industry_target(bars: dict, held: list[str]) -> dict[str, float]:
+    weights, _ranked = compute_industry_weights_from_bars(bars, held)
+    return weights
+
+
+def _dual_mom_target(bars: dict, held: list[str]) -> dict[str, float]:
+    weights, _ranked = compute_target_weights_from_bars(bars, held)
+    return weights
+
+
+def _ml_etf_target(bars: dict, held: list[str]) -> dict[str, float]:
+    weights, _ranked = compute_ml_etf_weights_from_bars(bars, held)
+    return weights
+
+
+STRATEGY_REGISTRY: dict[str, StrategySpec] = {
+    "core_index": StrategySpec(
+        name="core_index",
+        label_cn="核心指数 SPY/QQQ 各50%",
+        universe=CORE_INDEX_UNIVERSE,
+        max_positions=2,
+        max_position_pct=0.60,
+        defensive_symbol="SHY",
+        intraday_stop_loss_pct=0.08,
+        history_days=0,
+        validated=False,
+        research_id="default",
+        paper_only=False,
+        target_fn=None,
+    ),
+    "ml_etf_allocator": StrategySpec(
+        name="ml_etf_allocator",
+        label_cn="ML ETF 元配置器（未验收）",
+        universe=ML_ETF_UNIVERSE,
+        max_positions=3,
+        max_position_pct=0.50,
+        defensive_symbol="SHY",
+        intraday_stop_loss_pct=0.08,
+        history_days=900,
+        validated=False,
+        research_id="H15",
+        paper_only=True,
+        target_fn=_ml_etf_target,
+    ),
+    "us_industry_momentum": StrategySpec(
+        name="us_industry_momentum",
+        label_cn="美股细分行业动量（未验收）",
+        universe=INDUSTRY_UNIVERSE,
+        max_positions=3,
+        max_position_pct=0.45,
+        defensive_symbol="SHY",
+        intraday_stop_loss_pct=0.08,
+        history_days=430,
+        validated=False,
+        research_id="H9",
+        paper_only=True,
+        target_fn=_industry_target,
+    ),
+    "baa_canary": StrategySpec(
+        name="baa_canary",
+        label_cn="BAA 金丝雀（低回撤，未通过收益验收）",
+        universe=BAA_G4_UNIVERSE,
+        max_positions=3,
+        max_position_pct=1.0,
+        defensive_symbol="SHY",
+        intraday_stop_loss_pct=0.08,
+        history_days=430,
+        validated=False,
+        research_id="H5",
+        paper_only=True,
+        target_fn=_baa_target,
+    ),
+    "us_vol_managed_core": StrategySpec(
+        name="us_vol_managed_core",
+        label_cn="美股波动率管理（未验收）",
+        universe=H7_UNIVERSE,
+        max_positions=2,
+        max_position_pct=1.0,
+        defensive_symbol="SHY",
+        intraday_stop_loss_pct=0.08,
+        history_days=430,
+        validated=False,
+        research_id="H7",
+        paper_only=True,
+        target_fn=_vol_core_target,
+    ),
+    "etf_dual_momentum": StrategySpec(
+        name="etf_dual_momentum",
+        label_cn="ETF双动量（未验收）",
+        universe=ETF_DUAL_MOMENTUM_UNIVERSE,
+        max_positions=2,
+        max_position_pct=0.60,
+        defensive_symbol="SHY",
+        intraday_stop_loss_pct=0.08,
+        history_days=430,
+        validated=False,
+        research_id="H2",
+        paper_only=True,
+        target_fn=_dual_mom_target,
+    ),
+    "intraday": StrategySpec(
+        name="intraday",
+        label_cn="1分钟日内（未验收）",
+        universe=DEFAULT_UNIVERSE,
+        max_positions=2,
+        max_position_pct=0.60,
+        defensive_symbol="SHY",
+        intraday_stop_loss_pct=0.08,
+        history_days=0,
+        validated=False,
+        research_id="intraday",
+        paper_only=True,
+        target_fn=None,
+    ),
+}
+
+AUDIT_REGISTRY: dict[str, str] = {
+    "h15": "quant_system.backtest.ml_etf_allocator_audit",
+    "h14": "quant_system.backtest.pit_ml_ensemble_3m_audit",
+    "h13": "quant_system.backtest.pit_ml_gbdt_audit",
+    "h12": "quant_system.backtest.pit_ml_ridge_audit",
+    "h11": "quant_system.backtest.pit_pead_mcap_audit",
+    "h10": "quant_system.backtest.pit_residual_momentum_audit",
+    "h9": "quant_system.backtest.us_industry_momentum_audit",
+    "h8": "quant_system.backtest.pit_short_term_reversal_audit",
+    "h7": "quant_system.backtest.us_vol_managed_core_audit",
+    "h6": "quant_system.backtest.pit_quality_accel_trend_audit",
+    "h5": "quant_system.backtest.baa_canary_audit",
+    "h4": "quant_system.backtest.pit_quality_compounders_audit",
+    "h3": "quant_system.backtest.pit_fip_momentum_audit",
+    "h2": "quant_system.backtest.etf_dual_momentum_audit",
+    "h1": "quant_system.backtest.pit_momentum_audit",
+}
+
+
+def strategy_choices() -> list[str]:
+    return list(STRATEGY_REGISTRY.keys())
