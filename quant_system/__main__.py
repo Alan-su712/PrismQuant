@@ -184,7 +184,7 @@ def main(argv: list[str] | None = None) -> int:
     p_bt.add_argument(
         "--mode",
         choices=list(AUDIT_REGISTRY.keys()) + ["intraday"],
-        default="h21",
+        default="h27",
     )
     sub.add_parser("validate-paper", help="检验是否满足 7 天模拟盘验收标准")
     sub.add_parser("connect", help="重新授权嘉信 OAuth（打开浏览器完成登录）")

@@ -36,8 +36,8 @@ def test_registry_covers_all_modes_and_matches_settings():
         assert cfg.defensive_symbol == spec.defensive_symbol
 
 
-def test_audit_registry_covers_h1_to_h21_and_imports_cleanly():
-    assert set(AUDIT_REGISTRY) == {f"h{i}" for i in range(1, 22)}
+def test_audit_registry_covers_h1_to_h27_and_imports_cleanly():
+    assert set(AUDIT_REGISTRY) == {f"h{i}" for i in range(1, 28)}
     for key, mod_path in AUDIT_REGISTRY.items():
         mod = importlib.import_module(mod_path)
         assert callable(getattr(mod, "run_audit", None)), f"{key} missing run_audit"
