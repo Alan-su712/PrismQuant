@@ -6,7 +6,7 @@
 
 默认策略叫 **`core_index`（持有指数）**：SPY 与 QQQ 各 50%，建仓后持仓过夜、不做日内买卖。
 
-为什么是它：我们做了四次严格登记的研究（V47、ETF 趋势、H1 单股动量、H2 ETF 双动量），**没有任何一个主动策略通过验收**，所以按 `docs/research/RESEARCH_STATUS.md` 的原则，默认立场是持有指数。它不是"阿尔法"，只是在没有被验证的主动策略之前，最诚实的起点。
+为什么是它：我们做了 7 次严格登记的研究（V47、ETF 趋势、H1–H5：单股动量、ETF 双动量、连续信息动量、现金流质量、BAA 金丝雀），全部零未来函数、零调参、没碰 `holdout/`，**没有任何一个主动策略通过验收**（H5 的回撤从 −33.7% 降到 −15.2%，随机检验 p=0.022，但年化只有 8.10%，低于 SPY 的 13.80%），所以按 `docs/research/RESEARCH_STATUS.md` 的原则，默认立场是持有指数。它不是"阿尔法"，只是在没有被验证的主动策略之前，最诚实的起点。
 
 引擎是"双速"的：
 - **快层（每 60 秒）**：读嘉信实时报价，盯盘；任何持仓相对成本价跌到 −8% 就立刻止损卖出（不看 AI 灯色）。
@@ -34,7 +34,7 @@
 
 ```text
 .venv\Scripts\python.exe -m quant_system paper [--strategy core_index|etf_dual_momentum|intraday]
-.venv\Scripts\python.exe -m quant_system backtest --mode h2|h1|intraday   # 只读重算，不写记录
+.venv\Scripts\python.exe -m quant_system backtest --mode h5|h4|h3|h2|h1|intraday   # 只读重算，不写记录
 .venv\Scripts\python.exe -m quant_system smoke       # 只读查一次 SPY 报价
 .venv\Scripts\python.exe -m pytest tests -q          # 全部快速测试
 ```
