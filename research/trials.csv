@@ -7872,3 +7872,7 @@ h9-us-indmom-main,2026-11-22,0.6859112208523918,否,主结果。20只细分行�
 h9-us-indmom-obs-Top-4(keep_rank=6),2026-11-22,0.675211239493475,否,观察项 Top-4(keep_rank=6)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H9_report.md
 h9-us-indmom-obs-无跳过近1月(skip=0),2026-11-22,0.6153106458417521,否,观察项 无跳过近1月(skip=0)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H9_report.md
 h9-us-indmom-obs-SPY200日过滤转SHY,2026-11-22,0.5414541922173594,否,观察项 SPY200日过滤转SHY。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H9_report.md
+h10-pit-resmom-main,2026-11-22,0.7436843449505633,否,主结果。三因子残差动量α/σ，Top-25缓冲40，sqrt成交额封顶10%，每边5bps,登记在先，已运行,docs/research/H10_report.md
+h10-pit-resmom-obs-等权(Top-25),2026-11-22,0.7065259017616459,否,观察项 等权(Top-25)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H10_report.md
+h10-pit-resmom-obs-Top-15(keep_rank=25),2026-11-22,0.6215315453813196,否,观察项 Top-15(keep_rank=25)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H10_report.md
+h10-pit-resmom-obs-6-1月窗口(lookback=126),2026-11-22,0.7985837714018489,否,观察项 6-1月窗口(lookback=126)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H10_report.md
