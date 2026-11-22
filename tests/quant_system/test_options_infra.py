@@ -113,3 +113,9 @@ def test_parse_schwab_chain_and_spread_scanner() -> None:
     assert cands[0].short_strike == 480.0 and cands[0].long_strike == 475.0
     assert cands[0].net_credit_nat == pytest.approx(3.4 - 2.5)
     assert cands[0].max_loss_usd == pytest.approx((5.0 - 0.9) * 100.0)
+
+
+def test_cli_exposes_options_and_8k_subcommands() -> None:
+    src = Path("quant_system/__main__.py").read_text(encoding="utf-8")
+    for cmd in ("collect-options", "scan-8k", "paper-options"):
+        assert f'"{cmd}"' in src
