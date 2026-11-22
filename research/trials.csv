@@ -7876,3 +7876,7 @@ h10-pit-resmom-main,2026-11-22,0.7436843449505633,否,主结果。三因子残�
 h10-pit-resmom-obs-等权(Top-25),2026-11-22,0.7065259017616459,否,观察项 等权(Top-25)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H10_report.md
 h10-pit-resmom-obs-Top-15(keep_rank=25),2026-11-22,0.6215315453813196,否,观察项 Top-15(keep_rank=25)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H10_report.md
 h10-pit-resmom-obs-6-1月窗口(lookback=126),2026-11-22,0.7985837714018489,否,观察项 6-1月窗口(lookback=126)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H10_report.md
+h11-pit-pead-main,2026-11-22,0.7349235333672971,否,主结果。PIT单季SUE+ROA+6M动量，Top-25缓冲40，点时市值封顶10%，每边5bps,登记在先，已运行,docs/research/H11_report.md
+h11-pit-pead-obs-纯基本面(无6月动量),2026-11-22,0.7134203732742287,否,观察项 纯基本面(无6月动量)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H11_report.md
+h11-pit-pead-obs-等权(Top-25),2026-11-22,0.7232886280260397,否,观察项 等权(Top-25)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H11_report.md
+h11-pit-pead-obs-Top-15(keep_rank=25),2026-11-22,0.7351013229899074,否,观察项 Top-15(keep_rank=25)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H11_report.md
