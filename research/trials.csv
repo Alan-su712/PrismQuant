@@ -7952,3 +7952,7 @@ h29-core-vrp-overlay-main,2026-11-22,0.6921922066374686,否,"主结果。75% SPY
 h29-core-vrp-overlay-obs-75% SPY/QQQ等权 + 25% VRP,2026-11-22,0.7381232207071943,否,观察项 75% SPY/QQQ等权 + 25% VRP。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H29_report.md
 h29-core-vrp-overlay-obs-60% SPY + 40% VRP抵押,2026-11-22,0.5992563520621993,否,观察项 60% SPY + 40% VRP抵押。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H29_report.md
 h29-core-vrp-overlay-obs-纯75% SPY + 25% SHY(无期权叠加),2026-11-22,0.8689586863784614,否,观察项 纯75% SPY + 25% SHY(无期权叠加)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H29_report.md
+h30-pit-form4-main,2026-11-22,0.46450795508392584,否,主结果。PIT标普500 SEC Form 4 90天内部人集群公开市场增持Top-20，dvol^0.75封顶10%,登记在先，已运行,docs/research/H30_report.md
+h30-pit-form4-obs-仅买有真实Form4增持股(动态仓位),2026-11-22,0.5662288988879833,否,观察项 仅买有真实Form4增持股(动态仓位)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H30_report.md
+h30-pit-form4-obs-回看180天窗口(半年Form4),2026-11-22,0.4680756768219975,否,观察项 回看180天窗口(半年Form4)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H30_report.md
+h30-pit-form4-obs-等权(Top-20),2026-11-22,0.49632515766740265,否,观察项 等权(Top-20)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H30_report.md
