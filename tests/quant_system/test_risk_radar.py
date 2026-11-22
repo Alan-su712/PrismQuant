@@ -108,6 +108,8 @@ def test_risk_radar_sanitizes_secrets_and_flags_all_core_risks(tmp_path: Path):
     assert "hashValue" not in raw_text
 
     saved = json.loads(raw_text)
+    assert saved["account"]["total_open_pnl_usd"] == -2400.0
+    assert abs(saved["account"]["total_open_pnl_pct"] - (-23.72)) < 0.05
     codes = {a["code"] for a in saved["alerts"]}
     assert "SINGLE_STOCK_EXTREME" in codes
     assert "MARGIN_TRAP_WARNING" in codes
