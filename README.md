@@ -6,7 +6,7 @@
 
 默认策略叫 **`core_index`（持有指数）**：SPY 与 QQQ 各 50%，建仓后持仓过夜、不做日内买卖。
 
-为什么是它：我们做了 H1–H21 共 21 次严格登记的研究（动量、ETF 轮动、现金流质量、BAA 金丝雀、波动率管理、日频超跌反转、三因子残差、PEAD、超大盘 Top-100、四柱学术因子、核心-卫星 ETF，以及 7 轮严格标签清洗的机器学习模型），全部零未来函数、零调参、没碰 `holdout/`，**没有任何一个主动策略通过 6 项验收**（最强的 H19 四柱学术因子年化 14.47%、夏普 0.867、p=0.004，仅通过 2/6；7 轮拟合 ML 全部逊于零参数先验；QQQ 的 18.55% 是事后赢家，不能当目标），所以按 `docs/research/STRATEGY_LIBRARY.md` 与 `RESEARCH_STATUS.md` 的原则，默认立场是持有指数。它不是"阿尔法"，只是在没有被验证的主动策略之前，最诚实的起点。
+为什么是它：我们做了 H1–H27 共 27 次严格登记的研究（横跨 PIT 标普 500、Broad-800 扩展美股、全美股 5,367 只存续池与 31 只 ETF，覆盖动量、行业轮动、质量复利、QVM 股东回报、BAA 金丝雀、宏观信用利差 HYG/IEF 择时、日频超跌反转、三因子残差、PEAD、四柱学术因子，以及 9 轮严格标签清洗的机器学习模型），全部零未来函数、零调参、没碰 `holdout/`，**没有任何一个主动策略通过 6 项验收（0/27）**（最强的无幸存偏差策略为 H19 四柱学术因子：年化 14.47%、夏普 0.867、p=0.004，仅通过 2/6；其不含低贝塔的三柱核心观察项为 15.58%；9 轮 ML 全部逊于零参数先验；全美股 5,367 只存续池等权同期仅 8.01%，未能战胜 SPY 11.88% 或 QQQ 18.37%），所以按 `docs/research/STRATEGY_LIBRARY.md` 与 `RESEARCH_STATUS.md` 的原则，默认立场是持有指数。它不是"阿尔法"，只是在没有被验证的主动策略之前，最诚实的起点。
 
 引擎是"双速"的：
 - **快层（每 60 秒）**：读嘉信实时报价，盯盘；任何持仓相对成本价跌到 −8% 就立刻止损卖出（不看 AI 灯色）。
@@ -34,7 +34,7 @@
 
 ```text
 .venv\Scripts\python.exe -m quant_system paper [--strategy core_index|core_satellite_etf|prior_ml_etf|ml_etf_allocator|us_industry_momentum|baa_canary|us_vol_managed_core|etf_dual_momentum|intraday]
-.venv\Scripts\python.exe -m quant_system backtest --mode h21|h20|...|h1|intraday   # 只读重算，不写记录
+.venv\Scripts\python.exe -m quant_system backtest --mode h27|h26|...|h1|intraday   # 只读重算，不写记录
 .venv\Scripts\python.exe -m quant_system smoke       # 只读查一次 SPY 报价
 .venv\Scripts\python.exe -m pytest tests -q          # 全部快速测试
 ```
