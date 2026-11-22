@@ -6,7 +6,7 @@
 
 默认策略叫 **`core_index`（持有指数）**：SPY 与 QQQ 各 50%，建仓后持仓过夜、不做日内买卖。
 
-为什么是它：我们做了 H1–H27 共 27 次严格登记的研究（横跨 PIT 标普 500、Broad-800 扩展美股、全美股 5,367 只存续池与 31 只 ETF，覆盖动量、行业轮动、质量复利、QVM 股东回报、BAA 金丝雀、宏观信用利差 HYG/IEF 择时、日频超跌反转、三因子残差、PEAD、四柱学术因子，以及 9 轮严格标签清洗的机器学习模型），全部零未来函数、零调参、没碰 `holdout/`，**没有任何一个主动策略通过 6 项验收（0/27）**（最强的无幸存偏差策略为 H19 四柱学术因子：年化 14.47%、夏普 0.867、p=0.004，仅通过 2/6；其不含低贝塔的三柱核心观察项为 15.58%；9 轮 ML 全部逊于零参数先验；全美股 5,367 只存续池等权同期仅 8.01%，未能战胜 SPY 11.88% 或 QQQ 18.37%），所以按 `docs/research/STRATEGY_LIBRARY.md` 与 `RESEARCH_STATUS.md` 的原则，默认立场是持有指数。它不是"阿尔法"，只是在没有被验证的主动策略之前，最诚实的起点。
+为什么是它：我们做了 H1–H31 共 31 次严格登记的研究（横跨 PIT 标普 500、Broad-800 扩展美股、全美股 5,367 只存续池、31 只 ETF、限定风险美股期权 VRP 价差，以及 176 万条真实 SEC Form 4 另类数据，覆盖 9 轮严格标签清洗的机器学习模型与多因子框架），全部零未来函数、零调参、没碰 `holdout/`，**没有任何一个主动策略通过 6 项验收（0/31）**（最强的无幸存偏差策略为 H19 四柱学术因子：年化 14.47%、夏普 0.867、p=0.004，仅通过 2/6；其不含低贝塔的三柱核心观察项为 15.58%；低换手 75% SPY + 25% VRP 期权叠加 H29 仿真年化 15.07% 但波动 24.8%、夏普 0.692），所以按 `docs/research/STRATEGY_LIBRARY.md` 与 `RESEARCH_STATUS.md` 的原则，默认立场是持有指数。它不是"阿尔法"，只是在没有被验证的主动策略之前，最诚实的起点。
 
 引擎是"双速"的：
 - **快层（每 60 秒）**：读嘉信实时报价，盯盘；任何持仓相对成本价跌到 −8% 就立刻止损卖出（不看 AI 灯色）。
@@ -22,7 +22,8 @@
 1. **`重新授权嘉信.bat`**：约每 7 天一次，或提示授权过期时。
 2. **`启动模拟盘.bat`**：开盘前启动，窗口一直开着，电脑别休眠。
 3. **`打开看板.bat`**：随时看资金、持仓、AI 灯色、最近 50 条记录。
-4. **`紧急停止.bat`**：任何异常随时点，系统立刻停止开新仓和下单。
+4. **`采集期权链.bat`**：每天收盘前双击一次（只读不下单），把嘉信免费实时期权链（IV、偏度、期限结构、Greeks）沉淀到本地 Parquet 数据库。
+5. **`紧急停止.bat`**：任何异常随时点，系统立刻停止开新仓和下单。
 
 ## 7 天模拟盘 → 验收 → 实盘
 
@@ -34,7 +35,10 @@
 
 ```text
 .venv\Scripts\python.exe -m quant_system paper [--strategy core_index|core_satellite_etf|prior_ml_etf|ml_etf_allocator|us_industry_momentum|baa_canary|us_vol_managed_core|etf_dual_momentum|intraday]
-.venv\Scripts\python.exe -m quant_system backtest --mode h27|h26|...|h1|intraday   # 只读重算，不写记录
+.venv\Scripts\python.exe -m quant_system backtest --mode h31|h30|...|h1|intraday   # 只读重算，不写记录
+.venv\Scripts\python.exe -m quant_system collect-options [--symbols SPY QQQ IWM ...] # 只读采集嘉信实时期权链快照
+.venv\Scripts\python.exe -m quant_system scan-8k [--symbols MU NVDA ...] [--deepseek] # 只读读取 SEC 8-K 原文
+.venv\Scripts\python.exe -m quant_system paper-options [--symbol SPY --capital 2000] # 零融资限定风险期权模拟盘
 .venv\Scripts\python.exe -m quant_system smoke       # 只读查一次 SPY 报价
 .venv\Scripts\python.exe -m pytest tests -q          # 全部快速测试
 ```
