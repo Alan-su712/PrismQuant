@@ -6,7 +6,9 @@
 from __future__ import annotations
 
 import math
+import pickle
 from datetime import date
+from pathlib import Path
 
 import numpy as np
 
@@ -113,8 +115,12 @@ def build_combined_ml_panel(
     hl_range: np.ndarray,
     horizon_months: int = 3,
     min_dollar_volume: float = 20_000_000.0,
+    cache_path: Path | None = None,
 ) -> list[dict]:
     """构建 26 特征组合面板（20 价量 + 6 SEC 点时基本面），每个 CIK 只解析一次。"""
+    if cache_path is not None and cache_path.is_file():
+        with cache_path.open("rb") as fh:
+            return pickle.load(fh)
     from data_layer.prices import normalize_symbol
     from data_layer.store import Store, symbol_cik_spans
 
@@ -132,15 +138,20 @@ def build_combined_ml_panel(
             m["X"] = np.zeros((0, len(ALL_26_FEATURES)))
             continue
         f_raw = np.full((len(cols), len(FUND_FEATURE_NAMES)), np.nan, dtype=float)
-        for i, col in enumerate(cols):
-            sym = normalize_symbol(mkt.tickers[int(col)])
-            cik = resolve_cik_pit(info, spans, sym, day)
-            if cik is None:
-                continue
-            series, _ = info.get(cik)
-            f_raw[i] = extract_6_pit_fundamentals(series, day)
+        if day >= date(2009, 1, 1):
+            for i, col in enumerate(cols):
+                sym = normalize_symbol(mkt.tickers[int(col)])
+                cik = resolve_cik_pit(info, spans, sym, day)
+                if cik is None:
+                    continue
+                series, _ = info.get(cik)
+                f_raw[i] = extract_6_pit_fundamentals(series, day)
         f_norm = rank_normalize_cs(f_raw)
         m["X"] = np.hstack([m["X"], f_norm])
+    if cache_path is not None:
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        with cache_path.open("wb") as fh:
+            pickle.dump(base_panel, fh)
     return base_panel
 
 
