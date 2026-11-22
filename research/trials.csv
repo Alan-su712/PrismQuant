@@ -7900,3 +7900,7 @@ h16-pit-megacap-main,2026-11-22,0.7509319635727116,否,主结果。PIT超大盘T
 h16-pit-megacap-obs-Top-10(cap=18%),2026-11-22,0.8157324127675827,否,观察项 Top-10(cap=18%)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H16_report.md
 h16-pit-megacap-obs-等权(Top-12),2026-11-22,0.749455407010063,否,观察项 等权(Top-12)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H16_report.md
 h16-pit-megacap-obs-仅Top-50超大盘池,2026-11-22,0.7328970616213888,否,观察项 仅Top-50超大盘池。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H16_report.md
+h17-pit-ml-funddecay-main,2026-11-22,0.6681063233055581,否,主结果。26特征(20价量+6SEC基本面)36月半衰期Ridge+HGBDT，Top-20，每边5bps,登记在先，已运行,docs/research/H17_report.md
+h17-pit-ml-funddecay-obs-半衰期60月,2026-11-22,0.657397254013235,否,观察项 半衰期60月。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H17_report.md
+h17-pit-ml-funddecay-obs-Top-12(keep=20),2026-11-22,0.6046970813207011,否,观察项 Top-12(keep=20)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H17_report.md
+h17-pit-ml-funddecay-obs-仅纯基本面6特征ML,2026-11-22,0.7227850435312118,否,观察项 仅纯基本面6特征ML。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H17_report.md
