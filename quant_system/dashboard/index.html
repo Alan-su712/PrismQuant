@@ -940,8 +940,45 @@ const EVENT_NAMES = {
 };
 const RING_PALETTE = ['#1d4ed8', '#0f766e', '#4338ca', '#b45309', '#0284c7', '#6d28d9', '#64748b'];
 
+const DEFAULT_SYMBOL_NAMES = {
+  SPY: '标普500 ETF', QQQ: '纳指100 ETF', SHY: '1-3年美债', IWM: '罗素2000', DIA: '道琼斯 ETF',
+  SPLG: '标普500迷你', QQQM: '纳指100迷你', TLT: '20年+美债', IEF: '7-10年美债', TIP: '通胀保护债',
+  LQD: '投资级企债', HYG: '高收益企债', AGG: '美国综合债', EFA: '发达市场', EEM: '新兴市场',
+  GLD: '黄金 ETF', VNQ: '美国地产', DBC: '大宗商品', XLK: '科技板块', XLV: '医疗板块',
+  XLF: '金融板块', XLE: '能源板块', XLI: '工业板块', XLP: '必选消费', XLY: '可选消费',
+  XLU: '公用事业', XLB: '原材料', XLRE: '房地产', XLC: '通信服务', SMH: '半导体 ETF',
+  SOXX: '费城半导体', IGV: '软件 ETF', IBB: '生物科技', XBI: '生科等权', KRE: '区域银行',
+  ITB: '房屋建筑', XRT: '零售板块', XOP: '油气开采', GDX: '金矿 ETF', ARKK: '方舟创新',
+  AAPL: '苹果', MSFT: '微软', NVDA: '英伟达', AVGO: '博通', ORCL: '甲骨文',
+  AMD: '超威半导体', MU: '美光科技', INTC: '英特尔', SPCX: 'SpaceX', CRM: '赛富时',
+  ADBE: '奥多比', CSCO: '思科', QCOM: '高通', TXN: '德州仪器', AMAT: '应用材料',
+  KLAC: '科磊', LRCX: '泛林集团', NOW: 'ServiceNow', IBM: 'IBM', INTU: '财捷',
+  PANW: '派拓网络', CRWD: 'CrowdStrike', PLTR: '帕兰提尔', ANET: 'Arista网络', SNPS: '新思科技',
+  CDNS: '铿腾电子', MRVL: '迈威尔科技', TSM: '台积电', ASML: '阿斯麦', ARM: 'Arm',
+  APP: 'AppLovin', DELL: '戴尔科技', ACN: '埃森哲', ADP: '自动数据处理',
+  GOOGL: '谷歌', GOOG: '谷歌-C', META: 'Meta', NFLX: '奈飞', TMUS: 'T-Mobile',
+  DIS: '迪士尼', CMCSA: '康卡斯特', VZ: '威瑞森', T: 'AT&T',
+  AMZN: '亚马逊', TSLA: '特斯拉', HD: '家得宝', MCD: '麦当劳', BKNG: 'Booking',
+  TJX: 'TJX百货', LOW: '劳氏', NKE: '耐克', SBUX: '星巴克', ABNB: '爱彼迎', F: '福特汽车', GM: '通用汽车',
+  'BRK-B': '伯克希尔', 'BRK.B': '伯克希尔', JPM: '摩根大通', V: 'Visa', MA: '万事达',
+  BAC: '美国银行', WFC: '富国银行', GS: '高盛', MS: '摩根士丹利', BLK: '贝莱德',
+  PGR: '前进保险', SPGI: '标普全球', AXP: '美国运通', C: '花旗集团', SCHW: '嘉信理财',
+  PYPL: 'PayPal', COIN: 'Coinbase', CB: '安达保险', MMC: '威达信',
+  LLY: '礼来', UNH: '联合健康', JNJ: '强生', ABBV: '艾伯维', MRK: '默沙东',
+  TMO: '赛默飞', ABT: '雅培', ISRG: '直觉外科', VRTX: '福泰制药', AMGN: '安进',
+  PFE: '辉瑞', GILD: '吉利德', BMY: '百时美施贵宝', DHR: '丹纳赫', SYK: '史赛克', BSX: '波士顿科学',
+  GE: '通用电气航空', GEV: 'GE能源', CAT: '卡特彼勒', RTX: '雷神技术', HON: '霍尼韦尔',
+  UNP: '联合太平洋', ETN: '伊顿', UBER: '优步', DE: '迪尔股份', LMT: '洛克希德马丁',
+  BA: '波音', UPS: '联合包裹', FDX: '联邦快递', WM: '废物管理',
+  WMT: '沃尔玛', COST: '开市客', PG: '宝洁', KO: '可口可乐', PEP: '百事可乐',
+  PM: '菲利普莫里斯', MDLZ: '亿滋国际', CL: '高露洁', MO: '奥驰亚', TGT: '塔吉特',
+  XOM: '埃克森美孚', CVX: '雪佛龙', COP: '康菲石油', SLB: '斯伦贝谢', EOG: 'EOG能源',
+  NEE: '新纪元能源', SO: '南方电力', DUK: '杜克能源', CEG: '星座能源', LIN: '林德集团',
+  SHW: '宣伟涂料', FCX: '自由港铜金', NEM: '纽蒙特矿业',
+};
+
 let _lastData = null;
-let _symbolNames = {};
+let _symbolNames = Object.assign({}, DEFAULT_SYMBOL_NAMES);
 let _h19Mode = 'top10';
 let _eventFilter = 'all';
 
@@ -1323,7 +1360,7 @@ async function refresh() {
     const res = await fetch('/api/status', { cache: 'no-store' });
     const d = await res.json();
     _lastData = d;
-    _symbolNames = d.symbol_names || {};
+    _symbolNames = Object.assign({}, DEFAULT_SYMBOL_NAMES, d.symbol_names || {});
     const s = d.status || {};
     const kill = Boolean(d.kill_switch);
     document.getElementById('killBanner').style.display = kill ? 'block' : 'none';
