@@ -7920,3 +7920,7 @@ h21-prior-ml-etf-main,2026-11-22,0.5744416537982775,否,主结果。31只美股E
 h21-prior-ml-etf-obs-纯经济先验(无ML残差),2026-11-22,0.7839637196634601,否,观察项 纯经济先验(无ML残差)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H21_report.md
 h21-prior-ml-etf-obs-Top-3(keep_rank=5),2026-11-22,0.6035088067130524,否,观察项 Top-3(keep_rank=5)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H21_report.md
 h21-prior-ml-etf-obs-等权(Top-4),2026-11-22,0.5705733139046931,否,观察项 等权(Top-4)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H21_report.md
+h22-pit-qvm-main,2026-11-22,0.6904182282068537,否,主结果。PIT QVM+股东总回报(质量CMA+估值+回购股息+特质动量)Top-20，dvol^0.75封顶10%,登记在先，已运行,docs/research/H22_report.md
+h22-pit-qvm-obs-Top-12(cap=15%),2026-11-22,0.7342318375537643,否,观察项 Top-12(cap=15%)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H22_report.md
+h22-pit-qvm-obs-等权(Top-20),2026-11-22,0.689651314773691,否,观察项 等权(Top-20)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H22_report.md
+h22-pit-qvm-obs-加入成长/SUE第五柱,2026-11-22,0.6182059323204595,否,观察项 加入成长/SUE第五柱。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H22_report.md
