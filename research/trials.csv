@@ -7928,3 +7928,7 @@ h23-broad800-qgm-main,2026-11-22,0.8148741236684395,否,主结果。Broad-800 �
 h23-broad800-qgm-obs-Top-15(cap=12%),2026-11-22,0.813502124392837,否,观察项 Top-15(cap=12%)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H23_report.md
 h23-broad800-qgm-obs-等权(Top-25),2026-11-22,0.8880609719313696,否,观察项 等权(Top-25)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H23_report.md
 h23-broad800-qgm-obs-仅非标普500扩展股池(Top-15),2026-11-22,1.1848174055445488,否,观察项 仅非标普500扩展股池(Top-15)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H23_report.md
+h24-pit-pillar-ml-main,2026-11-22,0.6375830780045557,否,主结果。PIT 受经济符号约束的非负收缩五柱元ML Top-20，dvol^0.75封顶10%,登记在先，已运行,docs/research/H24_report.md
+h24-pit-pillar-ml-obs-纯等权5柱(无ML倾斜),2026-11-22,0.6182059323204595,否,观察项 纯等权5柱(无ML倾斜)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H24_report.md
+h24-pit-pillar-ml-obs-Top-12(cap=15%),2026-11-22,0.5618686447983542,否,观察项 Top-12(cap=15%)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H24_report.md
+h24-pit-pillar-ml-obs-无50%先验收缩(全用最优beta),2026-11-22,0.6472577172487983,否,观察项 无50%先验收缩(全用最优beta)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H24_report.md
