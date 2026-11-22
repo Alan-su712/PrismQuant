@@ -452,14 +452,18 @@ def format_risk_radar_summary(report: dict) -> str:
         "-" * 82,
     ]
     for p in report.get("positions") or []:
+        from quant_system.symbol_names import cn_name
+
         s = p.get("surface") or {}
         iv30 = f"{s['iv_30d']*100:.1f}%" if s.get("iv_30d") is not None else "-"
         tr = f"{s['term_ratio_30_90']:.2f}" if s.get("term_ratio_30_90") is not None else "-"
         sk = f"{s['skew_25d']*100:+.1f}%" if s.get("skew_25d") is not None else "-"
         k8 = p.get("latest_8k") or {}
         k8_txt = f"{k8.get('filing_date', '')} ({','.join(k8.get('items') or [])})" if k8.get("filing_date") else "-"
+        nm = cn_name(p["symbol"])
+        sym_lbl = f"{p['symbol']} {nm}" if nm else p["symbol"]
         lines.append(
-            f"{p['symbol']:<6} {p['weight_pct']:>5.1f}% {p['quantity']:>7.2f} "
+            f"{sym_lbl:<14} {p['weight_pct']:>5.1f}% {p['quantity']:>7.2f} "
             f"{p['market_value_usd']:>9,.2f} {p['open_pnl_usd']:>+10,.2f} "
             f"{iv30:>7} {tr:>6} {sk:>7} {k8_txt}"
         )

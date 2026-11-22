@@ -94,3 +94,13 @@ def test_live_h19_watchlist_ranks_quality_lowvol_winner_first(tmp_path: Path):
     assert saved["universe_ranks"]["CCC"]["rank"] == 3
     summary = format_h19_watchlist_summary(saved, highlight_symbols=["CCC"])
     assert "AAA" in summary and "CCC" in summary
+
+
+def test_symbol_names_cover_all_live_h19_core_and_key_etfs():
+    from quant_system.strategy.h19_watchlist import LIVE_H19_SP500_CORE
+    from quant_system.symbol_names import SYMBOL_NAMES_CN, cn_name
+
+    missing = [s for s in (*LIVE_H19_SP500_CORE, "SPY", "QQQ", "SHY", "IWM", "SPCX") if not cn_name(s)]
+    assert missing == [], f"缺少中文简称的标的：{missing}"
+    assert SYMBOL_NAMES_CN["MU"] == "美光科技"
+    assert SYMBOL_NAMES_CN["SPCX"] == "SpaceX"

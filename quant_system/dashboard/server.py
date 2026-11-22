@@ -24,6 +24,7 @@ from quant_system.paths import (
     RISK_RADAR_PATH,
     STATUS_PATH,
 )
+from quant_system.symbol_names import SYMBOL_NAMES_CN
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8770
@@ -138,6 +139,7 @@ def build_status_payload(
         "risk_radar": _read_json(Path(risk_radar_path or RISK_RADAR_PATH)),
         "h19_watchlist": _read_json(Path(h19_watchlist_path or H19_WATCHLIST_PATH)),
         "options_snapshots": _latest_options_summary(Path(options_snapshots_dir or OPTIONS_SNAPSHOTS_DIR)),
+        "symbol_names": SYMBOL_NAMES_CN,
     }
 
 

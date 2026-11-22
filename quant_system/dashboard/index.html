@@ -662,13 +662,20 @@
 
     .sym {
       display: inline-flex;
-      align-items: center;
-      gap: 7px;
+      align-items: baseline;
+      gap: 6px;
       font-family: var(--font-display);
       font-weight: 700;
       font-size: 13.5px;
       letter-spacing: 0.01em;
       color: var(--ink);
+    }
+    .sym .swatch { align-self: center; }
+    .sym-cn {
+      font-family: var(--font-ui);
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--muted);
     }
     .code-txt { font-family: var(--font-code); font-size: 12px; }
     .gain { color: var(--gain); }
@@ -934,8 +941,23 @@ const EVENT_NAMES = {
 const RING_PALETTE = ['#1d4ed8', '#0f766e', '#4338ca', '#b45309', '#0284c7', '#6d28d9', '#64748b'];
 
 let _lastData = null;
+let _symbolNames = {};
 let _h19Mode = 'top10';
 let _eventFilter = 'all';
+
+function cnOf(sym) {
+  return _symbolNames[String(sym || '').trim().toUpperCase()] || '';
+}
+function symText(sym) {
+  const cn = cnOf(sym);
+  return cn ? `${sym} ${cn}` : String(sym || '');
+}
+function symHtml(sym, swatchColor = '') {
+  const sw = swatchColor ? `<i class="swatch" style="background:${swatchColor}"></i>` : '';
+  const cn = cnOf(sym);
+  const cnEl = cn ? `<span class="sym-cn">${escapeHtml(cn)}</span>` : '';
+  return `<span class="sym">${sw}<span>${escapeHtml(sym)}</span>${cnEl}</span>`;
+}
 
 function applyTheme(theme) {
   document.documentElement.setAttribute('data-theme', theme);
@@ -1056,9 +1078,11 @@ function buildRingChart(positions, nEff) {
     circles += `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="${sl.color}" stroke-width="15" stroke-dasharray="${seg.toFixed(2)} ${(circ - seg).toFixed(2)}" stroke-dashoffset="${(-offset).toFixed(2)}"><title>${escapeHtml(sl.label)} ${sl.pct.toFixed(1)}%</title></circle>`;
     offset += (sl.pct / 100) * circ;
   }
-  const legend = slices.map(sl =>
-    `<span><i class="swatch" style="background:${sl.color}"></i><b>${escapeHtml(sl.label)}</b> ${sl.pct.toFixed(1)}%</span>`
-  ).join('');
+  const legend = slices.map(sl => {
+    const cn = sl.label === '其余' ? '' : cnOf(sl.label);
+    const lbl = cn ? `${sl.label} ${cn}` : sl.label;
+    return `<span><i class="swatch" style="background:${sl.color}"></i><b>${escapeHtml(lbl)}</b> ${sl.pct.toFixed(1)}%</span>`;
+  }).join('');
   return `
     <div class="ring-box">
       <div class="ring-wrap">
@@ -1138,7 +1162,7 @@ function renderRiskRadar(radar) {
         : '<span class="muted">-</span>';
       const swColor = p.weight_pct >= 50 ? 'var(--loss)' : RING_PALETTE[idx % RING_PALETTE.length];
       html += `<tr>
-        <td><span class="sym"><i class="swatch" style="background:${swColor}"></i>${escapeHtml(p.symbol)}</span></td>
+        <td>${symHtml(p.symbol, swColor)}</td>
         <td class="num ${p.weight_pct >= 50 ? 'loss' : (p.weight_pct >= 25 ? 'warn-c' : '')}" style="font-weight:${p.weight_pct >= 25 ? 700 : 500}">${fmtNum(p.weight_pct, 1)}%</td>
         <td class="num">${fmtNum(p.quantity, 2)}</td>
         <td class="num muted">$${fmtNum(p.avg_price, 2)}</td>
@@ -1160,14 +1184,14 @@ function renderRiskRadar(radar) {
     if (Object.keys(bms).length > 0) {
       const bmTxt = Object.keys(bms).map(k => {
         const b = bms[k] || {};
-        return `<b>${escapeHtml(k)}</b> 30D IV ${fmtPct(b.iv_30d, 1)} / 期限比 ${fmtNum(b.term_ratio_30_90, 2)}`;
+        return `<b>${escapeHtml(symText(k))}</b> 30D IV ${fmtPct(b.iv_30d, 1)} / 期限比 ${fmtNum(b.term_ratio_30_90, 2)}`;
       }).join(' &nbsp;·&nbsp; ');
       html += `<div>大盘基准：${bmTxt}</div>`;
     }
     if (scens.length > 0) {
       const scTxt = scens.map(sc => {
         const ps = (sc.targets || []).map(t => `降至 <b>${t.target_weight_pct}%</b> 释放纯自有现金 <b class="gain">${fmtUsd(t.freed_own_cash_usd)}</b>（约 ${fmtNum(t.trim_shares, 2)} 股）`).join('；');
-        return `去集中度测算（仅参考、不下单）：<b>${escapeHtml(sc.symbol)}</b> ${ps}`;
+        return `去集中度测算（仅参考、不下单）：<b>${escapeHtml(symText(sc.symbol))}</b> ${ps}`;
       }).join(' ｜ ');
       html += `<div>${scTxt}</div>`;
     }
@@ -1199,7 +1223,7 @@ function renderH19Watchlist(wl, radar) {
 
   let html = '';
   if (heldRows.length > 0 && _h19Mode !== 'held') {
-    const chips = heldRows.map(r => `<b>${escapeHtml(r.symbol)}</b> #${r.rank}/${r.total}`);
+    const chips = heldRows.map(r => `<b>${escapeHtml(symText(r.symbol))}</b> #${r.rank}/${r.total}`);
     html += `<div class="held-strip">你当前实盘持仓在 H19 体系排名：${chips.join(' &nbsp;·&nbsp; ')}</div>`;
   }
 
@@ -1217,7 +1241,7 @@ function renderH19Watchlist(wl, radar) {
       const cls = v => (typeof v === 'number' ? (v >= 0.15 ? 'gain' : (v <= -0.15 ? 'loss' : 'muted')) : 'muted');
       html += `<tr>
         <td class="muted">#${escapeHtml(h.rank)}</td>
-        <td><span class="sym">${escapeHtml(h.symbol)}</span>${heldTag}</td>
+        <td>${symHtml(h.symbol)}${heldTag}</td>
         ${showW ? `<td class="num">${fmtNum(h.weight_pct, 1)}%</td>` : ''}
         <td class="num">${scoreBarHtml(h.score)}</td>
         <td class="num ${cls(h.quality)}" style="font-weight:600">${fmtNum(h.quality, 2)}</td>
@@ -1252,7 +1276,7 @@ function renderOptionsSnapshots(opt) {
       ? `<span class="pill pill-loss">${tr.toFixed(2)} 倒挂</span>`
       : (typeof tr === 'number' ? `<span class="pill pill-gain">${tr.toFixed(2)} 正常</span>` : '-');
     html += `<tr>
-      <td><span class="sym">${escapeHtml(s.symbol)}</span></td>
+      <td>${symHtml(s.symbol)}</td>
       <td class="num">${s.spot !== null && s.spot !== undefined ? '$' + fmtNum(s.spot, 2) : '-'}</td>
       <td class="num ${(s.iv_30d || 0) >= 0.6 ? 'warn-c' : ''}" style="font-weight:600">${fmtPct(s.iv_30d, 1)}</td>
       <td class="num muted">${fmtPct(s.iv_90d, 1)}</td>
@@ -1299,6 +1323,7 @@ async function refresh() {
     const res = await fetch('/api/status', { cache: 'no-store' });
     const d = await res.json();
     _lastData = d;
+    _symbolNames = d.symbol_names || {};
     const s = d.status || {};
     const kill = Boolean(d.kill_switch);
     document.getElementById('killBanner').style.display = kill ? 'block' : 'none';
@@ -1406,7 +1431,7 @@ async function refresh() {
         const pct = cost > 0 && mv > 0 ? (mv / cost - 1) * 100 : null;
         const stop = Number(p.avg_price) > 0 ? '$' + (Number(p.avg_price) * 0.92).toFixed(2) : '-';
         posHtml += `<tr>
-          <td><span class="sym">${escapeHtml(sym)}</span></td>
+          <td>${symHtml(sym)}</td>
           <td class="num">${escapeHtml(p.quantity)}</td>
           <td class="num muted">$${escapeHtml(p.avg_price)}</td>
           <td class="num" style="font-weight:600">${mv > 0 ? '$' + mv.toFixed(2) : '-'}</td>
@@ -1420,7 +1445,7 @@ async function refresh() {
       posHtml += '<div class="held-strip">未成交挂单</div><div class="table-scroll"><table><thead><tr><th>标的</th><th>方向</th><th class="num">数量</th><th class="num">限价</th></tr></thead><tbody>';
       for (const o of orders) {
         const sPill = o.side === 'BUY' ? '<span class="pill pill-gain">BUY</span>' : '<span class="pill pill-loss">SELL</span>';
-        posHtml += `<tr><td><span class="sym">${escapeHtml(o.symbol)}</span></td><td>${sPill}</td><td class="num">${escapeHtml(o.quantity)}</td><td class="num">$${escapeHtml(o.limit_price)}</td></tr>`;
+        posHtml += `<tr><td>${symHtml(o.symbol)}</td><td>${sPill}</td><td class="num">${escapeHtml(o.quantity)}</td><td class="num">$${escapeHtml(o.limit_price)}</td></tr>`;
       }
       posHtml += '</tbody></table></div>';
     }
@@ -1440,7 +1465,7 @@ async function refresh() {
         const act = sg.action || 'HOLD';
         const actCls = act === 'BUY' ? 'pill-gain' : (act === 'SELL' ? 'pill-loss' : 'pill-mute');
         sigHtml += `<tr>
-          <td><span class="sym">${escapeHtml(sym)}</span></td>
+          <td>${symHtml(sym)}</td>
           <td>${lightBadge(l.light)}</td>
           <td><span class="pill ${actCls}">${escapeHtml(act)}</span></td>
           <td style="white-space:normal;max-width:280px;color:var(--ink-2)">${escapeHtml(l.reason || sg.reason || '')}</td>
