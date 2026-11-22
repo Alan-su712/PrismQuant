@@ -7908,3 +7908,7 @@ h18-pit-ml-qcls-main,2026-11-22,0.595722180629853,否,主结果。26特征极端
 h18-pit-ml-qcls-obs-Top-25(cap=10%),2026-11-22,0.6930636742168786,否,观察项 Top-25(cap=10%)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H18_report.md
 h18-pit-ml-qcls-obs-仅Logistic分类,2026-11-22,0.6236352387270657,否,观察项 仅Logistic分类。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H18_report.md
 h18-pit-ml-qcls-obs-1月期极值分类,2026-11-22,0.6596358766704781,否,观察项 1月期极值分类。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H18_report.md
+h19-pit-4pillar-main,2026-11-22,0.8674673206121809,否,主结果。PIT四柱学术因子(质量+成长/SUE+特质动量+低风险)等权综合，Top-20，dvol^0.75封顶10%,登记在先，已运行,docs/research/H19_report.md
+h19-pit-4pillar-obs-等权(Top-20),2026-11-22,0.8591777976469924,否,观察项 等权(Top-20)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H19_report.md
+h19-pit-4pillar-obs-Top-12(cap=15%),2026-11-22,0.8289662201908023,否,观察项 Top-12(cap=15%)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H19_report.md
+h19-pit-4pillar-obs-去掉低贝塔柱(3柱进攻版),2026-11-22,0.7738211383265218,否,观察项 去掉低贝塔柱(3柱进攻版)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H19_report.md

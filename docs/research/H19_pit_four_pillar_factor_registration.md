@@ -41,3 +41,11 @@
 ## 运行记录
 
 运行结束后才填写。
+
+- 运行日期：2026-11-22
+- 代码位置：`quant_system/backtest/pit_four_pillar_audit.py` 与 `quant_system/strategy/pit_four_pillar.py`，运行前已提交冻结；运行命令 `python -m quant_system.backtest.pit_four_pillar_audit --record`，只运行了这一次，没有改过任何参数。
+- 实际试验次数：4（主结果 1 + 观察项 3），台账计数 7906 → 7910。
+- 结果文件：`docs/research/H19_report.md`、`.runtime/quant_system/backtest/h19_audit_result.json`
+- 是否使用 holdout：否
+- 判定：**拒绝**（2/6）。(a) 未通过：策略 14.47% / SPY 13.80% / PIT等权 12.60%；(b) 通过：策略 0.867 / SPY 0.844；(c) 未通过：2010–2019: 策略 年化16.34%/夏普1.09 vs SPY 年化13.46%/夏普0.93；2020–2024: 策略 年化10.82%/夏普0.59 vs SPY 年化14.49%/夏普0.75；(d) 未通过：主结果超额 +0.67% / t+2超额 +0.12%；(e) 通过：p=0.004（随机夏普均值 0.652，95分位 0.799）；(f) 未通过：策略 13.60% / SPY 13.79%
+
