@@ -7960,3 +7960,7 @@ h31-pit-qgm-form4-main,2026-11-22,0.7616315784415006,否,主结果。PIT三柱�
 h31-pit-qgm-form4-obs-不含Form4的纯三柱对照,2026-11-22,0.7738211383265218,否,观察项 不含Form4的纯三柱对照。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H31_report.md
 h31-pit-qgm-form4-obs-等权四柱(Form4占25%),2026-11-22,0.7559395767303545,否,观察项 等权四柱(Form4占25%)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H31_report.md
 h31-pit-qgm-form4-obs-Top-15(cap=12%),2026-11-22,0.7558390695165934,否,观察项 Top-15(cap=12%)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H31_report.md
+h32-leaps-regime-main,2026-11-22,0.6014788239990548,否,"主结果。SPY 180-DTE 0.80-Delta LEAPS看涨替代 + VIX/VIX3M/VVIX三态体制风控(0融资,含q=1.6%与1.5%滑点)",登记在先，已运行,docs/research/H32_report.md
+h32-leaps-regime-obs-恒定1.0x LEAPS无择时(纯资本效率对照),2026-11-22,0.7444350459366037,否,观察项 恒定1.0x LEAPS无择时(纯资本效率对照)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H32_report.md
+h32-leaps-regime-obs-更高目标Delta(平静期1.60x),2026-11-22,0.5466648074716953,否,观察项 更高目标Delta(平静期1.60x)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H32_report.md
+h32-leaps-regime-obs-0国债利息保守压力(闲置现金0%收益),2026-11-22,0.5338470636691175,否,观察项 0国债利息保守压力(闲置现金0%收益)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H32_report.md
