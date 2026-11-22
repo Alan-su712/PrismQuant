@@ -305,16 +305,42 @@ def test_new_strategy_modes_run_with_fake_data(tmp_path, monkeypatch):
     monkeypatch.setattr(runner_mod, "STATUS_PATH", tmp_path / "status.json")
     monkeypatch.setattr(runner_mod, "SWING_STATE_PATH", tmp_path / "swing.json")
     monkeypatch.setattr(runner_mod, "LOGS_DIR", tmp_path / "logs")
-    for mode in ("baa_canary", "us_vol_managed_core"):
+    for mode in ("baa_canary", "us_vol_managed_core", "us_industry_momentum"):
         assert run("paper", once=True, fake_data=True, strategy=mode) == 0
         status = json.loads((tmp_path / "status.json").read_text(encoding="utf-8"))
         assert status["strategy_mode"] == mode
 
 
+def test_industry_momentum_mode_cold_start_and_cache(tmp_path):
+    from quant_system.strategy.us_industry_momentum import INDUSTRY_UNIVERSE
+
+    s = settings_for_strategy("us_industry_momentum")
+    assert s.universe == INDUSTRY_UNIVERSE and s.max_positions == 3 and s.max_position_pct == 0.45
+    clock = _Clock(_at(2026, 11, 19))
+    drifts = {sym: 0.0001 * (i + 1) for i, sym in enumerate(INDUSTRY_UNIVERSE)}
+    top3 = set(INDUSTRY_UNIVERSE[-3:])
+    feed = _Feed(clock, drifts)
+    runner, broker = _runner(tmp_path, "us_industry_momentum", clock, feed)
+    runner.run_cycle()
+    assert {o.symbol for o in broker.open_orders()} == top3
+    assert len(feed.daily_calls) == len(INDUSTRY_UNIVERSE)
+    clock.now = _at(2026, 11, 19, 10, 31)
+    runner.run_cycle()
+    assert set(broker.positions()) == top3
+    assert len(feed.daily_calls) == len(INDUSTRY_UNIVERSE)
+
+
 def test_cli_exposes_new_strategies_and_backtest_modes():
     from quant_system.__main__ import STRATEGY_CHOICES
 
-    assert {"core_index", "baa_canary", "us_vol_managed_core"} <= set(STRATEGY_CHOICES)
+    assert {"core_index", "baa_canary", "us_vol_managed_core", "us_industry_momentum"} <= set(STRATEGY_CHOICES)
     src = Path("quant_system/__main__.py").read_text(encoding="utf-8")
-    for key in ("pit_short_term_reversal_audit", "us_vol_managed_core_audit", "pit_quality_accel_trend_audit"):
+    for key in (
+        "pit_pead_mcap_audit",
+        "pit_residual_momentum_audit",
+        "us_industry_momentum_audit",
+        "pit_short_term_reversal_audit",
+        "us_vol_managed_core_audit",
+        "pit_quality_accel_trend_audit",
+    ):
         assert key in src
