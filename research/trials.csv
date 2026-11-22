@@ -7968,3 +7968,7 @@ h33-gmm-convexity-main,2026-11-22,0.629954844604371,否,"主结果。在线因�
 h33-gmm-convexity-obs-危机期仅100% SHY(不买看跌期权),2026-11-22,0.7365153088364967,否,观察项 危机期仅100% SHY(不买看跌期权)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H33_report.md
 h33-gmm-convexity-obs-全规则三态替代GMM(对照GMM聚类价值),2026-11-22,0.7193586964594831,否,观察项 全规则三态替代GMM(对照GMM聚类价值)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H33_report.md
 h33-gmm-convexity-obs-平静期更高LEAPS目标(1.60x),2026-11-22,0.642448231108442,否,观察项 平静期更高LEAPS目标(1.60x)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H33_report.md
+h34-cross-index-leaps-main,2026-11-22,0.7646400683333466,否,主结果。跨指数因果动量龙头(SPY/QQQ)x波动率目标低换手270-DTE LEAPS正凸性替换(0融资),登记在先，已运行,docs/research/H34_report.md
+h34-cross-index-leaps-obs-纯现货跨指数动量龙头(无LEAPS期权),2026-11-22,0.801725946406087,否,观察项 纯现货跨指数动量龙头(无LEAPS期权)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H34_report.md
+h34-cross-index-leaps-obs-无波动率缩放固定1.40x LEAPS,2026-11-22,0.8178350594823757,否,观察项 无波动率缩放固定1.40x LEAPS。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H34_report.md
+h34-cross-index-leaps-obs-更高目标Delta上限(1.80x),2026-11-22,0.7659275206733407,否,观察项 更高目标Delta上限(1.80x)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H34_report.md
