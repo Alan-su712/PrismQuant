@@ -7940,3 +7940,7 @@ h26-all-us-ml-main,2026-11-22,-0.007297584916708612,否,主结果。全美股536
 h26-all-us-ml-obs-Top-15(cap=12%),2026-11-22,-0.037448795433652794,否,观察项 Top-15(cap=12%)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H26_report.md
 h26-all-us-ml-obs-仅纳斯达克子池(Q/G/S),2026-11-22,0.2881769962441565,否,观察项 仅纳斯达克子池(Q/G/S)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H26_report.md
 h26-all-us-ml-obs-仅纯线性Ridge,2026-11-22,-0.099919288718173,否,观察项 仅纯线性Ridge。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H26_report.md
+h27-pit-qgm-credit-main,2026-11-22,0.7247951351518281,否,主结果。PIT 三柱高质量成长动量Top-20 + HYG/IEF信用利差双触发风控，dvol^0.75封顶10%,登记在先，已运行,docs/research/H27_report.md
+h27-pit-qgm-credit-obs-纯100%股票无信用对冲,2026-11-22,0.7738211383265218,否,观察项 纯100%股票无信用对冲。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H27_report.md
+h27-pit-qgm-credit-obs-危机期降权至50%,2026-11-22,0.7043569240661468,否,观察项 危机期降权至50%。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H27_report.md
+h27-pit-qgm-credit-obs-Top-15(cap=12%),2026-11-22,0.7547083450563239,否,观察项 Top-15(cap=12%)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H27_report.md
