@@ -7880,3 +7880,7 @@ h11-pit-pead-main,2026-11-22,0.7349235333672971,否,主结果。PIT单季SUE+ROA
 h11-pit-pead-obs-纯基本面(无6月动量),2026-11-22,0.7134203732742287,否,观察项 纯基本面(无6月动量)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H11_report.md
 h11-pit-pead-obs-等权(Top-25),2026-11-22,0.7232886280260397,否,观察项 等权(Top-25)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H11_report.md
 h11-pit-pead-obs-Top-15(keep_rank=25),2026-11-22,0.7351013229899074,否,观察项 Top-15(keep_rank=25)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H11_report.md
+h12-pit-ml-ridge-main,2026-11-22,0.49562020582294924,否,主结果。20因果特征扩张窗Ridge(alpha=1000)月度重训，Top-25，每边5bps,登记在先，已运行,docs/research/H12_report.md
+h12-pit-ml-ridge-obs-等权(Top-25),2026-11-22,0.5168203148373173,否,观察项 等权(Top-25)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H12_report.md
+h12-pit-ml-ridge-obs-Top-15(keep_rank=25),2026-11-22,0.36306584880381637,否,观察项 Top-15(keep_rank=25)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H12_report.md
+h12-pit-ml-ridge-obs-滚动60月训练窗,2026-11-22,0.4987658628127554,否,观察项 滚动60月训练窗。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H12_report.md
