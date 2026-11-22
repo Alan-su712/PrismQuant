@@ -15,7 +15,9 @@ from quant_system.engine.runner import disable_kill_switch, enable_kill_switch, 
 from quant_system.paths import PAPER_VALIDATION_PATH
 
 LIVE_CONFIRM_PHRASE = "我确认使用真实资金交易"
-STRATEGY_CHOICES = ["core_index", "etf_dual_momentum", "baa_canary", "us_vol_managed_core", "intraday"]
+STRATEGY_CHOICES = [
+    "core_index", "etf_dual_momentum", "baa_canary", "us_vol_managed_core", "us_industry_momentum", "intraday",
+]
 
 
 def check_live_gate(
@@ -180,7 +182,11 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("kill", help="立即激活紧急停止开关 (KILL_SWITCH)")
     sub.add_parser("resume", help="解除紧急停止开关")
     p_bt = sub.add_parser("backtest", help="只读回测（不记录试验台账）")
-    p_bt.add_argument("--mode", choices=["h8", "h7", "h6", "h5", "h4", "h3", "h2", "h1", "intraday"], default="h8")
+    p_bt.add_argument(
+        "--mode",
+        choices=["h11", "h10", "h9", "h8", "h7", "h6", "h5", "h4", "h3", "h2", "h1", "intraday"],
+        default="h11",
+    )
     sub.add_parser("validate-paper", help="检验是否满足 7 天模拟盘验收标准")
     sub.add_parser("connect", help="重新授权嘉信 OAuth（打开浏览器完成登录）")
     sub.add_parser("smoke", help="只读查询一次 SPY 报价检查令牌是否有效")
@@ -212,6 +218,9 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if cmd == "backtest":
         extra = {
+            "h11": "quant_system.backtest.pit_pead_mcap_audit",
+            "h10": "quant_system.backtest.pit_residual_momentum_audit",
+            "h9": "quant_system.backtest.us_industry_momentum_audit",
             "h8": "quant_system.backtest.pit_short_term_reversal_audit",
             "h7": "quant_system.backtest.us_vol_managed_core_audit",
             "h6": "quant_system.backtest.pit_quality_accel_trend_audit",
