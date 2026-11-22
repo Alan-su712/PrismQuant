@@ -7888,3 +7888,7 @@ h13-pit-ml-gbdt-main,2026-11-22,0.5337368691625335,否,"主结果。20因果特�
 h13-pit-ml-gbdt-obs-等权(Top-25),2026-11-22,0.489691214449029,否,观察项 等权(Top-25)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H13_report.md
 h13-pit-ml-gbdt-obs-Top-15(keep_rank=25),2026-11-22,0.4301507070914819,否,观察项 Top-15(keep_rank=25)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H13_report.md
 h13-pit-ml-gbdt-obs-滚动60月训练窗,2026-11-22,0.652466204411075,否,观察项 滚动60月训练窗。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H13_report.md
+h14-pit-ml-ens3m-main,2026-11-22,0.5901657553184377,否,主结果。3月清洗窗口Ridge+HGBDT+ExtraTrees集成，Top-25，每边5bps,登记在先，已运行,docs/research/H14_report.md
+h14-pit-ml-ens3m-obs-等权(Top-25),2026-11-22,0.6099712848852601,否,观察项 等权(Top-25)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H14_report.md
+h14-pit-ml-ens3m-obs-Top-15(keep_rank=25),2026-11-22,0.5635714440946149,否,观察项 Top-15(keep_rank=25)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H14_report.md
+h14-pit-ml-ens3m-obs-仅ExtraTrees单模型,2026-11-22,0.5852509752460673,否,观察项 仅ExtraTrees单模型。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H14_report.md
