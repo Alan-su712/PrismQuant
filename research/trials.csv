@@ -7964,3 +7964,7 @@ h32-leaps-regime-main,2026-11-22,0.6014788239990548,否,"主结果。SPY 180-DTE
 h32-leaps-regime-obs-恒定1.0x LEAPS无择时(纯资本效率对照),2026-11-22,0.7444350459366037,否,观察项 恒定1.0x LEAPS无择时(纯资本效率对照)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H32_report.md
 h32-leaps-regime-obs-更高目标Delta(平静期1.60x),2026-11-22,0.5466648074716953,否,观察项 更高目标Delta(平静期1.60x)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H32_report.md
 h32-leaps-regime-obs-0国债利息保守压力(闲置现金0%收益),2026-11-22,0.5338470636691175,否,观察项 0国债利息保守压力(闲置现金0%收益)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H32_report.md
+h33-gmm-convexity-main,2026-11-22,0.629954844604371,否,"主结果。在线因果GMM波动率曲面体制识别(5日确认)驱动双向凸性期权引擎(LEAPS看涨/现货/危机长看跌,0融资)",登记在先，已运行,docs/research/H33_report.md
+h33-gmm-convexity-obs-危机期仅100% SHY(不买看跌期权),2026-11-22,0.7365153088364967,否,观察项 危机期仅100% SHY(不买看跌期权)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H33_report.md
+h33-gmm-convexity-obs-全规则三态替代GMM(对照GMM聚类价值),2026-11-22,0.7193586964594831,否,观察项 全规则三态替代GMM(对照GMM聚类价值)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H33_report.md
+h33-gmm-convexity-obs-平静期更高LEAPS目标(1.60x),2026-11-22,0.642448231108442,否,观察项 平静期更高LEAPS目标(1.60x)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H33_report.md
