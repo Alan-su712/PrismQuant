@@ -116,13 +116,17 @@ def sanitize_account_payload(payload: dict) -> tuple[dict, list[dict]]:
     top1 = positions[0]["weight_pct"] if positions else 0.0
     top3 = round(sum(p["weight_pct"] for p in positions[:3]), 2)
     total_mv = round(sum(p["market_value_usd"] for p in positions), 2)
+    total_cost = round(sum(p["cost_basis_usd"] for p in positions), 2)
     total_pnl = round(sum(p["open_pnl_usd"] for p in positions), 2)
+    total_pnl_pct = round((total_pnl / total_cost) * 100.0, 2) if total_cost > 0 else 0.0
 
     account = {
         "account_type": acct_type,
         "liquidation_value_usd": round(liq, 2),
         "total_market_value_usd": total_mv,
+        "total_cost_basis_usd": total_cost,
         "total_open_pnl_usd": total_pnl,
+        "total_open_pnl_pct": total_pnl_pct,
         "cash_balance_usd": round(cash, 2),
         "margin_balance_usd": round(margin_bal, 2),
         "is_borrowing_margin": is_borrowing,
@@ -424,6 +428,7 @@ def format_risk_radar_summary(report: dict) -> str:
         f"更新 UTC：{report.get('generated_utc')} ｜ 账户类型：{acc.get('account_type')}",
         (
             f"总权益：${acc.get('liquidation_value_usd', 0):,.2f} ｜ "
+            f"总浮动盈亏：{acc.get('total_open_pnl_usd', 0):+,.2f} ({acc.get('total_open_pnl_pct', 0):+.2f}%) ｜ "
             f"自有现金：${acc.get('cash_balance_usd', 0):,.2f} ｜ "
             f"融资余额：${acc.get('margin_balance_usd', 0):,.2f} ｜ "
             f"可用融资额度(勿借)：${acc.get('available_funds_margin_usd', 0):,.2f}"
