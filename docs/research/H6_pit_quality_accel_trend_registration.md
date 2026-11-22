@@ -67,3 +67,11 @@
 ## 运行记录
 
 运行结束后才填写。
+
+- 运行日期：2026-11-22
+- 代码位置：`quant_system/backtest/pit_quality_accel_trend_audit.py` 与 `quant_system/strategy/pit_quality_accel_trend.py`，运行前已提交冻结；运行命令 `python -m quant_system.backtest.pit_quality_accel_trend_audit --record`，只运行了这一次，没有改过任何参数。
+- 实际试验次数：4（主结果 1 + 观察项 3），台账计数 7854 → 7858。
+- 结果文件：`docs/research/H6_report.md`、`.runtime/quant_system/backtest/h6_audit_result.json`
+- 是否使用 holdout：否
+- 判定：**拒绝**（0/6）。(a) 未通过：策略 13.54% / SPY 13.80% / PIT等权 12.64%；(b) 未通过：策略 0.721 / SPY 0.844；(c) 未通过：2010–2019: 策略 年化10.60%/夏普0.67 vs SPY 年化13.46%/夏普0.93；2020–2024: 策略 年化19.64%/夏普0.82 vs SPY 年化14.49%/夏普0.75；(d) 未通过：主结果超额 -0.26% / t+2超额 -0.31%；(e) 未通过：p=0.411（随机夏普均值 0.705，95分位 0.824）；(f) 未通过：策略 13.10% / SPY 13.79%
+
