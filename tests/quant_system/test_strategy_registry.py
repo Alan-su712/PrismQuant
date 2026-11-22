@@ -16,6 +16,8 @@ def test_registry_covers_all_modes_and_matches_settings():
     expected = {
         "core_index",
         "ml_etf_allocator",
+        "core_satellite_etf",
+        "prior_ml_etf",
         "us_industry_momentum",
         "baa_canary",
         "us_vol_managed_core",
@@ -34,8 +36,8 @@ def test_registry_covers_all_modes_and_matches_settings():
         assert cfg.defensive_symbol == spec.defensive_symbol
 
 
-def test_audit_registry_covers_h1_to_h15_and_imports_cleanly():
-    assert set(AUDIT_REGISTRY) == {f"h{i}" for i in range(1, 16)}
+def test_audit_registry_covers_h1_to_h21_and_imports_cleanly():
+    assert set(AUDIT_REGISTRY) == {f"h{i}" for i in range(1, 22)}
     for key, mod_path in AUDIT_REGISTRY.items():
         mod = importlib.import_module(mod_path)
         assert callable(getattr(mod, "run_audit", None)), f"{key} missing run_audit"

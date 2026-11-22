@@ -6,11 +6,16 @@ from dataclasses import dataclass
 from typing import Callable
 
 from quant_system.strategy.baa_canary import BAA_G4_UNIVERSE, compute_baa_weights_from_bars
+from quant_system.strategy.core_satellite_etf import (
+    CORE_SATELLITE_UNIVERSE,
+    compute_core_satellite_weights_from_bars,
+)
 from quant_system.strategy.etf_dual_momentum import (
     ETF_DUAL_MOMENTUM_UNIVERSE,
     compute_target_weights_from_bars,
 )
 from quant_system.strategy.ml_etf_allocator import ML_ETF_UNIVERSE, compute_ml_etf_weights_from_bars
+from quant_system.strategy.prior_ml_etf import PRIOR_ETF_UNIVERSE, compute_prior_ml_etf_weights_from_bars
 from quant_system.strategy.us_industry_momentum import INDUSTRY_UNIVERSE, compute_industry_weights_from_bars
 from quant_system.strategy.us_vol_managed_core import H7_UNIVERSE, compute_vol_core_weights_from_bars
 
@@ -66,6 +71,16 @@ def _ml_etf_target(bars: dict, held: list[str]) -> dict[str, float]:
     return weights
 
 
+def _core_sat_target(bars: dict, held: list[str]) -> dict[str, float]:
+    weights, _info = compute_core_satellite_weights_from_bars(bars, held)
+    return weights
+
+
+def _prior_ml_etf_target(bars: dict, held: list[str]) -> dict[str, float]:
+    weights, _ranked = compute_prior_ml_etf_weights_from_bars(bars, held)
+    return weights
+
+
 STRATEGY_REGISTRY: dict[str, StrategySpec] = {
     "core_index": StrategySpec(
         name="core_index",
@@ -94,6 +109,34 @@ STRATEGY_REGISTRY: dict[str, StrategySpec] = {
         research_id="H15",
         paper_only=True,
         target_fn=_ml_etf_target,
+    ),
+    "core_satellite_etf": StrategySpec(
+        name="core_satellite_etf",
+        label_cn="核心-卫星机制自适应 ETF（未验收）",
+        universe=CORE_SATELLITE_UNIVERSE,
+        max_positions=4,
+        max_position_pct=0.65,
+        defensive_symbol="SHY",
+        intraday_stop_loss_pct=0.08,
+        history_days=430,
+        validated=False,
+        research_id="H20",
+        paper_only=True,
+        target_fn=_core_sat_target,
+    ),
+    "prior_ml_etf": StrategySpec(
+        name="prior_ml_etf",
+        label_cn="先验锚定 31-ETF ML（未验收）",
+        universe=PRIOR_ETF_UNIVERSE,
+        max_positions=4,
+        max_position_pct=0.40,
+        defensive_symbol="SHY",
+        intraday_stop_loss_pct=0.08,
+        history_days=900,
+        validated=False,
+        research_id="H21",
+        paper_only=True,
+        target_fn=_prior_ml_etf_target,
     ),
     "us_industry_momentum": StrategySpec(
         name="us_industry_momentum",
@@ -168,6 +211,12 @@ STRATEGY_REGISTRY: dict[str, StrategySpec] = {
 }
 
 AUDIT_REGISTRY: dict[str, str] = {
+    "h21": "quant_system.backtest.prior_ml_etf_audit",
+    "h20": "quant_system.backtest.core_satellite_etf_audit",
+    "h19": "quant_system.backtest.pit_four_pillar_audit",
+    "h18": "quant_system.backtest.pit_ml_quintile_cls_audit",
+    "h17": "quant_system.backtest.pit_ml_fund_decay_audit",
+    "h16": "quant_system.backtest.pit_megacap_trend_audit",
     "h15": "quant_system.backtest.ml_etf_allocator_audit",
     "h14": "quant_system.backtest.pit_ml_ensemble_3m_audit",
     "h13": "quant_system.backtest.pit_ml_gbdt_audit",
