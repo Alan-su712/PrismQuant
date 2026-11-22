@@ -37,7 +37,7 @@ class Filing8K:
 
 def strip_html_text(raw_html: str, max_chars: int = 2500) -> str:
     """清理 SEC 8-K HTML 标签与多余空白，提取干净正文片段。"""
-    cleaned = re.sub(r"(?is)<(script|style).*?>.*?</\1>", " ", raw_html)
+    cleaned = re.sub(r"(?is)<(script|style|ix:header).*?>.*?</\1>", " ", raw_html)
     cleaned = re.sub(r"(?s)<[^>]+>", " ", cleaned)
     cleaned = html.unescape(cleaned)
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
@@ -92,7 +92,11 @@ def fetch_recent_8k(symbol: str, limit: int = 2, max_chars: int = 2500) -> list[
         acc = str(accs[i]) if i < len(accs) else ""
         doc = str(docs[i]) if i < len(docs) else ""
         fdate = str(dates[i]) if i < len(dates) else ""
-        items = [str(x) for x in (items_list[i] if i < len(items_list) else [])]
+        raw_items = items_list[i] if i < len(items_list) else []
+        if isinstance(raw_items, str):
+            items = [x.strip() for x in raw_items.split(",") if x.strip()]
+        else:
+            items = [str(x).strip() for x in raw_items if str(x).strip()]
         if not acc or not doc:
             continue
         acc_nodash = acc.replace("-", "")
