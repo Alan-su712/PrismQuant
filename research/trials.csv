@@ -7868,3 +7868,7 @@ h8-pit-rsi2-main,2026-11-22,0.5909496970219983,否,主结果。RSI(2)<10、上�
 h8-pit-rsi2-obs-RSI(2)<5,2026-11-22,0.40391453782798115,否,观察项 RSI(2)<5。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H8_report.md
 h8-pit-rsi2-obs-最多5仓(每仓20%),2026-11-22,0.48673752731432635,否,观察项 最多5仓(每仓20%)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H8_report.md
 h8-pit-rsi2-obs-闲置现金放入SPY,2026-11-22,0.29439717392275994,否,观察项 闲置现金放入SPY。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H8_report.md
+h9-us-indmom-main,2026-11-22,0.6859112208523918,否,主结果。20只细分行业ETF 6M/12M跳过近1月，Top-3缓冲5，每边5bps,登记在先，已运行,docs/research/H9_report.md
+h9-us-indmom-obs-Top-4(keep_rank=6),2026-11-22,0.675211239493475,否,观察项 Top-4(keep_rank=6)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H9_report.md
+h9-us-indmom-obs-无跳过近1月(skip=0),2026-11-22,0.6153106458417521,否,观察项 无跳过近1月(skip=0)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H9_report.md
+h9-us-indmom-obs-SPY200日过滤转SHY,2026-11-22,0.5414541922173594,否,观察项 SPY200日过滤转SHY。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H9_report.md
