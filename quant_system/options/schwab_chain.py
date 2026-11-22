@@ -212,6 +212,75 @@ def scan_put_credit_spreads(
     return sorted(out, key=lambda c: (-c.credit_to_width, abs(c.dte - 35)))
 
 
+@dataclass(frozen=True)
+class LeapsCandidate:
+    symbol: str
+    contract_symbol: str
+    expiration: str
+    dte: int
+    strike: float
+    delta: float
+    bid: float
+    ask: float
+    mid: float
+    extrinsic_usd: float
+    ann_extrinsic_cost_pct: float
+    effective_leverage: float
+    max_loss_usd: float  # = ask * 100 (100% cash-backed, zero margin)
+
+
+def scan_leaps_calls(
+    df: pd.DataFrame,
+    min_dte: int = 120,
+    max_dte: int = 365,
+    target_delta: float = 0.80,
+) -> list[LeapsCandidate]:
+    """扫描深度实值 LEAPS 看涨期权替代合约（0.70–0.90 Delta，纯现金最大亏损锁死、零融资）。"""
+    if df.empty:
+        return []
+    sym = str(df["underlying"].iloc[0])
+    spot = float(df["underlying_price"].iloc[0])
+    if not (math.isfinite(spot) and spot > 0):
+        return []
+    calls = df[
+        (df["put_call"] == "CALL")
+        & (df["dte"] >= min_dte)
+        & (df["dte"] <= max_dte)
+        & df["delta"].notna()
+        & (df["ask"] > 0)
+        & (df["bid"] > 0)
+    ]
+    out: list[LeapsCandidate] = []
+    for exp, grp in calls.groupby("expiration"):
+        dte = int(grp["dte"].iloc[0])
+        row = grp.iloc[(grp["delta"] - target_delta).abs().argmin()]
+        delta = float(row["delta"])
+        if not (0.68 <= delta <= 0.92):
+            continue
+        strike = float(row["strike"])
+        bid, ask, mid = float(row["bid"]), float(row["ask"]), float(row["mid"])
+        intrinsic = max(0.0, spot - strike)
+        extrinsic = max(0.0, mid - intrinsic)
+        ann_ext = (extrinsic / spot) * (365.0 / max(dte, 1))
+        eff_lev = (delta * spot) / max(ask, 0.01)
+        out.append(LeapsCandidate(
+            symbol=sym,
+            contract_symbol=str(row["contract_symbol"]),
+            expiration=str(exp),
+            dte=dte,
+            strike=strike,
+            delta=delta,
+            bid=bid,
+            ask=ask,
+            mid=mid,
+            extrinsic_usd=extrinsic * 100.0,
+            ann_extrinsic_cost_pct=ann_ext,
+            effective_leverage=eff_lev,
+            max_loss_usd=ask * 100.0,
+        ))
+    return sorted(out, key=lambda c: (abs(c.dte - 180), c.ann_extrinsic_cost_pct))
+
+
 def collect_live_option_snapshots(
     symbols: list[str] | tuple[str, ...] = DEFAULT_OPTION_WATCHLIST,
     strike_count: int = 24,
