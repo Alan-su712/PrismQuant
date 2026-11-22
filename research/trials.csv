@@ -7892,3 +7892,7 @@ h14-pit-ml-ens3m-main,2026-11-22,0.5901657553184377,否,主结果。3月清洗�
 h14-pit-ml-ens3m-obs-等权(Top-25),2026-11-22,0.6099712848852601,否,观察项 等权(Top-25)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H14_report.md
 h14-pit-ml-ens3m-obs-Top-15(keep_rank=25),2026-11-22,0.5635714440946149,否,观察项 Top-15(keep_rank=25)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H14_report.md
 h14-pit-ml-ens3m-obs-仅ExtraTrees单模型,2026-11-22,0.5852509752460673,否,观察项 仅ExtraTrees单模型。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H14_report.md
+h15-ml-etf-main,2026-11-22,0.705107046913984,否,主结果。23只美股ETF 10特征Ridge+HGBDT+逆波动率Top-3，每边5bps,登记在先，已运行,docs/research/H15_report.md
+h15-ml-etf-obs-等权(Top-3),2026-11-22,0.6924377680204185,否,观察项 等权(Top-3)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H15_report.md
+h15-ml-etf-obs-Top-4(keep_rank=6),2026-11-22,0.6585441460100435,否,观察项 Top-4(keep_rank=6)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H15_report.md
+h15-ml-etf-obs-纯线性Ridge(不含树),2026-11-22,0.6771354732442159,否,观察项 纯线性Ridge(不含树)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H15_report.md
