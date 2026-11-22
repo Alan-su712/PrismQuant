@@ -49,7 +49,10 @@ def extract_pit_pead_metrics(
     p = params or PeadParams()
     q_all = [
         r for r in (series.get("net_income") or [])
-        if r["filed"] < as_of and r["end"] <= as_of and 70 <= (r["end"] - r["start"]).days <= 115
+        if r.get("start") is not None
+        and r["filed"] < as_of
+        and r["end"] <= as_of
+        and 70 <= (r["end"] - r["start"]).days <= 115
     ]
     if len(q_all) < 2:
         return None
