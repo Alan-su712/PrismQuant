@@ -341,19 +341,22 @@ def generate_h19_watchlist_live(
 
 
 def format_h19_watchlist_summary(report: dict, highlight_symbols: Sequence[str] = ()) -> str:
-    """将 H19 月度观察清单格式化为易读中文摘要。"""
+    """将 H19 月度观察清单格式化为易读中文摘要（含中文公司简称）。"""
+    from quant_system.symbol_names import cn_name
+
     lines = [
         f"=== H19 四柱学术因子月度选股清单 ({report.get('source')}) ===",
         f"截面日期：{report.get('as_of')} ｜ 合格标的：{report.get('n_eligible')}/{report.get('universe_size')} ｜ SEC财报匹配：{report.get('n_sec_matched')}",
         f"声明：{report.get('note')}",
         "",
-        f"{'排名':>4}  {'标的':<6}  {'建议权重':>8}  {'综合分':>7}  {'质量':>7}  {'成长':>7}  {'动量':>7}  {'安全':>7}  {'现价':>8}",
-        "-" * 76,
+        f"{'排名':>4}  {'标的':<6} {'中文简称':<10} {'建议权重':>8}  {'综合分':>7}  {'质量':>7}  {'成长':>7}  {'动量':>7}  {'安全':>7}  {'现价':>8}",
+        "-" * 90,
     ]
     for h in report.get("holdings") or []:
         px = f"${h['last_close']:.2f}" if h.get("last_close") is not None else "-"
+        nm = cn_name(h["symbol"]) or "-"
         lines.append(
-            f"{h['rank']:>4}  {h['symbol']:<6}  {h['weight_pct']:>7.2f}%  "
+            f"{h['rank']:>4}  {h['symbol']:<6} {nm:<10} {h['weight_pct']:>7.2f}%  "
             f"{h['score']:>+7.3f}  {h['quality']:>+7.3f}  {h['growth']:>+7.3f}  "
             f"{h['momentum']:>+7.3f}  {h['safety']:>+7.3f}  {px:>8}"
         )
@@ -363,8 +366,10 @@ def format_h19_watchlist_summary(report: dict, highlight_symbols: Sequence[str] 
     if found:
         lines += ["", "--- 你当前实盘持仓在 H19 四柱体系中的打分排名 ---"]
         for r in sorted(found, key=lambda x: x["rank"]):
+            nm = cn_name(r["symbol"])
+            label = f"{r['symbol']}({nm})" if nm else r["symbol"]
             lines.append(
-                f"  {r['symbol']:<6} 第 {r['rank']:>2}/{r['total']} 名 ｜ 综合 {r['score']:+.3f} "
+                f"  {label:<16} 第 {r['rank']:>2}/{r['total']} 名 ｜ 综合 {r['score']:+.3f} "
                 f"(质量 {r['quality']:+.2f} / 成长 {r['growth']:+.2f} / 动量 {r['momentum']:+.2f} / 安全 {r['safety']:+.2f})"
             )
     return "\n".join(lines)
