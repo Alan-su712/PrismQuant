@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from quant_system.strategy.baa_canary import BAA_G4_UNIVERSE
 from quant_system.strategy.etf_dual_momentum import ETF_DUAL_MOMENTUM_UNIVERSE
+from quant_system.strategy.us_vol_managed_core import H7_UNIVERSE
 
 CORE_INDEX_UNIVERSE: tuple[str, ...] = ("SPY", "QQQ")
 
@@ -75,6 +77,24 @@ def settings_for_strategy(strategy_mode: str) -> Settings:
             universe=CORE_INDEX_UNIVERSE,
             max_positions=2,
             max_position_pct=0.60,
+            defensive_symbol="SHY",
+            intraday_stop_loss_pct=0.08,
+        )
+    if strategy_mode == "baa_canary":  # H5：低回撤但未通过收益验收，仅限模拟盘观察
+        return Settings(
+            strategy_mode="baa_canary",
+            universe=BAA_G4_UNIVERSE,
+            max_positions=3,
+            max_position_pct=1.0,
+            defensive_symbol="SHY",
+            intraday_stop_loss_pct=0.08,
+        )
+    if strategy_mode == "us_vol_managed_core":  # H7：未通过验收，仅限模拟盘观察
+        return Settings(
+            strategy_mode="us_vol_managed_core",
+            universe=H7_UNIVERSE,
+            max_positions=2,
+            max_position_pct=1.0,
             defensive_symbol="SHY",
             intraday_stop_loss_pct=0.08,
         )

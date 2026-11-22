@@ -21,7 +21,9 @@ from quant_system.engine.journal import Journal, sanitize_text
 from quant_system.llm.risk_filter import LLMRiskFilter
 from quant_system.paths import KILL_SWITCH_PATH, LOGS_DIR, PAPER_LEDGER_PATH, STATUS_PATH, SWING_STATE_PATH
 from quant_system.risk.gate import Approved, OrderIntent, Rejected, RiskState, check_order
+from quant_system.strategy.baa_canary import compute_baa_weights_from_bars
 from quant_system.strategy.etf_dual_momentum import compute_target_weights_from_bars
+from quant_system.strategy.us_vol_managed_core import compute_vol_core_weights_from_bars
 from quant_system.strategy.intraday_trend import IntradayTrendStrategy
 
 
@@ -375,7 +377,16 @@ class TradingRunner:
                 raw = self.market.daily_bars(sym, now - timedelta(days=430), now)
                 self._daily_bars_cache[key] = filter_closed_daily_bars(raw, now)
             bars_by_symbol[sym] = self._daily_bars_cache[key]
-        weights, _ranked = compute_target_weights_from_bars(bars_by_symbol, list(held))
+        if s.strategy_mode == "baa_canary":
+            weights, _state, _canary = compute_baa_weights_from_bars(bars_by_symbol)
+            if _state == "insufficient":
+                weights = {}
+            elif not weights:
+                weights = {s.defensive_symbol: 1.0}  # 金丝雀转负且配置为现金防御：持有短债作为现金
+        elif s.strategy_mode == "us_vol_managed_core":
+            weights, _info = compute_vol_core_weights_from_bars(bars_by_symbol)
+        else:
+            weights, _ranked = compute_target_weights_from_bars(bars_by_symbol, list(held))
         self._target_cache[today_et] = weights
         return weights
 

@@ -249,3 +249,72 @@ def test_settings_for_strategy_rejects_unknown():
         settings_for_strategy("nope")
     assert settings_for_strategy("intraday").strategy_mode == "intraday"
     assert Settings().strategy_mode == "intraday"
+
+
+def test_baa_canary_mode_cold_start_offensive_three_positions(tmp_path):
+    from quant_system.strategy.baa_canary import BAA_G4_UNIVERSE, OFFENSIVE_G4
+
+    s = settings_for_strategy("baa_canary")
+    assert s.universe == BAA_G4_UNIVERSE and s.max_positions == 3 and s.max_position_pct == 1.0
+    clock = _Clock(_at(2026, 11, 19))
+    feed = _Feed(clock, {"QQQ": 0.0020, "EFA": 0.0015, "EEM": 0.0012, "AGG": 0.0001, "SHY": 0.0})
+    runner, broker = _runner(tmp_path, "baa_canary", clock, feed)
+    runner.run_cycle()
+    assert {o.symbol for o in broker.open_orders()} == {"QQQ"}  # G4 进攻态只持相对动量第 1 名
+    assert {o.symbol for o in broker.open_orders()} <= set(OFFENSIVE_G4)
+    first_calls = len(feed.daily_calls)
+    assert first_calls == len(BAA_G4_UNIVERSE)
+    clock.now = _at(2026, 11, 19, 10, 31)
+    runner.run_cycle()
+    assert len(feed.daily_calls) == first_calls
+    assert set(broker.positions()) == {"QQQ"}
+
+
+def test_baa_canary_defensive_holds_short_treasury(tmp_path):
+    clock = _Clock(_at(2026, 11, 19))
+    # 金丝雀资产（SPY/EFA/EEM/AGG）全部下跌 -> 防御；SHY 小幅上涨
+    drifts = {"SPY": -0.002, "EFA": -0.002, "EEM": -0.002, "AGG": -0.002, "QQQ": -0.002, "SHY": 0.0001,
+              "TIP": -0.002, "TLT": -0.002, "IEF": -0.002, "LQD": -0.002}
+    feed = _Feed(clock, drifts)
+    runner, broker = _runner(tmp_path, "baa_canary", clock, feed)
+    runner.run_cycle()
+    assert {o.symbol for o in broker.open_orders()} == {"SHY"}
+
+
+def test_vol_core_mode_cold_start_holds_leader(tmp_path):
+    from quant_system.strategy.us_vol_managed_core import H7_UNIVERSE
+
+    s = settings_for_strategy("us_vol_managed_core")
+    assert s.universe == H7_UNIVERSE and s.max_positions == 2 and s.max_position_pct == 1.0
+    clock = _Clock(_at(2026, 11, 19))
+    feed = _Feed(clock, {"QQQ": 0.002, "SPY": 0.0005, "IWM": 0.0003, "GLD": 0.0, "IEF": 0.0, "SHY": 0.0})
+    runner, broker = _runner(tmp_path, "us_vol_managed_core", clock, feed)
+    runner.run_cycle()
+    assert {o.symbol for o in broker.open_orders()} == {"QQQ"}
+    assert len(feed.daily_calls) == len(H7_UNIVERSE)
+    clock.now = _at(2026, 11, 19, 10, 31)
+    runner.run_cycle()
+    assert set(broker.positions()) == {"QQQ"}
+    assert len(feed.daily_calls) == len(H7_UNIVERSE)
+
+
+def test_new_strategy_modes_run_with_fake_data(tmp_path, monkeypatch):
+    import quant_system.engine.runner as runner_mod
+
+    monkeypatch.setattr(runner_mod, "PAPER_LEDGER_PATH", tmp_path / "ledger.json")
+    monkeypatch.setattr(runner_mod, "STATUS_PATH", tmp_path / "status.json")
+    monkeypatch.setattr(runner_mod, "SWING_STATE_PATH", tmp_path / "swing.json")
+    monkeypatch.setattr(runner_mod, "LOGS_DIR", tmp_path / "logs")
+    for mode in ("baa_canary", "us_vol_managed_core"):
+        assert run("paper", once=True, fake_data=True, strategy=mode) == 0
+        status = json.loads((tmp_path / "status.json").read_text(encoding="utf-8"))
+        assert status["strategy_mode"] == mode
+
+
+def test_cli_exposes_new_strategies_and_backtest_modes():
+    from quant_system.__main__ import STRATEGY_CHOICES
+
+    assert {"core_index", "baa_canary", "us_vol_managed_core"} <= set(STRATEGY_CHOICES)
+    src = Path("quant_system/__main__.py").read_text(encoding="utf-8")
+    for key in ("pit_short_term_reversal_audit", "us_vol_managed_core_audit", "pit_quality_accel_trend_audit"):
+        assert key in src
