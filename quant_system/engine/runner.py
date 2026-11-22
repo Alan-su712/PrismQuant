@@ -242,7 +242,7 @@ class TradingRunner:
 
             if not intraday:
                 exit_intents, entry_intents, self._last_signals = self._swing_intents(
-                    now, quotes, positions, open_orders, cash, stopped_out, llm_lights
+                    now, quotes, positions, open_orders, cash, stopped_out, llm_lights, llm_fresh
                 )
 
             for sym in (self.settings.universe if intraday else ()):
@@ -388,6 +388,7 @@ class TradingRunner:
         cash: float,
         stopped_out: set[str],
         llm_lights: dict[str, str],
+        llm_fresh: bool = True,
     ) -> tuple[list[tuple[OrderIntent, bool]], list[tuple[float, OrderIntent]], dict[str, dict]]:
         """双速引擎：快层每 60 秒盯盘止损；慢层按月用已收盘日线调仓，持仓过夜不平仓。"""
         s = self.settings
@@ -443,7 +444,9 @@ class TradingRunner:
             return exits, entries, signals
 
         def blocked(sym: str) -> bool:
-            return sym in stopped_out or (s.llm_required and llm_lights.get(sym) == "red")
+            if sym in stopped_out:
+                return True
+            return s.llm_required and (not llm_fresh or llm_lights.get(sym) == "red")
 
         equity = cash + sum(
             p.quantity * (quotes[sym].mid if sym in quotes and quotes[sym].mid > 0 else p.avg_price)
@@ -451,7 +454,10 @@ class TradingRunner:
         )
         settled = True
         for sym, weight in sorted(target.items(), key=lambda kv: (-kv[1], kv[0])):
-            if sym in held or sym in open_buy or blocked(sym):
+            if sym in held:
+                continue
+            if sym in open_buy or blocked(sym):
+                settled = False  # 买单还没成交，或被红灯/AI 过期/当日止损暂时拦住：本月调仓不算完成
                 continue
             light = llm_lights.get(sym, "missing")
             full_cap = s.strategy_mode == "etf_dual_momentum" and sym == s.defensive_symbol
@@ -590,6 +596,21 @@ class TradingRunner:
         return payload
 
 
+def format_status_line(status: dict) -> str:
+    """每个周期一行中文摘要，方便不看代码的人确认系统在正常工作。"""
+    mode = "实盘" if status.get("mode") == "live" else "模拟盘"
+    sess = "交易中" if status.get("session_open") else "休市"
+    kill = "｜⚠紧急停止已开启" if status.get("kill_switch") else ""
+    err = f"｜连续异常{status.get('consecutive_errors')}次" if status.get("consecutive_errors") else ""
+    paused = "｜已安全暂停" if status.get("safe_paused") else ""
+    return (
+        f"[{status.get('updated_et', '')}] {mode}/{status.get('strategy_mode', '')} {sess}"
+        f"｜权益 ${float(status.get('equity', 0.0)):.2f}｜现金 ${float(status.get('cash', 0.0)):.2f}"
+        f"｜持仓 {len(status.get('positions') or {})} 只｜挂单 {len(status.get('open_orders') or [])} 笔"
+        f"{kill}{err}{paused}"
+    )
+
+
 def run(
     mode: str = "paper",
     *,
@@ -654,9 +675,19 @@ def run(
     )
     try:
         while True:
-            runner.run_cycle(force_active=fake_data)
+            status = runner.run_cycle(force_active=fake_data)
+            print(format_status_line(status), flush=True)
             if once:
                 return 0
-            time.sleep(cfg.loop_seconds)
+            for _ in range(max(1, int(cfg.loop_seconds))):
+                time.sleep(1.0)
     except KeyboardInterrupt:
+        print("已手动停止。", flush=True)
         return 0
+    except Exception as error:  # noqa: BLE001
+        runner.journal.record(
+            "crash",
+            {"mode": mode, "message": sanitize_text(f"{type(error).__name__}: {error}")},
+        )
+        print(f"程序异常退出：{type(error).__name__}，已写入崩溃日志。", flush=True)
+        return 1

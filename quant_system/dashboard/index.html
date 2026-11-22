@@ -100,6 +100,16 @@
       font-weight: 600;
       display: none;
     }
+    .banner-warn {
+      background: rgba(245, 158, 11, 0.16);
+      border: 1px solid var(--yellow);
+      color: #fde68a;
+      padding: 10px 16px;
+      border-radius: 8px;
+      margin-bottom: 16px;
+      font-weight: 600;
+      display: none;
+    }
     .empty { color: var(--muted); font-size: 13px; padding: 8px 0; }
   </style>
 </head>
@@ -115,6 +125,9 @@
       <button class="btn btn-kill" onclick="toggleKill('/api/kill')">紧急停止 (KILL SWITCH)</button>
     </div>
   </div>
+
+  <div id="alertBanner" class="banner-warn"></div>
+  <div class="card" id="sysBar" style="padding:10px 16px;">正在读取系统状态…</div>
 
   <div id="killBanner" class="banner-stop">紧急停止开关已激活：系统已禁止所有开新仓与自动下单。</div>
 
@@ -168,6 +181,16 @@ function lightBadge(light) {
   return '<span class="badge badge-gray">未评估</span>';
 }
 
+const STRATEGY_NAMES = {
+  core_index: '核心指数 SPY/QQQ 各50%',
+  etf_dual_momentum: 'ETF双动量（未验收）',
+  intraday: '1分钟日内（未验收）',
+};
+const EVENT_NAMES = {
+  heartbeat: '心跳', loop: '行情循环', llm: 'AI风险灯', signal: '信号', order: '下单',
+  fill: '成交', risk_reject: '风控拦截', rebalance: '月度调仓', error: '异常', crash: '崩溃',
+};
+
 function escapeHtml(text) {
   return String(text ?? '')
     .replaceAll('&', '&amp;')
@@ -201,7 +224,28 @@ async function refresh() {
 
     const modeName = s.mode === 'live' ? '实盘' : (s.mode === 'paper' ? '模拟盘' : '未启动');
     const sess = s.session_open ? '<span class="badge badge-green">交易中</span>' : '<span class="badge badge-gray">休市/盘外</span>';
-    document.getElementById('modeBadge').innerHTML = escapeHtml(modeName) + ' ' + sess;
+    const stratName = STRATEGY_NAMES[s.strategy_mode] || '';
+    document.getElementById('modeBadge').innerHTML = escapeHtml(modeName) + ' ' + sess +
+      (stratName ? '<div style="font-size:12px;font-weight:400;color:var(--muted);margin-top:4px;">' + escapeHtml(stratName) + '</div>' : '');
+
+    const sys = d.system || {};
+    const si = sys.session_info || {};
+    const usage = ((s.llm || {}).usage) || {};
+    const llmErr = (s.llm || {}).last_error;
+    const spent = typeof usage.spent_usd === 'number' ? '$' + usage.spent_usd.toFixed(3) : '-';
+    const cap = typeof usage.cap_usd === 'number' ? '$' + usage.cap_usd.toFixed(0) : '$10';
+    const sysHtml = [
+      '嘉信授权：' + (sys.schwab_ready ? '<span class="badge badge-green">已就绪</span>' : '<span class="badge badge-red">未授权</span>'),
+      'AI 密钥：' + (sys.deepseek_configured ? '<span class="badge badge-green">已配置</span>' : '<span class="badge badge-red">未配置</span>'),
+      'AI 预算：已用 ' + escapeHtml(spent) + ' / ' + escapeHtml(cap) + (llmErr ? ' <span class="badge badge-yellow">' + escapeHtml(llmErr) + '</span>' : ''),
+      si.session_open ? '<span class="badge badge-green">美股交易中</span>' :
+        ('下次开盘（北京时间）：<b>' + escapeHtml(si.current_or_next_open_bj || '-') + '</b>'),
+    ].join(' &nbsp;|&nbsp; ');
+    document.getElementById('sysBar').innerHTML = sysHtml;
+    const alerts = si.upcoming_alerts || [];
+    const ab = document.getElementById('alertBanner');
+    ab.style.display = alerts.length ? 'block' : 'none';
+    ab.textContent = alerts.length ? '近期休市提醒：' + alerts.join('；') : '';
 
     const ledger = d.paper_ledger || {};
     const eq = s.equity ?? ledger.cash ?? '-';
@@ -214,9 +258,13 @@ async function refresh() {
     pnlEl.style.color = pnl > 0 ? 'var(--green)' : (pnl < 0 ? 'var(--red)' : 'var(--text)');
 
     const val = d.paper_validation || {};
-    document.getElementById('valBadge').innerHTML = val.pass
+    const pg = d.paper_progress || {};
+    document.getElementById('valBadge').innerHTML = (val.pass
       ? '<span class="badge badge-green">已通过</span>'
-      : '<span class="badge badge-yellow">未达标</span>';
+      : '<span class="badge badge-yellow">未达标</span>') +
+      '<div style="font-size:12px;font-weight:400;color:var(--muted);margin-top:4px;">日历 ' +
+      escapeHtml(pg.calendar_days ?? 0) + '/' + escapeHtml(pg.min_calendar_days ?? 7) + ' 天 · 交易日 ' +
+      escapeHtml(pg.trading_days ?? 0) + '/' + escapeHtml(pg.min_trading_days ?? 5) + ' 天</div>';
 
     const posMap = s.positions || ledger.positions || {};
     const posKeys = Object.keys(posMap);
@@ -225,10 +273,16 @@ async function refresh() {
     if (posKeys.length === 0) {
       posHtml += '<div class="empty">当前空仓</div>';
     } else {
-      posHtml += '<table><thead><tr><th>标的</th><th>股数</th><th>均价</th></tr></thead><tbody>';
+      posHtml += '<table><thead><tr><th>标的</th><th>股数</th><th>均价</th><th>市值</th><th>浮动盈亏</th><th>-8%止损价</th></tr></thead><tbody>';
       for (const sym of posKeys) {
         const p = posMap[sym];
-        posHtml += `<tr><td><b>${escapeHtml(sym)}</b></td><td>${escapeHtml(p.quantity)}</td><td>$${escapeHtml(p.avg_price)}</td></tr>`;
+        const cost = Number(p.quantity) * Number(p.avg_price);
+        const mv = Number(p.market_value);
+        const pct = cost > 0 && mv > 0 ? (mv / cost - 1) * 100 : null;
+        const pctTxt = pct === null ? '-' : (pct >= 0 ? '+' : '') + pct.toFixed(2) + '%';
+        const pctColor = pct === null ? 'var(--text)' : (pct >= 0 ? 'var(--green)' : 'var(--red)');
+        const stop = Number(p.avg_price) > 0 ? '$' + (Number(p.avg_price) * 0.92).toFixed(2) : '-';
+        posHtml += `<tr><td><b>${escapeHtml(sym)}</b></td><td>${escapeHtml(p.quantity)}</td><td>$${escapeHtml(p.avg_price)}</td><td>${mv > 0 ? '$' + mv.toFixed(2) : '-'}</td><td style="color:${pctColor}">${pctTxt}</td><td>${stop}</td></tr>`;
       }
       posHtml += '</tbody></table>';
     }
@@ -264,7 +318,7 @@ async function refresh() {
     } else {
       let evHtml = '<table><thead><tr><th>时间</th><th>事件</th><th>详情</th></tr></thead><tbody>';
       for (const ev of events) {
-        evHtml += `<tr><td>${escapeHtml(ev.time)}</td><td><span class="badge badge-blue">${escapeHtml(ev.event)}</span></td><td>${escapeHtml(JSON.stringify(ev.data))}</td></tr>`;
+        evHtml += `<tr><td>${escapeHtml(ev.time)}</td><td><span class="badge badge-blue">${escapeHtml(EVENT_NAMES[ev.event] || ev.event)}</span></td><td>${escapeHtml(JSON.stringify(ev.data))}</td></tr>`;
       }
       evHtml += '</tbody></table>';
       document.getElementById('eventsBox').innerHTML = evHtml;

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import email.utils
+import re
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -13,6 +14,28 @@ from typing import Callable
 from quant_system.secrets_store import get_secret
 
 NEWS_RSS_BASE = "https://news.google.com/rss/search?"
+KNOWN_ETFS = frozenset({
+    "IWM", "DIA", "SHY", "TLT", "GLD", "XLK", "XLF", "XLV", "XLE", "XLI", "XLY", "XLP", "XLU", "XLB",
+})
+_OPTION_SPAM = (
+    re.compile(r"\b[A-Z]{1,5}\d{6}[CP]\d{8}\b"),
+    re.compile(r"\b\d+(?:\.\d+)?\s+(?:call|put)\b", re.IGNORECASE),
+)
+
+
+def news_query(sym: str) -> str:
+    """ETF 用指数/市场口径检索，避免搜到期权合约报价页；个股仍按 stock 检索。"""
+    if sym == "SPY":
+        return '"SPY" OR "S&P 500" ETF market when:1d'
+    if sym == "QQQ":
+        return '"QQQ" OR "Nasdaq 100" ETF market when:1d'
+    if sym in KNOWN_ETFS:
+        return f'"{sym}" ETF market when:1d'
+    return f"{sym} stock when:1d"
+
+
+def is_option_spam(title: str) -> bool:
+    return any(p.search(title) for p in _OPTION_SPAM)
 
 
 def sec_user_agent() -> str:
@@ -41,7 +64,7 @@ def fetch_recent_headlines(
     ref = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     cutoff = ref - timedelta(hours=hours)
     query = urllib.parse.urlencode(
-        {"q": f"{sym} stock when:1d", "hl": "en-US", "gl": "US", "ceid": "US:en"}
+        {"q": news_query(sym), "hl": "en-US", "gl": "US", "ceid": "US:en"}
     )
     url = NEWS_RSS_BASE + query
     fetch = fetcher or _default_fetch
@@ -58,7 +81,7 @@ def fetch_recent_headlines(
     for item in root.findall(".//item"):
         title = (item.findtext("title") or "").strip()
         pub_raw = (item.findtext("pubDate") or "").strip()
-        if not title:
+        if not title or is_option_spam(title):
             continue
         pub_iso = ""
         if pub_raw:

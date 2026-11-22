@@ -187,8 +187,10 @@ class LiveBroker:
             except (TypeError, ValueError):
                 age_s = 999.0
             status_known = False
+            status = ""
+            filled = 0.0
             try:
-                status, _filled = self._client.get_order_status(acct_hash, oid)
+                status, filled = self._client.get_order_status(acct_hash, oid)
                 status_known = status in TERMINAL_ORDER_STATUSES
             except (BrokerError, AttributeError):
                 status_known = False
@@ -197,6 +199,9 @@ class LiveBroker:
             prev_qty = expected_map.get(sym, 0.0)
             actual_qty = broker_qty_map.get(sym, 0.0)
             delta = round(actual_qty - prev_qty, 4)
+            # 券商说订单已成交，但 /accounts 持仓快照还没更新：再等一轮，不要误判为持仓异常而锁死
+            if (status == "FILLED" or filled > 1e-6) and abs(delta) < filled - 1e-4 and age_s < 30.0:
+                continue
             max_delta = qty if side == "BUY" else -qty
             if side == "BUY" and -1e-4 <= delta <= max_delta + 1e-4:
                 expected_map[sym] = actual_qty
