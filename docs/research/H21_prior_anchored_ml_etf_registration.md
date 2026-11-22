@@ -37,3 +37,12 @@
 ## 运行记录
 
 运行结束后才填写。
+
+- 运行日期：2026-11-22
+- 代码位置：`quant_system/backtest/prior_ml_etf_audit.py` 与 `quant_system/strategy/prior_ml_etf.py`，运行前已提交冻结；运行命令 `python -m quant_system.backtest.prior_ml_etf_audit --record`，只运行了这一次，没有改过任何参数。
+- 实际试验次数：4（主结果 1 + 观察项 3），台账计数 7914 → 7918。
+- 样本外 Rank IC：混合 +0.0025；纯先验 +0.0259
+- 结果文件：`docs/research/H21_report.md`、`.runtime/quant_system/backtest/h21_audit_result.json`
+- 是否使用 holdout：否
+- 判定：**拒绝**（0/6）。(a) 未通过：策略 9.39% / SPY 13.80% / PIT等权 12.24%；(b) 未通过：策略 0.574 / SPY 0.844；(c) 未通过：2010–2019: 策略 年化9.10%/夏普0.62 vs SPY 年化13.46%/夏普0.93；2020–2024: 策略 年化9.98%/夏普0.53 vs SPY 年化14.49%/夏普0.75；(d) 未通过：主结果超额 -4.41% / t+2超额 -5.36%；(e) 未通过：p=0.944（随机夏普均值 0.691，95分位 0.823）；(f) 未通过：策略 7.58% / SPY 13.79%
+
