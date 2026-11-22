@@ -7896,3 +7896,7 @@ h15-ml-etf-main,2026-11-22,0.705107046913984,否,主结果。23只美股ETF 10�
 h15-ml-etf-obs-等权(Top-3),2026-11-22,0.6924377680204185,否,观察项 等权(Top-3)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H15_report.md
 h15-ml-etf-obs-Top-4(keep_rank=6),2026-11-22,0.6585441460100435,否,观察项 Top-4(keep_rank=6)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H15_report.md
 h15-ml-etf-obs-纯线性Ridge(不含树),2026-11-22,0.6771354732442159,否,观察项 纯线性Ridge(不含树)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H15_report.md
+h16-pit-megacap-main,2026-11-22,0.7509319635727116,否,主结果。PIT超大盘Top-100池，特质动量+52w高点+低特质波动Top-12，dvol^0.75封顶15%,登记在先，已运行,docs/research/H16_report.md
+h16-pit-megacap-obs-Top-10(cap=18%),2026-11-22,0.8157324127675827,否,观察项 Top-10(cap=18%)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H16_report.md
+h16-pit-megacap-obs-等权(Top-12),2026-11-22,0.749455407010063,否,观察项 等权(Top-12)。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H16_report.md
+h16-pit-megacap-obs-仅Top-50超大盘池,2026-11-22,0.7328970616213888,否,观察项 仅Top-50超大盘池。不进入判定，不得替换主结果,登记在先，已运行,docs/research/H16_report.md
