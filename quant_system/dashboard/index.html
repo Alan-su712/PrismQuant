@@ -271,9 +271,14 @@
       border-color: var(--brand-bd);
     }
     .btn-primary:hover {
-      background: var(--brand);
+      background: #1d4ed8;
       color: #fff;
-      border-color: var(--brand);
+      border-color: #1d4ed8;
+    }
+    html[data-theme="dark"] .btn-primary:hover {
+      background: #0284c7;
+      border-color: #0284c7;
+      color: #fff;
     }
     .btn-danger {
       background: var(--loss-solid);
@@ -281,8 +286,9 @@
       color: #fff;
     }
     .btn-danger:hover {
-      filter: brightness(0.92);
-      border-color: var(--loss-solid);
+      background: #b91c1c;
+      border-color: #b91c1c;
+      color: #fff;
     }
     .spin { animation: spin 0.85s linear infinite; }
     @keyframes spin { to { transform: rotate(360deg); } }
