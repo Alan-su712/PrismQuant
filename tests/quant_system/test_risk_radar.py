@@ -1,0 +1,137 @@
+"""实盘持仓风控雷达单元测试（纯离线 mock，验证脱敏、风控警报与去集中度计算）。"""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime, timezone
+from pathlib import Path
+
+from quant_system.risk_radar import build_risk_radar_report, format_risk_radar_summary
+
+
+def _mock_chain(sym: str, spot: float, iv30: float, iv90: float) -> dict:
+    return {
+        "symbol": sym,
+        "underlyingPrice": spot,
+        "callExpDateMap": {
+            "2026-12-22:30": {
+                str(spot): [{"symbol": f"{sym}_C30", "daysToExpiration": 30, "strikePrice": spot, "bid": 5.0, "ask": 5.2, "volatility": iv30 * 100, "delta": 0.50, "totalVolume": 1000, "openInterest": 5000}],
+                str(spot * 1.05): [{"symbol": f"{sym}_C25", "daysToExpiration": 30, "strikePrice": spot * 1.05, "bid": 2.0, "ask": 2.2, "volatility": (iv30 - 0.02) * 100, "delta": 0.25, "totalVolume": 400, "openInterest": 2000}],
+            },
+            "2027-02-20:90": {
+                str(spot): [{"symbol": f"{sym}_C90", "daysToExpiration": 90, "strikePrice": spot, "bid": 9.0, "ask": 9.3, "volatility": iv90 * 100, "delta": 0.50, "totalVolume": 300, "openInterest": 1500}],
+            },
+        },
+        "putExpDateMap": {
+            "2026-12-22:30": {
+                str(spot): [{"symbol": f"{sym}_P30", "daysToExpiration": 30, "strikePrice": spot, "bid": 4.9, "ask": 5.1, "volatility": iv30 * 100, "delta": -0.50, "totalVolume": 1200, "openInterest": 6000}],
+                str(spot * 0.95): [{"symbol": f"{sym}_P25", "daysToExpiration": 30, "strikePrice": spot * 0.95, "bid": 2.2, "ask": 2.4, "volatility": (iv30 + 0.04) * 100, "delta": -0.25, "totalVolume": 600, "openInterest": 3000}],
+            },
+            "2027-02-20:90": {
+                str(spot): [{"symbol": f"{sym}_P90", "daysToExpiration": 90, "strikePrice": spot, "bid": 8.8, "ask": 9.1, "volatility": iv90 * 100, "delta": -0.50, "totalVolume": 200, "openInterest": 1000}],
+            },
+        },
+    }
+
+
+def test_risk_radar_sanitizes_secrets_and_flags_all_core_risks(tmp_path: Path):
+    fake_raw_account = {
+        "securitiesAccount": {
+            "type": "MARGIN",
+            "accountNumber": "SECRET_99999999",
+            "hashValue": "SECRET_HASH_ABCDEF",
+            "roundTrips": 8,
+            "isDayTrader": False,
+            "currentBalances": {
+                "liquidationValue": 10000.0,
+                "cashBalance": 0.02,
+                "marginBalance": 0.0,
+                "availableFunds": 6975.0,
+                "buyingPower": 13950.0,
+                "dayTradingBuyingPower": 0.0,
+            },
+            "positions": [
+                {
+                    "instrument": {"symbol": "MU", "assetType": "EQUITY"},
+                    "longQuantity": 10.0,
+                    "averagePrice": 900.0,
+                    "marketValue": 6400.0,
+                    "longOpenProfitLoss": -2600.0,
+                },
+                {
+                    "instrument": {"symbol": "GOOGL", "assetType": "EQUITY"},
+                    "longQuantity": 5.0,
+                    "averagePrice": 200.0,
+                    "marketValue": 1200.0,
+                    "longOpenProfitLoss": 200.0,
+                },
+                {
+                    "instrument": {"symbol": "SPCX", "assetType": "COLLECTIVE_INVESTMENT"},
+                    "longQuantity": 4.0,
+                    "averagePrice": 30.0,
+                    "marketValue": 120.0,
+                },
+            ],
+        }
+    }
+
+    chains = {
+        "MU": _mock_chain("MU", 640.0, iv30=0.92, iv90=0.75),
+        "GOOGL": _mock_chain("GOOGL", 240.0, iv30=0.38, iv90=0.35),
+        "SPY": _mock_chain("SPY", 650.0, iv30=0.30, iv90=0.26),
+        "QQQ": _mock_chain("QQQ", 590.0, iv30=0.40, iv90=0.34),
+    }
+
+    def fake_8k(syms, use_ds):
+        assert use_ds is False
+        return [{
+            "symbol": "MU",
+            "filing": {"filing_date": "2026-11-10", "items": ["2.02", "9.01"], "url": "https://sec.gov/x", "excerpt": "ignored"},
+            "assessment": None,
+        }]
+
+    out_path = tmp_path / "risk_radar.json"
+    rep = build_risk_radar_report(
+        include_8k=True,
+        use_deepseek=False,
+        save_path=out_path,
+        account_fetcher=lambda: fake_raw_account,
+        chain_fetcher=lambda sym: chains.get(sym),
+        eight_k_scanner=fake_8k,
+        now=datetime(2026, 11, 22, 10, 0, tzinfo=timezone.utc),
+    )
+
+    raw_text = out_path.read_text(encoding="utf-8")
+    assert "SECRET_99999999" not in raw_text
+    assert "SECRET_HASH_ABCDEF" not in raw_text
+    assert "accountNumber" not in raw_text
+    assert "hashValue" not in raw_text
+
+    saved = json.loads(raw_text)
+    codes = {a["code"] for a in saved["alerts"]}
+    assert "SINGLE_STOCK_EXTREME" in codes
+    assert "MARGIN_TRAP_WARNING" in codes
+    assert "PDT_RESTRICTED" in codes
+    assert "VOL_BACKWARDATION_STORM" in codes
+    assert "EXTREME_HOLDING_IV" in codes
+    assert "NO_COVERED_CALL_ELIGIBLE" in codes
+
+    # MU trim to 30% of $10,000 = $3,000 -> frees $3,400 pure own cash
+    sc = saved["deconcentration_scenarios"]
+    assert len(sc) == 1 and sc[0]["symbol"] == "MU"
+    t30 = sc[0]["targets"][0]
+    assert t30["target_weight_pct"] == 30.0
+    assert abs(t30["freed_own_cash_usd"] - 3400.0) < 1e-6
+
+    # SPCX had no options chain -> graceful NO_OPTIONS
+    spcx = next(p for p in saved["positions"] if p["symbol"] == "SPCX")
+    assert spcx["surface"]["regime"] == "NO_OPTIONS"
+
+    # MU received 8-K metadata without bloating JSON with raw excerpt
+    mu = next(p for p in saved["positions"] if p["symbol"] == "MU")
+    assert mu["latest_8k"]["filing_date"] == "2026-11-10"
+    assert "excerpt" not in mu["latest_8k"]
+
+    summary = format_risk_radar_summary(saved)
+    assert "MU" in summary and "3,400.00" in summary
+    assert "SECRET_99999999" not in summary

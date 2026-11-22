@@ -1,0 +1,481 @@
+"""实盘持仓风控雷达（100% 只读监控，绝不下任何单，绝不保存账号/哈希/令牌）。
+
+功能：
+  1. 只读拉取嘉信脱敏账户汇总（净资产、自有现金、融资借款、PDT 往返计数）与逐笔持仓；
+  2. 为每只持仓与基准 SPY/QQQ 实时拉取嘉信免费期权链波动率曲面（30D/90D IV、期限倒挂比、25D 偏度）；
+  3. 自动生成红/黄/蓝中文风险警报（单票极端集中、融资借贷陷阱、PDT 限制、近月波动率倒挂风暴、极端 IV）；
+  4. 计算去集中度释放自有现金的纯算术情景（仅供人工评估参考，绝不自动交易）；
+  5. 可选扫描前 5 大持仓最新 SEC EDGAR 8-K 重大公告（默认 0 DeepSeek 费用，传 --deepseek 才启用 AI 摘要）；
+  6. 脱敏原子写入 `.runtime/quant_system/risk_radar.json` 供本机看板离线轮询展示。
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import tempfile
+from dataclasses import asdict
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Callable
+
+from quant_system.options.schwab_chain import parse_schwab_chain, summarize_surface
+from quant_system.paths import RISK_RADAR_PATH
+
+FORBIDDEN_SECRET_KEYS = ("accountNumber", "hashValue", "access_token", "refresh_token")
+BENCHMARK_SYMBOLS = ("SPY", "QQQ")
+
+
+def _f(val, default: float = 0.0) -> float:
+    try:
+        x = float(val)
+        return x if math.isfinite(x) else default
+    except (TypeError, ValueError):
+        return default
+
+
+def _atomic_write_json(path: Path, payload: dict) -> None:
+    text = json.dumps(payload, ensure_ascii=False, indent=2)
+    for forbidden in FORBIDDEN_SECRET_KEYS:
+        if forbidden in text:
+            raise RuntimeError(f"安全阻断：风控雷达输出包含禁止字段 {forbidden}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=path.parent, prefix="radar-", suffix=".tmp", delete=False
+        ) as fh:
+            tmp = Path(fh.name)
+            fh.write(text)
+        os.replace(tmp, path)
+    except OSError:
+        if tmp is not None:
+            tmp.unlink(missing_ok=True)
+        raise
+
+
+def sanitize_account_payload(payload: dict) -> tuple[dict, list[dict]]:
+    """从嘉信 get_account JSON 脱敏提取账户指标与持仓列表，彻底剔除账号与哈希。"""
+    sec = payload.get("securitiesAccount") if isinstance(payload, dict) else None
+    if not isinstance(sec, dict):
+        raise ValueError("嘉信账户返回结构无效（缺少 securitiesAccount）")
+
+    bal = sec.get("currentBalances") or sec.get("initialBalances") or {}
+    liq = _f(bal.get("liquidationValue", bal.get("equity")), 0.0)
+    cash = _f(bal.get("cashBalance", bal.get("cashAvailableForTrading")), 0.0)
+    margin_bal = _f(bal.get("marginBalance"), 0.0)
+    avail_margin = _f(bal.get("availableFunds"), 0.0)
+    bp_margin = _f(bal.get("buyingPower"), 0.0)
+    dt_bp = _f(bal.get("dayTradingBuyingPower"), 0.0)
+    round_trips = int(sec.get("roundTrips") or 0)
+    is_dt = bool(sec.get("isDayTrader"))
+    acct_type = str(sec.get("type") or "UNKNOWN").upper()
+    is_borrowing = (cash < -1.0) or (abs(margin_bal) > 1.0)
+
+    positions: list[dict] = []
+    for row in sec.get("positions") or []:
+        if not isinstance(row, dict):
+            continue
+        inst = row.get("instrument") or {}
+        sym = str(inst.get("symbol") or row.get("symbol") or "").strip().upper()
+        if not sym:
+            continue
+        asset_type = str(inst.get("assetType") or "EQUITY").upper()
+        qty = _f(row.get("longQuantity", row.get("quantity")), 0.0)
+        short_qty = _f(row.get("shortQuantity"), 0.0)
+        if qty <= 1e-6 and short_qty <= 1e-6:
+            continue
+        avg_px = _f(row.get("averagePrice"), 0.0)
+        mv = _f(row.get("marketValue"), 0.0)
+        cost_basis = qty * avg_px if (qty > 0 and avg_px > 0) else 0.0
+        raw_pnl = row.get("longOpenProfitLoss")
+        pnl_usd = _f(raw_pnl, mv - cost_basis) if raw_pnl is not None else (mv - cost_basis)
+        pnl_pct = (pnl_usd / cost_basis) if cost_basis > 0 else 0.0
+        weight = (mv / liq) if liq > 0 else 0.0
+        unit_price = (mv / qty) if qty > 0 else avg_px
+        positions.append({
+            "symbol": sym,
+            "asset_type": asset_type,
+            "quantity": round(qty, 4),
+            "short_quantity": round(short_qty, 4),
+            "avg_price": round(avg_px, 4),
+            "last_price": round(unit_price, 4),
+            "market_value_usd": round(mv, 2),
+            "cost_basis_usd": round(cost_basis, 2),
+            "open_pnl_usd": round(pnl_usd, 2),
+            "open_pnl_pct": round(pnl_pct * 100.0, 2),
+            "weight_pct": round(weight * 100.0, 2),
+            "eligible_covered_call": bool(asset_type in {"EQUITY", "COLLECTIVE_INVESTMENT"} and qty >= 100.0),
+        })
+
+    positions.sort(key=lambda p: (-p["market_value_usd"], p["symbol"]))
+    weights = [p["weight_pct"] / 100.0 for p in positions if p["weight_pct"] > 0]
+    hhi = sum(w * w for w in weights)
+    n_eff = (1.0 / hhi) if hhi > 1e-9 else 0.0
+    top1 = positions[0]["weight_pct"] if positions else 0.0
+    top3 = round(sum(p["weight_pct"] for p in positions[:3]), 2)
+    total_mv = round(sum(p["market_value_usd"] for p in positions), 2)
+    total_pnl = round(sum(p["open_pnl_usd"] for p in positions), 2)
+
+    account = {
+        "account_type": acct_type,
+        "liquidation_value_usd": round(liq, 2),
+        "total_market_value_usd": total_mv,
+        "total_open_pnl_usd": total_pnl,
+        "cash_balance_usd": round(cash, 2),
+        "margin_balance_usd": round(margin_bal, 2),
+        "is_borrowing_margin": is_borrowing,
+        "available_funds_margin_usd": round(avail_margin, 2),
+        "buying_power_margin_usd": round(bp_margin, 2),
+        "day_trading_buying_power_usd": round(dt_bp, 2),
+        "round_trips": round_trips,
+        "is_day_trader": is_dt,
+        "pdt_restricted": bool(liq < 25_000.0 and (round_trips >= 3 or (acct_type == "MARGIN" and dt_bp <= 0.0))),
+        "n_positions": len(positions),
+        "effective_holdings_n": round(n_eff, 2),
+        "top1_weight_pct": round(top1, 2),
+        "top3_weight_pct": top3,
+    }
+    return account, positions
+
+
+def _surface_regime(iv_30d: float | None, term_ratio: float | None) -> str:
+    if iv_30d is None and term_ratio is None:
+        return "NO_OPTIONS"
+    if term_ratio is not None and term_ratio > 1.0:
+        return "BACKWARDATION_STORM"
+    if iv_30d is not None and iv_30d >= 0.60:
+        return "EXTREME_IV"
+    return "NORMAL"
+
+
+def compute_deconcentration_scenarios(account: dict, positions: list[dict]) -> list[dict]:
+    """为权重 > 30% 的高集中持仓计算降至 30%/20% 释放的自有现金情景（纯算术参考，不下单）。"""
+    liq = float(account.get("liquidation_value_usd") or 0.0)
+    if liq <= 0:
+        return []
+    scenarios: list[dict] = []
+    for p in positions:
+        if p["weight_pct"] <= 30.0 or p["quantity"] <= 0 or p["market_value_usd"] <= 0:
+            continue
+        unit_px = p["market_value_usd"] / p["quantity"]
+        if unit_px <= 0:
+            continue
+        targets = []
+        for target_pct in (30.0, 20.0):
+            target_val = liq * (target_pct / 100.0)
+            trim_usd = max(0.0, p["market_value_usd"] - target_val)
+            trim_sh = trim_usd / unit_px
+            targets.append({
+                "target_weight_pct": target_pct,
+                "trim_shares": round(trim_sh, 4),
+                "remaining_shares": round(max(0.0, p["quantity"] - trim_sh), 4),
+                "freed_own_cash_usd": round(trim_usd, 2),
+            })
+        scenarios.append({
+            "symbol": p["symbol"],
+            "current_weight_pct": p["weight_pct"],
+            "current_market_value_usd": p["market_value_usd"],
+            "note": "纯算术参考（释放纯自有现金，零融资），系统绝不自动执行。",
+            "targets": targets,
+        })
+    return scenarios
+
+
+def evaluate_risk_alerts(account: dict, positions: list[dict], benchmarks: dict[str, dict]) -> list[dict]:
+    """生成分层中文风控警报列表（red / yellow / info）。"""
+    alerts: list[dict] = []
+
+    # 1. 单票集中度警报
+    for p in positions:
+        w = p["weight_pct"]
+        if w >= 50.0:
+            alerts.append({
+                "level": "red",
+                "code": "SINGLE_STOCK_EXTREME",
+                "title": f"单票极端集中：{p['symbol']} 占比 {w:.1f}%",
+                "detail": (
+                    f"{p['symbol']} 市值 ${p['market_value_usd']:,.2f}（浮盈亏 {p['open_pnl_usd']:+,.2f} / {p['open_pnl_pct']:+.1f}%），"
+                    f"单票超过总权益 50%，整个账户有效分散度仅 {account['effective_holdings_n']:.1f} 只股票。"
+                ),
+            })
+        elif w >= 25.0:
+            alerts.append({
+                "level": "yellow",
+                "code": "SINGLE_STOCK_HIGH",
+                "title": f"单票偏高集中：{p['symbol']} 占比 {w:.1f}%",
+                "detail": f"{p['symbol']} 市值 ${p['market_value_usd']:,.2f}，超过单票 25% 警戒线。",
+            })
+
+    # 2. 融资借贷陷阱 / 已动用融资警报
+    if account["is_borrowing_margin"]:
+        alerts.append({
+            "level": "red",
+            "code": "MARGIN_DEBT_ACTIVE",
+            "title": "检测到已动用融资借款",
+            "detail": (
+                f"当前现金余额 ${account['cash_balance_usd']:,.2f}、融资余额 ${account['margin_balance_usd']:,.2f}，"
+                "嘉信融资利率约年化 11%–13%，请立刻核查并优先归还融资。"
+            ),
+        })
+    elif account["cash_balance_usd"] < 100.0 and account["available_funds_margin_usd"] >= 100.0:
+        alerts.append({
+            "level": "yellow",
+            "code": "MARGIN_TRAP_WARNING",
+            "title": f"零自有现金（${account['cash_balance_usd']:.2f}）：${account['available_funds_margin_usd']:,.0f} 可用额为融资借贷",
+            "detail": (
+                f"嘉信显示的可用资金 ${account['available_funds_margin_usd']:,.2f}（购买力 ${account['buying_power_margin_usd']:,.2f}）"
+                "几乎全部是年化 ~11%–13% 的保证金借款，绝不可当作自有现金开新仓或买期权。"
+            ),
+        })
+
+    # 3. PDT 限制警报
+    if account["pdt_restricted"]:
+        alerts.append({
+            "level": "red",
+            "code": "PDT_RESTRICTED",
+            "title": f"PDT 日内交易受限（权益 ${account['liquidation_value_usd']:,.0f} < $25,000，roundTrips={account['round_trips']}）",
+            "detail": (
+                f"当前日内购买力 ${account['day_trading_buying_power_usd']:,.2f}，严禁做当天买入当天卖出的日内当冲交易，"
+                "否则将触发 90 天账户限制。"
+            ),
+        })
+
+    # 4. 波动率期限倒挂风暴 & 极端 IV 警报
+    back_syms: list[str] = []
+    extreme_iv_syms: list[str] = []
+    for p in positions:
+        s = p.get("surface") or {}
+        if s.get("term_ratio_30_90") is not None and s["term_ratio_30_90"] > 1.0:
+            back_syms.append(f"{p['symbol']}({s['term_ratio_30_90']:.2f})")
+        if s.get("iv_30d") is not None and s["iv_30d"] >= 0.60:
+            extreme_iv_syms.append(f"{p['symbol']}({s['iv_30d']*100:.0f}%)")
+    for bsym, bs in benchmarks.items():
+        if bs.get("term_ratio_30_90") is not None and bs["term_ratio_30_90"] > 1.0:
+            back_syms.append(f"{bsym}({bs['term_ratio_30_90']:.2f})")
+
+    if back_syms:
+        alerts.append({
+            "level": "red" if len(back_syms) >= 3 else "yellow",
+            "code": "VOL_BACKWARDATION_STORM",
+            "title": f"波动率期限倒挂风暴（{len(back_syms)} 个标的近月 IV > 远月 IV）",
+            "detail": (
+                f"倒挂标的（30D/90D 比 > 1.0）：{', '.join(back_syms[:10])}。"
+                "市场正在为近期大波动定价，严禁此时裸卖期权或加杠杆抄底。"
+            ),
+        })
+
+    if extreme_iv_syms:
+        alerts.append({
+            "level": "yellow",
+            "code": "EXTREME_HOLDING_IV",
+            "title": f"持仓极端高隐波（30D IV ≥ 60%）：{', '.join(extreme_iv_syms)}",
+            "detail": "高隐波意味短期大幅跳空风险，请严控单票权重。",
+        })
+
+    # 5. Covered Call 股数提示
+    if positions and not any(p["eligible_covered_call"] for p in positions):
+        alerts.append({
+            "level": "info",
+            "code": "NO_COVERED_CALL_ELIGIBLE",
+            "title": "全部持仓均不足 100 股，暂不可做备兑看涨 (Covered Call)",
+            "detail": "美股每张标准期权对应 100 股正股，当前所有持仓均不满足备兑卖权门槛。",
+        })
+
+    return alerts
+
+
+def _fetch_schwab_account_live() -> dict:
+    """只读拉取嘉信单账户资金与持仓原始 JSON（内部丢弃 accountHash，绝不外泄）。"""
+    from quant_system.broker import schwab_oauth
+
+    client = schwab_oauth.client()
+    r_nums = client.get_account_numbers()
+    if int(getattr(r_nums, "status_code", 0)) != 200:
+        raise RuntimeError(f"嘉信读取账户列表失败：HTTP {getattr(r_nums, 'status_code', '?')}")
+    rows = r_nums.json()
+    if not isinstance(rows, list) or not rows:
+        raise RuntimeError("嘉信未返回有效授权账户")
+    acct_hash = str(rows[0].get("hashValue") or "").strip()
+    if not acct_hash:
+        raise RuntimeError("嘉信账户哈希为空")
+    r_acc = client.get_account(acct_hash, fields=["positions"])
+    if int(getattr(r_acc, "status_code", 0)) != 200:
+        raise RuntimeError(f"嘉信读取持仓快照失败：HTTP {getattr(r_acc, 'status_code', '?')}")
+    return r_acc.json()
+
+
+def _fetch_schwab_chain_live(symbol: str, strike_count: int = 24) -> dict | None:
+    from quant_system.broker import schwab_oauth
+
+    client = schwab_oauth.client()
+    resp = client.get_option_chain(symbol.strip().upper(), strike_count=strike_count)
+    if int(getattr(resp, "status_code", 0)) != 200:
+        return None
+    data = resp.json()
+    return data if isinstance(data, dict) else None
+
+
+def build_risk_radar_report(
+    *,
+    include_8k: bool = True,
+    use_deepseek: bool = False,
+    save_path: Path | None = RISK_RADAR_PATH,
+    account_fetcher: Callable[[], dict] | None = None,
+    chain_fetcher: Callable[[str], dict | None] | None = None,
+    eight_k_scanner: Callable[[list[str], bool], list[dict]] | None = None,
+    now: datetime | None = None,
+) -> dict:
+    """生成完整脱敏实盘持仓风控雷达报告并可选原子落盘（100% 只读，零下单）。"""
+    ref_now = now or datetime.now(timezone.utc)
+    raw_account = (account_fetcher or _fetch_schwab_account_live)()
+    account, positions = sanitize_account_payload(raw_account)
+
+    get_chain = chain_fetcher or (lambda sym: _fetch_schwab_chain_live(sym, strike_count=24))
+    surface_cache: dict[str, dict] = {}
+
+    def _get_surface(sym: str) -> dict:
+        s = sym.upper()
+        if s in surface_cache:
+            return surface_cache[s]
+        try:
+            payload = get_chain(s)
+        except Exception:  # noqa: BLE001
+            payload = None
+        if not payload:
+            res = {
+                "symbol": s, "spot": None, "iv_30d": None, "iv_90d": None,
+                "term_ratio_30_90": None, "skew_25d": None, "put_call_vol_ratio": None,
+                "n_contracts": 0, "regime": "NO_OPTIONS",
+            }
+            surface_cache[s] = res
+            return res
+        df = parse_schwab_chain(payload, captured_utc=ref_now.isoformat(timespec="seconds"))
+        surf = asdict(summarize_surface(df))
+        spot = surf["underlying_price"]
+        res = {
+            "symbol": s,
+            "spot": round(float(spot), 2) if (spot is not None and math.isfinite(float(spot))) else None,
+            "iv_30d": round(float(surf["iv_30d"]), 4) if surf["iv_30d"] is not None else None,
+            "iv_90d": round(float(surf["iv_90d"]), 4) if surf["iv_90d"] is not None else None,
+            "term_ratio_30_90": round(float(surf["term_ratio_30_90"]), 4) if surf["term_ratio_30_90"] is not None else None,
+            "skew_25d": round(float(surf["skew_25d"]), 4) if surf["skew_25d"] is not None else None,
+            "put_call_vol_ratio": round(float(surf["put_call_vol_ratio"]), 3) if surf["put_call_vol_ratio"] is not None else None,
+            "n_contracts": int(surf["n_contracts"]),
+            "regime": _surface_regime(surf["iv_30d"], surf["term_ratio_30_90"]),
+        }
+        surface_cache[s] = res
+        return res
+
+    for p in positions:
+        p["surface"] = _get_surface(p["symbol"])
+
+    benchmarks = {b: _get_surface(b) for b in BENCHMARK_SYMBOLS}
+
+    # 可选扫描前 5 大持仓最新 SEC 8-K
+    if include_8k and positions:
+        top_syms = [p["symbol"] for p in positions[:5] if p["asset_type"] == "EQUITY"]
+        if top_syms:
+            scanner = eight_k_scanner
+            if scanner is None:
+                from quant_system.altdata.sec_8k_reader import scan_8k_events
+
+                scanner = scan_8k_events
+            try:
+                rows_8k = scanner(top_syms, bool(use_deepseek))
+            except Exception:  # noqa: BLE001
+                rows_8k = []
+            by_sym = {str(r.get("symbol") or "").upper(): r for r in rows_8k}
+            for p in positions:
+                rec = by_sym.get(p["symbol"])
+                if rec and rec.get("filing"):
+                    f = rec["filing"]
+                    p["latest_8k"] = {
+                        "filing_date": f.get("filing_date"),
+                        "items": f.get("items") or [],
+                        "url": f.get("url"),
+                        "assessment": rec.get("assessment"),
+                    }
+
+    alerts = evaluate_risk_alerts(account, positions, benchmarks)
+    scenarios = compute_deconcentration_scenarios(account, positions)
+
+    report = {
+        "read_only": True,
+        "generated_utc": ref_now.astimezone(timezone.utc).isoformat(timespec="seconds"),
+        "deepseek_used": bool(use_deepseek),
+        "account": account,
+        "benchmarks": benchmarks,
+        "alerts": alerts,
+        "positions": positions,
+        "deconcentration_scenarios": scenarios,
+    }
+    if save_path is not None:
+        _atomic_write_json(save_path, report)
+    return report
+
+
+def format_risk_radar_summary(report: dict) -> str:
+    """将风控雷达 JSON 格式化为清晰的中文终端诊断报告（无敏感账号信息）。"""
+    acc = report.get("account") or {}
+    lines = [
+        "=== AI Quant 2.0 实盘持仓风控雷达（100% 只读，零下单，零账号落盘）===",
+        f"更新 UTC：{report.get('generated_utc')} ｜ 账户类型：{acc.get('account_type')}",
+        (
+            f"总权益：${acc.get('liquidation_value_usd', 0):,.2f} ｜ "
+            f"自有现金：${acc.get('cash_balance_usd', 0):,.2f} ｜ "
+            f"融资余额：${acc.get('margin_balance_usd', 0):,.2f} ｜ "
+            f"可用融资额度(勿借)：${acc.get('available_funds_margin_usd', 0):,.2f}"
+        ),
+        (
+            f"持仓数：{acc.get('n_positions', 0)} ｜ 有效分散度 N_eff：{acc.get('effective_holdings_n', 0):.2f} ｜ "
+            f"Top1/Top3：{acc.get('top1_weight_pct', 0):.1f}% / {acc.get('top3_weight_pct', 0):.1f}% ｜ "
+            f"PDT 往返：{acc.get('round_trips', 0)}"
+        ),
+        "",
+        "--- 风险警报 ---",
+    ]
+    for al in report.get("alerts") or []:
+        tag = {"red": "[红警]", "yellow": "[黄警]", "info": "[提示]"}.get(al.get("level", ""), "[提示]")
+        lines.append(f"  {tag} {al.get('title')} — {al.get('detail')}")
+
+    lines += [
+        "",
+        "--- 持仓与实时波动率曲面 ---",
+        f"{'标的':<6} {'权重':>6} {'股数':>7} {'市值($)':>9} {'浮盈亏($)':>10} {'30D IV':>7} {'期限比':>6} {'偏度':>7} {'最新8-K'}",
+        "-" * 82,
+    ]
+    for p in report.get("positions") or []:
+        s = p.get("surface") or {}
+        iv30 = f"{s['iv_30d']*100:.1f}%" if s.get("iv_30d") is not None else "-"
+        tr = f"{s['term_ratio_30_90']:.2f}" if s.get("term_ratio_30_90") is not None else "-"
+        sk = f"{s['skew_25d']*100:+.1f}%" if s.get("skew_25d") is not None else "-"
+        k8 = p.get("latest_8k") or {}
+        k8_txt = f"{k8.get('filing_date', '')} ({','.join(k8.get('items') or [])})" if k8.get("filing_date") else "-"
+        lines.append(
+            f"{p['symbol']:<6} {p['weight_pct']:>5.1f}% {p['quantity']:>7.2f} "
+            f"{p['market_value_usd']:>9,.2f} {p['open_pnl_usd']:>+10,.2f} "
+            f"{iv30:>7} {tr:>6} {sk:>7} {k8_txt}"
+        )
+
+    bms = report.get("benchmarks") or {}
+    if bms:
+        bm_parts = []
+        for bsym, bs in bms.items():
+            iv = f"{bs['iv_30d']*100:.1f}%" if bs.get("iv_30d") is not None else "-"
+            tr = f"{bs['term_ratio_30_90']:.2f}" if bs.get("term_ratio_30_90") is not None else "-"
+            bm_parts.append(f"{bsym}: 30D IV {iv} / 期限比 {tr}")
+        lines += ["", "大盘基准波动率：" + " ｜ ".join(bm_parts)]
+
+    scens = report.get("deconcentration_scenarios") or []
+    if scens:
+        lines += ["", "--- 去集中度释放自有现金情景（纯算术参考，绝不自动下单）---"]
+        for sc in scens:
+            parts = [
+                f"降至 {t['target_weight_pct']:.0f}% -> 减约 {t['trim_shares']:.2f} 股，释放纯自有现金 ${t['freed_own_cash_usd']:,.2f}"
+                for t in sc["targets"]
+            ]
+            lines.append(f"  {sc['symbol']}（当前 {sc['current_weight_pct']:.1f}%）：" + "；".join(parts))
+
+    return "\n".join(lines)

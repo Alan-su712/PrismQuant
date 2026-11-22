@@ -14,16 +14,18 @@
 - **AI 风险灯（DeepSeek，每 30 分钟刷新）**：红灯不开新仓，黄灯仓位减半，**永远不会拦截卖出/止损**；费用上限 \$10。
 - **硬风控**：本金上限 \$100、仅常规交易时段、仅限价单、点差/报价新鲜度/当日亏损停机线、紧急停止开关、只做多不做空。
 
-其余模式统一收口在 `quant_system/strategy/registry.py`，只能手动选择，**均未通过验收，仅供模拟观察**：`core_satellite_etf`（H20，核心-卫星自适应 ETF）、`prior_ml_etf`（H21，先验锚定 31-ETF ML）、`ml_etf_allocator`（H15，23 只 ETF ML）、`us_industry_momentum`（H9，美股细分行业动量）、`baa_canary`（H5，低回撤）、`us_vol_managed_core`（H7，波动率管理）、`etf_dual_momentum`、`intraday`（1 分钟日内趋势）。
+其余模式统一收口在 `quant_system/strategy/registry.py`，只能手动选择，**均未通过验收，仅供模拟观察**：`causal_leader_80_20`（H35 无期权消融：80% SPY/QQQ 因果风险调整动量龙头 + 20% SHY，15 年夏普 0.900 / 回撤 −23.5%）、`core_satellite_etf`（H20，核心-卫星自适应 ETF）、`prior_ml_etf`（H21，先验锚定 31-ETF ML）、`ml_etf_allocator`（H15，23 只 ETF ML）、`us_industry_momentum`（H9，美股细分行业动量）、`baa_canary`（H5，低回撤）、`us_vol_managed_core`（H7，波动率管理）、`etf_dual_momentum`、`intraday`（1 分钟日内趋势）。
 
 ## 每天怎么用（双击即可）
 
 0. **`系统体检.bat`**：开盘前先双击一次，只读检查嘉信、AI、新闻、交易时间，不下单。
 1. **`重新授权嘉信.bat`**：约每 7 天一次，或提示授权过期时。
 2. **`启动模拟盘.bat`**：开盘前启动，窗口一直开着，电脑别休眠。
-3. **`打开看板.bat`**：随时看资金、持仓、AI 灯色、最近 50 条记录。
-4. **`采集期权链.bat`**：每天收盘前双击一次（只读不下单），把嘉信免费实时期权链（IV、偏度、期限结构、Greeks）沉淀到本地 Parquet 数据库。
-5. **`紧急停止.bat`**：任何异常随时点，系统立刻停止开新仓和下单。
+3. **`打开看板.bat`**：随时看模拟盘资金/持仓/AI 灯色、**实盘持仓风控雷达（只读）**、**H19 四柱月度选股清单**与**免费 OPRA 期权链沉淀进度**。
+4. **`持仓风控雷达.bat`**：一键只读体检你的真实嘉信持仓（单票集中度、零现金/融资借贷预警、PDT 限制、实时 30D/90D 隐含波动率曲面倒挂、最新 SEC 8-K、去集中度释放纯自有现金测算；绝不下单、绝不保存账号/哈希）。
+5. **`生成H19选股清单.bat`**：每月双击一次，用嘉信最新已收盘日线 + SEC EDGAR 免费公开财报，按冻结 H19 四柱学术因子输出前向观察 Top-20 清单及你当前实盘持仓的打分排名（只读、绝不碰 `holdout/`、绝不下单）。
+6. **`采集期权链.bat`** / **`设置每日定时采集期权链.bat`**：每天美股收盘前只读采集嘉信免费实时期权链（IV、偏度、期限结构、Greeks）沉淀到本地 Parquet 数据库（也可通过定时任务脚本开启自动采集）。
+7. **`紧急停止.bat`**：任何异常随时点，系统立刻停止开新仓和下单。
 
 ## 7 天模拟盘 → 验收 → 实盘
 
@@ -34,14 +36,16 @@
 ## 命令行（可选）
 
 ```text
-.venv\Scripts\python.exe -m quant_system paper [--strategy core_index|core_satellite_etf|prior_ml_etf|ml_etf_allocator|us_industry_momentum|baa_canary|us_vol_managed_core|etf_dual_momentum|intraday]
-.venv\Scripts\python.exe -m quant_system backtest --mode h35|h34|...|h1|intraday   # 只读重算，不写记录
-.venv\Scripts\python.exe -m quant_system collect-options [--symbols SPY QQQ IWM ...] # 只读采集嘉信实时期权链快照
-.venv\Scripts\python.exe -m quant_system scan-leaps [--symbols SPY QQQ IWM]          # 只读扫描实时 LEAPS 深度实值看涨替代合约
+.venv\Scripts\python.exe -m quant_system paper [--strategy core_index|causal_leader_80_20|core_satellite_etf|prior_ml_etf|ml_etf_allocator|us_industry_momentum|baa_canary|us_vol_managed_core|etf_dual_momentum|intraday]
+.venv\Scripts\python.exe -m quant_system risk-radar [--deepseek] [--no-8k]            # 100% 只读实盘持仓风控雷达（零下单/零账号落盘）
+.venv\Scripts\python.exe -m quant_system h19-watchlist [--source live|pre2025 --top 20] # 生成 H19 四柱月度选股观察清单
+.venv\Scripts\python.exe -m quant_system backtest --mode h35|h34|...|h1|intraday      # 只读重算，不写记录
+.venv\Scripts\python.exe -m quant_system collect-options [--symbols SPY QQQ IWM ...]  # 只读采集嘉信实时期权链快照
+.venv\Scripts\python.exe -m quant_system scan-leaps [--symbols SPY QQQ IWM]           # 只读扫描实时 LEAPS 深度实值看涨替代合约
 .venv\Scripts\python.exe -m quant_system scan-8k [--symbols MU NVDA ...] [--deepseek] # 只读读取 SEC 8-K 原文
-.venv\Scripts\python.exe -m quant_system paper-options [--symbol SPY --capital 2000] # 零融资限定风险期权模拟盘
-.venv\Scripts\python.exe -m quant_system smoke       # 只读查一次 SPY 报价
-.venv\Scripts\python.exe -m pytest tests -q          # 全部快速测试
+.venv\Scripts\python.exe -m quant_system paper-options [--symbol SPY --capital 2000]  # 零融资限定风险期权模拟盘
+.venv\Scripts\python.exe -m quant_system smoke                                        # 只读查一次 SPY 报价
+.venv\Scripts\python.exe -m pytest tests -q                                           # 全部快速测试
 ```
 
 ## 研究纪律

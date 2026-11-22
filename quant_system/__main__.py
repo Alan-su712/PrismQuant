@@ -206,6 +206,17 @@ def main(argv: list[str] | None = None) -> int:
     p_popt.add_argument("--symbol", default="SPY", help="期权标的（默认 SPY）")
     p_popt.add_argument("--capital", type=float, default=2000.0, help="模拟盘初始自有现金（美元，默认 2000）")
 
+    p_radar = sub.add_parser("risk-radar", help="只读实盘持仓风控雷达（零下单、零账号落盘、实时波动率曲面 + 去集中度情景）")
+    p_radar.add_argument("--deepseek", action="store_true", help="对前 5 大持仓最新 8-K 调用 DeepSeek 生成中文风险摘要（默认不消耗额度）")
+    p_radar.add_argument("--no-8k", action="store_true", help="跳过 SEC EDGAR 8-K 抓取（仅查嘉信持仓与期权曲面）")
+    p_radar.add_argument("--json", action="store_true", help="输出原始脱敏 JSON（默认输出中文诊断报告）")
+
+    p_h19 = sub.add_parser("h19-watchlist", help="生成 H19 四柱学术因子月度选股观察清单（只读、绝不碰 holdout/、绝不下单）")
+    p_h19.add_argument("--source", choices=["live", "pre2025"], default="live", help="数据源：live（嘉信最新日线+SEC实时财报）或 pre2025（2024-12-31 封口基线）")
+    p_h19.add_argument("--top", type=int, default=20, help="输出前 K 只标的（默认 20）")
+    p_h19.add_argument("--symbols", nargs="+", default=None, help="自定义候选美股代码列表（仅 live 模式生效）")
+    p_h19.add_argument("--json", action="store_true", help="输出原始 JSON（默认输出中文表格）")
+
     args = parser.parse_args(argv)
     cmd = args.command
 
@@ -333,6 +344,39 @@ def main(argv: list[str] | None = None) -> int:
             "open_spreads": len(broker.open_spreads),
         }
         print(json.dumps(out, ensure_ascii=False, indent=2))
+        return 0
+    if cmd == "risk-radar":
+        from quant_system.risk_radar import build_risk_radar_report, format_risk_radar_summary
+
+        report = build_risk_radar_report(include_8k=not args.no_8k, use_deepseek=bool(args.deepseek))
+        if args.json:
+            print(json.dumps(report, ensure_ascii=False, indent=2))
+        else:
+            print(format_risk_radar_summary(report))
+        return 0
+    if cmd == "h19-watchlist":
+        from quant_system.paths import RISK_RADAR_PATH
+        from quant_system.strategy.h19_watchlist import (
+            format_h19_watchlist_summary,
+            generate_h19_watchlist_live,
+            generate_h19_watchlist_pre2025,
+        )
+
+        if args.source == "pre2025":
+            report = generate_h19_watchlist_pre2025(top_k=args.top)
+        else:
+            report = generate_h19_watchlist_live(symbols=args.symbols, top_k=args.top)
+        if args.json:
+            print(json.dumps(report, ensure_ascii=False, indent=2))
+        else:
+            held_syms: list[str] = []
+            if RISK_RADAR_PATH.is_file():
+                try:
+                    rd = json.loads(RISK_RADAR_PATH.read_text(encoding="utf-8"))
+                    held_syms = [str(p.get("symbol") or "") for p in (rd.get("positions") or [])]
+                except (OSError, json.JSONDecodeError):
+                    held_syms = []
+            print(format_h19_watchlist_summary(report, highlight_symbols=held_syms))
         return 0
     return 2
 
