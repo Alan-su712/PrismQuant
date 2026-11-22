@@ -42,3 +42,11 @@
 ## 运行记录
 
 运行结束后才填写。
+
+- 运行日期：2026-11-22
+- 代码位置：`quant_system/backtest/pit_megacap_trend_audit.py` 与 `quant_system/strategy/pit_megacap_trend.py`，运行前已提交冻结；运行命令 `python -m quant_system.backtest.pit_megacap_trend_audit --record`，只运行了这一次，没有改过任何参数。
+- 实际试验次数：4（主结果 1 + 观察项 3），台账计数 7894 → 7898。
+- 结果文件：`docs/research/H16_report.md`、`.runtime/quant_system/backtest/h16_audit_result.json`
+- 是否使用 holdout：否
+- 判定：**拒绝**（0/6）。(a) 未通过：策略 11.55% / SPY 13.80% / PIT等权 13.22%；(b) 未通过：策略 0.751 / SPY 0.844；(c) 未通过：2010–2019: 策略 年化12.27%/夏普0.89 vs SPY 年化13.46%/夏普0.93；2020–2024: 策略 年化10.11%/夏普0.58 vs SPY 年化14.49%/夏普0.75；(d) 未通过：主结果超额 -2.25% / t+2超额 -2.26%；(e) 未通过：p=0.311（随机夏普均值 0.708，95分位 0.858）；(f) 未通过：策略 10.79% / SPY 13.79%
+
