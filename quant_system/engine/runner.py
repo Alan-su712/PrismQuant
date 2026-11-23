@@ -15,7 +15,12 @@ from quant_system.broker.base import BrokerError, Quote
 from quant_system.broker.live_broker import LiveBroker
 from quant_system.broker.paper_broker import PaperBroker
 from quant_system.calendar import ET, is_regular_session
-from quant_system.config import DEFAULT_STRATEGY_MODE, Settings, settings_for_strategy
+from quant_system.config import (
+    DEFAULT_STRATEGY_MODE,
+    PAPER_DEFAULT_CAPITAL_USD,
+    Settings,
+    settings_for_strategy,
+)
 from quant_system.data.bars import Bar, BarStore, filter_closed_daily_bars
 from quant_system.engine.journal import Journal, sanitize_text
 from quant_system.llm.risk_filter import LLMRiskFilter
@@ -622,10 +627,17 @@ def run(
     fake_data: bool = False,
     strategy: str | None = None,
     settings: Settings | None = None,
+    capital_usd: float | None = None,
 ) -> int:
-    cfg = settings or settings_for_strategy(strategy or DEFAULT_STRATEGY_MODE)
     if mode not in {"paper", "live"}:
         raise ValueError(f"不支持的运行模式：{mode}")
+    if settings is not None:
+        cfg = settings
+    elif mode == "paper":
+        paper_cap = PAPER_DEFAULT_CAPITAL_USD if capital_usd is None else float(capital_usd)
+        cfg = settings_for_strategy(strategy or DEFAULT_STRATEGY_MODE, capital_usd=paper_cap)
+    else:
+        cfg = settings_for_strategy(strategy or DEFAULT_STRATEGY_MODE)
 
     if fake_data:
         if mode != "paper":

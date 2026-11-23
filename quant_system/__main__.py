@@ -8,7 +8,7 @@ import sys
 import warnings
 from pathlib import Path
 
-from quant_system.config import DEFAULT_STRATEGY_MODE, Settings
+from quant_system.config import DEFAULT_STRATEGY_MODE, PAPER_DEFAULT_CAPITAL_USD, Settings
 from quant_system.dashboard.server import DEFAULT_PORT, build_status_payload, serve
 from quant_system.engine.paper_validation import validate_paper
 from quant_system.engine.runner import disable_kill_switch, enable_kill_switch, run
@@ -166,9 +166,14 @@ def main(argv: list[str] | None = None) -> int:
     p_paper.add_argument("--once", action="store_true", help="仅运行一个周期后退出")
     p_paper.add_argument("--fake-data", action="store_true", help="使用离线假行情演练一轮")
     p_paper.add_argument(
+        "--capital", type=float, default=PAPER_DEFAULT_CAPITAL_USD,
+        help=f"模拟盘初始虚拟本金（美元，默认 {PAPER_DEFAULT_CAPITAL_USD:,.0f}；仅对新建或重置后的模拟账本生效）",
+    )
+    p_paper.add_argument(
         "--strategy", choices=STRATEGY_CHOICES, default=DEFAULT_STRATEGY_MODE,
         help="策略模式（默认 core_index：SPY/QQQ 各 50%；其余模式均未通过研究验收，仅供模拟盘观察）",
     )
+    sub.add_parser("reset-paper", help="归档旧模拟盘账本与日志，以便用新本金（默认 $10,000）干净重启模拟盘")
 
     p_live = sub.add_parser("live", help="运行嘉信实盘（需先通过 7 天模拟验收与人工确认）")
     p_live.add_argument("--strategy", choices=STRATEGY_CHOICES, default=DEFAULT_STRATEGY_MODE)
@@ -221,7 +226,37 @@ def main(argv: list[str] | None = None) -> int:
     cmd = args.command
 
     if cmd == "paper":
-        return run("paper", once=args.once, fake_data=args.fake_data, strategy=args.strategy)
+        return run(
+            "paper",
+            once=args.once,
+            fake_data=args.fake_data,
+            strategy=args.strategy,
+            capital_usd=args.capital,
+        )
+    if cmd == "reset-paper":
+        import shutil
+        from datetime import datetime
+        from quant_system.paths import LOGS_DIR, PAPER_LEDGER_PATH, RUNTIME, STATUS_PATH, SWING_STATE_PATH
+
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        arch_dir = RUNTIME / "paper_archive" / stamp
+        moved = []
+        for src in (PAPER_LEDGER_PATH, STATUS_PATH, SWING_STATE_PATH, PAPER_VALIDATION_PATH):
+            if src.is_file():
+                arch_dir.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(src), str(arch_dir / src.name))
+                moved.append(src.name)
+        if LOGS_DIR.is_dir():
+            for log_f in sorted(LOGS_DIR.glob("*.jsonl")):
+                (arch_dir / "logs").mkdir(parents=True, exist_ok=True)
+                shutil.move(str(log_f), str(arch_dir / "logs" / log_f.name))
+                moved.append(f"logs/{log_f.name}")
+        if moved:
+            print(f"已将旧模拟盘文件归档至 {arch_dir}：{', '.join(moved)}")
+        else:
+            print("当前没有需要清理的旧模拟盘文件。")
+        print(f"下次启动模拟盘将按默认虚拟本金 ${PAPER_DEFAULT_CAPITAL_USD:,.0f} 重新开始。")
+        return 0
     if cmd == "live":
         ok, msg = check_live_gate()
         print(msg)

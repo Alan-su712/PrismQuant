@@ -8,8 +8,15 @@ from quant_system.strategy.registry import AUDIT_REGISTRY, STRATEGY_REGISTRY, st
 
 
 def test_default_strategy_is_conservative_index():
+    from quant_system.config import PAPER_DEFAULT_CAPITAL_USD
+
     assert DEFAULT_STRATEGY_MODE == "core_index"
     assert DEFAULT_STRATEGY_VALIDATED is False
+    assert PAPER_DEFAULT_CAPITAL_USD == 10_000.0
+    cfg10k = settings_for_strategy("core_index", capital_usd=10_000.0)
+    assert cfg10k.capital_usd == 10_000.0
+    assert cfg10k.max_order_notional_usd == 10_000.0
+    assert cfg10k.daily_loss_limit_usd == 500.0
 
 
 def test_registry_covers_all_modes_and_matches_settings():
