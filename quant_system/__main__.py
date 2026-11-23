@@ -317,11 +317,24 @@ def main(argv: list[str] | None = None) -> int:
         from quant_system.broker import schwab_oauth
         from quant_system.options.schwab_chain import parse_schwab_chain, scan_leaps_calls, summarize_surface
 
-        client = schwab_oauth.client()
         out = []
         for sym in args.symbols:
             s = str(sym).strip().upper()
-            resp = client.get_option_chain(s, strike_count=30)
+            resp = None
+            err_msg = None
+            for attempt in range(2):
+                try:
+                    resp = schwab_oauth.client().get_option_chain(s, strike_count=30)
+                    err_msg = None
+                    break
+                except Exception as exc:  # noqa: BLE001
+                    err_msg = type(exc).__name__
+                    if attempt == 0:
+                        schwab_oauth.reset_client()
+                        continue
+            if err_msg is not None or resp is None:
+                out.append({"symbol": s, "error": f"连接失败: {err_msg or 'unknown'}"})
+                continue
             if int(getattr(resp, "status_code", 0)) != 200:
                 out.append({"symbol": s, "error": f"HTTP {getattr(resp, 'status_code', '?')}"})
                 continue

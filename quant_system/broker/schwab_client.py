@@ -121,7 +121,7 @@ class SchwabClient:
             try:
                 return self._call_once(action, fn, *args, **kwargs)
             except BrokerError as error:
-                if error.category == "network":
+                if error.category in {"network", "auth"}:
                     self._reset_client()
                 if error.category != "network" or attempt >= attempts - 1:
                     raise
@@ -138,7 +138,7 @@ class SchwabClient:
             try:
                 return self._call_once(action, fn, *args, **kwargs)
             except BrokerError as error:
-                if error.category == "network":
+                if error.category in {"network", "auth"}:
                     self._reset_client()
                 if error.category != "network" or attempt >= attempts - 1:
                     raise

@@ -30,6 +30,7 @@ class _DataBlob(ctypes.Structure):
 
 
 _CLIENT = None
+_CLIENT_STORE_MTIME_NS: int | None = None
 _CLIENT_LOCK = threading.RLock()
 _STORE_LOCK = threading.RLock()
 
@@ -138,8 +139,7 @@ def save_app_credentials(client_id: str, client_secret: str) -> None:
         value["client_id"] = client_id
         value["client_secret"] = client_secret
         _write_store(value)
-    with _CLIENT_LOCK:
-        _CLIENT = None
+    reset_client()
 
 
 def save_token(token: dict, *args, **kwargs) -> None:
@@ -177,10 +177,11 @@ def ready() -> bool:
 
 def reset_client() -> None:
     """丢弃并关闭缓存的 httpx OAuth 会话，避免代理切换/网络抖动后连接池永久卡死 ConnectError。"""
-    global _CLIENT
+    global _CLIENT, _CLIENT_STORE_MTIME_NS
     with _CLIENT_LOCK:
         old = _CLIENT
         _CLIENT = None
+        _CLIENT_STORE_MTIME_NS = None
     if old is not None:
         session = getattr(old, "session", None)
         if session is not None and hasattr(session, "close"):
@@ -190,10 +191,19 @@ def reset_client() -> None:
                 pass
 
 
+def _store_mtime_ns() -> int | None:
+    try:
+        return STORE_PATH.stat().st_mtime_ns
+    except OSError:
+        return None
+
+
 def client():
-    global _CLIENT
+    global _CLIENT, _CLIENT_STORE_MTIME_NS
+    old = None
     with _CLIENT_LOCK:
-        if _CLIENT is not None:
+        mtime = _store_mtime_ns()
+        if _CLIENT is not None and mtime == _CLIENT_STORE_MTIME_NS:
             return _CLIENT
         value = _read_store()
         client_id = value.get("client_id")
@@ -203,9 +213,12 @@ def client():
         stored_token = _read_token()
         raw_token = stored_token.get("token", stored_token)
         if _CLIENT is not None:
-            current_token = getattr(_CLIENT.session, "token", None)
+            current_token = getattr(getattr(_CLIENT, "session", None), "token", None)
             if current_token == raw_token:
+                _CLIENT_STORE_MTIME_NS = mtime
                 return _CLIENT
+            old = _CLIENT
+            _CLIENT = None
         try:
             with warnings.catch_warnings():
                 warnings.filterwarnings(
@@ -228,4 +241,13 @@ def client():
             save_token,
             enforce_enums=False,
         )
-        return _CLIENT
+        _CLIENT_STORE_MTIME_NS = mtime
+        result = _CLIENT
+    if old is not None:
+        session = getattr(old, "session", None)
+        if session is not None and hasattr(session, "close"):
+            try:
+                session.close()
+            except Exception:  # noqa: BLE001
+                pass
+    return result

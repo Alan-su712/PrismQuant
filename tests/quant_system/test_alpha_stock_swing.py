@@ -115,3 +115,91 @@ def test_exits_hard_stop_trailing_stop_exhaustion_and_ai_red():
         snap=snap, entry_mode="TREND_LEADER", regime=bull_qqq, ai_light="red",
     )
     assert d_ai.should_exit and d_ai.exit_type == "AI_RED_EXIT"
+
+
+def test_audit_regressions_daily_bar_cache_lock_and_journal_redaction(tmp_path: Path):
+    from quant_system.broker.base import Quote
+    from quant_system.broker.paper_broker import PaperBroker
+    from quant_system.calendar import ET
+    from quant_system.config import settings_for_strategy
+    from quant_system.engine.journal import Journal
+    from quant_system.engine.runner import (
+        TradingRunner,
+        _acquire_single_instance_lock,
+        _release_single_instance_lock,
+    )
+
+    # 1. Single-instance lock prevents concurrent duplicate paper runners
+    lock_file = tmp_path / "paper.lock"
+    h1 = _acquire_single_instance_lock(lock_file)
+    assert h1 is not None
+    h2 = _acquire_single_instance_lock(lock_file)
+    assert h2 is None
+    _release_single_instance_lock(h1)
+    h3 = _acquire_single_instance_lock(lock_file)
+    assert h3 is not None
+    _release_single_instance_lock(h3)
+
+    # 2. Journal redacts accountNumber and hashValue
+    j = Journal(tmp_path / "logs")
+    rec = j.record("diag", {"accountNumber": "12345678", "hashValue": "ABCDEF", "safe": "ok"})
+    assert rec["data"]["accountNumber"] == "[已脱敏]"
+    assert rec["data"]["hashValue"] == "[已脱敏]"
+    assert rec["data"]["safe"] == "ok"
+
+    # 3. Transient daily_bars failure must NOT poison daily bar cache with []
+    now = datetime(2026, 11, 23, 11, 0, tzinfo=ET)
+    calls = {"n": 0}
+
+    class _FlakyFeed:
+        def quotes(self, syms):
+            return {s: Quote(s, 99.9, 100.1, 100.0, now) for s in syms}
+
+        def daily_bars(self, sym, start, end):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise OSError("transient glitch")
+            return _bars_from_closes(sym, [100.0 + i * 0.1 for i in range(60)])
+
+    cfg = settings_for_strategy("alpha_stock_swing", capital_usd=10_000.0)
+    assert cfg.max_spread_bps == 45.0 and cfg.max_quote_age_s == 45
+    runner = TradingRunner(
+        mode="paper",
+        broker=PaperBroker(tmp_path / "p.json", initial_capital=10_000.0, clock=lambda: now),
+        market_client=_FlakyFeed(),
+        settings=cfg,
+        journal=j,
+        status_path=tmp_path / "s.json",
+        kill_switch_path=tmp_path / "K",
+        alpha_state_path=tmp_path / "a.json",
+        clock=lambda: now,
+    )
+    out1 = runner._load_daily_bars_cached(["NVDA"], now, "2026-11-23", 180)
+    assert out1["NVDA"] == []
+    assert ("NVDA", "2026-11-23") not in runner._daily_bars_cache
+    out2 = runner._load_daily_bars_cached(["NVDA"], now, "2026-11-23", 180)
+    assert len(out2["NVDA"]) > 50
+    assert ("NVDA", "2026-11-23") in runner._daily_bars_cache
+
+    # 4. PaperBroker 重复 SELL 必须扣除在途卖单，杜绝超卖
+    from quant_system.broker.base import BrokerError
+    from quant_system.engine.runner import format_status_line
+
+    pb = PaperBroker(tmp_path / "p2.json", initial_capital=1000.0, clock=lambda: now)
+    pb.submit_limit("NVDA", "BUY", 2.0, 100.0)
+    pb.sync({"NVDA": Quote("NVDA", 99.9, 100.0, 99.95, now)})
+    pb.submit_limit("NVDA", "SELL", 2.0, 105.0)
+    try:
+        pb.submit_limit("NVDA", "SELL", 1.0, 105.0)
+        raise AssertionError("应拒绝超额重复卖单")
+    except BrokerError:
+        pass
+
+    # 5. format_status_line 异常时显示具体错误原因
+    line = format_status_line({
+        "mode": "paper", "strategy_mode": "alpha_stock_swing", "session_open": True,
+        "updated_et": "2026-11-23 12:00:00 ET", "equity": 10000.0, "cash": 10000.0,
+        "positions": {}, "open_orders": [], "consecutive_errors": 5, "safe_paused": True,
+        "last_error": "BrokerError: ConnectError",
+    })
+    assert "ConnectError" in line and "已安全暂停" in line

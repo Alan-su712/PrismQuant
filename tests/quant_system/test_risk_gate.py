@@ -115,3 +115,37 @@ def test_risk_gate_all_rules():
     # 10. 已有同向挂单拦截
     dup_order = [OpenOrder("O1", "SPY", "BUY", 0.2, 0.0, 100.0, "WORKING", _now())]
     assert isinstance(check_order(buy_intent, _state(open_orders=dup_order), cfg), Rejected)
+
+    # 11. 暴跌期间宽点差（例如 36 bps）拦 BUY，但放行止损 SELL（不把持仓锁死在暴跌股里）
+    wide_q = _quote(bid=99.82, ask=100.18)  # 36 bps
+    assert isinstance(check_order(OrderIntent("SPY", "BUY", wide_q, desired_notional=50.0), _state(), cfg), Rejected)
+    assert isinstance(
+        check_order(
+            OrderIntent("SPY", "SELL", wide_q, desired_quantity=0.5, reason="stop"),
+            _state(positions={"SPY": Position("SPY", 0.5, 100.0)}),
+            cfg,
+        ),
+        Approved,
+    )
+
+    # 12. alpha_stock_swing 暴跌 88 bps 点差下，SELL 限价偏离限制与放宽点差数学一致，绝不误拦止损单
+    from quant_system.config import settings_for_strategy
+
+    alpha_cfg = settings_for_strategy("alpha_stock_swing", capital_usd=10_000.0)
+    crash_q = _quote("NVDA", bid=99.56, ask=100.44)  # 88 bps
+    assert isinstance(
+        check_order(
+            OrderIntent("NVDA", "BUY", crash_q, desired_notional=1000.0),
+            _state(cash=10_000.0, llm_lights={"NVDA": "green"}),
+            alpha_cfg,
+        ),
+        Rejected,
+    )
+    assert isinstance(
+        check_order(
+            OrderIntent("NVDA", "SELL", crash_q, desired_quantity=10.0, reason="hard_stop"),
+            _state(cash=10_000.0, positions={"NVDA": Position("NVDA", 10.0, 110.0)}, llm_lights={"NVDA": "red"}),
+            alpha_cfg,
+        ),
+        Approved,
+    )

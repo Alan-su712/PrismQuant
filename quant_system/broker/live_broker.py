@@ -278,6 +278,7 @@ class LiveBroker:
     def cancel(self, order_id: str) -> None:
         if self._account_hash is None:
             self.sync()
-        assert self._account_hash is not None
+        if self._account_hash is None:
+            raise BrokerError("blocked", "缺少有效嘉信账户哈希")
         self._client.cancel(self._account_hash, order_id)
         self.sync()

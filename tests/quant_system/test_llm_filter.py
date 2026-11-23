@@ -125,3 +125,37 @@ def test_risk_filter_chunks_20_stocks_into_batches(tmp_path: Path):
     assert len(res) == 20
     assert rf.is_fresh(t0) is True
     assert rf.light_for("STK19", t0) == "green"
+
+    # 部分批次失败时保留新鲜旧值，且缩短到 5 分钟后重试补齐
+    fail_second = {"n": 0}
+
+    def _partial_fail_post(_url, _headers, body, _timeout):
+        text = body.decode("utf-8", errors="replace") if isinstance(body, (bytes, bytearray)) else json.dumps(body, ensure_ascii=False)
+        batch = [s for s in syms if s in text]
+        fail_second["n"] += 1
+        if "STK19" in batch:
+            return {"choices": [{"message": {"content": ""}}]}
+        return {
+            "choices": [{"message": {"content": json.dumps({"assessments": {s: {"light": "yellow", "reason": "波动"} for s in batch}})}}],
+            "usage": {"prompt_tokens": 200, "completion_tokens": 80},
+        }
+
+    client2 = DeepSeekClient(
+        usage_path=tmp_path / "u3.json",
+        lock_path=tmp_path / "u3.lock",
+        cap_usd=10.0,
+        key_provider=lambda: "sk-test-part",
+        http_post=_partial_fail_post,
+    )
+    rf._client = client2
+    t1 = t0 + timedelta(minutes=31)
+    res2 = rf.refresh(syms, t1, chunk_size=10)
+    assert res2["STK00"].light == "yellow"
+    assert res2["STK19"].light == "green"  # 保留新鲜旧值
+    assert rf.needs_refresh(t1 + timedelta(minutes=6)) is True  # 5 分钟后自动补齐，不必傻等 30 分钟
+    # 若该失败批次一直失败超过 llm_max_age_minutes (60m)，旧灯必须按单标的时间戳过期为 missing，绝不无限续命
+    t2 = t0 + timedelta(minutes=65)
+    res3 = rf.refresh(syms, t2, chunk_size=10)
+    assert "STK00" in res3 and "STK19" not in res3
+    assert rf.light_for("STK00", t2) == "yellow"
+    assert rf.light_for("STK19", t2) == "missing"

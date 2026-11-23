@@ -162,10 +162,16 @@ class PaperBroker:
                 raise BrokerError("rejected", "模拟账户可用现金不足")
         else:
             held = self.positions().get(norm_sym)
-            if held is None or held.quantity + 1e-6 < clean_qty:
+            reserved_sell = sum(
+                float(o["quantity"])
+                for o in self._ledger.get("open_orders", [])
+                if o.get("side") == "SELL" and o.get("symbol") == norm_sym
+            )
+            avail_qty = (held.quantity - reserved_sell) if held is not None else 0.0
+            if avail_qty + 1e-6 < clean_qty:
                 raise BrokerError("rejected", f"模拟账户 {norm_sym} 可卖持仓不足")
-            if clean_qty > held.quantity:
-                clean_qty = held.quantity
+            if clean_qty > avail_qty:
+                clean_qty = round(avail_qty, 4)
 
         now = self._clock()
         day_key = now.astimezone(ET).date().isoformat()

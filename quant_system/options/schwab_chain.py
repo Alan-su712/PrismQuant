@@ -297,7 +297,20 @@ def collect_live_option_snapshots(
     summaries: list[dict] = []
     for sym in symbols:
         s = str(sym).strip().upper()
-        resp = client.get_option_chain(s, strike_count=strike_count)
+        resp = None
+        for attempt in range(2):
+            try:
+                client = schwab_oauth.client()
+                resp = client.get_option_chain(s, strike_count=strike_count)
+                break
+            except Exception as err:  # noqa: BLE001
+                if attempt == 0:
+                    schwab_oauth.reset_client()
+                    continue
+                summaries.append({"symbol": s, "error": f"{type(err).__name__}"})
+                resp = None
+        if resp is None:
+            continue
         if int(getattr(resp, "status_code", 0)) != 200:
             summaries.append({"symbol": s, "error": f"HTTP {getattr(resp, 'status_code', '?')}"})
             continue
