@@ -1,7 +1,7 @@
 @echo off
 chcp 65001 >nul
 cd /d "%~dp0"
-title AI Quant 2.0 双速模拟盘 (运行期间请勿关闭)
+title AI Quant 2.0 模拟盘
 
 echo ============================================================
 echo   AI Quant 2.0 一键启动：模拟盘引擎 + 本机监控看板
@@ -11,16 +11,19 @@ echo       运行期间请保持两个窗口开启、电脑不要休眠。按 Ct
 echo.
 
 netstat -ano | findstr /R /C:":8770 .*LISTENING" >nul 2>&1
-if errorlevel 1 (
-    echo [1/2] 正在独立窗口启动本机监控看板 (http://127.0.0.1:8770/)...
-    start "AI Quant 2.0 监控看板 (勿关)" "%~dp0打开看板.bat"
-    timeout /t 2 /nobreak >nul
-) else (
-    echo [1/2] 检测到看板端口 8770 已在运行，直接打开浏览器页面...
-    start "" "http://127.0.0.1:8770/"
-)
+if errorlevel 1 goto START_DASH
 
-echo [2/2] 正在启动双速模拟盘（默认核心指数 SPY/QQQ 各50%，每60秒盯盘）...
+echo [1/2] 检测到看板端口 8770 已在运行，直接打开浏览器页面...
+start "" "http://127.0.0.1:8770/"
+goto START_PAPER
+
+:START_DASH
+echo [1/2] 正在独立窗口启动本机监控看板 (http://127.0.0.1:8770/)...
+start "AI Quant 2.0 Dashboard" "%~dp0打开看板.bat"
+ping -n 3 127.0.0.1 >nul
+
+:START_PAPER
+echo [2/2] 正在启动双速模拟盘（默认核心指数 SPY/QQQ 各50%%，每60秒盯盘）...
 echo.
 ".venv\Scripts\python.exe" -m quant_system paper %*
 pause
