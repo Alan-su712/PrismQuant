@@ -28,7 +28,11 @@ def _sanitize_obj(value):
         return sanitize_text(value)
     if isinstance(value, dict):
         return {
-            str(k): ("[已脱敏]" if any(s in str(k).lower() for s in ("secret", "token", "api_key", "password")) else _sanitize_obj(v))
+            str(k): (
+                "[已脱敏]"
+                if any(s in str(k).lower() for s in ("secret", "token", "api_key", "password", "hashvalue", "accountnumber"))
+                else _sanitize_obj(v)
+            )
             for k, v in value.items()
         }
     if isinstance(value, list):

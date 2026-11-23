@@ -797,6 +797,7 @@
 
     <div id="alertBanner" class="banner banner-warn"></div>
     <div id="killBanner" class="banner banner-stop">紧急停止开关已激活：系统已禁止所有开新仓与自动下单。</div>
+    <div id="pauseBanner" class="banner banner-stop"></div>
 
     <div class="sysbar" id="sysBar">正在读取系统状态…</div>
 
@@ -1379,16 +1380,34 @@ async function refresh() {
     const s = d.status || {};
     const kill = Boolean(d.kill_switch);
     document.getElementById('killBanner').style.display = kill ? 'block' : 'none';
+    const pauseEl = document.getElementById('pauseBanner');
+    if (s.safe_paused) {
+      const lastErrEv = (d.events || []).slice().reverse().find(e => e.event === 'error' || e.event === 'crash');
+      const rawMsg = s.last_error || (lastErrEv && lastErrEv.data && lastErrEv.data.message) || '';
+      const errMsg = rawMsg ? ('（最近原因：' + rawMsg + '）') : '';
+      pauseEl.textContent = `引擎已安全暂停：连续异常 ${s.consecutive_errors || 5} 次${errMsg}。如网络已恢复，下个周期将自动自愈。`;
+      pauseEl.style.display = 'block';
+    } else {
+      pauseEl.style.display = 'none';
+    }
 
     const dot = document.getElementById('liveDot');
-    dot.className = 'dot ' + (kill ? 'stop' : (s.session_open ? '' : 'idle'));
+    dot.className = 'dot ' + ((kill || s.safe_paused) ? 'stop' : (s.session_open ? '' : 'idle'));
     document.getElementById('updatedAt').textContent =
       (s.updated_et ? ('最后同步：' + s.updated_et) : '模拟盘待启动 · 看板每 5 秒自动刷新') +
       (s.safe_paused ? ' · 连续异常已暂停' : '');
 
     const modeName = s.mode === 'live' ? '实盘运行中' : (s.mode === 'paper' ? '模拟盘运行中' : '模拟盘未启动');
     const sess = s.session_open ? '<span class="pill pill-gain">美股交易中</span>' : '<span class="pill pill-mute">休市/盘外</span>';
-    document.getElementById('modeBadge').innerHTML = `<span class="pill ${s.mode ? 'pill-info' : 'pill-mute'}">${escapeHtml(modeName)}</span> ${sess}`;
+    const sigVals = Object.values(s.signals || {});
+    const regimeVal = sigVals.length && sigVals[0] && sigVals[0].regime ? sigVals[0].regime : '';
+    const regimeMap = {
+      BULL_OFFENSE: '<span class="pill pill-gain">牛市全攻 · 3槽</span>',
+      CAUTIOUS: '<span class="pill pill-warn">震荡精选</span>',
+      BEAR_CRASH: '<span class="pill pill-loss">熊市盾牌 · 仅抄极值底</span>',
+    };
+    const regimePill = regimeMap[regimeVal] ? (' ' + regimeMap[regimeVal]) : '';
+    document.getElementById('modeBadge').innerHTML = `<span class="pill ${s.mode ? 'pill-info' : 'pill-mute'}">${escapeHtml(modeName)}</span> ${sess}${regimePill}`;
     document.getElementById('modeSub').textContent = (STRATEGY_NAMES[s.strategy_mode] || '默认核心指数 SPY/QQQ 各 50%') + ' · 每 5 秒同步';
 
     const sys = d.system || {};

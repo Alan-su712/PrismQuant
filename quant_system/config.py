@@ -65,6 +65,8 @@ def settings_for_strategy(strategy_mode: str, *, capital_usd: float | None = Non
         }
     if strategy_mode == "alpha_stock_swing":
         extra["max_orders_per_day"] = 20
+        extra["max_spread_bps"] = 45.0
+        extra["max_quote_age_s"] = 45
         if "daily_loss_limit_usd" in extra:
             extra["daily_loss_limit_usd"] = round(float(extra["capital_usd"]) * 0.08, 2)
     return Settings(

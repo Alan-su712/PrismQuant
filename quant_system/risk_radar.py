@@ -291,34 +291,53 @@ def evaluate_risk_alerts(account: dict, positions: list[dict], benchmarks: dict[
 
 
 def _fetch_schwab_account_live() -> dict:
-    """只读拉取嘉信单账户资金与持仓原始 JSON（内部丢弃 accountHash，绝不外泄）。"""
+    """只读拉取嘉信单账户资金与持仓原始 JSON（内部丢弃 accountHash，遇连接失效自动重置会话重试 1 次）。"""
     from quant_system.broker import schwab_oauth
 
-    client = schwab_oauth.client()
-    r_nums = client.get_account_numbers()
-    if int(getattr(r_nums, "status_code", 0)) != 200:
-        raise RuntimeError(f"嘉信读取账户列表失败：HTTP {getattr(r_nums, 'status_code', '?')}")
-    rows = r_nums.json()
-    if not isinstance(rows, list) or not rows:
-        raise RuntimeError("嘉信未返回有效授权账户")
-    acct_hash = str(rows[0].get("hashValue") or "").strip()
-    if not acct_hash:
-        raise RuntimeError("嘉信账户哈希为空")
-    r_acc = client.get_account(acct_hash, fields=["positions"])
-    if int(getattr(r_acc, "status_code", 0)) != 200:
-        raise RuntimeError(f"嘉信读取持仓快照失败：HTTP {getattr(r_acc, 'status_code', '?')}")
-    return r_acc.json()
+    last_err: Exception | None = None
+    for attempt in range(2):
+        try:
+            client = schwab_oauth.client()
+            r_nums = client.get_account_numbers()
+            if int(getattr(r_nums, "status_code", 0)) != 200:
+                raise RuntimeError(f"嘉信读取账户列表失败：HTTP {getattr(r_nums, 'status_code', '?')}")
+            rows = r_nums.json()
+            if not isinstance(rows, list) or not rows:
+                raise RuntimeError("嘉信未返回有效授权账户")
+            acct_hash = str(rows[0].get("hashValue") or "").strip()
+            if not acct_hash:
+                raise RuntimeError("嘉信账户哈希为空")
+            r_acc = client.get_account(acct_hash, fields=["positions"])
+            if int(getattr(r_acc, "status_code", 0)) != 200:
+                raise RuntimeError(f"嘉信读取持仓快照失败：HTTP {getattr(r_acc, 'status_code', '?')}")
+            return r_acc.json()
+        except Exception as err:  # noqa: BLE001
+            last_err = err
+            if attempt == 0:
+                schwab_oauth.reset_client()
+                continue
+            raise
+    raise RuntimeError(f"嘉信读取账户失败：{last_err}")  # pragma: no cover
 
 
 def _fetch_schwab_chain_live(symbol: str, strike_count: int = 24) -> dict | None:
     from quant_system.broker import schwab_oauth
 
-    client = schwab_oauth.client()
-    resp = client.get_option_chain(symbol.strip().upper(), strike_count=strike_count)
-    if int(getattr(resp, "status_code", 0)) != 200:
-        return None
-    data = resp.json()
-    return data if isinstance(data, dict) else None
+    sym = symbol.strip().upper()
+    for attempt in range(2):
+        try:
+            client = schwab_oauth.client()
+            resp = client.get_option_chain(sym, strike_count=strike_count)
+            if int(getattr(resp, "status_code", 0)) != 200:
+                return None
+            data = resp.json()
+            return data if isinstance(data, dict) else None
+        except Exception:  # noqa: BLE001
+            if attempt == 0:
+                schwab_oauth.reset_client()
+                continue
+            return None
+    return None
 
 
 def build_risk_radar_report(

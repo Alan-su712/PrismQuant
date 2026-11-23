@@ -88,7 +88,8 @@ def check_order(
     if age > settings.max_quote_age_s or age < -5.0:
         return Rejected(sym, side, f"{sym} 报价已过期 ({age:.1f}s)")
 
-    if quote.spread_bps > settings.max_spread_bps:
+    spread_limit = settings.max_spread_bps if side == "BUY" else max(settings.max_spread_bps * 2.0, 50.0)
+    if quote.spread_bps > spread_limit:
         return Rejected(sym, side, f"{sym} 买卖点差过大 ({quote.spread_bps:.1f} bps)")
 
     mid = quote.mid
@@ -182,7 +183,11 @@ def check_order(
 
     limit_price = round(quote.bid * (1.0 - settings.limit_offset_bps / 10_000.0), 2)
     dev_pct = abs(limit_price - mid) / mid * 100.0
-    if dev_pct > settings.max_limit_deviation_pct:
+    sell_max_dev_pct = max(
+        settings.max_limit_deviation_pct,
+        spread_limit / 200.0 + settings.limit_offset_bps / 100.0 + 0.05,
+    )
+    if dev_pct > sell_max_dev_pct:
         return Rejected(sym, side, f"卖出限价偏离中间价 {dev_pct:.2f}% 超限")
 
     return Approved(

@@ -21,6 +21,15 @@ class RiskAssessment:
     symbol: str
     light: str
     reason: str
+    updated_at: datetime | None = None
+
+
+def _is_retryable_output_error(error: Exception) -> bool:
+    """仅对模型输出截断/格式畸形重试 1 次；网络、限流、鉴权或预算错误立即退避。"""
+    if isinstance(error, ValueError):
+        return True
+    msg = str(error)
+    return any(tok in msg for tok in ("返回空文本", "非合法 JSON", "JSON 不是对象", "缺少 choices"))
 
 
 class LLMRiskFilter:
@@ -39,6 +48,7 @@ class LLMRiskFilter:
         self._last_refresh_at: datetime | None = None
         self._last_attempt_at: datetime | None = None
         self._consecutive_failures = 0
+        self._partial_failure = False
         self._last_error: str = ""
         self._assessments: dict[str, RiskAssessment] = {}
 
@@ -54,7 +64,8 @@ class LLMRiskFilter:
                 return False
         if self._last_refresh_at is None:
             return True
-        return (ref - self._last_refresh_at) >= timedelta(minutes=self._settings.llm_refresh_minutes)
+        interval = 5 if self._partial_failure else self._settings.llm_refresh_minutes
+        return (ref - self._last_refresh_at) >= timedelta(minutes=interval)
 
     def is_fresh(self, now: datetime) -> bool:
         if self._last_refresh_at is None or not self._assessments:
@@ -70,6 +81,10 @@ class LLMRiskFilter:
         item = self._assessments.get(sym)
         if item is None:
             return "missing" if self._settings.llm_required else "green"
+        if item.updated_at is not None:
+            ref = now.astimezone(timezone.utc) if now.tzinfo else now.replace(tzinfo=timezone.utc)
+            if (ref - item.updated_at) > timedelta(minutes=self._settings.llm_max_age_minutes):
+                return "missing" if self._settings.llm_required else "green"
         return item.light
 
     def snapshot(self, now: datetime) -> dict:
@@ -119,13 +134,13 @@ class LLMRiskFilter:
             for attempt in range(2):
                 try:
                     payload = self._client.complete_json(system, prompt)
-                    parsed = self._validate_response(payload, batch)
+                    parsed = self._validate_response(payload, batch, updated_at=ref)
                     merged.update(parsed)
                     last_err = None
                     break
                 except (DeepSeekError, ValueError) as error:
                     last_err = str(error)
-                    if "费用已达上限" in last_err or "未配置" in last_err or attempt == 1:
+                    if attempt == 1 or not _is_retryable_output_error(error):
                         break
             if last_err is not None:
                 errors.append(last_err)
@@ -136,15 +151,30 @@ class LLMRiskFilter:
             self._consecutive_failures += 1
             return {}
 
+        # 部分批次失败时，仅保留单标的时间戳仍处于新鲜期内的旧评估（绝不无限续命过期灯），并缩短到 5 分钟后自动补齐
+        if errors and self._last_refresh_at is not None:
+            max_age = timedelta(minutes=self._settings.llm_max_age_minutes)
+            for sym in wanted:
+                if sym not in merged and sym in self._assessments:
+                    old = self._assessments[sym]
+                    old_ts = old.updated_at or self._last_refresh_at
+                    if (ref - old_ts) <= max_age:
+                        merged[sym] = old
         self._assessments = merged
         self._last_refresh_at = ref
         self._last_attempt_at = ref
         self._consecutive_failures = 0
+        self._partial_failure = bool(errors)
         self._last_error = ("部分批次失败：" + "；".join(errors)) if errors else ""
         return dict(merged)
 
     @staticmethod
-    def _validate_response(payload: dict, expected_symbols: Sequence[str]) -> dict[str, RiskAssessment]:
+    def _validate_response(
+        payload: dict,
+        expected_symbols: Sequence[str],
+        *,
+        updated_at: datetime | None = None,
+    ) -> dict[str, RiskAssessment]:
         raw_map = payload.get("assessments") if isinstance(payload, dict) else None
         if not isinstance(raw_map, dict):
             raise ValueError("LLM 返回缺少 assessments 字段")
@@ -166,5 +196,6 @@ class LLMRiskFilter:
                 symbol=sym,
                 light=light,
                 reason=" ".join(reason.split())[:120],
+                updated_at=updated_at,
             )
         return validated

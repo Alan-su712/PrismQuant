@@ -29,6 +29,7 @@ from quant_system.paths import (
     KILL_SWITCH_PATH,
     LOGS_DIR,
     PAPER_LEDGER_PATH,
+    PAPER_LOCK_PATH,
     STATUS_PATH,
     SWING_STATE_PATH,
 )
@@ -175,6 +176,7 @@ class TradingRunner:
         self.bar_store = BarStore(maxlen=400)
         self.consecutive_errors = 0
         self.safe_paused = False
+        self._last_error: str = ""
         self._last_heartbeat_at: datetime | None = None
         self._last_signals: dict[str, dict] = {}
         self.swing_state_path = Path(swing_state_path or SWING_STATE_PATH)
@@ -352,6 +354,7 @@ class TradingRunner:
 
             self.consecutive_errors = 0
             self.safe_paused = False
+            self._last_error = ""
             self._last_heartbeat_at = now
             self.journal.record(
                 "loop",
@@ -369,13 +372,14 @@ class TradingRunner:
             self.consecutive_errors += 1
             if self.consecutive_errors >= 5:
                 self.safe_paused = True
+            self._last_error = sanitize_text(f"{type(error).__name__}: {error}")
             self.journal.record(
                 "error",
                 {
                     "mode": self.mode,
                     "consecutive_errors": self.consecutive_errors,
                     "safe_paused": self.safe_paused,
-                    "message": sanitize_text(f"{type(error).__name__}: {error}"),
+                    "message": self._last_error,
                 },
                 now=now,
             )
@@ -407,10 +411,13 @@ class TradingRunner:
             if key not in self._daily_bars_cache:
                 try:
                     raw = self.market.daily_bars(sym, now - timedelta(days=history_days), now)
-                    self._daily_bars_cache[key] = filter_closed_daily_bars(raw, now)
+                    closed = filter_closed_daily_bars(raw, now)
                 except Exception:  # noqa: BLE001
-                    self._daily_bars_cache[key] = []
-            out[sym] = self._daily_bars_cache[key]
+                    closed = []
+                # 绝不缓存空结果：临时网络抖动失败的标的下个周期必须自动重试
+                if closed:
+                    self._daily_bars_cache[key] = closed
+            out[sym] = self._daily_bars_cache.get(key, [])
         return out
 
     def _alpha_swing_intents(
@@ -473,9 +480,9 @@ class TradingRunner:
         open_sell = {o.symbol for o in open_orders if o.side == "SELL"}
         open_buy = {o.symbol for o in open_orders if o.side == "BUY"}
 
-        # 清理已平仓标的的水位线；为新成交持仓初始化水位线
+        # 仅清理既未持仓也无未成交买单的旧水位线，保留在途买单的 DIP_REVERSAL / TREND_LEADER 标签
         for old_sym in list(pos_meta.keys()):
-            if old_sym not in held:
+            if old_sym not in held and old_sym not in open_buy:
                 pos_meta.pop(old_sym, None)
         for sym, pos in held.items():
             q = quotes.get(sym)
@@ -602,7 +609,9 @@ class TradingRunner:
                 for sym, p in held.items()
             )
             rem_cash = cash
-            for cand in cands[:open_slots]:
+            for cand in cands:
+                if len(entries) >= open_slots:
+                    break
                 sym = cand.symbol
                 light = llm_lights.get(sym, "missing")
                 if s.llm_required and light not in {"green", "yellow"}:
@@ -667,12 +676,15 @@ class TradingRunner:
             key = (sym, today_et)
             if key not in self._daily_bars_cache:
                 raw = self.market.daily_bars(sym, now - timedelta(days=history_days), now)
-                self._daily_bars_cache[key] = filter_closed_daily_bars(raw, now)
-            bars_by_symbol[sym] = self._daily_bars_cache[key]
+                closed = filter_closed_daily_bars(raw, now)
+                if closed:
+                    self._daily_bars_cache[key] = closed
+            bars_by_symbol[sym] = self._daily_bars_cache.get(key, [])
         if spec is None or spec.target_fn is None:
             return {}
         weights = spec.target_fn(bars_by_symbol, list(held))
-        self._target_cache[today_et] = weights
+        if weights:
+            self._target_cache[today_et] = weights
         return weights
 
     def _swing_intents(
@@ -863,6 +875,7 @@ class TradingRunner:
             "kill_switch": kill_active,
             "safe_paused": self.safe_paused,
             "consecutive_errors": self.consecutive_errors,
+            "last_error": self._last_error,
             "cash": round(self.broker.cash(), 4),
             "equity": round(equity, 4),
             "daily_pnl": round(self.broker.daily_pnl(), 4) if hasattr(self.broker, "daily_pnl") else 0.0,
@@ -899,12 +912,59 @@ def format_status_line(status: dict) -> str:
     kill = "｜⚠紧急停止已开启" if status.get("kill_switch") else ""
     err = f"｜连续异常{status.get('consecutive_errors')}次" if status.get("consecutive_errors") else ""
     paused = "｜已安全暂停" if status.get("safe_paused") else ""
+    err_detail = f"（{str(status.get('last_error') or '')[:80]}）" if (status.get("consecutive_errors") and status.get("last_error")) else ""
     return (
         f"[{status.get('updated_et', '')}] {mode}/{status.get('strategy_mode', '')} {sess}"
         f"｜权益 ${float(status.get('equity', 0.0)):.2f}｜现金 ${float(status.get('cash', 0.0)):.2f}"
         f"｜持仓 {len(status.get('positions') or {})} 只｜挂单 {len(status.get('open_orders') or [])} 笔"
-        f"{kill}{err}{paused}"
+        f"{kill}{err}{paused}{err_detail}"
     )
+
+
+def _acquire_single_instance_lock(lock_path: Path):
+    """获取进程级独占文件锁，防止意外双开两个模拟盘进程互相覆盖 ledger.json。"""
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    fh = lock_path.open("a+b")
+    try:
+        fh.seek(0, os.SEEK_END)
+        if fh.tell() == 0:
+            fh.write(b"0")
+            fh.flush()
+        fh.seek(0)
+        if os.name == "nt":
+            import msvcrt
+
+            msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        fh.close()
+        return None
+    return fh
+
+
+def _release_single_instance_lock(fh) -> None:
+    if fh is None:
+        return
+    try:
+        fh.seek(0)
+        if os.name == "nt":
+            import msvcrt
+
+            msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+    except OSError:
+        pass
+    finally:
+        try:
+            fh.close()
+        except OSError:
+            pass
 
 
 def run(
@@ -918,6 +978,12 @@ def run(
 ) -> int:
     if mode not in {"paper", "live"}:
         raise ValueError(f"不支持的运行模式：{mode}")
+    lock_fh = None
+    if mode == "paper" and not once and not fake_data:
+        lock_fh = _acquire_single_instance_lock(PAPER_LOCK_PATH)
+        if lock_fh is None:
+            print("检测到已有模拟盘进程正在运行，已拒绝重复启动（请勿同时开两个模拟盘窗口）。", flush=True)
+            return 2
     if settings is not None:
         cfg = settings
     elif mode == "paper":
@@ -1000,3 +1066,5 @@ def run(
         )
         print(f"程序异常退出：{type(error).__name__}，已写入崩溃日志。", flush=True)
         return 1
+    finally:
+        _release_single_instance_lock(lock_fh)
