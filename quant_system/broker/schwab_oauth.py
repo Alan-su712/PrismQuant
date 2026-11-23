@@ -175,6 +175,21 @@ def ready() -> bool:
         return False
 
 
+def reset_client() -> None:
+    """丢弃并关闭缓存的 httpx OAuth 会话，避免代理切换/网络抖动后连接池永久卡死 ConnectError。"""
+    global _CLIENT
+    with _CLIENT_LOCK:
+        old = _CLIENT
+        _CLIENT = None
+    if old is not None:
+        session = getattr(old, "session", None)
+        if session is not None and hasattr(session, "close"):
+            try:
+                session.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+
 def client():
     global _CLIENT
     with _CLIENT_LOCK:
