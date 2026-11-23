@@ -157,6 +157,8 @@ def is_valid_origin(origin_header: str, expected_port: int) -> bool:
 class DashboardServer(ThreadingHTTPServer):
     """带独立 CSRF Token 与路径配置的可测试看板服务器。"""
 
+    allow_reuse_address = True
+
     def __init__(
         self,
         server_address: tuple[str, int],
@@ -198,8 +200,10 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(body)
+        self.close_connection = True
 
     def _send_html(self, html: str) -> None:
         body = html.encode("utf-8")
@@ -207,8 +211,19 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(body)
+        self.close_connection = True
+
+    def _drain_request_body(self) -> None:
+        """读取并丢弃 POST 请求体，防止 HTTP/1.1 连接残留字节破坏下一次请求解析。"""
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        if 0 < length <= 65536:
+            self.rfile.read(length)
 
     def do_GET(self) -> None:
         path = urlparse(self.path).path
@@ -218,22 +233,26 @@ class _Handler(BaseHTTPRequestHandler):
             self._send_html(html)
             return
         if path == "/api/status":
-            payload = build_status_payload(
-                status_path=srv.status_path,
-                paper_ledger_path=srv.paper_ledger_path,
-                live_ledger_path=srv.live_ledger_path,
-                validation_path=srv.validation_path,
-                kill_switch_path=srv.kill_switch_path,
-                logs_dir=srv.logs_dir,
-                risk_radar_path=srv.risk_radar_path,
-                h19_watchlist_path=srv.h19_watchlist_path,
-                options_snapshots_dir=srv.options_snapshots_dir,
-            )
-            self._send_json(payload, 200)
+            try:
+                payload = build_status_payload(
+                    status_path=srv.status_path,
+                    paper_ledger_path=srv.paper_ledger_path,
+                    live_ledger_path=srv.live_ledger_path,
+                    validation_path=srv.validation_path,
+                    kill_switch_path=srv.kill_switch_path,
+                    logs_dir=srv.logs_dir,
+                    risk_radar_path=srv.risk_radar_path,
+                    h19_watchlist_path=srv.h19_watchlist_path,
+                    options_snapshots_dir=srv.options_snapshots_dir,
+                )
+                self._send_json(payload, 200)
+            except Exception as err:  # noqa: BLE001
+                self._send_json({"error": f"读取状态异常：{type(err).__name__}: {err}"}, 500)
             return
         self._send_json({"error": "未找到接口"}, 404)
 
     def do_POST(self) -> None:
+        self._drain_request_body()
         path = urlparse(self.path).path
         srv: DashboardServer = self.server  # type: ignore[assignment]
         if path not in {"/api/kill", "/api/resume", "/api/refresh-radar"}:

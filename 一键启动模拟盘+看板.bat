@@ -13,7 +13,7 @@ echo.
 netstat -ano | findstr /R /C:":8770 .*LISTENING" >nul 2>&1
 if errorlevel 1 (
     echo [1/2] 正在独立窗口启动本机监控看板 (http://127.0.0.1:8770/)...
-    start "AI Quant 2.0 监控看板 (勿关)" /D "%~dp0" cmd /k "chcp 65001 >nul & .venv\Scripts\python.exe -m quant_system dashboard --open"
+    start "AI Quant 2.0 监控看板 (勿关)" "%~dp0打开看板.bat"
     timeout /t 2 /nobreak >nul
 ) else (
     echo [1/2] 检测到看板端口 8770 已在运行，直接打开浏览器页面...

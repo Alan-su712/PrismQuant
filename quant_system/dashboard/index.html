@@ -1061,14 +1061,27 @@ function setEventFilter(filter) {
   if (_lastData) renderEvents(_lastData.events || []);
 }
 
+async function readJsonSafe(res) {
+  const ct = (res.headers.get('content-type') || '').toLowerCase();
+  const txt = await res.text();
+  if (!ct.includes('application/json')) {
+    throw new Error(`HTTP ${res.status}（服务端未返回 JSON）`);
+  }
+  return JSON.parse(txt);
+}
+
 async function toggleKill(endpoint) {
-  const res = await fetch(endpoint, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'X-AIQ-Token': CSRF },
-    body: '{}',
-  });
-  const data = await res.json();
-  if (!res.ok) alert(data.error || '操作失败');
+  try {
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-AIQ-Token': CSRF },
+      body: '{}',
+    });
+    const data = await readJsonSafe(res);
+    if (!res.ok) alert(data.error || '操作失败');
+  } catch (err) {
+    alert('操作失败：' + err);
+  }
   await refresh();
 }
 
@@ -1085,7 +1098,7 @@ async function refreshRadar() {
       headers: { 'Content-Type': 'application/json', 'X-AIQ-Token': CSRF },
       body: '{}',
     });
-    const data = await res.json();
+    const data = await readJsonSafe(res);
     if (!res.ok || !data.ok) alert(data.error || '刷新风控雷达失败');
     await refresh();
   } catch (err) {
@@ -1358,7 +1371,8 @@ function renderEvents(rawEvents) {
 async function refresh() {
   try {
     const res = await fetch('/api/status', { cache: 'no-store' });
-    const d = await res.json();
+    const d = await readJsonSafe(res);
+    if (!res.ok) throw new Error(d.error || ('HTTP ' + res.status));
     _lastData = d;
     _symbolNames = Object.assign({}, DEFAULT_SYMBOL_NAMES, d.symbol_names || {});
     const s = d.status || {};

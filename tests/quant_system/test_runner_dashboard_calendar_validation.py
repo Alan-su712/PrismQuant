@@ -213,6 +213,28 @@ def test_dashboard_radar_h19_options_and_refresh_csrf(tmp_path: Path):
         assert resp["ok"] is True
         assert resp["risk_radar"]["account"]["liquidation_value_usd"] == 10123.45
         assert called["n"] == 1
+
+        # 回归测试：HTTP/1.1 POST 带请求体 '{}' 后立刻紧跟 GET /api/status 不得出现残留字节导致 400 HTML
+        import http.client
+
+        conn = http.client.HTTPConnection("127.0.0.1", srv.server_port, timeout=5)
+        try:
+            conn.request(
+                "POST",
+                "/api/refresh-radar",
+                body=b"{}",
+                headers={"Origin": base, "X-AIQ-Token": srv.csrf_token, "Content-Type": "application/json"},
+            )
+            r1 = conn.getresponse()
+            assert r1.status == 200
+            assert json.loads(r1.read().decode("utf-8"))["ok"] is True
+            conn.request("GET", "/api/status")
+            r2 = conn.getresponse()
+            assert r2.status == 200
+            assert "application/json" in (r2.getheader("Content-Type") or "")
+            assert json.loads(r2.read().decode("utf-8"))["risk_radar"]["account"]["liquidation_value_usd"] == 10123.45
+        finally:
+            conn.close()
     finally:
         srv.shutdown()
         srv.server_close()
