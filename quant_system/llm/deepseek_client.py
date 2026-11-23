@@ -21,7 +21,8 @@ MODEL_NAME = "deepseek-flash"
 DEFAULT_CAP_USD = 10.0
 INPUT_USD_PER_MILLION = 0.30
 OUTPUT_USD_PER_MILLION = 1.20
-MAX_OUTPUT_TOKENS = 1024
+MAX_OUTPUT_TOKENS = 4096
+DEFAULT_JSON_MAX_TOKENS = 2048
 _MEM_LOCK = threading.RLock()
 
 
@@ -139,7 +140,7 @@ class DeepSeekClient:
             "configured": bool(self._key_provider()),
         }
 
-    def complete_json(self, system: str, prompt: str, *, max_tokens: int = MAX_OUTPUT_TOKENS) -> dict:
+    def complete_json(self, system: str, prompt: str, *, max_tokens: int = DEFAULT_JSON_MAX_TOKENS) -> dict:
         key = self._key_provider().strip()
         if not key:
             raise DeepSeekError("未配置 DeepSeek API 密钥")
