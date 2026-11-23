@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Callable
 
+from quant_system.strategy.alpha_stock_swing import ALPHA_STOCK_UNIVERSE
 from quant_system.strategy.baa_canary import BAA_G4_UNIVERSE, compute_baa_weights_from_bars
 from quant_system.strategy.causal_leader_80_20 import (
     CAUSAL_LEADER_UNIVERSE,
@@ -103,6 +104,20 @@ STRATEGY_REGISTRY: dict[str, StrategySpec] = {
         validated=False,
         research_id="default",
         paper_only=False,
+        target_fn=None,
+    ),
+    "alpha_stock_swing": StrategySpec(
+        name="alpha_stock_swing",
+        label_cn="高弹性美股 20 股波段择时（模拟激进进攻）",
+        universe=ALPHA_STOCK_UNIVERSE,
+        max_positions=3,
+        max_position_pct=0.35,
+        defensive_symbol="SHY",
+        intraday_stop_loss_pct=0.085,
+        history_days=180,
+        validated=False,
+        research_id="alpha-swing-paper",
+        paper_only=True,
         target_fn=None,
     ),
     "causal_leader_80_20": StrategySpec(

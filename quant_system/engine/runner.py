@@ -9,7 +9,7 @@ import tempfile
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Sequence
 
 from quant_system.broker.base import BrokerError, Quote
 from quant_system.broker.live_broker import LiveBroker
@@ -24,8 +24,24 @@ from quant_system.config import (
 from quant_system.data.bars import Bar, BarStore, filter_closed_daily_bars
 from quant_system.engine.journal import Journal, sanitize_text
 from quant_system.llm.risk_filter import LLMRiskFilter
-from quant_system.paths import KILL_SWITCH_PATH, LOGS_DIR, PAPER_LEDGER_PATH, STATUS_PATH, SWING_STATE_PATH
+from quant_system.paths import (
+    ALPHA_STATE_PATH,
+    KILL_SWITCH_PATH,
+    LOGS_DIR,
+    PAPER_LEDGER_PATH,
+    STATUS_PATH,
+    SWING_STATE_PATH,
+)
 from quant_system.risk.gate import Approved, OrderIntent, Rejected, RiskState, check_order
+from quant_system.strategy.alpha_stock_swing import (
+    ALPHA_BENCHMARK_SYMBOL,
+    AlphaParams,
+    compute_stock_snapshot,
+    compute_stop_levels,
+    evaluate_market_regime,
+    evaluate_position_exit,
+    rank_alpha_candidates,
+)
 from quant_system.strategy.intraday_trend import IntradayTrendStrategy
 from quant_system.strategy.registry import STRATEGY_REGISTRY
 
@@ -142,6 +158,7 @@ class TradingRunner:
         kill_switch_path: Path | None = None,
         clock: Callable[[], datetime] | None = None,
         swing_state_path: Path | None = None,
+        alpha_state_path: Path | None = None,
     ) -> None:
         if mode not in {"paper", "live"}:
             raise ValueError(f"未知模式：{mode}")
@@ -161,6 +178,7 @@ class TradingRunner:
         self._last_heartbeat_at: datetime | None = None
         self._last_signals: dict[str, dict] = {}
         self.swing_state_path = Path(swing_state_path or SWING_STATE_PATH)
+        self.alpha_state_path = Path(alpha_state_path or ALPHA_STATE_PATH)
         self._daily_bars_cache: dict[tuple[str, str], list[Bar]] = {}
         self._target_cache: dict[str, dict[str, float]] = {}
         self._cache_day: str | None = None
@@ -188,7 +206,13 @@ class TradingRunner:
 
         quotes: dict[str, Quote] = {}
         try:
-            quotes = self.market.quotes(self.settings.universe)
+            alpha_mode = self.settings.strategy_mode == "alpha_stock_swing"
+            quote_syms = (
+                list(dict.fromkeys((*self.settings.universe, ALPHA_BENCHMARK_SYMBOL)))
+                if alpha_mode
+                else self.settings.universe
+            )
+            quotes = self.market.quotes(quote_syms)
             prev_fill_count = len(self.broker.fills()) if hasattr(self.broker, "fills") else 0
             self.broker.sync(quotes if self.mode == "paper" else None)
             if hasattr(self.broker, "fills"):
@@ -245,7 +269,11 @@ class TradingRunner:
             entry_intents: list[tuple[float, OrderIntent]] = []
             self._last_signals = {}
 
-            if not intraday:
+            if alpha_mode:
+                exit_intents, entry_intents, self._last_signals = self._alpha_swing_intents(
+                    now, quotes, positions, open_orders, cash, stopped_out, llm_lights, llm_fresh
+                )
+            elif not intraday:
                 exit_intents, entry_intents, self._last_signals = self._swing_intents(
                     now, quotes, positions, open_orders, cash, stopped_out, llm_lights, llm_fresh
                 )
@@ -360,6 +388,265 @@ class TradingRunner:
         except (OSError, ValueError):
             return {}
         return data if isinstance(data, dict) else {}
+
+    def _read_alpha_state(self) -> dict:
+        try:
+            data = json.loads(self.alpha_state_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    def _load_daily_bars_cached(self, symbols: Sequence[str], now: datetime, today_et: str, history_days: int) -> dict[str, list[Bar]]:
+        if self._cache_day != today_et:
+            self._daily_bars_cache.clear()
+            self._target_cache.clear()
+            self._cache_day = today_et
+        out: dict[str, list[Bar]] = {}
+        for sym in symbols:
+            key = (sym, today_et)
+            if key not in self._daily_bars_cache:
+                try:
+                    raw = self.market.daily_bars(sym, now - timedelta(days=history_days), now)
+                    self._daily_bars_cache[key] = filter_closed_daily_bars(raw, now)
+                except Exception:  # noqa: BLE001
+                    self._daily_bars_cache[key] = []
+            out[sym] = self._daily_bars_cache[key]
+        return out
+
+    def _alpha_swing_intents(
+        self,
+        now: datetime,
+        quotes: dict[str, Quote],
+        positions: dict,
+        open_orders: list,
+        cash: float,
+        stopped_out: set[str],
+        llm_lights: dict[str, str],
+        llm_fresh: bool = True,
+    ) -> tuple[list[tuple[OrderIntent, bool]], list[tuple[float, OrderIntent]], dict[str, dict]]:
+        """高弹性美股 20 股波段择时主逻辑：每 60 秒实时追踪止盈逃顶 + 全天动态捕捉抄底反转与强趋势龙头。"""
+        s = self.settings
+        params = AlphaParams(max_positions=s.max_positions)
+        et_now = now.astimezone(ET)
+        today_et = et_now.strftime("%Y-%m-%d")
+
+        spec = STRATEGY_REGISTRY.get(s.strategy_mode)
+        history_days = spec.history_days if spec and spec.history_days > 0 else 180
+        all_syms = list(dict.fromkeys((*s.universe, ALPHA_BENCHMARK_SYMBOL)))
+        bars_map = self._load_daily_bars_cached(all_syms, now, today_et, history_days)
+
+        # 读取并更新持仓最高价水位线与日内开盘/高点
+        state = self._read_alpha_state()
+        pos_meta: dict[str, dict] = dict(state.get("positions") or {})
+        day_meta: dict[str, dict] = dict(state.get("intraday") or {})
+        if state.get("day") != today_et:
+            day_meta = {}
+        for sym in s.universe:
+            q = quotes.get(sym)
+            if q is None or q.mid <= 0:
+                continue
+            rec = day_meta.get(sym)
+            if rec is None:
+                day_meta[sym] = {"open": q.mid, "high": q.mid}
+            else:
+                rec["high"] = max(float(rec.get("high") or q.mid), q.mid)
+
+        bench_q = quotes.get(ALPHA_BENCHMARK_SYMBOL)
+        regime = evaluate_market_regime(
+            bars_map.get(ALPHA_BENCHMARK_SYMBOL) or [],
+            live_price=bench_q.mid if (bench_q and bench_q.mid > 0) else None,
+            params=params,
+        )
+
+        snapshots = {}
+        for sym in s.universe:
+            q = quotes.get(sym)
+            live_px = q.mid if (q and q.mid > 0) else None
+            intra_open = (day_meta.get(sym) or {}).get("open")
+            snap = compute_stock_snapshot(
+                sym, bars_map.get(sym) or [], regime, live_price=live_px, intraday_open=intra_open
+            )
+            if snap is not None:
+                snapshots[sym] = snap
+
+        held = {sym: p for sym, p in positions.items() if p.quantity > 1e-6}
+        open_sell = {o.symbol for o in open_orders if o.side == "SELL"}
+        open_buy = {o.symbol for o in open_orders if o.side == "BUY"}
+
+        # 清理已平仓标的的水位线；为新成交持仓初始化水位线
+        for old_sym in list(pos_meta.keys()):
+            if old_sym not in held:
+                pos_meta.pop(old_sym, None)
+        for sym, pos in held.items():
+            q = quotes.get(sym)
+            cur_px = q.mid if (q and q.mid > 0) else pos.avg_price
+            meta = pos_meta.get(sym)
+            if meta is None:
+                meta = {
+                    "high_water_mark": max(pos.avg_price, cur_px),
+                    "entry_mode": "TREND_LEADER",
+                    "entry_day": today_et,
+                }
+                pos_meta[sym] = meta
+            else:
+                meta["high_water_mark"] = max(float(meta.get("high_water_mark") or pos.avg_price), pos.avg_price, cur_px)
+
+        exits: list[tuple[OrderIntent, bool]] = []
+        entries: list[tuple[float, OrderIntent]] = []
+        signals: dict[str, dict] = {}
+        exiting_syms: set[str] = set()
+
+        # 1. 出场最高优先级（每 60 秒实时检查，绝不受 AI 红灯拦截）
+        for sym, pos in held.items():
+            q = quotes.get(sym)
+            snap = snapshots.get(sym)
+            meta = pos_meta[sym]
+            hwm = float(meta.get("high_water_mark") or pos.avg_price)
+            day_hi = float((day_meta.get(sym) or {}).get("high") or hwm)
+            bid_px = q.bid if (q and q.bid > 0) else (q.mid if q else pos.avg_price)
+            ai_light = llm_lights.get(sym, "green")
+
+            dec = evaluate_position_exit(
+                entry_price=pos.avg_price,
+                high_water_mark=hwm,
+                intraday_high=day_hi,
+                bid_price=bid_px,
+                snap=snap,
+                entry_mode=str(meta.get("entry_mode") or "TREND_LEADER"),
+                regime=regime,
+                ai_light=ai_light,
+                params=params,
+            )
+            signals[sym] = {
+                "action": "SELL" if dec.should_exit else "HOLD",
+                "score": snap.score if snap else 50.0,
+                "entry_mode": "HOLDING",
+                "reason": dec.reason if dec.should_exit else (
+                    f"持仓追踪（高点 ${hwm:.2f}，止损 ${dec.hard_stop_price:.2f}"
+                    + (f"，移动止盈 ${dec.trailing_stop_price:.2f}" if dec.trailing_stop_price else "")
+                    + "）"
+                ),
+                "stop_price": dec.hard_stop_price,
+                "trailing_stop": dec.trailing_stop_price,
+                "high_water_mark": round(hwm, 2),
+                "regime": regime.state,
+            }
+            if dec.should_exit and sym not in open_sell:
+                exiting_syms.add(sym)
+                exits.append((
+                    OrderIntent(symbol=sym, side="SELL", quote=q, desired_quantity=pos.quantity, reason=dec.reason),
+                    dec.stopped_out,
+                ))
+                self.journal.record(
+                    "signal", {"symbol": sym, "action": "SELL", "exit_type": dec.exit_type, "reason": dec.reason}, now=now
+                )
+
+        # 2. 为未持仓标的写入实时打分与理由（供看板排序展示）
+        for sym in s.universe:
+            if sym in signals:
+                continue
+            snap = snapshots.get(sym)
+            if snap is None:
+                signals[sym] = {"action": "HOLD", "score": 0.0, "entry_mode": "WATCH", "reason": "日线数据不足", "regime": regime.state}
+                continue
+            signals[sym] = {
+                "action": "HOLD",
+                "score": snap.score,
+                "entry_mode": snap.entry_mode,
+                "reason": snap.reason,
+                "regime": regime.state,
+            }
+
+        # 3. 强弱轮动换仓：若满仓且无待卖单，持有超过 3 天且跌出前 8 名的弱股被领先 >=20 分的新龙头替换
+        ranked_all = sorted(snapshots.values(), key=lambda x: (-x.score, x.symbol))
+        rank_of = {item.symbol: i + 1 for i, item in enumerate(ranked_all)}
+        cands = rank_alpha_candidates(
+            snapshots, held_symbols=set(held) | open_buy, stopped_out=stopped_out, llm_lights=llm_lights
+        )
+        pending_exit = bool(exiting_syms) or bool(open_sell)
+        if not pending_exit and len(held) >= regime.max_positions and cands and (not s.llm_required or llm_fresh):
+            top_cand = cands[0]
+            weakest_sym = None
+            weakest_score = 999.0
+            for sym, pos in held.items():
+                meta = pos_meta[sym]
+                entry_day = str(meta.get("entry_day") or today_et)
+                try:
+                    days_held = (et_now.date() - datetime.fromisoformat(entry_day).date()).days
+                except ValueError:
+                    days_held = 0
+                snap_h = snapshots.get(sym)
+                sc_h = snap_h.score if snap_h else 50.0
+                if days_held >= params.min_hold_days_for_rotate and rank_of.get(sym, 99) > params.rotate_rank_cutoff:
+                    if sc_h < weakest_score:
+                        weakest_score = sc_h
+                        weakest_sym = sym
+            if weakest_sym is not None and (top_cand.score - weakest_score) >= params.rotate_min_score_gap:
+                q_w = quotes.get(weakest_sym)
+                reason_rot = f"强弱轮动换仓：得分 {weakest_score:.0f} 落后新龙头 {top_cand.symbol}({top_cand.score:.0f})"
+                exits.append((
+                    OrderIntent(symbol=weakest_sym, side="SELL", quote=q_w, desired_quantity=held[weakest_sym].quantity, reason=reason_rot),
+                    False,
+                ))
+                signals[weakest_sym]["action"] = "SELL"
+                signals[weakest_sym]["reason"] = reason_rot
+                pending_exit = True
+                self.journal.record("signal", {"symbol": weakest_sym, "action": "SELL", "reason": reason_rot}, now=now)
+
+        # 4. 入场狙击（先卖后买；有空槽且 LLM 新鲜时即刻择优买入）
+        slots_used = len(held) + len(open_buy - set(held))
+        open_slots = max(0, regime.max_positions - slots_used)
+        if not pending_exit and open_slots > 0 and cands and (not s.llm_required or llm_fresh):
+            equity = cash + sum(
+                p.quantity * (quotes[sym].mid if sym in quotes and quotes[sym].mid > 0 else p.avg_price)
+                for sym, p in held.items()
+            )
+            rem_cash = cash
+            for cand in cands[:open_slots]:
+                sym = cand.symbol
+                light = llm_lights.get(sym, "missing")
+                if s.llm_required and light not in {"green", "yellow"}:
+                    continue
+                q = quotes.get(sym)
+                if q is None or q.ask <= 0:
+                    continue
+                size_mult = 0.5 if light == "yellow" else 1.0
+                cap = s.capital_usd * s.max_position_pct * size_mult
+                desired = min(equity * regime.target_weight * size_mult, cap, s.max_order_notional_usd, rem_cash)
+                desired = math.floor(desired * 100 + 1e-9) / 100
+                if desired < s.min_order_notional_usd:
+                    continue
+                rem_cash -= desired
+                mode_cn = "抄底反转" if cand.entry_mode == "DIP_REVERSAL" else "强势龙头"
+                buy_reason = f"[{mode_cn} {cand.score:.0f}分] {cand.reason}"
+                entries.append((
+                    cand.score,
+                    OrderIntent(symbol=sym, side="BUY", quote=q, desired_notional=desired, reason=buy_reason),
+                ))
+                hard_st, _ = compute_stop_levels(q.ask, q.ask, cand.atr14, params=params)
+                signals[sym] = {
+                    "action": "BUY",
+                    "score": cand.score,
+                    "entry_mode": cand.entry_mode,
+                    "reason": buy_reason,
+                    "stop_price": hard_st,
+                    "trailing_stop": None,
+                    "regime": regime.state,
+                }
+                pos_meta[sym] = {
+                    "high_water_mark": q.ask,
+                    "entry_mode": cand.entry_mode,
+                    "entry_day": today_et,
+                }
+                self.journal.record(
+                    "signal", {"symbol": sym, "action": "BUY", "mode": cand.entry_mode, "score": cand.score, "reason": buy_reason}, now=now
+                )
+
+        _atomic_write_json(
+            self.alpha_state_path,
+            {"day": today_et, "regime": regime.state, "regime_reason": regime.reason, "positions": pos_meta, "intraday": day_meta, "updated_at": now.isoformat()},
+        )
+        return exits, entries, signals
 
     def _swing_targets(self, now: datetime, today_et: str, held: dict) -> dict[str, float]:
         """今日目标权重；日线每个标的每个美东日最多拉取一次。"""
@@ -648,23 +935,29 @@ def run(
         market = FakeMarketFeed(cfg.universe)
         broker = PaperBroker(PAPER_LEDGER_PATH, initial_capital=cfg.capital_usd)
         fake_dir = Path(_tempfile.mkdtemp(prefix="aiq-fake-"))
-        fake_llm_client = DeepSeekClient(
-            usage_path=fake_dir / "usage.json",
-            lock_path=fake_dir / "usage.lock",
-            key_provider=lambda: "offline-fake-key",
-            http_post=lambda _u, _h, _b, _t: {
+        def _fake_http_post(_u, _h, body, _t):
+            text = body.decode("utf-8", errors="replace") if isinstance(body, (bytes, bytearray)) else json.dumps(body, ensure_ascii=False)
+            matched = [sym for sym in cfg.universe if f"'{sym}'" in text or f'"{sym}"' in text]
+            targets = matched or list(cfg.universe)
+            return {
                 "choices": [{
                     "message": {
                         "content": json.dumps({
                             "assessments": {
                                 s: {"light": "green", "reason": "离线演练默认绿灯"}
-                                for s in cfg.universe
+                                for s in targets
                             }
                         })
                     }
                 }],
                 "usage": {"prompt_tokens": 100, "completion_tokens": 50},
-            },
+            }
+
+        fake_llm_client = DeepSeekClient(
+            usage_path=fake_dir / "usage.json",
+            lock_path=fake_dir / "usage.lock",
+            key_provider=lambda: "offline-fake-key",
+            http_post=_fake_http_post,
         )
         risk_filter = LLMRiskFilter(
             fake_llm_client,

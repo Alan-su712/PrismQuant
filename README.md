@@ -14,7 +14,9 @@
 - **AI 风险灯（DeepSeek，每 30 分钟刷新）**：红灯不开新仓，黄灯仓位减半，**永远不会拦截卖出/止损**；费用上限 \$10。
 - **硬风控**：模拟盘默认虚拟本金 \$10,000（可 `--capital` 自定义；实盘初期试水上限仍锁死 \$100）、仅常规交易时段、仅限价单、点差/报价新鲜度/当日 5% 亏损停机线、紧急停止开关、只做多不做空。
 
-其余模式统一收口在 `quant_system/strategy/registry.py`，只能手动选择，**均未通过验收，仅供模拟观察**：`causal_leader_80_20`（H35 无期权消融：80% SPY/QQQ 因果风险调整动量龙头 + 20% SHY，15 年夏普 0.900 / 回撤 −23.5%）、`core_satellite_etf`（H20，核心-卫星自适应 ETF）、`prior_ml_etf`（H21，先验锚定 31-ETF ML）、`ml_etf_allocator`（H15，23 只 ETF ML）、`us_industry_momentum`（H9，美股细分行业动量）、`baa_canary`（H5，低回撤）、`us_vol_managed_core`（H7，波动率管理）、`etf_dual_momentum`、`intraday`（1 分钟日内趋势）。
+其余模式统一收口在 `quant_system/strategy/registry.py`（**均未通过研究验收，仅供模拟盘前向验证，不解锁实盘闸门**）：
+- **`alpha_stock_swing`（一键模拟盘默认激进模式）**：20 只高弹性美股个股（`NVDA/MU/AVGO/AMD/TSM/ARM/ANET/LRCX/KLAC/TSLA/PLTR/APP/COIN/META/NFLX/CRWD/GEV/AMZN/ORCL/GOOGL`），3 槽高集中狙击（33%×3），`QQQ` 熊市盾牌 + 右侧抄底反转 + 强势龙头启动 + 5 重主动逃顶/吊灯移动止盈 + DeepSeek 10 股分批风控；
+- 其余观察模式：`causal_leader_80_20`（H35 无期权消融：80% SPY/QQQ + 20% SHY）、`core_satellite_etf`（H20）、`prior_ml_etf`（H21）、`ml_etf_allocator`（H15）、`us_industry_momentum`（H9）、`baa_canary`（H5）、`us_vol_managed_core`（H7）、`etf_dual_momentum`、`intraday`。
 
 ## 每天怎么用（双击即可）
 
