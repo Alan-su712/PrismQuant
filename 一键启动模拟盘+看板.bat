@@ -23,7 +23,7 @@ start "AI Quant 2.0 Dashboard" "%~dp0打开看板.bat"
 ping -n 3 127.0.0.1 >nul
 
 :START_PAPER
-echo [2/2] 正在启动双速模拟盘（默认核心指数 SPY/QQQ 各50%%，每60秒盯盘）...
+echo [2/2] 正在启动高弹性美股 20 股波段择时模拟盘（$10,000 本金，3 槽狙击，每 60 秒盯盘）...
 echo.
-".venv\Scripts\python.exe" -m quant_system paper %*
+".venv\Scripts\python.exe" -m quant_system paper --strategy alpha_stock_swing %*
 pause

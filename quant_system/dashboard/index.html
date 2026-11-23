@@ -923,6 +923,7 @@
 const CSRF = document.querySelector('meta[name="aiq-csrf"]').getAttribute('content');
 
 const STRATEGY_NAMES = {
+  alpha_stock_swing: '高弹性美股 20 股波段择时（激进进攻 · 3 槽狙击）',
   core_index: '核心指数 SPY/QQQ 各 50%',
   causal_leader_80_20: '因果龙头 80/20 SPY/QQQ+SHY（前向观察）',
   ml_etf_allocator: 'ML ETF 元配置器（未验收）',
@@ -1470,26 +1471,34 @@ async function refresh() {
     const pctDone = Math.min(100, Math.round(Math.min(cDay / Math.max(cMin, 1), tDay / Math.max(tMin, 1)) * 100));
     document.getElementById('valProgBar').style.width = pctDone + '%';
 
+    const lights = ((s.llm || {}).lights) || {};
+    const signals = s.signals || {};
     document.getElementById('posCountMeta').textContent = `${posKeys.length} 持仓 · ${orders.length} 挂单`;
     let posHtml = '';
     if (posKeys.length === 0) {
-      posHtml += '<div class="empty">当前空仓（待美股常规时段月度建仓）</div>';
+      posHtml += '<div class="empty">当前空仓（正在扫描 20 只美股抄底反转 / 强势突破机会）</div>';
     } else {
-      posHtml += '<div class="table-scroll"><table><thead><tr><th>标的</th><th class="num">股数</th><th class="num">均价</th><th class="num">市值</th><th class="num">浮动盈亏</th><th class="num">−8%止损</th></tr></thead><tbody>';
+      posHtml += '<div class="table-scroll"><table><thead><tr><th>标的</th><th class="num">股数</th><th class="num">均价</th><th class="num">市值</th><th class="num">浮动盈亏</th><th class="num">止损 / 移动止盈</th></tr></thead><tbody>';
       for (const sym of posKeys) {
         const p = posMap[sym];
+        const sg = signals[sym] || {};
         const cost = Number(p.quantity) * Number(p.avg_price);
         const mv = Number(p.market_value);
         const diff = cost > 0 && mv > 0 ? (mv - cost) : null;
         const pct = cost > 0 && mv > 0 ? (mv / cost - 1) * 100 : null;
-        const stop = Number(p.avg_price) > 0 ? '$' + (Number(p.avg_price) * 0.92).toFixed(2) : '-';
+        let stopHtml = Number(p.avg_price) > 0 ? '$' + (Number(p.avg_price) * 0.92).toFixed(2) : '-';
+        if (typeof sg.trailing_stop === 'number') {
+          stopHtml = `<span class="pill pill-gain">移动止盈 $${sg.trailing_stop.toFixed(2)}</span>`;
+        } else if (typeof sg.stop_price === 'number') {
+          stopHtml = `<span class="pill pill-warn">止损 $${sg.stop_price.toFixed(2)}</span>`;
+        }
         posHtml += `<tr>
           <td>${symHtml(sym)}</td>
           <td class="num">${escapeHtml(p.quantity)}</td>
           <td class="num muted">$${escapeHtml(p.avg_price)}</td>
           <td class="num" style="font-weight:600">${mv > 0 ? '$' + mv.toFixed(2) : '-'}</td>
           <td class="num ${pnlClass(diff)}" style="font-weight:600">${diff === null ? '-' : fmtSignedUsd(diff) + ' (' + (pct >= 0 ? '+' : '') + pct.toFixed(2) + '%)'}</td>
-          <td class="num muted">${stop}</td>
+          <td class="num">${stopHtml}</td>
         </tr>`;
       }
       posHtml += '</tbody></table></div>';
@@ -1504,24 +1513,38 @@ async function refresh() {
     }
     document.getElementById('positionsBox').innerHTML = posHtml;
 
-    const lights = ((s.llm || {}).lights) || {};
-    const signals = s.signals || {};
-    const syms = Array.from(new Set([...Object.keys(signals), ...Object.keys(lights)])).sort();
+    const syms = Array.from(new Set([...Object.keys(signals), ...Object.keys(lights)]));
+    const hasScores = syms.some(sym => typeof (signals[sym] || {}).score === 'number');
+    syms.sort((a, b) => {
+      if (hasScores) {
+        const sa = Number((signals[a] || {}).score ?? -1);
+        const sb = Number((signals[b] || {}).score ?? -1);
+        if (sb !== sa) return sb - sa;
+      }
+      return a.localeCompare(b);
+    });
+    const modeLabels = { DIP_REVERSAL: '抄底反转', TREND_LEADER: '强势龙头', HOLDING: '持仓追踪', WATCH: '观望' };
     document.getElementById('sigCountMeta').textContent = syms.length ? `${syms.length} 只标的` : '待评估';
     if (syms.length === 0) {
       document.getElementById('signalsBox').innerHTML = '<div class="empty">暂无 AI 风险灯与策略信号</div>';
     } else {
-      let sigHtml = '<div class="table-scroll"><table><thead><tr><th>标的</th><th>AI风险灯</th><th>策略信号</th><th>说明</th></tr></thead><tbody>';
+      let sigHtml = `<div class="table-scroll" style="max-height:420px;overflow-y:auto;"><table><thead><tr><th>标的</th>${hasScores ? '<th class="num">量化分</th><th>形态</th>' : ''}<th>AI风险灯</th><th>信号</th><th>说明</th></tr></thead><tbody>`;
       for (const sym of syms) {
         const l = lights[sym] || {};
         const sg = signals[sym] || {};
         const act = sg.action || 'HOLD';
         const actCls = act === 'BUY' ? 'pill-gain' : (act === 'SELL' ? 'pill-loss' : 'pill-mute');
+        const mTag = modeLabels[sg.entry_mode] || '';
+        const mCls = sg.entry_mode === 'DIP_REVERSAL' ? 'pill-info' : (sg.entry_mode === 'TREND_LEADER' ? 'pill-gain' : (sg.entry_mode === 'HOLDING' ? 'pill-warn' : 'pill-mute'));
+        const scoreCell = hasScores
+          ? `<td class="num" style="font-weight:700;color:${(sg.score || 0) >= 65 ? 'var(--gain)' : 'var(--ink-2)'}">${typeof sg.score === 'number' ? sg.score.toFixed(1) : '-'}</td><td>${mTag ? '<span class="pill ' + mCls + '">' + mTag + '</span>' : '-'}</td>`
+          : '';
         sigHtml += `<tr>
           <td>${symHtml(sym)}</td>
+          ${scoreCell}
           <td>${lightBadge(l.light)}</td>
           <td><span class="pill ${actCls}">${escapeHtml(act)}</span></td>
-          <td style="white-space:normal;max-width:280px;color:var(--ink-2)">${escapeHtml(l.reason || sg.reason || '')}</td>
+          <td style="white-space:normal;max-width:300px;color:var(--ink-2)">${escapeHtml(sg.reason || l.reason || '')}</td>
         </tr>`;
       }
       sigHtml += '</tbody></table></div>';

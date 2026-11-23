@@ -236,12 +236,19 @@ def main(argv: list[str] | None = None) -> int:
     if cmd == "reset-paper":
         import shutil
         from datetime import datetime
-        from quant_system.paths import LOGS_DIR, PAPER_LEDGER_PATH, RUNTIME, STATUS_PATH, SWING_STATE_PATH
+        from quant_system.paths import (
+            ALPHA_STATE_PATH,
+            LOGS_DIR,
+            PAPER_LEDGER_PATH,
+            RUNTIME,
+            STATUS_PATH,
+            SWING_STATE_PATH,
+        )
 
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         arch_dir = RUNTIME / "paper_archive" / stamp
         moved = []
-        for src in (PAPER_LEDGER_PATH, STATUS_PATH, SWING_STATE_PATH, PAPER_VALIDATION_PATH):
+        for src in (PAPER_LEDGER_PATH, STATUS_PATH, SWING_STATE_PATH, ALPHA_STATE_PATH, PAPER_VALIDATION_PATH):
             if src.is_file():
                 arch_dir.mkdir(parents=True, exist_ok=True)
                 shutil.move(str(src), str(arch_dir / src.name))

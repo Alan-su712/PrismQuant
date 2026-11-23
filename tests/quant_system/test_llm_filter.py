@@ -89,3 +89,39 @@ def test_deepseek_budget_cap_and_risk_filter(tmp_path: Path):
     usage.write_text(json.dumps({"cap_usd": 10.0, "spent_usd": 9.9999, "reserved_usd": 0.0, "requests": []}), encoding="utf-8")
     with pytest.raises(DeepSeekError):
         client.complete_json("sys", "prompt")
+
+
+def test_risk_filter_chunks_20_stocks_into_batches(tmp_path: Path):
+    syms = tuple(f"STK{i:02d}" for i in range(20))
+    cfg = Settings(universe=syms, llm_cost_cap_usd=10.0)
+    calls = []
+
+    def _chunk_post(_url, _headers, body, _timeout):
+        text = body.decode("utf-8", errors="replace") if isinstance(body, (bytes, bytearray)) else json.dumps(body, ensure_ascii=False)
+        batch = [s for s in syms if s in text]
+        calls.append(len(batch))
+        return {
+            "choices": [{
+                "message": {
+                    "content": json.dumps({
+                        "assessments": {s: {"light": "green", "reason": "正常"} for s in batch}
+                    })
+                }
+            }],
+            "usage": {"prompt_tokens": 300, "completion_tokens": 100},
+        }
+
+    client = DeepSeekClient(
+        usage_path=tmp_path / "u2.json",
+        lock_path=tmp_path / "u2.lock",
+        cap_usd=10.0,
+        key_provider=lambda: "sk-test-chunk",
+        http_post=_chunk_post,
+    )
+    rf = LLMRiskFilter(client, headline_fetcher=lambda _s: ([], None), settings=cfg)
+    t0 = datetime(2026, 11, 23, 15, 0, tzinfo=timezone.utc)
+    res = rf.refresh(syms, t0, chunk_size=10)
+    assert calls == [10, 10]
+    assert len(res) == 20
+    assert rf.is_fresh(t0) is True
+    assert rf.light_for("STK19", t0) == "green"

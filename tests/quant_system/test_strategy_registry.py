@@ -22,6 +22,7 @@ def test_default_strategy_is_conservative_index():
 def test_registry_covers_all_modes_and_matches_settings():
     expected = {
         "core_index",
+        "alpha_stock_swing",
         "causal_leader_80_20",
         "ml_etf_allocator",
         "core_satellite_etf",

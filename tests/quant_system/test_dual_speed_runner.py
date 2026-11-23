@@ -304,8 +304,9 @@ def test_new_strategy_modes_run_with_fake_data(tmp_path, monkeypatch):
     monkeypatch.setattr(runner_mod, "PAPER_LEDGER_PATH", tmp_path / "ledger.json")
     monkeypatch.setattr(runner_mod, "STATUS_PATH", tmp_path / "status.json")
     monkeypatch.setattr(runner_mod, "SWING_STATE_PATH", tmp_path / "swing.json")
+    monkeypatch.setattr(runner_mod, "ALPHA_STATE_PATH", tmp_path / "alpha.json")
     monkeypatch.setattr(runner_mod, "LOGS_DIR", tmp_path / "logs")
-    for mode in ("causal_leader_80_20", "baa_canary", "us_vol_managed_core", "us_industry_momentum", "ml_etf_allocator", "core_satellite_etf", "prior_ml_etf"):
+    for mode in ("alpha_stock_swing", "causal_leader_80_20", "baa_canary", "us_vol_managed_core", "us_industry_momentum", "ml_etf_allocator", "core_satellite_etf", "prior_ml_etf"):
         assert run("paper", once=True, fake_data=True, strategy=mode) == 0
         status = json.loads((tmp_path / "status.json").read_text(encoding="utf-8"))
         assert status["strategy_mode"] == mode
