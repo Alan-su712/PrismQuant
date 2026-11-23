@@ -811,7 +811,7 @@
 
     <section class="kpi-grid-4">
       <div class="card kpi-card">
-        <div class="kpi-top"><span>模拟盘总权益</span><span class="pill pill-mute">上限 $100</span></div>
+        <div class="kpi-top"><span>模拟盘总权益</span><span id="paperCapPill" class="pill pill-mute">本金 $10,000</span></div>
         <div class="kpi-num" id="equityVal">-</div>
         <div class="kpi-foot">可用现金 <b id="cashVal" style="color:var(--ink)">-</b></div>
       </div>
@@ -1414,6 +1414,8 @@ async function refresh() {
     ab.textContent = alerts.length ? '近期美股休市提醒：' + alerts.join('；') : '';
 
     const ledger = d.paper_ledger || {};
+    const initCap = typeof ledger.initial_capital === 'number' ? ledger.initial_capital : 10000;
+    document.getElementById('paperCapPill').textContent = '本金 $' + Number(initCap).toLocaleString('en-US', { maximumFractionDigits: 0 });
     const eq = s.equity ?? ledger.cash ?? null;
     const cash = s.cash ?? ledger.cash ?? null;
     const pnl = Number(s.daily_pnl ?? 0);
