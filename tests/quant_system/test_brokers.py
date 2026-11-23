@@ -166,3 +166,33 @@ def test_schwab_client_and_live_broker_guards(tmp_path: Path):
         lb.sync()
     assert exc_blk.value.category == "blocked"
     assert lb.is_blocked() is True
+
+
+def test_schwab_client_resets_stale_session_on_connect_error(monkeypatch):
+    from quant_system.broker import schwab_oauth
+
+    class _ConnectError(OSError):
+        pass
+
+    good_raw = _FakeRawSchwab()
+    state = {"resets": 0, "calls": 0}
+
+    class _StaleRaw:
+        def get_quotes(self, _symbols):
+            state["calls"] += 1
+            raise _ConnectError("stale pool")
+
+    def _fake_client():
+        return _StaleRaw() if state["resets"] == 0 else good_raw
+
+    def _fake_reset():
+        state["resets"] += 1
+
+    monkeypatch.setattr(schwab_oauth, "client", _fake_client)
+    monkeypatch.setattr(schwab_oauth, "reset_client", _fake_reset)
+
+    cli = SchwabClient(rate_limiter=_FastLimiter(), sleep_fn=lambda _s: None)
+    out = cli.quotes(["SPY"])
+    assert state["resets"] == 1
+    assert state["calls"] == 1
+    assert out["SPY"].last == 100.0

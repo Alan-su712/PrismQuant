@@ -105,6 +105,14 @@ class SchwabClient:
         except Exception as error:
             raise BrokerError("auth", f"嘉信客户端未就绪：{error}") from None
 
+    def _reset_client(self) -> None:
+        """网络/连接池异常后主动重建底层 httpx 会话（避免代理或网卡切换后永久 ConnectError）。"""
+        if self._client_factory is not None:
+            return
+        from quant_system.broker import schwab_oauth
+
+        schwab_oauth.reset_client()
+
     def _call(self, action: str, fn, *args, idempotent: bool = False, **kwargs):
         """只有只读（idempotent）调用才会在网络类错误时重试；下单/撤单绝不重试。"""
         attempts = 3 if idempotent else 1
@@ -113,6 +121,25 @@ class SchwabClient:
             try:
                 return self._call_once(action, fn, *args, **kwargs)
             except BrokerError as error:
+                if error.category == "network":
+                    self._reset_client()
+                if error.category != "network" or attempt >= attempts - 1:
+                    raise
+                self._sleep(delays[attempt])
+        raise BrokerError("network", f"嘉信{action}重试耗尽")  # pragma: no cover
+
+    def _call_client(self, action: str, method_name: str, *args, idempotent: bool = False, **kwargs):
+        """每次尝试重新获取客户端引用，确保 _reset_client() 重建后的新会话在重试时立刻生效。"""
+        attempts = 3 if idempotent else 1
+        delays = (0.5, 1.5)
+        for attempt in range(attempts):
+            client = self._client()
+            fn = getattr(client, method_name)
+            try:
+                return self._call_once(action, fn, *args, **kwargs)
+            except BrokerError as error:
+                if error.category == "network":
+                    self._reset_client()
                 if error.category != "network" or attempt >= attempts - 1:
                     raise
                 self._sleep(delays[attempt])
@@ -156,8 +183,7 @@ class SchwabClient:
         wanted = [str(s).strip().upper() for s in symbols if str(s).strip()]
         if not wanted:
             return {}
-        client = self._client()
-        resp = self._call("读取实时报价", client.get_quotes, wanted, idempotent=True)
+        resp = self._call_client("读取实时报价", "get_quotes", wanted, idempotent=True)
         payload = self._json(resp, "读取实时报价")
         if not isinstance(payload, dict):
             raise BrokerError("other", "嘉信报价返回结构无效")
@@ -180,10 +206,9 @@ class SchwabClient:
 
     def minute_bars(self, symbol: str, start: datetime, end: datetime) -> list[Bar]:
         sym = symbol.strip().upper()
-        client = self._client()
-        resp = self._call(
+        resp = self._call_client(
             f"读取 {sym} 分钟线",
-            client.get_price_history_every_minute,
+            "get_price_history_every_minute",
             sym,
             start_datetime=start,
             end_datetime=end,
@@ -224,10 +249,9 @@ class SchwabClient:
             end = self._clock()
         if start is None:
             start = end - timedelta(days=max(30, int(days)))
-        client = self._client()
-        resp = self._call(
+        resp = self._call_client(
             f"读取 {sym} 日线",
-            client.get_price_history_every_day,
+            "get_price_history_every_day",
             sym,
             start_datetime=start,
             end_datetime=end,
@@ -254,8 +278,7 @@ class SchwabClient:
         return bars
 
     def single_account_hash(self) -> str:
-        client = self._client()
-        resp = self._call("读取账户列表", client.get_account_numbers, idempotent=True)
+        resp = self._call_client("读取账户列表", "get_account_numbers", idempotent=True)
         rows = self._json(resp, "读取账户列表")
         if not isinstance(rows, list) or len(rows) != 1:
             count = len(rows) if isinstance(rows, list) else 0
@@ -267,8 +290,7 @@ class SchwabClient:
 
     def account_snapshot(self, account_hash: str | None = None) -> tuple[str, float, dict[str, Position]]:
         acct_hash = account_hash or self.single_account_hash()
-        client = self._client()
-        resp = self._call("读取账户资金与持仓", client.get_account, acct_hash, fields=["positions"], idempotent=True)
+        resp = self._call_client("读取账户资金与持仓", "get_account", acct_hash, fields=["positions"], idempotent=True)
         payload = self._json(resp, "读取账户资金与持仓")
         sec = payload.get("securitiesAccount") if isinstance(payload, dict) else None
         if not isinstance(sec, dict):
@@ -302,11 +324,10 @@ class SchwabClient:
     def open_orders(self, account_hash: str, now: datetime | None = None) -> list[OpenOrder]:
         ref = (now or self._clock()).astimezone(timezone.utc)
         start = ref - timedelta(days=1)
-        client = self._client()
         # 嘉信 GET /orders 接口要求显式提供 from_entered_datetime 与 to_entered_datetime
-        resp = self._call(
+        resp = self._call_client(
             "查询未完成订单",
-            client.get_orders_for_account,
+            "get_orders_for_account",
             account_hash,
             from_entered_datetime=start,
             to_entered_datetime=ref,
@@ -390,8 +411,7 @@ class SchwabClient:
 
     def get_order_status(self, account_hash: str, order_id: str) -> tuple[str, float]:
         """查询单笔订单终态与已成交数量，用于消除下单后的最终一致性延迟误判。"""
-        client = self._client()
-        resp = self._call(f"查询订单 {order_id}", client.get_order, order_id, account_hash, idempotent=True)
+        resp = self._call_client(f"查询订单 {order_id}", "get_order", order_id, account_hash, idempotent=True)
         payload = self._json(resp, f"查询订单 {order_id}")
         if not isinstance(payload, dict):
             raise BrokerError("other", "嘉信订单详情结构无效")
