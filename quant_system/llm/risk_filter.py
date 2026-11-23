@@ -84,13 +84,13 @@ class LLMRiskFilter:
             "usage": self._client.usage_summary(),
         }
 
-    def refresh(self, symbols: Sequence[str], now: datetime, *, chunk_size: int = 10) -> dict[str, RiskAssessment]:
+    def refresh(self, symbols: Sequence[str], now: datetime, *, chunk_size: int = 5) -> dict[str, RiskAssessment]:
         wanted = list(dict.fromkeys(s.strip().upper() for s in symbols if s.strip()))
         if not wanted:
             return {}
         ref = now.astimezone(timezone.utc) if now.tzinfo else now.replace(tzinfo=timezone.utc)
         fetch_fn = self._headline_fetcher or (lambda sym: fetch_recent_headlines(sym, now=ref))
-        max_headlines = 5 if len(wanted) > 10 else 8
+        max_headlines = 4 if len(wanted) > 6 else 8
         system = (
             "你是仅提供风险警告的金融情报审核助手。你只能输出严格 JSON。"
             "禁止输出任何买卖数量、下单价格或交易指令。"
@@ -112,15 +112,23 @@ class LLMRiskFilter:
                 "- green：无明显重大突发负面事件或剧烈不确定性，允许正常开仓。\n"
                 "- yellow：存在中等不确定性（如财报临近、盘中传闻、行业波动加剧），建议仓位减半。\n"
                 "- red：存在重大突发利空（暴雷、停牌风险、重大诉讼/监管冲击、财报严重不及预期），禁止开新仓。\n"
-                '严格输出 JSON：{"assessments":{"SPY":{"light":"green","reason":"不超过50字中文简述"}, ...}}。\n'
+                '严格输出 JSON：{"assessments":{"SPY":{"light":"green","reason":"不超过30字中文简述"}, ...}}。\n'
                 f"新闻摘要：{json.dumps(news_bundle, ensure_ascii=False)}"
             )
-            try:
-                payload = self._client.complete_json(system, prompt)
-                parsed = self._validate_response(payload, batch)
-                merged.update(parsed)
-            except (DeepSeekError, ValueError) as error:
-                errors.append(str(error))
+            last_err: str | None = None
+            for attempt in range(2):
+                try:
+                    payload = self._client.complete_json(system, prompt)
+                    parsed = self._validate_response(payload, batch)
+                    merged.update(parsed)
+                    last_err = None
+                    break
+                except (DeepSeekError, ValueError) as error:
+                    last_err = str(error)
+                    if "费用已达上限" in last_err or "未配置" in last_err or attempt == 1:
+                        break
+            if last_err is not None:
+                errors.append(last_err)
 
         if not merged:
             self._last_error = "；".join(errors) if errors else "LLM 刷新未返回有效结果"
