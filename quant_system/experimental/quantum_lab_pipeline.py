@@ -397,6 +397,209 @@ except ImportError:
 VALID_EXPERIMENTAL_MODES: tuple[str, ...] = ("off", "wdro", "sym_evo", "csevo")
 
 
+def _clip_scalar(val: float, lo: float, hi: float) -> float:
+    return lo if val < lo else (hi if val > hi else val)
+
+
+def _project_bounded_simplex_kl_fast(
+    log_u: list[float],
+    budget: float,
+    min_w: float,
+    max_w: float,
+) -> list[float]:
+    """Exact water-filling KL projection onto bounded simplex (O(N^2), machine-precision)."""
+    n = len(log_u)
+    if n == 0 or budget <= 1e-12:
+        return [0.0] * n
+    if n == 1:
+        return [_clip_scalar(budget, min_w, max_w)]
+    if abs(budget - n * min_w) <= 1e-12:
+        return [min_w] * n
+    if abs(budget - n * max_w) <= 1e-12:
+        return [max_w] * n
+
+    m_lu = max(log_u)
+    u = [math.exp(x - m_lu) if (x - m_lu) > -700.0 else 0.0 for x in log_u]
+    state = [0] * n  # 0=free, -1=clamped min_w, +1=clamped max_w
+    rem_b = budget
+
+    for _ in range(n + 2):
+        sum_u = 0.0
+        for i in range(n):
+            if state[i] == 0:
+                sum_u += u[i]
+        if sum_u <= 1e-300:
+            free_cnt = sum(1 for s in state if s == 0)
+            fill = _clip_scalar(rem_b / free_cnt, min_w, max_w) if free_cnt else 0.0
+            return [min_w if state[i] == -1 else (max_w if state[i] == 1 else fill) for i in range(n)]
+
+        c = rem_b / sum_u
+        w_try = [min_w if state[i] == -1 else (max_w if state[i] == 1 else c * u[i]) for i in range(n)]
+        lo_viols = [i for i in range(n) if state[i] == 0 and w_try[i] < min_w - 1e-14]
+        hi_viols = [i for i in range(n) if state[i] == 0 and w_try[i] > max_w + 1e-14]
+        if not lo_viols and not hi_viols:
+            return [_clip_scalar(v, min_w, max_w) for v in w_try]
+
+        tot_clip = 0.0
+        for i in range(n):
+            tot_clip += _clip_scalar(w_try[i], min_w, max_w)
+        if tot_clip > budget:
+            if lo_viols:
+                for i in lo_viols:
+                    state[i] = -1
+                    rem_b -= min_w
+            else:
+                for i in hi_viols:
+                    state[i] = 1
+                    rem_b -= max_w
+        else:
+            if hi_viols:
+                for i in hi_viols:
+                    state[i] = 1
+                    rem_b -= max_w
+            else:
+                for i in lo_viols:
+                    state[i] = -1
+                    rem_b -= min_w
+
+    return [min_w if state[i] == -1 else (max_w if state[i] == 1 else _clip_scalar(rem_b, min_w, max_w)) for i in range(n)]
+
+
+def _solve_entropic_wdro_fast(
+    scores: np.ndarray,
+    lcb_edges: np.ndarray,
+    corr_mat: np.ndarray,
+    vols: np.ndarray,
+    *,
+    budget: float,
+    min_weight: float,
+    max_weight: float,
+    wasserstein_ambiguity: float = 1.0,
+    score_power: float = 2.0,
+    max_iter: int = 50,
+) -> np.ndarray:
+    """Mathematically equivalent fast Entropic-WDRO mirror-descent solver for small N <= 8."""
+    n = len(scores)
+    if n == 0 or budget <= 1e-12:
+        return np.zeros(n, dtype=np.float64)
+    if n > 8:
+        return solve_entropic_wdro_weights(
+            scores,
+            lcb_edges,
+            corr_mat,
+            vols,
+            budget=budget,
+            min_weight=min_weight,
+            max_weight=max_weight,
+            wasserstein_ambiguity=wasserstein_ambiguity,
+            score_power=score_power,
+            max_iter=max_iter,
+        )
+
+    B = float(budget)
+    eff_min = min(float(min_weight), B / n)
+    eff_max = max(float(max_weight), B / n)
+    if eff_min > eff_max:
+        eff_min = eff_max = B / n
+    if n == 1:
+        return np.array([float(min(eff_max, max(eff_min, B)))], dtype=np.float64)
+
+    sc = [float(x) if math.isfinite(float(x)) else 50.0 for x in scores]
+    lcb = [min(3.0, max(-3.0, float(x))) if math.isfinite(float(x)) else 0.0 for x in lcb_edges]
+    ev = [
+        min(1.50, max(0.15, float(x))) if (math.isfinite(float(x)) and float(x) > 0.0) else 0.35
+        for x in vols
+    ]
+
+    C = np.where(np.isfinite(corr_mat), corr_mat, 0.0).astype(np.float64)
+    C = 0.5 * (C + C.T)
+    C = np.clip(C, -1.0, 1.0)
+    np.fill_diagonal(C, 1.0)
+    evals, evecs = np.linalg.eigh(C)
+    if float(evals[0]) < 1e-6:
+        C = (evecs * np.maximum(evals, 1e-6)[None, :]) @ evecs.T
+        C = 0.5 * (C + C.T)
+
+    Sig = [[ev[i] * ev[j] * float(C[i, j]) for j in range(n)] for i in range(n)]
+    red = [sum((max(0.0, float(C[i, j])) ** 2) for j in range(n) if j != i) for i in range(n)]
+
+    amb = max(0.0, float(wasserstein_ambiguity))
+    sp = float(score_power)
+    log_prior_raw = [
+        math.log(max((max(1.0, sc[i] - 35.0) ** sp) / (1.0 + 1.25 * amb * red[i]), 1e-12))
+        for i in range(n)
+    ]
+    w_prior = _project_bounded_simplex_kl_fast(log_prior_raw, B, eff_min, eff_max)
+    log_wp = [math.log(max(x, 1e-12)) for x in w_prior]
+
+    mu_lcb = [max(0.0, sc[i] - 35.0) / 50.0 + 0.30 * lcb[i] for i in range(n)]
+    lambda_cov = 2.8 * (0.4 + 0.6 * amb)
+    rho_w = 0.08 * amb
+    rho_crowd = 0.65 * amb
+    tau_inv = 0.28
+
+    def _obj(wv: list[float]) -> float:
+        dot_m = 0.0
+        quad = 0.0
+        n2 = 0.0
+        cr = 0.0
+        kl = 0.0
+        for i in range(n):
+            wi = wv[i]
+            dot_m += mu_lcb[i] * wi
+            n2 += wi * wi
+            cr += red[i] * wi * wi
+            ws = wi if wi > 1e-12 else 1e-12
+            kl += ws * (math.log(ws) - log_wp[i])
+            srow = Sig[i]
+            q_i = 0.0
+            for j in range(n):
+                q_i += srow[j] * wv[j]
+            quad += wi * q_i
+        return dot_m - 0.5 * lambda_cov * quad - rho_w * math.sqrt(n2 + 1e-16) - 0.5 * rho_crowd * cr - tau_inv * kl
+
+    w = list(w_prior)
+    cur_obj = _obj(w)
+    for _ in range(max_iter):
+        n2 = sum(wi * wi for wi in w)
+        l2 = max(math.sqrt(n2), 1e-8)
+        log_w: list[float] = []
+        grad: list[float] = []
+        for i in range(n):
+            wi = w[i]
+            ws = wi if wi > 1e-12 else 1e-12
+            lw = math.log(ws)
+            log_w.append(lw)
+            sw_i = sum(Sig[i][j] * w[j] for j in range(n))
+            g = (
+                mu_lcb[i]
+                - lambda_cov * sw_i
+                - rho_w * (wi / l2)
+                - rho_crowd * red[i] * wi
+                - tau_inv * (lw - log_wp[i] + 1.0)
+            )
+            grad.append(50.0 if g > 50.0 else (-50.0 if g < -50.0 else g))
+
+        step = 0.65
+        accepted = False
+        for _bt in range(12):
+            lu = [log_w[i] + step * grad[i] for i in range(n)]
+            wc = _project_bounded_simplex_kl_fast(lu, B, eff_min, eff_max)
+            co = _obj(wc)
+            if co >= cur_obj - 1e-12:
+                dl1 = sum(abs(wc[i] - w[i]) for i in range(n))
+                w = wc
+                cur_obj = co
+                accepted = True
+                if dl1 < 1e-7:
+                    return np.asarray(w, dtype=np.float64)
+                break
+            step *= 0.5
+        if not accepted:
+            break
+    return np.asarray(w, dtype=np.float64)
+
+
 def _date_key(d: Any) -> str:
     return d.isoformat() if hasattr(d, "isoformat") else str(d)
 
@@ -594,6 +797,7 @@ class ExperimentalV45Engine:
         cost_bps: float = 10.0,
         margin_rate_ann: float = 0.065,
         corr_window: int = 40,
+        signal_cache: dict[str, Any] | None = None,
     ) -> None:
         if experimental_mode not in VALID_EXPERIMENTAL_MODES:
             raise ValueError(
@@ -606,6 +810,8 @@ class ExperimentalV45Engine:
         self.cost_bps: float = float(cost_bps)
         self.margin_rate_ann: float = float(margin_rate_ann)
         self.corr_window: int = max(10, int(corr_window))
+        self._signal_cache: dict[str, Any] | None = signal_cache
+        self._replayed_from_cache: bool = False
 
         self.faci = FACIAdaHedgeEngine(
             expert_names=DEFAULT_FACI_EXPERTS,
@@ -625,6 +831,7 @@ class ExperimentalV45Engine:
         self.last_processed_date: str | None = None
         self.live_step_counter: int = 0
         self.last_telemetry: dict[str, Any] = {}
+        self._last_lcb_by_sym: dict[str, float] = {}
 
     def attach_feature_bank(self, feature_bank: dict | None) -> None:
         self.feature_bank = feature_bank
@@ -681,11 +888,17 @@ class ExperimentalV45Engine:
         valid_di = fb is not None and (0 <= di < T)
 
         features_by_sym: dict[str, dict[str, float]] = {}
+        herm_arr = fb["hermitian_impulse"] if valid_di else None
+        kalm_arr = fb["kalman_snr"] if valid_di else None
+        hurst_arr = fb["rough_hurst"] if valid_di else None
+        koop_arr = fb["koopman_mode"] if valid_di else None
         for sym in sorted(snapshots.keys()):
             snap = snapshots[sym]
-            base_z = float(np.clip((float(snap.score) - 50.0) / 20.0, -3.0, 3.0))
-            rel_mom = float(np.clip(float(snap.rs20) * 8.0 + float(snap.rs63) * 4.0, -3.0, 3.0))
-            mean_rev = float(np.clip(-float(snap.z20), -3.0, 3.0))
+            base_z = _clip_scalar((float(snap.score) - 50.0) / 20.0, -3.0, 3.0)
+            rs20 = float(snap.rs20)
+            z20 = float(snap.z20)
+            rel_mom = _clip_scalar(rs20 * 8.0 + float(snap.rs63) * 4.0, -3.0, 3.0)
+            mean_rev = _clip_scalar(-z20, -3.0, 3.0)
 
             herm_val = 0.0
             kalm_val = 0.0
@@ -693,26 +906,24 @@ class ExperimentalV45Engine:
             koop_val = 0.0
             if valid_di and sym in sym_to_idx:
                 m = sym_to_idx[sym]
-                herm_val = float(fb["hermitian_impulse"][di, m])
-                kalm_val = float(fb["kalman_snr"][di, m])
-                hurst_val = float(fb["rough_hurst"][di, m])
-                koop_val = float(fb["koopman_mode"][di, m])
+                herm_val = float(herm_arr[di, m])  # type: ignore[index]
+                kalm_val = float(kalm_arr[di, m])  # type: ignore[index]
+                hurst_val = float(hurst_arr[di, m])  # type: ignore[index]
+                koop_val = float(koop_arr[di, m])  # type: ignore[index]
 
             # Hurst alignment: persistent H>0.5 rewards trend RS; rough H<0.5 rewards dip reversal
-            hurst_align = float(
-                np.clip(
-                    (hurst_val - 0.50) * 4.0 * math.tanh(float(snap.rs20) * 10.0)
-                    + (0.50 - hurst_val) * 2.0 * math.tanh(-float(snap.z20) * 0.5),
-                    -3.0,
-                    3.0,
-                )
+            hurst_align = _clip_scalar(
+                (hurst_val - 0.50) * 4.0 * math.tanh(rs20 * 10.0)
+                + (0.50 - hurst_val) * 2.0 * math.tanh(-z20 * 0.5),
+                -3.0,
+                3.0,
             )
             features_by_sym[sym] = {
                 "BaseScore": base_z,
-                "HermLevy": float(np.clip(herm_val if math.isfinite(herm_val) else 0.0, -3.0, 3.0)),
-                "KalmanSNR": float(np.clip(kalm_val if math.isfinite(kalm_val) else 0.0, -3.0, 3.0)),
+                "HermLevy": _clip_scalar(herm_val if math.isfinite(herm_val) else 0.0, -3.0, 3.0),
+                "KalmanSNR": _clip_scalar(kalm_val if math.isfinite(kalm_val) else 0.0, -3.0, 3.0),
                 "HurstAlign": hurst_align,
-                "KoopmanMode": float(np.clip(koop_val if math.isfinite(koop_val) else 0.0, -3.0, 3.0)),
+                "KoopmanMode": _clip_scalar(koop_val if math.isfinite(koop_val) else 0.0, -3.0, 3.0),
                 "RelMomRS": rel_mom,
                 "MeanRevZ": mean_rev,
             }
@@ -761,6 +972,7 @@ class ExperimentalV45Engine:
             )
         budget = max(0.0, target_tot - max(0.0, float(held_weight_ratio)))
         cap = float(params.max_slot_weight) * max(1.0, float(vol_size_mult))
+        budget = min(budget, float(n_cands) * cap)
         fl = min(float(params.min_slot_weight), budget / float(n_cands), cap)
         return budget, fl, cap
 
@@ -801,12 +1013,12 @@ class ExperimentalV45Engine:
             ret_map = {}
 
         # 1. Causal settlement of matured embargoed queues & shadow-ledger marking
-        faci_settled = self.faci.settle(step_t, current_prices=px_map)
-        sym_settle_info = self.sym_evo.settle(step_t, current_prices=px_map)
         csevo_posterior = self.csevo.mark_returns(ret_map)
 
         # Mode "off": passthrough to exact V3 baseline
         if self.experimental_mode == "off":
+            faci_settled = self.faci.settle(step_t, current_prices=px_map)
+            sym_settle_info = self.sym_evo.settle(step_t, current_prices=px_map)
             cands = (
                 list(chosen_candidates)
                 if chosen_candidates is not None
@@ -836,41 +1048,84 @@ class ExperimentalV45Engine:
             }
 
         # 2. Extract strictly causal basis features & run SE-SymEvo + FACI-AdaHedge
-        features_by_sym = self._extract_basis_features(snapshots, idx_di)
-        sym_scores = self.sym_evo.score_and_enqueue(
-            step_t,
-            features_by_sym,
-            px_map,
-            enqueue=enqueue,
-        )
+        #    (optional bit-exact replay tape when sharing identical dataset across modes/costs)
+        cache_hit = False
+        cache_key = None
+        if self._signal_cache is not None and enqueue and snapshots:
+            sorted_syms = sorted(snapshots.keys())
+            s0, s1 = sorted_syms[0], sorted_syms[-1]
+            cache_key = (
+                self.seed,
+                self.horizon_bars,
+                int(step_t),
+                idx_di,
+                len(sorted_syms),
+                s0,
+                s1,
+                round(float(snapshots[s0].score), 2),
+                round(float(snapshots[s1].price), 4),
+            )
+            steps_map = self._signal_cache.setdefault("steps", {})
+            cached_entry = steps_map.get(cache_key)
+            if cached_entry is not None:
+                cache_hit = True
+                self._replayed_from_cache = True
+                base_z_by_sym, sym_scores, faci_out, faci_settled, sym_settle_info, cached_ada, cached_alpha, cached_q = cached_entry
 
-        expert_signals_by_sym: dict[str, dict[str, float]] = {}
-        for sym, feats in features_by_sym.items():
-            expert_signals_by_sym[sym] = {
-                "BaseScore": feats["BaseScore"],
-                "HermLevy": feats["HermLevy"],
-                "KalmanSNR": feats["KalmanSNR"],
-                "HurstAlign": feats["HurstAlign"],
-                "KoopmanMode": feats["KoopmanMode"],
-                "SymEvo": float(sym_scores.get(sym, 0.0)),
-            }
+        if not cache_hit:
+            faci_settled = self.faci.settle(step_t, current_prices=px_map)
+            sym_settle_info = self.sym_evo.settle(step_t, current_prices=px_map)
+            features_by_sym = self._extract_basis_features(snapshots, idx_di)
+            base_z_by_sym = {s: feats["BaseScore"] for s, feats in features_by_sym.items()}
+            sym_scores = self.sym_evo.score_and_enqueue(
+                step_t,
+                features_by_sym,
+                px_map,
+                enqueue=enqueue,
+            )
 
-        faci_out = self.faci.predict_and_enqueue(
-            step_t,
-            expert_signals_by_sym,
-            px_map,
-            enqueue=enqueue,
-        )
+            expert_signals_by_sym: dict[str, dict[str, float]] = {}
+            for sym, feats in features_by_sym.items():
+                expert_signals_by_sym[sym] = {
+                    "BaseScore": feats["BaseScore"],
+                    "HermLevy": feats["HermLevy"],
+                    "KalmanSNR": feats["KalmanSNR"],
+                    "HurstAlign": feats["HurstAlign"],
+                    "KoopmanMode": feats["KoopmanMode"],
+                    "SymEvo": float(sym_scores.get(sym, 0.0)),
+                }
+
+            faci_out = self.faci.predict_and_enqueue(
+                step_t,
+                expert_signals_by_sym,
+                px_map,
+                enqueue=enqueue,
+            )
+            cached_ada = self.faci.get_weights_dict()
+            cached_alpha = float(self.faci.alpha_t)
+            cached_q = float(self.faci.current_quantile())
+            if self._signal_cache is not None and cache_key is not None:
+                self._signal_cache["steps"][cache_key] = (
+                    base_z_by_sym,
+                    sym_scores,
+                    faci_out,
+                    faci_settled,
+                    sym_settle_info,
+                    cached_ada,
+                    cached_alpha,
+                    cached_q,
+                )
+        self._last_lcb_by_sym = {s: float(v["lcb_edge"]) for s, v in faci_out.items()}
 
         # Build adjusted snapshots (bounded score modulation for sym_evo / csevo)
         adjusted_snapshots: dict[str, StockSnapshot] = {}
         for sym, snap in snapshots.items():
-            base_z = features_by_sym[sym]["BaseScore"]
+            base_z = base_z_by_sym[sym]
             pred_z = faci_out[sym]["score_adj"]
             sym_z = float(sym_scores.get(sym, 0.0))
-            delta_score = float(np.clip((pred_z - base_z) * 5.0 + 3.0 * sym_z, -10.0, 10.0))
+            delta_score = _clip_scalar((pred_z - base_z) * 5.0 + 3.0 * sym_z, -10.0, 10.0)
             if self.experimental_mode in ("sym_evo", "csevo") and abs(delta_score) > 1e-6:
-                new_score = round(float(np.clip(float(snap.score) + delta_score, 0.0, 100.0)), 1)
+                new_score = round(_clip_scalar(float(snap.score) + delta_score, 0.0, 100.0), 1)
                 adjusted_snapshots[sym] = replace(snap, score=new_score)
             else:
                 adjusted_snapshots[sym] = snap
@@ -918,7 +1173,7 @@ class ExperimentalV45Engine:
                 wass_frag = float(self.feature_bank["wasserstein_fragility"][idx_di])
             amb = float(np.clip(1.0 + 0.35 * max(0.0, wass_frag - 1.0), 0.5, 3.0))
 
-            w_wdro_vec = solve_entropic_wdro_weights(
+            w_wdro_vec = _solve_entropic_wdro_fast(
                 base_scores_arr,
                 lcb_arr,
                 C_lw,
@@ -929,17 +1184,20 @@ class ExperimentalV45Engine:
                 wasserstein_ambiguity=amb,
                 score_power=p.score_power,
             )
-            w_sym_vec = solve_entropic_wdro_weights(
-                adj_scores_arr,
-                lcb_arr,
-                C_lw,
-                vols_arr,
-                budget=budget,
-                min_weight=fl,
-                max_weight=cap,
-                wasserstein_ambiguity=amb,
-                score_power=p.score_power,
-            )
+            if np.array_equal(adj_scores_arr, base_scores_arr):
+                w_sym_vec = w_wdro_vec
+            else:
+                w_sym_vec = _solve_entropic_wdro_fast(
+                    adj_scores_arr,
+                    lcb_arr,
+                    C_lw,
+                    vols_arr,
+                    budget=budget,
+                    min_weight=fl,
+                    max_weight=cap,
+                    wasserstein_ambiguity=amb,
+                    score_power=p.score_power,
+                )
             w_v4_wdro = {s: round(float(w), 6) for s, w in zip(cand_syms, w_wdro_vec) if w > 1e-6}
             w_v45_sym = {s: round(float(w), 6) for s, w in zip(cand_syms, w_sym_vec) if w > 1e-6}
         else:
@@ -974,13 +1232,168 @@ class ExperimentalV45Engine:
             "adjusted_snapshots": adjusted_snapshots,
             "policy_weights": policy_weights,
             "csevo_posterior": self.csevo.get_posterior_dict(),
-            "adahedge_weights": self.faci.get_weights_dict(),
+            "adahedge_weights": cached_ada,
             "lw_shrinkage_delta": float(lw_delta),
-            "conformal_alpha": float(self.faci.alpha_t),
-            "conformal_quantile": float(self.faci.current_quantile()),
+            "conformal_alpha": float(cached_alpha),
+            "conformal_quantile": float(cached_q),
             "faci_settled": faci_settled,
             "sym_settled": sym_settle_info,
         }
+
+    def sync_telemetry_cache(self) -> None:
+        """Persist/restore final SE-SymEvo & FACI-AdaHedge state when sharing a dataset signal_cache."""
+        if self._signal_cache is None:
+            return
+        if not self._replayed_from_cache:
+            self._signal_cache["final_sym_evo"] = self.sym_evo.to_dict()
+            self._signal_cache["final_faci"] = self.faci.to_dict()
+        else:
+            if "final_sym_evo" in self._signal_cache:
+                self.sym_evo = SelfEvolvingSymbolicEngine.from_dict(self._signal_cache["final_sym_evo"])
+            if "final_faci" in self._signal_cache:
+                self.faci = FACIAdaHedgeEngine.from_dict(self._signal_cache["final_faci"])
+
+    def score_snapshots_online(
+        self,
+        snapshots: Mapping[str, StockSnapshot],
+        *,
+        di: int,
+    ) -> tuple[dict[str, StockSnapshot], dict[str, float]]:
+        """Side-effect-free causal score tilt for live/intraday snapshots (enqueue=False)."""
+        if self.experimental_mode == "off" or not snapshots:
+            return dict(snapshots), {}
+        features_by_sym = self._extract_basis_features(snapshots, int(di))
+        px_map = {s: float(snap.price) for s, snap in snapshots.items()}
+        sym_scores = self.sym_evo.score_and_enqueue(
+            self.live_step_counter,
+            features_by_sym,
+            px_map,
+            enqueue=False,
+        )
+        expert_signals_by_sym: dict[str, dict[str, float]] = {}
+        for sym, feats in features_by_sym.items():
+            expert_signals_by_sym[sym] = {
+                "BaseScore": feats["BaseScore"],
+                "HermLevy": feats["HermLevy"],
+                "KalmanSNR": feats["KalmanSNR"],
+                "HurstAlign": feats["HurstAlign"],
+                "KoopmanMode": feats["KoopmanMode"],
+                "SymEvo": float(sym_scores.get(sym, 0.0)),
+            }
+        faci_out = self.faci.predict_and_enqueue(
+            self.live_step_counter,
+            expert_signals_by_sym,
+            px_map,
+            enqueue=False,
+        )
+        lcb_by_sym = {s: float(v["lcb_edge"]) for s, v in faci_out.items()}
+        self._last_lcb_by_sym = dict(lcb_by_sym)
+
+        adjusted_snapshots: dict[str, StockSnapshot] = {}
+        for sym, snap in snapshots.items():
+            base_z = features_by_sym[sym]["BaseScore"]
+            pred_z = faci_out[sym]["score_adj"]
+            sym_z = float(sym_scores.get(sym, 0.0))
+            delta_score = float(np.clip((pred_z - base_z) * 5.0 + 3.0 * sym_z, -10.0, 10.0))
+            if self.experimental_mode in ("sym_evo", "csevo") and abs(delta_score) > 1e-6:
+                new_score = round(float(np.clip(float(snap.score) + delta_score, 0.0, 100.0)), 1)
+                adjusted_snapshots[sym] = replace(snap, score=new_score)
+            else:
+                adjusted_snapshots[sym] = snap
+        return adjusted_snapshots, lcb_by_sym
+
+    def allocate_for_candidates(
+        self,
+        chosen_candidates: Sequence[StockSnapshot],
+        *,
+        base_snapshots: Mapping[str, StockSnapshot],
+        adjusted_snapshots: Mapping[str, StockSnapshot],
+        regime: MarketRegime,
+        held_weight_ratio: float = 0.0,
+        vol_size_mult: float = 1.0,
+        params: AlphaParams | None = None,
+        di: int = 0,
+        lcb_by_sym: Mapping[str, float] | None = None,
+    ) -> dict[str, float]:
+        """Side-effect-free Entropic-WDRO / CSEvo slot weight allocation for chosen candidates."""
+        if not chosen_candidates:
+            return {}
+        p = params or AlphaParams()
+        cand_syms = [c.symbol for c in chosen_candidates]
+        base_cands = [base_snapshots.get(s, c) for s, c in zip(cand_syms, chosen_candidates)]
+        adj_cands = [adjusted_snapshots.get(s, c) for s, c in zip(cand_syms, chosen_candidates)]
+
+        w_v3 = compute_normalized_slot_weights(
+            base_cands,
+            regime=regime,
+            held_weight_ratio=held_weight_ratio,
+            vol_size_mult=vol_size_mult,
+            params=p,
+        )
+        if self.experimental_mode == "off":
+            return w_v3
+
+        budget, fl, cap = self._compute_budget_and_bounds(
+            len(cand_syms),
+            regime=regime,
+            held_weight_ratio=held_weight_ratio,
+            vol_size_mult=vol_size_mult,
+            params=p,
+        )
+        if budget <= 1e-6:
+            return {}
+
+        idx_di = int(di)
+        lcb_src = lcb_by_sym if lcb_by_sym is not None else self._last_lcb_by_sym
+        C_lw, _lw_delta = self._trailing_corr_for_symbols(cand_syms, idx_di)
+        vols_arr = np.array([float(c.vol20_ann) for c in base_cands], dtype=np.float64)
+        base_scores_arr = np.array([float(c.score) for c in base_cands], dtype=np.float64)
+        adj_scores_arr = np.array([float(c.score) for c in adj_cands], dtype=np.float64)
+        lcb_arr = np.array([float(lcb_src.get(s, 0.0)) for s in cand_syms], dtype=np.float64)
+
+        wass_frag = 0.0
+        if self.feature_bank is not None and 0 <= idx_di < int(self.feature_bank.get("T", 0)):
+            wass_frag = float(self.feature_bank["wasserstein_fragility"][idx_di])
+        amb = float(np.clip(1.0 + 0.35 * max(0.0, wass_frag - 1.0), 0.5, 3.0))
+
+        w_wdro_vec = _solve_entropic_wdro_fast(
+            base_scores_arr,
+            lcb_arr,
+            C_lw,
+            vols_arr,
+            budget=budget,
+            min_weight=fl,
+            max_weight=cap,
+            wasserstein_ambiguity=amb,
+            score_power=p.score_power,
+        )
+        if np.array_equal(adj_scores_arr, base_scores_arr):
+            w_sym_vec = w_wdro_vec
+        else:
+            w_sym_vec = _solve_entropic_wdro_fast(
+                adj_scores_arr,
+                lcb_arr,
+                C_lw,
+                vols_arr,
+                budget=budget,
+                min_weight=fl,
+                max_weight=cap,
+                wasserstein_ambiguity=amb,
+                score_power=p.score_power,
+            )
+        w_v4_wdro = {s: round(float(w), 6) for s, w in zip(cand_syms, w_wdro_vec) if w > 1e-6}
+        w_v45_sym = {s: round(float(w), 6) for s, w in zip(cand_syms, w_sym_vec) if w > 1e-6}
+
+        if self.experimental_mode == "wdro":
+            return w_v4_wdro
+        if self.experimental_mode == "sym_evo":
+            return w_v45_sym
+        return self.csevo.blend_slot_weights(
+            {"v3_anchor": w_v3, "v4_wdro": w_v4_wdro, "v45_sym_evo": w_v45_sym},
+            budget=budget,
+            min_weight=0.0,
+            max_weight=cap,
+        )
 
     def compute_live_telemetry(
         self,
@@ -1147,12 +1560,19 @@ class ExperimentalV45Engine:
         def _clean(v: float) -> float:
             return round(float(v), 6) if math.isfinite(float(v)) else 0.0
 
+        nursery_count = int(sum(1 for o in self.sym_evo.organisms if not o.is_graduated))
+        graduated_active_count = int(sum(1 for o in self.sym_evo.organisms if o.is_graduated))
+        population_size = int(len(self.sym_evo.organisms))
+
         return {
             "experimental_mode": self.experimental_mode,
             "as_of_date": as_of_date,
             "generation": int(self.sym_evo.generation),
             "total_culled": int(self.sym_evo.total_culled),
             "total_graduated": int(self.sym_evo.total_graduated),
+            "nursery_count": nursery_count,
+            "graduated_active_count": graduated_active_count,
+            "population_size": population_size,
             "top_formula": str(top_formula),
             "top_formula_ic": _clean(top_formula_ic),
             "top_formulas": top_forms,

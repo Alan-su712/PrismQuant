@@ -76,6 +76,8 @@ class AlphaParams:
     calm_bull_vr_max: float = 0.96
     vix_backwardation_th: float = 1.06
     vix_backwardation_mult: float = 0.78
+    # V4.5 实验数学流形与自进化引擎模式 ("off" | "wdro" | "sym_evo" | "csevo")
+    experimental_mode: str = "csevo"
 
 
 @dataclass(frozen=True)

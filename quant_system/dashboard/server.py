@@ -112,6 +112,114 @@ def _system_info() -> dict:
     return {"schwab_ready": schwab_ready, "deepseek_configured": deepseek, "session_info": next_session_info()}
 
 
+def _genome_to_experimental_v45(raw: dict) -> dict | None:
+    """将磁盘 evolved_genome.json 规范化为看板只读 experimental_v45 遥测结构。"""
+    if not isinstance(raw, dict):
+        return None
+    tel = raw.get("telemetry")
+    if isinstance(tel, dict) and tel:
+        return dict(tel)
+    sym_raw = raw.get("sym_evo") if isinstance(raw.get("sym_evo"), dict) else {}
+    csevo_raw = raw.get("csevo") if isinstance(raw.get("csevo"), dict) else {}
+    faci_raw = raw.get("faci") if isinstance(raw.get("faci"), dict) else {}
+    if not (sym_raw or csevo_raw or faci_raw or "generation" in raw):
+        return None
+
+    orgs = sym_raw.get("organisms") if isinstance(sym_raw.get("organisms"), list) else []
+    nursery_count = (
+        sum(1 for o in orgs if isinstance(o, dict) and not bool(o.get("is_graduated", False)))
+        if orgs
+        else int(raw.get("nursery_count", 0) or 0)
+    )
+    top_forms = raw.get("top_formulas") if isinstance(raw.get("top_formulas"), list) else []
+    if not top_forms and sym_raw and orgs:
+        try:
+            from quant_system.experimental.self_evolving_sym import SelfEvolvingSymbolicEngine
+
+            top_forms = SelfEvolvingSymbolicEngine.from_dict(sym_raw).top_formulas(k=3)
+        except Exception:  # noqa: BLE001
+            top_forms = []
+    top_formula = str(raw.get("top_formula") or (top_forms[0].get("formula") if top_forms and isinstance(top_forms[0], dict) else "") or "")
+    top_ic = float(
+        raw.get("top_formula_ic", top_forms[0].get("ema_ic", 0.0) if top_forms and isinstance(top_forms[0], dict) else 0.0)
+        or 0.0
+    )
+    csevo_w = (
+        csevo_raw.get("posterior")
+        if isinstance(csevo_raw.get("posterior"), dict)
+        else (raw.get("csevo_weights") if isinstance(raw.get("csevo_weights"), dict) else {})
+    )
+    ada_w = raw.get("adahedge_weights") if isinstance(raw.get("adahedge_weights"), dict) else {}
+    if not ada_w and isinstance(faci_raw.get("expert_names"), list) and isinstance(faci_raw.get("weights"), list):
+        ada_w = {
+            str(k): round(float(v), 6)
+            for k, v in zip(faci_raw["expert_names"], faci_raw["weights"])
+            if isinstance(v, (int, float))
+        }
+    return {
+        "experimental_mode": str(raw.get("experimental_mode") or "csevo"),
+        "as_of_date": raw.get("last_processed_date") or raw.get("as_of_date"),
+        "generation": int(sym_raw.get("generation", raw.get("generation", 0)) or 0),
+        "total_culled": int(sym_raw.get("total_culled", raw.get("total_culled", 0)) or 0),
+        "total_graduated": int(sym_raw.get("total_graduated", raw.get("total_graduated", 0)) or 0),
+        "nursery_count": nursery_count,
+        "population_size": len(orgs) if orgs else int(raw.get("population_size", 0) or 0),
+        "top_formula": top_formula,
+        "top_formula_ic": round(top_ic, 6),
+        "top_formulas": top_forms[:3],
+        "csevo_weights": {str(k): round(float(v), 6) for k, v in csevo_w.items() if isinstance(v, (int, float))},
+        "adahedge_weights": ada_w,
+        "conformal_alpha": float(faci_raw.get("alpha_t", raw.get("conformal_alpha", 0.15)) or 0.15),
+        "conformal_quantile": float(raw.get("conformal_quantile", 0.0) or 0.0),
+        "hawkes_eta": float(raw.get("hawkes_eta", 0.0) or 0.0),
+        "wasserstein_sw2": float(raw.get("wasserstein_sw2", 0.0) or 0.0),
+        "wasserstein_fragility": float(raw.get("wasserstein_fragility", 0.0) or 0.0),
+        "tda_h1_loop": float(raw.get("tda_h1_loop", 0.0) or 0.0),
+        "tda_instability_ratio": float(raw.get("tda_instability_ratio", 1.0) or 1.0),
+        "koopman_radius": float(raw.get("koopman_radius", 0.0) or 0.0),
+        "lw_shrinkage_delta": float(raw.get("last_lw_delta", raw.get("lw_shrinkage_delta", 0.25)) or 0.25),
+        "top_lead_lag_pair": raw.get("top_lead_lag_pair"),
+    }
+
+
+def _resolve_experimental_v45(
+    status_data: dict | None,
+    *,
+    status_path: Path,
+    paper_ledger_path: Path,
+    alpha_state_path: Path | None = None,
+    genome_path: Path | None = None,
+) -> dict | None:
+    """按 status.json -> alpha_state.json -> evolved_genome.json 顺序只读回退加载 V4.5 遥测。"""
+    if isinstance(status_data, dict):
+        from_status = status_data.get("experimental_v45")
+        if isinstance(from_status, dict) and from_status:
+            return dict(from_status)
+
+    a_path = Path(alpha_state_path) if alpha_state_path is not None else (status_path.parent / "alpha_state.json")
+    alpha_data = _read_json(a_path)
+    if isinstance(alpha_data, dict):
+        from_alpha = alpha_data.get("experimental_v45")
+        if isinstance(from_alpha, dict) and from_alpha:
+            return dict(from_alpha)
+
+    genome_candidates: list[Path] = []
+    if genome_path is not None:
+        genome_candidates.append(Path(genome_path))
+    else:
+        genome_candidates.append(status_path.parent / "evolved_genome.json")
+        if paper_ledger_path.parent != status_path.parent:
+            genome_candidates.append(paper_ledger_path.parent / "evolved_genome.json")
+
+    for gp in genome_candidates:
+        g_raw = _read_json(gp)
+        if g_raw is not None:
+            parsed = _genome_to_experimental_v45(g_raw)
+            if parsed is not None:
+                return parsed
+    return None
+
+
 def build_status_payload(
     *,
     status_path: Path | None = None,
@@ -124,10 +232,14 @@ def build_status_payload(
     h19_watchlist_path: Path | None = None,
     options_snapshots_dir: Path | None = None,
     evolution_report_path: Path | None = None,
+    alpha_state_path: Path | None = None,
+    genome_path: Path | None = None,
 ) -> dict:
     journal = Journal(logs_dir or LOGS_DIR)
-    status_data = _read_json(Path(status_path or STATUS_PATH))
-    paper_ledger = _read_json(Path(paper_ledger_path or PAPER_LEDGER_PATH))
+    eff_status_path = Path(status_path or STATUS_PATH)
+    eff_paper_ledger_path = Path(paper_ledger_path or PAPER_LEDGER_PATH)
+    status_data = _read_json(eff_status_path)
+    paper_ledger = _read_json(eff_paper_ledger_path)
 
     raw_cash = 0.0
     if isinstance(status_data, dict) and isinstance(status_data.get("cash"), (int, float)):
@@ -162,6 +274,14 @@ def build_status_payload(
             float(calm_bull_turbo.get("margin_interest_paid", margin_interest_paid)), 2
         )
 
+    experimental_v45 = _resolve_experimental_v45(
+        status_data,
+        status_path=eff_status_path,
+        paper_ledger_path=eff_paper_ledger_path,
+        alpha_state_path=alpha_state_path,
+        genome_path=genome_path,
+    )
+
     return {
         "paper_progress": paper_progress(
             logs_dir=logs_dir or LOGS_DIR,
@@ -179,6 +299,7 @@ def build_status_payload(
         "options_snapshots": _latest_options_summary(Path(options_snapshots_dir or OPTIONS_SNAPSHOTS_DIR)),
         "evolution_report": _read_json(Path(evolution_report_path or EVOLUTION_REPORT_PATH)),
         "calm_bull_turbo": calm_bull_turbo,
+        "experimental_v45": experimental_v45,
         "margin_borrowed_usd": margin_borrowed_usd,
         "margin_interest_paid": margin_interest_paid,
         "symbol_names": SYMBOL_NAMES_CN,
@@ -215,6 +336,8 @@ class DashboardServer(ThreadingHTTPServer):
         h19_watchlist_path: Path | None = None,
         options_snapshots_dir: Path | None = None,
         evolution_report_path: Path | None = None,
+        alpha_state_path: Path | None = None,
+        genome_path: Path | None = None,
         radar_refresher=None,
     ) -> None:
         self.csrf_token = secrets.token_urlsafe(24)
@@ -228,6 +351,8 @@ class DashboardServer(ThreadingHTTPServer):
         self.h19_watchlist_path = Path(h19_watchlist_path or H19_WATCHLIST_PATH)
         self.options_snapshots_dir = Path(options_snapshots_dir or OPTIONS_SNAPSHOTS_DIR)
         self.evolution_report_path = Path(evolution_report_path or EVOLUTION_REPORT_PATH)
+        self.alpha_state_path = Path(alpha_state_path) if alpha_state_path is not None else None
+        self.genome_path = Path(genome_path) if genome_path is not None else None
         self.radar_refresher = radar_refresher
         super().__init__(server_address, _Handler)
 
@@ -289,6 +414,8 @@ class _Handler(BaseHTTPRequestHandler):
                     h19_watchlist_path=srv.h19_watchlist_path,
                     options_snapshots_dir=srv.options_snapshots_dir,
                     evolution_report_path=srv.evolution_report_path,
+                    alpha_state_path=srv.alpha_state_path,
+                    genome_path=srv.genome_path,
                 )
                 self._send_json(payload, 200)
             except Exception as err:  # noqa: BLE001

@@ -767,6 +767,165 @@
       color: var(--ink-2);
     }
 
+    /* V4.5 实验数学流形 & 自进化基因舱 */
+    .v45-top {
+      display: grid;
+      grid-template-columns: 1.15fr 1fr;
+      gap: 16px;
+      padding: 18px 20px;
+      border-bottom: 1px solid var(--divider);
+    }
+    @media (max-width: 960px) { .v45-top { grid-template-columns: 1fr; } }
+
+    .v45-panel {
+      background: var(--sub-bg);
+      border: 1px solid var(--border);
+      border-radius: var(--r-md);
+      padding: 15px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 11px;
+    }
+    .v45-panel-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .v45-panel-title {
+      font-family: var(--font-display);
+      font-size: 13.5px;
+      font-weight: 700;
+      color: var(--ink);
+    }
+    .v45-stats-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+    .v45-formula-box {
+      background: var(--card-strong);
+      border: 1px solid var(--border);
+      border-radius: var(--r-sm);
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .v45-formula-box code {
+      font-family: var(--font-code);
+      font-size: 12.2px;
+      color: var(--ink);
+      word-break: break-word;
+      line-height: 1.45;
+    }
+    .v45-formula-meta {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-size: 12px;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+    }
+    .csevo-bar {
+      width: 100%;
+      height: 14px;
+      border-radius: 999px;
+      background: var(--track);
+      border: 1px solid var(--border);
+      overflow: hidden;
+      display: flex;
+    }
+    .csevo-seg {
+      height: 100%;
+      transition: width 0.55s var(--ease);
+    }
+    .csevo-seg-v3 { background: var(--brand); }
+    .csevo-seg-v4 { background: var(--teal); }
+    .csevo-seg-v45 { background: var(--turbo); }
+    .csevo-legend {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 8px;
+      font-size: 12px;
+      font-variant-numeric: tabular-nums;
+    }
+    @media (max-width: 620px) { .csevo-legend { grid-template-columns: 1fr; } }
+    .csevo-leg-item {
+      background: var(--card-strong);
+      border: 1px solid var(--border);
+      border-radius: var(--r-sm);
+      padding: 8px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .csevo-leg-lbl {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      color: var(--muted);
+      font-weight: 600;
+    }
+    .csevo-leg-val {
+      font-family: var(--font-display);
+      font-size: 16px;
+      font-weight: 700;
+      color: var(--ink);
+    }
+    .v45-experts {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      font-size: 11.5px;
+      color: var(--muted);
+      align-items: center;
+    }
+    .v45-metrics {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(168px, 1fr));
+      gap: 11px;
+      padding: 16px 20px;
+    }
+    .v45-tile {
+      background: var(--sub-bg);
+      border: 1px solid var(--border);
+      border-radius: var(--r-md);
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 5px;
+    }
+    .v45-tile .k {
+      font-size: 11.8px;
+      font-weight: 600;
+      color: var(--muted);
+    }
+    .v45-tile .v {
+      font-family: var(--font-display);
+      font-size: 18px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      color: var(--ink);
+      font-variant-numeric: tabular-nums;
+    }
+    .v45-tile .v.code-v {
+      font-family: var(--font-code);
+      font-size: 13px;
+      line-height: 1.35;
+      word-break: break-word;
+    }
+    .v45-tile .s {
+      font-size: 11.5px;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+    }
+
     .enter { animation: enterUp 0.34s var(--ease) both; }
     @keyframes enterUp {
       from { opacity: 0; transform: translateY(8px); }
@@ -861,6 +1020,15 @@
       </div>
     </div>
 
+    <!-- V4.5 实验数学流形 & 自进化基因舱（100% 只读遥测） -->
+    <div class="card" id="v45Card">
+      <div class="card-head">
+        <h3>V4.5 实验数学流形 &amp; 自进化基因舱 <span class="sec-sub" style="font-weight:500;">Experimental Math &amp; Self-Evolution Lab · 100% 只读</span></h3>
+        <span id="v45Meta" class="pill pill-mute">待同步</span>
+      </div>
+      <div id="v45Box" class="empty">等待模拟盘运行首周期写入 V4.5 实验流形遥测与符号基因舱快照（evolved_genome.json）…</div>
+    </div>
+
     <!-- 二、实盘持仓风控雷达（100% 只读） -->
     <div class="sec-bar">
       <div class="sec-heading">
@@ -939,7 +1107,7 @@
 const CSRF = document.querySelector('meta[name="aiq-csrf"]').getAttribute('content');
 
 const STRATEGY_NAMES = {
-  alpha_stock_swing: '高弹性美股 20 股波段择时 V3（顺风 1.35× 加速 · SMA200 防诱多 · ScorePower 集中 · 期权盾牌 · ML 影子）',
+  alpha_stock_swing: '高弹性美股 20 股波段择时 V4.5（十维实验流形·SE-SymEvo符号自进化·CSEvo平行宇宙·1.35×顺风）',
   core_index: '核心指数 SPY/QQQ 各 50%',
   causal_leader_80_20: '因果龙头 80/20 SPY/QQQ+SHY（前向观察）',
   ml_etf_allocator: 'ML ETF 元配置器（未验收）',
@@ -1356,6 +1524,161 @@ function renderOptionsSnapshots(opt) {
   box.innerHTML = html;
 }
 
+function renderExperimentalV45(exp) {
+  const metaEl = document.getElementById('v45Meta');
+  const box = document.getElementById('v45Box');
+  if (!metaEl || !box) return;
+  if (!exp || typeof exp !== 'object') {
+    metaEl.className = 'pill pill-mute';
+    metaEl.textContent = '待同步';
+    box.innerHTML = '<div class="empty">等待模拟盘运行首周期写入 V4.5 实验流形遥测与符号基因舱快照（evolved_genome.json）…</div>';
+    return;
+  }
+
+  const mode = String(exp.experimental_mode || 'csevo').toUpperCase();
+  const gen = Number(exp.generation ?? 0);
+  const culled = Number(exp.total_culled ?? 0);
+  const graduated = Number(exp.total_graduated ?? 0);
+  const topForms = Array.isArray(exp.top_formulas) ? exp.top_formulas : [];
+  const nursery = typeof exp.nursery_count === 'number'
+    ? exp.nursery_count
+    : Math.max(0, Number(exp.population_size ?? 12) - Number(exp.graduated_active_count ?? 0));
+  const topFormula = String(exp.top_formula || (topForms[0] && topForms[0].formula) || '');
+  const topIc = Number(exp.top_formula_ic ?? (topForms[0] ? topForms[0].ema_ic : 0) ?? 0);
+  const topTstat = topForms[0] && typeof topForms[0].oos_t_stat === 'number' ? topForms[0].oos_t_stat : null;
+  const topGrad = topForms[0] ? Boolean(topForms[0].is_graduated) : false;
+
+  metaEl.className = 'pill ' + (mode === 'OFF' ? 'pill-mute' : 'pill-turbo');
+  metaEl.textContent = `${mode} · 第 ${gen} 代${exp.as_of_date ? ' · ' + exp.as_of_date : ''}`;
+
+  const cw = exp.csevo_weights || {};
+  let wV3 = Number(cw.v3_anchor ?? 0.18);
+  let wV4 = Number(cw.v4_wdro ?? 0.54);
+  let wV45 = Number(cw.v45_sym_evo ?? 0.28);
+  const wSum = (Number.isFinite(wV3) ? wV3 : 0) + (Number.isFinite(wV4) ? wV4 : 0) + (Number.isFinite(wV45) ? wV45 : 0);
+  if (wSum > 1e-9) {
+    wV3 = Math.max(0, wV3) / wSum;
+    wV4 = Math.max(0, wV4) / wSum;
+    wV45 = Math.max(0, wV45) / wSum;
+  } else {
+    wV3 = 0.18; wV4 = 0.54; wV45 = 0.28;
+  }
+
+  const ada = exp.adahedge_weights || {};
+  const adaKeys = Object.keys(ada);
+  const adaHtml = adaKeys.length > 0
+    ? '<div class="v45-experts"><span>FACI-AdaHedge：</span>' + adaKeys.map(k => {
+        const val = Number(ada[k] || 0);
+        return `<span class="pill pill-mute" style="padding:1px 7px;font-size:11px;">${escapeHtml(k)} ${(val * 100).toFixed(1)}%</span>`;
+      }).join('') + '</div>'
+    : '';
+
+  const eta = Number(exp.hawkes_eta ?? 0);
+  const sw2 = Number(exp.wasserstein_sw2 ?? 0);
+  const frag = Number(exp.wasserstein_fragility ?? 0);
+  const tdaH1 = Number(exp.tda_h1_loop ?? 0);
+  const tdaRatio = Number(exp.tda_instability_ratio ?? 1.0);
+  const koopRad = Number(exp.koopman_radius ?? 0);
+  const confAlpha = Number(exp.conformal_alpha ?? 0.15);
+  const confCov = Math.max(0, Math.min(1, 1.0 - (Number.isFinite(confAlpha) ? confAlpha : 0.15)));
+  const confQ = Number(exp.conformal_quantile ?? 0);
+  const lwDelta = Number(exp.lw_shrinkage_delta ?? 0.25);
+  const leadLag = exp.top_lead_lag_pair ? String(exp.top_lead_lag_pair) : '待活跃截面';
+
+  const etaCls = eta > 0.72 ? 'loss' : (eta > 0.52 ? 'warn-c' : 'gain');
+  const sw2Cls = frag > 1.80 ? 'warn-c' : '';
+  const tdaCls = tdaRatio > 1.45 ? 'warn-c' : '';
+  const koopCls = koopRad > 1.00 ? 'warn-c' : '';
+
+  const html = `
+    <div class="v45-top">
+      <div class="v45-panel">
+        <div class="v45-panel-head">
+          <span class="v45-panel-title">SE-SymEvo 符号基因演化舱</span>
+          <span class="pill pill-info">第 ${escapeHtml(gen)} 代</span>
+        </div>
+        <div class="v45-stats-row">
+          <span class="pill pill-warn">育苗观察舱 (t≥1.6 锁)：${escapeHtml(nursery)}</span>
+          <span class="pill pill-gain">已晋升：${escapeHtml(graduated)}</span>
+          <span class="pill pill-mute">已淘汰：${escapeHtml(culled)}</span>
+        </div>
+        <div class="v45-formula-box">
+          <div class="v45-formula-meta">
+            <span>头号存活符号公式 ${topGrad ? '<span class="pill pill-gain" style="padding:1px 6px;font-size:10.5px;">已晋升</span>' : '<span class="pill pill-warn" style="padding:1px 6px;font-size:10.5px;">育苗观察</span>'}</span>
+            <span>样本外 Rank IC <b class="${pnlClass(topIc)}">${topIc >= 0 ? '+' : ''}${fmtNum(topIc, 4)}</b>${topTstat !== null ? ' · t=' + fmtNum(topTstat, 2) : ''}</span>
+          </div>
+          <code>${escapeHtml(topFormula || '(初始种子育苗积累样本外 5 日截面积分中…)')}</code>
+        </div>
+      </div>
+
+      <div class="v45-panel">
+        <div class="v45-panel-head">
+          <span class="v45-panel-title">CSEvo 反事实平行影子账本权重条</span>
+          <span class="pill pill-turbo">对数财富后验 Π(t)</span>
+        </div>
+        <div class="csevo-bar" role="img" aria-label="CSEvo 平行宇宙策略权重分布">
+          <div class="csevo-seg csevo-seg-v3" style="width:${(wV3 * 100).toFixed(2)}%" title="V3 规则锚 ${(wV3 * 100).toFixed(1)}%"></div>
+          <div class="csevo-seg csevo-seg-v4" style="width:${(wV4 * 100).toFixed(2)}%" title="V4 拓扑鲁棒 WDRO ${(wV4 * 100).toFixed(1)}%"></div>
+          <div class="csevo-seg csevo-seg-v45" style="width:${(wV45 * 100).toFixed(2)}%" title="V4.5 谱同调符号自进化 ${(wV45 * 100).toFixed(1)}%"></div>
+        </div>
+        <div class="csevo-legend">
+          <div class="csevo-leg-item">
+            <span class="csevo-leg-lbl"><i class="swatch" style="background:var(--brand)"></i>V3 规则锚</span>
+            <span class="csevo-leg-val">${(wV3 * 100).toFixed(1)}%</span>
+          </div>
+          <div class="csevo-leg-item">
+            <span class="csevo-leg-lbl"><i class="swatch" style="background:var(--teal)"></i>V4 拓扑鲁棒 WDRO</span>
+            <span class="csevo-leg-val">${(wV4 * 100).toFixed(1)}%</span>
+          </div>
+          <div class="csevo-leg-item">
+            <span class="csevo-leg-lbl"><i class="swatch" style="background:var(--turbo)"></i>V4.5 谱同调符号自进化</span>
+            <span class="csevo-leg-val">${(wV45 * 100).toFixed(1)}%</span>
+          </div>
+        </div>
+        ${adaHtml}
+      </div>
+    </div>
+
+    <div class="v45-metrics">
+      <div class="v45-tile">
+        <div class="k">Hawkes 传染临界度 η(t)</div>
+        <div class="v ${etaCls}">${fmtNum(eta, 3)}</div>
+        <div class="s">${eta > 0.52 ? '触发尾部传染阻尼' : '亚临界平稳 (< 0.52)'}</div>
+      </div>
+      <div class="v45-tile">
+        <div class="k">Sliced-Wasserstein SW₂</div>
+        <div class="v ${sw2Cls}">${fmtNum(sw2, 3)}</div>
+        <div class="s">定向脆弱度 ${fmtNum(frag, 2)}</div>
+      </div>
+      <div class="v45-tile">
+        <div class="k">TDA 持续同调环流 H₁</div>
+        <div class="v ${tdaCls}">${fmtNum(tdaH1, 3)}</div>
+        <div class="s">拓扑失稳比 ${fmtNum(tdaRatio, 2)}×</div>
+      </div>
+      <div class="v45-tile">
+        <div class="k">Koopman 谱半径 ρ(K)</div>
+        <div class="v ${koopCls}">${fmtNum(koopRad, 3)}</div>
+        <div class="s">持久模态截断 ≤ 1.04</div>
+      </div>
+      <div class="v45-tile">
+        <div class="k">ACI 保形覆盖率 1-α(t)</div>
+        <div class="v">${(confCov * 100).toFixed(1)}%</div>
+        <div class="s">α=${fmtNum(confAlpha, 3)} · q=${fmtNum(confQ, 3)}</div>
+      </div>
+      <div class="v45-tile">
+        <div class="k">Ledoit-Wolf 收缩强度 δ*</div>
+        <div class="v">${fmtNum(lwDelta, 3)}</div>
+        <div class="s">相关矩阵谱条件压缩</div>
+      </div>
+      <div class="v45-tile">
+        <div class="k">厄米特 Lévy 领涨→补涨对</div>
+        <div class="v code-v">${escapeHtml(leadLag)}</div>
+        <div class="s">有向粗糙路径频谱传递</div>
+      </div>
+    </div>`;
+  box.innerHTML = html;
+}
+
 function renderEvolutionReport(evo) {
   const metaEl = document.getElementById('evoMeta');
   const box = document.getElementById('evoBox');
@@ -1700,6 +2023,7 @@ async function refresh() {
       document.getElementById('signalsBox').innerHTML = sigHtml;
     }
 
+    renderExperimentalV45(d.experimental_v45 || s.experimental_v45 || null);
     renderRiskRadar(d.risk_radar);
     renderH19Watchlist(d.h19_watchlist, d.risk_radar);
     renderOptionsSnapshots(d.options_snapshots);
