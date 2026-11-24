@@ -21,6 +21,7 @@ class OrderIntent:
     desired_notional: float = 0.0
     desired_quantity: float = 0.0
     reason: str = ""
+    sell_quantity: float | None = None
 
 
 @dataclass(frozen=True)
@@ -36,6 +37,39 @@ class RiskState:
     daily_pnl: float
     llm_fresh: bool
     llm_lights: dict[str, str]
+    max_gross_leverage: float = 1.0
+    gross_position_notional: float = 0.0
+    account_equity: float | None = None
+
+    @property
+    def open_buy_notional(self) -> float:
+        return round(
+            sum(
+                float(o.quantity) * float(o.limit_price)
+                for o in self.open_orders
+                if str(o.side).upper() == "BUY"
+            ),
+            4,
+        )
+
+    @property
+    def equity(self) -> float:
+        if self.account_equity is not None:
+            return round(float(self.account_equity), 4)
+        pos_val = (
+            float(self.gross_position_notional)
+            if float(self.gross_position_notional) > 0.0
+            else sum(
+                (
+                    float(p.market_value)
+                    if float(p.market_value) > 0.0
+                    else float(p.quantity) * float(p.avg_price)
+                )
+                for p in self.positions.values()
+                if float(p.quantity) > 1e-6
+            )
+        )
+        return round(float(self.cash) + pos_val, 4)
 
 
 @dataclass(frozen=True)
@@ -127,10 +161,42 @@ def check_order(
 
         is_defensive_leg = settings.strategy_mode == "etf_dual_momentum" and sym == settings.defensive_symbol
         pos_pct = 1.0 if is_defensive_leg else settings.max_position_pct
-        max_pos_notional = settings.capital_usd * pos_pct
-        if light == "yellow":
-            max_pos_notional *= 0.5
-        allowed_cap = min(settings.max_order_notional_usd, max_pos_notional, state.cash)
+        # 硬锁：仅 paper 模式允许 >1.0 模拟顺风杠杆，非 paper 模式一律强制锁死 1.0x 纯现金
+        eff_lev = (
+            float(state.max_gross_leverage)
+            if (settings.mode == "paper" and float(state.max_gross_leverage) > 1.0)
+            else 1.0
+        )
+
+        if eff_lev <= 1.0 + 1e-9:
+            max_pos_notional = settings.capital_usd * pos_pct
+            if light == "yellow":
+                max_pos_notional *= 0.5
+            eff_max_order = settings.max_order_notional_usd
+            allowed_cap = min(eff_max_order, max_pos_notional, state.cash)
+            final_bp_limit = state.cash
+        else:
+            held_sym = state.positions.get(sym)
+            current_pos_notional = (
+                (
+                    float(held_sym.market_value)
+                    if float(held_sym.market_value) > 0.0
+                    else float(held_sym.quantity) * float(held_sym.avg_price)
+                )
+                if (held_sym is not None and float(held_sym.quantity) > 1e-6)
+                else 0.0
+            )
+            base_eq = max(state.equity, settings.capital_usd)
+            max_pos_notional = max(0.0, base_eq * pos_pct * eff_lev - current_pos_notional)
+            if light == "yellow":
+                max_pos_notional *= 0.5
+            buying_power = max(
+                0.0,
+                state.equity * eff_lev - float(state.gross_position_notional) - state.open_buy_notional,
+            )
+            eff_max_order = max(settings.max_order_notional_usd, base_eq * pos_pct * eff_lev)
+            allowed_cap = min(eff_max_order, max_pos_notional, buying_power)
+            final_bp_limit = buying_power
 
         requested = float(intent.desired_notional)
         if requested <= 0 and intent.desired_quantity > 0:
@@ -157,8 +223,13 @@ def check_order(
         if qty <= 0:
             return Rejected(sym, side, "计算下单股数为 0")
         notional = round(qty * limit_price, 4)
-        if notional > state.cash + 1e-6 or notional > settings.max_order_notional_usd + 1e-6:
-            return Rejected(sym, side, f"实际委托金额 ${notional:.2f} 超出现金或单笔上限")
+        if notional > final_bp_limit + 1e-6 or notional > eff_max_order + 1e-6:
+            msg = (
+                f"实际委托金额 ${notional:.2f} 超出购买力或单笔上限"
+                if eff_lev > 1.0 + 1e-9
+                else f"实际委托金额 ${notional:.2f} 超出现金或单笔上限"
+            )
+            return Rejected(sym, side, msg)
 
         return Approved(
             symbol=sym,
@@ -174,9 +245,14 @@ def check_order(
     if held is None or held.quantity <= 1e-6:
         return Rejected(sym, side, f"未持有 {sym}，严禁裸卖空")
 
-    req_qty = float(intent.desired_quantity) if intent.desired_quantity > 0 else held.quantity
-    if req_qty > held.quantity + 1e-6:
-        return Rejected(sym, side, f"卖出数量 {req_qty} 超过持仓 {held.quantity}，严禁做空")
+    if intent.sell_quantity is not None:
+        if float(intent.sell_quantity) <= 0:
+            return Rejected(sym, side, "卖出数量必须大于 0")
+        req_qty = min(held.quantity, float(intent.sell_quantity))
+    else:
+        req_qty = float(intent.desired_quantity) if intent.desired_quantity > 0 else held.quantity
+        if req_qty > held.quantity + 1e-6:
+            return Rejected(sym, side, f"卖出数量 {req_qty} 超过持仓 {held.quantity}，严禁做空")
     qty = min(round(req_qty, settings.qty_decimals), round(held.quantity, settings.qty_decimals))
     if qty <= 0:
         return Rejected(sym, side, "卖出数量必须大于 0")

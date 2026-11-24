@@ -55,6 +55,9 @@
       --warn: #b45309;
       --warn-bg: rgba(180, 83, 9, 0.11);
       --warn-bd: rgba(180, 83, 9, 0.26);
+      --turbo: #6d28d9;
+      --turbo-bg: rgba(109, 40, 217, 0.11);
+      --turbo-bd: rgba(109, 40, 217, 0.28);
       --track: rgba(15, 23, 42, 0.10);
       --btn-bg: rgba(255, 255, 255, 0.94);
       --btn-hover: #ffffff;
@@ -105,6 +108,9 @@
       --warn: #fbbf24;
       --warn-bg: rgba(245, 158, 11, 0.15);
       --warn-bd: rgba(251, 191, 36, 0.32);
+      --turbo: #c4b5fd;
+      --turbo-bg: rgba(167, 139, 250, 0.16);
+      --turbo-bd: rgba(167, 139, 250, 0.36);
       --track: rgba(148, 163, 184, 0.18);
       --btn-bg: rgba(30, 41, 59, 0.90);
       --btn-hover: rgba(41, 54, 76, 0.96);
@@ -490,6 +496,7 @@
     .pill-loss { background: var(--loss-bg); color: var(--loss); border-color: var(--loss-bd); }
     .pill-warn { background: var(--warn-bg); color: var(--warn); border-color: var(--warn-bd); }
     .pill-info { background: var(--brand-bg); color: var(--brand); border-color: var(--brand-bd); }
+    .pill-turbo { background: var(--turbo-bg); color: var(--turbo); border-color: var(--turbo-bd); }
     .pill-mute { background: var(--track); color: var(--ink-2); border-color: var(--border); }
 
     /* 实盘风控雷达主视觉：左侧清晰环形图 + 右侧 3×2 宽敞指标子卡 */
@@ -814,7 +821,7 @@
       <div class="card kpi-card">
         <div class="kpi-top"><span>模拟盘总权益</span><span id="paperCapPill" class="pill pill-mute">本金 $10,000</span></div>
         <div class="kpi-num" id="equityVal">-</div>
-        <div class="kpi-foot">可用现金 <b id="cashVal" style="color:var(--ink)">-</b></div>
+        <div class="kpi-foot" id="cashFoot">可用现金 <b id="cashVal" style="color:var(--ink)">-</b></div>
       </div>
 
       <div class="card kpi-card">
@@ -826,7 +833,7 @@
       <div class="card kpi-card">
         <div class="kpi-top"><span>模拟盘当日盈亏</span><span class="pill pill-info">−8% 硬止损</span></div>
         <div class="kpi-num" id="pnlVal">$0.00</div>
-        <div class="kpi-foot">双速引擎 · 零融资 · 仅限价单</div>
+        <div class="kpi-foot" id="paperRuleFoot">双速引擎 · 零融资 · 仅限价单</div>
       </div>
 
       <div class="card kpi-card">
@@ -932,7 +939,7 @@
 const CSRF = document.querySelector('meta[name="aiq-csrf"]').getAttribute('content');
 
 const STRATEGY_NAMES = {
-  alpha_stock_swing: '高弹性美股 20 股波段择时 V2.1（无飞刀 · 满仓逆波控仓 · 期权盾牌 · 分钟VWAP · ML影子）',
+  alpha_stock_swing: '高弹性美股 20 股波段择时 V3（顺风 1.35× 加速 · SMA200 防诱多 · ScorePower 集中 · 期权盾牌 · ML 影子）',
   core_index: '核心指数 SPY/QQQ 各 50%',
   causal_leader_80_20: '因果龙头 80/20 SPY/QQQ+SHY（前向观察）',
   ml_etf_allocator: 'ML ETF 元配置器（未验收）',
@@ -1470,7 +1477,19 @@ async function refresh() {
       BEAR_CRASH: '<span class="pill pill-loss">熊市盾牌 · 空仓避飞刀</span>',
     };
     const regimePill = regimeMap[regimeVal] ? (' ' + regimeMap[regimeVal]) : '';
-    document.getElementById('modeBadge').innerHTML = `<span class="pill ${s.mode ? 'pill-info' : 'pill-mute'}">${escapeHtml(modeName)}</span> ${sess}${regimePill}`;
+    const turbo = d.calm_bull_turbo || s.calm_bull_turbo || null;
+    let turboBadge = '';
+    let turboSysPill = '';
+    if (turbo && turbo.label) {
+      const tgtMult = Number(turbo.target_gross_mult ?? 1.0);
+      const tCls = tgtMult > 1.01 ? 'pill-turbo' : (tgtMult < 0.99 ? 'pill-warn' : 'pill-info');
+      const actRatio = typeof turbo.actual_gross_ratio === 'number' ? turbo.actual_gross_ratio : null;
+      const ratioHint = actRatio !== null && actRatio > 0.005 ? ` · 实际 ${actRatio.toFixed(2)}×` : '';
+      const turboTitle = `模拟盘只读状态 · 目标仓位 ${tgtMult.toFixed(2)}×${ratioHint} · 实盘永久零融资`;
+      turboBadge = ` <span class="pill ${tCls}" title="${escapeHtml(turboTitle)}">${escapeHtml(turbo.label)}</span>`;
+      turboSysPill = `<span class="sys-item">顺风状态 <span class="pill ${tCls}" title="${escapeHtml(turboTitle)}">${escapeHtml(turbo.label)}${escapeHtml(ratioHint)}</span></span>`;
+    }
+    document.getElementById('modeBadge').innerHTML = `<span class="pill ${s.mode ? 'pill-info' : 'pill-mute'}">${escapeHtml(modeName)}</span> ${sess}${regimePill}${turboBadge}`;
     document.getElementById('modeSub').textContent = (STRATEGY_NAMES[s.strategy_mode] || '默认核心指数 SPY/QQQ 各 50%') + ' · 每 5 秒同步';
 
     const sys = d.system || {};
@@ -1501,6 +1520,7 @@ async function refresh() {
         <span class="sys-item">DeepSeek ${sys.deepseek_configured ? '<span class="pill pill-gain">已配置</span>' : '<span class="pill pill-loss">未配置</span>'}</span>
         <span class="sys-item">AI 预算 <b>${escapeHtml(spent)}</b> / ${escapeHtml(cap)} ${llmErr ? '<span class="pill pill-warn">' + escapeHtml(llmErr) + '</span>' : ''}</span>
         ${volPill}
+        ${turboSysPill}
         ${mlPill}
       </div>
       <div class="sys-group">
@@ -1521,7 +1541,32 @@ async function refresh() {
     const cash = s.cash ?? ledger.cash ?? null;
     const pnl = Number(s.daily_pnl ?? 0);
     document.getElementById('equityVal').textContent = typeof eq === 'number' ? fmtUsd(eq) : '-';
-    document.getElementById('cashVal').textContent = typeof cash === 'number' ? fmtUsd(cash) : '-';
+
+    const marginBorrowed = typeof d.margin_borrowed_usd === 'number'
+      ? d.margin_borrowed_usd
+      : (turbo && typeof turbo.margin_borrowed_usd === 'number'
+        ? turbo.margin_borrowed_usd
+        : (typeof cash === 'number' && cash < 0 ? Math.abs(cash) : 0));
+    const marginInterest = typeof d.margin_interest_paid === 'number'
+      ? d.margin_interest_paid
+      : (turbo && typeof turbo.margin_interest_paid === 'number'
+        ? turbo.margin_interest_paid
+        : Number(ledger.margin_interest_paid || 0));
+    const cashFootEl = document.getElementById('cashFoot');
+    if ((typeof cash === 'number' && cash < -1e-6) || marginBorrowed > 0.005) {
+      const borrowedVal = marginBorrowed > 0.005 ? marginBorrowed : Math.abs(Number(cash || 0));
+      cashFootEl.innerHTML = `<span class="pill pill-turbo" style="padding:1px 7px;font-size:11.5px;">融资借入 ${fmtUsd(borrowedVal)} · 累计计息 ${fmtUsd(marginInterest)}</span>`;
+    } else {
+      const intSuffix = marginInterest > 0.005 ? ` <span class="muted">· 累计计息 ${fmtUsd(marginInterest)}</span>` : '';
+      cashFootEl.innerHTML = `可用现金 <b id="cashVal" style="color:var(--ink)">${typeof cash === 'number' ? fmtUsd(cash) : '-'}</b>${intSuffix}`;
+    }
+
+    const ruleFootEl = document.getElementById('paperRuleFoot');
+    if (ruleFootEl) {
+      ruleFootEl.textContent = (turbo && turbo.enabled)
+        ? '模拟盘专属 1.35× 顺风加速 · 年化 6.5% 计息 · 实盘零融资'
+        : '双速引擎 · 零融资 · 仅限价单';
+    }
 
     const pnlEl = document.getElementById('pnlVal');
     pnlEl.textContent = fmtSignedUsd(pnl);

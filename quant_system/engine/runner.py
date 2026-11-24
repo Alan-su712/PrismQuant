@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import math
 import os
 import tempfile
 import time
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable, Sequence
@@ -44,6 +46,7 @@ from quant_system.strategy.alpha_ml_scorer import (
     fit_causal_ridge_from_bars,
     predict_ml_score_bonus,
 )
+from quant_system.strategy import alpha_stock_swing as alpha_stock_swing_mod
 from quant_system.strategy.alpha_stock_swing import (
     ALPHA_BENCHMARK_SYMBOL,
     AlphaParams,
@@ -97,6 +100,46 @@ def _atomic_write_json(path: Path, payload: dict) -> None:
     except OSError:
         if tmp is not None:
             tmp.unlink(missing_ok=True)
+
+
+def _fallback_calm_bull_multiplier(
+    regime,
+    *,
+    vix_level: float | None = None,
+    vix_term_ratio: float | None = None,
+    allow_margin: bool = False,
+    params: AlphaParams | None = None,
+) -> float:
+    """V3 顺风加速倍数回退实现（与 alpha_stock_swing.compute_calm_bull_multiplier 同契约）。"""
+    vr = (
+        float(vix_term_ratio)
+        if (vix_term_ratio is not None and math.isfinite(float(vix_term_ratio)) and float(vix_term_ratio) > 0.0)
+        else 0.92
+    )
+    vx = (
+        float(vix_level)
+        if (vix_level is not None and math.isfinite(float(vix_level)) and float(vix_level) > 0.0)
+        else 20.0
+    )
+    back_th = float(getattr(params, "vix_backwardation_th", 1.06)) if params is not None else 1.06
+    back_mult = float(getattr(params, "vix_backwardation_mult", 0.78)) if params is not None else 0.78
+    if vr >= back_th:
+        return round(back_mult, 4)
+    sma200 = float(getattr(regime, "sma200", 0.0))
+    above_200 = (sma200 <= 0.0) or (float(regime.bench_price) >= sma200)
+    calm_lev = float(getattr(params, "calm_bull_leverage", 1.35)) if params is not None else 1.35
+    vix_max = float(getattr(params, "calm_bull_vix_max", 22.0)) if params is not None else 22.0
+    vr_max = float(getattr(params, "calm_bull_vr_max", 0.96)) if params is not None else 0.96
+    if (
+        allow_margin
+        and calm_lev > 1.0
+        and regime.state == "BULL_OFFENSE"
+        and above_200
+        and vx <= vix_max
+        and vr < vr_max
+    ):
+        return round(calm_lev, 4)
+    return 1.0
 
 
 class FakeMarketFeed:
@@ -181,7 +224,17 @@ class TradingRunner:
         self.broker = broker
         self.market = market_client
         self.strategy = strategy or IntradayTrendStrategy()
-        self.settings = settings or Settings()
+        cfg = settings or Settings(mode=mode)
+        if mode != "paper":
+            cfg = replace(
+                cfg,
+                mode=mode,
+                paper_calm_bull_margin_enabled=False,
+                paper_max_gross_leverage=1.0,
+            )
+            if hasattr(self.broker, "set_max_gross_leverage"):
+                self.broker.set_max_gross_leverage(1.0)
+        self.settings = cfg
         self.risk_filter = risk_filter or LLMRiskFilter(settings=self.settings)
         self.journal = journal or Journal(LOGS_DIR)
         self.status_path = Path(status_path or STATUS_PATH)
@@ -203,6 +256,7 @@ class TradingRunner:
         self._ml_model: MLModelState | None = None
         self._last_vol_signal: dict = {}
         self._last_ml_info: dict = {}
+        self._last_calm_bull_turbo: dict = {}
 
     def run_cycle(self, *, force_active: bool = False) -> dict:
         now = self._clock()
@@ -268,23 +322,11 @@ class TradingRunner:
             positions = self.broker.positions()
             open_orders = self.broker.open_orders()
             cash = self.broker.available_cash() if hasattr(self.broker, "available_cash") else self.broker.cash()
-            orders_today = self.broker.orders_today() if hasattr(self.broker, "orders_today") else 0
-            daily_pnl = self.broker.daily_pnl() if hasattr(self.broker, "daily_pnl") else 0.0
             stopped_out = self.broker.stopped_out_symbols() if hasattr(self.broker, "stopped_out_symbols") else set()
 
             llm_fresh = self.risk_filter.is_fresh(now)
             llm_lights = {sym: self.risk_filter.light_for(sym, now) for sym in self.settings.universe}
-            risk_state = RiskState(
-                now=now,
-                kill_switch_active=kill_active,
-                cash=cash,
-                positions=positions,
-                open_orders=open_orders,
-                orders_today=orders_today,
-                daily_pnl=daily_pnl,
-                llm_fresh=llm_fresh,
-                llm_lights=llm_lights,
-            )
+            risk_state = self._refresh_risk_state(now, kill_active, llm_fresh, llm_lights, quotes=quotes)
 
             exit_intents: list[tuple[OrderIntent, bool]] = []
             entry_intents: list[tuple[float, OrderIntent]] = []
@@ -294,6 +336,8 @@ class TradingRunner:
                 exit_intents, entry_intents, self._last_signals = self._alpha_swing_intents(
                     now, quotes, positions, open_orders, cash, stopped_out, llm_lights, llm_fresh
                 )
+                # 顺风杠杆倍数已在 _alpha_swing_intents 同步至 broker，下单前立即刷新 RiskState
+                risk_state = self._refresh_risk_state(now, kill_active, llm_fresh, llm_lights, quotes=quotes)
             elif not intraday:
                 exit_intents, entry_intents, self._last_signals = self._swing_intents(
                     now, quotes, positions, open_orders, cash, stopped_out, llm_lights, llm_fresh
@@ -352,13 +396,26 @@ class TradingRunner:
             # 出场优先执行
             for intent, was_stopped in exit_intents:
                 self._execute_intent(intent, risk_state, now, stopped_out=was_stopped)
-                risk_state = self._refresh_risk_state(now, kill_active, llm_fresh, llm_lights)
+                risk_state = self._refresh_risk_state(now, kill_active, llm_fresh, llm_lights, quotes=quotes)
 
-            # 再执行入场：信号强度高者优先，并按最新可用现金钳制金额，避免后序标的被误拒
+            # 再执行入场：信号强度高者优先，并按最新可用现金/模拟购买力钳制金额，避免后序标的被误拒
             if not self.safe_paused:
                 entry_intents.sort(key=lambda item: (-item[0], item[1].symbol))
                 for _strength, intent in entry_intents:
-                    clamped = min(intent.desired_notional, risk_state.cash)
+                    if (
+                        self.mode == "paper"
+                        and self.settings.mode == "paper"
+                        and risk_state.max_gross_leverage > 1.0 + 1e-9
+                    ):
+                        avail_cap = max(
+                            0.0,
+                            risk_state.equity * risk_state.max_gross_leverage
+                            - risk_state.gross_position_notional
+                            - risk_state.open_buy_notional,
+                        )
+                    else:
+                        avail_cap = risk_state.cash
+                    clamped = min(intent.desired_notional, avail_cap)
                     if clamped < intent.desired_notional:
                         intent = OrderIntent(
                             symbol=intent.symbol,
@@ -367,9 +424,10 @@ class TradingRunner:
                             desired_notional=math.floor(clamped * 100 + 1e-9) / 100,
                             desired_quantity=intent.desired_quantity,
                             reason=intent.reason,
+                            sell_quantity=intent.sell_quantity,
                         )
                     self._execute_intent(intent, risk_state, now, stopped_out=False)
-                    risk_state = self._refresh_risk_state(now, kill_active, llm_fresh, llm_lights)
+                    risk_state = self._refresh_risk_state(now, kill_active, llm_fresh, llm_lights, quotes=quotes)
 
             self.consecutive_errors = 0
             self.safe_paused = False
@@ -523,11 +581,40 @@ class TradingRunner:
                 rec["high"] = max(float(rec.get("high") or q.mid), q.mid)
 
         bench_q = quotes.get(ALPHA_BENCHMARK_SYMBOL)
+        regime_kwargs: dict = {
+            "live_price": bench_q.mid if (bench_q and bench_q.mid > 0) else None,
+            "params": params,
+        }
+        if "vix_level" in inspect.signature(evaluate_market_regime).parameters:
+            regime_kwargs["vix_level"] = vol_sig.vix
         regime = evaluate_market_regime(
             bars_map.get(ALPHA_BENCHMARK_SYMBOL) or [],
-            live_price=bench_q.mid if (bench_q and bench_q.mid > 0) else None,
-            params=params,
+            **regime_kwargs,
         )
+
+        # V3 模拟盘专属顺风 1.35x 加速 / 期限倒挂 0.78x 防卫（实盘永久锁死 allow_margin=False）
+        allow_margin = (
+            self.mode == "paper"
+            and s.mode == "paper"
+            and bool(getattr(s, "paper_calm_bull_margin_enabled", False))
+        )
+        mult_fn = getattr(alpha_stock_swing_mod, "compute_calm_bull_multiplier", _fallback_calm_bull_multiplier)
+        target_gross_mult = float(
+            mult_fn(
+                regime,
+                vix_level=vol_sig.vix,
+                vix_term_ratio=vol_sig.term_ratio,
+                allow_margin=allow_margin,
+                params=params,
+            )
+        )
+        max_cfg_lev = max(1.0, float(getattr(s, "paper_max_gross_leverage", 1.0)))
+        if allow_margin and target_gross_mult > max_cfg_lev:
+            target_gross_mult = max_cfg_lev
+        if not allow_margin and target_gross_mult > 1.0:
+            target_gross_mult = 1.0
+        if hasattr(self.broker, "set_max_gross_leverage"):
+            self.broker.set_max_gross_leverage(max(1.0, target_gross_mult) if allow_margin else 1.0)
 
         snapshots = {}
         ml_meta_by_sym: dict[str, tuple[float, float]] = {}
@@ -688,12 +775,78 @@ class TradingRunner:
                 "vwap": micro.vwap if micro is not None else None,
             }
 
+        raw_cash = float(self.broker.cash())
+        held_mv = sum(
+            p.quantity * (quotes[sym].mid if sym in quotes and quotes[sym].mid > 0 else p.avg_price)
+            for sym, p in held.items()
+        )
+        equity = raw_cash + held_mv
+        open_buy_notional = sum(
+            float(o.quantity) * float(o.limit_price)
+            for o in open_orders
+            if o.side == "BUY"
+        )
+
+        # 2.5 自动降杠杆减仓（DELEVERAGE_TRIM）：目标总仓位倍数下降且总市值超出目标 >3% 时按比例减仓
+        pending_exit = bool(exiting_syms) or bool(open_sell)
+        if equity > 0.0 and held_mv > equity * target_gross_mult * 1.03:
+            target_mv = equity * target_gross_mult
+            trimmable = {
+                sym: pos for sym, pos in held.items()
+                if sym not in exiting_syms and sym not in open_sell
+            }
+            trimmable_mv = sum(
+                pos.quantity * (quotes[sym].mid if sym in quotes and quotes[sym].mid > 0 else pos.avg_price)
+                for sym, pos in trimmable.items()
+            )
+            if trimmable and trimmable_mv > target_mv * 1.03:
+                trim_frac = min(0.95, max(0.0, (trimmable_mv - target_mv) / trimmable_mv))
+                for sym, pos in trimmable.items():
+                    q_t = quotes.get(sym)
+                    trim_qty = round(pos.quantity * trim_frac, s.qty_decimals)
+                    mark_px = (
+                        q_t.bid
+                        if (q_t and q_t.bid > 0)
+                        else (q_t.mid if (q_t and q_t.mid > 0) else pos.avg_price)
+                    )
+                    if trim_qty <= 0 or trim_qty * mark_px < s.min_order_notional_usd:
+                        continue
+                    trim_reason = (
+                        f"自动降杠杆减仓：当前总仓位 {held_mv / equity:.2f}× > 目标 {target_gross_mult:.2f}×，减仓 {trim_frac:.0%}"
+                    )
+                    exits.append((
+                        OrderIntent(
+                            symbol=sym,
+                            side="SELL",
+                            quote=q_t,
+                            desired_quantity=trim_qty,
+                            sell_quantity=trim_qty,
+                            reason=trim_reason,
+                        ),
+                        False,
+                    ))
+                    if sym in signals:
+                        signals[sym]["action"] = "SELL"
+                        signals[sym]["reason"] = trim_reason
+                    pending_exit = True
+                    self.journal.record(
+                        "signal",
+                        {
+                            "symbol": sym,
+                            "action": "SELL",
+                            "exit_type": "DELEVERAGE_TRIM",
+                            "trim_frac": round(trim_frac, 4),
+                            "target_gross_mult": target_gross_mult,
+                            "reason": trim_reason,
+                        },
+                        now=now,
+                    )
+
         # 3. 强弱轮动换仓：若非熊市满仓且无待卖单，持有超过 3 天且跌出前 40%（至少第 8 名）的弱股被领先 >=20 分的新龙头替换
         ranked_all = sorted(snapshots.values(), key=lambda x: (-x.score, x.symbol))
         rank_of = {item.symbol: i + 1 for i, item in enumerate(ranked_all)}
         rot_cutoff = max(params.rotate_rank_cutoff, int(round(len(ranked_all) * params.rotate_rank_pct)))
         cands = cands_prelim
-        pending_exit = bool(exiting_syms) or bool(open_sell)
         if (
             not pending_exit
             and regime.state != "BEAR_CRASH"
@@ -732,15 +885,10 @@ class TradingRunner:
                     "signal", {"symbol": weakest_sym, "action": "SELL", "exit_type": "ROTATE_OUT", "reason": reason_rot}, now=now
                 )
 
-        # 4. 入场狙击（先卖后买；归一化逆波动率满仓分配 + 期限结构倒挂主动降仓 + 抄底需确认盘中 VWAP 企稳）
+        # 4. 入场狙击（先卖后买；ScorePower / 逆波动率满仓分配 + 模拟盘顺风 1.35x 加速 + 期限倒挂主动降仓）
         slots_used = len(held) + len(open_buy - set(held))
         open_slots = max(0, regime.max_positions - slots_used)
         if not pending_exit and open_slots > 0 and cands and (not s.llm_required or llm_fresh):
-            held_mv = sum(
-                p.quantity * (quotes[sym].mid if sym in quotes and quotes[sym].mid > 0 else p.avg_price)
-                for sym, p in held.items()
-            )
-            equity = cash + held_mv
             held_ratio = held_mv / max(equity, 1.0)
             buyable_cands = []
             for cand in cands:
@@ -764,10 +912,15 @@ class TradingRunner:
                 buyable_cands,
                 regime=regime,
                 held_weight_ratio=held_ratio,
-                vol_size_mult=vol_sig.size_multiplier,
+                vol_size_mult=target_gross_mult,
                 params=params,
             )
-            rem_cash = cash
+            use_margin_bp = bool(allow_margin and target_gross_mult > 1.0 + 1e-9)
+            rem_bp = (
+                max(0.0, equity * target_gross_mult - held_mv - open_buy_notional)
+                if use_margin_bp
+                else max(0.0, float(cash))
+            )
             for cand in buyable_cands:
                 sym = cand.symbol
                 slot_w = norm_weights.get(sym, 0.0)
@@ -777,12 +930,21 @@ class TradingRunner:
                 q = quotes[sym]
                 micro_c = micro_map.get(sym)
                 size_mult = 0.5 if light == "yellow" else 1.0
-                cap = s.capital_usd * s.max_position_pct * size_mult
-                desired = min(equity * slot_w * size_mult, cap, s.max_order_notional_usd, rem_cash)
+                if use_margin_bp:
+                    base_eq = max(equity, s.capital_usd)
+                    cap = base_eq * s.max_position_pct * max(1.0, target_gross_mult) * size_mult
+                    eff_max_order = max(
+                        s.max_order_notional_usd,
+                        base_eq * s.max_position_pct * max(1.0, target_gross_mult),
+                    )
+                else:
+                    cap = s.capital_usd * s.max_position_pct * size_mult
+                    eff_max_order = s.max_order_notional_usd
+                desired = min(equity * slot_w * size_mult, cap, eff_max_order, rem_bp)
                 desired = math.floor(desired * 100 + 1e-9) / 100
                 if desired < s.min_order_notional_usd:
                     continue
-                rem_cash -= desired
+                rem_bp -= desired
                 mode_cn = "抄底反转" if cand.entry_mode == "DIP_REVERSAL" else "强势龙头"
                 buy_reason = f"[{mode_cn} {cand.score:.0f}分｜权重{slot_w:.0%}] {cand.reason}"
                 entries.append((
@@ -814,6 +976,26 @@ class TradingRunner:
                     "signal", {"symbol": sym, "action": "BUY", "mode": cand.entry_mode, "score": cand.score, "reason": buy_reason}, now=now
                 )
 
+        calm_bull_turbo = {
+            "enabled": allow_margin,
+            "target_gross_mult": target_gross_mult,
+            "actual_gross_ratio": round(held_mv / max(equity, 1.0), 4),
+            "vix": vol_sig.vix,
+            "term_ratio": vol_sig.term_ratio,
+            "margin_borrowed_usd": round(max(0.0, -raw_cash), 2),
+            "margin_interest_paid": (
+                round(self.broker.margin_interest_paid(), 2)
+                if hasattr(self.broker, "margin_interest_paid")
+                else 0.0
+            ),
+            "label": (
+                "1.35× 顺风加速"
+                if target_gross_mult > 1.01
+                else ("0.78× 期限防卫" if target_gross_mult < 0.99 else "1.00× 标准满仓")
+            ),
+        }
+        self._last_calm_bull_turbo = calm_bull_turbo
+
         _atomic_write_json(
             self.alpha_state_path,
             {
@@ -824,6 +1006,7 @@ class TradingRunner:
                 "intraday": day_meta,
                 "vol_signal": self._last_vol_signal,
                 "ml_model": self._last_ml_info,
+                "calm_bull_turbo": calm_bull_turbo,
                 "updated_at": now.isoformat(),
             },
         )
@@ -968,20 +1151,48 @@ class TradingRunner:
         kill_active: bool,
         llm_fresh: bool,
         llm_lights: dict[str, str],
+        quotes: dict[str, Quote] | None = None,
     ) -> RiskState:
-        cash = self.broker.available_cash() if hasattr(self.broker, "available_cash") else self.broker.cash()
+        q_map = quotes or {}
+        positions = self.broker.positions()
+        open_orders = self.broker.open_orders()
+        avail_cash = self.broker.available_cash() if hasattr(self.broker, "available_cash") else self.broker.cash()
+        raw_cash = float(self.broker.cash())
+        gross_pos = round(
+            sum(
+                p.quantity * (q_map[sym].mid if (sym in q_map and q_map[sym].mid > 0) else p.avg_price)
+                for sym, p in positions.items()
+                if p.quantity > 1e-6
+            ),
+            4,
+        )
+        account_equity = round(raw_cash + gross_pos, 4)
+        broker_lev = float(self.broker.max_gross_leverage()) if hasattr(self.broker, "max_gross_leverage") else 1.0
+        eff_lev = (
+            broker_lev
+            if (
+                self.mode == "paper"
+                and self.settings.mode == "paper"
+                and self.settings.paper_calm_bull_margin_enabled
+                and broker_lev > 1.0
+            )
+            else 1.0
+        )
         orders_today = self.broker.orders_today() if hasattr(self.broker, "orders_today") else 0
         daily_pnl = self.broker.daily_pnl() if hasattr(self.broker, "daily_pnl") else 0.0
         return RiskState(
             now=now,
             kill_switch_active=kill_active,
-            cash=cash,
-            positions=self.broker.positions(),
-            open_orders=self.broker.open_orders(),
+            cash=avail_cash,
+            positions=positions,
+            open_orders=open_orders,
             orders_today=orders_today,
             daily_pnl=daily_pnl,
             llm_fresh=llm_fresh,
             llm_lights=llm_lights,
+            max_gross_leverage=eff_lev,
+            gross_position_notional=gross_pos,
+            account_equity=account_equity,
         )
 
     def _execute_intent(
@@ -1033,11 +1244,23 @@ class TradingRunner:
         session_open: bool,
     ) -> dict:
         positions = self.broker.positions()
-        equity = self.broker.cash()
+        raw_cash = float(self.broker.cash())
+        pos_mv = 0.0
         for sym, pos in positions.items():
             q = quotes.get(sym)
             px = q.mid if (q and q.mid > 0) else (pos.avg_price or 0.0)
-            equity += pos.quantity * px
+            pos_mv += pos.quantity * px
+        equity = raw_cash + pos_mv
+        turbo_payload: dict | None = None
+        if self._last_calm_bull_turbo:
+            turbo_payload = dict(self._last_calm_bull_turbo)
+            turbo_payload["actual_gross_ratio"] = round(pos_mv / max(equity, 1.0), 4)
+            turbo_payload["margin_borrowed_usd"] = round(max(0.0, -raw_cash), 2)
+            turbo_payload["margin_interest_paid"] = (
+                round(self.broker.margin_interest_paid(), 2)
+                if hasattr(self.broker, "margin_interest_paid")
+                else 0.0
+            )
         payload = {
             "mode": self.mode,
             "strategy_mode": self.settings.strategy_mode,
@@ -1048,7 +1271,7 @@ class TradingRunner:
             "safe_paused": self.safe_paused,
             "consecutive_errors": self.consecutive_errors,
             "last_error": self._last_error,
-            "cash": round(self.broker.cash(), 4),
+            "cash": round(raw_cash, 4),
             "equity": round(equity, 4),
             "daily_pnl": round(self.broker.daily_pnl(), 4) if hasattr(self.broker, "daily_pnl") else 0.0,
             "positions": {
@@ -1074,6 +1297,7 @@ class TradingRunner:
             "llm": self.risk_filter.snapshot(now),
             "vol_signal": self._last_vol_signal or None,
             "ml_model": self._last_ml_info or None,
+            "calm_bull_turbo": turbo_payload,
         }
         _atomic_write_json(self.status_path, payload)
         return payload
@@ -1159,12 +1383,16 @@ def run(
             print("检测到已有模拟盘进程正在运行，已拒绝重复启动（请勿同时开两个模拟盘窗口）。", flush=True)
             return 2
     if settings is not None:
-        cfg = settings
+        cfg = (
+            replace(settings, mode=mode, paper_calm_bull_margin_enabled=False, paper_max_gross_leverage=1.0)
+            if mode != "paper"
+            else settings
+        )
     elif mode == "paper":
         paper_cap = PAPER_DEFAULT_CAPITAL_USD if capital_usd is None else float(capital_usd)
-        cfg = settings_for_strategy(strategy or DEFAULT_STRATEGY_MODE, capital_usd=paper_cap)
+        cfg = settings_for_strategy(strategy or DEFAULT_STRATEGY_MODE, capital_usd=paper_cap, mode="paper")
     else:
-        cfg = settings_for_strategy(strategy or DEFAULT_STRATEGY_MODE)
+        cfg = settings_for_strategy(strategy or DEFAULT_STRATEGY_MODE, mode="live")
 
     if fake_data:
         if mode != "paper":
@@ -1173,7 +1401,14 @@ def run(
         from quant_system.llm.deepseek_client import DeepSeekClient
 
         market = FakeMarketFeed(cfg.universe)
-        broker = PaperBroker(PAPER_LEDGER_PATH, initial_capital=cfg.capital_usd)
+        broker = PaperBroker(
+            PAPER_LEDGER_PATH,
+            initial_capital=cfg.capital_usd,
+            max_gross_leverage=(
+                cfg.paper_max_gross_leverage if cfg.paper_calm_bull_margin_enabled else 1.0
+            ),
+            margin_rate_annual=cfg.paper_margin_rate_annual,
+        )
         fake_dir = Path(_tempfile.mkdtemp(prefix="aiq-fake-"))
         def _fake_http_post(_u, _h, body, _t):
             text = body.decode("utf-8", errors="replace") if isinstance(body, (bytes, bytearray)) else json.dumps(body, ensure_ascii=False)
@@ -1211,7 +1446,14 @@ def run(
         market = client
         risk_filter = LLMRiskFilter(settings=cfg)
         if mode == "paper":
-            broker = PaperBroker(PAPER_LEDGER_PATH, initial_capital=cfg.capital_usd)
+            broker = PaperBroker(
+                PAPER_LEDGER_PATH,
+                initial_capital=cfg.capital_usd,
+                max_gross_leverage=(
+                    cfg.paper_max_gross_leverage if cfg.paper_calm_bull_margin_enabled else 1.0
+                ),
+                margin_rate_annual=cfg.paper_margin_rate_annual,
+            )
         else:
             broker = LiveBroker(client)
 

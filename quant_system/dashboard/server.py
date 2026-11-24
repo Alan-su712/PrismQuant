@@ -126,14 +126,50 @@ def build_status_payload(
     evolution_report_path: Path | None = None,
 ) -> dict:
     journal = Journal(logs_dir or LOGS_DIR)
+    status_data = _read_json(Path(status_path or STATUS_PATH))
+    paper_ledger = _read_json(Path(paper_ledger_path or PAPER_LEDGER_PATH))
+
+    raw_cash = 0.0
+    if isinstance(status_data, dict) and isinstance(status_data.get("cash"), (int, float)):
+        raw_cash = float(status_data["cash"])
+    elif isinstance(paper_ledger, dict) and isinstance(paper_ledger.get("cash"), (int, float)):
+        raw_cash = float(paper_ledger["cash"])
+    margin_borrowed_usd = round(max(0.0, -raw_cash), 2)
+
+    raw_turbo = status_data.get("calm_bull_turbo") if isinstance(status_data, dict) else None
+    ledger_interest = (
+        float(paper_ledger["margin_interest_paid"])
+        if (isinstance(paper_ledger, dict) and isinstance(paper_ledger.get("margin_interest_paid"), (int, float)))
+        else None
+    )
+    turbo_interest = (
+        float(raw_turbo["margin_interest_paid"])
+        if (isinstance(raw_turbo, dict) and isinstance(raw_turbo.get("margin_interest_paid"), (int, float)))
+        else None
+    )
+    margin_interest_paid = round(
+        ledger_interest if ledger_interest is not None else (turbo_interest if turbo_interest is not None else 0.0),
+        2,
+    )
+
+    calm_bull_turbo: dict | None = None
+    if isinstance(raw_turbo, dict):
+        calm_bull_turbo = dict(raw_turbo)
+        calm_bull_turbo["margin_borrowed_usd"] = round(
+            float(calm_bull_turbo.get("margin_borrowed_usd", margin_borrowed_usd)), 2
+        )
+        calm_bull_turbo["margin_interest_paid"] = round(
+            float(calm_bull_turbo.get("margin_interest_paid", margin_interest_paid)), 2
+        )
+
     return {
         "paper_progress": paper_progress(
             logs_dir=logs_dir or LOGS_DIR,
             ledger_path=paper_ledger_path or PAPER_LEDGER_PATH,
         ),
         "system": _system_info(),
-        "status": _read_json(Path(status_path or STATUS_PATH)),
-        "paper_ledger": _read_json(Path(paper_ledger_path or PAPER_LEDGER_PATH)),
+        "status": status_data,
+        "paper_ledger": paper_ledger,
         "live_ledger": _read_json(Path(live_ledger_path or LIVE_LEDGER_PATH)),
         "paper_validation": _read_json(Path(validation_path or PAPER_VALIDATION_PATH)),
         "kill_switch": is_kill_switch_active(kill_switch_path or KILL_SWITCH_PATH),
@@ -142,6 +178,9 @@ def build_status_payload(
         "h19_watchlist": _read_json(Path(h19_watchlist_path or H19_WATCHLIST_PATH)),
         "options_snapshots": _latest_options_summary(Path(options_snapshots_dir or OPTIONS_SNAPSHOTS_DIR)),
         "evolution_report": _read_json(Path(evolution_report_path or EVOLUTION_REPORT_PATH)),
+        "calm_bull_turbo": calm_bull_turbo,
+        "margin_borrowed_usd": margin_borrowed_usd,
+        "margin_interest_paid": margin_interest_paid,
         "symbol_names": SYMBOL_NAMES_CN,
     }
 
@@ -237,7 +276,7 @@ class _Handler(BaseHTTPRequestHandler):
             html = HTML_PATH.read_text(encoding="utf-8").replace("__AIQ_CSRF_TOKEN__", srv.csrf_token)
             self._send_html(html)
             return
-        if path == "/api/status":
+        if path in {"/api/status", "/api/state"}:
             try:
                 payload = build_status_payload(
                     status_path=srv.status_path,
