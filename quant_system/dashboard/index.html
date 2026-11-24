@@ -1563,7 +1563,8 @@ function renderRiskRadar(radar) {
     box.innerHTML = '<div class="empty">尚未生成实盘持仓风控快照：可点击右上角「立即刷新雷达」或双击 持仓风控雷达.bat。</div>';
     return;
   }
-  timeEl.textContent = '更新 UTC ' + (radar.generated_utc || '-');
+  timeEl.textContent = radar.generated_utc ? ('更新 ' + fmtBjTime(radar.generated_utc)) : '更新 -';
+  timeEl.title = radar.generated_utc ? ('原始 UTC：' + radar.generated_utc) : '';
   const acc = radar.account;
   const pos = radar.positions || [];
 
@@ -2344,10 +2345,43 @@ function renderEvolutionReport(evo, liveRisk) {
   box.innerHTML = html || '<div class="empty">暂无闭环交易复盘数据</div>';
 }
 
+function fmtBjTime(raw, { shortDate = false } = {}) {
+  const s = String(raw || '').trim();
+  if (!s) return '-';
+  let norm = s;
+  // 若无时区标识（如 "2026-11-24 19:30:15"），按 UTC 解析
+  if (/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(\.\d+)?$/.test(norm)) {
+    norm = norm.replace(' ', 'T') + 'Z';
+  }
+  const dt = new Date(norm);
+  if (Number.isNaN(dt.getTime())) return s;
+  try {
+    const parts = new Intl.DateTimeFormat('zh-CN', {
+      timeZone: 'Asia/Shanghai',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+    }).formatToParts(dt);
+    const get = t => (parts.find(p => p.type === t) || {}).value || '';
+    const datePart = shortDate ? `${get('month')}-${get('day')}` : `${get('year')}-${get('month')}-${get('day')}`;
+    return `${datePart} ${get('hour')}:${get('minute')}:${get('second')} 北京`;
+  } catch (_) {
+    // 兜底：手动 +8 小时偏移
+    const bj = new Date(dt.getTime() + 8 * 3600 * 1000);
+    const pad = n => String(n).padStart(2, '0');
+    const datePart = shortDate
+      ? `${pad(bj.getUTCMonth() + 1)}-${pad(bj.getUTCDate())}`
+      : `${bj.getUTCFullYear()}-${pad(bj.getUTCMonth() + 1)}-${pad(bj.getUTCDate())}`;
+    return `${datePart} ${pad(bj.getUTCHours())}:${pad(bj.getUTCMinutes())}:${pad(bj.getUTCSeconds())} 北京`;
+  }
+}
+
 function fmtEventTime(iso) {
-  const s = String(iso || '');
-  const m = s.match(/^(\d{4})-(\d{2}-\d{2})T(\d{2}:\d{2}:\d{2})/);
-  return m ? `${m[2]} ${m[3]} UTC` : s;
+  return fmtBjTime(iso, { shortDate: true });
 }
 
 function formatEventDetail(ev) {
@@ -2405,16 +2439,17 @@ function renderEvents(rawEvents) {
     return;
   }
   let html = `<div class="table-vscroll events-scroll"><table>
-    <colgroup><col style="width:158px"><col style="width:94px"><col></colgroup>
-    <thead><tr><th>时间</th><th>事件类型</th><th>摘要详情</th></tr></thead><tbody>`;
+    <colgroup><col style="width:170px"><col style="width:94px"><col></colgroup>
+    <thead><tr><th>时间（北京时间）</th><th>事件类型</th><th>摘要详情</th></tr></thead><tbody>`;
   for (const ev of filtered) {
     const cls = ['error', 'crash', 'risk_reject'].includes(ev.event)
       ? 'pill-loss'
       : (['fill', 'rebalance'].includes(ev.event) ? 'pill-gain' : (ev.event === 'llm' ? 'pill-warn' : 'pill-info'));
     const rawJson = JSON.stringify(ev.data);
     const summary = formatEventDetail(ev);
+    const bjFull = fmtBjTime(ev.time);
     html += `<tr>
-      <td class="code-txt muted" title="${escapeHtml(ev.time)}">${escapeHtml(fmtEventTime(ev.time))}</td>
+      <td class="code-txt muted" title="${escapeHtml(bjFull + ' | 原始：' + (ev.time || ''))}">${escapeHtml(fmtEventTime(ev.time))}</td>
       <td><span class="pill ${cls}">${escapeHtml(EVENT_NAMES[ev.event] || ev.event)}</span></td>
       <td class="ev-detail" title="${escapeHtml(rawJson)}">${escapeHtml(summary)}</td>
     </tr>`;
@@ -2446,9 +2481,16 @@ async function refresh() {
 
     const dot = document.getElementById('liveDot');
     dot.className = 'dot ' + ((kill || s.safe_paused) ? 'stop' : (s.session_open ? '' : 'idle'));
+    let syncText = '模拟盘待启动 · 看板每 5 秒自动刷新';
+    if (s.updated_at) {
+      const bjSync = fmtBjTime(s.updated_at);
+      const etPart = s.updated_et ? `（美东 ${s.updated_et}）` : '';
+      syncText = `最后同步：${bjSync}${etPart}`;
+    } else if (s.updated_et) {
+      syncText = '最后同步：' + s.updated_et;
+    }
     document.getElementById('updatedAt').textContent =
-      (s.updated_et ? ('最后同步：' + s.updated_et) : '模拟盘待启动 · 看板每 5 秒自动刷新') +
-      (s.safe_paused ? ' · 连续异常已暂停' : '');
+      syncText + (s.safe_paused ? ' · 连续异常已暂停' : '');
 
     const modeName = s.mode === 'live' ? '实盘运行中' : (s.mode === 'paper' ? '模拟盘运行中' : '模拟盘未启动');
     const sess = s.session_open ? '<span class="pill pill-gain">美股交易中</span>' : '<span class="pill pill-mute">休市/盘外</span>';
