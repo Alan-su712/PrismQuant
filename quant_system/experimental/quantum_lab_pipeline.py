@@ -1117,32 +1117,48 @@ class ExperimentalV45Engine:
                 )
         self._last_lcb_by_sym = {s: float(v["lcb_edge"]) for s, v in faci_out.items()}
 
-        # Build adjusted snapshots (bounded score modulation for sym_evo / csevo)
+        # Build adjusted snapshots (orthogonal non-base experimental residual; never mutate WATCH ranks)
+        w0_ada = float(cached_ada.get("BaseScore", 0.58))
+        pi_sym_share = (
+            1.0
+            if self.experimental_mode == "sym_evo"
+            else float(self.csevo.posterior.get("v45_sym_evo", 0.28))
+            + 0.35 * float(self.csevo.posterior.get("v4_wdro", 0.54))
+        )
         adjusted_snapshots: dict[str, StockSnapshot] = {}
         for sym, snap in snapshots.items():
+            if snap.entry_mode == "WATCH":
+                adjusted_snapshots[sym] = snap
+                continue
             base_z = base_z_by_sym[sym]
             pred_z = faci_out[sym]["score_adj"]
             sym_z = float(sym_scores.get(sym, 0.0))
-            delta_score = _clip_scalar((pred_z - base_z) * 5.0 + 3.0 * sym_z, -10.0, 10.0)
+            exp_tilt = (pred_z - w0_ada * base_z) / max(1.0 - w0_ada, 0.15)
+            delta_score = _clip_scalar((exp_tilt * 4.5 + 2.5 * sym_z) * pi_sym_share, -9.0, 9.0)
             if self.experimental_mode in ("sym_evo", "csevo") and abs(delta_score) > 1e-6:
                 new_score = round(_clip_scalar(float(snap.score) + delta_score, 0.0, 100.0), 1)
                 adjusted_snapshots[sym] = replace(snap, score=new_score)
             else:
                 adjusted_snapshots[sym] = snap
 
-        # 3. Candidate selection
+        # 3. Candidate selection (each shadow policy evaluates its own top-K when chosen_candidates is None)
         if chosen_candidates is not None:
             cand_syms = [c.symbol for c in chosen_candidates]
             base_cands = [snapshots.get(s, c) for s, c in zip(cand_syms, chosen_candidates)]
             adj_cands = [adjusted_snapshots.get(s, c) for s, c in zip(cand_syms, chosen_candidates)]
+            sym_cand_syms = cand_syms
         else:
-            eligible_adj = sorted(
+            max_k = max(0, int(regime.max_positions))
+            base_cands = sorted(
+                [s for s in snapshots.values() if s.entry_mode != "WATCH"],
+                key=lambda x: (-x.score, x.symbol),
+            )[:max_k]
+            adj_cands = sorted(
                 [s for s in adjusted_snapshots.values() if s.entry_mode != "WATCH"],
                 key=lambda x: (-x.score, x.symbol),
-            )[: max(0, int(regime.max_positions))]
-            cand_syms = [c.symbol for c in eligible_adj]
-            adj_cands = eligible_adj
-            base_cands = [snapshots[s] for s in cand_syms]
+            )[:max_k]
+            cand_syms = [c.symbol for c in base_cands]
+            sym_cand_syms = [c.symbol for c in adj_cands]
 
         # 4. Compute 3 counterfactual policy allocations (v3_anchor, v4_wdro, v45_sym_evo)
         w_v3 = compute_normalized_slot_weights(
@@ -1161,17 +1177,16 @@ class ExperimentalV45Engine:
             params=p,
         )
 
+        wass_frag = 0.0
+        if self.feature_bank is not None and 0 <= idx_di < int(self.feature_bank.get("T", 0)):
+            wass_frag = float(self.feature_bank["wasserstein_fragility"][idx_di])
+        amb = float(np.clip(1.0 + 0.35 * max(0.0, wass_frag - 1.0), 0.5, 3.0))
+
         if cand_syms and budget > 1e-6:
             C_lw, lw_delta = self._trailing_corr_for_symbols(cand_syms, idx_di)
             vols_arr = np.array([float(c.vol20_ann) for c in base_cands], dtype=np.float64)
             base_scores_arr = np.array([float(c.score) for c in base_cands], dtype=np.float64)
-            adj_scores_arr = np.array([float(c.score) for c in adj_cands], dtype=np.float64)
             lcb_arr = np.array([float(faci_out[s]["lcb_edge"]) for s in cand_syms], dtype=np.float64)
-
-            wass_frag = 0.0
-            if self.feature_bank is not None and 0 <= idx_di < int(self.feature_bank.get("T", 0)):
-                wass_frag = float(self.feature_bank["wasserstein_fragility"][idx_di])
-            amb = float(np.clip(1.0 + 0.35 * max(0.0, wass_frag - 1.0), 0.5, 3.0))
 
             w_wdro_vec = _solve_entropic_wdro_fast(
                 base_scores_arr,
@@ -1184,25 +1199,42 @@ class ExperimentalV45Engine:
                 wasserstein_ambiguity=amb,
                 score_power=p.score_power,
             )
-            if np.array_equal(adj_scores_arr, base_scores_arr):
-                w_sym_vec = w_wdro_vec
-            else:
-                w_sym_vec = _solve_entropic_wdro_fast(
-                    adj_scores_arr,
-                    lcb_arr,
-                    C_lw,
-                    vols_arr,
-                    budget=budget,
-                    min_weight=fl,
-                    max_weight=cap,
-                    wasserstein_ambiguity=amb,
-                    score_power=p.score_power,
-                )
             w_v4_wdro = {s: round(float(w), 6) for s, w in zip(cand_syms, w_wdro_vec) if w > 1e-6}
-            w_v45_sym = {s: round(float(w), 6) for s, w in zip(cand_syms, w_sym_vec) if w > 1e-6}
         else:
             lw_delta = float(self.last_lw_delta)
             w_v4_wdro = {}
+
+        sym_budget, sym_fl, sym_cap = self._compute_budget_and_bounds(
+            len(sym_cand_syms),
+            regime=regime,
+            held_weight_ratio=held_weight_ratio,
+            vol_size_mult=vol_size_mult,
+            params=p,
+        )
+        if sym_cand_syms and sym_budget > 1e-6:
+            if sym_cand_syms == cand_syms and np.array_equal(
+                np.array([float(c.score) for c in adj_cands], dtype=np.float64),
+                np.array([float(c.score) for c in base_cands], dtype=np.float64),
+            ):
+                w_v45_sym = dict(w_v4_wdro)
+            else:
+                C_sym, _ = self._trailing_corr_for_symbols(sym_cand_syms, idx_di)
+                sym_vols = np.array([float(c.vol20_ann) for c in adj_cands], dtype=np.float64)
+                adj_scores_arr = np.array([float(c.score) for c in adj_cands], dtype=np.float64)
+                sym_lcb = np.array([float(faci_out[s]["lcb_edge"]) for s in sym_cand_syms], dtype=np.float64)
+                w_sym_vec = _solve_entropic_wdro_fast(
+                    adj_scores_arr,
+                    sym_lcb,
+                    C_sym,
+                    sym_vols,
+                    budget=sym_budget,
+                    min_weight=sym_fl,
+                    max_weight=sym_cap,
+                    wasserstein_ambiguity=amb,
+                    score_power=p.score_power,
+                )
+                w_v45_sym = {s: round(float(w), 6) for s, w in zip(sym_cand_syms, w_sym_vec) if w > 1e-6}
+        else:
             w_v45_sym = {}
 
         policy_weights = {
@@ -1224,8 +1256,9 @@ class ExperimentalV45Engine:
                 max_weight=cap if cap > 0.0 else 1.5,
             )
 
-        # Record virtual shadow ledger target weights for step t+1 marking
-        self.csevo.record_targets(policy_weights)
+        # Record virtual shadow ledger target weights on 3-bar swing cadence (matching min_hold_days=3)
+        if chosen_candidates is not None or int(step_t) % 3 == 0 or not any(self.csevo.prev_weights.values()):
+            self.csevo.record_targets(policy_weights)
 
         return {
             "weights": final_weights,
@@ -1289,12 +1322,23 @@ class ExperimentalV45Engine:
         lcb_by_sym = {s: float(v["lcb_edge"]) for s, v in faci_out.items()}
         self._last_lcb_by_sym = dict(lcb_by_sym)
 
+        w0_ada = float(self.faci.get_weights_dict().get("BaseScore", 0.58))
+        pi_sym_share = (
+            1.0
+            if self.experimental_mode == "sym_evo"
+            else float(self.csevo.posterior.get("v45_sym_evo", 0.28))
+            + 0.35 * float(self.csevo.posterior.get("v4_wdro", 0.54))
+        )
         adjusted_snapshots: dict[str, StockSnapshot] = {}
         for sym, snap in snapshots.items():
+            if snap.entry_mode == "WATCH":
+                adjusted_snapshots[sym] = snap
+                continue
             base_z = features_by_sym[sym]["BaseScore"]
             pred_z = faci_out[sym]["score_adj"]
             sym_z = float(sym_scores.get(sym, 0.0))
-            delta_score = float(np.clip((pred_z - base_z) * 5.0 + 3.0 * sym_z, -10.0, 10.0))
+            exp_tilt = (pred_z - w0_ada * base_z) / max(1.0 - w0_ada, 0.15)
+            delta_score = float(np.clip((exp_tilt * 4.5 + 2.5 * sym_z) * pi_sym_share, -9.0, 9.0))
             if self.experimental_mode in ("sym_evo", "csevo") and abs(delta_score) > 1e-6:
                 new_score = round(float(np.clip(float(snap.score) + delta_score, 0.0, 100.0)), 1)
                 adjusted_snapshots[sym] = replace(snap, score=new_score)
