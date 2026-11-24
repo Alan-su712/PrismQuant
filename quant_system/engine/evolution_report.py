@@ -275,6 +275,13 @@ def _load_self_evolving_genome(ledger_path: Path, genome_path: Path | None = Non
     }
 
 
+def _finite_float(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    f = float(value)
+    return f if math.isfinite(f) else None
+
+
 def compute_portfolio_risk_metrics(
     daily_equity: dict | None,
     *,
@@ -290,63 +297,63 @@ def compute_portfolio_risk_metrics(
             row = daily_equity.get(day_key)
             if not isinstance(row, dict):
                 continue
-            raw_eq = row.get("last_equity", row.get("start_equity"))
-            if isinstance(raw_eq, (int, float)) and math.isfinite(float(raw_eq)) and float(raw_eq) > 0:
-                points.append((str(day_key), float(raw_eq)))
+            raw_eq = row["last_equity"] if row.get("last_equity") is not None else row.get("start_equity")
+            eq_val = _finite_float(raw_eq)
+            if eq_val is not None and eq_val > 0.0:
+                points.append((str(day_key), eq_val))
 
     # 权益序列最大回撤与日收益率
     peak = 0.0
-    max_dd = 0.0
+    daily_max_dd = 0.0
     daily_rets: list[float] = []
     prev_eq: float | None = None
     for _day, eq in points:
         if eq > peak:
             peak = eq
-        if peak > 0:
-            max_dd = min(max_dd, eq / peak - 1.0)
-        if prev_eq is not None and prev_eq > 0:
+        if peak > 0.0:
+            daily_max_dd = min(daily_max_dd, eq / peak - 1.0)
+        if prev_eq is not None and prev_eq > 0.0:
             daily_rets.append(eq / prev_eq - 1.0)
         prev_eq = eq
 
     # 只有 1 天数据时，尝试用当日 start_equity -> last_equity 捕捉日内变化
     if len(points) == 1 and isinstance(daily_equity, dict):
         only_row = daily_equity.get(points[0][0]) or {}
-        st_eq = only_row.get("start_equity")
-        la_eq = only_row.get("last_equity")
-        if (
-            isinstance(st_eq, (int, float))
-            and isinstance(la_eq, (int, float))
-            and float(st_eq) > 0
-            and float(la_eq) > 0
-        ):
-            r0 = float(la_eq) / float(st_eq) - 1.0
+        st_eq = _finite_float(only_row.get("start_equity"))
+        la_eq = _finite_float(only_row.get("last_equity"))
+        if st_eq is not None and la_eq is not None and st_eq > 0.0 and la_eq > 0.0:
+            r0 = la_eq / st_eq - 1.0
             if abs(r0) > 1e-12:
                 daily_rets.append(r0)
-                max_dd = min(max_dd, r0)
+                daily_max_dd = min(daily_max_dd, r0)
 
     return_source = "insufficient"
     rets_for_tail: list[float] = []
+    max_dd = daily_max_dd
     annual_scale = math.sqrt(252.0)
     if len(daily_rets) >= 2:
         return_source = "daily_equity"
         rets_for_tail = daily_rets
     elif closed_trades:
-        trade_rets = [
-            float(t["return_pct"]) / 100.0
-            for t in closed_trades
-            if isinstance(t, dict) and isinstance(t.get("return_pct"), (int, float))
-        ]
+        trade_rets: list[float] = []
+        for t in closed_trades:
+            if not isinstance(t, dict):
+                continue
+            rp = _finite_float(t.get("return_pct"))
+            if rp is not None:
+                trade_rets.append(rp / 100.0)
         if trade_rets:
             return_source = "closed_trades"
             rets_for_tail = trade_rets
             annual_scale = 1.0
-            if max_dd == 0.0:
-                eq_t = 1.0
-                pk_t = 1.0
-                for tr in trade_rets:
-                    eq_t *= max(1e-6, 1.0 + tr)
-                    pk_t = max(pk_t, eq_t)
-                    max_dd = min(max_dd, eq_t / pk_t - 1.0)
+            eq_t = 1.0
+            pk_t = 1.0
+            trade_dd = 0.0
+            for tr in trade_rets:
+                eq_t *= max(1e-6, 1.0 + max(-0.99, tr))
+                pk_t = max(pk_t, eq_t)
+                trade_dd = min(trade_dd, eq_t / pk_t - 1.0)
+            max_dd = trade_dd
     elif len(daily_rets) == 1:
         return_source = "daily_equity"
         rets_for_tail = daily_rets
@@ -356,49 +363,64 @@ def compute_portfolio_risk_metrics(
     var_95 = 0.0
     cvar_95 = 0.0
     if rets_for_tail:
-        avg_r = statistics.fmean(rets_for_tail)
-        downside = math.sqrt(statistics.fmean(min(0.0, r) ** 2 for r in rets_for_tail))
-        if downside > 1e-12:
-            sortino = avg_r / downside * annual_scale
         ranked = sorted(rets_for_tail)
         var_idx = max(0, math.floor((len(ranked) - 1) * 0.05))
         var_95 = ranked[var_idx]
         tail = [r for r in ranked if r <= var_95]
         cvar_95 = statistics.fmean(tail) if tail else var_95
 
-        if len(points) >= 2 and points[0][1] > 0:
-            years = max(len(daily_rets) / 252.0, 1.0 / 252.0)
-            total_ratio = points[-1][1] / points[0][1]
-            ann_ret = (total_ratio ** (1.0 / years)) - 1.0 if total_ratio > 0 else -1.0
-            if max_dd < -1e-6:
-                calmar = ann_ret / abs(max_dd)
+        # Sortino 需足够样本（>= 5）避免 1 天微跌触发 -15.87 等短窗口伪极值
+        if len(rets_for_tail) >= 5:
+            avg_r = statistics.fmean(rets_for_tail)
+            downside = math.sqrt(statistics.fmean(min(0.0, r) ** 2 for r in rets_for_tail))
+            if downside > 1e-6:
+                sortino = max(-99.99, min(99.99, avg_r / downside * annual_scale))
 
-    # 持仓集中度 HHI 与有效持股数
+        # Calmar 仅在 daily_equity 源下计算（绝不混用 closed_trades 回撤），并对短窗口做防溢出保护
+        if return_source == "daily_equity" and len(points) >= 2 and points[0][1] > 0.0 and daily_max_dd < -1e-6:
+            total_ratio = points[-1][1] / points[0][1]
+            if total_ratio > 0.0:
+                if len(daily_rets) >= 20:
+                    years = len(daily_rets) / 252.0
+                    # 用 log + clamp 彻底杜绝 OverflowError
+                    log_ann = max(-10.0, min(5.0, math.log(total_ratio) / years))
+                    eff_ret = math.expm1(log_ann)
+                elif len(daily_rets) >= 5:
+                    # 5~19 天短样本使用未年化累计收益率 / 最大回撤，避免指数外推到上万倍
+                    eff_ret = total_ratio - 1.0
+                else:
+                    eff_ret = 0.0
+                if eff_ret != 0.0:
+                    calmar = max(-99.99, min(99.99, eff_ret / abs(daily_max_dd)))
+
+    # 持仓集中度 HHI 与有效持股数：按持仓总市值 total_mv 归一化（sum(w_i)=1，无论现金多少或是否1.35x融资，严格满足 1/N <= HHI <= 1 且 1 <= N_eff <= N）
     pos_vals: list[float] = []
     if isinstance(positions, dict):
         for p in positions.values():
             if not isinstance(p, dict):
                 continue
-            qty = float(p.get("quantity") or 0.0)
+            qty = _finite_float(p.get("quantity")) or 0.0
             if qty <= 1e-6:
                 continue
-            mv = float(p.get("market_value") or 0.0)
+            mv = _finite_float(p.get("market_value")) or 0.0
             if mv <= 0.0:
-                mv = qty * float(p.get("avg_price") or 0.0)
-            if mv > 0.0:
+                ap = _finite_float(p.get("avg_price")) or 0.0
+                mv = qty * ap
+            if mv > 0.0 and math.isfinite(mv):
                 pos_vals.append(mv)
     total_mv = sum(pos_vals)
-    eff_cash = float(cash) if isinstance(cash, (int, float)) and math.isfinite(float(cash)) else None
+    eff_cash = _finite_float(cash)
+    init_cap = _finite_float(initial_capital) or 10_000.0
     if points:
         total_eq = points[-1][1]
     elif eff_cash is not None:
         total_eq = eff_cash + total_mv
     else:
-        total_eq = max(float(initial_capital), total_mv)
+        total_eq = max(init_cap, total_mv)
 
-    if total_eq > 1e-6 and pos_vals:
-        weights = [mv / total_eq for mv in pos_vals]
-        hhi = sum(w * w for w in weights)
+    if total_mv > 1e-6 and pos_vals:
+        inv_weights = [mv / total_mv for mv in pos_vals]
+        hhi = sum(w * w for w in inv_weights)
         n_eff = (1.0 / hhi) if hhi > 1e-9 else 0.0
     else:
         hhi = 0.0
@@ -407,7 +429,7 @@ def compute_portfolio_risk_metrics(
     if total_eq > 1e-6 and eff_cash is not None:
         cash_weight_pct = max(-100.0, min(100.0, eff_cash / total_eq * 100.0))
     else:
-        cash_weight_pct = 100.0 if not pos_vals else max(0.0, (1.0 - total_mv / max(total_eq, 1e-6)) * 100.0)
+        cash_weight_pct = 100.0 if not pos_vals else max(-100.0, min(100.0, (1.0 - total_mv / max(total_eq, 1e-6)) * 100.0))
 
     return {
         "sortino": round(float(sortino), 3),

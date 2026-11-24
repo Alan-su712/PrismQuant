@@ -1937,6 +1937,13 @@ function renderExperimentalV45(exp) {
   box.innerHTML = html;
 }
 
+let _lastEqSig = '';
+
+function safeNum(v, fallback = 0) {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : fallback;
+}
+
 function renderCurves(curves) {
   const eqMeta = document.getElementById('equityCurveMeta');
   const eqBox = document.getElementById('equityCurveBox');
@@ -1945,193 +1952,207 @@ function renderCurves(curves) {
   if (!eqBox || !raceBox) return;
 
   const series = (curves && Array.isArray(curves.paper_equity)) ? curves.paper_equity : [];
-  const initCap = Number((curves && curves.initial_capital) || 10000);
-  const liveRm = (curves && curves.live_risk_metrics) || {};
+  const initCap = Math.max(1, safeNum(curves && curves.initial_capital, 10000));
+  const liveRm = (curves && curves.live_risk_metrics && typeof curves.live_risk_metrics === 'object') ? curves.live_risk_metrics : {};
 
   if (series.length === 0) {
+    _lastEqSig = '';
     eqMeta.className = 'pill pill-mute';
     eqMeta.textContent = '待记录';
     eqBox.innerHTML = '<div class="empty">模拟盘首日运行后将自动绘制权益走势与回撤曲线。</div>';
   } else {
+    const eqSig = JSON.stringify([series, initCap, liveRm]);
     const latest = series[series.length - 1];
-    const retPct = Number(latest.return_pct || 0);
-    const maxDd = Number(liveRm.max_drawdown_pct || 0);
-    const eqNums = series.map(p => Number(p.equity));
-    const hiEq = Math.max(...eqNums, initCap);
-    const loEq = Math.min(...eqNums, initCap);
-    const diffUsd = Number(latest.equity) - initCap;
+    const latestEq = safeNum(latest.equity, initCap);
+    const retPct = safeNum(latest.return_pct, 0);
+    const maxDd = safeNum(liveRm.max_drawdown_pct, 0);
     eqMeta.className = 'pill ' + (retPct > 0.01 ? 'pill-gain' : (retPct < -0.01 ? 'pill-loss' : 'pill-info'));
     eqMeta.textContent = `${series.length} 天 · 累计 ${retPct >= 0 ? '+' : ''}${retPct.toFixed(2)}% · 最大回撤 ${maxDd.toFixed(2)}%`;
 
-    const hasSpy = series.some(p => typeof p.spy_equity === 'number');
-    const vals = [...eqNums, initCap];
-    for (const p of series) if (typeof p.spy_equity === 'number') vals.push(Number(p.spy_equity));
+    // 数据未变时不重建 DOM，避免 5 秒轮询打断鼠标悬停十字准星
+    if (eqSig !== _lastEqSig) {
+      _lastEqSig = eqSig;
+      const eqNums = series.map(p => safeNum(p.equity, initCap));
+      const hiEq = Math.max(...eqNums, initCap);
+      const loEq = Math.min(...eqNums, initCap);
+      const diffUsd = latestEq - initCap;
 
-    // 计算整洁的 Y 轴步长（避免出现 $10,017 / $9,983 这类零碎刻度）
-    const rawMin = Math.min(...vals);
-    const rawMax = Math.max(...vals);
-    const rawSpan = rawMax - rawMin;
-    let step = 25;
-    if (rawSpan > 0) {
-      const rough = Math.max(rawSpan / 3.2, initCap * 0.0025);
-      const niceSteps = [10, 25, 50, 100, 200, 250, 500, 1000, 2000, 5000];
-      step = niceSteps.find(s => s >= rough) || Math.ceil(rough / 1000) * 1000;
-    } else {
-      step = Math.max(25, Math.round((initCap * 0.0025) / 25) * 25);
-    }
-    const midCenter = Math.round(((rawMin + rawMax) / 2) / step) * step;
-    let minV = Math.floor(rawMin / step) * step;
-    let maxV = Math.ceil(rawMax / step) * step;
-    if (maxV - minV < step * 4) {
-      minV = midCenter - step * 2;
-      maxV = midCenter + step * 2;
-    }
-    const tickCount = Math.max(2, Math.min(4, Math.round((maxV - minV) / step)));
-    const tickStep = (maxV - minV) / tickCount;
+      const hasSpy = series.some(p => typeof p.spy_equity === 'number' && Number.isFinite(p.spy_equity));
+      const vals = [...eqNums, initCap];
+      for (const p of series) if (typeof p.spy_equity === 'number' && Number.isFinite(p.spy_equity)) vals.push(p.spy_equity);
 
-    const W = 600, H = 134, padL = 56, padR = 62, padT = 12, padB = 22;
-    const plotW = W - padL - padR;
-    const plotH = H - padT - padB;
-    const xOf = idx => series.length === 1 ? (padL + plotW / 2) : (padL + (idx / (series.length - 1)) * plotW);
-    const yOf = v => padT + (1 - (v - minV) / Math.max(1e-6, maxV - minV)) * plotH;
-
-    let grid = '';
-    for (let g = 0; g <= tickCount; g++) {
-      const v = maxV - g * tickStep;
-      const y = yOf(v);
-      const isBase = Math.abs(v - initCap) < 1e-3;
-      grid += `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="${isBase ? 'var(--border-strong)' : 'var(--divider)'}" ${isBase ? 'stroke-dasharray="4 3"' : ''} stroke-width="1"/>`;
-      grid += `<text x="${padL - 7}" y="${(y + 3.5).toFixed(1)}" text-anchor="end" fill="${isBase ? 'var(--ink-2)' : 'var(--muted)'}" font-size="10.5" font-weight="${isBase ? '600' : '400'}">$${Math.round(v).toLocaleString('en-US')}</text>`;
-    }
-
-    const labelIdxs = series.length <= 4
-      ? series.map((_, i) => i)
-      : [0, Math.floor((series.length - 1) / 3), Math.floor(((series.length - 1) * 2) / 3), series.length - 1];
-    const uniqIdxs = Array.from(new Set(labelIdxs));
-    for (const i of uniqIdxs) {
-      const x = xOf(i);
-      grid += `<line x1="${x.toFixed(1)}" y1="${padT}" x2="${x.toFixed(1)}" y2="${(padT + plotH).toFixed(1)}" stroke="var(--divider)" stroke-dasharray="2 3" stroke-width="1"/>`;
-    }
-
-    const eqPts = series.map((p, i) => `${xOf(i).toFixed(1)},${yOf(Number(p.equity)).toFixed(1)}`);
-    const linePath = series.length === 1
-      ? `<line x1="${padL}" y1="${yOf(Number(series[0].equity)).toFixed(1)}" x2="${W - padR}" y2="${yOf(Number(series[0].equity)).toFixed(1)}" stroke="var(--brand)" stroke-width="2.2"/>`
-      : `<polyline fill="none" stroke="var(--brand)" stroke-width="2.2" stroke-linejoin="round" points="${eqPts.join(' ')}"/>`;
-    const areaPath = series.length >= 2
-      ? `<polygon fill="url(#eqAreaGrad)" points="${padL},${(padT + plotH).toFixed(1)} ${eqPts.join(' ')} ${(W - padR).toFixed(1)},${(padT + plotH).toFixed(1)}"/>`
-      : '';
-
-    let spyPath = '';
-    if (hasSpy) {
-      const sPts = series.map((p, i) => typeof p.spy_equity === 'number' ? `${xOf(i).toFixed(1)},${yOf(Number(p.spy_equity)).toFixed(1)}` : null).filter(Boolean);
-      if (sPts.length >= 2) {
-        spyPath = `<polyline fill="none" stroke="var(--warn)" stroke-width="1.6" stroke-dasharray="4 3" points="${sPts.join(' ')}"/>`;
+      // 计算整洁的 Y 轴步长（避免出现 $10,017 / $9,983 这类零碎刻度）
+      const rawMin = Math.min(...vals);
+      const rawMax = Math.max(...vals);
+      const rawSpan = rawMax - rawMin;
+      let step = 25;
+      if (rawSpan > 0) {
+        const rough = Math.max(rawSpan / 3.2, initCap * 0.0025);
+        const niceSteps = [10, 25, 50, 100, 200, 250, 500, 1000, 2000, 5000];
+        step = niceSteps.find(s => s >= rough) || Math.ceil(rough / 1000) * 1000;
+      } else {
+        step = Math.max(25, Math.round((initCap * 0.0025) / 25) * 25);
       }
-    }
+      const midCenter = Math.round(((rawMin + rawMax) / 2) / step) * step;
+      let minV = Math.floor(rawMin / step) * step;
+      let maxV = Math.ceil(rawMax / step) * step;
+      if (maxV - minV < step * 4) {
+        minV = midCenter - step * 2;
+        maxV = midCenter + step * 2;
+      }
+      const tickCount = Math.max(2, Math.min(4, Math.round((maxV - minV) / step)));
+      const tickStep = (maxV - minV) / tickCount;
 
-    const dots = series.map((p, i) => {
-      const tip = `${p.date} | 权益 ${fmtUsd(Number(p.equity))} (${p.return_pct >= 0 ? '+' : ''}${Number(p.return_pct).toFixed(2)}%)` +
-        (typeof p.spy_return_pct === 'number' ? ` | SPY ${p.spy_return_pct >= 0 ? '+' : ''}${Number(p.spy_return_pct).toFixed(2)}%` : '');
-      return `<circle cx="${xOf(i).toFixed(1)}" cy="${yOf(Number(p.equity)).toFixed(1)}" r="${series.length <= 15 ? 3.4 : 2.2}" fill="var(--card-bg)" stroke="var(--brand)" stroke-width="2"><title>${escapeHtml(tip)}</title></circle>`;
-    }).join('');
+      const W = 600, H = 134, padL = 56, padR = 68, padT = 12, padB = 22;
+      const plotW = W - padL - padR;
+      const plotH = H - padT - padB;
+      const xOf = idx => series.length === 1 ? (padL + plotW / 2) : (padL + (idx / (series.length - 1)) * plotW);
+      const yOf = v => padT + (1 - (v - minV) / Math.max(1e-6, maxV - minV)) * plotH;
 
-    const lastY = yOf(Number(latest.equity));
-    const tagBg = retPct > 0.01 ? 'var(--gain)' : (retPct < -0.01 ? 'var(--loss)' : 'var(--brand)');
-    const rightTag = `
-      <rect x="${W - padR + 4}" y="${(lastY - 9).toFixed(1)}" width="54" height="18" rx="3" fill="${tagBg}"/>
-      <text x="${W - padR + 31}" y="${(lastY + 3.5).toFixed(1)}" text-anchor="middle" fill="#ffffff" font-size="10" font-weight="700">$${Math.round(Number(latest.equity)).toLocaleString('en-US')}</text>`;
+      let grid = '';
+      for (let g = 0; g <= tickCount; g++) {
+        const v = maxV - g * tickStep;
+        const y = yOf(v);
+        const isBase = Math.abs(v - initCap) < 1e-3;
+        grid += `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="${isBase ? 'var(--border-strong)' : 'var(--divider)'}" ${isBase ? 'stroke-dasharray="4 3"' : ''} stroke-width="1"/>`;
+        grid += `<text x="${padL - 7}" y="${(y + 3.5).toFixed(1)}" text-anchor="end" fill="${isBase ? 'var(--ink-2)' : 'var(--muted)'}" font-size="10.5" font-weight="${isBase ? '600' : '400'}">$${Math.round(v).toLocaleString('en-US')}</text>`;
+      }
 
-    const xLabels = uniqIdxs.map(i =>
-      `<text x="${xOf(i).toFixed(1)}" y="${H - 5}" text-anchor="middle" fill="var(--muted)" font-size="10.5">${escapeHtml(String(series[i].date).slice(5))}</text>`
-    ).join('');
+      const labelIdxs = series.length <= 4
+        ? series.map((_, i) => i)
+        : [0, Math.floor((series.length - 1) / 3), Math.floor(((series.length - 1) * 2) / 3), series.length - 1];
+      const uniqIdxs = Array.from(new Set(labelIdxs));
+      for (const i of uniqIdxs) {
+        const x = xOf(i);
+        grid += `<line x1="${x.toFixed(1)}" y1="${padT}" x2="${x.toFixed(1)}" y2="${(padT + plotH).toFixed(1)}" stroke="var(--divider)" stroke-dasharray="2 3" stroke-width="1"/>`;
+      }
 
-    const defaultReadout = `最新 ${latest.date} · ${fmtUsd(Number(latest.equity))} (${retPct >= 0 ? '+' : ''}${retPct.toFixed(2)}%)`;
+      const eqPts = series.map((p, i) => `${xOf(i).toFixed(1)},${yOf(safeNum(p.equity, initCap)).toFixed(1)}`);
+      const linePath = series.length === 1
+        ? `<line x1="${padL}" y1="${yOf(safeNum(series[0].equity, initCap)).toFixed(1)}" x2="${W - padR}" y2="${yOf(safeNum(series[0].equity, initCap)).toFixed(1)}" stroke="var(--brand)" stroke-width="2.2"/>`
+        : `<polyline fill="none" stroke="var(--brand)" stroke-width="2.2" stroke-linejoin="round" points="${eqPts.join(' ')}"/>`;
+      const areaPath = series.length >= 2
+        ? `<polygon fill="url(#eqAreaGrad)" points="${padL},${(padT + plotH).toFixed(1)} ${eqPts.join(' ')} ${(W - padR).toFixed(1)},${(padT + plotH).toFixed(1)}"/>`
+        : '';
 
-    eqBox.innerHTML = `
-      <div class="chart-body">
-        <div class="eq-kpis">
-          <div class="eq-kpi">
-            <span class="ek">当前权益</span>
-            <span class="ev">${fmtUsd(Number(latest.equity))}</span>
-            <span class="es ${pnlClass(diffUsd)}">${fmtSignedUsd(diffUsd)} (${retPct >= 0 ? '+' : ''}${retPct.toFixed(2)}%)</span>
-          </div>
-          <div class="eq-kpi">
-            <span class="ek">区间最高 / 最低</span>
-            <span class="ev">$${Math.round(hiEq).toLocaleString('en-US')}</span>
-            <span class="es">低点 $${Math.round(loEq).toLocaleString('en-US')}</span>
-          </div>
-          <div class="eq-kpi">
-            <span class="ek">最大回撤</span>
-            <span class="ev ${maxDd < -0.01 ? 'loss' : ''}">${maxDd.toFixed(2)}%</span>
-            <span class="es">Sortino ${fmtNum(Number(liveRm.sortino || 0), 2)}</span>
-          </div>
-          <div class="eq-kpi">
-            <span class="ek">仓位结构</span>
-            <span class="ev">现金 ${fmtNum(Number(liveRm.cash_weight_pct || 100), 0)}%</span>
-            <span class="es">HHI ${fmtNum(Number(liveRm.concentration_hhi || 0), 3)}</span>
-          </div>
-        </div>
-        <div class="eq-plot-frame">
-          <svg id="eqCurveSvg" class="chart-svg" viewBox="0 0 ${W} ${H}">
-            <defs>
-              <linearGradient id="eqAreaGrad" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stop-color="var(--brand)" stop-opacity="0.22"/>
-                <stop offset="100%" stop-color="var(--brand)" stop-opacity="0.01"/>
-              </linearGradient>
-            </defs>
-            ${grid}${areaPath}${spyPath}${linePath}${dots}${rightTag}${xLabels}
-            <line id="eqCrossV" x1="0" y1="${padT}" x2="0" y2="${(padT + plotH).toFixed(1)}" stroke="var(--brand)" stroke-dasharray="3 2" stroke-width="1" opacity="0"/>
-            <circle id="eqCrossDot" cx="0" cy="0" r="4.5" fill="var(--brand)" stroke="var(--card-bg)" stroke-width="2" opacity="0"/>
-          </svg>
-        </div>
-        <div class="chart-legend">
-          <div class="chart-legend-items">
-            <span><i class="line-swatch" style="background:var(--brand)"></i>模拟盘权益</span>
-            ${hasSpy ? '<span><i class="line-swatch dashed" style="color:var(--warn)"></i>SPY 同期基准</span>' : '<span class="muted">SPY 基准随每日采集自动对齐</span>'}
-          </div>
-          <span id="eqHoverReadout" class="eq-hover-tag">${escapeHtml(defaultReadout)}</span>
-        </div>
-      </div>`;
-
-    // 绑定交互式十字准星与实时读数
-    const svgEl = document.getElementById('eqCurveSvg');
-    const crossV = document.getElementById('eqCrossV');
-    const crossDot = document.getElementById('eqCrossDot');
-    const readoutEl = document.getElementById('eqHoverReadout');
-    if (svgEl && crossV && crossDot && readoutEl) {
-      svgEl.onmousemove = (evt) => {
-        const rect = svgEl.getBoundingClientRect();
-        if (!rect.width) return;
-        const svgX = ((evt.clientX - rect.left) / rect.width) * W;
-        let nearest = 0;
-        let bestDist = Infinity;
-        for (let i = 0; i < series.length; i++) {
-          const dist = Math.abs(xOf(i) - svgX);
-          if (dist < bestDist) { bestDist = dist; nearest = i; }
+      let spyPath = '';
+      if (hasSpy) {
+        const sPts = series.map((p, i) => (typeof p.spy_equity === 'number' && Number.isFinite(p.spy_equity)) ? `${xOf(i).toFixed(1)},${yOf(p.spy_equity).toFixed(1)}` : null).filter(Boolean);
+        if (sPts.length >= 2) {
+          spyPath = `<polyline fill="none" stroke="var(--warn)" stroke-width="1.6" stroke-dasharray="4 3" points="${sPts.join(' ')}"/>`;
         }
-        const pt = series[nearest];
-        const cx = xOf(nearest), cy = yOf(Number(pt.equity));
-        crossV.setAttribute('x1', cx.toFixed(1));
-        crossV.setAttribute('x2', cx.toFixed(1));
-        crossV.setAttribute('opacity', '0.85');
-        crossDot.setAttribute('cx', cx.toFixed(1));
-        crossDot.setAttribute('cy', cy.toFixed(1));
-        crossDot.setAttribute('opacity', '1');
-        const spyPart = typeof pt.spy_return_pct === 'number'
-          ? ` · SPY ${pt.spy_return_pct >= 0 ? '+' : ''}${Number(pt.spy_return_pct).toFixed(2)}%`
+      }
+
+      const dots = series.map((p, i) => {
+        const pEq = safeNum(p.equity, initCap);
+        const pRet = safeNum(p.return_pct, 0);
+        const spyTip = (typeof p.spy_return_pct === 'number' && Number.isFinite(p.spy_return_pct))
+          ? ` | SPY ${p.spy_return_pct >= 0 ? '+' : ''}${p.spy_return_pct.toFixed(2)}%`
           : '';
-        readoutEl.textContent = `${pt.date} · ${fmtUsd(Number(pt.equity))} (${pt.return_pct >= 0 ? '+' : ''}${Number(pt.return_pct).toFixed(2)}%)${spyPart}`;
-      };
-      svgEl.onmouseleave = () => {
-        crossV.setAttribute('opacity', '0');
-        crossDot.setAttribute('opacity', '0');
-        readoutEl.textContent = defaultReadout;
-      };
+        const tip = `${p.date || ''} | 权益 ${fmtUsd(pEq)} (${pRet >= 0 ? '+' : ''}${pRet.toFixed(2)}%)${spyTip}`;
+        return `<circle cx="${xOf(i).toFixed(1)}" cy="${yOf(pEq).toFixed(1)}" r="${series.length <= 15 ? 3.4 : 2.2}" fill="var(--card-bg)" stroke="var(--brand)" stroke-width="2"><title>${escapeHtml(tip)}</title></circle>`;
+      }).join('');
+
+      const lastY = yOf(latestEq);
+      const tagBg = retPct > 0.01 ? 'var(--gain)' : (retPct < -0.01 ? 'var(--loss)' : 'var(--brand)');
+      const rightTag = `
+        <rect x="${W - padR + 4}" y="${(lastY - 9).toFixed(1)}" width="60" height="18" rx="3" fill="${tagBg}"/>
+        <text x="${W - padR + 34}" y="${(lastY + 3.5).toFixed(1)}" text-anchor="middle" fill="#ffffff" font-size="10" font-weight="700">$${Math.round(latestEq).toLocaleString('en-US')}</text>`;
+
+      const xLabels = uniqIdxs.map(i =>
+        `<text x="${xOf(i).toFixed(1)}" y="${H - 5}" text-anchor="middle" fill="var(--muted)" font-size="10.5">${escapeHtml(String(series[i].date || '').slice(5))}</text>`
+      ).join('');
+
+      const cashPct = safeNum(liveRm.cash_weight_pct ?? 100, 100);
+      const defaultReadout = `最新 ${latest.date || ''} · ${fmtUsd(latestEq)} (${retPct >= 0 ? '+' : ''}${retPct.toFixed(2)}%)`;
+
+      eqBox.innerHTML = `
+        <div class="chart-body">
+          <div class="eq-kpis">
+            <div class="eq-kpi">
+              <span class="ek">当前权益</span>
+              <span class="ev">${fmtUsd(latestEq)}</span>
+              <span class="es ${pnlClass(diffUsd)}">${fmtSignedUsd(diffUsd)} (${retPct >= 0 ? '+' : ''}${retPct.toFixed(2)}%)</span>
+            </div>
+            <div class="eq-kpi">
+              <span class="ek">区间最高 / 最低</span>
+              <span class="ev">$${Math.round(hiEq).toLocaleString('en-US')}</span>
+              <span class="es">低点 $${Math.round(loEq).toLocaleString('en-US')}</span>
+            </div>
+            <div class="eq-kpi">
+              <span class="ek">最大回撤</span>
+              <span class="ev ${maxDd < -0.01 ? 'loss' : ''}">${maxDd.toFixed(2)}%</span>
+              <span class="es">Sortino ${fmtNum(safeNum(liveRm.sortino, 0), 2)}</span>
+            </div>
+            <div class="eq-kpi">
+              <span class="ek">仓位结构</span>
+              <span class="ev">${cashPct < 0 ? '融资 ' + Math.abs(cashPct).toFixed(0) + '%' : '现金 ' + cashPct.toFixed(0) + '%'}</span>
+              <span class="es">HHI ${fmtNum(safeNum(liveRm.concentration_hhi, 0), 3)}</span>
+            </div>
+          </div>
+          <div class="eq-plot-frame">
+            <svg id="eqCurveSvg" class="chart-svg" viewBox="0 0 ${W} ${H}">
+              <defs>
+                <linearGradient id="eqAreaGrad" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stop-color="var(--brand)" stop-opacity="0.22"/>
+                  <stop offset="100%" stop-color="var(--brand)" stop-opacity="0.01"/>
+                </linearGradient>
+              </defs>
+              ${grid}${areaPath}${spyPath}${linePath}${dots}${rightTag}${xLabels}
+              <line id="eqCrossV" x1="0" y1="${padT}" x2="0" y2="${(padT + plotH).toFixed(1)}" stroke="var(--brand)" stroke-dasharray="3 2" stroke-width="1" opacity="0"/>
+              <circle id="eqCrossDot" cx="0" cy="0" r="4.5" fill="var(--brand)" stroke="var(--card-bg)" stroke-width="2" opacity="0"/>
+            </svg>
+          </div>
+          <div class="chart-legend">
+            <div class="chart-legend-items">
+              <span><i class="line-swatch" style="background:var(--brand)"></i>模拟盘权益</span>
+              ${hasSpy ? '<span><i class="line-swatch dashed" style="color:var(--warn)"></i>SPY 同期基准</span>' : '<span class="muted">SPY 基准随每日采集自动对齐</span>'}
+            </div>
+            <span id="eqHoverReadout" class="eq-hover-tag">${escapeHtml(defaultReadout)}</span>
+          </div>
+        </div>`;
+
+      const svgEl = document.getElementById('eqCurveSvg');
+      const crossV = document.getElementById('eqCrossV');
+      const crossDot = document.getElementById('eqCrossDot');
+      const readoutEl = document.getElementById('eqHoverReadout');
+      if (svgEl && crossV && crossDot && readoutEl) {
+        svgEl.onmousemove = (evt) => {
+          const rect = svgEl.getBoundingClientRect();
+          if (!rect.width) return;
+          const svgX = ((evt.clientX - rect.left) / rect.width) * W;
+          let nearest = 0;
+          let bestDist = Infinity;
+          for (let i = 0; i < series.length; i++) {
+            const dist = Math.abs(xOf(i) - svgX);
+            if (dist < bestDist) { bestDist = dist; nearest = i; }
+          }
+          const pt = series[nearest];
+          const pEq = safeNum(pt.equity, initCap);
+          const pRet = safeNum(pt.return_pct, 0);
+          const cx = xOf(nearest), cy = yOf(pEq);
+          crossV.setAttribute('x1', cx.toFixed(1));
+          crossV.setAttribute('x2', cx.toFixed(1));
+          crossV.setAttribute('opacity', '0.85');
+          crossDot.setAttribute('cx', cx.toFixed(1));
+          crossDot.setAttribute('cy', cy.toFixed(1));
+          crossDot.setAttribute('opacity', '1');
+          const spyPart = (typeof pt.spy_return_pct === 'number' && Number.isFinite(pt.spy_return_pct))
+            ? ` · SPY ${pt.spy_return_pct >= 0 ? '+' : ''}${pt.spy_return_pct.toFixed(2)}%`
+            : '';
+          readoutEl.textContent = `${pt.date || ''} · ${fmtUsd(pEq)} (${pRet >= 0 ? '+' : ''}${pRet.toFixed(2)}%)${spyPart}`;
+        };
+        svgEl.onmouseleave = () => {
+          crossV.setAttribute('opacity', '0');
+          crossDot.setAttribute('opacity', '0');
+          readoutEl.textContent = defaultReadout;
+        };
+      }
     }
   }
 
   const race = curves && curves.csevo_race;
-  if (!race || !race.nav) {
+  if (!race || !race.nav || typeof race.nav !== 'object') {
     raceMeta.className = 'pill pill-mute';
     raceMeta.textContent = '待同步';
     raceBox.innerHTML = '<div class="empty">等待模拟盘生成 evolved_genome.json 平行影子账本快照…</div>';
@@ -2143,21 +2164,25 @@ function renderCurves(curves) {
     { key: 'v4_wdro',     label: 'V4 拓扑鲁棒 WDRO',   short: 'V4 拓扑WDRO', color: 'var(--teal)' },
     { key: 'v45_sym_evo', label: 'V4.5 谱同调自进化',  short: 'V4.5 自进化', color: 'var(--turbo)' },
   ];
-  const hist = Array.isArray(race.nav_history) ? race.nav_history : [];
-  const navVals = metaCfg.map(m => Number(race.nav[m.key] ?? 1.0));
-  const bestIdx = navVals.indexOf(Math.max(...navVals));
+  const hist = Array.isArray(race.nav_history) ? race.nav_history.filter(h => h && typeof h === 'object') : [];
+  const navVals = metaCfg.map(m => safeNum(race.nav[m.key], 1.0));
+  let bestIdx = 0;
+  for (let i = 1; i < navVals.length; i++) if (navVals[i] > navVals[bestIdx]) bestIdx = i;
   const baseV3 = Math.max(1e-6, navVals[0]);
   raceMeta.className = 'pill pill-turbo';
-  raceMeta.textContent = `领跑：${metaCfg[bestIdx].label} · ${race.n_steps || 0} 步`;
+  raceMeta.textContent = `领跑：${metaCfg[bestIdx].label} · ${safeNum(race.n_steps, 0)} 步`;
 
   if (hist.length >= 2) {
     const allY = [];
-    for (const h of hist) for (const m of metaCfg) if (typeof h[m.key] === 'number') allY.push(Number(h[m.key]));
-    let yMin = Math.min(...allY, 1.0);
-    let yMax = Math.max(...allY, 1.0);
+    for (const h of hist) for (const m of metaCfg) {
+      const yv = Number(h[m.key]);
+      if (Number.isFinite(yv)) allY.push(yv);
+    }
+    let yMin = Math.min(...(allY.length ? allY : [1.0]), 1.0);
+    let yMax = Math.max(...(allY.length ? allY : [1.0]), 1.0);
     const pad = Math.max(0.01, (yMax - yMin) * 0.16);
     yMin -= pad; yMax += pad;
-    const W = 520, H = 112, padL = 46, padR = 12, padT = 8, padB = 18;
+    const W = 540, H = 112, padL = 48, padR = 14, padT = 10, padB = 18;
     const pW = W - padL - padR, pH = H - padT - padB;
     const xOf = i => padL + (i / (hist.length - 1)) * pW;
     const yOf = v => padT + (1 - (v - yMin) / Math.max(1e-6, yMax - yMin)) * pH;
@@ -2167,28 +2192,34 @@ function renderCurves(curves) {
       const y = padT + (g / 2) * pH;
       const v = yMax - (g / 2) * (yMax - yMin);
       lines += `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="var(--divider)" stroke-width="1"/>`;
-      lines += `<text x="${padL - 5}" y="${(y + 3).toFixed(1)}" text-anchor="end" fill="var(--muted)" font-size="10">${v.toFixed(3)}</text>`;
+      lines += `<text x="${padL - 5}" y="${(y + 3.5).toFixed(1)}" text-anchor="end" fill="var(--muted)" font-size="10">${v.toFixed(3)}</text>`;
     }
     for (const m of metaCfg) {
-      const pts = hist.map((h, i) => `${xOf(i).toFixed(1)},${yOf(Number(h[m.key] ?? 1.0)).toFixed(1)}`).join(' ');
+      const pts = hist.map((h, i) => `${xOf(i).toFixed(1)},${yOf(safeNum(h[m.key], 1.0)).toFixed(1)}`).join(' ');
       lines += `<polyline fill="none" stroke="${m.color}" stroke-width="2" stroke-linejoin="round" points="${pts}"/>`;
     }
     const maxNav = Math.max(1.0, ...navVals);
-    const barsHtml = metaCfg.map(m => {
-      const nv = Number(race.nav[m.key] ?? 1.0);
-      const dd = Number((race.max_drawdown && race.max_drawdown[m.key]) ?? 0) * 100;
-      const wPost = Number((race.posterior && race.posterior[m.key]) ?? 0) * 100;
+    const barsHtml = metaCfg.map((m, idx) => {
+      const nv = navVals[idx];
+      const dd = safeNum(race.max_drawdown && race.max_drawdown[m.key], 0) * 100;
+      const wPost = safeNum(race.posterior && race.posterior[m.key], 0) * 100;
       const barW = Math.max(8, Math.min(100, (nv / Math.max(maxNav, 1e-6)) * 100));
       const retC = (nv - 1.0) >= 0 ? 'gain' : 'loss';
-      return `<div class="race-row" title="${m.label}：当前净值 ${nv.toFixed(4)}，最大回撤 -${dd.toFixed(2)}%，累计换手 ${fmtNum(Number((race.cum_turnover && race.cum_turnover[m.key]) || 0), 2)}×">
+      return `<div class="race-row" title="${m.label}：当前净值 ${nv.toFixed(4)}，最大回撤 -${dd.toFixed(2)}%，累计换手 ${fmtNum(safeNum(race.cum_turnover && race.cum_turnover[m.key], 0), 2)}×">
         <span class="race-lbl"><i class="swatch" style="background:${m.color}"></i>${m.label}</span>
         <span class="race-track"><i style="width:${barW.toFixed(1)}%;background:${m.color}"></i></span>
         <span class="race-val"><b class="${retC}">${nv.toFixed(4)}</b> · DD ${dd.toFixed(1)}% · 权 ${wPost.toFixed(0)}%</span>
       </div>`;
     }).join('');
     raceBox.innerHTML = `<div class="chart-body">
-      <svg class="chart-svg" style="height:110px;" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">${lines}</svg>
+      <div class="eq-plot-frame">
+        <svg class="chart-svg" style="max-height:112px;" viewBox="0 0 ${W} ${H}">${lines}</svg>
+      </div>
       <div class="race-list">${barsHtml}</div>
+      <div class="chart-legend">
+        <span>已扣除 10bps 虚拟滑点与 6.5% 年化融资息</span>
+        <span class="muted">共追踪 ${hist.length} 个交易步</span>
+      </div>
     </div>`;
     return;
   }
@@ -2197,7 +2228,7 @@ function renderCurves(curves) {
   const cardsHtml = metaCfg.map((m, idx) => {
     const nv = navVals[idx];
     const relPct = ((nv / baseV3) - 1.0) * 100.0;
-    const wPost = Number((race.posterior && race.posterior[m.key]) ?? 0) * 100;
+    const wPost = safeNum(race.posterior && race.posterior[m.key], 0) * 100;
     const badge = idx === bestIdx
       ? '<span class="pill pill-turbo">领跑</span>'
       : (idx === 0 ? '<span class="pill pill-mute">基准</span>' : '');
@@ -2213,9 +2244,9 @@ function renderCurves(curves) {
 
   const tblRows = metaCfg.map((m, idx) => {
     const nv = navVals[idx];
-    const dd = Number((race.max_drawdown && race.max_drawdown[m.key]) ?? 0) * 100;
-    const turn = Number((race.cum_turnover && race.cum_turnover[m.key]) ?? 0);
-    const wPost = Number((race.posterior && race.posterior[m.key]) ?? 0) * 100;
+    const dd = safeNum(race.max_drawdown && race.max_drawdown[m.key], 0) * 100;
+    const turn = safeNum(race.cum_turnover && race.cum_turnover[m.key], 0);
+    const wPost = safeNum(race.posterior && race.posterior[m.key], 0) * 100;
     const relPct = ((nv / baseV3) - 1.0) * 100.0;
     const relStr = idx === 0 ? '基准' : `${relPct >= 0 ? '+' : ''}${relPct.toFixed(2)}%`;
     return `<tr>
@@ -2248,15 +2279,19 @@ function renderCurves(curves) {
 function renderEvolutionReport(evo, liveRisk) {
   const metaEl = document.getElementById('evoMeta');
   const box = document.getElementById('evoBox');
-  const rm = (evo && typeof evo === 'object' && evo.risk_metrics) || liveRisk || null;
+  const evoRm = (evo && typeof evo === 'object' && evo.risk_metrics && typeof evo.risk_metrics === 'object') ? evo.risk_metrics : null;
+  // 优先展示实时风控指标（避免与顶部权益曲线卡片口径冲突）；若离线复盘包含更多样本则合并
+  const rm = (liveRisk && typeof liveRisk === 'object')
+    ? ((evoRm && safeNum(evoRm.sample_days, 0) > safeNum(liveRisk.sample_days, 0)) ? evoRm : liveRisk)
+    : evoRm;
   const riskStripHtml = rm ? `
     <div class="risk-strip">
-      <div class="risk-cell" title="索提诺比率：只惩罚下行波动的风险调整收益"><span class="rk">Sortino 索提诺</span><span class="rv">${fmtNum(Number(rm.sortino || 0), 2)}</span><span class="rs">下行风控效率</span></div>
-      <div class="risk-cell" title="卡玛比率：年化收益 / 最大回撤"><span class="rk">Calmar 卡玛</span><span class="rv">${fmtNum(Number(rm.calmar || 0), 2)}</span><span class="rs">回撤修复能力</span></div>
-      <div class="risk-cell" title="历史峰值到谷底的最大回撤幅度"><span class="rk">最大回撤 MaxDD</span><span class="rv ${Number(rm.max_drawdown_pct || 0) < -0.01 ? 'loss' : ''}">${fmtNum(Number(rm.max_drawdown_pct || 0), 2)}%</span><span class="rs">样本 ${rm.sample_days || 0} 天</span></div>
-      <div class="risk-cell" title="95% 置信度下的历史最差单周期损失阈值"><span class="rk">95% VaR</span><span class="rv ${Number(rm.var_95_pct || 0) < 0 ? 'warn-c' : ''}">${fmtNum(Number(rm.var_95_pct || 0), 2)}%</span><span class="rs">单周期尾部阈值</span></div>
-      <div class="risk-cell" title="极端尾部（超过 VaR95）的平均预期损失"><span class="rk">95% CVaR</span><span class="rv ${Number(rm.cvar_95_pct || 0) < 0 ? 'loss' : ''}">${fmtNum(Number(rm.cvar_95_pct || 0), 2)}%</span><span class="rs">极端预期亏损</span></div>
-      <div class="risk-cell" title="赫芬达尔指数 HHI（越小越分散，0 为空仓，1 为单股满仓）"><span class="rk">集中度 HHI</span><span class="rv">${fmtNum(Number(rm.concentration_hhi || 0), 3)}</span><span class="rs">有效持股 ${fmtNum(Number(rm.effective_positions_n || 0), 1)} 只</span></div>
+      <div class="risk-cell" title="索提诺比率：只惩罚下行波动的风险调整收益（需满 5 个交易日）"><span class="rk">Sortino 索提诺</span><span class="rv">${fmtNum(safeNum(rm.sortino, 0), 2)}</span><span class="rs">下行风控效率</span></div>
+      <div class="risk-cell" title="卡玛比率：收益与最大回撤之比（满 20 交易日启用年化）"><span class="rk">Calmar 卡玛</span><span class="rv">${fmtNum(safeNum(rm.calmar, 0), 2)}</span><span class="rs">回撤修复能力</span></div>
+      <div class="risk-cell" title="历史峰值到谷底的最大回撤幅度"><span class="rk">最大回撤 MaxDD</span><span class="rv ${safeNum(rm.max_drawdown_pct, 0) < -0.01 ? 'loss' : ''}">${fmtNum(safeNum(rm.max_drawdown_pct, 0), 2)}%</span><span class="rs">样本 ${fmtNum(safeNum(rm.sample_days, 0), 0)} 天</span></div>
+      <div class="risk-cell" title="95% 置信度下的历史最差单周期损失阈值"><span class="rk">95% VaR</span><span class="rv ${safeNum(rm.var_95_pct, 0) < 0 ? 'warn-c' : ''}">${fmtNum(safeNum(rm.var_95_pct, 0), 2)}%</span><span class="rs">单周期尾部阈值</span></div>
+      <div class="risk-cell" title="极端尾部（超过 VaR95）的平均预期损失"><span class="rk">95% CVaR</span><span class="rv ${safeNum(rm.cvar_95_pct, 0) < 0 ? 'loss' : ''}">${fmtNum(safeNum(rm.cvar_95_pct, 0), 2)}%</span><span class="rs">极端预期亏损</span></div>
+      <div class="risk-cell" title="持仓内部赫芬达尔指数 HHI（按持仓总市值归一化：0 为空仓，1 为单股集中）"><span class="rk">集中度 HHI</span><span class="rv">${fmtNum(safeNum(rm.concentration_hhi, 0), 3)}</span><span class="rs">有效持股 ${fmtNum(safeNum(rm.effective_positions_n, 0), 1)} 只</span></div>
     </div>` : '';
 
   if (!evo || typeof evo !== 'object') {

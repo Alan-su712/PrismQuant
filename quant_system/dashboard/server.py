@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import secrets
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -32,6 +33,46 @@ DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8770
 HTML_PATH = Path(__file__).resolve().with_name("index.html")
 _OPTIONS_SUMMARY_CACHE: dict[tuple, dict] = {}
+_SPY_SPOTS_CACHE: dict[tuple, dict[str, float]] = {}
+_JSON_FILE_CACHE: dict[Path, tuple[int, int, dict]] = {}
+
+
+def _safe_float(value: object, default: float | None = None) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return default
+    f = float(value)
+    return f if math.isfinite(f) else default
+
+
+def _sanitize_json_value(obj: object) -> object:
+    if isinstance(obj, float):
+        return obj if math.isfinite(obj) else None
+    if isinstance(obj, dict):
+        return {k: _sanitize_json_value(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_sanitize_json_value(v) for v in obj]
+    if isinstance(obj, tuple):
+        return [_sanitize_json_value(v) for v in obj]
+    return obj
+
+
+def _read_json_cached(path: Path) -> dict | None:
+    """按 (mtime_ns, size) 缓存大 JSON 文件读取，避免 5 秒轮询重复解析与 Windows 写锁竞争。"""
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    if not path.is_file():
+        return None
+    cached = _JSON_FILE_CACHE.get(path)
+    if cached is not None and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+        return cached[2]
+    data = _read_json(path)
+    if data is not None:
+        if len(_JSON_FILE_CACHE) > 32:
+            _JSON_FILE_CACHE.clear()
+        _JSON_FILE_CACHE[path] = (st.st_mtime_ns, st.st_size, data)
+    return data
 
 
 def _latest_options_summary(options_dir: Path) -> dict | None:
@@ -213,7 +254,7 @@ def _resolve_experimental_v45(
             genome_candidates.append(paper_ledger_path.parent / "evolved_genome.json")
 
     for gp in genome_candidates:
-        g_raw = _read_json(gp)
+        g_raw = _read_json_cached(gp)
         if g_raw is not None:
             parsed = _genome_to_experimental_v45(g_raw)
             if parsed is not None:
@@ -222,19 +263,63 @@ def _resolve_experimental_v45(
 
 
 def _spy_spots_from_options(options_dir: Path) -> dict[str, float]:
-    """从本地期权链沉淀目录提取 SPY 每日现价作为零成本前向基准（纯只读）。"""
-    out: dict[str, float] = {}
+    """从本地期权链沉淀目录提取 SPY 每日现价（优先 SPY.parquet，回退 summary.json，带时间戳缓存）。"""
     if not options_dir.is_dir():
-        return out
+        return {}
+    day_entries: list[tuple[str, Path, int]] = []
     for day_dir in sorted(options_dir.iterdir()):
-        if not (day_dir.is_dir() and len(day_dir.name) == 10 and day_dir.name[4] == "-"):
+        if not (day_dir.is_dir() and len(day_dir.name) == 10 and day_dir.name[4] == "-" and day_dir.name[7] == "-"):
             continue
-        summary = _read_json(day_dir / "summary.json")
-        if not isinstance(summary, dict):
-            continue
-        spy_row = summary.get("SPY")
-        if isinstance(spy_row, dict) and isinstance(spy_row.get("spot"), (int, float)) and float(spy_row["spot"]) > 0:
-            out[day_dir.name] = float(spy_row["spot"])
+        pq = day_dir / "SPY.parquet"
+        sj = day_dir / "summary.json"
+        if pq.is_file():
+            try:
+                day_entries.append((day_dir.name, pq, pq.stat().st_mtime_ns))
+                continue
+            except OSError:
+                pass
+        if sj.is_file():
+            try:
+                day_entries.append((day_dir.name, sj, sj.stat().st_mtime_ns))
+            except OSError:
+                pass
+    if not day_entries:
+        return {}
+
+    sig = (str(options_dir), tuple((d, p.name, mt) for d, p, mt in day_entries))
+    cached = _SPY_SPOTS_CACHE.get(sig)
+    if cached is not None:
+        return dict(cached)
+
+    out: dict[str, float] = {}
+    pd_mod = None
+    for day_name, target, _mt in day_entries:
+        if target.suffix == ".parquet":
+            try:
+                if pd_mod is None:
+                    import pandas as pd
+
+                    pd_mod = pd
+                df = pd_mod.read_parquet(target, columns=["underlying_price"])
+                if not df.empty and "underlying_price" in df.columns:
+                    col = df["underlying_price"].dropna()
+                    if not col.empty:
+                        spot = _safe_float(float(col.iloc[0]))
+                        if spot is not None and spot > 0.0:
+                            out[day_name] = spot
+            except Exception:  # noqa: BLE001
+                continue
+        else:
+            summary = _read_json(target)
+            if isinstance(summary, dict):
+                spy_row = summary.get("SPY")
+                if isinstance(spy_row, dict):
+                    spot = _safe_float(spy_row.get("spot"))
+                    if spot is not None and spot > 0.0:
+                        out[day_name] = spot
+
+    _SPY_SPOTS_CACHE.clear()
+    _SPY_SPOTS_CACHE[sig] = dict(out)
     return out
 
 
@@ -250,57 +335,68 @@ def _build_curves_payload(
     """组装看板零依赖走势图数据：模拟盘权益 vs SPY 基准、CSEvo 三宇宙赛马与实时风控指标。"""
     ledger = paper_ledger if isinstance(paper_ledger, dict) else {}
     status = status_data if isinstance(status_data, dict) else {}
-    init_cap = float(ledger.get("initial_capital") or 10_000.0)
-    if init_cap <= 0:
+    init_cap = _safe_float(ledger.get("initial_capital"), 10_000.0) or 10_000.0
+    if init_cap <= 0.0:
         init_cap = 10_000.0
 
     daily_eq = ledger.get("daily_equity") if isinstance(ledger.get("daily_equity"), dict) else {}
     spy_spots = _spy_spots_from_options(options_dir)
 
+    merged_daily_eq: dict[str, dict] = {}
     raw_points: list[tuple[str, float]] = []
     for day_key in sorted(daily_eq.keys()):
         row = daily_eq.get(day_key)
         if not isinstance(row, dict):
             continue
-        val = row.get("last_equity", row.get("start_equity"))
-        if isinstance(val, (int, float)) and float(val) > 0:
-            raw_points.append((str(day_key), float(val)))
+        raw_val = row["last_equity"] if row.get("last_equity") is not None else row.get("start_equity")
+        val = _safe_float(raw_val)
+        if val is not None and val > 0.0:
+            d_str = str(day_key)
+            raw_points.append((d_str, val))
+            merged_daily_eq[d_str] = dict(row)
 
-    # 若 status.json 有更新的当日实时权益，合并至最新点
-    live_eq = status.get("equity")
+    # 若 status.json 有更新的当日实时权益，合并至最新点（同时同步给 live_risk_metrics）
+    live_eq = _safe_float(status.get("equity"))
     updated_et = str(status.get("updated_et") or "")
     live_day = updated_et[:10] if len(updated_et) >= 10 and updated_et[4] == "-" else ""
-    if isinstance(live_eq, (int, float)) and float(live_eq) > 0 and live_day:
+    if live_eq is not None and live_eq > 0.0 and live_day:
         if raw_points and raw_points[-1][0] == live_day:
-            raw_points[-1] = (live_day, float(live_eq))
+            raw_points[-1] = (live_day, live_eq)
+            prev_row = dict(merged_daily_eq.get(live_day) or {})
+            prev_row.setdefault("start_equity", live_eq)
+            prev_row["last_equity"] = live_eq
+            merged_daily_eq[live_day] = prev_row
         elif not raw_points or live_day > raw_points[-1][0]:
-            raw_points.append((live_day, float(live_eq)))
+            start_ref = raw_points[-1][1] if raw_points else init_cap
+            raw_points.append((live_day, live_eq))
+            merged_daily_eq[live_day] = {"start_equity": start_ref, "last_equity": live_eq}
 
-    # 归一化 SPY 基准到模拟盘初始权益起点（仅当存在匹配日期的 SPY 现价）
+    # 先截取近 180 交易日窗口，再在窗口内对齐 SPY 基准与峰值回撤
+    window_points = raw_points[-180:]
     spy_base: float | None = None
-    for d, _ in raw_points:
-        if d in spy_spots and spy_spots[d] > 0:
+    for d, _ in window_points:
+        if d in spy_spots and spy_spots[d] > 0.0:
             spy_base = spy_spots[d]
             break
 
     paper_series: list[dict] = []
-    peak = init_cap
-    for d, eq in raw_points[-180:]:
+    peak = 0.0
+    for d, eq in window_points:
         peak = max(peak, eq)
-        dd_pct = (eq / peak - 1.0) * 100.0 if peak > 0 else 0.0
+        dd_pct = (eq / peak - 1.0) * 100.0 if peak > 0.0 else 0.0
         pt: dict = {
             "date": d,
             "equity": round(eq, 2),
             "return_pct": round((eq / init_cap - 1.0) * 100.0, 2),
             "drawdown_pct": round(dd_pct, 2),
         }
-        if spy_base is not None and d in spy_spots and spy_spots[d] > 0:
+        if spy_base is not None and d in spy_spots and spy_spots[d] > 0.0:
             spy_rel = spy_spots[d] / spy_base
             pt["spy_equity"] = round(init_cap * spy_rel, 2)
             pt["spy_return_pct"] = round((spy_rel - 1.0) * 100.0, 2)
         paper_series.append(pt)
 
-    # 读取 CSEvo 反事实平行影子账本实时净值、最大回撤、换手率与历史轨迹
+    # 读取 CSEvo 反事实平行影子账本实时净值、最大回撤、换手率与历史轨迹（命中共享缓存）
     csevo_race: dict | None = None
     genome_candidates: list[Path] = []
     if genome_path is not None:
@@ -311,30 +407,59 @@ def _build_curves_payload(
             genome_candidates.append(paper_ledger_path.parent / "evolved_genome.json")
 
     for gp in genome_candidates:
-        g_raw = _read_json(gp)
+        g_raw = _read_json_cached(gp)
         if isinstance(g_raw, dict) and isinstance(g_raw.get("csevo"), dict):
             cs = g_raw["csevo"]
-            policies = [str(p) for p in (cs.get("policies") or ("v3_anchor", "v4_wdro", "v45_sym_evo"))]
+            raw_pols = cs.get("policies")
+            policies = (
+                [str(p) for p in raw_pols]
+                if isinstance(raw_pols, (list, tuple)) and raw_pols
+                else ["v3_anchor", "v4_wdro", "v45_sym_evo"]
+            )
+            nav_map = cs.get("nav") if isinstance(cs.get("nav"), dict) else {}
+            dd_map = cs.get("max_drawdown") if isinstance(cs.get("max_drawdown"), dict) else {}
+            turn_map = cs.get("cum_turnover") if isinstance(cs.get("cum_turnover"), dict) else {}
+            int_map = cs.get("cum_margin_interest") if isinstance(cs.get("cum_margin_interest"), dict) else {}
+            post_map = cs.get("posterior") if isinstance(cs.get("posterior"), dict) else {}
+            clean_hist: list[dict] = []
+            raw_hist = cs.get("nav_history")
+            if isinstance(raw_hist, list):
+                for row in raw_hist[-180:]:
+                    if not isinstance(row, dict):
+                        continue
+                    step_val = _safe_float(row.get("step"))
+                    item: dict[str, float | int] = {
+                        "step": int(step_val) if step_val is not None else (len(clean_hist) + 1)
+                    }
+                    has_any = False
+                    for p in policies:
+                        pv = _safe_float(row.get(p))
+                        if pv is not None and pv > 0.0:
+                            item[p] = round(pv, 6)
+                            has_any = True
+                    if has_any:
+                        clean_hist.append(item)
+            n_steps_val = _safe_float(cs.get("n_steps"), 0.0) or 0.0
             csevo_race = {
                 "policies": policies,
-                "n_steps": int(cs.get("n_steps") or 0),
-                "nav": {p: round(float((cs.get("nav") or {}).get(p, 1.0)), 6) for p in policies},
-                "max_drawdown": {p: round(float((cs.get("max_drawdown") or {}).get(p, 0.0)), 6) for p in policies},
-                "cum_turnover": {p: round(float((cs.get("cum_turnover") or {}).get(p, 0.0)), 4) for p in policies},
-                "cum_margin_interest": {
-                    p: round(float((cs.get("cum_margin_interest") or {}).get(p, 0.0)), 6) for p in policies
-                },
-                "posterior": {p: round(float((cs.get("posterior") or {}).get(p, 0.0)), 6) for p in policies},
-                "nav_history": list(cs.get("nav_history") or [])[-180:],
+                "n_steps": int(n_steps_val),
+                "nav": {p: round(_safe_float(nav_map.get(p), 1.0) or 1.0, 6) for p in policies},
+                "max_drawdown": {p: round(_safe_float(dd_map.get(p), 0.0) or 0.0, 6) for p in policies},
+                "cum_turnover": {p: round(_safe_float(turn_map.get(p), 0.0) or 0.0, 4) for p in policies},
+                "cum_margin_interest": {p: round(_safe_float(int_map.get(p), 0.0) or 0.0, 6) for p in policies},
+                "posterior": {p: round(_safe_float(post_map.get(p), 0.0) or 0.0, 6) for p in policies},
+                "nav_history": clean_hist,
             }
             break
 
     eff_positions = status.get("positions") if isinstance(status.get("positions"), dict) else ledger.get("positions")
-    eff_cash = status.get("cash") if isinstance(status.get("cash"), (int, float)) else ledger.get("cash")
+    eff_cash = _safe_float(status.get("cash"))
+    if eff_cash is None:
+        eff_cash = _safe_float(ledger.get("cash"))
     live_risk_metrics = compute_portfolio_risk_metrics(
-        daily_eq,
+        merged_daily_eq,
         positions=eff_positions if isinstance(eff_positions, dict) else None,
-        cash=float(eff_cash) if isinstance(eff_cash, (int, float)) else None,
+        cash=eff_cash,
         initial_capital=init_cap,
     )
 
@@ -501,7 +626,8 @@ class _Handler(BaseHTTPRequestHandler):
         return
 
     def _send_json(self, payload: dict, status: int = 200) -> None:
-        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        safe_payload = _sanitize_json_value(payload)
+        body = json.dumps(safe_payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
