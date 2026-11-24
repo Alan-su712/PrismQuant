@@ -147,16 +147,144 @@ def _summarize_bucket(rows: list[dict]) -> dict[str, dict]:
     return out
 
 
+def _summarize_genome_payload(raw: dict, source_path: Path) -> dict:
+    """从 evolved_genome.json 提取统一只读的 V4.5 自进化基因舱摘要。"""
+    tel = raw.get("telemetry") if isinstance(raw.get("telemetry"), dict) else {}
+    sym_raw = raw.get("sym_evo") if isinstance(raw.get("sym_evo"), dict) else {}
+    csevo_raw = raw.get("csevo") if isinstance(raw.get("csevo"), dict) else {}
+    faci_raw = raw.get("faci") if isinstance(raw.get("faci"), dict) else {}
+
+    orgs = sym_raw.get("organisms") if isinstance(sym_raw.get("organisms"), list) else []
+    generation = int(tel.get("generation", sym_raw.get("generation", raw.get("generation", 0))) or 0)
+    total_culled = int(tel.get("total_culled", sym_raw.get("total_culled", raw.get("total_culled", 0))) or 0)
+    total_graduated = int(
+        tel.get("total_graduated", sym_raw.get("total_graduated", raw.get("total_graduated", 0))) or 0
+    )
+
+    if "nursery_count" in tel:
+        nursery_count = int(tel.get("nursery_count") or 0)
+    elif orgs:
+        nursery_count = sum(1 for o in orgs if isinstance(o, dict) and not bool(o.get("is_graduated", False)))
+    else:
+        nursery_count = int(raw.get("nursery_count", 0) or 0)
+
+    population_size = int(tel.get("population_size", len(orgs) if orgs else raw.get("population_size", 0)) or 0)
+
+    top_formulas = tel.get("top_formulas") if isinstance(tel.get("top_formulas"), list) else raw.get("top_formulas")
+    if not isinstance(top_formulas, list):
+        top_formulas = []
+        if sym_raw and orgs:
+            try:
+                from quant_system.experimental.self_evolving_sym import SelfEvolvingSymbolicEngine
+
+                top_formulas = SelfEvolvingSymbolicEngine.from_dict(sym_raw).top_formulas(k=3)
+            except Exception:  # noqa: BLE001
+                top_formulas = []
+
+    top_formula = str(tel.get("top_formula") or raw.get("top_formula") or "")
+    if not top_formula and top_formulas and isinstance(top_formulas[0], dict):
+        top_formula = str(top_formulas[0].get("formula") or "")
+    top_formula_ic = float(tel.get("top_formula_ic", raw.get("top_formula_ic", 0.0)) or 0.0)
+    if top_formula_ic == 0.0 and top_formulas and isinstance(top_formulas[0], dict):
+        top_formula_ic = float(top_formulas[0].get("ema_ic", 0.0) or 0.0)
+
+    csevo_weights = (
+        tel.get("csevo_weights")
+        if isinstance(tel.get("csevo_weights"), dict)
+        else (
+            csevo_raw.get("posterior")
+            if isinstance(csevo_raw.get("posterior"), dict)
+            else (raw.get("csevo_weights") if isinstance(raw.get("csevo_weights"), dict) else {})
+        )
+    )
+    csevo_clean = {str(k): round(float(v), 6) for k, v in csevo_weights.items() if isinstance(v, (int, float))}
+    if not csevo_clean:
+        csevo_clean = {"v3_anchor": 0.18, "v4_wdro": 0.54, "v45_sym_evo": 0.28}
+
+    adahedge_weights = (
+        tel.get("adahedge_weights")
+        if isinstance(tel.get("adahedge_weights"), dict)
+        else (raw.get("adahedge_weights") if isinstance(raw.get("adahedge_weights"), dict) else {})
+    )
+    if not adahedge_weights and isinstance(faci_raw.get("expert_names"), list) and isinstance(faci_raw.get("weights"), list):
+        adahedge_weights = {
+            str(n): round(float(w), 6)
+            for n, w in zip(faci_raw["expert_names"], faci_raw["weights"])
+            if isinstance(w, (int, float))
+        }
+    else:
+        adahedge_weights = {
+            str(k): round(float(v), 6) for k, v in adahedge_weights.items() if isinstance(v, (int, float))
+        }
+
+    return {
+        "initialized": True,
+        "source_path": str(source_path),
+        "experimental_mode": str(tel.get("experimental_mode") or raw.get("experimental_mode") or "csevo"),
+        "as_of_date": tel.get("as_of_date") or raw.get("last_processed_date"),
+        "generation": generation,
+        "total_culled": total_culled,
+        "total_graduated": total_graduated,
+        "nursery_count": nursery_count,
+        "population_size": population_size,
+        "top_formula": top_formula,
+        "top_formula_ic": round(top_formula_ic, 6),
+        "top_formulas": top_formulas[:3],
+        "csevo_weights": csevo_clean,
+        "adahedge_weights": adahedge_weights,
+    }
+
+
+def _load_self_evolving_genome(ledger_path: Path, genome_path: Path | None = None) -> dict:
+    """只读加载 evolved_genome.json（若不存在则安全返回初始种子育苗状态）。"""
+    candidates: list[Path] = []
+    if genome_path is not None:
+        candidates.append(Path(genome_path))
+    else:
+        candidates.append(ledger_path.parent / "evolved_genome.json")
+        if ledger_path.parent.name == "paper":
+            candidates.append(ledger_path.parent.parent / "evolved_genome.json")
+
+    for cand in candidates:
+        if not cand.is_file():
+            continue
+        try:
+            raw = json.loads(cand.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if isinstance(raw, dict):
+            return _summarize_genome_payload(raw, cand)
+
+    return {
+        "initialized": False,
+        "source_path": None,
+        "experimental_mode": "csevo",
+        "as_of_date": None,
+        "generation": 0,
+        "total_culled": 0,
+        "total_graduated": 0,
+        "nursery_count": 0,
+        "population_size": 0,
+        "top_formula": "",
+        "top_formula_ic": 0.0,
+        "top_formulas": [],
+        "csevo_weights": {"v3_anchor": 0.18, "v4_wdro": 0.54, "v45_sym_evo": 0.28},
+        "adahedge_weights": {},
+    }
+
+
 def build_evolution_report(
     *,
     ledger_path: Path = PAPER_LEDGER_PATH,
     logs_dir: Path = LOGS_DIR,
     save_path: Path | None = EVOLUTION_REPORT_PATH,
+    genome_path: Path | None = None,
 ) -> dict:
-    """按 FIFO 配对模拟盘全部成交，生成分形态/分出场类型胜率与盈亏归因诊断报告。"""
+    """按 FIFO 配对模拟盘全部成交，生成分形态/分出场类型胜率、盈亏归因与 V4.5 自进化基因舱诊断报告。"""
     l_path = Path(ledger_path)
     l_dir = Path(logs_dir)
     order_tags, _signals = _load_order_tags(l_dir)
+    self_evolving_genome = _load_self_evolving_genome(l_path, genome_path=genome_path)
 
     fills: list[dict] = []
     positions_count = 0
@@ -289,6 +417,7 @@ def build_evolution_report(
         "by_entry_mode": by_entry_mode,
         "by_exit_type": by_exit_type,
         "recent_trades": closed_trades[-15:],
+        "self_evolving_genome": self_evolving_genome,
         "diagnostics": diagnostics,
         "recommendations": recommendations,
     }
@@ -333,6 +462,53 @@ def format_evolution_summary(report: dict) -> str:
                 f"  - {k:<18} {st['trades']:>3} 笔 ｜ 胜率 {st['win_rate']:>5.1%} ｜ "
                 f"均收益 {st['avg_return_pct']:+6.2f}% ｜ 净盈亏 ${st['total_pnl_usd']:+8.2f}"
             )
+    genome = report.get("self_evolving_genome") if isinstance(report.get("self_evolving_genome"), dict) else None
+    lines.append("\n[V4.5 自研自进化基因舱与反事实平行宇宙诊断]")
+    if not genome or not genome.get("initialized"):
+        csevo_init = (genome or {}).get("csevo_weights") or {
+            "v3_anchor": 0.18,
+            "v4_wdro": 0.54,
+            "v45_sym_evo": 0.28,
+        }
+        lines.append("  * 状态：初始种子育苗待命（尚未检测到 evolved_genome.json，模拟盘运行首周期后将自动持久化符号基因库）")
+        lines.append(
+            f"  * CSEvo 初始先验：V3 规则锚 {float(csevo_init.get('v3_anchor', 0.18)):.1%} ｜ "
+            f"V4 拓扑鲁棒 WDRO {float(csevo_init.get('v4_wdro', 0.54)):.1%} ｜ "
+            f"V4.5 谱同调符号自进化 {float(csevo_init.get('v45_sym_evo', 0.28)):.1%}"
+        )
+    else:
+        lines.append(
+            f"  * SE-SymEvo 演化世代：第 {int(genome.get('generation', 0))} 代 ｜ "
+            f"育苗观察舱(t≥1.6锁)：{int(genome.get('nursery_count', 0))} 只 ｜ "
+            f"累计晋升：{int(genome.get('total_graduated', 0))} 只 ｜ "
+            f"累计淘汰：{int(genome.get('total_culled', 0))} 只"
+        )
+        top_forms = genome.get("top_formulas") or []
+        if top_forms:
+            for idx, item in enumerate(top_forms[:3], start=1):
+                if not isinstance(item, dict):
+                    continue
+                tag = "已晋升" if item.get("is_graduated") else "育苗观察"
+                lines.append(
+                    f"  * 基因 #{idx} [{tag}] {item.get('formula', '')} "
+                    f"(Rank IC {float(item.get('ema_ic', 0.0)):+.4f}, t={float(item.get('oos_t_stat', 0.0)):+.2f})"
+                )
+        elif genome.get("top_formula"):
+            lines.append(
+                f"  * 头号存活公式：{genome.get('top_formula')} "
+                f"(Rank IC {float(genome.get('top_formula_ic', 0.0)):+.4f})"
+            )
+        csevo_w = genome.get("csevo_weights") or {}
+        lines.append(
+            f"  * CSEvo 反事实影子账本权重：V3 规则锚 {float(csevo_w.get('v3_anchor', 0.0)):.1%} ｜ "
+            f"V4 拓扑鲁棒 WDRO {float(csevo_w.get('v4_wdro', 0.0)):.1%} ｜ "
+            f"V4.5 谱同调符号自进化 {float(csevo_w.get('v45_sym_evo', 0.0)):.1%}"
+        )
+        ada_w = genome.get("adahedge_weights") or {}
+        if ada_w:
+            ada_str = " · ".join(f"{k} {float(v):.1%}" for k, v in ada_w.items())
+            lines.append(f"  * FACI-AdaHedge 专家权重：{ada_str}")
+
     lines.append("\n[诊断结论]")
     for d in report.get("diagnostics") or []:
         lines.append(f"  * {d}")

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import logging
 import math
 import os
 import tempfile
@@ -61,6 +62,8 @@ from quant_system.strategy.alpha_stock_swing import (
 )
 from quant_system.strategy.intraday_trend import IntradayTrendStrategy
 from quant_system.strategy.registry import STRATEGY_REGISTRY
+
+logger = logging.getLogger(__name__)
 
 
 def is_kill_switch_active(path: Path | None = None) -> bool:
@@ -257,6 +260,9 @@ class TradingRunner:
         self._last_vol_signal: dict = {}
         self._last_ml_info: dict = {}
         self._last_calm_bull_turbo: dict = {}
+        self._last_experimental_v45: dict = {}
+        self._exp_engine = None
+        self._exp_cache_key: tuple | None = None
 
     def run_cycle(self, *, force_active: bool = False) -> dict:
         now = self._clock()
@@ -609,6 +615,53 @@ class TradingRunner:
             )
         )
         max_cfg_lev = max(1.0, float(getattr(s, "paper_max_gross_leverage", 1.0)))
+
+        # V4.5 实验数学流形 & 自进化基因舱（在线因果遥测、尾部传染顺风阻尼与 WDRO/CSEvo 权重；异常自动回退 V3）
+        exp_mode = str(getattr(params, "experimental_mode", "off"))
+        genome_path = self.alpha_state_path.parent / "evolved_genome.json"
+        exp_engine = None
+        exp_last_di = -1
+        exp_lcb_by_sym: dict[str, float] = {}
+        if exp_mode != "off":
+            try:
+                from quant_system.experimental.quantum_lab_pipeline import ExperimentalV45Engine
+
+                cache_key = (
+                    today_et,
+                    exp_mode,
+                    str(genome_path),
+                    round(float(vol_sig.vix), 2) if vol_sig.vix is not None else None,
+                    round(float(vol_sig.term_ratio), 3) if vol_sig.term_ratio is not None else None,
+                    tuple((sym, len(bars_map.get(sym) or [])) for sym in all_syms),
+                )
+                if self._exp_engine is None or self._exp_cache_key != cache_key:
+                    eng = ExperimentalV45Engine(experimental_mode=exp_mode)
+                    tel = eng.compute_live_telemetry(
+                        bars_map,
+                        bench_symbol=ALPHA_BENCHMARK_SYMBOL,
+                        vix_level=vol_sig.vix,
+                        vix_term_ratio=vol_sig.term_ratio,
+                        state_path=genome_path,
+                    )
+                    self._exp_engine = eng
+                    self._exp_cache_key = cache_key
+                    self._last_experimental_v45 = tel
+                exp_engine = self._exp_engine
+                if exp_engine is not None and exp_engine.feature_bank is not None:
+                    exp_last_di = int(exp_engine.feature_bank.get("T", 0)) - 1
+                    if exp_last_di >= 0:
+                        target_gross_mult = float(
+                            exp_engine.modulate_leverage_multiplier(
+                                target_gross_mult,
+                                di=exp_last_di,
+                                reg_state=regime.state,
+                            )
+                        )
+            except Exception as exp_err:  # noqa: BLE001
+                logger.warning("V4.5 实验自进化引擎异常，已自动安全回退至 V3 规则：%s", exp_err)
+                exp_engine = None
+                exp_last_di = -1
+
         if allow_margin and target_gross_mult > max_cfg_lev:
             target_gross_mult = max_cfg_lev
         if not allow_margin and target_gross_mult > 1.0:
@@ -643,6 +696,19 @@ class TradingRunner:
             # 样本外滚动实证表明短周期 Ridge 加减分会降低夏普，故仅作影子/观察记录，不改写活跃排序打分
             snapshots[sym] = base_snap
             ml_meta_by_sym[sym] = (ml_pred, ml_shadow_bonus)
+
+        base_snapshots = dict(snapshots)
+        if exp_engine is not None and exp_last_di >= 0 and snapshots:
+            try:
+                adj_snaps, exp_lcb_by_sym = exp_engine.score_snapshots_online(
+                    snapshots,
+                    di=exp_last_di,
+                )
+                snapshots = adj_snaps
+            except Exception as exp_err:  # noqa: BLE001
+                logger.warning("V4.5 在线评分调制异常，回退 V3 基础分：%s", exp_err)
+                exp_engine = None
+                snapshots = base_snapshots
 
         held = {sym: p for sym, p in positions.items() if p.quantity > 1e-6}
         open_sell = {o.symbol for o in open_orders if o.side == "SELL"}
@@ -908,13 +974,31 @@ class TradingRunner:
                         continue
                 buyable_cands.append(cand)
 
-            norm_weights = compute_normalized_slot_weights(
-                buyable_cands,
-                regime=regime,
-                held_weight_ratio=held_ratio,
-                vol_size_mult=target_gross_mult,
-                params=params,
-            )
+            norm_weights: dict[str, float] = {}
+            if exp_engine is not None and exp_last_di >= 0 and buyable_cands:
+                try:
+                    norm_weights = exp_engine.allocate_for_candidates(
+                        buyable_cands,
+                        base_snapshots=base_snapshots,
+                        adjusted_snapshots=snapshots,
+                        regime=regime,
+                        held_weight_ratio=held_ratio,
+                        vol_size_mult=target_gross_mult,
+                        params=params,
+                        di=exp_last_di,
+                        lcb_by_sym=exp_lcb_by_sym,
+                    )
+                except Exception as exp_err:  # noqa: BLE001
+                    logger.warning("V4.5 WDRO/CSEvo 配权异常，回退 V3 规则配权：%s", exp_err)
+                    norm_weights = {}
+            if not norm_weights:
+                norm_weights = compute_normalized_slot_weights(
+                    buyable_cands,
+                    regime=regime,
+                    held_weight_ratio=held_ratio,
+                    vol_size_mult=target_gross_mult,
+                    params=params,
+                )
             use_margin_bp = bool(allow_margin and target_gross_mult > 1.0 + 1e-9)
             rem_bp = (
                 max(0.0, equity * target_gross_mult - held_mv - open_buy_notional)
@@ -1007,6 +1091,7 @@ class TradingRunner:
                 "vol_signal": self._last_vol_signal,
                 "ml_model": self._last_ml_info,
                 "calm_bull_turbo": calm_bull_turbo,
+                "experimental_v45": self._last_experimental_v45 or None,
                 "updated_at": now.isoformat(),
             },
         )
@@ -1298,6 +1383,7 @@ class TradingRunner:
             "vol_signal": self._last_vol_signal or None,
             "ml_model": self._last_ml_info or None,
             "calm_bull_turbo": turbo_payload,
+            "experimental_v45": self._last_experimental_v45 or None,
         }
         _atomic_write_json(self.status_path, payload)
         return payload
