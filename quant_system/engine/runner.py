@@ -49,9 +49,9 @@ from quant_system.strategy.alpha_stock_swing import (
     AlphaParams,
     IntradayMicrostructure,
     compute_intraday_microstructure,
+    compute_normalized_slot_weights,
     compute_stock_snapshot,
     compute_stop_levels,
-    compute_target_weight,
     evaluate_market_regime,
     evaluate_position_exit,
     rank_alpha_candidates,
@@ -732,17 +732,19 @@ class TradingRunner:
                     "signal", {"symbol": weakest_sym, "action": "SELL", "exit_type": "ROTATE_OUT", "reason": reason_rot}, now=now
                 )
 
-        # 4. 入场狙击（先卖后买；波动率自适应控仓 + 期限结构倒挂主动降仓 + 抄底需确认盘中 VWAP 企稳）
+        # 4. 入场狙击（先卖后买；归一化逆波动率满仓分配 + 期限结构倒挂主动降仓 + 抄底需确认盘中 VWAP 企稳）
         slots_used = len(held) + len(open_buy - set(held))
         open_slots = max(0, regime.max_positions - slots_used)
         if not pending_exit and open_slots > 0 and cands and (not s.llm_required or llm_fresh):
-            equity = cash + sum(
+            held_mv = sum(
                 p.quantity * (quotes[sym].mid if sym in quotes and quotes[sym].mid > 0 else p.avg_price)
                 for sym, p in held.items()
             )
-            rem_cash = cash
+            equity = cash + held_mv
+            held_ratio = held_mv / max(equity, 1.0)
+            buyable_cands = []
             for cand in cands:
-                if len(entries) >= open_slots:
+                if len(buyable_cands) >= open_slots:
                     break
                 sym = cand.symbol
                 light = llm_lights.get(sym, "missing")
@@ -756,12 +758,24 @@ class TradingRunner:
                     if q.ask < micro_c.vwap * 0.995 and micro_c.bounce_from_low < 0.005:
                         signals[sym]["reason"] = str(signals[sym].get("reason") or "") + "｜盘中仍破VWAP待企稳"
                         continue
-                slot_w = compute_target_weight(
-                    regime.target_weight,
-                    cand.vol20_ann,
-                    vol_size_mult=vol_sig.size_multiplier,
-                    params=params,
-                )
+                buyable_cands.append(cand)
+
+            norm_weights = compute_normalized_slot_weights(
+                buyable_cands,
+                regime=regime,
+                held_weight_ratio=held_ratio,
+                vol_size_mult=vol_sig.size_multiplier,
+                params=params,
+            )
+            rem_cash = cash
+            for cand in buyable_cands:
+                sym = cand.symbol
+                slot_w = norm_weights.get(sym, 0.0)
+                if slot_w <= 0.0:
+                    continue
+                light = llm_lights.get(sym, "missing")
+                q = quotes[sym]
+                micro_c = micro_map.get(sym)
                 size_mult = 0.5 if light == "yellow" else 1.0
                 cap = s.capital_usd * s.max_position_pct * size_mult
                 desired = min(equity * slot_w * size_mult, cap, s.max_order_notional_usd, rem_cash)

@@ -311,16 +311,38 @@ def test_causal_ridge_ml_strict_causality_and_short_history():
 def test_vol_adaptive_weight_and_intraday_vwap_top_exit():
     from quant_system.calendar import ET
     from quant_system.strategy.alpha_stock_swing import (
+        StockSnapshot,
         compute_intraday_microstructure,
+        compute_normalized_slot_weights,
         compute_target_weight,
     )
 
-    # 波动率自适应控仓：高波动减仓、低波动封顶 33%、恐慌倒挂再乘 0.78
+    # 波动率自适应控仓：高波动减仓、低波动封顶 42%、恐慌倒挂再乘 0.78
     w_high_vol = compute_target_weight(0.33, 0.90)
     w_low_vol = compute_target_weight(0.33, 0.25)
     w_panic = compute_target_weight(0.33, 0.50, vol_size_mult=0.78)
-    assert w_high_vol < 0.25 and w_low_vol == 0.33
+    assert w_high_vol < 0.25 and w_low_vol == 0.42
     assert abs(w_panic - round(0.33 * 0.78, 4)) < 1e-4
+
+    # 归一化逆波动率满仓分配：3 只候选合计接近 99%（消除牛市死现金）、低波 > 中波 > 高波、VIX 倒挂按 0.78 缩容
+    bull_qqq = evaluate_market_regime(_bars_from_closes("QQQ", [100.0 * (1.001 ** i) for i in range(80)]))
+    nvda_seq = [100.0 + i * 0.15 + ((i % 4) - 1.5) * 0.9 for i in range(80)]
+    base_s = compute_stock_snapshot("NVDA", _bars_from_closes("NVDA", nvda_seq), bull_qqq)
+    assert base_s is not None
+    cands = [
+        StockSnapshot(**{**base_s.__dict__, "symbol": "LOWV", "vol20_ann": 0.35}),
+        StockSnapshot(**{**base_s.__dict__, "symbol": "MIDV", "vol20_ann": 0.55}),
+        StockSnapshot(**{**base_s.__dict__, "symbol": "HIV", "vol20_ann": 0.90}),
+    ]
+    w_norm = compute_normalized_slot_weights(cands, regime=bull_qqq, held_weight_ratio=0.0, vol_size_mult=1.0)
+    assert sum(w_norm.values()) >= 0.90
+    assert w_norm["LOWV"] > w_norm["MIDV"] > w_norm["HIV"]
+    assert w_norm["LOWV"] <= 0.42 and w_norm["HIV"] >= 0.20
+    w_panic_norm = compute_normalized_slot_weights(cands, regime=bull_qqq, held_weight_ratio=0.0, vol_size_mult=0.78)
+    assert sum(w_panic_norm.values()) < sum(w_norm.values()) and w_panic_norm["MIDV"] < w_norm["MIDV"]
+    even_cands = [StockSnapshot(**{**base_s.__dict__, "symbol": s, "vol20_ann": 0.50}) for s in ("A", "B", "C")]
+    w_even_panic = compute_normalized_slot_weights(even_cands, regime=bull_qqq, held_weight_ratio=0.0, vol_size_mult=0.78)
+    assert sum(w_even_panic.values()) <= 0.78
 
     # 盘中 1 分钟冲高回落破 VWAP 放量逃顶
     day_open = datetime(2026, 11, 23, 9, 30, tzinfo=ET).astimezone(timezone.utc)
@@ -339,9 +361,7 @@ def test_vol_adaptive_weight_and_intraday_vwap_top_exit():
     assert live_px < micro.vwap and micro.peak_above_vwap >= 0.025
     assert micro.recent_vol_ratio >= 1.8 and micro.pullback_from_high >= 0.025
 
-    bull_qqq = evaluate_market_regime(_bars_from_closes("QQQ", [100.0 * (1.001 ** i) for i in range(80)]))
-    nvda_seq = [100.0 + i * 0.15 + ((i % 4) - 1.5) * 0.9 for i in range(80)]
-    snap = compute_stock_snapshot("NVDA", _bars_from_closes("NVDA", nvda_seq), bull_qqq)
+    snap = base_s
     dec = evaluate_position_exit(
         entry_price=90.0,
         high_water_mark=106.0,
@@ -426,6 +446,7 @@ def test_runner_v2_shadow_ml_and_rotate_pct_config(tmp_path: Path):
 
     now = datetime(2026, 11, 23, 11, 0, tzinfo=ET)
     cfg = settings_for_strategy("alpha_stock_swing", capital_usd=10_000.0)
+    assert cfg.max_position_pct == 0.45
     cfg = cfg.__class__(**{**cfg.__dict__, "llm_required": False})
 
     class _MockFeed:

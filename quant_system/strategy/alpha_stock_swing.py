@@ -44,9 +44,9 @@ class AlphaParams:
     bear_target_weight: float = 0.22
     allow_bear_dip: bool = False
     vol_target_ref: float = 0.50
-    vol_min_floor: float = 0.34
-    min_slot_weight: float = 0.18
-    max_slot_weight: float = 0.33
+    vol_min_floor: float = 0.30
+    min_slot_weight: float = 0.20
+    max_slot_weight: float = 0.42
     hard_stop_atr_mult: float = 2.0
     hard_stop_min_pct: float = 0.045
     hard_stop_max_pct: float = 0.085
@@ -418,7 +418,7 @@ def compute_target_weight(
     vol_size_mult: float = 1.0,
     params: AlphaParams | None = None,
 ) -> float:
-    """波动率自适应仓位权重 + 期权恐慌缩放；始终受限于单标的上界 max_slot_weight (<=33%)。"""
+    """波动率自适应仓位权重 + 期权恐慌缩放；始终受限于单标的上界 max_slot_weight (<=42%)。"""
     p = params or AlphaParams()
     eff_vol = max(
         float(vol20_ann) if (math.isfinite(vol20_ann) and vol20_ann > 0.0) else p.vol_target_ref,
@@ -426,6 +426,40 @@ def compute_target_weight(
     )
     raw = float(base_weight) * (p.vol_target_ref / eff_vol) * float(vol_size_mult)
     return round(min(p.max_slot_weight, max(p.min_slot_weight, raw)), 4)
+
+
+def compute_normalized_slot_weights(
+    candidates: Sequence[StockSnapshot],
+    *,
+    regime: MarketRegime,
+    held_weight_ratio: float = 0.0,
+    vol_size_mult: float = 1.0,
+    params: AlphaParams | None = None,
+) -> dict[str, float]:
+    """按候选标的逆波动率归一化分配剩余可用仓位（单股上限 42%，消除牛市死现金拖累）。"""
+    if not candidates or regime.max_positions <= 0 or vol_size_mult <= 0.0:
+        return {}
+    p = params or AlphaParams()
+    target_tot = min(0.99, float(regime.target_weight) * int(regime.max_positions) * float(vol_size_mult))
+    rem = max(0.0, target_tot - max(0.0, float(held_weight_ratio)))
+    if rem <= 1e-6:
+        return {}
+    raw_inv = [
+        1.0
+        / max(
+            float(c.vol20_ann) if (math.isfinite(c.vol20_ann) and c.vol20_ann > 0.0) else p.vol_target_ref,
+            p.vol_min_floor,
+        )
+        for c in candidates
+    ]
+    tot_inv = sum(raw_inv)
+    if tot_inv <= 1e-12:
+        return {}
+    eff_min = min(p.min_slot_weight, rem / len(candidates))
+    return {
+        c.symbol: round(min(p.max_slot_weight, max(eff_min, rem * (r / tot_inv))), 4)
+        for c, r in zip(candidates, raw_inv)
+    }
 
 
 def compute_stop_levels(

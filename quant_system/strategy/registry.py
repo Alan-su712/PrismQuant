@@ -108,10 +108,10 @@ STRATEGY_REGISTRY: dict[str, StrategySpec] = {
     ),
     "alpha_stock_swing": StrategySpec(
         name="alpha_stock_swing",
-        label_cn="高弹性美股 20 股波段择时 V2（无飞刀·波动率控仓·期权盾牌·分钟VWAP·ML影子观察）",
+        label_cn="高弹性美股 20 股波段择时 V2.1（无飞刀·满仓逆波控仓·期权盾牌·分钟VWAP·ML影子）",
         universe=ALPHA_STOCK_UNIVERSE,
         max_positions=3,
-        max_position_pct=0.35,
+        max_position_pct=0.45,
         defensive_symbol="SHY",
         intraday_stop_loss_pct=0.085,
         history_days=760,

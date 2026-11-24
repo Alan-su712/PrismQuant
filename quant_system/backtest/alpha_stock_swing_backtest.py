@@ -34,8 +34,8 @@ from quant_system.strategy.alpha_stock_swing import (
     ALPHA_BENCHMARK_SYMBOL,
     ALPHA_STOCK_UNIVERSE,
     AlphaParams,
+    compute_normalized_slot_weights,
     compute_stock_snapshot,
-    compute_target_weight,
     evaluate_market_regime,
     evaluate_position_exit,
     rank_alpha_candidates,
@@ -345,13 +345,35 @@ def simulate_alpha_backtest(
         slots_after_sell = len(positions) - len(pending_sells)
         need = max(0, regime.max_positions - slots_after_sell)
         if need > 0 and cands:
-            for c in cands[:need]:
-                slot_w = (
-                    compute_target_weight(regime.target_weight, c.vol20_ann, vol_size_mult=vol_mult, params=params)
-                    if use_inv_vol
-                    else round(regime.target_weight * vol_mult, 4)
+            chosen = cands[:need]
+            if use_inv_vol:
+                held_w = sum(
+                    (
+                        positions[s].qty
+                        * (
+                            bars_by_sym[s][bar_idx_by_sym[s][day]].close
+                            if day in bar_idx_by_sym[s]
+                            else positions[s].entry_price
+                        )
+                    )
+                    / max(equity, 1.0)
+                    for s in positions
+                    if s not in pending_sells
                 )
-                pending_buys.append((c.symbol, c.entry_mode, slot_w))
+                w_map = compute_normalized_slot_weights(
+                    chosen,
+                    regime=regime,
+                    held_weight_ratio=held_w,
+                    vol_size_mult=vol_mult,
+                    params=params,
+                )
+                for c in chosen:
+                    w = w_map.get(c.symbol, 0.0)
+                    if w > 0.0:
+                        pending_buys.append((c.symbol, c.entry_mode, w))
+            else:
+                for c in chosen:
+                    pending_buys.append((c.symbol, c.entry_mode, round(regime.target_weight * vol_mult, 4)))
 
     nav_arr = np.asarray(nav_list, dtype=float)
     wins = [x for x in trade_pnls if x > 0]
@@ -467,23 +489,23 @@ def main() -> int:
     start_d = date(2020, 1, 2)
 
     v1_params = AlphaParams(max_positions=3, bull_target_weight=0.33, bear_max_positions=2, allow_bear_dip=True)
-    v2_params = AlphaParams()  # allow_bear_dip=False, bear_max_positions=0, vol-cap 0.50/0.33, top-40% rotate
+    v2_params = AlphaParams()  # allow_bear_dip=False, bear_max_positions=0, normalized inv-vol 42% cap, top-40% rotate
 
     results: dict = {"strategies": {}, "benchmarks": {}, "unbiased_pre2025": {}}
     runs = {
         "V1_基线(含熊市抄底_10bps)": dict(
             params=v1_params, cost_bps=10.0, use_ml=False, use_inv_vol=False, use_vix_shield=False, use_pct_rotate=False
         ),
-        "V2_进化(无飞刀+Vol+VIX_10bps)": dict(
+        "V2.1_满仓逆波(无飞刀+Vol42+VIX_10bps)": dict(
             params=v2_params, cost_bps=10.0, use_ml=False, use_inv_vol=True, use_vix_shield=True, use_pct_rotate=True
         ),
-        "V2+ML对照(实证降夏普已切影子)": dict(
+        "V2.1+ML对照(实证降夏普已切影子)": dict(
             params=v2_params, cost_bps=10.0, use_ml=True, use_inv_vol=True, use_vix_shield=True, use_pct_rotate=True
         ),
         "V1_压力成本(20bps)": dict(
             params=v1_params, cost_bps=20.0, use_ml=False, use_inv_vol=False, use_vix_shield=False, use_pct_rotate=False
         ),
-        "V2_压力成本(20bps)": dict(
+        "V2.1_压力成本(20bps)": dict(
             params=v2_params, cost_bps=20.0, use_ml=False, use_inv_vol=True, use_vix_shield=True, use_pct_rotate=True
         ),
     }
@@ -495,23 +517,23 @@ def main() -> int:
     results["benchmarks"]["QQQ"] = run_benchmark_hold(bars_by_sym["QQQ"], start_d)
     results["benchmarks"]["EW20_同池20股等权"] = run_equal_weight_pool(bars_by_sym, ALPHA_STOCK_UNIVERSE, start_d)
 
-    print("\n=== 1. 2020-01 至 2026-11 严格零未来函数 V1 vs V2 对照（初始 $10,000）===")
-    print(f"{'方案':<36} {'期末资金':>10} {'年化CAGR':>9} {'夏普':>7} {'最大回撤':>9} {'交易数':>6} {'胜率':>7}")
-    print("-" * 90)
+    print("\n=== 1. 2020-01 至 2026-11 严格零未来函数 V1 vs V2.1 对照（初始 $10,000）===")
+    print(f"{'方案':<38} {'期末资金':>10} {'年化CAGR':>9} {'夏普':>7} {'最大回撤':>9} {'交易数':>6} {'胜率':>7}")
+    print("-" * 92)
     for name, r in results["strategies"].items():
         st = r["stats"]
         print(
-            f"{name:<36} ${r['final_usd']:>9,.0f} {st['cagr']:>8.2%} {st['sharpe']:>7.3f} "
+            f"{name:<38} ${r['final_usd']:>9,.0f} {st['cagr']:>8.2%} {st['sharpe']:>7.3f} "
             f"{st['mdd']:>8.2%} {r['n_trades']:>6} {r['win_rate']:>6.1%}"
         )
-    print("-" * 90)
+    print("-" * 92)
     for name, r in results["benchmarks"].items():
         st = r["stats"]
-        print(f"{name:<36} ${r['final_usd']:>9,.0f} {st['cagr']:>8.2%} {st['sharpe']:>7.3f} {st['mdd']:>8.2%}")
+        print(f"{name:<38} ${r['final_usd']:>9,.0f} {st['cagr']:>8.2%} {st['sharpe']:>7.3f} {st['mdd']:>8.2%}")
 
     print("\n=== 分年度收益率对照（2020–2026）===")
     yrs = sorted(results["benchmarks"]["SPY"]["yearly"].keys())
-    cols = ["V1_基线(含熊市抄底_10bps)", "V2_进化(无飞刀+Vol+VIX_10bps)", "SPY", "QQQ", "EW20_同池20股等权"]
+    cols = ["V1_基线(含熊市抄底_10bps)", "V2.1_满仓逆波(无飞刀+Vol42+VIX_10bps)", "SPY", "QQQ", "EW20_同池20股等权"]
     hdr = f"{'年份':<6}" + "".join(f"{c[:12]:>14}" for c in cols)
     print(hdr)
     for y in yrs:
@@ -540,11 +562,11 @@ def main() -> int:
             pre_bars, params=v1_params, universe=top40, start_date=pre_start, cost_bps=20.0,
             use_pct_rotate=False,
         )
-        results["unbiased_pre2025"]["V2_进化(10bps)"] = simulate_alpha_backtest(
+        results["unbiased_pre2025"]["V2.1_进化(10bps)"] = simulate_alpha_backtest(
             pre_bars, params=v2_params, universe=top40, start_date=pre_start, cost_bps=10.0,
             use_ml=False, use_inv_vol=True, use_vix_shield=True, use_pct_rotate=True, cboe_hist=cboe_pre,
         )
-        results["unbiased_pre2025"]["V2_压力(20bps)"] = simulate_alpha_backtest(
+        results["unbiased_pre2025"]["V2.1_压力(20bps)"] = simulate_alpha_backtest(
             pre_bars, params=v2_params, universe=top40, start_date=pre_start, cost_bps=20.0,
             use_ml=False, use_inv_vol=True, use_vix_shield=True, use_pct_rotate=True, cboe_hist=cboe_pre,
         )
