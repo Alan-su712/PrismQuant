@@ -696,8 +696,16 @@
       margin-bottom: 12px;
     }
     @media (max-width: 980px) { .charts-grid-2 { grid-template-columns: 1fr; } }
-    .charts-grid-2 .card { margin-bottom: 0; }
-    .chart-body { padding: 11px 14px 12px; }
+    .charts-grid-2 .card { margin-bottom: 0; display: flex; flex-direction: column; }
+    #equityCurveBox, #csevoRaceBox { flex: 1; display: flex; flex-direction: column; }
+    .chart-body {
+      padding: 11px 14px 12px;
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 10px;
+    }
     .chart-svg { width: 100%; height: 176px; display: block; overflow: visible; }
     .chart-legend {
       display: flex;
@@ -705,7 +713,8 @@
       align-items: center;
       justify-content: space-between;
       gap: 6px 14px;
-      margin-top: 8px;
+      padding-top: 6px;
+      border-top: 1px solid var(--divider);
       font-size: 11.5px;
       color: var(--ink-2);
       font-variant-numeric: tabular-nums;
@@ -714,11 +723,60 @@
     .chart-legend-items span { display: inline-flex; align-items: center; gap: 5px; }
     .line-swatch { width: 14px; height: 2.5px; display: inline-block; border-radius: 1px; }
     .line-swatch.dashed { background: repeating-linear-gradient(90deg, currentColor 0 4px, transparent 4px 7px); height: 2px; }
+    .race-cards {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 8px;
+    }
+    @media (max-width: 600px) { .race-cards { grid-template-columns: 1fr; } }
+    .race-card {
+      background: var(--sub-bg);
+      border: 1px solid var(--border);
+      border-top-width: 2.5px;
+      border-radius: var(--r-sm);
+      padding: 8px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .race-card-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 4px;
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--ink-2);
+    }
+    .race-card-nav {
+      font-family: var(--font-num);
+      font-size: 19px;
+      font-weight: 700;
+      color: var(--ink);
+      line-height: 1.2;
+      font-variant-numeric: tabular-nums;
+    }
+    .race-card-sub {
+      font-size: 11px;
+      color: var(--muted);
+      display: flex;
+      justify-content: space-between;
+      gap: 6px;
+      font-variant-numeric: tabular-nums;
+    }
+    .race-mini-tbl {
+      border: 1px solid var(--border);
+      border-radius: var(--r-sm);
+      overflow: hidden;
+    }
+    .race-mini-tbl th, .race-mini-tbl td {
+      padding: 6px 8px;
+      font-size: 12px;
+    }
     .race-list {
       display: flex;
       flex-direction: column;
-      gap: 8px;
-      margin-top: 8px;
+      gap: 7px;
     }
     .race-row {
       display: grid;
@@ -730,7 +788,7 @@
     }
     @media (max-width: 600px) { .race-row { grid-template-columns: 110px 1fr 130px; } }
     .race-lbl { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .race-track { height: 8px; border-radius: 2px; background: var(--track); overflow: hidden; }
+    .race-track { height: 7px; border-radius: 2px; background: var(--track); overflow: hidden; }
     .race-track > i { display: block; height: 100%; transition: width 0.35s ease; }
     .race-val { text-align: right; color: var(--ink-2); white-space: nowrap; }
     .race-val b { color: var(--ink); }
@@ -1953,17 +2011,17 @@ function renderCurves(curves) {
   }
 
   const metaCfg = [
-    { key: 'v3_anchor',   label: 'V3 规则锚',          color: 'var(--brand)' },
-    { key: 'v4_wdro',     label: 'V4 拓扑鲁棒 WDRO',   color: 'var(--teal)' },
-    { key: 'v45_sym_evo', label: 'V4.5 谱同调自进化',  color: 'var(--turbo)' },
+    { key: 'v3_anchor',   label: 'V3 规则锚',          short: 'V3 规则锚',   color: 'var(--brand)' },
+    { key: 'v4_wdro',     label: 'V4 拓扑鲁棒 WDRO',   short: 'V4 拓扑WDRO', color: 'var(--teal)' },
+    { key: 'v45_sym_evo', label: 'V4.5 谱同调自进化',  short: 'V4.5 自进化', color: 'var(--turbo)' },
   ];
   const hist = Array.isArray(race.nav_history) ? race.nav_history : [];
   const navVals = metaCfg.map(m => Number(race.nav[m.key] ?? 1.0));
   const bestIdx = navVals.indexOf(Math.max(...navVals));
+  const baseV3 = Math.max(1e-6, navVals[0]);
   raceMeta.className = 'pill pill-turbo';
   raceMeta.textContent = `领跑：${metaCfg[bestIdx].label} · ${race.n_steps || 0} 步`;
 
-  let chartSvg = '';
   if (hist.length >= 2) {
     const allY = [];
     for (const h of hist) for (const m of metaCfg) if (typeof h[m.key] === 'number') allY.push(Number(h[m.key]));
@@ -1971,7 +2029,7 @@ function renderCurves(curves) {
     let yMax = Math.max(...allY, 1.0);
     const pad = Math.max(0.01, (yMax - yMin) * 0.16);
     yMin -= pad; yMax += pad;
-    const W = 520, H = 104, padL = 46, padR = 12, padT = 8, padB = 18;
+    const W = 520, H = 112, padL = 46, padR = 12, padT = 8, padB = 18;
     const pW = W - padL - padR, pH = H - padT - padB;
     const xOf = i => padL + (i / (hist.length - 1)) * pW;
     const yOf = v => padT + (1 - (v - yMin) / Math.max(1e-6, yMax - yMin)) * pH;
@@ -1987,24 +2045,76 @@ function renderCurves(curves) {
       const pts = hist.map((h, i) => `${xOf(i).toFixed(1)},${yOf(Number(h[m.key] ?? 1.0)).toFixed(1)}`).join(' ');
       lines += `<polyline fill="none" stroke="${m.color}" stroke-width="2" stroke-linejoin="round" points="${pts}"/>`;
     }
-    chartSvg = `<svg class="chart-svg" style="height:102px;" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">${lines}</svg>`;
+    const maxNav = Math.max(1.0, ...navVals);
+    const barsHtml = metaCfg.map(m => {
+      const nv = Number(race.nav[m.key] ?? 1.0);
+      const dd = Number((race.max_drawdown && race.max_drawdown[m.key]) ?? 0) * 100;
+      const wPost = Number((race.posterior && race.posterior[m.key]) ?? 0) * 100;
+      const barW = Math.max(8, Math.min(100, (nv / Math.max(maxNav, 1e-6)) * 100));
+      const retC = (nv - 1.0) >= 0 ? 'gain' : 'loss';
+      return `<div class="race-row" title="${m.label}：当前净值 ${nv.toFixed(4)}，最大回撤 -${dd.toFixed(2)}%，累计换手 ${fmtNum(Number((race.cum_turnover && race.cum_turnover[m.key]) || 0), 2)}×">
+        <span class="race-lbl"><i class="swatch" style="background:${m.color}"></i>${m.label}</span>
+        <span class="race-track"><i style="width:${barW.toFixed(1)}%;background:${m.color}"></i></span>
+        <span class="race-val"><b class="${retC}">${nv.toFixed(4)}</b> · DD ${dd.toFixed(1)}% · 权 ${wPost.toFixed(0)}%</span>
+      </div>`;
+    }).join('');
+    raceBox.innerHTML = `<div class="chart-body">
+      <svg class="chart-svg" style="height:110px;" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">${lines}</svg>
+      <div class="race-list">${barsHtml}</div>
+    </div>`;
+    return;
   }
 
-  const maxNav = Math.max(1.0, ...navVals);
-  const barsHtml = metaCfg.map(m => {
-    const nv = Number(race.nav[m.key] ?? 1.0);
-    const dd = Number((race.max_drawdown && race.max_drawdown[m.key]) ?? 0) * 100;
+  // 尚无多步轨迹时：以 3 列净值 PK 卡片 + 紧凑对比明细表填满面板，与左图等高对齐、无空白空洞
+  const cardsHtml = metaCfg.map((m, idx) => {
+    const nv = navVals[idx];
+    const relPct = ((nv / baseV3) - 1.0) * 100.0;
     const wPost = Number((race.posterior && race.posterior[m.key]) ?? 0) * 100;
-    const barW = Math.max(8, Math.min(100, (nv / Math.max(maxNav, 1e-6)) * 100));
-    const retC = (nv - 1.0) >= 0 ? 'gain' : 'loss';
-    return `<div class="race-row" title="${m.label}：当前净值 ${nv.toFixed(4)}，最大回撤 -${dd.toFixed(2)}%，累计换手 ${fmtNum(Number((race.cum_turnover && race.cum_turnover[m.key]) || 0), 2)}×">
-      <span class="race-lbl"><i class="swatch" style="background:${m.color}"></i>${m.label}</span>
-      <span class="race-track"><i style="width:${barW.toFixed(1)}%;background:${m.color}"></i></span>
-      <span class="race-val"><b class="${retC}">${nv.toFixed(4)}</b> · DD ${dd.toFixed(1)}% · 权 ${wPost.toFixed(0)}%</span>
+    const badge = idx === bestIdx
+      ? '<span class="pill pill-turbo">领跑</span>'
+      : (idx === 0 ? '<span class="pill pill-mute">基准</span>' : '');
+    const relTxt = idx === 0
+      ? '对照组'
+      : `<span class="${relPct >= 0 ? 'gain' : 'loss'}">较V3 ${relPct >= 0 ? '+' : ''}${relPct.toFixed(2)}%</span>`;
+    return `<div class="race-card" style="border-top-color:${m.color}">
+      <div class="race-card-top"><span>${m.short}</span>${badge}</div>
+      <div class="race-card-nav">${nv.toFixed(4)}</div>
+      <div class="race-card-sub">${relTxt}<span>权重 <b>${wPost.toFixed(0)}%</b></span></div>
     </div>`;
   }).join('');
 
-  raceBox.innerHTML = `<div class="chart-body">${chartSvg}<div class="race-list">${barsHtml}</div></div>`;
+  const tblRows = metaCfg.map((m, idx) => {
+    const nv = navVals[idx];
+    const dd = Number((race.max_drawdown && race.max_drawdown[m.key]) ?? 0) * 100;
+    const turn = Number((race.cum_turnover && race.cum_turnover[m.key]) ?? 0);
+    const wPost = Number((race.posterior && race.posterior[m.key]) ?? 0) * 100;
+    const relPct = ((nv / baseV3) - 1.0) * 100.0;
+    const relStr = idx === 0 ? '基准' : `${relPct >= 0 ? '+' : ''}${relPct.toFixed(2)}%`;
+    return `<tr>
+      <td><span class="race-lbl"><i class="swatch" style="background:${m.color}"></i>${m.label}</span></td>
+      <td class="num" style="font-weight:700">${nv.toFixed(4)}</td>
+      <td class="num ${idx === 0 ? 'muted' : (relPct >= 0 ? 'gain' : 'loss')}">${relStr}</td>
+      <td class="num muted">-${dd.toFixed(1)}%</td>
+      <td class="num muted">${turn.toFixed(1)}×</td>
+      <td class="num" style="font-weight:700;color:${m.color}">${wPost.toFixed(1)}%</td>
+    </tr>`;
+  }).join('');
+
+  raceBox.innerHTML = `
+    <div class="chart-body">
+      <div class="race-cards">${cardsHtml}</div>
+      <div class="race-mini-tbl">
+        <table>
+          <colgroup><col style="width:32%"><col style="width:15%"><col style="width:14%"><col style="width:13%"><col style="width:12%"><col style="width:14%"></colgroup>
+          <thead><tr><th>策略宇宙</th><th class="num">净值</th><th class="num">相对V3</th><th class="num">最大回撤</th><th class="num">换手</th><th class="num">权重</th></tr></thead>
+          <tbody>${tblRows}</tbody>
+        </table>
+      </div>
+      <div class="chart-legend">
+        <span>已扣除 10bps 虚拟滑点与 6.5% 年化融资息</span>
+        <span class="muted">新交易周期起自动叠加多日走势曲线</span>
+      </div>
+    </div>`;
 }
 
 function renderEvolutionReport(evo, liveRisk) {
