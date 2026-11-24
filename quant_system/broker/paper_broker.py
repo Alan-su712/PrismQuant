@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import tempfile
 import uuid
@@ -16,7 +17,7 @@ from quant_system.paths import PAPER_LEDGER_PATH
 
 
 class PaperBroker:
-    """用实时报价撮合限价单的模拟券商（支持碎股与断电恢复）。"""
+    """用实时报价撮合限价单的模拟券商（支持碎股、模拟盘专属顺风融资与断电恢复）。"""
 
     def __init__(
         self,
@@ -24,10 +25,17 @@ class PaperBroker:
         *,
         initial_capital: float = 100.0,
         clock: Callable[[], datetime] | None = None,
+        max_gross_leverage: float = 1.0,
+        margin_rate_annual: float = 0.065,
     ) -> None:
         self.ledger_path = Path(ledger_path or PAPER_LEDGER_PATH)
         self._initial_capital = float(initial_capital)
         self._clock = clock or (lambda: datetime.now(timezone.utc))
+        lev = float(max_gross_leverage)
+        rate = float(margin_rate_annual)
+        self._max_gross_leverage = max(1.0, lev) if math.isfinite(lev) else 1.0
+        self._margin_rate_annual = max(0.0, rate) if math.isfinite(rate) else 0.065
+        self._last_quotes: dict[str, Quote] = {}
         self._ledger = self._load_or_init()
 
     def _default_ledger(self) -> dict:
@@ -40,6 +48,7 @@ class PaperBroker:
             "daily_equity": {},
             "orders_by_day": {},
             "stopped_out_by_day": {},
+            "margin_interest_paid": 0.0,
             "updated_at": self._clock().isoformat(),
         }
 
@@ -79,6 +88,16 @@ class PaperBroker:
                 tmp_path.unlink(missing_ok=True)
             raise BrokerError("other", f"无法写入模拟账本：{error}") from None
 
+    def set_max_gross_leverage(self, mult: float) -> None:
+        val = float(mult)
+        self._max_gross_leverage = max(1.0, val) if math.isfinite(val) else 1.0
+
+    def max_gross_leverage(self) -> float:
+        return float(self._max_gross_leverage)
+
+    def margin_interest_paid(self) -> float:
+        return round(float(self._ledger.get("margin_interest_paid", 0.0)), 4)
+
     def cash(self) -> float:
         return round(float(self._ledger["cash"]), 4)
 
@@ -89,6 +108,19 @@ class PaperBroker:
             if o.get("side") == "BUY"
         )
         return round(max(0.0, self.cash() - reserved), 4)
+
+    def available_buying_power(self, quotes: dict[str, Quote] | None = None) -> float:
+        if self._max_gross_leverage <= 1.0 + 1e-9:
+            return self.available_cash()
+        q_use = quotes if quotes is not None else self._last_quotes
+        eq = self.mark_equity(q_use)
+        pos_val = eq - self.cash()
+        reserved_buy = sum(
+            float(o["quantity"]) * float(o["limit_price"])
+            for o in self._ledger.get("open_orders", [])
+            if o.get("side") == "BUY"
+        )
+        return round(max(0.0, eq * self._max_gross_leverage - pos_val - reserved_buy), 4)
 
     def positions(self) -> dict[str, Position]:
         out: dict[str, Position] = {}
@@ -158,8 +190,12 @@ class PaperBroker:
         if clean_qty <= 0 or clean_price <= 0:
             raise BrokerError("rejected", "委托数量与价格必须大于 0")
         if norm_side == "BUY":
-            if clean_qty * clean_price > self.available_cash() + 1e-6:
-                raise BrokerError("rejected", "模拟账户可用现金不足")
+            if self._max_gross_leverage > 1.0 + 1e-9:
+                if clean_qty * clean_price > self.available_buying_power() + 1e-6:
+                    raise BrokerError("rejected", "模拟账户可用购买力不足")
+            else:
+                if clean_qty * clean_price > self.available_cash() + 1e-6:
+                    raise BrokerError("rejected", "模拟账户可用现金不足")
         else:
             held = self.positions().get(norm_sym)
             reserved_sell = sum(
@@ -201,7 +237,21 @@ class PaperBroker:
 
     def sync(self, quotes: dict[str, Quote] | None = None) -> None:
         quotes = quotes or {}
+        self._last_quotes = dict(quotes)
         now = self._clock()
+        day_key = now.astimezone(ET).date().isoformat()
+        if (
+            self._ledger.get("last_margin_interest_date") != day_key
+            and float(self._ledger.get("cash", 0.0)) < -1e-6
+        ):
+            interest = round(abs(float(self._ledger["cash"])) * (self._margin_rate_annual / 252.0), 4)
+            if interest > 0.0:
+                self._ledger["cash"] = round(float(self._ledger["cash"]) - interest, 6)
+                self._ledger["margin_interest_paid"] = round(
+                    float(self._ledger.get("margin_interest_paid", 0.0)) + interest, 4
+                )
+            self._ledger["last_margin_interest_date"] = day_key
+
         remaining: list[dict] = []
         positions = self._ledger.setdefault("positions", {})
         fills = self._ledger.setdefault("fills", [])
@@ -223,8 +273,18 @@ class PaperBroker:
             if fill_price is not None:
                 if side == "BUY":
                     cost = round(qty * fill_price, 6)
-                    if float(self._ledger["cash"]) + 1e-6 >= cost:
-                        self._ledger["cash"] = round(max(0.0, float(self._ledger["cash"]) - cost), 6)
+                    allow_buy = False
+                    if self._max_gross_leverage <= 1.0 + 1e-9:
+                        if float(self._ledger["cash"]) + 1e-6 >= cost:
+                            self._ledger["cash"] = round(max(0.0, float(self._ledger["cash"]) - cost), 6)
+                            allow_buy = True
+                    else:
+                        eq_now = self.mark_equity(quotes)
+                        pos_val_now = eq_now - float(self._ledger["cash"])
+                        if eq_now > 0.0 and pos_val_now + cost <= eq_now * self._max_gross_leverage + 1.0:
+                            self._ledger["cash"] = round(float(self._ledger["cash"]) - cost, 6)
+                            allow_buy = True
+                    if allow_buy:
                         prev = positions.get(sym, {"quantity": 0.0, "avg_price": 0.0})
                         old_qty = float(prev["quantity"])
                         old_avg = float(prev["avg_price"])
