@@ -1134,7 +1134,8 @@ class ExperimentalV45Engine:
             pred_z = faci_out[sym]["score_adj"]
             sym_z = float(sym_scores.get(sym, 0.0))
             exp_tilt = (pred_z - w0_ada * base_z) / max(1.0 - w0_ada, 0.15)
-            delta_score = _clip_scalar((exp_tilt * 4.5 + 2.5 * sym_z) * pi_sym_share, -9.0, 9.0)
+            score_gain = 1.0 if self.experimental_mode == "sym_evo" else 0.28 * pi_sym_share
+            delta_score = _clip_scalar((exp_tilt * 4.5 + 2.5 * sym_z) * score_gain, -9.0, 9.0)
             if self.experimental_mode in ("sym_evo", "csevo") and abs(delta_score) > 1e-6:
                 new_score = round(_clip_scalar(float(snap.score) + delta_score, 0.0, 100.0), 1)
                 adjusted_snapshots[sym] = replace(snap, score=new_score)
@@ -1338,7 +1339,8 @@ class ExperimentalV45Engine:
             pred_z = faci_out[sym]["score_adj"]
             sym_z = float(sym_scores.get(sym, 0.0))
             exp_tilt = (pred_z - w0_ada * base_z) / max(1.0 - w0_ada, 0.15)
-            delta_score = float(np.clip((exp_tilt * 4.5 + 2.5 * sym_z) * pi_sym_share, -9.0, 9.0))
+            score_gain = 1.0 if self.experimental_mode == "sym_evo" else 0.28 * pi_sym_share
+            delta_score = float(np.clip((exp_tilt * 4.5 + 2.5 * sym_z) * score_gain, -9.0, 9.0))
             if self.experimental_mode in ("sym_evo", "csevo") and abs(delta_score) > 1e-6:
                 new_score = round(float(np.clip(float(snap.score) + delta_score, 0.0, 100.0)), 1)
                 adjusted_snapshots[sym] = replace(snap, score=new_score)
