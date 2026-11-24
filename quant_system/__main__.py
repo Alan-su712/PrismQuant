@@ -222,6 +222,9 @@ def main(argv: list[str] | None = None) -> int:
     p_h19.add_argument("--symbols", nargs="+", default=None, help="自定义候选美股代码列表（仅 live 模式生效）")
     p_h19.add_argument("--json", action="store_true", help="输出原始 JSON（默认输出中文表格）")
 
+    p_evo = sub.add_parser("evolve-report", help="生成模拟盘交易实测复盘与进化归因诊断报告（只读、不改参数）")
+    p_evo.add_argument("--json", action="store_true", help="输出原始 JSON（默认输出中文诊断报告）")
+
     args = parser.parse_args(argv)
     cmd = args.command
 
@@ -432,6 +435,15 @@ def main(argv: list[str] | None = None) -> int:
                 except (OSError, json.JSONDecodeError):
                     held_syms = []
             print(format_h19_watchlist_summary(report, highlight_symbols=held_syms))
+        return 0
+    if cmd == "evolve-report":
+        from quant_system.engine.evolution_report import build_evolution_report, format_evolution_summary
+
+        report = build_evolution_report()
+        if args.json:
+            print(json.dumps(report, ensure_ascii=False, indent=2))
+        else:
+            print(format_evolution_summary(report))
         return 0
     return 2
 

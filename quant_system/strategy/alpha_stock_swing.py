@@ -40,8 +40,13 @@ class AlphaParams:
     max_positions: int = 3
     bull_target_weight: float = 0.33
     cautious_target_weight: float = 0.28
-    bear_max_positions: int = 2
+    bear_max_positions: int = 0
     bear_target_weight: float = 0.22
+    allow_bear_dip: bool = False
+    vol_target_ref: float = 0.50
+    vol_min_floor: float = 0.34
+    min_slot_weight: float = 0.18
+    max_slot_weight: float = 0.33
     hard_stop_atr_mult: float = 2.0
     hard_stop_min_pct: float = 0.045
     hard_stop_max_pct: float = 0.085
@@ -55,7 +60,24 @@ class AlphaParams:
     bear_dip_take_profit: float = 0.065
     rotate_min_score_gap: float = 20.0
     rotate_rank_cutoff: int = 8
+    rotate_rank_pct: float = 0.40
     min_hold_days_for_rotate: int = 3
+
+
+@dataclass(frozen=True)
+class IntradayMicrostructure:
+    """盘中 1 分钟 K 线微结构摘要（用于 VWAP 逃顶确认与抄底承接确认）。"""
+
+    session_date: str
+    vwap: float
+    session_high: float
+    session_low: float
+    recent_vol_ratio: float
+    dist_vwap: float
+    peak_above_vwap: float
+    pullback_from_high: float
+    bounce_from_low: float
+    n_bars: int
 
 
 @dataclass(frozen=True)
@@ -173,10 +195,16 @@ def evaluate_market_regime(
     ret63 = float(px / closes[-64] - 1.0) if len(closes) >= 64 else ret20
 
     if px < ema50 and ema20 < ema50:
+        eff_bear_pos = p.bear_max_positions if p.allow_bear_dip else 0
+        bear_msg = (
+            f"熊市防御：{ALPHA_BENCHMARK_SYMBOL}({px:.1f})<EMA50({ema50:.1f})且均线空头，禁追高，仅狙击极值超跌"
+            if p.allow_bear_dip
+            else f"熊市盾牌：{ALPHA_BENCHMARK_SYMBOL}({px:.1f})<EMA50({ema50:.1f})且均线空头，空仓防守、绝不接下跌飞刀"
+        )
         return MarketRegime(
             state="BEAR_CRASH", bench_price=px, ema20=ema20, ema50=ema50, ret20=ret20, ret63=ret63,
-            max_positions=p.bear_max_positions, target_weight=p.bear_target_weight,
-            reason=f"熊市防御：{ALPHA_BENCHMARK_SYMBOL}({px:.1f})<EMA50({ema50:.1f})且均线空头，禁追高，仅狙击极值超跌",
+            max_positions=eff_bear_pos, target_weight=p.bear_target_weight,
+            reason=bear_msg,
         )
     if px >= ema50 and ema20 >= ema50:
         return MarketRegime(
@@ -198,8 +226,11 @@ def compute_stock_snapshot(
     *,
     live_price: float | None = None,
     intraday_open: float | None = None,
+    params: AlphaParams | None = None,
+    ml_bonus: float = 0.0,
 ) -> StockSnapshot | None:
     """严格因果计算单只美股的技术指标、入场模式（抄底反转 / 强趋势龙头 / 观望）与 0–100 综合分。"""
+    p = params or AlphaParams()
     bars = [b for b in closed_bars if b.close > 0 and b.high >= b.low > 0]
     if len(bars) < 52:
         return None
@@ -256,11 +287,12 @@ def compute_stock_snapshot(
     score = 40.0 + float(np.clip(rs20 * 80.0, -25.0, 25.0))
     reason = f"观望 RS20={rs20:+.1%} RSI5={rsi5:.0f} Z20={z20:+.2f}"
 
-    # 模式 A：极值超跌 + 右侧止跌反转（低点吸筹）
+    # 模式 A：极值超跌 + 右侧止跌反转（V2 在熊市默认关闭接飞刀通道；V1 可通过 allow_bear_dip=True 启用对照）
     is_bear = regime.state == "BEAR_CRASH"
+    allow_dip = (not is_bear) or p.allow_bear_dip
     oversold = (rsi2 <= 10.0 and z20 <= -1.9) if is_bear else (rsi2 <= 18.0 or rsi5 <= 28.0 or z20 <= -1.55)
     not_broken = (px >= 0.72 * ema50) if is_bear else (px >= 0.85 * ema50)
-    if oversold and not_broken and right_side_ok:
+    if allow_dip and oversold and not_broken and right_side_ok:
         entry_mode = "DIP_REVERSAL"
         score = (
             64.0
@@ -296,6 +328,11 @@ def compute_stock_snapshot(
         elif rsi5 >= 83.0 or dist_ema20 > 0.22:
             reason = f"高位过热观望：RSI5={rsi5:.0f} 偏离EMA20={dist_ema20:+.1%}"
 
+    if math.isfinite(ml_bonus) and abs(ml_bonus) > 1e-9:
+        score = float(np.clip(score + float(ml_bonus), 0.0, 100.0))
+        if abs(ml_bonus) >= 0.5:
+            reason = f"{reason} ML{ml_bonus:+.1f}"
+
     return StockSnapshot(
         symbol=symbol.upper(),
         price=round(px, 4),
@@ -322,6 +359,73 @@ def compute_stock_snapshot(
         score=round(score, 1),
         reason=reason,
     )
+
+
+def compute_intraday_microstructure(
+    minute_bars: Sequence[Bar],
+    live_price: float | None = None,
+) -> IntradayMicrostructure | None:
+    """从最近一个美东交易日的已收盘 1 分钟 K 线提取实时 VWAP 与盘中量价承接/出货特征。"""
+    from quant_system.calendar import ET
+
+    valid = [b for b in minute_bars if b.close > 0 and b.high >= b.low > 0]
+    if len(valid) < 5:
+        return None
+    latest_day = max(b.timestamp.astimezone(ET).date() for b in valid)
+    day_bars = sorted(
+        (b for b in valid if b.timestamp.astimezone(ET).date() == latest_day),
+        key=lambda b: b.timestamp,
+    )
+    if len(day_bars) < 5:
+        return None
+
+    tot_vol = sum(max(0.0, float(b.volume)) for b in day_bars)
+    if tot_vol > 0.0:
+        vwap = sum(((b.high + b.low + b.close) / 3.0) * max(0.0, float(b.volume)) for b in day_bars) / tot_vol
+    else:
+        vwap = float(np.mean([float(b.close) for b in day_bars]))
+    if not (math.isfinite(vwap) and vwap > 0.0):
+        return None
+
+    eff_px = float(live_price) if (live_price is not None and math.isfinite(live_price) and live_price > 0.0) else float(day_bars[-1].close)
+    session_high = max(max(float(b.high) for b in day_bars), eff_px)
+    session_low = min(min(float(b.low) for b in day_bars), eff_px)
+    if len(day_bars) >= 6:
+        recent_v = float(np.mean([max(0.0, float(b.volume)) for b in day_bars[-3:]]))
+        earlier_v = float(np.mean([max(0.0, float(b.volume)) for b in day_bars[:-3]]))
+        recent_vol_ratio = recent_v / max(earlier_v, 1.0)
+    else:
+        recent_vol_ratio = 1.0
+
+    return IntradayMicrostructure(
+        session_date=latest_day.isoformat(),
+        vwap=round(vwap, 4),
+        session_high=round(session_high, 4),
+        session_low=round(session_low, 4),
+        recent_vol_ratio=round(recent_vol_ratio, 3),
+        dist_vwap=round(eff_px / vwap - 1.0, 5),
+        peak_above_vwap=round(session_high / vwap - 1.0, 5),
+        pullback_from_high=round(max(0.0, 1.0 - eff_px / max(session_high, 1e-6)), 5),
+        bounce_from_low=round(max(0.0, eff_px / max(session_low, 1e-6) - 1.0), 5),
+        n_bars=len(day_bars),
+    )
+
+
+def compute_target_weight(
+    base_weight: float,
+    vol20_ann: float,
+    *,
+    vol_size_mult: float = 1.0,
+    params: AlphaParams | None = None,
+) -> float:
+    """波动率自适应仓位权重 + 期权恐慌缩放；始终受限于单标的上界 max_slot_weight (<=33%)。"""
+    p = params or AlphaParams()
+    eff_vol = max(
+        float(vol20_ann) if (math.isfinite(vol20_ann) and vol20_ann > 0.0) else p.vol_target_ref,
+        p.vol_min_floor,
+    )
+    raw = float(base_weight) * (p.vol_target_ref / eff_vol) * float(vol_size_mult)
+    return round(min(p.max_slot_weight, max(p.min_slot_weight, raw)), 4)
 
 
 def compute_stop_levels(
@@ -362,8 +466,9 @@ def evaluate_position_exit(
     regime: MarketRegime,
     ai_light: str = "green",
     params: AlphaParams | None = None,
+    micro: IntradayMicrostructure | None = None,
 ) -> ExitDecision:
-    """五重主动逃顶与风控出场判定（出场永远优先，绝不被 AI 红灯拦卖）。"""
+    """六重主动逃顶与风控出场判定（出场永远优先，绝不被 AI 红灯拦卖）。"""
     p = params or AlphaParams()
     atr_val = snap.atr14 if snap is not None else entry_price * 0.03
     hard_stop, trailing_stop = compute_stop_levels(entry_price, high_water_mark, atr_val, params=p)
@@ -408,6 +513,24 @@ def evaluate_position_exit(
                 f"高位动能衰竭逃顶：RSI5={snap.rsi5:.0f} 浮盈 {cur_gain:+.1%} 跌破短期均线/回落，锁定收益",
                 False, hard_stop, trailing_stop,
             )
+
+    # 4b. 盘中冲高放量跌破分时均价 (VWAP) 主动逃顶（跌前先抛）
+    if (
+        micro is not None
+        and cur_gain >= 0.10
+        and micro.peak_above_vwap >= 0.025
+        and micro.recent_vol_ratio >= 1.8
+        and bid_price < micro.vwap
+        and micro.pullback_from_high >= 0.025
+    ):
+        return ExitDecision(
+            True, "INTRADAY_VWAP_TOP",
+            (
+                f"盘中冲高跌破VWAP放量逃顶：浮盈 {cur_gain:+.1%}，"
+                f"跌破分时均价 ${micro.vwap:.2f} 且自日高回落 {micro.pullback_from_high:.1%}（量比 {micro.recent_vol_ratio:.1f}）"
+            ),
+            False, hard_stop, trailing_stop,
+        )
 
     # 5. 趋势破位快切（不扛主跌浪）
     if snap is not None and bid_price < snap.ema20 and snap.ret5 <= -0.045 and snap.rs20 < -0.02:

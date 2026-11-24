@@ -14,6 +14,7 @@ from quant_system.engine.journal import Journal
 from quant_system.engine.paper_validation import paper_progress
 from quant_system.engine.runner import disable_kill_switch, enable_kill_switch, is_kill_switch_active
 from quant_system.paths import (
+    EVOLUTION_REPORT_PATH,
     H19_WATCHLIST_PATH,
     KILL_SWITCH_PATH,
     LIVE_LEDGER_PATH,
@@ -122,6 +123,7 @@ def build_status_payload(
     risk_radar_path: Path | None = None,
     h19_watchlist_path: Path | None = None,
     options_snapshots_dir: Path | None = None,
+    evolution_report_path: Path | None = None,
 ) -> dict:
     journal = Journal(logs_dir or LOGS_DIR)
     return {
@@ -139,6 +141,7 @@ def build_status_payload(
         "risk_radar": _read_json(Path(risk_radar_path or RISK_RADAR_PATH)),
         "h19_watchlist": _read_json(Path(h19_watchlist_path or H19_WATCHLIST_PATH)),
         "options_snapshots": _latest_options_summary(Path(options_snapshots_dir or OPTIONS_SNAPSHOTS_DIR)),
+        "evolution_report": _read_json(Path(evolution_report_path or EVOLUTION_REPORT_PATH)),
         "symbol_names": SYMBOL_NAMES_CN,
     }
 
@@ -172,6 +175,7 @@ class DashboardServer(ThreadingHTTPServer):
         risk_radar_path: Path | None = None,
         h19_watchlist_path: Path | None = None,
         options_snapshots_dir: Path | None = None,
+        evolution_report_path: Path | None = None,
         radar_refresher=None,
     ) -> None:
         self.csrf_token = secrets.token_urlsafe(24)
@@ -184,6 +188,7 @@ class DashboardServer(ThreadingHTTPServer):
         self.risk_radar_path = Path(risk_radar_path or RISK_RADAR_PATH)
         self.h19_watchlist_path = Path(h19_watchlist_path or H19_WATCHLIST_PATH)
         self.options_snapshots_dir = Path(options_snapshots_dir or OPTIONS_SNAPSHOTS_DIR)
+        self.evolution_report_path = Path(evolution_report_path or EVOLUTION_REPORT_PATH)
         self.radar_refresher = radar_refresher
         super().__init__(server_address, _Handler)
 
@@ -244,6 +249,7 @@ class _Handler(BaseHTTPRequestHandler):
                     risk_radar_path=srv.risk_radar_path,
                     h19_watchlist_path=srv.h19_watchlist_path,
                     options_snapshots_dir=srv.options_snapshots_dir,
+                    evolution_report_path=srv.evolution_report_path,
                 )
                 self._send_json(payload, 200)
             except Exception as err:  # noqa: BLE001

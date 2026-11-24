@@ -901,6 +901,14 @@
       </div>
     </div>
 
+    <div class="card" style="margin-top:16px;">
+      <div class="card-head">
+        <h3>模型复盘与盈亏归因 <span class="sec-sub" style="font-weight:500;">FIFO 闭环统计 · 绝不盘中无监督乱改参</span></h3>
+        <span id="evoMeta" class="pill pill-mute">待复盘</span>
+      </div>
+      <div id="evoBox" class="empty">尚未生成复盘报告：可双击 模型复盘与进化报告.bat 生成闭环胜率与盈亏归因。</div>
+    </div>
+
     <!-- 四、系统运行事件 -->
     <div class="sec-bar">
       <div class="sec-heading">
@@ -924,7 +932,7 @@
 const CSRF = document.querySelector('meta[name="aiq-csrf"]').getAttribute('content');
 
 const STRATEGY_NAMES = {
-  alpha_stock_swing: '高弹性美股 20 股波段择时（激进进攻 · 3 槽狙击）',
+  alpha_stock_swing: '高弹性美股 20 股波段择时 V2（无飞刀 · 波动率控仓 · 期权盾牌 · 分钟VWAP · ML影子观察）',
   core_index: '核心指数 SPY/QQQ 各 50%',
   causal_leader_80_20: '因果龙头 80/20 SPY/QQQ+SHY（前向观察）',
   ml_etf_allocator: 'ML ETF 元配置器（未验收）',
@@ -1341,6 +1349,61 @@ function renderOptionsSnapshots(opt) {
   box.innerHTML = html;
 }
 
+function renderEvolutionReport(evo) {
+  const metaEl = document.getElementById('evoMeta');
+  const box = document.getElementById('evoBox');
+  if (!evo || typeof evo !== 'object') {
+    metaEl.className = 'pill pill-mute';
+    metaEl.textContent = '未生成';
+    box.innerHTML = '<div class="empty">尚未生成复盘报告：可双击 模型复盘与进化报告.bat 生成闭环胜率与盈亏归因。</div>';
+    return;
+  }
+  const nClosed = Number(evo.n_closed_trades || 0);
+  const pf = Number(evo.profit_factor || 0);
+  const wr = Number(evo.win_rate || 0) * 100;
+  metaEl.className = 'pill ' + (nClosed === 0 ? 'pill-mute' : (pf >= 1.3 ? 'pill-gain' : 'pill-warn'));
+  metaEl.textContent = nClosed > 0 ? `${nClosed} 笔闭环 · 胜率 ${wr.toFixed(1)}% · PF ${pf.toFixed(2)}` : `${evo.open_positions || 0} 持仓 · 0 笔闭环`;
+
+  let html = '';
+  if (nClosed > 0) {
+    const expPct = Number(evo.expectancy_pct || 0);
+    const rpnl = Number(evo.realized_pnl_usd || 0);
+    html += `<div class="held-strip">已实现净盈亏 <b class="${pnlClass(rpnl)}">${fmtSignedUsd(rpnl)}</b> &nbsp;·&nbsp; 单笔期望 <b class="${pnlClass(expPct)}">${expPct >= 0 ? '+' : ''}${expPct.toFixed(2)}%</b> &nbsp;·&nbsp; 平均持仓 <b>${fmtNum(evo.avg_hold_hours, 1)}h</b></div>`;
+    const rows = [];
+    for (const [k, v] of Object.entries(evo.by_entry_mode || {})) {
+      rows.push({ kind: '入场形态', name: k, ...v });
+    }
+    for (const [k, v] of Object.entries(evo.by_exit_type || {})) {
+      rows.push({ kind: '出场类型', name: k, ...v });
+    }
+    if (rows.length > 0) {
+      html += '<div class="table-scroll"><table><thead><tr><th>维度</th><th>分类</th><th class="num">笔数</th><th class="num">胜率</th><th class="num">均收益</th><th class="num">净盈亏</th></tr></thead><tbody>';
+      for (const r of rows) {
+        const net = Number(r.total_pnl_usd || 0);
+        const avgR = Number(r.avg_return_pct || 0);
+        html += `<tr>
+          <td><span class="pill pill-mute">${escapeHtml(r.kind)}</span></td>
+          <td style="font-weight:600">${escapeHtml(r.name)}</td>
+          <td class="num">${escapeHtml(r.trades)}</td>
+          <td class="num">${(Number(r.win_rate || 0) * 100).toFixed(1)}%</td>
+          <td class="num ${pnlClass(avgR)}">${avgR >= 0 ? '+' : ''}${avgR.toFixed(2)}%</td>
+          <td class="num ${pnlClass(net)}" style="font-weight:600">${fmtSignedUsd(net)}</td>
+        </tr>`;
+      }
+      html += '</tbody></table></div>';
+    }
+  }
+  const diags = evo.diagnostics || [];
+  const recs = evo.recommendations || [];
+  if (diags.length || recs.length) {
+    html += '<div class="card-foot">';
+    for (const txt of diags) html += `<div>• ${escapeHtml(txt)}</div>`;
+    for (const txt of recs) html += `<div style="color:var(--ink)">→ ${escapeHtml(txt)}</div>`;
+    html += '</div>';
+  }
+  box.innerHTML = html || '<div class="empty">暂无闭环交易复盘数据</div>';
+}
+
 function renderEvents(rawEvents) {
   const box = document.getElementById('eventsBox');
   const rev = rawEvents.slice().reverse();
@@ -1404,7 +1467,7 @@ async function refresh() {
     const regimeMap = {
       BULL_OFFENSE: '<span class="pill pill-gain">牛市全攻 · 3槽</span>',
       CAUTIOUS: '<span class="pill pill-warn">震荡精选</span>',
-      BEAR_CRASH: '<span class="pill pill-loss">熊市盾牌 · 仅抄极值底</span>',
+      BEAR_CRASH: '<span class="pill pill-loss">熊市盾牌 · 空仓避飞刀</span>',
     };
     const regimePill = regimeMap[regimeVal] ? (' ' + regimeMap[regimeVal]) : '';
     document.getElementById('modeBadge').innerHTML = `<span class="pill ${s.mode ? 'pill-info' : 'pill-mute'}">${escapeHtml(modeName)}</span> ${sess}${regimePill}`;
@@ -1416,11 +1479,29 @@ async function refresh() {
     const llmErr = (s.llm || {}).last_error;
     const spent = typeof usage.spent_usd === 'number' ? '$' + usage.spent_usd.toFixed(3) : '$0.000';
     const cap = typeof usage.cap_usd === 'number' ? '$' + usage.cap_usd.toFixed(0) : '$10';
+    const vs = s.vol_signal || {};
+    let volPill = '';
+    if (vs && vs.panic_level) {
+      const vCls = vs.panic_level === 'BACKWARDATION' ? 'pill-loss' : (vs.panic_level === 'ELEVATED' ? 'pill-warn' : 'pill-gain');
+      const multTxt = typeof vs.size_multiplier === 'number' ? vs.size_multiplier.toFixed(2) : '0.78';
+      const vLabel = vs.panic_level === 'BACKWARDATION' ? `恐慌倒挂 · ×${multTxt}仓位` : (vs.panic_level === 'ELEVATED' ? '波动升温' : '期限结构平静');
+      const ratioTxt = typeof vs.term_ratio === 'number' ? (' ' + vs.term_ratio.toFixed(2)) : '';
+      volPill = `<span class="sys-item">VIX/期权 <span class="pill ${vCls}">${vLabel}${escapeHtml(ratioTxt)}</span></span>`;
+    }
+    const mlm = s.ml_model || {};
+    let mlPill = '';
+    if (mlm && typeof mlm.fitted === 'boolean') {
+      const mCls = mlm.fitted ? 'pill-info' : 'pill-mute';
+      const mTxt = mlm.fitted ? `Ridge 影子观察 · ${mlm.n_samples || 0}样本 (IC ${Number(mlm.train_ic || 0).toFixed(3)})` : '影子样本热身中';
+      mlPill = `<span class="sys-item">ML 因果模型 <span class="pill ${mCls}">${escapeHtml(mTxt)}</span></span>`;
+    }
     document.getElementById('sysBar').innerHTML = `
       <div class="sys-group">
         <span class="sys-item">嘉信授权 ${sys.schwab_ready ? '<span class="pill pill-gain">已就绪</span>' : '<span class="pill pill-loss">未授权</span>'}</span>
         <span class="sys-item">DeepSeek ${sys.deepseek_configured ? '<span class="pill pill-gain">已配置</span>' : '<span class="pill pill-loss">未配置</span>'}</span>
         <span class="sys-item">AI 预算 <b>${escapeHtml(spent)}</b> / ${escapeHtml(cap)} ${llmErr ? '<span class="pill pill-warn">' + escapeHtml(llmErr) + '</span>' : ''}</span>
+        ${volPill}
+        ${mlPill}
       </div>
       <div class="sys-group">
         <span class="sys-item">${si.session_open
@@ -1555,8 +1636,12 @@ async function refresh() {
         const actCls = act === 'BUY' ? 'pill-gain' : (act === 'SELL' ? 'pill-loss' : 'pill-mute');
         const mTag = modeLabels[sg.entry_mode] || '';
         const mCls = sg.entry_mode === 'DIP_REVERSAL' ? 'pill-info' : (sg.entry_mode === 'TREND_LEADER' ? 'pill-gain' : (sg.entry_mode === 'HOLDING' ? 'pill-warn' : 'pill-mute'));
+        const mlShadow = typeof sg.ml_shadow_bonus === 'number' ? sg.ml_shadow_bonus : sg.ml_bonus;
+        const mlBonus = (typeof mlShadow === 'number' && Math.abs(mlShadow) >= 0.5)
+          ? ` <span class="pill pill-mute" style="padding:1px 5px;font-size:10px;" title="影子观察值，不改写实盘排序总分">ML影${mlShadow >= 0 ? '+' : ''}${mlShadow.toFixed(1)}</span>`
+          : '';
         const scoreCell = hasScores
-          ? `<td class="num" style="font-weight:700;color:${(sg.score || 0) >= 65 ? 'var(--gain)' : 'var(--ink-2)'}">${typeof sg.score === 'number' ? sg.score.toFixed(1) : '-'}</td><td>${mTag ? '<span class="pill ' + mCls + '">' + mTag + '</span>' : '-'}</td>`
+          ? `<td class="num" style="font-weight:700;color:${(sg.score || 0) >= 65 ? 'var(--gain)' : 'var(--ink-2)'}">${typeof sg.score === 'number' ? sg.score.toFixed(1) : '-'}${mlBonus}</td><td>${mTag ? '<span class="pill ' + mCls + '">' + mTag + '</span>' : '-'}</td>`
           : '';
         sigHtml += `<tr>
           <td>${symHtml(sym)}</td>
@@ -1573,6 +1658,7 @@ async function refresh() {
     renderRiskRadar(d.risk_radar);
     renderH19Watchlist(d.h19_watchlist, d.risk_radar);
     renderOptionsSnapshots(d.options_snapshots);
+    renderEvolutionReport(d.evolution_report);
     renderEvents(d.events || []);
   } catch (err) {
     document.getElementById('updatedAt').textContent = '连接失败：' + err;
