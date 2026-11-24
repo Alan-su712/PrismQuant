@@ -118,9 +118,12 @@ def check_order(
     quote = intent.quote
     if (
         quote is None
+        or not isinstance(quote.bid, (int, float))
+        or isinstance(quote.bid, bool)
+        or not isinstance(quote.ask, (int, float))
+        or isinstance(quote.ask, bool)
         or not math.isfinite(quote.bid)
         or not math.isfinite(quote.ask)
-        or not math.isfinite(quote.last)
         or quote.bid <= 0
         or quote.ask <= 0
         or quote.ask < quote.bid
@@ -139,18 +142,27 @@ def check_order(
     if not math.isfinite(mid) or mid <= 0:
         return Rejected(sym, side, f"{sym} 中间价无效")
 
-    if quote.last > 0 and settings.max_quote_last_mid_conflict_pct > 0:
-        conflict_pct = abs(quote.last - mid) / mid * 100.0
-        if conflict_pct > settings.max_quote_last_mid_conflict_pct:
-            return Rejected(
-                sym,
-                side,
-                f"{sym} 盘口中间价与最新价严重冲突 ({conflict_pct:.2f}%)，疑似脏价",
-            )
-
     if side == "BUY":
+        # 仅对开新仓 (BUY) 启用 last 脏价/盘口冲突与参考价跳变拦截；保护性平仓 (SELL) 绝不被滞后 last 成交价阻拦
+        if (
+            not isinstance(quote.last, (int, float))
+            or isinstance(quote.last, bool)
+            or not math.isfinite(quote.last)
+        ):
+            return Rejected(sym, side, f"{sym} 最新价无效，禁止开新仓")
+
+        if quote.last > 0 and settings.max_quote_last_mid_conflict_pct > 0:
+            conflict_pct = abs(quote.last - mid) / mid * 100.0
+            if conflict_pct > settings.max_quote_last_mid_conflict_pct:
+                return Rejected(
+                    sym,
+                    side,
+                    f"{sym} 盘口中间价与最新价严重冲突 ({conflict_pct:.2f}%)，疑似脏价，禁止开新仓",
+                )
+
         if (
             intent.reference_price is not None
+            and not isinstance(intent.reference_price, bool)
             and math.isfinite(intent.reference_price)
             and intent.reference_price > 0
             and settings.max_price_jump_pct > 0

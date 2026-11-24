@@ -188,6 +188,11 @@ class CounterfactualShadowLedgerAllocator:
                 self.discounted_log_wealth[p] += math.log1p(-t_cost)
             self.prev_weights[p] = new_w
 
+        # 若当前步已有 nav_history 快照，同步扣完换手费后的净值以保证 nav 与历史轨迹末点一致
+        if self.nav_history and self.nav_history[-1].get("step") == self.n_steps:
+            for p in self.policies:
+                self.nav_history[-1][p] = round(float(self.nav[p]), 6)
+
         return self._recompute_posterior()
 
     def step_shadow_ledgers(
@@ -301,11 +306,27 @@ class CounterfactualShadowLedgerAllocator:
         if isinstance(raw_hist, list):
             parsed_hist: list[dict[str, float | int]] = []
             for row in raw_hist[-obj._max_history_len :]:
-                if isinstance(row, Mapping):
-                    item: dict[str, float | int] = {"step": int(row.get("step", len(parsed_hist) + 1))}
-                    for p in pols:
-                        if p in row:
-                            item[p] = round(float(row[p]), 6)
+                if not isinstance(row, Mapping):
+                    continue
+                raw_step = row.get("step")
+                try:
+                    step_num = int(raw_step) if raw_step is not None and not isinstance(raw_step, bool) else (len(parsed_hist) + 1)
+                except (TypeError, ValueError):
+                    step_num = len(parsed_hist) + 1
+                item: dict[str, float | int] = {"step": step_num}
+                valid_entry = False
+                for p in pols:
+                    raw_v = row.get(p)
+                    if raw_v is None or isinstance(raw_v, bool):
+                        continue
+                    try:
+                        fv = float(raw_v)
+                    except (TypeError, ValueError):
+                        continue
+                    if math.isfinite(fv) and fv > 0.0:
+                        item[p] = round(fv, 6)
+                        valid_entry = True
+                if valid_entry:
                     parsed_hist.append(item)
             obj.nav_history = parsed_hist
         return obj

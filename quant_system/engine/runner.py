@@ -431,6 +431,7 @@ class TradingRunner:
                             desired_quantity=intent.desired_quantity,
                             reason=intent.reason,
                             sell_quantity=intent.sell_quantity,
+                            reference_price=intent.reference_price,
                         )
                     self._execute_intent(intent, risk_state, now, stopped_out=False)
                     risk_state = self._refresh_risk_state(now, kill_active, llm_fresh, llm_lights, quotes=quotes)
