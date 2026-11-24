@@ -1,4 +1,4 @@
-"""7 天模拟盘运行验收：日历日数、交易日数、零崩溃、账本成交复算、每日心跳。"""
+"""3 个月（90 日历天 / 60 交易日）模拟盘运行验收：日历日数、交易日数、零崩溃、账本成交复算、交易日心跳。"""
 
 from __future__ import annotations
 
@@ -11,13 +11,16 @@ from pathlib import Path
 from quant_system.calendar import ET, is_trading_day
 from quant_system.paths import LOGS_DIR, PAPER_LEDGER_PATH, PAPER_VALIDATION_PATH
 
+DEFAULT_MIN_CALENDAR_DAYS: int = 90
+DEFAULT_MIN_TRADING_DAYS: int = 60
+
 
 def paper_progress(
     *,
     logs_dir: Path | None = None,
     ledger_path: Path | None = None,
-    min_calendar_days: int = 7,
-    min_trading_days: int = 5,
+    min_calendar_days: int = DEFAULT_MIN_CALENDAR_DAYS,
+    min_trading_days: int = DEFAULT_MIN_TRADING_DAYS,
 ) -> dict:
     """只读检查模拟盘进度：绝不写入 paper_validation.json。"""
     logs_root = Path(logs_dir or LOGS_DIR)
@@ -80,11 +83,12 @@ def paper_progress(
         cur = first_day
         missing_hb: list[str] = []
         while cur <= last_day:
-            if cur not in heartbeat_days:
+            # 3 个月长周期核验聚焦美股交易日心跳连续性（周末休市关机/重启不误伤，盘中交易日缺席仍严格拦截）
+            if is_trading_day(cur) and cur not in heartbeat_days:
                 missing_hb.append(cur.isoformat())
             cur += timedelta(days=1)
         if missing_hb:
-            reasons.append(f"以下日期缺少运行心跳：{', '.join(missing_hb[:5])}")
+            reasons.append(f"以下美股交易日缺少运行心跳：{', '.join(missing_hb[:5])}")
 
     # 复算模拟盘账本现金与持仓是否与 fills 一致
     if not ledger_file.is_file():
@@ -143,10 +147,10 @@ def validate_paper(
     logs_dir: Path | None = None,
     ledger_path: Path | None = None,
     output_path: Path | None = None,
-    min_calendar_days: int = 7,
-    min_trading_days: int = 5,
+    min_calendar_days: int = DEFAULT_MIN_CALENDAR_DAYS,
+    min_trading_days: int = DEFAULT_MIN_TRADING_DAYS,
 ) -> dict:
-    """校验模拟盘是否已满足至少 7 个日历日、5 个交易日且账本/日志一致，并保存结论。"""
+    """校验模拟盘是否已满足至少 3 个月（90 个日历日、60 个交易日）且账本/日志一致，并保存结论。"""
     out_file = Path(output_path or PAPER_VALIDATION_PATH)
     prog = paper_progress(
         logs_dir=logs_dir, ledger_path=ledger_path,

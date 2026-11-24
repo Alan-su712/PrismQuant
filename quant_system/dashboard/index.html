@@ -1196,8 +1196,8 @@
       </div>
 
       <div class="card kpi-card accent-teal">
-        <div class="kpi-top"><span>7 天模拟验收进度</span><span id="valBadge"></span></div>
-        <div class="kpi-num" style="font-size:18px;" id="valNums">日历 0/7 天 · 交易日 0/5 天</div>
+        <div class="kpi-top"><span>3 个月模拟验收进度</span><span id="valBadge"></span></div>
+        <div class="kpi-num" style="font-size:18px;" id="valNums">日历 0/90 天 · 交易日 0/60 天</div>
         <div class="prog"><i id="valProgBar" style="width:0%"></i></div>
       </div>
     </section>
@@ -2632,8 +2632,8 @@ async function refresh() {
 
     const val = d.paper_validation || {};
     const pg = d.paper_progress || {};
-    const cDay = Number(pg.calendar_days ?? 0), cMin = Number(pg.min_calendar_days ?? 7);
-    const tDay = Number(pg.trading_days ?? 0), tMin = Number(pg.min_trading_days ?? 5);
+    const cDay = Number(pg.calendar_days ?? 0), cMin = Number(pg.min_calendar_days ?? 90);
+    const tDay = Number(pg.trading_days ?? 0), tMin = Number(pg.min_trading_days ?? 60);
     document.getElementById('valBadge').innerHTML = val.pass
       ? '<span class="pill pill-gain">已达标</span>'
       : '<span class="pill pill-warn">验收中</span>';

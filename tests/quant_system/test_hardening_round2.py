@@ -265,7 +265,8 @@ def test_dashboard_status_has_progress_and_system(tmp_path):
         html = urllib.request.urlopen(base + "/").read().decode("utf-8")
         assert "sysBar" in html and srv.csrf_token in html
         data = json.loads(urllib.request.urlopen(base + "/api/status").read().decode("utf-8"))
-        assert data["paper_progress"]["min_calendar_days"] == 7
+        assert data["paper_progress"]["min_calendar_days"] == 90
+        assert data["paper_progress"]["min_trading_days"] == 60
         assert {"schwab_ready", "deepseek_configured", "session_info"} <= set(data["system"])
     finally:
         srv.shutdown()
