@@ -24,6 +24,11 @@ from quant_system.config import (
 from quant_system.data.bars import Bar, BarStore, filter_closed_daily_bars
 from quant_system.engine.journal import Journal, sanitize_text
 from quant_system.llm.risk_filter import LLMRiskFilter
+from quant_system.options.live_vol_signal import (
+    LiveVolMonitor,
+    compute_vol_signal,
+    vol_signal_to_dict,
+)
 from quant_system.paths import (
     ALPHA_STATE_PATH,
     KILL_SWITCH_PATH,
@@ -34,11 +39,19 @@ from quant_system.paths import (
     SWING_STATE_PATH,
 )
 from quant_system.risk.gate import Approved, OrderIntent, Rejected, RiskState, check_order
+from quant_system.strategy.alpha_ml_scorer import (
+    MLModelState,
+    fit_causal_ridge_from_bars,
+    predict_ml_score_bonus,
+)
 from quant_system.strategy.alpha_stock_swing import (
     ALPHA_BENCHMARK_SYMBOL,
     AlphaParams,
+    IntradayMicrostructure,
+    compute_intraday_microstructure,
     compute_stock_snapshot,
     compute_stop_levels,
+    compute_target_weight,
     evaluate_market_regime,
     evaluate_position_exit,
     rank_alpha_candidates,
@@ -160,6 +173,7 @@ class TradingRunner:
         clock: Callable[[], datetime] | None = None,
         swing_state_path: Path | None = None,
         alpha_state_path: Path | None = None,
+        vol_monitor: LiveVolMonitor | None = None,
     ) -> None:
         if mode not in {"paper", "live"}:
             raise ValueError(f"未知模式：{mode}")
@@ -181,9 +195,14 @@ class TradingRunner:
         self._last_signals: dict[str, dict] = {}
         self.swing_state_path = Path(swing_state_path or SWING_STATE_PATH)
         self.alpha_state_path = Path(alpha_state_path or ALPHA_STATE_PATH)
+        self._vol_monitor = vol_monitor
         self._daily_bars_cache: dict[tuple[str, str], list[Bar]] = {}
         self._target_cache: dict[str, dict[str, float]] = {}
         self._cache_day: str | None = None
+        self._ml_model_day: str | None = None
+        self._ml_model: MLModelState | None = None
+        self._last_vol_signal: dict = {}
+        self._last_ml_info: dict = {}
 
     def run_cycle(self, *, force_active: bool = False) -> dict:
         now = self._clock()
@@ -431,16 +450,61 @@ class TradingRunner:
         llm_lights: dict[str, str],
         llm_fresh: bool = True,
     ) -> tuple[list[tuple[OrderIntent, bool]], list[tuple[float, OrderIntent]], dict[str, dict]]:
-        """高弹性美股 20 股波段择时主逻辑：每 60 秒实时追踪止盈逃顶 + 全天动态捕捉抄底反转与强趋势龙头。"""
+        """高弹性美股 20 股波段择时 V2 主逻辑：实时波动率盾牌 + 波动率自适应控仓 + 分钟级 VWAP 微结构 + 因果 Ridge ML 影子观察。"""
         s = self.settings
         params = AlphaParams(max_positions=s.max_positions)
         et_now = now.astimezone(ET)
         today_et = et_now.strftime("%Y-%m-%d")
 
         spec = STRATEGY_REGISTRY.get(s.strategy_mode)
-        history_days = spec.history_days if spec and spec.history_days > 0 else 180
+        history_days = spec.history_days if spec and spec.history_days > 0 else 760
         all_syms = list(dict.fromkeys((*s.universe, ALPHA_BENCHMARK_SYMBOL)))
         bars_map = self._load_daily_bars_cached(all_syms, now, today_et, history_days)
+
+        # V2.1 波动率与期权期限结构风控盾牌
+        if self._vol_monitor is None:
+            self._vol_monitor = LiveVolMonitor(allow_network=(type(self.market).__name__ == "SchwabClient"))
+        vol_sig = compute_vol_signal(None, None, None, as_of=today_et, source="default")
+        try:
+            vol_sig = self._vol_monitor.get_signal(now)
+        except Exception:  # noqa: BLE001
+            pass
+        self._last_vol_signal = vol_signal_to_dict(vol_sig)
+        eff_vix_ratio = float(vol_sig.term_ratio) if (vol_sig.term_ratio and vol_sig.term_ratio > 0) else 0.92
+
+        # V2.2 每日一次严格因果 Walk-Forward Ridge ML 拟合（仅使用 t + 10 < N 历史样本）
+        if self._ml_model_day != today_et and bars_map.get(ALPHA_BENCHMARK_SYMBOL):
+            self._ml_model_day = today_et
+            try:
+                vix_hist_map = self._vol_monitor.vix_ratio_by_day(today_et)
+            except Exception:  # noqa: BLE001
+                vix_hist_map = {}
+            try:
+                self._ml_model = fit_causal_ridge_from_bars(
+                    bars_map,
+                    s.universe,
+                    bench_symbol=ALPHA_BENCHMARK_SYMBOL,
+                    vix_ratio_by_day=vix_hist_map,
+                    as_of=now,
+                )
+            except Exception:  # noqa: BLE001
+                self._ml_model = None
+            if self._ml_model is not None:
+                self._last_ml_info = {
+                    "mode": "shadow",
+                    "fitted": bool(self._ml_model.fitted),
+                    "n_samples": int(self._ml_model.n_samples),
+                    "as_of_day": self._ml_model.as_of_day,
+                    "train_ic": float(self._ml_model.train_ic),
+                }
+            else:
+                self._last_ml_info = {
+                    "mode": "shadow",
+                    "fitted": False,
+                    "n_samples": 0,
+                    "as_of_day": today_et,
+                    "train_ic": 0.0,
+                }
 
         # 读取并更新持仓最高价水位线与日内开盘/高点
         state = self._read_alpha_state()
@@ -466,15 +530,32 @@ class TradingRunner:
         )
 
         snapshots = {}
+        ml_meta_by_sym: dict[str, tuple[float, float]] = {}
         for sym in s.universe:
             q = quotes.get(sym)
             live_px = q.mid if (q and q.mid > 0) else None
             intra_open = (day_meta.get(sym) or {}).get("open")
-            snap = compute_stock_snapshot(
-                sym, bars_map.get(sym) or [], regime, live_price=live_px, intraday_open=intra_open
+            base_snap = compute_stock_snapshot(
+                sym,
+                bars_map.get(sym) or [],
+                regime,
+                live_price=live_px,
+                intraday_open=intra_open,
+                params=params,
             )
-            if snap is not None:
-                snapshots[sym] = snap
+            if base_snap is None:
+                continue
+            ml_pred, ml_shadow_bonus = 0.0, 0.0
+            if self._ml_model is not None and self._ml_model.fitted:
+                ml_pred, ml_shadow_bonus = predict_ml_score_bonus(
+                    self._ml_model,
+                    base_snap,
+                    regime,
+                    vix_term_ratio=eff_vix_ratio,
+                )
+            # 样本外滚动实证表明短周期 Ridge 加减分会降低夏普，故仅作影子/观察记录，不改写活跃排序打分
+            snapshots[sym] = base_snap
+            ml_meta_by_sym[sym] = (ml_pred, ml_shadow_bonus)
 
         held = {sym: p for sym, p in positions.items() if p.quantity > 1e-6}
         open_sell = {o.symbol for o in open_orders if o.side == "SELL"}
@@ -498,6 +579,35 @@ class TradingRunner:
             else:
                 meta["high_water_mark"] = max(float(meta.get("high_water_mark") or pos.avg_price), pos.avg_price, cur_px)
 
+        cands_prelim = rank_alpha_candidates(
+            snapshots, held_symbols=set(held) | open_buy, stopped_out=stopped_out, llm_lights=llm_lights
+        )
+        # V2.3 轻量级 1 分钟盘中微结构分析（仅聚焦持仓 + 前 5 候选，最多 8 只，失败绝不阻断主循环）
+        micro_map: dict[str, IntradayMicrostructure] = {}
+        if hasattr(self.market, "minute_bars"):
+            focus_syms = list(dict.fromkeys([*held.keys(), *[c.symbol for c in cands_prelim[:5]]]))[:8]
+            session_open_dt = datetime(et_now.year, et_now.month, et_now.day, 9, 30, tzinfo=ET)
+            for sym in focus_syms:
+                try:
+                    existing_today = [
+                        b for b in self.bar_store.closed_bars(sym, now)
+                        if b.timestamp.astimezone(ET).date() == et_now.date()
+                    ]
+                    m_start = (now - timedelta(minutes=15)) if len(existing_today) >= 5 else session_open_dt
+                    if m_start > now:
+                        m_start = now - timedelta(minutes=15)
+                    mbars = self.market.minute_bars(sym, m_start, now)
+                    if mbars:
+                        self.bar_store.update(sym, mbars, now)
+                    closed_m = self.bar_store.closed_bars(sym, now)
+                    q = quotes.get(sym)
+                    live_px = q.mid if (q and q.mid > 0) else None
+                    micro = compute_intraday_microstructure(closed_m, live_px)
+                    if micro is not None:
+                        micro_map[sym] = micro
+                except Exception:  # noqa: BLE001
+                    continue
+
         exits: list[tuple[OrderIntent, bool]] = []
         entries: list[tuple[float, OrderIntent]] = []
         signals: dict[str, dict] = {}
@@ -512,6 +622,7 @@ class TradingRunner:
             day_hi = float((day_meta.get(sym) or {}).get("high") or hwm)
             bid_px = q.bid if (q and q.bid > 0) else (q.mid if q else pos.avg_price)
             ai_light = llm_lights.get(sym, "green")
+            micro = micro_map.get(sym)
 
             dec = evaluate_position_exit(
                 entry_price=pos.avg_price,
@@ -523,7 +634,9 @@ class TradingRunner:
                 regime=regime,
                 ai_light=ai_light,
                 params=params,
+                micro=micro,
             )
+            ml_pred, ml_shadow_bonus = ml_meta_by_sym.get(sym, (0.0, 0.0))
             signals[sym] = {
                 "action": "SELL" if dec.should_exit else "HOLD",
                 "score": snap.score if snap else 50.0,
@@ -531,12 +644,17 @@ class TradingRunner:
                 "reason": dec.reason if dec.should_exit else (
                     f"持仓追踪（高点 ${hwm:.2f}，止损 ${dec.hard_stop_price:.2f}"
                     + (f"，移动止盈 ${dec.trailing_stop_price:.2f}" if dec.trailing_stop_price else "")
+                    + (f"，VWAP ${micro.vwap:.2f}" if micro is not None else "")
                     + "）"
                 ),
                 "stop_price": dec.hard_stop_price,
                 "trailing_stop": dec.trailing_stop_price,
                 "high_water_mark": round(hwm, 2),
                 "regime": regime.state,
+                "ml_bonus": 0.0,
+                "ml_shadow_bonus": ml_shadow_bonus,
+                "ml_pred": ml_pred,
+                "vwap": micro.vwap if micro is not None else None,
             }
             if dec.should_exit and sym not in open_sell:
                 exiting_syms.add(sym)
@@ -556,22 +674,34 @@ class TradingRunner:
             if snap is None:
                 signals[sym] = {"action": "HOLD", "score": 0.0, "entry_mode": "WATCH", "reason": "日线数据不足", "regime": regime.state}
                 continue
+            ml_pred, ml_shadow_bonus = ml_meta_by_sym.get(sym, (0.0, 0.0))
+            micro = micro_map.get(sym)
             signals[sym] = {
                 "action": "HOLD",
                 "score": snap.score,
                 "entry_mode": snap.entry_mode,
                 "reason": snap.reason,
                 "regime": regime.state,
+                "ml_bonus": 0.0,
+                "ml_shadow_bonus": ml_shadow_bonus,
+                "ml_pred": ml_pred,
+                "vwap": micro.vwap if micro is not None else None,
             }
 
-        # 3. 强弱轮动换仓：若满仓且无待卖单，持有超过 3 天且跌出前 8 名的弱股被领先 >=20 分的新龙头替换
+        # 3. 强弱轮动换仓：若非熊市满仓且无待卖单，持有超过 3 天且跌出前 40%（至少第 8 名）的弱股被领先 >=20 分的新龙头替换
         ranked_all = sorted(snapshots.values(), key=lambda x: (-x.score, x.symbol))
         rank_of = {item.symbol: i + 1 for i, item in enumerate(ranked_all)}
-        cands = rank_alpha_candidates(
-            snapshots, held_symbols=set(held) | open_buy, stopped_out=stopped_out, llm_lights=llm_lights
-        )
+        rot_cutoff = max(params.rotate_rank_cutoff, int(round(len(ranked_all) * params.rotate_rank_pct)))
+        cands = cands_prelim
         pending_exit = bool(exiting_syms) or bool(open_sell)
-        if not pending_exit and len(held) >= regime.max_positions and cands and (not s.llm_required or llm_fresh):
+        if (
+            not pending_exit
+            and regime.state != "BEAR_CRASH"
+            and regime.max_positions > 0
+            and len(held) >= regime.max_positions
+            and cands
+            and (not s.llm_required or llm_fresh)
+        ):
             top_cand = cands[0]
             weakest_sym = None
             weakest_score = 999.0
@@ -584,7 +714,7 @@ class TradingRunner:
                     days_held = 0
                 snap_h = snapshots.get(sym)
                 sc_h = snap_h.score if snap_h else 50.0
-                if days_held >= params.min_hold_days_for_rotate and rank_of.get(sym, 99) > params.rotate_rank_cutoff:
+                if days_held >= params.min_hold_days_for_rotate and rank_of.get(sym, 99) > rot_cutoff:
                     if sc_h < weakest_score:
                         weakest_score = sc_h
                         weakest_sym = sym
@@ -598,9 +728,11 @@ class TradingRunner:
                 signals[weakest_sym]["action"] = "SELL"
                 signals[weakest_sym]["reason"] = reason_rot
                 pending_exit = True
-                self.journal.record("signal", {"symbol": weakest_sym, "action": "SELL", "reason": reason_rot}, now=now)
+                self.journal.record(
+                    "signal", {"symbol": weakest_sym, "action": "SELL", "exit_type": "ROTATE_OUT", "reason": reason_rot}, now=now
+                )
 
-        # 4. 入场狙击（先卖后买；有空槽且 LLM 新鲜时即刻择优买入）
+        # 4. 入场狙击（先卖后买；波动率自适应控仓 + 期限结构倒挂主动降仓 + 抄底需确认盘中 VWAP 企稳）
         slots_used = len(held) + len(open_buy - set(held))
         open_slots = max(0, regime.max_positions - slots_used)
         if not pending_exit and open_slots > 0 and cands and (not s.llm_required or llm_fresh):
@@ -619,20 +751,32 @@ class TradingRunner:
                 q = quotes.get(sym)
                 if q is None or q.ask <= 0:
                     continue
+                micro_c = micro_map.get(sym)
+                if cand.entry_mode == "DIP_REVERSAL" and micro_c is not None:
+                    if q.ask < micro_c.vwap * 0.995 and micro_c.bounce_from_low < 0.005:
+                        signals[sym]["reason"] = str(signals[sym].get("reason") or "") + "｜盘中仍破VWAP待企稳"
+                        continue
+                slot_w = compute_target_weight(
+                    regime.target_weight,
+                    cand.vol20_ann,
+                    vol_size_mult=vol_sig.size_multiplier,
+                    params=params,
+                )
                 size_mult = 0.5 if light == "yellow" else 1.0
                 cap = s.capital_usd * s.max_position_pct * size_mult
-                desired = min(equity * regime.target_weight * size_mult, cap, s.max_order_notional_usd, rem_cash)
+                desired = min(equity * slot_w * size_mult, cap, s.max_order_notional_usd, rem_cash)
                 desired = math.floor(desired * 100 + 1e-9) / 100
                 if desired < s.min_order_notional_usd:
                     continue
                 rem_cash -= desired
                 mode_cn = "抄底反转" if cand.entry_mode == "DIP_REVERSAL" else "强势龙头"
-                buy_reason = f"[{mode_cn} {cand.score:.0f}分] {cand.reason}"
+                buy_reason = f"[{mode_cn} {cand.score:.0f}分｜权重{slot_w:.0%}] {cand.reason}"
                 entries.append((
                     cand.score,
                     OrderIntent(symbol=sym, side="BUY", quote=q, desired_notional=desired, reason=buy_reason),
                 ))
                 hard_st, _ = compute_stop_levels(q.ask, q.ask, cand.atr14, params=params)
+                ml_pred, ml_shadow_bonus = ml_meta_by_sym.get(sym, (0.0, 0.0))
                 signals[sym] = {
                     "action": "BUY",
                     "score": cand.score,
@@ -641,6 +785,11 @@ class TradingRunner:
                     "stop_price": hard_st,
                     "trailing_stop": None,
                     "regime": regime.state,
+                    "ml_bonus": 0.0,
+                    "ml_shadow_bonus": ml_shadow_bonus,
+                    "ml_pred": ml_pred,
+                    "target_weight": slot_w,
+                    "vwap": micro_c.vwap if micro_c is not None else None,
                 }
                 pos_meta[sym] = {
                     "high_water_mark": q.ask,
@@ -653,7 +802,16 @@ class TradingRunner:
 
         _atomic_write_json(
             self.alpha_state_path,
-            {"day": today_et, "regime": regime.state, "regime_reason": regime.reason, "positions": pos_meta, "intraday": day_meta, "updated_at": now.isoformat()},
+            {
+                "day": today_et,
+                "regime": regime.state,
+                "regime_reason": regime.reason,
+                "positions": pos_meta,
+                "intraday": day_meta,
+                "vol_signal": self._last_vol_signal,
+                "ml_model": self._last_ml_info,
+                "updated_at": now.isoformat(),
+            },
         )
         return exits, entries, signals
 
@@ -900,6 +1058,8 @@ class TradingRunner:
             ],
             "signals": self._last_signals,
             "llm": self.risk_filter.snapshot(now),
+            "vol_signal": self._last_vol_signal or None,
+            "ml_model": self._last_ml_info or None,
         }
         _atomic_write_json(self.status_path, payload)
         return payload
@@ -1047,6 +1207,7 @@ def run(
         market_client=market,
         risk_filter=risk_filter,
         settings=cfg,
+        vol_monitor=LiveVolMonitor(allow_network=(not fake_data)),
     )
     try:
         while True:
