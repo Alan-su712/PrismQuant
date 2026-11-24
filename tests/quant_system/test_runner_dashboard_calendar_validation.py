@@ -257,8 +257,17 @@ def test_validate_paper_and_live_gate(tmp_path: Path):
     pb._ledger["positions"] = {"SPY": {"quantity": 0.1, "avg_price": 500.0}}  # noqa: SLF001
     pb._save()  # noqa: SLF001
 
+    # 默认 3 个月（90 日历天 / 60 交易日）门槛下，9 天必须判为未达标
+    res_default = validate_paper(logs_dir=logs_dir, ledger_path=ledger_path, output_path=val_path)
+    assert res_default["pass"] is False and res_default["calendar_days"] == 9
+
+    # 补足至 95 个日历日（含 >=60 个交易日）后满足默认 3 个月验收门槛
+    for offset in range(9, 95):
+        dt = datetime(2026, 11, 11, 10, 0, tzinfo=ET) + timedelta(days=offset)
+        journal.record("loop", {"mode": "paper"}, now=dt)
+
     res = validate_paper(logs_dir=logs_dir, ledger_path=ledger_path, output_path=val_path)
-    assert res["pass"] is True and res["calendar_days"] == 9 and res["trading_days"] >= 5
+    assert res["pass"] is True and res["calendar_days"] == 95 and res["trading_days"] >= 60
 
     # 校验通过但非 TTY / 确认句不对时拒绝实盘
     ok, _msg = check_live_gate(validation_path=val_path, isatty_fn=lambda: False)

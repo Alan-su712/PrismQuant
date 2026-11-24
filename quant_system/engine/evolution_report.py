@@ -574,7 +574,7 @@ def build_evolution_report(
             diagnostics.append(f"抄底反转模块近期均值为负（{dip_stats['avg_return_pct']:+.2f}%，{dip_stats['trades']} 笔）。")
             recommendations.append("保持熊市禁止抄飞刀护栏，必要时提高右侧 VWAP 反弹确认门槛。")
         if profit_factor >= 1.5 and n_closed >= 10:
-            recommendations.append("当前实测盈亏比健康（>= 1.5），可保持观察并等待满足 7 天/5 交易日验收门槛。")
+            recommendations.append("当前实测盈亏比健康（>= 1.5），可保持观察并等待满足 3 个月（90 日历天 / 60 交易日）验收门槛。")
         elif not recommendations:
             recommendations.append("样本量尚有限，继续积累闭环交易并用样本外对照验证，绝不在盘中无监督自动调参。")
 

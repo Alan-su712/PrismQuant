@@ -26,7 +26,7 @@ def check_live_gate(
     isatty_fn=None,
     read_line_fn=None,
 ) -> tuple[bool, str]:
-    """实盘启动闸门：7 天模拟盘必须通过 + 资金上限 ≤ $100 + 交互式人工确认。"""
+    """实盘启动闸门：3 个月（90 天）模拟盘必须通过 + 资金上限 ≤ $100 + 交互式人工确认。"""
     cfg = settings or Settings()
     if cfg.capital_usd > 100.0:
         return False, f"拒绝启动实盘：当前资金配置 ${cfg.capital_usd:.2f} 超过试水上限 $100.00"
@@ -39,7 +39,7 @@ def check_live_gate(
         return False, "拒绝启动实盘：模拟盘验收报告无法读取"
     if not val.get("pass"):
         reasons = "；".join(val.get("reasons") or ["未通过"])
-        return False, f"拒绝启动实盘：7 天模拟盘尚未通过验收（{reasons}）"
+        return False, f"拒绝启动实盘：3 个月（90 天）模拟盘尚未通过验收（{reasons}）"
     tty_check = isatty_fn or sys.stdin.isatty
     if not tty_check():
         return False, "拒绝启动实盘：非交互式终端禁止开启实盘"
@@ -175,7 +175,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     sub.add_parser("reset-paper", help="归档旧模拟盘账本与日志，以便用新本金（默认 $10,000）干净重启模拟盘")
 
-    p_live = sub.add_parser("live", help="运行嘉信实盘（需先通过 7 天模拟验收与人工确认）")
+    p_live = sub.add_parser("live", help="运行嘉信实盘（需先通过 3 个月模拟验收与人工确认）")
     p_live.add_argument("--strategy", choices=STRATEGY_CHOICES, default=DEFAULT_STRATEGY_MODE)
 
     p_dash = sub.add_parser("dashboard", help="启动本机网页监控看板 (127.0.0.1:8770)")
@@ -191,7 +191,7 @@ def main(argv: list[str] | None = None) -> int:
         choices=list(AUDIT_REGISTRY.keys()) + ["intraday"],
         default="h35",
     )
-    sub.add_parser("validate-paper", help="检验是否满足 7 天模拟盘验收标准")
+    sub.add_parser("validate-paper", help="检验是否满足 3 个月（90 日历天 / 60 交易日）模拟盘验收标准")
     sub.add_parser("connect", help="重新授权嘉信 OAuth（打开浏览器完成登录）")
     sub.add_parser("smoke", help="只读查询一次 SPY 报价检查令牌是否有效")
     sub.add_parser("health", help="上线前只读体检（嘉信、DeepSeek、新闻、交易时间）")
