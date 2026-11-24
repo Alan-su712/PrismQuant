@@ -688,6 +688,77 @@
       font-variant-numeric: tabular-nums;
     }
 
+    /* 零依赖交互式收益走势 & CSEvo 赛马图 */
+    .charts-grid-2 {
+      display: grid;
+      grid-template-columns: 1.12fr 1fr;
+      gap: 12px;
+      margin-bottom: 12px;
+    }
+    @media (max-width: 980px) { .charts-grid-2 { grid-template-columns: 1fr; } }
+    .charts-grid-2 .card { margin-bottom: 0; }
+    .chart-body { padding: 11px 14px 12px; }
+    .chart-svg { width: 100%; height: 176px; display: block; overflow: visible; }
+    .chart-legend {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px 14px;
+      margin-top: 8px;
+      font-size: 11.5px;
+      color: var(--ink-2);
+      font-variant-numeric: tabular-nums;
+    }
+    .chart-legend-items { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; }
+    .chart-legend-items span { display: inline-flex; align-items: center; gap: 5px; }
+    .line-swatch { width: 14px; height: 2.5px; display: inline-block; border-radius: 1px; }
+    .line-swatch.dashed { background: repeating-linear-gradient(90deg, currentColor 0 4px, transparent 4px 7px); height: 2px; }
+    .race-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin-top: 8px;
+    }
+    .race-row {
+      display: grid;
+      grid-template-columns: 132px 1fr 164px;
+      align-items: center;
+      gap: 10px;
+      font-size: 12px;
+      font-variant-numeric: tabular-nums;
+    }
+    @media (max-width: 600px) { .race-row { grid-template-columns: 110px 1fr 130px; } }
+    .race-lbl { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .race-track { height: 8px; border-radius: 2px; background: var(--track); overflow: hidden; }
+    .race-track > i { display: block; height: 100%; transition: width 0.35s ease; }
+    .race-val { text-align: right; color: var(--ink-2); white-space: nowrap; }
+    .race-val b { color: var(--ink); }
+
+    /* 机构级尾部风险与集中度指标条 */
+    .risk-strip {
+      display: grid;
+      grid-template-columns: repeat(6, minmax(0, 1fr));
+      gap: 8px;
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--divider);
+      background: var(--sub-bg);
+    }
+    @media (max-width: 960px) { .risk-strip { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+    @media (max-width: 560px) { .risk-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    .risk-cell {
+      background: var(--card-bg);
+      border: 1px solid var(--border);
+      border-radius: var(--r-sm);
+      padding: 7px 9px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .risk-cell .rk { font-size: 11px; color: var(--muted); font-weight: 600; }
+    .risk-cell .rv { font-family: var(--font-num); font-size: 15px; font-weight: 700; color: var(--ink); font-variant-numeric: tabular-nums; }
+    .risk-cell .rs { font-size: 10.5px; color: var(--muted); }
+
     /* 实盘风控雷达 */
     .radar-top {
       display: grid;
@@ -1037,6 +1108,25 @@
         <div class="kpi-top"><span>7 天模拟验收进度</span><span id="valBadge"></span></div>
         <div class="kpi-num" style="font-size:18px;" id="valNums">日历 0/7 天 · 交易日 0/5 天</div>
         <div class="prog"><i id="valProgBar" style="width:0%"></i></div>
+      </div>
+    </section>
+
+    <!-- 收益走势图：模拟盘总权益 vs SPY 基准 & CSEvo 三宇宙净值赛马 -->
+    <section class="charts-grid-2">
+      <div class="card" id="equityCurveCard">
+        <div class="card-head">
+          <h3>模拟盘权益曲线 <span class="card-head-sub">vs SPY 基准 · 悬停节点看明细</span></h3>
+          <span id="equityCurveMeta" class="pill pill-mute">待记录</span>
+        </div>
+        <div id="equityCurveBox" class="empty">等待模拟盘写入每日权益快照…</div>
+      </div>
+
+      <div class="card" id="csevoRaceCard">
+        <div class="card-head">
+          <h3>CSEvo 三宇宙净值赛马 <span class="card-head-sub">V3 / V4 / V4.5 扣滑点与利息后实时净值</span></h3>
+          <span id="csevoRaceMeta" class="pill pill-mute">待同步</span>
+        </div>
+        <div id="csevoRaceBox" class="empty">等待 V4.5 平行影子账本数据…</div>
       </div>
     </section>
 
@@ -1756,13 +1846,185 @@ function renderExperimentalV45(exp) {
   box.innerHTML = html;
 }
 
-function renderEvolutionReport(evo) {
+function renderCurves(curves) {
+  const eqMeta = document.getElementById('equityCurveMeta');
+  const eqBox = document.getElementById('equityCurveBox');
+  const raceMeta = document.getElementById('csevoRaceMeta');
+  const raceBox = document.getElementById('csevoRaceBox');
+  if (!eqBox || !raceBox) return;
+
+  const series = (curves && Array.isArray(curves.paper_equity)) ? curves.paper_equity : [];
+  const initCap = Number((curves && curves.initial_capital) || 10000);
+  const liveRm = (curves && curves.live_risk_metrics) || {};
+
+  if (series.length === 0) {
+    eqMeta.className = 'pill pill-mute';
+    eqMeta.textContent = '待记录';
+    eqBox.innerHTML = '<div class="empty">模拟盘首日运行后将自动绘制权益走势与回撤曲线。</div>';
+  } else {
+    const latest = series[series.length - 1];
+    const retPct = Number(latest.return_pct || 0);
+    const maxDd = Number(liveRm.max_drawdown_pct || 0);
+    eqMeta.className = 'pill ' + (retPct > 0.01 ? 'pill-gain' : (retPct < -0.01 ? 'pill-loss' : 'pill-info'));
+    eqMeta.textContent = `${series.length} 天 · 累计 ${retPct >= 0 ? '+' : ''}${retPct.toFixed(2)}% · 最大回撤 ${maxDd.toFixed(2)}%`;
+
+    const hasSpy = series.some(p => typeof p.spy_equity === 'number');
+    const vals = [];
+    for (const p of series) {
+      vals.push(Number(p.equity));
+      if (typeof p.spy_equity === 'number') vals.push(Number(p.spy_equity));
+    }
+    vals.push(initCap);
+    let minV = Math.min(...vals);
+    let maxV = Math.max(...vals);
+    if (Math.abs(maxV - minV) < Math.max(10, initCap * 0.005)) {
+      const pad = Math.max(25, initCap * 0.005);
+      minV = minV - pad;
+      maxV = maxV + pad;
+    } else {
+      const pad = (maxV - minV) * 0.14;
+      minV -= pad;
+      maxV += pad;
+    }
+
+    const W = 560, H = 166, padL = 58, padR = 14, padT = 14, padB = 26;
+    const plotW = W - padL - padR;
+    const plotH = H - padT - padB;
+    const xOf = idx => series.length === 1 ? (padL + plotW / 2) : (padL + (idx / (series.length - 1)) * plotW);
+    const yOf = v => padT + (1 - (v - minV) / Math.max(1e-6, maxV - minV)) * plotH;
+
+    let grid = '';
+    for (let g = 0; g <= 3; g++) {
+      const frac = g / 3;
+      const y = padT + frac * plotH;
+      const v = maxV - frac * (maxV - minV);
+      grid += `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="var(--divider)" stroke-width="1"/>`;
+      grid += `<text x="${padL - 6}" y="${(y + 3.5).toFixed(1)}" text-anchor="end" fill="var(--muted)" font-size="10.5">$${v.toLocaleString('en-US', {maximumFractionDigits:0})}</text>`;
+    }
+    const baseY = yOf(initCap);
+    grid += `<line x1="${padL}" y1="${baseY.toFixed(1)}" x2="${W - padR}" y2="${baseY.toFixed(1)}" stroke="var(--border-strong)" stroke-dasharray="3 3" stroke-width="1"/>`;
+
+    const eqPts = series.map((p, i) => `${xOf(i).toFixed(1)},${yOf(Number(p.equity)).toFixed(1)}`);
+    const linePath = series.length === 1
+      ? `<line x1="${padL}" y1="${yOf(Number(series[0].equity)).toFixed(1)}" x2="${W - padR}" y2="${yOf(Number(series[0].equity)).toFixed(1)}" stroke="var(--brand)" stroke-width="2.2"/>`
+      : `<polyline fill="none" stroke="var(--brand)" stroke-width="2.2" stroke-linejoin="round" points="${eqPts.join(' ')}"/>`;
+    const areaPath = series.length >= 2
+      ? `<polygon fill="var(--brand-bg)" opacity="0.65" points="${padL},${(padT + plotH).toFixed(1)} ${eqPts.join(' ')} ${(W - padR).toFixed(1)},${(padT + plotH).toFixed(1)}"/>`
+      : '';
+
+    let spyPath = '';
+    if (hasSpy) {
+      const sPts = series.map((p, i) => typeof p.spy_equity === 'number' ? `${xOf(i).toFixed(1)},${yOf(Number(p.spy_equity)).toFixed(1)}` : null).filter(Boolean);
+      if (sPts.length >= 2) {
+        spyPath = `<polyline fill="none" stroke="var(--warn)" stroke-width="1.6" stroke-dasharray="4 3" points="${sPts.join(' ')}"/>`;
+      }
+    }
+
+    const dots = series.map((p, i) => {
+      const tip = `${p.date} | 权益 ${fmtUsd(Number(p.equity))} (${p.return_pct >= 0 ? '+' : ''}${Number(p.return_pct).toFixed(2)}%)` +
+        (typeof p.spy_return_pct === 'number' ? ` | SPY ${p.spy_return_pct >= 0 ? '+' : ''}${Number(p.spy_return_pct).toFixed(2)}%` : '');
+      return `<circle cx="${xOf(i).toFixed(1)}" cy="${yOf(Number(p.equity)).toFixed(1)}" r="${series.length <= 20 ? 3.2 : 2.2}" fill="var(--card-bg)" stroke="var(--brand)" stroke-width="2"><title>${escapeHtml(tip)}</title></circle>`;
+    }).join('');
+
+    const labelIdxs = series.length <= 3 ? series.map((_, i) => i) : [0, Math.floor((series.length - 1) / 2), series.length - 1];
+    const xLabels = Array.from(new Set(labelIdxs)).map(i =>
+      `<text x="${xOf(i).toFixed(1)}" y="${H - 6}" text-anchor="middle" fill="var(--muted)" font-size="10.5">${escapeHtml(String(series[i].date).slice(5))}</text>`
+    ).join('');
+
+    eqBox.innerHTML = `
+      <div class="chart-body">
+        <svg class="chart-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">${grid}${areaPath}${spyPath}${linePath}${dots}${xLabels}</svg>
+        <div class="chart-legend">
+          <div class="chart-legend-items">
+            <span><i class="line-swatch" style="background:var(--brand)"></i>模拟盘权益 <b>${fmtUsd(Number(latest.equity))}</b></span>
+            ${hasSpy ? '<span><i class="line-swatch dashed" style="color:var(--warn)"></i>SPY 同期归一化基准</span>' : '<span class="muted">SPY 基准随每日采集自动对齐</span>'}
+          </div>
+          <div class="muted">HHI <b>${fmtNum(Number(liveRm.concentration_hhi || 0), 3)}</b> · 现金占比 <b>${fmtNum(Number(liveRm.cash_weight_pct || 100), 1)}%</b></div>
+        </div>
+      </div>`;
+  }
+
+  const race = curves && curves.csevo_race;
+  if (!race || !race.nav) {
+    raceMeta.className = 'pill pill-mute';
+    raceMeta.textContent = '待同步';
+    raceBox.innerHTML = '<div class="empty">等待模拟盘生成 evolved_genome.json 平行影子账本快照…</div>';
+    return;
+  }
+
+  const metaCfg = [
+    { key: 'v3_anchor',   label: 'V3 规则锚',          color: 'var(--brand)' },
+    { key: 'v4_wdro',     label: 'V4 拓扑鲁棒 WDRO',   color: 'var(--teal)' },
+    { key: 'v45_sym_evo', label: 'V4.5 谱同调自进化',  color: 'var(--turbo)' },
+  ];
+  const hist = Array.isArray(race.nav_history) ? race.nav_history : [];
+  const navVals = metaCfg.map(m => Number(race.nav[m.key] ?? 1.0));
+  const bestIdx = navVals.indexOf(Math.max(...navVals));
+  raceMeta.className = 'pill pill-turbo';
+  raceMeta.textContent = `领跑：${metaCfg[bestIdx].label} · ${race.n_steps || 0} 步`;
+
+  let chartSvg = '';
+  if (hist.length >= 2) {
+    const allY = [];
+    for (const h of hist) for (const m of metaCfg) if (typeof h[m.key] === 'number') allY.push(Number(h[m.key]));
+    let yMin = Math.min(...allY, 1.0);
+    let yMax = Math.max(...allY, 1.0);
+    const pad = Math.max(0.01, (yMax - yMin) * 0.16);
+    yMin -= pad; yMax += pad;
+    const W = 520, H = 104, padL = 46, padR = 12, padT = 8, padB = 18;
+    const pW = W - padL - padR, pH = H - padT - padB;
+    const xOf = i => padL + (i / (hist.length - 1)) * pW;
+    const yOf = v => padT + (1 - (v - yMin) / Math.max(1e-6, yMax - yMin)) * pH;
+
+    let lines = '';
+    for (let g = 0; g <= 2; g++) {
+      const y = padT + (g / 2) * pH;
+      const v = yMax - (g / 2) * (yMax - yMin);
+      lines += `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="var(--divider)" stroke-width="1"/>`;
+      lines += `<text x="${padL - 5}" y="${(y + 3).toFixed(1)}" text-anchor="end" fill="var(--muted)" font-size="10">${v.toFixed(3)}</text>`;
+    }
+    for (const m of metaCfg) {
+      const pts = hist.map((h, i) => `${xOf(i).toFixed(1)},${yOf(Number(h[m.key] ?? 1.0)).toFixed(1)}`).join(' ');
+      lines += `<polyline fill="none" stroke="${m.color}" stroke-width="2" stroke-linejoin="round" points="${pts}"/>`;
+    }
+    chartSvg = `<svg class="chart-svg" style="height:102px;" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">${lines}</svg>`;
+  }
+
+  const maxNav = Math.max(1.0, ...navVals);
+  const barsHtml = metaCfg.map(m => {
+    const nv = Number(race.nav[m.key] ?? 1.0);
+    const dd = Number((race.max_drawdown && race.max_drawdown[m.key]) ?? 0) * 100;
+    const wPost = Number((race.posterior && race.posterior[m.key]) ?? 0) * 100;
+    const barW = Math.max(8, Math.min(100, (nv / Math.max(maxNav, 1e-6)) * 100));
+    const retC = (nv - 1.0) >= 0 ? 'gain' : 'loss';
+    return `<div class="race-row" title="${m.label}：当前净值 ${nv.toFixed(4)}，最大回撤 -${dd.toFixed(2)}%，累计换手 ${fmtNum(Number((race.cum_turnover && race.cum_turnover[m.key]) || 0), 2)}×">
+      <span class="race-lbl"><i class="swatch" style="background:${m.color}"></i>${m.label}</span>
+      <span class="race-track"><i style="width:${barW.toFixed(1)}%;background:${m.color}"></i></span>
+      <span class="race-val"><b class="${retC}">${nv.toFixed(4)}</b> · DD ${dd.toFixed(1)}% · 权 ${wPost.toFixed(0)}%</span>
+    </div>`;
+  }).join('');
+
+  raceBox.innerHTML = `<div class="chart-body">${chartSvg}<div class="race-list">${barsHtml}</div></div>`;
+}
+
+function renderEvolutionReport(evo, liveRisk) {
   const metaEl = document.getElementById('evoMeta');
   const box = document.getElementById('evoBox');
+  const rm = (evo && typeof evo === 'object' && evo.risk_metrics) || liveRisk || null;
+  const riskStripHtml = rm ? `
+    <div class="risk-strip">
+      <div class="risk-cell" title="索提诺比率：只惩罚下行波动的风险调整收益"><span class="rk">Sortino 索提诺</span><span class="rv">${fmtNum(Number(rm.sortino || 0), 2)}</span><span class="rs">下行风控效率</span></div>
+      <div class="risk-cell" title="卡玛比率：年化收益 / 最大回撤"><span class="rk">Calmar 卡玛</span><span class="rv">${fmtNum(Number(rm.calmar || 0), 2)}</span><span class="rs">回撤修复能力</span></div>
+      <div class="risk-cell" title="历史峰值到谷底的最大回撤幅度"><span class="rk">最大回撤 MaxDD</span><span class="rv ${Number(rm.max_drawdown_pct || 0) < -0.01 ? 'loss' : ''}">${fmtNum(Number(rm.max_drawdown_pct || 0), 2)}%</span><span class="rs">样本 ${rm.sample_days || 0} 天</span></div>
+      <div class="risk-cell" title="95% 置信度下的历史最差单周期损失阈值"><span class="rk">95% VaR</span><span class="rv ${Number(rm.var_95_pct || 0) < 0 ? 'warn-c' : ''}">${fmtNum(Number(rm.var_95_pct || 0), 2)}%</span><span class="rs">单周期尾部阈值</span></div>
+      <div class="risk-cell" title="极端尾部（超过 VaR95）的平均预期损失"><span class="rk">95% CVaR</span><span class="rv ${Number(rm.cvar_95_pct || 0) < 0 ? 'loss' : ''}">${fmtNum(Number(rm.cvar_95_pct || 0), 2)}%</span><span class="rs">极端预期亏损</span></div>
+      <div class="risk-cell" title="赫芬达尔指数 HHI（越小越分散，0 为空仓，1 为单股满仓）"><span class="rk">集中度 HHI</span><span class="rv">${fmtNum(Number(rm.concentration_hhi || 0), 3)}</span><span class="rs">有效持股 ${fmtNum(Number(rm.effective_positions_n || 0), 1)} 只</span></div>
+    </div>` : '';
+
   if (!evo || typeof evo !== 'object') {
     metaEl.className = 'pill pill-mute';
-    metaEl.textContent = '未生成';
-    box.innerHTML = '<div class="empty">尚未生成复盘报告：可双击 模型复盘与进化报告.bat 生成闭环胜率与盈亏归因。</div>';
+    metaEl.textContent = '实时指标';
+    box.innerHTML = riskStripHtml + '<div class="empty">尚未生成离线闭环复盘报告：可双击 模型复盘与进化报告.bat 生成胜率与盈亏归因。</div>';
     return;
   }
   const nClosed = Number(evo.n_closed_trades || 0);
@@ -1771,7 +2033,7 @@ function renderEvolutionReport(evo) {
   metaEl.className = 'pill ' + (nClosed === 0 ? 'pill-mute' : (pf >= 1.3 ? 'pill-gain' : 'pill-warn'));
   metaEl.textContent = nClosed > 0 ? `${nClosed} 笔闭环 · 胜率 ${wr.toFixed(1)}% · PF ${pf.toFixed(2)}` : `${evo.open_positions || 0} 持仓 · 0 笔闭环`;
 
-  let html = '';
+  let html = riskStripHtml;
   if (nClosed > 0) {
     const expPct = Number(evo.expectancy_pct || 0);
     const rpnl = Number(evo.realized_pnl_usd || 0);
@@ -2161,11 +2423,12 @@ async function refresh() {
       document.getElementById('signalsBox').innerHTML = sigHtml;
     }
 
+    renderCurves(d.curves || null);
     renderExperimentalV45(d.experimental_v45 || s.experimental_v45 || null);
     renderRiskRadar(d.risk_radar);
     renderH19Watchlist(d.h19_watchlist, d.risk_radar);
     renderOptionsSnapshots(d.options_snapshots);
-    renderEvolutionReport(d.evolution_report);
+    renderEvolutionReport(d.evolution_report, d.curves && d.curves.live_risk_metrics);
     renderEvents(d.events || []);
   } catch (err) {
     document.getElementById('updatedAt').textContent = '连接失败：' + err;

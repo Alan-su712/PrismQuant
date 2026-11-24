@@ -19,6 +19,8 @@ class Settings:
     daily_loss_limit_usd: float = 5.0
     max_quote_age_s: int = 15
     max_spread_bps: float = 15.0
+    max_quote_last_mid_conflict_pct: float = 5.0
+    max_price_jump_pct: float = 20.0
     limit_offset_bps: float = 5.0
     max_limit_deviation_pct: float = 0.5
     allow_fractional: bool = True

@@ -22,6 +22,7 @@ class OrderIntent:
     desired_quantity: float = 0.0
     reason: str = ""
     sell_quantity: float | None = None
+    reference_price: float | None = None
 
 
 @dataclass(frozen=True)
@@ -115,7 +116,15 @@ def check_order(
         return Rejected(sym, side, f"{sym} 已存在同向未成交委托")
 
     quote = intent.quote
-    if quote is None or quote.bid <= 0 or quote.ask <= 0 or quote.ask < quote.bid:
+    if (
+        quote is None
+        or not math.isfinite(quote.bid)
+        or not math.isfinite(quote.ask)
+        or not math.isfinite(quote.last)
+        or quote.bid <= 0
+        or quote.ask <= 0
+        or quote.ask < quote.bid
+    ):
         return Rejected(sym, side, f"{sym} 缺少有效买卖盘报价")
 
     age = quote.age_seconds(state.now)
@@ -127,10 +136,32 @@ def check_order(
         return Rejected(sym, side, f"{sym} 买卖点差过大 ({quote.spread_bps:.1f} bps)")
 
     mid = quote.mid
-    if mid <= 0:
+    if not math.isfinite(mid) or mid <= 0:
         return Rejected(sym, side, f"{sym} 中间价无效")
 
+    if quote.last > 0 and settings.max_quote_last_mid_conflict_pct > 0:
+        conflict_pct = abs(quote.last - mid) / mid * 100.0
+        if conflict_pct > settings.max_quote_last_mid_conflict_pct:
+            return Rejected(
+                sym,
+                side,
+                f"{sym} 盘口中间价与最新价严重冲突 ({conflict_pct:.2f}%)，疑似脏价",
+            )
+
     if side == "BUY":
+        if (
+            intent.reference_price is not None
+            and math.isfinite(intent.reference_price)
+            and intent.reference_price > 0
+            and settings.max_price_jump_pct > 0
+        ):
+            jump_pct = (mid - intent.reference_price) / intent.reference_price * 100.0
+            if abs(jump_pct) > settings.max_price_jump_pct:
+                return Rejected(
+                    sym,
+                    side,
+                    f"{sym} 报价较参考价异常跳变 ({jump_pct:+.1f}%)，疑似脏价/除权异动，禁止开新仓",
+                )
         if state.orders_today >= settings.max_orders_per_day:
             return Rejected(sym, side, f"已达到每日最大下单次数上限 ({settings.max_orders_per_day})")
 

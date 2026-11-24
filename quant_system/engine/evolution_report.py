@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import math
 import os
+import statistics
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
@@ -273,6 +275,154 @@ def _load_self_evolving_genome(ledger_path: Path, genome_path: Path | None = Non
     }
 
 
+def compute_portfolio_risk_metrics(
+    daily_equity: dict | None,
+    *,
+    closed_trades: list[dict] | None = None,
+    positions: dict | None = None,
+    cash: float | None = None,
+    initial_capital: float = 10_000.0,
+) -> dict:
+    """计算机构级组合尾部风险与集中度指标（Sortino / Calmar / MaxDD / VaR95 / CVaR95 / HHI）。"""
+    points: list[tuple[str, float]] = []
+    if isinstance(daily_equity, dict):
+        for day_key in sorted(daily_equity.keys()):
+            row = daily_equity.get(day_key)
+            if not isinstance(row, dict):
+                continue
+            raw_eq = row.get("last_equity", row.get("start_equity"))
+            if isinstance(raw_eq, (int, float)) and math.isfinite(float(raw_eq)) and float(raw_eq) > 0:
+                points.append((str(day_key), float(raw_eq)))
+
+    # 权益序列最大回撤与日收益率
+    peak = 0.0
+    max_dd = 0.0
+    daily_rets: list[float] = []
+    prev_eq: float | None = None
+    for _day, eq in points:
+        if eq > peak:
+            peak = eq
+        if peak > 0:
+            max_dd = min(max_dd, eq / peak - 1.0)
+        if prev_eq is not None and prev_eq > 0:
+            daily_rets.append(eq / prev_eq - 1.0)
+        prev_eq = eq
+
+    # 只有 1 天数据时，尝试用当日 start_equity -> last_equity 捕捉日内变化
+    if len(points) == 1 and isinstance(daily_equity, dict):
+        only_row = daily_equity.get(points[0][0]) or {}
+        st_eq = only_row.get("start_equity")
+        la_eq = only_row.get("last_equity")
+        if (
+            isinstance(st_eq, (int, float))
+            and isinstance(la_eq, (int, float))
+            and float(st_eq) > 0
+            and float(la_eq) > 0
+        ):
+            r0 = float(la_eq) / float(st_eq) - 1.0
+            if abs(r0) > 1e-12:
+                daily_rets.append(r0)
+                max_dd = min(max_dd, r0)
+
+    return_source = "insufficient"
+    rets_for_tail: list[float] = []
+    annual_scale = math.sqrt(252.0)
+    if len(daily_rets) >= 2:
+        return_source = "daily_equity"
+        rets_for_tail = daily_rets
+    elif closed_trades:
+        trade_rets = [
+            float(t["return_pct"]) / 100.0
+            for t in closed_trades
+            if isinstance(t, dict) and isinstance(t.get("return_pct"), (int, float))
+        ]
+        if trade_rets:
+            return_source = "closed_trades"
+            rets_for_tail = trade_rets
+            annual_scale = 1.0
+            if max_dd == 0.0:
+                eq_t = 1.0
+                pk_t = 1.0
+                for tr in trade_rets:
+                    eq_t *= max(1e-6, 1.0 + tr)
+                    pk_t = max(pk_t, eq_t)
+                    max_dd = min(max_dd, eq_t / pk_t - 1.0)
+    elif len(daily_rets) == 1:
+        return_source = "daily_equity"
+        rets_for_tail = daily_rets
+
+    sortino = 0.0
+    calmar = 0.0
+    var_95 = 0.0
+    cvar_95 = 0.0
+    if rets_for_tail:
+        avg_r = statistics.fmean(rets_for_tail)
+        downside = math.sqrt(statistics.fmean(min(0.0, r) ** 2 for r in rets_for_tail))
+        if downside > 1e-12:
+            sortino = avg_r / downside * annual_scale
+        ranked = sorted(rets_for_tail)
+        var_idx = max(0, math.floor((len(ranked) - 1) * 0.05))
+        var_95 = ranked[var_idx]
+        tail = [r for r in ranked if r <= var_95]
+        cvar_95 = statistics.fmean(tail) if tail else var_95
+
+        if len(points) >= 2 and points[0][1] > 0:
+            years = max(len(daily_rets) / 252.0, 1.0 / 252.0)
+            total_ratio = points[-1][1] / points[0][1]
+            ann_ret = (total_ratio ** (1.0 / years)) - 1.0 if total_ratio > 0 else -1.0
+            if max_dd < -1e-6:
+                calmar = ann_ret / abs(max_dd)
+
+    # 持仓集中度 HHI 与有效持股数
+    pos_vals: list[float] = []
+    if isinstance(positions, dict):
+        for p in positions.values():
+            if not isinstance(p, dict):
+                continue
+            qty = float(p.get("quantity") or 0.0)
+            if qty <= 1e-6:
+                continue
+            mv = float(p.get("market_value") or 0.0)
+            if mv <= 0.0:
+                mv = qty * float(p.get("avg_price") or 0.0)
+            if mv > 0.0:
+                pos_vals.append(mv)
+    total_mv = sum(pos_vals)
+    eff_cash = float(cash) if isinstance(cash, (int, float)) and math.isfinite(float(cash)) else None
+    if points:
+        total_eq = points[-1][1]
+    elif eff_cash is not None:
+        total_eq = eff_cash + total_mv
+    else:
+        total_eq = max(float(initial_capital), total_mv)
+
+    if total_eq > 1e-6 and pos_vals:
+        weights = [mv / total_eq for mv in pos_vals]
+        hhi = sum(w * w for w in weights)
+        n_eff = (1.0 / hhi) if hhi > 1e-9 else 0.0
+    else:
+        hhi = 0.0
+        n_eff = 0.0
+
+    if total_eq > 1e-6 and eff_cash is not None:
+        cash_weight_pct = max(-100.0, min(100.0, eff_cash / total_eq * 100.0))
+    else:
+        cash_weight_pct = 100.0 if not pos_vals else max(0.0, (1.0 - total_mv / max(total_eq, 1e-6)) * 100.0)
+
+    return {
+        "sortino": round(float(sortino), 3),
+        "calmar": round(float(calmar), 3),
+        "max_drawdown_pct": round(float(max_dd) * 100.0, 2),
+        "var_95_pct": round(float(var_95) * 100.0, 2),
+        "cvar_95_pct": round(float(cvar_95) * 100.0, 2),
+        "concentration_hhi": round(float(hhi), 4),
+        "effective_positions_n": round(float(n_eff), 2),
+        "cash_weight_pct": round(float(cash_weight_pct), 1),
+        "sample_days": len(points),
+        "return_source": return_source,
+    }
+
+
 def build_evolution_report(
     *,
     ledger_path: Path = PAPER_LEDGER_PATH,
@@ -288,12 +438,15 @@ def build_evolution_report(
 
     fills: list[dict] = []
     positions_count = 0
+    ledger: dict = {}
     if l_path.is_file():
         try:
-            ledger = json.loads(l_path.read_text(encoding="utf-8"))
+            parsed_ledger = json.loads(l_path.read_text(encoding="utf-8"))
+            if isinstance(parsed_ledger, dict):
+                ledger = parsed_ledger
         except (OSError, json.JSONDecodeError):
             ledger = {}
-        if isinstance(ledger, dict):
+        if ledger:
             raw_fills = ledger.get("fills") or []
             if isinstance(raw_fills, list):
                 fills = [f for f in raw_fills if isinstance(f, dict)]
@@ -403,6 +556,14 @@ def build_evolution_report(
         elif not recommendations:
             recommendations.append("样本量尚有限，继续积累闭环交易并用样本外对照验证，绝不在盘中无监督自动调参。")
 
+    risk_metrics = compute_portfolio_risk_metrics(
+        ledger.get("daily_equity") if isinstance(ledger, dict) else None,
+        closed_trades=closed_trades,
+        positions=ledger.get("positions") if isinstance(ledger, dict) else None,
+        cash=ledger.get("cash") if isinstance(ledger, dict) else None,
+        initial_capital=float(ledger.get("initial_capital") or 10_000.0) if isinstance(ledger, dict) else 10_000.0,
+    )
+
     report = {
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "n_closed_trades": n_closed,
@@ -414,6 +575,7 @@ def build_evolution_report(
         "expectancy_pct": expectancy_pct,
         "avg_hold_hours": avg_hold_hours,
         "realized_pnl_usd": realized_pnl_usd,
+        "risk_metrics": risk_metrics,
         "by_entry_mode": by_entry_mode,
         "by_exit_type": by_exit_type,
         "recent_trades": closed_trades[-15:],
@@ -446,6 +608,16 @@ def format_evolution_summary(report: dict) -> str:
             f"已实现盈亏：${float(report.get('realized_pnl_usd', 0.0)):+,.2f}"
         ),
     ]
+    rm = report.get("risk_metrics") if isinstance(report.get("risk_metrics"), dict) else None
+    if rm:
+        lines.append(
+            f"尾部与集中度：Sortino {float(rm.get('sortino', 0.0)):.2f} ｜ "
+            f"Calmar {float(rm.get('calmar', 0.0)):.2f} ｜ "
+            f"最大回撤 {float(rm.get('max_drawdown_pct', 0.0)):+.2f}% ｜ "
+            f"VaR95 {float(rm.get('var_95_pct', 0.0)):+.2f}% ｜ "
+            f"CVaR95 {float(rm.get('cvar_95_pct', 0.0)):+.2f}% ｜ "
+            f"HHI {float(rm.get('concentration_hhi', 0.0)):.3f}"
+        )
     by_entry = report.get("by_entry_mode") or {}
     if by_entry:
         lines.append("\n[按入场形态归因]")

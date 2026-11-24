@@ -65,6 +65,8 @@ class CounterfactualShadowLedgerAllocator:
         self.cum_margin_interest: dict[str, float] = {p: 0.0 for p in pols}
         self.posterior: dict[str, float] = dict(self.priors)
         self.n_steps: int = 0
+        self.nav_history: list[dict[str, float | int]] = []
+        self._max_history_len: int = 252
 
     def _recompute_posterior(self) -> dict[str, float]:
         """Compute Cover's Discounted Log-Wealth + Drawdown-Penalized Replicator Posterior."""
@@ -150,6 +152,12 @@ class CounterfactualShadowLedgerAllocator:
                 self.prev_weights[p] = drifted
 
         self.n_steps += 1
+        snap: dict[str, float | int] = {"step": int(self.n_steps)}
+        for p in self.policies:
+            snap[p] = round(float(self.nav[p]), 6)
+        self.nav_history.append(snap)
+        if len(self.nav_history) > self._max_history_len:
+            self.nav_history = self.nav_history[-self._max_history_len :]
         return self._recompute_posterior()
 
     def record_targets(
@@ -258,6 +266,7 @@ class CounterfactualShadowLedgerAllocator:
             "cum_margin_interest": {p: float(self.cum_margin_interest[p]) for p in self.policies},
             "posterior": {p: float(self.posterior[p]) for p in self.policies},
             "n_steps": int(self.n_steps),
+            "nav_history": [dict(row) for row in self.nav_history[-self._max_history_len :]],
         }
 
     @classmethod
@@ -288,4 +297,15 @@ class CounterfactualShadowLedgerAllocator:
             obj.cum_margin_interest[p] = float(data.get("cum_margin_interest", {}).get(p, 0.0))
             obj.posterior[p] = float(data.get("posterior", {}).get(p, obj.priors[p]))
         obj.n_steps = int(data.get("n_steps", 0))
+        raw_hist = data.get("nav_history")
+        if isinstance(raw_hist, list):
+            parsed_hist: list[dict[str, float | int]] = []
+            for row in raw_hist[-obj._max_history_len :]:
+                if isinstance(row, Mapping):
+                    item: dict[str, float | int] = {"step": int(row.get("step", len(parsed_hist) + 1))}
+                    for p in pols:
+                        if p in row:
+                            item[p] = round(float(row[p]), 6)
+                    parsed_hist.append(item)
+            obj.nav_history = parsed_hist
         return obj

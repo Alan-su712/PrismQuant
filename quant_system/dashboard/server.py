@@ -10,6 +10,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from quant_system.calendar import next_session_info
+from quant_system.engine.evolution_report import compute_portfolio_risk_metrics
 from quant_system.engine.journal import Journal
 from quant_system.engine.paper_validation import paper_progress
 from quant_system.engine.runner import disable_kill_switch, enable_kill_switch, is_kill_switch_active
@@ -220,6 +221,131 @@ def _resolve_experimental_v45(
     return None
 
 
+def _spy_spots_from_options(options_dir: Path) -> dict[str, float]:
+    """从本地期权链沉淀目录提取 SPY 每日现价作为零成本前向基准（纯只读）。"""
+    out: dict[str, float] = {}
+    if not options_dir.is_dir():
+        return out
+    for day_dir in sorted(options_dir.iterdir()):
+        if not (day_dir.is_dir() and len(day_dir.name) == 10 and day_dir.name[4] == "-"):
+            continue
+        summary = _read_json(day_dir / "summary.json")
+        if not isinstance(summary, dict):
+            continue
+        spy_row = summary.get("SPY")
+        if isinstance(spy_row, dict) and isinstance(spy_row.get("spot"), (int, float)) and float(spy_row["spot"]) > 0:
+            out[day_dir.name] = float(spy_row["spot"])
+    return out
+
+
+def _build_curves_payload(
+    *,
+    paper_ledger: dict | None,
+    status_data: dict | None,
+    status_path: Path,
+    paper_ledger_path: Path,
+    options_dir: Path,
+    genome_path: Path | None = None,
+) -> dict:
+    """组装看板零依赖走势图数据：模拟盘权益 vs SPY 基准、CSEvo 三宇宙赛马与实时风控指标。"""
+    ledger = paper_ledger if isinstance(paper_ledger, dict) else {}
+    status = status_data if isinstance(status_data, dict) else {}
+    init_cap = float(ledger.get("initial_capital") or 10_000.0)
+    if init_cap <= 0:
+        init_cap = 10_000.0
+
+    daily_eq = ledger.get("daily_equity") if isinstance(ledger.get("daily_equity"), dict) else {}
+    spy_spots = _spy_spots_from_options(options_dir)
+
+    raw_points: list[tuple[str, float]] = []
+    for day_key in sorted(daily_eq.keys()):
+        row = daily_eq.get(day_key)
+        if not isinstance(row, dict):
+            continue
+        val = row.get("last_equity", row.get("start_equity"))
+        if isinstance(val, (int, float)) and float(val) > 0:
+            raw_points.append((str(day_key), float(val)))
+
+    # 若 status.json 有更新的当日实时权益，合并至最新点
+    live_eq = status.get("equity")
+    updated_et = str(status.get("updated_et") or "")
+    live_day = updated_et[:10] if len(updated_et) >= 10 and updated_et[4] == "-" else ""
+    if isinstance(live_eq, (int, float)) and float(live_eq) > 0 and live_day:
+        if raw_points and raw_points[-1][0] == live_day:
+            raw_points[-1] = (live_day, float(live_eq))
+        elif not raw_points or live_day > raw_points[-1][0]:
+            raw_points.append((live_day, float(live_eq)))
+
+    # 归一化 SPY 基准到模拟盘初始权益起点（仅当存在匹配日期的 SPY 现价）
+    spy_base: float | None = None
+    for d, _ in raw_points:
+        if d in spy_spots and spy_spots[d] > 0:
+            spy_base = spy_spots[d]
+            break
+
+    paper_series: list[dict] = []
+    peak = init_cap
+    for d, eq in raw_points[-180:]:
+        peak = max(peak, eq)
+        dd_pct = (eq / peak - 1.0) * 100.0 if peak > 0 else 0.0
+        pt: dict = {
+            "date": d,
+            "equity": round(eq, 2),
+            "return_pct": round((eq / init_cap - 1.0) * 100.0, 2),
+            "drawdown_pct": round(dd_pct, 2),
+        }
+        if spy_base is not None and d in spy_spots and spy_spots[d] > 0:
+            spy_rel = spy_spots[d] / spy_base
+            pt["spy_equity"] = round(init_cap * spy_rel, 2)
+            pt["spy_return_pct"] = round((spy_rel - 1.0) * 100.0, 2)
+        paper_series.append(pt)
+
+    # 读取 CSEvo 反事实平行影子账本实时净值、最大回撤、换手率与历史轨迹
+    csevo_race: dict | None = None
+    genome_candidates: list[Path] = []
+    if genome_path is not None:
+        genome_candidates.append(Path(genome_path))
+    else:
+        genome_candidates.append(status_path.parent / "evolved_genome.json")
+        if paper_ledger_path.parent != status_path.parent:
+            genome_candidates.append(paper_ledger_path.parent / "evolved_genome.json")
+
+    for gp in genome_candidates:
+        g_raw = _read_json(gp)
+        if isinstance(g_raw, dict) and isinstance(g_raw.get("csevo"), dict):
+            cs = g_raw["csevo"]
+            policies = [str(p) for p in (cs.get("policies") or ("v3_anchor", "v4_wdro", "v45_sym_evo"))]
+            csevo_race = {
+                "policies": policies,
+                "n_steps": int(cs.get("n_steps") or 0),
+                "nav": {p: round(float((cs.get("nav") or {}).get(p, 1.0)), 6) for p in policies},
+                "max_drawdown": {p: round(float((cs.get("max_drawdown") or {}).get(p, 0.0)), 6) for p in policies},
+                "cum_turnover": {p: round(float((cs.get("cum_turnover") or {}).get(p, 0.0)), 4) for p in policies},
+                "cum_margin_interest": {
+                    p: round(float((cs.get("cum_margin_interest") or {}).get(p, 0.0)), 6) for p in policies
+                },
+                "posterior": {p: round(float((cs.get("posterior") or {}).get(p, 0.0)), 6) for p in policies},
+                "nav_history": list(cs.get("nav_history") or [])[-180:],
+            }
+            break
+
+    eff_positions = status.get("positions") if isinstance(status.get("positions"), dict) else ledger.get("positions")
+    eff_cash = status.get("cash") if isinstance(status.get("cash"), (int, float)) else ledger.get("cash")
+    live_risk_metrics = compute_portfolio_risk_metrics(
+        daily_eq,
+        positions=eff_positions if isinstance(eff_positions, dict) else None,
+        cash=float(eff_cash) if isinstance(eff_cash, (int, float)) else None,
+        initial_capital=init_cap,
+    )
+
+    return {
+        "initial_capital": round(init_cap, 2),
+        "paper_equity": paper_series,
+        "csevo_race": csevo_race,
+        "live_risk_metrics": live_risk_metrics,
+    }
+
+
 def build_status_payload(
     *,
     status_path: Path | None = None,
@@ -282,6 +408,16 @@ def build_status_payload(
         genome_path=genome_path,
     )
 
+    eff_options_dir = Path(options_snapshots_dir or OPTIONS_SNAPSHOTS_DIR)
+    curves = _build_curves_payload(
+        paper_ledger=paper_ledger,
+        status_data=status_data,
+        status_path=eff_status_path,
+        paper_ledger_path=eff_paper_ledger_path,
+        options_dir=eff_options_dir,
+        genome_path=genome_path,
+    )
+
     return {
         "paper_progress": paper_progress(
             logs_dir=logs_dir or LOGS_DIR,
@@ -296,10 +432,11 @@ def build_status_payload(
         "events": journal.recent_events(limit=50),
         "risk_radar": _read_json(Path(risk_radar_path or RISK_RADAR_PATH)),
         "h19_watchlist": _read_json(Path(h19_watchlist_path or H19_WATCHLIST_PATH)),
-        "options_snapshots": _latest_options_summary(Path(options_snapshots_dir or OPTIONS_SNAPSHOTS_DIR)),
+        "options_snapshots": _latest_options_summary(eff_options_dir),
         "evolution_report": _read_json(Path(evolution_report_path or EVOLUTION_REPORT_PATH)),
         "calm_bull_turbo": calm_bull_turbo,
         "experimental_v45": experimental_v45,
+        "curves": curves,
         "margin_borrowed_usd": margin_borrowed_usd,
         "margin_interest_paid": margin_interest_paid,
         "symbol_names": SYMBOL_NAMES_CN,
