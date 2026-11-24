@@ -1,10 +1,12 @@
-"""2020 年至今高弹性美股波段择时引擎（alpha_stock_swing V1 vs V2）严格零未来函数对照回测脚本。
+"""2020 年至今高弹性美股波段择时引擎（alpha_stock_swing V2.1 vs V3）严格零未来函数对照回测脚本。
 
-包含两组独立严格零未来函数验证：
-1. 实时 20 只高弹性美股进攻池（2020-01 至今，10 bps 与 20 bps 压力成本对照 V1 与 V2）：
-   - V1 基线：允许熊市接下跌飞刀 (`allow_bear_dip=True`)、固定均仓、固定前8名轮动、无 VIX 盾牌
-   - V2 进化：禁接熊市飞刀 (`allow_bear_dip=False`) + 波动率去杠杆控仓 (0.50/0.33) + 急性 VIX 期限倒挂盾牌 (>=1.06×0.78) + 比例自适应前40%轮动 + 因果 Ridge ML 影子消融对照
-2. 无幸存者偏差对照组（2017–2024 pre2025 标普 500 Top-40 流动股，严格按 2016 年历史成交额选池，绝不触碰 holdout/）。
+包含两组独立严格零未来函数验证（绝不触碰 holdout/）：
+1. DS1 — 实时 20 只高弹性美股进攻池（2020-01 至今；明确披露存在主题/幸存者偏差）：
+   - V2.1 基线 (0杠杆)：禁熊市飞刀 + 归一化逆波动率 (42% cap) + VIX 倒挂 0.78× + 无 SMA200/FastBull
+   - V3 零杠杆 (ScorePow+SMA200)：ScorePower(2.0) 强弱配权 (16%–55%) + SMA200 深熊防死猫跳 + FastBull
+   - V3 默认推荐 1.35x (10bps)：V3 + 平静牛市 1.35× 顺风融资（6.5% 年化日计息 + 退出顺风自动降杠杆减仓）
+   - V3 1.35x 压力测试 (20bps)：双倍单边滑点压力检验
+2. DS2 — 无幸存者偏差对照组（2017–2024 pre2025 标普 500 Top-40 流动股，严格按 2016 年历史成交额选池，绝不触碰 holdout/）。
 """
 
 from __future__ import annotations
@@ -23,7 +25,7 @@ import pandas as pd
 from quant_system.calendar import ET
 from quant_system.data.bars import Bar
 from quant_system.options.cboe_vol import load_cboe_vol_pre2025
-from quant_system.options.live_vol_signal import compute_vol_signal, fetch_cboe_vol_history
+from quant_system.options.live_vol_signal import fetch_cboe_vol_history
 from quant_system.paths import BACKTEST_DIR, CACHE_DIR, ROOT
 from quant_system.strategy.alpha_ml_scorer import (
     MLModelState,
@@ -34,6 +36,7 @@ from quant_system.strategy.alpha_stock_swing import (
     ALPHA_BENCHMARK_SYMBOL,
     ALPHA_STOCK_UNIVERSE,
     AlphaParams,
+    compute_calm_bull_multiplier,
     compute_normalized_slot_weights,
     compute_stock_snapshot,
     evaluate_market_regime,
@@ -139,9 +142,11 @@ def simulate_alpha_backtest(
     use_inv_vol: bool = False,
     use_vix_shield: bool = False,
     use_pct_rotate: bool = True,
+    allow_margin: bool = False,
+    margin_rate_ann: float = 0.065,
     cboe_hist: dict[str, dict[str, float]] | None = None,
 ) -> dict:
-    """严格 t 日收盘决策 -> t+1 日开盘按 cost_bps 单边滑点成交的零未来函数日线仿真。"""
+    """严格 t 日收盘决策 -> t+1 日开盘按 cost_bps 单边滑点成交的零未来函数日线仿真（支持 1.35× 顺风融资与自动降杠杆）。"""
     qqq_bars = bars_by_sym[ALPHA_BENCHMARK_SYMBOL]
     all_dates = [b.timestamp.astimezone(ET).date() for b in qqq_bars]
     eval_start = next(i for i, d in enumerate(all_dates) if d >= start_date)
@@ -150,38 +155,40 @@ def simulate_alpha_backtest(
     for sym, blist in bars_by_sym.items():
         bar_idx_by_sym[sym] = {b.timestamp.astimezone(ET).date(): idx for idx, b in enumerate(blist)}
 
-    # 严格因果前向填充 CBOE 波动率指标（仅用 <= d 数据）
+    # 严格因果前向填充 CBOE 波动率指标（仅用 <= d 数据，绝不回填未来均值）
     cboe_hist = cboe_hist or {}
     vix_raw = cboe_hist.get("vix") or {}
     vix3m_raw = cboe_hist.get("vix3m") or {}
-    vvix_raw = cboe_hist.get("vvix") or {}
-    vix_by_day: dict[str, float] = {}
-    vix3m_by_day: dict[str, float] = {}
-    vvix_by_day: dict[str, float] = {}
+    vix_by_day: dict[str, float | None] = {}
     ratio_by_day: dict[str, float] = {}
-    lv, lv3, lvv = 15.0, 17.0, 90.0
+    lv: float | None = None
+    lv3: float | None = None
     for d in all_dates:
         ds = d.isoformat()
-        lv = float(vix_raw.get(ds, lv))
-        lv3 = float(vix3m_raw.get(ds, lv3))
-        lvv = float(vvix_raw.get(ds, lvv))
+        if ds in vix_raw:
+            lv = float(vix_raw[ds])
+        if ds in vix3m_raw:
+            lv3 = float(vix3m_raw[ds])
         vix_by_day[ds] = lv
-        vix3m_by_day[ds] = lv3
-        vvix_by_day[ds] = lvv
-        ratio_by_day[ds] = lv / max(lv3, 5.0)
+        ratio_by_day[ds] = (lv / lv3) if (lv is not None and lv3 is not None and lv3 > 5.0) else 0.92
 
     cash = INITIAL_CAPITAL
     positions: dict[str, _Pos] = {}
     pending_sells: set[str] = set()
+    pending_trims: dict[str, float] = {}
     pending_buys: list[tuple[str, str, float]] = []
+    pending_buy_mult: float = 1.0
     stopped_cooldown: dict[str, int] = {}
 
     nav_list: list[float] = []
     eval_dates: list[date] = []
+    inv_ratios: list[float] = []
     trade_pnls: list[float] = []
     exit_counts: dict[str, int] = {}
     entry_counts: dict[str, int] = {}
     cost_mult = cost_bps / 10_000.0
+    margin_interest_usd = 0.0
+    max_gross_ratio = 0.0
 
     ml_model: MLModelState | None = None
     last_ml_fit_idx = -999
@@ -191,9 +198,16 @@ def simulate_alpha_backtest(
         day_s = day.isoformat()
         eval_dates.append(day)
 
-        # 1. t+1 开盘执行昨日排定的卖出
+        # 0. 每日扣减过夜融资借入利息（年化 margin_rate_ann / 252）
+        if cash < -1e-6:
+            interest = abs(cash) * (margin_rate_ann / 252.0)
+            cash -= interest
+            margin_interest_usd += interest
+
+        # 1. t+1 开盘执行昨日排定的清仓卖出
         if pending_sells:
             for sym in list(pending_sells):
+                pending_trims.pop(sym, None)
                 pos = positions.get(sym)
                 if pos is None:
                     continue
@@ -206,47 +220,89 @@ def simulate_alpha_backtest(
                 positions.pop(sym, None)
             pending_sells.clear()
 
-        # 2. t+1 开盘执行昨日排定的买入
-        if pending_buys:
-            open_eq = cash + sum(
-                pos.qty * (bars_by_sym[s][bar_idx_by_sym[s][day]].open if day in bar_idx_by_sym[s] else pos.entry_price)
-                for s, pos in positions.items()
-            )
-            for sym, mode, w in pending_buys:
-                if sym in positions or len(positions) >= params.max_positions:
+        # 1b. t+1 开盘在买入前执行等比例降杠杆减仓卖出
+        if pending_trims:
+            for sym, trim_frac in list(pending_trims.items()):
+                pos = positions.get(sym)
+                if pos is None or trim_frac <= 0.0:
                     continue
                 b_i = bar_idx_by_sym[sym].get(day)
                 if b_i is None:
                     continue
-                exec_px = bars_by_sym[sym][b_i].open * (1.0 + cost_mult)
-                notional = min(open_eq * w, cash)
-                if notional < 100.0 or exec_px <= 0:
+                sell_qty = pos.qty * min(1.0, float(trim_frac))
+                if sell_qty <= 1e-9:
                     continue
-                qty = notional / exec_px
-                cash -= notional
-                positions[sym] = _Pos(
-                    symbol=sym, qty=qty, entry_price=exec_px, high_water_mark=exec_px,
-                    entry_mode=mode, entry_day_idx=d_idx,
+                exec_px = bars_by_sym[sym][b_i].open * (1.0 - cost_mult)
+                cash += sell_qty * exec_px
+                pos.qty -= sell_qty
+                if pos.qty <= 1e-6:
+                    trade_pnls.append(exec_px / pos.entry_price - 1.0)
+                    positions.pop(sym, None)
+            pending_trims.clear()
+
+        # 2. t+1 开盘执行昨日排定的买入
+        if pending_buys:
+            open_pos_val = sum(
+                pos.qty * (bars_by_sym[s][bar_idx_by_sym[s][day]].open if day in bar_idx_by_sym[s] else pos.entry_price)
+                for s, pos in positions.items()
+            )
+            open_eq = cash + open_pos_val
+            if open_eq > 0.0:
+                max_lev = (
+                    min(max(1.0, float(params.calm_bull_leverage)), max(1.0, pending_buy_mult))
+                    if allow_margin
+                    else 1.0
                 )
-                entry_counts[mode] = entry_counts.get(mode, 0) + 1
+                cur_gross = open_pos_val
+                for sym, mode, w in pending_buys:
+                    if sym in positions or len(positions) >= params.max_positions:
+                        continue
+                    b_i = bar_idx_by_sym[sym].get(day)
+                    if b_i is None:
+                        continue
+                    exec_px = bars_by_sym[sym][b_i].open * (1.0 + cost_mult)
+                    if exec_px <= 0.0:
+                        continue
+                    if allow_margin:
+                        rem_gross = max(0.0, open_eq * max_lev - cur_gross)
+                        notional = min(open_eq * w, rem_gross)
+                    else:
+                        notional = min(open_eq * w, max(0.0, cash))
+                    if notional < 100.0:
+                        continue
+                    qty = notional / exec_px
+                    cash -= notional
+                    cur_gross += notional
+                    positions[sym] = _Pos(
+                        symbol=sym, qty=qty, entry_price=exec_px, high_water_mark=exec_px,
+                        entry_mode=mode, entry_day_idx=d_idx,
+                    )
+                    entry_counts[mode] = entry_counts.get(mode, 0) + 1
             pending_buys.clear()
+            pending_buy_mult = 1.0
 
         # 3. 当日收盘按收盘价估值并更新持仓最高价水印
-        equity = cash
+        pos_val = 0.0
         for sym, pos in positions.items():
             b_i = bar_idx_by_sym[sym].get(day)
             if b_i is not None:
                 bar = bars_by_sym[sym][b_i]
                 pos.high_water_mark = max(pos.high_water_mark, bar.high)
-                equity += pos.qty * bar.close
+                pos_val += pos.qty * bar.close
             else:
-                equity += pos.qty * pos.entry_price
+                pos_val += pos.qty * pos.entry_price
+        equity = cash + pos_val
         nav_list.append(equity / INITIAL_CAPITAL)
+        gross_ratio = (pos_val / equity) if equity > 1e-6 else 0.0
+        inv_ratios.append(gross_ratio)
+        if gross_ratio > max_gross_ratio:
+            max_gross_ratio = gross_ratio
 
         if d_idx >= len(all_dates) - 1:
             break
 
         # 4. 每 21 个交易日在严格截断 [: d_idx + 1]（且仅含 t + 10 <= d_idx 样本）上滚动训练 Ridge ML
+        vix_today = vix_by_day.get(day_s)
         vr_today = ratio_by_day.get(day_s, 0.92)
         if use_ml and (d_idx - last_ml_fit_idx) >= 21:
             prefix_map = {ALPHA_BENCHMARK_SYMBOL: qqq_bars[: d_idx + 1]}
@@ -267,19 +323,23 @@ def simulate_alpha_backtest(
             )
             last_ml_fit_idx = d_idx
 
-        vol_mult = 1.0
-        if use_vix_shield:
-            vs = compute_vol_signal(
-                vix_by_day.get(day_s),
-                vix3m_by_day.get(day_s),
-                vvix_by_day.get(day_s),
-                as_of=day_s,
-                source="cboe",
+        # 5. t 日收盘后严格因果计算信号 -> 排定 t+1 日开盘执行（取最近 350 根满足 SMA200/220 与 EMA50 < 1e-6 精度）
+        regime = evaluate_market_regime(
+            qqq_bars[max(0, d_idx + 1 - 350) : d_idx + 1],
+            vix_level=vix_today,
+            params=params,
+        )
+        if use_vix_shield or allow_margin:
+            target_mult = compute_calm_bull_multiplier(
+                regime,
+                vix_level=vix_today,
+                vix_term_ratio=vr_today,
+                allow_margin=allow_margin,
+                params=params,
             )
-            vol_mult = vs.size_multiplier
+        else:
+            target_mult = 1.0
 
-        # 5. t 日收盘后严格因果计算信号 -> 排定 t+1 日开盘执行（EMA50 取最近 350 根精度 < 1e-6）
-        regime = evaluate_market_regime(qqq_bars[max(0, d_idx + 1 - 350) : d_idx + 1], params=params)
         snapshots = {}
         for sym in universe:
             b_i = bar_idx_by_sym[sym].get(day)
@@ -342,29 +402,36 @@ def simulate_alpha_backtest(
                 pending_sells.add(weak_sym)
                 exit_counts["ROTATE_OUT"] = exit_counts.get("ROTATE_OUT", 0) + 1
 
+        # 5b. 自动降杠杆/缩容：若留存持仓市值超过 目标总敞口 × 1.03，排定次日开盘等比例减仓
+        surv_syms = [s for s in positions if s not in pending_sells]
+        surv_pos_val = sum(
+            positions[s].qty * (
+                bars_by_sym[s][bar_idx_by_sym[s][day]].close
+                if day in bar_idx_by_sym[s]
+                else positions[s].entry_price
+            )
+            for s in surv_syms
+        )
+        if surv_pos_val > max(0.0, equity) * target_mult * 1.03 and surv_pos_val > 1e-6:
+            target_val = max(0.0, equity) * target_mult
+            trim_frac = min(1.0, (surv_pos_val - target_val) / surv_pos_val)
+            if trim_frac > 1e-4:
+                for s in surv_syms:
+                    pending_trims[s] = trim_frac
+                exit_counts["DELEVERAGE_TRIM"] = exit_counts.get("DELEVERAGE_TRIM", 0) + 1
+
         slots_after_sell = len(positions) - len(pending_sells)
         need = max(0, regime.max_positions - slots_after_sell)
-        if need > 0 and cands:
+        if need > 0 and cands and not pending_trims:
             chosen = cands[:need]
+            pending_buy_mult = target_mult
             if use_inv_vol:
-                held_w = sum(
-                    (
-                        positions[s].qty
-                        * (
-                            bars_by_sym[s][bar_idx_by_sym[s][day]].close
-                            if day in bar_idx_by_sym[s]
-                            else positions[s].entry_price
-                        )
-                    )
-                    / max(equity, 1.0)
-                    for s in positions
-                    if s not in pending_sells
-                )
+                held_w = surv_pos_val / max(equity, 1.0)
                 w_map = compute_normalized_slot_weights(
                     chosen,
                     regime=regime,
                     held_weight_ratio=held_w,
-                    vol_size_mult=vol_mult,
+                    vol_size_mult=target_mult,
                     params=params,
                 )
                 for c in chosen:
@@ -373,7 +440,7 @@ def simulate_alpha_backtest(
                         pending_buys.append((c.symbol, c.entry_mode, w))
             else:
                 for c in chosen:
-                    pending_buys.append((c.symbol, c.entry_mode, round(regime.target_weight * vol_mult, 4)))
+                    pending_buys.append((c.symbol, c.entry_mode, round(regime.target_weight * target_mult, 4)))
 
     nav_arr = np.asarray(nav_list, dtype=float)
     wins = [x for x in trade_pnls if x > 0]
@@ -386,6 +453,9 @@ def simulate_alpha_backtest(
         "win_rate": round(len(wins) / max(len(trade_pnls), 1), 4),
         "avg_win": round(float(np.mean(wins)), 4) if wins else 0.0,
         "avg_loss": round(float(np.mean(losses)), 4) if losses else 0.0,
+        "avg_invested": round(float(np.mean(inv_ratios)), 4) if inv_ratios else 0.0,
+        "max_gross_ratio": round(max_gross_ratio, 4),
+        "margin_interest_usd": round(margin_interest_usd, 2),
         "entry_counts": entry_counts,
         "exit_counts": exit_counts,
         "start_date": eval_dates[0].isoformat(),
@@ -455,7 +525,7 @@ def _load_unbiased_pre2025_top40() -> tuple[dict[str, list[Bar]], tuple[str, ...
         """
         SELECT CAST(date AS DATE) AS d, ticker, open, high, low, close, volume
         FROM read_parquet(?)
-        WHERE CAST(date AS DATE) BETWEEN DATE '2016-06-01' AND DATE '2024-12-31'
+        WHERE CAST(date AS DATE) BETWEEN DATE '2016-01-01' AND DATE '2024-12-31'
           AND ticker IN (SELECT unnest(?))
         ORDER BY ticker, d
         """,
@@ -488,25 +558,40 @@ def main() -> int:
     cboe_live = fetch_cboe_vol_history()
     start_d = date(2020, 1, 2)
 
-    v1_params = AlphaParams(max_positions=3, bull_target_weight=0.33, bear_max_positions=2, allow_bear_dip=True)
-    v2_params = AlphaParams()  # allow_bear_dip=False, bear_max_positions=0, normalized inv-vol 42% cap, top-40% rotate
+    v21_params = AlphaParams(
+        min_slot_weight=0.20,
+        max_slot_weight=0.42,
+        sizing_mode="norm_invvol",
+        fast_bull_entry=False,
+        sma200_bull_guard=False,
+    )
+    v3_params = AlphaParams()  # ScorePow(2.0), 16%–55%, FastBull, SMA200 guard, 1.35x calm-bull
 
-    results: dict = {"strategies": {}, "benchmarks": {}, "unbiased_pre2025": {}}
+    results: dict = {
+        "methodology_note": (
+            "DS1 (2020-2026 实时 20 股池) 存在主题与幸存者偏差，仅作当代进攻表现参考；"
+            "DS2 (2017-2024 pre2025 标普500 Top-40) 严格按 2016 年历史成交额因果选池，无幸存者偏差，且绝不触碰 holdout/。"
+        ),
+        "strategies": {},
+        "benchmarks": {},
+        "unbiased_pre2025": {},
+    }
     runs = {
-        "V1_基线(含熊市抄底_10bps)": dict(
-            params=v1_params, cost_bps=10.0, use_ml=False, use_inv_vol=False, use_vix_shield=False, use_pct_rotate=False
+        "V2.1 基线 (0杠杆)": dict(
+            params=v21_params, cost_bps=10.0, use_ml=False, use_inv_vol=True, use_vix_shield=True,
+            use_pct_rotate=True, allow_margin=False,
         ),
-        "V2.1_满仓逆波(无飞刀+Vol42+VIX_10bps)": dict(
-            params=v2_params, cost_bps=10.0, use_ml=False, use_inv_vol=True, use_vix_shield=True, use_pct_rotate=True
+        "V3 零杠杆 (ScorePow+SMA200)": dict(
+            params=v3_params, cost_bps=10.0, use_ml=False, use_inv_vol=True, use_vix_shield=True,
+            use_pct_rotate=True, allow_margin=False,
         ),
-        "V2.1+ML对照(实证降夏普已切影子)": dict(
-            params=v2_params, cost_bps=10.0, use_ml=True, use_inv_vol=True, use_vix_shield=True, use_pct_rotate=True
+        "V3 默认推荐 1.35x (10bps)": dict(
+            params=v3_params, cost_bps=10.0, use_ml=False, use_inv_vol=True, use_vix_shield=True,
+            use_pct_rotate=True, allow_margin=True, margin_rate_ann=0.065,
         ),
-        "V1_压力成本(20bps)": dict(
-            params=v1_params, cost_bps=20.0, use_ml=False, use_inv_vol=False, use_vix_shield=False, use_pct_rotate=False
-        ),
-        "V2.1_压力成本(20bps)": dict(
-            params=v2_params, cost_bps=20.0, use_ml=False, use_inv_vol=True, use_vix_shield=True, use_pct_rotate=True
+        "V3 1.35x 压力测试 (20bps)": dict(
+            params=v3_params, cost_bps=20.0, use_ml=False, use_inv_vol=True, use_vix_shield=True,
+            use_pct_rotate=True, allow_margin=True, margin_rate_ann=0.065,
         ),
     }
     for name, kw in runs.items():
@@ -517,35 +602,36 @@ def main() -> int:
     results["benchmarks"]["QQQ"] = run_benchmark_hold(bars_by_sym["QQQ"], start_d)
     results["benchmarks"]["EW20_同池20股等权"] = run_equal_weight_pool(bars_by_sym, ALPHA_STOCK_UNIVERSE, start_d)
 
-    print("\n=== 1. 2020-01 至 2026-11 严格零未来函数 V1 vs V2.1 对照（初始 $10,000）===")
-    print(f"{'方案':<38} {'期末资金':>10} {'年化CAGR':>9} {'夏普':>7} {'最大回撤':>9} {'交易数':>6} {'胜率':>7}")
-    print("-" * 92)
+    print("\n=== DS1. 2020-01 至 2026-11 实时 20 股池 V2.1 vs V3 对照（初始 $10,000；注：含主题/幸存者偏差）===")
+    print(f"{'方案':<30} {'期末资金':>11} {'年化CAGR':>9} {'夏普':>7} {'最大回撤':>9} {'峰值杠杆':>8} {'累计利息':>9} {'交易数':>6} {'胜率':>7}")
+    print("-" * 106)
     for name, r in results["strategies"].items():
         st = r["stats"]
         print(
-            f"{name:<38} ${r['final_usd']:>9,.0f} {st['cagr']:>8.2%} {st['sharpe']:>7.3f} "
-            f"{st['mdd']:>8.2%} {r['n_trades']:>6} {r['win_rate']:>6.1%}"
+            f"{name:<30} ${r['final_usd']:>10,.0f} {st['cagr']:>8.2%} {st['sharpe']:>7.3f} "
+            f"{st['mdd']:>8.2%} {r['max_gross_ratio']:>7.2f}x ${r['margin_interest_usd']:>8,.0f} "
+            f"{r['n_trades']:>6} {r['win_rate']:>6.1%}"
         )
-    print("-" * 92)
+    print("-" * 106)
     for name, r in results["benchmarks"].items():
         st = r["stats"]
-        print(f"{name:<38} ${r['final_usd']:>9,.0f} {st['cagr']:>8.2%} {st['sharpe']:>7.3f} {st['mdd']:>8.2%}")
+        print(f"{name:<30} ${r['final_usd']:>10,.0f} {st['cagr']:>8.2%} {st['sharpe']:>7.3f} {st['mdd']:>8.2%}")
 
-    print("\n=== 分年度收益率对照（2020–2026）===")
+    print("\n=== DS1 分年度收益率对照（2020–2026）===")
     yrs = sorted(results["benchmarks"]["SPY"]["yearly"].keys())
-    cols = ["V1_基线(含熊市抄底_10bps)", "V2.1_满仓逆波(无飞刀+Vol42+VIX_10bps)", "SPY", "QQQ", "EW20_同池20股等权"]
-    hdr = f"{'年份':<6}" + "".join(f"{c[:12]:>14}" for c in cols)
+    cols = ["V2.1 基线 (0杠杆)", "V3 零杠杆 (ScorePow+SMA200)", "V3 默认推荐 1.35x (10bps)", "SPY", "QQQ", "EW20_同池20股等权"]
+    hdr = f"{'年份':<6}" + "".join(f"{c[:14]:>15}" for c in cols)
     print(hdr)
     for y in yrs:
         row = f"{y:<6}"
         for c in cols:
             src = results["strategies"].get(c) or results["benchmarks"].get(c)
-            row += f"{src['yearly'].get(y, 0.0):>13.1%} "
+            row += f"{src['yearly'].get(y, 0.0):>14.1%} "
         print(row)
 
-    # 2. 无幸存者偏差对照组：2017–2024 pre2025 标普500 Top-40 流动股
+    # 2. DS2 — 无幸存者偏差对照组：2017–2024 pre2025 标普500 Top-40 流动股
     if PRE2025_PRICES.is_file():
-        print("\n=== 2. 无幸存者偏差验证（2017–2024 pre2025 Top-40，严格按2016年成交额选池）===", flush=True)
+        print("\n=== DS2. 无幸存者偏差验证（2017–2024 pre2025 标普500 Top-40，严格按2016年成交额因果选池，不碰 holdout/）===", flush=True)
         pre_bars, top40 = _load_unbiased_pre2025_top40()
         cboe_pre_df = load_cboe_vol_pre2025()
         cboe_pre = {
@@ -554,28 +640,24 @@ def main() -> int:
             if col in cboe_pre_df.columns
         }
         pre_start = date(2017, 1, 3)
-        results["unbiased_pre2025"]["V1_基线(10bps)"] = simulate_alpha_backtest(
-            pre_bars, params=v1_params, universe=top40, start_date=pre_start, cost_bps=10.0,
-            use_pct_rotate=False,
-        )
-        results["unbiased_pre2025"]["V1_压力(20bps)"] = simulate_alpha_backtest(
-            pre_bars, params=v1_params, universe=top40, start_date=pre_start, cost_bps=20.0,
-            use_pct_rotate=False,
-        )
-        results["unbiased_pre2025"]["V2.1_进化(10bps)"] = simulate_alpha_backtest(
-            pre_bars, params=v2_params, universe=top40, start_date=pre_start, cost_bps=10.0,
-            use_ml=False, use_inv_vol=True, use_vix_shield=True, use_pct_rotate=True, cboe_hist=cboe_pre,
-        )
-        results["unbiased_pre2025"]["V2.1_压力(20bps)"] = simulate_alpha_backtest(
-            pre_bars, params=v2_params, universe=top40, start_date=pre_start, cost_bps=20.0,
-            use_ml=False, use_inv_vol=True, use_vix_shield=True, use_pct_rotate=True, cboe_hist=cboe_pre,
-        )
+        for name, kw in runs.items():
+            results["unbiased_pre2025"][name] = simulate_alpha_backtest(
+                pre_bars, universe=top40, start_date=pre_start, cboe_hist=cboe_pre, **kw
+            )
         results["unbiased_pre2025"]["SPY"] = run_benchmark_hold(pre_bars["SPY"], pre_start)
         results["unbiased_pre2025"]["QQQ"] = run_benchmark_hold(pre_bars["QQQ"], pre_start)
+        print(f"{'方案':<30} {'期末资金':>11} {'年化CAGR':>9} {'夏普':>7} {'最大回撤':>9} {'峰值杠杆':>8} {'累计利息':>9} {'交易数':>6} {'胜率':>7}")
+        print("-" * 106)
         for name, r in results["unbiased_pre2025"].items():
             st = r["stats"]
-            tr = f"{r['n_trades']:>6} {r['win_rate']:>6.1%}" if "n_trades" in r else ""
-            print(f"{name:<18} ${r['final_usd']:>9,.0f} {st['cagr']:>8.2%} {st['sharpe']:>7.3f} {st['mdd']:>8.2%} {tr}")
+            if "n_trades" in r:
+                print(
+                    f"{name:<30} ${r['final_usd']:>10,.0f} {st['cagr']:>8.2%} {st['sharpe']:>7.3f} "
+                    f"{st['mdd']:>8.2%} {r['max_gross_ratio']:>7.2f}x ${r['margin_interest_usd']:>8,.0f} "
+                    f"{r['n_trades']:>6} {r['win_rate']:>6.1%}"
+                )
+            else:
+                print(f"{name:<30} ${r['final_usd']:>10,.0f} {st['cagr']:>8.2%} {st['sharpe']:>7.3f} {st['mdd']:>8.2%}")
 
     BT_RESULT_PATH.parent.mkdir(parents=True, exist_ok=True)
     BT_RESULT_PATH.write_text(json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8")

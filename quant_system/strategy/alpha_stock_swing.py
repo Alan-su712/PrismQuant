@@ -1,15 +1,17 @@
-"""高弹性美股 20 股主动波段择时引擎（alpha_stock_swing，零未来函数，模拟盘进攻专用）。
+"""高弹性美股 20 股主动波段择时引擎（alpha_stock_swing V3，零未来函数，模拟盘进攻专用）。
 
-核心架构（高集中度、高频跟踪、右侧抄底 + 强势龙头 + 动态逃顶）：
+核心架构（高集中度、高频跟踪、右侧抄底 + 强势龙头 + 动态逃顶 + V3 顺风加速与深熊防诱多）：
   1. 20 只高流动性高弹性美股个股池（AI/半导体 + 高贝塔成长龙头），QQQ 仅作大盘强弱与熊市盾牌基准，不买指数；
-  2. 大盘机制盾牌（QQQ EMA20 vs EMA50）：牛市全攻（3 槽 × 33%），熊市休战防暴跌（仅允许极值抄底快进快出）；
-  3. 双入场引擎：
+  2. 大盘机制盾牌（QQQ EMA20/EMA50 + SMA200 长期熊市防死猫跳诱多 + FastBull 极速切牛）；
+  3. ScorePower(2.0) 强弱 conviction 归一化配权 + 顺风牛市 1.35x 融资加速（仅模拟盘 paper 开启，VIX 倒挂自动 0.78x 缩容）；
+  4. 双入场引擎：
      - DIP_REVERSAL（抄底右侧反转）：RSI(2)/RSI(5)/Z-score 极度超卖 + 右侧止跌回升确认，避免接下跌飞刀；
      - TREND_LEADER（强势龙头启动）：相对 QQQ 强超额收益 + 多头排列 + 风险调整动量/回踩/放量突破；
-  4. 五重主动逃顶与风控出场（每 60 秒实时评估，绝不被 AI 红灯拦卖）：
+  5. 六重主动逃顶与风控出场（每 60 秒实时评估，绝不被 AI 红灯拦卖）：
      - 自适应 ATR 初始紧止损（约 -4.5% ~ -8.5%）
      - 浮盈 ≥ +6% 启动吊灯移动止盈（保本以上追踪，浮盈 ≥ +18% 自动收紧锁利）
      - 浮盈 ≥ +15% + RSI(5) ≥ 84 + 冲高回落/跌破 EMA5 主动逃顶
+     - 盘中放量冲高回落跌破 VWAP 主动逃顶
      - 跌破 EMA20 且 5 日转弱快切，不硬扛深熊主跌浪
      - DeepSeek AI 红灯突发暴雷且股价转弱时主动保护性卖出
 """
@@ -45,8 +47,8 @@ class AlphaParams:
     allow_bear_dip: bool = False
     vol_target_ref: float = 0.50
     vol_min_floor: float = 0.30
-    min_slot_weight: float = 0.20
-    max_slot_weight: float = 0.42
+    min_slot_weight: float = 0.16
+    max_slot_weight: float = 0.55
     hard_stop_atr_mult: float = 2.0
     hard_stop_min_pct: float = 0.045
     hard_stop_max_pct: float = 0.085
@@ -62,6 +64,18 @@ class AlphaParams:
     rotate_rank_cutoff: int = 8
     rotate_rank_pct: float = 0.40
     min_hold_days_for_rotate: int = 3
+    # V3 升级参数
+    sizing_mode: str = "score_pow"  # "score_pow" | "norm_invvol"
+    score_power: float = 2.0
+    fast_bull_entry: bool = True
+    sma200_bull_guard: bool = True
+    secular_bear_panic_vix: float = 28.0
+    secular_bear_cautious_vix: float = 24.0
+    calm_bull_leverage: float = 1.35
+    calm_bull_vix_max: float = 22.0
+    calm_bull_vr_max: float = 0.96
+    vix_backwardation_th: float = 1.06
+    vix_backwardation_mult: float = 0.78
 
 
 @dataclass(frozen=True)
@@ -91,6 +105,8 @@ class MarketRegime:
     max_positions: int
     target_weight: float
     reason: str
+    sma200: float = 0.0
+    sma200_falling: bool = False
 
 
 @dataclass(frozen=True)
@@ -176,47 +192,130 @@ def evaluate_market_regime(
     bench_bars: Sequence[Bar],
     *,
     live_price: float | None = None,
+    vix_level: float | None = None,
     params: AlphaParams | None = None,
 ) -> MarketRegime:
-    """用 QQQ 已收盘日线（可选叠盘中现价）严格因果判定大盘进攻/防守机制。"""
+    """用 QQQ 已收盘日线（可选叠盘中现价与 VIX）严格因果判定大盘进攻/防守/深熊防诱多机制。"""
     p = params or AlphaParams()
     closes = np.asarray([float(b.close) for b in bench_bars if b.close > 0], dtype=float)
     if len(closes) < 52:
         px = float(live_price or (closes[-1] if len(closes) else 100.0))
+        sma200_short = float(np.mean(closes)) if len(closes) else px
         return MarketRegime(
             state="CAUTIOUS", bench_price=px, ema20=px, ema50=px, ret20=0.0, ret63=0.0,
             max_positions=p.max_positions, target_weight=p.cautious_target_weight,
             reason="基准日线不足 52 根，默认谨慎进攻",
+            sma200=sma200_short, sma200_falling=False,
         )
     px = float(live_price) if (live_price is not None and live_price > 0) else float(closes[-1])
     ema20 = float(_ema_series(closes, 20)[-1])
     ema50 = float(_ema_series(closes, 50)[-1])
     ret20 = float(px / closes[-21] - 1.0)
     ret63 = float(px / closes[-64] - 1.0) if len(closes) >= 64 else ret20
+    sma200 = float(np.mean(closes[-200:])) if len(closes) >= 200 else float(np.mean(closes))
+    sma200_falling = bool(len(closes) >= 220 and sma200 < float(np.mean(closes[-220:-20])))
+    below_falling_200 = bool(p.sma200_bull_guard and len(closes) >= 200 and (px < sma200) and sma200_falling)
+    vix_val = (
+        float(vix_level)
+        if (vix_level is not None and math.isfinite(float(vix_level)))
+        else None
+    )
 
-    if px < ema50 and ema20 < ema50:
+    if (px < ema50 and ema20 < ema50) or (
+        below_falling_200 and vix_val is not None and vix_val >= p.secular_bear_panic_vix
+    ):
         eff_bear_pos = p.bear_max_positions if p.allow_bear_dip else 0
-        bear_msg = (
-            f"熊市防御：{ALPHA_BENCHMARK_SYMBOL}({px:.1f})<EMA50({ema50:.1f})且均线空头，禁追高，仅狙击极值超跌"
-            if p.allow_bear_dip
-            else f"熊市盾牌：{ALPHA_BENCHMARK_SYMBOL}({px:.1f})<EMA50({ema50:.1f})且均线空头，空仓防守、绝不接下跌飞刀"
-        )
+        if not (px < ema50 and ema20 < ema50):
+            bear_msg = (
+                f"深熊恐慌盾牌：{ALPHA_BENCHMARK_SYMBOL}({px:.1f})<下行SMA200({sma200:.1f})且VIX={vix_val:.1f}≥{p.secular_bear_panic_vix:.0f}，"
+                "空仓防守、防熊市死猫跳诱多"
+            )
+        else:
+            bear_msg = (
+                f"熊市防御：{ALPHA_BENCHMARK_SYMBOL}({px:.1f})<EMA50({ema50:.1f})且均线空头，禁追高，仅狙击极值超跌"
+                if p.allow_bear_dip
+                else f"熊市盾牌：{ALPHA_BENCHMARK_SYMBOL}({px:.1f})<EMA50({ema50:.1f})且均线空头，空仓防守、绝不接下跌飞刀"
+            )
         return MarketRegime(
             state="BEAR_CRASH", bench_price=px, ema20=ema20, ema50=ema50, ret20=ret20, ret63=ret63,
             max_positions=eff_bear_pos, target_weight=p.bear_target_weight,
             reason=bear_msg,
+            sma200=sma200, sma200_falling=sma200_falling,
         )
-    if px >= ema50 and ema20 >= ema50:
+
+    if px >= ema50 and (ema20 >= ema50 or (p.fast_bull_entry and not below_falling_200 and px >= ema20)):
+        if below_falling_200:
+            c_slots = min(2, p.max_positions)
+            return MarketRegime(
+                state="CAUTIOUS", bench_price=px, ema20=ema20, ema50=ema50, ret20=ret20, ret63=ret63,
+                max_positions=c_slots, target_weight=0.25,
+                reason=(
+                    f"熊市反弹防诱多：{ALPHA_BENCHMARK_SYMBOL}({px:.1f})虽站上EMA50({ema50:.1f})但仍位于下行SMA200({sma200:.1f})下方，"
+                    f"防熊市死猫跳诱多，降级谨慎（最多 {c_slots} 槽×25%）"
+                ),
+                sma200=sma200, sma200_falling=sma200_falling,
+            )
+        fast_tag = "（FastBull极速切牛）" if ema20 < ema50 else ""
         return MarketRegime(
             state="BULL_OFFENSE", bench_price=px, ema20=ema20, ema50=ema50, ret20=ret20, ret63=ret63,
             max_positions=p.max_positions, target_weight=p.bull_target_weight,
-            reason=f"牛市全攻：{ALPHA_BENCHMARK_SYMBOL}({px:.1f})站稳EMA20/EMA50多头，3 槽满火力狙击",
+            reason=f"牛市全攻{fast_tag}：{ALPHA_BENCHMARK_SYMBOL}({px:.1f})站稳EMA20/EMA50多头，{p.max_positions} 槽满火力狙击",
+            sma200=sma200, sma200_falling=sma200_falling,
         )
+
+    c_slots = (
+        1
+        if (below_falling_200 and vix_val is not None and vix_val >= p.secular_bear_cautious_vix)
+        else p.max_positions
+    )
+    if c_slots < p.max_positions:
+        c_reason = (
+            f"深熊震荡限仓：{ALPHA_BENCHMARK_SYMBOL}({px:.1f})<下行SMA200({sma200:.1f})且VIX={vix_val:.1f}≥{p.secular_bear_cautious_vix:.0f}，"
+            "缩减至 1 槽轻仓试探"
+        )
+    else:
+        c_reason = f"震荡过渡：{ALPHA_BENCHMARK_SYMBOL}({px:.1f})处于EMA20/EMA50分歧带，精选超跌反转与强龙头"
     return MarketRegime(
         state="CAUTIOUS", bench_price=px, ema20=ema20, ema50=ema50, ret20=ret20, ret63=ret63,
-        max_positions=p.max_positions, target_weight=p.cautious_target_weight,
-        reason=f"震荡过渡：{ALPHA_BENCHMARK_SYMBOL}({px:.1f})处于EMA20/EMA50分歧带，精选超跌反转与强龙头",
+        max_positions=c_slots, target_weight=p.cautious_target_weight,
+        reason=c_reason,
+        sma200=sma200, sma200_falling=sma200_falling,
     )
+
+
+def compute_calm_bull_multiplier(
+    regime: MarketRegime,
+    *,
+    vix_level: float | None = None,
+    vix_term_ratio: float | None = None,
+    allow_margin: bool = False,
+    params: AlphaParams | None = None,
+) -> float:
+    """计算目标总仓位倍数：期限倒挂 0.78× 防卫、平静牛市顺风 1.35×（仅 allow_margin=True）、其余 1.0×。"""
+    p = params or AlphaParams()
+    vr = (
+        float(vix_term_ratio)
+        if (vix_term_ratio is not None and math.isfinite(float(vix_term_ratio)) and float(vix_term_ratio) > 0.0)
+        else 0.92
+    )
+    vx = (
+        float(vix_level)
+        if (vix_level is not None and math.isfinite(float(vix_level)) and float(vix_level) > 0.0)
+        else 20.0
+    )
+    if vr >= p.vix_backwardation_th:
+        return round(float(p.vix_backwardation_mult), 4)
+    above_200 = (regime.sma200 <= 0.0) or (regime.bench_price >= regime.sma200)
+    if (
+        allow_margin
+        and p.calm_bull_leverage > 1.0
+        and regime.state == "BULL_OFFENSE"
+        and above_200
+        and vx <= p.calm_bull_vix_max
+        and vr < p.calm_bull_vr_max
+    ):
+        return round(float(p.calm_bull_leverage), 4)
+    return 1.0
 
 
 def compute_stock_snapshot(
@@ -418,7 +517,7 @@ def compute_target_weight(
     vol_size_mult: float = 1.0,
     params: AlphaParams | None = None,
 ) -> float:
-    """波动率自适应仓位权重 + 期权恐慌缩放；始终受限于单标的上界 max_slot_weight (<=42%)。"""
+    """波动率自适应仓位权重 + 期权恐慌缩放；始终受限于单标的上界 max_slot_weight。"""
     p = params or AlphaParams()
     eff_vol = max(
         float(vol20_ann) if (math.isfinite(vol20_ann) and vol20_ann > 0.0) else p.vol_target_ref,
@@ -436,30 +535,75 @@ def compute_normalized_slot_weights(
     vol_size_mult: float = 1.0,
     params: AlphaParams | None = None,
 ) -> dict[str, float]:
-    """按候选标的逆波动率归一化分配剩余可用仓位（单股上限 42%，消除牛市死现金拖累）。"""
+    """按 V3 强弱 conviction (`score_pow`) 或 V2.1 逆波动率 (`norm_invvol`) 归一化分配剩余可用仓位。"""
     if not candidates or regime.max_positions <= 0 or vol_size_mult <= 0.0:
         return {}
     p = params or AlphaParams()
-    target_tot = min(0.99, float(regime.target_weight) * int(regime.max_positions) * float(vol_size_mult))
-    rem = max(0.0, target_tot - max(0.0, float(held_weight_ratio)))
-    if rem <= 1e-6:
+    if p.sizing_mode == "norm_invvol":
+        target_tot = min(0.99, float(regime.target_weight) * int(regime.max_positions) * float(vol_size_mult))
+        rem = max(0.0, target_tot - max(0.0, float(held_weight_ratio)))
+        if rem <= 1e-6:
+            return {}
+        raw_inv = [
+            1.0
+            / max(
+                float(c.vol20_ann) if (math.isfinite(c.vol20_ann) and c.vol20_ann > 0.0) else p.vol_target_ref,
+                p.vol_min_floor,
+            )
+            for c in candidates
+        ]
+        tot_inv = sum(raw_inv)
+        if tot_inv <= 1e-12:
+            return {}
+        eff_min = min(p.min_slot_weight, rem / len(candidates))
+        return {
+            c.symbol: round(min(p.max_slot_weight, max(eff_min, rem * (r / tot_inv))), 4)
+            for c, r in zip(candidates, raw_inv)
+        }
+
+    # V3 默认：ScorePower conviction 加权 + 3 轮 cap/floor 再分配
+    if regime.state == "BULL_OFFENSE":
+        target_tot = float(vol_size_mult) if vol_size_mult > 1.0 else min(0.99, float(vol_size_mult))
+    else:
+        target_tot = min(0.99, float(regime.target_weight) * int(regime.max_positions) * min(1.0, float(vol_size_mult)))
+    budget = max(0.0, target_tot - max(0.0, float(held_weight_ratio)))
+    if budget <= 1e-6:
         return {}
-    raw_inv = [
-        1.0
-        / max(
-            float(c.vol20_ann) if (math.isfinite(c.vol20_ann) and c.vol20_ann > 0.0) else p.vol_target_ref,
-            p.vol_min_floor,
-        )
-        for c in candidates
-    ]
-    tot_inv = sum(raw_inv)
-    if tot_inv <= 1e-12:
+    raw = [max(1.0, float(c.score) - 35.0) ** p.score_power for c in candidates]
+    tot_raw = sum(raw)
+    if tot_raw <= 1e-12:
         return {}
-    eff_min = min(p.min_slot_weight, rem / len(candidates))
-    return {
-        c.symbol: round(min(p.max_slot_weight, max(eff_min, rem * (r / tot_inv))), 4)
-        for c, r in zip(candidates, raw_inv)
-    }
+    cap = float(p.max_slot_weight) * max(1.0, float(vol_size_mult))
+    fl = min(float(p.min_slot_weight), budget / len(candidates), cap)
+    weights = [budget * (r / tot_raw) for r in raw]
+    for _ in range(3):
+        weights = [min(cap, max(fl, x)) for x in weights]
+        diff = budget - sum(weights)
+        if abs(diff) <= 1e-9:
+            break
+        if diff > 0.0:
+            free = [i for i, x in enumerate(weights) if x < cap - 1e-9]
+            if not free:
+                break
+            free_raw = sum(raw[i] for i in free)
+            if free_raw <= 1e-12:
+                add_each = diff / len(free)
+                for i in free:
+                    weights[i] += add_each
+            else:
+                for i in free:
+                    weights[i] += diff * (raw[i] / free_raw)
+        else:
+            free = [i for i, x in enumerate(weights) if x > fl + 1e-9]
+            if not free:
+                break
+            free_slack = sum(weights[i] - fl for i in free)
+            if free_slack <= 1e-12:
+                break
+            for i in free:
+                weights[i] -= (-diff) * ((weights[i] - fl) / free_slack)
+    weights = [min(cap, max(fl, x)) for x in weights]
+    return {c.symbol: round(w, 4) for c, w in zip(candidates, weights)}
 
 
 def compute_stop_levels(

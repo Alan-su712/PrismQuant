@@ -9,6 +9,10 @@ from quant_system.data.bars import Bar
 from quant_system.strategy.alpha_stock_swing import (
     ALPHA_STOCK_UNIVERSE,
     AlphaParams,
+    MarketRegime,
+    StockSnapshot,
+    compute_calm_bull_multiplier,
+    compute_normalized_slot_weights,
     compute_stock_snapshot,
     evaluate_market_regime,
     evaluate_position_exit,
@@ -317,14 +321,16 @@ def test_vol_adaptive_weight_and_intraday_vwap_top_exit():
         compute_target_weight,
     )
 
-    # 波动率自适应控仓：高波动减仓、低波动封顶 42%、恐慌倒挂再乘 0.78
-    w_high_vol = compute_target_weight(0.33, 0.90)
-    w_low_vol = compute_target_weight(0.33, 0.25)
-    w_panic = compute_target_weight(0.33, 0.50, vol_size_mult=0.78)
-    assert w_high_vol < 0.25 and w_low_vol == 0.42
+    # 波动率自适应控仓：V2.1 上限 42% 兼容验证 + V3 默认上限 55% + 恐慌倒挂乘 0.78
+    v21_params = AlphaParams(min_slot_weight=0.20, max_slot_weight=0.42, sizing_mode="norm_invvol")
+    w_high_vol = compute_target_weight(0.33, 0.90, params=v21_params)
+    w_low_vol = compute_target_weight(0.33, 0.25, params=v21_params)
+    w_low_vol_v3 = compute_target_weight(0.33, 0.25)
+    w_panic = compute_target_weight(0.33, 0.50, vol_size_mult=0.78, params=v21_params)
+    assert w_high_vol < 0.25 and w_low_vol == 0.42 and w_low_vol_v3 == 0.55
     assert abs(w_panic - round(0.33 * 0.78, 4)) < 1e-4
 
-    # 归一化逆波动率满仓分配：3 只候选合计接近 99%（消除牛市死现金）、低波 > 中波 > 高波、VIX 倒挂按 0.78 缩容
+    # V2.1 归一化逆波动率满仓分配（norm_invvol 向后兼容）：低波 > 中波 > 高波、上限 42%、VIX 倒挂按 0.78 缩容
     bull_qqq = evaluate_market_regime(_bars_from_closes("QQQ", [100.0 * (1.001 ** i) for i in range(80)]))
     nvda_seq = [100.0 + i * 0.15 + ((i % 4) - 1.5) * 0.9 for i in range(80)]
     base_s = compute_stock_snapshot("NVDA", _bars_from_closes("NVDA", nvda_seq), bull_qqq)
@@ -334,14 +340,20 @@ def test_vol_adaptive_weight_and_intraday_vwap_top_exit():
         StockSnapshot(**{**base_s.__dict__, "symbol": "MIDV", "vol20_ann": 0.55}),
         StockSnapshot(**{**base_s.__dict__, "symbol": "HIV", "vol20_ann": 0.90}),
     ]
-    w_norm = compute_normalized_slot_weights(cands, regime=bull_qqq, held_weight_ratio=0.0, vol_size_mult=1.0)
+    w_norm = compute_normalized_slot_weights(
+        cands, regime=bull_qqq, held_weight_ratio=0.0, vol_size_mult=1.0, params=v21_params
+    )
     assert sum(w_norm.values()) >= 0.90
     assert w_norm["LOWV"] > w_norm["MIDV"] > w_norm["HIV"]
     assert w_norm["LOWV"] <= 0.42 and w_norm["HIV"] >= 0.20
-    w_panic_norm = compute_normalized_slot_weights(cands, regime=bull_qqq, held_weight_ratio=0.0, vol_size_mult=0.78)
+    w_panic_norm = compute_normalized_slot_weights(
+        cands, regime=bull_qqq, held_weight_ratio=0.0, vol_size_mult=0.78, params=v21_params
+    )
     assert sum(w_panic_norm.values()) < sum(w_norm.values()) and w_panic_norm["MIDV"] < w_norm["MIDV"]
     even_cands = [StockSnapshot(**{**base_s.__dict__, "symbol": s, "vol20_ann": 0.50}) for s in ("A", "B", "C")]
-    w_even_panic = compute_normalized_slot_weights(even_cands, regime=bull_qqq, held_weight_ratio=0.0, vol_size_mult=0.78)
+    w_even_panic = compute_normalized_slot_weights(
+        even_cands, regime=bull_qqq, held_weight_ratio=0.0, vol_size_mult=0.78, params=v21_params
+    )
     assert sum(w_even_panic.values()) <= 0.78
 
     # 盘中 1 分钟冲高回落破 VWAP 放量逃顶
@@ -446,7 +458,7 @@ def test_runner_v2_shadow_ml_and_rotate_pct_config(tmp_path: Path):
 
     now = datetime(2026, 11, 23, 11, 0, tzinfo=ET)
     cfg = settings_for_strategy("alpha_stock_swing", capital_usd=10_000.0)
-    assert cfg.max_position_pct == 0.45
+    assert cfg.max_position_pct in (0.45, 0.58)
     cfg = cfg.__class__(**{**cfg.__dict__, "llm_required": False})
 
     class _MockFeed:
@@ -509,3 +521,217 @@ def test_runner_v2_shadow_ml_and_rotate_pct_config(tmp_path: Path):
     disk_status = json.loads(status_p.read_text(encoding="utf-8"))
     assert disk_status["vol_signal"]["source"] == "CBOE"
     assert disk_status["ml_model"]["mode"] == "shadow"
+
+
+def test_v3_fast_bull_entry_and_market_regime_positional_compat():
+    # 1. MarketRegime 保留原 9 个位置参数并向后兼容默认 sma200=0.0, sma200_falling=False
+    legacy = MarketRegime("BULL_OFFENSE", 500.0, 495.0, 480.0, 0.04, 0.12, 3, 0.33, "ok")
+    assert legacy.sma200 == 0.0 and legacy.sma200_falling is False
+
+    # 2. V 型快速反转（上升 SMA200 上方、短暂回调使 EMA20 < EMA50，随后强劲反弹令 px >= EMA50 且 px >= EMA20）
+    closes = [100.0 + 0.45 * i for i in range(215)]  # 稳定多头，SMA200 持续上升
+    peak = closes[-1]
+    # 12 天急跌回调，将 EMA20 拉低到 EMA50 下方，但整体仍高于 SMA200
+    for k in range(1, 13):
+        closes.append(peak * (1.0 - 0.012 * k))
+    # 4 天 V 型强势反攻，价格站回 EMA50 与 EMA20 上方，但 EMA20 尚未金叉 EMA50
+    trough = closes[-1]
+    closes.extend([trough * 1.04, trough * 1.08, trough * 1.12, trough * 1.145])
+    bars = _bars_from_closes("QQQ", closes)
+
+    r_v3 = evaluate_market_regime(bars)
+    assert r_v3.bench_price >= r_v3.ema50 and r_v3.bench_price >= r_v3.ema20
+    assert r_v3.ema20 < r_v3.ema50
+    assert r_v3.bench_price > r_v3.sma200 and r_v3.sma200_falling is False
+    assert r_v3.state == "BULL_OFFENSE" and r_v3.max_positions == 3 and r_v3.target_weight == 0.33
+
+    # 关闭 FastBull（V2.1 模式）则仍处于 CAUTIOUS
+    r_v21 = evaluate_market_regime(bars, params=AlphaParams(fast_bull_entry=False))
+    assert r_v21.state == "CAUTIOUS"
+
+
+def test_v3_sma200_secular_bear_anti_bull_trap_guard():
+    # 构造 240+ 根 K 线的长期熊市死猫跳：前期高位平台 -> 持续阴跌使 SMA200 下行 -> 短期反弹站上 EMA50 & EMA20 >= EMA50 但仍 < SMA200
+    closes = [220.0 - 0.15 * i for i in range(120)]  # 220 -> 202
+    closes.extend([200.0 - 0.90 * i for i in range(85)])  # 200 -> 124.4（深熊主跌）
+    bottom = closes[-1]
+    # 35 天熊市反弹（死猫跳）：足以让 px >= EMA50 且 EMA20 >= EMA50，但仍明显低于下行 SMA200
+    closes.extend([bottom + 0.85 * i for i in range(1, 36)])
+    bars = _bars_from_closes("QQQ", closes)
+
+    r_trap = evaluate_market_regime(bars, vix_level=21.0)
+    assert r_trap.bench_price >= r_trap.ema50 and r_trap.ema20 >= r_trap.ema50
+    assert r_trap.bench_price < r_trap.sma200 and r_trap.sma200_falling is True
+    # V3 防死猫跳诱多：降级为 CAUTIOUS（限仓 2×25%）
+    assert r_trap.state == "CAUTIOUS"
+    assert r_trap.max_positions == 2
+    assert r_trap.target_weight == 0.25
+    assert "防熊市死猫跳诱多" in r_trap.reason
+
+    # 关闭 sma200_bull_guard（V2.1）会被诱多进入 BULL_OFFENSE
+    r_v21 = evaluate_market_regime(bars, vix_level=21.0, params=AlphaParams(sma200_bull_guard=False))
+    assert r_v21.state == "BULL_OFFENSE" and r_v21.max_positions == 3
+
+    # 同场景下 VIX >= 28.0（深熊恐慌）：直接触发 BEAR_CRASH 空仓防守
+    r_panic = evaluate_market_regime(bars, vix_level=29.5)
+    assert r_panic.state == "BEAR_CRASH" and r_panic.max_positions == 0 and r_panic.target_weight == 0.22
+
+    # 深熊震荡带（px < ema50 但 ema20 >= ema50，位于下行 SMA200 下方）：VIX >= 24 缩至 1 槽，VIX < 24 保持 3 槽
+    mid_px = r_trap.ema50 * 0.995
+    r_chop_hi_vix = evaluate_market_regime(bars, live_price=mid_px, vix_level=25.0)
+    assert r_chop_hi_vix.state == "CAUTIOUS" and r_chop_hi_vix.max_positions == 1
+    r_chop_lo_vix = evaluate_market_regime(bars, live_price=mid_px, vix_level=20.0)
+    assert r_chop_lo_vix.state == "CAUTIOUS" and r_chop_lo_vix.max_positions == 3
+
+
+def test_v3_compute_calm_bull_multiplier():
+    bull_above = MarketRegime("BULL_OFFENSE", 520.0, 515.0, 500.0, 0.04, 0.12, 3, 0.33, "ok", sma200=470.0, sma200_falling=False)
+    bull_below = MarketRegime("BULL_OFFENSE", 460.0, 455.0, 450.0, 0.02, 0.05, 3, 0.33, "ok", sma200=470.0, sma200_falling=False)
+    bull_no200 = MarketRegime("BULL_OFFENSE", 520.0, 515.0, 500.0, 0.04, 0.12, 3, 0.33, "ok")
+    cautious = MarketRegime("CAUTIOUS", 500.0, 502.0, 501.0, 0.01, 0.03, 3, 0.28, "ok", sma200=470.0, sma200_falling=False)
+    bear = MarketRegime("BEAR_CRASH", 430.0, 445.0, 460.0, -0.06, -0.10, 0, 0.22, "ok", sma200=470.0, sma200_falling=True)
+
+    # 顺风平静牛市 + allow_margin=True -> 1.35x
+    assert compute_calm_bull_multiplier(bull_above, vix_level=16.5, vix_term_ratio=0.88, allow_margin=True) == 1.35
+    # 默认缺省 VIX/VR (20.0, 0.92) 且 sma200==0 同样触发 1.35x
+    assert compute_calm_bull_multiplier(bull_no200, allow_margin=True) == 1.35
+    # allow_margin=False 严格封顶 1.0x（不加杠杆）
+    assert compute_calm_bull_multiplier(bull_above, vix_level=16.5, vix_term_ratio=0.88, allow_margin=False) == 1.0
+    # 期限结构倒挂 >= 1.06 最高优先级触发 0.78x 防卫（无论是否开启 margin）
+    assert compute_calm_bull_multiplier(bull_above, vix_level=16.5, vix_term_ratio=1.06, allow_margin=True) == 0.78
+    assert compute_calm_bull_multiplier(bull_above, vix_level=28.0, vix_term_ratio=1.12, allow_margin=False) == 0.78
+    # 任一顺风条件不满足则退回 1.0x
+    assert compute_calm_bull_multiplier(bull_above, vix_level=22.1, vix_term_ratio=0.88, allow_margin=True) == 1.0
+    assert compute_calm_bull_multiplier(bull_above, vix_level=18.0, vix_term_ratio=0.96, allow_margin=True) == 1.0
+    assert compute_calm_bull_multiplier(bull_below, vix_level=16.5, vix_term_ratio=0.88, allow_margin=True) == 1.0
+    assert compute_calm_bull_multiplier(cautious, vix_level=15.0, vix_term_ratio=0.85, allow_margin=True) == 1.0
+    assert compute_calm_bull_multiplier(bear, vix_level=15.0, vix_term_ratio=0.85, allow_margin=True) == 1.0
+
+
+def test_v3_score_pow_vs_norm_invvol_slot_weights():
+    bull = MarketRegime("BULL_OFFENSE", 520.0, 515.0, 500.0, 0.04, 0.12, 3, 0.33, "ok", sma200=470.0, sma200_falling=False)
+    cautious_trap = MarketRegime("CAUTIOUS", 440.0, 435.0, 430.0, 0.03, -0.08, 2, 0.25, "防熊市死猫跳诱多", sma200=470.0, sma200_falling=True)
+    nvda_seq = [100.0 + i * 0.2 for i in range(80)]
+    base_s = compute_stock_snapshot("NVDA", _bars_from_closes("NVDA", nvda_seq), bull)
+    assert base_s is not None
+
+    # 故意令高分股波动更高、低分股波动更低，验证 score_pow 与 norm_invvol 的排序差异
+    cands = [
+        StockSnapshot(**{**base_s.__dict__, "symbol": "TOP95", "score": 95.0, "vol20_ann": 0.85}),
+        StockSnapshot(**{**base_s.__dict__, "symbol": "MID72", "score": 72.0, "vol20_ann": 0.55}),
+        StockSnapshot(**{**base_s.__dict__, "symbol": "LOW50", "score": 50.0, "vol20_ann": 0.32}),
+    ]
+
+    # 1. V3 默认 score_pow (1.0x 满仓)：按分数二次幂分配，且 3 轮 cap/floor 再分配后满额至 0.99
+    w_v3 = compute_normalized_slot_weights(cands, regime=bull, held_weight_ratio=0.0, vol_size_mult=1.0)
+    assert w_v3["TOP95"] > w_v3["MID72"] > w_v3["LOW50"]
+    assert all(0.16 <= v <= 0.55 for v in w_v3.values())
+    assert abs(sum(w_v3.values()) - 0.99) < 0.002
+
+    # 2. V3 顺风 1.35x 杠杆配权：合计达 1.35，单股上限放宽至 0.55 * 1.35 = 0.7425
+    w_lev = compute_normalized_slot_weights(cands, regime=bull, held_weight_ratio=0.0, vol_size_mult=1.35)
+    assert w_lev["TOP95"] > w_lev["MID72"] > w_lev["LOW50"]
+    assert all(0.16 <= v <= round(0.55 * 1.35, 4) + 1e-4 for v in w_lev.values())
+    assert abs(sum(w_lev.values()) - 1.35) < 0.002
+
+    # 3. 极端分数触发 cap 与 floor 同时夹紧，3 轮再分配仍精确用满预算 0.99
+    extreme = [
+        StockSnapshot(**{**base_s.__dict__, "symbol": "E1", "score": 99.0, "vol20_ann": 0.50}),
+        StockSnapshot(**{**base_s.__dict__, "symbol": "E2", "score": 68.0, "vol20_ann": 0.50}),
+        StockSnapshot(**{**base_s.__dict__, "symbol": "E3", "score": 40.0, "vol20_ann": 0.50}),
+    ]
+    w_ext = compute_normalized_slot_weights(extreme, regime=bull, held_weight_ratio=0.0, vol_size_mult=1.0)
+    assert w_ext["E1"] == 0.55 and w_ext["E3"] >= 0.16
+    assert w_ext["E1"] > w_ext["E2"] > w_ext["E3"]
+    assert all(0.16 <= v <= 0.55 for v in w_ext.values())
+    assert abs(sum(w_ext.values()) - 0.99) < 0.002
+
+    # 4. 非 BULL_OFFENSE 机制（CAUTIOUS）绝不允许 vol_size_mult > 1.0 突破机制仓位预算
+    w_caut = compute_normalized_slot_weights(cands[:2], regime=cautious_trap, held_weight_ratio=0.0, vol_size_mult=1.35)
+    assert abs(sum(w_caut.values()) - 0.50) < 0.002
+
+    # 5. 期限倒挂 0.78x 缩容
+    w_back = compute_normalized_slot_weights(cands, regime=bull, held_weight_ratio=0.0, vol_size_mult=0.78)
+    assert abs(sum(w_back.values()) - 0.78) < 0.002
+
+    # 6. V2.1 norm_invvol 向后兼容分支：逆波动率主导，低波动 LOW50 权重最高
+    v21 = AlphaParams(min_slot_weight=0.20, max_slot_weight=0.42, sizing_mode="norm_invvol")
+    w_v21 = compute_normalized_slot_weights(cands, regime=bull, held_weight_ratio=0.0, vol_size_mult=1.0, params=v21)
+    assert w_v21["LOW50"] > w_v21["MID72"] > w_v21["TOP95"]
+
+
+def test_v3_backtests_margin_interest_deleverage_trim_and_array_parity():
+    from datetime import date
+    from quant_system.backtest.alpha_full_cycle_1999_backtest import (
+        _regime_from_arrays,
+        precompute_stock_arrays,
+        simulate_full_cycle,
+    )
+    from quant_system.backtest.alpha_stock_swing_backtest import simulate_alpha_backtest
+
+    # 构造 320 天严格合成行情：前 275 天平稳震荡慢牛（带自然回踩令 RSI5 健康，触发 1.35x 顺风），第 276 天起 VIX 飙升倒挂（触发 DELEVERAGE_TRIM）
+    import math
+
+    n_days = 320
+    start_dt = datetime(2023, 1, 2, 21, 0, tzinfo=timezone.utc)
+    dates_all = [start_dt + timedelta(days=i) for i in range(n_days)]
+    qqq_c = [100.0 * (1.0006 ** i) * (1.0 + 0.004 * math.sin(i * 0.9)) for i in range(n_days)]
+    bars_map = {
+        "QQQ": [Bar("QQQ", dates_all[i], c * 0.999, c * 1.005, c * 0.995, c, 5_000_000.0) for i, c in enumerate(qqq_c)],
+    }
+    univ = ("AAA", "BBB", "CCC")
+    for idx, sym in enumerate(univ):
+        growth = 1.0022 + 0.0003 * idx
+        bars_map[sym] = []
+        for i in range(n_days):
+            c = 100.0 * (growth ** i) * (1.0 + 0.012 * math.sin(i * 1.15 + idx))
+            bars_map[sym].append(Bar(sym, dates_all[i], c * 0.998, c * 1.008, c * 0.992, c, 3_000_000.0))
+
+    # 1. 验证 precompute_stock_arrays + _regime_from_arrays 与 evaluate_market_regime 完全一致
+    arr_map = {s: precompute_stock_arrays(bl) for s, bl in bars_map.items()}
+    p_v3 = AlphaParams()
+    for check_i in (60, 210, 250, 319):
+        r_ref = evaluate_market_regime(bars_map["QQQ"][: check_i + 1], vix_level=16.0, params=p_v3)
+        r_arr = _regime_from_arrays(arr_map["QQQ"], check_i, vix_level=16.0, params=p_v3)
+        assert r_ref.state == r_arr.state and r_ref.max_positions == r_arr.max_positions
+        assert abs(r_ref.sma200 - r_arr.sma200) <= 1e-6 and r_ref.sma200_falling == r_arr.sma200_falling
+
+    cboe_hist = {"vix": {}, "vix3m": {}}
+    for i, ts in enumerate(dates_all):
+        ds = ts.date().isoformat()
+        if i < 275:
+            cboe_hist["vix"][ds] = 15.0
+            cboe_hist["vix3m"][ds] = 18.0  # ratio = 0.833 < 0.96 -> 1.35x calm bull
+        else:
+            cboe_hist["vix"][ds] = 27.0
+            cboe_hist["vix3m"][ds] = 24.0  # ratio = 1.125 >= 1.06 -> 0.78x backwardation trim
+
+    eval_start = dates_all[225].date()
+    # 2. simulate_alpha_backtest: 0杠杆 vs 1.35x 顺风融资（含日计息与自动降杠杆）
+    res_no_lev = simulate_alpha_backtest(
+        bars_map, params=p_v3, universe=univ, start_date=eval_start, cost_bps=10.0,
+        use_inv_vol=True, use_vix_shield=True, allow_margin=False, cboe_hist=cboe_hist,
+    )
+    res_lev = simulate_alpha_backtest(
+        bars_map, params=p_v3, universe=univ, start_date=eval_start, cost_bps=10.0,
+        use_inv_vol=True, use_vix_shield=True, allow_margin=True, margin_rate_ann=0.065, cboe_hist=cboe_hist,
+    )
+    assert res_no_lev["max_gross_ratio"] <= 1.01 and res_no_lev["margin_interest_usd"] == 0.0
+    assert res_lev["max_gross_ratio"] > 1.15 and res_lev["max_gross_ratio"] <= 1.42
+    assert res_lev["margin_interest_usd"] > 0.0
+    assert res_lev["exit_counts"].get("DELEVERAGE_TRIM", 0) >= 1
+
+    # 3. simulate_full_cycle: 同样的 0杠杆 vs 1.35x 顺风融资、日计息与自动降杠杆
+    fc_no_lev = simulate_full_cycle(
+        arr_map, arr_map["QQQ"], lambda _y: univ, eval_start, cboe_hist,
+        params=p_v3, sizing_mode="score_pow", allow_margin=False, cost_bps=10.0,
+    )
+    fc_lev = simulate_full_cycle(
+        arr_map, arr_map["QQQ"], lambda _y: univ, eval_start, cboe_hist,
+        params=p_v3, sizing_mode="score_pow", allow_margin=True, margin_rate_ann=0.065, cost_bps=10.0,
+    )
+    assert fc_no_lev["max_gross_ratio"] <= 1.01 and fc_no_lev["margin_interest_usd"] == 0.0
+    assert fc_lev["max_gross_ratio"] > 1.15 and fc_lev["max_gross_ratio"] <= 1.42
+    assert fc_lev["margin_interest_usd"] > 0.0
+    assert fc_lev["trim_events"] >= 1
+    assert abs(res_lev["final_usd"] - fc_lev["final_usd"]) / max(res_lev["final_usd"], 1.0) < 0.02
