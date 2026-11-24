@@ -1031,9 +1031,18 @@ class TradingRunner:
                 rem_bp -= desired
                 mode_cn = "抄底反转" if cand.entry_mode == "DIP_REVERSAL" else "强势龙头"
                 buy_reason = f"[{mode_cn} {cand.score:.0f}分｜权重{slot_w:.0%}] {cand.reason}"
+                sym_bars = bars_map.get(sym) or []
+                ref_px = float(sym_bars[-1].close) if (sym_bars and float(sym_bars[-1].close) > 0) else None
                 entries.append((
                     cand.score,
-                    OrderIntent(symbol=sym, side="BUY", quote=q, desired_notional=desired, reason=buy_reason),
+                    OrderIntent(
+                        symbol=sym,
+                        side="BUY",
+                        quote=q,
+                        desired_notional=desired,
+                        reason=buy_reason,
+                        reference_price=ref_px,
+                    ),
                 ))
                 hard_st, _ = compute_stop_levels(q.ask, q.ask, cand.atr14, params=params)
                 ml_pred, ml_shadow_bonus = ml_meta_by_sym.get(sym, (0.0, 0.0))
