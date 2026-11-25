@@ -120,6 +120,7 @@ def build_settings_snapshot(
             "label": meta["label"],
             "base_url": meta["base_url"],
             "default_model": meta["default_model"],
+            "recommended_models": list(meta.get("recommended_models") or []),
             "requires_key": bool(meta.get("requires_key", True)),
             "secret_name": sec_name,
             "env_var": env_var or "",

@@ -85,7 +85,7 @@ def test_runtime_config_defaults_sanitization_and_persistence(tmp_path: Path) ->
     cfg_path = tmp_path / "user_config.json"
     default_cfg = load_runtime_config(cfg_path)
     assert default_cfg.llm_provider == "deepseek"
-    assert default_cfg.llm_model == "deepseek-chat"
+    assert default_cfg.llm_model == "deepseek-flash"
     assert default_cfg.market_track == "us_equity"
     assert default_cfg.venue == "schwab"
 
@@ -97,14 +97,14 @@ def test_runtime_config_defaults_sanitization_and_persistence(tmp_path: Path) ->
         crypto_universe=("btc-usdt", "eth/usdt", "SOLUSDT"),
     )
     assert custom.market_track == "crypto_spot"
-    assert custom.llm_model == "anthropic/claude-3.5-haiku"
+    assert custom.llm_model == "anthropic/claude-haiku-5.5"
     assert custom.crypto_universe == ("BTCUSDT", "ETHUSDT", "SOLUSDT")
 
     saved = save_runtime_config(custom, cfg_path)
     assert saved == cfg_path
     reloaded = load_runtime_config(cfg_path)
     assert reloaded.llm_provider == "openrouter"
-    assert reloaded.llm_model == "anthropic/claude-3.5-haiku"
+    assert reloaded.llm_model == "anthropic/claude-haiku-5.5"
     assert reloaded.venue == "okx"
     assert reloaded.market_track == "crypto_spot"
     assert reloaded.paper_capital_usd == 50_000.0
@@ -118,7 +118,7 @@ def test_runtime_config_defaults_sanitization_and_persistence(tmp_path: Path) ->
 
 
 def test_deepseek_c1_model_fix_reserve_heuristic_http400_and_stale_reconcile(tmp_path: Path) -> None:
-    assert MODEL_NAME == "deepseek-chat"
+    assert MODEL_NAME == "deepseek-flash"
 
     # 1000 字节 prompt 预估约 500 input tokens（而非旧版 4000 tokens）
     prompt_1k = "A" * 1000
@@ -171,13 +171,13 @@ def test_deepseek_c1_model_fix_reserve_heuristic_http400_and_stale_reconcile(tmp
 @pytest.mark.parametrize(
     ("provider", "expected_model"),
     [
-        ("deepseek", "deepseek-chat"),
-        ("openai", "gpt-4o-mini"),
-        ("openrouter", "anthropic/claude-3.5-haiku"),
-        ("gemini", "gemini-2.5-flash"),
-        ("qwen", "qwen-plus"),
-        ("siliconflow", "deepseek-ai/DeepSeek-V3"),
-        ("ollama", "qwen2.5:7b"),
+        ("deepseek", "deepseek-flash"),
+        ("openai", "gpt-6-luna"),
+        ("openrouter", "anthropic/claude-haiku-5.5"),
+        ("gemini", "gemini-3.8-flash"),
+        ("qwen", "qwen3.8-flash"),
+        ("siliconflow", "deepseek-ai/DeepSeek-V4.1-Flash"),
+        ("ollama", "qwen3.5:9b"),
     ],
 )
 def test_unified_llm_client_across_all_providers_and_risk_filter(

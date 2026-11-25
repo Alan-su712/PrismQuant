@@ -70,7 +70,7 @@ def test_cli_console_interactive_flow_and_secret_masking(tmp_path: Path, monkeyp
 
     saved = load_runtime_config(cfg_path)
     assert saved.llm_provider == "openai"
-    assert saved.llm_model == "gpt-4o-mini"
+    assert saved.llm_model == "gpt-6-luna"
     assert saved.llm_cost_cap_usd == 25.0
     assert saved.venue == "binance"
     assert saved.market_track == "crypto_spot"
@@ -200,7 +200,7 @@ def test_dashboard_settings_endpoints_logo_and_dns_rebinding_guard(tmp_path: Pat
         update_body = json.dumps({
             "config": {
                 "llm_provider": "openrouter",
-                "llm_model": "anthropic/claude-3.5-haiku",
+                "llm_model": "anthropic/claude-fable-5.2",
                 "llm_cost_cap_usd": 18.5,
                 "venue": "okx",
                 "crypto_universe": ["BTCUSDT", "ETHUSDT"],
