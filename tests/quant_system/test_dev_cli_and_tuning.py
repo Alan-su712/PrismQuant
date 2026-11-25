@@ -440,3 +440,105 @@ def test_extended_developer_config_and_webhook_api(tmp_path: Path):
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_full_trilingual_i18n_zero_leakage():
+    """全面验证 zh-CN / zh-TW / en 三语引擎零遗漏：静态节点、字典、引导、渲染函数与简转繁无残留。"""
+    import re
+    import subprocess
+    import tempfile
+
+    root = Path(__file__).resolve().parents[2]
+    html = (root / "quant_system" / "dashboard" / "index.html").read_text(encoding="utf-8")
+
+    # 1. 静态 HTML body（去掉注释/样式/脚本及带 data-i18n 的元素、语言切换简/繁按钮）不应残留未标记的静态中文或中文 placeholder
+    body = re.sub(r"(?is)<script>.*?</script>|<style>.*?</style>|<!--.*?-->", "", html)
+    body_stripped = re.sub(r"<([a-z0-9]+)[^>]*\bdata-i18n=[^>]*>.*?</\1>", "", body, flags=re.S)
+    body_stripped = re.sub(r'placeholder="[^"]*"', lambda m: "" if "data-i18n-placeholder" in body_stripped[max(0, m.start() - 180):m.end() + 40] else m.group(0), body_stripped)
+    body_stripped = re.sub(r'<button id="btnLangZh(?:Cn|Tw)"[^>]*>[简繁]</button>', "", body_stripped)
+    assert not re.findall(r"[\u4e00-\u9fff]+", body_stripped), f"Untagged static CJK in HTML: {re.findall(r'[\u4e00-\u9fff]+', body_stripped)}"
+
+    # 2. 用 Node 真机求值 index.html 的三语运行时片段，逐项校验所有键、指导文案与转换函数
+    i18n_keys = set(re.findall(r'data-i18n="([^"]+)"', html))
+    ph_keys = set(re.findall(r'data-i18n-placeholder="([^"]+)"', html))
+    all_dom_keys = sorted(i18n_keys | ph_keys)
+    assert len(all_dom_keys) >= 120
+
+    script_match = re.search(r"(?s)<script>(.*?)</script>", html)
+    assert script_match is not None
+    script_src = script_match.group(1)
+
+    # 截取纯粹的三语常量与函数片段（STRATEGY_NAMES .. RING_PALETTE + _curLang .. function t），无 DOM 依赖
+    m_maps = re.search(r"(?s)(const STRATEGY_NAMES = .*?const RING_PALETTE = [^;]+;)", script_src)
+    m_i18n = re.search(r"(?s)(let _curLang = 'zh-CN';.*?\nconst I18N = \{.*?\n\};\s*\nfunction t\(key\).*?\n\})", script_src)
+    assert m_maps and m_i18n
+
+    js_probe = (
+        m_maps.group(1)
+        + "\n"
+        + m_i18n.group(1)
+        + "\nconst domKeys = "
+        + json.dumps(all_dom_keys)
+        + ";\n"
+        + r"""
+const assert = (cond, msg) => { if (!cond) { console.error("ASSERT FAIL:", msg); process.exit(2); } };
+const cjkRe = /[\u4e00-\u9fff]/;
+
+// 1) 所有 DOM data-i18n / data-i18n-placeholder 键同时存在于 zh-CN 与 en
+for (const k of domKeys) {
+  assert(typeof I18N['zh-CN'][k] === 'string' && I18N['zh-CN'][k].length > 0, `Missing zh-CN key: ${k}`);
+  assert(typeof I18N.en[k] === 'string' && I18N.en[k].length > 0, `Missing en key: ${k}`);
+}
+
+// 2) 所有 I18N.en 条目不得含任何汉字
+for (const [k, v] of Object.entries(I18N.en)) {
+  assert(!cjkRe.test(v), `CJK leaked into I18N.en[${k}]: ${v}`);
+}
+for (const k of Object.keys(I18N['zh-CN'])) {
+  assert(typeof I18N.en[k] === 'string', `zh-CN key ${k} missing in I18N.en`);
+}
+
+// 3) 全部 11 策略、5 渠道、8 LLM 英文映射与全英文引导教程均不得含汉字
+for (const s of Object.keys(STRATEGY_NAMES)) {
+  assert(typeof STRATEGY_NAMES_EN[s] === 'string' && !cjkRe.test(STRATEGY_NAMES_EN[s]), `Bad STRATEGY_NAMES_EN[${s}]`);
+}
+for (const e of Object.keys(EVENT_NAMES)) {
+  assert(typeof EVENT_NAMES_EN[e] === 'string' && !cjkRe.test(EVENT_NAMES_EN[e]), `Bad EVENT_NAMES_EN[${e}]`);
+}
+for (const v of ['schwab', 'ibkr', 'binance', 'bybit', 'okx']) {
+  assert(typeof VENUE_LABEL_EN[v] === 'string' && !cjkRe.test(VENUE_LABEL_EN[v]), `Bad VENUE_LABEL_EN[${v}]`);
+  const g = VENUE_GUIDES_EN[v];
+  assert(g && g.steps.length >= 4 && !cjkRe.test(JSON.stringify(g)), `CJK in VENUE_GUIDES_EN[${v}]`);
+}
+for (const p of ['deepseek', 'openai', 'openrouter', 'gemini', 'qwen', 'siliconflow', 'ollama', 'custom']) {
+  assert(typeof LLM_LABEL_EN[p] === 'string' && !cjkRe.test(LLM_LABEL_EN[p]), `Bad LLM_LABEL_EN[${p}]`);
+  const g = LLM_GUIDES_EN[p];
+  assert(g && g.steps.length >= 2 && !cjkRe.test(JSON.stringify(g)), `CJK in LLM_GUIDES_EN[${p}]`);
+}
+
+// 4) 简体 -> 繁体台湾/港习惯词与全字符转换检查（无残留简体高频字）
+const twSample = toZhTW('模拟盘设置、止损、密钥、缓存、英伟达、硅基流动、北京时间、账户余额');
+for (const badChar of ['拟', '盘', '设', '损', '钥', '缓', '伟', '达', '硅', '动', '时', '间', '账', '户', '余', '额']) {
+  assert(!twSample.includes(badChar), `Unconverted simplified char '${badChar}' in toZhTW output: ${twSample}`);
+}
+assert(twSample.includes('模擬盤設定') && twSample.includes('停損') && twSample.includes('金鑰') && twSample.includes('快取') && twSample.includes('輝達') && twSample.includes('矽基流動'), `Bad zh-TW phrases: ${twSample}`);
+
+// 5) localizeBackendText 英文模式下必须清除后台下发的常见中文状态与休市提醒
+_curLang = 'en';
+const locHoliday = localizeBackendText('2026-11-26 为美股法定休市日；2026-11-27 为半日市（美东 13:00 收盘）');
+assert(!cjkRe.test(locHoliday) && locHoliday.includes('Early Close'), `CJK in localized holiday: ${locHoliday}`);
+const locTurbo = localizeBackendText('0.78× 期限防卫');
+assert(!cjkRe.test(locTurbo) && locTurbo.includes('Term Defense'), `CJK in localized turbo: ${locTurbo}`);
+
+console.log('I18N_PROBE_OK', domKeys.length);
+"""
+    )
+    with tempfile.NamedTemporaryFile("w", suffix=".js", encoding="utf-8", delete=False) as tf:
+        tf.write(js_probe)
+        tf_path = Path(tf.name)
+    try:
+        proc = subprocess.run(["node", str(tf_path)], capture_output=True, text=True, check=False)
+        assert proc.returncode == 0, f"Node i18n check failed:\nSTDOUT: {proc.stdout}\nSTDERR: {proc.stderr}"
+        assert "I18N_PROBE_OK" in proc.stdout
+    finally:
+        tf_path.unlink(missing_ok=True)
