@@ -97,8 +97,14 @@ def execute_alpha_swing_intents(
     slot_weights_fn: Callable = compute_normalized_slot_weights,
 ) -> tuple[list[tuple[OrderIntent, bool]], list[tuple[float, OrderIntent]], dict[str, dict]]:
     """高弹性美股 20 股波段择时 V2/V3/V4.5 主逻辑。"""
+    from quant_system.runtime_config import build_alpha_params
+
     s = runner.settings
-    params = AlphaParams(max_positions=s.max_positions)
+    params = build_alpha_params(
+        s.max_positions,
+        getattr(runner, "alpha_overrides", None),
+        mode=runner.mode,
+    )
     et_now = now.astimezone(ET)
     today_et = et_now.strftime("%Y-%m-%d")
 

@@ -1,11 +1,11 @@
 <!doctype html>
-<html lang="zh-CN" data-theme="light">
+<html lang="zh-CN" data-theme="light" data-ui-mode="dev">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="aiq-csrf" content="__AIQ_CSRF_TOKEN__">
   <link rel="icon" type="image/svg+xml" href="/logo.svg">
-  <title>PrismQuant V4.5 · 棱镜量化终端</title>
+  <title>PrismQuant V0.9.0 Preview · 棱镜量化终端</title>
   <style>
     :root {
       --r-lg: 6px;
@@ -16,23 +16,26 @@
       --font-code: "Cascadia Code", "JetBrains Mono", Consolas, "SFMono-Regular", monospace;
     }
 
-    /* 日间模式：同花顺 / 机构桌面端标准浅灰底 + 纯白硬朗卡片 + 1px 锐利分割线 */
+    /* 日间模式：极简瑞士机构终端（瓷白顶栏 + 1px 精密分割线 + 零霓虹杂色） */
     html[data-theme="light"] {
       color-scheme: light;
-      --bg-base: #eef1f5;
-      --header-bg: #16243b;
-      --header-border: #223554;
-      --header-ink: #f8fafc;
-      --header-muted: #9fb0c8;
+      --bg-base: #f3f5f8;
+      --header-bg: #ffffff;
+      --header-border: #e2e6ee;
+      --header-ink: #0f172a;
+      --header-muted: #64748b;
+      --logo-1: #0f172a;
+      --logo-2: #64748b;
+      --logo-3: #2563eb;
       --card-bg: #ffffff;
-      --sub-bg: #f6f8fb;
-      --th-bg: #f3f5f9;
+      --sub-bg: #f8fafc;
+      --th-bg: #f4f6fa;
       --zebra-bg: #fafbfd;
-      --row-hover: #edf4ff;
-      --border: #dfe4ec;
-      --border-strong: #cbd3e0;
-      --divider: #eaedf2;
-      --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04);
+      --row-hover: #f1f5fd;
+      --border: #e2e6ee;
+      --border-strong: #cbd5e1;
+      --divider: #edf0f5;
+      --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.03);
 
       --ink: #172033;
       --ink-2: #425066;
@@ -69,22 +72,25 @@
       --scroll-track: #f1f4f8;
     }
 
-    /* 夜间模式：专业操盘室深灰黑底 + 高锐度数字对比 */
+    /* 夜间模式：纯碳黑极简操盘终端（无泥浆蓝，零荧光描边） */
     html[data-theme="dark"] {
       color-scheme: dark;
-      --bg-base: #0d1117;
-      --header-bg: #111824;
-      --header-border: #232d3f;
+      --bg-base: #0a0d12;
+      --header-bg: #0f131a;
+      --header-border: #1f2633;
       --header-ink: #f1f5f9;
-      --header-muted: #8b9bb4;
-      --card-bg: #151b24;
-      --sub-bg: #1b222e;
-      --th-bg: #19202c;
-      --zebra-bg: #171e28;
-      --row-hover: #212c3d;
-      --border: #263042;
-      --border-strong: #36435a;
-      --divider: #222b3a;
+      --header-muted: #7c899e;
+      --logo-1: #f8fafc;
+      --logo-2: #94a3b8;
+      --logo-3: #60a5fa;
+      --card-bg: #121720;
+      --sub-bg: #161c27;
+      --th-bg: #151b26;
+      --zebra-bg: #131923;
+      --row-hover: #1b2332;
+      --border: #222a38;
+      --border-strong: #313c4f;
+      --divider: #1d2431;
       --shadow-card: none;
 
       --ink: #ecf1f8;
@@ -134,7 +140,7 @@
       padding-bottom: 36px;
     }
 
-    /* 固定在网页最顶部的专业交易终端头栏（不跟随滚动） */
+    /* 极简机构顶栏（与主页面色阶无缝融合，零 AI 荧光杂色） */
     .topbar {
       position: static;
       width: 100%;
@@ -158,17 +164,16 @@
       gap: 11px;
     }
     .brand-mark {
-      width: 34px;
-      height: 34px;
-      border-radius: 6px;
+      width: 28px;
+      height: 28px;
       background: transparent;
       display: grid;
       place-items: center;
       flex-shrink: 0;
     }
     .brand-mark svg {
-      width: 34px;
-      height: 34px;
+      width: 28px;
+      height: 28px;
       display: block;
     }
     .brand-title-row {
@@ -179,27 +184,41 @@
     }
     .brand-text h1 {
       margin: 0;
-      font-size: 16.5px;
+      font-size: 15.5px;
       font-weight: 700;
-      letter-spacing: 0.01em;
-      line-height: 1.25;
+      letter-spacing: -0.02em;
+      line-height: 1.2;
       color: var(--header-ink);
+    }
+    .brand-sep {
+      width: 1px;
+      height: 13px;
+      background: var(--border-strong);
+      display: inline-block;
+    }
+    .brand-sub-cn {
+      font-size: 12.5px;
+      font-weight: 500;
+      color: var(--header-muted);
+      letter-spacing: 0.02em;
     }
     .ver-tag {
       display: inline-flex;
       align-items: center;
-      padding: 1px 6px;
+      padding: 1px 7px;
       border-radius: 3px;
-      font-size: 11px;
-      font-weight: 700;
-      background: rgba(56, 189, 248, 0.18);
-      border: 1px solid rgba(56, 189, 248, 0.42);
-      color: #7dd3fc;
-      letter-spacing: 0.02em;
+      font-family: var(--font-code);
+      font-size: 10.8px;
+      font-weight: 600;
+      background: var(--sub-bg);
+      border: 1px solid var(--border);
+      color: var(--ink-2);
+      letter-spacing: 0.01em;
     }
     .sync-line {
       margin-top: 2px;
-      font-size: 12px;
+      font-size: 11.5px;
+      font-family: var(--font-code);
       color: var(--header-muted);
       display: flex;
       align-items: center;
@@ -207,44 +226,94 @@
       font-variant-numeric: tabular-nums;
     }
     .dot {
-      width: 7px;
-      height: 7px;
+      width: 6px;
+      height: 6px;
       border-radius: 50%;
-      background: #18c284;
+      background: #10b981;
       flex-shrink: 0;
     }
-    .dot.idle { background: #f0a830; }
-    .dot.stop { background: #f45b69; }
+    .dot.idle { background: #d97706; }
+    .dot.stop { background: #dc2626; }
 
     .controls {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
-      gap: 8px;
+      gap: 7px;
+    }
+    .ctrl-sep {
+      width: 1px;
+      height: 18px;
+      background: var(--border);
+      margin: 0 2px;
     }
 
-    /* 顶栏分段切换 */
+    /* 顶栏克制单色细线框控件 */
     .topbar .seg {
-      background: rgba(255, 255, 255, 0.08);
-      border-color: rgba(255, 255, 255, 0.16);
+      background: var(--sub-bg);
+      border-color: var(--border);
     }
     .topbar .seg button {
-      color: var(--header-muted);
+      color: var(--muted);
+      font-size: 12px;
+      padding: 4px 9px;
     }
-    .topbar .seg button:hover { color: #ffffff; }
+    .topbar .seg button:hover { color: var(--ink); }
     .topbar .seg button.active {
-      background: rgba(255, 255, 255, 0.2);
-      color: #ffffff;
-      box-shadow: none;
+      background: var(--card-bg);
+      color: var(--ink);
+      font-weight: 600;
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.07);
     }
     .topbar .btn-ghost {
-      background: rgba(255, 255, 255, 0.09);
-      border-color: rgba(255, 255, 255, 0.22);
-      color: #f1f5f9;
+      background: var(--card-bg);
+      border: 1px solid var(--border-strong);
+      color: var(--ink-2);
+      font-size: 12px;
+      padding: 5px 10px;
     }
     .topbar .btn-ghost:hover {
-      background: rgba(255, 255, 255, 0.18);
-      border-color: rgba(255, 255, 255, 0.42);
+      background: var(--sub-bg);
+      color: var(--ink);
+      border-color: var(--ink-2);
+    }
+    .topbar .btn-kill-quiet {
+      background: var(--loss-bg);
+      border: 1px solid var(--loss-bd);
+      color: var(--loss);
+      font-size: 12px;
+      font-weight: 600;
+      padding: 5px 10px;
+    }
+    .topbar .btn-kill-quiet:hover {
+      background: var(--loss-solid);
+      border-color: var(--loss-solid);
+      color: #ffffff;
+    }
+
+    /* 新手 / 开发者双视图模式 */
+    html[data-ui-mode="beginner"] [data-dev-only="1"] {
+      display: none !important;
+    }
+    html[data-ui-mode="beginner"] .charts-grid-2 {
+      grid-template-columns: 1fr;
+    }
+    .beginner-banner {
+      display: none;
+      margin-bottom: 10px;
+      padding: 9px 14px;
+      border-radius: var(--r-lg);
+      background: var(--card-bg);
+      border: 1px solid var(--border);
+      font-size: 12.5px;
+      color: var(--ink-2);
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    html[data-ui-mode="beginner"] .beginner-banner {
+      display: flex;
     }
 
     /* 内容主容器 */
@@ -1130,28 +1199,29 @@
       text-overflow: ellipsis;
     }
 
-    /* 顶栏操作台按钮与侧滑配置抽屉（同花顺桌面端硬朗风格） */
+    /* 顶栏操作台按钮与专业 5 标签侧滑开发者配置抽屉 */
     .topbar .btn-settings {
-      background: rgba(56, 189, 248, 0.16);
-      border-color: rgba(56, 189, 248, 0.48);
-      color: #e0f2fe;
+      background: var(--ink);
+      border: 1px solid var(--ink);
+      color: var(--card-bg);
+      font-size: 12px;
       font-weight: 600;
+      padding: 5px 11px;
     }
     .topbar .btn-settings:hover {
-      background: rgba(56, 189, 248, 0.28);
-      border-color: #7dd3fc;
-      color: #ffffff;
+      opacity: 0.88;
     }
     .sys-link {
       cursor: pointer;
       transition: opacity 0.15s ease;
     }
-    .sys-link:hover { opacity: 0.82; }
+    .sys-link:hover { opacity: 0.78; }
 
     .drawer-backdrop {
       position: fixed;
       inset: 0;
-      background: rgba(15, 23, 42, 0.45);
+      background: rgba(10, 13, 18, 0.42);
+      backdrop-filter: blur(2px);
       z-index: 900;
       display: none;
     }
@@ -1162,10 +1232,10 @@
       top: 0;
       right: 0;
       bottom: 0;
-      width: min(560px, 96vw);
+      width: min(680px, 96vw);
       background: var(--card-bg);
       border-left: 1px solid var(--border-strong);
-      box-shadow: -8px 0 28px rgba(15, 23, 42, 0.22);
+      box-shadow: -12px 0 36px rgba(15, 23, 42, 0.16);
       z-index: 910;
       display: flex;
       flex-direction: column;
@@ -1186,49 +1256,149 @@
     }
     .drawer-head h3 {
       margin: 0;
-      font-size: 15px;
+      font-size: 14.5px;
       font-weight: 700;
+      letter-spacing: -0.01em;
       display: flex;
       align-items: center;
       gap: 8px;
     }
     .drawer-close {
-      background: rgba(255, 255, 255, 0.1);
-      border: 1px solid rgba(255, 255, 255, 0.22);
-      color: #f8fafc;
+      background: var(--sub-bg);
+      border: 1px solid var(--border);
+      color: var(--ink-2);
       border-radius: var(--r-sm);
       padding: 4px 10px;
       font-size: 12px;
       cursor: pointer;
     }
-    .drawer-close:hover { background: rgba(255, 255, 255, 0.2); }
+    .drawer-close:hover { color: var(--ink); border-color: var(--border-strong); }
 
     .drawer-tabs {
-      display: grid;
-      grid-template-columns: repeat(3, 1fr);
-      background: var(--th-bg);
+      display: flex;
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      background: var(--sub-bg);
       border-bottom: 1px solid var(--border);
       padding: 6px 14px 0;
-      gap: 6px;
+      gap: 4px;
     }
     .drawer-tabs button {
       background: transparent;
       border: 1px solid transparent;
       border-bottom: none;
-      padding: 8px 8px 9px;
-      font-size: 12.5px;
+      padding: 7px 11px 8px;
+      font-size: 12px;
       font-weight: 600;
-      color: var(--ink-2);
+      color: var(--muted);
       cursor: pointer;
+      white-space: nowrap;
       border-radius: var(--r-md) var(--r-md) 0 0;
     }
     .drawer-tabs button:hover { color: var(--ink); }
     .drawer-tabs button.active {
       background: var(--card-bg);
-      color: var(--brand);
+      color: var(--ink);
       border-color: var(--border);
       margin-bottom: -1px;
-      padding-bottom: 10px;
+      padding-bottom: 9px;
+    }
+
+    .guide-box {
+      border: 1px solid var(--border);
+      border-radius: var(--r-md);
+      background: var(--card-bg);
+      margin-bottom: 12px;
+      overflow: hidden;
+    }
+    .guide-box summary {
+      padding: 9px 12px;
+      font-size: 12.2px;
+      font-weight: 700;
+      color: var(--ink);
+      cursor: pointer;
+      background: var(--th-bg);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      list-style: none;
+    }
+    .guide-box summary::-webkit-details-marker { display: none; }
+    .guide-content {
+      padding: 11px 13px;
+      font-size: 12px;
+      color: var(--ink-2);
+      line-height: 1.55;
+      border-top: 1px solid var(--border);
+    }
+    .guide-steps {
+      margin: 6px 0 8px 16px;
+      padding: 0;
+    }
+    .guide-steps li { margin-bottom: 4px; }
+    .guide-perms {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      margin-top: 8px;
+    }
+    .guide-perm-card {
+      border: 1px solid var(--border);
+      border-radius: var(--r-sm);
+      padding: 7px 9px;
+      font-size: 11.5px;
+      background: var(--sub-bg);
+    }
+    .guide-perm-card.allow { border-left: 3px solid var(--gain); }
+    .guide-perm-card.deny { border-left: 3px solid var(--loss); }
+    .guide-perm-card ul { margin: 4px 0 0 14px; padding: 0; }
+    .guide-link {
+      color: var(--brand);
+      text-decoration: none;
+      font-family: var(--font-code);
+      font-size: 11.5px;
+      font-weight: 600;
+    }
+    .guide-link:hover { text-decoration: underline; }
+
+    .strat-card {
+      border: 1px solid var(--border);
+      border-radius: var(--r-md);
+      background: var(--card-bg);
+      padding: 9px 11px;
+      margin-bottom: 7px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .strat-card.active {
+      border-color: var(--ink);
+      background: var(--sub-bg);
+    }
+    .strat-meta {
+      font-size: 11.3px;
+      color: var(--muted);
+      margin-top: 3px;
+      font-family: var(--font-code);
+    }
+    .cfg-grid-3 {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 9px;
+      margin-bottom: 10px;
+    }
+    .json-pre {
+      font-family: var(--font-code);
+      font-size: 11.2px;
+      background: var(--card-bg);
+      border: 1px solid var(--border);
+      border-radius: var(--r-md);
+      padding: 10px;
+      max-height: 220px;
+      overflow: auto;
+      margin: 8px 0 0;
+      color: var(--ink-2);
     }
 
     .drawer-body {
@@ -1386,25 +1556,23 @@
   </style>
 </head>
 <body>
-  <!-- 顶部主栏固定在网页最顶部（不随滚动吸顶） -->
+  <!-- 极简瑞士机构风格顶栏 -->
   <header class="topbar">
     <div class="topbar-inner">
       <div class="brand">
         <div class="brand-mark" aria-hidden="true">
-          <svg viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg">
-            <polygon points="32,3 57,17.5 57,46.5 32,61 7,46.5 7,17.5" fill="#0F1B2E" stroke="#3B82F6" stroke-width="2.4"/>
-            <line x1="9" y1="35" x2="24" y2="32" stroke="#F8FAFC" stroke-width="2.8" stroke-linecap="round"/>
-            <polyline points="38,27 47,21 55,19" stroke="#38BDF8" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
-            <polyline points="39.5,32 48,31 55.5,29.5" stroke="#2DD4BF" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
-            <polyline points="41,37 49,39.5 55,41.5" stroke="#C084FC" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
-            <polygon points="31,14 45,45 17,45" fill="#60A5FA" fill-opacity="0.22" stroke="#F1F5F9" stroke-width="2.3" stroke-linejoin="round"/>
-            <line x1="24" y1="32" x2="39.5" y2="32" stroke="#BAE6FD" stroke-width="1.8" stroke-dasharray="2 2"/>
+          <svg viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <path d="M15.2 3.2L3.8 24.8H9.8L15.2 14.6V3.2Z" fill="var(--logo-1)"/>
+            <path d="M17.0 3.2L23.5 15.5H17.0V3.2Z" fill="var(--logo-2)"/>
+            <path d="M16.1 17.6H24.6L28.4 24.8H12.3L16.1 17.6Z" fill="var(--logo-3)"/>
           </svg>
         </div>
         <div class="brand-text">
           <div class="brand-title-row">
-            <h1>PrismQuant · 棱镜量化终端</h1>
-            <span class="ver-tag">V4.5 · Spectral Manifold &amp; CSEvo</span>
+            <h1>PrismQuant</h1>
+            <span class="brand-sep" aria-hidden="true"></span>
+            <span class="brand-sub-cn">棱镜量化</span>
+            <span class="ver-tag">V0.9.0 Preview</span>
           </div>
           <div class="sync-line">
             <span id="liveDot" class="dot idle"></span>
@@ -1414,18 +1582,30 @@
       </div>
 
       <div class="controls">
-        <button id="btnOpenSettings" class="btn btn-settings" onclick="openSettingsDrawer('llm')">⚙ 操作台设置</button>
-        <div class="seg" role="group" aria-label="日间夜间模式切换">
-          <button id="btnLight" onclick="applyTheme('light')">日间模式</button>
-          <button id="btnDark" onclick="applyTheme('dark')">夜间模式</button>
+        <div class="seg" role="group" aria-label="新手与开发者视图切换">
+          <button id="btnModeBeginner" onclick="setUiMode('beginner', true)">新手模式</button>
+          <button id="btnModeDev" class="active" onclick="setUiMode('dev', true)">开发者模式</button>
         </div>
-        <button class="btn btn-ghost" onclick="toggleKill('/api/resume')">解除停止</button>
-        <button class="btn btn-danger" onclick="toggleKill('/api/kill')">紧急停止 (KILL)</button>
+        <div class="seg" role="group" aria-label="日间夜间模式切换">
+          <button id="btnLight" onclick="applyTheme('light')">日间</button>
+          <button id="btnDark" onclick="applyTheme('dark')">夜间</button>
+        </div>
+        <span class="ctrl-sep" aria-hidden="true"></span>
+        <button id="btnOpenSettings" class="btn btn-settings" onclick="openSettingsDrawer('venue')">操作台设置</button>
+        <button class="btn btn-ghost" onclick="toggleKill('/api/resume')">恢复</button>
+        <button class="btn btn-kill-quiet" onclick="toggleKill('/api/kill')">KILL</button>
       </div>
     </div>
   </header>
 
   <div class="wrap">
+    <div id="beginnerBanner" class="beginner-banner">
+      <span>当前为<b>新手引导模式</b>：已自动折叠底层十维流形与专家参数，聚焦账户净值、持仓与风险提醒。</span>
+      <div style="display:flex;gap:6px">
+        <button class="btn" style="padding:4px 9px;font-size:12px" onclick="openSettingsDrawer('venue')">打开券商 / AI 接入引导</button>
+        <button class="btn" style="padding:4px 9px;font-size:12px" onclick="setUiMode('dev', true)">切至开发者模式</button>
+      </div>
+    </div>
     <div id="alertBanner" class="banner banner-warn"></div>
     <div id="killBanner" class="banner banner-stop">紧急停止开关已激活：系统已禁止所有开新仓与自动下单。</div>
     <div id="pauseBanner" class="banner banner-stop"></div>
@@ -1478,7 +1658,7 @@
         <div id="equityCurveBox" class="empty">等待模拟盘写入每日权益快照…</div>
       </div>
 
-      <div class="card" id="csevoRaceCard">
+      <div class="card" id="csevoRaceCard" data-dev-only="1">
         <div class="card-head">
           <h3>CSEvo 三宇宙净值赛马 <span class="card-head-sub">V3 / V4 / V4.5 扣滑点与利息后实时净值</span></h3>
           <span id="csevoRaceMeta" class="pill pill-mute">待同步</span>
@@ -1487,8 +1667,8 @@
       </div>
     </section>
 
-    <!-- 二、V4.5 实验数学流形 & 自进化基因舱（首屏直达，大白话 + 学术指标双显） -->
-    <div class="card" id="v45Card">
+    <!-- 二、V4.5 实验数学流形 & 自进化基因舱（开发者模式全量呈现） -->
+    <div class="card" id="v45Card" data-dev-only="1">
       <div class="card-head">
         <h3>
           V4.5 实验数学流形 &amp; 自进化基因舱
@@ -1533,15 +1713,15 @@
       <div class="empty">尚未生成实盘持仓风控快照：可点击右上角「立即刷新雷达」或双击 持仓风控雷达.bat。</div>
     </div>
 
-    <!-- 五、前向研究与数据沉淀（通栏行情表，无横向滚动条） -->
-    <div class="sec-bar">
+    <!-- 五、前向研究与数据沉淀（开发者模式展开） -->
+    <div class="sec-bar" data-dev-only="1">
       <div class="sec-heading">
         <h2>前向观察清单与期权链沉淀</h2>
         <span class="sec-sub">H19 四柱学术因子 · 嘉信免费 OPRA 期权曲面</span>
       </div>
     </div>
 
-    <div class="card">
+    <div class="card" data-dev-only="1">
       <div class="card-head">
         <h3>H19 四柱月度选股清单 <span id="h19Meta" class="card-head-sub"></span></h3>
         <div class="seg" id="h19Tabs">
@@ -1553,7 +1733,7 @@
       <div id="h19Box" class="empty">尚未生成观察清单：请双击 生成H19选股清单.bat。</div>
     </div>
 
-    <div class="card">
+    <div class="card" data-dev-only="1">
       <div class="card-head">
         <h3>OPRA 期权链快照沉淀 <span class="card-head-sub">近月 vs 远月隐含波动率（期限比 &gt; 1.0 代表短期恐慌倒挂）</span></h3>
         <span id="optMeta" class="pill pill-mute">0 天</span>
@@ -1561,7 +1741,7 @@
       <div id="optBox" class="empty">尚未采集期权链快照：请每天收盘前双击 采集期权链.bat。</div>
     </div>
 
-    <div class="card">
+    <div class="card" data-dev-only="1">
       <div class="card-head">
         <h3>模型复盘与盈亏归因 <span class="card-head-sub">FIFO 闭环统计 · 绝不盘中无监督乱改参</span></h3>
         <span id="evoMeta" class="pill pill-mute">待复盘</span>
@@ -1588,76 +1768,33 @@
     </div>
   </div>
 
-  <!-- PrismQuant 侧滑操作台设置抽屉（本机 DPAPI 密钥加密 · 零明文回显） -->
+  <!-- PrismQuant V0.9.0 Preview 专业开发者侧滑操作台（5 标签 · 含引导教程 + 策略库 + 参数调优） -->
   <div id="settingsBackdrop" class="drawer-backdrop" onclick="closeSettingsDrawer()"></div>
-  <aside id="settingsDrawer" class="settings-drawer" aria-label="PrismQuant 操作台设置">
+  <aside id="settingsDrawer" class="settings-drawer" aria-label="PrismQuant 开发者操作台">
     <div class="drawer-head">
-      <h3>⚙ PrismQuant 操作台设置 <span class="ver-tag">DPAPI 本机加密</span></h3>
+      <h3>PrismQuant 操作台 <span class="ver-tag">V0.9.0 Preview · DPAPI</span></h3>
       <button class="drawer-close" onclick="closeSettingsDrawer()">关闭 ✕</button>
     </div>
     <div class="drawer-tabs" id="drawerTabs">
-      <button data-tab="llm" class="active" onclick="switchSettingsTab('llm')">AI 模型网关</button>
-      <button data-tab="venue" onclick="switchSettingsTab('venue')">证券与加密渠道</button>
-      <button data-tab="engine" onclick="switchSettingsTab('engine')">引擎与风控操作</button>
+      <button data-tab="venue" class="active" onclick="switchSettingsTab('venue')">渠道接入与向导</button>
+      <button data-tab="llm" onclick="switchSettingsTab('llm')">AI 网关与超参</button>
+      <button data-tab="strategy" data-dev-only="1" onclick="switchSettingsTab('strategy')">策略库管理</button>
+      <button data-tab="tuning" data-dev-only="1" onclick="switchSettingsTab('tuning')">模型与风控调参</button>
+      <button data-tab="engine" onclick="switchSettingsTab('engine')">系统与终端</button>
     </div>
     <div class="drawer-body">
-      <!-- Tab 1: AI 模型网关 -->
-      <div id="pane-llm" class="drawer-pane active">
+      <!-- Tab 1: 渠道接入与向导 -->
+      <div id="pane-venue" class="drawer-pane active">
         <div class="cfg-section">
           <div class="cfg-section-title">
-            <span>第三方大模型网关接入</span>
-            <span id="llmKeyStatusBadge" class="pill pill-mute">读取中…</span>
-          </div>
-          <div class="cfg-row">
-            <label class="cfg-check">
-              <input type="checkbox" id="cfgLlmEnabled" checked>
-              <span>启用 AI 新闻与 SEC 8-K 风险灯过滤（关闭则以纯量化规则运行）</span>
-            </label>
-          </div>
-          <div class="cfg-row">
-            <div class="cfg-label"><span>模型服务商预设 (8 大兼容通道)</span></div>
-            <select id="cfgLlmProvider" class="cfg-select" onchange="onLlmProviderChange()"></select>
-          </div>
-          <div class="cfg-grid-2">
-            <div>
-              <div class="cfg-label"><span>模型名称 (Model ID)</span></div>
-              <input type="text" id="cfgLlmModel" class="cfg-input" placeholder="如 deepseek-chat / gpt-4o-mini">
-            </div>
-            <div>
-              <div class="cfg-label"><span>累计预算上限 (USD)</span></div>
-              <input type="number" id="cfgLlmCapUsd" class="cfg-input" min="0" max="1000" step="0.5" value="10">
-            </div>
-          </div>
-          <div class="cfg-row">
-            <div class="cfg-label"><span>自定义 API Endpoint (留空使用厂商官方地址)</span></div>
-            <input type="text" id="cfgLlmBaseUrl" class="cfg-input" placeholder="https://.../v1/chat/completions">
-          </div>
-          <div class="cfg-row" id="llmKeyInputRow">
-            <div class="cfg-label">
-              <span>API Key 密钥（Windows DPAPI 加密落盘，永不回显明文）</span>
-              <button type="button" id="btnClearLlmKey" class="btn" style="padding:1px 6px;font-size:11px;display:none" onclick="clearCurrentLlmKey()">清除已存密钥</button>
-            </div>
-            <input type="password" id="cfgLlmApiKey" class="cfg-input" autocomplete="off" placeholder="留空保持原密钥不变；粘贴新 Key 后点击保存">
-            <div class="cfg-hint" id="llmEnvHint">支持 DeepSeek / OpenAI / OpenRouter / Gemini / 通义千问 / 硅基流动 / Ollama 本地 $0 模型。</div>
-          </div>
-          <div class="cfg-actions">
-            <button type="button" class="btn" id="btnTestLlm" onclick="testLlmSettings()">⚡ 测试模型连接</button>
-            <button type="button" class="btn btn-primary" id="btnSaveLlm" onclick="saveLlmSettings()">💾 保存 AI 网关设置</button>
-          </div>
-          <div id="llmFeedback" class="cfg-feedback"></div>
-        </div>
-      </div>
-
-      <!-- Tab 2: 证券与加密渠道 -->
-      <div id="pane-venue" class="drawer-pane">
-        <div class="cfg-section">
-          <div class="cfg-section-title">
-            <span>选择激活行情与交易渠道 (美股 / 7×24 加密现货)</span>
+            <span>选择激活交易与行情渠道 (美股 / 7×24 加密现货)</span>
             <span id="venueTrackBadge" class="pill pill-info">美股常规轨道</span>
           </div>
           <div id="venueCardsGrid" class="venue-grid"></div>
-          <div class="cfg-hint" id="venueSafetyNotice">安全隔离：美股与 7×24 加密现货分轨独立记账；加密通道硬件级锁定纯现货 (Cash/Spot)，严禁永续合约与杠杆借贷。</div>
+          <div class="cfg-hint">安全隔离：美股与 7×24 加密现货分轨独立记账；加密通道代码层硬锁纯现货 (Cash/Spot)，严禁永续合约与杠杆。</div>
         </div>
+
+        <div id="venueGuideContainer"></div>
 
         <div class="cfg-section" id="venueDetailSection">
           <div class="cfg-section-title">
@@ -1692,41 +1829,238 @@
           <div id="venueSecretFieldsBox"></div>
 
           <div class="cfg-actions">
-            <button type="button" class="btn" id="btnTestVenue" onclick="testVenueSettings()">📡 测试渠道行情/账户 ($0)</button>
-            <button type="button" class="btn btn-primary" id="btnSaveVenue" onclick="saveVenueSettings()">💾 保存渠道配置</button>
+            <button type="button" class="btn" id="btnTestVenue" onclick="testVenueSettings()">测试渠道行情 / 账户 ($0)</button>
+            <button type="button" class="btn btn-primary" id="btnSaveVenue" onclick="saveVenueSettings()">保存渠道配置</button>
           </div>
           <div id="venueFeedback" class="cfg-feedback"></div>
         </div>
       </div>
 
-      <!-- Tab 3: 引擎与风控操作 -->
+      <!-- Tab 2: AI 网关与超参 -->
+      <div id="pane-llm" class="drawer-pane">
+        <div class="cfg-section">
+          <div class="cfg-section-title">
+            <span>第三方大模型网关接入</span>
+            <span id="llmKeyStatusBadge" class="pill pill-mute">读取中…</span>
+          </div>
+          <div class="cfg-row">
+            <label class="cfg-check">
+              <input type="checkbox" id="cfgLlmEnabled" checked>
+              <span>启用 AI 新闻与 SEC 8-K 风险灯过滤（关闭则 0 网络请求、纯量化规则运行）</span>
+            </label>
+          </div>
+          <div class="cfg-row">
+            <div class="cfg-label"><span>模型服务商预设 (8 大兼容通道)</span></div>
+            <select id="cfgLlmProvider" class="cfg-select" onchange="onLlmProviderChange()"></select>
+          </div>
+
+          <div id="llmGuideContainer"></div>
+
+          <div class="cfg-grid-2">
+            <div>
+              <div class="cfg-label"><span>模型名称 (Model ID)</span></div>
+              <input type="text" id="cfgLlmModel" class="cfg-input" placeholder="如 deepseek-chat / gpt-4o-mini">
+            </div>
+            <div>
+              <div class="cfg-label"><span>累计预算上限 (USD)</span></div>
+              <input type="number" id="cfgLlmCapUsd" class="cfg-input" min="0" max="1000" step="0.5" value="10">
+            </div>
+          </div>
+          <div class="cfg-row">
+            <div class="cfg-label"><span>自定义 API Endpoint (留空使用厂商官方地址)</span></div>
+            <input type="text" id="cfgLlmBaseUrl" class="cfg-input" placeholder="https://.../v1/chat/completions">
+          </div>
+          <div class="cfg-row" id="llmKeyInputRow">
+            <div class="cfg-label">
+              <span>API Key 密钥（Windows DPAPI 本机加密，永不回显明文）</span>
+              <button type="button" id="btnClearLlmKey" class="btn" style="padding:1px 6px;font-size:11px;display:none" onclick="clearCurrentLlmKey()">清除已存密钥</button>
+            </div>
+            <input type="password" id="cfgLlmApiKey" class="cfg-input" autocomplete="off" placeholder="留空保持原密钥不变；粘贴新 Key 后点击保存">
+          </div>
+
+          <div data-dev-only="1" style="margin-top:12px;padding-top:10px;border-top:1px solid var(--border)">
+            <div class="cfg-section-title" style="font-size:12.2px;margin-bottom:8px"><span>开发者推理超参 (LLM Hyperparameters)</span></div>
+            <div class="cfg-grid-2">
+              <div>
+                <div class="cfg-label"><span>Temperature (0.0–1.0)</span></div>
+                <input type="number" id="cfgLlmTemp" class="cfg-input" min="0" max="1" step="0.05" value="0.1">
+              </div>
+              <div>
+                <div class="cfg-label"><span>Max Output Tokens (128–2048)</span></div>
+                <input type="number" id="cfgLlmMaxTokens" class="cfg-input" min="128" max="2048" step="64" value="1024">
+              </div>
+            </div>
+            <div class="cfg-grid-2">
+              <div>
+                <div class="cfg-label"><span>AI 刷新周期 (分钟)</span></div>
+                <input type="number" id="cfgLlmRefreshMin" class="cfg-input" min="5" max="180" step="5" value="30">
+              </div>
+              <div>
+                <div class="cfg-label"><span>缓存有效期 (分钟)</span></div>
+                <input type="number" id="cfgLlmMaxAgeMin" class="cfg-input" min="15" max="360" step="5" value="60">
+              </div>
+            </div>
+          </div>
+
+          <div class="cfg-actions">
+            <button type="button" class="btn" id="btnTestLlm" onclick="testLlmSettings()">测试模型连接</button>
+            <button type="button" class="btn btn-primary" id="btnSaveLlm" onclick="saveLlmSettings()">保存 AI 网关与超参</button>
+          </div>
+          <div id="llmFeedback" class="cfg-feedback"></div>
+        </div>
+      </div>
+
+      <!-- Tab 3: 策略库管理（开发者模式） -->
+      <div id="pane-strategy" class="drawer-pane">
+        <div class="cfg-section">
+          <div class="cfg-section-title">
+            <span>PrismQuant 注册策略库 (11 套策略)</span>
+            <span id="activeStratBadge" class="pill pill-info">-</span>
+          </div>
+          <div id="strategyCatalogBox"></div>
+        </div>
+
+        <div class="cfg-section">
+          <div class="cfg-section-title"><span>自定义标的池覆盖 (Custom Universe · 模拟盘)</span></div>
+          <div class="cfg-row">
+            <div class="cfg-label"><span>美股自定义标的池 (逗号分隔；留空使用策略内置默认池)</span></div>
+            <input type="text" id="cfgUsCustomUniverse" class="cfg-input" placeholder="如 NVDA, MU, AVGO, TSM, PLTR, META, AMZN（留空恢复默认）">
+          </div>
+          <div class="cfg-actions">
+            <button type="button" class="btn btn-primary" onclick="saveUniverseSettings()">保存自定义标的池</button>
+            <button type="button" class="btn" onclick="resetUniverseSettings()">恢复策略默认池</button>
+          </div>
+          <div id="strategyFeedback" class="cfg-feedback"></div>
+        </div>
+      </div>
+
+      <!-- Tab 4: 模型与风控调参（开发者模式） -->
+      <div id="pane-tuning" class="drawer-pane">
+        <div class="cfg-section">
+          <div class="cfg-section-title">
+            <span>V4.5 实验数学流形 &amp; Alpha 模型参数</span>
+            <span class="pill pill-mute">Paper-Only 生效</span>
+          </div>
+          <div class="cfg-grid-2">
+            <div>
+              <div class="cfg-label"><span>实验数学运行模式</span></div>
+              <select id="cfgExpMode" class="cfg-select">
+                <option value="csevo">csevo — 三宇宙反事实自进化</option>
+                <option value="wdro">wdro — 拓扑鲁棒 WDRO 凸优化</option>
+                <option value="sym_evo">sym_evo — 纯符号遗传演化</option>
+                <option value="off">off — 回退纯 V3 规则引擎</option>
+              </select>
+            </div>
+            <div>
+              <div class="cfg-label"><span>模拟顺风杠杆上限 (1.00–1.35×)</span></div>
+              <input type="number" id="cfgCalmBullLev" class="cfg-input" min="1.0" max="1.35" step="0.05" value="1.35">
+            </div>
+          </div>
+          <div class="cfg-grid-3">
+            <div>
+              <div class="cfg-label"><span>顺风 VIX 上限</span></div>
+              <input type="number" id="cfgCalmVixMax" class="cfg-input" min="12" max="40" step="0.5" value="22">
+            </div>
+            <div>
+              <div class="cfg-label"><span>倒挂触发比</span></div>
+              <input type="number" id="cfgVixBackTh" class="cfg-input" min="0.95" max="1.35" step="0.01" value="1.06">
+            </div>
+            <div>
+              <div class="cfg-label"><span>倒挂仓位系数</span></div>
+              <input type="number" id="cfgVixBackMult" class="cfg-input" min="0.30" max="1.00" step="0.02" value="0.78">
+            </div>
+          </div>
+          <div class="cfg-grid-3">
+            <div>
+              <div class="cfg-label"><span>ATR 止损下限</span></div>
+              <input type="number" id="cfgHardStopMin" class="cfg-input" min="0.02" max="0.15" step="0.005" value="0.045">
+            </div>
+            <div>
+              <div class="cfg-label"><span>ATR 止损上限</span></div>
+              <input type="number" id="cfgHardStopMax" class="cfg-input" min="0.03" max="0.25" step="0.005" value="0.085">
+            </div>
+            <div>
+              <div class="cfg-label"><span>ScorePower 幂次</span></div>
+              <input type="number" id="cfgScorePower" class="cfg-input" min="0.5" max="4.0" step="0.1" value="2.0">
+            </div>
+          </div>
+        </div>
+
+        <div class="cfg-section">
+          <div class="cfg-section-title"><span>模拟盘引擎与硬风控微调（实盘永久锁定红线）</span></div>
+          <div class="cfg-grid-3">
+            <div>
+              <div class="cfg-label"><span>最大持仓槽位</span></div>
+              <input type="number" id="cfgMaxPositions" class="cfg-input" min="1" max="12" step="1" value="3">
+            </div>
+            <div>
+              <div class="cfg-label"><span>单票仓位上限</span></div>
+              <input type="number" id="cfgMaxPosPct" class="cfg-input" min="0.10" max="1.00" step="0.02" value="0.58">
+            </div>
+            <div>
+              <div class="cfg-label"><span>盘中硬止损线</span></div>
+              <input type="number" id="cfgStopLossPct" class="cfg-input" min="0.02" max="0.20" step="0.005" value="0.085">
+            </div>
+          </div>
+          <div class="cfg-grid-3">
+            <div>
+              <div class="cfg-label"><span>最大点差 (bps)</span></div>
+              <input type="number" id="cfgMaxSpreadBps" class="cfg-input" min="5" max="150" step="5" value="45">
+            </div>
+            <div>
+              <div class="cfg-label"><span>限价偏移 (bps)</span></div>
+              <input type="number" id="cfgLimitOffsetBps" class="cfg-input" min="0" max="50" step="1" value="5">
+            </div>
+            <div>
+              <div class="cfg-label"><span>轮询周期 (秒)</span></div>
+              <input type="number" id="cfgLoopSeconds" class="cfg-input" min="10" max="600" step="5" value="60">
+            </div>
+          </div>
+          <div class="cfg-hint">安全声明：上述调优仅对模拟盘 (paper) 生效；实盘模式强制锁死 ≤$100 上限、1.0× 零融资、整股与 90 日历天/60 交易日验收门禁。</div>
+          <div class="cfg-actions">
+            <button type="button" class="btn btn-primary" onclick="saveDeveloperTuning()">保存开发者调优参数</button>
+            <button type="button" class="btn" onclick="resetDeveloperTuning()">恢复出厂默认</button>
+          </div>
+          <div id="tuningFeedback" class="cfg-feedback"></div>
+        </div>
+
+        <details class="guide-box">
+          <summary><span>实时运行期配置 JSON 快照 (user_config.json)</span><span class="ver-tag">只读预览</span></summary>
+          <div class="guide-content"><pre id="rawConfigPreview" class="json-pre">{}</pre></div>
+        </details>
+      </div>
+
+      <!-- Tab 5: 系统与终端 -->
       <div id="pane-engine" class="drawer-pane">
         <div class="cfg-section">
-          <div class="cfg-section-title"><span>模拟盘默认运行参数</span></div>
+          <div class="cfg-section-title"><span>模拟盘初始本金与基础策略</span></div>
           <div class="cfg-row">
             <div class="cfg-label"><span>默认策略模式 (Strategy Mode)</span></div>
             <select id="cfgStrategyMode" class="cfg-select"></select>
           </div>
           <div class="cfg-row">
-            <div class="cfg-label"><span>新建/重置模拟盘初始本金 (USD)</span></div>
+            <div class="cfg-label"><span>新建 / 重置模拟盘初始本金 (USD)</span></div>
             <input type="number" id="cfgPaperCapital" class="cfg-input" min="100" step="500" value="10000">
-            <div class="cfg-hint">注：初始本金对新建或执行 reset-paper 后的模拟盘生效；实盘试水资金仍受 ≤ $100 硬门禁与 3 个月（90 日历天 / 60 交易日）验收保护。切换渠道或策略后重启模拟盘进程即刻生效。</div>
+            <div class="cfg-hint">对新建或执行 `pquant reset-paper` 后的模拟盘生效；实盘试水资金仍受 ≤$100 硬门禁保护。</div>
           </div>
           <div class="cfg-actions">
-            <button type="button" class="btn btn-primary" onclick="saveEngineSettings()">💾 保存引擎默认参数</button>
+            <button type="button" class="btn btn-primary" onclick="saveEngineSettings()">保存基础参数</button>
           </div>
           <div id="engineFeedback" class="cfg-feedback"></div>
         </div>
 
         <div class="cfg-section">
-          <div class="cfg-section-title"><span>风控快捷操作与独立 CLI 操作台</span></div>
+          <div class="cfg-section-title"><span>风控操作与专业开发者 CLI 终端速查</span></div>
           <div class="cfg-actions" style="margin-top:0;margin-bottom:10px">
-            <button type="button" class="btn" onclick="refreshRadar()">🔄 刷新实盘风控雷达 ($0)</button>
-            <button type="button" class="btn" onclick="toggleKill('/api/resume')">✅ 解除紧急停止</button>
-            <button type="button" class="btn btn-danger" onclick="toggleKill('/api/kill')">🛑 激活紧急停止 (KILL)</button>
+            <button type="button" class="btn" onclick="refreshRadar()">刷新实盘风控雷达 ($0)</button>
+            <button type="button" class="btn" onclick="toggleKill('/api/resume')">解除紧急停止</button>
+            <button type="button" class="btn btn-kill-quiet" onclick="toggleKill('/api/kill')">激活紧急停止 (KILL)</button>
           </div>
-          <div class="cfg-label"><span>独立命令行交互操作台（或双击项目根目录「打开CLI操作台.bat」）：</span></div>
+          <div class="cfg-label"><span>启动专业开发者量化终端（Tab 补全 / 实时 watch 监控 / 后台进程托管 / 参数热调）：</span></div>
           <div class="cli-cmd-box">python -m prismquant console</div>
+          <div class="cfg-hint" style="margin-top:7px;font-family:var(--font-code)">
+            常用终端命令：<code>watch</code> · <code>quote NVDA SPY</code> · <code>positions</code> · <code>manifold</code> · <code>strategy list</code> · <code>params set experimental_mode wdro</code> · <code>guide binance</code> · <code>mode beginner</code>
+          </div>
         </div>
       </div>
     </div>
@@ -3187,7 +3521,32 @@ async function refresh() {
   }
 }
 
-/* ==================== PrismQuant 操作台设置抽屉控制逻辑 ==================== */
+/* ==================== PrismQuant V0.9.0 Preview 双模式 & 开发者操作台逻辑 ==================== */
+function setUiMode(mode, persist = false) {
+  const m = mode === 'beginner' ? 'beginner' : 'dev';
+  document.documentElement.setAttribute('data-ui-mode', m);
+  const bBeg = document.getElementById('btnModeBeginner');
+  const bDev = document.getElementById('btnModeDev');
+  if (bBeg) bBeg.classList.toggle('active', m === 'beginner');
+  if (bDev) bDev.classList.toggle('active', m === 'dev');
+  try { localStorage.setItem('pq-ui-mode', m); } catch (_) {}
+  if (m === 'beginner') {
+    const activeTab = document.querySelector('#drawerTabs button.active');
+    if (activeTab && (activeTab.dataset.tab === 'strategy' || activeTab.dataset.tab === 'tuning')) {
+      switchSettingsTab('venue');
+    }
+  }
+  if (persist) {
+    postJsonApi('/api/settings', { config: { ui_mode: m } }).catch(() => {});
+  }
+}
+
+function initUiMode() {
+  let saved = null;
+  try { saved = localStorage.getItem('pq-ui-mode'); } catch (_) {}
+  setUiMode(saved === 'beginner' ? 'beginner' : 'dev', false);
+}
+
 function setFeedback(elId, ok, msg) {
   const el = document.getElementById(elId);
   if (!el) return;
@@ -3202,13 +3561,13 @@ function setFeedback(elId, ok, msg) {
 
 function switchSettingsTab(tab) {
   document.querySelectorAll('#drawerTabs button').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
-  ['llm', 'venue', 'engine'].forEach(t => {
+  ['venue', 'llm', 'strategy', 'tuning', 'engine'].forEach(t => {
     const p = document.getElementById('pane-' + t);
     if (p) p.classList.toggle('active', t === tab);
   });
 }
 
-async function openSettingsDrawer(tab = 'llm') {
+async function openSettingsDrawer(tab = 'venue') {
   switchSettingsTab(tab);
   document.getElementById('settingsBackdrop').classList.add('open');
   document.getElementById('settingsDrawer').classList.add('open');
@@ -3231,13 +3590,24 @@ async function loadSettingsIntoDrawer() {
     if (!res.ok) throw new Error(snap.error || ('HTTP ' + res.status));
     populateSettingsDrawer(snap);
   } catch (err) {
-    setFeedback('llmFeedback', false, '读取配置失败：' + err);
+    setFeedback('venueFeedback', false, '读取配置失败：' + err);
   }
+}
+
+function safeHttpsLink(url, label) {
+  const u = String(url || '').trim();
+  if (u.startsWith('https://') || u.startsWith('http://')) {
+    return `<a class="guide-link" href="${escapeHtml(u)}" target="_blank" rel="noopener noreferrer">${escapeHtml(label || u)} ↗</a>`;
+  }
+  return `<span>${escapeHtml(label || '')}</span>`;
 }
 
 function populateSettingsDrawer(snap) {
   _settingsSnap = snap;
   const cfg = snap.config || {};
+  if (cfg.ui_mode === 'beginner' || cfg.ui_mode === 'dev') {
+    setUiMode(cfg.ui_mode, false);
+  }
   const llmPresets = snap.llm_presets || {};
 
   const provSel = document.getElementById('cfgLlmProvider');
@@ -3252,6 +3622,10 @@ function populateSettingsDrawer(snap) {
   document.getElementById('cfgLlmModel').value = cfg.llm_model || '';
   document.getElementById('cfgLlmBaseUrl').value = cfg.llm_base_url || '';
   document.getElementById('cfgLlmCapUsd').value = Number(cfg.llm_cost_cap_usd ?? 10);
+  document.getElementById('cfgLlmTemp').value = Number(cfg.llm_temperature ?? 0.1);
+  document.getElementById('cfgLlmMaxTokens').value = Number(cfg.llm_max_tokens ?? 1024);
+  document.getElementById('cfgLlmRefreshMin').value = Number(cfg.llm_refresh_minutes ?? 30);
+  document.getElementById('cfgLlmMaxAgeMin').value = Number(cfg.llm_max_age_minutes ?? 60);
   document.getElementById('cfgLlmApiKey').value = '';
   refreshLlmProviderMeta(false);
 
@@ -3262,11 +3636,173 @@ function populateSettingsDrawer(snap) {
   document.getElementById('cfgVenueBaseUrl').value = cfg.venue_base_url || '';
   renderVenueCardsAndFields();
 
+  // 策略库与自定义标的池
   const stratSel = document.getElementById('cfgStrategyMode');
   const strats = snap.strategies || Object.keys(STRATEGY_NAMES);
   stratSel.innerHTML = strats.map(s => `<option value="${escapeHtml(s)}">${escapeHtml(STRATEGY_NAMES[s] || s)} (${escapeHtml(s)})</option>`).join('');
   stratSel.value = cfg.strategy_mode || 'core_index';
   document.getElementById('cfgPaperCapital').value = Number(cfg.paper_capital_usd ?? 10000);
+  document.getElementById('cfgUsCustomUniverse').value = Array.isArray(cfg.us_custom_universe) ? cfg.us_custom_universe.join(', ') : '';
+  renderStrategyCatalog(snap);
+
+  // 开发者模型与风控调参
+  const so = cfg.strategy_overrides || {};
+  const ro = cfg.risk_overrides || {};
+  document.getElementById('cfgExpMode').value = so.experimental_mode || 'csevo';
+  document.getElementById('cfgCalmBullLev').value = Number(so.calm_bull_leverage ?? 1.35);
+  document.getElementById('cfgCalmVixMax').value = Number(so.calm_bull_vix_max ?? 22.0);
+  document.getElementById('cfgVixBackTh').value = Number(so.vix_backwardation_th ?? 1.06);
+  document.getElementById('cfgVixBackMult').value = Number(so.vix_backwardation_mult ?? 0.78);
+  document.getElementById('cfgHardStopMin').value = Number(so.hard_stop_min_pct ?? 0.045);
+  document.getElementById('cfgHardStopMax').value = Number(so.hard_stop_max_pct ?? 0.085);
+  document.getElementById('cfgScorePower').value = Number(so.score_power ?? 2.0);
+
+  document.getElementById('cfgMaxPositions').value = Number(ro.max_positions ?? 3);
+  document.getElementById('cfgMaxPosPct').value = Number(ro.max_position_pct ?? 0.58);
+  document.getElementById('cfgStopLossPct').value = Number(ro.intraday_stop_loss_pct ?? 0.085);
+  document.getElementById('cfgMaxSpreadBps').value = Number(ro.max_spread_bps ?? 45);
+  document.getElementById('cfgLimitOffsetBps').value = Number(ro.limit_offset_bps ?? 5);
+  document.getElementById('cfgLoopSeconds').value = Number(ro.loop_seconds ?? 60);
+
+  const rawPre = document.getElementById('rawConfigPreview');
+  if (rawPre) rawPre.textContent = JSON.stringify(cfg, null, 2);
+}
+
+function renderLlmGuide(pid) {
+  const box = document.getElementById('llmGuideContainer');
+  if (!box || !_settingsSnap) return;
+  const meta = (_settingsSnap.llm_presets || {})[pid] || {};
+  const g = meta.guide || (_settingsSnap.llm_guides || {})[pid];
+  if (!g) { box.innerHTML = ''; return; }
+  const stepsHtml = (g.steps || []).map(s => `<li>${escapeHtml(s)}</li>`).join('');
+  box.innerHTML = `<details class="guide-box" open>
+    <summary><span>API Key 获取引导 · ${escapeHtml(meta.label || pid)}</span>${safeHttpsLink(g.portal_url, g.portal_label || '前往控制台')}</summary>
+    <div class="guide-content">
+      <div style="color:var(--muted);margin-bottom:4px">参考成本：${escapeHtml(g.cost_hint || '-')}</div>
+      <ol class="guide-steps">${stepsHtml}</ol>
+    </div>
+  </details>`;
+}
+
+function renderVenueGuide(vid) {
+  const box = document.getElementById('venueGuideContainer');
+  if (!box || !_settingsSnap) return;
+  const vmeta = (_settingsSnap.venue_presets || {})[vid] || {};
+  const g = vmeta.guide || (_settingsSnap.venue_guides || {})[vid];
+  if (!g) { box.innerHTML = ''; return; }
+  const stepsHtml = (g.steps || []).map(s => `<li>${escapeHtml(s)}</li>`).join('');
+  const allowHtml = (g.permissions_allow || []).map(s => `<li>${escapeHtml(s)}</li>`).join('');
+  const denyHtml = (g.permissions_deny || []).map(s => `<li>${escapeHtml(s)}</li>`).join('');
+  box.innerHTML = `<details class="guide-box" open>
+    <summary><span>接入教程 · ${escapeHtml(g.title || vid.toUpperCase())}</span>${safeHttpsLink(g.portal_url, g.portal_label || '官方后台')}</summary>
+    <div class="guide-content">
+      <div>${escapeHtml(g.summary || '')}</div>
+      <ol class="guide-steps">${stepsHtml}</ol>
+      <div class="guide-perms">
+        <div class="guide-perm-card allow"><b style="color:var(--gain)">建议勾选权限</b><ul>${allowHtml}</ul></div>
+        <div class="guide-perm-card deny"><b style="color:var(--loss)">严禁勾选权限</b><ul>${denyHtml}</ul></div>
+      </div>
+      <div class="cfg-hint" style="margin-top:8px">提示：${escapeHtml(g.tips || '')}</div>
+    </div>
+  </details>`;
+}
+
+function renderStrategyCatalog(snap) {
+  const box = document.getElementById('strategyCatalogBox');
+  if (!box) return;
+  const active = (snap.config || {}).strategy_mode || 'core_index';
+  const badge = document.getElementById('activeStratBadge');
+  if (badge) badge.textContent = '当前激活：' + active;
+  const list = snap.strategy_catalog || [];
+  box.innerHTML = list.map(s => {
+    const isAct = s.name === active;
+    const gatePill = s.paper_only
+      ? '<span class="pill pill-mute">仅模拟盘</span>'
+      : '<span class="pill pill-gain">允许实盘</span>';
+    return `<div class="strat-card ${isAct ? 'active' : ''}">
+      <div>
+        <div style="font-weight:700;font-size:12.5px;color:var(--ink)">${escapeHtml(s.name)} ${gatePill} <span class="pill pill-info">${escapeHtml(s.research_id)}</span></div>
+        <div style="font-size:11.8px;color:var(--ink-2);margin-top:2px">${escapeHtml(s.label_cn)}</div>
+        <div class="strat-meta">槽位 ${s.max_positions} · 单票上限 ${Math.round(s.max_position_pct * 100)}% · 硬止损 ${(s.intraday_stop_loss_pct * 100).toFixed(1)}% · 标的池 ${s.universe_size} 只</div>
+      </div>
+      <button type="button" class="btn ${isAct ? 'btn-primary' : ''}" style="flex-shrink:0;font-size:11.5px;padding:4px 9px" onclick="activateStrategy('${escapeHtml(s.name)}')">${isAct ? '已启用' : '切换启用'}</button>
+    </div>`;
+  }).join('');
+}
+
+async function activateStrategy(stratName) {
+  try {
+    const { res, data } = await postJsonApi('/api/settings', { config: { strategy_mode: stratName } });
+    if (!res.ok || !data.ok) throw new Error(data.error || '切换失败');
+    populateSettingsDrawer(data.settings);
+    setFeedback('strategyFeedback', true, `策略已切换为 ${stratName}（重启模拟盘进程即刻生效）。`);
+    await refresh();
+  } catch (err) {
+    setFeedback('strategyFeedback', false, '切换策略失败：' + err.message);
+  }
+}
+
+async function saveUniverseSettings() {
+  const rawUs = document.getElementById('cfgUsCustomUniverse').value;
+  const usList = rawUs.split(/[,，\s]+/).map(x => x.trim().toUpperCase()).filter(Boolean);
+  try {
+    const { res, data } = await postJsonApi('/api/settings', { config: { us_custom_universe: usList } });
+    if (!res.ok || !data.ok) throw new Error(data.error || '保存失败');
+    populateSettingsDrawer(data.settings);
+    setFeedback('strategyFeedback', true, usList.length ? `已保存美股自定义标的池 (${usList.length} 只)。` : '已清空自定义覆盖，恢复策略默认标的池。');
+  } catch (err) {
+    setFeedback('strategyFeedback', false, '保存失败：' + err.message);
+  }
+}
+
+async function resetUniverseSettings() {
+  document.getElementById('cfgUsCustomUniverse').value = '';
+  await saveUniverseSettings();
+}
+
+async function saveDeveloperTuning() {
+  const payload = {
+    replace_overrides: true,
+    config: {
+      strategy_overrides: {
+        experimental_mode: document.getElementById('cfgExpMode').value,
+        calm_bull_leverage: Number(document.getElementById('cfgCalmBullLev').value || 1.35),
+        calm_bull_vix_max: Number(document.getElementById('cfgCalmVixMax').value || 22),
+        vix_backwardation_th: Number(document.getElementById('cfgVixBackTh').value || 1.06),
+        vix_backwardation_mult: Number(document.getElementById('cfgVixBackMult').value || 0.78),
+        hard_stop_min_pct: Number(document.getElementById('cfgHardStopMin').value || 0.045),
+        hard_stop_max_pct: Number(document.getElementById('cfgHardStopMax').value || 0.085),
+        score_power: Number(document.getElementById('cfgScorePower').value || 2.0),
+      },
+      risk_overrides: {
+        max_positions: Number(document.getElementById('cfgMaxPositions').value || 3),
+        max_position_pct: Number(document.getElementById('cfgMaxPosPct').value || 0.58),
+        intraday_stop_loss_pct: Number(document.getElementById('cfgStopLossPct').value || 0.085),
+        max_spread_bps: Number(document.getElementById('cfgMaxSpreadBps').value || 45),
+        limit_offset_bps: Number(document.getElementById('cfgLimitOffsetBps').value || 5),
+        loop_seconds: Number(document.getElementById('cfgLoopSeconds').value || 60),
+      },
+    },
+  };
+  try {
+    const { res, data } = await postJsonApi('/api/settings', payload);
+    if (!res.ok || !data.ok) throw new Error(data.error || '保存失败');
+    populateSettingsDrawer(data.settings);
+    setFeedback('tuningFeedback', true, '开发者模型与模拟盘风控参数已保存（重启模拟盘即刻生效，实盘硬红线不受影响）。');
+  } catch (err) {
+    setFeedback('tuningFeedback', false, '保存失败：' + err.message);
+  }
+}
+
+async function resetDeveloperTuning() {
+  try {
+    const { res, data } = await postJsonApi('/api/settings', { reset_overrides: true });
+    if (!res.ok || !data.ok) throw new Error(data.error || '重置失败');
+    populateSettingsDrawer(data.settings);
+    setFeedback('tuningFeedback', true, '所有开发者模型与风控调参已恢复出厂默认。');
+  } catch (err) {
+    setFeedback('tuningFeedback', false, '重置失败：' + err.message);
+  }
 }
 
 function refreshLlmProviderMeta(resetModelIfChanged) {
@@ -3301,6 +3837,7 @@ function refreshLlmProviderMeta(resetModelIfChanged) {
     document.getElementById('cfgLlmModel').value = meta.default_model || '';
     document.getElementById('cfgLlmBaseUrl').value = '';
   }
+  renderLlmGuide(pid);
 }
 
 function onLlmProviderChange() {
@@ -3330,6 +3867,10 @@ async function saveLlmSettings() {
       llm_model: document.getElementById('cfgLlmModel').value.trim(),
       llm_base_url: document.getElementById('cfgLlmBaseUrl').value.trim(),
       llm_cost_cap_usd: Number(document.getElementById('cfgLlmCapUsd').value || 10),
+      llm_temperature: Number(document.getElementById('cfgLlmTemp').value || 0.1),
+      llm_max_tokens: Number(document.getElementById('cfgLlmMaxTokens').value || 1024),
+      llm_refresh_minutes: Number(document.getElementById('cfgLlmRefreshMin').value || 30),
+      llm_max_age_minutes: Number(document.getElementById('cfgLlmMaxAgeMin').value || 60),
     },
     secrets: {},
   };
@@ -3340,7 +3881,7 @@ async function saveLlmSettings() {
     const { res, data } = await postJsonApi('/api/settings', payload);
     if (!res.ok || !data.ok) throw new Error(data.error || '保存失败');
     populateSettingsDrawer(data.settings);
-    setFeedback('llmFeedback', true, 'AI 模型网关设置已保存（密钥已安全加密落盘）。');
+    setFeedback('llmFeedback', true, 'AI 模型网关与超参已保存（密钥已安全加密落盘）。');
     await refresh();
   } catch (err) {
     setFeedback('llmFeedback', false, '保存失败：' + err.message);
@@ -3414,6 +3955,8 @@ function renderVenueCardsAndFields() {
     </div>`;
   }).join('');
 
+  renderVenueGuide(_selectedVenue);
+
   const cur = venues[_selectedVenue] || {};
   const isCrypto = cur.market_track === 'crypto_spot';
   const trackBadge = document.getElementById('venueTrackBadge');
@@ -3447,9 +3990,7 @@ function renderVenueCardsAndFields() {
       <input type="password" class="cfg-input venue-sec-input" data-skey="${escapeHtml(f.key)}" autocomplete="off"
              placeholder="${st.configured ? '留空保持已存凭据不变；输入新值覆盖' : ('粘贴 ' + escapeHtml(f.label) + '（DPAPI 本机加密存储）')}">
     </div>`;
-  }).join('') + (_selectedVenue === 'schwab'
-    ? '<div class="cfg-hint">提示：录入嘉信 App Key / Secret 保存后，如需首次或重新完成浏览器 OAuth 登录，请运行 <code>python -m prismquant connect</code> 或双击「重新授权嘉信.bat」。</div>'
-    : '');
+  }).join('');
 }
 
 function collectVenueSecretsFromInputs() {
@@ -3521,7 +4062,7 @@ async function saveEngineSettings() {
     const { res, data } = await postJsonApi('/api/settings', payload);
     if (!res.ok || !data.ok) throw new Error(data.error || '保存失败');
     populateSettingsDrawer(data.settings);
-    setFeedback('engineFeedback', true, '引擎默认策略与模拟盘初始本金已保存。');
+    setFeedback('engineFeedback', true, '默认策略与模拟盘初始本金已保存。');
     await refresh();
   } catch (err) {
     setFeedback('engineFeedback', false, '保存失败：' + err.message);
@@ -3529,6 +4070,7 @@ async function saveEngineSettings() {
 }
 
 initTheme();
+initUiMode();
 refresh();
 setInterval(refresh, 5000);
 </script>

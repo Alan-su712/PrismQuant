@@ -1,4 +1,4 @@
-"""PrismQuant (棱镜量化) V4.5 本机看板与安全操作台 HTTP 服务（仅监听 127.0.0.1）。"""
+"""PrismQuant (棱镜量化) V0.9.0 Preview 本机看板与安全操作台 HTTP 服务（仅监听 127.0.0.1）。"""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from quant_system.calendar import next_session_info
-from quant_system.cli_console import apply_settings_update, build_settings_snapshot
+from quant_system.cli_console import apply_settings_update, build_settings_snapshot, build_strategy_catalog
 from quant_system.engine.evolution_report import compute_portfolio_risk_metrics
 from quant_system.engine.journal import Journal, sanitize_text
 from quant_system.engine.paper_validation import paper_progress
@@ -199,7 +199,9 @@ def _system_info(
 
     return {
         "brand_name": "PrismQuant",
-        "version": "4.5.0",
+        "version": "0.9.0-preview",
+        "version_display": "V0.9.0 Preview",
+        "ui_mode": rt_cfg.ui_mode,
         "schwab_ready": schwab_ready,
         "deepseek_configured": deepseek,
         "llm_enabled": rt_cfg.llm_enabled,
@@ -849,6 +851,9 @@ class _Handler(BaseHTTPRequestHandler):
             except Exception as err:  # noqa: BLE001
                 self._send_json({"error": sanitize_text(f"读取设置异常：{type(err).__name__}: {err}")}, 500)
             return
+        if path == "/api/strategies":
+            self._send_json({"strategies": build_strategy_catalog()}, 200)
+            return
         self._send_json({"error": "未找到接口"}, 404)
 
     def do_POST(self) -> None:
@@ -993,7 +998,7 @@ def create_server(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT, **kwargs) 
 def serve(port: int = DEFAULT_PORT, *, open_browser: bool = False) -> int:
     server = create_server(DEFAULT_HOST, port)
     url = f"http://{DEFAULT_HOST}:{server.server_port}/"
-    print(f"PrismQuant (棱镜量化) V4.5 看板与操作台已启动：{url}", flush=True)
+    print(f"PrismQuant (棱镜量化) V0.9.0 Preview 看板与操作台已启动：{url}", flush=True)
     if open_browser:
         webbrowser.open(url)
     try:

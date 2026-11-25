@@ -1,24 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
-  <defs>
-    <linearGradient id="pqBg" x1="6" y1="6" x2="58" y2="58" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#0F1B2E"/>
-      <stop offset="100%" stop-color="#162947"/>
-    </linearGradient>
-    <linearGradient id="pqPrism" x1="20" y1="14" x2="44" y2="48" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#E2E8F0" stop-opacity="0.95"/>
-      <stop offset="100%" stop-color="#60A5FA" stop-opacity="0.35"/>
-    </linearGradient>
-  </defs>
-  <!-- Architectural Hexagon Frame -->
-  <polygon points="32,3 57,17.5 57,46.5 32,61 7,46.5 7,17.5" fill="url(#pqBg)" stroke="#2B4875" stroke-width="2"/>
-  <!-- Incoming Market Signal Beam -->
-  <line x1="9" y1="35" x2="24" y2="32" stroke="#F8FAFC" stroke-width="2.6" stroke-linecap="round"/>
-  <!-- 3 Refracted Spectral Universe Rays (V3 Blue / V4 Teal / V4.5 Violet) -->
-  <polyline points="38,27 47,21 55,19" stroke="#3B82F6" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
-  <polyline points="39.5,32 48,31 55.5,29.5" stroke="#14B8A6" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
-  <polyline points="41,37 49,39.5 55,41.5" stroke="#A855F7" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
-  <!-- Central Optical Equilateral Prism -->
-  <polygon points="31,14 45,45 17,45" fill="url(#pqPrism)" fill-opacity="0.18" stroke="#E2E8F0" stroke-width="2.2" stroke-linejoin="round"/>
-  <!-- Internal Dispersion Core Line -->
-  <line x1="24" y1="32" x2="39.5" y2="32" stroke="#BAE6FD" stroke-width="1.8" stroke-dasharray="2 2"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none">
+  <!-- PrismQuant Monolith Mark: Swiss 3-Facet Negative-Space Geometric Prism -->
+  <path d="M15.2 3.2L3.8 24.8H9.8L15.2 14.6V3.2Z" fill="#0F172A"/>
+  <path d="M17.0 3.2L23.5 15.5H17.0V3.2Z" fill="#475569"/>
+  <path d="M16.1 17.6H24.6L28.4 24.8H12.3L16.1 17.6Z" fill="#2563EB"/>
 </svg>

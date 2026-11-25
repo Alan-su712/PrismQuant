@@ -85,6 +85,8 @@ class DeepSeekClient:
         input_usd_per_m: float = INPUT_USD_PER_MILLION,
         output_usd_per_m: float = OUTPUT_USD_PER_MILLION,
         requires_key: bool = True,
+        temperature: float = 0.1,
+        default_max_tokens: int = DEFAULT_JSON_MAX_TOKENS,
         stale_reservation_seconds: float = STALE_RESERVATION_SECONDS,
         clock: Callable[[], datetime] | None = None,
     ) -> None:
@@ -97,6 +99,8 @@ class DeepSeekClient:
         self.input_usd_per_m = max(0.0, float(input_usd_per_m))
         self.output_usd_per_m = max(0.0, float(output_usd_per_m))
         self.requires_key = bool(requires_key)
+        self.temperature = round(min(1.0, max(0.0, float(temperature))), 3)
+        self.default_max_tokens = min(MAX_OUTPUT_TOKENS, max(64, int(default_max_tokens)))
         self.stale_reservation_seconds = max(1.0, float(stale_reservation_seconds))
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         if key_provider is not None:
@@ -211,7 +215,7 @@ class DeepSeekClient:
             raise DeepSeekError(f"{self.provider} 返回 JSON 不是对象")
         return parsed
 
-    def complete_json(self, system: str, prompt: str, *, max_tokens: int = DEFAULT_JSON_MAX_TOKENS) -> dict:
+    def complete_json(self, system: str, prompt: str, *, max_tokens: int | None = None) -> dict:
         if not self.api_url:
             raise DeepSeekError(f"未配置 {self.provider} API URL")
         if not self.model:
@@ -220,7 +224,8 @@ class DeepSeekClient:
         if self.requires_key and not key:
             raise DeepSeekError(f"未配置 {self.provider} API 密钥")
 
-        max_tokens = min(MAX_OUTPUT_TOKENS, max(64, int(max_tokens)))
+        eff_tokens = self.default_max_tokens if max_tokens is None else int(max_tokens)
+        max_tokens = min(MAX_OUTPUT_TOKENS, max(64, eff_tokens))
         reserve = _estimate_reserve(
             prompt + system,
             max_tokens,
@@ -252,7 +257,7 @@ class DeepSeekClient:
 
         payload = {
             "model": self.model,
-            "temperature": 0.1,
+            "temperature": self.temperature,
             "max_tokens": max_tokens,
             "response_format": {"type": "json_object"},
             "messages": [

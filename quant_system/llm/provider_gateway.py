@@ -100,6 +100,8 @@ class UnifiedLLMClient(DeepSeekClient):
             input_usd_per_m=input_rate,
             output_usd_per_m=output_rate,
             requires_key=requires_key,
+            temperature=runtime_cfg.llm_temperature,
+            default_max_tokens=runtime_cfg.llm_max_tokens,
             stale_reservation_seconds=stale_reservation_seconds,
             clock=clock,
         )
@@ -143,8 +145,9 @@ class UnifiedLLMClient(DeepSeekClient):
             raise DeepSeekError(f"{self.provider} 返回 JSON 不是对象")
         return parsed
 
-    def complete_json(self, system: str, prompt: str, *, max_tokens: int = DEFAULT_JSON_MAX_TOKENS) -> dict:
-        return super().complete_json(system, prompt, max_tokens=max_tokens)
+    def complete_json(self, system: str, prompt: str, *, max_tokens: int | None = None) -> dict:
+        eff = self.default_max_tokens if max_tokens is None else min(self.default_max_tokens, int(max_tokens))
+        return super().complete_json(system, prompt, max_tokens=eff)
 
 
 def test_llm_connection(

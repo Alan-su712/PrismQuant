@@ -1,0 +1,207 @@
+"""PrismQuant V0.9.0 Preview 券商/交易所与 AI 模型平台保姆级接入引导教程（CLI 与 Web 共用单一真源）。"""
+
+from __future__ import annotations
+
+from typing import Any
+
+VENUE_ONBOARDING_GUIDES: dict[str, dict[str, Any]] = {
+    "schwab": {
+        "title": "Charles Schwab (嘉信理财) 美股 API 接入指南",
+        "portal_url": "https://developer.schwab.com/",
+        "portal_label": "Schwab Developer Portal",
+        "paper_free_quotes": False,
+        "summary": "适用于美股正股与 ETF 实时行情、期权链采集与 OAuth2 账户接入（Token 每 7 天需重新浏览器授权一次）。",
+        "steps": [
+            "访问 developer.schwab.com 注册开发者账号，并绑定你的嘉信理财美股交易账户。",
+            "进入 Dashboard -> Create App，产品权限勾选「Accounts and Trading Production」与「Market Data Production」。",
+            "在 Callback URL 一栏准确填写：https://127.0.0.1:8182（必须与本机回环端口一致）。",
+            "等待嘉信审核通过（状态变为 Approved / Ready for Use）后，复制 App Key 与 App Secret 填入下方并保存。",
+            "首次或每 7 天令牌过期时，运行命令 `python -m prismquant connect` 或双击根目录「重新授权嘉信.bat」完成浏览器 OAuth 登录。",
+        ],
+        "permissions_allow": [
+            "Accounts and Trading Production（账户只读与限价交易，实盘受 ≤$100 硬门禁保护）",
+            "Market Data Production（美股实时盘口、日线、分钟线与免费期权链）",
+        ],
+        "permissions_deny": [
+            "切勿将 App Secret 或本机令牌文件上传至 GitHub、云盘或聊天软件",
+        ],
+        "tips": "若审核状态为 Approved-Pending，需等待嘉信系统激活后方可 OAuth 登录；模拟盘期间不会向嘉信发送任何真实订单。",
+    },
+    "ibkr": {
+        "title": "Interactive Brokers (盈透证券 IBKR) 本地网关接入指南",
+        "portal_url": "https://www.interactivebrokers.com/en/trading/ib-api.php",
+        "portal_label": "IBKR Client Portal Web API",
+        "paper_free_quotes": False,
+        "summary": "通过盈透官方本机 Client Portal Gateway（默认 https://127.0.0.1:5000）接入美股行情与账户，无需托管明文密码。",
+        "steps": [
+            "前往 IBKR 官网下载「Client Portal Web API Gateway」（Java 轻量网关压缩包，无需安装庞大 TWS）。",
+            "解压后运行 `bin/run.bat root/conf.yaml`，启动本机 HTTPS 网关（默认监听 https://127.0.0.1:5000）。",
+            "在浏览器打开 https://127.0.0.1:5000，使用你的 IBKR Paper 模拟盘或实盘账号完成 2FA 网页登录。",
+            "在下方确认 Gateway URL 为 https://127.0.0.1:5000/v1/api（本机自签名证书请保持关闭严格 SSL 校验）。",
+            "Account ID 可留空自动识别首个现金账户，或填入你的 DUxxxxxx（模拟）/ Uxxxxxx（实盘）账户编号后点击测试连接。",
+        ],
+        "permissions_allow": [
+            "本地 127.0.0.1 回环网关会话鉴权（建议先使用 Paper Trading 模拟账号 DUxxxxxx）",
+            "美股实时行情数据订阅（若未订实时盘口可能返回延迟行情）",
+        ],
+        "permissions_deny": [
+            "切勿将本地 5000 端口映射到公网或局域网 0.0.0.0",
+            "切勿开启融资透支权限（系统实盘强制现金 1.0× 约束）",
+        ],
+        "tips": "IBKR 网页网关闲置约 10 分钟可能断线，交易时段运行模拟盘期间系统会自动保活；如提示未认证，请回到浏览器刷新 https://127.0.0.1:5000 重新登录。",
+    },
+    "binance": {
+        "title": "Binance Spot (币安现货) 7×24 API 接入指南",
+        "portal_url": "https://www.binance.com/en/my/settings/api-management",
+        "portal_label": "Binance API Management",
+        "paper_free_quotes": True,
+        "summary": "支持 $0 免密钥直连 7×24 现货公开实时行情与 K 线跑模拟盘；实盘或读取账户余额时再填入现货只读/交易 API Key。",
+        "steps": [
+            "【仅跑模拟盘可跳过】币安现货公开行情完全免 Key，直接保存切换即可运行 7×24 模拟盘。",
+            "如需查询真实余额或未来实盘：登录币安官网 -> 右上角头像 -> Account -> API Management -> Create API。",
+            "选择「System generated（HMAC-SHA256）」类型，填写标签（如 PrismQuant-Spot）并完成安全验证。",
+            "立即复制 API Key 与 Secret Key（Secret 仅展示一次！）填入下方输入框，点击保存以 Windows DPAPI 加密落盘。",
+            "强烈建议在币安后台「IP access restrictions」中选择「Restrict access to trusted IPs only」并填入你本机公网 IP。",
+        ],
+        "permissions_allow": [
+            "Enable Reading（读取账户与现货盘口）",
+            "Enable Spot & Margin Trading（仅用于现货限价单；本系统代码硬编码禁止 /sapi/v1/margin 借贷）",
+        ],
+        "permissions_deny": [
+            "严禁勾选 Enable Withdrawals（提币）",
+            "严禁勾选 Enable Futures（永续/交割合约，代码层同样彻底屏蔽 /fapi 与 /dapi）",
+            "严禁勾选 Enable Internal Transfer / Universal Transfer",
+        ],
+        "tips": "若你所在网络无法直连 api.binance.com，可在下方「自定义 REST 网关地址」填入官方备用节点 https://api1.binance.com 或 https://data-api.binance.vision（纯行情）。",
+    },
+    "bybit": {
+        "title": "Bybit V5 Spot (现货) 7×24 API 接入指南",
+        "portal_url": "https://www.bybit.com/app/user/api-management",
+        "portal_label": "Bybit V5 API Management",
+        "paper_free_quotes": True,
+        "summary": "基于 Bybit V5 统一现货接口，支持 $0 免密钥拉取 7×24 实时行情跑模拟盘，系统代码层硬锁 category='spot' 且 isLeverage=0。",
+        "steps": [
+            "【仅跑模拟盘可跳过】Bybit V5 公开现货行情免密钥，可直接点击下方「测试渠道行情」验证延迟。",
+            "如需鉴权账户：登录 Bybit -> 头像 -> API -> Create New Key -> 选择「System-generated API Keys」。",
+            "选择「API Transaction」，权限选「Read-Write」并绑定你本机静态 IP（如无固定 IP 请仅在测试时开启并控制资金）。",
+            "在权限勾选区仅勾选 Unified Trading 下的「Spot」下单与查询权限，取消所有合约与划转项。",
+            "复制生成的 API Key 与 API Secret 粘贴至下方并保存（Windows DPAPI 加密，网页永不回显明文）。",
+        ],
+        "permissions_allow": [
+            "Spot Trade（现货挂单/撤单/成交查询）",
+            "Read-Only Wallet Balance（查询现货 USDT 可用余额）",
+        ],
+        "permissions_deny": [
+            "严禁勾选 Withdraw（提现）与 Internal Transfer（划转）",
+            "严禁勾选 Contract / Derivatives / Options / USDC Perpetual（合约与衍生品）",
+        ],
+        "tips": "Bybit 签名校验对本机系统时间敏感（recv_window=5000ms），请确保 Windows 系统时钟已开启自动网络同步。",
+    },
+    "okx": {
+        "title": "OKX V5 Spot (欧易现货币币) 7×24 API 接入指南",
+        "portal_url": "https://www.okx.com/account/my-api",
+        "portal_label": "OKX V5 API Management",
+        "paper_free_quotes": True,
+        "summary": "基于 OKX V5 现货币币接口，模拟盘 $0 免密钥拉取行情；实盘鉴权需同时配置 API Key、Secret 与自定义 Passphrase，硬锁 tdMode='cash'。",
+        "steps": [
+            "【仅跑模拟盘可跳过】OKX 现货行情（BTC-USDT 等）完全公开免密钥，直接保存切换即可运行模拟盘。",
+            "如需接入账户：登录 OKX -> 头像 -> API -> 申请 V5 API -> 用途选择「API 交易」。",
+            "自行设置一个强口令作为「Passphrase（密码短语）」——创建后 OKX 不会再次显示，请务必复制填入下方。",
+            "权限仅勾选「读取」与「交易」，绑定你本机出口 IP 地址以提高安全性。",
+            "分别填入 API Key、API Secret 与 API Passphrase 保存（本机 DPAPI 加密存储），随后点击「测试渠道行情/账户」。",
+        ],
+        "permissions_allow": [
+            "读取（Read：资产与挂单状态查询）",
+            "交易（Trade：本系统硬锁 instType='SPOT' 且 tdMode='cash' 纯现货币币）",
+        ],
+        "permissions_deny": [
+            "严禁勾选「提币（Withdraw）」权限",
+            "切勿在账户中开启跨币种保证金或合约交易权限",
+        ],
+        "tips": "在 PrismQuant 中统一使用 BTCUSDT / ETHUSDT 格式，OKX 适配器会自动无感转换为 OKX 要求的 BTC-USDT 格式。",
+    },
+}
+
+LLM_ONBOARDING_GUIDES: dict[str, dict[str, Any]] = {
+    "deepseek": {
+        "portal_url": "https://platform.deepseek.com/api_keys",
+        "portal_label": "DeepSeek 开放平台",
+        "cost_hint": "约 $0.27 / 1M 输入 Tokens，$1.10 / 1M 输出 Tokens（极低成本，默认推荐）",
+        "steps": [
+            "打开 platform.deepseek.com 并登录账号，确保余额大于 $1。",
+            "点击左侧「API keys」->「创建 API key」，复制 `sk-...` 密钥填入下方并保存。",
+            "默认模型推荐 `deepseek-chat`（支持严格 JSON Mode，响应快且成本最低）。",
+        ],
+    },
+    "openai": {
+        "portal_url": "https://platform.openai.com/api-keys",
+        "portal_label": "OpenAI Platform",
+        "cost_hint": "gpt-4o-mini 约 $0.15 / 1M 输入，$0.60 / 1M 输出",
+        "steps": [
+            "登录 platform.openai.com -> Settings -> API Keys -> Create new secret key。",
+            "复制 `sk-proj-...` 密钥保存，默认推荐高性价比模型 `gpt-4o-mini` 或 `gpt-4.1-mini`。",
+        ],
+    },
+    "openrouter": {
+        "portal_url": "https://openrouter.ai/keys",
+        "portal_label": "OpenRouter Keys",
+        "cost_hint": "一个 Key 聚合 Claude / GPT / Gemini / DeepSeek 全部模型，按量计费",
+        "steps": [
+            "登录 openrouter.ai -> Keys -> Create Key，可顺手在 OpenRouter 后台设一个额外消费限额。",
+            "填入 `sk-or-v1-...`，模型可自由填写如 `anthropic/claude-3.5-haiku`、`openai/gpt-4o-mini`、`google/gemini-2.5-flash`。",
+        ],
+    },
+    "gemini": {
+        "portal_url": "https://aistudio.google.com/app/apikey",
+        "portal_label": "Google AI Studio",
+        "cost_hint": "gemini-2.5-flash 提供免费层级，付费约 $0.15 / 1M 输入",
+        "steps": [
+            "访问 aistudio.google.com/app/apikey 点击「Create API key」。",
+            "通过 Google 官方 OpenAI 兼容网关直连，模型推荐 `gemini-2.5-flash`。",
+        ],
+    },
+    "qwen": {
+        "portal_url": "https://bailian.console.aliyun.com/?apiKey=1",
+        "portal_label": "阿里云百炼控制台",
+        "cost_hint": "qwen-plus 约 $0.12 / 1M 输入，国内直连低延迟",
+        "steps": [
+            "登录阿里云百炼（DashScope）控制台 -> 右上角 API-KEY -> 创建新的 API-KEY。",
+            "默认接入阿里云 OpenAI 兼容端点，推荐模型 `qwen-plus` 或 `qwen-turbo`。",
+        ],
+    },
+    "siliconflow": {
+        "portal_url": "https://cloud.siliconflow.cn/account/ak",
+        "portal_label": "硅基流动控制台",
+        "cost_hint": "国内高速托管 DeepSeek-V3 / Qwen，注册通常赠送体验额度",
+        "steps": [
+            "登录 cloud.siliconflow.cn -> API 密钥 -> 新建 API 密钥。",
+            "默认推荐 `deepseek-ai/DeepSeek-V3` 或 `Qwen/Qwen2.5-72B-Instruct`。",
+        ],
+    },
+    "ollama": {
+        "portal_url": "https://ollama.com/download",
+        "portal_label": "Ollama 本地运行引擎",
+        "cost_hint": "100% 本地离线运行，$0 费用、零数据出境、无需 API Key",
+        "steps": [
+            "安装 Ollama 并在终端运行 `ollama pull qwen2.5:7b`（或 `llama3.1:8b`）。",
+            "确认本机 Ollama 服务已在 `http://127.0.0.1:11434` 运行，直接点击「测试模型连接」即可。",
+        ],
+    },
+    "custom": {
+        "portal_url": "",
+        "portal_label": "任意 OpenAI 兼容网关 (vLLM / OneAPI / LiteLLM / DeepInfra)",
+        "cost_hint": "按你自建或第三方网关规则计费",
+        "steps": [
+            "在 Base URL 填写完整的 `/v1/chat/completions` 接口地址（如 `http://127.0.0.1:8000/v1/chat/completions`）。",
+            "填写对应的模型 ID 与鉴权 API Key，点击测试连接验证 JSON 输出兼容性。",
+        ],
+    },
+}
+
+
+def get_venue_guide(venue_id: str) -> dict[str, Any]:
+    return dict(VENUE_ONBOARDING_GUIDES.get(str(venue_id or "").strip().lower(), VENUE_ONBOARDING_GUIDES["schwab"]))
+
+
+def get_llm_guide(provider_id: str) -> dict[str, Any]:
+    return dict(LLM_ONBOARDING_GUIDES.get(str(provider_id or "").strip().lower(), LLM_ONBOARDING_GUIDES["deepseek"]))
