@@ -24,7 +24,8 @@ from quant_system.runtime_config import load_runtime_config
 
 def test_prismquant_brand_and_host_validator():
     assert prismquant.__brand__ == "PrismQuant"
-    assert prismquant.__version__ == "4.5.0"
+    assert prismquant.__version__ == "0.9.0-preview"
+    assert prismquant.__version_display__ == "V0.9.0 Preview"
     assert is_valid_host("127.0.0.1:8770", 8770) is True
     assert is_valid_host("localhost:8770", 8770) is True
     assert is_valid_host("127.0.0.1", 8770) is True
@@ -40,29 +41,21 @@ def test_cli_console_interactive_flow_and_secret_masking(tmp_path: Path, monkeyp
     for env_k in ("OPENAI_API_KEY", "BINANCE_API_KEY", "BINANCE_API_SECRET", "DEEPSEEK_API_KEY"):
         monkeypatch.delenv(env_k, raising=False)
 
-    # 依次执行：
-    # [1] 切换至第 2 个模型厂商 (openai) -> 默认模型 -> 预算 25 -> 录入密钥 -> 启用 Y
-    # [2] 切换至第 3 个渠道 (binance) -> 录入 API Key & Secret
-    # [3] 切换策略 alpha_stock_swing -> 本金 20000 -> 标的池 BTCUSDT,ETHUSDT,SOLUSDT
-    # [5] 激活急停 -> [5] 解除急停 -> [0] 退出
+    # 开发者 REPL 命令流：
+    # 切换模型至 openai + 预算 25 + 录入 DPAPI 密钥 -> 切换渠道 binance + 录入密钥
+    # 切换策略 alpha_stock_swing + 修改标的池 -> 激活急停 -> 解除急停 -> 退出
     scripted_inputs = iter([
-        "1",
-        "2",
-        "",
-        "25",
-        "sk-proj-supersecret9876",
-        "y",
-        "2",
-        "3",
-        "bnc-key-11223344",
-        "bnc-sec-55667788",
-        "3",
-        "alpha_stock_swing",
-        "20000",
-        "BTCUSDT,ETHUSDT,SOLUSDT",
-        "5",
-        "5",
-        "0",
+        "llm use openai",
+        "params set llm_cost_cap_usd 25",
+        "secret set openai_api_key sk-proj-supersecret9876",
+        "venue use binance",
+        "secret set binance_api_key bnc-key-11223344",
+        "secret set binance_api_secret bnc-sec-55667788",
+        "strategy use alpha_stock_swing",
+        "universe reset",
+        "kill",
+        "resume",
+        "exit",
     ])
     outputs: list[str] = []
     rc = run_cli_console(
@@ -82,8 +75,6 @@ def test_cli_console_interactive_flow_and_secret_masking(tmp_path: Path, monkeyp
     assert saved.venue == "binance"
     assert saved.market_track == "crypto_spot"
     assert saved.strategy_mode == "alpha_stock_swing"
-    assert saved.paper_capital_usd == 20_000.0
-    assert saved.crypto_universe == ("BTCUSDT", "ETHUSDT", "SOLUSDT")
 
     snap = build_settings_snapshot(config_path=cfg_path, secrets_path=sec_path)
     raw_dump = json.dumps(snap, ensure_ascii=False)
@@ -149,18 +140,21 @@ def test_dashboard_settings_endpoints_logo_and_dns_rebinding_guard(tmp_path: Pat
     port = srv.server_port
     base = f"http://127.0.0.1:{port}"
     try:
-        # 1. 首页品牌、Logo 与操作台抽屉存在
+        # 1. 首页品牌、V0.9.0 Preview 版本、双模式切换与操作台抽屉存在
         index_html = urllib.request.urlopen(base + "/").read().decode("utf-8")
-        assert "PrismQuant · 棱镜量化终端" in index_html
-        assert "⚙ 操作台设置" in index_html
+        assert "PrismQuant" in index_html
+        assert "V0.9.0 Preview" in index_html
+        assert "操作台设置" in index_html
+        assert "btnModeBeginner" in index_html and "btnModeDev" in index_html
         assert "settingsDrawer" in index_html
 
-        # 2. 独立矢量图标 /logo.svg 与 /favicon.ico 正常返回 SVG
+        # 2. 独立瑞士几何矢量图标 /logo.svg 正常返回极简 3 折面 SVG（无六边形/虚线杂音）
         with urllib.request.urlopen(base + "/logo.svg") as r_logo:
             assert r_logo.status == 200
             assert "image/svg+xml" in (r_logo.headers.get("Content-Type") or "")
             svg_txt = r_logo.read().decode("utf-8")
-            assert "<svg" in svg_txt and "<polygon" in svg_txt
+            assert "<svg" in svg_txt and "<path" in svg_txt
+            assert "stroke-dasharray" not in svg_txt and "<polygon" not in svg_txt
 
         # 3. DNS Rebinding 防护：伪造 Host: evil.com 必须返回 403
         conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)

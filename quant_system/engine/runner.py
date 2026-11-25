@@ -166,6 +166,7 @@ class TradingRunner:
         swing_state_path: Path | None = None,
         alpha_state_path: Path | None = None,
         vol_monitor: LiveVolMonitor | None = None,
+        alpha_overrides: dict | None = None,
     ) -> None:
         if mode not in {"paper", "live"}:
             raise ValueError(f"未知模式：{mode}")
@@ -173,6 +174,7 @@ class TradingRunner:
         self.broker = broker
         self.market = market_client
         self.strategy = strategy or IntradayTrendStrategy()
+        self.alpha_overrides = dict(alpha_overrides) if (alpha_overrides and mode == "paper") else {}
         cfg = settings or Settings(mode=mode)
         if mode != "paper":
             cfg = replace(
@@ -901,7 +903,12 @@ def run(
     if mode not in {"paper", "live"}:
         raise ValueError(f"不支持的运行模式：{mode}")
 
-    from quant_system.runtime_config import VENUE_PRESETS, UserRuntimeConfig, load_runtime_config
+    from quant_system.runtime_config import (
+        VENUE_PRESETS,
+        UserRuntimeConfig,
+        apply_developer_overrides_to_settings,
+        load_runtime_config,
+    )
 
     rt_cfg = UserRuntimeConfig() if fake_data else load_runtime_config()
     eff_venue = (venue or rt_cfg.venue or "schwab").strip().lower()
@@ -949,6 +956,7 @@ def run(
             if eff_strategy == "core_index"
             else rt_cfg.crypto_universe
         )
+        cfg = apply_developer_overrides_to_settings(cfg, rt_cfg)
         cfg = replace(
             cfg,
             universe=crypto_uni,
@@ -956,18 +964,12 @@ def run(
             allow_extended_hours_orders=True,
             allow_fractional=True,
             qty_decimals=6,
-            max_spread_bps=60.0,
+            max_spread_bps=max(cfg.max_spread_bps, 60.0),
             paper_calm_bull_margin_enabled=False,
             paper_max_gross_leverage=1.0,
-            llm_required=bool(rt_cfg.llm_enabled),
-            llm_cost_cap_usd=float(rt_cfg.llm_cost_cap_usd),
         )
     elif not fake_data and settings is None:
-        cfg = replace(
-            cfg,
-            llm_required=bool(rt_cfg.llm_enabled),
-            llm_cost_cap_usd=float(rt_cfg.llm_cost_cap_usd),
-        )
+        cfg = apply_developer_overrides_to_settings(cfg, rt_cfg)
 
     with contextlib.ExitStack() as stack:
         stack.callback(_release_single_instance_lock, lock_fh)
@@ -1078,6 +1080,7 @@ def run(
             swing_state_path=runner_swing_path,
             alpha_state_path=runner_alpha_path,
             vol_monitor=LiveVolMonitor(allow_network=(not fake_data)),
+            alpha_overrides=(rt_cfg.strategy_overrides if (mode == "paper" and not fake_data) else None),
         )
         try:
             while True:

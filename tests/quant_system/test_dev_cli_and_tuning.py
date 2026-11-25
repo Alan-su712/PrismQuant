@@ -1,0 +1,258 @@
+"""PrismQuant V0.9.0 Preview 开发者量化 REPL 操作台、参数热调、策略库与引导教程全覆盖测试。"""
+
+from __future__ import annotations
+
+import json
+import threading
+import urllib.request
+from pathlib import Path
+
+from quant_system.cli_console import (
+    QuantDeveloperConsole,
+    apply_settings_update,
+    build_settings_snapshot,
+    run_cli_console,
+)
+from quant_system.config import settings_for_strategy
+from quant_system.dashboard.server import create_server
+from quant_system.llm.provider_gateway import UnifiedLLMClient
+from quant_system.onboarding_guides import LLM_ONBOARDING_GUIDES, VENUE_ONBOARDING_GUIDES
+from quant_system.runtime_config import (
+    DEVELOPER_PARAM_SPECS,
+    LLM_PROVIDER_PRESETS,
+    VENUE_PRESETS,
+    UserRuntimeConfig,
+    apply_developer_overrides_to_settings,
+    build_alpha_params,
+    load_runtime_config,
+)
+
+
+def test_onboarding_guides_cover_all_venues_and_llm_providers():
+    for vid in VENUE_PRESETS:
+        g = VENUE_ONBOARDING_GUIDES[vid]
+        assert g["portal_url"].startswith("https://")
+        assert len(g["steps"]) >= 4
+        assert len(g["permissions_allow"]) >= 1
+        assert len(g["permissions_deny"]) >= 1
+
+    for pid in LLM_PROVIDER_PRESETS:
+        g = LLM_ONBOARDING_GUIDES[pid]
+        assert len(g["steps"]) >= 2
+        assert g["cost_hint"]
+
+
+def test_developer_repl_commands_tuning_strategy_universe_and_dual_mode(tmp_path: Path):
+    cfg_p = tmp_path / "user_config.json"
+    sec_p = tmp_path / "secrets.dpapi.json"
+    kill_p = tmp_path / "KILL_SWITCH"
+    st_p = tmp_path / "status.json"
+    lg_p = tmp_path / "ledger.json"
+    ld_p = tmp_path / "logs"
+
+    st_p.write_text(
+        json.dumps({
+            "mode": "paper",
+            "equity": 10520.5,
+            "cash": 4200.0,
+            "positions": {"NVDA": {"quantity": 30.0, "avg_price": 180.0, "market_value": 6320.5}},
+            "signals": {"NVDA": {"regime": "BULL_OFFENSE", "action": "HOLD", "score": 88.2, "llm_light": "green", "reason": "趋势龙头"}},
+        }),
+        encoding="utf-8",
+    )
+    lg_p.write_text(json.dumps({"initial_capital": 10000.0, "cash": 4200.0, "fills": []}), encoding="utf-8")
+
+    lines: list[str] = []
+    console = QuantDeveloperConsole(
+        config_path=cfg_p,
+        secrets_path=sec_p,
+        kill_switch_path=kill_p,
+        status_path=st_p,
+        paper_ledger_path=lg_p,
+        logs_dir=ld_p,
+        input_fn=lambda _p: "0",
+        print_fn=lines.append,
+        use_rich=False,
+    )
+
+    assert console.execute_line("help") == 0
+    assert console.execute_line("status --json") == 0
+    st_json = json.loads(lines[-1])
+    assert st_json["version"] == "V0.9.0 Preview"
+    assert st_json["status"]["equity"] == 10520.5
+
+    assert console.execute_line("positions") == 0
+    assert any("NVDA" in x for x in lines)
+
+    assert console.execute_line("signals") == 0
+    assert console.execute_line("strategy list") == 0
+    assert console.execute_line("strategy info alpha_stock_swing") == 0
+    assert console.execute_line("strategy use alpha_stock_swing") == 0
+
+    # 21 项开发者参数热调与非法范围拦截
+    assert console.execute_line("params show") == 0
+    assert console.execute_line("params set experimental_mode wdro") == 0
+    assert console.execute_line("params set calm_bull_leverage 1.25") == 0
+    assert console.execute_line("params set llm_temperature 0.35") == 0
+    assert console.execute_line("params set max_positions 5") == 0
+    assert console.execute_line("params set max_positions 999") == 1  # 超出安全范围必须拒收
+
+    cfg = load_runtime_config(cfg_p)
+    assert cfg.strategy_mode == "alpha_stock_swing"
+    assert cfg.strategy_overrides["experimental_mode"] == "wdro"
+    assert cfg.strategy_overrides["calm_bull_leverage"] == 1.25
+    assert cfg.llm_temperature == 0.35
+    assert cfg.risk_overrides["max_positions"] == 5
+
+    # 标的池增删与引导教程
+    assert console.execute_line("universe add AAPL MSFT") == 0
+    assert "AAPL" in load_runtime_config(cfg_p).us_custom_universe
+    assert console.execute_line("guide binance") == 0
+    assert any("严禁勾选" in x for x in lines)
+    assert console.execute_line("guide deepseek") == 0
+
+    # 双模切换 (beginner <-> dev)
+    assert console.execute_line("mode beginner") == 0
+    assert load_runtime_config(cfg_p).ui_mode == "beginner"
+    assert console.execute_line("mode dev") == 0
+    assert load_runtime_config(cfg_p).ui_mode == "dev"
+
+    # 重置开发者覆盖参数
+    assert console.execute_line("params reset") == 0
+    cfg_after = load_runtime_config(cfg_p)
+    assert cfg_after.strategy_overrides == {}
+    assert cfg_after.risk_overrides == {}
+
+    # 非交互单次命令模式 (-c / exec_command)
+    out_once: list[str] = []
+    assert run_cli_console(
+        config_path=cfg_p,
+        secrets_path=sec_p,
+        kill_switch_path=kill_p,
+        print_fn=out_once.append,
+        exec_command="params show --json",
+    ) == 0
+    parsed_params = json.loads(out_once[-1])
+    assert len(parsed_params) == len(DEVELOPER_PARAM_SPECS)
+
+
+def test_developer_overrides_propagate_to_paper_but_never_relax_live_hard_gates(tmp_path: Path):
+    rt_cfg = UserRuntimeConfig(
+        llm_provider="openai",
+        llm_temperature=0.4,
+        llm_max_tokens=512,
+        llm_refresh_minutes=15,
+        llm_max_age_minutes=45,
+        strategy_mode="alpha_stock_swing",
+        us_custom_universe=("NVDA", "AVGO", "TSM"),
+        strategy_overrides={
+            "experimental_mode": "wdro",
+            "calm_bull_leverage": 1.20,
+            "hard_stop_min_pct": 0.05,
+        },
+        risk_overrides={
+            "max_positions": 5,
+            "max_spread_bps": 65.0,
+            "loop_seconds": 30,
+        },
+    )
+
+    # 模拟盘：所有合法开发者参数均真实生效
+    p_base = settings_for_strategy("alpha_stock_swing", capital_usd=10_000.0, mode="paper")
+    p_eff = apply_developer_overrides_to_settings(p_base, rt_cfg)
+    assert p_eff.max_positions == 5
+    assert p_eff.max_spread_bps == 65.0
+    assert p_eff.loop_seconds == 30
+    assert p_eff.paper_max_gross_leverage == 1.20
+    assert p_eff.universe == ("NVDA", "AVGO", "TSM")
+    assert p_eff.llm_refresh_minutes == 15
+
+    alpha_paper = build_alpha_params(p_eff.max_positions, rt_cfg.strategy_overrides, mode="paper")
+    assert alpha_paper.experimental_mode == "wdro"
+    assert alpha_paper.calm_bull_leverage == 1.20
+    assert alpha_paper.hard_stop_min_pct == 0.05
+
+    # 实盘：强制锁死，绝不放宽资金、杠杆、整股或标的池
+    l_base = settings_for_strategy("core_index", mode="live")
+    l_eff = apply_developer_overrides_to_settings(l_base, rt_cfg)
+    assert l_eff.capital_usd == 100.0
+    assert l_eff.allow_fractional is False
+    assert l_eff.paper_max_gross_leverage == 1.0
+    assert l_eff.max_positions == l_base.max_positions
+    assert l_eff.universe == l_base.universe
+
+    alpha_live = build_alpha_params(2, rt_cfg.strategy_overrides, mode="live")
+    assert alpha_live.calm_bull_leverage == 1.0
+
+    # UnifiedLLMClient 真实透传 temperature 与 max_tokens
+    captured_payload: dict = {}
+
+    def _fake_post(_url, _headers, body, _timeout):
+        captured_payload.update(json.loads(body.decode("utf-8")))
+        return {
+            "choices": [{"message": {"content": '{"ok": true}'}}],
+            "usage": {"prompt_tokens": 50, "completion_tokens": 10},
+        }
+
+    client = UnifiedLLMClient(
+        rt_cfg,
+        usage_path=tmp_path / "usage.json",
+        lock_path=tmp_path / "usage.lock",
+        key_provider=lambda: "sk-test",
+        http_post=_fake_post,
+    )
+    client.complete_json("sys", "user")
+    assert captured_payload["temperature"] == 0.4
+    assert captured_payload["max_tokens"] == 512
+
+
+def test_web_api_exposes_strategies_guides_and_persists_developer_overrides(tmp_path: Path):
+    cfg_p = tmp_path / "user_config.json"
+    sec_p = tmp_path / "secrets.dpapi.json"
+    srv = create_server(
+        "127.0.0.1",
+        0,
+        status_path=tmp_path / "status.json",
+        paper_ledger_path=tmp_path / "paper.json",
+        live_ledger_path=tmp_path / "live.json",
+        validation_path=tmp_path / "val.json",
+        kill_switch_path=tmp_path / "KILL_SWITCH",
+        logs_dir=tmp_path / "logs",
+        runtime_config_path=cfg_p,
+        secrets_path=sec_p,
+    )
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    base = f"http://127.0.0.1:{srv.server_port}"
+    try:
+        strats = json.loads(urllib.request.urlopen(base + "/api/strategies").read().decode("utf-8"))
+        assert len(strats["strategies"]) >= 11
+
+        snap = json.loads(urllib.request.urlopen(base + "/api/settings").read().decode("utf-8"))
+        assert snap["version"] == "V0.9.0 Preview"
+        assert "binance" in snap["venue_guides"]
+        assert "deepseek" in snap["llm_guides"]
+        assert "experimental_mode" in snap["param_specs"]
+
+        req = urllib.request.Request(
+            base + "/api/settings",
+            data=json.dumps({
+                "config": {
+                    "ui_mode": "beginner",
+                    "llm_temperature": 0.25,
+                    "strategy_overrides": {"experimental_mode": "sym_evo"},
+                    "risk_overrides": {"loop_seconds": 45},
+                }
+            }).encode("utf-8"),
+            headers={"Origin": base, "X-AIQ-Token": srv.csrf_token, "Content-Type": "application/json"},
+            method="POST",
+        )
+        saved = json.loads(urllib.request.urlopen(req).read().decode("utf-8"))
+        assert saved["ok"] is True
+        assert saved["settings"]["config"]["ui_mode"] == "beginner"
+        assert saved["settings"]["config"]["llm_temperature"] == 0.25
+        assert saved["settings"]["config"]["strategy_overrides"]["experimental_mode"] == "sym_evo"
+        assert saved["settings"]["config"]["risk_overrides"]["loop_seconds"] == 45
+    finally:
+        srv.shutdown()
+        srv.server_close()
