@@ -3366,10 +3366,100 @@ function localizeBackendText(raw) {
   if (!s) return s;
   if (_curLang === 'zh-CN') return s;
   if (_curLang === 'zh-TW') return toZhTW(s);
+
+  // 1. 美股休市与半日市提醒
   s = s.replace(/(\d{4}-\d{2}-\d{2})\s*为美股法定休市日/g, '$1 US Market Holiday');
   s = s.replace(/(\d{4}-\d{2}-\d{2})\s*为半日市（美东\s*13:00\s*收盘）/g, '$1 Early Close (13:00 ET)');
   s = s.replace(/(\d{4}-\d{2}-\d{2})\s*为半日市/g, '$1 Early Close');
+
+  // 2. 实盘持仓风控雷达警报（risk_radar.py）
+  s = s.replace(/单票极端集中[：:]\s*([A-Z0-9.\-]+)\s*占比\s*([\d.]+%)/g, 'Extreme Single-Stock Concentration: $1 ($2)');
+  s = s.replace(/([A-Z0-9.\-]+)\s*市值\s*(\$[\d,.]+)（浮盈亏\s*([^）]+)），单票超过总权益\s*50%，整个账户有效分散度仅\s*([\d.]+)\s*只股票。?/g,
+    '$1 market value $2 (Open PnL $3) exceeds 50% of equity; effective portfolio diversification is only $4 stocks.');
+  s = s.replace(/单票偏高集中[：:]\s*([A-Z0-9.\-]+)\s*占比\s*([\d.]+%)/g, 'High Single-Stock Concentration: $1 ($2)');
+  s = s.replace(/([A-Z0-9.\-]+)\s*市值\s*(\$[\d,.]+)，超过单票\s*25%\s*警戒线。?/g,
+    '$1 market value $2 exceeds the 25% single-name warning limit.');
+  s = s.replace(/检测到已动用融资借款/g, 'Active Margin Borrowing Detected');
+  s = s.replace(/当前现金余额\s*(\$[\d,.]+)、融资余额\s*(\$[\d,.]+)，嘉信融资利率约年化\s*11%[–\-]13%，请立刻核查并优先归还融资。?/g,
+    'Cash balance $1, margin balance $2 (~11%–13% APR); review and prioritize repaying margin debt.');
+  s = s.replace(/零自有现金（(\$[\d,.]+)）[：:]\s*(\$[\d,.]+)\s*可用额为融资借贷/g,
+    'Zero Own Cash ($1): $2 Available Is Margin Credit');
+  s = s.replace(/嘉信显示的可用资金\s*(\$[\d,.]+)（购买力\s*(\$[\d,.]+)）几乎全部是年化\s*~?11%[–\-]13%\s*的保证金借款，绝不可当作自有现金开新仓或买期权。?/g,
+    'Available funds $1 (buying power $2) are almost entirely ~11%–13% APR margin credit. Never treat margin credit as own cash for new entries or options.');
+  s = s.replace(/PDT 日内交易受限（权益\s*(\$[\d,.]+)\s*<\s*\$25,000，roundTrips=(\d+)）/g,
+    'PDT Day-Trading Restricted (Equity $1 < $25,000, roundTrips=$2)');
+  s = s.replace(/当前日内购买力\s*(\$[\d,.]+)，严禁做当天买入当天卖出的日内当冲交易，否则将触发\s*90\s*天账户限制。?/g,
+    'Day-trading buying power is $1. Do NOT make same-day round-trip trades or risk a 90-day account restriction.');
+  s = s.replace(/波动率期限倒挂风暴（(\d+)\s*个标的近月 IV > 远月 IV）/g,
+    'Volatility Term-Structure Inversion Storm ($1 Tickers: Front IV > Back IV)');
+  s = s.replace(/倒挂标的（30D\/90D 比 > 1\.0）[：:]\s*([^。]+)。?市场正在为近期大波动定价，严禁此时裸卖期权或加杠杆抄底。?/g,
+    'Inverted tickers (30D/90D > 1.0): $1. Market is pricing severe near-term turbulence; avoid naked short options or leveraged dip-buying.');
+  s = s.replace(/持仓极端高隐波（30D IV ≥ 60%）[：:]\s*(.+)/g, 'Extreme Holding IV (30D IV >= 60%): $1');
+  s = s.replace(/高隐波意味短期大幅跳空风险，请严控单票权重。?/g,
+    'High implied volatility signals sharp near-term gap risk; keep single-name weights tightly controlled.');
+  s = s.replace(/全部持仓均不足\s*100\s*股，暂不可做备兑看涨 \(Covered Call\)/g,
+    'All Positions Below 100 Shares — Covered Calls Unavailable');
+  s = s.replace(/美股每张标准期权对应\s*100\s*股正股，当前所有持仓均不满足备兑卖权门槛。?/g,
+    'Each standard US equity option contract covers 100 shares; none of your current holdings qualify for Covered Calls.');
+
+  // 3. H19 月度观察清单说明（h19_watchlist.py）
+  s = s.replace(/由嘉信实时已收盘日线 \+ SEC EDGAR 公开财报实时计算，绝不碰 holdout\/，仅作月度前向观察清单，绝不自动下单。?/g,
+    'Computed live from closed Schwab daily bars + public SEC EDGAR filings. Never touches holdout/; read-only monthly forward watchlist (zero auto-orders).');
+  s = s.replace(/基于 2024-12-31 封口 PIT 标普 500 基线生成，仅供对照参考，绝不碰 holdout\/，绝不自动下单。?/g,
+    'Generated from the 2024-12-31 sealed PIT S&P 500 baseline for reference only. Never touches holdout/; zero auto-orders.');
+
+  // 4. 模型复盘与盈亏归因诊断建议（evolution_report.py）
+  s = s.replace(/当前模拟盘尚无已平仓完整交易记录（开仓并平仓后将自动生成胜率与盈亏归因）。?/g,
+    'No closed round-trip paper trades yet (win rate & PnL attribution will populate automatically after positions close).');
+  s = s.replace(/继续保持模拟盘运行；累计至少\s*10\s*笔已平仓交易后再结合样本外回测评估\s*V2\s*迭代参数。?/g,
+    'Keep paper trading running; accumulate at least 10 closed trades before evaluating parameter iterations alongside OOS backtests.');
+  s = s.replace(/已闭环\s*(\d+)\s*笔交易[：:]胜率\s*([\d.]+%)，盈亏比（Profit Factor）([\d.]+)，单笔期望收益\s*([+\-\d.]+%)，累计已实现盈亏\s*(\$[+\-\d,.]+)。?/g,
+    'Closed $1 trades: Win Rate $2, Profit Factor $3, Expectancy $4/trade, Realized PnL $5.');
+  s = s.replace(/硬止损占比偏高（(\d+)\/(\d+)\s*笔），提示入场择时或止损宽度偏紧。?/g,
+    'Elevated hard-stop ratio ($1/$2 trades), suggesting entry timing or stop width may be too tight.');
+  s = s.replace(/复查追高位置是否离 EMA20 过远，或适当降低高波动标的仓位倍率。?/g,
+    'Review whether entries are extended far above EMA20 or reduce sizing on high-volatility names.');
+  s = s.replace(/抄底反转模块近期均值为负（([+\-\d.]+%)，(\d+)\s*笔）。?/g,
+    'Dip-reversal bucket average return is negative recently ($1 across $2 trades).');
+  s = s.replace(/保持熊市禁止抄飞刀护栏，必要时提高右侧 VWAP 反弹确认门槛。?/g,
+    'Keep bear-market anti-falling-knife guards active and tighten right-side VWAP bounce confirmation if needed.');
+  s = s.replace(/当前实测盈亏比健康（>= 1\.5），可保持观察并等待满足\s*3\s*个月（90\s*日历天\s*\/\s*60\s*交易日）验收门槛。?/g,
+    'Observed Profit Factor is healthy (>= 1.5); continue paper monitoring toward the 3-month (90 cal / 60 trading day) validation gate.');
+  s = s.replace(/样本量尚有限，继续积累闭环交易并用样本外对照验证，绝不在盘中无监督自动调参。?/g,
+    'Sample size is still limited; continue accumulating closed trades with OOS validation—never auto-tune parameters intraday.');
+
+  // 5. 策略信号与出场理由（alpha_stock_swing.py）
+  s = s.replace(/深熊恐慌盾牌[：:]/g, 'Secular Bear Panic Shield: ');
+  s = s.replace(/熊市防御[：:]/g, 'Bear Defense: ');
+  s = s.replace(/熊市盾牌[：:]/g, 'Bear Shield: ');
+  s = s.replace(/熊市反弹防诱多[：:]/g, 'Bear Rally Bull-Trap Guard: ');
+  s = s.replace(/牛市全攻（FastBull极速切牛）[：:]/g, 'Bull Offense (FastBull): ');
+  s = s.replace(/牛市全攻[：:]/g, 'Bull Offense: ');
+  s = s.replace(/深熊震荡限仓[：:]/g, 'Secular Bear Cautious Cap: ');
+  s = s.replace(/震荡过渡[：:]/g, 'Cautious Transition: ');
+  s = s.replace(/抄底反转\(右\)[：:]/g, 'Dip Reversal (Right-Side): ');
+  s = s.replace(/趋势突破放量[：:]/g, 'Trend Volume Breakout: ');
+  s = s.replace(/趋势回踩起涨[：:]/g, 'Trend Pullback Resume: ');
+  s = s.replace(/趋势主升龙头[：:]/g, 'Trend Leader: ');
+  s = s.replace(/高位过热观望[：:]/g, 'Overbought Watch: ');
+  s = s.replace(/触发紧止损[：:]/g, 'Tight Hard Stop Triggered: ');
+  s = s.replace(/触发移动止盈[：:]/g, 'Trailing Stop Triggered: ');
+  s = s.replace(/熊市超跌反弹快跑止盈[：:]/g, 'Bear Bounce Quick Profit-Take: ');
+  s = s.replace(/高位动能衰竭逃顶[：:]/g, 'Momentum Exhaustion Top Exit: ');
+  s = s.replace(/盘中冲高跌破VWAP放量逃顶[：:]/g, 'Intraday VWAP Reversal Exit: ');
+  s = s.replace(/趋势破位快切[：:]/g, 'Trend Breakdown Exit: ');
+  s = s.replace(/AI红灯突发利空保护[：:]/g, 'AI Red-Light Risk Exit: ');
+
   const mapPairs = [
+    ['空仓防守、防熊市死猫跳诱多', 'Flat cash defense against dead-cat bounce'],
+    ['空仓防守、绝不接下跌飞刀', 'Flat cash defense, no catching falling knives'],
+    ['且均线空头，禁追高，仅狙击极值超跌', ' & bearish MAs; no chasing, extreme dips only'],
+    ['且均线空头，', ' & bearish MAs, '],
+    ['站稳EMA20/EMA50多头，', ' above bullish EMA20/EMA50, '],
+    ['槽满火力狙击', ' slots full offense'],
+    ['处于EMA20/EMA50分歧带，精选超跌反转与强龙头', ' in EMA20/EMA50 transition zone; selective entries'],
+    ['止跌企稳，', ' stabilizing, '],
+    ['基准日线不足 52 根，默认谨慎进攻', 'Fewer than 52 benchmark bars; defaulting to cautious mode'],
     ['待活跃截面', 'Pending Cross-Section'],
     ['仅限价单', 'Limit-Only'],
     ['实盘零融资', 'Zero-Margin Live'],
@@ -3380,9 +3470,27 @@ function localizeBackendText(raw) {
     ['趋势龙头', 'Trend Leader'],
     ['抄底反转', 'Dip Reversal'],
     ['持仓追踪', 'Holding'],
+    ['偏离EMA20=', 'DistEMA20='],
+    ['63日=', '63d='],
+    ['量比=', 'VolRatio='],
+    ['量比 ', 'VolRatio '],
+    ['观望 ', 'Watch '],
     ['观望', 'Watch'],
     ['防卫', 'Defense'],
     ['正常', 'Normal'],
+    ['浮盈 ', 'Gain '],
+    ['盈亏 ', 'PnL '],
+    ['现价 ', 'Price '],
+    ['止损线 ', 'Stop '],
+    ['追踪线 ', 'Trail '],
+    ['高点 ', 'High '],
+    ['回撤至 ', 'pulled back to '],
+    ['跌破EMA20', 'below EMA20'],
+    ['且5日', ' & 5d '],
+    ['跑输大盘', 'lagging benchmark'],
+    ['主动规避暴雷', 'proactive event protection'],
+    ['落袋为安', 'profit locked'],
+    ['锁定收益', 'profit locked'],
   ];
   for (const [zh, en] of mapPairs) {
     if (s.includes(zh)) s = s.split(zh).join(en);
