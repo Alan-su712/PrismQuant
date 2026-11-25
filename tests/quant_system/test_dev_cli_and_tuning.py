@@ -256,3 +256,187 @@ def test_web_api_exposes_strategies_guides_and_persists_developer_overrides(tmp_
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_xiaomi_squircle_logo_and_antigravity_fullpage_settings_ui():
+    """验证小米超椭圆 Logo、去中文副标顶栏、零原生 <select>、8 大设置分区与三语切换控件。"""
+    root = Path(__file__).resolve().parents[2]
+    logo_svg = (root / "quant_system" / "dashboard" / "logo.svg").read_text(encoding="utf-8")
+    assert "M16 1C27.75 1 31 4.25 31 16" in logo_svg
+    assert "<path" in logo_svg
+    assert "<polygon" not in logo_svg
+    assert "stroke-dasharray" not in logo_svg
+
+    html = (root / "quant_system" / "dashboard" / "index.html").read_text(encoding="utf-8")
+    # 顶栏与标题不再残留“棱镜量化”中文副标
+    assert "棱镜量化" not in html
+    # 零原生 <select> DOM 元素（剔除注释后检查），全面使用自研 PQSelect
+    import re
+    html_no_comments = re.sub(r"<!--.*?-->|/\*.*?\*/", "", html, flags=re.S)
+    assert not re.search(r"<select(?:\s+[^>]*>|\s*>)", html_no_comments, re.I)
+    assert "pq-select" in html
+    assert "pqSelectInit(" in html
+    # 三语切换与全部 8 大 Antigravity 分栏设置面板
+    for token in (
+        "btnLangZhCn",
+        "btnLangZhTw",
+        "btnLangEn",
+        "'zh-TW':",
+        "en: {",
+        "pane-general",
+        "pane-venue",
+        "pane-llm",
+        "pane-strategy",
+        "pane-manifold",
+        "pane-risk",
+        "pane-alerts",
+        "pane-engine",
+        "M16 1C27.75 1 31 4.25 31 16",
+    ):
+        assert token in html, f"missing expected UI token: {token}"
+
+
+def test_extended_developer_config_and_webhook_api(tmp_path: Path):
+    """验证新增 35+ 开发者配置项夹紧落盘、模拟/实盘安全隔离、Webhook DPAPI 加密与 CSRF 探针。"""
+    import urllib.error
+    import pytest
+
+    cfg_p = tmp_path / "user_config.json"
+    sec_p = tmp_path / "secrets.dpapi.json"
+
+    # 1. 参数校验与边界夹紧（含三语、轮询、时区、深度流形与执行细节）
+    rt_cfg = UserRuntimeConfig(
+        language="zh-TW",
+        theme_pref="system",
+        dashboard_poll_seconds=2,
+        display_timezone="America/New_York",
+        compact_tables=True,
+        llm_timeout_seconds=180,  # 超过 90 上限应自动夹紧
+        llm_news_lookback_hours=72,
+        llm_json_fallback=False,
+        benchmark_symbol="SPY",
+        webhook_enabled=True,
+        webhook_events=("fill", "stop_loss", "invalid_ev"),
+        log_level="DEBUG",
+        journal_retention_days=365,
+        strategy_overrides={
+            "sym_evo_min_t_stat": 2.1,
+            "sym_evo_min_nursery_steps": 40,
+            "wdro_radius_scale": 1.3,
+            "hawkes_damping_strength": 1.4,
+        },
+        risk_overrides={
+            "daily_loss_limit_pct": 0.05,
+            "max_orders_per_day": 12,
+            "max_quote_age_s": 30,
+            "stale_order_cancel_cycles": 3,
+            "order_tif": "gtc",
+            "paper_fee_bps": 1.5,
+            "paper_slippage_bps": 4.0,
+        },
+    )
+    assert rt_cfg.language == "zh-TW"
+    assert rt_cfg.theme_pref == "system"
+    assert rt_cfg.dashboard_poll_seconds == 2
+    assert rt_cfg.display_timezone == "America/New_York"
+    assert rt_cfg.compact_tables is True
+    assert rt_cfg.llm_timeout_seconds == 90  # clamped
+    assert rt_cfg.benchmark_symbol == "SPY"
+    assert rt_cfg.webhook_events == ("fill", "stop_loss")
+    assert rt_cfg.log_level == "DEBUG"
+    assert rt_cfg.journal_retention_days == 365
+
+    # 2. paper 生效，live 绝对锁死
+    p_eff = apply_developer_overrides_to_settings(
+        settings_for_strategy("alpha_stock_swing", capital_usd=10_000.0, mode="paper"),
+        rt_cfg,
+    )
+    assert p_eff.daily_loss_limit_usd == 500.0
+    assert p_eff.max_orders_per_day == 12
+    assert p_eff.max_quote_age_s == 30.0
+    assert rt_cfg.risk_overrides["stale_order_cancel_cycles"] == 3
+    assert rt_cfg.risk_overrides["order_tif"] == "gtc"
+
+    l_base = settings_for_strategy("core_index", mode="live")
+    l_eff = apply_developer_overrides_to_settings(l_base, rt_cfg)
+    assert l_eff.daily_loss_limit_usd == l_base.daily_loss_limit_usd
+    assert l_eff.max_orders_per_day == l_base.max_orders_per_day
+    assert l_eff.capital_usd == 100.0
+
+    # 3. Web API 加密保存 Webhook URL（绝不回显明文）+ POST /api/test-webhook + CSRF 鉴权
+    probed_urls: list[str] = []
+
+    def _fake_webhook_tester(url: str) -> dict:
+        probed_urls.append(url)
+        return {"ok": True, "message": "Webhook 连通正常（测试桩 HTTP 204）"}
+
+    srv = create_server(
+        "127.0.0.1",
+        0,
+        status_path=tmp_path / "status.json",
+        paper_ledger_path=tmp_path / "paper.json",
+        live_ledger_path=tmp_path / "live.json",
+        validation_path=tmp_path / "val.json",
+        kill_switch_path=tmp_path / "KILL_SWITCH",
+        logs_dir=tmp_path / "logs",
+        runtime_config_path=cfg_p,
+        secrets_path=sec_p,
+        webhook_tester=_fake_webhook_tester,
+    )
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    base = f"http://127.0.0.1:{srv.server_port}"
+    try:
+        # 缺 CSRF Token 的 /api/test-webhook 必须 403
+        bad_req = urllib.request.Request(
+            base + "/api/test-webhook",
+            data=b'{"webhook_url":"https://hooks.example.com/secret"}',
+            headers={"Origin": base, "X-AIQ-Token": "bad", "Content-Type": "application/json"},
+            method="POST",
+        )
+        with pytest.raises(urllib.error.HTTPError) as err:
+            urllib.request.urlopen(bad_req)
+        assert err.value.code == 403
+
+        # 通过 /api/settings 保存新配置 + DPAPI 加密 Webhook URL
+        secret_hook = "https://discord.com/api/webhooks/999999/super-secret-token-xyz"
+        save_req = urllib.request.Request(
+            base + "/api/settings",
+            data=json.dumps({
+                "config": {
+                    "language": "en",
+                    "dashboard_poll_seconds": 10,
+                    "display_timezone": "UTC",
+                    "compact_tables": True,
+                    "webhook_enabled": True,
+                    "webhook_events": ["fill", "crash"],
+                    "log_level": "WARNING",
+                    "journal_retention_days": 90,
+                },
+                "secrets": {"alert_webhook_url": secret_hook},
+            }).encode("utf-8"),
+            headers={"Origin": base, "X-AIQ-Token": srv.csrf_token, "Content-Type": "application/json"},
+            method="POST",
+        )
+        saved = json.loads(urllib.request.urlopen(save_req).read().decode("utf-8"))
+        assert saved["ok"] is True
+        raw_json = json.dumps(saved)
+        assert secret_hook not in raw_json
+        assert "super-secret-token-xyz" not in raw_json
+        assert saved["settings"]["webhook_status"]["configured"] is True
+        assert saved["settings"]["config"]["language"] == "en"
+        assert saved["settings"]["config"]["dashboard_poll_seconds"] == 10
+
+        # /api/test-webhook 不传明文时自动读取本机 DPAPI 已存 Webhook URL
+        test_req = urllib.request.Request(
+            base + "/api/test-webhook",
+            data=b"{}",
+            headers={"Origin": base, "X-AIQ-Token": srv.csrf_token, "Content-Type": "application/json"},
+            method="POST",
+        )
+        res = json.loads(urllib.request.urlopen(test_req).read().decode("utf-8"))
+        assert res["ok"] is True
+        assert probed_urls == [secret_hook]
+    finally:
+        srv.shutdown()
+        srv.server_close()

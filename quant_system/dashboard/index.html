@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="aiq-csrf" content="__AIQ_CSRF_TOKEN__">
   <link rel="icon" type="image/svg+xml" href="/logo.svg">
-  <title>PrismQuant V0.9.0 Preview · 棱镜量化终端</title>
+  <title>PrismQuant V0.9.0 Preview</title>
   <style>
     :root {
       --r-lg: 6px;
@@ -24,9 +24,11 @@
       --header-border: #e2e6ee;
       --header-ink: #0f172a;
       --header-muted: #64748b;
-      --logo-1: #0f172a;
-      --logo-2: #64748b;
-      --logo-3: #2563eb;
+      --logo-1: #f8fafc;
+      --logo-2: #94a3b8;
+      --logo-3: #60a5fa;
+      --squircle-bg: #111827;
+      --squircle-stroke: transparent;
       --card-bg: #ffffff;
       --sub-bg: #f8fafc;
       --th-bg: #f4f6fa;
@@ -83,6 +85,8 @@
       --logo-1: #f8fafc;
       --logo-2: #94a3b8;
       --logo-3: #60a5fa;
+      --squircle-bg: #1a2130;
+      --squircle-stroke: #2c3649;
       --card-bg: #121720;
       --sub-bg: #161c27;
       --th-bg: #151b26;
@@ -1199,7 +1203,12 @@
       text-overflow: ellipsis;
     }
 
-    /* 顶栏操作台按钮与专业 5 标签侧滑开发者配置抽屉 */
+    /* 顶栏设置入口与 Antigravity 同款全页分栏设置中心 + 自研 PQSelect 组件 */
+    html[data-compact="1"] table td,
+    html[data-compact="1"] table th {
+      padding: 5px 8px;
+      font-size: 12px;
+    }
     .topbar .btn-settings {
       background: var(--ink);
       border: 1px solid var(--ink);
@@ -1208,116 +1217,422 @@
       font-weight: 600;
       padding: 5px 11px;
     }
-    .topbar .btn-settings:hover {
-      opacity: 0.88;
-    }
-    .sys-link {
-      cursor: pointer;
-      transition: opacity 0.15s ease;
-    }
+    .topbar .btn-settings:hover { opacity: 0.88; }
+    .sys-link { cursor: pointer; transition: opacity 0.15s ease; }
     .sys-link:hover { opacity: 0.78; }
 
+    /* 全页居中悬浮设置中心 */
     .drawer-backdrop {
       position: fixed;
       inset: 0;
-      background: rgba(10, 13, 18, 0.42);
-      backdrop-filter: blur(2px);
-      z-index: 900;
+      background: rgba(10, 14, 22, 0.38);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      z-index: 950;
       display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
     }
-    .drawer-backdrop.open { display: block; }
+    .drawer-backdrop.open { display: flex; }
 
     .settings-drawer {
-      position: fixed;
-      top: 0;
-      right: 0;
-      bottom: 0;
-      width: min(680px, 96vw);
+      position: relative;
+      width: min(1080px, 94vw);
+      height: min(760px, 88vh);
       background: var(--card-bg);
-      border-left: 1px solid var(--border-strong);
-      box-shadow: -12px 0 36px rgba(15, 23, 42, 0.16);
-      z-index: 910;
+      border: 1px solid var(--border-strong);
+      border-radius: 16px;
+      box-shadow: 0 24px 64px rgba(15, 23, 42, 0.24);
+      display: flex;
+      overflow: hidden;
+      animation: pqModalIn 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    @keyframes pqModalIn {
+      from { opacity: 0; transform: scale(0.98) translateY(6px); }
+      to { opacity: 1; transform: scale(1) translateY(0); }
+    }
+
+    .snav {
+      width: 224px;
+      flex-shrink: 0;
+      background: var(--sub-bg);
+      border-right: 1px solid var(--border);
+      padding: 18px 12px 14px;
       display: flex;
       flex-direction: column;
-      transform: translateX(102%);
-      transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+      overflow-y: auto;
     }
-    .settings-drawer.open { transform: translateX(0); }
+    .snav-header {
+      padding: 2px 10px 10px;
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--muted);
+      letter-spacing: 0.02em;
+    }
+    .snav-group {
+      padding: 12px 10px 4px;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    .snav-btn {
+      width: 100%;
+      border: none;
+      background: transparent;
+      color: var(--ink-2);
+      font-family: var(--font-ui);
+      font-size: 13px;
+      font-weight: 500;
+      padding: 8px 10px;
+      border-radius: 8px;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      text-align: left;
+      transition: background 0.12s ease, color 0.12s ease;
+    }
+    .snav-btn:hover {
+      background: rgba(128, 142, 168, 0.11);
+      color: var(--ink);
+    }
+    .snav-btn.active {
+      background: var(--card-bg);
+      color: var(--ink);
+      font-weight: 600;
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.07);
+    }
+    .snav-ico {
+      width: 15px;
+      height: 15px;
+      opacity: 0.72;
+      flex-shrink: 0;
+    }
+    .snav-btn.active .snav-ico { opacity: 1; }
+    .snav-foot {
+      margin-top: auto;
+      padding: 12px 10px 2px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      gap: 9px;
+    }
+    .snav-foot-meta {
+      font-size: 11.5px;
+      line-height: 1.35;
+      color: var(--muted);
+    }
+    .snav-foot-meta b {
+      color: var(--ink);
+      display: block;
+      font-size: 12px;
+    }
 
-    .drawer-head {
-      padding: 13px 18px;
-      background: var(--header-bg);
-      color: var(--header-ink);
-      border-bottom: 1px solid var(--header-border);
+    .sstage {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      background: var(--card-bg);
+      position: relative;
+    }
+    .smodal-close {
+      position: absolute;
+      top: 16px;
+      right: 20px;
+      width: 32px;
+      height: 32px;
+      border-radius: 8px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--muted);
+      font-size: 16px;
+      line-height: 1;
+      display: grid;
+      place-items: center;
+      cursor: pointer;
+      z-index: 20;
+    }
+    .smodal-close:hover {
+      background: var(--sub-bg);
+      color: var(--ink);
+      border-color: var(--border);
+    }
+    .sstage-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 28px 36px 40px;
+    }
+    .drawer-pane { display: none; max-width: 760px; }
+    .drawer-pane.active { display: block; }
+    .sstage-title {
+      margin: 0 0 5px;
+      font-size: 20px;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+      color: var(--ink);
+    }
+    .sstage-sub {
+      margin: 0 0 22px;
+      font-size: 13px;
+      color: var(--muted);
+      line-height: 1.5;
+    }
+
+    /* Antigravity 列表行卡片 */
+    .sgroup-title {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--ink);
+      margin: 22px 0 8px;
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 10px;
+      gap: 8px;
     }
-    .drawer-head h3 {
-      margin: 0;
-      font-size: 14.5px;
-      font-weight: 700;
-      letter-spacing: -0.01em;
+    .sgroup-card {
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      background: var(--sub-bg);
+      overflow: visible;
+      margin-bottom: 12px;
+    }
+    .srow {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 18px;
+      padding: 13px 16px;
+      border-bottom: 1px solid var(--divider);
+    }
+    .srow:last-child { border-bottom: none; }
+    .srow-stack {
+      padding: 14px 16px;
+      border-bottom: 1px solid var(--divider);
+    }
+    .srow-stack:last-child { border-bottom: none; }
+    .srow-left { min-width: 0; flex: 1; }
+    .srow-label {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--ink);
+    }
+    .srow-desc {
+      font-size: 11.8px;
+      color: var(--muted);
+      margin-top: 2px;
+      line-height: 1.45;
+    }
+    .srow-right {
+      flex-shrink: 0;
       display: flex;
       align-items: center;
       gap: 8px;
     }
-    .drawer-close {
-      background: var(--sub-bg);
-      border: 1px solid var(--border);
-      color: var(--ink-2);
-      border-radius: var(--r-sm);
-      padding: 4px 10px;
-      font-size: 12px;
-      cursor: pointer;
-    }
-    .drawer-close:hover { color: var(--ink); border-color: var(--border-strong); }
-
-    .drawer-tabs {
-      display: flex;
-      flex-wrap: nowrap;
-      overflow-x: auto;
-      background: var(--sub-bg);
-      border-bottom: 1px solid var(--border);
-      padding: 6px 14px 0;
-      gap: 4px;
-    }
-    .drawer-tabs button {
-      background: transparent;
-      border: 1px solid transparent;
-      border-bottom: none;
-      padding: 7px 11px 8px;
-      font-size: 12px;
-      font-weight: 600;
-      color: var(--muted);
-      cursor: pointer;
-      white-space: nowrap;
-      border-radius: var(--r-md) var(--r-md) 0 0;
-    }
-    .drawer-tabs button:hover { color: var(--ink); }
-    .drawer-tabs button.active {
+    .srow-input {
+      width: 140px;
+      height: 34px;
+      padding: 0 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border-strong);
       background: var(--card-bg);
       color: var(--ink);
-      border-color: var(--border);
-      margin-bottom: -1px;
-      padding-bottom: 9px;
+      font-family: var(--font-code);
+      font-size: 12.5px;
+      outline: none;
+      text-align: right;
+    }
+    .srow-input.wide { width: 280px; text-align: left; font-family: var(--font-ui); }
+    .srow-input:focus { border-color: var(--brand); box-shadow: 0 0 0 2px var(--brand-bg); }
+
+    /* Antigravity 双大卡布局选择器 */
+    .mode-cards-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+      margin-bottom: 14px;
+    }
+    .mode-card {
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 15px 16px;
+      background: var(--sub-bg);
+      text-align: left;
+      cursor: pointer;
+      transition: border-color 0.14s ease, background 0.14s ease, box-shadow 0.14s ease;
+    }
+    .mode-card:hover { border-color: var(--border-strong); }
+    .mode-card.active {
+      border-color: var(--brand);
+      background: var(--brand-bg);
+      box-shadow: 0 0 0 1px var(--brand-bd);
+    }
+    .mode-card-ico {
+      width: 18px;
+      height: 18px;
+      color: var(--ink);
+      margin-bottom: 8px;
+      display: block;
+    }
+    .mode-card-title {
+      font-size: 13.5px;
+      font-weight: 700;
+      color: var(--ink);
+      margin-bottom: 3px;
+    }
+    .mode-card-desc {
+      font-size: 12px;
+      color: var(--muted);
+      line-height: 1.45;
+    }
+
+    /* iOS / Antigravity 胶囊开关 */
+    .pq-switch {
+      position: relative;
+      display: inline-block;
+      width: 38px;
+      height: 22px;
+      flex-shrink: 0;
+    }
+    .pq-switch input { opacity: 0; width: 0; height: 0; }
+    .pq-slider {
+      position: absolute;
+      inset: 0;
+      cursor: pointer;
+      border-radius: 999px;
+      background: var(--border-strong);
+      transition: background 0.16s ease;
+    }
+    .pq-slider::before {
+      content: "";
+      position: absolute;
+      width: 16px;
+      height: 16px;
+      left: 3px;
+      top: 3px;
+      border-radius: 50%;
+      background: #ffffff;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
+      transition: transform 0.16s ease;
+    }
+    .pq-switch input:checked + .pq-slider { background: var(--brand); }
+    .pq-switch input:checked + .pq-slider::before { transform: translateX(16px); }
+
+    /* 自研 PQSelect 下拉组件（彻底替代丑陋的原生 <select>） */
+    .pq-select {
+      position: relative;
+      display: inline-block;
+      min-width: 196px;
+    }
+    .pq-select.full { width: 100%; }
+    .pq-sel-trigger {
+      width: 100%;
+      height: 34px;
+      padding: 0 11px;
+      border-radius: 8px;
+      border: 1px solid var(--border-strong);
+      background: var(--card-bg);
+      color: var(--ink);
+      font-family: var(--font-ui);
+      font-size: 12.5px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      cursor: pointer;
+      transition: border-color 0.12s ease, box-shadow 0.12s ease;
+    }
+    .pq-sel-trigger:hover { border-color: var(--ink-2); }
+    .pq-select.open .pq-sel-trigger {
+      border-color: var(--brand);
+      box-shadow: 0 0 0 2px var(--brand-bg);
+    }
+    .pq-sel-text {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .pq-sel-chev {
+      width: 14px;
+      height: 14px;
+      color: var(--muted);
+      flex-shrink: 0;
+      transition: transform 0.15s ease;
+    }
+    .pq-select.open .pq-sel-chev { transform: rotate(180deg); color: var(--ink); }
+    .pq-sel-menu {
+      position: absolute;
+      top: calc(100% + 5px);
+      right: 0;
+      min-width: 100%;
+      width: max-content;
+      max-width: 400px;
+      max-height: 276px;
+      overflow-y: auto;
+      padding: 5px;
+      border-radius: 10px;
+      background: var(--card-bg);
+      border: 1px solid var(--border-strong);
+      box-shadow: 0 14px 36px rgba(15, 23, 42, 0.22);
+      z-index: 999;
+      display: none;
+    }
+    .pq-select.open .pq-sel-menu { display: block; }
+    .pq-sel-opt {
+      padding: 7px 10px;
+      border-radius: 7px;
+      font-size: 12.5px;
+      color: var(--ink);
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      transition: background 0.1s ease;
+    }
+    .pq-sel-opt:hover { background: var(--sub-bg); }
+    .pq-sel-opt.selected {
+      background: var(--brand-bg);
+      color: var(--brand);
+      font-weight: 600;
+    }
+    .pq-sel-opt-main {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+    }
+    .pq-sel-opt-sub {
+      font-size: 11px;
+      color: var(--muted);
+      font-weight: 400;
+      margin-top: 1px;
+    }
+    .pq-sel-opt-right {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
     }
 
     .guide-box {
       border: 1px solid var(--border);
-      border-radius: var(--r-md);
-      background: var(--card-bg);
-      margin-bottom: 12px;
+      border-radius: 12px;
+      background: var(--sub-bg);
+      margin-bottom: 14px;
       overflow: hidden;
     }
     .guide-box summary {
-      padding: 9px 12px;
-      font-size: 12.2px;
-      font-weight: 700;
+      padding: 10px 14px;
+      font-size: 12.5px;
+      font-weight: 600;
       color: var(--ink);
       cursor: pointer;
-      background: var(--th-bg);
       display: flex;
       align-items: center;
       justify-content: space-between;
@@ -1325,28 +1640,26 @@
     }
     .guide-box summary::-webkit-details-marker { display: none; }
     .guide-content {
-      padding: 11px 13px;
-      font-size: 12px;
+      padding: 12px 15px;
+      font-size: 12.2px;
       color: var(--ink-2);
       line-height: 1.55;
-      border-top: 1px solid var(--border);
+      border-top: 1px solid var(--divider);
+      background: var(--card-bg);
     }
-    .guide-steps {
-      margin: 6px 0 8px 16px;
-      padding: 0;
-    }
+    .guide-steps { margin: 6px 0 8px 16px; padding: 0; }
     .guide-steps li { margin-bottom: 4px; }
     .guide-perms {
       display: grid;
       grid-template-columns: 1fr 1fr;
-      gap: 8px;
-      margin-top: 8px;
+      gap: 10px;
+      margin-top: 10px;
     }
     .guide-perm-card {
       border: 1px solid var(--border);
-      border-radius: var(--r-sm);
-      padding: 7px 9px;
-      font-size: 11.5px;
+      border-radius: 8px;
+      padding: 8px 10px;
+      font-size: 11.6px;
       background: var(--sub-bg);
     }
     .guide-perm-card.allow { border-left: 3px solid var(--gain); }
@@ -1363,18 +1676,18 @@
 
     .strat-card {
       border: 1px solid var(--border);
-      border-radius: var(--r-md);
+      border-radius: 10px;
       background: var(--card-bg);
-      padding: 9px 11px;
-      margin-bottom: 7px;
+      padding: 10px 13px;
+      margin-bottom: 8px;
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 10px;
+      gap: 12px;
     }
     .strat-card.active {
-      border-color: var(--ink);
-      background: var(--sub-bg);
+      border-color: var(--brand);
+      background: var(--brand-bg);
     }
     .strat-meta {
       font-size: 11.3px;
@@ -1385,20 +1698,48 @@
     .cfg-grid-3 {
       display: grid;
       grid-template-columns: repeat(3, 1fr);
-      gap: 9px;
+      gap: 10px;
       margin-bottom: 10px;
     }
     .json-pre {
       font-family: var(--font-code);
       font-size: 11.2px;
-      background: var(--card-bg);
+      background: var(--sub-bg);
       border: 1px solid var(--border);
-      border-radius: var(--r-md);
-      padding: 10px;
-      max-height: 220px;
+      border-radius: 8px;
+      padding: 12px;
+      max-height: 240px;
       overflow: auto;
-      margin: 8px 0 0;
+      margin: 0;
       color: var(--ink-2);
+    }
+    .wh-checks {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px 14px;
+      margin-top: 6px;
+    }
+    .live-lock-bar {
+      padding: 10px 14px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--sub-bg);
+      font-size: 12px;
+      color: var(--ink-2);
+      margin-bottom: 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    @media (max-width: 780px) {
+      .settings-drawer { flex-direction: column; height: 92vh; }
+      .snav { width: 100%; border-right: none; border-bottom: 1px solid var(--border); flex-direction: row; overflow-x: auto; padding: 8px; }
+      .snav-group, .snav-header, .snav-foot { display: none; }
+      .snav-btn { width: auto; white-space: nowrap; }
+      .sstage-body { padding: 18px 16px 28px; }
+      .mode-cards-2, .guide-perms { grid-template-columns: 1fr; }
     }
 
     .drawer-body {
@@ -1556,22 +1897,23 @@
   </style>
 </head>
 <body>
-  <!-- 极简瑞士机构风格顶栏 -->
+  <!-- 极简瑞士机构风格顶栏（小米超椭圆 Logo · 去中文副标 · 三语实时切换） -->
   <header class="topbar">
     <div class="topbar-inner">
       <div class="brand">
         <div class="brand-mark" aria-hidden="true">
           <svg viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg">
-            <path d="M15.2 3.2L3.8 24.8H9.8L15.2 14.6V3.2Z" fill="var(--logo-1)"/>
-            <path d="M17.0 3.2L23.5 15.5H17.0V3.2Z" fill="var(--logo-2)"/>
-            <path d="M16.1 17.6H24.6L28.4 24.8H12.3L16.1 17.6Z" fill="var(--logo-3)"/>
+            <path d="M16 1C27.75 1 31 4.25 31 16C31 27.75 27.75 31 16 31C4.25 31 1 27.75 1 16C1 4.25 4.25 1 16 1Z" fill="var(--squircle-bg)" stroke="var(--squircle-stroke)" stroke-width="1"/>
+            <g transform="translate(4.8, 5.2) scale(0.70)">
+              <path d="M15.2 3.2L3.8 24.8H9.8L15.2 14.6V3.2Z" fill="var(--logo-1)"/>
+              <path d="M17.0 3.2L23.5 15.5H17.0V3.2Z" fill="var(--logo-2)"/>
+              <path d="M16.1 17.6H24.6L28.4 24.8H12.3L16.1 17.6Z" fill="var(--logo-3)"/>
+            </g>
           </svg>
         </div>
         <div class="brand-text">
           <div class="brand-title-row">
             <h1>PrismQuant</h1>
-            <span class="brand-sep" aria-hidden="true"></span>
-            <span class="brand-sub-cn">棱镜量化</span>
             <span class="ver-tag">V0.9.0 Preview</span>
           </div>
           <div class="sync-line">
@@ -1582,17 +1924,18 @@
       </div>
 
       <div class="controls">
-        <div class="seg" role="group" aria-label="新手与开发者视图切换">
-          <button id="btnModeBeginner" onclick="setUiMode('beginner', true)">新手模式</button>
-          <button id="btnModeDev" class="active" onclick="setUiMode('dev', true)">开发者模式</button>
+        <div class="seg" role="group" aria-label="Language">
+          <button id="btnLangZhCn" class="active" onclick="setLanguage('zh-CN', true)">简</button>
+          <button id="btnLangZhTw" onclick="setLanguage('zh-TW', true)">繁</button>
+          <button id="btnLangEn" onclick="setLanguage('en', true)">EN</button>
         </div>
-        <div class="seg" role="group" aria-label="日间夜间模式切换">
-          <button id="btnLight" onclick="applyTheme('light')">日间</button>
-          <button id="btnDark" onclick="applyTheme('dark')">夜间</button>
+        <div class="seg" role="group" aria-label="Theme">
+          <button id="btnLight" data-i18n="theme_light" onclick="applyTheme('light', true)">日间</button>
+          <button id="btnDark" data-i18n="theme_dark" onclick="applyTheme('dark', true)">夜间</button>
         </div>
         <span class="ctrl-sep" aria-hidden="true"></span>
-        <button id="btnOpenSettings" class="btn btn-settings" onclick="openSettingsDrawer('venue')">操作台设置</button>
-        <button class="btn btn-ghost" onclick="toggleKill('/api/resume')">恢复</button>
+        <button id="btnOpenSettings" class="btn btn-settings" data-i18n="btn_settings" onclick="openSettingsDrawer('general')">操作台设置</button>
+        <button class="btn btn-ghost" data-i18n="btn_resume" onclick="toggleKill('/api/resume')">恢复</button>
         <button class="btn btn-kill-quiet" onclick="toggleKill('/api/kill')">KILL</button>
       </div>
     </div>
@@ -1600,10 +1943,10 @@
 
   <div class="wrap">
     <div id="beginnerBanner" class="beginner-banner">
-      <span>当前为<b>新手引导模式</b>：已自动折叠底层十维流形与专家参数，聚焦账户净值、持仓与风险提醒。</span>
+      <span data-i18n="beginner_banner_txt">当前为<b>新手引导模式</b>：已自动折叠底层十维流形与专家参数，聚焦账户净值、持仓与风险提醒。</span>
       <div style="display:flex;gap:6px">
-        <button class="btn" style="padding:4px 9px;font-size:12px" onclick="openSettingsDrawer('venue')">打开券商 / AI 接入引导</button>
-        <button class="btn" style="padding:4px 9px;font-size:12px" onclick="setUiMode('dev', true)">切至开发者模式</button>
+        <button class="btn" style="padding:4px 9px;font-size:12px" data-i18n="btn_open_guide" onclick="openSettingsDrawer('venue')">打开券商 / AI 接入引导</button>
+        <button class="btn" style="padding:4px 9px;font-size:12px" data-i18n="btn_switch_dev" onclick="setUiMode('dev', true)">切至开发者模式</button>
       </div>
     </div>
     <div id="alertBanner" class="banner banner-warn"></div>
@@ -1768,303 +2111,564 @@
     </div>
   </div>
 
-  <!-- PrismQuant V0.9.0 Preview 专业开发者侧滑操作台（5 标签 · 含引导教程 + 策略库 + 参数调优） -->
-  <div id="settingsBackdrop" class="drawer-backdrop" onclick="closeSettingsDrawer()"></div>
-  <aside id="settingsDrawer" class="settings-drawer" aria-label="PrismQuant 开发者操作台">
-    <div class="drawer-head">
-      <h3>PrismQuant 操作台 <span class="ver-tag">V0.9.0 Preview · DPAPI</span></h3>
-      <button class="drawer-close" onclick="closeSettingsDrawer()">关闭 ✕</button>
+  <!-- Antigravity 同款全页居中分栏设置中心（8 大专业开发者分区 · 零原生 <select>） -->
+  <div id="settingsBackdrop" class="drawer-backdrop" onclick="if(event.target===this)closeSettingsDrawer()">
+    <div id="settingsDrawer" class="settings-drawer" role="dialog" aria-modal="true" aria-label="PrismQuant Settings">
+      <nav class="snav" id="drawerTabs">
+        <div class="snav-header" data-i18n="nav_settings_head">设置</div>
+        <button class="snav-btn active" data-tab="general" onclick="switchSettingsTab('general')">
+          <svg class="snav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          <span data-i18n="nav_general">通用与外观</span>
+        </button>
+
+        <div class="snav-group" data-i18n="nav_grp_conn">连接与网关</div>
+        <button class="snav-btn" data-tab="venue" onclick="switchSettingsTab('venue')">
+          <svg class="snav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 7V5a4 4 0 0 0-8 0v2"/></svg>
+          <span data-i18n="nav_venue">交易渠道与向导</span>
+        </button>
+        <button class="snav-btn" data-tab="llm" onclick="switchSettingsTab('llm')">
+          <svg class="snav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2a4 4 0 0 1 4 4v2h2a4 4 0 0 1 0 8h-2v2a4 4 0 0 1-8 0v-2H6a4 4 0 0 1 0-8h2V6a4 4 0 0 1 4-4z"/></svg>
+          <span data-i18n="nav_llm">AI 模型网关</span>
+        </button>
+
+        <div class="snav-group" data-dev-only="1" data-i18n="nav_grp_quant">量化与研发</div>
+        <button class="snav-btn" data-tab="strategy" data-dev-only="1" onclick="switchSettingsTab('strategy')">
+          <svg class="snav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3v18h18"/><path d="M7 14l4-4 4 3 5-6"/></svg>
+          <span data-i18n="nav_strategy">策略库与标的池</span>
+        </button>
+        <button class="snav-btn" data-tab="manifold" data-dev-only="1" onclick="switchSettingsTab('manifold')">
+          <svg class="snav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 2 19 22 19 12 2"/></svg>
+          <span data-i18n="nav_manifold">流形与自进化</span>
+        </button>
+        <button class="snav-btn" data-tab="risk" data-dev-only="1" onclick="switchSettingsTab('risk')">
+          <svg class="snav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+          <span data-i18n="nav_risk">执行与风控闸门</span>
+        </button>
+
+        <div class="snav-group" data-i18n="nav_grp_ops">运维与诊断</div>
+        <button class="snav-btn" data-tab="alerts" data-dev-only="1" onclick="switchSettingsTab('alerts')">
+          <svg class="snav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+          <span data-i18n="nav_alerts">通知与 Webhook</span>
+        </button>
+        <button class="snav-btn" data-tab="engine" onclick="switchSettingsTab('engine')">
+          <svg class="snav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+          <span data-i18n="nav_system">诊断与终端</span>
+        </button>
+
+        <div class="snav-foot">
+          <svg width="24" height="24" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+            <path d="M16 1C27.75 1 31 4.25 31 16C31 27.75 27.75 31 16 31C4.25 31 1 27.75 1 16C1 4.25 4.25 1 16 1Z" fill="var(--squircle-bg)" stroke="var(--squircle-stroke)" stroke-width="1"/>
+            <g transform="translate(4.8, 5.2) scale(0.70)">
+              <path d="M15.2 3.2L3.8 24.8H9.8L15.2 14.6V3.2Z" fill="var(--logo-1)"/>
+              <path d="M17.0 3.2L23.5 15.5H17.0V3.2Z" fill="var(--logo-2)"/>
+              <path d="M16.1 17.6H24.6L28.4 24.8H12.3L16.1 17.6Z" fill="var(--logo-3)"/>
+            </g>
+          </svg>
+          <div class="snav-foot-meta">
+            <b>PrismQuant</b>
+            <span>V0.9.0 Preview · DPAPI</span>
+          </div>
+        </div>
+      </nav>
+
+      <div class="sstage">
+        <button class="smodal-close" aria-label="Close" onclick="closeSettingsDrawer()">✕</button>
+        <div class="sstage-body">
+
+          <!-- 1. 通用与外观 -->
+          <div id="pane-general" class="drawer-pane active">
+            <h2 class="sstage-title" data-i18n="gen_title">通用与外观</h2>
+            <p class="sstage-sub" data-i18n="gen_sub">配置工作台视图模式、多语言界面、外观主题及实时刷新策略。</p>
+
+            <div class="sgroup-title" data-i18n="gen_layout">界面布局</div>
+            <div class="mode-cards-2">
+              <button type="button" id="btnModeBeginner" class="mode-card" onclick="setUiMode('beginner', true)">
+                <svg class="mode-card-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 21h8M12 18v3"/></svg>
+                <div class="mode-card-title" data-i18n="mode_beg_title">新手模式</div>
+                <div class="mode-card-desc" data-i18n="mode_beg_desc">专为日常监控与快速接入打造的精简界面，自动折叠底层数学流形与高阶调参。</div>
+              </button>
+              <button type="button" id="btnModeDev" class="mode-card active" onclick="setUiMode('dev', true)">
+                <svg class="mode-card-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+                <div class="mode-card-title" data-i18n="mode_dev_title">开发者模式</div>
+                <div class="mode-card-desc" data-i18n="mode_dev_desc">涵盖十维实验流形、策略注册库、执行/风控热调、Webhook 与开发者 CLI 的完整工程台。</div>
+              </button>
+            </div>
+
+            <div class="sgroup-title" data-i18n="gen_lang_theme">语言与视觉</div>
+            <div class="sgroup-card">
+              <div class="srow">
+                <div class="srow-left">
+                  <div class="srow-label" data-i18n="lbl_language">界面语言 (Language)</div>
+                  <div class="srow-desc" data-i18n="desc_language">支持简体中文、繁體中文与 English 实时无刷新切换。</div>
+                </div>
+                <div class="srow-right"><div class="pq-select" id="pqLang"></div></div>
+              </div>
+              <div class="srow">
+                <div class="srow-left">
+                  <div class="srow-label" data-i18n="lbl_theme">外观主题 (Theme)</div>
+                  <div class="srow-desc" data-i18n="desc_theme">选择浅色瓷白、深色碳黑或自动跟随操作系统外观。</div>
+                </div>
+                <div class="srow-right"><div class="pq-select" id="pqTheme"></div></div>
+              </div>
+              <div class="srow">
+                <div class="srow-left">
+                  <div class="srow-label" data-i18n="lbl_compact">紧凑数据表密度</div>
+                  <div class="srow-desc" data-i18n="desc_compact">缩小行情与日志表格行高，同屏展示更多标的与成交记录。</div>
+                </div>
+                <div class="srow-right">
+                  <label class="pq-switch"><input type="checkbox" id="cfgCompactTables" onchange="saveGeneralSettings()"><span class="pq-slider"></span></label>
+                </div>
+              </div>
+            </div>
+
+            <div class="sgroup-title" data-i18n="gen_telemetry">数据轮询与时区</div>
+            <div class="sgroup-card">
+              <div class="srow">
+                <div class="srow-left">
+                  <div class="srow-label" data-i18n="lbl_poll">看板自动同步周期</div>
+                  <div class="srow-desc" data-i18n="desc_poll">前端轮询本机 127.0.0.1 状态接口的频率，高频盯盘可选 2 秒。</div>
+                </div>
+                <div class="srow-right"><div class="pq-select" id="pqPoll"></div></div>
+              </div>
+              <div class="srow">
+                <div class="srow-left">
+                  <div class="srow-label" data-i18n="lbl_tz">时间显示时区</div>
+                  <div class="srow-desc" data-i18n="desc_tz">同步心跳与事件日志的时间展示标准。</div>
+                </div>
+                <div class="srow-right"><div class="pq-select" id="pqTz"></div></div>
+              </div>
+            </div>
+            <div id="generalFeedback" class="cfg-feedback"></div>
+          </div>
+
+          <!-- 2. 交易渠道与向导 -->
+          <div id="pane-venue" class="drawer-pane">
+            <h2 class="sstage-title" data-i18n="venue_title">交易渠道与接入向导</h2>
+            <p class="sstage-sub" data-i18n="venue_sub">美股常规证券轨（Schwab / IBKR）与 7×24 加密现货轨（Binance / Bybit / OKX）物理分轨独立记账，严禁合约与杠杆。</p>
+
+            <div class="sgroup-title">
+              <span data-i18n="venue_select">选择活跃行情与交易渠道</span>
+              <span id="venueTrackBadge" class="pill pill-info">美股常规轨道</span>
+            </div>
+            <div id="venueCardsGrid" class="venue-grid"></div>
+
+            <div id="venueGuideContainer"></div>
+
+            <div class="sgroup-title">
+              <span id="venueDetailTitle">渠道凭据与端点</span>
+              <span id="venueCredBadge" class="pill pill-mute">-</span>
+            </div>
+            <div class="sgroup-card">
+              <div id="ibkrExtraBox" style="display:none">
+                <div class="srow">
+                  <div class="srow-left">
+                    <div class="srow-label">IBKR Client Portal Gateway URL</div>
+                    <div class="srow-desc">本机盈透网关 REST 地址（默认 https://127.0.0.1:5000/v1/api）。</div>
+                  </div>
+                  <div class="srow-right"><input type="text" id="cfgIbkrGatewayUrl" class="srow-input wide" placeholder="https://127.0.0.1:5000/v1/api"></div>
+                </div>
+                <div class="srow">
+                  <div class="srow-left">
+                    <div class="srow-label">严格 SSL 证书校验</div>
+                    <div class="srow-desc">本机自签名 Gateway 请保持关闭。</div>
+                  </div>
+                  <div class="srow-right"><label class="pq-switch"><input type="checkbox" id="cfgIbkrVerifySsl"><span class="pq-slider"></span></label></div>
+                </div>
+              </div>
+
+              <div id="cryptoExtraBox" style="display:none">
+                <div class="srow-stack">
+                  <div class="srow-label" style="margin-bottom:4px">7×24 加密现货标的池（逗号分隔，模拟盘免密钥直连公开行情）</div>
+                  <input type="text" id="cfgCryptoUniverse" class="cfg-input" placeholder="BTCUSDT, ETHUSDT, SOLUSDT, BNBUSDT">
+                </div>
+                <div class="srow">
+                  <div class="srow-left">
+                    <div class="srow-label">自定义 REST 网关地址（可选）</div>
+                    <div class="srow-desc">留空默认连接交易所官方主网，可填镜像节点。</div>
+                  </div>
+                  <div class="srow-right"><input type="text" id="cfgVenueBaseUrl" class="srow-input wide" placeholder="留空使用官方主网"></div>
+                </div>
+              </div>
+
+              <div id="venueSecretFieldsBox" class="srow-stack"></div>
+            </div>
+            <div class="cfg-actions">
+              <button type="button" class="btn" id="btnTestVenue" data-i18n="btn_test_venue" onclick="testVenueSettings()">测试渠道行情 / 账户 ($0)</button>
+              <button type="button" class="btn btn-primary" id="btnSaveVenue" data-i18n="btn_save_venue" onclick="saveVenueSettings()">保存渠道配置</button>
+            </div>
+            <div id="venueFeedback" class="cfg-feedback"></div>
+          </div>
+
+          <!-- 3. AI 模型网关 -->
+          <div id="pane-llm" class="drawer-pane">
+            <h2 class="sstage-title" data-i18n="llm_title">AI 模型网关</h2>
+            <p class="sstage-sub" data-i18n="llm_sub">自由接入 8 大主流 OpenAI 兼容模型与本地 Ollama ($0) 模型；AI 仅作风险灯审核，绝不拦截硬止损卖出。</p>
+
+            <div class="sgroup-title">
+              <span data-i18n="llm_conn">网关与密钥</span>
+              <span id="llmKeyStatusBadge" class="pill pill-mute">读取中…</span>
+            </div>
+            <div class="sgroup-card">
+              <div class="srow">
+                <div class="srow-left">
+                  <div class="srow-label" data-i18n="lbl_llm_en">启用 AI 风险灯过滤</div>
+                  <div class="srow-desc" data-i18n="desc_llm_en">关闭后彻底零网络请求、零 Token 消耗，以纯量化规则运行。</div>
+                </div>
+                <div class="srow-right"><label class="pq-switch"><input type="checkbox" id="cfgLlmEnabled" checked><span class="pq-slider"></span></label></div>
+              </div>
+              <div class="srow">
+                <div class="srow-left">
+                  <div class="srow-label" data-i18n="lbl_llm_prov">模型服务商预设 (8 大兼容通道)</div>
+                  <div class="srow-desc" data-i18n="desc_llm_prov">切换厂商自动填充官方端点与推荐高性价比模型。</div>
+                </div>
+                <div class="srow-right"><div class="pq-select" id="pqLlmProvider" style="min-width:255px"></div></div>
+              </div>
+              <div class="srow">
+                <div class="srow-left">
+                  <div class="srow-label">Model ID</div>
+                  <div class="srow-desc">自定义模型标识符（如 deepseek-chat / gpt-4o-mini / qwen2.5:7b）。</div>
+                </div>
+                <div class="srow-right"><input type="text" id="cfgLlmModel" class="srow-input wide"></div>
+              </div>
+              <div class="srow">
+                <div class="srow-left">
+                  <div class="srow-label">Custom Endpoint URL</div>
+                  <div class="srow-desc">留空使用预设官方地址；自建网关请填完整 /chat/completions。</div>
+                </div>
+                <div class="srow-right"><input type="text" id="cfgLlmBaseUrl" class="srow-input wide"></div>
+              </div>
+              <div class="srow-stack" id="llmKeyInputRow">
+                <div class="cfg-label">
+                  <span>API Key（Windows DPAPI 本机加密存储，永不回显明文）</span>
+                  <button type="button" id="btnClearLlmKey" class="btn" style="padding:2px 8px;font-size:11px;display:none" onclick="clearCurrentLlmKey()">清除已存密钥</button>
+                </div>
+                <input type="password" id="cfgLlmApiKey" class="cfg-input" autocomplete="off" placeholder="留空保持原密钥不变；粘贴新 Key 后点击保存">
+              </div>
+              <div class="srow">
+                <div class="srow-left">
+                  <div class="srow-label">累计预算硬上限 (USD)</div>
+                  <div class="srow-desc">本地原子账本触顶自动拦截新调用，防止失控扣费。</div>
+                </div>
+                <div class="srow-right"><input type="number" id="cfgLlmCapUsd" class="srow-input" min="0" max="1000" step="0.5" value="10"></div>
+              </div>
+            </div>
+
+            <div id="llmGuideContainer"></div>
+
+            <div data-dev-only="1">
+              <div class="sgroup-title">开发者推理超参 (Inference Controls)</div>
+              <div class="sgroup-card">
+                <div class="srow">
+                  <div class="srow-left"><div class="srow-label">Temperature (0.0 – 1.0)</div><div class="srow-desc">采样温度，风险灯结构化 JSON 推荐 0.0–0.2。</div></div>
+                  <div class="srow-right"><input type="number" id="cfgLlmTemp" class="srow-input" min="0" max="1" step="0.05" value="0.1"></div>
+                </div>
+                <div class="srow">
+                  <div class="srow-left"><div class="srow-label">Max Output Tokens (128 – 2048)</div><div class="srow-desc">单次最大输出长度，同步影响预留费用上限。</div></div>
+                  <div class="srow-right"><input type="number" id="cfgLlmMaxTokens" class="srow-input" min="128" max="2048" step="64" value="1024"></div>
+                </div>
+                <div class="srow">
+                  <div class="srow-left"><div class="srow-label">AI 刷新周期 / 缓存有效期 (分钟)</div><div class="srow-desc">每隔多少分钟重跑新闻评估，以及最长容忍过期时间。</div></div>
+                  <div class="srow-right">
+                    <input type="number" id="cfgLlmRefreshMin" class="srow-input" style="width:76px" min="5" max="180" step="5" value="30">
+                    <span class="muted">/</span>
+                    <input type="number" id="cfgLlmMaxAgeMin" class="srow-input" style="width:76px" min="15" max="360" step="5" value="60">
+                  </div>
+                </div>
+                <div class="srow">
+                  <div class="srow-left"><div class="srow-label">HTTP 超时 (秒) / 新闻回看窗口 (小时)</div><div class="srow-desc">网络请求单次超时及 RSS 新闻检索时间窗。</div></div>
+                  <div class="srow-right">
+                    <input type="number" id="cfgLlmTimeout" class="srow-input" style="width:76px" min="5" max="90" step="5" value="30">
+                    <span class="muted">/</span>
+                    <input type="number" id="cfgLlmLookback" class="srow-input" style="width:76px" min="6" max="168" step="6" value="48">
+                  </div>
+                </div>
+                <div class="srow">
+                  <div class="srow-left"><div class="srow-label">JSON Mode 兼容自动降级</div><div class="srow-desc">部分第三方/本地模型不支持 response_format 时自动无感剥离重试。</div></div>
+                  <div class="srow-right"><label class="pq-switch"><input type="checkbox" id="cfgLlmJsonFallback" checked><span class="pq-slider"></span></label></div>
+                </div>
+              </div>
+            </div>
+
+            <div class="cfg-actions">
+              <button type="button" class="btn" id="btnTestLlm" data-i18n="btn_test_llm" onclick="testLlmSettings()">测试模型连接</button>
+              <button type="button" class="btn btn-primary" id="btnSaveLlm" data-i18n="btn_save_llm" onclick="saveLlmSettings()">保存 AI 网关与超参</button>
+            </div>
+            <div id="llmFeedback" class="cfg-feedback"></div>
+          </div>
+
+          <!-- 4. 策略库与标的池 -->
+          <div id="pane-strategy" class="drawer-pane">
+            <h2 class="sstage-title" data-i18n="strat_title">策略库与标的池</h2>
+            <p class="sstage-sub" data-i18n="strat_sub">浏览全部 11 套已登记策略的研究编号与实盘门禁状态，并自定义模拟盘观察标的池。</p>
+
+            <div class="sgroup-title">
+              <span>自定义标的池与大盘基准</span>
+              <span id="activeStratBadge" class="pill pill-info">-</span>
+            </div>
+            <div class="sgroup-card">
+              <div class="srow">
+                <div class="srow-left">
+                  <div class="srow-label">大盘风控基准标的 (Benchmark)</div>
+                  <div class="srow-desc">用于牛熊体制盾牌判定与权益曲线超额收益对比。</div>
+                </div>
+                <div class="srow-right"><div class="pq-select" id="pqBench"></div></div>
+              </div>
+              <div class="srow-stack">
+                <div class="srow-label" style="margin-bottom:4px">美股自定义标的池覆盖（逗号分隔；留空使用策略内置默认池）</div>
+                <input type="text" id="cfgUsCustomUniverse" class="cfg-input" placeholder="如 NVDA, MU, AVGO, TSM, PLTR, META, AMZN">
+              </div>
+            </div>
+            <div class="cfg-actions" style="margin-top:8px;margin-bottom:18px">
+              <button type="button" class="btn btn-primary" onclick="saveUniverseSettings()">保存标的池与基准</button>
+              <button type="button" class="btn" onclick="resetUniverseSettings()">恢复策略默认池</button>
+            </div>
+            <div id="strategyFeedback" class="cfg-feedback"></div>
+
+            <div class="sgroup-title"><span>注册策略库 (11 套策略)</span></div>
+            <div id="strategyCatalogBox"></div>
+          </div>
+
+          <!-- 5. 流形与自进化内核 -->
+          <div id="pane-manifold" class="drawer-pane">
+            <h2 class="sstage-title" data-i18n="mani_title">流形与自进化内核</h2>
+            <p class="sstage-sub" data-i18n="mani_sub">调节 V4.5 十维实验数学流形、SE-SymEvo 影子育苗基因舱、WDRO 鲁棒分布球与 Hawkes 尾部阻尼参数。</p>
+
+            <div class="sgroup-title">核心流形调度</div>
+            <div class="sgroup-card">
+              <div class="srow">
+                <div class="srow-left"><div class="srow-label">实验数学运行模式</div><div class="srow-desc">切换反事实三宇宙融合、纯 WDRO 凸优化、符号演化或纯 V3 规则。</div></div>
+                <div class="srow-right"><div class="pq-select" id="pqExpMode" style="min-width:240px"></div></div>
+              </div>
+              <div class="srow">
+                <div class="srow-left"><div class="srow-label">模拟盘顺风杠杆上限 (1.00 – 1.35×)</div><div class="srow-desc">仅低波牛市模拟盘生效，实盘永久锁死 1.00×。</div></div>
+                <div class="srow-right"><input type="number" id="cfgCalmBullLev" class="srow-input" min="1.0" max="1.35" step="0.05" value="1.35"></div>
+              </div>
+              <div class="srow">
+                <div class="srow-left"><div class="srow-label">顺风 VIX 上限 / 倒挂触发比 / 倒挂系数</div><div class="srow-desc">波动率期限结构恐慌自动降仓阈值。</div></div>
+                <div class="srow-right">
+                  <input type="number" id="cfgCalmVixMax" class="srow-input" style="width:74px" min="12" max="40" step="0.5" value="22">
+                  <input type="number" id="cfgVixBackTh" class="srow-input" style="width:74px" min="0.95" max="1.35" step="0.01" value="1.06">
+                  <input type="number" id="cfgVixBackMult" class="srow-input" style="width:74px" min="0.30" max="1.00" step="0.02" value="0.78">
+                </div>
+              </div>
+            </div>
+
+            <div class="sgroup-title">止损、配权与基因演化超参</div>
+            <div class="sgroup-card">
+              <div class="srow">
+                <div class="srow-left"><div class="srow-label">ATR 紧止损下限 / 上限 (小数)</div><div class="srow-desc">如 0.045 – 0.085 对应 4.5% 到 8.5% 自适应硬止损。</div></div>
+                <div class="srow-right">
+                  <input type="number" id="cfgHardStopMin" class="srow-input" style="width:84px" min="0.02" max="0.15" step="0.005" value="0.045">
+                  <span class="muted">~</span>
+                  <input type="number" id="cfgHardStopMax" class="srow-input" style="width:84px" min="0.03" max="0.25" step="0.005" value="0.085">
+                </div>
+              </div>
+              <div class="srow">
+                <div class="srow-left"><div class="srow-label">吊灯移动止盈触发浮盈 / ScorePower 幂次</div><div class="srow-desc">浮盈启动追踪止盈门槛，以及龙头配权幂次集中度。</div></div>
+                <div class="srow-right">
+                  <input type="number" id="cfgTrailGain" class="srow-input" style="width:84px" min="0.02" max="0.30" step="0.01" value="0.06">
+                  <span class="muted">/</span>
+                  <input type="number" id="cfgScorePower" class="srow-input" style="width:84px" min="0.5" max="4.0" step="0.1" value="2.0">
+                </div>
+              </div>
+              <div class="srow">
+                <div class="srow-left"><div class="srow-label">SE-SymEvo 育苗晋升 t-stat / 最小步数</div><div class="srow-desc">影子育苗基因必须同时跨过样本外 t-stat 与最少无重叠结算步数。</div></div>
+                <div class="srow-right">
+                  <input type="number" id="cfgSymTstat" class="srow-input" style="width:84px" min="1.2" max="3.0" step="0.1" value="1.6">
+                  <span class="muted">/</span>
+                  <input type="number" id="cfgSymSteps" class="srow-input" style="width:84px" min="10" max="60" step="5" value="25">
+                </div>
+              </div>
+              <div class="srow">
+                <div class="srow-left"><div class="srow-label">WDRO 鲁棒球缩放 / Hawkes 传染阻尼强度</div><div class="srow-desc">控制协方差鲁棒保守度与极端暴跌传染时的降仓阻尼。</div></div>
+                <div class="srow-right">
+                  <input type="number" id="cfgWdroScale" class="srow-input" style="width:84px" min="0.5" max="2.0" step="0.1" value="1.0">
+                  <span class="muted">/</span>
+                  <input type="number" id="cfgHawkesDamp" class="srow-input" style="width:84px" min="0.0" max="1.5" step="0.1" value="1.0">
+                </div>
+              </div>
+            </div>
+            <div class="cfg-actions">
+              <button type="button" class="btn btn-primary" onclick="saveDeveloperTuning()">保存流形与风控参数</button>
+              <button type="button" class="btn" onclick="resetDeveloperTuning()">恢复出厂默认</button>
+            </div>
+            <div id="manifoldFeedback" class="cfg-feedback"></div>
+          </div>
+
+          <!-- 6. 执行与风控闸门 -->
+          <div id="pane-risk" class="drawer-pane">
+            <h2 class="sstage-title" data-i18n="risk_title">执行与风控闸门</h2>
+            <p class="sstage-sub" data-i18n="risk_sub">精细化控制模拟盘仓位槽位、单日熔断线、报价新鲜度、限价偏移、挂单撤改与交易摩擦模拟。</p>
+
+            <div class="live-lock-bar">
+              <span><b>实盘硬门禁已底层锁死</b>：试水上限 ≤$100 · 1.0× 零融资 · 仅整股 · 3 个月 (90/60 天) 模拟验收</span>
+              <span class="pill pill-gain">IMMUTABLE</span>
+            </div>
+
+            <div class="sgroup-title">仓位与止损熔断 (模拟盘)</div>
+            <div class="sgroup-card">
+              <div class="srow">
+                <div class="srow-left"><div class="srow-label">新建/重置模拟盘初始本金 (USD)</div><div class="srow-desc">对新建或执行 reset-paper 后的模拟盘账本生效。</div></div>
+                <div class="srow-right"><input type="number" id="cfgPaperCapital" class="srow-input" min="100" step="500" value="10000"></div>
+              </div>
+              <div class="srow">
+                <div class="srow-left"><div class="srow-label">最大并发持仓槽位 / 单票上限比例</div><div class="srow-desc">如 3 槽 × 0.58 单票上限。</div></div>
+                <div class="srow-right">
+                  <input type="number" id="cfgMaxPositions" class="srow-input" style="width:80px" min="1" max="12" step="1" value="3">
+                  <span class="muted">/</span>
+                  <input type="number" id="cfgMaxPosPct" class="srow-input" style="width:80px" min="0.10" max="1.00" step="0.02" value="0.58">
+                </div>
+              </div>
+              <div class="srow">
+                <div class="srow-left"><div class="srow-label">盘中硬止损线 / 单日亏损停机线 (小数)</div><div class="srow-desc">单标的触及止损立刻平仓；单日回撤触及熔断线停止当日新开仓。</div></div>
+                <div class="srow-right">
+                  <input type="number" id="cfgStopLossPct" class="srow-input" style="width:80px" min="0.02" max="0.20" step="0.005" value="0.085">
+                  <span class="muted">/</span>
+                  <input type="number" id="cfgDailyLossPct" class="srow-input" style="width:80px" min="0.02" max="0.20" step="0.005" value="0.08">
+                </div>
+              </div>
+              <div class="srow">
+                <div class="srow-left"><div class="srow-label">每日最大委托笔数 / 引擎盯盘周期 (秒)</div><div class="srow-desc">防止高频异常循环并调节策略评估节拍。</div></div>
+                <div class="srow-right">
+                  <input type="number" id="cfgMaxOrdersDay" class="srow-input" style="width:80px" min="2" max="50" step="1" value="20">
+                  <span class="muted">/</span>
+                  <input type="number" id="cfgLoopSeconds" class="srow-input" style="width:80px" min="10" max="600" step="5" value="60">
+                </div>
+              </div>
+            </div>
+
+            <div class="sgroup-title">微结构执行与摩擦参数</div>
+            <div class="sgroup-card">
+              <div class="srow">
+                <div class="srow-left"><div class="srow-label">最大点差 (bps) / 限价偏移 (bps)</div><div class="srow-desc">过滤流动性黑洞点差，并控制限价单主动让价幅度。</div></div>
+                <div class="srow-right">
+                  <input type="number" id="cfgMaxSpreadBps" class="srow-input" style="width:80px" min="5" max="150" step="5" value="45">
+                  <span class="muted">/</span>
+                  <input type="number" id="cfgLimitOffsetBps" class="srow-input" style="width:80px" min="0" max="50" step="1" value="5">
+                </div>
+              </div>
+              <div class="srow">
+                <div class="srow-left"><div class="srow-label">限价最大偏离 (%) / 报价最大延迟 (秒)</div><div class="srow-desc">胖手指防错价保护与陈旧盘口拦截。</div></div>
+                <div class="srow-right">
+                  <input type="number" id="cfgMaxLimitDev" class="srow-input" style="width:80px" min="0.10" max="2.50" step="0.05" value="0.50">
+                  <span class="muted">/</span>
+                  <input type="number" id="cfgMaxQuoteAge" class="srow-input" style="width:80px" min="5" max="120" step="5" value="45">
+                </div>
+              </div>
+              <div class="srow">
+                <div class="srow-left"><div class="srow-label">委托有效期 (TIF) / 未成交撤单周期数</div><div class="srow-desc">控制挂单类型及陈旧订单自动撤销前的等待循环数。</div></div>
+                <div class="srow-right">
+                  <div class="pq-select" id="pqOrderTif" style="min-width:128px"></div>
+                  <input type="number" id="cfgStaleCycles" class="srow-input" style="width:72px" min="1" max="10" step="1" value="2">
+                </div>
+              </div>
+              <div class="srow">
+                <div class="srow-left"><div class="srow-label">模拟盘单边手续费 / 压力滑点 (bps)</div><div class="srow-desc">用于自定义更严苛的前向成交摩擦仿真。</div></div>
+                <div class="srow-right">
+                  <input type="number" id="cfgPaperFeeBps" class="srow-input" style="width:80px" min="0" max="50" step="1" value="0">
+                  <span class="muted">/</span>
+                  <input type="number" id="cfgPaperSlipBps" class="srow-input" style="width:80px" min="0" max="50" step="1" value="0">
+                </div>
+              </div>
+            </div>
+            <div class="cfg-actions">
+              <button type="button" class="btn btn-primary" onclick="saveDeveloperTuning()">保存执行与风控参数</button>
+              <button type="button" class="btn" onclick="resetDeveloperTuning()">恢复出厂默认</button>
+            </div>
+            <div id="tuningFeedback" class="cfg-feedback"></div>
+          </div>
+
+          <!-- 7. 通知与 Webhook -->
+          <div id="pane-alerts" class="drawer-pane">
+            <h2 class="sstage-title" data-i18n="alert_title">通知与 Webhook 告警</h2>
+            <p class="sstage-sub" data-i18n="alert_sub">配置实时交易成交、硬止损触发与异常崩溃的 Webhook 推送（兼容 Discord / Slack / 飞书 / 钉钉 / Telegram 机器人）。</p>
+
+            <div class="sgroup-title">
+              <span>推送通道</span>
+              <span id="webhookStatusBadge" class="pill pill-mute">未配置</span>
+            </div>
+            <div class="sgroup-card">
+              <div class="srow">
+                <div class="srow-left"><div class="srow-label">启用 Webhook 实时告警</div><div class="srow-desc">开启后按下方勾选事件异步推送通知。</div></div>
+                <div class="srow-right"><label class="pq-switch"><input type="checkbox" id="cfgWebhookEnabled"><span class="pq-slider"></span></label></div>
+              </div>
+              <div class="srow-stack">
+                <div class="cfg-label">
+                  <span>Webhook URL（DPAPI 本机加密存储，永不回显明文）</span>
+                  <button type="button" id="btnClearWebhook" class="btn" style="padding:2px 8px;font-size:11px;display:none" onclick="clearWebhookUrl()">清除地址</button>
+                </div>
+                <input type="password" id="cfgWebhookUrl" class="cfg-input" autocomplete="off" placeholder="https://discord.com/api/webhooks/... 或飞书/钉钉机器人地址">
+              </div>
+              <div class="srow-stack">
+                <div class="srow-label">触发推送的事件类型</div>
+                <div class="wh-checks">
+                  <label class="cfg-check"><input type="checkbox" class="wh-ev-cb" value="fill"><span>成交回报 (Fill)</span></label>
+                  <label class="cfg-check"><input type="checkbox" class="wh-ev-cb" value="stop_loss"><span>硬止损平仓 (Stop-Loss)</span></label>
+                  <label class="cfg-check"><input type="checkbox" class="wh-ev-cb" value="risk_reject"><span>风控拦截 (Risk Reject)</span></label>
+                  <label class="cfg-check"><input type="checkbox" class="wh-ev-cb" value="crash"><span>系统异常/熔断 (Crash)</span></label>
+                  <label class="cfg-check"><input type="checkbox" class="wh-ev-cb" value="daily_summary"><span>每日净值汇总 (Daily)</span></label>
+                </div>
+              </div>
+            </div>
+            <div class="cfg-actions">
+              <button type="button" class="btn" id="btnTestWebhook" onclick="testWebhookAlert()">发送测试推送</button>
+              <button type="button" class="btn btn-primary" onclick="saveWebhookSettings()">保存通知设置</button>
+            </div>
+            <div id="webhookFeedback" class="cfg-feedback"></div>
+          </div>
+
+          <!-- 8. 诊断与终端 -->
+          <div id="pane-engine" class="drawer-pane">
+            <h2 class="sstage-title" data-i18n="sys_title">诊断、日志与开发者终端</h2>
+            <p class="sstage-sub" data-i18n="sys_sub">管理运行日志级别、配置导出与一键恢复、风控快捷控制以及交互式开发者 CLI 终端。</p>
+
+            <div class="sgroup-title">运行期日志与默认策略</div>
+            <div class="sgroup-card">
+              <div class="srow">
+                <div class="srow-left"><div class="srow-label">默认启动策略</div><div class="srow-desc">未通过命令行 --strategy 指定时引擎默认加载的策略。</div></div>
+                <div class="srow-right"><div class="pq-select" id="pqDefaultStrategy" style="min-width:240px"></div></div>
+              </div>
+              <div class="srow" data-dev-only="1">
+                <div class="srow-left"><div class="srow-label">日志详细级别 (Log Level)</div><div class="srow-desc">排障期间可调为 DEBUG 记录更细粒度的行情与风控判定。</div></div>
+                <div class="srow-right"><div class="pq-select" id="pqLogLevel"></div></div>
+              </div>
+              <div class="srow" data-dev-only="1">
+                <div class="srow-left"><div class="srow-label">事件日志留存天数</div><div class="srow-desc">影响本地 JSONL 历史运行日志保留周期（建议 ≥ 90 天满足模拟验收）。</div></div>
+                <div class="srow-right"><div class="pq-select" id="pqRetention"></div></div>
+              </div>
+            </div>
+            <div class="cfg-actions" style="margin-top:8px">
+              <button type="button" class="btn btn-primary" onclick="saveEngineSettings()">保存诊断与默认设置</button>
+              <button type="button" class="btn" onclick="exportRuntimeConfigJson()">导出配置 JSON</button>
+            </div>
+            <div id="engineFeedback" class="cfg-feedback"></div>
+
+            <div class="sgroup-title">风控快捷操作与 CLI 终端</div>
+            <div class="sgroup-card">
+              <div class="srow-stack">
+                <div class="cfg-actions" style="margin-top:0;margin-bottom:12px">
+                  <button type="button" class="btn" onclick="refreshRadar()">刷新实盘风控雷达 ($0)</button>
+                  <button type="button" class="btn" onclick="toggleKill('/api/resume')">解除紧急停止</button>
+                  <button type="button" class="btn btn-kill-quiet" onclick="toggleKill('/api/kill')">激活紧急停止 (KILL)</button>
+                </div>
+                <div class="srow-desc" style="margin-bottom:6px">独立专业开发者量化终端（支持 Tab 补全 / watch 实时大屏 / 后台进程启停 / 参数热调）：</div>
+                <div class="cli-cmd-box">python -m prismquant console</div>
+                <div class="cfg-hint" style="margin-top:7px;font-family:var(--font-code)">
+                  <code>watch</code> · <code>quote NVDA SPY</code> · <code>positions</code> · <code>manifold</code> · <code>strategy list</code> · <code>params set experimental_mode wdro</code> · <code>guide binance</code> · <code>mode beginner</code>
+                </div>
+              </div>
+            </div>
+
+            <details class="guide-box" data-dev-only="1">
+              <summary><span>实时运行期配置 JSON 快照 (user_config.json · 零密钥)</span><span class="ver-tag">READ-ONLY</span></summary>
+              <div class="guide-content"><pre id="rawConfigPreview" class="json-pre">{}</pre></div>
+            </details>
+          </div>
+
+        </div>
+      </div>
     </div>
-    <div class="drawer-tabs" id="drawerTabs">
-      <button data-tab="venue" class="active" onclick="switchSettingsTab('venue')">渠道接入与向导</button>
-      <button data-tab="llm" onclick="switchSettingsTab('llm')">AI 网关与超参</button>
-      <button data-tab="strategy" data-dev-only="1" onclick="switchSettingsTab('strategy')">策略库管理</button>
-      <button data-tab="tuning" data-dev-only="1" onclick="switchSettingsTab('tuning')">模型与风控调参</button>
-      <button data-tab="engine" onclick="switchSettingsTab('engine')">系统与终端</button>
-    </div>
-    <div class="drawer-body">
-      <!-- Tab 1: 渠道接入与向导 -->
-      <div id="pane-venue" class="drawer-pane active">
-        <div class="cfg-section">
-          <div class="cfg-section-title">
-            <span>选择激活交易与行情渠道 (美股 / 7×24 加密现货)</span>
-            <span id="venueTrackBadge" class="pill pill-info">美股常规轨道</span>
-          </div>
-          <div id="venueCardsGrid" class="venue-grid"></div>
-          <div class="cfg-hint">安全隔离：美股与 7×24 加密现货分轨独立记账；加密通道代码层硬锁纯现货 (Cash/Spot)，严禁永续合约与杠杆。</div>
-        </div>
-
-        <div id="venueGuideContainer"></div>
-
-        <div class="cfg-section" id="venueDetailSection">
-          <div class="cfg-section-title">
-            <span id="venueDetailTitle">渠道连接与凭据设置</span>
-            <span id="venueCredBadge" class="pill pill-mute">-</span>
-          </div>
-
-          <div id="ibkrExtraBox" style="display:none">
-            <div class="cfg-row">
-              <div class="cfg-label"><span>IBKR Client Portal Gateway 地址</span></div>
-              <input type="text" id="cfgIbkrGatewayUrl" class="cfg-input" placeholder="https://127.0.0.1:5000/v1/api">
-            </div>
-            <div class="cfg-row">
-              <label class="cfg-check">
-                <input type="checkbox" id="cfgIbkrVerifySsl">
-                <span>严格校验证书 SSL（本机自签名 Gateway 默认关闭）</span>
-              </label>
-            </div>
-          </div>
-
-          <div id="cryptoExtraBox" style="display:none">
-            <div class="cfg-row">
-              <div class="cfg-label"><span>7×24 加密现货标的池 (逗号分隔，模拟盘免密钥直连公开行情)</span></div>
-              <input type="text" id="cfgCryptoUniverse" class="cfg-input" placeholder="BTCUSDT, ETHUSDT, SOLUSDT, BNBUSDT">
-            </div>
-            <div class="cfg-row">
-              <div class="cfg-label"><span>自定义 REST 网关地址 (可选，留空使用官方主网)</span></div>
-              <input type="text" id="cfgVenueBaseUrl" class="cfg-input" placeholder="留空默认官方 REST 地址">
-            </div>
-          </div>
-
-          <div id="venueSecretFieldsBox"></div>
-
-          <div class="cfg-actions">
-            <button type="button" class="btn" id="btnTestVenue" onclick="testVenueSettings()">测试渠道行情 / 账户 ($0)</button>
-            <button type="button" class="btn btn-primary" id="btnSaveVenue" onclick="saveVenueSettings()">保存渠道配置</button>
-          </div>
-          <div id="venueFeedback" class="cfg-feedback"></div>
-        </div>
-      </div>
-
-      <!-- Tab 2: AI 网关与超参 -->
-      <div id="pane-llm" class="drawer-pane">
-        <div class="cfg-section">
-          <div class="cfg-section-title">
-            <span>第三方大模型网关接入</span>
-            <span id="llmKeyStatusBadge" class="pill pill-mute">读取中…</span>
-          </div>
-          <div class="cfg-row">
-            <label class="cfg-check">
-              <input type="checkbox" id="cfgLlmEnabled" checked>
-              <span>启用 AI 新闻与 SEC 8-K 风险灯过滤（关闭则 0 网络请求、纯量化规则运行）</span>
-            </label>
-          </div>
-          <div class="cfg-row">
-            <div class="cfg-label"><span>模型服务商预设 (8 大兼容通道)</span></div>
-            <select id="cfgLlmProvider" class="cfg-select" onchange="onLlmProviderChange()"></select>
-          </div>
-
-          <div id="llmGuideContainer"></div>
-
-          <div class="cfg-grid-2">
-            <div>
-              <div class="cfg-label"><span>模型名称 (Model ID)</span></div>
-              <input type="text" id="cfgLlmModel" class="cfg-input" placeholder="如 deepseek-chat / gpt-4o-mini">
-            </div>
-            <div>
-              <div class="cfg-label"><span>累计预算上限 (USD)</span></div>
-              <input type="number" id="cfgLlmCapUsd" class="cfg-input" min="0" max="1000" step="0.5" value="10">
-            </div>
-          </div>
-          <div class="cfg-row">
-            <div class="cfg-label"><span>自定义 API Endpoint (留空使用厂商官方地址)</span></div>
-            <input type="text" id="cfgLlmBaseUrl" class="cfg-input" placeholder="https://.../v1/chat/completions">
-          </div>
-          <div class="cfg-row" id="llmKeyInputRow">
-            <div class="cfg-label">
-              <span>API Key 密钥（Windows DPAPI 本机加密，永不回显明文）</span>
-              <button type="button" id="btnClearLlmKey" class="btn" style="padding:1px 6px;font-size:11px;display:none" onclick="clearCurrentLlmKey()">清除已存密钥</button>
-            </div>
-            <input type="password" id="cfgLlmApiKey" class="cfg-input" autocomplete="off" placeholder="留空保持原密钥不变；粘贴新 Key 后点击保存">
-          </div>
-
-          <div data-dev-only="1" style="margin-top:12px;padding-top:10px;border-top:1px solid var(--border)">
-            <div class="cfg-section-title" style="font-size:12.2px;margin-bottom:8px"><span>开发者推理超参 (LLM Hyperparameters)</span></div>
-            <div class="cfg-grid-2">
-              <div>
-                <div class="cfg-label"><span>Temperature (0.0–1.0)</span></div>
-                <input type="number" id="cfgLlmTemp" class="cfg-input" min="0" max="1" step="0.05" value="0.1">
-              </div>
-              <div>
-                <div class="cfg-label"><span>Max Output Tokens (128–2048)</span></div>
-                <input type="number" id="cfgLlmMaxTokens" class="cfg-input" min="128" max="2048" step="64" value="1024">
-              </div>
-            </div>
-            <div class="cfg-grid-2">
-              <div>
-                <div class="cfg-label"><span>AI 刷新周期 (分钟)</span></div>
-                <input type="number" id="cfgLlmRefreshMin" class="cfg-input" min="5" max="180" step="5" value="30">
-              </div>
-              <div>
-                <div class="cfg-label"><span>缓存有效期 (分钟)</span></div>
-                <input type="number" id="cfgLlmMaxAgeMin" class="cfg-input" min="15" max="360" step="5" value="60">
-              </div>
-            </div>
-          </div>
-
-          <div class="cfg-actions">
-            <button type="button" class="btn" id="btnTestLlm" onclick="testLlmSettings()">测试模型连接</button>
-            <button type="button" class="btn btn-primary" id="btnSaveLlm" onclick="saveLlmSettings()">保存 AI 网关与超参</button>
-          </div>
-          <div id="llmFeedback" class="cfg-feedback"></div>
-        </div>
-      </div>
-
-      <!-- Tab 3: 策略库管理（开发者模式） -->
-      <div id="pane-strategy" class="drawer-pane">
-        <div class="cfg-section">
-          <div class="cfg-section-title">
-            <span>PrismQuant 注册策略库 (11 套策略)</span>
-            <span id="activeStratBadge" class="pill pill-info">-</span>
-          </div>
-          <div id="strategyCatalogBox"></div>
-        </div>
-
-        <div class="cfg-section">
-          <div class="cfg-section-title"><span>自定义标的池覆盖 (Custom Universe · 模拟盘)</span></div>
-          <div class="cfg-row">
-            <div class="cfg-label"><span>美股自定义标的池 (逗号分隔；留空使用策略内置默认池)</span></div>
-            <input type="text" id="cfgUsCustomUniverse" class="cfg-input" placeholder="如 NVDA, MU, AVGO, TSM, PLTR, META, AMZN（留空恢复默认）">
-          </div>
-          <div class="cfg-actions">
-            <button type="button" class="btn btn-primary" onclick="saveUniverseSettings()">保存自定义标的池</button>
-            <button type="button" class="btn" onclick="resetUniverseSettings()">恢复策略默认池</button>
-          </div>
-          <div id="strategyFeedback" class="cfg-feedback"></div>
-        </div>
-      </div>
-
-      <!-- Tab 4: 模型与风控调参（开发者模式） -->
-      <div id="pane-tuning" class="drawer-pane">
-        <div class="cfg-section">
-          <div class="cfg-section-title">
-            <span>V4.5 实验数学流形 &amp; Alpha 模型参数</span>
-            <span class="pill pill-mute">Paper-Only 生效</span>
-          </div>
-          <div class="cfg-grid-2">
-            <div>
-              <div class="cfg-label"><span>实验数学运行模式</span></div>
-              <select id="cfgExpMode" class="cfg-select">
-                <option value="csevo">csevo — 三宇宙反事实自进化</option>
-                <option value="wdro">wdro — 拓扑鲁棒 WDRO 凸优化</option>
-                <option value="sym_evo">sym_evo — 纯符号遗传演化</option>
-                <option value="off">off — 回退纯 V3 规则引擎</option>
-              </select>
-            </div>
-            <div>
-              <div class="cfg-label"><span>模拟顺风杠杆上限 (1.00–1.35×)</span></div>
-              <input type="number" id="cfgCalmBullLev" class="cfg-input" min="1.0" max="1.35" step="0.05" value="1.35">
-            </div>
-          </div>
-          <div class="cfg-grid-3">
-            <div>
-              <div class="cfg-label"><span>顺风 VIX 上限</span></div>
-              <input type="number" id="cfgCalmVixMax" class="cfg-input" min="12" max="40" step="0.5" value="22">
-            </div>
-            <div>
-              <div class="cfg-label"><span>倒挂触发比</span></div>
-              <input type="number" id="cfgVixBackTh" class="cfg-input" min="0.95" max="1.35" step="0.01" value="1.06">
-            </div>
-            <div>
-              <div class="cfg-label"><span>倒挂仓位系数</span></div>
-              <input type="number" id="cfgVixBackMult" class="cfg-input" min="0.30" max="1.00" step="0.02" value="0.78">
-            </div>
-          </div>
-          <div class="cfg-grid-3">
-            <div>
-              <div class="cfg-label"><span>ATR 止损下限</span></div>
-              <input type="number" id="cfgHardStopMin" class="cfg-input" min="0.02" max="0.15" step="0.005" value="0.045">
-            </div>
-            <div>
-              <div class="cfg-label"><span>ATR 止损上限</span></div>
-              <input type="number" id="cfgHardStopMax" class="cfg-input" min="0.03" max="0.25" step="0.005" value="0.085">
-            </div>
-            <div>
-              <div class="cfg-label"><span>ScorePower 幂次</span></div>
-              <input type="number" id="cfgScorePower" class="cfg-input" min="0.5" max="4.0" step="0.1" value="2.0">
-            </div>
-          </div>
-        </div>
-
-        <div class="cfg-section">
-          <div class="cfg-section-title"><span>模拟盘引擎与硬风控微调（实盘永久锁定红线）</span></div>
-          <div class="cfg-grid-3">
-            <div>
-              <div class="cfg-label"><span>最大持仓槽位</span></div>
-              <input type="number" id="cfgMaxPositions" class="cfg-input" min="1" max="12" step="1" value="3">
-            </div>
-            <div>
-              <div class="cfg-label"><span>单票仓位上限</span></div>
-              <input type="number" id="cfgMaxPosPct" class="cfg-input" min="0.10" max="1.00" step="0.02" value="0.58">
-            </div>
-            <div>
-              <div class="cfg-label"><span>盘中硬止损线</span></div>
-              <input type="number" id="cfgStopLossPct" class="cfg-input" min="0.02" max="0.20" step="0.005" value="0.085">
-            </div>
-          </div>
-          <div class="cfg-grid-3">
-            <div>
-              <div class="cfg-label"><span>最大点差 (bps)</span></div>
-              <input type="number" id="cfgMaxSpreadBps" class="cfg-input" min="5" max="150" step="5" value="45">
-            </div>
-            <div>
-              <div class="cfg-label"><span>限价偏移 (bps)</span></div>
-              <input type="number" id="cfgLimitOffsetBps" class="cfg-input" min="0" max="50" step="1" value="5">
-            </div>
-            <div>
-              <div class="cfg-label"><span>轮询周期 (秒)</span></div>
-              <input type="number" id="cfgLoopSeconds" class="cfg-input" min="10" max="600" step="5" value="60">
-            </div>
-          </div>
-          <div class="cfg-hint">安全声明：上述调优仅对模拟盘 (paper) 生效；实盘模式强制锁死 ≤$100 上限、1.0× 零融资、整股与 90 日历天/60 交易日验收门禁。</div>
-          <div class="cfg-actions">
-            <button type="button" class="btn btn-primary" onclick="saveDeveloperTuning()">保存开发者调优参数</button>
-            <button type="button" class="btn" onclick="resetDeveloperTuning()">恢复出厂默认</button>
-          </div>
-          <div id="tuningFeedback" class="cfg-feedback"></div>
-        </div>
-
-        <details class="guide-box">
-          <summary><span>实时运行期配置 JSON 快照 (user_config.json)</span><span class="ver-tag">只读预览</span></summary>
-          <div class="guide-content"><pre id="rawConfigPreview" class="json-pre">{}</pre></div>
-        </details>
-      </div>
-
-      <!-- Tab 5: 系统与终端 -->
-      <div id="pane-engine" class="drawer-pane">
-        <div class="cfg-section">
-          <div class="cfg-section-title"><span>模拟盘初始本金与基础策略</span></div>
-          <div class="cfg-row">
-            <div class="cfg-label"><span>默认策略模式 (Strategy Mode)</span></div>
-            <select id="cfgStrategyMode" class="cfg-select"></select>
-          </div>
-          <div class="cfg-row">
-            <div class="cfg-label"><span>新建 / 重置模拟盘初始本金 (USD)</span></div>
-            <input type="number" id="cfgPaperCapital" class="cfg-input" min="100" step="500" value="10000">
-            <div class="cfg-hint">对新建或执行 `pquant reset-paper` 后的模拟盘生效；实盘试水资金仍受 ≤$100 硬门禁保护。</div>
-          </div>
-          <div class="cfg-actions">
-            <button type="button" class="btn btn-primary" onclick="saveEngineSettings()">保存基础参数</button>
-          </div>
-          <div id="engineFeedback" class="cfg-feedback"></div>
-        </div>
-
-        <div class="cfg-section">
-          <div class="cfg-section-title"><span>风控操作与专业开发者 CLI 终端速查</span></div>
-          <div class="cfg-actions" style="margin-top:0;margin-bottom:10px">
-            <button type="button" class="btn" onclick="refreshRadar()">刷新实盘风控雷达 ($0)</button>
-            <button type="button" class="btn" onclick="toggleKill('/api/resume')">解除紧急停止</button>
-            <button type="button" class="btn btn-kill-quiet" onclick="toggleKill('/api/kill')">激活紧急停止 (KILL)</button>
-          </div>
-          <div class="cfg-label"><span>启动专业开发者量化终端（Tab 补全 / 实时 watch 监控 / 后台进程托管 / 参数热调）：</span></div>
-          <div class="cli-cmd-box">python -m prismquant console</div>
-          <div class="cfg-hint" style="margin-top:7px;font-family:var(--font-code)">
-            常用终端命令：<code>watch</code> · <code>quote NVDA SPY</code> · <code>positions</code> · <code>manifold</code> · <code>strategy list</code> · <code>params set experimental_mode wdro</code> · <code>guide binance</code> · <code>mode beginner</code>
-          </div>
-        </div>
-      </div>
-    </div>
-  </aside>
+  </div>
 
 <script>
 const CSRF = document.querySelector('meta[name="aiq-csrf"]').getAttribute('content');
@@ -2154,11 +2758,18 @@ function symHtml(sym, swatchColor = '') {
   return `<span class="sym" title="${escapeHtml(symText(sym))}">${sw}<span>${escapeHtml(sym)}</span>${cnEl}</span>`;
 }
 
-function applyTheme(theme) {
-  document.documentElement.setAttribute('data-theme', theme);
-  document.getElementById('btnLight').classList.toggle('active', theme === 'light');
-  document.getElementById('btnDark').classList.toggle('active', theme === 'dark');
-  try { localStorage.setItem('aiq-theme', theme); } catch (_) {}
+function applyTheme(theme, persist = false) {
+  const t = theme === 'dark' ? 'dark' : 'light';
+  document.documentElement.setAttribute('data-theme', t);
+  document.getElementById('btnLight')?.classList.toggle('active', t === 'light');
+  document.getElementById('btnDark')?.classList.toggle('active', t === 'dark');
+  try { localStorage.setItem('aiq-theme', t); } catch (_) {}
+  if (typeof _pqSelectState !== 'undefined' && _pqSelectState['pqTheme']) {
+    pqSelectSetValue('pqTheme', t, false);
+  }
+  if (persist && typeof postJsonApi === 'function') {
+    postJsonApi('/api/settings', { config: { theme_pref: t } }).catch(() => {});
+  }
 }
 
 function initTheme() {
@@ -3105,9 +3716,14 @@ function fmtBjTime(raw, { shortDate = false } = {}) {
   }
   const dt = new Date(norm);
   if (Number.isNaN(dt.getTime())) return s;
+  const tz = (typeof _curTz === 'string' && _curTz) ? _curTz : 'Asia/Shanghai';
+  const lang = (typeof _curLang === 'string' && _curLang) ? _curLang : 'zh-CN';
+  const tzSuffix = tz === 'UTC'
+    ? 'UTC'
+    : (tz === 'America/New_York' ? (lang === 'en' ? 'ET' : '美东') : (lang === 'en' ? 'CST' : '北京'));
   try {
-    const parts = new Intl.DateTimeFormat('zh-CN', {
-      timeZone: 'Asia/Shanghai',
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: tz,
       year: 'numeric',
       month: '2-digit',
       day: '2-digit',
@@ -3117,8 +3733,9 @@ function fmtBjTime(raw, { shortDate = false } = {}) {
       hour12: false,
     }).formatToParts(dt);
     const get = t => (parts.find(p => p.type === t) || {}).value || '';
+    const hh = get('hour') === '24' ? '00' : get('hour');
     const datePart = shortDate ? `${get('month')}-${get('day')}` : `${get('year')}-${get('month')}-${get('day')}`;
-    return `${datePart} ${get('hour')}:${get('minute')}:${get('second')} 北京`;
+    return `${datePart} ${hh}:${get('minute')}:${get('second')} ${tzSuffix}`;
   } catch (_) {
     // 兜底：手动 +8 小时偏移
     const bj = new Date(dt.getTime() + 8 * 3600 * 1000);
@@ -3126,7 +3743,7 @@ function fmtBjTime(raw, { shortDate = false } = {}) {
     const datePart = shortDate
       ? `${pad(bj.getUTCMonth() + 1)}-${pad(bj.getUTCDate())}`
       : `${bj.getUTCFullYear()}-${pad(bj.getUTCMonth() + 1)}-${pad(bj.getUTCDate())}`;
-    return `${datePart} ${pad(bj.getUTCHours())}:${pad(bj.getUTCMinutes())}:${pad(bj.getUTCSeconds())} 北京`;
+    return `${datePart} ${pad(bj.getUTCHours())}:${pad(bj.getUTCMinutes())}:${pad(bj.getUTCSeconds())} ${tzSuffix}`;
   }
 }
 
@@ -3521,19 +4138,248 @@ async function refresh() {
   }
 }
 
-/* ==================== PrismQuant V0.9.0 Preview 双模式 & 开发者操作台逻辑 ==================== */
+/* ==================== PrismQuant V0.9.0 Preview 自研 PQSelect、三语引擎 & 全页开发者设置中心 ==================== */
+let _curLang = 'zh-CN';
+let _curTz = 'Asia/Shanghai';
+let _pollTimer = null;
+let _pollSec = 5;
+const _pqSelectState = {};
+
+const I18N = {
+  'zh-CN': {
+    theme_light: '日间', theme_dark: '夜间', btn_settings: '操作台设置', btn_resume: '恢复',
+    beginner_banner_txt: '当前为<b>新手引导模式</b>：已自动折叠底层十维流形与专家参数，聚焦账户净值、持仓与风险提醒。',
+    btn_open_guide: '打开券商 / AI 接入引导', btn_switch_dev: '切至开发者模式',
+    nav_settings_head: '设置', nav_general: '通用与外观', nav_grp_conn: '连接与网关',
+    nav_venue: '交易渠道与向导', nav_llm: 'AI 模型网关', nav_grp_quant: '量化与研发',
+    nav_strategy: '策略库与标的池', nav_manifold: '流形与自进化', nav_risk: '执行与风控闸门',
+    nav_grp_ops: '运维与诊断', nav_alerts: '通知与 Webhook', nav_system: '诊断与终端',
+    gen_title: '通用与外观', gen_sub: '配置工作台视图模式、多语言界面、外观主题及实时刷新策略。',
+    gen_layout: '界面布局', mode_beg_title: '新手模式',
+    mode_beg_desc: '专为日常监控与快速接入打造的精简界面，自动折叠底层数学流形与高阶调参。',
+    mode_dev_title: '开发者模式',
+    mode_dev_desc: '涵盖十维实验流形、策略注册库、执行/风控热调、Webhook 与开发者 CLI 的完整工程台。',
+    gen_lang_theme: '语言与视觉', lbl_language: '界面语言 (Language)',
+    desc_language: '支持简体中文、繁體中文与 English 实时无刷新切换。',
+    lbl_theme: '外观主题 (Theme)', desc_theme: '选择浅色瓷白、深色碳黑或自动跟随操作系统外观。',
+    lbl_compact: '紧凑数据表密度', desc_compact: '缩小行情与日志表格行高，同屏展示更多标的与成交记录。',
+    gen_telemetry: '数据轮询与时区', lbl_poll: '看板自动同步周期',
+    desc_poll: '前端轮询本机 127.0.0.1 状态接口的频率，高频盯盘可选 2 秒。',
+    lbl_tz: '时间显示时区', desc_tz: '同步心跳与事件日志的时间展示标准。',
+    venue_title: '交易渠道与接入向导', venue_sub: '美股常规证券轨（Schwab / IBKR）与 7×24 加密现货轨（Binance / Bybit / OKX）物理分轨独立记账，严禁合约与杠杆。',
+    venue_select: '选择活跃行情与交易渠道', btn_test_venue: '测试渠道行情 / 账户 ($0)', btn_save_venue: '保存渠道配置',
+    llm_title: 'AI 模型网关', llm_sub: '自由接入 8 大主流 OpenAI 兼容模型与本地 Ollama ($0) 模型；AI 仅作风险灯审核，绝不拦截硬止损卖出。',
+    llm_conn: '网关与密钥', lbl_llm_en: '启用 AI 风险灯过滤', desc_llm_en: '关闭后彻底零网络请求、零 Token 消耗，以纯量化规则运行。',
+    lbl_llm_prov: '模型服务商预设 (8 大兼容通道)', desc_llm_prov: '切换厂商自动填充官方端点与推荐高性价比模型。',
+    btn_test_llm: '测试模型连接', btn_save_llm: '保存 AI 网关与超参',
+    strat_title: '策略库与标的池', strat_sub: '浏览全部 11 套已登记策略的研究编号与实盘门禁状态，并自定义模拟盘观察标的池。',
+    mani_title: '流形与自进化内核', mani_sub: '调节 V4.5 十维实验数学流形、SE-SymEvo 影子育苗基因舱、WDRO 鲁棒分布球与 Hawkes 尾部阻尼参数。',
+    risk_title: '执行与风控闸门', risk_sub: '精细化控制模拟盘仓位槽位、单日熔断线、报价新鲜度、限价偏移、挂单撤改与交易摩擦模拟。',
+    alert_title: '通知与 Webhook 告警', alert_sub: '配置实时交易成交、硬止损触发与异常崩溃的 Webhook 推送（兼容 Discord / Slack / 飞书 / 钉钉 / Telegram）。',
+    sys_title: '诊断、日志与开发者终端', sys_sub: '管理运行日志级别、配置导出与一键恢复、风控快捷控制以及交互式开发者 CLI 终端。',
+  },
+  'zh-TW': {
+    theme_light: '日間', theme_dark: '夜間', btn_settings: '操作台設定', btn_resume: '恢復',
+    beginner_banner_txt: '目前為<b>新手引導模式</b>：已自動摺疊底層十維流形與專家參數，聚焦帳戶淨值、持倉與風險提醒。',
+    btn_open_guide: '開啟券商 / AI 接入引導', btn_switch_dev: '切至開發者模式',
+    nav_settings_head: '設定', nav_general: '一般與外觀', nav_grp_conn: '連線與閘道',
+    nav_venue: '交易管道與指南', nav_llm: 'AI 模型閘道', nav_grp_quant: '量化與研發',
+    nav_strategy: '策略庫與標的池', nav_manifold: '流形與自進化', nav_risk: '執行與風控閘門',
+    nav_grp_ops: '維運與診斷', nav_alerts: '通知與 Webhook', nav_system: '診斷與終端',
+    gen_title: '一般與外觀', gen_sub: '設定工作台檢視模式、多語言介面、外觀主題與即時輪詢策略。',
+    gen_layout: '介面佈局', mode_beg_title: '新手模式',
+    mode_beg_desc: '專為日常監控與快速接入打造的精簡介面，自動摺疊底層數學流形與進階調參。',
+    mode_dev_title: '開發者模式',
+    mode_dev_desc: '涵蓋十維實驗流形、策略註冊庫、執行/風控熱調、Webhook 與開發者 CLI 的完整工程台。',
+    gen_lang_theme: '語言與視覺', lbl_language: '介面語言 (Language)',
+    desc_language: '支援簡體中文、繁體中文與 English 即時無重新整理切換。',
+    lbl_theme: '外觀主題 (Theme)', desc_theme: '選擇淺色瓷白、深色碳黑或自動跟隨作業系統外觀。',
+    lbl_compact: '緊湊資料表密度', desc_compact: '縮小報價與事件日誌列高，同畫面檢視更多標的與成交明細。',
+    gen_telemetry: '資料輪詢與時區', lbl_poll: '看板自動同步週期',
+    desc_poll: '前端輪詢本機 127.0.0.1 狀態介面的頻率，高頻盯盤可選 2 秒。',
+    lbl_tz: '時間顯示時區', desc_tz: '同步心跳與事件日誌的時間展示標準。',
+    venue_title: '交易管道與接入指南', venue_sub: '美股常規證券軌（Schwab / IBKR）與 7×24 加密現貨軌（Binance / Bybit / OKX）實體分軌獨立記帳，嚴禁合約與槓桿。',
+    venue_select: '選擇活躍報價與交易管道', btn_test_venue: '測試管道報價 / 帳戶 ($0)', btn_save_venue: '儲存管道設定',
+    llm_title: 'AI 模型閘道', llm_sub: '自由接入 8 大主流 OpenAI 相容模型與本機 Ollama ($0) 模型；AI 僅作風險燈審核，絕不攔截硬停損賣出。',
+    llm_conn: '閘道與金鑰', lbl_llm_en: '啟用 AI 風險燈過濾', desc_llm_en: '關閉後徹底零網路請求、零 Token 消耗，以純量化規則運行。',
+    lbl_llm_prov: '模型服務商預設 (8 大相容通道)', desc_llm_prov: '切換廠商自動填入官方端點與推薦高性價比模型。',
+    btn_test_llm: '測試模型連線', btn_save_llm: '儲存 AI 閘道與超參',
+    strat_title: '策略庫與標的池', strat_sub: '瀏覽全部 11 套已登記策略的研究編號與實盤門禁狀態，並自訂模擬盤觀察標的池。',
+    mani_title: '流形與自進化核心', mani_sub: '調節 V4.5 十維實驗數學流形、SE-SymEvo 影子育苗基因艙、WDRO 穩健分佈球與 Hawkes 尾部阻尼參數。',
+    risk_title: '執行與風控閘門', risk_sub: '精細化控制模擬盤倉位槽位、單日熔斷線、報價新鮮度、限價偏移、掛單撤改與交易摩擦模擬。',
+    alert_title: '通知與 Webhook 告警', alert_sub: '設定即時成交回報、硬停損觸發與異常崩潰的 Webhook 推播（相容 Discord / Slack / 飛書 / 釘釘 / Telegram）。',
+    sys_title: '診斷、日誌與開發者終端', sys_sub: '管理運行日誌級別、設定匯出與一鍵還原、風控快捷控制以及互動式開發者 CLI 終端。',
+  },
+  en: {
+    theme_light: 'Light', theme_dark: 'Dark', btn_settings: 'Settings', btn_resume: 'Resume',
+    beginner_banner_txt: '<b>Beginner Mode active</b>: 10D manifold telemetry and low-level quant parameters are hidden for a clean account overview.',
+    btn_open_guide: 'Broker / AI Setup Guide', btn_switch_dev: 'Switch to Developer Mode',
+    nav_settings_head: 'Settings', nav_general: 'General', nav_grp_conn: 'Connectors',
+    nav_venue: 'Venues & Guides', nav_llm: 'AI Models', nav_grp_quant: 'Quant Lab',
+    nav_strategy: 'Strategies & Universe', nav_manifold: 'Manifold & V4.5 Lab', nav_risk: 'Execution & Risk',
+    nav_grp_ops: 'Operations', nav_alerts: 'Alerts & Webhooks', nav_system: 'Diagnostics & CLI',
+    gen_title: 'General', gen_sub: 'Configure workspace layout, display language, visual theme, and live telemetry polling.',
+    gen_layout: 'Workspace Layout', mode_beg_title: 'Beginner Mode',
+    mode_beg_desc: 'Streamlined overview focused on equity, positions, and guided broker/LLM setup.',
+    mode_dev_title: 'Developer Mode',
+    mode_dev_desc: 'Full quant engineering cockpit with 10D manifold telemetry, strategy catalog, parameter tuning & CLI.',
+    gen_lang_theme: 'Language & Appearance', lbl_language: 'Interface Language',
+    desc_language: 'Instant zero-reload switching between Simplified Chinese, Traditional Chinese, and English.',
+    lbl_theme: 'Appearance Theme', desc_theme: 'Choose crisp light porcelain, deep carbon dark, or follow OS appearance.',
+    lbl_compact: 'Compact Table Density', desc_compact: 'Tighter row padding to display more quotes, positions, and logs on one screen.',
+    gen_telemetry: 'Polling & Timezone', lbl_poll: 'Dashboard Poll Interval',
+    desc_poll: 'Refresh cadence against local 127.0.0.1 API; choose 2s for active monitoring.',
+    lbl_tz: 'Display Timezone', desc_tz: 'Timezone format for sync heartbeat and event journal timestamps.',
+    venue_title: 'Venues & Onboarding Guides', venue_sub: 'US Equities (Schwab / IBKR) and 24/7 Spot Crypto (Binance / Bybit / OKX) run on isolated tracks; margin & futures are strictly blocked.',
+    venue_select: 'Active Market & Execution Venue', btn_test_venue: 'Test Market / Auth ($0)', btn_save_venue: 'Save Venue Config',
+    llm_title: 'AI Model Gateway', llm_sub: 'Connect any of 8 OpenAI-compatible providers or local Ollama ($0). AI acts solely as a risk-light filter and never blocks hard stops.',
+    llm_conn: 'Provider & Credentials', lbl_llm_en: 'Enable AI Risk-Light Filter', desc_llm_en: 'Disable for zero network calls and zero token spend (pure quant rules).',
+    lbl_llm_prov: 'Provider Preset (8 Compatible Gateways)', desc_llm_prov: 'Switching provider automatically fills official endpoint and recommended model.',
+    btn_test_llm: 'Test Connection', btn_save_llm: 'Save AI Gateway',
+    strat_title: 'Strategies & Universe', strat_sub: 'Inspect all 11 registered strategies, research IDs, live-gate locks, and customize paper trading universes.',
+    mani_title: 'Manifold & Self-Evolution Lab', mani_sub: 'Tune V4.5 10D experimental manifold, SE-SymEvo nursery promotion thresholds, WDRO radius, and Hawkes damping.',
+    risk_title: 'Execution & Risk Gates', risk_sub: 'Fine-tune paper slots, daily loss circuit breaker, quote freshness, limit offsets, TIF, and friction simulation.',
+    alert_title: 'Alerts & Webhooks', alert_sub: 'Push real-time fills, stop-losses, and system alerts to Discord, Slack, Feishu, DingTalk, or custom HTTP webhooks.',
+    sys_title: 'Diagnostics & Developer CLI', sys_sub: 'Manage log verbosity, retention window, config export, kill-switch actions, and interactive developer CLI commands.',
+  },
+};
+
+function t(key) {
+  return (I18N[_curLang] && I18N[_curLang][key]) || (I18N['zh-CN'] && I18N['zh-CN'][key]) || key;
+}
+
+function setLanguage(lang, persist = false) {
+  _curLang = (lang === 'zh-TW' || lang === 'en') ? lang : 'zh-CN';
+  document.documentElement.setAttribute('lang', _curLang);
+  document.getElementById('btnLangZhCn')?.classList.toggle('active', _curLang === 'zh-CN');
+  document.getElementById('btnLangZhTw')?.classList.toggle('active', _curLang === 'zh-TW');
+  document.getElementById('btnLangEn')?.classList.toggle('active', _curLang === 'en');
+  document.querySelectorAll('[data-i18n]').forEach(el => {
+    const k = el.getAttribute('data-i18n');
+    if (k && I18N[_curLang] && I18N[_curLang][k] !== undefined) {
+      if (k === 'beginner_banner_txt') el.innerHTML = I18N[_curLang][k];
+      else el.textContent = I18N[_curLang][k];
+    }
+  });
+  if (_pqSelectState['pqLang']) pqSelectSetValue('pqLang', _curLang, false);
+  try { localStorage.setItem('pq-lang', _curLang); } catch (_) {}
+  if (persist) {
+    postJsonApi('/api/settings', { config: { language: _curLang } }).catch(() => {});
+  }
+}
+
+function initLanguage() {
+  let saved = null;
+  let savedTz = null;
+  try { saved = localStorage.getItem('pq-lang'); } catch (_) {}
+  try { savedTz = localStorage.getItem('pq-tz'); } catch (_) {}
+  if (savedTz === 'Asia/Shanghai' || savedTz === 'America/New_York' || savedTz === 'UTC') {
+    _curTz = savedTz;
+  }
+  setLanguage(saved || 'zh-CN', false);
+}
+
+/* ==================== 自研 PQSelect 自定义下拉组件（零原生 <select>） ==================== */
+function pqSelectInit(id, options, initialVal, onChange) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  _pqSelectState[id] = { options: options || [], value: initialVal, onChange: onChange || null };
+  pqSelectRender(id);
+}
+
+function pqSelectRender(id) {
+  const el = document.getElementById(id);
+  const st = _pqSelectState[id];
+  if (!el || !st) return;
+  const opts = st.options || [];
+  let cur = opts.find(o => String(o.value) === String(st.value));
+  if (!cur && opts.length) { cur = opts[0]; st.value = cur.value; }
+  const curLabel = cur ? cur.label : '-';
+  const curBadge = cur && cur.badge ? `<span class="pill ${escapeHtml(cur.badgeClass || 'pill-mute')}" style="font-size:10.5px;padding:1px 5px">${escapeHtml(cur.badge)}</span>` : '';
+  const menuHtml = opts.map(o => {
+    const isSel = String(o.value) === String(st.value);
+    const badge = o.badge ? `<span class="pill ${escapeHtml(o.badgeClass || 'pill-mute')}" style="font-size:10.5px;padding:1px 5px">${escapeHtml(o.badge)}</span>` : '';
+    const sub = o.sub ? `<span class="pq-sel-opt-sub">${escapeHtml(o.sub)}</span>` : '';
+    const chk = isSel ? `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>` : '';
+    return `<div class="pq-sel-opt ${isSel ? 'selected' : ''}" data-val="${escapeHtml(o.value)}" onclick="pqSelectPick('${escapeHtml(id)}','${escapeHtml(o.value)}')">
+      <div class="pq-sel-opt-main"><span>${escapeHtml(o.label)}</span>${sub}</div>
+      <span class="pq-sel-opt-right">${badge}${chk}</span>
+    </div>`;
+  }).join('');
+  el.innerHTML = `<button type="button" class="pq-sel-trigger" onclick="pqSelectToggle('${escapeHtml(id)}', event)">
+      <span class="pq-sel-text"><span>${escapeHtml(curLabel)}</span>${curBadge}</span>
+      <svg class="pq-sel-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="6 9 12 15 18 9"/></svg>
+    </button>
+    <div class="pq-sel-menu">${menuHtml}</div>`;
+}
+
+function pqSelectCloseAll(exceptId = '') {
+  document.querySelectorAll('.pq-select.open').forEach(el => {
+    if (el.id !== exceptId) el.classList.remove('open');
+  });
+}
+
+function pqSelectToggle(id, ev) {
+  if (ev) ev.stopPropagation();
+  const el = document.getElementById(id);
+  if (!el) return;
+  const willOpen = !el.classList.contains('open');
+  pqSelectCloseAll(id);
+  el.classList.toggle('open', willOpen);
+}
+
+function pqSelectPick(id, val) {
+  pqSelectSetValue(id, val, true);
+  pqSelectCloseAll();
+}
+
+function pqSelectSetValue(id, val, fireChange = false) {
+  const st = _pqSelectState[id];
+  if (!st) return;
+  const changed = String(st.value) !== String(val);
+  st.value = val;
+  pqSelectRender(id);
+  if (fireChange && changed && typeof st.onChange === 'function') {
+    st.onChange(val);
+  }
+}
+
+function pqSelectGetValue(id, fallback = '') {
+  const st = _pqSelectState[id];
+  return (st && st.value !== undefined && st.value !== null) ? String(st.value) : fallback;
+}
+
+document.addEventListener('click', () => pqSelectCloseAll());
+
+function resetPollTimer(seconds) {
+  const sec = Math.max(2, Math.min(60, Number(seconds) || 5));
+  _pollSec = sec;
+  if (_pollTimer) clearInterval(_pollTimer);
+  _pollTimer = setInterval(refresh, sec * 1000);
+}
+
+function applyThemePref(pref, persist = false) {
+  const p = (pref === 'dark' || pref === 'system') ? pref : 'light';
+  const resolved = p === 'system'
+    ? ((window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light')
+    : p;
+  applyTheme(resolved);
+  if (_pqSelectState['pqTheme']) pqSelectSetValue('pqTheme', p, false);
+  if (persist) {
+    postJsonApi('/api/settings', { config: { theme_pref: p } }).catch(() => {});
+  }
+}
+
 function setUiMode(mode, persist = false) {
   const m = mode === 'beginner' ? 'beginner' : 'dev';
   document.documentElement.setAttribute('data-ui-mode', m);
-  const bBeg = document.getElementById('btnModeBeginner');
-  const bDev = document.getElementById('btnModeDev');
-  if (bBeg) bBeg.classList.toggle('active', m === 'beginner');
-  if (bDev) bDev.classList.toggle('active', m === 'dev');
+  document.getElementById('btnModeBeginner')?.classList.toggle('active', m === 'beginner');
+  document.getElementById('btnModeDev')?.classList.toggle('active', m === 'dev');
   try { localStorage.setItem('pq-ui-mode', m); } catch (_) {}
   if (m === 'beginner') {
     const activeTab = document.querySelector('#drawerTabs button.active');
-    if (activeTab && (activeTab.dataset.tab === 'strategy' || activeTab.dataset.tab === 'tuning')) {
-      switchSettingsTab('venue');
+    if (activeTab && ['strategy', 'manifold', 'risk', 'alerts'].includes(activeTab.dataset.tab)) {
+      switchSettingsTab('general');
     }
   }
   if (persist) {
@@ -3560,14 +4406,15 @@ function setFeedback(elId, ok, msg) {
 }
 
 function switchSettingsTab(tab) {
-  document.querySelectorAll('#drawerTabs button').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
-  ['venue', 'llm', 'strategy', 'tuning', 'engine'].forEach(t => {
-    const p = document.getElementById('pane-' + t);
-    if (p) p.classList.toggle('active', t === tab);
+  pqSelectCloseAll();
+  document.querySelectorAll('#drawerTabs .snav-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
+  ['general', 'venue', 'llm', 'strategy', 'manifold', 'risk', 'alerts', 'engine'].forEach(tId => {
+    const p = document.getElementById('pane-' + tId);
+    if (p) p.classList.toggle('active', tId === tab);
   });
 }
 
-async function openSettingsDrawer(tab = 'venue') {
+async function openSettingsDrawer(tab = 'general') {
   switchSettingsTab(tab);
   document.getElementById('settingsBackdrop').classList.add('open');
   document.getElementById('settingsDrawer').classList.add('open');
@@ -3575,12 +4422,16 @@ async function openSettingsDrawer(tab = 'venue') {
 }
 
 function closeSettingsDrawer() {
+  pqSelectCloseAll();
   document.getElementById('settingsBackdrop').classList.remove('open');
   document.getElementById('settingsDrawer').classList.remove('open');
 }
 
 document.addEventListener('keydown', (ev) => {
-  if (ev.key === 'Escape') closeSettingsDrawer();
+  if (ev.key === 'Escape') {
+    if (document.querySelector('.pq-select.open')) pqSelectCloseAll();
+    else closeSettingsDrawer();
+  }
 });
 
 async function loadSettingsIntoDrawer() {
@@ -3590,7 +4441,7 @@ async function loadSettingsIntoDrawer() {
     if (!res.ok) throw new Error(snap.error || ('HTTP ' + res.status));
     populateSettingsDrawer(snap);
   } catch (err) {
-    setFeedback('venueFeedback', false, '读取配置失败：' + err);
+    setFeedback('generalFeedback', false, '读取配置失败：' + err);
   }
 }
 
@@ -3605,18 +4456,54 @@ function safeHttpsLink(url, label) {
 function populateSettingsDrawer(snap) {
   _settingsSnap = snap;
   const cfg = snap.config || {};
-  if (cfg.ui_mode === 'beginner' || cfg.ui_mode === 'dev') {
-    setUiMode(cfg.ui_mode, false);
+  if (cfg.ui_mode === 'beginner' || cfg.ui_mode === 'dev') setUiMode(cfg.ui_mode, false);
+  if (cfg.language) setLanguage(cfg.language, false);
+  document.documentElement.setAttribute('data-compact', cfg.compact_tables ? '1' : '0');
+  if (cfg.dashboard_poll_seconds && Number(cfg.dashboard_poll_seconds) !== _pollSec) {
+    resetPollTimer(cfg.dashboard_poll_seconds);
   }
-  const llmPresets = snap.llm_presets || {};
 
-  const provSel = document.getElementById('cfgLlmProvider');
-  provSel.innerHTML = Object.values(llmPresets).map(p => {
+  // 通用与外观自定义下拉框
+  pqSelectInit('pqLang', [
+    { value: 'zh-CN', label: '简体中文', sub: 'Simplified Chinese' },
+    { value: 'zh-TW', label: '繁體中文', sub: 'Traditional Chinese' },
+    { value: 'en', label: 'English', sub: 'International' },
+  ], cfg.language || _curLang, (v) => { setLanguage(v, true); });
+
+  pqSelectInit('pqTheme', [
+    { value: 'light', label: '浅色 (Light)' },
+    { value: 'dark', label: '深色 (Dark)' },
+    { value: 'system', label: '跟随系统 (System)' },
+  ], cfg.theme_pref || document.documentElement.getAttribute('data-theme') || 'light', (v) => { applyThemePref(v, true); });
+
+  pqSelectInit('pqPoll', [
+    { value: '2', label: '2 秒（高频盯盘）' },
+    { value: '5', label: '5 秒（推荐默认）' },
+    { value: '10', label: '10 秒（节能）' },
+    { value: '30', label: '30 秒（低频）' },
+  ], String(cfg.dashboard_poll_seconds || 5), () => saveGeneralSettings());
+
+  const tzVal = cfg.display_timezone || _curTz || 'Asia/Shanghai';
+  _curTz = tzVal;
+  try { localStorage.setItem('pq-tz', tzVal); } catch (_) {}
+  pqSelectInit('pqTz', [
+    { value: 'Asia/Shanghai', label: '北京时间 (UTC+8)' },
+    { value: 'America/New_York', label: '美东时间 (NYSE ET)' },
+    { value: 'UTC', label: '世界协调时 (UTC)' },
+  ], tzVal, () => saveGeneralSettings());
+
+  const cbCompact = document.getElementById('cfgCompactTables');
+  if (cbCompact) cbCompact.checked = Boolean(cfg.compact_tables);
+
+  // AI 网关自定义下拉与超参
+  const llmPresets = snap.llm_presets || {};
+  const llmOpts = Object.values(llmPresets).map(p => {
     const st = p.key_status || {};
-    const tag = !p.requires_key ? '免密钥' : (st.configured ? '已配密钥' : '未配');
-    return `<option value="${escapeHtml(p.id)}">${escapeHtml(p.label)} [${tag}]</option>`;
-  }).join('');
-  provSel.value = cfg.llm_provider || 'deepseek';
+    const badge = !p.requires_key ? '免密钥' : (st.configured ? '已配密钥' : '未配');
+    const bCls = !p.requires_key ? 'pill-info' : (st.configured ? 'pill-gain' : 'pill-mute');
+    return { value: p.id, label: p.label, sub: p.default_model || 'Custom Endpoint', badge, badgeClass: bCls };
+  });
+  pqSelectInit('pqLlmProvider', llmOpts, cfg.llm_provider || 'deepseek', () => onLlmProviderChange());
 
   document.getElementById('cfgLlmEnabled').checked = cfg.llm_enabled !== false;
   document.getElementById('cfgLlmModel').value = cfg.llm_model || '';
@@ -3626,9 +4513,13 @@ function populateSettingsDrawer(snap) {
   document.getElementById('cfgLlmMaxTokens').value = Number(cfg.llm_max_tokens ?? 1024);
   document.getElementById('cfgLlmRefreshMin').value = Number(cfg.llm_refresh_minutes ?? 30);
   document.getElementById('cfgLlmMaxAgeMin').value = Number(cfg.llm_max_age_minutes ?? 60);
+  document.getElementById('cfgLlmTimeout').value = Number(cfg.llm_timeout_seconds ?? 30);
+  document.getElementById('cfgLlmLookback').value = Number(cfg.llm_news_lookback_hours ?? 48);
+  document.getElementById('cfgLlmJsonFallback').checked = cfg.llm_json_fallback !== false;
   document.getElementById('cfgLlmApiKey').value = '';
   refreshLlmProviderMeta(false);
 
+  // 渠道
   _selectedVenue = cfg.venue || 'schwab';
   document.getElementById('cfgIbkrGatewayUrl').value = cfg.ibkr_gateway_url || 'https://127.0.0.1:5000/v1/api';
   document.getElementById('cfgIbkrVerifySsl').checked = Boolean(cfg.ibkr_verify_ssl);
@@ -3636,36 +4527,119 @@ function populateSettingsDrawer(snap) {
   document.getElementById('cfgVenueBaseUrl').value = cfg.venue_base_url || '';
   renderVenueCardsAndFields();
 
-  // 策略库与自定义标的池
-  const stratSel = document.getElementById('cfgStrategyMode');
-  const strats = snap.strategies || Object.keys(STRATEGY_NAMES);
-  stratSel.innerHTML = strats.map(s => `<option value="${escapeHtml(s)}">${escapeHtml(STRATEGY_NAMES[s] || s)} (${escapeHtml(s)})</option>`).join('');
-  stratSel.value = cfg.strategy_mode || 'core_index';
-  document.getElementById('cfgPaperCapital').value = Number(cfg.paper_capital_usd ?? 10000);
+  // 策略库与基准
+  pqSelectInit('pqBench', [
+    { value: 'QQQ', label: 'QQQ — 纳斯达克 100 ETF' },
+    { value: 'SPY', label: 'SPY — 标普 500 ETF' },
+    { value: 'BTCUSDT', label: 'BTCUSDT — 比特币现货基准' },
+  ], cfg.benchmark_symbol || 'QQQ');
   document.getElementById('cfgUsCustomUniverse').value = Array.isArray(cfg.us_custom_universe) ? cfg.us_custom_universe.join(', ') : '';
   renderStrategyCatalog(snap);
 
-  // 开发者模型与风控调参
+  // 流形与自进化
   const so = cfg.strategy_overrides || {};
   const ro = cfg.risk_overrides || {};
-  document.getElementById('cfgExpMode').value = so.experimental_mode || 'csevo';
+  pqSelectInit('pqExpMode', [
+    { value: 'csevo', label: 'csevo — 三宇宙反事实自进化', badge: '默认', badgeClass: 'pill-info' },
+    { value: 'wdro', label: 'wdro — 拓扑鲁棒 WDRO 凸优化' },
+    { value: 'sym_evo', label: 'sym_evo — 纯符号遗传演化' },
+    { value: 'off', label: 'off — 回退纯 V3 规则引擎' },
+  ], so.experimental_mode || 'csevo');
   document.getElementById('cfgCalmBullLev').value = Number(so.calm_bull_leverage ?? 1.35);
   document.getElementById('cfgCalmVixMax').value = Number(so.calm_bull_vix_max ?? 22.0);
   document.getElementById('cfgVixBackTh').value = Number(so.vix_backwardation_th ?? 1.06);
   document.getElementById('cfgVixBackMult').value = Number(so.vix_backwardation_mult ?? 0.78);
   document.getElementById('cfgHardStopMin').value = Number(so.hard_stop_min_pct ?? 0.045);
   document.getElementById('cfgHardStopMax').value = Number(so.hard_stop_max_pct ?? 0.085);
+  document.getElementById('cfgTrailGain').value = Number(so.trail_activate_gain ?? 0.06);
   document.getElementById('cfgScorePower').value = Number(so.score_power ?? 2.0);
+  document.getElementById('cfgSymTstat').value = Number(so.sym_evo_min_t_stat ?? 1.6);
+  document.getElementById('cfgSymSteps').value = Number(so.sym_evo_min_nursery_steps ?? 25);
+  document.getElementById('cfgWdroScale').value = Number(so.wdro_radius_scale ?? 1.0);
+  document.getElementById('cfgHawkesDamp').value = Number(so.hawkes_damping_strength ?? 1.0);
 
+  // 执行与风控
+  document.getElementById('cfgPaperCapital').value = Number(cfg.paper_capital_usd ?? 10000);
   document.getElementById('cfgMaxPositions').value = Number(ro.max_positions ?? 3);
   document.getElementById('cfgMaxPosPct').value = Number(ro.max_position_pct ?? 0.58);
   document.getElementById('cfgStopLossPct').value = Number(ro.intraday_stop_loss_pct ?? 0.085);
+  document.getElementById('cfgDailyLossPct').value = Number(ro.daily_loss_limit_pct ?? 0.08);
+  document.getElementById('cfgMaxOrdersDay').value = Number(ro.max_orders_per_day ?? 20);
   document.getElementById('cfgMaxSpreadBps').value = Number(ro.max_spread_bps ?? 45);
   document.getElementById('cfgLimitOffsetBps').value = Number(ro.limit_offset_bps ?? 5);
+  document.getElementById('cfgMaxLimitDev').value = Number(ro.max_limit_deviation_pct ?? 0.50);
+  document.getElementById('cfgMaxQuoteAge').value = Number(ro.max_quote_age_s ?? 45);
+  document.getElementById('cfgStaleCycles').value = Number(ro.stale_order_cancel_cycles ?? 2);
+  document.getElementById('cfgPaperFeeBps').value = Number(ro.paper_fee_bps ?? 0);
+  document.getElementById('cfgPaperSlipBps').value = Number(ro.paper_slippage_bps ?? 0);
   document.getElementById('cfgLoopSeconds').value = Number(ro.loop_seconds ?? 60);
+  pqSelectInit('pqOrderTif', [
+    { value: 'day', label: 'DAY（当日有效）' },
+    { value: 'gtc', label: 'GTC（撤前有效）' },
+  ], ro.order_tif || 'day');
+
+  // Webhook 通知
+  const whSt = snap.webhook_status || {};
+  const whBadge = document.getElementById('webhookStatusBadge');
+  const whClear = document.getElementById('btnClearWebhook');
+  if (whBadge) {
+    whBadge.className = 'pill ' + (whSt.configured ? 'pill-gain' : 'pill-mute');
+    whBadge.textContent = whSt.configured ? `已加密保存 (${whSt.masked || '****'})` : '未配置';
+  }
+  if (whClear) whClear.style.display = whSt.source === 'dpapi' ? 'inline-flex' : 'none';
+  document.getElementById('cfgWebhookEnabled').checked = Boolean(cfg.webhook_enabled);
+  document.getElementById('cfgWebhookUrl').value = '';
+  const activeEvs = new Set(cfg.webhook_events || []);
+  document.querySelectorAll('.wh-ev-cb').forEach(cb => { cb.checked = activeEvs.has(cb.value); });
+
+  // 诊断与默认策略
+  const stratOpts = (snap.strategies || Object.keys(STRATEGY_NAMES)).map(s => ({
+    value: s,
+    label: s,
+    sub: STRATEGY_NAMES[s] || s,
+  }));
+  pqSelectInit('pqDefaultStrategy', stratOpts, cfg.strategy_mode || 'core_index');
+  pqSelectInit('pqLogLevel', [
+    { value: 'DEBUG', label: 'DEBUG（详细排障）' },
+    { value: 'INFO', label: 'INFO（标准默认）' },
+    { value: 'WARNING', label: 'WARNING（仅告警）' },
+  ], cfg.log_level || 'INFO');
+  pqSelectInit('pqRetention', [
+    { value: '30', label: '30 天' },
+    { value: '90', label: '90 天（3个月验收下限）' },
+    { value: '180', label: '180 天（推荐默认）' },
+    { value: '365', label: '365 天（全年沉淀）' },
+  ], String(cfg.journal_retention_days || 180));
 
   const rawPre = document.getElementById('rawConfigPreview');
   if (rawPre) rawPre.textContent = JSON.stringify(cfg, null, 2);
+}
+
+async function saveGeneralSettings() {
+  const pollVal = Number(pqSelectGetValue('pqPoll', '5'));
+  const compact = Boolean(document.getElementById('cfgCompactTables')?.checked);
+  const tzVal = pqSelectGetValue('pqTz', 'Asia/Shanghai');
+  _curTz = tzVal;
+  try { localStorage.setItem('pq-tz', tzVal); } catch (_) {}
+  document.documentElement.setAttribute('data-compact', compact ? '1' : '0');
+  resetPollTimer(pollVal);
+  try {
+    const { res, data } = await postJsonApi('/api/settings', {
+      config: {
+        language: pqSelectGetValue('pqLang', _curLang),
+        theme_pref: pqSelectGetValue('pqTheme', 'light'),
+        dashboard_poll_seconds: pollVal,
+        display_timezone: tzVal,
+        compact_tables: compact,
+      },
+    });
+    if (!res.ok || !data.ok) throw new Error(data.error || '保存失败');
+    _settingsSnap = data.settings;
+    setFeedback('generalFeedback', true, '通用与显示设置已实时保存并生效。');
+    await refresh();
+  } catch (err) {
+    setFeedback('generalFeedback', false, '保存失败：' + err.message);
+  }
 }
 
 function renderLlmGuide(pid) {
@@ -3675,7 +4649,7 @@ function renderLlmGuide(pid) {
   const g = meta.guide || (_settingsSnap.llm_guides || {})[pid];
   if (!g) { box.innerHTML = ''; return; }
   const stepsHtml = (g.steps || []).map(s => `<li>${escapeHtml(s)}</li>`).join('');
-  box.innerHTML = `<details class="guide-box" open>
+  box.innerHTML = `<details class="guide-box">
     <summary><span>API Key 获取引导 · ${escapeHtml(meta.label || pid)}</span>${safeHttpsLink(g.portal_url, g.portal_label || '前往控制台')}</summary>
     <div class="guide-content">
       <div style="color:var(--muted);margin-bottom:4px">参考成本：${escapeHtml(g.cost_hint || '-')}</div>
@@ -3725,7 +4699,7 @@ function renderStrategyCatalog(snap) {
         <div style="font-size:11.8px;color:var(--ink-2);margin-top:2px">${escapeHtml(s.label_cn)}</div>
         <div class="strat-meta">槽位 ${s.max_positions} · 单票上限 ${Math.round(s.max_position_pct * 100)}% · 硬止损 ${(s.intraday_stop_loss_pct * 100).toFixed(1)}% · 标的池 ${s.universe_size} 只</div>
       </div>
-      <button type="button" class="btn ${isAct ? 'btn-primary' : ''}" style="flex-shrink:0;font-size:11.5px;padding:4px 9px" onclick="activateStrategy('${escapeHtml(s.name)}')">${isAct ? '已启用' : '切换启用'}</button>
+      <button type="button" class="btn ${isAct ? 'btn-primary' : ''}" style="flex-shrink:0;font-size:11.5px;padding:4px 10px" onclick="activateStrategy('${escapeHtml(s.name)}')">${isAct ? '已启用' : '切换启用'}</button>
     </div>`;
   }).join('');
 }
@@ -3746,10 +4720,15 @@ async function saveUniverseSettings() {
   const rawUs = document.getElementById('cfgUsCustomUniverse').value;
   const usList = rawUs.split(/[,，\s]+/).map(x => x.trim().toUpperCase()).filter(Boolean);
   try {
-    const { res, data } = await postJsonApi('/api/settings', { config: { us_custom_universe: usList } });
+    const { res, data } = await postJsonApi('/api/settings', {
+      config: {
+        us_custom_universe: usList,
+        benchmark_symbol: pqSelectGetValue('pqBench', 'QQQ'),
+      },
+    });
     if (!res.ok || !data.ok) throw new Error(data.error || '保存失败');
     populateSettingsDrawer(data.settings);
-    setFeedback('strategyFeedback', true, usList.length ? `已保存美股自定义标的池 (${usList.length} 只)。` : '已清空自定义覆盖，恢复策略默认标的池。');
+    setFeedback('strategyFeedback', true, usList.length ? `已保存美股自定义标的池 (${usList.length} 只) 与大盘基准。` : '已保存基准并恢复策略默认标的池。');
   } catch (err) {
     setFeedback('strategyFeedback', false, '保存失败：' + err.message);
   }
@@ -3764,22 +4743,36 @@ async function saveDeveloperTuning() {
   const payload = {
     replace_overrides: true,
     config: {
+      paper_capital_usd: Number(document.getElementById('cfgPaperCapital').value || 10000),
       strategy_overrides: {
-        experimental_mode: document.getElementById('cfgExpMode').value,
+        experimental_mode: pqSelectGetValue('pqExpMode', 'csevo'),
         calm_bull_leverage: Number(document.getElementById('cfgCalmBullLev').value || 1.35),
         calm_bull_vix_max: Number(document.getElementById('cfgCalmVixMax').value || 22),
         vix_backwardation_th: Number(document.getElementById('cfgVixBackTh').value || 1.06),
         vix_backwardation_mult: Number(document.getElementById('cfgVixBackMult').value || 0.78),
         hard_stop_min_pct: Number(document.getElementById('cfgHardStopMin').value || 0.045),
         hard_stop_max_pct: Number(document.getElementById('cfgHardStopMax').value || 0.085),
+        trail_activate_gain: Number(document.getElementById('cfgTrailGain').value || 0.06),
         score_power: Number(document.getElementById('cfgScorePower').value || 2.0),
+        sym_evo_min_t_stat: Number(document.getElementById('cfgSymTstat').value || 1.6),
+        sym_evo_min_nursery_steps: Number(document.getElementById('cfgSymSteps').value || 25),
+        wdro_radius_scale: Number(document.getElementById('cfgWdroScale').value || 1.0),
+        hawkes_damping_strength: Number(document.getElementById('cfgHawkesDamp').value || 1.0),
       },
       risk_overrides: {
         max_positions: Number(document.getElementById('cfgMaxPositions').value || 3),
         max_position_pct: Number(document.getElementById('cfgMaxPosPct').value || 0.58),
         intraday_stop_loss_pct: Number(document.getElementById('cfgStopLossPct').value || 0.085),
+        daily_loss_limit_pct: Number(document.getElementById('cfgDailyLossPct').value || 0.08),
+        max_orders_per_day: Number(document.getElementById('cfgMaxOrdersDay').value || 20),
         max_spread_bps: Number(document.getElementById('cfgMaxSpreadBps').value || 45),
         limit_offset_bps: Number(document.getElementById('cfgLimitOffsetBps').value || 5),
+        max_limit_deviation_pct: Number(document.getElementById('cfgMaxLimitDev').value || 0.50),
+        max_quote_age_s: Number(document.getElementById('cfgMaxQuoteAge').value || 45),
+        stale_order_cancel_cycles: Number(document.getElementById('cfgStaleCycles').value || 2),
+        order_tif: pqSelectGetValue('pqOrderTif', 'day'),
+        paper_fee_bps: Number(document.getElementById('cfgPaperFeeBps').value || 0),
+        paper_slippage_bps: Number(document.getElementById('cfgPaperSlipBps').value || 0),
         loop_seconds: Number(document.getElementById('cfgLoopSeconds').value || 60),
       },
     },
@@ -3788,8 +4781,11 @@ async function saveDeveloperTuning() {
     const { res, data } = await postJsonApi('/api/settings', payload);
     if (!res.ok || !data.ok) throw new Error(data.error || '保存失败');
     populateSettingsDrawer(data.settings);
-    setFeedback('tuningFeedback', true, '开发者模型与模拟盘风控参数已保存（重启模拟盘即刻生效，实盘硬红线不受影响）。');
+    const msg = '开发者模型与模拟盘风控参数已保存（实盘硬红线保持锁死）。';
+    setFeedback('manifoldFeedback', true, msg);
+    setFeedback('tuningFeedback', true, msg);
   } catch (err) {
+    setFeedback('manifoldFeedback', false, '保存失败：' + err.message);
     setFeedback('tuningFeedback', false, '保存失败：' + err.message);
   }
 }
@@ -3799,15 +4795,18 @@ async function resetDeveloperTuning() {
     const { res, data } = await postJsonApi('/api/settings', { reset_overrides: true });
     if (!res.ok || !data.ok) throw new Error(data.error || '重置失败');
     populateSettingsDrawer(data.settings);
-    setFeedback('tuningFeedback', true, '所有开发者模型与风控调参已恢复出厂默认。');
+    const msg = '所有开发者模型与风控调参已恢复出厂默认。';
+    setFeedback('manifoldFeedback', true, msg);
+    setFeedback('tuningFeedback', true, msg);
   } catch (err) {
+    setFeedback('manifoldFeedback', false, '重置失败：' + err.message);
     setFeedback('tuningFeedback', false, '重置失败：' + err.message);
   }
 }
 
 function refreshLlmProviderMeta(resetModelIfChanged) {
   if (!_settingsSnap) return;
-  const pid = document.getElementById('cfgLlmProvider').value || 'deepseek';
+  const pid = pqSelectGetValue('pqLlmProvider', 'deepseek');
   const meta = (_settingsSnap.llm_presets || {})[pid] || {};
   const st = meta.key_status || {};
   const badge = document.getElementById('llmKeyStatusBadge');
@@ -3857,7 +4856,7 @@ async function postJsonApi(url, bodyObj) {
 
 async function saveLlmSettings() {
   if (!_settingsSnap) return;
-  const pid = document.getElementById('cfgLlmProvider').value;
+  const pid = pqSelectGetValue('pqLlmProvider', 'deepseek');
   const meta = (_settingsSnap.llm_presets || {})[pid] || {};
   const rawKey = document.getElementById('cfgLlmApiKey').value.trim();
   const payload = {
@@ -3871,6 +4870,9 @@ async function saveLlmSettings() {
       llm_max_tokens: Number(document.getElementById('cfgLlmMaxTokens').value || 1024),
       llm_refresh_minutes: Number(document.getElementById('cfgLlmRefreshMin').value || 30),
       llm_max_age_minutes: Number(document.getElementById('cfgLlmMaxAgeMin').value || 60),
+      llm_timeout_seconds: Number(document.getElementById('cfgLlmTimeout').value || 30),
+      llm_news_lookback_hours: Number(document.getElementById('cfgLlmLookback').value || 48),
+      llm_json_fallback: document.getElementById('cfgLlmJsonFallback').checked,
     },
     secrets: {},
   };
@@ -3890,7 +4892,7 @@ async function saveLlmSettings() {
 
 async function clearCurrentLlmKey() {
   if (!_settingsSnap) return;
-  const pid = document.getElementById('cfgLlmProvider').value;
+  const pid = pqSelectGetValue('pqLlmProvider', 'deepseek');
   const meta = (_settingsSnap.llm_presets || {})[pid] || {};
   if (!meta.secret_name) return;
   try {
@@ -3911,7 +4913,7 @@ async function testLlmSettings() {
   try {
     const payload = {
       config: {
-        llm_provider: document.getElementById('cfgLlmProvider').value,
+        llm_provider: pqSelectGetValue('pqLlmProvider', 'deepseek'),
         llm_model: document.getElementById('cfgLlmModel').value.trim(),
         llm_base_url: document.getElementById('cfgLlmBaseUrl').value.trim(),
       },
@@ -4051,28 +5053,89 @@ async function testVenueSettings() {
   }
 }
 
+async function saveWebhookSettings() {
+  const events = Array.from(document.querySelectorAll('.wh-ev-cb:checked')).map(cb => cb.value);
+  const rawUrl = document.getElementById('cfgWebhookUrl').value.trim();
+  const payload = {
+    config: {
+      webhook_enabled: document.getElementById('cfgWebhookEnabled').checked,
+      webhook_events: events,
+    },
+    secrets: {},
+  };
+  if (rawUrl) payload.secrets.alert_webhook_url = rawUrl;
+  try {
+    const { res, data } = await postJsonApi('/api/settings', payload);
+    if (!res.ok || !data.ok) throw new Error(data.error || '保存失败');
+    populateSettingsDrawer(data.settings);
+    setFeedback('webhookFeedback', true, 'Webhook 告警配置已加密保存。');
+  } catch (err) {
+    setFeedback('webhookFeedback', false, '保存失败：' + err.message);
+  }
+}
+
+async function clearWebhookUrl() {
+  try {
+    const { res, data } = await postJsonApi('/api/settings', { clear_secrets: ['alert_webhook_url'] });
+    if (!res.ok || !data.ok) throw new Error(data.error || '清除失败');
+    populateSettingsDrawer(data.settings);
+    setFeedback('webhookFeedback', true, '已从本机 DPAPI 密钥库移除 Webhook 地址。');
+  } catch (err) {
+    setFeedback('webhookFeedback', false, '清除失败：' + err.message);
+  }
+}
+
+async function testWebhookAlert() {
+  const btn = document.getElementById('btnTestWebhook');
+  btn.disabled = true;
+  setFeedback('webhookFeedback', true, '正在发送 Webhook 测试消息…');
+  try {
+    const { data } = await postJsonApi('/api/test-webhook', {
+      webhook_url: document.getElementById('cfgWebhookUrl').value.trim(),
+    });
+    setFeedback('webhookFeedback', Boolean(data.ok), data.message || (data.ok ? '推送成功' : '推送失败'));
+  } catch (err) {
+    setFeedback('webhookFeedback', false, '测试失败：' + err.message);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
 async function saveEngineSettings() {
   const payload = {
     config: {
-      strategy_mode: document.getElementById('cfgStrategyMode').value,
-      paper_capital_usd: Number(document.getElementById('cfgPaperCapital').value || 10000),
+      strategy_mode: pqSelectGetValue('pqDefaultStrategy', 'core_index'),
+      log_level: pqSelectGetValue('pqLogLevel', 'INFO'),
+      journal_retention_days: Number(pqSelectGetValue('pqRetention', '180')),
     },
   };
   try {
     const { res, data } = await postJsonApi('/api/settings', payload);
     if (!res.ok || !data.ok) throw new Error(data.error || '保存失败');
     populateSettingsDrawer(data.settings);
-    setFeedback('engineFeedback', true, '默认策略与模拟盘初始本金已保存。');
+    setFeedback('engineFeedback', true, '诊断参数与默认策略已保存。');
     await refresh();
   } catch (err) {
     setFeedback('engineFeedback', false, '保存失败：' + err.message);
   }
 }
 
+function exportRuntimeConfigJson() {
+  if (!_settingsSnap || !_settingsSnap.config) return;
+  const blob = new Blob([JSON.stringify(_settingsSnap.config, null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'prismquant-config.json';
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 100);
+}
+
 initTheme();
 initUiMode();
+initLanguage();
 refresh();
-setInterval(refresh, 5000);
+resetPollTimer(5);
 </script>
 </body>
 </html>

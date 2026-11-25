@@ -335,6 +335,42 @@ DEVELOPER_PARAM_SPECS: dict[str, dict[str, Any]] = {
         "label": "强弱打分幂次 (ScorePower)",
         "desc": "龙头配权集中度幂次，越大越向第一强股倾斜",
     },
+    "sym_evo_min_t_stat": {
+        "group": "strategy",
+        "type": "float",
+        "min": 1.2,
+        "max": 3.0,
+        "default": 1.6,
+        "label": "SE-SymEvo 育苗晋升 t-stat",
+        "desc": "影子育苗基因晋升实战的样本外 t 统计量门槛",
+    },
+    "sym_evo_min_nursery_steps": {
+        "group": "strategy",
+        "type": "int",
+        "min": 10,
+        "max": 60,
+        "default": 25,
+        "label": "SE-SymEvo 育苗最小结算步数",
+        "desc": "新变异公式在 0 权重影子舱中至少经历的结算步数",
+    },
+    "wdro_radius_scale": {
+        "group": "strategy",
+        "type": "float",
+        "min": 0.5,
+        "max": 2.0,
+        "default": 1.0,
+        "label": "WDRO 鲁棒分布球半径缩放",
+        "desc": "越大对协方差估计误差越保守、仓位更均衡",
+    },
+    "hawkes_damping_strength": {
+        "group": "strategy",
+        "type": "float",
+        "min": 0.0,
+        "max": 1.5,
+        "default": 1.0,
+        "label": "Hawkes 尾部传染阻尼系数",
+        "desc": "高临界度暴跌爆发时顺风杠杆的自动压制强度",
+    },
     # 引擎与模拟盘风控微调参数（实盘永久锁定硬门禁）
     "max_positions": {
         "group": "risk",
@@ -363,6 +399,24 @@ DEVELOPER_PARAM_SPECS: dict[str, dict[str, Any]] = {
         "label": "盘中硬止损线",
         "desc": "相对均价回撤达到该比例立即优先平仓（不看 AI 红绿灯）",
     },
+    "daily_loss_limit_pct": {
+        "group": "risk",
+        "type": "float",
+        "min": 0.02,
+        "max": 0.20,
+        "default": 0.08,
+        "label": "当日亏损停机线 (%)",
+        "desc": "模拟盘单日回撤触发该比例后自动停止当日新开仓",
+    },
+    "max_orders_per_day": {
+        "group": "risk",
+        "type": "int",
+        "min": 2,
+        "max": 50,
+        "default": 20,
+        "label": "每日最大委托笔数",
+        "desc": "防止异常高频震荡循环过度交易",
+    },
     "max_spread_bps": {
         "group": "risk",
         "type": "float",
@@ -389,6 +443,50 @@ DEVELOPER_PARAM_SPECS: dict[str, dict[str, Any]] = {
         "default": 0.50,
         "label": "限价最大偏离中间价 (%)",
         "desc": "防错价胖手指拦截阈值",
+    },
+    "max_quote_age_s": {
+        "group": "risk",
+        "type": "int",
+        "min": 5,
+        "max": 120,
+        "default": 45,
+        "label": "报价最大允许延迟 (秒)",
+        "desc": "超过此秒数的陈旧盘口报价将被风控拦截",
+    },
+    "stale_order_cancel_cycles": {
+        "group": "risk",
+        "type": "int",
+        "min": 1,
+        "max": 10,
+        "default": 2,
+        "label": "陈旧挂单自动撤单周期",
+        "desc": "连续多少个循环未成交后自动撤单释放资金",
+    },
+    "order_tif": {
+        "group": "risk",
+        "type": "choice",
+        "choices": ("day", "gtc"),
+        "default": "day",
+        "label": "委托有效期 (Time-In-Force)",
+        "desc": "day=当日有效 | gtc=撤销前有效（仅模拟盘执行偏好）",
+    },
+    "paper_fee_bps": {
+        "group": "risk",
+        "type": "float",
+        "min": 0.0,
+        "max": 50.0,
+        "default": 0.0,
+        "label": "模拟盘单边手续费 (bps)",
+        "desc": "美股通常 0 bps，加密现货默认 10 bps",
+    },
+    "paper_slippage_bps": {
+        "group": "risk",
+        "type": "float",
+        "min": 0.0,
+        "max": 50.0,
+        "default": 0.0,
+        "label": "模拟盘额外压力滑点 (bps)",
+        "desc": "用于更严苛的前向摩擦测试",
     },
     "loop_seconds": {
         "group": "risk",
@@ -426,11 +524,26 @@ def _sanitize_override_dict(raw: Any, group: str) -> dict[str, Any]:
     return out
 
 
+ALLOWED_WEBHOOK_EVENTS: tuple[str, ...] = (
+    "fill",
+    "stop_loss",
+    "risk_reject",
+    "crash",
+    "daily_summary",
+)
+
+
 @dataclass
 class UserRuntimeConfig:
     """用户可视化与开发者命令行共用的运行期配置。"""
 
     ui_mode: str = "dev"  # "dev" | "beginner"
+    language: str = "zh-CN"  # "zh-CN" | "zh-TW" | "en"
+    theme_pref: str = "light"  # "light" | "dark" | "system"
+    dashboard_poll_seconds: int = 5
+    display_timezone: str = "Asia/Shanghai"  # "Asia/Shanghai" | "America/New_York" | "UTC"
+    compact_tables: bool = False
+
     llm_provider: str = "deepseek"
     llm_model: str = ""
     llm_base_url: str = ""
@@ -440,15 +553,24 @@ class UserRuntimeConfig:
     llm_max_tokens: int = 1024
     llm_refresh_minutes: int = 30
     llm_max_age_minutes: int = 60
+    llm_timeout_seconds: int = 30
+    llm_news_lookback_hours: int = 48
+    llm_json_fallback: bool = True
 
     market_track: str = "us_equity"
     venue: str = ""
     strategy_mode: str = "core_index"
+    benchmark_symbol: str = "QQQ"
     paper_capital_usd: float = 10_000.0
     crypto_universe: tuple[str, ...] = field(default_factory=lambda: DEFAULT_CRYPTO_UNIVERSE)
     us_custom_universe: tuple[str, ...] = ()
     strategy_overrides: dict[str, Any] = field(default_factory=dict)
     risk_overrides: dict[str, Any] = field(default_factory=dict)
+
+    webhook_enabled: bool = False
+    webhook_events: tuple[str, ...] = ("fill", "stop_loss", "crash")
+    log_level: str = "INFO"
+    journal_retention_days: int = 180
 
     ibkr_gateway_url: str = "https://127.0.0.1:5000/v1/api"
     ibkr_verify_ssl: bool = False
@@ -459,6 +581,19 @@ class UserRuntimeConfig:
     def __post_init__(self) -> None:
         mode = str(self.ui_mode or "dev").strip().lower()
         self.ui_mode = mode if mode in {"dev", "beginner"} else "dev"
+
+        lang = str(self.language or "zh-CN").strip()
+        self.language = lang if lang in {"zh-CN", "zh-TW", "en"} else "zh-CN"
+
+        tpref = str(self.theme_pref or "light").strip().lower()
+        self.theme_pref = tpref if tpref in {"light", "dark", "system"} else "light"
+
+        poll = finite_float(self.dashboard_poll_seconds, default=5)
+        self.dashboard_poll_seconds = int(round(min(60, max(2, poll if poll is not None else 5))))
+
+        tz = str(self.display_timezone or "Asia/Shanghai").strip()
+        self.display_timezone = tz if tz in {"Asia/Shanghai", "America/New_York", "UTC"} else "Asia/Shanghai"
+        self.compact_tables = bool(self.compact_tables)
 
         provider = str(self.llm_provider or "deepseek").strip().lower()
         if provider not in LLM_PROVIDER_PRESETS:
@@ -488,6 +623,13 @@ class UserRuntimeConfig:
         age_m = finite_float(self.llm_max_age_minutes, default=60)
         self.llm_max_age_minutes = int(round(min(360, max(max(15, self.llm_refresh_minutes), age_m if age_m is not None else 60))))
 
+        to_s = finite_float(self.llm_timeout_seconds, default=30)
+        self.llm_timeout_seconds = int(round(min(90, max(5, to_s if to_s is not None else 30))))
+
+        nl_h = finite_float(self.llm_news_lookback_hours, default=48)
+        self.llm_news_lookback_hours = int(round(min(168, max(6, nl_h if nl_h is not None else 48))))
+        self.llm_json_fallback = bool(self.llm_json_fallback)
+
         raw_track = str(self.market_track or "").strip().lower()
         raw_venue = str(self.venue or "").strip().lower()
         if raw_venue in VENUE_PRESETS:
@@ -504,6 +646,9 @@ class UserRuntimeConfig:
         strat = str(self.strategy_mode or "core_index").strip()
         self.strategy_mode = strat[:64] if strat else "core_index"
 
+        bench = str(self.benchmark_symbol or "QQQ").strip().upper()
+        self.benchmark_symbol = bench if bench in {"QQQ", "SPY", "BTCUSDT"} else "QQQ"
+
         paper_cap = finite_float(self.paper_capital_usd, default=10_000.0)
         self.paper_capital_usd = round(max(10.0, paper_cap if paper_cap is not None else 10_000.0), 2)
 
@@ -517,6 +662,19 @@ class UserRuntimeConfig:
         ):
             self.strategy_overrides["hard_stop_max_pct"] = self.strategy_overrides["hard_stop_min_pct"]
         self.risk_overrides = _sanitize_override_dict(self.risk_overrides, "risk")
+
+        self.webhook_enabled = bool(self.webhook_enabled)
+        if isinstance(self.webhook_events, (list, tuple)):
+            ev_clean = tuple(dict.fromkeys(str(e).strip().lower() for e in self.webhook_events if str(e).strip().lower() in ALLOWED_WEBHOOK_EVENTS))
+            self.webhook_events = ev_clean
+        else:
+            self.webhook_events = ("fill", "stop_loss", "crash")
+
+        llvl = str(self.log_level or "INFO").strip().upper()
+        self.log_level = llvl if llvl in {"DEBUG", "INFO", "WARNING"} else "INFO"
+
+        ret_d = finite_float(self.journal_retention_days, default=180)
+        self.journal_retention_days = int(round(min(365, max(30, ret_d if ret_d is not None else 180))))
 
         self.ibkr_gateway_url = _clean_url(
             self.ibkr_gateway_url,
@@ -546,6 +704,11 @@ class UserRuntimeConfig:
     def to_dict(self) -> dict[str, Any]:
         return {
             "ui_mode": self.ui_mode,
+            "language": self.language,
+            "theme_pref": self.theme_pref,
+            "dashboard_poll_seconds": self.dashboard_poll_seconds,
+            "display_timezone": self.display_timezone,
+            "compact_tables": self.compact_tables,
             "llm_provider": self.llm_provider,
             "llm_model": self.llm_model,
             "llm_base_url": self.llm_base_url,
@@ -555,14 +718,22 @@ class UserRuntimeConfig:
             "llm_max_tokens": self.llm_max_tokens,
             "llm_refresh_minutes": self.llm_refresh_minutes,
             "llm_max_age_minutes": self.llm_max_age_minutes,
+            "llm_timeout_seconds": self.llm_timeout_seconds,
+            "llm_news_lookback_hours": self.llm_news_lookback_hours,
+            "llm_json_fallback": self.llm_json_fallback,
             "market_track": self.market_track,
             "venue": self.venue,
             "strategy_mode": self.strategy_mode,
+            "benchmark_symbol": self.benchmark_symbol,
             "paper_capital_usd": self.paper_capital_usd,
             "crypto_universe": list(self.crypto_universe),
             "us_custom_universe": list(self.us_custom_universe),
             "strategy_overrides": dict(self.strategy_overrides),
             "risk_overrides": dict(self.risk_overrides),
+            "webhook_enabled": self.webhook_enabled,
+            "webhook_events": list(self.webhook_events),
+            "log_level": self.log_level,
+            "journal_retention_days": self.journal_retention_days,
             "ibkr_gateway_url": self.ibkr_gateway_url,
             "ibkr_verify_ssl": self.ibkr_verify_ssl,
             "ibkr_account_id": "",
@@ -581,6 +752,11 @@ class UserRuntimeConfig:
         track_raw = str(raw.get("market_track", "us_equity") or "us_equity").strip().lower()
         return cls(
             ui_mode=str(raw.get("ui_mode", "dev") or "dev"),
+            language=str(raw.get("language", "zh-CN") or "zh-CN"),
+            theme_pref=str(raw.get("theme_pref", "light") or "light"),
+            dashboard_poll_seconds=raw.get("dashboard_poll_seconds", 5),
+            display_timezone=str(raw.get("display_timezone", "Asia/Shanghai") or "Asia/Shanghai"),
+            compact_tables=bool(raw.get("compact_tables", False)),
             llm_provider=provider,
             llm_model=str(raw.get("llm_model", "") or ""),
             llm_base_url=str(raw.get("llm_base_url", "") or ""),
@@ -590,14 +766,22 @@ class UserRuntimeConfig:
             llm_max_tokens=raw.get("llm_max_tokens", 1024),
             llm_refresh_minutes=raw.get("llm_refresh_minutes", 30),
             llm_max_age_minutes=raw.get("llm_max_age_minutes", 60),
+            llm_timeout_seconds=raw.get("llm_timeout_seconds", 30),
+            llm_news_lookback_hours=raw.get("llm_news_lookback_hours", 48),
+            llm_json_fallback=bool(raw.get("llm_json_fallback", True)),
             market_track=track_raw,
             venue=venue_raw,
             strategy_mode=str(raw.get("strategy_mode", "core_index") or "core_index"),
+            benchmark_symbol=str(raw.get("benchmark_symbol", "QQQ") or "QQQ"),
             paper_capital_usd=raw.get("paper_capital_usd", 10_000.0),
             crypto_universe=raw.get("crypto_universe", DEFAULT_CRYPTO_UNIVERSE),
             us_custom_universe=raw.get("us_custom_universe", ()),
             strategy_overrides=raw.get("strategy_overrides", {}),
             risk_overrides=raw.get("risk_overrides", {}),
+            webhook_enabled=bool(raw.get("webhook_enabled", False)),
+            webhook_events=raw.get("webhook_events", ("fill", "stop_loss", "crash")),
+            log_level=str(raw.get("log_level", "INFO") or "INFO"),
+            journal_retention_days=raw.get("journal_retention_days", 180),
             ibkr_gateway_url=str(raw.get("ibkr_gateway_url", "https://127.0.0.1:5000/v1/api") or ""),
             ibkr_verify_ssl=bool(raw.get("ibkr_verify_ssl", False)),
             ibkr_account_id=str(raw.get("ibkr_account_id", "") or ""),
@@ -684,13 +868,17 @@ def apply_developer_overrides_to_settings(cfg, rt_cfg: UserRuntimeConfig):
         "max_positions",
         "max_position_pct",
         "intraday_stop_loss_pct",
+        "max_orders_per_day",
         "max_spread_bps",
         "limit_offset_bps",
         "max_limit_deviation_pct",
+        "max_quote_age_s",
         "loop_seconds",
     ):
         if k in ro:
             updates[k] = ro[k]
+    if "daily_loss_limit_pct" in ro:
+        updates["daily_loss_limit_usd"] = round(float(cfg.capital_usd) * float(ro["daily_loss_limit_pct"]), 2)
 
     so = rt_cfg.strategy_overrides or {}
     if "calm_bull_leverage" in so and cfg.strategy_mode == "alpha_stock_swing":

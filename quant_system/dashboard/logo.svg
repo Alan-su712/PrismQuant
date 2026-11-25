@@ -1,6 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none">
-  <!-- PrismQuant Monolith Mark: Swiss 3-Facet Negative-Space Geometric Prism -->
-  <path d="M15.2 3.2L3.8 24.8H9.8L15.2 14.6V3.2Z" fill="#0F172A"/>
-  <path d="M17.0 3.2L23.5 15.5H17.0V3.2Z" fill="#475569"/>
-  <path d="M16.1 17.6H24.6L28.4 24.8H12.3L16.1 17.6Z" fill="#2563EB"/>
+  <!-- Continuous-curvature Squircle (|x|^3 + |y|^3 = R^3) housing PrismQuant 3-Facet Mark -->
+  <path d="M16 1C27.75 1 31 4.25 31 16C31 27.75 27.75 31 16 31C4.25 31 1 27.75 1 16C1 4.25 4.25 1 16 1Z" fill="#111827"/>
+  <g transform="translate(4.8, 5.2) scale(0.70)">
+    <path d="M15.2 3.2L3.8 24.8H9.8L15.2 14.6V3.2Z" fill="#F8FAFC"/>
+    <path d="M17.0 3.2L23.5 15.5H17.0V3.2Z" fill="#94A3B8"/>
+    <path d="M16.1 17.6H24.6L28.4 24.8H12.3L16.1 17.6Z" fill="#60A5FA"/>
+  </g>
 </svg>
