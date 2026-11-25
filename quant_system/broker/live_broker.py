@@ -3,19 +3,24 @@
 from __future__ import annotations
 
 import json
-import os
-import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
-from quant_system.broker.base import BrokerError, OpenOrder, Position, Quote
+from quant_system.broker.base import (
+    BrokerError,
+    LedgerBookkeepingMixin,
+    OpenOrder,
+    Position,
+    Quote,
+)
 from quant_system.broker.schwab_client import TERMINAL_ORDER_STATUSES, SchwabClient
 from quant_system.calendar import ET
+from quant_system.io_utils import FileLock, atomic_write_json, ensure_utc
 from quant_system.paths import LIVE_LEDGER_PATH
 
 
-class LiveBroker:
+class LiveBroker(LedgerBookkeepingMixin):
     """嘉信实盘券商适配器；任何持仓不一致立即进入 blocked 状态并停机。"""
 
     def __init__(
@@ -60,23 +65,10 @@ class LiveBroker:
     def _save(self, data: dict | None = None) -> None:
         payload = data if data is not None else self._ledger
         payload["updated_at"] = self._clock().isoformat()
-        self.ledger_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path: Path | None = None
         try:
-            with tempfile.NamedTemporaryFile(
-                mode="w",
-                encoding="utf-8",
-                dir=self.ledger_path.parent,
-                prefix="live-",
-                suffix=".tmp",
-                delete=False,
-            ) as fh:
-                tmp_path = Path(fh.name)
-                fh.write(json.dumps(payload, ensure_ascii=False, indent=2))
-            os.replace(tmp_path, self.ledger_path)
+            with FileLock(self.ledger_path.with_suffix(".lock")):
+                atomic_write_json(self.ledger_path, payload)
         except OSError as error:
-            if tmp_path is not None:
-                tmp_path.unlink(missing_ok=True)
             raise BrokerError("blocked", f"无法写入实盘账本：{error}") from None
 
     def is_blocked(self) -> bool:
@@ -100,31 +92,6 @@ class LiveBroker:
     def open_orders(self) -> list[OpenOrder]:
         return list(self._open_orders)
 
-    def orders_today(self, day_str: str | None = None) -> int:
-        key = day_str or self._clock().astimezone(ET).date().isoformat()
-        return int((self._ledger.get("orders_by_day") or {}).get(key, 0))
-
-    def daily_pnl(self, day_str: str | None = None) -> float:
-        key = day_str or self._clock().astimezone(ET).date().isoformat()
-        day_rec = (self._ledger.get("daily_equity") or {}).get(key)
-        if not isinstance(day_rec, dict):
-            return 0.0
-        start_eq = float(day_rec.get("start_equity", 0.0))
-        last_eq = float(day_rec.get("last_equity", start_eq))
-        return round(last_eq - start_eq, 4)
-
-    def mark_stopped_out(self, symbol: str, day_str: str | None = None) -> None:
-        key = day_str or self._clock().astimezone(ET).date().isoformat()
-        bucket = self._ledger.setdefault("stopped_out_by_day", {}).setdefault(key, [])
-        norm = symbol.strip().upper()
-        if norm not in bucket:
-            bucket.append(norm)
-            self._save()
-
-    def stopped_out_symbols(self, day_str: str | None = None) -> set[str]:
-        key = day_str or self._clock().astimezone(ET).date().isoformat()
-        return set((self._ledger.get("stopped_out_by_day") or {}).get(key, []))
-
     def _update_daily_equity(self, cash_val: float, broker_positions: dict[str, Position]) -> None:
         key = self._clock().astimezone(ET).date().isoformat()
         pos_val = sum(
@@ -132,15 +99,7 @@ class LiveBroker:
             for p in broker_positions.values()
         )
         equity = round(float(cash_val) + pos_val, 4)
-        daily = self._ledger.setdefault("daily_equity", {})
-        if key not in daily:
-            prev_eq = equity
-            if daily:
-                last_day = sorted(daily.keys())[-1]
-                prev_eq = float(daily[last_day].get("last_equity", equity))
-            daily[key] = {"start_equity": prev_eq, "last_equity": equity}
-        else:
-            daily[key]["last_equity"] = equity
+        self._record_daily_equity(equity, key)
 
     def sync(self, quotes: dict[str, Quote] | None = None) -> None:
         del quotes
@@ -166,23 +125,18 @@ class LiveBroker:
         pending = dict(self._ledger.get("pending_orders") or {})
         active_ids = {o.order_id for o in orders}
 
-        # 如果本地记录有挂单但远端已不在未完成列表中，或已部分/全部成交，则对受影响标的做强对账前先更新预期
-        # 严格规则：只有存在未完成/刚完结的本系统委托才允许持仓按委托方向和数量变化；
-        # 若远端持仓与账本不一致且无对应挂单能解释，直接阻断！
-        resolved_ids = []
-        now_ts = self._clock()
+        # 按标的聚合已离开 open_orders 的挂单做对账（防止同标的多笔委托在同周期结算时逐笔比对误触发阻断）
+        settled_by_sym: dict[str, list[dict]] = {}
+        candidate_ids: set[str] = set()
+        now_ts = ensure_utc(self._clock())
         for oid, meta in pending.items():
-            sym = str(meta["symbol"])
-            side = str(meta["side"])
-            qty = float(meta["quantity"])
             if oid in active_ids:
                 continue
-            # 订单已从 open_orders 消失：可能成交，也可能被撤单/拒绝，也可能只是券商最终一致性延迟。
-            # 先给 15 秒宽限，并优先向券商查询该订单的终态，避免误判导致永久阻断。
+            sym = str(meta["symbol"])
+            side = str(meta["side"]).upper()
+            qty = float(meta["quantity"])
             try:
-                submitted = datetime.fromisoformat(str(meta.get("submitted_at")))
-                if submitted.tzinfo is None:
-                    submitted = submitted.replace(tzinfo=timezone.utc)
+                submitted = ensure_utc(datetime.fromisoformat(str(meta.get("submitted_at"))))
                 age_s = (now_ts - submitted).total_seconds()
             except (TypeError, ValueError):
                 age_s = 999.0
@@ -196,25 +150,64 @@ class LiveBroker:
                 status_known = False
             if not status_known and age_s < 15.0:
                 continue
+            settled_by_sym.setdefault(sym, []).append(
+                {
+                    "oid": oid,
+                    "side": side,
+                    "qty": qty,
+                    "age_s": age_s,
+                    "status": status,
+                    "filled": float(filled),
+                }
+            )
+            candidate_ids.add(oid)
+
+        resolved_ids: list[str] = []
+        for sym, sym_orders in settled_by_sym.items():
             prev_qty = expected_map.get(sym, 0.0)
             actual_qty = broker_qty_map.get(sym, 0.0)
             delta = round(actual_qty - prev_qty, 4)
-            # 券商说订单已成交，但 /accounts 持仓快照还没更新：再等一轮，不要误判为持仓异常而锁死
-            if (status == "FILLED" or filled > 1e-6) and abs(delta) < filled - 1e-4 and age_s < 30.0:
-                continue
-            max_delta = qty if side == "BUY" else -qty
-            if side == "BUY" and -1e-4 <= delta <= max_delta + 1e-4:
-                expected_map[sym] = actual_qty
-                if expected_map[sym] <= 1e-6:
+
+            any_filled = any(o["status"] == "FILLED" or o["filled"] > 1e-6 for o in sym_orders)
+            net_confirmed = sum(
+                (o["filled"] if o["side"] == "BUY" else -o["filled"])
+                for o in sym_orders
+                if (o["status"] == "FILLED" or o["filled"] > 1e-6)
+            )
+            min_age_s = min(o["age_s"] for o in sym_orders)
+            # 券商已确认成交，但 /accounts 持仓快照尚在延迟追赶：宽限 30s 内继续等待
+            if any_filled and min_age_s < 30.0:
+                if (net_confirmed > 1e-6 and delta < net_confirmed - 1e-4) or (
+                    net_confirmed < -1e-6 and delta > net_confirmed + 1e-4
+                ):
+                    continue
+
+            still_active = [
+                m
+                for id_, m in pending.items()
+                if id_ not in candidate_ids and str(m["symbol"]) == sym
+            ]
+            settled_buy = sum(o["qty"] for o in sym_orders if o["side"] == "BUY")
+            settled_sell = sum(o["qty"] for o in sym_orders if o["side"] == "SELL")
+            active_buy = sum(float(m["quantity"]) for m in still_active if m["side"] == "BUY")
+            active_sell = sum(float(m["quantity"]) for m in still_active if m["side"] == "SELL")
+
+            min_allowed_delta = -(settled_sell + active_sell) - 1e-4
+            max_allowed_delta = (settled_buy + active_buy) + 1e-4
+            if min_allowed_delta <= delta <= max_allowed_delta:
+                if not still_active:
+                    new_exp = actual_qty
+                else:
+                    clamped_delta = max(-settled_sell, min(settled_buy, delta))
+                    new_exp = round(prev_qty + clamped_delta, 4)
+                if new_exp <= 1e-6:
                     expected_map.pop(sym, None)
-                resolved_ids.append(oid)
-            elif side == "SELL" and max_delta - 1e-4 <= delta <= 1e-4:
-                expected_map[sym] = actual_qty
-                if expected_map[sym] <= 1e-6:
-                    expected_map.pop(sym, None)
-                resolved_ids.append(oid)
+                else:
+                    expected_map[sym] = new_exp
+                resolved_ids.extend(o["oid"] for o in sym_orders)
             else:
-                self._block(f"订单 {oid} ({sym}) 结束后持仓变化异常：预期基线 {prev_qty}，实际 {actual_qty}")
+                oids_str = ",".join(o["oid"] for o in sym_orders)
+                self._block(f"订单 {oids_str} ({sym}) 结束后持仓变化异常：预期基线 {prev_qty}，实际 {actual_qty}")
 
         for oid in resolved_ids:
             pending.pop(oid, None)
@@ -249,8 +242,9 @@ class LiveBroker:
             raise BrokerError("blocked", "缺少有效嘉信账户哈希")
         norm_sym = symbol.strip().upper()
         norm_side = side.strip().upper()
-        clean_qty = round(float(qty), 4)
-        clean_price = round(float(limit_price), 2)
+        clean_qty = round(float(qty), 6)
+        raw_lp = float(limit_price)
+        clean_price = round(raw_lp, 2 if raw_lp >= 1.0 else (4 if raw_lp >= 0.01 else 8))
 
         order_id = self._client.place_limit(
             self._account_hash,

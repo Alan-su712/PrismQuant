@@ -421,20 +421,25 @@ def compute_rolling_rough_hurst(
             continue
         act_cnt = np.sum(valid[: t + 1], axis=0)
         max_rv = np.max(rv_sq[2 : t + 1], axis=0)
-        mask = valid[t] & (act_cnt >= 10) & (max_rv > 1e-14)
-        if not np.any(mask):
-            continue
-        m1_1 = np.mean(d1[3 : t + 1, mask], axis=0)
-        m2_1 = np.mean(d1_sq[3 : t + 1, mask], axis=0)
-        m1_4 = np.mean(d4[6 : t + 1, mask], axis=0)
-        m2_4 = np.mean(d4_sq[6 : t + 1, mask], axis=0)
-        zeta_1 = (np.log(m1_4 + 1e-12) - np.log(m1_1 + 1e-12)) / (2.0 * _LOG2)
-        zeta_2 = (np.log(m2_4 + 1e-12) - np.log(m2_1 + 1e-12)) / (2.0 * _LOG2)
-        hurst_out[t, mask] = np.clip(0.5 * (zeta_1 + 0.5 * zeta_2), 0.05, 0.95)
-        interm_out[t, mask] = np.clip(2.0 * zeta_1 - zeta_2, 0.0, 2.0)
+        full_mask = valid[t] & (act_cnt == w_eff) & (max_rv > 1e-14)
+        if np.any(full_mask):
+            m1_1 = np.mean(d1[3 : t + 1, full_mask], axis=0)
+            m2_1 = np.mean(d1_sq[3 : t + 1, full_mask], axis=0)
+            m1_4 = np.mean(d4[6 : t + 1, full_mask], axis=0)
+            m2_4 = np.mean(d4_sq[6 : t + 1, full_mask], axis=0)
+            zeta_1 = (np.log(m1_4 + 1e-12) - np.log(m1_1 + 1e-12)) / (2.0 * _LOG2)
+            zeta_2 = (np.log(m2_4 + 1e-12) - np.log(m2_1 + 1e-12)) / (2.0 * _LOG2)
+            hurst_out[t, full_mask] = np.clip(0.5 * (zeta_1 + 0.5 * zeta_2), 0.05, 0.95)
+            interm_out[t, full_mask] = np.clip(2.0 * zeta_1 - zeta_2, 0.0, 2.0)
+
+        part_cols = np.where(valid[t] & (act_cnt >= 12) & (act_cnt < w_eff))[0]
+        for m in part_cols:
+            h_val, i_val = estimate_rough_hurst(rets[: t + 1, m][valid[: t + 1, m]])
+            hurst_out[t, m] = h_val
+            interm_out[t, m] = i_val
 
     if t_len >= win:
-        # Vectorized zero-copy sliding window view: guaranteed bit-exact prefix causal!
+        # Vectorized zero-copy sliding window view on full active windows (act_cnt == win)
         n1 = win - 3
         n4 = win - 6
         w_d1 = np.lib.stride_tricks.sliding_window_view(d1[3:], n1, axis=0)
@@ -457,9 +462,20 @@ def compute_rolling_rough_hurst(
 
         act_cnt = np.sum(w_act, axis=-1)
         max_rv = np.max(w_rv, axis=-1)
-        mask = valid[win - 1 :] & (act_cnt >= 10) & (max_rv > 1e-14)
+        full_mask = valid[win - 1 :] & (act_cnt == win) & (max_rv > 1e-14)
 
-        hurst_out[win - 1 :] = np.where(mask, h_blk, 0.5)
-        interm_out[win - 1 :] = np.where(mask, i_blk, 0.0)
+        hurst_out[win - 1 :] = np.where(full_mask, h_blk, 0.5)
+        interm_out[win - 1 :] = np.where(full_mask, i_blk, 0.0)
+
+        # Partial active windows (12 <= act_cnt < win): evaluate strictly on valid active slice
+        # to eliminate pre-IPO / missing-bar zero-padding cliff jumps.
+        rel_ts, part_ms = np.where(valid[win - 1 :] & (act_cnt >= 12) & (act_cnt < win))
+        for rt, m in zip(rel_ts, part_ms):
+            t = (win - 1) + int(rt)
+            m_idx = int(m)
+            sub_valid = valid[t - win + 1 : t + 1, m_idx]
+            h_val, i_val = estimate_rough_hurst(rets[t - win + 1 : t + 1, m_idx][sub_valid])
+            hurst_out[t, m_idx] = h_val
+            interm_out[t, m_idx] = i_val
 
     return {"hurst": hurst_out, "intermittency": interm_out}

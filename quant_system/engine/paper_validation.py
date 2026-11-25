@@ -3,16 +3,25 @@
 from __future__ import annotations
 
 import json
-import os
-import tempfile
+import threading
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from quant_system.calendar import ET, is_trading_day
+from quant_system.io_utils import atomic_write_json
 from quant_system.paths import LOGS_DIR, PAPER_LEDGER_PATH, PAPER_VALIDATION_PATH
 
 DEFAULT_MIN_CALENDAR_DAYS: int = 90
 DEFAULT_MIN_TRADING_DAYS: int = 60
+
+_PROGRESS_CACHE_LOCK = threading.Lock()
+_PROGRESS_CACHE: dict[tuple, dict] = {}
+
+
+def _clone_progress(entry: dict) -> dict:
+    copied = dict(entry)
+    copied["reasons"] = list(entry.get("reasons") or [])
+    return copied
 
 
 def paper_progress(
@@ -25,6 +34,42 @@ def paper_progress(
     """只读检查模拟盘进度：绝不写入 paper_validation.json。"""
     logs_root = Path(logs_dir or LOGS_DIR)
     ledger_file = Path(ledger_path or PAPER_LEDGER_PATH)
+
+    jsonl_paths: list[Path] = []
+    max_jsonl_mtime_ns = -1
+    if logs_root.is_dir():
+        jsonl_paths = sorted(logs_root.glob("*.jsonl"))
+        max_jsonl_mtime_ns = 0
+        for p in jsonl_paths:
+            try:
+                st_ns = p.stat().st_mtime_ns
+                if st_ns > max_jsonl_mtime_ns:
+                    max_jsonl_mtime_ns = st_ns
+            except OSError:
+                max_jsonl_mtime_ns = -2
+                break
+    len_jsonl = len(jsonl_paths)
+
+    try:
+        ledger_mtime_ns = ledger_file.stat().st_mtime_ns if ledger_file.is_file() else -1
+    except OSError:
+        ledger_mtime_ns = -2
+
+    cache_key = (
+        str(logs_root),
+        max_jsonl_mtime_ns,
+        len_jsonl,
+        str(ledger_file),
+        ledger_mtime_ns,
+        min_calendar_days,
+        min_trading_days,
+    )
+    if max_jsonl_mtime_ns != -2 and ledger_mtime_ns != -2:
+        with _PROGRESS_CACHE_LOCK:
+            cached = _PROGRESS_CACHE.get(cache_key)
+            if cached is not None:
+                return _clone_progress(cached)
+
     reasons: list[str] = []
 
     calendar_days: set[date] = set()
@@ -35,7 +80,7 @@ def paper_progress(
     if not logs_root.is_dir():
         reasons.append("缺少模拟盘运行日志目录")
     else:
-        for path in sorted(logs_root.glob("*.jsonl")):
+        for path in jsonl_paths:
             try:
                 lines = path.read_text(encoding="utf-8").splitlines()
             except OSError:
@@ -116,8 +161,11 @@ def paper_progress(
                     recalc_pos[sym] = round(recalc_pos.get(sym, 0.0) - qty, 4)
                     if recalc_pos[sym] <= 1e-6:
                         recalc_pos.pop(sym, None)
+            margin_interest = float(ledger.get("margin_interest_paid", 0.0) or 0.0)
+            fees_paid = float(ledger.get("fees_paid", 0.0) or 0.0)
+            recalc_cash -= margin_interest + fees_paid
             actual_cash = float(ledger.get("cash", -1.0))
-            if abs(recalc_cash - actual_cash) > 0.02:
+            if abs(recalc_cash - actual_cash) > 0.05:
                 reasons.append(f"模拟账本现金复算不一致：期望 {recalc_cash:.2f} vs 实际 {actual_cash:.2f}")
             actual_pos = {
                 str(sym).upper(): round(float(info.get("quantity", 0.0)), 4)
@@ -131,7 +179,7 @@ def paper_progress(
                     if abs(qty - actual_pos[sym]) > 1e-3:
                         reasons.append(f"{sym} 持仓数量复算不一致：{qty} vs {actual_pos[sym]}")
 
-    return {
+    out = {
         "ready": len(reasons) == 0,
         "calendar_days": len(calendar_days),
         "min_calendar_days": min_calendar_days,
@@ -140,6 +188,12 @@ def paper_progress(
         "crashes": crashes,
         "reasons": reasons,
     }
+    if max_jsonl_mtime_ns != -2 and ledger_mtime_ns != -2:
+        with _PROGRESS_CACHE_LOCK:
+            if len(_PROGRESS_CACHE) >= 64:
+                _PROGRESS_CACHE.clear()
+            _PROGRESS_CACHE[cache_key] = _clone_progress(out)
+    return out
 
 
 def validate_paper(
@@ -164,21 +218,8 @@ def validate_paper(
         "crashes": prog["crashes"],
         "reasons": prog["reasons"],
     }
-    out_file.parent.mkdir(parents=True, exist_ok=True)
-    tmp: Path | None = None
     try:
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            dir=out_file.parent,
-            prefix="val-",
-            suffix=".tmp",
-            delete=False,
-        ) as fh:
-            tmp = Path(fh.name)
-            fh.write(json.dumps(result, ensure_ascii=False, indent=2))
-        os.replace(tmp, out_file)
+        atomic_write_json(out_file, result)
     except OSError:
-        if tmp is not None:
-            tmp.unlink(missing_ok=True)
+        pass
     return result

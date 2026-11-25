@@ -1,0 +1,262 @@
+"""统一多模型 LLM 网关：支持 DeepSeek / OpenAI / OpenRouter / Gemini / Qwen / SiliconFlow / Ollama / 自定义接口。"""
+
+from __future__ import annotations
+
+import json
+import re
+import time
+import urllib.error
+from datetime import datetime
+from pathlib import Path
+from typing import Callable
+
+from quant_system.llm.deepseek_client import (
+    DEFAULT_JSON_MAX_TOKENS,
+    STALE_RESERVATION_SECONDS,
+    DeepSeekClient,
+    DeepSeekError,
+    _default_http_post,
+)
+from quant_system.runtime_config import LLM_PROVIDER_PRESETS, UserRuntimeConfig, load_runtime_config
+from quant_system.secrets_store import get_secret
+
+_THINK_BLOCK_RE = re.compile(r"<think>.*?</think>", flags=re.DOTALL | re.IGNORECASE)
+_FENCED_JSON_RE = re.compile(r"```(?:json)?\s*(.*?)\s*```", flags=re.DOTALL | re.IGNORECASE)
+
+
+def strip_json_fences(raw_text: str) -> str:
+    """剥离 <think> 思考块与 ```json ... ``` 代码块包裹，提取纯净 JSON 文本。"""
+    text = _THINK_BLOCK_RE.sub("", str(raw_text or "")).strip()
+    if not text:
+        return ""
+    fenced = _FENCED_JSON_RE.search(text)
+    if fenced:
+        candidate = fenced.group(1).strip()
+        if candidate:
+            return candidate
+    if text.startswith("```"):
+        lines = text.splitlines()
+        if len(lines) >= 2:
+            inner = "\n".join(lines[1:-1] if lines[-1].strip().startswith("```") else lines[1:]).strip()
+            if inner:
+                return inner
+    return text
+
+
+def _resolve_provider_key(
+    provider: str,
+    *,
+    secrets_path: Path | None = None,
+    api_key_override: str | None = None,
+) -> str:
+    if api_key_override is not None:
+        return str(api_key_override).strip()
+    preset = LLM_PROVIDER_PRESETS.get(provider, LLM_PROVIDER_PRESETS["deepseek"])
+    secret_name = str(preset.get("secret_name") or "").strip()
+    env_var = str(preset.get("env_var") or "").strip() or None
+    if not secret_name and not env_var:
+        return ""
+    return get_secret(secret_name, env_var=env_var, path=secrets_path)
+
+
+class UnifiedLLMClient(DeepSeekClient):
+    """兼容 LLMRiskFilter 的统一多模型客户端。"""
+
+    def __init__(
+        self,
+        cfg: UserRuntimeConfig | None = None,
+        *,
+        usage_path: Path | None = None,
+        lock_path: Path | None = None,
+        cap_usd: float | None = None,
+        key_provider: Callable[[], str] | None = None,
+        http_post: Callable[[str, dict[str, str], bytes, float], dict] | None = None,
+        secrets_path: Path | None = None,
+        stale_reservation_seconds: float = STALE_RESERVATION_SECONDS,
+        clock: Callable[[], datetime] | None = None,
+    ) -> None:
+        runtime_cfg = cfg or load_runtime_config()
+        provider = runtime_cfg.llm_provider
+        preset = LLM_PROVIDER_PRESETS.get(provider, LLM_PROVIDER_PRESETS["deepseek"])
+        api_url = runtime_cfg.resolved_llm_base_url()
+        model = runtime_cfg.resolved_llm_model()
+        requires_key = bool(preset.get("requires_key", True))
+        input_rate = float(preset.get("input_usd_per_m", 0.27))
+        output_rate = float(preset.get("output_usd_per_m", 1.10))
+        resolved_cap = float(runtime_cfg.llm_cost_cap_usd if cap_usd is None else cap_usd)
+
+        if key_provider is None:
+            key_provider = lambda: _resolve_provider_key(provider, secrets_path=secrets_path)
+
+        super().__init__(
+            usage_path=usage_path,
+            lock_path=lock_path,
+            cap_usd=resolved_cap,
+            key_provider=key_provider,
+            http_post=http_post,
+            model=model,
+            api_url=api_url,
+            provider=provider,
+            input_usd_per_m=input_rate,
+            output_usd_per_m=output_rate,
+            requires_key=requires_key,
+            stale_reservation_seconds=stale_reservation_seconds,
+            clock=clock,
+        )
+        self.runtime_config = runtime_cfg
+        self._json_mode_rejected = False
+
+    def _build_headers(self, key: str) -> dict[str, str]:
+        headers = super()._build_headers(key)
+        if self.provider == "openrouter":
+            headers["X-Title"] = "PrismQuant"
+        return headers
+
+    def _send_chat_request(self, payload: dict, headers: dict[str, str], timeout: float = 30.0) -> dict:
+        req_payload = dict(payload)
+        if self._json_mode_rejected:
+            req_payload.pop("response_format", None)
+        body = json.dumps(req_payload, ensure_ascii=False).encode("utf-8")
+        try:
+            return self._http_post(self.api_url, headers, body, timeout)
+        except urllib.error.HTTPError as error:
+            # 部分兼容接口（如部分 OpenRouter/Claude/Ollama 模型）不支持 response_format=json_object，自动降级重试 1 次
+            if error.code in {400, 422} and "response_format" in req_payload:
+                self._json_mode_rejected = True
+                fallback_payload = {k: v for k, v in req_payload.items() if k != "response_format"}
+                fallback_body = json.dumps(fallback_payload, ensure_ascii=False).encode("utf-8")
+                return self._http_post(self.api_url, headers, fallback_body, timeout)
+            raise
+
+    def _parse_json_content(self, raw_text: str) -> dict:
+        cleaned = strip_json_fences(raw_text)
+        try:
+            parsed = json.loads(cleaned)
+        except json.JSONDecodeError:
+            start = cleaned.find("{")
+            end = cleaned.rfind("}")
+            if start != -1 and end > start:
+                parsed = json.loads(cleaned[start : end + 1])
+            else:
+                raise
+        if not isinstance(parsed, dict):
+            raise DeepSeekError(f"{self.provider} 返回 JSON 不是对象")
+        return parsed
+
+    def complete_json(self, system: str, prompt: str, *, max_tokens: int = DEFAULT_JSON_MAX_TOKENS) -> dict:
+        return super().complete_json(system, prompt, max_tokens=max_tokens)
+
+
+def test_llm_connection(
+    cfg: UserRuntimeConfig | None = None,
+    *,
+    api_key_override: str | None = None,
+    timeout: float = 12.0,
+    http_post: Callable[[str, dict[str, str], bytes, float], dict] | None = None,
+    secrets_path: Path | None = None,
+) -> dict:
+    """无侵入测试当前配置的 LLM 接口连通性与延迟。"""
+    runtime_cfg = cfg or load_runtime_config()
+    provider = runtime_cfg.llm_provider
+    preset = LLM_PROVIDER_PRESETS.get(provider, LLM_PROVIDER_PRESETS["deepseek"])
+    label = str(preset.get("label") or provider)
+    api_url = runtime_cfg.resolved_llm_base_url()
+    model = runtime_cfg.resolved_llm_model()
+    requires_key = bool(preset.get("requires_key", True))
+    key = _resolve_provider_key(provider, secrets_path=secrets_path, api_key_override=api_key_override)
+
+    if not api_url or not model:
+        return {
+            "ok": False,
+            "provider": provider,
+            "model": model,
+            "latency_ms": 0.0,
+            "message": f"{label} 缺少有效的 Base URL 或模型名称",
+        }
+    if requires_key and not key:
+        return {
+            "ok": False,
+            "provider": provider,
+            "model": model,
+            "latency_ms": 0.0,
+            "message": f"未配置 {label} API Key",
+        }
+
+    post_fn = http_post or _default_http_post
+    headers: dict[str, str] = {"Content-Type": "application/json"}
+    if key:
+        headers["Authorization"] = f"Bearer {key}"
+    if provider == "openrouter":
+        headers["X-Title"] = "PrismQuant"
+
+    payload: dict = {
+        "model": model,
+        "temperature": 0.0,
+        "max_tokens": 16,
+        "response_format": {"type": "json_object"},
+        "messages": [
+            {"role": "system", "content": "Reply with valid JSON object only."},
+            {"role": "user", "content": 'Return {"ok": true}'},
+        ],
+    }
+
+    t0 = time.perf_counter()
+    try:
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        try:
+            resp = post_fn(api_url, headers, body, float(timeout))
+        except urllib.error.HTTPError as error:
+            if error.code in {400, 422}:
+                fallback_payload = {k: v for k, v in payload.items() if k != "response_format"}
+                fallback_body = json.dumps(fallback_payload, ensure_ascii=False).encode("utf-8")
+                resp = post_fn(api_url, headers, fallback_body, float(timeout))
+            else:
+                raise
+        latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        choices = resp.get("choices") if isinstance(resp, dict) else None
+        if not isinstance(choices, list) or not choices:
+            return {
+                "ok": False,
+                "provider": provider,
+                "model": model,
+                "latency_ms": latency_ms,
+                "message": f"{label} 返回结构异常（缺少 choices）",
+            }
+        return {
+            "ok": True,
+            "provider": provider,
+            "model": model,
+            "latency_ms": latency_ms,
+            "message": f"{label} ({model}) 连通正常 ({latency_ms:.0f}ms)",
+        }
+    except urllib.error.HTTPError as error:
+        latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        return {
+            "ok": False,
+            "provider": provider,
+            "model": model,
+            "latency_ms": latency_ms,
+            "message": f"{label} 请求被拒绝 (HTTP {error.code})",
+        }
+    except urllib.error.URLError:
+        latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        return {
+            "ok": False,
+            "provider": provider,
+            "model": model,
+            "latency_ms": latency_ms,
+            "message": f"{label} 网络连接失败，请检查网络或本地服务端口",
+        }
+    except Exception as error:  # noqa: BLE001
+        latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        return {
+            "ok": False,
+            "provider": provider,
+            "model": model,
+            "latency_ms": latency_ms,
+            "message": f"{label} 连通性测试异常：{type(error).__name__}",
+        }
+
+
+test_llm_connection.__test__ = False  # type: ignore[attr-defined]
+

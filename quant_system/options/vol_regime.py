@@ -86,7 +86,7 @@ def load_vol_options_market() -> VolOptionsMarket:
 
     vix = cboe["vix"].reindex(dates).ffill().to_numpy(float)
     vix3m = cboe["vix3m"].reindex(dates).ffill().to_numpy(float)
-    vvix = cboe["vvix"].reindex(dates).ffill().bfill().to_numpy(float)
+    vvix = cboe["vvix"].reindex(dates).ffill().fillna(90.0).to_numpy(float)
     # Fallback where VIX3M early rows are missing
     vix3m = np.where(np.isfinite(vix3m) & (vix3m > 0), vix3m, vix)
     vvix = np.where(np.isfinite(vvix) & (vvix > 0), vvix, 90.0)

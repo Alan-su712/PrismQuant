@@ -13,6 +13,7 @@ import urllib.request
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from quant_system.io_utils import atomic_write_json
 from quant_system.paths import CACHE_DIR
 
 SEC_TICKERS_URL = "https://www.sec.gov/files/company_tickers.json"
@@ -21,6 +22,18 @@ SEC_ARCHIVES_URL = "https://www.sec.gov/Archives/edgar/data/{cik_int}/{acc_nodas
 USER_AGENT = "AIQuantResearch/2.0 (local-research@aiquant.local)"
 SEC_TICKERS_CACHE = CACHE_DIR / "sec_company_tickers.json"
 MATERIAL_ITEMS = ("2.02", "7.01", "8.01", "1.01", "5.02", "2.06", "4.02")
+_MATERIAL_SET = frozenset(MATERIAL_ITEMS)
+
+
+def is_material_8k_items(items: list[str] | tuple[str, ...]) -> bool:
+    """判断 8-K 条款列表是否包含实质性重大事项（若条款列表为空则保守按重大处理）。"""
+    if not items:
+        return True
+    for raw_item in items:
+        codes = re.findall(r"\d+\.\d+", str(raw_item))
+        if any(code in _MATERIAL_SET for code in codes):
+            return True
+    return False
 
 
 @dataclass(frozen=True)
@@ -62,12 +75,17 @@ def resolve_ticker_cik(symbol: str, cache_path: Path = SEC_TICKERS_CACHE) -> str
             c = str(entry.get("cik_str") or "").strip()
             if t and c.isdigit():
                 mapping[t] = c.zfill(10)
-        cache_path.parent.mkdir(parents=True, exist_ok=True)
-        cache_path.write_text(json.dumps(mapping), encoding="utf-8")
+        atomic_write_json(cache_path, mapping, indent=None)
     return mapping.get(sym)
 
 
-def fetch_recent_8k(symbol: str, limit: int = 2, max_chars: int = 2500) -> list[Filing8K]:
+def fetch_recent_8k(
+    symbol: str,
+    limit: int = 2,
+    max_chars: int = 2500,
+    *,
+    material_only: bool = True,
+) -> list[Filing8K]:
     """只读抓取指定美股最近的 SEC 8-K 重大公告元数据与清洗后原文片段。"""
     cik = resolve_ticker_cik(symbol)
     if not cik:
@@ -99,6 +117,8 @@ def fetch_recent_8k(symbol: str, limit: int = 2, max_chars: int = 2500) -> list[
             items = [str(x).strip() for x in raw_items if str(x).strip()]
         if not acc or not doc:
             continue
+        if material_only and items and not is_material_8k_items(items):
+            continue
         acc_nodash = acc.replace("-", "")
         doc_url = SEC_ARCHIVES_URL.format(cik_int=cik_int, acc_nodash=acc_nodash, doc=doc)
         excerpt = ""
@@ -118,19 +138,53 @@ def fetch_recent_8k(symbol: str, limit: int = 2, max_chars: int = 2500) -> list[
     return out
 
 
+def _extract_first_balanced_json(text: str) -> str | None:
+    """提取字符串中首个引号转义感知的平衡 {...} JSON 对象子串。"""
+    if not text:
+        return None
+    start = text.find("{")
+    if start < 0:
+        return None
+    depth = 0
+    in_str = False
+    escape = False
+    for idx in range(start, len(text)):
+        ch = text[idx]
+        if in_str:
+            if escape:
+                escape = False
+            elif ch == "\\":
+                escape = True
+            elif ch == '"':
+                in_str = False
+        else:
+            if ch == '"':
+                in_str = True
+            elif ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    return text[start : idx + 1]
+    return None
+
+
 def parse_deepseek_8k_json(text: str) -> dict:
-    """从 DeepSeek 响应中稳健提取结构化 8-K 评估 JSON。"""
-    m = re.search(r"\{.*\}", text, flags=re.S)
-    if not m:
-        return {"risk_light": "green", "guidance": "none", "summary_cn": "未解析出结构化 JSON"}
+    """从 DeepSeek 响应中稳健提取首个平衡 {...} 结构化 8-K 评估 JSON（解析异常严格 Fail-Closed 为 yellow）。"""
+    raw_json = _extract_first_balanced_json(text or "")
+    if not raw_json:
+        return {"risk_light": "yellow", "guidance": "none", "summary_cn": "未解析出结构化 JSON"}
     try:
-        obj = json.loads(m.group(0))
+        obj = json.loads(raw_json)
     except json.JSONDecodeError:
-        return {"risk_light": "green", "guidance": "none", "summary_cn": "JSON 解析失败"}
-    light = str(obj.get("risk_light") or "green").lower()
+        return {"risk_light": "yellow", "guidance": "none", "summary_cn": "JSON 解析失败"}
+    if not isinstance(obj, dict):
+        return {"risk_light": "yellow", "guidance": "none", "summary_cn": "JSON 根节点非对象"}
+    raw_light = obj.get("risk_light")
+    light = str(raw_light).strip().lower() if raw_light is not None else ""
     if light not in ("green", "yellow", "red"):
-        light = "green"
-    guidance = str(obj.get("guidance") or "none").lower()
+        light = "yellow"
+    guidance = str(obj.get("guidance") or "none").strip().lower()
     if guidance not in ("up", "flat", "down", "none"):
         guidance = "none"
     return {
@@ -141,7 +195,7 @@ def parse_deepseek_8k_json(text: str) -> dict:
 
 
 def scan_8k_events(symbols: list[str], use_deepseek: bool = False) -> list[dict]:
-    """扫描一批美股最新 8-K；默认 dry-run（0 DeepSeek 费用），开启 use_deepseek 时输出结构化评分。"""
+    """扫描一批美股最新实质性 8-K；默认 dry-run（0 DeepSeek 费用），开启 use_deepseek 时输出结构化评分。"""
     ds_client = None
     if use_deepseek:
         from quant_system.llm.deepseek_client import DeepSeekClient
@@ -150,13 +204,14 @@ def scan_8k_events(symbols: list[str], use_deepseek: bool = False) -> list[dict]
 
     results: list[dict] = []
     for sym in symbols:
-        filings = fetch_recent_8k(sym, limit=1)
+        filings = fetch_recent_8k(sym, limit=1, material_only=True)
         if not filings:
             results.append({"symbol": sym.upper(), "filing": None, "assessment": None})
             continue
         f = filings[0]
+        material = is_material_8k_items(f.items)
         assessment = None
-        if ds_client is not None and f.excerpt:
+        if ds_client is not None and f.excerpt and material:
             prompt = (
                 f"你是严谨的美股风控分析师。请阅读以下 {f.symbol} 于 {f.filing_date} 发布的 SEC 8-K（Items: {', '.join(f.items)}）正文片段，"
                 "仅输出一行合法 JSON，字段为 {\"risk_light\": \"green|yellow|red\", \"guidance\": \"up|flat|down|none\", \"summary_cn\": \"不超过60字的客观中文摘要\"}。\n"
@@ -170,5 +225,10 @@ def scan_8k_events(symbols: list[str], use_deepseek: bool = False) -> list[dict]
             )
             if resp.ok and resp.content:
                 assessment = parse_deepseek_8k_json(resp.content)
-        results.append({"symbol": f.symbol, "filing": asdict(f), "assessment": assessment})
+        results.append({
+            "symbol": f.symbol,
+            "is_material": material,
+            "filing": asdict(f),
+            "assessment": assessment,
+        })
     return results

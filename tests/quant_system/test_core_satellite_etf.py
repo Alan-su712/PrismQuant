@@ -58,7 +58,7 @@ def test_online_from_bars():
 
 
 def test_audit_uses_guard_and_no_holdout():
-    src = Path("quant_system/backtest/core_satellite_etf_audit.py").read_text(encoding="utf-8")
+    src = Path("research/archive_audits/core_satellite_etf_audit.py").read_text(encoding="utf-8")
     assert "ensure_parquet_max" in src
     code = "\n".join(l for l in src.splitlines() if not l.strip().startswith("#"))
     assert "holdout/" not in code.replace("绝不读取 holdout/", "").replace("没有打开 `holdout/`", "")

@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
-import ctypes
 import json
 import os
 import tempfile
 import threading
+import time
 import warnings
 from pathlib import Path
-from ctypes import wintypes
+
+from quant_system.io_utils import FileLock
+from quant_system.secrets_store import SecretStoreError, _dpapi
 
 CALLBACK_URL = "https://127.0.0.1"
 STORE_PREFIX = b"QAX1"
@@ -22,56 +24,10 @@ class SchwabOAuthError(RuntimeError):
     pass
 
 
-class _DataBlob(ctypes.Structure):
-    _fields_ = [
-        ("cbData", wintypes.DWORD),
-        ("pbData", ctypes.POINTER(ctypes.c_ubyte)),
-    ]
-
-
 _CLIENT = None
 _CLIENT_STORE_MTIME_NS: int | None = None
 _CLIENT_LOCK = threading.RLock()
 _STORE_LOCK = threading.RLock()
-
-
-def _dpapi(data: bytes, protect: bool) -> bytes:
-    if os.name != "nt":
-        raise SchwabOAuthError("嘉信凭据加密存储仅支持 Windows")
-    source_buffer = ctypes.create_string_buffer(data)
-    source = _DataBlob(len(data), ctypes.cast(source_buffer, ctypes.POINTER(ctypes.c_ubyte)))
-    output = _DataBlob()
-    crypt32 = ctypes.WinDLL("crypt32", use_last_error=True)
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    function = crypt32.CryptProtectData if protect else crypt32.CryptUnprotectData
-    if protect:
-        function.argtypes = [
-            ctypes.POINTER(_DataBlob), wintypes.LPCWSTR, ctypes.POINTER(_DataBlob),
-            ctypes.c_void_p, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(_DataBlob),
-        ]
-    else:
-        function.argtypes = [
-            ctypes.POINTER(_DataBlob), ctypes.c_void_p,
-            ctypes.POINTER(_DataBlob), ctypes.c_void_p, ctypes.c_void_p,
-            wintypes.DWORD, ctypes.POINTER(_DataBlob),
-        ]
-    function.restype = wintypes.BOOL
-    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
-    kernel32.LocalFree.restype = ctypes.c_void_p
-    flags = 0x1  # 禁止系统弹出加密界面
-    if protect:
-        ok = function(ctypes.byref(source), None, None, None, None, flags, ctypes.byref(output))
-    else:
-        ok = function(
-            ctypes.byref(source), None, None, None, None,
-            flags, ctypes.byref(output),
-        )
-    if not ok:
-        raise SchwabOAuthError(f"Windows 凭据保护失败，系统错误码 {ctypes.get_last_error()}")
-    try:
-        return ctypes.string_at(output.pbData, output.cbData)
-    finally:
-        kernel32.LocalFree(ctypes.cast(output.pbData, ctypes.c_void_p))
 
 
 def _read_store(path: Path | None = None) -> dict:
@@ -86,7 +42,7 @@ def _read_store(path: Path | None = None) -> dict:
         raise SchwabOAuthError("本机嘉信凭据文件格式无效")
     try:
         value = json.loads(_dpapi(encrypted[len(STORE_PREFIX):], protect=False))
-    except (UnicodeDecodeError, json.JSONDecodeError, SchwabOAuthError):
+    except (UnicodeDecodeError, json.JSONDecodeError, SecretStoreError, SchwabOAuthError):
         raise SchwabOAuthError("无法解密本机嘉信凭据；请重新连接嘉信") from None
     if not isinstance(value, dict):
         raise SchwabOAuthError("本机嘉信凭据格式无效")
@@ -96,24 +52,46 @@ def _read_store(path: Path | None = None) -> dict:
 def _write_store(value: dict, path: Path | None = None) -> None:
     target = STORE_PATH if path is None else Path(path)
     directory = STORE_DIR if path is None else target.parent
-    try:
-        directory.mkdir(parents=True, exist_ok=True)
-        payload = json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-        encrypted = STORE_PREFIX + _dpapi(payload, protect=True)
-        with tempfile.NamedTemporaryFile(dir=directory, prefix="schwab-", suffix=".tmp", delete=False) as handle:
-            temporary = Path(handle.name)
-            handle.write(encrypted)
-        os.replace(temporary, target)
-    except OSError:
+    temporary: Path | None = None
+    with FileLock(target.with_suffix(".lock")):
         try:
-            temporary.unlink(missing_ok=True)
-        except (OSError, UnboundLocalError):
-            pass
-        raise SchwabOAuthError("无法安全保存本机嘉信凭据") from None
+            directory.mkdir(parents=True, exist_ok=True)
+            payload = json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            encrypted = STORE_PREFIX + _dpapi(payload, protect=True)
+            with tempfile.NamedTemporaryFile(dir=directory, prefix="schwab-", suffix=".tmp", delete=False) as handle:
+                temporary = Path(handle.name)
+                handle.write(encrypted)
+                handle.flush()
+                os.fsync(handle.fileno())
+            last_err: OSError | None = None
+            for attempt in range(5):
+                try:
+                    os.replace(temporary, target)
+                    temporary = None
+                    break
+                except PermissionError as err:
+                    last_err = err
+                    if attempt < 4:
+                        time.sleep(0.015 * (attempt + 1))
+                except OSError as err:
+                    last_err = err
+                    break
+            if last_err is not None and temporary is not None:
+                raise last_err
+        except (OSError, SecretStoreError):
+            if temporary is not None:
+                try:
+                    temporary.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            raise SchwabOAuthError("无法安全保存本机嘉信凭据") from None
 
 
 def has_app_credentials() -> bool:
-    value = _read_store()
+    try:
+        value = _read_store()
+    except SchwabOAuthError:
+        return False
     return bool(value.get("client_id") and value.get("client_secret"))
 
 

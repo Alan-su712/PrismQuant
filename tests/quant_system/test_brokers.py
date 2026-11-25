@@ -135,7 +135,7 @@ def test_schwab_client_and_live_broker_guards(tmp_path: Path):
     lb.sync()
     assert len(raw.order_queries) == 1
     assert raw.order_queries[0][0] is not None and raw.order_queries[0][1] is not None
-    assert (raw.order_queries[0][1] - raw.order_queries[0][0]) == timedelta(days=1)
+    assert (raw.order_queries[0][1] - raw.order_queries[0][0]) == timedelta(days=60, minutes=5)
 
     # 模拟下单后即刻成交：账户持仓更新为 0.5 股 SPY
     def _place_and_fill(account_hash, order_spec):

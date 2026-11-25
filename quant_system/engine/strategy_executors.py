@@ -1,0 +1,866 @@
+"""波段与高弹性 Alpha 策略执行器（从 TradingRunner 解耦的意图生成模块）。"""
+
+from __future__ import annotations
+
+import inspect
+import logging
+import math
+from datetime import datetime, timedelta
+from typing import TYPE_CHECKING, Callable
+
+from quant_system.broker.base import Quote
+from quant_system.calendar import ET, is_crypto_symbol
+from quant_system.data.bars import Bar, filter_closed_daily_bars
+from quant_system.io_utils import atomic_write_json
+from quant_system.options.live_vol_signal import (
+    LiveVolMonitor,
+    compute_vol_signal,
+    vol_signal_to_dict,
+)
+from quant_system.risk.gate import OrderIntent
+from quant_system.strategy import alpha_stock_swing as alpha_stock_swing_mod
+from quant_system.strategy.alpha_ml_scorer import (
+    fit_causal_ridge_from_bars,
+    predict_ml_score_bonus,
+)
+from quant_system.strategy.alpha_stock_swing import (
+    ALPHA_BENCHMARK_SYMBOL,
+    AlphaParams,
+    IntradayMicrostructure,
+    compute_intraday_microstructure,
+    compute_normalized_slot_weights,
+    compute_stock_snapshot,
+    compute_stop_levels,
+    evaluate_market_regime,
+    evaluate_position_exit,
+    rank_alpha_candidates,
+)
+from quant_system.strategy.registry import STRATEGY_REGISTRY
+
+if TYPE_CHECKING:
+    from quant_system.engine.runner import TradingRunner
+
+logger = logging.getLogger(__name__)
+
+
+def fallback_calm_bull_multiplier(
+    regime,
+    *,
+    vix_level: float | None = None,
+    vix_term_ratio: float | None = None,
+    allow_margin: bool = False,
+    params: AlphaParams | None = None,
+) -> float:
+    """V3 顺风加速倍数回退实现（与 alpha_stock_swing.compute_calm_bull_multiplier 同契约）。"""
+    vr = (
+        float(vix_term_ratio)
+        if (vix_term_ratio is not None and math.isfinite(float(vix_term_ratio)) and float(vix_term_ratio) > 0.0)
+        else 0.92
+    )
+    vx = (
+        float(vix_level)
+        if (vix_level is not None and math.isfinite(float(vix_level)) and float(vix_level) > 0.0)
+        else 20.0
+    )
+    back_th = float(getattr(params, "vix_backwardation_th", 1.06)) if params is not None else 1.06
+    back_mult = float(getattr(params, "vix_backwardation_mult", 0.78)) if params is not None else 0.78
+    if vr >= back_th:
+        return round(back_mult, 4)
+    sma200 = float(getattr(regime, "sma200", 0.0))
+    above_200 = (sma200 <= 0.0) or (float(regime.bench_price) >= sma200)
+    calm_lev = float(getattr(params, "calm_bull_leverage", 1.35)) if params is not None else 1.35
+    vix_max = float(getattr(params, "calm_bull_vix_max", 22.0)) if params is not None else 22.0
+    vr_max = float(getattr(params, "calm_bull_vr_max", 0.96)) if params is not None else 0.96
+    if (
+        allow_margin
+        and calm_lev > 1.0
+        and regime.state == "BULL_OFFENSE"
+        and above_200
+        and vx <= vix_max
+        and vr < vr_max
+    ):
+        return round(calm_lev, 4)
+    return 1.0
+
+
+def execute_alpha_swing_intents(
+    runner: TradingRunner,
+    now: datetime,
+    quotes: dict[str, Quote],
+    positions: dict,
+    open_orders: list,
+    cash: float,
+    stopped_out: set[str],
+    llm_lights: dict[str, str],
+    llm_fresh: bool = True,
+    *,
+    slot_weights_fn: Callable = compute_normalized_slot_weights,
+) -> tuple[list[tuple[OrderIntent, bool]], list[tuple[float, OrderIntent]], dict[str, dict]]:
+    """高弹性美股 20 股波段择时 V2/V3/V4.5 主逻辑。"""
+    s = runner.settings
+    params = AlphaParams(max_positions=s.max_positions)
+    et_now = now.astimezone(ET)
+    today_et = et_now.strftime("%Y-%m-%d")
+
+    spec = STRATEGY_REGISTRY.get(s.strategy_mode)
+    history_days = spec.history_days if spec and spec.history_days > 0 else 760
+    bench_sym = "BTCUSDT" if any(is_crypto_symbol(sym) for sym in s.universe) else ALPHA_BENCHMARK_SYMBOL
+    all_syms = list(dict.fromkeys((*s.universe, bench_sym)))
+    bars_map = runner._load_daily_bars_cached(all_syms, now, today_et, history_days)
+
+    # V2.1 波动率与期权期限结构风控盾牌
+    if runner._vol_monitor is None:
+        runner._vol_monitor = LiveVolMonitor(allow_network=(type(runner.market).__name__ == "SchwabClient"))
+    vol_sig = compute_vol_signal(None, None, None, as_of=today_et, source="default")
+    try:
+        vol_sig = runner._vol_monitor.get_signal(now)
+    except Exception:  # noqa: BLE001
+        pass
+    runner._last_vol_signal = vol_signal_to_dict(vol_sig)
+    eff_vix_ratio = float(vol_sig.term_ratio) if (vol_sig.term_ratio and vol_sig.term_ratio > 0) else 0.92
+
+    # V2.2 每日一次严格因果 Walk-Forward Ridge ML 拟合（仅使用 t + 10 < N 历史样本）
+    if runner._ml_model_day != today_et and bars_map.get(bench_sym):
+        runner._ml_model_day = today_et
+        try:
+            vix_hist_map = runner._vol_monitor.vix_ratio_by_day(today_et)
+        except Exception:  # noqa: BLE001
+            vix_hist_map = {}
+        try:
+            runner._ml_model = fit_causal_ridge_from_bars(
+                bars_map,
+                s.universe,
+                bench_symbol=bench_sym,
+                vix_ratio_by_day=vix_hist_map,
+                as_of=now,
+            )
+        except Exception:  # noqa: BLE001
+            runner._ml_model = None
+        if runner._ml_model is not None:
+            runner._last_ml_info = {
+                "mode": "shadow",
+                "fitted": bool(runner._ml_model.fitted),
+                "n_samples": int(runner._ml_model.n_samples),
+                "as_of_day": runner._ml_model.as_of_day,
+                "train_ic": float(runner._ml_model.train_ic),
+            }
+        else:
+            runner._last_ml_info = {
+                "mode": "shadow",
+                "fitted": False,
+                "n_samples": 0,
+                "as_of_day": today_et,
+                "train_ic": 0.0,
+            }
+
+    # 读取并更新持仓最高价水位线与日内开盘/高点
+    state = runner._read_alpha_state()
+    pos_meta: dict[str, dict] = dict(state.get("positions") or {})
+    day_meta: dict[str, dict] = dict(state.get("intraday") or {})
+    if state.get("day") != today_et:
+        day_meta = {}
+    for sym in s.universe:
+        q = quotes.get(sym)
+        if q is None or q.mid <= 0:
+            continue
+        rec = day_meta.get(sym)
+        if rec is None:
+            day_meta[sym] = {"open": q.mid, "high": q.mid}
+        else:
+            rec["high"] = max(float(rec.get("high") or q.mid), q.mid)
+
+    bench_q = quotes.get(bench_sym)
+    regime_kwargs: dict = {
+        "live_price": bench_q.mid if (bench_q and bench_q.mid > 0) else None,
+        "params": params,
+    }
+    if "vix_level" in inspect.signature(evaluate_market_regime).parameters:
+        regime_kwargs["vix_level"] = vol_sig.vix
+    regime = evaluate_market_regime(
+        bars_map.get(bench_sym) or [],
+        **regime_kwargs,
+    )
+
+    # V3 模拟盘专属顺风 1.35x 加速 / 期限倒挂 0.78x 防卫（实盘永久锁死 allow_margin=False）
+    allow_margin = (
+        runner.mode == "paper"
+        and s.mode == "paper"
+        and bool(getattr(s, "paper_calm_bull_margin_enabled", False))
+    )
+    mult_fn = getattr(alpha_stock_swing_mod, "compute_calm_bull_multiplier", fallback_calm_bull_multiplier)
+    target_gross_mult = float(
+        mult_fn(
+            regime,
+            vix_level=vol_sig.vix,
+            vix_term_ratio=vol_sig.term_ratio,
+            allow_margin=allow_margin,
+            params=params,
+        )
+    )
+    max_cfg_lev = max(1.0, float(getattr(s, "paper_max_gross_leverage", 1.0)))
+
+    # V4.5 实验数学流形 & 自进化基因舱（在线因果遥测、尾部传染顺风阻尼与 WDRO/CSEvo 权重；异常自动回退 V3）
+    exp_mode = str(getattr(params, "experimental_mode", "off"))
+    genome_path = runner.alpha_state_path.parent / "evolved_genome.json"
+    exp_engine = None
+    exp_last_di = -1
+    exp_lcb_by_sym: dict[str, float] = {}
+    if exp_mode != "off":
+        try:
+            from quant_system.experimental.quantum_lab_pipeline import ExperimentalV45Engine
+
+            cache_key = (
+                today_et,
+                exp_mode,
+                str(genome_path),
+                round(float(vol_sig.vix), 2) if vol_sig.vix is not None else None,
+                round(float(vol_sig.term_ratio), 3) if vol_sig.term_ratio is not None else None,
+                tuple((sym, len(bars_map.get(sym) or [])) for sym in all_syms),
+            )
+            if runner._exp_engine is None or runner._exp_cache_key != cache_key:
+                eng = ExperimentalV45Engine(experimental_mode=exp_mode)
+                tel = eng.compute_live_telemetry(
+                    bars_map,
+                    bench_symbol=bench_sym,
+                    vix_level=vol_sig.vix,
+                    vix_term_ratio=vol_sig.term_ratio,
+                    state_path=genome_path,
+                )
+                runner._exp_engine = eng
+                runner._exp_cache_key = cache_key
+                runner._last_experimental_v45 = tel
+            exp_engine = runner._exp_engine
+            if exp_engine is not None and exp_engine.feature_bank is not None:
+                exp_last_di = int(exp_engine.feature_bank.get("T", 0)) - 1
+                if exp_last_di >= 0:
+                    target_gross_mult = float(
+                        exp_engine.modulate_leverage_multiplier(
+                            target_gross_mult,
+                            di=exp_last_di,
+                            reg_state=regime.state,
+                        )
+                    )
+        except Exception as exp_err:  # noqa: BLE001
+            logger.warning("V4.5 实验自进化引擎异常，已自动安全回退至 V3 规则：%s", exp_err)
+            exp_engine = None
+            exp_last_di = -1
+
+    if allow_margin and target_gross_mult > max_cfg_lev:
+        target_gross_mult = max_cfg_lev
+    if not allow_margin and target_gross_mult > 1.0:
+        target_gross_mult = 1.0
+    if hasattr(runner.broker, "set_max_gross_leverage"):
+        runner.broker.set_max_gross_leverage(max(1.0, target_gross_mult) if allow_margin else 1.0)
+
+    snapshots = {}
+    ml_meta_by_sym: dict[str, tuple[float, float]] = {}
+    for sym in s.universe:
+        q = quotes.get(sym)
+        live_px = q.mid if (q and q.mid > 0) else None
+        intra_open = (day_meta.get(sym) or {}).get("open")
+        base_snap = compute_stock_snapshot(
+            sym,
+            bars_map.get(sym) or [],
+            regime,
+            live_price=live_px,
+            intraday_open=intra_open,
+            params=params,
+        )
+        if base_snap is None:
+            continue
+        ml_pred, ml_shadow_bonus = 0.0, 0.0
+        if runner._ml_model is not None and runner._ml_model.fitted:
+            ml_pred, ml_shadow_bonus = predict_ml_score_bonus(
+                runner._ml_model,
+                base_snap,
+                regime,
+                vix_term_ratio=eff_vix_ratio,
+            )
+        snapshots[sym] = base_snap
+        ml_meta_by_sym[sym] = (ml_pred, ml_shadow_bonus)
+
+    base_snapshots = dict(snapshots)
+    if exp_engine is not None and exp_last_di >= 0 and snapshots:
+        try:
+            adj_snaps, exp_lcb_by_sym = exp_engine.score_snapshots_online(
+                snapshots,
+                di=exp_last_di,
+            )
+            snapshots = adj_snaps
+        except Exception as exp_err:  # noqa: BLE001
+            logger.warning("V4.5 在线评分调制异常，回退 V3 基础分：%s", exp_err)
+            exp_engine = None
+            snapshots = base_snapshots
+
+    held = {sym: p for sym, p in positions.items() if p.quantity > 1e-6}
+    open_sell = {o.symbol for o in open_orders if o.side == "SELL"}
+    open_buy = {o.symbol for o in open_orders if o.side == "BUY"}
+
+    # 仅清理既未持仓也无未成交买单的旧水位线
+    for old_sym in list(pos_meta.keys()):
+        if old_sym not in held and old_sym not in open_buy:
+            pos_meta.pop(old_sym, None)
+    for sym, pos in held.items():
+        q = quotes.get(sym)
+        cur_px = q.mid if (q and q.mid > 0) else pos.avg_price
+        meta = pos_meta.get(sym)
+        if meta is None:
+            meta = {
+                "high_water_mark": max(pos.avg_price, cur_px),
+                "entry_mode": "TREND_LEADER",
+                "entry_day": today_et,
+            }
+            pos_meta[sym] = meta
+        else:
+            meta["high_water_mark"] = max(float(meta.get("high_water_mark") or pos.avg_price), pos.avg_price, cur_px)
+
+    cands_prelim = rank_alpha_candidates(
+        snapshots, held_symbols=set(held) | open_buy, stopped_out=stopped_out, llm_lights=llm_lights
+    )
+    # V2.3 轻量级 1 分钟盘中微结构分析（仅聚焦持仓 + 前 5 候选，最多 8 只，失败绝不阻断主循环）
+    micro_map: dict[str, IntradayMicrostructure] = {}
+    if hasattr(runner.market, "minute_bars"):
+        focus_syms = list(dict.fromkeys([*held.keys(), *[c.symbol for c in cands_prelim[:5]]]))[:8]
+        session_open_dt = datetime(et_now.year, et_now.month, et_now.day, 9, 30, tzinfo=ET)
+        for sym in focus_syms:
+            try:
+                existing_today = [
+                    b for b in runner.bar_store.closed_bars(sym, now)
+                    if b.timestamp.astimezone(ET).date() == et_now.date()
+                ]
+                m_start = (now - timedelta(minutes=15)) if len(existing_today) >= 5 else session_open_dt
+                if m_start > now:
+                    m_start = now - timedelta(minutes=15)
+                mbars = runner.market.minute_bars(sym, m_start, now)
+                if mbars:
+                    runner.bar_store.update(sym, mbars, now)
+                closed_m = runner.bar_store.closed_bars(sym, now)
+                q = quotes.get(sym)
+                live_px = q.mid if (q and q.mid > 0) else None
+                micro = compute_intraday_microstructure(closed_m, live_px)
+                if micro is not None:
+                    micro_map[sym] = micro
+            except Exception:  # noqa: BLE001
+                continue
+
+    exits: list[tuple[OrderIntent, bool]] = []
+    entries: list[tuple[float, OrderIntent]] = []
+    signals: dict[str, dict] = {}
+    exiting_syms: set[str] = set()
+
+    # 1. 出场最高优先级（每 60 秒实时检查，绝不受 AI 红灯拦截）
+    for sym, pos in held.items():
+        q = quotes.get(sym)
+        snap = snapshots.get(sym)
+        meta = pos_meta[sym]
+        hwm = float(meta.get("high_water_mark") or pos.avg_price)
+        day_hi = float((day_meta.get(sym) or {}).get("high") or hwm)
+        bid_px = q.bid if (q and q.bid > 0) else (q.mid if q else pos.avg_price)
+        ai_light = llm_lights.get(sym, "green")
+        micro = micro_map.get(sym)
+
+        dec = evaluate_position_exit(
+            entry_price=pos.avg_price,
+            high_water_mark=hwm,
+            intraday_high=day_hi,
+            bid_price=bid_px,
+            snap=snap,
+            entry_mode=str(meta.get("entry_mode") or "TREND_LEADER"),
+            regime=regime,
+            ai_light=ai_light,
+            params=params,
+            micro=micro,
+        )
+        ml_pred, ml_shadow_bonus = ml_meta_by_sym.get(sym, (0.0, 0.0))
+        signals[sym] = {
+            "action": "SELL" if dec.should_exit else "HOLD",
+            "score": snap.score if snap else 50.0,
+            "entry_mode": "HOLDING",
+            "reason": dec.reason if dec.should_exit else (
+                f"持仓追踪（高点 ${hwm:.2f}，止损 ${dec.hard_stop_price:.2f}"
+                + (f"，移动止盈 ${dec.trailing_stop_price:.2f}" if dec.trailing_stop_price else "")
+                + (f"，VWAP ${micro.vwap:.2f}" if micro is not None else "")
+                + "）"
+            ),
+            "stop_price": dec.hard_stop_price,
+            "trailing_stop": dec.trailing_stop_price,
+            "high_water_mark": round(hwm, 2),
+            "regime": regime.state,
+            "ml_bonus": 0.0,
+            "ml_shadow_bonus": ml_shadow_bonus,
+            "ml_pred": ml_pred,
+            "vwap": micro.vwap if micro is not None else None,
+        }
+        if dec.should_exit and sym not in open_sell:
+            exiting_syms.add(sym)
+            exits.append((
+                OrderIntent(symbol=sym, side="SELL", quote=q, desired_quantity=pos.quantity, reason=dec.reason),
+                dec.stopped_out,
+            ))
+            runner.journal.record(
+                "signal", {"symbol": sym, "action": "SELL", "exit_type": dec.exit_type, "reason": dec.reason}, now=now
+            )
+
+    # 2. 为未持仓标的写入实时打分与理由（供看板排序展示）
+    for sym in s.universe:
+        if sym in signals:
+            continue
+        snap = snapshots.get(sym)
+        if snap is None:
+            signals[sym] = {"action": "HOLD", "score": 0.0, "entry_mode": "WATCH", "reason": "日线数据不足", "regime": regime.state}
+            continue
+        ml_pred, ml_shadow_bonus = ml_meta_by_sym.get(sym, (0.0, 0.0))
+        micro = micro_map.get(sym)
+        signals[sym] = {
+            "action": "HOLD",
+            "score": snap.score,
+            "entry_mode": snap.entry_mode,
+            "reason": snap.reason,
+            "regime": regime.state,
+            "ml_bonus": 0.0,
+            "ml_shadow_bonus": ml_shadow_bonus,
+            "ml_pred": ml_pred,
+            "vwap": micro.vwap if micro is not None else None,
+        }
+
+    raw_cash = float(runner.broker.cash())
+    held_mv = sum(
+        p.quantity * (quotes[sym].mid if sym in quotes and quotes[sym].mid > 0 else p.avg_price)
+        for sym, p in held.items()
+    )
+    equity = raw_cash + held_mv
+    open_buy_notional = sum(
+        float(o.quantity) * float(o.limit_price)
+        for o in open_orders
+        if o.side == "BUY"
+    )
+
+    # 2.5 自动降杠杆减仓（DELEVERAGE_TRIM）
+    pending_exit = bool(exiting_syms) or bool(open_sell)
+    if equity > 0.0 and held_mv > equity * target_gross_mult * 1.03:
+        target_mv = equity * target_gross_mult
+        trimmable = {
+            sym: pos for sym, pos in held.items()
+            if sym not in exiting_syms and sym not in open_sell
+        }
+        trimmable_mv = sum(
+            pos.quantity * (quotes[sym].mid if sym in quotes and quotes[sym].mid > 0 else pos.avg_price)
+            for sym, pos in trimmable.items()
+        )
+        if trimmable and trimmable_mv > target_mv * 1.03:
+            trim_frac = min(0.95, max(0.0, (trimmable_mv - target_mv) / trimmable_mv))
+            for sym, pos in trimmable.items():
+                q_t = quotes.get(sym)
+                trim_qty = round(pos.quantity * trim_frac, s.qty_decimals)
+                mark_px = (
+                    q_t.bid
+                    if (q_t and q_t.bid > 0)
+                    else (q_t.mid if (q_t and q_t.mid > 0) else pos.avg_price)
+                )
+                if trim_qty <= 0 or trim_qty * mark_px < s.min_order_notional_usd:
+                    continue
+                trim_reason = (
+                    f"自动降杠杆减仓：当前总仓位 {held_mv / equity:.2f}× > 目标 {target_gross_mult:.2f}×，减仓 {trim_frac:.0%}"
+                )
+                exits.append((
+                    OrderIntent(
+                        symbol=sym,
+                        side="SELL",
+                        quote=q_t,
+                        desired_quantity=trim_qty,
+                        sell_quantity=trim_qty,
+                        reason=trim_reason,
+                    ),
+                    False,
+                ))
+                if sym in signals:
+                    signals[sym]["action"] = "SELL"
+                    signals[sym]["reason"] = trim_reason
+                pending_exit = True
+                runner.journal.record(
+                    "signal",
+                    {
+                        "symbol": sym,
+                        "action": "SELL",
+                        "exit_type": "DELEVERAGE_TRIM",
+                        "trim_frac": round(trim_frac, 4),
+                        "target_gross_mult": target_gross_mult,
+                        "reason": trim_reason,
+                    },
+                    now=now,
+                )
+
+    # 3. 强弱轮动换仓
+    ranked_all = sorted(snapshots.values(), key=lambda x: (-x.score, x.symbol))
+    rank_of = {item.symbol: i + 1 for i, item in enumerate(ranked_all)}
+    rot_cutoff = max(params.rotate_rank_cutoff, int(round(len(ranked_all) * params.rotate_rank_pct)))
+    cands = cands_prelim
+    if (
+        not pending_exit
+        and regime.state != "BEAR_CRASH"
+        and regime.max_positions > 0
+        and len(held) >= regime.max_positions
+        and cands
+        and (not s.llm_required or llm_fresh)
+    ):
+        top_cand = cands[0]
+        weakest_sym = None
+        weakest_score = 999.0
+        for sym, pos in held.items():
+            meta = pos_meta[sym]
+            entry_day = str(meta.get("entry_day") or today_et)
+            try:
+                days_held = (et_now.date() - datetime.fromisoformat(entry_day).date()).days
+            except ValueError:
+                days_held = 0
+            snap_h = snapshots.get(sym)
+            sc_h = snap_h.score if snap_h else 50.0
+            if days_held >= params.min_hold_days_for_rotate and rank_of.get(sym, 99) > rot_cutoff:
+                if sc_h < weakest_score:
+                    weakest_score = sc_h
+                    weakest_sym = sym
+        if weakest_sym is not None and (top_cand.score - weakest_score) >= params.rotate_min_score_gap:
+            q_w = quotes.get(weakest_sym)
+            reason_rot = f"强弱轮动换仓：得分 {weakest_score:.0f} 落后新龙头 {top_cand.symbol}({top_cand.score:.0f})"
+            exits.append((
+                OrderIntent(symbol=weakest_sym, side="SELL", quote=q_w, desired_quantity=held[weakest_sym].quantity, reason=reason_rot),
+                False,
+            ))
+            signals[weakest_sym]["action"] = "SELL"
+            signals[weakest_sym]["reason"] = reason_rot
+            pending_exit = True
+            runner.journal.record(
+                "signal", {"symbol": weakest_sym, "action": "SELL", "exit_type": "ROTATE_OUT", "reason": reason_rot}, now=now
+            )
+
+    # 4. 入场狙击
+    slots_used = len(held) + len(open_buy - set(held))
+    open_slots = max(0, regime.max_positions - slots_used)
+    if not pending_exit and open_slots > 0 and cands and (not s.llm_required or llm_fresh):
+        held_ratio = held_mv / max(equity, 1.0)
+        buyable_cands = []
+        for cand in cands:
+            if len(buyable_cands) >= open_slots:
+                break
+            sym = cand.symbol
+            light = llm_lights.get(sym, "missing")
+            if s.llm_required and light not in {"green", "yellow"}:
+                continue
+            q = quotes.get(sym)
+            if q is None or q.ask <= 0:
+                continue
+            micro_c = micro_map.get(sym)
+            if cand.entry_mode == "DIP_REVERSAL" and micro_c is not None:
+                if q.ask < micro_c.vwap * 0.995 and micro_c.bounce_from_low < 0.005:
+                    signals[sym]["reason"] = str(signals[sym].get("reason") or "") + "｜盘中仍破VWAP待企稳"
+                    continue
+            buyable_cands.append(cand)
+
+        norm_weights: dict[str, float] = {}
+        if exp_engine is not None and exp_last_di >= 0 and buyable_cands:
+            try:
+                norm_weights = exp_engine.allocate_for_candidates(
+                    buyable_cands,
+                    base_snapshots=base_snapshots,
+                    adjusted_snapshots=snapshots,
+                    regime=regime,
+                    held_weight_ratio=held_ratio,
+                    vol_size_mult=target_gross_mult,
+                    params=params,
+                    di=exp_last_di,
+                    lcb_by_sym=exp_lcb_by_sym,
+                )
+            except Exception as exp_err:  # noqa: BLE001
+                logger.warning("V4.5 WDRO/CSEvo 配权异常，回退 V3 规则配权：%s", exp_err)
+                norm_weights = {}
+        if not norm_weights:
+            norm_weights = slot_weights_fn(
+                buyable_cands,
+                regime=regime,
+                held_weight_ratio=held_ratio,
+                vol_size_mult=target_gross_mult,
+                params=params,
+            )
+        use_margin_bp = bool(allow_margin and target_gross_mult > 1.0 + 1e-9)
+        rem_bp = (
+            max(0.0, equity * target_gross_mult - held_mv - open_buy_notional)
+            if use_margin_bp
+            else max(0.0, float(cash))
+        )
+        base_eq = equity if equity > 0 else s.capital_usd
+        for cand in buyable_cands:
+            sym = cand.symbol
+            slot_w = norm_weights.get(sym, 0.0)
+            if slot_w <= 0.0:
+                continue
+            light = llm_lights.get(sym, "missing")
+            q = quotes[sym]
+            micro_c = micro_map.get(sym)
+            size_mult = 0.5 if light == "yellow" else 1.0
+            if use_margin_bp:
+                margin_eq = max(equity, s.capital_usd)
+                cap = margin_eq * s.max_position_pct * max(1.0, target_gross_mult) * size_mult
+                eff_max_order = max(
+                    s.max_order_notional_usd,
+                    margin_eq * s.max_position_pct * max(1.0, target_gross_mult),
+                )
+            else:
+                cap = base_eq * s.max_position_pct * size_mult
+                eff_max_order = s.max_order_notional_usd
+            desired = min(equity * slot_w * size_mult, cap, eff_max_order, rem_bp)
+            desired = math.floor(desired * 100 + 1e-9) / 100
+            if desired < s.min_order_notional_usd:
+                continue
+            rem_bp -= desired
+            mode_cn = "抄底反转" if cand.entry_mode == "DIP_REVERSAL" else "强势龙头"
+            buy_reason = f"[{mode_cn} {cand.score:.0f}分｜权重{slot_w:.0%}] {cand.reason}"
+            sym_bars = bars_map.get(sym) or []
+            ref_px = float(sym_bars[-1].close) if (sym_bars and float(sym_bars[-1].close) > 0) else None
+            entries.append((
+                cand.score,
+                OrderIntent(
+                    symbol=sym,
+                    side="BUY",
+                    quote=q,
+                    desired_notional=desired,
+                    reason=buy_reason,
+                    reference_price=ref_px,
+                ),
+            ))
+            hard_st, _ = compute_stop_levels(q.ask, q.ask, cand.atr14, params=params)
+            ml_pred, ml_shadow_bonus = ml_meta_by_sym.get(sym, (0.0, 0.0))
+            signals[sym] = {
+                "action": "BUY",
+                "score": cand.score,
+                "entry_mode": cand.entry_mode,
+                "reason": buy_reason,
+                "stop_price": hard_st,
+                "trailing_stop": None,
+                "regime": regime.state,
+                "ml_bonus": 0.0,
+                "ml_shadow_bonus": ml_shadow_bonus,
+                "ml_pred": ml_pred,
+                "target_weight": slot_w,
+                "vwap": micro_c.vwap if micro_c is not None else None,
+            }
+            pos_meta[sym] = {
+                "high_water_mark": q.ask,
+                "entry_mode": cand.entry_mode,
+                "entry_day": today_et,
+            }
+            runner.journal.record(
+                "signal", {"symbol": sym, "action": "BUY", "mode": cand.entry_mode, "score": cand.score, "reason": buy_reason}, now=now
+            )
+
+    calm_bull_turbo = {
+        "enabled": allow_margin,
+        "target_gross_mult": target_gross_mult,
+        "actual_gross_ratio": round(held_mv / max(equity, 1.0), 4),
+        "vix": vol_sig.vix,
+        "term_ratio": vol_sig.term_ratio,
+        "margin_borrowed_usd": round(max(0.0, -raw_cash), 2),
+        "margin_interest_paid": (
+            round(runner.broker.margin_interest_paid(), 2)
+            if hasattr(runner.broker, "margin_interest_paid")
+            else 0.0
+        ),
+        "label": (
+            "1.35× 顺风加速"
+            if target_gross_mult > 1.01
+            else ("0.78× 期限防卫" if target_gross_mult < 0.99 else "1.00× 标准满仓")
+        ),
+    }
+    runner._last_calm_bull_turbo = calm_bull_turbo
+
+    try:
+        atomic_write_json(
+            runner.alpha_state_path,
+            {
+                "day": today_et,
+                "regime": regime.state,
+                "regime_reason": regime.reason,
+                "positions": pos_meta,
+                "intraday": day_meta,
+                "vol_signal": runner._last_vol_signal,
+                "ml_model": runner._last_ml_info,
+                "calm_bull_turbo": calm_bull_turbo,
+                "experimental_v45": runner._last_experimental_v45 or None,
+                "updated_at": now.isoformat(),
+            },
+        )
+    except OSError as err:
+        logger.warning("写入 alpha_state 失败：%s", err)
+    return exits, entries, signals
+
+
+def compute_swing_targets(runner: TradingRunner, now: datetime, today_et: str, held: dict) -> dict[str, float]:
+    """今日目标权重；日线每个标的每个美东日最多拉取一次。"""
+    s = runner.settings
+    if s.strategy_mode == "core_index":
+        n = len(s.universe)
+        return {sym: 1.0 / n for sym in s.universe} if n > 0 else {}
+    if runner._cache_day != today_et:
+        runner._daily_bars_cache.clear()
+        runner._target_cache.clear()
+        runner._cache_day = today_et
+    if today_et in runner._target_cache:
+        return runner._target_cache[today_et]
+    spec = STRATEGY_REGISTRY.get(s.strategy_mode)
+    history_days = spec.history_days if spec and spec.history_days > 0 else 430
+    bars_by_symbol: dict[str, list[Bar]] = {}
+    for sym in s.universe:
+        key = (sym, today_et)
+        if key not in runner._daily_bars_cache:
+            raw = runner.market.daily_bars(sym, now - timedelta(days=history_days), now)
+            closed = filter_closed_daily_bars(raw, now, is_crypto=is_crypto_symbol(sym))
+            if closed:
+                runner._daily_bars_cache[key] = closed
+        bars_by_symbol[sym] = runner._daily_bars_cache.get(key, [])
+    if spec is None or spec.target_fn is None:
+        return {}
+    weights = spec.target_fn(bars_by_symbol, list(held))
+    if weights:
+        runner._target_cache[today_et] = weights
+    return weights
+
+
+def execute_swing_intents(
+    runner: TradingRunner,
+    now: datetime,
+    quotes: dict[str, Quote],
+    positions: dict,
+    open_orders: list,
+    cash: float,
+    stopped_out: set[str],
+    llm_lights: dict[str, str],
+    llm_fresh: bool = True,
+) -> tuple[list[tuple[OrderIntent, bool]], list[tuple[float, OrderIntent]], dict[str, dict]]:
+    """双速引擎：快层每 60 秒盯盘止损；慢层按月用已收盘日线调仓（支持差额补仓与剩余现金递减）。"""
+    s = runner.settings
+    exits: list[tuple[OrderIntent, bool]] = []
+    entries: list[tuple[float, OrderIntent]] = []
+    signals: dict[str, dict] = {}
+    et_now = now.astimezone(ET)
+    today_et = et_now.strftime("%Y-%m-%d")
+    current_ym = et_now.strftime("%Y-%m")
+    held = {sym: p for sym, p in positions.items() if p.quantity > 1e-6}
+    open_sell = {o.symbol for o in open_orders if o.side == "SELL"}
+    open_buy = {o.symbol for o in open_orders if o.side == "BUY"}
+
+    # 快层：盘中硬止损（不受 LLM 状态影响）
+    stop_syms: set[str] = set()
+    for sym, pos in held.items():
+        if sym == s.defensive_symbol or sym in open_sell:
+            continue
+        q = quotes.get(sym)
+        if q is None or q.bid <= 0 or pos.avg_price <= 0:
+            continue
+        ret = (q.bid - pos.avg_price) / pos.avg_price
+        if ret <= -s.intraday_stop_loss_pct:
+            reason = f"盘中硬止损触发 ({ret:.2%})"
+            stop_syms.add(sym)
+            exits.append((
+                OrderIntent(symbol=sym, side="SELL", quote=q, desired_quantity=pos.quantity, reason=reason),
+                True,
+            ))
+            signals[sym] = {"action": "SELL", "reason": reason}
+            runner.journal.record("signal", {"symbol": sym, "action": "SELL", "reason": reason}, now=now)
+
+    # 慢层：每个美东月只调仓一次，调仓完成前每个周期继续推进
+    if runner._read_swing_state().get("last_rebalance_ym") == current_ym:
+        return exits, entries, signals
+    target = runner._swing_targets(now, today_et, held)
+    if not target:
+        signals["_swing"] = {"action": "HOLD", "reason": "日线数据不足，本次不调仓"}
+        return exits, entries, signals
+
+    non_target = [sym for sym in held if sym not in target and sym not in stop_syms]
+    for sym in non_target:
+        if sym in open_sell:
+            continue
+        q = quotes.get(sym)
+        exits.append((
+            OrderIntent(symbol=sym, side="SELL", quote=q, desired_quantity=held[sym].quantity, reason="月度调仓轮出"),
+            False,
+        ))
+        signals[sym] = {"action": "SELL", "reason": "月度调仓轮出"}
+    pending_exit = bool(non_target) or bool(open_sell) or bool(stop_syms)
+    if pending_exit:
+        return exits, entries, signals
+
+    def blocked(sym: str) -> bool:
+        if sym in stopped_out:
+            return True
+        if not s.llm_required:
+            return False
+        return (not llm_fresh) or (llm_lights.get(sym, "missing") not in {"green", "yellow"})
+
+    open_buy_notional = sum(
+        float(o.quantity) * float(o.limit_price)
+        for o in open_orders
+        if str(o.side).upper() == "BUY"
+    )
+    held_mv = sum(
+        p.quantity * (quotes[sym].mid if sym in quotes and quotes[sym].mid > 0 else p.avg_price)
+        for sym, p in held.items()
+    )
+    equity = float(cash) + open_buy_notional + held_mv
+    base_eq = equity if equity > 0 else s.capital_usd
+    rem_cash = max(0.0, float(cash))
+
+    settled = True
+    for sym, weight in sorted(target.items(), key=lambda kv: (-kv[1], kv[0])):
+        is_topup = sym in held
+        if is_topup:
+            pos = held[sym]
+            px = quotes[sym].mid if (sym in quotes and quotes[sym].mid > 0) else pos.avg_price
+            cur_mv = pos.quantity * px
+            cur_weight = cur_mv / equity if equity > 0 else 1.0
+            if (weight - cur_weight) <= 0.05:
+                continue
+        else:
+            cur_mv = 0.0
+
+        if sym in open_buy or blocked(sym):
+            settled = False  # 买单尚未成交，或被红灯/缺失评估/AI 过期/当日止损拦住：本月调仓未完结
+            continue
+
+        light = llm_lights.get(sym, "missing")
+        full_cap = s.strategy_mode == "etf_dual_momentum" and sym == s.defensive_symbol
+        pos_cap = base_eq * (1.0 if full_cap else s.max_position_pct) * (0.5 if light == "yellow" else 1.0)
+        rem_pos_cap = max(0.0, pos_cap - cur_mv) if is_topup else pos_cap
+        target_delta = max(0.0, equity * weight - cur_mv)
+        desired = min(target_delta, rem_pos_cap, s.max_order_notional_usd, rem_cash)
+        desired = math.floor(desired * 100 + 1e-9) / 100
+        if desired < s.min_order_notional_usd:
+            continue  # 差额或可用额度低于最小下单门槛，视为该标的本月已处理
+        rem_cash = max(0.0, rem_cash - desired)
+        settled = False
+        reason = (
+            f"月度调仓补仓 目标权重 {weight:.0%}"
+            if is_topup
+            else f"月度调仓建仓 目标权重 {weight:.0%}"
+        )
+        entries.append((
+            weight,
+            OrderIntent(
+                symbol=sym,
+                side="BUY",
+                quote=quotes.get(sym),
+                desired_notional=desired,
+                reason=reason,
+                allow_topup=is_topup,
+            ),
+        ))
+        signals[sym] = {"action": "BUY", "reason": reason, "strength": weight}
+
+    if settled:
+        try:
+            atomic_write_json(
+                runner.swing_state_path,
+                {"last_rebalance_ym": current_ym, "updated_at": now.isoformat()},
+            )
+        except OSError as err:
+            logger.warning("写入 swing_state 失败：%s", err)
+        runner.journal.record("rebalance", {"month": current_ym, "target": target}, now=now)
+    return exits, entries, signals

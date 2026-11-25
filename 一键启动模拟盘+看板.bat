@@ -1,10 +1,10 @@
 @echo off
 chcp 65001 >nul
 cd /d "%~dp0"
-title AI Quant 2.0 模拟盘
+title PrismQuant V4.5 模拟盘
 
 echo ============================================================
-echo   AI Quant 2.0 一键启动：模拟盘引擎 + 本机监控看板
+echo   PrismQuant (棱镜量化) V4.5 · 一键启动模拟盘与本机看板
 echo ============================================================
 echo 说明：将同时打开【本机监控看板】与【双速模拟盘】两个窗口，
 echo       运行期间请保持两个窗口开启、电脑不要休眠。按 Ctrl+C 可停止模拟盘。
@@ -18,12 +18,12 @@ start "" "http://127.0.0.1:8770/"
 goto START_PAPER
 
 :START_DASH
-echo [1/2] 正在独立窗口启动本机监控看板 (http://127.0.0.1:8770/)...
-start "AI Quant 2.0 Dashboard" "%~dp0打开看板.bat"
+echo [1/2] 正在独立窗口启动 PrismQuant 本机监控看板与操作台 (http://127.0.0.1:8770/)...
+start "PrismQuant V4.5 Dashboard" "%~dp0打开看板.bat"
 ping -n 3 127.0.0.1 >nul
 
 :START_PAPER
-echo [2/2] 正在启动高弹性美股 20 股波段择时模拟盘（$10,000 本金，3 槽狙击，每 60 秒盯盘）...
+echo [2/2] 正在启动 PrismQuant 模拟盘引擎（每 60 秒扫描行情与自进化流形；可在看板右上角「⚙ 操作台设置」切换模型与渠道）...
 echo.
-".venv\Scripts\python.exe" -m quant_system paper --strategy alpha_stock_swing %*
+".venv\Scripts\python.exe" -m prismquant paper --strategy alpha_stock_swing %*
 pause

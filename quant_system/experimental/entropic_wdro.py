@@ -180,6 +180,76 @@ def _project_bounded_simplex_kl(
     return np.clip(w_out, min_w, max_w)
 
 
+def _clip_scalar(val: float, lo: float, hi: float) -> float:
+    if not math.isfinite(val):
+        return 0.0 if lo <= 0.0 <= hi else 0.5 * (lo + hi)
+    return lo if val < lo else (hi if val > hi else val)
+
+
+def _project_bounded_simplex_kl_small(
+    log_u: list[float],
+    budget: float,
+    min_w: float,
+    max_w: float,
+) -> list[float]:
+    """Exact water-filling KL projection onto bounded simplex for small N <= 8."""
+    n = len(log_u)
+    if n == 0 or budget <= 1e-12:
+        return [0.0] * n
+    if n == 1:
+        return [_clip_scalar(budget, min_w, max_w)]
+    if abs(budget - n * min_w) <= 1e-12:
+        return [min_w] * n
+    if abs(budget - n * max_w) <= 1e-12:
+        return [max_w] * n
+
+    m_lu = max(log_u)
+    u = [math.exp(x - m_lu) if (x - m_lu) > -700.0 else 0.0 for x in log_u]
+    state = [0] * n  # 0=free, -1=clamped min_w, +1=clamped max_w
+    rem_b = budget
+
+    for _ in range(n + 2):
+        sum_u = 0.0
+        for i in range(n):
+            if state[i] == 0:
+                sum_u += u[i]
+        if sum_u <= 1e-300:
+            free_cnt = sum(1 for s in state if s == 0)
+            fill = _clip_scalar(rem_b / free_cnt, min_w, max_w) if free_cnt else 0.0
+            return [min_w if state[i] == -1 else (max_w if state[i] == 1 else fill) for i in range(n)]
+
+        c = rem_b / sum_u
+        w_try = [min_w if state[i] == -1 else (max_w if state[i] == 1 else c * u[i]) for i in range(n)]
+        lo_viols = [i for i in range(n) if state[i] == 0 and w_try[i] < min_w - 1e-14]
+        hi_viols = [i for i in range(n) if state[i] == 0 and w_try[i] > max_w + 1e-14]
+        if not lo_viols and not hi_viols:
+            return [_clip_scalar(v, min_w, max_w) for v in w_try]
+
+        tot_clip = 0.0
+        for i in range(n):
+            tot_clip += _clip_scalar(w_try[i], min_w, max_w)
+        if tot_clip > budget:
+            if lo_viols:
+                for i in lo_viols:
+                    state[i] = -1
+                    rem_b -= min_w
+            else:
+                for i in hi_viols:
+                    state[i] = 1
+                    rem_b -= max_w
+        else:
+            if hi_viols:
+                for i in hi_viols:
+                    state[i] = 1
+                    rem_b -= max_w
+            else:
+                for i in lo_viols:
+                    state[i] = -1
+                    rem_b -= min_w
+
+    return [min_w if state[i] == -1 else (max_w if state[i] == 1 else _clip_scalar(rem_b, min_w, max_w)) for i in range(n)]
+
+
 def solve_entropic_wdro_weights(
     scores: np.ndarray,
     lcb_edges: np.ndarray,
@@ -260,11 +330,95 @@ def solve_entropic_wdro_weights(
     C_clean = 0.5 * (C_clean + C_clean.T)
     C_clean = np.clip(C_clean, -1.0, 1.0)
     np.fill_diagonal(C_clean, 1.0)
-    # PSD safety on C_clean
+    # PSD safety on C_clean with unit-diagonal renormalization
     evals, evecs = np.linalg.eigh(C_clean)
     if float(evals[0]) < 1e-6:
-        C_clean = (evecs * np.maximum(evals, 1e-6)[None, :]) @ evecs.T
+        evals_spd = np.maximum(evals, 1e-6)
+        C_clean = (evecs * evals_spd[None, :]) @ evecs.T
+        d_inv = 1.0 / np.sqrt(np.maximum(np.diag(C_clean), 1e-12))
+        C_clean = C_clean * np.outer(d_inv, d_inv)
         C_clean = 0.5 * (C_clean + C_clean.T)
+        np.fill_diagonal(C_clean, 1.0)
+
+    if n <= 8:
+        sc_l = [float(x) for x in sc_clean]
+        lcb_l = [float(x) for x in lcb_clean]
+        ev_l = [float(x) for x in eff_vols]
+        Sig = [[ev_l[i] * ev_l[j] * float(C_clean[i, j]) for j in range(n)] for i in range(n)]
+        red = [sum((max(0.0, float(C_clean[i, j])) ** 2) for j in range(n) if j != i) for i in range(n)]
+        amb = max(0.0, float(wasserstein_ambiguity))
+        sp = float(score_power)
+        log_prior_raw = [
+            math.log(max((max(1.0, sc_l[i] - 35.0) ** sp) / (1.0 + 1.25 * amb * red[i]), 1e-12))
+            for i in range(n)
+        ]
+        w_p = _project_bounded_simplex_kl_small(log_prior_raw, B, eff_min, eff_max)
+        log_wp = [math.log(max(x, 1e-12)) for x in w_p]
+        mu_l = [max(0.0, sc_l[i] - 35.0) / 50.0 + 0.30 * lcb_l[i] for i in range(n)]
+        lam_cov = 2.8 * (0.4 + 0.6 * amb)
+        rw = 0.08 * amb
+        rc = 0.65 * amb
+        t_inv = 0.28
+
+        def _obj_s(wv: list[float]) -> float:
+            dot_m = 0.0
+            quad = 0.0
+            n2 = 0.0
+            cr = 0.0
+            kl = 0.0
+            for i in range(n):
+                wi = wv[i]
+                dot_m += mu_l[i] * wi
+                n2 += wi * wi
+                cr += red[i] * wi * wi
+                ws = wi if wi > 1e-12 else 1e-12
+                kl += ws * (math.log(ws) - log_wp[i])
+                srow = Sig[i]
+                q_i = 0.0
+                for j in range(n):
+                    q_i += srow[j] * wv[j]
+                quad += wi * q_i
+            return dot_m - 0.5 * lam_cov * quad - rw * math.sqrt(n2 + 1e-16) - 0.5 * rc * cr - t_inv * kl
+
+        ws_cur = list(w_p)
+        cur_val = _obj_s(ws_cur)
+        for _ in range(max_iter):
+            n2 = sum(wi * wi for wi in ws_cur)
+            l2 = max(math.sqrt(n2), 1e-8)
+            lw_list: list[float] = []
+            g_list: list[float] = []
+            for i in range(n):
+                wi = ws_cur[i]
+                ws = wi if wi > 1e-12 else 1e-12
+                lw = math.log(ws)
+                lw_list.append(lw)
+                sw_i = sum(Sig[i][j] * ws_cur[j] for j in range(n))
+                g = (
+                    mu_l[i]
+                    - lam_cov * sw_i
+                    - rw * (wi / l2)
+                    - rc * red[i] * wi
+                    - t_inv * (lw - log_wp[i] + 1.0)
+                )
+                g_list.append(50.0 if g > 50.0 else (-50.0 if g < -50.0 else g))
+            step = 0.65
+            accepted = False
+            for _bt in range(12):
+                lu = [lw_list[i] + step * g_list[i] for i in range(n)]
+                wc = _project_bounded_simplex_kl_small(lu, B, eff_min, eff_max)
+                co = _obj_s(wc)
+                if co >= cur_val - 1e-12:
+                    dl1 = sum(abs(wc[i] - ws_cur[i]) for i in range(n))
+                    ws_cur = wc
+                    cur_val = co
+                    accepted = True
+                    if dl1 < 1e-9:
+                        return np.asarray(ws_cur, dtype=np.float64)
+                    break
+                step *= 0.5
+            if not accepted:
+                break
+        return np.asarray(ws_cur, dtype=np.float64)
 
     Sigma = np.outer(eff_vols, eff_vols) * C_clean
     Sigma = 0.5 * (Sigma + Sigma.T)

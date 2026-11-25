@@ -4,19 +4,24 @@ from __future__ import annotations
 
 import json
 import math
-import os
-import tempfile
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
-from quant_system.broker.base import BrokerError, OpenOrder, Position, Quote
+from quant_system.broker.base import (
+    BrokerError,
+    LedgerBookkeepingMixin,
+    OpenOrder,
+    Position,
+    Quote,
+)
 from quant_system.calendar import ET
+from quant_system.io_utils import FileLock, atomic_write_json
 from quant_system.paths import PAPER_LEDGER_PATH
 
 
-class PaperBroker:
+class PaperBroker(LedgerBookkeepingMixin):
     """用实时报价撮合限价单的模拟券商（支持碎股、模拟盘专属顺风融资与断电恢复）。"""
 
     def __init__(
@@ -27,14 +32,19 @@ class PaperBroker:
         clock: Callable[[], datetime] | None = None,
         max_gross_leverage: float = 1.0,
         margin_rate_annual: float = 0.065,
+        fee_bps: float = 0.0,
+        max_order_age_loops: int = 2,
     ) -> None:
         self.ledger_path = Path(ledger_path or PAPER_LEDGER_PATH)
         self._initial_capital = float(initial_capital)
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         lev = float(max_gross_leverage)
         rate = float(margin_rate_annual)
+        fbps = float(fee_bps)
         self._max_gross_leverage = max(1.0, lev) if math.isfinite(lev) else 1.0
         self._margin_rate_annual = max(0.0, rate) if math.isfinite(rate) else 0.065
+        self._fee_bps = max(0.0, fbps) if math.isfinite(fbps) else 0.0
+        self._max_order_age_loops = max(1, int(max_order_age_loops))
         self._last_quotes: dict[str, Quote] = {}
         self._ledger = self._load_or_init()
 
@@ -49,6 +59,7 @@ class PaperBroker:
             "orders_by_day": {},
             "stopped_out_by_day": {},
             "margin_interest_paid": 0.0,
+            "fees_paid": 0.0,
             "updated_at": self._clock().isoformat(),
         }
 
@@ -68,24 +79,10 @@ class PaperBroker:
     def _save(self, data: dict | None = None) -> None:
         payload = data if data is not None else self._ledger
         payload["updated_at"] = self._clock().isoformat()
-        self.ledger_path.parent.mkdir(parents=True, exist_ok=True)
-        text = json.dumps(payload, ensure_ascii=False, indent=2)
-        tmp_path: Path | None = None
         try:
-            with tempfile.NamedTemporaryFile(
-                mode="w",
-                encoding="utf-8",
-                dir=self.ledger_path.parent,
-                prefix="paper-",
-                suffix=".tmp",
-                delete=False,
-            ) as fh:
-                tmp_path = Path(fh.name)
-                fh.write(text)
-            os.replace(tmp_path, self.ledger_path)
+            with FileLock(self.ledger_path.with_suffix(".lock")):
+                atomic_write_json(self.ledger_path, payload)
         except OSError as error:
-            if tmp_path is not None:
-                tmp_path.unlink(missing_ok=True)
             raise BrokerError("other", f"无法写入模拟账本：{error}") from None
 
     def set_max_gross_leverage(self, mult: float) -> None:
@@ -98,12 +95,16 @@ class PaperBroker:
     def margin_interest_paid(self) -> float:
         return round(float(self._ledger.get("margin_interest_paid", 0.0)), 4)
 
+    def fees_paid(self) -> float:
+        return round(float(self._ledger.get("fees_paid", 0.0) or 0.0), 4)
+
     def cash(self) -> float:
         return round(float(self._ledger["cash"]), 4)
 
     def available_cash(self) -> float:
+        fee_mult = 1.0 + self._fee_bps / 10_000.0
         reserved = sum(
-            float(o["quantity"]) * float(o["limit_price"])
+            float(o["quantity"]) * float(o["limit_price"]) * fee_mult
             for o in self._ledger.get("open_orders", [])
             if o.get("side") == "BUY"
         )
@@ -115,8 +116,9 @@ class PaperBroker:
         q_use = quotes if quotes is not None else self._last_quotes
         eq = self.mark_equity(q_use)
         pos_val = eq - self.cash()
+        fee_mult = 1.0 + self._fee_bps / 10_000.0
         reserved_buy = sum(
-            float(o["quantity"]) * float(o["limit_price"])
+            float(o["quantity"]) * float(o["limit_price"]) * fee_mult
             for o in self._ledger.get("open_orders", [])
             if o.get("side") == "BUY"
         )
@@ -154,31 +156,6 @@ class PaperBroker:
 
     def daily_equity(self) -> dict[str, dict]:
         return dict(self._ledger.get("daily_equity", {}))
-
-    def orders_today(self, day_str: str | None = None) -> int:
-        key = day_str or self._clock().astimezone(ET).date().isoformat()
-        return int((self._ledger.get("orders_by_day") or {}).get(key, 0))
-
-    def daily_pnl(self, day_str: str | None = None) -> float:
-        key = day_str or self._clock().astimezone(ET).date().isoformat()
-        day_rec = (self._ledger.get("daily_equity") or {}).get(key)
-        if not isinstance(day_rec, dict):
-            return 0.0
-        start_eq = float(day_rec.get("start_equity", self._initial_capital))
-        last_eq = float(day_rec.get("last_equity", start_eq))
-        return round(last_eq - start_eq, 4)
-
-    def mark_stopped_out(self, symbol: str, day_str: str | None = None) -> None:
-        key = day_str or self._clock().astimezone(ET).date().isoformat()
-        bucket = self._ledger.setdefault("stopped_out_by_day", {}).setdefault(key, [])
-        norm = symbol.upper()
-        if norm not in bucket:
-            bucket.append(norm)
-            self._save()
-
-    def stopped_out_symbols(self, day_str: str | None = None) -> set[str]:
-        key = day_str or self._clock().astimezone(ET).date().isoformat()
-        return set((self._ledger.get("stopped_out_by_day") or {}).get(key, []))
 
     def submit_limit(self, symbol: str, side: str, qty: float, limit_price: float) -> str:
         norm_sym = symbol.strip().upper()
@@ -273,18 +250,24 @@ class PaperBroker:
             if fill_price is not None:
                 if side == "BUY":
                     cost = round(qty * fill_price, 6)
+                    fee = round(cost * (self._fee_bps / 10_000.0), 6) if self._fee_bps > 0.0 else 0.0
+                    total_outflow = round(cost + fee, 6)
                     allow_buy = False
                     if self._max_gross_leverage <= 1.0 + 1e-9:
-                        if float(self._ledger["cash"]) + 1e-6 >= cost:
-                            self._ledger["cash"] = round(max(0.0, float(self._ledger["cash"]) - cost), 6)
+                        if float(self._ledger["cash"]) + 1e-6 >= total_outflow:
+                            self._ledger["cash"] = round(max(0.0, float(self._ledger["cash"]) - total_outflow), 6)
                             allow_buy = True
                     else:
                         eq_now = self.mark_equity(quotes)
                         pos_val_now = eq_now - float(self._ledger["cash"])
-                        if eq_now > 0.0 and pos_val_now + cost <= eq_now * self._max_gross_leverage + 1.0:
-                            self._ledger["cash"] = round(float(self._ledger["cash"]) - cost, 6)
+                        if eq_now > 0.0 and pos_val_now + total_outflow <= eq_now * self._max_gross_leverage + 1.0:
+                            self._ledger["cash"] = round(float(self._ledger["cash"]) - total_outflow, 6)
                             allow_buy = True
                     if allow_buy:
+                        if fee > 0.0:
+                            self._ledger["fees_paid"] = round(
+                                float(self._ledger.get("fees_paid", 0.0) or 0.0) + fee, 6
+                            )
                         prev = positions.get(sym, {"quantity": 0.0, "avg_price": 0.0})
                         old_qty = float(prev["quantity"])
                         old_avg = float(prev["avg_price"])
@@ -295,7 +278,7 @@ class PaperBroker:
                             "avg_price": round(new_avg, 4),
                             "entry_time": prev.get("entry_time") or now.isoformat(),
                         }
-                        fills.append({
+                        fill_row = {
                             "order_id": order["order_id"],
                             "symbol": sym,
                             "side": side,
@@ -303,20 +286,28 @@ class PaperBroker:
                             "price": fill_price,
                             "notional": round(cost, 4),
                             "timestamp": now.isoformat(),
-                        })
+                        }
+                        if fee > 0.0:
+                            fill_row["fee"] = round(fee, 6)
+                        fills.append(fill_row)
                         continue
                 else:
                     prev = positions.get(sym)
                     if prev and float(prev.get("quantity", 0.0)) + 1e-6 >= qty:
                         sell_qty = min(qty, float(prev["quantity"]))
                         proceeds = round(sell_qty * fill_price, 6)
-                        self._ledger["cash"] = round(float(self._ledger["cash"]) + proceeds, 6)
+                        fee = round(proceeds * (self._fee_bps / 10_000.0), 6) if self._fee_bps > 0.0 else 0.0
+                        self._ledger["cash"] = round(float(self._ledger["cash"]) + proceeds - fee, 6)
+                        if fee > 0.0:
+                            self._ledger["fees_paid"] = round(
+                                float(self._ledger.get("fees_paid", 0.0) or 0.0) + fee, 6
+                            )
                         left = round(float(prev["quantity"]) - sell_qty, 4)
                         if left <= 1e-6:
                             positions.pop(sym, None)
                         else:
                             prev["quantity"] = left
-                        fills.append({
+                        fill_row = {
                             "order_id": order["order_id"],
                             "symbol": sym,
                             "side": side,
@@ -324,11 +315,14 @@ class PaperBroker:
                             "price": fill_price,
                             "notional": round(proceeds, 4),
                             "timestamp": now.isoformat(),
-                        })
+                        }
+                        if fee > 0.0:
+                            fill_row["fee"] = round(fee, 6)
+                        fills.append(fill_row)
                         continue
 
             age = int(order.get("age_loops", 0)) + 1
-            if age < 2:
+            if age < self._max_order_age_loops:
                 order["age_loops"] = age
                 remaining.append(order)
 
@@ -347,15 +341,7 @@ class PaperBroker:
             mark = q.mid if (q and q.mid > 0) else float(row.get("avg_price", 0.0))
             pos_val += qty * mark
         equity = round(float(self._ledger["cash"]) + pos_val, 4)
-        daily = self._ledger.setdefault("daily_equity", {})
-        if day_key not in daily:
-            prev_eq = equity
-            if daily:
-                last_day = sorted(daily.keys())[-1]
-                prev_eq = float(daily[last_day].get("last_equity", equity))
-            daily[day_key] = {"start_equity": prev_eq, "last_equity": equity}
-        else:
-            daily[day_key]["last_equity"] = equity
+        self._record_daily_equity(equity, day_key)
 
     def entry_price(self, symbol: str) -> float | None:
         row = (self._ledger.get("positions") or {}).get(symbol.upper())

@@ -180,6 +180,17 @@ SYMBOL_NAMES_CN: dict[str, str] = {
     "SHW": "宣伟涂料",
     "FCX": "自由港铜金",
     "NEM": "纽蒙特矿业",
+    # 7×24 主流加密现货 (USDT 计价)
+    "BTCUSDT": "比特币",
+    "ETHUSDT": "以太坊",
+    "SOLUSDT": "Solana",
+    "BNBUSDT": "币安币",
+    "XRPUSDT": "瑞波币",
+    "DOGEUSDT": "狗狗币",
+    "ADAUSDT": "艾达币",
+    "AVAXUSDT": "雪崩协议",
+    "LINKUSDT": "Chainlink",
+    "SUIUSDT": "Sui",
 }
 
 

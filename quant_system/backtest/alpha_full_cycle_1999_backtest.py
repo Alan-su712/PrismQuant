@@ -63,6 +63,34 @@ PRE2025_MEMBERS = ROOT / "data_clean" / "pre2025" / "members.parquet"
 FULL_CYCLE_RESULT_PATH = BACKTEST_DIR / "alpha_full_cycle_1999_now.json"
 
 
+def _build_pit_member_mat(
+    exp_arrs: dict[str, dict],
+    qqq_arr: dict,
+    universe_fn: Callable[[int], Sequence[str]],
+) -> np.ndarray:
+    """按每年点时成分股函数构造严格零未来函数的 (T, M) 布尔入池掩码矩阵。"""
+    all_dates: list[date] = list(qqq_arr.get("dates") or [])
+    syms = sorted(s for s in exp_arrs.keys() if s != ALPHA_BENCHMARK_SYMBOL)
+    T, M = len(all_dates), len(syms)
+    mat = np.zeros((T, M), dtype=bool)
+    if T == 0 or M == 0:
+        return mat
+    sym_to_idx = {s: i for i, s in enumerate(syms)}
+    mask_by_year: dict[int, np.ndarray] = {}
+    for t, d in enumerate(all_dates):
+        yr = d.year
+        ymask = mask_by_year.get(yr)
+        if ymask is None:
+            ymask = np.zeros(M, dtype=bool)
+            for s in universe_fn(yr):
+                idx = sym_to_idx.get(s)
+                if idx is not None:
+                    ymask[idx] = True
+            mask_by_year[yr] = ymask
+        mat[t] = ymask
+    return mat
+
+
 def simulate_full_cycle(
     arrays_by_sym: dict[str, dict],
     qqq_arr: dict,
@@ -110,7 +138,13 @@ def simulate_full_cycle(
             exp_arrs = {
                 s: v for s, v in arrays_by_sym.items() if s not in (ALPHA_BENCHMARK_SYMBOL, "SPY")
             }
-            exp_fb = precompute_experimental_feature_bank(exp_arrs, qqq_arr, cboe_hist=cboe_hist)
+            pit_mat = _build_pit_member_mat(exp_arrs, qqq_arr, universe_fn)
+            exp_fb = precompute_experimental_feature_bank(
+                exp_arrs,
+                qqq_arr,
+                cboe_hist=cboe_hist,
+                pit_member_mat=pit_mat,
+            )
         exp_engine = ExperimentalV45Engine(
             experimental_mode=eff_exp_mode,
             feature_bank=exp_fb,
@@ -717,10 +751,17 @@ def main() -> int:
             if col in cboe_pre_df.columns
         }
         print("预计算 DS4 十维实验流形特征库（严格因果，供 WDRO / CSEvo 共享复用）...", flush=True)
+        exp_arrs_pit = {s: v for s, v in arr_pit.items() if s not in (ALPHA_BENCHMARK_SYMBOL, "SPY")}
+        pit_mat_ds4 = _build_pit_member_mat(
+            exp_arrs_pit,
+            arr_pit["QQQ"],
+            lambda y: top40_by_year.get(y, ()),
+        )
         exp_fb_pit = precompute_experimental_feature_bank(
-            {s: v for s, v in arr_pit.items() if s not in (ALPHA_BENCHMARK_SYMBOL, "SPY")},
+            exp_arrs_pit,
             arr_pit["QQQ"],
             cboe_hist=cboe_pre,
+            pit_member_mat=pit_mat_ds4,
         )
         sig_cache_pit: dict = {}
         suite2_rows = [

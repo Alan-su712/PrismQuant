@@ -12,8 +12,6 @@ import csv
 import io
 import json
 import math
-import os
-import tempfile
 import time
 import urllib.request
 from dataclasses import asdict, dataclass
@@ -21,6 +19,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from quant_system.calendar import ET, is_regular_session
+from quant_system.io_utils import atomic_write_json, ensure_utc
 from quant_system.paths import CBOE_LIVE_VOL_CACHE_PATH
 
 CBOE_LIVE_URLS: dict[str, str] = {
@@ -151,18 +150,10 @@ def _parse_cboe_csv_series(text: str) -> dict[str, float]:
 
 
 def _atomic_write_json(path: Path, payload: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp: Path | None = None
     try:
-        with tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", dir=path.parent, prefix="vol-", suffix=".tmp", delete=False
-        ) as fh:
-            tmp = Path(fh.name)
-            fh.write(json.dumps(payload, ensure_ascii=False))
-        os.replace(tmp, path)
+        atomic_write_json(path, payload, indent=None)
     except OSError:
-        if tmp is not None:
-            tmp.unlink(missing_ok=True)
+        pass
 
 
 def _read_cboe_cache(path: Path) -> dict[str, dict[str, float]] | None:
@@ -327,11 +318,19 @@ class LiveVolMonitor:
         _d3, vix3m_val = _latest(vix3m_m)
         _dvv, vvix_val = _latest(vvix_m)
 
-        # 盘中最多每 15 分钟刷新一次嘉信 QQQ 期权链曲面
+        # 超过 30 分钟（1800s）自动过期清空盘中期权曲面缓存，防止跨时段/隔夜陈旧读数残留
+        if (
+            self._opt_fetched_at is not None
+            and (ref - ensure_utc(self._opt_fetched_at)).total_seconds() > 1800.0
+        ):
+            self._opt_term_ratio = None
+            self._opt_skew_25d = None
+
+        # 盘中最多每 15 分钟刷新一次嘉信 QQQ 期权链曲面；刷新失败立即清空回退 CBOE
         if net and is_regular_session(ref):
             need_opt = (
                 self._opt_fetched_at is None
-                or (ref - self._opt_fetched_at).total_seconds() >= 900.0
+                or (ref - ensure_utc(self._opt_fetched_at)).total_seconds() >= 900.0
             )
             if need_opt:
                 self._opt_fetched_at = ref
@@ -339,6 +338,9 @@ class LiveVolMonitor:
                 if opt_tr is not None or opt_sk is not None:
                     self._opt_term_ratio = opt_tr
                     self._opt_skew_25d = opt_sk
+                else:
+                    self._opt_term_ratio = None
+                    self._opt_skew_25d = None
 
         src_parts = []
         if vix_val is not None:

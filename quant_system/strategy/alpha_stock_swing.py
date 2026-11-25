@@ -209,11 +209,16 @@ def evaluate_market_regime(
             reason="基准日线不足 52 根，默认谨慎进攻",
             sma200=sma200_short, sma200_falling=False,
         )
-    px = float(live_price) if (live_price is not None and live_price > 0) else float(closes[-1])
+    has_live = live_price is not None and math.isfinite(float(live_price)) and float(live_price) > 0
+    px = float(live_price) if has_live else float(closes[-1])
     ema20 = float(_ema_series(closes, 20)[-1])
     ema50 = float(_ema_series(closes, 50)[-1])
-    ret20 = float(px / closes[-21] - 1.0)
-    ret63 = float(px / closes[-64] - 1.0) if len(closes) >= 64 else ret20
+    if has_live:
+        ret20 = float(px / closes[-20] - 1.0)
+        ret63 = float(px / closes[-63] - 1.0) if len(closes) >= 63 else ret20
+    else:
+        ret20 = float(px / closes[-21] - 1.0)
+        ret63 = float(px / closes[-64] - 1.0) if len(closes) >= 64 else ret20
     sma200 = float(np.mean(closes[-200:])) if len(closes) >= 200 else float(np.mean(closes))
     sma200_falling = bool(len(closes) >= 220 and sma200 < float(np.mean(closes[-220:-20])))
     below_falling_200 = bool(p.sma200_bull_guard and len(closes) >= 200 and (px < sma200) and sma200_falling)
@@ -343,10 +348,11 @@ def compute_stock_snapshot(
 
     prev_close = float(closes[-1])
     prev_low = float(lows[-1])
-    px = float(live_price) if (live_price is not None and live_price > 0) else prev_close
+    has_live = live_price is not None and math.isfinite(float(live_price)) and float(live_price) > 0
+    px = float(live_price) if has_live else prev_close
 
     # 拼入当前价用于 RSI/Z-score 瞬时读数（不修改历史柱序列，且盘中只用现价）
-    series_for_osc = np.append(closes, px) if (live_price is not None and live_price > 0) else closes
+    series_for_osc = np.append(closes, px) if has_live else closes
     ema5 = float(_ema_series(closes, 5)[-1])
     ema10 = float(_ema_series(closes, 10)[-1])
     ema20 = float(_ema_series(closes, 20)[-1])
@@ -359,9 +365,14 @@ def compute_stock_snapshot(
     std20 = float(closes[-20:].std(ddof=1))
     z20 = float((px - sma20) / max(std20, px * 0.005))
 
-    ret5 = float(px / closes[-6] - 1.0)
-    ret20 = float(px / closes[-21] - 1.0)
-    ret63 = float(px / closes[-64] - 1.0) if len(closes) >= 64 else ret20
+    if has_live:
+        ret5 = float(px / closes[-5] - 1.0)
+        ret20 = float(px / closes[-20] - 1.0)
+        ret63 = float(px / closes[-63] - 1.0) if len(closes) >= 63 else ret20
+    else:
+        ret5 = float(px / closes[-6] - 1.0)
+        ret20 = float(px / closes[-21] - 1.0)
+        ret63 = float(px / closes[-64] - 1.0) if len(closes) >= 64 else ret20
     rs20 = ret20 - regime.ret20
     rs63 = ret63 - regime.ret63
 

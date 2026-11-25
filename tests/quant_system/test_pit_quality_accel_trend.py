@@ -116,7 +116,7 @@ def test_weight_cap_008_and_params():
 
 
 def test_audit_never_touches_holdout():
-    src = Path("quant_system/backtest/pit_quality_accel_trend_audit.py").read_text(encoding="utf-8")
+    src = Path("research/archive_audits/pit_quality_accel_trend_audit.py").read_text(encoding="utf-8")
     code = "\n".join(l for l in src.splitlines() if not l.strip().startswith("#"))
     assert "holdout/" not in code.replace("绝不读取 holdout/", "").replace("没有打开 `holdout/`", "")
     assert "load_market_with_qqq" in src and 'Store("v1")' in src

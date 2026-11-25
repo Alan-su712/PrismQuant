@@ -170,8 +170,8 @@ def test_random_mode_respects_schedule_and_slots():
 
 
 def test_audit_uses_guard_and_no_holdout():
-    src = Path("quant_system/backtest/pit_short_term_reversal_audit.py").read_text(encoding="utf-8")
-    base = Path("quant_system/backtest/pit_momentum_audit.py").read_text(encoding="utf-8")
+    src = Path("research/archive_audits/pit_short_term_reversal_audit.py").read_text(encoding="utf-8")
+    base = Path("research/archive_audits/pit_momentum_audit.py").read_text(encoding="utf-8")
     assert "ensure_parquet_max" in base and "load_market_with_qqq" in src
     code = "\n".join(l for l in src.splitlines() if not l.strip().startswith("#"))
     assert "holdout/" not in code.replace("绝不读取 holdout/", "").replace("没有打开 `holdout/`", "")

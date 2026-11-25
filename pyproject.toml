@@ -1,3 +1,31 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "prismquant"
+version = "4.5.0"
+description = "PrismQuant (棱镜量化) — Spectral Manifold & Counterfactual Self-Evolving Multi-Venue Quant Terminal"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "numpy>=1.26",
+    "pandas>=2.2,<4",
+    "scipy",
+    "scikit-learn>=1.4",
+    "duckdb",
+    "pyarrow",
+    "tzdata",
+    "schwab-py>=1.5.0,<2",
+]
+
+[project.scripts]
+pquant = "quant_system.__main__:main"
+prismquant = "quant_system.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["prismquant*", "quant_system*", "research*"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 markers = [

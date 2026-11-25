@@ -1,11 +1,9 @@
-"""DeepSeek API 客户端：本地费用台账、文件锁、$10 预算硬上限。"""
+"""DeepSeek 及 OpenAI 兼容 API 客户端：本地原子费用台账、跨进程锁、过期预留回收与 $10 预算硬上限。"""
 
 from __future__ import annotations
 
 import json
 import math
-import os
-import threading
 import urllib.error
 import urllib.request
 from contextlib import contextmanager
@@ -13,50 +11,65 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
+from quant_system.io_utils import FileLock, atomic_write_json, ensure_utc, finite_float
 from quant_system.paths import LLM_LOCK_PATH, LLM_USAGE_PATH
 from quant_system.secrets_store import get_secret
 
 DEEPSEEK_API_URL = "https://api.deepseek.com/chat/completions"
-MODEL_NAME = "deepseek-flash"
+MODEL_NAME = "deepseek-chat"
 DEFAULT_CAP_USD = 10.0
-INPUT_USD_PER_MILLION = 0.30
-OUTPUT_USD_PER_MILLION = 1.20
+INPUT_USD_PER_MILLION = 0.27
+OUTPUT_USD_PER_MILLION = 1.10
 MAX_OUTPUT_TOKENS = 4096
 DEFAULT_JSON_MAX_TOKENS = 2048
-_MEM_LOCK = threading.RLock()
+STALE_RESERVATION_SECONDS = 300.0
 
 
 class DeepSeekError(RuntimeError):
-    """DeepSeek 调用、鉴权、预算超限或格式错误。"""
+    """LLM 调用、鉴权、预算超限或格式错误。"""
 
 
 def api_key() -> str:
     return get_secret("deepseek_api_key", env_var="DEEPSEEK_API_KEY")
 
 
-def _estimate_reserve(prompt: str, max_tokens: int) -> float:
-    input_tokens = max(256, len(prompt.encode("utf-8")) * 4)
+def _estimate_reserve(
+    prompt: str,
+    max_tokens: int,
+    *,
+    input_usd_per_m: float = INPUT_USD_PER_MILLION,
+    output_usd_per_m: float = OUTPUT_USD_PER_MILLION,
+) -> float:
+    input_tokens = max(256, len(prompt.encode("utf-8")) // 2)
     output_tokens = max(1, int(max_tokens))
     return 2.0 * (
-        input_tokens * INPUT_USD_PER_MILLION + output_tokens * OUTPUT_USD_PER_MILLION
+        input_tokens * max(0.0, float(input_usd_per_m))
+        + output_tokens * max(0.0, float(output_usd_per_m))
     ) / 1_000_000.0
 
 
-def _actual_cost(prompt_tokens: int, completion_tokens: int) -> float:
+def _actual_cost(
+    prompt_tokens: int,
+    completion_tokens: int,
+    *,
+    input_usd_per_m: float = INPUT_USD_PER_MILLION,
+    output_usd_per_m: float = OUTPUT_USD_PER_MILLION,
+) -> float:
     return (
-        max(0, int(prompt_tokens)) * INPUT_USD_PER_MILLION
-        + max(0, int(completion_tokens)) * OUTPUT_USD_PER_MILLION
+        max(0, int(prompt_tokens)) * max(0.0, float(input_usd_per_m))
+        + max(0, int(completion_tokens)) * max(0.0, float(output_usd_per_m))
     ) / 1_000_000.0
 
 
 def _default_http_post(url: str, headers: dict[str, str], body: bytes, timeout: float) -> dict:
     req = urllib.request.Request(url, data=body, headers=headers, method="POST")
     with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.load(resp)
+        raw = resp.read(2_097_152)
+        return json.loads(raw.decode("utf-8"))
 
 
 class DeepSeekClient:
-    """带原子费用台账和跨进程锁的 DeepSeek 客户端。"""
+    """带原子费用台账、跨进程锁和过期预留对账的 LLM 客户端。"""
 
     def __init__(
         self,
@@ -66,38 +79,71 @@ class DeepSeekClient:
         cap_usd: float = DEFAULT_CAP_USD,
         key_provider: Callable[[], str] | None = None,
         http_post: Callable[[str, dict[str, str], bytes, float], dict] | None = None,
+        model: str = MODEL_NAME,
+        api_url: str = DEEPSEEK_API_URL,
+        provider: str = "deepseek",
+        input_usd_per_m: float = INPUT_USD_PER_MILLION,
+        output_usd_per_m: float = OUTPUT_USD_PER_MILLION,
+        requires_key: bool = True,
+        stale_reservation_seconds: float = STALE_RESERVATION_SECONDS,
+        clock: Callable[[], datetime] | None = None,
     ) -> None:
         self.usage_path = Path(usage_path or LLM_USAGE_PATH)
         self.lock_path = Path(lock_path or LLM_LOCK_PATH)
         self.cap_usd = float(cap_usd)
-        self._key_provider = key_provider or api_key
+        self.provider = str(provider or "deepseek").strip().lower()
+        self.model = str(model or "").strip()
+        self.api_url = str(api_url or "").strip()
+        self.input_usd_per_m = max(0.0, float(input_usd_per_m))
+        self.output_usd_per_m = max(0.0, float(output_usd_per_m))
+        self.requires_key = bool(requires_key)
+        self.stale_reservation_seconds = max(1.0, float(stale_reservation_seconds))
+        self._clock = clock or (lambda: datetime.now(timezone.utc))
+        if key_provider is not None:
+            self._key_provider = key_provider
+        elif not self.requires_key:
+            self._key_provider = lambda: ""
+        else:
+            self._key_provider = api_key
         self._http_post = http_post or _default_http_post
 
     @contextmanager
     def _ledger_lock(self):
-        self.lock_path.parent.mkdir(parents=True, exist_ok=True)
-        with _MEM_LOCK, self.lock_path.open("a+b") as handle:
-            handle.seek(0, os.SEEK_END)
-            if handle.tell() == 0:
-                handle.write(b"0")
-                handle.flush()
-            handle.seek(0)
-            if os.name == "nt":
-                import msvcrt
+        with FileLock(self.lock_path):
+            yield
 
-                msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+    def _reconcile_stale_reservations(self, data: dict) -> bool:
+        requests = data.get("requests")
+        if not isinstance(requests, list):
+            return False
+        now_utc = ensure_utc(self._clock())
+        released_total = 0.0
+        reconciled = False
+        for row in requests:
+            if not isinstance(row, dict) or row.get("status") != "reserved":
+                continue
+            at_raw = str(row.get("at") or "").strip()
+            is_stale = False
+            if not at_raw:
+                is_stale = True
             else:
-                import fcntl
-
-                fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-            try:
-                yield
-            finally:
-                handle.seek(0)
-                if os.name == "nt":
-                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-                else:
-                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+                try:
+                    iso_str = at_raw[:-1] + "+00:00" if at_raw.endswith("Z") else at_raw
+                    at_dt = ensure_utc(datetime.fromisoformat(iso_str))
+                    if (now_utc - at_dt).total_seconds() > self.stale_reservation_seconds:
+                        is_stale = True
+                except ValueError:
+                    is_stale = True
+            if is_stale:
+                amt = finite_float(row.get("reserved_usd"), default=0.0)
+                released_total += max(0.0, amt if amt is not None else 0.0)
+                row["status"] = "stale_released"
+                row["actual_usd"] = 0.0
+                reconciled = True
+        if reconciled:
+            cur_reserved = float(data.get("reserved_usd", 0.0))
+            data["reserved_usd"] = round(max(0.0, cur_reserved - released_total), 6)
+        return reconciled
 
     def _read_ledger(self) -> dict:
         if not self.usage_path.exists():
@@ -115,51 +161,88 @@ class DeepSeekClient:
                 raise DeepSeekError("LLM 费用台账金额无效") from None
             if not math.isfinite(val) or val < 0:
                 raise DeepSeekError("LLM 费用台账金额异常")
+        if self._reconcile_stale_reservations(data):
+            self._write_ledger(data)
         return data
 
     def _write_ledger(self, data: dict) -> None:
-        self.usage_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.usage_path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-        os.replace(tmp, self.usage_path)
+        atomic_write_json(self.usage_path, data, indent=2)
 
     def usage_summary(self) -> dict:
         try:
             with self._ledger_lock():
                 data = self._read_ledger()
         except DeepSeekError as error:
-            return {"cap_usd": self.cap_usd, "spent_usd": None, "remaining_usd": None, "error": str(error)}
+            return {
+                "cap_usd": self.cap_usd,
+                "spent_usd": None,
+                "remaining_usd": None,
+                "provider": self.provider,
+                "model": self.model,
+                "error": str(error),
+            }
         cap = min(self.cap_usd, float(data["cap_usd"]))
         spent = float(data["spent_usd"])
         reserved = float(data["reserved_usd"])
+        configured = (not self.requires_key) or bool(self._key_provider().strip())
         return {
             "cap_usd": cap,
             "spent_usd": round(spent, 6),
             "reserved_usd": round(reserved, 6),
             "remaining_usd": round(max(0.0, cap - spent - reserved), 6),
-            "configured": bool(self._key_provider()),
+            "configured": configured,
+            "provider": self.provider,
+            "model": self.model,
         }
 
+    def _build_headers(self, key: str) -> dict[str, str]:
+        headers = {"Content-Type": "application/json"}
+        if key:
+            headers["Authorization"] = f"Bearer {key}"
+        return headers
+
+    def _send_chat_request(self, payload: dict, headers: dict[str, str], timeout: float = 30.0) -> dict:
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        return self._http_post(self.api_url, headers, body, timeout)
+
+    def _parse_json_content(self, raw_text: str) -> dict:
+        parsed = json.loads(raw_text)
+        if not isinstance(parsed, dict):
+            raise DeepSeekError(f"{self.provider} 返回 JSON 不是对象")
+        return parsed
+
     def complete_json(self, system: str, prompt: str, *, max_tokens: int = DEFAULT_JSON_MAX_TOKENS) -> dict:
-        key = self._key_provider().strip()
-        if not key:
-            raise DeepSeekError("未配置 DeepSeek API 密钥")
+        if not self.api_url:
+            raise DeepSeekError(f"未配置 {self.provider} API URL")
+        if not self.model:
+            raise DeepSeekError(f"未配置 {self.provider} 模型名称")
+        key = (self._key_provider() or "").strip()
+        if self.requires_key and not key:
+            raise DeepSeekError(f"未配置 {self.provider} API 密钥")
+
         max_tokens = min(MAX_OUTPUT_TOKENS, max(64, int(max_tokens)))
-        reserve = _estimate_reserve(prompt + system, max_tokens)
-        req_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+        reserve = _estimate_reserve(
+            prompt + system,
+            max_tokens,
+            input_usd_per_m=self.input_usd_per_m,
+            output_usd_per_m=self.output_usd_per_m,
+        )
+        now_utc = ensure_utc(self._clock())
+        req_id = now_utc.strftime("%Y%m%dT%H%M%S%fZ")
 
         with self._ledger_lock():
             ledger = self._read_ledger()
             cap = min(self.cap_usd, float(ledger["cap_usd"]))
             spent = float(ledger["spent_usd"])
             reserved = float(ledger["reserved_usd"])
-            if spent + reserved + reserve > cap:
-                raise DeepSeekError(f"DeepSeek 费用已达上限 ${cap:.2f}，拒绝发起调用")
+            if reserve > 0 and (spent + reserved + reserve > cap):
+                raise DeepSeekError(f"LLM 费用已达上限 ${cap:.2f}，拒绝发起调用")
             ledger["reserved_usd"] = round(reserved + reserve, 6)
             ledger["requests"].append({
                 "id": req_id,
-                "at": datetime.now(timezone.utc).isoformat(),
-                "model": MODEL_NAME,
+                "at": now_utc.isoformat(),
+                "provider": self.provider,
+                "model": self.model,
                 "status": "reserved",
                 "reserved_usd": round(reserve, 6),
                 "actual_usd": 0.0,
@@ -168,7 +251,7 @@ class DeepSeekClient:
             self._write_ledger(ledger)
 
         payload = {
-            "model": MODEL_NAME,
+            "model": self.model,
             "temperature": 0.1,
             "max_tokens": max_tokens,
             "response_format": {"type": "json_object"},
@@ -177,44 +260,44 @@ class DeepSeekClient:
                 {"role": "user", "content": prompt},
             ],
         }
-        headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
-        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        headers = self._build_headers(key)
 
         actual = reserve
         status = "failed"
-        raw_text = ""
         try:
-            resp = self._http_post(DEEPSEEK_API_URL, headers, body, 30.0)
+            resp = self._send_chat_request(payload, headers, 30.0)
             choices = resp.get("choices") if isinstance(resp, dict) else None
             if not isinstance(choices, list) or not choices:
-                raise DeepSeekError("DeepSeek 返回缺少 choices")
+                raise DeepSeekError(f"{self.provider} 返回缺少 choices")
             raw_text = str((choices[0].get("message") or {}).get("content") or "").strip()
             usage = resp.get("usage") or {}
             if "prompt_tokens" in usage and "completion_tokens" in usage:
-                actual = _actual_cost(usage["prompt_tokens"], usage["completion_tokens"])
+                actual = _actual_cost(
+                    usage["prompt_tokens"],
+                    usage["completion_tokens"],
+                    input_usd_per_m=self.input_usd_per_m,
+                    output_usd_per_m=self.output_usd_per_m,
+                )
             if not raw_text:
-                raise DeepSeekError("DeepSeek 返回空文本")
-            parsed = json.loads(raw_text)
-            if not isinstance(parsed, dict):
-                raise DeepSeekError("DeepSeek 返回 JSON 不是对象")
+                raise DeepSeekError(f"{self.provider} 返回空文本")
+            parsed = self._parse_json_content(raw_text)
             status = "ok"
             return parsed
         except DeepSeekError:
             raise
         except urllib.error.HTTPError as error:
-            # 401/403/429/5xx 等服务端拒绝：未产生模型计费，归还预留额度
-            if error.code in {401, 403, 408, 429} or error.code >= 500:
-                actual = 0.0
-            raise DeepSeekError(f"DeepSeek 请求失败 HTTP {error.code}") from None
+            # 任何 HTTP 4xx/5xx 均未返回有效补全结果，严禁幻影扣费
+            actual = 0.0
+            raise DeepSeekError(f"{self.provider} 请求失败 HTTP {error.code}") from None
         except urllib.error.URLError:
             actual = 0.0
-            raise DeepSeekError("DeepSeek 网络连接失败") from None
+            raise DeepSeekError(f"{self.provider} 网络连接失败") from None
         except json.JSONDecodeError:
-            raise DeepSeekError("DeepSeek 返回非合法 JSON") from None
+            raise DeepSeekError(f"{self.provider} 返回非合法 JSON") from None
         except Exception as error:
             if isinstance(error, (TimeoutError, ConnectionError, OSError)):
                 actual = 0.0
-            raise DeepSeekError(f"DeepSeek 调用异常：{type(error).__name__}") from None
+            raise DeepSeekError(f"{self.provider} 调用异常：{type(error).__name__}") from None
         finally:
             with self._ledger_lock():
                 ledger = self._read_ledger()
