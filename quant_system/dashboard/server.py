@@ -202,6 +202,8 @@ def _system_info(
         "version": "0.9.0-preview",
         "version_display": "V0.9.0 Preview",
         "ui_mode": rt_cfg.ui_mode,
+        "language": rt_cfg.language,
+        "dashboard_poll_seconds": rt_cfg.dashboard_poll_seconds,
         "schwab_ready": schwab_ready,
         "deepseek_configured": deepseek,
         "llm_enabled": rt_cfg.llm_enabled,
@@ -711,6 +713,7 @@ class DashboardServer(ThreadingHTTPServer):
         radar_refresher=None,
         llm_tester=None,
         venue_tester=None,
+        webhook_tester=None,
     ) -> None:
         self.csrf_token = secrets.token_urlsafe(24)
         self.status_path = Path(status_path) if status_path is not None else None
@@ -730,6 +733,7 @@ class DashboardServer(ThreadingHTTPServer):
         self.radar_refresher = radar_refresher
         self.llm_tester = llm_tester
         self.venue_tester = venue_tester
+        self.webhook_tester = webhook_tester
         super().__init__(server_address, _Handler)
 
 
@@ -872,6 +876,7 @@ class _Handler(BaseHTTPRequestHandler):
             "/api/settings",
             "/api/test-llm",
             "/api/test-venue",
+            "/api/test-webhook",
         }
         if path not in allowed_post_paths:
             self._send_json({"error": "未找到接口"}, 404)
@@ -972,6 +977,39 @@ class _Handler(BaseHTTPRequestHandler):
                 self._send_json(res, 200)
             except Exception as err:  # noqa: BLE001
                 self._send_json({"ok": False, "message": sanitize_text(f"测试渠道连接异常：{type(err).__name__}: {err}")}, 500)
+            return
+
+        if path == "/api/test-webhook":
+            try:
+                from quant_system.secrets_store import get_secret
+                import urllib.request
+
+                raw_url = str(body.get("webhook_url") or "").strip()
+                if not raw_url:
+                    raw_url = get_secret("alert_webhook_url", env_var="PRISMQUANT_WEBHOOK_URL", path=srv.secrets_path)
+                if not raw_url or not (raw_url.startswith("https://") or raw_url.startswith("http://")):
+                    self._send_json({"ok": False, "message": "未配置合法的 Webhook URL（需以 https:// 或 http:// 开头）"}, 200)
+                    return
+                if srv.webhook_tester is not None:
+                    res = srv.webhook_tester(raw_url)
+                else:
+                    msg_payload = json.dumps({
+                        "text": "PrismQuant V0.9.0 Preview · Webhook 告警通道连通性测试成功",
+                        "content": "PrismQuant V0.9.0 Preview · Webhook 告警通道连通性测试成功",
+                        "msg_type": "text",
+                    }).encode("utf-8")
+                    req = urllib.request.Request(
+                        raw_url,
+                        data=msg_payload,
+                        headers={"Content-Type": "application/json", "User-Agent": "PrismQuant/0.9.0-preview"},
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req, timeout=8.0) as resp:
+                        code = getattr(resp, "status", 200)
+                    res = {"ok": 200 <= int(code) < 300, "message": f"Webhook 推送测试成功 (HTTP {code})"}
+                self._send_json(res, 200)
+            except Exception as err:  # noqa: BLE001
+                self._send_json({"ok": False, "message": sanitize_text(f"Webhook 测试失败：{type(err).__name__}: {err}")}, 200)
             return
 
         # /api/refresh-radar: 100% 只读刷新实盘持仓风控雷达（零下单、零 DeepSeek 费用）

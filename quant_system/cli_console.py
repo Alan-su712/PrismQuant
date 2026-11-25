@@ -171,6 +171,7 @@ def build_settings_snapshot(
             "guide": get_venue_guide(vid),
         }
 
+    webhook_status = get_secret_masked("alert_webhook_url", env_var="PRISMQUANT_WEBHOOK_URL", path=secrets_path)
     return {
         "version": VERSION_DISPLAY,
         "config": cfg.to_dict(),
@@ -178,6 +179,7 @@ def build_settings_snapshot(
         "resolved_llm_model": cfg.resolved_llm_model(),
         "llm_presets": llm_presets_out,
         "venue_presets": venue_presets_out,
+        "webhook_status": webhook_status,
         "strategies": list(strategy_choices()),
         "strategy_catalog": build_strategy_catalog(),
         "param_specs": DEVELOPER_PARAM_SPECS,
@@ -203,11 +205,19 @@ def apply_settings_update(
         current["llm_max_tokens"] = 1024
         current["llm_refresh_minutes"] = 30
         current["llm_max_age_minutes"] = 60
+        current["llm_timeout_seconds"] = 30
+        current["llm_news_lookback_hours"] = 48
+        current["llm_json_fallback"] = True
 
     cfg_patch = payload.get("config") if isinstance(payload.get("config"), dict) else payload
     merged = dict(current)
     allowed_cfg_keys = {
         "ui_mode",
+        "language",
+        "theme_pref",
+        "dashboard_poll_seconds",
+        "display_timezone",
+        "compact_tables",
         "llm_provider",
         "llm_model",
         "llm_base_url",
@@ -217,14 +227,22 @@ def apply_settings_update(
         "llm_max_tokens",
         "llm_refresh_minutes",
         "llm_max_age_minutes",
+        "llm_timeout_seconds",
+        "llm_news_lookback_hours",
+        "llm_json_fallback",
         "market_track",
         "venue",
         "strategy_mode",
+        "benchmark_symbol",
         "paper_capital_usd",
         "crypto_universe",
         "us_custom_universe",
         "strategy_overrides",
         "risk_overrides",
+        "webhook_enabled",
+        "webhook_events",
+        "log_level",
+        "journal_retention_days",
         "ibkr_gateway_url",
         "ibkr_verify_ssl",
         "venue_base_url",
@@ -297,7 +315,7 @@ def apply_settings_update(
 
 
 def _allowed_secret_keys() -> set[str]:
-    allowed: set[str] = set()
+    allowed: set[str] = {"alert_webhook_url"}
     for m in LLM_PROVIDER_PRESETS.values():
         if m.get("secret_name"):
             allowed.add(str(m["secret_name"]))
