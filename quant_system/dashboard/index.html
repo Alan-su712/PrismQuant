@@ -1287,7 +1287,7 @@
       font-size: 13px;
       font-weight: 500;
       padding: 8px 10px;
-      border-radius: 8px;
+      border-radius: 9px;
       cursor: pointer;
       display: flex;
       align-items: center;
@@ -1345,7 +1345,7 @@
       right: 20px;
       width: 32px;
       height: 32px;
-      border-radius: 8px;
+      border-radius: 9px;
       border: 1px solid transparent;
       background: transparent;
       color: var(--muted);
@@ -1436,7 +1436,7 @@
       width: 140px;
       height: 34px;
       padding: 0 10px;
-      border-radius: 8px;
+      border-radius: 9px;
       border: 1px solid var(--border-strong);
       background: var(--card-bg);
       color: var(--ink);
@@ -1532,7 +1532,7 @@
       width: 100%;
       height: 34px;
       padding: 0 11px;
-      border-radius: 8px;
+      border-radius: 9px;
       border: 1px solid var(--border-strong);
       background: var(--card-bg);
       color: var(--ink);
@@ -1576,7 +1576,7 @@
       max-height: 276px;
       overflow-y: auto;
       padding: 5px;
-      border-radius: 10px;
+      border-radius: 12px;
       background: var(--card-bg);
       border: 1px solid var(--border-strong);
       box-shadow: 0 14px 36px rgba(15, 23, 42, 0.22);
@@ -1586,7 +1586,7 @@
     .pq-select.open .pq-sel-menu { display: block; }
     .pq-sel-opt {
       padding: 7px 10px;
-      border-radius: 7px;
+      border-radius: 8px;
       font-size: 12.5px;
       color: var(--ink);
       cursor: pointer;
@@ -1657,8 +1657,8 @@
     }
     .guide-perm-card {
       border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 8px 10px;
+      border-radius: 10px;
+      padding: 9px 11px;
       font-size: 11.6px;
       background: var(--sub-bg);
     }
@@ -1676,10 +1676,10 @@
 
     .strat-card {
       border: 1px solid var(--border);
-      border-radius: 10px;
+      border-radius: 12px;
       background: var(--card-bg);
-      padding: 10px 13px;
-      margin-bottom: 8px;
+      padding: 11px 14px;
+      margin-bottom: 9px;
       display: flex;
       align-items: center;
       justify-content: space-between;
@@ -1706,7 +1706,7 @@
       font-size: 11.2px;
       background: var(--sub-bg);
       border: 1px solid var(--border);
-      border-radius: 8px;
+      border-radius: 12px;
       padding: 12px;
       max-height: 240px;
       overflow: auto;
@@ -1720,8 +1720,8 @@
       margin-top: 6px;
     }
     .live-lock-bar {
-      padding: 10px 14px;
-      border-radius: 10px;
+      padding: 11px 14px;
+      border-radius: 12px;
       border: 1px solid var(--border);
       background: var(--sub-bg);
       font-size: 12px;
@@ -1818,22 +1818,23 @@
     .venue-grid {
       display: grid;
       grid-template-columns: 1fr 1fr;
-      gap: 7px;
-      margin-bottom: 12px;
+      gap: 10px;
+      margin-bottom: 14px;
     }
     .venue-card {
-      border: 1px solid var(--border-strong);
-      background: var(--card-bg);
-      border-radius: var(--r-md);
-      padding: 8px 10px;
+      border: 1px solid var(--border);
+      background: var(--sub-bg);
+      border-radius: 12px;
+      padding: 12px 14px;
       cursor: pointer;
       text-align: left;
-      transition: border-color 0.12s ease, background 0.12s ease;
+      transition: border-color 0.14s ease, background 0.14s ease, box-shadow 0.14s ease;
     }
-    .venue-card:hover { border-color: var(--brand); }
+    .venue-card:hover { border-color: var(--border-strong); }
     .venue-card.active {
       border-color: var(--brand);
       background: var(--brand-bg);
+      box-shadow: 0 0 0 1px var(--brand-bd);
     }
     .venue-card-top {
       display: flex;
@@ -1887,12 +1888,56 @@
     .cli-cmd-box {
       font-family: var(--font-code);
       font-size: 12px;
-      padding: 8px 10px;
+      padding: 9px 12px;
       background: var(--card-bg);
       border: 1px dashed var(--border-strong);
-      border-radius: var(--r-md);
+      border-radius: 9px;
       color: var(--ink);
       user-select: all;
+    }
+
+    /* 设置页内部统一圆角体系（对齐 16px 外窗 -> 12px 卡片 -> 9px 控件 -> 999px 胶囊） */
+    #settingsDrawer .cfg-input,
+    #settingsDrawer .cfg-select,
+    #settingsDrawer .btn,
+    #settingsDrawer .cfg-feedback {
+      border-radius: 9px;
+    }
+    #settingsDrawer .pill {
+      border-radius: 999px;
+    }
+    .model-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 9px;
+    }
+    .model-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 3px 10px;
+      border-radius: 999px;
+      border: 1px solid var(--border-strong);
+      background: var(--card-bg);
+      color: var(--ink-2);
+      font-family: var(--font-code);
+      font-size: 11px;
+      font-weight: 500;
+      line-height: 1.45;
+      cursor: pointer;
+      transition: border-color 0.12s ease, background 0.12s ease, color 0.12s ease;
+    }
+    .model-chip:hover {
+      border-color: var(--brand);
+      color: var(--brand);
+      background: var(--brand-bg);
+    }
+    .model-chip.active {
+      border-color: var(--brand);
+      background: var(--brand-bg);
+      color: var(--brand);
+      font-weight: 600;
     }
   </style>
 </head>
@@ -2252,8 +2297,6 @@
             </div>
             <div id="venueCardsGrid" class="venue-grid"></div>
 
-            <div id="venueGuideContainer"></div>
-
             <div class="sgroup-title">
               <span id="venueDetailTitle" data-i18n="venue_cred_title">渠道凭据与端点</span>
               <span id="venueCredBadge" class="pill pill-mute">-</span>
@@ -2297,6 +2340,8 @@
               <button type="button" class="btn btn-primary" id="btnSaveVenue" data-i18n="btn_save_venue" onclick="saveVenueSettings()">保存渠道配置</button>
             </div>
             <div id="venueFeedback" class="cfg-feedback"></div>
+
+            <div id="venueGuideContainer" style="margin-top:18px"></div>
           </div>
 
           <!-- 3. AI 模型网关 -->
@@ -2323,12 +2368,15 @@
                 </div>
                 <div class="srow-right"><div class="pq-select" id="pqLlmProvider" style="min-width:255px"></div></div>
               </div>
-              <div class="srow">
-                <div class="srow-left">
-                  <div class="srow-label">Model ID</div>
-                  <div class="srow-desc" data-i18n="desc_llm_model">自定义模型标识符（如 deepseek-chat / gpt-4o-mini / qwen2.5:7b）。</div>
+              <div class="srow-stack">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:18px">
+                  <div class="srow-left">
+                    <div class="srow-label">Model ID</div>
+                    <div class="srow-desc" data-i18n="desc_llm_model">自定义模型标识符（如 deepseek-flash / gpt-6.2-astra / claude-fable-5.2，或点下方快捷切换）。</div>
+                  </div>
+                  <div class="srow-right"><input type="text" id="cfgLlmModel" class="srow-input wide" oninput="syncLlmModelChipsActive()"></div>
                 </div>
-                <div class="srow-right"><input type="text" id="cfgLlmModel" class="srow-input wide"></div>
+                <div id="llmModelChips" class="model-chips"></div>
               </div>
               <div class="srow">
                 <div class="srow-left">
@@ -2352,8 +2400,6 @@
                 <div class="srow-right"><input type="number" id="cfgLlmCapUsd" class="srow-input" min="0" max="1000" step="0.5" value="10"></div>
               </div>
             </div>
-
-            <div id="llmGuideContainer"></div>
 
             <div data-dev-only="1">
               <div class="sgroup-title" data-i18n="llm_inf_group">开发者推理超参 (Inference Controls)</div>
@@ -2394,6 +2440,8 @@
               <button type="button" class="btn btn-primary" id="btnSaveLlm" data-i18n="btn_save_llm" onclick="saveLlmSettings()">保存 AI 网关与超参</button>
             </div>
             <div id="llmFeedback" class="cfg-feedback"></div>
+
+            <div id="llmGuideContainer" style="margin-top:18px"></div>
           </div>
 
           <!-- 4. 策略库与标的池 -->
@@ -2757,7 +2805,7 @@ const VENUE_GUIDES_EN = {
       'Register a developer account at developer.schwab.com and link your Charles Schwab brokerage account.',
       'Open Dashboard -> Create App and enable both "Accounts and Trading Production" and "Market Data Production".',
       'Set Callback URL strictly to https://127.0.0.1:8182 (must match the local loopback callback listener).',
-      'Wait for app status to become Approved / Ready for Use, then paste App Key and App Secret below and save.',
+      'Wait for app status to become Approved / Ready for Use, then paste App Key and App Secret above and save.',
       'Run `python -m prismquant connect` for initial OAuth login and every 7 days on expiry.',
     ],
     permissions_allow: [
@@ -2777,7 +2825,7 @@ const VENUE_GUIDES_EN = {
       'Download the official "Client Portal Web API Gateway" lightweight Java bundle from IBKR (no full TWS install required).',
       'Unzip and run `bin/run.bat root/conf.yaml` to launch the local HTTPS gateway on https://127.0.0.1:5000.',
       'Open https://127.0.0.1:5000 in your browser and complete 2FA login with your Paper (DUxxxxxx) or Live account.',
-      'Verify Gateway URL below is https://127.0.0.1:5000/v1/api (keep Strict SSL off for the self-signed loopback cert).',
+      'Verify Gateway URL above is https://127.0.0.1:5000/v1/api (keep Strict SSL off for the self-signed loopback cert).',
       'Leave Account ID blank for auto-detection or enter DUxxxxxx / Uxxxxxx, then click Test Market / Auth.',
     ],
     permissions_allow: [
@@ -2798,7 +2846,7 @@ const VENUE_GUIDES_EN = {
       '[Optional for Paper] Public spot quotes require zero API keys—simply select Binance, save, and start 24/7 paper trading.',
       'For authenticated spot balance/live orders: log in to Binance -> Profile -> Account -> API Management -> Create API.',
       'Choose "System generated (HMAC-SHA256)", enter a label (e.g. PrismQuant-Spot), and complete security verification.',
-      'Copy the API Key and one-time Secret Key into the fields below and save (encrypted locally via Windows DPAPI).',
+      'Copy the API Key and one-time Secret Key into the fields above and save (encrypted locally via Windows DPAPI).',
       'Strongly enable "Restrict access to trusted IPs only" in Binance API settings with your public IP.',
     ],
     permissions_allow: [
@@ -2821,7 +2869,7 @@ const VENUE_GUIDES_EN = {
       'For authenticated access: log in to Bybit -> Profile -> API -> Create New Key -> "System-generated API Keys".',
       'Select "API Transaction", set Read-Write permissions, and bind your static IP whenever possible.',
       'Under Unified Trading, check ONLY "Spot" trade & read permissions and uncheck all derivatives/transfers.',
-      'Paste API Key and API Secret below and save (DPAPI-encrypted, never echoed in plaintext).',
+      'Paste API Key and API Secret above and save (DPAPI-encrypted, never echoed in plaintext).',
     ],
     permissions_allow: [
       'Spot Trade (spot limit placement, cancellation, and fill queries)',
@@ -2842,7 +2890,7 @@ const VENUE_GUIDES_EN = {
       'For live/account auth: log in to OKX -> Profile -> API -> Apply for V5 API -> Purpose: API Trading.',
       'Create a strong Passphrase and save it carefully—OKX will not display it again after creation.',
       'Enable ONLY "Read" and "Trade" permissions and bind your outbound IP address.',
-      'Enter API Key, API Secret, and Passphrase below, save (DPAPI-encrypted), and click Test Market / Auth.',
+      'Enter API Key, API Secret, and Passphrase above, save (DPAPI-encrypted), and click Test Market / Auth.',
     ],
     permissions_allow: [
       'Read (balances and open order status)',
@@ -2858,58 +2906,58 @@ const VENUE_GUIDES_EN = {
 const LLM_GUIDES_EN = {
   deepseek: {
     portal_label: 'DeepSeek Platform',
-    cost_hint: '~$0.27 / 1M input tokens, $1.10 / 1M output tokens (ultra-low cost, recommended)',
+    cost_hint: 'deepseek-flash (DeepSeek-V4.1-Flash-1017, 1M ctx): $0.15/$0.60 off-peak, $0.30/$1.20 peak / 1M tokens',
     steps: [
       'Open platform.deepseek.com, sign in, and confirm account balance > $1.',
-      'Go to API keys -> Create API key, paste your `sk-...` key below, and save.',
-      'Recommended model: `deepseek-chat` (fast, strict JSON mode support, lowest cost).',
+      'Go to API keys -> Create API key, paste your `sk-...` key above, and save.',
+      'Recommended models: `deepseek-flash` (DeepSeek-V4.1-Flash, strict JSON, lowest cost) or `deepseek-v4-pro` (DeepSeek-V4-Pro-0813).',
     ],
   },
   openai: {
     portal_label: 'OpenAI Platform',
-    cost_hint: 'gpt-4o-mini ~$0.15 / 1M input, $0.60 / 1M output tokens',
+    cost_hint: 'gpt-6-luna ~$0.10/$0.50, gpt-6.2-sol $2/$10, gpt-6.2-astra $8/$40 / 1M tokens',
     steps: [
       'Sign in to platform.openai.com -> Settings -> API Keys -> Create new secret key.',
-      'Save your `sk-proj-...` key; recommended models: `gpt-4o-mini` or `gpt-4.1-mini`.',
+      'Save your `sk-proj-...` key above; recommended: `gpt-6-luna` (high-frequency risk filter), `gpt-6.1-terra`, `gpt-6.2-sol`, or flagship `gpt-6.2-astra`.',
     ],
   },
   openrouter: {
     portal_label: 'OpenRouter Keys',
-    cost_hint: 'Single key routing Claude / GPT / Gemini / DeepSeek models, pay-as-you-go',
+    cost_hint: 'Single key routing Claude 5.5 / Fable 5.2 / GPT-6.2 / Gemini 4 / DeepSeek V4.1, pay-as-you-go',
     steps: [
       'Sign in to openrouter.ai -> Keys -> Create Key (set an optional hard spend cap there too).',
-      'Paste `sk-or-v1-...` and use e.g. `anthropic/claude-3.5-haiku`, `openai/gpt-4o-mini`, or `google/gemini-2.5-flash`.',
+      'Paste `sk-or-v1-...` above; recommended: `anthropic/claude-haiku-5.5`, `anthropic/claude-sonnet-5.5`, `anthropic/claude-fable-5.2`, `anthropic/claude-opus-5.5`, or `openai/gpt-6.2-astra`.',
     ],
   },
   gemini: {
     portal_label: 'Google AI Studio',
-    cost_hint: 'gemini-2.5-flash offers a free tier; paid ~$0.15 / 1M input tokens',
+    cost_hint: 'gemini-3.8-flash / gemini-3.5-flash-lite offer a free tier; flagship gemini-4-hydrogen & gemini-4-neon supported',
     steps: [
       'Visit aistudio.google.com/app/apikey and click "Create API key".',
-      'Connects via Google official OpenAI-compatible gateway; recommended model: `gemini-2.5-flash`.',
+      'Connects via Google official OpenAI-compatible gateway; recommended: `gemini-3.8-flash`, `gemini-3.5-flash-lite`, `gemini-4-hydrogen`, or `gemini-4-neon`.',
     ],
   },
   qwen: {
     portal_label: 'Alibaba Cloud DashScope',
-    cost_hint: 'qwen-plus ~$0.12 / 1M input tokens',
+    cost_hint: 'qwen3.8-flash ultra-low cost (~$0.05 / 1M input); flagship qwen3.8-max / qwen4-max supported',
     steps: [
       'Sign in to Alibaba Cloud Bailian (DashScope) console -> API-KEY -> Create API-KEY.',
-      'Connects via OpenAI-compatible endpoint; recommended: `qwen-plus` or `qwen-turbo`.',
+      'Connects via OpenAI-compatible endpoint; recommended: `qwen3.8-flash`, `qwen3.7-plus`, `qwen3.8-max`, or `qwen4-max`.',
     ],
   },
   siliconflow: {
     portal_label: 'SiliconFlow Console',
-    cost_hint: 'High-speed hosted DeepSeek-V3 / Qwen with starter trial credits',
+    cost_hint: 'Hosted DeepSeek-V4.1-Flash ~$0.15/$0.60 / 1M tokens with starter trial credits',
     steps: [
       'Sign in to cloud.siliconflow.cn -> API Keys -> Create Key.',
-      'Recommended models: `deepseek-ai/DeepSeek-V3` or `Qwen/Qwen2.5-72B-Instruct`.',
+      'Recommended models: `deepseek-ai/DeepSeek-V4.1-Flash`, `deepseek-ai/DeepSeek-V4-Pro`, or `Qwen/Qwen3.8-27B`.',
     ],
   },
   ollama: {
     portal_label: 'Ollama Local Engine',
     cost_hint: '100% local offline execution — $0 cost, zero cloud egress, no API key required',
     steps: [
-      'Install Ollama and pull a model in terminal: `ollama pull qwen2.5:7b` (or `llama3.1:8b`).',
+      'Install Ollama and pull a model in terminal: `ollama pull qwen3.5:9b` (or `qwen3.8:27b` / `qwen3.6:27b`).',
       'Ensure Ollama is listening at `http://127.0.0.1:11434`, then click Test Connection.',
     ],
   },
@@ -5083,7 +5131,7 @@ const I18N = {
     llm_title: 'AI 模型网关', llm_sub: '自由接入 8 大主流 OpenAI 兼容模型与本地 Ollama ($0) 模型；AI 仅作风险灯审核，绝不拦截硬止损卖出。',
     llm_conn: '网关与密钥', pill_loading: '读取中…', lbl_llm_en: '启用 AI 风险灯过滤', desc_llm_en: '关闭后彻底零网络请求、零 Token 消耗，以纯量化规则运行。',
     lbl_llm_prov: '模型服务商预设 (8 大兼容通道)', desc_llm_prov: '切换厂商自动填充官方端点与推荐高性价比模型。',
-    desc_llm_model: '自定义模型标识符（如 deepseek-chat / gpt-4o-mini / qwen2.5:7b）。',
+    desc_llm_model: '自定义模型标识符（如 deepseek-flash / gpt-6.2-astra / claude-fable-5.2，或点下方快捷切换）。',
     desc_llm_url: '留空使用预设官方地址；自建网关请填完整 /chat/completions。',
     lbl_llm_apikey: 'API Key（Windows DPAPI 本机加密存储，永不回显明文）', btn_clear_key: '清除已存密钥',
     ph_llm_apikey: '留空保持原密钥不变；粘贴新 Key 后点击保存',
@@ -5194,7 +5242,7 @@ const I18N = {
     llm_title: 'AI Model Gateway', llm_sub: 'Connect any of 8 OpenAI-compatible providers or local Ollama ($0). AI acts solely as a risk-light filter and never blocks hard stops.',
     llm_conn: 'Provider & Credentials', pill_loading: 'Loading...', lbl_llm_en: 'Enable AI Risk-Light Filter', desc_llm_en: 'Disable for zero network calls and zero token spend (pure quant rules).',
     lbl_llm_prov: 'Provider Preset (8 Compatible Gateways)', desc_llm_prov: 'Switching provider automatically fills official endpoint and recommended model.',
-    desc_llm_model: 'Custom model identifier (e.g. deepseek-chat / gpt-4o-mini / qwen2.5:7b).',
+    desc_llm_model: 'Custom model identifier (e.g. deepseek-flash / gpt-6.2-astra / claude-fable-5.2, or click a chip below).',
     desc_llm_url: 'Leave blank for preset endpoint; custom gateways require full /chat/completions URL.',
     lbl_llm_apikey: 'API Key (Encrypted locally via Windows DPAPI, never echoed)', btn_clear_key: 'Clear Stored Key',
     ph_llm_apikey: 'Leave blank to keep existing key; paste new key to overwrite',
@@ -5691,7 +5739,7 @@ function renderLlmGuide(pid) {
       : gBase);
   const pLabel = _curLang === 'en' ? (LLM_LABEL_EN[pid] || meta.label || pid) : (_curLang === 'zh-TW' ? toZhTW(meta.label || pid) : (meta.label || pid));
   const stepsHtml = (g.steps || []).map(s => `<li>${escapeHtml(s)}</li>`).join('');
-  box.innerHTML = `<details class="guide-box">
+  box.innerHTML = `<details class="guide-box" open>
     <summary><span>${loc('API Key 获取引导', 'API Key Setup Guide')} · ${escapeHtml(pLabel)}</span>${safeHttpsLink(g.portal_url, g.portal_label || loc('前往控制台', 'Open Console'))}</summary>
     <div class="guide-content">
       <div style="color:var(--muted);margin-bottom:4px">${loc('参考成本：', 'Est. Cost: ')}${escapeHtml(g.cost_hint || '-')}</div>
@@ -5870,6 +5918,41 @@ async function resetDeveloperTuning() {
   }
 }
 
+function syncLlmModelChipsActive() {
+  const input = document.getElementById('cfgLlmModel');
+  const cur = (input ? input.value : '').trim();
+  document.querySelectorAll('#llmModelChips .model-chip').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.model === cur);
+  });
+}
+
+function renderLlmModelChips(meta) {
+  const box = document.getElementById('llmModelChips');
+  if (!box) return;
+  const models = Array.isArray(meta && meta.recommended_models) ? meta.recommended_models : [];
+  box.innerHTML = '';
+  if (!models.length) {
+    box.style.display = 'none';
+    return;
+  }
+  box.style.display = 'flex';
+  const cur = (document.getElementById('cfgLlmModel')?.value || '').trim();
+  models.forEach(mid => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'model-chip' + (mid === cur ? ' active' : '');
+    btn.dataset.model = mid;
+    btn.textContent = mid;
+    btn.title = loc('点击一键填入该 2026 官方模型 ID', 'Click to apply this 2026 official Model ID');
+    btn.addEventListener('click', () => {
+      const inp = document.getElementById('cfgLlmModel');
+      if (inp) inp.value = mid;
+      syncLlmModelChipsActive();
+    });
+    box.appendChild(btn);
+  });
+}
+
 function refreshLlmProviderMeta(resetModelIfChanged) {
   if (!_settingsSnap) return;
   const pid = pqSelectGetValue('pqLlmProvider', 'deepseek');
@@ -5902,6 +5985,7 @@ function refreshLlmProviderMeta(resetModelIfChanged) {
     document.getElementById('cfgLlmModel').value = meta.default_model || '';
     document.getElementById('cfgLlmBaseUrl').value = '';
   }
+  renderLlmModelChips(meta);
   renderLlmGuide(pid);
 }
 

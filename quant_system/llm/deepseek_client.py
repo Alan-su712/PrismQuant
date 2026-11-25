@@ -16,10 +16,10 @@ from quant_system.paths import LLM_LOCK_PATH, LLM_USAGE_PATH
 from quant_system.secrets_store import get_secret
 
 DEEPSEEK_API_URL = "https://api.deepseek.com/chat/completions"
-MODEL_NAME = "deepseek-chat"
+MODEL_NAME = "deepseek-flash"
 DEFAULT_CAP_USD = 10.0
-INPUT_USD_PER_MILLION = 0.27
-OUTPUT_USD_PER_MILLION = 1.10
+INPUT_USD_PER_MILLION = 0.30
+OUTPUT_USD_PER_MILLION = 1.20
 MAX_OUTPUT_TOKENS = 4096
 DEFAULT_JSON_MAX_TOKENS = 2048
 STALE_RESERVATION_SECONDS = 300.0

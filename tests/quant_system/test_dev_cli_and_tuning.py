@@ -562,3 +562,69 @@ console.log('I18N_PROBE_OK', domKeys.length);
         assert "I18N_PROBE_OK" in proc.stdout
     finally:
         tf_path.unlink(missing_ok=True)
+
+
+def test_2026_models_settings_radii_and_guide_bottom_layout(tmp_path: Path):
+    """验证 8 大 LLM 预设已升级为 2026-11 最新模型（零 2024 过时模型残留）、圆角统一且教程在凭证下方。"""
+    import re
+    from quant_system.cli_console import build_settings_snapshot
+    from quant_system.llm.deepseek_client import MODEL_NAME
+    from quant_system.runtime_config import LLM_PROVIDER_PRESETS
+
+    # 1. 全部 8 大厂商 2026-11 默认模型与推荐列表
+    assert MODEL_NAME == "deepseek-flash"
+    expected_defaults = {
+        "deepseek": "deepseek-flash",
+        "openai": "gpt-6-luna",
+        "openrouter": "anthropic/claude-haiku-5.5",
+        "gemini": "gemini-3.8-flash",
+        "qwen": "qwen3.8-flash",
+        "siliconflow": "deepseek-ai/DeepSeek-V4.1-Flash",
+        "ollama": "qwen3.5:9b",
+        "custom": "",
+    }
+    for pid, def_model in expected_defaults.items():
+        assert LLM_PROVIDER_PRESETS[pid]["default_model"] == def_model
+        assert isinstance(LLM_PROVIDER_PRESETS[pid].get("recommended_models"), (list, tuple))
+
+    assert "gpt-6.2-astra" in LLM_PROVIDER_PRESETS["openai"]["recommended_models"]
+    assert "anthropic/claude-fable-5.2" in LLM_PROVIDER_PRESETS["openrouter"]["recommended_models"]
+    assert "deepseek-v4-pro" in LLM_PROVIDER_PRESETS["deepseek"]["recommended_models"]
+    assert "gemini-4-neon" in LLM_PROVIDER_PRESETS["gemini"]["recommended_models"]
+
+    # /api/settings 快照完整透出 recommended_models 供前端快捷芯片渲染
+    snap = build_settings_snapshot(
+        config_path=tmp_path / "user_config.json",
+        secrets_path=tmp_path / "secrets.bin",
+    )
+    assert "gpt-6.2-astra" in snap["llm_presets"]["openai"]["recommended_models"]
+    assert "anthropic/claude-fable-5.2" in snap["llm_presets"]["openrouter"]["recommended_models"]
+
+    # 2. 核心源码与前端页面零 2024 过时模型 ID 残留
+    root = Path(__file__).resolve().parents[2]
+    legacy_ids = ("gpt-4o-mini", "gpt-4.1-mini", "claude-3.5-haiku", "gemini-2.5-flash", "DeepSeek-V3", "qwen2.5:7b")
+    for rel in (
+        "quant_system/runtime_config.py",
+        "quant_system/onboarding_guides.py",
+        "quant_system/llm/deepseek_client.py",
+        "quant_system/dashboard/index.html",
+    ):
+        text = (root / rel).read_text(encoding="utf-8")
+        for legacy in legacy_ids:
+            assert legacy not in text, f"Legacy 2024 model '{legacy}' still present in {rel}"
+
+    # 3. 渠道与 AI 设置页：凭据输入与操作按钮在接入教程上方；渠道卡圆角统一为 12px；模型芯片容器存在
+    html = (root / "quant_system" / "dashboard" / "index.html").read_text(encoding="utf-8")
+    m_venue = re.search(r'(?s)id="pane-venue".*?<!-- 3\. AI 模型网关 -->', html)
+    m_llm = re.search(r'(?s)id="pane-llm".*?<!-- 4\. 策略库与标的池 -->', html)
+    assert m_venue and m_llm
+    venue_pane = m_venue.group(0)
+    llm_pane = m_llm.group(0)
+    assert venue_pane.index('id="venueSecretFieldsBox"') < venue_pane.index('id="btnSaveVenue"') < venue_pane.index('id="venueGuideContainer"')
+    assert llm_pane.index('id="cfgLlmModel"') < llm_pane.index('id="llmModelChips"') < llm_pane.index('id="btnSaveLlm"') < llm_pane.index('id="llmGuideContainer"')
+
+    m_vcard = re.search(r"(?s)\.venue-card\s*\{[^}]+\}", html)
+    assert m_vcard and "border-radius: 12px;" in m_vcard.group(0)
+    assert "#settingsDrawer .cfg-input" in html and "border-radius: 9px;" in html
+    assert ".model-chip" in html and "border-radius: 999px;" in html
+
