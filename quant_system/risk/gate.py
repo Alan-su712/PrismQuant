@@ -23,6 +23,7 @@ class OrderIntent:
     reason: str = ""
     sell_quantity: float | None = None
     reference_price: float | None = None
+    allow_topup: bool = False
 
 
 @dataclass(frozen=True)
@@ -180,12 +181,14 @@ def check_order(
         if state.daily_pnl <= -abs(settings.daily_loss_limit_usd):
             return Rejected(sym, side, f"当日亏损 ({state.daily_pnl:.2f} USD) 已触及停机线")
 
-        if sym in state.positions and state.positions[sym].quantity > 1e-6:
+        held_sym = state.positions.get(sym)
+        has_active_pos = held_sym is not None and float(held_sym.quantity) > 1e-6
+        if has_active_pos and not intent.allow_topup:
             return Rejected(sym, side, f"{sym} 已有持仓，禁止重复开仓")
 
+        active_pos_syms = {s for s, p in state.positions.items() if p.quantity > 1e-6}
         pending_buy_syms = {o.symbol for o in state.open_orders if o.side == "BUY"}
-        active_pos_count = sum(1 for p in state.positions.values() if p.quantity > 1e-6)
-        if active_pos_count + len(pending_buy_syms - set(state.positions)) >= settings.max_positions:
+        if len(active_pos_syms | pending_buy_syms | {sym}) > settings.max_positions:
             return Rejected(sym, side, f"持仓数已达上限 ({settings.max_positions})")
 
         light = state.llm_lights.get(sym, "missing")
@@ -197,7 +200,10 @@ def check_order(
             if light not in {"green", "yellow"}:
                 return Rejected(sym, side, f"{sym} 缺少有效 LLM 风险评估 ({light})")
 
-        limit_price = round(quote.ask * (1.0 + settings.limit_offset_bps / 10_000.0), 2)
+        price_dec = 2 if quote.ask >= 1.0 else (4 if quote.ask >= 0.01 else 8)
+        limit_price = round(quote.ask * (1.0 + settings.limit_offset_bps / 10_000.0), price_dec)
+        if limit_price <= 0:
+            return Rejected(sym, side, "计算限价无效 (<= 0)")
         dev_pct = abs(limit_price - mid) / mid * 100.0
         if dev_pct > settings.max_limit_deviation_pct:
             return Rejected(sym, side, f"限价偏离中间价 {dev_pct:.2f}% 超限")
@@ -211,28 +217,31 @@ def check_order(
             else 1.0
         )
 
+        current_pos_notional = float(held_sym.quantity) * mid if has_active_pos else 0.0
         if eff_lev <= 1.0 + 1e-9:
-            max_pos_notional = settings.capital_usd * pos_pct
+            base_eq = state.equity if state.equity > 0 else settings.capital_usd
+            target_pos_cap = base_eq * pos_pct
             if light == "yellow":
-                max_pos_notional *= 0.5
-            eff_max_order = settings.max_order_notional_usd
-            allowed_cap = min(eff_max_order, max_pos_notional, state.cash)
-            final_bp_limit = state.cash
-        else:
-            held_sym = state.positions.get(sym)
-            current_pos_notional = (
-                (
-                    float(held_sym.market_value)
-                    if float(held_sym.market_value) > 0.0
-                    else float(held_sym.quantity) * float(held_sym.avg_price)
-                )
-                if (held_sym is not None and float(held_sym.quantity) > 1e-6)
-                else 0.0
+                target_pos_cap *= 0.5
+            max_pos_notional = (
+                max(0.0, target_pos_cap - current_pos_notional)
+                if intent.allow_topup
+                else target_pos_cap
             )
+            avail_cash = (
+                max(0.0, state.cash)
+                if state.account_equity is not None
+                else max(0.0, state.cash - state.open_buy_notional)
+            )
+            eff_max_order = settings.max_order_notional_usd
+            allowed_cap = min(eff_max_order, max_pos_notional, avail_cash)
+            final_bp_limit = avail_cash
+        else:
             base_eq = max(state.equity, settings.capital_usd)
-            max_pos_notional = max(0.0, base_eq * pos_pct * eff_lev - current_pos_notional)
+            target_pos_cap = base_eq * pos_pct * eff_lev
             if light == "yellow":
-                max_pos_notional *= 0.5
+                target_pos_cap *= 0.5
+            max_pos_notional = max(0.0, target_pos_cap - current_pos_notional)
             buying_power = max(
                 0.0,
                 state.equity * eff_lev - float(state.gross_position_notional) - state.open_buy_notional,
@@ -296,11 +305,18 @@ def check_order(
         req_qty = float(intent.desired_quantity) if intent.desired_quantity > 0 else held.quantity
         if req_qty > held.quantity + 1e-6:
             return Rejected(sym, side, f"卖出数量 {req_qty} 超过持仓 {held.quantity}，严禁做空")
-    qty = min(round(req_qty, settings.qty_decimals), round(held.quantity, settings.qty_decimals))
+    if not settings.allow_fractional:
+        qty = float(math.floor(min(req_qty, held.quantity) + 1e-9))
+    else:
+        scale = 10 ** settings.qty_decimals
+        qty = min(held.quantity, math.floor(min(req_qty, held.quantity) * scale + 1e-9) / scale)
     if qty <= 0:
         return Rejected(sym, side, "卖出数量必须大于 0")
 
-    limit_price = round(quote.bid * (1.0 - settings.limit_offset_bps / 10_000.0), 2)
+    sell_price_dec = 2 if quote.bid >= 1.0 else (4 if quote.bid >= 0.01 else 8)
+    limit_price = round(quote.bid * (1.0 - settings.limit_offset_bps / 10_000.0), sell_price_dec)
+    if limit_price <= 0:
+        return Rejected(sym, side, "卖出计算限价无效 (<= 0)")
     dev_pct = abs(limit_price - mid) / mid * 100.0
     sell_max_dev_pct = max(
         settings.max_limit_deviation_pct,

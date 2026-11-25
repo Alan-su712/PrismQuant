@@ -206,17 +206,25 @@ def compute_rolling_koopman_modes(
     Z_all = np.zeros((T, M), dtype=np.float64)
     ema_ret = np.zeros(M, dtype=np.float64)
     ema_var = np.full(M, 0.02 * 0.02, dtype=np.float64)
+    inactive_streak = np.zeros(M, dtype=np.int32)
     active_cumsum = np.zeros((T + 1, M), dtype=np.int32)
 
     for t in range(T):
         act_t = active[t]
         r_raw = rets[t]
-        r_clean = np.where(act_t & np.isfinite(r_raw), np.clip(r_raw, -0.35, 0.35), 0.0)
+        valid_t = act_t & np.isfinite(r_raw)
+        r_clean = np.where(valid_t, np.clip(r_raw, -0.35, 0.35), 0.0)
+        inactive_streak = np.where(valid_t, 0, inactive_streak + 1)
 
-        ema_ret = np.where(act_t, alpha_ret * r_clean + (1.0 - alpha_ret) * ema_ret, 0.0)
+        # Hold ema_ret across a single inactive bar instead of abruptly resetting to 0.0
+        ema_ret = np.where(
+            valid_t,
+            alpha_ret * r_clean + (1.0 - alpha_ret) * ema_ret,
+            np.where(inactive_streak <= 1, ema_ret, 0.0),
+        )
         dev_sq = (r_clean - ema_ret) ** 2
         ema_var = np.where(
-            act_t,
+            valid_t,
             alpha_var * dev_sq + (1.0 - alpha_var) * ema_var,
             ema_var,
         )

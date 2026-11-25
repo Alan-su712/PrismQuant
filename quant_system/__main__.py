@@ -1,4 +1,4 @@
-"""AI Quant 2.0 统一命令行入口。"""
+"""PrismQuant (棱镜量化) V4.5 统一命令行入口。"""
 
 from __future__ import annotations
 
@@ -27,9 +27,15 @@ def check_live_gate(
     read_line_fn=None,
 ) -> tuple[bool, str]:
     """实盘启动闸门：3 个月（90 天）模拟盘必须通过 + 资金上限 ≤ $100 + 交互式人工确认。"""
-    cfg = settings or Settings()
+    from quant_system.config import settings_for_strategy
+    from quant_system.strategy.registry import STRATEGY_REGISTRY
+
+    cfg = settings or settings_for_strategy(DEFAULT_STRATEGY_MODE, mode="live")
     if cfg.capital_usd > 100.0:
         return False, f"拒绝启动实盘：当前资金配置 ${cfg.capital_usd:.2f} 超过试水上限 $100.00"
+    spec = STRATEGY_REGISTRY.get(cfg.strategy_mode)
+    if spec is not None and spec.paper_only:
+        return False, f"拒绝启动实盘：策略 {cfg.strategy_mode} 尚未通过研究验收（仅供模拟盘前向观察）"
     val_file = Path(validation_path or PAPER_VALIDATION_PATH)
     if not val_file.is_file():
         return False, "拒绝启动实盘：尚未运行 validate-paper，缺少模拟盘验收结论"
@@ -79,7 +85,7 @@ def _print_audit(name: str, res: dict) -> int:
 
 
 def cmd_health() -> int:
-    """上线前体检：全部只读，不下任何单，不消耗 DeepSeek 额度。"""
+    """上线前体检：全部只读，不下任何单，不消耗 LLM Token 额度。"""
     import urllib.request
 
     from quant_system.calendar import next_session_info
@@ -87,44 +93,71 @@ def cmd_health() -> int:
     from quant_system.engine.runner import is_kill_switch_active
     from quant_system.llm.deepseek_client import DeepSeekClient, api_key
     from quant_system.llm.news import fetch_recent_headlines
+    from quant_system.runtime_config import LLM_PROVIDER_PRESETS, VENUE_PRESETS, load_runtime_config
+    from quant_system.secrets_store import get_secret_masked
+    from quant_system.venues.factory import test_venue_connection
 
+    rt_cfg = load_runtime_config()
     ok_all = True
 
     def line(ok: bool, text: str) -> None:
         print(("【通过】" if ok else "【失败】") + text, flush=True)
 
-    # 1. 嘉信
-    from quant_system.broker.base import BrokerError
-    from quant_system.broker.schwab_client import SchwabClient
+    # 1. 当前激活渠道连通性（0 下单）
+    v_meta = VENUE_PRESETS.get(rt_cfg.venue, VENUE_PRESETS["schwab"])
+    if rt_cfg.venue == "schwab":
+        from quant_system.broker.base import BrokerError
+        from quant_system.broker.schwab_client import SchwabClient
 
-    try:
-        quotes = SchwabClient().quotes(["SPY"])
-        spy = quotes.get("SPY")
-        good = spy is not None
-        line(good, f"嘉信行情：SPY 最新价 {spy.last:.2f}（买 {spy.bid:.2f} / 卖 {spy.ask:.2f}）" if good else "嘉信行情：响应中没有 SPY")
-        ok_all &= good
-    except BrokerError as error:
-        line(False, f"嘉信行情失败 [{error.category}]：{error}" + ("（请双击 重新授权嘉信.bat）" if error.category == "auth" else ""))
-        ok_all = False
-
-    # 2. DeepSeek（只查模型列表，0 费用）
-    key = api_key()
-    if not key:
-        line(False, "DeepSeek：未配置密钥")
-        ok_all = False
-    else:
         try:
-            req = urllib.request.Request("https://api.deepseek.com/models", headers={"Authorization": f"Bearer {key}"})
-            with urllib.request.urlopen(req, timeout=15) as resp:
-                names = [m.get("id") for m in (json.load(resp).get("data") or [])]
-            usage = DeepSeekClient().usage_summary()
-            line(True, f"DeepSeek：可连通（模型 {', '.join(str(n) for n in names)}）；预算已用 ${usage.get('spent_usd')} / ${usage.get('cap_usd')}")
-        except Exception as error:  # noqa: BLE001
-            line(False, f"DeepSeek 连接失败：{type(error).__name__}")
+            quotes = SchwabClient().quotes(["SPY"])
+            spy = quotes.get("SPY")
+            good = spy is not None
+            line(good, f"嘉信行情：SPY 最新价 {spy.last:.2f}（买 {spy.bid:.2f} / 卖 {spy.ask:.2f}）" if good else "嘉信行情：响应中没有 SPY")
+            ok_all &= good
+        except BrokerError as error:
+            line(False, f"嘉信行情失败 [{error.category}]：{error}" + ("（请双击 重新授权嘉信.bat 或在 pquant console 切换其他渠道）" if error.category == "auth" else ""))
             ok_all = False
+    else:
+        vres = test_venue_connection(rt_cfg.venue, rt_cfg)
+        good = bool(vres.get("ok"))
+        line(good, f"渠道 [{v_meta['label']}]：{vres.get('message')}")
+        ok_all &= good
 
-    # 3. 新闻
-    for sym in ("SPY", "QQQ"):
+    # 2. AI 模型网关检查（0 Token 费用）
+    p_meta = LLM_PROVIDER_PRESETS.get(rt_cfg.llm_provider, LLM_PROVIDER_PRESETS["deepseek"])
+    if not rt_cfg.llm_enabled:
+        line(True, "AI 模型网关：已在操作台中设为关闭（纯量化规则模式运行）")
+    elif rt_cfg.llm_provider == "deepseek":
+        key = api_key()
+        if not key:
+            line(False, "DeepSeek：未配置密钥（运行 pquant console 或在看板「⚙ 操作台设置」录入）")
+            ok_all = False
+        else:
+            try:
+                req = urllib.request.Request("https://api.deepseek.com/models", headers={"Authorization": f"Bearer {key}"})
+                with urllib.request.urlopen(req, timeout=15) as resp:
+                    names = [m.get("id") for m in (json.load(resp).get("data") or [])]
+                usage = DeepSeekClient().usage_summary()
+                line(True, f"DeepSeek：可连通（模型 {', '.join(str(n) for n in names)}）；预算已用 ${usage.get('spent_usd')} / ${usage.get('cap_usd')}")
+            except Exception as error:  # noqa: BLE001
+                line(False, f"DeepSeek 连接失败：{type(error).__name__}")
+                ok_all = False
+    elif not p_meta.get("requires_key", True):
+        line(True, f"AI 模型网关 [{p_meta['label']}]：免密钥本地模式（模型 {rt_cfg.resolved_llm_model()}）")
+    else:
+        sec_info = get_secret_masked(str(p_meta.get("secret_name") or ""), env_var=str(p_meta.get("env_var") or "") or None)
+        good_llm = bool(sec_info.get("configured"))
+        line(
+            good_llm,
+            f"AI 模型网关 [{p_meta['label']}]："
+            + (f"密钥已就绪 ({sec_info.get('masked')}) · 模型 {rt_cfg.resolved_llm_model()}" if good_llm else "尚未配置 API Key"),
+        )
+        ok_all &= good_llm
+
+    # 3. 新闻流
+    probe_syms = ("BTCUSDT", "ETHUSDT") if rt_cfg.market_track == "crypto_spot" else ("SPY", "QQQ")
+    for sym in probe_syms:
         items, err = fetch_recent_headlines(sym)
         title = items[0]["title"][:50] if items else (err or "无")
         line(bool(items), f"新闻 {sym}：{len(items)} 条；首条：{title}")
@@ -139,10 +172,13 @@ def cmd_health() -> int:
     # 5. 交易时间
     info = next_session_info()
     print(f"      现在：美东 {info['now_et']} ｜ 北京 {info['now_bj']}", flush=True)
-    state = "交易中" if info["session_open"] else "休市"
-    print(f"      美股{state}；开盘 北京时间 {info['current_or_next_open_bj']}，收盘 北京时间 {info['current_or_next_close_bj']}", flush=True)
-    for alert in info["upcoming_alerts"]:
-        print(f"      提醒：{alert}", flush=True)
+    if rt_cfg.market_track == "crypto_spot":
+        print(f"      当前轨道：7×24 加密现货全天候交易（激活渠道：{v_meta['label']}）", flush=True)
+    else:
+        state = "交易中" if info["session_open"] else "休市"
+        print(f"      美股{state}；开盘 北京时间 {info['current_or_next_open_bj']}，收盘 北京时间 {info['current_or_next_close_bj']}", flush=True)
+        for alert in info["upcoming_alerts"]:
+            print(f"      提醒：{alert}", flush=True)
     print("体检结论：" + ("可以启动模拟盘" if ok_all else "有失败项，请先处理"), flush=True)
     return 0 if ok_all else 1
 
@@ -159,24 +195,38 @@ def main(argv: list[str] | None = None) -> int:
             import schwab.client  # noqa: F401
         except Exception:  # noqa: BLE001
             pass
-    parser = argparse.ArgumentParser(prog="quant_system", description="AI Quant 2.0 控制台")
+    parser = argparse.ArgumentParser(prog="pquant", description="PrismQuant (棱镜量化) V4.5 控制台")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_paper = sub.add_parser("paper", help="运行分钟级实时模拟盘")
+    sub.add_parser("console", help="启动 PrismQuant 交互式配置与管理操作台（模型/渠道/密钥/风控）")
+
+    p_paper = sub.add_parser("paper", help="运行分钟级实时模拟盘（支持美股与 7×24 加密现货）")
     p_paper.add_argument("--once", action="store_true", help="仅运行一个周期后退出")
     p_paper.add_argument("--fake-data", action="store_true", help="使用离线假行情演练一轮")
     p_paper.add_argument(
-        "--capital", type=float, default=PAPER_DEFAULT_CAPITAL_USD,
-        help=f"模拟盘初始虚拟本金（美元，默认 {PAPER_DEFAULT_CAPITAL_USD:,.0f}；仅对新建或重置后的模拟账本生效）",
+        "--capital", type=float, default=None,
+        help=f"模拟盘初始虚拟本金（美元，默认读取操作台设置或 {PAPER_DEFAULT_CAPITAL_USD:,.0f}；仅对新建或重置后的模拟账本生效）",
     )
     p_paper.add_argument(
-        "--strategy", choices=STRATEGY_CHOICES, default=DEFAULT_STRATEGY_MODE,
-        help="策略模式（默认 core_index：SPY/QQQ 各 50%；其余模式均未通过研究验收，仅供模拟盘观察）",
+        "--strategy", choices=STRATEGY_CHOICES, default=None,
+        help=f"策略模式（默认读取操作台设置或 {DEFAULT_STRATEGY_MODE}）",
+    )
+    p_paper.add_argument(
+        "--venue",
+        choices=["schwab", "ibkr", "binance", "bybit", "okx"],
+        default=None,
+        help="交易与行情渠道（默认读取操作台设置，初始为 schwab）",
     )
     sub.add_parser("reset-paper", help="归档旧模拟盘账本与日志，以便用新本金（默认 $10,000）干净重启模拟盘")
 
-    p_live = sub.add_parser("live", help="运行嘉信实盘（需先通过 3 个月模拟验收与人工确认）")
+    p_live = sub.add_parser("live", help="运行实盘交易（需先通过 3 个月模拟验收、≤$100 上限与人工确认）")
     p_live.add_argument("--strategy", choices=STRATEGY_CHOICES, default=DEFAULT_STRATEGY_MODE)
+    p_live.add_argument(
+        "--venue",
+        choices=["schwab", "ibkr", "binance", "bybit", "okx"],
+        default=None,
+        help="实盘执行渠道（默认读取操作台设置，初始为 schwab）",
+    )
 
     p_dash = sub.add_parser("dashboard", help="启动本机网页监控看板 (127.0.0.1:8770)")
     p_dash.add_argument("--port", type=int, default=DEFAULT_PORT)
@@ -228,6 +278,10 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     cmd = args.command
 
+    if cmd == "console":
+        from quant_system.cli_console import run_cli_console
+
+        return run_cli_console()
     if cmd == "paper":
         return run(
             "paper",
@@ -235,6 +289,7 @@ def main(argv: list[str] | None = None) -> int:
             fake_data=args.fake_data,
             strategy=args.strategy,
             capital_usd=args.capital,
+            venue=args.venue,
         )
     if cmd == "reset-paper":
         import shutil
@@ -247,17 +302,31 @@ def main(argv: list[str] | None = None) -> int:
             STATUS_PATH,
             SWING_STATE_PATH,
         )
+        from quant_system.runtime_config import load_runtime_config
 
+        rt_cfg = load_runtime_config()
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         arch_dir = RUNTIME / "paper_archive" / stamp
         moved = []
-        for src in (PAPER_LEDGER_PATH, STATUS_PATH, SWING_STATE_PATH, ALPHA_STATE_PATH, PAPER_VALIDATION_PATH):
+        if rt_cfg.market_track == "crypto_spot":
+            c_root = PAPER_LEDGER_PATH.parents[1] / f"crypto_{rt_cfg.venue}"
+            targets = (
+                c_root / "paper" / "ledger.json",
+                c_root / "status.json",
+                c_root / "swing_state.json",
+                c_root / "alpha_state.json",
+            )
+            eff_logs = c_root / "logs"
+        else:
+            targets = (PAPER_LEDGER_PATH, STATUS_PATH, SWING_STATE_PATH, ALPHA_STATE_PATH, PAPER_VALIDATION_PATH)
+            eff_logs = LOGS_DIR
+        for src in targets:
             if src.is_file():
                 arch_dir.mkdir(parents=True, exist_ok=True)
                 shutil.move(str(src), str(arch_dir / src.name))
                 moved.append(src.name)
-        if LOGS_DIR.is_dir():
-            for log_f in sorted(LOGS_DIR.glob("*.jsonl")):
+        if eff_logs.is_dir():
+            for log_f in sorted(eff_logs.glob("*.jsonl")):
                 (arch_dir / "logs").mkdir(parents=True, exist_ok=True)
                 shutil.move(str(log_f), str(arch_dir / "logs" / log_f.name))
                 moved.append(f"logs/{log_f.name}")
@@ -265,14 +334,17 @@ def main(argv: list[str] | None = None) -> int:
             print(f"已将旧模拟盘文件归档至 {arch_dir}：{', '.join(moved)}")
         else:
             print("当前没有需要清理的旧模拟盘文件。")
-        print(f"下次启动模拟盘将按默认虚拟本金 ${PAPER_DEFAULT_CAPITAL_USD:,.0f} 重新开始。")
+        print(f"下次启动模拟盘将按设定虚拟本金 ${rt_cfg.paper_capital_usd:,.0f} 重新开始。")
         return 0
     if cmd == "live":
-        ok, msg = check_live_gate()
+        from quant_system.config import settings_for_strategy
+
+        live_cfg = settings_for_strategy(args.strategy, mode="live")
+        ok, msg = check_live_gate(settings=live_cfg)
         print(msg)
         if not ok:
             return 2
-        return run("live", once=False, fake_data=False, strategy=args.strategy)
+        return run("live", once=False, fake_data=False, strategy=args.strategy, venue=args.venue)
     if cmd == "dashboard":
         return serve(port=args.port, open_browser=args.open)
     if cmd == "status":

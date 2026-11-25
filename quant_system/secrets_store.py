@@ -11,8 +11,11 @@ import hashlib
 import json
 import os
 import tempfile
+import time
 from ctypes import wintypes
 from pathlib import Path
+
+from quant_system.io_utils import FileLock
 
 STORE_PREFIX = b"AQS1"
 
@@ -37,7 +40,7 @@ def default_secrets_path() -> Path:
     return app_data_dir() / "app-secrets.dpapi"
 
 
-def _dpapi(data: bytes, *, protect: bool) -> bytes:
+def _dpapi(data: bytes, protect: bool = False) -> bytes:
     if os.name != "nt":
         raise SecretStoreError("DPAPI 加密存储仅支持 Windows 系统")
     source_buf = ctypes.create_string_buffer(data)
@@ -73,8 +76,42 @@ def _dpapi(data: bytes, *, protect: bool) -> bytes:
         kernel32.LocalFree(ctypes.cast(output.pbData, ctypes.c_void_p))
 
 
-def _read_all(path: Path | None = None) -> dict[str, str]:
-    target = default_secrets_path() if path is None else Path(path)
+def _atomic_write_bytes(target: Path, encrypted: bytes, *, retries: int = 5, retry_delay_s: float = 0.015) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=target.parent, prefix="aqs-", suffix=".tmp", delete=False) as fh:
+            temporary = Path(fh.name)
+            fh.write(encrypted)
+            fh.flush()
+            os.fsync(fh.fileno())
+
+        last_err: OSError | None = None
+        for attempt in range(max(1, retries)):
+            try:
+                os.replace(temporary, target)
+                temporary = None
+                return
+            except PermissionError as err:
+                last_err = err
+                if attempt + 1 < retries:
+                    time.sleep(retry_delay_s * (attempt + 1))
+            except OSError as err:
+                last_err = err
+                break
+        if last_err is not None:
+            raise last_err
+    except OSError:
+        raise SecretStoreError("无法安全写入加密凭据文件") from None
+    finally:
+        if temporary is not None:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+def _read_all_unlocked(target: Path) -> dict[str, str]:
     if not target.exists():
         return {}
     try:
@@ -93,21 +130,24 @@ def _read_all(path: Path | None = None) -> dict[str, str]:
     return {str(k): str(v) for k, v in payload.items() if isinstance(v, str)}
 
 
-def _write_all(values: dict[str, str], path: Path | None = None) -> None:
-    target = default_secrets_path() if path is None else Path(path)
-    target.parent.mkdir(parents=True, exist_ok=True)
+def _write_all_unlocked(values: dict[str, str], target: Path) -> None:
     raw = json.dumps(values, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     encrypted = STORE_PREFIX + _dpapi(raw, protect=True)
-    temporary: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(dir=target.parent, prefix="aqs-", suffix=".tmp", delete=False) as fh:
-            temporary = Path(fh.name)
-            fh.write(encrypted)
-        os.replace(temporary, target)
-    except OSError:
-        if temporary is not None:
-            temporary.unlink(missing_ok=True)
-        raise SecretStoreError("无法安全写入加密凭据文件") from None
+    _atomic_write_bytes(target, encrypted)
+
+
+def _read_all(path: Path | None = None) -> dict[str, str]:
+    target = default_secrets_path() if path is None else Path(path)
+    if not target.exists():
+        return {}
+    with FileLock(target.with_suffix(".lock")):
+        return _read_all_unlocked(target)
+
+
+def _write_all(values: dict[str, str], path: Path | None = None) -> None:
+    target = default_secrets_path() if path is None else Path(path)
+    with FileLock(target.with_suffix(".lock")):
+        _write_all_unlocked(values, target)
 
 
 def get_secret(name: str, *, env_var: str | None = None, path: Path | None = None) -> str:
@@ -128,13 +168,71 @@ def set_secret(name: str, value: str, *, path: Path | None = None) -> None:
     cleaned = str(value or "").strip()
     if not cleaned:
         raise SecretStoreError(f"凭据 {name} 不能为空")
-    values = _read_all(path)
-    values[name] = cleaned
-    _write_all(values, path)
+    target = default_secrets_path() if path is None else Path(path)
+    with FileLock(target.with_suffix(".lock")):
+        values = _read_all_unlocked(target)
+        values[name] = cleaned
+        _write_all_unlocked(values, target)
+
+
+def delete_secret(name: str, *, path: Path | None = None) -> bool:
+    target = default_secrets_path() if path is None else Path(path)
+    if not target.exists():
+        return False
+    with FileLock(target.with_suffix(".lock")):
+        values = _read_all_unlocked(target)
+        if name not in values:
+            return False
+        values.pop(name, None)
+        _write_all_unlocked(values, target)
+        return True
 
 
 def has_secret(name: str, *, env_var: str | None = None, path: Path | None = None) -> bool:
     return bool(get_secret(name, env_var=env_var, path=path))
+
+
+def mask_secret(val: str) -> str:
+    """对敏感字符串脱敏展示，绝不泄露完整明文。"""
+    cleaned = str(val or "").strip()
+    if not cleaned:
+        return ""
+    if len(cleaned) >= 6:
+        return "****" + cleaned[-4:]
+    return "****"
+
+
+def get_secret_masked(
+    name: str,
+    *,
+    env_var: str | None = None,
+    path: Path | None = None,
+) -> dict:
+    """返回脱敏后的凭据状态字典，绝不暴露明文。"""
+    try:
+        values = _read_all(path)
+        stored = values.get(name, "").strip()
+        if stored:
+            return {
+                "configured": True,
+                "masked": mask_secret(stored),
+                "source": "dpapi",
+            }
+    except SecretStoreError:
+        pass
+    if env_var:
+        env_val = os.environ.get(env_var, "").strip()
+        if env_val:
+            return {
+                "configured": True,
+                "masked": mask_secret(env_val),
+                "source": "env",
+            }
+    return {
+        "configured": False,
+        "masked": "",
+        "source": "none",
+    }
 
 
 def migrate_plaintext_file(

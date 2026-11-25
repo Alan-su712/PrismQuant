@@ -4,7 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="aiq-csrf" content="__AIQ_CSRF_TOKEN__">
-  <title>AI Quant V4.5 · 量化交易与风控终端</title>
+  <link rel="icon" type="image/svg+xml" href="/logo.svg">
+  <title>PrismQuant V4.5 · 棱镜量化终端</title>
   <style>
     :root {
       --r-lg: 6px;
@@ -157,18 +158,18 @@
       gap: 11px;
     }
     .brand-mark {
-      width: 32px;
-      height: 32px;
-      border-radius: 4px;
-      background: #1d63e6;
-      color: #ffffff;
+      width: 34px;
+      height: 34px;
+      border-radius: 6px;
+      background: transparent;
       display: grid;
       place-items: center;
-      font-family: var(--font-num);
-      font-weight: 800;
-      font-size: 13px;
-      letter-spacing: -0.02em;
       flex-shrink: 0;
+    }
+    .brand-mark svg {
+      width: 34px;
+      height: 34px;
+      display: block;
     }
     .brand-title-row {
       display: flex;
@@ -1128,6 +1129,260 @@
       overflow: hidden;
       text-overflow: ellipsis;
     }
+
+    /* 顶栏操作台按钮与侧滑配置抽屉（同花顺桌面端硬朗风格） */
+    .topbar .btn-settings {
+      background: rgba(56, 189, 248, 0.16);
+      border-color: rgba(56, 189, 248, 0.48);
+      color: #e0f2fe;
+      font-weight: 600;
+    }
+    .topbar .btn-settings:hover {
+      background: rgba(56, 189, 248, 0.28);
+      border-color: #7dd3fc;
+      color: #ffffff;
+    }
+    .sys-link {
+      cursor: pointer;
+      transition: opacity 0.15s ease;
+    }
+    .sys-link:hover { opacity: 0.82; }
+
+    .drawer-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(15, 23, 42, 0.45);
+      z-index: 900;
+      display: none;
+    }
+    .drawer-backdrop.open { display: block; }
+
+    .settings-drawer {
+      position: fixed;
+      top: 0;
+      right: 0;
+      bottom: 0;
+      width: min(560px, 96vw);
+      background: var(--card-bg);
+      border-left: 1px solid var(--border-strong);
+      box-shadow: -8px 0 28px rgba(15, 23, 42, 0.22);
+      z-index: 910;
+      display: flex;
+      flex-direction: column;
+      transform: translateX(102%);
+      transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    .settings-drawer.open { transform: translateX(0); }
+
+    .drawer-head {
+      padding: 13px 18px;
+      background: var(--header-bg);
+      color: var(--header-ink);
+      border-bottom: 1px solid var(--header-border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .drawer-head h3 {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .drawer-close {
+      background: rgba(255, 255, 255, 0.1);
+      border: 1px solid rgba(255, 255, 255, 0.22);
+      color: #f8fafc;
+      border-radius: var(--r-sm);
+      padding: 4px 10px;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .drawer-close:hover { background: rgba(255, 255, 255, 0.2); }
+
+    .drawer-tabs {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      background: var(--th-bg);
+      border-bottom: 1px solid var(--border);
+      padding: 6px 14px 0;
+      gap: 6px;
+    }
+    .drawer-tabs button {
+      background: transparent;
+      border: 1px solid transparent;
+      border-bottom: none;
+      padding: 8px 8px 9px;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--ink-2);
+      cursor: pointer;
+      border-radius: var(--r-md) var(--r-md) 0 0;
+    }
+    .drawer-tabs button:hover { color: var(--ink); }
+    .drawer-tabs button.active {
+      background: var(--card-bg);
+      color: var(--brand);
+      border-color: var(--border);
+      margin-bottom: -1px;
+      padding-bottom: 10px;
+    }
+
+    .drawer-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 16px 18px 24px;
+    }
+    .drawer-pane { display: none; }
+    .drawer-pane.active { display: block; }
+
+    .cfg-section {
+      border: 1px solid var(--border);
+      border-radius: var(--r-lg);
+      padding: 13px 14px;
+      background: var(--sub-bg);
+      margin-bottom: 12px;
+    }
+    .cfg-section-title {
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--ink);
+      margin: 0 0 10px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .cfg-row { margin-bottom: 10px; }
+    .cfg-row:last-child { margin-bottom: 0; }
+    .cfg-grid-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+      margin-bottom: 10px;
+    }
+    .cfg-label {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--ink-2);
+      margin-bottom: 4px;
+    }
+    .cfg-input, .cfg-select {
+      width: 100%;
+      box-sizing: border-box;
+      padding: 7px 9px;
+      font-size: 12.5px;
+      font-family: var(--font-ui);
+      color: var(--ink);
+      background: var(--card-bg);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--r-md);
+      outline: none;
+    }
+    .cfg-input:focus, .cfg-select:focus {
+      border-color: var(--brand);
+      box-shadow: 0 0 0 2px var(--brand-bg);
+    }
+    .cfg-hint {
+      font-size: 11.5px;
+      color: var(--muted);
+      margin-top: 4px;
+      line-height: 1.45;
+    }
+    .cfg-check {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--ink);
+      cursor: pointer;
+    }
+    .venue-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 7px;
+      margin-bottom: 12px;
+    }
+    .venue-card {
+      border: 1px solid var(--border-strong);
+      background: var(--card-bg);
+      border-radius: var(--r-md);
+      padding: 8px 10px;
+      cursor: pointer;
+      text-align: left;
+      transition: border-color 0.12s ease, background 0.12s ease;
+    }
+    .venue-card:hover { border-color: var(--brand); }
+    .venue-card.active {
+      border-color: var(--brand);
+      background: var(--brand-bg);
+    }
+    .venue-card-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-size: 12.5px;
+      font-weight: 700;
+      color: var(--ink);
+    }
+    .venue-card-sub {
+      font-size: 11px;
+      color: var(--muted);
+      margin-top: 3px;
+    }
+    .cfg-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      margin-top: 12px;
+    }
+    .btn-primary {
+      background: var(--brand);
+      border: 1px solid var(--brand);
+      color: #ffffff;
+      font-weight: 600;
+    }
+    .btn-primary:hover { opacity: 0.92; }
+    .cfg-feedback {
+      display: none;
+      margin-top: 10px;
+      padding: 8px 10px;
+      border-radius: var(--r-md);
+      font-size: 12px;
+      line-height: 1.45;
+      border: 1px solid var(--border);
+    }
+    .cfg-feedback.ok {
+      display: block;
+      background: var(--gain-bg);
+      color: var(--gain);
+      border-color: currentColor;
+    }
+    .cfg-feedback.err {
+      display: block;
+      background: rgba(220, 38, 38, 0.08);
+      color: #dc2626;
+      border-color: rgba(220, 38, 38, 0.35);
+    }
+    .cli-cmd-box {
+      font-family: var(--font-code);
+      font-size: 12px;
+      padding: 8px 10px;
+      background: var(--card-bg);
+      border: 1px dashed var(--border-strong);
+      border-radius: var(--r-md);
+      color: var(--ink);
+      user-select: all;
+    }
   </style>
 </head>
 <body>
@@ -1135,11 +1390,21 @@
   <header class="topbar">
     <div class="topbar-inner">
       <div class="brand">
-        <div class="brand-mark" aria-hidden="true">AQ</div>
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <polygon points="32,3 57,17.5 57,46.5 32,61 7,46.5 7,17.5" fill="#0F1B2E" stroke="#3B82F6" stroke-width="2.4"/>
+            <line x1="9" y1="35" x2="24" y2="32" stroke="#F8FAFC" stroke-width="2.8" stroke-linecap="round"/>
+            <polyline points="38,27 47,21 55,19" stroke="#38BDF8" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
+            <polyline points="39.5,32 48,31 55.5,29.5" stroke="#2DD4BF" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
+            <polyline points="41,37 49,39.5 55,41.5" stroke="#C084FC" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
+            <polygon points="31,14 45,45 17,45" fill="#60A5FA" fill-opacity="0.22" stroke="#F1F5F9" stroke-width="2.3" stroke-linejoin="round"/>
+            <line x1="24" y1="32" x2="39.5" y2="32" stroke="#BAE6FD" stroke-width="1.8" stroke-dasharray="2 2"/>
+          </svg>
+        </div>
         <div class="brand-text">
           <div class="brand-title-row">
-            <h1>AI Quant V4.5 量化交易终端</h1>
-            <span class="ver-tag">V4.5 · 实验数学 &amp; 自进化</span>
+            <h1>PrismQuant · 棱镜量化终端</h1>
+            <span class="ver-tag">V4.5 · Spectral Manifold &amp; CSEvo</span>
           </div>
           <div class="sync-line">
             <span id="liveDot" class="dot idle"></span>
@@ -1149,6 +1414,7 @@
       </div>
 
       <div class="controls">
+        <button id="btnOpenSettings" class="btn btn-settings" onclick="openSettingsDrawer('llm')">⚙ 操作台设置</button>
         <div class="seg" role="group" aria-label="日间夜间模式切换">
           <button id="btnLight" onclick="applyTheme('light')">日间模式</button>
           <button id="btnDark" onclick="applyTheme('dark')">夜间模式</button>
@@ -1322,6 +1588,150 @@
     </div>
   </div>
 
+  <!-- PrismQuant 侧滑操作台设置抽屉（本机 DPAPI 密钥加密 · 零明文回显） -->
+  <div id="settingsBackdrop" class="drawer-backdrop" onclick="closeSettingsDrawer()"></div>
+  <aside id="settingsDrawer" class="settings-drawer" aria-label="PrismQuant 操作台设置">
+    <div class="drawer-head">
+      <h3>⚙ PrismQuant 操作台设置 <span class="ver-tag">DPAPI 本机加密</span></h3>
+      <button class="drawer-close" onclick="closeSettingsDrawer()">关闭 ✕</button>
+    </div>
+    <div class="drawer-tabs" id="drawerTabs">
+      <button data-tab="llm" class="active" onclick="switchSettingsTab('llm')">AI 模型网关</button>
+      <button data-tab="venue" onclick="switchSettingsTab('venue')">证券与加密渠道</button>
+      <button data-tab="engine" onclick="switchSettingsTab('engine')">引擎与风控操作</button>
+    </div>
+    <div class="drawer-body">
+      <!-- Tab 1: AI 模型网关 -->
+      <div id="pane-llm" class="drawer-pane active">
+        <div class="cfg-section">
+          <div class="cfg-section-title">
+            <span>第三方大模型网关接入</span>
+            <span id="llmKeyStatusBadge" class="pill pill-mute">读取中…</span>
+          </div>
+          <div class="cfg-row">
+            <label class="cfg-check">
+              <input type="checkbox" id="cfgLlmEnabled" checked>
+              <span>启用 AI 新闻与 SEC 8-K 风险灯过滤（关闭则以纯量化规则运行）</span>
+            </label>
+          </div>
+          <div class="cfg-row">
+            <div class="cfg-label"><span>模型服务商预设 (8 大兼容通道)</span></div>
+            <select id="cfgLlmProvider" class="cfg-select" onchange="onLlmProviderChange()"></select>
+          </div>
+          <div class="cfg-grid-2">
+            <div>
+              <div class="cfg-label"><span>模型名称 (Model ID)</span></div>
+              <input type="text" id="cfgLlmModel" class="cfg-input" placeholder="如 deepseek-chat / gpt-4o-mini">
+            </div>
+            <div>
+              <div class="cfg-label"><span>累计预算上限 (USD)</span></div>
+              <input type="number" id="cfgLlmCapUsd" class="cfg-input" min="0" max="1000" step="0.5" value="10">
+            </div>
+          </div>
+          <div class="cfg-row">
+            <div class="cfg-label"><span>自定义 API Endpoint (留空使用厂商官方地址)</span></div>
+            <input type="text" id="cfgLlmBaseUrl" class="cfg-input" placeholder="https://.../v1/chat/completions">
+          </div>
+          <div class="cfg-row" id="llmKeyInputRow">
+            <div class="cfg-label">
+              <span>API Key 密钥（Windows DPAPI 加密落盘，永不回显明文）</span>
+              <button type="button" id="btnClearLlmKey" class="btn" style="padding:1px 6px;font-size:11px;display:none" onclick="clearCurrentLlmKey()">清除已存密钥</button>
+            </div>
+            <input type="password" id="cfgLlmApiKey" class="cfg-input" autocomplete="off" placeholder="留空保持原密钥不变；粘贴新 Key 后点击保存">
+            <div class="cfg-hint" id="llmEnvHint">支持 DeepSeek / OpenAI / OpenRouter / Gemini / 通义千问 / 硅基流动 / Ollama 本地 $0 模型。</div>
+          </div>
+          <div class="cfg-actions">
+            <button type="button" class="btn" id="btnTestLlm" onclick="testLlmSettings()">⚡ 测试模型连接</button>
+            <button type="button" class="btn btn-primary" id="btnSaveLlm" onclick="saveLlmSettings()">💾 保存 AI 网关设置</button>
+          </div>
+          <div id="llmFeedback" class="cfg-feedback"></div>
+        </div>
+      </div>
+
+      <!-- Tab 2: 证券与加密渠道 -->
+      <div id="pane-venue" class="drawer-pane">
+        <div class="cfg-section">
+          <div class="cfg-section-title">
+            <span>选择激活行情与交易渠道 (美股 / 7×24 加密现货)</span>
+            <span id="venueTrackBadge" class="pill pill-info">美股常规轨道</span>
+          </div>
+          <div id="venueCardsGrid" class="venue-grid"></div>
+          <div class="cfg-hint" id="venueSafetyNotice">安全隔离：美股与 7×24 加密现货分轨独立记账；加密通道硬件级锁定纯现货 (Cash/Spot)，严禁永续合约与杠杆借贷。</div>
+        </div>
+
+        <div class="cfg-section" id="venueDetailSection">
+          <div class="cfg-section-title">
+            <span id="venueDetailTitle">渠道连接与凭据设置</span>
+            <span id="venueCredBadge" class="pill pill-mute">-</span>
+          </div>
+
+          <div id="ibkrExtraBox" style="display:none">
+            <div class="cfg-row">
+              <div class="cfg-label"><span>IBKR Client Portal Gateway 地址</span></div>
+              <input type="text" id="cfgIbkrGatewayUrl" class="cfg-input" placeholder="https://127.0.0.1:5000/v1/api">
+            </div>
+            <div class="cfg-row">
+              <label class="cfg-check">
+                <input type="checkbox" id="cfgIbkrVerifySsl">
+                <span>严格校验证书 SSL（本机自签名 Gateway 默认关闭）</span>
+              </label>
+            </div>
+          </div>
+
+          <div id="cryptoExtraBox" style="display:none">
+            <div class="cfg-row">
+              <div class="cfg-label"><span>7×24 加密现货标的池 (逗号分隔，模拟盘免密钥直连公开行情)</span></div>
+              <input type="text" id="cfgCryptoUniverse" class="cfg-input" placeholder="BTCUSDT, ETHUSDT, SOLUSDT, BNBUSDT">
+            </div>
+            <div class="cfg-row">
+              <div class="cfg-label"><span>自定义 REST 网关地址 (可选，留空使用官方主网)</span></div>
+              <input type="text" id="cfgVenueBaseUrl" class="cfg-input" placeholder="留空默认官方 REST 地址">
+            </div>
+          </div>
+
+          <div id="venueSecretFieldsBox"></div>
+
+          <div class="cfg-actions">
+            <button type="button" class="btn" id="btnTestVenue" onclick="testVenueSettings()">📡 测试渠道行情/账户 ($0)</button>
+            <button type="button" class="btn btn-primary" id="btnSaveVenue" onclick="saveVenueSettings()">💾 保存渠道配置</button>
+          </div>
+          <div id="venueFeedback" class="cfg-feedback"></div>
+        </div>
+      </div>
+
+      <!-- Tab 3: 引擎与风控操作 -->
+      <div id="pane-engine" class="drawer-pane">
+        <div class="cfg-section">
+          <div class="cfg-section-title"><span>模拟盘默认运行参数</span></div>
+          <div class="cfg-row">
+            <div class="cfg-label"><span>默认策略模式 (Strategy Mode)</span></div>
+            <select id="cfgStrategyMode" class="cfg-select"></select>
+          </div>
+          <div class="cfg-row">
+            <div class="cfg-label"><span>新建/重置模拟盘初始本金 (USD)</span></div>
+            <input type="number" id="cfgPaperCapital" class="cfg-input" min="100" step="500" value="10000">
+            <div class="cfg-hint">注：初始本金对新建或执行 reset-paper 后的模拟盘生效；实盘试水资金仍受 ≤ $100 硬门禁与 3 个月（90 日历天 / 60 交易日）验收保护。切换渠道或策略后重启模拟盘进程即刻生效。</div>
+          </div>
+          <div class="cfg-actions">
+            <button type="button" class="btn btn-primary" onclick="saveEngineSettings()">💾 保存引擎默认参数</button>
+          </div>
+          <div id="engineFeedback" class="cfg-feedback"></div>
+        </div>
+
+        <div class="cfg-section">
+          <div class="cfg-section-title"><span>风控快捷操作与独立 CLI 操作台</span></div>
+          <div class="cfg-actions" style="margin-top:0;margin-bottom:10px">
+            <button type="button" class="btn" onclick="refreshRadar()">🔄 刷新实盘风控雷达 ($0)</button>
+            <button type="button" class="btn" onclick="toggleKill('/api/resume')">✅ 解除紧急停止</button>
+            <button type="button" class="btn btn-danger" onclick="toggleKill('/api/kill')">🛑 激活紧急停止 (KILL)</button>
+          </div>
+          <div class="cfg-label"><span>独立命令行交互操作台（或双击项目根目录「打开CLI操作台.bat」）：</span></div>
+          <div class="cli-cmd-box">python -m prismquant console</div>
+        </div>
+      </div>
+    </div>
+  </aside>
+
 <script>
 const CSRF = document.querySelector('meta[name="aiq-csrf"]').getAttribute('content');
 
@@ -1384,12 +1794,17 @@ const DEFAULT_SYMBOL_NAMES = {
   XOM: '埃克森美孚', CVX: '雪佛龙', COP: '康菲石油', SLB: '斯伦贝谢', EOG: 'EOG能源',
   NEE: '新纪元能源', SO: '南方电力', DUK: '杜克能源', CEG: '星座能源', LIN: '林德集团',
   SHW: '宣伟涂料', FCX: '自由港铜金', NEM: '纽蒙特矿业',
+  BTCUSDT: '比特币', ETHUSDT: '以太坊', SOLUSDT: 'Solana', BNBUSDT: '币安币', XRPUSDT: '瑞波币',
+  DOGEUSDT: '狗狗币', ADAUSDT: '艾达币', AVAXUSDT: '雪崩协议', LINKUSDT: 'Chainlink', SUIUSDT: 'Sui',
 };
 
 let _lastData = null;
 let _symbolNames = Object.assign({}, DEFAULT_SYMBOL_NAMES);
 let _h19Mode = 'top10';
 let _eventFilter = 'all';
+let _refreshInFlight = false;
+let _settingsSnap = null;
+let _selectedVenue = 'schwab';
 
 function cnOf(sym) {
   return _symbolNames[String(sym || '').trim().toUpperCase()] || '';
@@ -1428,7 +1843,8 @@ function escapeHtml(text) {
     .replaceAll('&', '&amp;')
     .replaceAll('<', '&lt;')
     .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;');
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
 }
 
 function fmtNum(v, d = 2) {
@@ -2459,6 +2875,8 @@ function renderEvents(rawEvents) {
 }
 
 async function refresh() {
+  if (_refreshInFlight) return;
+  _refreshInFlight = true;
   try {
     const res = await fetch('/api/status', { cache: 'no-store' });
     const d = await readJsonSafe(res);
@@ -2492,8 +2910,12 @@ async function refresh() {
     document.getElementById('updatedAt').textContent =
       syncText + (s.safe_paused ? ' · 连续异常已暂停' : '');
 
+    const sys = d.system || {};
+    const isCryptoTrack = sys.market_track === 'crypto_spot';
     const modeName = s.mode === 'live' ? '实盘运行中' : (s.mode === 'paper' ? '模拟盘运行中' : '模拟盘未启动');
-    const sess = s.session_open ? '<span class="pill pill-gain">美股交易中</span>' : '<span class="pill pill-mute">休市/盘外</span>';
+    const sess = isCryptoTrack
+      ? '<span class="pill pill-info">7×24 加密现货</span>'
+      : (s.session_open ? '<span class="pill pill-gain">美股交易中</span>' : '<span class="pill pill-mute">休市/盘外</span>');
     const sigVals = Object.values(s.signals || {});
     const regimeVal = sigVals.length && sigVals[0] && sigVals[0].regime ? sigVals[0].regime : '';
     const regimeMap = {
@@ -2517,7 +2939,6 @@ async function refresh() {
     document.getElementById('modeBadge').innerHTML = `<span class="pill ${s.mode ? 'pill-info' : 'pill-mute'}">${escapeHtml(modeName)}</span> ${sess}${regimePill}${turboBadge}`;
     document.getElementById('modeSub').textContent = (STRATEGY_NAMES[s.strategy_mode] || '默认核心指数 SPY/QQQ 各 50%') + ' · 每 5 秒同步';
 
-    const sys = d.system || {};
     const si = sys.session_info || {};
     const usage = ((s.llm || {}).usage) || {};
     const llmErr = (s.llm || {}).last_error;
@@ -2539,19 +2960,33 @@ async function refresh() {
       const mTxt = mlm.fitted ? `Ridge 影子 · ${mlm.n_samples || 0}样本 (IC ${Number(mlm.train_ic || 0).toFixed(3)})` : '影子样本热身中';
       mlPill = `<span class="sys-item">ML 因果模型 <span class="pill ${mCls}">${escapeHtml(mTxt)}</span></span>`;
     }
+    const activeVenue = sys.venue || 'schwab';
+    const venueShortMap = { schwab: '嘉信 Schwab', ibkr: '盈透 IBKR', binance: '币安现货', bybit: 'Bybit现货', okx: 'OKX现货' };
+    const venueShort = venueShortMap[activeVenue] || activeVenue.toUpperCase();
+    const venueOk = activeVenue === 'schwab' ? Boolean(sys.schwab_ready) : Boolean(sys.venue_ready ?? true);
+    const venueStateTxt = activeVenue === 'schwab' ? (venueOk ? '已就绪' : '未授权') : (isCryptoTrack ? '现货就绪' : '网关待连');
+    const llmProv = sys.llm_provider || 'deepseek';
+    const llmEnabled = sys.llm_enabled !== false;
+    const llmOk = llmProv === 'deepseek' ? Boolean(sys.deepseek_configured) : Boolean(sys.llm_configured);
+    const llmPillHtml = !llmEnabled
+      ? '<span class="pill pill-mute">已关闭(纯规则)</span>'
+      : (llmOk ? `<span class="pill pill-gain">${escapeHtml(llmProv)} · 已就绪</span>` : `<span class="pill pill-loss">${escapeHtml(llmProv)} · 未配置</span>`);
+
     document.getElementById('sysBar').innerHTML = `
       <div class="sys-group">
-        <span class="sys-item">嘉信授权 ${sys.schwab_ready ? '<span class="pill pill-gain">已就绪</span>' : '<span class="pill pill-loss">未授权</span>'}</span>
-        <span class="sys-item">DeepSeek ${sys.deepseek_configured ? '<span class="pill pill-gain">已配置</span>' : '<span class="pill pill-loss">未配置</span>'}</span>
+        <span class="sys-item sys-link" onclick="openSettingsDrawer('venue')" title="点击切换证券或加密渠道">渠道 <b>${escapeHtml(venueShort)}</b> <span class="pill ${venueOk ? 'pill-gain' : 'pill-loss'}">${venueStateTxt}</span></span>
+        <span class="sys-item sys-link" onclick="openSettingsDrawer('llm')" title="点击配置第三方大模型 API">AI 网关 ${llmPillHtml}</span>
         <span class="sys-item">AI 预算 <b>${escapeHtml(spent)}</b> / ${escapeHtml(cap)} ${llmErr ? '<span class="pill pill-warn">' + escapeHtml(llmErr) + '</span>' : ''}</span>
         ${volPill}
         ${turboSysPill}
         ${mlPill}
       </div>
       <div class="sys-group">
-        <span class="sys-item">${si.session_open
-          ? '<span class="pill pill-gain">美股常规交易时段</span>'
-          : '下次开盘（北京时间）<b>' + escapeHtml(si.current_or_next_open_bj || '-') + '</b>'}</span>
+        <span class="sys-item">${isCryptoTrack
+          ? '<span class="pill pill-info">7×24 加密现货全天候运行</span>'
+          : (si.session_open
+            ? '<span class="pill pill-gain">美股常规交易时段</span>'
+            : '下次开盘（北京时间）<b>' + escapeHtml(si.current_or_next_open_bj || '-') + '</b>')}</span>
       </div>`;
 
     const alerts = si.upcoming_alerts || [];
@@ -2747,6 +3182,349 @@ async function refresh() {
     renderEvents(d.events || []);
   } catch (err) {
     document.getElementById('updatedAt').textContent = '连接失败：' + err;
+  } finally {
+    _refreshInFlight = false;
+  }
+}
+
+/* ==================== PrismQuant 操作台设置抽屉控制逻辑 ==================== */
+function setFeedback(elId, ok, msg) {
+  const el = document.getElementById(elId);
+  if (!el) return;
+  if (!msg) {
+    el.className = 'cfg-feedback';
+    el.textContent = '';
+    return;
+  }
+  el.className = 'cfg-feedback ' + (ok ? 'ok' : 'err');
+  el.textContent = msg;
+}
+
+function switchSettingsTab(tab) {
+  document.querySelectorAll('#drawerTabs button').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
+  ['llm', 'venue', 'engine'].forEach(t => {
+    const p = document.getElementById('pane-' + t);
+    if (p) p.classList.toggle('active', t === tab);
+  });
+}
+
+async function openSettingsDrawer(tab = 'llm') {
+  switchSettingsTab(tab);
+  document.getElementById('settingsBackdrop').classList.add('open');
+  document.getElementById('settingsDrawer').classList.add('open');
+  await loadSettingsIntoDrawer();
+}
+
+function closeSettingsDrawer() {
+  document.getElementById('settingsBackdrop').classList.remove('open');
+  document.getElementById('settingsDrawer').classList.remove('open');
+}
+
+document.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Escape') closeSettingsDrawer();
+});
+
+async function loadSettingsIntoDrawer() {
+  try {
+    const res = await fetch('/api/settings', { cache: 'no-store' });
+    const snap = await readJsonSafe(res);
+    if (!res.ok) throw new Error(snap.error || ('HTTP ' + res.status));
+    populateSettingsDrawer(snap);
+  } catch (err) {
+    setFeedback('llmFeedback', false, '读取配置失败：' + err);
+  }
+}
+
+function populateSettingsDrawer(snap) {
+  _settingsSnap = snap;
+  const cfg = snap.config || {};
+  const llmPresets = snap.llm_presets || {};
+
+  const provSel = document.getElementById('cfgLlmProvider');
+  provSel.innerHTML = Object.values(llmPresets).map(p => {
+    const st = p.key_status || {};
+    const tag = !p.requires_key ? '免密钥' : (st.configured ? '已配密钥' : '未配');
+    return `<option value="${escapeHtml(p.id)}">${escapeHtml(p.label)} [${tag}]</option>`;
+  }).join('');
+  provSel.value = cfg.llm_provider || 'deepseek';
+
+  document.getElementById('cfgLlmEnabled').checked = cfg.llm_enabled !== false;
+  document.getElementById('cfgLlmModel').value = cfg.llm_model || '';
+  document.getElementById('cfgLlmBaseUrl').value = cfg.llm_base_url || '';
+  document.getElementById('cfgLlmCapUsd').value = Number(cfg.llm_cost_cap_usd ?? 10);
+  document.getElementById('cfgLlmApiKey').value = '';
+  refreshLlmProviderMeta(false);
+
+  _selectedVenue = cfg.venue || 'schwab';
+  document.getElementById('cfgIbkrGatewayUrl').value = cfg.ibkr_gateway_url || 'https://127.0.0.1:5000/v1/api';
+  document.getElementById('cfgIbkrVerifySsl').checked = Boolean(cfg.ibkr_verify_ssl);
+  document.getElementById('cfgCryptoUniverse').value = Array.isArray(cfg.crypto_universe) ? cfg.crypto_universe.join(', ') : '';
+  document.getElementById('cfgVenueBaseUrl').value = cfg.venue_base_url || '';
+  renderVenueCardsAndFields();
+
+  const stratSel = document.getElementById('cfgStrategyMode');
+  const strats = snap.strategies || Object.keys(STRATEGY_NAMES);
+  stratSel.innerHTML = strats.map(s => `<option value="${escapeHtml(s)}">${escapeHtml(STRATEGY_NAMES[s] || s)} (${escapeHtml(s)})</option>`).join('');
+  stratSel.value = cfg.strategy_mode || 'core_index';
+  document.getElementById('cfgPaperCapital').value = Number(cfg.paper_capital_usd ?? 10000);
+}
+
+function refreshLlmProviderMeta(resetModelIfChanged) {
+  if (!_settingsSnap) return;
+  const pid = document.getElementById('cfgLlmProvider').value || 'deepseek';
+  const meta = (_settingsSnap.llm_presets || {})[pid] || {};
+  const st = meta.key_status || {};
+  const badge = document.getElementById('llmKeyStatusBadge');
+  const clearBtn = document.getElementById('btnClearLlmKey');
+  const keyInput = document.getElementById('cfgLlmApiKey');
+
+  if (!meta.requires_key) {
+    badge.className = 'pill pill-info';
+    badge.textContent = '本地免密钥 ($0)';
+    clearBtn.style.display = 'none';
+    keyInput.placeholder = '本地模型无需 API Key（如设鉴权也可选填）';
+  } else if (st.configured) {
+    badge.className = 'pill pill-gain';
+    badge.textContent = `已加密就绪 ${st.masked || ''}`;
+    clearBtn.style.display = st.source === 'dpapi' ? 'inline-flex' : 'none';
+    keyInput.placeholder = `当前已保存 ${st.masked || '密钥'}（留空不修改，输入新值覆盖）`;
+  } else {
+    badge.className = 'pill pill-loss';
+    badge.textContent = '未配置 API Key';
+    clearBtn.style.display = 'none';
+    keyInput.placeholder = '粘贴该平台 API Key，保存后以 Windows DPAPI 加密';
+  }
+
+  document.getElementById('cfgLlmModel').placeholder = meta.default_model ? `默认: ${meta.default_model}` : '请输入模型 ID';
+  document.getElementById('cfgLlmBaseUrl').placeholder = meta.base_url ? `默认: ${meta.base_url}` : '请输入完整 /chat/completions 地址';
+  if (resetModelIfChanged) {
+    document.getElementById('cfgLlmModel').value = meta.default_model || '';
+    document.getElementById('cfgLlmBaseUrl').value = '';
+  }
+}
+
+function onLlmProviderChange() {
+  setFeedback('llmFeedback', true, '');
+  refreshLlmProviderMeta(true);
+}
+
+async function postJsonApi(url, bodyObj) {
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-AIQ-Token': CSRF },
+    body: JSON.stringify(bodyObj || {}),
+  });
+  const data = await readJsonSafe(res);
+  return { res, data };
+}
+
+async function saveLlmSettings() {
+  if (!_settingsSnap) return;
+  const pid = document.getElementById('cfgLlmProvider').value;
+  const meta = (_settingsSnap.llm_presets || {})[pid] || {};
+  const rawKey = document.getElementById('cfgLlmApiKey').value.trim();
+  const payload = {
+    config: {
+      llm_enabled: document.getElementById('cfgLlmEnabled').checked,
+      llm_provider: pid,
+      llm_model: document.getElementById('cfgLlmModel').value.trim(),
+      llm_base_url: document.getElementById('cfgLlmBaseUrl').value.trim(),
+      llm_cost_cap_usd: Number(document.getElementById('cfgLlmCapUsd').value || 10),
+    },
+    secrets: {},
+  };
+  if (rawKey && meta.secret_name) {
+    payload.secrets[meta.secret_name] = rawKey;
+  }
+  try {
+    const { res, data } = await postJsonApi('/api/settings', payload);
+    if (!res.ok || !data.ok) throw new Error(data.error || '保存失败');
+    populateSettingsDrawer(data.settings);
+    setFeedback('llmFeedback', true, 'AI 模型网关设置已保存（密钥已安全加密落盘）。');
+    await refresh();
+  } catch (err) {
+    setFeedback('llmFeedback', false, '保存失败：' + err.message);
+  }
+}
+
+async function clearCurrentLlmKey() {
+  if (!_settingsSnap) return;
+  const pid = document.getElementById('cfgLlmProvider').value;
+  const meta = (_settingsSnap.llm_presets || {})[pid] || {};
+  if (!meta.secret_name) return;
+  try {
+    const { res, data } = await postJsonApi('/api/settings', { clear_secrets: [meta.secret_name] });
+    if (!res.ok || !data.ok) throw new Error(data.error || '清除失败');
+    populateSettingsDrawer(data.settings);
+    setFeedback('llmFeedback', true, '已从本机 DPAPI 密钥库移除该平台密钥。');
+    await refresh();
+  } catch (err) {
+    setFeedback('llmFeedback', false, '清除失败：' + err.message);
+  }
+}
+
+async function testLlmSettings() {
+  const btn = document.getElementById('btnTestLlm');
+  btn.disabled = true;
+  setFeedback('llmFeedback', true, '正在发起极简 JSON 探针请求…');
+  try {
+    const payload = {
+      config: {
+        llm_provider: document.getElementById('cfgLlmProvider').value,
+        llm_model: document.getElementById('cfgLlmModel').value.trim(),
+        llm_base_url: document.getElementById('cfgLlmBaseUrl').value.trim(),
+      },
+      api_key: document.getElementById('cfgLlmApiKey').value.trim(),
+    };
+    const { data } = await postJsonApi('/api/test-llm', payload);
+    setFeedback('llmFeedback', Boolean(data.ok), data.message || (data.ok ? '连通成功' : '连通失败'));
+  } catch (err) {
+    setFeedback('llmFeedback', false, '测试请求失败：' + err.message);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function selectVenueCard(vid) {
+  if (_selectedVenue !== vid) {
+    const baseInp = document.getElementById('cfgVenueBaseUrl');
+    if (baseInp && _settingsSnap && (_settingsSnap.config || {}).venue !== vid) {
+      baseInp.value = '';
+    }
+  }
+  _selectedVenue = vid;
+  setFeedback('venueFeedback', true, '');
+  renderVenueCardsAndFields();
+}
+
+function renderVenueCardsAndFields() {
+  if (!_settingsSnap) return;
+  const venues = _settingsSnap.venue_presets || {};
+  const grid = document.getElementById('venueCardsGrid');
+  grid.innerHTML = Object.values(venues).map(v => {
+    const active = v.id === _selectedVenue ? 'active' : '';
+    const isCry = v.market_track === 'crypto_spot';
+    const trackTxt = isCry ? '7×24 加密现货 · 免密行情' : '美股常规证券轨道';
+    const dotPill = v.credentials_configured
+      ? '<span class="pill pill-gain">已配置</span>'
+      : (v.supports_public_quotes_without_key ? '<span class="pill pill-info">模拟就绪</span>' : '<span class="pill pill-mute">待配置</span>');
+    return `<div class="venue-card ${active}" onclick="selectVenueCard('${escapeHtml(v.id)}')">
+      <div class="venue-card-top"><span>${escapeHtml(v.id.toUpperCase())}</span>${dotPill}</div>
+      <div class="venue-card-sub">${escapeHtml(v.label)}<br>${trackTxt}</div>
+    </div>`;
+  }).join('');
+
+  const cur = venues[_selectedVenue] || {};
+  const isCrypto = cur.market_track === 'crypto_spot';
+  const trackBadge = document.getElementById('venueTrackBadge');
+  trackBadge.className = 'pill ' + (isCrypto ? 'pill-info' : 'pill-gain');
+  trackBadge.textContent = isCrypto ? '7×24 加密现货轨道 (Cash-Only)' : '美股证券轨道 (NYSE/NASDAQ)';
+
+  document.getElementById('venueDetailTitle').textContent = (cur.label || _selectedVenue) + ' 凭据与端点';
+  const credBadge = document.getElementById('venueCredBadge');
+  credBadge.className = 'pill ' + (cur.credentials_configured ? 'pill-gain' : 'pill-warn');
+  credBadge.textContent = cur.credentials_configured
+    ? 'API 凭据已配置'
+    : (cur.supports_public_quotes_without_key ? '公开行情免密钥可用 · 实盘需配 Key' : '需配置授权凭据');
+
+  document.getElementById('ibkrExtraBox').style.display = _selectedVenue === 'ibkr' ? 'block' : 'none';
+  document.getElementById('cryptoExtraBox').style.display = isCrypto ? 'block' : 'none';
+
+  const fields = cur.secret_fields || [];
+  const box = document.getElementById('venueSecretFieldsBox');
+  if (!fields.length) {
+    box.innerHTML = '<div class="cfg-hint">该通道无需额外密钥字段。</div>';
+    return;
+  }
+  box.innerHTML = fields.map(f => {
+    const st = f.status || {};
+    const stTag = st.configured ? `已加密保存 (${st.masked || '****'})` : '未保存';
+    return `<div class="cfg-row">
+      <div class="cfg-label">
+        <span>${escapeHtml(f.label)}</span>
+        <span class="pill ${st.configured ? 'pill-gain' : 'pill-mute'}">${escapeHtml(stTag)}</span>
+      </div>
+      <input type="password" class="cfg-input venue-sec-input" data-skey="${escapeHtml(f.key)}" autocomplete="off"
+             placeholder="${st.configured ? '留空保持已存凭据不变；输入新值覆盖' : ('粘贴 ' + escapeHtml(f.label) + '（DPAPI 本机加密存储）')}">
+    </div>`;
+  }).join('') + (_selectedVenue === 'schwab'
+    ? '<div class="cfg-hint">提示：录入嘉信 App Key / Secret 保存后，如需首次或重新完成浏览器 OAuth 登录，请运行 <code>python -m prismquant connect</code> 或双击「重新授权嘉信.bat」。</div>'
+    : '');
+}
+
+function collectVenueSecretsFromInputs() {
+  const out = {};
+  document.querySelectorAll('.venue-sec-input').forEach(inp => {
+    const k = inp.getAttribute('data-skey');
+    const v = inp.value.trim();
+    if (k && v) out[k] = v;
+  });
+  return out;
+}
+
+async function saveVenueSettings() {
+  const rawUni = document.getElementById('cfgCryptoUniverse').value;
+  const uniList = rawUni.split(/[,，\s]+/).map(x => x.trim().toUpperCase()).filter(Boolean);
+  const payload = {
+    config: {
+      venue: _selectedVenue,
+      ibkr_gateway_url: document.getElementById('cfgIbkrGatewayUrl').value.trim(),
+      ibkr_verify_ssl: document.getElementById('cfgIbkrVerifySsl').checked,
+      venue_base_url: document.getElementById('cfgVenueBaseUrl').value.trim(),
+    },
+    secrets: collectVenueSecretsFromInputs(),
+  };
+  if (uniList.length) payload.config.crypto_universe = uniList;
+  try {
+    const { res, data } = await postJsonApi('/api/settings', payload);
+    if (!res.ok || !data.ok) throw new Error(data.error || '保存失败');
+    populateSettingsDrawer(data.settings);
+    setFeedback('venueFeedback', true, `渠道已切换为 ${_selectedVenue.toUpperCase()} 并完成加密保存。重启模拟盘进程即刻按新渠道运行。`);
+    await refresh();
+  } catch (err) {
+    setFeedback('venueFeedback', false, '保存渠道配置失败：' + err.message);
+  }
+}
+
+async function testVenueSettings() {
+  const btn = document.getElementById('btnTestVenue');
+  btn.disabled = true;
+  setFeedback('venueFeedback', true, `正在对 ${_selectedVenue.toUpperCase()} 执行只读行情与鉴权探针 ($0 零下单)…`);
+  try {
+    const payload = {
+      venue: _selectedVenue,
+      config: {
+        venue: _selectedVenue,
+        ibkr_gateway_url: document.getElementById('cfgIbkrGatewayUrl').value.trim(),
+        ibkr_verify_ssl: document.getElementById('cfgIbkrVerifySsl').checked,
+        venue_base_url: document.getElementById('cfgVenueBaseUrl').value.trim(),
+      },
+      secrets: collectVenueSecretsFromInputs(),
+    };
+    const { data } = await postJsonApi('/api/test-venue', payload);
+    setFeedback('venueFeedback', Boolean(data.ok), data.message || (data.ok ? '渠道连通正常' : '渠道探针未通过'));
+  } catch (err) {
+    setFeedback('venueFeedback', false, '渠道测试异常：' + err.message);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function saveEngineSettings() {
+  const payload = {
+    config: {
+      strategy_mode: document.getElementById('cfgStrategyMode').value,
+      paper_capital_usd: Number(document.getElementById('cfgPaperCapital').value || 10000),
+    },
+  };
+  try {
+    const { res, data } = await postJsonApi('/api/settings', payload);
+    if (!res.ok || !data.ok) throw new Error(data.error || '保存失败');
+    populateSettingsDrawer(data.settings);
+    setFeedback('engineFeedback', true, '引擎默认策略与模拟盘初始本金已保存。');
+    await refresh();
+  } catch (err) {
+    setFeedback('engineFeedback', false, '保存失败：' + err.message);
   }
 }
 

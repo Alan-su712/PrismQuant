@@ -85,7 +85,7 @@ def test_ranking_mcap_weights_and_zero_lookahead():
 
 
 def test_audit_uses_v2_and_guard_no_holdout():
-    src = Path("quant_system/backtest/pit_pead_mcap_audit.py").read_text(encoding="utf-8")
+    src = Path("research/archive_audits/pit_pead_mcap_audit.py").read_text(encoding="utf-8")
     assert "ensure_parquet_max" in src and 'Store("v2")' in src
     code = "\n".join(l for l in src.splitlines() if not l.strip().startswith("#"))
     assert "holdout/" not in code.replace("绝不读取 holdout/", "").replace("没有打开 `holdout/`", "")

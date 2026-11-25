@@ -323,14 +323,15 @@ class SchwabClient:
 
     def open_orders(self, account_hash: str, now: datetime | None = None) -> list[OpenOrder]:
         ref = (now or self._clock()).astimezone(timezone.utc)
-        start = ref - timedelta(days=1)
+        start = ref - timedelta(days=60)
+        end = ref + timedelta(minutes=5)
         # 嘉信 GET /orders 接口要求显式提供 from_entered_datetime 与 to_entered_datetime
         resp = self._call_client(
             "查询未完成订单",
             "get_orders_for_account",
             account_hash,
             from_entered_datetime=start,
-            to_entered_datetime=ref,
+            to_entered_datetime=end,
             idempotent=True,
         )
         rows = self._json(resp, "查询未完成订单")
@@ -382,6 +383,7 @@ class SchwabClient:
         clean_price = round(float(limit_price), 2)
         if clean_qty <= 0 or clean_price <= 0:
             raise BrokerError("rejected", "下单数量或限价必须大于 0")
+        norm_sym = symbol.strip().upper()
         order_spec = {
             "orderType": "LIMIT",
             "session": "NORMAL",
@@ -392,18 +394,34 @@ class SchwabClient:
                 {
                     "instruction": norm_side,
                     "quantity": clean_qty,
-                    "instrument": {"symbol": symbol.strip().upper(), "assetType": "EQUITY"},
+                    "instrument": {"symbol": norm_sym, "assetType": "EQUITY"},
                 }
             ],
         }
         client = self._client()
-        resp = self._call(f"提交 {symbol} 限价单", client.place_order, account_hash, order_spec)
+        resp = self._call(f"提交 {norm_sym} 限价单", client.place_order, account_hash, order_spec)
         headers = getattr(resp, "headers", {}) or {}
         location = str(headers.get("Location") or headers.get("location") or "")
         match = re.search(r"/orders/(\d+)", location)
         if match:
             return match.group(1)
-        return f"schwab-{int(time.time() * 1000)}"
+        now_ref = self._clock().astimezone(timezone.utc)
+        try:
+            recent_orders = self.open_orders(account_hash, now=now_ref)
+        except BrokerError:
+            recent_orders = []
+        for order in recent_orders:
+            age_s = abs((now_ref - order.created_at).total_seconds())
+            if (
+                order.order_id
+                and order.symbol == norm_sym
+                and order.side == norm_side
+                and abs(order.quantity - clean_qty) <= 1e-4
+                and abs(order.limit_price - clean_price) <= 1e-2
+                and age_s <= 30.0
+            ):
+                return order.order_id
+        raise BrokerError("other", "未能获取嘉信真实委托单号")
 
     def cancel(self, account_hash: str, order_id: str) -> None:
         client = self._client()

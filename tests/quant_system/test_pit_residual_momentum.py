@@ -72,8 +72,8 @@ def test_eligibility_hysteresis_and_weight_cap():
 
 
 def test_audit_uses_guard_and_no_holdout():
-    src = Path("quant_system/backtest/pit_residual_momentum_audit.py").read_text(encoding="utf-8")
-    base = Path("quant_system/backtest/pit_momentum_audit.py").read_text(encoding="utf-8")
+    src = Path("research/archive_audits/pit_residual_momentum_audit.py").read_text(encoding="utf-8")
+    base = Path("research/archive_audits/pit_momentum_audit.py").read_text(encoding="utf-8")
     assert "ensure_parquet_max" in src and "ensure_parquet_max" in base
     code = "\n".join(l for l in src.splitlines() if not l.strip().startswith("#"))
     assert "holdout/" not in code.replace("绝不读取 holdout/", "").replace("没有打开 `holdout/`", "")

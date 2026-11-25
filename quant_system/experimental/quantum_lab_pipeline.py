@@ -21,17 +21,15 @@ from __future__ import annotations
 
 import json
 import math
-import os
-import tempfile
 from dataclasses import replace
-from datetime import date
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 import numpy as np
 
 from quant_system.calendar import ET
-from quant_system.data.bars import Bar
+from quant_system.data.bars import Bar, filter_closed_daily_bars
 from quant_system.experimental.conformal_eah import (
     DEFAULT_FACI_EXPERTS,
     FACIAdaHedgeEngine,
@@ -43,15 +41,34 @@ from quant_system.experimental.entropic_wdro import (
     ledoit_wolf_shrinkage_corr,
     solve_entropic_wdro_weights,
 )
+from quant_system.experimental.hawkes_contagion import (
+    HawkesContagionFilter,
+    compute_rolling_hawkes_criticality,
+)
 from quant_system.experimental.kalman_state_space import (
     compute_rolling_kalman_kinematics,
 )
 from quant_system.experimental.koopman_dmd import (
     compute_rolling_koopman_modes,
 )
+from quant_system.experimental.rough_signature import (
+    compute_rolling_hermitian_impulse,
+    compute_rolling_rough_hurst,
+    estimate_rough_hurst,
+    hermitian_lead_lag_step,
+)
 from quant_system.experimental.self_evolving_sym import (
     SelfEvolvingSymbolicEngine,
 )
+from quant_system.experimental.tda_homology import (
+    compute_rolling_tda_instability,
+    vietoris_rips_h0_h1_persistence,
+)
+from quant_system.experimental.wasserstein_manifold import (
+    compute_rolling_wasserstein_regime,
+    sliced_wasserstein_2,
+)
+from quant_system.io_utils import atomic_write_json, ensure_utc
 from quant_system.strategy.alpha_stock_swing import (
     ALPHA_BENCHMARK_SYMBOL,
     AlphaParams,
@@ -62,333 +79,12 @@ from quant_system.strategy.alpha_stock_swing import (
     evaluate_market_regime,
 )
 
-# ---------------------------------------------------------------------------
-# Group A Sibling Module Imports (auto-bind to @neon-exp-geometry when merged;
-# clean, strictly causal deterministic fallbacks when running standalone).
-# ---------------------------------------------------------------------------
-
-_GEOMETRY_NATIVE_FLAGS: dict[str, bool] = {}
-
-try:
-    from quant_system.experimental.rough_signature import (
-        compute_rolling_hermitian_impulse,
-        compute_rolling_rough_hurst,
-        estimate_rough_hurst,
-        hermitian_lead_lag_step,
-    )
-
-    _GEOMETRY_NATIVE_FLAGS["rough_signature"] = True
-except ImportError:
-    _GEOMETRY_NATIVE_FLAGS["rough_signature"] = False
-
-    def hermitian_lead_lag_step(window_returns: np.ndarray) -> dict:
-        R = np.asarray(window_returns, dtype=np.float64)
-        W, k = R.shape
-        if W < 6 or k < 2:
-            return {
-                "impulse": np.zeros(k, dtype=np.float64),
-                "levy_area": np.zeros((k, k), dtype=np.float64),
-                "phases": np.zeros(k, dtype=np.float64),
-                "amplitudes": np.zeros(k, dtype=np.float64),
-                "top_eigenvalue": 0.0,
-                "top_leader_idx": 0,
-                "top_follower_idx": 0,
-            }
-        Rc = np.where(np.isfinite(R), R, 0.0)
-        std = np.std(Rc, axis=0)
-        Z = np.where(std[None, :] > 1e-10, (Rc - np.mean(Rc, axis=0, keepdims=True)) / np.maximum(std[None, :], 1e-10), 0.0)
-        X = np.cumsum(Z, axis=0)
-        X_prev = np.vstack([np.zeros((1, k)), X[:-1]])
-        A = (X_prev.T @ Z - Z.T @ X_prev) / (2.0 * float(W))
-        H = 1j * A
-        evals, evecs = np.linalg.eigh(H)
-        psi = evecs[:, -1]
-        amp = np.abs(psi)
-        phase = np.angle(psi)
-        spec_edge = np.maximum(0.0, A) * np.outer(amp, amp)
-        rec_move = np.mean(Z[-3:], axis=0)
-        impulse = np.clip((spec_edge.T @ rec_move) / (np.sum(spec_edge, axis=0) + 1e-4) - 0.25 * rec_move, -3.0, 3.0)
-        return {
-            "impulse": impulse.astype(np.float64),
-            "levy_area": A.astype(np.float64),
-            "phases": phase.astype(np.float64),
-            "amplitudes": amp.astype(np.float64),
-            "top_eigenvalue": float(evals[-1]),
-            "top_leader_idx": int(np.argmax(np.sum(np.maximum(0.0, A), axis=1))),
-            "top_follower_idx": int(np.argmax(impulse)),
-        }
-
-    def compute_rolling_hermitian_impulse(
-        ret_mat: np.ndarray,
-        active_mat: np.ndarray,
-        window: int = 20,
-    ) -> dict:
-        rets = np.asarray(ret_mat, dtype=np.float64)
-        active = np.asarray(active_mat, dtype=bool)
-        T, M = rets.shape
-        impulse = np.zeros((T, M), dtype=np.float64)
-        coherence = np.zeros(T, dtype=np.float64)
-        top_pairs: list[tuple[int, int, float] | None] = [None] * T
-        win = max(6, int(window))
-        for t in range(win - 1, T):
-            idx = np.where(np.all(active[t - win + 1 : t + 1], axis=0))[0]
-            if len(idx) < 2:
-                continue
-            step_res = hermitian_lead_lag_step(rets[t - win + 1 : t + 1, idx])
-            impulse[t, idx] = step_res["impulse"]
-            coherence[t] = float(step_res["top_eigenvalue"])
-            li = int(idx[step_res["top_leader_idx"]])
-            fi = int(idx[step_res["top_follower_idx"]])
-            strength = float(step_res["levy_area"][step_res["top_leader_idx"], step_res["top_follower_idx"]])
-            top_pairs[t] = (li, fi, strength)
-        return {"impulse": impulse, "spectral_coherence": coherence, "top_pairs": top_pairs}
-
-    def estimate_rough_hurst(log_returns: np.ndarray) -> tuple[float, float]:
-        r = np.asarray(log_returns, dtype=np.float64)
-        r = r[np.isfinite(r)]
-        if len(r) < 16:
-            return 0.50, 0.0
-        vol = np.maximum(np.abs(r), 1e-4)
-        lv = np.log(vol)
-        taus = np.array([1.0, 2.0, 4.0], dtype=np.float64)
-        m1 = np.array([float(np.mean(np.abs(lv[int(tau) :] - lv[: -int(tau)]))) for tau in taus])
-        m2 = np.array([float(np.mean((lv[int(tau) :] - lv[: -int(tau)]) ** 2)) for tau in taus])
-        if np.any(m1 <= 1e-12) or np.any(m2 <= 1e-12):
-            return 0.50, 0.0
-        lt = np.log(taus)
-        slope1 = float(np.polyfit(lt, np.log(m1), 1)[0])
-        slope2 = float(np.polyfit(lt, np.log(m2), 1)[0])
-        hurst = float(np.clip(slope1, 0.05, 0.95))
-        intermittency = float(np.clip(2.0 * slope1 - slope2, 0.0, 1.0))
-        return hurst, intermittency
-
-    def compute_rolling_rough_hurst(
-        ret_mat: np.ndarray,
-        active_mat: np.ndarray,
-    ) -> dict[str, np.ndarray]:
-        rets = np.asarray(ret_mat, dtype=np.float64)
-        active = np.asarray(active_mat, dtype=bool)
-        T, M = rets.shape
-        hurst = np.full((T, M), 0.50, dtype=np.float64)
-        inter = np.zeros((T, M), dtype=np.float64)
-        win = 32
-        for t in range(win - 1, T):
-            for m in range(M):
-                if not active[t, m]:
-                    continue
-                sub = rets[t - win + 1 : t + 1, m]
-                act_sub = active[t - win + 1 : t + 1, m]
-                if int(np.sum(act_sub)) >= 16:
-                    h, it = estimate_rough_hurst(sub[act_sub])
-                    hurst[t, m] = h
-                    inter[t, m] = it
-        return {"hurst": hurst, "intermittency": inter}
-
-
-try:
-    from quant_system.experimental.wasserstein_manifold import (
-        compute_rolling_wasserstein_regime,
-        sliced_wasserstein_2,
-    )
-
-    _GEOMETRY_NATIVE_FLAGS["wasserstein_manifold"] = True
-except ImportError:
-    _GEOMETRY_NATIVE_FLAGS["wasserstein_manifold"] = False
-
-    def sliced_wasserstein_2(X: np.ndarray, Y: np.ndarray, n_proj: int = 16) -> float:
-        Xa = np.asarray(X, dtype=np.float64)
-        Ya = np.asarray(Y, dtype=np.float64)
-        if Xa.ndim == 1:
-            Xa = Xa[:, None]
-        if Ya.ndim == 1:
-            Ya = Ya[:, None]
-        if len(Xa) < 2 or len(Ya) < 2 or Xa.shape[1] != Ya.shape[1]:
-            return 0.0
-        d = Xa.shape[1]
-        qs = np.linspace(0.05, 0.95, 17)
-        acc = 0.0
-        phi = (1.0 + math.sqrt(5.0)) / 2.0
-        for p in range(max(1, int(n_proj))):
-            vec = np.array([math.cos(2.0 * math.pi * ((p + 1) * (j + 1) * phi % 1.0)) for j in range(d)], dtype=np.float64)
-            nrm = float(np.linalg.norm(vec))
-            if nrm <= 1e-12:
-                vec = np.eye(1, d, p % d).ravel()
-            else:
-                vec /= nrm
-            ux = np.quantile(Xa @ vec, qs)
-            uy = np.quantile(Ya @ vec, qs)
-            acc += float(np.mean((ux - uy) ** 2))
-        return float(math.sqrt(acc / float(max(1, int(n_proj)))))
-
-    def compute_rolling_wasserstein_regime(
-        q_ret: np.ndarray,
-        ret_mat: np.ndarray,
-        active_mat: np.ndarray,
-        vix_term_ratio: np.ndarray | None = None,
-    ) -> dict[str, np.ndarray]:
-        q = np.asarray(q_ret, dtype=np.float64)
-        rets = np.asarray(ret_mat, dtype=np.float64)
-        active = np.asarray(active_mat, dtype=bool)
-        T = len(q)
-        sw2 = np.zeros(T, dtype=np.float64)
-        fragility = np.zeros(T, dtype=np.float64)
-        vel = np.zeros(T, dtype=np.float64)
-        vr = np.full(T, 0.92, dtype=np.float64) if vix_term_ratio is None else np.asarray(vix_term_ratio, dtype=np.float64)
-
-        feats = np.zeros((T, 4), dtype=np.float64)
-        for t in range(T):
-            q_val = float(q[t]) if math.isfinite(float(q[t])) else 0.0
-            q_win = q[max(0, t - 14) : t + 1]
-            rvol = float(np.std(q_win)) if len(q_win) >= 3 else 0.01
-            act_r = rets[t, active[t]] if (rets.ndim == 2 and rets.shape[1] > 0) else np.zeros(0)
-            disp = float(np.std(act_r)) if len(act_r) >= 2 else 0.01
-            v_val = float(vr[t]) if (t < len(vr) and math.isfinite(float(vr[t]))) else 0.92
-            feats[t] = [q_val * 50.0, rvol * 50.0, disp * 40.0, (v_val - 0.92) * 8.0]
-
-        for t in range(60, T):
-            cur = feats[t - 14 : t + 1]
-            ref = feats[t - 59 : t - 14]
-            d = sliced_wasserstein_2(cur, ref, n_proj=12)
-            sw2[t] = d
-            down_shift = float(np.mean(cur[:, 0]) < np.mean(ref[:, 0]))
-            weight = 1.0 if down_shift else 0.35
-            fragility[t] = d * weight
-            vel[t] = sw2[t] - sw2[t - 1]
-        return {"sw2_distance": sw2, "fragility": fragility, "geodesic_velocity": vel}
-
-
-try:
-    from quant_system.experimental.hawkes_contagion import (
-        HawkesContagionFilter,
-        compute_rolling_hawkes_criticality,
-    )
-
-    _GEOMETRY_NATIVE_FLAGS["hawkes_contagion"] = True
-except ImportError:
-    _GEOMETRY_NATIVE_FLAGS["hawkes_contagion"] = False
-
-    class HawkesContagionFilter:  # type: ignore[no-redef]
-        def __init__(self, betas: tuple[float, ...] = (0.40, 0.12, 0.04)) -> None:
-            self.betas = tuple(float(b) for b in betas)
-            self.mu0 = 0.08
-            self.alphas = np.array([0.10, 0.08, 0.05], dtype=np.float64)[: len(self.betas)]
-            self.R = np.zeros(len(self.betas), dtype=np.float64)
-            self._shocks: list[float] = []
-
-        def step(self, shock_val: float) -> dict[str, float]:
-            s = max(0.0, float(shock_val) if math.isfinite(float(shock_val)) else 0.0)
-            self.R = np.array([math.exp(-b) * r + s for b, r in zip(self.betas, self.R)], dtype=np.float64)
-            self._shocks.append(s)
-            if len(self._shocks) > 60:
-                self._shocks = self._shocks[-60:]
-            recent = float(np.mean(self._shocks[-10:])) if self._shocks else 0.0
-            eta = float(np.clip(0.18 + 0.55 * math.tanh(0.8 * recent + 0.15 * float(np.sum(self.R))), 0.0, 0.96))
-            intensity = float(self.mu0 + eta * float(np.mean(self.R)))
-            susc = float(1.0 / max(1.0 - eta, 0.04))
-            return {"branching_eta": eta, "intensity": intensity, "susceptibility": susc}
-
-    def compute_rolling_hawkes_criticality(
-        ret_mat: np.ndarray,
-        vol_shock_mat: np.ndarray,
-        active_mat: np.ndarray,
-    ) -> dict[str, np.ndarray]:
-        rets = np.asarray(ret_mat, dtype=np.float64)
-        vsh = np.asarray(vol_shock_mat, dtype=np.float64)
-        active = np.asarray(active_mat, dtype=bool)
-        T, M = rets.shape
-        eta = np.zeros(T, dtype=np.float64)
-        inten = np.zeros(T, dtype=np.float64)
-        susc = np.ones(T, dtype=np.float64)
-        flt = HawkesContagionFilter()
-        for t in range(T):
-            act = active[t]
-            if not np.any(act):
-                res = flt.step(0.0)
-            else:
-                r = np.where(np.isfinite(rets[t, act]), rets[t, act], 0.0)
-                v = np.where(np.isfinite(vsh[t, act]), vsh[t, act], 1.0)
-                down_shock = float(np.mean((r < -0.025) * np.clip(v, 0.5, 3.0)))
-                res = flt.step(down_shock * 3.0)
-            eta[t] = res["branching_eta"]
-            inten[t] = res["intensity"]
-            susc[t] = res["susceptibility"]
-        return {"branching_eta": eta, "intensity": inten, "susceptibility": susc}
-
-
-try:
-    from quant_system.experimental.tda_homology import (
-        compute_rolling_tda_instability,
-        vietoris_rips_h0_h1_persistence,
-    )
-
-    _GEOMETRY_NATIVE_FLAGS["tda_homology"] = True
-except ImportError:
-    _GEOMETRY_NATIVE_FLAGS["tda_homology"] = False
-
-    def vietoris_rips_h0_h1_persistence(
-        point_cloud: np.ndarray,
-        max_edge_quantile: float = 0.65,
-    ) -> dict:
-        pts = np.asarray(point_cloud, dtype=np.float64)
-        if pts.ndim != 2 or len(pts) < 3:
-            return {"h0_l2_norm": 0.0, "h1_l2_norm": 0.0, "persistent_entropy": 0.0, "instability": 0.0}
-        diff = pts[:, None, :] - pts[None, :, :]
-        dist = np.sqrt(np.sum(diff * diff, axis=-1))
-        n = len(pts)
-        # Prim's MST for exact H0 persistence
-        in_tree = np.zeros(n, dtype=bool)
-        in_tree[0] = True
-        min_edge = dist[0].copy()
-        mst_edges: list[float] = []
-        for _ in range(n - 1):
-            cand = np.where(~in_tree, min_edge, np.inf)
-            nxt = int(np.argmin(cand))
-            w = float(cand[nxt])
-            in_tree[nxt] = True
-            if math.isfinite(w):
-                mst_edges.append(w)
-            min_edge = np.minimum(min_edge, dist[nxt])
-        arr = np.asarray(mst_edges, dtype=np.float64)
-        h0 = float(np.linalg.norm(arr)) if len(arr) else 0.0
-        tot = float(np.sum(arr))
-        if tot > 1e-12:
-            p = arr / tot
-            p = p[p > 1e-12]
-            ent = float(-np.sum(p * np.log(p)))
-        else:
-            ent = 0.0
-        return {"h0_l2_norm": h0, "h1_l2_norm": 0.0, "persistent_entropy": ent, "instability": h0}
-
-    def compute_rolling_tda_instability(
-        q_ret: np.ndarray,
-        ret_mat: np.ndarray,
-        active_mat: np.ndarray,
-        window: int = 16,
-    ) -> dict[str, np.ndarray]:
-        q = np.asarray(q_ret, dtype=np.float64)
-        rets = np.asarray(ret_mat, dtype=np.float64)
-        active = np.asarray(active_mat, dtype=bool)
-        T = len(q)
-        instab = np.zeros(T, dtype=np.float64)
-        h0 = np.zeros(T, dtype=np.float64)
-        h1 = np.zeros(T, dtype=np.float64)
-        pent = np.zeros(T, dtype=np.float64)
-        win = max(6, int(window))
-        pts_all = np.zeros((T, 3), dtype=np.float64)
-        for t in range(T):
-            qv = float(q[t]) if math.isfinite(float(q[t])) else 0.0
-            act_r = rets[t, active[t]] if (rets.ndim == 2 and rets.shape[1] > 0) else np.zeros(0)
-            mean_r = float(np.mean(act_r)) if len(act_r) else 0.0
-            disp_r = float(np.std(act_r)) if len(act_r) >= 2 else 0.0
-            pts_all[t] = [qv * 40.0, mean_r * 40.0, disp_r * 40.0]
-            if t >= win - 1:
-                res = vietoris_rips_h0_h1_persistence(pts_all[t - win + 1 : t + 1])
-                instab[t] = res["instability"]
-                h0[t] = res["h0_l2_norm"]
-                h1[t] = res["h1_l2_norm"]
-                pent[t] = res["persistent_entropy"]
-        return {"instability": instab, "h0_norm": h0, "h1_loop_norm": h1, "persistent_entropy": pent}
-
+_GEOMETRY_NATIVE_FLAGS: dict[str, bool] = {
+    "rough_signature": True,
+    "wasserstein_manifold": True,
+    "hawkes_contagion": True,
+    "tda_homology": True,
+}
 
 # ---------------------------------------------------------------------------
 # Feature Bank Precomputation (Strictly Causal Vectorized Batch Engine)
@@ -398,71 +94,9 @@ VALID_EXPERIMENTAL_MODES: tuple[str, ...] = ("off", "wdro", "sym_evo", "csevo")
 
 
 def _clip_scalar(val: float, lo: float, hi: float) -> float:
+    if not math.isfinite(val):
+        return 0.0 if lo <= 0.0 <= hi else 0.5 * (lo + hi)
     return lo if val < lo else (hi if val > hi else val)
-
-
-def _project_bounded_simplex_kl_fast(
-    log_u: list[float],
-    budget: float,
-    min_w: float,
-    max_w: float,
-) -> list[float]:
-    """Exact water-filling KL projection onto bounded simplex (O(N^2), machine-precision)."""
-    n = len(log_u)
-    if n == 0 or budget <= 1e-12:
-        return [0.0] * n
-    if n == 1:
-        return [_clip_scalar(budget, min_w, max_w)]
-    if abs(budget - n * min_w) <= 1e-12:
-        return [min_w] * n
-    if abs(budget - n * max_w) <= 1e-12:
-        return [max_w] * n
-
-    m_lu = max(log_u)
-    u = [math.exp(x - m_lu) if (x - m_lu) > -700.0 else 0.0 for x in log_u]
-    state = [0] * n  # 0=free, -1=clamped min_w, +1=clamped max_w
-    rem_b = budget
-
-    for _ in range(n + 2):
-        sum_u = 0.0
-        for i in range(n):
-            if state[i] == 0:
-                sum_u += u[i]
-        if sum_u <= 1e-300:
-            free_cnt = sum(1 for s in state if s == 0)
-            fill = _clip_scalar(rem_b / free_cnt, min_w, max_w) if free_cnt else 0.0
-            return [min_w if state[i] == -1 else (max_w if state[i] == 1 else fill) for i in range(n)]
-
-        c = rem_b / sum_u
-        w_try = [min_w if state[i] == -1 else (max_w if state[i] == 1 else c * u[i]) for i in range(n)]
-        lo_viols = [i for i in range(n) if state[i] == 0 and w_try[i] < min_w - 1e-14]
-        hi_viols = [i for i in range(n) if state[i] == 0 and w_try[i] > max_w + 1e-14]
-        if not lo_viols and not hi_viols:
-            return [_clip_scalar(v, min_w, max_w) for v in w_try]
-
-        tot_clip = 0.0
-        for i in range(n):
-            tot_clip += _clip_scalar(w_try[i], min_w, max_w)
-        if tot_clip > budget:
-            if lo_viols:
-                for i in lo_viols:
-                    state[i] = -1
-                    rem_b -= min_w
-            else:
-                for i in hi_viols:
-                    state[i] = 1
-                    rem_b -= max_w
-        else:
-            if hi_viols:
-                for i in hi_viols:
-                    state[i] = 1
-                    rem_b -= max_w
-            else:
-                for i in lo_viols:
-                    state[i] = -1
-                    rem_b -= min_w
-
-    return [min_w if state[i] == -1 else (max_w if state[i] == 1 else _clip_scalar(rem_b, min_w, max_w)) for i in range(n)]
 
 
 def _solve_entropic_wdro_fast(
@@ -478,126 +112,19 @@ def _solve_entropic_wdro_fast(
     score_power: float = 2.0,
     max_iter: int = 50,
 ) -> np.ndarray:
-    """Mathematically equivalent fast Entropic-WDRO mirror-descent solver for small N <= 8."""
-    n = len(scores)
-    if n == 0 or budget <= 1e-12:
-        return np.zeros(n, dtype=np.float64)
-    if n > 8:
-        return solve_entropic_wdro_weights(
-            scores,
-            lcb_edges,
-            corr_mat,
-            vols,
-            budget=budget,
-            min_weight=min_weight,
-            max_weight=max_weight,
-            wasserstein_ambiguity=wasserstein_ambiguity,
-            score_power=score_power,
-            max_iter=max_iter,
-        )
-
-    B = float(budget)
-    eff_min = min(float(min_weight), B / n)
-    eff_max = max(float(max_weight), B / n)
-    if eff_min > eff_max:
-        eff_min = eff_max = B / n
-    if n == 1:
-        return np.array([float(min(eff_max, max(eff_min, B)))], dtype=np.float64)
-
-    sc = [float(x) if math.isfinite(float(x)) else 50.0 for x in scores]
-    lcb = [min(3.0, max(-3.0, float(x))) if math.isfinite(float(x)) else 0.0 for x in lcb_edges]
-    ev = [
-        min(1.50, max(0.15, float(x))) if (math.isfinite(float(x)) and float(x) > 0.0) else 0.35
-        for x in vols
-    ]
-
-    C = np.where(np.isfinite(corr_mat), corr_mat, 0.0).astype(np.float64)
-    C = 0.5 * (C + C.T)
-    C = np.clip(C, -1.0, 1.0)
-    np.fill_diagonal(C, 1.0)
-    evals, evecs = np.linalg.eigh(C)
-    if float(evals[0]) < 1e-6:
-        C = (evecs * np.maximum(evals, 1e-6)[None, :]) @ evecs.T
-        C = 0.5 * (C + C.T)
-
-    Sig = [[ev[i] * ev[j] * float(C[i, j]) for j in range(n)] for i in range(n)]
-    red = [sum((max(0.0, float(C[i, j])) ** 2) for j in range(n) if j != i) for i in range(n)]
-
-    amb = max(0.0, float(wasserstein_ambiguity))
-    sp = float(score_power)
-    log_prior_raw = [
-        math.log(max((max(1.0, sc[i] - 35.0) ** sp) / (1.0 + 1.25 * amb * red[i]), 1e-12))
-        for i in range(n)
-    ]
-    w_prior = _project_bounded_simplex_kl_fast(log_prior_raw, B, eff_min, eff_max)
-    log_wp = [math.log(max(x, 1e-12)) for x in w_prior]
-
-    mu_lcb = [max(0.0, sc[i] - 35.0) / 50.0 + 0.30 * lcb[i] for i in range(n)]
-    lambda_cov = 2.8 * (0.4 + 0.6 * amb)
-    rho_w = 0.08 * amb
-    rho_crowd = 0.65 * amb
-    tau_inv = 0.28
-
-    def _obj(wv: list[float]) -> float:
-        dot_m = 0.0
-        quad = 0.0
-        n2 = 0.0
-        cr = 0.0
-        kl = 0.0
-        for i in range(n):
-            wi = wv[i]
-            dot_m += mu_lcb[i] * wi
-            n2 += wi * wi
-            cr += red[i] * wi * wi
-            ws = wi if wi > 1e-12 else 1e-12
-            kl += ws * (math.log(ws) - log_wp[i])
-            srow = Sig[i]
-            q_i = 0.0
-            for j in range(n):
-                q_i += srow[j] * wv[j]
-            quad += wi * q_i
-        return dot_m - 0.5 * lambda_cov * quad - rho_w * math.sqrt(n2 + 1e-16) - 0.5 * rho_crowd * cr - tau_inv * kl
-
-    w = list(w_prior)
-    cur_obj = _obj(w)
-    for _ in range(max_iter):
-        n2 = sum(wi * wi for wi in w)
-        l2 = max(math.sqrt(n2), 1e-8)
-        log_w: list[float] = []
-        grad: list[float] = []
-        for i in range(n):
-            wi = w[i]
-            ws = wi if wi > 1e-12 else 1e-12
-            lw = math.log(ws)
-            log_w.append(lw)
-            sw_i = sum(Sig[i][j] * w[j] for j in range(n))
-            g = (
-                mu_lcb[i]
-                - lambda_cov * sw_i
-                - rho_w * (wi / l2)
-                - rho_crowd * red[i] * wi
-                - tau_inv * (lw - log_wp[i] + 1.0)
-            )
-            grad.append(50.0 if g > 50.0 else (-50.0 if g < -50.0 else g))
-
-        step = 0.65
-        accepted = False
-        for _bt in range(12):
-            lu = [log_w[i] + step * grad[i] for i in range(n)]
-            wc = _project_bounded_simplex_kl_fast(lu, B, eff_min, eff_max)
-            co = _obj(wc)
-            if co >= cur_obj - 1e-12:
-                dl1 = sum(abs(wc[i] - w[i]) for i in range(n))
-                w = wc
-                cur_obj = co
-                accepted = True
-                if dl1 < 1e-7:
-                    return np.asarray(w, dtype=np.float64)
-                break
-            step *= 0.5
-        if not accepted:
-            break
-    return np.asarray(w, dtype=np.float64)
+    """Delegate directly to canonical Entropic-WDRO solver in entropic_wdro.py."""
+    return solve_entropic_wdro_weights(
+        scores,
+        lcb_edges,
+        corr_mat,
+        vols,
+        budget=budget,
+        min_weight=min_weight,
+        max_weight=max_weight,
+        wasserstein_ambiguity=wasserstein_ambiguity,
+        score_power=score_power,
+        max_iter=max_iter,
+    )
 
 
 def _date_key(d: Any) -> str:
@@ -605,33 +132,29 @@ def _date_key(d: Any) -> str:
 
 
 def _atomic_write_json(path: Path, payload: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            dir=path.parent,
-            prefix="expv45-",
-            suffix=".tmp",
-            delete=False,
-        ) as fh:
-            tmp = Path(fh.name)
-            fh.write(json.dumps(payload, ensure_ascii=False, indent=2))
-        os.replace(tmp, path)
-    except OSError:
-        if tmp is not None:
-            tmp.unlink(missing_ok=True)
-        raise
+    atomic_write_json(path, payload, indent=2)
+
+
+def _clean_valid_bars(bars: Sequence[Bar]) -> list[Bar]:
+    return [
+        b
+        for b in bars
+        if math.isfinite(b.open)
+        and math.isfinite(b.high)
+        and math.isfinite(b.low)
+        and math.isfinite(b.close)
+        and b.close > 0
+        and b.high >= b.low > 0
+    ]
 
 
 def _bars_to_simple_array(bars: Sequence[Bar]) -> dict:
     """Convert raw daily Bar sequence into causal array dict matching backtest schema."""
-    valid = [b for b in bars if b.close > 0 and b.high >= b.low > 0]
-    dates = [b.timestamp.astimezone(ET).date() for b in valid]
+    valid = _clean_valid_bars(bars)
+    dates = [ensure_utc(b.timestamp).astimezone(ET).date() for b in valid]
     d2i = {d: i for i, d in enumerate(dates)}
     c = np.asarray([float(b.close) for b in valid], dtype=np.float64)
-    v = np.asarray([max(0.0, float(b.volume)) for b in valid], dtype=np.float64)
+    v = np.asarray([max(0.0, float(b.volume)) if math.isfinite(b.volume) else 0.0 for b in valid], dtype=np.float64)
     n = len(valid)
     avgv20 = np.full(n, np.nan, dtype=np.float64)
     if n >= 20:
@@ -643,6 +166,7 @@ def precompute_experimental_feature_bank(
     arrays_by_sym: Mapping[str, dict],
     qqq_arr: dict,
     cboe_hist: Mapping[str, Mapping[str, float]] | None = None,
+    pit_member_mat: np.ndarray | None = None,
 ) -> dict:
     """Strictly causal precomputation of Group A + Group B experimental features.
 
@@ -708,6 +232,15 @@ def precompute_experimental_feature_bank(
                 av = float(avgv20[bi])
                 if math.isfinite(av) and av > 1.0:
                     vol_shock_mat[t, m] = float(np.clip(float(v[bi]) / av, 0.0, 10.0))
+
+    if pit_member_mat is not None:
+        pm = np.asarray(pit_member_mat, dtype=bool)
+        if pm.shape != (T, M):
+            raise ValueError(f"pit_member_mat shape {pm.shape} != expected ({T}, {M})")
+        active_mat &= pm
+        ret_mat = np.where(active_mat, ret_mat, 0.0)
+        vol_shock_mat = np.where(active_mat, vol_shock_mat, 1.0)
+        close_mat = np.where(active_mat, close_mat, np.nan)
 
     # Group A rolling computations (strictly causal)
     herm = compute_rolling_hermitian_impulse(ret_mat, active_mat, window=20)
@@ -895,9 +428,13 @@ class ExperimentalV45Engine:
         for sym in sorted(snapshots.keys()):
             snap = snapshots[sym]
             base_z = _clip_scalar((float(snap.score) - 50.0) / 20.0, -3.0, 3.0)
-            rs20 = float(snap.rs20)
-            z20 = float(snap.z20)
-            rel_mom = _clip_scalar(rs20 * 8.0 + float(snap.rs63) * 4.0, -3.0, 3.0)
+            rs20_raw = float(snap.rs20)
+            z20_raw = float(snap.z20)
+            rs20 = rs20_raw if math.isfinite(rs20_raw) else 0.0
+            z20 = z20_raw if math.isfinite(z20_raw) else 0.0
+            rs63_raw = float(snap.rs63)
+            rs63 = rs63_raw if math.isfinite(rs63_raw) else 0.0
+            rel_mom = _clip_scalar(rs20 * 8.0 + rs63 * 4.0, -3.0, 3.0)
             mean_rev = _clip_scalar(-z20, -3.0, 3.0)
 
             herm_val = 0.0
@@ -908,7 +445,8 @@ class ExperimentalV45Engine:
                 m = sym_to_idx[sym]
                 herm_val = float(herm_arr[di, m])  # type: ignore[index]
                 kalm_val = float(kalm_arr[di, m])  # type: ignore[index]
-                hurst_val = float(hurst_arr[di, m])  # type: ignore[index]
+                raw_h = float(hurst_arr[di, m])  # type: ignore[index]
+                hurst_val = raw_h if math.isfinite(raw_h) else 0.50
                 koop_val = float(koop_arr[di, m])  # type: ignore[index]
 
             # Hurst alignment: persistent H>0.5 rewards trend RS; rough H<0.5 rewards dip reversal
@@ -1449,12 +987,13 @@ class ExperimentalV45Engine:
         vix_level: float | None = None,
         vix_term_ratio: float | None = None,
         state_path: Path | None = None,
+        now: datetime | None = None,
+        cboe_hist: Mapping[str, Mapping[str, float]] | None = None,
     ) -> dict[str, Any]:
         """Incremental online telemetry helper for TradingRunner 60-second paper cycles.
 
-        Loads/persists evolutionary genome & shadow ledger state atomically to
-        ``state_path`` (when provided) and returns a rich JSON-serializable
-        telemetry summary.
+        Strictly filters closed daily bars (`day < today_et`) BEFORE array conversion
+        so intraday partial daily bars never mutate or persist ``evolved_genome.json``.
         """
         # 1. Restore persisted state if available
         if state_path is not None:
@@ -1466,8 +1005,10 @@ class ExperimentalV45Engine:
                 except (OSError, ValueError, KeyError, TypeError):
                     pass
 
-        bench_bars = list(bars_by_sym.get(bench_symbol) or [])
-        if len(bench_bars) < 20:
+        ref_now = ensure_utc(now) if now is not None else datetime.now(timezone.utc)
+        closed_bench = filter_closed_daily_bars(bars_by_sym.get(bench_symbol) or (), ref_now)
+        valid_bench = _clean_valid_bars(closed_bench)
+        if len(valid_bench) < 20:
             telemetry = self._build_telemetry_payload(
                 fb=None,
                 di=-1,
@@ -1476,30 +1017,43 @@ class ExperimentalV45Engine:
             self.last_telemetry = telemetry
             return telemetry
 
-        # Cap trailing bar history for fast <100ms 60s-cycle execution
-        max_hist = 260
-        bench_slice = bench_bars[-max_hist:]
+        # Cap trailing bar history at 320 closed bars (>=220 SMA200 falling + 60-bar warmup)
+        max_hist = 320
+        bench_slice = valid_bench[-max_hist:]
         qqq_arr = _bars_to_simple_array(bench_slice)
         arrays_by_sym: dict[str, dict] = {}
         bars_slice_map: dict[str, list[Bar]] = {}
         for sym, bseq in bars_by_sym.items():
             if sym == bench_symbol or not bseq:
                 continue
-            sl = list(bseq)[-max_hist:]
+            closed_sym = filter_closed_daily_bars(bseq, ref_now)
+            sl = _clean_valid_bars(closed_sym)[-max_hist:]
             if len(sl) >= 20:
                 arrays_by_sym[sym] = _bars_to_simple_array(sl)
                 bars_slice_map[sym] = sl
 
-        # Optional synthetic CBOE dict for latest bar if vix_term_ratio is supplied
-        cboe_hist: dict[str, dict[str, float]] | None = None
-        if qqq_arr["dates"] and vix_level is not None and vix_term_ratio is not None and vix_term_ratio > 0.0:
-            last_ds = _date_key(qqq_arr["dates"][-1])
-            cboe_hist = {
-                "vix": {last_ds: float(vix_level)},
-                "vix3m": {last_ds: float(vix_level) / float(vix_term_ratio)},
+        eff_cboe: dict[str, dict[str, float]] | None = None
+        if cboe_hist is not None:
+            eff_cboe = {
+                str(k): {str(dk): float(dv) for dk, dv in sub.items() if math.isfinite(float(dv))}
+                for k, sub in cboe_hist.items()
+                if isinstance(sub, Mapping)
             }
+        if (
+            qqq_arr["dates"]
+            and vix_level is not None
+            and math.isfinite(float(vix_level))
+            and vix_term_ratio is not None
+            and math.isfinite(float(vix_term_ratio))
+            and float(vix_term_ratio) > 0.0
+        ):
+            last_ds = _date_key(qqq_arr["dates"][-1])
+            if eff_cboe is None:
+                eff_cboe = {"vix": {}, "vix3m": {}}
+            eff_cboe.setdefault("vix", {}).setdefault(last_ds, float(vix_level))
+            eff_cboe.setdefault("vix3m", {}).setdefault(last_ds, float(vix_level) / float(vix_term_ratio))
 
-        fb = precompute_experimental_feature_bank(arrays_by_sym, qqq_arr, cboe_hist=cboe_hist)
+        fb = precompute_experimental_feature_bank(arrays_by_sym, qqq_arr, cboe_hist=eff_cboe)
         self.attach_feature_bank(fb)
 
         all_dates: list = fb["dates"]
@@ -1518,12 +1072,23 @@ class ExperimentalV45Engine:
             new_indices = [i for i, ds in enumerate(date_strs) if ds > self.last_processed_date and i >= 52]
             start_di = new_indices[0] if new_indices else T
 
+        vix_by_di: list[float | None] = [None] * T
+        if cboe_hist is not None and eff_cboe is not None and eff_cboe.get("vix"):
+            v_map = eff_cboe["vix"]
+            lv_cur: float | None = None
+            for i_d, ds_i in enumerate(date_strs):
+                if ds_i in v_map:
+                    lv_cur = float(v_map[ds_i])
+                vix_by_di[i_d] = lv_cur
+        elif T > 0:
+            vix_by_di[T - 1] = vix_level
+
         params = AlphaParams()
         for di in range(start_di, T):
             day = all_dates[di]
             reg = evaluate_market_regime(
                 bench_slice[: di + 1],
-                vix_level=vix_level if di == T - 1 else None,
+                vix_level=vix_by_di[di] if vix_by_di[di] is not None else (vix_level if di == T - 1 else None),
                 params=params,
             )
             snaps: dict[str, StockSnapshot] = {}
@@ -1695,6 +1260,8 @@ def compute_live_telemetry(
     vix_term_ratio: float | None = None,
     state_path: Path | None = None,
     experimental_mode: str = "csevo",
+    now: datetime | None = None,
+    cboe_hist: Mapping[str, Mapping[str, float]] | None = None,
 ) -> dict[str, Any]:
     """Module-level convenience wrapper around ``ExperimentalV45Engine.compute_live_telemetry``."""
     engine = ExperimentalV45Engine(experimental_mode=experimental_mode)
@@ -1704,4 +1271,6 @@ def compute_live_telemetry(
         vix_level=vix_level,
         vix_term_ratio=vix_term_ratio,
         state_path=state_path,
+        now=now,
+        cboe_hist=cboe_hist,
     )

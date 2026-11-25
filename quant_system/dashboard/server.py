@@ -1,20 +1,24 @@
-"""本机只读状态展示与强校验紧急停止 HTTP 服务（仅监听 127.0.0.1）。"""
+"""PrismQuant (棱镜量化) V4.5 本机看板与安全操作台 HTTP 服务（仅监听 127.0.0.1）。"""
 
 from __future__ import annotations
 
 import json
 import math
 import secrets
+import threading
 import webbrowser
+from copy import deepcopy
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
 
 from quant_system.calendar import next_session_info
+from quant_system.cli_console import apply_settings_update, build_settings_snapshot
 from quant_system.engine.evolution_report import compute_portfolio_risk_metrics
-from quant_system.engine.journal import Journal
+from quant_system.engine.journal import Journal, sanitize_text
 from quant_system.engine.paper_validation import paper_progress
 from quant_system.engine.runner import disable_kill_switch, enable_kill_switch, is_kill_switch_active
+from quant_system.llm.provider_gateway import test_llm_connection
 from quant_system.paths import (
     EVOLUTION_REPORT_PATH,
     H19_WATCHLIST_PATH,
@@ -27,11 +31,20 @@ from quant_system.paths import (
     RISK_RADAR_PATH,
     STATUS_PATH,
 )
+from quant_system.runtime_config import (
+    LLM_PROVIDER_PRESETS,
+    VENUE_PRESETS,
+    UserRuntimeConfig,
+    load_runtime_config,
+)
 from quant_system.symbol_names import SYMBOL_NAMES_CN
+from quant_system.venues.factory import test_venue_connection
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8770
 HTML_PATH = Path(__file__).resolve().with_name("index.html")
+LOGO_PATH = Path(__file__).resolve().with_name("logo.svg")
+_CACHE_LOCK = threading.RLock()
 _OPTIONS_SUMMARY_CACHE: dict[tuple, dict] = {}
 _SPY_SPOTS_CACHE: dict[tuple, dict[str, float]] = {}
 _JSON_FILE_CACHE: dict[Path, tuple[int, int, dict]] = {}
@@ -57,26 +70,28 @@ def _sanitize_json_value(obj: object) -> object:
 
 
 def _read_json_cached(path: Path) -> dict | None:
-    """按 (mtime_ns, size) 缓存大 JSON 文件读取，避免 5 秒轮询重复解析与 Windows 写锁竞争。"""
+    """按 (mtime_ns, size) 线程安全缓存大 JSON 文件读取，避免 5 秒轮询重复解析与 Windows 写锁竞争。"""
     try:
         st = path.stat()
     except OSError:
         return None
     if not path.is_file():
         return None
-    cached = _JSON_FILE_CACHE.get(path)
-    if cached is not None and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
-        return cached[2]
+    with _CACHE_LOCK:
+        cached = _JSON_FILE_CACHE.get(path)
+        if cached is not None and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+            return deepcopy(cached[2])
     data = _read_json(path)
     if data is not None:
-        if len(_JSON_FILE_CACHE) > 32:
-            _JSON_FILE_CACHE.clear()
-        _JSON_FILE_CACHE[path] = (st.st_mtime_ns, st.st_size, data)
+        with _CACHE_LOCK:
+            if len(_JSON_FILE_CACHE) > 32:
+                _JSON_FILE_CACHE.clear()
+            _JSON_FILE_CACHE[path] = (st.st_mtime_ns, st.st_size, deepcopy(data))
     return data
 
 
 def _latest_options_summary(options_dir: Path) -> dict | None:
-    """纯本地读取期权链快照目录摘要（按文件时间戳缓存，不联网、不拖慢 5 秒轮询）。"""
+    """纯本地读取期权链快照目录摘要（按文件时间戳线程安全缓存，不联网、不拖慢 5 秒轮询）。"""
     if not options_dir.is_dir():
         return None
     day_dirs = sorted(
@@ -88,9 +103,10 @@ def _latest_options_summary(options_dir: Path) -> dict | None:
     latest_dir = day_dirs[-1]
     parquets = sorted(latest_dir.glob("*.parquet"))
     sig = (str(options_dir), len(day_dirs), latest_dir.name, tuple((p.name, p.stat().st_mtime_ns) for p in parquets))
-    cached = _OPTIONS_SUMMARY_CACHE.get(sig)
-    if cached is not None:
-        return cached
+    with _CACHE_LOCK:
+        cached = _OPTIONS_SUMMARY_CACHE.get(sig)
+        if cached is not None:
+            return deepcopy(cached)
 
     import math
     import pandas as pd
@@ -122,8 +138,9 @@ def _latest_options_summary(options_dir: Path) -> dict | None:
         "total_contracts": total_contracts,
         "symbols": rows,
     }
-    _OPTIONS_SUMMARY_CACHE.clear()
-    _OPTIONS_SUMMARY_CACHE[sig] = summary
+    with _CACHE_LOCK:
+        _OPTIONS_SUMMARY_CACHE.clear()
+        _OPTIONS_SUMMARY_CACHE[sig] = deepcopy(summary)
     return summary
 
 
@@ -137,7 +154,11 @@ def _read_json(path: Path) -> dict | None:
         return None
 
 
-def _system_info() -> dict:
+def _system_info(
+    *,
+    runtime_config_path: Path | None = None,
+    secrets_path: Path | None = None,
+) -> dict:
     """纯本机检查，不联网、不花钱。"""
     try:
         from quant_system.broker import schwab_oauth
@@ -146,12 +167,52 @@ def _system_info() -> dict:
     except Exception:  # noqa: BLE001
         schwab_ready = False
     try:
-        from quant_system.secrets_store import has_secret
+        from quant_system.secrets_store import get_secret_masked, has_secret
 
-        deepseek = bool(has_secret("deepseek_api_key", env_var="DEEPSEEK_API_KEY"))
+        deepseek = bool(has_secret("deepseek_api_key", env_var="DEEPSEEK_API_KEY", path=secrets_path))
     except Exception:  # noqa: BLE001
         deepseek = False
-    return {"schwab_ready": schwab_ready, "deepseek_configured": deepseek, "session_info": next_session_info()}
+        get_secret_masked = None  # type: ignore[assignment]
+
+    rt_cfg = load_runtime_config(runtime_config_path)
+    p_meta = LLM_PROVIDER_PRESETS.get(rt_cfg.llm_provider, LLM_PROVIDER_PRESETS["deepseek"])
+    v_meta = VENUE_PRESETS.get(rt_cfg.venue, VENUE_PRESETS["schwab"])
+
+    if not p_meta.get("requires_key", True):
+        llm_configured = True
+    elif get_secret_masked is not None:
+        st = get_secret_masked(
+            str(p_meta.get("secret_name") or ""),
+            env_var=str(p_meta.get("env_var") or "") or None,
+            path=secrets_path,
+        )
+        llm_configured = bool(st.get("configured"))
+    else:
+        llm_configured = deepseek
+
+    if rt_cfg.venue == "schwab":
+        venue_ready = schwab_ready
+    elif v_meta.get("supports_public_quotes_without_key") or rt_cfg.venue == "ibkr":
+        venue_ready = True
+    else:
+        venue_ready = False
+
+    return {
+        "brand_name": "PrismQuant",
+        "version": "4.5.0",
+        "schwab_ready": schwab_ready,
+        "deepseek_configured": deepseek,
+        "llm_enabled": rt_cfg.llm_enabled,
+        "llm_provider": rt_cfg.llm_provider,
+        "llm_provider_label": p_meta["label"],
+        "llm_model": rt_cfg.resolved_llm_model(),
+        "llm_configured": llm_configured,
+        "venue": rt_cfg.venue,
+        "venue_label": v_meta["label"],
+        "market_track": rt_cfg.market_track,
+        "venue_ready": venue_ready,
+        "session_info": next_session_info(),
+    }
 
 
 def _genome_to_experimental_v45(raw: dict) -> dict | None:
@@ -287,9 +348,10 @@ def _spy_spots_from_options(options_dir: Path) -> dict[str, float]:
         return {}
 
     sig = (str(options_dir), tuple((d, p.name, mt) for d, p, mt in day_entries))
-    cached = _SPY_SPOTS_CACHE.get(sig)
-    if cached is not None:
-        return dict(cached)
+    with _CACHE_LOCK:
+        cached = _SPY_SPOTS_CACHE.get(sig)
+        if cached is not None:
+            return dict(cached)
 
     out: dict[str, float] = {}
     pd_mod = None
@@ -318,8 +380,9 @@ def _spy_spots_from_options(options_dir: Path) -> dict[str, float]:
                     if spot is not None and spot > 0.0:
                         out[day_name] = spot
 
-    _SPY_SPOTS_CACHE.clear()
-    _SPY_SPOTS_CACHE[sig] = dict(out)
+    with _CACHE_LOCK:
+        _SPY_SPOTS_CACHE.clear()
+        _SPY_SPOTS_CACHE[sig] = dict(out)
     return out
 
 
@@ -485,10 +548,37 @@ def build_status_payload(
     evolution_report_path: Path | None = None,
     alpha_state_path: Path | None = None,
     genome_path: Path | None = None,
+    runtime_config_path: Path | None = None,
+    secrets_path: Path | None = None,
 ) -> dict:
-    journal = Journal(logs_dir or LOGS_DIR)
-    eff_status_path = Path(status_path or STATUS_PATH)
-    eff_paper_ledger_path = Path(paper_ledger_path or PAPER_LEDGER_PATH)
+    rt_cfg = load_runtime_config(runtime_config_path)
+    is_crypto_default = rt_cfg.market_track == "crypto_spot"
+    c_root = PAPER_LEDGER_PATH.parents[1] / f"crypto_{rt_cfg.venue}"
+
+    eff_logs_dir = Path(logs_dir) if logs_dir is not None else ((c_root / "logs") if is_crypto_default else LOGS_DIR)
+    eff_status_path = Path(status_path) if status_path is not None else ((c_root / "status.json") if is_crypto_default else STATUS_PATH)
+    eff_paper_ledger_path = (
+        Path(paper_ledger_path)
+        if paper_ledger_path is not None
+        else ((c_root / "paper" / "ledger.json") if is_crypto_default else PAPER_LEDGER_PATH)
+    )
+    eff_live_ledger_path = (
+        Path(live_ledger_path)
+        if live_ledger_path is not None
+        else ((c_root / "live" / "ledger.json") if is_crypto_default else LIVE_LEDGER_PATH)
+    )
+    eff_alpha_state_path = (
+        Path(alpha_state_path)
+        if alpha_state_path is not None
+        else ((c_root / "alpha_state.json") if is_crypto_default else None)
+    )
+    eff_genome_path = (
+        Path(genome_path)
+        if genome_path is not None
+        else ((c_root / "evolved_genome.json") if is_crypto_default else None)
+    )
+
+    journal = Journal(eff_logs_dir)
     status_data = _read_json(eff_status_path)
     paper_ledger = _read_json(eff_paper_ledger_path)
 
@@ -529,8 +619,8 @@ def build_status_payload(
         status_data,
         status_path=eff_status_path,
         paper_ledger_path=eff_paper_ledger_path,
-        alpha_state_path=alpha_state_path,
-        genome_path=genome_path,
+        alpha_state_path=eff_alpha_state_path,
+        genome_path=eff_genome_path,
     )
 
     eff_options_dir = Path(options_snapshots_dir or OPTIONS_SNAPSHOTS_DIR)
@@ -540,18 +630,18 @@ def build_status_payload(
         status_path=eff_status_path,
         paper_ledger_path=eff_paper_ledger_path,
         options_dir=eff_options_dir,
-        genome_path=genome_path,
+        genome_path=eff_genome_path,
     )
 
     return {
         "paper_progress": paper_progress(
-            logs_dir=logs_dir or LOGS_DIR,
-            ledger_path=paper_ledger_path or PAPER_LEDGER_PATH,
+            logs_dir=eff_logs_dir,
+            ledger_path=eff_paper_ledger_path,
         ),
-        "system": _system_info(),
+        "system": _system_info(runtime_config_path=runtime_config_path, secrets_path=secrets_path),
         "status": status_data,
         "paper_ledger": paper_ledger,
-        "live_ledger": _read_json(Path(live_ledger_path or LIVE_LEDGER_PATH)),
+        "live_ledger": _read_json(eff_live_ledger_path),
         "paper_validation": _read_json(Path(validation_path or PAPER_VALIDATION_PATH)),
         "kill_switch": is_kill_switch_active(kill_switch_path or KILL_SWITCH_PATH),
         "events": journal.recent_events(limit=50),
@@ -579,8 +669,22 @@ def is_valid_origin(origin_header: str, expected_port: int) -> bool:
     )
 
 
+def is_valid_host(host_header: str, expected_port: int) -> bool:
+    """严格校验 Host 请求头仅允许本机回环地址，彻底阻断 DNS Rebinding 攻击。"""
+    raw = str(host_header or "").strip().lower()
+    if not raw:
+        return False
+    allowed = {
+        "127.0.0.1",
+        "localhost",
+        f"127.0.0.1:{expected_port}",
+        f"localhost:{expected_port}",
+    }
+    return raw in allowed
+
+
 class DashboardServer(ThreadingHTTPServer):
-    """带独立 CSRF Token 与路径配置的可测试看板服务器。"""
+    """带独立 CSRF Token、Host 校验与路径配置的可测试看板与设置服务器。"""
 
     allow_reuse_address = True
 
@@ -600,22 +704,30 @@ class DashboardServer(ThreadingHTTPServer):
         evolution_report_path: Path | None = None,
         alpha_state_path: Path | None = None,
         genome_path: Path | None = None,
+        runtime_config_path: Path | None = None,
+        secrets_path: Path | None = None,
         radar_refresher=None,
+        llm_tester=None,
+        venue_tester=None,
     ) -> None:
         self.csrf_token = secrets.token_urlsafe(24)
-        self.status_path = Path(status_path or STATUS_PATH)
-        self.paper_ledger_path = Path(paper_ledger_path or PAPER_LEDGER_PATH)
-        self.live_ledger_path = Path(live_ledger_path or LIVE_LEDGER_PATH)
+        self.status_path = Path(status_path) if status_path is not None else None
+        self.paper_ledger_path = Path(paper_ledger_path) if paper_ledger_path is not None else None
+        self.live_ledger_path = Path(live_ledger_path) if live_ledger_path is not None else None
         self.validation_path = Path(validation_path or PAPER_VALIDATION_PATH)
         self.kill_switch_path = Path(kill_switch_path or KILL_SWITCH_PATH)
-        self.logs_dir = Path(logs_dir or LOGS_DIR)
+        self.logs_dir = Path(logs_dir) if logs_dir is not None else None
         self.risk_radar_path = Path(risk_radar_path or RISK_RADAR_PATH)
         self.h19_watchlist_path = Path(h19_watchlist_path or H19_WATCHLIST_PATH)
         self.options_snapshots_dir = Path(options_snapshots_dir or OPTIONS_SNAPSHOTS_DIR)
         self.evolution_report_path = Path(evolution_report_path or EVOLUTION_REPORT_PATH)
         self.alpha_state_path = Path(alpha_state_path) if alpha_state_path is not None else None
         self.genome_path = Path(genome_path) if genome_path is not None else None
+        self.runtime_config_path = Path(runtime_config_path) if runtime_config_path is not None else None
+        self.secrets_path = Path(secrets_path) if secrets_path is not None else None
         self.radar_refresher = radar_refresher
+        self.llm_tester = llm_tester
+        self.venue_tester = venue_tester
         super().__init__(server_address, _Handler)
 
 
@@ -632,6 +744,7 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(body)
@@ -643,26 +756,66 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(body)
         self.close_connection = True
 
-    def _drain_request_body(self) -> None:
-        """读取并丢弃 POST 请求体，防止 HTTP/1.1 连接残留字节破坏下一次请求解析。"""
+    def _send_svg(self, svg_bytes: bytes) -> None:
+        self.send_response(200)
+        self.send_header("Content-Type", "image/svg+xml; charset=utf-8")
+        self.send_header("Content-Length", str(len(svg_bytes)))
+        self.send_header("Cache-Control", "public, max-age=3600")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(svg_bytes)
+        self.close_connection = True
+
+    def _read_json_body(self, max_bytes: int = 32768) -> tuple[dict | None, str | None]:
+        """受限读取并解析 POST JSON 请求体，同时排空残留字节保护 HTTP/1.1 连接。"""
+        raw_len = self.headers.get("Content-Length")
+        if not raw_len:
+            return {}, None
         try:
-            length = int(self.headers.get("Content-Length") or 0)
+            length = int(raw_len)
         except ValueError:
-            length = 0
-        if 0 < length <= 65536:
-            self.rfile.read(length)
+            return None, "无效的 Content-Length"
+        if length < 0:
+            return None, "无效的 Content-Length"
+        if length == 0:
+            return {}, None
+        if length > max_bytes:
+            return None, f"请求体超过上限 ({max_bytes} bytes)"
+        raw = self.rfile.read(length)
+        text = raw.decode("utf-8", errors="replace").strip()
+        if not text:
+            return {}, None
+        try:
+            parsed = json.loads(text)
+        except json.JSONDecodeError:
+            return None, "请求体不是合法的 JSON 对象"
+        if not isinstance(parsed, dict):
+            return None, "请求体必须是 JSON 对象"
+        return parsed, None
 
     def do_GET(self) -> None:
-        path = urlparse(self.path).path
         srv: DashboardServer = self.server  # type: ignore[assignment]
+        if not is_valid_host(self.headers.get("Host", ""), srv.server_port):
+            self._send_json({"error": "Host 校验失败：仅允许本机 127.0.0.1 / localhost 访问"}, 403)
+            return
+
+        path = urlparse(self.path).path
         if path in {"/", "/index.html"}:
             html = HTML_PATH.read_text(encoding="utf-8").replace("__AIQ_CSRF_TOKEN__", srv.csrf_token)
             self._send_html(html)
+            return
+        if path in {"/logo.svg", "/favicon.ico"}:
+            if LOGO_PATH.is_file():
+                self._send_svg(LOGO_PATH.read_bytes())
+            else:
+                self._send_json({"error": "未找到图标资源"}, 404)
             return
         if path in {"/api/status", "/api/state"}:
             try:
@@ -679,18 +832,43 @@ class _Handler(BaseHTTPRequestHandler):
                     evolution_report_path=srv.evolution_report_path,
                     alpha_state_path=srv.alpha_state_path,
                     genome_path=srv.genome_path,
+                    runtime_config_path=srv.runtime_config_path,
+                    secrets_path=srv.secrets_path,
                 )
                 self._send_json(payload, 200)
             except Exception as err:  # noqa: BLE001
-                self._send_json({"error": f"读取状态异常：{type(err).__name__}: {err}"}, 500)
+                self._send_json({"error": sanitize_text(f"读取状态异常：{type(err).__name__}: {err}")}, 500)
+            return
+        if path == "/api/settings":
+            try:
+                snap = build_settings_snapshot(
+                    config_path=srv.runtime_config_path,
+                    secrets_path=srv.secrets_path,
+                )
+                self._send_json(snap, 200)
+            except Exception as err:  # noqa: BLE001
+                self._send_json({"error": sanitize_text(f"读取设置异常：{type(err).__name__}: {err}")}, 500)
             return
         self._send_json({"error": "未找到接口"}, 404)
 
     def do_POST(self) -> None:
-        self._drain_request_body()
-        path = urlparse(self.path).path
         srv: DashboardServer = self.server  # type: ignore[assignment]
-        if path not in {"/api/kill", "/api/resume", "/api/refresh-radar"}:
+        body, body_err = self._read_json_body()
+
+        if not is_valid_host(self.headers.get("Host", ""), srv.server_port):
+            self._send_json({"error": "Host 校验失败：仅允许本机 127.0.0.1 / localhost 访问"}, 403)
+            return
+
+        path = urlparse(self.path).path
+        allowed_post_paths = {
+            "/api/kill",
+            "/api/resume",
+            "/api/refresh-radar",
+            "/api/settings",
+            "/api/test-llm",
+            "/api/test-venue",
+        }
+        if path not in allowed_post_paths:
             self._send_json({"error": "未找到接口"}, 404)
             return
 
@@ -704,6 +882,10 @@ class _Handler(BaseHTTPRequestHandler):
             self._send_json({"error": "安全令牌缺失或无效"}, 403)
             return
 
+        if body_err is not None or body is None:
+            self._send_json({"ok": False, "error": body_err or "请求体无效"}, 400)
+            return
+
         if path == "/api/kill":
             enable_kill_switch("网页看板手动触发紧急停止", path=srv.kill_switch_path)
             self._send_json({"ok": True, "kill_switch": True}, 200)
@@ -711,6 +893,80 @@ class _Handler(BaseHTTPRequestHandler):
         if path == "/api/resume":
             disable_kill_switch(path=srv.kill_switch_path)
             self._send_json({"ok": True, "kill_switch": False}, 200)
+            return
+
+        if path == "/api/settings":
+            try:
+                snap = apply_settings_update(
+                    body,
+                    config_path=srv.runtime_config_path,
+                    secrets_path=srv.secrets_path,
+                )
+                self._send_json({"ok": True, "settings": snap}, 200)
+            except Exception as err:  # noqa: BLE001
+                self._send_json({"ok": False, "error": sanitize_text(f"保存配置失败：{type(err).__name__}: {err}")}, 500)
+            return
+
+        if path == "/api/test-llm":
+            try:
+                merged = load_runtime_config(srv.runtime_config_path).to_dict()
+                cfg_in = body.get("config") if isinstance(body.get("config"), dict) else body
+                for k in ("llm_provider", "llm_model", "llm_base_url", "llm_enabled", "llm_cost_cap_usd"):
+                    if k in cfg_in:
+                        merged[k] = cfg_in[k]
+                if "llm_provider" in cfg_in and not str(cfg_in.get("llm_model") or "").strip():
+                    merged["llm_model"] = ""
+                tmp_cfg = UserRuntimeConfig.from_dict(merged)
+                key_override = str(body.get("api_key") or "").strip() or None
+                if srv.llm_tester is not None:
+                    res = srv.llm_tester(tmp_cfg, api_key_override=key_override)
+                else:
+                    res = test_llm_connection(
+                        tmp_cfg,
+                        api_key_override=key_override,
+                        secrets_path=srv.secrets_path,
+                    )
+                self._send_json(res, 200)
+            except Exception as err:  # noqa: BLE001
+                self._send_json({"ok": False, "message": sanitize_text(f"测试模型连接异常：{type(err).__name__}: {err}")}, 500)
+            return
+
+        if path == "/api/test-venue":
+            try:
+                merged = load_runtime_config(srv.runtime_config_path).to_dict()
+                cfg_in = body.get("config") if isinstance(body.get("config"), dict) else body
+                for k in ("venue", "ibkr_gateway_url", "ibkr_verify_ssl", "venue_base_url"):
+                    if k in cfg_in:
+                        merged[k] = cfg_in[k]
+                venue_id = str(body.get("venue") or cfg_in.get("venue") or merged.get("venue") or "schwab").strip().lower()
+                merged["venue"] = venue_id
+                tmp_cfg = UserRuntimeConfig.from_dict(merged)
+
+                extra_kwargs: dict[str, str] = {}
+                sec_in = body.get("secrets")
+                if isinstance(sec_in, dict):
+                    prefix = f"{venue_id}_"
+                    if sec_in.get(f"{prefix}api_key"):
+                        extra_kwargs["api_key"] = str(sec_in[f"{prefix}api_key"]).strip()
+                    if sec_in.get(f"{prefix}api_secret"):
+                        extra_kwargs["api_secret"] = str(sec_in[f"{prefix}api_secret"]).strip()
+                    if sec_in.get(f"{prefix}api_passphrase"):
+                        extra_kwargs["passphrase"] = str(sec_in[f"{prefix}api_passphrase"]).strip()
+                    if venue_id == "ibkr" and sec_in.get("ibkr_account_id"):
+                        extra_kwargs["account_id"] = str(sec_in["ibkr_account_id"]).strip()
+
+                if srv.venue_tester is not None:
+                    res = srv.venue_tester(venue_id, tmp_cfg, **extra_kwargs)
+                else:
+                    res = test_venue_connection(
+                        venue_id,
+                        tmp_cfg,
+                        secrets_path=srv.secrets_path,
+                        **extra_kwargs,
+                    )
+                self._send_json(res, 200)
+            except Exception as err:  # noqa: BLE001
+                self._send_json({"ok": False, "message": sanitize_text(f"测试渠道连接异常：{type(err).__name__}: {err}")}, 500)
             return
 
         # /api/refresh-radar: 100% 只读刷新实盘持仓风控雷达（零下单、零 DeepSeek 费用）
@@ -725,7 +981,7 @@ class _Handler(BaseHTTPRequestHandler):
                 )
             self._send_json({"ok": True, "risk_radar": report}, 200)
         except Exception as err:  # noqa: BLE001
-            self._send_json({"ok": False, "error": f"刷新风控雷达失败：{type(err).__name__}: {err}"}, 500)
+            self._send_json({"ok": False, "error": sanitize_text(f"刷新风控雷达失败：{type(err).__name__}: {err}")}, 500)
 
 
 def create_server(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT, **kwargs) -> DashboardServer:
@@ -737,7 +993,7 @@ def create_server(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT, **kwargs) 
 def serve(port: int = DEFAULT_PORT, *, open_browser: bool = False) -> int:
     server = create_server(DEFAULT_HOST, port)
     url = f"http://{DEFAULT_HOST}:{server.server_port}/"
-    print(f"AI Quant 2.0 看板已启动：{url}", flush=True)
+    print(f"PrismQuant (棱镜量化) V4.5 看板与操作台已启动：{url}", flush=True)
     if open_browser:
         webbrowser.open(url)
     try:

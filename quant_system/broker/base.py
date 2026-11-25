@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Protocol
 
+from quant_system.calendar import ET
+
 
 class BrokerError(RuntimeError):
     """券商调用或账本校验异常。"""
@@ -86,3 +88,57 @@ class Broker(Protocol):
     def cancel(self, order_id: str) -> None: ...
 
     def sync(self, quotes: dict[str, Quote] | None = None) -> None: ...
+
+    def orders_today(self, day_str: str | None = None) -> int: ...
+
+    def daily_pnl(self, day_str: str | None = None) -> float: ...
+
+    def mark_stopped_out(self, symbol: str, day_str: str | None = None) -> None: ...
+
+    def stopped_out_symbols(self, day_str: str | None = None) -> set[str]: ...
+
+
+class LedgerBookkeepingMixin:
+    """PaperBroker 与 LiveBroker 共享的日度下单计数、当日盈亏与止损冷却簿记。"""
+
+    _ledger: dict
+
+    def _day_key(self, day_str: str | None = None) -> str:
+        return day_str or self._clock().astimezone(ET).date().isoformat()  # type: ignore[attr-defined]
+
+    def orders_today(self, day_str: str | None = None) -> int:
+        key = self._day_key(day_str)
+        return int((self._ledger.get("orders_by_day") or {}).get(key, 0))
+
+    def daily_pnl(self, day_str: str | None = None) -> float:
+        key = self._day_key(day_str)
+        day_rec = (self._ledger.get("daily_equity") or {}).get(key)
+        if not isinstance(day_rec, dict):
+            return 0.0
+        default_start = float(getattr(self, "_initial_capital", 0.0))
+        start_eq = float(day_rec.get("start_equity", default_start))
+        last_eq = float(day_rec.get("last_equity", start_eq))
+        return round(last_eq - start_eq, 4)
+
+    def mark_stopped_out(self, symbol: str, day_str: str | None = None) -> None:
+        key = self._day_key(day_str)
+        bucket = self._ledger.setdefault("stopped_out_by_day", {}).setdefault(key, [])
+        norm = symbol.strip().upper()
+        if norm not in bucket:
+            bucket.append(norm)
+            self._save()  # type: ignore[attr-defined]
+
+    def stopped_out_symbols(self, day_str: str | None = None) -> set[str]:
+        key = self._day_key(day_str)
+        return set((self._ledger.get("stopped_out_by_day") or {}).get(key, []))
+
+    def _record_daily_equity(self, equity: float, day_key: str) -> None:
+        daily = self._ledger.setdefault("daily_equity", {})
+        if day_key not in daily:
+            prev_eq = equity
+            if daily:
+                last_day = sorted(daily.keys())[-1]
+                prev_eq = float(daily[last_day].get("last_equity", equity))
+            daily[day_key] = {"start_equity": prev_eq, "last_equity": equity}
+        else:
+            daily[day_key]["last_equity"] = equity

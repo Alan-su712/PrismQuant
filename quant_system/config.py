@@ -72,6 +72,9 @@ def settings_for_strategy(
         "paper_calm_bull_margin_enabled": False,
         "paper_max_gross_leverage": 1.0,
     }
+    if norm_mode == "live":
+        extra["allow_fractional"] = False
+        extra["qty_decimals"] = 0
     if capital_usd is not None:
         cap = float(capital_usd)
         if cap < 10.0:
@@ -88,8 +91,8 @@ def settings_for_strategy(
         if "daily_loss_limit_usd" in extra:
             extra["daily_loss_limit_usd"] = round(float(extra["capital_usd"]) * 0.08, 2)
         if norm_mode == "paper":
-            cap_base = float(extra.get("capital_usd", 10_000.0))
-            extra["max_order_notional_usd"] = max(8500.0, round(cap_base * 0.85, 2))
+            cap_base = float(extra.get("capital_usd", 100.0))
+            extra["max_order_notional_usd"] = round(cap_base * 0.85, 2)
             extra["paper_calm_bull_margin_enabled"] = True
             extra["paper_max_gross_leverage"] = 1.35
         else:

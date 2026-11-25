@@ -41,8 +41,10 @@ class LLMRiskFilter:
         *,
         headline_fetcher: Callable[[str], tuple[list[dict[str, str]], str | None]] | None = None,
         settings: Settings | None = None,
+        enabled: bool = True,
     ) -> None:
         self._settings = settings or Settings()
+        self._enabled = bool(enabled)
         self._client = client or DeepSeekClient(cap_usd=self._settings.llm_cost_cap_usd)
         self._headline_fetcher = headline_fetcher
         self._last_refresh_at: datetime | None = None
@@ -58,6 +60,8 @@ class LLMRiskFilter:
         return float(min(30, 5 * 2 ** (self._consecutive_failures - 1)))
 
     def needs_refresh(self, now: datetime) -> bool:
+        if not self._enabled:
+            return False
         ref = now.astimezone(timezone.utc) if now.tzinfo else now.replace(tzinfo=timezone.utc)
         if self._last_attempt_at is not None and self._consecutive_failures > 0:
             if (ref - self._last_attempt_at) < timedelta(minutes=self.backoff_minutes()):
@@ -68,6 +72,8 @@ class LLMRiskFilter:
         return (ref - self._last_refresh_at) >= timedelta(minutes=interval)
 
     def is_fresh(self, now: datetime) -> bool:
+        if not self._enabled:
+            return True
         if self._last_refresh_at is None or not self._assessments:
             return False
         ref = now.astimezone(timezone.utc) if now.tzinfo else now.replace(tzinfo=timezone.utc)
@@ -75,6 +81,8 @@ class LLMRiskFilter:
 
     def light_for(self, symbol: str, now: datetime) -> str:
         """返回买入风控用的风险灯；不可用且 llm_required 时返回 missing。"""
+        if not self._enabled:
+            return "green"
         sym = symbol.strip().upper()
         if not self.is_fresh(now):
             return "missing" if self._settings.llm_required else "green"
@@ -100,6 +108,8 @@ class LLMRiskFilter:
         }
 
     def refresh(self, symbols: Sequence[str], now: datetime, *, chunk_size: int = 5) -> dict[str, RiskAssessment]:
+        if not self._enabled:
+            return {}
         wanted = list(dict.fromkeys(s.strip().upper() for s in symbols if s.strip()))
         if not wanted:
             return {}

@@ -36,7 +36,7 @@ def test_megacap_zero_lookahead_and_pool_truncation():
 
 
 def test_audit_uses_guard_and_no_holdout():
-    src = Path("quant_system/backtest/pit_megacap_trend_audit.py").read_text(encoding="utf-8")
+    src = Path("research/archive_audits/pit_megacap_trend_audit.py").read_text(encoding="utf-8")
     assert "load_market_with_qqq" in src
     code = "\n".join(l for l in src.splitlines() if not l.strip().startswith("#"))
     assert "holdout/" not in code.replace("绝不读取 holdout/", "").replace("没有打开 `holdout/`", "")

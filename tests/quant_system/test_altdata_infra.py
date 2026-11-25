@@ -46,4 +46,4 @@ def test_sec_8k_html_strip_and_json_parser() -> None:
     parsed = parse_deepseek_8k_json('```json\n{"risk_light": "YELLOW", "guidance": "down", "summary_cn": "指引下调"}\n```')
     assert parsed == {"risk_light": "yellow", "guidance": "down", "summary_cn": "指引下调"}
     fallback = parse_deepseek_8k_json("not json")
-    assert fallback["risk_light"] == "green"
+    assert fallback["risk_light"] == "yellow"

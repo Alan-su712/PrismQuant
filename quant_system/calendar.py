@@ -48,11 +48,8 @@ def _last_weekday(year: int, month: int, weekday: int) -> date:
 
 
 def nyse_holidays(year: int) -> set[date]:
-    """返回指定年份涉及的 NYSE 法定休市日。"""
+    """返回指定年份涉及的 NYSE 法定休市日（遵循 NYSE Rule 7.2：周六元旦绝不在周五 12/31 补休）。"""
     holidays = {
-        _observed(date(year - 1, 1, 1)),
-        _observed(date(year, 1, 1)),
-        _observed(date(year + 1, 1, 1)),
         _nth_weekday(year, 1, 0, 3),    # 马丁·路德·金纪念日
         _nth_weekday(year, 2, 0, 3),    # 总统日
         _easter_sunday(year) - timedelta(days=2),  # 耶稣受难日
@@ -62,6 +59,11 @@ def nyse_holidays(year: int) -> set[date]:
         _nth_weekday(year, 11, 3, 4),   # 感恩节
         _observed(date(year, 12, 25)),  # 圣诞节
     }
+    nyd = date(year, 1, 1)
+    if nyd.weekday() == 6:
+        holidays.add(date(year, 1, 2))
+    elif nyd.weekday() < 5:
+        holidays.add(nyd)
     if year >= 2022:
         holidays.add(_observed(date(year, 6, 19)))  # 六月节
     return holidays
@@ -114,6 +116,26 @@ def is_regular_session(dt: datetime) -> bool:
         return False
     start_dt, end_dt = bounds
     return start_dt <= local < end_dt
+
+
+def is_crypto_symbol(sym: str) -> bool:
+    """判断标的代码是否为加密货币现货交易对（如 BTCUSDT、BTC-USD、ETH/USDT 等）。"""
+    s = str(sym or "").strip().upper()
+    if not s:
+        return False
+    for suffix in ("-USD", "-USDT", "-USDC", "/USD", "/USDT", "/USDC", "_USD", "_USDT", "_USDC"):
+        if s.endswith(suffix):
+            return len(s[: -len(suffix)]) >= 2
+    if (s.endswith("USDT") or s.endswith("USDC")) and len(s) >= 6:
+        return True
+    return False
+
+
+def is_market_open(dt: datetime, *, market_track: str = "us_equity") -> bool:
+    """按交易赛道判断市场是否开市（crypto_spot 7×24 返回 True，其余走美股常规时段判断）。"""
+    if str(market_track or "us_equity").strip().lower() == "crypto_spot":
+        return True
+    return is_regular_session(dt)
 
 
 def effective_flatten_time(day: date, default_flatten_et: str = "15:55") -> datetime | None:

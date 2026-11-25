@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import csv
+import math
 from collections import deque
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterable
 
 from quant_system.calendar import ET, is_regular_session
+from quant_system.io_utils import ensure_utc
 from quant_system.paths import ROOT
 
 DEFAULT_MAX_HISTORY_DATE = date(2024, 12, 31)
@@ -30,7 +32,7 @@ class Bar:
 
 def minute_start_utc(moment: datetime) -> datetime:
     """将任意时间向下取整到所在分钟起点（UTC）。"""
-    utc = moment.astimezone(timezone.utc) if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
+    utc = ensure_utc(moment)
     return utc.replace(second=0, microsecond=0)
 
 
@@ -39,18 +41,27 @@ def filter_closed_bars(bars: Iterable[Bar], now: datetime) -> list[Bar]:
     cutoff = minute_start_utc(now)
     closed = [
         bar for bar in bars
-        if (bar.timestamp if bar.timestamp.tzinfo else bar.timestamp.replace(tzinfo=timezone.utc)) < cutoff
+        if ensure_utc(bar.timestamp) < cutoff
     ]
-    closed.sort(key=lambda b: b.timestamp)
+    closed.sort(key=lambda b: ensure_utc(b.timestamp))
     return closed
 
 
-def filter_closed_daily_bars(bars: Iterable[Bar], now: datetime) -> list[Bar]:
-    """日线只保留美东日期严格早于今天的柱（今天的日线尚未收盘），并按美东日期去重（保留后者）。"""
-    today = (now.astimezone(ET) if now.tzinfo else now.replace(tzinfo=timezone.utc).astimezone(ET)).date()
+def filter_closed_daily_bars(bars: Iterable[Bar], now: datetime, *, is_crypto: bool = False) -> list[Bar]:
+    """日线过滤：美股保留美东日期早于今天的柱；7×24 加密日线要求完整走满 24 小时 (ts + 24h <= now)。"""
+    ref_utc = ensure_utc(now)
+    if is_crypto:
+        by_utc_day: dict[date, Bar] = {}
+        for bar in sorted(bars, key=lambda b: ensure_utc(b.timestamp)):
+            ts = ensure_utc(bar.timestamp)
+            if ts + timedelta(hours=24) <= ref_utc:
+                by_utc_day[ts.date()] = bar
+        return [by_utc_day[d] for d in sorted(by_utc_day)]
+
+    today = ref_utc.astimezone(ET).date()
     by_day: dict[date, Bar] = {}
-    for bar in sorted(bars, key=lambda b: b.timestamp):
-        ts = bar.timestamp if bar.timestamp.tzinfo else bar.timestamp.replace(tzinfo=timezone.utc)
+    for bar in sorted(bars, key=lambda b: ensure_utc(b.timestamp)):
+        ts = ensure_utc(bar.timestamp)
         day = ts.astimezone(ET).date()
         if day < today:
             by_day[day] = bar
@@ -68,10 +79,10 @@ class BarStore:
         sym = symbol.strip().upper()
         closed = filter_closed_bars(bars, now)
         by_ts: dict[datetime, Bar] = {
-            b.timestamp: b for b in self._bars.get(sym, ())
+            ensure_utc(b.timestamp): b for b in self._bars.get(sym, ())
         }
         for bar in closed:
-            ts = bar.timestamp if bar.timestamp.tzinfo else bar.timestamp.replace(tzinfo=timezone.utc)
+            ts = ensure_utc(bar.timestamp)
             by_ts[ts] = Bar(
                 symbol=sym,
                 timestamp=ts,
@@ -81,7 +92,7 @@ class BarStore:
                 close=bar.close,
                 volume=bar.volume,
             )
-        ordered = sorted(by_ts.values(), key=lambda b: b.timestamp)[-self._maxlen:]
+        ordered = sorted(by_ts.values(), key=lambda b: ensure_utc(b.timestamp))[-self._maxlen:]
         self._bars[sym] = deque(ordered, maxlen=self._maxlen)
         return list(self._bars[sym])
 
@@ -93,10 +104,17 @@ class BarStore:
 def _parse_csv_time(raw: str) -> datetime:
     text = raw.strip()
     if text.isdigit():
-        val = int(text)
-        if val > 10_000_000_000:
-            val //= 1000
-        return datetime.fromtimestamp(val, timezone.utc)
+        ival = int(text)
+        if ival > 10_000_000_000_000_000:      # > 1e16: nanoseconds
+            sec, rem_ns = divmod(ival, 1_000_000_000)
+            return datetime.fromtimestamp(sec, timezone.utc).replace(microsecond=rem_ns // 1000)
+        if ival > 10_000_000_000_000:          # > 1e13: microseconds
+            sec, rem_us = divmod(ival, 1_000_000)
+            return datetime.fromtimestamp(sec, timezone.utc).replace(microsecond=rem_us)
+        if ival > 10_000_000_000:              # > 1e10: milliseconds
+            sec, rem_ms = divmod(ival, 1_000)
+            return datetime.fromtimestamp(sec, timezone.utc).replace(microsecond=rem_ms * 1000)
+        return datetime.fromtimestamp(ival, timezone.utc)
     if text.endswith("Z"):
         text = text[:-1] + "+00:00"
     dt = datetime.fromisoformat(text)
@@ -133,13 +151,24 @@ def load_minute_csv(
                 raise ValueError(f"历史分钟数据 {resolved.name} 含超出上限 {max_date} 的日期 {et_dt.date()}")
             if regular_only and not is_regular_session(et_dt):
                 continue
-            o = float(row["open"])
-            h = float(row["high"])
-            l = float(row["low"])
-            c = float(row["close"])
-            v = float(row.get("volume") or 0.0)
-            if c <= 0 or h <= 0 or l <= 0:
+            try:
+                o = float(row["open"])
+                h = float(row["high"])
+                l = float(row["low"])
+                c = float(row["close"])
+                v = float(row.get("volume") or 0.0)
+            except (TypeError, ValueError, KeyError):
+                continue
+            if not (
+                math.isfinite(o)
+                and math.isfinite(h)
+                and math.isfinite(l)
+                and math.isfinite(c)
+                and math.isfinite(v)
+            ):
+                continue
+            if o <= 0 or h <= 0 or l <= 0 or c <= 0 or h < l or v < 0:
                 continue
             bars.append(Bar(symbol=sym, timestamp=ts, open=o, high=h, low=l, close=c, volume=v))
-    bars.sort(key=lambda b: b.timestamp)
+    bars.sort(key=lambda b: ensure_utc(b.timestamp))
     return bars
