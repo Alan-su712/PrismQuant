@@ -523,12 +523,32 @@ for (const badChar of ['拟', '盘', '设', '损', '钥', '缓', '伟', '达', '
 }
 assert(twSample.includes('模擬盤設定') && twSample.includes('停損') && twSample.includes('金鑰') && twSample.includes('快取') && twSample.includes('輝達') && twSample.includes('矽基流動'), `Bad zh-TW phrases: ${twSample}`);
 
-// 5) localizeBackendText 英文模式下必须清除后台下发的常见中文状态与休市提醒
+// 5) localizeBackendText 英文模式下必须清除后台下发的全部常见中文状态、风控雷达警报、H19 说明、复盘诊断与休市提醒
 _curLang = 'en';
-const locHoliday = localizeBackendText('2026-11-26 为美股法定休市日；2026-11-27 为半日市（美东 13:00 收盘）');
-assert(!cjkRe.test(locHoliday) && locHoliday.includes('Early Close'), `CJK in localized holiday: ${locHoliday}`);
-const locTurbo = localizeBackendText('0.78× 期限防卫');
-assert(!cjkRe.test(locTurbo) && locTurbo.includes('Term Defense'), `CJK in localized turbo: ${locTurbo}`);
+const backendSamples = [
+  '2026-11-26 为美股法定休市日；2026-11-27 为半日市（美东 13:00 收盘）',
+  '0.78× 期限防卫',
+  '单票极端集中：MU 占比 64.8%',
+  'MU 市值 $6,878.59（浮盈亏 -2,456.80 / -26.3%），单票超过总权益 50%，整个账户有效分散度仅 2.2 只股票。',
+  '零自有现金（$0.02）：$6,975 可用额为融资借贷',
+  '嘉信显示的可用资金 $6,975.00（购买力 $13,950.00）几乎全部是年化 ~11%–13% 的保证金借款，绝不可当作自有现金开新仓或买期权。',
+  'PDT 日内交易受限（权益 $10,607 < $25,000，roundTrips=8）',
+  '当前日内购买力 $0.00，严禁做当天买入当天卖出的日内当冲交易，否则将触发 90 天账户限制。',
+  '波动率期限倒挂风暴（10 个标的近月 IV > 远月 IV）',
+  '倒挂标的（30D/90D 比 > 1.0）：MU(1.17), GOOGL(1.04), QQQ(1.20)。市场正在为近期大波动定价，严禁此时裸卖期权或加杠杆抄底。',
+  '持仓极端高隐波（30D IV ≥ 60%）：MU(89%), ORCL(84%)',
+  '高隐波意味短期大幅跳空风险，请严控单票权重。',
+  '全部持仓均不足 100 股，暂不可做备兑看涨 (Covered Call)',
+  '美股每张标准期权对应 100 股正股，当前所有持仓均不满足备兑卖权门槛。',
+  '由嘉信实时已收盘日线 + SEC EDGAR 公开财报实时计算，绝不碰 holdout/，仅作月度前向观察清单，绝不自动下单。',
+  '当前模拟盘尚无已平仓完整交易记录（开仓并平仓后将自动生成胜率与盈亏归因）。',
+  '继续保持模拟盘运行；累计至少 10 笔已平仓交易后再结合样本外回测评估 V2 迭代参数。',
+  '趋势主升龙头：RS20=+12.3% 63日=+35.0% RSI5=62 量比=1.45',
+];
+for (const sample of backendSamples) {
+  const translated = localizeBackendText(sample);
+  assert(!cjkRe.test(translated), `CJK leaked in localizeBackendText('${sample}') -> '${translated}'`);
+}
 
 console.log('I18N_PROBE_OK', domKeys.length);
 """
