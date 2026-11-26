@@ -137,3 +137,72 @@ def test_risk_radar_sanitizes_secrets_and_flags_all_core_risks(tmp_path: Path):
     summary = format_risk_radar_summary(saved)
     assert "MU" in summary and "3,400.00" in summary
     assert "SECRET_99999999" not in summary
+
+
+def test_crypto_spot_risk_radar_filters_ld_dust_and_isolates_venues(tmp_path: Path):
+    """验证币安/Bybit 现货风控雷达正确过滤 LD* 活期灰尘、计算估值，且与嘉信按渠道严格隔离不串台。"""
+    from quant_system.broker.base import Position, Quote
+    from quant_system.dashboard.server import build_status_payload
+    from quant_system.risk_radar import radar_path_for_venue
+    from quant_system.runtime_config import UserRuntimeConfig, save_runtime_config
+
+    assert radar_path_for_venue("schwab").name == "risk_radar.json"
+    assert radar_path_for_venue("binance").name == "risk_radar_binance.json"
+    assert radar_path_for_venue("bybit").name == "risk_radar_bybit.json"
+
+    now_t = datetime(2026, 11, 27, 1, 45, tzinfo=timezone.utc)
+
+    class _FakeBinanceSpot:
+        def has_credentials(self) -> bool:
+            return True
+
+        def account_snapshot(self):
+            return (
+                "binance-spot",
+                120.5,
+                {
+                    "BTCUSDT": Position("BTCUSDT", 0.01, 0.0, 0.0),
+                    "USDCUSDT": Position("USDCUSDT", 50.0, 1.0, 50.0),
+                    "LDUSDCUSDT": Position("LDUSDCUSDT", 8e-8, 0.0, 0.0),
+                },
+            )
+
+        def quotes(self, syms):
+            return {
+                "BTCUSDT": Quote("BTCUSDT", 60000.0, 60002.0, 60000.0, now_t),
+            }
+
+        def open_orders(self):
+            return []
+
+    out_bin = tmp_path / "risk_radar_binance.json"
+    rep = build_risk_radar_report(
+        venue="binance",
+        venue_client=_FakeBinanceSpot(),
+        save_path=out_bin,
+        now=now_t,
+    )
+    assert rep["venue"] == "binance"
+    assert rep["market_track"] == "crypto_spot"
+    assert rep["account"]["cash_balance_usd"] == 170.5  # 120.5 USDT + 50.0 USDC
+    assert rep["account"]["total_market_value_usd"] == 600.0
+    assert rep["account"]["liquidation_value_usd"] == 770.5
+    assert [p["symbol"] for p in rep["positions"]] == ["BTCUSDT"]
+    assert any("LDUSDC" in d for d in rep["dust_filtered"])
+    codes = {a["code"] for a in rep["alerts"]}
+    assert "SINGLE_STOCK_EXTREME" in codes
+    assert "SPOT_CASH_ONLY_LOCK" in codes
+
+    # 切到 binance 且没有 binance 雷达文件时，绝不把 schwab 旧快照串台返回
+    cfg_p = tmp_path / "user_config.json"
+    save_runtime_config(UserRuntimeConfig(venue="binance"), cfg_p)
+    payload = build_status_payload(
+        status_path=tmp_path / "status.json",
+        paper_ledger_path=tmp_path / "paper.json",
+        live_ledger_path=tmp_path / "live.json",
+        logs_dir=tmp_path / "logs",
+        runtime_config_path=cfg_p,
+    )
+    # 若存在真实本机 binance 雷达则只可能是 binance 渠道，绝不可能是 schwab
+    if payload["risk_radar"] is not None:
+        assert payload["risk_radar"].get("venue") == "binance"

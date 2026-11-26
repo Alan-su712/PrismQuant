@@ -644,6 +644,19 @@ def build_status_payload(
         genome_path=eff_genome_path,
     )
 
+    from quant_system.risk_radar import radar_path_for_venue
+
+    eff_radar_path = (
+        Path(risk_radar_path)
+        if risk_radar_path is not None
+        else radar_path_for_venue(rt_cfg.venue)
+    )
+    raw_radar = _read_json(eff_radar_path)
+    if risk_radar_path is None and isinstance(raw_radar, dict):
+        r_venue = str(raw_radar.get("venue") or "schwab").strip().lower()
+        if r_venue != rt_cfg.venue:
+            raw_radar = None
+
     return {
         "paper_progress": paper_progress(
             logs_dir=eff_logs_dir,
@@ -656,7 +669,7 @@ def build_status_payload(
         "paper_validation": _read_json(Path(validation_path or PAPER_VALIDATION_PATH)),
         "kill_switch": is_kill_switch_active(kill_switch_path or KILL_SWITCH_PATH),
         "events": journal.recent_events(limit=50),
-        "risk_radar": _read_json(Path(risk_radar_path or RISK_RADAR_PATH)),
+        "risk_radar": raw_radar,
         "h19_watchlist": _read_json(Path(h19_watchlist_path or H19_WATCHLIST_PATH)),
         "options_snapshots": _latest_options_summary(eff_options_dir),
         "evolution_report": _read_json(Path(evolution_report_path or EVOLUTION_REPORT_PATH)),
@@ -1102,15 +1115,22 @@ class _Handler(BaseHTTPRequestHandler):
                 self._send_json({"ok": False, "error": sanitize_text(f"抗过拟合审计计算失败：{type(err).__name__}: {err}")}, 500)
             return
 
-        # /api/refresh-radar: 100% 只读刷新实盘持仓风控雷达（零下单、零 DeepSeek 费用）
+        # /api/refresh-radar: 100% 只读刷新当前激活渠道的实盘持仓风控雷达（零下单、零 DeepSeek 费用）
         try:
             if srv.radar_refresher is not None:
                 report = srv.radar_refresher()
             else:
-                from quant_system.risk_radar import build_risk_radar_report
+                from quant_system.risk_radar import build_risk_radar_report, radar_path_for_venue
 
+                cur_cfg = load_runtime_config(srv.runtime_config_path)
+                target_radar_p = srv.risk_radar_path or radar_path_for_venue(cur_cfg.venue)
                 report = build_risk_radar_report(
-                    include_8k=True, use_deepseek=False, save_path=srv.risk_radar_path
+                    include_8k=True,
+                    use_deepseek=False,
+                    save_path=target_radar_p,
+                    venue=cur_cfg.venue,
+                    runtime_config_path=srv.runtime_config_path,
+                    secrets_path=srv.secrets_path,
                 )
             self._send_json({"ok": True, "risk_radar": report}, 200)
         except Exception as err:  # noqa: BLE001

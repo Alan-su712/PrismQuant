@@ -2522,6 +2522,7 @@
     <div class="sec-bar">
       <div class="sec-heading">
         <h2 data-i18n="sec_radar_title">实盘持仓风控雷达</h2>
+        <span class="pill pill-mute" id="radarVenuePill">-</span>
         <span class="pill pill-info" data-i18n="pill_radar_readonly">100% 只读 · 零下单 · 零融资</span>
         <span class="sec-sub" id="radarTime" data-i18n="radar_not_scanned">尚未扫描</span>
       </div>
@@ -4359,16 +4360,18 @@ function buildRingChart(positions, nEff) {
     circles += `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="${sl.color}" stroke-width="14" stroke-dasharray="${seg.toFixed(2)} ${(circ - seg).toFixed(2)}" stroke-dashoffset="${(-offset).toFixed(2)}"><title>${escapeHtml(titleLabel)} ${sl.pct.toFixed(1)}%</title></circle>`;
     offset += (sl.pct / 100) * circ;
   }
-  const legend = slices.map(sl => {
-    const lbl = sl.label === restKey ? loc('其余', 'Others') : symText(sl.label);
-    return `<span><i class="swatch" style="background:${sl.color}"></i><b>${escapeHtml(lbl)}</b> ${sl.pct.toFixed(1)}%</span>`;
-  }).join('');
+  const legend = slices.length
+    ? slices.map(sl => {
+        const lbl = sl.label === restKey ? loc('其余', 'Others') : symText(sl.label);
+        return `<span><i class="swatch" style="background:${sl.color}"></i><b>${escapeHtml(lbl)}</b> ${sl.pct.toFixed(1)}%</span>`;
+      }).join('')
+    : `<span class="muted">${loc('当前无持仓分布', 'No active holdings')}</span>`;
   return `
     <div class="ring-box">
       <div class="ring-wrap">
         <svg viewBox="0 0 132 132">${circles}</svg>
         <div class="ring-center">
-          <div class="big ${nEff < 3 ? 'loss' : ''}">${fmtNum(nEff, 2)}</div>
+          <div class="big ${nEff > 0 && nEff < 3 ? 'loss' : ''}">${fmtNum(nEff, 2)}</div>
           <div class="lbl">${loc('有效持股 N_eff', 'Effective N_eff')}</div>
         </div>
       </div>
@@ -4376,12 +4379,30 @@ function buildRingChart(positions, nEff) {
     </div>`;
 }
 
-function renderRiskRadar(radar) {
+function renderRiskRadar(radar, sysInfo) {
   const timeEl = document.getElementById('radarTime');
   const box = document.getElementById('radarBox');
+  const venuePill = document.getElementById('radarVenuePill');
+  const activeVenue = String((radar && radar.venue) || (sysInfo && sysInfo.venue) || 'schwab').toLowerCase();
+  const isCryptoTrack = Boolean(
+    (radar && radar.market_track === 'crypto_spot')
+    || (!radar && sysInfo && sysInfo.market_track === 'crypto_spot')
+    || ['binance', 'bybit', 'okx'].includes(activeVenue)
+  );
+  if (venuePill) {
+    const rawVLabel = _curLang === 'en'
+      ? (VENUE_LABEL_EN[activeVenue] || activeVenue.toUpperCase())
+      : toLocaleZh((radar && radar.venue_label) || (sysInfo && sysInfo.venue === activeVenue && sysInfo.venue_label) || activeVenue.toUpperCase());
+    const shortV = String(rawVLabel || activeVenue.toUpperCase()).split('(')[0].trim();
+    venuePill.className = 'pill ' + (isCryptoTrack ? 'pill-info' : 'pill-gain');
+    venuePill.textContent = `${activeVenue.toUpperCase()} · ${shortV}`;
+  }
   if (!radar || !radar.account) {
     timeEl.textContent = loc('尚未扫描', 'Not scanned');
-    box.innerHTML = `<div class="empty">${t('empty_radar')}</div>`;
+    box.innerHTML = `<div class="empty">${loc(
+      `尚未生成当前激活渠道（${activeVenue.toUpperCase()}）的实盘持仓风控快照：请点击右上角「立即刷新雷达（$0）」执行 100% 只读扫描。`,
+      `No live risk radar snapshot for active venue (${activeVenue.toUpperCase()}) yet: click "Refresh Live Radar ($0)" above for a 100% read-only scan.`
+    )}</div>`;
     return;
   }
   timeEl.textContent = radar.generated_utc ? (loc('更新 ', 'Updated ') + fmtBjTime(radar.generated_utc)) : loc('更新 -', 'Updated -');
@@ -4405,12 +4426,21 @@ function renderRiskRadar(radar) {
   let html = '<div class="radar-top">';
   html += buildRingChart(pos, Number(acc.effective_holdings_n || 0));
   html += '<div class="radar-kpis">';
-  html += `<div class="sub-kpi"><div class="k">${loc('真实账户净资产', 'Live Net Liquidation')}</div><div class="v">${fmtUsd(acc.liquidation_value_usd)}</div><div class="s">${loc('持仓市值', 'Holdings MV')} ${fmtUsd(acc.total_market_value_usd)}</div></div>`;
-  html += `<div class="sub-kpi"><div class="k">${loc('账户总浮动盈亏', 'Total Open PnL')}</div><div class="v ${pnlClass(totalPnl)}">${fmtSignedUsd(totalPnl)}</div><div class="s">${pnlPill} <span>${loc('成本', 'Cost')} ${fmtUsd(totalCost)}</span></div></div>`;
-  html += `<div class="sub-kpi"><div class="k">${loc('自有现金 / 融资余额', 'Own Cash / Margin')}</div><div class="v ${acc.cash_balance_usd < 100 ? 'warn-c' : 'gain'}">${fmtUsd(acc.cash_balance_usd)}</div><div class="s"><span class="pill ${acc.is_borrowing_margin ? 'pill-loss' : 'pill-gain'}">${loc('融资', 'Margin')} ${fmtUsd(acc.margin_balance_usd)}</span></div></div>`;
-  html += `<div class="sub-kpi"><div class="k">${loc('可用融资额度（勿借）', 'Margin Buying Power (Do Not Borrow)')}</div><div class="v muted">$${Number(acc.available_funds_margin_usd || 0).toLocaleString('en-US', {maximumFractionDigits:0})}</div><div class="s">${loc('购买力', 'Buying Power')} $${Number(acc.buying_power_margin_usd || 0).toLocaleString('en-US', {maximumFractionDigits:0})} · ${loc('年化约 12%', '~12% APR')}</div></div>`;
-  html += `<div class="sub-kpi"><div class="k">${loc('集中度 Top1 / Top3', 'Concentration Top1 / Top3')}</div><div class="v ${acc.top1_weight_pct >= 50 ? 'loss' : ''}">${fmtNum(acc.top1_weight_pct, 1)}% / ${fmtNum(acc.top3_weight_pct, 1)}%</div><div class="s">${loc(`共 ${escapeHtml(acc.n_positions)} 只持仓`, `${escapeHtml(acc.n_positions)} positions`)}</div></div>`;
-  html += `<div class="sub-kpi"><div class="k">${loc('PDT 5日往返计数', 'PDT 5-Day Round Trips')}</div><div class="v ${acc.pdt_restricted ? 'loss' : 'gain'}">${escapeHtml(acc.round_trips)}${loc(' 次', 'x')}</div><div class="s">${acc.pdt_restricted ? `<span class="pill pill-loss">${loc('受限 · 禁日内当冲', 'Restricted · No Day Trade')}</span>` : `<span class="pill pill-gain">${loc('正常', 'OK')}</span>`}</div></div>`;
+  if (isCryptoTrack) {
+    html += `<div class="sub-kpi"><div class="k">${loc('真实账户净资产 (USDT)', 'Live Net Equity (USDT)')}</div><div class="v">${fmtUsd(acc.liquidation_value_usd)}</div><div class="s">${loc('现货持仓估值', 'Spot Holdings')} ${fmtUsd(acc.total_market_value_usd)}</div></div>`;
+    html += `<div class="sub-kpi"><div class="k">${loc('可用稳定币现金', 'Available Stablecoins')}</div><div class="v ${acc.cash_balance_usd > 0 ? 'gain' : 'warn-c'}">${fmtUsd(acc.cash_balance_usd)}</div><div class="s">${loc('USDT / USDC / FDUSD 现货', 'USDT / USDC / FDUSD Spot')}</div></div>`;
+    html += `<div class="sub-kpi"><div class="k">${loc('杠杆 / 借币状态', 'Margin / Borrow Status')}</div><div class="v gain">$0.00</div><div class="s"><span class="pill pill-gain">${loc('硬锁纯现货 · 0 杠杆', 'Spot-Only · 0x Leverage')}</span></div></div>`;
+    html += `<div class="sub-kpi"><div class="k">${loc('集中度 Top1 / Top3', 'Concentration Top1 / Top3')}</div><div class="v ${acc.top1_weight_pct >= 50 ? 'loss' : ''}">${fmtNum(acc.top1_weight_pct, 1)}% / ${fmtNum(acc.top3_weight_pct, 1)}%</div><div class="s">${loc(`共 ${escapeHtml(acc.n_positions)} 个持仓币种`, `${escapeHtml(acc.n_positions)} spot assets`)}</div></div>`;
+    html += `<div class="sub-kpi"><div class="k">${loc('实盘当前挂单', 'Live Open Orders')}</div><div class="v">${escapeHtml(acc.open_orders_count ?? 0)}${loc(' 笔', '')}</div><div class="s">${loc('只读监控 · 绝不自动发单', 'Read-Only · Zero Auto Orders')}</div></div>`;
+    html += `<div class="sub-kpi"><div class="k">${loc('交易时段与规则', 'Session & Rules')}</div><div class="v gain">7×24</div><div class="s"><span class="pill pill-gain">${loc('无 PDT 限制 · 全天候', 'No PDT · 24/7 Market')}</span></div></div>`;
+  } else {
+    html += `<div class="sub-kpi"><div class="k">${loc('真实账户净资产', 'Live Net Liquidation')}</div><div class="v">${fmtUsd(acc.liquidation_value_usd)}</div><div class="s">${loc('持仓市值', 'Holdings MV')} ${fmtUsd(acc.total_market_value_usd)}</div></div>`;
+    html += `<div class="sub-kpi"><div class="k">${loc('账户总浮动盈亏', 'Total Open PnL')}</div><div class="v ${pnlClass(totalPnl)}">${fmtSignedUsd(totalPnl)}</div><div class="s">${pnlPill} <span>${loc('成本', 'Cost')} ${fmtUsd(totalCost)}</span></div></div>`;
+    html += `<div class="sub-kpi"><div class="k">${loc('自有现金 / 融资余额', 'Own Cash / Margin')}</div><div class="v ${acc.cash_balance_usd < 100 ? 'warn-c' : 'gain'}">${fmtUsd(acc.cash_balance_usd)}</div><div class="s"><span class="pill ${acc.is_borrowing_margin ? 'pill-loss' : 'pill-gain'}">${loc('融资', 'Margin')} ${fmtUsd(acc.margin_balance_usd)}</span></div></div>`;
+    html += `<div class="sub-kpi"><div class="k">${loc('可用融资额度（勿借）', 'Margin Buying Power (Do Not Borrow)')}</div><div class="v muted">$${Number(acc.available_funds_margin_usd || 0).toLocaleString('en-US', {maximumFractionDigits:0})}</div><div class="s">${loc('购买力', 'Buying Power')} $${Number(acc.buying_power_margin_usd || 0).toLocaleString('en-US', {maximumFractionDigits:0})} · ${loc('年化约 12%', '~12% APR')}</div></div>`;
+    html += `<div class="sub-kpi"><div class="k">${loc('集中度 Top1 / Top3', 'Concentration Top1 / Top3')}</div><div class="v ${acc.top1_weight_pct >= 50 ? 'loss' : ''}">${fmtNum(acc.top1_weight_pct, 1)}% / ${fmtNum(acc.top3_weight_pct, 1)}%</div><div class="s">${loc(`共 ${escapeHtml(acc.n_positions)} 只持仓`, `${escapeHtml(acc.n_positions)} positions`)}</div></div>`;
+    html += `<div class="sub-kpi"><div class="k">${loc('PDT 5日往返计数', 'PDT 5-Day Round Trips')}</div><div class="v ${acc.pdt_restricted ? 'loss' : 'gain'}">${escapeHtml(acc.round_trips)}${loc(' 次', 'x')}</div><div class="s">${acc.pdt_restricted ? `<span class="pill pill-loss">${loc('受限 · 禁日内当冲', 'Restricted · No Day Trade')}</span>` : `<span class="pill pill-gain">${loc('正常', 'OK')}</span>`}</div></div>`;
+  }
   html += '</div></div>';
 
   const alerts = radar.alerts || [];
@@ -4423,7 +4453,28 @@ function renderRiskRadar(radar) {
     html += '</div>';
   }
 
-  if (pos.length > 0) {
+  if (pos.length > 0 && isCryptoTrack) {
+    html += `<div class="table-box"><table>
+      <colgroup>
+        <col style="width:24%"><col style="width:12%"><col style="width:18%"><col style="width:16%"><col style="width:16%"><col style="width:14%">
+      </colgroup>
+      <thead><tr>
+        <th>${loc('现货交易对', 'Spot Pair')}</th><th class="num">${loc('权重', 'Weight')}</th><th class="num">${loc('持仓数量', 'Quantity')}</th>
+        <th class="num">${loc('最新现价 (USDT)', 'Last Price')}</th><th class="num">${loc('估算市值', 'Est. Value')}</th><th>${loc('资产模式', 'Asset Mode')}</th>
+      </tr></thead><tbody>`;
+    pos.forEach((p, idx) => {
+      const swColor = p.weight_pct >= 50 ? 'var(--loss)' : RING_PALETTE[idx % RING_PALETTE.length];
+      html += `<tr>
+        <td>${symHtml(p.symbol, swColor)}</td>
+        <td class="num ${p.weight_pct >= 50 ? 'loss' : (p.weight_pct >= 25 ? 'warn-c' : '')}" style="font-weight:${p.weight_pct >= 25 ? 700 : 500}">${fmtNum(p.weight_pct, 1)}%</td>
+        <td class="num">${fmtNum(p.quantity, 6)}</td>
+        <td class="num muted">$${fmtNum(p.last_price || p.avg_price, 4)}</td>
+        <td class="num" style="font-weight:600">${fmtUsd(p.market_value_usd)}</td>
+        <td><span class="pill pill-info">${loc('纯现货', 'Spot')}</span></td>
+      </tr>`;
+    });
+    html += '</tbody></table></div>';
+  } else if (pos.length > 0) {
     html += `<div class="table-box"><table>
       <colgroup>
         <col style="width:15%"><col style="width:7%"><col style="width:7%"><col style="width:8%">
@@ -5673,7 +5724,7 @@ function renderDashboard(d) {
 
   renderCurves(d.curves || null);
   renderExperimentalV45(d.experimental_v45 || s.experimental_v45 || null);
-  renderRiskRadar(d.risk_radar);
+  renderRiskRadar(d.risk_radar, d.system);
   renderH19Watchlist(d.h19_watchlist, d.risk_radar);
   renderOptionsSnapshots(d.options_snapshots);
   renderEvolutionReport(d.evolution_report, d.curves && d.curves.live_risk_metrics);
