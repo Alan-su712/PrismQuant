@@ -1632,20 +1632,34 @@ class QuantDeveloperConsole:
         return 0
 
     def _cmd_radar(self, args: list[str], as_json: bool) -> int:
-        """Inspect or $0-refresh Live Portfolio Risk Radar directly inside CLI."""
-        radar_path = self._explicit_radar_path or RISK_RADAR_PATH
-        if "--refresh" in args or "refresh" in args:
-            from quant_system.risk_radar import build_risk_radar_report
+        """Inspect or $0-refresh Live Portfolio Risk Radar directly inside CLI (venue-aware)."""
+        from quant_system.risk_radar import build_risk_radar_report, radar_path_for_venue
 
-            self.out(self._t("Refreshing Live Portfolio Risk Radar ($0, read-only)...", "正在刷新实盘持仓风控雷达 ($0 只读)..."), style="bright_black")
-            report = build_risk_radar_report(include_8k=True, use_deepseek=False, save_path=radar_path)
+        cfg = load_runtime_config(self.config_path)
+        radar_path = self._explicit_radar_path or radar_path_for_venue(cfg.venue)
+        if "--refresh" in args or "refresh" in args:
+            self.out(
+                self._t(
+                    f"Refreshing {cfg.venue.upper()} Live Portfolio Risk Radar ($0, read-only)...",
+                    f"正在刷新 {cfg.venue.upper()} 实盘持仓风控雷达 ($0 只读)...",
+                ),
+                style="bright_black",
+            )
+            report = build_risk_radar_report(
+                include_8k=True,
+                use_deepseek=False,
+                save_path=radar_path,
+                venue=cfg.venue,
+                runtime_config_path=self.config_path,
+                secrets_path=self.secrets_path,
+            )
         else:
             report = _read_json_safe(radar_path)
         if not report:
             self.out(
                 self._t(
-                    "No risk radar snapshot yet. Run `radar --refresh` to scan live holdings ($0, zero orders).",
-                    "尚未生成实盘风控雷达快照。可输入 `radar --refresh` 执行零费用只读扫描。",
+                    f"No {cfg.venue.upper()} risk radar snapshot yet. Run `radar --refresh` to scan live holdings ($0, zero orders).",
+                    f"尚未生成 {cfg.venue.upper()} 实盘风控雷达快照。可输入 `radar --refresh` 执行零费用只读扫描。",
                 ),
                 style="yellow",
             )
@@ -1656,13 +1670,19 @@ class QuantDeveloperConsole:
         acc = report.get("account") or {}
         alerts = report.get("alerts") or []
         pos = report.get("positions") or []
+        v_tag = str(report.get("venue") or cfg.venue).upper()
+        is_crypto = str(report.get("market_track") or "") == "crypto_spot"
         lines = [
-            f"{self._t('Updated UTC', '更新时间')} : {report.get('generated_utc', '-')}",
-            f"{self._t('Net Liq', '净资产')}     : ${float(acc.get('liquidation_value_usd', 0) or 0):,.2f} · {self._t('Own Cash', '自有现金')}: ${float(acc.get('cash_balance_usd', 0) or 0):,.2f} · {self._t('Margin', '融资')}: ${float(acc.get('margin_balance_usd', 0) or 0):,.2f}",
-            f"{self._t('Concentration', '集中度')} : Top1={float(acc.get('top1_weight_pct', 0) or 0):.1f}% · Top3={float(acc.get('top3_weight_pct', 0) or 0):.1f}% · PDT RoundTrips={acc.get('round_trips', 0)}",
+            f"{self._t('Venue / Updated', '渠道 / 更新')} : {v_tag} · {report.get('generated_utc', '-')}",
+            f"{self._t('Net Liq', '净资产')}     : ${float(acc.get('liquidation_value_usd', 0) or 0):,.2f} · {self._t('Cash', '可用现金')}: ${float(acc.get('cash_balance_usd', 0) or 0):,.2f} · {self._t('Margin', '融资')}: ${float(acc.get('margin_balance_usd', 0) or 0):,.2f}",
+            (
+                f"{self._t('Concentration', '集中度')} : Top1={float(acc.get('top1_weight_pct', 0) or 0):.1f}% · Top3={float(acc.get('top3_weight_pct', 0) or 0):.1f}% · OpenOrders={acc.get('open_orders_count', 0)}"
+                if is_crypto
+                else f"{self._t('Concentration', '集中度')} : Top1={float(acc.get('top1_weight_pct', 0) or 0):.1f}% · Top3={float(acc.get('top3_weight_pct', 0) or 0):.1f}% · PDT RoundTrips={acc.get('round_trips', 0)}"
+            ),
             f"{self._t('Alerts', '风控警报')}   : {len(alerts)}",
         ]
-        self.out_panel(self._t("Live Portfolio Risk Radar (100% Read-Only)", "实盘持仓风控雷达（100% 只读）"), lines)
+        self.out_panel(self._t(f"Live Portfolio Risk Radar · {v_tag} (100% Read-Only)", f"实盘持仓风控雷达 · {v_tag}（100% 只读）"), lines)
         if pos:
             rows = [
                 [
