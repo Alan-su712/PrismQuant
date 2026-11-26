@@ -232,7 +232,7 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     p_dash = sub.add_parser("dashboard", help="启动本机网页监控看板 (127.0.0.1:8770)")
-    p_dash.add_argument("--port", type=int, default=DEFAULT_PORT)
+    p_dash.add_argument("--port", type=int, default=None)
     p_dash.add_argument("--open", action="store_true", help="端口就绪后自动打开默认浏览器")
 
     sub.add_parser("status", help="查看当前系统状态摘要")
@@ -353,7 +353,10 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         return run("live", once=False, fake_data=False, strategy=args.strategy, venue=args.venue)
     if cmd == "dashboard":
-        return serve(port=args.port, open_browser=args.open)
+        from quant_system.runtime_config import load_runtime_config
+
+        eff_port = args.port if args.port is not None else load_runtime_config().dashboard_port
+        return serve(port=eff_port, open_browser=args.open)
     if cmd == "status":
         print(json.dumps(build_status_payload(), ensure_ascii=False, indent=2))
         return 0

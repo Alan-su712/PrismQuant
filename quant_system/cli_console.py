@@ -195,6 +195,25 @@ def build_settings_snapshot(
         }
 
     webhook_status = get_secret_masked("alert_webhook_url", env_var="PRISMQUANT_WEBHOOK_URL", path=secrets_path)
+    import platform
+    from quant_system.secrets_store import default_secrets_path
+
+    eff_cfg_path = Path(config_path or DEFAULT_RUNTIME_CONFIG_PATH)
+    eff_sec_path = Path(secrets_path) if secrets_path is not None else default_secrets_path()
+    configured_secret_cnt = sum(
+        1 for k in _allowed_secret_keys()
+        if get_secret_masked(k, path=secrets_path).get("configured")
+    )
+    runtime_env = {
+        "python_version": platform.python_version(),
+        "os_platform": f"{platform.system()} {platform.release()}".strip(),
+        "config_path": str(eff_cfg_path),
+        "secrets_path": str(eff_sec_path),
+        "logs_dir": str(LOGS_DIR),
+        "configured_secrets_count": configured_secret_cnt,
+        "loopback_only": True,
+        "csrf_protected": True,
+    }
     return {
         "version": VERSION_DISPLAY,
         "config": cfg.to_dict(),
@@ -203,6 +222,7 @@ def build_settings_snapshot(
         "llm_presets": llm_presets_out,
         "venue_presets": venue_presets_out,
         "webhook_status": webhook_status,
+        "runtime_env": runtime_env,
         "strategies": list(strategy_choices()),
         "strategy_catalog": build_strategy_catalog(),
         "param_specs": DEVELOPER_PARAM_SPECS,
@@ -267,6 +287,12 @@ def apply_settings_update(
         "webhook_events",
         "log_level",
         "journal_retention_days",
+        "dashboard_port",
+        "http_proxy_url",
+        "api_timeout_seconds",
+        "api_max_retries",
+        "dry_run_orders",
+        "debug_trace_payloads",
         "ibkr_gateway_url",
         "ibkr_verify_ssl",
         "venue_base_url",
@@ -848,27 +874,28 @@ class QuantDeveloperConsole:
 
     def _cmd_mode(self, args: list[str], _as_json: bool) -> int:
         if not args:
+            disp_mode = "pro" if self.ui_mode == "dev" else self.ui_mode
             self.out(
                 self._t(
-                    f"Current UI mode: `{self.ui_mode}` (use `mode dev` or `mode beginner`)",
-                    f"当前交互模式：{self.ui_mode}（可选：`mode dev` 专业开发者台 | `mode beginner` 新手引导模式）",
+                    f"Current UI mode: `{disp_mode}` (use `mode pro` or `mode beginner`)",
+                    f"当前视图模式：{disp_mode}（可选：`mode pro` 专业模式 | `mode beginner` 新手模式）",
                 )
             )
             return 0
         target = args[0].strip().lower()
         if target in {"simple", "novice", "beginner", "新手"}:
             target = "beginner"
-        elif target in {"dev", "pro", "developer", "开发者"}:
+        elif target in {"dev", "pro", "developer", "professional", "专业", "專業", "开发者"}:
             target = "dev"
         else:
-            self.out(self._t("Invalid mode. Use `mode dev` or `mode beginner`.", "无效模式，请输入 `mode dev` 或 `mode beginner`。"), style="yellow")
+            self.out(self._t("Invalid mode. Use `mode pro` or `mode beginner`.", "无效模式，请输入 `mode pro` 或 `mode beginner`。"), style="yellow")
             return 1
         self.ui_mode = target
         apply_settings_update({"config": {"ui_mode": target}}, config_path=self.config_path, secrets_path=self.secrets_path)
         self.out(
             self._t(
-                f"✓ Switched to {'Developer Quant Console (dev)' if target == 'dev' else 'Beginner Guided Mode (beginner)'}.",
-                f"✓ 已切换为：{'专业开发者量化控制台 (dev)' if target == 'dev' else '新手引导模式 (beginner)'}",
+                f"✓ Switched to {'Pro Mode (pro)' if target == 'dev' else 'Beginner Mode (beginner)'}.",
+                f"✓ 已切换为：{'专业模式 (pro)' if target == 'dev' else '新手模式 (beginner)'}",
             ),
             style="green",
         )
@@ -2166,8 +2193,8 @@ class QuantDeveloperConsole:
         kill_on = is_kill_switch_active(self.kill_switch_path)
         self.out_panel(
             self._t(
-                f"PrismQuant {VERSION_DISPLAY} · Beginner Guided Mode (type `dev` for Developer CLI)",
-                f"PrismQuant {VERSION_DISPLAY} · 新手引导模式（输入 dev 切回专业开发者终端）",
+                f"PrismQuant {VERSION_DISPLAY} · Beginner Mode (type `pro` for Pro Mode)",
+                f"PrismQuant {VERSION_DISPLAY} · 新手模式（输入 pro 切回专业模式）",
             ),
             [
                 f"{self._t('Active Venue', '当前激活渠道')} : {venue_label(cfg.venue, VENUE_PRESETS[cfg.venue]['label'], self.lang)}",
@@ -2180,18 +2207,18 @@ class QuantDeveloperConsole:
                 self._t("  [4] Test Venue & AI Connectivity ($0 Read-Only)", "  [4] 测试当前渠道与 AI 连通性（$0 只读）"),
                 self._t("  [5] Toggle Emergency Kill-Switch (KILL_SWITCH)", "  [5] 切换紧急停止开关（KILL_SWITCH）"),
                 self._t("  [lang] Switch Language (en / zh-CN / zh-TW)", "  [lang] 切换界面语言（en / zh-CN / zh-TW）"),
-                self._t("  [dev] Switch to Developer Quant Console", "  [dev] 切换到【专业开发者量化命令台】"),
+                self._t("  [pro] Switch to Pro Mode", "  [pro] 切换到【专业模式】"),
                 self._t("  [0] Exit", "  [0] 退出"),
             ],
         )
         try:
-            ans = self.input_fn(self._t("Choose [0-5 / lang / dev]: ", "新手向导选择 [0-5 / lang / dev]：")).strip().lower()
+            ans = self.input_fn(self._t("Choose [0-5 / lang / pro]: ", "新手向导选择 [0-5 / lang / pro]：")).strip().lower()
         except (EOFError, KeyboardInterrupt):
             return False
         if ans in {"0", "q", "exit", "quit"}:
             return False
-        if ans in {"dev", "mode dev"}:
-            self._cmd_mode(["dev"], False)
+        if ans in {"pro", "mode pro", "dev", "mode dev"}:
+            self._cmd_mode(["pro"], False)
             return True
         if ans == "lang":
             nxt = {"en": "zh-CN", "zh-CN": "zh-TW", "zh-TW": "en"}.get(self.lang, "en")
@@ -2234,7 +2261,7 @@ class QuantDeveloperConsole:
             "?": None,
             "shortcuts": None,
             "lang": {"en": None, "zh-CN": None, "zh-TW": None},
-            "mode": {"dev": None, "beginner": None},
+            "mode": {"pro": None, "beginner": None, "dev": None},
             "status": {"--json": None},
             "doctor": {"--json": None},
             "watch": None,
