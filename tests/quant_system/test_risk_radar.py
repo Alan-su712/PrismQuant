@@ -206,3 +206,50 @@ def test_crypto_spot_risk_radar_filters_ld_dust_and_isolates_venues(tmp_path: Pa
     # 若存在真实本机 binance 雷达则只可能是 binance 渠道，绝不可能是 schwab
     if payload["risk_radar"] is not None:
         assert payload["risk_radar"].get("venue") == "binance"
+
+
+def test_dashboard_server_default_risk_radar_path_isolates_venues(tmp_path: Path) -> None:
+    """回归：DashboardServer 默认不传 risk_radar_path 时，必须按当前激活渠道路由，绝不串台返回嘉信旧快照。"""
+    import json
+    import os
+    import threading
+    import urllib.request
+
+    from quant_system.dashboard.server import create_server
+    from quant_system.runtime_config import UserRuntimeConfig, save_runtime_config
+
+    cfg_p = tmp_path / "user_config.json"
+    save_runtime_config(UserRuntimeConfig(venue="binance"), cfg_p)
+
+    # 刻意不传 risk_radar_path，100% 复现生产启动方式
+    srv = create_server(
+        "127.0.0.1",
+        0,
+        status_path=tmp_path / "status.json",
+        paper_ledger_path=tmp_path / "paper.json",
+        live_ledger_path=tmp_path / "live.json",
+        logs_dir=tmp_path / "logs",
+        runtime_config_path=cfg_p,
+    )
+    assert srv.risk_radar_path is None
+    assert srv.resolved_risk_radar_path().name == "risk_radar_binance.json"
+    if os.name == "nt":
+        assert srv.allow_reuse_address is False
+
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+    try:
+        port = srv.server_port
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/status", timeout=5) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        assert data["system"]["venue"] == "binance"
+        rr = data.get("risk_radar")
+        if rr is not None:
+            assert rr.get("venue") == "binance"
+            syms = [p.get("symbol") for p in rr.get("positions", [])]
+            assert "MU" not in syms
+            assert "GOOGL" not in syms
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        th.join(timeout=3)
