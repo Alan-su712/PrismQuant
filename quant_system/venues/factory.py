@@ -10,7 +10,11 @@ from quant_system.runtime_config import VENUE_PRESETS, UserRuntimeConfig, load_r
 from quant_system.secrets_store import get_secret
 from quant_system.venues.base import MarketVenue
 from quant_system.venues.binance_client import DEFAULT_BINANCE_BASE_URL, BinanceSpotClient
-from quant_system.venues.bybit_client import DEFAULT_BYBIT_BASE_URL, BybitSpotClient
+from quant_system.venues.bybit_client import (
+    DEFAULT_BYBIT_BASE_URL,
+    BybitSpotClient,
+    load_bybit_oauth_credentials,
+)
 from quant_system.venues.ibkr_client import DEFAULT_IBKR_GATEWAY_URL, IBKRClient
 from quant_system.venues.okx_client import DEFAULT_OKX_BASE_URL, OKXSpotClient
 from quant_system.venues.schwab_venue import SchwabVenue
@@ -57,6 +61,7 @@ def create_venue_client(
         return BinanceSpotClient(api_key=api_key, api_secret=api_secret, base_url=base_url, **kwargs)
 
     if vid == "bybit":
+        oauth_token_path = kwargs.pop("oauth_token_path", None)
         api_key = kwargs.pop(
             "api_key",
             get_secret("bybit_api_key", env_var="BYBIT_API_KEY", path=secrets_path),
@@ -65,6 +70,11 @@ def create_venue_client(
             "api_secret",
             get_secret("bybit_api_secret", env_var="BYBIT_API_SECRET", path=secrets_path),
         )
+        if not (api_key and api_secret) and (secrets_path is None or oauth_token_path is not None):
+            oauth_creds = load_bybit_oauth_credentials(oauth_token_path)
+            if oauth_creds:
+                api_key = api_key or str(oauth_creds.get("api_key") or "")
+                api_secret = api_secret or str(oauth_creds.get("api_secret") or "")
         base_url = kwargs.pop("base_url", custom_base or DEFAULT_BYBIT_BASE_URL)
         return BybitSpotClient(api_key=api_key, api_secret=api_secret, base_url=base_url, **kwargs)
 

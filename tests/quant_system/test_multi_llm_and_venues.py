@@ -760,3 +760,43 @@ def test_okx_spot_cash_only_symbol_mapping_and_factory(tmp_path: Path) -> None:
     schwab = create_venue_client("schwab")
     assert isinstance(schwab, SchwabVenue)
     assert isinstance(schwab, MarketVenue)
+
+
+def test_bybit_oauth_ai_subaccount_fallback_and_dpapi_precedence(tmp_path: Path) -> None:
+    """验证 Bybit OAuth AI 子账户凭据自动回退解析，以及 DPAPI 显式密钥优先级与测试隔离。"""
+    from quant_system.venues.bybit_client import load_bybit_oauth_credentials
+
+    oauth_p = tmp_path / "oauth_token.json"
+    oauth_p.write_text(
+        json.dumps(
+            {
+                "env": "mainnet",
+                "ai-account": {
+                    "sub_member_id": 604767503,
+                    "api_key": "oauth-key-123456",
+                    "api_secret": "oauth-secret-abcdef",
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    parsed = load_bybit_oauth_credentials(oauth_p)
+    assert parsed["api_key"] == "oauth-key-123456"
+    assert parsed["api_secret"] == "oauth-secret-abcdef"
+    assert parsed["sub_member_id"] == 604767503
+
+    empty_sec = tmp_path / "empty.dpapi"
+    # 隔离 secrets_path 且未传 oauth_token_path 时不泄露全局本机凭据
+    c_iso = create_venue_client("bybit", secrets_path=empty_sec)
+    assert c_iso.has_credentials() is False
+
+    # 显式指定 oauth_token_path 时自动接入 AI 子账户凭据
+    c_oauth = create_venue_client("bybit", secrets_path=empty_sec, oauth_token_path=oauth_p)
+    assert c_oauth.has_credentials() is True
+    assert c_oauth._api_key == "oauth-key-123456"
+
+    # 若 DPAPI 已有显式密钥，则 DPAPI 优先于 OAuth 回退
+    set_secret("bybit_api_key", "dpapi-key-999", path=empty_sec)
+    set_secret("bybit_api_secret", "dpapi-sec-999", path=empty_sec)
+    c_dpapi = create_venue_client("bybit", secrets_path=empty_sec, oauth_token_path=oauth_p)
+    assert c_dpapi._api_key == "dpapi-key-999"
