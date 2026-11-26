@@ -5956,6 +5956,7 @@ function setLanguage(lang, persist = false) {
   applyLanguageToDom();
   try { localStorage.setItem('pq-lang', _curLang); } catch (_) {}
   _lastEqSig = '';
+  if (_settingsSnap && _settingsSnap.config) _settingsSnap.config.language = _curLang;
   if (_pqSelectState['pqLang']) pqSelectSetValue('pqLang', _curLang, false);
   if (_lastData) renderDashboard(_lastData);
   if (_labState.loaded) {
@@ -6143,7 +6144,7 @@ async function loadSettingsIntoDrawer() {
     const res = await fetch('/api/settings', { cache: 'no-store' });
     const snap = await readJsonSafe(res);
     if (!res.ok) throw new Error(snap.error || ('HTTP ' + res.status));
-    populateSettingsDrawer(snap);
+    populateSettingsDrawer(snap, { fromDrawerLoad: true });
   } catch (err) {
     setFeedback('generalFeedback', false, loc('读取配置失败：', 'Failed to load settings: ') + err);
   }
@@ -6161,11 +6162,30 @@ function populateSettingsDrawer(snap, opts = {}) {
   const prevVenue = _selectedVenue;
   _settingsSnap = snap;
   const cfg = snap.config || {};
-  if (cfg.ui_mode === 'beginner' || cfg.ui_mode === 'dev') setUiMode(cfg.ui_mode, false);
-  if (opts.syncLangFromCfg !== false && cfg.language && cfg.language !== _curLang) {
+  let savedUiMode = null;
+  let savedLang = null;
+  try { savedUiMode = localStorage.getItem('pq-ui-mode'); } catch (_) {}
+  try { savedLang = localStorage.getItem('pq-lang'); } catch (_) {}
+
+  if ((cfg.ui_mode === 'beginner' || cfg.ui_mode === 'dev') && (opts.forceFromCfg === true || !savedUiMode)) {
+    setUiMode(cfg.ui_mode, false);
+  }
+  const shouldAdoptCfgLang = opts.forceLangFromCfg === true
+    || (opts.syncLangFromCfg !== false && !savedLang);
+  if (shouldAdoptCfgLang && cfg.language && cfg.language !== _curLang) {
     _curLang = (cfg.language === 'zh-TW' || cfg.language === 'en') ? cfg.language : 'zh-CN';
     applyLanguageToDom();
     try { localStorage.setItem('pq-lang', _curLang); } catch (_) {}
+    _lastEqSig = '';
+    if (_lastData) renderDashboard(_lastData);
+    if (_labState.loaded) {
+      renderLabAll();
+      ensureLabDebateLanguage();
+    }
+  } else if (opts.fromDrawerLoad === true && savedLang && cfg.language && cfg.language !== _curLang) {
+    // 保留浏览器中当前激活的语言偏好，并静默修复服务端 user_config.json 中的语言字段保持一致
+    cfg.language = _curLang;
+    postJsonApi('/api/settings', { config: { language: _curLang } }).catch(() => {});
   }
   document.documentElement.setAttribute('data-compact', cfg.compact_tables ? '1' : '0');
   if (cfg.dashboard_poll_seconds && Number(cfg.dashboard_poll_seconds) !== _pollSec) {
@@ -7064,7 +7084,7 @@ async function applyRawConfigJson() {
   try {
     const { res, data } = await postJsonApi('/api/settings', { config: parsed, replace_overrides: true });
     if (!res.ok || !data.ok) throw new Error(data.error || loc('应用失败', 'Apply failed'));
-    populateSettingsDrawer(data.settings);
+    populateSettingsDrawer(data.settings, { forceLangFromCfg: true, forceFromCfg: true });
     setFeedback('devJsonFeedback', true, loc('原始配置已通过服务端强校验并热应用保存。', 'Raw JSON validated server-side and applied.'));
     await refresh();
   } catch (err) {
