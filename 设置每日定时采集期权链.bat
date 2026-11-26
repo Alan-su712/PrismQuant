@@ -7,7 +7,7 @@ if "%WORK_DIR:~-1%"=="\" set "WORK_DIR=%WORK_DIR:~0,-1%"
 set "CMD_RUN=cmd /c cd /d \"%WORK_DIR%\" && \".venv\Scripts\python.exe\" -m prismquant collect-options"
 
 echo ============================================================
-echo   PrismQuant (棱镜量化) V0.9.0 Preview · 每日 OPRA 期权链定时采集
+echo   PrismQuant V0.9.0 Preview · 每日 OPRA 期权链定时采集
 echo ============================================================
 echo 说明：美股周一至周五盘中（北京时间周二至周六 03:45，
 echo       冬令时对应美东 14:45，夏令时对应美东 15:45）自动只读采集

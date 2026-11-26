@@ -1,4 +1,4 @@
-﻿# PrismQuant（棱镜量化）V0.9.0 Preview
+﻿# PrismQuant V0.9.0 Preview
 
 > **Spectral Manifold & Counterfactual Self-Evolving Quant Terminal**  
 > 面向专业量化开发者的本机多渠道量化终端（内置新手引导模式）：**专业开发者 REPL 控制台 + 5 标签 Web 调参抽屉 + 8 大第三方 AI 网关 + 5 大证券与加密现货渠道 + V4.5 十维实验数学自进化内核**。所有代码与数据均运行在你的本地电脑，所有 API 凭据均采用 **Windows DPAPI 本机加密**（永不回显明文）。

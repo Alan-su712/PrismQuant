@@ -1,4 +1,4 @@
-"""PrismQuant (棱镜量化) V0.9.0 Preview 本机看板与安全操作台 HTTP 服务（仅监听 127.0.0.1）。"""
+"""PrismQuant V0.9.0 Preview 本机看板与安全操作台 HTTP 服务（仅监听 127.0.0.1）。"""
 
 from __future__ import annotations
 
@@ -1036,7 +1036,7 @@ def create_server(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT, **kwargs) 
 def serve(port: int = DEFAULT_PORT, *, open_browser: bool = False) -> int:
     server = create_server(DEFAULT_HOST, port)
     url = f"http://{DEFAULT_HOST}:{server.server_port}/"
-    print(f"PrismQuant (棱镜量化) V0.9.0 Preview 看板与操作台已启动：{url}", flush=True)
+    print(f"PrismQuant V0.9.0 Preview 看板与操作台已启动：{url}", flush=True)
     if open_browser:
         webbrowser.open(url)
     try:

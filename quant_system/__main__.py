@@ -1,4 +1,4 @@
-"""PrismQuant (棱镜量化) V0.9.0 Preview 统一命令行入口。"""
+"""PrismQuant V0.9.0 Preview 统一命令行入口。"""
 
 from __future__ import annotations
 
@@ -195,12 +195,13 @@ def main(argv: list[str] | None = None) -> int:
             import schwab.client  # noqa: F401
         except Exception:  # noqa: BLE001
             pass
-    parser = argparse.ArgumentParser(prog="pquant", description="PrismQuant (棱镜量化) V0.9.0 Preview 开发者控制台")
+    parser = argparse.ArgumentParser(prog="pquant", description="PrismQuant V0.9.0 Preview Developer Quant CLI")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_console = sub.add_parser("console", help="启动 PrismQuant 开发者量化操作台 REPL（支持 Tab 补全/调参/实时监控/新手双模）")
-    p_console.add_argument("--simple", action="store_true", help="以新手引导模式启动操作台")
-    p_console.add_argument("-c", "--exec", dest="exec_cmd", default=None, help="非交互执行单条操作台命令后退出（如 'params show'）")
+    p_console = sub.add_parser("console", help="Launch PrismQuant Developer Quant CLI (REPL / Live TUI / Trilingual)")
+    p_console.add_argument("--simple", action="store_true", help="Launch in Beginner Guided Mode")
+    p_console.add_argument("--lang", choices=["en", "zh-CN", "zh-TW"], default=None, help="CLI display language (default: en)")
+    p_console.add_argument("-c", "--exec", dest="exec_cmd", default=None, help="Execute a single CLI command non-interactively (e.g. 'params show')")
 
     p_paper = sub.add_parser("paper", help="运行分钟级实时模拟盘（支持美股与 7×24 加密现货）")
     p_paper.add_argument("--once", action="store_true", help="仅运行一个周期后退出")
@@ -283,7 +284,11 @@ def main(argv: list[str] | None = None) -> int:
     if cmd == "console":
         from quant_system.cli_console import run_cli_console
 
-        return run_cli_console(simple_mode=bool(args.simple), exec_command=args.exec_cmd)
+        return run_cli_console(
+            simple_mode=bool(args.simple),
+            exec_command=args.exec_cmd,
+            initial_lang=args.lang,
+        )
     if cmd == "paper":
         return run(
             "paper",

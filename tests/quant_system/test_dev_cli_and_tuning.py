@@ -104,12 +104,14 @@ def test_developer_repl_commands_tuning_strategy_universe_and_dual_mode(tmp_path
     assert cfg.llm_temperature == 0.35
     assert cfg.risk_overrides["max_positions"] == 5
 
-    # 标的池增删与引导教程
+    # 标的池增删与引导教程（CLI 默认英文，可实时切换 zh-CN / zh-TW / en）
+    assert console.lang == "en"
     assert console.execute_line("universe add AAPL MSFT") == 0
     assert "AAPL" in load_runtime_config(cfg_p).us_custom_universe
     assert console.execute_line("guide binance") == 0
-    assert any("严禁勾选" in x for x in lines)
+    assert any("Strictly Forbidden" in x for x in lines)
     assert console.execute_line("guide deepseek") == 0
+    assert any("deepseek-flash" in x for x in lines)
 
     # 双模切换 (beginner <-> dev)
     assert console.execute_line("mode beginner") == 0
@@ -268,8 +270,8 @@ def test_xiaomi_squircle_logo_and_antigravity_fullpage_settings_ui():
     assert "stroke-dasharray" not in logo_svg
 
     html = (root / "quant_system" / "dashboard" / "index.html").read_text(encoding="utf-8")
-    # 顶栏与标题不再残留“棱镜量化”中文副标
-    assert "棱镜量化" not in html
+    # 顶栏与标题不再残留中文副标
+    assert "\u68f1\u955c\u91cf\u5316" not in html
     # 零原生 <select> DOM 元素（剔除注释后检查），全面使用自研 PQSelect
     import re
     html_no_comments = re.sub(r"<!--.*?-->|/\*.*?\*/", "", html, flags=re.S)
@@ -671,5 +673,153 @@ def test_logo_size_beginner_equity_curve_and_paper_launcher_v090():
     assert "eqBox.classList.remove('empty');" in html
     assert "const W = Math.max(560, Math.min(1380," in html
     assert "requestAnimationFrame(() => renderCurves(_lastData.curves));" in html
+
+
+def test_cli_english_default_trilingual_logo_new_commands_and_zero_cn_brand(tmp_path: Path):
+    """全面验证：全仓库零中文副标、CLI 默认英文 + 三语热切换、TrueColor 半方块 Prism Logo 及 6 项开发者新指令。"""
+    from quant_system.cli_i18n import (
+        LLM_GUIDES_EN,
+        VENUE_GUIDES_EN,
+        render_prism_logo_markup,
+        to_zh_tw,
+    )
+
+    root = Path(__file__).resolve().parents[2]
+    cn_brand_sc = "\u68f1\u955c\u91cf\u5316"
+    cn_brand_tc = "\u7a1c\u93e1\u91cf\u5316"
+
+    # 1. 全仓库零中文副标护栏（覆盖所有代码、网页、批处理脚本、配置与文档）
+    skip_dirs = {".git", ".venv", ".runtime", "__pycache__", ".pytest_cache", "holdout", "node_modules"}
+    leaks: list[str] = []
+    for p in root.rglob("*"):
+        if any(part in skip_dirs for part in p.parts) or not p.is_file():
+            continue
+        if p.suffix.lower() not in {".py", ".html", ".bat", ".md", ".toml", ".svg"}:
+            continue
+        txt = p.read_text(encoding="utf-8", errors="ignore")
+        if cn_brand_sc in txt or cn_brand_tc in txt:
+            leaks.append(str(p.relative_to(root)))
+    assert not leaks, f"Chinese brand subtitle leaked in: {leaks}"
+
+    # 2. 半方块 TrueColor 三折面棱镜 Logo 与纯英文 2026 引导校验
+    logo_lines = render_prism_logo_markup()
+    assert len(logo_lines) == 7
+    joined_logo = "\n".join(logo_lines)
+    assert "#f8fafc" in joined_logo and "#94a3b8" in joined_logo and "#60a5fa" in joined_logo
+    assert any(ch in joined_logo for ch in ("▀", "▄", "█"))
+    for vid in ("schwab", "ibkr", "binance", "bybit", "okx"):
+        assert vid in VENUE_GUIDES_EN
+    for pid in ("deepseek", "openai", "openrouter", "gemini", "qwen", "siliconflow", "ollama", "custom"):
+        assert pid in LLM_GUIDES_EN
+    assert "deepseek-flash" in " ".join(LLM_GUIDES_EN["deepseek"]["steps"])
+    assert "gpt-6.2-astra" in " ".join(LLM_GUIDES_EN["openai"]["steps"])
+    assert "anthropic/claude-fable-5.2" in " ".join(LLM_GUIDES_EN["openrouter"]["steps"])
+    assert "模擬盤" in to_zh_tw("模拟盘") and "嚴禁" in to_zh_tw("严禁")
+
+    # 3. CLI 默认英文（即便网页配置为 zh-CN）+ 三语热切换 + 6 项专业开发者新命令
+    cfg_p = tmp_path / "user_config.json"
+    sec_p = tmp_path / "secrets.dpapi.json"
+    kill_p = tmp_path / "KILL_SWITCH"
+    st_p = tmp_path / "status.json"
+    lg_p = tmp_path / "ledger.json"
+    radar_p = tmp_path / "risk_radar.json"
+    h19_p = tmp_path / "h19_watchlist.json"
+
+    st_p.write_text(json.dumps({"mode": "paper", "equity": 10250.0, "cash": 5000.0, "positions": {}}), encoding="utf-8")
+    lg_p.write_text(json.dumps({"initial_capital": 10000.0, "cash": 5000.0, "fills": []}), encoding="utf-8")
+    radar_p.write_text(
+        json.dumps({
+            "generated_utc": "2026-11-26T10:00:00Z",
+            "account": {"liquidation_value_usd": 12000.0, "cash_balance_usd": 3000.0, "margin_balance_usd": 0.0, "top1_weight_pct": 35.0, "top3_weight_pct": 80.0, "round_trips": 1},
+            "alerts": [],
+            "positions": [{"symbol": "NVDA", "weight_pct": 35.0, "quantity": 20, "market_value_usd": 4200.0, "open_pnl_usd": 310.0, "open_pnl_pct": 8.0}],
+        }),
+        encoding="utf-8",
+    )
+    h19_p.write_text(
+        json.dumps({
+            "as_of": "2026-11-25",
+            "holdings": [{"rank": 1, "symbol": "NVDA", "weight_pct": 12.5, "score": 0.412, "quality": 0.61, "growth": 0.55, "momentum": 0.34, "safety": 0.15}],
+        }),
+        encoding="utf-8",
+    )
+
+    out: list[str] = []
+    cli = QuantDeveloperConsole(
+        config_path=cfg_p,
+        secrets_path=sec_p,
+        kill_switch_path=kill_p,
+        status_path=st_p,
+        paper_ledger_path=lg_p,
+        logs_dir=tmp_path / "logs",
+        risk_radar_path=radar_p,
+        h19_watchlist_path=h19_p,
+        input_fn=lambda _p: "exit",
+        print_fn=out.append,
+        use_rich=False,
+    )
+    assert cli.lang == "en"
+
+    # 启动头含 PrismQuant CLI 与 ASCII Logo，无中文泄露
+    cli.render_startup_header()
+    assert any("PrismQuant CLI V0.9.0 Preview [en]" in x for x in out)
+    assert any("/_/" in x for x in out)
+
+    # 模糊拼写纠错 + ? 快捷键
+    out.clear()
+    assert cli.execute_line("staus") == 1
+    assert any("Did you mean" in x and "status" in x for x in out)
+    out.clear()
+    assert cli.execute_line("?") == 0
+    assert any("Keyboard Shortcuts" in x for x in out)
+
+    # doctor $0 自检
+    out.clear()
+    assert cli.execute_line("doctor --json") == 0
+    doc_payload = json.loads(out[-1])
+    assert doc_payload["ok"] is True and len(doc_payload["checks"]) >= 6
+
+    # llm model 2026 推荐模型速查
+    out.clear()
+    assert cli.execute_line("llm use openai") == 0
+    assert cli.execute_line("llm model --json") == 0
+    llm_m = json.loads(out[-1])
+    assert "gpt-6.2-astra" in llm_m["recommended_models"]
+
+    # params diff 仅显示偏离默认参数
+    out.clear()
+    assert cli.execute_line("params diff") == 0
+    assert any("factory defaults" in x for x in out)
+    assert cli.execute_line("params set max_positions 4") == 0
+    out.clear()
+    assert cli.execute_line("params diff --json") == 0
+    diff_list = json.loads(out[-1])
+    assert len(diff_list) == 1 and diff_list[0]["key"] == "max_positions"
+
+    # radar & watchlist 内置命令
+    out.clear()
+    assert cli.execute_line("radar") == 0
+    assert any("NVDA" in x for x in out)
+    out.clear()
+    assert cli.execute_line("watchlist 5") == 0
+    assert any("NVDA" in x for x in out)
+
+    # lang 三语热切换与持久化
+    out.clear()
+    assert cli.execute_line("lang zh-CN") == 0
+    assert load_runtime_config(cfg_p).cli_language == "zh-CN"
+    assert cli.execute_line("guide binance") == 0
+    assert any("严禁勾选" in x for x in out)
+
+    out.clear()
+    assert cli.execute_line("lang zh-TW") == 0
+    assert load_runtime_config(cfg_p).cli_language == "zh-TW"
+    assert cli.execute_line("guide binance") == 0
+    assert any("嚴禁勾選" in x for x in out)
+
+    out.clear()
+    assert cli.execute_line("lang en") == 0
+    assert load_runtime_config(cfg_p).cli_language == "en"
+
 
 
