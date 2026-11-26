@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import secrets
 import threading
 import webbrowser
@@ -710,7 +711,8 @@ def is_valid_host(host_header: str, expected_port: int) -> bool:
 class DashboardServer(ThreadingHTTPServer):
     """带独立 CSRF Token、Host 校验与路径配置的可测试看板与设置服务器。"""
 
-    allow_reuse_address = True
+    # Windows 下 SO_REUSEADDR 允许多个进程同时绑定 127.0.0.1:8770 抢答请求，仅在非 Windows 启用
+    allow_reuse_address = os.name != "nt"
 
     def __init__(
         self,
@@ -742,7 +744,8 @@ class DashboardServer(ThreadingHTTPServer):
         self.validation_path = Path(validation_path or PAPER_VALIDATION_PATH)
         self.kill_switch_path = Path(kill_switch_path or KILL_SWITCH_PATH)
         self.logs_dir = Path(logs_dir) if logs_dir is not None else None
-        self.risk_radar_path = Path(risk_radar_path or RISK_RADAR_PATH)
+        # 保留 None 以便按当前激活渠道动态路由到 risk_radar_{venue}.json（仅在显式覆盖路径时固定）
+        self.risk_radar_path = Path(risk_radar_path) if risk_radar_path is not None else None
         self.h19_watchlist_path = Path(h19_watchlist_path or H19_WATCHLIST_PATH)
         self.options_snapshots_dir = Path(options_snapshots_dir or OPTIONS_SNAPSHOTS_DIR)
         self.evolution_report_path = Path(evolution_report_path or EVOLUTION_REPORT_PATH)
@@ -755,6 +758,15 @@ class DashboardServer(ThreadingHTTPServer):
         self.venue_tester = venue_tester
         self.webhook_tester = webhook_tester
         super().__init__(server_address, _Handler)
+
+    def resolved_risk_radar_path(self) -> Path:
+        """解析当前激活渠道对应的风控雷达文件路径；若构造时显式指定则优先使用。"""
+        if self.risk_radar_path is not None:
+            return self.risk_radar_path
+        from quant_system.risk_radar import radar_path_for_venue
+
+        cur_cfg = load_runtime_config(self.runtime_config_path)
+        return radar_path_for_venue(cur_cfg.venue)
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -888,7 +900,7 @@ class _Handler(BaseHTTPRequestHandler):
                     secrets_path=srv.secrets_path,
                     options_snapshots_dir=srv.options_snapshots_dir,
                     paper_ledger_path=srv.paper_ledger_path or PAPER_LEDGER_PATH,
-                    risk_radar_path=srv.risk_radar_path,
+                    risk_radar_path=srv.resolved_risk_radar_path(),
                     h19_watchlist_path=srv.h19_watchlist_path,
                 )
                 self._send_json(overview, 200)
@@ -1080,7 +1092,7 @@ class _Handler(BaseHTTPRequestHandler):
                     body,
                     runtime_config_path=srv.runtime_config_path,
                     paper_ledger_path=srv.paper_ledger_path or PAPER_LEDGER_PATH,
-                    risk_radar_path=srv.risk_radar_path,
+                    risk_radar_path=srv.resolved_risk_radar_path(),
                 )
                 self._send_json({"ok": True, "stress": stress_res}, 200)
             except Exception as err:  # noqa: BLE001
@@ -1094,7 +1106,7 @@ class _Handler(BaseHTTPRequestHandler):
                     runtime_config_path=srv.runtime_config_path,
                     secrets_path=srv.secrets_path,
                     options_snapshots_dir=srv.options_snapshots_dir,
-                    risk_radar_path=srv.risk_radar_path,
+                    risk_radar_path=srv.resolved_risk_radar_path(),
                     h19_watchlist_path=srv.h19_watchlist_path,
                 )
                 self._send_json({"ok": True, "debate": debate_res}, 200)
@@ -1120,10 +1132,10 @@ class _Handler(BaseHTTPRequestHandler):
             if srv.radar_refresher is not None:
                 report = srv.radar_refresher()
             else:
-                from quant_system.risk_radar import build_risk_radar_report, radar_path_for_venue
+                from quant_system.risk_radar import build_risk_radar_report
 
                 cur_cfg = load_runtime_config(srv.runtime_config_path)
-                target_radar_p = srv.risk_radar_path or radar_path_for_venue(cur_cfg.venue)
+                target_radar_p = srv.resolved_risk_radar_path()
                 report = build_risk_radar_report(
                     include_8k=True,
                     use_deepseek=False,
@@ -1144,7 +1156,15 @@ def create_server(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT, **kwargs) 
 
 
 def serve(port: int = DEFAULT_PORT, *, open_browser: bool = False) -> int:
-    server = create_server(DEFAULT_HOST, port)
+    try:
+        server = create_server(DEFAULT_HOST, port)
+    except OSError as err:
+        print(
+            f"启动失败：本机端口 {port} 已被另一个 PrismQuant 看板进程占用（{err}）。"
+            "请先关闭旧的看板终端窗口后再重新启动。",
+            flush=True,
+        )
+        return 1
     url = f"http://{DEFAULT_HOST}:{server.server_port}/"
     print(f"PrismQuant V0.9.0 Preview 看板与操作台已启动：{url}", flush=True)
     if open_browser:

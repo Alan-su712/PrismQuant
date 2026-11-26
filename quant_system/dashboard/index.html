@@ -4383,21 +4383,25 @@ function renderRiskRadar(radar, sysInfo) {
   const timeEl = document.getElementById('radarTime');
   const box = document.getElementById('radarBox');
   const venuePill = document.getElementById('radarVenuePill');
-  const activeVenue = String((radar && radar.venue) || (sysInfo && sysInfo.venue) || 'schwab').toLowerCase();
+  const sysVenue = String((sysInfo && sysInfo.venue) || '').toLowerCase();
+  const radarVenue = radar ? String(radar.venue || 'schwab').toLowerCase() : '';
+  // 前端二次跨渠道隔离防线：若快照所属渠道与当前激活渠道不一致，绝不张冠李戴展示旧券商数据
+  const effectiveRadar = (radar && sysVenue && radarVenue !== sysVenue) ? null : radar;
+  const activeVenue = sysVenue || radarVenue || 'schwab';
   const isCryptoTrack = Boolean(
-    (radar && radar.market_track === 'crypto_spot')
-    || (!radar && sysInfo && sysInfo.market_track === 'crypto_spot')
+    (effectiveRadar && effectiveRadar.market_track === 'crypto_spot')
+    || (!effectiveRadar && sysInfo && sysInfo.market_track === 'crypto_spot')
     || ['binance', 'bybit', 'okx'].includes(activeVenue)
   );
   if (venuePill) {
     const rawVLabel = _curLang === 'en'
       ? (VENUE_LABEL_EN[activeVenue] || activeVenue.toUpperCase())
-      : toLocaleZh((radar && radar.venue_label) || (sysInfo && sysInfo.venue === activeVenue && sysInfo.venue_label) || activeVenue.toUpperCase());
+      : toLocaleZh((effectiveRadar && effectiveRadar.venue_label) || (sysInfo && sysInfo.venue === activeVenue && sysInfo.venue_label) || activeVenue.toUpperCase());
     const shortV = String(rawVLabel || activeVenue.toUpperCase()).split('(')[0].trim();
     venuePill.className = 'pill ' + (isCryptoTrack ? 'pill-info' : 'pill-gain');
     venuePill.textContent = `${activeVenue.toUpperCase()} · ${shortV}`;
   }
-  if (!radar || !radar.account) {
+  if (!effectiveRadar || !effectiveRadar.account) {
     timeEl.textContent = loc('尚未扫描', 'Not scanned');
     box.innerHTML = `<div class="empty">${loc(
       `尚未生成当前激活渠道（${activeVenue.toUpperCase()}）的实盘持仓风控快照：请点击右上角「立即刷新雷达（$0）」执行 100% 只读扫描。`,
@@ -4405,6 +4409,7 @@ function renderRiskRadar(radar, sysInfo) {
     )}</div>`;
     return;
   }
+  radar = effectiveRadar;
   timeEl.textContent = radar.generated_utc ? (loc('更新 ', 'Updated ') + fmtBjTime(radar.generated_utc)) : loc('更新 -', 'Updated -');
   timeEl.title = radar.generated_utc ? (loc('原始 UTC：', 'Raw UTC: ') + radar.generated_utc) : '';
   const acc = radar.account;
