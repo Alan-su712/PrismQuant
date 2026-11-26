@@ -1420,7 +1420,7 @@ class QuantDeveloperConsole:
                 self.out(json.dumps({"ok": True, "updated": patch, "config": snap["config"]}, ensure_ascii=False, indent=2))
                 return 0
             state_txt = self._t("ENABLED", "已开启") if turn_on else self._t("DISABLED", "已关闭")
-            self.out(f"V5 Experimental Lab [{target}] -> {state_txt}", style="green" if turn_on else "yellow")
+            self.out(f"Lab (Beta) [{target}] -> {state_txt}", style="green" if turn_on else "yellow")
             return 0
 
         if sub == "stress":
@@ -1539,7 +1539,7 @@ class QuantDeveloperConsole:
             ["rmt_fisher_rao", "ON" if fl["exp_rmt_fisher_rao_enabled"] else "OFF", f"d_FR={rm_r['fisher_rao_distance']:.3f} ({rm_r['regime']}) · AR={rm_r['absorption_ratio'] * 100:.1f}%"],
         ]
         self.out_table(
-            self._t("V5 Experimental Frontier Lab Overview (`lab stress|gex|debate|rmt|enable|disable`)", "V5 实验功能实验室全景（`lab stress|gex|debate|rmt|enable|disable`）"),
+            self._t("Lab Overview (Beta — Use With Caution · `lab stress|gex|debate|rmt|enable|disable`)", "实验室全景（Beta 测试阶段，请谨慎使用 · `lab stress|gex|debate|rmt|enable|disable`）"),
             [self._t("Module", "实验引擎"), self._t("Switch", "开关"), self._t("Live Telemetry Snapshot", "实时快照摘要")],
             rows,
         )

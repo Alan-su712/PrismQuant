@@ -2335,12 +2335,13 @@
       <div id="v45Box" class="empty" data-i18n="empty_v45">等待模拟盘运行首周期写入 V4.5 实验流形遥测与符号基因舱快照（evolved_genome.json）…</div>
     </div>
 
-    <!-- 二之二、V5 实验功能实验室（黑天鹅沙盒 · 期权 GEX 与左尾密度 · 红蓝对抗投委会 · RMT 黎曼测地突变） -->
+    <!-- 二之二、实验室（Beta 测试阶段技术功能） -->
     <div class="card" id="frontierLabCard" data-dev-only="1">
       <div class="card-head" style="flex-wrap:wrap;gap:10px">
         <h3>
-          <span data-i18n="card_lab_title">V5 实验功能实验室</span>
-          <span class="card-head-sub" data-i18n="card_lab_sub">黑天鹅压力沙盒 · 期权 GEX 与左尾密度 · 红蓝对抗投委会 · RMT 黎曼测地突变</span>
+          <span data-i18n="card_lab_title">实验室</span>
+          <span class="ver-tag">BETA</span>
+          <span class="card-head-sub" data-i18n="card_lab_sub">Beta 测试阶段技术功能，请谨慎使用 · 黑天鹅压力沙盒 · 期权 GEX 与左尾密度 · 红蓝对抗投委会 · RMT 黎曼测地突变</span>
         </h3>
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
           <div class="seg" id="labViewTabs">
@@ -2554,7 +2555,7 @@
         </button>
         <button class="snav-btn" data-tab="lab" onclick="switchSettingsTab('lab')">
           <svg class="snav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 3h6"/><path d="M10 3v5.4L5.2 17.2A2 2 0 0 0 7 20h10a2 2 0 0 0 1.8-2.8L14 8.4V3"/><path d="M8.5 14h7"/></svg>
-          <span data-i18n="nav_lab">实验功能实验室</span>
+          <span data-i18n="nav_lab">实验室</span>
         </button>
 
         <div class="snav-foot">
@@ -3176,16 +3177,16 @@
             </div>
           </div>
 
-          <!-- 10. 实验功能实验室 (V5 Experimental Frontier Lab Switches) -->
+          <!-- 10. 实验室 (Beta Feature Switches) -->
           <div id="pane-lab" class="drawer-pane">
             <div class="pane-head">
-              <h3 data-i18n="lab_pane_title">实验功能实验室</h3>
-              <p data-i18n="lab_pane_sub">独立管控四大 V5 前沿实验模块开关；所有实验模块严守零未来函数与实盘 $100 硬门禁，绝不绕过单票硬止损。</p>
+              <h3 data-i18n="lab_pane_title">实验室</h3>
+              <p data-i18n="lab_pane_sub">此处为实验室正处于 Beta 测试阶段的技术功能，请谨慎使用（仅建议用于研究与模拟盘验证，严守零未来函数与实盘 $100 硬门禁）。</p>
             </div>
 
             <div class="sgroup-title">
-              <span data-i18n="lab_grp_switches">四大前沿实验引擎独立开关</span>
-              <span class="ver-tag">V5 FRONTIER LAB</span>
+              <span data-i18n="lab_grp_switches">前沿技术模块开关（切换即自动保存）</span>
+              <span class="ver-tag">BETA</span>
             </div>
             <div class="sgroup-card">
               <div class="srow">
@@ -3194,7 +3195,7 @@
                   <div class="srow-desc" data-i18n="desc_exp_bs">基于 Merton 跳扩散与平稳分块自助法，模拟 2008 雷曼、2020 熔断等极端危机下硬止损对尾部回撤的保护幅度。</div>
                 </div>
                 <div class="srow-right">
-                  <label class="pq-switch"><input id="cfgExpBlackSwan" type="checkbox" checked /><span class="pq-slider"></span></label>
+                  <label class="pq-switch"><input id="cfgExpBlackSwan" type="checkbox" checked onchange="saveLabSettings()" /><span class="pq-slider"></span></label>
                 </div>
               </div>
               <div class="srow">
@@ -3203,7 +3204,7 @@
                   <div class="srow-desc" data-i18n="desc_exp_gex">从本地免费期权链反推 Zero-Gamma 翻转价、Call/Put 阻力支撑墙及 Breeden-Litzenberger 30天左尾崩盘概率。</div>
                 </div>
                 <div class="srow-right">
-                  <label class="pq-switch"><input id="cfgExpGexRnd" type="checkbox" checked /><span class="pq-slider"></span></label>
+                  <label class="pq-switch"><input id="cfgExpGexRnd" type="checkbox" checked onchange="saveLabSettings()" /><span class="pq-slider"></span></label>
                 </div>
               </div>
               <div class="srow">
@@ -3212,7 +3213,7 @@
                   <div class="srow-desc" data-i18n="desc_exp_debate">多头研究员、做空审计员与首席风控官三方贝叶斯校准博弈，高分歧香农熵自动半仓或一票否决（默认关闭自动在线消耗，沙盒可随时手动触发）。</div>
                 </div>
                 <div class="srow-right">
-                  <label class="pq-switch"><input id="cfgExpIcDebate" type="checkbox" /><span class="pq-slider"></span></label>
+                  <label class="pq-switch"><input id="cfgExpIcDebate" type="checkbox" onchange="saveLabSettings()" /><span class="pq-slider"></span></label>
                 </div>
               </div>
               <div class="srow">
@@ -3221,14 +3222,9 @@
                   <div class="srow-desc" data-i18n="desc_exp_rmt">Marchenko-Pastur 剥离相关矩阵噪声特征值，结合对称正定流形测地距离在波动率飙升前捕捉跨资产相关性崩塌。</div>
                 </div>
                 <div class="srow-right">
-                  <label class="pq-switch"><input id="cfgExpRmtFisher" type="checkbox" checked /><span class="pq-slider"></span></label>
+                  <label class="pq-switch"><input id="cfgExpRmtFisher" type="checkbox" checked onchange="saveLabSettings()" /><span class="pq-slider"></span></label>
                 </div>
               </div>
-            </div>
-
-            <div class="cfg-actions" style="margin-top:14px">
-              <button type="button" class="btn btn-primary" data-i18n="btn_save_lab" onclick="saveLabSettings()">保存实验室开关</button>
-              <button type="button" class="btn" data-i18n="btn_jump_lab" onclick="jumpToFrontierLab()">前往看板实验舱实测</button>
             </div>
             <div id="labCfgFeedback" class="cfg-feedback"></div>
           </div>
@@ -5732,9 +5728,9 @@ const I18N = {
     dev_api_idle: '点击上方任意端点即可实时发起本机只读探测，展示 HTTP 状态码、延迟与格式化 JSON。',
     dev_json_group: '原始 user_config.json 实时编辑器（零密钥）',
     btn_apply_json: '校验并热应用 JSON', btn_fmt_json: '格式化', btn_copy_json: '复制 JSON',
-    nav_lab: '实验功能实验室',
-    card_lab_title: 'V5 实验功能实验室',
-    card_lab_sub: '黑天鹅压力沙盒 · 期权 GEX 与左尾密度 · 红蓝对抗投委会 · RMT 黎曼测地突变',
+    nav_lab: '实验室',
+    card_lab_title: '实验室',
+    card_lab_sub: 'Beta 测试阶段技术功能，请谨慎使用 · 黑天鹅压力沙盒 · 期权 GEX 与左尾密度 · 红蓝对抗投委会 · RMT 黎曼测地突变',
     lab_tab_stress: '黑天鹅压力沙盒',
     lab_tab_gex: '期权 GEX 与左尾密度',
     lab_tab_debate: '红蓝对抗投委会',
@@ -5751,9 +5747,9 @@ const I18N = {
     btn_debate_llm: 'AI 实时红蓝辩论',
     lab_loading_debate: '正在召集多头研究员、做空审计员与首席风控官进行对抗思辨…',
     lab_loading_rmt: '正在计算 Marchenko-Pastur 随机矩阵特征值谱与黎曼流形测地距离…',
-    lab_pane_title: '实验功能实验室',
-    lab_pane_sub: '独立管控四大 V5 前沿实验模块开关；所有实验模块严守零未来函数与实盘 $100 硬门禁，绝不绕过单票硬止损。',
-    lab_grp_switches: '四大前沿实验引擎独立开关',
+    lab_pane_title: '实验室',
+    lab_pane_sub: '此处为实验室正处于 Beta 测试阶段的技术功能，请谨慎使用（仅建议用于研究与模拟盘验证，严守零未来函数与实盘 $100 硬门禁）。',
+    lab_grp_switches: '前沿技术模块开关（切换即自动保存）',
     lbl_exp_bs: '黑天鹅反事实压力沙盒',
     desc_exp_bs: '基于 Merton 跳扩散与平稳分块自助法，模拟 2008 雷曼、2020 熔断等极端危机下硬止损对尾部回撤的保护幅度。',
     lbl_exp_gex: 'OPRA 期权做市商 GEX 磁吸墙与左尾密度',
@@ -5762,8 +5758,6 @@ const I18N = {
     desc_exp_debate: '多头研究员、做空审计员与首席风控官三方贝叶斯校准博弈，高分歧香农熵自动半仓或一票否决（默认关闭自动在线消耗，沙盒可随时手动触发）。',
     lbl_exp_rmt: 'RMT 随机矩阵去噪与黎曼 Fisher-Rao 测地突变',
     desc_exp_rmt: 'Marchenko-Pastur 剥离相关矩阵噪声特征值，结合对称正定流形测地距离在波动率飙升前捕捉跨资产相关性崩塌。',
-    btn_save_lab: '保存实验室开关',
-    btn_jump_lab: '前往看板实验舱实测',
   },
   'zh-TW': {
     nav_settings_head: '設定',
@@ -5890,9 +5884,9 @@ const I18N = {
     dev_api_idle: 'Click any endpoint above to run a live read-only probe and inspect HTTP status, latency, and formatted JSON.',
     dev_json_group: 'Raw user_config.json Live Editor (Zero Secrets)',
     btn_apply_json: 'Validate & Apply JSON', btn_fmt_json: 'Format', btn_copy_json: 'Copy JSON',
-    nav_lab: 'Experimental Lab',
-    card_lab_title: 'V5 Experimental Frontier Lab',
-    card_lab_sub: 'Black-Swan Sandbox · Dealer GEX & RND Tail · Bull/Bear/CRO Debate · RMT Fisher-Rao Geometry',
+    nav_lab: 'Lab',
+    card_lab_title: 'Lab',
+    card_lab_sub: 'Beta-stage experimental features — use with caution · Black-Swan Sandbox · Dealer GEX & RND · Adversarial IC · RMT Fisher-Rao',
     lab_tab_stress: 'Black-Swan Sandbox',
     lab_tab_gex: 'Dealer GEX & RND',
     lab_tab_debate: 'Adversarial IC',
@@ -5909,9 +5903,9 @@ const I18N = {
     btn_debate_llm: 'Live AI Debate',
     lab_loading_debate: 'Convening Bull Researcher, Bear Short-Seller, and CRO...',
     lab_loading_rmt: 'Computing Marchenko-Pastur RMT spectrum and SPD Fisher-Rao geodesic...',
-    lab_pane_title: 'Experimental Frontier Lab',
-    lab_pane_sub: 'Independently toggle V5 experimental engines; all modules enforce zero lookahead bias and never weaken the $100 live risk gate or hard stops.',
-    lab_grp_switches: 'V5 Experimental Engine Switches',
+    lab_pane_title: 'Lab',
+    lab_pane_sub: 'Beta-stage technical features under active testing — use with caution (recommended for research and paper validation only; strictly enforces zero lookahead bias and the $100 live risk gate).',
+    lab_grp_switches: 'Experimental Module Toggles (Auto-Saved)',
     lbl_exp_bs: 'Black-Swan Counterfactual Crisis Sandbox',
     desc_exp_bs: 'Merton Jump-Diffusion + Stationary Block Bootstrap simulating hard-stop tail protection across 2008 Lehman, 2020 COVID, and flash-crash regimes.',
     lbl_exp_gex: 'OPRA Dealer GEX Walls & Breeden-Litzenberger RND',
@@ -5920,8 +5914,6 @@ const I18N = {
     desc_exp_debate: '3-agent Bayesian log-odds calibration with Shannon disagreement entropy sizing (live LLM auto-calls off by default; manual sandbox always available).',
     lbl_exp_rmt: 'RMT Eigenvalue Denoising & SPD Fisher-Rao Changepoint',
     desc_exp_rmt: 'Clips Marchenko-Pastur noise eigenvalues and measures affine-invariant Riemannian geodesic shifts before volatility spikes.',
-    btn_save_lab: 'Save Lab Switches',
-    btn_jump_lab: 'Open Lab Cockpit on Dashboard',
   },
 };
 
@@ -7207,7 +7199,7 @@ async function saveLabSettings() {
     const { res, data } = await postJsonApi('/api/settings', payload);
     if (!res.ok || !data.ok) throw new Error(data.error || loc('保存失败', 'Save failed'));
     populateSettingsDrawer(data.settings);
-    setFeedback('labCfgFeedback', true, loc('V5 实验功能实验室开关已保存生效。', 'V5 Experimental Lab switches saved.'));
+    setFeedback('labCfgFeedback', true, loc('实验室开关已自动保存生效。', 'Lab switch saved automatically.'));
     loadLabOverview();
   } catch (err) {
     setFeedback('labCfgFeedback', false, loc('保存失败：', 'Save failed: ') + err.message);
