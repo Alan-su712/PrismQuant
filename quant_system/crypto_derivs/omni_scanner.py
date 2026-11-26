@@ -1,0 +1,423 @@
+"""币安综合衍生品 6 维微观结构 + AI 多空扫描矩阵（严格零未来函数，覆盖加密主流合约 / 美股商品永续 / Binance Alpha）。"""
+
+from __future__ import annotations
+
+import json
+import math
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable
+
+from quant_system.crypto_derivs.binance_omni_client import (
+    BinanceFuturesClient,
+    BinanceOptionsAndAlphaClient,
+)
+from quant_system.io_utils import atomic_write_json
+from quant_system.paths import CRYPTO_OMNI_SCAN_PATH
+from quant_system.runtime_config import (
+    DEFAULT_CRYPTO_UNIVERSE,
+    DEFAULT_TRADFI_PERP_UNIVERSE,
+    load_runtime_config,
+)
+from quant_system.symbol_names import cn_name
+
+VALID_SCAN_POOLS = ("crypto_major", "tradfi_perps", "binance_alpha")
+_OPTION_UNDERLYINGS = {"BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT", "DOGEUSDT", "XAUUSDT", "XAGUSDT"}
+
+
+def _classify_oi_price_quadrant(price_chg_pct: float, oi_chg_pct: float) -> tuple[str, float]:
+    """OI × 价格变动四象限判定（返回象限标签与方向分数贡献 -15..+15）。"""
+    if price_chg_pct >= 0.4 and oi_chg_pct >= 0.5:
+        return "LONG_BUILDUP", 14.0
+    if price_chg_pct <= -0.4 and oi_chg_pct >= 0.5:
+        return "SHORT_BUILDUP", -14.0
+    if price_chg_pct >= 0.4 and oi_chg_pct <= -0.5:
+        return "SHORT_COVERING", 4.0
+    if price_chg_pct <= -0.4 and oi_chg_pct <= -0.5:
+        return "LONG_LIQUIDATION", -3.0
+    return "NEUTRAL_CHOP", 0.0
+
+
+def _compute_technical_trend_metrics(closes: list[float], highs: list[float], lows: list[float]) -> dict[str, float]:
+    """基于已收盘 K 线（严格不含当前未完结 bar）计算动量、Z-Score 与 ATR 波动率百分比。"""
+    n = len(closes)
+    if n < 15:
+        return {"ret_12_pct": 0.0, "ret_48_pct": 0.0, "rsi14": 50.0, "atr_pct": 1.5, "zscore_24": 0.0}
+    c_now = closes[-1]
+    c_12 = closes[-13] if n >= 13 else closes[0]
+    c_48 = closes[-49] if n >= 49 else closes[0]
+    ret_12 = ((c_now / c_12) - 1.0) * 100.0 if c_12 > 0 else 0.0
+    ret_48 = ((c_now / c_48) - 1.0) * 100.0 if c_48 > 0 else 0.0
+
+    # Wilder-style simple RSI(14)
+    gains = []
+    losses = []
+    for i in range(max(1, n - 14), n):
+        diff = closes[i] - closes[i - 1]
+        gains.append(max(0.0, diff))
+        losses.append(max(0.0, -diff))
+    avg_g = sum(gains) / max(1, len(gains))
+    avg_l = sum(losses) / max(1, len(losses))
+    if avg_l <= 1e-12:
+        rsi14 = 75.0 if avg_g > 0 else 50.0
+    else:
+        rs = avg_g / avg_l
+        rsi14 = 100.0 - (100.0 / (1.0 + rs))
+
+    # ATR%(14)
+    trs = []
+    for i in range(max(1, n - 14), n):
+        tr = max(
+            highs[i] - lows[i],
+            abs(highs[i] - closes[i - 1]),
+            abs(lows[i] - closes[i - 1]),
+        )
+        trs.append(tr)
+    atr_pct = ((sum(trs) / max(1, len(trs))) / c_now * 100.0) if c_now > 0 else 1.5
+
+    # Z-Score(24)
+    win = closes[-24:] if n >= 24 else closes
+    mean_w = sum(win) / len(win)
+    var_w = sum((x - mean_w) ** 2 for x in win) / max(1, len(win))
+    std_w = math.sqrt(var_w)
+    z24 = (c_now - mean_w) / std_w if std_w > 1e-12 else 0.0
+
+    return {
+        "ret_12_pct": round(ret_12, 2),
+        "ret_48_pct": round(ret_48, 2),
+        "rsi14": round(rsi14, 1),
+        "atr_pct": round(max(0.35, min(12.0, atr_pct)), 2),
+        "zscore_24": round(z24, 2),
+    }
+
+
+def _score_futures_row(
+    *,
+    symbol: str,
+    underlying_type: str,
+    prem: dict[str, Any],
+    tik: dict[str, Any],
+    oi: dict[str, Any],
+    taker: dict[str, Any],
+    tech: dict[str, float],
+    opt_iv: dict[str, Any] | None,
+    llm_bias: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """综合 6 维微观结构因子与可选 AI 催化信号，输出多空方向分数 [-100, +100] 与 5 态执行动作。"""
+    mark = float(prem.get("mark_price") or tik.get("last_price") or 0.0)
+    fr_pct = float(prem.get("last_funding_pct") or 0.0)
+    ann_funding = float(prem.get("annualized_funding_pct") or 0.0)
+    basis_bps = float(prem.get("basis_bps") or 0.0)
+    oi_chg = float(oi.get("oi_change_pct") or 0.0)
+    taker_ratio = float(taker.get("window_ratio") or 1.0)
+    chg_24h = float(tik.get("price_change_pct") or tech.get("ret_12_pct") or 0.0)
+    vol_24h = float(tik.get("quote_volume_usd") or 0.0)
+
+    quadrant, oi_score = _classify_oi_price_quadrant(float(tech.get("ret_12_pct") or chg_24h), oi_chg)
+
+    # 1) 趋势动量维 (-28..+28)
+    mom_raw = (float(tech["ret_12_pct"]) * 2.2) + (float(tech["ret_48_pct"]) * 0.9)
+    mom_score = max(-28.0, min(28.0, mom_raw))
+
+    # 2) CVD 主动买卖失衡维 (-22..+22)
+    cvd_delta = taker_ratio - 1.0
+    cvd_score = max(-22.0, min(22.0, cvd_delta * 45.0))
+
+    # 3) 资金费率逆向拥挤修正 (-20..+20)
+    funding_score = 0.0
+    if ann_funding >= 35.0:
+        funding_score = -max(-20.0, min(20.0, (ann_funding - 25.0) * 0.35))
+    elif ann_funding <= -15.0:
+        funding_score = max(0.0, min(20.0, (-ann_funding - 10.0) * 0.40))
+
+    # 4) 期货-现货基差修正 (-10..+10)
+    basis_score = max(-10.0, min(10.0, basis_bps * 0.15))
+
+    # 5) 期权偏度恐惧/贪婪逆向微调 (-10..+10)
+    skew_pct = opt_iv.get("skew_25d_pct") if isinstance(opt_iv, dict) else None
+    opt_score = 0.0
+    if skew_pct is not None:
+        if float(skew_pct) >= 8.0 and tech["rsi14"] <= 35.0:
+            opt_score = 6.0  # 恐慌高偏度+超卖
+        elif float(skew_pct) <= -5.0 and tech["rsi14"] >= 72.0:
+            opt_score = -6.0
+
+    # 6) LLM 叙事/宏观催化覆盖
+    llm_adj = 0.0
+    llm_light = "RULE"
+    llm_note = ""
+    if isinstance(llm_bias, dict):
+        llm_adj = max(-15.0, min(15.0, float(llm_bias.get("bias_score", 0.0) or 0.0)))
+        llm_light = str(llm_bias.get("light") or "RULE").upper()
+        llm_note = str(llm_bias.get("note") or "")
+
+    direction_score = max(-100.0, min(100.0, round(mom_score + oi_score + cvd_score + funding_score + basis_score + opt_score + llm_adj, 1)))
+    conviction = round(min(100.0, abs(direction_score) * 1.15 + (10.0 if quadrant in {"LONG_BUILDUP", "SHORT_BUILDUP"} else 0.0)), 1)
+
+    # 五态信号判定：LONG / SHORT / CARRY_ARB / HOLD / VETO
+    is_tradfi = underlying_type in {"EQUITY", "COMMODITY", "INDEX", "PREMARKET", "HK_EQUITY", "KR_EQUITY", "CN_EQUITY"}
+    carry_eligible = (not is_tradfi) and ann_funding >= 20.0 and taker_ratio < 1.25
+    atr_pct = float(tech.get("atr_pct") or 1.5)
+    stop_dist_pct = round(max(1.2, min(8.0, atr_pct * 2.0)), 2)
+
+    if llm_light == "RED" or (abs(fr_pct) >= 0.15 and not carry_eligible):
+        signal = "VETO"
+        rec_lev = 1
+    elif carry_eligible and direction_score < 28.0:
+        signal = "CARRY_ARB"
+        rec_lev = 2
+    elif direction_score >= 22.0 and cvd_score >= -4.0:
+        signal = "LONG"
+        rec_lev = 2 if is_tradfi else (5 if conviction >= 65 else 3)
+    elif direction_score <= -22.0 and cvd_score <= 4.0:
+        signal = "SHORT"
+        rec_lev = 2 if is_tradfi else (5 if conviction >= 65 else 3)
+    else:
+        signal = "HOLD"
+        rec_lev = 3 if not is_tradfi else 2
+
+    quad_zh = {
+        "LONG_BUILDUP": "多头增仓",
+        "SHORT_BUILDUP": "空头增仓",
+        "SHORT_COVERING": "空头回补",
+        "LONG_LIQUIDATION": "多头清算",
+        "NEUTRAL_CHOP": "震荡换手",
+    }.get(quadrant, quadrant)
+
+    rationale = (
+        f"{quad_zh}(OI{oi_chg:+.1f}%) · 费率{fr_pct:+.4f}%({ann_funding:+.1f}%/年) · "
+        f"CVD量比 {taker_ratio:.2f} · 1hRSI {tech['rsi14']:.0f} · ATR {atr_pct:.2f}%"
+    )
+    if llm_note:
+        rationale = f"{rationale} · AI:{llm_note[:60]}"
+
+    return {
+        "symbol": symbol,
+        "cn_name": cn_name(symbol) or cn_name(symbol.replace("USDT", "")) or symbol,
+        "underlying_type": underlying_type,
+        "asset_class": "TRADFI_PERP" if is_tradfi else "CRYPTO_PERP",
+        "mark_price": round(mark, 6 if mark < 10 else 4),
+        "basis_bps": round(basis_bps, 2),
+        "change_24h_pct": round(chg_24h, 2),
+        "volume_24h_usd": round(vol_24h, 0),
+        "funding_rate_pct": round(fr_pct, 4),
+        "annualized_funding_pct": round(ann_funding, 2),
+        "open_interest_usd": round(float(oi.get("open_interest_usd") or 0.0), 0),
+        "oi_change_pct": round(oi_chg, 2),
+        "oi_quadrant": quadrant,
+        "taker_ratio": round(taker_ratio, 3),
+        "rsi14": tech["rsi14"],
+        "atr_pct": atr_pct,
+        "options_atm_iv_pct": opt_iv.get("atm_iv_pct") if isinstance(opt_iv, dict) else None,
+        "options_skew_25d_pct": skew_pct,
+        "direction_score": direction_score,
+        "conviction": conviction,
+        "signal": signal,
+        "recommended_leverage": rec_lev,
+        "suggested_stop_pct": stop_dist_pct,
+        "llm_light": llm_light,
+        "rationale": rationale,
+    }
+
+
+def _fetch_llm_crypto_overlay(
+    items: list[dict[str, Any]],
+    *,
+    runtime_config_path: Path | None = None,
+    secrets_path: Path | None = None,
+) -> dict[str, dict[str, Any]]:
+    """可选使用用户配置的 2026 LLM 对前 5 大高 conviction 标的做叙事风控覆核（无密钥时静默跳过 $0）。"""
+    try:
+        from quant_system.llm.provider_gateway import call_chat_completion, resolve_llm_runtime
+
+        rt = load_runtime_config(runtime_config_path)
+        if not rt.llm_enabled:
+            return {}
+        resolved = resolve_llm_runtime(cfg=rt, secrets_path=secrets_path)
+        if not resolved.get("ready"):
+            return {}
+        top_summary = [
+            {
+                "symbol": x["symbol"],
+                "type": x["asset_class"],
+                "chg24": x["change_24h_pct"],
+                "ann_funding": x["annualized_funding_pct"],
+                "oi_quad": x["oi_quadrant"],
+                "taker_ratio": x["taker_ratio"],
+                "dir_score": x["direction_score"],
+            }
+            for x in items[:5]
+        ]
+        prompt = (
+            "你是加密货币与美股永续衍生品定量风控官。根据以下 6 维微观结构快照（严格无未来数据），"
+            "只输出纯 JSON 字典，key 为 symbol，value 为 {\"light\":\"GREEN|YELLOW|RED\",\"bias_score\":-15..15,\"note\":\"<=25字中文简评\"}。\n"
+            f"数据：{json.dumps(top_summary, ensure_ascii=False)}"
+        )
+        res = call_chat_completion(
+            messages=[{"role": "user", "content": prompt}],
+            cfg=rt,
+            secrets_path=secrets_path,
+            max_tokens=450,
+            temperature=0.1,
+        )
+        raw_txt = str(res.get("content") or "").strip()
+        if "{" in raw_txt and "}" in raw_txt:
+            raw_txt = raw_txt[raw_txt.find("{") : raw_txt.rfind("}") + 1]
+        parsed = json.loads(raw_txt)
+        return parsed if isinstance(parsed, dict) else {}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def scan_crypto_omni_matrix(
+    *,
+    pool_mode: str = "crypto_major",
+    use_llm: bool = False,
+    limit: int = 12,
+    save_path: Path | None = CRYPTO_OMNI_SCAN_PATH,
+    runtime_config_path: Path | None = None,
+    secrets_path: Path | None = None,
+    futures_client: BinanceFuturesClient | None = None,
+    options_client: BinanceOptionsAndAlphaClient | None = None,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """扫描币安综合衍生品矩阵（crypto_major / tradfi_perps / binance_alpha），可选原子写入快照。"""
+    mode = str(pool_mode or "crypto_major").strip().lower()
+    if mode not in VALID_SCAN_POOLS:
+        mode = "crypto_major"
+    ref_now = now or datetime.now(timezone.utc)
+    rt_cfg = load_runtime_config(runtime_config_path)
+    fclient = futures_client or BinanceFuturesClient.from_runtime(secrets_path=secrets_path, timeout=float(rt_cfg.api_timeout_seconds))
+    oclient = options_client or BinanceOptionsAndAlphaClient(timeout=float(rt_cfg.api_timeout_seconds))
+
+    if mode == "binance_alpha":
+        alpha_rows = oclient.alpha_hot_tokens(limit=max(1, min(25, int(limit))))
+        out = {
+            "generated_utc": ref_now.astimezone(timezone.utc).isoformat(timespec="seconds"),
+            "pool_mode": mode,
+            "venue": "binance",
+            "llm_used": False,
+            "zero_lookahead": True,
+            "market_stats": {"alpha_count": len(alpha_rows), "leverage_allowed": False},
+            "rows": alpha_rows,
+            "tradfi_available_count": 0,
+            "crypto_available_count": 0,
+        }
+        if save_path is not None:
+            atomic_write_json(save_path, out)
+        return out
+
+    # 读取交易所全量元数据 + 资金费率 + 24h 行情
+    ex_info = fclient.exchange_info()
+    prem_map = fclient.premium_index()
+    tik_map = fclient.ticker_24hr()
+    active_meta = ex_info.get("symbols") or {}
+
+    if mode == "tradfi_perps":
+        configured = [s.upper() for s in (rt_cfg.tradfi_perp_universe or DEFAULT_TRADFI_PERP_UNIVERSE)]
+        # 从交易所真实列表补充热门 EQUITY / COMMODITY 永续
+        dynamic_eq = [
+            s
+            for s, meta in active_meta.items()
+            if meta.get("underlying_type") in {"EQUITY", "COMMODITY", "INDEX", "PREMARKET"}
+        ]
+        dynamic_eq.sort(key=lambda s: -float((tik_map.get(s) or {}).get("quote_volume_usd") or 0.0))
+        wanted: list[str] = []
+        for s in configured + dynamic_eq:
+            if s in active_meta and s not in wanted:
+                wanted.append(s)
+            if len(wanted) >= max(4, min(20, int(limit))):
+                break
+    else:
+        wanted = []
+        for s in list(rt_cfg.crypto_universe or DEFAULT_CRYPTO_UNIVERSE):
+            su = str(s).upper()
+            if not active_meta or su in active_meta:
+                wanted.append(su)
+            if len(wanted) >= max(4, min(20, int(limit))):
+                break
+
+    # 期权 IV 汇总按需只请求一次 BTCUSDT（作为加密宏观 IV 基准）以及匹配到的期权标的
+    opt_cache: dict[str, dict[str, Any]] = {}
+    if any(s in _OPTION_UNDERLYINGS for s in wanted):
+        for u in ("BTCUSDT", "ETHUSDT", "XAUUSDT"):
+            if u in wanted or u == "BTCUSDT":
+                try:
+                    opt_cache[u] = oclient.options_iv_summary(u)
+                except Exception:  # noqa: BLE001
+                    pass
+
+    scored_rows: list[dict[str, Any]] = []
+    for sym in wanted:
+        prem = prem_map.get(sym) or {"mark_price": 0.0, "basis_bps": 0.0, "last_funding_pct": 0.0, "annualized_funding_pct": 0.0}
+        tik = tik_map.get(sym) or {"last_price": prem.get("mark_price", 0.0), "price_change_pct": 0.0, "quote_volume_usd": 0.0}
+        oi = fclient.open_interest_change(sym, period="15m", limit=8)
+        taker = fclient.taker_long_short_ratio(sym, period="15m", limit=4)
+        try:
+            bars = fclient.klines(sym, interval="1h", limit=72, closed_only=True)
+        except Exception:  # noqa: BLE001
+            bars = []
+        tech = _compute_technical_trend_metrics(
+            [b.close for b in bars],
+            [b.high for b in bars],
+            [b.low for b in bars],
+        )
+        utype = str((active_meta.get(sym) or {}).get("underlying_type") or ("EQUITY" if mode == "tradfi_perps" else "COIN"))
+        opt_iv = opt_cache.get(sym) or (opt_cache.get("BTCUSDT") if utype == "COIN" else None)
+        scored_rows.append(
+            _score_futures_row(
+                symbol=sym,
+                underlying_type=utype,
+                prem=prem,
+                tik=tik,
+                oi=oi,
+                taker=taker,
+                tech=tech,
+                opt_iv=opt_iv,
+            )
+        )
+
+    scored_rows.sort(key=lambda r: (-abs(r["direction_score"]), -r["conviction"], r["symbol"]))
+
+    llm_used = False
+    if use_llm and scored_rows:
+        overlay = _fetch_llm_crypto_overlay(
+            scored_rows,
+            runtime_config_path=runtime_config_path,
+            secrets_path=secrets_path,
+        )
+        if overlay:
+            llm_used = True
+            for row in scored_rows:
+                ov = overlay.get(row["symbol"])
+                if isinstance(ov, dict):
+                    adj = max(-15.0, min(15.0, float(ov.get("bias_score", 0.0) or 0.0)))
+                    row["direction_score"] = round(max(-100.0, min(100.0, row["direction_score"] + adj)), 1)
+                    row["llm_light"] = str(ov.get("light") or "GREEN").upper()
+                    note = str(ov.get("note") or "").strip()
+                    if note:
+                        row["rationale"] = f"{row['rationale']} · AI:{note}"
+                    if row["llm_light"] == "RED":
+                        row["signal"] = "VETO"
+            scored_rows.sort(key=lambda r: (-abs(r["direction_score"]), -r["conviction"], r["symbol"]))
+
+    counts = ex_info.get("counts_by_type") or {}
+    out = {
+        "generated_utc": ref_now.astimezone(timezone.utc).isoformat(timespec="seconds"),
+        "pool_mode": mode,
+        "venue": rt_cfg.venue or "binance",
+        "llm_used": llm_used,
+        "zero_lookahead": True,
+        "btc_options_iv": opt_cache.get("BTCUSDT"),
+        "market_stats": {
+            "total_active_contracts": int(ex_info.get("total_active") or 0),
+            "crypto_perps_count": int(counts.get("COIN", 0)),
+            "tradfi_equity_perps_count": int(counts.get("EQUITY", 0)),
+            "commodity_perps_count": int(counts.get("COMMODITY", 0)),
+            "counts_by_type": counts,
+        },
+        "rows": scored_rows,
+    }
+    if save_path is not None:
+        atomic_write_json(save_path, out)
+    return out

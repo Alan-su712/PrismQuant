@@ -28,14 +28,19 @@ from quant_system.engine.paper_validation import paper_progress
 from quant_system.engine.runner import disable_kill_switch, enable_kill_switch, is_kill_switch_active
 from quant_system.llm.provider_gateway import test_llm_connection
 from quant_system.paths import (
+    CRYPTO_OMNI_SCAN_PATH,
     EVOLUTION_REPORT_PATH,
+    FUTURES_PAPER_LEDGER_PATH,
     H19_WATCHLIST_PATH,
     KILL_SWITCH_PATH,
+    LEVERAGE_AUDIT_PATH,
     LIVE_LEDGER_PATH,
     LOGS_DIR,
     OPTIONS_SNAPSHOTS_DIR,
     PAPER_LEDGER_PATH,
     PAPER_VALIDATION_PATH,
+    PREDICTION_PAPER_LEDGER_PATH,
+    PREDICTION_SCAN_PATH,
     RISK_RADAR_PATH,
     STATUS_PATH,
 )
@@ -222,6 +227,17 @@ def _system_info(
         "venue": rt_cfg.venue,
         "venue_label": v_meta["label"],
         "market_track": rt_cfg.market_track,
+        "workspace_partition": rt_cfg.workspace_partition,
+        "crypto_exec_mode": rt_cfg.crypto_exec_mode,
+        "crypto_scan_pool": rt_cfg.crypto_scan_pool,
+        "futures_leverage": rt_cfg.futures_leverage,
+        "futures_allow_high_leverage_sandbox": rt_cfg.futures_allow_high_leverage_sandbox,
+        "futures_margin_mode": rt_cfg.futures_margin_mode,
+        "futures_max_risk_per_trade_pct": rt_cfg.futures_max_risk_per_trade_pct,
+        "futures_live_capital_cap_usd": rt_cfg.futures_live_capital_cap_usd,
+        "prediction_paper_capital_usd": rt_cfg.prediction_paper_capital_usd,
+        "prediction_min_edge_pct": rt_cfg.prediction_min_edge_pct,
+        "prediction_kelly_fraction": rt_cfg.prediction_kelly_fraction,
         "venue_ready": venue_ready,
         "session_info": next_session_info(),
     }
@@ -929,6 +945,54 @@ class _Handler(BaseHTTPRequestHandler):
             except Exception as err:  # noqa: BLE001
                 self._send_json({"ok": False, "error": sanitize_text(f"抗过拟合审计读取异常：{type(err).__name__}: {err}")}, 500)
             return
+        if path == "/api/crypto/omni":
+            try:
+                from quant_system.crypto_derivs.futures_paper_broker import load_futures_paper_ledger
+
+                rt_cfg = load_runtime_config(srv.runtime_config_path)
+                scan_data = _read_json(CRYPTO_OMNI_SCAN_PATH)
+                audit_data = _read_json(LEVERAGE_AUDIT_PATH)
+                f_ledger = load_futures_paper_ledger(initial_capital=rt_cfg.paper_capital_usd)
+                self._send_json({
+                    "ok": True,
+                    "config": {
+                        "workspace_partition": rt_cfg.workspace_partition,
+                        "venue": rt_cfg.venue,
+                        "crypto_exec_mode": rt_cfg.crypto_exec_mode,
+                        "crypto_scan_pool": rt_cfg.crypto_scan_pool,
+                        "futures_leverage": rt_cfg.futures_leverage,
+                        "futures_allow_high_leverage_sandbox": rt_cfg.futures_allow_high_leverage_sandbox,
+                        "futures_margin_mode": rt_cfg.futures_margin_mode,
+                        "futures_max_risk_per_trade_pct": rt_cfg.futures_max_risk_per_trade_pct,
+                        "futures_live_capital_cap_usd": rt_cfg.futures_live_capital_cap_usd,
+                    },
+                    "scan": scan_data,
+                    "futures_ledger": f_ledger,
+                    "leverage_audit": audit_data,
+                }, 200)
+            except Exception as err:  # noqa: BLE001
+                self._send_json({"ok": False, "error": sanitize_text(f"读取加密衍生品状态异常：{type(err).__name__}: {err}")}, 500)
+            return
+        if path == "/api/prediction/overview":
+            try:
+                from quant_system.prediction.prediction_ledger import load_prediction_paper_ledger
+
+                rt_cfg = load_runtime_config(srv.runtime_config_path)
+                p_scan = _read_json(PREDICTION_SCAN_PATH)
+                p_ledger = load_prediction_paper_ledger(initial_capital=rt_cfg.prediction_paper_capital_usd)
+                self._send_json({
+                    "ok": True,
+                    "config": {
+                        "prediction_paper_capital_usd": rt_cfg.prediction_paper_capital_usd,
+                        "prediction_min_edge_pct": rt_cfg.prediction_min_edge_pct,
+                        "prediction_kelly_fraction": rt_cfg.prediction_kelly_fraction,
+                    },
+                    "scan": p_scan,
+                    "ledger": p_ledger,
+                }, 200)
+            except Exception as err:  # noqa: BLE001
+                self._send_json({"ok": False, "error": sanitize_text(f"读取预测交易状态异常：{type(err).__name__}: {err}")}, 500)
+            return
         self._send_json({"error": "未找到接口"}, 404)
 
     def do_POST(self) -> None:
@@ -951,6 +1015,11 @@ class _Handler(BaseHTTPRequestHandler):
             "/api/lab/stress",
             "/api/lab/debate",
             "/api/lab/overfit",
+            "/api/crypto/scan",
+            "/api/crypto/paper-step",
+            "/api/crypto/leverage-audit",
+            "/api/prediction/scan",
+            "/api/prediction/paper-bet",
         }
         if path not in allowed_post_paths:
             self._send_json({"error": "未找到接口"}, 404)
@@ -1125,6 +1194,115 @@ class _Handler(BaseHTTPRequestHandler):
                 self._send_json({"ok": True, "overfit": overfit_res}, 200)
             except Exception as err:  # noqa: BLE001
                 self._send_json({"ok": False, "error": sanitize_text(f"抗过拟合审计计算失败：{type(err).__name__}: {err}")}, 500)
+            return
+
+        if path == "/api/crypto/scan":
+            try:
+                from quant_system.crypto_derivs.omni_scanner import scan_crypto_omni_matrix
+
+                rt_cfg = load_runtime_config(srv.runtime_config_path)
+                pool_mode = str(body.get("pool_mode") or rt_cfg.crypto_scan_pool or "crypto_major").strip().lower()
+                use_llm = bool(body.get("use_llm", False))
+                limit = int(body.get("limit") or 12)
+                res = scan_crypto_omni_matrix(
+                    pool_mode=pool_mode,
+                    use_llm=use_llm,
+                    limit=limit,
+                    runtime_config_path=srv.runtime_config_path,
+                    secrets_path=srv.secrets_path,
+                )
+                self._send_json({"ok": True, "scan": res}, 200)
+            except Exception as err:  # noqa: BLE001
+                self._send_json({"ok": False, "error": sanitize_text(f"币安综合衍生品扫描失败：{type(err).__name__}: {err}")}, 500)
+            return
+
+        if path == "/api/crypto/paper-step":
+            try:
+                from quant_system.crypto_derivs.futures_paper_broker import FuturesPaperBroker, run_futures_paper_cycle
+
+                rt_cfg = load_runtime_config(srv.runtime_config_path)
+                action = str(body.get("action") or "step").strip().lower()
+                if action == "reset":
+                    broker = FuturesPaperBroker(initial_capital=rt_cfg.paper_capital_usd)
+                    st = broker.reset(initial_capital=rt_cfg.paper_capital_usd)
+                    self._send_json({"ok": True, "ledger": st, "opened": [], "rejected": [], "step_events": []}, 200)
+                    return
+                res = run_futures_paper_cycle(
+                    leverage=int(body.get("leverage") or rt_cfg.futures_leverage),
+                    max_risk_per_trade_pct=rt_cfg.futures_max_risk_per_trade_pct,
+                    allow_high_leverage_sandbox=rt_cfg.futures_allow_high_leverage_sandbox,
+                )
+                self._send_json(res, 200)
+            except Exception as err:  # noqa: BLE001
+                self._send_json({"ok": False, "error": sanitize_text(f"合约模拟盘撮合失败：{type(err).__name__}: {err}")}, 500)
+            return
+
+        if path == "/api/crypto/leverage-audit":
+            try:
+                from quant_system.experimental.leverage_ruin_audit import run_leverage_ruin_audit
+
+                sym = str(body.get("symbol") or "BTCUSDT").strip().upper()
+                res = run_leverage_ruin_audit(symbol=sym)
+                self._send_json({"ok": True, "audit": res}, 200)
+            except Exception as err:  # noqa: BLE001
+                self._send_json({"ok": False, "error": sanitize_text(f"杠杆破产率压力审计失败：{type(err).__name__}: {err}")}, 500)
+            return
+
+        if path == "/api/prediction/scan":
+            try:
+                from quant_system.prediction.superforecaster import scan_prediction_opportunities
+
+                use_llm = bool(body.get("use_llm", False))
+                limit = int(body.get("limit") or 12)
+                res = scan_prediction_opportunities(
+                    limit=limit,
+                    use_llm=use_llm,
+                    runtime_config_path=srv.runtime_config_path,
+                    secrets_path=srv.secrets_path,
+                )
+                self._send_json({"ok": True, "scan": res}, 200)
+            except Exception as err:  # noqa: BLE001
+                self._send_json({"ok": False, "error": sanitize_text(f"预测市场扫描失败：{type(err).__name__}: {err}")}, 500)
+            return
+
+        if path == "/api/prediction/paper-bet":
+            try:
+                from quant_system.prediction.prediction_ledger import PredictionPaperLedger
+
+                rt_cfg = load_runtime_config(srv.runtime_config_path)
+                ledger = PredictionPaperLedger(initial_capital=rt_cfg.prediction_paper_capital_usd)
+                scan_doc = _read_json(PREDICTION_SCAN_PATH) or {}
+                target_id = str(body.get("market_id") or "").strip()
+                row = None
+                for r in scan_doc.get("rows") or []:
+                    if target_id and str(r.get("market_id")) == target_id:
+                        row = r
+                        break
+                if row is None and not target_id:
+                    for r in scan_doc.get("rows") or []:
+                        if r.get("action") in {"BET_YES", "BET_NO"} and float(r.get("suggested_stake_usd") or 0) > 0.5:
+                            row = r
+                            break
+                if row is None:
+                    self._send_json({"ok": False, "error": "未找到满足 Edge 阈值的预测机会（请先扫描 Polymarket 盘口）"}, 400)
+                    return
+                side = str(row.get("action") or "BET_YES")
+                if side == "PASS":
+                    side = "BET_YES" if float(row.get("calibrated_prob_yes") or 0.5) >= float(row.get("market_prob_yes") or 0.5) else "BET_NO"
+                cal_side = float(row.get("calibrated_prob_yes") or 0.5) if side == "BET_YES" else float(row.get("calibrated_prob_no") or 0.5)
+                stake = float(body.get("stake_usd") or row.get("suggested_stake_usd") or 25.0)
+                entry_p = float(row.get("market_prob_yes") or 0.5) if side == "BET_YES" else float(row.get("market_prob_no") or 0.5)
+                out = ledger.place_paper_bet(
+                    market_id=str(row.get("market_id")),
+                    question=str(row.get("question") or ""),
+                    side=side,
+                    entry_prob=entry_p,
+                    calibrated_prob_side=cal_side,
+                    stake_usd=stake,
+                )
+                self._send_json(out, 200 if out.get("ok") else 400)
+            except Exception as err:  # noqa: BLE001
+                self._send_json({"ok": False, "error": sanitize_text(f"预测模拟建仓失败：{type(err).__name__}: {err}")}, 500)
             return
 
         # /api/refresh-radar: 100% 只读刷新当前激活渠道的实盘持仓风控雷达（零下单、零 DeepSeek 费用）
