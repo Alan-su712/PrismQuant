@@ -5,9 +5,11 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import os
 import time
 import urllib.parse
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Callable, Sequence
 
 from quant_system.broker.base import BrokerError, OpenOrder, Position, Quote
@@ -28,6 +30,40 @@ from quant_system.venues.base import (
 
 DEFAULT_BYBIT_BASE_URL = "https://api.bybit.com"
 _CASH_COINS = {"USDT", "USD"}
+
+
+def default_bybit_oauth_token_path() -> Path:
+    """返回本机 Bybit 官方 OAuth 凭据默认路径（优先 Windows %APPDATA%\\bybit\\oauth_token.json）。"""
+    appdata = os.environ.get("APPDATA")
+    if appdata:
+        return Path(appdata) / "bybit" / "oauth_token.json"
+    return Path.home() / "AppData" / "Roaming" / "bybit" / "oauth_token.json"
+
+
+def load_bybit_oauth_credentials(path: Path | str | None = None) -> dict[str, Any]:
+    """只读解析本机 Bybit OAuth AI 子账户凭据（oauth_token.json -> ai-account），绝不回显明文。"""
+    target = Path(path) if path is not None else default_bybit_oauth_token_path()
+    if not target.is_file():
+        return {}
+    try:
+        raw = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    ai_acct = raw.get("ai-account") if isinstance(raw.get("ai-account"), dict) else raw
+    api_key = str(ai_acct.get("api_key") or "").strip()
+    api_secret = str(ai_acct.get("api_secret") or "").strip()
+    if not (api_key and api_secret):
+        return {}
+    env_tag = str(raw.get("env") or "mainnet").strip().lower()
+    return {
+        "api_key": api_key,
+        "api_secret": api_secret,
+        "sub_member_id": ai_acct.get("sub_member_id"),
+        "env": env_tag,
+        "path": str(target),
+    }
 
 
 def bybit_v5_hmac_sha256(
