@@ -628,3 +628,48 @@ def test_2026_models_settings_radii_and_guide_bottom_layout(tmp_path: Path):
     assert "#settingsDrawer .cfg-input" in html and "border-radius: 9px;" in html
     assert ".model-chip" in html and "border-radius: 999px;" in html
 
+
+def test_logo_size_beginner_equity_curve_and_paper_launcher_v090():
+    """验证顶栏 Logo 放大、新手权益曲线全宽自适应且清理 .empty 残留、模拟盘启动脚本与版本号均为 V0.9.0 Preview。"""
+    import re
+    import quant_system
+    from quant_system.engine.runner import format_startup_banner
+
+    root = Path(__file__).resolve().parents[2]
+
+    # 1. quant_system.__version__ 与启动横幅彻底告别 2.0
+    assert quant_system.__version__ == "0.9.0-preview"
+    banner = format_startup_banner(
+        mode="paper",
+        venue="schwab",
+        market_track="us_equity",
+        strategy_mode="alpha_stock_swing",
+        capital_usd=10_000.0,
+        loop_seconds=60,
+        llm_enabled=True,
+        llm_provider="deepseek",
+        llm_model="deepseek-flash",
+    )
+    assert "PrismQuant V0.9.0 Preview" in banner
+    assert "deepseek / deepseek-flash" in banner
+    assert "SCHWAB" in banner
+
+    # 2. 启动模拟盘.bat 与 一键启动模拟盘+看板.bat 使用 V0.9.0 Preview 且不硬编码旧策略
+    paper_bat = (root / "启动模拟盘.bat").read_text(encoding="utf-8")
+    combo_bat = (root / "一键启动模拟盘+看板.bat").read_text(encoding="utf-8")
+    assert "PrismQuant V0.9.0 Preview" in paper_bat
+    assert "2.0" not in paper_bat
+    assert "--strategy alpha_stock_swing" not in paper_bat
+    assert "PrismQuant V0.9.0 Preview Dashboard" in combo_bat
+    assert "V4.5 Dashboard" not in combo_bat
+
+    # 3. 顶栏 Logo 放大至 38px，权益曲线取消 max-height: 152px 死锁、动态测宽并清除 .empty 类
+    html = (root / "quant_system" / "dashboard" / "index.html").read_text(encoding="utf-8")
+    m_brand = re.search(r"(?s)\.brand-mark\s*\{[^}]+\}", html)
+    assert m_brand and "width: 38px;" in m_brand.group(0) and "height: 38px;" in m_brand.group(0)
+    assert ".chart-svg { width: 100%; height: auto; display: block; overflow: visible; }" in html
+    assert "eqBox.classList.remove('empty');" in html
+    assert "const W = Math.max(560, Math.min(1380," in html
+    assert "requestAnimationFrame(() => renderCurves(_lastData.curves));" in html
+
+
