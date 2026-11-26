@@ -2110,6 +2110,72 @@
     }
     .lab-legend { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: center; }
     .lab-legend > span { display: inline-flex; align-items: center; gap: 6px; }
+    .overfit-comp-row {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+    @media (max-width: 820px) {
+      .overfit-comp-row { grid-template-columns: 1fr; }
+    }
+    .overfit-comp-box {
+      background: var(--card-bg);
+      border: 1px solid var(--border);
+      border-radius: var(--r-sm);
+      padding: 9px 12px;
+      font-variant-numeric: tabular-nums;
+    }
+    .overfit-comp-hd {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 11.5px;
+      font-weight: 700;
+      color: var(--ink);
+      margin-bottom: 4px;
+    }
+    .overfit-comp-metrics {
+      font-family: var(--font-num);
+      font-size: 12.2px;
+      color: var(--ink-2);
+    }
+    .overfit-plat-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12px;
+      background: var(--card-bg);
+      border: 1px solid var(--border);
+      border-radius: var(--r-sm);
+      overflow: hidden;
+    }
+    .overfit-plat-table th {
+      text-align: left;
+      padding: 7px 10px;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--muted);
+      background: var(--sub-bg);
+      border-bottom: 1px solid var(--divider);
+    }
+    .overfit-plat-table td {
+      padding: 7px 10px;
+      border-bottom: 1px solid var(--divider);
+      font-variant-numeric: tabular-nums;
+      vertical-align: middle;
+    }
+    .overfit-plat-table tr:last-child td { border-bottom: none; }
+    .overfit-score-bar {
+      width: 68px;
+      height: 5px;
+      border-radius: 2px;
+      background: var(--track);
+      overflow: hidden;
+      display: inline-block;
+      vertical-align: middle;
+      margin-right: 6px;
+    }
+    .overfit-score-fill { height: 100%; border-radius: 2px; }
     .debate-grid {
       display: grid;
       grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -2341,7 +2407,7 @@
         <h3>
           <span data-i18n="card_lab_title">实验室</span>
           <span class="ver-tag">BETA</span>
-          <span class="card-head-sub" data-i18n="card_lab_sub">测试阶段前沿实验功能，请谨慎使用 · 黑天鹅压力沙盒 · 期权 GEX 与左尾密度 · 红蓝对抗投委会 · RMT 黎曼测地突变</span>
+          <span class="card-head-sub" data-i18n="card_lab_sub">测试阶段前沿实验功能，请谨慎使用 · 黑天鹅压力沙盒 · 期权 GEX 与左尾密度 · 红蓝对抗投委会 · RMT 黎曼测地突变 · 抗过拟合审计</span>
         </h3>
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
           <div class="seg" id="labViewTabs">
@@ -2349,6 +2415,7 @@
             <button type="button" data-labtab="gex" data-i18n="lab_tab_gex" onclick="switchLabTab('gex')">期权 GEX 与左尾密度</button>
             <button type="button" data-labtab="debate" data-i18n="lab_tab_debate" onclick="switchLabTab('debate')">红蓝对抗投委会</button>
             <button type="button" data-labtab="rmt" data-i18n="lab_tab_rmt" onclick="switchLabTab('rmt')">RMT 黎曼测地突变</button>
+            <button type="button" data-labtab="overfit" data-i18n="lab_tab_overfit" onclick="switchLabTab('overfit')">抗过拟合审计</button>
           </div>
           <button type="button" class="btn" data-i18n="btn_lab_switches" onclick="openSettingsDrawer('lab')">实验开关</button>
         </div>
@@ -2413,6 +2480,23 @@
         <div id="labRmtKpis" class="lab-kpi-grid"></div>
         <div id="labRmtChart" class="lab-chart-wrap">
           <div class="empty" data-i18n="lab_loading_rmt">正在计算 Marchenko-Pastur 随机矩阵特征值谱与黎曼流形测地距离…</div>
+        </div>
+      </div>
+
+      <!-- Tab 5: Anti-Overfitting Audit (Zero-Hindsight Rolling Pool + Parameter Plateau + DSR) -->
+      <div id="labSubOverfit" class="lab-subpane">
+        <div class="lab-toolbar">
+          <div class="lab-toolbar-left">
+            <span class="pill pill-info" id="labOverfitWindowPill">pre2025 PIT · 2018-01-02 -> 2024-12-31 · N=36</span>
+            <span class="pill pill-gain" id="labOverfitDynPill" data-i18n="pill_dyn_loading">无后视镜动态选池</span>
+          </div>
+          <div class="lab-toolbar-right">
+            <button type="button" class="btn btn-primary" id="btnRunOverfit" data-i18n="btn_run_overfit" onclick="runLabOverfit(true)">重验高原与去水分 ($0)</button>
+          </div>
+        </div>
+        <div id="labOverfitKpis" class="lab-kpi-grid"></div>
+        <div id="labOverfitChart" class="lab-chart-wrap">
+          <div class="empty" data-i18n="lab_loading_overfit">正在加载无后视镜滚动选池对比与参数高原扰动矩阵…</div>
         </div>
       </div>
     </div>
@@ -2812,6 +2896,16 @@
               <span id="activeStratBadge" class="pill pill-info">-</span>
             </div>
             <div class="sgroup-card">
+              <div class="srow">
+                <div class="srow-left">
+                  <div class="srow-label"><span data-i18n="lbl_dyn_uni">无后视镜月度动态滚动选池</span> <span class="ver-tag">ZERO-HINDSIGHT</span></div>
+                  <div class="srow-desc" data-i18n="desc_dyn_uni">每月首个交易日仅凭前一日已收盘成交额、风险调整动量与上涨连续度，从跨行业龙头母池滚动选出 Top-20（消除固定明星股幸存者偏差）。</div>
+                </div>
+                <div class="srow-right">
+                  <label class="pq-switch"><input type="checkbox" id="cfgDynamicUniverse" checked onchange="toggleDynamicUniverse()"><span class="pq-slider"></span></label>
+                </div>
+              </div>
+              <div id="dynUniPreviewBox" style="padding:8px 14px;border-top:1px solid var(--divider);font-size:11.5px;color:var(--muted);line-height:1.5"></div>
               <div class="srow">
                 <div class="srow-left">
                   <div class="srow-label" data-i18n="lbl_bench">大盘风控基准标的 (Benchmark)</div>
@@ -5674,7 +5768,8 @@ const I18N = {
     lbl_llm_fallback: 'JSON Mode 兼容自动降级', desc_llm_fallback: '部分第三方/本地模型不支持 response_format 时自动无感剥离重试。',
     btn_test_llm: '测试模型连接', btn_save_llm: '保存 AI 网关与超参',
     strat_title: '策略库与标的池', strat_sub: '浏览全部 11 套已登记策略的研究编号与实盘门禁状态，并自定义模拟盘观察标的池。',
-    strat_uni_group: '自定义标的池与大盘基准', lbl_bench: '大盘风控基准标的 (Benchmark)', desc_bench: '用于牛熊体制盾牌判定与权益曲线超额收益对比。',
+    strat_uni_group: '动态滚动选池、自定义标的与基准', lbl_dyn_uni: '无后视镜月度动态滚动选池', desc_dyn_uni: '每月首个交易日仅凭前一日已收盘成交额、风险调整动量与上涨连续度，从跨行业龙头母池滚动选出 Top-20（消除固定明星股幸存者偏差）。',
+    lbl_bench: '大盘风控基准标的 (Benchmark)', desc_bench: '用于牛熊体制盾牌判定与权益曲线超额收益对比。',
     lbl_us_uni: '美股自定义标的池覆盖（逗号分隔；留空使用策略内置默认池）', ph_us_uni: '如 NVDA, MU, AVGO, TSM, PLTR, META, AMZN',
     btn_save_uni: '保存标的池与基准', btn_reset_uni: '恢复策略默认池', strat_catalog_group: '注册策略库 (11 套策略)',
     mani_title: '流形与自进化内核', mani_sub: '调节 V4.5 十维实验数学流形、SE-SymEvo 影子育苗基因舱、WDRO 鲁棒分布球与 Hawkes 尾部阻尼参数。',
@@ -5727,11 +5822,12 @@ const I18N = {
     btn_apply_json: '校验并热应用 JSON', btn_fmt_json: '格式化', btn_copy_json: '复制 JSON',
     nav_lab: '实验室',
     card_lab_title: '实验室',
-    card_lab_sub: '测试阶段前沿实验功能，请谨慎使用 · 黑天鹅压力沙盒 · 期权 GEX 与左尾密度 · 红蓝对抗投委会 · RMT 黎曼测地突变',
+    card_lab_sub: '测试阶段前沿实验功能，请谨慎使用 · 黑天鹅压力沙盒 · 期权 GEX 与左尾密度 · 红蓝对抗投委会 · RMT 黎曼测地突变 · 抗过拟合审计',
     lab_tab_stress: '黑天鹅压力沙盒',
     lab_tab_gex: '期权 GEX 与左尾密度',
     lab_tab_debate: '红蓝对抗投委会',
     lab_tab_rmt: 'RMT 黎曼测地突变',
+    lab_tab_overfit: '抗过拟合审计',
     btn_lab_switches: '实验开关',
     lbl_crisis_scenario: '危机压力剧本',
     btn_run_stress: '运行反事实推演 ($0)',
@@ -5744,6 +5840,9 @@ const I18N = {
     btn_debate_llm: 'AI 实时红蓝辩论',
     lab_loading_debate: '正在召集多头研究员、做空审计员与首席风控官进行对抗思辨…',
     lab_loading_rmt: '正在计算 Marchenko-Pastur 随机矩阵特征值谱与黎曼流形测地距离…',
+    pill_dyn_loading: '无后视镜动态选池',
+    btn_run_overfit: '重验高原与去水分 ($0)',
+    lab_loading_overfit: '正在加载无后视镜滚动选池对比与参数高原扰动矩阵…',
     lab_pane_title: '实验室',
     lab_pane_sub: '此处为尚处于测试阶段的前沿实验性功能，请谨慎使用（仅建议用于研究与模拟盘验证）。',
     lab_grp_switches: '前沿技术模块开关（切换即自动保存）',
@@ -5830,7 +5929,8 @@ const I18N = {
     lbl_llm_fallback: 'JSON Mode Auto-Fallback', desc_llm_fallback: 'Automatically retries without response_format if a third-party/local endpoint rejects it.',
     btn_test_llm: 'Test Connection', btn_save_llm: 'Save AI Gateway',
     strat_title: 'Strategies & Universe', strat_sub: 'Inspect all 11 registered strategies, research IDs, live-gate locks, and customize paper trading universes.',
-    strat_uni_group: 'Custom Universe & Benchmark', lbl_bench: 'Regime & Equity Benchmark', desc_bench: 'Used for bear-shield regime checks and excess-return curve comparison.',
+    strat_uni_group: 'Dynamic Rolling Pool, Custom Universe & Benchmark', lbl_dyn_uni: 'Zero-Hindsight Monthly Dynamic Rolling Pool', desc_dyn_uni: 'On each month open, selects Top-20 strictly from prior-day closed dollar volume, risk-adjusted momentum, and FIP continuity across all US sectors to eliminate survivorship bias.',
+    lbl_bench: 'Regime & Equity Benchmark', desc_bench: 'Used for bear-shield regime checks and excess-return curve comparison.',
     lbl_us_uni: 'Custom US Equity Universe Override (comma-separated; leave empty for strategy default)', ph_us_uni: 'e.g. NVDA, MU, AVGO, TSM, PLTR, META, AMZN',
     btn_save_uni: 'Save Universe & Benchmark', btn_reset_uni: 'Reset to Strategy Default', strat_catalog_group: 'Registered Strategy Catalog (11 Strategies)',
     mani_title: 'Manifold & Self-Evolution Lab', mani_sub: 'Tune V4.5 10D experimental manifold, SE-SymEvo nursery promotion thresholds, WDRO radius, and Hawkes damping.',
@@ -5883,11 +5983,12 @@ const I18N = {
     btn_apply_json: 'Validate & Apply JSON', btn_fmt_json: 'Format', btn_copy_json: 'Copy JSON',
     nav_lab: 'Lab',
     card_lab_title: 'Lab',
-    card_lab_sub: 'Experimental features in testing — use with caution · Black-Swan Sandbox · Dealer GEX & RND · Adversarial IC · RMT Fisher-Rao',
+    card_lab_sub: 'Experimental features in testing — use with caution · Black-Swan Sandbox · Dealer GEX & RND · Adversarial IC · RMT Fisher-Rao · Anti-Overfitting',
     lab_tab_stress: 'Black-Swan Sandbox',
     lab_tab_gex: 'Dealer GEX & RND',
     lab_tab_debate: 'Adversarial IC',
     lab_tab_rmt: 'RMT & Fisher-Rao',
+    lab_tab_overfit: 'Anti-Overfitting',
     btn_lab_switches: 'Lab Switches',
     lbl_crisis_scenario: 'Crisis Regime',
     btn_run_stress: 'Run Counterfactual ($0)',
@@ -5900,6 +6001,9 @@ const I18N = {
     btn_debate_llm: 'Live AI Debate',
     lab_loading_debate: 'Convening Bull Researcher, Bear Short-Seller, and CRO...',
     lab_loading_rmt: 'Computing Marchenko-Pastur RMT spectrum and SPD Fisher-Rao geodesic...',
+    pill_dyn_loading: 'Zero-Hindsight Dynamic Pool',
+    btn_run_overfit: 'Re-Run Plateau & DSR ($0)',
+    lab_loading_overfit: 'Loading zero-hindsight rolling pool comparison and parameter plateau matrix...',
     lab_pane_title: 'Lab',
     lab_pane_sub: 'Experimental features currently in beta testing — use with caution (recommended for research and paper validation only).',
     lab_grp_switches: 'Experimental Module Toggles (Auto-Saved)',
@@ -6256,6 +6360,9 @@ function populateSettingsDrawer(snap, opts = {}) {
     { value: 'BTCUSDT', label: loc('BTCUSDT — 比特币现货基准', 'BTCUSDT — Spot Bitcoin Benchmark') },
   ], cfg.benchmark_symbol || 'QQQ');
   document.getElementById('cfgUsCustomUniverse').value = Array.isArray(cfg.us_custom_universe) ? cfg.us_custom_universe.join(', ') : '';
+  const dynCb = document.getElementById('cfgDynamicUniverse');
+  if (dynCb) dynCb.checked = (cfg.dynamic_universe_enabled !== false);
+  renderDynamicUniversePreview(snap);
   renderStrategyCatalog(snap);
 
   // 流形与自进化
@@ -6523,21 +6630,70 @@ async function activateStrategy(stratName) {
   }
 }
 
+function renderDynamicUniversePreview(snap) {
+  const box = document.getElementById('dynUniPreviewBox');
+  if (!box) return;
+  const cfg = (snap && snap.config) || {};
+  const dyn = (snap && snap.dynamic_universe) || {};
+  const custom = Array.isArray(cfg.us_custom_universe) ? cfg.us_custom_universe : [];
+  if (custom.length) {
+    box.textContent = loc(
+      `当前已启用自定义标的覆盖 (${custom.length} 只)，动态滚动选池暂时让路；清空下方覆盖后即自动恢复。`,
+      `Custom US universe override is active (${custom.length} symbols); clear override below to re-engage rolling pool.`
+    );
+    return;
+  }
+  const en = (cfg.dynamic_universe_enabled !== false);
+  if (!en) {
+    box.textContent = loc(
+      '已暂停无后视镜动态选池（当前使用默认固定 20 股进攻池 ALPHA_STOCK_UNIVERSE，请注意幸存者偏差风险）。',
+      'Dynamic rolling pool paused (falling back to fixed 20-stock ALPHA_STOCK_UNIVERSE; beware survivorship bias).'
+    );
+    return;
+  }
+  const syms = Array.isArray(dyn.selected_symbols) ? dyn.selected_symbols : [];
+  const mk = dyn.month_key || '-';
+  box.textContent = syms.length
+    ? loc(`当月 (${mk}) 因果滚动 Top-${syms.length}：`, `Active (${mk}) Causal Top-${syms.length}: `) + syms.join(', ')
+    : loc('当月无后视镜动态选池已开启（按月自动锁定 Top-20）。', 'Monthly zero-hindsight dynamic rolling Top-20 is active.');
+}
+
+async function toggleDynamicUniverse() {
+  const checked = Boolean(document.getElementById('cfgDynamicUniverse')?.checked);
+  try {
+    const { res, data } = await postJsonApi('/api/settings', { config: { dynamic_universe_enabled: checked } });
+    if (!res.ok || !data.ok) throw new Error(data.error || loc('保存失败', 'Save failed'));
+    populateSettingsDrawer(data.settings);
+    setFeedback(
+      'strategyFeedback',
+      true,
+      checked
+        ? loc('已开启无后视镜月度动态滚动选池。', 'Zero-hindsight monthly dynamic rolling pool enabled.')
+        : loc('已关闭动态选池，回退固定 20 股默认池。', 'Dynamic rolling pool disabled; reverted to fixed 20-stock default.')
+    );
+    loadLabOverview();
+  } catch (err) {
+    setFeedback('strategyFeedback', false, loc('保存失败：', 'Save failed: ') + err.message);
+  }
+}
+
 async function saveUniverseSettings() {
   const rawUs = document.getElementById('cfgUsCustomUniverse').value;
   const usList = rawUs.split(/[,，\s]+/).map(x => x.trim().toUpperCase()).filter(Boolean);
+  const dynEn = Boolean(document.getElementById('cfgDynamicUniverse')?.checked);
   try {
     const { res, data } = await postJsonApi('/api/settings', {
       config: {
         us_custom_universe: usList,
         benchmark_symbol: pqSelectGetValue('pqBench', 'QQQ'),
+        dynamic_universe_enabled: dynEn,
       },
     });
     if (!res.ok || !data.ok) throw new Error(data.error || loc('保存失败', 'Save failed'));
     populateSettingsDrawer(data.settings);
     setFeedback('strategyFeedback', true, usList.length
       ? loc(`已保存美股自定义标的池 (${usList.length} 只) 与大盘基准。`, `Saved custom US universe (${usList.length} symbols) & benchmark.`)
-      : loc('已保存基准并恢复策略默认标的池。', 'Saved benchmark and reset to strategy default universe.'));
+      : loc('已保存基准与动态选池配置。', 'Saved benchmark and dynamic universe settings.'));
   } catch (err) {
     setFeedback('strategyFeedback', false, loc('保存失败：', 'Save failed: ') + err.message);
   }
@@ -6545,6 +6701,8 @@ async function saveUniverseSettings() {
 
 async function resetUniverseSettings() {
   document.getElementById('cfgUsCustomUniverse').value = '';
+  const dynCb = document.getElementById('cfgDynamicUniverse');
+  if (dynCb) dynCb.checked = true;
   await saveUniverseSettings();
 }
 
@@ -7117,6 +7275,7 @@ const _labState = {
   gex: null,
   debate: null,
   rmt: null,
+  overfit: null,
   debateLangSyncing: false,
 };
 
@@ -7173,7 +7332,7 @@ function switchLabTab(tab) {
   document.querySelectorAll('#labViewTabs button').forEach(b => {
     b.classList.toggle('active', b.dataset.labtab === tab);
   });
-  const map = { stress: 'labSubStress', gex: 'labSubGex', debate: 'labSubDebate', rmt: 'labSubRmt' };
+  const map = { stress: 'labSubStress', gex: 'labSubGex', debate: 'labSubDebate', rmt: 'labSubRmt', overfit: 'labSubOverfit' };
   Object.entries(map).forEach(([k, id]) => {
     const el = document.getElementById(id);
     if (el) el.classList.toggle('active', k === tab);
@@ -7258,6 +7417,7 @@ async function loadLabOverview() {
     _labState.gex = data.gex || null;
     _labState.debate = data.debate || null;
     _labState.rmt = data.rmt || null;
+    _labState.overfit = data.overfit || null;
     _labState.loaded = true;
     renderLabAll();
     ensureLabDebateLanguage();
@@ -7270,6 +7430,7 @@ function renderLabAll() {
   if (_labState.gex) renderLabGex(_labState.gex);
   if (_labState.debate) renderLabDebate(_labState.debate);
   if (_labState.rmt) renderLabRmt(_labState.rmt);
+  if (_labState.overfit) renderLabOverfit(_labState.overfit);
 }
 
 async function runLabStress() {
@@ -7757,6 +7918,169 @@ function renderLabRmt(rm) {
         <span><i class="line-swatch dashed" style="color:#d97706"></i>${loc('Marchenko-Pastur 随机噪声上界 λ+', 'Marchenko-Pastur Noise Upper Bound λ+')}</span>
       </div>
       <span>${loc('SPD 黎曼流形测地距比较近期 20 日与基准 44 日协方差结构漂移', 'SPD Fisher-Rao Geodesic Measures 20D vs 44D Covariance Drift')}</span>
+    </div>`;
+}
+
+async function runLabOverfit(forceRun = true) {
+  const btn = document.getElementById('btnRunOverfit');
+  if (btn) btn.disabled = true;
+  try {
+    const { res, data } = await postJsonApi('/api/lab/overfit', { force_run: Boolean(forceRun) });
+    if (res.ok && data && data.overfit) {
+      _labState.overfit = data.overfit;
+      renderLabOverfit(data.overfit);
+    }
+  } catch (_) {} finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+function renderLabOverfit(ov) {
+  const kpiEl = document.getElementById('labOverfitKpis');
+  const chartEl = document.getElementById('labOverfitChart');
+  const winEl = document.getElementById('labOverfitWindowPill');
+  const dynEl = document.getElementById('labOverfitDynPill');
+  if (!kpiEl || !chartEl || !ov) return;
+
+  const comp = ov.comparison || {};
+  const fx = comp.hindsight_fixed_20 || {};
+  const dy = comp.causal_dynamic_top20 || {};
+  const qqq = comp.qqq_benchmark || {};
+  const hc = ov.haircut || {};
+  const dsr = ov.deflated_sharpe || {};
+  const sm = ov.summary || {};
+  const du = ov.dynamic_universe || {};
+
+  if (winEl) {
+    const srcTag = ov.data_source === 'pre2025_pit_parquet' ? 'pre2025 PIT' : String(ov.data_source || 'PIT');
+    winEl.textContent = `${srcTag} · 2018–2024 · N=${dsr.n_trials || 36} · ${loc('零 Holdout', 'Zero Holdout')}`;
+  }
+  if (dynEl) {
+    const on = du.enabled !== false;
+    dynEl.className = 'pill ' + (on ? 'pill-gain' : 'pill-warn');
+    dynEl.textContent = on
+      ? `${loc('无后视镜动态池已开启', 'Dynamic Rolling ON')} · ${du.month_key || ''}`
+      : loc('动态选池已暂停（固定 20 股）', 'Dynamic Pool Paused (Fixed-20)');
+  }
+
+  const dsrProbPct = Number(dsr.dsr_pct || 0);
+  const dsrColor = dsrProbPct >= 80 ? 'gain' : (dsrProbPct >= 40 ? 'warn-c' : 'loss');
+  const dsrAccent = dsrProbPct >= 80 ? 'accent-gain' : (dsrProbPct >= 40 ? 'accent-warn' : 'accent-loss');
+  const avgPlat = Number(sm.avg_plateau_score || 0);
+  const platColor = avgPlat >= 80 ? 'gain' : (avgPlat >= 60 ? 'warn-c' : 'loss');
+  const platAccent = avgPlat >= 80 ? 'accent-gain' : (avgPlat >= 60 ? 'accent-warn' : 'accent-loss');
+
+  kpiEl.innerHTML = [
+    [
+      'accent-gain',
+      loc('无后视镜动态池 CAGR / 夏普', 'Causal Dynamic-20 CAGR / Sharpe'),
+      `<span class="gain">${Number(dy.cagr_pct || 0) >= 0 ? '+' : ''}${Number(dy.cagr_pct || 0).toFixed(2)}%</span> <span style="font-size:13px;color:var(--ink-2)">(${Number(dy.sharpe || 0).toFixed(2)})</span>`,
+      `${loc('同期 QQQ', 'QQQ')} ${Number(qqq.cagr_pct || 0) >= 0 ? '+' : ''}${Number(qqq.cagr_pct || 0).toFixed(2)}% (${Number(qqq.sharpe || 0).toFixed(2)}) · MDD ${Number(dy.mdd_pct || 0).toFixed(1)}%`,
+    ],
+    [
+      'accent-warn',
+      loc('后视镜幸存者水分差 (固定-动态)', 'Survivorship Bias Haircut'),
+      `<span class="warn-c">${Number(hc.cagr_haircut_pct || 0) >= 0 ? '+' : ''}${Number(hc.cagr_haircut_pct || 0).toFixed(2)}%</span>`,
+      `${loc('固定池', 'Fixed-20')} +${Number(fx.cagr_pct || 0).toFixed(1)}% · ${loc('夏普保留率', 'Sharpe Retention')} ${Number(hc.sharpe_retention_pct || 0).toFixed(1)}%`,
+    ],
+    [
+      dsrAccent,
+      loc(`缩水夏普检验 DSR (N=${dsr.n_trials || 36})`, `Deflated Sharpe DSR (N=${dsr.n_trials || 36})`),
+      `<span class="${dsrColor}">${dsrProbPct.toFixed(1)}%</span>`,
+      `z=${Number(dsr.z_score || 0) >= 0 ? '+' : ''}${Number(dsr.z_score || 0).toFixed(2)} · SR0=${Number(dsr.expected_max_null_sharpe || 0).toFixed(2)} · Skew ${Number(dsr.skewness || 0).toFixed(2)}`,
+    ],
+    [
+      platAccent,
+      loc('参数 ±20% 高原平均稳健分', 'Parameter ±20% Plateau Score'),
+      `<span class="${platColor}">${avgPlat.toFixed(1)}%</span>`,
+      `${loc('稳健高原', 'Robust')} ${sm.robust_count || 0}/${sm.total_core_params || 8} · ${loc('脆弱悬崖', 'Fragile')} ${sm.fragile_count || 0} · DOF ${sm.occam_active_dof || 8}/${sm.occam_total_fields || 37}`,
+    ],
+  ].map(([cls, k, v, sub]) => `<div class="lab-kpi ${cls}"><div class="lab-kpi-k">${k}</div><div class="lab-kpi-v">${v}</div><div class="lab-kpi-sub">${escapeHtml(sub)}</div></div>`).join('');
+
+  const compCards = [
+    [
+      loc('后视镜固定 20 股池 (含幸存者偏见)', 'Hindsight Fixed-20 (Survivorship Biased)'),
+      `<span class="pill pill-warn">${loc('对照基线', 'Biased Ref')}</span>`,
+      `CAGR <b style="color:var(--ink)">${Number(fx.cagr_pct || 0) >= 0 ? '+' : ''}${Number(fx.cagr_pct || 0).toFixed(2)}%</b> · Sharpe <b>${Number(fx.sharpe || 0).toFixed(3)}</b> · MDD <b>${Number(fx.mdd_pct || 0).toFixed(2)}%</b>`,
+    ],
+    [
+      loc('无后视镜月度动态 Top-20 (严格 <t 收盘)', 'Zero-Hindsight Dynamic Top-20 (Causal <t)'),
+      `<span class="pill pill-gain">${loc('真实现金流', 'Unbiased PIT')}</span>`,
+      `CAGR <b style="color:var(--gain)">${Number(dy.cagr_pct || 0) >= 0 ? '+' : ''}${Number(dy.cagr_pct || 0).toFixed(2)}%</b> · Sharpe <b style="color:var(--gain)">${Number(dy.sharpe || 0).toFixed(3)}</b> · MDD <b>${Number(dy.mdd_pct || 0).toFixed(2)}%</b>`,
+    ],
+    [
+      loc('QQQ 纳指 100 同期买入持有', 'QQQ Nasdaq-100 Buy & Hold'),
+      `<span class="pill pill-info">${loc('大盘对照', 'Benchmark')}</span>`,
+      `CAGR <b>${Number(qqq.cagr_pct || 0) >= 0 ? '+' : ''}${Number(qqq.cagr_pct || 0).toFixed(2)}%</b> · Sharpe <b>${Number(qqq.sharpe || 0).toFixed(3)}</b> · MDD <b style="color:var(--loss)">${Number(qqq.mdd_pct || 0).toFixed(2)}%</b>`,
+    ],
+  ].map(([ttl, badge, metrics]) => `
+    <div class="overfit-comp-box">
+      <div class="overfit-comp-hd"><span>${escapeHtml(ttl)}</span>${badge}</div>
+      <div class="overfit-comp-metrics">${metrics}</div>
+    </div>`).join('');
+
+  const plateaus = Array.isArray(ov.parameter_plateaus) ? ov.parameter_plateaus : [];
+  const rowsHtml = plateaus.map(p => {
+    const lbl = _curLang === 'en' ? (p.label_en || p.param) : toLocaleZh(p.label_zh || p.param);
+    const pts = Array.isArray(p.points) ? p.points : [];
+    const sc = Number(p.plateau_score || 0);
+    const st = String(p.status || 'ROBUST_PLATEAU');
+    const stCls = st === 'ROBUST_PLATEAU' ? 'pill-gain' : (st === 'MODERATE_SLOPE' ? 'pill-warn' : 'pill-loss');
+    const stTxt = st === 'ROBUST_PLATEAU'
+      ? loc('稳健高原', 'ROBUST')
+      : (st === 'MODERATE_SLOPE' ? loc('温和斜坡', 'MODERATE') : loc('脆弱悬崖', 'FRAGILE'));
+    const barColor = st === 'ROBUST_PLATEAU' ? 'var(--gain)' : (st === 'MODERATE_SLOPE' ? 'var(--warn)' : 'var(--loss)');
+
+    // 内嵌迷你高原曲线 SVG (96 x 24)
+    const shVals = pts.map(pt => Number(pt.sharpe || 0));
+    const minS = Math.min(...shVals, 0.4);
+    const maxS = Math.max(...shVals, minS + 0.3);
+    const spanS = Math.max(0.15, maxS - minS);
+    const sparkPts = shVals.map((sv, idx) => {
+      const sx = 6 + (idx / Math.max(1, shVals.length - 1)) * 84;
+      const sy = 20 - ((sv - minS) / spanS) * 15;
+      return [sx.toFixed(1), sy.toFixed(1), idx === 2];
+    });
+    const polyPts = sparkPts.map(x => `${x[0]},${x[1]}`).join(' ');
+    const dotsSvg = sparkPts.map(([sx, sy, isCenter]) =>
+      `<circle cx="${sx}" cy="${sy}" r="${isCenter ? '3' : '2'}" fill="${isCenter ? 'var(--brand)' : barColor}"/>`
+    ).join('');
+    const sparkSvg = `<svg width="96" height="24" viewBox="0 0 96 24" style="display:block"><polyline fill="none" stroke="${barColor}" stroke-width="1.6" points="${polyPts}"/>${dotsSvg}</svg>`;
+
+    const cells = pts.map((pt, idx) => {
+      const sVal = Number(pt.sharpe || 0);
+      const isBase = idx === 2;
+      return `<td style="font-family:var(--font-num);${isBase ? 'font-weight:700;color:var(--brand)' : 'color:var(--ink-2)'}" title="${escapeHtml(String(pt.value))} | CAGR ${Number(pt.cagr_pct || 0).toFixed(1)}%">${sVal.toFixed(2)}</td>`;
+    }).join('');
+
+    return `<tr>
+      <td><div style="font-weight:600;color:var(--ink)">${escapeHtml(lbl)}</div><div style="font-size:10.5px;color:var(--muted);font-family:var(--font-num)">${escapeHtml(p.param)} = ${escapeHtml(String(p.base_value))}</div></td>
+      ${cells}
+      <td>${sparkSvg}</td>
+      <td><span class="overfit-score-bar"><span class="overfit-score-fill" style="width:${Math.min(100, Math.max(4, sc)).toFixed(0)}%;background:${barColor}"></span></span><b style="font-family:var(--font-num)">${sc.toFixed(1)}%</b></td>
+      <td><span class="pill ${stCls}">${escapeHtml(stTxt)}</span></td>
+    </tr>`;
+  }).join('');
+
+  chartEl.innerHTML = `
+    <div class="overfit-comp-row">${compCards}</div>
+    <div style="overflow-x:auto">
+      <table class="overfit-plat-table">
+        <thead>
+          <tr>
+            <th>${loc('正交核心参数 (奥卡姆 8 维)', 'Core Orthogonal Param (Occam 8-DOF)')}</th>
+            <th>-20%</th><th>-10%</th><th>0% (${loc('基准', 'Base')})</th><th>+10%</th><th>+20%</th>
+            <th>${loc('高原形状', 'Plateau Shape')}</th>
+            <th>${loc('稳健得分', 'Plateau Score')}</th>
+            <th>${loc('判定', 'Status')}</th>
+          </tr>
+        </thead>
+        <tbody>${rowsHtml}</tbody>
+      </table>
+    </div>
+    <div class="lab-chart-foot">
+      <span>${loc(`动态滚动池在 2018–2024 共 ${sm.dynamic_months || 84} 个交易月累计轮动纳入 ${sm.unique_symbols_selected || 95} 只不同个股，月平均换池 ${Number(sm.avg_monthly_turnover_pct || 0).toFixed(1)}%。`, `Dynamic pool covered ${sm.dynamic_months || 84} months across ${sm.unique_symbols_selected || 95} distinct stocks (${Number(sm.avg_monthly_turnover_pct || 0).toFixed(1)}% avg monthly turnover).`)}</span>
+      <span>${loc('已收敛最短换仓持有期 3D→5D 与分差 20→24；样本外需跑满 3 个月 (60 交易日) 真实模拟盘验真。', 'Converged min hold 3D->5D & score gap 20->24; 3-month (60d) forward paper run remains final OOS arbiter.')}</span>
     </div>`;
 }
 

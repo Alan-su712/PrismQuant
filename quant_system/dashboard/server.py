@@ -18,6 +18,7 @@ from quant_system.experimental.lab_service import (
     build_lab_overview,
     run_lab_debate_request,
     run_lab_gex_request,
+    run_lab_overfit_request,
     run_lab_stress_request,
 )
 from quant_system.engine.evolution_report import compute_portfolio_risk_metrics
@@ -890,6 +891,19 @@ class _Handler(BaseHTTPRequestHandler):
             except Exception as err:  # noqa: BLE001
                 self._send_json({"ok": False, "error": sanitize_text(f"GEX 计算异常：{type(err).__name__}: {err}")}, 500)
             return
+        if path == "/api/lab/overfit":
+            try:
+                qs = parse_qs(urlparse(self.path).query)
+                force_flag = str((qs.get("refresh") or ["0"])[0]).strip().lower() in {"1", "true", "yes"}
+                overfit_data = run_lab_overfit_request(
+                    force_run=force_flag,
+                    runtime_config_path=srv.runtime_config_path,
+                    h19_watchlist_path=srv.h19_watchlist_path,
+                )
+                self._send_json({"ok": True, "overfit": overfit_data}, 200)
+            except Exception as err:  # noqa: BLE001
+                self._send_json({"ok": False, "error": sanitize_text(f"抗过拟合审计读取异常：{type(err).__name__}: {err}")}, 500)
+            return
         self._send_json({"error": "未找到接口"}, 404)
 
     def do_POST(self) -> None:
@@ -911,6 +925,7 @@ class _Handler(BaseHTTPRequestHandler):
             "/api/test-webhook",
             "/api/lab/stress",
             "/api/lab/debate",
+            "/api/lab/overfit",
         }
         if path not in allowed_post_paths:
             self._send_json({"error": "未找到接口"}, 404)
@@ -1072,6 +1087,19 @@ class _Handler(BaseHTTPRequestHandler):
                 self._send_json({"ok": True, "debate": debate_res}, 200)
             except Exception as err:  # noqa: BLE001
                 self._send_json({"ok": False, "error": sanitize_text(f"红蓝投委会运行失败：{type(err).__name__}: {err}")}, 500)
+            return
+
+        if path == "/api/lab/overfit":
+            try:
+                force_flag = bool(body.get("force_run", False))
+                overfit_res = run_lab_overfit_request(
+                    force_run=force_flag,
+                    runtime_config_path=srv.runtime_config_path,
+                    h19_watchlist_path=srv.h19_watchlist_path,
+                )
+                self._send_json({"ok": True, "overfit": overfit_res}, 200)
+            except Exception as err:  # noqa: BLE001
+                self._send_json({"ok": False, "error": sanitize_text(f"抗过拟合审计计算失败：{type(err).__name__}: {err}")}, 500)
             return
 
         # /api/refresh-radar: 100% 只读刷新实盘持仓风控雷达（零下单、零 DeepSeek 费用）

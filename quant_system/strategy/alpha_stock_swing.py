@@ -36,6 +36,18 @@ ALPHA_STOCK_UNIVERSE: tuple[str, ...] = (
 )
 ALPHA_BENCHMARK_SYMBOL: str = "QQQ"
 
+# 经高原扰动收敛的 8 大正交核心参数（其余字段为结构保护常数）
+CORE_PLATEAU_PARAMETERS: tuple[tuple[str, str, str], ...] = (
+    ("hard_stop_max_pct", "ATR 硬止损上限", "ATR Hard-Stop Cap"),
+    ("trail_activate_gain", "移动止盈激活门槛", "Trailing TP Activation"),
+    ("trail_atr_mult", "吊灯ATR追踪倍数", "Chandelier ATR Mult"),
+    ("score_power", "龙头配权幂次", "Leader Score Power"),
+    ("cautious_target_weight", "震荡市单槽目标权重", "Cautious Slot Weight"),
+    ("vix_backwardation_mult", "VIX 倒挂降仓系数", "VIX Backw. De-Risk Mult"),
+    ("rotate_min_score_gap", "强弱轮动最低分差", "Rotation Min Score Gap"),
+    ("min_hold_days_for_rotate", "轮动最小持有天数", "Rotation Min Hold Days"),
+)
+
 
 @dataclass(frozen=True)
 class AlphaParams:
@@ -60,10 +72,11 @@ class AlphaParams:
     exhaustion_rsi5: float = 84.0
     exhaustion_pullback: float = 0.03
     bear_dip_take_profit: float = 0.065
-    rotate_min_score_gap: float = 20.0
+    # 经高原扫描收敛：持仓至少 1 个完整交易周 (5D) 且分差 >= 24 才轮动换仓，消除频繁换手洼地
+    rotate_min_score_gap: float = 24.0
     rotate_rank_cutoff: int = 8
     rotate_rank_pct: float = 0.40
-    min_hold_days_for_rotate: int = 3
+    min_hold_days_for_rotate: int = 5
     # V3 升级参数
     sizing_mode: str = "score_pow"  # "score_pow" | "norm_invvol"
     score_power: float = 2.0

@@ -17,7 +17,7 @@ import sys
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from pathlib import Path
-from typing import Sequence
+from typing import Mapping, Sequence
 
 import numpy as np
 import pandas as pd
@@ -440,18 +440,30 @@ def simulate_alpha_backtest(
     exp_feature_bank: dict | None = None,
     precomputed_arrays: dict[str, dict] | None = None,
     exp_signal_cache: dict | None = None,
+    monthly_universe_by_ym: Mapping[str, Sequence[str]] | None = None,
 ) -> dict:
-    """严格 t 日收盘决策 -> t+1 日开盘按 cost_bps 单边滑点成交的零未来函数日线仿真（支持 1.35× 顺风融资、自动降杠杆与 V4.5 实验自进化引擎）。"""
+    """严格 t 日收盘决策 -> t+1 日开盘按 cost_bps 单边滑点成交的零未来函数日线仿真（支持月度无后视镜动态选池、1.35× 顺风融资与 V4.5 实验引擎）。"""
     qqq_bars = bars_by_sym[ALPHA_BENCHMARK_SYMBOL]
     all_dates = [b.timestamp.astimezone(ET).date() for b in qqq_bars]
     eval_start = next(i for i, d in enumerate(all_dates) if d >= start_date)
+
+    all_pool_syms = list(
+        dict.fromkeys([
+            *universe,
+            *(
+                sym
+                for seq in (monthly_universe_by_ym.values() if monthly_universe_by_ym else ())
+                for sym in seq
+            ),
+        ])
+    )
 
     fast_arrs: dict[str, dict] | None = None
     if not use_ml:
         if precomputed_arrays is not None:
             fast_arrs = precomputed_arrays
         else:
-            needed_syms = list(dict.fromkeys([ALPHA_BENCHMARK_SYMBOL, *universe]))
+            needed_syms = list(dict.fromkeys([ALPHA_BENCHMARK_SYMBOL, *all_pool_syms]))
             fast_arrs = {
                 sym: precompute_stock_arrays(bars_by_sym[sym])
                 for sym in needed_syms
@@ -684,9 +696,16 @@ def simulate_alpha_backtest(
                 reg_state=regime.state,
             )
 
+        active_universe = (
+            tuple(monthly_universe_by_ym.get(day.strftime("%Y-%m"), universe))
+            if monthly_universe_by_ym is not None
+            else tuple(universe)
+        )
+        eval_syms = tuple(dict.fromkeys([*active_universe, *positions.keys()]))
+
         snapshots = {}
-        for sym in universe:
-            b_i = bar_idx_by_sym[sym].get(day)
+        for sym in eval_syms:
+            b_i = bar_idx_by_sym[sym].get(day) if sym in bar_idx_by_sym else None
             if b_i is None or b_i < 52:
                 continue
             if fast_arrs is not None and sym in fast_arrs:
@@ -742,7 +761,12 @@ def simulate_alpha_backtest(
             eff_snapshots = exp_step["adjusted_snapshots"]
 
         active_cool = {s for s, until in stopped_cooldown.items() if d_idx <= until}
-        ranked_all = sorted(eff_snapshots.values(), key=lambda x: (-x.score, x.symbol))
+        cand_pool_snaps = (
+            {s: eff_snapshots[s] for s in active_universe if s in eff_snapshots}
+            if monthly_universe_by_ym is not None
+            else eff_snapshots
+        )
+        ranked_all = sorted(cand_pool_snaps.values(), key=lambda x: (-x.score, x.symbol))
         rank_of = {item.symbol: i + 1 for i, item in enumerate(ranked_all)}
         rot_cutoff = (
             max(params.rotate_rank_cutoff, int(round(len(ranked_all) * params.rotate_rank_pct)))
@@ -750,7 +774,10 @@ def simulate_alpha_backtest(
             else params.rotate_rank_cutoff
         )
         cands = rank_alpha_candidates(
-            eff_snapshots, held_symbols=set(positions), stopped_out=active_cool, llm_lights={s: "green" for s in universe}
+            cand_pool_snaps,
+            held_symbols=set(positions),
+            stopped_out=active_cool,
+            llm_lights={s: "green" for s in active_universe},
         )
         if not pending_sells and regime.state != "BEAR_CRASH" and regime.max_positions > 0 and len(positions) >= regime.max_positions and cands:
             top_c = cands[0]
@@ -822,6 +849,17 @@ def simulate_alpha_backtest(
                     pending_buys.append((c.symbol, c.entry_mode, round(regime.target_weight * target_mult, 4)))
 
     nav_arr = np.asarray(nav_list, dtype=float)
+    d_rets = (nav_arr[1:] / nav_arr[:-1] - 1.0) if len(nav_arr) > 2 else np.asarray([], dtype=float)
+    n_obs_ret = int(len(d_rets))
+    if n_obs_ret > 3 and float(np.std(d_rets, ddof=1)) > 1e-12:
+        mu_r = float(np.mean(d_rets))
+        sd_r = float(np.std(d_rets, ddof=1))
+        z_r = (d_rets - mu_r) / sd_r
+        ret_skew = float(np.mean(z_r ** 3))
+        ret_kurt = float(np.mean(z_r ** 4))
+    else:
+        ret_skew = 0.0
+        ret_kurt = 3.0
     wins = [x for x in trade_pnls if x > 0]
     losses = [x for x in trade_pnls if x <= 0]
     last_di = len(all_dates) - 1
@@ -838,6 +876,11 @@ def simulate_alpha_backtest(
     )
     return {
         "stats": _calc_stats(nav_arr),
+        "daily_returns_summary": {
+            "n_obs": n_obs_ret,
+            "skewness": round(ret_skew, 4),
+            "kurtosis": round(ret_kurt, 4),
+        },
         "final_usd": round(float(nav_arr[-1] * INITIAL_CAPITAL), 2),
         "yearly": _yearly_returns(eval_dates, nav_arr),
         "n_trades": len(trade_pnls),

@@ -616,6 +616,7 @@ class UserRuntimeConfig:
     paper_capital_usd: float = 10_000.0
     crypto_universe: tuple[str, ...] = field(default_factory=lambda: DEFAULT_CRYPTO_UNIVERSE)
     us_custom_universe: tuple[str, ...] = ()
+    dynamic_universe_enabled: bool = True
     strategy_overrides: dict[str, Any] = field(default_factory=dict)
     risk_overrides: dict[str, Any] = field(default_factory=dict)
 
@@ -725,6 +726,7 @@ class UserRuntimeConfig:
 
         self.crypto_universe = _clean_universe(self.crypto_universe, fallback=DEFAULT_CRYPTO_UNIVERSE, strip_dash=True)
         self.us_custom_universe = _clean_universe(self.us_custom_universe, fallback=(), strip_dash=False)
+        self.dynamic_universe_enabled = bool(self.dynamic_universe_enabled)
         self.strategy_overrides = _sanitize_override_dict(self.strategy_overrides, "strategy")
         if (
             "hard_stop_min_pct" in self.strategy_overrides
@@ -814,6 +816,7 @@ class UserRuntimeConfig:
             "paper_capital_usd": self.paper_capital_usd,
             "crypto_universe": list(self.crypto_universe),
             "us_custom_universe": list(self.us_custom_universe),
+            "dynamic_universe_enabled": self.dynamic_universe_enabled,
             "strategy_overrides": dict(self.strategy_overrides),
             "risk_overrides": dict(self.risk_overrides),
             "webhook_enabled": self.webhook_enabled,
@@ -873,6 +876,7 @@ class UserRuntimeConfig:
             paper_capital_usd=raw.get("paper_capital_usd", 10_000.0),
             crypto_universe=raw.get("crypto_universe", DEFAULT_CRYPTO_UNIVERSE),
             us_custom_universe=raw.get("us_custom_universe", ()),
+            dynamic_universe_enabled=bool(raw.get("dynamic_universe_enabled", True)),
             strategy_overrides=raw.get("strategy_overrides", {}),
             risk_overrides=raw.get("risk_overrides", {}),
             webhook_enabled=bool(raw.get("webhook_enabled", False)),
@@ -994,8 +998,18 @@ def apply_developer_overrides_to_settings(cfg, rt_cfg: UserRuntimeConfig):
             updates["paper_max_gross_leverage"] = lev
             updates["paper_calm_bull_margin_enabled"] = lev > 1.0 + 1e-6
 
-    if rt_cfg.market_track == "us_equity" and rt_cfg.us_custom_universe:
-        if cfg.strategy_mode in {"alpha_stock_swing", "core_index", "intraday"}:
+    if rt_cfg.market_track == "us_equity" and cfg.strategy_mode in {"alpha_stock_swing", "core_index", "intraday"}:
+        if rt_cfg.us_custom_universe:
             updates["universe"] = tuple(rt_cfg.us_custom_universe)
+        elif cfg.strategy_mode == "alpha_stock_swing" and getattr(rt_cfg, "dynamic_universe_enabled", True):
+            try:
+                from quant_system.strategy.dynamic_universe import resolve_active_dynamic_universe
+
+                dyn = resolve_active_dynamic_universe()
+                eff_uni = tuple(dyn.get("effective_universe") or ())
+                if eff_uni:
+                    updates["universe"] = eff_uni
+            except Exception:  # noqa: BLE001
+                pass
 
     return replace(cfg, **updates)

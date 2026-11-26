@@ -110,8 +110,9 @@ def execute_alpha_swing_intents(
 
     spec = STRATEGY_REGISTRY.get(s.strategy_mode)
     history_days = spec.history_days if spec and spec.history_days > 0 else 760
-    bench_sym = "BTCUSDT" if any(is_crypto_symbol(sym) for sym in s.universe) else ALPHA_BENCHMARK_SYMBOL
-    all_syms = list(dict.fromkeys((*s.universe, bench_sym)))
+    eval_universe = tuple(dict.fromkeys([*s.universe, *(sym for sym, p in positions.items() if p.quantity > 1e-6)]))
+    bench_sym = "BTCUSDT" if any(is_crypto_symbol(sym) for sym in eval_universe) else ALPHA_BENCHMARK_SYMBOL
+    all_syms = list(dict.fromkeys((*eval_universe, bench_sym)))
     bars_map = runner._load_daily_bars_cached(all_syms, now, today_et, history_days)
 
     # V2.1 波动率与期权期限结构风控盾牌
@@ -165,7 +166,7 @@ def execute_alpha_swing_intents(
     day_meta: dict[str, dict] = dict(state.get("intraday") or {})
     if state.get("day") != today_et:
         day_meta = {}
-    for sym in s.universe:
+    for sym in eval_universe:
         q = quotes.get(sym)
         if q is None or q.mid <= 0:
             continue
@@ -260,7 +261,7 @@ def execute_alpha_swing_intents(
 
     snapshots = {}
     ml_meta_by_sym: dict[str, tuple[float, float]] = {}
-    for sym in s.universe:
+    for sym in eval_universe:
         q = quotes.get(sym)
         live_px = q.mid if (q and q.mid > 0) else None
         intra_open = (day_meta.get(sym) or {}).get("open")
@@ -320,8 +321,10 @@ def execute_alpha_swing_intents(
         else:
             meta["high_water_mark"] = max(float(meta.get("high_water_mark") or pos.avg_price), pos.avg_price, cur_px)
 
+    # 已持仓旧池标的不参与新开仓打分排队，但完整保留退出信号评估
+    cand_pool_snaps = {k: v for k, v in snapshots.items() if k in set(s.universe)}
     cands_prelim = rank_alpha_candidates(
-        snapshots, held_symbols=set(held) | open_buy, stopped_out=stopped_out, llm_lights=llm_lights
+        cand_pool_snaps, held_symbols=set(held) | open_buy, stopped_out=stopped_out, llm_lights=llm_lights
     )
     # V2.3 轻量级 1 分钟盘中微结构分析（仅聚焦持仓 + 前 5 候选，最多 8 只，失败绝不阻断主循环）
     micro_map: dict[str, IntradayMicrostructure] = {}

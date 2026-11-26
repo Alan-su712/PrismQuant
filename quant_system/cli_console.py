@@ -214,9 +214,19 @@ def build_settings_snapshot(
         "loopback_only": True,
         "csrf_protected": True,
     }
+    from quant_system.strategy.dynamic_universe import resolve_active_dynamic_universe
+
+    dyn_snap = resolve_active_dynamic_universe()
     return {
         "version": VERSION_DISPLAY,
         "config": cfg.to_dict(),
+        "dynamic_universe": {
+            "enabled": bool(getattr(cfg, "dynamic_universe_enabled", True)),
+            "month_key": dyn_snap.get("month_key", ""),
+            "selected_symbols": list(dyn_snap.get("selected_symbols") or []),
+            "sector_counts": dict(dyn_snap.get("sector_counts") or {}),
+            "source": dyn_snap.get("source", ""),
+        },
         "resolved_llm_base_url": cfg.resolved_llm_base_url(),
         "resolved_llm_model": cfg.resolved_llm_model(),
         "llm_presets": llm_presets_out,
@@ -281,6 +291,7 @@ def apply_settings_update(
         "paper_capital_usd",
         "crypto_universe",
         "us_custom_universe",
+        "dynamic_universe_enabled",
         "strategy_overrides",
         "risk_overrides",
         "webhook_enabled",
@@ -811,7 +822,7 @@ class QuantDeveloperConsole:
             ],
             [
                 self._t("Research & Safety", "回测与安全"),
-                "lab status|stress|gex|debate|rmt | backtest [h35|..] | validate | evolve | health | kill | resume",
+                "lab status|stress|gex|debate|rmt|overfit [--run] | universe dynamic on|off|status | backtest | validate | evolve | kill | resume",
             ],
             [
                 self._t("Venues & AI 2026", "渠道与模型"),
@@ -1516,6 +1527,55 @@ class QuantDeveloperConsole:
             self.out_panel(self._t("RMT Eigenvalue Denoising & SPD Fisher-Rao Changepoint", "RMT 随机矩阵去噪与黎曼 Fisher-Rao 测地突变"), lines)
             return 0
 
+        if sub == "overfit":
+            from quant_system.experimental.lab_service import run_lab_overfit_request
+
+            force_run = "--run" in rest
+            res = run_lab_overfit_request(
+                force_run=force_run,
+                runtime_config_path=self.config_path,
+                h19_watchlist_path=h19_p,
+            )
+            if as_json:
+                self.out(json.dumps(res, ensure_ascii=False, indent=2))
+                return 0
+            comp = res["comparison"]
+            fx = comp["hindsight_fixed_20"]
+            dy = comp["causal_dynamic_top20"]
+            qqq = comp["qqq_benchmark"]
+            dsr = res["deflated_sharpe"]
+            sm = res["summary"]
+            hc = res["haircut"]
+            du = res.get("dynamic_universe") or {}
+            lines = [
+                f"{self._t('Audit Window', '审计样本区间')} : {res['window']} ({res['data_source']})",
+                f"{self._t('Fixed-20 (Hindsight)', '后视镜固定 20 股')}: CAGR={fx['cagr_pct']:+.2f}% · Sharpe={fx['sharpe']:.3f} · MDD={fx['mdd_pct']:.2f}%",
+                f"{self._t('Dynamic-20 (Causal)', '无后视镜动态 20 股')} : CAGR={dy['cagr_pct']:+.2f}% · Sharpe={dy['sharpe']:.3f} · MDD={dy['mdd_pct']:.2f}%",
+                f"{self._t('QQQ Benchmark', 'QQQ 同期基准')}       : CAGR={qqq['cagr_pct']:+.2f}% · Sharpe={qqq['sharpe']:.3f} · MDD={qqq['mdd_pct']:.2f}%",
+                f"{self._t('Survivorship Haircut', '幸存者水分差')} : CAGR {hc['cagr_haircut_pct']:+.2f}% · Sharpe {hc['sharpe_haircut']:+.3f} (Retained {hc['sharpe_retention_pct']:.1f}%)",
+                f"{self._t('Deflated Sharpe DSR', 'DSR 去水分显著率')}  : {dsr['dsr_pct']:.1f}% (z={dsr['z_score']:+.2f}, SR0={dsr['expected_max_null_sharpe']:.2f}, N={dsr['n_trials']}, {dsr['verdict']})",
+                f"{self._t('Occam / Dynamic Pool', '奥卡姆自由度/动态池')}: {sm['occam_active_dof']}/{sm['occam_total_fields']} DOF · Avg Plateau={sm['avg_plateau_score']:.1f}% · Dynamic={du.get('month_key', '-')} ({'ON' if du.get('enabled') else 'OFF'})",
+            ]
+            self.out_panel(self._t("Anti-Overfitting Audit (Zero-Hindsight Dynamic Pool + ±20% Plateau + DSR)", "抗过拟合统计审计（无后视镜动态选池 + ±20% 参数高原 + DSR）"), lines)
+            plat_rows = []
+            for p in res.get("parameter_plateaus") or []:
+                lbl = p["label_en"] if self.lang == "en" else p["label_zh"]
+                sh_str = " / ".join(f"{pt['sharpe']:.2f}" for pt in (p.get("points") or []))
+                plat_rows.append([
+                    p["param"],
+                    lbl,
+                    str(p["base_value"]),
+                    f"{p['plateau_score']:.1f}%",
+                    p["status"],
+                    sh_str,
+                ])
+            self.out_table(
+                self._t("±20% Parameter Plateau Perturbation Matrix (-20% / -10% / 0% / +10% / +20%)", "核心参数 ±20% 邻域高原扰动矩阵 (-20% / -10% / 0% / +10% / +20%)"),
+                [self._t("Param", "参数键"), self._t("Label", "中文说明"), self._t("Base", "基准值"), self._t("Plateau", "高原分"), self._t("Status", "评级"), self._t("Sharpe (-20%..+20%)", "各档夏普 (-20%..+20%)")],
+                plat_rows,
+            )
+            return 0
+
         overview = build_lab_overview(
             runtime_config_path=self.config_path,
             secrets_path=self.secrets_path,
@@ -1532,14 +1592,18 @@ class QuantDeveloperConsole:
         gx_r = overview["gex"]
         rm_r = overview["rmt"]
         db_r = overview["debate"]
+        ov_r = overview["overfit"]
+        ov_dsr = ov_r["deflated_sharpe"]
+        ov_sm = ov_r["summary"]
         rows = [
             ["black_swan", "ON" if fl["exp_black_swan_enabled"] else "OFF", f"Lehman CVaR99 {st_r['cvar_99_pct']:+.2f}% (Stop saves +{st_r['stop_saved_tail_pct']:.2f}%)"],
             ["gex_rnd", "ON" if fl["exp_gex_rnd_enabled"] else "OFF", f"{gx_r['symbol']} NetGEX ${gx_r['total_net_gex_m']:+.1f}M · Flip ${gx_r['zero_gamma_flip']:.1f} · Tail10% {gx_r['rnd']['left_tail_10pct_prob']:.1f}%"],
             ["ic_debate", "ON" if fl["exp_ic_debate_enabled"] else "OFF", f"{db_r['symbol']} {db_r['verdict']} ({db_r['position_scale']:.2f}x) · Entropy {db_r['disagreement_entropy']:.2f}"],
             ["rmt_fisher_rao", "ON" if fl["exp_rmt_fisher_rao_enabled"] else "OFF", f"d_FR={rm_r['fisher_rao_distance']:.3f} ({rm_r['regime']}) · AR={rm_r['absorption_ratio'] * 100:.1f}%"],
+            ["overfit_audit", "ON" if fl.get("dynamic_universe_enabled", True) else "OFF", f"Dyn20 Sharpe {ov_r['comparison']['causal_dynamic_top20']['sharpe']:.2f} · DSR {ov_dsr['dsr_pct']:.1f}% · Plateau {ov_sm['avg_plateau_score']:.1f}%"],
         ]
         self.out_table(
-            self._t("Lab Overview (Beta — Use With Caution · `lab stress|gex|debate|rmt|enable|disable`)", "实验室全景（Beta 测试阶段，请谨慎使用 · `lab stress|gex|debate|rmt|enable|disable`）"),
+            self._t("Lab Overview (Beta — Use With Caution · `lab stress|gex|debate|rmt|overfit|enable|disable`)", "实验室全景（Beta 测试阶段，请谨慎使用 · `lab stress|gex|debate|rmt|overfit|enable|disable`）"),
             [self._t("Module", "实验引擎"), self._t("Switch", "开关"), self._t("Live Telemetry Snapshot", "实时快照摘要")],
             rows,
         )
@@ -1865,18 +1929,59 @@ class QuantDeveloperConsole:
         return 1
 
     def _cmd_universe(self, args: list[str], as_json: bool) -> int:
+        from quant_system.strategy.dynamic_universe import resolve_active_dynamic_universe
+
         cfg = load_runtime_config(self.config_path)
         is_crypto = cfg.market_track == "crypto_spot"
         sub = args[0].lower() if args else "list"
-        cur_list = list(cfg.crypto_universe) if is_crypto else (list(cfg.us_custom_universe) or list(ALPHA_STOCK_UNIVERSE))
+        h19_p = self._explicit_h19_path or H19_WATCHLIST_PATH
+        dyn_enabled = bool(getattr(cfg, "dynamic_universe_enabled", True))
+
+        if sub == "dynamic":
+            action = args[1].lower() if len(args) >= 2 else "status"
+            if action in {"on", "off"}:
+                turn_on = action == "on"
+                snap = apply_settings_update({"config": {"dynamic_universe_enabled": turn_on}}, config_path=self.config_path, secrets_path=self.secrets_path)
+                dyn_info = resolve_active_dynamic_universe(h19_watchlist_path=h19_p)
+                if as_json:
+                    self.out(json.dumps({"ok": True, "dynamic_universe_enabled": turn_on, "dynamic": dyn_info, "config": snap["config"]}, ensure_ascii=False, indent=2))
+                    return 0
+                st_s = self._t("ENABLED (Zero-Hindsight Rolling Top-20)", "已开启（无后视镜月度滚动 Top-20）") if turn_on else self._t("DISABLED (Fixed 20-Stock Pool)", "已关闭（回退固定 20 股池）")
+                self.out(f"✓ Dynamic Universe -> {st_s}", style="green" if turn_on else "yellow")
+                return 0
+            dyn_info = resolve_active_dynamic_universe(h19_watchlist_path=h19_p, force_refresh=(action == "refresh"))
+            if as_json:
+                self.out(json.dumps({"enabled": dyn_enabled, **dyn_info}, ensure_ascii=False, indent=2))
+                return 0
+            lines = [
+                f"{self._t('Status / Month', '开关状态/月份')}: {'ON' if dyn_enabled else 'OFF'} · {dyn_info.get('month_key')} ({dyn_info.get('source')})",
+                f"{self._t('Selection Rule', '因果选池公式')}: {dyn_info.get('selection_rule')}",
+                f"{self._t('Active Top-20', '当月滚动 Top-20')}: {', '.join(dyn_info.get('selected_symbols') or [])}",
+            ]
+            self.out_panel(self._t("Zero-Hindsight Monthly Dynamic Rolling Universe", "无后视镜月度动态滚动选池状态"), lines)
+            return 0
+
+        if is_crypto:
+            cur_list = list(cfg.crypto_universe)
+            pool_tag = cfg.market_track
+        elif cfg.us_custom_universe:
+            cur_list = list(cfg.us_custom_universe)
+            pool_tag = "us_custom"
+        elif dyn_enabled and cfg.strategy_mode == "alpha_stock_swing":
+            dyn_info = resolve_active_dynamic_universe(h19_watchlist_path=h19_p)
+            cur_list = list(dyn_info.get("selected_symbols") or ALPHA_STOCK_UNIVERSE)
+            pool_tag = f"dynamic_rolling/{dyn_info.get('month_key', '')}"
+        else:
+            cur_list = list(ALPHA_STOCK_UNIVERSE)
+            pool_tag = cfg.market_track
 
         if sub == "list":
             if as_json:
-                self.out(json.dumps({"track": cfg.market_track, "symbols": cur_list}, ensure_ascii=False, indent=2))
+                self.out(json.dumps({"track": cfg.market_track, "pool_mode": pool_tag, "dynamic_universe_enabled": dyn_enabled, "symbols": cur_list}, ensure_ascii=False, indent=2))
                 return 0
             rows = [[str(i), sym] if self.lang == "en" else [sym, cn_name(sym) or "-"] for i, sym in enumerate(cur_list, 1)]
             cols = ["#", "Symbol"] if self.lang == "en" else [self._t("Symbol", "代码"), self._t("Name", "中文名")]
-            self.out_table(self._t(f"Active Track Universe ({cfg.market_track}, n={len(rows)})", f"当前激活轨道标的池 ({cfg.market_track}, 共 {len(rows)} 只)"), cols, rows)
+            self.out_table(self._t(f"Active Track Universe ({pool_tag}, n={len(rows)})", f"当前激活轨道标的池 ({pool_tag}, 共 {len(rows)} 只)"), cols, rows)
             return 0
 
         if sub in {"add", "rm", "remove"} and len(args) >= 2:
@@ -1905,7 +2010,7 @@ class QuantDeveloperConsole:
             self.out(self._t("✓ Universe restored to strategy defaults.", "✓ 标的池已恢复默认配置。"), style="green")
             return 0
 
-        self.out(self._t("Usage: `universe list` | `universe add <SYM...>` | `universe rm <SYM...>` | `universe reset`", "用法：`universe list` | `universe add <SYM...>` | `universe rm <SYM...>` | `universe reset`"))
+        self.out(self._t("Usage: `universe list` | `universe dynamic on|off|status|refresh` | `universe add <SYM...>` | `universe rm <SYM...>` | `universe reset`", "用法：`universe list` | `universe dynamic on|off|status|refresh` | `universe add <SYM...>` | `universe rm <SYM...>` | `universe reset`"))
         return 1
 
     def _cmd_venue(self, args: list[str], as_json: bool) -> int:
@@ -2466,6 +2571,7 @@ class QuantDeveloperConsole:
                 "gex": {"SPY": None, "QQQ": None, "NVDA": None, "AVGO": None, "MU": None, "--json": None},
                 "debate": {"NVDA": None, "SPY": None, "QQQ": None, "MU": None, "--llm": None, "--json": None},
                 "rmt": {"--json": None},
+                "overfit": {"--run": None, "--json": None},
                 "enable": {"black_swan": None, "gex": None, "debate": None, "rmt": None, "all": None},
                 "disable": {"black_swan": None, "gex": None, "debate": None, "rmt": None, "all": None},
             },
@@ -2475,7 +2581,7 @@ class QuantDeveloperConsole:
             "logs": {"--type": {"loop": None, "order": None, "fill": None, "llm": None, "signal": None, "error": None}},
             "strategy": {"list": None, "info": strat_map, "use": strat_map},
             "params": {"show": {"llm": None, "strategy": None, "risk": None}, "diff": {"--json": None}, "set": param_map, "reset": param_map},
-            "universe": {"list": None, "add": None, "rm": None, "reset": None},
+            "universe": {"list": None, "add": None, "rm": None, "reset": None, "dynamic": {"on": None, "off": None, "status": None, "refresh": None}},
             "venue": {"list": None, "use": venue_map, "test": venue_map, "guide": venue_map},
             "llm": {"list": None, "use": llm_map, "model": model_map, "models": None, "temp": None, "on": None, "off": None, "test": None, "guide": llm_map},
             "secret": {"list": None, "set": sec_map, "del": sec_map},
