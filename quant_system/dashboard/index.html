@@ -2341,7 +2341,7 @@
         <h3>
           <span data-i18n="card_lab_title">实验室</span>
           <span class="ver-tag">BETA</span>
-          <span class="card-head-sub" data-i18n="card_lab_sub">Beta 测试阶段技术功能，请谨慎使用 · 黑天鹅压力沙盒 · 期权 GEX 与左尾密度 · 红蓝对抗投委会 · RMT 黎曼测地突变</span>
+          <span class="card-head-sub" data-i18n="card_lab_sub">测试阶段前沿实验功能，请谨慎使用 · 黑天鹅压力沙盒 · 期权 GEX 与左尾密度 · 红蓝对抗投委会 · RMT 黎曼测地突变</span>
         </h3>
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
           <div class="seg" id="labViewTabs">
@@ -3179,12 +3179,11 @@
 
           <!-- 10. 实验室 (Beta Feature Switches) -->
           <div id="pane-lab" class="drawer-pane">
-            <h2 class="sstage-title" data-i18n="lab_pane_title">实验室</h2>
-            <p class="sstage-sub" data-i18n="lab_pane_sub">此处为实验室正处于 Beta 测试阶段的技术功能，请谨慎使用（仅建议用于研究与模拟盘验证，严守零未来函数与实盘 $100 硬门禁）。</p>
+            <h2 class="sstage-title" style="display:flex;align-items:center;gap:8px"><span data-i18n="lab_pane_title">实验室</span><span class="ver-tag">BETA</span></h2>
+            <p class="sstage-sub" data-i18n="lab_pane_sub">此处为尚处于测试阶段的前沿实验性功能，请谨慎使用（仅建议用于研究与模拟盘验证）。</p>
 
             <div class="sgroup-title">
               <span data-i18n="lab_grp_switches">前沿技术模块开关（切换即自动保存）</span>
-              <span class="ver-tag">BETA</span>
             </div>
             <div class="sgroup-card">
               <div class="srow">
@@ -5728,7 +5727,7 @@ const I18N = {
     btn_apply_json: '校验并热应用 JSON', btn_fmt_json: '格式化', btn_copy_json: '复制 JSON',
     nav_lab: '实验室',
     card_lab_title: '实验室',
-    card_lab_sub: 'Beta 测试阶段技术功能，请谨慎使用 · 黑天鹅压力沙盒 · 期权 GEX 与左尾密度 · 红蓝对抗投委会 · RMT 黎曼测地突变',
+    card_lab_sub: '测试阶段前沿实验功能，请谨慎使用 · 黑天鹅压力沙盒 · 期权 GEX 与左尾密度 · 红蓝对抗投委会 · RMT 黎曼测地突变',
     lab_tab_stress: '黑天鹅压力沙盒',
     lab_tab_gex: '期权 GEX 与左尾密度',
     lab_tab_debate: '红蓝对抗投委会',
@@ -5746,7 +5745,7 @@ const I18N = {
     lab_loading_debate: '正在召集多头研究员、做空审计员与首席风控官进行对抗思辨…',
     lab_loading_rmt: '正在计算 Marchenko-Pastur 随机矩阵特征值谱与黎曼流形测地距离…',
     lab_pane_title: '实验室',
-    lab_pane_sub: '此处为实验室正处于 Beta 测试阶段的技术功能，请谨慎使用（仅建议用于研究与模拟盘验证，严守零未来函数与实盘 $100 硬门禁）。',
+    lab_pane_sub: '此处为尚处于测试阶段的前沿实验性功能，请谨慎使用（仅建议用于研究与模拟盘验证）。',
     lab_grp_switches: '前沿技术模块开关（切换即自动保存）',
     lbl_exp_bs: '黑天鹅反事实压力沙盒',
     desc_exp_bs: '基于 Merton 跳扩散与平稳分块自助法，模拟 2008 雷曼、2020 熔断等极端危机下硬止损对尾部回撤的保护幅度。',
@@ -5884,7 +5883,7 @@ const I18N = {
     btn_apply_json: 'Validate & Apply JSON', btn_fmt_json: 'Format', btn_copy_json: 'Copy JSON',
     nav_lab: 'Lab',
     card_lab_title: 'Lab',
-    card_lab_sub: 'Beta-stage experimental features — use with caution · Black-Swan Sandbox · Dealer GEX & RND · Adversarial IC · RMT Fisher-Rao',
+    card_lab_sub: 'Experimental features in testing — use with caution · Black-Swan Sandbox · Dealer GEX & RND · Adversarial IC · RMT Fisher-Rao',
     lab_tab_stress: 'Black-Swan Sandbox',
     lab_tab_gex: 'Dealer GEX & RND',
     lab_tab_debate: 'Adversarial IC',
@@ -5902,7 +5901,7 @@ const I18N = {
     lab_loading_debate: 'Convening Bull Researcher, Bear Short-Seller, and CRO...',
     lab_loading_rmt: 'Computing Marchenko-Pastur RMT spectrum and SPD Fisher-Rao geodesic...',
     lab_pane_title: 'Lab',
-    lab_pane_sub: 'Beta-stage technical features under active testing — use with caution (recommended for research and paper validation only; strictly enforces zero lookahead bias and the $100 live risk gate).',
+    lab_pane_sub: 'Experimental features currently in beta testing — use with caution (recommended for research and paper validation only).',
     lab_grp_switches: 'Experimental Module Toggles (Auto-Saved)',
     lbl_exp_bs: 'Black-Swan Counterfactual Crisis Sandbox',
     desc_exp_bs: 'Merton Jump-Diffusion + Stationary Block Bootstrap simulating hard-stop tail protection across 2008 Lehman, 2020 COVID, and flash-crash regimes.',
