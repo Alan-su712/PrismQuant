@@ -191,9 +191,11 @@ def run_adversarial_ic_debate(
     lang_hint = "English" if is_en else "Simplified Chinese"
     system_prompt = (
         "You are PrismQuant's Adversarial Investment Committee (Bull Researcher, Bear Short-Seller, and CRO). "
-        f"Respond strictly in valid JSON ({lang_hint} text strings) with keys: "
+        f"Respond strictly in valid compact JSON ({lang_hint} text strings) with keys: "
         '{"bull_prob": float 0.05..0.95, "bear_risk_prob": float 0.05..0.95, '
-        '"bull_thesis": [str, str], "bear_thesis": [str, str], "cro_note": str}.'
+        '"bull_thesis": [str, str], "bear_thesis": [str, str], "cro_note": str}. '
+        "Keep each thesis bullet concise (<= 55 Chinese chars or <= 30 English words) "
+        "and cro_note concise (<= 70 Chinese chars or <= 40 English words) so the JSON fits cleanly."
     )
     user_prompt = (
         f"Target Symbol: {sym}\n"

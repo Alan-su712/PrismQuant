@@ -292,7 +292,8 @@ def run_lab_debate_request(
         client = UnifiedLLMClient(rt_cfg, secrets_path=secrets_path)
 
         def _live_complete(sys_p: str, usr_p: str) -> dict[str, Any]:
-            out = client.complete_json(sys_p, usr_p, max_tokens=min(900, rt_cfg.llm_max_tokens))
+            budget_tokens = max(2400, min(4096, int(rt_cfg.llm_max_tokens) * 2))
+            out = client.complete_json(sys_p, usr_p, max_tokens=budget_tokens)
             out["_provider_model"] = f"{rt_cfg.llm_provider}/{rt_cfg.resolved_llm_model()}"
             return out
 

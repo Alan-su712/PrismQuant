@@ -273,10 +273,10 @@ DEVELOPER_PARAM_SPECS: dict[str, dict[str, Any]] = {
         "group": "llm",
         "type": "int",
         "min": 128,
-        "max": 2048,
+        "max": 4096,
         "default": 1024,
         "label": "单次最大输出 Tokens",
-        "desc": "限制每次风险灯评估输出长度与单次预扣费用",
+        "desc": "限制每次风险灯评估输出长度与单次预扣费用（思考模型建议 ≥ 1024）",
     },
     "llm_refresh_minutes": {
         "group": "llm",
@@ -686,7 +686,7 @@ class UserRuntimeConfig:
         self.llm_temperature = round(min(1.0, max(0.0, temp if temp is not None else 0.1)), 3)
 
         mtok = finite_float(self.llm_max_tokens, default=1024)
-        self.llm_max_tokens = int(round(min(2048, max(128, mtok if mtok is not None else 1024))))
+        self.llm_max_tokens = int(round(min(4096, max(128, mtok if mtok is not None else 1024))))
 
         ref_m = finite_float(self.llm_refresh_minutes, default=30)
         self.llm_refresh_minutes = int(round(min(180, max(5, ref_m if ref_m is not None else 30))))

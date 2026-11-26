@@ -146,7 +146,7 @@ class UnifiedLLMClient(DeepSeekClient):
         return parsed
 
     def complete_json(self, system: str, prompt: str, *, max_tokens: int | None = None) -> dict:
-        eff = self.default_max_tokens if max_tokens is None else min(self.default_max_tokens, int(max_tokens))
+        eff = self.default_max_tokens if max_tokens is None else int(max_tokens)
         return super().complete_json(system, prompt, max_tokens=eff)
 
 
