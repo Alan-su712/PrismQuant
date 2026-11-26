@@ -359,13 +359,15 @@
       padding: 4px 10px;
       border-radius: var(--r-sm);
       cursor: pointer;
-      transition: background-color 0.14s ease, color 0.14s ease;
+      outline: none;
+      transition: background-color 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
     }
+    .seg button:focus, .seg button:focus-visible { outline: none; box-shadow: none; }
     .seg button:hover { color: var(--ink); }
     .seg button.active {
       background: var(--card-bg);
       color: var(--brand);
-      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.10);
     }
 
     .btn {
@@ -2008,18 +2010,31 @@
       gap: 7px;
       margin-bottom: 10px;
     }
-    /* V5 Experimental Frontier Lab Styles */
+    /* V5 Experimental Frontier Lab Styles (Unified Swiss Terminal Aesthetic) */
+    #frontierLabCard { overflow: visible; }
+    #frontierLabCard .card-head {
+      border-top-left-radius: var(--r-lg);
+      border-top-right-radius: var(--r-lg);
+    }
+    #labViewTabs button.active {
+      background: var(--card-bg);
+      color: var(--brand);
+      border: 0;
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.10);
+    }
+    .lab-subpane { display: none; padding: 14px 16px 16px; }
+    .lab-subpane.active { display: block; }
     .lab-toolbar {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
       gap: 10px;
-      padding: 10px 12px;
+      padding: 10px 14px;
       margin-bottom: 12px;
-      background: var(--subtle-bg);
+      background: var(--sub-bg);
       border: 1px solid var(--border);
-      border-radius: 12px;
+      border-radius: 10px;
     }
     .lab-toolbar-left, .lab-toolbar-right {
       display: flex;
@@ -2037,36 +2052,61 @@
       .lab-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     }
     .lab-kpi {
-      background: var(--subtle-bg);
+      background: var(--card-bg);
       border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 10px 12px;
+      border-top: 2.5px solid var(--border-strong);
+      border-radius: 10px;
+      padding: 11px 14px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 4px;
+      min-width: 0;
     }
+    .lab-kpi.accent-brand { border-top-color: var(--brand); }
+    .lab-kpi.accent-gain { border-top-color: var(--gain); }
+    .lab-kpi.accent-loss { border-top-color: var(--loss); }
+    .lab-kpi.accent-warn { border-top-color: var(--warn); }
     .lab-kpi-k {
       font-size: 11.5px;
+      font-weight: 600;
       color: var(--muted);
-      margin-bottom: 4px;
     }
     .lab-kpi-v {
       font-family: var(--font-num);
-      font-size: 17px;
+      font-size: 20px;
       font-weight: 700;
       color: var(--ink);
-      line-height: 1.25;
+      line-height: 1.2;
+      font-variant-numeric: tabular-nums;
     }
     .lab-kpi-sub {
-      font-size: 11px;
+      font-size: 11.2px;
       color: var(--muted);
-      margin-top: 3px;
+      font-variant-numeric: tabular-nums;
     }
     .lab-chart-wrap {
-      background: var(--subtle-bg);
+      background: var(--sub-bg);
       border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 12px 14px;
+      border-radius: 10px;
+      padding: 14px 16px 12px;
+      width: 100%;
     }
-    .lab-subpane { display: none; }
-    .lab-subpane.active { display: block; }
+    .lab-chart-foot {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px 16px;
+      margin-top: 10px;
+      padding-top: 8px;
+      border-top: 1px solid var(--divider);
+      font-size: 11.5px;
+      color: var(--ink-2);
+      font-variant-numeric: tabular-nums;
+    }
+    .lab-legend { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: center; }
+    .lab-legend > span { display: inline-flex; align-items: center; gap: 6px; }
     .debate-grid {
       display: grid;
       grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -2076,39 +2116,70 @@
       .debate-grid { grid-template-columns: 1fr; }
     }
     .debate-col {
-      background: var(--subtle-bg);
+      background: var(--card-bg);
       border: 1px solid var(--border);
       border-radius: 12px;
-      padding: 13px 14px;
+      overflow: hidden;
+      padding: 0;
       display: flex;
       flex-direction: column;
-      gap: 8px;
+      box-shadow: var(--shadow-card);
     }
-    .debate-col.bull { border-left: 3.5px solid var(--gain); }
-    .debate-col.bear { border-left: 3.5px solid var(--loss); }
-    .debate-col.cro  { border-left: 3.5px solid var(--brand); }
+    .debate-top-bar { height: 3px; width: 100%; flex-shrink: 0; }
+    .debate-col.bull .debate-top-bar { background: var(--gain); }
+    .debate-col.bear .debate-top-bar { background: var(--loss); }
+    .debate-col.cro  .debate-top-bar { background: var(--brand); }
     .debate-head {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
-      font-weight: 600;
+      padding: 10px 14px;
+      font-weight: 700;
       font-size: 13px;
+      border-bottom: 1px solid var(--divider);
+      background: var(--sub-bg);
+    }
+    .debate-col.bull .debate-head { background: var(--gain-bg); color: var(--ink); }
+    .debate-col.bear .debate-head { background: var(--loss-bg); color: var(--ink); }
+    .debate-col.cro  .debate-head { background: var(--brand-bg); color: var(--ink); }
+    .debate-body {
+      padding: 12px 14px 14px;
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .debate-prob-bar {
+      height: 5px;
+      border-radius: 999px;
+      background: var(--track);
+      overflow: hidden;
+    }
+    .debate-prob-fill { height: 100%; border-radius: 999px; transition: width 0.25s ease; }
+    .debate-ruling-box {
+      padding: 9px 11px;
+      border-radius: 8px;
+      background: var(--sub-bg);
+      border: 1px solid var(--border);
+      font-size: 12.2px;
+      line-height: 1.55;
+      color: var(--ink);
     }
     .debate-list {
       margin: 0;
       padding-left: 16px;
-      font-size: 12.5px;
-      line-height: 1.55;
+      font-size: 12.4px;
+      line-height: 1.6;
       color: var(--ink-2);
     }
-    .debate-list li + li { margin-top: 5px; }
+    .debate-list li + li { margin-top: 6px; }
     .entropy-track {
       height: 7px;
       border-radius: 999px;
-      background: var(--border);
+      background: var(--track);
       overflow: hidden;
-      margin-top: 4px;
+      margin-top: 5px;
     }
     .entropy-fill {
       height: 100%;
@@ -2117,7 +2188,7 @@
     }
     .lab-sym-input {
       width: 112px;
-      height: 33px;
+      height: 34px;
       padding: 0 10px;
       border-radius: 9px;
       border: 1px solid var(--border-strong);
@@ -2125,7 +2196,7 @@
       color: var(--ink);
       font-family: var(--font-code);
       font-size: 12.5px;
-      font-weight: 600;
+      font-weight: 700;
       text-transform: uppercase;
       outline: none;
     }
@@ -3115,39 +3186,39 @@
             </div>
             <div class="sgroup-card">
               <div class="srow">
-                <div class="srow-info">
-                  <div class="srow-title"><span data-i18n="lbl_exp_bs">黑天鹅反事实压力沙盒</span> <span class="ver-tag">$0 MONTE CARLO</span></div>
+                <div class="srow-left">
+                  <div class="srow-label"><span data-i18n="lbl_exp_bs">黑天鹅反事实压力沙盒</span> <span class="ver-tag">$0 MONTE CARLO</span></div>
                   <div class="srow-desc" data-i18n="desc_exp_bs">基于 Merton 跳扩散与平稳分块自助法，模拟 2008 雷曼、2020 熔断等极端危机下硬止损对尾部回撤的保护幅度。</div>
                 </div>
-                <div class="srow-ctrl">
-                  <label class="switch"><input id="cfgExpBlackSwan" type="checkbox" checked /><span class="switch-slider"></span></label>
+                <div class="srow-right">
+                  <label class="pq-switch"><input id="cfgExpBlackSwan" type="checkbox" checked /><span class="pq-slider"></span></label>
                 </div>
               </div>
               <div class="srow">
-                <div class="srow-info">
-                  <div class="srow-title"><span data-i18n="lbl_exp_gex">OPRA 期权做市商 GEX 磁吸墙与左尾密度</span> <span class="ver-tag">$0 OPRA RND</span></div>
+                <div class="srow-left">
+                  <div class="srow-label"><span data-i18n="lbl_exp_gex">OPRA 期权做市商 GEX 磁吸墙与左尾密度</span> <span class="ver-tag">$0 OPRA RND</span></div>
                   <div class="srow-desc" data-i18n="desc_exp_gex">从本地免费期权链反推 Zero-Gamma 翻转价、Call/Put 阻力支撑墙及 Breeden-Litzenberger 30天左尾崩盘概率。</div>
                 </div>
-                <div class="srow-ctrl">
-                  <label class="switch"><input id="cfgExpGexRnd" type="checkbox" checked /><span class="switch-slider"></span></label>
+                <div class="srow-right">
+                  <label class="pq-switch"><input id="cfgExpGexRnd" type="checkbox" checked /><span class="pq-slider"></span></label>
                 </div>
               </div>
               <div class="srow">
-                <div class="srow-info">
-                  <div class="srow-title"><span data-i18n="lbl_exp_debate">多智能体红蓝对抗投委会</span> <span class="ver-tag">BULL vs BEAR vs CRO</span></div>
+                <div class="srow-left">
+                  <div class="srow-label"><span data-i18n="lbl_exp_debate">多智能体红蓝对抗投委会</span> <span class="ver-tag">BULL vs BEAR vs CRO</span></div>
                   <div class="srow-desc" data-i18n="desc_exp_debate">多头研究员、做空审计员与首席风控官三方贝叶斯校准博弈，高分歧香农熵自动半仓或一票否决（默认关闭自动在线消耗，沙盒可随时手动触发）。</div>
                 </div>
-                <div class="srow-ctrl">
-                  <label class="switch"><input id="cfgExpIcDebate" type="checkbox" /><span class="switch-slider"></span></label>
+                <div class="srow-right">
+                  <label class="pq-switch"><input id="cfgExpIcDebate" type="checkbox" /><span class="pq-slider"></span></label>
                 </div>
               </div>
               <div class="srow">
-                <div class="srow-info">
-                  <div class="srow-title"><span data-i18n="lbl_exp_rmt">RMT 随机矩阵去噪与黎曼 Fisher-Rao 测地突变</span> <span class="ver-tag">SPD MANIFOLD</span></div>
+                <div class="srow-left">
+                  <div class="srow-label"><span data-i18n="lbl_exp_rmt">RMT 随机矩阵去噪与黎曼 Fisher-Rao 测地突变</span> <span class="ver-tag">SPD MANIFOLD</span></div>
                   <div class="srow-desc" data-i18n="desc_exp_rmt">Marchenko-Pastur 剥离相关矩阵噪声特征值，结合对称正定流形测地距离在波动率飙升前捕捉跨资产相关性崩塌。</div>
                 </div>
-                <div class="srow-ctrl">
-                  <label class="switch"><input id="cfgExpRmtFisher" type="checkbox" checked /><span class="switch-slider"></span></label>
+                <div class="srow-right">
+                  <label class="pq-switch"><input id="cfgExpRmtFisher" type="checkbox" checked /><span class="pq-slider"></span></label>
                 </div>
               </div>
             </div>
@@ -5887,7 +5958,10 @@ function setLanguage(lang, persist = false) {
   _lastEqSig = '';
   if (_pqSelectState['pqLang']) pqSelectSetValue('pqLang', _curLang, false);
   if (_lastData) renderDashboard(_lastData);
-  if (_labState.loaded) renderLabAll();
+  if (_labState.loaded) {
+    renderLabAll();
+    ensureLabDebateLanguage();
+  }
   if (_settingsSnap) populateSettingsDrawer(_settingsSnap, { syncLangFromCfg: false });
   if (persist) {
     postJsonApi('/api/settings', { config: { language: _curLang } }).catch(() => {});
@@ -7031,7 +7105,56 @@ const _labState = {
   gex: null,
   debate: null,
   rmt: null,
+  debateLangSyncing: false,
 };
+
+function _labChartWidth(chartEl) {
+  if (chartEl && chartEl.clientWidth > 320) return Math.max(560, chartEl.clientWidth - 34);
+  const card = document.getElementById('frontierLabCard');
+  if (card && card.clientWidth > 320) return Math.max(560, card.clientWidth - 68);
+  return 1080;
+}
+
+function _niceTicks(minV, maxV, count = 4) {
+  const span = Math.max(1e-6, maxV - minV);
+  const rough = span / Math.max(1, count);
+  const mag = Math.pow(10, Math.floor(Math.log10(rough)));
+  const residual = rough / mag;
+  const niceMult = residual <= 1.2 ? 1 : (residual <= 2.2 ? 2 : (residual <= 5.2 ? 5 : 10));
+  const step = niceMult * mag;
+  const lo = Math.floor(minV / step) * step;
+  const hi = Math.ceil(maxV / step) * step;
+  const ticks = [];
+  for (let v = lo; v <= hi + step * 1e-6; v += step) {
+    ticks.push(Number(v.toFixed(6)));
+  }
+  return { lo, hi, step, ticks };
+}
+
+function _labDebateNeedsLangSync(db) {
+  if (!db) return false;
+  if (db.engine_mode === 'llm_live_debate') return false;
+  const txt = `${(db.bull_thesis || []).join(' ')} ${(db.bear_thesis || []).join(' ')} ${db.cro_ruling || ''}`;
+  const hasCjk = /[\u4e00-\u9fff]/.test(txt);
+  if (_curLang === 'en' && hasCjk) return true;
+  if (_curLang !== 'en' && !hasCjk) return true;
+  return false;
+}
+
+async function ensureLabDebateLanguage() {
+  if (_labState.debateLangSyncing || !_labDebateNeedsLangSync(_labState.debate)) return;
+  _labState.debateLangSyncing = true;
+  try {
+    const sym = (_labState.debate && _labState.debate.symbol) || 'NVDA';
+    const { res, data } = await postJsonApi('/api/lab/debate', { symbol: sym, mode: 'heuristic', lang: _curLang });
+    if (res.ok && data && data.debate) {
+      _labState.debate = data.debate;
+      renderLabDebate(data.debate);
+    }
+  } catch (_) {} finally {
+    _labState.debateLangSyncing = false;
+  }
+}
 
 function switchLabTab(tab) {
   _labState.activeTab = tab;
@@ -7043,7 +7166,9 @@ function switchLabTab(tab) {
     const el = document.getElementById(id);
     if (el) el.classList.toggle('active', k === tab);
   });
-  if (_labState.loaded) renderLabAll();
+  if (_labState.loaded) {
+    requestAnimationFrame(() => renderLabAll());
+  }
 }
 
 async function saveLabSettings() {
@@ -7076,6 +7201,11 @@ function jumpToFrontierLab() {
   }, 80);
 }
 
+function toLocaleZh(str) {
+  if (_curLang === 'zh-TW') return toZhTW(String(str || ''));
+  return String(str || '');
+}
+
 function syncLabSelects() {
   const scenOpts = (_labState.scenarios.length ? _labState.scenarios : [
     { id: 'lehman_2008', title_zh: '2008 雷曼系统性流动性冰封', title_en: '2008 Lehman Systemic Liquidity Freeze', vol_mult: 3.05, spread_bps: 85 },
@@ -7087,23 +7217,21 @@ function syncLabSelects() {
   ]).map(s => ({
     value: s.id,
     label: _curLang === 'en' ? s.title_en : toLocaleZh(s.title_zh),
-    sub: `Vol ${Number(s.vol_mult || 2).toFixed(2)}x · Spread ${Number(s.spread_bps || 30).toFixed(0)}bps`,
+    sub: `${loc('波动', 'Vol')} ${Number(s.vol_mult || 2).toFixed(2)}× · ${loc('点差', 'Spread')} ${Number(s.spread_bps || 30).toFixed(0)} bps`,
   }));
   const curScen = pqSelectGetValue('pqLabScenario', (_labState.stress && _labState.stress.scenario) || 'lehman_2008');
   pqSelectInit('pqLabScenario', scenOpts, curScen, () => runLabStress());
 
-  const symOpts = (_labState.availableSymbols || ['SPY', 'QQQ', 'NVDA', 'AVGO', 'MU']).map(sym => ({
-    value: sym,
-    label: sym,
-    sub: (_curLang === 'en' ? 'OPRA Option Chain' : toLocaleZh(SYMBOL_NAMES_CN[sym] || '期权链标的')),
-  }));
+  const symOpts = (_labState.availableSymbols || ['SPY', 'QQQ', 'NVDA', 'AVGO', 'MU']).map(sym => {
+    const cnSym = (_symbolNames && _symbolNames[sym]) ? _symbolNames[sym] : '';
+    return {
+      value: sym,
+      label: sym,
+      sub: _curLang === 'en' ? 'OPRA Option Chain' : toLocaleZh(cnSym || '期权链标的'),
+    };
+  });
   const curSym = pqSelectGetValue('pqLabGexSym', (_labState.gex && _labState.gex.symbol) || 'SPY');
   pqSelectInit('pqLabGexSym', symOpts, curSym, () => runLabGex());
-}
-
-function toLocaleZh(str) {
-  if (_curLang === 'zh-TW') return toZhTW(String(str || ''));
-  return String(str || '');
 }
 
 async function loadLabOverview() {
@@ -7119,8 +7247,8 @@ async function loadLabOverview() {
     _labState.debate = data.debate || null;
     _labState.rmt = data.rmt || null;
     _labState.loaded = true;
-    syncLabSelects();
     renderLabAll();
+    ensureLabDebateLanguage();
   } catch (_) {}
 }
 
@@ -7195,45 +7323,52 @@ function renderLabStress(st) {
     shadow_target_basket: loc('影子目标篮子 (空仓预演)', 'Shadow Swing Basket'),
   };
   if (badgeEl) {
-    badgeEl.textContent = `${srcMap[st.portfolio_source] || st.portfolio_source} · ${st.n_paths} Paths · ${st.horizon_days}D`;
+    badgeEl.textContent = `${srcMap[st.portfolio_source] || st.portfolio_source} · ${st.n_paths} ${loc('条路径', 'Paths')} · ${st.horizon_days}${loc('日', 'D')}`;
   }
 
   kpiEl.innerHTML = [
     [
+      'accent-loss',
       loc('极端尾部 99% CVaR (启用硬止损)', 'Protected 99% CVaR (Hard Stop)'),
       `<span class="loss">${st.cvar_99_pct >= 0 ? '+' : ''}${Number(st.cvar_99_pct).toFixed(2)}%</span>`,
       `${loc('无保护裸仓 CVaR99', 'Unhedged CVaR99')}: ${Number(st.unhedged_cvar_99_pct).toFixed(2)}%`,
     ],
     [
+      'accent-gain',
       loc('硬止损挽回极端亏损幅度', 'Tail Loss Saved by Hard-Stop'),
       `<span class="gain">+${Number(st.stop_saved_tail_pct).toFixed(2)}%</span>`,
       `${loc('止损/熔断触发率', 'Gate Trigger Rate')}: ${Number(st.stop_trigger_rate_pct).toFixed(1)}%`,
     ],
     [
+      'accent-brand',
       loc('20日终端中位收益 (P50)', '20D Median Return (P50)'),
       `<span>${st.median_terminal_return_pct >= 0 ? '+' : ''}${Number(st.median_terminal_return_pct).toFixed(2)}%</span>`,
       `${loc('无保护中位', 'Unhedged P50')}: ${Number(st.unhedged_median_return_pct).toFixed(2)}%`,
     ],
     [
+      'accent-warn',
       loc('账户净值 ≥85% 存活概率', 'Account Survival (>=85% NAV)'),
-      `<span class="${st.survival_above_85pct_prob >= 80 ? 'gain' : 'warn'}">${Number(st.survival_above_85pct_prob).toFixed(1)}%</span>`,
+      `<span class="${st.survival_above_85pct_prob >= 80 ? 'gain' : 'warn-c'}">${Number(st.survival_above_85pct_prob).toFixed(1)}%</span>`,
       `${loc('初始推演净值', 'Initial Equity')}: $${Number(st.initial_equity).toLocaleString()}`,
     ],
-  ].map(([k, v, sub]) => `<div class="lab-kpi"><div class="lab-kpi-k">${k}</div><div class="lab-kpi-v">${v}</div><div class="lab-kpi-sub">${escapeHtml(sub)}</div></div>`).join('');
+  ].map(([cls, k, v, sub]) => `<div class="lab-kpi ${cls}"><div class="lab-kpi-k">${k}</div><div class="lab-kpi-v">${v}</div><div class="lab-kpi-sub">${escapeHtml(sub)}</div></div>`).join('');
 
   const fc = st.fan_chart || {};
   const days = fc.days || [];
   if (days.length < 2) return;
-  const W = Math.max(520, (chartEl.clientWidth || 780) - 28);
-  const H = 225;
-  const padL = 58, padR = 18, padT = 14, padB = 28;
+  const W = _labChartWidth(chartEl);
+  const H = 248;
+  const padL = 62, padR = 92, padT = 16, padB = 30;
   const plotW = W - padL - padR;
   const plotH = H - padT - padB;
 
   const allVals = [...(fc.p5 || []), ...(fc.p95 || []), ...(fc.unhedged_p5 || [])];
-  const minY = Math.min(...allVals) * 0.985;
-  const maxY = Math.max(...allVals) * 1.015;
-  const spanY = Math.max(1, maxY - minY);
+  const rawMin = Math.min(...allVals);
+  const rawMax = Math.max(...allVals);
+  const nice = _niceTicks(rawMin * 0.98, rawMax * 1.01, 4);
+  const minY = nice.lo;
+  const maxY = Math.max(nice.hi, minY + 100);
+  const spanY = maxY - minY;
   const xAt = (i) => padL + (i / (days.length - 1)) * plotW;
   const yAt = (v) => padT + (1 - (v - minY) / spanY) * plotH;
 
@@ -7248,32 +7383,74 @@ function renderLabStress(st) {
   const linePath = (arr) => arr.map((v, i) => `${i === 0 ? 'M' : 'L'}${xAt(i).toFixed(1)},${yAt(v).toFixed(1)}`).join(' ');
 
   let gridSvg = '';
-  for (let g = 0; g <= 4; g++) {
-    const val = minY + (spanY * g) / 4;
+  nice.ticks.forEach(val => {
+    if (val < minY - 1 || val > maxY + 1) return;
     const yy = yAt(val).toFixed(1);
-    gridSvg += `<line x1="${padL}" y1="${yy}" x2="${W - padR}" y2="${yy}" stroke="var(--border)" stroke-dasharray="3,3"/>`;
-    gridSvg += `<text x="${padL - 7}" y="${Number(yy) + 4}" text-anchor="end" fill="var(--muted)" font-size="10.5" font-family="var(--font-num)">$${Math.round(val).toLocaleString()}</text>`;
+    gridSvg += `<line x1="${padL}" y1="${yy}" x2="${W - padR}" y2="${yy}" stroke="var(--divider)" stroke-dasharray="3,3"/>`;
+    gridSvg += `<text x="${padL - 8}" y="${Number(yy) + 4}" text-anchor="end" fill="var(--muted)" font-size="11" font-family="var(--font-num)">$${Math.round(val).toLocaleString()}</text>`;
+  });
+  const initY = yAt(st.initial_equity);
+  if (initY >= padT && initY <= H - padB) {
+    gridSvg += `<line x1="${padL}" y1="${initY.toFixed(1)}" x2="${W - padR}" y2="${initY.toFixed(1)}" stroke="var(--border-strong)" stroke-width="1" stroke-dasharray="2,3"/>`;
   }
   const stepIdx = [0, Math.floor((days.length - 1) * 0.25), Math.floor((days.length - 1) * 0.5), Math.floor((days.length - 1) * 0.75), days.length - 1];
   stepIdx.forEach(idx => {
-    gridSvg += `<text x="${xAt(idx).toFixed(1)}" y="${H - 7}" text-anchor="middle" fill="var(--muted)" font-size="10.5" font-family="var(--font-num)">D${days[idx]}</text>`;
+    gridSvg += `<text x="${xAt(idx).toFixed(1)}" y="${H - 7}" text-anchor="middle" fill="var(--muted)" font-size="11" font-family="var(--font-num)">D${days[idx]}</text>`;
   });
+
+  // Hover point markers on P50 and right-hand endpoint pills (collision-aware)
+  const lastIdx = days.length - 1;
+  const endSpecs = [
+    { val: fc.p50[lastIdx], y: yAt(fc.p50[lastIdx]), color: 'var(--brand)', tag: 'P50' },
+    { val: fc.p5[lastIdx], y: yAt(fc.p5[lastIdx]), color: 'var(--gain)', tag: 'P5' },
+    { val: fc.unhedged_p5[lastIdx], y: yAt(fc.unhedged_p5[lastIdx]), color: 'var(--loss)', tag: loc('裸仓', 'Raw') },
+  ].sort((a, b) => a.y - b.y);
+  for (let i = 1; i < endSpecs.length; i++) {
+    if (endSpecs[i].y - endSpecs[i - 1].y < 22) endSpecs[i].y = endSpecs[i - 1].y + 22;
+  }
+  const endPillsSvg = endSpecs.map(ep => {
+    const yy = Math.min(H - padB - 10, Math.max(padT + 10, ep.y));
+    return `
+      <rect x="${(W - padR + 8).toFixed(1)}" y="${(yy - 10).toFixed(1)}" width="78" height="20" rx="5" fill="${ep.color}"/>
+      <text x="${(W - padR + 47).toFixed(1)}" y="${(yy + 3.5).toFixed(1)}" text-anchor="middle" fill="#ffffff" font-size="10.5" font-weight="700" font-family="var(--font-num)">$${Math.round(ep.val).toLocaleString()}</text>`;
+  }).join('');
+
+  const hoverDots = days.map((d, i) => {
+    const tip = `D${d} | P50 $${Math.round(fc.p50[i]).toLocaleString()} | ${loc('硬止损 P5', 'Stop P5')} $${Math.round(fc.p5[i]).toLocaleString()} | ${loc('裸仓 P5', 'Unhedged P5')} $${Math.round(fc.unhedged_p5[i]).toLocaleString()}`;
+    return `<circle cx="${xAt(i).toFixed(1)}" cy="${yAt(fc.p50[i]).toFixed(1)}" r="2.6" fill="var(--card-bg)" stroke="var(--brand)" stroke-width="1.8"><title>${escapeHtml(tip)}</title></circle>`;
+  }).join('');
 
   chartEl.innerHTML = `
     <svg width="100%" height="${H}" viewBox="0 0 ${W} ${H}" style="display:block;overflow:visible">
+      <defs>
+        <linearGradient id="labFanOuter" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="var(--brand)" stop-opacity="0.14"/>
+          <stop offset="100%" stop-color="var(--brand)" stop-opacity="0.03"/>
+        </linearGradient>
+        <linearGradient id="labFanInner" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="var(--brand)" stop-opacity="0.24"/>
+          <stop offset="100%" stop-color="var(--brand)" stop-opacity="0.08"/>
+        </linearGradient>
+        <linearGradient id="labTailCushion" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="var(--loss)" stop-opacity="0.16"/>
+          <stop offset="100%" stop-color="var(--loss)" stop-opacity="0.04"/>
+        </linearGradient>
+      </defs>
       ${gridSvg}
-      <polygon points="${polyArea(fc.p95, fc.p5)}" fill="rgba(59,130,246,0.10)"/>
-      <polygon points="${polyArea(fc.p75, fc.p25)}" fill="rgba(59,130,246,0.20)"/>
-      <path d="${linePath(fc.unhedged_p5)}" fill="none" stroke="var(--loss)" stroke-width="1.9" stroke-dasharray="5,4"/>
-      <path d="${linePath(fc.p5)}" fill="none" stroke="var(--gain)" stroke-width="1.9"/>
-      <path d="${linePath(fc.p50)}" fill="none" stroke="var(--brand)" stroke-width="2.4"/>
+      <polygon points="${polyArea(fc.p95, fc.p5)}" fill="url(#labFanOuter)"/>
+      <polygon points="${polyArea(fc.p75, fc.p25)}" fill="url(#labFanInner)"/>
+      <polygon points="${polyArea(fc.p5, fc.unhedged_p5)}" fill="url(#labTailCushion)"/>
+      <path d="${linePath(fc.unhedged_p5)}" fill="none" stroke="var(--loss)" stroke-width="2" stroke-dasharray="5,4"/>
+      <path d="${linePath(fc.p5)}" fill="none" stroke="var(--gain)" stroke-width="2.1"/>
+      <path d="${linePath(fc.p50)}" fill="none" stroke="var(--brand)" stroke-width="2.5"/>
+      ${hoverDots}${endPillsSvg}
     </svg>
-    <div style="display:flex;flex-wrap:wrap;justify-content:space-between;gap:10px;margin-top:8px;font-size:11.5px;color:var(--muted)">
-      <div style="display:flex;flex-wrap:wrap;gap:14px">
-        <span><b style="color:var(--brand)">━━</b> ${loc('受保护中位路径 (P50)', 'Protected Median (P50)')}</span>
-        <span><b style="color:var(--gain)">━━</b> ${loc('硬止损保护下界 (P5)', 'Hard-Stop Protected P5')}</span>
-        <span><b style="color:var(--loss)">╍╍</b> ${loc('无止损裸仓崩溃线 (Unhedged P5)', 'Unhedged Crash P5')}</span>
-        <span><b style="color:#60a5fa">▮</b> ${loc('P5–P95 / P25–P75 蒙特卡洛扇形带', 'P5-P95 / P25-P75 Fan')}</span>
+    <div class="lab-chart-foot">
+      <div class="lab-legend">
+        <span><i class="line-swatch" style="background:var(--brand)"></i>${loc('受保护中位路径 (P50)', 'Protected Median (P50)')}</span>
+        <span><i class="line-swatch" style="background:var(--gain)"></i>${loc('硬止损保护下界 (P5)', 'Hard-Stop Protected P5')}</span>
+        <span><i class="line-swatch dashed" style="color:var(--loss)"></i>${loc('无止损裸仓崩溃线 (Unhedged P5)', 'Unhedged Crash P5')}</span>
+        <span><i style="width:12px;height:10px;border-radius:2px;background:rgba(26,92,214,0.22);display:inline-block"></i>${loc('P5–P95 蒙特卡洛扇形带 · 红色阴影为硬止损挽回空间', 'P5-P95 Monte Carlo Fan · Crimson Area = Stop Cushion')}</span>
       </div>
       <span>${loc('单票硬止损', 'Hard Stop')}: -${st.hard_stop_pct}% · ${loc('单日熔断', 'Daily Breaker')}: -${st.daily_circuit_breaker_pct}%</span>
     </div>`;
@@ -7288,8 +7465,8 @@ function renderLabGex(gx) {
   if (srcPill) {
     srcPill.className = 'pill ' + (gx.data_source === 'opra_parquet' ? 'pill-gain' : 'pill-info');
     srcPill.textContent = gx.data_source === 'opra_parquet'
-      ? `OPRA · ${gx.snapshot_date || 'LIVE'}`
-      : loc('参数化微笑回退 ($0)', 'Parametric Smile ($0)');
+      ? `OPRA · ${gx.snapshot_date || loc('实时快照', 'LIVE')}`
+      : loc('参数化微笑模型 ($0)', 'Parametric Smile ($0)');
   }
   const rnd = gx.rnd || {};
   const regLabel = gx.gamma_regime === 'POSITIVE_PINNING'
@@ -7298,77 +7475,98 @@ function renderLabGex(gx) {
 
   kpiEl.innerHTML = [
     [
+      gx.total_net_gex_m >= 0 ? 'accent-gain' : 'accent-loss',
       loc('做市商净 Gamma 敞口 (Net GEX)', 'Net Dealer GEX ($M / 1%)'),
       `<span class="${gx.total_net_gex_m >= 0 ? 'gain' : 'loss'}">${gx.total_net_gex_m >= 0 ? '+' : ''}$${Number(gx.total_net_gex_m).toFixed(2)}M</span>`,
       regLabel,
     ],
     [
+      'accent-warn',
       loc('Zero-Gamma 翻转临界价', 'Zero-Gamma Flip Price'),
       `$${Number(gx.zero_gamma_flip).toFixed(2)}`,
-      `${loc('现价', 'Spot')}: $${Number(gx.spot).toFixed(2)}`,
+      `${loc('标的现价', 'Spot Price')}: $${Number(gx.spot).toFixed(2)}`,
     ],
     [
+      'accent-brand',
       loc('Put 支撑墙 / Call 阻力磁吸墙', 'Put Support / Call Magnet Wall'),
       `$${Number(gx.put_wall_strike).toFixed(0)} — $${Number(gx.call_wall_strike).toFixed(0)}`,
-      `ATM IV (${rnd.horizon_dte || 30}D): ${Number(rnd.atm_iv_pct || 0).toFixed(1)}%`,
+      `${loc('近月隐含波动率', 'ATM IV')} (${rnd.horizon_dte || 30}${loc('日', 'D')}): ${Number(rnd.atm_iv_pct || 0).toFixed(1)}%`,
     ],
     [
+      (rnd.left_tail_10pct_prob || 0) >= 18 ? 'accent-loss' : 'accent-brand',
       loc('30天跌超 10% 左尾崩盘概率 (RND)', '30D Crash Prob P(R <= -10%)'),
       `<span class="${(rnd.left_tail_10pct_prob || 0) >= 18 ? 'loss' : 'ink'}">${Number(rnd.left_tail_10pct_prob || 0).toFixed(2)}%</span>`,
-      `Skew ${Number(rnd.rnd_skewness || 0).toFixed(2)} · Excess Kurt ${Number(rnd.rnd_excess_kurtosis || 0).toFixed(2)}`,
+      `${loc('隐含偏度', 'Skew')} ${Number(rnd.rnd_skewness || 0).toFixed(2)} · ${loc('超额峰度', 'Excess Kurtosis')} ${Number(rnd.rnd_excess_kurtosis || 0).toFixed(2)}`,
     ],
-  ].map(([k, v, sub]) => `<div class="lab-kpi"><div class="lab-kpi-k">${k}</div><div class="lab-kpi-v">${v}</div><div class="lab-kpi-sub">${escapeHtml(sub)}</div></div>`).join('');
+  ].map(([cls, k, v, sub]) => `<div class="lab-kpi ${cls}"><div class="lab-kpi-k">${k}</div><div class="lab-kpi-v">${v}</div><div class="lab-kpi-sub">${escapeHtml(sub)}</div></div>`).join('');
 
   const bars = gx.strike_profile || [];
   if (!bars.length) return;
-  const W = Math.max(520, (chartEl.clientWidth || 780) - 28);
-  const H = 215;
-  const padL = 54, padR = 18, padT = 16, padB = 28;
+  const W = _labChartWidth(chartEl);
+  const H = 240;
+  const padL = 62, padR = 24, padT = 28, padB = 30;
   const plotW = W - padL - padR;
   const plotH = H - padT - padB;
   const midY = padT + plotH / 2;
-  const maxAbs = Math.max(0.1, ...bars.map(b => Math.max(Math.abs(b.call_gex_m), Math.abs(b.put_gex_m), Math.abs(b.net_gex_m))));
+  const rawMaxAbs = Math.max(0.1, ...bars.map(b => Math.max(Math.abs(b.call_gex_m), Math.abs(b.put_gex_m), Math.abs(b.net_gex_m))));
+  const nice = _niceTicks(0, rawMaxAbs * 1.08, 2);
+  const maxAbs = Math.max(0.1, nice.hi);
   const slotW = plotW / bars.length;
-  const barW = Math.max(6, Math.min(24, slotW * 0.66));
+  const barW = Math.max(10, Math.min(34, slotW * 0.64));
 
   const minK = bars[0].strike;
   const maxK = bars[bars.length - 1].strike;
   const kToX = (kVal) => padL + ((Math.min(maxK, Math.max(minK, kVal)) - minK) / Math.max(1e-6, maxK - minK)) * plotW;
 
-  let barsSvg = `<line x1="${padL}" y1="${midY}" x2="${W - padR}" y2="${midY}" stroke="var(--border-strong)" stroke-width="1.2"/>`;
-  barsSvg += `<text x="${padL - 6}" y="${padT + 8}" text-anchor="end" fill="var(--gain)" font-size="10.5" font-family="var(--font-num)">+$${maxAbs.toFixed(1)}M</text>`;
-  barsSvg += `<text x="${padL - 6}" y="${midY + 4}" text-anchor="end" fill="var(--muted)" font-size="10.5" font-family="var(--font-num)">$0</text>`;
-  barsSvg += `<text x="${padL - 6}" y="${H - padB}" text-anchor="end" fill="var(--loss)" font-size="10.5" font-family="var(--font-num)">-$${maxAbs.toFixed(1)}M</text>`;
+  let barsSvg = '';
+  const halfH = plotH / 2;
+  [-1, -0.5, 0, 0.5, 1].forEach(frac => {
+    const yy = (midY - frac * halfH).toFixed(1);
+    const val = frac * maxAbs;
+    const isZero = frac === 0;
+    barsSvg += `<line x1="${padL}" y1="${yy}" x2="${W - padR}" y2="${yy}" stroke="${isZero ? 'var(--border-strong)' : 'var(--divider)'}" stroke-width="${isZero ? '1.3' : '1'}" ${isZero ? '' : 'stroke-dasharray="3,3"'}/>`;
+    const lbl = isZero ? '$0' : `${val > 0 ? '+' : '-'}$${Math.abs(val).toFixed(1)}M`;
+    const col = frac > 0 ? 'var(--gain)' : (frac < 0 ? 'var(--loss)' : 'var(--muted)');
+    barsSvg += `<text x="${padL - 8}" y="${Number(yy) + 4}" text-anchor="end" fill="${col}" font-size="10.5" font-family="var(--font-num)">${lbl}</text>`;
+  });
 
   bars.forEach((b, idx) => {
     const cx = padL + (idx + 0.5) * slotW;
     const net = Number(b.net_gex_m || 0);
-    const bh = (Math.abs(net) / maxAbs) * (plotH / 2 - 4);
+    const bh = (Math.abs(net) / maxAbs) * (halfH - 4);
     const y = net >= 0 ? (midY - bh) : midY;
     const fill = net >= 0 ? 'var(--gain)' : 'var(--loss)';
-    barsSvg += `<rect x="${(cx - barW / 2).toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(1.5, bh).toFixed(1)}" rx="2.5" fill="${fill}" opacity="0.86"><title>Strike $${b.strike}: Net GEX ${net >= 0 ? '+' : ''}$${net.toFixed(2)}M</title></rect>`;
-    if (idx % Math.max(1, Math.ceil(bars.length / 8)) === 0 || idx === bars.length - 1) {
-      barsSvg += `<text x="${cx.toFixed(1)}" y="${H - 7}" text-anchor="middle" fill="var(--muted)" font-size="10" font-family="var(--font-num)">$${Number(b.strike).toFixed(0)}</text>`;
+    const tip = `${loc('行权价', 'Strike')} $${b.strike} | ${loc('净 GEX', 'Net GEX')} ${net >= 0 ? '+' : ''}$${net.toFixed(2)}M (Call +$${Number(b.call_gex_m).toFixed(2)}M / Put $${Number(b.put_gex_m).toFixed(2)}M)`;
+    barsSvg += `<rect x="${(cx - barW / 2).toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(2, bh).toFixed(1)}" rx="3" fill="${fill}" opacity="0.88"><title>${escapeHtml(tip)}</title></rect>`;
+    if (idx % Math.max(1, Math.ceil(bars.length / 10)) === 0 || idx === bars.length - 1) {
+      barsSvg += `<text x="${cx.toFixed(1)}" y="${H - 7}" text-anchor="middle" fill="var(--muted)" font-size="10.5" font-family="var(--font-num)">$${Number(b.strike).toFixed(0)}</text>`;
     }
   });
 
-  const flipX = kToX(gx.zero_gamma_flip).toFixed(1);
-  const spotX = kToX(gx.spot).toFixed(1);
-  barsSvg += `<line x1="${flipX}" y1="${padT}" x2="${flipX}" y2="${H - padB}" stroke="#f59e0b" stroke-width="1.6" stroke-dasharray="4,3"/>`;
-  barsSvg += `<line x1="${spotX}" y1="${padT}" x2="${spotX}" y2="${H - padB}" stroke="var(--brand)" stroke-width="1.8"/>`;
+  const flipX = kToX(gx.zero_gamma_flip);
+  const spotX = kToX(gx.spot);
+  barsSvg += `<line x1="${flipX.toFixed(1)}" y1="${padT}" x2="${flipX.toFixed(1)}" y2="${H - padB}" stroke="#d97706" stroke-width="1.8" stroke-dasharray="4,3"/>`;
+  barsSvg += `<line x1="${spotX.toFixed(1)}" y1="${padT}" x2="${spotX.toFixed(1)}" y2="${H - padB}" stroke="var(--brand)" stroke-width="2"/>`;
+  const flipLbl = `${loc('翻转', 'Flip')} $${Number(gx.zero_gamma_flip).toFixed(0)}`;
+  const spotLbl = `${loc('现价', 'Spot')} $${Number(gx.spot).toFixed(1)}`;
+  const flipBoxX = Math.min(W - padR - 74, Math.max(padL, flipX - 37));
+  const spotBoxX = Math.min(W - padR - 82, Math.max(padL, spotX - 41));
+  const overlapOffset = Math.abs(flipBoxX - spotBoxX) < 82 ? -14 : 0;
+  barsSvg += `<rect x="${flipBoxX.toFixed(1)}" y="${(4 + (overlapOffset < 0 ? 13 : 0)).toFixed(1)}" width="74" height="17" rx="4" fill="#d97706"/><text x="${(flipBoxX + 37).toFixed(1)}" y="${(15.5 + (overlapOffset < 0 ? 13 : 0)).toFixed(1)}" text-anchor="middle" fill="#ffffff" font-size="10" font-weight="700" font-family="var(--font-num)">${escapeHtml(flipLbl)}</text>`;
+  barsSvg += `<rect x="${spotBoxX.toFixed(1)}" y="4" width="82" height="17" rx="4" fill="var(--brand)"/><text x="${(spotBoxX + 41).toFixed(1)}" y="15.5" text-anchor="middle" fill="#ffffff" font-size="10" font-weight="700" font-family="var(--font-num)">${escapeHtml(spotLbl)}</text>`;
 
   chartEl.innerHTML = `
     <svg width="100%" height="${H}" viewBox="0 0 ${W} ${H}" style="display:block">
       ${barsSvg}
     </svg>
-    <div style="display:flex;flex-wrap:wrap;justify-content:space-between;gap:10px;margin-top:8px;font-size:11.5px;color:var(--muted)">
-      <div style="display:flex;flex-wrap:wrap;gap:14px">
-        <span><b style="color:var(--gain)">▮</b> ${loc('正 GEX (做市商高抛低吸抑波)', 'Positive Dealer GEX (Pinning)')}</span>
-        <span><b style="color:var(--loss)">▮</b> ${loc('负 GEX (做市商顺势助跌助涨)', 'Negative Dealer GEX (Amplifying)')}</span>
-        <span><b style="color:#f59e0b">╍</b> Zero-Gamma Flip ($${Number(gx.zero_gamma_flip).toFixed(1)})</span>
-        <span><b style="color:var(--brand)">┃</b> Spot ($${Number(gx.spot).toFixed(2)})</span>
+    <div class="lab-chart-foot">
+      <div class="lab-legend">
+        <span><i style="width:10px;height:10px;border-radius:2px;background:var(--gain);display:inline-block"></i>${loc('正 GEX (做市商高抛低吸抑波)', 'Positive Dealer GEX (Pinning)')}</span>
+        <span><i style="width:10px;height:10px;border-radius:2px;background:var(--loss);display:inline-block"></i>${loc('负 GEX (做市商顺势助跌助涨)', 'Negative Dealer GEX (Amplifying)')}</span>
+        <span><i class="line-swatch dashed" style="color:#d97706"></i>${loc('零 Gamma 翻转线', 'Zero-Gamma Flip')} ($${Number(gx.zero_gamma_flip).toFixed(1)})</span>
+        <span><i class="line-swatch" style="background:var(--brand)"></i>${loc('标的现价', 'Spot')} ($${Number(gx.spot).toFixed(2)})</span>
       </div>
-      <span>Breeden-Litzenberger ∫q(K)dK = ${Number(rnd.density_integral || 1).toFixed(3)}</span>
+      <span>${loc('风险中性密度全积分归一化检验', 'Breeden-Litzenberger Integral')} = ${Number(rnd.density_integral || 1).toFixed(3)}</span>
     </div>`;
 }
 
@@ -7380,12 +7578,22 @@ function renderLabDebate(db) {
   if (pill) {
     const isLive = db.engine_mode === 'llm_live_debate';
     pill.className = 'pill ' + (isLive ? 'pill-gain' : 'pill-info');
-    pill.textContent = isLive ? `LIVE AI · ${db.provider_model || '2026 LLM'}` : (db.engine_mode === 'heuristic_fallback' ? 'FALLBACK ($0)' : '$0 QUANT HEURISTIC');
+    pill.textContent = isLive
+      ? `${loc('AI 实时辩论', 'LIVE AI')} · ${db.provider_model || '2026 LLM'}`
+      : (db.engine_mode === 'heuristic_fallback' ? loc('规则回退 ($0)', 'Fallback Engine ($0)') : loc('$0 量化多因子思辨', '$0 Quant Multi-Factor'));
   }
 
   const verdictCls = db.verdict === 'APPROVE' ? 'pill-gain' : (db.verdict === 'VETO' ? 'pill-loss' : 'pill-warn');
+  const verdictTextMap = {
+    APPROVE: loc('核准建仓', 'APPROVE'),
+    SCALE_HALF: loc('分歧半仓', 'SCALE HALF'),
+    VETO: loc('风控否决', 'VETO'),
+  };
+  const verdictLabel = verdictTextMap[db.verdict] || db.verdict;
+  const bullPct = Number(db.bull_prob) * 100;
+  const bearPct = Number(db.bear_risk_prob) * 100;
   const entPct = Math.round(Number(db.disagreement_entropy || 0) * 100);
-  const entColor = entPct >= 68 ? 'var(--loss)' : (entPct >= 45 ? '#f59e0b' : 'var(--gain)');
+  const entColor = entPct >= 68 ? 'var(--loss)' : (entPct >= 45 ? 'var(--warn)' : 'var(--gain)');
   const bullItems = (db.bull_thesis || []).map(x => `<li>${escapeHtml(toLocaleZh(x))}</li>`).join('');
   const bearItems = (db.bear_thesis || []).map(x => `<li>${escapeHtml(toLocaleZh(x))}</li>`).join('');
   const fbNote = db.fallback_reason ? `<div style="font-size:11px;color:var(--warn);margin-top:4px">${escapeHtml(loc('已自动回退至 $0 规则思辨：', 'Auto-fallback to $0 quant engine: ') + db.fallback_reason)}</div>` : '';
@@ -7393,36 +7601,47 @@ function renderLabDebate(db) {
   arena.innerHTML = `
     <div class="debate-grid">
       <div class="debate-col bull">
+        <div class="debate-top-bar"></div>
         <div class="debate-head">
           <span>${loc('红方 · 多头研究员 (Bull)', 'Bull Researcher')}</span>
-          <span class="pill pill-gain">${(Number(db.bull_prob) * 100).toFixed(1)}%</span>
+          <span class="pill pill-gain">${loc('看多置信度', 'Conviction')} ${bullPct.toFixed(1)}%</span>
         </div>
-        <ul class="debate-list">${bullItems}</ul>
+        <div class="debate-body">
+          <div class="debate-prob-bar"><div class="debate-prob-fill" style="width:${Math.min(100, bullPct).toFixed(1)}%;background:var(--gain)"></div></div>
+          <ul class="debate-list">${bullItems}</ul>
+        </div>
       </div>
       <div class="debate-col bear">
+        <div class="debate-top-bar"></div>
         <div class="debate-head">
           <span>${loc('蓝方 · 做空审计员 (Bear)', 'Bear Short-Seller')}</span>
-          <span class="pill pill-loss">${loc('风险度', 'Risk')} ${(Number(db.bear_risk_prob) * 100).toFixed(1)}%</span>
+          <span class="pill pill-loss">${loc('风险警戒度', 'Risk')} ${bearPct.toFixed(1)}%</span>
         </div>
-        <ul class="debate-list">${bearItems}</ul>
+        <div class="debate-body">
+          <div class="debate-prob-bar"><div class="debate-prob-fill" style="width:${Math.min(100, bearPct).toFixed(1)}%;background:var(--loss)"></div></div>
+          <ul class="debate-list">${bearItems}</ul>
+        </div>
       </div>
       <div class="debate-col cro">
+        <div class="debate-top-bar"></div>
         <div class="debate-head">
           <span>${loc('终审 · 首席风控官 (CRO)', 'Chief Risk Officer')}</span>
-          <span class="pill ${verdictCls}">${escapeHtml(db.verdict)} · ${Number(db.position_scale).toFixed(2)}x</span>
+          <span class="pill ${verdictCls}">${escapeHtml(verdictLabel)} · ${Number(db.position_scale).toFixed(2)}×</span>
         </div>
-        <div style="font-size:12.5px;line-height:1.5;color:var(--ink-2)">${escapeHtml(toLocaleZh(db.cro_ruling || ''))}</div>
-        <div style="margin-top:auto;padding-top:6px">
-          <div style="display:flex;justify-content:space-between;font-size:11.5px;color:var(--muted)">
-            <span>${loc('红蓝分歧香农熵 (Disagreement Entropy)', 'Disagreement Shannon Entropy')}</span>
-            <b style="font-family:var(--font-num);color:var(--ink)">${Number(db.disagreement_entropy).toFixed(3)}</b>
+        <div class="debate-body">
+          <div class="debate-ruling-box">${escapeHtml(toLocaleZh(db.cro_ruling || ''))}</div>
+          <div style="margin-top:auto;padding-top:4px">
+            <div style="display:flex;justify-content:space-between;font-size:11.5px;color:var(--muted)">
+              <span>${loc('红蓝分歧香农熵 (Disagreement Entropy)', 'Disagreement Shannon Entropy')}</span>
+              <b style="font-family:var(--font-num);color:var(--ink)">${Number(db.disagreement_entropy).toFixed(3)}</b>
+            </div>
+            <div class="entropy-track"><div class="entropy-fill" style="width:${entPct}%;background:${entColor}"></div></div>
+            <div style="display:flex;justify-content:space-between;font-size:11.5px;color:var(--muted);margin-top:8px">
+              <span>${loc('贝叶斯后验胜率', 'Posterior Win Prob')}: <b style="color:var(--ink)">${(Number(db.calibrated_prob) * 100).toFixed(1)}%</b></span>
+              <span>${loc('建议仓位系数', 'Position Scale')}: <b style="color:var(--ink)">${Number(db.position_scale).toFixed(2)}×</b></span>
+            </div>
+            ${fbNote}
           </div>
-          <div class="entropy-track"><div class="entropy-fill" style="width:${entPct}%;background:${entColor}"></div></div>
-          <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--muted);margin-top:5px">
-            <span>${loc('贝叶斯后验胜率', 'Posterior Win Prob')}: ${(Number(db.calibrated_prob) * 100).toFixed(1)}%</span>
-            <span>${loc('建议仓位缩放', 'Position Scale')}: ${Number(db.position_scale).toFixed(2)}x</span>
-          </div>
-          ${fbNote}
         </div>
       </div>
     </div>`;
@@ -7433,69 +7652,99 @@ function renderLabRmt(rm) {
   const chartEl = document.getElementById('labRmtChart');
   if (!kpiEl || !chartEl || !rm) return;
 
-  const regColor = rm.regime === 'CALM' ? 'gain' : (rm.regime === 'CORRELATION_BREAKDOWN' ? 'loss' : 'warn');
+  const regColor = rm.regime === 'CALM' ? 'gain' : (rm.regime === 'CORRELATION_BREAKDOWN' ? 'loss' : 'warn-c');
+  const regAccent = rm.regime === 'CALM' ? 'accent-gain' : (rm.regime === 'CORRELATION_BREAKDOWN' ? 'accent-loss' : 'accent-warn');
+  const regTitleMap = {
+    CALM: loc('体制平稳', 'Calm Manifold'),
+    REGIME_SHIFT: loc('体制漂移预警', 'Regime Shift'),
+    CORRELATION_BREAKDOWN: loc('相关性崩塌警报', 'Correlation Breakdown'),
+  };
+  const regSub = `${regTitleMap[rm.regime] || rm.regime} · ${loc('归一化张力', 'Norm Tension')} ${Number(rm.normalized_geodesic).toFixed(3)}`;
+
   kpiEl.innerHTML = [
     [
+      regAccent,
       loc('SPD 黎曼流形 Fisher-Rao 测地距离', 'SPD Fisher-Rao Geodesic Distance'),
       `<span class="${regColor}">${Number(rm.fisher_rao_distance).toFixed(4)}</span>`,
-      `${escapeHtml(rm.regime)} · Norm ${Number(rm.normalized_geodesic).toFixed(3)}`,
+      regSub,
     ],
     [
+      'accent-brand',
       loc('第一主成分市场吸收率 (AR)', 'Market Absorption Ratio (AR)'),
       `${(Number(rm.absorption_ratio) * 100).toFixed(1)}%`,
-      `${loc('信号因子数', 'True Signal Factors')}: ${rm.n_signal_factors} / ${rm.n_assets}`,
+      `${loc('真实结构因子数', 'True Signal Factors')}: ${rm.n_signal_factors} / ${rm.n_assets}`,
     ],
     [
+      'accent-warn',
       loc('Marchenko-Pastur 噪声体占比', 'RMT Noise Bulk Share'),
       `${(Number(rm.rmt_noise_ratio) * 100).toFixed(1)}%`,
-      `λ+ = ${Number(rm.lambda_plus).toFixed(3)} (T=${rm.t_obs}, N=${rm.n_assets})`,
+      `${loc('随机噪声上界', 'MP Bound')} λ+ = ${Number(rm.lambda_plus).toFixed(3)} (T=${rm.t_obs}, N=${rm.n_assets})`,
     ],
     [
+      rm.de_risk_multiplier < 0.99 ? 'accent-warn' : 'accent-gain',
       loc('模拟盘测地防崩塌降仓系数', 'Paper Geodesic De-Risk Scale'),
-      `<span class="${rm.de_risk_multiplier < 0.99 ? 'warn' : 'gain'}">${Number(rm.de_risk_multiplier).toFixed(2)}x</span>`,
+      `<span class="${rm.de_risk_multiplier < 0.99 ? 'warn-c' : 'gain'}">${Number(rm.de_risk_multiplier).toFixed(2)}×</span>`,
       (rm.symbols || []).join(' · '),
     ],
-  ].map(([k, v, sub]) => `<div class="lab-kpi"><div class="lab-kpi-k">${k}</div><div class="lab-kpi-v">${v}</div><div class="lab-kpi-sub">${escapeHtml(sub)}</div></div>`).join('');
+  ].map(([cls, k, v, sub]) => `<div class="lab-kpi ${cls}"><div class="lab-kpi-k">${k}</div><div class="lab-kpi-v">${v}</div><div class="lab-kpi-sub">${escapeHtml(sub)}</div></div>`).join('');
 
   const rawE = rm.eigenvalues || [];
   const denE = rm.denoised_eigenvalues || [];
   if (!rawE.length) return;
-  const W = Math.max(520, (chartEl.clientWidth || 780) - 28);
-  const H = 195;
-  const padL = 48, padR = 18, padT = 16, padB = 28;
+  const W = _labChartWidth(chartEl);
+  const H = 228;
+  const padL = 52, padR = 24, padT = 26, padB = 30;
   const plotW = W - padL - padR;
   const plotH = H - padT - padB;
-  const maxLam = Math.max(Number(rm.lambda_plus || 1.5) * 1.15, ...rawE) * 1.05;
+  const maxRaw = Math.max(Number(rm.lambda_plus || 1.5) * 1.15, ...rawE);
+  const nice = _niceTicks(0, maxRaw * 1.06, 4);
+  const maxLam = Math.max(1.0, nice.hi);
   const yAt = (v) => padT + (1 - v / maxLam) * plotH;
   const slotW = plotW / rawE.length;
 
-  let svgInner = `<line x1="${padL}" y1="${H - padB}" x2="${W - padR}" y2="${H - padB}" stroke="var(--border-strong)"/>`;
-  const lamY = yAt(rm.lambda_plus).toFixed(1);
-  svgInner += `<line x1="${padL}" y1="${lamY}" x2="${W - padR}" y2="${lamY}" stroke="#f59e0b" stroke-width="1.6" stroke-dasharray="5,4"/>`;
-  svgInner += `<text x="${W - padR - 4}" y="${Number(lamY) - 5}" text-anchor="end" fill="#f59e0b" font-size="10.5" font-family="var(--font-num)">Marchenko-Pastur λ+ = ${Number(rm.lambda_plus).toFixed(2)}</text>`;
+  let svgInner = '';
+  nice.ticks.forEach(tick => {
+    if (tick > maxLam + 1e-4) return;
+    const yy = yAt(tick).toFixed(1);
+    const isZero = tick === 0;
+    svgInner += `<line x1="${padL}" y1="${yy}" x2="${W - padR}" y2="${yy}" stroke="${isZero ? 'var(--border-strong)' : 'var(--divider)'}" ${isZero ? '' : 'stroke-dasharray="3,3"'}/>`;
+    svgInner += `<text x="${padL - 8}" y="${Number(yy) + 4}" text-anchor="end" fill="var(--muted)" font-size="10.5" font-family="var(--font-num)">${tick.toFixed(1)}</text>`;
+  });
+
+  const lamY = yAt(rm.lambda_plus);
+  svgInner += `<line x1="${padL}" y1="${lamY.toFixed(1)}" x2="${W - padR}" y2="${lamY.toFixed(1)}" stroke="#d97706" stroke-width="1.8" stroke-dasharray="5,4"/>`;
+  const mpBadgeTxt = `${loc('MP 噪声上界', 'MP Noise Bound')} λ+ = ${Number(rm.lambda_plus).toFixed(2)}`;
+  svgInner += `<rect x="${(W - padR - 166).toFixed(1)}" y="${Math.max(4, lamY - 22).toFixed(1)}" width="164" height="18" rx="4" fill="#d97706"/><text x="${(W - padR - 84).toFixed(1)}" y="${Math.max(16, lamY - 9.5).toFixed(1)}" text-anchor="middle" fill="#ffffff" font-size="10" font-weight="700" font-family="var(--font-num)">${escapeHtml(mpBadgeTxt)}</text>`;
 
   rawE.forEach((ev, i) => {
     const cx = padL + (i + 0.5) * slotW;
-    const bw = Math.min(26, slotW * 0.34);
-    const hRaw = Math.max(2, H - padB - yAt(ev));
-    const hDen = Math.max(2, H - padB - yAt(denE[i] ?? ev));
+    const bw = Math.max(14, Math.min(36, slotW * 0.34));
+    const denVal = denE[i] ?? ev;
+    const yRaw = yAt(ev);
+    const yDen = yAt(denVal);
+    const hRaw = Math.max(2, H - padB - yRaw);
+    const hDen = Math.max(2, H - padB - yDen);
     const isSig = ev > rm.lambda_plus;
-    svgInner += `<rect x="${(cx - bw - 2).toFixed(1)}" y="${yAt(ev).toFixed(1)}" width="${bw.toFixed(1)}" height="${hRaw.toFixed(1)}" rx="2.5" fill="${isSig ? 'var(--brand)' : 'var(--muted)'}" opacity="0.45"/>`;
-    svgInner += `<rect x="${(cx + 2).toFixed(1)}" y="${yAt(denE[i] ?? ev).toFixed(1)}" width="${bw.toFixed(1)}" height="${hDen.toFixed(1)}" rx="2.5" fill="${isSig ? 'var(--gain)' : '#60a5fa'}" opacity="0.90"/>`;
-    svgInner += `<text x="${cx.toFixed(1)}" y="${H - 8}" text-anchor="middle" fill="var(--muted)" font-size="10.5" font-family="var(--font-num)">λ${i + 1}</text>`;
+    const tipRaw = `λ${i + 1} ${loc('原始特征值', 'Raw Eigenvalue')}: ${Number(ev).toFixed(3)}`;
+    const tipDen = `λ${i + 1} ${loc('RMT 去噪后', 'RMT Denoised')}: ${Number(denVal).toFixed(3)}`;
+    svgInner += `<rect x="${(cx - bw - 2).toFixed(1)}" y="${yRaw.toFixed(1)}" width="${bw.toFixed(1)}" height="${hRaw.toFixed(1)}" rx="3" fill="${isSig ? 'var(--brand)' : 'var(--muted)'}" opacity="0.42"><title>${escapeHtml(tipRaw)}</title></rect>`;
+    svgInner += `<rect x="${(cx + 2).toFixed(1)}" y="${yDen.toFixed(1)}" width="${bw.toFixed(1)}" height="${hDen.toFixed(1)}" rx="3" fill="${isSig ? 'var(--gain)' : '#3b82f6'}" opacity="0.90"><title>${escapeHtml(tipDen)}</title></rect>`;
+    const topLabelY = Math.min(yRaw, yDen) - 5;
+    svgInner += `<text x="${cx.toFixed(1)}" y="${Math.max(padT - 4, topLabelY).toFixed(1)}" text-anchor="middle" fill="${isSig ? 'var(--ink)' : 'var(--muted)'}" font-size="10.5" font-weight="${isSig ? '700' : '500'}" font-family="var(--font-num)">${Number(denVal).toFixed(2)}</text>`;
+    svgInner += `<text x="${cx.toFixed(1)}" y="${H - 8}" text-anchor="middle" fill="var(--muted)" font-size="11" font-family="var(--font-num)">λ${i + 1}</text>`;
   });
 
   chartEl.innerHTML = `
     <svg width="100%" height="${H}" viewBox="0 0 ${W} ${H}" style="display:block">
       ${svgInner}
     </svg>
-    <div style="display:flex;flex-wrap:wrap;justify-content:space-between;gap:10px;margin-top:8px;font-size:11.5px;color:var(--muted)">
-      <div style="display:flex;flex-wrap:wrap;gap:14px">
-        <span><b style="color:var(--muted)">▮</b> ${loc('原始样本相关特征值 (含伪噪声)', 'Raw Sample Eigenvalues')}</span>
-        <span><b style="color:var(--gain)">▮</b> ${loc('RMT 收缩去噪后特征值 (迹守恒)', 'RMT Denoised Eigenvalues (Trace Preserved)')}</span>
-        <span><b style="color:#f59e0b">╍</b> ${loc('Marchenko-Pastur 随机噪声上界 λ+', 'Marchenko-Pastur Noise Upper Bound λ+')}</span>
+    <div class="lab-chart-foot">
+      <div class="lab-legend">
+        <span><i style="width:10px;height:10px;border-radius:2px;background:var(--muted);opacity:0.55;display:inline-block"></i>${loc('原始样本相关特征值 (含伪噪声)', 'Raw Sample Eigenvalues')}</span>
+        <span><i style="width:10px;height:10px;border-radius:2px;background:var(--gain);display:inline-block"></i>${loc('RMT 收缩去噪后特征值 (主成分+噪声压缩，迹守恒)', 'RMT Denoised Eigenvalues (Trace Preserved)')}</span>
+        <span><i class="line-swatch dashed" style="color:#d97706"></i>${loc('Marchenko-Pastur 随机噪声上界 λ+', 'Marchenko-Pastur Noise Upper Bound λ+')}</span>
       </div>
-      <span>d_FR(Σ_recent, Σ_prior) = ||log(Σ_prior⁻¹/² Σ_recent Σ_prior⁻¹/²)||_F</span>
+      <span>${loc('SPD 黎曼流形测地距比较近期 20 日与基准 44 日协方差结构漂移', 'SPD Fisher-Rao Geodesic Measures 20D vs 44D Covariance Drift')}</span>
     </div>`;
 }
 
