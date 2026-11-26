@@ -308,6 +308,36 @@ def run_lab_debate_request(
     )
 
 
+def run_lab_overfit_request(
+    *,
+    force_run: bool = False,
+    runtime_config_path: Path | None = None,
+    report_path: Path | None = None,
+    h19_watchlist_path: Path | None = None,
+) -> dict[str, Any]:
+    from quant_system.experimental.overfitting_audit import load_or_run_overfitting_audit
+    from quant_system.strategy.dynamic_universe import resolve_active_dynamic_universe
+
+    rt_cfg = load_runtime_config(runtime_config_path)
+    audit = load_or_run_overfitting_audit(
+        report_path=report_path,
+        force_run=bool(force_run),
+    )
+    dyn = resolve_active_dynamic_universe(
+        h19_watchlist_path=h19_watchlist_path,
+        force_refresh=bool(force_run),
+    )
+    out = dict(audit)
+    out["dynamic_universe"] = {
+        "enabled": bool(getattr(rt_cfg, "dynamic_universe_enabled", True)),
+        "month_key": dyn.get("month_key", ""),
+        "selected_symbols": list(dyn.get("selected_symbols") or []),
+        "sector_counts": dict(dyn.get("sector_counts") or {}),
+        "source": dyn.get("source", ""),
+    }
+    return out
+
+
 def build_lab_overview(
     *,
     symbol_gex: str = "SPY",
@@ -330,6 +360,7 @@ def build_lab_overview(
             "exp_gex_rnd_enabled": bool(rt_cfg.exp_gex_rnd_enabled),
             "exp_ic_debate_enabled": bool(rt_cfg.exp_ic_debate_enabled),
             "exp_rmt_fisher_rao_enabled": bool(rt_cfg.exp_rmt_fisher_rao_enabled),
+            "dynamic_universe_enabled": bool(getattr(rt_cfg, "dynamic_universe_enabled", True)),
         },
         "scenarios": list_crisis_scenarios(),
         "available_symbols": avail_syms,
@@ -351,5 +382,10 @@ def build_lab_overview(
         "rmt": compute_lab_rmt_snapshot(
             risk_radar_path=risk_radar_path,
             options_dir=options_snapshots_dir,
+        ),
+        "overfit": run_lab_overfit_request(
+            force_run=False,
+            runtime_config_path=runtime_config_path,
+            h19_watchlist_path=h19_watchlist_path,
         ),
     }
