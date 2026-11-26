@@ -20,6 +20,15 @@ Public exports for:
 
 from __future__ import annotations
 
+from quant_system.experimental.adversarial_ic_debate import (
+    fuse_adversarial_probabilities,
+    run_adversarial_ic_debate,
+)
+from quant_system.experimental.black_swan_sandbox import (
+    BLACK_SWAN_SCENARIOS,
+    list_crisis_scenarios,
+    run_black_swan_sandbox,
+)
 from quant_system.experimental.conformal_eah import (
     DEFAULT_FACI_EXPERTS,
     FACIAdaHedgeEngine,
@@ -28,6 +37,12 @@ from quant_system.experimental.csevo_meta_ledger import (
     DEFAULT_CSEVO_POLICIES,
     DEFAULT_CSEVO_PRIORS,
     CounterfactualShadowLedgerAllocator,
+)
+from quant_system.experimental.dealer_gex_rnd import (
+    analyze_dealer_gex_and_rnd,
+    build_parametric_fallback_chain,
+    compute_breeden_litzenberger_rnd,
+    load_symbol_chain_or_synthetic,
 )
 from quant_system.experimental.entropic_wdro import (
     ledoit_wolf_shrinkage_corr,
@@ -46,6 +61,18 @@ from quant_system.experimental.quantum_lab_pipeline import (
     ExperimentalV45Engine,
     compute_live_telemetry,
     precompute_experimental_feature_bank,
+)
+from quant_system.experimental.rmt_fisher_rao import (
+    analyze_rmt_fisher_rao_regime,
+    rmt_denoise_correlation,
+    spd_fisher_rao_distance,
+)
+from quant_system.experimental.lab_service import (
+    build_lab_overview,
+    compute_lab_rmt_snapshot,
+    run_lab_debate_request,
+    run_lab_gex_request,
+    run_lab_stress_request,
 )
 from quant_system.experimental.self_evolving_sym import (
     BASIS_FEATURES,
@@ -139,4 +166,22 @@ __all__ = [
     "precompute_experimental_feature_bank",
     "ExperimentalV45Engine",
     "compute_live_telemetry",
+    # V5 Experimental Lab Extensions
+    "BLACK_SWAN_SCENARIOS",
+    "list_crisis_scenarios",
+    "run_black_swan_sandbox",
+    "analyze_dealer_gex_and_rnd",
+    "build_parametric_fallback_chain",
+    "compute_breeden_litzenberger_rnd",
+    "load_symbol_chain_or_synthetic",
+    "fuse_adversarial_probabilities",
+    "run_adversarial_ic_debate",
+    "rmt_denoise_correlation",
+    "spd_fisher_rao_distance",
+    "analyze_rmt_fisher_rao_regime",
+    "build_lab_overview",
+    "compute_lab_rmt_snapshot",
+    "run_lab_debate_request",
+    "run_lab_gex_request",
+    "run_lab_stress_request",
 ]

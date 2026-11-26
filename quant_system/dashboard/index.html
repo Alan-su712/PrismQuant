@@ -2008,6 +2008,131 @@
       gap: 7px;
       margin-bottom: 10px;
     }
+    /* V5 Experimental Frontier Lab Styles */
+    .lab-toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 12px;
+      margin-bottom: 12px;
+      background: var(--subtle-bg);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+    }
+    .lab-toolbar-left, .lab-toolbar-right {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+    .lab-kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+    @media (max-width: 920px) {
+      .lab-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    .lab-kpi {
+      background: var(--subtle-bg);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 10px 12px;
+    }
+    .lab-kpi-k {
+      font-size: 11.5px;
+      color: var(--muted);
+      margin-bottom: 4px;
+    }
+    .lab-kpi-v {
+      font-family: var(--font-num);
+      font-size: 17px;
+      font-weight: 700;
+      color: var(--ink);
+      line-height: 1.25;
+    }
+    .lab-kpi-sub {
+      font-size: 11px;
+      color: var(--muted);
+      margin-top: 3px;
+    }
+    .lab-chart-wrap {
+      background: var(--subtle-bg);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px 14px;
+    }
+    .lab-subpane { display: none; }
+    .lab-subpane.active { display: block; }
+    .debate-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 12px;
+    }
+    @media (max-width: 960px) {
+      .debate-grid { grid-template-columns: 1fr; }
+    }
+    .debate-col {
+      background: var(--subtle-bg);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 13px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .debate-col.bull { border-left: 3.5px solid var(--gain); }
+    .debate-col.bear { border-left: 3.5px solid var(--loss); }
+    .debate-col.cro  { border-left: 3.5px solid var(--brand); }
+    .debate-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-weight: 600;
+      font-size: 13px;
+    }
+    .debate-list {
+      margin: 0;
+      padding-left: 16px;
+      font-size: 12.5px;
+      line-height: 1.55;
+      color: var(--ink-2);
+    }
+    .debate-list li + li { margin-top: 5px; }
+    .entropy-track {
+      height: 7px;
+      border-radius: 999px;
+      background: var(--border);
+      overflow: hidden;
+      margin-top: 4px;
+    }
+    .entropy-fill {
+      height: 100%;
+      border-radius: 999px;
+      transition: width 0.25s ease;
+    }
+    .lab-sym-input {
+      width: 112px;
+      height: 33px;
+      padding: 0 10px;
+      border-radius: 9px;
+      border: 1px solid var(--border-strong);
+      background: var(--card-bg);
+      color: var(--ink);
+      font-family: var(--font-code);
+      font-size: 12.5px;
+      font-weight: 600;
+      text-transform: uppercase;
+      outline: none;
+    }
+    .lab-sym-input:focus {
+      border-color: var(--brand);
+      box-shadow: 0 0 0 2px var(--brand-bg);
+    }
   </style>
 </head>
 <body>
@@ -2134,6 +2259,87 @@
         <span id="v45Meta" class="pill pill-mute" data-i18n="pill_syncing">待同步</span>
       </div>
       <div id="v45Box" class="empty" data-i18n="empty_v45">等待模拟盘运行首周期写入 V4.5 实验流形遥测与符号基因舱快照（evolved_genome.json）…</div>
+    </div>
+
+    <!-- 二之二、V5 实验功能实验室（黑天鹅沙盒 · 期权 GEX 与左尾密度 · 红蓝对抗投委会 · RMT 黎曼测地突变） -->
+    <div class="card" id="frontierLabCard" data-dev-only="1">
+      <div class="card-head" style="flex-wrap:wrap;gap:10px">
+        <h3>
+          <span data-i18n="card_lab_title">V5 实验功能实验室</span>
+          <span class="card-head-sub" data-i18n="card_lab_sub">黑天鹅压力沙盒 · 期权 GEX 与左尾密度 · 红蓝对抗投委会 · RMT 黎曼测地突变</span>
+        </h3>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <div class="seg" id="labViewTabs">
+            <button type="button" class="active" data-labtab="stress" data-i18n="lab_tab_stress" onclick="switchLabTab('stress')">黑天鹅压力沙盒</button>
+            <button type="button" data-labtab="gex" data-i18n="lab_tab_gex" onclick="switchLabTab('gex')">期权 GEX 与左尾密度</button>
+            <button type="button" data-labtab="debate" data-i18n="lab_tab_debate" onclick="switchLabTab('debate')">红蓝对抗投委会</button>
+            <button type="button" data-labtab="rmt" data-i18n="lab_tab_rmt" onclick="switchLabTab('rmt')">RMT 黎曼测地突变</button>
+          </div>
+          <button type="button" class="btn" data-i18n="btn_lab_switches" onclick="openSettingsDrawer('lab')">实验开关</button>
+        </div>
+      </div>
+
+      <!-- Tab 1: Black-Swan Counterfactual Crisis Sandbox -->
+      <div id="labSubStress" class="lab-subpane active">
+        <div class="lab-toolbar">
+          <div class="lab-toolbar-left">
+            <span style="font-size:12px;color:var(--muted)" data-i18n="lbl_crisis_scenario">危机压力剧本</span>
+            <div id="pqLabScenario" class="pq-select" style="min-width:255px"></div>
+            <span class="pill pill-info" id="labStressPortBadge">1,000 Paths · 20D</span>
+          </div>
+          <div class="lab-toolbar-right">
+            <button type="button" class="btn btn-primary" id="btnRunStress" data-i18n="btn_run_stress" onclick="runLabStress()">运行反事实推演 ($0)</button>
+          </div>
+        </div>
+        <div id="labStressKpis" class="lab-kpi-grid"></div>
+        <div id="labStressChart" class="lab-chart-wrap">
+          <div class="empty" data-i18n="lab_loading_stress">正在初始化 1,000 条蒙特卡洛反事实压力路径…</div>
+        </div>
+      </div>
+
+      <!-- Tab 2: OPRA Dealer GEX & Breeden-Litzenberger RND -->
+      <div id="labSubGex" class="lab-subpane">
+        <div class="lab-toolbar">
+          <div class="lab-toolbar-left">
+            <span style="font-size:12px;color:var(--muted)" data-i18n="lbl_gex_symbol">期权链标的</span>
+            <div id="pqLabGexSym" class="pq-select" style="min-width:150px"></div>
+            <span class="pill pill-mute" id="labGexSourcePill">OPRA</span>
+          </div>
+          <div class="lab-toolbar-right">
+            <button type="button" class="btn btn-primary" id="btnRunGex" data-i18n="btn_run_gex" onclick="runLabGex()">解算 GEX 与左尾密度 ($0)</button>
+          </div>
+        </div>
+        <div id="labGexKpis" class="lab-kpi-grid"></div>
+        <div id="labGexChart" class="lab-chart-wrap">
+          <div class="empty" data-i18n="lab_loading_gex">正在解算做市商 Gamma 磁吸墙与 Breeden-Litzenberger 风险中性密度…</div>
+        </div>
+      </div>
+
+      <!-- Tab 3: Adversarial Bull/Bear/CRO Investment Committee -->
+      <div id="labSubDebate" class="lab-subpane">
+        <div class="lab-toolbar">
+          <div class="lab-toolbar-left">
+            <span style="font-size:12px;color:var(--muted)" data-i18n="lbl_debate_sym">思辨标的</span>
+            <input id="labDebateSym" type="text" class="lab-sym-input" value="NVDA" placeholder="NVDA" maxlength="12" />
+            <span class="pill pill-mute" id="labDebateModePill">$0 HEURISTIC</span>
+          </div>
+          <div class="lab-toolbar-right">
+            <button type="button" class="btn" id="btnDebateHeur" data-i18n="btn_debate_heur" onclick="runLabDebate('heuristic')">量化规则思辨 ($0)</button>
+            <button type="button" class="btn btn-primary" id="btnDebateLlm" data-i18n="btn_debate_llm" onclick="runLabDebate('llm')">AI 实时红蓝辩论</button>
+          </div>
+        </div>
+        <div id="labDebateArena">
+          <div class="empty" data-i18n="lab_loading_debate">正在召集多头研究员、做空审计员与首席风控官进行对抗思辨…</div>
+        </div>
+      </div>
+
+      <!-- Tab 4: RMT Eigenvalue Denoising & SPD Fisher-Rao Geodesic -->
+      <div id="labSubRmt" class="lab-subpane">
+        <div id="labRmtKpis" class="lab-kpi-grid"></div>
+        <div id="labRmtChart" class="lab-chart-wrap">
+          <div class="empty" data-i18n="lab_loading_rmt">正在计算 Marchenko-Pastur 随机矩阵特征值谱与黎曼流形测地距离…</div>
+        </div>
+      </div>
     </div>
 
     <!-- 三、模拟盘持仓与 20 股行情信号池（通栏展示，彻底无横向滚动条） -->
@@ -2271,6 +2477,10 @@
         <button class="snav-btn" data-tab="developer" onclick="switchSettingsTab('developer')">
           <svg class="snav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
           <span data-i18n="nav_developer">开发者设置</span>
+        </button>
+        <button class="snav-btn" data-tab="lab" onclick="switchSettingsTab('lab')">
+          <svg class="snav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 3h6"/><path d="M10 3v5.4L5.2 17.2A2 2 0 0 0 7 20h10a2 2 0 0 0 1.8-2.8L14 8.4V3"/><path d="M8.5 14h7"/></svg>
+          <span data-i18n="nav_lab">实验功能实验室</span>
         </button>
 
         <div class="snav-foot">
@@ -2890,6 +3100,63 @@
                 <div id="devJsonFeedback" class="cfg-feedback"></div>
               </div>
             </div>
+          </div>
+
+          <!-- 10. 实验功能实验室 (V5 Experimental Frontier Lab Switches) -->
+          <div id="pane-lab" class="drawer-pane">
+            <div class="pane-head">
+              <h3 data-i18n="lab_pane_title">实验功能实验室</h3>
+              <p data-i18n="lab_pane_sub">独立管控四大 V5 前沿实验模块开关；所有实验模块严守零未来函数与实盘 $100 硬门禁，绝不绕过单票硬止损。</p>
+            </div>
+
+            <div class="sgroup-title">
+              <span data-i18n="lab_grp_switches">四大前沿实验引擎独立开关</span>
+              <span class="ver-tag">V5 FRONTIER LAB</span>
+            </div>
+            <div class="sgroup-card">
+              <div class="srow">
+                <div class="srow-info">
+                  <div class="srow-title"><span data-i18n="lbl_exp_bs">黑天鹅反事实压力沙盒</span> <span class="ver-tag">$0 MONTE CARLO</span></div>
+                  <div class="srow-desc" data-i18n="desc_exp_bs">基于 Merton 跳扩散与平稳分块自助法，模拟 2008 雷曼、2020 熔断等极端危机下硬止损对尾部回撤的保护幅度。</div>
+                </div>
+                <div class="srow-ctrl">
+                  <label class="switch"><input id="cfgExpBlackSwan" type="checkbox" checked /><span class="switch-slider"></span></label>
+                </div>
+              </div>
+              <div class="srow">
+                <div class="srow-info">
+                  <div class="srow-title"><span data-i18n="lbl_exp_gex">OPRA 期权做市商 GEX 磁吸墙与左尾密度</span> <span class="ver-tag">$0 OPRA RND</span></div>
+                  <div class="srow-desc" data-i18n="desc_exp_gex">从本地免费期权链反推 Zero-Gamma 翻转价、Call/Put 阻力支撑墙及 Breeden-Litzenberger 30天左尾崩盘概率。</div>
+                </div>
+                <div class="srow-ctrl">
+                  <label class="switch"><input id="cfgExpGexRnd" type="checkbox" checked /><span class="switch-slider"></span></label>
+                </div>
+              </div>
+              <div class="srow">
+                <div class="srow-info">
+                  <div class="srow-title"><span data-i18n="lbl_exp_debate">多智能体红蓝对抗投委会</span> <span class="ver-tag">BULL vs BEAR vs CRO</span></div>
+                  <div class="srow-desc" data-i18n="desc_exp_debate">多头研究员、做空审计员与首席风控官三方贝叶斯校准博弈，高分歧香农熵自动半仓或一票否决（默认关闭自动在线消耗，沙盒可随时手动触发）。</div>
+                </div>
+                <div class="srow-ctrl">
+                  <label class="switch"><input id="cfgExpIcDebate" type="checkbox" /><span class="switch-slider"></span></label>
+                </div>
+              </div>
+              <div class="srow">
+                <div class="srow-info">
+                  <div class="srow-title"><span data-i18n="lbl_exp_rmt">RMT 随机矩阵去噪与黎曼 Fisher-Rao 测地突变</span> <span class="ver-tag">SPD MANIFOLD</span></div>
+                  <div class="srow-desc" data-i18n="desc_exp_rmt">Marchenko-Pastur 剥离相关矩阵噪声特征值，结合对称正定流形测地距离在波动率飙升前捕捉跨资产相关性崩塌。</div>
+                </div>
+                <div class="srow-ctrl">
+                  <label class="switch"><input id="cfgExpRmtFisher" type="checkbox" checked /><span class="switch-slider"></span></label>
+                </div>
+              </div>
+            </div>
+
+            <div class="cfg-actions" style="margin-top:14px">
+              <button type="button" class="btn btn-primary" data-i18n="btn_save_lab" onclick="saveLabSettings()">保存实验室开关</button>
+              <button type="button" class="btn" data-i18n="btn_jump_lab" onclick="jumpToFrontierLab()">前往看板实验舱实测</button>
+            </div>
+            <div id="labCfgFeedback" class="cfg-feedback"></div>
           </div>
 
         </div>
@@ -5391,6 +5658,38 @@ const I18N = {
     dev_api_idle: '点击上方任意端点即可实时发起本机只读探测，展示 HTTP 状态码、延迟与格式化 JSON。',
     dev_json_group: '原始 user_config.json 实时编辑器（零密钥）',
     btn_apply_json: '校验并热应用 JSON', btn_fmt_json: '格式化', btn_copy_json: '复制 JSON',
+    nav_lab: '实验功能实验室',
+    card_lab_title: 'V5 实验功能实验室',
+    card_lab_sub: '黑天鹅压力沙盒 · 期权 GEX 与左尾密度 · 红蓝对抗投委会 · RMT 黎曼测地突变',
+    lab_tab_stress: '黑天鹅压力沙盒',
+    lab_tab_gex: '期权 GEX 与左尾密度',
+    lab_tab_debate: '红蓝对抗投委会',
+    lab_tab_rmt: 'RMT 黎曼测地突变',
+    btn_lab_switches: '实验开关',
+    lbl_crisis_scenario: '危机压力剧本',
+    btn_run_stress: '运行反事实推演 ($0)',
+    lab_loading_stress: '正在初始化 1,000 条蒙特卡洛反事实压力路径…',
+    lbl_gex_symbol: '期权链标的',
+    btn_run_gex: '解算 GEX 与左尾密度 ($0)',
+    lab_loading_gex: '正在解算做市商 Gamma 磁吸墙与 Breeden-Litzenberger 风险中性密度…',
+    lbl_debate_sym: '思辨标的',
+    btn_debate_heur: '量化规则思辨 ($0)',
+    btn_debate_llm: 'AI 实时红蓝辩论',
+    lab_loading_debate: '正在召集多头研究员、做空审计员与首席风控官进行对抗思辨…',
+    lab_loading_rmt: '正在计算 Marchenko-Pastur 随机矩阵特征值谱与黎曼流形测地距离…',
+    lab_pane_title: '实验功能实验室',
+    lab_pane_sub: '独立管控四大 V5 前沿实验模块开关；所有实验模块严守零未来函数与实盘 $100 硬门禁，绝不绕过单票硬止损。',
+    lab_grp_switches: '四大前沿实验引擎独立开关',
+    lbl_exp_bs: '黑天鹅反事实压力沙盒',
+    desc_exp_bs: '基于 Merton 跳扩散与平稳分块自助法，模拟 2008 雷曼、2020 熔断等极端危机下硬止损对尾部回撤的保护幅度。',
+    lbl_exp_gex: 'OPRA 期权做市商 GEX 磁吸墙与左尾密度',
+    desc_exp_gex: '从本地免费期权链反推 Zero-Gamma 翻转价、Call/Put 阻力支撑墙及 Breeden-Litzenberger 30天左尾崩盘概率。',
+    lbl_exp_debate: '多智能体红蓝对抗投委会',
+    desc_exp_debate: '多头研究员、做空审计员与首席风控官三方贝叶斯校准博弈，高分歧香农熵自动半仓或一票否决（默认关闭自动在线消耗，沙盒可随时手动触发）。',
+    lbl_exp_rmt: 'RMT 随机矩阵去噪与黎曼 Fisher-Rao 测地突变',
+    desc_exp_rmt: 'Marchenko-Pastur 剥离相关矩阵噪声特征值，结合对称正定流形测地距离在波动率飙升前捕捉跨资产相关性崩塌。',
+    btn_save_lab: '保存实验室开关',
+    btn_jump_lab: '前往看板实验舱实测',
   },
   'zh-TW': {
     nav_settings_head: '設定',
@@ -5517,6 +5816,38 @@ const I18N = {
     dev_api_idle: 'Click any endpoint above to run a live read-only probe and inspect HTTP status, latency, and formatted JSON.',
     dev_json_group: 'Raw user_config.json Live Editor (Zero Secrets)',
     btn_apply_json: 'Validate & Apply JSON', btn_fmt_json: 'Format', btn_copy_json: 'Copy JSON',
+    nav_lab: 'Experimental Lab',
+    card_lab_title: 'V5 Experimental Frontier Lab',
+    card_lab_sub: 'Black-Swan Sandbox · Dealer GEX & RND Tail · Bull/Bear/CRO Debate · RMT Fisher-Rao Geometry',
+    lab_tab_stress: 'Black-Swan Sandbox',
+    lab_tab_gex: 'Dealer GEX & RND',
+    lab_tab_debate: 'Adversarial IC',
+    lab_tab_rmt: 'RMT & Fisher-Rao',
+    btn_lab_switches: 'Lab Switches',
+    lbl_crisis_scenario: 'Crisis Regime',
+    btn_run_stress: 'Run Counterfactual ($0)',
+    lab_loading_stress: 'Initializing 1,000 Monte Carlo counterfactual stress paths...',
+    lbl_gex_symbol: 'Options Underlying',
+    btn_run_gex: 'Solve GEX & RND ($0)',
+    lab_loading_gex: 'Solving Dealer Gamma Magnet Walls and Breeden-Litzenberger RND...',
+    lbl_debate_sym: 'Target Ticker',
+    btn_debate_heur: 'Quant Debate ($0)',
+    btn_debate_llm: 'Live AI Debate',
+    lab_loading_debate: 'Convening Bull Researcher, Bear Short-Seller, and CRO...',
+    lab_loading_rmt: 'Computing Marchenko-Pastur RMT spectrum and SPD Fisher-Rao geodesic...',
+    lab_pane_title: 'Experimental Frontier Lab',
+    lab_pane_sub: 'Independently toggle V5 experimental engines; all modules enforce zero lookahead bias and never weaken the $100 live risk gate or hard stops.',
+    lab_grp_switches: 'V5 Experimental Engine Switches',
+    lbl_exp_bs: 'Black-Swan Counterfactual Crisis Sandbox',
+    desc_exp_bs: 'Merton Jump-Diffusion + Stationary Block Bootstrap simulating hard-stop tail protection across 2008 Lehman, 2020 COVID, and flash-crash regimes.',
+    lbl_exp_gex: 'OPRA Dealer GEX Walls & Breeden-Litzenberger RND',
+    desc_exp_gex: 'Extracts Zero-Gamma Flip, Call/Put Magnet Walls, and model-free 30D left-tail crash probability from free local OPRA snapshots.',
+    lbl_exp_debate: 'Adversarial Bull / Bear / CRO Investment Committee',
+    desc_exp_debate: '3-agent Bayesian log-odds calibration with Shannon disagreement entropy sizing (live LLM auto-calls off by default; manual sandbox always available).',
+    lbl_exp_rmt: 'RMT Eigenvalue Denoising & SPD Fisher-Rao Changepoint',
+    desc_exp_rmt: 'Clips Marchenko-Pastur noise eigenvalues and measures affine-invariant Riemannian geodesic shifts before volatility spikes.',
+    btn_save_lab: 'Save Lab Switches',
+    btn_jump_lab: 'Open Lab Cockpit on Dashboard',
   },
 };
 
@@ -5556,6 +5887,7 @@ function setLanguage(lang, persist = false) {
   _lastEqSig = '';
   if (_pqSelectState['pqLang']) pqSelectSetValue('pqLang', _curLang, false);
   if (_lastData) renderDashboard(_lastData);
+  if (_labState.loaded) renderLabAll();
   if (_settingsSnap) populateSettingsDrawer(_settingsSnap, { syncLangFromCfg: false });
   if (persist) {
     postJsonApi('/api/settings', { config: { language: _curLang } }).catch(() => {});
@@ -5706,7 +6038,7 @@ function setFeedback(elId, ok, msg) {
 function switchSettingsTab(tab) {
   pqSelectCloseAll();
   document.querySelectorAll('#drawerTabs .snav-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
-  ['general', 'venue', 'llm', 'strategy', 'manifold', 'risk', 'alerts', 'engine', 'developer'].forEach(tId => {
+  ['general', 'venue', 'llm', 'strategy', 'manifold', 'risk', 'alerts', 'engine', 'developer', 'lab'].forEach(tId => {
     const p = document.getElementById('pane-' + tId);
     if (p) p.classList.toggle('active', tId === tab);
   });
@@ -5935,6 +6267,15 @@ function populateSettingsDrawer(snap, opts = {}) {
   if (dDry) dDry.checked = Boolean(cfg.dry_run_orders);
   const dDbg = document.getElementById('cfgDebugTrace');
   if (dDbg) dDbg.checked = Boolean(cfg.debug_trace_payloads);
+
+  const eBs = document.getElementById('cfgExpBlackSwan');
+  if (eBs) eBs.checked = (cfg.exp_black_swan_enabled !== false);
+  const eGex = document.getElementById('cfgExpGexRnd');
+  if (eGex) eGex.checked = (cfg.exp_gex_rnd_enabled !== false);
+  const eDeb = document.getElementById('cfgExpIcDebate');
+  if (eDeb) eDeb.checked = Boolean(cfg.exp_ic_debate_enabled);
+  const eRmt = document.getElementById('cfgExpRmtFisher');
+  if (eRmt) eRmt.checked = (cfg.exp_rmt_fisher_rao_enabled !== false);
   pqSelectInit('pqCliLang', [
     { value: 'en', label: 'English (Default)', sub: 'Developer CLI Default' },
     { value: 'zh-CN', label: '简体中文', sub: 'Simplified Chinese' },
@@ -6670,18 +7011,499 @@ async function copyRawConfigJson() {
 
 let _eqResizeTimer = null;
 window.addEventListener('resize', () => {
-  if (!_lastData || !_lastData.curves) return;
   if (_eqResizeTimer) clearTimeout(_eqResizeTimer);
   _eqResizeTimer = setTimeout(() => {
-    _lastEqSig = '';
-    renderCurves(_lastData.curves);
+    if (_lastData && _lastData.curves) {
+      _lastEqSig = '';
+      renderCurves(_lastData.curves);
+    }
+    if (_labState.loaded) renderLabAll();
   }, 120);
 });
+
+/* ==================== V5 Experimental Frontier Lab Cockpit ==================== */
+const _labState = {
+  loaded: false,
+  activeTab: 'stress',
+  scenarios: [],
+  availableSymbols: ['SPY', 'QQQ', 'NVDA', 'AVGO', 'MU', 'MSFT'],
+  stress: null,
+  gex: null,
+  debate: null,
+  rmt: null,
+};
+
+function switchLabTab(tab) {
+  _labState.activeTab = tab;
+  document.querySelectorAll('#labViewTabs button').forEach(b => {
+    b.classList.toggle('active', b.dataset.labtab === tab);
+  });
+  const map = { stress: 'labSubStress', gex: 'labSubGex', debate: 'labSubDebate', rmt: 'labSubRmt' };
+  Object.entries(map).forEach(([k, id]) => {
+    const el = document.getElementById(id);
+    if (el) el.classList.toggle('active', k === tab);
+  });
+  if (_labState.loaded) renderLabAll();
+}
+
+async function saveLabSettings() {
+  const payload = {
+    config: {
+      exp_black_swan_enabled: Boolean(document.getElementById('cfgExpBlackSwan')?.checked),
+      exp_gex_rnd_enabled: Boolean(document.getElementById('cfgExpGexRnd')?.checked),
+      exp_ic_debate_enabled: Boolean(document.getElementById('cfgExpIcDebate')?.checked),
+      exp_rmt_fisher_rao_enabled: Boolean(document.getElementById('cfgExpRmtFisher')?.checked),
+    },
+  };
+  try {
+    const { res, data } = await postJsonApi('/api/settings', payload);
+    if (!res.ok || !data.ok) throw new Error(data.error || loc('保存失败', 'Save failed'));
+    populateSettingsDrawer(data.settings);
+    setFeedback('labCfgFeedback', true, loc('V5 实验功能实验室开关已保存生效。', 'V5 Experimental Lab switches saved.'));
+    loadLabOverview();
+  } catch (err) {
+    setFeedback('labCfgFeedback', false, loc('保存失败：', 'Save failed: ') + err.message);
+  }
+}
+
+function jumpToFrontierLab() {
+  if (_uiMode !== 'dev') setUiMode('dev', true);
+  closeSettingsDrawer();
+  setTimeout(() => {
+    const card = document.getElementById('frontierLabCard');
+    if (card) card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    if (!_labState.loaded) loadLabOverview();
+  }, 80);
+}
+
+function syncLabSelects() {
+  const scenOpts = (_labState.scenarios.length ? _labState.scenarios : [
+    { id: 'lehman_2008', title_zh: '2008 雷曼系统性流动性冰封', title_en: '2008 Lehman Systemic Liquidity Freeze', vol_mult: 3.05, spread_bps: 85 },
+    { id: 'covid_2020', title_zh: '2020 熔断级 4-Sigma 连环跳空', title_en: '2020 Circuit-Breaker 4-Sigma Crash', vol_mult: 3.50, spread_bps: 65 },
+    { id: 'dotcom_2000', title_zh: '2000 科网高估值泡沫坍塌', title_en: '2000 Dot-Com High-Beta Meltdown', vol_mult: 2.45, spread_bps: 38 },
+    { id: 'merton_jump_crash', title_zh: '默顿跳扩散突发性黑天鹅', title_en: 'Merton Jump-Diffusion Tail Shock', vol_mult: 2.20, spread_bps: 30 },
+    { id: 'rate_shock_2022', title_zh: '2022 激进加息长周期回撤', title_en: '2022 Aggressive Rate-Hike Drawdown', vol_mult: 1.85, spread_bps: 22 },
+    { id: 'flash_crash_spread', title_zh: '闪电崩盘与盘口枯竭 10× 滑点', title_en: 'Intraday Flash Crash & 10x Spread Vacuum', vol_mult: 2.65, spread_bps: 120 },
+  ]).map(s => ({
+    value: s.id,
+    label: _curLang === 'en' ? s.title_en : toLocaleZh(s.title_zh),
+    sub: `Vol ${Number(s.vol_mult || 2).toFixed(2)}x · Spread ${Number(s.spread_bps || 30).toFixed(0)}bps`,
+  }));
+  const curScen = pqSelectGetValue('pqLabScenario', (_labState.stress && _labState.stress.scenario) || 'lehman_2008');
+  pqSelectInit('pqLabScenario', scenOpts, curScen, () => runLabStress());
+
+  const symOpts = (_labState.availableSymbols || ['SPY', 'QQQ', 'NVDA', 'AVGO', 'MU']).map(sym => ({
+    value: sym,
+    label: sym,
+    sub: (_curLang === 'en' ? 'OPRA Option Chain' : toLocaleZh(SYMBOL_NAMES_CN[sym] || '期权链标的')),
+  }));
+  const curSym = pqSelectGetValue('pqLabGexSym', (_labState.gex && _labState.gex.symbol) || 'SPY');
+  pqSelectInit('pqLabGexSym', symOpts, curSym, () => runLabGex());
+}
+
+function toLocaleZh(str) {
+  if (_curLang === 'zh-TW') return toZhTW(String(str || ''));
+  return String(str || '');
+}
+
+async function loadLabOverview() {
+  try {
+    const res = await fetch('/api/lab/overview', { cache: 'no-store' });
+    if (!res.ok) return;
+    const data = await res.json();
+    if (!data || !data.ok) return;
+    _labState.scenarios = data.scenarios || [];
+    _labState.availableSymbols = data.available_symbols || _labState.availableSymbols;
+    _labState.stress = data.stress || null;
+    _labState.gex = data.gex || null;
+    _labState.debate = data.debate || null;
+    _labState.rmt = data.rmt || null;
+    _labState.loaded = true;
+    syncLabSelects();
+    renderLabAll();
+  } catch (_) {}
+}
+
+function renderLabAll() {
+  syncLabSelects();
+  if (_labState.stress) renderLabStress(_labState.stress);
+  if (_labState.gex) renderLabGex(_labState.gex);
+  if (_labState.debate) renderLabDebate(_labState.debate);
+  if (_labState.rmt) renderLabRmt(_labState.rmt);
+}
+
+async function runLabStress() {
+  const scen = pqSelectGetValue('pqLabScenario', 'lehman_2008');
+  const btn = document.getElementById('btnRunStress');
+  if (btn) btn.disabled = true;
+  try {
+    const { res, data } = await postJsonApi('/api/lab/stress', { scenario: scen, n_paths: 1000, horizon_days: 20 });
+    if (res.ok && data && data.stress) {
+      _labState.stress = data.stress;
+      renderLabStress(data.stress);
+    }
+  } catch (_) {} finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function runLabGex() {
+  const sym = pqSelectGetValue('pqLabGexSym', 'SPY');
+  const btn = document.getElementById('btnRunGex');
+  if (btn) btn.disabled = true;
+  try {
+    const res = await fetch('/api/lab/gex?symbol=' + encodeURIComponent(sym), { cache: 'no-store' });
+    const data = await res.json();
+    if (res.ok && data && data.gex) {
+      _labState.gex = data.gex;
+      renderLabGex(data.gex);
+    }
+  } catch (_) {} finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function runLabDebate(mode = 'heuristic') {
+  const inp = document.getElementById('labDebateSym');
+  const sym = (inp && inp.value.trim().toUpperCase()) || 'NVDA';
+  if (inp) inp.value = sym;
+  const b1 = document.getElementById('btnDebateHeur');
+  const b2 = document.getElementById('btnDebateLlm');
+  if (b1) b1.disabled = true;
+  if (b2) b2.disabled = true;
+  try {
+    const { res, data } = await postJsonApi('/api/lab/debate', { symbol: sym, mode, lang: _curLang });
+    if (res.ok && data && data.debate) {
+      _labState.debate = data.debate;
+      renderLabDebate(data.debate);
+    }
+  } catch (_) {} finally {
+    if (b1) b1.disabled = false;
+    if (b2) b2.disabled = false;
+  }
+}
+
+function renderLabStress(st) {
+  const kpiEl = document.getElementById('labStressKpis');
+  const chartEl = document.getElementById('labStressChart');
+  const badgeEl = document.getElementById('labStressPortBadge');
+  if (!kpiEl || !chartEl || !st) return;
+
+  const srcMap = {
+    active_holdings: loc('实时模拟盘持仓', 'Active Paper Holdings'),
+    radar_readonly_holdings: loc('实盘雷达只读映射', 'Live Radar Read-Only'),
+    shadow_target_basket: loc('影子目标篮子 (空仓预演)', 'Shadow Swing Basket'),
+  };
+  if (badgeEl) {
+    badgeEl.textContent = `${srcMap[st.portfolio_source] || st.portfolio_source} · ${st.n_paths} Paths · ${st.horizon_days}D`;
+  }
+
+  kpiEl.innerHTML = [
+    [
+      loc('极端尾部 99% CVaR (启用硬止损)', 'Protected 99% CVaR (Hard Stop)'),
+      `<span class="loss">${st.cvar_99_pct >= 0 ? '+' : ''}${Number(st.cvar_99_pct).toFixed(2)}%</span>`,
+      `${loc('无保护裸仓 CVaR99', 'Unhedged CVaR99')}: ${Number(st.unhedged_cvar_99_pct).toFixed(2)}%`,
+    ],
+    [
+      loc('硬止损挽回极端亏损幅度', 'Tail Loss Saved by Hard-Stop'),
+      `<span class="gain">+${Number(st.stop_saved_tail_pct).toFixed(2)}%</span>`,
+      `${loc('止损/熔断触发率', 'Gate Trigger Rate')}: ${Number(st.stop_trigger_rate_pct).toFixed(1)}%`,
+    ],
+    [
+      loc('20日终端中位收益 (P50)', '20D Median Return (P50)'),
+      `<span>${st.median_terminal_return_pct >= 0 ? '+' : ''}${Number(st.median_terminal_return_pct).toFixed(2)}%</span>`,
+      `${loc('无保护中位', 'Unhedged P50')}: ${Number(st.unhedged_median_return_pct).toFixed(2)}%`,
+    ],
+    [
+      loc('账户净值 ≥85% 存活概率', 'Account Survival (>=85% NAV)'),
+      `<span class="${st.survival_above_85pct_prob >= 80 ? 'gain' : 'warn'}">${Number(st.survival_above_85pct_prob).toFixed(1)}%</span>`,
+      `${loc('初始推演净值', 'Initial Equity')}: $${Number(st.initial_equity).toLocaleString()}`,
+    ],
+  ].map(([k, v, sub]) => `<div class="lab-kpi"><div class="lab-kpi-k">${k}</div><div class="lab-kpi-v">${v}</div><div class="lab-kpi-sub">${escapeHtml(sub)}</div></div>`).join('');
+
+  const fc = st.fan_chart || {};
+  const days = fc.days || [];
+  if (days.length < 2) return;
+  const W = Math.max(520, (chartEl.clientWidth || 780) - 28);
+  const H = 225;
+  const padL = 58, padR = 18, padT = 14, padB = 28;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+
+  const allVals = [...(fc.p5 || []), ...(fc.p95 || []), ...(fc.unhedged_p5 || [])];
+  const minY = Math.min(...allVals) * 0.985;
+  const maxY = Math.max(...allVals) * 1.015;
+  const spanY = Math.max(1, maxY - minY);
+  const xAt = (i) => padL + (i / (days.length - 1)) * plotW;
+  const yAt = (v) => padT + (1 - (v - minY) / spanY) * plotH;
+
+  const polyArea = (upper, lower) => {
+    const topPts = upper.map((v, i) => `${xAt(i).toFixed(1)},${yAt(v).toFixed(1)}`).join(' ');
+    const botPts = [...lower].reverse().map((v, revIdx) => {
+      const i = lower.length - 1 - revIdx;
+      return `${xAt(i).toFixed(1)},${yAt(v).toFixed(1)}`;
+    }).join(' ');
+    return `${topPts} ${botPts}`;
+  };
+  const linePath = (arr) => arr.map((v, i) => `${i === 0 ? 'M' : 'L'}${xAt(i).toFixed(1)},${yAt(v).toFixed(1)}`).join(' ');
+
+  let gridSvg = '';
+  for (let g = 0; g <= 4; g++) {
+    const val = minY + (spanY * g) / 4;
+    const yy = yAt(val).toFixed(1);
+    gridSvg += `<line x1="${padL}" y1="${yy}" x2="${W - padR}" y2="${yy}" stroke="var(--border)" stroke-dasharray="3,3"/>`;
+    gridSvg += `<text x="${padL - 7}" y="${Number(yy) + 4}" text-anchor="end" fill="var(--muted)" font-size="10.5" font-family="var(--font-num)">$${Math.round(val).toLocaleString()}</text>`;
+  }
+  const stepIdx = [0, Math.floor((days.length - 1) * 0.25), Math.floor((days.length - 1) * 0.5), Math.floor((days.length - 1) * 0.75), days.length - 1];
+  stepIdx.forEach(idx => {
+    gridSvg += `<text x="${xAt(idx).toFixed(1)}" y="${H - 7}" text-anchor="middle" fill="var(--muted)" font-size="10.5" font-family="var(--font-num)">D${days[idx]}</text>`;
+  });
+
+  chartEl.innerHTML = `
+    <svg width="100%" height="${H}" viewBox="0 0 ${W} ${H}" style="display:block;overflow:visible">
+      ${gridSvg}
+      <polygon points="${polyArea(fc.p95, fc.p5)}" fill="rgba(59,130,246,0.10)"/>
+      <polygon points="${polyArea(fc.p75, fc.p25)}" fill="rgba(59,130,246,0.20)"/>
+      <path d="${linePath(fc.unhedged_p5)}" fill="none" stroke="var(--loss)" stroke-width="1.9" stroke-dasharray="5,4"/>
+      <path d="${linePath(fc.p5)}" fill="none" stroke="var(--gain)" stroke-width="1.9"/>
+      <path d="${linePath(fc.p50)}" fill="none" stroke="var(--brand)" stroke-width="2.4"/>
+    </svg>
+    <div style="display:flex;flex-wrap:wrap;justify-content:space-between;gap:10px;margin-top:8px;font-size:11.5px;color:var(--muted)">
+      <div style="display:flex;flex-wrap:wrap;gap:14px">
+        <span><b style="color:var(--brand)">━━</b> ${loc('受保护中位路径 (P50)', 'Protected Median (P50)')}</span>
+        <span><b style="color:var(--gain)">━━</b> ${loc('硬止损保护下界 (P5)', 'Hard-Stop Protected P5')}</span>
+        <span><b style="color:var(--loss)">╍╍</b> ${loc('无止损裸仓崩溃线 (Unhedged P5)', 'Unhedged Crash P5')}</span>
+        <span><b style="color:#60a5fa">▮</b> ${loc('P5–P95 / P25–P75 蒙特卡洛扇形带', 'P5-P95 / P25-P75 Fan')}</span>
+      </div>
+      <span>${loc('单票硬止损', 'Hard Stop')}: -${st.hard_stop_pct}% · ${loc('单日熔断', 'Daily Breaker')}: -${st.daily_circuit_breaker_pct}%</span>
+    </div>`;
+}
+
+function renderLabGex(gx) {
+  const kpiEl = document.getElementById('labGexKpis');
+  const chartEl = document.getElementById('labGexChart');
+  const srcPill = document.getElementById('labGexSourcePill');
+  if (!kpiEl || !chartEl || !gx) return;
+
+  if (srcPill) {
+    srcPill.className = 'pill ' + (gx.data_source === 'opra_parquet' ? 'pill-gain' : 'pill-info');
+    srcPill.textContent = gx.data_source === 'opra_parquet'
+      ? `OPRA · ${gx.snapshot_date || 'LIVE'}`
+      : loc('参数化微笑回退 ($0)', 'Parametric Smile ($0)');
+  }
+  const rnd = gx.rnd || {};
+  const regLabel = gx.gamma_regime === 'POSITIVE_PINNING'
+    ? loc('正 Gamma 钉死震荡', 'Positive Gamma Pinning')
+    : (gx.gamma_regime === 'NEGATIVE_ACCELERATION' ? loc('负 Gamma 助涨助跌加速', 'Negative Gamma Acceleration') : loc('临界过渡带', 'Transition Zone'));
+
+  kpiEl.innerHTML = [
+    [
+      loc('做市商净 Gamma 敞口 (Net GEX)', 'Net Dealer GEX ($M / 1%)'),
+      `<span class="${gx.total_net_gex_m >= 0 ? 'gain' : 'loss'}">${gx.total_net_gex_m >= 0 ? '+' : ''}$${Number(gx.total_net_gex_m).toFixed(2)}M</span>`,
+      regLabel,
+    ],
+    [
+      loc('Zero-Gamma 翻转临界价', 'Zero-Gamma Flip Price'),
+      `$${Number(gx.zero_gamma_flip).toFixed(2)}`,
+      `${loc('现价', 'Spot')}: $${Number(gx.spot).toFixed(2)}`,
+    ],
+    [
+      loc('Put 支撑墙 / Call 阻力磁吸墙', 'Put Support / Call Magnet Wall'),
+      `$${Number(gx.put_wall_strike).toFixed(0)} — $${Number(gx.call_wall_strike).toFixed(0)}`,
+      `ATM IV (${rnd.horizon_dte || 30}D): ${Number(rnd.atm_iv_pct || 0).toFixed(1)}%`,
+    ],
+    [
+      loc('30天跌超 10% 左尾崩盘概率 (RND)', '30D Crash Prob P(R <= -10%)'),
+      `<span class="${(rnd.left_tail_10pct_prob || 0) >= 18 ? 'loss' : 'ink'}">${Number(rnd.left_tail_10pct_prob || 0).toFixed(2)}%</span>`,
+      `Skew ${Number(rnd.rnd_skewness || 0).toFixed(2)} · Excess Kurt ${Number(rnd.rnd_excess_kurtosis || 0).toFixed(2)}`,
+    ],
+  ].map(([k, v, sub]) => `<div class="lab-kpi"><div class="lab-kpi-k">${k}</div><div class="lab-kpi-v">${v}</div><div class="lab-kpi-sub">${escapeHtml(sub)}</div></div>`).join('');
+
+  const bars = gx.strike_profile || [];
+  if (!bars.length) return;
+  const W = Math.max(520, (chartEl.clientWidth || 780) - 28);
+  const H = 215;
+  const padL = 54, padR = 18, padT = 16, padB = 28;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+  const midY = padT + plotH / 2;
+  const maxAbs = Math.max(0.1, ...bars.map(b => Math.max(Math.abs(b.call_gex_m), Math.abs(b.put_gex_m), Math.abs(b.net_gex_m))));
+  const slotW = plotW / bars.length;
+  const barW = Math.max(6, Math.min(24, slotW * 0.66));
+
+  const minK = bars[0].strike;
+  const maxK = bars[bars.length - 1].strike;
+  const kToX = (kVal) => padL + ((Math.min(maxK, Math.max(minK, kVal)) - minK) / Math.max(1e-6, maxK - minK)) * plotW;
+
+  let barsSvg = `<line x1="${padL}" y1="${midY}" x2="${W - padR}" y2="${midY}" stroke="var(--border-strong)" stroke-width="1.2"/>`;
+  barsSvg += `<text x="${padL - 6}" y="${padT + 8}" text-anchor="end" fill="var(--gain)" font-size="10.5" font-family="var(--font-num)">+$${maxAbs.toFixed(1)}M</text>`;
+  barsSvg += `<text x="${padL - 6}" y="${midY + 4}" text-anchor="end" fill="var(--muted)" font-size="10.5" font-family="var(--font-num)">$0</text>`;
+  barsSvg += `<text x="${padL - 6}" y="${H - padB}" text-anchor="end" fill="var(--loss)" font-size="10.5" font-family="var(--font-num)">-$${maxAbs.toFixed(1)}M</text>`;
+
+  bars.forEach((b, idx) => {
+    const cx = padL + (idx + 0.5) * slotW;
+    const net = Number(b.net_gex_m || 0);
+    const bh = (Math.abs(net) / maxAbs) * (plotH / 2 - 4);
+    const y = net >= 0 ? (midY - bh) : midY;
+    const fill = net >= 0 ? 'var(--gain)' : 'var(--loss)';
+    barsSvg += `<rect x="${(cx - barW / 2).toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(1.5, bh).toFixed(1)}" rx="2.5" fill="${fill}" opacity="0.86"><title>Strike $${b.strike}: Net GEX ${net >= 0 ? '+' : ''}$${net.toFixed(2)}M</title></rect>`;
+    if (idx % Math.max(1, Math.ceil(bars.length / 8)) === 0 || idx === bars.length - 1) {
+      barsSvg += `<text x="${cx.toFixed(1)}" y="${H - 7}" text-anchor="middle" fill="var(--muted)" font-size="10" font-family="var(--font-num)">$${Number(b.strike).toFixed(0)}</text>`;
+    }
+  });
+
+  const flipX = kToX(gx.zero_gamma_flip).toFixed(1);
+  const spotX = kToX(gx.spot).toFixed(1);
+  barsSvg += `<line x1="${flipX}" y1="${padT}" x2="${flipX}" y2="${H - padB}" stroke="#f59e0b" stroke-width="1.6" stroke-dasharray="4,3"/>`;
+  barsSvg += `<line x1="${spotX}" y1="${padT}" x2="${spotX}" y2="${H - padB}" stroke="var(--brand)" stroke-width="1.8"/>`;
+
+  chartEl.innerHTML = `
+    <svg width="100%" height="${H}" viewBox="0 0 ${W} ${H}" style="display:block">
+      ${barsSvg}
+    </svg>
+    <div style="display:flex;flex-wrap:wrap;justify-content:space-between;gap:10px;margin-top:8px;font-size:11.5px;color:var(--muted)">
+      <div style="display:flex;flex-wrap:wrap;gap:14px">
+        <span><b style="color:var(--gain)">▮</b> ${loc('正 GEX (做市商高抛低吸抑波)', 'Positive Dealer GEX (Pinning)')}</span>
+        <span><b style="color:var(--loss)">▮</b> ${loc('负 GEX (做市商顺势助跌助涨)', 'Negative Dealer GEX (Amplifying)')}</span>
+        <span><b style="color:#f59e0b">╍</b> Zero-Gamma Flip ($${Number(gx.zero_gamma_flip).toFixed(1)})</span>
+        <span><b style="color:var(--brand)">┃</b> Spot ($${Number(gx.spot).toFixed(2)})</span>
+      </div>
+      <span>Breeden-Litzenberger ∫q(K)dK = ${Number(rnd.density_integral || 1).toFixed(3)}</span>
+    </div>`;
+}
+
+function renderLabDebate(db) {
+  const arena = document.getElementById('labDebateArena');
+  const pill = document.getElementById('labDebateModePill');
+  if (!arena || !db) return;
+
+  if (pill) {
+    const isLive = db.engine_mode === 'llm_live_debate';
+    pill.className = 'pill ' + (isLive ? 'pill-gain' : 'pill-info');
+    pill.textContent = isLive ? `LIVE AI · ${db.provider_model || '2026 LLM'}` : (db.engine_mode === 'heuristic_fallback' ? 'FALLBACK ($0)' : '$0 QUANT HEURISTIC');
+  }
+
+  const verdictCls = db.verdict === 'APPROVE' ? 'pill-gain' : (db.verdict === 'VETO' ? 'pill-loss' : 'pill-warn');
+  const entPct = Math.round(Number(db.disagreement_entropy || 0) * 100);
+  const entColor = entPct >= 68 ? 'var(--loss)' : (entPct >= 45 ? '#f59e0b' : 'var(--gain)');
+  const bullItems = (db.bull_thesis || []).map(x => `<li>${escapeHtml(toLocaleZh(x))}</li>`).join('');
+  const bearItems = (db.bear_thesis || []).map(x => `<li>${escapeHtml(toLocaleZh(x))}</li>`).join('');
+  const fbNote = db.fallback_reason ? `<div style="font-size:11px;color:var(--warn);margin-top:4px">${escapeHtml(loc('已自动回退至 $0 规则思辨：', 'Auto-fallback to $0 quant engine: ') + db.fallback_reason)}</div>` : '';
+
+  arena.innerHTML = `
+    <div class="debate-grid">
+      <div class="debate-col bull">
+        <div class="debate-head">
+          <span>${loc('红方 · 多头研究员 (Bull)', 'Bull Researcher')}</span>
+          <span class="pill pill-gain">${(Number(db.bull_prob) * 100).toFixed(1)}%</span>
+        </div>
+        <ul class="debate-list">${bullItems}</ul>
+      </div>
+      <div class="debate-col bear">
+        <div class="debate-head">
+          <span>${loc('蓝方 · 做空审计员 (Bear)', 'Bear Short-Seller')}</span>
+          <span class="pill pill-loss">${loc('风险度', 'Risk')} ${(Number(db.bear_risk_prob) * 100).toFixed(1)}%</span>
+        </div>
+        <ul class="debate-list">${bearItems}</ul>
+      </div>
+      <div class="debate-col cro">
+        <div class="debate-head">
+          <span>${loc('终审 · 首席风控官 (CRO)', 'Chief Risk Officer')}</span>
+          <span class="pill ${verdictCls}">${escapeHtml(db.verdict)} · ${Number(db.position_scale).toFixed(2)}x</span>
+        </div>
+        <div style="font-size:12.5px;line-height:1.5;color:var(--ink-2)">${escapeHtml(toLocaleZh(db.cro_ruling || ''))}</div>
+        <div style="margin-top:auto;padding-top:6px">
+          <div style="display:flex;justify-content:space-between;font-size:11.5px;color:var(--muted)">
+            <span>${loc('红蓝分歧香农熵 (Disagreement Entropy)', 'Disagreement Shannon Entropy')}</span>
+            <b style="font-family:var(--font-num);color:var(--ink)">${Number(db.disagreement_entropy).toFixed(3)}</b>
+          </div>
+          <div class="entropy-track"><div class="entropy-fill" style="width:${entPct}%;background:${entColor}"></div></div>
+          <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--muted);margin-top:5px">
+            <span>${loc('贝叶斯后验胜率', 'Posterior Win Prob')}: ${(Number(db.calibrated_prob) * 100).toFixed(1)}%</span>
+            <span>${loc('建议仓位缩放', 'Position Scale')}: ${Number(db.position_scale).toFixed(2)}x</span>
+          </div>
+          ${fbNote}
+        </div>
+      </div>
+    </div>`;
+}
+
+function renderLabRmt(rm) {
+  const kpiEl = document.getElementById('labRmtKpis');
+  const chartEl = document.getElementById('labRmtChart');
+  if (!kpiEl || !chartEl || !rm) return;
+
+  const regColor = rm.regime === 'CALM' ? 'gain' : (rm.regime === 'CORRELATION_BREAKDOWN' ? 'loss' : 'warn');
+  kpiEl.innerHTML = [
+    [
+      loc('SPD 黎曼流形 Fisher-Rao 测地距离', 'SPD Fisher-Rao Geodesic Distance'),
+      `<span class="${regColor}">${Number(rm.fisher_rao_distance).toFixed(4)}</span>`,
+      `${escapeHtml(rm.regime)} · Norm ${Number(rm.normalized_geodesic).toFixed(3)}`,
+    ],
+    [
+      loc('第一主成分市场吸收率 (AR)', 'Market Absorption Ratio (AR)'),
+      `${(Number(rm.absorption_ratio) * 100).toFixed(1)}%`,
+      `${loc('信号因子数', 'True Signal Factors')}: ${rm.n_signal_factors} / ${rm.n_assets}`,
+    ],
+    [
+      loc('Marchenko-Pastur 噪声体占比', 'RMT Noise Bulk Share'),
+      `${(Number(rm.rmt_noise_ratio) * 100).toFixed(1)}%`,
+      `λ+ = ${Number(rm.lambda_plus).toFixed(3)} (T=${rm.t_obs}, N=${rm.n_assets})`,
+    ],
+    [
+      loc('模拟盘测地防崩塌降仓系数', 'Paper Geodesic De-Risk Scale'),
+      `<span class="${rm.de_risk_multiplier < 0.99 ? 'warn' : 'gain'}">${Number(rm.de_risk_multiplier).toFixed(2)}x</span>`,
+      (rm.symbols || []).join(' · '),
+    ],
+  ].map(([k, v, sub]) => `<div class="lab-kpi"><div class="lab-kpi-k">${k}</div><div class="lab-kpi-v">${v}</div><div class="lab-kpi-sub">${escapeHtml(sub)}</div></div>`).join('');
+
+  const rawE = rm.eigenvalues || [];
+  const denE = rm.denoised_eigenvalues || [];
+  if (!rawE.length) return;
+  const W = Math.max(520, (chartEl.clientWidth || 780) - 28);
+  const H = 195;
+  const padL = 48, padR = 18, padT = 16, padB = 28;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+  const maxLam = Math.max(Number(rm.lambda_plus || 1.5) * 1.15, ...rawE) * 1.05;
+  const yAt = (v) => padT + (1 - v / maxLam) * plotH;
+  const slotW = plotW / rawE.length;
+
+  let svgInner = `<line x1="${padL}" y1="${H - padB}" x2="${W - padR}" y2="${H - padB}" stroke="var(--border-strong)"/>`;
+  const lamY = yAt(rm.lambda_plus).toFixed(1);
+  svgInner += `<line x1="${padL}" y1="${lamY}" x2="${W - padR}" y2="${lamY}" stroke="#f59e0b" stroke-width="1.6" stroke-dasharray="5,4"/>`;
+  svgInner += `<text x="${W - padR - 4}" y="${Number(lamY) - 5}" text-anchor="end" fill="#f59e0b" font-size="10.5" font-family="var(--font-num)">Marchenko-Pastur λ+ = ${Number(rm.lambda_plus).toFixed(2)}</text>`;
+
+  rawE.forEach((ev, i) => {
+    const cx = padL + (i + 0.5) * slotW;
+    const bw = Math.min(26, slotW * 0.34);
+    const hRaw = Math.max(2, H - padB - yAt(ev));
+    const hDen = Math.max(2, H - padB - yAt(denE[i] ?? ev));
+    const isSig = ev > rm.lambda_plus;
+    svgInner += `<rect x="${(cx - bw - 2).toFixed(1)}" y="${yAt(ev).toFixed(1)}" width="${bw.toFixed(1)}" height="${hRaw.toFixed(1)}" rx="2.5" fill="${isSig ? 'var(--brand)' : 'var(--muted)'}" opacity="0.45"/>`;
+    svgInner += `<rect x="${(cx + 2).toFixed(1)}" y="${yAt(denE[i] ?? ev).toFixed(1)}" width="${bw.toFixed(1)}" height="${hDen.toFixed(1)}" rx="2.5" fill="${isSig ? 'var(--gain)' : '#60a5fa'}" opacity="0.90"/>`;
+    svgInner += `<text x="${cx.toFixed(1)}" y="${H - 8}" text-anchor="middle" fill="var(--muted)" font-size="10.5" font-family="var(--font-num)">λ${i + 1}</text>`;
+  });
+
+  chartEl.innerHTML = `
+    <svg width="100%" height="${H}" viewBox="0 0 ${W} ${H}" style="display:block">
+      ${svgInner}
+    </svg>
+    <div style="display:flex;flex-wrap:wrap;justify-content:space-between;gap:10px;margin-top:8px;font-size:11.5px;color:var(--muted)">
+      <div style="display:flex;flex-wrap:wrap;gap:14px">
+        <span><b style="color:var(--muted)">▮</b> ${loc('原始样本相关特征值 (含伪噪声)', 'Raw Sample Eigenvalues')}</span>
+        <span><b style="color:var(--gain)">▮</b> ${loc('RMT 收缩去噪后特征值 (迹守恒)', 'RMT Denoised Eigenvalues (Trace Preserved)')}</span>
+        <span><b style="color:#f59e0b">╍</b> ${loc('Marchenko-Pastur 随机噪声上界 λ+', 'Marchenko-Pastur Noise Upper Bound λ+')}</span>
+      </div>
+      <span>d_FR(Σ_recent, Σ_prior) = ||log(Σ_prior⁻¹/² Σ_recent Σ_prior⁻¹/²)||_F</span>
+    </div>`;
+}
 
 initTheme();
 initUiMode();
 initLanguage();
 refresh();
+loadLabOverview();
 resetPollTimer(5);
 </script>
 </body>
