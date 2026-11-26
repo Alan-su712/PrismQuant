@@ -227,6 +227,17 @@ def _clean_url(raw: Any, *, default: str = "") -> str:
     return text.rstrip("/") if not text.endswith("/chat/completions") else text
 
 
+def _clean_proxy_url(raw: Any) -> str:
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    if any(ch in text for ch in ("\r", "\n", "\x00", " ")):
+        return ""
+    if not text.startswith(("http://", "https://", "socks5://", "socks5h://")):
+        return ""
+    return text.rstrip("/")[:256]
+
+
 def _clean_universe(
     raw: Any,
     *,
@@ -613,6 +624,14 @@ class UserRuntimeConfig:
     log_level: str = "INFO"
     journal_retention_days: int = 180
 
+    # 独立开发者底层设置（本地服务、网络代理、空跑调试与追踪）
+    dashboard_port: int = 8770
+    http_proxy_url: str = ""
+    api_timeout_seconds: int = 15
+    api_max_retries: int = 3
+    dry_run_orders: bool = False
+    debug_trace_payloads: bool = False
+
     ibkr_gateway_url: str = "https://127.0.0.1:5000/v1/api"
     ibkr_verify_ssl: bool = False
     ibkr_account_id: str = ""
@@ -621,6 +640,8 @@ class UserRuntimeConfig:
 
     def __post_init__(self) -> None:
         mode = str(self.ui_mode or "dev").strip().lower()
+        if mode == "pro":
+            mode = "dev"
         self.ui_mode = mode if mode in {"dev", "beginner"} else "dev"
 
         lang = str(self.language or "zh-CN").strip()
@@ -720,6 +741,16 @@ class UserRuntimeConfig:
         ret_d = finite_float(self.journal_retention_days, default=180)
         self.journal_retention_days = int(round(min(365, max(30, ret_d if ret_d is not None else 180))))
 
+        dport = finite_float(self.dashboard_port, default=8770)
+        self.dashboard_port = int(round(min(65535, max(1024, dport if dport is not None else 8770))))
+        self.http_proxy_url = _clean_proxy_url(self.http_proxy_url)
+        api_to = finite_float(self.api_timeout_seconds, default=15)
+        self.api_timeout_seconds = int(round(min(120, max(5, api_to if api_to is not None else 15))))
+        api_ret = finite_float(self.api_max_retries, default=3)
+        self.api_max_retries = int(round(min(8, max(0, api_ret if api_ret is not None else 3))))
+        self.dry_run_orders = bool(self.dry_run_orders)
+        self.debug_trace_payloads = bool(self.debug_trace_payloads)
+
         self.ibkr_gateway_url = _clean_url(
             self.ibkr_gateway_url,
             default="https://127.0.0.1:5000/v1/api",
@@ -779,6 +810,12 @@ class UserRuntimeConfig:
             "webhook_events": list(self.webhook_events),
             "log_level": self.log_level,
             "journal_retention_days": self.journal_retention_days,
+            "dashboard_port": self.dashboard_port,
+            "http_proxy_url": self.http_proxy_url,
+            "api_timeout_seconds": self.api_timeout_seconds,
+            "api_max_retries": self.api_max_retries,
+            "dry_run_orders": self.dry_run_orders,
+            "debug_trace_payloads": self.debug_trace_payloads,
             "ibkr_gateway_url": self.ibkr_gateway_url,
             "ibkr_verify_ssl": self.ibkr_verify_ssl,
             "ibkr_account_id": "",
@@ -828,6 +865,12 @@ class UserRuntimeConfig:
             webhook_events=raw.get("webhook_events", ("fill", "stop_loss", "crash")),
             log_level=str(raw.get("log_level", "INFO") or "INFO"),
             journal_retention_days=raw.get("journal_retention_days", 180),
+            dashboard_port=raw.get("dashboard_port", 8770),
+            http_proxy_url=str(raw.get("http_proxy_url", "") or ""),
+            api_timeout_seconds=raw.get("api_timeout_seconds", 15),
+            api_max_retries=raw.get("api_max_retries", 3),
+            dry_run_orders=bool(raw.get("dry_run_orders", False)),
+            debug_trace_payloads=bool(raw.get("debug_trace_payloads", False)),
             ibkr_gateway_url=str(raw.get("ibkr_gateway_url", "https://127.0.0.1:5000/v1/api") or ""),
             ibkr_verify_ssl=bool(raw.get("ibkr_verify_ssl", False)),
             ibkr_account_id=str(raw.get("ibkr_account_id", "") or ""),

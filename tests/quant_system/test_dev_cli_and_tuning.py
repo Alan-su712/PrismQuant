@@ -822,4 +822,142 @@ def test_cli_english_default_trilingual_logo_new_commands_and_zero_cn_brand(tmp_
     assert load_runtime_config(cfg_p).cli_language == "en"
 
 
+def test_pro_mode_rename_and_dedicated_developer_settings_pane(tmp_path: Path):
+    """验证界面布局已更名为专业模式 (Pro Mode)，独立开发者设置分区完整落盘，且 dry_run_orders 仅作用于模拟盘。"""
+    from datetime import datetime, timezone
+    from quant_system.broker.base import Quote
+    from quant_system.broker.paper_broker import PaperBroker
+    from quant_system.cli_console import apply_settings_update, build_settings_snapshot
+    from quant_system.config import settings_for_strategy
+    from quant_system.engine.journal import Journal
+    from quant_system.engine.runner import TradingRunner
+    from quant_system.risk.gate import OrderIntent, RiskState
+    from quant_system.runtime_config import UserRuntimeConfig, load_runtime_config
+
+    root = Path(__file__).resolve().parents[2]
+    html = (root / "quant_system" / "dashboard" / "index.html").read_text(encoding="utf-8")
+
+    # 1. 前端视图模式已更名为 专业模式 / Pro Mode，并独立新增第 9 分区 开发者设置
+    assert "mode_dev_title: '专业模式'" in html
+    assert "mode_dev_title: 'Pro Mode'" in html
+    assert "btn_switch_dev: '切至专业模式'" in html
+    assert "btn_switch_dev: 'Switch to Pro Mode'" in html
+    assert 'data-tab="developer"' in html
+    assert 'id="pane-developer"' in html
+    for dom_id in (
+        "cfgDashPort",
+        "cfgHttpProxy",
+        "cfgApiTimeout",
+        "cfgApiRetries",
+        "pqCliLang",
+        "cfgDryRunOrders",
+        "cfgDebugTrace",
+        "devEnvGrid",
+        "apiProbeOut",
+        "rawConfigEditor",
+    ):
+        assert f'id="{dom_id}"' in html
+
+    # 2. 6 项开发者设置真实落盘 + 非法代理 URL 拦截 + runtime_env 零密钥泄露
+    cfg_p = tmp_path / "user_config.json"
+    sec_p = tmp_path / "secrets.dpapi.json"
+    snap = apply_settings_update(
+        {
+            "config": {
+                "ui_mode": "pro",
+                "dashboard_port": 8899,
+                "http_proxy_url": "socks5://127.0.0.1:10808",
+                "api_timeout_seconds": 30,
+                "api_max_retries": 5,
+                "cli_language": "zh-TW",
+                "dry_run_orders": True,
+                "debug_trace_payloads": True,
+            },
+            "secrets": {"deepseek_api_key": "sk-super-secret-dev-test"},
+        },
+        config_path=cfg_p,
+        secrets_path=sec_p,
+    )
+    cfg = load_runtime_config(cfg_p)
+    assert cfg.ui_mode == "dev"  # "pro" alias normalizes cleanly
+    assert cfg.dashboard_port == 8899
+    assert cfg.http_proxy_url == "socks5://127.0.0.1:10808"
+    assert cfg.api_timeout_seconds == 30
+    assert cfg.api_max_retries == 5
+    assert cfg.cli_language == "zh-TW"
+    assert cfg.dry_run_orders is True
+    assert cfg.debug_trace_payloads is True
+
+    # 恶意代理协议自动清洗为空
+    bad_cfg = UserRuntimeConfig(http_proxy_url="javascript:alert(1)", dashboard_port=80)
+    assert bad_cfg.http_proxy_url == ""
+    assert bad_cfg.dashboard_port == 1024
+
+    full_snap = build_settings_snapshot(config_path=cfg_p, secrets_path=sec_p)
+    assert "runtime_env" in full_snap
+    assert full_snap["runtime_env"]["configured_secrets_count"] >= 1
+    assert full_snap["runtime_env"]["loopback_only"] is True
+    assert "sk-super-secret-dev-test" not in json.dumps(full_snap, ensure_ascii=False)
+
+    # 3. CLI `mode pro` 正常切换
+    out: list[str] = []
+    cli = QuantDeveloperConsole(
+        config_path=cfg_p,
+        secrets_path=sec_p,
+        kill_switch_path=tmp_path / "KILL",
+        print_fn=out.append,
+        use_rich=False,
+        initial_lang="en",
+    )
+    assert cli.execute_line("mode beginner") == 0
+    assert cli.execute_line("mode pro") == 0
+    assert any("Pro Mode" in line for line in out)
+
+    # 4. dry_run_orders 仅作用于模拟盘（记录 dry_run_intent 且不下单），实盘永远强制 False
+    broker = PaperBroker(tmp_path / "paper_ledger.json", initial_capital=10_000.0)
+    journal = Journal(tmp_path / "logs")
+    paper_runner = TradingRunner(
+        mode="paper",
+        broker=broker,
+        market_client=None,
+        settings=settings_for_strategy("core_index", capital_usd=10_000.0, mode="paper"),
+        journal=journal,
+        dry_run_orders=True,
+    )
+    assert paper_runner.dry_run_orders is True
+    now_t = datetime(2026, 11, 25, 16, 0, tzinfo=timezone.utc)
+    q_spy = Quote(symbol="SPY", bid=500.0, ask=500.1, last=500.05, timestamp=now_t)
+    intent = OrderIntent(symbol="SPY", side="BUY", quote=q_spy, desired_notional=1000.0, reason="dry_run_test")
+    rstate = RiskState(
+        now=now_t,
+        kill_switch_active=False,
+        cash=10_000.0,
+        positions={},
+        open_orders=[],
+        orders_today=0,
+        daily_pnl=0.0,
+        llm_fresh=True,
+        llm_lights={"SPY": "green"},
+        max_gross_leverage=1.0,
+        gross_position_notional=0.0,
+        account_equity=10_000.0,
+    )
+    paper_runner._execute_intent(intent, rstate, now_t, stopped_out=False)
+    assert broker.open_orders() == []
+    assert broker.fills() == []
+    evs = journal.recent_events(limit=5)
+    assert any(e.get("event") == "dry_run_intent" for e in evs)
+
+    live_runner = TradingRunner(
+        mode="live",
+        broker=broker,
+        market_client=None,
+        settings=settings_for_strategy("core_index", mode="live"),
+        journal=journal,
+        dry_run_orders=True,
+    )
+    assert live_runner.dry_run_orders is False
+
+
+
 

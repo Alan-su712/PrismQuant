@@ -167,6 +167,7 @@ class TradingRunner:
         alpha_state_path: Path | None = None,
         vol_monitor: LiveVolMonitor | None = None,
         alpha_overrides: dict | None = None,
+        dry_run_orders: bool = False,
     ) -> None:
         if mode not in {"paper", "live"}:
             raise ValueError(f"未知模式：{mode}")
@@ -175,6 +176,7 @@ class TradingRunner:
         self.market = market_client
         self.strategy = strategy or IntradayTrendStrategy()
         self.alpha_overrides = dict(alpha_overrides) if (alpha_overrides and mode == "paper") else {}
+        self.dry_run_orders = bool(dry_run_orders) and (mode == "paper")
         cfg = settings or Settings(mode=mode)
         if mode != "paper":
             cfg = replace(
@@ -703,6 +705,20 @@ class TradingRunner:
             )
             return
         assert isinstance(decision, Approved)
+        if self.mode == "paper" and self.dry_run_orders:
+            self.journal.record(
+                "dry_run_intent",
+                {
+                    "mode": self.mode,
+                    "symbol": decision.symbol,
+                    "side": decision.side,
+                    "quantity": decision.quantity,
+                    "limit_price": decision.limit_price,
+                    "reason": intent.reason,
+                },
+                now=now,
+            )
+            return
         order_id = self.broker.submit_limit(
             decision.symbol,
             decision.side,
@@ -1108,6 +1124,7 @@ def run(
             alpha_state_path=runner_alpha_path,
             vol_monitor=LiveVolMonitor(allow_network=(not fake_data)),
             alpha_overrides=(rt_cfg.strategy_overrides if (mode == "paper" and not fake_data) else None),
+            dry_run_orders=(bool(rt_cfg.dry_run_orders) if (mode == "paper" and not fake_data) else False),
         )
         if not fake_data:
             print(
