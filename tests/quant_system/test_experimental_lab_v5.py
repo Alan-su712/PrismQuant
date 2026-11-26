@@ -300,3 +300,65 @@ def test_cli_lab_subcommands_trilingual_and_json(tmp_path: Path) -> None:
         if "--json" in cmd:
             parsed = json.loads("\n".join(outputs))
             assert isinstance(parsed, dict)
+
+
+def test_deepseek_reasoning_length_truncation_auto_expands_and_succeeds(tmp_path: Path) -> None:
+    from quant_system.llm.provider_gateway import UnifiedLLMClient
+    from quant_system.runtime_config import UserRuntimeConfig
+
+    calls: list[dict] = []
+
+    def _mock_http_post(_url: str, _headers: dict[str, str], body: bytes, _timeout: float) -> dict:
+        req = json.loads(body.decode("utf-8"))
+        calls.append(req)
+        if len(calls) == 1:
+            return {
+                "choices": [{
+                    "finish_reason": "length",
+                    "message": {
+                        "content": '{"bull_prob": 0.65, "bear_risk_prob": 0.45, "cro_note": "truncated',
+                        "reasoning_content": "deep thinking...",
+                    },
+                }],
+                "usage": {
+                    "prompt_tokens": 180,
+                    "completion_tokens": req["max_tokens"],
+                    "completion_tokens_details": {"reasoning_tokens": 700},
+                },
+            }
+        return {
+            "choices": [{
+                "finish_reason": "stop",
+                "message": {
+                    "content": '{"bull_prob": 0.68, "bear_risk_prob": 0.34, "bull_thesis": ["AI growth"], "bear_thesis": ["High vol"], "cro_note": "Scale cleanly."}',
+                },
+            }],
+            "usage": {
+                "prompt_tokens": 180,
+                "completion_tokens": 140,
+                "completion_tokens_details": {"reasoning_tokens": 40},
+            },
+        }
+
+    cfg = UserRuntimeConfig(llm_provider="deepseek", llm_model="deepseek-flash", llm_max_tokens=1024, llm_cost_cap_usd=10.0)
+    usage_p = tmp_path / "usage.json"
+    client = UnifiedLLMClient(
+        cfg,
+        usage_path=usage_p,
+        lock_path=tmp_path / "usage.lock",
+        key_provider=lambda: "sk-test",
+        http_post=_mock_http_post,
+    )
+
+    out = client.complete_json("sys", "user", max_tokens=900)
+    assert out["bull_prob"] == pytest.approx(0.68)
+    assert len(calls) == 2
+    assert calls[0]["max_tokens"] == 900
+    assert calls[1]["max_tokens"] >= 2560
+
+    summary = client.usage_summary()
+    assert summary["reserved_usd"] == 0.0
+    assert summary["spent_usd"] > 0.0
+    ledger = json.loads(usage_p.read_text(encoding="utf-8"))
+    statuses = [r["status"] for r in ledger["requests"]]
+    assert statuses == ["truncated", "ok"]

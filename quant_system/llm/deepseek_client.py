@@ -215,17 +215,14 @@ class DeepSeekClient:
             raise DeepSeekError(f"{self.provider} 返回 JSON 不是对象")
         return parsed
 
-    def complete_json(self, system: str, prompt: str, *, max_tokens: int | None = None) -> dict:
-        if not self.api_url:
-            raise DeepSeekError(f"未配置 {self.provider} API URL")
-        if not self.model:
-            raise DeepSeekError(f"未配置 {self.provider} 模型名称")
-        key = (self._key_provider() or "").strip()
-        if self.requires_key and not key:
-            raise DeepSeekError(f"未配置 {self.provider} API 密钥")
-
-        eff_tokens = self.default_max_tokens if max_tokens is None else int(max_tokens)
-        max_tokens = min(MAX_OUTPUT_TOKENS, max(64, eff_tokens))
+    def _complete_json_attempt(
+        self,
+        system: str,
+        prompt: str,
+        *,
+        key: str,
+        max_tokens: int,
+    ) -> tuple[dict | None, bool, int]:
         reserve = _estimate_reserve(
             prompt + system,
             max_tokens,
@@ -269,13 +266,19 @@ class DeepSeekClient:
 
         actual = reserve
         status = "failed"
+        reasoning_tokens = 0
         try:
             resp = self._send_chat_request(payload, headers, 30.0)
             choices = resp.get("choices") if isinstance(resp, dict) else None
             if not isinstance(choices, list) or not choices:
                 raise DeepSeekError(f"{self.provider} 返回缺少 choices")
-            raw_text = str((choices[0].get("message") or {}).get("content") or "").strip()
+            choice0 = choices[0] if isinstance(choices[0], dict) else {}
+            finish_reason = str(choice0.get("finish_reason") or "").strip().lower()
+            raw_text = str((choice0.get("message") or {}).get("content") or "").strip()
             usage = resp.get("usage") or {}
+            comp_details = usage.get("completion_tokens_details") if isinstance(usage, dict) else None
+            if isinstance(comp_details, dict) and comp_details.get("reasoning_tokens") is not None:
+                reasoning_tokens = int(comp_details["reasoning_tokens"] or 0)
             if "prompt_tokens" in usage and "completion_tokens" in usage:
                 actual = _actual_cost(
                     usage["prompt_tokens"],
@@ -284,10 +287,19 @@ class DeepSeekClient:
                     output_usd_per_m=self.output_usd_per_m,
                 )
             if not raw_text:
+                if finish_reason == "length":
+                    status = "truncated"
+                    return None, True, reasoning_tokens
                 raise DeepSeekError(f"{self.provider} 返回空文本")
-            parsed = self._parse_json_content(raw_text)
+            try:
+                parsed = self._parse_json_content(raw_text)
+            except json.JSONDecodeError:
+                if finish_reason == "length":
+                    status = "truncated"
+                    return None, True, reasoning_tokens
+                raise
             status = "ok"
-            return parsed
+            return parsed, False, reasoning_tokens
         except DeepSeekError:
             raise
         except urllib.error.HTTPError as error:
@@ -314,3 +326,42 @@ class DeepSeekClient:
                         row["actual_usd"] = round(actual, 6)
                         break
                 self._write_ledger(ledger)
+
+    def complete_json(self, system: str, prompt: str, *, max_tokens: int | None = None) -> dict:
+        if not self.api_url:
+            raise DeepSeekError(f"未配置 {self.provider} API URL")
+        if not self.model:
+            raise DeepSeekError(f"未配置 {self.provider} 模型名称")
+        key = (self._key_provider() or "").strip()
+        if self.requires_key and not key:
+            raise DeepSeekError(f"未配置 {self.provider} API 密钥")
+
+        eff_tokens = self.default_max_tokens if max_tokens is None else int(max_tokens)
+        eff_tokens = min(MAX_OUTPUT_TOKENS, max(64, eff_tokens))
+
+        parsed, truncated, reasoning_tokens = self._complete_json_attempt(
+            system,
+            prompt,
+            key=key,
+            max_tokens=eff_tokens,
+        )
+        if parsed is not None:
+            return parsed
+
+        last_tokens = eff_tokens
+        if truncated and eff_tokens < MAX_OUTPUT_TOKENS:
+            retry_tokens = min(MAX_OUTPUT_TOKENS, max(2560, eff_tokens * 2))
+            last_tokens = retry_tokens
+            parsed, truncated, r2 = self._complete_json_attempt(
+                system,
+                prompt,
+                key=key,
+                max_tokens=retry_tokens,
+            )
+            reasoning_tokens = r2 or reasoning_tokens
+            if parsed is not None:
+                return parsed
+
+        raise DeepSeekError(
+            f"{self.provider} 输出在 max_tokens={last_tokens} 处被截断（思考推理消耗 {reasoning_tokens} tokens），请调高单次最大输出 Tokens"
+        )
