@@ -311,6 +311,17 @@ def apply_settings_update(
         "ibkr_gateway_url",
         "ibkr_verify_ssl",
         "venue_base_url",
+        "workspace_partition",
+        "crypto_exec_mode",
+        "crypto_scan_pool",
+        "tradfi_perp_universe",
+        "futures_leverage",
+        "futures_allow_high_leverage_sandbox",
+        "futures_max_risk_per_trade_pct",
+        "futures_live_capital_cap_usd",
+        "prediction_paper_capital_usd",
+        "prediction_min_edge_pct",
+        "prediction_kelly_fraction",
     }
     for k in allowed_cfg_keys:
         if k in cfg_patch:
@@ -696,6 +707,9 @@ class QuantDeveloperConsole:
             "lab": self._cmd_lab,
             "risk": self._cmd_risk,
             "radar": self._cmd_radar,
+            "partition": self._cmd_partition,
+            "perp": self._cmd_perp,
+            "predict": self._cmd_predict,
             "watchlist": self._cmd_watchlist,
             "h19": self._cmd_watchlist,
             "logs": self._cmd_logs,
@@ -815,6 +829,10 @@ class QuantDeveloperConsole:
             [
                 self._t("Market & Ledger", "盘口与账本"),
                 "quote <SYM...> | positions | orders | fills [N] | signals | manifold | risk | radar [--refresh] | watchlist [N]",
+            ],
+            [
+                self._t("Omni Partitions", "三域分区分控"),
+                "partition [us_equity|crypto_omni|prediction] | perp scan|paper|audit | predict scan|bet",
             ],
             [
                 self._t("Strategy & Tuning", "策略与调参"),
@@ -1700,6 +1718,156 @@ class QuantDeveloperConsole:
                 rows,
             )
         return 0
+
+    def _cmd_partition(self, args: list[str], as_json: bool) -> int:
+        """Inspect or switch top-level workspace partition (us_equity | crypto_omni | prediction)."""
+        from quant_system.runtime_config import VALID_WORKSPACE_PARTITIONS, save_runtime_config
+
+        cfg = load_runtime_config(self.config_path)
+        if not args:
+            if as_json:
+                self.out(json.dumps({"workspace_partition": cfg.workspace_partition, "valid": list(VALID_WORKSPACE_PARTITIONS)}, ensure_ascii=False))
+                return 0
+            self.out(
+                self._t(
+                    f"Active partition: `{cfg.workspace_partition}` (choices: us_equity | crypto_omni | prediction)",
+                    f"当前顶层业务分区：`{cfg.workspace_partition}`（可选：us_equity | crypto_omni | prediction）",
+                )
+            )
+            return 0
+        target = args[0].strip().lower()
+        if target not in VALID_WORKSPACE_PARTITIONS:
+            self.out(
+                self._t(f"Invalid partition `{target}`. Use us_equity | crypto_omni | prediction.", f"无效分区 `{target}`，可选：us_equity | crypto_omni | prediction"),
+                style="red",
+            )
+            return 1
+        cfg.workspace_partition = target
+        save_runtime_config(cfg, self.config_path)
+        self.out(self._t(f"Switched workspace partition to `{target}`.", f"已切换至业务分区：`{target}`"), style="green")
+        return 0
+
+    def _cmd_perp(self, args: list[str], as_json: bool) -> int:
+        """Binance Omni-Derivatives 6D scanner, bidirectional isolated paper engine, and 1x-100x ruin audit."""
+        sub = args[0].strip().lower() if args else "scan"
+        cfg = load_runtime_config(self.config_path)
+        if sub == "scan":
+            from quant_system.crypto_derivs.omni_scanner import scan_crypto_omni_matrix
+
+            pool = args[1].strip().lower() if len(args) > 1 else cfg.crypto_scan_pool
+            res = scan_crypto_omni_matrix(pool_mode=pool, runtime_config_path=self.config_path, secrets_path=self.secrets_path)
+            if as_json:
+                self.out(json.dumps(res, ensure_ascii=False, indent=2))
+                return 0
+            rows = [
+                [
+                    str(r.get("symbol", "-")),
+                    str(r.get("asset_class", "-")),
+                    f"${float(r.get('mark_price') or 0):,.4f}",
+                    f"{float(r.get('annualized_funding_pct') or 0):+.1f}%",
+                    str(r.get("oi_quadrant", "-")),
+                    f"{float(r.get('direction_score') or 0):+.1f}",
+                    str(r.get("signal", "HOLD")),
+                ]
+                for r in (res.get("rows") or [])[:12]
+            ]
+            self.out_table(
+                self._t(f"Binance Omni 6D Scanner ({res.get('pool_mode')})", f"币安综合衍生品 6 维扫描 ({res.get('pool_mode')})"),
+                ["Symbol", "Class", "Mark", "AnnFund", "OI Regime", "Score", "Signal"],
+                rows,
+            )
+            return 0
+        if sub == "audit":
+            from quant_system.experimental.leverage_ruin_audit import run_leverage_ruin_audit
+
+            sym = args[1].strip().upper() if len(args) > 1 else "BTCUSDT"
+            rep = run_leverage_ruin_audit(symbol=sym)
+            if as_json:
+                self.out(json.dumps(rep, ensure_ascii=False, indent=2))
+                return 0
+            rows = [
+                [
+                    f"{t['leverage']}x",
+                    f"{t['isolated_liq_dist_pct']:.2f}%",
+                    f"{t['full_margin_roundtrip_fee_pct']:.2f}%",
+                    f"{t['ruin_probability_pct']:.1f}%",
+                    f"{t['median_return_pct']:+.1f}%",
+                    "OK" if t["allowed_in_prismquant"] else "BLOCKED",
+                ]
+                for t in rep.get("tiers") or []
+            ]
+            self.out_table(
+                self._t(f"Leverage Ruin & Fee-Drag Audit ({sym})", f"杠杆破产率与费率磨损审计 ({sym})"),
+                ["Lev", "LiqDist", "RT Fee", "Ruin%", "MedRet%", "Gate"],
+                rows,
+            )
+            return 0
+        if sub == "paper":
+            from quant_system.crypto_derivs.futures_paper_broker import run_futures_paper_cycle
+
+            res = run_futures_paper_cycle(
+                leverage=cfg.futures_leverage,
+                max_risk_per_trade_pct=cfg.futures_max_risk_per_trade_pct,
+                allow_high_leverage_sandbox=cfg.futures_allow_high_leverage_sandbox,
+            )
+            if as_json:
+                self.out(json.dumps(res, ensure_ascii=False, indent=2))
+                return 0
+            lg = res.get("ledger") or {}
+            self.out(
+                self._t(
+                    f"Futures Paper Equity: ${float(lg.get('equity_usd') or 0):,.2f} | Opened: {len(res.get('opened') or [])} | Active: {len(lg.get('positions') or {})}",
+                    f"合约模拟盘权益：${float(lg.get('equity_usd') or 0):,.2f} ｜ 本轮开仓：{len(res.get('opened') or [])} ｜ 活跃持仓：{len(lg.get('positions') or {})}",
+                ),
+                style="cyan",
+            )
+            return 0
+        self.out(self._t("Usage: perp scan [crypto_major|tradfi_perps|binance_alpha] | perp paper | perp audit", "用法：perp scan | perp paper | perp audit"), style="yellow")
+        return 1
+
+    def _cmd_predict(self, args: list[str], as_json: bool) -> int:
+        """Polymarket prediction market blind-prior superforecaster scanner & ledger."""
+        sub = args[0].strip().lower() if args else "scan"
+        cfg = load_runtime_config(self.config_path)
+        if sub == "scan":
+            from quant_system.prediction.superforecaster import scan_prediction_opportunities
+
+            rep = scan_prediction_opportunities(
+                use_llm=("--llm" in args),
+                runtime_config_path=self.config_path,
+                secrets_path=self.secrets_path,
+            )
+            if as_json:
+                self.out(json.dumps(rep, ensure_ascii=False, indent=2))
+                return 0
+            rows = [
+                [
+                    str(r.get("question", "-"))[:44],
+                    f"{float(r.get('market_prob_yes') or 0)*100:.1f}%",
+                    f"{float(r.get('calibrated_prob_yes') or 0)*100:.1f}%",
+                    f"{float(r.get('net_edge_pct') or 0):+.1f}%",
+                    str(r.get("action", "PASS")),
+                    f"${float(r.get('suggested_stake_usd') or 0):,.1f}",
+                ]
+                for r in (rep.get("rows") or [])[:10]
+            ]
+            self.out_table(
+                self._t("Polymarket Superforecaster Edge Scanner", "Polymarket 盲测概率校准与 Edge 扫盘"),
+                ["Event", "MktProb", "CalProb", "Edge", "Action", "1/4 Kelly"],
+                rows,
+            )
+            return 0
+        if sub == "ledger":
+            from quant_system.prediction.prediction_ledger import load_prediction_paper_ledger
+
+            lg = load_prediction_paper_ledger(initial_capital=cfg.prediction_paper_capital_usd)
+            self.out(json.dumps(lg, ensure_ascii=False, indent=2) if as_json else self._t(
+                f"Prediction Paper Equity: ${float(lg.get('equity_usd') or 0):,.2f} | Brier: {lg.get('brier_score')} | Positions: {len(lg.get('positions') or [])}",
+                f"预测模拟盘净值：${float(lg.get('equity_usd') or 0):,.2f} ｜ Brier 校准分：{lg.get('brier_score')} ｜ 活跃押注：{len(lg.get('positions') or [])}",
+            ))
+            return 0
+        self.out(self._t("Usage: predict scan [--llm] | predict ledger", "用法：predict scan [--llm] | predict ledger"), style="yellow")
+        return 1
 
     def _cmd_watchlist(self, args: list[str], as_json: bool) -> int:
         """Inspect H19 4-Pillar Monthly Selection Watchlist directly inside CLI."""

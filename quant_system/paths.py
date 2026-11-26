@@ -33,3 +33,14 @@ CBOE_LIVE_VOL_CACHE_PATH = CACHE_DIR / "cboe_live_vol.json"
 EVOLUTION_REPORT_PATH = RUNTIME / "evolution_report.json"
 DYNAMIC_UNIVERSE_PATH = RUNTIME / "dynamic_universe.json"
 OVERFITTING_AUDIT_PATH = BACKTEST_DIR / "overfitting_audit_report.json"
+
+# 三大独立业务分区运行期隔离路径（加密与综合衍生品 + 预测交易专区）
+CRYPTO_DERIVS_DIR = RUNTIME / "crypto_derivs"
+FUTURES_PAPER_LEDGER_PATH = CRYPTO_DERIVS_DIR / "futures_paper_ledger.json"
+FUTURES_LIVE_LEDGER_PATH = CRYPTO_DERIVS_DIR / "futures_live_ledger.json"
+CRYPTO_OMNI_SCAN_PATH = CRYPTO_DERIVS_DIR / "omni_scan_snapshot.json"
+LEVERAGE_AUDIT_PATH = BACKTEST_DIR / "leverage_ruin_audit.json"
+
+PREDICTION_DIR = RUNTIME / "prediction"
+PREDICTION_SCAN_PATH = PREDICTION_DIR / "prediction_scan.json"
+PREDICTION_PAPER_LEDGER_PATH = PREDICTION_DIR / "prediction_paper_ledger.json"

@@ -14,6 +14,10 @@ from quant_system.paths import RUNTIME
 
 DEFAULT_RUNTIME_CONFIG_PATH = RUNTIME / "user_config.json"
 
+VALID_WORKSPACE_PARTITIONS: tuple[str, ...] = ("us_equity", "crypto_omni", "prediction")
+VALID_CRYPTO_EXEC_MODES: tuple[str, ...] = ("spot", "usdm_futures", "carry_arb")
+VALID_CRYPTO_SCAN_POOLS: tuple[str, ...] = ("crypto_major", "tradfi_perps", "binance_alpha")
+
 DEFAULT_CRYPTO_UNIVERSE: tuple[str, ...] = (
     "BTCUSDT",
     "ETHUSDT",
@@ -25,6 +29,17 @@ DEFAULT_CRYPTO_UNIVERSE: tuple[str, ...] = (
     "AVAXUSDT",
     "LINKUSDT",
     "SUIUSDT",
+)
+
+DEFAULT_TRADFI_PERP_UNIVERSE: tuple[str, ...] = (
+    "NVDAUSDT",
+    "TSLAUSDT",
+    "AAPLUSDT",
+    "SPYUSDT",
+    "QQQUSDT",
+    "MSTRUSDT",
+    "COINUSDT",
+    "XAUUSDT",
 )
 
 LLM_PROVIDER_PRESETS: dict[str, dict[str, Any]] = {
@@ -643,6 +658,21 @@ class UserRuntimeConfig:
     ibkr_verify_ssl: bool = False
     ibkr_account_id: str = ""
     venue_base_url: str = ""
+
+    # 三大顶层业务分区 & 币安综合衍生品 / 预测市场风控参数
+    workspace_partition: str = ""  # "us_equity" | "crypto_omni" | "prediction"
+    crypto_exec_mode: str = "usdm_futures"  # "spot" | "usdm_futures" | "carry_arb"
+    crypto_scan_pool: str = "crypto_major"  # "crypto_major" | "tradfi_perps" | "binance_alpha"
+    tradfi_perp_universe: tuple[str, ...] = field(default_factory=lambda: DEFAULT_TRADFI_PERP_UNIVERSE)
+    futures_leverage: int = 3
+    futures_allow_high_leverage_sandbox: bool = False
+    futures_margin_mode: str = "ISOLATED"
+    futures_max_risk_per_trade_pct: float = 1.5
+    futures_live_capital_cap_usd: float = 100.0
+    prediction_paper_capital_usd: float = 1000.0
+    prediction_min_edge_pct: float = 6.0
+    prediction_kelly_fraction: float = 0.25
+
     updated_at: str = ""
 
     def __post_init__(self) -> None:
@@ -770,6 +800,46 @@ class UserRuntimeConfig:
         self.ibkr_verify_ssl = bool(self.ibkr_verify_ssl)
         self.ibkr_account_id = str(self.ibkr_account_id or "").strip()[:32]
         self.venue_base_url = _clean_url(self.venue_base_url, default="")
+
+        part = str(self.workspace_partition or "").strip().lower()
+        if part not in VALID_WORKSPACE_PARTITIONS:
+            part = "crypto_omni" if self.venue in {"binance", "bybit", "okx"} else "us_equity"
+        self.workspace_partition = part
+
+        cmode = str(self.crypto_exec_mode or "usdm_futures").strip().lower()
+        self.crypto_exec_mode = cmode if cmode in VALID_CRYPTO_EXEC_MODES else "usdm_futures"
+
+        spool = str(self.crypto_scan_pool or "crypto_major").strip().lower()
+        self.crypto_scan_pool = spool if spool in VALID_CRYPTO_SCAN_POOLS else "crypto_major"
+
+        self.tradfi_perp_universe = _clean_universe(
+            self.tradfi_perp_universe,
+            fallback=DEFAULT_TRADFI_PERP_UNIVERSE,
+            strip_dash=True,
+        )
+
+        self.futures_allow_high_leverage_sandbox = bool(self.futures_allow_high_leverage_sandbox)
+        # 硬性逐仓保证金，严禁全仓 CROSS 传染爆仓
+        self.futures_margin_mode = "ISOLATED"
+        f_lev = finite_float(self.futures_leverage, default=3)
+        max_lev = 20 if self.futures_allow_high_leverage_sandbox else 10
+        self.futures_leverage = int(round(min(max_lev, max(1, f_lev if f_lev is not None else 3))))
+
+        f_risk = finite_float(self.futures_max_risk_per_trade_pct, default=1.5)
+        self.futures_max_risk_per_trade_pct = round(min(3.0, max(0.25, f_risk if f_risk is not None else 1.5)), 2)
+
+        f_cap = finite_float(self.futures_live_capital_cap_usd, default=100.0)
+        self.futures_live_capital_cap_usd = round(min(50_000.0, max(20.0, f_cap if f_cap is not None else 100.0)), 2)
+
+        p_cap = finite_float(self.prediction_paper_capital_usd, default=1000.0)
+        self.prediction_paper_capital_usd = round(min(100_000.0, max(50.0, p_cap if p_cap is not None else 1000.0)), 2)
+
+        p_edge = finite_float(self.prediction_min_edge_pct, default=6.0)
+        self.prediction_min_edge_pct = round(min(25.0, max(2.0, p_edge if p_edge is not None else 6.0)), 2)
+
+        p_kelly = finite_float(self.prediction_kelly_fraction, default=0.25)
+        self.prediction_kelly_fraction = round(min(0.50, max(0.05, p_kelly if p_kelly is not None else 0.25)), 2)
+
         self.updated_at = str(self.updated_at or "").strip()[:64]
 
     def resolved_llm_base_url(self) -> str:
@@ -837,6 +907,18 @@ class UserRuntimeConfig:
             "ibkr_verify_ssl": self.ibkr_verify_ssl,
             "ibkr_account_id": "",
             "venue_base_url": self.venue_base_url,
+            "workspace_partition": self.workspace_partition,
+            "crypto_exec_mode": self.crypto_exec_mode,
+            "crypto_scan_pool": self.crypto_scan_pool,
+            "tradfi_perp_universe": list(self.tradfi_perp_universe),
+            "futures_leverage": self.futures_leverage,
+            "futures_allow_high_leverage_sandbox": self.futures_allow_high_leverage_sandbox,
+            "futures_margin_mode": self.futures_margin_mode,
+            "futures_max_risk_per_trade_pct": self.futures_max_risk_per_trade_pct,
+            "futures_live_capital_cap_usd": self.futures_live_capital_cap_usd,
+            "prediction_paper_capital_usd": self.prediction_paper_capital_usd,
+            "prediction_min_edge_pct": self.prediction_min_edge_pct,
+            "prediction_kelly_fraction": self.prediction_kelly_fraction,
             "updated_at": self.updated_at,
         }
 
@@ -897,6 +979,18 @@ class UserRuntimeConfig:
             ibkr_verify_ssl=bool(raw.get("ibkr_verify_ssl", False)),
             ibkr_account_id=str(raw.get("ibkr_account_id", "") or ""),
             venue_base_url=str(raw.get("venue_base_url", "") or ""),
+            workspace_partition=str(raw.get("workspace_partition", "") or ""),
+            crypto_exec_mode=str(raw.get("crypto_exec_mode", "usdm_futures") or "usdm_futures"),
+            crypto_scan_pool=str(raw.get("crypto_scan_pool", "crypto_major") or "crypto_major"),
+            tradfi_perp_universe=raw.get("tradfi_perp_universe", DEFAULT_TRADFI_PERP_UNIVERSE),
+            futures_leverage=raw.get("futures_leverage", 3),
+            futures_allow_high_leverage_sandbox=bool(raw.get("futures_allow_high_leverage_sandbox", False)),
+            futures_margin_mode="ISOLATED",
+            futures_max_risk_per_trade_pct=raw.get("futures_max_risk_per_trade_pct", 1.5),
+            futures_live_capital_cap_usd=raw.get("futures_live_capital_cap_usd", 100.0),
+            prediction_paper_capital_usd=raw.get("prediction_paper_capital_usd", 1000.0),
+            prediction_min_edge_pct=raw.get("prediction_min_edge_pct", 6.0),
+            prediction_kelly_fraction=raw.get("prediction_kelly_fraction", 0.25),
             updated_at=str(raw.get("updated_at", "") or ""),
         )
 

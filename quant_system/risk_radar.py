@@ -530,6 +530,46 @@ def _build_crypto_spot_radar(
         ),
     })
 
+    # 若当前渠道为 binance，额外只读探测 USDⓈ-M 合约账户实盘保证金与强平风险（绝不报错阻断现货雷达）
+    futures_summary: dict[str, Any] | None = None
+    if venue_id == "binance":
+        try:
+            from quant_system.crypto_derivs.binance_omni_client import BinanceFuturesClient
+
+            f_cli = BinanceFuturesClient.from_runtime(secrets_path=secrets_path, timeout=8.0)
+            futures_summary = f_cli.account_summary()
+            if futures_summary.get("status") == "ready":
+                f_pos = futures_summary.get("positions") or []
+                f_bal = float(futures_summary.get("margin_balance_usd") or 0.0)
+                if f_pos or f_bal > 0.01:
+                    alerts.append({
+                        "level": "yellow" if float(futures_summary.get("margin_ratio_pct") or 0.0) >= 35.0 else "info",
+                        "code": "BINANCE_FUTURES_STATUS",
+                        "title": f"币安 USDⓈ-M 合约账户已接入：净权益 ${f_bal:,.2f}（{len(f_pos)} 个合约持仓）",
+                        "detail": (
+                            f"维持保证金率 {futures_summary.get('margin_ratio_pct', 0):.2f}%，"
+                            f"未实现盈亏 ${float(futures_summary.get('unrealized_pnl_usd') or 0.0):+,.2f}。"
+                        ),
+                    })
+                    for fp in f_pos:
+                        if str(fp.get("margin_mode")) == "CROSS":
+                            alerts.append({
+                                "level": "red",
+                                "code": "FUTURES_CROSS_MARGIN_WARN",
+                                "title": f"合约全仓风险：{fp['symbol']} 当前为 CROSS 全仓模式",
+                                "detail": "建议切换为逐仓 ISOLATED 模式防止单个合约穿仓牵连全部保证金。",
+                            })
+                        buf = fp.get("liq_buffer_pct")
+                        if buf is not None and float(buf) < 5.0:
+                            alerts.append({
+                                "level": "red",
+                                "code": "FUTURES_LIQ_PROXIMITY",
+                                "title": f"合约强平逼近：{fp['symbol']} 距强平仅 {float(buf):.2f}%",
+                                "detail": f"标记价 {fp.get('mark_price')}，强平价 {fp.get('liquidation_price')}，请立刻追加保证金或止损降仓。",
+                            })
+        except Exception:  # noqa: BLE001
+            futures_summary = None
+
     scenarios = compute_deconcentration_scenarios(account, positions)
     return {
         "read_only": True,
@@ -539,6 +579,7 @@ def _build_crypto_spot_radar(
         "generated_utc": now.astimezone(timezone.utc).isoformat(timespec="seconds"),
         "deepseek_used": False,
         "account": account,
+        "futures_account": futures_summary,
         "benchmarks": {},
         "alerts": alerts,
         "positions": positions,
