@@ -578,7 +578,8 @@ class UserRuntimeConfig:
     """用户可视化与开发者命令行共用的运行期配置。"""
 
     ui_mode: str = "dev"  # "dev" | "beginner"
-    language: str = "zh-CN"  # "zh-CN" | "zh-TW" | "en"
+    language: str = "zh-CN"  # Web UI: "zh-CN" | "zh-TW" | "en"
+    cli_language: str = "en"  # Developer CLI default English: "en" | "zh-CN" | "zh-TW"
     theme_pref: str = "light"  # "light" | "dark" | "system"
     dashboard_poll_seconds: int = 5
     display_timezone: str = "Asia/Shanghai"  # "Asia/Shanghai" | "America/New_York" | "UTC"
@@ -624,6 +625,9 @@ class UserRuntimeConfig:
 
         lang = str(self.language or "zh-CN").strip()
         self.language = lang if lang in {"zh-CN", "zh-TW", "en"} else "zh-CN"
+
+        cli_lang = str(self.cli_language or "en").strip()
+        self.cli_language = cli_lang if cli_lang in {"en", "zh-CN", "zh-TW"} else "en"
 
         tpref = str(self.theme_pref or "light").strip().lower()
         self.theme_pref = tpref if tpref in {"light", "dark", "system"} else "light"
@@ -745,6 +749,7 @@ class UserRuntimeConfig:
         return {
             "ui_mode": self.ui_mode,
             "language": self.language,
+            "cli_language": self.cli_language,
             "theme_pref": self.theme_pref,
             "dashboard_poll_seconds": self.dashboard_poll_seconds,
             "display_timezone": self.display_timezone,
@@ -793,6 +798,7 @@ class UserRuntimeConfig:
         return cls(
             ui_mode=str(raw.get("ui_mode", "dev") or "dev"),
             language=str(raw.get("language", "zh-CN") or "zh-CN"),
+            cli_language=str(raw.get("cli_language", "en") or "en"),
             theme_pref=str(raw.get("theme_pref", "light") or "light"),
             dashboard_poll_seconds=raw.get("dashboard_poll_seconds", 5),
             display_timezone=str(raw.get("display_timezone", "Asia/Shanghai") or "Asia/Shanghai"),
