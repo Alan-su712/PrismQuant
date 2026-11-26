@@ -828,6 +828,33 @@ class TradingRunner:
         return payload
 
 
+def format_startup_banner(
+    *,
+    mode: str,
+    venue: str,
+    market_track: str,
+    strategy_mode: str,
+    capital_usd: float,
+    loop_seconds: int,
+    llm_enabled: bool,
+    llm_provider: str,
+    llm_model: str,
+) -> str:
+    """生成 PrismQuant V0.9.0 Preview 引擎启动摘要，便于终端一目了然核对生效配置。"""
+    mode_cn = "实盘" if mode == "live" else "模拟盘"
+    track_cn = "7×24 加密现货" if market_track == "crypto_spot" else "美股常规证券"
+    llm_desc = f"{llm_provider} / {llm_model}" if llm_enabled else "已关闭 (纯量化规则)"
+    return "\n".join([
+        "------------------------------------------------------------",
+        f"  PrismQuant V0.9.0 Preview · {mode_cn}引擎已就绪",
+        f"  渠道轨道 : {venue.upper()} ({track_cn})",
+        f"  运行策略 : {strategy_mode} · 扫描周期 {int(loop_seconds)}s",
+        f"  AI 网关  : {llm_desc}",
+        f"  初始本金 : ${float(capital_usd):,.2f} · 看板 http://127.0.0.1:8770/",
+        "------------------------------------------------------------",
+    ])
+
+
 def format_status_line(status: dict) -> str:
     """每个周期一行中文摘要，方便不看代码的人确认系统在正常工作。"""
     mode = "实盘" if status.get("mode") == "live" else "模拟盘"
@@ -1082,6 +1109,21 @@ def run(
             vol_monitor=LiveVolMonitor(allow_network=(not fake_data)),
             alpha_overrides=(rt_cfg.strategy_overrides if (mode == "paper" and not fake_data) else None),
         )
+        if not fake_data:
+            print(
+                format_startup_banner(
+                    mode=mode,
+                    venue=eff_venue,
+                    market_track="crypto_spot" if is_crypto_track else "us_equity",
+                    strategy_mode=cfg.strategy_mode,
+                    capital_usd=cfg.capital_usd,
+                    loop_seconds=cfg.loop_seconds,
+                    llm_enabled=bool(rt_cfg.llm_enabled),
+                    llm_provider=rt_cfg.llm_provider,
+                    llm_model=rt_cfg.resolved_llm_model(),
+                ),
+                flush=True,
+            )
         try:
             while True:
                 status = runner.run_cycle(force_active=fake_data)

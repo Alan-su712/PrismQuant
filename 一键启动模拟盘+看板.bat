@@ -18,12 +18,12 @@ start "" "http://127.0.0.1:8770/"
 goto START_PAPER
 
 :START_DASH
-echo [1/2] 正在独立窗口启动 PrismQuant 本机监控看板与操作台 (http://127.0.0.1:8770/)...
-start "PrismQuant V4.5 Dashboard" "%~dp0打开看板.bat"
+echo [1/2] 正在独立窗口启动 PrismQuant V0.9.0 Preview 本机监控看板与操作台 (http://127.0.0.1:8770/)...
+start "PrismQuant V0.9.0 Preview Dashboard" "%~dp0打开看板.bat"
 ping -n 3 127.0.0.1 >nul
 
 :START_PAPER
-echo [2/2] 正在启动 PrismQuant 模拟盘引擎（每 60 秒扫描行情与自进化流形；可在看板右上角「⚙ 操作台设置」切换模型与渠道）...
+echo [2/2] 正在启动 PrismQuant V0.9.0 Preview 模拟盘引擎（每 60 秒扫描行情与自进化流形；可在看板右上角「操作台设置」切换模型与渠道）...
 echo.
-".venv\Scripts\python.exe" -m prismquant paper --strategy alpha_stock_swing %*
+".venv\Scripts\python.exe" -m prismquant paper %*
 pause
