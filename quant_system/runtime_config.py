@@ -632,6 +632,12 @@ class UserRuntimeConfig:
     dry_run_orders: bool = False
     debug_trace_payloads: bool = False
 
+    # V5 实验功能实验室独立开关（只读遥测/模拟盘可选联动，绝不削弱实盘硬门禁）
+    exp_black_swan_enabled: bool = True
+    exp_gex_rnd_enabled: bool = True
+    exp_ic_debate_enabled: bool = False
+    exp_rmt_fisher_rao_enabled: bool = True
+
     ibkr_gateway_url: str = "https://127.0.0.1:5000/v1/api"
     ibkr_verify_ssl: bool = False
     ibkr_account_id: str = ""
@@ -750,6 +756,10 @@ class UserRuntimeConfig:
         self.api_max_retries = int(round(min(8, max(0, api_ret if api_ret is not None else 3))))
         self.dry_run_orders = bool(self.dry_run_orders)
         self.debug_trace_payloads = bool(self.debug_trace_payloads)
+        self.exp_black_swan_enabled = bool(self.exp_black_swan_enabled)
+        self.exp_gex_rnd_enabled = bool(self.exp_gex_rnd_enabled)
+        self.exp_ic_debate_enabled = bool(self.exp_ic_debate_enabled)
+        self.exp_rmt_fisher_rao_enabled = bool(self.exp_rmt_fisher_rao_enabled)
 
         self.ibkr_gateway_url = _clean_url(
             self.ibkr_gateway_url,
@@ -816,6 +826,10 @@ class UserRuntimeConfig:
             "api_max_retries": self.api_max_retries,
             "dry_run_orders": self.dry_run_orders,
             "debug_trace_payloads": self.debug_trace_payloads,
+            "exp_black_swan_enabled": self.exp_black_swan_enabled,
+            "exp_gex_rnd_enabled": self.exp_gex_rnd_enabled,
+            "exp_ic_debate_enabled": self.exp_ic_debate_enabled,
+            "exp_rmt_fisher_rao_enabled": self.exp_rmt_fisher_rao_enabled,
             "ibkr_gateway_url": self.ibkr_gateway_url,
             "ibkr_verify_ssl": self.ibkr_verify_ssl,
             "ibkr_account_id": "",
@@ -871,6 +885,10 @@ class UserRuntimeConfig:
             api_max_retries=raw.get("api_max_retries", 3),
             dry_run_orders=bool(raw.get("dry_run_orders", False)),
             debug_trace_payloads=bool(raw.get("debug_trace_payloads", False)),
+            exp_black_swan_enabled=bool(raw.get("exp_black_swan_enabled", True)),
+            exp_gex_rnd_enabled=bool(raw.get("exp_gex_rnd_enabled", True)),
+            exp_ic_debate_enabled=bool(raw.get("exp_ic_debate_enabled", False)),
+            exp_rmt_fisher_rao_enabled=bool(raw.get("exp_rmt_fisher_rao_enabled", True)),
             ibkr_gateway_url=str(raw.get("ibkr_gateway_url", "https://127.0.0.1:5000/v1/api") or ""),
             ibkr_verify_ssl=bool(raw.get("ibkr_verify_ssl", False)),
             ibkr_account_id=str(raw.get("ibkr_account_id", "") or ""),

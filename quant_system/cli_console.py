@@ -293,6 +293,10 @@ def apply_settings_update(
         "api_max_retries",
         "dry_run_orders",
         "debug_trace_payloads",
+        "exp_black_swan_enabled",
+        "exp_gex_rnd_enabled",
+        "exp_ic_debate_enabled",
+        "exp_rmt_fisher_rao_enabled",
         "ibkr_gateway_url",
         "ibkr_verify_ssl",
         "venue_base_url",
@@ -678,6 +682,7 @@ class QuantDeveloperConsole:
             "signals": self._cmd_signals,
             "sig": self._cmd_signals,
             "manifold": self._cmd_manifold,
+            "lab": self._cmd_lab,
             "risk": self._cmd_risk,
             "radar": self._cmd_radar,
             "watchlist": self._cmd_watchlist,
@@ -806,7 +811,7 @@ class QuantDeveloperConsole:
             ],
             [
                 self._t("Research & Safety", "回测与安全"),
-                "backtest [h35|..] | validate | evolve | health | kill [reason] | resume",
+                "lab status|stress|gex|debate|rmt | backtest [h35|..] | validate | evolve | health | kill | resume",
             ],
             [
                 self._t("Venues & AI 2026", "渠道与模型"),
@@ -1362,6 +1367,182 @@ class QuantDeveloperConsole:
                 [self._t("Gene ID", "基因 ID"), "t-stat", self._t("Weight", "权重"), self._t("Expression", "符号表达式")],
                 g_rows,
             )
+        return 0
+
+    def _cmd_lab(self, args: list[str], as_json: bool) -> int:
+        from quant_system.experimental.lab_service import (
+            build_lab_overview,
+            compute_lab_rmt_snapshot,
+            run_lab_debate_request,
+            run_lab_gex_request,
+            run_lab_stress_request,
+        )
+        from quant_system.paths import OPTIONS_SNAPSHOTS_DIR
+
+        cfg = load_runtime_config(self.config_path)
+        _, lg_p, _, _ = self._runtime_paths(cfg)
+        radar_p = self._explicit_radar_path or RISK_RADAR_PATH
+        h19_p = self._explicit_h19_path or H19_WATCHLIST_PATH
+
+        sub = (args[0].lower() if args else "status").strip()
+        rest = args[1:] if len(args) > 1 else []
+
+        if sub in {"enable", "disable", "on", "off"}:
+            turn_on = sub in {"enable", "on"}
+            target = (rest[0].lower() if rest else "all").strip()
+            key_map = {
+                "black_swan": ["exp_black_swan_enabled"],
+                "stress": ["exp_black_swan_enabled"],
+                "gex": ["exp_gex_rnd_enabled"],
+                "rnd": ["exp_gex_rnd_enabled"],
+                "debate": ["exp_ic_debate_enabled"],
+                "ic": ["exp_ic_debate_enabled"],
+                "rmt": ["exp_rmt_fisher_rao_enabled"],
+                "all": [
+                    "exp_black_swan_enabled",
+                    "exp_gex_rnd_enabled",
+                    "exp_ic_debate_enabled",
+                    "exp_rmt_fisher_rao_enabled",
+                ],
+            }
+            if target not in key_map:
+                self.out(
+                    self._t(
+                        "Usage: `lab enable|disable <black_swan|gex|debate|rmt|all>`",
+                        "用法：`lab enable|disable <black_swan|gex|debate|rmt|all>`",
+                    ),
+                    style="yellow",
+                )
+                return 1
+            patch = {k: turn_on for k in key_map[target]}
+            snap = apply_settings_update({"config": patch}, config_path=self.config_path, secrets_path=self.secrets_path)
+            if as_json:
+                self.out(json.dumps({"ok": True, "updated": patch, "config": snap["config"]}, ensure_ascii=False, indent=2))
+                return 0
+            state_txt = self._t("ENABLED", "已开启") if turn_on else self._t("DISABLED", "已关闭")
+            self.out(f"V5 Experimental Lab [{target}] -> {state_txt}", style="green" if turn_on else "yellow")
+            return 0
+
+        if sub == "stress":
+            scen = (rest[0] if rest else "lehman_2008").strip().lower()
+            res = run_lab_stress_request(
+                {"scenario": scen, "n_paths": 1000, "horizon_days": 20},
+                runtime_config_path=self.config_path,
+                paper_ledger_path=lg_p,
+                risk_radar_path=radar_p,
+            )
+            if as_json:
+                self.out(json.dumps(res, ensure_ascii=False, indent=2))
+                return 0
+            title_s = res["scenario_title_en"] if self.lang == "en" else res["scenario_title_zh"]
+            lines = [
+                f"{self._t('Scenario', '危机剧本')}      : {res['scenario']} ({title_s})",
+                f"{self._t('Portfolio', '持仓来源')}     : {res['portfolio_source']} · Equity=${res['initial_equity']:,.2f} · Paths={res['n_paths']}",
+                f"VaR 99% / CVaR 99% : {res['var_99_pct']:+.2f}% / {res['cvar_99_pct']:+.2f}% ({self._t('Unhedged CVaR99', '无止损裸仓 CVaR99')}: {res['unhedged_cvar_99_pct']:+.2f}%)",
+                f"{self._t('Stop Cushion', '硬止损挽回亏损')}: +{res['stop_saved_tail_pct']:.2f}% · {self._t('Survival >=85%', '净值>=85%存活率')}: {res['survival_above_85pct_prob']:.1f}%",
+            ]
+            self.out_panel(self._t("V5 Black-Swan Counterfactual Sandbox ($0)", "V5 黑天鹅反事实压力沙盒 ($0)"), lines)
+            fc = res["fan_chart"]
+            step_rows = []
+            for d_idx in (0, 5, 10, 15, min(20, len(fc["days"]) - 1)):
+                step_rows.append([
+                    f"Day {fc['days'][d_idx]}",
+                    f"${fc['p5'][d_idx]:,.0f}",
+                    f"${fc['p50'][d_idx]:,.0f}",
+                    f"${fc['p95'][d_idx]:,.0f}",
+                    f"${fc['unhedged_p5'][d_idx]:,.0f}",
+                ])
+            self.out_table(
+                self._t("Monte Carlo Equity Fan Chart", "蒙特卡洛扇形净值分位"),
+                [self._t("Horizon", "交易日"), "P5 (Gated)", "P50 (Median)", "P95", self._t("Unhedged P5", "无保护 P5")],
+                step_rows,
+            )
+            return 0
+
+        if sub == "gex":
+            sym = (rest[0] if rest else "SPY").strip().upper()
+            res = run_lab_gex_request(sym, options_snapshots_dir=OPTIONS_SNAPSHOTS_DIR)
+            if as_json:
+                self.out(json.dumps(res, ensure_ascii=False, indent=2))
+                return 0
+            rnd = res["rnd"]
+            lines = [
+                f"{self._t('Symbol / Spot', '标的 / 现价')}   : {res['symbol']} @ ${res['spot']:.2f} ({res['data_source']})",
+                f"{self._t('Net Dealer GEX', '做市商净 GEX')} : ${res['total_net_gex_m']:+.2f}M · Regime={res['gamma_regime']}",
+                f"{self._t('Gamma Walls', 'Gamma 磁吸墙')}  : Put Wall ${res['put_wall_strike']:.2f}  <-- Flip ${res['zero_gamma_flip']:.2f} -->  Call Wall ${res['call_wall_strike']:.2f}",
+                f"Breeden-Litzenberger RND ({rnd['horizon_dte']}D): ATM IV={rnd['atm_iv_pct']:.1f}% · Skew={rnd['rnd_skewness']:+.2f} · Kurt={rnd['rnd_excess_kurtosis']:+.2f}",
+                f"{self._t('30D Tail Probs', '30天尾部概率')} : P(Crash <= -10%) = {rnd['left_tail_10pct_prob']:.2f}% · P(Rally >= +10%) = {rnd['right_tail_10pct_prob']:.2f}%",
+            ]
+            self.out_panel(self._t("OPRA Dealer GEX & Breeden-Litzenberger RND", "OPRA 期权 GEX 磁吸墙与左尾密度"), lines)
+            return 0
+
+        if sub == "debate":
+            use_llm = "--llm" in rest
+            clean_r = [x for x in rest if x != "--llm"]
+            sym = (clean_r[0] if clean_r else "NVDA").strip().upper()
+            res = run_lab_debate_request(
+                {"symbol": sym, "mode": "llm" if use_llm else "heuristic", "lang": self.lang},
+                runtime_config_path=self.config_path,
+                secrets_path=self.secrets_path,
+                options_snapshots_dir=OPTIONS_SNAPSHOTS_DIR,
+                risk_radar_path=radar_p,
+                h19_watchlist_path=h19_p,
+            )
+            if as_json:
+                self.out(json.dumps(res, ensure_ascii=False, indent=2))
+                return 0
+            lines = [
+                f"{self._t('Symbol / Engine', '标的 / 引擎')} : {res['symbol']} ({res['engine_mode']})",
+                f"{self._t('Bull vs Bear', '多头 vs 空头')}   : Bull={res['bull_prob'] * 100:.1f}%  vs  Bear Risk={res['bear_risk_prob'] * 100:.1f}%",
+                f"{self._t('Bayesian & Entropy', '后验与分歧熵')}: WinProb={res['calibrated_prob'] * 100:.1f}% · Entropy={res['disagreement_entropy']:.3f} · Verdict={res['verdict']} ({res['position_scale']:.2f}x)",
+                f"[Bull] {' '.join(res.get('bull_thesis') or [])}",
+                f"[Bear] {' '.join(res.get('bear_thesis') or [])}",
+                f"[CRO ] {res.get('cro_ruling', '')}",
+            ]
+            self.out_panel(self._t("Adversarial Bull/Bear/CRO Investment Committee", "红蓝对抗投委会终审裁决"), lines)
+            return 0
+
+        if sub == "rmt":
+            res = compute_lab_rmt_snapshot(risk_radar_path=radar_p, options_dir=OPTIONS_SNAPSHOTS_DIR)
+            if as_json:
+                self.out(json.dumps(res, ensure_ascii=False, indent=2))
+                return 0
+            lines = [
+                f"{self._t('Universe', '截面资产池')}        : {', '.join(res['symbols'])} (T={res['t_obs']}, N={res['n_assets']})",
+                f"SPD Fisher-Rao d_FR : {res['fisher_rao_distance']:.4f} (norm={res['normalized_geodesic']:.3f}) -> {res['regime']}",
+                f"Marchenko-Pastur    : lambda_+={res['lambda_plus']:.3f} · Signals={res['n_signal_factors']} · NoiseShare={res['rmt_noise_ratio'] * 100:.1f}%",
+                f"{self._t('Absorption / Scale', '市场吸收率/系数')} : AR={res['absorption_ratio'] * 100:.1f}% · Paper Scale={res['de_risk_multiplier']:.2f}x",
+            ]
+            self.out_panel(self._t("RMT Eigenvalue Denoising & SPD Fisher-Rao Changepoint", "RMT 随机矩阵去噪与黎曼 Fisher-Rao 测地突变"), lines)
+            return 0
+
+        overview = build_lab_overview(
+            runtime_config_path=self.config_path,
+            secrets_path=self.secrets_path,
+            options_snapshots_dir=OPTIONS_SNAPSHOTS_DIR,
+            paper_ledger_path=lg_p,
+            risk_radar_path=radar_p,
+            h19_watchlist_path=h19_p,
+        )
+        if as_json:
+            self.out(json.dumps(overview, ensure_ascii=False, indent=2))
+            return 0
+        fl = overview["flags"]
+        st_r = overview["stress"]
+        gx_r = overview["gex"]
+        rm_r = overview["rmt"]
+        db_r = overview["debate"]
+        rows = [
+            ["black_swan", "ON" if fl["exp_black_swan_enabled"] else "OFF", f"Lehman CVaR99 {st_r['cvar_99_pct']:+.2f}% (Stop saves +{st_r['stop_saved_tail_pct']:.2f}%)"],
+            ["gex_rnd", "ON" if fl["exp_gex_rnd_enabled"] else "OFF", f"{gx_r['symbol']} NetGEX ${gx_r['total_net_gex_m']:+.1f}M · Flip ${gx_r['zero_gamma_flip']:.1f} · Tail10% {gx_r['rnd']['left_tail_10pct_prob']:.1f}%"],
+            ["ic_debate", "ON" if fl["exp_ic_debate_enabled"] else "OFF", f"{db_r['symbol']} {db_r['verdict']} ({db_r['position_scale']:.2f}x) · Entropy {db_r['disagreement_entropy']:.2f}"],
+            ["rmt_fisher_rao", "ON" if fl["exp_rmt_fisher_rao_enabled"] else "OFF", f"d_FR={rm_r['fisher_rao_distance']:.3f} ({rm_r['regime']}) · AR={rm_r['absorption_ratio'] * 100:.1f}%"],
+        ]
+        self.out_table(
+            self._t("V5 Experimental Frontier Lab Overview (`lab stress|gex|debate|rmt|enable|disable`)", "V5 实验功能实验室全景（`lab stress|gex|debate|rmt|enable|disable`）"),
+            [self._t("Module", "实验引擎"), self._t("Switch", "开关"), self._t("Live Telemetry Snapshot", "实时快照摘要")],
+            rows,
+        )
         return 0
 
     def _cmd_risk(self, _args: list[str], as_json: bool) -> int:
@@ -2271,6 +2452,23 @@ class QuantDeveloperConsole:
             "quote": None,
             "signals": {"--json": None},
             "manifold": {"--json": None},
+            "lab": {
+                "status": {"--json": None},
+                "stress": {
+                    "lehman_2008": None,
+                    "covid_2020": None,
+                    "dotcom_2000": None,
+                    "merton_jump_crash": None,
+                    "rate_shock_2022": None,
+                    "flash_crash_spread": None,
+                    "--json": None,
+                },
+                "gex": {"SPY": None, "QQQ": None, "NVDA": None, "AVGO": None, "MU": None, "--json": None},
+                "debate": {"NVDA": None, "SPY": None, "QQQ": None, "MU": None, "--llm": None, "--json": None},
+                "rmt": {"--json": None},
+                "enable": {"black_swan": None, "gex": None, "debate": None, "rmt": None, "all": None},
+                "disable": {"black_swan": None, "gex": None, "debate": None, "rmt": None, "all": None},
+            },
             "risk": {"--json": None},
             "radar": {"--refresh": None, "--json": None},
             "watchlist": {"--json": None},

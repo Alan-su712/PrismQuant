@@ -10,10 +10,16 @@ import webbrowser
 from copy import deepcopy
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 from quant_system.calendar import next_session_info
 from quant_system.cli_console import apply_settings_update, build_settings_snapshot, build_strategy_catalog
+from quant_system.experimental.lab_service import (
+    build_lab_overview,
+    run_lab_debate_request,
+    run_lab_gex_request,
+    run_lab_stress_request,
+)
 from quant_system.engine.evolution_report import compute_portfolio_risk_metrics
 from quant_system.engine.journal import Journal, sanitize_text
 from quant_system.engine.paper_validation import paper_progress
@@ -858,6 +864,32 @@ class _Handler(BaseHTTPRequestHandler):
         if path == "/api/strategies":
             self._send_json({"strategies": build_strategy_catalog()}, 200)
             return
+        if path == "/api/lab/overview":
+            try:
+                qs = parse_qs(urlparse(self.path).query)
+                sym = (qs.get("symbol") or ["SPY"])[0]
+                overview = build_lab_overview(
+                    symbol_gex=sym,
+                    runtime_config_path=srv.runtime_config_path,
+                    secrets_path=srv.secrets_path,
+                    options_snapshots_dir=srv.options_snapshots_dir,
+                    paper_ledger_path=srv.paper_ledger_path or PAPER_LEDGER_PATH,
+                    risk_radar_path=srv.risk_radar_path,
+                    h19_watchlist_path=srv.h19_watchlist_path,
+                )
+                self._send_json(overview, 200)
+            except Exception as err:  # noqa: BLE001
+                self._send_json({"ok": False, "error": sanitize_text(f"实验舱读取异常：{type(err).__name__}: {err}")}, 500)
+            return
+        if path == "/api/lab/gex":
+            try:
+                qs = parse_qs(urlparse(self.path).query)
+                sym = (qs.get("symbol") or ["SPY"])[0]
+                gex_data = run_lab_gex_request(sym, options_snapshots_dir=srv.options_snapshots_dir)
+                self._send_json({"ok": True, "gex": gex_data}, 200)
+            except Exception as err:  # noqa: BLE001
+                self._send_json({"ok": False, "error": sanitize_text(f"GEX 计算异常：{type(err).__name__}: {err}")}, 500)
+            return
         self._send_json({"error": "未找到接口"}, 404)
 
     def do_POST(self) -> None:
@@ -877,6 +909,8 @@ class _Handler(BaseHTTPRequestHandler):
             "/api/test-llm",
             "/api/test-venue",
             "/api/test-webhook",
+            "/api/lab/stress",
+            "/api/lab/debate",
         }
         if path not in allowed_post_paths:
             self._send_json({"error": "未找到接口"}, 404)
@@ -1010,6 +1044,34 @@ class _Handler(BaseHTTPRequestHandler):
                 self._send_json(res, 200)
             except Exception as err:  # noqa: BLE001
                 self._send_json({"ok": False, "message": sanitize_text(f"Webhook 测试失败：{type(err).__name__}: {err}")}, 200)
+            return
+
+        if path == "/api/lab/stress":
+            try:
+                stress_res = run_lab_stress_request(
+                    body,
+                    runtime_config_path=srv.runtime_config_path,
+                    paper_ledger_path=srv.paper_ledger_path or PAPER_LEDGER_PATH,
+                    risk_radar_path=srv.risk_radar_path,
+                )
+                self._send_json({"ok": True, "stress": stress_res}, 200)
+            except Exception as err:  # noqa: BLE001
+                self._send_json({"ok": False, "error": sanitize_text(f"压力沙盒计算失败：{type(err).__name__}: {err}")}, 500)
+            return
+
+        if path == "/api/lab/debate":
+            try:
+                debate_res = run_lab_debate_request(
+                    body,
+                    runtime_config_path=srv.runtime_config_path,
+                    secrets_path=srv.secrets_path,
+                    options_snapshots_dir=srv.options_snapshots_dir,
+                    risk_radar_path=srv.risk_radar_path,
+                    h19_watchlist_path=srv.h19_watchlist_path,
+                )
+                self._send_json({"ok": True, "debate": debate_res}, 200)
+            except Exception as err:  # noqa: BLE001
+                self._send_json({"ok": False, "error": sanitize_text(f"红蓝投委会运行失败：{type(err).__name__}: {err}")}, 500)
             return
 
         # /api/refresh-radar: 100% 只读刷新实盘持仓风控雷达（零下单、零 DeepSeek 费用）
