@@ -319,6 +319,13 @@ def apply_settings_update(
         "futures_allow_high_leverage_sandbox",
         "futures_max_risk_per_trade_pct",
         "futures_live_capital_cap_usd",
+        "crypto_sub_tab",
+        "crypto_risk_profile",
+        "crypto_paper_capital_usd",
+        "crypto_maker_only_entry",
+        "crypto_breakeven_r",
+        "crypto_trailing_atr_mult",
+        "crypto_live_max_dd_stop_pct",
         "prediction_paper_capital_usd",
         "prediction_min_edge_pct",
         "prediction_kelly_fraction",
@@ -346,11 +353,13 @@ def apply_settings_update(
         if "llm_base_url" not in cfg_patch:
             merged["llm_base_url"] = ""
 
-    # 若用户切换了 venue，自动联动 market_track 并清理跨渠道残留自定义网关地址
+    # 若用户切换了 venue，自动联动 market_track、workspace_partition 并清理跨渠道残留自定义网关地址
     if "venue" in cfg_patch:
         v_id = str(cfg_patch["venue"] or "").strip().lower()
         if v_id in VENUE_PRESETS:
             merged["market_track"] = VENUE_PRESETS[v_id]["market_track"]
+            if "workspace_partition" not in cfg_patch:
+                merged["workspace_partition"] = "crypto_omni" if v_id in {"binance", "bybit", "okx"} else "us_equity"
             if v_id != current["venue"] and not str(cfg_patch.get("venue_base_url") or "").strip():
                 merged["venue_base_url"] = ""
             if v_id in {"schwab", "ibkr"}:
@@ -1748,16 +1757,26 @@ class QuantDeveloperConsole:
         return 0
 
     def _cmd_perp(self, args: list[str], as_json: bool) -> int:
-        """Binance Omni-Derivatives 6D scanner, bidirectional isolated paper engine, and 1x-100x ruin audit."""
+        """Multi-exchange derivatives 6D scanner, Alpha-X paper cycle, and leverage stress audit."""
         sub = args[0].strip().lower() if args else "scan"
         cfg = load_runtime_config(self.config_path)
+        active_venue = cfg.venue if cfg.venue in ("binance", "bybit", "okx") else "binance"
         if sub == "scan":
             from quant_system.crypto_derivs.omni_scanner import scan_crypto_omni_matrix
 
             pool = args[1].strip().lower() if len(args) > 1 else cfg.crypto_scan_pool
-            res = scan_crypto_omni_matrix(pool_mode=pool, runtime_config_path=self.config_path, secrets_path=self.secrets_path)
+            res = scan_crypto_omni_matrix(
+                pool_mode=pool,
+                venue=active_venue,
+                runtime_config_path=self.config_path,
+                secrets_path=self.secrets_path,
+            )
             if as_json:
                 self.out(json.dumps(res, ensure_ascii=False, indent=2))
+                return 0
+            ex_name = str(res.get("venue_display_name") or active_venue.upper())
+            if res.get("supported") is False:
+                self.out(str(res.get("notice") or f"{ex_name} does not support pool `{pool}`."), style="yellow")
                 return 0
             rows = [
                 [
@@ -1772,9 +1791,33 @@ class QuantDeveloperConsole:
                 for r in (res.get("rows") or [])[:12]
             ]
             self.out_table(
-                self._t(f"Binance Omni 6D Scanner ({res.get('pool_mode')})", f"币安综合衍生品 6 维扫描 ({res.get('pool_mode')})"),
+                self._t(f"{ex_name} Derivatives Matrix ({res.get('pool_mode')})", f"{ex_name} 衍生品微观结构矩阵 ({res.get('pool_mode')})"),
                 ["Symbol", "Class", "Mark", "AnnFund", "OI Regime", "Score", "Signal"],
                 rows,
+            )
+            return 0
+        if sub in ("alpha-x", "alphax"):
+            from quant_system.prism_core.alpha_x.crypto_runner import run_alpha_x_cycle
+
+            res = run_alpha_x_cycle(
+                venue_id=active_venue,
+                capital_usd=cfg.crypto_paper_capital_usd,
+                leverage_override=cfg.futures_leverage,
+                risk_profile=cfg.crypto_risk_profile,
+                runtime_config_path=self.config_path,
+                secrets_path=self.secrets_path,
+            )
+            if as_json:
+                self.out(json.dumps(res, ensure_ascii=False, indent=2))
+                return 0
+            st = res.get("state") or {}
+            attr = res.get("attribution") or {}
+            self.out(
+                self._t(
+                    f"[{active_venue.upper()}] Alpha-X Equity: ${float(st.get('equity_usd') or 0):,.2f} | Open: {len(st.get('positions') or {})} | Closed: {attr.get('closed_trades_count', 0)} | WinRate: {attr.get('win_rate_pct', 0)}%",
+                    f"[{active_venue.upper()}] Alpha-X 净值：${float(st.get('equity_usd') or 0):,.2f} ｜ 持仓：{len(st.get('positions') or {})} ｜ 闭环：{attr.get('closed_trades_count', 0)} ｜ 胜率：{attr.get('win_rate_pct', 0)}%",
+                ),
+                style="cyan",
             )
             return 0
         if sub == "audit":
@@ -1792,12 +1835,12 @@ class QuantDeveloperConsole:
                     f"{t['full_margin_roundtrip_fee_pct']:.2f}%",
                     f"{t['ruin_probability_pct']:.1f}%",
                     f"{t['median_return_pct']:+.1f}%",
-                    "OK" if t["allowed_in_prismquant"] else "BLOCKED",
+                    "OK" if t["allowed_in_prismquant"] else "RESTRICTED",
                 ]
                 for t in rep.get("tiers") or []
             ]
             self.out_table(
-                self._t(f"Leverage Ruin & Fee-Drag Audit ({sym})", f"杠杆破产率与费率磨损审计 ({sym})"),
+                self._t(f"Leverage Stress & Fee-Drag Matrix ({sym})", f"杠杆压力测试与费率磨损矩阵 ({sym})"),
                 ["Lev", "LiqDist", "RT Fee", "Ruin%", "MedRet%", "Gate"],
                 rows,
             )
@@ -1822,7 +1865,7 @@ class QuantDeveloperConsole:
                 style="cyan",
             )
             return 0
-        self.out(self._t("Usage: perp scan [crypto_major|tradfi_perps|binance_alpha] | perp paper | perp audit", "用法：perp scan | perp paper | perp audit"), style="yellow")
+        self.out(self._t("Usage: perp scan [crypto_major|tradfi_perps|binance_alpha] | perp alpha-x | perp paper | perp audit", "用法：perp scan | perp alpha-x | perp paper | perp audit"), style="yellow")
         return 1
 
     def _cmd_predict(self, args: list[str], as_json: bool) -> int:

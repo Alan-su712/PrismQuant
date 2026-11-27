@@ -1,0 +1,443 @@
+"""PrismCore Alpha-X 非对称凸性执行状态机（Maker 0.02% 降费 · 1.2R 提保本 · 2.2R 减仓追踪 · MFE/MAE 归因闭环）。"""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from quant_system.crypto_derivs.futures_risk_guard import (
+    MAX_ALLOWED_LEVERAGE,
+    FuturesRiskGuard,
+    estimate_isolated_liquidation_price,
+)
+from quant_system.io_utils import atomic_write_json
+from quant_system.paths import crypto_alpha_state_path, crypto_attribution_path
+from quant_system.prism_core.alpha_x.regime_router import AlphaXSignal
+
+MAKER_FEE_RATE = 0.0002  # 0.02% Post-Only 挂单费率（较 Taker 省 60%）
+TAKER_FEE_RATE = 0.0005  # 0.05% 市价吃单/止损触发费率
+
+
+def _default_alpha_state(
+    venue_id: str,
+    *,
+    initial_capital_usd: float = 55.0,
+    risk_profile: str = "micro_challenge",
+    now_iso: str = "",
+) -> dict[str, Any]:
+    cap = round(max(20.0, float(initial_capital_usd)), 2)
+    return {
+        "schema_version": 2,
+        "engine": "PrismCore Alpha-X",
+        "venue": venue_id,
+        "risk_profile": risk_profile,
+        "initial_capital_usd": cap,
+        "wallet_balance_usd": cap,
+        "available_balance_usd": cap,
+        "equity_usd": cap,
+        "peak_equity_usd": cap,
+        "max_drawdown_pct": 0.0,
+        "realized_pnl_usd": 0.0,
+        "unrealized_pnl_usd": 0.0,
+        "fees_paid_usd": 0.0,
+        "funding_net_usd": 0.0,
+        "cycles_run": 0,
+        "started_utc": now_iso,
+        "updated_utc": now_iso,
+        "positions": {},
+        "closed_trades": [],
+        "equity_curve": [{"t": now_iso, "equity": cap}] if now_iso else [],
+        "last_signals": [],
+    }
+
+
+def load_alpha_x_state(
+    venue_id: str = "binance",
+    *,
+    state_path: Path | None = None,
+    initial_capital_usd: float = 55.0,
+    risk_profile: str = "micro_challenge",
+) -> dict[str, Any]:
+    p = Path(state_path or crypto_alpha_state_path(venue_id))
+    if p.is_file():
+        try:
+            raw = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(raw, dict) and "wallet_balance_usd" in raw:
+                return raw
+        except Exception:  # noqa: BLE001
+            pass
+    return _default_alpha_state(venue_id, initial_capital_usd=initial_capital_usd, risk_profile=risk_profile)
+
+
+def build_attribution_report(state: dict[str, Any]) -> dict[str, Any]:
+    """根据已平仓成交构建 MFE/MAE、分体制胜率与费率占比归因诊断（供 3 天模拟期调优）。"""
+    closed = list(state.get("closed_trades") or [])
+    n = len(closed)
+    init_cap = max(1.0, float(state.get("initial_capital_usd") or 55.0))
+    cur_eq = float(state.get("equity_usd") or init_cap)
+    ret_pct = (cur_eq - init_cap) / init_cap * 100.0
+    fees = float(state.get("fees_paid_usd") or 0.0)
+
+    wins = [t for t in closed if float(t.get("pnl_usd") or 0.0) > 0]
+    losses = [t for t in closed if float(t.get("pnl_usd") or 0.0) <= 0]
+    win_rate = (len(wins) / n * 100.0) if n > 0 else 0.0
+    avg_win = (sum(float(t["pnl_usd"]) for t in wins) / len(wins)) if wins else 0.0
+    avg_loss = (abs(sum(float(t["pnl_usd"]) for t in losses)) / len(losses)) if losses else 0.0
+    payoff_ratio = (avg_win / avg_loss) if avg_loss > 1e-9 else (3.0 if avg_win > 0 else 0.0)
+    profit_factor = (
+        sum(float(t["pnl_usd"]) for t in wins) / max(1e-9, abs(sum(float(t["pnl_usd"]) for t in losses)))
+        if losses
+        else (float("inf") if wins else 0.0)
+    )
+    avg_mfe = (sum(float(t.get("mfe_r") or 0.0) for t in closed) / n) if n > 0 else 0.0
+    avg_mae = (sum(float(t.get("mae_r") or 0.0) for t in closed) / n) if n > 0 else 0.0
+
+    by_regime: dict[str, dict[str, Any]] = {}
+    for t in closed:
+        rg = str(t.get("regime") or "UNKNOWN")
+        rec = by_regime.setdefault(rg, {"trades": 0, "wins": 0, "pnl_usd": 0.0})
+        rec["trades"] += 1
+        if float(t.get("pnl_usd") or 0.0) > 0:
+            rec["wins"] += 1
+        rec["pnl_usd"] = round(rec["pnl_usd"] + float(t.get("pnl_usd") or 0.0), 4)
+    for rec in by_regime.values():
+        rec["win_rate_pct"] = round((rec["wins"] / rec["trades"] * 100.0) if rec["trades"] else 0.0, 1)
+
+    suggestions: list[str] = []
+    if n < 5:
+        suggestions.append("样本量尚少（< 5 笔闭环成交），建议保持 72 小时连续模拟积累 MFE/MAE 归因数据。")
+    else:
+        if avg_mfe >= 1.8 and payoff_ratio < 1.5:
+            suggestions.append("平均最大有利浮盈 (MFE) 充沛但已实现盈亏比偏低，可适当放宽追踪止盈 ATR 乘数以吃满主趋势。")
+        if avg_mae >= 0.85 and win_rate < 40.0:
+            suggestions.append("入场后逆风回撤 (MAE) 偏大，建议提高 KER 震荡过滤阈值或改用更深限价挂单。")
+        if fees > abs(cur_eq - init_cap) * 0.35 and fees > 0.5:
+            suggestions.append("手续费占净变动比例偏高，保持 Maker Post-Only 挂单并避免震荡市频繁换手。")
+        if not suggestions:
+            suggestions.append("策略盈亏比与回撤控制均衡，可继续保持当前参数完成 72 小时样本外验证。")
+
+    return {
+        "venue": state.get("venue"),
+        "risk_profile": state.get("risk_profile"),
+        "initial_capital_usd": init_cap,
+        "current_equity_usd": round(cur_eq, 2),
+        "total_return_pct": round(ret_pct, 2),
+        "max_drawdown_pct": round(float(state.get("max_drawdown_pct") or 0.0), 2),
+        "closed_trades_count": n,
+        "win_rate_pct": round(win_rate, 1),
+        "payoff_ratio": round(payoff_ratio, 2),
+        "profit_factor": round(min(99.0, profit_factor), 2) if profit_factor != float("inf") else 99.0,
+        "avg_mfe_r": round(avg_mfe, 2),
+        "avg_mae_r": round(avg_mae, 2),
+        "fees_paid_usd": round(fees, 4),
+        "fee_drag_pct_of_capital": round(fees / init_cap * 100.0, 2),
+        "by_regime": by_regime,
+        "tuning_notes": suggestions,
+        "updated_utc": state.get("updated_utc"),
+    }
+
+
+class ConvexityExecutionFSM:
+    """非对称凸性执行状态机：支持 Maker 降费入场、1.2R 提保本、2.2R 分批追踪止盈与微账户 MIN_NOTIONAL 适配。"""
+
+    def __init__(
+        self,
+        venue_id: str = "binance",
+        *,
+        state_path: Path | None = None,
+        attribution_path: Path | None = None,
+        initial_capital_usd: float = 55.0,
+        risk_profile: str = "micro_challenge",
+        breakeven_r: float = 1.2,
+        trailing_atr_mult: float = 1.8,
+        maker_only_entry: bool = True,
+        max_dd_stop_pct: float = 20.0,
+    ) -> None:
+        self.venue_id = str(venue_id or "binance").strip().lower()
+        self.state_path = Path(state_path or crypto_alpha_state_path(self.venue_id))
+        self.attribution_path = Path(attribution_path or crypto_attribution_path(self.venue_id))
+        self.breakeven_r = max(0.6, float(breakeven_r))
+        self.trailing_atr_mult = max(0.8, float(trailing_atr_mult))
+        self.maker_only_entry = bool(maker_only_entry)
+        self.max_dd_stop_pct = max(5.0, float(max_dd_stop_pct))
+        self.guard = FuturesRiskGuard()
+        self.state = load_alpha_x_state(
+            self.venue_id,
+            state_path=self.state_path,
+            initial_capital_usd=initial_capital_usd,
+            risk_profile=risk_profile,
+        )
+
+    def reset(
+        self,
+        *,
+        initial_capital_usd: float = 55.0,
+        risk_profile: str = "micro_challenge",
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        ts = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat(timespec="seconds")
+        self.state = _default_alpha_state(
+            self.venue_id,
+            initial_capital_usd=initial_capital_usd,
+            risk_profile=risk_profile,
+            now_iso=ts,
+        )
+        self.save()
+        return self.state
+
+    def _recompute(self) -> None:
+        positions = self.state.get("positions") or {}
+        used_margin = sum(float(p.get("isolated_margin_usd") or 0.0) for p in positions.values())
+        upnl = sum(float(p.get("unrealized_pnl_usd") or 0.0) for p in positions.values())
+        wallet = float(self.state.get("wallet_balance_usd") or 0.0)
+        eq = max(0.0, wallet + upnl)
+        peak = max(float(self.state.get("peak_equity_usd") or eq), eq)
+        dd = ((peak - eq) / peak * 100.0) if peak > 1e-9 else 0.0
+        self.state["unrealized_pnl_usd"] = round(upnl, 4)
+        self.state["equity_usd"] = round(eq, 4)
+        self.state["peak_equity_usd"] = round(peak, 4)
+        self.state["max_drawdown_pct"] = round(max(float(self.state.get("max_drawdown_pct") or 0.0), dd), 2)
+        self.state["available_balance_usd"] = round(max(0.0, wallet - used_margin), 4)
+
+    def save(self) -> None:
+        self._recompute()
+        atomic_write_json(self.state_path, self.state)
+        atomic_write_json(self.attribution_path, build_attribution_report(self.state))
+
+    def try_open_from_signal(
+        self,
+        sig: AlphaXSignal,
+        *,
+        leverage_override: int | None = None,
+        max_risk_pct: float = 4.5,
+        min_notional_usd: float = 5.0,
+        allow_high_leverage_sandbox: bool = False,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        """校验 7 道风控与 MIN_NOTIONAL，采用 Maker 限价省费开仓。"""
+        if sig.action not in {"LONG", "SHORT"}:
+            return {"ok": False, "reason": "信号为观望"}
+        self._recompute()
+        if float(self.state.get("max_drawdown_pct") or 0.0) >= self.max_dd_stop_pct:
+            return {"ok": False, "reason": f"已触及总回撤熔断保护线 ({self.max_dd_stop_pct:.1f}%)，停止新开仓"}
+
+        positions = self.state.setdefault("positions", {})
+        max_slots = 2 if float(self.state["equity_usd"]) < 200.0 else 3
+        if sig.symbol in positions or len(positions) >= max_slots:
+            return {"ok": False, "reason": f"并发持仓槽位受限 ({len(positions)}/{max_slots})"}
+
+        req_lev = int(leverage_override or sig.recommended_leverage)
+        req_lev = max(1, min(MAX_ALLOWED_LEVERAGE if allow_high_leverage_sandbox else 10, req_lev))
+
+        entry = float(sig.maker_limit_price if self.maker_only_entry else sig.entry_price)
+        stop = float(sig.stop_price)
+        r_dist = abs(entry - stop)
+        if entry <= 0 or r_dist <= 1e-12:
+            return {"ok": False, "reason": "无效止损距离"}
+
+        # 计算逐仓强平距离并确保 >= 2.2x 止损距
+        eff_lev = req_lev
+        stop_dist_pct = r_dist / entry * 100.0
+        liq_px = estimate_isolated_liquidation_price(entry_price=entry, side=sig.action, leverage=eff_lev)
+        liq_dist_pct = abs(entry - liq_px) / entry * 100.0
+        while (liq_dist_pct / max(1e-6, stop_dist_pct)) < 2.2 and eff_lev > 1:
+            eff_lev -= 1
+            liq_px = estimate_isolated_liquidation_price(entry_price=entry, side=sig.action, leverage=eff_lev)
+            liq_dist_pct = abs(entry - liq_px) / entry * 100.0
+        if (liq_dist_pct / max(1e-6, stop_dist_pct)) < 2.2:
+            return {"ok": False, "reason": "强平安全边际不足 2.2x 止损距"}
+
+        eq = float(self.state["equity_usd"])
+        avail = float(self.state["available_balance_usd"])
+        fee_rate_in = MAKER_FEE_RATE if self.maker_only_entry else TAKER_FEE_RATE
+        risk_cap = min(6.0, max(0.5, float(max_risk_pct))) / 100.0
+        risk_budget_usd = eq * risk_cap
+        unit_loss = r_dist + entry * (fee_rate_in + TAKER_FEE_RATE)
+        qty = risk_budget_usd / unit_loss
+        notional = qty * entry
+
+        # 保证金不得超过可用余额 45%（留足安全垫）
+        max_notional_by_margin = avail * 0.45 * eff_lev
+        if notional > max_notional_by_margin:
+            notional = max_notional_by_margin
+            qty = notional / entry
+
+        if notional < max(5.0, float(min_notional_usd)):
+            return {
+                "ok": False,
+                "reason": f"风控定容名义额 ${notional:.2f} 低于交易所最低门槛 ${min_notional_usd:.1f}",
+            }
+
+        iso_margin = notional / eff_lev
+        fee_usd = notional * fee_rate_in
+        ref_now = now or datetime.now(timezone.utc)
+        ts = ref_now.astimezone(timezone.utc).isoformat(timespec="seconds")
+
+        self.state["wallet_balance_usd"] = round(float(self.state["wallet_balance_usd"]) - fee_usd, 4)
+        self.state["fees_paid_usd"] = round(float(self.state.get("fees_paid_usd") or 0.0) + fee_usd, 4)
+        positions[sig.symbol] = {
+            "symbol": sig.symbol,
+            "side": sig.action,
+            "regime": sig.regime,
+            "leverage": eff_lev,
+            "margin_mode": "ISOLATED",
+            "entry_price": round(entry, 6),
+            "mark_price": round(entry, 6),
+            "quantity": round(qty, 4),
+            "initial_quantity": round(qty, 4),
+            "notional_usd": round(notional, 2),
+            "isolated_margin_usd": round(iso_margin, 2),
+            "initial_stop_price": round(stop, 6),
+            "server_stop_price": round(stop, 6),
+            "take_profit_price": round(float(sig.take_profit_price), 6),
+            "liquidation_price": round(liq_px, 6),
+            "r_unit_price": round(r_dist, 6),
+            "breakeven_armed": False,
+            "partial_tp_taken": False,
+            "mfe_r": 0.0,
+            "mae_r": 0.0,
+            "unrealized_pnl_usd": 0.0,
+            "roe_pct": 0.0,
+            "opened_utc": ts,
+            "entry_fee_mode": "MAKER" if self.maker_only_entry else "TAKER",
+            "rationale": sig.rationale,
+        }
+        self.state["updated_utc"] = ts
+        self._append_curve(ts)
+        self.save()
+        return {"ok": True, "position": positions[sig.symbol]}
+
+    def update_positions(
+        self,
+        marks: dict[str, float],
+        atr_pcts: dict[str, float] | None = None,
+        *,
+        now: datetime | None = None,
+    ) -> list[dict[str, Any]]:
+        """状态机演进：检查强平 -> 检查服务端止损 -> 1.2R 提保本 -> 2.2R 减仓 40% 锁利 + ATR 吊灯移动止盈。"""
+        ref_now = now or datetime.now(timezone.utc)
+        ts = ref_now.astimezone(timezone.utc).isoformat(timespec="seconds")
+        events: list[dict[str, Any]] = []
+        positions = self.state.get("positions") or {}
+
+        for sym in list(positions.keys()):
+            pos = positions[sym]
+            px = float(marks.get(sym) or pos.get("mark_price") or 0.0)
+            if px <= 0.0:
+                continue
+            side = str(pos["side"]).upper()
+            entry = float(pos["entry_price"])
+            r_unit = max(1e-9, float(pos["r_unit_price"]))
+            cur_r = ((px - entry) / r_unit) if side == "LONG" else ((entry - px) / r_unit)
+
+            # 更新 MFE / MAE 归因极值
+            pos["mfe_r"] = round(max(float(pos.get("mfe_r") or 0.0), max(0.0, cur_r)), 2)
+            pos["mae_r"] = round(max(float(pos.get("mae_r") or 0.0), max(0.0, -cur_r)), 2)
+
+            liq = float(pos["liquidation_price"])
+            stop = float(pos["server_stop_price"])
+            tp = float(pos["take_profit_price"])
+
+            # 1) 逐仓强平
+            if (side == "LONG" and px <= liq) or (side == "SHORT" and px >= liq):
+                events.append(self._close_full(sym, exit_price=liq, reason="ISOLATED_LIQUIDATION", liquidated=True, ts=ts))
+                continue
+
+            # 2) 服务端硬止损 / 保本止损 / 追踪止损触发
+            if (side == "LONG" and px <= stop) or (side == "SHORT" and px >= stop):
+                reason = "TRAILING_STOP_PROFIT" if pos.get("partial_tp_taken") else ("BREAKEVEN_STOP" if pos.get("breakeven_armed") else "SERVER_STOP_MARKET")
+                events.append(self._close_full(sym, exit_price=stop, reason=reason, liquidated=False, ts=ts))
+                continue
+
+            # 3) 达到最终大目标止盈
+            if (side == "LONG" and px >= tp) or (side == "SHORT" and px <= tp):
+                events.append(self._close_full(sym, exit_price=tp, reason="TARGET_TP_FULL", liquidated=False, ts=ts))
+                continue
+
+            # 4) 浮盈 >= 1.2R -> 自动上移止损至保本位 (覆盖双边手续费 +0.15%)
+            if (not pos.get("breakeven_armed")) and cur_r >= self.breakeven_r:
+                be_px = entry * 1.0015 if side == "LONG" else entry * 0.9985
+                pos["server_stop_price"] = round(be_px, 6)
+                pos["breakeven_armed"] = True
+                events.append({"event": "BREAKEVEN_ARMED", "symbol": sym, "new_stop": pos["server_stop_price"], "r": round(cur_r, 2)})
+
+            # 5) 浮盈 >= 2.2R -> 减仓 40% 锁定已实现利润，剩余 60% 开启 ATR 吊灯移动追踪
+            if (not pos.get("partial_tp_taken")) and cur_r >= 2.2:
+                close_qty = round(float(pos["quantity"]) * 0.40, 4)
+                if close_qty > 0:
+                    raw_pnl = ((px - entry) * close_qty) if side == "LONG" else ((entry - px) * close_qty)
+                    fee = close_qty * px * MAKER_FEE_RATE
+                    net = raw_pnl - fee
+                    self.state["wallet_balance_usd"] = round(float(self.state["wallet_balance_usd"]) + net, 4)
+                    self.state["realized_pnl_usd"] = round(float(self.state["realized_pnl_usd"]) + net, 4)
+                    self.state["fees_paid_usd"] = round(float(self.state["fees_paid_usd"]) + fee, 4)
+                    pos["quantity"] = round(float(pos["quantity"]) - close_qty, 4)
+                    pos["isolated_margin_usd"] = round(float(pos["isolated_margin_usd"]) * 0.60, 2)
+                    pos["partial_tp_taken"] = True
+                    events.append({"event": "PARTIAL_TP_40PCT", "symbol": sym, "realized_usd": round(net, 3), "r": round(cur_r, 2)})
+
+            # 6) 已启动追踪止盈后，持续随价格推进止损位（绝不回撤）
+            if pos.get("partial_tp_taken"):
+                atr_p = max(0.5, float((atr_pcts or {}).get(sym) or 1.2)) / 100.0
+                trail_dist = px * atr_p * self.trailing_atr_mult
+                if side == "LONG":
+                    cand = round(px - trail_dist, 6)
+                    if cand > float(pos["server_stop_price"]):
+                        pos["server_stop_price"] = cand
+                else:
+                    cand = round(px + trail_dist, 6)
+                    if cand < float(pos["server_stop_price"]):
+                        pos["server_stop_price"] = cand
+
+            qty = float(pos["quantity"])
+            upnl = ((px - entry) * qty) if side == "LONG" else ((entry - px) * qty)
+            iso_m = max(1e-6, float(pos["isolated_margin_usd"]))
+            pos["mark_price"] = round(px, 6)
+            pos["notional_usd"] = round(qty * px, 2)
+            pos["unrealized_pnl_usd"] = round(upnl, 4)
+            pos["roe_pct"] = round(upnl / iso_m * 100.0, 2)
+
+        self.state["updated_utc"] = ts
+        self._recompute()
+        self._append_curve(ts)
+        self.save()
+        return events
+
+    def _close_full(self, symbol: str, *, exit_price: float, reason: str, liquidated: bool, ts: str) -> dict[str, Any]:
+        pos = self.state["positions"].pop(symbol)
+        qty = float(pos["quantity"])
+        entry = float(pos["entry_price"])
+        side = str(pos["side"]).upper()
+        iso_m = float(pos["isolated_margin_usd"])
+        raw_pnl = ((exit_price - entry) * qty) if side == "LONG" else ((entry - exit_price) * qty)
+        fee = qty * exit_price * (TAKER_FEE_RATE if (liquidated or "STOP" in reason) else MAKER_FEE_RATE)
+        net = -iso_m if liquidated else (raw_pnl - fee)
+
+        self.state["wallet_balance_usd"] = round(max(0.0, float(self.state["wallet_balance_usd"]) + net), 4)
+        self.state["realized_pnl_usd"] = round(float(self.state["realized_pnl_usd"]) + net, 4)
+        self.state["fees_paid_usd"] = round(float(self.state["fees_paid_usd"]) + fee, 4)
+        rec = {
+            "symbol": symbol,
+            "side": side,
+            "regime": pos.get("regime"),
+            "leverage": pos.get("leverage"),
+            "entry_price": entry,
+            "exit_price": round(exit_price, 6),
+            "pnl_usd": round(net, 4),
+            "fee_usd": round(fee, 4),
+            "mfe_r": pos.get("mfe_r", 0.0),
+            "mae_r": pos.get("mae_r", 0.0),
+            "reason": reason,
+            "closed_utc": ts,
+        }
+        self.state.setdefault("closed_trades", []).append(rec)
+        self.state["closed_trades"] = self.state["closed_trades"][-300:]
+        return {"event": "CLOSED", **rec}
+
+    def _append_curve(self, ts: str) -> None:
+        curve = self.state.setdefault("equity_curve", [])
+        curve.append({"t": ts, "equity": round(float(self.state.get("equity_usd") or 0.0), 4)})
+        if len(curve) > 240:
+            del curve[:-240]
