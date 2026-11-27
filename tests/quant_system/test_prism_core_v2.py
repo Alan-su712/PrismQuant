@@ -468,3 +468,74 @@ def test_dashboard_html_prism_core_v2_institutional_guards() -> None:
     en_match = re.search(r"\n  en:\s*\{(.*?)\n  \},\n\};", html, re.S)
     assert en_match is not None
     assert not re.search(r"[\u4e00-\u9fff]", en_match.group(1))
+
+
+def test_paper_runner_hot_reload_on_venue_change_never_in_live() -> None:
+    """模拟盘在未锁参状态下检测网页切渠道应触发热切换；实盘永久禁止热切换。"""
+    from quant_system.engine.runner import should_hot_reload_paper
+
+    # 网页从 binance 切回 schwab -> 触发热切换
+    assert (
+        should_hot_reload_paper(
+            mode="paper",
+            fake_data=False,
+            once=False,
+            pinned_venue=None,
+            pinned_strategy=None,
+            custom_settings=None,
+            current_venue="binance",
+            current_strategy="alpha_stock_swing",
+            latest_venue="schwab",
+            latest_strategy="alpha_stock_swing",
+        )
+        is True
+    )
+    # 同渠道同策略 -> 不热切换
+    assert (
+        should_hot_reload_paper(
+            mode="paper",
+            fake_data=False,
+            once=False,
+            pinned_venue=None,
+            pinned_strategy=None,
+            custom_settings=None,
+            current_venue="schwab",
+            current_strategy="alpha_stock_swing",
+            latest_venue="schwab",
+            latest_strategy="alpha_stock_swing",
+        )
+        is False
+    )
+    # 命令行显式 --venue 锁参 -> 尊重锁参不热切换
+    assert (
+        should_hot_reload_paper(
+            mode="paper",
+            fake_data=False,
+            once=False,
+            pinned_venue="binance",
+            pinned_strategy=None,
+            custom_settings=None,
+            current_venue="binance",
+            current_strategy="alpha_stock_swing",
+            latest_venue="schwab",
+            latest_strategy="alpha_stock_swing",
+        )
+        is False
+    )
+    # 实盘模式 -> 永远禁止热切换
+    assert (
+        should_hot_reload_paper(
+            mode="live",
+            fake_data=False,
+            once=False,
+            pinned_venue=None,
+            pinned_strategy=None,
+            custom_settings=None,
+            current_venue="binance",
+            current_strategy="alpha_stock_swing",
+            latest_venue="schwab",
+            latest_strategy="alpha_stock_swing",
+        )
+        is False
+    )
+
