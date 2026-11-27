@@ -933,6 +933,29 @@ def _release_single_instance_lock(fh) -> None:
             pass
 
 
+def should_hot_reload_paper(
+    *,
+    mode: str,
+    fake_data: bool,
+    once: bool,
+    pinned_venue: str | None,
+    pinned_strategy: str | None,
+    custom_settings: Settings | None,
+    current_venue: str,
+    current_strategy: str,
+    latest_venue: str,
+    latest_strategy: str,
+) -> bool:
+    """判断模拟盘是否应在检测到网页配置变更后自动无感热切渠道/策略（实盘永久禁止）。"""
+    if mode != "paper" or fake_data or once or custom_settings is not None:
+        return False
+    if not pinned_venue and latest_venue and latest_venue != current_venue:
+        return True
+    if not pinned_strategy and latest_strategy and latest_strategy != current_strategy:
+        return True
+    return False
+
+
 def run(
     mode: str = "paper",
     *,
@@ -952,210 +975,257 @@ def run(
         apply_developer_overrides_to_settings,
         load_runtime_config,
     )
-
-    rt_cfg = UserRuntimeConfig() if fake_data else load_runtime_config()
-    eff_venue = (venue or rt_cfg.venue or "schwab").strip().lower()
-    if eff_venue not in VENUE_PRESETS:
-        eff_venue = "schwab"
-    is_crypto_track = VENUE_PRESETS[eff_venue]["market_track"] == "crypto_spot"
-
-    lock_path = (PAPER_LOCK_PATH.parent / f"paper_{eff_venue}.lock") if is_crypto_track else PAPER_LOCK_PATH
-    lock_fh = None
-    if mode == "paper" and not once and not fake_data:
-        lock_fh = _acquire_single_instance_lock(lock_path)
-        if lock_fh is None:
-            print("检测到已有同渠道模拟盘进程正在运行，已拒绝重复启动。", flush=True)
-            return 2
-
     from quant_system.strategy.registry import STRATEGY_REGISTRY
 
-    eff_strategy = (
-        (strategy or DEFAULT_STRATEGY_MODE)
-        if mode == "live"
-        else (strategy or rt_cfg.strategy_mode or DEFAULT_STRATEGY_MODE)
-    )
-    if not fake_data and is_crypto_track and eff_strategy not in {"core_index", "alpha_stock_swing"}:
-        eff_strategy = "alpha_stock_swing"
+    while True:
+        rt_cfg = UserRuntimeConfig() if fake_data else load_runtime_config()
+        eff_venue = (venue or rt_cfg.venue or "schwab").strip().lower()
+        if eff_venue not in VENUE_PRESETS:
+            eff_venue = "schwab"
+        is_crypto_track = VENUE_PRESETS[eff_venue]["market_track"] == "crypto_spot"
 
-    spec_check = STRATEGY_REGISTRY.get(eff_strategy)
-    if mode == "live" and spec_check is not None and spec_check.paper_only:
-        raise ValueError(f"策略 {eff_strategy} 仅供模拟盘前向验证，禁止用于实盘交易")
+        lock_path = (PAPER_LOCK_PATH.parent / f"paper_{eff_venue}.lock") if is_crypto_track else PAPER_LOCK_PATH
+        lock_fh = None
+        if mode == "paper" and not once and not fake_data:
+            lock_fh = _acquire_single_instance_lock(lock_path)
+            if lock_fh is None:
+                print("检测到已有同渠道模拟盘进程正在运行，已拒绝重复启动。", flush=True)
+                return 2
 
-    if settings is not None:
-        cfg = (
-            replace(settings, mode=mode, paper_calm_bull_margin_enabled=False, paper_max_gross_leverage=1.0)
-            if mode != "paper"
-            else settings
+        eff_strategy = (
+            (strategy or DEFAULT_STRATEGY_MODE)
+            if mode == "live"
+            else (strategy or rt_cfg.strategy_mode or DEFAULT_STRATEGY_MODE)
         )
-    elif mode == "paper":
-        paper_cap = float(rt_cfg.paper_capital_usd) if capital_usd is None else float(capital_usd)
-        cfg = settings_for_strategy(eff_strategy, capital_usd=paper_cap, mode="paper")
-    else:
-        cfg = settings_for_strategy(eff_strategy, mode="live")
+        if not fake_data and is_crypto_track and eff_strategy not in {"core_index", "alpha_stock_swing"}:
+            eff_strategy = "alpha_stock_swing"
 
-    if not fake_data and is_crypto_track and settings is None:
-        crypto_uni = (
-            tuple(x for x in ("BTCUSDT", "ETHUSDT") if x in rt_cfg.crypto_universe) or rt_cfg.crypto_universe[:2]
-            if eff_strategy == "core_index"
-            else rt_cfg.crypto_universe
-        )
-        cfg = apply_developer_overrides_to_settings(cfg, rt_cfg)
-        cfg = replace(
-            cfg,
-            universe=crypto_uni,
-            max_positions=max(cfg.max_positions, 2) if eff_strategy == "core_index" else cfg.max_positions,
-            allow_extended_hours_orders=True,
-            allow_fractional=True,
-            qty_decimals=6,
-            max_spread_bps=max(cfg.max_spread_bps, 60.0),
-            paper_calm_bull_margin_enabled=False,
-            paper_max_gross_leverage=1.0,
-        )
-    elif not fake_data and settings is None:
-        cfg = apply_developer_overrides_to_settings(cfg, rt_cfg)
+        spec_check = STRATEGY_REGISTRY.get(eff_strategy)
+        if mode == "live" and spec_check is not None and spec_check.paper_only:
+            _release_single_instance_lock(lock_fh)
+            raise ValueError(f"策略 {eff_strategy} 仅供模拟盘前向验证，禁止用于实盘交易")
 
-    with contextlib.ExitStack() as stack:
-        stack.callback(_release_single_instance_lock, lock_fh)
-
-        if fake_data:
-            if mode != "paper":
-                raise ValueError("只有 paper 模式允许 --fake-data 演练")
-            from quant_system.llm.deepseek_client import DeepSeekClient
-
-            fake_dir = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="aiq-fake-")))
-            market = FakeMarketFeed(cfg.universe)
-            broker = PaperBroker(
-                fake_dir / "ledger.json",
-                initial_capital=cfg.capital_usd,
-                max_gross_leverage=(
-                    cfg.paper_max_gross_leverage if cfg.paper_calm_bull_margin_enabled else 1.0
-                ),
-                margin_rate_annual=cfg.paper_margin_rate_annual,
+        if settings is not None:
+            cfg = (
+                replace(settings, mode=mode, paper_calm_bull_margin_enabled=False, paper_max_gross_leverage=1.0)
+                if mode != "paper"
+                else settings
             )
-
-            def _fake_http_post(_u, _h, body, _t):
-                text = body.decode("utf-8", errors="replace") if isinstance(body, (bytes, bytearray)) else json.dumps(body, ensure_ascii=False)
-                matched = [sym for sym in cfg.universe if f"'{sym}'" in text or f'"{sym}"' in text]
-                targets = matched or list(cfg.universe)
-                return {
-                    "choices": [{
-                        "message": {
-                            "content": json.dumps({
-                                "assessments": {
-                                    s: {"light": "green", "reason": "离线演练默认绿灯"}
-                                    for s in targets
-                                }
-                            })
-                        }
-                    }],
-                    "usage": {"prompt_tokens": 100, "completion_tokens": 50},
-                }
-
-            fake_llm_client = DeepSeekClient(
-                usage_path=fake_dir / "usage.json",
-                lock_path=fake_dir / "usage.lock",
-                key_provider=lambda: "offline-fake-key",
-                http_post=_fake_http_post,
-            )
-            risk_filter = LLMRiskFilter(
-                fake_llm_client,
-                headline_fetcher=lambda _sym: ([{"title": "Offline dry-run headline", "published_at": ""}], None),
-                settings=cfg,
-            )
-            runner_status_path = STATUS_PATH if STATUS_PATH != _DEFAULT_STATUS_PATH else (fake_dir / "status.json")
-            runner_swing_path = fake_dir / "swing_state.json"
-            runner_alpha_path = fake_dir / "alpha_state.json"
-            runner_logs_dir = fake_dir / "logs"
-            runner_kill_path = KILL_SWITCH_PATH if KILL_SWITCH_PATH != _DEFAULT_KILL_SWITCH_PATH else (fake_dir / "KILL_SWITCH")
+        elif mode == "paper":
+            paper_cap = float(rt_cfg.paper_capital_usd) if capital_usd is None else float(capital_usd)
+            cfg = settings_for_strategy(eff_strategy, capital_usd=paper_cap, mode="paper")
         else:
-            from quant_system.llm.provider_gateway import UnifiedLLMClient
+            cfg = settings_for_strategy(eff_strategy, mode="live")
 
-            if eff_venue == "schwab":
-                from quant_system.broker.schwab_client import SchwabClient
+        if not fake_data and is_crypto_track and settings is None:
+            crypto_uni = (
+                tuple(x for x in ("BTCUSDT", "ETHUSDT") if x in rt_cfg.crypto_universe) or rt_cfg.crypto_universe[:2]
+                if eff_strategy == "core_index"
+                else rt_cfg.crypto_universe
+            )
+            cfg = apply_developer_overrides_to_settings(cfg, rt_cfg)
+            cfg = replace(
+                cfg,
+                universe=crypto_uni,
+                max_positions=max(cfg.max_positions, 2) if eff_strategy == "core_index" else cfg.max_positions,
+                allow_extended_hours_orders=True,
+                allow_fractional=True,
+                qty_decimals=6,
+                max_spread_bps=max(cfg.max_spread_bps, 60.0),
+                paper_calm_bull_margin_enabled=False,
+                paper_max_gross_leverage=1.0,
+            )
+        elif not fake_data and settings is None:
+            cfg = apply_developer_overrides_to_settings(cfg, rt_cfg)
 
-                client = SchwabClient()
-            else:
-                from quant_system.venues.factory import create_venue_client
+        reload_requested = False
+        with contextlib.ExitStack() as stack:
+            stack.callback(_release_single_instance_lock, lock_fh)
 
-                client = create_venue_client(eff_venue, rt_cfg)
-            market = client
-            llm_client = UnifiedLLMClient(rt_cfg, cap_usd=cfg.llm_cost_cap_usd)
-            risk_filter = LLMRiskFilter(llm_client, settings=cfg, enabled=bool(rt_cfg.llm_enabled))
-            if is_crypto_track:
-                c_root = PAPER_LEDGER_PATH.parents[1] / f"crypto_{eff_venue}"
-                eff_paper_ledger = c_root / "paper" / "ledger.json"
-                eff_live_ledger = c_root / "live" / "ledger.json"
-                runner_status_path = c_root / "status.json"
-                runner_swing_path = c_root / "swing_state.json"
-                runner_alpha_path = c_root / "alpha_state.json"
-                runner_logs_dir = c_root / "logs"
-            else:
-                eff_paper_ledger = PAPER_LEDGER_PATH
-                eff_live_ledger = None
-                runner_status_path = STATUS_PATH
-                runner_swing_path = SWING_STATE_PATH
-                runner_alpha_path = ALPHA_STATE_PATH
-                runner_logs_dir = LOGS_DIR
+            if fake_data:
+                if mode != "paper":
+                    raise ValueError("只有 paper 模式允许 --fake-data 演练")
+                from quant_system.llm.deepseek_client import DeepSeekClient
 
-            if mode == "paper":
+                fake_dir = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="aiq-fake-")))
+                market = FakeMarketFeed(cfg.universe)
                 broker = PaperBroker(
-                    eff_paper_ledger,
+                    fake_dir / "ledger.json",
                     initial_capital=cfg.capital_usd,
                     max_gross_leverage=(
                         cfg.paper_max_gross_leverage if cfg.paper_calm_bull_margin_enabled else 1.0
                     ),
                     margin_rate_annual=cfg.paper_margin_rate_annual,
-                    fee_bps=10.0 if is_crypto_track else 0.0,
                 )
-            else:
-                broker = LiveBroker(client, ledger_path=eff_live_ledger)
-            runner_kill_path = KILL_SWITCH_PATH
 
-        runner = TradingRunner(
-            mode=mode,
-            broker=broker,
-            market_client=market,
-            risk_filter=risk_filter,
-            settings=cfg,
-            journal=Journal(runner_logs_dir),
-            status_path=runner_status_path,
-            kill_switch_path=runner_kill_path,
-            swing_state_path=runner_swing_path,
-            alpha_state_path=runner_alpha_path,
-            vol_monitor=LiveVolMonitor(allow_network=(not fake_data)),
-            alpha_overrides=(rt_cfg.strategy_overrides if (mode == "paper" and not fake_data) else None),
-            dry_run_orders=(bool(rt_cfg.dry_run_orders) if (mode == "paper" and not fake_data) else False),
-        )
-        if not fake_data:
-            print(
-                format_startup_banner(
-                    mode=mode,
-                    venue=eff_venue,
-                    market_track="crypto_spot" if is_crypto_track else "us_equity",
-                    strategy_mode=cfg.strategy_mode,
-                    capital_usd=cfg.capital_usd,
-                    loop_seconds=cfg.loop_seconds,
-                    llm_enabled=bool(rt_cfg.llm_enabled),
-                    llm_provider=rt_cfg.llm_provider,
-                    llm_model=rt_cfg.resolved_llm_model(),
-                ),
-                flush=True,
+                def _fake_http_post(_u, _h, body, _t):
+                    text = body.decode("utf-8", errors="replace") if isinstance(body, (bytes, bytearray)) else json.dumps(body, ensure_ascii=False)
+                    matched = [sym for sym in cfg.universe if f"'{sym}'" in text or f'"{sym}"' in text]
+                    targets = matched or list(cfg.universe)
+                    return {
+                        "choices": [{
+                            "message": {
+                                "content": json.dumps({
+                                    "assessments": {
+                                        s: {"light": "green", "reason": "离线演练默认绿灯"}
+                                        for s in targets
+                                    }
+                                })
+                            }
+                        }],
+                        "usage": {"prompt_tokens": 100, "completion_tokens": 50},
+                    }
+
+                fake_llm_client = DeepSeekClient(
+                    usage_path=fake_dir / "usage.json",
+                    lock_path=fake_dir / "usage.lock",
+                    key_provider=lambda: "offline-fake-key",
+                    http_post=_fake_http_post,
+                )
+                risk_filter = LLMRiskFilter(
+                    fake_llm_client,
+                    headline_fetcher=lambda _sym: ([{"title": "Offline dry-run headline", "published_at": ""}], None),
+                    settings=cfg,
+                )
+                runner_status_path = STATUS_PATH if STATUS_PATH != _DEFAULT_STATUS_PATH else (fake_dir / "status.json")
+                runner_swing_path = fake_dir / "swing_state.json"
+                runner_alpha_path = fake_dir / "alpha_state.json"
+                runner_logs_dir = fake_dir / "logs"
+                runner_kill_path = KILL_SWITCH_PATH if KILL_SWITCH_PATH != _DEFAULT_KILL_SWITCH_PATH else (fake_dir / "KILL_SWITCH")
+            else:
+                from quant_system.llm.provider_gateway import UnifiedLLMClient
+
+                if eff_venue == "schwab":
+                    from quant_system.broker.schwab_client import SchwabClient
+
+                    client = SchwabClient()
+                else:
+                    from quant_system.venues.factory import create_venue_client
+
+                    client = create_venue_client(eff_venue, rt_cfg)
+                market = client
+                llm_client = UnifiedLLMClient(rt_cfg, cap_usd=cfg.llm_cost_cap_usd)
+                risk_filter = LLMRiskFilter(llm_client, settings=cfg, enabled=bool(rt_cfg.llm_enabled))
+                if is_crypto_track:
+                    c_root = PAPER_LEDGER_PATH.parents[1] / f"crypto_{eff_venue}"
+                    eff_paper_ledger = c_root / "paper" / "ledger.json"
+                    eff_live_ledger = c_root / "live" / "ledger.json"
+                    runner_status_path = c_root / "status.json"
+                    runner_swing_path = c_root / "swing_state.json"
+                    runner_alpha_path = c_root / "alpha_state.json"
+                    runner_logs_dir = c_root / "logs"
+                else:
+                    eff_paper_ledger = PAPER_LEDGER_PATH
+                    eff_live_ledger = None
+                    runner_status_path = STATUS_PATH
+                    runner_swing_path = SWING_STATE_PATH
+                    runner_alpha_path = ALPHA_STATE_PATH
+                    runner_logs_dir = LOGS_DIR
+
+                if mode == "paper":
+                    broker = PaperBroker(
+                        eff_paper_ledger,
+                        initial_capital=cfg.capital_usd,
+                        max_gross_leverage=(
+                            cfg.paper_max_gross_leverage if cfg.paper_calm_bull_margin_enabled else 1.0
+                        ),
+                        margin_rate_annual=cfg.paper_margin_rate_annual,
+                        fee_bps=10.0 if is_crypto_track else 0.0,
+                    )
+                else:
+                    broker = LiveBroker(client, ledger_path=eff_live_ledger)
+                runner_kill_path = KILL_SWITCH_PATH
+
+            runner = TradingRunner(
+                mode=mode,
+                broker=broker,
+                market_client=market,
+                risk_filter=risk_filter,
+                settings=cfg,
+                journal=Journal(runner_logs_dir),
+                status_path=runner_status_path,
+                kill_switch_path=runner_kill_path,
+                swing_state_path=runner_swing_path,
+                alpha_state_path=runner_alpha_path,
+                vol_monitor=LiveVolMonitor(allow_network=(not fake_data)),
+                alpha_overrides=(rt_cfg.strategy_overrides if (mode == "paper" and not fake_data) else None),
+                dry_run_orders=(bool(rt_cfg.dry_run_orders) if (mode == "paper" and not fake_data) else False),
             )
-        try:
-            while True:
-                status = runner.run_cycle(force_active=fake_data)
-                print(format_status_line(status), flush=True)
-                if once:
-                    return 0
-                for _ in range(max(1, int(cfg.loop_seconds))):
-                    time.sleep(1.0)
-        except KeyboardInterrupt:
-            print("已手动停止。", flush=True)
+            if not fake_data:
+                print(
+                    format_startup_banner(
+                        mode=mode,
+                        venue=eff_venue,
+                        market_track="crypto_spot" if is_crypto_track else "us_equity",
+                        strategy_mode=cfg.strategy_mode,
+                        capital_usd=cfg.capital_usd,
+                        loop_seconds=cfg.loop_seconds,
+                        llm_enabled=bool(rt_cfg.llm_enabled),
+                        llm_provider=rt_cfg.llm_provider,
+                        llm_model=rt_cfg.resolved_llm_model(),
+                    ),
+                    flush=True,
+                )
+            try:
+                while True:
+                    status = runner.run_cycle(force_active=fake_data)
+                    print(format_status_line(status), flush=True)
+                    if once:
+                        return 0
+                    sleep_total = max(1, int(cfg.loop_seconds))
+                    for sec_i in range(sleep_total):
+                        time.sleep(1.0)
+                        if mode == "paper" and not fake_data and settings is None and (sec_i + 1) % 3 == 0:
+                            try:
+                                latest = load_runtime_config()
+                                latest_v = (latest.venue or "schwab").strip().lower()
+                                if latest_v not in VENUE_PRESETS:
+                                    latest_v = "schwab"
+                                latest_is_cry = VENUE_PRESETS[latest_v]["market_track"] == "crypto_spot"
+                                latest_s = latest.strategy_mode or DEFAULT_STRATEGY_MODE
+                                if latest_is_cry and latest_s not in {"core_index", "alpha_stock_swing"}:
+                                    latest_s = "alpha_stock_swing"
+                                if should_hot_reload_paper(
+                                    mode=mode,
+                                    fake_data=fake_data,
+                                    once=once,
+                                    pinned_venue=venue,
+                                    pinned_strategy=strategy,
+                                    custom_settings=settings,
+                                    current_venue=eff_venue,
+                                    current_strategy=eff_strategy,
+                                    latest_venue=latest_v,
+                                    latest_strategy=latest_s,
+                                ):
+                                    print(
+                                        f"[热切换] 检测到渠道/策略变更 ({eff_venue}/{eff_strategy} -> {latest_v}/{latest_s})，正在无缝重建模拟盘引擎…",
+                                        flush=True,
+                                    )
+                                    runner.journal.record(
+                                        "venue_reload",
+                                        {
+                                            "from_venue": eff_venue,
+                                            "to_venue": latest_v,
+                                            "from_strategy": eff_strategy,
+                                            "to_strategy": latest_s,
+                                        },
+                                    )
+                                    reload_requested = True
+                                    break
+                            except Exception:  # noqa: BLE001
+                                pass
+                    if reload_requested:
+                        break
+            except KeyboardInterrupt:
+                print("已手动停止。", flush=True)
+                return 0
+            except Exception as error:  # noqa: BLE001
+                runner.journal.record(
+                    "crash",
+                    {"mode": mode, "message": sanitize_text(f"{type(error).__name__}: {error}")},
+                )
+                print(f"程序异常退出：{type(error).__name__}，已写入崩溃日志。", flush=True)
+                return 1
+
+        if not reload_requested:
             return 0
-        except Exception as error:  # noqa: BLE001
-            runner.journal.record(
-                "crash",
-                {"mode": mode, "message": sanitize_text(f"{type(error).__name__}: {error}")},
-            )
-            print(f"程序异常退出：{type(error).__name__}，已写入崩溃日志。", flush=True)
-            return 1
