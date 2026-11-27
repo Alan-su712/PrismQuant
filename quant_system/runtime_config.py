@@ -681,7 +681,7 @@ class UserRuntimeConfig:
     futures_allow_high_leverage_sandbox: bool = False
     futures_margin_mode: str = "ISOLATED"
     futures_max_risk_per_trade_pct: float = 1.5
-    futures_live_capital_cap_usd: float = 100.0
+    futures_live_capital_cap_usd: float = 55.0
     crypto_sub_tab: str = "derivatives"  # "derivatives" | "tradfi_perps" | "prediction"
     crypto_risk_profile: str = "standard"  # "standard" | "micro_challenge"
     crypto_paper_capital_usd: float = 55.0
@@ -689,9 +689,16 @@ class UserRuntimeConfig:
     crypto_breakeven_r: float = 1.2
     crypto_trailing_atr_mult: float = 1.8
     crypto_live_max_dd_stop_pct: float = 20.0
+    crypto_ws_fast_mode: bool = True
+    # 双保险实盘自动下单控制与全策略库实盘解锁
+    execution_mode: str = "paper"  # "paper" | "live"
+    live_auto_trade_enabled: bool = False
+    live_unlock_all_strategies: bool = False
+    live_tradfi_capital_cap_usd: float = 100.0
     prediction_paper_capital_usd: float = 1000.0
     prediction_min_edge_pct: float = 6.0
     prediction_kelly_fraction: float = 0.25
+    prediction_horizon: str = "near_60d"  # "near_60d" | "all"
 
     updated_at: str = ""
 
@@ -851,8 +858,8 @@ class UserRuntimeConfig:
         risk_cap_pct = 6.0 if self.crypto_risk_profile == "micro_challenge" else 3.0
         self.futures_max_risk_per_trade_pct = round(min(risk_cap_pct, max(0.25, f_risk if f_risk is not None else 1.5)), 2)
 
-        f_cap = finite_float(self.futures_live_capital_cap_usd, default=100.0)
-        self.futures_live_capital_cap_usd = round(min(50_000.0, max(20.0, f_cap if f_cap is not None else 100.0)), 2)
+        f_cap = finite_float(self.futures_live_capital_cap_usd, default=55.0)
+        self.futures_live_capital_cap_usd = round(min(50_000.0, max(20.0, f_cap if f_cap is not None else 55.0)), 2)
 
         sub_tab = str(self.crypto_sub_tab or "derivatives").strip().lower()
         self.crypto_sub_tab = sub_tab if sub_tab in VALID_CRYPTO_SUB_TABS else "derivatives"
@@ -869,6 +876,14 @@ class UserRuntimeConfig:
 
         dd_s = finite_float(self.crypto_live_max_dd_stop_pct, default=20.0)
         self.crypto_live_max_dd_stop_pct = round(min(45.0, max(5.0, dd_s if dd_s is not None else 20.0)), 1)
+        self.crypto_ws_fast_mode = bool(self.crypto_ws_fast_mode)
+
+        exec_m = str(self.execution_mode or "paper").strip().lower()
+        self.execution_mode = exec_m if exec_m in {"paper", "live"} else "paper"
+        self.live_auto_trade_enabled = bool(self.live_auto_trade_enabled) and (self.execution_mode == "live")
+        self.live_unlock_all_strategies = bool(self.live_unlock_all_strategies)
+        lt_cap = finite_float(self.live_tradfi_capital_cap_usd, default=100.0)
+        self.live_tradfi_capital_cap_usd = round(min(100_000.0, max(50.0, lt_cap if lt_cap is not None else 100.0)), 2)
 
         p_cap = finite_float(self.prediction_paper_capital_usd, default=1000.0)
         self.prediction_paper_capital_usd = round(min(100_000.0, max(50.0, p_cap if p_cap is not None else 1000.0)), 2)
@@ -878,6 +893,9 @@ class UserRuntimeConfig:
 
         p_kelly = finite_float(self.prediction_kelly_fraction, default=0.25)
         self.prediction_kelly_fraction = round(min(0.50, max(0.05, p_kelly if p_kelly is not None else 0.25)), 2)
+
+        p_hor = str(self.prediction_horizon or "near_60d").strip().lower()
+        self.prediction_horizon = p_hor if p_hor in {"near_60d", "all"} else "near_60d"
 
         self.updated_at = str(self.updated_at or "").strip()[:64]
 
@@ -967,9 +985,15 @@ class UserRuntimeConfig:
             "crypto_breakeven_r": self.crypto_breakeven_r,
             "crypto_trailing_atr_mult": self.crypto_trailing_atr_mult,
             "crypto_live_max_dd_stop_pct": self.crypto_live_max_dd_stop_pct,
+            "crypto_ws_fast_mode": self.crypto_ws_fast_mode,
+            "execution_mode": self.execution_mode,
+            "live_auto_trade_enabled": self.live_auto_trade_enabled,
+            "live_unlock_all_strategies": self.live_unlock_all_strategies,
+            "live_tradfi_capital_cap_usd": self.live_tradfi_capital_cap_usd,
             "prediction_paper_capital_usd": self.prediction_paper_capital_usd,
             "prediction_min_edge_pct": self.prediction_min_edge_pct,
             "prediction_kelly_fraction": self.prediction_kelly_fraction,
+            "prediction_horizon": self.prediction_horizon,
             "updated_at": self.updated_at,
         }
 
@@ -1046,9 +1070,15 @@ class UserRuntimeConfig:
             crypto_breakeven_r=raw.get("crypto_breakeven_r", 1.2),
             crypto_trailing_atr_mult=raw.get("crypto_trailing_atr_mult", 1.8),
             crypto_live_max_dd_stop_pct=raw.get("crypto_live_max_dd_stop_pct", 20.0),
+            crypto_ws_fast_mode=bool(raw.get("crypto_ws_fast_mode", True)),
+            execution_mode=str(raw.get("execution_mode", "paper") or "paper"),
+            live_auto_trade_enabled=bool(raw.get("live_auto_trade_enabled", False)),
+            live_unlock_all_strategies=bool(raw.get("live_unlock_all_strategies", False)),
+            live_tradfi_capital_cap_usd=raw.get("live_tradfi_capital_cap_usd", 100.0),
             prediction_paper_capital_usd=raw.get("prediction_paper_capital_usd", 1000.0),
             prediction_min_edge_pct=raw.get("prediction_min_edge_pct", 6.0),
             prediction_kelly_fraction=raw.get("prediction_kelly_fraction", 0.25),
+            prediction_horizon=str(raw.get("prediction_horizon", "near_60d") or "near_60d"),
             updated_at=str(raw.get("updated_at", "") or ""),
         )
 

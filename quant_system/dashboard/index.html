@@ -2259,6 +2259,103 @@
       flex-wrap: wrap;
       gap: 6px 14px;
     }
+    /* 顶层极简执行指挥台 + 双保险实盘总开关 + 30秒看懂速览 */
+    .exec-cmd-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 9px 14px;
+      margin-bottom: 12px;
+      border-radius: var(--r-md);
+      background: var(--card-bg);
+      border: 1px solid var(--border);
+      box-shadow: var(--shadow-card);
+    }
+    .exec-cmd-bar.mode-live {
+      border-color: rgba(220, 38, 38, 0.55);
+      background: rgba(220, 38, 38, 0.08);
+    }
+    .exec-cmd-left {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      font-size: 12.5px;
+    }
+    .exec-cmd-right {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 7px;
+    }
+    .quick-guide-card {
+      margin-bottom: 12px;
+      padding: 12px 14px;
+      border-radius: var(--r-md);
+      background: var(--sub-bg);
+      border: 1px solid var(--border);
+      font-size: 12.2px;
+      line-height: 1.65;
+      color: var(--ink-2);
+    }
+    .quick-guide-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 10px;
+      margin-top: 8px;
+    }
+    @media (max-width: 960px) { .quick-guide-grid { grid-template-columns: 1fr 1fr; } }
+    .quick-guide-item {
+      padding: 8px 10px;
+      border-radius: var(--r-sm);
+      background: var(--card-bg);
+      border: 1px solid var(--divider);
+    }
+    .quick-guide-item b { display: block; color: var(--ink); margin-bottom: 3px; font-size: 12px; }
+    .live-modal-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 120;
+      background: rgba(10, 15, 28, 0.65);
+      backdrop-filter: blur(4px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+    }
+    .live-modal-backdrop.open { display: flex; }
+    .live-modal {
+      width: 100%;
+      max-width: 480px;
+      background: var(--card-bg);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--r-md);
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+      padding: 18px 20px;
+    }
+    .live-modal h3 { margin: 0 0 6px; font-size: 15px; color: var(--ink); }
+    .live-modal-warn {
+      padding: 9px 11px;
+      border-radius: var(--r-sm);
+      background: var(--loss-bg);
+      border: 1px solid var(--loss-bd);
+      color: var(--loss);
+      font-size: 12px;
+      line-height: 1.55;
+      margin: 10px 0 12px;
+    }
+    .pred-q-cell {
+      white-space: normal !important;
+      word-break: break-word;
+      min-width: 290px;
+      max-width: 440px;
+      line-height: 1.48;
+    }
+    .pred-q-zh { font-weight: 700; color: var(--ink); font-size: 12.6px; }
+    .pred-q-en { font-size: 11px; color: var(--muted); margin-top: 2px; }
+    .pred-q-sum { font-size: 11.2px; color: var(--ink-2); margin-top: 3px; }
     .debate-body {
       padding: 12px 14px 14px;
       flex: 1;
@@ -2464,6 +2561,45 @@
 
     <!-- 系统状态行情条 -->
     <div class="sysbar" id="sysBar" data-i18n="loading_sysbar">正在读取系统运行状态…</div>
+
+    <!-- 顶层极简执行指挥台（当前模拟/实盘模式 · 双保险实盘总开关 · 一键切换极简视图 · 30 秒看懂） -->
+    <div class="exec-cmd-bar" id="execCmdBar">
+      <div class="exec-cmd-left">
+        <span class="pill pill-info" id="execModePill" data-i18n="pill_exec_paper">模拟盘 · 虚拟资金</span>
+        <span id="execModeDesc" style="color:var(--ink-2);font-size:12px;" data-i18n="desc_exec_paper">当前仅执行虚拟撮合，绝不触碰真实资金账户。</span>
+        <span class="pill pill-mute" id="wsRealtimePill" style="display:none;">WS -</span>
+      </div>
+      <div class="exec-cmd-right">
+        <button type="button" id="btnToggleLiveAuto" class="btn" data-i18n="btn_arm_live" onclick="onToggleLiveAutoClick()">开启实盘自动下单</button>
+        <button type="button" id="btnToggleSimpleView" class="btn btn-ghost" data-i18n="btn_view_simple" onclick="toggleSimpleProView()">切换极简视图</button>
+        <button type="button" class="btn btn-ghost" data-i18n="btn_quick_guide" onclick="toggleQuickGuide()">30 秒看懂</button>
+      </div>
+    </div>
+
+    <div id="quickGuideCard" class="quick-guide-card" style="display:none;">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <b style="color:var(--ink);font-size:13px;" data-i18n="qg_title">30 秒看懂 PrismQuant 怎么用</b>
+        <button type="button" class="btn btn-ghost" style="padding:2px 8px;font-size:11px;" data-i18n="btn_hide" onclick="toggleQuickGuide()">收起</button>
+      </div>
+      <div class="quick-guide-grid">
+        <div class="quick-guide-item">
+          <b data-i18n="qg_1_t">1. 选市场（点右上「操作台设置」）</b>
+          <span data-i18n="qg_1_d">选嘉信/IBKR 进入传统美股；选币安/Bybit/OKX 自动切换为加密合约、美股永续与预测市场。</span>
+        </div>
+        <div class="quick-guide-item">
+          <b data-i18n="qg_2_t">2. 看资金（模拟盘 vs 实盘）</b>
+          <span data-i18n="qg_2_d">默认运行模拟盘（虚拟资金零风险）；下方「实盘持仓风控雷达」100% 只读展示你真实账户。</span>
+        </div>
+        <div class="quick-guide-item">
+          <b data-i18n="qg_3_t">3. 开实盘（点上方实盘开关）</b>
+          <span data-i18n="qg_3_d">验证策略满意后，点「开启实盘自动下单」，设好硬上限（如 $55/$100）并输入确认短语解锁。</span>
+        </div>
+        <div class="quick-guide-item">
+          <b data-i18n="qg_4_t">4. 遇险急停（右上红色 KILL）</b>
+          <span data-i18n="qg_4_d">随时点击 KILL 瞬间禁止一切自动开仓并自动切回模拟盘；策略库里可一键解锁全部 11 套策略。</span>
+        </div>
+      </div>
+    </div>
 
     <!-- ==================== 分区一：美股传统金融 ==================== -->
     <div id="partitionUsTop">
@@ -2741,6 +2877,10 @@
           <span class="sec-sub" id="predScanMeta">-</span>
         </div>
         <div class="omni-controls">
+          <div class="seg" id="predHorizonSeg">
+            <button type="button" class="active" data-horizon="near_60d" data-i18n="pred_hor_near" onclick="setPredictionHorizon('near_60d')">近期活跃 (≤60天)</button>
+            <button type="button" data-horizon="all" data-i18n="pred_hor_all" onclick="setPredictionHorizon('all')">全部市场</button>
+          </div>
           <button id="btnScanPred" type="button" class="btn btn-primary" onclick="scanPrediction(false)" data-i18n="btn_pred_scan">扫描 Polymarket 偏差 ($0)</button>
           <button type="button" class="btn" onclick="scanPrediction(true)" data-i18n="btn_pred_scan_ai">LLM 盲测超级预测</button>
           <button type="button" class="btn" onclick="placeBestPredBet('')" data-i18n="btn_pred_best_bet">1/4 凯利一键建仓最优 Edge</button>
@@ -3206,6 +3346,17 @@
             <div id="strategyFeedback" class="cfg-feedback"></div>
 
             <div class="sgroup-title"><span data-i18n="strat_catalog_group">注册策略库 (11 套策略)</span></div>
+            <div class="sgroup-card" style="margin-bottom:12px;">
+              <div class="srow">
+                <div class="srow-left">
+                  <div class="srow-label"><span data-i18n="lbl_unlock_all_strat">允许全部 11 套策略接入实盘</span> <span class="ver-tag">LIVE UNLOCK</span></div>
+                  <div class="srow-desc" data-i18n="desc_unlock_all_strat">开启后，策略库中全部 11 套策略均解除「仅模拟盘」限制，可在开启实盘自动下单后直接驱动真实交易（仍受资金上限与硬止损保护）。</div>
+                </div>
+                <div class="srow-right">
+                  <label class="pq-switch"><input type="checkbox" id="cfgUnlockAllStrat" onchange="toggleUnlockAllStrategies()"><span class="pq-slider"></span></label>
+                </div>
+              </div>
+            </div>
             <div id="strategyCatalogBox"></div>
           </div>
 
@@ -3648,6 +3799,13 @@
               </div>
               <div class="srow">
                 <div class="srow-left">
+                  <div class="srow-label"><span data-i18n="lbl_cops_ws">秒级 WebSocket 实时盘口与 1s 止损盯市</span> <span class="ver-tag">1s WS STREAM</span></div>
+                  <div class="srow-desc" data-i18n="desc_cops_ws">直连交易所公共 WebSocket 盘口与主动成交流，实现亚秒级保本/硬止损触发（无额外 API 频次消耗）。</div>
+                </div>
+                <div class="srow-right"><label class="pq-switch"><input type="checkbox" id="cfgCryptoWsFast" checked><span class="pq-slider"></span></label></div>
+              </div>
+              <div class="srow">
+                <div class="srow-left">
                   <div class="srow-label" data-i18n="lbl_cops_trail">保本触发倍数 (R) / 追踪止盈 ATR 乘数</div>
                   <div class="srow-desc" data-i18n="desc_cops_trail">浮盈达设定 R 倍自动上移止损至成本保本位，2.2R 分批锁利后按 ATR 移动追踪。</div>
                 </div>
@@ -3674,6 +3832,36 @@
           </div>
 
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 双保险实盘自动下单确认弹窗（需核验 API、设定资金上限并手输确认短语） -->
+  <div id="liveArmBackdrop" class="live-modal-backdrop" onclick="if(event.target===this)closeLiveArmModal()">
+    <div class="live-modal" role="dialog" aria-modal="true" aria-label="Live Auto-Trading Arm Confirmation">
+      <h3 data-i18n="live_modal_title">解锁实盘自动下单（双保险确认）</h3>
+      <div class="live-modal-warn" data-i18n="live_modal_warn">警告：开启后引擎将使用真实账户资金按策略信号自动限价委托。请确认资金硬上限与止损参数；任何时刻点击右上红色 KILL 可毫秒级急停并回退模拟盘。</div>
+      <div id="liveModalCredRow" style="font-size:12px;color:var(--ink-2);margin-bottom:10px;">-</div>
+      <div class="cfg-row" style="margin-bottom:10px;">
+        <div class="cfg-label"><span data-i18n="live_modal_cap_lbl">当前渠道实盘资金硬上限 (USD / USDT)</span></div>
+        <input type="number" id="liveModalCapInput" class="cfg-input" min="20" max="100000" step="5" value="100">
+      </div>
+      <label class="cfg-check" style="margin-bottom:8px;display:flex;align-items:center;gap:6px;font-size:12px;">
+        <input type="checkbox" id="liveModalUnlockAll">
+        <span data-i18n="live_modal_unlock_all">同时解锁策略库全部 11 套策略允许接入实盘</span>
+      </label>
+      <label class="cfg-check" style="margin-bottom:10px;display:flex;align-items:center;gap:6px;font-size:12px;">
+        <input type="checkbox" id="liveModalAckRisk">
+        <span data-i18n="live_modal_ack_risk">我已知晓真实交易存在亏损风险，并确认已核对止损与资金上限</span>
+      </label>
+      <div class="cfg-row" style="margin-bottom:10px;">
+        <div class="cfg-label"><span data-i18n="live_modal_phrase_lbl">请输入「确认实盘」或「CONFIRM LIVE」</span></div>
+        <input type="text" id="liveModalPhraseInput" class="cfg-input" autocomplete="off" data-i18n-placeholder="live_modal_phrase_ph" placeholder="确认实盘 / CONFIRM LIVE">
+      </div>
+      <div id="liveModalFeedback" class="cfg-feedback" style="margin-bottom:8px;"></div>
+      <div class="cfg-actions" style="justify-content:flex-end;margin-top:8px;">
+        <button type="button" class="btn btn-ghost" data-i18n="btn_cancel" onclick="closeLiveArmModal()">取消</button>
+        <button type="button" class="btn btn-kill-quiet" id="btnConfirmArmLive" data-i18n="btn_confirm_live" onclick="confirmEnableLiveAuto()">确认解锁实盘自动下单</button>
       </div>
     </div>
   </div>
@@ -5962,6 +6150,8 @@ function renderDashboard(d) {
     ? loc('近期美股休市提醒：', 'Upcoming US Market Holidays: ') + alerts.map(a => localizeBackendText(a)).join(loc('；', '; '))
     : '';
 
+  renderExecCommandBar(sys);
+
   const ledger = d.paper_ledger || {};
   const initCap = typeof ledger.initial_capital === 'number' ? ledger.initial_capital : 10000;
   document.getElementById('paperCapPill').textContent = loc('本金 $', 'Cap $') + Number(initCap).toLocaleString('en-US', { maximumFractionDigits: 0 });
@@ -6381,6 +6571,36 @@ const I18N = {
     card_pred_pos_title: '预测合约模拟仓位与 Brier 结算账本',
     card_pred_pos_sub: '物理隔离独立账本 · Brier Score 样本外校准追踪',
     empty_pred_pos: '当前无活跃预测合约持仓。',
+    pill_exec_paper: '模拟盘 · 虚拟资金',
+    desc_exec_paper: '当前仅执行虚拟撮合，绝不触碰真实资金账户。',
+    btn_arm_live: '开启实盘自动下单',
+    btn_view_simple: '切换极简视图',
+    btn_quick_guide: '30 秒看懂',
+    btn_hide: '收起',
+    qg_title: '30 秒看懂 PrismQuant 怎么用',
+    qg_1_t: '1. 选市场（点右上「操作台设置」）',
+    qg_1_d: '选嘉信/IBKR 进入传统美股；选币安/Bybit/OKX 自动切换为加密合约、美股永续与预测市场。',
+    qg_2_t: '2. 看资金（模拟盘 vs 实盘）',
+    qg_2_d: '默认运行模拟盘（虚拟资金零风险）；下方「实盘持仓风控雷达」100% 只读展示你真实账户。',
+    qg_3_t: '3. 开实盘（点上方实盘开关）',
+    qg_3_d: '验证策略满意后，点「开启实盘自动下单」，设好硬上限（如 $55/$100）并输入确认短语解锁。',
+    qg_4_t: '4. 遇险急停（右上红色 KILL）',
+    qg_4_d: '随时点击 KILL 瞬间禁止一切自动开仓并自动切回模拟盘；策略库里可一键解锁全部 11 套策略。',
+    pred_hor_near: '近期活跃 (≤60天)',
+    pred_hor_all: '全部市场',
+    lbl_unlock_all_strat: '允许全部 11 套策略接入实盘',
+    desc_unlock_all_strat: '开启后，策略库中全部 11 套策略均解除「仅模拟盘」限制，可在开启实盘自动下单后直接驱动真实交易（仍受资金上限与硬止损保护）。',
+    lbl_cops_ws: '秒级 WebSocket 实时盘口与 1s 止损盯市',
+    desc_cops_ws: '直连交易所公共 WebSocket 盘口与主动成交流，实现亚秒级保本/硬止损触发（无额外 API 频次消耗）。',
+    live_modal_title: '解锁实盘自动下单（双保险确认）',
+    live_modal_warn: '警告：开启后引擎将使用真实账户资金按策略信号自动限价委托。请确认资金硬上限与止损参数；任何时刻点击右上红色 KILL 可毫秒级急停并回退模拟盘。',
+    live_modal_cap_lbl: '当前渠道实盘资金硬上限 (USD / USDT)',
+    live_modal_unlock_all: '同时解锁策略库全部 11 套策略允许接入实盘',
+    live_modal_ack_risk: '我已知晓真实交易存在亏损风险，并确认已核对止损与资金上限',
+    live_modal_phrase_lbl: '请输入「确认实盘」或「CONFIRM LIVE」',
+    live_modal_phrase_ph: '确认实盘 / CONFIRM LIVE',
+    btn_cancel: '取消',
+    btn_confirm_live: '确认解锁实盘自动下单',
   },
   'zh-TW': {
     nav_settings_head: '設定',
@@ -6634,6 +6854,36 @@ const I18N = {
     card_pred_pos_title: 'Prediction Paper Positions & Brier Resolution Ledger',
     card_pred_pos_sub: 'Physically isolated ledger · Out-of-sample Brier Score tracking',
     empty_pred_pos: 'No active prediction contract positions.',
+    pill_exec_paper: 'PAPER · Virtual Funds',
+    desc_exec_paper: 'Simulated execution only; real brokerage funds are untouched.',
+    btn_arm_live: 'Enable Live Auto-Trade',
+    btn_view_simple: 'Simple View',
+    btn_quick_guide: '30s Quick Guide',
+    btn_hide: 'Hide',
+    qg_title: '30-Second PrismQuant Quick Guide',
+    qg_1_t: '1. Pick Market (Top-Right Settings)',
+    qg_1_d: 'Select Schwab/IBKR for TradFi equities, or Binance/Bybit/OKX for crypto perps, TradFi perps & prediction markets.',
+    qg_2_t: '2. Track Funds (Paper vs Live)',
+    qg_2_d: 'Paper mode trades virtual funds safely; the Live Risk Radar below is 100% read-only monitoring of your real account.',
+    qg_3_t: '3. Arm Live Auto-Trade',
+    qg_3_d: 'Once validated, click "Enable Live Auto-Trade", set a hard capital cap ($55/$100), and type the confirmation phrase.',
+    qg_4_t: '4. Instant Kill-Switch (Red KILL)',
+    qg_4_d: 'Click KILL anytime to halt all automated entries and revert to Paper mode immediately; unlock all 11 strategies in Settings.',
+    pred_hor_near: 'Near-Term (<=60d)',
+    pred_hor_all: 'All Markets',
+    lbl_unlock_all_strat: 'Unlock All 11 Strategies for Live Trading',
+    desc_unlock_all_strat: 'Lifts the default paper-only restriction across all 11 registered strategies so any strategy can drive live orders under your capital cap and hard stop-loss.',
+    lbl_cops_ws: '1s WebSocket Live Orderbook & Stop Monitor',
+    desc_cops_ws: 'Streams exchange public WebSocket ticks and trades for sub-second breakeven/stop checks without REST rate-limit overhead.',
+    live_modal_title: 'Arm Live Auto-Trading (Two-Step Guard)',
+    live_modal_warn: 'WARNING: Live mode submits real limit/protected orders using real account funds. Verify your capital cap and stops; click red KILL anytime to halt and revert to Paper.',
+    live_modal_cap_lbl: 'Active Venue Live Capital Hard Cap (USD / USDT)',
+    live_modal_unlock_all: 'Also unlock all 11 registered strategies for live execution',
+    live_modal_ack_risk: 'I understand live trading carries real capital loss risk and have verified stop-loss & caps',
+    live_modal_phrase_lbl: 'Type "CONFIRM LIVE" to unlock',
+    live_modal_phrase_ph: 'CONFIRM LIVE',
+    btn_cancel: 'Cancel',
+    btn_confirm_live: 'Confirm & Arm Live Auto-Trade',
   },
 };
 
@@ -6981,6 +7231,8 @@ function populateSettingsDrawer(snap, opts = {}) {
   document.getElementById('cfgUsCustomUniverse').value = Array.isArray(cfg.us_custom_universe) ? cfg.us_custom_universe.join(', ') : '';
   const dynCb = document.getElementById('cfgDynamicUniverse');
   if (dynCb) dynCb.checked = (cfg.dynamic_universe_enabled !== false);
+  const unlockAllCb = document.getElementById('cfgUnlockAllStrat');
+  if (unlockAllCb) unlockAllCb.checked = Boolean(cfg.live_unlock_all_strategies);
   renderDynamicUniversePreview(snap);
   renderStrategyCatalog(snap);
 
@@ -6991,10 +7243,12 @@ function populateSettingsDrawer(snap, opts = {}) {
       { value: 'micro_challenge', label: loc('微账户高凸性挑战档 (Micro Challenge · $55 约 400 元)', 'Micro Challenge ($55 High-Convexity)') },
     ], cfg.crypto_risk_profile || 'standard');
     document.getElementById('cfgCryptoPaperCap').value = Number(cfg.crypto_paper_capital_usd ?? 55);
-    document.getElementById('cfgFuturesLiveCap').value = Number(cfg.futures_live_capital_cap_usd ?? 100);
+    document.getElementById('cfgFuturesLiveCap').value = Number(cfg.futures_live_capital_cap_usd ?? 55);
     document.getElementById('cfgFuturesLev').value = Number(cfg.futures_leverage ?? 3);
     document.getElementById('cfgFuturesRiskPct').value = Number(cfg.futures_max_risk_per_trade_pct ?? 1.5);
     document.getElementById('cfgCryptoMakerOnly').checked = cfg.crypto_maker_only_entry !== false;
+    const wsCb = document.getElementById('cfgCryptoWsFast');
+    if (wsCb) wsCb.checked = cfg.crypto_ws_fast_mode !== false;
     document.getElementById('cfgCryptoBeR').value = Number(cfg.crypto_breakeven_r ?? 1.2);
     document.getElementById('cfgCryptoTrailAtr').value = Number(cfg.crypto_trailing_atr_mult ?? 1.8);
     document.getElementById('cfgPredMinEdge').value = Number(cfg.prediction_min_edge_pct ?? 6);
@@ -7227,15 +7481,20 @@ function renderVenueGuide(vid) {
 function renderStrategyCatalog(snap) {
   const box = document.getElementById('strategyCatalogBox');
   if (!box) return;
-  const active = (snap.config || {}).strategy_mode || 'core_index';
+  const cfg = snap.config || {};
+  const active = cfg.strategy_mode || 'core_index';
+  const unlockAll = Boolean(cfg.live_unlock_all_strategies);
   const badge = document.getElementById('activeStratBadge');
   if (badge) badge.textContent = loc('当前激活：', 'Active: ') + active;
   const list = snap.strategy_catalog || [];
   box.innerHTML = list.map(s => {
     const isAct = s.name === active;
-    const gatePill = s.paper_only
-      ? `<span class="pill pill-mute">${loc('仅模拟盘', 'Paper-Only')}</span>`
-      : `<span class="pill pill-gain">${loc('允许实盘', 'Live-Eligible')}</span>`;
+    let gatePill = `<span class="pill pill-gain">${loc('允许实盘', 'Live-Eligible')}</span>`;
+    if (s.paper_only) {
+      gatePill = unlockAll
+        ? `<span class="pill pill-gain">${loc('已解锁实盘', 'Live Unlocked')}</span>`
+        : `<span class="pill pill-warn">${loc('可解锁实盘', 'Unlockable Live')}</span>`;
+    }
     const descTxt = _curLang === 'en'
       ? (STRATEGY_NAMES_EN[s.name] || s.name)
       : (_curLang === 'zh-TW' ? toZhTW(s.label_cn) : s.label_cn);
@@ -7691,11 +7950,12 @@ async function saveCryptoOpsSettings() {
     config: {
       crypto_risk_profile: pqSelectGetValue('pqCryptoRiskProfile', 'standard'),
       crypto_paper_capital_usd: Number(document.getElementById('cfgCryptoPaperCap').value || 55),
-      futures_live_capital_cap_usd: Number(document.getElementById('cfgFuturesLiveCap').value || 100),
+      futures_live_capital_cap_usd: Number(document.getElementById('cfgFuturesLiveCap').value || 55),
       futures_leverage: levVal,
       futures_allow_high_leverage_sandbox: levVal > 10,
       futures_max_risk_per_trade_pct: Number(document.getElementById('cfgFuturesRiskPct').value || 1.5),
       crypto_maker_only_entry: Boolean(document.getElementById('cfgCryptoMakerOnly').checked),
+      crypto_ws_fast_mode: Boolean(document.getElementById('cfgCryptoWsFast')?.checked ?? true),
       crypto_breakeven_r: Number(document.getElementById('cfgCryptoBeR').value || 1.2),
       crypto_trailing_atr_mult: Number(document.getElementById('cfgCryptoTrailAtr').value || 1.8),
       prediction_min_edge_pct: Number(document.getElementById('cfgPredMinEdge').value || 6),
@@ -9081,6 +9341,25 @@ function renderCryptoOmni(d) {
   const beR = Number(cfg.crypto_breakeven_r || 1.2);
   const isMicro = cfg.crypto_risk_profile === 'micro_challenge';
 
+  // WebSocket 秒级实时流遥测徽标更新
+  const wsEl = document.getElementById('wsRealtimePill');
+  const wsSt = (d.ws_realtime && d.ws_realtime.status) || null;
+  if (wsEl) {
+    if (_activeDomain === 'crypto' && cfg.crypto_ws_fast_mode !== false) {
+      wsEl.style.display = 'inline-flex';
+      if (wsSt && wsSt.connected) {
+        const latStr = typeof wsSt.avg_latency_ms === 'number' ? ` · ${Math.round(wsSt.avg_latency_ms)}ms` : '';
+        wsEl.className = 'pill pill-gain';
+        wsEl.textContent = loc(`WS 实时流${latStr} · 1s 盯市`, `WS Live${latStr} · 1s Tick`);
+      } else {
+        wsEl.className = 'pill pill-info';
+        wsEl.textContent = loc('WS 实时流连接中 · 1s 盯市', 'WS Connecting · 1s Tick');
+      }
+    } else {
+      wsEl.style.display = 'none';
+    }
+  }
+
   // 风控约束矩阵（去口语，机构级表述）
   const lockStrip = document.getElementById('cryptoLockStrip');
   if (lockStrip) {
@@ -9332,12 +9611,177 @@ refresh();
 loadLabOverview();
 resetPollTimer(5);
 
+let _curPredHorizon = 'near_60d';
+
+function fmtCompactUsd(val) {
+  const n = Number(val || 0);
+  if (!Number.isFinite(n)) return '$0';
+  const abs = Math.abs(n);
+  if (abs >= 1e9) return '$' + (n / 1e9).toFixed(2) + 'B';
+  if (abs >= 1e6) return '$' + (n / 1e6).toFixed(2) + 'M';
+  if (abs >= 1e3) return '$' + (n / 1e3).toFixed(1) + 'K';
+  return '$' + n.toFixed(0);
+}
+
+function renderExecCommandBar(sys) {
+  const bar = document.getElementById('execCmdBar');
+  const pill = document.getElementById('execModePill');
+  const desc = document.getElementById('execModeDesc');
+  const btnLive = document.getElementById('btnToggleLiveAuto');
+  const btnView = document.getElementById('btnToggleSimpleView');
+  const wsEl = document.getElementById('wsRealtimePill');
+  if (!bar || !pill || !desc || !btnLive) return;
+
+  const isLive = Boolean(sys.live_auto_trade_enabled) && sys.execution_mode === 'live';
+  const isCrypto = sys.active_domain === 'crypto';
+  const capUsd = Number(isCrypto ? (sys.futures_live_capital_cap_usd ?? 55) : (sys.live_tradfi_capital_cap_usd ?? 100));
+  bar.classList.toggle('mode-live', isLive);
+  if (isLive) {
+    pill.className = 'pill pill-loss';
+    pill.textContent = loc('实盘自动下单 · 已激活', 'LIVE AUTO-TRADE · ARMED');
+    desc.textContent = loc(
+      `真实资金模式 (${String(sys.venue || '').toUpperCase()}) · 硬上限 $${capUsd.toFixed(0)} · 策略解锁=${sys.live_unlock_all_strategies ? '全部11套' : '默认'} · 随时点 KILL 急停`,
+      `Real funds (${String(sys.venue || '').toUpperCase()}) · Cap $${capUsd.toFixed(0)} · Click KILL anytime to halt`
+    );
+    btnLive.className = 'btn btn-primary';
+    btnLive.textContent = loc('切回模拟盘 (安全)', 'Revert to Paper');
+  } else {
+    pill.className = 'pill pill-info';
+    pill.textContent = loc('模拟盘 · 虚拟资金', 'PAPER · Virtual Funds');
+    desc.textContent = loc(
+      `当前仅执行虚拟撮合，绝不触碰真实账户（实盘预设上限 $${capUsd.toFixed(0)}）`,
+      `Simulated execution only; real funds untouched (Preset live cap $${capUsd.toFixed(0)})`
+    );
+    btnLive.className = 'btn';
+    btnLive.textContent = loc('开启实盘自动下单', 'Enable Live Auto-Trade');
+  }
+  if (btnView) {
+    const curMode = document.documentElement.getAttribute('data-ui-mode') || 'dev';
+    btnView.textContent = curMode === 'beginner'
+      ? loc('切至专业全量视图', 'Switch to Pro View')
+      : loc('切至极简新手视图', 'Switch to Simple View');
+  }
+  if (wsEl && !isCrypto) wsEl.style.display = 'none';
+}
+
+function toggleSimpleProView() {
+  const curMode = document.documentElement.getAttribute('data-ui-mode') || 'dev';
+  const next = curMode === 'beginner' ? 'dev' : 'beginner';
+  setUiMode(next, true);
+  if (_lastData && _lastData.system) renderExecCommandBar(_lastData.system);
+}
+
+function toggleQuickGuide() {
+  const card = document.getElementById('quickGuideCard');
+  if (!card) return;
+  card.style.display = (card.style.display === 'none' || !card.style.display) ? 'block' : 'none';
+}
+
+async function toggleUnlockAllStrategies() {
+  const checked = Boolean(document.getElementById('cfgUnlockAllStrat')?.checked);
+  try {
+    const { res, data } = await postJsonApi('/api/settings', { config: { live_unlock_all_strategies: checked } });
+    if (!res.ok || !data.ok) throw new Error(data.error || loc('保存失败', 'Save failed'));
+    populateSettingsDrawer(data.settings);
+    setFeedback(
+      'strategyFeedback',
+      true,
+      checked
+        ? loc('已解锁全部 11 套策略允许接入实盘通道（仍受资金硬上限与硬止损保护）。', 'Unlocked all 11 strategies for live execution (still guarded by capital caps & hard stops).')
+        : loc('已恢复默认策略实盘分级保护。', 'Restored default strategy live-gate protection.')
+    );
+    await refresh();
+  } catch (err) {
+    setFeedback('strategyFeedback', false, loc('更新失败：', 'Update failed: ') + err.message);
+  }
+}
+
+async function onToggleLiveAutoClick() {
+  const sys = (_lastData && _lastData.system) || {};
+  const isLive = Boolean(sys.live_auto_trade_enabled) && sys.execution_mode === 'live';
+  if (isLive) {
+    try {
+      const { res, data } = await postJsonApi('/api/execution-mode', { mode: 'paper' });
+      if (!res.ok || !data.ok) throw new Error(data.error || 'Failed');
+      await refresh();
+    } catch (err) {
+      alert(String(err.message || err));
+    }
+    return;
+  }
+  openLiveArmModal();
+}
+
+function openLiveArmModal() {
+  const sys = (_lastData && _lastData.system) || {};
+  const isCrypto = sys.active_domain === 'crypto';
+  const capVal = Number(isCrypto ? (sys.futures_live_capital_cap_usd ?? 55) : (sys.live_tradfi_capital_cap_usd ?? 100));
+  const credOk = Boolean(sys.live_credentials_ready);
+  const vName = String(sys.venue || 'schwab').toUpperCase();
+  const rowEl = document.getElementById('liveModalCredRow');
+  if (rowEl) {
+    rowEl.innerHTML = `${loc('当前交易渠道：', 'Active Venue: ')}<b>${escapeHtml(vName)}</b> · `
+      + (credOk
+        ? `<span class="pill pill-gain">${loc('API 凭据已就绪', 'API Credentials Ready')}</span>`
+        : `<span class="pill pill-loss">${loc('未配置 API 凭据（请先在设置页配置）', 'Missing API Credentials')}</span>`);
+  }
+  const capInp = document.getElementById('liveModalCapInput');
+  if (capInp) capInp.value = String(capVal);
+  const ulk = document.getElementById('liveModalUnlockAll');
+  if (ulk) ulk.checked = Boolean(sys.live_unlock_all_strategies);
+  const ack = document.getElementById('liveModalAckRisk');
+  if (ack) ack.checked = false;
+  const phr = document.getElementById('liveModalPhraseInput');
+  if (phr) phr.value = '';
+  setFeedback('liveModalFeedback', true, '');
+  document.getElementById('liveArmBackdrop')?.classList.add('open');
+}
+
+function closeLiveArmModal() {
+  document.getElementById('liveArmBackdrop')?.classList.remove('open');
+}
+
+async function confirmEnableLiveAuto() {
+  const capVal = Number(document.getElementById('liveModalCapInput')?.value || 55);
+  const unlockAll = Boolean(document.getElementById('liveModalUnlockAll')?.checked);
+  const ack = Boolean(document.getElementById('liveModalAckRisk')?.checked);
+  const phrase = String(document.getElementById('liveModalPhraseInput')?.value || '').trim();
+  try {
+    const { res, data } = await postJsonApi('/api/execution-mode', {
+      mode: 'live',
+      confirm_phrase: phrase,
+      acknowledge_risk: ack,
+      live_capital_cap_usd: capVal,
+      unlock_all_strategies: unlockAll,
+    });
+    if (!res.ok || !data.ok) throw new Error(data.error || loc('解锁失败', 'Failed to arm live mode'));
+    closeLiveArmModal();
+    await refresh();
+  } catch (err) {
+    setFeedback('liveModalFeedback', false, String(err.message || err));
+  }
+}
+
+function setPredictionHorizon(hor) {
+  _curPredHorizon = hor === 'all' ? 'all' : 'near_60d';
+  document.querySelectorAll('#predHorizonSeg button').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.horizon === _curPredHorizon);
+  });
+  scanPrediction(false);
+}
+
 async function loadPredictionOverview() {
   try {
     const res = await fetch('/api/prediction/overview', { cache: 'no-store' });
     const d = await readJsonSafe(res);
     if (res.ok && d && d.ok) {
       _predictionCache = d;
+      if (d.config && d.config.prediction_horizon) {
+        _curPredHorizon = d.config.prediction_horizon;
+        document.querySelectorAll('#predHorizonSeg button').forEach(btn => {
+          btn.classList.toggle('active', btn.dataset.horizon === _curPredHorizon);
+        });
+      }
       renderPredictionOverview(d);
     }
   } catch (_e) {}
@@ -9345,12 +9789,12 @@ async function loadPredictionOverview() {
 
 async function scanPrediction(useLlm) {
   const meta = document.getElementById('predScanMeta');
-  if (meta) meta.textContent = loc('正在抓取 Polymarket 活跃事件与盘口赔率…', 'Fetching Polymarket events & odds...');
+  if (meta) meta.textContent = loc('正在抓取 Polymarket 活跃事件并生成中文摘要…', 'Fetching Polymarket markets...');
   try {
     const res = await fetch('/api/prediction/scan', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-AIQ-Token': CSRF },
-      body: JSON.stringify({ use_llm: Boolean(useLlm), limit: 12 }),
+      body: JSON.stringify({ use_llm: Boolean(useLlm), limit: 12, horizon: _curPredHorizon }),
     });
     const d = await readJsonSafe(res);
     if (!res.ok || !d.ok) throw new Error(d.error || 'Prediction scan failed');
@@ -9412,27 +9856,37 @@ function renderPredictionOverview(d) {
     if (meta) meta.textContent = `${loc('更新 ', 'Updated ')}${fmtBjTime(scan.generated_utc)} · ${scan.total_scanned} ${loc('个事件', 'events')}`;
     if (badge) badge.textContent = `${scan.actionable_count || 0} Edge`;
     let html = `<div class="table-box"><table><thead><tr>
-      <th>${loc('事件问题', 'Event Question')}</th>
-      <th class="num">${loc('市场赔率 m', 'Mkt Prob')}</th>
-      <th class="num">${loc('盲测先验 -> 校准 p', 'Blind -> Cal Prob')}</th>
+      <th style="min-width:290px;">${loc('预测事件与中文说明（完整显示）', 'Prediction Event (Full Description)')}</th>
+      <th class="num">${loc('市场赔率', 'Mkt Prob')}</th>
+      <th class="num">${loc('盲测 -> 校准', 'Blind -> Cal')}</th>
       <th class="num">${loc('净 Edge', 'Net Edge')}</th>
       <th class="ctr">${loc('建议动作', 'Action')}</th>
-      <th class="num">${loc('1/4 凯利金额', '1/4 Kelly $')}</th>
+      <th class="num">${loc('1/4 凯利', '1/4 Kelly')}</th>
       <th class="num">${loc('流动性 / 成交额', 'Liq / Vol')}</th>
       <th class="ctr">${loc('操作', 'Trade')}</th>
     </tr></thead><tbody>`;
     for (const r of scan.rows) {
       const act = String(r.action || 'PASS');
       const actCls = act === 'BET_YES' ? 'pill-gain' : (act === 'BET_NO' ? 'pill-loss' : 'pill-mute');
+      const actTxt = act === 'BET_YES' ? loc('买 YES (会发生)', 'BET YES') : (act === 'BET_NO' ? loc('买 NO (不会)', 'BET NO') : loc('观望 PASS', 'PASS'));
       const edge = Number(r.net_edge_pct || 0);
+      const qTitle = _curLang === 'en' ? r.question : toLocaleZh(r.question_zh || r.question);
+      const qSub = _curLang === 'en'
+        ? `${r.category || ''} · ${r.days_to_expiry}d left`
+        : toLocaleZh(r.summary_zh || `${r.category || ''} · 距结算 ${r.days_to_expiry} 天`);
+      const origLine = _curLang === 'en' ? '' : `<div class="pred-q-en">${escapeHtml(r.question || '')}</div>`;
       html += `<tr>
-        <td title="${escapeHtml(r.pro_case + ' | ' + r.con_case)}"><div style="font-weight:600">${escapeHtml(r.question)}</div><div class="muted" style="font-size:11px;">${escapeHtml(r.category || '')} · ${r.days_to_expiry}d · ${escapeHtml(r.model_source || '')}</div></td>
+        <td class="pred-q-cell" title="${escapeHtml((r.pro_case || '') + ' | ' + (r.con_case || ''))}">
+          <div class="pred-q-zh">${escapeHtml(qTitle)}</div>
+          ${origLine}
+          <div class="pred-q-sum">${escapeHtml(qSub)}</div>
+        </td>
         <td class="num">${(Number(r.market_prob_yes || 0) * 100).toFixed(1)}%</td>
         <td class="num">${(Number(r.blind_prior_yes || 0) * 100).toFixed(1)}% → <b>${(Number(r.calibrated_prob_yes || 0) * 100).toFixed(1)}%</b></td>
         <td class="num ${edge >= 6 ? 'gain' : 'muted'}" style="font-weight:700">${edge >= 0 ? '+' : ''}${edge.toFixed(2)}%</td>
-        <td class="ctr"><span class="pill ${actCls}">${escapeHtml(act)}</span></td>
+        <td class="ctr"><span class="pill ${actCls}">${escapeHtml(actTxt)}</span></td>
         <td class="num">${fmtUsd(r.suggested_stake_usd || 0)}</td>
-        <td class="num muted">${fmtUsd(r.liquidity_usd)} / ${fmtUsd(r.volume_usd)}</td>
+        <td class="num muted">${fmtCompactUsd(r.liquidity_usd)} / ${fmtCompactUsd(r.volume_usd)}</td>
         <td class="ctr"><button type="button" class="btn" style="padding:3px 8px;font-size:11px;" onclick="placeBestPredBet('${escapeHtml(r.market_id)}')">${loc('模拟建仓', 'Bet Paper')}</button></td>
       </tr>`;
     }

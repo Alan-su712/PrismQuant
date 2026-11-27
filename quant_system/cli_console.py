@@ -326,9 +326,13 @@ def apply_settings_update(
         "crypto_breakeven_r",
         "crypto_trailing_atr_mult",
         "crypto_live_max_dd_stop_pct",
+        "crypto_ws_fast_mode",
+        "live_unlock_all_strategies",
+        "live_tradfi_capital_cap_usd",
         "prediction_paper_capital_usd",
         "prediction_min_edge_pct",
         "prediction_kelly_fraction",
+        "prediction_horizon",
     }
     for k in allowed_cfg_keys:
         if k in cfg_patch:
