@@ -1001,9 +1001,9 @@ def run(
             eff_strategy = "alpha_stock_swing"
 
         spec_check = STRATEGY_REGISTRY.get(eff_strategy)
-        if mode == "live" and spec_check is not None and spec_check.paper_only:
+        if mode == "live" and spec_check is not None and spec_check.paper_only and not bool(getattr(rt_cfg, "live_unlock_all_strategies", False)):
             _release_single_instance_lock(lock_fh)
-            raise ValueError(f"策略 {eff_strategy} 仅供模拟盘前向验证，禁止用于实盘交易")
+            raise ValueError(f"策略 {eff_strategy} 默认处于模拟观察阶段；请先在设置 → 策略库中解锁「允许全部策略接入实盘」后再用于实盘")
 
         if settings is not None:
             cfg = (

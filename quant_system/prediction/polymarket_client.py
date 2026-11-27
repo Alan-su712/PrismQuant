@@ -71,21 +71,26 @@ class PolymarketClient:
         limit: int = 20,
         min_liquidity_usd: float = 2000.0,
         min_volume_usd: float = 5000.0,
+        max_days_to_expiry: float | None = 60.0,
+        max_per_event: int = 2,
         now: datetime | None = None,
     ) -> list[dict[str, Any]]:
-        """只读拉取 Polymarket Gamma 活跃二元事件合约（自动剔除极端 0.99/0.01 已定价死盘与过期事件）。"""
+        """只读拉取 Polymarket Gamma 活跃二元事件合约（优先近期结算、多候选人去重、剔除极端死盘）。"""
         ref_now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
         qs = urllib.parse.urlencode({
             "active": "true",
             "closed": "false",
-            "limit": max(10, min(60, int(limit) * 3)),
+            "order": "volume24hr",
+            "ascending": "false",
+            "limit": max(20, min(80, int(limit) * 4)),
         })
         raw = self._transport("GET", f"{self.gamma_url}/events?{qs}", {}, None, self.timeout)
         events = decode_transport_result(raw, "Polymarket Gamma")
         if not isinstance(events, list):
             return []
 
-        markets_out: list[dict[str, Any]] = []
+        near_markets: list[dict[str, Any]] = []
+        far_markets: list[dict[str, Any]] = []
         seen_ids: set[str] = set()
 
         for ev in events:
@@ -99,6 +104,10 @@ class PolymarketClient:
                 ev_tags = [cat]
 
             sub_markets = ev.get("markets") if isinstance(ev.get("markets"), list) else []
+            is_multi_outcome = len(sub_markets) >= 3
+            sibling_count = max(1, len(sub_markets))
+            ev_candidates: list[dict[str, Any]] = []
+
             for mk in sub_markets:
                 if not isinstance(mk, dict) or mk.get("closed") or mk.get("archived"):
                     continue
@@ -110,7 +119,6 @@ class PolymarketClient:
                 clob_ids = [str(x) for x in _parse_json_list(mk.get("clobTokenIds"))]
                 if len(outcomes) < 2 or len(prices) < 2:
                     continue
-                # 锁定标准 YES/NO 或前两个互斥结果，概率必须落在 (0.04, 0.96) 具有研究价值区间
                 p_yes = prices[0]
                 p_no = prices[1]
                 if not (0.04 <= p_yes <= 0.96 and 0.04 <= p_no <= 0.96):
@@ -135,7 +143,8 @@ class PolymarketClient:
                 spread = max(0.005, abs(best_ask - best_bid) if best_ask >= best_bid else 0.02)
 
                 seen_ids.add(mid)
-                markets_out.append({
+                is_near = (max_days_to_expiry is None) or (days_to_expiry <= float(max_days_to_expiry))
+                ev_candidates.append({
                     "market_id": mid,
                     "condition_id": str(mk.get("conditionId") or mid),
                     "event_title": ev_title,
@@ -144,6 +153,9 @@ class PolymarketClient:
                     "category": ", ".join(ev_tags[:2]),
                     "end_date": end_str[:19],
                     "days_to_expiry": round(days_to_expiry, 1),
+                    "horizon_tag": "NEAR_TERM" if is_near else "LONG_TERM",
+                    "is_multi_outcome": is_multi_outcome,
+                    "sibling_count": sibling_count,
                     "outcome_yes": outcomes[0],
                     "outcome_no": outcomes[1],
                     "market_prob_yes": round(p_yes, 4),
@@ -158,8 +170,27 @@ class PolymarketClient:
                     "description": str(mk.get("description") or ev.get("description") or "")[:400],
                 })
 
-        markets_out.sort(key=lambda m: (-(m["volume_usd"] * 0.5 + m["liquidity_usd"]), abs(m["market_prob_yes"] - 0.5)))
-        return markets_out[: max(1, int(limit))]
+            # 同一多候选人事件（如总统大选/冠军盘）只保留领跑的前 max_per_event 项，防止同主题刷屏
+            ev_candidates.sort(key=lambda m: (-m["market_prob_yes"], -m["volume_usd"]))
+            cap_n = max(1, int(max_per_event)) if is_multi_outcome else len(ev_candidates)
+            for item in ev_candidates[:cap_n]:
+                if item["horizon_tag"] == "NEAR_TERM":
+                    near_markets.append(item)
+                else:
+                    far_markets.append(item)
+
+        rank_key = lambda m: (-(m["volume_usd"] * 0.5 + m["liquidity_usd"]), abs(m["market_prob_yes"] - 0.5))
+        near_markets.sort(key=rank_key)
+        far_markets.sort(key=rank_key)
+
+        target_n = max(1, int(limit))
+        if max_days_to_expiry is None:
+            combined = near_markets + far_markets
+            combined.sort(key=rank_key)
+            return combined[:target_n]
+        if len(near_markets) >= target_n:
+            return near_markets[:target_n]
+        return (near_markets + far_markets)[:target_n]
 
     def fetch_clob_midpoint(self, token_id: str) -> dict[str, float]:
         """从 CLOB 读取指定 token 的最新盘口买一卖一与中点概率。"""

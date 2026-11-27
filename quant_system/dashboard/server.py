@@ -205,10 +205,52 @@ def _system_info(
 
     if rt_cfg.venue == "schwab":
         venue_ready = schwab_ready
-    elif v_meta.get("supports_public_quotes_without_key") or rt_cfg.venue == "ibkr":
+        live_credentials_ready = schwab_ready
+    elif rt_cfg.venue == "ibkr":
         venue_ready = True
+        live_credentials_ready = True
+    elif rt_cfg.venue == "binance":
+        venue_ready = True
+        try:
+            from quant_system.secrets_store import has_secret as _hs
+
+            live_credentials_ready = bool(
+                _hs("binance_api_key", env_var="BINANCE_API_KEY", path=secrets_path)
+                and _hs("binance_api_secret", env_var="BINANCE_API_SECRET", path=secrets_path)
+            )
+        except Exception:  # noqa: BLE001
+            live_credentials_ready = False
+    elif rt_cfg.venue == "bybit":
+        venue_ready = True
+        try:
+            from quant_system.secrets_store import has_secret as _hs
+            from quant_system.venues.bybit_client import load_bybit_oauth_credentials
+
+            oauth = load_bybit_oauth_credentials()
+            live_credentials_ready = bool(
+                (_hs("bybit_api_key", env_var="BYBIT_API_KEY", path=secrets_path) and _hs("bybit_api_secret", env_var="BYBIT_API_SECRET", path=secrets_path))
+                or (oauth.get("api_key") and oauth.get("api_secret"))
+            )
+        except Exception:  # noqa: BLE001
+            live_credentials_ready = False
+    elif rt_cfg.venue == "okx":
+        venue_ready = True
+        try:
+            from quant_system.secrets_store import has_secret as _hs
+
+            live_credentials_ready = bool(
+                _hs("okx_api_key", env_var="OKX_API_KEY", path=secrets_path)
+                and _hs("okx_api_secret", env_var="OKX_API_SECRET", path=secrets_path)
+                and _hs("okx_api_passphrase", env_var="OKX_API_PASSPHRASE", path=secrets_path)
+            )
+        except Exception:  # noqa: BLE001
+            live_credentials_ready = False
+    elif v_meta.get("supports_public_quotes_without_key"):
+        venue_ready = True
+        live_credentials_ready = False
     else:
         venue_ready = False
+        live_credentials_ready = False
 
     from quant_system.prism_core.exchanges.registry import get_exchange_profile, list_exchange_profiles
 
@@ -248,6 +290,12 @@ def _system_info(
         "crypto_breakeven_r": rt_cfg.crypto_breakeven_r,
         "crypto_trailing_atr_mult": rt_cfg.crypto_trailing_atr_mult,
         "crypto_live_max_dd_stop_pct": rt_cfg.crypto_live_max_dd_stop_pct,
+        "crypto_ws_fast_mode": rt_cfg.crypto_ws_fast_mode,
+        "execution_mode": rt_cfg.execution_mode,
+        "live_auto_trade_enabled": rt_cfg.live_auto_trade_enabled,
+        "live_unlock_all_strategies": rt_cfg.live_unlock_all_strategies,
+        "live_tradfi_capital_cap_usd": rt_cfg.live_tradfi_capital_cap_usd,
+        "live_credentials_ready": live_credentials_ready,
         "futures_leverage": rt_cfg.futures_leverage,
         "futures_allow_high_leverage_sandbox": rt_cfg.futures_allow_high_leverage_sandbox,
         "futures_margin_mode": rt_cfg.futures_margin_mode,
@@ -256,6 +304,7 @@ def _system_info(
         "prediction_paper_capital_usd": rt_cfg.prediction_paper_capital_usd,
         "prediction_min_edge_pct": rt_cfg.prediction_min_edge_pct,
         "prediction_kelly_fraction": rt_cfg.prediction_kelly_fraction,
+        "prediction_horizon": rt_cfg.prediction_horizon,
         "venue_ready": venue_ready,
         "session_info": sess_info,
     }
@@ -1031,6 +1080,19 @@ class _Handler(BaseHTTPRequestHandler):
                     risk_profile=rt_cfg.crypto_risk_profile,
                 )
                 ax_attr = _read_json(crypto_attribution_path(req_venue)) or build_attribution_report(ax_state)
+                ws_status: dict[str, Any] = {"venue": req_venue, "connected": False, "fresh_symbols": 0, "avg_latency_ms": None}
+                ws_ticks: dict[str, Any] = {}
+                if rt_cfg.crypto_ws_fast_mode:
+                    try:
+                        from quant_system.prism_core.realtime.ws_stream import get_realtime_feed
+
+                        in_pytest = bool(os.environ.get("PYTEST_CURRENT_TEST"))
+                        feed = get_realtime_feed(req_venue, auto_start=(not in_pytest))
+                        if feed is not None:
+                            ws_status = feed.status()
+                            ws_ticks = feed.all_snapshots()
+                    except Exception:  # noqa: BLE001
+                        pass
 
                 self._send_json({
                     "ok": True,
@@ -1040,6 +1102,9 @@ class _Handler(BaseHTTPRequestHandler):
                         "active_domain": rt_cfg.active_domain,
                         "workspace_partition": rt_cfg.workspace_partition,
                         "venue": req_venue,
+                        "execution_mode": rt_cfg.execution_mode,
+                        "live_auto_trade_enabled": rt_cfg.live_auto_trade_enabled,
+                        "crypto_ws_fast_mode": rt_cfg.crypto_ws_fast_mode,
                         "crypto_sub_tab": rt_cfg.crypto_sub_tab,
                         "crypto_exec_mode": rt_cfg.crypto_exec_mode,
                         "crypto_scan_pool": req_pool,
@@ -1060,6 +1125,7 @@ class _Handler(BaseHTTPRequestHandler):
                     "alpha_x": ax_state,
                     "attribution": ax_attr,
                     "leverage_audit": audit_data,
+                    "ws_realtime": {"status": ws_status, "ticks": ws_ticks},
                 }, 200)
             except Exception as err:  # noqa: BLE001
                 self._send_json({"ok": False, "error": sanitize_text(f"读取加密衍生品状态异常：{type(err).__name__}: {err}")}, 500)
@@ -1082,6 +1148,26 @@ class _Handler(BaseHTTPRequestHandler):
             except Exception as err:  # noqa: BLE001
                 self._send_json({"ok": False, "error": sanitize_text(f"读取归因诊断异常：{type(err).__name__}: {err}")}, 500)
             return
+        if path == "/api/crypto/ws-status":
+            try:
+                from quant_system.prism_core.realtime.ws_stream import get_realtime_feed
+
+                qs = parse_qs(urlparse(self.path).query)
+                rt_cfg = load_runtime_config(srv.runtime_config_path)
+                vid = str((qs.get("venue") or [""])[0] or rt_cfg.venue or "binance").strip().lower()
+                if vid not in {"binance", "bybit", "okx"}:
+                    vid = "binance"
+                in_pytest = bool(os.environ.get("PYTEST_CURRENT_TEST"))
+                feed = get_realtime_feed(vid, auto_start=(rt_cfg.crypto_ws_fast_mode and not in_pytest))
+                self._send_json({
+                    "ok": True,
+                    "venue": vid,
+                    "status": feed.status() if feed is not None else {"connected": False},
+                    "ticks": feed.all_snapshots() if feed is not None else {},
+                }, 200)
+            except Exception as err:  # noqa: BLE001
+                self._send_json({"ok": False, "error": sanitize_text(f"读取实时流异常：{type(err).__name__}: {err}")}, 500)
+            return
         if path == "/api/prediction/overview":
             try:
                 from quant_system.prediction.prediction_ledger import load_prediction_paper_ledger
@@ -1095,6 +1181,7 @@ class _Handler(BaseHTTPRequestHandler):
                         "prediction_paper_capital_usd": rt_cfg.prediction_paper_capital_usd,
                         "prediction_min_edge_pct": rt_cfg.prediction_min_edge_pct,
                         "prediction_kelly_fraction": rt_cfg.prediction_kelly_fraction,
+                        "prediction_horizon": rt_cfg.prediction_horizon,
                     },
                     "scan": p_scan,
                     "ledger": p_ledger,
@@ -1118,6 +1205,7 @@ class _Handler(BaseHTTPRequestHandler):
             "/api/resume",
             "/api/refresh-radar",
             "/api/settings",
+            "/api/execution-mode",
             "/api/test-llm",
             "/api/test-venue",
             "/api/test-webhook",
@@ -1151,11 +1239,88 @@ class _Handler(BaseHTTPRequestHandler):
 
         if path == "/api/kill":
             enable_kill_switch("网页看板手动触发紧急停止", path=srv.kill_switch_path)
-            self._send_json({"ok": True, "kill_switch": True}, 200)
+            try:
+                from quant_system.runtime_config import save_runtime_config
+
+                cur_k = load_runtime_config(srv.runtime_config_path)
+                if cur_k.execution_mode == "live" or cur_k.live_auto_trade_enabled:
+                    cur_k.execution_mode = "paper"
+                    cur_k.live_auto_trade_enabled = False
+                    save_runtime_config(cur_k, srv.runtime_config_path)
+            except Exception:  # noqa: BLE001
+                pass
+            self._send_json({"ok": True, "kill_switch": True, "execution_mode": "paper"}, 200)
             return
         if path == "/api/resume":
             disable_kill_switch(path=srv.kill_switch_path)
             self._send_json({"ok": True, "kill_switch": False}, 200)
+            return
+
+        if path == "/api/execution-mode":
+            try:
+                from quant_system.runtime_config import save_runtime_config
+
+                req_mode = str(body.get("mode") or "paper").strip().lower()
+                cur_cfg = load_runtime_config(srv.runtime_config_path)
+                if req_mode == "paper":
+                    cur_cfg.execution_mode = "paper"
+                    cur_cfg.live_auto_trade_enabled = False
+                    save_runtime_config(cur_cfg, srv.runtime_config_path)
+                    self._send_json({
+                        "ok": True,
+                        "execution_mode": "paper",
+                        "live_auto_trade_enabled": False,
+                        "message": "已安全切换回模拟盘模式（虚拟资金，绝不触碰真实账户）。",
+                    }, 200)
+                    return
+                if req_mode != "live":
+                    self._send_json({"ok": False, "error": "仅支持切换至 paper 或 live 模式"}, 400)
+                    return
+
+                # 双保险校验 1：急停处于激活态时拒绝开启实盘
+                if is_kill_switch_active(srv.kill_switch_path):
+                    self._send_json({"ok": False, "error": "紧急停止开关 (KILL) 处于激活状态，请先点击「恢复」再开启实盘。"}, 400)
+                    return
+                # 双保险校验 2：必须勾选风险声明并手动输入确认短语
+                if not bool(body.get("acknowledge_risk")):
+                    self._send_json({"ok": False, "error": "请先勾选实盘资金风险确认声明。"}, 400)
+                    return
+                phrase = str(body.get("confirm_phrase") or "").strip()
+                if phrase not in {"确认实盘", "確認實盤"} and phrase.upper() != "CONFIRM LIVE":
+                    self._send_json({"ok": False, "error": "确认短语不匹配：请输入「确认实盘」或「CONFIRM LIVE」以解锁实盘自动下单。"}, 400)
+                    return
+                # 双保险校验 3：当前激活渠道必须已具备真实 API 凭据
+                sys_snap = _system_info(runtime_config_path=srv.runtime_config_path, secrets_path=srv.secrets_path)
+                if not sys_snap.get("live_credentials_ready"):
+                    self._send_json(
+                        {"ok": False, "error": f"当前渠道 ({cur_cfg.venue.upper()}) 尚未配置可用的实盘 API 密钥/授权，请先前往「操作台设置 → 交易渠道与向导」完成授权。"},
+                        400,
+                    )
+                    return
+
+                # 写入实盘安全上限与授权开关
+                if body.get("live_capital_cap_usd") is not None:
+                    cap_v = float(body.get("live_capital_cap_usd"))
+                    if cur_cfg.active_domain == "crypto":
+                        cur_cfg.futures_live_capital_cap_usd = round(min(50_000.0, max(20.0, cap_v)), 2)
+                    else:
+                        cur_cfg.live_tradfi_capital_cap_usd = round(min(100_000.0, max(50.0, cap_v)), 2)
+                if "unlock_all_strategies" in body:
+                    cur_cfg.live_unlock_all_strategies = bool(body.get("unlock_all_strategies"))
+                cur_cfg.execution_mode = "live"
+                cur_cfg.live_auto_trade_enabled = True
+                save_runtime_config(cur_cfg, srv.runtime_config_path)
+                eff_cap = cur_cfg.futures_live_capital_cap_usd if cur_cfg.active_domain == "crypto" else cur_cfg.live_tradfi_capital_cap_usd
+                self._send_json({
+                    "ok": True,
+                    "execution_mode": "live",
+                    "live_auto_trade_enabled": True,
+                    "live_capital_cap_usd": eff_cap,
+                    "live_unlock_all_strategies": cur_cfg.live_unlock_all_strategies,
+                    "message": f"实盘自动下单已解锁（渠道 {cur_cfg.venue.upper()} · 资金硬上限 ${eff_cap:,.2f} · 随时可点 KILL 熔断）。",
+                }, 200)
+            except Exception as err:  # noqa: BLE001
+                self._send_json({"ok": False, "error": sanitize_text(f"切换执行模式失败：{type(err).__name__}: {err}")}, 500)
             return
 
         if path == "/api/settings":
@@ -1391,12 +1556,21 @@ class _Handler(BaseHTTPRequestHandler):
         if path == "/api/prediction/scan":
             try:
                 from quant_system.prediction.superforecaster import scan_prediction_opportunities
+                from quant_system.runtime_config import save_runtime_config
 
+                rt_cfg = load_runtime_config(srv.runtime_config_path)
                 use_llm = bool(body.get("use_llm", False))
                 limit = int(body.get("limit") or 12)
+                horizon = str(body.get("horizon") or rt_cfg.prediction_horizon or "near_60d").strip().lower()
+                if horizon not in {"near_60d", "all"}:
+                    horizon = "near_60d"
+                if horizon != rt_cfg.prediction_horizon:
+                    rt_cfg.prediction_horizon = horizon
+                    save_runtime_config(rt_cfg, srv.runtime_config_path)
                 res = scan_prediction_opportunities(
                     limit=limit,
                     use_llm=use_llm,
+                    horizon=horizon,
                     runtime_config_path=srv.runtime_config_path,
                     secrets_path=srv.secrets_path,
                 )

@@ -75,6 +75,17 @@ def run_alpha_x_cycle(
     signals_out: list[dict[str, Any]] = []
     candidates = []
 
+    ws_ticks: dict[str, dict[str, Any]] = {}
+    if rt_cfg.crypto_ws_fast_mode and adapter is None:
+        try:
+            from quant_system.prism_core.realtime.ws_stream import get_realtime_feed
+
+            feed = get_realtime_feed(vid, target_syms, auto_start=True)
+            if feed is not None:
+                ws_ticks = feed.all_snapshots()
+        except Exception:  # noqa: BLE001
+            ws_ticks = {}
+
     for sym in target_syms:
         if meta_cache and sym not in meta_cache:
             continue
@@ -86,6 +97,17 @@ def run_alpha_x_cycle(
                 tik_cache=tik_cache,
                 meta_cache=meta_cache,
             )
+            # 若秒级 WebSocket 盘口流有新鲜 (<15s) 实时推送，使用实时标记价、点差与 15s CVD 覆盖慢 REST
+            wt = ws_ticks.get(sym)
+            if isinstance(wt, dict) and float(wt.get("mark_price") or 0.0) > 0:
+                from dataclasses import replace as _dc_replace
+
+                feat = _dc_replace(
+                    feat,
+                    mark_price=float(wt["mark_price"]),
+                    l2_spread_bps=float(wt["spread_bps"]) if float(wt.get("spread_bps") or 0) > 0 else feat.l2_spread_bps,
+                    taker_cvd_ratio=float(wt["cvd_ratio_15s"]) if int(wt.get("trades_15s") or 0) >= 3 else feat.taker_cvd_ratio,
+                )
             marks[sym] = feat.mark_price
             atr_pcts[sym] = feat.atr_15m_pct
             sig = route_regime_signal(feat, risk_profile=prof)
@@ -143,17 +165,27 @@ def run_crypto_paper_daemon(
     if vid not in {"binance", "bybit", "okx"}:
         vid = "binance"
     print(
-        f"PrismCore Alpha-X [{vid.upper()}] 7×24 加密模拟进化引擎启动 | "
-        f"本金=${capital_usd:.2f} | 画像={risk_profile} | 周期={interval_seconds}s",
+        f"PrismCore Alpha-X [{vid.upper()}] 7×24 双速秒级加密引擎启动 | "
+        f"本金=${capital_usd:.2f} | 画像={risk_profile} | 特征周期={interval_seconds}s | 秒级WS盯市=开启",
         flush=True,
     )
+    ws_feed = None
+    if not once:
+        try:
+            from quant_system.prism_core.realtime.ws_stream import get_realtime_feed
+
+            ws_feed = get_realtime_feed(vid, MICRO_CHALLENGE_UNIVERSE, auto_start=True)
+        except Exception:  # noqa: BLE001
+            ws_feed = None
     while True:
         try:
             res = run_alpha_x_cycle(venue_id=vid, capital_usd=capital_usd, risk_profile=risk_profile)
             st = res["state"]
             att = res["attribution"]
+            ws_lat = ws_feed.status().get("avg_latency_ms") if ws_feed else None
+            lat_txt = f"WS={ws_lat:.0f}ms" if isinstance(ws_lat, (int, float)) else "REST"
             print(
-                f"[{st.get('updated_utc')}] {vid.upper()} 净值=${st.get('equity_usd'):.2f} "
+                f"[{st.get('updated_utc')}] {vid.upper()} ({lat_txt}) 净值=${st.get('equity_usd'):.2f} "
                 f"({att.get('total_return_pct'):+.2f}%) | 持仓={len(st.get('positions') or {})} | "
                 f"闭环={att.get('closed_trades_count')}笔 胜率={att.get('win_rate_pct')}% | "
                 f"费率=${att.get('fees_paid_usd'):.4f}",
@@ -166,4 +198,31 @@ def run_crypto_paper_daemon(
             print(f"[Alpha-X 周期异常] {type(err).__name__}: {err}", flush=True)
         if once:
             return 0
-        time.sleep(max(10, int(interval_seconds)))
+        for _ in range(max(10, int(interval_seconds))):
+            time.sleep(1.0)
+            if ws_feed is None:
+                continue
+            try:
+                fsm_fast = ConvexityExecutionFSM(
+                    vid,
+                    state_path=crypto_alpha_state_path(vid),
+                    attribution_path=crypto_attribution_path(vid),
+                    initial_capital_usd=capital_usd,
+                    risk_profile=risk_profile,
+                )
+                open_pos = fsm_fast.state.get("positions") or {}
+                if not open_pos:
+                    continue
+                snaps = ws_feed.all_snapshots()
+                live_marks = {
+                    s: float(snaps[s]["mark_price"])
+                    for s in open_pos
+                    if s in snaps and float(snaps[s].get("mark_price") or 0.0) > 0
+                }
+                if live_marks:
+                    evs = fsm_fast.update_positions(live_marks)
+                    if evs:
+                        fsm_fast.save()
+                        print(f"[WS 1s 快通道触发] {evs}", flush=True)
+            except Exception:  # noqa: BLE001
+                pass
