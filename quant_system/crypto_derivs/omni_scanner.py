@@ -269,45 +269,112 @@ def _fetch_llm_crypto_overlay(
         return {}
 
 
+_DEFAULT_SAVE_SENTINEL = Path("__USE_VENUE_SCAN_PATH__")
+
+
 def scan_crypto_omni_matrix(
     *,
+    venue: str | None = None,
     pool_mode: str = "crypto_major",
     use_llm: bool = False,
     limit: int = 12,
-    save_path: Path | None = CRYPTO_OMNI_SCAN_PATH,
+    save_path: Path | None = _DEFAULT_SAVE_SENTINEL,
     runtime_config_path: Path | None = None,
     secrets_path: Path | None = None,
+    adapter: Any = None,
     futures_client: BinanceFuturesClient | None = None,
     options_client: BinanceOptionsAndAlphaClient | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
-    """扫描币安综合衍生品矩阵（crypto_major / tradfi_perps / binance_alpha），可选原子写入快照。"""
+    """基于 PrismCore 统一多所协议扫描衍生品矩阵（Binance / Bybit / OKX 严格隔离，零跨所串台）。"""
+    from quant_system.paths import crypto_scan_path
+    from quant_system.prism_core.exchanges.registry import get_exchange_profile, get_omni_adapter
+
     mode = str(pool_mode or "crypto_major").strip().lower()
     if mode not in VALID_SCAN_POOLS:
         mode = "crypto_major"
     ref_now = now or datetime.now(timezone.utc)
     rt_cfg = load_runtime_config(runtime_config_path)
-    fclient = futures_client or BinanceFuturesClient.from_runtime(secrets_path=secrets_path, timeout=float(rt_cfg.api_timeout_seconds))
-    oclient = options_client or BinanceOptionsAndAlphaClient(timeout=float(rt_cfg.api_timeout_seconds))
+
+    eff_venue = str(venue or (rt_cfg.venue if rt_cfg.venue in {"binance", "bybit", "okx"} else "binance")).strip().lower()
+    if eff_venue not in {"binance", "bybit", "okx"}:
+        eff_venue = "binance"
+
+    target_save: Path | None = (
+        crypto_scan_path(eff_venue, mode) if save_path == _DEFAULT_SAVE_SENTINEL else save_path
+    )
+
+    if adapter is not None:
+        ex_adapter = adapter
+        profile = ex_adapter.profile
+        fclient: Any = ex_adapter
+        oclient: Any = ex_adapter
+    elif futures_client is not None or options_client is not None:
+        profile = get_exchange_profile(eff_venue)
+        fclient = futures_client or BinanceFuturesClient.from_runtime(secrets_path=secrets_path, timeout=float(rt_cfg.api_timeout_seconds))
+        oclient = options_client or BinanceOptionsAndAlphaClient(timeout=float(rt_cfg.api_timeout_seconds))
+    else:
+        ex_adapter = get_omni_adapter(eff_venue, secrets_path=secrets_path, timeout=float(rt_cfg.api_timeout_seconds))
+        profile = ex_adapter.profile
+        fclient = ex_adapter
+        oclient = ex_adapter
 
     if mode == "binance_alpha":
+        if not profile.supports_alpha_pool and options_client is None:
+            out = {
+                "generated_utc": ref_now.astimezone(timezone.utc).isoformat(timespec="seconds"),
+                "pool_mode": mode,
+                "venue": eff_venue,
+                "venue_display_name": profile.display_name,
+                "exchange_profile": profile.to_dict(),
+                "llm_used": False,
+                "zero_lookahead": True,
+                "supported": False,
+                "notice": f"{profile.display_name} 暂不提供链上 Alpha 观察池，请切换至标准永续合约池。",
+                "market_stats": {"alpha_count": 0, "leverage_allowed": False},
+                "rows": [],
+            }
+            if target_save is not None:
+                atomic_write_json(target_save, out)
+            return out
         alpha_rows = oclient.alpha_hot_tokens(limit=max(1, min(25, int(limit))))
         out = {
             "generated_utc": ref_now.astimezone(timezone.utc).isoformat(timespec="seconds"),
             "pool_mode": mode,
-            "venue": "binance",
+            "venue": eff_venue,
+            "venue_display_name": profile.display_name,
+            "exchange_profile": profile.to_dict(),
             "llm_used": False,
             "zero_lookahead": True,
+            "supported": True,
             "market_stats": {"alpha_count": len(alpha_rows), "leverage_allowed": False},
             "rows": alpha_rows,
             "tradfi_available_count": 0,
             "crypto_available_count": 0,
         }
-        if save_path is not None:
-            atomic_write_json(save_path, out)
+        if target_save is not None:
+            atomic_write_json(target_save, out)
         return out
 
-    # 读取交易所全量元数据 + 资金费率 + 24h 行情
+    if mode == "tradfi_perps" and (not profile.supports_tradfi_perps) and futures_client is None:
+        out = {
+            "generated_utc": ref_now.astimezone(timezone.utc).isoformat(timespec="seconds"),
+            "pool_mode": mode,
+            "venue": eff_venue,
+            "venue_display_name": profile.display_name,
+            "exchange_profile": profile.to_dict(),
+            "llm_used": False,
+            "zero_lookahead": True,
+            "supported": False,
+            "notice": f"{profile.display_name} 公开永续 API 当前未开放直连美股永续映射合约；如需交易 209 个美股/商品永续请切换至 Binance。",
+            "market_stats": {"total_active_contracts": 0, "crypto_perps_count": 0, "tradfi_equity_perps_count": 0, "commodity_perps_count": 0},
+            "rows": [],
+        }
+        if target_save is not None:
+            atomic_write_json(target_save, out)
+        return out
+
+    # 读取当前交易所全量元数据 + 资金费率 + 24h 行情
     ex_info = fclient.exchange_info()
     prem_map = fclient.premium_index()
     tik_map = fclient.ticker_24hr()
@@ -315,7 +382,6 @@ def scan_crypto_omni_matrix(
 
     if mode == "tradfi_perps":
         configured = [s.upper() for s in (rt_cfg.tradfi_perp_universe or DEFAULT_TRADFI_PERP_UNIVERSE)]
-        # 从交易所真实列表补充热门 EQUITY / COMMODITY 永续
         dynamic_eq = [
             s
             for s, meta in active_meta.items()
@@ -337,13 +403,14 @@ def scan_crypto_omni_matrix(
             if len(wanted) >= max(4, min(20, int(limit))):
                 break
 
-    # 期权 IV 汇总按需只请求一次 BTCUSDT（作为加密宏观 IV 基准）以及匹配到的期权标的
     opt_cache: dict[str, dict[str, Any]] = {}
-    if any(s in _OPTION_UNDERLYINGS for s in wanted):
+    if profile.supports_options and any(s in _OPTION_UNDERLYINGS for s in wanted):
         for u in ("BTCUSDT", "ETHUSDT", "XAUUSDT"):
             if u in wanted or u == "BTCUSDT":
                 try:
-                    opt_cache[u] = oclient.options_iv_summary(u)
+                    iv_res = oclient.options_iv_summary(u)
+                    if iv_res:
+                        opt_cache[u] = iv_res
                 except Exception:  # noqa: BLE001
                     pass
 
@@ -405,7 +472,10 @@ def scan_crypto_omni_matrix(
     out = {
         "generated_utc": ref_now.astimezone(timezone.utc).isoformat(timespec="seconds"),
         "pool_mode": mode,
-        "venue": rt_cfg.venue or "binance",
+        "venue": eff_venue,
+        "venue_display_name": profile.display_name,
+        "exchange_profile": profile.to_dict(),
+        "supported": True,
         "llm_used": llm_used,
         "zero_lookahead": True,
         "btc_options_iv": opt_cache.get("BTCUSDT"),
@@ -418,6 +488,6 @@ def scan_crypto_omni_matrix(
         },
         "rows": scored_rows,
     }
-    if save_path is not None:
-        atomic_write_json(save_path, out)
+    if target_save is not None:
+        atomic_write_json(target_save, out)
     return out

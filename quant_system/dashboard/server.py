@@ -210,6 +210,14 @@ def _system_info(
     else:
         venue_ready = False
 
+    from quant_system.prism_core.exchanges.registry import get_exchange_profile, list_exchange_profiles
+
+    ex_prof = get_exchange_profile(rt_cfg.venue)
+    sess_info = dict(next_session_info())
+    if rt_cfg.active_domain == "crypto":
+        # 加密域绝不透出美股休市/半日市提醒，避免跨市场穿帮
+        sess_info["upcoming_alerts"] = []
+
     return {
         "brand_name": "PrismQuant",
         "version": "0.9.0-preview",
@@ -227,9 +235,19 @@ def _system_info(
         "venue": rt_cfg.venue,
         "venue_label": v_meta["label"],
         "market_track": rt_cfg.market_track,
+        "active_domain": rt_cfg.active_domain,
+        "exchange_profile": ex_prof.to_dict(),
+        "exchange_profiles": list_exchange_profiles(),
         "workspace_partition": rt_cfg.workspace_partition,
+        "crypto_sub_tab": rt_cfg.crypto_sub_tab,
         "crypto_exec_mode": rt_cfg.crypto_exec_mode,
         "crypto_scan_pool": rt_cfg.crypto_scan_pool,
+        "crypto_risk_profile": rt_cfg.crypto_risk_profile,
+        "crypto_paper_capital_usd": rt_cfg.crypto_paper_capital_usd,
+        "crypto_maker_only_entry": rt_cfg.crypto_maker_only_entry,
+        "crypto_breakeven_r": rt_cfg.crypto_breakeven_r,
+        "crypto_trailing_atr_mult": rt_cfg.crypto_trailing_atr_mult,
+        "crypto_live_max_dd_stop_pct": rt_cfg.crypto_live_max_dd_stop_pct,
         "futures_leverage": rt_cfg.futures_leverage,
         "futures_allow_high_leverage_sandbox": rt_cfg.futures_allow_high_leverage_sandbox,
         "futures_margin_mode": rt_cfg.futures_margin_mode,
@@ -239,7 +257,7 @@ def _system_info(
         "prediction_min_edge_pct": rt_cfg.prediction_min_edge_pct,
         "prediction_kelly_fraction": rt_cfg.prediction_kelly_fraction,
         "venue_ready": venue_ready,
-        "session_info": next_session_info(),
+        "session_info": sess_info,
     }
 
 
@@ -598,17 +616,37 @@ def build_status_payload(
     eff_alpha_state_path = (
         Path(alpha_state_path)
         if alpha_state_path is not None
-        else ((c_root / "alpha_state.json") if is_crypto_default else None)
+        else ((c_root / "alpha_state.json") if (is_crypto_default and status_path is None) else None)
     )
     eff_genome_path = (
         Path(genome_path)
         if genome_path is not None
-        else ((c_root / "evolved_genome.json") if is_crypto_default else None)
+        else ((c_root / "evolved_genome.json") if (is_crypto_default and status_path is None) else None)
     )
 
     journal = Journal(eff_logs_dir)
     status_data = _read_json(eff_status_path)
     paper_ledger = _read_json(eff_paper_ledger_path)
+
+    # 严格域防污过滤：传统金融域 (schwab/ibkr) 绝不向前端透出任何加密交易对 (USDT/USDC/BUSD)
+    if rt_cfg.active_domain == "tradfi" and isinstance(status_data, dict):
+        from quant_system.calendar import is_crypto_symbol
+
+        cleaned_status = deepcopy(status_data)
+        if isinstance(cleaned_status.get("signals"), dict):
+            cleaned_status["signals"] = {
+                k: v for k, v in cleaned_status["signals"].items() if not is_crypto_symbol(str(k))
+            }
+        if isinstance(cleaned_status.get("positions"), dict):
+            cleaned_status["positions"] = {
+                k: v for k, v in cleaned_status["positions"].items() if not is_crypto_symbol(str(k))
+            }
+        llm_blk = cleaned_status.get("llm")
+        if isinstance(llm_blk, dict) and isinstance(llm_blk.get("lights"), dict):
+            llm_blk["lights"] = {
+                k: v for k, v in llm_blk["lights"].items() if not is_crypto_symbol(str(k))
+            }
+        status_data = cleaned_status
 
     raw_cash = 0.0
     if isinstance(status_data, dict) and isinstance(status_data.get("cash"), (int, float)):
@@ -948,18 +986,69 @@ class _Handler(BaseHTTPRequestHandler):
         if path == "/api/crypto/omni":
             try:
                 from quant_system.crypto_derivs.futures_paper_broker import load_futures_paper_ledger
+                from quant_system.paths import (
+                    crypto_alpha_state_path,
+                    crypto_attribution_path,
+                    crypto_futures_paper_path,
+                    crypto_leverage_audit_path,
+                    crypto_scan_path,
+                )
+                from quant_system.prism_core.alpha_x.execution_fsm import (
+                    build_attribution_report,
+                    load_alpha_x_state,
+                )
+                from quant_system.prism_core.exchanges.registry import get_exchange_profile
 
+                qs = parse_qs(urlparse(self.path).query)
                 rt_cfg = load_runtime_config(srv.runtime_config_path)
-                scan_data = _read_json(CRYPTO_OMNI_SCAN_PATH)
-                audit_data = _read_json(LEVERAGE_AUDIT_PATH)
-                f_ledger = load_futures_paper_ledger(initial_capital=rt_cfg.paper_capital_usd)
+                req_venue = str((qs.get("venue") or [""])[0] or rt_cfg.venue or "binance").strip().lower()
+                if req_venue not in {"binance", "bybit", "okx"}:
+                    req_venue = "binance"
+                ex_prof = get_exchange_profile(req_venue)
+                req_pool = str((qs.get("pool") or [""])[0] or rt_cfg.crypto_scan_pool or "crypto_major").strip().lower()
+                if req_pool == "tradfi_perps" and not ex_prof.supports_tradfi_perps:
+                    req_pool = "crypto_major"
+                if req_pool == "binance_alpha" and not ex_prof.supports_alpha_pool:
+                    req_pool = "crypto_major"
+
+                scan_p = crypto_scan_path(req_venue, req_pool)
+                scan_data = _read_json(scan_p)
+                if scan_data is None and req_venue == "binance" and req_pool == "crypto_major":
+                    # 仅对 binance 温和兼容老路径且校验 venue 一致
+                    legacy_scan = _read_json(CRYPTO_OMNI_SCAN_PATH)
+                    if isinstance(legacy_scan, dict) and str(legacy_scan.get("venue") or "").lower() == "binance":
+                        scan_data = legacy_scan
+
+                audit_data = _read_json(crypto_leverage_audit_path(req_venue)) or _read_json(LEVERAGE_AUDIT_PATH)
+                f_ledger = load_futures_paper_ledger(
+                    path=crypto_futures_paper_path(req_venue),
+                    initial_capital=rt_cfg.crypto_paper_capital_usd,
+                )
+                ax_state = load_alpha_x_state(
+                    req_venue,
+                    state_path=crypto_alpha_state_path(req_venue),
+                    initial_capital_usd=rt_cfg.crypto_paper_capital_usd,
+                    risk_profile=rt_cfg.crypto_risk_profile,
+                )
+                ax_attr = _read_json(crypto_attribution_path(req_venue)) or build_attribution_report(ax_state)
+
                 self._send_json({
                     "ok": True,
+                    "venue": req_venue,
+                    "exchange_profile": ex_prof.to_dict(),
                     "config": {
+                        "active_domain": rt_cfg.active_domain,
                         "workspace_partition": rt_cfg.workspace_partition,
-                        "venue": rt_cfg.venue,
+                        "venue": req_venue,
+                        "crypto_sub_tab": rt_cfg.crypto_sub_tab,
                         "crypto_exec_mode": rt_cfg.crypto_exec_mode,
-                        "crypto_scan_pool": rt_cfg.crypto_scan_pool,
+                        "crypto_scan_pool": req_pool,
+                        "crypto_risk_profile": rt_cfg.crypto_risk_profile,
+                        "crypto_paper_capital_usd": rt_cfg.crypto_paper_capital_usd,
+                        "crypto_maker_only_entry": rt_cfg.crypto_maker_only_entry,
+                        "crypto_breakeven_r": rt_cfg.crypto_breakeven_r,
+                        "crypto_trailing_atr_mult": rt_cfg.crypto_trailing_atr_mult,
+                        "crypto_live_max_dd_stop_pct": rt_cfg.crypto_live_max_dd_stop_pct,
                         "futures_leverage": rt_cfg.futures_leverage,
                         "futures_allow_high_leverage_sandbox": rt_cfg.futures_allow_high_leverage_sandbox,
                         "futures_margin_mode": rt_cfg.futures_margin_mode,
@@ -968,10 +1057,30 @@ class _Handler(BaseHTTPRequestHandler):
                     },
                     "scan": scan_data,
                     "futures_ledger": f_ledger,
+                    "alpha_x": ax_state,
+                    "attribution": ax_attr,
                     "leverage_audit": audit_data,
                 }, 200)
             except Exception as err:  # noqa: BLE001
                 self._send_json({"ok": False, "error": sanitize_text(f"读取加密衍生品状态异常：{type(err).__name__}: {err}")}, 500)
+            return
+        if path == "/api/crypto/attribution":
+            try:
+                from quant_system.paths import crypto_alpha_state_path, crypto_attribution_path
+                from quant_system.prism_core.alpha_x.execution_fsm import build_attribution_report, load_alpha_x_state
+
+                rt_cfg = load_runtime_config(srv.runtime_config_path)
+                vid = rt_cfg.venue if rt_cfg.venue in {"binance", "bybit", "okx"} else "binance"
+                st = load_alpha_x_state(
+                    vid,
+                    state_path=crypto_alpha_state_path(vid),
+                    initial_capital_usd=rt_cfg.crypto_paper_capital_usd,
+                    risk_profile=rt_cfg.crypto_risk_profile,
+                )
+                att = _read_json(crypto_attribution_path(vid)) or build_attribution_report(st)
+                self._send_json({"ok": True, "venue": vid, "alpha_x": st, "attribution": att}, 200)
+            except Exception as err:  # noqa: BLE001
+                self._send_json({"ok": False, "error": sanitize_text(f"读取归因诊断异常：{type(err).__name__}: {err}")}, 500)
             return
         if path == "/api/prediction/overview":
             try:
@@ -1017,6 +1126,7 @@ class _Handler(BaseHTTPRequestHandler):
             "/api/lab/overfit",
             "/api/crypto/scan",
             "/api/crypto/paper-step",
+            "/api/crypto/alpha-x/step",
             "/api/crypto/leverage-audit",
             "/api/prediction/scan",
             "/api/prediction/paper-bet",
@@ -1201,10 +1311,14 @@ class _Handler(BaseHTTPRequestHandler):
                 from quant_system.crypto_derivs.omni_scanner import scan_crypto_omni_matrix
 
                 rt_cfg = load_runtime_config(srv.runtime_config_path)
+                vid = str(body.get("venue") or rt_cfg.venue or "binance").strip().lower()
+                if vid not in {"binance", "bybit", "okx"}:
+                    vid = "binance"
                 pool_mode = str(body.get("pool_mode") or rt_cfg.crypto_scan_pool or "crypto_major").strip().lower()
                 use_llm = bool(body.get("use_llm", False))
                 limit = int(body.get("limit") or 12)
                 res = scan_crypto_omni_matrix(
+                    venue=vid,
                     pool_mode=pool_mode,
                     use_llm=use_llm,
                     limit=limit,
@@ -1213,39 +1327,65 @@ class _Handler(BaseHTTPRequestHandler):
                 )
                 self._send_json({"ok": True, "scan": res}, 200)
             except Exception as err:  # noqa: BLE001
-                self._send_json({"ok": False, "error": sanitize_text(f"币安综合衍生品扫描失败：{type(err).__name__}: {err}")}, 500)
+                self._send_json({"ok": False, "error": sanitize_text(f"衍生品扫描失败：{type(err).__name__}: {err}")}, 500)
             return
 
-        if path == "/api/crypto/paper-step":
+        if path in {"/api/crypto/paper-step", "/api/crypto/alpha-x/step"}:
             try:
-                from quant_system.crypto_derivs.futures_paper_broker import FuturesPaperBroker, run_futures_paper_cycle
+                from quant_system.paths import crypto_alpha_state_path, crypto_attribution_path
+                from quant_system.prism_core.alpha_x.crypto_runner import run_alpha_x_cycle
+                from quant_system.prism_core.alpha_x.execution_fsm import ConvexityExecutionFSM, build_attribution_report
 
                 rt_cfg = load_runtime_config(srv.runtime_config_path)
+                vid = str(body.get("venue") or rt_cfg.venue or "binance").strip().lower()
+                if vid not in {"binance", "bybit", "okx"}:
+                    vid = "binance"
                 action = str(body.get("action") or "step").strip().lower()
+                cap = float(body.get("capital_usd") or rt_cfg.crypto_paper_capital_usd)
+                prof = str(body.get("risk_profile") or rt_cfg.crypto_risk_profile)
                 if action == "reset":
-                    broker = FuturesPaperBroker(initial_capital=rt_cfg.paper_capital_usd)
-                    st = broker.reset(initial_capital=rt_cfg.paper_capital_usd)
-                    self._send_json({"ok": True, "ledger": st, "opened": [], "rejected": [], "step_events": []}, 200)
+                    fsm = ConvexityExecutionFSM(
+                        vid,
+                        state_path=crypto_alpha_state_path(vid),
+                        attribution_path=crypto_attribution_path(vid),
+                        initial_capital_usd=cap,
+                        risk_profile=prof,
+                    )
+                    st = fsm.reset(initial_capital_usd=cap, risk_profile=prof)
+                    self._send_json({
+                        "ok": True,
+                        "venue": vid,
+                        "state": st,
+                        "attribution": build_attribution_report(st),
+                        "opened": [],
+                        "step_events": [],
+                    }, 200)
                     return
-                res = run_futures_paper_cycle(
-                    leverage=int(body.get("leverage") or rt_cfg.futures_leverage),
-                    max_risk_per_trade_pct=rt_cfg.futures_max_risk_per_trade_pct,
-                    allow_high_leverage_sandbox=rt_cfg.futures_allow_high_leverage_sandbox,
+                res = run_alpha_x_cycle(
+                    venue_id=vid,
+                    capital_usd=cap,
+                    risk_profile=prof,
+                    leverage_override=int(body.get("leverage") or rt_cfg.futures_leverage),
+                    runtime_config_path=srv.runtime_config_path,
+                    secrets_path=srv.secrets_path,
                 )
                 self._send_json(res, 200)
             except Exception as err:  # noqa: BLE001
-                self._send_json({"ok": False, "error": sanitize_text(f"合约模拟盘撮合失败：{type(err).__name__}: {err}")}, 500)
+                self._send_json({"ok": False, "error": sanitize_text(f"Alpha-X 执行周期失败：{type(err).__name__}: {err}")}, 500)
             return
 
         if path == "/api/crypto/leverage-audit":
             try:
                 from quant_system.experimental.leverage_ruin_audit import run_leverage_ruin_audit
+                from quant_system.paths import crypto_leverage_audit_path
 
+                rt_cfg = load_runtime_config(srv.runtime_config_path)
+                vid = rt_cfg.venue if rt_cfg.venue in {"binance", "bybit", "okx"} else "binance"
                 sym = str(body.get("symbol") or "BTCUSDT").strip().upper()
-                res = run_leverage_ruin_audit(symbol=sym)
+                res = run_leverage_ruin_audit(symbol=sym, save_path=crypto_leverage_audit_path(vid))
                 self._send_json({"ok": True, "audit": res}, 200)
             except Exception as err:  # noqa: BLE001
-                self._send_json({"ok": False, "error": sanitize_text(f"杠杆破产率压力审计失败：{type(err).__name__}: {err}")}, 500)
+                self._send_json({"ok": False, "error": sanitize_text(f"杠杆压力测试失败：{type(err).__name__}: {err}")}, 500)
             return
 
         if path == "/api/prediction/scan":

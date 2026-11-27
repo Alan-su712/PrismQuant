@@ -530,22 +530,23 @@ def _build_crypto_spot_radar(
         ),
     })
 
-    # 若当前渠道为 binance，额外只读探测 USDⓈ-M 合约账户实盘保证金与强平风险（绝不报错阻断现货雷达）
+    # 加密综合交易所（Binance / Bybit / OKX）统一通过 PrismCore 协议只读探测永续合约实盘保证金与强平风险
     futures_summary: dict[str, Any] | None = None
-    if venue_id == "binance":
+    if venue_id in {"binance", "bybit", "okx"}:
         try:
-            from quant_system.crypto_derivs.binance_omni_client import BinanceFuturesClient
+            from quant_system.prism_core.exchanges.registry import get_omni_adapter
 
-            f_cli = BinanceFuturesClient.from_runtime(secrets_path=secrets_path, timeout=8.0)
-            futures_summary = f_cli.account_summary()
+            adapter = get_omni_adapter(venue_id, secrets_path=secrets_path, timeout=8.0)
+            futures_summary = adapter.account_summary()
             if futures_summary.get("status") == "ready":
                 f_pos = futures_summary.get("positions") or []
                 f_bal = float(futures_summary.get("margin_balance_usd") or 0.0)
+                ex_name = adapter.profile.display_name
                 if f_pos or f_bal > 0.01:
                     alerts.append({
                         "level": "yellow" if float(futures_summary.get("margin_ratio_pct") or 0.0) >= 35.0 else "info",
-                        "code": "BINANCE_FUTURES_STATUS",
-                        "title": f"币安 USDⓈ-M 合约账户已接入：净权益 ${f_bal:,.2f}（{len(f_pos)} 个合约持仓）",
+                        "code": f"{venue_id.upper()}_FUTURES_STATUS",
+                        "title": f"{ex_name} 永续合约账户已同步：净权益 ${f_bal:,.2f}（{len(f_pos)} 个活跃仓位）",
                         "detail": (
                             f"维持保证金率 {futures_summary.get('margin_ratio_pct', 0):.2f}%，"
                             f"未实现盈亏 ${float(futures_summary.get('unrealized_pnl_usd') or 0.0):+,.2f}。"
@@ -556,16 +557,16 @@ def _build_crypto_spot_radar(
                             alerts.append({
                                 "level": "red",
                                 "code": "FUTURES_CROSS_MARGIN_WARN",
-                                "title": f"合约全仓风险：{fp['symbol']} 当前为 CROSS 全仓模式",
-                                "detail": "建议切换为逐仓 ISOLATED 模式防止单个合约穿仓牵连全部保证金。",
+                                "title": f"全仓保证金风险：{fp['symbol']} 当前为 CROSS 模式",
+                                "detail": "建议切换为逐仓 ISOLATED 模式以实现单标的保证金隔离。",
                             })
                         buf = fp.get("liq_buffer_pct")
                         if buf is not None and float(buf) < 5.0:
                             alerts.append({
                                 "level": "red",
                                 "code": "FUTURES_LIQ_PROXIMITY",
-                                "title": f"合约强平逼近：{fp['symbol']} 距强平仅 {float(buf):.2f}%",
-                                "detail": f"标记价 {fp.get('mark_price')}，强平价 {fp.get('liquidation_price')}，请立刻追加保证金或止损降仓。",
+                                "title": f"强平安全边际告急：{fp['symbol']} 距强平仅 {float(buf):.2f}%",
+                                "detail": f"标记价 {fp.get('mark_price')}，强平价 {fp.get('liquidation_price')}，请立即补充保证金或减仓。",
                             })
         except Exception:  # noqa: BLE001
             futures_summary = None

@@ -17,6 +17,19 @@ DEFAULT_RUNTIME_CONFIG_PATH = RUNTIME / "user_config.json"
 VALID_WORKSPACE_PARTITIONS: tuple[str, ...] = ("us_equity", "crypto_omni", "prediction")
 VALID_CRYPTO_EXEC_MODES: tuple[str, ...] = ("spot", "usdm_futures", "carry_arb")
 VALID_CRYPTO_SCAN_POOLS: tuple[str, ...] = ("crypto_major", "tradfi_perps", "binance_alpha")
+VALID_CRYPTO_SUB_TABS: tuple[str, ...] = ("derivatives", "tradfi_perps", "prediction")
+VALID_CRYPTO_RISK_PROFILES: tuple[str, ...] = ("standard", "micro_challenge")
+
+MICRO_CHALLENGE_UNIVERSE: tuple[str, ...] = (
+    "SOLUSDT",
+    "ETHUSDT",
+    "SUIUSDT",
+    "XRPUSDT",
+    "DOGEUSDT",
+    "BNBUSDT",
+    "AVAXUSDT",
+    "ADAUSDT",
+)
 
 DEFAULT_CRYPTO_UNIVERSE: tuple[str, ...] = (
     "BTCUSDT",
@@ -669,6 +682,13 @@ class UserRuntimeConfig:
     futures_margin_mode: str = "ISOLATED"
     futures_max_risk_per_trade_pct: float = 1.5
     futures_live_capital_cap_usd: float = 100.0
+    crypto_sub_tab: str = "derivatives"  # "derivatives" | "tradfi_perps" | "prediction"
+    crypto_risk_profile: str = "standard"  # "standard" | "micro_challenge"
+    crypto_paper_capital_usd: float = 55.0
+    crypto_maker_only_entry: bool = True
+    crypto_breakeven_r: float = 1.2
+    crypto_trailing_atr_mult: float = 1.8
+    crypto_live_max_dd_stop_pct: float = 20.0
     prediction_paper_capital_usd: float = 1000.0
     prediction_min_edge_pct: float = 6.0
     prediction_kelly_fraction: float = 0.25
@@ -826,10 +846,29 @@ class UserRuntimeConfig:
         self.futures_leverage = int(round(min(max_lev, max(1, f_lev if f_lev is not None else 3))))
 
         f_risk = finite_float(self.futures_max_risk_per_trade_pct, default=1.5)
-        self.futures_max_risk_per_trade_pct = round(min(3.0, max(0.25, f_risk if f_risk is not None else 1.5)), 2)
+        rprof = str(self.crypto_risk_profile or "standard").strip().lower()
+        self.crypto_risk_profile = rprof if rprof in VALID_CRYPTO_RISK_PROFILES else "standard"
+        risk_cap_pct = 6.0 if self.crypto_risk_profile == "micro_challenge" else 3.0
+        self.futures_max_risk_per_trade_pct = round(min(risk_cap_pct, max(0.25, f_risk if f_risk is not None else 1.5)), 2)
 
         f_cap = finite_float(self.futures_live_capital_cap_usd, default=100.0)
         self.futures_live_capital_cap_usd = round(min(50_000.0, max(20.0, f_cap if f_cap is not None else 100.0)), 2)
+
+        sub_tab = str(self.crypto_sub_tab or "derivatives").strip().lower()
+        self.crypto_sub_tab = sub_tab if sub_tab in VALID_CRYPTO_SUB_TABS else "derivatives"
+
+        cp_cap = finite_float(self.crypto_paper_capital_usd, default=55.0)
+        self.crypto_paper_capital_usd = round(min(1_000_000.0, max(20.0, cp_cap if cp_cap is not None else 55.0)), 2)
+        self.crypto_maker_only_entry = bool(self.crypto_maker_only_entry)
+
+        be_r = finite_float(self.crypto_breakeven_r, default=1.2)
+        self.crypto_breakeven_r = round(min(3.0, max(0.6, be_r if be_r is not None else 1.2)), 2)
+
+        tr_m = finite_float(self.crypto_trailing_atr_mult, default=1.8)
+        self.crypto_trailing_atr_mult = round(min(4.0, max(0.8, tr_m if tr_m is not None else 1.8)), 2)
+
+        dd_s = finite_float(self.crypto_live_max_dd_stop_pct, default=20.0)
+        self.crypto_live_max_dd_stop_pct = round(min(45.0, max(5.0, dd_s if dd_s is not None else 20.0)), 1)
 
         p_cap = finite_float(self.prediction_paper_capital_usd, default=1000.0)
         self.prediction_paper_capital_usd = round(min(100_000.0, max(50.0, p_cap if p_cap is not None else 1000.0)), 2)
@@ -857,6 +896,11 @@ class UserRuntimeConfig:
 
     def venue_preset(self) -> dict[str, Any]:
         return deepcopy(VENUE_PRESETS[self.venue])
+
+    @property
+    def active_domain(self) -> str:
+        """顶级业务域唯一事实来源：加密综合平台返回 'crypto'，传统美股券商返回 'tradfi'。"""
+        return "crypto" if self.venue in {"binance", "bybit", "okx"} else "tradfi"
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -916,6 +960,13 @@ class UserRuntimeConfig:
             "futures_margin_mode": self.futures_margin_mode,
             "futures_max_risk_per_trade_pct": self.futures_max_risk_per_trade_pct,
             "futures_live_capital_cap_usd": self.futures_live_capital_cap_usd,
+            "crypto_sub_tab": self.crypto_sub_tab,
+            "crypto_risk_profile": self.crypto_risk_profile,
+            "crypto_paper_capital_usd": self.crypto_paper_capital_usd,
+            "crypto_maker_only_entry": self.crypto_maker_only_entry,
+            "crypto_breakeven_r": self.crypto_breakeven_r,
+            "crypto_trailing_atr_mult": self.crypto_trailing_atr_mult,
+            "crypto_live_max_dd_stop_pct": self.crypto_live_max_dd_stop_pct,
             "prediction_paper_capital_usd": self.prediction_paper_capital_usd,
             "prediction_min_edge_pct": self.prediction_min_edge_pct,
             "prediction_kelly_fraction": self.prediction_kelly_fraction,
@@ -988,6 +1039,13 @@ class UserRuntimeConfig:
             futures_margin_mode="ISOLATED",
             futures_max_risk_per_trade_pct=raw.get("futures_max_risk_per_trade_pct", 1.5),
             futures_live_capital_cap_usd=raw.get("futures_live_capital_cap_usd", 100.0),
+            crypto_sub_tab=str(raw.get("crypto_sub_tab", "derivatives") or "derivatives"),
+            crypto_risk_profile=str(raw.get("crypto_risk_profile", "standard") or "standard"),
+            crypto_paper_capital_usd=raw.get("crypto_paper_capital_usd", 55.0),
+            crypto_maker_only_entry=bool(raw.get("crypto_maker_only_entry", True)),
+            crypto_breakeven_r=raw.get("crypto_breakeven_r", 1.2),
+            crypto_trailing_atr_mult=raw.get("crypto_trailing_atr_mult", 1.8),
+            crypto_live_max_dd_stop_pct=raw.get("crypto_live_max_dd_stop_pct", 20.0),
             prediction_paper_capital_usd=raw.get("prediction_paper_capital_usd", 1000.0),
             prediction_min_edge_pct=raw.get("prediction_min_edge_pct", 6.0),
             prediction_kelly_fraction=raw.get("prediction_kelly_fraction", 0.25),

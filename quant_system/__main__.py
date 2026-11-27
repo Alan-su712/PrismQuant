@@ -278,6 +278,13 @@ def main(argv: list[str] | None = None) -> int:
     p_evo = sub.add_parser("evolve-report", help="生成模拟盘交易实测复盘与进化归因诊断报告（只读、不改参数）")
     p_evo.add_argument("--json", action="store_true", help="输出原始 JSON（默认输出中文诊断报告）")
 
+    p_cp = sub.add_parser("crypto-paper", help="启动 PrismCore Alpha-X 7×24 加密永续合约独立模拟进化引擎")
+    p_cp.add_argument("--venue", choices=["binance", "bybit", "okx"], default=None, help="目标加密交易所（默认读取当前配置）")
+    p_cp.add_argument("--capital", type=float, default=55.0, help="初始模拟本金 USDT（默认 55.0 ≈ 400 CNY 微账户）")
+    p_cp.add_argument("--profile", choices=["standard", "micro_challenge"], default="micro_challenge", help="风控配置画像")
+    p_cp.add_argument("--interval", type=int, default=30, help="扫描与盯市周期秒数（默认 30 秒）")
+    p_cp.add_argument("--once", action="store_true", help="仅执行一个完整周期后退出")
+
     args = parser.parse_args(argv)
     cmd = args.command
 
@@ -527,6 +534,16 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print(format_evolution_summary(report))
         return 0
+    if cmd == "crypto-paper":
+        from quant_system.prism_core.alpha_x.crypto_runner import run_crypto_paper_daemon
+
+        return run_crypto_paper_daemon(
+            venue_id=args.venue,
+            capital_usd=args.capital,
+            risk_profile=args.profile,
+            interval_seconds=args.interval,
+            once=bool(args.once),
+        )
     return 2
 
 

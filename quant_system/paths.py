@@ -44,3 +44,40 @@ LEVERAGE_AUDIT_PATH = BACKTEST_DIR / "leverage_ruin_audit.json"
 PREDICTION_DIR = RUNTIME / "prediction"
 PREDICTION_SCAN_PATH = PREDICTION_DIR / "prediction_scan.json"
 PREDICTION_PAPER_LEDGER_PATH = PREDICTION_DIR / "prediction_paper_ledger.json"
+
+# PrismCore v2 物理域与交易所级隔离路径路由
+TRADFI_DIR = RUNTIME / "tradfi"
+CRYPTO_ROOT_DIR = RUNTIME / "crypto"
+
+
+def _norm_slug(raw: str, default: str) -> str:
+    clean = "".join(ch for ch in str(raw or "").strip().lower() if ch.isalnum() or ch in {"_", "-"})
+    return clean or default
+
+
+def tradfi_venue_dir(venue: str = "schwab") -> Path:
+    return TRADFI_DIR / _norm_slug(venue, "schwab")
+
+
+def crypto_venue_dir(venue: str = "binance") -> Path:
+    return CRYPTO_ROOT_DIR / _norm_slug(venue, "binance")
+
+
+def crypto_scan_path(venue: str = "binance", pool_mode: str = "crypto_major") -> Path:
+    return crypto_venue_dir(venue) / f"scan_{_norm_slug(pool_mode, 'crypto_major')}.json"
+
+
+def crypto_futures_paper_path(venue: str = "binance") -> Path:
+    return crypto_venue_dir(venue) / "futures_paper_ledger.json"
+
+
+def crypto_alpha_state_path(venue: str = "binance") -> Path:
+    return crypto_venue_dir(venue) / "alpha_x_state.json"
+
+
+def crypto_attribution_path(venue: str = "binance") -> Path:
+    return crypto_venue_dir(venue) / "attribution_report.json"
+
+
+def crypto_leverage_audit_path(venue: str = "binance") -> Path:
+    return crypto_venue_dir(venue) / "leverage_stress_audit.json"
