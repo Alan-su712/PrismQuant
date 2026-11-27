@@ -219,6 +219,11 @@
       color: var(--ink-2);
       letter-spacing: 0.01em;
     }
+    .domain-tag {
+      background: var(--brand-bg);
+      border-color: var(--brand-bd);
+      color: var(--brand);
+    }
     .sync-line {
       margin-top: 2px;
       font-size: 11.5px;
@@ -2412,6 +2417,7 @@
           <div class="brand-title-row">
             <h1>PrismQuant</h1>
             <span class="ver-tag">V0.9.0 Preview</span>
+            <span id="tradfiDomainPill" class="ver-tag domain-tag" data-i18n="part_tradfi_badge" style="display:none;">传统金融</span>
           </div>
           <div class="sync-line">
             <span id="liveDot" class="dot idle"></span>
@@ -2425,7 +2431,6 @@
         <button id="btnPartTradfiPerp" data-subtab="tradfi_perps" data-i18n="part_crypto_tradfi" onclick="switchCryptoSubTab('tradfi_perps', true)">传统资产映射</button>
         <button id="btnPartPred" data-subtab="prediction" data-i18n="part_pred" onclick="switchCryptoSubTab('prediction', true)">预测市场</button>
       </div>
-      <span id="tradfiDomainPill" class="pill pill-info" data-i18n="part_tradfi_badge" style="display:none;font-size:12px;padding:4px 10px;">传统金融 · TradFi</span>
 
       <div class="controls">
         <div class="seg" role="group" aria-label="Language">
@@ -6331,7 +6336,7 @@ const I18N = {
     lbl_exp_rmt: 'RMT 随机矩阵去噪与黎曼 Fisher-Rao 测地突变',
     desc_exp_rmt: 'Marchenko-Pastur 剥离相关矩阵噪声特征值，结合对称正定流形测地距离在波动率飙升前捕捉跨资产相关性崩塌。',
     part_us: '传统金融', part_crypto: '衍生品与现货', part_pred: '预测市场',
-    part_crypto_deriv: '衍生品与现货', part_crypto_tradfi: '传统资产映射', part_tradfi_badge: '传统金融 · TradFi',
+    part_crypto_deriv: '衍生品与现货', part_crypto_tradfi: '传统资产映射', part_tradfi_badge: '传统金融',
     nav_grp_tradfi: '传统金融 (Schwab / IBKR)', nav_grp_crypto: '加密综合平台 (Binance / Bybit / OKX)', nav_crypto_ops: '合约风控与 Alpha-X',
     cops_title: '衍生品风控与 Alpha-X 引擎配置',
     cops_sub: '独立于传统金融证券轨，专为 Binance / Bybit / OKX 永续合约与 Polymarket 预测市场配置的逐仓风控、Maker 挂单与微账户执行参数。',
@@ -6584,7 +6589,7 @@ const I18N = {
     lbl_exp_rmt: 'RMT Eigenvalue Denoising & SPD Fisher-Rao Changepoint',
     desc_exp_rmt: 'Clips Marchenko-Pastur noise eigenvalues and measures affine-invariant Riemannian geodesic shifts before volatility spikes.',
     part_us: 'TradFi', part_crypto: 'Derivatives & Spot', part_pred: 'Prediction Markets',
-    part_crypto_deriv: 'Derivatives & Spot', part_crypto_tradfi: 'TradFi Perps', part_tradfi_badge: 'TradFi · Equities',
+    part_crypto_deriv: 'Derivatives & Spot', part_crypto_tradfi: 'TradFi Perps', part_tradfi_badge: 'TradFi',
     nav_grp_tradfi: 'TradFi (Schwab / IBKR)', nav_grp_crypto: 'Crypto Exchanges (Binance / Bybit / OKX)', nav_crypto_ops: 'Perps Risk & Alpha-X',
     cops_title: 'Derivatives Risk & Alpha-X Configuration',
     cops_sub: 'Physically isolated from TradFi equities; governs isolated leverage, Maker Post-Only execution, trailing stops, and prediction sizing for Binance / Bybit / OKX.',
