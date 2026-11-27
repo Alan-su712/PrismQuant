@@ -53,12 +53,20 @@ def fuse_adversarial_probabilities(
     if p_bear >= 0.78 or calibrated_prob < 0.38:
         verdict = "VETO"
         position_scale = 0.0
+        direction = "SHORT" if p_bear >= 0.58 else "HOLD"
     elif disagreement_entropy >= 0.68 or calibrated_prob < 0.56:
         verdict = "SCALE_HALF"
         position_scale = round(_clamp(0.75 * (1.0 - 0.42 * disagreement_entropy), 0.35, 0.65), 2)
+        if p_bull >= p_bear + 0.08:
+            direction = "CAUTIOUS_LONG"
+        elif p_bear >= p_bull + 0.08:
+            direction = "CAUTIOUS_SHORT"
+        else:
+            direction = "HOLD"
     else:
         verdict = "APPROVE"
         position_scale = round(_clamp(0.72 + 0.45 * (calibrated_prob - 0.50) - 0.15 * disagreement_entropy, 0.65, 1.0), 2)
+        direction = "LONG"
 
     return {
         "bull_prob": round(p_bull, 3),
@@ -67,6 +75,7 @@ def fuse_adversarial_probabilities(
         "shannon_entropy": round(shannon_h, 3),
         "disagreement_entropy": round(disagreement_entropy, 3),
         "verdict": verdict,
+        "direction": direction,
         "position_scale": position_scale,
     }
 
@@ -130,10 +139,33 @@ def _heuristic_debate(symbol: str, context: dict[str, Any], lang: str = "zh-CN")
                 )
             ),
         ]
-        cro_ruling = (
-            f"CRO {fused['verdict']}: Posterior win probability {fused['calibrated_prob'] * 100:.1f}%, "
-            f"disagreement entropy {fused['disagreement_entropy']:.2f} -> recommended size {fused['position_scale']:.2f}x."
-        )
+        dir_code = fused["direction"]
+        pct_scale = int(round(fused["position_scale"] * 100))
+        if dir_code == "LONG":
+            cro_ruling = (
+                f"Direction: LONG (Buy). Bull conviction ({fused['bull_prob'] * 100:.1f}%) clearly outweighs Bear risk ({fused['bear_risk_prob'] * 100:.1f}%), "
+                f"net win prob {fused['calibrated_prob'] * 100:.1f}%. Suggested size: {pct_scale}% ({fused['position_scale']:.2f}x) of standard position with stop-loss."
+            )
+        elif dir_code == "SHORT":
+            cro_ruling = (
+                f"Direction: BEARISH / DO NOT BUY LONG. Bear downside risk ({fused['bear_risk_prob'] * 100:.1f}%) dominates (net long win prob {fused['calibrated_prob'] * 100:.1f}%). "
+                "Cash/equity accounts should stay flat or trim exposure; perpetual futures desks may monitor short setups."
+            )
+        elif dir_code == "CAUTIOUS_LONG":
+            cro_ruling = (
+                f"Direction: CAUTIOUS LONG (Small Probe). Bull ({fused['bull_prob'] * 100:.1f}%) slightly leads Bear ({fused['bear_risk_prob'] * 100:.1f}%), "
+                f"but disagreement is elevated ({fused['disagreement_entropy']:.2f}). Cap size at {pct_scale}% ({fused['position_scale']:.2f}x) until trend confirms."
+            )
+        elif dir_code == "CAUTIOUS_SHORT":
+            cro_ruling = (
+                f"Direction: CAUTIOUS BEARISH (Defensive). Bear risk ({fused['bear_risk_prob'] * 100:.1f}%) slightly outweighs Bull ({fused['bull_prob'] * 100:.1f}%). "
+                f"Avoid chasing longs; existing holders should trim toward {pct_scale}% ({fused['position_scale']:.2f}x) defensive exposure."
+            )
+        else:
+            cro_ruling = (
+                f"Direction: WAIT / NEUTRAL (High Conflict). Bull ({fused['bull_prob'] * 100:.1f}%) and Bear ({fused['bear_risk_prob'] * 100:.1f}%) are deadlocked "
+                f"(disagreement {fused['disagreement_entropy']:.2f}, net long prob {fused['calibrated_prob'] * 100:.1f}%). Do not bet heavy either way; keep at most {pct_scale}% ({fused['position_scale']:.2f}x) defensive size."
+            )
     else:
         bull_points = [
             f"{sym} 20日/60日动量分别为 {ret_20d * 100:+.1f}% / {ret_60d * 100:+.1f}%，多因子综合得分 {composite:+.2f}。",
@@ -155,10 +187,33 @@ def _heuristic_debate(symbol: str, context: dict[str, Any], lang: str = "zh-CN")
                 )
             ),
         ]
-        cro_ruling = (
-            f"首席风控官裁决【{fused['verdict']}】：贝叶斯后验胜率 {fused['calibrated_prob'] * 100:.1f}%，"
-            f"红蓝分歧香农熵 {fused['disagreement_entropy']:.2f}，核准仓位系数 {fused['position_scale']:.2f}x。"
-        )
+        dir_code = fused["direction"]
+        pct_scale = int(round(fused["position_scale"] * 100))
+        if dir_code == "LONG":
+            cro_ruling = (
+                f"建议方向：偏多做多。红方看多信心（{fused['bull_prob'] * 100:.1f}%）明显压过蓝方风险（{fused['bear_risk_prob'] * 100:.1f}%），"
+                f"综合看多胜率 {fused['calibrated_prob'] * 100:.1f}%。可按标准仓位的 {pct_scale}%（{fused['position_scale']:.2f}×）顺势建多并设好止损。"
+            )
+        elif dir_code == "SHORT":
+            cro_ruling = (
+                f"建议方向：偏空 / 严禁做多。蓝方风险警戒度高达 {fused['bear_risk_prob'] * 100:.1f}%（综合看多胜率仅 {fused['calibrated_prob'] * 100:.1f}%），下行压力明显占优。"
+                "美股纯现金账户请保持空仓或减仓避险；合约账户可结合形态关注反弹做空机会。"
+            )
+        elif dir_code == "CAUTIOUS_LONG":
+            cro_ruling = (
+                f"建议方向：谨慎偏多（轻仓试探）。红方（{fused['bull_prob'] * 100:.1f}%）略占上风但红蓝分歧偏高（{fused['disagreement_entropy']:.2f}）。"
+                f"不建议满仓追高，最多以标准仓位的 {pct_scale}%（{fused['position_scale']:.2f}×）轻仓参与，等趋势明朗后再加仓。"
+            )
+        elif dir_code == "CAUTIOUS_SHORT":
+            cro_ruling = (
+                f"建议方向：谨慎偏空（防守减仓）。蓝方风险（{fused['bear_risk_prob'] * 100:.1f}%）略高于红方（{fused['bull_prob'] * 100:.1f}%），"
+                f"短线回调风险偏大。暂不建议新开多单，已有持仓建议降至标准仓位的 {pct_scale}%（{fused['position_scale']:.2f}×）防守。"
+            )
+        else:
+            cro_ruling = (
+                f"建议方向：多空势均力敌 · 建议观望。红方看多（{fused['bull_prob'] * 100:.1f}%）与蓝方看空（{fused['bear_risk_prob'] * 100:.1f}%）旗鼓相当，"
+                f"分歧度 {fused['disagreement_entropy']:.2f}、综合看多胜率 {fused['calibrated_prob'] * 100:.1f}% 未占优势。此时严禁重仓单边押注；若已持仓可压缩至 {pct_scale}%（{fused['position_scale']:.2f}×）轻仓防守。"
+            )
 
     return {
         "symbol": sym,

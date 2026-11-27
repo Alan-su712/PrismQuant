@@ -2195,9 +2195,9 @@
       box-shadow: var(--shadow-card);
     }
     .debate-top-bar { height: 3px; width: 100%; flex-shrink: 0; }
-    .debate-col.bull .debate-top-bar { background: var(--gain); }
-    .debate-col.bear .debate-top-bar { background: var(--loss); }
-    .debate-col.cro  .debate-top-bar { background: var(--brand); }
+    .debate-col.bull .debate-top-bar { background: #e11d48; }
+    .debate-col.bear .debate-top-bar { background: #3b82f6; }
+    .debate-col.cro  .debate-top-bar { background: var(--turbo); }
     .debate-head {
       display: flex;
       align-items: center;
@@ -2209,9 +2209,51 @@
       border-bottom: 1px solid var(--divider);
       background: var(--sub-bg);
     }
-    .debate-col.bull .debate-head { background: var(--gain-bg); color: var(--ink); }
-    .debate-col.bear .debate-head { background: var(--loss-bg); color: var(--ink); }
-    .debate-col.cro  .debate-head { background: var(--brand-bg); color: var(--ink); }
+    .debate-col.bull .debate-head { background: rgba(225, 29, 72, 0.12); color: var(--ink); }
+    .debate-col.bear .debate-head { background: rgba(59, 130, 246, 0.13); color: var(--ink); }
+    .debate-col.cro  .debate-head { background: rgba(139, 92, 246, 0.12); color: var(--ink); }
+    .debate-pill-red {
+      background: rgba(225, 29, 72, 0.16);
+      color: #f43f5e;
+      border: 1px solid rgba(225, 29, 72, 0.35);
+    }
+    .debate-pill-blue {
+      background: rgba(59, 130, 246, 0.16);
+      color: #60a5fa;
+      border: 1px solid rgba(59, 130, 246, 0.35);
+    }
+    [data-theme="light"] .debate-pill-red { color: #be123c; }
+    [data-theme="light"] .debate-pill-blue { color: #1d4ed8; }
+    .debate-dir-banner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 8px 11px;
+      border-radius: var(--r-sm);
+      border: 1px solid var(--border);
+      background: var(--sub-bg);
+      font-size: 12.5px;
+      font-weight: 700;
+    }
+    .debate-dir-banner.dir-long { border-color: rgba(225, 29, 72, 0.40); background: rgba(225, 29, 72, 0.10); color: #f43f5e; }
+    .debate-dir-banner.dir-short { border-color: rgba(59, 130, 246, 0.40); background: rgba(59, 130, 246, 0.11); color: #60a5fa; }
+    .debate-dir-banner.dir-hold { border-color: rgba(245, 158, 11, 0.42); background: rgba(245, 158, 11, 0.10); color: var(--warn); }
+    [data-theme="light"] .debate-dir-banner.dir-long { color: #be123c; }
+    [data-theme="light"] .debate-dir-banner.dir-short { color: #1d4ed8; }
+    .debate-guide-foot {
+      margin-top: 10px;
+      padding: 8px 12px;
+      border-radius: var(--r-sm);
+      background: var(--sub-bg);
+      border: 1px solid var(--border);
+      font-size: 11.5px;
+      line-height: 1.6;
+      color: var(--muted);
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px 14px;
+    }
     .debate-body {
       padding: 12px 14px 14px;
       flex: 1;
@@ -8385,17 +8427,79 @@ function renderLabDebate(db) {
       : (db.engine_mode === 'heuristic_fallback' ? loc('规则回退 ($0)', 'Fallback Engine ($0)') : loc('$0 量化多因子思辨', '$0 Quant Multi-Factor'));
   }
 
-  const verdictCls = db.verdict === 'APPROVE' ? 'pill-gain' : (db.verdict === 'VETO' ? 'pill-loss' : 'pill-warn');
-  const verdictTextMap = {
-    APPROVE: loc('核准建仓', 'APPROVE'),
-    SCALE_HALF: loc('分歧半仓', 'SCALE HALF'),
-    VETO: loc('风控否决', 'VETO'),
-  };
-  const verdictLabel = verdictTextMap[db.verdict] || db.verdict;
   const bullPct = Number(db.bull_prob) * 100;
   const bearPct = Number(db.bear_risk_prob) * 100;
-  const entPct = Math.round(Number(db.disagreement_entropy || 0) * 100);
-  const entColor = entPct >= 68 ? 'var(--loss)' : (entPct >= 45 ? 'var(--warn)' : 'var(--gain)');
+  const calPct = Number(db.calibrated_prob) * 100;
+  const posScale = Number(db.position_scale || 0);
+  const posPct = Math.round(posScale * 100);
+  const entVal = Number(db.disagreement_entropy || 0);
+  const entPct = Math.round(entVal * 100);
+  const entColor = entPct >= 68 ? '#f59e0b' : (entPct >= 45 ? 'var(--turbo)' : '#10b981');
+
+  // 推断明确交易方向（兼容旧缓存与新后端 direction 字段）
+  let dirCode = String(db.direction || '').toUpperCase();
+  if (!dirCode) {
+    if (db.verdict === 'APPROVE') dirCode = 'LONG';
+    else if (db.verdict === 'VETO') dirCode = bearPct >= 58 ? 'SHORT' : 'HOLD';
+    else if (bullPct >= bearPct + 8) dirCode = 'CAUTIOUS_LONG';
+    else if (bearPct >= bullPct + 8) dirCode = 'CAUTIOUS_SHORT';
+    else dirCode = 'HOLD';
+  }
+  const dirMetaMap = {
+    LONG: {
+      cls: 'dir-long',
+      pillCls: 'debate-pill-red',
+      title: loc('方向裁决：建议做多 (BUY / LONG)', 'Direction: BUY / LONG'),
+      badge: loc(`核准做多 · ${posPct}% 仓位`, `BUY · ${posPct}% Size`),
+    },
+    CAUTIOUS_LONG: {
+      cls: 'dir-long',
+      pillCls: 'pill-warn',
+      title: loc('方向裁决：谨慎偏多（轻仓试探）', 'Direction: CAUTIOUS LONG'),
+      badge: loc(`轻仓偏多 · ${posPct}% 仓位`, `PROBE LONG · ${posPct}%`),
+    },
+    HOLD: {
+      cls: 'dir-hold',
+      pillCls: 'pill-warn',
+      title: loc('方向裁决：多空势均力敌 · 建议观望', 'Direction: WAIT / NEUTRAL'),
+      badge: loc(`分歧观望 · 最多 ${posPct}% 防守`, `WAIT · Max ${posPct}%`),
+    },
+    CAUTIOUS_SHORT: {
+      cls: 'dir-short',
+      pillCls: 'debate-pill-blue',
+      title: loc('方向裁决：谨慎偏空（防守减仓）', 'Direction: CAUTIOUS BEARISH'),
+      badge: loc(`偏空防守 · 降至 ${posPct}%`, `DEFENSIVE · ${posPct}%`),
+    },
+    SHORT: {
+      cls: 'dir-short',
+      pillCls: 'debate-pill-blue',
+      title: loc('方向裁决：偏空 / 严禁做多（可观望做空）', 'Direction: BEARISH / NO LONG'),
+      badge: loc('风控否决 · 0% 做多仓位', 'VETO · 0% Long'),
+    },
+  };
+  const dirMeta = dirMetaMap[dirCode] || dirMetaMap.HOLD;
+
+  // 若后端仍是旧格式短句，则在前端自动生成清晰可读的操作解读
+  let rulingText = String(db.cro_ruling || '').trim();
+  if (!rulingText || rulingText.includes('【SCALE_HALF】') || rulingText.includes('【APPROVE】') || rulingText.includes('【VETO】')) {
+    if (dirCode === 'LONG') {
+      rulingText = loc(
+        `红方看多信心（${bullPct.toFixed(1)}%）明显高于蓝方风险（${bearPct.toFixed(1)}%），综合看多胜率 ${calPct.toFixed(1)}%。可顺势做多，建议按标准仓位的 ${posPct}%（${posScale.toFixed(2)}×）分批建仓并设好止损。`,
+        `Bull conviction (${bullPct.toFixed(1)}%) clearly outweighs Bear risk (${bearPct.toFixed(1)}%), net win prob ${calPct.toFixed(1)}%. Consider going LONG at ${posPct}% (${posScale.toFixed(2)}x) standard size with stop-loss.`
+      );
+    } else if (dirCode === 'SHORT') {
+      rulingText = loc(
+        `蓝方下行风险警戒度高达 ${bearPct.toFixed(1)}%（综合看多胜率仅 ${calPct.toFixed(1)}%），空头力量占优。美股纯现金账户请空仓或减仓避险，严禁抄底接飞刀；合约账户可结合形态关注反弹做空机会。`,
+        `Bear risk (${bearPct.toFixed(1)}%) dominates (net long prob ${calPct.toFixed(1)}%). Stay flat or trim in cash equity accounts; perpetuals desks may monitor short entries.`
+      );
+    } else {
+      rulingText = loc(
+        `红方看多（${bullPct.toFixed(1)}%）与蓝方风险（${bearPct.toFixed(1)}%）势均力敌，分歧度达 ${entVal.toFixed(2)}、综合看多胜率 ${calPct.toFixed(1)}% 未占优势。此时不建议重仓追多或盲目做空；若已持仓，建议将仓位压缩至标准仓位的 ${posPct}%（${posScale.toFixed(2)}×）防守，等方向明朗再动手。`,
+        `Bull (${bullPct.toFixed(1)}%) and Bear (${bearPct.toFixed(1)}%) are tightly split (disagreement ${entVal.toFixed(2)}, net long prob ${calPct.toFixed(1)}%). Avoid heavy directional bets; cap existing exposure to ${posPct}% (${posScale.toFixed(2)}x) until trend clears.`
+      );
+    }
+  }
+
   const bullItems = (db.bull_thesis || []).map(x => `<li>${escapeHtml(toLocaleZh(x))}</li>`).join('');
   const bearItems = (db.bear_thesis || []).map(x => `<li>${escapeHtml(toLocaleZh(x))}</li>`).join('');
   const fbNote = db.fallback_reason ? `<div style="font-size:11px;color:var(--warn);margin-top:4px">${escapeHtml(loc('已自动回退至 $0 规则思辨：', 'Auto-fallback to $0 quant engine: ') + db.fallback_reason)}</div>` : '';
@@ -8405,47 +8509,56 @@ function renderLabDebate(db) {
       <div class="debate-col bull">
         <div class="debate-top-bar"></div>
         <div class="debate-head">
-          <span>${loc('红方 · 多头研究员 (Bull)', 'Bull Researcher')}</span>
-          <span class="pill pill-gain">${loc('看多置信度', 'Conviction')} ${bullPct.toFixed(1)}%</span>
+          <span>${loc('红方 · 多头研究员 (看多)', 'Red Team · Bull Researcher')}</span>
+          <span class="pill debate-pill-red">${loc('看多置信度', 'Bull Conviction')} ${bullPct.toFixed(1)}%</span>
         </div>
         <div class="debate-body">
-          <div class="debate-prob-bar"><div class="debate-prob-fill" style="width:${Math.min(100, bullPct).toFixed(1)}%;background:var(--gain)"></div></div>
+          <div class="debate-prob-bar"><div class="debate-prob-fill" style="width:${Math.min(100, bullPct).toFixed(1)}%;background:#e11d48"></div></div>
           <ul class="debate-list">${bullItems}</ul>
         </div>
       </div>
       <div class="debate-col bear">
         <div class="debate-top-bar"></div>
         <div class="debate-head">
-          <span>${loc('蓝方 · 做空审计员 (Bear)', 'Bear Short-Seller')}</span>
-          <span class="pill pill-loss">${loc('风险警戒度', 'Risk')} ${bearPct.toFixed(1)}%</span>
+          <span>${loc('蓝方 · 做空审计员 (看空/排雷)', 'Blue Team · Bear Short-Seller')}</span>
+          <span class="pill debate-pill-blue">${loc('下行风险度', 'Bear Risk')} ${bearPct.toFixed(1)}%</span>
         </div>
         <div class="debate-body">
-          <div class="debate-prob-bar"><div class="debate-prob-fill" style="width:${Math.min(100, bearPct).toFixed(1)}%;background:var(--loss)"></div></div>
+          <div class="debate-prob-bar"><div class="debate-prob-fill" style="width:${Math.min(100, bearPct).toFixed(1)}%;background:#3b82f6"></div></div>
           <ul class="debate-list">${bearItems}</ul>
         </div>
       </div>
       <div class="debate-col cro">
         <div class="debate-top-bar"></div>
         <div class="debate-head">
-          <span>${loc('终审 · 首席风控官 (CRO)', 'Chief Risk Officer')}</span>
-          <span class="pill ${verdictCls}">${escapeHtml(verdictLabel)} · ${Number(db.position_scale).toFixed(2)}×</span>
+          <span>${loc('终审 · 首席风控官 (CRO 仲裁)', 'Chief Risk Officer (Final Ruling)')}</span>
+          <span class="pill ${dirMeta.pillCls}">${escapeHtml(dirMeta.badge)}</span>
         </div>
         <div class="debate-body">
-          <div class="debate-ruling-box">${escapeHtml(toLocaleZh(db.cro_ruling || ''))}</div>
+          <div class="debate-dir-banner ${dirMeta.cls}">
+            <span>${escapeHtml(dirMeta.title)}</span>
+            <span style="font-family:var(--font-num)">${posScale.toFixed(2)}×</span>
+          </div>
+          <div class="debate-ruling-box">${escapeHtml(toLocaleZh(rulingText))}</div>
           <div style="margin-top:auto;padding-top:4px">
             <div style="display:flex;justify-content:space-between;font-size:11.5px;color:var(--muted)">
-              <span>${loc('红蓝分歧香农熵 (Disagreement Entropy)', 'Disagreement Shannon Entropy')}</span>
-              <b style="font-family:var(--font-num);color:var(--ink)">${Number(db.disagreement_entropy).toFixed(3)}</b>
+              <span>${loc('红蓝分歧度（0=一致 · 1=势均力敌）', 'Disagreement (0=Aligned · 1=Split)')}</span>
+              <b style="font-family:var(--font-num);color:var(--ink)">${entVal.toFixed(2)}</b>
             </div>
             <div class="entropy-track"><div class="entropy-fill" style="width:${entPct}%;background:${entColor}"></div></div>
             <div style="display:flex;justify-content:space-between;font-size:11.5px;color:var(--muted);margin-top:8px">
-              <span>${loc('贝叶斯后验胜率', 'Posterior Win Prob')}: <b style="color:var(--ink)">${(Number(db.calibrated_prob) * 100).toFixed(1)}%</b></span>
-              <span>${loc('建议仓位系数', 'Position Scale')}: <b style="color:var(--ink)">${Number(db.position_scale).toFixed(2)}×</b></span>
+              <span>${loc('综合看多胜率', 'Net Long Win Prob')}: <b style="color:var(--ink)">${calPct.toFixed(1)}%</b></span>
+              <span>${loc('核准仓位', 'Approved Size')}: <b style="color:var(--ink)">${posPct}% (${posScale.toFixed(2)}×)</b></span>
             </div>
             ${fbNote}
           </div>
         </div>
       </div>
+    </div>
+    <div class="debate-guide-foot">
+      <span><b style="color:#f43f5e">${loc('红方', 'Red')}</b> = ${loc('找上涨与做多理由', 'Bullish upside thesis')}</span>
+      <span><b style="color:#60a5fa">${loc('蓝方', 'Blue')}</b> = ${loc('专挑下跌风险与暴雷点', 'Bearish downside & tail risks')}</span>
+      <span><b style="color:var(--turbo)">${loc('终审 CRO', 'CRO Ruling')}</b> = ${loc('综合多空胜率与分歧度裁定做多/观望/偏空（胜率 >56% 偏多，<38% 偏空否决，中间或高分歧则轻仓观望；仓位系数 = 标准仓位 × 系数）', 'Fuses Bull & Bear into Long / Wait / Bearish ruling (>56% Long, <38% Veto/Bearish, split = small defensive size; Position Scale = base size × multiplier)')}</span>
     </div>`;
 }
 
