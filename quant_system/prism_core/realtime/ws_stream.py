@@ -353,6 +353,52 @@ class CryptoRealtimeFeed:
             return "wss://ws.okx.com:8443/ws/v5/public", [{"op": "subscribe", "args": args_okx}]
         raise ValueError(f"Unsupported WS venue: {self.venue_id}")
 
+    def _open_tls_socket(self, host: str, port: int, timeout: float = 8.0) -> ssl.SSLSocket:
+        """建立直连或自动穿透 Windows/环境变量 HTTP 代理 (HTTP CONNECT) 的 TLS 套接字。"""
+        proxy_url = ""
+        try:
+            from quant_system.runtime_config import load_runtime_config
+
+            proxy_url = str(load_runtime_config().http_proxy_url or "").strip()
+        except Exception:  # noqa: BLE001
+            proxy_url = ""
+        if not proxy_url:
+            import urllib.request
+
+            proxies = urllib.request.getproxies()
+            proxy_url = str(proxies.get("https") or proxies.get("http") or "").strip()
+
+        raw_sock: socket.socket
+        if proxy_url and proxy_url.lower().startswith(("http://", "https://")):
+            pp = urllib.parse.urlparse(proxy_url)
+            p_host = pp.hostname or "127.0.0.1"
+            p_port = pp.port or 8080
+            raw_sock = socket.create_connection((p_host, p_port), timeout=timeout)
+            connect_req = (
+                f"CONNECT {host}:{port} HTTP/1.1\r\n"
+                f"Host: {host}:{port}\r\n"
+                "Proxy-Connection: Keep-Alive\r\n\r\n"
+            )
+            raw_sock.sendall(connect_req.encode("ascii"))
+            p_resp = b""
+            while b"\r\n\r\n" not in p_resp and len(p_resp) < 4096:
+                ch = raw_sock.recv(1024)
+                if not ch:
+                    raw_sock.close()
+                    raise ConnectionError("Proxy CONNECT EOF")
+                p_resp += ch
+            first_line = p_resp.split(b"\r\n", 1)[0].decode("latin-1", errors="replace")
+            if " 200 " not in first_line and not first_line.endswith(" 200"):
+                raw_sock.close()
+                raise ConnectionError(f"Proxy CONNECT rejected: {first_line}")
+        else:
+            raw_sock = socket.create_connection((host, port), timeout=timeout)
+
+        ctx = ssl.create_default_context()
+        sock = ctx.wrap_socket(raw_sock, server_hostname=host)
+        sock.settimeout(3.0)
+        return sock
+
     def _connect_and_stream_once(self) -> None:
         url, sub_msgs = self._endpoint_and_sub()
         parsed = urllib.parse.urlparse(url)
@@ -362,10 +408,7 @@ class CryptoRealtimeFeed:
         if parsed.query:
             path = f"{path}?{parsed.query}"
 
-        raw_sock = socket.create_connection((host, port), timeout=8.0)
-        ctx = ssl.create_default_context()
-        sock = ctx.wrap_socket(raw_sock, server_hostname=host)
-        sock.settimeout(3.0)
+        sock = self._open_tls_socket(host, port, timeout=8.0)
         try:
             key = base64.b64encode(os.urandom(16)).decode("ascii")
             req = (
