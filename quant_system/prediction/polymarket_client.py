@@ -47,7 +47,7 @@ class PolymarketClient:
         self.clob_url = str(clob_url or DEFAULT_POLYMARKET_CLOB_URL).strip().rstrip("/")
         self._private_key = str(private_key or "").strip()
         self.timeout = max(1.0, float(timeout))
-        self._transport = transport or make_json_transport(venue_label="Polymarket")
+        self._transport = transport or make_json_transport(venue_label="Polymarket", max_bytes=12 * 1024 * 1024)
 
     @classmethod
     def from_runtime(
@@ -77,13 +77,19 @@ class PolymarketClient:
     ) -> list[dict[str, Any]]:
         """只读拉取 Polymarket Gamma 活跃二元事件合约（优先近期结算、多候选人去重、剔除极端死盘）。"""
         ref_now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
-        qs = urllib.parse.urlencode({
+        q_params: dict[str, Any] = {
             "active": "true",
             "closed": "false",
             "order": "volume24hr",
             "ascending": "false",
-            "limit": max(20, min(80, int(limit) * 4)),
-        })
+            "limit": max(15, min(40, int(limit) * 2)),
+        }
+        if max_days_to_expiry is not None:
+            from datetime import timedelta
+
+            q_params["end_date_min"] = ref_now.isoformat().replace("+00:00", "Z")
+            q_params["end_date_max"] = (ref_now + timedelta(days=float(max_days_to_expiry))).isoformat().replace("+00:00", "Z")
+        qs = urllib.parse.urlencode(q_params)
         raw = self._transport("GET", f"{self.gamma_url}/events?{qs}", {}, None, self.timeout)
         events = decode_transport_result(raw, "Polymarket Gamma")
         if not isinstance(events, list):

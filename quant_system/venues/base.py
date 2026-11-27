@@ -170,8 +170,9 @@ def make_json_transport(
     *,
     venue_label: str,
     ssl_context: ssl.SSLContext | None = None,
+    max_bytes: int = MAX_HTTP_RESPONSE_BYTES,
 ) -> TransportFn:
-    """构建标准库 urllib 安全 JSON 传输器（限制 2MB 读取，脱敏异常，零第三方依赖）。"""
+    """构建标准库 urllib 安全 JSON 传输器（默认限制 2MB 读取，脱敏异常，零第三方依赖）。"""
 
     def _transport(
         method: str,
@@ -185,7 +186,7 @@ def make_json_transport(
         req = urllib.request.Request(url, data=body, headers=req_headers, method=method.upper())
         try:
             with urllib.request.urlopen(req, timeout=timeout, context=ssl_context) as resp:
-                raw = resp.read(MAX_HTTP_RESPONSE_BYTES)
+                raw = resp.read(max(1024, int(max_bytes)))
                 if not raw:
                     return {}
                 return json.loads(raw.decode("utf-8"))
