@@ -54,28 +54,26 @@ def _to_utc_datetime(raw, fallback: datetime | None = None) -> datetime:
 
 
 class RateLimiter:
-    """线程安全的令牌桶/滑动窗口限流（默认不超过每秒 2 次请求）。"""
+    """线程安全的平滑令牌桶限流（严格遵守嘉信 120 req/min 持续速率，同时允许短突发 0ms 睡眠）。"""
 
-    def __init__(self, max_per_second: float = 2.0) -> None:
-        self._limit = max(1, int(math.floor(max_per_second)))
-        self._interval = 1.0 / max(0.1, float(max_per_second))
+    def __init__(self, max_per_second: float = 2.0, *, burst: int | None = None) -> None:
+        self._rate = max(0.1, float(max_per_second))
+        self._capacity = float(burst) if burst is not None else max(1.0, min(4.0, self._rate * 2.0))
+        self._tokens = self._capacity
+        self._last_refill = time.monotonic()
         self._lock = threading.Lock()
-        self._recent: deque[float] = deque()
 
     def acquire(self) -> None:
         while True:
             with self._lock:
                 now = time.monotonic()
-                while self._recent and now - self._recent[0] >= 1.0:
-                    self._recent.popleft()
-                wait = 0.0
-                if len(self._recent) >= self._limit:
-                    wait = max(0.01, 1.0 - (now - self._recent[0]))
-                elif self._recent and (now - self._recent[-1]) < self._interval:
-                    wait = max(0.01, self._interval - (now - self._recent[-1]))
-                if wait <= 0.0:
-                    self._recent.append(now)
+                elapsed = max(0.0, now - self._last_refill)
+                self._last_refill = now
+                self._tokens = min(self._capacity, self._tokens + elapsed * self._rate)
+                if self._tokens >= 1.0:
+                    self._tokens -= 1.0
                     return
+                wait = max(0.01, (1.0 - self._tokens) / self._rate)
             time.sleep(wait)
 
 
@@ -278,6 +276,12 @@ class SchwabClient:
         return bars
 
     def single_account_hash(self) -> str:
+        if self._client_factory is None:
+            from quant_system.broker import schwab_oauth
+
+            cached = schwab_oauth.get_cached_account_hash()
+            if cached:
+                return cached
         resp = self._call_client("读取账户列表", "get_account_numbers", idempotent=True)
         rows = self._json(resp, "读取账户列表")
         if not isinstance(rows, list) or len(rows) != 1:
@@ -286,6 +290,10 @@ class SchwabClient:
         account_hash = str(rows[0].get("hashValue") or "").strip()
         if not account_hash:
             raise BrokerError("rejected", "嘉信账户哈希为空")
+        if self._client_factory is None:
+            from quant_system.broker import schwab_oauth
+
+            schwab_oauth.set_cached_account_hash(account_hash)
         return account_hash
 
     def account_snapshot(self, account_hash: str | None = None) -> tuple[str, float, dict[str, Position]]:

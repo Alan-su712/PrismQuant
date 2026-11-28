@@ -113,11 +113,29 @@ class SchwabVenue:
                 "latency_ms": 0.0,
                 "message": "嘉信 OAuth 尚未完成授权，请先配置 App Key 并完成登录",
             }
+        was_warm = self._has_custom_client or schwab_oauth.is_client_warm()
         t0 = time.perf_counter()
         try:
             q = self.quotes(["SPY"])
             latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
             ok = "SPY" in q and q["SPY"].mid > 0
+            if ok and not was_warm:
+                # 首次冷建连后顺带测一次热长连接 RTT，真实展示稳态执行延迟
+                t_warm = time.perf_counter()
+                q2 = self.quotes(["SPY"])
+                if "SPY" in q2 and q2["SPY"].mid > 0:
+                    warm_ms = round((time.perf_counter() - t_warm) * 1000.0, 2)
+                    return {
+                        "ok": True,
+                        "venue": self.venue_id,
+                        "market_track": self.market_track,
+                        "public_quotes_ok": True,
+                        "auth_configured": True,
+                        "auth_ok": True,
+                        "latency_ms": warm_ms,
+                        "total_latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                        "message": f"嘉信行情与授权正常 · 长连接热延迟 {warm_ms:.0f}ms（首次预热 {latency_ms:.0f}ms）",
+                    }
             return {
                 "ok": ok,
                 "venue": self.venue_id,
@@ -126,7 +144,11 @@ class SchwabVenue:
                 "auth_configured": True,
                 "auth_ok": ok,
                 "latency_ms": latency_ms,
-                "message": f"嘉信行情与授权正常 ({latency_ms:.0f}ms)" if ok else "嘉信返回空的 SPY 报价",
+                "message": (
+                    f"嘉信行情与授权正常 · 长连接热延迟 {latency_ms:.0f}ms"
+                    if ok
+                    else "嘉信返回空的 SPY 报价"
+                ),
             }
         except BrokerError as err:
             latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)

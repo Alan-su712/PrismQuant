@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import ssl
+import threading
 import time
 import urllib.parse
 from datetime import datetime, timedelta, timezone
@@ -26,6 +27,18 @@ from quant_system.venues.base import (
 
 DEFAULT_IBKR_GATEWAY_URL = "https://127.0.0.1:5000/v1/api"
 _PRICE_PREFIX_RE = re.compile(r"^[^0-9+-]+")
+_IBKR_CACHE_LOCK = threading.Lock()
+_SHARED_CONID_CACHE: dict[str, dict[str, int]] = {}
+_SHARED_ACCOUNT_CACHE: dict[str, str] = {}
+
+
+def clear_ibkr_process_caches() -> None:
+    """清空 IBKR 进程级 conid 与账户 ID 缓存（供测试或网关切换调用）。"""
+    with _IBKR_CACHE_LOCK:
+        _SHARED_CONID_CACHE.clear()
+        _SHARED_ACCOUNT_CACHE.clear()
+
+
 _IBKR_TERMINAL_STATUSES = {
     "FILLED",
     "CANCELLED",
@@ -92,8 +105,18 @@ class IBKRClient:
         self.verify_ssl = bool(verify_ssl)
         self.timeout = max(1.0, float(timeout))
         self._clock = clock or (lambda: datetime.now(timezone.utc))
+        self._use_shared_cache = transport is None
         self._conid_cache: dict[str, int] = {}
         self._conid_to_symbol: dict[int, str] = {}
+        if self._use_shared_cache:
+            with _IBKR_CACHE_LOCK:
+                shared = _SHARED_CONID_CACHE.get(self.gateway_url)
+                if shared:
+                    self._conid_cache.update(shared)
+                    for sym, cid in shared.items():
+                        self._conid_to_symbol[cid] = sym
+                if not self.account_id and self.gateway_url in _SHARED_ACCOUNT_CACHE:
+                    self.account_id = _SHARED_ACCOUNT_CACHE[self.gateway_url]
 
         if transport is not None:
             self._transport = transport
@@ -165,6 +188,10 @@ class IBKRClient:
                 if chosen_conid is not None and chosen_conid > 0:
                     self._conid_cache[sym] = chosen_conid
                     self._conid_to_symbol[chosen_conid] = sym
+            if self._use_shared_cache and self._conid_cache:
+                with _IBKR_CACHE_LOCK:
+                    bucket = _SHARED_CONID_CACHE.setdefault(self.gateway_url, {})
+                    bucket.update(self._conid_cache)
         return {sym: self._conid_cache[sym] for sym in wanted if sym in self._conid_cache}
 
     def resolve_conid(self, symbol: str) -> int:
@@ -301,12 +328,18 @@ class IBKRClient:
             selected = str(resp.get("selectedAccount") or "").strip()
             if selected:
                 self.account_id = selected
+                if self._use_shared_cache:
+                    with _IBKR_CACHE_LOCK:
+                        _SHARED_ACCOUNT_CACHE[self.gateway_url] = selected
                 return selected
             acct_list = resp.get("accounts") or []
             if isinstance(acct_list, list) and len(acct_list) == 1:
                 acct = acct_list[0].get("id") if isinstance(acct_list[0], dict) else acct_list[0]
                 self.account_id = str(acct or "").strip()
                 if self.account_id:
+                    if self._use_shared_cache:
+                        with _IBKR_CACHE_LOCK:
+                            _SHARED_ACCOUNT_CACHE[self.gateway_url] = self.account_id
                     return self.account_id
         if isinstance(resp, list):
             if len(resp) != 1:
@@ -319,6 +352,9 @@ class IBKRClient:
             )
             self.account_id = str(acct or "").strip()
             if self.account_id:
+                if self._use_shared_cache:
+                    with _IBKR_CACHE_LOCK:
+                        _SHARED_ACCOUNT_CACHE[self.gateway_url] = self.account_id
                 return self.account_id
         raise BrokerError("rejected", "IBKR 无法获取有效账户 ID")
 
