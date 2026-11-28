@@ -166,13 +166,45 @@ def decode_transport_result(raw: Any, venue_label: str) -> Any:
     return raw
 
 
+def _resolve_live_proxies() -> dict[str, str]:
+    """实时读取最新代理配置（优先运行期 http_proxy_url，否则动态读取 Windows/系统代理，避免 urllib 全局缓存失效）。"""
+    try:
+        from quant_system.runtime_config import load_runtime_config
+
+        custom = str(load_runtime_config().http_proxy_url or "").strip()
+        if custom:
+            return {"http": custom, "https": custom}
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        raw = urllib.request.getproxies()
+        if isinstance(raw, dict):
+            return {k: str(v) for k, v in raw.items() if k in {"http", "https", "no"} and v}
+    except Exception:  # noqa: BLE001
+        pass
+    return {}
+
+
 def make_json_transport(
     *,
     venue_label: str,
     ssl_context: ssl.SSLContext | None = None,
     max_bytes: int = MAX_HTTP_RESPONSE_BYTES,
+    retries: int = 2,
 ) -> TransportFn:
-    """构建标准库 urllib 安全 JSON 传输器（默认限制 2MB 读取，脱敏异常，零第三方依赖）。"""
+    """构建标准库 urllib 安全 JSON 传输器（实时刷新系统代理、断连短退避重试、防 OOM 截断、脱敏异常）。"""
+    import time as _time
+
+    def _open_once(req: urllib.request.Request, timeout: float, proxies: dict[str, str] | None) -> Any:
+        handlers: list[Any] = [urllib.request.ProxyHandler(proxies if proxies is not None else _resolve_live_proxies())]
+        if ssl_context is not None:
+            handlers.append(urllib.request.HTTPSHandler(context=ssl_context))
+        opener = urllib.request.build_opener(*handlers)
+        with opener.open(req, timeout=timeout) as resp:
+            raw = resp.read(max(1024, int(max_bytes)))
+            if not raw:
+                return {}
+            return json.loads(raw.decode("utf-8"))
 
     def _transport(
         method: str,
@@ -184,33 +216,51 @@ def make_json_transport(
         req_headers = {"User-Agent": "PrismQuant/2.0", "Accept": "application/json"}
         req_headers.update(headers)
         req = urllib.request.Request(url, data=body, headers=req_headers, method=method.upper())
-        try:
-            with urllib.request.urlopen(req, timeout=timeout, context=ssl_context) as resp:
-                raw = resp.read(max(1024, int(max_bytes)))
-                if not raw:
-                    return {}
-                return json.loads(raw.decode("utf-8"))
-        except urllib.error.HTTPError as err:
-            snippet = ""
+        max_attempts = max(1, int(retries) + 1)
+        last_err: BrokerError | None = None
+
+        for attempt in range(max_attempts):
             try:
-                err_bytes = err.read(1024)
-                snippet = err_bytes.decode("utf-8", errors="replace").strip()[:160]
-            except Exception:  # noqa: BLE001
+                # 每次动态读取系统代理，彻底根治代理软件重启/换端口后进程永久超时
+                proxies = _resolve_live_proxies()
+                return _open_once(req, timeout, proxies)
+            except urllib.error.HTTPError as err:
                 snippet = ""
-            if err.code in {401, 403}:
-                cat = "auth"
-            elif err.code == 429:
-                cat = "rate_limit"
-            else:
-                cat = "rejected"
-            detail = f" ({snippet})" if snippet else ""
-            raise BrokerError(cat, f"{venue_label} HTTP {err.code}{detail}") from None
-        except urllib.error.URLError as err:
-            raise BrokerError("network", f"{venue_label} 网络连接失败：{err.reason}") from None
-        except (TimeoutError, OSError) as err:
-            raise BrokerError("network", f"{venue_label} 请求超时或网络中断：{type(err).__name__}") from None
-        except json.JSONDecodeError:
-            raise BrokerError("other", f"{venue_label} 响应 JSON 解析失败") from None
+                try:
+                    err_bytes = err.read(1024)
+                    snippet = err_bytes.decode("utf-8", errors="replace").strip()[:160]
+                except Exception:  # noqa: BLE001
+                    snippet = ""
+                if err.code in {401, 403}:
+                    cat = "auth"
+                elif err.code == 429:
+                    cat = "rate_limit"
+                else:
+                    cat = "rejected"
+                detail = f" ({snippet})" if snippet else ""
+                last_err = BrokerError(cat, f"{venue_label} HTTP {err.code}{detail}")
+                if err.code in {429, 502, 503, 504} and attempt + 1 < max_attempts:
+                    _time.sleep(0.4 * (attempt + 1))
+                    continue
+                raise last_err from None
+            except urllib.error.URLError as err:
+                last_err = BrokerError("network", f"{venue_label} 网络连接失败：{err.reason}")
+                if attempt + 1 < max_attempts:
+                    _time.sleep(0.35 * (attempt + 1))
+                    continue
+                raise last_err from None
+            except (TimeoutError, OSError) as err:
+                last_err = BrokerError("network", f"{venue_label} 请求超时或网络中断：{type(err).__name__}")
+                if attempt + 1 < max_attempts:
+                    _time.sleep(0.35 * (attempt + 1))
+                    continue
+                raise last_err from None
+            except json.JSONDecodeError:
+                raise BrokerError("other", f"{venue_label} 响应 JSON 解析失败") from None
+
+        if last_err is not None:
+            raise last_err
+        raise BrokerError("network", f"{venue_label} 请求失败")
 
     return _transport
 

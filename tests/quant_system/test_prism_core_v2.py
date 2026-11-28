@@ -539,3 +539,25 @@ def test_paper_runner_hot_reload_on_venue_change_never_in_live() -> None:
         is False
     )
 
+
+def test_binance_spot_auto_failover_to_backup_host_on_timeout() -> None:
+    """主节点 api.binance.com 网络超时时，BinanceSpotClient 自动无缝切换至官方备用节点并记住健康节点。"""
+    from quant_system.broker.base import BrokerError
+    from quant_system.venues.binance_client import BinanceSpotClient
+
+    visited: list[str] = []
+
+    def flaky_transport(method: str, url: str, headers: dict, body: bytes | None, timeout: float) -> Any:
+        visited.append(url)
+        if url.startswith("https://api.binance.com"):
+            raise BrokerError("network", "Binance Spot 网络连接失败：timed out")
+        return {"symbol": "BTCUSDT", "bidPrice": "60000.0", "askPrice": "60001.0"}
+
+    client = BinanceSpotClient(transport=flaky_transport)
+    quotes = client.quotes(["BTCUSDT"])
+    assert "BTCUSDT" in quotes
+    assert quotes["BTCUSDT"].bid == 60000.0
+    assert client.base_url == "https://api-gcp.binance.com"
+    assert len(visited) == 2
+
+

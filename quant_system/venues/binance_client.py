@@ -27,6 +27,14 @@ from quant_system.venues.base import (
 )
 
 DEFAULT_BINANCE_BASE_URL = "https://api.binance.com"
+BINANCE_SPOT_FALLBACK_BASES: tuple[str, ...] = (
+    "https://api.binance.com",
+    "https://api-gcp.binance.com",
+    "https://api1.binance.com",
+    "https://api2.binance.com",
+    "https://api3.binance.com",
+    "https://api4.binance.com",
+)
 _CASH_ASSETS = {"USDT", "USD"}
 _FORBIDDEN_SUBSTRINGS = ("/fapi", "/dapi", "fapi.", "dapi.", "futures", "/sapi/v1/margin")
 
@@ -101,19 +109,42 @@ class BinanceSpotClient:
                 cat = "auth" if code in {-2014, -2015, -1022} else "rejected"
                 raise BrokerError(cat, f"Binance 错误 ({code}): {payload.get('msg')}")
 
+    def _candidate_bases(self) -> list[str]:
+        if self.base_url not in BINANCE_SPOT_FALLBACK_BASES:
+            return [self.base_url]
+        ordered = [self.base_url]
+        for cand in BINANCE_SPOT_FALLBACK_BASES:
+            if cand not in ordered:
+                ordered.append(cand)
+        return ordered
+
     def _public_request(self, path: str, params: list[tuple[str, Any]] | dict[str, Any] | None = None) -> Any:
         _assert_spot_only_url(path)
         rel = path if path.startswith("/") else f"/{path}"
-        url = f"{self.base_url}{rel}"
+        qs = ""
         if params:
             items = list(params.items()) if isinstance(params, dict) else list(params)
             filtered = [(k, v) for k, v in items if v is not None and v != ""]
             if filtered:
-                url = f"{url}?{urllib.parse.urlencode(filtered)}"
-        raw = self._transport("GET", url, {}, None, self.timeout)
-        payload = decode_transport_result(raw, "Binance Spot")
-        self._check_error_payload(payload)
-        return payload
+                qs = f"?{urllib.parse.urlencode(filtered)}"
+
+        last_err: BrokerError | None = None
+        for base in self._candidate_bases():
+            url = f"{base}{rel}{qs}"
+            try:
+                raw = self._transport("GET", url, {}, None, self.timeout)
+                payload = decode_transport_result(raw, "Binance Spot")
+                self._check_error_payload(payload)
+                if base != self.base_url:
+                    self.base_url = base
+                return payload
+            except BrokerError as err:
+                last_err = err
+                if err.category == "network":
+                    continue
+                raise
+        assert last_err is not None
+        raise last_err
 
     def _signed_request(
         self,
@@ -134,13 +165,27 @@ class BinanceSpotClient:
         items.append(("timestamp", ts_ms))
         query_str = urllib.parse.urlencode(items)
         signature = binance_hmac_sha256(query_str, self._api_secret)
-        url = f"{self.base_url}{rel}?{query_str}&signature={signature}"
         headers = {"X-MBX-APIKEY": self._api_key}
         body = b"" if method.upper() in {"POST", "DELETE", "PUT"} else None
-        raw = self._transport(method.upper(), url, headers, body, self.timeout)
-        payload = decode_transport_result(raw, "Binance Spot")
-        self._check_error_payload(payload)
-        return payload
+        # 仅只读 GET 支持多节点自动容灾重试，POST/DELETE 绝不自动重放以防重复下单
+        bases = self._candidate_bases() if method.upper() == "GET" else [self.base_url]
+        last_err: BrokerError | None = None
+        for base in bases:
+            url = f"{base}{rel}?{query_str}&signature={signature}"
+            try:
+                raw = self._transport(method.upper(), url, headers, body, self.timeout)
+                payload = decode_transport_result(raw, "Binance Spot")
+                self._check_error_payload(payload)
+                if base != self.base_url:
+                    self.base_url = base
+                return payload
+            except BrokerError as err:
+                last_err = err
+                if err.category == "network" and method.upper() == "GET":
+                    continue
+                raise
+        assert last_err is not None
+        raise last_err
 
     def quotes(self, symbols: Sequence[str]) -> dict[str, Quote]:
         wanted = [to_venue_symbol(s, self.venue_id) for s in symbols if str(s).strip()]
