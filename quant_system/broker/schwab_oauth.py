@@ -150,6 +150,8 @@ def _build_schwab_low_latency_transport(proxy_url: str | None, *, allow_edge_dir
         def __init__(self) -> None:
             self.keepalive_expiry = _SCHWAB_KEEPALIVE_EXPIRY
             self.allow_edge_direct = bool(allow_edge_direct)
+            self.edge_hits = 0
+            self.fallback_hits = 0
             self._edge_transport = httpx.HTTPTransport(limits=limits)
             self._fallback_transport = httpx.HTTPTransport(
                 proxy=proxy_url if proxy_url else None,
@@ -180,6 +182,7 @@ def _build_schwab_low_latency_transport(proxy_url: str | None, *, allow_edge_dir
                     extensions=exts,
                 )
                 try:
+                    self.edge_hits += 1
                     return self._edge_transport.handle_request(edge_req)
                 except httpx.TransportError as err:
                     # 边缘 IP 失效时立即清缓存；仅对幂等请求或建连前 ConnectError 安全回退默认链路，绝不重放已发出的下单
@@ -188,8 +191,10 @@ def _build_schwab_low_latency_transport(proxy_url: str | None, *, allow_edge_dir
                             _FASTEST_EDGE_IP = None
                     is_idempotent = request.method.upper() in {"GET", "HEAD", "OPTIONS"}
                     if is_idempotent or isinstance(err, (httpx.ConnectError, httpx.ConnectTimeout)):
+                        self.fallback_hits += 1
                         return self._fallback_transport.handle_request(request)
                     raise
+            self.fallback_hits += 1
             return self._fallback_transport.handle_request(request)
 
         def close(self) -> None:
@@ -203,7 +208,7 @@ def _build_schwab_low_latency_transport(proxy_url: str | None, *, allow_edge_dir
 
 
 def _install_low_latency_transport(schwab_client: object, proxy_map: dict[str, str]) -> None:
-    """升级 schwab-py 默认 5 秒即断的 httpx 连接池至 90s Keep-Alive + 就近边缘路由。"""
+    """升级 schwab-py 默认 5 秒即断的 httpx 连接池至 90s Keep-Alive + 就近边缘路由（同步清掉 _mounts 里的旧代理传输器）。"""
     try:
         import httpx
     except ImportError:
@@ -217,7 +222,16 @@ def _install_low_latency_transport(schwab_client: object, proxy_map: dict[str, s
     proxy_url = str(proxy_map.get("https") or proxy_map.get("http") or "").strip() or None
     allow_edge = not _has_explicit_user_proxy()
     new_tr = _build_schwab_low_latency_transport(proxy_url, allow_edge_direct=allow_edge)
+    old_mounts = getattr(session, "_mounts", None)
     session._transport = new_tr
+    if isinstance(old_mounts, dict):
+        session._mounts = {}
+        for m_tr in old_mounts.values():
+            if m_tr is not None and hasattr(m_tr, "close"):
+                try:
+                    m_tr.close()
+                except Exception:  # noqa: BLE001
+                    pass
     try:
         old_tr.close()
     except Exception:  # noqa: BLE001

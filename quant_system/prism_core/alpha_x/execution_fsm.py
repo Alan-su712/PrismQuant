@@ -23,8 +23,8 @@ TAKER_FEE_RATE = 0.0005  # 0.05% 市价吃单/止损触发费率
 def _default_alpha_state(
     venue_id: str,
     *,
-    initial_capital_usd: float = 55.0,
-    risk_profile: str = "micro_challenge",
+    initial_capital_usd: float = 10_000.0,
+    risk_profile: str = "standard",
     now_iso: str = "",
 ) -> dict[str, Any]:
     cap = round(max(20.0, float(initial_capital_usd)), 2)
@@ -57,8 +57,8 @@ def load_alpha_x_state(
     venue_id: str = "binance",
     *,
     state_path: Path | None = None,
-    initial_capital_usd: float = 55.0,
-    risk_profile: str = "micro_challenge",
+    initial_capital_usd: float = 10_000.0,
+    risk_profile: str = "standard",
 ) -> dict[str, Any]:
     p = Path(state_path or crypto_alpha_state_path(venue_id))
     if p.is_file():
@@ -75,7 +75,7 @@ def build_attribution_report(state: dict[str, Any]) -> dict[str, Any]:
     """根据已平仓成交构建 MFE/MAE、分体制胜率与费率占比归因诊断（供 3 天模拟期调优）。"""
     closed = list(state.get("closed_trades") or [])
     n = len(closed)
-    init_cap = max(1.0, float(state.get("initial_capital_usd") or 55.0))
+    init_cap = max(1.0, float(state.get("initial_capital_usd") or 10_000.0))
     cur_eq = float(state.get("equity_usd") or init_cap)
     ret_pct = (cur_eq - init_cap) / init_cap * 100.0
     fees = float(state.get("fees_paid_usd") or 0.0)
@@ -149,8 +149,8 @@ class ConvexityExecutionFSM:
         *,
         state_path: Path | None = None,
         attribution_path: Path | None = None,
-        initial_capital_usd: float = 55.0,
-        risk_profile: str = "micro_challenge",
+        initial_capital_usd: float = 10_000.0,
+        risk_profile: str = "standard",
         breakeven_r: float = 1.2,
         trailing_atr_mult: float = 1.8,
         maker_only_entry: bool = True,
@@ -174,8 +174,8 @@ class ConvexityExecutionFSM:
     def reset(
         self,
         *,
-        initial_capital_usd: float = 55.0,
-        risk_profile: str = "micro_challenge",
+        initial_capital_usd: float = 10_000.0,
+        risk_profile: str = "standard",
         now: datetime | None = None,
     ) -> dict[str, Any]:
         ts = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat(timespec="seconds")

@@ -220,8 +220,8 @@ def run_alpha_x_cycle(
 def run_crypto_paper_daemon(
     *,
     venue_id: str | None = None,
-    capital_usd: float = 55.0,
-    risk_profile: str = "micro_challenge",
+    capital_usd: float | None = None,
+    risk_profile: str | None = None,
     interval_seconds: int = 30,
     once: bool = False,
 ) -> int:
@@ -229,13 +229,15 @@ def run_crypto_paper_daemon(
     from quant_system.engine.runner import _acquire_single_instance_lock, _release_single_instance_lock
 
     pinned_venue = str(venue_id).strip().lower() if venue_id else None
+    pinned_capital = float(capital_usd) if capital_usd is not None else None
+    pinned_profile = str(risk_profile).strip().lower() if risk_profile else None
     while True:
         rt_cfg = load_runtime_config()
         vid = pinned_venue or str(rt_cfg.venue if rt_cfg.active_domain == "crypto" else "binance").strip().lower()
         if vid not in {"binance", "bybit", "okx"}:
             vid = "binance"
-        eff_cap = float(rt_cfg.crypto_paper_capital_usd or capital_usd) if pinned_venue is None else float(capital_usd)
-        eff_prof = str(rt_cfg.crypto_risk_profile or risk_profile) if pinned_venue is None else str(risk_profile)
+        eff_cap = pinned_capital if pinned_capital is not None else float(rt_cfg.crypto_paper_capital_usd or 10_000.0)
+        eff_prof = pinned_profile if pinned_profile is not None else str(rt_cfg.crypto_risk_profile or "standard")
 
         lock_fh = None
         if not once:
