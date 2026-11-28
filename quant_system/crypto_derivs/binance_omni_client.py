@@ -64,6 +64,7 @@ class BinanceFuturesClient:
         self.timeout = max(1.0, float(timeout))
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._transport = transport or make_json_transport(venue_label="Binance USD-M Futures")
+        self._meta_cache: dict[str, dict[str, Any]] = {}
 
     @classmethod
     def from_runtime(
@@ -166,6 +167,7 @@ class BinanceFuturesClient:
                 "maint_margin_pct": _safe_float(row.get("maintMarginPercent"), 2.5),
             }
             by_type.setdefault(utype, []).append(sym)
+        self._meta_cache = dict(symbols_meta)
         return {
             "total_active": len(symbols_meta),
             "counts_by_type": {k: len(v) for k, v in sorted(by_type.items())},
@@ -486,18 +488,32 @@ class BinanceFuturesClient:
         limit_price: float | None = None,
         order_type: str = "MARKET",
         take_profit_price: float | None = None,
+        post_only: bool = False,
     ) -> dict[str, Any]:
         """先锁逐仓与杠杆 -> 下主开仓单 -> 强制挂载币安服务端 STOP_MARKET 硬止损（失败则立即市价回滚平仓）。"""
+        from quant_system.prism_core.exchanges.base import format_step_value
+
         sym = _norm_fapi_symbol(symbol)
-        s_upper = str(side or "").strip().upper()
+        raw_side = str(side or "").strip().upper()
+        s_upper = {"LONG": "BUY", "BUY": "BUY", "SHORT": "SELL", "SELL": "SELL"}.get(raw_side, raw_side)
         if s_upper not in {"BUY", "SELL"}:
             raise BrokerError("rejected", f"非法合约方向: {side}")
         if float(quantity) <= 0.0 or float(stop_price) <= 0.0:
             raise BrokerError("rejected", "开仓数量与服务端硬止损价必须严格 > 0")
 
         self.ensure_isolated_and_leverage(sym, leverage)
-        qty_str = _fmt_decimal(quantity, 4)
-        stop_str = _fmt_decimal(stop_price, 6)
+        meta = self._meta_cache.get(sym)
+        if meta:
+            step_sz = float(meta.get("step_size") or 0.001)
+            tick_sz = float(meta.get("tick_size") or 0.0001)
+            qty_str = format_step_value(quantity, step_sz, rounding="down")
+            stop_str = format_step_value(stop_price, tick_sz, rounding="nearest")
+        else:
+            tick_sz = 0.0
+            qty_str = _fmt_decimal(quantity, 4)
+            stop_str = _fmt_decimal(stop_price, 6)
+        if to_float(qty_str, 0.0) <= 0.0:
+            raise BrokerError("rejected", f"{sym} 规整后下单数量为 0（低于最小合约步进 stepSize）")
 
         entry_params: dict[str, Any] = {
             "symbol": sym,
@@ -505,16 +521,35 @@ class BinanceFuturesClient:
             "quantity": qty_str,
         }
         otype = str(order_type or "MARKET").upper()
+        px_round = "down" if s_upper == "BUY" else "up"
         if otype == "LIMIT":
             if limit_price is None or float(limit_price) <= 0.0:
                 raise BrokerError("rejected", "LIMIT 挂单必须提供有效的 limit_price")
             entry_params["type"] = "LIMIT"
-            entry_params["timeInForce"] = "GTC"
-            entry_params["price"] = _fmt_decimal(limit_price, 6)
+            entry_params["timeInForce"] = "GTX" if post_only else "GTC"
+            entry_params["price"] = (
+                format_step_value(limit_price, tick_sz, rounding=px_round)
+                if tick_sz > 0
+                else _fmt_decimal(limit_price, 6)
+            )
         else:
             entry_params["type"] = "MARKET"
 
-        entry_res = self._signed_request("POST", "/fapi/v1/order", entry_params)
+        try:
+            entry_res = self._signed_request("POST", "/fapi/v1/order", entry_params)
+        except BrokerError as err:
+            # Post-Only (GTX) 因盘口微幅跳动将立即吃单 (-5022) 时，自动向盘口外退让 2 ticks 重挂一次
+            if post_only and otype == "LIMIT" and ("-5022" in str(err) or "post only" in str(err).lower()):
+                nudge_tick = tick_sz if tick_sz > 0 else max(1e-6, float(limit_price) * 0.0002)
+                adj_px = float(limit_price) - 2.0 * nudge_tick if s_upper == "BUY" else float(limit_price) + 2.0 * nudge_tick
+                entry_params["price"] = (
+                    format_step_value(adj_px, tick_sz, rounding=px_round)
+                    if tick_sz > 0
+                    else _fmt_decimal(adj_px, 6)
+                )
+                entry_res = self._signed_request("POST", "/fapi/v1/order", entry_params)
+            else:
+                raise
         close_side = "SELL" if s_upper == "BUY" else "BUY"
 
         try:

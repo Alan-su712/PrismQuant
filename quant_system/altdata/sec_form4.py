@@ -154,8 +154,10 @@ def fetch_and_seal_form4_pre2025(
         last_err: Exception | None = None
         for attempt in range(3):
             try:
+                from quant_system.venues.base import open_url_live
+
                 req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-                with urllib.request.urlopen(req, timeout=45) as resp:
+                with open_url_live(req, timeout=45) as resp:
                     raw = resp.read()
                 df_q = _parse_quarter_zip(raw, max_date=max_date)
                 df_q.to_parquet(sp, index=False)

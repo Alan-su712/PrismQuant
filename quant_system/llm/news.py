@@ -84,9 +84,11 @@ def sec_user_agent() -> str:
 
 
 def _default_fetch(url: str, timeout: float = 10.0) -> bytes:
+    from quant_system.venues.base import open_url_live
+
     ua = sec_user_agent() or "AIQuant2/1.0"
     req = urllib.request.Request(url, headers={"User-Agent": ua})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with open_url_live(req, timeout=timeout) as resp:
         return resp.read(MAX_RSS_BYTES)
 
 

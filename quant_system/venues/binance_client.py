@@ -16,6 +16,7 @@ from quant_system.io_utils import ensure_utc
 from quant_system.venues.base import (
     TransportFn,
     VenueCapabilities,
+    build_failover_bases,
     decode_transport_result,
     from_venue_symbol,
     make_json_transport,
@@ -110,13 +111,7 @@ class BinanceSpotClient:
                 raise BrokerError(cat, f"Binance 错误 ({code}): {payload.get('msg')}")
 
     def _candidate_bases(self) -> list[str]:
-        if self.base_url not in BINANCE_SPOT_FALLBACK_BASES:
-            return [self.base_url]
-        ordered = [self.base_url]
-        for cand in BINANCE_SPOT_FALLBACK_BASES:
-            if cand not in ordered:
-                ordered.append(cand)
-        return ordered
+        return build_failover_bases(self.base_url, BINANCE_SPOT_FALLBACK_BASES)
 
     def _public_request(self, path: str, params: list[tuple[str, Any]] | dict[str, Any] | None = None) -> Any:
         _assert_spot_only_url(path)

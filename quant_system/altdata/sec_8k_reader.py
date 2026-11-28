@@ -67,8 +67,10 @@ def resolve_ticker_cik(symbol: str, cache_path: Path = SEC_TICKERS_CACHE) -> str
         except (OSError, json.JSONDecodeError):
             mapping = {}
     if not mapping:
+        from quant_system.venues.base import open_url_live
+
         req = urllib.request.Request(SEC_TICKERS_URL, headers={"User-Agent": USER_AGENT})
-        with urllib.request.urlopen(req, timeout=15) as resp:
+        with open_url_live(req, timeout=15) as resp:
             raw = json.loads(resp.read().decode("utf-8"))
         for entry in raw.values():
             t = str(entry.get("ticker") or "").strip().upper()
@@ -90,9 +92,11 @@ def fetch_recent_8k(
     cik = resolve_ticker_cik(symbol)
     if not cik:
         return []
+    from quant_system.venues.base import open_url_live
+
     url = SEC_SUBMISSIONS_URL.format(cik=cik)
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    with urllib.request.urlopen(req, timeout=15) as resp:
+    with open_url_live(req, timeout=15) as resp:
         data = json.loads(resp.read().decode("utf-8"))
 
     recent = (data.get("filings") or {}).get("recent") or {}
@@ -124,7 +128,7 @@ def fetch_recent_8k(
         excerpt = ""
         try:
             dreq = urllib.request.Request(doc_url, headers={"User-Agent": USER_AGENT})
-            with urllib.request.urlopen(dreq, timeout=15) as dresp:
+            with open_url_live(dreq, timeout=15) as dresp:
                 raw_doc = dresp.read(120_000).decode("utf-8", errors="replace")
             excerpt = strip_html_text(raw_doc, max_chars=max_chars)
         except Exception:  # noqa: BLE001

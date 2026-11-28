@@ -26,8 +26,39 @@ class SchwabOAuthError(RuntimeError):
 
 _CLIENT = None
 _CLIENT_STORE_MTIME_NS: int | None = None
+_CLIENT_PROXY_SIG: tuple[tuple[str, str], ...] | None = None
 _CLIENT_LOCK = threading.RLock()
 _STORE_LOCK = threading.RLock()
+
+
+def _current_proxy_map() -> dict[str, str]:
+    try:
+        from quant_system.venues.base import _resolve_live_proxies
+
+        return _resolve_live_proxies("https://api.schwabapi.com")
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _sync_proxy_env_for_httpx(proxies: dict[str, str]) -> None:
+    """将最新解析出的代理同步到进程环境变量，确保新建的 schwab-py httpx 会话立刻感知最新系统/自定义代理。"""
+    http_p = str(proxies.get("http") or "").strip()
+    https_p = str(proxies.get("https") or http_p).strip()
+    if http_p:
+        os.environ["HTTP_PROXY"] = http_p
+    else:
+        os.environ.pop("HTTP_PROXY", None)
+    if https_p:
+        os.environ["HTTPS_PROXY"] = https_p
+    else:
+        os.environ.pop("HTTPS_PROXY", None)
+    no_proxy = str(os.environ.get("NO_PROXY") or "").strip()
+    if "127.0.0.1" not in no_proxy or "localhost" not in no_proxy:
+        parts = [p for p in no_proxy.split(",") if p.strip()]
+        for local_host in ("localhost", "127.0.0.1", "::1"):
+            if local_host not in parts:
+                parts.append(local_host)
+        os.environ["NO_PROXY"] = ",".join(parts)
 
 
 def _read_store(path: Path | None = None) -> dict:
@@ -155,11 +186,12 @@ def ready() -> bool:
 
 def reset_client() -> None:
     """丢弃并关闭缓存的 httpx OAuth 会话，避免代理切换/网络抖动后连接池永久卡死 ConnectError。"""
-    global _CLIENT, _CLIENT_STORE_MTIME_NS
+    global _CLIENT, _CLIENT_STORE_MTIME_NS, _CLIENT_PROXY_SIG
     with _CLIENT_LOCK:
         old = _CLIENT
         _CLIENT = None
         _CLIENT_STORE_MTIME_NS = None
+        _CLIENT_PROXY_SIG = None
     if old is not None:
         session = getattr(old, "session", None)
         if session is not None and hasattr(session, "close"):
@@ -177,11 +209,13 @@ def _store_mtime_ns() -> int | None:
 
 
 def client():
-    global _CLIENT, _CLIENT_STORE_MTIME_NS
+    global _CLIENT, _CLIENT_STORE_MTIME_NS, _CLIENT_PROXY_SIG
     old = None
     with _CLIENT_LOCK:
         mtime = _store_mtime_ns()
-        if _CLIENT is not None and mtime == _CLIENT_STORE_MTIME_NS:
+        proxy_map = _current_proxy_map()
+        proxy_sig = tuple(sorted((k, v) for k, v in proxy_map.items() if k in {"http", "https"}))
+        if _CLIENT is not None and mtime == _CLIENT_STORE_MTIME_NS and proxy_sig == _CLIENT_PROXY_SIG:
             return _CLIENT
         value = _read_store()
         client_id = value.get("client_id")
@@ -192,11 +226,12 @@ def client():
         raw_token = stored_token.get("token", stored_token)
         if _CLIENT is not None:
             current_token = getattr(getattr(_CLIENT, "session", None), "token", None)
-            if current_token == raw_token:
+            if current_token == raw_token and proxy_sig == _CLIENT_PROXY_SIG:
                 _CLIENT_STORE_MTIME_NS = mtime
                 return _CLIENT
             old = _CLIENT
             _CLIENT = None
+        _sync_proxy_env_for_httpx(proxy_map)
         try:
             with warnings.catch_warnings():
                 warnings.filterwarnings(
@@ -220,6 +255,7 @@ def client():
             enforce_enums=False,
         )
         _CLIENT_STORE_MTIME_NS = mtime
+        _CLIENT_PROXY_SIG = proxy_sig
         result = _CLIENT
     if old is not None:
         session = getattr(old, "session", None)

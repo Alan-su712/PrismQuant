@@ -1416,13 +1416,15 @@ class _Handler(BaseHTTPRequestHandler):
                         "content": "PrismQuant V0.9.0 Preview · Webhook 告警通道连通性测试成功",
                         "msg_type": "text",
                     }).encode("utf-8")
+                    from quant_system.venues.base import open_url_live
+
                     req = urllib.request.Request(
                         raw_url,
                         data=msg_payload,
                         headers={"Content-Type": "application/json", "User-Agent": "PrismQuant/0.9.0-preview"},
                         method="POST",
                     )
-                    with urllib.request.urlopen(req, timeout=8.0) as resp:
+                    with open_url_live(req, timeout=8.0) as resp:
                         code = getattr(resp, "status", 200)
                     res = {"ok": 200 <= int(code) < 300, "message": f"Webhook 推送测试成功 (HTTP {code})"}
                 self._send_json(res, 200)

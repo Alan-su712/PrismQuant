@@ -18,6 +18,7 @@ from quant_system.io_utils import ensure_utc
 from quant_system.venues.base import (
     TransportFn,
     VenueCapabilities,
+    build_failover_bases,
     decode_transport_result,
     from_venue_symbol,
     make_json_transport,
@@ -29,6 +30,11 @@ from quant_system.venues.base import (
 )
 
 DEFAULT_BYBIT_BASE_URL = "https://api.bybit.com"
+BYBIT_FALLBACK_BASES: tuple[str, ...] = (
+    "https://api.bybit.com",
+    "https://api.bytick.com",
+    "https://api.bybitglobal.com",
+)
 _CASH_COINS = {"USDT", "USD"}
 
 
@@ -159,6 +165,9 @@ class BybitSpotClient:
         res = payload.get("result")
         return res if isinstance(res, dict) else {}
 
+    def _candidate_bases(self) -> list[str]:
+        return build_failover_bases(self.base_url, BYBIT_FALLBACK_BASES)
+
     def _public_request(self, path: str, params: list[tuple[str, Any]] | dict[str, Any] | None = None) -> dict[str, Any]:
         rel = path if path.startswith("/") else f"/{path}"
         items = list(params.items()) if isinstance(params, dict) else list(params or [])
@@ -167,13 +176,26 @@ class BybitSpotClient:
             if k == "category" and str(v).lower() != "spot":
                 raise BrokerError("blocked", f"Bybit 通道严禁访问非现货 category: {v}")
         query = urllib.parse.urlencode(filtered)
-        url = f"{self.base_url}{rel}?{query}" if query else f"{self.base_url}{rel}"
-        raw = self._transport("GET", url, {}, None, self.timeout)
-        payload = decode_transport_result(raw, "Bybit Spot")
-        result = self._unwrap_v5(payload)
-        if "time" in payload and "time" not in result:
-            result = dict(result, _top_time=payload.get("time"))
-        return result
+        suffix = f"{rel}?{query}" if query else rel
+        last_err: BrokerError | None = None
+        for base in self._candidate_bases():
+            url = f"{base}{suffix}"
+            try:
+                raw = self._transport("GET", url, {}, None, self.timeout)
+                payload = decode_transport_result(raw, "Bybit Spot")
+                result = self._unwrap_v5(payload)
+                if "time" in payload and "time" not in result:
+                    result = dict(result, _top_time=payload.get("time"))
+                if base != self.base_url:
+                    self.base_url = base
+                return result
+            except BrokerError as err:
+                last_err = err
+                if err.category == "network":
+                    continue
+                raise
+        assert last_err is not None
+        raise last_err
 
     def _signed_request(
         self,
@@ -198,7 +220,7 @@ class BybitSpotClient:
                     raise BrokerError("blocked", f"Bybit 通道严禁访问非现货 category: {v}")
             query_str = urllib.parse.urlencode(filtered)
             sign = bybit_v5_hmac_sha256(ts_str, self._api_key, rw_str, query_str, self._api_secret)
-            url = f"{self.base_url}{rel}?{query_str}" if query_str else f"{self.base_url}{rel}"
+            suffix = f"{rel}?{query_str}" if query_str else rel
             body_bytes = None
             headers = {
                 "X-BAPI-API-KEY": self._api_key,
@@ -206,6 +228,7 @@ class BybitSpotClient:
                 "X-BAPI-RECV-WINDOW": rw_str,
                 "X-BAPI-SIGN": sign,
             }
+            bases = self._candidate_bases()
         else:
             body_obj = dict(json_body or {})
             if "category" in body_obj and str(body_obj["category"]).lower() != "spot":
@@ -214,7 +237,7 @@ class BybitSpotClient:
                 raise BrokerError("blocked", "Bybit 通道严禁开启现货杠杆 (isLeverage 必须为 0)")
             body_str = json.dumps(body_obj, separators=(",", ":"), ensure_ascii=False)
             sign = bybit_v5_hmac_sha256(ts_str, self._api_key, rw_str, body_str, self._api_secret)
-            url = f"{self.base_url}{rel}"
+            suffix = rel
             body_bytes = body_str.encode("utf-8")
             headers = {
                 "Content-Type": "application/json",
@@ -223,10 +246,26 @@ class BybitSpotClient:
                 "X-BAPI-RECV-WINDOW": rw_str,
                 "X-BAPI-SIGN": sign,
             }
+            # POST/DELETE 下单撤单严禁自动切节点重放以防重复委托
+            bases = [self.base_url]
 
-        raw = self._transport(verb, url, headers, body_bytes, self.timeout)
-        payload = decode_transport_result(raw, "Bybit Spot")
-        return self._unwrap_v5(payload)
+        last_err: BrokerError | None = None
+        for base in bases:
+            url = f"{base}{suffix}"
+            try:
+                raw = self._transport(verb, url, headers, body_bytes, self.timeout)
+                payload = decode_transport_result(raw, "Bybit Spot")
+                result = self._unwrap_v5(payload)
+                if verb == "GET" and base != self.base_url:
+                    self.base_url = base
+                return result
+            except BrokerError as err:
+                last_err = err
+                if verb == "GET" and err.category == "network":
+                    continue
+                raise
+        assert last_err is not None
+        raise last_err
 
     def quotes(self, symbols: Sequence[str]) -> dict[str, Quote]:
         wanted = [to_venue_symbol(s, self.venue_id) for s in symbols if str(s).strip()]

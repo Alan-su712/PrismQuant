@@ -193,10 +193,12 @@ def fetch_cboe_vol_history(
 
     result: dict[str, dict[str, float]] = {"vix": {}, "vix3m": {}, "vvix": {}}
     any_ok = False
+    from quant_system.venues.base import open_url_live
+
     for name, url in CBOE_LIVE_URLS.items():
         try:
             req = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT})
-            with urllib.request.urlopen(req, timeout=12.0) as resp:
+            with open_url_live(req, timeout=12.0) as resp:
                 text = resp.read().decode("utf-8", errors="replace")
             parsed = _parse_cboe_csv_series(text)
             if parsed:

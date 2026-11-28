@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import urllib.parse
 from datetime import datetime, timezone
 from pathlib import Path
@@ -11,8 +12,20 @@ from quant_system.broker.base import BrokerError
 from quant_system.data.bars import Bar
 from quant_system.io_utils import ensure_utc
 from quant_system.prism_core.exchanges.base import ExchangeProfile, OrderBookImbalance
-from quant_system.venues.base import TransportFn, decode_transport_result, make_json_transport, ms_to_utc, to_float
-from quant_system.venues.okx_client import DEFAULT_OKX_BASE_URL, format_okx_timestamp, okx_sign_base64
+from quant_system.venues.base import (
+    TransportFn,
+    build_failover_bases,
+    decode_transport_result,
+    make_json_transport,
+    ms_to_utc,
+    to_float,
+)
+from quant_system.venues.okx_client import (
+    DEFAULT_OKX_BASE_URL,
+    OKX_FALLBACK_BASES,
+    format_okx_timestamp,
+    okx_sign_base64,
+)
 
 OKX_PROFILE = ExchangeProfile(
     venue_id="okx",
@@ -81,6 +94,7 @@ class OKXOmniAdapter:
         self.timeout = max(1.0, float(timeout))
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._transport = transport or make_json_transport(venue_label="OKX V5 SWAP")
+        self._meta_cache: dict[str, dict[str, Any]] = {}
 
     @classmethod
     def from_runtime(
@@ -100,17 +114,33 @@ class OKXOmniAdapter:
     def has_credentials(self) -> bool:
         return bool(self._api_key and self._api_secret and self._passphrase)
 
+    def _candidate_bases(self) -> list[str]:
+        return build_failover_bases(self.base_url, OKX_FALLBACK_BASES)
+
     def _public_get(self, path: str, params: dict[str, Any] | None = None) -> list[Any]:
-        url = f"{self.base_url}{path}"
+        suffix = path
         if params:
             qs = urllib.parse.urlencode([(k, v) for k, v in params.items() if v is not None and v != ""])
             if qs:
-                url = f"{url}?{qs}"
-        raw = self._transport("GET", url, {}, None, self.timeout)
-        data = decode_transport_result(raw, "OKX V5 SWAP")
-        if isinstance(data, dict) and str(data.get("code", "0")) != "0":
-            raise BrokerError("rejected", f"OKX V5 错误 ({data.get('code')}): {data.get('msg')}")
-        return data.get("data") if isinstance(data, dict) and isinstance(data.get("data"), list) else []
+                suffix = f"{path}?{qs}"
+        last_err: BrokerError | None = None
+        for base in self._candidate_bases():
+            url = f"{base}{suffix}"
+            try:
+                raw = self._transport("GET", url, {}, None, self.timeout)
+                data = decode_transport_result(raw, "OKX V5 SWAP")
+                if isinstance(data, dict) and str(data.get("code", "0")) != "0":
+                    raise BrokerError("rejected", f"OKX V5 错误 ({data.get('code')}): {data.get('msg')}")
+                if base != self.base_url:
+                    self.base_url = base
+                return data.get("data") if isinstance(data, dict) and isinstance(data.get("data"), list) else []
+            except BrokerError as err:
+                last_err = err
+                if err.category == "network":
+                    continue
+                raise
+        assert last_err is not None
+        raise last_err
 
     def _signed_get(self, path: str, params: dict[str, Any] | None = None) -> list[Any]:
         if not self.has_credentials():
@@ -125,11 +155,23 @@ class OKXOmniAdapter:
             "OK-ACCESS-TIMESTAMP": ts,
             "OK-ACCESS-PASSPHRASE": self._passphrase,
         }
-        raw = self._transport("GET", f"{self.base_url}{req_path}", headers, None, self.timeout)
-        data = decode_transport_result(raw, "OKX V5 SWAP")
-        if isinstance(data, dict) and str(data.get("code", "0")) != "0":
-            raise BrokerError("auth", f"OKX V5 错误 ({data.get('code')}): {data.get('msg')}")
-        return data.get("data") if isinstance(data, dict) and isinstance(data.get("data"), list) else []
+        last_err: BrokerError | None = None
+        for base in self._candidate_bases():
+            try:
+                raw = self._transport("GET", f"{base}{req_path}", headers, None, self.timeout)
+                data = decode_transport_result(raw, "OKX V5 SWAP")
+                if isinstance(data, dict) and str(data.get("code", "0")) != "0":
+                    raise BrokerError("auth", f"OKX V5 错误 ({data.get('code')}): {data.get('msg')}")
+                if base != self.base_url:
+                    self.base_url = base
+                return data.get("data") if isinstance(data, dict) and isinstance(data.get("data"), list) else []
+            except BrokerError as err:
+                last_err = err
+                if err.category == "network":
+                    continue
+                raise
+        assert last_err is not None
+        raise last_err
 
     def exchange_info(self) -> dict[str, Any]:
         rows = self._public_get("/api/v5/public/instruments", {"instType": "SWAP"})
@@ -370,3 +412,96 @@ class OKXOmniAdapter:
                 "positions": [],
                 "message": str(err),
             }
+
+    def ensure_isolated_and_leverage(self, symbol: str, leverage: int) -> dict[str, Any]:
+        """强制锁定 OKX SWAP 逐仓 isolated 模式并限制杠杆 <= 20x。"""
+        inst_id = to_okx_swap_id(symbol)
+        lev = int(leverage)
+        if lev < 1 or lev > 20:
+            raise BrokerError("rejected", f"风控硬锁拦截：请求杠杆 {lev}x 超出系统安全红线 [1x, 20x]")
+        ack = self._signed_post(
+            "/api/v5/account/set-leverage",
+            {"instId": inst_id, "lever": str(lev), "mgnMode": "isolated"},
+        )
+        return {"symbol": from_okx_swap_id(inst_id), "inst_id": inst_id, "marginType": "ISOLATED", "leverage": lev, "exchange_ack": ack}
+
+    def place_maker_protected_entry(
+        self,
+        *,
+        symbol: str,
+        side: str,
+        quantity: float,
+        leverage: int,
+        limit_price: float,
+        stop_price: float,
+        take_profit_price: float | None = None,
+    ) -> dict[str, Any]:
+        """OKX V5 SWAP post_only 限价挂单 + attachAlgoOrds 原子挂载标记价止损。"""
+        from quant_system.prism_core.exchanges.base import format_step_value
+
+        inst_id = to_okx_swap_id(symbol)
+        sym = from_okx_swap_id(inst_id)
+        raw_s = str(side or "").strip().upper()
+        okx_side = {"LONG": "buy", "BUY": "buy", "SHORT": "sell", "SELL": "sell"}.get(raw_s, "")
+        if not okx_side:
+            raise BrokerError("rejected", f"非法 OKX SWAP 方向: {side}")
+        if float(quantity) <= 0.0 or float(limit_price) <= 0.0 or float(stop_price) <= 0.0:
+            raise BrokerError("rejected", "开仓数量、限价与服务端止损价必须严格 > 0")
+
+        self.ensure_isolated_and_leverage(sym, leverage)
+        meta = self._meta_cache.get(sym) or {}
+        ct_val = max(1e-9, float(meta.get("ct_val") or 1.0))
+        lot_sz = max(1e-9, float(meta.get("step_size") or 1.0))
+        min_sz = max(0.0, float(meta.get("min_sz") or lot_sz))
+        tick_sz = max(1e-9, float(meta.get("tick_size") or 0.0001))
+
+        raw_contracts = float(quantity) / ct_val
+        sz_str = format_step_value(raw_contracts, lot_sz, rounding="down")
+        if to_float(sz_str, 0.0) < max(1e-9, min_sz):
+            raise BrokerError("rejected", f"{inst_id} 换算张数 ({sz_str}) 低于最小开仓张数 minSz={min_sz}")
+
+        px_round = "down" if okx_side == "buy" else "up"
+        px_str = format_step_value(limit_price, tick_sz, rounding=px_round)
+        stop_str = format_step_value(stop_price, tick_sz, rounding="nearest")
+
+        algo_ord: dict[str, Any] = {
+            "slTriggerPx": stop_str,
+            "slOrdPx": "-1",
+            "slTriggerPxType": "mark",
+        }
+        if take_profit_price is not None and float(take_profit_price) > 0.0:
+            algo_ord["tpTriggerPx"] = format_step_value(take_profit_price, tick_sz, rounding="nearest")
+            algo_ord["tpOrdPx"] = "-1"
+            algo_ord["tpTriggerPxType"] = "mark"
+
+        res = self._signed_post(
+            "/api/v5/trade/order",
+            {
+                "instId": inst_id,
+                "tdMode": "isolated",
+                "side": okx_side,
+                "ordType": "post_only",
+                "sz": sz_str,
+                "px": px_str,
+                "attachAlgoOrds": [algo_ord],
+            },
+        )
+        return {
+            "symbol": sym,
+            "inst_id": inst_id,
+            "side": okx_side.upper(),
+            "margin_mode": "ISOLATED",
+            "leverage": int(leverage),
+            "contracts": sz_str,
+            "entry_order": res,
+            "stop_order": algo_ord,
+        }
+
+    def flatten_position(self, symbol: str) -> dict[str, Any]:
+        """通过 OKX V5 close-position 原生逐仓市价全平接口清空指定 SWAP 持仓。"""
+        inst_id = to_okx_swap_id(symbol)
+        ack = self._signed_post(
+            "/api/v5/trade/close-position",
+            {"instId": inst_id, "mgnMode": "isolated", "autoCxl": True},
+        )
+        return {"symbol": from_okx_swap_id(inst_id), "inst_id": inst_id, "closed_orders": ack}

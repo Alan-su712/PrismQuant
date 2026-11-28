@@ -12,8 +12,16 @@ from quant_system.broker.base import BrokerError
 from quant_system.data.bars import Bar
 from quant_system.io_utils import ensure_utc
 from quant_system.prism_core.exchanges.base import ExchangeProfile, OrderBookImbalance
-from quant_system.venues.base import TransportFn, decode_transport_result, make_json_transport, ms_to_utc, to_float
+from quant_system.venues.base import (
+    TransportFn,
+    build_failover_bases,
+    decode_transport_result,
+    make_json_transport,
+    ms_to_utc,
+    to_float,
+)
 from quant_system.venues.bybit_client import (
+    BYBIT_FALLBACK_BASES,
     DEFAULT_BYBIT_BASE_URL,
     bybit_v5_hmac_sha256,
     load_bybit_oauth_credentials,
@@ -85,6 +93,7 @@ class BybitOmniAdapter:
         self.timeout = max(1.0, float(timeout))
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._transport = transport or make_json_transport(venue_label="Bybit V5 Linear")
+        self._meta_cache: dict[str, dict[str, Any]] = {}
 
     @classmethod
     def from_runtime(
@@ -107,17 +116,33 @@ class BybitOmniAdapter:
     def has_credentials(self) -> bool:
         return bool(self._api_key and self._api_secret)
 
+    def _candidate_bases(self) -> list[str]:
+        return build_failover_bases(self.base_url, BYBIT_FALLBACK_BASES)
+
     def _public_get(self, path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
-        url = f"{self.base_url}{path}"
+        suffix = path
         if params:
             qs = urllib.parse.urlencode([(k, v) for k, v in params.items() if v is not None and v != ""])
             if qs:
-                url = f"{url}?{qs}"
-        raw = self._transport("GET", url, {}, None, self.timeout)
-        data = decode_transport_result(raw, "Bybit V5 Linear")
-        if isinstance(data, dict) and int(data.get("retCode", 0) or 0) != 0:
-            raise BrokerError("rejected", f"Bybit V5 错误 ({data.get('retCode')}): {data.get('retMsg')}")
-        return data.get("result") if isinstance(data, dict) and isinstance(data.get("result"), dict) else {}
+                suffix = f"{path}?{qs}"
+        last_err: BrokerError | None = None
+        for base in self._candidate_bases():
+            url = f"{base}{suffix}"
+            try:
+                raw = self._transport("GET", url, {}, None, self.timeout)
+                data = decode_transport_result(raw, "Bybit V5 Linear")
+                if isinstance(data, dict) and int(data.get("retCode", 0) or 0) != 0:
+                    raise BrokerError("rejected", f"Bybit V5 错误 ({data.get('retCode')}): {data.get('retMsg')}")
+                if base != self.base_url:
+                    self.base_url = base
+                return data.get("result") if isinstance(data, dict) and isinstance(data.get("result"), dict) else {}
+            except BrokerError as err:
+                last_err = err
+                if err.category == "network":
+                    continue
+                raise
+        assert last_err is not None
+        raise last_err
 
     def _signed_request(self, method: str, path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         if not self.has_credentials():
@@ -127,13 +152,16 @@ class BybitOmniAdapter:
         if m == "GET":
             qs = urllib.parse.urlencode([(k, v) for k, v in (params or {}).items() if v is not None and v != ""])
             sign = bybit_v5_hmac_sha256(ts_ms, self._api_key, self.recv_window, qs, self._api_secret)
-            url = f"{self.base_url}{path}" + (f"?{qs}" if qs else "")
+            suffix = path + (f"?{qs}" if qs else "")
             body = None
+            bases = self._candidate_bases()
         else:
             body_str = json.dumps(params or {}, separators=(",", ":"))
             sign = bybit_v5_hmac_sha256(ts_ms, self._api_key, self.recv_window, body_str, self._api_secret)
-            url = f"{self.base_url}{path}"
+            suffix = path
             body = body_str.encode("utf-8")
+            # POST/DELETE 严禁自动切节点重放以防重复委托
+            bases = [self.base_url]
         headers = {
             "X-BAPI-API-KEY": self._api_key,
             "X-BAPI-TIMESTAMP": str(ts_ms),
@@ -141,13 +169,26 @@ class BybitOmniAdapter:
             "X-BAPI-SIGN": sign,
             "Content-Type": "application/json",
         }
-        raw = self._transport(m, url, headers, body, self.timeout)
-        data = decode_transport_result(raw, "Bybit V5 Linear")
-        if isinstance(data, dict) and int(data.get("retCode", 0) or 0) != 0:
-            code = int(data.get("retCode", -1))
-            cat = "auth" if code in {10003, 10004, 10005, 33004} else "rejected"
-            raise BrokerError(cat, f"Bybit V5 错误 ({code}): {data.get('retMsg')}")
-        return data.get("result") if isinstance(data, dict) and isinstance(data.get("result"), dict) else {}
+        last_err: BrokerError | None = None
+        for base in bases:
+            url = f"{base}{suffix}"
+            try:
+                raw = self._transport(m, url, headers, body, self.timeout)
+                data = decode_transport_result(raw, "Bybit V5 Linear")
+                if isinstance(data, dict) and int(data.get("retCode", 0) or 0) != 0:
+                    code = int(data.get("retCode", -1))
+                    cat = "auth" if code in {10003, 10004, 10005, 33004} else "rejected"
+                    raise BrokerError(cat, f"Bybit V5 错误 ({code}): {data.get('retMsg')}")
+                if m == "GET" and base != self.base_url:
+                    self.base_url = base
+                return data.get("result") if isinstance(data, dict) and isinstance(data.get("result"), dict) else {}
+            except BrokerError as err:
+                last_err = err
+                if m == "GET" and err.category == "network":
+                    continue
+                raise
+        assert last_err is not None
+        raise last_err
 
     def exchange_info(self) -> dict[str, Any]:
         res = self._public_get("/v5/market/instruments-info", {"category": "linear", "limit": 1000})
@@ -173,6 +214,7 @@ class BybitOmniAdapter:
                 "maint_margin_pct": 0.5,
             }
             by_type["COIN"].append(sym)
+        self._meta_cache = dict(symbols_meta)
         return {
             "total_active": len(symbols_meta),
             "counts_by_type": {"COIN": len(by_type["COIN"])},
@@ -427,3 +469,130 @@ class BybitOmniAdapter:
                 "positions": [],
                 "message": str(err),
             }
+
+    def ensure_isolated_and_leverage(self, symbol: str, leverage: int) -> dict[str, Any]:
+        """强制切换 Bybit Linear 合约为逐仓并硬锁杠杆 <= 20x。"""
+        sym = _norm_bybit_symbol(symbol)
+        lev = int(leverage)
+        if lev < 1 or lev > 20:
+            raise BrokerError("rejected", f"风控硬锁拦截：请求杠杆 {lev}x 超出系统安全红线 [1x, 20x]")
+        try:
+            self._signed_request(
+                "POST",
+                "/v5/position/switch-isolated",
+                {
+                    "category": "linear",
+                    "symbol": sym,
+                    "tradeMode": 1,
+                    "buyLeverage": str(lev),
+                    "sellLeverage": str(lev),
+                },
+            )
+        except BrokerError as err:
+            msg_l = str(err).lower()
+            if not any(code in msg_l for code in ("110026", "110043", "100028", "not modified", "unified")):
+                raise
+        try:
+            lev_res = self._signed_request(
+                "POST",
+                "/v5/position/set-leverage",
+                {
+                    "category": "linear",
+                    "symbol": sym,
+                    "buyLeverage": str(lev),
+                    "sellLeverage": str(lev),
+                },
+            )
+        except BrokerError as err:
+            if "110043" in str(err) or "not modified" in str(err).lower():
+                lev_res = {"note": "leverage_unchanged"}
+            else:
+                raise
+        return {"symbol": sym, "marginType": "ISOLATED", "leverage": lev, "exchange_ack": lev_res}
+
+    def place_maker_protected_entry(
+        self,
+        *,
+        symbol: str,
+        side: str,
+        quantity: float,
+        leverage: int,
+        limit_price: float,
+        stop_price: float,
+        take_profit_price: float | None = None,
+    ) -> dict[str, Any]:
+        """Bybit V5 Linear PostOnly 限价开仓 + 原生单请求原子绑定 MarkPrice 服务端止损。"""
+        from quant_system.prism_core.exchanges.base import format_step_value
+
+        sym = _norm_bybit_symbol(symbol)
+        raw_s = str(side or "").strip().upper()
+        bybit_side = {"LONG": "Buy", "BUY": "Buy", "SHORT": "Sell", "SELL": "Sell"}.get(raw_s, "")
+        if not bybit_side:
+            raise BrokerError("rejected", f"非法 Bybit 合约方向: {side}")
+        if float(quantity) <= 0.0 or float(limit_price) <= 0.0 or float(stop_price) <= 0.0:
+            raise BrokerError("rejected", "开仓数量、限价与服务端止损价必须严格 > 0")
+
+        self.ensure_isolated_and_leverage(sym, leverage)
+        meta = self._meta_cache.get(sym) or {}
+        step_sz = float(meta.get("step_size") or 0.001)
+        tick_sz = float(meta.get("tick_size") or 0.0001)
+        px_round = "down" if bybit_side == "Buy" else "up"
+        qty_str = format_step_value(quantity, step_sz, rounding="down")
+        px_str = format_step_value(limit_price, tick_sz, rounding=px_round)
+        stop_str = format_step_value(stop_price, tick_sz, rounding="nearest")
+        if to_float(qty_str, 0.0) <= 0.0:
+            raise BrokerError("rejected", f"{sym} 规整后下单数量为 0（低于 Bybit qtyStep）")
+
+        order_body: dict[str, Any] = {
+            "category": "linear",
+            "symbol": sym,
+            "side": bybit_side,
+            "orderType": "Limit",
+            "qty": qty_str,
+            "price": px_str,
+            "timeInForce": "PostOnly",
+            "positionIdx": 0,
+            "stopLoss": stop_str,
+            "slTriggerBy": "MarkPrice",
+        }
+        if take_profit_price is not None and float(take_profit_price) > 0.0:
+            order_body["takeProfit"] = format_step_value(take_profit_price, tick_sz, rounding="nearest")
+            order_body["tpTriggerBy"] = "MarkPrice"
+
+        res = self._signed_request("POST", "/v5/order/create", order_body)
+        return {
+            "symbol": sym,
+            "side": bybit_side.upper(),
+            "margin_mode": "ISOLATED",
+            "leverage": int(leverage),
+            "entry_order": res,
+            "stop_order": {"attached_stopLoss": stop_str, "triggerBy": "MarkPrice"},
+        }
+
+    def flatten_position(self, symbol: str) -> dict[str, Any]:
+        """撤销指定合约全部活动单，并用 reduceOnly 市价单清空持仓。"""
+        sym = _norm_bybit_symbol(symbol)
+        self._signed_request("POST", "/v5/order/cancel-all", {"category": "linear", "symbol": sym})
+        pos_res = self._signed_request("GET", "/v5/position/list", {"category": "linear", "symbol": sym})
+        closed = []
+        for p in pos_res.get("list") or []:
+            sz = to_float(p.get("size"), 0.0)
+            if sz <= 1e-9:
+                continue
+            cur_side = str(p.get("side") or "")
+            close_side = "Sell" if cur_side.lower() == "buy" else "Buy"
+            r = self._signed_request(
+                "POST",
+                "/v5/order/create",
+                {
+                    "category": "linear",
+                    "symbol": sym,
+                    "side": close_side,
+                    "orderType": "Market",
+                    "qty": str(p.get("size") or sz),
+                    "reduceOnly": True,
+                    "positionIdx": int(to_float(p.get("positionIdx"), 0)),
+                },
+            )
+            closed.append(r)
+        return {"symbol": sym, "closed_orders": closed}

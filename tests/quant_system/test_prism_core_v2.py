@@ -8,6 +8,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from quant_system.crypto_derivs.omni_scanner import scan_crypto_omni_matrix
 from quant_system.dashboard.server import HTML_PATH, build_status_payload
 from quant_system.data.bars import Bar
@@ -559,5 +561,210 @@ def test_binance_spot_auto_failover_to_backup_host_on_timeout() -> None:
     assert quotes["BTCUSDT"].bid == 60000.0
     assert client.base_url == "https://api-gcp.binance.com"
     assert len(visited) == 2
+
+
+def test_bybit_spot_and_linear_auto_failover_and_no_post_replay() -> None:
+    """Bybit 现货与 V5 Linear 合约主节点超时自动切至 api.bytick.com，且 POST 下单绝不重放。"""
+    from quant_system.broker.base import BrokerError
+    from quant_system.venues.bybit_client import BybitSpotClient
+
+    spot_urls: list[str] = []
+
+    def flaky_spot(method: str, url: str, headers: dict, body: bytes | None, timeout: float) -> Any:
+        spot_urls.append((method, url))
+        if method == "POST":
+            raise BrokerError("network", "Bybit Spot 请求超时或网络中断：TimeoutError")
+        if url.startswith("https://api.bybit.com"):
+            raise BrokerError("network", "Bybit Spot 网络连接失败：timed out")
+        return {
+            "retCode": 0,
+            "retMsg": "OK",
+            "result": {
+                "list": [
+                    {
+                        "symbol": "BTCUSDT",
+                        "bid1Price": "61000.0",
+                        "ask1Price": "61001.0",
+                        "lastPrice": "61000.5",
+                    }
+                ]
+            },
+        }
+
+    spot = BybitSpotClient(api_key="k", api_secret="s", transport=flaky_spot)
+    q = spot.quotes(["BTCUSDT"])
+    assert q["BTCUSDT"].bid == 61000.0
+    assert spot.base_url == "https://api.bytick.com"
+    assert len(spot_urls) == 2
+
+    # POST 下单超时只尝试 1 次，绝不切换节点重放
+    post_calls_before = len(spot_urls)
+    with pytest.raises(BrokerError):
+        spot.place_limit("BTCUSDT", "BUY", 0.01, 60000.0)
+    assert len(spot_urls) - post_calls_before == 1
+
+    # Bybit V5 Linear 衍生品适配器同样具备多节点容灾
+    linear_urls: list[str] = []
+
+    def flaky_linear(method: str, url: str, headers: dict, body: bytes | None, timeout: float) -> Any:
+        linear_urls.append(url)
+        if url.startswith("https://api.bybit.com"):
+            raise BrokerError("network", "Bybit V5 Linear 网络连接失败：timed out")
+        return {
+            "retCode": 0,
+            "retMsg": "OK",
+            "result": {"b": [["180.0", "20"]], "a": [["180.1", "10"]]},
+        }
+
+    adapter = BybitOmniAdapter(transport=flaky_linear)
+    obi = adapter.orderbook_imbalance("SOLUSDT")
+    assert obi.imbalance_ratio > 0.2
+    assert adapter.base_url == "https://api.bytick.com"
+    assert len(linear_urls) == 2
+
+
+def test_okx_spot_and_swap_auto_failover_and_no_post_replay() -> None:
+    """OKX 现货与 V5 SWAP 永续主节点超时自动切至 app.okx.com，且 POST 下单绝不重放。"""
+    from quant_system.broker.base import BrokerError
+    from quant_system.venues.okx_client import OKXSpotClient
+
+    spot_urls: list[tuple[str, str]] = []
+
+    def flaky_okx_spot(method: str, url: str, headers: dict, body: bytes | None, timeout: float) -> Any:
+        spot_urls.append((method, url))
+        if method == "POST":
+            raise BrokerError("network", "OKX Spot 请求超时或网络中断：TimeoutError")
+        if url.startswith("https://www.okx.com"):
+            raise BrokerError("network", "OKX Spot 网络连接失败：timed out")
+        return {
+            "code": "0",
+            "msg": "",
+            "data": [{"instId": "BTC-USDT", "bidPx": "62000.0", "askPx": "62002.0", "last": "62001.0"}],
+        }
+
+    spot = OKXSpotClient(api_key="k", api_secret="s", passphrase="p", transport=flaky_okx_spot)
+    q = spot.quotes(["BTCUSDT"])
+    assert q["BTCUSDT"].bid == 62000.0
+    assert spot.base_url == "https://app.okx.com"
+    assert len(spot_urls) == 2
+
+    # POST 下单超时只尝试 1 次，绝不重放
+    before = len(spot_urls)
+    with pytest.raises(BrokerError):
+        spot.place_limit("BTCUSDT", "BUY", 0.01, 61000.0)
+    assert len(spot_urls) - before == 1
+
+    # OKX V5 SWAP 适配器同样自动容灾
+    swap_urls: list[str] = []
+
+    def flaky_okx_swap(method: str, url: str, headers: dict, body: bytes | None, timeout: float) -> Any:
+        swap_urls.append(url)
+        if url.startswith("https://www.okx.com"):
+            raise BrokerError("network", "OKX V5 SWAP 网络连接失败：timed out")
+        return {"code": "0", "data": [{"bids": [["182.0", "30", "0", "1"]], "asks": [["182.1", "10", "0", "1"]]}]}
+
+    swap = OKXOmniAdapter(transport=flaky_okx_swap)
+    obi = swap.orderbook_imbalance("SOLUSDT")
+    assert obi.imbalance_ratio > 0.4
+    assert swap.base_url == "https://app.okx.com"
+    assert len(swap_urls) == 2
+
+
+def test_make_json_transport_idempotent_retry_and_localhost_bypass(monkeypatch: pytest.MonkeyPatch) -> None:
+    """验证底层传输层：POST 绝不自动重试、GET 允许重试、localhost/127.0.0.1（如 IBKR）强制绕过外部代理直连。"""
+    import urllib.error
+    from quant_system.broker.base import BrokerError
+    from quant_system.venues import base as vbase
+
+    # 1. localhost / 127.0.0.1 必须强制绕过外部代理
+    monkeypatch.setattr(vbase.urllib.request, "getproxies", lambda: {"http": "http://127.0.0.1:7892", "https": "http://127.0.0.1:7892"})
+    assert vbase._resolve_live_proxies("https://localhost:5000/v1/api/iserver/auth/status") == {}
+    assert vbase._resolve_live_proxies("http://127.0.0.1:8770/api/status") == {}
+    assert vbase._resolve_live_proxies("https://api.bybit.com/v5/market/time").get("https") == "http://127.0.0.1:7892"
+
+    # 2. POST 超时不重试（1 次），GET 超时自动重试（3 次）
+    calls: list[str] = []
+
+    def fake_open_live(req, *, timeout=15.0, ssl_context=None, proxies=None):
+        calls.append(req.get_method())
+        raise urllib.error.URLError("timed out")
+
+    monkeypatch.setattr(vbase, "open_url_live", fake_open_live)
+    transport = vbase.make_json_transport(venue_label="TestVenue", retries=2)
+
+    with pytest.raises(BrokerError):
+        transport("POST", "https://api.bybit.com/v5/order/create", {}, b"{}", 1.0)
+    assert calls == ["POST"]
+
+    calls.clear()
+    with pytest.raises(BrokerError):
+        transport("GET", "https://api.bybit.com/v5/market/time", {}, None, 1.0)
+    assert len(calls) == 3
+
+
+def test_ws_stream_rotates_backup_endpoints_and_schwab_proxy_watch(monkeypatch: pytest.MonkeyPatch) -> None:
+    """验证 Bybit/OKX WebSocket 备用域名轮换与 Schwab OAuth 代理变更自动重建客户端。"""
+    from quant_system.prism_core.realtime.ws_stream import CryptoRealtimeFeed
+    from quant_system.broker import schwab_oauth
+
+    f_bybit = CryptoRealtimeFeed("bybit", ["BTCUSDT"])
+    u0, _ = f_bybit._endpoint_and_sub()
+    f_bybit._endpoint_idx += 1
+    u1, _ = f_bybit._endpoint_and_sub()
+    assert u0 == "wss://stream.bybit.com/v5/public/linear"
+    assert u1 == "wss://stream.bytick.com/v5/public/linear"
+
+    f_okx = CryptoRealtimeFeed("okx", ["BTCUSDT"])
+    o0, _ = f_okx._endpoint_and_sub()
+    f_okx._endpoint_idx += 1
+    o1, _ = f_okx._endpoint_and_sub()
+    assert o0 == "wss://ws.okx.com:8443/ws/v5/public"
+    assert o1 == "wss://wsmy.okx.com:8443/ws/v5/public"
+
+    # Schwab proxy-watch：代理指纹变动后强制重建客户端并关闭旧 session
+    closed_sessions: list[int] = []
+    created_count = 0
+
+    class FakeSession:
+        def __init__(self, idx: int) -> None:
+            self.idx = idx
+            self.token = {"access_token": "tok"}
+
+        def close(self) -> None:
+            closed_sessions.append(self.idx)
+
+    class FakeClient:
+        def __init__(self, idx: int) -> None:
+            self.session = FakeSession(idx)
+
+    def fake_factory(*args, **kwargs):
+        nonlocal created_count
+        created_count += 1
+        return FakeClient(created_count)
+
+    proxy_state = {"http": "http://127.0.0.1:7890", "https": "http://127.0.0.1:7890"}
+    monkeypatch.setattr(schwab_oauth, "_current_proxy_map", lambda: dict(proxy_state))
+    monkeypatch.setattr(schwab_oauth, "_store_mtime_ns", lambda: 12345)
+    monkeypatch.setattr(schwab_oauth, "_read_store", lambda: {"client_id": "cid", "client_secret": "csec"})
+    monkeypatch.setattr(schwab_oauth, "_read_token", lambda: {"token": {"access_token": "tok"}})
+    import schwab.auth as schwab_auth_mod
+    monkeypatch.setattr(schwab_auth_mod, "client_from_access_functions", fake_factory)
+
+    schwab_oauth.reset_client()
+    try:
+        c1 = schwab_oauth.client()
+        c2 = schwab_oauth.client()
+        assert c1 is c2
+        assert created_count == 1
+        # 切换系统代理端口 -> 自动重建客户端并关闭旧 session
+        proxy_state["http"] = "http://127.0.0.1:7892"
+        proxy_state["https"] = "http://127.0.0.1:7892"
+        c3 = schwab_oauth.client()
+        assert c3 is not c1
+        assert created_count == 2
+        assert closed_sessions == [1]
+    finally:
+        schwab_oauth.reset_client()
+
 
 

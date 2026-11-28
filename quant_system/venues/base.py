@@ -7,6 +7,7 @@ import math
 import re
 import ssl
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -166,8 +167,45 @@ def decode_transport_result(raw: Any, venue_label: str) -> Any:
     return raw
 
 
-def _resolve_live_proxies() -> dict[str, str]:
+_IDEMPOTENT_HTTP_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+
+
+def build_failover_bases(current_base: str, fallback_bases: Sequence[str]) -> list[str]:
+    """构建主备节点轮换序列：仅当当前地址位于官方默认节点池内时启用多节点自动容灾，尊重用户自定义网关。"""
+    clean_current = str(current_base or "").strip().rstrip("/")
+    pool = [str(b).strip().rstrip("/") for b in fallback_bases if str(b).strip()]
+    if not clean_current:
+        return pool
+    if clean_current not in pool:
+        return [clean_current]
+    ordered = [clean_current]
+    for cand in pool:
+        if cand not in ordered:
+            ordered.append(cand)
+    return ordered
+
+
+def _is_local_host(url: str) -> bool:
+    """判断目标 URL 是否为本机回环地址（如 IBKR Client Portal localhost:5000），避免被误导流至外部代理。"""
+    try:
+        host = (urllib.parse.urlparse(url).hostname or "").strip().lower()
+    except Exception:  # noqa: BLE001
+        return False
+    return host in {"localhost", "127.0.0.1", "::1"} or host.startswith("127.") or host.endswith(".local")
+
+
+def _is_proxy_conn_refused(err: Exception) -> bool:
+    reason = getattr(err, "reason", err)
+    if isinstance(reason, ConnectionRefusedError):
+        return True
+    txt = str(reason or "").lower()
+    return "10061" in txt or "connection refused" in txt or "actively refused" in txt
+
+
+def _resolve_live_proxies(target_url: str = "") -> dict[str, str]:
     """实时读取最新代理配置（优先运行期 http_proxy_url，否则动态读取 Windows/系统代理，避免 urllib 全局缓存失效）。"""
+    if target_url and _is_local_host(target_url):
+        return {}
     try:
         from quant_system.runtime_config import load_runtime_config
 
@@ -185,6 +223,33 @@ def _resolve_live_proxies() -> dict[str, str]:
     return {}
 
 
+def open_url_live(
+    req: urllib.request.Request | str,
+    *,
+    timeout: float = 15.0,
+    ssl_context: ssl.SSLContext | None = None,
+    proxies: dict[str, str] | None = None,
+):
+    """使用逐请求实时代理构建 opener 发起标准 urllib 请求，彻底避免全局 _opener 缓存失效。"""
+    target_url = req.full_url if isinstance(req, urllib.request.Request) else str(req)
+    effective_proxies = proxies if proxies is not None else _resolve_live_proxies(target_url)
+    handlers: list[Any] = [urllib.request.ProxyHandler(effective_proxies)]
+    if ssl_context is not None:
+        handlers.append(urllib.request.HTTPSHandler(context=ssl_context))
+    opener = urllib.request.build_opener(*handlers)
+    try:
+        return opener.open(req, timeout=timeout)
+    except urllib.error.URLError as err:
+        # 仅当本地代理端口已关闭（秒拒）且为只读请求时，尝试一次直连兜底
+        method = (req.get_method() if isinstance(req, urllib.request.Request) else "GET").upper()
+        if effective_proxies and method in _IDEMPOTENT_HTTP_METHODS and _is_proxy_conn_refused(err):
+            direct_handlers: list[Any] = [urllib.request.ProxyHandler({})]
+            if ssl_context is not None:
+                direct_handlers.append(urllib.request.HTTPSHandler(context=ssl_context))
+            return urllib.request.build_opener(*direct_handlers).open(req, timeout=timeout)
+        raise
+
+
 def make_json_transport(
     *,
     venue_label: str,
@@ -192,15 +257,11 @@ def make_json_transport(
     max_bytes: int = MAX_HTTP_RESPONSE_BYTES,
     retries: int = 2,
 ) -> TransportFn:
-    """构建标准库 urllib 安全 JSON 传输器（实时刷新系统代理、断连短退避重试、防 OOM 截断、脱敏异常）。"""
+    """构建标准库 urllib 安全 JSON 传输器（实时刷新系统代理、仅只读方法重试防下单重放、本机直连保护、脱敏异常）。"""
     import time as _time
 
     def _open_once(req: urllib.request.Request, timeout: float, proxies: dict[str, str] | None) -> Any:
-        handlers: list[Any] = [urllib.request.ProxyHandler(proxies if proxies is not None else _resolve_live_proxies())]
-        if ssl_context is not None:
-            handlers.append(urllib.request.HTTPSHandler(context=ssl_context))
-        opener = urllib.request.build_opener(*handlers)
-        with opener.open(req, timeout=timeout) as resp:
+        with open_url_live(req, timeout=timeout, ssl_context=ssl_context, proxies=proxies) as resp:
             raw = resp.read(max(1024, int(max_bytes)))
             if not raw:
                 return {}
@@ -213,16 +274,19 @@ def make_json_transport(
         body: bytes | None,
         timeout: float,
     ) -> Any:
+        verb = method.upper()
         req_headers = {"User-Agent": "PrismQuant/2.0", "Accept": "application/json"}
         req_headers.update(headers)
-        req = urllib.request.Request(url, data=body, headers=req_headers, method=method.upper())
-        max_attempts = max(1, int(retries) + 1)
+        req = urllib.request.Request(url, data=body, headers=req_headers, method=verb)
+        # 安全红线：仅幂等只读请求（GET/HEAD/OPTIONS）允许自动重试；POST/PUT/DELETE 绝不自动重放以防重复下单
+        is_idempotent = verb in _IDEMPOTENT_HTTP_METHODS
+        max_attempts = max(1, int(retries) + 1) if is_idempotent else 1
         last_err: BrokerError | None = None
 
         for attempt in range(max_attempts):
             try:
                 # 每次动态读取系统代理，彻底根治代理软件重启/换端口后进程永久超时
-                proxies = _resolve_live_proxies()
+                proxies = _resolve_live_proxies(url)
                 return _open_once(req, timeout, proxies)
             except urllib.error.HTTPError as err:
                 snippet = ""
@@ -239,19 +303,19 @@ def make_json_transport(
                     cat = "rejected"
                 detail = f" ({snippet})" if snippet else ""
                 last_err = BrokerError(cat, f"{venue_label} HTTP {err.code}{detail}")
-                if err.code in {429, 502, 503, 504} and attempt + 1 < max_attempts:
+                if is_idempotent and err.code in {429, 502, 503, 504} and attempt + 1 < max_attempts:
                     _time.sleep(0.4 * (attempt + 1))
                     continue
                 raise last_err from None
             except urllib.error.URLError as err:
                 last_err = BrokerError("network", f"{venue_label} 网络连接失败：{err.reason}")
-                if attempt + 1 < max_attempts:
+                if is_idempotent and attempt + 1 < max_attempts:
                     _time.sleep(0.35 * (attempt + 1))
                     continue
                 raise last_err from None
             except (TimeoutError, OSError) as err:
                 last_err = BrokerError("network", f"{venue_label} 请求超时或网络中断：{type(err).__name__}")
-                if attempt + 1 < max_attempts:
+                if is_idempotent and attempt + 1 < max_attempts:
                     _time.sleep(0.35 * (attempt + 1))
                     continue
                 raise last_err from None

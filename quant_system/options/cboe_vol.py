@@ -45,10 +45,12 @@ def _parse_cboe_csv(text: str, col_name: str, max_date: date = SAMPLE_END) -> pd
 
 def fetch_and_seal_cboe_pre2025(output_path: Path = CBOE_PARQUET, max_date: date = SAMPLE_END) -> Path:
     """从 CBOE 官方下载 VIX/VIX3M/VVIX，严格截断 <= 2024-12-31 后封口写入 Parquet。"""
+    from quant_system.venues.base import open_url_live
+
     frames: list[pd.DataFrame] = []
     for name, url in CBOE_URLS.items():
         req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-        with urllib.request.urlopen(req, timeout=20) as resp:
+        with open_url_live(req, timeout=20) as resp:
             text = resp.read().decode("utf-8", errors="replace")
         frames.append(_parse_cboe_csv(text, name, max_date=max_date))
 

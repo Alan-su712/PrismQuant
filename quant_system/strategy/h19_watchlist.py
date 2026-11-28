@@ -110,7 +110,9 @@ def fetch_sec_companyfacts(
     url = SEC_COMPANYFACTS_URL.format(cik=cik)
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     try:
-        with urllib.request.urlopen(req, timeout=20) as resp:
+        from quant_system.venues.base import open_url_live
+
+        with open_url_live(req, timeout=20) as resp:
             raw_bytes = resp.read()
         data = json.loads(raw_bytes.decode("utf-8"))
     except Exception:  # noqa: BLE001
