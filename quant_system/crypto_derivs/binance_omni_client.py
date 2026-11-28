@@ -15,7 +15,9 @@ from quant_system.data.bars import Bar
 from quant_system.io_utils import ensure_utc
 from quant_system.venues.base import (
     TransportFn,
+    compute_server_time_offset_ms,
     decode_transport_result,
+    is_timestamp_drift_error,
     make_json_transport,
     ms_to_utc,
     to_float,
@@ -63,7 +65,21 @@ class BinanceFuturesClient:
         self.recv_window = max(1000, int(recv_window))
         self.timeout = max(1.0, float(timeout))
         self._clock = clock or (lambda: datetime.now(timezone.utc))
+        self._auto_sync_time = clock is None and transport is None
+        self._time_offset_ms = 0
+        self._time_synced = False
         self._transport = transport or make_json_transport(venue_label="Binance USD-M Futures")
+
+    def sync_server_time(self) -> int:
+        """调用币安合约免费公共授时接口 /fapi/v1/time 校准本机时钟偏移，防止 -1021 拒签。"""
+        t0 = int(ensure_utc(self._clock()).timestamp() * 1000)
+        payload = self._public_request("/fapi/v1/time")
+        t1 = int(ensure_utc(self._clock()).timestamp() * 1000)
+        if isinstance(payload, dict) and payload.get("serverTime"):
+            srv_ms = int(payload["serverTime"])
+            self._time_offset_ms = compute_server_time_offset_ms(t0, t1, srv_ms)
+            self._time_synced = True
+        return self._time_offset_ms
         self._meta_cache: dict[str, dict[str, Any]] = {}
 
     @classmethod
@@ -111,23 +127,39 @@ class BinanceFuturesClient:
     ) -> Any:
         if not self.has_credentials():
             raise BrokerError("auth", "未配置 Binance API Key / Secret（无法访问合约账户接口）")
+        if self._auto_sync_time and not self._time_synced:
+            try:
+                self.sync_server_time()
+            except Exception:  # noqa: BLE001
+                pass
         rel = path if path.startswith("/") else f"/{path}"
-        items: list[tuple[str, Any]] = []
+        base_items: list[tuple[str, Any]] = []
         if params:
             raw_items = list(params.items()) if isinstance(params, dict) else list(params)
-            items.extend((k, v) for k, v in raw_items if v is not None and v != "")
-        ts_ms = int(ensure_utc(self._clock()).timestamp() * 1000)
-        items.append(("recvWindow", self.recv_window))
-        items.append(("timestamp", ts_ms))
-        query_str = urllib.parse.urlencode(items)
-        signature = binance_hmac_sha256(query_str, self._api_secret)
-        url = f"{self.base_url}{rel}?{query_str}&signature={signature}"
+            base_items.extend((k, v) for k, v in raw_items if v is not None and v != "")
         headers = {"X-MBX-APIKEY": self._api_key}
         body = b"" if method.upper() in {"POST", "DELETE", "PUT"} else None
-        raw = self._transport(method.upper(), url, headers, body, self.timeout)
-        payload = decode_transport_result(raw, "Binance USD-M Futures")
-        self._check_error(payload)
-        return payload
+
+        def _execute_once() -> Any:
+            items = list(base_items)
+            ts_ms = int(ensure_utc(self._clock()).timestamp() * 1000) + self._time_offset_ms
+            items.append(("recvWindow", self.recv_window))
+            items.append(("timestamp", ts_ms))
+            query_str = urllib.parse.urlencode(items)
+            signature = binance_hmac_sha256(query_str, self._api_secret)
+            url = f"{self.base_url}{rel}?{query_str}&signature={signature}"
+            raw = self._transport(method.upper(), url, headers, body, self.timeout)
+            payload = decode_transport_result(raw, "Binance USD-M Futures")
+            self._check_error(payload)
+            return payload
+
+        try:
+            return _execute_once()
+        except BrokerError as err:
+            if is_timestamp_drift_error(err):
+                self.sync_server_time()
+                return _execute_once()
+            raise
 
     def exchange_info(self) -> dict[str, Any]:
         """读取 fapi/v1/exchangeInfo，按 underlyingType（COIN/EQUITY/COMMODITY）自动归类合约元数据。"""

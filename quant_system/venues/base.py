@@ -170,6 +170,24 @@ def decode_transport_result(raw: Any, venue_label: str) -> Any:
 _IDEMPOTENT_HTTP_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 
 
+def compute_server_time_offset_ms(local_before_ms: int, local_after_ms: int, server_ms: int) -> int:
+    """根据授时请求往返中点计算本机相对交易所服务器的精确毫秒偏移（server - local_mid）。"""
+    mid_local = (int(local_before_ms) + int(local_after_ms)) // 2
+    return int(server_ms) - mid_local
+
+
+def is_timestamp_drift_error(err: Exception) -> bool:
+    """判断异常是否为交易所网关层的时间戳漂移拒签（Binance -1021 / Bybit 10002 / OKX 50102）。"""
+    msg = str(err or "").lower()
+    if "-1021" in msg or "ahead of the server" in msg or "outside of the recvwindow" in msg:
+        return True
+    if "(10002)" in msg or ("10002" in msg and "timestamp" in msg) or "check your server timestamp" in msg:
+        return True
+    if "(50102)" in msg or "timestamp request expired" in msg:
+        return True
+    return False
+
+
 def build_failover_bases(current_base: str, fallback_bases: Sequence[str]) -> list[str]:
     """构建主备节点轮换序列：仅当当前地址位于官方默认节点池内时启用多节点自动容灾，尊重用户自定义网关。"""
     clean_current = str(current_base or "").strip().rstrip("/")

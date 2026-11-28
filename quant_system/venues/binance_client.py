@@ -17,8 +17,10 @@ from quant_system.venues.base import (
     TransportFn,
     VenueCapabilities,
     build_failover_bases,
+    compute_server_time_offset_ms,
     decode_transport_result,
     from_venue_symbol,
+    is_timestamp_drift_error,
     make_json_transport,
     ms_to_utc,
     to_float,
@@ -96,9 +98,23 @@ class BinanceSpotClient:
         self.recv_window = max(1000, int(recv_window))
         self.timeout = max(1.0, float(timeout))
         self._clock = clock or (lambda: datetime.now(timezone.utc))
+        self._auto_sync_time = clock is None and transport is None
+        self._time_offset_ms = 0
+        self._time_synced = False
         self._transport = transport or make_json_transport(venue_label="Binance Spot")
         self._order_symbols: dict[str, str] = {}
         self._last_prices: dict[str, float] = {}
+
+    def sync_server_time(self) -> int:
+        """调用币安免费公共授时接口 /api/v3/time 校准本机时钟偏移，彻底根治 -1021 时间超前拒签。"""
+        t0 = int(ensure_utc(self._clock()).timestamp() * 1000)
+        payload = self._public_request("/api/v3/time")
+        t1 = int(ensure_utc(self._clock()).timestamp() * 1000)
+        if isinstance(payload, dict) and payload.get("serverTime"):
+            srv_ms = int(payload["serverTime"])
+            self._time_offset_ms = compute_server_time_offset_ms(t0, t1, srv_ms)
+            self._time_synced = True
+        return self._time_offset_ms
 
     def has_credentials(self) -> bool:
         return bool(self._api_key and self._api_secret)
@@ -150,37 +166,54 @@ class BinanceSpotClient:
         _assert_spot_only_url(path)
         if not self.has_credentials():
             raise BrokerError("auth", "未配置 Binance Spot API Key / Secret")
+        if self._auto_sync_time and not self._time_synced:
+            try:
+                self.sync_server_time()
+            except Exception:  # noqa: BLE001
+                pass
         rel = path if path.startswith("/") else f"/{path}"
-        items: list[tuple[str, Any]] = []
+        base_items: list[tuple[str, Any]] = []
         if params:
             raw_items = list(params.items()) if isinstance(params, dict) else list(params)
-            items.extend((k, v) for k, v in raw_items if v is not None and v != "")
-        ts_ms = int(ensure_utc(self._clock()).timestamp() * 1000)
-        items.append(("recvWindow", self.recv_window))
-        items.append(("timestamp", ts_ms))
-        query_str = urllib.parse.urlencode(items)
-        signature = binance_hmac_sha256(query_str, self._api_secret)
+            base_items.extend((k, v) for k, v in raw_items if v is not None and v != "")
         headers = {"X-MBX-APIKEY": self._api_key}
-        body = b"" if method.upper() in {"POST", "DELETE", "PUT"} else None
+        verb = method.upper()
+        body = b"" if verb in {"POST", "DELETE", "PUT"} else None
         # 仅只读 GET 支持多节点自动容灾重试，POST/DELETE 绝不自动重放以防重复下单
-        bases = self._candidate_bases() if method.upper() == "GET" else [self.base_url]
-        last_err: BrokerError | None = None
-        for base in bases:
-            url = f"{base}{rel}?{query_str}&signature={signature}"
-            try:
-                raw = self._transport(method.upper(), url, headers, body, self.timeout)
-                payload = decode_transport_result(raw, "Binance Spot")
-                self._check_error_payload(payload)
-                if base != self.base_url:
-                    self.base_url = base
-                return payload
-            except BrokerError as err:
-                last_err = err
-                if err.category == "network" and method.upper() == "GET":
-                    continue
-                raise
-        assert last_err is not None
-        raise last_err
+        bases = self._candidate_bases() if verb == "GET" else [self.base_url]
+
+        def _execute_once() -> Any:
+            items = list(base_items)
+            ts_ms = int(ensure_utc(self._clock()).timestamp() * 1000) + self._time_offset_ms
+            items.append(("recvWindow", self.recv_window))
+            items.append(("timestamp", ts_ms))
+            query_str = urllib.parse.urlencode(items)
+            signature = binance_hmac_sha256(query_str, self._api_secret)
+            last_err: BrokerError | None = None
+            for base in bases:
+                url = f"{base}{rel}?{query_str}&signature={signature}"
+                try:
+                    raw = self._transport(verb, url, headers, body, self.timeout)
+                    payload = decode_transport_result(raw, "Binance Spot")
+                    self._check_error_payload(payload)
+                    if base != self.base_url:
+                        self.base_url = base
+                    return payload
+                except BrokerError as err:
+                    last_err = err
+                    if err.category == "network" and verb == "GET":
+                        continue
+                    raise
+            assert last_err is not None
+            raise last_err
+
+        try:
+            return _execute_once()
+        except BrokerError as err:
+            if is_timestamp_drift_error(err):
+                self.sync_server_time()
+                return _execute_once()
+            raise
 
     def quotes(self, symbols: Sequence[str]) -> dict[str, Quote]:
         wanted = [to_venue_symbol(s, self.venue_id) for s in symbols if str(s).strip()]
