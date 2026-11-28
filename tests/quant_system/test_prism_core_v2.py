@@ -899,6 +899,49 @@ def test_schwab_token_bucket_burst_account_hash_cache_and_ibkr_conid_cache() -> 
     ibkr_client.clear_ibkr_process_caches()
 
 
+def test_schwab_edge_transport_keepalive_and_failover(monkeypatch: pytest.MonkeyPatch) -> None:
+    """验证嘉信专用 Transport 具备 90s Keep-Alive、SNI 边缘直连与异常无缝回退能力。"""
+    import httpx
+    from quant_system.broker import schwab_oauth
+
+    tr = schwab_oauth._build_schwab_low_latency_transport("http://127.0.0.1:7892", allow_edge_direct=True)
+    try:
+        assert tr.keepalive_expiry == 90.0
+        assert tr._edge_transport._pool._keepalive_expiry == 90.0
+        assert tr._fallback_transport._pool._keepalive_expiry == 90.0
+
+        # 模拟发现最快官方边缘 IP，验证发往 api.schwabapi.com 的请求走边缘 IP + 严格 SNI
+        seen_edge: list[tuple[str, str, str]] = []
+        seen_fallback: list[str] = []
+
+        def fake_edge(req: httpx.Request) -> httpx.Response:
+            seen_edge.append((req.url.host, req.headers.get("host", ""), str((req.extensions or {}).get("sni_hostname", ""))))
+            if len(seen_edge) == 2:
+                raise httpx.ConnectError("edge ip unreachable")
+            return httpx.Response(200, json={"ok": True})
+
+        def fake_fb(req: httpx.Request) -> httpx.Response:
+            seen_fallback.append(req.url.host)
+            return httpx.Response(200, json={"fallback": True})
+
+        monkeypatch.setattr(tr._edge_transport, "handle_request", fake_edge)
+        monkeypatch.setattr(tr._fallback_transport, "handle_request", fake_fb)
+        monkeypatch.setattr(schwab_oauth, "_FASTEST_EDGE_IP", "23.61.202.75")
+
+        r1 = tr.handle_request(httpx.Request("GET", "https://api.schwabapi.com/marketdata/v1/quotes?symbols=SPY"))
+        assert r1.status_code == 200
+        assert seen_edge[0] == ("23.61.202.75", "api.schwabapi.com", "api.schwabapi.com")
+
+        # 第 2 次边缘 IP 断连 -> 自动清空坏边缘 IP 并无缝回退默认域名链路
+        r2 = tr.handle_request(httpx.Request("GET", "https://api.schwabapi.com/marketdata/v1/quotes?symbols=SPY"))
+        assert r2.status_code == 200
+        assert seen_fallback == ["api.schwabapi.com"]
+        assert schwab_oauth._FASTEST_EDGE_IP is None
+    finally:
+        tr.close()
+
+
+
 
 
 

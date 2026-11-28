@@ -29,8 +29,199 @@ _CLIENT_STORE_MTIME_NS: int | None = None
 _CLIENT_PROXY_SIG: tuple[tuple[str, str], ...] | None = None
 _CACHED_ACCOUNT_HASH: str | None = None
 _WARMUP_STARTED = False
+_LAST_SCHWAB_ACTIVITY_TS: float = 0.0
+_EDGE_IP_LOCK = threading.Lock()
+_FASTEST_EDGE_IP: str | None = None
+_FASTEST_EDGE_TS: float = 0.0
 _CLIENT_LOCK = threading.RLock()
 _STORE_LOCK = threading.RLock()
+
+_SCHWAB_API_HOST = "api.schwabapi.com"
+_SCHWAB_KEEPALIVE_EXPIRY = 90.0
+_SCHWAB_KEEPALIVE_INTERVAL = 22.0
+
+
+def _is_valid_public_ipv4(ip: str) -> bool:
+    parts = str(ip or "").strip().split(".")
+    if len(parts) != 4:
+        return False
+    try:
+        nums = [int(p) for p in parts]
+    except ValueError:
+        return False
+    if any(n < 0 or n > 255 for n in nums):
+        return False
+    # 排除回环、内网、以及代理 TUN Fake-IP (198.18.0.0/15)
+    if nums[0] in {0, 10, 127}:
+        return False
+    if nums[0] == 172 and 16 <= nums[1] <= 31:
+        return False
+    if nums[0] == 192 and nums[1] == 168:
+        return False
+    if nums[0] == 198 and nums[1] in {18, 19}:
+        return False
+    return True
+
+
+def _discover_fastest_schwab_edge_ip(*, force: bool = False) -> str | None:
+    """通过官方 DoH 并发探测就近 Akamai 边缘 IP（严格校验 api.schwabapi.com TLS 证书），绕开代理 TUN 绕路。"""
+    global _FASTEST_EDGE_IP, _FASTEST_EDGE_TS
+    now = time.monotonic()
+    with _EDGE_IP_LOCK:
+        if not force and _FASTEST_EDGE_IP and (now - _FASTEST_EDGE_TS) < 1800.0:
+            return _FASTEST_EDGE_IP
+
+    try:
+        import concurrent.futures
+        import socket
+        import ssl
+        import httpx
+    except ImportError:
+        return None
+
+    candidates: list[str] = []
+    try:
+        with httpx.Client(trust_env=False, timeout=2.5) as c:
+            resp = c.get(f"https://223.5.5.5/resolve?name={_SCHWAB_API_HOST}&type=A")
+            if resp.status_code == 200:
+                for row in (resp.json().get("Answer") or []):
+                    if row.get("type") == 1:
+                        ip = str(row.get("data") or "").strip()
+                        if _is_valid_public_ipv4(ip) and ip not in candidates:
+                            candidates.append(ip)
+    except Exception:  # noqa: BLE001
+        return None
+
+    if not candidates:
+        return None
+
+    def _probe_ip(ip: str) -> tuple[float, str] | None:
+        try:
+            t0 = time.perf_counter()
+            s = socket.create_connection((ip, 443), timeout=2.5)
+            try:
+                s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                ctx = ssl.create_default_context()
+                with ctx.wrap_socket(s, server_hostname=_SCHWAB_API_HOST):
+                    dt_ms = (time.perf_counter() - t0) * 1000.0
+                    return (dt_ms, ip)
+            finally:
+                try:
+                    s.close()
+                except OSError:
+                    pass
+        except Exception:  # noqa: BLE001
+            return None
+
+    best: tuple[float, str] | None = None
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, len(candidates))) as ex:
+        for res in ex.map(_probe_ip, candidates[:4]):
+            if res is not None and (best is None or res[0] < best[0]):
+                best = res
+
+    # 仅当就近边缘 IP 握手明显快于绕路（< 350ms）时启用
+    chosen = best[1] if (best is not None and best[0] < 350.0) else None
+    with _EDGE_IP_LOCK:
+        _FASTEST_EDGE_IP = chosen
+        _FASTEST_EDGE_TS = time.monotonic()
+    return chosen
+
+
+def _has_explicit_user_proxy() -> bool:
+    try:
+        from quant_system.runtime_config import load_runtime_config
+
+        return bool(str(load_runtime_config().http_proxy_url or "").strip())
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _build_schwab_low_latency_transport(proxy_url: str | None, *, allow_edge_direct: bool = True):
+    """构建嘉信专用低延迟 httpx Transport：90s Keep-Alive 长连接池 + 最快就近 Akamai 边缘直连 + 异常无缝回退。"""
+    import httpx
+
+    limits = httpx.Limits(
+        max_connections=32,
+        max_keepalive_connections=16,
+        keepalive_expiry=_SCHWAB_KEEPALIVE_EXPIRY,
+    )
+
+    class SchwabEdgeHTTPTransport(httpx.BaseTransport):
+        def __init__(self) -> None:
+            self.keepalive_expiry = _SCHWAB_KEEPALIVE_EXPIRY
+            self.allow_edge_direct = bool(allow_edge_direct)
+            self._edge_transport = httpx.HTTPTransport(limits=limits)
+            self._fallback_transport = httpx.HTTPTransport(
+                proxy=proxy_url if proxy_url else None,
+                limits=limits,
+            )
+
+        def _get_edge_ip(self) -> str | None:
+            if not self.allow_edge_direct:
+                return None
+            with _EDGE_IP_LOCK:
+                return _FASTEST_EDGE_IP
+
+        def handle_request(self, request: httpx.Request) -> httpx.Response:
+            global _LAST_SCHWAB_ACTIVITY_TS, _FASTEST_EDGE_IP
+            _LAST_SCHWAB_ACTIVITY_TS = time.monotonic()
+            edge_ip = self._get_edge_ip()
+            if edge_ip and request.url.host == _SCHWAB_API_HOST and request.url.scheme == "https":
+                edge_url = request.url.copy_with(host=edge_ip)
+                headers = request.headers.copy()
+                headers["host"] = _SCHWAB_API_HOST
+                exts = dict(request.extensions or {})
+                exts["sni_hostname"] = _SCHWAB_API_HOST
+                edge_req = httpx.Request(
+                    method=request.method,
+                    url=edge_url,
+                    headers=headers,
+                    stream=request.stream,
+                    extensions=exts,
+                )
+                try:
+                    return self._edge_transport.handle_request(edge_req)
+                except httpx.TransportError as err:
+                    # 边缘 IP 失效时立即清缓存；仅对幂等请求或建连前 ConnectError 安全回退默认链路，绝不重放已发出的下单
+                    with _EDGE_IP_LOCK:
+                        if _FASTEST_EDGE_IP == edge_ip:
+                            _FASTEST_EDGE_IP = None
+                    is_idempotent = request.method.upper() in {"GET", "HEAD", "OPTIONS"}
+                    if is_idempotent or isinstance(err, (httpx.ConnectError, httpx.ConnectTimeout)):
+                        return self._fallback_transport.handle_request(request)
+                    raise
+            return self._fallback_transport.handle_request(request)
+
+        def close(self) -> None:
+            for tr in (self._edge_transport, self._fallback_transport):
+                try:
+                    tr.close()
+                except Exception:  # noqa: BLE001
+                    pass
+
+    return SchwabEdgeHTTPTransport()
+
+
+def _install_low_latency_transport(schwab_client: object, proxy_map: dict[str, str]) -> None:
+    """升级 schwab-py 默认 5 秒即断的 httpx 连接池至 90s Keep-Alive + 就近边缘路由。"""
+    try:
+        import httpx
+    except ImportError:
+        return
+    session = getattr(schwab_client, "session", None)
+    if session is None:
+        return
+    old_tr = getattr(session, "_transport", None)
+    if not isinstance(old_tr, httpx.BaseTransport):
+        return
+    proxy_url = str(proxy_map.get("https") or proxy_map.get("http") or "").strip() or None
+    allow_edge = not _has_explicit_user_proxy()
+    new_tr = _build_schwab_low_latency_transport(proxy_url, allow_edge_direct=allow_edge)
+    session._transport = new_tr
+    try:
+        old_tr.close()
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def is_client_warm() -> bool:
@@ -53,11 +244,11 @@ def set_cached_account_hash(account_hash: str) -> None:
         _CACHED_ACCOUNT_HASH = clean
 
 
-def warmup_client_async() -> bool:
-    """后台静默预热嘉信 OAuth 客户端与跨太平洋 TLS 长连接池，消除首次操作 1.5–2.2s 冷启动。"""
+def warmup_client_async(*, keepalive: bool = True) -> bool:
+    """后台静默预热嘉信客户端、竞速就近 Akamai 边缘节点并持续 25s 轻量保活，彻底消灭冷握手反弹。"""
     global _WARMUP_STARTED
     with _CLIENT_LOCK:
-        if _WARMUP_STARTED or _CLIENT is not None:
+        if _WARMUP_STARTED:
             return False
         if not ready():
             return False
@@ -65,11 +256,32 @@ def warmup_client_async() -> bool:
 
     def _bg() -> None:
         try:
+            if not _has_explicit_user_proxy():
+                _discover_fastest_schwab_edge_ip()
             cli = client()
             # 极轻量 $0 只读报价预握手，把 TCP + TLS 1.3 + 可能的 Token 续期提前消化在后台
             cli.get_quotes(["SPY"])
         except Exception:  # noqa: BLE001
             pass
+
+        if not keepalive:
+            return
+
+        # 低频轻量长连接保活（每 22s 仅在空闲时发一次 99B 轻量请求，占嘉信 120/min 限流不足 2.5%）
+        while True:
+            time.sleep(_SCHWAB_KEEPALIVE_INTERVAL)
+            with _CLIENT_LOCK:
+                if not _WARMUP_STARTED:
+                    return
+                active_cli = _CLIENT
+            if active_cli is None:
+                continue
+            if (time.monotonic() - _LAST_SCHWAB_ACTIVITY_TS) < (_SCHWAB_KEEPALIVE_INTERVAL - 2.0):
+                continue
+            try:
+                active_cli.get_market_hours(["equity"])
+            except Exception:  # noqa: BLE001
+                pass
 
     threading.Thread(target=_bg, name="prism-schwab-warmup", daemon=True).start()
     return True
@@ -301,6 +513,7 @@ def client():
             save_token,
             enforce_enums=False,
         )
+        _install_low_latency_transport(_CLIENT, proxy_map)
         _CLIENT_STORE_MTIME_NS = mtime
         _CLIENT_PROXY_SIG = proxy_sig
         result = _CLIENT
