@@ -945,6 +945,8 @@ def should_hot_reload_paper(
     current_strategy: str,
     latest_venue: str,
     latest_strategy: str,
+    current_crypto_exec_mode: str = "",
+    latest_crypto_exec_mode: str = "",
 ) -> bool:
     """判断模拟盘是否应在检测到网页配置变更后自动无感热切渠道/策略（实盘永久禁止）。"""
     if mode != "paper" or fake_data or once or custom_settings is not None:
@@ -952,6 +954,13 @@ def should_hot_reload_paper(
     if not pinned_venue and latest_venue and latest_venue != current_venue:
         return True
     if not pinned_strategy and latest_strategy and latest_strategy != current_strategy:
+        return True
+    if (
+        not pinned_strategy
+        and current_crypto_exec_mode
+        and latest_crypto_exec_mode
+        and current_crypto_exec_mode != latest_crypto_exec_mode
+    ):
         return True
     return False
 
@@ -983,6 +992,7 @@ def run(
         if eff_venue not in VENUE_PRESETS:
             eff_venue = "schwab"
         is_crypto_track = VENUE_PRESETS[eff_venue]["market_track"] == "crypto_spot"
+        eff_crypto_exec_mode = str(rt_cfg.crypto_exec_mode or "spot").strip().lower() if is_crypto_track else ""
 
         lock_path = (PAPER_LOCK_PATH.parent / f"paper_{eff_venue}.lock") if is_crypto_track else PAPER_LOCK_PATH
         lock_fh = None
@@ -991,6 +1001,154 @@ def run(
             if lock_fh is None:
                 print("检测到已有同渠道模拟盘进程正在运行，已拒绝重复启动。", flush=True)
                 return 2
+
+        # 当处于加密渠道且选定 USDⓈ-M 永续合约模式时，主守护进程自动驱动 PrismCore Alpha-X 双速微账户引擎
+        if (
+            mode == "paper"
+            and not fake_data
+            and is_crypto_track
+            and eff_crypto_exec_mode == "usdm_futures"
+            and strategy is None
+            and settings is None
+        ):
+            from quant_system.paths import crypto_alpha_state_path, crypto_attribution_path
+            from quant_system.prism_core.alpha_x.crypto_runner import run_alpha_x_cycle
+            from quant_system.prism_core.alpha_x.execution_fsm import ConvexityExecutionFSM
+            from quant_system.prism_core.realtime.ws_stream import get_realtime_feed, is_tick_fresh
+            from quant_system.runtime_config import MICRO_CHALLENGE_UNIVERSE
+
+            c_root = PAPER_LEDGER_PATH.parents[1] / f"crypto_{eff_venue}"
+            c_status_path = c_root / "status.json"
+            c_journal = Journal(c_root / "logs")
+            ws_feed = None
+            if not once and rt_cfg.crypto_ws_fast_mode:
+                try:
+                    ws_feed = get_realtime_feed(eff_venue, MICRO_CHALLENGE_UNIVERSE, auto_start=True)
+                except Exception:  # noqa: BLE001
+                    ws_feed = None
+
+            print(
+                f"PrismCore Alpha-X [{eff_venue.upper()}] 已由主守护进程无缝接管 | "
+                f"本金=${rt_cfg.crypto_paper_capital_usd:.2f} | 画像={rt_cfg.crypto_risk_profile} | 30s多周期+1s秒级WS盯市",
+                flush=True,
+            )
+            reload_requested = False
+            try:
+                while True:
+                    try:
+                        ax_res = run_alpha_x_cycle(venue_id=eff_venue)
+                        ax_st = ax_res["state"]
+                        ax_att = ax_res["attribution"]
+                        now_utc = datetime.now(timezone.utc)
+                        _atomic_write_json(
+                            c_status_path,
+                            {
+                                "mode": ax_res.get("execution_mode", "paper"),
+                                "strategy_mode": "prism_alpha_x",
+                                "updated_at": now_utc.isoformat(),
+                                "updated_et": now_utc.strftime("%Y-%m-%d %H:%M:%S UTC"),
+                                "session_open": True,
+                                "kill_switch": bool(ax_res.get("kill_switch")),
+                                "safe_paused": False,
+                                "consecutive_errors": 0,
+                                "last_error": "",
+                                "cash": float(ax_st.get("available_balance_usd") or 0.0),
+                                "equity": float(ax_st.get("equity_usd") or 0.0),
+                                "daily_pnl": float(ax_st.get("realized_pnl_usd") or 0.0) + float(ax_st.get("unrealized_pnl_usd") or 0.0),
+                                "positions": ax_st.get("positions") or {},
+                                "open_orders": [],
+                                "signals": {s["symbol"]: s["action"] for s in (ax_st.get("last_signals") or []) if "symbol" in s},
+                                "llm": {"fresh": True, "last_refresh_at": now_utc.isoformat(), "last_error": "", "lights": {}, "usage": {}},
+                            },
+                        )
+                        ws_lat = ws_feed.status().get("avg_latency_ms") if ws_feed else None
+                        lat_txt = f"WS={ws_lat:.0f}ms" if isinstance(ws_lat, (int, float)) else "REST"
+                        print(
+                            f"[{ax_st.get('updated_utc')}] Alpha-X {eff_venue.upper()} ({lat_txt}) "
+                            f"净值=${ax_st.get('equity_usd'):.2f} ({ax_att.get('total_return_pct'):+.2f}%) | "
+                            f"持仓={len(ax_st.get('positions') or {})} | 闭环={ax_att.get('closed_trades_count')}笔",
+                            flush=True,
+                        )
+                    except Exception as ax_err:  # noqa: BLE001
+                        print(f"[Alpha-X 周期异常] {type(ax_err).__name__}: {ax_err}", flush=True)
+
+                    if once:
+                        return 0
+
+                    for sec_i in range(30):
+                        time.sleep(1.0)
+                        if (sec_i + 1) % 3 == 0:
+                            try:
+                                latest = load_runtime_config()
+                                latest_v = (latest.venue or "schwab").strip().lower()
+                                if latest_v not in VENUE_PRESETS:
+                                    latest_v = "schwab"
+                                latest_is_cry = VENUE_PRESETS[latest_v]["market_track"] == "crypto_spot"
+                                latest_exec_m = str(latest.crypto_exec_mode or "spot").strip().lower() if latest_is_cry else "tradfi"
+                                if should_hot_reload_paper(
+                                    mode=mode,
+                                    fake_data=fake_data,
+                                    once=once,
+                                    pinned_venue=venue,
+                                    pinned_strategy=strategy,
+                                    custom_settings=settings,
+                                    current_venue=eff_venue,
+                                    current_strategy="prism_alpha_x",
+                                    latest_venue=latest_v,
+                                    latest_strategy="prism_alpha_x",
+                                    current_crypto_exec_mode="usdm_futures",
+                                    latest_crypto_exec_mode=latest_exec_m,
+                                ):
+                                    print(
+                                        f"[热切换] 检测到渠道/执行轨道变更 ({eff_venue}/usdm_futures -> {latest_v}/{latest_exec_m})，正在无缝重建模拟盘引擎…",
+                                        flush=True,
+                                    )
+                                    c_journal.record("venue_reload", {"from_venue": eff_venue, "to_venue": latest_v, "to_mode": latest_exec_m})
+                                    reload_requested = True
+                                    break
+                            except Exception:  # noqa: BLE001
+                                pass
+                        if ws_feed is not None:
+                            try:
+                                cur_rt = load_runtime_config()
+                                fsm_fast = ConvexityExecutionFSM(
+                                    eff_venue,
+                                    state_path=crypto_alpha_state_path(eff_venue),
+                                    attribution_path=crypto_attribution_path(eff_venue),
+                                    initial_capital_usd=cur_rt.crypto_paper_capital_usd,
+                                    risk_profile=cur_rt.crypto_risk_profile,
+                                    breakeven_r=cur_rt.crypto_breakeven_r,
+                                    trailing_atr_mult=cur_rt.crypto_trailing_atr_mult,
+                                    maker_only_entry=cur_rt.crypto_maker_only_entry,
+                                    max_dd_stop_pct=cur_rt.crypto_live_max_dd_stop_pct,
+                                )
+                                open_pos = fsm_fast.state.get("positions") or {}
+                                if open_pos:
+                                    snaps = ws_feed.all_snapshots()
+                                    live_marks = {
+                                        s: float(snaps[s]["mark_price"])
+                                        for s in open_pos
+                                        if s in snaps and is_tick_fresh(snaps[s], max_age_ms=15_000)
+                                    }
+                                    if live_marks:
+                                        evs = fsm_fast.update_positions(live_marks, fsm_fast.state.get("last_atr_pcts") or {})
+                                        if evs:
+                                            print(f"[WS 1s 快通道触发] {evs}", flush=True)
+                            except Exception:  # noqa: BLE001
+                                pass
+                    if reload_requested:
+                        break
+            except KeyboardInterrupt:
+                print("已手动停止。", flush=True)
+                return 0
+            finally:
+                if ws_feed is not None and reload_requested:
+                    ws_feed.stop()
+                _release_single_instance_lock(lock_fh)
+
+            if reload_requested:
+                continue
+            return 0
 
         eff_strategy = (
             (strategy or DEFAULT_STRATEGY_MODE)
@@ -1182,6 +1340,7 @@ def run(
                                 if latest_v not in VENUE_PRESETS:
                                     latest_v = "schwab"
                                 latest_is_cry = VENUE_PRESETS[latest_v]["market_track"] == "crypto_spot"
+                                latest_exec_m = str(latest.crypto_exec_mode or "spot").strip().lower() if latest_is_cry else ""
                                 latest_s = latest.strategy_mode or DEFAULT_STRATEGY_MODE
                                 if latest_is_cry and latest_s not in {"core_index", "alpha_stock_swing"}:
                                     latest_s = "alpha_stock_swing"
@@ -1196,6 +1355,8 @@ def run(
                                     current_strategy=eff_strategy,
                                     latest_venue=latest_v,
                                     latest_strategy=latest_s,
+                                    current_crypto_exec_mode=eff_crypto_exec_mode or "tradfi",
+                                    latest_crypto_exec_mode=latest_exec_m or "tradfi",
                                 ):
                                     print(
                                         f"[热切换] 检测到渠道/策略变更 ({eff_venue}/{eff_strategy} -> {latest_v}/{latest_s})，正在无缝重建模拟盘引擎…",

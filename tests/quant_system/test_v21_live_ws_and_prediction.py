@@ -131,6 +131,21 @@ def test_ws_frame_codec_and_three_exchange_realtime_ingest() -> None:
 
     ingest_exchange_message("okx", {"arg": {"channel": "tickers", "instId": "ETH-USDT-SWAP"}, "data": [{"instId": "ETH-USDT-SWAP", "bidPx": "3400", "askPx": "3401", "last": "3400.5", "ts": str(t_now - 70)}]}, ticks, win, now_ms=t_now)
     assert ticks["ETHUSDT"].mark_price == 3400.5
+    # OKX mark-price 频道应优先于 tickers 的 last 成交价
+    ingest_exchange_message("okx", {"arg": {"channel": "mark-price", "instId": "ETH-USDT-SWAP"}, "data": [{"instId": "ETH-USDT-SWAP", "markPx": "3402.25", "ts": str(t_now - 50)}]}, ticks, win, now_ms=t_now)
+    ingest_exchange_message("okx", {"arg": {"channel": "tickers", "instId": "ETH-USDT-SWAP"}, "data": [{"instId": "ETH-USDT-SWAP", "bidPx": "3400", "askPx": "3401", "last": "3399.0", "ts": str(t_now - 40)}]}, ticks, win, now_ms=t_now)
+    assert ticks["ETHUSDT"].mark_price == 3402.25
+
+    # 时钟偏移校准：即便本机时钟快 +2150ms，校准后延迟仍为真实毫秒级 (~40-60ms)，且 >15s 快照判为过期
+    from quant_system.prism_core.realtime.ws_stream import is_tick_fresh
+
+    clock_state = {"rtt_ms": 80.0}
+    skewed_now = t_now + 2150
+    ingest_exchange_message("binance", {"data": {"e": "markPriceUpdate", "s": "BTCUSDT", "p": "92100", "E": t_now}}, ticks, win, now_ms=skewed_now, clock_state=clock_state)
+    ingest_exchange_message("binance", {"data": {"e": "markPriceUpdate", "s": "BTCUSDT", "p": "92105", "E": t_now + 100}}, ticks, win, now_ms=skewed_now + 115, clock_state=clock_state)
+    assert 35.0 <= ticks["BTCUSDT"].latency_ms <= 80.0
+    assert is_tick_fresh(ticks["BTCUSDT"], max_age_ms=15_000, now_ms=skewed_now + 5_000) is True
+    assert is_tick_fresh(ticks["BTCUSDT"], max_age_ms=15_000, now_ms=skewed_now + 20_000) is False
 
 
 def test_live_auto_trade_two_step_guard_and_kill_reverts_to_paper(tmp_path: Path, monkeypatch) -> None:

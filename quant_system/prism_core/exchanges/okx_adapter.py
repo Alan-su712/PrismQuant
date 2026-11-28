@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import urllib.parse
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
@@ -15,7 +15,9 @@ from quant_system.prism_core.exchanges.base import ExchangeProfile, OrderBookImb
 from quant_system.venues.base import (
     TransportFn,
     build_failover_bases,
+    compute_server_time_offset_ms,
     decode_transport_result,
+    is_timestamp_drift_error,
     make_json_transport,
     ms_to_utc,
     to_float,
@@ -93,7 +95,21 @@ class OKXOmniAdapter:
         self._passphrase = str(passphrase or "").strip()
         self.timeout = max(1.0, float(timeout))
         self._clock = clock or (lambda: datetime.now(timezone.utc))
+        self._auto_sync_time = clock is None and transport is None
+        self._time_offset_ms = 0
+        self._time_synced = False
         self._transport = transport or make_json_transport(venue_label="OKX V5 SWAP")
+
+    def sync_server_time(self) -> int:
+        t0 = int(ensure_utc(self._clock()).timestamp() * 1000)
+        rows = self._public_get("/api/v5/public/time")
+        t1 = int(ensure_utc(self._clock()).timestamp() * 1000)
+        if rows and isinstance(rows[0], dict) and rows[0].get("ts"):
+            srv_ms = int(to_float(rows[0]["ts"], 0.0))
+            if srv_ms > 0:
+                self._time_offset_ms = compute_server_time_offset_ms(t0, t1, srv_ms)
+                self._time_synced = True
+        return self._time_offset_ms
         self._meta_cache: dict[str, dict[str, Any]] = {}
 
     @classmethod
@@ -145,33 +161,75 @@ class OKXOmniAdapter:
     def _signed_get(self, path: str, params: dict[str, Any] | None = None) -> list[Any]:
         if not self.has_credentials():
             raise BrokerError("auth", "未配置 OKX API Key / Secret / Passphrase")
+        if self._auto_sync_time and not self._time_synced:
+            try:
+                self.sync_server_time()
+            except Exception:  # noqa: BLE001
+                pass
         qs = urllib.parse.urlencode([(k, v) for k, v in (params or {}).items() if v is not None and v != ""])
         req_path = f"{path}?{qs}" if qs else path
+
+        def _execute_once() -> list[Any]:
+            ts = format_okx_timestamp(ensure_utc(self._clock()) + timedelta(milliseconds=self._time_offset_ms))
+            sig = okx_sign_base64(ts, "GET", req_path, "", self._api_secret)
+            headers = {
+                "OK-ACCESS-KEY": self._api_key,
+                "OK-ACCESS-SIGN": sig,
+                "OK-ACCESS-TIMESTAMP": ts,
+                "OK-ACCESS-PASSPHRASE": self._passphrase,
+            }
+            last_err: BrokerError | None = None
+            for base in self._candidate_bases():
+                try:
+                    raw = self._transport("GET", f"{base}{req_path}", headers, None, self.timeout)
+                    data = decode_transport_result(raw, "OKX V5 SWAP")
+                    if isinstance(data, dict) and str(data.get("code", "0")) != "0":
+                        raise BrokerError("auth", f"OKX V5 错误 ({data.get('code')}): {data.get('msg')}")
+                    if base != self.base_url:
+                        self.base_url = base
+                    return data.get("data") if isinstance(data, dict) and isinstance(data.get("data"), list) else []
+                except BrokerError as err:
+                    last_err = err
+                    if err.category == "network":
+                        continue
+                    raise
+            assert last_err is not None
+            raise last_err
+
+        try:
+            return _execute_once()
+        except BrokerError as err:
+            if is_timestamp_drift_error(err):
+                self.sync_server_time()
+                return _execute_once()
+            raise
+
+    def _signed_post(self, path: str, payload: dict[str, Any]) -> list[Any]:
+        """发送单次签名 POST 写请求（绝不对备用节点重放，防止非幂等重复下单）。"""
+        if not self.has_credentials():
+            raise BrokerError("auth", "未配置 OKX API Key / Secret / Passphrase")
+        body_str = json.dumps(payload or {}, separators=(",", ":"))
         ts = format_okx_timestamp(self._clock())
-        sig = okx_sign_base64(ts, "GET", req_path, "", self._api_secret)
+        sig = okx_sign_base64(ts, "POST", path, body_str, self._api_secret)
         headers = {
             "OK-ACCESS-KEY": self._api_key,
             "OK-ACCESS-SIGN": sig,
             "OK-ACCESS-TIMESTAMP": ts,
             "OK-ACCESS-PASSPHRASE": self._passphrase,
+            "Content-Type": "application/json",
         }
-        last_err: BrokerError | None = None
-        for base in self._candidate_bases():
-            try:
-                raw = self._transport("GET", f"{base}{req_path}", headers, None, self.timeout)
-                data = decode_transport_result(raw, "OKX V5 SWAP")
-                if isinstance(data, dict) and str(data.get("code", "0")) != "0":
-                    raise BrokerError("auth", f"OKX V5 错误 ({data.get('code')}): {data.get('msg')}")
-                if base != self.base_url:
-                    self.base_url = base
-                return data.get("data") if isinstance(data, dict) and isinstance(data.get("data"), list) else []
-            except BrokerError as err:
-                last_err = err
-                if err.category == "network":
-                    continue
-                raise
-        assert last_err is not None
-        raise last_err
+        raw = self._transport("POST", f"{self.base_url}{path}", headers, body_str.encode("utf-8"), self.timeout)
+        data = decode_transport_result(raw, "OKX V5 SWAP")
+        rows = data.get("data") if isinstance(data, dict) and isinstance(data.get("data"), list) else []
+        if isinstance(data, dict) and str(data.get("code", "0")) != "0":
+            code_str = str(data.get("code", ""))
+            sub_msg = str(rows[0].get("sMsg") or "") if rows and isinstance(rows[0], dict) else ""
+            cat = "auth" if code_str in {"50111", "50113", "50119", "50120"} else "rejected"
+            detail = f"{data.get('msg')} ({sub_msg})" if sub_msg else str(data.get("msg"))
+            raise BrokerError(cat, f"OKX V5 错误 ({code_str}): {detail}")
+        if rows and isinstance(rows[0], dict) and str(rows[0].get("sCode") or "0") != "0":
+            raise BrokerError("rejected", f"OKX 子单拒单 ({rows[0].get('sCode')}): {rows[0].get('sMsg')}")
+        return rows
 
     def exchange_info(self) -> dict[str, Any]:
         rows = self._public_get("/api/v5/public/instruments", {"instType": "SWAP"})
@@ -193,10 +251,13 @@ class OKXOmniAdapter:
                 "quote_asset": "USDT",
                 "tick_size": max(1e-9, to_float(r.get("tickSz"), 0.01)),
                 "step_size": max(1e-9, to_float(r.get("lotSz"), 1.0)),
+                "ct_val": max(1e-9, to_float(r.get("ctVal"), 1.0)),
+                "min_sz": max(1e-9, to_float(r.get("minSz"), 1.0)),
                 "min_notional": 5.0,
                 "maint_margin_pct": 0.5,
             }
             by_type["COIN"].append(sym)
+        self._meta_cache = dict(symbols_meta)
         return {
             "total_active": len(symbols_meta),
             "counts_by_type": {"COIN": len(by_type["COIN"])},

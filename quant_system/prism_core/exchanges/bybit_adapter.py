@@ -15,7 +15,9 @@ from quant_system.prism_core.exchanges.base import ExchangeProfile, OrderBookImb
 from quant_system.venues.base import (
     TransportFn,
     build_failover_bases,
+    compute_server_time_offset_ms,
     decode_transport_result,
+    is_timestamp_drift_error,
     make_json_transport,
     ms_to_utc,
     to_float,
@@ -92,7 +94,24 @@ class BybitOmniAdapter:
         self.recv_window = max(2000, int(recv_window))
         self.timeout = max(1.0, float(timeout))
         self._clock = clock or (lambda: datetime.now(timezone.utc))
+        self._auto_sync_time = clock is None and transport is None
+        self._time_offset_ms = 0
+        self._time_synced = False
         self._transport = transport or make_json_transport(venue_label="Bybit V5 Linear")
+
+    def sync_server_time(self) -> int:
+        t0 = int(ensure_utc(self._clock()).timestamp() * 1000)
+        res = self._public_get("/v5/market/time")
+        t1 = int(ensure_utc(self._clock()).timestamp() * 1000)
+        srv_ms = 0
+        if res.get("timeNano"):
+            srv_ms = int(res["timeNano"]) // 1_000_000
+        elif res.get("timeSecond"):
+            srv_ms = int(to_float(res.get("timeSecond"), 0.0) * 1000.0)
+        if srv_ms > 0:
+            self._time_offset_ms = compute_server_time_offset_ms(t0, t1, srv_ms)
+            self._time_synced = True
+        return self._time_offset_ms
         self._meta_cache: dict[str, dict[str, Any]] = {}
 
     @classmethod
@@ -147,48 +166,63 @@ class BybitOmniAdapter:
     def _signed_request(self, method: str, path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         if not self.has_credentials():
             raise BrokerError("auth", "未配置 Bybit API Key / Secret")
-        ts_ms = int(ensure_utc(self._clock()).timestamp() * 1000)
-        m = method.upper()
-        if m == "GET":
-            qs = urllib.parse.urlencode([(k, v) for k, v in (params or {}).items() if v is not None and v != ""])
-            sign = bybit_v5_hmac_sha256(ts_ms, self._api_key, self.recv_window, qs, self._api_secret)
-            suffix = path + (f"?{qs}" if qs else "")
-            body = None
-            bases = self._candidate_bases()
-        else:
-            body_str = json.dumps(params or {}, separators=(",", ":"))
-            sign = bybit_v5_hmac_sha256(ts_ms, self._api_key, self.recv_window, body_str, self._api_secret)
-            suffix = path
-            body = body_str.encode("utf-8")
-            # POST/DELETE 严禁自动切节点重放以防重复委托
-            bases = [self.base_url]
-        headers = {
-            "X-BAPI-API-KEY": self._api_key,
-            "X-BAPI-TIMESTAMP": str(ts_ms),
-            "X-BAPI-RECV-WINDOW": str(self.recv_window),
-            "X-BAPI-SIGN": sign,
-            "Content-Type": "application/json",
-        }
-        last_err: BrokerError | None = None
-        for base in bases:
-            url = f"{base}{suffix}"
+        if self._auto_sync_time and not self._time_synced:
             try:
-                raw = self._transport(m, url, headers, body, self.timeout)
-                data = decode_transport_result(raw, "Bybit V5 Linear")
-                if isinstance(data, dict) and int(data.get("retCode", 0) or 0) != 0:
-                    code = int(data.get("retCode", -1))
-                    cat = "auth" if code in {10003, 10004, 10005, 33004} else "rejected"
-                    raise BrokerError(cat, f"Bybit V5 错误 ({code}): {data.get('retMsg')}")
-                if m == "GET" and base != self.base_url:
-                    self.base_url = base
-                return data.get("result") if isinstance(data, dict) and isinstance(data.get("result"), dict) else {}
-            except BrokerError as err:
-                last_err = err
-                if m == "GET" and err.category == "network":
-                    continue
-                raise
-        assert last_err is not None
-        raise last_err
+                self.sync_server_time()
+            except Exception:  # noqa: BLE001
+                pass
+        m = method.upper()
+
+        def _execute_once() -> dict[str, Any]:
+            ts_ms = int(ensure_utc(self._clock()).timestamp() * 1000) + self._time_offset_ms
+            if m == "GET":
+                qs = urllib.parse.urlencode([(k, v) for k, v in (params or {}).items() if v is not None and v != ""])
+                sign = bybit_v5_hmac_sha256(ts_ms, self._api_key, self.recv_window, qs, self._api_secret)
+                suffix = path + (f"?{qs}" if qs else "")
+                body = None
+                bases = self._candidate_bases()
+            else:
+                body_str = json.dumps(params or {}, separators=(",", ":"))
+                sign = bybit_v5_hmac_sha256(ts_ms, self._api_key, self.recv_window, body_str, self._api_secret)
+                suffix = path
+                body = body_str.encode("utf-8")
+                # POST/DELETE 严禁自动切节点重放以防重复委托
+                bases = [self.base_url]
+            headers = {
+                "X-BAPI-API-KEY": self._api_key,
+                "X-BAPI-TIMESTAMP": str(ts_ms),
+                "X-BAPI-RECV-WINDOW": str(self.recv_window),
+                "X-BAPI-SIGN": sign,
+                "Content-Type": "application/json",
+            }
+            last_err: BrokerError | None = None
+            for base in bases:
+                url = f"{base}{suffix}"
+                try:
+                    raw = self._transport(m, url, headers, body, self.timeout)
+                    data = decode_transport_result(raw, "Bybit V5 Linear")
+                    if isinstance(data, dict) and int(data.get("retCode", 0) or 0) != 0:
+                        code = int(data.get("retCode", -1))
+                        cat = "auth" if code in {10003, 10004, 10005, 33004} else "rejected"
+                        raise BrokerError(cat, f"Bybit V5 错误 ({code}): {data.get('retMsg')}")
+                    if m == "GET" and base != self.base_url:
+                        self.base_url = base
+                    return data.get("result") if isinstance(data, dict) and isinstance(data.get("result"), dict) else {}
+                except BrokerError as err:
+                    last_err = err
+                    if m == "GET" and err.category == "network":
+                        continue
+                    raise
+            assert last_err is not None
+            raise last_err
+
+        try:
+            return _execute_once()
+        except BrokerError as err:
+            if is_timestamp_drift_error(err):
+                self.sync_server_time()
+                return _execute_once()
+            raise
 
     def exchange_info(self) -> dict[str, Any]:
         res = self._public_get("/v5/market/instruments-info", {"category": "linear", "limit": 1000})

@@ -767,4 +767,245 @@ def test_ws_stream_rotates_backup_endpoints_and_schwab_proxy_watch(monkeypatch: 
         schwab_oauth.reset_client()
 
 
+def test_all_crypto_clients_auto_recover_from_clock_drift_errors() -> None:
+    """模拟本机时钟比交易所快 2.5 秒：验证 Binance(-1021)、Bybit(10002)、OKX(50102) 自动对时重签自愈。"""
+    import urllib.parse
+    from quant_system.broker.base import BrokerError
+    from quant_system.venues.binance_client import BinanceSpotClient
+    from quant_system.venues.bybit_client import BybitSpotClient
+    from quant_system.venues.okx_client import OKXSpotClient
+
+    server_dt = datetime(2026, 11, 28, 12, 0, 0, tzinfo=timezone.utc)
+    local_ahead_dt = server_dt + timedelta(milliseconds=2500)
+    server_ms = int(server_dt.timestamp() * 1000)
+
+    # 1. Binance Spot: 首次发请求报 HTTP 400 -1021 -> 自动调 /api/v3/time 校准 -2500ms -> 重签成功
+    def bn_transport(method: str, url: str, headers: dict, body: bytes | None, timeout: float) -> Any:
+        if "/api/v3/time" in url:
+            return {"serverTime": server_ms}
+        qs = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+        req_ts = int(qs["timestamp"][0])
+        if req_ts - server_ms > 1000:
+            raise BrokerError("rejected", 'Binance Spot HTTP 400 ({"code":-1021,"msg":"Timestamp for this request was 1000ms ahead of the server\'s time."})')
+        return {"balances": [{"asset": "USDT", "free": "55.0", "locked": "0"}]}
+
+    bn = BinanceSpotClient(api_key="k", api_secret="s", transport=bn_transport, clock=lambda: local_ahead_dt)
+    _, cash_bn, _ = bn.account_snapshot()
+    assert cash_bn == 55.0
+    assert bn._time_offset_ms == -2500
+
+    # 2. Bybit Spot: 首次报 retCode 10002 -> 自动调 /v5/market/time 校准 -2500ms -> 重签成功
+    def bb_transport(method: str, url: str, headers: dict, body: bytes | None, timeout: float) -> Any:
+        if "/v5/market/time" in url:
+            return {"retCode": 0, "retMsg": "OK", "time": server_ms, "result": {"timeNano": str(server_ms * 1_000_000)}}
+        req_ts = int(headers["X-BAPI-TIMESTAMP"])
+        if req_ts - server_ms > 1000:
+            return {"retCode": 10002, "retMsg": "invalid request, please check your server timestamp or recv_window"}
+        return {"retCode": 0, "retMsg": "OK", "result": {"list": [{"coin": [{"coin": "USDT", "walletBalance": "88.0", "usdValue": "88.0"}]}]}}
+
+    bb = BybitSpotClient(api_key="k", api_secret="s", transport=bb_transport, clock=lambda: local_ahead_dt)
+    _, cash_bb, _ = bb.account_snapshot()
+    assert cash_bb == 88.0
+    assert bb._time_offset_ms == -2500
+
+    # 3. OKX Spot: 首次报 code 50102 -> 自动调 /api/v5/public/time 校准 -2500ms -> 重签成功
+    def okx_transport(method: str, url: str, headers: dict, body: bytes | None, timeout: float) -> Any:
+        if "/api/v5/public/time" in url:
+            return {"code": "0", "data": [{"ts": str(server_ms)}]}
+        ts_str = headers["OK-ACCESS-TIMESTAMP"]
+        if ts_str.startswith("2026-11-28T12:00:02"):
+            return {"code": "50102", "msg": "Timestamp request expired"}
+        return {"code": "0", "data": [{"totalEq": "120.0", "details": [{"ccy": "USDT", "availBal": "120.0", "cashBal": "120.0"}]}]}
+
+    okx = OKXSpotClient(api_key="k", api_secret="s", passphrase="p", transport=okx_transport, clock=lambda: local_ahead_dt)
+    _, cash_okx, _ = okx.account_snapshot()
+    assert cash_okx == 120.0
+    assert okx._time_offset_ms == -2500
+
+
+
+def test_three_exchanges_protected_post_only_step_quantize_and_funding_settlement(tmp_path: Path) -> None:
+    """验证三所 stepSize/tickSize 规整、Post-Only (GTX/PostOnly/post_only) 保护单、8h 资金费结算与热切换。"""
+    import json as _json
+    from datetime import datetime, timedelta, timezone
+    from quant_system.crypto_derivs.binance_omni_client import BinanceFuturesClient
+    from quant_system.engine.runner import should_hot_reload_paper
+    from quant_system.prism_core.alpha_x.execution_fsm import ConvexityExecutionFSM
+    from quant_system.prism_core.alpha_x.regime_router import AlphaXSignal
+    from quant_system.prism_core.exchanges.base import format_step_value
+
+    assert format_step_value(0.1299, 0.01, rounding="down") == "0.12"
+    assert format_step_value(71.9284, 0.01, rounding="down") == "71.92"
+    assert format_step_value(71.9214, 0.01, rounding="up") == "71.93"
+
+    # 1) Binance Post-Only GTX 遇 -5022 自动退让 2 ticks 重挂 + 挂载 STOP_MARKET
+    bn_calls: list[tuple[str, str]] = []
+    gtx_attempts = 0
+
+    def bn_transport(method: str, url: str, headers: dict, body: bytes | None, timeout: float) -> Any:
+        nonlocal gtx_attempts
+        bn_calls.append((method, url))
+        if "/fapi/v1/exchangeInfo" in url:
+            return {
+                "symbols": [{
+                    "symbol": "SOLUSDT",
+                    "status": "TRADING",
+                    "underlyingType": "COIN",
+                    "filters": [
+                        {"filterType": "PRICE_FILTER", "tickSize": "0.01"},
+                        {"filterType": "LOT_SIZE", "stepSize": "0.1"},
+                        {"filterType": "MIN_NOTIONAL", "notional": "5"},
+                    ],
+                }]
+            }
+        if "/fapi/v1/marginType" in url or "/fapi/v1/leverage" in url:
+            return {"code": 200, "msg": "OK"}
+        if "/fapi/v1/order" in url and "type=LIMIT" in url:
+            gtx_attempts += 1
+            assert "timeInForce=GTX" in url
+            if gtx_attempts == 1:
+                return {"code": -5022, "msg": "Due to the order could not be executed as maker"}
+            assert "quantity=1.2" in url
+            assert "price=100.01" in url
+            return {"orderId": 1001, "status": "NEW"}
+        if "/fapi/v1/order" in url and "type=STOP_MARKET" in url:
+            return {"orderId": 1002, "status": "NEW"}
+        return {}
+
+    bn = BinanceFuturesClient(api_key="k", api_secret="s", transport=bn_transport)
+    bn.exchange_info()
+    bn_ack = bn.place_protected_entry(
+        symbol="SOLUSDT",
+        side="LONG",
+        quantity=1.29,
+        leverage=5,
+        limit_price=100.034,
+        stop_price=98.0,
+        order_type="LIMIT",
+        post_only=True,
+    )
+    assert gtx_attempts == 2
+    assert bn_ack["entry_order"]["orderId"] == 1001
+
+    # 2) Bybit V5 Linear PostOnly + 原子附带 MarkPrice stopLoss
+    by_bodies: list[dict[str, Any]] = []
+
+    def by_transport(method: str, url: str, headers: dict, body: bytes | None, timeout: float) -> Any:
+        if body:
+            by_bodies.append(_json.loads(body.decode("utf-8")))
+        if "instruments-info" in url:
+            return {
+                "retCode": 0,
+                "result": {
+                    "list": [{
+                        "symbol": "SOLUSDT",
+                        "status": "Trading",
+                        "lotSizeFilter": {"qtyStep": "0.1", "minNotionalValue": "5"},
+                        "priceFilter": {"tickSize": "0.01"},
+                    }]
+                },
+            }
+        return {"retCode": 0, "retMsg": "OK", "result": {"orderId": "by-1"}}
+
+    by = BybitOmniAdapter(api_key="k", api_secret="s", transport=by_transport)
+    by.exchange_info()
+    by_ack = by.place_maker_protected_entry(
+        symbol="SOLUSDT",
+        side="SHORT",
+        quantity=2.38,
+        leverage=6,
+        limit_price=150.002,
+        stop_price=153.5,
+    )
+    assert by_ack["side"] == "SELL"
+    ord_req = by_bodies[-1]
+    assert ord_req["timeInForce"] == "PostOnly"
+    assert ord_req["qty"] == "2.3"
+    assert ord_req["price"] == "150.01"
+    assert ord_req["stopLoss"] == "153.5"
+    assert ord_req["slTriggerBy"] == "MarkPrice"
+
+    # 3) OKX V5 SWAP ctVal 张数换算 + post_only + attachAlgoOrds 止损
+    ok_bodies: list[dict[str, Any]] = []
+
+    def ok_transport(method: str, url: str, headers: dict, body: bytes | None, timeout: float) -> Any:
+        if body:
+            ok_bodies.append(_json.loads(body.decode("utf-8")))
+        if "/api/v5/public/instruments" in url:
+            return {
+                "code": "0",
+                "data": [{
+                    "instId": "BTC-USDT-SWAP",
+                    "state": "live",
+                    "tickSz": "0.1",
+                    "lotSz": "1",
+                    "ctVal": "0.01",
+                    "minSz": "1",
+                }],
+            }
+        return {"code": "0", "msg": "", "data": [{"ordId": "ok-1", "sCode": "0", "sMsg": ""}]}
+
+    ok = OKXOmniAdapter(api_key="k", api_secret="s", passphrase="p", transport=ok_transport)
+    ok.exchange_info()
+    ok_ack = ok.place_maker_protected_entry(
+        symbol="BTCUSDT",
+        side="LONG",
+        quantity=0.038,  # 0.038 BTC / 0.01 ctVal = 3.8 张 -> floor 为 3 张
+        leverage=5,
+        limit_price=60000.18,
+        stop_price=58800.0,
+    )
+    assert ok_ack["contracts"] == "3"
+    ok_ord = ok_bodies[-1]
+    assert ok_ord["ordType"] == "post_only"
+    assert ok_ord["sz"] == "3"
+    assert ok_ord["attachAlgoOrds"][0]["slTriggerPx"] == "58800"
+    assert ok_ord["attachAlgoOrds"][0]["slOrdPx"] == "-1"
+
+    # 4) Alpha-X 8h 永续资金费率幂等结算（多头在负费率下净赚资金费）
+    t0 = datetime(2026, 11, 28, 7, 50, tzinfo=timezone.utc)
+    fsm = ConvexityExecutionFSM("binance", state_path=tmp_path / "ax.json", attribution_path=tmp_path / "att.json", initial_capital_usd=55.0)
+    sig = AlphaXSignal(
+        symbol="SOLUSDT",
+        venue_id="binance",
+        regime="FUNDING_REVERSAL",
+        action="LONG",
+        conviction=85.0,
+        expected_rr=2.8,
+        entry_price=100.0,
+        maker_limit_price=100.0,
+        stop_price=97.0,
+        take_profit_price=108.4,
+        stop_dist_pct=3.0,
+        recommended_leverage=5,
+        rationale="test negative funding",
+    )
+    opened = fsm.try_open_from_signal(sig, now=t0)
+    assert opened["ok"] is True
+    # 跨越 08:00 UTC 结算边界，资金费率 -0.10% -> 多头获得正资金费收入
+    evs = fsm.update_positions({"SOLUSDT": 100.2}, {"SOLUSDT": 1.2}, funding_rates_pct={"SOLUSDT": -0.10}, now=t0 + timedelta(minutes=20))
+    assert any(e.get("event") == "FUNDING_SETTLED" and e.get("funding_usd", 0) > 0 for e in evs)
+    assert fsm.state["funding_net_usd"] > 0
+    # 同一 8h 窗口内再次刷新不重复结算
+    evs_dup = fsm.update_positions({"SOLUSDT": 100.3}, {"SOLUSDT": 1.2}, funding_rates_pct={"SOLUSDT": -0.10}, now=t0 + timedelta(minutes=30))
+    assert not any(e.get("event") == "FUNDING_SETTLED" for e in evs_dup)
+
+    # 5) spot <-> usdm_futures 轨道切换触发模拟盘热重载
+    assert should_hot_reload_paper(
+        mode="paper",
+        fake_data=False,
+        once=False,
+        pinned_venue=None,
+        pinned_strategy=None,
+        custom_settings=None,
+        current_venue="binance",
+        current_strategy="alpha_stock_swing",
+        latest_venue="binance",
+        latest_strategy="alpha_stock_swing",
+        current_crypto_exec_mode="spot",
+        latest_crypto_exec_mode="usdm_futures",
+    ) is True
+
+
+
 

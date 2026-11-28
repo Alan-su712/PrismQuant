@@ -8,7 +8,7 @@ import hmac
 import json
 import time
 import urllib.parse
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Sequence
 
 from quant_system.broker.base import BrokerError, OpenOrder, Position, Quote
@@ -18,8 +18,10 @@ from quant_system.venues.base import (
     TransportFn,
     VenueCapabilities,
     build_failover_bases,
+    compute_server_time_offset_ms,
     decode_transport_result,
     from_venue_symbol,
+    is_timestamp_drift_error,
     make_json_transport,
     ms_to_utc,
     to_float,
@@ -111,9 +113,27 @@ class OKXSpotClient:
         self._passphrase = str(passphrase or "").strip()
         self.timeout = max(1.0, float(timeout))
         self._clock = clock or (lambda: datetime.now(timezone.utc))
+        self._auto_sync_time = clock is None and transport is None
+        self._time_offset_ms = 0
+        self._time_synced = False
         self._transport = transport or make_json_transport(venue_label="OKX Spot")
         self._order_symbols: dict[str, str] = {}
         self._last_prices: dict[str, float] = {}
+
+    def sync_server_time(self) -> int:
+        """调用 OKX 公共授时接口 /api/v5/public/time 校准本机时钟偏移，防止 50102 时间戳过期拒签。"""
+        t0 = int(ensure_utc(self._clock()).timestamp() * 1000)
+        rows = self._public_request("/api/v5/public/time")
+        t1 = int(ensure_utc(self._clock()).timestamp() * 1000)
+        if rows and isinstance(rows[0], dict) and rows[0].get("ts"):
+            srv_ms = int(to_float(rows[0]["ts"], 0.0))
+            if srv_ms > 0:
+                self._time_offset_ms = compute_server_time_offset_ms(t0, t1, srv_ms)
+                self._time_synced = True
+        return self._time_offset_ms
+
+    def _signed_timestamp_dt(self) -> datetime:
+        return ensure_utc(self._clock()) + timedelta(milliseconds=self._time_offset_ms)
 
     def has_credentials(self) -> bool:
         return bool(self._api_key and self._api_secret and self._passphrase)
@@ -174,9 +194,13 @@ class OKXSpotClient:
     ) -> list[dict[str, Any]]:
         if not self.has_credentials():
             raise BrokerError("auth", "未配置完整的 OKX API Key / Secret / Passphrase")
+        if self._auto_sync_time and not self._time_synced:
+            try:
+                self.sync_server_time()
+            except Exception:  # noqa: BLE001
+                pass
         rel = path if path.startswith("/") else f"/{path}"
         verb = method.upper()
-        ts_iso = format_okx_timestamp(self._clock())
 
         if verb == "GET":
             items = list(params.items()) if isinstance(params, dict) else list(params or [])
@@ -202,31 +226,41 @@ class OKXSpotClient:
             # POST/DELETE 下单撤单严禁自动切节点重放以防重复委托
             bases = [self.base_url]
 
-        sign = okx_sign_base64(ts_iso, verb, request_path, body_str, self._api_secret)
-        headers = {
-            "Content-Type": "application/json",
-            "OK-ACCESS-KEY": self._api_key,
-            "OK-ACCESS-SIGN": sign,
-            "OK-ACCESS-TIMESTAMP": ts_iso,
-            "OK-ACCESS-PASSPHRASE": self._passphrase,
-        }
-        last_err: BrokerError | None = None
-        for base in bases:
-            url = f"{base}{request_path}"
-            try:
-                raw = self._transport(verb, url, headers, body_bytes, self.timeout)
-                payload = decode_transport_result(raw, "OKX Spot")
-                result = self._unwrap_okx(payload)
-                if verb == "GET" and base != self.base_url:
-                    self.base_url = base
-                return result
-            except BrokerError as err:
-                last_err = err
-                if verb == "GET" and err.category == "network":
-                    continue
-                raise
-        assert last_err is not None
-        raise last_err
+        def _execute_once() -> list[dict[str, Any]]:
+            ts_iso = format_okx_timestamp(self._signed_timestamp_dt())
+            sign = okx_sign_base64(ts_iso, verb, request_path, body_str, self._api_secret)
+            headers = {
+                "Content-Type": "application/json",
+                "OK-ACCESS-KEY": self._api_key,
+                "OK-ACCESS-SIGN": sign,
+                "OK-ACCESS-TIMESTAMP": ts_iso,
+                "OK-ACCESS-PASSPHRASE": self._passphrase,
+            }
+            last_err: BrokerError | None = None
+            for base in bases:
+                url = f"{base}{request_path}"
+                try:
+                    raw = self._transport(verb, url, headers, body_bytes, self.timeout)
+                    payload = decode_transport_result(raw, "OKX Spot")
+                    result = self._unwrap_okx(payload)
+                    if verb == "GET" and base != self.base_url:
+                        self.base_url = base
+                    return result
+                except BrokerError as err:
+                    last_err = err
+                    if verb == "GET" and err.category == "network":
+                        continue
+                    raise
+            assert last_err is not None
+            raise last_err
+
+        try:
+            return _execute_once()
+        except BrokerError as err:
+            if is_timestamp_drift_error(err):
+                self.sync_server_time()
+                return _execute_once()
+            raise
 
     def quotes(self, symbols: Sequence[str]) -> dict[str, Quote]:
         wanted_internal = [from_venue_symbol(s, self.venue_id) for s in symbols if str(s).strip()]

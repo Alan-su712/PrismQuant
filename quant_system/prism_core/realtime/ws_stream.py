@@ -408,6 +408,7 @@ class CryptoRealtimeFeed:
             args_okx: list[dict[str, str]] = []
             for s in self.symbols:
                 inst = f"{s[:-4]}-USDT-SWAP" if s.endswith("USDT") else f"{s}-USDT-SWAP"
+                args_okx.append({"channel": "mark-price", "instId": inst})
                 args_okx.append({"channel": "tickers", "instId": inst})
                 args_okx.append({"channel": "trades", "instId": inst})
             return [

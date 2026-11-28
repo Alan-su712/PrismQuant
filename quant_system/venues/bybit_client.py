@@ -19,8 +19,10 @@ from quant_system.venues.base import (
     TransportFn,
     VenueCapabilities,
     build_failover_bases,
+    compute_server_time_offset_ms,
     decode_transport_result,
     from_venue_symbol,
+    is_timestamp_drift_error,
     make_json_transport,
     ms_to_utc,
     to_float,
@@ -143,9 +145,32 @@ class BybitSpotClient:
         self.recv_window = max(1000, int(recv_window))
         self.timeout = max(1.0, float(timeout))
         self._clock = clock or (lambda: datetime.now(timezone.utc))
+        self._auto_sync_time = clock is None and transport is None
+        self._time_offset_ms = 0
+        self._time_synced = False
         self._transport = transport or make_json_transport(venue_label="Bybit Spot")
         self._order_symbols: dict[str, str] = {}
         self._last_prices: dict[str, float] = {}
+
+    def sync_server_time(self) -> int:
+        """调用 Bybit 免费公共授时接口 /v5/market/time 校准本机时钟偏移，根治 Windows 时钟漂移导致的 10002 拒签。"""
+        t0 = int(ensure_utc(self._clock()).timestamp() * 1000)
+        res = self._public_request("/v5/market/time")
+        t1 = int(ensure_utc(self._clock()).timestamp() * 1000)
+        srv_ms = 0
+        if res.get("_top_time"):
+            srv_ms = int(to_float(res.get("_top_time"), 0.0))
+        elif res.get("timeNano"):
+            srv_ms = int(res["timeNano"]) // 1_000_000
+        elif res.get("timeSecond"):
+            srv_ms = int(to_float(res.get("timeSecond"), 0.0) * 1000.0)
+        if srv_ms > 0:
+            self._time_offset_ms = compute_server_time_offset_ms(t0, t1, srv_ms)
+            self._time_synced = True
+        return self._time_offset_ms
+
+    def _signed_timestamp_ms(self) -> int:
+        return int(ensure_utc(self._clock()).timestamp() * 1000) + self._time_offset_ms
 
     def has_credentials(self) -> bool:
         return bool(self._api_key and self._api_secret)
@@ -207,65 +232,79 @@ class BybitSpotClient:
     ) -> dict[str, Any]:
         if not self.has_credentials():
             raise BrokerError("auth", "未配置 Bybit Spot API Key / Secret")
+        if self._auto_sync_time and not self._time_synced:
+            try:
+                self.sync_server_time()
+            except Exception:  # noqa: BLE001
+                pass
         rel = path if path.startswith("/") else f"/{path}"
         verb = method.upper()
-        ts_str = str(int(ensure_utc(self._clock()).timestamp() * 1000))
         rw_str = str(self.recv_window)
 
-        if verb == "GET":
-            items = list(params.items()) if isinstance(params, dict) else list(params or [])
-            filtered = [(k, v) for k, v in items if v is not None and v != ""]
-            for k, v in filtered:
-                if k == "category" and str(v).lower() != "spot":
-                    raise BrokerError("blocked", f"Bybit 通道严禁访问非现货 category: {v}")
-            query_str = urllib.parse.urlencode(filtered)
-            sign = bybit_v5_hmac_sha256(ts_str, self._api_key, rw_str, query_str, self._api_secret)
-            suffix = f"{rel}?{query_str}" if query_str else rel
-            body_bytes = None
-            headers = {
-                "X-BAPI-API-KEY": self._api_key,
-                "X-BAPI-TIMESTAMP": ts_str,
-                "X-BAPI-RECV-WINDOW": rw_str,
-                "X-BAPI-SIGN": sign,
-            }
-            bases = self._candidate_bases()
-        else:
-            body_obj = dict(json_body or {})
-            if "category" in body_obj and str(body_obj["category"]).lower() != "spot":
-                raise BrokerError("blocked", f"Bybit 通道严禁访问非现货 category: {body_obj['category']}")
-            if "isLeverage" in body_obj and int(body_obj["isLeverage"]) != 0:
-                raise BrokerError("blocked", "Bybit 通道严禁开启现货杠杆 (isLeverage 必须为 0)")
-            body_str = json.dumps(body_obj, separators=(",", ":"), ensure_ascii=False)
-            sign = bybit_v5_hmac_sha256(ts_str, self._api_key, rw_str, body_str, self._api_secret)
-            suffix = rel
-            body_bytes = body_str.encode("utf-8")
-            headers = {
-                "Content-Type": "application/json",
-                "X-BAPI-API-KEY": self._api_key,
-                "X-BAPI-TIMESTAMP": ts_str,
-                "X-BAPI-RECV-WINDOW": rw_str,
-                "X-BAPI-SIGN": sign,
-            }
-            # POST/DELETE 下单撤单严禁自动切节点重放以防重复委托
-            bases = [self.base_url]
+        def _execute_once() -> dict[str, Any]:
+            ts_str = str(self._signed_timestamp_ms())
+            if verb == "GET":
+                items = list(params.items()) if isinstance(params, dict) else list(params or [])
+                filtered = [(k, v) for k, v in items if v is not None and v != ""]
+                for k, v in filtered:
+                    if k == "category" and str(v).lower() != "spot":
+                        raise BrokerError("blocked", f"Bybit 通道严禁访问非现货 category: {v}")
+                query_str = urllib.parse.urlencode(filtered)
+                sign = bybit_v5_hmac_sha256(ts_str, self._api_key, rw_str, query_str, self._api_secret)
+                suffix = f"{rel}?{query_str}" if query_str else rel
+                body_bytes = None
+                headers = {
+                    "X-BAPI-API-KEY": self._api_key,
+                    "X-BAPI-TIMESTAMP": ts_str,
+                    "X-BAPI-RECV-WINDOW": rw_str,
+                    "X-BAPI-SIGN": sign,
+                }
+                bases = self._candidate_bases()
+            else:
+                body_obj = dict(json_body or {})
+                if "category" in body_obj and str(body_obj["category"]).lower() != "spot":
+                    raise BrokerError("blocked", f"Bybit 通道严禁访问非现货 category: {body_obj['category']}")
+                if "isLeverage" in body_obj and int(body_obj["isLeverage"]) != 0:
+                    raise BrokerError("blocked", "Bybit 通道严禁开启现货杠杆 (isLeverage 必须为 0)")
+                body_str = json.dumps(body_obj, separators=(",", ":"), ensure_ascii=False)
+                sign = bybit_v5_hmac_sha256(ts_str, self._api_key, rw_str, body_str, self._api_secret)
+                suffix = rel
+                body_bytes = body_str.encode("utf-8")
+                headers = {
+                    "Content-Type": "application/json",
+                    "X-BAPI-API-KEY": self._api_key,
+                    "X-BAPI-TIMESTAMP": ts_str,
+                    "X-BAPI-RECV-WINDOW": rw_str,
+                    "X-BAPI-SIGN": sign,
+                }
+                # POST/DELETE 下单撤单严禁自动切节点重放以防重复委托
+                bases = [self.base_url]
 
-        last_err: BrokerError | None = None
-        for base in bases:
-            url = f"{base}{suffix}"
-            try:
-                raw = self._transport(verb, url, headers, body_bytes, self.timeout)
-                payload = decode_transport_result(raw, "Bybit Spot")
-                result = self._unwrap_v5(payload)
-                if verb == "GET" and base != self.base_url:
-                    self.base_url = base
-                return result
-            except BrokerError as err:
-                last_err = err
-                if verb == "GET" and err.category == "network":
-                    continue
-                raise
-        assert last_err is not None
-        raise last_err
+            last_err: BrokerError | None = None
+            for base in bases:
+                url = f"{base}{suffix}"
+                try:
+                    raw = self._transport(verb, url, headers, body_bytes, self.timeout)
+                    payload = decode_transport_result(raw, "Bybit Spot")
+                    result = self._unwrap_v5(payload)
+                    if verb == "GET" and base != self.base_url:
+                        self.base_url = base
+                    return result
+                except BrokerError as err:
+                    last_err = err
+                    if verb == "GET" and err.category == "network":
+                        continue
+                    raise
+            assert last_err is not None
+            raise last_err
+
+        try:
+            return _execute_once()
+        except BrokerError as err:
+            if is_timestamp_drift_error(err):
+                self.sync_server_time()
+                return _execute_once()
+            raise
 
     def quotes(self, symbols: Sequence[str]) -> dict[str, Quote]:
         wanted = [to_venue_symbol(s, self.venue_id) for s in symbols if str(s).strip()]
