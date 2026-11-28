@@ -681,10 +681,10 @@ class UserRuntimeConfig:
     futures_allow_high_leverage_sandbox: bool = False
     futures_margin_mode: str = "ISOLATED"
     futures_max_risk_per_trade_pct: float = 1.5
-    futures_live_capital_cap_usd: float = 55.0
+    futures_live_capital_cap_usd: float = 100.0
     crypto_sub_tab: str = "derivatives"  # "derivatives" | "tradfi_perps" | "prediction"
     crypto_risk_profile: str = "standard"  # "standard" | "micro_challenge"
-    crypto_paper_capital_usd: float = 55.0
+    crypto_paper_capital_usd: float = 10_000.0
     crypto_maker_only_entry: bool = True
     crypto_breakeven_r: float = 1.2
     crypto_trailing_atr_mult: float = 1.8
@@ -858,14 +858,14 @@ class UserRuntimeConfig:
         risk_cap_pct = 6.0 if self.crypto_risk_profile == "micro_challenge" else 3.0
         self.futures_max_risk_per_trade_pct = round(min(risk_cap_pct, max(0.25, f_risk if f_risk is not None else 1.5)), 2)
 
-        f_cap = finite_float(self.futures_live_capital_cap_usd, default=55.0)
-        self.futures_live_capital_cap_usd = round(min(50_000.0, max(20.0, f_cap if f_cap is not None else 55.0)), 2)
+        f_cap = finite_float(self.futures_live_capital_cap_usd, default=100.0)
+        self.futures_live_capital_cap_usd = round(min(50_000.0, max(20.0, f_cap if f_cap is not None else 100.0)), 2)
 
         sub_tab = str(self.crypto_sub_tab or "derivatives").strip().lower()
         self.crypto_sub_tab = sub_tab if sub_tab in VALID_CRYPTO_SUB_TABS else "derivatives"
 
-        cp_cap = finite_float(self.crypto_paper_capital_usd, default=55.0)
-        self.crypto_paper_capital_usd = round(min(1_000_000.0, max(20.0, cp_cap if cp_cap is not None else 55.0)), 2)
+        cp_cap = finite_float(self.crypto_paper_capital_usd, default=10_000.0)
+        self.crypto_paper_capital_usd = round(min(1_000_000.0, max(20.0, cp_cap if cp_cap is not None else 10_000.0)), 2)
         self.crypto_maker_only_entry = bool(self.crypto_maker_only_entry)
 
         be_r = finite_float(self.crypto_breakeven_r, default=1.2)
@@ -1065,7 +1065,7 @@ class UserRuntimeConfig:
             futures_live_capital_cap_usd=raw.get("futures_live_capital_cap_usd", 100.0),
             crypto_sub_tab=str(raw.get("crypto_sub_tab", "derivatives") or "derivatives"),
             crypto_risk_profile=str(raw.get("crypto_risk_profile", "standard") or "standard"),
-            crypto_paper_capital_usd=raw.get("crypto_paper_capital_usd", 55.0),
+            crypto_paper_capital_usd=raw.get("crypto_paper_capital_usd", 10_000.0),
             crypto_maker_only_entry=bool(raw.get("crypto_maker_only_entry", True)),
             crypto_breakeven_r=raw.get("crypto_breakeven_r", 1.2),
             crypto_trailing_atr_mult=raw.get("crypto_trailing_atr_mult", 1.8),

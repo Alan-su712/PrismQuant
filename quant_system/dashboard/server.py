@@ -1508,9 +1508,19 @@ class _Handler(BaseHTTPRequestHandler):
                 if vid not in {"binance", "bybit", "okx"}:
                     vid = "binance"
                 action = str(body.get("action") or "step").strip().lower()
-                cap = float(body.get("capital_usd") or rt_cfg.crypto_paper_capital_usd)
-                prof = str(body.get("risk_profile") or rt_cfg.crypto_risk_profile)
+                raw_cap = body.get("capital_usd")
+                cap = round(min(1_000_000.0, max(20.0, float(raw_cap))), 2) if raw_cap is not None and str(raw_cap).strip() != "" else float(rt_cfg.crypto_paper_capital_usd)
+                prof = str(body.get("risk_profile") or rt_cfg.crypto_risk_profile).strip().lower()
+                if prof not in {"standard", "micro_challenge"}:
+                    prof = rt_cfg.crypto_risk_profile
                 if action == "reset":
+                    if raw_cap is not None and str(raw_cap).strip() != "":
+                        from quant_system.runtime_config import save_runtime_config
+
+                        rt_cfg.crypto_paper_capital_usd = cap
+                        if body.get("risk_profile") in {"standard", "micro_challenge"}:
+                            rt_cfg.crypto_risk_profile = prof
+                        save_runtime_config(rt_cfg, srv.runtime_config_path)
                     fsm = ConvexityExecutionFSM(
                         vid,
                         state_path=crypto_alpha_state_path(vid),
@@ -1522,6 +1532,7 @@ class _Handler(BaseHTTPRequestHandler):
                     self._send_json({
                         "ok": True,
                         "venue": vid,
+                        "capital_usd": cap,
                         "state": st,
                         "attribution": build_attribution_report(st),
                         "opened": [],
