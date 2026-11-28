@@ -851,6 +851,55 @@ def test_httpx_keepalive_pool_reuse_proxy_switch_and_time_offset_cache() -> None
     assert vbase.get_cached_time_offset_ms("binance_spot") is None
 
 
+def test_schwab_token_bucket_burst_account_hash_cache_and_ibkr_conid_cache() -> None:
+    """验证嘉信令牌桶短突发无 500ms 硬睡、账户哈希进程级缓存，以及 IBKR conid 跨实例共享缓存。"""
+    import time
+    from quant_system.broker import schwab_oauth
+    from quant_system.broker.schwab_client import RateLimiter
+    from quant_system.venues import ibkr_client
+
+    # 1. Schwab RateLimiter：2 req/s (burst=4) 连发 3 次应当 0ms 硬睡（< 80ms）
+    limiter = RateLimiter(max_per_second=2.0)
+    t0 = time.perf_counter()
+    limiter.acquire()
+    limiter.acquire()
+    limiter.acquire()
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+    assert elapsed_ms < 80.0
+
+    # 2. Schwab 进程级 account_hash 缓存 + reset_client 自动清空
+    schwab_oauth.reset_client()
+    assert schwab_oauth.get_cached_account_hash() is None
+    schwab_oauth.set_cached_account_hash("HASH_ABC_123")
+    assert schwab_oauth.get_cached_account_hash() == "HASH_ABC_123"
+    schwab_oauth.reset_client()
+    assert schwab_oauth.get_cached_account_hash() is None
+
+    # 3. IBKR 进程级 conid 缓存跨实例共享（第 2 个实例查询同标的 0 次网络往返）
+    ibkr_client.clear_ibkr_process_caches()
+    calls: list[str] = []
+
+    def mock_ibkr(method: str, url: str, headers: dict, body: bytes | None, timeout: float) -> Any:
+        calls.append(url)
+        if "/trsrv/stocks" in url:
+            return {"NVDA": [{"contracts": [{"conid": 4815747, "isUS": True}]}]}
+        return {}
+
+    c1 = ibkr_client.IBKRClient(gateway_url="https://127.0.0.1:5000/v1/api", transport=mock_ibkr)
+    c1._use_shared_cache = True
+    assert c1.resolve_conid("NVDA") == 4815747
+    assert len(calls) == 1
+
+    c2 = ibkr_client.IBKRClient(gateway_url="https://127.0.0.1:5000/v1/api", transport=mock_ibkr)
+    c2._use_shared_cache = True
+    with ibkr_client._IBKR_CACHE_LOCK:
+        c2._conid_cache.update(ibkr_client._SHARED_CONID_CACHE.get(c2.gateway_url, {}))
+    assert c2.resolve_conid("NVDA") == 4815747
+    assert len(calls) == 1
+    ibkr_client.clear_ibkr_process_caches()
+
+
+
 
 
 def test_three_exchanges_protected_post_only_step_quantize_and_funding_settlement(tmp_path: Path) -> None:

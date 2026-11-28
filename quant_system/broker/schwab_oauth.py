@@ -27,8 +27,52 @@ class SchwabOAuthError(RuntimeError):
 _CLIENT = None
 _CLIENT_STORE_MTIME_NS: int | None = None
 _CLIENT_PROXY_SIG: tuple[tuple[str, str], ...] | None = None
+_CACHED_ACCOUNT_HASH: str | None = None
+_WARMUP_STARTED = False
 _CLIENT_LOCK = threading.RLock()
 _STORE_LOCK = threading.RLock()
+
+
+def is_client_warm() -> bool:
+    """检查嘉信底层 httpx 长连接会话是否已在当前进程完成构建。"""
+    with _CLIENT_LOCK:
+        return _CLIENT is not None
+
+
+def get_cached_account_hash() -> str | None:
+    with _CLIENT_LOCK:
+        return _CACHED_ACCOUNT_HASH
+
+
+def set_cached_account_hash(account_hash: str) -> None:
+    clean = str(account_hash or "").strip()
+    if not clean:
+        return
+    with _CLIENT_LOCK:
+        global _CACHED_ACCOUNT_HASH
+        _CACHED_ACCOUNT_HASH = clean
+
+
+def warmup_client_async() -> bool:
+    """后台静默预热嘉信 OAuth 客户端与跨太平洋 TLS 长连接池，消除首次操作 1.5–2.2s 冷启动。"""
+    global _WARMUP_STARTED
+    with _CLIENT_LOCK:
+        if _WARMUP_STARTED or _CLIENT is not None:
+            return False
+        if not ready():
+            return False
+        _WARMUP_STARTED = True
+
+    def _bg() -> None:
+        try:
+            cli = client()
+            # 极轻量 $0 只读报价预握手，把 TCP + TLS 1.3 + 可能的 Token 续期提前消化在后台
+            cli.get_quotes(["SPY"])
+        except Exception:  # noqa: BLE001
+            pass
+
+    threading.Thread(target=_bg, name="prism-schwab-warmup", daemon=True).start()
+    return True
 
 
 def _current_proxy_map() -> dict[str, str]:
@@ -186,12 +230,14 @@ def ready() -> bool:
 
 def reset_client() -> None:
     """丢弃并关闭缓存的 httpx OAuth 会话，避免代理切换/网络抖动后连接池永久卡死 ConnectError。"""
-    global _CLIENT, _CLIENT_STORE_MTIME_NS, _CLIENT_PROXY_SIG
+    global _CLIENT, _CLIENT_STORE_MTIME_NS, _CLIENT_PROXY_SIG, _CACHED_ACCOUNT_HASH, _WARMUP_STARTED
     with _CLIENT_LOCK:
         old = _CLIENT
         _CLIENT = None
         _CLIENT_STORE_MTIME_NS = None
         _CLIENT_PROXY_SIG = None
+        _CACHED_ACCOUNT_HASH = None
+        _WARMUP_STARTED = False
     if old is not None:
         session = getattr(old, "session", None)
         if session is not None and hasattr(session, "close"):
@@ -231,6 +277,7 @@ def client():
                 return _CLIENT
             old = _CLIENT
             _CLIENT = None
+            _CACHED_ACCOUNT_HASH = None
         _sync_proxy_env_for_httpx(proxy_map)
         try:
             with warnings.catch_warnings():

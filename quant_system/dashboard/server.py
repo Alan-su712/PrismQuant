@@ -1661,6 +1661,13 @@ def serve(port: int = DEFAULT_PORT, *, open_browser: bool = False) -> int:
         return 1
     url = f"http://{DEFAULT_HOST}:{server.server_port}/"
     print(f"PrismQuant V0.9.0 Preview 看板与操作台已启动：{url}", flush=True)
+    # 若本机已授权嘉信理财，后台静默预热 OAuth 客户端与跨太平洋 TLS 长连接，消除首次测试/交易冷启动
+    try:
+        from quant_system.broker import schwab_oauth
+
+        schwab_oauth.warmup_client_async()
+    except Exception:  # noqa: BLE001
+        pass
     if open_browser:
         webbrowser.open(url)
     try:
