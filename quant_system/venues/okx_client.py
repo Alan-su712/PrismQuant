@@ -18,12 +18,15 @@ from quant_system.venues.base import (
     TransportFn,
     VenueCapabilities,
     build_failover_bases,
+    clear_cached_time_offset_ms,
     compute_server_time_offset_ms,
     decode_transport_result,
     from_venue_symbol,
+    get_cached_time_offset_ms,
     is_timestamp_drift_error,
     make_json_transport,
     ms_to_utc,
+    set_cached_time_offset_ms,
     to_float,
     to_venue_symbol,
     unpack_order_ref_args,
@@ -114,8 +117,9 @@ class OKXSpotClient:
         self.timeout = max(1.0, float(timeout))
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._auto_sync_time = clock is None and transport is None
-        self._time_offset_ms = 0
-        self._time_synced = False
+        cached_off = get_cached_time_offset_ms("okx") if self._auto_sync_time else None
+        self._time_offset_ms = cached_off if cached_off is not None else 0
+        self._time_synced = cached_off is not None
         self._transport = transport or make_json_transport(venue_label="OKX Spot")
         self._order_symbols: dict[str, str] = {}
         self._last_prices: dict[str, float] = {}
@@ -130,6 +134,8 @@ class OKXSpotClient:
             if srv_ms > 0:
                 self._time_offset_ms = compute_server_time_offset_ms(t0, t1, srv_ms)
                 self._time_synced = True
+                if self._auto_sync_time:
+                    set_cached_time_offset_ms("okx", self._time_offset_ms)
         return self._time_offset_ms
 
     def _signed_timestamp_dt(self) -> datetime:
@@ -258,6 +264,8 @@ class OKXSpotClient:
             return _execute_once()
         except BrokerError as err:
             if is_timestamp_drift_error(err):
+                if self._auto_sync_time:
+                    clear_cached_time_offset_ms("okx")
                 self.sync_server_time()
                 return _execute_once()
             raise
@@ -523,7 +531,14 @@ class OKXSpotClient:
                     "latency_ms": latency_ms,
                     "message": f"OKX 公开实时行情正常 ({latency_ms:.0f}ms，免密钥可运行加密模拟盘)",
                 }
+            if self._auto_sync_time and not self._time_synced:
+                try:
+                    self.sync_server_time()
+                except Exception:  # noqa: BLE001
+                    pass
+            t_auth = time.perf_counter()
             self.account_snapshot()
+            auth_ms = round((time.perf_counter() - t_auth) * 1000.0, 2)
             total_ms = round((time.perf_counter() - t0) * 1000.0, 2)
             return {
                 "ok": True,
@@ -532,8 +547,10 @@ class OKXSpotClient:
                 "public_quotes_ok": True,
                 "auth_configured": True,
                 "auth_ok": True,
-                "latency_ms": total_ms,
-                "message": f"OKX Spot 行情与账户鉴权正常 ({total_ms:.0f}ms)",
+                "latency_ms": auth_ms,
+                "auth_latency_ms": auth_ms,
+                "total_latency_ms": total_ms,
+                "message": f"OKX Spot 行情与账户鉴权正常 · 长连接热延迟 {auth_ms:.0f}ms（总耗时 {total_ms:.0f}ms）",
             }
         except BrokerError as err:
             latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)

@@ -15,11 +15,14 @@ from quant_system.prism_core.exchanges.base import ExchangeProfile, OrderBookImb
 from quant_system.venues.base import (
     TransportFn,
     build_failover_bases,
+    clear_cached_time_offset_ms,
     compute_server_time_offset_ms,
     decode_transport_result,
+    get_cached_time_offset_ms,
     is_timestamp_drift_error,
     make_json_transport,
     ms_to_utc,
+    set_cached_time_offset_ms,
     to_float,
 )
 from quant_system.venues.bybit_client import (
@@ -95,8 +98,9 @@ class BybitOmniAdapter:
         self.timeout = max(1.0, float(timeout))
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._auto_sync_time = clock is None and transport is None
-        self._time_offset_ms = 0
-        self._time_synced = False
+        cached_off = get_cached_time_offset_ms("bybit") if self._auto_sync_time else None
+        self._time_offset_ms = cached_off if cached_off is not None else 0
+        self._time_synced = cached_off is not None
         self._transport = transport or make_json_transport(venue_label="Bybit V5 Linear")
 
     def sync_server_time(self) -> int:
@@ -111,6 +115,8 @@ class BybitOmniAdapter:
         if srv_ms > 0:
             self._time_offset_ms = compute_server_time_offset_ms(t0, t1, srv_ms)
             self._time_synced = True
+            if self._auto_sync_time:
+                set_cached_time_offset_ms("bybit", self._time_offset_ms)
         return self._time_offset_ms
         self._meta_cache: dict[str, dict[str, Any]] = {}
 
@@ -220,6 +226,8 @@ class BybitOmniAdapter:
             return _execute_once()
         except BrokerError as err:
             if is_timestamp_drift_error(err):
+                if self._auto_sync_time:
+                    clear_cached_time_offset_ms("bybit")
                 self.sync_server_time()
                 return _execute_once()
             raise

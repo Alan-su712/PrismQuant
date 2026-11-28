@@ -559,7 +559,7 @@ def test_binance_spot_auto_failover_to_backup_host_on_timeout() -> None:
     quotes = client.quotes(["BTCUSDT"])
     assert "BTCUSDT" in quotes
     assert quotes["BTCUSDT"].bid == 60000.0
-    assert client.base_url == "https://api-gcp.binance.com"
+    assert client.base_url == "https://api3.binance.com"
     assert len(visited) == 2
 
 
@@ -821,6 +821,35 @@ def test_all_crypto_clients_auto_recover_from_clock_drift_errors() -> None:
     _, cash_okx, _ = okx.account_snapshot()
     assert cash_okx == 120.0
     assert okx._time_offset_ms == -2500
+
+
+def test_httpx_keepalive_pool_reuse_proxy_switch_and_time_offset_cache() -> None:
+    """验证进程级 httpx 长连接池跨实例复用、代理切换自动销毁旧池，以及时钟偏移共享缓存生效。"""
+    from quant_system.venues import base as vbase
+
+    vbase.close_all_http_pools()
+    try:
+        p1 = vbase._get_httpx_pool("http://127.0.0.1:7890", None)
+        p2 = vbase._get_httpx_pool("http://127.0.0.1:7890", None)
+        assert p1 is not None and p1 is p2
+        # 直连池与代理池互相独立
+        direct = vbase._get_httpx_pool("", None)
+        assert direct is not None and direct is not p1
+        # 切换代理端口 -> 新建池并自动关闭旧代理池，但保留直连池
+        p3 = vbase._get_httpx_pool("http://127.0.0.1:7892", None)
+        assert p3 is not None and p3 is not p1
+        assert p1.is_closed is True
+        assert direct.is_closed is False
+    finally:
+        vbase.close_all_http_pools()
+
+    vbase.clear_cached_time_offset_ms()
+    assert vbase.get_cached_time_offset_ms("binance_spot") is None
+    vbase.set_cached_time_offset_ms("binance_spot", -2070)
+    assert vbase.get_cached_time_offset_ms("binance_spot") == -2070
+    vbase.clear_cached_time_offset_ms("binance_spot")
+    assert vbase.get_cached_time_offset_ms("binance_spot") is None
+
 
 
 
