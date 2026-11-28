@@ -17,6 +17,7 @@ from quant_system.io_utils import ensure_utc
 from quant_system.venues.base import (
     TransportFn,
     VenueCapabilities,
+    build_failover_bases,
     decode_transport_result,
     from_venue_symbol,
     make_json_transport,
@@ -28,6 +29,11 @@ from quant_system.venues.base import (
 )
 
 DEFAULT_OKX_BASE_URL = "https://www.okx.com"
+OKX_FALLBACK_BASES: tuple[str, ...] = (
+    "https://www.okx.com",
+    "https://app.okx.com",
+    "https://my.okx.com",
+)
 _CASH_CCYS = {"USDT", "USD"}
 
 
@@ -123,6 +129,9 @@ class OKXSpotClient:
         data = payload.get("data")
         return [d for d in data if isinstance(d, dict)] if isinstance(data, list) else []
 
+    def _candidate_bases(self) -> list[str]:
+        return build_failover_bases(self.base_url, OKX_FALLBACK_BASES)
+
     def _public_request(self, path: str, params: list[tuple[str, Any]] | dict[str, Any] | None = None) -> list[dict[str, Any]]:
         rel = path if path.startswith("/") else f"/{path}"
         items = list(params.items()) if isinstance(params, dict) else list(params or [])
@@ -131,16 +140,29 @@ class OKXSpotClient:
             if k == "instType" and str(v).upper() != "SPOT":
                 raise BrokerError("blocked", f"OKX 通道严禁访问非 SPOT 品种: {v}")
         query = urllib.parse.urlencode(filtered)
-        url = f"{self.base_url}{rel}?{query}" if query else f"{self.base_url}{rel}"
-        raw = self._transport("GET", url, {}, None, self.timeout)
-        payload = decode_transport_result(raw, "OKX Spot")
-        if not isinstance(payload, dict):
-            raise BrokerError("other", "OKX V5 返回结构无效")
-        code = str(payload.get("code", "0")).strip()
-        if code != "0":
-            raise BrokerError("rejected", f"OKX 错误 ({code}): {payload.get('msg')}")
-        data = payload.get("data")
-        return data if isinstance(data, list) else []
+        suffix = f"{rel}?{query}" if query else rel
+        last_err: BrokerError | None = None
+        for base in self._candidate_bases():
+            url = f"{base}{suffix}"
+            try:
+                raw = self._transport("GET", url, {}, None, self.timeout)
+                payload = decode_transport_result(raw, "OKX Spot")
+                if not isinstance(payload, dict):
+                    raise BrokerError("other", "OKX V5 返回结构无效")
+                code = str(payload.get("code", "0")).strip()
+                if code != "0":
+                    raise BrokerError("rejected", f"OKX 错误 ({code}): {payload.get('msg')}")
+                if base != self.base_url:
+                    self.base_url = base
+                data = payload.get("data")
+                return data if isinstance(data, list) else []
+            except BrokerError as err:
+                last_err = err
+                if err.category == "network":
+                    continue
+                raise
+        assert last_err is not None
+        raise last_err
 
     def _signed_request(
         self,
@@ -166,6 +188,7 @@ class OKXSpotClient:
             request_path = f"{rel}?{query}" if query else rel
             body_str = ""
             body_bytes = None
+            bases = self._candidate_bases()
         else:
             body_obj = dict(json_body or {})
             if "tdMode" in body_obj and str(body_obj["tdMode"]).lower() != "cash":
@@ -176,6 +199,8 @@ class OKXSpotClient:
             request_path = rel
             body_str = json.dumps(body_obj, separators=(",", ":"), ensure_ascii=False)
             body_bytes = body_str.encode("utf-8")
+            # POST/DELETE 下单撤单严禁自动切节点重放以防重复委托
+            bases = [self.base_url]
 
         sign = okx_sign_base64(ts_iso, verb, request_path, body_str, self._api_secret)
         headers = {
@@ -185,10 +210,23 @@ class OKXSpotClient:
             "OK-ACCESS-TIMESTAMP": ts_iso,
             "OK-ACCESS-PASSPHRASE": self._passphrase,
         }
-        url = f"{self.base_url}{request_path}"
-        raw = self._transport(verb, url, headers, body_bytes, self.timeout)
-        payload = decode_transport_result(raw, "OKX Spot")
-        return self._unwrap_okx(payload)
+        last_err: BrokerError | None = None
+        for base in bases:
+            url = f"{base}{request_path}"
+            try:
+                raw = self._transport(verb, url, headers, body_bytes, self.timeout)
+                payload = decode_transport_result(raw, "OKX Spot")
+                result = self._unwrap_okx(payload)
+                if verb == "GET" and base != self.base_url:
+                    self.base_url = base
+                return result
+            except BrokerError as err:
+                last_err = err
+                if verb == "GET" and err.category == "network":
+                    continue
+                raise
+        assert last_err is not None
+        raise last_err
 
     def quotes(self, symbols: Sequence[str]) -> dict[str, Quote]:
         wanted_internal = [from_venue_symbol(s, self.venue_id) for s in symbols if str(s).strip()]

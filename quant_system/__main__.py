@@ -135,8 +135,10 @@ def cmd_health() -> int:
             ok_all = False
         else:
             try:
+                from quant_system.venues.base import open_url_live
+
                 req = urllib.request.Request("https://api.deepseek.com/models", headers={"Authorization": f"Bearer {key}"})
-                with urllib.request.urlopen(req, timeout=15) as resp:
+                with open_url_live(req, timeout=15) as resp:
                     names = [m.get("id") for m in (json.load(resp).get("data") or [])]
                 usage = DeepSeekClient().usage_summary()
                 line(True, f"DeepSeek：可连通（模型 {', '.join(str(n) for n in names)}）；预算已用 ${usage.get('spent_usd')} / ${usage.get('cap_usd')}")

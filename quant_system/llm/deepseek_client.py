@@ -62,8 +62,10 @@ def _actual_cost(
 
 
 def _default_http_post(url: str, headers: dict[str, str], body: bytes, timeout: float) -> dict:
+    from quant_system.venues.base import open_url_live
+
     req = urllib.request.Request(url, data=body, headers=headers, method="POST")
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with open_url_live(req, timeout=timeout) as resp:
         raw = resp.read(2_097_152)
         return json.loads(raw.decode("utf-8"))
 

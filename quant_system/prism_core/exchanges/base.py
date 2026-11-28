@@ -3,9 +3,49 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
+from decimal import Decimal, ROUND_DOWN, ROUND_HALF_UP, ROUND_UP
 from typing import Any, Protocol
 
 from quant_system.data.bars import Bar
+
+
+def quantize_step(value: float, step: float, *, rounding: str = "down") -> float:
+    """按交易所 stepSize / tickSize 精确规整数值，杜绝浮点尾数导致 -1111 精度拒单。"""
+    val = float(value)
+    st = float(step)
+    if val <= 0.0 or st <= 0.0:
+        return max(0.0, val)
+    d_val = Decimal(str(val))
+    d_step = Decimal(str(st)).normalize()
+    rmode = {
+        "down": ROUND_DOWN,
+        "up": ROUND_UP,
+        "nearest": ROUND_HALF_UP,
+    }.get(str(rounding).lower(), ROUND_DOWN)
+    units = (d_val / d_step).to_integral_value(rounding=rmode)
+    return float((units * d_step).normalize())
+
+
+def format_step_value(value: float, step: float, *, rounding: str = "down") -> str:
+    """按 stepSize / tickSize 规整并格式化为无科学计数法的十进制字符串。"""
+    val = float(value)
+    st = float(step)
+    if val <= 0.0:
+        return "0"
+    if st <= 0.0:
+        return f"{val:.6f}".rstrip("0").rstrip(".") or "0"
+    d_val = Decimal(str(val))
+    d_step = Decimal(str(st)).normalize()
+    rmode = {
+        "down": ROUND_DOWN,
+        "up": ROUND_UP,
+        "nearest": ROUND_HALF_UP,
+    }.get(str(rounding).lower(), ROUND_DOWN)
+    q = (d_val / d_step).to_integral_value(rounding=rmode) * d_step
+    txt = format(q.normalize(), "f")
+    if "." in txt:
+        txt = txt.rstrip("0").rstrip(".")
+    return txt or "0"
 
 
 @dataclass(frozen=True)
@@ -79,3 +119,17 @@ class OmniExchangeAdapter(Protocol):
     def alpha_hot_tokens(self, limit: int = 15) -> list[dict[str, Any]]: ...
 
     def account_summary(self) -> dict[str, Any]: ...
+
+    def place_maker_protected_entry(
+        self,
+        *,
+        symbol: str,
+        side: str,
+        quantity: float,
+        leverage: int,
+        limit_price: float,
+        stop_price: float,
+        take_profit_price: float | None = None,
+    ) -> dict[str, Any]: ...
+
+    def flatten_position(self, symbol: str) -> dict[str, Any]: ...

@@ -166,4 +166,9 @@ class BinanceOmniAdapter:
             limit_price=limit_price,
             order_type="LIMIT",
             take_profit_price=take_profit_price,
+            post_only=True,
         )
+
+    def flatten_position(self, symbol: str) -> dict[str, Any]:
+        """撤销指定合约挂单并 reduceOnly 市价全平。"""
+        return self.futures.flatten_position(symbol)
