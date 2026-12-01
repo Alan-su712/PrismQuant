@@ -133,6 +133,7 @@ class FuturesPaperBroker:
 
         fee = round(chk.notional_usd * TAKER_FEE_RATE, 4)
         self.state["wallet_balance_usd"] = round(float(self.state["wallet_balance_usd"]) - fee, 4)
+        self.state["realized_pnl_usd"] = round(float(self.state.get("realized_pnl_usd") or 0.0) - fee, 4)
         self.state["fees_paid_usd"] = round(float(self.state.get("fees_paid_usd") or 0.0) + fee, 4)
         self.state["daily_pnl_usd"] = round(float(self.state.get("daily_pnl_usd") or 0.0) - fee, 4)
 
@@ -196,6 +197,12 @@ class FuturesPaperBroker:
         side = str(pos["side"]).upper()
         iso_margin = float(pos["isolated_margin_usd"])
         px = float(exit_price)
+        if not (px == px and px > 0.0 and px != float("inf")):
+            return {"ok": False, "reason": f"{sym} 平仓价格无效: {exit_price}"}
+        day_utc = ts[:10]
+        if self.state.get("daily_pnl_day_utc") != day_utc:
+            self.state["daily_pnl_usd"] = 0.0
+            self.state["daily_pnl_day_utc"] = day_utc
 
         raw_pnl = (px - entry) * qty if side == "LONG" else (entry - px) * qty
         close_notional = qty * px
@@ -245,6 +252,10 @@ class FuturesPaperBroker:
         """按最新标记价更新全部活跃持仓未实现盈亏，并在触及强平价/服务端止损/止盈时自动结算。"""
         ref_now = now or datetime.now(timezone.utc)
         ts = ref_now.astimezone(timezone.utc).isoformat(timespec="seconds")
+        day_utc = ts[:10]
+        if self.state.get("daily_pnl_day_utc") != day_utc:
+            self.state["daily_pnl_usd"] = 0.0
+            self.state["daily_pnl_day_utc"] = day_utc
         events: list[dict[str, Any]] = []
         positions = self.state.get("positions") or {}
 
@@ -282,7 +293,7 @@ class FuturesPaperBroker:
             if apply_funding and funding_rates and sym in funding_rates:
                 fr = float(funding_rates[sym])
                 f_delta = -(qty * px * fr) if side == "LONG" else (qty * px * fr)
-                self.state["wallet_balance_usd"] = round(float(self.state["wallet_balance_usd"]) + f_delta, 4)
+                self.state["wallet_balance_usd"] = round(max(0.0, float(self.state["wallet_balance_usd"]) + f_delta), 4)
                 self.state["funding_net_usd"] = round(float(self.state.get("funding_net_usd") or 0.0) + f_delta, 4)
                 pos["funding_paid_usd"] = round(float(pos.get("funding_paid_usd") or 0.0) + f_delta, 4)
 
@@ -348,27 +359,25 @@ def run_futures_paper_cycle(
     for r in rows:
         sig = str(r.get("signal") or "HOLD").upper()
         sym = str(r.get("symbol") or "").upper()
-        if sig not in {"LONG", "SHORT"} or not sym:
+        mark = float(r.get("mark_price") or 0.0)
+        if sig not in {"LONG", "SHORT"} or not sym or not (mark == mark and mark > 0.0 and mark != float("inf")):
             continue
-        if len(broker.state.get("positions") or {}) >= 3:
-            break
+        if len(broker.state.get("positions") or {}) >= 3 and sym not in (broker.state.get("positions") or {}):
+            continue
         if sym in (broker.state.get("positions") or {}):
             # 若出现反向强信号先平掉旧仓
             cur_side = str(broker.state["positions"][sym].get("side") or "")
             if cur_side != sig and abs(float(r.get("direction_score") or 0.0)) >= 30.0:
                 broker.close_position(
                     sym,
-                    exit_price=float(r.get("mark_price") or 0.0),
+                    exit_price=mark,
                     close_reason=f"SIGNAL_FLIP_{sig}",
                     now=ref_now,
                 )
             else:
                 continue
 
-        mark = float(r.get("mark_price") or 0.0)
         stop_pct = max(1.0, min(8.0, float(r.get("suggested_stop_pct") or 2.5))) / 100.0
-        if mark <= 0.0:
-            continue
         stop_px = mark * (1.0 - stop_pct) if sig == "LONG" else mark * (1.0 + stop_pct)
         tp_px = mark * (1.0 + stop_pct * 2.2) if sig == "LONG" else mark * (1.0 - stop_pct * 2.2)
         res = broker.open_position(

@@ -2,72 +2,48 @@
 
 from __future__ import annotations
 
-import base64
-import hashlib
-import hmac
-import json
+import math
 import time
-import urllib.parse
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Sequence
 
 from quant_system.broker.base import BrokerError, OpenOrder, Position, Quote
 from quant_system.data.bars import Bar
-from quant_system.io_utils import ensure_utc
+from quant_system.io_utils import ensure_utc, generate_client_order_id
 from quant_system.venues.base import (
     TransportFn,
     VenueCapabilities,
     build_failover_bases,
-    clear_cached_time_offset_ms,
-    compute_server_time_offset_ms,
-    decode_transport_result,
     from_venue_symbol,
     get_cached_time_offset_ms,
-    is_timestamp_drift_error,
     make_json_transport,
     ms_to_utc,
-    set_cached_time_offset_ms,
     to_float,
     to_venue_symbol,
     unpack_order_ref_args,
     unpack_place_limit_args,
 )
-
-DEFAULT_OKX_BASE_URL = "https://www.okx.com"
-OKX_FALLBACK_BASES: tuple[str, ...] = (
-    "https://www.okx.com",
-    "https://app.okx.com",
-    "https://my.okx.com",
+from quant_system.venues.crypto_protocol import (
+    DEFAULT_OKX_BASE_URL,
+    IDEMPOTENT_HTTP_METHODS,
+    OKX_FALLBACK_BASES,
+    execute_okx_v5_signed_request,
+    execute_public_request,
+    filter_query_items,
+    format_decimal as _fmt_decimal,
+    format_okx_iso_timestamp as format_okx_timestamp,
+    sign_okx_v5_base64 as okx_sign_base64,
+    sync_okx_server_time,
+    unwrap_okx_v5_payload,
 )
+
 _CASH_CCYS = {"USDT", "USD"}
 
 
-def format_okx_timestamp(moment: datetime) -> str:
-    """生成 OKX V5 要求的 ISO-8601 UTC 毫秒级时间戳（如 2026-11-25T09:30:00.123Z）。"""
-    utc = ensure_utc(moment)
-    return utc.strftime("%Y-%m-%dT%H:%M:%S.") + f"{utc.microsecond // 1000:03d}Z"
-
-
-def okx_sign_base64(
-    timestamp_iso: str,
-    method: str,
-    request_path: str,
-    body: str,
-    api_secret: str,
-) -> str:
-    """计算 OKX V5 签名: Base64(HMAC_SHA256(secret, timestamp + method + requestPath + body))。"""
-    prehash = f"{timestamp_iso}{method.upper()}{request_path}{body}"
-    digest = hmac.new(
-        api_secret.encode("utf-8"),
-        prehash.encode("utf-8"),
-        hashlib.sha256,
-    ).digest()
-    return base64.b64encode(digest).decode("ascii")
-
-
-def _fmt_decimal(value: float, decimals: int = 8) -> str:
-    text = f"{float(value):.{decimals}f}".rstrip("0").rstrip(".")
-    return text if text and text != "-0" else "0"
+def _assert_okx_spot_params(filtered: list[tuple[str, Any]]) -> None:
+    for k, v in filtered:
+        if k == "instType" and str(v).upper() != "SPOT":
+            raise BrokerError("blocked", f"OKX 通道严禁访问非 SPOT 品种: {v}")
 
 
 def _normalize_okx_status(raw_state: Any) -> str:
@@ -124,18 +100,23 @@ class OKXSpotClient:
         self._order_symbols: dict[str, str] = {}
         self._last_prices: dict[str, float] = {}
 
+    def _set_base_url(self, base: str) -> None:
+        self.base_url = base
+
     def sync_server_time(self) -> int:
         """调用 OKX 公共授时接口 /api/v5/public/time 校准本机时钟偏移，防止 50102 时间戳过期拒签。"""
-        t0 = int(ensure_utc(self._clock()).timestamp() * 1000)
-        rows = self._public_request("/api/v5/public/time")
-        t1 = int(ensure_utc(self._clock()).timestamp() * 1000)
-        if rows and isinstance(rows[0], dict) and rows[0].get("ts"):
-            srv_ms = int(to_float(rows[0]["ts"], 0.0))
-            if srv_ms > 0:
-                self._time_offset_ms = compute_server_time_offset_ms(t0, t1, srv_ms)
-                self._time_synced = True
-                if self._auto_sync_time:
-                    set_cached_time_offset_ms("okx", self._time_offset_ms)
+        self._time_offset_ms = sync_okx_server_time(
+            self._transport,
+            self.base_url,
+            timeout=self.timeout,
+            cache_key="okx",
+            clock=self._clock,
+            persist_cache=self._auto_sync_time,
+            fallback_bases=OKX_FALLBACK_BASES,
+            on_base_switch=self._set_base_url,
+            default_offset_ms=self._time_offset_ms,
+        )
+        self._time_synced = True
         return self._time_offset_ms
 
     def _signed_timestamp_dt(self) -> datetime:
@@ -144,51 +125,23 @@ class OKXSpotClient:
     def has_credentials(self) -> bool:
         return bool(self._api_key and self._api_secret and self._passphrase)
 
-    def _unwrap_okx(self, payload: Any) -> list[dict[str, Any]]:
-        if not isinstance(payload, dict):
-            raise BrokerError("other", "OKX V5 返回结构无效")
-        code = str(payload.get("code", "0")).strip()
-        if code != "0":
-            msg = str(payload.get("msg") or "未知错误")
-            cat = "auth" if code in {"50103", "50104", "50105", "50111", "50113", "50119"} else "rejected"
-            raise BrokerError(cat, f"OKX 错误 ({code}): {msg}")
-        data = payload.get("data")
-        return [d for d in data if isinstance(d, dict)] if isinstance(data, list) else []
-
     def _candidate_bases(self) -> list[str]:
         return build_failover_bases(self.base_url, OKX_FALLBACK_BASES)
 
-    def _public_request(self, path: str, params: list[tuple[str, Any]] | dict[str, Any] | None = None) -> list[dict[str, Any]]:
-        rel = path if path.startswith("/") else f"/{path}"
-        items = list(params.items()) if isinstance(params, dict) else list(params or [])
-        filtered = [(k, v) for k, v in items if v is not None and v != ""]
-        for k, v in filtered:
-            if k == "instType" and str(v).upper() != "SPOT":
-                raise BrokerError("blocked", f"OKX 通道严禁访问非 SPOT 品种: {v}")
-        query = urllib.parse.urlencode(filtered)
-        suffix = f"{rel}?{query}" if query else rel
-        last_err: BrokerError | None = None
-        for base in self._candidate_bases():
-            url = f"{base}{suffix}"
-            try:
-                raw = self._transport("GET", url, {}, None, self.timeout)
-                payload = decode_transport_result(raw, "OKX Spot")
-                if not isinstance(payload, dict):
-                    raise BrokerError("other", "OKX V5 返回结构无效")
-                code = str(payload.get("code", "0")).strip()
-                if code != "0":
-                    raise BrokerError("rejected", f"OKX 错误 ({code}): {payload.get('msg')}")
-                if base != self.base_url:
-                    self.base_url = base
-                data = payload.get("data")
-                return data if isinstance(data, list) else []
-            except BrokerError as err:
-                last_err = err
-                if err.category == "network":
-                    continue
-                raise
-        assert last_err is not None
-        raise last_err
+    def _public_request(self, path: str, params: list[tuple[str, Any]] | dict[str, Any] | None = None) -> list[Any]:
+        filtered = filter_query_items(params)
+        _assert_okx_spot_params(filtered)
+        return execute_public_request(
+            self._transport,
+            self.base_url,
+            path,
+            filtered,
+            timeout=self.timeout,
+            venue_label="OKX Spot",
+            unwrap_fn=lambda p: unwrap_okx_v5_payload(p, venue_label="OKX"),
+            fallback_bases=OKX_FALLBACK_BASES,
+            on_base_switch=self._set_base_url,
+        )
 
     def _signed_request(
         self,
@@ -200,25 +153,11 @@ class OKXSpotClient:
     ) -> list[dict[str, Any]]:
         if not self.has_credentials():
             raise BrokerError("auth", "未配置完整的 OKX API Key / Secret / Passphrase")
-        if self._auto_sync_time and not self._time_synced:
-            try:
-                self.sync_server_time()
-            except Exception:  # noqa: BLE001
-                pass
-        rel = path if path.startswith("/") else f"/{path}"
         verb = method.upper()
-
-        if verb == "GET":
-            items = list(params.items()) if isinstance(params, dict) else list(params or [])
-            filtered = [(k, v) for k, v in items if v is not None and v != ""]
-            for k, v in filtered:
-                if k == "instType" and str(v).upper() != "SPOT":
-                    raise BrokerError("blocked", f"OKX 通道严禁访问非 SPOT 品种: {v}")
-            query = urllib.parse.urlencode(filtered)
-            request_path = f"{rel}?{query}" if query else rel
-            body_str = ""
-            body_bytes = None
-            bases = self._candidate_bases()
+        filtered = filter_query_items(params) if verb in IDEMPOTENT_HTTP_METHODS else []
+        if verb in IDEMPOTENT_HTTP_METHODS:
+            _assert_okx_spot_params(filtered)
+            body_obj = None
         else:
             body_obj = dict(json_body or {})
             if "tdMode" in body_obj and str(body_obj["tdMode"]).lower() != "cash":
@@ -226,49 +165,28 @@ class OKXSpotClient:
             inst_id = str(body_obj.get("instId") or "").upper()
             if inst_id.endswith("-SWAP") or "-FUTURES" in inst_id:
                 raise BrokerError("blocked", f"OKX 通道严禁交易永续/交割合约: {inst_id}")
-            request_path = rel
-            body_str = json.dumps(body_obj, separators=(",", ":"), ensure_ascii=False)
-            body_bytes = body_str.encode("utf-8")
-            # POST/DELETE 下单撤单严禁自动切节点重放以防重复委托
-            bases = [self.base_url]
 
-        def _execute_once() -> list[dict[str, Any]]:
-            ts_iso = format_okx_timestamp(self._signed_timestamp_dt())
-            sign = okx_sign_base64(ts_iso, verb, request_path, body_str, self._api_secret)
-            headers = {
-                "Content-Type": "application/json",
-                "OK-ACCESS-KEY": self._api_key,
-                "OK-ACCESS-SIGN": sign,
-                "OK-ACCESS-TIMESTAMP": ts_iso,
-                "OK-ACCESS-PASSPHRASE": self._passphrase,
-            }
-            last_err: BrokerError | None = None
-            for base in bases:
-                url = f"{base}{request_path}"
-                try:
-                    raw = self._transport(verb, url, headers, body_bytes, self.timeout)
-                    payload = decode_transport_result(raw, "OKX Spot")
-                    result = self._unwrap_okx(payload)
-                    if verb == "GET" and base != self.base_url:
-                        self.base_url = base
-                    return result
-                except BrokerError as err:
-                    last_err = err
-                    if verb == "GET" and err.category == "network":
-                        continue
-                    raise
-            assert last_err is not None
-            raise last_err
-
-        try:
-            return _execute_once()
-        except BrokerError as err:
-            if is_timestamp_drift_error(err):
-                if self._auto_sync_time:
-                    clear_cached_time_offset_ms("okx")
-                self.sync_server_time()
-                return _execute_once()
-            raise
+        return execute_okx_v5_signed_request(
+            self._transport,
+            verb,
+            self.base_url,
+            path,
+            api_key=self._api_key,
+            api_secret=self._api_secret,
+            passphrase=self._passphrase,
+            timestamp_ms_fn=self._signed_timestamp_dt,
+            params=filtered,
+            json_body=body_obj,
+            timeout=self.timeout,
+            venue_label="OKX",
+            fallback_bases=OKX_FALLBACK_BASES,
+            resync_fn=self.sync_server_time,
+            pre_sync_fn=self.sync_server_time if (self._auto_sync_time and not self._time_synced) else None,
+            cache_key="okx",
+            clear_cache_on_drift=self._auto_sync_time,
+            on_base_switch=self._set_base_url,
+            dict_only=True,
+        )
 
     def quotes(self, symbols: Sequence[str]) -> dict[str, Quote]:
         wanted_internal = [from_venue_symbol(s, self.venue_id) for s in symbols if str(s).strip()]
@@ -448,23 +366,31 @@ class OKXSpotClient:
         raise BrokerError("rejected", f"OKX Spot 订单 {raw} 缺少对应交易对 instId")
 
     def place_limit(self, *args: Any, **kwargs: Any) -> str:
-        _acct_id, symbol, side, qty, limit_price = unpack_place_limit_args(*args, **kwargs)
+        kw = dict(kwargs)
+        explicit_cid = kw.pop("client_order_id", None) or kw.pop("clOrdId", None)
+        _acct_id, symbol, side, qty, limit_price = unpack_place_limit_args(*args, **kw)
         inst_id = to_venue_symbol(symbol, self.venue_id)
         internal_sym = from_venue_symbol(inst_id, self.venue_id)
         norm_side = str(side or "").strip().upper()
         if norm_side not in {"BUY", "SELL"}:
             raise BrokerError("rejected", f"OKX 不支持的委托方向：{side}")
-        if qty <= 0 or limit_price <= 0:
-            raise BrokerError("rejected", "OKX 下单数量与限价必须大于 0")
+        if not (math.isfinite(float(qty)) and math.isfinite(float(limit_price))) or qty <= 0 or limit_price <= 0:
+            raise BrokerError("rejected", "OKX 下单数量与限价必须为有限正数 (> 0)")
+        qty_str = _fmt_decimal(qty, 8 if float(qty) < 0.001 else 6)
+        px_str = _fmt_decimal(limit_price, 8 if float(limit_price) < 0.01 else 6)
+        if to_float(qty_str, 0.0) <= 0.0 or to_float(px_str, 0.0) <= 0.0:
+            raise BrokerError("rejected", "OKX 下单数量或限价经精度规整后为 0")
 
+        cl_ord_id = str(explicit_cid or generate_client_order_id("PQOKS"))
         # 硬锁纯现货币币模式：tdMode="cash", ordType="limit"
         body = {
             "instId": inst_id,
             "tdMode": "cash",
             "side": norm_side.lower(),
             "ordType": "limit",
-            "sz": _fmt_decimal(qty, 6),
-            "px": _fmt_decimal(limit_price, 6),
+            "sz": qty_str,
+            "px": px_str,
+            "clOrdId": cl_ord_id,
         }
         rows = self._signed_request("POST", "/api/v5/trade/order", json_body=body)
         if not rows:

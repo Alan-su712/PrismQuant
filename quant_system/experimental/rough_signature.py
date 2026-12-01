@@ -1,6 +1,6 @@
 """Rough Path Signatures, Hermitian Lévy-Area Spectral Lead-Lag, and Rough Hurst Estimation.
 
-Implements Group A.1 of the AI Quant V4.5 Experimental Mathematical Finance Suite:
+Implements Group A.1 of the PrismQuant Experimental Mathematical Finance Suite:
   1. Depth-3 truncated path signatures in T^{(3)}(R^d) composed via exact Chen's Identity;
   2. Time-augmented lead-lag path lift (Hoff / Flint-Hambly-Lyons) encoding quadratic variation
      and directional lead-lag into second-level iterated integrals;

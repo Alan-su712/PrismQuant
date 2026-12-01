@@ -1,4 +1,4 @@
-"""AI Quant 2.0 全局策略与硬风控参数配置。"""
+"""PrismQuant 全局策略与硬风控参数配置。"""
 
 from __future__ import annotations
 
@@ -84,6 +84,18 @@ def settings_for_strategy(
             "max_order_notional_usd": cap,
             "daily_loss_limit_usd": round(cap * 0.05, 2),
         })
+    if strategy_mode == "intraday_pulse":
+        extra["loop_seconds"] = 2
+        extra["max_orders_per_day"] = 80
+        extra["max_spread_bps"] = 45.0
+        extra["max_quote_age_s"] = 60
+        extra["limit_offset_bps"] = 8.0
+        extra["llm_required"] = False
+        if "daily_loss_limit_usd" in extra:
+            extra["daily_loss_limit_usd"] = round(float(extra["capital_usd"]) * 0.05, 2)
+        if norm_mode == "paper":
+            cap_base = float(extra.get("capital_usd", 10_000.0))
+            extra["max_order_notional_usd"] = round(cap_base * 0.50, 2)
     if strategy_mode == "alpha_stock_swing":
         extra["max_orders_per_day"] = 20
         extra["max_spread_bps"] = 45.0

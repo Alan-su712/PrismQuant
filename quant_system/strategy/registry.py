@@ -1,4 +1,4 @@
-"""AI Quant 2.0 统一策略库注册表（在线模拟盘模式与 H1–H35 严格回测索引）。"""
+"""PrismQuant 统一策略库注册表（在线模拟盘模式与 H1–H35 严格回测索引）。"""
 
 from __future__ import annotations
 
@@ -23,8 +23,13 @@ from quant_system.strategy.ml_etf_allocator import ML_ETF_UNIVERSE, compute_ml_e
 from quant_system.strategy.prior_ml_etf import PRIOR_ETF_UNIVERSE, compute_prior_ml_etf_weights_from_bars
 from quant_system.strategy.us_industry_momentum import INDUSTRY_UNIVERSE, compute_industry_weights_from_bars
 from quant_system.strategy.us_vol_managed_core import H7_UNIVERSE, compute_vol_core_weights_from_bars
+from quant_system.tradfi_kernel import PrismFlowKernel
 
 CORE_INDEX_UNIVERSE: tuple[str, ...] = ("SPY", "QQQ")
+
+PRISMFLOW_AST_UNIVERSE: tuple[str, ...] = (
+    "SPY", "QQQ", "IWM", "TLT", "GLD", "AAPL", "MSFT", "NVDA", "AMZN", "GOOGL", "META", "SHY",
+)
 
 DEFAULT_UNIVERSE: tuple[str, ...] = (
     "SPY", "QQQ", "IWM", "DIA", "AAPL", "MSFT", "NVDA", "AMZN", "META", "GOOGL",
@@ -91,6 +96,31 @@ def _causal_leader_target(bars: dict, held: list[str]) -> dict[str, float]:
     return weights
 
 
+def _prismflow_ast_target(bars: dict, held: list[str]) -> dict[str, float]:
+    """调用 PrismFlow-TradFi 内核生成在线目标组合权重，历史不足或异常时安全回退。"""
+    non_empty = {sym: seq for sym, seq in (bars or {}).items() if seq}
+    if not non_empty:
+        return {}
+    max_len = max(len(seq) for seq in non_empty.values())
+    if max_len < 16:
+        return {}
+    current_weights = {s: 1.0 / max(len(held), 1) for s in held} if held else None
+    try:
+        res = PrismFlowKernel().evaluate_live_targets(
+            non_empty,
+            manifest="prismflow_qvm_momentum",
+            current_weights=current_weights,
+        )
+    except Exception:
+        return {"SHY": 1.0}
+    req_lb = int(res.get("required_lookback", 16))
+    if max_len < req_lb:
+        return {}
+    raw = res.get("target_weights") or {}
+    weights = {str(sym): float(w) for sym, w in raw.items() if float(w) > 1e-6}
+    return weights if weights else {"SHY": 1.0}
+
+
 STRATEGY_REGISTRY: dict[str, StrategySpec] = {
     "core_index": StrategySpec(
         name="core_index",
@@ -119,6 +149,20 @@ STRATEGY_REGISTRY: dict[str, StrategySpec] = {
         research_id="alpha-swing-paper",
         paper_only=True,
         target_fn=None,
+    ),
+    "prismflow_ast_rmt": StrategySpec(
+        name="prismflow_ast_rmt",
+        label_cn="PrismFlow 张量 AST 与 RMT 谱去噪多因子（自研内核）",
+        universe=PRISMFLOW_AST_UNIVERSE,
+        max_positions=5,
+        max_position_pct=0.35,
+        defensive_symbol="SHY",
+        intraday_stop_loss_pct=0.08,
+        history_days=260,
+        validated=False,
+        research_id="prismflow-v1",
+        paper_only=True,
+        target_fn=_prismflow_ast_target,
     ),
     "causal_leader_80_20": StrategySpec(
         name="causal_leader_80_20",
@@ -231,6 +275,20 @@ STRATEGY_REGISTRY: dict[str, StrategySpec] = {
         research_id="H2",
         paper_only=True,
         target_fn=_dual_mom_target,
+    ),
+    "intraday_pulse": StrategySpec(
+        name="intraday_pulse",
+        label_cn="PrismPulse-US 美股 20 股秒级微观动量与 VWAP 脉冲短线引擎（1s 盯盘 · 快进快出）",
+        universe=ALPHA_STOCK_UNIVERSE,
+        max_positions=4,
+        max_position_pct=0.26,
+        defensive_symbol="SHY",
+        intraday_stop_loss_pct=0.012,
+        history_days=14,
+        validated=False,
+        research_id="prismpulse-us-1s",
+        paper_only=True,
+        target_fn=None,
     ),
     "intraday": StrategySpec(
         name="intraday",

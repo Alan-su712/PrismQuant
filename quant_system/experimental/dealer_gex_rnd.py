@@ -135,7 +135,11 @@ def load_symbol_chain_or_synthetic(
     spot_hint: float | None = None,
 ) -> tuple[pd.DataFrame, str, str | None]:
     """Load latest OPRA parquet snapshot for ``symbol`` or fall back cleanly."""
-    sym = str(symbol or "SPY").strip().upper()
+    import re
+
+    raw_sym = str(symbol or "SPY").strip().upper()
+    # 严防 `../../` 路径穿越读取 options_dir 外部任意文件
+    sym = re.sub(r"[^A-Z0-9._-]", "", raw_sym).replace("..", "")[:16] or "SPY"
     if options_dir is not None and Path(options_dir).is_dir():
         day_dirs = sorted(
             (

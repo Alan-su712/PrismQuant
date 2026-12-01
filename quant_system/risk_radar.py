@@ -829,7 +829,7 @@ def format_risk_radar_summary(report: dict) -> str:
     """将风控雷达 JSON 格式化为清晰的中文终端诊断报告（无敏感账号信息）。"""
     acc = report.get("account") or {}
     lines = [
-        "=== AI Quant 2.0 实盘持仓风控雷达（100% 只读，零下单，零账号落盘）===",
+        "=== PrismQuant 实盘持仓风控雷达（100% 只读，零下单，零账号落盘）===",
         f"更新 UTC：{report.get('generated_utc')} ｜ 账户类型：{acc.get('account_type')}",
         (
             f"总权益：${acc.get('liquidation_value_usd', 0):,.2f} ｜ "

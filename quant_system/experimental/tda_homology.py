@@ -1,6 +1,6 @@
 """Topological Data Analysis: Takens Delay Embedding & Exact Z_2 Vietoris-Rips H0/H1 Persistence.
 
-Implements Group A.4 of the AI Quant V4.5 Experimental Mathematical Finance Suite:
+Implements Group A.4 of the PrismQuant Experimental Mathematical Finance Suite:
   1. Causal Takens time-delay phase-space embedding from univariate or multivariate
      market observables;
   2. Exact H_0 connected-component persistence via Prim's Minimum Spanning Tree on the

@@ -49,8 +49,17 @@ def test_risk_gate_all_rules():
     assert res.quantity == int(50.0 / res.limit_price * 10_000) / 10_000
     assert res.notional_usd <= 50.0
 
-    # 1. KILL_SWITCH
+    # 1. KILL_SWITCH：严格阻断一切 BUY 开仓与无仓裸卖空，但放行已有持仓的保护性 SELL 平仓止损
     assert isinstance(check_order(buy_intent, _state(kill_switch_active=True), cfg), Rejected)
+    ks_pos_state = _state(kill_switch_active=True, positions={"SPY": Position("SPY", 0.5, 100.0)})
+    assert isinstance(
+        check_order(OrderIntent("SPY", "SELL", _quote(), desired_quantity=0.5, reason="emergency_stop"), ks_pos_state, cfg),
+        Approved,
+    )
+    assert isinstance(
+        check_order(OrderIntent("QQQ", "SELL", _quote("QQQ"), desired_quantity=0.5, reason="naked_short"), ks_pos_state, cfg),
+        Rejected,
+    )
 
     # 2. 非交易时段（周末/夜盘）
     night = datetime(2026, 11, 19, 20, 0, tzinfo=ET)

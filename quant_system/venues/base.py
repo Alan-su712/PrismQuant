@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import re
+import socket
 import ssl
 import threading
 import time
@@ -17,9 +19,24 @@ from typing import Any, Callable, Protocol, Sequence, runtime_checkable
 
 from quant_system.broker.base import BrokerError, OpenOrder, Position, Quote
 from quant_system.data.bars import Bar
+from quant_system.engine.journal import sanitize_text
 from quant_system.io_utils import ensure_utc
 
-MAX_HTTP_RESPONSE_BYTES = 2_097_152
+MAX_HTTP_RESPONSE_BYTES = 8_388_608
+_DEFAULT_HARDENED_SSL_CTX: ssl.SSLContext | None = None
+_SSL_CTX_INIT_LOCK = threading.Lock()
+
+
+def _get_default_hardened_ssl_context() -> ssl.SSLContext:
+    global _DEFAULT_HARDENED_SSL_CTX
+    if _DEFAULT_HARDENED_SSL_CTX is not None:
+        return _DEFAULT_HARDENED_SSL_CTX
+    with _SSL_CTX_INIT_LOCK:
+        if _DEFAULT_HARDENED_SSL_CTX is None:
+            from quant_system.security.host_sentinel import HostSecuritySentinel
+
+            _DEFAULT_HARDENED_SSL_CTX = HostSecuritySentinel.create_hardened_ssl_context(verify_cert=True)
+        return _DEFAULT_HARDENED_SSL_CTX
 TransportFn = Callable[[str, str, dict[str, str], bytes | None, float], Any]
 
 _CRYPTO_SEP_RE = re.compile(r"^([A-Z0-9]{2,12})[-/_](USDT|USDC|USD|BTC|ETH)$")
@@ -257,6 +274,11 @@ def _is_local_host(url: str) -> bool:
     return host in {"localhost", "127.0.0.1", "::1"} or host.startswith("127.") or host.endswith(".local")
 
 
+_DEFAULT_GETPROXIES = urllib.request.getproxies
+_LOCAL_PROXY_PROBE_LOCK = threading.Lock()
+_LOCAL_PROXY_PROBE_CACHE: dict[tuple[str, int], tuple[float, bool]] = {}
+
+
 def _is_proxy_conn_refused(err: Exception) -> bool:
     reason = getattr(err, "reason", err)
     if isinstance(reason, ConnectionRefusedError):
@@ -265,8 +287,73 @@ def _is_proxy_conn_refused(err: Exception) -> bool:
     return "10061" in txt or "connection refused" in txt or "actively refused" in txt
 
 
+def _is_proxy_transport_failure(err: Exception) -> bool:
+    """判断错误是否属于代理隧道不可达/超时/断连（可安全回退直连重试）。"""
+    if _is_proxy_conn_refused(err):
+        return True
+    name = type(err).__name__.lower()
+    if any(k in name for k in ("proxy", "connecterror", "connecttimeout", "remoteprotocol", "connectionreset")):
+        return True
+    txt = str(getattr(err, "reason", err) or "").lower()
+    return any(
+        k in txt
+        for k in (
+            "proxy",
+            "10061",
+            "10054",
+            "connection refused",
+            "connection reset",
+            "timed out",
+            "cannot connect",
+            "tunnel",
+        )
+    )
+
+
+def _is_local_proxy_reachable(proxy_url: str, *, probe_timeout: float = 0.08) -> bool:
+    """对指向本机回环的代理端口执行 80ms 快速 TCP 探活（2.5s 缓存），关闭代理软件后毫秒级免撞墙切直连。"""
+    raw = str(proxy_url or "").strip()
+    if not raw:
+        return False
+    candidate = raw if "://" in raw else f"http://{raw}"
+    try:
+        parsed = urllib.parse.urlparse(candidate)
+        host = (parsed.hostname or "").strip().lower()
+        port = int(parsed.port or (443 if parsed.scheme == "https" else 80))
+    except Exception:  # noqa: BLE001
+        return True
+    if host not in {"127.0.0.1", "localhost", "::1"}:
+        return True
+    key = (host, port)
+    now = time.monotonic()
+    with _LOCAL_PROXY_PROBE_LOCK:
+        cached = _LOCAL_PROXY_PROBE_CACHE.get(key)
+        if cached is not None and (now - cached[0]) < 2.5:
+            return cached[1]
+    ok = False
+    try:
+        with socket.create_connection((host, port), timeout=probe_timeout):
+            ok = True
+    except OSError:
+        ok = False
+    with _LOCAL_PROXY_PROBE_LOCK:
+        _LOCAL_PROXY_PROBE_CACHE[key] = (now, ok)
+    return ok
+
+
+def _filter_dead_local_proxies(proxies: dict[str, str]) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for k, v in proxies.items():
+        if k == "no":
+            out[k] = v
+            continue
+        if v and _is_local_proxy_reachable(v):
+            out[k] = v
+    return out
+
+
 def _resolve_live_proxies(target_url: str = "") -> dict[str, str]:
-    """实时读取最新代理配置（2 秒轻量内存缓存免除逐请求读盘/读注册表，代理切换 2 秒内自动生效）。"""
+    """实时读取最新代理配置（2 秒轻量缓存 + 本机死代理 80ms 剔除 + 代理拓扑切换自动清连接池）。"""
     if target_url and _is_local_host(target_url):
         return {}
     global _PROXY_CACHE_TS, _PROXY_CACHE_FN, _PROXY_CACHE_VALUE
@@ -275,7 +362,10 @@ def _resolve_live_proxies(target_url: str = "") -> dict[str, str]:
     with _PROXY_CACHE_LOCK:
         if _PROXY_CACHE_FN is cur_fn and (now - _PROXY_CACHE_TS) < 2.0:
             return dict(_PROXY_CACHE_VALUE)
+        prev_value = dict(_PROXY_CACHE_VALUE)
+        had_prev = _PROXY_CACHE_TS > 0.0
 
+    is_default_fn = cur_fn is _DEFAULT_GETPROXIES
     resolved: dict[str, str] = {}
     try:
         from quant_system.runtime_config import load_runtime_config
@@ -285,18 +375,38 @@ def _resolve_live_proxies(target_url: str = "") -> dict[str, str]:
             resolved = {"http": custom, "https": custom}
     except Exception:  # noqa: BLE001
         pass
+
     if not resolved:
         try:
-            raw = cur_fn()
-            if isinstance(raw, dict):
-                resolved = {k: str(v) for k, v in raw.items() if k in {"http", "https", "no"} and v}
+            if is_default_fn and os.name == "nt" and hasattr(urllib.request, "getproxies_registry"):
+                # Windows 上优先读实时注册表（用户在代理软件里一键关闭系统代理后立即清空，不被进程启动时冻结的环境变量绑架）
+                raw_reg = urllib.request.getproxies_registry()
+                if isinstance(raw_reg, dict) and any(raw_reg.get(k) for k in ("http", "https")):
+                    resolved = {k: str(v) for k, v in raw_reg.items() if k in {"http", "https", "no"} and v}
+                else:
+                    raw_env = urllib.request.getproxies_environment()
+                    if isinstance(raw_env, dict):
+                        resolved = {k: str(v) for k, v in raw_env.items() if k in {"http", "https", "no"} and v}
+            else:
+                raw = cur_fn()
+                if isinstance(raw, dict):
+                    resolved = {k: str(v) for k, v in raw.items() if k in {"http", "https", "no"} and v}
         except Exception:  # noqa: BLE001
             pass
 
+    # 真实运行模式下自动过滤已关闭的本机死代理端口（保留单测 monkeypatch getproxies 行为不变）
+    if is_default_fn and resolved:
+        resolved = _filter_dead_local_proxies(resolved)
+
+    proxy_changed = had_prev and (prev_value != resolved)
     with _PROXY_CACHE_LOCK:
         _PROXY_CACHE_TS = now
         _PROXY_CACHE_FN = cur_fn
         _PROXY_CACHE_VALUE = dict(resolved)
+
+    # 代理开/关或端口切换时，强制销毁所有旧 Keep-Alive 连接池，根治旧 TUN/代理半开 Socket 挂死
+    if proxy_changed:
+        close_all_http_pools()
     return resolved
 
 
@@ -309,25 +419,44 @@ def open_url_live(
 ):
     """使用逐请求实时代理构建 opener 发起标准 urllib 请求，彻底避免全局 _opener 缓存失效。"""
     target_url = req.full_url if isinstance(req, urllib.request.Request) else str(req)
+    parsed_target = urllib.parse.urlparse(target_url)
+    scheme_l = parsed_target.scheme.lower()
+    if scheme_l not in {"http", "https"}:
+        raise BrokerError("rejected", f"禁止访问非 HTTP(S) 协议地址: {scheme_l or 'unknown'}")
+    eff_ssl = ssl_context
+    if eff_ssl is None and scheme_l == "https":
+        eff_ssl = _get_default_hardened_ssl_context()
     effective_proxies = proxies if proxies is not None else _resolve_live_proxies(target_url)
     handlers: list[Any] = [urllib.request.ProxyHandler(effective_proxies)]
-    if ssl_context is not None:
-        handlers.append(urllib.request.HTTPSHandler(context=ssl_context))
+    if eff_ssl is not None:
+        handlers.append(urllib.request.HTTPSHandler(context=eff_ssl))
     opener = urllib.request.build_opener(*handlers)
     try:
         return opener.open(req, timeout=timeout)
-    except urllib.error.URLError as err:
-        # 仅当本地代理端口已关闭（秒拒）且为只读请求时，尝试一次直连兜底
+    except (urllib.error.URLError, TimeoutError, OSError) as err:
+        # 仅当代理隧道不可达/断开且为只读请求时，自动降级直连兜底
         method = (req.get_method() if isinstance(req, urllib.request.Request) else "GET").upper()
-        if effective_proxies and method in _IDEMPOTENT_HTTP_METHODS and _is_proxy_conn_refused(err):
+        if effective_proxies and method in _IDEMPOTENT_HTTP_METHODS and _is_proxy_transport_failure(err):
             direct_handlers: list[Any] = [urllib.request.ProxyHandler({})]
-            if ssl_context is not None:
-                direct_handlers.append(urllib.request.HTTPSHandler(context=ssl_context))
+            if eff_ssl is not None:
+                direct_handlers.append(urllib.request.HTTPSHandler(context=eff_ssl))
             return urllib.request.build_opener(*direct_handlers).open(req, timeout=timeout)
         raise
 
 
 _DEFAULT_OPEN_URL_LIVE = open_url_live
+
+
+def _ssl_context_semantic_key(ssl_context: ssl.SSLContext | None) -> tuple[Any, ...]:
+    """用 TLS 安全属性元组替代易发生 GC 内存地址复用的 `id(ssl_context)`，消除连接池无限膨胀与串台风险。"""
+    if ssl_context is None:
+        return ("default_hardened", True, int(ssl.CERT_REQUIRED))
+    return (
+        "custom_ctx",
+        bool(ssl_context.check_hostname),
+        int(ssl_context.verify_mode),
+        int(getattr(ssl_context, "minimum_version", 0)),
+    )
 
 
 def _get_httpx_pool(proxy_url: str, ssl_context: ssl.SSLContext | None) -> Any | None:
@@ -338,22 +467,23 @@ def _get_httpx_pool(proxy_url: str, ssl_context: ssl.SSLContext | None) -> Any |
         return None
 
     clean_proxy = str(proxy_url or "").strip()
-    ssl_key = id(ssl_context) if ssl_context is not None else 0
+    eff_ctx = ssl_context if ssl_context is not None else _get_default_hardened_ssl_context()
+    ssl_key = _ssl_context_semantic_key(eff_ctx)
     pool_key = (clean_proxy, ssl_key)
     stale_clients: list[Any] = []
     with _HTTPX_POOL_LOCK:
         existing = _HTTPX_POOLS.get(pool_key)
         if existing is not None:
             return existing
-        # 回收同一个 ssl_key 下已过时的旧外部代理连接池，保留直连池 ("", ssl_key)
+        # 回收同一个 ssl_key 下已过时的旧外部代理连接池，保留直连池 ("", ssl_key)（真正网络切换时由 _resolve_live_proxies 全量清池）
         if clean_proxy:
             for k in list(_HTTPX_POOLS.keys()):
                 if k[1] == ssl_key and k[0] and k[0] != clean_proxy:
                     stale_clients.append(_HTTPX_POOLS.pop(k))
         kwargs: dict[str, Any] = {
             "trust_env": False,
-            "verify": ssl_context if ssl_context is not None else True,
-            "limits": httpx.Limits(max_connections=32, max_keepalive_connections=16, keepalive_expiry=60.0),
+            "verify": eff_ctx,
+            "limits": httpx.Limits(max_connections=32, max_keepalive_connections=16, keepalive_expiry=25.0),
         }
         if clean_proxy:
             kwargs["proxy"] = clean_proxy
@@ -366,6 +496,22 @@ def _get_httpx_pool(proxy_url: str, ssl_context: ssl.SSLContext | None) -> Any |
         except Exception:  # noqa: BLE001
             pass
     return client
+
+
+def _evict_httpx_pool(proxy_url: str, ssl_context: ssl.SSLContext | None) -> None:
+    """在连接超时/断流/代理故障时主动淘汰并关闭损坏连接池，避免重试时继续复用半开僵死 Socket。"""
+    clean_proxy = str(proxy_url or "").strip()
+    eff_ctx = ssl_context if ssl_context is not None else _get_default_hardened_ssl_context()
+    ssl_key = _ssl_context_semantic_key(eff_ctx)
+    pool_key = (clean_proxy, ssl_key)
+    stale = None
+    with _HTTPX_POOL_LOCK:
+        stale = _HTTPX_POOLS.pop(pool_key, None)
+    if stale is not None:
+        try:
+            stale.close()
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def close_all_http_pools() -> None:
@@ -390,10 +536,13 @@ def make_json_transport(
     """构建低延迟安全 JSON 传输器（优先进程级 httpx Keep-Alive 长连接池、动态代理感知、仅只读重试防下单重放、本机直连保护）。"""
 
     def _open_urllib(req: urllib.request.Request, timeout: float, proxies: dict[str, str] | None) -> Any:
+        cap = max(1024, int(max_bytes))
         with open_url_live(req, timeout=timeout, ssl_context=ssl_context, proxies=proxies) as resp:
-            raw = resp.read(max(1024, int(max_bytes)))
+            raw = resp.read(cap + 1)
             if not raw:
                 return {}
+            if len(raw) > cap:
+                raise BrokerError("other", f"{venue_label} 响应体积超过安全上限 ({cap} bytes)")
             return json.loads(raw.decode("utf-8"))
 
     def _open_httpx(
@@ -413,20 +562,27 @@ def make_json_transport(
         if pool is None:
             req = urllib.request.Request(url, data=body, headers=req_headers, method=verb)
             return _open_urllib(req, timeout, proxies)
+        req_timeout = httpx.Timeout(timeout, connect=min(5.0, float(timeout)))
         try:
-            resp = pool.request(verb, url, headers=req_headers, content=body, timeout=timeout)
-        except (httpx.ConnectError, httpx.ProxyError) as err:
-            if proxy_url and is_idempotent and _is_proxy_conn_refused(err):
+            resp = pool.request(verb, url, headers=req_headers, content=body, timeout=req_timeout)
+        except (httpx.ConnectError, httpx.ProxyError, httpx.ConnectTimeout, httpx.RemoteProtocolError, httpx.ReadTimeout) as err:
+            # 发生连接/代理/读超时立即淘汰损坏池，防止半开僵死 Keep-Alive 连接污染后续重试
+            _evict_httpx_pool(proxy_url, ssl_context)
+            if proxy_url and is_idempotent and _is_proxy_transport_failure(err):
+                # 同步失效代理缓存，避免后续请求继续撞死代理
+                global _PROXY_CACHE_TS
+                with _PROXY_CACHE_LOCK:
+                    _PROXY_CACHE_TS = 0.0
                 direct_pool = _get_httpx_pool("", ssl_context)
                 if direct_pool is not None:
-                    resp = direct_pool.request(verb, url, headers=req_headers, content=body, timeout=timeout)
+                    resp = direct_pool.request(verb, url, headers=req_headers, content=body, timeout=req_timeout)
                 else:
                     raise
             else:
                 raise
 
         if resp.status_code >= 400:
-            snippet = resp.text[:160].strip() if resp.content else ""
+            snippet = sanitize_text(resp.text[:160].strip()) if resp.content else ""
             if resp.status_code in {401, 403}:
                 cat = "auth"
             elif resp.status_code == 429:
@@ -438,7 +594,10 @@ def make_json_transport(
             err._http_status = resp.status_code  # type: ignore[attr-defined]
             raise err
 
-        raw = resp.content[: max(1024, int(max_bytes))]
+        cap = max(1024, int(max_bytes))
+        if len(resp.content) > cap:
+            raise BrokerError("other", f"{venue_label} 响应体积超过安全上限 ({cap} bytes)")
+        raw = resp.content
         if not raw:
             return {}
         return json.loads(raw.decode("utf-8"))
@@ -477,7 +636,7 @@ def make_json_transport(
                 snippet = ""
                 try:
                     err_bytes = err.read(1024)
-                    snippet = err_bytes.decode("utf-8", errors="replace").strip()[:160]
+                    snippet = sanitize_text(err_bytes.decode("utf-8", errors="replace").strip()[:160])
                 except Exception:  # noqa: BLE001
                     snippet = ""
                 if err.code in {401, 403}:
@@ -493,7 +652,8 @@ def make_json_transport(
                     continue
                 raise last_err from None
             except urllib.error.URLError as err:
-                last_err = BrokerError("network", f"{venue_label} 网络连接失败：{err.reason}")
+                safe_reason = sanitize_text(str(err.reason))
+                last_err = BrokerError("network", f"{venue_label} 网络连接失败：{safe_reason}")
                 if is_idempotent and attempt + 1 < max_attempts:
                     time.sleep(0.35 * (attempt + 1))
                     continue
@@ -504,7 +664,7 @@ def make_json_transport(
                     time.sleep(0.35 * (attempt + 1))
                     continue
                 raise last_err from None
-            except json.JSONDecodeError:
+            except (json.JSONDecodeError, UnicodeDecodeError):
                 raise BrokerError("other", f"{venue_label} 响应 JSON 解析失败") from None
             except Exception as err:  # noqa: BLE001
                 # 捕获 httpx.TimeoutException / httpx.TransportError 等网络异常并脱敏归类为 network

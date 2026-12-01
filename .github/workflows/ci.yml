@@ -1,0 +1,68 @@
+name: PrismQuant CI
+
+on:
+  push:
+    branches:
+      - master
+      - main
+  pull_request:
+    branches:
+      - master
+      - main
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: ${{ matrix.os }} / Python ${{ matrix.python-version }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python-version: ["3.11", "3.12"]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+
+      - name: Set up Node.js (for Dashboard trilingual i18n check)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install PrismQuant & pytest
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e . pytest
+
+      - name: Verify CLI entrypoint
+        run: |
+          pquant --help
+
+      - name: Run kernel-bench if available
+        shell: bash
+        run: |
+          if pquant --help | grep -q "kernel-bench"; then
+            pquant kernel-bench --json
+          else
+            echo "INFO: 'pquant kernel-bench' is not registered in this branch yet; skipping."
+          fi
+
+      - name: Verify Dashboard JS Syntax & Zero Hardcoded Secrets
+        shell: bash
+        run: |
+          node -e "const fs=require('fs'),path=require('path');const dir='quant_system/dashboard';const jsFiles=fs.readdirSync(dir).filter(f=>f.endsWith('.js')).sort();if(jsFiles.length<3)throw new Error('Expected >=3 modular JS files');jsFiles.forEach(f=>{new Function(fs.readFileSync(path.join(dir,f),'utf8'));});const html=fs.readFileSync(path.join(dir,'index.html'),'utf8');let inl=0;const re=/<script([^>]*)>([\s\S]*?)<\/script>/gi;let m;while((m=re.exec(html))!==null){if(!/\bsrc=/i.test(m[1])&&m[2].trim()){new Function(m[2]);inl++;}}console.log('JS_SYNTAX_OK:',jsFiles.length,'files +',inl,'inline');"
+          python -c "import pathlib, re, sys; root=pathlib.Path('.'); pats=[r'0x[0-9a-fA-F]{64}', r'sk-[A-Za-z0-9]{24,}']; files=[p for ext in ('*.py','*.html','*.js','*.css') for p in root.glob(f'quant_system/**/{ext}')]; hits=[(str(p),m.group(0)[:16]) for p in files for pat in pats for m in re.finditer(pat, p.read_text(encoding='utf-8',errors='ignore'))]; print('LEAK_HITS:', len(hits), 'SCANNED:', len(files)); sys.exit(1 if hits else 0)"
+
+      - name: Run pytest suite
+        run: |
+          pytest tests -q

@@ -1,0 +1,57 @@
+services:
+  prismquant-dashboard:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: prismquant:latest
+    container_name: prismquant-dashboard
+    restart: unless-stopped
+    # Security note: DashboardServer strictly binds 127.0.0.1:8770 inside the container
+    # (create_server rejects non-loopback hosts). Keep 127.0.0.1 mapping on host for
+    # safe local-only exposure; on Linux hosts requiring browser access through loopback,
+    # you may optionally switch to `network_mode: host` in local-only environments.
+    ports:
+      - "127.0.0.1:8770:8770"
+    volumes:
+      - ./.runtime:/app/.runtime
+    environment:
+      PYTHONUNBUFFERED: "1"
+      TZ: "America/New_York"
+      PRISMQUANT_SECRETS_DIR: "/app/.runtime/secrets"
+      PRISMQUANT_MASTER_KEY: "${PRISMQUANT_MASTER_KEY:-}"
+      # Optional API keys injected at runtime (never bake secrets into images)
+      DEEPSEEK_API_KEY: "${DEEPSEEK_API_KEY:-}"
+      OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
+      OPENROUTER_API_KEY: "${OPENROUTER_API_KEY:-}"
+      GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
+      BINANCE_API_KEY: "${BINANCE_API_KEY:-}"
+      BINANCE_API_SECRET: "${BINANCE_API_SECRET:-}"
+      BYBIT_API_KEY: "${BYBIT_API_KEY:-}"
+      BYBIT_API_SECRET: "${BYBIT_API_SECRET:-}"
+      OKX_API_KEY: "${OKX_API_KEY:-}"
+      OKX_API_SECRET: "${OKX_API_SECRET:-}"
+      OKX_API_PASSPHRASE: "${OKX_API_PASSPHRASE:-}"
+    command: ["pquant", "dashboard"]
+
+  prismquant-paper:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: prismquant:latest
+    container_name: prismquant-paper
+    profiles:
+      - paper
+    restart: unless-stopped
+    volumes:
+      - ./.runtime:/app/.runtime
+    environment:
+      PYTHONUNBUFFERED: "1"
+      TZ: "America/New_York"
+      PRISMQUANT_SECRETS_DIR: "/app/.runtime/secrets"
+      PRISMQUANT_MASTER_KEY: "${PRISMQUANT_MASTER_KEY:-}"
+      DEEPSEEK_API_KEY: "${DEEPSEEK_API_KEY:-}"
+      BINANCE_API_KEY: "${BINANCE_API_KEY:-}"
+      BINANCE_API_SECRET: "${BINANCE_API_SECRET:-}"
+    # Default: 7x24 Crypto Alpha-X paper evolution engine on public market data ($0 keys)
+    # Switch to `["pquant", "paper"]` for US equities paper simulation.
+    command: ["pquant", "crypto-paper", "--venue", "binance", "--interval", "30"]

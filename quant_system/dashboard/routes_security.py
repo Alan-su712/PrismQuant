@@ -1,0 +1,988 @@
+"""零信任安全金库、MFA 解封/封存、紧急停止 (KILL/RESUME) 与实盘双保险门禁路由。"""
+
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+from typing import Any
+
+from quant_system.engine.journal import sanitize_text
+from quant_system.engine.runner import disable_kill_switch, enable_kill_switch, is_kill_switch_active
+from quant_system.runtime_config import load_runtime_config, update_runtime_config_atomic
+from quant_system.secrets_store import (
+    default_secrets_path,
+    extract_live_secrets_for_vault,
+    get_secret,
+    purge_live_secrets_from_legacy_store,
+)
+from quant_system.security import (
+    VaultError,
+    VaultSecurityError,
+    audit_exchange_api_permissions,
+    build_otpauth_uri,
+    generate_recovery_key,
+    generate_totp_secret,
+    render_qr_svg,
+)
+
+SECURITY_GET_PATHS: frozenset[str] = frozenset({
+    "/api/security/status",
+})
+
+SECURITY_POST_PATHS: frozenset[str] = frozenset({
+    "/api/security/enroll-init",
+    "/api/security/enroll-confirm",
+    "/api/security/unseal",
+    "/api/security/seal",
+    "/api/security/audit-verify",
+    "/api/security/factory-wipe",
+    "/api/kill",
+    "/api/resume",
+    "/api/execution-mode",
+})
+
+
+def _parse_security_qa_input(raw_qa: Any) -> list[tuple[str, str]]:
+    """兼容 [{question, answer}] 与 [[question, answer]] 两种安全问答输入格式。"""
+    if not isinstance(raw_qa, list):
+        return []
+    pairs: list[tuple[str, str]] = []
+    for item in raw_qa:
+        if isinstance(item, dict):
+            pairs.append((str(item.get("question") or ""), str(item.get("answer") or "")))
+        elif isinstance(item, (list, tuple)) and len(item) >= 2:
+            pairs.append((str(item[0] or ""), str(item[1] or "")))
+    return pairs
+
+
+def _resolve_unseal_factors(body: dict[str, Any]) -> tuple[str, str, str, list[str] | None, str]:
+    """解析请求体中的 TOTP 动态码与三选一主解封因子。"""
+    totp_code = str(body.get("totp_code") or "").strip()
+    auth_method = str(body.get("auth_method") or "").strip().lower()
+    master_password = str(body.get("master_password") or "")
+    raw_answers = body.get("security_answers")
+    security_answers = [str(x or "") for x in raw_answers] if isinstance(raw_answers, list) else None
+    recovery_key = str(body.get("recovery_key") or "")
+    if not auth_method:
+        if recovery_key.strip():
+            auth_method = "recovery_key"
+        elif master_password:
+            auth_method = "password"
+        elif security_answers:
+            auth_method = "questions"
+    return totp_code, auth_method, master_password, security_answers, recovery_key
+
+
+def _extract_unsealed_venue_creds(venue: str, *, secrets_path: Path | None) -> tuple[bool, dict[str, str]]:
+    """在金库已解封状态下提取当前渠道实盘 API 凭据并检验完整性。"""
+    v = str(venue or "").strip().lower()
+    if v == "binance":
+        ak = get_secret("binance_api_key", env_var="BINANCE_API_KEY", path=secrets_path)
+        sec = get_secret("binance_api_secret", env_var="BINANCE_API_SECRET", path=secrets_path)
+        return bool(ak and sec), {"api_key": ak, "api_secret": sec}
+    if v == "bybit":
+        ak = get_secret("bybit_api_key", env_var="BYBIT_API_KEY", path=secrets_path)
+        sec = get_secret("bybit_api_secret", env_var="BYBIT_API_SECRET", path=secrets_path)
+        if not (ak and sec):
+            try:
+                from quant_system.venues.bybit_client import load_bybit_oauth_credentials
+
+                oauth = load_bybit_oauth_credentials()
+                ak = str(oauth.get("api_key") or "").strip()
+                sec = str(oauth.get("api_secret") or "").strip()
+            except Exception:  # noqa: BLE001
+                pass
+        return bool(ak and sec), {"api_key": ak, "api_secret": sec}
+    if v == "okx":
+        ak = get_secret("okx_api_key", env_var="OKX_API_KEY", path=secrets_path)
+        sec = get_secret("okx_api_secret", env_var="OKX_API_SECRET", path=secrets_path)
+        pp = get_secret("okx_api_passphrase", env_var="OKX_API_PASSPHRASE", path=secrets_path)
+        return bool(ak and sec and pp), {"api_key": ak, "api_secret": sec, "passphrase": pp}
+    if v == "schwab":
+        try:
+            from quant_system.broker import schwab_oauth
+
+            ready = bool(schwab_oauth.ready())
+        except Exception:  # noqa: BLE001
+            ready = False
+        return ready, {}
+    if v == "ibkr":
+        acc = get_secret("ibkr_account_id", env_var="IBKR_ACCOUNT_ID", path=secrets_path)
+        return True, {"account_id": acc}
+    return False, {}
+
+
+def _offline_pytest_scope_payload(venue: str) -> dict[str, Any] | None:
+    """仅在显式开启 allow_test_permissions_payload=True 的沙箱测试实例中提供离线权限桩。"""
+    if venue == "binance":
+        return {
+            "enableWithdrawals": False,
+            "enableInternalTransfer": False,
+            "permitsUniversalTransfer": False,
+            "enableSpotAndMarginTrading": True,
+            "enableReading": True,
+        }
+    if venue == "bybit":
+        return {"retCode": 0, "result": {"permissions": {"Spot": ["SpotTrade"], "Wallet": []}}}
+    if venue == "okx":
+        return {"code": "0", "data": [{"perm": "read_only,trade"}]}
+    return None
+
+
+def _downgrade_to_paper_atomic(runtime_config_path: Path | None) -> tuple[bool, str]:
+    """在文件锁保护下原子将运行模式降级回 paper 并关闭实盘自动交易。"""
+    reverted = [False]
+
+    def _mut(cfg) -> None:
+        if cfg.execution_mode != "paper" or cfg.live_auto_trade_enabled:
+            cfg.execution_mode = "paper"
+            cfg.live_auto_trade_enabled = False
+            reverted[0] = True
+
+    updated = update_runtime_config_atomic(_mut, runtime_config_path)
+    return reverted[0], updated.execution_mode
+
+
+def _handle_brute_force_lockout(
+    handler: Any,
+    srv: Any,
+    err: VaultError,
+    *,
+    source: str,
+    auth_method: str,
+) -> None:
+    """统一处理 >=6 次认证失败触发的非破坏性 3600s 防爆破严格锁定（完好保留 .pqv 金库密文）。"""
+    try:
+        _downgrade_to_paper_atomic(srv.runtime_config_path)
+    except Exception:  # noqa: BLE001
+        pass
+    enable_kill_switch(
+        reason="安全金库连续认证失败触发 3600 秒防爆破严格锁定",
+        path=srv.kill_switch_path,
+    )
+    if getattr(srv.security_vault, "_audit_chain", None) is None:
+        try:
+            srv.security_audit.record(
+                "VAULT_BRUTE_FORCE_LOCKED",
+                "CRITICAL",
+                {
+                    "source": source,
+                    "auth_method": auth_method,
+                    "vault_preserved": True,
+                    "reason": str(err),
+                },
+            )
+        except Exception:  # noqa: BLE001
+            pass
+    v_status = srv.security_vault.status()
+    handler._send_json(
+        {
+            "ok": False,
+            "code": "VAULT_BRUTE_FORCE_LOCKED",
+            "brute_force_locked": True,
+            "vault_preserved": True,
+            "attempts": max(
+                int(v_status.get("failed_attempts", 0)),
+                int(v_status.get("emergency_failed_attempts", 0)),
+            ),
+            "lockout_until": v_status.get("lockout_until", 0.0),
+            "error": sanitize_text(str(err)),
+            "detail": sanitize_text(str(err)),
+            "vault": v_status,
+        },
+        403,
+    )
+
+
+def _is_brute_force_locked_error(err: BaseException) -> bool:
+    code = str(getattr(err, "code", "") or "")
+    return code in {"VAULT_BRUTE_FORCE_LOCKED", "VAULT_LOCKED"} or "VAULT_BRUTE_FORCE_LOCKED" in str(err)
+
+
+def handle_security_get(handler: Any, srv: Any, path: str, _qs: dict[str, list[str]]) -> bool:
+    if path != "/api/security/status":
+        return False
+    try:
+        vault_status = srv.security_vault.status()
+        chain_verify = srv.security_audit.verify_chain()
+        recent_entries = srv.security_audit.recent_entries(limit=15)
+        secrets_dir = (
+            srv.secrets_path.parent
+            if srv.secrets_path is not None
+            else default_secrets_path().parent
+        )
+        posture = srv.host_sentinel.inspect_host_posture(
+            secrets_dir=secrets_dir,
+            check_network_clock=False,
+        )
+        handler._send_json(
+            {
+                "ok": True,
+                "vault": vault_status,
+                "security_vault": vault_status,
+                "audit_chain": {
+                    "verify": chain_verify,
+                    "recent": recent_entries,
+                },
+                "host_posture": posture,
+            },
+            200,
+        )
+    except Exception as err:  # noqa: BLE001
+        handler._send_json(
+            {"ok": False, "error": sanitize_text(f"读取安全中心状态异常：{type(err).__name__}: {err}")},
+            500,
+        )
+    return True
+
+
+def handle_security_post(handler: Any, srv: Any, path: str, body: dict[str, Any]) -> bool:
+    if path == "/api/security/enroll-init":
+        try:
+            if srv.security_vault.is_enrolled():
+                handler._send_json(
+                    {"ok": False, "error": "实盘安全金库已完成初始化，如需重新绑定请先执行销毁重置。"},
+                    400,
+                )
+                return True
+            totp_secret = generate_totp_secret()
+            account = str(body.get("account") or "LiveVault").strip()[:24] or "LiveVault"
+            issuer = str(body.get("issuer") or "PrismQuant").strip()[:18] or "PrismQuant"
+            otpauth_uri = build_otpauth_uri(totp_secret, account=account, issuer=issuer)
+            try:
+                qr_svg = render_qr_svg(otpauth_uri)
+            except ValueError:
+                otpauth_uri = build_otpauth_uri(totp_secret, account="LiveVault", issuer="PrismQuant")
+                qr_svg = render_qr_svg(otpauth_uri)
+            recovery_key = generate_recovery_key()
+            pqkey_content = json.dumps(
+                {
+                    "app": "PrismQuant",
+                    "type": "SovereignVaultRecoveryKey",
+                    "recovery_key": recovery_key,
+                    "note": "请离线妥善保存此 .pqkey 文件，切勿上传网盘或发送给他人。",
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+            with srv._security_lock:
+                srv._pending_enroll = {
+                    "totp_secret": totp_secret,
+                    "recovery_key": recovery_key,
+                }
+            handler._send_json(
+                {
+                    "ok": True,
+                    "totp_secret": totp_secret,
+                    "otpauth_uri": otpauth_uri,
+                    "qr_svg": qr_svg,
+                    "recovery_key": recovery_key,
+                    "pqkey_filename": "prismquant-recovery.pqkey",
+                    "pqkey_content": pqkey_content,
+                },
+                200,
+            )
+        except Exception as err:  # noqa: BLE001
+            handler._send_json(
+                {"ok": False, "error": sanitize_text(f"初始化安全金库参数失败：{type(err).__name__}: {err}")},
+                500,
+            )
+        return True
+
+    if path == "/api/security/enroll-confirm":
+        try:
+            if srv.security_vault.is_enrolled():
+                handler._send_json(
+                    {"ok": False, "error": "实盘安全金库已初始化，请先解锁或执行销毁重置。"},
+                    400,
+                )
+                return True
+            if not bool(body.get("ack_saved_key")):
+                handler._send_json(
+                    {"ok": False, "error": "请先确认已离线保存本地 .pqkey 安全恢复密钥。"},
+                    400,
+                )
+                return True
+            with srv._security_lock:
+                pending = dict(srv._pending_enroll or {})
+            totp_secret = str(
+                body.get("totp_secret") or body.get("totp_secret_b32") or pending.get("totp_secret") or ""
+            ).strip()
+            recovery_key = str(body.get("recovery_key") or pending.get("recovery_key") or "").strip()
+            if not totp_secret or not recovery_key:
+                handler._send_json(
+                    {"ok": False, "error": "未检测到待绑定的 TOTP 密钥或恢复密钥，请先执行初始化生成步骤。"},
+                    400,
+                )
+                return True
+
+            qa_pairs = _parse_security_qa_input(body.get("security_qa"))
+            master_password = str(body.get("master_password") or "")
+            totp_code = str(body.get("totp_code") or "").strip()
+
+            initial_live_secrets = extract_live_secrets_for_vault(srv.secrets_path)
+            extra_live = body.get("initial_live_secrets")
+            if isinstance(extra_live, dict):
+                for ek, ev in extra_live.items():
+                    ek_s = str(ek or "").strip()
+                    ev_s = str(ev or "").strip()
+                    if ek_s and ev_s:
+                        initial_live_secrets[ek_s] = ev_s
+
+            enroll_res = srv.security_vault.enroll(
+                master_password=master_password,
+                security_qa=qa_pairs,
+                totp_secret_b32=totp_secret,
+                totp_code=totp_code,
+                recovery_key=recovery_key,
+                initial_live_secrets=initial_live_secrets,
+            )
+            migrated_keys = purge_live_secrets_from_legacy_store(srv.secrets_path)
+            with srv._security_lock:
+                srv._pending_enroll = None
+            srv.security_audit.record(
+                "VAULT_ENROLLED",
+                "INFO",
+                {
+                    "migrated_keys": migrated_keys,
+                    "recovery_key_hint": enroll_res.get("recovery_key_hint", ""),
+                    "qa_count": len(qa_pairs),
+                },
+            )
+            handler._send_json(
+                {
+                    "ok": True,
+                    "vault": srv.security_vault.status(),
+                    "migrated_keys": migrated_keys,
+                    "recovery_key_hint": enroll_res.get("recovery_key_hint", ""),
+                    "ttl_seconds": enroll_res.get("ttl_seconds", 86_400),
+                    "masked_keys": enroll_res.get("masked_keys", {}),
+                },
+                200,
+            )
+        except (VaultError, ValueError) as err:
+            try:
+                srv.security_audit.record(
+                    "VAULT_ENROLL_FAILED",
+                    "WARNING",
+                    {"reason": str(err)},
+                )
+            except Exception:  # noqa: BLE001
+                pass
+            handler._send_json({"ok": False, "error": sanitize_text(str(err))}, 400)
+        except Exception as err:  # noqa: BLE001
+            handler._send_json(
+                {"ok": False, "error": sanitize_text(f"绑定安全金库失败：{type(err).__name__}: {err}")},
+                500,
+            )
+        return True
+
+    if path == "/api/security/unseal":
+        totp_code, auth_method, master_password, security_answers, recovery_key = _resolve_unseal_factors(body)
+        raw_ttl = body.get("ttl_seconds", 86_400)
+        try:
+            req_ttl = int(raw_ttl)
+        except (TypeError, ValueError):
+            req_ttl = 86_400
+        # <=0 表示仅内存态解封（绝不写入磁盘 .session）；正数磁盘票据在金库内部封顶为 86400s
+        eff_ttl = 0 if req_ttl <= 0 else max(3600, min(86_400, req_ttl))
+        try:
+            res = srv.security_vault.unseal(
+                totp_code=totp_code,
+                auth_method=auth_method,
+                master_password=master_password,
+                security_answers=security_answers,
+                recovery_key=recovery_key,
+                ttl_seconds=eff_ttl,
+            )
+            srv.security_audit.record(
+                "VAULT_UNSEALED",
+                "INFO",
+                {"auth_method": auth_method, "ttl_seconds": eff_ttl, "memory_only": bool(res.get("memory_only"))},
+            )
+            handler._send_json(
+                {
+                    "ok": True,
+                    "vault": srv.security_vault.status(),
+                    "ttl_seconds": res.get("ttl_seconds", eff_ttl),
+                    "memory_only": bool(res.get("memory_only")),
+                },
+                200,
+            )
+        except (VaultError, ValueError) as err:
+            if isinstance(err, VaultError) and _is_brute_force_locked_error(err):
+                _handle_brute_force_lockout(
+                    handler,
+                    srv,
+                    err,
+                    source="/api/security/unseal",
+                    auth_method=auth_method,
+                )
+                return True
+            try:
+                srv.security_audit.record(
+                    "VAULT_AUTH_FAILED",
+                    "WARNING",
+                    {"auth_method": auth_method, "reason": str(err)},
+                )
+            except Exception:  # noqa: BLE001
+                pass
+            handler._send_json(
+                {
+                    "ok": False,
+                    "code": "VAULT_AUTH_FAILED",
+                    "error": sanitize_text(str(err)),
+                    "vault": srv.security_vault.status(),
+                },
+                403,
+            )
+        except Exception as err:  # noqa: BLE001
+            handler._send_json(
+                {"ok": False, "error": sanitize_text(f"解封金库异常：{type(err).__name__}: {err}")},
+                500,
+            )
+        return True
+
+    if path == "/api/security/seal":
+        try:
+            seal_res = srv.security_vault.seal_and_zeroize(emergency=False, reason="manual_lock")
+            reverted = False
+            eff_mode = "paper"
+            try:
+                reverted, eff_mode = _downgrade_to_paper_atomic(srv.runtime_config_path)
+            except Exception:  # noqa: BLE001
+                pass
+            srv.security_audit.record(
+                "VAULT_SEALED",
+                "INFO",
+                {"reason": "manual_lock", "reverted_to_paper": reverted},
+            )
+            handler._send_json(
+                {
+                    "ok": True,
+                    "sealed": True,
+                    "execution_mode": eff_mode,
+                    "reverted_to_paper": reverted,
+                    "vault": srv.security_vault.status(),
+                    "detail": seal_res,
+                },
+                200,
+            )
+        except Exception as err:  # noqa: BLE001
+            handler._send_json(
+                {"ok": False, "error": sanitize_text(f"封存金库失败：{type(err).__name__}: {err}")},
+                500,
+            )
+        return True
+
+    if path == "/api/security/audit-verify":
+        try:
+            chain_verify = srv.security_audit.verify_chain()
+            secrets_dir = (
+                srv.secrets_path.parent
+                if srv.secrets_path is not None
+                else default_secrets_path().parent
+            )
+            posture = srv.host_sentinel.inspect_host_posture(
+                secrets_dir=secrets_dir,
+                check_network_clock=bool(body.get("check_network_clock", False)),
+            )
+            handler._send_json(
+                {
+                    "ok": True,
+                    "audit_chain": {
+                        "verify": chain_verify,
+                        "recent": srv.security_audit.recent_entries(limit=30),
+                    },
+                    "host_posture": posture,
+                    "vault": srv.security_vault.status(),
+                },
+                200,
+            )
+        except Exception as err:  # noqa: BLE001
+            handler._send_json(
+                {"ok": False, "error": sanitize_text(f"安全审计体检失败：{type(err).__name__}: {err}")},
+                500,
+            )
+        return True
+
+    if path == "/api/security/factory-wipe":
+        try:
+            confirm_phrase = str(body.get("confirm_phrase") or "")
+            recovery_key = str(body.get("recovery_key") or "")
+            master_password = str(body.get("master_password") or "")
+            totp_code = str(body.get("totp_code") or "").strip()
+
+            wipe_res = srv.security_vault.factory_wipe_and_reset(
+                confirm_phrase=confirm_phrase,
+                require_auth=srv.security_vault.is_enrolled(),
+                recovery_key=recovery_key,
+                master_password=master_password,
+                totp_code=totp_code,
+            )
+            purged = purge_live_secrets_from_legacy_store(srv.secrets_path)
+            with srv._security_lock:
+                srv._pending_enroll = None
+
+            _downgrade_to_paper_atomic(srv.runtime_config_path)
+            # 严禁通过 factory-wipe 清除已激活的紧急停止开关 KILL_SWITCH！
+            current_kill_switch = is_kill_switch_active(srv.kill_switch_path)
+
+            srv.security_audit.record(
+                "VAULT_FACTORY_WIPED",
+                "WARNING",
+                {"purged_legacy_keys": purged, "kill_switch_preserved": current_kill_switch},
+            )
+            handler._send_json(
+                {
+                    "ok": True,
+                    "wiped": bool(wipe_res.get("wiped", True)),
+                    "purged_legacy_keys": purged,
+                    "execution_mode": "paper",
+                    "live_auto_trade_enabled": False,
+                    "kill_switch": current_kill_switch,
+                    "vault": srv.security_vault.status(),
+                },
+                200,
+            )
+        except VaultSecurityError as err:
+            err_code = str(getattr(err, "code", "") or "")
+            try:
+                srv.security_audit.record(
+                    "VAULT_WIPE_REJECTED",
+                    "WARNING",
+                    {"code": err_code or "INVALID_CONFIRM_PHRASE", "reason": str(err)},
+                )
+            except Exception:  # noqa: BLE001
+                pass
+            if err_code == "VAULT_WIPE_AUTH_REQUIRED":
+                handler._send_json(
+                    {
+                        "ok": False,
+                        "code": "VAULT_WIPE_AUTH_REQUIRED",
+                        "error": sanitize_text(str(err)),
+                    },
+                    403,
+                )
+            else:
+                handler._send_json(
+                    {
+                        "ok": False,
+                        "code": err_code or "INVALID_CONFIRM_PHRASE",
+                        "error": sanitize_text(str(err)),
+                    },
+                    400,
+                )
+        except Exception as err:  # noqa: BLE001
+            handler._send_json(
+                {"ok": False, "error": sanitize_text(f"重置安全金库失败：{type(err).__name__}: {err}")},
+                500,
+            )
+        return True
+
+    if path == "/api/kill":
+        enable_kill_switch("网页看板手动触发紧急停止", path=srv.kill_switch_path)
+        try:
+            _downgrade_to_paper_atomic(srv.runtime_config_path)
+        except Exception:  # noqa: BLE001
+            pass
+        srv.security_vault.seal_and_zeroize(
+            emergency=True,
+            reason="kill_switch_activated",
+        )
+        try:
+            srv.security_audit.record(
+                "KILL_SWITCH_ACTIVATED",
+                "CRITICAL",
+                {"source": "dashboard", "vault_emergency_sealed": True},
+            )
+        except Exception:  # noqa: BLE001
+            pass
+        handler._send_json(
+            {
+                "ok": True,
+                "kill_switch": True,
+                "execution_mode": "paper",
+                "vault": srv.security_vault.status(),
+            },
+            200,
+        )
+        return True
+
+    if path == "/api/resume":
+        vault_enrolled = srv.security_vault.is_enrolled()
+        vault_st = srv.security_vault.status()
+        if vault_enrolled and (
+            vault_st.get("emergency_locked") or is_kill_switch_active(srv.kill_switch_path)
+        ):
+            totp_code, auth_method, master_password, security_answers, recovery_key = _resolve_unseal_factors(body)
+            if not totp_code or not auth_method:
+                try:
+                    srv.security_audit.record(
+                        "KILL_SWITCH_RESUME_DENIED",
+                        "WARNING",
+                        {"reason": "missing_mfa_or_factor"},
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
+                handler._send_json(
+                    {
+                        "ok": False,
+                        "code": "MFA_RESUME_REQUIRED",
+                        "error": (
+                            "紧急停止强锁保护中：恢复系统与实盘 API 数据必须验证 Authenticator 6 位动态码"
+                            " +（交易密码 / 安全问题 / 本地 .pqkey 安全密钥 三选一）。"
+                        ),
+                    },
+                    403,
+                )
+                return True
+            try:
+                srv.security_vault.unseal(
+                    totp_code=totp_code,
+                    auth_method=auth_method,
+                    master_password=master_password,
+                    security_answers=security_answers,
+                    recovery_key=recovery_key,
+                    is_emergency_recovery=True,
+                )
+            except (VaultError, ValueError) as err:
+                if isinstance(err, VaultError) and _is_brute_force_locked_error(err):
+                    _handle_brute_force_lockout(
+                        handler,
+                        srv,
+                        err,
+                        source="/api/resume",
+                        auth_method=auth_method,
+                    )
+                    return True
+                try:
+                    srv.security_audit.record(
+                        "KILL_SWITCH_RESUME_DENIED",
+                        "WARNING",
+                        {"auth_method": auth_method, "reason": str(err)},
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
+                handler._send_json(
+                    {
+                        "ok": False,
+                        "code": "MFA_RESUME_REQUIRED",
+                        "error": (
+                            "紧急停止强锁保护中：恢复系统与实盘 API 数据必须验证 Authenticator 6 位动态码"
+                            " +（交易密码 / 安全问题 / 本地 .pqkey 安全密钥 三选一）；连续输错超过 5 次将进入 3600 秒严格防爆破锁定。"
+                        ),
+                        "detail": sanitize_text(str(err)),
+                        "vault": srv.security_vault.status(),
+                    },
+                    403,
+                )
+                return True
+
+        removed = disable_kill_switch(path=srv.kill_switch_path)
+        try:
+            srv.security_audit.record(
+                "KILL_SWITCH_RESUMED",
+                "INFO",
+                {"removed": removed, "mfa_verified": vault_enrolled},
+            )
+        except Exception:  # noqa: BLE001
+            pass
+        handler._send_json(
+            {
+                "ok": True,
+                "kill_switch": False,
+                "vault": srv.security_vault.status(),
+            },
+            200,
+        )
+        return True
+
+    if path == "/api/execution-mode":
+        try:
+            req_mode = str(body.get("mode") or "paper").strip().lower()
+            cur_cfg = load_runtime_config(srv.runtime_config_path)
+            if req_mode == "paper":
+                _downgrade_to_paper_atomic(srv.runtime_config_path)
+                try:
+                    srv.security_audit.record(
+                        "LIVE_TRADING_DISARMED",
+                        "INFO",
+                        {"venue": cur_cfg.venue},
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
+                handler._send_json(
+                    {
+                        "ok": True,
+                        "execution_mode": "paper",
+                        "live_auto_trade_enabled": False,
+                        "message": "已安全切换回模拟盘模式（虚拟资金，绝不触碰真实账户）。",
+                    },
+                    200,
+                )
+                return True
+
+            if req_mode != "live":
+                handler._send_json({"ok": False, "error": "仅支持切换至 paper 或 live 模式"}, 400)
+                return True
+
+            # 0. 严禁生产环境客户端请求体注入伪造 permissions_payload（零环境变量后门）
+            allow_mock_payload = bool(getattr(srv, "allow_test_permissions_payload", False))
+            if (not allow_mock_payload) and (
+                "permissions_payload" in body and body.get("permissions_payload") is not None
+            ):
+                handler._send_json(
+                    {
+                        "ok": False,
+                        "code": "FORBIDDEN_MOCK_SCOPE",
+                        "error": "安全拦截：生产环境严禁通过客户端请求体注入 permissions_payload 绕过真实交易所权限探测。",
+                    },
+                    403,
+                )
+                return True
+
+            # 1. 双保险校验：急停、风险声明、确认短语
+            if is_kill_switch_active(srv.kill_switch_path):
+                handler._send_json(
+                    {"ok": False, "error": "紧急停止开关 (KILL) 处于激活状态，请先点击「恢复」再开启实盘。"},
+                    400,
+                )
+                return True
+            if not bool(body.get("acknowledge_risk")):
+                handler._send_json({"ok": False, "error": "请先勾选实盘资金风险确认声明。"}, 400)
+                return True
+            phrase = str(body.get("confirm_phrase") or "").strip()
+            if phrase not in {"确认实盘", "確認實盤"} and phrase.upper() != "CONFIRM LIVE":
+                handler._send_json(
+                    {"ok": False, "error": "确认短语不匹配：请输入「确认实盘」或「CONFIRM LIVE」以解锁实盘自动下单。"},
+                    400,
+                )
+                return True
+
+            # 2. 强制校验金库已注册
+            if not srv.security_vault.is_enrolled():
+                try:
+                    srv.security_audit.record(
+                        "LIVE_UNLOCK_DENIED",
+                        "WARNING",
+                        {"reason": "VAULT_NOT_ENROLLED", "venue": cur_cfg.venue},
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
+                handler._send_json(
+                    {
+                        "ok": False,
+                        "code": "VAULT_NOT_ENROLLED",
+                        "error": (
+                            "安全门禁拦截：开启实盘前必须先完成「安全金库与 MFA」初始化"
+                            "（设置交易密码、安全问题、本地 .pqkey 安全密钥及 Google/Microsoft Authenticator 动态验证）。"
+                        ),
+                    },
+                    403,
+                )
+                return True
+
+            # 提前校验 live_capital_cap_usd 参数，防止无效数值在解封金库后提前烧毁 TOTP
+            parsed_live_cap: float | None = None
+            if body.get("live_capital_cap_usd") is not None:
+                try:
+                    parsed_live_cap = float(body.get("live_capital_cap_usd"))
+                except (TypeError, ValueError):
+                    handler._send_json({"ok": False, "error": "实盘资金硬上限必须为有效数字"}, 400)
+                    return True
+                if not math.isfinite(parsed_live_cap) or parsed_live_cap <= 0.0:
+                    handler._send_json({"ok": False, "error": "实盘资金硬上限必须为有限正数"}, 400)
+                    return True
+
+            # 3. 强制校验 MFA + 解封态（未解封先 unseal，已解封仍需 Step-Up TOTP 动态码校验）
+            totp_code, auth_method, master_password, security_answers, recovery_key = _resolve_unseal_factors(body)
+            if not totp_code:
+                try:
+                    srv.security_audit.record(
+                        "LIVE_UNLOCK_DENIED",
+                        "WARNING",
+                        {"reason": "MFA_CODE_REQUIRED", "venue": cur_cfg.venue},
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
+                handler._send_json(
+                    {
+                        "ok": False,
+                        "code": "MFA_CODE_REQUIRED",
+                        "error": "开启实盘必须提供 Google / Microsoft Authenticator 6 位动态验证码。",
+                    },
+                    403,
+                )
+                return True
+
+            vault_st = srv.security_vault.status()
+            try:
+                if vault_st.get("sealed"):
+                    srv.security_vault.unseal(
+                        totp_code=totp_code,
+                        auth_method=auth_method,
+                        master_password=master_password,
+                        security_answers=security_answers,
+                        recovery_key=recovery_key,
+                    )
+                else:
+                    srv.security_vault.verify_step_up_mfa(totp_code)
+            except (VaultError, ValueError) as err:
+                if isinstance(err, VaultError) and _is_brute_force_locked_error(err):
+                    _handle_brute_force_lockout(
+                        handler,
+                        srv,
+                        err,
+                        source="/api/execution-mode",
+                        auth_method=auth_method,
+                    )
+                    return True
+                try:
+                    srv.security_audit.record(
+                        "LIVE_UNLOCK_DENIED",
+                        "WARNING",
+                        {"reason": "MFA_AUTH_FAILED", "venue": cur_cfg.venue, "detail": str(err)},
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
+                handler._send_json(
+                    {
+                        "ok": False,
+                        "code": "MFA_AUTH_FAILED",
+                        "error": sanitize_text(str(err)),
+                        "vault": srv.security_vault.status(),
+                    },
+                    403,
+                )
+                return True
+
+            # 4. 校验解封后当前渠道实盘凭据确实就绪 + 提币权限审计
+            creds_ready, venue_creds = _extract_unsealed_venue_creds(
+                cur_cfg.venue, secrets_path=srv.secrets_path
+            )
+            if not creds_ready:
+                handler._send_json(
+                    {
+                        "ok": False,
+                        "error": (
+                            f"当前渠道 ({cur_cfg.venue.upper()}) 尚未配置可用的实盘 API 密钥/授权，"
+                            "请先前往「操作台设置 → 交易渠道与向导」完成授权。"
+                        ),
+                    },
+                    400,
+                )
+                return True
+
+            explicit_payload = body.get("permissions_payload") if allow_mock_payload else None
+            if srv.api_scope_auditor is not None:
+                scope_res = srv.api_scope_auditor(
+                    cur_cfg.venue,
+                    api_key=venue_creds.get("api_key", ""),
+                    api_secret=venue_creds.get("api_secret", ""),
+                    passphrase=venue_creds.get("passphrase", ""),
+                    base_url=cur_cfg.venue_base_url,
+                    permissions_payload=explicit_payload,
+                    transport=srv.scope_transport,
+                    audit_chain=srv.security_audit,
+                )
+            else:
+                eff_payload = explicit_payload
+                if eff_payload is None and srv.scope_transport is None and allow_mock_payload:
+                    eff_payload = _offline_pytest_scope_payload(cur_cfg.venue)
+                scope_res = audit_exchange_api_permissions(
+                    cur_cfg.venue,
+                    api_key=venue_creds.get("api_key", ""),
+                    api_secret=venue_creds.get("api_secret", ""),
+                    passphrase=venue_creds.get("passphrase", ""),
+                    base_url=cur_cfg.venue_base_url,
+                    permissions_payload=eff_payload,
+                    transport=srv.scope_transport,
+                    audit_chain=srv.security_audit,
+                )
+
+            if scope_res.get("withdraw_enabled") or not scope_res.get("safe_for_live"):
+                handler._send_json(
+                    {
+                        "ok": False,
+                        "code": "API_SCOPE_BLOCKED",
+                        "error": sanitize_text(
+                            f"实盘权限审计阻断：{scope_res.get('reason') or '检测到高危提币权限或缺少交易权限'}"
+                        ),
+                        "scope_audit": scope_res,
+                    },
+                    403,
+                )
+                return True
+
+            has_unlock_all = "unlock_all_strategies" in body
+            unlock_all_val = bool(body.get("unlock_all_strategies"))
+
+            def _arm_live_mut(cfg) -> None:
+                if parsed_live_cap is not None:
+                    if cfg.active_domain == "crypto":
+                        cfg.futures_live_capital_cap_usd = round(min(50_000.0, max(20.0, parsed_live_cap)), 2)
+                    else:
+                        cfg.live_tradfi_capital_cap_usd = round(min(100_000.0, max(50.0, parsed_live_cap)), 2)
+                if has_unlock_all:
+                    cfg.live_unlock_all_strategies = unlock_all_val
+                cfg.execution_mode = "live"
+                cfg.live_auto_trade_enabled = True
+
+            saved_cfg = update_runtime_config_atomic(_arm_live_mut, srv.runtime_config_path)
+            eff_cap = (
+                saved_cfg.futures_live_capital_cap_usd
+                if saved_cfg.active_domain == "crypto"
+                else saved_cfg.live_tradfi_capital_cap_usd
+            )
+            try:
+                srv.security_audit.record(
+                    "LIVE_TRADING_ARMED",
+                    "INFO",
+                    {
+                        "venue": saved_cfg.venue,
+                        "live_capital_cap_usd": eff_cap,
+                        "unlock_all_strategies": saved_cfg.live_unlock_all_strategies,
+                        "scope_safe": True,
+                    },
+                )
+            except Exception:  # noqa: BLE001
+                pass
+            handler._send_json(
+                {
+                    "ok": True,
+                    "execution_mode": "live",
+                    "live_auto_trade_enabled": True,
+                    "live_capital_cap_usd": eff_cap,
+                    "live_unlock_all_strategies": saved_cfg.live_unlock_all_strategies,
+                    "scope_audit": scope_res,
+                    "vault": srv.security_vault.status(),
+                    "message": (
+                        f"实盘自动下单已解锁（渠道 {saved_cfg.venue.upper()} · "
+                        f"资金硬上限 ${eff_cap:,.2f} · 随时可点 KILL 熔断）。"
+                    ),
+                },
+                200,
+            )
+        except Exception as err:  # noqa: BLE001
+            handler._send_json(
+                {"ok": False, "error": sanitize_text(f"切换执行模式失败：{type(err).__name__}: {err}")},
+                500,
+            )
+        return True
+
+    return False
+
+
+__all__ = [
+    "SECURITY_GET_PATHS",
+    "SECURITY_POST_PATHS",
+    "_downgrade_to_paper_atomic",
+    "_extract_unsealed_venue_creds",
+    "_offline_pytest_scope_payload",
+    "_parse_security_qa_input",
+    "_resolve_unseal_factors",
+    "handle_security_get",
+    "handle_security_post",
+]

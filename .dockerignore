@@ -1,0 +1,48 @@
+# Version control & IDE metadata
+.git
+.gitignore
+.gitattributes
+.github
+.codex-remote-attachments
+
+# Python virtual environments & toolchains
+.venv
+.venv*
+.research-python*
+.dotnet-sdk-*
+__pycache__
+*.py[cod]
+*$py.class
+*.egg-info
+.pytest_cache
+.mypy_cache
+.ruff_cache
+
+# Runtime ledgers, local caches, sealed research & holdout data
+.runtime
+data_clean
+holdout
+archive
+research/data
+research/results
+research/etf_trend/.git
+research/experiments/v47_fcf_yield_momentum/snapshot_v47_original/.git
+
+# Credentials, secrets & environment files (NEVER bake into images)
+*.dpapi
+.deepseek-key
+.sec-user-agent
+.env
+.env.*
+
+# Logs, locks & temporary files
+*.log
+*.tmp
+*.lock
+console/daily_logs/*.log
+console/daily_logs/*.lock
+
+# Legacy nested third-party repositories
+Lean
+QuantDinger
+schwab-api

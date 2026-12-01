@@ -15,6 +15,7 @@ from quant_system.crypto_derivs.binance_omni_client import (
     _norm_fapi_symbol,
 )
 from quant_system.data.bars import Bar
+from quant_system.io_utils import generate_client_order_id
 from quant_system.prism_core.exchanges.base import ExchangeProfile, OrderBookImbalance
 from quant_system.venues.base import TransportFn, to_float
 
@@ -155,8 +156,10 @@ class BinanceOmniAdapter:
         limit_price: float,
         stop_price: float,
         take_profit_price: float | None = None,
+        client_order_id: str | None = None,
     ) -> dict[str, Any]:
         """Maker Post-Only (GTX) 限价入场 + 原子服务端 STOP_MARKET 保护（省 60% 手续费）。"""
+        new_client_order_id = str(client_order_id or generate_client_order_id("PQBF"))
         return self.futures.place_protected_entry(
             symbol=symbol,
             side=side,
@@ -167,6 +170,23 @@ class BinanceOmniAdapter:
             order_type="LIMIT",
             take_profit_price=take_profit_price,
             post_only=True,
+            client_order_id=new_client_order_id,
+        )
+
+    def reduce_position(
+        self,
+        symbol: str,
+        side: str,
+        quantity: float,
+        *,
+        client_order_id: str | None = None,
+    ) -> dict[str, Any]:
+        """提交 reduceOnly 市价减仓单（分批止盈同步）。"""
+        return self.futures.reduce_position(
+            symbol,
+            side,
+            quantity,
+            client_order_id=client_order_id or generate_client_order_id("PQR"),
         )
 
     def flatten_position(self, symbol: str) -> dict[str, Any]:

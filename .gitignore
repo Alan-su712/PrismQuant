@@ -1,6 +1,11 @@
-# AI Quant root gitignore
+# PrismQuant root gitignore
 # Secrets & credentials (NEVER commit)
 *.dpapi
+*.pqv
+*.pqkey
+*.pqwal
+*.session
+secrets.json
 .deepseek-key
 .sec-user-agent
 .env

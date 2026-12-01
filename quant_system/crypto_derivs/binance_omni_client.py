@@ -2,32 +2,34 @@
 
 from __future__ import annotations
 
-import json
 import math
-import time
-import urllib.parse
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Sequence
+from typing import Any, Callable
 
 from quant_system.broker.base import BrokerError
 from quant_system.data.bars import Bar
-from quant_system.io_utils import ensure_utc
+from quant_system.io_utils import ensure_utc, generate_client_order_id
+from quant_system.security.host_sentinel import HostSecuritySentinel
 from quant_system.venues.base import (
     TransportFn,
-    clear_cached_time_offset_ms,
-    compute_server_time_offset_ms,
     decode_transport_result,
     get_cached_time_offset_ms,
-    is_timestamp_drift_error,
     make_json_transport,
     ms_to_utc,
-    set_cached_time_offset_ms,
     to_float,
 )
-from quant_system.venues.binance_client import _fmt_decimal, binance_hmac_sha256
+from quant_system.venues.crypto_protocol import (
+    DEFAULT_BINANCE_FAPI_URL,
+    datetime_to_epoch_ms,
+    execute_binance_signed_request,
+    execute_public_request,
+    format_decimal as _fmt_decimal,
+    sign_binance_hmac_sha256 as binance_hmac_sha256,
+    sync_binance_server_time,
+    unwrap_binance_payload,
+)
 
-DEFAULT_BINANCE_FAPI_URL = "https://fapi.binance.com"
 DEFAULT_BINANCE_EAPI_URL = "https://eapi.binance.com"
 DEFAULT_BINANCE_ALPHA_URL = (
     "https://www.binance.com/bapi/defi/v1/public/wallet-direct/buw/wallet/cex/alpha/all/token/list"
@@ -72,21 +74,29 @@ class BinanceFuturesClient:
         cached_off = get_cached_time_offset_ms("binance_futures") if self._auto_sync_time else None
         self._time_offset_ms = cached_off if cached_off is not None else 0
         self._time_synced = cached_off is not None
-        self._transport = transport or make_json_transport(venue_label="Binance USD-M Futures")
+        self._meta_cache: dict[str, dict[str, Any]] = {}
+        self._has_custom_transport = transport is not None
+        self._ssl_context = HostSecuritySentinel.create_hardened_ssl_context(verify_cert=True)
+        self._transport = transport or make_json_transport(
+            venue_label="Binance USD-M Futures",
+            ssl_context=self._ssl_context,
+            max_bytes=16 * 1024 * 1024,
+        )
 
     def sync_server_time(self) -> int:
         """调用币安合约免费公共授时接口 /fapi/v1/time 校准本机时钟偏移，防止 -1021 拒签。"""
-        t0 = int(ensure_utc(self._clock()).timestamp() * 1000)
-        payload = self._public_request("/fapi/v1/time")
-        t1 = int(ensure_utc(self._clock()).timestamp() * 1000)
-        if isinstance(payload, dict) and payload.get("serverTime"):
-            srv_ms = int(payload["serverTime"])
-            self._time_offset_ms = compute_server_time_offset_ms(t0, t1, srv_ms)
-            self._time_synced = True
-            if self._auto_sync_time:
-                set_cached_time_offset_ms("binance_futures", self._time_offset_ms)
+        self._time_offset_ms = sync_binance_server_time(
+            self._transport,
+            self.base_url,
+            "/fapi/v1/time",
+            timeout=self.timeout,
+            cache_key="binance_futures",
+            clock=self._clock,
+            persist_cache=self._auto_sync_time,
+            default_offset_ms=self._time_offset_ms,
+        )
+        self._time_synced = True
         return self._time_offset_ms
-        self._meta_cache: dict[str, dict[str, Any]] = {}
 
     @classmethod
     def from_runtime(
@@ -105,25 +115,16 @@ class BinanceFuturesClient:
     def has_credentials(self) -> bool:
         return bool(self._api_key and self._api_secret)
 
-    def _check_error(self, payload: Any) -> None:
-        if isinstance(payload, dict) and "code" in payload and "msg" in payload:
-            code = payload.get("code")
-            if isinstance(code, int) and code < 0:
-                cat = "auth" if code in {-2014, -2015, -1022} else "rejected"
-                raise BrokerError(cat, f"Binance Futures 错误 ({code}): {payload.get('msg')}")
-
     def _public_request(self, path: str, params: list[tuple[str, Any]] | dict[str, Any] | None = None) -> Any:
-        rel = path if path.startswith("/") else f"/{path}"
-        url = f"{self.base_url}{rel}"
-        if params:
-            items = list(params.items()) if isinstance(params, dict) else list(params)
-            filtered = [(k, v) for k, v in items if v is not None and v != ""]
-            if filtered:
-                url = f"{url}?{urllib.parse.urlencode(filtered)}"
-        raw = self._transport("GET", url, {}, None, self.timeout)
-        payload = decode_transport_result(raw, "Binance USD-M Futures")
-        self._check_error(payload)
-        return payload
+        return execute_public_request(
+            self._transport,
+            self.base_url,
+            path,
+            params,
+            timeout=self.timeout,
+            venue_label="Binance USD-M Futures",
+            unwrap_fn=lambda p: unwrap_binance_payload(p, venue_label="Binance Futures"),
+        )
 
     def _signed_request(
         self,
@@ -133,41 +134,24 @@ class BinanceFuturesClient:
     ) -> Any:
         if not self.has_credentials():
             raise BrokerError("auth", "未配置 Binance API Key / Secret（无法访问合约账户接口）")
-        if self._auto_sync_time and not self._time_synced:
-            try:
-                self.sync_server_time()
-            except Exception:  # noqa: BLE001
-                pass
-        rel = path if path.startswith("/") else f"/{path}"
-        base_items: list[tuple[str, Any]] = []
-        if params:
-            raw_items = list(params.items()) if isinstance(params, dict) else list(params)
-            base_items.extend((k, v) for k, v in raw_items if v is not None and v != "")
-        headers = {"X-MBX-APIKEY": self._api_key}
-        body = b"" if method.upper() in {"POST", "DELETE", "PUT"} else None
-
-        def _execute_once() -> Any:
-            items = list(base_items)
-            ts_ms = int(ensure_utc(self._clock()).timestamp() * 1000) + self._time_offset_ms
-            items.append(("recvWindow", self.recv_window))
-            items.append(("timestamp", ts_ms))
-            query_str = urllib.parse.urlencode(items)
-            signature = binance_hmac_sha256(query_str, self._api_secret)
-            url = f"{self.base_url}{rel}?{query_str}&signature={signature}"
-            raw = self._transport(method.upper(), url, headers, body, self.timeout)
-            payload = decode_transport_result(raw, "Binance USD-M Futures")
-            self._check_error(payload)
-            return payload
-
-        try:
-            return _execute_once()
-        except BrokerError as err:
-            if is_timestamp_drift_error(err):
-                if self._auto_sync_time:
-                    clear_cached_time_offset_ms("binance_futures")
-                self.sync_server_time()
-                return _execute_once()
-            raise
+        return execute_binance_signed_request(
+            self._transport,
+            method,
+            self.base_url,
+            path,
+            api_key=self._api_key,
+            api_secret=self._api_secret,
+            timestamp_ms_fn=lambda: datetime_to_epoch_ms(self._clock()) + self._time_offset_ms,
+            recv_window=self.recv_window,
+            params=params,
+            timeout=self.timeout,
+            venue_label="Binance USD-M Futures",
+            resync_fn=self.sync_server_time,
+            pre_sync_fn=self.sync_server_time if (self._auto_sync_time and not self._time_synced) else None,
+            cache_key="binance_futures",
+            clear_cache_on_drift=self._auto_sync_time,
+            unwrap_fn=lambda p: unwrap_binance_payload(p, venue_label="Binance Futures"),
+        )
 
     def exchange_info(self) -> dict[str, Any]:
         """读取 fapi/v1/exchangeInfo，按 underlyingType（COIN/EQUITY/COMMODITY）自动归类合约元数据。"""
@@ -529,6 +513,7 @@ class BinanceFuturesClient:
         order_type: str = "MARKET",
         take_profit_price: float | None = None,
         post_only: bool = False,
+        client_order_id: str | None = None,
     ) -> dict[str, Any]:
         """先锁逐仓与杠杆 -> 下主开仓单 -> 强制挂载币安服务端 STOP_MARKET 硬止损（失败则立即市价回滚平仓）。"""
         from quant_system.prism_core.exchanges.base import format_step_value
@@ -538,39 +523,50 @@ class BinanceFuturesClient:
         s_upper = {"LONG": "BUY", "BUY": "BUY", "SHORT": "SELL", "SELL": "SELL"}.get(raw_side, raw_side)
         if s_upper not in {"BUY", "SELL"}:
             raise BrokerError("rejected", f"非法合约方向: {side}")
-        if float(quantity) <= 0.0 or float(stop_price) <= 0.0:
-            raise BrokerError("rejected", "开仓数量与服务端硬止损价必须严格 > 0")
+        qty_f = _safe_float(quantity, -1.0)
+        stop_f = _safe_float(stop_price, -1.0)
+        if qty_f <= 0.0 or stop_f <= 0.0:
+            raise BrokerError("rejected", "开仓数量与服务端硬止损价必须为有限正数 (> 0)")
 
         self.ensure_isolated_and_leverage(sym, leverage)
+        if sym not in self._meta_cache and not self._has_custom_transport:
+            try:
+                self.exchange_info()
+            except Exception:  # noqa: BLE001
+                pass
         meta = self._meta_cache.get(sym)
         if meta:
             step_sz = float(meta.get("step_size") or 0.001)
             tick_sz = float(meta.get("tick_size") or 0.0001)
-            qty_str = format_step_value(quantity, step_sz, rounding="down")
-            stop_str = format_step_value(stop_price, tick_sz, rounding="nearest")
+            qty_str = format_step_value(qty_f, step_sz, rounding="down")
+            stop_str = format_step_value(stop_f, tick_sz, rounding="nearest")
         else:
+            step_sz = 0.0
             tick_sz = 0.0
-            qty_str = _fmt_decimal(quantity, 4)
-            stop_str = _fmt_decimal(stop_price, 6)
+            qty_str = _fmt_decimal(qty_f, 6)
+            stop_str = _fmt_decimal(stop_f, 6)
         if to_float(qty_str, 0.0) <= 0.0:
             raise BrokerError("rejected", f"{sym} 规整后下单数量为 0（低于最小合约步进 stepSize）")
 
+        entry_cid = str(client_order_id or generate_client_order_id("PQBF"))
         entry_params: dict[str, Any] = {
             "symbol": sym,
             "side": s_upper,
             "quantity": qty_str,
+            "newClientOrderId": entry_cid,
         }
         otype = str(order_type or "MARKET").upper()
         px_round = "down" if s_upper == "BUY" else "up"
         if otype == "LIMIT":
-            if limit_price is None or float(limit_price) <= 0.0:
-                raise BrokerError("rejected", "LIMIT 挂单必须提供有效的 limit_price")
+            lim_f = _safe_float(limit_price, -1.0)
+            if lim_f <= 0.0:
+                raise BrokerError("rejected", "LIMIT 挂单必须提供有效的有限正数 limit_price")
             entry_params["type"] = "LIMIT"
             entry_params["timeInForce"] = "GTX" if post_only else "GTC"
             entry_params["price"] = (
-                format_step_value(limit_price, tick_sz, rounding=px_round)
+                format_step_value(lim_f, tick_sz, rounding=px_round)
                 if tick_sz > 0
-                else _fmt_decimal(limit_price, 6)
+                else _fmt_decimal(lim_f, 6)
             )
         else:
             entry_params["type"] = "MARKET"
@@ -587,6 +583,7 @@ class BinanceFuturesClient:
                     if tick_sz > 0
                     else _fmt_decimal(adj_px, 6)
                 )
+                entry_params["newClientOrderId"] = generate_client_order_id("PQBF")
                 entry_res = self._signed_request("POST", "/fapi/v1/order", entry_params)
             else:
                 raise
@@ -604,23 +601,64 @@ class BinanceFuturesClient:
                     "quantity": qty_str,
                     "workingType": "MARK_PRICE",
                     "reduceOnly": "true",
+                    "newClientOrderId": generate_client_order_id("PQSL"),
                 },
             )
         except Exception as stop_err:  # noqa: BLE001
-            # 原子回滚：绝不允许裸奔杠杆仓位没有交易所服务端止损单而暴露在市场中
+            # 原子回滚：若为 LIMIT 挂单必须先撤销未成交委托，再核查真实持仓决定是否市价平仓，绝不遗留裸奔挂单！
             rollback_res: Any = None
             try:
-                rollback_res = self._signed_request(
-                    "POST",
-                    "/fapi/v1/order",
-                    {
-                        "symbol": sym,
-                        "side": close_side,
-                        "type": "MARKET",
-                        "quantity": qty_str,
-                        "reduceOnly": "true",
-                    },
-                )
+                if otype == "LIMIT":
+                    oid = (entry_res or {}).get("orderId") if isinstance(entry_res, dict) else None
+                    try:
+                        if oid is not None:
+                            self._signed_request("DELETE", "/fapi/v1/order", {"symbol": sym, "orderId": oid})
+                        else:
+                            self._signed_request("DELETE", "/fapi/v1/allOpenOrders", {"symbol": sym})
+                    except Exception:  # noqa: BLE001
+                        self._signed_request("DELETE", "/fapi/v1/allOpenOrders", {"symbol": sym})
+                    # 检查撤单前是否已有部分或全部成交
+                    filled_qty = _safe_float((entry_res or {}).get("executedQty") if isinstance(entry_res, dict) else 0.0, 0.0)
+                    try:
+                        risks = self._signed_request("GET", "/fapi/v2/positionRisk", {"symbol": sym})
+                        if isinstance(risks, list):
+                            for r in risks:
+                                if isinstance(r, dict):
+                                    amt = abs(_safe_float(r.get("positionAmt"), 0.0))
+                                    if amt > 1e-9:
+                                        filled_qty = amt
+                                        break
+                    except Exception:  # noqa: BLE001
+                        pass
+                    if filled_qty > 1e-9:
+                        rb_qty = format_step_value(filled_qty, step_sz, rounding="down") if step_sz > 0 else _fmt_decimal(filled_qty, 6)
+                        rollback_res = self._signed_request(
+                            "POST",
+                            "/fapi/v1/order",
+                            {
+                                "symbol": sym,
+                                "side": close_side,
+                                "type": "MARKET",
+                                "quantity": rb_qty,
+                                "reduceOnly": "true",
+                                "newClientOrderId": generate_client_order_id("PQRB"),
+                            },
+                        )
+                    else:
+                        rollback_res = {"status": "CANCELED_UNFILLED_ENTRY"}
+                else:
+                    rollback_res = self._signed_request(
+                        "POST",
+                        "/fapi/v1/order",
+                        {
+                            "symbol": sym,
+                            "side": close_side,
+                            "type": "MARKET",
+                            "quantity": qty_str,
+                            "reduceOnly": "true",
+                            "newClientOrderId": generate_client_order_id("PQRB"),
+                        },
+                    )
             except Exception as rb_err:  # noqa: BLE001
                 raise BrokerError(
                     "fatal",
@@ -628,11 +666,13 @@ class BinanceFuturesClient:
                 ) from rb_err
             raise BrokerError(
                 "rejected",
-                f"服务端 STOP_MARKET 止损单挂载失败（已自动市价回滚平仓保护本金）: {stop_err} | rollback={rollback_res}",
+                f"服务端 STOP_MARKET 止损单挂载失败（已自动撤单/市价回滚平仓保护本金）: {stop_err} | rollback={rollback_res}",
             ) from stop_err
 
         tp_res = None
-        if take_profit_price is not None and float(take_profit_price) > 0.0:
+        tp_f = _safe_float(take_profit_price, 0.0)
+        if tp_f > 0.0:
+            tp_str = format_step_value(tp_f, tick_sz, rounding="nearest") if tick_sz > 0 else _fmt_decimal(tp_f, 6)
             try:
                 tp_res = self._signed_request(
                     "POST",
@@ -641,10 +681,11 @@ class BinanceFuturesClient:
                         "symbol": sym,
                         "side": close_side,
                         "type": "TAKE_PROFIT_MARKET",
-                        "stopPrice": _fmt_decimal(take_profit_price, 6),
+                        "stopPrice": tp_str,
                         "quantity": qty_str,
                         "workingType": "MARK_PRICE",
                         "reduceOnly": "true",
+                        "newClientOrderId": generate_client_order_id("PQTP"),
                     },
                 )
             except Exception:  # noqa: BLE001
@@ -655,22 +696,71 @@ class BinanceFuturesClient:
             "side": s_upper,
             "margin_mode": "ISOLATED",
             "leverage": int(leverage),
+            "client_order_id": entry_params["newClientOrderId"],
             "entry_order": entry_res,
             "stop_order": stop_res,
             "take_profit_order": tp_res,
         }
 
+    def reduce_position(
+        self,
+        symbol: str,
+        side: str,
+        quantity: float,
+        *,
+        client_order_id: str | None = None,
+    ) -> dict[str, Any]:
+        """提交 reduceOnly 市价减仓单（用于实盘分批止盈同步）。"""
+        from quant_system.prism_core.exchanges.base import format_step_value
+
+        sym = _norm_fapi_symbol(symbol)
+        raw_s = str(side or "").strip().upper()
+        close_side = {"LONG": "SELL", "SELL": "SELL", "SHORT": "BUY", "BUY": "BUY"}.get(raw_s, "")
+        if not close_side:
+            raise BrokerError("rejected", f"非法减仓方向: {side}")
+        qty_f = _safe_float(quantity, -1.0)
+        if qty_f <= 0.0:
+            raise BrokerError("rejected", "减仓数量必须大于 0")
+        meta = self._meta_cache.get(sym) or {}
+        step_sz = float(meta.get("step_size") or 0.0)
+        qty_str = format_step_value(qty_f, step_sz, rounding="down") if step_sz > 0 else _fmt_decimal(qty_f, 6)
+        if to_float(qty_str, 0.0) <= 0.0:
+            raise BrokerError("rejected", f"{sym} 规整后减仓数量为 0")
+        cid = str(client_order_id or generate_client_order_id("PQR"))
+        res = self._signed_request(
+            "POST",
+            "/fapi/v1/order",
+            {
+                "symbol": sym,
+                "side": close_side,
+                "type": "MARKET",
+                "quantity": qty_str,
+                "reduceOnly": "true",
+                "newClientOrderId": cid,
+            },
+        )
+        return {"symbol": sym, "side": close_side, "quantity": qty_str, "client_order_id": cid, "order": res}
+
     def flatten_position(self, symbol: str) -> dict[str, Any]:
         """取消全部挂单并用 reduceOnly 市价单平掉指定合约持仓。"""
+        from quant_system.prism_core.exchanges.base import format_step_value
+
         sym = _norm_fapi_symbol(symbol)
         self._signed_request("DELETE", "/fapi/v1/allOpenOrders", {"symbol": sym})
         risks = self._signed_request("GET", "/fapi/v2/positionRisk", {"symbol": sym})
+        meta = self._meta_cache.get(sym) or {}
+        step_sz = float(meta.get("step_size") or 0.0)
         closed = []
-        for r in risks or []:
+        for r in (risks if isinstance(risks, list) else []):
+            if not isinstance(r, dict):
+                continue
             amt = _safe_float(r.get("positionAmt"), 0.0)
             if abs(amt) <= 1e-9:
                 continue
             close_side = "SELL" if amt > 0 else "BUY"
+            qty_str = format_step_value(abs(amt), step_sz, rounding="down") if step_sz > 0 else _fmt_decimal(abs(amt), 8)
+            if to_float(qty_str, 0.0) <= 0.0:
+                continue
             res = self._signed_request(
                 "POST",
                 "/fapi/v1/order",
@@ -678,8 +768,9 @@ class BinanceFuturesClient:
                     "symbol": sym,
                     "side": close_side,
                     "type": "MARKET",
-                    "quantity": _fmt_decimal(abs(amt), 4),
+                    "quantity": qty_str,
                     "reduceOnly": "true",
+                    "newClientOrderId": generate_client_order_id("PQFL"),
                 },
             )
             closed.append(res)
@@ -700,17 +791,33 @@ class BinanceOptionsAndAlphaClient:
         self.eapi_base_url = str(eapi_base_url or DEFAULT_BINANCE_EAPI_URL).strip().rstrip("/")
         self.alpha_url = str(alpha_url or DEFAULT_BINANCE_ALPHA_URL).strip()
         self.timeout = max(1.0, float(timeout))
-        self._transport = transport or make_json_transport(venue_label="Binance Options & Alpha")
+        self._ssl_context = HostSecuritySentinel.create_hardened_ssl_context(verify_cert=True)
+        self._transport = transport or make_json_transport(
+            venue_label="Binance Options & Alpha",
+            ssl_context=self._ssl_context,
+            max_bytes=16 * 1024 * 1024,
+        )
 
     def options_iv_summary(self, underlying: str = "BTCUSDT") -> dict[str, Any]:
         """汇总指定标的最新 eapi 欧式期权平值 IV、25D 看跌/看涨偏度与全市场曲面。"""
         u_clean = _norm_fapi_symbol(underlying)
-        idx_payload = self._transport("GET", f"{self.eapi_base_url}/eapi/v1/index?underlying={u_clean}", {}, None, self.timeout)
-        idx_data = decode_transport_result(idx_payload, "Binance eapi")
-        spot_idx = _safe_float((idx_data or {}).get("indexPrice"), 0.0)
+        idx_data = execute_public_request(
+            self._transport,
+            self.eapi_base_url,
+            "/eapi/v1/index",
+            {"underlying": u_clean},
+            timeout=self.timeout,
+            venue_label="Binance eapi",
+        )
+        spot_idx = _safe_float(idx_data.get("indexPrice") if isinstance(idx_data, dict) else 0.0, 0.0)
 
-        mark_payload = self._transport("GET", f"{self.eapi_base_url}/eapi/v1/mark", {}, None, self.timeout)
-        marks = decode_transport_result(mark_payload, "Binance eapi")
+        marks = execute_public_request(
+            self._transport,
+            self.eapi_base_url,
+            "/eapi/v1/mark",
+            timeout=self.timeout,
+            venue_label="Binance eapi",
+        )
         rows = marks if isinstance(marks, list) else []
 
         prefix = u_clean.replace("USDT", "") + "-"

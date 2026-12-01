@@ -297,6 +297,8 @@ def test_csevo_post_cost_history_sync_corrupted_load_and_parquet_spy_curves(tmp_
     assert curves["live_risk_metrics"]["cash_weight_pct"] == 0.0
     assert curves["csevo_race"]["nav"]["v4_wdro"] == 1.0  # null safely defaulted
 
-    html = HTML_PATH.read_text(encoding="utf-8")
+    from quant_system.dashboard import read_dashboard_bundle_text
+
+    bundle = read_dashboard_bundle_text()
     for token in ("renderCurves", "equityCurveBox", "csevoRaceBox", "risk-strip", "cash_weight_pct ?? 100"):
-        assert token in html
+        assert token in bundle

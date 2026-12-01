@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -13,14 +14,54 @@ from quant_system.paths import LOGS_DIR
 _SECRET_PATTERNS = (
     re.compile(r"sk-[A-Za-z0-9_-]{8,}"),
     re.compile(r"Bearer\s+[A-Za-z0-9._-]{8,}", re.IGNORECASE),
+    re.compile(r"PQSK-[A-Za-z0-9-]+"),
+    re.compile(r"otpauth://[^\s\"']+", re.IGNORECASE),
+    re.compile(r"signature=[0-9a-fA-F]{16,}", re.IGNORECASE),
+    re.compile(r"(?:api[_-]?key|client[_-]?secret|refresh[_-]?token)=[^\s&\"']+", re.IGNORECASE),
+    re.compile(r"(https?://[^/\s:@]+:)[^/\s@]+(@)", re.IGNORECASE),
+)
+
+_SAFE_TOKEN_COUNTER_KEYS = {
+    "max_tokens",
+    "prompt_tokens",
+    "completion_tokens",
+    "total_tokens",
+    "input_tokens",
+    "output_tokens",
+    "alpha_tokens",
+}
+
+_SENSITIVE_KEY_SUBSTRINGS = (
+    "secret",
+    "token",
+    "api_key",
+    "password",
+    "hashvalue",
+    "accountnumber",
+    "passphrase",
+    "totp",
+    "mfa",
+    "recovery_key",
+    "security_answer",
+    "pqkey",
 )
 
 
 def sanitize_text(text: str) -> str:
     cleaned = str(text)
     for pat in _SECRET_PATTERNS:
-        cleaned = pat.sub("[已脱敏]", cleaned)
+        if pat.groups >= 2:
+            cleaned = pat.sub(r"\1[已脱敏]\2", cleaned)
+        else:
+            cleaned = pat.sub("[已脱敏]", cleaned)
     return cleaned
+
+
+def _is_sensitive_key(key: str) -> bool:
+    kl = str(key).lower()
+    if kl in _SAFE_TOKEN_COUNTER_KEYS or kl.endswith("_tokens"):
+        return False
+    return any(s in kl for s in _SENSITIVE_KEY_SUBSTRINGS)
 
 
 def _sanitize_obj(value):
@@ -30,12 +71,12 @@ def _sanitize_obj(value):
         return {
             str(k): (
                 "[已脱敏]"
-                if any(s in str(k).lower() for s in ("secret", "token", "api_key", "password", "hashvalue", "accountnumber"))
+                if _is_sensitive_key(str(k))
                 else _sanitize_obj(v)
             )
             for k, v in value.items()
         }
-    if isinstance(value, list):
+    if isinstance(value, (list, tuple)):
         return [_sanitize_obj(v) for v in value]
     return value
 
@@ -45,6 +86,7 @@ class Journal:
 
     def __init__(self, logs_dir: Path | None = None) -> None:
         self.logs_dir = Path(logs_dir or LOGS_DIR)
+        self._lock = threading.Lock()
 
     def path_for(self, moment: datetime) -> Path:
         day_str = moment.astimezone(ET).date().isoformat()
@@ -58,9 +100,11 @@ class Journal:
             "data": _sanitize_obj(data or {}),
         }
         target = self.path_for(ts)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        with target.open("a", encoding="utf-8", newline="\n") as fh:
-            fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        line = json.dumps(entry, ensure_ascii=False) + "\n"
+        with self._lock:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with target.open("a", encoding="utf-8", newline="\n") as fh:
+                fh.write(line)
         return entry
 
     def recent_events(self, limit: int = 50) -> list[dict]:

@@ -103,9 +103,17 @@ def walk_forward_predict(
         sc = predict_fn(cached, m["X"])
         scores_by_t[t] = sc
         if m["y_raw"] is not None and len(sc) >= 5:
-            ic = float(spearmanr(sc, m["y_raw"]).statistic)
-            if np.isfinite(ic):
-                ics.append(ic)
+            sc_arr = np.asarray(sc, dtype=float)
+            y_arr = np.asarray(m["y_raw"], dtype=float)
+            if (
+                np.isfinite(sc_arr).sum() >= 2
+                and np.isfinite(y_arr).sum() >= 2
+                and np.nanstd(sc_arr) > 1e-12
+                and np.nanstd(y_arr) > 1e-12
+            ):
+                ic = float(spearmanr(sc_arr, y_arr).statistic)
+                if np.isfinite(ic):
+                    ics.append(ic)
     return scores_by_t, ics
 
 

@@ -261,5 +261,64 @@ def test_llm_connection(
         }
 
 
+def resolve_llm_runtime(
+    *,
+    cfg: UserRuntimeConfig | None = None,
+    secrets_path: Path | None = None,
+) -> dict[str, object]:
+    """解析当前激活 LLM 提供商的密钥就绪态与接口元数据（供预测盲测与加密扫描调用）。"""
+    runtime_cfg = cfg or load_runtime_config()
+    provider = runtime_cfg.llm_provider
+    preset = LLM_PROVIDER_PRESETS.get(provider, LLM_PROVIDER_PRESETS["deepseek"])
+    requires_key = bool(preset.get("requires_key", True))
+    key = _resolve_provider_key(provider, secrets_path=secrets_path)
+    api_url = runtime_cfg.resolved_llm_base_url()
+    model = runtime_cfg.resolved_llm_model()
+    ready = bool(api_url and model and (bool(key) or not requires_key))
+    return {
+        "ready": ready,
+        "provider": provider,
+        "model": model,
+        "api_url": api_url,
+        "requires_key": requires_key,
+    }
+
+
+def call_chat_completion(
+    *,
+    messages: list[dict[str, str]],
+    cfg: UserRuntimeConfig | None = None,
+    secrets_path: Path | None = None,
+    max_tokens: int | None = None,
+    temperature: float | None = None,
+    http_post: Callable[[str, dict[str, str], bytes, float], dict] | None = None,
+) -> dict[str, object]:
+    """统一受预算硬上限锁保护的结构化 Chat Completion 调用入口。"""
+    runtime_cfg = cfg or load_runtime_config()
+    client = UnifiedLLMClient(runtime_cfg, secrets_path=secrets_path, http_post=http_post)
+    if temperature is not None:
+        client.temperature = max(0.0, min(2.0, float(temperature)))
+    sys_msg = "Reply with valid JSON object only."
+    user_parts: list[str] = []
+    for m in messages or []:
+        if not isinstance(m, dict):
+            continue
+        role = str(m.get("role") or "user").lower()
+        content = str(m.get("content") or "")
+        if role == "system" and content:
+            sys_msg = content
+        elif content:
+            user_parts.append(content)
+    prompt = "\n\n".join(user_parts) if user_parts else "{}"
+    parsed = client.complete_json(sys_msg, prompt, max_tokens=max_tokens)
+    return {
+        "ok": True,
+        "provider": client.provider,
+        "model": client.model,
+        "content": json.dumps(parsed, ensure_ascii=False),
+        "parsed": parsed,
+    }
+
+
 test_llm_connection.__test__ = False  # type: ignore[attr-defined]
 

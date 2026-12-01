@@ -11,6 +11,7 @@ from typing import Any
 
 from quant_system.calendar import is_regular_session
 from quant_system.engine.runner import is_kill_switch_active
+from quant_system.io_utils import safe_read_json
 from quant_system.paths import FUTURES_PAPER_LEDGER_PATH, KILL_SWITCH_PATH
 
 DEFAULT_RECOMMENDED_LEVERAGE = 3
@@ -348,39 +349,55 @@ class CryptoLiveGate:
         live_capital_cap_usd: float = 100.0,
         requested_leverage: int = 3,
         allow_high_leverage_sandbox: bool = False,
+        margin_mode: str = "ISOLATED",
         min_paper_trades: int = 5,
     ) -> dict[str, Any]:
         reasons: list[str] = []
         if is_kill_switch_active(kill_switch_path or KILL_SWITCH_PATH):
             reasons.append("KILL_SWITCH 已激活")
 
-        max_lev = MAX_ALLOWED_LEVERAGE if allow_high_leverage_sandbox else SANDBOX_DEFAULT_MAX_LEVERAGE
+        norm_mode = str(margin_mode or "").strip().upper()
+        if norm_mode != "ISOLATED":
+            reasons.append(f"实盘保证金模式必须锁定为 ISOLATED 逐仓（当前：{margin_mode}）")
+
+        max_lev = min(
+            MAX_ALLOWED_LEVERAGE,
+            MAX_ALLOWED_LEVERAGE if allow_high_leverage_sandbox else SANDBOX_DEFAULT_MAX_LEVERAGE,
+        )
         if int(requested_leverage) > max_lev or int(requested_leverage) < 1:
             reasons.append(f"实盘杠杆 {requested_leverage}x 超出当前允许上限 {max_lev}x")
 
-        if float(requested_capital_usd) > float(live_capital_cap_usd):
+        if float(live_capital_cap_usd) <= 0.0:
+            reasons.append("加密实盘本金上限锁必须大于 $0")
+        elif float(requested_capital_usd) > float(live_capital_cap_usd) + 1e-9:
             reasons.append(
                 f"拟投入实盘保证金 ${requested_capital_usd:.2f} 超过当前加密实盘本金上限锁 ${live_capital_cap_usd:.2f}"
             )
 
         ledger_p = Path(futures_paper_ledger_path or FUTURES_PAPER_LEDGER_PATH)
         fills_count = 0
-        if not ledger_p.is_file():
-            reasons.append(f"尚未在合约模拟盘完成对账运行（请至少先跑通 {min_paper_trades} 笔合约模拟成交）")
-        else:
-            try:
-                data = json.loads(ledger_p.read_text(encoding="utf-8"))
-                fills_count = len(data.get("fills") or [])
-                if fills_count < min_paper_trades:
-                    reasons.append(f"合约模拟盘有效成交笔数不足 ({fills_count} / {min_paper_trades})")
-            except Exception:  # noqa: BLE001
-                reasons.append("合约模拟盘账本损坏，需重新生成验证")
+        if int(min_paper_trades) > 0:
+            if not ledger_p.is_file():
+                reasons.append(f"尚未在合约模拟盘完成对账运行（请至少先跑通 {min_paper_trades} 笔合约模拟成交）")
+            else:
+                data = safe_read_json(ledger_p, default=None)
+                if not isinstance(data, dict):
+                    reasons.append("合约模拟盘账本损坏，需重新生成验证")
+                else:
+                    fills_count = len(data.get("fills") or data.get("closed_trades") or [])
+                    if fills_count < min_paper_trades:
+                        reasons.append(f"合约模拟盘有效成交笔数不足 ({fills_count} / {min_paper_trades})")
+        elif ledger_p.is_file():
+            data = safe_read_json(ledger_p, default=None)
+            if isinstance(data, dict):
+                fills_count = len(data.get("fills") or data.get("closed_trades") or [])
 
         return {
             "passed": len(reasons) == 0,
             "reasons": reasons,
             "paper_fills": fills_count,
             "min_paper_trades": min_paper_trades,
+            "margin_mode": norm_mode or "UNKNOWN",
             "live_capital_cap_usd": round(float(live_capital_cap_usd), 2),
             "max_allowed_leverage": max_lev,
         }

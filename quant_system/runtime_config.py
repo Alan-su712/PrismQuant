@@ -7,9 +7,9 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
-from quant_system.io_utils import FileLock, atomic_write_json, finite_float
+from quant_system.io_utils import FileLock, atomic_write_json, finite_float, safe_read_json
 from quant_system.paths import RUNTIME
 
 DEFAULT_RUNTIME_CONFIG_PATH = RUNTIME / "user_config.json"
@@ -17,6 +17,8 @@ DEFAULT_RUNTIME_CONFIG_PATH = RUNTIME / "user_config.json"
 VALID_WORKSPACE_PARTITIONS: tuple[str, ...] = ("us_equity", "crypto_omni", "prediction")
 VALID_CRYPTO_EXEC_MODES: tuple[str, ...] = ("spot", "usdm_futures", "carry_arb")
 VALID_CRYPTO_SCAN_POOLS: tuple[str, ...] = ("crypto_major", "tradfi_perps", "binance_alpha")
+VALID_CRYPTO_TRADE_SCOPES: tuple[str, ...] = ("crypto_major", "tradfi_perps", "both")
+VALID_CRYPTO_LEVERAGE_MODES: tuple[str, ...] = ("auto", "fixed")
 VALID_CRYPTO_SUB_TABS: tuple[str, ...] = ("derivatives", "tradfi_perps", "prediction")
 VALID_CRYPTO_RISK_PROFILES: tuple[str, ...] = ("standard", "micro_challenge")
 
@@ -676,6 +678,8 @@ class UserRuntimeConfig:
     workspace_partition: str = ""  # "us_equity" | "crypto_omni" | "prediction"
     crypto_exec_mode: str = "usdm_futures"  # "spot" | "usdm_futures" | "carry_arb"
     crypto_scan_pool: str = "crypto_major"  # "crypto_major" | "tradfi_perps" | "binance_alpha"
+    crypto_trade_scope: str = "crypto_major"  # "crypto_major" | "tradfi_perps" | "both"
+    crypto_leverage_mode: str = "auto"  # "auto" | "fixed"
     tradfi_perp_universe: tuple[str, ...] = field(default_factory=lambda: DEFAULT_TRADFI_PERP_UNIVERSE)
     futures_leverage: int = 3
     futures_allow_high_leverage_sandbox: bool = False
@@ -698,7 +702,15 @@ class UserRuntimeConfig:
     prediction_paper_capital_usd: float = 1000.0
     prediction_min_edge_pct: float = 6.0
     prediction_kelly_fraction: float = 0.25
-    prediction_horizon: str = "near_60d"  # "near_60d" | "all"
+    prediction_horizon: str = "near_60d"  # "crypto_5m15m" | "binance" | "near_60d" | "all"
+    prediction_auto_enabled: bool = False
+    prediction_auto_interval_sec: int = 6
+    prediction_auto_min_edge_pct: float = 5.0
+    prediction_auto_max_open: int = 4
+    prediction_early_tp_prob: float = 0.86
+    prediction_daily_loss_cap_pct: float = 15.0
+    prediction_require_clob_l2: bool = True
+    prediction_strategy_profile: str = "sniper_85"  # "sniper_85" | "balanced"
 
     updated_at: str = ""
 
@@ -839,6 +851,12 @@ class UserRuntimeConfig:
         spool = str(self.crypto_scan_pool or "crypto_major").strip().lower()
         self.crypto_scan_pool = spool if spool in VALID_CRYPTO_SCAN_POOLS else "crypto_major"
 
+        tscope = str(self.crypto_trade_scope or "crypto_major").strip().lower()
+        self.crypto_trade_scope = tscope if tscope in VALID_CRYPTO_TRADE_SCOPES else "crypto_major"
+
+        lmode = str(self.crypto_leverage_mode or "auto").strip().lower()
+        self.crypto_leverage_mode = lmode if lmode in VALID_CRYPTO_LEVERAGE_MODES else "auto"
+
         self.tradfi_perp_universe = _clean_universe(
             self.tradfi_perp_universe,
             fallback=DEFAULT_TRADFI_PERP_UNIVERSE,
@@ -895,7 +913,32 @@ class UserRuntimeConfig:
         self.prediction_kelly_fraction = round(min(0.50, max(0.05, p_kelly if p_kelly is not None else 0.25)), 2)
 
         p_hor = str(self.prediction_horizon or "near_60d").strip().lower()
-        self.prediction_horizon = p_hor if p_hor in {"near_60d", "all"} else "near_60d"
+        self.prediction_horizon = (
+            p_hor if p_hor in {"crypto_5m15m", "binance", "near_60d", "all"} else "near_60d"
+        )
+
+        self.prediction_auto_enabled = bool(self.prediction_auto_enabled)
+        try:
+            self.prediction_auto_interval_sec = max(5, min(60, int(self.prediction_auto_interval_sec)))
+        except (TypeError, ValueError):
+            self.prediction_auto_interval_sec = 6
+
+        pa_edge = finite_float(self.prediction_auto_min_edge_pct, default=5.0)
+        self.prediction_auto_min_edge_pct = round(min(20.0, max(2.0, pa_edge if pa_edge is not None else 5.0)), 2)
+
+        try:
+            self.prediction_auto_max_open = max(1, min(12, int(self.prediction_auto_max_open)))
+        except (TypeError, ValueError):
+            self.prediction_auto_max_open = 4
+
+        pa_tp = finite_float(self.prediction_early_tp_prob, default=0.86)
+        self.prediction_early_tp_prob = round(min(0.96, max(0.70, pa_tp if pa_tp is not None else 0.86)), 3)
+
+        pa_loss = finite_float(self.prediction_daily_loss_cap_pct, default=15.0)
+        self.prediction_daily_loss_cap_pct = round(min(50.0, max(3.0, pa_loss if pa_loss is not None else 15.0)), 2)
+        self.prediction_require_clob_l2 = bool(self.prediction_require_clob_l2)
+        p_prof = str(self.prediction_strategy_profile or "sniper_85").strip().lower()
+        self.prediction_strategy_profile = p_prof if p_prof in {"sniper_85", "balanced"} else "sniper_85"
 
         self.updated_at = str(self.updated_at or "").strip()[:64]
 
@@ -972,6 +1015,8 @@ class UserRuntimeConfig:
             "workspace_partition": self.workspace_partition,
             "crypto_exec_mode": self.crypto_exec_mode,
             "crypto_scan_pool": self.crypto_scan_pool,
+            "crypto_trade_scope": self.crypto_trade_scope,
+            "crypto_leverage_mode": self.crypto_leverage_mode,
             "tradfi_perp_universe": list(self.tradfi_perp_universe),
             "futures_leverage": self.futures_leverage,
             "futures_allow_high_leverage_sandbox": self.futures_allow_high_leverage_sandbox,
@@ -994,6 +1039,14 @@ class UserRuntimeConfig:
             "prediction_min_edge_pct": self.prediction_min_edge_pct,
             "prediction_kelly_fraction": self.prediction_kelly_fraction,
             "prediction_horizon": self.prediction_horizon,
+            "prediction_auto_enabled": self.prediction_auto_enabled,
+            "prediction_auto_interval_sec": self.prediction_auto_interval_sec,
+            "prediction_auto_min_edge_pct": self.prediction_auto_min_edge_pct,
+            "prediction_auto_max_open": self.prediction_auto_max_open,
+            "prediction_early_tp_prob": self.prediction_early_tp_prob,
+            "prediction_daily_loss_cap_pct": self.prediction_daily_loss_cap_pct,
+            "prediction_require_clob_l2": self.prediction_require_clob_l2,
+            "prediction_strategy_profile": self.prediction_strategy_profile,
             "updated_at": self.updated_at,
         }
 
@@ -1006,6 +1059,21 @@ class UserRuntimeConfig:
             provider = "deepseek"
         venue_raw = str(raw.get("venue", "") or "").strip().lower()
         track_raw = str(raw.get("market_track", "us_equity") or "us_equity").strip().lower()
+
+        def _b(val: object, default: bool = False) -> bool:
+            if isinstance(val, bool):
+                return val
+            if val is None:
+                return default
+            if isinstance(val, (int, float)):
+                return bool(val != 0)
+            s = str(val).strip().lower()
+            if s in {"false", "0", "no", "off", "none", ""}:
+                return False
+            if s in {"true", "1", "yes", "on"}:
+                return True
+            return default
+
         return cls(
             ui_mode=str(raw.get("ui_mode", "dev") or "dev"),
             language=str(raw.get("language", "zh-CN") or "zh-CN"),
@@ -1013,11 +1081,11 @@ class UserRuntimeConfig:
             theme_pref=str(raw.get("theme_pref", "light") or "light"),
             dashboard_poll_seconds=raw.get("dashboard_poll_seconds", 5),
             display_timezone=str(raw.get("display_timezone", "Asia/Shanghai") or "Asia/Shanghai"),
-            compact_tables=bool(raw.get("compact_tables", False)),
+            compact_tables=_b(raw.get("compact_tables"), False),
             llm_provider=provider,
             llm_model=str(raw.get("llm_model", "") or ""),
             llm_base_url=str(raw.get("llm_base_url", "") or ""),
-            llm_enabled=bool(raw.get("llm_enabled", True)),
+            llm_enabled=_b(raw.get("llm_enabled"), True),
             llm_cost_cap_usd=raw.get("llm_cost_cap_usd", 10.0),
             llm_temperature=raw.get("llm_temperature", 0.1),
             llm_max_tokens=raw.get("llm_max_tokens", 1024),
@@ -1025,7 +1093,7 @@ class UserRuntimeConfig:
             llm_max_age_minutes=raw.get("llm_max_age_minutes", 60),
             llm_timeout_seconds=raw.get("llm_timeout_seconds", 30),
             llm_news_lookback_hours=raw.get("llm_news_lookback_hours", 48),
-            llm_json_fallback=bool(raw.get("llm_json_fallback", True)),
+            llm_json_fallback=_b(raw.get("llm_json_fallback"), True),
             market_track=track_raw,
             venue=venue_raw,
             strategy_mode=str(raw.get("strategy_mode", "core_index") or "core_index"),
@@ -1033,10 +1101,10 @@ class UserRuntimeConfig:
             paper_capital_usd=raw.get("paper_capital_usd", 10_000.0),
             crypto_universe=raw.get("crypto_universe", DEFAULT_CRYPTO_UNIVERSE),
             us_custom_universe=raw.get("us_custom_universe", ()),
-            dynamic_universe_enabled=bool(raw.get("dynamic_universe_enabled", True)),
+            dynamic_universe_enabled=_b(raw.get("dynamic_universe_enabled"), True),
             strategy_overrides=raw.get("strategy_overrides", {}),
             risk_overrides=raw.get("risk_overrides", {}),
-            webhook_enabled=bool(raw.get("webhook_enabled", False)),
+            webhook_enabled=_b(raw.get("webhook_enabled"), False),
             webhook_events=raw.get("webhook_events", ("fill", "stop_loss", "crash")),
             log_level=str(raw.get("log_level", "INFO") or "INFO"),
             journal_retention_days=raw.get("journal_retention_days", 180),
@@ -1044,70 +1112,116 @@ class UserRuntimeConfig:
             http_proxy_url=str(raw.get("http_proxy_url", "") or ""),
             api_timeout_seconds=raw.get("api_timeout_seconds", 15),
             api_max_retries=raw.get("api_max_retries", 3),
-            dry_run_orders=bool(raw.get("dry_run_orders", False)),
-            debug_trace_payloads=bool(raw.get("debug_trace_payloads", False)),
-            exp_black_swan_enabled=bool(raw.get("exp_black_swan_enabled", True)),
-            exp_gex_rnd_enabled=bool(raw.get("exp_gex_rnd_enabled", True)),
-            exp_ic_debate_enabled=bool(raw.get("exp_ic_debate_enabled", False)),
-            exp_rmt_fisher_rao_enabled=bool(raw.get("exp_rmt_fisher_rao_enabled", True)),
+            dry_run_orders=_b(raw.get("dry_run_orders"), False),
+            debug_trace_payloads=_b(raw.get("debug_trace_payloads"), False),
+            exp_black_swan_enabled=_b(raw.get("exp_black_swan_enabled"), True),
+            exp_gex_rnd_enabled=_b(raw.get("exp_gex_rnd_enabled"), True),
+            exp_ic_debate_enabled=_b(raw.get("exp_ic_debate_enabled"), False),
+            exp_rmt_fisher_rao_enabled=_b(raw.get("exp_rmt_fisher_rao_enabled"), True),
             ibkr_gateway_url=str(raw.get("ibkr_gateway_url", "https://127.0.0.1:5000/v1/api") or ""),
-            ibkr_verify_ssl=bool(raw.get("ibkr_verify_ssl", False)),
+            ibkr_verify_ssl=_b(raw.get("ibkr_verify_ssl"), False),
             ibkr_account_id=str(raw.get("ibkr_account_id", "") or ""),
             venue_base_url=str(raw.get("venue_base_url", "") or ""),
             workspace_partition=str(raw.get("workspace_partition", "") or ""),
             crypto_exec_mode=str(raw.get("crypto_exec_mode", "usdm_futures") or "usdm_futures"),
             crypto_scan_pool=str(raw.get("crypto_scan_pool", "crypto_major") or "crypto_major"),
+            crypto_trade_scope=str(raw.get("crypto_trade_scope", "crypto_major") or "crypto_major"),
+            crypto_leverage_mode=str(raw.get("crypto_leverage_mode", "auto") or "auto"),
             tradfi_perp_universe=raw.get("tradfi_perp_universe", DEFAULT_TRADFI_PERP_UNIVERSE),
             futures_leverage=raw.get("futures_leverage", 3),
-            futures_allow_high_leverage_sandbox=bool(raw.get("futures_allow_high_leverage_sandbox", False)),
+            futures_allow_high_leverage_sandbox=_b(raw.get("futures_allow_high_leverage_sandbox"), False),
             futures_margin_mode="ISOLATED",
             futures_max_risk_per_trade_pct=raw.get("futures_max_risk_per_trade_pct", 1.5),
             futures_live_capital_cap_usd=raw.get("futures_live_capital_cap_usd", 100.0),
             crypto_sub_tab=str(raw.get("crypto_sub_tab", "derivatives") or "derivatives"),
             crypto_risk_profile=str(raw.get("crypto_risk_profile", "standard") or "standard"),
             crypto_paper_capital_usd=raw.get("crypto_paper_capital_usd", 10_000.0),
-            crypto_maker_only_entry=bool(raw.get("crypto_maker_only_entry", True)),
+            crypto_maker_only_entry=_b(raw.get("crypto_maker_only_entry"), True),
             crypto_breakeven_r=raw.get("crypto_breakeven_r", 1.2),
             crypto_trailing_atr_mult=raw.get("crypto_trailing_atr_mult", 1.8),
             crypto_live_max_dd_stop_pct=raw.get("crypto_live_max_dd_stop_pct", 20.0),
-            crypto_ws_fast_mode=bool(raw.get("crypto_ws_fast_mode", True)),
+            crypto_ws_fast_mode=_b(raw.get("crypto_ws_fast_mode"), True),
             execution_mode=str(raw.get("execution_mode", "paper") or "paper"),
-            live_auto_trade_enabled=bool(raw.get("live_auto_trade_enabled", False)),
-            live_unlock_all_strategies=bool(raw.get("live_unlock_all_strategies", False)),
+            live_auto_trade_enabled=_b(raw.get("live_auto_trade_enabled"), False),
+            live_unlock_all_strategies=_b(raw.get("live_unlock_all_strategies"), False),
             live_tradfi_capital_cap_usd=raw.get("live_tradfi_capital_cap_usd", 100.0),
             prediction_paper_capital_usd=raw.get("prediction_paper_capital_usd", 1000.0),
             prediction_min_edge_pct=raw.get("prediction_min_edge_pct", 6.0),
             prediction_kelly_fraction=raw.get("prediction_kelly_fraction", 0.25),
             prediction_horizon=str(raw.get("prediction_horizon", "near_60d") or "near_60d"),
+            prediction_auto_enabled=_b(raw.get("prediction_auto_enabled"), False),
+            prediction_auto_interval_sec=raw.get("prediction_auto_interval_sec", 6),
+            prediction_auto_min_edge_pct=raw.get("prediction_auto_min_edge_pct", 5.0),
+            prediction_auto_max_open=raw.get("prediction_auto_max_open", 4),
+            prediction_early_tp_prob=raw.get("prediction_early_tp_prob", 0.86),
+            prediction_daily_loss_cap_pct=raw.get("prediction_daily_loss_cap_pct", 15.0),
+            prediction_require_clob_l2=_b(raw.get("prediction_require_clob_l2"), True),
+            prediction_strategy_profile=str(raw.get("prediction_strategy_profile", "sniper_85") or "sniper_85"),
             updated_at=str(raw.get("updated_at", "") or ""),
         )
 
 
-def load_runtime_config(path: Path | str | None = None) -> UserRuntimeConfig:
-    """安全加载用户运行期配置；文件缺失或损坏时自动回退至安全默认值。"""
-    import json
+def _runtime_config_lock_path(cfg_path: Path) -> Path:
+    return cfg_path.with_suffix(".lock")
 
-    target = Path(path or DEFAULT_RUNTIME_CONFIG_PATH)
-    if not target.is_file():
+
+def _load_runtime_config_unlocked(cfg_path: Path) -> UserRuntimeConfig:
+    if not cfg_path.is_file():
         return UserRuntimeConfig()
-    lock_path = target.with_suffix(target.suffix + ".lock")
-    try:
-        with FileLock(lock_path):
-            raw = json.loads(target.read_text(encoding="utf-8"))
-    except (OSError, ValueError, TimeoutError):
-        return UserRuntimeConfig()
+    raw = safe_read_json(cfg_path, default=None, backup_corrupt=True)
     return UserRuntimeConfig.from_dict(raw if isinstance(raw, dict) else None)
 
 
-def save_runtime_config(cfg: UserRuntimeConfig, path: Path | str | None = None) -> Path:
-    """校验并原子写入用户运行期配置。"""
-    target = Path(path or DEFAULT_RUNTIME_CONFIG_PATH)
+def _save_runtime_config_unlocked(cfg: UserRuntimeConfig, cfg_path: Path) -> UserRuntimeConfig:
     clean_cfg = UserRuntimeConfig.from_dict(cfg.to_dict())
     clean_cfg.updated_at = datetime.now(timezone.utc).isoformat()
-    lock_path = target.with_suffix(target.suffix + ".lock")
+    atomic_write_json(cfg_path, clean_cfg.to_dict(), indent=2)
+    return clean_cfg
+
+
+def load_runtime_config(path: Path | str | None = None) -> UserRuntimeConfig:
+    """安全加载用户运行期配置；瞬态文件锁冲突自动重试，损坏文件自动备份并回退至安全默认值。"""
+    cfg_path = Path(path or DEFAULT_RUNTIME_CONFIG_PATH)
+    if not cfg_path.exists():
+        return UserRuntimeConfig()
+    lock_path = _runtime_config_lock_path(cfg_path)
+    try:
+        with FileLock(lock_path):
+            return _load_runtime_config_unlocked(cfg_path)
+    except TimeoutError:
+        return _load_runtime_config_unlocked(cfg_path)
+
+
+def save_runtime_config(cfg: UserRuntimeConfig, path: Path | str | None = None) -> Path:
+    """校验并原子写入用户运行期配置（受统一 .lock 文件锁保护）。"""
+    cfg_path = Path(path or DEFAULT_RUNTIME_CONFIG_PATH)
+    cfg_path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = _runtime_config_lock_path(cfg_path)
     with FileLock(lock_path):
-        atomic_write_json(target, clean_cfg.to_dict(), indent=2)
-    return target
+        _save_runtime_config_unlocked(cfg, cfg_path)
+    return cfg_path
+
+
+def update_runtime_config_atomic(
+    mutator: Callable[[UserRuntimeConfig], Any],
+    path: Path | str | None = None,
+) -> UserRuntimeConfig:
+    """在统一文件锁保护下原子执行“读取 -> mutator 修改 -> 校验落盘”，防止并发写丢失更新。"""
+    cfg_path = Path(path or DEFAULT_RUNTIME_CONFIG_PATH)
+    cfg_path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = _runtime_config_lock_path(cfg_path)
+    with FileLock(lock_path):
+        current = _load_runtime_config_unlocked(cfg_path)
+        mutated = mutator(current)
+        if isinstance(mutated, UserRuntimeConfig):
+            candidate = mutated
+        elif isinstance(mutated, dict):
+            merged = current.to_dict()
+            merged.update(mutated)
+            candidate = UserRuntimeConfig.from_dict(merged)
+        else:
+            candidate = current
+        return _save_runtime_config_unlocked(candidate, cfg_path)
 
 
 def build_alpha_params(
@@ -1180,10 +1294,15 @@ def apply_developer_overrides_to_settings(cfg, rt_cfg: UserRuntimeConfig):
             updates["paper_max_gross_leverage"] = lev
             updates["paper_calm_bull_margin_enabled"] = lev > 1.0 + 1e-6
 
-    if rt_cfg.market_track == "us_equity" and cfg.strategy_mode in {"alpha_stock_swing", "core_index", "intraday"}:
+    if rt_cfg.market_track == "us_equity" and cfg.strategy_mode in {
+        "alpha_stock_swing",
+        "intraday_pulse",
+        "core_index",
+        "intraday",
+    }:
         if rt_cfg.us_custom_universe:
             updates["universe"] = tuple(rt_cfg.us_custom_universe)
-        elif cfg.strategy_mode == "alpha_stock_swing" and getattr(rt_cfg, "dynamic_universe_enabled", True):
+        elif cfg.strategy_mode in {"alpha_stock_swing", "intraday_pulse"} and getattr(rt_cfg, "dynamic_universe_enabled", True):
             try:
                 from quant_system.strategy.dynamic_universe import resolve_active_dynamic_universe
 

@@ -12,7 +12,7 @@ from quant_system.crypto_derivs.futures_risk_guard import (
     FuturesRiskGuard,
     estimate_isolated_liquidation_price,
 )
-from quant_system.io_utils import atomic_write_json
+from quant_system.io_utils import atomic_write_json, safe_read_json
 from quant_system.paths import crypto_alpha_state_path, crypto_attribution_path
 from quant_system.prism_core.alpha_x.regime_router import AlphaXSignal
 
@@ -62,12 +62,9 @@ def load_alpha_x_state(
 ) -> dict[str, Any]:
     p = Path(state_path or crypto_alpha_state_path(venue_id))
     if p.is_file():
-        try:
-            raw = json.loads(p.read_text(encoding="utf-8"))
-            if isinstance(raw, dict) and "wallet_balance_usd" in raw:
-                return raw
-        except Exception:  # noqa: BLE001
-            pass
+        raw = safe_read_json(p, default=None)
+        if isinstance(raw, dict) and "wallet_balance_usd" in raw:
+            return raw
     return _default_alpha_state(venue_id, initial_capital_usd=initial_capital_usd, risk_profile=risk_profile)
 
 
@@ -150,6 +147,7 @@ class ConvexityExecutionFSM:
         state_path: Path | None = None,
         attribution_path: Path | None = None,
         initial_capital_usd: float = 10_000.0,
+        capital_cap_usd: float | None = None,
         risk_profile: str = "standard",
         breakeven_r: float = 1.2,
         trailing_atr_mult: float = 1.8,
@@ -163,6 +161,9 @@ class ConvexityExecutionFSM:
         self.trailing_atr_mult = max(0.8, float(trailing_atr_mult))
         self.maker_only_entry = bool(maker_only_entry)
         self.max_dd_stop_pct = max(5.0, float(max_dd_stop_pct))
+        self.capital_cap_usd: float | None = (
+            max(0.0, float(capital_cap_usd)) if capital_cap_usd is not None else None
+        )
         self.guard = FuturesRiskGuard()
         self.state = load_alpha_x_state(
             self.venue_id,
@@ -170,6 +171,10 @@ class ConvexityExecutionFSM:
             initial_capital_usd=initial_capital_usd,
             risk_profile=risk_profile,
         )
+
+    def set_capital_cap(self, cap_usd: float | None) -> None:
+        """动态更新实盘仓位定容有效本金上限（例如 min(真实账户权益, 实盘本金锁)）。"""
+        self.capital_cap_usd = max(0.0, float(cap_usd)) if cap_usd is not None else None
 
     def reset(
         self,
@@ -191,7 +196,10 @@ class ConvexityExecutionFSM:
     def _recompute(self) -> None:
         positions = self.state.get("positions") or {}
         used_margin = sum(float(p.get("isolated_margin_usd") or 0.0) for p in positions.values())
-        upnl = sum(float(p.get("unrealized_pnl_usd") or 0.0) for p in positions.values())
+        upnl = sum(
+            max(-max(0.0, float(p.get("isolated_margin_usd") or 0.0)), float(p.get("unrealized_pnl_usd") or 0.0))
+            for p in positions.values()
+        )
         wallet = float(self.state.get("wallet_balance_usd") or 0.0)
         eq = max(0.0, wallet + upnl)
         peak = max(float(self.state.get("peak_equity_usd") or eq), eq)
@@ -225,7 +233,9 @@ class ConvexityExecutionFSM:
             return {"ok": False, "reason": f"已触及总回撤熔断保护线 ({self.max_dd_stop_pct:.1f}%)，停止新开仓"}
 
         positions = self.state.setdefault("positions", {})
-        max_slots = 2 if float(self.state["equity_usd"]) < 200.0 else 3
+        raw_eq = float(self.state["equity_usd"])
+        eff_eq = min(raw_eq, self.capital_cap_usd) if self.capital_cap_usd is not None else raw_eq
+        max_slots = 2 if eff_eq < 200.0 else 3
         if sig.symbol in positions or len(positions) >= max_slots:
             return {"ok": False, "reason": f"并发持仓槽位受限 ({len(positions)}/{max_slots})"}
 
@@ -250,8 +260,11 @@ class ConvexityExecutionFSM:
         if (liq_dist_pct / max(1e-6, stop_dist_pct)) < 2.2:
             return {"ok": False, "reason": "强平安全边际不足 2.2x 止损距"}
 
-        eq = float(self.state["equity_usd"])
+        eq = eff_eq
         avail = float(self.state["available_balance_usd"])
+        if self.capital_cap_usd is not None:
+            used_margin = sum(float(p.get("isolated_margin_usd") or 0.0) for p in positions.values())
+            avail = min(avail, max(0.0, self.capital_cap_usd - used_margin))
         fee_rate_in = MAKER_FEE_RATE if self.maker_only_entry else TAKER_FEE_RATE
         risk_cap = min(6.0, max(0.5, float(max_risk_pct))) / 100.0
         risk_budget_usd = eq * risk_cap
@@ -265,6 +278,10 @@ class ConvexityExecutionFSM:
             notional = max_notional_by_margin
             qty = notional / entry
 
+        clean_qty = round(qty, 6)
+        if clean_qty <= 0.0:
+            return {"ok": False, "reason": "规整后下单合约数量为 0"}
+        notional = clean_qty * entry
         if notional < max(5.0, float(min_notional_usd)):
             return {
                 "ok": False,
@@ -276,7 +293,8 @@ class ConvexityExecutionFSM:
         ref_now = now or datetime.now(timezone.utc)
         ts = ref_now.astimezone(timezone.utc).isoformat(timespec="seconds")
 
-        self.state["wallet_balance_usd"] = round(float(self.state["wallet_balance_usd"]) - fee_usd, 4)
+        self.state["wallet_balance_usd"] = round(max(0.0, float(self.state["wallet_balance_usd"]) - fee_usd), 4)
+        self.state["realized_pnl_usd"] = round(float(self.state.get("realized_pnl_usd") or 0.0) - fee_usd, 4)
         self.state["fees_paid_usd"] = round(float(self.state.get("fees_paid_usd") or 0.0) + fee_usd, 4)
         positions[sig.symbol] = {
             "symbol": sig.symbol,
@@ -286,10 +304,10 @@ class ConvexityExecutionFSM:
             "margin_mode": "ISOLATED",
             "entry_price": round(entry, 6),
             "mark_price": round(entry, 6),
-            "quantity": round(qty, 4),
-            "initial_quantity": round(qty, 4),
+            "quantity": clean_qty,
+            "initial_quantity": clean_qty,
             "notional_usd": round(notional, 2),
-            "isolated_margin_usd": round(iso_margin, 2),
+            "isolated_margin_usd": round(iso_margin, 4),
             "initial_stop_price": round(stop, 6),
             "server_stop_price": round(stop, 6),
             "take_profit_price": round(float(sig.take_profit_price), 6),
@@ -402,18 +420,30 @@ class ConvexityExecutionFSM:
 
             # 5) 浮盈 >= 2.2R -> 减仓 40% 锁定已实现利润，剩余 60% 开启 ATR 吊灯移动追踪
             if (not pos.get("partial_tp_taken")) and cur_r >= 2.2:
-                close_qty = round(float(pos["quantity"]) * 0.40, 4)
-                if close_qty > 0:
+                old_qty = float(pos["quantity"])
+                close_qty = round(old_qty * 0.40, 6)
+                if 0.0 < close_qty < old_qty:
                     raw_pnl = ((px - entry) * close_qty) if side == "LONG" else ((entry - px) * close_qty)
                     fee = close_qty * px * MAKER_FEE_RATE
                     net = raw_pnl - fee
-                    self.state["wallet_balance_usd"] = round(float(self.state["wallet_balance_usd"]) + net, 4)
+                    self.state["wallet_balance_usd"] = round(max(0.0, float(self.state["wallet_balance_usd"]) + net), 4)
                     self.state["realized_pnl_usd"] = round(float(self.state["realized_pnl_usd"]) + net, 4)
                     self.state["fees_paid_usd"] = round(float(self.state["fees_paid_usd"]) + fee, 4)
-                    pos["quantity"] = round(float(pos["quantity"]) - close_qty, 4)
-                    pos["isolated_margin_usd"] = round(float(pos["isolated_margin_usd"]) * 0.60, 2)
+                    new_qty = round(old_qty - close_qty, 6)
+                    rem_ratio = new_qty / max(1e-12, old_qty)
+                    pos["quantity"] = new_qty
+                    pos["isolated_margin_usd"] = round(float(pos["isolated_margin_usd"]) * rem_ratio, 4)
                     pos["partial_tp_taken"] = True
-                    events.append({"event": "PARTIAL_TP_40PCT", "symbol": sym, "realized_usd": round(net, 3), "r": round(cur_r, 2)})
+                    events.append({
+                        "event": "PARTIAL_TP_40PCT",
+                        "symbol": sym,
+                        "side": side,
+                        "quantity": close_qty,
+                        "closed_quantity": close_qty,
+                        "remaining_quantity": new_qty,
+                        "realized_usd": round(net, 3),
+                        "r": round(cur_r, 2),
+                    })
 
             # 6) 已启动追踪止盈后，持续随价格推进止损位（绝不回撤）
             if pos.get("partial_tp_taken"):
@@ -471,7 +501,7 @@ class ConvexityExecutionFSM:
         }
         self.state.setdefault("closed_trades", []).append(rec)
         self.state["closed_trades"] = self.state["closed_trades"][-300:]
-        return {"event": "CLOSED", **rec}
+        return {"event": "CLOSED", "status": "CLOSED", **rec}
 
     def _append_curve(self, ts: str) -> None:
         curve = self.state.setdefault("equity_curve", [])

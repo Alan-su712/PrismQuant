@@ -242,9 +242,15 @@ class LiveBroker(LedgerBookkeepingMixin):
             raise BrokerError("blocked", "缺少有效嘉信账户哈希")
         norm_sym = symbol.strip().upper()
         norm_side = side.strip().upper()
-        clean_qty = round(float(qty), 6)
         raw_lp = float(limit_price)
-        clean_price = round(raw_lp, 2 if raw_lp >= 1.0 else (4 if raw_lp >= 0.01 else 8))
+        if getattr(self._client, "market_track", "") == "crypto_spot":
+            clean_qty = round(float(qty), 6)
+            clean_price = round(raw_lp, 2 if raw_lp >= 1.0 else (4 if raw_lp >= 0.01 else 8))
+        else:
+            clean_qty = round(float(qty), 4)
+            clean_price = round(raw_lp, 4) if raw_lp < 1.0 else round(raw_lp, 2)
+            if clean_price >= 1.0:
+                clean_price = round(clean_price, 2)
 
         order_id = self._client.place_limit(
             self._account_hash,

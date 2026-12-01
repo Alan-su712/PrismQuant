@@ -573,11 +573,14 @@ def test_dashboard_exposes_calm_bull_turbo_and_margin_fields(tmp_path: Path):
             assert data["margin_borrowed_usd"] == 3500.0
             assert data["margin_interest_paid"] == 2.71
 
-        html = urllib.request.urlopen(base + "/").read().decode("utf-8")
-        assert "融资借入" in html
-        assert "累计计息" in html
-        assert "pill-turbo" in html
-        assert "calm_bull_turbo" in html
+        bundle = "\n".join(
+            urllib.request.urlopen(base + route).read().decode("utf-8")
+            for route in ("/", "/static/styles.css", "/static/i18n.js", "/static/app_core.js", "/static/app_panels.js")
+        )
+        assert "融资借入" in bundle
+        assert "累计计息" in bundle
+        assert "pill-turbo" in bundle
+        assert "calm_bull_turbo" in bundle
     finally:
         srv.shutdown()
         srv.server_close()

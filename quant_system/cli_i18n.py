@@ -400,6 +400,7 @@ LLM_LABELS_EN: dict[str, str] = {
 STRATEGY_LABELS_EN: dict[str, str] = {
     "core_index": "Core Index SPY/QQQ 50/50",
     "alpha_stock_swing": "US 20-Stock Swing V4.5 (10D Manifold · SE-SymEvo · CSEvo · 1.35x)",
+    "prismflow_ast_rmt": "PrismFlow Tensor-AST & RMT Spectral Multi-Factor",
     "causal_leader_80_20": "Causal Leader 80/20 SPY/QQQ+SHY (Paper Observation)",
     "ml_etf_allocator": "ML ETF Meta-Allocator (Unvalidated)",
     "core_satellite_etf": "Core-Satellite Regime ETF (Unvalidated)",

@@ -23,6 +23,7 @@ def test_registry_covers_all_modes_and_matches_settings():
     expected = {
         "core_index",
         "alpha_stock_swing",
+        "prismflow_ast_rmt",
         "causal_leader_80_20",
         "ml_etf_allocator",
         "core_satellite_etf",
@@ -31,6 +32,7 @@ def test_registry_covers_all_modes_and_matches_settings():
         "baa_canary",
         "us_vol_managed_core",
         "etf_dual_momentum",
+        "intraday_pulse",
         "intraday",
     }
     assert set(STRATEGY_REGISTRY) == expected
@@ -50,3 +52,46 @@ def test_audit_registry_covers_h1_to_h35_and_imports_cleanly():
     for key, mod_path in AUDIT_REGISTRY.items():
         mod = importlib.import_module(mod_path)
         assert callable(getattr(mod, "run_audit", None)), f"{key} missing run_audit"
+
+
+def test_prismflow_ast_target_synthetic_daily_bars():
+    from datetime import datetime, timedelta, timezone
+
+    import numpy as np
+
+    from quant_system.data.bars import Bar
+    from quant_system.strategy.registry import PRISMFLOW_AST_UNIVERSE, _prismflow_ast_target
+
+    # 历史不足时返回空字典（与其他策略约定一致）
+    assert _prismflow_ast_target({}, []) == {}
+
+    rng = np.random.default_rng(123)
+    base_ts = datetime(2024, 1, 2, 14, 30, tzinfo=timezone.utc)
+    bars_by_sym: dict[str, list[Bar]] = {}
+    for idx, sym in enumerate(PRISMFLOW_AST_UNIVERSE):
+        drift = 0.0004 * (idx - 5)
+        rets = drift + 0.012 * rng.standard_normal(120)
+        prices = 100.0 * np.cumprod(1.0 + rets)
+        sym_bars: list[Bar] = []
+        for t in range(120):
+            close = float(prices[t])
+            open_p = float(prices[t - 1]) if t > 0 else close * 0.998
+            spread = abs(float(rng.normal(0.0, 0.005))) * close + 0.05
+            sym_bars.append(
+                Bar(
+                    symbol=sym,
+                    timestamp=base_ts + timedelta(days=t),
+                    open=open_p,
+                    high=max(open_p, close) + spread,
+                    low=max(0.01, min(open_p, close) - spread),
+                    close=close,
+                    volume=float(100_000.0 * (1.0 + 0.1 * idx + abs(rng.normal()))),
+                )
+            )
+        bars_by_sym[sym] = sym_bars
+
+    weights = _prismflow_ast_target(bars_by_sym, ["SPY", "QQQ"])
+    assert weights
+    assert all(sym in PRISMFLOW_AST_UNIVERSE for sym in weights)
+    assert all(w >= 0.0 for w in weights.values())
+    assert 0.0 < sum(weights.values()) <= 1.0001

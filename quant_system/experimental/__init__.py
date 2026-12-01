@@ -1,4 +1,4 @@
-"""AI Quant V4.5 Experimental Mathematical Finance & Self-Evolving Suite.
+"""PrismQuant Experimental Mathematical Finance & Self-Evolving Suite.
 
 Public exports for:
   - Group A (auto-bound when sibling modules are present):

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 from decimal import Decimal, ROUND_DOWN, ROUND_HALF_UP, ROUND_UP
+import math
 from typing import Any, Protocol
 
 from quant_system.data.bars import Bar
@@ -13,8 +14,10 @@ def quantize_step(value: float, step: float, *, rounding: str = "down") -> float
     """按交易所 stepSize / tickSize 精确规整数值，杜绝浮点尾数导致 -1111 精度拒单。"""
     val = float(value)
     st = float(step)
-    if val <= 0.0 or st <= 0.0:
-        return max(0.0, val)
+    if not math.isfinite(val) or val <= 0.0:
+        return 0.0
+    if not math.isfinite(st) or st <= 0.0:
+        return val
     d_val = Decimal(str(val))
     d_step = Decimal(str(st)).normalize()
     rmode = {
@@ -30,10 +33,10 @@ def format_step_value(value: float, step: float, *, rounding: str = "down") -> s
     """按 stepSize / tickSize 规整并格式化为无科学计数法的十进制字符串。"""
     val = float(value)
     st = float(step)
-    if val <= 0.0:
+    if not math.isfinite(val) or val <= 0.0:
         return "0"
-    if st <= 0.0:
-        return f"{val:.6f}".rstrip("0").rstrip(".") or "0"
+    if not math.isfinite(st) or st <= 0.0:
+        return f"{val:.8f}".rstrip("0").rstrip(".") or "0"
     d_val = Decimal(str(val))
     d_step = Decimal(str(st)).normalize()
     rmode = {

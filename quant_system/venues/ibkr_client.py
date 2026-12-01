@@ -7,6 +7,7 @@ import re
 import ssl
 import threading
 import time
+import math
 import urllib.parse
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Sequence
@@ -454,12 +455,17 @@ class IBKRClient:
         norm_side = str(side or "").strip().upper()
         if norm_side not in {"BUY", "SELL"}:
             raise BrokerError("rejected", f"IBKR 不支持的委托方向：{side}")
-        clean_qty = round(float(qty), 4)
-        clean_price = round(float(limit_price), 2)
+        raw_qty = float(qty)
+        raw_px = float(limit_price)
+        if not (math.isfinite(raw_qty) and math.isfinite(raw_px)):
+            raise BrokerError("rejected", "IBKR 下单数量与限价必须为有限实数")
+        clean_qty = round(raw_qty, 4)
+        clean_price = round(raw_px, 2)
         if clean_qty <= 0 or clean_price <= 0:
             raise BrokerError("rejected", "IBKR 下单数量与限价必须大于 0")
 
         acct = self._resolve_account_id(acct_id)
+        safe_acct = urllib.parse.quote(acct, safe="")
         conid = self.resolve_conid(norm_sym)
         order_body = {
             "orders": [
@@ -476,9 +482,16 @@ class IBKRClient:
                 }
             ]
         }
-        resp = self._request("POST", f"/iserver/account/{acct}/orders", json_body=order_body)
+        resp = self._request("POST", f"/iserver/account/{safe_acct}/orders", json_body=order_body)
 
-        # 处理 IBKR 下单前风险提示确认流 (/iserver/reply/{id})，最多确认 3 层
+        # 处理 IBKR 下单前提示确认流 (/iserver/reply/{id})：严禁自动确认融资借贷/卖空/现金不足风险拦截！
+        _DANGEROUS_REPLY_KEYWORDS = (
+            "margin",
+            "loan",
+            "short",
+            "insufficient cash",
+            "leverage",
+        )
         for _ in range(3):
             if not isinstance(resp, list) or not resp or not isinstance(resp[0], dict):
                 break
@@ -488,7 +501,11 @@ class IBKRClient:
             reply_id = str(first.get("id") or "").strip()
             if not reply_id:
                 break
-            resp = self._request("POST", f"/iserver/reply/{reply_id}", json_body={"confirmed": True})
+            warn_txt = " ".join(str(x) for x in (first.get("message") or [])).lower()
+            if any(kw in warn_txt for kw in _DANGEROUS_REPLY_KEYWORDS):
+                raise BrokerError("rejected", f"IBKR 风控拦截（禁止自动越权确认融资/卖空/超限提示）：{first.get('message')}")
+            safe_rid = urllib.parse.quote(reply_id, safe="")
+            resp = self._request("POST", f"/iserver/reply/{safe_rid}", json_body={"confirmed": True})
 
         if isinstance(resp, list) and resp and isinstance(resp[0], dict):
             oid = str(resp[0].get("order_id") or resp[0].get("orderId") or "").strip()
@@ -502,18 +519,20 @@ class IBKRClient:
 
     def cancel(self, *args: Any, **kwargs: Any) -> None:
         acct_id, order_id, _sym = unpack_order_ref_args(*args, **kwargs)
-        acct = self._resolve_account_id(acct_id)
+        acct = urllib.parse.quote(self._resolve_account_id(acct_id), safe="")
         oid = str(order_id or "").strip()
         if not oid:
             raise BrokerError("rejected", "IBKR 撤单缺少有效 order_id")
-        self._request("DELETE", f"/iserver/account/{acct}/order/{oid}")
+        safe_oid = urllib.parse.quote(oid, safe="")
+        self._request("DELETE", f"/iserver/account/{acct}/order/{safe_oid}")
 
     def get_order_status(self, *args: Any, **kwargs: Any) -> tuple[str, float]:
         _acct_id, order_id, _sym = unpack_order_ref_args(*args, **kwargs)
         oid = str(order_id or "").strip()
         if not oid:
             raise BrokerError("rejected", "IBKR 查询订单状态缺少有效 order_id")
-        payload = self._request("GET", f"/iserver/account/order/status/{oid}")
+        safe_oid = urllib.parse.quote(oid, safe="")
+        payload = self._request("GET", f"/iserver/account/order/status/{safe_oid}")
         if isinstance(payload, dict) and (payload.get("order_status") or payload.get("status")):
             status = _normalize_ibkr_status(payload.get("order_status") or payload.get("status"))
             filled = to_float(payload.get("cum_fill", payload.get("filledQuantity", payload.get("filled"))))

@@ -1,6 +1,6 @@
 """Sliced-Wasserstein Optimal Transport Manifold & Log-Stabilized Sinkhorn Divergence.
 
-Implements Group A.2 of the AI Quant V4.5 Experimental Mathematical Finance Suite:
+Implements Group A.2 of the PrismQuant Experimental Mathematical Finance Suite:
   1. Deterministic golden-ratio / Roberts R_d quasi-random unit sphere directions on S^{d-1}
      (zero RNG seed dependence, exact unit norm);
   2. Exact 1D 2-Wasserstein quantile distance and multi-dimensional Sliced-Wasserstein-2

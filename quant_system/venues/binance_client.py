@@ -2,61 +2,51 @@
 
 from __future__ import annotations
 
-import hashlib
-import hmac
 import json
+import math
 import time
-import urllib.parse
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Callable, Sequence
 
 from quant_system.broker.base import BrokerError, OpenOrder, Position, Quote
 from quant_system.data.bars import Bar
-from quant_system.io_utils import ensure_utc
+from quant_system.io_utils import (
+    atomic_write_json,
+    ensure_utc,
+    generate_client_order_id,
+    quantize_floor_step,
+    safe_read_json,
+)
+from quant_system.paths import spot_cost_basis_path
 from quant_system.venues.base import (
     TransportFn,
     VenueCapabilities,
     build_failover_bases,
-    clear_cached_time_offset_ms,
-    compute_server_time_offset_ms,
-    decode_transport_result,
     from_venue_symbol,
     get_cached_time_offset_ms,
-    is_timestamp_drift_error,
     make_json_transport,
     ms_to_utc,
-    set_cached_time_offset_ms,
     to_float,
     to_venue_symbol,
     unpack_order_ref_args,
     unpack_place_limit_args,
 )
-
-DEFAULT_BINANCE_BASE_URL = "https://api.binance.com"
-BINANCE_SPOT_FALLBACK_BASES: tuple[str, ...] = (
-    "https://api.binance.com",
-    "https://api3.binance.com",
-    "https://api1.binance.com",
-    "https://api2.binance.com",
-    "https://api4.binance.com",
-    "https://api-gcp.binance.com",
+from quant_system.venues.crypto_protocol import (
+    BINANCE_SPOT_FALLBACK_BASES,
+    DEFAULT_BINANCE_BASE_URL,
+    datetime_to_epoch_ms,
+    execute_binance_signed_request,
+    execute_public_request,
+    format_decimal as _fmt_decimal,
+    sign_binance_hmac_sha256 as binance_hmac_sha256,
+    sync_binance_server_time,
+    unwrap_binance_payload,
 )
+
 _CASH_ASSETS = {"USDT", "USD"}
 _FORBIDDEN_SUBSTRINGS = ("/fapi", "/dapi", "fapi.", "dapi.", "futures", "/sapi/v1/margin")
-
-
-def binance_hmac_sha256(query_string: str, api_secret: str) -> str:
-    """计算 Binance V3 标准 HMAC-SHA256 十六进制签名。"""
-    return hmac.new(
-        api_secret.encode("utf-8"),
-        query_string.encode("utf-8"),
-        hashlib.sha256,
-    ).hexdigest()
-
-
-def _fmt_decimal(value: float, decimals: int = 8) -> str:
-    text = f"{float(value):.{decimals}f}".rstrip("0").rstrip(".")
-    return text if text and text != "-0" else "0"
+_DEFAULT_BINANCE_COST_BASIS_PATH = spot_cost_basis_path("binance")
 
 
 def _assert_spot_only_url(url_or_path: str) -> None:
@@ -92,6 +82,7 @@ class BinanceSpotClient:
         timeout: float = 10.0,
         transport: TransportFn | None = None,
         clock: Callable[[], datetime] | None = None,
+        cost_basis_path: Path | str | None = None,
     ) -> None:
         clean_base = str(base_url or DEFAULT_BINANCE_BASE_URL).strip().rstrip("/")
         _assert_spot_only_url(clean_base)
@@ -101,67 +92,58 @@ class BinanceSpotClient:
         self.recv_window = max(1000, int(recv_window))
         self.timeout = max(1.0, float(timeout))
         self._clock = clock or (lambda: datetime.now(timezone.utc))
+        self._has_custom_transport = transport is not None
         self._auto_sync_time = clock is None and transport is None
         cached_off = get_cached_time_offset_ms("binance_spot") if self._auto_sync_time else None
         self._time_offset_ms = cached_off if cached_off is not None else 0
         self._time_synced = cached_off is not None
         self._transport = transport or make_json_transport(venue_label="Binance Spot")
         self._order_symbols: dict[str, str] = {}
+        self._order_meta: dict[str, dict[str, Any]] = {}
         self._last_prices: dict[str, float] = {}
+        self._symbol_filters: dict[str, dict[str, Any]] = {}
+        self._explicit_cost_basis_path = Path(cost_basis_path) if cost_basis_path is not None else None
+        self._mem_cost_basis: dict[str, dict[str, Any]] = {}
+
+    def _set_base_url(self, base: str) -> None:
+        self.base_url = base
 
     def sync_server_time(self) -> int:
         """调用币安免费公共授时接口 /api/v3/time 校准本机时钟偏移，彻底根治 -1021 时间超前拒签。"""
-        t0 = int(ensure_utc(self._clock()).timestamp() * 1000)
-        payload = self._public_request("/api/v3/time")
-        t1 = int(ensure_utc(self._clock()).timestamp() * 1000)
-        if isinstance(payload, dict) and payload.get("serverTime"):
-            srv_ms = int(payload["serverTime"])
-            self._time_offset_ms = compute_server_time_offset_ms(t0, t1, srv_ms)
-            self._time_synced = True
-            if self._auto_sync_time:
-                set_cached_time_offset_ms("binance_spot", self._time_offset_ms)
+        self._time_offset_ms = sync_binance_server_time(
+            self._transport,
+            self.base_url,
+            "/api/v3/time",
+            timeout=self.timeout,
+            cache_key="binance_spot",
+            clock=self._clock,
+            persist_cache=self._auto_sync_time,
+            fallback_bases=BINANCE_SPOT_FALLBACK_BASES,
+            on_base_switch=self._set_base_url,
+            default_offset_ms=self._time_offset_ms,
+        )
+        self._time_synced = True
         return self._time_offset_ms
 
     def has_credentials(self) -> bool:
         return bool(self._api_key and self._api_secret)
-
-    def _check_error_payload(self, payload: Any) -> None:
-        if isinstance(payload, dict) and "code" in payload and "msg" in payload:
-            code = payload.get("code")
-            if isinstance(code, int) and code < 0:
-                cat = "auth" if code in {-2014, -2015, -1022} else "rejected"
-                raise BrokerError(cat, f"Binance 错误 ({code}): {payload.get('msg')}")
 
     def _candidate_bases(self) -> list[str]:
         return build_failover_bases(self.base_url, BINANCE_SPOT_FALLBACK_BASES)
 
     def _public_request(self, path: str, params: list[tuple[str, Any]] | dict[str, Any] | None = None) -> Any:
         _assert_spot_only_url(path)
-        rel = path if path.startswith("/") else f"/{path}"
-        qs = ""
-        if params:
-            items = list(params.items()) if isinstance(params, dict) else list(params)
-            filtered = [(k, v) for k, v in items if v is not None and v != ""]
-            if filtered:
-                qs = f"?{urllib.parse.urlencode(filtered)}"
-
-        last_err: BrokerError | None = None
-        for base in self._candidate_bases():
-            url = f"{base}{rel}{qs}"
-            try:
-                raw = self._transport("GET", url, {}, None, self.timeout)
-                payload = decode_transport_result(raw, "Binance Spot")
-                self._check_error_payload(payload)
-                if base != self.base_url:
-                    self.base_url = base
-                return payload
-            except BrokerError as err:
-                last_err = err
-                if err.category == "network":
-                    continue
-                raise
-        assert last_err is not None
-        raise last_err
+        return execute_public_request(
+            self._transport,
+            self.base_url,
+            path,
+            params,
+            timeout=self.timeout,
+            venue_label="Binance Spot",
+            unwrap_fn=lambda p: unwrap_binance_payload(p, venue_label="Binance"),
+            fallback_bases=BINANCE_SPOT_FALLBACK_BASES,
+            on_base_switch=self._set_base_url,
+        )
 
     def _signed_request(
         self,
@@ -172,56 +154,26 @@ class BinanceSpotClient:
         _assert_spot_only_url(path)
         if not self.has_credentials():
             raise BrokerError("auth", "未配置 Binance Spot API Key / Secret")
-        if self._auto_sync_time and not self._time_synced:
-            try:
-                self.sync_server_time()
-            except Exception:  # noqa: BLE001
-                pass
-        rel = path if path.startswith("/") else f"/{path}"
-        base_items: list[tuple[str, Any]] = []
-        if params:
-            raw_items = list(params.items()) if isinstance(params, dict) else list(params)
-            base_items.extend((k, v) for k, v in raw_items if v is not None and v != "")
-        headers = {"X-MBX-APIKEY": self._api_key}
-        verb = method.upper()
-        body = b"" if verb in {"POST", "DELETE", "PUT"} else None
-        # 仅只读 GET 支持多节点自动容灾重试，POST/DELETE 绝不自动重放以防重复下单
-        bases = self._candidate_bases() if verb == "GET" else [self.base_url]
-
-        def _execute_once() -> Any:
-            items = list(base_items)
-            ts_ms = int(ensure_utc(self._clock()).timestamp() * 1000) + self._time_offset_ms
-            items.append(("recvWindow", self.recv_window))
-            items.append(("timestamp", ts_ms))
-            query_str = urllib.parse.urlencode(items)
-            signature = binance_hmac_sha256(query_str, self._api_secret)
-            last_err: BrokerError | None = None
-            for base in bases:
-                url = f"{base}{rel}?{query_str}&signature={signature}"
-                try:
-                    raw = self._transport(verb, url, headers, body, self.timeout)
-                    payload = decode_transport_result(raw, "Binance Spot")
-                    self._check_error_payload(payload)
-                    if base != self.base_url:
-                        self.base_url = base
-                    return payload
-                except BrokerError as err:
-                    last_err = err
-                    if err.category == "network" and verb == "GET":
-                        continue
-                    raise
-            assert last_err is not None
-            raise last_err
-
-        try:
-            return _execute_once()
-        except BrokerError as err:
-            if is_timestamp_drift_error(err):
-                if self._auto_sync_time:
-                    clear_cached_time_offset_ms("binance_spot")
-                self.sync_server_time()
-                return _execute_once()
-            raise
+        return execute_binance_signed_request(
+            self._transport,
+            method,
+            self.base_url,
+            path,
+            api_key=self._api_key,
+            api_secret=self._api_secret,
+            timestamp_ms_fn=lambda: datetime_to_epoch_ms(self._clock()) + self._time_offset_ms,
+            recv_window=self.recv_window,
+            params=params,
+            timeout=self.timeout,
+            venue_label="Binance Spot",
+            fallback_bases=BINANCE_SPOT_FALLBACK_BASES,
+            resync_fn=self.sync_server_time,
+            pre_sync_fn=self.sync_server_time if (self._auto_sync_time and not self._time_synced) else None,
+            cache_key="binance_spot",
+            clear_cache_on_drift=self._auto_sync_time,
+            on_base_switch=self._set_base_url,
+            unwrap_fn=lambda p: unwrap_binance_payload(p, venue_label="Binance"),
+        )
 
     def quotes(self, symbols: Sequence[str]) -> dict[str, Quote]:
         wanted = [to_venue_symbol(s, self.venue_id) for s in symbols if str(s).strip()]
@@ -313,6 +265,125 @@ class BinanceSpotClient:
     ) -> list[Bar]:
         return self._klines(symbol, interval="1m", start=start, end=end, limit=1000)
 
+    def _resolve_cost_basis_path(self) -> Path | None:
+        if self._explicit_cost_basis_path is not None:
+            return self._explicit_cost_basis_path
+        cur = spot_cost_basis_path(self.venue_id)
+        if self._has_custom_transport and cur == _DEFAULT_BINANCE_COST_BASIS_PATH:
+            return None
+        return cur
+
+    def _load_cost_basis_map(self) -> dict[str, dict[str, Any]]:
+        path = self._resolve_cost_basis_path()
+        if path is not None and path.is_file():
+            raw = safe_read_json(path, default={})
+            if isinstance(raw, dict):
+                self._mem_cost_basis = {str(k).upper(): dict(v) for k, v in raw.items() if isinstance(v, dict)}
+        return dict(self._mem_cost_basis)
+
+    def _save_cost_basis_map(self, cmap: dict[str, dict[str, Any]]) -> None:
+        self._mem_cost_basis = dict(cmap)
+        path = self._resolve_cost_basis_path()
+        if path is not None:
+            atomic_write_json(path, cmap)
+
+    def _record_spot_fill(self, symbol: str, side: str, qty: float, price: float) -> None:
+        if qty <= 1e-12 or price <= 0.0:
+            return
+        sym = str(symbol or "").strip().upper()
+        norm_side = str(side or "").strip().upper()
+        cmap = self._load_cost_basis_map()
+        rec = cmap.get(sym) or {}
+        old_qty = max(0.0, to_float(rec.get("quantity"), 0.0))
+        old_avg = max(0.0, to_float(rec.get("avg_price"), 0.0))
+        ts = ensure_utc(self._clock()).isoformat()
+        if norm_side == "BUY":
+            new_qty = old_qty + qty
+            new_avg = ((old_qty * old_avg) + (qty * price)) / new_qty if (old_qty > 1e-12 and old_avg > 0.0) else price
+            cmap[sym] = {"avg_price": round(new_avg, 8), "quantity": round(new_qty, 8), "updated_at": ts}
+        elif norm_side == "SELL":
+            rem_qty = max(0.0, old_qty - qty)
+            if rem_qty <= 1e-8:
+                cmap.pop(sym, None)
+            elif old_avg > 0.0:
+                cmap[sym] = {"avg_price": round(old_avg, 8), "quantity": round(rem_qty, 8), "updated_at": ts}
+        self._save_cost_basis_map(cmap)
+
+    def _reconcile_cost_from_my_trades(self, symbol: str, held_qty: float) -> float:
+        """调用 /api/v3/myTrades 回溯现货历史成交计算真实持仓均价（接口不可用时优雅返回 0.0）。"""
+        venue_sym = to_venue_symbol(symbol, self.venue_id)
+        try:
+            rows = self._signed_request("GET", "/api/v3/myTrades", [("symbol", venue_sym), ("limit", 50)])
+        except Exception:  # noqa: BLE001
+            return 0.0
+        if not isinstance(rows, list) or not rows:
+            return 0.0
+        running_qty = 0.0
+        running_avg = 0.0
+        ordered = sorted(
+            (r for r in rows if isinstance(r, dict)),
+            key=lambda item: int(to_float(item.get("time"), 0.0)),
+        )
+        for tr in ordered:
+            t_qty = to_float(tr.get("qty"), 0.0)
+            t_px = to_float(tr.get("price"), 0.0)
+            if t_qty <= 1e-12 or t_px <= 0.0:
+                continue
+            is_buyer = bool(tr.get("isBuyer", True))
+            if is_buyer:
+                tot_q = running_qty + t_qty
+                running_avg = ((running_qty * running_avg) + (t_qty * t_px)) / tot_q if running_qty > 1e-12 else t_px
+                running_qty = tot_q
+            else:
+                running_qty = max(0.0, running_qty - t_qty)
+                if running_qty <= 1e-12:
+                    running_avg = 0.0
+        if running_avg > 0.0:
+            cmap = self._load_cost_basis_map()
+            cmap[symbol] = {
+                "avg_price": round(running_avg, 8),
+                "quantity": round(held_qty, 8),
+                "updated_at": ensure_utc(self._clock()).isoformat(),
+            }
+            self._save_cost_basis_map(cmap)
+            return round(running_avg, 8)
+        return 0.0
+
+    def get_symbol_filters(self, symbol: str) -> dict[str, Any]:
+        """缓存获取 /api/v3/exchangeInfo 中的 LOT_SIZE 与 PRICE_FILTER 步进约束（缺失时优雅降级）。"""
+        venue_sym = to_venue_symbol(symbol, self.venue_id)
+        if venue_sym in self._symbol_filters:
+            return self._symbol_filters[venue_sym]
+        try:
+            info = self._public_request("/api/v3/exchangeInfo", [("symbol", venue_sym)])
+            if isinstance(info, dict) and isinstance(info.get("symbols"), list):
+                for item in info["symbols"]:
+                    if not isinstance(item, dict):
+                        continue
+                    s_name = str(item.get("symbol") or "").strip().upper()
+                    if not s_name:
+                        continue
+                    step_sz: str | None = None
+                    min_qty: float = 0.0
+                    tick_sz: str | None = None
+                    for flt in item.get("filters") or []:
+                        if not isinstance(flt, dict):
+                            continue
+                        ftype = str(flt.get("filterType") or "").upper()
+                        if ftype == "LOT_SIZE":
+                            step_sz = str(flt.get("stepSize") or "") or None
+                            min_qty = to_float(flt.get("minQty"), 0.0)
+                        elif ftype == "PRICE_FILTER":
+                            tick_sz = str(flt.get("tickSize") or "") or None
+                    self._symbol_filters[s_name] = {
+                        "step_size": step_sz,
+                        "min_qty": min_qty,
+                        "tick_size": tick_sz,
+                    }
+        except Exception:  # noqa: BLE001
+            pass
+        return self._symbol_filters.setdefault(venue_sym, {})
+
     def account_snapshot(self, account_id: str | None = None) -> tuple[str, float, dict[str, Position]]:
         acct = str(account_id or "binance-spot").strip() or "binance-spot"
         payload = self._signed_request("GET", "/api/v3/account")
@@ -322,6 +393,8 @@ class BinanceSpotClient:
         if not isinstance(balances, list):
             raise BrokerError("other", "Binance 账户缺少 balances 列表")
 
+        cmap = self._load_cost_basis_map()
+        cmap_dirty = False
         cash = 0.0
         positions: dict[str, Position] = {}
         for row in balances:
@@ -336,12 +409,47 @@ class BinanceSpotClient:
             if asset == "USDT":
                 cash = round(free, 6)
                 continue
-            if asset in _CASH_ASSETS or total <= 1e-8:
+            if asset in _CASH_ASSETS:
                 continue
             sym = f"{asset}USDT"
+            if total <= 1e-8:
+                if sym in cmap:
+                    cmap.pop(sym, None)
+                    cmap_dirty = True
+                continue
+
+            rec = cmap.get(sym) or {}
+            cb_avg = to_float(rec.get("avg_price"), 0.0)
+            cb_qty = to_float(rec.get("quantity"), 0.0)
+
+            # 若本地尚无成本或持仓数量变动，优先尝试从 /api/v3/myTrades 对账真实成交成本
+            if cb_avg <= 0.0 or abs(total - cb_qty) > 1e-6:
+                reconciled = self._reconcile_cost_from_my_trades(sym, total)
+                if reconciled > 0.0:
+                    cb_avg = reconciled
+                    cmap = self._load_cost_basis_map()
+                elif cb_avg <= 0.0:
+                    # 若 myTrades 不可用，检查本实例近期已挂买单价格结转
+                    for meta in self._order_meta.values():
+                        if meta.get("symbol") == sym and meta.get("side") == "BUY" and float(meta.get("price") or 0.0) > 0.0:
+                            cb_avg = float(meta["price"])
+                            meta["recorded_qty"] = float(meta.get("qty") or total)
+                            cmap[sym] = {
+                                "avg_price": round(cb_avg, 8),
+                                "quantity": round(total, 8),
+                                "updated_at": ensure_utc(self._clock()).isoformat(),
+                            }
+                            cmap_dirty = True
+                            break
+
             px = self._last_prices.get(sym, 0.0)
-            mkt_val = round(total * px, 4) if px > 0 else 0.0
-            positions[sym] = Position(symbol=sym, quantity=total, avg_price=px, market_value=mkt_val)
+            avg_px = cb_avg if cb_avg > 0.0 else px
+            val_px = px if px > 0.0 else avg_px
+            mkt_val = round(total * val_px, 4) if val_px > 0.0 else 0.0
+            positions[sym] = Position(symbol=sym, quantity=total, avg_price=avg_px, market_value=mkt_val)
+
+        if cmap_dirty:
+            self._save_cost_basis_map(cmap)
         return acct, cash, positions
 
     def open_orders(
@@ -400,28 +508,62 @@ class BinanceSpotClient:
         raise BrokerError("rejected", f"Binance Spot 订单 {raw} 缺少对应交易对 symbol")
 
     def place_limit(self, *args: Any, **kwargs: Any) -> str:
-        _acct_id, symbol, side, qty, limit_price = unpack_place_limit_args(*args, **kwargs)
+        kw = dict(kwargs)
+        explicit_cid = kw.pop("client_order_id", None) or kw.pop("newClientOrderId", None)
+        _acct_id, symbol, side, qty, limit_price = unpack_place_limit_args(*args, **kw)
         venue_sym = to_venue_symbol(symbol, self.venue_id)
         internal_sym = from_venue_symbol(venue_sym, self.venue_id)
         norm_side = str(side or "").strip().upper()
         if norm_side not in {"BUY", "SELL"}:
             raise BrokerError("rejected", f"Binance 不支持的委托方向：{side}")
-        if qty <= 0 or limit_price <= 0:
-            raise BrokerError("rejected", "Binance 下单数量与限价必须大于 0")
+        if not (math.isfinite(float(qty)) and math.isfinite(float(limit_price))) or qty <= 0 or limit_price <= 0:
+            raise BrokerError("rejected", "Binance 下单数量与限价必须为有限正数 (> 0)")
 
+        flt = self.get_symbol_filters(venue_sym)
+        qty_dec = 8 if float(qty) < 0.001 else 6
+        px_dec = 8 if float(limit_price) < 0.01 else 6
+        qty_val, qty_str = quantize_floor_step(qty, flt.get("step_size"), fallback_decimals=qty_dec)
+        px_val, px_str = quantize_floor_step(limit_price, flt.get("tick_size"), fallback_decimals=px_dec)
+        if qty_val <= 0.0 or px_val <= 0.0:
+            raise BrokerError("rejected", "Binance 下单数量或限价经精度规整后为 0")
+        min_qty = to_float(flt.get("min_qty"), 0.0)
+        if min_qty > 0.0 and qty_val + 1e-12 < min_qty:
+            raise BrokerError(
+                "rejected",
+                f"Binance {venue_sym} 规整后下单数量 {qty_str} 低于最小步进门槛 minQty={min_qty}",
+            )
+
+        cid = str(explicit_cid or generate_client_order_id("PQBS"))
         params = [
             ("symbol", venue_sym),
             ("side", norm_side),
             ("type", "LIMIT"),
             ("timeInForce", "GTC"),
-            ("quantity", _fmt_decimal(qty, 6)),
-            ("price", _fmt_decimal(limit_price, 6)),
+            ("quantity", qty_str),
+            ("price", px_str),
+            ("newClientOrderId", cid),
         ]
         resp = self._signed_request("POST", "/api/v3/order", params)
         if not isinstance(resp, dict) or resp.get("orderId") is None:
             raise BrokerError("other", "Binance 下单返回缺少 orderId")
         oid = str(resp["orderId"])
         self._order_symbols[oid] = internal_sym
+
+        exec_qty = to_float(resp.get("executedQty"), 0.0)
+        status_u = str(resp.get("status") or "").strip().upper()
+        if exec_qty <= 0.0 and status_u == "FILLED":
+            exec_qty = qty_val
+        if exec_qty > 0.0:
+            quote_qty = to_float(resp.get("cummulativeQuoteQty"), 0.0)
+            fill_px = (quote_qty / exec_qty) if quote_qty > 0.0 else (to_float(resp.get("price"), px_val) or px_val)
+            self._record_spot_fill(internal_sym, norm_side, exec_qty, fill_px)
+        self._order_meta[oid] = {
+            "symbol": internal_sym,
+            "side": norm_side,
+            "qty": qty_val,
+            "price": px_val,
+            "recorded_qty": exec_qty,
+        }
         return oid
 
     def cancel(self, *args: Any, **kwargs: Any) -> None:
@@ -447,6 +589,13 @@ class BinanceSpotClient:
         if status == "CANCELED":
             status = "CANCELED"
         filled = to_float(resp.get("executedQty"))
+        meta = self._order_meta.get(raw_oid)
+        if meta and filled > float(meta.get("recorded_qty") or 0.0) + 1e-12:
+            delta = filled - float(meta.get("recorded_qty") or 0.0)
+            quote_qty = to_float(resp.get("cummulativeQuoteQty"), 0.0)
+            fill_px = (quote_qty / filled) if (quote_qty > 0.0 and filled > 0.0) else float(meta.get("price") or 0.0)
+            self._record_spot_fill(str(meta["symbol"]), str(meta["side"]), delta, fill_px)
+            meta["recorded_qty"] = filled
         return status, filled
 
     def test_connection(self) -> dict[str, Any]:

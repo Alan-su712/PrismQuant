@@ -8,21 +8,58 @@ from __future__ import annotations
 
 import html
 import json
+import os
 import re
+import threading
+import time
 import urllib.request
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from quant_system.io_utils import atomic_write_json
-from quant_system.paths import CACHE_DIR
+from quant_system.io_utils import atomic_write_json, safe_read_json
+from quant_system.paths import CACHE_DIR, ROOT
 
 SEC_TICKERS_URL = "https://www.sec.gov/files/company_tickers.json"
 SEC_SUBMISSIONS_URL = "https://data.sec.gov/submissions/CIK{cik}.json"
 SEC_ARCHIVES_URL = "https://www.sec.gov/Archives/edgar/data/{cik_int}/{acc_nodash}/{doc}"
-USER_AGENT = "AIQuantResearch/2.0 (local-research@aiquant.local)"
+DEFAULT_SEC_USER_AGENT = "PrismQuantResearch/1.0 (https://github.com/prismquant; set SEC_USER_AGENT=Name email@domain.com)"
 SEC_TICKERS_CACHE = CACHE_DIR / "sec_company_tickers.json"
 MATERIAL_ITEMS = ("2.02", "7.01", "8.01", "1.01", "5.02", "2.06", "4.02")
 _MATERIAL_SET = frozenset(MATERIAL_ITEMS)
+
+_SEC_RATE_LOCK = threading.Lock()
+_SEC_LAST_REQ_TS: float = 0.0
+_SEC_MIN_INTERVAL_S: float = 0.12  # SEC Fair Access Policy: <= 10 requests/second
+
+
+def resolve_sec_user_agent() -> str:
+    """解析符合 SEC EDGAR Fair Access Policy 的 User-Agent（优先环境变量 SEC_USER_AGENT 与 .sec-user-agent）。"""
+    env_ua = os.environ.get("SEC_USER_AGENT", "").strip()
+    if env_ua:
+        return env_ua
+    ua_file = ROOT / ".sec-user-agent"
+    try:
+        if ua_file.is_file():
+            file_ua = ua_file.read_text(encoding="utf-8").strip()
+            if file_ua:
+                return file_ua
+    except OSError:
+        pass
+    return DEFAULT_SEC_USER_AGENT
+
+
+def throttle_sec_request() -> None:
+    """强制进程内 SEC EDGAR 请求间隔 >= 120ms（<= 8.3 req/s），遵守 SEC <= 10 req/s 公平访问限制。"""
+    global _SEC_LAST_REQ_TS
+    with _SEC_RATE_LOCK:
+        now = time.monotonic()
+        wait = _SEC_MIN_INTERVAL_S - (now - _SEC_LAST_REQ_TS)
+        if wait > 0:
+            time.sleep(wait)
+        _SEC_LAST_REQ_TS = time.monotonic()
+
+
+USER_AGENT = resolve_sec_user_agent()
 
 
 def is_material_8k_items(items: list[str] | tuple[str, ...]) -> bool:
@@ -60,16 +97,13 @@ def strip_html_text(raw_html: str, max_chars: int = 2500) -> str:
 def resolve_ticker_cik(symbol: str, cache_path: Path = SEC_TICKERS_CACHE) -> str | None:
     """通过 SEC 官方 company_tickers.json（带本地缓存）解析美股代码到 10 位 CIK。"""
     sym = symbol.strip().upper().replace(".", "-")
-    mapping: dict[str, str] = {}
-    if cache_path.exists():
-        try:
-            mapping = json.loads(cache_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            mapping = {}
+    raw_cached = safe_read_json(cache_path, default={})
+    mapping: dict[str, str] = raw_cached if isinstance(raw_cached, dict) else {}
     if not mapping:
         from quant_system.venues.base import open_url_live
 
-        req = urllib.request.Request(SEC_TICKERS_URL, headers={"User-Agent": USER_AGENT})
+        throttle_sec_request()
+        req = urllib.request.Request(SEC_TICKERS_URL, headers={"User-Agent": resolve_sec_user_agent()})
         with open_url_live(req, timeout=15) as resp:
             raw = json.loads(resp.read().decode("utf-8"))
         for entry in raw.values():
@@ -94,8 +128,9 @@ def fetch_recent_8k(
         return []
     from quant_system.venues.base import open_url_live
 
+    throttle_sec_request()
     url = SEC_SUBMISSIONS_URL.format(cik=cik)
-    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    req = urllib.request.Request(url, headers={"User-Agent": resolve_sec_user_agent()})
     with open_url_live(req, timeout=15) as resp:
         data = json.loads(resp.read().decode("utf-8"))
 
@@ -127,7 +162,8 @@ def fetch_recent_8k(
         doc_url = SEC_ARCHIVES_URL.format(cik_int=cik_int, acc_nodash=acc_nodash, doc=doc)
         excerpt = ""
         try:
-            dreq = urllib.request.Request(doc_url, headers={"User-Agent": USER_AGENT})
+            throttle_sec_request()
+            dreq = urllib.request.Request(doc_url, headers={"User-Agent": resolve_sec_user_agent()})
             with open_url_live(dreq, timeout=15) as dresp:
                 raw_doc = dresp.read(120_000).decode("utf-8", errors="replace")
             excerpt = strip_html_text(raw_doc, max_chars=max_chars)
@@ -222,13 +258,15 @@ def scan_8k_events(symbols: list[str], use_deepseek: bool = False) -> list[dict]
                 "规则：重大财报造假/重述/退市/重大亏损预警给 red；业绩不及预期或指引下调/高管突发离职给 yellow；其余正常公告给 green。\n\n"
                 f"原文片段：\n{f.excerpt[:1800]}"
             )
-            resp = ds_client.chat(
-                [{"role": "user", "content": prompt}],
-                max_tokens=160,
-                temperature=0.0,
-            )
-            if resp.ok and resp.content:
-                assessment = parse_deepseek_8k_json(resp.content)
+            try:
+                parsed = ds_client.complete_json(
+                    "Reply with valid JSON object only.",
+                    prompt,
+                    max_tokens=160,
+                )
+                assessment = parse_deepseek_8k_json(json.dumps(parsed, ensure_ascii=False))
+            except Exception:  # noqa: BLE001
+                assessment = None
         results.append({
             "symbol": f.symbol,
             "is_material": material,

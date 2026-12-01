@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import logging
 import time
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Sequence
 
+from quant_system.crypto_derivs.futures_risk_guard import CryptoLiveGate
 from quant_system.paths import (
     KILL_SWITCH_PATH,
     PAPER_LOCK_PATH,
@@ -23,17 +26,299 @@ from quant_system.prism_core.alpha_x.feature_bus import fetch_symbol_features
 from quant_system.prism_core.alpha_x.regime_router import route_regime_signal
 from quant_system.prism_core.exchanges.base import OmniExchangeAdapter
 from quant_system.prism_core.exchanges.registry import get_omni_adapter
+from quant_system.prism_core.pulse_kernel import (
+    MicrostructureReflexShield,
+    OrderBookTopSnapshot,
+    PrismPulseOrchestrator,
+)
 from quant_system.prism_core.realtime.ws_stream import get_realtime_feed, is_tick_fresh
 from quant_system.runtime_config import MICRO_CHALLENGE_UNIVERSE, load_runtime_config
+from quant_system.secrets_store import get_vault_for_secrets_path
+from quant_system.security.api_scope_auditor import OrderVelocityBreaker
+from quant_system.security.audit_chain import TamperEvidentAuditChain
+
+_PULSE_SHIELDS: dict[str, MicrostructureReflexShield] = {}
+_PULSE_ORCHESTRATOR = PrismPulseOrchestrator()
+_ORDER_VELOCITY_BREAKER = OrderVelocityBreaker(audit_chain=TamperEvidentAuditChain())
+logger = logging.getLogger(__name__)
+
+
+def crypto_paper_lock_path(venue_id: str, *, base_lock_path: Path | None = None) -> Path:
+    """统一 runner.run(paper) 与 run_crypto_paper_daemon 的加密模拟盘单实例锁路径。"""
+    vid = str(venue_id or "binance").strip().lower()
+    anchor = Path(base_lock_path or PAPER_LOCK_PATH)
+    return anchor.parent / f"paper_{vid}.lock"
+
+
+def sync_live_fsm_events(
+    ex: OmniExchangeAdapter,
+    step_events: Sequence[dict[str, Any]],
+    *,
+    live_armed: bool,
+    vault: Any = None,
+    live_executions: list[dict[str, Any]] | None = None,
+    live_errors: list[str] | None = None,
+) -> bool:
+    """将 FSM 盯市产生的平仓(CLOSED)与分批止盈(PARTIAL_TP)事件同步下发至实盘交易所。"""
+    if not live_armed:
+        return False
+    exec_out = live_executions if live_executions is not None else []
+    err_out = live_errors if live_errors is not None else []
+    for ev in step_events:
+        if not isinstance(ev, dict):
+            continue
+        ev_type = str(ev.get("event") or "").upper()
+        ev_status = str(ev.get("status") or "").upper()
+        sym = str(ev.get("symbol") or "").strip().upper()
+        if not sym:
+            continue
+        if vault is not None:
+            cur_vst = vault.status()
+            if cur_vst.get("enrolled") and cur_vst.get("sealed"):
+                err_out.append("安全金库已封存，停止实盘平仓/减仓同步")
+                return False
+        if ev_type == "CLOSED" or ev_status == "CLOSED":
+            try:
+                flat_ack = ex.flatten_position(sym)
+                exec_out.append({"action": "FLATTEN", "symbol": sym, "ack": flat_ack})
+            except Exception as l_err:  # noqa: BLE001
+                err_out.append(f"flatten {sym}: {type(l_err).__name__}: {l_err}")
+        elif ev_type.startswith("PARTIAL_TP"):
+            trim_qty = float(ev.get("closed_quantity") or ev.get("quantity") or 0.0)
+            if trim_qty <= 0.0:
+                continue
+            pos_side = str(ev.get("side") or "LONG").strip().upper()
+            close_side = "SELL" if pos_side in {"LONG", "BUY"} else "BUY"
+            if hasattr(ex, "reduce_position"):
+                try:
+                    red_ack = ex.reduce_position(sym, close_side, trim_qty)
+                    exec_out.append(
+                        {"action": "PARTIAL_TP", "symbol": sym, "side": close_side, "quantity": trim_qty, "ack": red_ack}
+                    )
+                except Exception as r_err:  # noqa: BLE001
+                    err_out.append(f"partial_tp {sym}: {type(r_err).__name__}: {r_err}")
+            else:
+                err_out.append(f"partial_tp {sym}: adapter missing reduce_position")
+    return True
+
+
+def step_ws_fast_positions(
+    venue_id: str,
+    ws_feed: Any,
+    *,
+    allow_live_execution: bool = False,
+    capital_usd: float | None = None,
+    risk_profile: str | None = None,
+    runtime_config_path: Path | None = None,
+    secrets_path: Path | None = None,
+    kill_switch_path: Path | None = None,
+    adapter: OmniExchangeAdapter | None = None,
+    state_path: Path | None = None,
+    attribution_path: Path | None = None,
+    max_tick_age_ms: int = 15_000,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """执行 1s WebSocket 快通道盯市演进，并在实盘激活态下自动同步 CLOSED 全平与 PARTIAL_TP 减仓。"""
+    cur_rt = load_runtime_config(runtime_config_path)
+    vid = str(venue_id or "binance").strip().lower()
+    eff_kill_path = Path(kill_switch_path or KILL_SWITCH_PATH)
+    kill_active = eff_kill_path.exists()
+    vault = get_vault_for_secrets_path(secrets_path)
+    vault_st = vault.status()
+    vault_sealed = bool(vault_st.get("enrolled") and vault_st.get("sealed"))
+
+    ex: OmniExchangeAdapter | None = adapter
+    fast_live_armed = False
+    if (
+        bool(allow_live_execution)
+        and (not kill_active)
+        and (not vault_sealed)
+        and str(cur_rt.execution_mode).lower() == "live"
+        and bool(cur_rt.live_auto_trade_enabled)
+        and (not bool(cur_rt.dry_run_orders))
+    ):
+        ex = ex or get_omni_adapter(vid, secrets_path=secrets_path, timeout=float(cur_rt.api_timeout_seconds))
+        if ex.has_credentials():
+            gate = CryptoLiveGate.check(
+                kill_switch_path=eff_kill_path,
+                requested_capital_usd=min(
+                    float(capital_usd if capital_usd is not None else cur_rt.futures_live_capital_cap_usd),
+                    float(cur_rt.futures_live_capital_cap_usd),
+                )
+                if float(cur_rt.futures_live_capital_cap_usd) > 0
+                else 1.0,
+                live_capital_cap_usd=float(cur_rt.futures_live_capital_cap_usd),
+                requested_leverage=int(cur_rt.futures_leverage),
+                allow_high_leverage_sandbox=bool(cur_rt.futures_allow_high_leverage_sandbox),
+                margin_mode=str(getattr(cur_rt, "futures_margin_mode", "ISOLATED")),
+                min_paper_trades=0,
+            )
+            fast_live_armed = bool(gate["passed"])
+
+    eff_cap = float(
+        capital_usd
+        if capital_usd is not None
+        else (cur_rt.futures_live_capital_cap_usd if fast_live_armed else cur_rt.crypto_paper_capital_usd)
+    )
+    eff_prof = str(risk_profile or cur_rt.crypto_risk_profile or "standard")
+    eff_state_path = state_path or crypto_alpha_state_path(vid, mode="live" if fast_live_armed else "paper")
+    fsm_fast = ConvexityExecutionFSM(
+        vid,
+        state_path=eff_state_path,
+        attribution_path=attribution_path or crypto_attribution_path(vid),
+        initial_capital_usd=eff_cap,
+        capital_cap_usd=float(cur_rt.futures_live_capital_cap_usd) if fast_live_armed else None,
+        risk_profile=eff_prof,
+        breakeven_r=cur_rt.crypto_breakeven_r,
+        trailing_atr_mult=cur_rt.crypto_trailing_atr_mult,
+        maker_only_entry=cur_rt.crypto_maker_only_entry,
+        max_dd_stop_pct=cur_rt.crypto_live_max_dd_stop_pct,
+    )
+    open_pos = fsm_fast.state.get("positions") or {}
+    if not open_pos or ws_feed is None:
+        return {"events": [], "live_executions": [], "live_errors": [], "live_armed": fast_live_armed}
+    snaps = ws_feed.all_snapshots()
+    live_marks = {
+        s: float(snaps[s]["mark_price"])
+        for s in open_pos
+        if s in snaps and is_tick_fresh(snaps[s], max_age_ms=max_tick_age_ms)
+    }
+    if not live_marks:
+        return {"events": [], "live_executions": [], "live_errors": [], "live_armed": fast_live_armed}
+    cached_atrs = fsm_fast.state.get("last_atr_pcts") or {}
+    evs = fsm_fast.update_positions(live_marks, cached_atrs, now=now)
+    live_execs: list[dict[str, Any]] = []
+    live_errs: list[str] = []
+    if evs and fast_live_armed and ex is not None:
+        sync_live_fsm_events(
+            ex,
+            evs,
+            live_armed=True,
+            vault=vault,
+            live_executions=live_execs,
+            live_errors=live_errs,
+        )
+    return {"events": evs, "live_executions": live_execs, "live_errors": live_errs, "live_armed": fast_live_armed}
+
+
+def _rollback_opened_position(
+    fsm: ConvexityExecutionFSM,
+    symbol: str,
+    pos: dict[str, Any],
+    rt_cfg: Any,
+) -> None:
+    """实盘委托被风控拦截或拒单时回滚本地虚拟仓位，保持账本一致。"""
+    fsm.state.get("positions", {}).pop(symbol, None)
+    fee_rate_in = MAKER_FEE_RATE if rt_cfg.crypto_maker_only_entry else TAKER_FEE_RATE
+    refund_fee = float(pos.get("notional_usd") or 0.0) * fee_rate_in
+    fsm.state["wallet_balance_usd"] = round(float(fsm.state.get("wallet_balance_usd") or 0.0) + refund_fee, 4)
+    fsm.state["fees_paid_usd"] = round(max(0.0, float(fsm.state.get("fees_paid_usd") or 0.0) - refund_fee), 4)
+    fsm.save()
+
+
+def _get_pulse_shield(venue_id: str) -> MicrostructureReflexShield:
+    """获取按交易所隔离的常驻微结构反射护盾单例。"""
+    vid = str(venue_id or "binance").strip().lower()
+    if vid not in _PULSE_SHIELDS:
+        _PULSE_SHIELDS[vid] = MicrostructureReflexShield()
+    return _PULSE_SHIELDS[vid]
+
+
+def compute_adaptive_isolated_leverage(
+    *,
+    base_recommended: int,
+    atr_15m_pct: float,
+    conviction: float,
+    risk_profile: str = "standard",
+    allow_high_leverage_sandbox: bool = False,
+    is_tradfi_perp: bool = False,
+) -> int:
+    """全自动波动率与置信度自适应逐仓杠杆引擎（硬顶 <= 20x，并由 FSM 2.2x 止损距再兜底）。"""
+    prof = str(risk_profile or "standard").strip().lower()
+    is_agg = prof in {"micro_challenge", "aggressive"}
+    cap = (15 if allow_high_leverage_sandbox else 10) if is_agg else (10 if allow_high_leverage_sandbox else 5)
+    cap = min(20, max(2, cap))
+
+    raw = float(max(1, int(base_recommended or 3)))
+    atr = max(0.05, float(atr_15m_pct or 0.6))
+    conv = float(conviction or 60.0)
+
+    # 1) 实时 ATR 波动率倒数保护：高波降杠杆防插针，低波高确信度温和提效
+    if atr >= 1.8:
+        vol_mult = 0.60
+    elif atr >= 1.1:
+        vol_mult = 0.80
+    elif atr <= 0.35 and conv >= 74.0:
+        vol_mult = 1.35
+    else:
+        vol_mult = 1.0
+
+    # 2) 信号确信度加权
+    if conv >= 82.0:
+        conv_mult = 1.25
+    elif conv >= 72.0:
+        conv_mult = 1.05
+    elif conv < 62.0:
+        conv_mult = 0.75
+    else:
+        conv_mult = 0.92
+
+    eff = int(round(raw * vol_mult * conv_mult))
+    # 传统映射美股/ETF 在高波区间限制上限，防范跳空缺口风险
+    if is_tradfi_perp and atr >= 0.8:
+        cap = min(cap, 5)
+    return max(2, min(cap, eff))
+
+
+def _resolve_alpha_x_target_universe(
+    rt_cfg: Any,
+    *,
+    prof: str,
+    meta_cache: dict[str, Any],
+    supports_tradfi_perps: bool,
+    symbols: Sequence[str] | None = None,
+    trade_scope: str | None = None,
+) -> tuple[list[str], str, set[str]]:
+    """按 crypto_trade_scope 明确解析 Alpha-X 执行池（仅加密主流 / 仅传统映射 / 联合多空）。"""
+    tradfi_pool_cfg = [str(s).strip().upper() for s in getattr(rt_cfg, "tradfi_perp_universe", ()) if str(s).strip()]
+    tradfi_set: set[str] = set(tradfi_pool_cfg)
+    for sym_k, meta_v in (meta_cache or {}).items():
+        if isinstance(meta_v, dict) and str(meta_v.get("underlying_type") or "").upper() in {"EQUITY", "TRADFI", "COMMODITY", "INDEX"}:
+            tradfi_set.add(str(sym_k).upper())
+
+    req_scope = str(trade_scope or getattr(rt_cfg, "crypto_trade_scope", "crypto_major") or "crypto_major").strip().lower()
+    if req_scope not in {"crypto_major", "tradfi_perps", "both"}:
+        req_scope = "crypto_major"
+    if not supports_tradfi_perps and req_scope in {"tradfi_perps", "both"}:
+        req_scope = "crypto_major"
+
+    if symbols:
+        return [str(s).upper() for s in symbols], req_scope, tradfi_set
+
+    crypto_base = list(MICRO_CHALLENGE_UNIVERSE) if prof == "micro_challenge" else list(rt_cfg.crypto_universe)[:8]
+    tradfi_base = [s for s in tradfi_pool_cfg if (not meta_cache or s in meta_cache)]
+    if not tradfi_base and meta_cache:
+        tradfi_base = sorted(s for s in tradfi_set if s in meta_cache)[:10]
+
+    if req_scope == "tradfi_perps":
+        chosen = tradfi_base[:10] if tradfi_base else crypto_base[:8]
+    elif req_scope == "both":
+        chosen = list(dict.fromkeys([*crypto_base[:6], *tradfi_base[:6]]))
+    else:
+        chosen = crypto_base[:8]
+    return chosen, req_scope, tradfi_set
 
 
 def run_alpha_x_cycle(
     *,
     venue_id: str | None = None,
     symbols: Sequence[str] | None = None,
+    trade_scope: str | None = None,
     capital_usd: float | None = None,
     risk_profile: str | None = None,
     leverage_override: int | None = None,
+    leverage_mode: str | None = None,
+    allow_live_execution: bool = False,
     runtime_config_path: Path | None = None,
     secrets_path: Path | None = None,
     kill_switch_path: Path | None = None,
@@ -51,22 +336,74 @@ def run_alpha_x_cycle(
     cap = float(capital_usd if capital_usd is not None else rt_cfg.crypto_paper_capital_usd)
     ex = adapter or get_omni_adapter(vid, secrets_path=secrets_path, timeout=float(rt_cfg.api_timeout_seconds))
     ref_now = now or datetime.now(timezone.utc)
-    kill_active = Path(kill_switch_path or KILL_SWITCH_PATH).exists()
+    eff_kill_path = Path(kill_switch_path or KILL_SWITCH_PATH)
+    kill_active = eff_kill_path.exists()
+    vault = get_vault_for_secrets_path(secrets_path)
+    vault_st = vault.status()
+    vault_sealed_blocked = bool(vault_st.get("enrolled") and vault_st.get("sealed"))
+
+    live_executions: list[dict[str, Any]] = []
+    live_errors: list[str] = []
+    if vault_sealed_blocked and str(rt_cfg.execution_mode).lower() == "live" and bool(rt_cfg.live_auto_trade_enabled):
+        live_errors.append("安全金库处于加密封存态，已阻断实盘自动下单")
+
     live_armed = (
-        (not kill_active)
+        bool(allow_live_execution)
+        and (not kill_active)
+        and (not vault_sealed_blocked)
         and str(rt_cfg.execution_mode).lower() == "live"
         and bool(rt_cfg.live_auto_trade_enabled)
         and (not bool(rt_cfg.dry_run_orders))
         and ex.has_credentials()
     )
-    if live_armed:
-        cap = min(cap, float(rt_cfg.futures_live_capital_cap_usd))
 
+    effective_live_cap: float | None = None
+    if live_armed:
+        live_cap_limit = float(rt_cfg.futures_live_capital_cap_usd)
+        req_lev_check = int(leverage_override if leverage_override is not None else rt_cfg.futures_leverage)
+        req_cap_check = min(cap, live_cap_limit) if live_cap_limit > 0.0 else max(1.0, cap)
+        gate_res = CryptoLiveGate.check(
+            kill_switch_path=eff_kill_path,
+            requested_capital_usd=req_cap_check,
+            live_capital_cap_usd=live_cap_limit,
+            requested_leverage=req_lev_check,
+            allow_high_leverage_sandbox=bool(rt_cfg.futures_allow_high_leverage_sandbox),
+            margin_mode=str(getattr(rt_cfg, "futures_margin_mode", "ISOLATED")),
+            min_paper_trades=0,
+        )
+        if not gate_res["passed"]:
+            live_armed = False
+            gate_msg = f"CryptoLiveGate 拦截实盘激活: {'; '.join(gate_res['reasons'])}"
+            logger.warning(gate_msg)
+            live_errors.append(gate_msg)
+
+    if live_armed:
+        try:
+            acct = ex.account_summary()
+            acct_status = str(acct.get("status") or "ready").lower() if isinstance(acct, dict) else "invalid"
+            if not isinstance(acct, dict) or acct_status not in {"ready", "ok"}:
+                detail = acct.get("message") if isinstance(acct, dict) else "invalid account_summary response"
+                raise RuntimeError(f"status={acct_status} ({detail})")
+            raw_eq = acct.get("margin_balance_usd")
+            if raw_eq is None or float(raw_eq or 0.0) <= 0.0:
+                raw_eq = acct.get("wallet_balance_usd", acct.get("equity_usd", 0.0))
+            real_equity = max(0.0, float(raw_eq or 0.0))
+            effective_live_cap = min(real_equity, float(rt_cfg.futures_live_capital_cap_usd))
+            cap = min(float(capital_usd), effective_live_cap) if capital_usd is not None else effective_live_cap
+        except Exception as acct_err:  # noqa: BLE001
+            live_armed = False
+            effective_live_cap = None
+            fail_msg = f"account_summary 实盘权益核查失败，已 Fail-Closed 停止实盘发单: {type(acct_err).__name__}: {acct_err}"
+            logger.warning(fail_msg)
+            live_errors.append(fail_msg)
+
+    eff_state_path = state_path or crypto_alpha_state_path(vid, mode="live" if live_armed else "paper")
     fsm = ConvexityExecutionFSM(
         vid,
-        state_path=state_path or crypto_alpha_state_path(vid),
+        state_path=eff_state_path,
         attribution_path=attribution_path or crypto_attribution_path(vid),
         initial_capital_usd=cap,
+        capital_cap_usd=effective_live_cap,
         risk_profile=prof,
         breakeven_r=rt_cfg.crypto_breakeven_r,
         trailing_atr_mult=rt_cfg.crypto_trailing_atr_mult,
@@ -74,21 +411,29 @@ def run_alpha_x_cycle(
         max_dd_stop_pct=rt_cfg.crypto_live_max_dd_stop_pct,
     )
 
-    if symbols:
-        target_syms = [str(s).upper() for s in symbols]
-    elif prof == "micro_challenge":
-        target_syms = list(MICRO_CHALLENGE_UNIVERSE)
-    else:
-        target_syms = list(rt_cfg.crypto_universe)[:8]
-
     # 批量一次拉取元数据与行情缓存减少 API 次数
     ex_info = ex.exchange_info()
     prem_cache = ex.premium_index()
     tik_cache = ex.ticker_24hr()
     meta_cache = ex_info.get("symbols") or {}
 
-    # 确保活跃持仓也在盯市列表中
-    for held in list((fsm.state.get("positions") or {}).keys()):
+    eff_lev_mode = str(leverage_mode or getattr(rt_cfg, "crypto_leverage_mode", "auto") or "auto").strip().lower()
+    if eff_lev_mode not in {"auto", "fixed"}:
+        eff_lev_mode = "auto"
+
+    target_syms, eff_scope, tradfi_set = _resolve_alpha_x_target_universe(
+        rt_cfg,
+        prof=prof,
+        meta_cache=meta_cache,
+        supports_tradfi_perps=bool(ex.profile.supports_tradfi_perps),
+        symbols=symbols,
+        trade_scope=trade_scope,
+    )
+
+    # 确保活跃持仓也在盯市列表中（同时补标资产类别，便于看板清晰展示持仓归属）
+    for held, hpos in list((fsm.state.get("positions") or {}).items()):
+        if isinstance(hpos, dict) and not hpos.get("asset_class"):
+            hpos["asset_class"] = "TRADFI_PERP" if str(held).upper() in tradfi_set else "CRYPTO_PERP"
         if held not in target_syms:
             target_syms.append(held)
 
@@ -97,6 +442,12 @@ def run_alpha_x_cycle(
     funding_rates_pct: dict[str, float] = {}
     signals_out: list[dict[str, Any]] = []
     candidates = []
+    shield = _get_pulse_shield(vid)
+    shield_active_symbols: list[str] = []
+    max_vpin_toxicity = 0.0
+    max_hawkes_intensity = 0.0
+    pulse_records: list[tuple[int, float, float, dict[str, Any]]] = []
+    per_symbol_pulse: dict[str, dict[str, Any]] = {}
 
     ws_ticks: dict[str, dict[str, Any]] = {}
     if rt_cfg.crypto_ws_fast_mode and adapter is None:
@@ -120,20 +471,230 @@ def run_alpha_x_cycle(
             )
             # 仅当秒级 WebSocket 盘口流在 <=15s 新鲜窗口内时覆盖慢 REST，防止断流僵尸价污染
             wt = ws_ticks.get(sym)
-            if isinstance(wt, dict) and is_tick_fresh(wt, max_age_ms=15_000):
-                from dataclasses import replace as _dc_replace
-
-                feat = _dc_replace(
+            fresh_wt = wt if (isinstance(wt, dict) and is_tick_fresh(wt, max_age_ms=15_000)) else None
+            if fresh_wt is not None:
+                feat = replace(
                     feat,
-                    mark_price=float(wt["mark_price"]),
-                    l2_spread_bps=float(wt["spread_bps"]) if float(wt.get("spread_bps") or 0) > 0 else feat.l2_spread_bps,
-                    taker_cvd_ratio=float(wt["cvd_ratio_15s"]) if int(wt.get("trades_15s") or 0) >= 3 else feat.taker_cvd_ratio,
+                    mark_price=float(fresh_wt["mark_price"]),
+                    l2_spread_bps=(
+                        float(fresh_wt["spread_bps"])
+                        if float(fresh_wt.get("spread_bps") or 0) > 0
+                        else feat.l2_spread_bps
+                    ),
+                    taker_cvd_ratio=(
+                        float(fresh_wt["cvd_ratio_15s"])
+                        if int(fresh_wt.get("trades_15s") or 0) >= 3
+                        else feat.taker_cvd_ratio
+                    ),
                 )
             marks[sym] = feat.mark_price
             atr_pcts[sym] = feat.atr_15m_pct
             funding_rates_pct[sym] = feat.funding_rate_pct
+
+            # 注入真实盘口与 15s 主动成交至 PrismPulse-Crypto 微结构反射护盾与预算编排器（盘口缺失时不伪造深度）
+            ts_ms = int(ref_now.timestamp() * 1000)
+            mark_px = max(1e-9, float(feat.mark_price))
+            try:
+                l2_book = ex.orderbook_imbalance(sym, depth=20)
+            except Exception:  # noqa: BLE001
+                l2_book = None
+            try:
+                oi_raw = ex.open_interest_change(sym, period="15m", limit=8)
+            except Exception:  # noqa: BLE001
+                oi_raw = {}
+
+            bid_usd = max(0.0, float(getattr(l2_book, "bid_notional_top10", 0.0) or 0.0)) if l2_book is not None else 0.0
+            ask_usd = max(0.0, float(getattr(l2_book, "ask_notional_top10", 0.0) or 0.0)) if l2_book is not None else 0.0
+            bid_px = max(0.0, float(getattr(l2_book, "best_bid", 0.0) or 0.0)) if l2_book is not None else 0.0
+            ask_px = max(0.0, float(getattr(l2_book, "best_ask", 0.0) or 0.0)) if l2_book is not None else 0.0
+            if fresh_wt is not None:
+                w_bid = float(fresh_wt.get("bid") or 0.0)
+                w_ask = float(fresh_wt.get("ask") or 0.0)
+                if w_bid > 0.0 and w_ask > 0.0 and w_ask >= w_bid:
+                    bid_px, ask_px = w_bid, w_ask
+
+            has_real_book = bid_px > 0.0 and ask_px > 0.0 and ask_px >= bid_px
+            if has_real_book:
+                bid_sz = round(bid_usd / bid_px, 6) if bid_usd > 0.0 else 0.0
+                ask_sz = round(ask_usd / ask_px, 6) if ask_usd > 0.0 else 0.0
+                diag = shield.on_book_snapshot(
+                    OrderBookTopSnapshot(
+                        symbol=sym,
+                        timestamp_ms=ts_ms,
+                        bid_px=bid_px,
+                        bid_sz=bid_sz,
+                        ask_px=ask_px,
+                        ask_sz=ask_sz,
+                        mark_px=mark_px,
+                    )
+                )
+            else:
+                diag = shield.evaluate(sym, timestamp_ms=ts_ms)
+
+            signed_trade_usd = 0.0
+            if fresh_wt is not None:
+                buy_usd = max(0.0, float(fresh_wt.get("buy_vol_15s") or 0.0))
+                sell_usd = max(0.0, float(fresh_wt.get("sell_vol_15s") or 0.0))
+                signed_trade_usd = buy_usd - sell_usd
+                if buy_usd > 0.0:
+                    diag = shield.on_trade(sym, ts_ms + 1, mark_px, buy_usd / mark_px, side="BUY")
+                if sell_usd > 0.0:
+                    diag = shield.on_trade(sym, ts_ms + 2, mark_px, sell_usd / mark_px, side="SELL")
+
+            plan = _PULSE_ORCHESTRATOR.allocate(
+                diag,
+                ker_15m=feat.ker_15m,
+                annualized_funding_pct=feat.annualized_funding_pct,
+                current_dd_pct=float(fsm.state.get("max_drawdown_pct") or 0.0),
+            )
+            if diag.shield_active:
+                shield_active_symbols.append(sym)
+            max_vpin_toxicity = max(max_vpin_toxicity, float(diag.vpin_toxicity))
+            max_hawkes_intensity = max(max_hawkes_intensity, float(diag.hawkes_intensity))
+
             sig = route_regime_signal(feat, risk_profile=prof)
-            signals_out.append({**sig.to_dict(), "ker_15m": feat.ker_15m, "squeeze_ratio": feat.squeeze_ratio, "l2_imbalance": feat.l2_imbalance, "min_notional_usd": feat.min_notional_usd})
+            try:
+                from quant_system.prism_core.chronos_kernel import (
+                    CrossVenueHawkesEngine,
+                    VenueQuoteSample,
+                )
+                from quant_system.prism_core.chronos_kernel.ablation_verifier import (
+                    _LIVE_CASCADE_POOL,
+                    _LIVE_HAWKES_POOL,
+                    _LIVE_OU_POOL,
+                    _LIVE_TENSOR_ROUTER,
+                )
+                from quant_system.prism_core.chronos_kernel.funding_stochastic_control import (
+                    JumpDiffusionOUFundingController,
+                )
+                from quant_system.prism_core.chronos_kernel.liquidation_cascade_field import (
+                    LiquidationCascadeField,
+                )
+
+                hawkes_snap = None
+                if has_real_book:
+                    hawkes_eng = _LIVE_HAWKES_POOL.setdefault(
+                        sym, CrossVenueHawkesEngine(sym, ("binance", "bybit", "okx"))
+                    )
+                    hawkes_eng.ingest_quote(
+                        VenueQuoteSample(
+                            venue=vid,
+                            timestamp_ms=float(ts_ms),
+                            bid=bid_px,
+                            ask=ask_px,
+                            bid_size_usd=bid_usd,
+                            ask_size_usd=ask_usd,
+                            signed_trade_usd=signed_trade_usd,
+                        )
+                    )
+                    if rt_cfg.crypto_ws_fast_mode and adapter is None:
+                        for peer_idx, peer_v in enumerate(("binance", "bybit", "okx")):
+                            if peer_v == vid:
+                                continue
+                            try:
+                                peer_feed = get_realtime_feed(peer_v, [sym], auto_start=False)
+                                peer_tk = peer_feed.all_snapshots().get(sym) if peer_feed is not None else None
+                                if isinstance(peer_tk, dict) and is_tick_fresh(peer_tk, max_age_ms=15_000):
+                                    p_bid = float(peer_tk.get("bid") or 0.0)
+                                    p_ask = float(peer_tk.get("ask") or 0.0)
+                                    if p_bid > 0.0 and p_ask >= p_bid:
+                                        p_signed = float(peer_tk.get("buy_vol_15s") or 0.0) - float(
+                                            peer_tk.get("sell_vol_15s") or 0.0
+                                        )
+                                        hawkes_eng.ingest_quote(
+                                            VenueQuoteSample(
+                                                venue=peer_v,
+                                                timestamp_ms=float(ts_ms) + (peer_idx + 1) * 2.0,
+                                                bid=p_bid,
+                                                ask=p_ask,
+                                                bid_size_usd=0.0,
+                                                ask_size_usd=0.0,
+                                                signed_trade_usd=p_signed,
+                                            )
+                                        )
+                            except Exception:  # noqa: BLE001
+                                pass
+                    hawkes_snap = hawkes_eng.evaluate(vid, maker_fee_bps=float(ex.profile.maker_fee_bps))
+
+                real_oi_usd = 0.0
+                if isinstance(oi_raw, dict):
+                    real_oi_usd = max(0.0, float(oi_raw.get("open_interest_usd") or 0.0))
+                    if real_oi_usd <= 0.0:
+                        oi_coins = max(0.0, float(oi_raw.get("open_interest") or 0.0))
+                        if oi_coins > 0.0 and mark_px > 0.0:
+                            real_oi_usd = oi_coins * mark_px
+
+                c_diag = None
+                if real_oi_usd > 0.0 and bid_usd > 0.0 and ask_usd > 0.0:
+                    c_field = _LIVE_CASCADE_POOL.setdefault(sym, LiquidationCascadeField(sym))
+                    c_field.step_bar_or_tick(
+                        mark_price=feat.mark_price,
+                        open_interest_usd=real_oi_usd,
+                        taker_cvd_ratio=feat.taker_cvd_ratio,
+                        funding_8h_pct=feat.funding_rate_pct,
+                        atr_pct=feat.atr_15m_pct,
+                    )
+                    c_diag = c_field.diagnose(
+                        mark_price=feat.mark_price,
+                        lob_bid_depth_usd=bid_usd,
+                        lob_ask_depth_usd=ask_usd,
+                        price_momentum_bps=feat.breakout_z_15m * 20.0,
+                    )
+
+                ou_ctrl = _LIVE_OU_POOL.setdefault(sym, JumpDiffusionOUFundingController(sym))
+                f_plan = ou_ctrl.solve_optimal_control(feat.funding_rate_pct)
+                t_dec = _LIVE_TENSOR_ROUTER.route(
+                    feat,
+                    hawkes_snap=hawkes_snap,
+                    cascade_diag=c_diag,
+                    funding_plan=f_plan,
+                    risk_profile=prof,
+                )
+                # 超临界雪崩反挡车保护：若强平势能场处于超临界踩踏态，拦截逆势飞刀单；若 v1 观望而 Chronos 高置信触发则接管
+                if (
+                    c_diag is not None
+                    and t_dec.supercritical_guard_blocked
+                    and (
+                        (c_diag.phase_regime == "SUPERCRITICAL_DOWN" and sig.action == "LONG")
+                        or (c_diag.phase_regime == "SUPERCRITICAL_UP" and sig.action == "SHORT")
+                    )
+                ):
+                    sig = t_dec.signal
+                elif sig.action == "HOLD" and t_dec.signal.action in {"LONG", "SHORT"} and t_dec.signal.conviction >= 74.0:
+                    sig = t_dec.signal
+            except Exception:  # noqa: BLE001
+                pass
+            if sig.action in {"LONG", "SHORT"} and plan.maker_offset_bps > 3.0:
+                if sig.action == "LONG":
+                    widened_px = round(sig.entry_price * (1.0 - plan.maker_offset_bps / 10_000.0), 6)
+                    if widened_px <= sig.stop_price < sig.entry_price:
+                        widened_px = round(sig.stop_price + (sig.entry_price - sig.stop_price) * 0.25, 6)
+                    if widened_px > sig.stop_price:
+                        sig = replace(sig, maker_limit_price=widened_px)
+                else:
+                    widened_px = round(sig.entry_price * (1.0 + plan.maker_offset_bps / 10_000.0), 6)
+                    if widened_px >= sig.stop_price > sig.entry_price:
+                        widened_px = round(sig.stop_price - (sig.stop_price - sig.entry_price) * 0.25, 6)
+                    if widened_px < sig.stop_price:
+                        sig = replace(sig, maker_limit_price=widened_px)
+
+            plan_dict = plan.to_dict()
+            per_symbol_pulse[sym] = {**diag.to_dict(), "plan": plan_dict}
+            pulse_records.append((
+                1 if sig.action in {"LONG", "SHORT"} else 0,
+                float(sig.conviction),
+                float(plan.directional_budget_pct + plan.funding_carry_budget_pct),
+                plan_dict,
+            ))
+            signals_out.append({
+                **sig.to_dict(),
+                "ker_15m": feat.ker_15m,
+                "squeeze_ratio": feat.squeeze_ratio,
+                "l2_imbalance": feat.l2_imbalance,
+                "min_notional_usd": feat.min_notional_usd,
+                "pulse_tactic": plan.execution_tactic,
+                "pulse_maker_offset_bps": plan.maker_offset_bps,
+            })
             if sig.action in {"LONG", "SHORT"}:
                 candidates.append((sig, feat.min_notional_usd))
         except Exception:  # noqa: BLE001
@@ -143,16 +704,15 @@ def run_alpha_x_cycle(
     step_events = fsm.update_positions(marks, atr_pcts, funding_rates_pct=funding_rates_pct, now=ref_now)
     fsm.state["last_atr_pcts"] = {k: round(v, 4) for k, v in atr_pcts.items()}
 
-    live_executions: list[dict[str, Any]] = []
-    live_errors: list[str] = []
     if live_armed:
-        for ev in step_events:
-            if ev.get("event") == "CLOSED" and ev.get("reason") != "ISOLATED_LIQUIDATION":
-                try:
-                    flat_ack = ex.flatten_position(str(ev["symbol"]))
-                    live_executions.append({"action": "FLATTEN", "symbol": ev["symbol"], "ack": flat_ack})
-                except Exception as l_err:  # noqa: BLE001
-                    live_errors.append(f"flatten {ev.get('symbol')}: {type(l_err).__name__}: {l_err}")
+        live_armed = sync_live_fsm_events(
+            ex,
+            step_events,
+            live_armed=live_armed,
+            vault=vault,
+            live_executions=live_executions,
+            live_errors=live_errors,
+        )
 
     # 按确信度排序尝试开新仓（KILL_SWITCH 激活时强制冻结新开仓）
     candidates.sort(key=lambda x: (-x[0].conviction, -x[0].expected_rr))
@@ -160,9 +720,26 @@ def run_alpha_x_cycle(
     if not kill_active:
         max_risk = 4.5 if prof == "micro_challenge" else rt_cfg.futures_max_risk_per_trade_pct
         for sig, min_not in candidates:
+            if kill_active:
+                break
+            is_tf_sym = str(sig.symbol).upper() in tradfi_set
+            if leverage_override is not None:
+                eff_req_lev = int(leverage_override)
+            elif eff_lev_mode == "auto":
+                eff_req_lev = compute_adaptive_isolated_leverage(
+                    base_recommended=int(sig.recommended_leverage),
+                    atr_15m_pct=float(atr_pcts.get(sig.symbol, 0.6)),
+                    conviction=float(sig.conviction),
+                    risk_profile=prof,
+                    allow_high_leverage_sandbox=rt_cfg.futures_allow_high_leverage_sandbox,
+                    is_tradfi_perp=is_tf_sym,
+                )
+            else:
+                eff_req_lev = int(rt_cfg.futures_leverage)
+
             res = fsm.try_open_from_signal(
                 sig,
-                leverage_override=leverage_override or rt_cfg.futures_leverage,
+                leverage_override=eff_req_lev,
                 max_risk_pct=max_risk,
                 min_notional_usd=min_not,
                 allow_high_leverage_sandbox=rt_cfg.futures_allow_high_leverage_sandbox,
@@ -171,7 +748,40 @@ def run_alpha_x_cycle(
             if not res.get("ok"):
                 continue
             pos = res["position"]
+            pos["asset_class"] = "TRADFI_PERP" if is_tf_sym else "CRYPTO_PERP"
+            pos["leverage_mode"] = "fixed" if (leverage_override is not None or eff_lev_mode == "fixed") else "auto"
             if live_armed:
+                cur_vst = vault.status()
+                if cur_vst.get("enrolled") and cur_vst.get("sealed"):
+                    _rollback_opened_position(fsm, sig.symbol, pos, rt_cfg)
+                    live_errors.append(f"open {sig.symbol}: 安全金库处于加密封存态，禁止实盘下单")
+                    live_armed = False
+                    continue
+
+                _ORDER_VELOCITY_BREAKER.kill_switch_path = eff_kill_path
+                _ORDER_VELOCITY_BREAKER.audit_chain = TamperEvidentAuditChain(
+                    eff_kill_path.parent / "security_audit_chain.jsonl"
+                )
+                ref_mid = float(marks.get(str(pos["symbol"])) or pos["entry_price"])
+                ok_vel, vel_reason = _ORDER_VELOCITY_BREAKER.check_and_record_order(
+                    str(pos["symbol"]),
+                    float(pos["entry_price"]),
+                    ref_mid,
+                    now=ref_now.timestamp(),
+                    venue=vid,
+                )
+                if not ok_vel:
+                    _rollback_opened_position(fsm, sig.symbol, pos, rt_cfg)
+                    live_errors.append(f"breaker {sig.symbol}: {vel_reason}")
+                    if vel_reason == "RUNAWAY_ORDER_LOOP" or eff_kill_path.exists():
+                        if not eff_kill_path.exists():
+                            eff_kill_path.parent.mkdir(parents=True, exist_ok=True)
+                            eff_kill_path.write_text(f"{ref_now.isoformat()} {vel_reason}\n", encoding="utf-8")
+                        vault.seal_and_zeroize(emergency=True, reason="order_velocity_breaker")
+                        kill_active = True
+                        live_armed = False
+                    continue
+
                 try:
                     ord_ack = ex.place_maker_protected_entry(
                         symbol=str(pos["symbol"]),
@@ -185,21 +795,89 @@ def run_alpha_x_cycle(
                     pos["live_order_synced"] = True
                     live_executions.append({"action": "OPEN_PROTECTED", "symbol": pos["symbol"], "ack": ord_ack})
                 except Exception as l_err:  # noqa: BLE001
-                    # 实盘拒单/网络失败时立即回滚本地虚拟仓位，保证账本与交易所一致
-                    fsm.state.get("positions", {}).pop(sig.symbol, None)
-                    fee_rate_in = MAKER_FEE_RATE if rt_cfg.crypto_maker_only_entry else TAKER_FEE_RATE
-                    refund_fee = float(pos.get("notional_usd") or 0.0) * fee_rate_in
-                    fsm.state["wallet_balance_usd"] = round(float(fsm.state.get("wallet_balance_usd") or 0.0) + refund_fee, 4)
-                    fsm.state["fees_paid_usd"] = round(max(0.0, float(fsm.state.get("fees_paid_usd") or 0.0) - refund_fee), 4)
-                    fsm.save()
+                    # 超时/异常安全对账：回滚本地状态前先核查交易所是否已实际成交裸仓，若有则立即紧急全平！
+                    sym_check = str(pos["symbol"]).strip().upper()
+                    orphan_opened = False
+                    try:
+                        chk_acct = ex.account_summary()
+                        if isinstance(chk_acct, dict):
+                            for rpos in chk_acct.get("positions") or []:
+                                if not isinstance(rpos, dict):
+                                    continue
+                                r_sym = str(rpos.get("symbol") or "").strip().upper()
+                                r_qty = abs(float(rpos.get("quantity") or rpos.get("size") or 0.0))
+                                if r_sym == sym_check and r_qty > 1e-9:
+                                    orphan_opened = True
+                                    break
+                    except Exception as chk_err:  # noqa: BLE001
+                        live_errors.append(f"reconcile {sym_check}: {type(chk_err).__name__}: {chk_err}")
+
+                    if orphan_opened:
+                        warn_txt = (
+                            f"open {sym_check} 报异常但检测到交易所已产生真实持仓，立即触发紧急全平保护: "
+                            f"{type(l_err).__name__}: {l_err}"
+                        )
+                        logger.warning(warn_txt)
+                        live_errors.append(warn_txt)
+                        try:
+                            emg_ack = ex.flatten_position(sym_check)
+                            live_executions.append({"action": "EMERGENCY_FLATTEN", "symbol": sym_check, "ack": emg_ack})
+                            step_events.append({
+                                "event": "EMERGENCY_FLATTEN_ON_TIMEOUT",
+                                "level": "WARNING",
+                                "symbol": sym_check,
+                                "reason": f"{type(l_err).__name__}: {l_err}",
+                            })
+                            _rollback_opened_position(fsm, sig.symbol, pos, rt_cfg)
+                        except Exception as emg_err:  # noqa: BLE001
+                            crit_txt = f"emergency_flatten {sym_check} 失败，保留本地持仓以便持续追踪: {type(emg_err).__name__}: {emg_err}"
+                            logger.error(crit_txt)
+                            live_errors.append(crit_txt)
+                            step_events.append({
+                                "event": "ORPHAN_POSITION_WARNING",
+                                "level": "WARNING",
+                                "symbol": sym_check,
+                                "reason": crit_txt,
+                            })
+                            pos["unprotected_warning"] = True
+                            fsm.save()
+                            opened.append(pos)
+                        continue
+
+                    # 确认交易所无残留成交仓位后安全回滚本地虚拟仓位
+                    _rollback_opened_position(fsm, sig.symbol, pos, rt_cfg)
                     live_errors.append(f"open {sig.symbol}: {type(l_err).__name__}: {l_err}")
                     continue
             opened.append(pos)
 
+    if pulse_records:
+        pulse_records.sort(key=lambda item: (-item[0], -item[1], -item[2]))
+        lead_plan_dict = pulse_records[0][3]
+    else:
+        lead_plan_dict = {
+            "symbol": "",
+            "directional_budget_pct": 0.0,
+            "funding_carry_budget_pct": 0.0,
+            "cash_reserve_pct": 100.0,
+            "execution_tactic": "DEFENSIVE_FLAT",
+            "maker_offset_bps": _PULSE_ORCHESTRATOR.manifest.default_maker_offset_bps,
+            "rationale": "",
+        }
+
     fsm.state["cycles_run"] = int(fsm.state.get("cycles_run") or 0) + 1
     fsm.state["execution_mode"] = "live" if live_armed else "paper"
     fsm.state["kill_switch"] = kill_active
+    fsm.state["trade_scope"] = eff_scope
+    fsm.state["leverage_mode"] = eff_lev_mode
+    fsm.state["active_universe"] = list(target_syms)
     fsm.state["last_signals"] = signals_out[:12]
+    fsm.state["pulse_kernel"] = {
+        "shield_active_symbols": shield_active_symbols,
+        "max_vpin_toxicity": round(max_vpin_toxicity, 6),
+        "max_hawkes_intensity": round(max_hawkes_intensity, 6),
+        "lead_plan": lead_plan_dict,
+        "symbols": per_symbol_pulse,
+    }
     fsm.save()
     report = build_attribution_report(fsm.state)
     return {
@@ -224,6 +902,7 @@ def run_crypto_paper_daemon(
     risk_profile: str | None = None,
     interval_seconds: int = 30,
     once: bool = False,
+    allow_live_execution: bool = False,
 ) -> int:
     """7×24 独立运行加密 Alpha-X 连续模拟进化引擎（支持网页切换交易所自动热重载与 1s WS 快通道）。"""
     from quant_system.engine.runner import _acquire_single_instance_lock, _release_single_instance_lock
@@ -241,7 +920,7 @@ def run_crypto_paper_daemon(
 
         lock_fh = None
         if not once:
-            lock_fh = _acquire_single_instance_lock(PAPER_LOCK_PATH.parent / f"alpha_x_{vid}.lock")
+            lock_fh = _acquire_single_instance_lock(crypto_paper_lock_path(vid))
             if lock_fh is None:
                 print(f"检测到已有 Alpha-X [{vid.upper()}] 守护进程正在运行，已拒绝重复启动。", flush=True)
                 return 2
@@ -262,7 +941,12 @@ def run_crypto_paper_daemon(
         try:
             while True:
                 try:
-                    res = run_alpha_x_cycle(venue_id=vid, capital_usd=eff_cap, risk_profile=eff_prof)
+                    res = run_alpha_x_cycle(
+                        venue_id=vid,
+                        capital_usd=eff_cap,
+                        risk_profile=eff_prof,
+                        allow_live_execution=allow_live_execution,
+                    )
                     st = res["state"]
                     att = res["attribution"]
                     ws_lat = ws_feed.status().get("avg_latency_ms") if ws_feed else None
@@ -296,32 +980,15 @@ def run_crypto_paper_daemon(
                     if ws_feed is None:
                         continue
                     try:
-                        cur_rt = load_runtime_config()
-                        fsm_fast = ConvexityExecutionFSM(
+                        fast_res = step_ws_fast_positions(
                             vid,
-                            state_path=crypto_alpha_state_path(vid),
-                            attribution_path=crypto_attribution_path(vid),
-                            initial_capital_usd=eff_cap,
+                            ws_feed,
+                            allow_live_execution=allow_live_execution,
+                            capital_usd=eff_cap,
                             risk_profile=eff_prof,
-                            breakeven_r=cur_rt.crypto_breakeven_r,
-                            trailing_atr_mult=cur_rt.crypto_trailing_atr_mult,
-                            maker_only_entry=cur_rt.crypto_maker_only_entry,
-                            max_dd_stop_pct=cur_rt.crypto_live_max_dd_stop_pct,
                         )
-                        open_pos = fsm_fast.state.get("positions") or {}
-                        if not open_pos:
-                            continue
-                        snaps = ws_feed.all_snapshots()
-                        live_marks = {
-                            s: float(snaps[s]["mark_price"])
-                            for s in open_pos
-                            if s in snaps and is_tick_fresh(snaps[s], max_age_ms=15_000)
-                        }
-                        if live_marks:
-                            cached_atrs = fsm_fast.state.get("last_atr_pcts") or {}
-                            evs = fsm_fast.update_positions(live_marks, cached_atrs)
-                            if evs:
-                                print(f"[WS 1s 快通道触发] {evs}", flush=True)
+                        if fast_res["events"]:
+                            print(f"[WS 1s 快通道触发] {fast_res['events']}", flush=True)
                     except Exception:  # noqa: BLE001
                         pass
                 if reload_venue:

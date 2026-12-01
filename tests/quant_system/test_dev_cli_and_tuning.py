@@ -269,15 +269,18 @@ def test_xiaomi_squircle_logo_and_antigravity_fullpage_settings_ui():
     assert "<polygon" not in logo_svg
     assert "stroke-dasharray" not in logo_svg
 
+    from quant_system.dashboard import read_dashboard_bundle_text
+
     html = (root / "quant_system" / "dashboard" / "index.html").read_text(encoding="utf-8")
+    bundle = read_dashboard_bundle_text()
     # 顶栏与标题不再残留中文副标
     assert "\u68f1\u955c\u91cf\u5316" not in html
     # 零原生 <select> DOM 元素（剔除注释后检查），全面使用自研 PQSelect
     import re
     html_no_comments = re.sub(r"<!--.*?-->|/\*.*?\*/", "", html, flags=re.S)
     assert not re.search(r"<select(?:\s+[^>]*>|\s*>)", html_no_comments, re.I)
-    assert "pq-select" in html
-    assert "pqSelectInit(" in html
+    assert "pq-select" in bundle
+    assert "pqSelectInit(" in bundle
     # 三语切换与全部 8 大 Antigravity 分栏设置面板
     for token in (
         "btnLangZhCn",
@@ -295,7 +298,7 @@ def test_xiaomi_squircle_logo_and_antigravity_fullpage_settings_ui():
         "pane-engine",
         "M16 1C27.75 1 31 4.25 31 16",
     ):
-        assert token in html, f"missing expected UI token: {token}"
+        assert token in bundle, f"missing expected UI token: {token}"
 
 
 def test_extended_developer_config_and_webhook_api(tmp_path: Path):
@@ -450,25 +453,25 @@ def test_full_trilingual_i18n_zero_leakage():
     import subprocess
     import tempfile
 
+    from quant_system.dashboard import read_dashboard_js_text
+
     root = Path(__file__).resolve().parents[2]
     html = (root / "quant_system" / "dashboard" / "index.html").read_text(encoding="utf-8")
 
     # 1. 静态 HTML body（去掉注释/样式/脚本及带 data-i18n 的元素、语言切换简/繁按钮）不应残留未标记的静态中文或中文 placeholder
-    body = re.sub(r"(?is)<script>.*?</script>|<style>.*?</style>|<!--.*?-->", "", html)
+    body = re.sub(r"(?is)<script\b[^>]*>.*?</script>|<style\b[^>]*>.*?</style>|<!--.*?-->", "", html)
     body_stripped = re.sub(r"<([a-z0-9]+)[^>]*\bdata-i18n=[^>]*>.*?</\1>", "", body, flags=re.S)
     body_stripped = re.sub(r'placeholder="[^"]*"', lambda m: "" if "data-i18n-placeholder" in body_stripped[max(0, m.start() - 180):m.end() + 40] else m.group(0), body_stripped)
     body_stripped = re.sub(r'<button id="btnLangZh(?:Cn|Tw)"[^>]*>[简繁]</button>', "", body_stripped)
     assert not re.findall(r"[\u4e00-\u9fff]+", body_stripped), f"Untagged static CJK in HTML: {re.findall(r'[\u4e00-\u9fff]+', body_stripped)}"
 
-    # 2. 用 Node 真机求值 index.html 的三语运行时片段，逐项校验所有键、指导文案与转换函数
+    # 2. 用 Node 真机求值模块化前端 JS 的三语运行时片段，逐项校验所有键、指导文案与转换函数
     i18n_keys = set(re.findall(r'data-i18n="([^"]+)"', html))
     ph_keys = set(re.findall(r'data-i18n-placeholder="([^"]+)"', html))
     all_dom_keys = sorted(i18n_keys | ph_keys)
     assert len(all_dom_keys) >= 120
 
-    script_match = re.search(r"(?s)<script>(.*?)</script>", html)
-    assert script_match is not None
-    script_src = script_match.group(1)
+    script_src = read_dashboard_js_text()
 
     # 截取纯粹的三语常量与函数片段（STRATEGY_NAMES .. RING_PALETTE + _curLang .. function t），无 DOM 依赖
     m_maps = re.search(r"(?s)(const STRATEGY_NAMES = .*?const RING_PALETTE = [^;]+;)", script_src)
@@ -610,6 +613,10 @@ def test_2026_models_settings_radii_and_guide_bottom_layout(tmp_path: Path):
         "quant_system/onboarding_guides.py",
         "quant_system/llm/deepseek_client.py",
         "quant_system/dashboard/index.html",
+        "quant_system/dashboard/styles.css",
+        "quant_system/dashboard/i18n.js",
+        "quant_system/dashboard/app_core.js",
+        "quant_system/dashboard/app_panels.js",
     ):
         text = (root / rel).read_text(encoding="utf-8")
         for legacy in legacy_ids:
@@ -617,6 +624,7 @@ def test_2026_models_settings_radii_and_guide_bottom_layout(tmp_path: Path):
 
     # 3. 渠道与 AI 设置页：凭据输入与操作按钮在接入教程上方；渠道卡圆角统一为 12px；模型芯片容器存在
     html = (root / "quant_system" / "dashboard" / "index.html").read_text(encoding="utf-8")
+    css = (root / "quant_system" / "dashboard" / "styles.css").read_text(encoding="utf-8")
     m_venue = re.search(r'(?s)id="pane-venue".*?<!-- 3\. AI 模型网关 -->', html)
     m_llm = re.search(r'(?s)id="pane-llm".*?<!-- 4\. 策略库与标的池 -->', html)
     assert m_venue and m_llm
@@ -625,10 +633,10 @@ def test_2026_models_settings_radii_and_guide_bottom_layout(tmp_path: Path):
     assert venue_pane.index('id="venueSecretFieldsBox"') < venue_pane.index('id="btnSaveVenue"') < venue_pane.index('id="venueGuideContainer"')
     assert llm_pane.index('id="cfgLlmModel"') < llm_pane.index('id="llmModelChips"') < llm_pane.index('id="btnSaveLlm"') < llm_pane.index('id="llmGuideContainer"')
 
-    m_vcard = re.search(r"(?s)\.venue-card\s*\{[^}]+\}", html)
+    m_vcard = re.search(r"(?s)\.venue-card\s*\{[^}]+\}", css)
     assert m_vcard and "border-radius: 12px;" in m_vcard.group(0)
-    assert "#settingsDrawer .cfg-input" in html and "border-radius: 9px;" in html
-    assert ".model-chip" in html and "border-radius: 999px;" in html
+    assert "#settingsDrawer .cfg-input" in css and "border-radius: 9px;" in css
+    assert ".model-chip" in css and "border-radius: 999px;" in css
 
 
 def test_logo_size_beginner_equity_curve_and_paper_launcher_v090():
@@ -666,13 +674,15 @@ def test_logo_size_beginner_equity_curve_and_paper_launcher_v090():
     assert "V4.5 Dashboard" not in combo_bat
 
     # 3. 顶栏 Logo 放大至 38px，权益曲线取消 max-height: 152px 死锁、动态测宽并清除 .empty 类
-    html = (root / "quant_system" / "dashboard" / "index.html").read_text(encoding="utf-8")
-    m_brand = re.search(r"(?s)\.brand-mark\s*\{[^}]+\}", html)
+    from quant_system.dashboard import read_dashboard_bundle_text
+
+    bundle = read_dashboard_bundle_text()
+    m_brand = re.search(r"(?s)\.brand-mark\s*\{[^}]+\}", bundle)
     assert m_brand and "width: 38px;" in m_brand.group(0) and "height: 38px;" in m_brand.group(0)
-    assert ".chart-svg { width: 100%; height: auto; display: block; overflow: visible; }" in html
-    assert "eqBox.classList.remove('empty');" in html
-    assert "const W = Math.max(560, Math.min(1380," in html
-    assert "requestAnimationFrame(() => renderCurves(_lastData.curves));" in html
+    assert ".chart-svg { width: 100%; height: auto; display: block; overflow: visible; }" in bundle
+    assert "eqBox.classList.remove('empty');" in bundle
+    assert "const W = Math.max(560, Math.min(1380," in bundle
+    assert "requestAnimationFrame(() => renderCurves(_lastData.curves));" in bundle
 
 
 def test_cli_english_default_trilingual_logo_new_commands_and_zero_cn_brand(tmp_path: Path):
@@ -834,16 +844,17 @@ def test_pro_mode_rename_and_dedicated_developer_settings_pane(tmp_path: Path):
     from quant_system.risk.gate import OrderIntent, RiskState
     from quant_system.runtime_config import UserRuntimeConfig, load_runtime_config
 
-    root = Path(__file__).resolve().parents[2]
-    html = (root / "quant_system" / "dashboard" / "index.html").read_text(encoding="utf-8")
+    from quant_system.dashboard import read_dashboard_bundle_text
+
+    bundle = read_dashboard_bundle_text()
 
     # 1. 前端视图模式已更名为 专业模式 / Pro Mode，并独立新增第 9 分区 开发者设置
-    assert "mode_dev_title: '专业模式'" in html
-    assert "mode_dev_title: 'Pro Mode'" in html
-    assert "btn_switch_dev: '切至专业模式'" in html
-    assert "btn_switch_dev: 'Switch to Pro Mode'" in html
-    assert 'data-tab="developer"' in html
-    assert 'id="pane-developer"' in html
+    assert "mode_dev_title: '专业模式'" in bundle
+    assert "mode_dev_title: 'Pro Mode'" in bundle
+    assert "btn_switch_dev: '切至专业模式'" in bundle
+    assert "btn_switch_dev: 'Switch to Pro Mode'" in bundle
+    assert 'data-tab="developer"' in bundle
+    assert 'id="pane-developer"' in bundle
     for dom_id in (
         "cfgDashPort",
         "cfgHttpProxy",
@@ -856,7 +867,7 @@ def test_pro_mode_rename_and_dedicated_developer_settings_pane(tmp_path: Path):
         "apiProbeOut",
         "rawConfigEditor",
     ):
-        assert f'id="{dom_id}"' in html
+        assert f'id="{dom_id}"' in bundle
 
     # 2. 6 项开发者设置真实落盘 + 非法代理 URL 拦截 + runtime_env 零密钥泄露
     cfg_p = tmp_path / "user_config.json"

@@ -23,6 +23,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from quant_system.altdata.sec_8k_reader import resolve_sec_user_agent, throttle_sec_request
 from quant_system.backtest.pit_momentum_audit import SAMPLE_END
 from quant_system.paths import ROOT
 
@@ -31,7 +32,7 @@ sys.path.insert(0, str(ROOT / "research"))
 FORM4_PARQUET = ROOT / "data_clean" / "pre2025" / "sec_form4_open_market.parquet"
 FORM4_SHARD_DIR = ROOT / ".runtime" / "tmp" / "form4_quarters"
 SEC_BULK_URL = "https://www.sec.gov/files/structureddata/data/insider-transactions-data-sets/{year}q{q}_form345.zip"
-USER_AGENT = "AIQuantResearch/2.0 (local-research@aiquant.local)"
+USER_AGENT = resolve_sec_user_agent()
 CSUITE_KEYWORDS = ("CEO", "CHIEF EXECUTIVE", "CFO", "CHIEF FINANCIAL", "PRESIDENT", "COO", "CHIEF OPERATING")
 
 
@@ -156,7 +157,8 @@ def fetch_and_seal_form4_pre2025(
             try:
                 from quant_system.venues.base import open_url_live
 
-                req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+                throttle_sec_request()
+                req = urllib.request.Request(url, headers={"User-Agent": resolve_sec_user_agent()})
                 with open_url_live(req, timeout=45) as resp:
                     raw = resp.read()
                 df_q = _parse_quarter_zip(raw, max_date=max_date)

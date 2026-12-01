@@ -45,56 +45,20 @@ VERSION_TAG = "h2-etf-dualmom"
 SYMBOLS: tuple[str, ...] = ETF_DUAL_MOMENTUM_UNIVERSE
 
 
-@dataclass
-class Market:
-    dates: pd.DatetimeIndex
-    adj: np.ndarray  # (T, N)，列顺序与 SYMBOLS 一致
-    s0: int
-    end_idx: int
+from research.archive_audits._etf_market_common import (
+    EtfAuditMarket as Market,
+    build_panel_returns as build_returns,
+    find_month_end_indices as month_end_indices,
+    load_etf_audit_market,
+)
 
-    def col(self, sym: str) -> int:
-        return SYMBOLS.index(sym)
+
+from research.data_layer.guard import ensure_parquet_max
 
 
 def load_market() -> Market:
-    import duckdb
-    from data_layer.guard import ensure_parquet_max
-
-    ensure_parquet_max(PRICES, "date", SAMPLE_END)  # 超过上限直接抛错，不静默丢行
-    con = duckdb.connect()
-    frame = con.execute(
-        """
-        SELECT CAST(date AS DATE) AS d, ticker, median(adj_close) AS adj
-        FROM read_parquet(?)
-        WHERE CAST(date AS DATE) >= CAST(? AS DATE) AND CAST(date AS DATE) <= CAST(? AS DATE)
-          AND ticker IN (SELECT * FROM unnest(?))
-        GROUP BY 1, 2
-        """,
-        [str(PRICES), LOAD_FROM.isoformat(), SAMPLE_END.isoformat(), list(SYMBOLS)],
-    ).df()
-    con.close()
-    frame["d"] = pd.to_datetime(frame["d"])
-    dates = pd.DatetimeIndex(frame.loc[frame["ticker"] == "SPY", "d"].sort_values().unique())
-    adj = frame.pivot(index="d", columns="ticker", values="adj").reindex(index=dates, columns=list(SYMBOLS))
-    s0 = int(np.searchsorted(dates.values, np.datetime64(BASE_DATE), side="right") - 1)
-    end_idx = int(np.searchsorted(dates.values, np.datetime64(SAMPLE_END), side="right") - 1)
-    return Market(dates=dates, adj=np.array(adj.to_numpy(float), copy=True), s0=s0, end_idx=end_idx)
-
-
-def build_returns(mkt: Market) -> np.ndarray:
-    filled = pd.DataFrame(mkt.adj).ffill()
-    return np.array(
-        filled.pct_change().replace([np.inf, -np.inf], np.nan).fillna(0.0).to_numpy(float), dtype=float, copy=True
-    )
-
-
-def month_end_indices(mkt: Market) -> list[int]:
-    out = []
-    dates = mkt.dates
-    for i in range(len(dates) - 1):
-        if (dates[i + 1].year, dates[i + 1].month) != (dates[i].year, dates[i].month):
-            out.append(i)
-    return [i for i in out if mkt.s0 <= i <= mkt.end_idx]
+    ensure_parquet_max(PRICES, "date", SAMPLE_END)
+    return load_etf_audit_market(SYMBOLS, prices_path=PRICES, load_from=LOAD_FROM, base_date=BASE_DATE, sample_end=SAMPLE_END)
 
 
 def run_strategy(

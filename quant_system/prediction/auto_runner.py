@@ -1,0 +1,757 @@
+"""7×24 预测市场秒级自治守护引擎（CLOB L2 扣滑点建仓 + 盘中自动止盈/反转保护 + 到期自动结算）。
+
+设计原则：
+- 与传统金融模拟盘完全物理隔离，仅操作独立的预测市场模拟账本 (`PREDICTION_PAPER_LEDGER_PATH`)；
+- 单轮闭环逻辑封装在纯同步方法 `run_once()` 中，便于确定性离线单测与故障排查；
+- 后台采用可毫秒级唤醒退出的守护线程，带单日亏损熔断、最大并发持仓数与同事件防重入护栏。
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+from quant_system.io_utils import atomic_write_json
+from quant_system.paths import (
+    PREDICTION_AUTO_STATUS_PATH,
+    PREDICTION_L2_SNAPSHOTS_DIR,
+    PREDICTION_PAPER_LEDGER_PATH,
+    PREDICTION_SCAN_PATH,
+)
+from quant_system.prediction.l2_tick_recorder import (
+    record_prediction_l2_snapshot,
+    summarize_l2_recorder_status,
+)
+from quant_system.prediction.polymarket_client import PolymarketClient
+from quant_system.prediction.prediction_ledger import PredictionPaperLedger
+from quant_system.prediction.superforecaster import scan_prediction_opportunities
+from quant_system.runtime_config import UserRuntimeConfig, load_runtime_config
+
+
+def _parse_iso_utc(raw: str | None) -> datetime | None:
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    try:
+        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
+    except ValueError:
+        return None
+
+
+def compute_loss_streak_guard(
+    ledger_state: dict[str, Any] | None,
+    *,
+    now: datetime | None = None,
+    init_cap: float = 1000.0,
+    cooldown_sec: int = 600,
+) -> dict[str, Any]:
+    """Hawkes 自激连败冷静熔断器：连输 2 笔或 15m 滚动回撤超 4% 强制冷静 10m，冷静后首 2 笔半仓试探。"""
+    ref_now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    settled = list((ledger_state or {}).get("settled") or [])
+    if not settled:
+        return {
+            "in_cooldown": False,
+            "consecutive_losses": 0,
+            "rolling_15m_pnl_usd": 0.0,
+            "cooldown_until_utc": "",
+            "cooldown_remaining_sec": 0,
+            "probe_scale_mult": 1.0,
+            "reason": "",
+        }
+
+    # 按 settled_utc 排序确保时序正确
+    ordered = sorted(settled, key=lambda x: str(x.get("settled_utc") or ""))
+    consec_losses = 0
+    last_loss_dt: datetime | None = None
+    for rec in reversed(ordered):
+        if float(rec.get("pnl_usd") or 0.0) <= 0.0:
+            consec_losses += 1
+            if last_loss_dt is None:
+                last_loss_dt = _parse_iso_utc(rec.get("settled_utc"))
+        else:
+            break
+
+    win_15m_start = ref_now - timedelta(minutes=15)
+    rolling_15m_pnl = 0.0
+    last_15m_loss_dt: datetime | None = None
+    for rec in ordered:
+        dt = _parse_iso_utc(rec.get("settled_utc"))
+        if dt is not None and dt >= win_15m_start:
+            pnl_v = float(rec.get("pnl_usd") or 0.0)
+            rolling_15m_pnl += pnl_v
+            if pnl_v <= 0.0:
+                last_15m_loss_dt = dt
+
+    rolling_15m_pnl = round(rolling_15m_pnl, 2)
+    dd_cap = max(20.0, float(init_cap) * 0.04)
+    dd_triggered = rolling_15m_pnl <= -dd_cap
+    streak_triggered = consec_losses >= 2
+
+    in_cooldown = False
+    cd_rem = 0
+    cd_until_iso = ""
+    reason = ""
+    anchor_dt = last_loss_dt or last_15m_loss_dt
+    if (streak_triggered or dd_triggered) and anchor_dt is not None:
+        cd_until = anchor_dt + timedelta(seconds=max(60, int(cooldown_sec)))
+        rem = int((cd_until - ref_now).total_seconds())
+        if rem > 0:
+            in_cooldown = True
+            cd_rem = rem
+            cd_until_iso = cd_until.isoformat(timespec="seconds")
+            reason = (
+                f"连续亏损 {consec_losses} 笔触发 Hawkes 冷静期"
+                if streak_triggered
+                else f"15分钟滚动回撤 {rolling_15m_pnl:+.2f} USD 触发 Hawkes 冷静期"
+            )
+
+    # 冷静期刚结束但尚未录得新一笔盈利时，自动半仓 (0.5x) 试探恢复
+    probe_mult = 1.0
+    if not in_cooldown and (consec_losses >= 2 or dd_triggered):
+        probe_mult = 0.5
+    elif not in_cooldown and len(ordered) >= 2:
+        last_pnl = float(ordered[-1].get("pnl_usd") or 0.0)
+        prev_pnl = float(ordered[-2].get("pnl_usd") or 0.0)
+        if last_pnl <= 0.0 and prev_pnl <= 0.0:
+            probe_mult = 0.5
+
+    return {
+        "in_cooldown": in_cooldown,
+        "consecutive_losses": consec_losses,
+        "rolling_15m_pnl_usd": rolling_15m_pnl,
+        "cooldown_until_utc": cd_until_iso,
+        "cooldown_remaining_sec": cd_rem,
+        "probe_scale_mult": probe_mult,
+        "reason": reason,
+    }
+
+
+def _default_auto_status(cfg: UserRuntimeConfig | None = None) -> dict[str, Any]:
+    return {
+        "schema_version": 1,
+        "enabled": bool(cfg.prediction_auto_enabled) if cfg else False,
+        "running": False,
+        "interval_sec": int(cfg.prediction_auto_interval_sec) if cfg else 6,
+        "min_edge_pct": float(cfg.prediction_auto_min_edge_pct) if cfg else 5.0,
+        "max_open_positions": int(cfg.prediction_auto_max_open) if cfg else 4,
+        "early_tp_prob": float(cfg.prediction_early_tp_prob) if cfg else 0.86,
+        "daily_loss_cap_pct": float(cfg.prediction_daily_loss_cap_pct) if cfg else 15.0,
+        "require_clob_l2": bool(cfg.prediction_require_clob_l2) if cfg else True,
+        "clob_health": {"status": "UNKNOWN", "ok": True, "clob_l2_count": 0, "message": ""},
+        "brier_guard_status": "WARMUP",
+        "brier_kelly_mult": 1.0,
+        "brier_edge_penalty_pct": 0.0,
+        "streak_guard": {
+            "in_cooldown": False,
+            "consecutive_losses": 0,
+            "rolling_15m_pnl_usd": 0.0,
+            "cooldown_until_utc": "",
+            "cooldown_remaining_sec": 0,
+            "probe_scale_mult": 1.0,
+            "reason": "",
+        },
+        "online_temp": 1.07,
+        "online_pool_weight": 0.75,
+        "l2_recorder": {"recorded_last": 0, "files_count": 0, "total_bytes": 0, "latest_file": ""},
+        "cycle_count": 0,
+        "auto_entries": 0,
+        "early_exits": 0,
+        "auto_settlements": 0,
+        "daily_pnl_usd": 0.0,
+        "daily_loss_halted": False,
+        "last_cycle_utc": "",
+        "next_cycle_utc": "",
+        "last_summary": "预测自治引擎待命中（可一键开启 7×24 5m/15m 自动盯盘）",
+        "last_error": "",
+        "recent_events": [],
+    }
+
+
+def load_prediction_auto_status(
+    path: Path | None = None,
+    *,
+    cfg: UserRuntimeConfig | None = None,
+) -> dict[str, Any]:
+    target = Path(path or PREDICTION_AUTO_STATUS_PATH)
+    base = _default_auto_status(cfg)
+    if target.is_file():
+        try:
+            raw = json.loads(target.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                base.update(raw)
+        except Exception:  # noqa: BLE001
+            pass
+    if cfg is not None:
+        base["enabled"] = bool(cfg.prediction_auto_enabled)
+        base["interval_sec"] = int(cfg.prediction_auto_interval_sec)
+        base["min_edge_pct"] = float(cfg.prediction_auto_min_edge_pct)
+        base["max_open_positions"] = int(cfg.prediction_auto_max_open)
+        base["early_tp_prob"] = float(cfg.prediction_early_tp_prob)
+        base["daily_loss_cap_pct"] = float(cfg.prediction_daily_loss_cap_pct)
+    return base
+
+
+class PredictionAutoRunner:
+    """预测市场 7×24 自治交易与风控引擎（仅作用于独立预测模拟盘）。"""
+
+    def __init__(
+        self,
+        *,
+        runtime_config_path: Path | None = None,
+        secrets_path: Path | None = None,
+        scan_path: Path | None = PREDICTION_SCAN_PATH,
+        ledger_path: Path | None = PREDICTION_PAPER_LEDGER_PATH,
+        status_path: Path | None = PREDICTION_AUTO_STATUS_PATH,
+        snapshots_dir: Path | None = None,
+        client: PolymarketClient | None = None,
+        kline_transport: Any = None,
+    ) -> None:
+        self.runtime_config_path = runtime_config_path
+        self.secrets_path = secrets_path
+        self.scan_path = Path(scan_path) if scan_path is not None else None
+        self.ledger_path = Path(ledger_path or PREDICTION_PAPER_LEDGER_PATH)
+        self.status_path = Path(status_path or PREDICTION_AUTO_STATUS_PATH)
+        if snapshots_dir is not None:
+            self.snapshots_dir = Path(snapshots_dir)
+        elif self.ledger_path.resolve() == PREDICTION_PAPER_LEDGER_PATH.resolve():
+            self.snapshots_dir = PREDICTION_L2_SNAPSHOTS_DIR
+        else:
+            self.snapshots_dir = self.ledger_path.parent / "l2_snapshots"
+        self._client = client
+        self._kline_transport = kline_transport
+
+        self._lock = threading.RLock()
+        self._stop_evt = threading.Event()
+        self._wake_evt = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._status = load_prediction_auto_status(self.status_path)
+
+    def _append_event(self, ts_iso: str, kind: str, message: str, market_id: str = "") -> None:
+        ev = {
+            "ts_utc": ts_iso,
+            "kind": kind,
+            "market_id": str(market_id or ""),
+            "message": str(message)[:240],
+        }
+        evs = list(self._status.get("recent_events") or [])
+        evs.insert(0, ev)
+        self._status["recent_events"] = evs[:30]
+
+    def _save_status(self) -> None:
+        try:
+            atomic_write_json(self.status_path, self._status)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def get_status(self, cfg: UserRuntimeConfig | None = None) -> dict[str, Any]:
+        with self._lock:
+            snap = dict(self._status)
+            snap["running"] = bool(self._thread is not None and self._thread.is_alive() and not self._stop_evt.is_set())
+            if cfg is not None:
+                snap["enabled"] = bool(cfg.prediction_auto_enabled)
+                snap["interval_sec"] = int(cfg.prediction_auto_interval_sec)
+                snap["min_edge_pct"] = float(cfg.prediction_auto_min_edge_pct)
+                snap["max_open_positions"] = int(cfg.prediction_auto_max_open)
+                snap["early_tp_prob"] = float(cfg.prediction_early_tp_prob)
+                snap["daily_loss_cap_pct"] = float(cfg.prediction_daily_loss_cap_pct)
+            snap["recent_events"] = list(self._status.get("recent_events") or [])
+            return snap
+
+    def start(self) -> None:
+        with self._lock:
+            if self._thread is not None and self._thread.is_alive():
+                self._wake_evt.set()
+                return
+            self._stop_evt.clear()
+            self._wake_evt.clear()
+            self._status["enabled"] = True
+            self._status["running"] = True
+            self._status["last_error"] = ""
+            self._save_status()
+            self._thread = threading.Thread(
+                target=self._loop,
+                name="PrismQuant-PredictionAutoRunner",
+                daemon=True,
+            )
+            self._thread.start()
+
+    def stop(self) -> None:
+        with self._lock:
+            self._stop_evt.set()
+            self._wake_evt.set()
+            th = self._thread
+            self._status["enabled"] = False
+            self._status["running"] = False
+            self._status["next_cycle_utc"] = ""
+            self._status["last_summary"] = "预测自治引擎已安全暂停（现有持仓可随时手动平仓或等待结算）"
+            self._save_status()
+        if th is not None and th.is_alive() and th is not threading.current_thread():
+            th.join(timeout=2.0)
+
+    def sync_with_config(self, cfg: UserRuntimeConfig | None = None) -> dict[str, Any]:
+        rt_cfg = cfg or load_runtime_config(self.runtime_config_path)
+        with self._lock:
+            self._status["enabled"] = bool(rt_cfg.prediction_auto_enabled)
+            self._status["interval_sec"] = int(rt_cfg.prediction_auto_interval_sec)
+            self._status["min_edge_pct"] = float(rt_cfg.prediction_auto_min_edge_pct)
+            self._status["max_open_positions"] = int(rt_cfg.prediction_auto_max_open)
+            self._status["early_tp_prob"] = float(rt_cfg.prediction_early_tp_prob)
+            self._status["daily_loss_cap_pct"] = float(rt_cfg.prediction_daily_loss_cap_pct)
+            self._save_status()
+        if rt_cfg.prediction_auto_enabled:
+            self.start()
+        else:
+            self.stop()
+        return self.get_status(rt_cfg)
+
+    def _loop(self) -> None:
+        while not self._stop_evt.is_set():
+            rt_cfg = load_runtime_config(self.runtime_config_path)
+            if not rt_cfg.prediction_auto_enabled:
+                with self._lock:
+                    self._status["running"] = False
+                    self._status["enabled"] = False
+                    self._save_status()
+                break
+            interval = max(5, min(60, int(rt_cfg.prediction_auto_interval_sec or 6)))
+            try:
+                self.run_once(cfg=rt_cfg)
+            except Exception as err:  # noqa: BLE001
+                now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
+                with self._lock:
+                    self._status["last_error"] = f"{type(err).__name__}: {err}"
+                    self._append_event(now_iso, "ERROR", f"自治轮询异常：{err}")
+                    self._save_status()
+            next_dt = datetime.now(timezone.utc) + timedelta(seconds=interval)
+            with self._lock:
+                self._status["next_cycle_utc"] = next_dt.isoformat(timespec="seconds")
+                self._save_status()
+            self._wake_evt.wait(timeout=float(interval))
+            self._wake_evt.clear()
+
+    def run_once(
+        self,
+        *,
+        cfg: UserRuntimeConfig | None = None,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        """执行单轮完整自治闭环：到期结算 -> 5m/15m CLOB 扣滑点扫描 -> 盘中自动止盈/止损 -> 自动 1/4 凯利建仓。"""
+        ref_now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+        ts_iso = ref_now.isoformat(timespec="seconds")
+        rt_cfg = cfg or load_runtime_config(self.runtime_config_path)
+
+        # 1) 仅当主扫描当前就在加密超短盘（或扫描文件不存在）时回写主 scan_path，避免覆盖用户正在浏览的宏观搜索结果
+        should_write_main = True
+        if self.scan_path is not None and self.scan_path.is_file():
+            try:
+                cur_doc = json.loads(self.scan_path.read_text(encoding="utf-8"))
+                cur_hor = str(cur_doc.get("horizon") or "")
+                cur_q = str(cur_doc.get("query") or "")
+                if cur_hor not in {"", "crypto_5m15m"} or cur_q:
+                    should_write_main = False
+            except Exception:  # noqa: BLE001
+                should_write_main = True
+
+        scan_res = scan_prediction_opportunities(
+            limit=16,
+            use_llm=False,
+            horizon="crypto_5m15m",
+            query="",
+            fetch_clob_depth=True,
+            save_path=self.scan_path if should_write_main else None,
+            runtime_config_path=self.runtime_config_path,
+            secrets_path=self.secrets_path,
+            client=self._client,
+            kline_transport=self._kline_transport,
+            ledger_path=self.ledger_path,
+            now=ref_now,
+        )
+
+        settled_now = list(scan_res.get("auto_settled") or [])
+        rows = list(scan_res.get("rows") or [])
+        row_by_id = {str(r.get("market_id") or ""): r for r in rows}
+
+        # 轻量录制真实 CLOB L2 + 币安现货点时快照（按日 gzip 压缩，供后续零未来回测）
+        l2_rec_summary = {"recorded_last": 0, "files_count": 0, "total_bytes": 0, "latest_file": ""}
+        try:
+            rec_out = record_prediction_l2_snapshot(rows, now=ref_now, snapshots_dir=self.snapshots_dir)
+            meta_out = summarize_l2_recorder_status(self.snapshots_dir)
+            l2_rec_summary = {
+                "recorded_last": int(rec_out.get("recorded") or 0),
+                **meta_out,
+            }
+        except Exception:  # noqa: BLE001
+            pass
+
+        ledger = PredictionPaperLedger(
+            ledger_path=self.ledger_path,
+            initial_capital=rt_cfg.prediction_paper_capital_usd,
+        )
+
+        # 2) 计算 UTC 当日总盈亏并校验单日亏损熔断闸门
+        today_prefix = ref_now.strftime("%Y-%m-%d")
+        today_realized = sum(
+            float(s.get("pnl_usd") or 0.0)
+            for s in (ledger.state.get("settled") or [])
+            if str(s.get("settled_utc") or "").startswith(today_prefix)
+        )
+        unrealized = float(ledger.state.get("unrealized_pnl_usd") or 0.0)
+        daily_pnl = round(today_realized + unrealized, 2)
+        init_cap = max(50.0, float(ledger.state.get("initial_capital_usd") or rt_cfg.prediction_paper_capital_usd or 1000.0))
+        max_loss_usd = init_cap * (float(rt_cfg.prediction_daily_loss_cap_pct) / 100.0)
+        daily_halted = bool(daily_pnl <= -max_loss_usd)
+
+        # 3) 盘中自动止盈（Early TP）与尾盘反转保护（Late Reversal Guard）
+        early_exits_now: list[dict[str, Any]] = []
+        tp_prob = float(rt_cfg.prediction_early_tp_prob)
+        active_positions = list(ledger.state.get("positions") or [])
+        for pos in active_positions:
+            mid = str(pos.get("market_id") or "")
+            side = str(pos.get("side") or "YES").upper()
+            entry_p = float(pos.get("entry_prob") or 0.5)
+            row = row_by_id.get(mid)
+            if row is not None:
+                bk_src = str(row.get("book_source") or "GAMMA_FALLBACK")
+                bid_key = "clob_best_bid_yes" if side == "YES" else "clob_best_bid_no"
+                depth_key = "clob_bid_depth_yes_usd" if side == "YES" else "clob_bid_depth_no_usd"
+                raw_bid = row.get(bid_key)
+                bid_depth = float(row.get(depth_key) or 0.0)
+                if bk_src == "CLOB_L2":
+                    # 只有真实买盘存在（>= 1c 且有深度承接）才允许盘中平仓，严禁把 0.0 买盘回退为 Gamma 50c！
+                    if raw_bid is None or float(raw_bid) < 0.01 or bid_depth < 10.0:
+                        continue
+                    exit_bid = float(raw_bid)
+                else:
+                    exit_bid = float(raw_bid) if (raw_bid is not None and float(raw_bid) >= 0.01) else float(pos.get("current_prob") or entry_p)
+                sec_rem = int(row.get("seconds_to_expiry") or pos.get("seconds_to_expiry") or 999)
+                cal_yes = float(row.get("calibrated_prob_yes") or 0.5)
+                live_model_side = cal_yes if side == "YES" else (1.0 - cal_yes)
+            else:
+                exit_bid = float(pos.get("current_prob") or entry_p)
+                sec_rem = int(pos.get("seconds_to_expiry") or 999)
+                live_model_side = float(pos.get("live_model_prob_side") or pos.get("calibrated_prob_side") or 0.5)
+                bk_src = str(pos.get("mtm_book_source") or "GAMMA_FALLBACK")
+
+            ret_pct = ((exit_bid - entry_p) / max(0.01, entry_p)) * 100.0
+            close_reason = ""
+            if exit_bid >= tp_prob and ret_pct >= 25.0:
+                close_reason = f"AUTO_EARLY_TP (卖一 {exit_bid*100:.1f}¢ / 浮盈 +{ret_pct:.1f}%)"
+            elif bool(pos.get("is_crypto_short")) and 12 <= sec_rem <= 60 and live_model_side <= 0.22 and exit_bid >= 0.18:
+                close_reason = f"AUTO_LATE_REVERSAL_GUARD (剩{sec_rem}s · 模型胜率{live_model_side*100:.1f}% · 残值{exit_bid*100:.1f}¢)"
+
+            if close_reason:
+                res_ex = ledger.close_position_early(
+                    market_id=mid,
+                    exit_prob=exit_bid,
+                    reason=close_reason,
+                    book_source=bk_src,
+                    now=ref_now,
+                )
+                if res_ex.get("ok"):
+                    early_exits_now.append({
+                        "market_id": mid,
+                        "side": side,
+                        "exit_prob": exit_bid,
+                        "pnl_usd": float(res_ex["pnl_usd"]),
+                        "reason": close_reason,
+                    })
+
+        # 4) 自动建仓（CLOB L2 真度铁闸 + Brier 缩仓 + Hawkes 连败冷静期 + 相关性 Beta 聚类封顶）
+        from quant_system.prediction.calibration_engine import compute_online_brier_guard
+        from quant_system.prediction.superforecaster import polymarket_dynamic_taker_fee_prob
+
+        brier_guard = compute_online_brier_guard(ledger.state, as_of_utc=ref_now)
+        streak_guard = compute_loss_streak_guard(ledger.state, now=ref_now, init_cap=init_cap)
+        require_clob = bool(rt_cfg.prediction_require_clob_l2)
+        kelly_mult = float(brier_guard.get("kelly_scale_mult") or 1.0)
+        probe_mult = float(streak_guard.get("probe_scale_mult") or 1.0)
+        edge_penalty = float(brier_guard.get("edge_penalty_pct") or 0.0)
+        clob_health = scan_res.get("clob_health") or {"status": "UNKNOWN", "ok": False, "clob_l2_count": 0, "message": ""}
+
+        entries_now: list[dict[str, Any]] = []
+        skipped_no_clob = 0
+        skipped_beta_cluster = 0
+        min_edge = float(rt_cfg.prediction_auto_min_edge_pct)
+        eff_min_edge = min_edge + edge_penalty
+        max_open = int(rt_cfg.prediction_auto_max_open)
+        cur_positions = list(ledger.state.get("positions") or [])
+        held_ids = {str(p.get("market_id") or "") for p in cur_positions}
+        settled_ids = {str(s.get("market_id") or "") for s in (ledger.state.get("settled") or [])}
+        blocked_ids = held_ids | settled_ids
+        held_syms = {str(p.get("underlying_symbol") or "").upper() for p in cur_positions if p.get("underlying_symbol")}
+        # 动态相关性 Beta 聚类账本：追踪同方向同到期窗与同方向跨窗持仓数（根治同秒 3-5 连爆）
+        held_side_end: set[tuple[str, str]] = {
+            (str(p.get("side") or "").upper(), str(p.get("end_date") or "")[:16])
+            for p in cur_positions
+            if p.get("is_crypto_short") and p.get("end_date")
+        }
+        held_side_count: dict[str, int] = {"YES": 0, "NO": 0}
+        for p in cur_positions:
+            if p.get("is_crypto_short"):
+                ps = str(p.get("side") or "").upper()
+                if ps in held_side_count:
+                    held_side_count[ps] += 1
+
+        # 候选信号按全成本扣费期望 ROI 降序排序（叠加流动性龙头微权重），同向永远只打最强 Top-1！
+        sym_quality_w = {"BTCUSDT": 1.08, "ETHUSDT": 1.05, "SOLUSDT": 0.96, "XRPUSDT": 0.95}
+
+        def _rank_key(row_item: dict[str, Any]) -> float:
+            ep = max(0.10, min(0.95, float(row_item.get("entry_price_prob") or 0.5)))
+            eff_cost_pct = max(20.0, (ep + polymarket_dynamic_taker_fee_prob(ep)) * 100.0)
+            ev_roi = max(0.0, float(row_item.get("net_edge_pct") or 0.0)) / eff_cost_pct
+            lw = sym_quality_w.get(str(row_item.get("underlying_symbol") or "").upper(), 0.95)
+            return -(ev_roi * lw)
+
+        ranked_rows = sorted(rows, key=_rank_key)
+
+        if (not daily_halted) and (not streak_guard["in_cooldown"]) and len(cur_positions) < max_open:
+            for r in ranked_rows:
+                if len(cur_positions) + len(entries_now) >= max_open:
+                    break
+                mid = str(r.get("market_id") or "")
+                if not mid or mid in blocked_ids:
+                    continue
+                if not r.get("is_crypto_short") or not r.get("window_started", True):
+                    continue
+                sec_rem = int(r.get("seconds_to_expiry") or 0)
+                iv_sec = max(300, int(r.get("short_interval_sec") or 300))
+                max_entry_sec = min(iv_sec - 15, 840)
+                if not (40 <= sec_rem <= max_entry_sec):
+                    continue
+                act = str(r.get("action") or "PASS")
+                if act not in {"BET_YES", "BET_NO"}:
+                    continue
+                if require_clob and str(r.get("book_source") or "") != "CLOB_L2":
+                    skipped_no_clob += 1
+                    continue
+                jv = r.get("jury_verdict")
+                if isinstance(jv, dict) and not bool(jv.get("passed", True)):
+                    continue
+                # v3 已启用在线残差温度校准 + 4-Judge + Hawkes 冷静期，对狙击通道叠加的 Brier Edge 惩罚温和限幅 <=0.8%，防止双重压缩锁死开仓
+                sniper_edge_pen = min(edge_penalty, 0.8)
+                row_edge_req = (
+                    float(jv.get("min_edge_required_pct") or 1.5) + sniper_edge_pen
+                    if (isinstance(jv, dict) and bool(jv.get("passed")))
+                    else eff_min_edge
+                )
+                if float(r.get("net_edge_pct") or 0.0) < row_edge_req:
+                    continue
+                if not bool(r.get("clob_depth_ok", True)):
+                    continue
+                if float(r.get("entry_slippage_bps") or 0.0) > 250.0:
+                    continue
+                entry_p = float(r.get("entry_price_prob") or 0.5)
+                strat_prof = str(getattr(rt_cfg, "prediction_strategy_profile", "sniper_85") or "sniper_85").strip().lower()
+                min_entry_p = 0.46 if strat_prof == "sniper_85" else 0.42
+                max_entry_p = 0.90 if strat_prof == "sniper_85" else 0.91
+                if not (min_entry_p <= entry_p <= max_entry_p):
+                    continue
+                sym = str(r.get("underlying_symbol") or "").upper()
+                if sym and sym in held_syms:
+                    continue
+
+                side_s = "YES" if act == "BET_YES" else "NO"
+                end_bucket = str(r.get("end_date") or "")[:16]
+                # 相关性 Beta 聚类硬闸门：
+                # 1) 同到期窗同方向最多 1 笔主仓，绝不允许同秒买 3 个高相关币种被一根插针团灭；
+                # 2) 全局跨窗口同方向最多 2 笔，且第 2 笔仓位强制按 0.55x 相关性去重衰减
+                if end_bucket and (side_s, end_bucket) in held_side_end:
+                    skipped_beta_cluster += 1
+                    continue
+                same_side_open = held_side_count.get(side_s, 0)
+                if same_side_open >= 2:
+                    skipped_beta_cluster += 1
+                    continue
+                beta_cluster_mult = 0.55 if same_side_open >= 1 else 1.0
+
+                cal_side = float(r.get("calibrated_prob_yes") or 0.5) if side_s == "YES" else float(r.get("calibrated_prob_no") or 0.5)
+                raw_yes = r.get("raw_model_prob_yes")
+                if raw_yes is None:
+                    raw_yes = r.get("blind_prior_yes")
+                raw_side = (
+                    (float(raw_yes) if side_s == "YES" else (1.0 - float(raw_yes)))
+                    if raw_yes is not None
+                    else cal_side
+                )
+                mid_side = (
+                    float(r.get("market_prob_yes") or entry_p)
+                    if side_s == "YES"
+                    else float(r.get("market_prob_no") or entry_p)
+                )
+                min_conf_side = 0.76 if strat_prof == "sniper_85" else 0.68
+                if cal_side < min_conf_side:
+                    continue
+                eff_mult = kelly_mult * probe_mult * beta_cluster_mult
+                stake = round(min(50.0, float(r.get("suggested_stake_usd") or 0.0) * eff_mult), 2)
+                if stake < 2.0:
+                    continue
+
+                bet_res = ledger.place_paper_bet(
+                    market_id=mid,
+                    question=str(r.get("question_zh") or r.get("question") or mid),
+                    side=side_s,
+                    entry_prob=entry_p,
+                    calibrated_prob_side=cal_side,
+                    stake_usd=stake,
+                    extra_meta={
+                        "is_crypto_short": True,
+                        "raw_model_prob_side": round(max(0.01, min(0.99, raw_side)), 4),
+                        "mid_market_prob_side": round(max(0.01, min(0.99, mid_side)), 4),
+                        "event_start_utc": r.get("event_start_utc"),
+                        "end_date": r.get("end_date"),
+                        "underlying_symbol": sym,
+                        "short_interval_sec": iv_sec,
+                        "outcome_yes": r.get("outcome_yes"),
+                        "outcome_no": r.get("outcome_no"),
+                        "venue": r.get("venue"),
+                        "clob_token_yes": r.get("clob_token_yes"),
+                        "clob_token_no": r.get("clob_token_no"),
+                        "clob_token_id": r.get("clob_token_yes" if side_s == "YES" else "clob_token_no"),
+                        "book_source": r.get("book_source"),
+                        "entry_slippage_bps": r.get("entry_slippage_bps"),
+                        "entry_mode": "AUTO_PILOT",
+                    },
+                    now=ref_now,
+                )
+                if bet_res.get("ok"):
+                    blocked_ids.add(mid)
+                    if sym:
+                        held_syms.add(sym)
+                    if end_bucket:
+                        held_side_end.add((side_s, end_bucket))
+                    held_side_count[side_s] = same_side_open + 1
+                    entries_now.append({
+                        "market_id": mid,
+                        "symbol": sym,
+                        "side": side_s,
+                        "entry_prob": entry_p,
+                        "stake_usd": float(bet_res["position"]["stake_usd"]),
+                        "net_edge_pct": float(r.get("net_edge_pct") or 0.0),
+                        "book_source": str(r.get("book_source") or "GAMMA_FALLBACK"),
+                        "beta_scale": beta_cluster_mult,
+                    })
+
+        # 5) 汇总日志与持久化状态
+        with self._lock:
+            self._status["enabled"] = bool(rt_cfg.prediction_auto_enabled)
+            self._status["interval_sec"] = int(rt_cfg.prediction_auto_interval_sec)
+            self._status["min_edge_pct"] = min_edge
+            self._status["max_open_positions"] = max_open
+            self._status["early_tp_prob"] = tp_prob
+            self._status["daily_loss_cap_pct"] = float(rt_cfg.prediction_daily_loss_cap_pct)
+            self._status["require_clob_l2"] = require_clob
+            self._status["clob_health"] = clob_health
+            self._status["brier_guard_status"] = str(brier_guard.get("status") or "WARMUP")
+            self._status["brier_kelly_mult"] = kelly_mult
+            self._status["brier_edge_penalty_pct"] = edge_penalty
+            self._status["streak_guard"] = streak_guard
+            self._status["online_temp"] = float(brier_guard.get("online_temp") or 1.07)
+            self._status["online_pool_weight"] = float(brier_guard.get("online_pool_weight") or 0.75)
+            self._status["l2_recorder"] = l2_rec_summary
+            self._status["cycle_count"] = int(self._status.get("cycle_count") or 0) + 1
+            self._status["auto_entries"] = int(self._status.get("auto_entries") or 0) + len(entries_now)
+            self._status["early_exits"] = int(self._status.get("early_exits") or 0) + len(early_exits_now)
+            self._status["auto_settlements"] = int(self._status.get("auto_settlements") or 0) + len(settled_now)
+            self._status["daily_pnl_usd"] = daily_pnl
+            self._status["daily_loss_halted"] = daily_halted
+            self._status["last_cycle_utc"] = ts_iso
+            self._status["last_error"] = ""
+
+            for st_item in settled_now:
+                pnl_s = float(st_item.get("pnl_usd") or 0.0)
+                self._append_event(
+                    ts_iso,
+                    "SETTLE",
+                    f"到期自动结算 {st_item.get('symbol', '')} {'胜' if pnl_s > 0 else '负'} {pnl_s:+.2f} USD",
+                    str(st_item.get("market_id") or ""),
+                )
+            for ex_item in early_exits_now:
+                kind = "EARLY_TP" if "TP" in ex_item["reason"] else "EARLY_SL"
+                self._append_event(
+                    ts_iso,
+                    kind,
+                    f"盘中自动平仓 [{ex_item['side']}] {ex_item['pnl_usd']:+.2f} USD · {ex_item['reason']}",
+                    ex_item["market_id"],
+                )
+            for en_item in entries_now:
+                lbl = "UP" if en_item["side"] == "YES" else "DOWN"
+                self._append_event(
+                    ts_iso,
+                    "ENTRY",
+                    f"自动建仓 {en_item['symbol']} 买 {lbl} @ {en_item['entry_prob']*100:.1f}¢ · ${en_item['stake_usd']:.2f} (净Edge +{en_item['net_edge_pct']:.2f}% · {en_item['book_source']})",
+                    en_item["market_id"],
+                )
+            if daily_halted:
+                self._append_event(
+                    ts_iso,
+                    "HALT",
+                    f"触发单日亏损熔断 ({daily_pnl:+.2f} USD <= -{max_loss_usd:.2f} USD)，已暂停新开仓",
+                )
+                self._status["last_summary"] = f"已触发单日亏损熔断（{daily_pnl:+.2f} USD），仅保留盯市与平仓结算"
+            elif streak_guard["in_cooldown"]:
+                mm_cd, ss_cd = divmod(max(0, int(streak_guard["cooldown_remaining_sec"])), 60)
+                self._status["last_summary"] = (
+                    f"Hawkes 连败冷静保护中（剩 {mm_cd:02d}:{ss_cd:02d} · {streak_guard['reason']}）· 暂停新开仓"
+                )
+            elif entries_now or early_exits_now or settled_now:
+                self._status["last_summary"] = (
+                    f"本轮动作：建仓 {len(entries_now)} · 提前平仓 {len(early_exits_now)} · 到期结算 {len(settled_now)}"
+                )
+            elif require_clob and int(scan_res.get("clob_l2_count") or 0) == 0:
+                self._status["last_summary"] = (
+                    f"Polymarket CLOB L2 暂不可达 · 真度铁闸已暂停自动开仓（已拦 {skipped_no_clob} 笔滞后 Gamma 快照 · 持仓 {len(ledger.state.get('positions') or [])}/{max_open}）"
+                )
+            else:
+                cd_tag = f" · 试探{probe_mult:.1f}×" if probe_mult < 0.99 else ""
+                beta_tag = f" · 同向聚类拦截 {skipped_beta_cluster}" if skipped_beta_cluster > 0 else ""
+                self._status["last_summary"] = (
+                    f"盯盘正常 · 扫描 {len(rows)} 场 5m/15m（CLOB: {scan_res.get('clob_l2_count', 0)}）· "
+                    f"持仓 {len(ledger.state.get('positions') or [])}/{max_open} · T={float(brier_guard.get('online_temp') or 1.08):.2f}{cd_tag}{beta_tag}"
+                )
+            self._save_status()
+
+        return {
+            "ok": True,
+            "cycle_utc": ts_iso,
+            "scanned": len(rows),
+            "clob_l2_count": int(scan_res.get("clob_l2_count") or 0),
+            "clob_health": clob_health,
+            "skipped_no_clob": skipped_no_clob,
+            "skipped_beta_cluster": skipped_beta_cluster,
+            "brier_guard": brier_guard,
+            "streak_guard": streak_guard,
+            "entries": entries_now,
+            "early_exits": early_exits_now,
+            "settled": settled_now,
+            "daily_pnl_usd": daily_pnl,
+            "daily_loss_halted": daily_halted,
+            "status": self.get_status(rt_cfg),
+        }
+
+
+_GLOBAL_RUNNER_LOCK = threading.Lock()
+_GLOBAL_RUNNERS: dict[str, PredictionAutoRunner] = {}
+
+
+def get_prediction_auto_runner(
+    *,
+    runtime_config_path: Path | None = None,
+    secrets_path: Path | None = None,
+) -> PredictionAutoRunner:
+    """按 runtime_config_path 维度获取线程安全的预测自治引擎单例。"""
+    key = str(Path(runtime_config_path).resolve()) if runtime_config_path else "__default__"
+    with _GLOBAL_RUNNER_LOCK:
+        runner = _GLOBAL_RUNNERS.get(key)
+        if runner is None:
+            runner = PredictionAutoRunner(
+                runtime_config_path=runtime_config_path,
+                secrets_path=secrets_path,
+            )
+            _GLOBAL_RUNNERS[key] = runner
+        return runner

@@ -91,6 +91,8 @@ class AlphaParams:
     vix_backwardation_mult: float = 0.78
     # V4.5 实验数学流形与自进化引擎模式 ("off" | "wdro" | "sym_evo" | "csevo")
     experimental_mode: str = "csevo"
+    # 盘中战术破冰叠加（默认 False 保证历史日线回测 100% 一致；模拟盘盘中可开启防熊市全天死锁）
+    intraday_pulse_overlay: bool = False
 
 
 @dataclass(frozen=True)
@@ -244,7 +246,11 @@ def evaluate_market_regime(
     if (px < ema50 and ema20 < ema50) or (
         below_falling_200 and vix_val is not None and vix_val >= p.secular_bear_panic_vix
     ):
-        eff_bear_pos = p.bear_max_positions if p.allow_bear_dip else 0
+        eff_bear_pos = (
+            max(2, p.bear_max_positions)
+            if p.intraday_pulse_overlay
+            else (p.bear_max_positions if p.allow_bear_dip else 0)
+        )
         if not (px < ema50 and ema20 < ema50):
             bear_msg = (
                 f"深熊恐慌盾牌：{ALPHA_BENCHMARK_SYMBOL}({px:.1f})<下行SMA200({sma200:.1f})且VIX={vix_val:.1f}≥{p.secular_bear_panic_vix:.0f}，"
@@ -428,10 +434,20 @@ def compute_stock_snapshot(
         score = float(np.clip(score, 0.0, 100.0))
         reason = f"抄底反转(右)：RSI2={rsi2:.0f} Z20={z20:+.2f} 止跌企稳，RS63={rs63:+.1%}"
 
-    # 模式 B：强势龙头主升浪 / 缩量回踩 / 放量突破（仅非熊市启用）
-    elif not is_bear:
-        rs_gate = 0.04 if regime.state == "CAUTIOUS" else 0.01
-        trend_ok = (px > ema20) and (ema20 > ema50) and (rs20 >= rs_gate) and (rs63 >= -0.02)
+    # 模式 B：强势龙头主升浪 / 缩量回踩 / 放量突破（非熊市启用，或开启盘中战术破冰时允许逆势日内领涨股出击）
+    elif (not is_bear) or (
+        p.intraday_pulse_overlay
+        and has_live
+        and rs20 >= 0.04
+        and px >= prev_close * 1.003
+        and (intraday_open is None or intraday_open <= 0 or px >= intraday_open * 1.001)
+    ):
+        rs_gate = 0.04 if regime.state in {"CAUTIOUS", "BEAR_CRASH"} else 0.01
+        trend_ok = (
+            ((px > ema20) and (ema20 > ema50) and (rs20 >= rs_gate) and (rs63 >= -0.02))
+            if not is_bear
+            else ((px > ema10 or px >= prev_close * 1.006) and (rs20 >= rs_gate))
+        )
         if regime.state == "CAUTIOUS":
             trend_ok = trend_ok and (px > ema10)
         not_overheated = (rsi5 <= 82.0) and (dist_ema20 <= 0.22)
