@@ -58,6 +58,7 @@ class RateLimiter:
 
     def __init__(self, max_per_second: float = 2.0, *, burst: int | None = None) -> None:
         self._rate = max(0.1, float(max_per_second))
+        self._limit = max(1, int(round(self._rate)))
         self._capacity = float(burst) if burst is not None else max(1.0, min(4.0, self._rate * 2.0))
         self._tokens = self._capacity
         self._last_refill = time.monotonic()
@@ -387,21 +388,28 @@ class SchwabClient:
         norm_side = side.strip().upper()
         if norm_side not in {"BUY", "SELL"}:
             raise BrokerError("rejected", f"不支持的委托方向：{side}")
-        clean_qty = round(float(qty), 4)
-        clean_price = round(float(limit_price), 2)
+        raw_qty = float(qty)
+        raw_px = float(limit_price)
+        if not (math.isfinite(raw_qty) and math.isfinite(raw_px)):
+            raise BrokerError("rejected", "下单数量与限价必须为有限实数")
+        clean_qty = round(raw_qty, 4)
+        clean_price = round(raw_px, 4) if raw_px < 1.0 else round(raw_px, 2)
+        if clean_price >= 1.0:
+            clean_price = round(clean_price, 2)
         if clean_qty <= 0 or clean_price <= 0:
             raise BrokerError("rejected", "下单数量或限价必须大于 0")
         norm_sym = symbol.strip().upper()
+        price_str = f"{clean_price:.4f}" if clean_price < 1.0 else f"{clean_price:.2f}"
         order_spec = {
             "orderType": "LIMIT",
             "session": "NORMAL",
             "duration": "DAY",
-            "price": f"{clean_price:.2f}",
+            "price": price_str,
             "orderStrategyType": "SINGLE",
             "orderLegCollection": [
                 {
                     "instruction": norm_side,
-                    "quantity": clean_qty,
+                    "quantity": int(clean_qty) if abs(clean_qty - round(clean_qty)) < 1e-6 else clean_qty,
                     "instrument": {"symbol": norm_sym, "assetType": "EQUITY"},
                 }
             ],
@@ -414,21 +422,41 @@ class SchwabClient:
         if match:
             return match.group(1)
         now_ref = self._clock().astimezone(timezone.utc)
+        # 兜底回查：包含刚刚瞬时成交（FILLED）的新委托，防止成交过快误报丢失单号
         try:
-            recent_orders = self.open_orders(account_hash, now=now_ref)
+            r_list = self._call_client(
+                "回查近期订单",
+                "get_orders_for_account",
+                account_hash,
+                from_entered_datetime=now_ref - timedelta(minutes=2),
+                to_entered_datetime=now_ref + timedelta(minutes=5),
+                idempotent=True,
+            )
+            raw_rows = self._json(r_list, "回查近期订单")
+            for row in (raw_rows if isinstance(raw_rows, list) else []):
+                if not isinstance(row, dict):
+                    continue
+                oid = str(row.get("orderId") or "").strip()
+                legs = row.get("orderLegCollection") or []
+                leg = legs[0] if (legs and isinstance(legs[0], dict)) else {}
+                inst = leg.get("instrument") if isinstance(leg.get("instrument"), dict) else {}
+                sym_r = str((inst or {}).get("symbol") or "").strip().upper()
+                side_r = str(leg.get("instruction") or "").strip().upper()
+                qty_r = _to_float(row.get("quantity", leg.get("quantity")))
+                px_r = _to_float(row.get("price"))
+                created = _to_utc_datetime(row.get("enteredTime"), fallback=now_ref)
+                px_tol = 1e-4 if clean_price < 1.0 else 1e-2
+                if (
+                    oid
+                    and sym_r == norm_sym
+                    and side_r == norm_side
+                    and abs(qty_r - clean_qty) <= 1e-4
+                    and abs(px_r - clean_price) <= px_tol
+                    and abs((now_ref - created).total_seconds()) <= 30.0
+                ):
+                    return oid
         except BrokerError:
-            recent_orders = []
-        for order in recent_orders:
-            age_s = abs((now_ref - order.created_at).total_seconds())
-            if (
-                order.order_id
-                and order.symbol == norm_sym
-                and order.side == norm_side
-                and abs(order.quantity - clean_qty) <= 1e-4
-                and abs(order.limit_price - clean_price) <= 1e-2
-                and age_s <= 30.0
-            ):
-                return order.order_id
+            pass
         raise BrokerError("other", "未能获取嘉信真实委托单号")
 
     def cancel(self, account_hash: str, order_id: str) -> None:

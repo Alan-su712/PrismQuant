@@ -1,0 +1,111 @@
+"""PrismChronos v1.0 确定性二进制微结构内核与跨所反射性张量引擎。"""
+
+from __future__ import annotations
+
+from quant_system.prism_core.chronos_kernel.ablation_verifier import (
+    benchmark_binary_wal_kernel,
+    benchmark_hawkes_toxicity_shield,
+    build_live_chronos_telemetry,
+    compute_deflated_sharpe_ratio,
+    get_cached_or_run_chronos_benchmark,
+    run_chronos_ablation_suite,
+)
+from quant_system.prism_core.chronos_kernel.binary_wal import (
+    CHRONOS_RECORD_DTYPE,
+    EVENT_AGGR_TRADE,
+    EVENT_BOOK_TOP,
+    EVENT_LIQUIDATION,
+    EVENT_MARK_FUNDING,
+    EVENT_OI_DELTA,
+    FLAG_BUY_SIDE,
+    FLAG_IS_MAKER,
+    FLAG_SELL_SIDE,
+    WAL_HEADER_SIZE,
+    WAL_RECORD_SIZE,
+    BinaryWALWriter,
+    ChronosEvent,
+    DeterministicReplayState,
+    ZeroCopyWALReader,
+    build_record_batch_from_dicts,
+    compute_frame_checksum_scalar,
+    compute_frame_checksum_vectorized,
+)
+from quant_system.prism_core.chronos_kernel.cross_venue_hawkes import (
+    CrossVenueHawkesEngine,
+    CrossVenuePricingSnapshot,
+    VenueQuoteSample,
+)
+from quant_system.prism_core.chronos_kernel.funding_stochastic_control import (
+    FundingOptimalControlPlan,
+    JumpDiffusionOUFundingController,
+)
+from quant_system.prism_core.chronos_kernel.hlc_clock import (
+    CHRONOS_EPOCH_OFFSET_US,
+    CrossVenueClockSkewCalibrator,
+    HLCTimestamp,
+    HybridLogicalClock,
+    decode_venue_code,
+    encode_venue_code,
+    merge_causal_multivenue_events,
+    pack_hlc,
+    symbol_fnv1a_u32,
+    unpack_hlc,
+)
+from quant_system.prism_core.chronos_kernel.liquidation_cascade_field import (
+    CascadePhaseDiagnostics,
+    LiquidationCascadeField,
+    isolated_liquidation_price,
+    tiered_maintenance_margin_rate,
+)
+from quant_system.prism_core.chronos_kernel.tensor_alpha_router import (
+    TensorAlphaRouter,
+    TensorSignalDecision,
+)
+
+__all__ = [
+    "BinaryWALWriter",
+    "CHRONOS_EPOCH_OFFSET_US",
+    "CHRONOS_RECORD_DTYPE",
+    "CascadePhaseDiagnostics",
+    "ChronosEvent",
+    "CrossVenueClockSkewCalibrator",
+    "CrossVenueHawkesEngine",
+    "CrossVenuePricingSnapshot",
+    "DeterministicReplayState",
+    "EVENT_AGGR_TRADE",
+    "EVENT_BOOK_TOP",
+    "EVENT_LIQUIDATION",
+    "EVENT_MARK_FUNDING",
+    "EVENT_OI_DELTA",
+    "FLAG_BUY_SIDE",
+    "FLAG_IS_MAKER",
+    "FLAG_SELL_SIDE",
+    "FundingOptimalControlPlan",
+    "HLCTimestamp",
+    "HybridLogicalClock",
+    "JumpDiffusionOUFundingController",
+    "LiquidationCascadeField",
+    "TensorAlphaRouter",
+    "TensorSignalDecision",
+    "VenueQuoteSample",
+    "WAL_HEADER_SIZE",
+    "WAL_RECORD_SIZE",
+    "ZeroCopyWALReader",
+    "benchmark_binary_wal_kernel",
+    "benchmark_hawkes_toxicity_shield",
+    "build_live_chronos_telemetry",
+    "build_record_batch_from_dicts",
+    "compute_deflated_sharpe_ratio",
+    "compute_frame_checksum_scalar",
+    "compute_frame_checksum_vectorized",
+    "decode_venue_code",
+    "encode_venue_code",
+    "get_cached_or_run_chronos_benchmark",
+    "isolated_liquidation_price",
+    "merge_causal_multivenue_events",
+    "pack_hlc",
+    "run_chronos_ablation_suite",
+    "symbol_fnv1a_u32",
+    "tiered_maintenance_margin_rate",
+    "unpack_hlc",
+]

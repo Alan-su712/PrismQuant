@@ -1,4 +1,4 @@
-"""Unified Batch & Streaming Orchestrator for AI Quant V4.5 Experimental Suite.
+"""Unified Batch & Streaming Orchestrator for PrismQuant Experimental Suite.
 
 Binds:
   - Group A (sibling modules from ``@neon-exp-geometry``, imported via

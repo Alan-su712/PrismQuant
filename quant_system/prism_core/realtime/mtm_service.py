@@ -1,0 +1,639 @@
+"""PrismQuant 双域 1 秒级实时盯市引擎（Crypto 1s WS + TradFi Schwab/IBKR/美股实时报价）。
+
+核心职责：
+1. 加密域（Binance / Bybit / OKX）：将 1s WebSocket 实时标记价/盘口价按与 ConvexityExecutionFSM
+   100% 数学一致的逐仓永续公式实时叠加到持仓、账户净值、收益率与行情评分矩阵上；
+2. 传统金融域（Schwab / IBKR / 美股）：后台独立高频拉取当前持仓与关注池实时成交价（优先复用
+   券商实时接口，未授权时无缝降级至免密钥公开美股实时源），按秒级重算持仓市值、浮动盈亏与总净值；
+3. 严守只读估值边界：绝不抢写交易引擎账本锁，同时为 /api/realtime/mtm、/api/crypto/omni 与
+   /api/status 提供毫秒级统一实时盯市快照，杜绝全量轮询与 1s 增量刷新的价格回跳。
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import threading
+import time
+import urllib.parse
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from copy import deepcopy
+from datetime import datetime, timezone
+from typing import Any, Callable, Sequence
+
+from quant_system.security.host_sentinel import HostSecuritySentinel
+
+DEFAULT_TRADFI_WATCH_SYMBOLS: tuple[str, ...] = (
+    "SPY",
+    "QQQ",
+    "NVDA",
+    "AAPL",
+    "MSFT",
+    "TSLA",
+    "AMZN",
+    "META",
+    "GOOGL",
+    "AMD",
+)
+
+
+def _safe_pos_float(val: Any) -> float:
+    try:
+        f = float(val)
+    except (TypeError, ValueError):
+        return 0.0
+    return f if (math.isfinite(f) and f > 0.0) else 0.0
+
+
+def extract_live_crypto_marks(
+    ws_ticks: dict[str, Any] | None,
+    *,
+    max_age_ms: float = 30_000.0,
+    now_ms: float | None = None,
+) -> dict[str, dict[str, float]]:
+    """从 WS 快照提取每个合约的最新有效价格、基差与毫秒时间戳（自动剔除断流过期的僵尸报价）。"""
+    out: dict[str, dict[str, float]] = {}
+    if not isinstance(ws_ticks, dict):
+        return out
+    ref_ms = float(now_ms) if now_ms is not None else (time.time() * 1000.0)
+    for raw_sym, tick in ws_ticks.items():
+        if not isinstance(tick, dict):
+            continue
+        sym = str(raw_sym or tick.get("symbol") or "").strip().upper()
+        if not sym:
+            continue
+        upd_ms = float(tick.get("last_update_ms") or 0.0)
+        if upd_ms > 0.0 and (ref_ms - upd_ms) > max_age_ms:
+            continue
+        mark = _safe_pos_float(tick.get("mark_price"))
+        mid = _safe_pos_float(tick.get("mid"))
+        last = _safe_pos_float(tick.get("last_price"))
+        bid = _safe_pos_float(tick.get("bid"))
+        ask = _safe_pos_float(tick.get("ask"))
+        if mid <= 0.0 and bid > 0.0 and ask > 0.0:
+            mid = 0.5 * (bid + ask)
+        # 优先取 500ms 实时盘口中间价 mid（真正亚秒级跳动）；无盘口时回退 mark_price / last_price
+        eff_mark = mid if mid > 0.0 else (mark if mark > 0.0 else last)
+        if eff_mark <= 0.0:
+            continue
+        eff_last = last if last > 0.0 else (mid if mid > 0.0 else eff_mark)
+        index_px = _safe_pos_float(tick.get("index_price"))
+        basis_bps = ((eff_mark - index_px) / index_px * 10000.0) if index_px > 0.0 else 0.0
+        out[sym] = {
+            "mark_price": eff_mark,
+            "last_price": eff_last,
+            "mid": mid if mid > 0.0 else eff_mark,
+            "index_price": index_px,
+            "basis_bps": round(basis_bps, 2),
+            "last_update_ms": float(tick.get("last_update_ms") or 0.0),
+        }
+    return out
+
+
+def overlay_crypto_realtime_mtm(
+    ax_state: dict[str, Any] | None,
+    f_ledger: dict[str, Any] | None,
+    scan_data: dict[str, Any] | None,
+    ws_ticks: dict[str, Any] | None,
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None, dict[str, Any] | None, dict[str, Any]]:
+    """将 1s WS 实时价格叠加重算到 Alpha-X 持仓、账本净值与衍生品评分矩阵上。"""
+    live_marks = extract_live_crypto_marks(ws_ticks)
+    ax_out = deepcopy(ax_state) if isinstance(ax_state, dict) else None
+    lg_out = deepcopy(f_ledger) if isinstance(f_ledger, dict) else None
+    sc_out = deepcopy(scan_data) if isinstance(scan_data, dict) else None
+
+    updated_symbols: list[str] = []
+    pos_mtm_map: dict[str, dict[str, Any]] = {}
+
+    if ax_out is not None:
+        positions = ax_out.get("positions")
+        if isinstance(positions, dict):
+            total_upnl = 0.0
+            used_margin = 0.0
+            for sym, pos in positions.items():
+                if not isinstance(pos, dict):
+                    continue
+                sym_u = str(sym).strip().upper()
+                tick_info = live_marks.get(sym_u)
+                entry = _safe_pos_float(pos.get("entry_price"))
+                qty = _safe_pos_float(pos.get("quantity"))
+                iso_m = max(1e-6, float(pos.get("isolated_margin_usd") or 0.0))
+                side = str(pos.get("side") or "LONG").strip().upper()
+
+                if tick_info is not None and entry > 0.0 and qty > 0.0:
+                    px = tick_info["mark_price"]
+                    raw_upnl = ((px - entry) * qty) if side == "LONG" else ((entry - px) * qty)
+                    # 逐仓单仓最大浮亏不超过其独立保证金，防止极端跳空污染全局账户回撤
+                    upnl = max(-iso_m, raw_upnl)
+                    roe = upnl / iso_m * 100.0
+                    pos["mark_price"] = round(px, 6)
+                    pos["notional_usd"] = round(qty * px, 2)
+                    pos["unrealized_pnl_usd"] = round(upnl, 4)
+                    pos["roe_pct"] = round(roe, 2)
+                    r_unit = _safe_pos_float(pos.get("r_unit_price"))
+                    if r_unit > 0.0:
+                        cur_r = ((px - entry) / r_unit) if side == "LONG" else ((entry - px) / r_unit)
+                        pos["mfe_r"] = round(max(float(pos.get("mfe_r") or 0.0), max(0.0, cur_r)), 2)
+                        pos["mae_r"] = round(max(float(pos.get("mae_r") or 0.0), max(0.0, -cur_r)), 2)
+                    updated_symbols.append(sym_u)
+
+                cur_upnl = float(pos.get("unrealized_pnl_usd") or 0.0)
+                total_upnl += cur_upnl
+                used_margin += float(pos.get("isolated_margin_usd") or 0.0)
+                pos_mtm_map[sym_u] = {
+                    "symbol": sym_u,
+                    "side": side,
+                    "entry_price": float(pos.get("entry_price") or 0.0),
+                    "mark_price": float(pos.get("mark_price") or 0.0),
+                    "notional_usd": float(pos.get("notional_usd") or 0.0),
+                    "isolated_margin_usd": float(pos.get("isolated_margin_usd") or 0.0),
+                    "unrealized_pnl_usd": round(cur_upnl, 4),
+                    "roe_pct": float(pos.get("roe_pct") or 0.0),
+                    "mfe_r": pos.get("mfe_r"),
+                    "mae_r": pos.get("mae_r"),
+                }
+
+            wallet = float(ax_out.get("wallet_balance_usd") or 0.0)
+            eq = max(0.0, wallet + total_upnl)
+            peak = max(float(ax_out.get("peak_equity_usd") or eq), eq)
+            ax_out["unrealized_pnl_usd"] = round(total_upnl, 4)
+            ax_out["equity_usd"] = round(eq, 4)
+            ax_out["peak_equity_usd"] = round(peak, 4)
+            ax_out["available_balance_usd"] = round(max(0.0, wallet - used_margin), 4)
+            if updated_symbols:
+                ax_out["mtm_live_utc"] = datetime.now(timezone.utc).isoformat()
+
+    if lg_out is not None and isinstance(lg_out.get("positions"), dict):
+        lg_upnl = 0.0
+        for sym, pos in lg_out["positions"].items():
+            if not isinstance(pos, dict):
+                continue
+            sym_u = str(sym).strip().upper()
+            tick_info = live_marks.get(sym_u)
+            entry = _safe_pos_float(pos.get("entry_price"))
+            qty = _safe_pos_float(pos.get("quantity"))
+            side = str(pos.get("side") or "LONG").strip().upper()
+            if tick_info is not None and entry > 0.0 and qty > 0.0:
+                px = tick_info["mark_price"]
+                upnl = ((px - entry) * qty) if side == "LONG" else ((entry - px) * qty)
+                pos["mark_price"] = round(px, 6)
+                pos["unrealized_pnl_usd"] = round(upnl, 4)
+                iso_m = max(1e-6, float(pos.get("isolated_margin_usd") or 0.0))
+                pos["roe_pct"] = round(upnl / iso_m * 100.0, 2)
+            lg_upnl += float(pos.get("unrealized_pnl_usd") or 0.0)
+        if "wallet_balance_usd" in lg_out:
+            lg_out["unrealized_pnl_usd"] = round(lg_upnl, 4)
+            lg_out["equity_usd"] = round(max(0.0, float(lg_out.get("wallet_balance_usd") or 0.0) + lg_upnl), 4)
+
+    matrix_marks: dict[str, dict[str, float]] = {}
+    if sc_out is not None and isinstance(sc_out.get("rows"), list):
+        for row in sc_out["rows"]:
+            if not isinstance(row, dict):
+                continue
+            sym_u = str(row.get("symbol") or "").strip().upper()
+            tick_info = live_marks.get(sym_u)
+            if tick_info is not None:
+                row["mark_price"] = round(tick_info["mark_price"], 6)
+                if tick_info.get("index_price", 0.0) > 0.0:
+                    row["basis_bps"] = tick_info["basis_bps"]
+                matrix_marks[sym_u] = {
+                    "mark_price": row["mark_price"],
+                    "basis_bps": float(row.get("basis_bps") or 0.0),
+                }
+    for sym_u, tick_info in live_marks.items():
+        if sym_u not in matrix_marks:
+            matrix_marks[sym_u] = {
+                "mark_price": round(tick_info["mark_price"], 6),
+                "basis_bps": tick_info["basis_bps"],
+            }
+
+    init_cap = float((ax_out or {}).get("initial_capital_usd") or (lg_out or {}).get("initial_capital_usd") or 10000.0)
+    eq_usd = float((ax_out or {}).get("equity_usd") if ax_out and "equity_usd" in ax_out else (lg_out or {}).get("equity_usd") or init_cap)
+    upnl_usd = float((ax_out or {}).get("unrealized_pnl_usd") if ax_out and "unrealized_pnl_usd" in ax_out else (lg_out or {}).get("unrealized_pnl_usd") or 0.0)
+    avail_usd = float((ax_out or {}).get("available_balance_usd") if ax_out and "available_balance_usd" in ax_out else (lg_out or {}).get("available_balance_usd") or 0.0)
+    ret_pct = ((eq_usd / init_cap) - 1.0) * 100.0 if init_cap > 1e-9 else 0.0
+
+    summary = {
+        "equity_usd": round(eq_usd, 4),
+        "initial_capital_usd": round(init_cap, 2),
+        "available_balance_usd": round(avail_usd, 4),
+        "unrealized_pnl_usd": round(upnl_usd, 4),
+        "return_pct": round(ret_pct, 2),
+        "updated_positions": updated_symbols,
+        "positions": pos_mtm_map,
+        "marks": matrix_marks,
+    }
+    return ax_out, lg_out, sc_out, summary
+
+
+def _fetch_yahoo_chart_price(symbol: str, *, timeout: float = 2.5) -> dict[str, Any] | None:
+    """零密钥轻量抓取单只美股 Yahoo Finance 实时最新价（支持盘前/盘中/盘后）。"""
+    sym = str(symbol or "").strip().upper()
+    if not sym:
+        return None
+    url = (
+        "https://query1.finance.yahoo.com/v8/finance/chart/"
+        f"{urllib.parse.quote(sym)}?interval=1m&range=1d&includePrePost=true"
+    )
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) PrismQuant/1.0",
+            "Accept": "application/json",
+        },
+        method="GET",
+    )
+    ssl_ctx = HostSecuritySentinel.create_hardened_ssl_context(verify_cert=True)
+    t0 = time.monotonic()
+    try:
+        with urllib.request.urlopen(req, timeout=timeout, context=ssl_ctx) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except Exception:  # noqa: BLE001
+        return None
+    lat_ms = round((time.monotonic() - t0) * 1000.0, 1)
+    try:
+        result = (data.get("chart") or {}).get("result") or []
+        if not result:
+            return None
+        meta = result[0].get("meta") or {}
+        # 优先取盘中最新价；盘外若有最新 1m K 线收盘则取最鲜价
+        px = _safe_pos_float(meta.get("regularMarketPrice"))
+        indicators = (result[0].get("indicators") or {}).get("quote") or []
+        if indicators and isinstance(indicators[0], dict):
+            closes = indicators[0].get("close") or []
+            for c in reversed(closes):
+                cv = _safe_pos_float(c)
+                if cv > 0.0:
+                    px = cv
+                    break
+        if px <= 0.0:
+            px = _safe_pos_float(meta.get("previousClose"))
+        if px <= 0.0:
+            return None
+        prev_close = _safe_pos_float(meta.get("chartPreviousClose") or meta.get("previousClose"))
+        chg_pct = ((px / prev_close) - 1.0) * 100.0 if prev_close > 0.0 else 0.0
+        return {
+            "symbol": sym,
+            "price": round(px, 4),
+            "bid": round(px, 4),
+            "ask": round(px, 4),
+            "prev_close": round(prev_close, 4),
+            "change_pct": round(chg_pct, 2),
+            "latency_ms": lat_ms,
+            "source": "public_us_live",
+            "updated_ms": int(time.time() * 1000),
+        }
+    except Exception:  # noqa: BLE001
+        return None
+
+
+class TradFiRealtimeFeed:
+    """传统金融（Schwab / IBKR / 美股公开行情）独立后台秒级实时报价缓存引擎。"""
+
+    def __init__(
+        self,
+        venue_id: str = "schwab",
+        symbols: Sequence[str] = DEFAULT_TRADFI_WATCH_SYMBOLS,
+        *,
+        poll_interval_sec: float = 1.5,
+        idle_sleep_sec: float = 120.0,
+        quote_fetcher: Callable[[Sequence[str]], tuple[str, dict[str, dict[str, Any]]]] | None = None,
+    ) -> None:
+        self.venue_id = str(venue_id or "schwab").strip().lower()
+        self.poll_interval_sec = max(1.0, float(poll_interval_sec))
+        self.idle_sleep_sec = max(15.0, float(idle_sleep_sec))
+        self._custom_fetcher = quote_fetcher
+        self._lock = threading.Lock()
+        self._symbols: list[str] = list(dict.fromkeys(str(s).strip().upper() for s in symbols if str(s).strip()))[:25]
+        self._ticks: dict[str, dict[str, Any]] = {}
+        self._connected = False
+        self._source = "idle"
+        self._avg_latency_ms: float | None = None
+        self._last_error = ""
+        self._last_access_ts = time.time()
+        self._poll_count = 0
+        self._stop_ev = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def touch(self, symbols: Sequence[str] | None = None) -> None:
+        with self._lock:
+            self._last_access_ts = time.time()
+            if symbols:
+                merged = list(dict.fromkeys([
+                    *(str(s).strip().upper() for s in symbols if str(s).strip()),
+                    *self._symbols,
+                ]))[:25]
+                self._symbols = merged
+
+    def start(self) -> None:
+        with self._lock:
+            self._last_access_ts = time.time()
+            if self._thread is not None and self._thread.is_alive():
+                return
+            self._stop_ev.clear()
+            self._thread = threading.Thread(
+                target=self._run_loop,
+                name=f"prism-tradfi-rt-{self.venue_id}",
+                daemon=True,
+            )
+            self._thread.start()
+
+    def stop(self) -> None:
+        self._stop_ev.set()
+        self._connected = False
+
+    def all_snapshots(self) -> dict[str, dict[str, Any]]:
+        with self._lock:
+            self._last_access_ts = time.time()
+            return deepcopy(self._ticks)
+
+    def status(self) -> dict[str, Any]:
+        with self._lock:
+            now_ms = int(time.time() * 1000)
+            fresh = sum(1 for t in self._ticks.values() if (now_ms - int(t.get("updated_ms") or 0)) < 30_000)
+            return {
+                "venue": self.venue_id,
+                "connected": bool(self._connected and fresh > 0),
+                "source": self._source,
+                "fresh_symbols": fresh,
+                "symbols_subscribed": list(self._symbols),
+                "avg_latency_ms": self._avg_latency_ms,
+                "polls": self._poll_count,
+                "last_error": self._last_error,
+            }
+
+    def _fetch_once(self, symbols: list[str]) -> tuple[str, dict[str, dict[str, Any]]]:
+        if self._custom_fetcher is not None:
+            return self._custom_fetcher(symbols)
+
+        # 1. 若配置为嘉信或盈透，优先尝试本机官方券商通道（毫秒级单次批量请求）
+        t0 = time.monotonic()
+        if self.venue_id == "schwab":
+            try:
+                from quant_system.broker.schwab_client import SchwabClient
+                from quant_system.secrets_store import has_secret
+
+                if has_secret("schwab_app_key", env_var="SCHWAB_APP_KEY") and has_secret("schwab_app_secret", env_var="SCHWAB_APP_SECRET"):
+                    qmap = SchwabClient().quotes(symbols)
+                    if qmap:
+                        lat = round((time.monotonic() - t0) * 1000.0, 1)
+                        now_ms = int(time.time() * 1000)
+                        out: dict[str, dict[str, Any]] = {}
+                        for sym, q in qmap.items():
+                            px = _safe_pos_float(getattr(q, "last", 0.0))
+                            bid = _safe_pos_float(getattr(q, "bid", 0.0))
+                            ask = _safe_pos_float(getattr(q, "ask", 0.0))
+                            if px <= 0.0 and bid > 0.0 and ask > 0.0:
+                                px = 0.5 * (bid + ask)
+                            if px > 0.0:
+                                out[str(sym).upper()] = {
+                                    "symbol": str(sym).upper(),
+                                    "price": round(px, 4),
+                                    "bid": round(bid if bid > 0 else px, 4),
+                                    "ask": round(ask if ask > 0 else px, 4),
+                                    "prev_close": 0.0,
+                                    "change_pct": 0.0,
+                                    "latency_ms": lat,
+                                    "source": "schwab_live",
+                                    "updated_ms": now_ms,
+                                }
+                        if out:
+                            return "schwab_live", out
+            except Exception:  # noqa: BLE001
+                pass
+        elif self.venue_id == "ibkr":
+            try:
+                from quant_system.runtime_config import load_runtime_config
+                from quant_system.venues.ibkr_client import IBKRClient
+
+                rt = load_runtime_config()
+                qmap = IBKRClient(gateway_url=rt.ibkr_gateway_url, verify_ssl=rt.ibkr_verify_ssl).quotes(symbols)
+                if qmap:
+                    lat = round((time.monotonic() - t0) * 1000.0, 1)
+                    now_ms = int(time.time() * 1000)
+                    out = {}
+                    for sym, q in qmap.items():
+                        px = _safe_pos_float(getattr(q, "last", 0.0))
+                        if px > 0.0:
+                            out[str(sym).upper()] = {
+                                "symbol": str(sym).upper(),
+                                "price": round(px, 4),
+                                "bid": round(_safe_pos_float(getattr(q, "bid", 0.0)) or px, 4),
+                                "ask": round(_safe_pos_float(getattr(q, "ask", 0.0)) or px, 4),
+                                "prev_close": 0.0,
+                                "change_pct": 0.0,
+                                "latency_ms": lat,
+                                "source": "ibkr_live",
+                                "updated_ms": now_ms,
+                            }
+                    if out:
+                        return "ibkr_live", out
+            except Exception:  # noqa: BLE001
+                pass
+
+        # 2. 免密钥公开美股实时源回退（小批量并发拉取，每只独立 2.2s 超时保护）
+        batch = symbols[:16]
+        out_pub: dict[str, dict[str, Any]] = {}
+        with ThreadPoolExecutor(max_workers=min(6, max(1, len(batch)))) as pool:
+            futs = {pool.submit(_fetch_yahoo_chart_price, s, timeout=2.2): s for s in batch}
+            for fut in as_completed(futs, timeout=4.0):
+                try:
+                    item = fut.result()
+                    if item and item.get("price", 0.0) > 0.0:
+                        out_pub[item["symbol"]] = item
+                except Exception:  # noqa: BLE001
+                    continue
+        if out_pub:
+            return "public_us_live", out_pub
+        return "unavailable", {}
+
+    def _run_loop(self) -> None:
+        while not self._stop_ev.is_set():
+            with self._lock:
+                idle_sec = time.time() - self._last_access_ts
+                syms = list(self._symbols)
+            if idle_sec > self.idle_sleep_sec:
+                if self._stop_ev.wait(2.0):
+                    break
+                continue
+            if syms:
+                try:
+                    src, fetched = self._fetch_once(syms)
+                    with self._lock:
+                        self._poll_count += 1
+                        if fetched:
+                            self._ticks.update(fetched)
+                            self._connected = True
+                            self._source = src
+                            lats = [float(v.get("latency_ms") or 0.0) for v in fetched.values() if float(v.get("latency_ms") or 0.0) > 0.0]
+                            self._avg_latency_ms = round(sum(lats) / len(lats), 1) if lats else None
+                            self._last_error = ""
+                        else:
+                            self._last_error = "no_quotes_returned"
+                except Exception as err:  # noqa: BLE001
+                    with self._lock:
+                        self._last_error = f"{type(err).__name__}: {err}"
+            if self._stop_ev.wait(self.poll_interval_sec):
+                break
+
+
+_TRADFI_FEED_LOCK = threading.Lock()
+_TRADFI_FEEDS: dict[str, TradFiRealtimeFeed] = {}
+
+
+def get_tradfi_realtime_feed(
+    venue_id: str = "schwab",
+    symbols: Sequence[str] | None = None,
+    *,
+    auto_start: bool = True,
+) -> TradFiRealtimeFeed:
+    """获取并按需懒启动传统金融（Schwab / IBKR / 美股）常驻秒级实时报价单例。"""
+    vid = str(venue_id or "schwab").strip().lower()
+    if vid not in {"schwab", "ibkr"}:
+        vid = "schwab"
+    with _TRADFI_FEED_LOCK:
+        feed = _TRADFI_FEEDS.get(vid)
+        if feed is None:
+            init_syms = list(symbols) if symbols else list(DEFAULT_TRADFI_WATCH_SYMBOLS)
+            feed = TradFiRealtimeFeed(vid, init_syms)
+            _TRADFI_FEEDS[vid] = feed
+        elif symbols:
+            feed.touch(symbols)
+        if auto_start:
+            feed.start()
+        return feed
+
+
+def overlay_tradfi_realtime_mtm(
+    status_data: dict[str, Any] | None,
+    paper_ledger: dict[str, Any] | None,
+    tradfi_ticks: dict[str, Any] | None,
+) -> tuple[dict[str, Any] | None, dict[str, Any]]:
+    """将美股/传统金融实时价格叠加重算到模拟盘持仓、市值、浮盈亏与账户总净值上。"""
+    st_out = deepcopy(status_data) if isinstance(status_data, dict) else {}
+    ticks = tradfi_ticks if isinstance(tradfi_ticks, dict) else {}
+
+    # 优先使用 status.positions，其次兜底 paper_ledger.positions
+    pos_map = st_out.get("positions")
+    if not isinstance(pos_map, dict) or not pos_map:
+        ledger_pos = (paper_ledger or {}).get("positions") if isinstance(paper_ledger, dict) else None
+        if isinstance(ledger_pos, dict) and ledger_pos:
+            pos_map = deepcopy(ledger_pos)
+            st_out["positions"] = pos_map
+        else:
+            pos_map = {}
+
+    cash_val = st_out.get("cash")
+    if not isinstance(cash_val, (int, float)):
+        cash_val = (paper_ledger or {}).get("cash") if isinstance(paper_ledger, dict) else None
+    cash = float(cash_val) if isinstance(cash_val, (int, float)) else 0.0
+
+    old_mv_total = 0.0
+    new_mv_total = 0.0
+    total_cost = 0.0
+    updated_positions: list[str] = []
+    pos_mtm_out: dict[str, dict[str, Any]] = {}
+
+    for sym, pos in pos_map.items():
+        if not isinstance(pos, dict):
+            continue
+        sym_u = str(sym).strip().upper()
+        qty = float(pos.get("quantity") or 0.0)
+        avg_px = float(pos.get("avg_price") or 0.0)
+        old_mv = float(pos.get("market_value") or 0.0)
+        if old_mv <= 0.0 and qty > 0.0 and avg_px > 0.0:
+            old_mv = qty * avg_px
+        old_mv_total += old_mv
+
+        tick = ticks.get(sym_u)
+        tick_upd_ms = float((tick or {}).get("updated_ms") or 0.0) if isinstance(tick, dict) else 0.0
+        tick_fresh = (tick_upd_ms <= 0.0) or ((time.time() * 1000.0 - tick_upd_ms) <= 45_000.0)
+        live_px = _safe_pos_float((tick or {}).get("price")) if (isinstance(tick, dict) and tick_fresh) else 0.0
+        if live_px > 0.0 and qty > 0.0:
+            mv = round(qty * live_px, 2)
+            pos["last_price"] = round(live_px, 4)
+            pos["market_value"] = mv
+            updated_positions.append(sym_u)
+        else:
+            mv = old_mv
+            if qty > 0.0 and mv > 0.0 and "last_price" not in pos:
+                pos["last_price"] = round(mv / qty, 4)
+
+        cost = qty * avg_px
+        diff = round(mv - cost, 2) if (cost > 0.0 and mv > 0.0) else 0.0
+        pct = round((mv / cost - 1.0) * 100.0, 2) if (cost > 0.0 and mv > 0.0) else 0.0
+        pos["open_pnl_usd"] = diff
+        pos["open_pnl_pct"] = pct
+        new_mv_total += mv
+        if cost > 0.0 and mv > 0.0:
+            total_cost += cost
+        pos_mtm_out[sym_u] = {
+            "symbol": sym_u,
+            "quantity": qty,
+            "avg_price": avg_px,
+            "last_price": float(pos.get("last_price") or 0.0),
+            "market_value": round(mv, 2),
+            "open_pnl_usd": diff,
+            "open_pnl_pct": pct,
+        }
+
+    # 同步刷新信号池里的最新价格
+    signals = st_out.get("signals")
+    quotes_out: dict[str, dict[str, Any]] = {}
+    if isinstance(signals, dict):
+        for sym, sg in signals.items():
+            sym_u = str(sym).strip().upper()
+            tick = ticks.get(sym_u)
+            live_px = _safe_pos_float((tick or {}).get("price")) if isinstance(tick, dict) else 0.0
+            if live_px > 0.0 and isinstance(sg, dict):
+                sg["price"] = round(live_px, 4)
+                quotes_out[sym_u] = {"price": round(live_px, 4), "change_pct": float(tick.get("change_pct") or 0.0)}
+    for sym_u, tick in ticks.items():
+        if sym_u not in quotes_out and isinstance(tick, dict):
+            px = _safe_pos_float(tick.get("price"))
+            if px > 0.0:
+                quotes_out[sym_u] = {"price": round(px, 4), "change_pct": float(tick.get("change_pct") or 0.0)}
+
+    # 计算最新总净值与今日盈亏增量
+    has_cash_or_pos = isinstance(cash_val, (int, float)) or bool(pos_map)
+    old_eq = float(st_out.get("equity") or (cash + old_mv_total))
+    if updated_positions and has_cash_or_pos:
+        new_eq = round(cash + new_mv_total, 2)
+        eq_delta = new_eq - old_eq
+        st_out["equity"] = new_eq
+        if isinstance(st_out.get("daily_pnl"), (int, float)):
+            st_out["daily_pnl"] = round(float(st_out["daily_pnl"]) + eq_delta, 2)
+        elif isinstance(st_out.get("day_start_equity"), (int, float)) and float(st_out["day_start_equity"]) > 0:
+            st_out["daily_pnl"] = round(new_eq - float(st_out["day_start_equity"]), 2)
+        st_out["mtm_live_utc"] = datetime.now(timezone.utc).isoformat()
+    else:
+        new_eq = old_eq
+
+    open_pnl_total = round(new_mv_total - total_cost, 2) if total_cost > 0.0 else 0.0
+    open_pnl_pct = round((open_pnl_total / total_cost) * 100.0, 2) if total_cost > 0.0 else 0.0
+
+    summary = {
+        "equity_usd": round(new_eq, 2),
+        "cash_usd": round(cash, 2),
+        "daily_pnl_usd": round(float(st_out.get("daily_pnl") or 0.0), 2),
+        "open_pnl_usd": open_pnl_total,
+        "open_pnl_pct": open_pnl_pct,
+        "total_cost_usd": round(total_cost, 2),
+        "total_mv_usd": round(new_mv_total, 2),
+        "updated_positions": updated_positions,
+        "positions": pos_mtm_out,
+        "quotes": quotes_out,
+    }
+    return (st_out if status_data is not None else None), summary
+
+
+__all__ = [
+    "DEFAULT_TRADFI_WATCH_SYMBOLS",
+    "TradFiRealtimeFeed",
+    "extract_live_crypto_marks",
+    "get_tradfi_realtime_feed",
+    "overlay_crypto_realtime_mtm",
+    "overlay_tradfi_realtime_mtm",
+]

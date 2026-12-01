@@ -29,15 +29,17 @@ from quant_system.engine.journal import Journal, sanitize_text
 from quant_system.engine.strategy_executors import (
     compute_swing_targets,
     execute_alpha_swing_intents,
+    execute_intraday_pulse_intents,
     execute_swing_intents,
     fallback_calm_bull_multiplier,
 )
-from quant_system.io_utils import atomic_write_json, ensure_utc
+from quant_system.io_utils import FileLock, atomic_write_json, ensure_utc
 from quant_system.llm.risk_filter import LLMRiskFilter
 from quant_system.options.live_vol_signal import LiveVolMonitor
 from quant_system.paths import (
     ALPHA_STATE_PATH as _DEFAULT_ALPHA_STATE_PATH,
     KILL_SWITCH_PATH as _DEFAULT_KILL_SWITCH_PATH,
+    LIVE_DIR as _DEFAULT_LIVE_DIR,
     LOGS_DIR as _DEFAULT_LOGS_DIR,
     PAPER_LEDGER_PATH as _DEFAULT_PAPER_LEDGER_PATH,
     PAPER_LOCK_PATH as _DEFAULT_PAPER_LOCK_PATH,
@@ -45,6 +47,9 @@ from quant_system.paths import (
     SWING_STATE_PATH as _DEFAULT_SWING_STATE_PATH,
 )
 from quant_system.risk.gate import Approved, OrderIntent, Rejected, RiskState, check_order
+from quant_system.secrets_store import get_vault_for_secrets_path
+from quant_system.security.api_scope_auditor import OrderVelocityBreaker
+from quant_system.security.audit_chain import TamperEvidentAuditChain
 from quant_system.strategy.alpha_ml_scorer import MLModelState
 from quant_system.strategy.alpha_stock_swing import (
     ALPHA_BENCHMARK_SYMBOL,
@@ -54,6 +59,7 @@ from quant_system.strategy.intraday_trend import IntradayTrendStrategy
 
 ALPHA_STATE_PATH = _DEFAULT_ALPHA_STATE_PATH
 KILL_SWITCH_PATH = _DEFAULT_KILL_SWITCH_PATH
+LIVE_DIR = _DEFAULT_LIVE_DIR
 LOGS_DIR = _DEFAULT_LOGS_DIR
 PAPER_LEDGER_PATH = _DEFAULT_PAPER_LEDGER_PATH
 PAPER_LOCK_PATH = _DEFAULT_PAPER_LOCK_PATH
@@ -168,6 +174,8 @@ class TradingRunner:
         vol_monitor: LiveVolMonitor | None = None,
         alpha_overrides: dict | None = None,
         dry_run_orders: bool = False,
+        secrets_path: Path | None = None,
+        velocity_breaker: OrderVelocityBreaker | None = None,
     ) -> None:
         if mode not in {"paper", "live"}:
             raise ValueError(f"未知模式：{mode}")
@@ -192,6 +200,12 @@ class TradingRunner:
         self.journal = journal or Journal(LOGS_DIR)
         self.status_path = Path(status_path or STATUS_PATH)
         self.kill_switch_path = Path(kill_switch_path or KILL_SWITCH_PATH)
+        self.secrets_path = Path(secrets_path) if secrets_path is not None else None
+        self._velocity_breaker = velocity_breaker or OrderVelocityBreaker(
+            venue="tradfi",
+            kill_switch_path=self.kill_switch_path,
+            audit_chain=TamperEvidentAuditChain(self.kill_switch_path.parent / "security_audit_chain.jsonl"),
+        )
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self.bar_store = BarStore(maxlen=400)
         self.consecutive_errors = 0
@@ -306,9 +320,26 @@ class TradingRunner:
                     reason=reason,
                 )
                 self.journal.record("signal", {"symbol": sym, "action": "SELL", "reason": reason}, now=now)
-                self._execute_intent(urgent_intent, pre_state, now, stopped_out=True)
+                try:
+                    self._execute_intent(urgent_intent, pre_state, now, stopped_out=True)
+                    urgent_signals[sym] = {"action": "SELL", "reason": reason}
+                except BrokerError as sell_err:
+                    err_msg = sanitize_text(f"{type(sell_err).__name__}: {sell_err}")
+                    logger.error("紧急硬止损卖出 %s 失败（继续执行其余持仓保护出场）：%s", sym, err_msg)
+                    self._last_error = err_msg
+                    self.journal.record(
+                        "error",
+                        {
+                            "mode": self.mode,
+                            "symbol": sym,
+                            "side": "SELL",
+                            "stage": "urgent_hard_stop",
+                            "message": err_msg,
+                        },
+                        now=now,
+                    )
+                    urgent_signals[sym] = {"action": "SELL", "reason": reason, "error": err_msg}
                 pre_state = self._refresh_risk_state(now, kill_active, False, {}, quotes=quotes)
-                urgent_signals[sym] = {"action": "SELL", "reason": reason}
         return urgent_signals
 
     def run_cycle(self, *, force_active: bool = False) -> dict:
@@ -336,6 +367,7 @@ class TradingRunner:
             from quant_system.calendar import is_crypto_symbol
 
             alpha_mode = self.settings.strategy_mode == "alpha_stock_swing"
+            pulse_mode = self.settings.strategy_mode == "intraday_pulse"
             bench_sym = "BTCUSDT" if any(is_crypto_symbol(x) for x in self.settings.universe) else ALPHA_BENCHMARK_SYMBOL
             held_and_open = (
                 *self.broker.positions().keys(),
@@ -344,7 +376,7 @@ class TradingRunner:
             quote_syms = list(
                 dict.fromkeys(
                     (*self.settings.universe, bench_sym, *held_and_open)
-                    if alpha_mode
+                    if (alpha_mode or pulse_mode)
                     else (*self.settings.universe, *held_and_open)
                 )
             )
@@ -374,38 +406,54 @@ class TradingRunner:
                     self.bar_store.update(sym, bars, now)
 
             if self.risk_filter.needs_refresh(now):
-                t_llm = time.monotonic()
-                try:
-                    refreshed = self.risk_filter.refresh(self.settings.universe, now)
-                    self.journal.record(
-                        "llm",
-                        {
-                            "mode": self.mode,
-                            "fresh": self.risk_filter.is_fresh(now),
-                            "error": getattr(self.risk_filter, "_last_error", ""),
-                            "counts": {
-                                light: sum(1 for a in refreshed.values() if a.light == light)
-                                for light in ("green", "yellow", "red")
+                if pulse_mode and not getattr(self, "_llm_bg_running", False):
+                    # 秒级短线引擎：后台线程非阻塞刷新新闻/LLM 风险灯，绝不阻塞 1s~2s 主交易循环
+                    import threading as _th
+
+                    self._llm_bg_running = True
+
+                    def _bg_llm_refresh() -> None:
+                        try:
+                            self.risk_filter.refresh(self.settings.universe, self._clock())
+                        except Exception:  # noqa: BLE001
+                            pass
+                        finally:
+                            self._llm_bg_running = False
+
+                    _th.Thread(target=_bg_llm_refresh, daemon=True, name="pulse-llm-bg").start()
+                elif not pulse_mode:
+                    t_llm = time.monotonic()
+                    try:
+                        refreshed = self.risk_filter.refresh(self.settings.universe, now)
+                        self.journal.record(
+                            "llm",
+                            {
+                                "mode": self.mode,
+                                "fresh": self.risk_filter.is_fresh(now),
+                                "error": getattr(self.risk_filter, "_last_error", ""),
+                                "counts": {
+                                    light: sum(1 for a in refreshed.values() if a.light == light)
+                                    for light in ("green", "yellow", "red")
+                                },
                             },
-                        },
-                        now=now,
-                    )
-                except Exception as llm_err:  # noqa: BLE001
-                    logger.warning("LLM 风险刷新异常（不阻断持仓风控与平仓）：%s", llm_err)
-                    self.journal.record(
-                        "llm",
-                        {
-                            "mode": self.mode,
-                            "fresh": False,
-                            "error": sanitize_text(f"{type(llm_err).__name__}: {llm_err}"),
-                            "counts": {"green": 0, "yellow": 0, "red": 0},
-                        },
-                        now=now,
-                    )
-                # 若外部新闻/LLM 刷新耗时较长，重新拉取最新盘口避免报价过期误拦下单
-                if time.monotonic() - t_llm > 2.0:
-                    quotes = self.market.quotes(quote_syms)
-                    self._cache_quotes(quotes)
+                            now=now,
+                        )
+                    except Exception as llm_err:  # noqa: BLE001
+                        logger.warning("LLM 风险刷新异常（不阻断持仓风控与平仓）：%s", llm_err)
+                        self.journal.record(
+                            "llm",
+                            {
+                                "mode": self.mode,
+                                "fresh": False,
+                                "error": sanitize_text(f"{type(llm_err).__name__}: {llm_err}"),
+                                "counts": {"green": 0, "yellow": 0, "red": 0},
+                            },
+                            now=now,
+                        )
+                    # 若外部新闻/LLM 刷新耗时较长，重新拉取最新盘口避免报价过期误拦下单
+                    if time.monotonic() - t_llm > 2.0:
+                        quotes = self.market.quotes(quote_syms)
+                        self._cache_quotes(quotes)
 
             positions = self.broker.positions()
             open_orders = self.broker.open_orders()
@@ -420,7 +468,13 @@ class TradingRunner:
             entry_intents: list[tuple[float, OrderIntent]] = []
             self._last_signals = dict(urgent_signals)
 
-            if alpha_mode:
+            if pulse_mode:
+                exit_intents, entry_intents, pulse_signals = execute_intraday_pulse_intents(
+                    self, now, quotes, positions, open_orders, cash, stopped_out, llm_lights, llm_fresh
+                )
+                self._last_signals = {**pulse_signals, **urgent_signals}
+                risk_state = self._refresh_risk_state(now, kill_active, llm_fresh, llm_lights, quotes=quotes)
+            elif alpha_mode:
                 exit_intents, entry_intents, alpha_signals = self._alpha_swing_intents(
                     now, quotes, positions, open_orders, cash, stopped_out, llm_lights, llm_fresh
                 )
@@ -484,9 +538,29 @@ class TradingRunner:
                         ),
                     ))
 
-            # 出场优先执行
+            # 出场优先执行（单笔保护性 SELL 若遇 BrokerError 记录错误并继续保护其余所有持仓）
+            cycle_exit_error = ""
+            for sym_u, u_meta in urgent_signals.items():
+                if isinstance(u_meta, dict) and u_meta.get("error"):
+                    cycle_exit_error = str(u_meta["error"])
             for intent, was_stopped in exit_intents:
-                self._execute_intent(intent, risk_state, now, stopped_out=was_stopped)
+                try:
+                    self._execute_intent(intent, risk_state, now, stopped_out=was_stopped)
+                except BrokerError as sell_err:
+                    err_msg = sanitize_text(f"{type(sell_err).__name__}: {sell_err}")
+                    cycle_exit_error = err_msg
+                    logger.error("保护性卖出 %s 失败（继续执行其余持仓出场）：%s", intent.symbol, err_msg)
+                    self.journal.record(
+                        "error",
+                        {
+                            "mode": self.mode,
+                            "symbol": intent.symbol,
+                            "side": intent.side,
+                            "stage": "exit_intent",
+                            "message": err_msg,
+                        },
+                        now=now,
+                    )
                 risk_state = self._refresh_risk_state(now, kill_active, llm_fresh, llm_lights, quotes=quotes)
 
             # 再执行入场：信号强度高者优先，并按最新可用现金/模拟购买力钳制金额
@@ -517,7 +591,7 @@ class TradingRunner:
 
             self.consecutive_errors = 0
             self.safe_paused = False
-            self._last_error = ""
+            self._last_error = cycle_exit_error
             self._last_heartbeat_at = now
             self.journal.record(
                 "loop",
@@ -705,6 +779,37 @@ class TradingRunner:
             )
             return
         assert isinstance(decision, Approved)
+        if self.mode == "live":
+            vault = get_vault_for_secrets_path(self.secrets_path)
+            if vault.is_enrolled() and vault.status().get("sealed"):
+                self.journal.record(
+                    "risk_reject",
+                    {"symbol": decision.symbol, "side": decision.side, "reason": "vault_sealed"},
+                    now=now,
+                )
+                return
+            cached_q = self._last_quotes.get(decision.symbol)
+            ref_mid_price = (
+                float(cached_q.mid)
+                if (cached_q is not None and math.isfinite(cached_q.mid) and cached_q.mid > 0)
+                else float(decision.limit_price)
+            )
+            ok_vel, vel_reason = self._velocity_breaker.check_and_record_order(
+                decision.symbol,
+                float(decision.limit_price),
+                ref_mid_price,
+                now=now.timestamp(),
+                venue="tradfi",
+            )
+            if not ok_vel:
+                if vault.is_enrolled():
+                    vault.seal_and_zeroize(emergency=True, reason="tradfi_velocity_breaker")
+                self.journal.record(
+                    "risk_reject",
+                    {"symbol": decision.symbol, "side": decision.side, "reason": vel_reason},
+                    now=now,
+                )
+                return
         if self.mode == "paper" and self.dry_run_orders:
             self.journal.record(
                 "dry_run_intent",
@@ -725,7 +830,11 @@ class TradingRunner:
             decision.quantity,
             decision.limit_price,
         )
-        if stopped_out and hasattr(self.broker, "mark_stopped_out"):
+        if (
+            stopped_out
+            and self.settings.strategy_mode != "intraday_pulse"
+            and hasattr(self.broker, "mark_stopped_out")
+        ):
             self.broker.mark_stopped_out(decision.symbol)
         self.journal.record(
             "order",
@@ -741,6 +850,18 @@ class TradingRunner:
             },
             now=now,
         )
+        # 秒级模拟盘零延迟闭环：在 intraday_pulse 模式下当秒立即用实时盘口完成撮合成交入账
+        if (
+            self.mode == "paper"
+            and self.settings.strategy_mode == "intraday_pulse"
+            and self._last_quotes
+            and hasattr(self.broker, "sync")
+        ):
+            prev_fills = len(self.broker.fills()) if hasattr(self.broker, "fills") else 0
+            self.broker.sync(self._last_quotes)
+            if hasattr(self.broker, "fills"):
+                for fill in self.broker.fills()[prev_fills:]:
+                    self.journal.record("fill", fill, now=now)
 
     def _write_status(
         self,
@@ -887,32 +1008,34 @@ def format_status_line(status: dict) -> str:
     )
 
 
+def resolve_runner_lock_path(mode: str, venue: str, *, is_crypto_track: bool = False) -> Path:
+    """统一计算实盘与模拟盘单实例文件锁路径（与 run_crypto_paper_daemon 共享同一加密模拟锁）。"""
+    clean_venue = str(venue or "schwab").strip().lower()
+    if str(mode or "").strip().lower() == "live":
+        return Path(LIVE_DIR) / f"live_{clean_venue}.lock"
+    if is_crypto_track:
+        from quant_system.prism_core.alpha_x.crypto_runner import crypto_paper_lock_path
+
+        return crypto_paper_lock_path(clean_venue, base_lock_path=PAPER_LOCK_PATH)
+    return Path(PAPER_LOCK_PATH)
+
+
 def _acquire_single_instance_lock(lock_path: Path):
-    """获取进程级独占文件锁，防止意外双开两个模拟盘进程互相覆盖 ledger.json。"""
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
-    fh = lock_path.open("a+b")
+    """基于跨平台 FileLock 获取进程级独占文件锁，防止双开模拟盘或实盘进程互相污染账本或重复发单。"""
+    stack = contextlib.ExitStack()
     try:
-        fh.seek(0, os.SEEK_END)
-        if fh.tell() == 0:
-            fh.write(b"0")
-            fh.flush()
-        fh.seek(0)
-        if os.name == "nt":
-            import msvcrt
-
-            msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
-        else:
-            import fcntl
-
-            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        fh.close()
+        stack.enter_context(FileLock(lock_path, timeout_s=0.1, poll_s=0.01))
+    except (TimeoutError, OSError):
+        stack.close()
         return None
-    return fh
+    return stack
 
 
 def _release_single_instance_lock(fh) -> None:
     if fh is None:
+        return
+    if isinstance(fh, contextlib.ExitStack):
+        fh.close()
         return
     try:
         fh.seek(0)
@@ -994,12 +1117,13 @@ def run(
         is_crypto_track = VENUE_PRESETS[eff_venue]["market_track"] == "crypto_spot"
         eff_crypto_exec_mode = str(rt_cfg.crypto_exec_mode or "spot").strip().lower() if is_crypto_track else ""
 
-        lock_path = (PAPER_LOCK_PATH.parent / f"paper_{eff_venue}.lock") if is_crypto_track else PAPER_LOCK_PATH
+        lock_path = resolve_runner_lock_path(mode, eff_venue, is_crypto_track=is_crypto_track)
         lock_fh = None
-        if mode == "paper" and not once and not fake_data:
+        if not fake_data and (mode == "live" or not once):
             lock_fh = _acquire_single_instance_lock(lock_path)
             if lock_fh is None:
-                print("检测到已有同渠道模拟盘进程正在运行，已拒绝重复启动。", flush=True)
+                mode_label = "实盘" if mode == "live" else "模拟盘"
+                print(f"检测到已有同渠道{mode_label}进程正在运行，已拒绝重复启动。", flush=True)
                 return 2
 
         # 当处于加密渠道且选定 USDⓈ-M 永续合约模式时，主守护进程自动驱动 PrismCore Alpha-X 双速微账户引擎
@@ -1011,10 +1135,11 @@ def run(
             and strategy is None
             and settings is None
         ):
-            from quant_system.paths import crypto_alpha_state_path, crypto_attribution_path
-            from quant_system.prism_core.alpha_x.crypto_runner import run_alpha_x_cycle
-            from quant_system.prism_core.alpha_x.execution_fsm import ConvexityExecutionFSM
-            from quant_system.prism_core.realtime.ws_stream import get_realtime_feed, is_tick_fresh
+            from quant_system.prism_core.alpha_x.crypto_runner import (
+                run_alpha_x_cycle,
+                step_ws_fast_positions,
+            )
+            from quant_system.prism_core.realtime.ws_stream import get_realtime_feed
             from quant_system.runtime_config import MICRO_CHALLENGE_UNIVERSE
 
             c_root = PAPER_LEDGER_PATH.parents[1] / f"crypto_{eff_venue}"
@@ -1036,7 +1161,10 @@ def run(
             try:
                 while True:
                     try:
-                        ax_res = run_alpha_x_cycle(venue_id=eff_venue)
+                        ax_res = run_alpha_x_cycle(
+                            venue_id=eff_venue,
+                            allow_live_execution=False,
+                        )
                         ax_st = ax_res["state"]
                         ax_att = ax_res["attribution"]
                         now_utc = datetime.now(timezone.utc)
@@ -1110,30 +1238,13 @@ def run(
                                 pass
                         if ws_feed is not None:
                             try:
-                                cur_rt = load_runtime_config()
-                                fsm_fast = ConvexityExecutionFSM(
+                                fast_res = step_ws_fast_positions(
                                     eff_venue,
-                                    state_path=crypto_alpha_state_path(eff_venue),
-                                    attribution_path=crypto_attribution_path(eff_venue),
-                                    initial_capital_usd=cur_rt.crypto_paper_capital_usd,
-                                    risk_profile=cur_rt.crypto_risk_profile,
-                                    breakeven_r=cur_rt.crypto_breakeven_r,
-                                    trailing_atr_mult=cur_rt.crypto_trailing_atr_mult,
-                                    maker_only_entry=cur_rt.crypto_maker_only_entry,
-                                    max_dd_stop_pct=cur_rt.crypto_live_max_dd_stop_pct,
+                                    ws_feed,
+                                    allow_live_execution=(mode == "live"),
                                 )
-                                open_pos = fsm_fast.state.get("positions") or {}
-                                if open_pos:
-                                    snaps = ws_feed.all_snapshots()
-                                    live_marks = {
-                                        s: float(snaps[s]["mark_price"])
-                                        for s in open_pos
-                                        if s in snaps and is_tick_fresh(snaps[s], max_age_ms=15_000)
-                                    }
-                                    if live_marks:
-                                        evs = fsm_fast.update_positions(live_marks, fsm_fast.state.get("last_atr_pcts") or {})
-                                        if evs:
-                                            print(f"[WS 1s 快通道触发] {evs}", flush=True)
+                                if fast_res["events"]:
+                                    print(f"[WS 1s 快通道触发] {fast_res['events']}", flush=True)
                             except Exception:  # noqa: BLE001
                                 pass
                     if reload_requested:

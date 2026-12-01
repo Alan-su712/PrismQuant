@@ -1,0 +1,578 @@
+"""预测市场 Phase 3：零预测方向风险的组合结构性套利引擎（Complete-Set Dutch Book + 逻辑包含单调性倒挂）。
+
+核心数学套利原理：
+1. 完备集套利（Complete-Set / Dutch Book Arbitrage）：
+   - 对互斥穷尽的多候选事件（N >= 3，优先 Polymarket 官方 negRisk 盘）：
+     - 全包买 YES：若 sum_i VWAP_Ask(Yes_i) < 1.00 - fee，到期必有且仅有 1 项兑付 $1.00，锁定无风险利润；
+     - 全包买 NO：若 sum_i VWAP_Ask(No_i) < (N - 1) - fee，到期必有 N-1 项 NO 兑付 $1.00，锁定无风险利润。
+2. 跨行权价 / 跨期限单调性倒挂套利（Dominated Monotonicity Violation）：
+   - 若事件 A 逻辑上严格蕴含事件 B（A => B，如“BTC 3月前破 $120k” => “BTC 3月前破 $100k” 或 “3月前破 $100k” => “6月前破 $100k”）：
+   - 买 NO(A) + 买 YES(B) 在 A=1,B=1 时赔付 $1；A=0,B=0 时赔付 $1；A=0,B=1 时赔付 $2（A=1,B=0 逻辑不可能！）；
+   - 因此只要 Ask(No_A) + Ask(Yes_B) < 1.00 - fee，即可构建零下行风险 + 上行双倍彩蛋的确定性套利篮子！
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import urllib.parse
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from quant_system.io_utils import atomic_write_json
+from quant_system.paths import PREDICTION_ARB_SCAN_PATH
+from quant_system.prediction.polymarket_client import (
+    PolymarketClient,
+    _parse_json_list,
+    simulate_clob_fill,
+)
+from quant_system.venues.base import decode_transport_result, to_float
+
+_STRIKE_ABOVE_RE = re.compile(
+    r"(?:will\s+)?(?P<asset>bitcoin|btc|ethereum|eth|solana|sol|xrp|gold|nvidia|nvda|tesla|tsla|s&p\s*500|sp500|spy)\b"
+    r".*?\b(?P<dir>reach|hit|exceed|above|over|surpass|close above|trade above|dip to|drop below|fall below|under)\b"
+    r".*?\$(?P<num>\d[\d,]*(?:\.\d+)?)\s*(?P<unit>[kmb])?\b",
+    flags=re.IGNORECASE,
+)
+
+_ASSET_CANON = {
+    "bitcoin": "BTC",
+    "btc": "BTC",
+    "ethereum": "ETH",
+    "eth": "ETH",
+    "solana": "SOL",
+    "sol": "SOL",
+    "xrp": "XRP",
+    "gold": "GOLD",
+    "nvidia": "NVDA",
+    "nvda": "NVDA",
+    "tesla": "TSLA",
+    "tsla": "TSLA",
+    "s&p 500": "SP500",
+    "sp500": "SP500",
+    "spy": "SP500",
+}
+
+
+_BARRIER_TOUCH_RE = re.compile(
+    r"\b(?:reach|hit|touch|dip\s+to|drop\s+to|fall\s+to)\b",
+    flags=re.IGNORECASE,
+)
+_EUROPEAN_POINT_RE = re.compile(
+    r"\b(?:close\s+(?:above|below|over|under)|be\s+(?:above|below|over|under)|finish\s+(?:above|below)|"
+    r"settle\s+(?:above|below)|on\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+\d{1,2}\b)",
+    flags=re.IGNORECASE,
+)
+
+
+def _parse_strike_semantics(question: str, end_date: str) -> dict[str, Any] | None:
+    """从英文预测标题解析 `(asset, direction, strike_usd, deadline_day, is_barrier_touch)` 用于逻辑包含单调性校验。"""
+    q_str = str(question or "")
+    m = _STRIKE_ABOVE_RE.search(q_str)
+    if not m:
+        return None
+    raw_asset = re.sub(r"\s+", " ", m.group("asset").strip().lower())
+    asset = _ASSET_CANON.get(raw_asset)
+    if not asset:
+        return None
+    raw_dir = m.group("dir").strip().lower()
+    direction = "BELOW" if any(k in raw_dir for k in ("dip", "drop", "fall", "under")) else "ABOVE"
+    try:
+        val = float(m.group("num").replace(",", ""))
+    except ValueError:
+        return None
+    unit = (m.group("unit") or "").lower()
+    if unit == "k":
+        val *= 1_000.0
+    elif unit == "m":
+        val *= 1_000_000.0
+    elif unit == "b":
+        val *= 1_000_000_000.0
+    if val <= 0:
+        return None
+    end_day = str(end_date or "")[:10]
+    if len(end_day) < 10:
+        return None
+    # 严格区分美式单触及（reach/hit before date）与欧式时点收盘（close above / above on date）
+    is_barrier_touch = bool(_BARRIER_TOUCH_RE.search(q_str) and not _EUROPEAN_POINT_RE.search(q_str))
+    return {
+        "asset": asset,
+        "direction": direction,
+        "strike_usd": round(val, 2),
+        "end_day": end_day,
+        "is_barrier_touch": is_barrier_touch,
+    }
+
+
+def _leg_effective_ask(
+    mk: dict[str, Any],
+    *,
+    side: str,
+    clob_books: dict[str, dict[str, Any]],
+    probe_stake_usd: float,
+) -> dict[str, Any]:
+    """返回单条腿在目标名义额下的真实可成交卖一均价（优先 CLOB L2 吃单 VWAP，回退 Gamma bestAsk）。"""
+    side_u = side.upper()
+    tok = str(mk.get("clob_token_yes" if side_u == "YES" else "clob_token_no") or "").strip()
+    bk = clob_books.get(tok) if tok else None
+    if bk:
+        fill = simulate_clob_fill(bk, side="BUY", stake_usd=probe_stake_usd)
+        if fill.get("ok") and float(fill.get("vwap_price") or 0.0) >= 0.005:
+            return {
+                "ask_price": float(fill["vwap_price"]),
+                "best_ask": float(fill["best_ask"]),
+                "slippage_bps": float(fill["slippage_bps"]),
+                "depth_usd": float(fill["depth_usd"]),
+                "depth_ok": bool(fill["depth_ok"]),
+                "book_source": "CLOB_L2",
+                "token_id": tok,
+            }
+    # 回退 Gamma 快照
+    if side_u == "YES":
+        px = float(mk.get("best_ask_yes") or mk.get("market_prob_yes") or 0.5)
+    else:
+        bid_y = float(mk.get("best_bid_yes") or mk.get("market_prob_yes") or 0.5)
+        px = max(0.01, min(0.99, round(1.0 - bid_y, 4)))
+    return {
+        "ask_price": round(max(0.005, min(0.995, px)), 4),
+        "best_ask": round(max(0.005, min(0.995, px)), 4),
+        "slippage_bps": 0.0,
+        "depth_usd": float(mk.get("liquidity_usd") or 0.0),
+        "depth_ok": float(mk.get("liquidity_usd") or 0.0) >= probe_stake_usd,
+        "book_source": "GAMMA_FALLBACK",
+        "token_id": tok,
+    }
+
+
+def _normalize_raw_event_submarkets(ev: dict[str, Any]) -> list[dict[str, Any]]:
+    """将 Polymarket Gamma 原始 Event 的 sub-markets 统一规整为轻量可计算结构。"""
+    out: list[dict[str, Any]] = []
+    ev_title = str(ev.get("title") or ev.get("slug") or "")
+    for mk in ev.get("markets") or []:
+        if not isinstance(mk, dict) or mk.get("closed") or mk.get("archived"):
+            continue
+        mid = str(mk.get("id") or mk.get("conditionId") or "").strip()
+        if not mid:
+            continue
+        prices = [to_float(x, -1.0) for x in _parse_json_list(mk.get("outcomePrices"))]
+        clob_ids = [str(x) for x in _parse_json_list(mk.get("clobTokenIds"))]
+        if len(prices) < 2 or not (0.005 <= prices[0] <= 0.995):
+            continue
+        p_yes = prices[0]
+        p_no = prices[1] if (0.005 <= prices[1] <= 0.995) else round(1.0 - p_yes, 4)
+        best_bid = to_float(mk.get("bestBid"), max(0.005, p_yes - 0.005))
+        best_ask = to_float(mk.get("bestAsk"), min(0.995, p_yes + 0.005))
+        q_text = str(mk.get("groupItemTitle") or mk.get("question") or ev_title).strip()
+        out.append({
+            "market_id": mid,
+            "question": str(mk.get("question") or ev_title).strip(),
+            "label": q_text,
+            "end_date": str(mk.get("endDate") or ev.get("endDate") or "")[:19],
+            "market_prob_yes": round(p_yes, 4),
+            "market_prob_no": round(p_no, 4),
+            "best_bid_yes": round(best_bid, 4),
+            "best_ask_yes": round(best_ask, 4),
+            "liquidity_usd": round(to_float(mk.get("liquidityNum", mk.get("liquidity")), 0.0), 2),
+            "volume_usd": round(to_float(mk.get("volumeNum", mk.get("volume")), 0.0), 2),
+            "clob_token_yes": clob_ids[0] if len(clob_ids) >= 1 else "",
+            "clob_token_no": clob_ids[1] if len(clob_ids) >= 2 else "",
+        })
+    return out
+
+
+def fetch_raw_gamma_events(
+    client: PolymarketClient,
+    *,
+    max_events: int = 40,
+) -> list[dict[str, Any]]:
+    """安全小页拉取 Polymarket 原始多候选事件（每页 20 条，避免 12MB 响应超限）。"""
+    page_size = 20
+    pages = max(1, min(3, (int(max_events) + page_size - 1) // page_size))
+    out: list[dict[str, Any]] = []
+    offset = 0
+    for _ in range(pages):
+        qs = urllib.parse.urlencode({
+            "active": "true",
+            "closed": "false",
+            "order": "volume24hr",
+            "ascending": "false",
+            "limit": page_size,
+            "offset": offset,
+        })
+        try:
+            raw = client._transport("GET", f"{client.gamma_url}/events?{qs}", {}, None, min(client.timeout, 8.0))
+            evs = decode_transport_result(raw, "Polymarket Arb Gamma")
+            if not isinstance(evs, list) or not evs:
+                break
+            out.extend(e for e in evs if isinstance(e, dict) and not e.get("closed"))
+            offset += len(evs)
+            if len(evs) < page_size:
+                break
+        except Exception:  # noqa: BLE001
+            break
+    return out[: max(1, int(max_events))]
+
+
+def scan_complete_set_arbs(
+    events: list[dict[str, Any]],
+    *,
+    clob_books: dict[str, dict[str, Any]] | None = None,
+    target_stake_usd: float = 100.0,
+    fee_bps: float = 40.0,
+    require_clob_all_legs: bool = False,
+) -> list[dict[str, Any]]:
+    """扫描多候选互斥完备集（Complete-Set / Dutch Book）的 Long YES 与 Short NO 无风险套利。"""
+    books = clob_books or {}
+    fee_frac = max(0.0, float(fee_bps) / 10_000.0)
+    results: list[dict[str, Any]] = []
+
+    for ev in events:
+        if not isinstance(ev, dict) or ev.get("closed"):
+            continue
+        subs = _normalize_raw_event_submarkets(ev)
+        # 至少 3 个互斥候选、且不超过 18 个候选（过高腿数实盘扫单滑点与不完整风险太大）
+        if not (3 <= len(subs) <= 18):
+            continue
+        is_neg_risk = bool(ev.get("negRisk") or ev.get("enableNegRisk"))
+        ev_id = str(ev.get("id") or ev.get("slug") or "")
+        ev_title = str(ev.get("title") or ev.get("slug") or ev_id)
+        has_other = any("other" in str(m["label"]).lower() for m in subs)
+        n_legs = len(subs)
+        per_leg_probe = max(8.0, float(target_stake_usd) / n_legs)
+
+        # 1) 检查 Long Complete-Set：全包买 YES，到期必有且仅有 1 项兑付 $1.00
+        yes_legs: list[dict[str, Any]] = []
+        sum_yes_ask = 0.0
+        min_yes_cap = 1e12
+        clob_legs_yes = 0
+        for m in subs:
+            q = _leg_effective_ask(m, side="YES", clob_books=books, probe_stake_usd=per_leg_probe)
+            sum_yes_ask += q["ask_price"]
+            if q["book_source"] == "CLOB_L2":
+                clob_legs_yes += 1
+            # 单份组合需要投入 ask_price，故此腿支持的组合份数上限 = depth_usd / ask_price
+            cap_units = q["depth_usd"] / max(0.01, q["ask_price"])
+            min_yes_cap = min(min_yes_cap, cap_units)
+            yes_legs.append({
+                "market_id": m["market_id"],
+                "label": m["label"],
+                "side": "YES",
+                "end_date": m["end_date"],
+                **q,
+            })
+
+        # 仅当是官方 negRisk 互斥盘，或价格和落在合理完备集邻域 [0.75, 1.15] 内才纳入完备集监控（排除非互斥独立问题组合）
+        if is_neg_risk or (0.78 <= sum_yes_ask <= 1.14):
+            net_payout_yes = 1.0 - fee_frac
+            gross_edge_yes = 1.0 - sum_yes_ask
+            net_profit_unit_yes = net_payout_yes - sum_yes_ask
+            roi_yes_pct = (net_profit_unit_yes / max(0.05, sum_yes_ask)) * 100.0
+            cap_usd_yes = round(max(0.0, min_yes_cap * sum_yes_ask), 2) if min_yes_cap < 1e11 else 0.0
+            risk_note = (
+                "官方 NegRisk 互斥完备集（规则确保严格互斥）"
+                if is_neg_risk
+                else ("含 Other 兜底选项，请核对结算互斥条款" if has_other else "非 NegRisk 标记多候选盘，执行前需核对选项是否严格互斥穷尽")
+            )
+            all_clob_yes = clob_legs_yes == n_legs
+            exec_yes = bool(
+                net_profit_unit_yes > 0.003
+                and is_neg_risk
+                and cap_usd_yes >= 20.0
+                and ((not require_clob_all_legs) or all_clob_yes)
+            )
+            results.append({
+                "arb_id": f"cs_yes_{ev_id}",
+                "arb_type": "COMPLETE_SET_YES",
+                "arb_type_cn": "完备集全包买 YES",
+                "event_id": ev_id,
+                "title": ev_title,
+                "is_neg_risk": is_neg_risk,
+                "leg_count": n_legs,
+                "clob_leg_count": clob_legs_yes,
+                "all_legs_clob_verified": all_clob_yes,
+                "cost_per_unit": round(sum_yes_ask, 4),
+                "guaranteed_payout_per_unit": 1.0,
+                "gross_gap_pct": round(gross_edge_yes * 100.0, 2),
+                "guaranteed_roi_pct": round(roi_yes_pct, 2),
+                "executable": exec_yes,
+                "capacity_usd": cap_usd_yes,
+                "risk_note": risk_note if all_clob_yes else f"{risk_note}（缺全腿 CLOB 实盘深度，仅 Gamma 参考）",
+                "legs": yes_legs,
+            })
+
+        # 2) 检查 Short Complete-Set（全包买 NO，到期必有 N-1 项兑付 $1.00，仅对官方 NegRisk 盘有效）
+        if is_neg_risk:
+            no_legs: list[dict[str, Any]] = []
+            sum_no_ask = 0.0
+            min_no_cap = 1e12
+            clob_legs_no = 0
+            for m in subs:
+                q = _leg_effective_ask(m, side="NO", clob_books=books, probe_stake_usd=per_leg_probe)
+                sum_no_ask += q["ask_price"]
+                if q["book_source"] == "CLOB_L2":
+                    clob_legs_no += 1
+                cap_units = q["depth_usd"] / max(0.01, q["ask_price"])
+                min_no_cap = min(min_no_cap, cap_units)
+                no_legs.append({
+                    "market_id": m["market_id"],
+                    "label": m["label"],
+                    "side": "NO",
+                    "end_date": m["end_date"],
+                    **q,
+                })
+            payout_no = float(n_legs - 1)
+            net_profit_unit_no = (payout_no - fee_frac * n_legs * 0.25) - sum_no_ask
+            roi_no_pct = (net_profit_unit_no / max(0.1, sum_no_ask)) * 100.0
+            if net_profit_unit_no > 0.002:
+                cap_usd_no = round(max(0.0, min_no_cap * sum_no_ask), 2) if min_no_cap < 1e11 else 0.0
+                all_clob_no = clob_legs_no == n_legs
+                exec_no = bool(
+                    net_profit_unit_no > 0.003
+                    and cap_usd_no >= 20.0
+                    and ((not require_clob_all_legs) or all_clob_no)
+                )
+                results.append({
+                    "arb_id": f"cs_no_{ev_id}",
+                    "arb_type": "COMPLETE_SET_NO",
+                    "arb_type_cn": "完备集全包买 NO",
+                    "event_id": ev_id,
+                    "title": ev_title,
+                    "is_neg_risk": True,
+                    "leg_count": n_legs,
+                    "clob_leg_count": clob_legs_no,
+                    "all_legs_clob_verified": all_clob_no,
+                    "cost_per_unit": round(sum_no_ask, 4),
+                    "guaranteed_payout_per_unit": payout_no,
+                    "gross_gap_pct": round(((payout_no - sum_no_ask) / max(0.1, sum_no_ask)) * 100.0, 2),
+                    "guaranteed_roi_pct": round(roi_no_pct, 2),
+                    "executable": exec_no,
+                    "capacity_usd": cap_usd_no,
+                    "risk_note": (
+                        f"官方 NegRisk 互斥盘：全包 {n_legs} 腿 NO 到期必有 {n_legs-1} 腿兑付 $1"
+                        if all_clob_no
+                        else f"官方 NegRisk 互斥盘（缺全腿 CLOB 实盘深度，仅 Gamma 参考）"
+                    ),
+                    "legs": no_legs,
+                })
+
+    results.sort(key=lambda x: (0 if x["executable"] else 1, -float(x["guaranteed_roi_pct"]), -int(x["clob_leg_count"])))
+    return results
+
+
+def scan_monotonicity_arbs(
+    events: list[dict[str, Any]],
+    *,
+    clob_books: dict[str, dict[str, Any]] | None = None,
+    target_stake_usd: float = 100.0,
+    fee_bps: float = 40.0,
+    require_clob_all_legs: bool = False,
+) -> list[dict[str, Any]]:
+    """扫描跨行权价（Strike）与跨期限（Calendar）单调性逻辑包含倒挂（A => B 但 P(A) > P(B)）。"""
+    books = clob_books or {}
+    fee_frac = max(0.0, float(fee_bps) / 10_000.0)
+    parsed_items: list[tuple[dict[str, Any], dict[str, Any]]] = []
+
+    for ev in events:
+        if not isinstance(ev, dict) or ev.get("closed"):
+            continue
+        for m in _normalize_raw_event_submarkets(ev):
+            sem = _parse_strike_semantics(m["question"], m["end_date"])
+            if sem is not None:
+                parsed_items.append((m, sem))
+
+    arbs: list[dict[str, Any]] = []
+    seen_pairs: set[tuple[str, str]] = set()
+    probe = max(15.0, float(target_stake_usd) * 0.5)
+
+    for i in range(len(parsed_items)):
+        m_a, s_a = parsed_items[i]
+        for j in range(len(parsed_items)):
+            if i == j:
+                continue
+            m_b, s_b = parsed_items[j]
+            if m_a["market_id"] == m_b["market_id"]:
+                continue
+            if s_a["asset"] != s_b["asset"] or s_a["direction"] != s_b["direction"]:
+                continue
+
+            # 判断是否存在严格逻辑蕴含 A => B：
+            # 1) 同截止日，ABOVE 方向：高行权价 A > 低行权价 B (破 $120k => 破 $100k)
+            #    BELOW 方向：低行权价 A < 高行权价 B (跌破 $60k => 跌破 $70k)
+            # 2) 同行权价，较早截止日 A < 较晚截止日 B (3月前破 => 6月前破)
+            arb_type = ""
+            arb_cn = ""
+            if s_a["end_day"] == s_b["end_day"]:
+                if s_a["direction"] == "ABOVE" and s_a["strike_usd"] > s_b["strike_usd"]:
+                    arb_type = "STRIKE_MONOTONICITY"
+                    arb_cn = "行权价单调倒挂"
+                elif s_a["direction"] == "BELOW" and s_a["strike_usd"] < s_b["strike_usd"]:
+                    arb_type = "STRIKE_MONOTONICITY"
+                    arb_cn = "行权价单调倒挂"
+            elif (
+                abs(s_a["strike_usd"] - s_b["strike_usd"]) < 1e-6
+                and s_a["end_day"] < s_b["end_day"]
+                and bool(s_a.get("is_barrier_touch"))
+                and bool(s_b.get("is_barrier_touch"))
+            ):
+                arb_type = "CALENDAR_MONOTONICITY"
+                arb_cn = "跨期限单调倒挂"
+
+            if not arb_type:
+                continue
+            pair_key = (m_a["market_id"], m_b["market_id"])
+            if pair_key in seen_pairs:
+                continue
+            seen_pairs.add(pair_key)
+
+            # A => B 意味着组合「买 NO(A) + 买 YES(B)」最低保底兑付 $1.00（且若 B 发生而 A 未发生时双赢兑付 $2.00！）
+            q_no_a = _leg_effective_ask(m_a, side="NO", clob_books=books, probe_stake_usd=probe)
+            q_yes_b = _leg_effective_ask(m_b, side="YES", clob_books=books, probe_stake_usd=probe)
+            cost_unit = q_no_a["ask_price"] + q_yes_b["ask_price"]
+            net_profit_unit = (1.0 - fee_frac) - cost_unit
+            roi_pct = (net_profit_unit / max(0.05, cost_unit)) * 100.0
+            # 只保留明显倒挂（正收益或接近倒挂 cost_unit <= 1.03）的观察项
+            if cost_unit > 1.03:
+                continue
+            cap_units = min(
+                q_no_a["depth_usd"] / max(0.01, q_no_a["ask_price"]),
+                q_yes_b["depth_usd"] / max(0.01, q_yes_b["ask_price"]),
+            )
+            clob_cnt = int(q_no_a["book_source"] == "CLOB_L2") + int(q_yes_b["book_source"] == "CLOB_L2")
+            cap_usd_mono = round(max(0.0, cap_units * cost_unit), 2)
+            all_clob_mono = clob_cnt == 2
+            exec_mono = bool(
+                net_profit_unit > 0.003
+                and cap_usd_mono >= 20.0
+                and ((not require_clob_all_legs) or all_clob_mono)
+            )
+            arbs.append({
+                "arb_id": f"mono_{m_a['market_id']}_{m_b['market_id']}",
+                "arb_type": arb_type,
+                "arb_type_cn": arb_cn,
+                "event_id": f"{s_a['asset']}_{s_a['direction']}",
+                "title": f"{s_a['asset']} {arb_cn}：买 NO({s_a['strike_usd']:,.0f} @ {s_a['end_day']}) + 买 YES({s_b['strike_usd']:,.0f} @ {s_b['end_day']})",
+                "is_neg_risk": True,
+                "leg_count": 2,
+                "clob_leg_count": clob_cnt,
+                "all_legs_clob_verified": all_clob_mono,
+                "cost_per_unit": round(cost_unit, 4),
+                "guaranteed_payout_per_unit": 1.0,
+                "bonus_payout_per_unit": 2.0,
+                "gross_gap_pct": round((1.0 - cost_unit) * 100.0, 2),
+                "guaranteed_roi_pct": round(roi_pct, 2),
+                "executable": exec_mono,
+                "capacity_usd": cap_usd_mono,
+                "risk_note": (
+                    "逻辑蕴含 A ⇒ B：最低保底兑付 $1.00，落入中间区间双赢兑付 $2.00（需核对两盘结算源一致）"
+                    if all_clob_mono
+                    else "逻辑蕴含 A ⇒ B（缺双腿 CLOB 实盘深度，仅 Gamma 参考）"
+                ),
+                "legs": [
+                    {"market_id": m_a["market_id"], "label": f"NO · {m_a['question'][:75]}", "side": "NO", "end_date": m_a["end_date"], **q_no_a},
+                    {"market_id": m_b["market_id"], "label": f"YES · {m_b['question'][:75]}", "side": "YES", "end_date": m_b["end_date"], **q_yes_b},
+                ],
+            })
+
+    arbs.sort(key=lambda x: (0 if x["executable"] else 1, -float(x["guaranteed_roi_pct"])))
+    return arbs
+
+
+def scan_combinatorial_arbitrage(
+    *,
+    max_events: int = 40,
+    target_stake_usd: float = 100.0,
+    fee_bps: float = 40.0,
+    fetch_clob_depth: bool = True,
+    require_clob_all_legs: bool = True,
+    client: PolymarketClient | None = None,
+    raw_events: list[dict[str, Any]] | None = None,
+    clob_books_override: dict[str, dict[str, Any]] | None = None,
+    save_path: Path | None = None,
+    persist: bool = True,
+    secrets_path: Path | None = None,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """一站式扫描 Polymarket 全站完备集 Dutch Book 与逻辑包含倒挂套利机会（严格全腿 CLOB 深度核验）。"""
+    ref_now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    pclient = client or PolymarketClient.from_runtime(secrets_path=secrets_path, timeout=8.0)
+    events = list(raw_events) if raw_events is not None else fetch_raw_gamma_events(pclient, max_events=max_events)
+
+    clob_books: dict[str, dict[str, Any]] = dict(clob_books_override or {})
+    if fetch_clob_depth and clob_books_override is None and events:
+        # 收集重点多候选 NegRisk 盘（YES/NO 双侧）与价格门槛盘的 token，单次批量 POST /books 抓取
+        toks: list[str] = []
+        seen_toks: set[str] = set()
+
+        def _add_tok(tid: str) -> None:
+            if tid and tid not in seen_toks and len(toks) < 80:
+                seen_toks.add(tid)
+                toks.append(tid)
+
+        for ev in events:
+            subs = _normalize_raw_event_submarkets(ev)
+            if 3 <= len(subs) <= 14 and (ev.get("negRisk") or ev.get("enableNegRisk")):
+                for m in subs:
+                    _add_tok(m["clob_token_yes"])
+                    _add_tok(m["clob_token_no"])
+            else:
+                for m in subs:
+                    if _parse_strike_semantics(m["question"], m["end_date"]) is not None:
+                        _add_tok(m["clob_token_yes"])
+                        _add_tok(m["clob_token_no"])
+            if len(toks) >= 80:
+                break
+        if toks:
+            try:
+                clob_books = pclient.fetch_clob_books_batch(toks[:80], max_workers=6, per_req_timeout=2.8)
+            except Exception:  # noqa: BLE001
+                clob_books = {}
+
+    eff_req_clob = bool(require_clob_all_legs and fetch_clob_depth)
+    cs_arbs = scan_complete_set_arbs(
+        events,
+        clob_books=clob_books,
+        target_stake_usd=target_stake_usd,
+        fee_bps=fee_bps,
+        require_clob_all_legs=eff_req_clob,
+    )
+    mono_arbs = scan_monotonicity_arbs(
+        events,
+        clob_books=clob_books,
+        target_stake_usd=target_stake_usd,
+        fee_bps=fee_bps,
+        require_clob_all_legs=eff_req_clob,
+    )
+    combined = mono_arbs + cs_arbs
+    combined.sort(key=lambda x: (0 if x["executable"] else 1, -float(x["guaranteed_roi_pct"]), -int(x["clob_leg_count"])))
+    executable = [x for x in combined if x["executable"]]
+
+    out = {
+        "ok": True,
+        "generated_utc": ref_now.isoformat(timespec="seconds"),
+        "events_scanned": len(events),
+        "clob_books_loaded": len(clob_books),
+        "complete_set_count": len(cs_arbs),
+        "monotonicity_count": len(mono_arbs),
+        "executable_count": len(executable),
+        "fee_bps": float(fee_bps),
+        "target_stake_usd": float(target_stake_usd),
+        "opportunities": combined[:24],
+    }
+    if persist:
+        out_path = Path(save_path) if save_path is not None else PREDICTION_ARB_SCAN_PATH
+        atomic_write_json(out_path, out)
+    return out
+
+
+def load_combinatorial_arb_scan(path: Path | None = None) -> dict[str, Any] | None:
+    target = Path(path or PREDICTION_ARB_SCAN_PATH)
+    if not target.is_file():
+        return None
+    try:
+        raw = json.loads(target.read_text(encoding="utf-8"))
+        if isinstance(raw, dict) and raw.get("ok"):
+            return raw
+    except Exception:  # noqa: BLE001
+        pass
+    return None

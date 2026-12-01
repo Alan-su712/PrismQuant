@@ -8,11 +8,14 @@ from __future__ import annotations
 import json
 import math
 import os
+import secrets
+import shutil
 import tempfile
 import threading
 import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation, ROUND_FLOOR
 from pathlib import Path
 from typing import Any
 
@@ -168,3 +171,96 @@ def FileLock(lock_path: Path | str, *, timeout_s: float = 10.0, poll_s: float = 
                 except OSError:
                     pass
             fh.close()
+
+
+def safe_read_json(
+    path: Path | str,
+    default: Any = None,
+    *,
+    retries: int = 5,
+    retry_delay_s: float = 0.015,
+    backup_corrupt: bool = False,
+) -> Any:
+    """Read JSON safely with Windows PermissionError retry backoff and optional corrupt-file backup."""
+    target = Path(path)
+    last_perm_err: OSError | None = None
+    raw_text: str | None = None
+
+    for attempt in range(max(1, retries)):
+        try:
+            if not target.is_file():
+                return default
+            raw_text = target.read_text(encoding="utf-8")
+            break
+        except FileNotFoundError:
+            return default
+        except PermissionError as err:
+            last_perm_err = err
+            if attempt + 1 < retries:
+                time.sleep(retry_delay_s * (attempt + 1))
+        except OSError:
+            return default
+    else:
+        if last_perm_err is not None:
+            raise last_perm_err
+
+    if raw_text is None or not raw_text.strip():
+        return default
+
+    try:
+        return json.loads(raw_text)
+    except json.JSONDecodeError:
+        if backup_corrupt:
+            try:
+                bak = target.with_suffix(target.suffix + ".corrupt")
+                shutil.copy2(target, bak)
+            except OSError:
+                pass
+        return default
+
+
+def quantize_floor_step(
+    value: float | int | str,
+    step: float | int | str | None,
+    *,
+    fallback_decimals: int = 6,
+) -> tuple[float, str]:
+    """Quantize a positive price or quantity strictly downward (ROUND_FLOOR) to exchange step/tick size."""
+    try:
+        dec_val = Decimal(str(value))
+    except (InvalidOperation, ValueError):
+        return 0.0, "0"
+    if not dec_val.is_finite() or dec_val <= 0:
+        return 0.0, "0"
+
+    dec_step: Decimal | None = None
+    if step is not None:
+        try:
+            cand = Decimal(str(step))
+            if cand.is_finite() and cand > 0:
+                dec_step = cand
+        except (InvalidOperation, ValueError):
+            dec_step = None
+
+    if dec_step is None:
+        dec_step = Decimal(10) ** (-max(0, int(fallback_decimals)))
+
+    units = (dec_val / dec_step).to_integral_value(rounding=ROUND_FLOOR)
+    quantized = units * dec_step
+    if quantized <= 0:
+        return 0.0, "0"
+
+    norm = quantized.normalize()
+    text = format(norm, "f")
+    if "." in text:
+        text = text.rstrip("0").rstrip(".") or "0"
+    return float(quantized), text
+
+
+def generate_client_order_id(prefix: str = "PQ") -> str:
+    """Generate an alphanumeric <=28-char idempotent clientOrderId compatible with Binance, Bybit, and OKX."""
+    clean_prefix = "".join(ch for ch in str(prefix or "PQ") if ch.isalnum())[:6] or "PQ"
+    ts_ms = int(time.time() * 1000)
+    rand_hex = secrets.token_hex(5)
+    return f"{clean_prefix}{ts_ms}{rand_hex}"[:28]
+

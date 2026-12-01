@@ -2,10 +2,28 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
+
+def resolve_runtime_root(pkg_root: Path) -> Path:
+    """推导运行态根目录：优先读取 PRISMQUANT_RUNTIME_DIR，安装于 site-packages 时自动回退用户主目录。"""
+    env_override = os.environ.get("PRISMQUANT_RUNTIME_DIR", "").strip()
+    if env_override:
+        base = Path(env_override).expanduser().resolve()
+        return base if base.name == "quant_system" else (base / "quant_system")
+
+    parts_lower = {p.lower() for p in pkg_root.parts}
+    is_installed_pkg = bool(parts_lower & {"site-packages", "dist-packages"})
+    is_repo_checkout = (pkg_root / "pyproject.toml").is_file() or (pkg_root / ".git").exists()
+    if (not is_installed_pkg) and is_repo_checkout and os.access(pkg_root, os.W_OK):
+        return pkg_root / ".runtime" / "quant_system"
+
+    return Path.home() / ".prismquant" / "runtime" / "quant_system"
+
+
 ROOT = Path(__file__).resolve().parents[1]
-RUNTIME = ROOT / ".runtime" / "quant_system"
+RUNTIME = resolve_runtime_root(ROOT)
 PAPER_DIR = RUNTIME / "paper"
 PAPER_LEDGER_PATH = PAPER_DIR / "ledger.json"
 LIVE_DIR = RUNTIME / "live"
@@ -44,6 +62,11 @@ LEVERAGE_AUDIT_PATH = BACKTEST_DIR / "leverage_ruin_audit.json"
 PREDICTION_DIR = RUNTIME / "prediction"
 PREDICTION_SCAN_PATH = PREDICTION_DIR / "prediction_scan.json"
 PREDICTION_PAPER_LEDGER_PATH = PREDICTION_DIR / "prediction_paper_ledger.json"
+PREDICTION_AUTO_STATUS_PATH = PREDICTION_DIR / "prediction_auto_status.json"
+PREDICTION_CALIBRATION_REPORT_PATH = PREDICTION_DIR / "calibration_report.json"
+PREDICTION_ARB_SCAN_PATH = PREDICTION_DIR / "combinatorial_arb_scan.json"
+PREDICTION_L2_SNAPSHOTS_DIR = PREDICTION_DIR / "l2_snapshots"
+PREDICTION_ARCHIVE_DIR = PREDICTION_DIR / "archive"
 
 # PrismCore v2 物理域与交易所级隔离路径路由
 TRADFI_DIR = RUNTIME / "tradfi"
@@ -71,8 +94,15 @@ def crypto_futures_paper_path(venue: str = "binance") -> Path:
     return crypto_venue_dir(venue) / "futures_paper_ledger.json"
 
 
-def crypto_alpha_state_path(venue: str = "binance") -> Path:
+def crypto_alpha_state_path(venue: str = "binance", *, mode: str = "paper") -> Path:
+    if str(mode or "paper").strip().lower() == "live":
+        return crypto_venue_dir(venue) / "alpha_x_live_state.json"
     return crypto_venue_dir(venue) / "alpha_x_state.json"
+
+
+def spot_cost_basis_path(venue: str = "binance", *, mode: str = "live") -> Path:
+    suffix = "live" if str(mode or "live").strip().lower() == "live" else "paper"
+    return tradfi_venue_dir(venue) / f"spot_cost_basis_{suffix}.json"
 
 
 def crypto_attribution_path(venue: str = "binance") -> Path:

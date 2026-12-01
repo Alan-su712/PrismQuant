@@ -6,7 +6,7 @@ import inspect
 import logging
 import math
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 from quant_system.broker.base import Quote
 from quant_system.calendar import ET, is_crypto_symbol
@@ -872,4 +872,355 @@ def execute_swing_intents(
         except OSError as err:
             logger.warning("写入 swing_state 失败：%s", err)
         runner.journal.record("rebalance", {"month": current_ym, "target": target}, now=now)
+    return exits, entries, signals
+
+
+def execute_intraday_pulse_intents(
+    runner: TradingRunner,
+    now: datetime,
+    quotes: dict[str, Quote],
+    positions: dict,
+    open_orders: list,
+    cash: float,
+    stopped_out: set[str],
+    llm_lights: dict[str, str],
+    llm_fresh: bool = True,
+) -> tuple[list[tuple[OrderIntent, bool]], list[tuple[float, OrderIntent]], dict[str, dict]]:
+    """PrismPulse-US 美股 20 股秒级微观动量与 VWAP 脉冲短线执行器（1s~2s 高速闭环）。"""
+    from quant_system.tradfi_kernel.intraday_pulse_engine import (
+        PulseParams,
+        TickRingBuffer,
+        compute_pulse_snapshot,
+        evaluate_pulse_exit,
+    )
+
+    s = runner.settings
+    et_now = now.astimezone(ET)
+    today_et = et_now.strftime("%Y-%m-%d")
+    now_ts = now.timestamp()
+
+    tick_buf: TickRingBuffer | None = getattr(runner, "_pulse_tick_buf", None)
+    if tick_buf is None:
+        tick_buf = TickRingBuffer(max_samples=240)
+        runner._pulse_tick_buf = tick_buf
+    mbars_ts: dict[str, float] = getattr(runner, "_pulse_mbars_ts", None)
+    if mbars_ts is None:
+        mbars_ts = {}
+        runner._pulse_mbars_ts = mbars_ts
+    stop_cd: dict[str, float] = getattr(runner, "_pulse_stop_cooldown", None)
+    if stop_cd is None:
+        stop_cd = {}
+        runner._pulse_stop_cooldown = stop_cd
+
+    eval_universe = tuple(dict.fromkeys([*s.universe, *(sym for sym, p in positions.items() if p.quantity > 1e-6)]))
+    bench_sym = "BTCUSDT" if any(is_crypto_symbol(sym) for sym in eval_universe) else ALPHA_BENCHMARK_SYMBOL
+    all_syms = list(dict.fromkeys((*eval_universe, bench_sym)))
+
+    # 1. 秒级注入全部实时盘口报价（0 外部 IO）
+    tick_buf.ingest_quotes(quotes, now_ts, today_et)
+
+    # 2. 每日仅首轮拉取一次轻量昨收日线（history_days=14），后续每秒 100% 内存命中
+    bars_map = runner._load_daily_bars_cached(all_syms, now, today_et, max(10, int(getattr(STRATEGY_REGISTRY.get(s.strategy_mode), "history_days", 14) or 14)))
+    prev_closes: dict[str, float] = {}
+    for sym in all_syms:
+        dbars = bars_map.get(sym) or []
+        if dbars:
+            prev_closes[sym] = float(dbars[-1].close)
+
+    # 3. 智能节流增量拉取 1m K 线（每标的 >= 18s 冷却，单轮最多轮询 2 只，确保每轮 < 250ms 丝滑完成）
+    held = {sym: p for sym, p in positions.items() if p.quantity > 1e-6}
+    if hasattr(runner.market, "minute_bars"):
+        session_open_dt = datetime(et_now.year, et_now.month, et_now.day, 9, 30, tzinfo=ET)
+        # 优先刷新持仓股与距上次刷新最久的活跃股
+        stale_candidates = sorted(
+            eval_universe,
+            key=lambda sym: (0 if sym in held else 1, mbars_ts.get(sym, 0.0)),
+        )
+        fetched_this_tick = 0
+        for sym in stale_candidates:
+            if fetched_this_tick >= 2:
+                break
+            if (now_ts - mbars_ts.get(sym, 0.0)) < 18.0:
+                continue
+            mbars_ts[sym] = now_ts
+            fetched_this_tick += 1
+            try:
+                existing_today = [
+                    b for b in runner.bar_store.closed_bars(sym, now)
+                    if b.timestamp.astimezone(ET).date() == et_now.date()
+                ]
+                m_start = (now - timedelta(minutes=15)) if len(existing_today) >= 5 else session_open_dt
+                if m_start > now:
+                    m_start = now - timedelta(minutes=15)
+                mbars = runner.market.minute_bars(sym, m_start, now)
+                if mbars:
+                    runner.bar_store.update(sym, mbars, now)
+            except Exception:  # noqa: BLE001
+                continue
+
+    # 4. 计算基准 QQQ 的日内实时涨幅与 45s 速度
+    bench_q = quotes.get(bench_sym)
+    bench_prev = prev_closes.get(bench_sym)
+    if bench_q is not None and bench_q.mid > 0:
+        b_open = bench_prev if (bench_prev and bench_prev > 0) else tick_buf.day_summary(bench_sym, bench_q.mid)["open"]
+        bench_ret = (bench_q.mid / b_open - 1.0) if b_open > 1e-9 else 0.0
+    else:
+        bench_ret = 0.0
+    bench_vel_45s = tick_buf.velocity(bench_sym, 45.0, now_ts)
+
+    p_params = PulseParams(
+        max_positions=max(1, int(s.max_positions)),
+        slot_weight=float(s.max_position_pct),
+        max_spread_bps=float(s.max_spread_bps),
+        flatten_at_et=str(s.flatten_at_et),
+    )
+
+    # 5. 秒级评估全池 20 只标的快照
+    snaps: dict[str, Any] = {}
+    for sym in eval_universe:
+        q = quotes.get(sym)
+        if q is None or q.mid <= 0:
+            continue
+        today_mbars = [
+            b for b in runner.bar_store.closed_bars(sym, now)
+            if b.timestamp.astimezone(ET).date() == et_now.date()
+        ]
+        snap = compute_pulse_snapshot(
+            sym,
+            q,
+            session_minute_bars=today_mbars,
+            prev_daily_close=prev_closes.get(sym),
+            tick_buf=tick_buf,
+            bench_intraday_ret=bench_ret,
+            bench_vel_45s=bench_vel_45s,
+            now_ts=now_ts,
+            params=p_params,
+        )
+        if snap is not None:
+            snaps[sym] = snap
+
+    state = runner._read_alpha_state()
+    pos_meta: dict[str, dict] = dict(state.get("positions") or {})
+    day_meta: dict[str, dict] = {}
+    for sym, sp in snaps.items():
+        day_meta[sym] = {"open": sp.session_open, "high": sp.session_high, "low": sp.session_low}
+
+    open_sell = {o.symbol for o in open_orders if str(o.side).upper() == "SELL"}
+    open_buy = {o.symbol for o in open_orders if str(o.side).upper() == "BUY"}
+    for old_sym in list(pos_meta.keys()):
+        if old_sym not in held and old_sym not in open_buy:
+            pos_meta.pop(old_sym, None)
+
+    # 统计场外最高分可买脉冲候选（用于超时死水换马对比）
+    outside_actionable = sorted(
+        (
+            sp for sym, sp in snaps.items()
+            if sym in set(s.universe)
+            and sym not in held
+            and sym not in open_buy
+            and sp.entry_mode != "WATCH"
+            and sp.score >= p_params.min_entry_score
+            and llm_lights.get(sym, "green") != "red"
+            and now_ts >= stop_cd.get(sym, 0.0)
+        ),
+        key=lambda x: (-x.score, x.symbol),
+    )
+    top_out_score = outside_actionable[0].score if outside_actionable else 0.0
+    top_out_sym = outside_actionable[0].symbol if outside_actionable else ""
+
+    exits: list[tuple[OrderIntent, bool]] = []
+    entries: list[tuple[float, OrderIntent]] = []
+    signals: dict[str, dict] = {}
+    exiting_syms: set[str] = set()
+
+    # 6. 出场最高优先级：每秒按实时 Bid 价评估五重果断平仓机制
+    for sym, pos in held.items():
+        q = quotes.get(sym)
+        sp = snaps.get(sym)
+        cur_px = q.mid if (q and q.mid > 0) else pos.avg_price
+        bid_px = q.bid if (q and q.bid > 0) else cur_px
+        meta = pos_meta.get(sym)
+        if meta is None:
+            opened_ts = now_ts
+            if getattr(pos, "entry_time", None):
+                try:
+                    opened_ts = datetime.fromisoformat(str(pos.entry_time)).timestamp()
+                except Exception:  # noqa: BLE001
+                    opened_ts = now_ts
+            meta = {
+                "high_water_mark": max(pos.avg_price, cur_px, bid_px),
+                "entry_mode": "ORB_BREAKOUT",
+                "entry_day": today_et,
+                "opened_ts": opened_ts,
+            }
+            pos_meta[sym] = meta
+        else:
+            meta["high_water_mark"] = max(float(meta.get("high_water_mark") or pos.avg_price), pos.avg_price, cur_px, bid_px)
+            if "opened_ts" not in meta:
+                meta["opened_ts"] = now_ts
+
+        hwm = float(meta["high_water_mark"])
+        held_mins = max(0.0, (now_ts - float(meta.get("opened_ts") or now_ts)) / 60.0)
+        ai_light = llm_lights.get(sym, "green")
+
+        dec = evaluate_pulse_exit(
+            symbol=sym,
+            entry_price=pos.avg_price,
+            high_water_mark=hwm,
+            bid_price=bid_px,
+            held_minutes=held_mins,
+            snap=sp,
+            ai_light=ai_light,
+            now_et=et_now,
+            top_outside_score=top_out_score,
+            top_outside_symbol=top_out_sym,
+            params=p_params,
+        )
+        cur_pnl_pct = (bid_px / max(pos.avg_price, 1e-6) - 1.0) * 100.0
+        signals[sym] = {
+            "action": "SELL" if dec.should_exit else "HOLD",
+            "score": sp.score if sp is not None else 55.0,
+            "entry_mode": "HOLDING",
+            "reason": dec.reason if dec.should_exit else (
+                f"秒级持仓追踪 ({cur_pnl_pct:+.2f}%)｜最高 ${hwm:.2f}｜止损 ${dec.hard_stop_price:.2f}"
+                + (f"｜移动止盈 ${dec.trailing_stop_price:.2f}" if dec.trailing_stop_price else "")
+                + (f"｜VWAP ${sp.vwap:.2f}" if sp is not None else "")
+            ),
+            "stop_price": dec.hard_stop_price,
+            "trailing_stop": dec.trailing_stop_price,
+            "high_water_mark": round(hwm, 4),
+            "regime": "PULSE_ACTIVE",
+            "ml_bonus": 0.0,
+            "ml_shadow_bonus": round((sp.rel_strength_qqq * 100.0) if sp else 0.0, 2),
+            "vwap": sp.vwap if sp is not None else None,
+        }
+        if dec.should_exit and sym not in open_sell:
+            exiting_syms.add(sym)
+            if dec.stopped_out:
+                stop_cd[sym] = now_ts + p_params.cooldown_seconds_after_stop
+            exits.append((
+                OrderIntent(symbol=sym, side="SELL", quote=q, desired_quantity=pos.quantity, reason=dec.reason),
+                dec.stopped_out,
+            ))
+            runner.journal.record(
+                "signal",
+                {"symbol": sym, "action": "SELL", "exit_type": dec.exit_type, "reason": dec.reason},
+                now=now,
+            )
+
+    # 7. 为全部未持仓股票池填充实时秒级评分与微观理由
+    for sym in s.universe:
+        if sym in signals:
+            continue
+        sp = snaps.get(sym)
+        if sp is None:
+            signals[sym] = {
+                "action": "HOLD",
+                "score": 0.0,
+                "entry_mode": "WATCH",
+                "reason": "等待实时买卖盘报价...",
+                "regime": "PULSE_ACTIVE",
+            }
+            continue
+        cd_left = max(0.0, stop_cd.get(sym, 0.0) - now_ts)
+        rsn = sp.reason + (f"｜止损冷却 {cd_left:.0f}s" if cd_left > 0 else "")
+        signals[sym] = {
+            "action": "HOLD",
+            "score": sp.score,
+            "entry_mode": sp.entry_mode,
+            "reason": rsn,
+            "regime": "PULSE_ACTIVE",
+            "ml_bonus": 0.0,
+            "ml_shadow_bonus": round(sp.rel_strength_qqq * 100.0, 2),
+            "vwap": sp.vwap,
+        }
+
+    # 8. 秒级果断入场狙击（允许同一轮先卖弱势股再买新脉冲股）
+    raw_cash = float(runner.broker.cash())
+    held_mv = sum(
+        p.quantity * (quotes[sym].mid if sym in quotes and quotes[sym].mid > 0 else p.avg_price)
+        for sym, p in held.items()
+    )
+    equity = max(float(s.capital_usd), raw_cash + held_mv) if (raw_cash + held_mv) <= 0 else (raw_cash + held_mv)
+    active_after_exit = (set(held.keys()) - exiting_syms) | (open_buy - set(held.keys()))
+    open_slots = max(0, int(s.max_positions) - len(active_after_exit))
+
+    rem_cash = max(0.0, float(cash))
+    if open_slots > 0 and outside_actionable and rem_cash >= s.min_order_notional_usd:
+        for cand in outside_actionable:
+            if open_slots <= 0 or rem_cash < s.min_order_notional_usd:
+                break
+            sym = cand.symbol
+            q = quotes.get(sym)
+            if q is None or q.ask <= 0:
+                continue
+            light = llm_lights.get(sym, "missing")
+            if light == "red":
+                continue
+            # 严格对齐 gate.py 单仓上限与黄灯半仓规则，留 1.5% 缓冲覆盖限价偏移确保 100% 放行成交
+            pos_cap = equity * float(s.max_position_pct)
+            if light == "yellow":
+                pos_cap *= 0.5
+            desired = min(
+                float(s.max_order_notional_usd),
+                pos_cap * 0.985,
+                rem_cash * 0.985,
+            )
+            desired = math.floor(desired * 100.0) / 100.0
+            if desired < max(float(s.min_order_notional_usd), q.ask * (1.0 if not s.allow_fractional else 0.01)):
+                continue
+
+            open_slots -= 1
+            rem_cash = max(0.0, rem_cash - desired)
+            buy_reason = f"[{cand.entry_mode}] 评分 {cand.score:.1f}｜{cand.reason}"
+            entries.append((
+                cand.score,
+                OrderIntent(
+                    symbol=sym,
+                    side="BUY",
+                    quote=q,
+                    desired_notional=desired,
+                    reason=buy_reason,
+                ),
+            ))
+            signals[sym]["action"] = "BUY"
+            signals[sym]["reason"] = buy_reason
+            pos_meta[sym] = {
+                "high_water_mark": q.ask,
+                "entry_mode": cand.entry_mode,
+                "entry_day": today_et,
+                "opened_ts": now_ts,
+            }
+            runner.journal.record(
+                "signal",
+                {"symbol": sym, "action": "BUY", "mode": cand.entry_mode, "score": cand.score, "reason": buy_reason},
+                now=now,
+            )
+
+    try:
+        atomic_write_json(
+            runner.alpha_state_path,
+            {
+                "day": today_et,
+                "regime": "PULSE_ACTIVE",
+                "regime_reason": (
+                    f"PrismPulse-US 1s 秒级短线引擎运行中｜基准 {bench_sym} 日内 {bench_ret:+.2%} (45s脉冲 {bench_vel_45s:+.2%})｜"
+                    f"全天候捕捉突破/回踩VWAP/超跌V反/秒级异动"
+                ),
+                "positions": pos_meta,
+                "intraday": day_meta,
+                "vol_signal": runner._last_vol_signal,
+                "ml_model": runner._last_ml_info,
+                "calm_bull_turbo": {
+                    "enabled": False,
+                    "target_gross_mult": 1.0,
+                    "actual_gross_ratio": round(held_mv / max(equity, 1.0), 4),
+                    "label": "1s 秒级脉冲快进快出",
+                },
+                "updated_at": now.isoformat(),
+            },
+        )
+    except OSError as err:
+        logger.warning("写入 pulse alpha_state 失败：%s", err)
+
     return exits, entries, signals

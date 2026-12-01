@@ -104,11 +104,11 @@ def check_order(
     sym = intent.symbol.strip().upper()
     side = intent.side.strip().upper()
 
-    if state.kill_switch_active:
-        return Rejected(sym, side, "紧急停止开关 (KILL_SWITCH) 已激活")
-
     if side not in {"BUY", "SELL"}:
         return Rejected(sym, side, f"非法委托方向：{intent.side}")
+
+    if state.kill_switch_active and side == "BUY":
+        return Rejected(sym, side, "紧急停止开关 (KILL_SWITCH) 已激活，禁止开新仓")
 
     if not settings.allow_extended_hours_orders and not is_regular_session(state.now):
         return Rejected(sym, side, "当前不在美东常规交易时段 (09:30–16:00)，禁止下单")

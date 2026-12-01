@@ -545,7 +545,10 @@ def test_dashboard_api_state_fallbacks_and_v45_html_rendering(tmp_path: Path) ->
             assert data["experimental_v45"]["top_lead_lag_pair"] == "NVDA->AMD (+0.412)"
             assert data["experimental_v45"]["csevo_weights"]["v45_sym_evo"] == pytest.approx(0.32)
 
-        html = urllib.request.urlopen(base + "/").read().decode("utf-8")
+        bundle = "\n".join(
+            urllib.request.urlopen(base + route).read().decode("utf-8")
+            for route in ("/", "/static/styles.css", "/static/i18n.js", "/static/app_core.js", "/static/app_panels.js")
+        )
         for token in (
             "V4.5 实验数学流形",
             "Experimental Math",
@@ -564,7 +567,7 @@ def test_dashboard_api_state_fallbacks_and_v45_html_rendering(tmp_path: Path) ->
             "厄米特 Lévy 领涨→补涨对",
             "renderExperimentalV45",
         ):
-            assert token in html, f"Missing V4.5 dashboard token: {token}"
+            assert token in bundle, f"Missing V4.5 dashboard token: {token}"
     finally:
         srv.shutdown()
         srv.server_close()

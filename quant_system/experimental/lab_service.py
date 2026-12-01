@@ -11,6 +11,7 @@ H19 watchlist, and 2026 UnifiedLLMClient) with the four V5 experimental engines:
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 from typing import Any, Callable
 
@@ -214,16 +215,22 @@ def run_lab_stress_request(
     cb_pct = float(rt_cfg.risk_overrides.get("daily_loss_limit_pct", 0.080) or 0.080)
     if "hard_stop_pct" in payload and payload["hard_stop_pct"] is not None:
         raw_s = float(payload["hard_stop_pct"])
-        stop_pct = raw_s / 100.0 if raw_s > 1.0 else raw_s
+        if math.isfinite(raw_s) and raw_s > 0.0:
+            stop_pct = min(0.95, raw_s / 100.0 if raw_s > 1.0 else raw_s)
+
+    raw_eq = float(payload.get("initial_equity") or equity)
+    safe_eq = raw_eq if (math.isfinite(raw_eq) and 10.0 <= raw_eq <= 1e9) else equity
+    safe_paths = max(50, min(10_000, int(payload.get("n_paths") or 1000)))
+    safe_horizon = max(2, min(252, int(payload.get("horizon_days") or 20)))
 
     res = run_black_swan_sandbox(
         scenario=str(payload.get("scenario") or "lehman_2008"),
         portfolio_weights=custom_weights or weights,
-        initial_equity=float(payload.get("initial_equity") or equity),
+        initial_equity=safe_eq,
         hard_stop_pct=stop_pct,
         daily_circuit_breaker_pct=cb_pct,
-        n_paths=int(payload.get("n_paths") or 1000),
-        horizon_days=int(payload.get("horizon_days") or 20),
+        n_paths=safe_paths,
+        horizon_days=safe_horizon,
         seed=int(payload.get("seed") or 42),
     )
     if custom_weights is None:
@@ -311,22 +318,102 @@ def run_lab_debate_request(
 def run_lab_overfit_request(
     *,
     force_run: bool = False,
+    deep_rebuild: bool = False,
     runtime_config_path: Path | None = None,
     report_path: Path | None = None,
     h19_watchlist_path: Path | None = None,
 ) -> dict[str, Any]:
-    from quant_system.experimental.overfitting_audit import load_or_run_overfitting_audit
+    from datetime import datetime, timezone
+
+    from quant_system.experimental.overfitting_audit import (
+        DEFAULT_CUMULATIVE_TRIALS,
+        OVERFITTING_AUDIT_PATH,
+        compute_deflated_sharpe_ratio,
+        load_or_run_overfitting_audit,
+        run_overfitting_audit,
+        score_parameter_plateau,
+    )
     from quant_system.strategy.dynamic_universe import resolve_active_dynamic_universe
 
     rt_cfg = load_runtime_config(runtime_config_path)
-    audit = load_or_run_overfitting_audit(
-        report_path=report_path,
-        force_run=bool(force_run),
-    )
-    dyn = resolve_active_dynamic_universe(
-        h19_watchlist_path=h19_watchlist_path,
-        force_refresh=bool(force_run),
-    )
+    eff_report = Path(report_path or OVERFITTING_AUDIT_PATH)
+
+    if deep_rebuild:
+        audit = load_or_run_overfitting_audit(
+            report_path=eff_report,
+            force_run=True,
+        )
+        dyn = resolve_active_dynamic_universe(
+            h19_watchlist_path=h19_watchlist_path,
+            force_refresh=True,
+        )
+    else:
+        cached_audit: dict[str, Any] | None = None
+        if eff_report.is_file():
+            try:
+                loaded = json.loads(eff_report.read_text(encoding="utf-8"))
+                if (
+                    isinstance(loaded, dict)
+                    and loaded.get("ok")
+                    and isinstance(loaded.get("parameter_plateaus"), list)
+                ):
+                    cached_audit = loaded
+            except (OSError, ValueError):
+                cached_audit = None
+
+        if cached_audit is not None:
+            audit = dict(cached_audit)
+            if force_run:
+                comp = audit.get("comparison") if isinstance(audit.get("comparison"), dict) else {}
+                dyn_comp = comp.get("causal_dynamic_top20") if isinstance(comp.get("causal_dynamic_top20"), dict) else {}
+                prev_dsr = audit.get("deflated_sharpe") if isinstance(audit.get("deflated_sharpe"), dict) else {}
+                obs_sharpe = float(dyn_comp.get("sharpe", prev_dsr.get("observed_sharpe", 0.0)))
+                audit["deflated_sharpe"] = compute_deflated_sharpe_ratio(
+                    obs_sharpe,
+                    n_obs=int(prev_dsr.get("n_obs", 1760)),
+                    n_trials=int(prev_dsr.get("n_trials", DEFAULT_CUMULATIVE_TRIALS)),
+                    trials_sharpe_std=float(prev_dsr.get("trials_sharpe_std", 0.45)),
+                    skewness=float(prev_dsr.get("skewness", 0.0)),
+                    kurtosis=float(prev_dsr.get("kurtosis", 3.0)),
+                )
+                recomputed_plateaus: list[dict[str, Any]] = []
+                for item in audit.get("parameter_plateaus") or []:
+                    if not isinstance(item, dict):
+                        continue
+                    pts = item.get("points") if isinstance(item.get("points"), list) else []
+                    sharpe_vec = [float(pt.get("sharpe", 0.0)) for pt in pts if isinstance(pt, dict)]
+                    center_idx = 2 if len(sharpe_vec) >= 3 else 0
+                    sc = score_parameter_plateau(sharpe_vec, center_index=center_idx)
+                    recomputed_plateaus.append({**item, **sc})
+                audit["parameter_plateaus"] = recomputed_plateaus
+                if isinstance(audit.get("summary"), dict) and recomputed_plateaus:
+                    summary = dict(audit["summary"])
+                    summary["avg_plateau_score"] = round(
+                        float(np.mean([p["plateau_score"] for p in recomputed_plateaus])),
+                        1,
+                    )
+                    summary["robust_count"] = sum(
+                        1 for p in recomputed_plateaus if p.get("status") == "ROBUST_PLATEAU"
+                    )
+                    summary["fragile_count"] = sum(
+                        1 for p in recomputed_plateaus if p.get("status") == "FRAGILE_CLIFF"
+                    )
+                    summary["total_core_params"] = len(recomputed_plateaus)
+                    audit["summary"] = summary
+                audit["generated_at"] = datetime.now(timezone.utc).isoformat()
+        else:
+            # Cold-start / missing cache: fast non-blocking synthetic fallback instead of 20s Parquet grid
+            audit = run_overfitting_audit(
+                parquet_path=eff_report.parent / "__fast_nonexistent_pre2025__.parquet",
+                report_path=eff_report,
+                save_report=False,
+            )
+
+        dyn = resolve_active_dynamic_universe(
+            h19_watchlist_path=h19_watchlist_path,
+            force_refresh=False,
+        )
+
     out = dict(audit)
     out["dynamic_universe"] = {
         "enabled": bool(getattr(rt_cfg, "dynamic_universe_enabled", True)),

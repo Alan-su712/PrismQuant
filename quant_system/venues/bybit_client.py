@@ -2,45 +2,52 @@
 
 from __future__ import annotations
 
-import hashlib
-import hmac
 import json
+import math
 import os
 import time
-import urllib.parse
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
 from quant_system.broker.base import BrokerError, OpenOrder, Position, Quote
 from quant_system.data.bars import Bar
-from quant_system.io_utils import ensure_utc
+from quant_system.io_utils import (
+    atomic_write_json,
+    ensure_utc,
+    generate_client_order_id,
+    safe_read_json,
+)
+from quant_system.paths import spot_cost_basis_path
 from quant_system.venues.base import (
     TransportFn,
     VenueCapabilities,
     build_failover_bases,
-    clear_cached_time_offset_ms,
-    compute_server_time_offset_ms,
-    decode_transport_result,
     from_venue_symbol,
     get_cached_time_offset_ms,
-    is_timestamp_drift_error,
     make_json_transport,
     ms_to_utc,
-    set_cached_time_offset_ms,
     to_float,
     to_venue_symbol,
     unpack_order_ref_args,
     unpack_place_limit_args,
 )
-
-DEFAULT_BYBIT_BASE_URL = "https://api.bybit.com"
-BYBIT_FALLBACK_BASES: tuple[str, ...] = (
-    "https://api.bybit.com",
-    "https://api.bytick.com",
-    "https://api.bybitglobal.com",
+from quant_system.venues.crypto_protocol import (
+    BYBIT_FALLBACK_BASES,
+    DEFAULT_BYBIT_BASE_URL,
+    IDEMPOTENT_HTTP_METHODS,
+    datetime_to_epoch_ms,
+    execute_bybit_v5_signed_request,
+    execute_public_request,
+    filter_query_items,
+    format_decimal as _fmt_decimal,
+    sign_bybit_v5_hmac_sha256 as bybit_v5_hmac_sha256,
+    sync_bybit_server_time,
+    unwrap_bybit_v5_payload,
 )
+
 _CASH_COINS = {"USDT", "USD"}
+_DEFAULT_BYBIT_COST_BASIS_PATH = spot_cost_basis_path("bybit")
 
 
 def default_bybit_oauth_token_path() -> Path:
@@ -77,25 +84,10 @@ def load_bybit_oauth_credentials(path: Path | str | None = None) -> dict[str, An
     }
 
 
-def bybit_v5_hmac_sha256(
-    timestamp_ms: int | str,
-    api_key: str,
-    recv_window: int | str,
-    payload: str,
-    api_secret: str,
-) -> str:
-    """计算 Bybit V5 标准签名: HMAC_SHA256(secret, timestamp + api_key + recv_window + query_or_body)。"""
-    prehash = f"{timestamp_ms}{api_key}{recv_window}{payload}"
-    return hmac.new(
-        api_secret.encode("utf-8"),
-        prehash.encode("utf-8"),
-        hashlib.sha256,
-    ).hexdigest()
-
-
-def _fmt_decimal(value: float, decimals: int = 8) -> str:
-    text = f"{float(value):.{decimals}f}".rstrip("0").rstrip(".")
-    return text if text and text != "-0" else "0"
+def _assert_bybit_spot_params(filtered: list[tuple[str, Any]]) -> None:
+    for k, v in filtered:
+        if k == "category" and str(v).lower() != "spot":
+            raise BrokerError("blocked", f"Bybit 通道严禁访问非现货 category: {v}")
 
 
 def _normalize_bybit_status(raw_status: Any) -> str:
@@ -141,6 +133,7 @@ class BybitSpotClient:
         timeout: float = 10.0,
         transport: TransportFn | None = None,
         clock: Callable[[], datetime] | None = None,
+        cost_basis_path: Path | str | None = None,
     ) -> None:
         self.base_url = str(base_url or DEFAULT_BYBIT_BASE_URL).strip().rstrip("/")
         self._api_key = str(api_key or "").strip()
@@ -148,85 +141,60 @@ class BybitSpotClient:
         self.recv_window = max(1000, int(recv_window))
         self.timeout = max(1.0, float(timeout))
         self._clock = clock or (lambda: datetime.now(timezone.utc))
+        self._has_custom_transport = transport is not None
         self._auto_sync_time = clock is None and transport is None
         cached_off = get_cached_time_offset_ms("bybit") if self._auto_sync_time else None
         self._time_offset_ms = cached_off if cached_off is not None else 0
         self._time_synced = cached_off is not None
         self._transport = transport or make_json_transport(venue_label="Bybit Spot")
         self._order_symbols: dict[str, str] = {}
+        self._order_meta: dict[str, dict[str, Any]] = {}
         self._last_prices: dict[str, float] = {}
+        self._explicit_cost_basis_path = Path(cost_basis_path) if cost_basis_path is not None else None
+        self._mem_cost_basis: dict[str, dict[str, Any]] = {}
+
+    def _set_base_url(self, base: str) -> None:
+        self.base_url = base
 
     def sync_server_time(self) -> int:
         """调用 Bybit 免费公共授时接口 /v5/market/time 校准本机时钟偏移，根治 Windows 时钟漂移导致的 10002 拒签。"""
-        t0 = int(ensure_utc(self._clock()).timestamp() * 1000)
-        res = self._public_request("/v5/market/time")
-        t1 = int(ensure_utc(self._clock()).timestamp() * 1000)
-        srv_ms = 0
-        if res.get("_top_time"):
-            srv_ms = int(to_float(res.get("_top_time"), 0.0))
-        elif res.get("timeNano"):
-            srv_ms = int(res["timeNano"]) // 1_000_000
-        elif res.get("timeSecond"):
-            srv_ms = int(to_float(res.get("timeSecond"), 0.0) * 1000.0)
-        if srv_ms > 0:
-            self._time_offset_ms = compute_server_time_offset_ms(t0, t1, srv_ms)
-            self._time_synced = True
-            if self._auto_sync_time:
-                set_cached_time_offset_ms("bybit", self._time_offset_ms)
+        self._time_offset_ms = sync_bybit_server_time(
+            self._transport,
+            self.base_url,
+            timeout=self.timeout,
+            cache_key="bybit",
+            clock=self._clock,
+            persist_cache=self._auto_sync_time,
+            fallback_bases=BYBIT_FALLBACK_BASES,
+            on_base_switch=self._set_base_url,
+            default_offset_ms=self._time_offset_ms,
+        )
+        self._time_synced = True
         return self._time_offset_ms
 
     def _signed_timestamp_ms(self) -> int:
-        return int(ensure_utc(self._clock()).timestamp() * 1000) + self._time_offset_ms
+        return datetime_to_epoch_ms(self._clock()) + self._time_offset_ms
 
     def has_credentials(self) -> bool:
         return bool(self._api_key and self._api_secret)
-
-    def _unwrap_v5(self, payload: Any) -> dict[str, Any]:
-        if not isinstance(payload, dict):
-            raise BrokerError("other", "Bybit V5 返回结构无效")
-        ret_code = payload.get("retCode", 0)
-        try:
-            code_int = int(ret_code)
-        except (TypeError, ValueError):
-            code_int = -1
-        if code_int != 0:
-            msg = str(payload.get("retMsg") or "未知错误")
-            cat = "auth" if code_int in {10003, 10004, 10005, 33004} else "rejected"
-            raise BrokerError(cat, f"Bybit 错误 ({code_int}): {msg}")
-        res = payload.get("result")
-        return res if isinstance(res, dict) else {}
 
     def _candidate_bases(self) -> list[str]:
         return build_failover_bases(self.base_url, BYBIT_FALLBACK_BASES)
 
     def _public_request(self, path: str, params: list[tuple[str, Any]] | dict[str, Any] | None = None) -> dict[str, Any]:
-        rel = path if path.startswith("/") else f"/{path}"
-        items = list(params.items()) if isinstance(params, dict) else list(params or [])
-        filtered = [(k, v) for k, v in items if v is not None and v != ""]
-        for k, v in filtered:
-            if k == "category" and str(v).lower() != "spot":
-                raise BrokerError("blocked", f"Bybit 通道严禁访问非现货 category: {v}")
-        query = urllib.parse.urlencode(filtered)
-        suffix = f"{rel}?{query}" if query else rel
-        last_err: BrokerError | None = None
-        for base in self._candidate_bases():
-            url = f"{base}{suffix}"
-            try:
-                raw = self._transport("GET", url, {}, None, self.timeout)
-                payload = decode_transport_result(raw, "Bybit Spot")
-                result = self._unwrap_v5(payload)
-                if "time" in payload and "time" not in result:
-                    result = dict(result, _top_time=payload.get("time"))
-                if base != self.base_url:
-                    self.base_url = base
-                return result
-            except BrokerError as err:
-                last_err = err
-                if err.category == "network":
-                    continue
-                raise
-        assert last_err is not None
-        raise last_err
+        filtered = filter_query_items(params)
+        _assert_bybit_spot_params(filtered)
+        return execute_public_request(
+            self._transport,
+            self.base_url,
+            path,
+            filtered,
+            timeout=self.timeout,
+            venue_label="Bybit Spot",
+            unwrap_fn=lambda p: unwrap_bybit_v5_payload(p, venue_label="Bybit", preserve_top_time=True),
+            fallback_bases=BYBIT_FALLBACK_BASES,
+            on_base_switch=self._set_base_url,
+        )
 
     def _signed_request(
         self,
@@ -238,81 +206,38 @@ class BybitSpotClient:
     ) -> dict[str, Any]:
         if not self.has_credentials():
             raise BrokerError("auth", "未配置 Bybit Spot API Key / Secret")
-        if self._auto_sync_time and not self._time_synced:
-            try:
-                self.sync_server_time()
-            except Exception:  # noqa: BLE001
-                pass
-        rel = path if path.startswith("/") else f"/{path}"
         verb = method.upper()
-        rw_str = str(self.recv_window)
+        filtered = filter_query_items(params) if verb in IDEMPOTENT_HTTP_METHODS else []
+        if verb in IDEMPOTENT_HTTP_METHODS:
+            _assert_bybit_spot_params(filtered)
+            body_obj = None
+        else:
+            body_obj = dict(json_body or {})
+            if "category" in body_obj and str(body_obj["category"]).lower() != "spot":
+                raise BrokerError("blocked", f"Bybit 通道严禁访问非现货 category: {body_obj['category']}")
+            if "isLeverage" in body_obj and int(body_obj["isLeverage"]) != 0:
+                raise BrokerError("blocked", "Bybit 通道严禁开启现货杠杆 (isLeverage 必须为 0)")
 
-        def _execute_once() -> dict[str, Any]:
-            ts_str = str(self._signed_timestamp_ms())
-            if verb == "GET":
-                items = list(params.items()) if isinstance(params, dict) else list(params or [])
-                filtered = [(k, v) for k, v in items if v is not None and v != ""]
-                for k, v in filtered:
-                    if k == "category" and str(v).lower() != "spot":
-                        raise BrokerError("blocked", f"Bybit 通道严禁访问非现货 category: {v}")
-                query_str = urllib.parse.urlencode(filtered)
-                sign = bybit_v5_hmac_sha256(ts_str, self._api_key, rw_str, query_str, self._api_secret)
-                suffix = f"{rel}?{query_str}" if query_str else rel
-                body_bytes = None
-                headers = {
-                    "X-BAPI-API-KEY": self._api_key,
-                    "X-BAPI-TIMESTAMP": ts_str,
-                    "X-BAPI-RECV-WINDOW": rw_str,
-                    "X-BAPI-SIGN": sign,
-                }
-                bases = self._candidate_bases()
-            else:
-                body_obj = dict(json_body or {})
-                if "category" in body_obj and str(body_obj["category"]).lower() != "spot":
-                    raise BrokerError("blocked", f"Bybit 通道严禁访问非现货 category: {body_obj['category']}")
-                if "isLeverage" in body_obj and int(body_obj["isLeverage"]) != 0:
-                    raise BrokerError("blocked", "Bybit 通道严禁开启现货杠杆 (isLeverage 必须为 0)")
-                body_str = json.dumps(body_obj, separators=(",", ":"), ensure_ascii=False)
-                sign = bybit_v5_hmac_sha256(ts_str, self._api_key, rw_str, body_str, self._api_secret)
-                suffix = rel
-                body_bytes = body_str.encode("utf-8")
-                headers = {
-                    "Content-Type": "application/json",
-                    "X-BAPI-API-KEY": self._api_key,
-                    "X-BAPI-TIMESTAMP": ts_str,
-                    "X-BAPI-RECV-WINDOW": rw_str,
-                    "X-BAPI-SIGN": sign,
-                }
-                # POST/DELETE 下单撤单严禁自动切节点重放以防重复委托
-                bases = [self.base_url]
-
-            last_err: BrokerError | None = None
-            for base in bases:
-                url = f"{base}{suffix}"
-                try:
-                    raw = self._transport(verb, url, headers, body_bytes, self.timeout)
-                    payload = decode_transport_result(raw, "Bybit Spot")
-                    result = self._unwrap_v5(payload)
-                    if verb == "GET" and base != self.base_url:
-                        self.base_url = base
-                    return result
-                except BrokerError as err:
-                    last_err = err
-                    if verb == "GET" and err.category == "network":
-                        continue
-                    raise
-            assert last_err is not None
-            raise last_err
-
-        try:
-            return _execute_once()
-        except BrokerError as err:
-            if is_timestamp_drift_error(err):
-                if self._auto_sync_time:
-                    clear_cached_time_offset_ms("bybit")
-                self.sync_server_time()
-                return _execute_once()
-            raise
+        return execute_bybit_v5_signed_request(
+            self._transport,
+            verb,
+            self.base_url,
+            path,
+            api_key=self._api_key,
+            api_secret=self._api_secret,
+            timestamp_ms_fn=self._signed_timestamp_ms,
+            recv_window=self.recv_window,
+            params=filtered,
+            json_body=body_obj,
+            timeout=self.timeout,
+            venue_label="Bybit",
+            fallback_bases=BYBIT_FALLBACK_BASES,
+            resync_fn=self.sync_server_time,
+            pre_sync_fn=self.sync_server_time if (self._auto_sync_time and not self._time_synced) else None,
+            cache_key="bybit",
+            clear_cache_on_drift=self._auto_sync_time,
+            on_base_switch=self._set_base_url,
+        )
 
     def quotes(self, symbols: Sequence[str]) -> dict[str, Quote]:
         wanted = [to_venue_symbol(s, self.venue_id) for s in symbols if str(s).strip()]
@@ -406,6 +331,95 @@ class BybitSpotClient:
     ) -> list[Bar]:
         return self._klines(symbol, interval="1", start=start, end=end, limit=1000)
 
+    def _resolve_cost_basis_path(self) -> Path | None:
+        if self._explicit_cost_basis_path is not None:
+            return self._explicit_cost_basis_path
+        cur = spot_cost_basis_path(self.venue_id)
+        if self._has_custom_transport and cur == _DEFAULT_BYBIT_COST_BASIS_PATH:
+            return None
+        return cur
+
+    def _load_cost_basis_map(self) -> dict[str, dict[str, Any]]:
+        path = self._resolve_cost_basis_path()
+        if path is not None and path.is_file():
+            raw = safe_read_json(path, default={})
+            if isinstance(raw, dict):
+                self._mem_cost_basis = {str(k).upper(): dict(v) for k, v in raw.items() if isinstance(v, dict)}
+        return dict(self._mem_cost_basis)
+
+    def _save_cost_basis_map(self, cmap: dict[str, dict[str, Any]]) -> None:
+        self._mem_cost_basis = dict(cmap)
+        path = self._resolve_cost_basis_path()
+        if path is not None:
+            atomic_write_json(path, cmap)
+
+    def _record_spot_fill(self, symbol: str, side: str, qty: float, price: float) -> None:
+        if qty <= 1e-12 or price <= 0.0:
+            return
+        sym = str(symbol or "").strip().upper()
+        norm_side = str(side or "").strip().upper()
+        cmap = self._load_cost_basis_map()
+        rec = cmap.get(sym) or {}
+        old_qty = max(0.0, to_float(rec.get("quantity"), 0.0))
+        old_avg = max(0.0, to_float(rec.get("avg_price"), 0.0))
+        ts = ensure_utc(self._clock()).isoformat()
+        if norm_side == "BUY":
+            new_qty = old_qty + qty
+            new_avg = ((old_qty * old_avg) + (qty * price)) / new_qty if (old_qty > 1e-12 and old_avg > 0.0) else price
+            cmap[sym] = {"avg_price": round(new_avg, 8), "quantity": round(new_qty, 8), "updated_at": ts}
+        elif norm_side == "SELL":
+            rem_qty = max(0.0, old_qty - qty)
+            if rem_qty <= 1e-8:
+                cmap.pop(sym, None)
+            elif old_avg > 0.0:
+                cmap[sym] = {"avg_price": round(old_avg, 8), "quantity": round(rem_qty, 8), "updated_at": ts}
+        self._save_cost_basis_map(cmap)
+
+    def _reconcile_cost_from_executions(self, symbol: str, held_qty: float) -> float:
+        """当 Bybit 钱包未返回有效 avgPrice 时，尝试通过 /v5/execution/list 计算现货成交均价。"""
+        venue_sym = to_venue_symbol(symbol, self.venue_id)
+        try:
+            res = self._signed_request(
+                "GET",
+                "/v5/execution/list",
+                params=[("category", "spot"), ("symbol", venue_sym), ("limit", 50)],
+            )
+            rows = res.get("list") or []
+        except Exception:  # noqa: BLE001
+            return 0.0
+        if not isinstance(rows, list) or not rows:
+            return 0.0
+        running_qty = 0.0
+        running_avg = 0.0
+        ordered = sorted(
+            (r for r in rows if isinstance(r, dict)),
+            key=lambda item: int(to_float(item.get("execTime"), 0.0)),
+        )
+        for tr in ordered:
+            t_qty = to_float(tr.get("execQty"), 0.0)
+            t_px = to_float(tr.get("execPrice"), 0.0)
+            if t_qty <= 1e-12 or t_px <= 0.0:
+                continue
+            is_buy = str(tr.get("side") or "").strip().lower() == "buy"
+            if is_buy:
+                tot_q = running_qty + t_qty
+                running_avg = ((running_qty * running_avg) + (t_qty * t_px)) / tot_q if running_qty > 1e-12 else t_px
+                running_qty = tot_q
+            else:
+                running_qty = max(0.0, running_qty - t_qty)
+                if running_qty <= 1e-12:
+                    running_avg = 0.0
+        if running_avg > 0.0:
+            cmap = self._load_cost_basis_map()
+            cmap[symbol] = {
+                "avg_price": round(running_avg, 8),
+                "quantity": round(held_qty, 8),
+                "updated_at": ensure_utc(self._clock()).isoformat(),
+            }
+            self._save_cost_basis_map(cmap)
+            return round(running_avg, 8)
+        return 0.0
+
     def account_snapshot(self, account_id: str | None = None) -> tuple[str, float, dict[str, Position]]:
         acct = str(account_id or "bybit-spot").strip() or "bybit-spot"
         res = self._signed_request("GET", "/v5/account/wallet-balance", params=[("accountType", "UNIFIED")])
@@ -416,6 +430,8 @@ class BybitSpotClient:
         if not isinstance(coins, list):
             coins = []
 
+        cmap = self._load_cost_basis_map()
+        cmap_dirty = False
         cash = 0.0
         positions: dict[str, Position] = {}
         for row in coins:
@@ -438,12 +454,45 @@ class BybitSpotClient:
                     6,
                 )
                 continue
-            if coin in _CASH_COINS or wallet_bal <= 1e-8:
+            if coin in _CASH_COINS:
                 continue
             sym = f"{coin}USDT"
-            avg_px = to_float(row.get("avgPrice"), default=self._last_prices.get(sym, 0.0))
-            mkt_val = to_float(row.get("usdValue"), default=round(wallet_bal * avg_px, 4))
+            if wallet_bal <= 1e-8:
+                if sym in cmap:
+                    cmap.pop(sym, None)
+                    cmap_dirty = True
+                continue
+
+            api_avg = to_float(row.get("avgPrice"), default=0.0)
+            if api_avg > 0.0:
+                avg_px = api_avg
+            else:
+                rec = cmap.get(sym) or {}
+                cb_avg = to_float(rec.get("avg_price"), 0.0)
+                if cb_avg <= 0.0:
+                    cb_avg = self._reconcile_cost_from_executions(sym, wallet_bal)
+                    if cb_avg > 0.0:
+                        cmap = self._load_cost_basis_map()
+                if cb_avg <= 0.0:
+                    for meta in self._order_meta.values():
+                        if meta.get("symbol") == sym and meta.get("side") == "BUY" and float(meta.get("price") or 0.0) > 0.0:
+                            cb_avg = float(meta["price"])
+                            meta["recorded_qty"] = float(meta.get("qty") or wallet_bal)
+                            cmap[sym] = {
+                                "avg_price": round(cb_avg, 8),
+                                "quantity": round(wallet_bal, 8),
+                                "updated_at": ensure_utc(self._clock()).isoformat(),
+                            }
+                            cmap_dirty = True
+                            break
+                avg_px = cb_avg if cb_avg > 0.0 else self._last_prices.get(sym, 0.0)
+
+            last_px = self._last_prices.get(sym, 0.0)
+            val_px = last_px if last_px > 0.0 else avg_px
+            mkt_val = to_float(row.get("usdValue"), default=round(wallet_bal * val_px, 4))
             positions[sym] = Position(symbol=sym, quantity=wallet_bal, avg_price=avg_px, market_value=mkt_val)
+        if cmap_dirty:
+            self._save_cost_basis_map(cmap)
         return acct, cash, positions
 
     def open_orders(
@@ -505,31 +554,48 @@ class BybitSpotClient:
         raise BrokerError("rejected", f"Bybit Spot 订单 {raw} 缺少对应交易对 symbol")
 
     def place_limit(self, *args: Any, **kwargs: Any) -> str:
-        _acct_id, symbol, side, qty, limit_price = unpack_place_limit_args(*args, **kwargs)
+        kw = dict(kwargs)
+        explicit_cid = kw.pop("client_order_id", None) or kw.pop("orderLinkId", None)
+        _acct_id, symbol, side, qty, limit_price = unpack_place_limit_args(*args, **kw)
         venue_sym = to_venue_symbol(symbol, self.venue_id)
         internal_sym = from_venue_symbol(venue_sym, self.venue_id)
         norm_side = str(side or "").strip().upper()
         if norm_side not in {"BUY", "SELL"}:
             raise BrokerError("rejected", f"Bybit 不支持的委托方向：{side}")
-        if qty <= 0 or limit_price <= 0:
-            raise BrokerError("rejected", "Bybit 下单数量与限价必须大于 0")
+        if not (math.isfinite(float(qty)) and math.isfinite(float(limit_price))) or qty <= 0 or limit_price <= 0:
+            raise BrokerError("rejected", "Bybit 下单数量与限价必须为有限正数 (> 0)")
+        qty_str = _fmt_decimal(qty, 8 if float(qty) < 0.001 else 6)
+        px_str = _fmt_decimal(limit_price, 8 if float(limit_price) < 0.01 else 6)
+        qty_val = to_float(qty_str, 0.0)
+        px_val = to_float(px_str, 0.0)
+        if qty_val <= 0.0 or px_val <= 0.0:
+            raise BrokerError("rejected", "Bybit 下单数量或限价经精度规整后为 0")
 
+        order_link_id = str(explicit_cid or generate_client_order_id("PQBYS"))
         # 硬锁纯现货与零杠杆：category="spot", isLeverage=0
         body = {
             "category": "spot",
             "symbol": venue_sym,
             "side": "Buy" if norm_side == "BUY" else "Sell",
             "orderType": "Limit",
-            "qty": _fmt_decimal(qty, 6),
-            "price": _fmt_decimal(limit_price, 6),
+            "qty": qty_str,
+            "price": px_str,
             "timeInForce": "GTC",
             "isLeverage": 0,
+            "orderLinkId": order_link_id,
         }
         res = self._signed_request("POST", "/v5/order/create", json_body=body)
         oid = str(res.get("orderId") or "").strip()
         if not oid:
             raise BrokerError("other", "Bybit 下单未返回有效 orderId")
         self._order_symbols[oid] = internal_sym
+        self._order_meta[oid] = {
+            "symbol": internal_sym,
+            "side": norm_side,
+            "qty": qty_val,
+            "price": px_val,
+            "recorded_qty": 0.0,
+        }
         return oid
 
     def cancel(self, *args: Any, **kwargs: Any) -> None:
@@ -555,7 +621,17 @@ class BybitSpotClient:
             rows = res.get("list") or []
         if isinstance(rows, list) and rows and isinstance(rows[0], dict):
             item = rows[0]
-            return _normalize_bybit_status(item.get("orderStatus")), to_float(item.get("cumExecQty"))
+            status = _normalize_bybit_status(item.get("orderStatus"))
+            filled = to_float(item.get("cumExecQty"))
+            meta = self._order_meta.get(raw_oid)
+            if meta and filled > float(meta.get("recorded_qty") or 0.0) + 1e-12:
+                delta = filled - float(meta.get("recorded_qty") or 0.0)
+                avg_exec_px = to_float(item.get("avgPrice"), default=float(meta.get("price") or 0.0))
+                if avg_exec_px <= 0.0:
+                    avg_exec_px = float(meta.get("price") or 0.0)
+                self._record_spot_fill(str(meta["symbol"]), str(meta["side"]), delta, avg_exec_px)
+                meta["recorded_qty"] = filled
+            return status, filled
         raise BrokerError("other", f"Bybit 未找到订单状态: {raw_oid}")
 
     def test_connection(self) -> dict[str, Any]:

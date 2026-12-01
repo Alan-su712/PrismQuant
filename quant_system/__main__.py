@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import warnings
 from pathlib import Path
@@ -181,8 +182,372 @@ def cmd_health() -> int:
         print(f"      美股{state}；开盘 北京时间 {info['current_or_next_open_bj']}，收盘 北京时间 {info['current_or_next_close_bj']}", flush=True)
         for alert in info["upcoming_alerts"]:
             print(f"      提醒：{alert}", flush=True)
+
+    # 6. 安全金库与防篡改哈希审计链（只读）
+    from quant_system.secrets_store import default_secrets_path, get_vault_for_secrets_path
+    from quant_system.security.audit_chain import TamperEvidentAuditChain
+
+    vault_st = get_vault_for_secrets_path(default_secrets_path()).status()
+    chain = TamperEvidentAuditChain().verify_chain()
+    if not vault_st.get("enrolled"):
+        vault_state_label = "未注册(仅模拟盘)"
+    elif vault_st.get("emergency_locked"):
+        vault_state_label = "紧急强锁(需MFA恢复)"
+    elif vault_st.get("sealed"):
+        vault_state_label = "已封存(待解封)"
+    else:
+        vault_state_label = "已解封(就绪)"
+    blocks_n = int(chain.get("entries_checked", 0))
+    chain_ok = bool(chain.get("valid"))
+    if chain_ok:
+        line(True, f"零信任安全中心：金库状态={vault_state_label}，SHA-256 哈希链校验通过 ({blocks_n} 区块)")
+    else:
+        line(False, f"零信任安全中心：金库状态={vault_state_label}，SHA-256 哈希链校验失败 ({chain.get('error') or '已篡改'})")
+        ok_all = False
+
     print("体检结论：" + ("可以启动模拟盘" if ok_all else "有失败项，请先处理"), flush=True)
     return 0 if ok_all else 1
+
+
+def cmd_kernel_bench(*, as_json: bool = False) -> int:
+    """一键实跑 PrismFlow-TradFi 与 PrismPulse-Crypto 双自研内核性能与指标基准。"""
+    import time
+    from datetime import datetime, timedelta, timezone
+
+    import numpy as np
+
+    from quant_system.dashboard.server import _sanitize_json_value
+    from quant_system.data.bars import Bar
+    from quant_system.prism_core.pulse_kernel import (
+        MicrostructureReflexShield,
+        OrderBookTopSnapshot,
+        PrismPulseOrchestrator,
+        QueueAwarePerpSimulator,
+        compute_tiered_isolated_liq_price,
+        estimate_funding_carry_apr,
+    )
+    from quant_system.tradfi_kernel import PrismFlowKernel
+
+    # 1. PrismFlow-TradFi 基准：固定种子生成持续分化 6 资产行情（无前视偏差），评测 AST + RMT 回测
+    t0 = time.perf_counter()
+    symbols = ("SPY", "QQQ", "IWM", "AAPL", "MSFT", "NVDA")
+    n_bars = 120
+    rng = np.random.default_rng(7)
+    base_ts = datetime(2024, 1, 2, 14, 30, tzinfo=timezone.utc)
+    # 领涨动量股 (NVDA, MSFT)、平稳股 (QQQ, SPY)、下跌高波股 (AAPL, IWM)
+    regime_specs = {
+        "NVDA": (0.0038, 0.015),
+        "MSFT": (0.0025, 0.013),
+        "QQQ": (0.0012, 0.011),
+        "SPY": (0.0005, 0.010),
+        "AAPL": (-0.0011, 0.018),
+        "IWM": (-0.0024, 0.024),
+    }
+    bars_by_sym: dict[str, list[Bar]] = {}
+    for idx, sym in enumerate(symbols):
+        drift, vol = regime_specs[sym]
+        eps = rng.standard_normal(n_bars)
+        bounce = np.zeros(n_bars, dtype=np.float64)
+        bounce[1:] = -0.25 * (vol * eps[:-1])
+        rets = drift + vol * eps + bounce
+        prices = 100.0 * np.cumprod(1.0 + rets)
+        sym_bars: list[Bar] = []
+        for t in range(n_bars):
+            close_px = float(prices[t])
+            open_px = float(prices[t - 1]) if t > 0 else close_px * 0.999
+            spread = abs(float(rng.normal(0.0, 0.004))) * close_px + 0.05
+            high_px = max(open_px, close_px) + spread
+            low_px = max(0.01, min(open_px, close_px) - spread)
+            vol_px = float(120_000.0 * (1.0 + 0.15 * idx + abs(rng.normal())))
+            sym_bars.append(
+                Bar(
+                    symbol=sym,
+                    timestamp=base_ts + timedelta(days=t),
+                    open=open_px,
+                    high=high_px,
+                    low=low_px,
+                    close=close_px,
+                    volume=vol_px,
+                )
+            )
+        bars_by_sym[sym] = sym_bars
+    tf_kernel = PrismFlowKernel()
+    bt_res = tf_kernel.run_vectorized_backtest(bars_by_sym, manifest="prismflow_qvm_momentum")
+    live_res = tf_kernel.evaluate_live_targets(bars_by_sym, manifest="prismflow_qvm_momentum")
+    tradfi_elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 3)
+
+    # 2. PrismPulse-Crypto 基准：OFI/VPIN/Hawkes 微结构护盾 + 队列感知撮合 + 动态路由
+    t1 = time.perf_counter()
+    shield = MicrostructureReflexShield(
+        vpin_bucket_notional_usd=10_000.0,
+        vpin_num_buckets=6,
+        hawkes_mu=0.2,
+        hawkes_alpha=0.8,
+        hawkes_beta=1.5,
+        vpin_threshold=0.72,
+        hawkes_threshold=2.2,
+    )
+    ts_base = 1_700_000_000_000
+    events_processed = 0
+    for idx in range(10):
+        px = 65_000.0 + (idx % 2) * 1.5
+        shield.on_book_snapshot(
+            OrderBookTopSnapshot("BTCUSDT", ts_base + idx * 250, px - 1.5, 5.0, px + 1.5, 5.0, px)
+        )
+        shield.on_trade(
+            "BTCUSDT",
+            ts_base + idx * 250 + 50,
+            px,
+            0.12,
+            side="BUY" if idx % 2 == 0 else "SELL",
+        )
+        events_processed += 2
+    steady_diag = shield.evaluate("BTCUSDT")
+
+    # 注入单边扫单冲击波验证护盾切换与 Maker 退让放大
+    for idx in range(8):
+        px = 65_010.0 + idx * 12.0
+        shield.on_book_snapshot(
+            OrderBookTopSnapshot("BTCUSDT", ts_base + 5000 + idx * 80, px - 4.0, 2.0, px + 4.0, 0.5, px)
+        )
+        shield.on_trade("BTCUSDT", ts_base + 5000 + idx * 80 + 20, px, 0.95, side="BUY")
+        events_processed += 2
+    shock_diag = shield.evaluate("BTCUSDT")
+
+    orch = PrismPulseOrchestrator()
+    steady_plan = orch.allocate(steady_diag, ker_15m=0.42, annualized_funding_pct=12.0)
+    shock_plan = orch.allocate(shock_diag, ker_15m=0.42, annualized_funding_pct=12.0)
+
+    sim = QueueAwarePerpSimulator()
+    order = sim.submit_maker_order(
+        symbol="BTCUSDT",
+        side="BUY",
+        limit_price=65_000.0,
+        order_notional_usd=5_000.0,
+        queue_ahead_usd=2_000.0,
+    )
+    fills = sim.on_trade_flow(
+        symbol="BTCUSDT",
+        trade_price=65_000.0,
+        trade_notional_usd=4_500.0,
+        taker_side="SELL",
+    )
+    net_carry_apr = estimate_funding_carry_apr(funding_rate_8h_pct=0.025, spread_bps=2.0)
+    tiered_liq = compute_tiered_isolated_liq_price(
+        entry_price=65_000.0, side="LONG", notional_usd=100_000.0, leverage=10.0
+    )
+    pulse_elapsed_ms = round((time.perf_counter() - t1) * 1000.0, 3)
+
+    report = _sanitize_json_value({
+        "ok": True,
+        "service": "PrismQuant",
+        "total_elapsed_ms": round(tradfi_elapsed_ms + pulse_elapsed_ms, 3),
+        "tradfi_kernel": {
+            "name": "PrismFlow-TradFi",
+            "manifest_id": "prismflow_qvm_momentum",
+            "elapsed_ms": tradfi_elapsed_ms,
+            "symbols_count": len(symbols),
+            "bars_per_symbol": 120,
+            "required_lookback": int(live_res["required_lookback"]),
+            "dag_cache_hits": int(bt_res["dag_cache_hits"]) + int(live_res["dag_cache_hits"]),
+            "cagr_pct": round(float(bt_res["cagr_pct"]), 4),
+            "sharpe": round(float(bt_res["sharpe"]), 4),
+            "max_drawdown_pct": round(float(bt_res["max_drawdown_pct"]), 4),
+            "mean_rank_ic": round(float(bt_res["mean_rank_ic"]), 4),
+            "final_equity": round(float(bt_res["final_equity"]), 2),
+            "latest_weights": live_res["target_weights"],
+        },
+        "pulse_kernel": {
+            "name": "PrismPulse-Crypto",
+            "elapsed_ms": pulse_elapsed_ms,
+            "events_processed": events_processed,
+            "steady_shield_active": steady_diag.shield_active,
+            "shock_shield_active": shock_diag.shield_active,
+            "ofi_zscore": round(shock_diag.ofi_zscore, 4),
+            "vpin_toxicity": round(shock_diag.vpin_toxicity, 4),
+            "hawkes_intensity": round(shock_diag.hawkes_intensity, 4),
+            "steady_plan": steady_plan.to_dict(),
+            "shock_plan": shock_plan.to_dict(),
+            "queue_fill_ratio": round(order.fill_ratio, 4),
+            "queue_fill_events": len(fills),
+            "funding_net_apr_pct": round(net_carry_apr, 4),
+            "tiered_liq_price_usd": round(tiered_liq, 2),
+        },
+    })
+
+    if as_json:
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+    else:
+        tf = report["tradfi_kernel"]
+        ps = report["pulse_kernel"]
+        print("=== PrismQuant 双自研内核基准测试 (kernel-bench) ===")
+        print(
+            f"[PrismFlow-TradFi] 耗时 {tf['elapsed_ms']:.2f} ms | "
+            f"6 资产 × 120 Bars | DAG 缓存命中 {tf['dag_cache_hits']} | "
+            f"CAGR {tf['cagr_pct']:.2f}% | Sharpe {tf['sharpe']:.2f} | "
+            f"MaxDD {tf['max_drawdown_pct']:.2f}% | RankIC {tf['mean_rank_ic']:.4f}"
+        )
+        print(
+            f"[PrismPulse-Crypto] 耗时 {ps['elapsed_ms']:.2f} ms | "
+            f"处理 {ps['events_processed']} 帧盘口/成交 | "
+            f"护盾切换 {ps['steady_shield_active']} -> {ps['shock_shield_active']} | "
+            f"OFI_Z={ps['ofi_zscore']:.2f}, VPIN={ps['vpin_toxicity']:.3f}, Hawkes={ps['hawkes_intensity']:.2f} | "
+            f"队列成交率 {ps['queue_fill_ratio'] * 100:.1f}% | 资金费率净年化 {ps['funding_net_apr_pct']:.2f}%"
+        )
+        print(f"总基准耗时：{report['total_elapsed_ms']:.2f} ms")
+    return 0
+
+
+def cmd_chronos_bench(*, as_json: bool = False) -> int:
+    """运行 PrismChronos v1.0 二进制 WAL 内核吞吐、反狙击护盾消融与三代引擎样本外显著性验收。"""
+    from quant_system.prism_core.chronos_kernel import run_chronos_ablation_suite
+
+    rep = run_chronos_ablation_suite()
+    if as_json:
+        print(json.dumps(rep, ensure_ascii=False, indent=2))
+        return 0 if rep.get("all_gates_passed") else 1
+
+    wal = rep["kernel_wal_benchmark"]
+    shd = rep["hawkes_shield_ablation"]
+    prf = rep["statistical_proof"]
+    status_str = "ALL GATES PASSED" if rep.get("all_gates_passed") else "GATE FAILED"
+    print(f"=== PrismChronos v1.0 技术化验收报告 ({status_str} · {rep['elapsed_ms']:.1f} ms) ===")
+    print(
+        f"[1. 64B .pqwal 二进制内核] 写入 {wal['write_throughput_eps']:,.0f} eps | "
+        f"SIMD 校验 {wal['verify_throughput_eps']:,.0f} eps | "
+        f"较 JSON 省空间 {wal['space_saving_pct']:.1f}% | "
+        f"Bit-Exact 重放一致={wal['bit_exact_replay_match']} (SHA256:{wal['state_sha256'][:12]})"
+    )
+    print(
+        f"[2. 跨所 Hawkes 传递熵护盾] 识别主导所={shd['detected_leader_venue'].upper()} "
+        f"(信息份额 {shd['leader_information_share'] * 100:.1f}%) | "
+        f"毒流成交 {shd['naive_toxic_fills']} -> {shd['shielded_toxic_fills']} | "
+        f"逆向选择亏损缩减 {shd['adverse_selection_reduction_pct']:.2f}%"
+    )
+    print("[3. 零未来函数样本外消融对照 (5 Seeds × 420 Bars = 2,100 OOS Bars, 含全额费率/点差/8h费率)]")
+    for row in rep["ablation_comparison"]:
+        print(
+            f"  - {row['label_zh']:<44s} | 净收益 {row['mean_net_return_pct']:+6.2f}% | "
+            f"Sharpe {row['sharpe_ratio']:+6.2f} | Calmar {row['calmar_ratio']:+6.2f} | "
+            f"MaxDD {row['max_drawdown_pct']:5.2f}% | DSR {row['deflated_sharpe_ratio'] * 100:5.1f}%"
+        )
+    print(
+        f"[4. 统计显著性证明] Bootstrap p(vs TA)={prf['bootstrap_p_vs_baseline_ta']:.4f} | "
+        f"Bootstrap p(vs v1)={prf['bootstrap_p_vs_alpha_x_v1']:.4f} | "
+        f"回撤较传统 TA 缩减 {prf['drawdown_reduction_vs_ta_pct']:.1f}%"
+    )
+    return 0 if rep.get("all_gates_passed") else 1
+
+
+def _resolve_audit_chain(*, kill_path: Path | None = None, secrets_path: Path | None = None):
+    from quant_system.security.audit_chain import TamperEvidentAuditChain
+
+    if kill_path is not None:
+        return TamperEvidentAuditChain(kill_path.parent / "security_audit_chain.jsonl")
+    if secrets_path is not None:
+        return TamperEvidentAuditChain(secrets_path.parent / "security_audit_chain.jsonl")
+    return TamperEvidentAuditChain()
+
+
+def _resolve_runtime_config_path(
+    *,
+    config_path: Path | None = None,
+    kill_path: Path | None = None,
+    secrets_path: Path | None = None,
+) -> Path | None:
+    if config_path is not None:
+        return config_path
+    base_dir = kill_path.parent if kill_path is not None else (secrets_path.parent if secrets_path is not None else None)
+    if base_dir is not None:
+        return base_dir / "user_config.json"
+    return None
+
+
+def _downgrade_runtime_to_paper(cfg_path: Path | None) -> None:
+    from quant_system.runtime_config import update_runtime_config_atomic
+
+    def _mut(cfg) -> None:
+        cfg.execution_mode = "paper"
+        cfg.live_auto_trade_enabled = False
+
+    update_runtime_config_atomic(_mut, cfg_path)
+
+
+def _resolve_cli_factors(args: argparse.Namespace, *, context_label: str) -> tuple[str, str, str, str] | None:
+    import getpass
+
+    totp_code = str(getattr(args, "totp", None) or "").strip()
+    password = str(getattr(args, "password", None) or "")
+    pqkey_raw = str(getattr(args, "pqkey", None) or "").strip()
+
+    if not totp_code or (not password and not pqkey_raw):
+        if not sys.stdin.isatty():
+            return None
+        if not totp_code:
+            totp_code = input(f"【{context_label}】请输入 Authenticator 6 位动态码：").strip()
+        if not password and not pqkey_raw:
+            password = getpass.getpass(f"【{context_label}】请输入交易主密码：")
+
+    if not totp_code or (not password and not pqkey_raw):
+        return None
+
+    if pqkey_raw and not password:
+        pq_path = Path(pqkey_raw)
+        recovery_key = pq_path.read_text(encoding="utf-8") if pq_path.is_file() else pqkey_raw
+        return totp_code, "recovery_key", "", recovery_key
+    return totp_code, "password", password, ""
+
+
+def _unseal_vault_with_args(
+    *,
+    vault,
+    args: argparse.Namespace,
+    secrets_path: Path,
+    kill_path: Path | None,
+    cfg_path: Path | None,
+    audit,
+    source: str,
+    is_emergency_recovery: bool,
+    denied_event: str,
+    context_label: str,
+) -> tuple[int, str]:
+    from quant_system.engine.journal import sanitize_text
+    from quant_system.security.sovereign_vault import VaultError
+
+    vault._audit_chain = audit
+    factors = _resolve_cli_factors(args, context_label=context_label)
+    if factors is None:
+        audit.record(denied_event, "WARNING", {"source": source, "reason": "missing_mfa_or_factor"})
+        print(
+            f"拒绝{context_label}：紧急强锁/封存保护中，请提供 Authenticator 6 位动态码（--totp）"
+            "与交易主密码（--password）或恢复密钥（--pqkey）。"
+        )
+        return 2, ""
+
+    totp_code, auth_method, master_password, recovery_key = factors
+    try:
+        vault.unseal(
+            totp_code=totp_code,
+            auth_method=auth_method,
+            master_password=master_password,
+            recovery_key=recovery_key,
+            is_emergency_recovery=is_emergency_recovery,
+        )
+        return 0, auth_method
+    except (VaultError, ValueError) as err:
+        err_code = str(getattr(err, "code", "") or "")
+        if err_code in {"VAULT_BRUTE_FORCE_LOCKED", "VAULT_LOCKED"} or "VAULT_BRUTE_FORCE_LOCKED" in str(err):
+            _downgrade_runtime_to_paper(cfg_path)
+            enable_kill_switch("安全金库连续认证失败触发 3600 秒防爆破严格锁定", path=kill_path)
+            print(f"【安全警报】连续认证失败触发 3600 秒严格防爆破锁定（金库密文完好保留）：{sanitize_text(str(err))}")
+            return 2, auth_method
+        audit.record(
+            denied_event,
+            "WARNING",
+            {"source": source, "auth_method": auth_method, "reason": str(err)},
+        )
+        print(f"拒绝{context_label}：{sanitize_text(str(err))}")
+        return 2, auth_method
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -232,14 +597,32 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="实盘执行渠道（默认读取操作台设置，初始为 schwab）",
     )
+    p_live.add_argument("--totp", default=None, help="Authenticator 6 位动态码（金库封存时必填）")
+    p_live.add_argument("--password", default=None, help="交易主密码（金库封存时与 --pqkey 二选一）")
+    p_live.add_argument("--pqkey", default=None, help="恢复密钥内容或 .pqkey 文件路径")
+    p_live.add_argument("--secrets-path", default=None, help="自定义加密凭据库路径（默认使用系统配置目录）")
 
-    p_dash = sub.add_parser("dashboard", help="启动本机网页监控看板 (127.0.0.1:8770)")
+    p_dash = sub.add_parser("dashboard", help="启动本机网页监控看板 (默认 127.0.0.1:8770)")
+    p_dash.add_argument(
+        "--host",
+        default=None,
+        help="监听地址（默认读取 PRISMQUANT_BIND_HOST 或 127.0.0.1；容器环境可传 0.0.0.0）",
+    )
     p_dash.add_argument("--port", type=int, default=None)
     p_dash.add_argument("--open", action="store_true", help="端口就绪后自动打开默认浏览器")
 
     sub.add_parser("status", help="查看当前系统状态摘要")
-    sub.add_parser("kill", help="立即激活紧急停止开关 (KILL_SWITCH)")
-    sub.add_parser("resume", help="解除紧急停止开关")
+    p_kill = sub.add_parser("kill", help="立即激活紧急停止开关 (KILL_SWITCH)")
+    p_kill.add_argument("--secrets-path", default=None, help="自定义加密凭据库路径（默认使用系统配置目录）")
+    p_kill.add_argument("--kill-path", default=None, help="自定义 KILL_SWITCH 文件路径（默认使用系统运行目录）")
+    p_kill.add_argument("--config-path", default=None, help="自定义 runtime_config 路径（默认使用系统配置目录）")
+
+    p_resume = sub.add_parser("resume", help="解除紧急停止开关")
+    p_resume.add_argument("--totp", default=None, help="Authenticator 6 位动态码（金库已注册且紧急锁定时必填）")
+    p_resume.add_argument("--password", default=None, help="交易主密码（金库已注册且紧急锁定时与 --pqkey 二选一）")
+    p_resume.add_argument("--pqkey", default=None, help="恢复密钥内容或 .pqkey 文件路径")
+    p_resume.add_argument("--secrets-path", default=None, help="自定义加密凭据库路径（默认使用系统配置目录）")
+    p_resume.add_argument("--kill-path", default=None, help="自定义 KILL_SWITCH 文件路径（默认使用系统运行目录）")
     p_bt = sub.add_parser("backtest", help="只读回测（不记录试验台账）")
     p_bt.add_argument(
         "--mode",
@@ -282,10 +665,32 @@ def main(argv: list[str] | None = None) -> int:
 
     p_cp = sub.add_parser("crypto-paper", help="启动 PrismCore Alpha-X 7×24 加密永续合约独立模拟进化引擎")
     p_cp.add_argument("--venue", choices=["binance", "bybit", "okx"], default=None, help="目标加密交易所（默认读取当前配置）")
-    p_cp.add_argument("--capital", type=float, default=55.0, help="初始模拟本金 USDT（默认 55.0 ≈ 400 CNY 微账户）")
-    p_cp.add_argument("--profile", choices=["standard", "micro_challenge"], default="micro_challenge", help="风控配置画像")
+    p_cp.add_argument("--capital", type=float, default=None, help="初始模拟本金 USDT（默认读取用户配置，无配置默认 10000.0）")
+    p_cp.add_argument("--profile", choices=["standard", "micro_challenge"], default=None, help="风控配置画像（默认读取用户配置，无配置默认 standard）")
     p_cp.add_argument("--interval", type=int, default=30, help="扫描与盯市周期秒数（默认 30 秒）")
     p_cp.add_argument("--once", action="store_true", help="仅执行一个完整周期后退出")
+
+    p_kb = sub.add_parser("kernel-bench", help="一键实跑 PrismFlow-TradFi 与 PrismPulse-Crypto 双自研内核基准测试")
+    p_kb.add_argument("--json", action="store_true", help="输出结构化 JSON 基准报告")
+
+    p_cb = sub.add_parser("chronos-bench", help="一键实跑 PrismChronos 二进制内核吞吐与三代加密引擎样本外消融技术验收")
+    p_cb.add_argument("--json", action="store_true", help="输出结构化 JSON 验收报告")
+
+    p_vault = sub.add_parser("vault", help="管理零信任实盘安全金库（状态查看 / 立即封存清零 / 销毁重置）")
+    p_vault.add_argument(
+        "--action",
+        choices=["status", "seal", "wipe"],
+        default="status",
+        help="金库操作：status（查看状态）、seal（立即封存并清零内存密钥）、wipe（销毁金库并重置）",
+    )
+    p_vault.add_argument(
+        "--confirm",
+        default="",
+        help="执行 wipe 销毁重置时的确认短语（如「销毁实盘金库并重置」或「WIPE VAULT」）",
+    )
+    p_vault.add_argument("--pqkey", default="", help="执行 wipe 时可选传入离线恢复密钥或 .pqkey 文件路径")
+    p_vault.add_argument("--password", default="", help="执行 wipe 时可选传入交易主密码（配合 --totp）")
+    p_vault.add_argument("--totp", default="", help="执行 wipe 时可选传入 6 位 TOTP 验证码")
 
     args = parser.parse_args(argv)
     cmd = args.command
@@ -354,27 +759,132 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if cmd == "live":
         from quant_system.config import settings_for_strategy
+        from quant_system.secrets_store import default_secrets_path, get_vault_for_secrets_path
 
         live_cfg = settings_for_strategy(args.strategy, mode="live")
         ok, msg = check_live_gate(settings=live_cfg)
         print(msg)
         if not ok:
             return 2
+
+        raw_sec = getattr(args, "secrets_path", None)
+        sec_path = Path(raw_sec) if raw_sec else default_secrets_path()
+        vault = get_vault_for_secrets_path(sec_path)
+        if not vault.is_enrolled():
+            print("拒绝启动实盘：尚未初始化零信任安全金库与 MFA。请先在网页监控看板或配置中初始化安全金库并绑定 Authenticator。")
+            return 2
+
+        vault_st = vault.status()
+        if vault_st.get("sealed"):
+            audit = _resolve_audit_chain(secrets_path=Path(raw_sec) if raw_sec else None)
+            cfg_path = _resolve_runtime_config_path(secrets_path=Path(raw_sec) if raw_sec else None)
+            rc, auth_method = _unseal_vault_with_args(
+                vault=vault,
+                args=args,
+                secrets_path=sec_path,
+                kill_path=None,
+                cfg_path=cfg_path,
+                audit=audit,
+                source="cli_live",
+                is_emergency_recovery=bool(vault_st.get("emergency_locked")),
+                denied_event="LIVE_START_UNSEAL_DENIED",
+                context_label="实盘金库解封",
+            )
+            if rc != 0:
+                return rc
+            audit.record("VAULT_UNSEALED", "INFO", {"source": "cli_live", "auth_method": auth_method})
+
         return run("live", once=False, fake_data=False, strategy=args.strategy, venue=args.venue)
     if cmd == "dashboard":
         from quant_system.runtime_config import load_runtime_config
 
         eff_port = args.port if args.port is not None else load_runtime_config().dashboard_port
-        return serve(port=eff_port, open_browser=args.open)
+        eff_host = str(args.host or os.environ.get("PRISMQUANT_BIND_HOST") or "127.0.0.1").strip() or "127.0.0.1"
+        return serve(
+            port=eff_port,
+            host=eff_host,
+            allow_non_loopback=(eff_host == "0.0.0.0"),
+            open_browser=args.open,
+        )
     if cmd == "status":
         print(json.dumps(build_status_payload(), ensure_ascii=False, indent=2))
         return 0
     if cmd == "kill":
-        path = enable_kill_switch("命令行手动触发紧急停止")
+        from quant_system.secrets_store import default_secrets_path, get_vault_for_secrets_path
+
+        kill_path = Path(args.kill_path) if getattr(args, "kill_path", None) else None
+        raw_sec = getattr(args, "secrets_path", None)
+        sec_path = Path(raw_sec) if raw_sec else default_secrets_path()
+        raw_cfg = getattr(args, "config_path", None)
+        cfg_path = _resolve_runtime_config_path(
+            config_path=Path(raw_cfg) if raw_cfg else None,
+            kill_path=kill_path,
+            secrets_path=Path(raw_sec) if raw_sec else None,
+        )
+
+        path = enable_kill_switch("命令行手动触发紧急停止", path=kill_path)
+        vault = get_vault_for_secrets_path(sec_path)
+        vault_sealed = False
+        if vault.is_enrolled():
+            vault.seal_and_zeroize(emergency=True, reason="cli_kill")
+            vault_sealed = True
+
+        _downgrade_runtime_to_paper(cfg_path)
+
+        audit = _resolve_audit_chain(
+            kill_path=kill_path,
+            secrets_path=Path(raw_sec) if raw_sec else None,
+        )
+        audit.record(
+            "KILL_SWITCH_ACTIVATED",
+            "CRITICAL",
+            {"source": "cli_kill", "vault_emergency_sealed": vault_sealed},
+        )
         print(f"紧急停止已激活：{path}")
         return 0
     if cmd == "resume":
-        removed = disable_kill_switch()
+        from quant_system.engine.runner import is_kill_switch_active
+        from quant_system.secrets_store import default_secrets_path, get_vault_for_secrets_path
+
+        kill_path = Path(args.kill_path) if getattr(args, "kill_path", None) else None
+        raw_sec = getattr(args, "secrets_path", None)
+        sec_path = Path(raw_sec) if raw_sec else default_secrets_path()
+        vault = get_vault_for_secrets_path(sec_path)
+        vault_st = vault.status()
+
+        if vault.is_enrolled() and (vault_st.get("emergency_locked") or is_kill_switch_active(kill_path)):
+            audit = _resolve_audit_chain(
+                kill_path=kill_path,
+                secrets_path=Path(raw_sec) if raw_sec else None,
+            )
+            cfg_path = _resolve_runtime_config_path(
+                kill_path=kill_path,
+                secrets_path=Path(raw_sec) if raw_sec else None,
+            )
+            rc, auth_method = _unseal_vault_with_args(
+                vault=vault,
+                args=args,
+                secrets_path=sec_path,
+                kill_path=kill_path,
+                cfg_path=cfg_path,
+                audit=audit,
+                source="cli_resume",
+                is_emergency_recovery=True,
+                denied_event="KILL_SWITCH_RESUME_DENIED",
+                context_label="急停恢复",
+            )
+            if rc != 0:
+                return rc
+            removed = disable_kill_switch(kill_path)
+            audit.record(
+                "KILL_SWITCH_RESUMED",
+                "INFO",
+                {"source": "cli_resume", "auth_method": auth_method, "removed": removed},
+            )
+            print("已通过双因子认证并解除紧急停止开关。")
+            return 0
+
+        removed = disable_kill_switch(kill_path)
         print("已解除紧急停止开关。" if removed else "当前未处于紧急停止状态。")
         return 0
     if cmd == "backtest":
@@ -546,6 +1056,82 @@ def main(argv: list[str] | None = None) -> int:
             interval_seconds=args.interval,
             once=bool(args.once),
         )
+    if cmd == "kernel-bench":
+        return cmd_kernel_bench(as_json=bool(args.json))
+    if cmd == "chronos-bench":
+        return cmd_chronos_bench(as_json=bool(args.json))
+    if cmd == "vault":
+        from quant_system.engine.runner import is_kill_switch_active
+        from quant_system.secrets_store import (
+            default_secrets_path,
+            get_vault_for_secrets_path,
+            purge_live_secrets_from_legacy_store,
+        )
+        from quant_system.security.audit_chain import TamperEvidentAuditChain
+        from quant_system.security.sovereign_vault import VaultError
+
+        vault = get_vault_for_secrets_path(default_secrets_path())
+        audit = TamperEvidentAuditChain()
+        vault._audit_chain = audit
+        action = str(args.action or "status").strip().lower()
+
+        if action == "status":
+            out = {
+                "ok": True,
+                "vault": vault.status(),
+                "audit_chain": audit.verify_chain(),
+            }
+            print(json.dumps(out, ensure_ascii=False, indent=2))
+            return 0
+
+        if action == "seal":
+            res = vault.seal_and_zeroize(emergency=False, reason="cli_manual_seal")
+            _downgrade_runtime_to_paper(None)
+            audit.record("VAULT_SEALED", "INFO", {"source": "cli", "reason": "cli_manual_seal"})
+            print(json.dumps({"ok": True, **res, "vault": vault.status()}, ensure_ascii=False, indent=2))
+            return 0
+
+        if action == "wipe":
+            pq_raw = str(getattr(args, "pqkey", "") or "").strip()
+            rk_val = Path(pq_raw).read_text(encoding="utf-8") if (pq_raw and Path(pq_raw).is_file()) else pq_raw
+            pwd_val = str(getattr(args, "password", "") or "")
+            totp_val = str(getattr(args, "totp", "") or "").strip()
+            has_cli_auth = bool(rk_val or pwd_val or totp_val)
+            try:
+                res = vault.factory_wipe_and_reset(
+                    confirm_phrase=str(args.confirm or ""),
+                    require_auth=has_cli_auth,
+                    recovery_key=rk_val,
+                    master_password=pwd_val,
+                    totp_code=totp_val,
+                )
+            except VaultError as err:
+                print(json.dumps({"ok": False, "error": str(err)}, ensure_ascii=False, indent=2))
+                return 2
+            purged = purge_live_secrets_from_legacy_store(default_secrets_path())
+            _downgrade_runtime_to_paper(None)
+            audit.record(
+                "VAULT_FACTORY_WIPED",
+                "WARNING",
+                {
+                    "source": "cli",
+                    "purged_legacy_keys": purged,
+                    "kill_switch_preserved": is_kill_switch_active(),
+                },
+            )
+            print(
+                json.dumps(
+                    {
+                        "ok": True,
+                        **res,
+                        "kill_switch": is_kill_switch_active(),
+                        "vault": vault.status(),
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                )
+            )
+            return 0
     return 2
 
 

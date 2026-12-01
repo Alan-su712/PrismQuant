@@ -196,7 +196,54 @@ def test_dashboard_settings_endpoints_logo_and_dns_rebinding_guard(tmp_path: Pat
             urllib.request.urlopen(bad_req)
         assert err.value.code == 403
 
-        # 5. 合法 POST /api/settings 更新多厂商 LLM + 加密渠道 + DPAPI 密钥，且绝不回显明文
+        # 5. 未初始化安全金库前：允许保存非交易 AI 密钥与渠道切换，但严禁保存交易所/券商实盘 API 凭据（403 VAULT_NOT_ENROLLED）
+        blocked_venue_body = json.dumps({
+            "config": {"venue": "okx"},
+            "secrets": {
+                "okx_api_key": "okx-k-9999",
+                "okx_api_secret": "okx-s-8888",
+                "okx_api_passphrase": "okx-p-7777",
+            },
+        }).encode("utf-8")
+        blocked_req = urllib.request.Request(
+            base + "/api/settings",
+            data=blocked_venue_body,
+            headers={"Origin": base, "X-AIQ-Token": srv.csrf_token, "Content-Type": "application/json"},
+            method="POST",
+        )
+        with pytest.raises(urllib.error.HTTPError) as blocked_err:
+            urllib.request.urlopen(blocked_req)
+        assert blocked_err.value.code == 403
+        blocked_payload = json.loads(blocked_err.value.read().decode("utf-8"))
+        assert blocked_payload.get("code") == "VAULT_NOT_ENROLLED"
+
+        # 5b. 初始化并解封安全金库后，允许合法 POST /api/settings 更新多厂商 LLM + 加密渠道 + 实盘密钥，且绝不回显明文
+        from quant_system.security.totp_qr import compute_totp
+
+        init_req = urllib.request.Request(
+            base + "/api/security/enroll-init",
+            data=b"{}",
+            headers={"Origin": base, "X-AIQ-Token": srv.csrf_token, "Content-Type": "application/json"},
+            method="POST",
+        )
+        init_data = json.loads(urllib.request.urlopen(init_req).read().decode("utf-8"))
+        enroll_req = urllib.request.Request(
+            base + "/api/security/enroll-confirm",
+            data=json.dumps({
+                "master_password": "VaultPass2026!Secure",
+                "security_qa": [
+                    {"question": "你的第一只股票代码？", "answer": "英伟达"},
+                    {"question": "你的冷钱包暗语？", "answer": "星辰大海"},
+                ],
+                "totp_code": compute_totp(init_data["totp_secret"]),
+                "ack_saved_key": True,
+            }).encode("utf-8"),
+            headers={"Origin": base, "X-AIQ-Token": srv.csrf_token, "Content-Type": "application/json"},
+            method="POST",
+        )
+        enroll_res = json.loads(urllib.request.urlopen(enroll_req).read().decode("utf-8"))
+        assert enroll_res["ok"] is True
+
         update_body = json.dumps({
             "config": {
                 "llm_provider": "openrouter",

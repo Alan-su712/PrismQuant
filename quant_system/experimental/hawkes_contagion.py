@@ -1,6 +1,6 @@
 """Multi-Kernel Self-Exciting Hawkes Contagion & Criticality Filter.
 
-Implements Group A.3 of the AI Quant V4.5 Experimental Mathematical Finance Suite:
+Implements Group A.3 of the PrismQuant Experimental Mathematical Finance Suite:
   - Stateful 3-kernel exponential Hawkes process:
         lambda(t) = mu_0 + sum_{k=1}^3 alpha_k R_k(t),   betas = (0.40, 0.12, 0.04)
     where each kernel state R_k(t) = exp(-beta_k) R_k(t-1) + (1 - exp(-beta_k)) N(t-1)

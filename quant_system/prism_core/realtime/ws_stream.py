@@ -20,6 +20,8 @@ import urllib.parse
 from dataclasses import asdict, dataclass
 from typing import Any, Deque, Sequence
 
+from quant_system.security.host_sentinel import HostSecuritySentinel
+
 _WS_MAGIC = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
 
@@ -32,13 +34,16 @@ class LiveMicroTick:
     bid: float = 0.0
     ask: float = 0.0
     mid: float = 0.0
+    last_price: float = 0.0
     mark_price: float = 0.0
+    index_price: float = 0.0
     spread_bps: float = 0.0
     buy_vol_15s: float = 0.0
     sell_vol_15s: float = 0.0
     cvd_ratio_15s: float = 1.0
     trades_15s: int = 0
     last_update_ms: int = 0
+    mark_update_ms: int = 0
     latency_ms: float = 0.0
 
     def to_dict(self) -> dict[str, Any]:
@@ -65,11 +70,18 @@ def build_ws_client_frame(payload: bytes | str, *, opcode: int = 0x1) -> bytes:
     return bytes(header) + masked
 
 
-def parse_ws_server_frame(buf: bytearray) -> tuple[int, bytes] | None:
-    """从字节缓冲区增量解析一帧 RFC 6455 服务端帧；数据不足时返回 None。"""
+MAX_WS_FRAME_BYTES = 4_194_304
+
+
+def _parse_ws_server_frame_ex(buf: bytearray, *, max_frame_bytes: int = MAX_WS_FRAME_BYTES) -> tuple[bool, int, bytes] | None:
+    """从字节缓冲区增量解析一帧 RFC 6455 服务端帧，返回 (fin, opcode, payload)；超限抛 ConnectionError。"""
     if len(buf) < 2:
         return None
     b0, b1 = buf[0], buf[1]
+    fin = bool(b0 & 0x80)
+    rsv = (b0 >> 4) & 0x07
+    if rsv != 0:
+        raise ConnectionError(f"Unsupported WebSocket RSV bits: {rsv}")
     opcode = b0 & 0x0F
     masked = bool(b1 & 0x80)
     length = b1 & 0x7F
@@ -84,6 +96,8 @@ def parse_ws_server_frame(buf: bytearray) -> tuple[int, bytes] | None:
             return None
         length = struct.unpack("!Q", buf[2:10])[0]
         idx = 10
+    if length > max_frame_bytes:
+        raise ConnectionError(f"WebSocket frame length {length} exceeds cap {max_frame_bytes}")
     mask_key = b""
     if masked:
         if len(buf) < idx + 4:
@@ -96,13 +110,24 @@ def parse_ws_server_frame(buf: bytearray) -> tuple[int, bytes] | None:
     del buf[: idx + length]
     if masked and mask_key:
         payload = bytes(b ^ mask_key[i & 3] for i, b in enumerate(payload))
+    return fin, opcode, payload
+
+
+def parse_ws_server_frame(buf: bytearray) -> tuple[int, bytes] | None:
+    """从字节缓冲区增量解析一帧 RFC 6455 服务端帧；数据不足时返回 None。"""
+    res = _parse_ws_server_frame_ex(buf)
+    if res is None:
+        return None
+    _, opcode, payload = res
     return opcode, payload
 
 
 def _to_f(val: Any, default: float = 0.0) -> float:
+    import math
+
     try:
         v = float(val)
-        return v if v == v else default
+        return v if math.isfinite(v) else default
     except (TypeError, ValueError):
         return default
 
@@ -216,11 +241,43 @@ def ingest_exchange_message(
                 return sym
         elif ev == "markPriceUpdate":
             mp = _to_f(data.get("p"), 0.0)
+            ip = _to_f(data.get("i"), 0.0)
             if mp > 0:
                 t = _get_tick(sym)
                 t.mark_price = mp
+                t.mark_update_ms = ts_now
+                if ip > 0:
+                    t.index_price = ip
                 if t.mid <= 0:
                     t.mid = mp
+                t.last_update_ms = ts_now
+                t.latency_ms = _calibrated_latency_ms(ts_now, ev_ms, clock_state)
+                return sym
+        elif ev == "depthUpdate":
+            bids = data.get("b") or []
+            asks = data.get("a") or []
+            bid = _to_f(bids[0][0], 0.0) if (bids and isinstance(bids[0], (list, tuple)) and bids[0]) else 0.0
+            ask = _to_f(asks[0][0], 0.0) if (asks and isinstance(asks[0], (list, tuple)) and asks[0]) else 0.0
+            if bid > 0 and ask > 0:
+                t = _get_tick(sym)
+                t.bid = bid
+                t.ask = ask
+                t.mid = round((bid + ask) * 0.5, 6)
+                t.spread_bps = round((ask - bid) / t.mid * 10_000.0, 2) if t.mid > 0 else 0.0
+                if t.mark_price <= 0 or (ts_now - t.mark_update_ms) > 2500:
+                    t.mark_price = t.mid
+                t.last_update_ms = ts_now
+                t.latency_ms = _calibrated_latency_ms(ts_now, ev_ms, clock_state)
+                return sym
+        elif ev == "24hrMiniTicker":
+            lp = _to_f(data.get("c"), 0.0)
+            if lp > 0:
+                t = _get_tick(sym)
+                t.last_price = lp
+                if t.mid <= 0:
+                    t.mid = lp
+                if t.mark_price <= 0:
+                    t.mark_price = lp
                 t.last_update_ms = ts_now
                 t.latency_ms = _calibrated_latency_ms(ts_now, ev_ms, clock_state)
                 return sym
@@ -229,6 +286,8 @@ def ingest_exchange_message(
             qty = _to_f(data.get("q"), 0.0)
             is_buyer_maker = bool(data.get("m"))
             if px > 0 and qty > 0:
+                t = _get_tick(sym)
+                t.last_price = px
                 _record_trade(sym, not is_buyer_maker, px * qty, ev_ms)
                 return sym
         return None
@@ -328,15 +387,20 @@ def ingest_exchange_message(
     return None
 
 
+MAX_WS_SUB_SYMBOLS = 48
+
+
 class CryptoRealtimeFeed:
-    """单线程常驻零依赖 TLS WebSocket 实时行情流（自动重连、心跳保活、线程安全快照读取）。"""
+    """单线程常驻零依赖 TLS WebSocket 实时行情流（自动重连、热增量订阅、心跳保活、线程安全快照读取）。"""
 
     def __init__(self, venue_id: str, symbols: Sequence[str]) -> None:
         self.venue_id = str(venue_id or "binance").strip().lower()
-        self.symbols = tuple(dict.fromkeys(str(s).strip().upper() for s in symbols if str(s).strip()))[:12]
+        self.symbols = tuple(dict.fromkeys(str(s).strip().upper() for s in symbols if str(s).strip()))[:MAX_WS_SUB_SYMBOLS]
         self._lock = threading.Lock()
         self._ticks: dict[str, LiveMicroTick] = {}
         self._trade_windows: dict[str, Deque[tuple[int, bool, float]]] = {}
+        self._pending_sub_symbols: list[str] = []
+        self._sub_req_id = 1
         self._stop_ev = threading.Event()
         self._thread: threading.Thread | None = None
         self._connected = False
@@ -346,6 +410,27 @@ class CryptoRealtimeFeed:
         self._clock_state: dict[str, float] = {"rtt_ms": 60.0}
         self._last_ping_perf: float = 0.0
         self._endpoint_idx = 0
+
+    def subscribe_symbols(self, extra_symbols: Sequence[str]) -> list[str]:
+        """在不中断现有长连接的前提下，热增量追加待订阅合约标的（受 MAX_WS_SUB_SYMBOLS 保护）。"""
+        added: list[str] = []
+        with self._lock:
+            existing = set(self.symbols)
+            cur_list = list(self.symbols)
+            for raw in extra_symbols:
+                sym = str(raw or "").strip().upper()
+                if not sym or sym in existing:
+                    continue
+                if len(cur_list) >= MAX_WS_SUB_SYMBOLS:
+                    break
+                cur_list.append(sym)
+                existing.add(sym)
+                added.append(sym)
+                if sym not in self._pending_sub_symbols:
+                    self._pending_sub_symbols.append(sym)
+            if added:
+                self.symbols = tuple(cur_list)
+        return added
 
     def start(self) -> None:
         if self._thread is not None and self._thread.is_alive():
@@ -388,33 +473,64 @@ class CryptoRealtimeFeed:
                 "last_error": self._last_error,
             }
 
-    def _endpoint_candidates(self) -> tuple[list[str], list[dict[str, Any]]]:
+    def _build_sub_messages(self, symbols: Sequence[str]) -> list[dict[str, Any]]:
+        """构造分批 SUBSCRIBE 协议帧（遵守交易所单帧参数长度与限频约束）。"""
+        syms = [str(s).strip().upper() for s in symbols if str(s).strip()]
+        if not syms:
+            return []
+        msgs: list[dict[str, Any]] = []
         if self.venue_id == "binance":
             streams: list[str] = []
-            for s in self.symbols:
+            for s in syms:
                 sl = s.lower()
-                streams.extend([f"{sl}@bookTicker", f"{sl}@markPrice@1s", f"{sl}@aggTrade"])
-            q = "/".join(streams)
-            return [f"wss://fstream.binance.com/stream?streams={q}"], []
+                streams.extend([f"{sl}@markPrice@1s", f"{sl}@depth5@500ms", f"{sl}@miniTicker"])
+            for i in range(0, len(streams), 24):
+                self._sub_req_id += 1
+                msgs.append({"method": "SUBSCRIBE", "params": streams[i : i + 24], "id": self._sub_req_id})
+            return msgs
         if self.venue_id == "bybit":
             args: list[str] = []
-            for s in self.symbols:
+            for s in syms:
                 args.extend([f"tickers.{s}", f"publicTrade.{s}"])
-            return [
-                "wss://stream.bybit.com/v5/public/linear",
-                "wss://stream.bytick.com/v5/public/linear",
-            ], [{"op": "subscribe", "args": args}]
+            for i in range(0, len(args), 20):
+                msgs.append({"op": "subscribe", "args": args[i : i + 20]})
+            return msgs
         if self.venue_id == "okx":
             args_okx: list[dict[str, str]] = []
-            for s in self.symbols:
+            for s in syms:
                 inst = f"{s[:-4]}-USDT-SWAP" if s.endswith("USDT") else f"{s}-USDT-SWAP"
                 args_okx.append({"channel": "mark-price", "instId": inst})
                 args_okx.append({"channel": "tickers", "instId": inst})
                 args_okx.append({"channel": "trades", "instId": inst})
+            for i in range(0, len(args_okx), 24):
+                msgs.append({"op": "subscribe", "args": args_okx[i : i + 24]})
+            return msgs
+        return []
+
+    def _endpoint_candidates(self) -> tuple[list[str], list[dict[str, Any]]]:
+        with self._lock:
+            cur_syms = list(self.symbols)
+        if self.venue_id == "binance":
+            # URL 仅挂前 8 个核心标的防超长，其余通过标准 SUBSCRIBE 帧分批热订阅
+            head_syms = cur_syms[:8]
+            tail_syms = cur_syms[8:]
+            streams: list[str] = []
+            for s in head_syms:
+                sl = s.lower()
+                streams.extend([f"{sl}@markPrice@1s", f"{sl}@depth5@500ms", f"{sl}@miniTicker"])
+            q = "/".join(streams)
+            url = f"wss://fstream.binance.com/stream?streams={q}" if q else "wss://fstream.binance.com/stream"
+            return [url], self._build_sub_messages(tail_syms)
+        if self.venue_id == "bybit":
+            return [
+                "wss://stream.bybit.com/v5/public/linear",
+                "wss://stream.bytick.com/v5/public/linear",
+            ], self._build_sub_messages(cur_syms)
+        if self.venue_id == "okx":
             return [
                 "wss://ws.okx.com:8443/ws/v5/public",
                 "wss://wsmy.okx.com:8443/ws/v5/public",
-            ], [{"op": "subscribe", "args": args_okx}]
+            ], self._build_sub_messages(cur_syms)
         raise ValueError(f"Unsupported WS venue: {self.venue_id}")
 
     def _endpoint_and_sub(self) -> tuple[str, list[dict[str, Any]]]:
@@ -433,17 +549,30 @@ class CryptoRealtimeFeed:
             proxy_url = ""
         if not proxy_url:
             import urllib.request
+            from quant_system.venues.base import _DEFAULT_GETPROXIES, _filter_dead_local_proxies
 
-            proxies = urllib.request.getproxies()
-            proxy_url = str(proxies.get("https") or proxies.get("http") or "").strip()
+            cur_fn = urllib.request.getproxies
+            if cur_fn is _DEFAULT_GETPROXIES and os.name == "nt" and hasattr(urllib.request, "getproxies_registry"):
+                raw_reg = urllib.request.getproxies_registry()
+                proxies = raw_reg if (isinstance(raw_reg, dict) and any(raw_reg.get(k) for k in ("http", "https"))) else urllib.request.getproxies_environment()
+                proxies = _filter_dead_local_proxies(proxies) if isinstance(proxies, dict) else {}
+            else:
+                proxies = cur_fn()
+            proxy_url = str((proxies or {}).get("https") or (proxies or {}).get("http") or "").strip()
+        elif proxy_url:
+            from quant_system.venues.base import _is_local_proxy_reachable
+
+            if not _is_local_proxy_reachable(proxy_url):
+                proxy_url = ""
 
         raw_sock: socket.socket
         if proxy_url and proxy_url.lower().startswith(("http://", "https://")):
             pp = urllib.parse.urlparse(proxy_url)
             p_host = pp.hostname or "127.0.0.1"
             p_port = pp.port or 8080
+            raw_sock = None
             try:
-                raw_sock = socket.create_connection((p_host, p_port), timeout=timeout)
+                raw_sock = socket.create_connection((p_host, p_port), timeout=min(3.0, timeout))
                 connect_req = (
                     f"CONNECT {host}:{port} HTTP/1.1\r\n"
                     f"Host: {host}:{port}\r\n"
@@ -454,23 +583,40 @@ class CryptoRealtimeFeed:
                 while b"\r\n\r\n" not in p_resp and len(p_resp) < 4096:
                     ch = raw_sock.recv(1024)
                     if not ch:
-                        raw_sock.close()
                         raise ConnectionError("Proxy CONNECT EOF")
                     p_resp += ch
                 first_line = p_resp.split(b"\r\n", 1)[0].decode("latin-1", errors="replace")
                 if " 200 " not in first_line and not first_line.endswith(" 200"):
-                    raw_sock.close()
                     raise ConnectionError(f"Proxy CONNECT rejected: {first_line}")
-            except ConnectionRefusedError:
-                # 本地代理已关闭时自动回退直连
+            except (ConnectionError, TimeoutError, OSError):
+                if raw_sock is not None:
+                    try:
+                        raw_sock.close()
+                    except OSError:
+                        pass
+                # 本地代理已关闭、拒绝或超时时自动无缝回退直连
                 raw_sock = socket.create_connection((host, port), timeout=timeout)
+            except BaseException:
+                if raw_sock is not None:
+                    try:
+                        raw_sock.close()
+                    except OSError:
+                        pass
+                raise
         else:
             raw_sock = socket.create_connection((host, port), timeout=timeout)
 
-        ctx = ssl.create_default_context()
-        sock = ctx.wrap_socket(raw_sock, server_hostname=host)
-        sock.settimeout(3.0)
-        return sock
+        try:
+            ctx = HostSecuritySentinel.create_hardened_ssl_context(verify_cert=True)
+            sock = ctx.wrap_socket(raw_sock, server_hostname=host)
+            sock.settimeout(3.0)
+            return sock
+        except BaseException:
+            try:
+                raw_sock.close()
+            except OSError:
+                pass
+            raise
 
     def _connect_and_stream_once(self) -> None:
         url, sub_msgs = self._endpoint_and_sub()
@@ -515,19 +661,32 @@ class CryptoRealtimeFeed:
 
             with self._lock:
                 self._clock_state = {"rtt_ms": hs_rtt_ms}
+                self._pending_sub_symbols.clear()
             self._last_ping_perf = 0.0
             self._connected = True
             self._last_error = ""
             self._connected_at = time.time()
             buf = bytearray(resp[hdr_end:])
+            frag_buf = bytearray()
+            frag_opcode = 0
             last_ping = time.time()
 
             while not self._stop_ev.is_set():
+                # 零断线热增量订阅：切观察池时不断开健康长连接，直接在线下发 SUBSCRIBE 帧
+                pending_batch: list[str] = []
+                with self._lock:
+                    if self._pending_sub_symbols:
+                        pending_batch = list(self._pending_sub_symbols)
+                        self._pending_sub_symbols.clear()
+                if pending_batch:
+                    for sub_msg in self._build_sub_messages(pending_batch):
+                        sock.sendall(build_ws_client_frame(json.dumps(sub_msg, separators=(",", ":"))))
+
                 while True:
-                    frame = parse_ws_server_frame(buf)
+                    frame = _parse_ws_server_frame_ex(buf)
                     if frame is None:
                         break
-                    opcode, payload = frame
+                    fin, opcode, payload = frame
                     if opcode == 0x8:  # Close
                         return
                     if opcode == 0x9:  # Ping -> Pong
@@ -540,6 +699,24 @@ class CryptoRealtimeFeed:
                                 self._clock_state["rtt_ms"] = rtt
                             self._last_ping_perf = 0.0
                         continue
+                    # RFC 6455 分片帧重组支持 (FIN=0 + Continuation 0x0)
+                    if opcode in (0x1, 0x2) and not fin:
+                        frag_opcode = opcode
+                        frag_buf.clear()
+                        frag_buf.extend(payload)
+                        continue
+                    if opcode == 0x0:
+                        if frag_opcode == 0:
+                            continue
+                        if len(frag_buf) + len(payload) > MAX_WS_FRAME_BYTES * 2:
+                            raise ConnectionError("Fragmented WebSocket message exceeds buffer cap")
+                        frag_buf.extend(payload)
+                        if not fin:
+                            continue
+                        opcode = frag_opcode
+                        payload = bytes(frag_buf)
+                        frag_buf.clear()
+                        frag_opcode = 0
                     if opcode == 0x1:  # Text
                         txt = payload.decode("utf-8", errors="ignore").strip()
                         if txt == "pong":
@@ -627,13 +804,11 @@ def get_realtime_feed(venue_id: str, symbols: Sequence[str] | None = None, *, au
     syms = tuple(dict.fromkeys(str(s).strip().upper() for s in (symbols or MICRO_CHALLENGE_UNIVERSE) if str(s).strip()))
     with _FEED_LOCK:
         feed = _FEEDS.get(vid)
-        if feed is not None and symbols is not None and not set(syms).issubset(set(feed.symbols)):
-            merged = tuple(dict.fromkeys([*feed.symbols, *syms]))[:12]
-            if set(merged) != set(feed.symbols):
-                feed.stop()
-                feed = None
-                syms = merged
-        if feed is None:
+        if feed is not None:
+            if symbols is not None:
+                # 严禁暴力 stop() 掐断健康长连接！改用零断线热增量订阅
+                feed.subscribe_symbols(syms)
+        else:
             feed = CryptoRealtimeFeed(vid, syms)
             _FEEDS[vid] = feed
         if auto_start:

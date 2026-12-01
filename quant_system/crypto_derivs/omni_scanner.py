@@ -458,14 +458,24 @@ def scan_crypto_omni_matrix(
             for row in scored_rows:
                 ov = overlay.get(row["symbol"])
                 if isinstance(ov, dict):
-                    adj = max(-15.0, min(15.0, float(ov.get("bias_score", 0.0) or 0.0)))
+                    raw_adj = ov.get("bias_score", 0.0)
+                    adj_val = float(raw_adj) if isinstance(raw_adj, (int, float)) and math.isfinite(float(raw_adj)) else 0.0
+                    adj = max(-15.0, min(15.0, adj_val))
                     row["direction_score"] = round(max(-100.0, min(100.0, row["direction_score"] + adj)), 1)
+                    row["conviction"] = round(min(100.0, abs(row["direction_score"]) * 1.15), 1)
                     row["llm_light"] = str(ov.get("light") or "GREEN").upper()
                     note = str(ov.get("note") or "").strip()
                     if note:
                         row["rationale"] = f"{row['rationale']} · AI:{note}"
                     if row["llm_light"] == "RED":
                         row["signal"] = "VETO"
+                    elif row["signal"] != "CARRY_ARB":
+                        if row["direction_score"] >= 22.0:
+                            row["signal"] = "LONG"
+                        elif row["direction_score"] <= -22.0:
+                            row["signal"] = "SHORT"
+                        else:
+                            row["signal"] = "HOLD"
             scored_rows.sort(key=lambda r: (-abs(r["direction_score"]), -r["conviction"], r["symbol"]))
 
     counts = ex_info.get("counts_by_type") or {}

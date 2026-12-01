@@ -258,15 +258,20 @@ def set_cached_account_hash(account_hash: str) -> None:
         _CACHED_ACCOUNT_HASH = clean
 
 
+_WARMUP_Epoch = 0
+
+
 def warmup_client_async(*, keepalive: bool = True) -> bool:
     """后台静默预热嘉信客户端、竞速就近 Akamai 边缘节点并持续 25s 轻量保活，彻底消灭冷握手反弹。"""
-    global _WARMUP_STARTED
+    global _WARMUP_STARTED, _WARMUP_Epoch
     with _CLIENT_LOCK:
         if _WARMUP_STARTED:
             return False
         if not ready():
             return False
         _WARMUP_STARTED = True
+        _WARMUP_Epoch += 1
+        my_epoch = _WARMUP_Epoch
 
     def _bg() -> None:
         try:
@@ -285,7 +290,7 @@ def warmup_client_async(*, keepalive: bool = True) -> bool:
         while True:
             time.sleep(_SCHWAB_KEEPALIVE_INTERVAL)
             with _CLIENT_LOCK:
-                if not _WARMUP_STARTED:
+                if not _WARMUP_STARTED or _WARMUP_Epoch != my_epoch:
                     return
                 active_cli = _CLIENT
             if active_cli is None:
@@ -456,7 +461,7 @@ def ready() -> bool:
 
 def reset_client() -> None:
     """丢弃并关闭缓存的 httpx OAuth 会话，避免代理切换/网络抖动后连接池永久卡死 ConnectError。"""
-    global _CLIENT, _CLIENT_STORE_MTIME_NS, _CLIENT_PROXY_SIG, _CACHED_ACCOUNT_HASH, _WARMUP_STARTED
+    global _CLIENT, _CLIENT_STORE_MTIME_NS, _CLIENT_PROXY_SIG, _CACHED_ACCOUNT_HASH, _WARMUP_STARTED, _WARMUP_Epoch
     with _CLIENT_LOCK:
         old = _CLIENT
         _CLIENT = None
@@ -464,6 +469,7 @@ def reset_client() -> None:
         _CLIENT_PROXY_SIG = None
         _CACHED_ACCOUNT_HASH = None
         _WARMUP_STARTED = False
+        _WARMUP_Epoch += 1
     if old is not None:
         session = getattr(old, "session", None)
         if session is not None and hasattr(session, "close"):
@@ -481,7 +487,7 @@ def _store_mtime_ns() -> int | None:
 
 
 def client():
-    global _CLIENT, _CLIENT_STORE_MTIME_NS, _CLIENT_PROXY_SIG
+    global _CLIENT, _CLIENT_STORE_MTIME_NS, _CLIENT_PROXY_SIG, _CACHED_ACCOUNT_HASH
     old = None
     with _CLIENT_LOCK:
         mtime = _store_mtime_ns()

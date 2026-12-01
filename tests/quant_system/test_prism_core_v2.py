@@ -455,7 +455,9 @@ def test_alpha_x_micro_account_55_usd_convexity_lifecycle(tmp_path: Path) -> Non
 
 def test_dashboard_html_prism_core_v2_institutional_guards() -> None:
     """确认前端已清除 100x 冗余按钮与口语化表达，并完整挂载双域隔离与加密风控设置页。"""
-    html = HTML_PATH.read_text(encoding="utf-8")
+    from quant_system.dashboard import read_dashboard_bundle_text
+
+    html = read_dashboard_bundle_text()
     assert "alertBlocked100x" not in html
     assert "100x 禁" not in html
     assert "七道逐仓保命锁" not in html
