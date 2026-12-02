@@ -107,6 +107,8 @@ class UnifiedLLMClient(DeepSeekClient):
         )
         self.runtime_config = runtime_cfg
         self._json_mode_rejected = False
+        self.ollama_reasoning_effort: str = "none"
+        self.request_timeout: float | None = None
 
     def _build_headers(self, key: str) -> dict[str, str]:
         headers = super()._build_headers(key)
@@ -117,13 +119,14 @@ class UnifiedLLMClient(DeepSeekClient):
     def _send_chat_request(self, payload: dict, headers: dict[str, str], timeout: float = 30.0) -> dict:
         req_payload = dict(payload)
         if self.provider == "ollama" and "reasoning_effort" not in req_payload:
-            # 防止 Qwen3/3.5 等思考系本地模型把全部 max_tokens 耗在 <think> 中导致 content 为空或超时
-            req_payload["reasoning_effort"] = "none"
+            # 默认 none 防 Qwen3/3.5 思考链超时；深度研投按需切为 low 并放宽 max_tokens/timeout
+            req_payload["reasoning_effort"] = str(self.ollama_reasoning_effort or "none")
         if self._json_mode_rejected:
             req_payload.pop("response_format", None)
+        eff_timeout = float(self.request_timeout) if self.request_timeout is not None else float(timeout)
         body = json.dumps(req_payload, ensure_ascii=False).encode("utf-8")
         try:
-            return self._http_post(self.api_url, headers, body, timeout)
+            return self._http_post(self.api_url, headers, body, eff_timeout)
         except urllib.error.HTTPError as error:
             # 部分兼容接口（如部分 OpenRouter/Claude/旧版 Ollama）不支持 response_format 或 reasoning_effort，自动降级重试 1 次
             if error.code in {400, 422} and ("response_format" in req_payload or "reasoning_effort" in req_payload):
@@ -132,7 +135,7 @@ class UnifiedLLMClient(DeepSeekClient):
                     k: v for k, v in req_payload.items() if k not in {"response_format", "reasoning_effort"}
                 }
                 fallback_body = json.dumps(fallback_payload, ensure_ascii=False).encode("utf-8")
-                return self._http_post(self.api_url, headers, fallback_body, timeout)
+                return self._http_post(self.api_url, headers, fallback_body, eff_timeout)
             raise
 
     def _parse_json_content(self, raw_text: str) -> dict:

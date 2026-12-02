@@ -298,6 +298,7 @@ def handle_dual_engine_post(handler: Any, srv: Any, path: str, body: dict[str, A
             q_prob = float(_safe_float(q_raw, None)) if q_raw not in (None, "") else None
             use_llm = bool(body.get("use_llm", False))
             fetch_news = bool(body.get("fetch_news", False))
+            deep_thinking = bool(body.get("deep_thinking", False))
             verdict = run_prism_mind_debate(
                 subject=subject,
                 domain=domain,
@@ -305,6 +306,7 @@ def handle_dual_engine_post(handler: Any, srv: Any, path: str, body: dict[str, A
                 quant_prior_prob=q_prob,
                 use_llm=use_llm,
                 fetch_news=fetch_news,
+                deep_thinking=deep_thinking,
                 runtime_config_path=srv.runtime_config_path,
             )
             handler._send_json({"ok": True, **verdict}, 200)

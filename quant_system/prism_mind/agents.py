@@ -125,17 +125,22 @@ class PrismMindOrchestrator:
 
         if fetch_news:
             try:
-                from quant_system.llm.news import fetch_symbol_news
+                from quant_system.llm.news import fetch_recent_headlines, fetch_topic_news
 
-                sym_hint = subject.split()[0].upper()[:8]
-                items = fetch_symbol_news(sym_hint, max_items=3)
-                for nw in (items or [])[:3]:
+                items: list[dict[str, str]] = []
+                clean_sub = str(subject or "").strip()
+                # 纯标的代码优先走专业财经代码检索，自由预测事件/中英文句子直接走 Google News 话题检索
+                if domain in {"equity", "crypto"} and len(clean_sub.split()) == 1 and len(clean_sub) <= 12:
+                    items, _ = fetch_recent_headlines(clean_sub, max_items=4, hours=48, timeout=8.0)
+                if not items:
+                    items = fetch_topic_news(clean_sub, max_items=4, hours=72, timeout=8.0)
+                for nw in (items or [])[:4]:
                     title = str(nw.get("title") or "").strip()
                     if title:
                         pkt.add(
                             source="REALTIME_NEWS",
                             timestamp_utc=str(nw.get("published_at") or as_of_utc),
-                            summary=title[:140],
+                            summary=title[:160],
                         )
             except Exception:  # noqa: BLE001
                 pass
@@ -150,11 +155,12 @@ class PrismMindOrchestrator:
         system_prompt: str,
         user_prompt: str,
         fallback_fn: Any,
+        max_tokens: int = 450,
     ) -> AgentOpinion:
         if client is None:
             return fallback_fn()
         try:
-            raw = client.complete_json(system_prompt, user_prompt, max_tokens=450)
+            raw = client.complete_json(system_prompt, user_prompt, max_tokens=max_tokens)
             if not isinstance(raw, dict):
                 return fallback_fn()
             prob = float(raw.get("prob_yes", 0.5))
@@ -263,6 +269,7 @@ class PrismMindOrchestrator:
         as_of_utc: str | None = None,
         use_llm: bool = False,
         fetch_news: bool = False,
+        deep_thinking: bool = False,
         min_edge_pct: float = 3.5,
     ) -> DebateVerdict:
         """运行完整 5-Agent 防幻觉辩论流程并返回强类型裁决。"""
@@ -289,6 +296,12 @@ class PrismMindOrchestrator:
         )
 
         client = self._resolve_llm_client(use_llm)
+        agent_max_tokens = 450
+        if client is not None and deep_thinking and str(getattr(client, "provider", "")).lower() == "ollama":
+            # 深度思考安全通道：打开 low 档思考链并自动放大 token 预算与超时，避免思考吃光正文 JSON
+            client.ollama_reasoning_effort = "low"
+            client.request_timeout = 120.0
+            agent_max_tokens = 4096
         prompt_evidence = pkt.render_prompt_block()
 
         q_sys = (
@@ -304,6 +317,7 @@ class PrismMindOrchestrator:
             system_prompt=q_sys,
             user_prompt=prompt_evidence,
             fallback_fn=lambda: self._deterministic_quantist(pkt),
+            max_tokens=agent_max_tokens,
         )
 
         s_sys = (
@@ -317,6 +331,7 @@ class PrismMindOrchestrator:
             system_prompt=s_sys,
             user_prompt=f"{prompt_evidence}\n\nQUANTIST_PROPOSAL: prob_yes={quantist_op.prob_yes}, thesis={quantist_op.thesis}",
             fallback_fn=lambda: self._deterministic_skeptic(pkt, quantist_op),
+            max_tokens=agent_max_tokens,
         )
 
         # Role 4: 防幻觉证据溯源审计（逐条验真，量化幻觉率）
@@ -445,6 +460,7 @@ def run_prism_mind_debate(
     as_of_utc: str | None = None,
     use_llm: bool = False,
     fetch_news: bool = False,
+    deep_thinking: bool = False,
     runtime_config_path: Path | None = None,
     memory_path: Path | None = None,
 ) -> dict[str, Any]:
@@ -458,4 +474,5 @@ def run_prism_mind_debate(
         as_of_utc=as_of_utc,
         use_llm=use_llm,
         fetch_news=fetch_news,
+        deep_thinking=deep_thinking,
     ).to_dict()
