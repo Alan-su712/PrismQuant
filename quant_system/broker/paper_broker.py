@@ -200,8 +200,9 @@ class PaperBroker(LedgerBookkeepingMixin):
                 "age_loops": 0,
             }
         )
-        orders_map = self._ledger.setdefault("orders_by_day", {})
-        orders_map[day_key] = int(orders_map.get(day_key, 0)) + 1
+        if norm_side == "BUY":
+            orders_map = self._ledger.setdefault("orders_by_day", {})
+            orders_map[day_key] = int(orders_map.get(day_key, 0)) + 1
         self._save()
         return oid
 

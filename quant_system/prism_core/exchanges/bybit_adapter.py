@@ -473,11 +473,11 @@ class BybitOmniAdapter:
             }
 
     def ensure_isolated_and_leverage(self, symbol: str, leverage: int) -> dict[str, Any]:
-        """安全对齐 Bybit Linear 合约保证金模式并硬锁杠杆 <= 20x（UTA 有其他持仓或拒绝全局切换时优雅保护）。"""
+        """安全对齐 Bybit Linear 合约保证金模式与用户设定的杠杆倍数（1x–125x）。"""
         sym = _norm_bybit_symbol(symbol)
         lev = int(leverage)
-        if lev < 1 or lev > 20:
-            raise BrokerError("rejected", f"风控硬锁拦截：请求杠杆 {lev}x 超出系统安全红线 [1x, 20x]")
+        if lev < 1 or lev > 125:
+            raise BrokerError("rejected", f"无效杠杆倍数 {lev}x，需在交易所支持范围 [1x, 125x] 内。")
         uta_fallback: str | None = None
         try:
             self._signed_request(

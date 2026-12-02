@@ -39,15 +39,15 @@ from quant_system.data.bars import Bar, filter_closed_bars
 
 @dataclass(frozen=True)
 class PulseParams:
-    """美股秒级短线脉冲引擎核心可调参数。"""
+    """美股日内精选脉冲短线引擎核心可调参数（严选高胜率信号、杜绝高频乱刷）。"""
 
     max_positions: int = 4
     slot_weight: float = 0.24
-    min_entry_score: float = 61.0
-    max_spread_bps: float = 38.0
-    hard_stop_min_pct: float = 0.0045
-    hard_stop_max_pct: float = 0.0115
-    hard_stop_atr_mult: float = 1.8
+    min_entry_score: float = 72.0
+    max_spread_bps: float = 35.0
+    hard_stop_min_pct: float = 0.0075
+    hard_stop_max_pct: float = 0.0150
+    hard_stop_atr_mult: float = 2.0
     breakeven_activate_pct: float = 0.0050
     breakeven_lock_pct: float = 0.0008
     trail_activate_pct: float = 0.0080
@@ -56,10 +56,16 @@ class PulseParams:
     trail_retrace_max_pct: float = 0.0055
     trail_tight_retrace_pct: float = 0.0020
     trail_atr_mult: float = 1.15
-    stagnant_minutes: float = 25.0
+    stagnant_minutes: float = 45.0
     stagnant_band_pct: float = 0.0018
-    rotate_score_gap: float = 10.0
-    cooldown_seconds_after_stop: float = 180.0
+    rotate_score_gap: float = 18.0
+    cooldown_seconds_after_exit: float = 600.0
+    cooldown_seconds_after_stop: float = 1200.0
+    max_stopouts_per_symbol_per_day: int = 2
+    min_confirm_ticks: int = 2
+    min_hold_minutes_soft_exit: float = 3.0
+    open_warmup_minutes: float = 15.0
+    entry_cutoff_et: str = "15:40"
     flatten_at_et: str = "15:55"
 
 
@@ -301,6 +307,12 @@ def compute_pulse_snapshot(
             atr_pct = float(np.clip(atr_1m / mid, 0.0018, 0.0120))
         else:
             atr_pct = 0.0035
+
+        if len(valid_mbars) >= 5:
+            avg_bar_vol = float(np.mean(vol[:-1])) if len(vol) > 1 else float(vol[-1])
+            vol_ratio = float(vol[-1] / max(avg_bar_vol, 1.0))
+        else:
+            vol_ratio = 1.25
     else:
         # 盘初或分钟线尚未就绪：无缝使用 1s Tick 环状缓冲实时合成微观指标，绝不空白卡死
         s_open = float(prev_daily_close) if (prev_daily_close and prev_daily_close > 0) else t_day["open"]
@@ -316,6 +328,7 @@ def compute_pulse_snapshot(
         rsi6 = _wilder_rsi_last(tick_series, 6)
         intraday_rng = max(0.0025, (s_high - s_low) / max(mid, 1e-6) * 0.35)
         atr_pct = float(np.clip(intraday_rng, 0.0025, 0.0090))
+        vol_ratio = 1.25
 
     anchor_open = float(prev_daily_close) if (prev_daily_close and prev_daily_close > 0) else s_open
     intraday_ret = (mid / anchor_open - 1.0) if anchor_open > 1e-9 else 0.0
@@ -325,14 +338,15 @@ def compute_pulse_snapshot(
     pullback_from_high = (mid / s_high - 1.0) if s_high > 1e-9 else 0.0
 
     spread_ok = spread_bps <= p.max_spread_bps
+    trend_up = ema9 >= ema21 * 0.9995
     entry_mode = "WATCH"
 
     # 基础实时连续量化分（随每一秒盘口、相对强弱、VWAP 偏离与秒级脉冲跳动）
     base_score = (
-        48.0
-        + float(np.clip(rel_qqq * 950.0, -16.0, 20.0))
-        + float(np.clip(dist_vwap * 700.0, -10.0, 10.0))
-        + float(np.clip(vel_45s * 1800.0, -8.0, 12.0))
+        46.0
+        + float(np.clip(rel_qqq * 900.0, -16.0, 18.0))
+        + float(np.clip(dist_vwap * 650.0, -10.0, 9.0))
+        + float(np.clip(vel_45s * 1600.0, -8.0, 10.0))
     )
     score = float(np.clip(base_score, 8.0, 98.0))
     reason = (
@@ -340,83 +354,97 @@ def compute_pulse_snapshot(
         f"VWAP偏离{dist_vwap:+.2%} 45s脉冲{vel_45s:+.2%} RSI6={rsi6:.0f}"
     )
 
-    # 1) ORB_BREAKOUT：突破开盘区间/近15m箱体高点 + 站稳VWAP + 跑赢QQQ + 秒级买盘向上
-    near_or_above_breakout = (mid >= box_15m_high * 0.9992) or (mid >= orb_high * 0.9995 and mid > s_open * 1.0015)
-    not_chasing_extreme = dist_vwap <= 0.025 and (dist_vwap <= 0.012 or rsi6 <= 88.0)
+    # 1) ORB_BREAKOUT：仅在新鲜突破带内触发（严禁全天 6 小时高位常亮追高），需均线多头+站稳VWAP+量价共振
+    breakout_ref = box_15m_high if valid_mbars else orb_high
+    in_fresh_breakout_band = (
+        breakout_ref > 0.0
+        and (breakout_ref * 0.9998 <= mid <= breakout_ref * 1.0085)
+        and mid > s_open * 1.0020
+    )
     if (
         spread_ok
-        and near_or_above_breakout
-        and dist_vwap >= 0.0004
-        and not_chasing_extreme
-        and rel_qqq >= 0.0010
-        and (vel_15s >= -0.0002 and (vel_45s >= 0.0004 or intraday_ret >= 0.0035))
-        and rsi6 >= 45.0
+        and in_fresh_breakout_band
+        and trend_up
+        and 0.0010 <= dist_vwap <= 0.0150
+        and (dist_vwap <= 0.0100 or rsi6 <= 88.0)
+        and rel_qqq >= 0.0025
+        and vel_15s >= 0.0002
+        and vel_45s >= 0.0008
+        and rsi6 >= 50.0
+        and vol_ratio >= 1.05
     ):
         entry_mode = "ORB_BREAKOUT"
         score = (
-            67.0
-            + float(np.clip(rel_qqq * 1100.0, 0.0, 16.0))
-            + float(np.clip(vel_45s * 2200.0, 0.0, 10.0))
-            + float(np.clip((rsi6 - 50.0) * 0.18, 0.0, 6.0))
+            71.0
+            + float(np.clip(rel_qqq * 1100.0, 0.0, 14.0))
+            + float(np.clip(vel_45s * 2200.0, 0.0, 9.0))
+            + float(np.clip((vol_ratio - 1.0) * 6.0, 0.0, 5.0))
         )
         reason = (
-            f"突破狙击：攻克箱体高点(${box_15m_high:.2f})且站稳VWAP(${vwap:.2f})，"
+            f"新鲜突破狙击：刚攻克箱体高点(${breakout_ref:.2f})且站稳VWAP(${vwap:.2f})，"
             f"跑赢QQQ {rel_qqq:+.2%}，45s脉冲{vel_45s:+.2%}"
         )
 
-    # 2) ALPHA_SURGE：近 45s 个股相对大盘爆发独立异动抢筹脉冲（或全天领涨龙头二次加速）
+    # 2) ALPHA_SURGE：近 45s 相对大盘爆发显著独立抢筹脉冲（需均线多头且未严重乖离）
     elif (
         spread_ok
-        and -0.0005 <= dist_vwap <= 0.025
-        and (dist_vwap <= 0.012 or rsi6 <= 88.0)
-        and ((rel_vel_45s >= 0.0016 and vel_15s >= 0.0003) or (rel_qqq >= 0.0045 and vel_15s >= 0.0002 and ema9 >= ema21 * 0.9995))
+        and trend_up
+        and 0.0005 <= dist_vwap <= 0.0140
+        and (dist_vwap <= 0.0100 or rsi6 <= 88.0)
+        and rel_vel_45s >= 0.0022
+        and vel_15s >= 0.0005
+        and rel_qqq >= 0.0040
     ):
         entry_mode = "ALPHA_SURGE"
         score = (
-            65.0
-            + float(np.clip(rel_vel_45s * 2600.0, 0.0, 15.0))
-            + float(np.clip(rel_qqq * 950.0, 0.0, 14.0))
-            + float(np.clip(vel_15s * 2000.0, 0.0, 5.0))
+            70.5
+            + float(np.clip(rel_vel_45s * 2400.0, 0.0, 14.0))
+            + float(np.clip(rel_qqq * 900.0, 0.0, 11.0))
+            + float(np.clip(vel_15s * 1800.0, 0.0, 4.0))
         )
         reason = (
             f"异动抢筹：秒级超额脉冲{rel_vel_45s:+.2%} (15s斜率{vel_15s:+.2%})，"
             f"相对QQQ超额{rel_qqq:+.2%}，站上VWAP(${vwap:.2f})"
         )
 
-    # 3) VWAP_PULLBACK：日内强势股缩量回踩 VWAP 黄金承接带后秒级买盘翻正起涨
+    # 3) VWAP_PULLBACK：日内明确强势股缩量回踩 VWAP 黄金承接带后双周期买盘同步翻正起涨
     elif (
         spread_ok
-        and rel_qqq >= 0.0018
-        and ema9 >= ema21 * 0.9988
-        and -0.0022 <= dist_vwap <= 0.0042
-        and (vel_15s >= 0.0002 or (vel_45s >= 0.0003 and mid >= ema9))
-        and 38.0 <= rsi6 <= 74.0
+        and intraday_ret >= 0.0040
+        and rel_qqq >= 0.0035
+        and ema9 > ema21
+        and -0.0015 <= dist_vwap <= 0.0030
+        and vel_15s >= 0.0003
+        and vel_45s >= 0.0004
+        and 42.0 <= rsi6 <= 70.0
     ):
         entry_mode = "VWAP_PULLBACK"
         score = (
-            63.5
-            + float(np.clip(rel_qqq * 1000.0, 0.0, 16.0))
-            + float(np.clip((0.0042 - abs(dist_vwap)) * 1500.0, 0.0, 8.0))
-            + float(np.clip(vel_15s * 2400.0, 0.0, 8.0))
+            70.5
+            + float(np.clip(rel_qqq * 1000.0, 0.0, 14.0))
+            + float(np.clip((0.0030 - abs(dist_vwap)) * 1800.0, 0.0, 7.0))
+            + float(np.clip(vel_15s * 2200.0, 0.0, 7.0))
         )
         reason = (
             f"回踩起涨：强势股(超额{rel_qqq:+.2%})回踩VWAP(${vwap:.2f})承接确认，"
             f"15s买盘抬升{vel_15s:+.2%}，RSI6={rsi6:.0f}"
         )
 
-    # 4) MICRO_REVERSAL：无视牛熊，日内急杀偏离 VWAP 极值后自低点右侧强力 V 反弹簧
+    # 4) MICRO_REVERSAL：严禁在 VWAP 上方误报超跌！必须真正在 VWAP 下方超卖后自低点右侧 V 反确认
     elif (
         spread_ok
-        and (dist_vwap <= -max(0.0040, 1.3 * atr_pct) or (rsi6 <= 28.0 and pullback_from_high <= -0.0075))
-        and bounce_from_low >= 0.0022
-        and (vel_15s >= 0.0003 or vel_45s >= 0.0006)
+        and dist_vwap <= -max(0.0050, min(0.0080, 1.5 * atr_pct))
+        and 0.0030 <= bounce_from_low <= 0.0120
+        and vel_15s >= 0.0005
+        and (vel_45s >= -0.0010 or bounce_from_low >= 0.0050)
+        and rsi6 <= 55.0
     ):
         entry_mode = "MICRO_REVERSAL"
         score = (
-            62.5
-            + float(np.clip(abs(dist_vwap) * 900.0, 0.0, 14.0))
-            + float(np.clip(bounce_from_low * 1400.0, 0.0, 12.0))
-            + float(np.clip((35.0 - rsi6) * 0.35, 0.0, 8.0))
+            70.5
+            + float(np.clip(abs(dist_vwap) * 850.0, 0.0, 12.0))
+            + float(np.clip(bounce_from_low * 1400.0, 0.0, 10.0))
+            + float(np.clip((45.0 - rsi6) * 0.25, 0.0, 6.0))
         )
         reason = (
             f"超跌脉冲：偏离VWAP {dist_vwap:+.2%}后自低点(${s_low:.2f})右侧V反{bounce_from_low:+.2%}，"
@@ -546,9 +574,9 @@ def evaluate_pulse_exit(
             stopped_out=False,
         )
 
-    # 4) 盘口微观动能衰竭 / 有效跌破当日 VWAP 快抛
-    if snap is not None:
-        if cur_gain >= 0.0040 and snap.rsi6 >= 84.0 and snap.vel_15s <= -0.0005:
+    # 4) 盘口微观动能衰竭 / 有效跌破当日 VWAP 快抛（至少持仓满 min_hold_minutes_soft_exit 防微噪秒洗）
+    if snap is not None and held_minutes >= p.min_hold_minutes_soft_exit:
+        if cur_gain >= 0.0055 and snap.rsi6 >= 85.0 and snap.vel_15s <= -0.0006:
             return PulseExitDecision(
                 True,
                 "PULSE_EXHAUSTION_TP",
@@ -557,7 +585,7 @@ def evaluate_pulse_exit(
                 trail_px,
                 stopped_out=False,
             )
-        if held_minutes >= 2.0 and snap.dist_vwap <= -0.0024 and snap.vel_45s <= -0.0010 and snap.entry_mode != "MICRO_REVERSAL":
+        if snap.dist_vwap <= -0.0030 and snap.vel_45s <= -0.0012 and snap.entry_mode != "MICRO_REVERSAL":
             return PulseExitDecision(
                 True,
                 "VWAP_BREAKDOWN_EXIT",
@@ -567,12 +595,12 @@ def evaluate_pulse_exit(
                 stopped_out=cur_gain < 0,
             )
 
-    # 5) 时间效率换马：持仓超时死水横盘且池内出现显著更强新脉冲龙头
+    # 5) 时间效率换马：持仓超时死水横盘且池内出现显著更强新脉冲龙头（需显著分差防频繁倒腾）
     my_score = snap.score if snap is not None else 45.0
     if (
         held_minutes >= p.stagnant_minutes
         and abs(cur_gain) <= p.stagnant_band_pct
-        and top_outside_score >= max(68.0, my_score + p.rotate_score_gap)
+        and top_outside_score >= max(76.0, my_score + p.rotate_score_gap)
     ):
         return PulseExitDecision(
             True,

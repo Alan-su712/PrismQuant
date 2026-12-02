@@ -113,7 +113,8 @@ def test_risk_radar_sanitizes_secrets_and_flags_all_core_risks(tmp_path: Path):
     codes = {a["code"] for a in saved["alerts"]}
     assert "SINGLE_STOCK_EXTREME" in codes
     assert "MARGIN_TRAP_WARNING" in codes
-    assert "PDT_RESTRICTED" in codes
+    assert "PDT_RESTRICTED" not in codes
+    assert saved["account"]["pdt_restricted"] is False
     assert "VOL_BACKWARDATION_STORM" in codes
     assert "EXTREME_HOLDING_IV" in codes
     assert "NO_COVERED_CALL_ELIGIBLE" in codes

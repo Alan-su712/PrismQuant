@@ -16,7 +16,7 @@ VENUE_ONBOARDING_GUIDES: dict[str, dict[str, Any]] = {
             "进入 Dashboard -> Create App，产品权限勾选「Accounts and Trading Production」与「Market Data Production」。",
             "在 Callback URL 一栏准确填写：https://127.0.0.1:8182（必须与本机回环端口一致）。",
             "等待嘉信审核通过（状态变为 Approved / Ready for Use）后，复制 App Key 与 App Secret 填入上方并保存。",
-            "首次或每 7 天令牌过期时，运行命令 `python -m prismquant connect` 或双击根目录「重新授权嘉信.bat」完成浏览器 OAuth 登录。",
+            "首次或每 7 天令牌过期时，直接点击下方「重新授权嘉信 (OAuth2)」按钮完成浏览器授权，或在终端运行 `prismquant connect`（CLI 操作台输入 `schwab auth`）。",
         ],
         "permissions_allow": [
             "Accounts and Trading Production（账户只读与限价交易，实盘受 ≤$100 硬门禁保护）",

@@ -466,11 +466,11 @@ class OKXOmniAdapter:
             }
 
     def ensure_isolated_and_leverage(self, symbol: str, leverage: int) -> dict[str, Any]:
-        """强制锁定 OKX SWAP 逐仓 isolated 模式并限制杠杆 <= 20x。"""
+        """对齐 OKX SWAP 逐仓 isolated 模式与用户设定的杠杆倍数（1x–125x）。"""
         inst_id = to_okx_swap_id(symbol)
         lev = int(leverage)
-        if lev < 1 or lev > 20:
-            raise BrokerError("rejected", f"风控硬锁拦截：请求杠杆 {lev}x 超出系统安全红线 [1x, 20x]")
+        if lev < 1 or lev > 125:
+            raise BrokerError("rejected", f"无效杠杆倍数 {lev}x，需在交易所支持范围 [1x, 125x] 内。")
         ack = self._signed_post(
             "/api/v5/account/set-leverage",
             {"instId": inst_id, "lever": str(lev), "mgnMode": "isolated"},

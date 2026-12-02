@@ -831,6 +831,105 @@ class ConfigAndControlCommandsMixin:
         self.out(json.dumps(cfg.to_dict(), ensure_ascii=False, indent=2))
         return 0
 
+    def _cmd_commands(self, _args: list[str], as_json: bool) -> int:
+        from quant_system.dashboard.routes_security import _load_project_manuals
+
+        docs = _load_project_manuals()
+        if as_json:
+            self.out(json.dumps({"user_manual_path": docs["user_manual_path"], "cli_commands": docs["cli_commands"]}, ensure_ascii=False, indent=2))
+            return 0
+        rows: list[list[str]] = []
+        for grp in docs["cli_commands"]:
+            gname = str(grp.get("group") or "")
+            for item in grp.get("items") or []:
+                rows.append([gname, str(item.get("label") or ""), str(item.get("cmd") or ""), str(item.get("desc") or "")])
+        self.out_table(
+            self._t(
+                "PrismQuant CLI Launch & Operations Manual (docs/USER_MANUAL.md)",
+                "PrismQuant 命令行启动与运维速查手册（完整文档见 docs/USER_MANUAL.md）",
+            ),
+            [self._t("Group", "分类"), self._t("Action", "功能"), self._t("Command", "标准命令"), self._t("Notes", "说明")],
+            rows,
+        )
+        self.out(
+            self._t(
+                "Tip: Without activated venv on Windows, prefix with `.\\.venv\\Scripts\\python.exe -m prismquant ...`",
+                "提示：Windows 未激活虚拟环境时，可将 `prismquant` 替换为 `.\\.venv\\Scripts\\python.exe -m prismquant`。",
+            ),
+            style="bright_black",
+        )
+        return 0
+
+    def _cmd_live_manual(self, _args: list[str], as_json: bool) -> int:
+        from quant_system.dashboard.routes_security import _load_project_manuals
+
+        docs = _load_project_manuals()
+        md = str(docs.get("live_manual_md") or "").strip()
+        if as_json:
+            self.out(json.dumps({"live_manual_path": docs["live_manual_path"], "content": md}, ensure_ascii=False, indent=2))
+            return 0
+        if not md:
+            self.out(self._t("Live trading manual not found.", "未找到 docs/LIVE_TRADING_MANUAL.md。"), style="yellow")
+            return 1
+        self.out_callout(
+            self._t(
+                "PrismQuant Live Trading Manual (Mandatory Reading Before Live Mode)",
+                "PrismQuant 实盘交易手册（开启实盘前必读 · docs/LIVE_TRADING_MANUAL.md）",
+            ),
+            md.splitlines(),
+            accent="#f59e0b",
+        )
+        return 0
+
+    def _cmd_tutorial(self, _args: list[str], as_json: bool) -> int:
+        from quant_system.dashboard.routes_security import _load_project_manuals
+
+        docs = _load_project_manuals()
+        md = str(docs.get("tutorial_md") or "").strip()
+        if as_json:
+            self.out(json.dumps({"tutorial_path": docs["tutorial_path"], "content": md}, ensure_ascii=False, indent=2))
+            return 0
+        if not md:
+            self.out(self._t("Beginner tutorial not found.", "未找到 docs/BEGINNER_TUTORIAL.md。"), style="yellow")
+            return 1
+        self.out_callout(
+            self._t(
+                "PrismQuant Beginner's Guide (docs/BEGINNER_TUTORIAL.md)",
+                "PrismQuant 新人从零使用教程（docs/BEGINNER_TUTORIAL.md）",
+            ),
+            md.splitlines(),
+            accent="#3b82f6",
+        )
+        return 0
+
+    def _cmd_schwab(self, args: list[str], as_json: bool) -> int:
+        from quant_system.broker import schwab_oauth
+
+        sub = args[0].lower() if args else "auth"
+        if sub == "status":
+            has_creds = schwab_oauth.has_app_credentials()
+            is_ready = schwab_oauth.ready()
+            payload = {"venue": "schwab", "has_app_credentials": has_creds, "schwab_oauth_ready": is_ready}
+            if as_json:
+                self.out(json.dumps(payload, ensure_ascii=False, indent=2))
+                return 0
+            status_txt = (
+                self._t("OAuth Token READY (valid)", "OAuth 令牌已就绪")
+                if is_ready
+                else self._t("OAuth Token MISSING/EXPIRED — run `schwab auth`", "OAuth 令牌未就绪或已过期 — 请输入 `schwab auth` 重新授权")
+            )
+            self.out(f"Charles Schwab: creds={'OK' if has_creds else 'MISSING'} | {status_txt}", style="green" if is_ready else "yellow")
+            return 0
+
+        if sub in {"auth", "connect", "reauth", "login"}:
+            self.out(self._t("Launching Charles Schwab OAuth2 re-authorization flow...", "正在启动嘉信理财 (Charles Schwab) OAuth2 重新授权向导..."), style="cyan")
+            from quant_system.tools.connect_schwab import main as connect_main
+
+            return int(connect_main())
+
+        self.out(self._t("Usage: schwab auth | schwab status", "用法：schwab auth（重新授权嘉信） | schwab status（查看令牌状态）"), style="yellow")
+        return 1
+
     def _cmd_wizard(self, args: list[str], _as_json: bool) -> int:
         target = args[0].lower() if args else "all"
         if target in {"all", "venue"}:

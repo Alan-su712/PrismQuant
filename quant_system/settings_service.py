@@ -189,6 +189,13 @@ def build_settings_snapshot(
     from quant_system.strategy.dynamic_universe import resolve_active_dynamic_universe
 
     dyn_snap = resolve_active_dynamic_universe()
+    prediction_credentials = {
+        "provider": str(getattr(cfg, "prediction_live_provider", "polymarket") or "polymarket"),
+        "polymarket_private_key": get_secret_masked("polymarket_private_key", path=secrets_path),
+        "polymarket_funder_address": get_secret_masked("polymarket_funder_address", path=secrets_path),
+        "binance_api_key": get_secret_masked("binance_api_key", path=secrets_path),
+        "binance_api_secret": get_secret_masked("binance_api_secret", path=secrets_path),
+    }
     return {
         "version": VERSION_DISPLAY,
         "config": cfg.to_dict(),
@@ -203,6 +210,7 @@ def build_settings_snapshot(
         "resolved_llm_model": cfg.resolved_llm_model(),
         "llm_presets": llm_presets_out,
         "venue_presets": venue_presets_out,
+        "prediction_credentials": prediction_credentials,
         "webhook_status": webhook_status,
         "runtime_env": runtime_env,
         "strategies": list(strategy_choices()),
@@ -371,6 +379,10 @@ def apply_settings_update(
         "prediction_horizon",
         "prediction_strategy_profile",
         "prediction_require_clob_l2",
+        "prediction_max_stake_usd",
+        "prediction_early_tp_prob",
+        "prediction_daily_loss_cap_pct",
+        "prediction_live_provider",
     }
 
     def _build_candidate_config(prev_cfg_obj: UserRuntimeConfig) -> UserRuntimeConfig:
@@ -487,17 +499,22 @@ def downgrade_to_paper_atomic(config_path: Path | None = None) -> tuple[bool, st
     reverted = [False]
 
     def _mut(cfg: UserRuntimeConfig) -> None:
-        if cfg.execution_mode != "paper" or cfg.live_auto_trade_enabled:
+        if cfg.execution_mode != "paper" or cfg.live_auto_trade_enabled or cfg.prediction_live_enabled:
             reverted[0] = True
         cfg.execution_mode = "paper"
         cfg.live_auto_trade_enabled = False
+        cfg.prediction_live_enabled = False
 
     updated = _rt_cfg.update_runtime_config_atomic(_mut, config_path)
     return reverted[0], updated.execution_mode
 
 
 def _allowed_secret_keys() -> set[str]:
-    allowed: set[str] = {"alert_webhook_url"}
+    allowed: set[str] = {
+        "alert_webhook_url",
+        "polymarket_private_key",
+        "polymarket_funder_address",
+    }
     for m in LLM_PROVIDER_PRESETS.values():
         if m.get("secret_name"):
             allowed.add(str(m["secret_name"]))

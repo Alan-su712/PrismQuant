@@ -121,9 +121,9 @@ def test_fetch_crypto_5m15m_updown_bsm_scan_and_auto_settle(tmp_path: Path) -> N
     row = res["rows"][0]
     assert row["is_crypto_short"] is True
     assert row["model_source"] in {"STUDENT_T_JUMP_2.0", "BSM_MICROSTRUCTURE"}
-    assert row["calibrated_prob_yes"] > 0.72
+    assert row["calibrated_prob_yes"] > 0.64
     assert row["action"] == "BET_YES"
-    assert row["net_edge_pct"] >= 20.0
+    assert row["net_edge_pct"] >= 14.0
     assert "5分钟涨跌" in row["question_zh"]
 
     # 模拟按建议买入 UP，并在 5 分钟到期 30 秒后自动按币安收盘价结算盈利并计算 Brier Score

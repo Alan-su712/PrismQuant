@@ -156,6 +156,8 @@ def test_auto_runner_clob_truth_gate_blocks_gamma_fallback_entries(tmp_path: Pat
             prediction_auto_enabled=True,
             prediction_auto_min_edge_pct=5.0,
             prediction_require_clob_l2=True,
+            prediction_strategy_profile="balanced",
+            prediction_alpha_mode="legacy_5m_twap",
         ),
         cfg_p,
     )
@@ -204,7 +206,7 @@ def test_auto_runner_clob_truth_gate_blocks_gamma_fallback_entries(tmp_path: Pat
         for i in range(23):
             oms = base_ms + i * 60_000
             op = 96_000.0
-            cl = 96_350.0 if oms >= win_ts * 1000 else 96_000.0
+            cl = 96_700.0 if oms >= win_ts * 1000 else 96_000.0
             rows.append([oms, str(op), str(cl + 10.0), str(op - 10.0), str(cl), "10.0", oms + 59999])
         return json.dumps(rows).encode("utf-8")
 

@@ -805,6 +805,14 @@ def build_status_payload(
         if r_venue != rt_cfg.venue:
             raw_radar = None
 
+    from quant_system.survival_discipline import compute_survival_discipline_report
+
+    survival_discipline = compute_survival_discipline_report(
+        cfg=rt_cfg,
+        tradfi_ledger=paper_ledger if isinstance(paper_ledger, dict) else None,
+        curves=curves if isinstance(curves, dict) else None,
+    )
+
     return {
         "paper_progress": paper_progress(
             logs_dir=eff_logs_dir,
@@ -831,6 +839,7 @@ def build_status_payload(
         "margin_borrowed_usd": margin_borrowed_usd,
         "margin_interest_paid": margin_interest_paid,
         "tradfi_realtime": tradfi_realtime_payload,
+        "survival_discipline": survival_discipline,
         "symbol_names": SYMBOL_NAMES_CN,
     }
 

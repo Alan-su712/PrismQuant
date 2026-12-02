@@ -8,6 +8,7 @@ import logging
 import math
 import os
 import tempfile
+import threading
 import time
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
@@ -211,6 +212,7 @@ class TradingRunner:
         self.consecutive_errors = 0
         self.safe_paused = False
         self._last_error: str = ""
+        self._last_risk_reject: dict[str, Any] | None = None
         self._last_heartbeat_at: datetime | None = None
         self._last_signals: dict[str, dict] = {}
         self._last_quotes: dict[str, Quote] = {}
@@ -406,17 +408,51 @@ class TradingRunner:
                     self.bar_store.update(sym, bars, now)
 
             if self.risk_filter.needs_refresh(now):
-                if pulse_mode and not getattr(self, "_llm_bg_running", False):
-                    # 秒级短线引擎：后台线程非阻塞刷新新闻/LLM 风险灯，绝不阻塞 1s~2s 主交易循环
+                bg_retry_after = float(getattr(self, "_llm_bg_retry_after", 0.0) or 0.0)
+                if pulse_mode and not getattr(self, "_llm_bg_running", False) and time.monotonic() >= bg_retry_after:
+                    # 秒级短线引擎：后台线程非阻塞刷新新闻/LLM 风险灯，绝不阻塞 1s~2s 主交易循环，且补全审计日志与失败退避
                     import threading as _th
 
                     self._llm_bg_running = True
 
                     def _bg_llm_refresh() -> None:
+                        ref_t = self._clock()
                         try:
-                            self.risk_filter.refresh(self.settings.universe, self._clock())
-                        except Exception:  # noqa: BLE001
-                            pass
+                            refreshed = self.risk_filter.refresh(self.settings.universe, ref_t)
+                            is_ok = self.risk_filter.is_fresh(ref_t)
+                            err_txt = getattr(self.risk_filter, "_last_error", "")
+                            if not is_ok:
+                                self._llm_bg_retry_after = time.monotonic() + 60.0
+                            else:
+                                self._llm_bg_retry_after = 0.0
+                            self.journal.record(
+                                "llm",
+                                {
+                                    "mode": self.mode,
+                                    "background": True,
+                                    "fresh": is_ok,
+                                    "error": err_txt,
+                                    "counts": {
+                                        light: sum(1 for a in refreshed.values() if a.light == light)
+                                        for light in ("green", "yellow", "red")
+                                    },
+                                },
+                                now=ref_t,
+                            )
+                        except Exception as llm_err:  # noqa: BLE001
+                            self._llm_bg_retry_after = time.monotonic() + 60.0
+                            logger.warning("秒级引擎后台 LLM 风险刷新异常（60s 后重试）：%s", llm_err)
+                            self.journal.record(
+                                "llm",
+                                {
+                                    "mode": self.mode,
+                                    "background": True,
+                                    "fresh": False,
+                                    "error": sanitize_text(f"{type(llm_err).__name__}: {llm_err}"),
+                                    "counts": {"green": 0, "yellow": 0, "red": 0},
+                                },
+                                now=ref_t,
+                            )
                         finally:
                             self._llm_bg_running = False
 
@@ -772,6 +808,12 @@ class TradingRunner:
     ) -> None:
         decision = check_order(intent, state, self.settings)
         if isinstance(decision, Rejected):
+            self._last_risk_reject = {
+                "time": now.isoformat(),
+                "symbol": decision.symbol,
+                "side": decision.side,
+                "reason": decision.reason,
+            }
             self.journal.record(
                 "risk_reject",
                 {"symbol": decision.symbol, "side": decision.side, "reason": decision.reason},
@@ -782,6 +824,12 @@ class TradingRunner:
         if self.mode == "live":
             vault = get_vault_for_secrets_path(self.secrets_path)
             if vault.is_enrolled() and vault.status().get("sealed"):
+                self._last_risk_reject = {
+                    "time": now.isoformat(),
+                    "symbol": decision.symbol,
+                    "side": decision.side,
+                    "reason": "安全金库已加密封存，禁止实盘下单",
+                }
                 self.journal.record(
                     "risk_reject",
                     {"symbol": decision.symbol, "side": decision.side, "reason": "vault_sealed"},
@@ -830,11 +878,33 @@ class TradingRunner:
             decision.quantity,
             decision.limit_price,
         )
-        if (
-            stopped_out
-            and self.settings.strategy_mode != "intraday_pulse"
-            and hasattr(self.broker, "mark_stopped_out")
-        ):
+        if str(decision.side).upper() == "BUY":
+            self._last_risk_reject = None
+        if str(decision.side).upper() == "SELL" and self.settings.strategy_mode == "intraday_pulse":
+            from quant_system.tradfi_kernel.intraday_pulse_engine import PulseParams
+
+            pp = PulseParams()
+            if stopped_out:
+                cd_map: dict[str, float] = getattr(self, "_pulse_stop_cooldown", None)
+                if cd_map is None:
+                    cd_map = {}
+                    self._pulse_stop_cooldown = cd_map
+                cd_map[decision.symbol] = max(cd_map.get(decision.symbol, 0.0), now.timestamp() + pp.cooldown_seconds_after_stop)
+                sc_map: dict[str, int] = getattr(self, "_pulse_stopout_counts", None)
+                if sc_map is None:
+                    sc_map = {}
+                    self._pulse_stopout_counts = sc_map
+                if getattr(self, "_pulse_state_day", None) != now.astimezone(ET).strftime("%Y-%m-%d"):
+                    sc_map.clear()
+                    self._pulse_state_day = now.astimezone(ET).strftime("%Y-%m-%d")
+                sc_map[decision.symbol] = max(sc_map.get(decision.symbol, 0), 1)
+            else:
+                ex_map: dict[str, float] = getattr(self, "_pulse_exit_cooldown", None)
+                if ex_map is None:
+                    ex_map = {}
+                    self._pulse_exit_cooldown = ex_map
+                ex_map[decision.symbol] = max(ex_map.get(decision.symbol, 0.0), now.timestamp() + pp.cooldown_seconds_after_exit)
+        elif stopped_out and hasattr(self.broker, "mark_stopped_out"):
             self.broker.mark_stopped_out(decision.symbol)
         self.journal.record(
             "order",
@@ -915,6 +985,9 @@ class TradingRunner:
                 "cash": round(raw_cash, 4),
                 "equity": round(equity, 4),
                 "daily_pnl": round(self.broker.daily_pnl(), 4) if hasattr(self.broker, "daily_pnl") else 0.0,
+                "orders_today": self.broker.orders_today() if hasattr(self.broker, "orders_today") else 0,
+                "max_orders_per_day": int(self.settings.max_orders_per_day),
+                "last_risk_reject": self._last_risk_reject,
                 "positions": pos_payload,
                 "open_orders": [
                     {
@@ -1086,6 +1159,175 @@ def should_hot_reload_paper(
     ):
         return True
     return False
+
+
+def _resolve_sidecar_crypto_venue(rt_cfg: object) -> str:
+    """在主守护切换至传统金融时，挑选需要保持 7×24 伴生盯市的加密永续渠道。"""
+    from quant_system.io_utils import safe_read_json
+    from quant_system.paths import crypto_alpha_state_path
+
+    candidates = ("binance", "bybit", "okx")
+    first_existing = ""
+    for vid in candidates:
+        sp = crypto_alpha_state_path(vid)
+        if sp.is_file():
+            if not first_existing:
+                first_existing = vid
+            raw = safe_read_json(sp, default=None)
+            if isinstance(raw, dict) and (raw.get("positions") or {}):
+                return vid
+    if first_existing:
+        return first_existing
+    if str(getattr(rt_cfg, "crypto_exec_mode", "") or "").strip().lower() == "usdm_futures":
+        return "binance"
+    return ""
+
+
+def _start_crypto_alpha_x_sidecar(
+    *,
+    stop_event: threading.Event,
+    rt_cfg: object,
+) -> threading.Thread | None:
+    """启动加密 Alpha-X 后台伴生守护线程，确保美股切换期间 7×24 杠杆持仓永不裸奔。"""
+    cry_venue = _resolve_sidecar_crypto_venue(rt_cfg)
+    if not cry_venue:
+        return None
+    c_lock_path = resolve_runner_lock_path("paper", cry_venue, is_crypto_track=True)
+    c_lock_fh = _acquire_single_instance_lock(c_lock_path)
+    if c_lock_fh is None:
+        return None
+
+    def _worker() -> None:
+        from quant_system.crypto_derivs.omni_scanner import scan_crypto_omni_matrix
+        from quant_system.prism_core.alpha_x.crypto_runner import (
+            run_alpha_x_cycle,
+            step_ws_fast_positions,
+        )
+        from quant_system.prism_core.exchanges.registry import get_exchange_profile
+        from quant_system.prism_core.realtime.ws_stream import get_realtime_feed
+        from quant_system.runtime_config import MICRO_CHALLENGE_UNIVERSE, load_runtime_config
+
+        c_root = PAPER_LEDGER_PATH.parents[1] / f"crypto_{cry_venue}"
+        c_status_path = c_root / "status.json"
+        ws_feed = None
+        if bool(getattr(rt_cfg, "crypto_ws_fast_mode", True)):
+            try:
+                ws_feed = get_realtime_feed(cry_venue, MICRO_CHALLENGE_UNIVERSE, auto_start=True)
+            except Exception:  # noqa: BLE001
+                ws_feed = None
+
+        print(
+            f"[双域并行守护] 传统金融运行中，后台伴生线程持续守护 {cry_venue.upper()} Alpha-X 7×24 合约盯市与风控",
+            flush=True,
+        )
+        cycle_idx = 0
+        try:
+            prof = get_exchange_profile(cry_venue)
+            pools_to_keep = ["crypto_major"]
+            if bool(getattr(prof, "supports_tradfi_perps", False)):
+                pools_to_keep.append("tradfi_perps")
+            if cry_venue == "binance":
+                pools_to_keep.append("binance_alpha")
+        except Exception:  # noqa: BLE001
+            pools_to_keep = ["crypto_major"]
+
+        try:
+            while not stop_event.is_set():
+                try:
+                    ax_res = run_alpha_x_cycle(
+                        venue_id=cry_venue,
+                        allow_live_execution=False,
+                    )
+                    ax_st = ax_res["state"]
+                    ax_att = ax_res["attribution"]
+                    now_utc = datetime.now(timezone.utc)
+                    _atomic_write_json(
+                        c_status_path,
+                        {
+                            "mode": ax_res.get("execution_mode", "paper"),
+                            "strategy_mode": "prism_alpha_x",
+                            "updated_at": now_utc.isoformat(),
+                            "updated_et": now_utc.strftime("%Y-%m-%d %H:%M:%S UTC"),
+                            "session_open": True,
+                            "kill_switch": bool(ax_res.get("kill_switch")),
+                            "safe_paused": False,
+                            "consecutive_errors": 0,
+                            "last_error": "",
+                            "cash": float(ax_st.get("available_balance_usd") or 0.0),
+                            "equity": float(ax_st.get("equity_usd") or 0.0),
+                            "daily_pnl": float(ax_st.get("realized_pnl_usd") or 0.0)
+                            + float(ax_st.get("unrealized_pnl_usd") or 0.0),
+                            "positions": ax_st.get("positions") or {},
+                            "open_orders": [],
+                            "signals": {
+                                s["symbol"]: s["action"]
+                                for s in (ax_st.get("last_signals") or [])
+                                if "symbol" in s
+                            },
+                            "llm": {
+                                "fresh": True,
+                                "last_refresh_at": now_utc.isoformat(),
+                                "last_error": "",
+                                "lights": {},
+                                "usage": {},
+                            },
+                        },
+                    )
+                    print(
+                        f"[伴生 Alpha-X {cry_venue.upper()}] 净值=${float(ax_st.get('equity_usd') or 0.0):.2f} "
+                        f"({float(ax_att.get('total_return_pct') or 0.0):+.2f}%) | "
+                        f"实时回撤={float(ax_st.get('current_drawdown_pct') or 0.0):.2f}% | "
+                        f"持仓={len(ax_st.get('positions') or {})}",
+                        flush=True,
+                    )
+                except Exception as ax_err:  # noqa: BLE001
+                    print(f"[伴生 Alpha-X 异常] {type(ax_err).__name__}: {ax_err}", flush=True)
+
+                # 启动首轮及每 10 个周期（约 5 分钟）轮询只读保鲜扫描池，防止副池陈旧
+                if (cycle_idx == 0 or cycle_idx % 10 == 0) and not stop_event.is_set():
+                    target_pools = pools_to_keep if cycle_idx == 0 else [pools_to_keep[(cycle_idx // 10) % len(pools_to_keep)]]
+                    for pm in target_pools:
+                        if stop_event.is_set():
+                            break
+                        try:
+                            scan_crypto_omni_matrix(venue=cry_venue, pool_mode=pm, use_llm=False, limit=12)
+                        except Exception:  # noqa: BLE001
+                            pass
+                cycle_idx += 1
+
+                for _ in range(30):
+                    if stop_event.wait(1.0):
+                        break
+                    if ws_feed is not None:
+                        try:
+                            fast_res = step_ws_fast_positions(
+                                cry_venue,
+                                ws_feed,
+                                allow_live_execution=False,
+                            )
+                            if fast_res.get("events"):
+                                print(f"[伴生 WS 1s 快通道触发] {fast_res['events']}", flush=True)
+                        except Exception:  # noqa: BLE001
+                            pass
+                # 周期末尾刷新 WS 开关配置（防无感禁用后继续持流）
+                try:
+                    cur_cfg = load_runtime_config()
+                    if not cur_cfg.crypto_ws_fast_mode and ws_feed is not None:
+                        ws_feed.stop()
+                        ws_feed = None
+                except Exception:  # noqa: BLE001
+                    pass
+        finally:
+            if ws_feed is not None:
+                try:
+                    ws_feed.stop()
+                except Exception:  # noqa: BLE001
+                    pass
+            _release_single_instance_lock(c_lock_fh)
+
+    t = threading.Thread(target=_worker, name=f"alpha-x-sidecar-{cry_venue}", daemon=True)
+    t.start()
+    return t
 
 
 def run(
@@ -1310,6 +1552,21 @@ def run(
         reload_requested = False
         with contextlib.ExitStack() as stack:
             stack.callback(_release_single_instance_lock, lock_fh)
+            if (
+                mode == "paper"
+                and not fake_data
+                and not once
+                and not is_crypto_track
+                and venue is None
+                and settings is None
+            ):
+                sidecar_stop = threading.Event()
+                sidecar_thread = _start_crypto_alpha_x_sidecar(stop_event=sidecar_stop, rt_cfg=rt_cfg)
+                if sidecar_thread is not None:
+                    def _stop_sidecar(ev: threading.Event = sidecar_stop, th: threading.Thread = sidecar_thread) -> None:
+                        ev.set()
+                        th.join(timeout=6.0)
+                    stack.callback(_stop_sidecar)
 
             if fake_data:
                 if mode != "paper":

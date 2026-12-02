@@ -4,9 +4,11 @@
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg?logo=python&logoColor=white)](pyproject.toml)
-[![Tests: 500+ Pytest Suite](https://img.shields.io/badge/Tests-500%2B%20Pytest%20Suite-0A9EDC.svg)](.github/workflows/ci.yml)
+[![Tests: 580+ Pytest Suite](https://img.shields.io/badge/Tests-580%2B%20Pytest%20Suite-0A9EDC.svg)](.github/workflows/ci.yml)
 [![Local-First: Zero-Cloud](https://img.shields.io/badge/Local--First-Zero--Cloud-10B981.svg)](SECURITY.md)
 [![Tri-Track: TradFi + Crypto + Prediction](https://img.shields.io/badge/Tri--Track-TradFi%20%2B%20Crypto%20%2B%20Prediction-8B5CF6.svg)](ARCHITECTURE.md)
+
+> 📘 **核心操作文档**：[四层工业量化蓝图 (`docs/INDUSTRIAL_QUANT_BLUEPRINT.md`)](docs/INDUSTRIAL_QUANT_BLUEPRINT.md) · [命令行与使用手册 (`docs/USER_MANUAL.md`)](docs/USER_MANUAL.md) · [实盘交易手册与风控铁律 (`docs/LIVE_TRADING_MANUAL.md`)](docs/LIVE_TRADING_MANUAL.md) · [架构白皮书 (`ARCHITECTURE.md`)](ARCHITECTURE.md) · [安全模型 (`SECURITY.md`)](SECURITY.md)
 
 > **Point-in-Time Honest Research · Exact Geometric/Topological Operators · Multi-Venue Quant Terminal**  
 > **零前视科学证伪纪律、精确几何/拓扑算子库与本地优先三市场量化终端**
@@ -40,11 +42,13 @@ python examples/quickstart_demo.py
 4. **`PrismFlow` 编译器 `PitGate` 阻断 `delay <= 0` 未来函数** 与 **Bailey & López de Prado 多重检验缩水夏普（DSR）**；
 5. **`PrismPulse` 限价单真实队列排位成交率** vs. 传统 OHLCV 触价假成交幻觉对比。
 
-### 为什么 PrismQuant 与众不同：拒绝晒过拟合假曲线（0/35 诚实证伪）
+### 为什么 PrismQuant 与众不同：拒绝晒过拟合假曲线（0/35 美股证伪 · 659 场预测实证 · 生存优先）
 
-开源量化圈充斥着隐含未来函数、幸存者偏差与事后调参的“年化 200% 神话”。PrismQuant 把**防自欺（Anti-Overfitting Rigor）**刻在编译器与研究流程最底层：
+开源量化圈充斥着隐含未来函数、幸存者偏差与事后调参的“年化 200% 神话”。PrismQuant 把**防自欺（Anti-Overfitting Rigor）**与**生存优先（Room for Error）**刻在编译器、风控底座与看板最底层：
 - **加载器硬锁死 `holdout/` 样本外禁区**：`research/data_layer/guard.py` 在 DuckDB 读取层强制截断 `<= 2024-12-31`，任何触碰 `2025+` `holdout/` 的代码直接抛 `OutOfRange` 异常终止。
 - **7,974 次累计试验留痕与 H1–H35 全量公开证伪**：`docs/research/` 完整公开了 35 项预注册假设（动量、SEC PIT 基本面、9 轮严格 Purged 因果机器学习、176 万条 SEC Form 4 内部人交易、6 轮期权 VRP/LEAPS 凸性结构）。在计入双边滑点与多重检验校正（Bonferroni / Bailey & López de Prado DSR）后，**0/35 通过全部 6 项严苛门槛**，因此系统诚实地将线上美股默认基准维持为低摩擦 `SPY/QQQ` 等权持有（[`STRATEGY_LIBRARY.md`](docs/research/STRATEGY_LIBRARY.md)）。
+- **659 场真实 Polymarket CLOB L2 盘口证伪与战略换轨**：实录 24MB 真实盘口并直查官方 Gamma 结算后，诚实暴露了 5m/15m 加密快盘底层为 **Chainlink 60s TWAP**（用币安单点结算会产生 8.74% 错判，慢速 REST 5m Taker/Maker 在动态高费率与毫秒 HFT 逆向选择下期望值为负）。系统因此果断停用默认 5m 盲扫，升级至 **Route A 四支柱**（Deribit 期权曲面定价、慢速事件盘 0 费率官方 LP 做市、PrismMind 慢盘防幻觉执行、`/events/{id}` 全腿核验短期完备集套利）。
+- **生存优先、杠铃隔离与反手痒纪律（`quant_system/survival_discipline.py`）**：把“波动是手续费而非罚款”、“绝不从短期小样本倒推能力”、“永远留足容错空间不被清出牌桌”落成看板顶部的跨三市场审计引擎——实时量化核心零杠杆复利层与实验沙盒层的杠铃比例、极端归零存活底线、累计摩擦税、相对“买完断网持有”基准超额及自愿 7/14 天前向静默观察期。
 - **零重依赖纯 NumPy 精确数学算子**：不靠调黑盒包堆砌名词——内置 $\mathbb{Z}_2$ 边界矩阵精确列消元 Vietoris-Rips $H_0/H_1$ 持续同调（`tda_homology.py`）、分段线性三阶截断路径签名与 Chen 恒等式/厄米特 Lévy 面积谱领滞（`rough_signature.py`）、对数域稳定化去偏 Sinkhorn 散度（`wasserstein_manifold.py`）与解析 Ledoit-Wolf + 有界单纯形 Bregman KL 镜面下降（`entropic_wdro.py`）。
 
 ---
@@ -54,11 +58,11 @@ python examples/quickstart_demo.py
 1. **双顶级域物理隔离与双自研内核（[`ARCHITECTURE.md`](ARCHITECTURE.md)）**
    - **传统金融自研内核 `PrismFlow-TradFi` & 秒级美股脉冲 `PrismPulse-US`（`quant_system/tradfi_kernel/`）**：零重依赖 `(T, N)` 张量 AST 表达式引擎（`PitGate` 编译器级零前视守卫 + 自动推导 `required_lookback` + `canonical_key` DAG 子表达式缓存）、RMT Marchenko-Pastur 谱去噪组合分配器（`SpectralManifoldAllocator`），并配备 **`intraday_pulse` 美股 1–2s 秒级短线微观动量引擎**（VWAP 锚定、订单流失衡、自动追踪止盈与换马执行），彻底摆脱 Microsoft Qlib 式私有 `.bin` 存储束缚。
    - **加密货币自研内核 `PrismPulse-Crypto`（`quant_system/prism_core/pulse_kernel/`）**：Cont-Kukanov-Stoikov OFI + `RollingVPINTracker` 毒性流 + `HawkesCascadeEstimator` 清算级联护盾 + 队列排位感知 `QueueAwarePerpSimulator` + Alpha-X / Funding Carry 全天候动态风险预算编排器（`PrismPulseOrchestrator`），配合零外部依赖纯 Python RFC 6455 TLS 亚秒级 WebSocket（`ws_stream.py`）与**热切代理毫秒直连自动恢复底座**，消除传统 OHLCV / QuantDinger 式限价触价假成交幻觉。
-   - **预测市场机构全栈引擎（`quant_system/prediction/` · Phase 1–4 闭环）**：
-     - **多源实盘行情**：Polymarket 5m/15m 加密超短涨跌滚动盘（BTC/ETH/SOL/XRP 窗口元数据缓存防限流）、海量宏观盘（安全增量分页 + 检索）与 **币安官方 Prediction Trading API**（自动服务器时钟同步）；
-     - **Standardized Student-t 肥尾跳跃定价 2.0**：纯标准库正则化不完全 Beta 分布 + EWMA 波动率与跳跃峰度自适应自由度 $\nu \in [3.6, 7.5]$ + 币安 1s OBI/CVD 漂移；在 **400 场真实币安 BTC 5m 样本外 Walk-Forward 评测（1,200 切片）**中，**Brier Score（`0.1319` vs `0.1325`）、Log-Loss（`0.4000` vs `0.4023`）与 ECE 校准误差（`3.34%` vs `3.84%`）三项指标 3:0 全面胜出经典高斯 BSM**；
-     - **7×24 自治交易 + CLOB L2 真实滑点 + 盘中提前止盈（Early Exit）**：单次 `POST /books` 批量抓取 L2 深度逐档估算 VWAP 与滑点，内置「无 CLOB 禁下单真度铁闸」、在线 Brier 技能分（BSS）自适应缩仓、单日亏损熔断与同场终身防重入锁；
-     - **零方向风险组合结构性套利雷达 & EIP-712 实盘 5 重门禁**：支持多候选互斥 **完备集 Dutch Book（$\sum \text{Ask} < 1.00$）** 与 **跨行权价/跨期限单调性逻辑倒挂** 扫描及原子多腿模拟建仓；Polygon CTF Exchange 标准 **EIP-712 Maker Post-Only 限价单**受 **100 笔样本外校准 + Brier 跑赢市场 + SovereignVault 私钥托管 + 急停熔断 + \$50 硬封顶** 五重不可绕过闸门保护。
+   - **预测市场多支柱全栈引擎（`quant_system/prediction/` · PrismPredict v4.0 Route A）**：
+     - **支柱一 · Deribit 实时期权曲面定价（`deribit_options_pricer.py`）**：免密钥拉取 Deribit BTC/ETH 全链期权曲面，欧式门槛盘采用 **Breeden-Litzenberger 数字看涨价差法**（含波动率微笑斜率），美式单触及采用 **GBM 反射原理闭式公式**，叠加币安已闭合 1h K 线 `RV_7d / IV_ATM` 因果 VRP 校准，避免 Q 测度崩盘险溢价误导；
+     - **支柱二 · 慢速事件盘官方 LP 双边做市（`slow_lp_maker.py`）**：严选高流动性低波动慢盘（剔除 5m/15m 快盘与体育滚球盘），按 Polymarket 官方二次方公式 $S=((v-s)/v)^2$ 挂 0% 费率 Post-Only 双边限价单，严格滞后 `lag>=1` 周期因果撮合并分项核算纯点差与官方 LP 奖励；
+     - **支柱三 & 四 · `PrismMind` 慢盘防幻觉执行 + 全腿核验组合套利**：`PrismMind` 5-Agent 研投（0 幻觉 Evidence-ID 校验）直接接通慢速宏观盘 1/4 凯利建仓；[`combinatorial_arb.py`](quant_system/prediction/combinatorial_arb.py) 对多腿 NegRisk 事件并发拉取 `/events/{id}` 做 100% 全腿完备性核验并严控到期 $\le 14$ 天；
+     - **官方 Gamma 真实结算与 5m 亚式 60s TWAP 观测**：所有到期持仓优先按 Polymarket 官方 Gamma 最终裁决结算（彻底告别币安单点假结算）；5m/15m 观测同步升级为零参数亚式 60s TWAP 定价，实盘通道受 EIP-712 五重门禁与 PrismVault 私钥托管保护。
    - **账本物理分轨**：所有运行态文件按 `.runtime/quant_system/tradfi/<venue>/`、`.runtime/quant_system/crypto/<venue>/` 与 `.runtime/quant_system/prediction/` 彻底隔离。
 
 2. **V4.5 / V5 十维实验数学套件 & 三核自进化引擎（`quant_system/experimental/`）**
@@ -69,7 +73,7 @@ python examples/quickstart_demo.py
 
 3. **5 大主流券商与交易所渠道 + Polymarket 预测市场**
    - **美股证券与期权**：**Charles Schwab（嘉信理财 OAuth）**、**Interactive Brokers（IBKR Client Portal Gateway）**。
-   - **7×24 加密现货与衍生品**：**Binance**、**Bybit V5**、**OKX V5**（模拟盘支持 `$0` 免密钥公开实时行情直连；合约风控锁死逐仓 `ISOLATED` 与 `<= 20x` 硬上限）。
+   - **7×24 加密现货与衍生品**：**Binance**、**Bybit V5**、**OKX V5**（模拟盘支持 `$0` 免密钥公开实时行情直连；合约风控锁死逐仓 `ISOLATED`、自适应上限 `30x` 与 `<= 40x` 硬上限）。
    - **预测市场专区**：`quant_system/prediction/` 支持 Polymarket Gamma 事件扫描、CLOB 盘口价差读取与凯利校准模拟账本。
 
 4. **8 大 AI / LLM 模型网关（带原子预算锁 & 只过滤不下单）**

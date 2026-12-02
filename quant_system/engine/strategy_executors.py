@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Callable
 
 from quant_system.broker.base import Quote
-from quant_system.calendar import ET, is_crypto_symbol
+from quant_system.calendar import ET, effective_flatten_time, is_crypto_symbol
 from quant_system.data.bars import Bar, filter_closed_daily_bars
 from quant_system.io_utils import atomic_write_json
 from quant_system.options.live_vol_signal import (
@@ -911,6 +911,24 @@ def execute_intraday_pulse_intents(
     if stop_cd is None:
         stop_cd = {}
         runner._pulse_stop_cooldown = stop_cd
+    exit_cd: dict[str, float] = getattr(runner, "_pulse_exit_cooldown", None)
+    if exit_cd is None:
+        exit_cd = {}
+        runner._pulse_exit_cooldown = exit_cd
+    stopout_counts: dict[str, int] = getattr(runner, "_pulse_stopout_counts", None)
+    if stopout_counts is None:
+        stopout_counts = {}
+        runner._pulse_stopout_counts = stopout_counts
+    confirm_streak: dict[str, int] = getattr(runner, "_pulse_confirm_streak", None)
+    if confirm_streak is None:
+        confirm_streak = {}
+        runner._pulse_confirm_streak = confirm_streak
+    if getattr(runner, "_pulse_state_day", None) != today_et:
+        stop_cd.clear()
+        exit_cd.clear()
+        stopout_counts.clear()
+        confirm_streak.clear()
+        runner._pulse_state_day = today_et
 
     eval_universe = tuple(dict.fromkeys([*s.universe, *(sym for sym, p in positions.items() if p.quantity > 1e-6)]))
     bench_sym = "BTCUSDT" if any(is_crypto_symbol(sym) for sym in eval_universe) else ALPHA_BENCHMARK_SYMBOL
@@ -1000,6 +1018,58 @@ def execute_intraday_pulse_intents(
             snaps[sym] = snap
 
     state = runner._read_alpha_state()
+    if str(state.get("day") or "") == today_et:
+        saved_cd = state.get("stop_cooldowns")
+        if isinstance(saved_cd, dict):
+            for cd_sym, cd_until in saved_cd.items():
+                try:
+                    ts_val = float(cd_until)
+                except (TypeError, ValueError):
+                    continue
+                if ts_val > now_ts:
+                    stop_cd[str(cd_sym).upper()] = max(stop_cd.get(str(cd_sym).upper(), 0.0), ts_val)
+        saved_exit_cd = state.get("reentry_cooldowns")
+        if isinstance(saved_exit_cd, dict):
+            for cd_sym, cd_until in saved_exit_cd.items():
+                try:
+                    ts_val = float(cd_until)
+                except (TypeError, ValueError):
+                    continue
+                if ts_val > now_ts:
+                    exit_cd[str(cd_sym).upper()] = max(exit_cd.get(str(cd_sym).upper(), 0.0), ts_val)
+        saved_sc = state.get("stopout_counts")
+        if isinstance(saved_sc, dict):
+            for sc_sym, cnt in saved_sc.items():
+                try:
+                    c_val = int(cnt)
+                except (TypeError, ValueError):
+                    continue
+                if c_val > 0:
+                    stopout_counts[str(sc_sym).upper()] = max(stopout_counts.get(str(sc_sym).upper(), 0), c_val)
+
+    has_crypto = any(is_crypto_symbol(sym) for sym in eval_universe)
+    session_open_et = datetime(et_now.year, et_now.month, et_now.day, 9, 30, tzinfo=ET)
+    mins_since_open = (et_now - session_open_et).total_seconds() / 60.0
+    in_open_warmup = (
+        p_params.open_warmup_minutes > 0.0
+        and not has_crypto
+        and 0.0 <= mins_since_open < p_params.open_warmup_minutes
+    )
+    in_eod_cutoff = False
+    eod_cutoff_label = str(p_params.entry_cutoff_et or "15:40")
+    if not has_crypto:
+        c_dts = [
+            dt for dt in (
+                effective_flatten_time(et_now.date(), p_params.entry_cutoff_et),
+                effective_flatten_time(et_now.date(), p_params.flatten_at_et),
+            )
+            if dt is not None
+        ]
+        if c_dts:
+            earliest_cutoff = min(c_dts)
+            eod_cutoff_label = earliest_cutoff.strftime("%H:%M")
+            in_eod_cutoff = et_now >= earliest_cutoff
+
     pos_meta: dict[str, dict] = dict(state.get("positions") or {})
     day_meta: dict[str, dict] = {}
     for sym, sp in snaps.items():
@@ -1011,7 +1081,23 @@ def execute_intraday_pulse_intents(
         if old_sym not in held and old_sym not in open_buy:
             pos_meta.pop(old_sym, None)
 
-    # 统计场外最高分可买脉冲候选（用于超时死水换马对比）
+    # 更新连续多轮确认防抖计数（单 tick 跳价毛刺绝不误触发）
+    for sym in set(s.universe):
+        sp = snaps.get(sym)
+        if (
+            sp is not None
+            and sp.entry_mode != "WATCH"
+            and sp.score >= p_params.min_entry_score
+            and llm_lights.get(sym, "green") != "red"
+        ):
+            confirm_streak[sym] = confirm_streak.get(sym, 0) + 1
+        else:
+            confirm_streak[sym] = 0
+
+    max_stops_day = max(1, int(p_params.max_stopouts_per_symbol_per_day))
+    req_confirm = max(1, int(p_params.min_confirm_ticks))
+
+    # 统计场外最高分可买脉冲候选（过滤冷却期、当日止损封禁与未确认毛刺）
     outside_actionable = sorted(
         (
             sp for sym, sp in snaps.items()
@@ -1021,12 +1107,13 @@ def execute_intraday_pulse_intents(
             and sp.entry_mode != "WATCH"
             and sp.score >= p_params.min_entry_score
             and llm_lights.get(sym, "green") != "red"
-            and now_ts >= stop_cd.get(sym, 0.0)
+            and now_ts >= max(stop_cd.get(sym, 0.0), exit_cd.get(sym, 0.0))
+            and stopout_counts.get(sym, 0) < max_stops_day
         ),
         key=lambda x: (-x.score, x.symbol),
     )
-    top_out_score = outside_actionable[0].score if outside_actionable else 0.0
-    top_out_sym = outside_actionable[0].symbol if outside_actionable else ""
+    top_out_score = outside_actionable[0].score if (outside_actionable and not in_eod_cutoff) else 0.0
+    top_out_sym = outside_actionable[0].symbol if (outside_actionable and not in_eod_cutoff) else ""
 
     exits: list[tuple[OrderIntent, bool]] = []
     entries: list[tuple[float, OrderIntent]] = []
@@ -1097,7 +1184,10 @@ def execute_intraday_pulse_intents(
         if dec.should_exit and sym not in open_sell:
             exiting_syms.add(sym)
             if dec.stopped_out:
-                stop_cd[sym] = now_ts + p_params.cooldown_seconds_after_stop
+                stop_cd[sym] = max(stop_cd.get(sym, 0.0), now_ts + p_params.cooldown_seconds_after_stop)
+                stopout_counts[sym] = stopout_counts.get(sym, 0) + 1
+            else:
+                exit_cd[sym] = max(exit_cd.get(sym, 0.0), now_ts + p_params.cooldown_seconds_after_exit)
             exits.append((
                 OrderIntent(symbol=sym, side="SELL", quote=q, desired_quantity=pos.quantity, reason=dec.reason),
                 dec.stopped_out,
@@ -1119,23 +1209,32 @@ def execute_intraday_pulse_intents(
                 "score": 0.0,
                 "entry_mode": "WATCH",
                 "reason": "等待实时买卖盘报价...",
-                "regime": "PULSE_ACTIVE",
+                "regime": "EOD_NO_NEW_ENTRY" if in_eod_cutoff else ("OPEN_WARMUP" if in_open_warmup else "PULSE_ACTIVE"),
             }
             continue
-        cd_left = max(0.0, stop_cd.get(sym, 0.0) - now_ts)
-        rsn = sp.reason + (f"｜止损冷却 {cd_left:.0f}s" if cd_left > 0 else "")
+        cd_left = max(0.0, max(stop_cd.get(sym, 0.0), exit_cd.get(sym, 0.0)) - now_ts)
+        warmup_left = max(0.0, (p_params.open_warmup_minutes - mins_since_open) * 60.0) if in_open_warmup else 0.0
+        rsn = sp.reason
+        if stopout_counts.get(sym, 0) >= max_stops_day:
+            rsn += f"｜当日止损达 {stopout_counts[sym]} 次已封禁"
+        elif cd_left > 0:
+            rsn += f"｜平仓冷却 {cd_left:.0f}s"
+        if warmup_left > 0:
+            rsn += f"｜开盘前{int(p_params.open_warmup_minutes)}分钟冷静观察（余 {warmup_left:.0f}s，构建真实 ORB 区间）"
+        if in_eod_cutoff:
+            rsn += f"｜尾盘禁开仓（{eod_cutoff_label} ET 起只出不进）"
         signals[sym] = {
             "action": "HOLD",
             "score": sp.score,
             "entry_mode": sp.entry_mode,
             "reason": rsn,
-            "regime": "PULSE_ACTIVE",
+            "regime": "EOD_NO_NEW_ENTRY" if in_eod_cutoff else ("OPEN_WARMUP" if in_open_warmup else "PULSE_ACTIVE"),
             "ml_bonus": 0.0,
             "ml_shadow_bonus": round(sp.rel_strength_qqq * 100.0, 2),
             "vwap": sp.vwap,
         }
 
-    # 8. 秒级果断入场狙击（允许同一轮先卖弱势股再买新脉冲股）
+    # 8. 日内精选入场狙击：开盘冷静期、尾盘禁开仓、连续确认防抖、每轮最多开 1 笔防单秒同向满仓
     raw_cash = float(runner.broker.cash())
     held_mv = sum(
         p.quantity * (quotes[sym].mid if sym in quotes and quotes[sym].mid > 0 else p.avg_price)
@@ -1146,11 +1245,21 @@ def execute_intraday_pulse_intents(
     open_slots = max(0, int(s.max_positions) - len(active_after_exit))
 
     rem_cash = max(0.0, float(cash))
-    if open_slots > 0 and outside_actionable and rem_cash >= s.min_order_notional_usd:
+    opened_this_tick = 0
+    if (
+        (not in_open_warmup)
+        and (not in_eod_cutoff)
+        and open_slots > 0
+        and outside_actionable
+        and rem_cash >= s.min_order_notional_usd
+    ):
         for cand in outside_actionable:
-            if open_slots <= 0 or rem_cash < s.min_order_notional_usd:
+            if open_slots <= 0 or opened_this_tick >= 1 or rem_cash < s.min_order_notional_usd:
                 break
             sym = cand.symbol
+            if confirm_streak.get(sym, 0) < req_confirm:
+                signals[sym]["reason"] = f"{cand.reason}｜防抖确认中 ({confirm_streak.get(sym, 0)}/{req_confirm})"
+                continue
             q = quotes.get(sym)
             if q is None or q.ask <= 0:
                 continue
@@ -1171,6 +1280,8 @@ def execute_intraday_pulse_intents(
                 continue
 
             open_slots -= 1
+            opened_this_tick += 1
+            confirm_streak[sym] = 0
             rem_cash = max(0.0, rem_cash - desired)
             buy_reason = f"[{cand.entry_mode}] 评分 {cand.score:.1f}｜{cand.reason}"
             entries.append((
@@ -1197,17 +1308,36 @@ def execute_intraday_pulse_intents(
                 now=now,
             )
 
+    active_cd = {k: round(v, 2) for k, v in stop_cd.items() if v > now_ts}
+    active_exit_cd = {k: round(v, 2) for k, v in exit_cd.items() if v > now_ts}
+    active_stop_counts = {k: int(v) for k, v in stopout_counts.items() if int(v) > 0}
+    regime_tag = "EOD_NO_NEW_ENTRY" if in_eod_cutoff else ("OPEN_WARMUP" if in_open_warmup else "PULSE_ACTIVE")
+    if in_eod_cutoff:
+        regime_desc = (
+            f"尾盘禁开仓保护中（美东 {eod_cutoff_label} 起只出不进，{p_params.flatten_at_et} ET 统一清仓不隔夜，零死循环）｜"
+            f"基准 {bench_sym} 日内 {bench_ret:+.2%}"
+        )
+    elif in_open_warmup:
+        regime_desc = (
+            f"开盘前 {int(p_params.open_warmup_minutes)} 分钟冷静观察期（收集真实 15m ORB 区间，避开开盘宽点差毛刺）｜"
+            f"基准 {bench_sym} 日内 {bench_ret:+.2%}"
+        )
+    else:
+        regime_desc = (
+            f"PrismPulse-US 日内精选狙击运行中（门禁 ≥{p_params.min_entry_score:.0f}分 · 双轮防抖确认 · 平仓冷却）｜"
+            f"基准 {bench_sym} 日内 {bench_ret:+.2%} (45s脉冲 {bench_vel_45s:+.2%})"
+        )
     try:
         atomic_write_json(
             runner.alpha_state_path,
             {
                 "day": today_et,
-                "regime": "PULSE_ACTIVE",
-                "regime_reason": (
-                    f"PrismPulse-US 1s 秒级短线引擎运行中｜基准 {bench_sym} 日内 {bench_ret:+.2%} (45s脉冲 {bench_vel_45s:+.2%})｜"
-                    f"全天候捕捉突破/回踩VWAP/超跌V反/秒级异动"
-                ),
+                "regime": regime_tag,
+                "regime_reason": regime_desc,
                 "positions": pos_meta,
+                "stop_cooldowns": active_cd,
+                "reentry_cooldowns": active_exit_cd,
+                "stopout_counts": active_stop_counts,
                 "intraday": day_meta,
                 "vol_signal": runner._last_vol_signal,
                 "ml_model": runner._last_ml_info,
@@ -1215,7 +1345,7 @@ def execute_intraday_pulse_intents(
                     "enabled": False,
                     "target_gross_mult": 1.0,
                     "actual_gross_ratio": round(held_mv / max(equity, 1.0), 4),
-                    "label": "1s 秒级脉冲快进快出",
+                    "label": "日内精选脉冲狙击",
                 },
                 "updated_at": now.isoformat(),
             },

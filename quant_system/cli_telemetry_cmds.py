@@ -798,7 +798,7 @@ class TelemetryCommandsMixin:
             (
                 f"{self._t('Concentration', '集中度')} : Top1={float(acc.get('top1_weight_pct', 0) or 0):.1f}% · Top3={float(acc.get('top3_weight_pct', 0) or 0):.1f}% · OpenOrders={acc.get('open_orders_count', 0)}"
                 if is_crypto
-                else f"{self._t('Concentration', '集中度')} : Top1={float(acc.get('top1_weight_pct', 0) or 0):.1f}% · Top3={float(acc.get('top3_weight_pct', 0) or 0):.1f}% · PDT RoundTrips={acc.get('round_trips', 0)}"
+                else f"{self._t('Concentration', '集中度')} : Top1={float(acc.get('top1_weight_pct', 0) or 0):.1f}% · Top3={float(acc.get('top3_weight_pct', 0) or 0):.1f}% · 5D RoundTrips={acc.get('round_trips', 0)}"
             ),
             f"{self._t('Alerts', '风控警报')}   : {len(alerts)}",
         ]

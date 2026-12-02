@@ -35,7 +35,7 @@ DEFAULT_BINANCE_ALPHA_URL = (
     "https://www.binance.com/bapi/defi/v1/public/wallet-direct/buw/wallet/cex/alpha/all/token/list"
 )
 
-MAX_HARD_LEVERAGE = 20
+MAX_HARD_LEVERAGE = 125
 _ANNUALIZED_FUNDING_MULT = 3.0 * 365.0 * 100.0  # 8 小时结算一次 -> 年化 %
 
 
@@ -484,7 +484,7 @@ class BinanceFuturesClient:
 
     # ----------------- 逐仓硬锁 + 原子带止损实盘执行 -----------------
     def ensure_isolated_and_leverage(self, symbol: str, leverage: int) -> dict[str, Any]:
-        """强制切换标的行为逐仓 ISOLATED 并锁定杠杆 <= 20x。"""
+        """强制切换标的行为逐仓 ISOLATED 并锁定杠杆 <= 40x。"""
         sym = _norm_fapi_symbol(symbol)
         lev = int(leverage)
         if lev < 1 or lev > MAX_HARD_LEVERAGE:

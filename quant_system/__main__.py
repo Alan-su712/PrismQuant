@@ -611,6 +611,13 @@ def main(argv: list[str] | None = None) -> int:
     p_dash.add_argument("--port", type=int, default=None)
     p_dash.add_argument("--open", action="store_true", help="端口就绪后自动打开默认浏览器")
 
+    p_up = sub.add_parser("up", help="一键同时启动本机看板 (8770) 与模拟盘引擎（替代原批处理一键启动）")
+    p_up.add_argument("--port", type=int, default=8770, help="看板监听端口（默认 8770）")
+    p_up.add_argument("--no-open", action="store_true", help="启动后不自动弹出浏览器")
+    p_up.add_argument("--strategy", default=None, help="覆盖模拟盘运行策略")
+    p_up.add_argument("--capital", type=float, default=None, help="覆盖模拟盘虚拟本金")
+    p_up.add_argument("--crypto", action="store_true", help="同时以加密合约 Alpha-X 模拟盘模式启动")
+
     sub.add_parser("status", help="查看当前系统状态摘要")
     p_kill = sub.add_parser("kill", help="立即激活紧急停止开关 (KILL_SWITCH)")
     p_kill.add_argument("--secrets-path", default=None, help="自定义加密凭据库路径（默认使用系统配置目录）")
@@ -691,6 +698,27 @@ def main(argv: list[str] | None = None) -> int:
     p_vault.add_argument("--pqkey", default="", help="执行 wipe 时可选传入离线恢复密钥或 .pqkey 文件路径")
     p_vault.add_argument("--password", default="", help="执行 wipe 时可选传入交易主密码（配合 --totp）")
     p_vault.add_argument("--totp", default="", help="执行 wipe 时可选传入 6 位 TOTP 验证码")
+
+    p_mb = sub.add_parser("make-bench", help="基于本地真实 CLOB L2 快照运行 PrismMake 零未来函数 Logit A-S 因果做市回测")
+    p_mb.add_argument("--size", type=float, default=10.0, help="单笔挂单份数（默认 10）")
+    p_mb.add_argument("--max-inv", type=float, default=30.0, help="最大单边库存份数（默认 30）")
+
+    p_mind = sub.add_parser("mind", help="运行 PrismMind 防幻觉 5-Agent 协作研投辩论（支持 $0 本地确定性推理或接入 LLM）")
+    p_mind.add_argument("subject", help="研投事件问题或资产标的（例如 'BTC 突破 100k' 或 'NVDA'）")
+    p_mind.add_argument("--domain", choices=["prediction", "equity", "crypto"], default="prediction")
+    p_mind.add_argument("--market-prob", type=float, default=0.50, help="当前市场隐含概率 (0.02..0.98)")
+    p_mind.add_argument("--prior-prob", type=float, default=None, help="可选本地量化先验概率")
+    p_mind.add_argument("--llm", action="store_true", help="启用已配置的云端/Ollama 大模型进行真多智能体辩论")
+    p_mind.add_argument("--news", action="store_true", help="同时抓取实时新闻并注入防幻觉证据包")
+
+    sub.add_parser("mcp", help="启动 PrismQuant 标准 Model Context Protocol (MCP stdio JSON-RPC 2.0) 工具服务器")
+    p_ap = sub.add_parser("autopilot", help="查看全站 13 项全自动调度中心作业清单与实时状态")
+    p_ap.add_argument("--json", action="store_true", help="输出原始 JSON 状态")
+
+    p_hyp = sub.add_parser("hypotheses", help="查看或演进全站三市场（tradfi/crypto/prediction）零未来函数假设生命周期台账")
+    p_hyp.add_argument("--domain", choices=["all", "tradfi", "crypto", "prediction"], default="all", help="筛选市场域")
+    p_hyp.add_argument("--evolve", action="store_true", help="立即执行一轮隔离沙盒验证与衰减审计")
+    p_hyp.add_argument("--json", action="store_true", help="输出原始 JSON")
 
     args = parser.parse_args(argv)
     cmd = args.command
@@ -905,6 +933,57 @@ def main(argv: list[str] | None = None) -> int:
         from quant_system.tools.connect_schwab import main as connect_main
 
         return connect_main()
+    if cmd == "up":
+        import socket
+        import subprocess
+        import time as _time
+        import webbrowser
+
+        port = int(args.port or 8770)
+        url = f"http://127.0.0.1:{port}/"
+        dash_proc = None
+        port_open = False
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=0.6):
+                port_open = True
+        except OSError:
+            port_open = False
+
+        if port_open:
+            print(f"[1/2] 检测到 PrismQuant 看板已在 {url} 运行。")
+            if not args.no_open:
+                webbrowser.open(url)
+        else:
+            print(f"[1/2] 正在后台启动 PrismQuant 网页看板 ({url})...")
+            dash_cmd = [sys.executable, "-m", "prismquant", "dashboard", "--port", str(port)]
+            if not args.no_open:
+                dash_cmd.append("--open")
+            dash_proc = subprocess.Popen(dash_cmd)
+            for _ in range(25):
+                _time.sleep(0.2)
+                try:
+                    with socket.create_connection(("127.0.0.1", port), timeout=0.3):
+                        break
+                except OSError:
+                    continue
+
+        try:
+            if args.crypto:
+                print("[2/2] 正在启动 PrismCore Alpha-X 7×24 加密合约模拟盘引擎（按 Ctrl+C 退出）...")
+                return subprocess.call([sys.executable, "-m", "prismquant", "crypto-paper", "--interval", "30"])
+            print("[2/2] 正在启动 PrismQuant 模拟盘主引擎（按 Ctrl+C 退出）...")
+            paper_cmd = [sys.executable, "-m", "prismquant", "paper"]
+            if args.strategy:
+                paper_cmd.extend(["--strategy", str(args.strategy)])
+            if args.capital is not None:
+                paper_cmd.extend(["--capital", str(args.capital)])
+            return subprocess.call(paper_cmd)
+        except KeyboardInterrupt:
+            print("\n已安全停止模拟盘引擎。")
+            return 0
+        finally:
+            if dash_proc is not None and dash_proc.poll() is None:
+                dash_proc.terminate()
     if cmd == "smoke":
         return cmd_smoke()
     if cmd == "health":
@@ -1132,6 +1211,68 @@ def main(argv: list[str] | None = None) -> int:
                 )
             )
             return 0
+    if cmd == "make-bench":
+        from quant_system.prediction.logit_market_maker import run_causal_maker_backtest
+
+        res = run_causal_maker_backtest(
+            order_size_shares=float(args.size),
+            max_inventory_shares=float(args.max_inv),
+        )
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0
+    if cmd == "mind":
+        from quant_system.prism_mind.agents import run_prism_mind_debate
+
+        res = run_prism_mind_debate(
+            subject=str(args.subject),
+            domain=str(args.domain),
+            market_prob=float(args.market_prob),
+            quant_prior_prob=args.prior_prob,
+            use_llm=bool(args.llm),
+            fetch_news=bool(args.news),
+        )
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0
+    if cmd == "mcp":
+        from quant_system.prism_mind.mcp_bridge import serve_mcp_stdio
+
+        return serve_mcp_stdio()
+    if cmd == "autopilot":
+        from quant_system.dashboard.autopilot_orchestrator import get_autopilot_orchestrator
+
+        orch = get_autopilot_orchestrator(auto_start=False)
+        st = orch.get_status()
+        if args.json:
+            print(json.dumps(st, ensure_ascii=False, indent=2))
+            return 0
+        print(f"PrismQuant 全自动调度中心 · 注册作业 {st['job_count']} 项（已启用 {st['enabled_count']} 项）")
+        for j in st["jobs"]:
+            print(f"  - [{j['group']:10s}] {j['id']:28s} | 周期 {j['interval_sec']:4d}s | {j['label_cn']}")
+        return 0
+    if cmd == "hypotheses":
+        from quant_system.prism_mind.hypothesis_registry import HypothesisRegistry
+
+        reg = HypothesisRegistry()
+        if args.evolve:
+            res = reg.evolve_domain(domain=str(args.domain), allow_network=False, use_subprocess_sandbox=True)
+            snap = res["snapshot"]
+        else:
+            snap = reg.snapshot(domain=str(args.domain))
+        if args.json:
+            print(json.dumps(snap, ensure_ascii=False, indent=2))
+            return 0
+        cnt = snap.get("counts") or {}
+        print(
+            f"PrismQuant 跨市场假设演化台账 [{snap['domain']}] · 共 {snap['total']} 条 "
+            f"(晋升 {cnt.get('PROMOTED', 0)} · 孵化 {cnt.get('INCUBATING', 0)} · 淘汰 {cnt.get('DECAYED_RETIRED', 0)} · 违规 {cnt.get('AUDIT_FAILED', 0)})"
+        )
+        for h in snap.get("hypotheses") or []:
+            oos_r = h.get("latest_oos_return_pct")
+            dsr = h.get("latest_dsr_prob")
+            r_str = f"{oos_r:+.2f}%" if oos_r is not None else "--"
+            d_str = f"{dsr * 100:.0f}%" if dsr is not None else "--"
+            print(f"  - [{h['domain']:10s}] {h['status']:15s} | OOS {r_str:>8s} | DSR {d_str:>4s} | {h['title']}")
+        return 0
     return 2
 
 

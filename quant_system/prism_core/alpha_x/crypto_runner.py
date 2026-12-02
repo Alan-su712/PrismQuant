@@ -27,6 +27,7 @@ from quant_system.prism_core.alpha_x.regime_router import route_regime_signal
 from quant_system.prism_core.exchanges.base import OmniExchangeAdapter
 from quant_system.prism_core.exchanges.registry import get_omni_adapter
 from quant_system.prism_core.pulse_kernel import (
+    CryptoStrategyManifest,
     MicrostructureReflexShield,
     OrderBookTopSnapshot,
     PrismPulseOrchestrator,
@@ -233,28 +234,32 @@ def compute_adaptive_isolated_leverage(
     allow_high_leverage_sandbox: bool = False,
     is_tradfi_perp: bool = False,
 ) -> int:
-    """全自动波动率与置信度自适应逐仓杠杆引擎（硬顶 <= 20x，并由 FSM 2.2x 止损距再兜底）。"""
+    """全自动波动率与置信度自适应逐仓杠杆引擎（自适应上限 30x · 全局硬顶 40x，并由 FSM 2.2x 强平安全垫兜底）。"""
     prof = str(risk_profile or "standard").strip().lower()
     is_agg = prof in {"micro_challenge", "aggressive"}
-    cap = (15 if allow_high_leverage_sandbox else 10) if is_agg else (10 if allow_high_leverage_sandbox else 5)
-    cap = min(20, max(2, cap))
+    cap = (30 if allow_high_leverage_sandbox else 10) if is_agg else (10 if allow_high_leverage_sandbox else 5)
+    cap = min(30, max(2, cap))
 
     raw = float(max(1, int(base_recommended or 3)))
     atr = max(0.05, float(atr_15m_pct or 0.6))
     conv = float(conviction or 60.0)
 
-    # 1) 实时 ATR 波动率倒数保护：高波降杠杆防插针，低波高确信度温和提效
+    # 1) 实时 ATR 波动率倒数保护：高波大幅降杠杆防插针，极低波动微结构紧挤压高确信度上探 22x~30x
     if atr >= 1.8:
-        vol_mult = 0.60
+        vol_mult = 0.55
     elif atr >= 1.1:
-        vol_mult = 0.80
+        vol_mult = 0.78
+    elif allow_high_leverage_sandbox and atr <= 0.35 and conv >= 84.0:
+        vol_mult = 1.65
     elif atr <= 0.35 and conv >= 74.0:
         vol_mult = 1.35
     else:
         vol_mult = 1.0
 
     # 2) 信号确信度加权
-    if conv >= 82.0:
+    if allow_high_leverage_sandbox and conv >= 86.0:
+        conv_mult = 1.38
+    elif conv >= 82.0:
         conv_mult = 1.25
     elif conv >= 72.0:
         conv_mult = 1.05
@@ -264,9 +269,9 @@ def compute_adaptive_isolated_leverage(
         conv_mult = 0.92
 
     eff = int(round(raw * vol_mult * conv_mult))
-    # 传统映射美股/ETF 在高波区间限制上限，防范跳空缺口风险
-    if is_tradfi_perp and atr >= 0.8:
-        cap = min(cap, 5)
+    # 传统映射美股/ETF 严格限高，防范非美股交易时段与财报跳空缺口风险
+    if is_tradfi_perp:
+        cap = min(cap, 5 if atr >= 0.8 else 10)
     return max(2, min(cap, eff))
 
 
@@ -458,6 +463,17 @@ def run_alpha_x_cycle(
         except Exception:  # noqa: BLE001
             ws_ticks = {}
 
+    # 周期伊始先基于现有净值重算实时回撤 current_drawdown_pct，确保旧版状态文件也能立即解冻
+    fsm._recompute()
+    cur_dd_pct = float(fsm.state.get("current_drawdown_pct") or 0.0)
+    eff_dd_stop = max(12.0, float(getattr(fsm, "max_dd_stop_pct", 20.0) or 20.0))
+    pulse_orch = PrismPulseOrchestrator(
+        CryptoStrategyManifest(
+            drawdown_throttle_pct=round(min(8.0, eff_dd_stop * 0.40), 2),
+            max_drawdown_halt_pct=eff_dd_stop,
+        )
+    )
+
     for sym in target_syms:
         if meta_cache and sym not in meta_cache:
             continue
@@ -532,20 +548,29 @@ def run_alpha_x_cycle(
                 diag = shield.evaluate(sym, timestamp_ms=ts_ms)
 
             signed_trade_usd = 0.0
+            buy_usd = 0.0
+            sell_usd = 0.0
             if fresh_wt is not None:
                 buy_usd = max(0.0, float(fresh_wt.get("buy_vol_15s") or 0.0))
                 sell_usd = max(0.0, float(fresh_wt.get("sell_vol_15s") or 0.0))
-                signed_trade_usd = buy_usd - sell_usd
-                if buy_usd > 0.0:
-                    diag = shield.on_trade(sym, ts_ms + 1, mark_px, buy_usd / mark_px, side="BUY")
-                if sell_usd > 0.0:
-                    diag = shield.on_trade(sym, ts_ms + 2, mark_px, sell_usd / mark_px, side="SELL")
+            if buy_usd <= 0.0 and sell_usd <= 0.0 and float(feat.volume_24h_usd or 0.0) > 0.0 and mark_px > 0.0:
+                bucket_cap = max(5_000.0, float(getattr(shield, "vpin_bucket_notional_usd", 50_000.0)) * 0.95)
+                est_15s_usd = min(bucket_cap, max(2_500.0, float(feat.volume_24h_usd) / 5760.0))
+                cvd_r = max(0.15, min(6.0, float(feat.taker_cvd_ratio or 1.0)))
+                buy_share = cvd_r / (1.0 + cvd_r)
+                buy_usd = est_15s_usd * buy_share
+                sell_usd = est_15s_usd * (1.0 - buy_share)
+            signed_trade_usd = buy_usd - sell_usd
+            if buy_usd > 0.0:
+                diag = shield.on_trade(sym, ts_ms + 1, mark_px, buy_usd / mark_px, side="BUY")
+            if sell_usd > 0.0:
+                diag = shield.on_trade(sym, ts_ms + 2, mark_px, sell_usd / mark_px, side="SELL")
 
-            plan = _PULSE_ORCHESTRATOR.allocate(
+            plan = pulse_orch.allocate(
                 diag,
                 ker_15m=feat.ker_15m,
                 annualized_funding_pct=feat.annualized_funding_pct,
-                current_dd_pct=float(fsm.state.get("max_drawdown_pct") or 0.0),
+                current_dd_pct=cur_dd_pct,
             )
             if diag.shield_active:
                 shield_active_symbols.append(sym)
@@ -718,7 +743,11 @@ def run_alpha_x_cycle(
     candidates.sort(key=lambda x: (-x[0].conviction, -x[0].expected_rr))
     opened: list[dict[str, Any]] = []
     if not kill_active:
-        max_risk = 4.5 if prof == "micro_challenge" else rt_cfg.futures_max_risk_per_trade_pct
+        max_risk = (
+            4.5
+            if prof == "micro_challenge"
+            else min(2.5, max(0.5, float(rt_cfg.futures_max_risk_per_trade_pct or 1.5)))
+        )
         for sig, min_not in candidates:
             if kill_active:
                 break
@@ -860,7 +889,7 @@ def run_alpha_x_cycle(
             "funding_carry_budget_pct": 0.0,
             "cash_reserve_pct": 100.0,
             "execution_tactic": "DEFENSIVE_FLAT",
-            "maker_offset_bps": _PULSE_ORCHESTRATOR.manifest.default_maker_offset_bps,
+            "maker_offset_bps": pulse_orch.manifest.default_maker_offset_bps,
             "rationale": "",
         }
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +29,7 @@ from quant_system.security import (
 
 SECURITY_GET_PATHS: frozenset[str] = frozenset({
     "/api/security/status",
+    "/api/docs/manuals",
 })
 
 SECURITY_POST_PATHS: frozenset[str] = frozenset({
@@ -40,6 +42,9 @@ SECURITY_POST_PATHS: frozenset[str] = frozenset({
     "/api/kill",
     "/api/resume",
     "/api/execution-mode",
+    "/api/prediction/live-mode",
+    "/api/schwab/oauth/start",
+    "/api/schwab/oauth/complete",
 })
 
 
@@ -135,9 +140,10 @@ def _downgrade_to_paper_atomic(runtime_config_path: Path | None) -> tuple[bool, 
     reverted = [False]
 
     def _mut(cfg) -> None:
-        if cfg.execution_mode != "paper" or cfg.live_auto_trade_enabled:
+        if cfg.execution_mode != "paper" or cfg.live_auto_trade_enabled or getattr(cfg, "prediction_live_enabled", False):
             cfg.execution_mode = "paper"
             cfg.live_auto_trade_enabled = False
+            cfg.prediction_live_enabled = False
             reverted[0] = True
 
     updated = update_runtime_config_atomic(_mut, runtime_config_path)
@@ -200,7 +206,99 @@ def _is_brute_force_locked_error(err: BaseException) -> bool:
     return code in {"VAULT_BRUTE_FORCE_LOCKED", "VAULT_LOCKED"} or "VAULT_BRUTE_FORCE_LOCKED" in str(err)
 
 
+def _load_project_manuals() -> dict[str, Any]:
+    """读取项目根目录中英文使用手册、新手教程、实盘交易手册及双语 CLI 速查表。"""
+    repo_root = Path(__file__).resolve().parents[2]
+    user_path = repo_root / "docs" / "USER_MANUAL.md"
+    live_path = repo_root / "docs" / "LIVE_TRADING_MANUAL.md"
+    live_en_path = repo_root / "docs" / "LIVE_TRADING_MANUAL_EN.md"
+    tut_path = repo_root / "docs" / "BEGINNER_TUTORIAL.md"
+    tut_en_path = repo_root / "docs" / "BEGINNER_TUTORIAL_EN.md"
+    user_md = user_path.read_text(encoding="utf-8") if user_path.is_file() else ""
+    live_md = live_path.read_text(encoding="utf-8") if live_path.is_file() else ""
+    live_md_en = live_en_path.read_text(encoding="utf-8") if live_en_path.is_file() else live_md
+    tut_md = tut_path.read_text(encoding="utf-8") if tut_path.is_file() else ""
+    tut_md_en = tut_en_path.read_text(encoding="utf-8") if tut_en_path.is_file() else tut_md
+    root_str = str(repo_root)
+    cli_exe = repo_root / ".venv" / "Scripts" / "prismquant.exe"
+    cli_installed = cli_exe.is_file()
+
+    def _w(subcmd: str) -> str:
+        return f'Set-Location "{root_str}"; .\\.venv\\Scripts\\python.exe -m prismquant {subcmd}'
+
+    cli_commands = [
+        {
+            "group": "核心启动 (Launch)",
+            "group_en": "Core Launch",
+            "items": [
+                {"label": "一键启动看板 + 模拟盘", "label_en": "Launch Dashboard + Paper Engine", "cmd": "prismquant up", "win_cmd": _w("up"), "desc": "同时拉起 8770 看板、自动打开浏览器并运行模拟盘", "desc_en": "Starts the 8770 dashboard, opens browser, and runs the paper engine together"},
+                {"label": "一键启动看板 + 加密合约模拟盘", "label_en": "Launch Dashboard + Crypto Perps Paper", "cmd": "prismquant up --crypto", "win_cmd": _w("up --crypto"), "desc": "同时拉起 8770 看板与 Alpha-X 7×24 永续合约模拟盘", "desc_en": "Starts the 8770 dashboard alongside the 7x24 Alpha-X perpetuals paper engine"},
+                {"label": "仅启动本机网页看板", "label_en": "Launch Web Dashboard Only", "cmd": "prismquant dashboard --open", "win_cmd": _w("dashboard --open"), "desc": "监听 127.0.0.1:8770（含预测市场 1s 自治巡检）", "desc_en": "Listens on 127.0.0.1:8770 (includes 1s Prediction Market autopilot)"},
+                {"label": "仅启动模拟盘引擎", "label_en": "Run Paper Engine Only", "cmd": "prismquant paper", "win_cmd": _w("paper"), "desc": "按当前所选渠道/策略运行模拟盘", "desc_en": "Runs the paper trading engine for the active venue and strategy"},
+                {"label": "启动 7×24 加密合约模拟盘", "label_en": "Run 7x24 Crypto Perps Paper", "cmd": "prismquant crypto-paper --interval 30", "win_cmd": _w("crypto-paper --interval 30"), "desc": "Alpha-X 逐仓多空模拟引擎", "desc_en": "Alpha-X isolated-margin long/short perpetuals simulation engine"},
+                {"label": "打开交互式 CLI 操作台", "label_en": "Open Interactive CLI Console", "cmd": "prismquant console", "win_cmd": _w("console"), "desc": "REPL + Live TUI 开发者终端（内置 commands / schwab auth / live-manual）", "desc_en": "REPL + Live TUI developer console (built-in commands / schwab auth / live-manual)"},
+            ],
+        },
+        {
+            "group": "嘉信授权与只读诊断 (Auth & Diagnostics)",
+            "group_en": "Auth & Read-Only Diagnostics",
+            "items": [
+                {"label": "重新授权嘉信 OAuth2", "label_en": "Re-Authorize Schwab OAuth2", "cmd": "prismquant connect", "win_cmd": _w("connect"), "desc": "每 7 天浏览器重新授权嘉信令牌（亦可直接在网页看板操作）", "desc_en": "Renews Schwab 7-day OAuth2 token in browser (also available in Dashboard Settings)"},
+                {"label": "只读检测嘉信令牌连通性", "label_en": "Verify Schwab Connectivity (Smoke)", "cmd": "prismquant smoke", "win_cmd": _w("smoke"), "desc": "只读查询一次 SPY 报价检验 OAuth 是否有效", "desc_en": "Read-only SPY quote probe to confirm Schwab OAuth token validity"},
+                {"label": "全项只读系统体检 ($0)", "label_en": "Full Read-Only Health Check ($0)", "cmd": "prismquant health", "win_cmd": _w("health"), "desc": "检查券商、AI 网关、新闻源与交易时段", "desc_en": "Checks broker connectivity, AI gateway, news feeds, and market session"},
+                {"label": "实盘持仓风控雷达 (只读)", "label_en": "Live Portfolio Risk Radar (Read-Only)", "cmd": "prismquant risk-radar", "win_cmd": _w("risk-radar"), "desc": "100% 只读扫描真实持仓风险、期权曲面与 8-K 公告", "desc_en": "100% read-only scan of live holdings concentration, option IV surface, and SEC 8-K filings"},
+                {"label": "采集 OPRA 期权链快照", "label_en": "Collect OPRA Options Chain Snapshots", "cmd": "prismquant collect-options", "win_cmd": _w("collect-options"), "desc": "抓取实时期权链用于 GEX / RND 分析", "desc_en": "Captures live option chain snapshots for GEX and left-tail density analysis"},
+                {"label": "生成 H19 学术因子选股清单", "label_en": "Generate H19 Factor Watchlist", "cmd": "prismquant h19-watchlist --top 20", "win_cmd": _w("h19-watchlist --top 20"), "desc": "只读月度四柱因子观察清单", "desc_en": "Read-only monthly 4-pillar fundamental + momentum forward watchlist"},
+                {"label": "模型复盘与进化报告", "label_en": "Attribution & Evolution Report", "cmd": "prismquant evolve-report", "win_cmd": _w("evolve-report"), "desc": "模拟盘实测归因与进化诊断报告", "desc_en": "Paper trading closed-trade attribution and diagnostic evolution report"},
+            ],
+        },
+        {
+            "group": "安全急停、重置与实盘 (Safety & Live)",
+            "group_en": "Safety, Reset & Live Execution",
+            "items": [
+                {"label": "重置美股模拟盘为 $10,000", "label_en": "Reset US Paper Ledger to $10,000", "cmd": "prismquant reset-paper", "win_cmd": _w("reset-paper"), "desc": "先自动备份旧账本再重置为 $10,000（需先停模拟盘）", "desc_en": "Archives existing ledger before resetting to $10,000 (stop paper engine first)"},
+                {"label": "紧急停止并封存金库 (KILL)", "label_en": "Emergency Stop & Seal Vault (KILL)", "cmd": "prismquant kill", "win_cmd": _w("kill"), "desc": "毫秒级冻结开仓、切回模拟盘并清零内存解密密钥", "desc_en": "Halts entries in milliseconds, reverts to Paper Mode, and zeroes keys in RAM"},
+                {"label": "MFA 强认证解除急停", "label_en": "Resume from KILL with MFA", "cmd": "prismquant resume", "win_cmd": _w("resume"), "desc": "输入 6 位动态码 + 恢复因子解除 KILL_SWITCH", "desc_en": "Clears KILL_SWITCH after 6-digit Authenticator code + recovery verification"},
+                {"label": "启动受控实盘主循环", "label_en": "Start Guarded Live Loop", "cmd": "prismquant live", "win_cmd": _w("live"), "desc": "须先完整阅读《实盘交易手册》并通过金库 + 2FA 校验", "desc_en": "Requires Live Trading Manual acknowledgment plus PrismVault & 2FA verification"},
+            ],
+        },
+    ]
+    return {
+        "user_manual_path": "docs/USER_MANUAL.md",
+        "tutorial_path": "docs/BEGINNER_TUTORIAL.md",
+        "tutorial_path_en": "docs/BEGINNER_TUTORIAL_EN.md",
+        "live_manual_path": "docs/LIVE_TRADING_MANUAL.md",
+        "live_manual_path_en": "docs/LIVE_TRADING_MANUAL_EN.md",
+        "user_manual_md": user_md,
+        "tutorial_md": tut_md,
+        "tutorial_md_en": tut_md_en,
+        "live_manual_md": live_md,
+        "live_manual_md_en": live_md_en,
+        "cli_commands": cli_commands,
+        "repo_root": root_str,
+        "cli_installed": cli_installed,
+    }
+
+
 def handle_security_get(handler: Any, srv: Any, path: str, _qs: dict[str, list[str]]) -> bool:
+    if path == "/api/docs/manuals":
+        try:
+            docs_payload = _load_project_manuals()
+            rt_cfg = load_runtime_config(srv.runtime_config_path)
+            handler._send_json(
+                {
+                    "ok": True,
+                    **docs_payload,
+                    "live_manual_acknowledged_at": rt_cfg.live_manual_acknowledged_at,
+                },
+                200,
+            )
+        except Exception as err:  # noqa: BLE001
+            handler._send_json(
+                {"ok": False, "error": sanitize_text(f"读取手册文档失败：{type(err).__name__}: {err}")},
+                500,
+            )
+        return True
     if path != "/api/security/status":
         return False
     try:
@@ -753,6 +851,17 @@ def handle_security_post(handler: Any, srv: Any, path: str, body: dict[str, Any]
             if not bool(body.get("acknowledge_risk")):
                 handler._send_json({"ok": False, "error": "请先勾选实盘资金风险确认声明。"}, 400)
                 return True
+            raw_manual_read = body.get("live_manual_read")
+            if raw_manual_read is False or ((not allow_mock_payload) and (not bool(raw_manual_read))):
+                handler._send_json(
+                    {
+                        "ok": False,
+                        "code": "LIVE_MANUAL_REQUIRED",
+                        "error": "开启实盘前必须先点击打开并完整阅读《实盘交易手册》（docs/LIVE_TRADING_MANUAL.md）并确认已读。",
+                    },
+                    400,
+                )
+                return True
             phrase = str(body.get("confirm_phrase") or "").strip()
             if phrase not in {"确认实盘", "確認實盤"} and phrase.upper() != "CONFIRM LIVE":
                 handler._send_json(
@@ -761,30 +870,7 @@ def handle_security_post(handler: Any, srv: Any, path: str, body: dict[str, Any]
                 )
                 return True
 
-            # 2. 强制校验金库已注册
-            if not srv.security_vault.is_enrolled():
-                try:
-                    srv.security_audit.record(
-                        "LIVE_UNLOCK_DENIED",
-                        "WARNING",
-                        {"reason": "VAULT_NOT_ENROLLED", "venue": cur_cfg.venue},
-                    )
-                except Exception:  # noqa: BLE001
-                    pass
-                handler._send_json(
-                    {
-                        "ok": False,
-                        "code": "VAULT_NOT_ENROLLED",
-                        "error": (
-                            "安全门禁拦截：开启实盘前必须先完成「安全金库与 MFA」初始化"
-                            "（设置交易密码、安全问题、本地 .pqkey 安全密钥及 Google/Microsoft Authenticator 动态验证）。"
-                        ),
-                    },
-                    403,
-                )
-                return True
-
-            # 提前校验 live_capital_cap_usd 参数，防止无效数值在解封金库后提前烧毁 TOTP
+            # 2. 提前校验 live_capital_cap_usd 参数，防止无效数值在解封金库后提前烧毁 TOTP
             parsed_live_cap: float | None = None
             if body.get("live_capital_cap_usd") is not None:
                 try:
@@ -796,67 +882,70 @@ def handle_security_post(handler: Any, srv: Any, path: str, body: dict[str, Any]
                     handler._send_json({"ok": False, "error": "实盘资金硬上限必须为有限正数"}, 400)
                     return True
 
-            # 3. 强制校验 MFA + 解封态（未解封先 unseal，已解封仍需 Step-Up TOTP 动态码校验）
-            totp_code, auth_method, master_password, security_answers, recovery_key = _resolve_unseal_factors(body)
-            if not totp_code:
-                try:
-                    srv.security_audit.record(
-                        "LIVE_UNLOCK_DENIED",
-                        "WARNING",
-                        {"reason": "MFA_CODE_REQUIRED", "venue": cur_cfg.venue},
-                    )
-                except Exception:  # noqa: BLE001
-                    pass
-                handler._send_json(
-                    {
-                        "ok": False,
-                        "code": "MFA_CODE_REQUIRED",
-                        "error": "开启实盘必须提供 Google / Microsoft Authenticator 6 位动态验证码。",
-                    },
-                    403,
-                )
-                return True
-
-            vault_st = srv.security_vault.status()
-            try:
-                if vault_st.get("sealed"):
-                    srv.security_vault.unseal(
-                        totp_code=totp_code,
-                        auth_method=auth_method,
-                        master_password=master_password,
-                        security_answers=security_answers,
-                        recovery_key=recovery_key,
-                    )
-                else:
-                    srv.security_vault.verify_step_up_mfa(totp_code)
-            except (VaultError, ValueError) as err:
-                if isinstance(err, VaultError) and _is_brute_force_locked_error(err):
-                    _handle_brute_force_lockout(
-                        handler,
-                        srv,
-                        err,
-                        source="/api/execution-mode",
-                        auth_method=auth_method,
+            # 3. 双档自选安全护盾：
+            #    - 若用户已主动启用安全金库与 MFA -> 严格校验解封态与 Step-Up TOTP 动态码；
+            #    - 若用户未启用安全金库 -> 直接走本机 OS 硬件加密（DPAPI）基础模式，继续校验凭据与提币权限审计。
+            if srv.security_vault.is_enrolled():
+                totp_code, auth_method, master_password, security_answers, recovery_key = _resolve_unseal_factors(body)
+                if not totp_code:
+                    try:
+                        srv.security_audit.record(
+                            "LIVE_UNLOCK_DENIED",
+                            "WARNING",
+                            {"reason": "MFA_CODE_REQUIRED", "venue": cur_cfg.venue},
+                        )
+                    except Exception:  # noqa: BLE001
+                        pass
+                    handler._send_json(
+                        {
+                            "ok": False,
+                            "code": "MFA_CODE_REQUIRED",
+                            "error": "开启实盘必须提供 Google / Microsoft Authenticator 6 位动态验证码。",
+                        },
+                        403,
                     )
                     return True
+
+                vault_st = srv.security_vault.status()
                 try:
-                    srv.security_audit.record(
-                        "LIVE_UNLOCK_DENIED",
-                        "WARNING",
-                        {"reason": "MFA_AUTH_FAILED", "venue": cur_cfg.venue, "detail": str(err)},
+                    if vault_st.get("sealed"):
+                        srv.security_vault.unseal(
+                            totp_code=totp_code,
+                            auth_method=auth_method,
+                            master_password=master_password,
+                            security_answers=security_answers,
+                            recovery_key=recovery_key,
+                        )
+                    else:
+                        srv.security_vault.verify_step_up_mfa(totp_code)
+                except (VaultError, ValueError) as err:
+                    if isinstance(err, VaultError) and _is_brute_force_locked_error(err):
+                        _handle_brute_force_lockout(
+                            handler,
+                            srv,
+                            err,
+                            source="/api/execution-mode",
+                            auth_method=auth_method,
+                        )
+                        return True
+                    try:
+                        srv.security_audit.record(
+                            "LIVE_UNLOCK_DENIED",
+                            "WARNING",
+                            {"reason": "MFA_AUTH_FAILED", "venue": cur_cfg.venue, "detail": str(err)},
+                        )
+                    except Exception:  # noqa: BLE001
+                        pass
+                    handler._send_json(
+                        {
+                            "ok": False,
+                            "code": "MFA_AUTH_FAILED",
+                            "error": sanitize_text(str(err)),
+                            "vault": srv.security_vault.status(),
+                        },
+                        403,
                     )
-                except Exception:  # noqa: BLE001
-                    pass
-                handler._send_json(
-                    {
-                        "ok": False,
-                        "code": "MFA_AUTH_FAILED",
-                        "error": sanitize_text(str(err)),
-                        "vault": srv.security_vault.status(),
-                    },
-                    403,
-                )
-                return True
+                    return True
 
             # 4. 校验解封后当前渠道实盘凭据确实就绪 + 提币权限审计
             creds_ready, venue_creds = _extract_unsealed_venue_creds(
@@ -922,13 +1011,15 @@ def handle_security_post(handler: Any, srv: Any, path: str, body: dict[str, Any]
             def _arm_live_mut(cfg) -> None:
                 if parsed_live_cap is not None:
                     if cfg.active_domain == "crypto":
-                        cfg.futures_live_capital_cap_usd = round(min(50_000.0, max(20.0, parsed_live_cap)), 2)
+                        cfg.futures_live_capital_cap_usd = round(max(1.0, parsed_live_cap), 2)
                     else:
-                        cfg.live_tradfi_capital_cap_usd = round(min(100_000.0, max(50.0, parsed_live_cap)), 2)
+                        cfg.live_tradfi_capital_cap_usd = round(max(1.0, parsed_live_cap), 2)
                 if has_unlock_all:
                     cfg.live_unlock_all_strategies = unlock_all_val
                 cfg.execution_mode = "live"
                 cfg.live_auto_trade_enabled = True
+                if bool(body.get("live_manual_read")):
+                    cfg.live_manual_acknowledged_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
 
             saved_cfg = update_runtime_config_atomic(_arm_live_mut, srv.runtime_config_path)
             eff_cap = (
@@ -969,6 +1060,225 @@ def handle_security_post(handler: Any, srv: Any, path: str, body: dict[str, Any]
             handler._send_json(
                 {"ok": False, "error": sanitize_text(f"切换执行模式失败：{type(err).__name__}: {err}")},
                 500,
+            )
+        return True
+
+    if path == "/api/prediction/live-mode":
+        try:
+            from quant_system.prediction.auto_runner import get_prediction_auto_runner
+            from quant_system.prediction.clob_live_executor import evaluate_prediction_live_gate
+            from quant_system.prediction.prediction_ledger import load_prediction_paper_ledger
+
+            req_mode = str(body.get("mode") or "paper").strip().lower()
+            if req_mode == "paper":
+                def _pred_paper_mut(cfg) -> None:
+                    cfg.prediction_live_enabled = False
+
+                update_runtime_config_atomic(_pred_paper_mut, srv.runtime_config_path)
+                try:
+                    srv.security_audit.record("PREDICTION_LIVE_DISARMED", "INFO", {"source": "/api/prediction/live-mode"})
+                except Exception:  # noqa: BLE001
+                    pass
+                handler._send_json(
+                    {
+                        "ok": True,
+                        "prediction_live_enabled": False,
+                        "message": "预测市场已安全切回模拟盘模式（Polymarket Paper 虚拟资金）。",
+                    },
+                    200,
+                )
+                return True
+
+            if req_mode != "live":
+                handler._send_json({"ok": False, "error": "仅支持切换至 paper 或 live 模式"}, 400)
+                return True
+
+            if is_kill_switch_active(srv.kill_switch_path):
+                handler._send_json(
+                    {"ok": False, "error": "紧急停止开关 (KILL) 处于激活状态，请先解除急停再开启预测实盘。"},
+                    400,
+                )
+                return True
+            if not bool(body.get("live_manual_read")):
+                handler._send_json(
+                    {
+                        "ok": False,
+                        "code": "LIVE_MANUAL_REQUIRED",
+                        "error": "开启预测市场实盘前必须先完整阅读《实盘交易手册》（docs/LIVE_TRADING_MANUAL.md）并确认已读。",
+                    },
+                    400,
+                )
+                return True
+            if not bool(body.get("acknowledge_risk")):
+                handler._send_json({"ok": False, "error": "请先勾选实盘资金风险确认声明。"}, 400)
+                return True
+            phrase = str(body.get("confirm_phrase") or "").strip()
+            if phrase not in {"确认实盘", "確認實盤"} and phrase.upper() != "CONFIRM LIVE":
+                handler._send_json(
+                    {"ok": False, "error": "确认短语不匹配：请输入「确认实盘」或「CONFIRM LIVE」。"},
+                    400,
+                )
+                return True
+
+            rt_cfg = load_runtime_config(srv.runtime_config_path)
+            raw_req_prov = str(body.get("prediction_live_provider") or "").strip().lower()
+            effective_prov = (
+                raw_req_prov
+                if raw_req_prov in {"polymarket", "binance_prediction"}
+                else str(getattr(rt_cfg, "prediction_live_provider", "polymarket") or "polymarket").strip().lower()
+            )
+            if effective_prov not in {"polymarket", "binance_prediction"}:
+                effective_prov = "polymarket"
+            parsed_pred_cap: float | None = None
+            if body.get("prediction_max_stake_usd") is not None or body.get("live_capital_cap_usd") is not None:
+                raw_pcap = body.get("prediction_max_stake_usd") if body.get("prediction_max_stake_usd") is not None else body.get("live_capital_cap_usd")
+                try:
+                    parsed_pred_cap = float(raw_pcap)
+                except (TypeError, ValueError):
+                    handler._send_json({"ok": False, "error": "预测单笔实盘上限必须为有效数字"}, 400)
+                    return True
+                if not math.isfinite(parsed_pred_cap) or parsed_pred_cap < 1.0:
+                    handler._send_json({"ok": False, "error": "预测单笔实盘上限必须 >= $1"}, 400)
+                    return True
+
+            p_ledger = load_prediction_paper_ledger(initial_capital=rt_cfg.prediction_paper_capital_usd)
+            auto_st = get_prediction_auto_runner(
+                runtime_config_path=srv.runtime_config_path,
+                secrets_path=srv.secrets_path,
+            ).get_status(rt_cfg)
+            live_gate = evaluate_prediction_live_gate(
+                ledger_state=p_ledger,
+                auto_status=auto_st,
+                cfg=rt_cfg,
+                secrets_path=srv.secrets_path,
+                provider=effective_prov,
+            )
+
+            # 若用户主动启用了安全金库 MFA，强制执行解封与 Step-Up TOTP 校验；否则允许本机基础加密模式直接解锁
+            if srv.security_vault.is_enrolled():
+                totp_code, auth_method, master_password, security_answers, recovery_key = _resolve_unseal_factors(body)
+                if not totp_code:
+                    handler._send_json(
+                        {
+                            "ok": False,
+                            "code": "MFA_CODE_REQUIRED",
+                            "error": "开启预测市场实盘必须提供 Authenticator 6 位动态验证码。",
+                        },
+                        403,
+                    )
+                    return True
+                vault_st = srv.security_vault.status()
+                try:
+                    if vault_st.get("sealed"):
+                        srv.security_vault.unseal(
+                            totp_code=totp_code,
+                            auth_method=auth_method,
+                            master_password=master_password,
+                            security_answers=security_answers,
+                            recovery_key=recovery_key,
+                        )
+                    else:
+                        srv.security_vault.verify_step_up_mfa(totp_code)
+                except (VaultError, ValueError) as err:
+                    if isinstance(err, VaultError) and _is_brute_force_locked_error(err):
+                        _handle_brute_force_lockout(
+                            handler,
+                            srv,
+                            err,
+                            source="/api/prediction/live-mode",
+                            auth_method=auth_method,
+                        )
+                        return True
+                    handler._send_json(
+                        {"ok": False, "code": "MFA_AUTH_FAILED", "error": sanitize_text(str(err))},
+                        403,
+                    )
+                    return True
+
+            def _pred_live_mut(cfg) -> None:
+                if parsed_pred_cap is not None:
+                    cfg.prediction_max_stake_usd = round(max(1.0, parsed_pred_cap), 2)
+                cfg.prediction_live_provider = effective_prov
+                cfg.prediction_live_enabled = True
+                cfg.live_manual_acknowledged_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+            saved_pcfg = update_runtime_config_atomic(_pred_live_mut, srv.runtime_config_path)
+            prov_label = (
+                "币安 Web3 预测交易 (SAPI)"
+                if saved_pcfg.prediction_live_provider == "binance_prediction"
+                else "Polymarket CLOB"
+            )
+            try:
+                srv.security_audit.record(
+                    "PREDICTION_LIVE_ARMED",
+                    "INFO",
+                    {
+                        "source": "/api/prediction/live-mode",
+                        "prediction_live_provider": saved_pcfg.prediction_live_provider,
+                        "prediction_max_stake_usd": saved_pcfg.prediction_max_stake_usd,
+                        "advisory_passed": bool(live_gate.get("live_unlocked")),
+                    },
+                )
+            except Exception:  # noqa: BLE001
+                pass
+            handler._send_json(
+                {
+                    "ok": True,
+                    "prediction_live_enabled": True,
+                    "prediction_live_provider": saved_pcfg.prediction_live_provider,
+                    "prediction_max_stake_usd": saved_pcfg.prediction_max_stake_usd,
+                    "live_gate": live_gate,
+                    "message": f"{prov_label} 预测市场实盘开关已启用（单笔上限 ${saved_pcfg.prediction_max_stake_usd:,.0f} · 随时可切回模拟盘或按 KILL 急停）。",
+                },
+                200,
+            )
+        except Exception as err:  # noqa: BLE001
+            handler._send_json(
+                {"ok": False, "error": sanitize_text(f"切换预测市场实盘状态失败：{type(err).__name__}: {err}")},
+                500,
+            )
+        return True
+
+    if path == "/api/schwab/oauth/start":
+        try:
+            from quant_system.broker import schwab_oauth
+
+            cid = str(body.get("client_id") or "").strip() or None
+            csec = str(body.get("client_secret") or "").strip() or None
+            out = schwab_oauth.begin_web_oauth_session(client_id=cid, client_secret=csec)
+            handler._send_json(out, 200)
+        except Exception as err:  # noqa: BLE001
+            handler._send_json(
+                {"ok": False, "error": sanitize_text(f"启动嘉信 OAuth 授权失败：{err}")},
+                400,
+            )
+        return True
+
+    if path == "/api/schwab/oauth/complete":
+        try:
+            from quant_system.broker import schwab_oauth
+
+            sid = str(body.get("session_id") or "").strip()
+            cb_url = str(body.get("callback_url") or "").strip()
+            verify = bool(body.get("verify_connectivity", True))
+            out = schwab_oauth.complete_web_oauth_session(
+                session_id=sid,
+                callback_url=cb_url,
+                verify_connectivity=verify,
+            )
+            try:
+                srv.security_audit.record(
+                    "SCHWAB_OAUTH_REAUTHORIZED",
+                    "INFO",
+                    {"source": "/api/schwab/oauth/complete", "verified": bool(out.get("verified"))},
+                )
+            except Exception:  # noqa: BLE001
+                pass
+            handler._send_json(out, 200)
+        except Exception as err:  # noqa: BLE001
+            handler._send_json(
+                {"ok": False, "error": sanitize_text(str(err))},
+                400,
             )
         return True
 

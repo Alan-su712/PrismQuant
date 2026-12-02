@@ -699,6 +699,86 @@ class PolymarketClient:
             "spread": float(bk["spread"]),
         }
 
+    def fetch_market_resolution(self, market_id: str, *, timeout: float | None = None) -> dict[str, Any] | None:
+        """查询 Polymarket 官方 Gamma API 真实最终结算裁决（唯一真值源，消除交易所单点假结算）。"""
+        mid = str(market_id or "").strip()
+        if not mid:
+            return None
+        try:
+            raw = self._transport(
+                "GET",
+                f"{self.gamma_url}/markets/{urllib.parse.quote(mid, safe='')}",
+                {},
+                None,
+                float(timeout or min(self.timeout, 6.0)),
+            )
+            data = decode_transport_result(raw, f"Polymarket Gamma Market {mid}")
+            if not isinstance(data, dict):
+                return None
+            prices = [to_float(x, -1.0) for x in _parse_json_list(data.get("outcomePrices"))]
+            closed = bool(data.get("closed"))
+            resolved = False
+            outcome_yes_won: bool | None = None
+            if closed and len(prices) >= 2:
+                if prices[0] >= 0.99 and prices[1] <= 0.01:
+                    resolved = True
+                    outcome_yes_won = True
+                elif prices[0] <= 0.01 and prices[1] >= 0.99:
+                    resolved = True
+                    outcome_yes_won = False
+            return {
+                "market_id": mid,
+                "closed": closed,
+                "resolved": resolved,
+                "outcome_yes_won": outcome_yes_won,
+                "outcome_prices": prices,
+                "resolution_source": str(data.get("resolutionSource") or ""),
+                "question": str(data.get("question") or ""),
+            }
+        except Exception:  # noqa: BLE001
+            return None
+
+    def fetch_event_by_id(self, event_id: str, *, timeout: float | None = None) -> dict[str, Any] | None:
+        """拉取单个 Polymarket Gamma Event 的完整活跃子盘列表（供完备集套利做 100% 全腿校验）。"""
+        eid = str(event_id or "").strip()
+        if not eid:
+            return None
+        try:
+            raw = self._transport(
+                "GET",
+                f"{self.gamma_url}/events/{urllib.parse.quote(eid, safe='')}",
+                {},
+                None,
+                float(timeout or min(self.timeout, 6.0)),
+            )
+            data = decode_transport_result(raw, f"Polymarket Gamma Event {eid}")
+            if isinstance(data, dict) and isinstance(data.get("markets"), list):
+                return data
+            return None
+        except Exception:  # noqa: BLE001
+            return None
+
+    def fetch_clob_fee_rate_bps(self, token_id: str, *, timeout: float | None = None) -> int | None:
+        """查询 Polymarket CLOB 单合约官方 Taker base_fee 参数（bps）。"""
+        tid = str(token_id or "").strip()
+        if not tid:
+            return None
+        try:
+            qs = urllib.parse.urlencode({"token_id": tid})
+            raw = self._transport(
+                "GET",
+                f"{self.clob_url}/fee-rate?{qs}",
+                {},
+                None,
+                float(timeout or min(self.timeout, 4.0)),
+            )
+            data = decode_transport_result(raw, f"Polymarket CLOB FeeRate {tid}")
+            if isinstance(data, dict) and data.get("base_fee") is not None:
+                return int(float(data["base_fee"]))
+            return None
+        except Exception:  # noqa: BLE001
+            return None
+
     def place_clob_limit_order(
         self,
         *,

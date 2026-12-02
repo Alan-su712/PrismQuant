@@ -185,41 +185,125 @@ def test_zero_legacy_lk_lv_ls_classes() -> None:
     assert legacy_hits == [], f"遗留未定义类名: {legacy_hits}"
 
 
-def test_root_bat_launchers_utf8_and_prismquant_entrypoint() -> None:
-    """根目录所有 .bat 文件必须为无 BOM UTF-8、使用 -m prismquant 且不含旧路径或旧模块入口。"""
+def test_zero_root_bat_launchers_and_manuals_present() -> None:
+    """根目录不得残留 .bat 批处理脚本，全面由标准 CLI 与 docs/ 双手册承接。"""
     bat_files = sorted(REPO_ROOT.glob("*.bat"))
-    assert len(bat_files) >= 9, f"根目录 .bat 文件数量异常: {[p.name for p in bat_files]}"
+    assert bat_files == [], f"根目录不应残留 .bat 文件: {[p.name for p in bat_files]}"
 
-    for bat in bat_files:
-        raw = bat.read_bytes()
-        assert not raw.startswith(b"\xef\xbb\xbf"), f"{bat.name} 不应包含 UTF-8 BOM"
-        content = raw.decode("utf-8")
-        assert "chcp 65001" in content, f"{bat.name} 缺少 chcp 65001"
-        assert "-m prismquant" in content, f"{bat.name} 必须使用 -m prismquant 入口"
-        assert "-m quant_system" not in content, f"{bat.name} 不得遗留旧入口 -m quant_system"
-        assert "AI Quant" not in content, f"{bat.name} 不得遗留旧品牌路径 AI Quant"
+    user_manual = (REPO_ROOT / "docs" / "USER_MANUAL.md").read_text(encoding="utf-8")
+    live_manual = (REPO_ROOT / "docs" / "LIVE_TRADING_MANUAL.md").read_text(encoding="utf-8")
+    for cmd in (
+        "prismquant up",
+        "prismquant dashboard --open",
+        "prismquant paper",
+        "prismquant crypto-paper",
+        "prismquant console",
+        "prismquant connect",
+        "prismquant risk-radar",
+        "prismquant collect-options",
+        "prismquant h19-watchlist",
+        "prismquant evolve-report",
+        "prismquant reset-paper",
+        "prismquant kill",
+        "prismquant resume",
+    ):
+        assert cmd in user_manual, f"docs/USER_MANUAL.md 缺少关键命令: {cmd}"
+    assert "KILL" in live_manual and "EIP-712" in live_manual and "ISOLATED" in live_manual
 
-    # 校验本次升级的 9 个核心脚本标题与紧急停止 MFA 说明
-    upgraded_bats = [
-        "紧急停止.bat",
-        "系统体检.bat",
-        "重置模拟盘(1万刀).bat",
-        "重新授权嘉信.bat",
-        "持仓风控雷达.bat",
-        "生成H19选股清单.bat",
-        "采集期权链.bat",
-        "打开看板.bat",
-        "一键启动模拟盘+看板.bat",
-    ]
-    for name in upgraded_bats:
-        text = (REPO_ROOT / name).read_text(encoding="utf-8")
-        assert "title PrismQuant · " in text, f"{name} 窗口标题应统一为 PrismQuant · <功能名>"
-        assert "V1.0" not in text, f"{name} 不应遗留 V1.0 版本号"
-        if name != "一键启动模拟盘+看板.bat":
-            assert "V0.9.0" not in text, f"{name} 不应混杂 V0.9.0 版本号"
 
-    kill_text = (REPO_ROOT / "紧急停止.bat").read_text(encoding="utf-8")
-    assert "pquant resume" in kill_text and "MFA" in kill_text, "紧急停止.bat 应包含清零与 pquant resume MFA 恢复说明"
+def test_manuals_api_schwab_oauth_prediction_live_and_manual_gate(tmp_path: Path, monkeypatch) -> None:
+    """验证双手册 API、实盘强制阅读门禁、预测实盘开关、嘉信网页 OAuth 及 CLI 新指令。"""
+    import json
+    import urllib.error
+    from quant_system.cli_console import QuantDeveloperConsole
+    from quant_system.runtime_config import UserRuntimeConfig, save_runtime_config
+
+    cfg_p = tmp_path / "user_config.json"
+    save_runtime_config(UserRuntimeConfig(venue="schwab"), cfg_p)
+    srv = create_server(
+        "127.0.0.1",
+        0,
+        status_path=tmp_path / "status.json",
+        paper_ledger_path=tmp_path / "paper_ledger.json",
+        live_ledger_path=tmp_path / "live_ledger.json",
+        runtime_config_path=cfg_p,
+        secrets_path=tmp_path / "secrets.bin",
+    )
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base = f"http://127.0.0.1:{srv.server_port}"
+
+        def _post(path: str, payload: dict) -> tuple[int, dict]:
+            req = urllib.request.Request(
+                f"{base}{path}",
+                data=json.dumps(payload).encode("utf-8"),
+                method="POST",
+                headers={"Content-Type": "application/json", "Origin": base, "X-AIQ-Token": srv.csrf_token},
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=5) as resp:
+                    return resp.status, json.loads(resp.read().decode("utf-8"))
+            except urllib.error.HTTPError as err:
+                return err.code, json.loads(err.read().decode("utf-8"))
+
+        # 1) GET /api/docs/manuals 返回完整命令与实盘手册
+        with urllib.request.urlopen(f"{base}/api/docs/manuals", timeout=5) as resp:
+            docs = json.loads(resp.read().decode("utf-8"))
+        assert docs["ok"] is True
+        assert len(docs["cli_commands"]) >= 3
+        assert "LIVE_TRADING_MANUAL" in docs["live_manual_path"]
+        assert len(docs["live_manual_md"]) > 300
+
+        # 2) /api/execution-mode 生产态未勾选必读实盘手册必须 400 LIVE_MANUAL_REQUIRED
+        c_m, d_m = _post(
+            "/api/execution-mode",
+            {"mode": "live", "acknowledge_risk": True, "confirm_phrase": "确认实盘", "live_manual_read": False},
+        )
+        assert c_m == 400 and d_m["code"] == "LIVE_MANUAL_REQUIRED"
+
+        # 3) /api/prediction/live-mode 未读手册 -> 400；已读手册后在未开安全金库的基础加密模式下可直接解锁实盘 -> 200；切回模拟盘 -> 200
+        c_p1, d_p1 = _post(
+            "/api/prediction/live-mode",
+            {"mode": "live", "acknowledge_risk": True, "confirm_phrase": "确认实盘", "live_manual_read": False},
+        )
+        assert c_p1 == 400 and d_p1["code"] == "LIVE_MANUAL_REQUIRED"
+        c_p2, d_p2 = _post(
+            "/api/prediction/live-mode",
+            {"mode": "live", "acknowledge_risk": True, "confirm_phrase": "确认实盘", "live_manual_read": True},
+        )
+        assert c_p2 == 200 and d_p2["prediction_live_enabled"] is True
+        c_p3, d_p3 = _post("/api/prediction/live-mode", {"mode": "paper"})
+        assert c_p3 == 200 and d_p3["prediction_live_enabled"] is False
+
+        # 4) /api/schwab/oauth/start & complete（monkeypatch 隔离真实网络）
+        from quant_system.broker import schwab_oauth
+
+        monkeypatch.setattr(
+            schwab_oauth,
+            "begin_web_oauth_session",
+            lambda **kw: {"ok": True, "session_id": "sid-test", "authorization_url": "https://api.schwabapi.com/v1/oauth/authorize?client_id=demo", "callback_url": "https://127.0.0.1", "expires_in_sec": 600},
+        )
+        monkeypatch.setattr(
+            schwab_oauth,
+            "complete_web_oauth_session",
+            lambda **kw: {"ok": True, "schwab_oauth_ready": True, "verified": True, "message": "SPY 连通正常"},
+        )
+        c_s1, d_s1 = _post("/api/schwab/oauth/start", {})
+        assert c_s1 == 200 and d_s1["session_id"] == "sid-test"
+        c_s2, d_s2 = _post("/api/schwab/oauth/complete", {"session_id": "sid-test", "callback_url": "https://127.0.0.1/?code=abc"})
+        assert c_s2 == 200 and d_s2["verified"] is True
+
+        # 5) CLI 操作台 commands / live-manual / schwab status
+        out: list[str] = []
+        cli = QuantDeveloperConsole(config_path=cfg_p, print_fn=out.append, use_rich=False, initial_lang="zh-CN")
+        assert cli.execute_line("commands --json") == 0
+        assert cli.execute_line("live-manual --json") == 0
+        assert cli.execute_line("schwab status --json") == 0
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        thread.join(timeout=3)
 
 
 def test_dashboard_modular_assets_served_over_http(tmp_path: Path) -> None:

@@ -15,7 +15,7 @@ class Settings:
     max_order_notional_usd: float = 100.0
     max_positions: int = 2
     max_position_pct: float = 0.60
-    max_orders_per_day: int = 8
+    max_orders_per_day: int = 0
     daily_loss_limit_usd: float = 5.0
     max_quote_age_s: int = 15
     max_spread_bps: float = 15.0
@@ -86,7 +86,7 @@ def settings_for_strategy(
         })
     if strategy_mode == "intraday_pulse":
         extra["loop_seconds"] = 2
-        extra["max_orders_per_day"] = 80
+        extra["max_orders_per_day"] = 0
         extra["max_spread_bps"] = 45.0
         extra["max_quote_age_s"] = 60
         extra["limit_offset_bps"] = 8.0
@@ -97,7 +97,7 @@ def settings_for_strategy(
             cap_base = float(extra.get("capital_usd", 10_000.0))
             extra["max_order_notional_usd"] = round(cap_base * 0.50, 2)
     if strategy_mode == "alpha_stock_swing":
-        extra["max_orders_per_day"] = 20
+        extra["max_orders_per_day"] = 0
         extra["max_spread_bps"] = 45.0
         extra["max_quote_age_s"] = 45
         if "daily_loss_limit_usd" in extra:

@@ -1,9 +1,9 @@
 """实盘持仓风控雷达（100% 只读监控，绝不下任何单，绝不保存账号/哈希/令牌）。
 
 功能：
-  1. 只读拉取嘉信脱敏账户汇总（净资产、自有现金、融资借款、PDT 往返计数）与逐笔持仓；
+  1. 只读拉取嘉信脱敏账户汇总（净资产、自有现金、融资借款、5日日内往返计数）与逐笔持仓；
   2. 为每只持仓与基准 SPY/QQQ 实时拉取嘉信免费期权链波动率曲面（30D/90D IV、期限倒挂比、25D 偏度）；
-  3. 自动生成红/黄/蓝中文风险警报（单票极端集中、融资借贷陷阱、PDT 限制、近月波动率倒挂风暴、极端 IV）；
+  3. 自动生成红/黄/蓝中文风险警报（单票极端集中、融资借贷陷阱、近月波动率倒挂风暴、极端 IV）；
   4. 计算去集中度释放自有现金的纯算术情景（仅供人工评估参考，绝不自动交易）；
   5. 可选扫描前 5 大持仓最新 SEC EDGAR 8-K 重大公告（默认 0 DeepSeek 费用，传 --deepseek 才启用 AI 摘要）；
   6. 脱敏原子写入 `.runtime/quant_system/risk_radar.json` 供本机看板离线轮询展示。
@@ -149,7 +149,7 @@ def sanitize_account_payload(payload: dict) -> tuple[dict, list[dict]]:
         "day_trading_buying_power_usd": round(dt_bp, 2),
         "round_trips": round_trips,
         "is_day_trader": is_dt,
-        "pdt_restricted": bool(liq < 25_000.0 and (round_trips >= 3 or (acct_type == "MARGIN" and dt_bp <= 0.0))),
+        "pdt_restricted": False,
         "n_positions": len(positions),
         "effective_holdings_n": round(n_eff, 2),
         "top1_weight_pct": round(top1, 2),
@@ -248,19 +248,7 @@ def evaluate_risk_alerts(account: dict, positions: list[dict], benchmarks: dict[
             ),
         })
 
-    # 3. PDT 限制警报
-    if account["pdt_restricted"]:
-        alerts.append({
-            "level": "red",
-            "code": "PDT_RESTRICTED",
-            "title": f"PDT 日内交易受限（权益 ${account['liquidation_value_usd']:,.0f} < $25,000，roundTrips={account['round_trips']}）",
-            "detail": (
-                f"当前日内购买力 ${account['day_trading_buying_power_usd']:,.2f}，严禁做当天买入当天卖出的日内当冲交易，"
-                "否则将触发 90 天账户限制。"
-            ),
-        })
-
-    # 4. 波动率期限倒挂风暴 & 极端 IV 警报
+    # 3. 波动率期限倒挂风暴 & 极端 IV 警报（已移除过时的 < $25,000 PDT 限制警报）
     back_syms: list[str] = []
     extreme_iv_syms: list[str] = []
     for p in positions:
@@ -523,7 +511,7 @@ def _build_crypto_spot_radar(
     alerts.append({
         "level": "info",
         "code": "SPOT_CASH_ONLY_LOCK",
-        "title": f"{venue_id.upper()} 纯现货只读风控已就绪（零杠杆 · 7×24 无 PDT 限制）",
+        "title": f"{venue_id.upper()} 纯现货只读风控已就绪（零杠杆 · 7×24 全天候）",
         "detail": (
             f"底层已硬锁纯现货无杠杆（严禁永续/期货/借币）；当前未成交挂单 {open_orders_cnt} 笔。"
             + (f" 含稳定币明细：{', '.join(stable_extras)}。" if stable_extras else "")
@@ -841,7 +829,7 @@ def format_risk_radar_summary(report: dict) -> str:
         (
             f"持仓数：{acc.get('n_positions', 0)} ｜ 有效分散度 N_eff：{acc.get('effective_holdings_n', 0):.2f} ｜ "
             f"Top1/Top3：{acc.get('top1_weight_pct', 0):.1f}% / {acc.get('top3_weight_pct', 0):.1f}% ｜ "
-            f"PDT 往返：{acc.get('round_trips', 0)}"
+            f"5日往返：{acc.get('round_trips', 0)}"
         ),
         "",
         "--- 风险警报 ---",
