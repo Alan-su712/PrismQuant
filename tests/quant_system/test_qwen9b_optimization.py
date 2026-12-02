@@ -160,3 +160,39 @@ def test_compact_local_model_triggers_two_sample_self_consistency(tmp_path: Path
     assert rep["bull_opinion"]["prob_yes"] == 0.5  # (0.40 + 0.60) / 2
     assert 0.10 in mock_9b.temps and 0.30 in mock_9b.temps
     assert "narrative_bull" in mock_9b.schemas and "narrative_bull_sc2" in mock_9b.schemas
+
+
+def test_should_hot_reload_paper_triggers_on_llm_model_change() -> None:
+    """验证模拟盘在网页切换 AI 模型（如 27b -> 9b 或 ollama -> deepseek）时触发无缝热重载，实盘严禁热重载。"""
+    from quant_system.engine.runner import should_hot_reload_paper
+
+    assert should_hot_reload_paper(
+        mode="paper",
+        fake_data=False,
+        once=False,
+        pinned_venue=None,
+        pinned_strategy=None,
+        custom_settings=None,
+        current_venue="schwab",
+        current_strategy="intraday_pulse",
+        latest_venue="schwab",
+        latest_strategy="intraday_pulse",
+        current_llm_sig=("ollama", "qwen3.8:27b", "", True, 15.0, 90),
+        latest_llm_sig=("ollama", "qwen3.5:9b", "", True, 15.0, 60),
+    ) is True
+
+    # 实盘严禁热重载
+    assert should_hot_reload_paper(
+        mode="live",
+        fake_data=False,
+        once=False,
+        pinned_venue=None,
+        pinned_strategy=None,
+        custom_settings=None,
+        current_venue="schwab",
+        current_strategy="intraday_pulse",
+        latest_venue="schwab",
+        latest_strategy="intraday_pulse",
+        current_llm_sig=("ollama", "qwen3.8:27b", "", True, 15.0, 90),
+        latest_llm_sig=("ollama", "qwen3.5:9b", "", True, 15.0, 60),
+    ) is False
