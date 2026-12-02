@@ -263,3 +263,53 @@ def test_superforecaster_dashboard_routes_and_csrf(tmp_path: Path) -> None:
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_autopilot_superforecaster_job_settles_dedupes_and_respects_llm_switch(tmp_path: Path) -> None:
+    """中央调度器第 25 项作业应为 4h 极低频、默认零显存、先结算再去重，绝不重复侦查同一事件。"""
+    from unittest.mock import patch
+
+    from quant_system.dashboard.autopilot_orchestrator import AutopilotOrchestrator
+
+    arena_p = tmp_path / "arena.json"
+    mem_p = tmp_path / "mem.jsonl"
+    orch = AutopilotOrchestrator(
+        runtime_config_path=tmp_path / "rt.json",
+        pred_scan_path=tmp_path / "scan.json",
+        pred_ledger_path=tmp_path / "ledger.json",
+        memory_path=mem_p,
+        hypothesis_registry_path=tmp_path / "hyp.json",
+        superforecaster_arena_path=arena_p,
+    )
+    st = orch.get_status(domain="prediction")
+    sf_job = next(j for j in st["jobs"] if j["id"] == "pred_superforecaster_arena")
+    assert sf_job["interval_sec"] == 14400
+
+    fake_events = [
+        {
+            "market_id": "evt_slow_1",
+            "question": "Will Fed cut rates by December?",
+            "market_prob_yes": 0.45,
+            "description": "Resolves YES on cut.",
+            "resolution_source": "federalreserve.gov",
+            "end_date": "2026-12-31",
+        }
+    ]
+
+    with (
+        patch("quant_system.prism_mind.agent_tools.tool_fetch_polymarket_slow_events", return_value=fake_events),
+        patch("quant_system.prism_mind.brier_arena.SuperforecasterBrierArena.settle_open_forecasts", return_value={"ok": True, "newly_settled_count": 0}),
+        patch("quant_system.prism_mind.agent_tools.dispatch_agent_tool", return_value=[]),
+    ):
+        # 1) 默认 mind_auto_llm=False -> 走 $0 零显存快速侦查并记入赛马池
+        r1 = orch._job_pred_superforecaster_arena()
+        assert r1["ok"] is True
+        assert r1["payload"]["investigated"] is not None
+        assert r1["payload"]["investigated"]["engine_mode"] == "DETERMINISTIC_LOCAL"
+        assert r1["payload"]["arena"]["open_count"] == 1
+
+        # 2) 第二次运行：同一个 evt_slow_1 已在赛马池内，必须严格去重不再重复侦查
+        r2 = orch._job_pred_superforecaster_arena()
+        assert r2["ok"] is True
+        assert r2["payload"]["investigated"] is None
+        assert "暂无未侦查" in r2["summary"]

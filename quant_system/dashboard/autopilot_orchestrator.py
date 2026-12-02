@@ -105,6 +105,7 @@ class AutopilotOrchestrator:
         pred_slow_lp_path: Path | None = None,
         memory_path: Path | None = None,
         hypothesis_registry_path: Path | None = None,
+        superforecaster_arena_path: Path | None = None,
         auto_register_defaults: bool = True,
     ) -> None:
         self.runtime_config_path = runtime_config_path
@@ -122,6 +123,7 @@ class AutopilotOrchestrator:
         self.pred_slow_lp_path = Path(pred_slow_lp_path) if pred_slow_lp_path else PREDICTION_SLOW_LP_STATE_PATH
         self.memory_path = Path(memory_path) if memory_path else None
         self.hypothesis_registry_path = Path(hypothesis_registry_path) if hypothesis_registry_path else None
+        self.superforecaster_arena_path = Path(superforecaster_arena_path) if superforecaster_arena_path else None
 
         self._lock = threading.Lock()
         self._stop_evt = threading.Event()
@@ -475,6 +477,16 @@ class AutopilotOrchestrator:
             interval_sec=900.0,
             initial_delay_sec=25.0,
             fn=self._job_prism_mind_hypothesis_evolution,
+            group="prism_mind",
+        )
+        # 14) Superforecaster 极低频慢盘多轮侦探 & 官方 Gamma Brier 赛马结算（每 4 小时，护显卡不高频抢显存）
+        self.register_job(
+            job_id="pred_superforecaster_arena",
+            label_cn="Superforecaster 慢盘侦探与 Brier 赛马",
+            label_en="Superforecaster Detective & Brier Arena",
+            interval_sec=14400.0,
+            initial_delay_sec=45.0,
+            fn=self._job_pred_superforecaster_arena,
             group="prism_mind",
         )
 
@@ -1540,6 +1552,76 @@ class AutopilotOrchestrator:
                 f"淘汰 {cnt.get('DECAYED_RETIRED', 0)} · 违规拦截 {cnt.get('AUDIT_FAILED', 0)}"
             ),
             "payload": snap,
+        }
+
+    def _job_pred_superforecaster_arena(self) -> dict[str, Any]:
+        """极低频（每 4 小时）Superforecaster 慢盘侦探与 Brier 赛马闭环：先结算、再挑 1 场新事件，严控显存。"""
+        from quant_system.prism_mind.agent_tools import tool_fetch_polymarket_slow_events
+        from quant_system.prism_mind.brier_arena import SuperforecasterBrierArena
+        from quant_system.prism_mind.superforecaster_agent import SuperforecasterDetectiveAgent
+
+        arena = SuperforecasterBrierArena(
+            path=self.superforecaster_arena_path,
+            memory_path=self.memory_path,
+        )
+        # 1) 先向官方 Gamma 核对并结算全部已到期赛马预测（纯 HTTP、0 显存）
+        settle_res = arena.settle_open_forecasts()
+        newly_settled = int(settle_res.get("newly_settled_count") or 0)
+
+        # 2) 严格去重：跳过已在待结算池或已结算池中的 market_id
+        known_ids = {
+            str(x.get("market_id") or "").strip()
+            for x in (arena.state.get("open_forecasts") or []) + (arena.state.get("settled_forecasts") or [])
+            if str(x.get("market_id") or "").strip()
+        }
+        events = tool_fetch_polymarket_slow_events(limit=10)
+        picked = next((e for e in events if str(e.get("market_id") or "").strip() not in known_ids), None)
+
+        if picked is None:
+            summ = arena.summary()
+            return {
+                "ok": True,
+                "summary": (
+                    f"Brier 赛马官方新结 {newly_settled} 场（待结 {summ['open_count']} / 已结 {summ['settled_count']}）· "
+                    f"暂无未侦查慢盘新事件"
+                ),
+                "payload": {"settled": settle_res, "arena": summ, "investigated": None},
+            }
+
+        # 3) 尊重后台 LLM 开关与日配额（平时关着则 0 显存快速归档，夜间打开则自动唤醒本地 27B）
+        with self._lock:
+            want_llm = bool(self._mind_auto_llm)
+        use_llm = bool(want_llm and self._consume_auto_llm_quota(count=1))
+
+        agent = SuperforecasterDetectiveAgent(
+            runtime_config_path=self.runtime_config_path,
+            secrets_path=self.secrets_path,
+            arena_path=self.superforecaster_arena_path,
+            memory_path=self.memory_path,
+        )
+        rep = agent.investigate(
+            market_id=str(picked.get("market_id") or ""),
+            question=str(picked.get("question") or ""),
+            market_prob=float(picked.get("market_prob_yes") or 0.5),
+            description=str(picked.get("description") or ""),
+            resolution_source=str(picked.get("resolution_source") or ""),
+            end_date=str(picked.get("end_date") or ""),
+            use_llm=use_llm,
+            record_to_arena=True,
+        )
+        if use_llm:
+            self._record_auto_llm_outcome(succeeded=(str(rep.get("engine_mode") or "") == "LLM_VERIFIED"))
+
+        summ = rep.get("arena_summary") or arena.summary()
+        mode_lbl = "27B/LLM" if str(rep.get("engine_mode") or "") == "LLM_VERIFIED" else "$0零显存"
+        return {
+            "ok": True,
+            "summary": (
+                f"新结 {newly_settled} 场 · 侦查「{str(picked.get('question') or '')[:26]}」({mode_lbl}) "
+                f"-> {rep.get('action')} ({float(rep.get('final_prob_yes') or 0.5)*100:.0f}% vs 盘口 {float(picked.get('market_prob_yes') or 0.5)*100:.0f}%) "
+                f"· 赛马池 {summ.get('open_count', 0)} 待结"
+            ),
+            "payload": {"settled": settle_res, "investigated": rep, "arena": summ},
         }
 
     # ---------- 调度核心与生命周期 ----------

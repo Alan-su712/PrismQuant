@@ -24,8 +24,8 @@ def test_autopilot_registers_all_22_jobs_and_domain_isolation(tmp_path: Path) ->
     )
     st = orch.get_status()
     assert st["ok"] is True
-    assert st["job_count"] == 24
-    assert st["enabled_count"] == 24
+    assert st["job_count"] == 25
+    assert st["enabled_count"] == 25
     assert st["global_paused"] is False
     assert st["mind_auto_llm"] is False
 
@@ -59,6 +59,7 @@ def test_autopilot_registers_all_22_jobs_and_domain_isolation(tmp_path: Path) ->
         "pred_slow_lp_maker",
         "pred_calibration_lab",
         "pred_clob_preview",
+        "pred_superforecaster_arena",
     }
     assert ids == (expected_tradfi | expected_crypto | expected_pred)
 
@@ -74,7 +75,7 @@ def test_autopilot_registers_all_22_jobs_and_domain_isolation(tmp_path: Path) ->
     assert {j["id"] for j in st_cr["jobs"]} == expected_crypto
 
     st_pr = orch.get_status(domain="prediction")
-    assert st_pr["job_count"] == 11
+    assert st_pr["job_count"] == 12
     assert {j["id"] for j in st_pr["jobs"]} == expected_pred
 
     # 分区独立暂停/恢复：暂停美股绝不影响加密与预测市场
@@ -252,7 +253,7 @@ def test_autopilot_http_routes_and_cli_json(tmp_path: Path, capsys) -> None:
         with urllib.request.urlopen(f"{base}/api/autopilot/center", timeout=5) as resp:
             center = json.loads(resp.read().decode("utf-8"))
         assert center["ok"] is True
-        assert center["job_count"] == 24
+        assert center["job_count"] == 25
         assert "dual_ws" in center
         assert set((center.get("domains") or {}).keys()) == {"tradfi", "crypto", "prediction"}
 
@@ -328,4 +329,4 @@ def test_autopilot_http_routes_and_cli_json(tmp_path: Path, capsys) -> None:
     assert rc == 0
     out = json.loads(capsys.readouterr().out)
     assert out["ok"] is True
-    assert out["job_count"] == 24
+    assert out["job_count"] == 25
