@@ -44,6 +44,7 @@ __all__ = [
     "run_pairs_stat_arb_engine",
     "run_turtle_cta_engine",
     "run_vault_batch_audit",
+    "sync_cross_asset_daily_history",
 ]
 
 
@@ -51,6 +52,9 @@ def __getattr__(name: str) -> Any:
     if name == "build_industrial_overview":
         from quant_system.industrial.industrial_service import build_industrial_overview
         return build_industrial_overview
+    if name == "sync_cross_asset_daily_history":
+        from quant_system.industrial.cross_asset_data import sync_cross_asset_daily_history
+        return sync_cross_asset_daily_history
     if name in {"ingest_note_and_research", "list_knowledge_notes", "run_vault_batch_audit"}:
         from quant_system.industrial import knowledge_research
         return getattr(knowledge_research, name)

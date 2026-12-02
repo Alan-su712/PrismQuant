@@ -8178,6 +8178,31 @@ async function submitIndustrialKnowledgeNote(ev) {
   }
 }
 
+async function syncIndustrialCrossAssetData() {
+  const fb = document.getElementById('indSyncStatus');
+  if (fb) fb.textContent = loc('正在从 Yahoo + Binance 拉取 12 个跨资产 3 年免费真日线…', 'Syncing 12 cross-asset daily series from Yahoo + Binance...');
+  try {
+    const res = await fetch('/api/industrial/sync-data', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-PrismQuant-Token': CSRF || '' },
+      body: JSON.stringify({ force: true }),
+    });
+    const out = await readJsonSafe(res);
+    if (!res.ok || !out.ok) throw new Error(out.error || ('HTTP ' + res.status));
+    if (out.overview && out.overview.ok) {
+      _industrialCache = out.overview;
+      renderIndustrialQuantCard(out.overview);
+    }
+    const fbAfter = document.getElementById('indSyncStatus');
+    const sc = (out.sync || {}).synced_count || 0;
+    const ec = (out.sync || {}).error_count || 0;
+    if (fbAfter) fbAfter.textContent = loc(`已同步 ${sc} 个跨资产真日线（失败 ${ec}）`, `Synced ${sc} assets (${ec} errors)`);
+  } catch (err) {
+    const fbErr = document.getElementById('indSyncStatus');
+    if (fbErr) fbErr.textContent = loc('跨资产同步失败：', 'Sync failed: ') + String(err);
+  }
+}
+
 function renderIndustrialQuantCard(data) {
   const pill = document.getElementById('industrialRegimePill');
   const headline = document.getElementById('industrialHeadlineText');
@@ -8215,6 +8240,13 @@ function renderIndustrialQuantCard(data) {
     `<div class="ind-lat-row"><span style="max-width:52%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escapeHtml(a.title || '')}">${escapeHtml(a.title || a.filename || '')}</span><span class="pill ${a.approved ? 'pill-gain' : 'pill-mute'}">${escapeHtml(a.overfit_verdict || '--')}</span><span>SR ${Number(a.oos_sharpe || 0).toFixed(2)}</span></div>`
   )).join('');
 
+  const cacheMeta = data.cross_asset_cache || {};
+  const ctaSyms = (cacheMeta.cta_aligned_symbols || []).join(', ') || 'SPY, QQQ';
+  const ctaRange = Array.isArray(cacheMeta.cta_date_range) ? `${cacheMeta.cta_date_range[0]} ~ ${cacheMeta.cta_date_range[1]}` : `${Number(cacheMeta.cta_aligned_bars || 0)} bars`;
+  const pairCandRows = (pairs.candidates || []).map((c) => (
+    `<div class="ind-lat-row"><span><b>${escapeHtml(c.pair || '--')}</b> (${Number(c.n_bars || 0)}d)</span><span>SR ${Number(c.sharpe || 0).toFixed(2)}</span><span>Beta ${Number(c.beta_to_primary || 0).toFixed(2)}</span><span>${loc('熔断', 'Stops')} ${Number(c.stop_triggers || 0)}</span></div>`
+  )).join('');
+
   const html = `
   <div class="ind-grid">
     <div class="ind-box">
@@ -8231,13 +8263,18 @@ function renderIndustrialQuantCard(data) {
 
     <div class="ind-box">
       <div class="survival-col-head">
-        <span>${loc('L2 · 正交双体制与 Ensemble 组合', 'L2 · Orthogonal Dual-Regime & Ensemble')}</span>
-        <span class="pill pill-gain">${loc('独立策略数', 'Eff-N')} ${Number(ens.effective_independent_strategies || 0).toFixed(2)}</span>
+        <span>${loc('L2 · 跨大类海龟 CTA 与协整配对 Ensemble', 'L2 · Cross-Asset Turtle CTA & Pairs Ensemble')}</span>
+        <div style="display:flex;align-items:center;gap:6px">
+          <button type="button" class="btn btn-ghost" style="height:24px;padding:0 8px;font-size:11px" onclick="syncIndustrialCrossAssetData()">${loc('同步跨资产真数据', 'Sync Real Data')}</button>
+          <span class="pill pill-gain">${loc('独立策略数', 'Eff-N')} ${Number(ens.effective_independent_strategies || 0).toFixed(2)}</span>
+        </div>
       </div>
-      <div class="survival-kv"><span>${loc('海龟 CTA（Donchian+ATR）', 'Turtle CTA (Donchian+ATR)')}</span><b>SR ${Number((cta.metrics || {}).sharpe || 0).toFixed(2)} · MDD ${Number((cta.metrics || {}).max_drawdown_pct || 0).toFixed(1)}%</b></div>
-      <div class="survival-kv"><span>${loc('协整配对（中性+防脱轨）', 'Pairs Stat-Arb (Neutral)')}</span><b>Beta ${Number(pairs.beta_to_primary || 0).toFixed(2)} · ${loc('熔断', 'Stops')} ${Number(pairs.stop_triggers || 0)}</b></div>
+      <div style="font-size:11px;color:var(--muted);margin-bottom:4px">${loc('CTA 实跑品种：', 'CTA Universe: ')}${escapeHtml(ctaSyms)} · ${escapeHtml(ctaRange)} <span id="indSyncStatus" style="margin-left:6px;color:var(--ink-2)"></span></div>
+      <div class="survival-kv"><span>${loc('跨大类海龟 CTA（ATR+2N）', 'Cross-Asset Turtle CTA')}</span><b>SR ${Number((cta.metrics || {}).sharpe || 0).toFixed(2)} · MDD ${Number((cta.metrics || {}).max_drawdown_pct || 0).toFixed(1)}%</b></div>
+      <div class="survival-kv"><span>${loc('主选协整配对', 'Top Pairs Arb')} (${escapeHtml(pairs.pair || '--')})</span><b>SR ${Number((pairs.metrics || {}).sharpe || 0).toFixed(2)} · Beta ${Number(pairs.beta_to_primary || 0).toFixed(2)}</b></div>
       <div class="survival-kv"><span>${loc('OOS 最优配权方式', 'OOS Best Allocator')}</span><b>${escapeHtml(bestMethod)} (OOS SR ${Number(bestOos.sharpe || 0).toFixed(2)})</b></div>
-      <div style="font-size:11.2px;color:var(--muted);margin-top:6px;line-height:1.45">${loc('建议权重：', 'Target Weights: ')}${escapeHtml(weightStr)}</div>
+      <div style="font-size:11.2px;color:var(--muted);margin-top:4px;line-height:1.4">${loc('建议权重：', 'Target Weights: ')}${escapeHtml(weightStr)}</div>
+      ${pairCandRows ? `<div class="ind-scroll" style="max-height:92px">${pairCandRows}</div>` : ''}
     </div>
 
     <div class="ind-box">
