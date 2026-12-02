@@ -78,7 +78,7 @@ def test_adaptive_isolated_leverage_scales_by_atr_conviction_and_risk_profile() 
     )
     assert 8 <= lev_agg <= 10
 
-    # 开启高杠杆沙盒亦绝不超过 20x 硬顶
+    # 开启高杠杆沙盒后自适应上限可达 30x（严格不超过 30x）
     lev_sandbox = compute_adaptive_isolated_leverage(
         base_recommended=18,
         atr_15m_pct=0.20,
@@ -86,7 +86,28 @@ def test_adaptive_isolated_leverage_scales_by_atr_conviction_and_risk_profile() 
         risk_profile="micro_challenge",
         allow_high_leverage_sandbox=True,
     )
-    assert lev_sandbox <= 15
+    assert 20 <= lev_sandbox <= 30
+
+    # 标准档即使开启高倍沙盒也严控稳健上限 <= 10x（高倍 15x~30x 仅限 micro_challenge 进取档）
+    lev_sandbox_std = compute_adaptive_isolated_leverage(
+        base_recommended=18,
+        atr_15m_pct=0.22,
+        conviction=90.0,
+        risk_profile="standard",
+        allow_high_leverage_sandbox=True,
+    )
+    assert lev_sandbox_std == 10
+
+    # 传统映射美股即便开启高倍沙盒也严控上限（<=10x，高波<=5x）
+    lev_tf_cap = compute_adaptive_isolated_leverage(
+        base_recommended=18,
+        atr_15m_pct=0.25,
+        conviction=90.0,
+        risk_profile="micro_challenge",
+        allow_high_leverage_sandbox=True,
+        is_tradfi_perp=True,
+    )
+    assert lev_tf_cap <= 10
 
 
 def test_alpha_x_trade_scope_config_persistence_and_universe_routing(tmp_path: Path) -> None:
@@ -176,3 +197,148 @@ console.log('ALL_EN_LOCALIZE_OK:', samples.length);
     res = subprocess.run(["node", "-e", probe], capture_output=True, text=True, encoding="utf-8", check=False)
     assert res.returncode == 0, f"Node EN localize check failed:\nSTDOUT:{res.stdout}\nSTDERR:{res.stderr}"
     assert "ALL_EN_LOCALIZE_OK: 13" in res.stdout
+
+
+def test_precision_micro_snipe_30x_40x_corridor_and_bybit_okx_parity(tmp_path: Path) -> None:
+    """验证 PRECISION_MICRO_SNIPE 体制、30x/40x 紧致止损走廊 + 0.95R 保本、Bybit/OKX 40x 锁及 1m 现货容灾。"""
+    from quant_system.prediction.crypto_short_pricer import fetch_binance_1m_klines
+    from quant_system.prism_core.alpha_x.execution_fsm import ConvexityExecutionFSM
+    from quant_system.prism_core.alpha_x.feature_bus import MultiTimeframeFeatures
+    from quant_system.prism_core.alpha_x.regime_router import AlphaXSignal, route_regime_signal
+    from quant_system.prism_core.exchanges.bybit_adapter import BybitOmniAdapter
+    from quant_system.prism_core.exchanges.okx_adapter import OKXOmniAdapter
+
+    # 1) 体制 0 PRECISION_MICRO_SNIPE：极窄点差 + 低波动紧挤压 + 多周期强共振
+    feat = MultiTimeframeFeatures(
+        symbol="BTCUSDT",
+        venue_id="binance",
+        mark_price=100_000.0,
+        min_notional_usd=5.0,
+        trend_4h_bias=0.35,
+        trend_1h_bias=0.28,
+        ker_15m=0.45,
+        atr_15m_pct=0.38,
+        atr_1h_pct=0.75,
+        squeeze_ratio=0.82,
+        breakout_z_15m=0.55,
+        rsi6_15m=58.0,
+        wick_lower_atr=0.2,
+        wick_upper_atr=0.2,
+        funding_rate_pct=0.01,
+        annualized_funding_pct=10.95,
+        oi_change_pct=2.4,
+        taker_cvd_ratio=1.24,
+        l2_imbalance=0.25,
+        l2_spread_bps=3.2,
+        volume_24h_usd=5_000_000_000.0,
+    )
+    sig = route_regime_signal(feat, risk_profile="micro_challenge")
+    assert sig.regime == "PRECISION_MICRO_SNIPE"
+    assert sig.action == "LONG"
+    assert 0.48 <= sig.stop_dist_pct <= 0.82
+    assert sig.recommended_leverage >= 18
+
+    # 2) FSM 40x 高倍紧致止损走廊：即便输入宽止损 2.0%，也自动收窄至安全走廊并保持 40x 杠杆 + 单笔净值风险 <= 1.5%
+    wide_sig = AlphaXSignal(
+        symbol="BTCUSDT",
+        venue_id="binance",
+        regime="SQUEEZE_BREAKOUT",
+        action="LONG",
+        conviction=90.0,
+        expected_rr=3.0,
+        entry_price=100_000.0,
+        maker_limit_price=100_000.0,
+        stop_price=98_000.0,  # 2.0% 宽止损
+        take_profit_price=106_000.0,
+        stop_dist_pct=2.0,
+        recommended_leverage=40,
+        rationale="wide stop corridor test",
+    )
+    fsm = ConvexityExecutionFSM(
+        venue_id="binance",
+        state_path=tmp_path / "ax_40x.json",
+        initial_capital_usd=10_000.0,
+        breakeven_r=1.2,
+    )
+    opened = fsm.try_open_from_signal(
+        wide_sig,
+        leverage_override=40,
+        max_risk_pct=1.5,
+        allow_high_leverage_sandbox=True,
+    )
+    assert opened["ok"] is True
+    pos = opened["position"]
+    assert pos["leverage"] == 40
+    entry = float(pos["entry_price"])
+    stop = float(pos["server_stop_price"])
+    liq = float(pos["liquidation_price"])
+    stop_dist = (entry - stop) / entry * 100.0
+    liq_dist = (entry - liq) / entry * 100.0
+    assert liq_dist / stop_dist >= 2.2
+    assert abs(entry - stop) * float(pos["quantity"]) <= 155.0  # <= 1.55% of $10,000
+
+    # >=25x 仓位在 0.96R（尚未达到默认 1.2R）即自动前置推保本
+    r_unit = float(pos["r_unit_price"])
+    evs = fsm.update_positions({"BTCUSDT": entry + r_unit * 0.96}, {"BTCUSDT": 0.4})
+    assert any(e.get("event") == "BREAKEVEN_ARMED" for e in evs)
+    assert float(fsm.state["positions"]["BTCUSDT"]["server_stop_price"]) > entry
+
+    # 3) Bybit & OKX 适配器均允许至交易所合规 125x 且拦截超限 150x
+    def _mock_bybit(_m: str, url: str, _h: dict, _b: bytes | None, _t: float):
+        if "switch-isolated" in url or "set-leverage" in url:
+            return {"retCode": 0, "retMsg": "OK", "result": {}}
+        return {"retCode": 0, "result": {}}
+
+    bybit = BybitOmniAdapter(api_key="k", api_secret="s", transport=_mock_bybit)
+    assert bybit.ensure_isolated_and_leverage("BTCUSDT", 40)["leverage"] == 40
+    assert bybit.ensure_isolated_and_leverage("BTCUSDT", 50)["leverage"] == 50
+    try:
+        bybit.ensure_isolated_and_leverage("BTCUSDT", 150)
+        assert False, "bybit must reject 150x"
+    except Exception as err:
+        assert "125x" in str(err)
+
+    def _mock_okx(_m: str, url: str, _h: dict, _b: bytes | None, _t: float):
+        return {"code": "0", "msg": "", "data": [{"lever": "40"}]}
+
+    okx = OKXOmniAdapter(api_key="k", api_secret="s", passphrase="p", transport=_mock_okx)
+    assert okx.ensure_isolated_and_leverage("BTCUSDT", 40)["leverage"] == 40
+    assert okx.ensure_isolated_and_leverage("BTCUSDT", 50)["leverage"] == 50
+    try:
+        okx.ensure_isolated_and_leverage("BTCUSDT", 150)
+        assert False, "okx must reject 150x"
+    except Exception as err:
+        assert "125x" in str(err)
+
+    # 4) 1m 现货 K 线多源容灾：币安失败 -> Bybit V5 现货成功；若 Bybit 也失败 -> OKX V5 现货成功
+    def _mock_bybit_only(_m: str, url: str, _h: dict, _b: bytes | None, _t: float):
+        if "binance.com" in url:
+            raise RuntimeError("binance down")
+        if "api.bybit.com" in url:
+            return {
+                "retCode": 0,
+                "result": {
+                    "list": [
+                        ["1700000120000", "95010", "95020", "95005", "95015", "12.5"],
+                        ["1700000060000", "95000", "95012", "94995", "95010", "10.0"],
+                    ]
+                },
+            }
+        raise RuntimeError("unexpected")
+
+    bars_b = fetch_binance_1m_klines("BTCUSDT", limit=2, transport=_mock_bybit_only)
+    assert len(bars_b) == 2 and bars_b[0]["open_ms"] < bars_b[1]["open_ms"] and bars_b[-1]["close"] == 95015.0
+
+    def _mock_okx_only(_m: str, url: str, _h: dict, _b: bytes | None, _t: float):
+        if "okx.com" in url:
+            return {
+                "code": "0",
+                "data": [
+                    ["1700000120000", "95110", "95125", "95100", "95120", "8.0"],
+                    ["1700000060000", "95100", "95115", "95095", "95110", "7.0"],
+                ],
+            }
+        raise RuntimeError("primary down")
+
+    bars_o = fetch_binance_1m_klines("BTCUSDT", limit=2, transport=_mock_okx_only)
+    assert len(bars_o) == 2 and bars_o[0]["open_ms"] < bars_o[1]["open_ms"] and bars_o[-1]["close"] == 95120.0

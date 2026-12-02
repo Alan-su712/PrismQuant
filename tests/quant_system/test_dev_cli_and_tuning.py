@@ -549,6 +549,30 @@ const backendSamples = [
   '当前模拟盘尚无已平仓完整交易记录（开仓并平仓后将自动生成胜率与盈亏归因）。',
   '继续保持模拟盘运行；累计至少 10 笔已平仓交易后再结合样本外回测评估 V2 迭代参数。',
   '趋势主升龙头：RS20=+12.3% 63日=+35.0% RSI5=62 量比=1.45',
+  '当前为传统金融域，暂跳过 Polymarket 套利雷达',
+  'BTCUSDT 240场 Walk-Forward 已更新 · Brier 0.1287 · 胜率 77.8%',
+  '5重门禁已自动核验 (3/5) · EIP-712 预览已就绪',
+  'Binance WS=在线 · CLOB WS=在线 (32 资产)',
+  '自动报价 16 场（双边活跃 0）· 跨期套利 0 组',
+  '因果 L2 审计 412 场 (12928 帧) · 纯点差 $+398.44 · 含返佣 $+410.97',
+  'PrismMind 5-Agent 自动研投：自动研投 Top 3 候选（可执行 3 · 模式 LLM · 0幻觉）',
+  'CLOB 门禁与 EIP-712 预览：5重门禁已自动核验 (3/5) · EIP-712 预览已就绪',
+  'PrismMake 实时做市与跨期套利：自动报价 16 场（双边活跃 0）· 跨期套利 0 组',
+  'Critic 新增 2 条因果记忆（累计 14）· 策略工坊零未来验证=通过',
+  '三市场演化 6 条假设 · 晋升 0 · 孵化 2 · 淘汰 4 · 违规拦截 0',
+  '美股演化 2 条假设 · 晋升 0 · 孵化 2 · 淘汰 0',
+  '雷曼 800 路径推演完成 · CVaR99 -26.2% · 止损挽回 +50.6% · 存活率 81.6%',
+  'SPY GEX 已刷新 · Spot $595.00 · 翻转位 $596.1 · 体制 NEGATIVE_ACCELERATION',
+  'NVDA 红蓝投委会 ($0 规则) · 裁决 SCALE_HALF · 校准胜率 62% · 仓位 0.50×',
+  'RMT 谱去噪与黎曼测地刷新 · Fisher-Rao 2.420 · 状态 REGIME_SHIFT',
+  '抗过拟合审计已刷新 · PBO 12.5% · DSR 94.0%',
+  'PrismFlow 3 代进化完成 · OOS IC +0.042 (t=2.15) · DSR 91% · 通过 3 因子',
+  '动态宇宙已重扫 · 有效标的 20 只 · Top3: CRWD, AMZN, PLTR (causal_bar_cache)',
+  'H19 观察清单校验就绪 · 2026-11-20 · 20 只入选 · Top3: CVX, MA, AAPL',
+  'BINANCE 行情矩阵 10 标的已只读刷新（交易执行由独立模拟/实盘进程托管）',
+  '三所费率套利雷达已更新 · 发现 0 组跨所基差',
+  'BINANCE BTCUSDT 杠杆压力测试矩阵已自动刷新',
+  '「传统金融 · 美股」已触发全区点火（并发调度 10 项引擎）',
 ];
 for (const sample of backendSamples) {
   const translated = localizeBackendText(sample);
@@ -664,14 +688,10 @@ def test_logo_size_beginner_equity_curve_and_paper_launcher_v090():
     assert "deepseek / deepseek-flash" in banner
     assert "SCHWAB" in banner
 
-    # 2. 启动模拟盘.bat 与 一键启动模拟盘+看板.bat 使用 V0.9.0 Preview 且不硬编码旧策略
-    paper_bat = (root / "启动模拟盘.bat").read_text(encoding="utf-8")
-    combo_bat = (root / "一键启动模拟盘+看板.bat").read_text(encoding="utf-8")
-    assert "PrismQuant V0.9.0 Preview" in paper_bat
-    assert "2.0" not in paper_bat
-    assert "--strategy alpha_stock_swing" not in paper_bat
-    assert "PrismQuant V0.9.0 Preview Dashboard" in combo_bat
-    assert "V4.5 Dashboard" not in combo_bat
+    # 2. 已全面清理根目录 .bat 脚本，改为标准 CLI 与 docs/USER_MANUAL.md
+    assert list(root.glob("*.bat")) == []
+    assert (root / "docs" / "USER_MANUAL.md").is_file()
+    assert (root / "docs" / "LIVE_TRADING_MANUAL.md").is_file()
 
     # 3. 顶栏 Logo 放大至 38px，权益曲线取消 max-height: 152px 死锁、动态测宽并清除 .empty 类
     from quant_system.dashboard import read_dashboard_bundle_text

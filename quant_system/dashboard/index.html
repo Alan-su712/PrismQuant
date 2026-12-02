@@ -12,57 +12,111 @@
   <!-- 极简瑞士机构风格顶栏（小米超椭圆 Logo · 去中文副标 · 三语实时切换） -->
   <header class="topbar">
     <div class="topbar-inner">
-      <div class="brand">
-        <div class="brand-mark" aria-hidden="true">
-          <svg width="38" height="38" viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg">
-            <path d="M16 1C27.75 1 31 4.25 31 16C31 27.75 27.75 31 16 31C4.25 31 1 27.75 1 16C1 4.25 4.25 1 16 1Z" fill="var(--squircle-bg)" stroke="var(--squircle-stroke)" stroke-width="1"/>
-            <g transform="translate(4.8, 5.2) scale(0.70)">
-              <path d="M15.2 3.2L3.8 24.8H9.8L15.2 14.6V3.2Z" fill="var(--logo-1)"/>
-              <path d="M17.0 3.2L23.5 15.5H17.0V3.2Z" fill="var(--logo-2)"/>
-              <path d="M16.1 17.6H24.6L28.4 24.8H12.3L16.1 17.6Z" fill="var(--logo-3)"/>
-            </g>
-          </svg>
-        </div>
-        <div class="brand-text">
-          <div class="brand-title-row">
-            <h1>PrismQuant</h1>
-            <span class="ver-tag">V0.9.0 Preview</span>
-            <span id="tradfiDomainPill" class="ver-tag domain-tag" data-i18n="part_tradfi_badge" style="display:none;">传统金融</span>
+      <div class="topbar-left">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true">
+            <svg width="38" height="38" viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg">
+              <path d="M16 1C27.75 1 31 4.25 31 16C31 27.75 27.75 31 16 31C4.25 31 1 27.75 1 16C1 4.25 4.25 1 16 1Z" fill="var(--squircle-bg)" stroke="var(--squircle-stroke)" stroke-width="1"/>
+              <g transform="translate(4.8, 5.2) scale(0.70)">
+                <path d="M15.2 3.2L3.8 24.8H9.8L15.2 14.6V3.2Z" fill="var(--logo-1)"/>
+                <path d="M17.0 3.2L23.5 15.5H17.0V3.2Z" fill="var(--logo-2)"/>
+                <path d="M16.1 17.6H24.6L28.4 24.8H12.3L16.1 17.6Z" fill="var(--logo-3)"/>
+              </g>
+            </svg>
           </div>
-          <div class="sync-line">
-            <span id="liveDot" class="dot idle"></span>
-            <span id="updatedAt" data-i18n="connecting_local">正在连接本机服务…</span>
+          <div class="brand-text">
+            <div class="brand-title-row">
+              <h1>PrismQuant</h1>
+              <span class="ver-tag">V0.9.0 Preview</span>
+              <span id="tradfiDomainPill" class="ver-tag domain-tag" data-i18n="part_tradfi_badge" style="display:none;">传统金融</span>
+            </div>
+            <div class="sync-line">
+              <span id="liveDot" class="dot idle"></span>
+              <span id="updatedAt" data-i18n="connecting_local">正在连接本机服务…</span>
+            </div>
           </div>
         </div>
-      </div>
 
-      <div class="part-seg" id="partitionSeg" role="tablist" aria-label="Market Partition" style="display:none;">
-        <button id="btnPartDeriv" class="active" data-subtab="derivatives" data-i18n="part_crypto_deriv" onclick="switchCryptoSubTab('derivatives', true)">衍生品与映射引擎</button>
-        <button id="btnPartPred" data-subtab="prediction" data-i18n="part_pred" onclick="switchCryptoSubTab('prediction', true)">预测市场</button>
+        <div class="part-seg" id="partitionSeg" role="tablist" aria-label="Market Partition" style="display:none;">
+          <button id="btnPartDeriv" class="active" data-subtab="derivatives" data-i18n="part_crypto_deriv" onclick="switchCryptoSubTab('derivatives', true)">衍生品与映射引擎</button>
+          <button id="btnPartPred" data-subtab="prediction" data-i18n="part_pred" onclick="switchCryptoSubTab('prediction', true)">预测市场</button>
+        </div>
       </div>
 
       <div class="controls">
-        <div class="seg" role="group" aria-label="Language">
-          <button id="btnLangZhCn" class="active" onclick="setLanguage('zh-CN', true)">简</button>
-          <button id="btnLangZhTw" onclick="setLanguage('zh-TW', true)">繁</button>
-          <button id="btnLangEn" onclick="setLanguage('en', true)">EN</button>
-        </div>
-        <div class="seg" role="group" aria-label="Theme">
-          <button id="btnLight" data-i18n="theme_light" onclick="applyTheme('light', true)">日间</button>
-          <button id="btnDark" data-i18n="theme_dark" onclick="applyTheme('dark', true)">夜间</button>
+        <div class="seg seg-theme-icon" role="group" aria-label="Theme">
+          <button type="button" id="btnLight" aria-label="Light Mode" title="Light" onclick="applyTheme('light', true)">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="4"/>
+              <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>
+            </svg>
+          </button>
+          <button type="button" id="btnDark" aria-label="Dark Mode" title="Dark" onclick="applyTheme('dark', true)">
+            <svg viewBox="0 0 24 24" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+            </svg>
+          </button>
         </div>
         <span class="ctrl-sep" aria-hidden="true"></span>
+        <button type="button" id="btnOpenAutopilot" class="btn btn-autopilot-top" onclick="openAutopilotModal()">
+          <span class="ap-top-ico ok" id="topAutopilotDot" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="14.5" height="14.5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="4" width="18" height="7" rx="3.5"/>
+              <circle cx="17.5" cy="7.5" r="1.6" fill="currentColor" stroke="none"/>
+              <rect x="3" y="13" width="18" height="7" rx="3.5"/>
+              <circle cx="6.5" cy="16.5" r="1.6" fill="currentColor" stroke="none"/>
+            </svg>
+          </span>
+          <span data-i18n="btn_autopilot_top">调度中心</span>
+        </button>
         <button type="button" id="btnVaultBadge" class="vault-top-btn state-unset" onclick="openSettingsDrawer('security-vault')">
           <svg class="v-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
           <span class="v-dot" aria-hidden="true"></span>
           <span id="vaultBadgePill" data-i18n="vault_badge_unset">金库未设</span>
         </button>
-        <button id="btnOpenSettings" class="btn btn-settings" data-i18n="btn_settings" onclick="openSettingsDrawer('general')">操作台设置</button>
         <button class="btn btn-ghost" data-i18n="btn_resume" onclick="toggleKill('/api/resume')">恢复</button>
         <button class="btn btn-kill-quiet" onclick="openKillConfirmModal()">KILL</button>
+        <button id="btnOpenSettings" type="button" class="btn btn-settings" aria-label="Settings" title="Settings" onclick="openSettingsDrawer('general')">
+          <svg class="btn-settings-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3"/>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+          </svg>
+        </button>
+        <div class="notif-bell-wrap" id="notifBellWrap">
+          <button type="button" id="btnNotifBell" class="notif-bell-btn" aria-label="Notifications" aria-expanded="false" onclick="toggleNotifPopover(event)">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/>
+              <path d="M13.73 21a2 2 0 0 1-3.46 0"/>
+            </svg>
+            <span id="notifUnreadBadge" class="notif-badge" style="display:none;">0</span>
+          </button>
+          <div id="notifPopover" class="notif-popover" role="dialog" aria-label="Notification Center">
+            <div class="notif-pop-head">
+              <div class="notif-pop-title-row">
+                <span class="notif-pop-title" data-i18n="notif_title">通知中心</span>
+                <span id="notifCountPill" class="notif-count-pill">0</span>
+              </div>
+              <div class="notif-pop-actions">
+                <button type="button" id="btnNotifDnd" class="notif-act-btn" onclick="toggleNotifDnd()" data-i18n="notif_dnd_off">弹窗开启</button>
+                <button type="button" id="btnNotifClear" class="notif-act-btn" onclick="clearAllNotifications()" data-i18n="notif_clear">清空</button>
+              </div>
+            </div>
+            <div class="notif-filter-bar" id="notifFilterBar">
+              <button type="button" class="active" data-nfilt="all" onclick="setNotifFilter('all')" data-i18n="notif_f_all">全部</button>
+              <button type="button" data-nfilt="trade" onclick="setNotifFilter('trade')" data-i18n="notif_f_trade">交易</button>
+              <button type="button" data-nfilt="risk" onclick="setNotifFilter('risk')" data-i18n="notif_f_risk">风控</button>
+              <button type="button" data-nfilt="system" onclick="setNotifFilter('system')" data-i18n="notif_f_system">系统</button>
+            </div>
+            <div id="notifList" class="notif-list">
+              <div class="notif-empty" data-i18n="notif_empty">暂无通知事件，新成交、风控与系统动态将实时推送至此。</div>
+            </div>
+          </div>
+        </div>
       </div>
     </div>
   </header>
+
+  <div id="pqToastStack" class="pq-toast-stack" aria-live="polite"></div>
 
   <div class="wrap">
     <div id="beginnerBanner" class="beginner-banner">
@@ -117,6 +171,34 @@
         </div>
       </div>
     </div>
+
+    <!-- ==================== 跨市场生存优先 · 杠铃隔离 · 反手痒纪律卡（可折叠） ==================== -->
+    <section class="card survival-card" id="survivalDisciplineCard">
+      <div class="survival-head" onclick="toggleSurvivalCard()" role="button" tabindex="0" aria-expanded="true">
+        <div class="survival-head-left">
+          <svg class="sf-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+          <span class="survival-title" data-i18n="survival_card_title">生存优先 · 容错边际与反手痒纪律</span>
+          <span class="pill pill-gain" id="survivalScorePill">-- / 100</span>
+          <span class="survival-headline" id="survivalHeadlineText" data-i18n="survival_loading">正在审计三市场杠铃隔离与摩擦税…</span>
+        </div>
+        <button type="button" class="btn btn-ghost survival-toggle-btn" id="survivalToggleBtn" onclick="event.stopPropagation(); toggleSurvivalCard()" data-i18n="survival_collapse">收起</button>
+      </div>
+      <div class="survival-body" id="survivalDisciplineBody"></div>
+    </section>
+
+    <!-- ==================== L2-L4 工业量化底座 · 正交双体制 · 延迟闸门 · 知识库研究（默认折叠按需展开） ==================== -->
+    <section class="card survival-card collapsed" id="industrialQuantCard">
+      <div class="survival-head" onclick="toggleIndustrialQuantCard()" role="button" tabindex="0" aria-expanded="false">
+        <div class="survival-head-left">
+          <svg class="sf-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/></svg>
+          <span class="survival-title" data-i18n="industrial_card_title">工业量化底座 · L2 正交组合 · L3 知识库 · L4 体制守门</span>
+          <span class="pill pill-mute" id="industrialRegimePill">REGIME --</span>
+          <span class="survival-headline" id="industrialHeadlineText" data-i18n="industrial_hint_collapsed">默认折叠以零开销运行 · 点击展开查看海龟 CTA、协整配对、延迟压测与知识库研究</span>
+        </div>
+        <button type="button" class="btn btn-ghost survival-toggle-btn" id="industrialToggleBtn" onclick="event.stopPropagation(); toggleIndustrialQuantCard()" data-i18n="survival_expand">展开</button>
+      </div>
+      <div class="survival-body" id="industrialQuantBody"></div>
+    </section>
 
     <!-- ==================== 分区一：美股传统金融 ==================== -->
     <div id="partitionUsTop">
@@ -203,7 +285,12 @@
             <button type="button" data-labtab="rmt" data-i18n="lab_tab_rmt" onclick="switchLabTab('rmt')">RMT 黎曼测地突变</button>
             <button type="button" data-labtab="overfit" data-i18n="lab_tab_overfit" onclick="switchLabTab('overfit')">抗过拟合审计</button>
             <button type="button" data-labtab="prismflow" data-i18n="lab_tab_prismflow" onclick="switchLabTab('prismflow')">PrismFlow 因子进化</button>
+            <button type="button" data-labtab="hypotheses" data-i18n="lab_tab_hypotheses" onclick="switchLabTab('hypotheses')">跨市场假设演化</button>
           </div>
+          <button type="button" class="btn btn-autopilot-top" id="btnLabAutopilot" onclick="openAutopilotModal('tradfi')" style="height:29px;padding:0 11px;font-size:12px;">
+            <span class="apple-dot ok" id="labAutopilotDot" aria-hidden="true"></span>
+            <span data-i18n="btn_lab_autopilot">美股调度中心</span>
+          </button>
           <button type="button" class="btn" data-i18n="btn_lab_switches" onclick="openSettingsDrawer('lab')">实验开关</button>
         </div>
       </div>
@@ -310,6 +397,11 @@
           </div>
         </div>
       </div>
+
+      <!-- Tab 7: Cross-Market Hypothesis Evolution Registry (TradFi) -->
+      <div id="labSubHypotheses" class="lab-subpane">
+        <div id="tradfiHypothesisBox" class="empty" data-i18n="empty_tradfi_hyp">正在同步美股零未来函数假设演化台账…</div>
+      </div>
     </div>
 
     <!-- 三、模拟盘持仓与 20 股行情信号池（通栏展示，彻底无横向滚动条） -->
@@ -354,6 +446,8 @@
             <button type="button" class="omni-lev-btn" data-lev="10" onclick="setFuturesLeverage(10)">10x</button>
             <button type="button" class="omni-lev-btn" data-lev="15" onclick="setFuturesLeverage(15)">15x</button>
             <button type="button" class="omni-lev-btn" data-lev="20" onclick="setFuturesLeverage(20)">20x</button>
+            <button type="button" class="omni-lev-btn" data-lev="30" onclick="setFuturesLeverage(30)">30x</button>
+            <button type="button" class="omni-lev-btn" data-lev="40" onclick="setFuturesLeverage(40)">40x</button>
           </div>
           <button id="btnScanCrypto" type="button" class="btn btn-primary" onclick="scanCryptoOmni(false)" data-i18n="btn_crypto_scan">刷新行情矩阵</button>
           <button type="button" class="btn" onclick="scanCryptoOmni(true)" data-i18n="btn_crypto_scan_ai">AI 催化复核</button>
@@ -448,10 +542,28 @@
         </div>
         <div id="levAuditBox" class="empty" data-i18n="empty_lev_audit">正在加载杠杆压力测试矩阵…</div>
       </div>
+
+      <div class="card" id="cryptoHypothesisCard">
+        <div class="card-head">
+          <h3><span data-i18n="card_crypto_hyp_title">加密衍生品全自动假设演化台账</span> <span class="card-head-sub" data-i18n="card_crypto_hyp_sub">严格收盘 1h K线 · 隔离沙盒 + Prefix Invariance 零未来证明 · Benchmark Zoo + DSR 衰减淘汰</span></h3>
+          <button type="button" class="btn" onclick="evolveHypothesesUI('crypto')" data-i18n="btn_evolve_hyp">立即演化重验 ($0)</button>
+        </div>
+        <div id="cryptoHypothesisBox" class="empty" data-i18n="empty_crypto_hyp">正在同步加密永续全自动假设演化台账…</div>
+      </div>
     </div><!-- /#partitionCryptoView -->
 
     <!-- ==================== 分区三：独立预测交易终端 (Polymarket / Binance / CLOB L2) ==================== -->
     <div id="partitionPredictionView" style="display:none;">
+      <div class="exec-cmd-bar pred-exec-bar" id="predExecModeBar">
+        <div class="exec-cmd-left">
+          <span class="pill pill-info" id="predModePill" data-i18n="pred_mode_paper_pill">模拟盘 · 虚拟资金 ($1,000)</span>
+          <span id="predModeDesc" style="color:var(--ink-2);font-size:12px;" data-i18n="pred_mode_paper_desc">当前为 Polymarket 模拟盘（CLOB L2 实盘深度扣滑点撮合，绝不消耗真实 USDC）。</span>
+        </div>
+        <div class="exec-cmd-right">
+          <button type="button" id="btnPredLiveToggle" class="btn" data-i18n="btn_pred_live_on" onclick="onTogglePredictionLiveClick()">开启预测实盘自动下注</button>
+          <button type="button" class="btn btn-ghost" data-i18n="btn_open_live_manual" onclick="openLiveManualModal(false)">实盘交易手册</button>
+        </div>
+      </div>
       <div class="pred-hero-card">
         <div class="pred-hero-top">
           <div class="pred-title-cluster">
@@ -462,7 +574,7 @@
           <div class="pred-hero-actions">
             <div class="pred-auto-pill" id="predAutoPill">
               <span class="pred-pulse-dot" id="predAutoDot"></span>
-              <span id="predAutoText" data-i18n="pred_auto_standby">7×24 自治待命中</span>
+              <span id="predAutoText" data-i18n="pred_auto_standby">自动交易未开启</span>
               <button type="button" class="pred-auto-btn" id="btnPredAutoToggle" data-i18n="pred_auto_start" onclick="togglePredictionAuto()">开启 7×24 自动交易</button>
             </div>
             <button id="btnScanPred" type="button" class="btn btn-primary" onclick="scanPrediction(false)" data-i18n="btn_pred_scan">刷新扫描</button>
@@ -537,15 +649,29 @@
             <div class="seg" id="predLedgerTabs">
               <button type="button" class="active" data-tab="positions" onclick="setPredLedgerTab('positions')"><span data-i18n="pred_tab_positions">活跃持仓</span> <span id="predTabPosCount">(0)</span></button>
               <button type="button" data-tab="settled" onclick="setPredLedgerTab('settled')"><span data-i18n="pred_tab_settled">已结算 &amp; Brier</span> <span id="predTabSetCount">(0)</span></button>
-              <button type="button" data-tab="autolog" onclick="setPredLedgerTab('autolog')"><span data-i18n="pred_tab_autolog">7×24 自治日志</span> <span id="predTabLogCount">(0)</span></button>
-              <button type="button" data-tab="calibration" onclick="setPredLedgerTab('calibration')"><svg class="sf-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg><span data-i18n="pred_tab_calibration">5m 回测 &amp; 校准实验室</span></button>
-              <button type="button" data-tab="arbitrage" onclick="setPredLedgerTab('arbitrage')"><svg class="sf-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/><line x1="12" y1="12" x2="18.3" y2="5.7"/></svg><span data-i18n="pred_tab_arbitrage">组合套利雷达</span> <span id="predTabArbCount">(0)</span></button>
-              <button type="button" data-tab="livegate" onclick="setPredLedgerTab('livegate')"><svg class="sf-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg><span data-i18n="pred_tab_livegate">CLOB 实盘门禁 &amp; EIP-712</span></button>
+              <button type="button" data-tab="autolog" onclick="setPredLedgerTab('autolog')"><span data-i18n="pred_tab_autolog">自动交易日志</span> <span id="predTabLogCount">(0)</span></button>
             </div>
           </div>
           <span class="pill pill-mute" id="predPosCountPill">0 pos</span>
         </div>
         <div id="predLedgerBox" class="empty" data-i18n="empty_pred_pos">尚无预测事件模拟持仓，可在上方盘口卡片点击买涨/买跌或开启 7×24 自治引擎自动建仓。</div>
+      </div>
+
+      <div class="card" id="predEngineCard">
+        <div class="card-head">
+          <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;width:100%;justify-content:space-between;">
+            <h3 style="margin:0;"><span data-i18n="card_pred_engine_title">预测量化引擎与实盘工作台</span> <span class="card-head-sub" data-i18n="card_pred_engine_sub">高频做市 · 防幻觉 5-Agent 研投 · 校准回测 · 组合套利 · 实盘 5 重门禁</span></h3>
+            <div class="seg" id="predEngineTabs">
+              <button type="button" class="active" data-etab="routea" onclick="setPredEngineTab('routea')"><svg class="sf-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg><span data-i18n="pred_tab_routea">Route A 多支柱</span></button>
+              <button type="button" data-etab="prismmake" onclick="setPredEngineTab('prismmake')"><svg class="sf-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg><span data-i18n="pred_tab_prismmake">PrismMake 做市</span></button>
+              <button type="button" data-etab="prismmind" onclick="setPredEngineTab('prismmind')"><svg class="sf-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="5" r="2.5"/><circle cx="5" cy="19" r="2.5"/><circle cx="19" cy="19" r="2.5"/><line x1="10.7" y1="7.2" x2="6.3" y2="16.8"/><line x1="13.3" y1="7.2" x2="17.7" y2="16.8"/><line x1="7.5" y1="19" x2="16.5" y2="19"/></svg><span data-i18n="pred_tab_prismmind">PrismMind 研投 OS</span></button>
+              <button type="button" data-etab="calibration" onclick="setPredEngineTab('calibration')"><svg class="sf-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg><span data-i18n="pred_tab_calibration">5m 回测 &amp; 校准实验室</span></button>
+              <button type="button" data-etab="arbitrage" onclick="setPredEngineTab('arbitrage')"><svg class="sf-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/><line x1="12" y1="12" x2="18.3" y2="5.7"/></svg><span data-i18n="pred_tab_arbitrage">组合套利雷达</span> <span id="predTabArbCount">(0)</span></button>
+              <button type="button" data-etab="livegate" onclick="setPredEngineTab('livegate')"><svg class="sf-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg><span data-i18n="pred_tab_livegate">CLOB 实盘门禁 &amp; EIP-712</span></button>
+            </div>
+          </div>
+        </div>
+        <div id="predEngineBox" class="empty" data-i18n="empty_pred_engine">正在同步 PrismMake 高频做市与 PrismMind 防幻觉研投引擎…</div>
       </div>
     </div><!-- /#partitionPredictionView -->
 
@@ -588,7 +714,7 @@
           <button data-mode="held" data-i18n="tab_h19_held" onclick="setH19Mode('held')">我的持仓</button>
         </div>
       </div>
-      <div id="h19Box" class="empty" data-i18n="empty_h19">尚未生成观察清单：请双击 生成H19选股清单.bat。</div>
+      <div id="h19Box" class="empty" data-i18n="empty_h19">尚未生成观察清单：可在终端运行 `prismquant h19-watchlist` 生成。</div>
     </div>
 
     <div class="card" data-dev-only="1">
@@ -596,7 +722,7 @@
         <h3><span data-i18n="card_opt_title">OPRA 期权链快照沉淀</span> <span class="card-head-sub" data-i18n="card_opt_sub">近月 vs 远月隐含波动率（期限比 &gt; 1.0 代表短期恐慌倒挂）</span></h3>
         <span id="optMeta" class="pill pill-mute" data-i18n="opt_zero_days">0 天</span>
       </div>
-      <div id="optBox" class="empty" data-i18n="empty_opt">尚未采集期权链快照：请每天收盘前双击 采集期权链.bat。</div>
+      <div id="optBox" class="empty" data-i18n="empty_opt">尚未采集期权链快照：可在终端运行 `prismquant collect-options` 采集。</div>
     </div>
 
     <div class="card" data-dev-only="1">
@@ -604,7 +730,7 @@
         <h3><span data-i18n="card_evo_title">模型复盘与盈亏归因</span> <span class="card-head-sub" data-i18n="card_evo_sub">FIFO 闭环统计 · 绝不盘中无监督乱改参</span></h3>
         <span id="evoMeta" class="pill pill-mute" data-i18n="pill_evo_pending">待复盘</span>
       </div>
-      <div id="evoBox" class="empty" data-i18n="empty_evo">尚未生成复盘报告：可双击 模型复盘与进化报告.bat 生成闭环胜率与盈亏归因。</div>
+      <div id="evoBox" class="empty" data-i18n="empty_evo">尚未生成复盘报告：可在终端运行 `prismquant evolve-report` 生成闭环胜率与盈亏归因。</div>
     </div>
 
     <!-- 六、最近运行事件（固定高度区域，仅上下滚动） -->
@@ -690,6 +816,10 @@
           <svg class="snav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 3h6"/><path d="M10 3v5.4L5.2 17.2A2 2 0 0 0 7 20h10a2 2 0 0 0 1.8-2.8L14 8.4V3"/><path d="M8.5 14h7"/></svg>
           <span data-i18n="nav_lab">实验室</span>
         </button>
+        <button class="snav-btn" data-tab="manuals" onclick="switchSettingsTab('manuals')">
+          <svg class="snav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+          <span data-i18n="nav_manuals">命令与实盘手册</span>
+        </button>
 
         <div class="snav-foot">
           <svg width="28" height="28" viewBox="0 0 32 32" fill="none" aria-hidden="true">
@@ -708,7 +838,7 @@
       </nav>
 
       <div class="sstage">
-        <button class="smodal-close" aria-label="Close" onclick="closeSettingsDrawer()">✕</button>
+        <button class="smodal-close" aria-label="Close" onclick="closeSettingsDrawer()"><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M3.5 3.5l9 9M12.5 3.5l-9 9"/></svg></button>
         <div class="sstage-body">
 
           <!-- 1. 通用与外观 -->
@@ -831,6 +961,92 @@
               <button type="button" class="btn btn-primary" id="btnSaveVenue" data-i18n="btn_save_venue" onclick="saveVenueSettings()">保存渠道配置</button>
             </div>
             <div id="venueFeedback" class="cfg-feedback"></div>
+
+            <!-- 嘉信 OAuth2 网页一体化重授权向导（每 7 天过期时无需脚本黑框，网页直接完成授权） -->
+            <div id="schwabOauthCard" style="display:none;margin-top:16px;">
+              <div class="sgroup-title">
+                <span data-i18n="schwab_oauth_title">Charles Schwab (嘉信理财) OAuth2 一体化授权 / 每 7 天续期</span>
+                <span id="schwabOauthStatusPill" class="pill pill-mute">-</span>
+              </div>
+              <div class="sgroup-card">
+                <div class="srow-stack">
+                  <div class="srow-label" data-i18n="schwab_oauth_s1_lbl">第 1 步：生成嘉信官方登录授权链接</div>
+                  <div class="srow-desc" style="margin-bottom:8px;" data-i18n="schwab_oauth_s1_desc">系统将自动使用已加密保存（或上方刚填入）的 Client ID / Secret 生成一次性授权网址并在新标签页打开，完成登录后浏览器将跳转至 https://127.0.0.1/?code=...（提示无法连接属正常现象，切勿刷新）。</div>
+                  <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                    <button type="button" class="btn btn-primary" id="btnSchwabStartOauth" data-i18n="schwab_oauth_s1_btn" onclick="startSchwabWebOauth()">生成并打开嘉信登录页</button>
+                    <a id="schwabAuthUrlLink" href="#" target="_blank" rel="noopener noreferrer" style="display:none;font-size:12px;color:var(--brand);text-decoration:underline;" data-i18n="schwab_oauth_open_link">手动打开授权链接 ↗</a>
+                  </div>
+                </div>
+                <div class="srow-stack" style="border-top:1px solid var(--divider);padding-top:10px;">
+                  <div class="srow-label" data-i18n="schwab_oauth_s2_lbl">第 2 步：粘贴浏览器回跳的完整网址完成令牌加密保存</div>
+                  <div class="srow-desc" style="margin-bottom:6px;" data-i18n="schwab_oauth_s2_desc">将地址栏完整的 https://127.0.0.1/?code=... 粘贴到下方（以密码掩码保护，绝不写入明文日志），点击完成授权并自动做 SPY 只读连通校验。</div>
+                  <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                    <input type="password" id="schwabCallbackUrlInput" class="cfg-input" style="flex:1;min-width:240px;" autocomplete="off" data-i18n-placeholder="schwab_oauth_cb_ph" placeholder="粘贴 https://127.0.0.1/?code=... 完整回调网址">
+                    <button type="button" class="btn btn-primary" id="btnSchwabCompleteOauth" data-i18n="schwab_oauth_s2_btn" onclick="completeSchwabWebOauth()">完成授权并校验连通</button>
+                  </div>
+                </div>
+                <div id="schwabOauthFeedback" class="cfg-feedback" style="margin:6px 14px 10px;"></div>
+              </div>
+            </div>
+
+            <!-- 预测市场实盘双轨凭据中心：Polymarket Polygon 私钥 / 币安 Web3 预测交易 (SAPI) -->
+            <div id="predCredSettingsCard" style="margin-top:18px;">
+              <div class="sgroup-title">
+                <span data-i18n="pred_cred_title">预测市场实盘轨道与凭据（Polymarket / 币安预测）</span>
+                <span id="predCredStatusPill" class="pill pill-mute">-</span>
+              </div>
+              <div class="sgroup-card" style="padding:12px 14px;">
+                <div class="vault-factor-tabs pred-track-tabs" id="predCredTrackTabs">
+                  <button type="button" id="predProvTabPoly" class="active" onclick="selectPredictionLiveProvider('polymarket')" data-i18n="pred_prov_poly">Polymarket CLOB (Polygon)</button>
+                  <button type="button" id="predProvTabBinance" onclick="selectPredictionLiveProvider('binance_prediction')" data-i18n="pred_prov_binance">币安 Web3 预测 (SAPI)</button>
+                </div>
+
+                <div id="predPolyCredBox">
+                  <div id="predPolyVaultHint"></div>
+                  <div class="cfg-row">
+                    <div class="cfg-label">
+                      <span data-i18n="pred_poly_key_lbl">Polymarket Polygon 钱包私钥 (polymarket_private_key)</span>
+                      <span id="predPolyKeyPill" class="pill pill-mute">-</span>
+                    </div>
+                    <div class="srow-desc" style="margin-bottom:6px;" data-i18n="pred_poly_key_desc">用于 Polygon 链上 Polymarket CLOB 的 EIP-712 订单签名。仅加密托管于本地 PrismVault，封存或点击 KILL 时自动原地清零内存。</div>
+                    <div class="pwd-field-wrap">
+                      <input type="password" id="cfgPolyPrivateKey" class="cfg-input" autocomplete="off" placeholder="0x...">
+                      <button type="button" class="pwd-eye-btn" aria-label="Toggle visibility" onclick="toggleSecretVisibility('cfgPolyPrivateKey', this)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg></button>
+                    </div>
+                  </div>
+                  <div class="cfg-row" style="margin-top:10px;">
+                    <div class="cfg-label">
+                      <span data-i18n="pred_poly_funder_lbl">Polymarket 代理/资金钱包地址（可选）</span>
+                      <span id="predPolyFunderPill" class="pill pill-mute">-</span>
+                    </div>
+                    <div class="srow-desc" style="margin-bottom:6px;" data-i18n="pred_poly_funder_desc">若使用 Polymarket 邮箱/代理合约账户存放 USDC，请填写 Proxy/Funder 地址；EOA 钱包直连可留空。</div>
+                    <input type="text" id="cfgPolyFunderAddr" class="cfg-input" autocomplete="off" data-i18n-placeholder="pred_poly_funder_ph" placeholder="0x...（EOA 直连可留空）">
+                  </div>
+                  <div class="cfg-actions" style="margin-top:10px;">
+                    <button type="button" class="btn btn-primary" id="btnSavePredCred" data-i18n="pred_cred_save" onclick="savePredictionCredSettings()">保存预测轨道与私钥</button>
+                    <button type="button" class="btn" id="btnClearPolyKey" style="display:none;" data-i18n="pred_cred_clear" onclick="clearPolymarketKey()">清除已存私钥</button>
+                  </div>
+                </div>
+
+                <div id="predBinanceCredBox" style="display:none;">
+                  <div class="cfg-row">
+                    <div class="cfg-label">
+                      <span data-i18n="pred_bn_title">复用币安 API 密钥（需勾选 PREDICTION_TRADE 权限）</span>
+                      <span id="predBinanceApiPill" class="pill pill-mute">-</span>
+                    </div>
+                    <div class="srow-desc" style="margin-bottom:8px;" data-i18n="pred_bn_desc">直接复用上方 Binance 渠道的 API Key / Secret 访问 /sapi/v1/w3w/wallet/prediction/*，无需导入任何 Polygon 私钥。先点击下方只读探针核实账号下的预测钱包、余额与盘口。</div>
+                  </div>
+                  <div class="cfg-actions" style="margin-top:6px;">
+                    <button type="button" class="btn" id="btnProbeBinancePred" data-i18n="pred_bn_probe_btn" onclick="probeBinancePredictionApi()">只读探测币安预测钱包与市场 ($0)</button>
+                    <button type="button" class="btn btn-primary" id="btnSavePredTrackBn" data-i18n="pred_bn_save_track" onclick="savePredictionCredSettings()">设为默认预测实盘轨道</button>
+                    <button type="button" class="btn" id="btnGoBinanceVenue" style="display:none;" data-i18n="pred_bn_go_venue" onclick="selectVenueCard('binance'); document.getElementById('venueCardsGrid')?.scrollIntoView({behavior:'smooth',block:'start'});">去配置币安 API</button>
+                  </div>
+                  <div id="binancePredProbeBox" class="pred-probe-box" style="display:none;"></div>
+                </div>
+
+                <div id="predCredFeedback" class="cfg-feedback" style="margin-top:8px;"></div>
+              </div>
+            </div>
 
             <div id="venueGuideContainer" style="margin-top:18px"></div>
           </div>
@@ -1088,9 +1304,9 @@
                 </div>
               </div>
               <div class="srow">
-                <div class="srow-left"><div class="srow-label" data-i18n="lbl_orders_loop">每日最大委托笔数 / 引擎盯盘周期 (秒)</div><div class="srow-desc" data-i18n="desc_orders_loop">防止高频异常循环并调节策略评估节拍。</div></div>
+                <div class="srow-left"><div class="srow-label" data-i18n="lbl_orders_loop">每日最大委托笔数 (0=不限) / 引擎盯盘周期 (秒)</div><div class="srow-desc" data-i18n="desc_orders_loop">0 表示不限制每日下单次数，如需自设封顶可填正整数；右侧调节策略评估节拍。</div></div>
                 <div class="srow-right">
-                  <input type="number" id="cfgMaxOrdersDay" class="srow-input" style="width:80px" min="2" max="50" step="1" value="20">
+                  <input type="number" id="cfgMaxOrdersDay" class="srow-input" style="width:80px" min="0" max="100000" step="1" value="0">
                   <span class="muted">/</span>
                   <input type="number" id="cfgLoopSeconds" class="srow-input" style="width:80px" min="10" max="600" step="5" value="60">
                 </div>
@@ -1400,18 +1616,18 @@
                   <div class="srow-desc" data-i18n="desc_cops_cap">模拟初始本金由用户自主设定（默认 $10,000，支持 $20–$1,000,000）；右侧为实盘资金硬上限。</div>
                 </div>
                 <div class="srow-right" style="gap:6px;">
-                  <input type="number" step="100" min="20" max="1000000" id="cfgCryptoPaperCap" class="srow-input" style="width:104px;">
-                  <input type="number" step="10" min="20" max="50000" id="cfgFuturesLiveCap" class="srow-input" style="width:92px;">
+                  <input type="number" step="100" min="1" id="cfgCryptoPaperCap" class="srow-input" style="width:104px;">
+                  <input type="number" step="10" min="1" id="cfgFuturesLiveCap" class="srow-input" style="width:92px;">
                 </div>
               </div>
               <div class="srow">
                 <div class="srow-left">
                   <div class="srow-label" data-i18n="lbl_cops_lev">逐仓杠杆上限 / 单笔最大风险 (%)</div>
-                  <div class="srow-desc" data-i18n="desc_cops_lev">强制 ISOLATED 逐仓隔离与服务端标记价止损，系统底层硬上限为 20x。</div>
+                  <div class="srow-desc" data-i18n="desc_cops_lev">强制 ISOLATED 逐仓隔离与服务端标记价止损，自适应上限 30x，用户可按交易所合规范围自定义倍数。</div>
                 </div>
                 <div class="srow-right" style="gap:6px;">
-                  <input type="number" step="1" min="1" max="20" id="cfgFuturesLev" class="srow-input" style="width:82px;">
-                  <input type="number" step="0.25" min="0.25" max="6" id="cfgFuturesRiskPct" class="srow-input" style="width:82px;">
+                  <input type="number" step="1" min="1" max="125" id="cfgFuturesLev" class="srow-input" style="width:82px;">
+                  <input type="number" step="0.25" min="0.1" max="100" id="cfgFuturesRiskPct" class="srow-input" style="width:82px;">
                 </div>
               </div>
             </div>
@@ -1654,33 +1870,90 @@
             </div>
           </div>
 
+          <!-- 13. 命令手册与实盘指南 -->
+          <div id="pane-manuals" class="drawer-pane">
+            <h2 class="sstage-title" data-i18n="man_title">教程、命令与实盘手册</h2>
+            <p class="sstage-sub" data-i18n="man_sub">内置新人从零使用教程、跨平台标准 CLI 速查命令与《实盘交易手册》；每条命令支持一键复制。</p>
+            <div class="seg" id="manualsSubTabs" style="margin-bottom:14px;">
+              <button type="button" class="active" data-mtab="tutorial" data-i18n="man_tab_tutorial" onclick="switchManualsSubTab('tutorial')">新手从零教程</button>
+              <button type="button" data-mtab="cli" data-i18n="man_tab_cli" onclick="switchManualsSubTab('cli')">命令行启动与运维</button>
+              <button type="button" data-mtab="live" data-i18n="man_tab_live" onclick="switchManualsSubTab('live')">实盘交易手册（必读）</button>
+            </div>
+            <div id="manualsTutorialPane">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;flex-wrap:wrap;">
+                <span style="font-size:12px;color:var(--muted);" data-i18n="man_tut_path_hint">项目文档：docs/BEGINNER_TUTORIAL.md · CLI 操作台支持 tutorial 指令</span>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                  <button type="button" class="btn" data-i18n="man_btn_go_venue" onclick="switchSettingsTab('venue')">去配置交易渠道</button>
+                  <button type="button" class="btn btn-ghost" data-i18n="man_btn_go_vault" onclick="switchSettingsTab('security-vault')">去初始化安全金库</button>
+                </div>
+              </div>
+              <div id="manualsTutorialDocBox" class="live-manual-body" data-i18n="man_loading_tut">正在加载《新人从零使用教程》…</div>
+            </div>
+            <div id="manualsCliPane" style="display:none;">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;flex-wrap:wrap;">
+                <span style="font-size:12px;color:var(--muted);" data-i18n="man_cli_path_hint">项目文档：docs/USER_MANUAL.md · CLI 操作台内支持 commands / schwab auth / live-manual</span>
+                <button type="button" class="btn" data-i18n="man_btn_go_schwab" onclick="switchSettingsTab('venue'); selectVenueCard('schwab');">前往重新授权嘉信 (OAuth2)</button>
+              </div>
+              <div id="manualsCmdListBox" class="empty" data-i18n="man_loading_cli">正在加载命令行速查手册…</div>
+            </div>
+            <div id="manualsLivePane" style="display:none;">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;flex-wrap:wrap;">
+                <span style="font-size:12px;color:var(--muted);" data-i18n="man_live_path_hint">项目文档：docs/LIVE_TRADING_MANUAL.md</span>
+                <span id="manualsLiveAckBadge" class="pill pill-mute" data-i18n="man_ack_pending">尚未签署已读</span>
+              </div>
+              <div id="manualsLiveDocBox" class="live-manual-body" data-i18n="man_loading_live">正在加载《实盘交易手册》…</div>
+            </div>
+          </div>
+
         </div>
       </div>
     </div>
   </div>
 
-  <!-- 双保险实盘自动下单确认弹窗（需核验金库 MFA、设定资金上限并手输确认短语） -->
+  <!-- 双保险实盘自动下单确认弹窗（Apple 扁平化 Sheet） -->
   <div id="liveArmBackdrop" class="live-modal-backdrop" onclick="if(event.target===this)closeLiveArmModal()">
-    <div class="live-modal" role="dialog" aria-modal="true" aria-label="Live Auto-Trading Arm Confirmation">
-      <h3 data-i18n="live_modal_title">解锁实盘自动下单（双保险确认）</h3>
-      <div class="live-modal-warn" data-i18n="live_modal_warn">警告：开启后引擎将使用真实账户资金按策略信号自动限价委托。请确认资金硬上限与止损参数；任何时刻点击右上红色 KILL 可毫秒级急停并回退模拟盘。</div>
+    <div class="live-modal live-modal-sheet" role="dialog" aria-modal="true" aria-label="Live Auto-Trading Arm Confirmation">
+      <div class="apple-sheet-head">
+        <h3 data-i18n="live_modal_title">解锁实盘自动下单</h3>
+        <button type="button" class="apple-close-btn" aria-label="Close" onclick="closeLiveArmModal()"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
+      </div>
+      <div class="live-modal-warn" data-i18n="live_modal_warn">开启后引擎将使用真实账户资金按策略信号自动委托，任何时刻点击右上角 KILL 可立即急停并切回模拟盘。</div>
       <div id="liveModalVaultUnenrolledBanner" class="vault-banner-guide" style="display:none;">
-        <div data-i18n="live_modal_need_vault">安全门禁要求：开启实盘前必须先完成「安全金库与 MFA」初始化（主密码、安全问题、本地 .pqkey 与手机 Authenticator 绑定）。</div>
+        <div data-i18n="live_modal_need_vault">当前使用本机硬件加密模式，可直接开启实盘（免 MFA）。如需更高隔离与急停内存清零，可随时自愿升级「安全金库与 MFA」。</div>
         <div style="margin-top:8px;">
-          <button type="button" class="btn btn-primary" data-i18n="live_modal_go_enroll" onclick="closeLiveArmModal(); openSettingsDrawer('security-vault');">前往初始化安全金库与 MFA</button>
+          <button type="button" class="btn apple-btn-sm" data-i18n="live_modal_go_enroll" onclick="closeLiveArmModal(); openSettingsDrawer('security-vault');">可选：升级 MFA 安全金库</button>
         </div>
       </div>
-      <div id="liveModalCredRow" style="font-size:12px;color:var(--ink-2);margin-bottom:10px;">-</div>
-      <div class="cfg-row" style="margin-bottom:10px;">
-        <div class="cfg-label"><span data-i18n="live_modal_cap_lbl">当前渠道实盘资金硬上限 (USD / USDT)</span></div>
-        <input type="number" id="liveModalCapInput" class="cfg-input" min="20" max="100000" step="5" value="100">
-      </div>
-      <div id="liveModalMfaWrap" style="display:none;margin-bottom:10px;">
-        <div class="cfg-row" style="margin-bottom:8px;">
-          <div class="cfg-label"><span data-i18n="live_modal_totp_lbl">Authenticator 6 位动态验证码 (Step-Up MFA)</span></div>
-          <input type="text" id="liveModalTotpInput" class="cfg-input" inputmode="numeric" maxlength="6" autocomplete="one-time-code" data-i18n-placeholder="sv_ph_totp" placeholder="6 位动态验证码">
+      <div id="liveModalPredTrackSwitch" class="vault-factor-tabs pred-track-tabs" style="display:none;margin-bottom:10px;"></div>
+      <div id="liveModalCredRow" class="apple-sheet-meta">-</div>
+      <div id="liveModalPredGateRow" class="apple-gate-list" style="display:none;"></div>
+      <div class="manual-gate-box" id="liveModalManualGateBox">
+        <div class="manual-gate-top">
+          <div class="manual-gate-info">
+            <div class="manual-gate-title" data-i18n="live_man_gate_title">必读前置：《PrismQuant 实盘交易手册》</div>
+            <div class="manual-gate-desc" data-i18n="live_man_gate_desc">开启实盘前请先阅读风险说明与操作清单，资金上限完全由你自主设定。</div>
+          </div>
+          <div class="manual-gate-actions">
+            <span id="liveModalManualPill" class="pill pill-mute" data-i18n="live_man_pill_wait">待阅读</span>
+            <button type="button" class="btn btn-primary apple-btn-sm" data-i18n="live_man_btn_read" onclick="openLiveManualModal(true)">阅读手册</button>
+          </div>
         </div>
-        <div id="liveModalUnsealFactorsWrap" style="display:none;padding:9px 10px;border:1px solid var(--border);border-radius:8px;background:var(--sub-bg);">
+        <label class="cfg-check manual-gate-chk">
+          <input type="checkbox" id="liveModalManualRead" disabled>
+          <span data-i18n="live_man_ack_chk">我已完整阅读并理解《实盘交易手册》（docs/LIVE_TRADING_MANUAL.md）</span>
+        </label>
+      </div>
+      <div class="live-modal-row2">
+        <div class="cfg-row" id="liveModalCapRow" style="margin-bottom:8px;">
+          <div class="cfg-label"><span id="liveModalCapLabel" data-i18n="live_modal_cap_lbl">当前渠道实盘资金上限 (USD / USDT，可自由设定)</span></div>
+          <input type="number" id="liveModalCapInput" class="cfg-input" min="1" step="5" value="100">
+        </div>
+        <div id="liveModalMfaWrap" style="display:none;margin-bottom:8px;">
+          <div class="cfg-row" style="margin-bottom:6px;">
+            <div class="cfg-label"><span data-i18n="live_modal_totp_lbl">Authenticator 6 位动态验证码 (Step-Up MFA)</span></div>
+            <input type="text" id="liveModalTotpInput" class="cfg-input" inputmode="numeric" maxlength="6" autocomplete="one-time-code" data-i18n-placeholder="sv_ph_totp" placeholder="6 位动态验证码">
+          </div>
+          <div id="liveModalUnsealFactorsWrap" style="display:none;padding:9px 10px;border:1px solid var(--border);border-radius:12px;background:var(--sub-bg);">
           <div style="font-size:11.5px;color:var(--warn);font-weight:600;margin-bottom:6px;" data-i18n="live_modal_sealed_hint">金库当前处于加密封存态，请同时选择三选一凭证完成解封：</div>
           <div class="vault-factor-tabs" id="liveModalFactorTabs">
             <button type="button" class="active" data-factor="password" data-i18n="sv_tab_pwd" onclick="switchVaultFactorTab('liveModal', 'password')">交易密码</button>
@@ -1715,6 +1988,7 @@
             </div>
           </div>
         </div>
+        </div>
       </div>
       <label class="cfg-check" style="margin-bottom:8px;display:flex;align-items:center;gap:6px;font-size:12px;">
         <input type="checkbox" id="liveModalUnlockAll">
@@ -1732,6 +2006,27 @@
       <div class="cfg-actions" style="justify-content:flex-end;margin-top:8px;">
         <button type="button" class="btn btn-ghost" data-i18n="btn_cancel" onclick="closeLiveArmModal()">取消</button>
         <button type="button" class="btn btn-kill-quiet" id="btnConfirmArmLive" data-i18n="btn_confirm_live" onclick="confirmEnableLiveAuto()">确认解锁实盘自动下单</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 开启实盘前必读《实盘交易手册》独立阅读弹窗 -->
+  <div id="liveManualBackdrop" class="live-modal-backdrop" style="z-index:1300;" onclick="if(event.target===this)closeLiveManualModal()">
+    <div class="live-modal live-modal-sheet" style="max-width:720px;" role="dialog" aria-modal="true" aria-label="Live Trading Manual">
+      <div class="apple-sheet-head" style="margin-bottom:10px;">
+        <div style="display:flex;align-items:center;gap:10px;">
+          <h3 style="margin:0;" data-i18n="live_man_modal_title">实盘交易手册与风险须知</h3>
+          <span class="pill pill-mute" style="font-family:var(--font-code);font-size:11px;">docs/LIVE_TRADING_MANUAL.md</span>
+        </div>
+        <button type="button" class="apple-close-btn" aria-label="Close" onclick="closeLiveManualModal()"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
+      </div>
+      <div id="liveManualModalBody" class="live-manual-body" onscroll="onLiveManualScroll(this)" style="max-height:58vh;" data-i18n="man_loading_live">正在加载《实盘交易手册》…</div>
+      <div class="apple-manual-foot">
+        <div id="liveManualScrollHint" style="font-size:12px;color:var(--muted);" data-i18n="live_man_scroll_hint">请向下滚动至手册底部以启用确认按钮。</div>
+        <div class="cfg-actions" style="margin:0;">
+          <button type="button" class="btn btn-ghost" data-i18n="btn_close" onclick="closeLiveManualModal()">关闭</button>
+          <button type="button" class="btn btn-primary" id="btnAckLiveManual" disabled data-i18n="live_man_btn_confirm" onclick="confirmLiveManualRead()">确认已完整阅读</button>
+        </div>
       </div>
     </div>
   </div>
@@ -1806,6 +2101,30 @@
       <div class="cfg-actions" style="justify-content:flex-end;margin-top:10px;">
         <button type="button" class="btn btn-ghost" data-i18n="btn_cancel" onclick="closeKillConfirmModal()">取消</button>
         <button type="button" class="btn btn-kill-quiet" id="btnConfirmKillNow" style="background:var(--loss-solid);color:#fff;border-color:var(--loss-solid);" data-i18n="kc_btn_confirm" onclick="confirmExecuteKill()">确认紧急停止并封存金库</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 分区隔离 7x24 Mission Control 自动化调度中心（传统金融美股 / 加密货币衍生品 / 预测市场 独立指挥舱） -->
+  <div id="autopilotModalBackdrop" class="autopilot-modal-backdrop" onclick="if(event.target===this)closeAutopilotModal()">
+    <div id="autopilotModalSheet" class="autopilot-modal" data-domain="tradfi" role="dialog" aria-modal="true" aria-label="Autopilot Mission Control">
+      <div class="autopilot-modal-head">
+        <div class="mc-head-left">
+          <div id="autopilotDomainIcon" class="mc-domain-badge" aria-hidden="true"></div>
+          <div style="min-width:0;">
+            <div class="mc-title-row">
+              <h3 id="autopilotModalTitle" style="margin:0;font-size:16px;font-weight:700;letter-spacing:-0.01em;color:var(--ink);" data-i18n="autopilot_modal_title">分区全自动调度中心</h3>
+              <span id="autopilotDomainTag" class="mc-domain-pill">MISSION CONTROL</span>
+            </div>
+            <div id="autopilotModalSub" style="font-size:12px;color:var(--muted);margin-top:3px;" data-i18n="autopilot_modal_sub">按当前所在市场独立调度与管理后台 7×24 全自动引擎</div>
+          </div>
+        </div>
+        <button type="button" class="btn btn-ghost mc-close-btn" aria-label="Close" onclick="closeAutopilotModal()">
+          <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M3.5 3.5l9 9M12.5 3.5l-9 9"/></svg>
+        </button>
+      </div>
+      <div id="autopilotModalBody" class="autopilot-modal-body">
+        <div class="empty" data-i18n="autopilot_modal_loading">正在连接分区全自动调度引擎…</div>
       </div>
     </div>
   </div>

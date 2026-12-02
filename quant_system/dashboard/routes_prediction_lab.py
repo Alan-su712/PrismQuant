@@ -39,6 +39,7 @@ PREDICTION_LAB_GET_PATHS: frozenset[str] = frozenset({
     "/api/lab/gex",
     "/api/lab/overfit",
     "/api/prediction/overview",
+    "/api/prediction/route-a/status",
     "/api/autopilot/status",
 })
 
@@ -58,6 +59,7 @@ PREDICTION_LAB_POST_PATHS: frozenset[str] = frozenset({
     "/api/prediction/arb-scan",
     "/api/prediction/arb-execute",
     "/api/prediction/clob-preview",
+    "/api/prediction/binance/probe",
     "/api/prediction/reset",
     "/api/prediction/close-early",
 })
@@ -92,6 +94,8 @@ def handle_prediction_lab_get(handler: Any, srv: Any, path: str, qs: dict[str, l
 
     if path == "/api/lab/overview":
         try:
+            from quant_system.dashboard.autopilot_orchestrator import get_autopilot_orchestrator
+
             sym = (qs.get("symbol") or ["SPY"])[0]
             overview = build_lab_overview(
                 symbol_gex=sym,
@@ -102,6 +106,38 @@ def handle_prediction_lab_get(handler: Any, srv: Any, path: str, qs: dict[str, l
                 risk_radar_path=srv.resolved_risk_radar_path(),
                 h19_watchlist_path=srv.h19_watchlist_path,
             )
+            orch = get_autopilot_orchestrator(
+                runtime_config_path=srv.runtime_config_path,
+                secrets_path=srv.secrets_path,
+                kill_switch_path=srv.kill_switch_path,
+                risk_radar_path=srv.resolved_risk_radar_path(),
+                options_snapshots_dir=srv.options_snapshots_dir,
+                paper_ledger_path=srv.paper_ledger_path or PAPER_LEDGER_PATH,
+                h19_watchlist_path=srv.h19_watchlist_path,
+            )
+            # 合并传统金融自动化调度中心最新后台缓存（零点击即看最新产出）
+            for cache_key, job_id in (
+                ("stress", "tradfi_lab_stress"),
+                ("debate", "tradfi_lab_debate"),
+                ("rmt", "tradfi_lab_rmt"),
+                ("overfit", "tradfi_lab_overfit"),
+            ):
+                cached = orch.get_cached_payload(job_id)
+                if isinstance(cached, dict) and cached:
+                    overview[cache_key] = cached
+            gex_cached = orch.get_cached_payload("tradfi_lab_gex")
+            if isinstance(gex_cached, dict) and gex_cached and str(gex_cached.get("symbol") or "").upper() == str(sym).upper():
+                overview["gex"] = gex_cached
+            pf_cached = orch.get_cached_payload("tradfi_lab_prismflow")
+            if isinstance(pf_cached, dict) and pf_cached:
+                if isinstance(pf_cached.get("pf_eval"), dict):
+                    overview["pf_eval"] = pf_cached["pf_eval"]
+                if isinstance(pf_cached.get("pf_evolve"), dict):
+                    overview["pf_evolve"] = pf_cached["pf_evolve"]
+            hyp_cached = orch.get_cached_payload("tradfi_lab_hypotheses")
+            if isinstance(hyp_cached, dict) and hyp_cached:
+                overview["hypotheses"] = hyp_cached
+            overview["autopilot_tradfi"] = orch.get_status(domain="tradfi")
             handler._send_json(overview, 200)
         except Exception as err:  # noqa: BLE001
             handler._send_json(
@@ -142,12 +178,17 @@ def handle_prediction_lab_get(handler: Any, srv: Any, path: str, qs: dict[str, l
         try:
             from quant_system.dashboard.autopilot_orchestrator import get_autopilot_orchestrator
 
+            dom = str((qs.get("domain") or [""])[0] or "").strip().lower() or None
             orch = get_autopilot_orchestrator(
                 runtime_config_path=srv.runtime_config_path,
                 secrets_path=srv.secrets_path,
                 kill_switch_path=srv.kill_switch_path,
+                risk_radar_path=srv.resolved_risk_radar_path(),
+                options_snapshots_dir=srv.options_snapshots_dir,
+                paper_ledger_path=srv.paper_ledger_path or PAPER_LEDGER_PATH,
+                h19_watchlist_path=srv.h19_watchlist_path,
             )
-            handler._send_json(orch.get_status(), 200)
+            handler._send_json(orch.get_status(domain=dom), 200)
         except Exception as err:  # noqa: BLE001
             handler._send_json(
                 {"ok": False, "error": sanitize_text(f"读取全自动调度器状态异常：{type(err).__name__}: {err}")},
@@ -166,6 +207,7 @@ def handle_prediction_lab_get(handler: Any, srv: Any, path: str, qs: dict[str, l
             from quant_system.prediction.clob_live_executor import evaluate_prediction_live_gate
             from quant_system.prediction.combinatorial_arb import load_combinatorial_arb_scan
             from quant_system.prediction.prediction_ledger import load_prediction_paper_ledger
+            from quant_system.secrets_store import get_secret_masked
 
             rt_cfg = load_runtime_config(srv.runtime_config_path)
             p_scan = _read_json(_resolved_pred_scan_path())
@@ -181,12 +223,47 @@ def handle_prediction_lab_get(handler: Any, srv: Any, path: str, qs: dict[str, l
             brier_guard = compute_online_brier_guard(p_ledger)
             cal_report = load_prediction_calibration_report()
             arb_scan = load_combinatorial_arb_scan()
-            live_gate = evaluate_prediction_live_gate(
+            live_gate_polymarket = evaluate_prediction_live_gate(
                 ledger_state=p_ledger,
                 auto_status=auto_st,
                 cfg=rt_cfg,
                 secrets_path=srv.secrets_path,
+                provider="polymarket",
             )
+            live_gate_binance = evaluate_prediction_live_gate(
+                ledger_state=p_ledger,
+                auto_status=auto_st,
+                cfg=rt_cfg,
+                secrets_path=srv.secrets_path,
+                provider="binance_prediction",
+            )
+            active_pred_prov = str(getattr(rt_cfg, "prediction_live_provider", "polymarket") or "polymarket").strip().lower()
+            if active_pred_prov not in {"polymarket", "binance_prediction"}:
+                active_pred_prov = "polymarket"
+            live_gate = live_gate_binance if active_pred_prov == "binance_prediction" else live_gate_polymarket
+            pred_creds = {
+                "provider": active_pred_prov,
+                "polymarket_private_key": get_secret_masked(
+                    "polymarket_private_key",
+                    env_var="POLYMARKET_PRIVATE_KEY",
+                    path=srv.secrets_path,
+                ),
+                "polymarket_funder_address": get_secret_masked(
+                    "polymarket_funder_address",
+                    env_var="POLYMARKET_FUNDER_ADDRESS",
+                    path=srv.secrets_path,
+                ),
+                "binance_api_key": get_secret_masked(
+                    "binance_api_key",
+                    env_var="BINANCE_API_KEY",
+                    path=srv.secrets_path,
+                ),
+                "binance_api_secret": get_secret_masked(
+                    "binance_api_secret",
+                    env_var="BINANCE_API_SECRET",
+                    path=srv.secrets_path,
+                ),
+            }
             orch = get_autopilot_orchestrator(
                 runtime_config_path=srv.runtime_config_path,
                 secrets_path=srv.secrets_path,
@@ -208,8 +285,14 @@ def handle_prediction_lab_get(handler: Any, srv: Any, path: str, qs: dict[str, l
                         "prediction_auto_max_open": rt_cfg.prediction_auto_max_open,
                         "prediction_early_tp_prob": rt_cfg.prediction_early_tp_prob,
                         "prediction_daily_loss_cap_pct": rt_cfg.prediction_daily_loss_cap_pct,
+                        "prediction_max_stake_usd": rt_cfg.prediction_max_stake_usd,
                         "prediction_require_clob_l2": rt_cfg.prediction_require_clob_l2,
                         "prediction_strategy_profile": rt_cfg.prediction_strategy_profile,
+                        "prediction_alpha_mode": rt_cfg.prediction_alpha_mode,
+                        "prediction_allow_mid_sl": rt_cfg.prediction_allow_mid_sl,
+                        "prediction_live_enabled": rt_cfg.prediction_live_enabled,
+                        "prediction_live_provider": active_pred_prov,
+                        "live_manual_acknowledged_at": rt_cfg.live_manual_acknowledged_at,
                     },
                     "scan": p_scan,
                     "ledger": p_ledger,
@@ -218,6 +301,11 @@ def handle_prediction_lab_get(handler: Any, srv: Any, path: str, qs: dict[str, l
                     "calibration_report": cal_report,
                     "arb_scan": arb_scan,
                     "live_gate": live_gate,
+                    "live_gates": {
+                        "polymarket": live_gate_polymarket,
+                        "binance_prediction": live_gate_binance,
+                    },
+                    "prediction_credentials": pred_creds,
                     "clob_preview": cached_preview,
                     "autopilot_status": autopilot_st,
                 },
@@ -226,6 +314,90 @@ def handle_prediction_lab_get(handler: Any, srv: Any, path: str, qs: dict[str, l
         except Exception as err:  # noqa: BLE001
             handler._send_json(
                 {"ok": False, "error": sanitize_text(f"读取预测交易状态异常：{type(err).__name__}: {err}")},
+                500,
+            )
+        return True
+
+    if path == "/api/prediction/route-a/status":
+        try:
+            from quant_system.dashboard.autopilot_orchestrator import get_autopilot_orchestrator
+            from quant_system.paths import (
+                PREDICTION_ARB_SCAN_PATH,
+                PREDICTION_DERIBIT_SCAN_PATH,
+                PREDICTION_SLOW_LP_STATE_PATH,
+            )
+            from quant_system.prediction.prediction_ledger import load_prediction_paper_ledger
+            from quant_system.prediction.slow_lp_maker import load_slow_lp_state
+
+            rt_cfg = load_runtime_config(srv.runtime_config_path)
+            orch = get_autopilot_orchestrator(
+                runtime_config_path=srv.runtime_config_path,
+                secrets_path=srv.secrets_path,
+                kill_switch_path=srv.kill_switch_path,
+            )
+            deribit_doc = orch.get_cached_payload("pred_deribit_surface") or _read_json(PREDICTION_DERIBIT_SCAN_PATH) or {}
+            slow_lp_doc = orch.get_cached_payload("pred_slow_lp_maker") or load_slow_lp_state(PREDICTION_SLOW_LP_STATE_PATH)
+            mind_doc = orch.get_cached_payload("prism_mind_auto_debate") or {}
+            arb_doc = orch.get_cached_payload("pred_arb_radar") or _read_json(PREDICTION_ARB_SCAN_PATH) or {}
+            ledger_st = load_prediction_paper_ledger(
+                _resolved_pred_ledger_override(),
+                initial_capital=rt_cfg.prediction_paper_capital_usd,
+            )
+
+            pillar_counts: dict[str, dict[str, Any]] = {
+                "DERIBIT_SURFACE": {"open": 0, "stake_usd": 0.0},
+                "PRISM_MIND_AUTO": {"open": 0, "stake_usd": 0.0},
+                "LEGACY_5M": {"open": 0, "stake_usd": 0.0},
+                "MANUAL": {"open": 0, "stake_usd": 0.0},
+            }
+            for pos in ledger_st.get("positions") or []:
+                if not isinstance(pos, dict):
+                    continue
+                pl = str(pos.get("strategy_pillar") or "").strip().upper()
+                if not pl:
+                    em = str(pos.get("entry_mode") or "").strip().upper()
+                    if em == "MANUAL":
+                        pl = "MANUAL"
+                    elif pos.get("is_crypto_short"):
+                        pl = "LEGACY_5M"
+                    else:
+                        pl = "MANUAL"
+                bucket = pillar_counts.setdefault(pl, {"open": 0, "stake_usd": 0.0})
+                bucket["open"] += 1
+                bucket["stake_usd"] = round(float(bucket["stake_usd"]) + float(pos.get("stake_usd") or 0.0), 2)
+
+            open_arbs = [b for b in (ledger_st.get("arb_baskets") or []) if str(b.get("status") or "OPEN") == "OPEN"]
+            pillar_counts["ARB_COMPLETE_SET"] = {
+                "open": len(open_arbs),
+                "stake_usd": round(sum(float(b.get("cost_usd") or 0.0) for b in open_arbs), 2),
+            }
+
+            handler._send_json(
+                {
+                    "ok": True,
+                    "alpha_mode": rt_cfg.prediction_alpha_mode,
+                    "allow_mid_sl": rt_cfg.prediction_allow_mid_sl,
+                    "auto_enabled": rt_cfg.prediction_auto_enabled,
+                    "deribit_surface": deribit_doc,
+                    "slow_lp": slow_lp_doc,
+                    "prism_mind": mind_doc,
+                    "combinatorial_arb": {
+                        "events_scanned": int(arb_doc.get("events_scanned") or 0),
+                        "clob_books_loaded": int(arb_doc.get("clob_books_loaded") or 0),
+                        "executable_count": sum(
+                            1 for o in (arb_doc.get("opportunities") or [])
+                            if isinstance(o, dict) and o.get("executable") and o.get("complete_event_verified", True)
+                            and (o.get("max_days_to_expiry") is None or float(o["max_days_to_expiry"]) <= 14.0)
+                        ),
+                        "opportunities": list(arb_doc.get("opportunities") or [])[:10],
+                    },
+                    "pillar_positions": pillar_counts,
+                },
+                200,
+            )
+        except Exception as err:  # noqa: BLE001
+            handler._send_json(
+                {"ok": False, "error": sanitize_text(f"读取 Route A 多支柱状态失败：{type(err).__name__}: {err}")},
                 500,
             )
         return True
@@ -394,21 +566,34 @@ def handle_prediction_lab_post(handler: Any, srv: Any, path: str, body: dict[str
                 initial_capital=rt_cfg.prediction_paper_capital_usd,
             )
             scan_doc = _read_json(_resolved_pred_scan_path()) or {}
+            rows_all = list(scan_doc.get("rows") or [])
             target_id = str(body.get("market_id") or "").strip()
             req_side = str(body.get("side") or "").strip().upper()
             row = None
-            for r in scan_doc.get("rows") or []:
+            for r in rows_all:
                 if target_id and str(r.get("market_id")) == target_id:
                     row = r
                     break
             if row is None and not target_id:
-                for r in scan_doc.get("rows") or []:
+                for r in rows_all:
                     if r.get("action") in {"BET_YES", "BET_NO"} and float(r.get("suggested_stake_usd") or 0) > 0.5:
                         row = r
                         break
             if row is None:
+                if not rows_all:
+                    msg = "当前暂无盘口扫描数据，请先点击「刷新盘口」等待 1–2 秒后再试。"
+                else:
+                    min_edge_req = float(scan_doc.get("min_edge_pct") or rt_cfg.prediction_auto_min_edge_pct or 3.5)
+                    best_r = max(rows_all, key=lambda x: float(x.get("net_edge_pct") or -999.0))
+                    best_sym = str(best_r.get("underlying_symbol") or best_r.get("question_zh") or best_r.get("market_id") or "").replace("USDT", "")
+                    best_edge = float(best_r.get("net_edge_pct") or 0.0)
+                    msg = (
+                        f"已扫描 {len(rows_all)} 场实时盘口，当前最高扣费净优势为 {best_sym} {best_edge:+.2f}%"
+                        f"（未达到开仓门槛 ≥{min_edge_req:.1f}% 或胜率/赔率走廊条件），系统暂观望不盲目下单；"
+                        "如需手动测试下单，可直接点击下方任意盘口卡片上的「买涨 UP」或「买跌 DOWN」。"
+                    )
                 handler._send_json(
-                    {"ok": False, "error": "未找到满足 Edge 阈值的预测机会（请先扫描 Polymarket 盘口）"},
+                    {"ok": False, "code": "NO_QUALIFYING_EDGE", "error": msg},
                     400,
                 )
                 return True
@@ -477,10 +662,14 @@ def handle_prediction_lab_post(handler: Any, srv: Any, path: str, body: dict[str
             def _auto_toggle_mut(cfg: UserRuntimeConfig) -> None:
                 if "enabled" in body:
                     cfg.prediction_auto_enabled = bool(body.get("enabled"))
-                else:
+                elif "alpha_mode" not in body and "allow_mid_sl" not in body:
                     cfg.prediction_auto_enabled = not bool(cfg.prediction_auto_enabled)
+                if "alpha_mode" in body and body.get("alpha_mode") is not None:
+                    cfg.prediction_alpha_mode = str(body.get("alpha_mode")).strip().lower()
+                if "allow_mid_sl" in body and body.get("allow_mid_sl") is not None:
+                    cfg.prediction_allow_mid_sl = bool(body.get("allow_mid_sl"))
                 if "interval_sec" in body and body.get("interval_sec") is not None:
-                    cfg.prediction_auto_interval_sec = int(_safe_float(body.get("interval_sec"), 6.0) or 6)
+                    cfg.prediction_auto_interval_sec = int(_safe_float(body.get("interval_sec"), 1.0) or 1)
                 if "min_edge_pct" in body and body.get("min_edge_pct") is not None:
                     cfg.prediction_auto_min_edge_pct = float(_safe_float(body.get("min_edge_pct"), 5.0) or 5.0)
                 if "max_open_positions" in body and body.get("max_open_positions") is not None:
@@ -600,7 +789,8 @@ def handle_prediction_lab_post(handler: Any, srv: Any, path: str, body: dict[str
             scan_doc = _read_json(_resolved_pred_scan_path()) or {}
             target_id = str(body.get("market_id") or "").strip()
             side = str(body.get("side") or "BUY").strip().upper()
-            stake_usd = max(1.0, min(50.0, float(_safe_float(body.get("stake_usd"), 10.0) or 10.0)))
+            user_stake_cap = max(1.0, float(load_runtime_config().prediction_max_stake_usd))
+            stake_usd = max(1.0, min(user_stake_cap, float(_safe_float(body.get("stake_usd"), 10.0) or 10.0)))
             row = None
             for r in scan_doc.get("rows") or []:
                 if target_id and str(r.get("market_id")) == target_id:
@@ -666,7 +856,31 @@ def handle_prediction_lab_post(handler: Any, srv: Any, path: str, body: dict[str
                 runner._status["daily_loss_halted"] = False
                 runner._status["recent_logs"] = []
                 runner._save_status()
-            handler._send_json({"ok": True, "ledger": st, "capital_usd": cap}, 200)
+            archived_mem = ""
+            try:
+                from quant_system.prism_mind.memory import EpisodicReflectionMemory
+
+                orch_obj = getattr(srv, "autopilot", None)
+                mem_path = getattr(orch_obj, "memory_path", None)
+                if mem_path is None and srv.runtime_config_path:
+                    cand = Path(srv.runtime_config_path).resolve().parent / "prism_mind" / "episodic_memory.jsonl"
+                    if cand.is_file():
+                        mem_path = cand
+                arch_p = EpisodicReflectionMemory(path=mem_path).archive_and_clear(tag="pred_reset")
+                if arch_p is not None:
+                    archived_mem = str(arch_p)
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                from quant_system.prediction.slow_lp_maker import reset_slow_lp_state
+
+                reset_slow_lp_state()
+            except Exception:  # noqa: BLE001
+                pass
+            handler._send_json(
+                {"ok": True, "ledger": st, "capital_usd": cap, "archived_memory_path": archived_mem},
+                200,
+            )
         except Exception as err:  # noqa: BLE001
             handler._send_json(
                 {"ok": False, "error": sanitize_text(f"重置预测模拟账本失败：{type(err).__name__}: {err}")},
@@ -743,6 +957,20 @@ def handle_prediction_lab_post(handler: Any, srv: Any, path: str, body: dict[str
         except Exception as err:  # noqa: BLE001
             handler._send_json(
                 {"ok": False, "error": sanitize_text(f"盘中提前平仓失败：{type(err).__name__}: {err}")},
+                500,
+            )
+        return True
+
+    if path == "/api/prediction/binance/probe":
+        try:
+            from quant_system.prediction.binance_prediction_client import BinancePredictionClient
+
+            client = BinancePredictionClient.from_runtime(secrets_path=srv.secrets_path, timeout=10.0)
+            probe = client.probe_account_readiness()
+            handler._send_json(probe, 200)
+        except Exception as err:  # noqa: BLE001
+            handler._send_json(
+                {"ok": False, "error": sanitize_text(f"币安预测交易接口探测异常：{type(err).__name__}: {err}")},
                 500,
             )
         return True

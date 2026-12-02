@@ -180,9 +180,14 @@ def evaluate_prediction_live_gate(
     status_path: Path | None = None,
     stake_usd: float = 10.0,
     post_only: bool = True,
+    provider: str | None = None,
 ) -> dict[str, Any]:
-    """逐项核验预测市场实盘 5 重不可绕过安全闸门。"""
+    """逐项核验预测市场实盘 5 重不可绕过安全闸门（支持 Polymarket CLOB 与币安 Web3 预测双轨）。"""
     rt_cfg = cfg or load_runtime_config(runtime_config_path)
+    raw_prov = provider if provider is not None else getattr(rt_cfg, "prediction_live_provider", "polymarket")
+    active_provider = str(raw_prov or "polymarket").strip().lower()
+    if active_provider not in {"polymarket", "binance_prediction"}:
+        active_provider = "polymarket"
     lg = ledger_state if ledger_state is not None else load_prediction_paper_ledger(
         path=ledger_path,
         initial_capital=rt_cfg.prediction_paper_capital_usd,
@@ -204,13 +209,45 @@ def evaluate_prediction_live_gate(
         and realized > 0.0
     )
 
-    # 金库与 Polygon 私钥零信任核查（不泄露任何私钥明文）
+    # 双档安全核查：已启用 MFA 金库要求解封态；未启用金库时允许本机硬件加密（DPAPI）直连
     vault = get_vault_for_secrets_path(secrets_path)
     v_enrolled = vault.is_enrolled()
-    v_status = vault.status() if v_enrolled else {"sealed": True, "masked_keys": {}}
+    v_status = vault.status() if v_enrolled else {"sealed": False, "masked_keys": {}}
     v_unsealed = bool(v_enrolled and not v_status.get("sealed", True))
+    vault_ready = (not v_enrolled) or v_unsealed
     has_pk = bool(get_secret("polymarket_private_key", env_var="POLYMARKET_PRIVATE_KEY", path=secrets_path))
-    c3_pass = bool(v_enrolled and v_unsealed and has_pk)
+    has_bn_key = bool(
+        get_secret("binance_api_key", env_var="BINANCE_API_KEY", path=secrets_path)
+        and get_secret("binance_api_secret", env_var="BINANCE_API_SECRET", path=secrets_path)
+    )
+    if active_provider == "binance_prediction":
+        c3_pass = bool(vault_ready and has_bn_key)
+        c3_title = "安全托管与币安预测 API"
+        if v_enrolled:
+            c3_current = (
+                "金库已解封 · 币安 API 就绪"
+                if c3_pass
+                else ("金库已解封 · 待配置币安 API" if v_unsealed else "金库已封存")
+            )
+            c3_required = "金库已解封并托管币安 API"
+        else:
+            c3_current = "基础加密托管 · 币安 API 就绪" if has_bn_key else "基础加密模式 · 待配置币安 API"
+            c3_required = "已配置币安 API（可选升级 MFA 金库）"
+        c3_detail = "复用本地加密托管的 binance_api_key / binance_api_secret（需在币安后台开通 PREDICTION_TRADE 权限）"
+    else:
+        c3_pass = bool(vault_ready and has_pk)
+        c3_title = "安全托管与 Polygon 私钥"
+        if v_enrolled:
+            c3_current = (
+                "金库已解封 · 私钥就绪"
+                if c3_pass
+                else ("金库已解封 · 待录入私钥" if v_unsealed else "金库已封存")
+            )
+            c3_required = "金库已解封并托管私钥"
+        else:
+            c3_current = "基础加密托管 · 私钥就绪" if has_pk else "基础加密模式 · 待录入私钥"
+            c3_required = "已录入 Polygon 私钥（可选升级 MFA 金库）"
+        c3_detail = "polymarket_private_key 由本机硬件加密存储或可选 PrismVault MFA 金库加密托管"
 
     kill_active = bool(is_kill_switch_active())
     vault_emergency = bool(v_status.get("emergency_locked"))
@@ -218,79 +255,89 @@ def evaluate_prediction_live_gate(
     c4_pass = (not kill_active) and (not vault_emergency) and (not daily_halted)
 
     stk = float(stake_usd)
-    c5_pass = bool(0.5 <= stk <= PREDICTION_LIVE_SINGLE_ORDER_CAP_USD and bool(post_only))
+    user_cap = float(getattr(rt_cfg, "prediction_max_stake_usd", PREDICTION_LIVE_SINGLE_ORDER_CAP_USD) or PREDICTION_LIVE_SINGLE_ORDER_CAP_USD)
+    c5_pass = bool(0.5 <= stk <= user_cap and bool(post_only))
 
     checks = [
         {
             "id": "brier_samples",
-            "title": "样本外到期校准满 100 笔",
+            "title": "模拟盘到期校准样本参考",
+            "advisory": True,
             "passed": c1_pass,
             "current": f"{n_brier} / {LIVE_REQUIRED_BRIER_SAMPLES} 笔",
-            "required": f">= {LIVE_REQUIRED_BRIER_SAMPLES} 笔标准到期结算",
-            "detail": "强制先通过足够多的独立到期结算检验统计显著性，拒绝小样本盲目上实盘",
+            "required": f"建议 >= {LIVE_REQUIRED_BRIER_SAMPLES} 笔",
+            "detail": "量化参考指标：建议积累足够到期样本验证统计显著性，开启实盘由用户自主决定",
         },
         {
             "id": "brier_outperform",
-            "title": "模型 Brier 跑赢市场且模拟盈利",
+            "title": "模型 Brier 与模拟盈亏参考",
+            "advisory": True,
             "passed": c2_pass,
             "current": (
-                f"Brier {float(brier_m):.4f} vs 市场 {float(brier_mkt):.4f} · 已实现 ${realized:+.2f}"
+                f"Brier {float(brier_m):.4f} vs 市场 {float(brier_mkt):.4f} · 盈亏 ${realized:+.2f}"
                 if (isinstance(brier_m, (int, float)) and isinstance(brier_mkt, (int, float)))
-                else f"待结算 · 已实现 ${realized:+.2f}"
+                else f"待结算 · 盈亏 ${realized:+.2f}"
             ),
-            "required": "Brier_model < Brier_market 且 Realized PnL > $0",
-            "detail": "只有概率校准真能长期打赢 Polymarket 市场共识才具备正期望实盘资格",
+            "required": "建议 Brier 优于市场且盈利",
+            "detail": "量化参考指标：展示当前模型相对 Polymarket 市场共识的校准表现",
         },
         {
             "id": "vault_mfa_key",
-            "title": "PrismVault MFA 金库与 Polygon 私钥托管",
+            "title": c3_title,
+            "advisory": False,
             "passed": c3_pass,
-            "current": (
-                "金库已解封 · 私钥已托管"
-                if c3_pass
-                else ("金库已解封 · 尚未录入 polymarket_private_key" if v_unsealed else ("金库已封存" if v_enrolled else "金库未初始化"))
-            ),
-            "required": "MFA 金库已解封 + 私钥加密托管于 SovereignVault",
-            "detail": "polymarket_private_key 已纳入 LIVE_TRADING_SECRET_KEYS，封存/急停自动内存原地清零",
+            "current": c3_current,
+            "required": c3_required,
+            "detail": c3_detail,
         },
         {
             "id": "risk_circuit",
-            "title": "急停开关与单日亏损熔断护栏",
+            "title": "急停开关与单日熔断状态",
+            "advisory": False,
             "passed": c4_pass,
             "current": (
-                "风控绿灯正常"
+                "运行正常"
                 if c4_pass
                 else (
                     "KILL_SWITCH 已激活"
                     if kill_active
-                    else ("金库处于急停锁死状态" if vault_emergency else "单日亏损熔断已触发")
+                    else ("金库急停锁死" if vault_emergency else "已触发单日回撤暂停")
                 )
             ),
-            "required": "KILL_SWITCH 与金库急停均解除 且 未触及单日熔断线",
-            "detail": "急停、金库急停锁死或超日亏上限时立即物理阻断全部实盘签署与广播",
+            "required": "未处于急停或熔断状态",
+            "detail": "急停或触发用户自设单日回撤线时暂停自动开仓",
         },
         {
             "id": "maker_order_cap",
-            "title": "Maker Post-Only 与单笔硬上限 ($50)",
+            "title": "Maker 挂单与自设单笔上限",
+            "advisory": True,
             "passed": c5_pass,
-            "current": f"${stk:.2f} / 笔 · {'Post-Only Maker' if post_only else '非 Maker 拦截'}",
-            "required": f"<= ${PREDICTION_LIVE_SINGLE_ORDER_CAP_USD:.0f}/笔 且强制 Post-Only 挂单",
-            "detail": "强制挂单做市赚取点差与返佣，严禁市价盲扫吃滑点",
+            "current": f"当前上限 ${user_cap:,.0f} / 笔 · {'Post-Only Maker' if post_only else 'Taker'}",
+            "required": f"单笔 <= ${user_cap:,.0f}（用户可自由调整）",
+            "detail": "默认使用 Maker Post-Only 挂单减少滑点，单笔上限完全由用户自主设定",
         },
     ]
     passed_n = sum(1 for c in checks if c["passed"])
+    security_passed = bool(c3_pass and c4_pass)
     live_unlocked = passed_n == len(checks)
     return {
+        "provider": active_provider,
+        "has_polymarket_key": has_pk,
+        "has_binance_keys": has_bn_key,
+        "vault_enrolled": v_enrolled,
+        "vault_unsealed": v_unsealed,
         "live_unlocked": live_unlocked,
+        "all_passed": live_unlocked,
+        "security_passed": security_passed,
         "passed_count": passed_n,
         "total_checks": len(checks),
         "progress_pct": round(min(100.0, (n_brier / LIVE_REQUIRED_BRIER_SAMPLES) * 100.0), 1),
-        "single_order_cap_usd": PREDICTION_LIVE_SINGLE_ORDER_CAP_USD,
+        "single_order_cap_usd": user_cap,
         "checks": checks,
         "summary": (
-            "5 重实盘安全门禁已全部达标，可启用 Maker Post-Only 小额实盘"
+            "全部量化参考与安全项均已就绪"
             if live_unlocked
-            else f"实盘门禁锁定中（已通过 {passed_n}/{len(checks)} 项，当前安全运行于模拟盘 + EIP-712 演练预览模式）"
+            else f"量化参考已达标 {passed_n}/{len(checks)} 项（用户阅读实盘手册并完成 MFA 后可自主决定开启实盘）"
         ),
     }
 

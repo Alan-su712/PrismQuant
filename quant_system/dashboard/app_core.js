@@ -80,6 +80,69 @@ function symHtml(sym, swatchColor = '') {
   return `<span class="sym" title="${escapeHtml(symText(sym))}">${sw}<span>${escapeHtml(sym)}</span>${cnEl}</span>`;
 }
 
+/**
+ * 定时刷新防回弹 DOM 补丁器：
+ * 1) HTML 内容未变时直接跳过重绘，保持滚动条、文本选中与悬停态零打断；
+ * 2) 内容有更新时，写入前快照自身与全部已滚动后代容器（及主窗口）的 scrollTop/scrollLeft，
+ *    写入后同帧同步无缝还原，根治实时轮询把页面/列表拉回顶部的问题。
+ */
+function pqSetHtml(el, html) {
+  if (!el) return false;
+  const next = String(html ?? '');
+  if (el.__pqLastHtml === next) return false;
+
+  const selfTop = el.scrollTop || 0;
+  const selfLeft = el.scrollLeft || 0;
+  const winX = window.scrollX || 0;
+  const winY = window.scrollY || 0;
+  const scrollSnap = [];
+  const sigCount = Object.create(null);
+  const makeSig = (node, counter) => {
+    const sid = node.getAttribute && node.getAttribute('data-scroll-id');
+    if (sid) return 'sid:' + sid;
+    if (node.id) return '#' + node.id;
+    const cls = typeof node.className === 'string' ? node.className.trim().replace(/\s+/g, '.') : '';
+    const base = node.tagName + (cls ? '.' + cls : '');
+    const idx = counter[base] || 0;
+    counter[base] = idx + 1;
+    return base + '@' + idx;
+  };
+  const oldDesc = el.querySelectorAll('*');
+  for (let i = 0; i < oldDesc.length; i++) {
+    const n = oldDesc[i];
+    const sig = makeSig(n, sigCount);
+    if (n.scrollTop > 0 || n.scrollLeft > 0) {
+      scrollSnap.push({ sig, top: n.scrollTop, left: n.scrollLeft });
+    }
+  }
+
+  el.innerHTML = next;
+  el.__pqLastHtml = next;
+
+  if (selfTop > 0) el.scrollTop = selfTop;
+  if (selfLeft > 0) el.scrollLeft = selfLeft;
+  if (scrollSnap.length > 0) {
+    const snapMap = Object.create(null);
+    for (let i = 0; i < scrollSnap.length; i++) {
+      snapMap[scrollSnap[i].sig] = scrollSnap[i];
+    }
+    const newCount = Object.create(null);
+    const newDesc = el.querySelectorAll('*');
+    for (let i = 0; i < newDesc.length; i++) {
+      const n = newDesc[i];
+      const saved = snapMap[makeSig(n, newCount)];
+      if (saved) {
+        if (saved.top > 0) n.scrollTop = saved.top;
+        if (saved.left > 0) n.scrollLeft = saved.left;
+      }
+    }
+  }
+  if (Math.abs((window.scrollY || 0) - winY) > 2 || Math.abs((window.scrollX || 0) - winX) > 2) {
+    window.scrollTo(winX, winY);
+  }
+  return true;
+}
+
 function applyTheme(theme, persist = false) {
   const t = theme === 'dark' ? 'dark' : 'light';
   document.documentElement.setAttribute('data-theme', t);
@@ -304,14 +367,14 @@ function renderRiskRadar(radar, sysInfo) {
     html += `<div class="sub-kpi"><div class="k">${loc('杠杆 / 借币状态', 'Margin / Borrow Status')}</div><div class="v gain">$0.00</div><div class="s"><span class="pill pill-gain">${loc('硬锁纯现货 · 0 杠杆', 'Spot-Only · 0x Leverage')}</span></div></div>`;
     html += `<div class="sub-kpi"><div class="k">${loc('集中度 Top1 / Top3', 'Concentration Top1 / Top3')}</div><div class="v ${acc.top1_weight_pct >= 50 ? 'loss' : ''}">${fmtNum(acc.top1_weight_pct, 1)}% / ${fmtNum(acc.top3_weight_pct, 1)}%</div><div class="s">${loc(`共 ${escapeHtml(acc.n_positions)} 个持仓币种`, `${escapeHtml(acc.n_positions)} spot assets`)}</div></div>`;
     html += `<div class="sub-kpi"><div class="k">${loc('实盘当前挂单', 'Live Open Orders')}</div><div class="v">${escapeHtml(acc.open_orders_count ?? 0)}${loc(' 笔', '')}</div><div class="s">${loc('只读监控 · 绝不自动发单', 'Read-Only · Zero Auto Orders')}</div></div>`;
-    html += `<div class="sub-kpi"><div class="k">${loc('交易时段与规则', 'Session & Rules')}</div><div class="v gain">7×24</div><div class="s"><span class="pill pill-gain">${loc('无 PDT 限制 · 全天候', 'No PDT · 24/7 Market')}</span></div></div>`;
+    html += `<div class="sub-kpi"><div class="k">${loc('交易时段与规则', 'Session & Rules')}</div><div class="v gain">7×24</div><div class="s"><span class="pill pill-gain">${loc('全天候 · 无休市', '24/7 Continuous')}</span></div></div>`;
   } else {
     html += `<div class="sub-kpi"><div class="k">${loc('真实账户净资产', 'Live Net Liquidation')}</div><div class="v">${fmtUsd(acc.liquidation_value_usd)}</div><div class="s">${loc('持仓市值', 'Holdings MV')} ${fmtUsd(acc.total_market_value_usd)}</div></div>`;
     html += `<div class="sub-kpi"><div class="k">${loc('账户总浮动盈亏', 'Total Open PnL')}</div><div class="v ${pnlClass(totalPnl)}">${fmtSignedUsd(totalPnl)}</div><div class="s">${pnlPill} <span>${loc('成本', 'Cost')} ${fmtUsd(totalCost)}</span></div></div>`;
     html += `<div class="sub-kpi"><div class="k">${loc('自有现金 / 融资余额', 'Own Cash / Margin')}</div><div class="v ${acc.cash_balance_usd < 100 ? 'warn-c' : 'gain'}">${fmtUsd(acc.cash_balance_usd)}</div><div class="s"><span class="pill ${acc.is_borrowing_margin ? 'pill-loss' : 'pill-gain'}">${loc('融资', 'Margin')} ${fmtUsd(acc.margin_balance_usd)}</span></div></div>`;
     html += `<div class="sub-kpi"><div class="k">${loc('可用融资额度（勿借）', 'Margin Buying Power (Do Not Borrow)')}</div><div class="v muted">$${Number(acc.available_funds_margin_usd || 0).toLocaleString('en-US', {maximumFractionDigits:0})}</div><div class="s">${loc('购买力', 'Buying Power')} $${Number(acc.buying_power_margin_usd || 0).toLocaleString('en-US', {maximumFractionDigits:0})} · ${loc('年化约 12%', '~12% APR')}</div></div>`;
     html += `<div class="sub-kpi"><div class="k">${loc('集中度 Top1 / Top3', 'Concentration Top1 / Top3')}</div><div class="v ${acc.top1_weight_pct >= 50 ? 'loss' : ''}">${fmtNum(acc.top1_weight_pct, 1)}% / ${fmtNum(acc.top3_weight_pct, 1)}%</div><div class="s">${loc(`共 ${escapeHtml(acc.n_positions)} 只持仓`, `${escapeHtml(acc.n_positions)} positions`)}</div></div>`;
-    html += `<div class="sub-kpi"><div class="k">${loc('PDT 5日往返计数', 'PDT 5-Day Round Trips')}</div><div class="v ${acc.pdt_restricted ? 'loss' : 'gain'}">${escapeHtml(acc.round_trips)}${loc(' 次', 'x')}</div><div class="s">${acc.pdt_restricted ? `<span class="pill pill-loss">${loc('受限 · 禁日内当冲', 'Restricted · No Day Trade')}</span>` : `<span class="pill pill-gain">${loc('正常', 'OK')}</span>`}</div></div>`;
+    html += `<div class="sub-kpi"><div class="k">${loc('5日日内往返', '5-Day Round Trips')}</div><div class="v gain">${escapeHtml(acc.round_trips)}${loc(' 次', 'x')}</div><div class="s"><span class="pill pill-gain">${loc('不限日内交易', 'Unlimited Intraday')}</span></div></div>`;
   }
   html += '</div></div>';
 
@@ -461,7 +524,7 @@ function renderRiskRadar(radar, sysInfo) {
     }
     html += '</div>';
   }
-  box.innerHTML = html;
+  pqSetHtml(box, html);
 }
 
 function scoreBarHtml(score) {
@@ -522,7 +585,7 @@ function renderH19Watchlist(wl, radar) {
   if (wl.note) {
     html += `<div class="card-foot"><span class="muted">${escapeHtml(localizeBackendText(wl.note))}</span></div>`;
   }
-  box.innerHTML = html;
+  pqSetHtml(box, html);
 }
 
 function renderOptionsSnapshots(opt) {
@@ -531,7 +594,7 @@ function renderOptionsSnapshots(opt) {
   if (!opt || !(opt.symbols || []).length) {
     metaEl.className = 'pill pill-mute';
     metaEl.textContent = loc('0 天', '0 days');
-    box.innerHTML = `<div class="empty">${t('empty_opt')}</div>`;
+    pqSetHtml(box, `<div class="empty">${t('empty_opt')}</div>`);
     return;
   }
   metaEl.className = 'pill pill-info';
@@ -564,7 +627,7 @@ function renderOptionsSnapshots(opt) {
     </tr>`;
   }
   html += '</tbody></table></div>';
-  box.innerHTML = html;
+  pqSetHtml(box, html);
 }
 
 function renderExperimentalV45(exp) {
@@ -574,7 +637,7 @@ function renderExperimentalV45(exp) {
   if (!exp || typeof exp !== 'object') {
     metaEl.className = 'pill pill-mute';
     metaEl.textContent = loc('待同步', 'Pending');
-    box.innerHTML = `<div class="empty">${t('empty_v45')}</div>`;
+    pqSetHtml(box, `<div class="empty">${t('empty_v45')}</div>`);
     return;
   }
 
@@ -731,7 +794,7 @@ function renderExperimentalV45(exp) {
         <div class="s">${loc('有向粗糙路径传导', 'Directed Rough Path')}</div>
       </div>
     </div>`;
-  box.innerHTML = html;
+  pqSetHtml(box, html);
 }
 
 let _lastEqSig = '';
@@ -1118,7 +1181,7 @@ function renderEvolutionReport(evo, liveRisk) {
   if (!evo || typeof evo !== 'object') {
     metaEl.className = 'pill pill-mute';
     metaEl.textContent = loc('实时指标', 'Live Metrics');
-    box.innerHTML = riskStripHtml + `<div class="empty">${t('empty_evo')}</div>`;
+    pqSetHtml(box, riskStripHtml + `<div class="empty">${t('empty_evo')}</div>`);
     return;
   }
   const nClosed = Number(evo.n_closed_trades || 0);
@@ -1164,7 +1227,7 @@ function renderEvolutionReport(evo, liveRisk) {
     for (const txt of recs) html += `<div style="color:var(--ink)">→ ${escapeHtml(localizeBackendText(txt))}</div>`;
     html += '</div>';
   }
-  box.innerHTML = html || `<div class="empty">${loc('暂无闭环交易复盘数据', 'No closed trade attribution data yet')}</div>`;
+  pqSetHtml(box, html || `<div class="empty">${loc('暂无闭环交易复盘数据', 'No closed trade attribution data yet')}</div>`);
 }
 
 function fmtBjTime(raw, { shortDate = false } = {}) {
@@ -1271,14 +1334,14 @@ function renderEvents(rawEvents) {
     return true;
   });
   if (filtered.length === 0) {
-    box.innerHTML = `<div class="empty">${t('empty_events')}</div>`;
+    pqSetHtml(box, `<div class="empty">${t('empty_events')}</div>`);
     return;
   }
   const evNameMap = _curLang === 'en' ? EVENT_NAMES_EN : EVENT_NAMES;
   const tzHdr = _curTz === 'UTC'
     ? loc('时间（UTC）', 'Time (UTC)')
     : (_curTz === 'America/New_York' ? loc('时间（美东）', 'Time (ET)') : loc('时间（北京时间）', 'Time (CST)'));
-  let html = `<div class="table-vscroll events-scroll"><table>
+  let html = `<div class="table-vscroll events-scroll" data-scroll-id="events-scroll"><table>
     <colgroup><col style="width:170px"><col style="width:94px"><col></colgroup>
     <thead><tr><th>${tzHdr}</th><th>${loc('事件类型', 'Type')}</th><th>${loc('摘要详情', 'Details')}</th></tr></thead><tbody>`;
   for (const ev of filtered) {
@@ -1297,7 +1360,7 @@ function renderEvents(rawEvents) {
     </tr>`;
   }
   html += '</tbody></table></div>';
-  box.innerHTML = html;
+  pqSetHtml(box, html);
 }
 
 function renderDashboard(d) {
@@ -1337,13 +1400,23 @@ function renderDashboard(d) {
     `模拟盘待启动 · 看板每 ${_pollSec} 秒自动刷新`,
     `Paper engine idle · polling every ${_pollSec}s`
   );
-  if (s.updated_at) {
-    syncText = _formatTopbarSyncText(s.updated_at);
+  if (s.updated_at || d.server_utc) {
+    const pickIso = d.server_utc || s.updated_at;
+    if (typeof updateTopbarSyncTime === 'function') {
+      updateTopbarSyncTime(pickIso, Boolean(s.safe_paused));
+    } else {
+      document.getElementById('updatedAt').textContent =
+        _formatTopbarSyncText(pickIso) + (s.safe_paused ? loc(' · 连续异常已暂停', ' · Safe-Paused') : '');
+    }
   } else if (s.updated_et) {
-    syncText = `${loc('最后同步：', 'Synced: ')}${s.updated_et}`;
+    if (!_lastTopbarSyncMs) {
+      document.getElementById('updatedAt').textContent =
+        `${s.updated_et}` + (s.safe_paused ? loc(' · 连续异常已暂停', ' · Safe-Paused') : '');
+    }
+  } else if (!_lastTopbarSyncMs) {
+    document.getElementById('updatedAt').textContent =
+      syncText + (s.safe_paused ? loc(' · 连续异常已暂停', ' · Safe-Paused') : '');
   }
-  document.getElementById('updatedAt').textContent =
-    syncText + (s.safe_paused ? loc(' · 连续异常已暂停', ' · Safe-Paused') : '');
 
   const prevVenue = _activeVenueId;
   _activeVenueId = String(sys.venue || 'schwab').toLowerCase();
@@ -1577,13 +1650,28 @@ function renderDashboard(d) {
 
   const lights = ((s.llm || {}).lights) || {};
   const signals = s.signals || {};
+  const ordToday = Number(s.orders_today ?? 0);
+  const ordMax = Number(s.max_orders_per_day ?? 0);
+  const quotaStr = ordMax > 0
+    ? ` · ${loc(`今日开仓 ${ordToday}/${ordMax}`, `Entries ${ordToday}/${ordMax}`)}`
+    : (ordToday > 0 ? ` · ${loc(`今日开仓 ${ordToday} 笔`, `Entries ${ordToday}`)}` : '');
   document.getElementById('posCountMeta').textContent = loc(
-    `${posKeys.length} 持仓 · ${orders.length} 挂单`,
-    `${posKeys.length} pos · ${orders.length} ord`
+    `${posKeys.length} 持仓 · ${orders.length} 挂单${quotaStr}`,
+    `${posKeys.length} pos · ${orders.length} ord${quotaStr}`
   );
   let posHtml = '';
   if (posKeys.length === 0) {
-    posHtml += `<div class="empty">${loc('当前空仓（引擎正在实时扫描 20 只高弹性美股抄底反转与强势突破机会）', 'No open positions (engine is scanning the universe for setups)')}</div>`;
+    const rej = s.last_risk_reject && s.last_risk_reject.reason ? s.last_risk_reject : null;
+    if (rej) {
+      const rejSym = rej.symbol ? `[${escapeHtml(rej.symbol)}] ` : '';
+      posHtml += `<div class="empty" style="color:var(--warn,#f59e0b);border:1px solid rgba(245,158,11,0.28);background:rgba(245,158,11,0.08);border-radius:12px;padding:12px 14px;">`
+        + `${loc('当前空仓 · 风控已拦截新开仓：', 'Flat · Risk gate blocked new entry: ')}`
+        + `<b>${rejSym}${escapeHtml(localizeBackendText(rej.reason))}</b>`
+        + (ordMax > 0 ? ` <span style="opacity:.82;">(${loc(`今日开仓配额 ${ordToday}/${ordMax}`, `Daily entry quota ${ordToday}/${ordMax}`)})</span>` : '')
+        + `</div>`;
+    } else {
+      posHtml += `<div class="empty">${loc('当前空仓（引擎正在实时扫描 20 只高弹性美股抄底反转与强势突破机会）', 'No open positions (engine is scanning the universe for setups)')}</div>`;
+    }
   } else {
     posHtml += `<div class="table-box"><table>
       <colgroup><col style="width:20%"><col style="width:9%"><col style="width:18%"><col style="width:14%"><col style="width:21%"><col style="width:18%"></colgroup>
@@ -1626,7 +1714,7 @@ function renderDashboard(d) {
     }
     posHtml += '</tbody></table></div>';
   }
-  document.getElementById('positionsBox').innerHTML = posHtml;
+  pqSetHtml(document.getElementById('positionsBox'), posHtml);
 
   const syms = Array.from(new Set([...Object.keys(signals), ...Object.keys(lights)]));
   const hasScores = syms.some(sym => typeof (signals[sym] || {}).score === 'number');
@@ -1650,12 +1738,12 @@ function renderDashboard(d) {
   };
   document.getElementById('sigCountMeta').textContent = syms.length ? loc(`共 ${syms.length} 只标的`, `${syms.length} symbols`) : t('pill_eval');
   if (syms.length === 0) {
-    document.getElementById('signalsBox').innerHTML = `<div class="empty">${loc('暂无 AI 风险灯与策略信号', 'No AI lights or strategy signals yet')}</div>`;
+    pqSetHtml(document.getElementById('signalsBox'), `<div class="empty">${loc('暂无 AI 风险灯与策略信号', 'No AI lights or strategy signals yet')}</div>`);
   } else {
     const colgroup = hasScores
       ? '<colgroup><col style="width:4%"><col style="width:17%"><col style="width:9%"><col style="width:9%"><col style="width:9%"><col style="width:10%"><col style="width:8%"><col style="width:34%"></colgroup>'
       : '<colgroup><col style="width:5%"><col style="width:22%"><col style="width:13%"><col style="width:11%"><col style="width:49%"></colgroup>';
-    let sigHtml = `<div class="table-vscroll signals-scroll"><table>${colgroup}<thead><tr>
+    let sigHtml = `<div class="table-vscroll signals-scroll" data-scroll-id="signals-scroll"><table>${colgroup}<thead><tr>
       <th class="ctr">#</th><th>${loc('标的', 'Symbol')}</th>
       ${hasScores ? `<th class="num">${loc('量化分', 'Score')}</th><th class="num">${loc('ML影子', 'ML Shadow')}</th><th class="ctr">${loc('策略形态', 'Regime Tag')}</th>` : ''}
       <th class="ctr">${loc('AI 风险灯', 'AI Light')}</th><th class="ctr">${loc('操作信号', 'Action')}</th><th>${loc('核心依据（悬停看完整）', 'Rationale (hover for full)')}</th>
@@ -1691,16 +1779,20 @@ function renderDashboard(d) {
       </tr>`;
     });
     sigHtml += '</tbody></table></div>';
-    document.getElementById('signalsBox').innerHTML = sigHtml;
+    pqSetHtml(document.getElementById('signalsBox'), sigHtml);
   }
 
   renderCurves(d.curves || null);
+  if (typeof renderSurvivalDisciplineCard === 'function') {
+    renderSurvivalDisciplineCard(d.survival_discipline || null);
+  }
   renderExperimentalV45(d.experimental_v45 || s.experimental_v45 || null);
   renderRiskRadar(d.risk_radar, d.system);
   renderH19Watchlist(d.h19_watchlist, d.risk_radar);
   renderOptionsSnapshots(d.options_snapshots);
   renderEvolutionReport(d.evolution_report, d.curves && d.curves.live_risk_metrics);
   renderEvents(d.events || []);
+  ingestDashboardEventsForNotif(d);
 }
 
 async function refresh() {
@@ -1991,3 +2083,397 @@ function setFeedback(elId, ok, msg) {
   el.className = 'cfg-feedback ' + (ok ? 'ok' : 'err');
   el.textContent = msg;
 }
+
+/* ==================== 全站极简通知中心 + macOS 弹出通知栈 ==================== */
+const _NOTIF_STORAGE_KEY = 'pq-notif-history-v1';
+const _NOTIF_DND_KEY = 'pq-notif-dnd-v1';
+const _NOTIF_MAX_ITEMS = 80;
+const _NOTIF_DEDUP_WINDOW_MS = 60_000;
+const _NOTIF_STALE_BOOTSTRAP_MS = 2 * 3600 * 1000;
+const _notifState = {
+  items: [],
+  seenIds: new Set(),
+  recentFingerprints: new Map(),
+  filter: 'all',
+  dnd: false,
+  open: false,
+  dashBootstrapped: false,
+  lastKillState: null,
+  predBootstrapped: false,
+  predSeenPos: new Set(),
+  predSeenSettled: new Set(),
+};
+
+function _isLegacy80CapAlert(bodyText) {
+  const s = String(bodyText || '');
+  return /每日最大下单次数上限\s*\(80\)|Daily max orders limit\s*\(80\)/i.test(s);
+}
+
+function _parseEventEpochMs(tsRaw) {
+  if (!tsRaw) return NaN;
+  const ms = Date.parse(String(tsRaw));
+  return Number.isFinite(ms) ? ms : NaN;
+}
+
+function _initNotifCenterState() {
+  try {
+    _notifState.dnd = localStorage.getItem(_NOTIF_DND_KEY) === '1';
+    const raw = localStorage.getItem(_NOTIF_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        const cleaned = parsed
+          .filter(it => it && !_isLegacy80CapAlert(it.body))
+          .slice(0, _NOTIF_MAX_ITEMS);
+        _notifState.items = cleaned;
+        for (const it of _notifState.items) {
+          if (it && it.id) _notifState.seenIds.add(String(it.id));
+        }
+        if (cleaned.length !== parsed.length) {
+          localStorage.setItem(_NOTIF_STORAGE_KEY, JSON.stringify(cleaned));
+        }
+      }
+    }
+  } catch (_) {}
+  renderNotifCenter();
+}
+
+function _saveNotifState() {
+  try {
+    localStorage.setItem(_NOTIF_STORAGE_KEY, JSON.stringify(_notifState.items.slice(0, _NOTIF_MAX_ITEMS)));
+    localStorage.setItem(_NOTIF_DND_KEY, _notifState.dnd ? '1' : '0');
+  } catch (_) {}
+}
+
+function _formatNotifTime(tsRaw) {
+  if (tsRaw && typeof fmtBjTime === 'function') {
+    const full = String(fmtBjTime(tsRaw) || '');
+    const m = full.match(/(\d{2}:\d{2}:\d{2})/);
+    if (m) return m[1];
+  }
+  const now = new Date();
+  const hh = String(now.getHours()).padStart(2, '0');
+  const mm = String(now.getMinutes()).padStart(2, '0');
+  const ss = String(now.getSeconds()).padStart(2, '0');
+  return `${hh}:${mm}:${ss}`;
+}
+
+function _notifCatLabel(cat) {
+  if (cat === 'trade') return loc('交易', 'Trade');
+  if (cat === 'risk') return loc('风控', 'Risk');
+  return loc('系统', 'System');
+}
+
+function _syncToastStackPosition() {
+  const stack = document.getElementById('pqToastStack');
+  const bar = document.querySelector('.topbar');
+  if (!stack || !bar) return;
+  const r = bar.getBoundingClientRect();
+  const cw = document.documentElement.clientWidth || window.innerWidth;
+  stack.style.top = `${Math.max(76, Math.round(r.bottom + 14))}px`;
+  stack.style.right = `${Math.max(12, Math.round(cw - r.right))}px`;
+}
+
+window.addEventListener('resize', _syncToastStackPosition);
+
+function _showFloatingToast(item) {
+  const stack = document.getElementById('pqToastStack');
+  if (!stack || !item) return;
+  _syncToastStackPosition();
+  while (stack.children.length >= 3) {
+    stack.removeChild(stack.firstChild);
+  }
+  const lvl = ['ok', 'warn', 'err', 'info'].includes(item.level) ? item.level : 'info';
+  const durationMs = lvl === 'err' ? 7500 : 5200;
+  const card = document.createElement('div');
+  card.className = `pq-toast-card lvl-${lvl}`;
+  card.style.setProperty('--toast-ms', `${durationMs}ms`);
+  const dotCls = lvl === 'ok' ? 'ok' : (lvl === 'err' ? 'err' : (lvl === 'warn' ? 'warn' : 'info'));
+  const titleTxt = typeof localizeBackendText === 'function' ? localizeBackendText(item.title || '') : (item.title || '');
+  const bodyTxt = typeof localizeBackendText === 'function' ? localizeBackendText(item.body || '') : (item.body || '');
+  card.innerHTML = `<span class="apple-dot ${dotCls} notif-item-dot" style="${lvl === 'info' ? 'background:var(--brand);' : ''}"></span>
+    <div class="pq-toast-content">
+      <div class="pq-toast-head">
+        <span class="pq-toast-title">${escapeHtml(titleTxt)}</span>
+        <span class="notif-item-time">${escapeHtml(item.time || '')}</span>
+      </div>
+      <div class="pq-toast-msg">${escapeHtml(bodyTxt)}</div>
+    </div>
+    <button type="button" class="pq-toast-close" aria-label="Close">
+      <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M3.5 3.5l9 9M12.5 3.5l-9 9"/></svg>
+    </button>
+    <div class="pq-toast-progress" aria-hidden="true"><span class="pq-toast-progress-bar"></span></div>`;
+  let timer = null;
+  let remainingMs = durationMs;
+  let startedAt = Date.now();
+  const dismiss = () => {
+    clearTimeout(timer);
+    if (!card.parentNode) return;
+    card.classList.add('leaving');
+    setTimeout(() => { if (card.parentNode) card.parentNode.removeChild(card); }, 200);
+  };
+  const startTimer = () => {
+    startedAt = Date.now();
+    clearTimeout(timer);
+    timer = setTimeout(dismiss, Math.max(120, remainingMs));
+  };
+  card.querySelector('.pq-toast-close')?.addEventListener('click', dismiss);
+  card.addEventListener('mouseenter', () => {
+    clearTimeout(timer);
+    remainingMs = Math.max(250, remainingMs - (Date.now() - startedAt));
+  });
+  card.addEventListener('mouseleave', startTimer);
+  stack.appendChild(card);
+  startTimer();
+}
+
+function pushNotification(opts) {
+  if (!opts) return;
+  const id = String(opts.id || `n-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`);
+  if (opts.id && _notifState.seenIds.has(id)) return;
+  _notifState.seenIds.add(id);
+
+  const cat = ['trade', 'risk', 'system'].includes(opts.category) ? opts.category : 'system';
+  const lvl = ['ok', 'warn', 'err', 'info'].includes(opts.level) ? opts.level : 'info';
+  const silent = Boolean(opts.silent);
+  const titleStr = String(opts.title || loc('系统通知', 'System Alert'));
+  const bodyStr = String(opts.body || '');
+  const srcStr = String(opts.source || '');
+  const rawTs = opts.ts || opts.time || '';
+  const evMs = _parseEventEpochMs(rawTs);
+  const nowMs = Number.isFinite(evMs) ? evMs : Date.now();
+  const fp = `${cat}|${srcStr}|${titleStr}|${bodyStr}`;
+  const prevMs = _notifState.recentFingerprints.get(fp);
+  if (prevMs !== undefined && Math.abs(nowMs - prevMs) <= _NOTIF_DEDUP_WINDOW_MS) {
+    return;
+  }
+  _notifState.recentFingerprints.set(fp, nowMs);
+  if (_notifState.recentFingerprints.size > 240) {
+    const firstKey = _notifState.recentFingerprints.keys().next().value;
+    if (firstKey !== undefined) _notifState.recentFingerprints.delete(firstKey);
+  }
+  const item = {
+    id,
+    category: cat,
+    level: lvl,
+    title: titleStr,
+    body: bodyStr,
+    source: srcStr,
+    time: _formatNotifTime(rawTs),
+    unread: !_notifState.open && !silent,
+  };
+  _notifState.items.unshift(item);
+  if (_notifState.items.length > _NOTIF_MAX_ITEMS) {
+    _notifState.items.length = _NOTIF_MAX_ITEMS;
+  }
+  _saveNotifState();
+  renderNotifCenter();
+  if (!silent && !_notifState.dnd) {
+    _showFloatingToast(item);
+  }
+}
+
+function renderNotifCenter() {
+  const badge = document.getElementById('notifUnreadBadge');
+  const bellBtn = document.getElementById('btnNotifBell');
+  const countPill = document.getElementById('notifCountPill');
+  const dndBtn = document.getElementById('btnNotifDnd');
+  const listEl = document.getElementById('notifList');
+
+  const unreadCount = _notifState.items.filter(it => it && it.unread).length;
+  if (badge) {
+    badge.style.display = unreadCount > 0 ? 'inline-block' : 'none';
+    badge.textContent = unreadCount > 99 ? '99+' : String(unreadCount);
+  }
+  if (bellBtn) {
+    bellBtn.classList.toggle('has-unread', unreadCount > 0);
+    bellBtn.classList.toggle('dnd-on', _notifState.dnd);
+    bellBtn.classList.toggle('open', _notifState.open);
+    bellBtn.setAttribute('aria-expanded', _notifState.open ? 'true' : 'false');
+  }
+  if (countPill) countPill.textContent = String(_notifState.items.length);
+  if (dndBtn) {
+    dndBtn.classList.toggle('dnd-active', _notifState.dnd);
+    dndBtn.textContent = _notifState.dnd ? t('notif_dnd_on') : t('notif_dnd_off');
+  }
+  document.querySelectorAll('#notifFilterBar button[data-nfilt]').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.nfilt === _notifState.filter);
+  });
+  if (!listEl) return;
+  const rows = _notifState.filter === 'all'
+    ? _notifState.items
+    : _notifState.items.filter(it => it.category === _notifState.filter);
+  if (!rows.length) {
+    pqSetHtml(listEl, `<div class="notif-empty">${escapeHtml(t('notif_empty'))}</div>`);
+    return;
+  }
+  pqSetHtml(listEl, rows.map(it => {
+    const dotStyle = it.level === 'info' ? 'background:var(--brand);' : '';
+    const dotCls = it.level === 'ok' ? 'ok' : (it.level === 'err' ? 'err' : (it.level === 'warn' ? 'warn' : ''));
+    const tagTxt = it.source ? `${_notifCatLabel(it.category)} · ${it.source}` : _notifCatLabel(it.category);
+    const titleLoc = typeof localizeBackendText === 'function' ? localizeBackendText(it.title || '') : (it.title || '');
+    const bodyLoc = typeof localizeBackendText === 'function' ? localizeBackendText(it.body || '') : (it.body || '');
+    return `<div class="notif-item ${it.unread ? 'unread' : ''}">
+      <span class="apple-dot ${dotCls} notif-item-dot" style="${dotStyle}"></span>
+      <div class="notif-item-body">
+        <div class="notif-item-head">
+          <span class="notif-item-title">${escapeHtml(titleLoc)}</span>
+          <span class="notif-item-time">${escapeHtml(it.time || '')}</span>
+        </div>
+        <div class="notif-item-msg">${escapeHtml(bodyLoc)}</div>
+        <span class="notif-item-tag">${escapeHtml(tagTxt)}</span>
+      </div>
+    </div>`;
+  }).join(''));
+}
+
+function closeNotifPopover() {
+  if (!_notifState.open) return;
+  _notifState.open = false;
+  document.getElementById('notifPopover')?.classList.remove('open');
+  renderNotifCenter();
+}
+
+function toggleNotifPopover(ev) {
+  if (ev) ev.stopPropagation();
+  _notifState.open = !_notifState.open;
+  const pop = document.getElementById('notifPopover');
+  if (pop) pop.classList.toggle('open', _notifState.open);
+  if (_notifState.open) {
+    let changed = false;
+    for (const it of _notifState.items) {
+      if (it.unread) { it.unread = false; changed = true; }
+    }
+    if (changed) _saveNotifState();
+  }
+  renderNotifCenter();
+}
+
+function setNotifFilter(f) {
+  _notifState.filter = ['all', 'trade', 'risk', 'system'].includes(f) ? f : 'all';
+  renderNotifCenter();
+}
+
+function toggleNotifDnd() {
+  _notifState.dnd = !_notifState.dnd;
+  _saveNotifState();
+  renderNotifCenter();
+}
+
+function clearAllNotifications() {
+  _notifState.items = [];
+  _saveNotifState();
+  renderNotifCenter();
+}
+
+document.addEventListener('click', (ev) => {
+  if (!_notifState.open) return;
+  const wrap = document.getElementById('notifBellWrap');
+  if (wrap && !wrap.contains(ev.target)) closeNotifPopover();
+});
+
+function _formatDashEventNotif(e) {
+  const evType = String((e && e.event) || '');
+  const d = (e && e.data && typeof e.data === 'object') ? e.data : {};
+  const titleMap = (_curLang === 'en' ? EVENT_NAMES_EN : EVENT_NAMES) || {};
+  const title = titleMap[evType] || evType || loc('系统事件', 'System Event');
+  let body = '';
+  if (evType === 'fill' || evType === 'order') {
+    const sym = String(d.symbol || d.ticker || '').trim();
+    const side = String(d.side || d.action || '').toUpperCase();
+    const qty = d.qty != null ? ` ${d.qty}` : '';
+    const px = d.price != null ? ` @ $${Number(d.price).toFixed(2)}` : '';
+    body = `${sym} ${side}${qty}${px}`.trim() || String(d.message || d.reason || '');
+  } else if (evType === 'risk_reject') {
+    body = String(d.reason || d.message || d.symbol || loc('触发风控保护拦截', 'Blocked by risk guard'));
+  } else {
+    body = String(d.message || d.error || d.reason || '');
+  }
+  if (!body) {
+    body = Object.entries(d).filter(([, v]) => v !== null && v !== undefined && v !== '').slice(0, 3).map(([k, v]) => `${k}: ${v}`).join(' · ');
+  }
+  if (typeof localizeBackendText === 'function') body = localizeBackendText(body);
+  return { title, body };
+}
+
+function ingestDashboardEventsForNotif(d) {
+  if (!d) return;
+  const killNow = Boolean(d.kill_switch);
+  if (_notifState.lastKillState !== null && _notifState.lastKillState !== killNow) {
+    pushNotification({
+      id: `kill-${killNow ? 'on' : 'off'}-${Date.now()}`,
+      category: 'risk',
+      level: killNow ? 'err' : 'ok',
+      title: killNow ? loc('紧急停止 (KILL) 已激活', 'KILL Switch Activated') : loc('紧急停止已解除', 'KILL Switch Cleared'),
+      body: killNow
+        ? loc('所有自动开仓已冻结并切回安全模拟盘。', 'All automated entries halted and reverted to Paper mode.')
+        : loc('系统已恢复正常行情与策略巡检。', 'Engine resumed normal market scanning.'),
+      source: 'KILL',
+    });
+  }
+  _notifState.lastKillState = killNow;
+
+  const evs = Array.isArray(d.events) ? d.events : [];
+  const interesting = evs.filter(e => ['fill', 'order', 'risk_reject', 'error', 'crash'].includes(String(e && e.event || '')));
+  const _evKey = (e) => {
+    const tRaw = String((e && (e.time || e.ts)) || '');
+    return `dash-${tRaw}-${(e && e.event) || ''}-${JSON.stringify((e && e.data) || {}).slice(0, 48)}`;
+  };
+  const nowEpoch = Date.now();
+  if (!_notifState.dashBootstrapped) {
+    _notifState.dashBootstrapped = true;
+    for (const e of interesting.slice(-6)) {
+      const evTime = String((e && (e.time || e.ts)) || '');
+      const evType = String(e.event || '');
+      const fmt = _formatDashEventNotif(e);
+      if (_isLegacy80CapAlert(fmt.body)) continue;
+      const evEpoch = _parseEventEpochMs(evTime);
+      // 超过 2 小时的陈旧风控/报错日志不再在刷新页面时重播刷屏
+      if (['risk_reject', 'error', 'crash'].includes(evType) && Number.isFinite(evEpoch) && (nowEpoch - evEpoch) > _NOTIF_STALE_BOOTSTRAP_MS) {
+        continue;
+      }
+      const lvl = evType === 'fill' ? 'ok' : (evType === 'risk_reject' ? 'warn' : (evType === 'order' ? 'info' : 'err'));
+      const cat = (evType === 'fill' || evType === 'order') ? 'trade' : (evType === 'risk_reject' ? 'risk' : 'system');
+      pushNotification({
+        id: _evKey(e),
+        category: cat,
+        level: lvl,
+        title: fmt.title,
+        body: fmt.body,
+        source: String((d.system && d.system.venue) || 'engine').toUpperCase(),
+        ts: evTime,
+        silent: true,
+      });
+    }
+    for (const e of interesting) {
+      _notifState.seenIds.add(_evKey(e));
+    }
+    return;
+  }
+
+  for (const e of interesting.slice(-8)) {
+    const k = _evKey(e);
+    if (_notifState.seenIds.has(k)) continue;
+    const evTime = String((e && (e.time || e.ts)) || '');
+    const evType = String(e.event || '');
+    const fmt = _formatDashEventNotif(e);
+    if (_isLegacy80CapAlert(fmt.body)) {
+      _notifState.seenIds.add(k);
+      continue;
+    }
+    const lvl = evType === 'fill' ? 'ok' : (evType === 'risk_reject' ? 'warn' : (evType === 'order' ? 'info' : 'err'));
+    const cat = (evType === 'fill' || evType === 'order') ? 'trade' : (evType === 'risk_reject' ? 'risk' : 'system');
+    pushNotification({
+      id: k,
+      category: cat,
+      level: lvl,
+      title: fmt.title,
+      body: fmt.body,
+      source: String((d.system && d.system.venue) || 'engine').toUpperCase(),
+      ts: evTime,
+      silent: false,
+    });
+  }
+}
+
+_initNotifCenterState();

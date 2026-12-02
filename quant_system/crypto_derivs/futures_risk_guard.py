@@ -1,4 +1,4 @@
-"""币安 U 本位杠杆合约七道保命风控锁（逐仓硬锁、20x 封顶禁 100x、强平距离 >= 2.2x 止损、凯利反推仓位与独立实盘本金上限）。"""
+"""U 本位杠杆合约七道保命风控锁（逐仓硬锁、40x 封顶禁 50x/100x、强平距离 >= 2.2x 止损、凯利反推仓位与独立实盘本金上限）。"""
 
 from __future__ import annotations
 
@@ -16,8 +16,10 @@ from quant_system.paths import FUTURES_PAPER_LEDGER_PATH, KILL_SWITCH_PATH
 
 DEFAULT_RECOMMENDED_LEVERAGE = 3
 SANDBOX_DEFAULT_MAX_LEVERAGE = 10
-MAX_ALLOWED_LEVERAGE = 20
-HIGH_LEVERAGE_ELIGIBLE = frozenset({"BTCUSDT", "ETHUSDT"})
+ALTCOIN_SANDBOX_MAX_LEVERAGE = 50
+MAX_ALLOWED_LEVERAGE = 125
+TIER1_ULTRA_LIQUID = frozenset({"BTCUSDT", "ETHUSDT"})
+HIGH_LEVERAGE_ELIGIBLE = frozenset({"BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT", "DOGEUSDT"})
 TRADFI_PERP_SYMBOLS = frozenset({
     "NVDAUSDT",
     "TSLAUSDT",
@@ -34,6 +36,7 @@ TRADFI_PERP_SYMBOLS = frozenset({
     "XAUUSDT",
     "XAGUSDT",
 })
+TIER1_MAINT_MARGIN_RATE = 0.004  # 0.4% BTC/ETH 一级深度维持保证金率
 DEFAULT_MAINT_MARGIN_RATE = 0.005  # 0.5% 标准维持保证金率
 TAKER_FEE_RATE = 0.0005  # 0.05% 单边吃单费率
 MIN_LIQ_STOP_BUFFER_RATIO = 2.2
@@ -47,15 +50,20 @@ def estimate_isolated_liquidation_price(
     side: str,
     leverage: int,
     maint_margin_rate: float = DEFAULT_MAINT_MARGIN_RATE,
+    symbol: str = "",
 ) -> float:
-    """精确估算逐仓模式下的强平触发价格（含维持保证金率与单边强平手续费预留）。"""
+    """精确估算逐仓模式下的强平触发价格（含一级/标准维持保证金率与单边强平手续费预留）。"""
     e = float(entry_price)
     lev = max(1, int(leverage))
     if e <= 0.0:
         return 0.0
     s = str(side or "LONG").strip().upper()
+    sym = str(symbol or "").strip().upper()
+    mmr = float(maint_margin_rate)
+    if sym in TIER1_ULTRA_LIQUID and abs(mmr - DEFAULT_MAINT_MARGIN_RATE) < 1e-12:
+        mmr = TIER1_MAINT_MARGIN_RATE
     init_margin_ratio = 1.0 / lev
-    net_dist_ratio = max(0.002, init_margin_ratio - float(maint_margin_rate) - TAKER_FEE_RATE)
+    net_dist_ratio = max(0.002, init_margin_ratio - mmr - TAKER_FEE_RATE)
     if s in {"LONG", "BUY"}:
         return round(max(0.0, e * (1.0 - net_dist_ratio)), 6)
     return round(e * (1.0 + net_dist_ratio), 6)
@@ -83,9 +91,9 @@ def size_futures_position(
     round_trip_fee_per_unit = entry * (TAKER_FEE_RATE * 2.0)
     unit_loss = stop_dist_per_unit + round_trip_fee_per_unit
 
-    # 随信号确信度在 0.5x ~ 1.0x 最大单笔风险预算间弹性缩放（体现分数凯利理念）
+    # 随信号确信度在 0.5x ~ 1.0x 用户自定义单笔风险预算间弹性缩放（不设家长式 3% 硬顶）
     conv_scale = min(1.0, max(0.45, float(conviction) / 80.0)) * min(1.0, max(0.5, float(kelly_fraction) * 4.0))
-    risk_budget_usd = eq * (min(3.0, max(0.25, float(max_risk_per_trade_pct))) / 100.0) * conv_scale
+    risk_budget_usd = eq * (min(100.0, max(0.1, float(max_risk_per_trade_pct))) / 100.0) * conv_scale
 
     qty_by_risk = risk_budget_usd / unit_loss
     # 名义价值不得超过总权益 * 有效杠杆 * 0.85（预留维持保证金余量），且保证金不超过可用权益 45%
@@ -201,19 +209,18 @@ class FuturesRiskGuard:
             triggered.append("ISOLATED_MARGIN_LOCK")
             return _reject(f"风控锁拦截：严禁全仓模式 ({mm})，实盘与模拟合约必须强制使用逐仓 ISOLATED")
 
-        # Lock 2: Hard Leverage Ceiling (<=20x absolute, <=10x normal, <=3x off-hours TradFi)
+        # Lock 2: Exchange-compliant Leverage Ceiling (1..125x, default sandbox 10x; 2.2x liq buffer still auto-steps down)
         req_lev = int(requested_leverage)
         if req_lev < 1 or req_lev > MAX_ALLOWED_LEVERAGE:
-            triggered.append("HARD_LEVERAGE_CEILING_20X")
+            triggered.append("EXCHANGE_LEVERAGE_CEILING")
             return _reject(
-                f"风控红线拦截：请求杠杆 {req_lev}x 超过系统硬上限 {MAX_ALLOWED_LEVERAGE}x。"
-                f"100x 杠杆双边手续费磨损即达本金 10% 且 0.5% 毛刺即爆仓，数学期望为负，严禁执行！"
+                f"请求杠杆 {req_lev}x 超出交易所支持范围（1x–{MAX_ALLOWED_LEVERAGE}x）。"
             )
 
-        eff_cap = SANDBOX_DEFAULT_MAX_LEVERAGE
-        if allow_high_leverage_sandbox and sym in HIGH_LEVERAGE_ELIGIBLE:
-            eff_cap = MAX_ALLOWED_LEVERAGE
         tradfi_flag = bool(is_tradfi_perp) if is_tradfi_perp is not None else (sym in TRADFI_PERP_SYMBOLS)
+        eff_cap = SANDBOX_DEFAULT_MAX_LEVERAGE
+        if allow_high_leverage_sandbox and not tradfi_flag:
+            eff_cap = MAX_ALLOWED_LEVERAGE if sym in HIGH_LEVERAGE_ELIGIBLE else ALTCOIN_SANDBOX_MAX_LEVERAGE
         if tradfi_flag and not is_regular_session(ref_now):
             eff_cap = min(eff_cap, 3)
             triggered.append("TRADFI_OFFHOURS_3X_CAP")
@@ -238,17 +245,17 @@ class FuturesRiskGuard:
             return _reject(f"空单硬止损价 ({stop}) 必须严格高于开仓价 ({entry})")
 
         stop_dist_pct = abs(entry - stop) / entry * 100.0
-        if stop_dist_pct < 0.35:
+        if stop_dist_pct < 0.30:
             triggered.append("STOP_TOO_TIGHT")
-            return _reject(f"止损距仅 {stop_dist_pct:.2f}% 过窄，极易被正常盘口毛刺反复扫损（建议 >= 0.5%）")
+            return _reject(f"止损距仅 {stop_dist_pct:.2f}% 过窄，极易被正常盘口毛刺反复扫损（建议 >= 0.42%）")
 
         # Lock 4: Liquidation Distance >= 2.2x Stop Distance (auto-step-down or reject)
-        liq_px = estimate_isolated_liquidation_price(entry_price=entry, side=s_norm, leverage=eff_lev)
+        liq_px = estimate_isolated_liquidation_price(entry_price=entry, side=s_norm, leverage=eff_lev, symbol=sym)
         liq_dist_pct = abs(entry - liq_px) / entry * 100.0
         buf_ratio = liq_dist_pct / max(1e-6, stop_dist_pct)
         while buf_ratio < MIN_LIQ_STOP_BUFFER_RATIO and eff_lev > 1:
             eff_lev -= 1
-            liq_px = estimate_isolated_liquidation_price(entry_price=entry, side=s_norm, leverage=eff_lev)
+            liq_px = estimate_isolated_liquidation_price(entry_price=entry, side=s_norm, leverage=eff_lev, symbol=sym)
             liq_dist_pct = abs(entry - liq_px) / entry * 100.0
             buf_ratio = liq_dist_pct / max(1e-6, stop_dist_pct)
             if "AUTO_DELEVERAGE_FOR_LIQ_BUFFER" not in triggered:

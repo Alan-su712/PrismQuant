@@ -545,3 +545,122 @@ def client():
             except Exception:  # noqa: BLE001
                 pass
     return result
+
+
+_WEB_OAUTH_LOCK = threading.Lock()
+_WEB_OAUTH_SESSIONS: dict[str, tuple[float, str, str, object]] = {}
+_WEB_OAUTH_TTL_SEC = 600.0
+
+
+def begin_web_oauth_session(
+    *,
+    client_id: str | None = None,
+    client_secret: str | None = None,
+) -> dict[str, object]:
+    """为网页看板或 CLI 启动一次嘉信 OAuth2 浏览器授权会话（10 分钟有效，内存态不落明文）。"""
+    import secrets as _secrets
+
+    cid = str(client_id or "").strip()
+    csec = str(client_secret or "").strip()
+    if cid and csec:
+        save_app_credentials(cid, csec)
+    elif cid or csec:
+        raise SchwabOAuthError("Client ID 与 Client Secret 必须同时填写，或留空以复用已加密保存的凭据")
+    else:
+        cid, csec = app_credentials()
+
+    try:
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", category=Warning)
+            from schwab import auth
+    except ImportError:
+        raise SchwabOAuthError("缺少 schwab-py 依赖，请先确认虚拟环境已安装项目依赖") from None
+
+    context = auth.get_auth_context(cid, CALLBACK_URL)
+    sid = _secrets.token_urlsafe(18)
+    now_mono = time.monotonic()
+    with _WEB_OAUTH_LOCK:
+        for old_sid in [k for k, v in _WEB_OAUTH_SESSIONS.items() if v[0] <= now_mono]:
+            _WEB_OAUTH_SESSIONS.pop(old_sid, None)
+        _WEB_OAUTH_SESSIONS[sid] = (now_mono + _WEB_OAUTH_TTL_SEC, cid, csec, context)
+    return {
+        "ok": True,
+        "session_id": sid,
+        "authorization_url": str(context.authorization_url),
+        "callback_url": CALLBACK_URL,
+        "expires_in_sec": int(_WEB_OAUTH_TTL_SEC),
+    }
+
+
+def complete_web_oauth_session(
+    *,
+    session_id: str,
+    callback_url: str,
+    verify_connectivity: bool = True,
+) -> dict[str, object]:
+    """使用嘉信回跳 URL 完成 OAuth2 令牌交换、加密落盘并执行 SPY 只读连通性验证。"""
+    sid = str(session_id or "").strip()
+    cb_url = str(callback_url or "").strip()
+    if not sid:
+        raise SchwabOAuthError("缺少 OAuth 会话编号，请先点击「生成并打开嘉信登录页」")
+    if not cb_url or "code=" not in cb_url:
+        raise SchwabOAuthError("回调网址格式不正确：请完整复制浏览器地址栏跳转后的 https://127.0.0.1/?code=... 链接")
+
+    now_mono = time.monotonic()
+    with _WEB_OAUTH_LOCK:
+        entry = _WEB_OAUTH_SESSIONS.pop(sid, None)
+    if entry is None or entry[0] <= now_mono:
+        raise SchwabOAuthError("本次嘉信授权会话已过期（超过 10 分钟），请重新生成登录链接")
+
+    _exp, cid, csec, context = entry
+    try:
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", category=Warning)
+            from schwab import auth
+    except ImportError:
+        raise SchwabOAuthError("缺少 schwab-py 依赖") from None
+
+    try:
+        auth.client_from_received_url(
+            cid,
+            csec,
+            context,
+            cb_url,
+            save_token,
+            enforce_enums=False,
+        )
+    except Exception as err:  # noqa: BLE001
+        raise SchwabOAuthError(f"嘉信令牌交换失败（{type(err).__name__}），请确认未重复使用旧回调链接并重试") from None
+
+    reset_client()
+    verified = False
+    verify_detail = "令牌已加密保存"
+    if verify_connectivity:
+        try:
+            resp = client().session.get(
+                "https://api.schwabapi.com/marketdata/v1/pricehistory",
+                params={
+                    "symbol": "SPY",
+                    "periodType": "month",
+                    "period": 1,
+                    "frequencyType": "daily",
+                    "frequency": 1,
+                    "needExtendedHoursData": "false",
+                },
+                headers={"Accept": "application/json"},
+                timeout=20,
+            )
+            if resp.status_code < 400 and (resp.json() or {}).get("candles"):
+                verified = True
+                verify_detail = f"已加密保存并通过 SPY 只读连通校验（{len((resp.json() or {}).get('candles') or [])} 条日线）"
+            else:
+                verify_detail = f"令牌已加密保存，但 SPY 连通校验返回 HTTP {resp.status_code}"
+        except Exception as v_err:  # noqa: BLE001
+            verify_detail = f"令牌已加密保存，SPY 连通探测异常（{type(v_err).__name__}），可稍后点击测试连接"
+
+    return {
+        "ok": True,
+        "schwab_oauth_ready": ready(),
+        "verified": verified,
+        "message": verify_detail,
+    }

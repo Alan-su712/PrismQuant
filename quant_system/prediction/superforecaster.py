@@ -133,13 +133,16 @@ def binary_fractional_kelly(
     kelly_fraction: float = 0.25,
     max_event_cap: float = 0.05,
 ) -> float:
-    """标准二元预测合约分数凯利公式 f* = k * max(0, (p - m)/(1 - m))，严格封顶单事件 5% 资金池。"""
+    """风险对称二元分数凯利：引入高价区赔率不对称阻尼，防止 1/(1-m) 在高概率区引发仓位杠杆爆炸。"""
     p = max(0.01, min(0.99, float(calibrated_prob)))
     m = max(0.01, min(0.98, float(market_price)))
     if p <= m or m >= 0.99:
         return 0.0
     full_kelly = (p - m) / (1.0 - m)
-    scaled = max(0.0, min(float(max_event_cap), full_kelly * max(0.05, min(0.50, float(kelly_fraction)))))
+    # 赔率对称风险阻尼：m <= 0.65 不衰减；m > 0.65 随 (1-m)/0.35 平滑收缩，根治“赢小钱、输大钱”
+    odds_damp = 1.0 if m <= 0.65 else ((1.0 - m) / 0.35) ** 0.75
+    k_eff = max(0.01, min(1.0, float(kelly_fraction)))
+    scaled = max(0.0, min(float(max_event_cap), full_kelly * k_eff * odds_damp))
     return round(scaled, 4)
 
 
@@ -792,7 +795,12 @@ def scan_prediction_opportunities(
             ledger_path=ledger_path,
             initial_capital=rt_cfg.prediction_paper_capital_usd,
         )
-        auto_settled = auto_settle_expired_crypto_bets(ledger_obj, now=ref_now, transport=kline_transport)
+        auto_settled = auto_settle_expired_crypto_bets(
+            ledger_obj,
+            now=ref_now,
+            transport=kline_transport,
+            client=pclient,
+        )
         online_cal = fit_online_temperature_and_pooling(ledger_obj.state, as_of_utc=ref_now)
     except Exception:  # noqa: BLE001
         auto_settled = []

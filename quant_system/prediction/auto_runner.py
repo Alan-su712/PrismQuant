@@ -49,9 +49,9 @@ def compute_loss_streak_guard(
     *,
     now: datetime | None = None,
     init_cap: float = 1000.0,
-    cooldown_sec: int = 600,
+    cooldown_sec: int = 180,
 ) -> dict[str, Any]:
-    """Hawkes 自激连败冷静熔断器：连输 2 笔或 15m 滚动回撤超 4% 强制冷静 10m，冷静后首 2 笔半仓试探。"""
+    """Hawkes 自激连败冷静熔断器：显著连亏（2笔亏>=3%本金 或 3笔亏>=1.5%本金）或15m回撤超4%时冷静3m，避免微亏锁死开仓。"""
     ref_now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     settled = list((ledger_state or {}).get("settled") or [])
     if not settled:
@@ -68,10 +68,13 @@ def compute_loss_streak_guard(
     # 按 settled_utc 排序确保时序正确
     ordered = sorted(settled, key=lambda x: str(x.get("settled_utc") or ""))
     consec_losses = 0
+    consec_loss_usd = 0.0
     last_loss_dt: datetime | None = None
     for rec in reversed(ordered):
-        if float(rec.get("pnl_usd") or 0.0) <= 0.0:
+        pnl_r = float(rec.get("pnl_usd") or 0.0)
+        if pnl_r <= 0.0:
             consec_losses += 1
+            consec_loss_usd += abs(pnl_r)
             if last_loss_dt is None:
                 last_loss_dt = _parse_iso_utc(rec.get("settled_utc"))
         else:
@@ -89,9 +92,14 @@ def compute_loss_streak_guard(
                 last_15m_loss_dt = dt
 
     rolling_15m_pnl = round(rolling_15m_pnl, 2)
-    dd_cap = max(20.0, float(init_cap) * 0.04)
+    cap_f = max(100.0, float(init_cap))
+    dd_cap = max(20.0, cap_f * 0.04)
     dd_triggered = rolling_15m_pnl <= -dd_cap
-    streak_triggered = consec_losses >= 2
+    # 2 连亏且累计亏 >= 3% 本金，或 3 连亏且累计亏 >= 1.5% 本金才触发冷静期，避免几美元小止损把 5m 引擎锁死
+    streak_triggered = (
+        (consec_losses >= 2 and consec_loss_usd >= max(25.0, cap_f * 0.03))
+        or (consec_losses >= 3 and consec_loss_usd >= max(15.0, cap_f * 0.015))
+    )
 
     in_cooldown = False
     cd_rem = 0
@@ -106,20 +114,15 @@ def compute_loss_streak_guard(
             cd_rem = rem
             cd_until_iso = cd_until.isoformat(timespec="seconds")
             reason = (
-                f"连续亏损 {consec_losses} 笔触发 Hawkes 冷静期"
+                f"连续亏损 {consec_losses} 笔(-${consec_loss_usd:.1f})触发 Hawkes 冷静期"
                 if streak_triggered
                 else f"15分钟滚动回撤 {rolling_15m_pnl:+.2f} USD 触发 Hawkes 冷静期"
             )
 
     # 冷静期刚结束但尚未录得新一笔盈利时，自动半仓 (0.5x) 试探恢复
     probe_mult = 1.0
-    if not in_cooldown and (consec_losses >= 2 or dd_triggered):
+    if not in_cooldown and (streak_triggered or dd_triggered):
         probe_mult = 0.5
-    elif not in_cooldown and len(ordered) >= 2:
-        last_pnl = float(ordered[-1].get("pnl_usd") or 0.0)
-        prev_pnl = float(ordered[-2].get("pnl_usd") or 0.0)
-        if last_pnl <= 0.0 and prev_pnl <= 0.0:
-            probe_mult = 0.5
 
     return {
         "in_cooldown": in_cooldown,
@@ -137,7 +140,7 @@ def _default_auto_status(cfg: UserRuntimeConfig | None = None) -> dict[str, Any]
         "schema_version": 1,
         "enabled": bool(cfg.prediction_auto_enabled) if cfg else False,
         "running": False,
-        "interval_sec": int(cfg.prediction_auto_interval_sec) if cfg else 6,
+        "interval_sec": int(cfg.prediction_auto_interval_sec) if cfg else 1,
         "min_edge_pct": float(cfg.prediction_auto_min_edge_pct) if cfg else 5.0,
         "max_open_positions": int(cfg.prediction_auto_max_open) if cfg else 4,
         "early_tp_prob": float(cfg.prediction_early_tp_prob) if cfg else 0.86,
@@ -230,6 +233,7 @@ class PredictionAutoRunner:
         self._stop_evt = threading.Event()
         self._wake_evt = threading.Event()
         self._thread: threading.Thread | None = None
+        self._peak_bids: dict[str, float] = {}
         self._status = load_prediction_auto_status(self.status_path)
 
     def _append_event(self, ts_iso: str, kind: str, message: str, market_id: str = "") -> None:
@@ -319,7 +323,7 @@ class PredictionAutoRunner:
                     self._status["enabled"] = False
                     self._save_status()
                 break
-            interval = max(5, min(60, int(rt_cfg.prediction_auto_interval_sec or 6)))
+            interval = max(1, min(60, int(rt_cfg.prediction_auto_interval_sec or 1)))
             try:
                 self.run_once(cfg=rt_cfg)
             except Exception as err:  # noqa: BLE001
@@ -407,15 +411,24 @@ class PredictionAutoRunner:
         max_loss_usd = init_cap * (float(rt_cfg.prediction_daily_loss_cap_pct) / 100.0)
         daily_halted = bool(daily_pnl <= -max_loss_usd)
 
-        # 3) 盘中自动止盈（Early TP）与尾盘反转保护（Late Reversal Guard）
+        # 3) 盘中盯市、尾段锁利（Early TP）与可选盘中止损（默认 Route A 关闭负期望毛刺割肉，仅保尾盘高价锁利）
         early_exits_now: list[dict[str, Any]] = []
         tp_prob = float(rt_cfg.prediction_early_tp_prob)
+        allow_mid_sl = bool(getattr(rt_cfg, "prediction_allow_mid_sl", False))
+        alpha_mode = str(getattr(rt_cfg, "prediction_alpha_mode", "route_a_multi_alpha") or "route_a_multi_alpha").strip().lower()
         active_positions = list(ledger.state.get("positions") or [])
+        active_mids = {str(p.get("market_id") or "") for p in active_positions}
+        for stale_mid in list(self._peak_bids.keys()):
+            if stale_mid not in active_mids:
+                self._peak_bids.pop(stale_mid, None)
+
+        extra_mtm_updates: dict[str, dict[str, Any]] = {}
         for pos in active_positions:
             mid = str(pos.get("market_id") or "")
             side = str(pos.get("side") or "YES").upper()
             entry_p = float(pos.get("entry_prob") or 0.5)
             row = row_by_id.get(mid)
+            bid_depth = 100.0
             if row is not None:
                 bk_src = str(row.get("book_source") or "GAMMA_FALLBACK")
                 bid_key = "clob_best_bid_yes" if side == "YES" else "clob_best_bid_no"
@@ -423,8 +436,8 @@ class PredictionAutoRunner:
                 raw_bid = row.get(bid_key)
                 bid_depth = float(row.get(depth_key) or 0.0)
                 if bk_src == "CLOB_L2":
-                    # 只有真实买盘存在（>= 1c 且有深度承接）才允许盘中平仓，严禁把 0.0 买盘回退为 Gamma 50c！
-                    if raw_bid is None or float(raw_bid) < 0.01 or bid_depth < 10.0:
+                    # 只有真实买盘存在（>= 3c 且至少有 $2 承接深度）才允许盘中止损/平仓，严禁把 0.0 买盘回退为 Gamma 50c！
+                    if raw_bid is None or float(raw_bid) < 0.03 or bid_depth < 2.0:
                         continue
                     exit_bid = float(raw_bid)
                 else:
@@ -433,17 +446,102 @@ class PredictionAutoRunner:
                 cal_yes = float(row.get("calibrated_prob_yes") or 0.5)
                 live_model_side = cal_yes if side == "YES" else (1.0 - cal_yes)
             else:
+                # 兜底盯市：对 Deribit 门槛盘 / PrismMind 慢盘 / 掉出 Top-16 的持仓，主动补拉 CLOB 买一盘口刷新浮盈亏
                 exit_bid = float(pos.get("current_prob") or entry_p)
-                sec_rem = int(pos.get("seconds_to_expiry") or 999)
-                live_model_side = float(pos.get("live_model_prob_side") or pos.get("calibrated_prob_side") or 0.5)
                 bk_src = str(pos.get("mtm_book_source") or "GAMMA_FALLBACK")
+                tok_id = str(
+                    pos.get("clob_token_id")
+                    or (pos.get("clob_token_yes") if side == "YES" else pos.get("clob_token_no"))
+                    or ""
+                ).strip()
+                if tok_id and self._client is not None:
+                    try:
+                        bk = self._client.fetch_clob_book(tok_id, timeout=1.8)
+                        if isinstance(bk, dict) and bk.get("best_bid") is not None and float(bk["best_bid"]) >= 0.02:
+                            exit_bid = float(bk["best_bid"])
+                            bid_depth = float(bk.get("bid_depth_usd") or bid_depth)
+                            bk_src = "CLOB_L2"
+                            extra_mtm_updates[mid] = {
+                                "exit_prob_yes": exit_bid if side == "YES" else max(0.01, round(1.0 - float(bk.get("best_ask") or (1.0 - exit_bid)), 4)),
+                                "exit_prob_no": exit_bid if side == "NO" else max(0.01, round(1.0 - float(bk.get("best_ask") or (1.0 - exit_bid)), 4)),
+                                "book_source": "CLOB_L2",
+                            }
+                    except Exception:  # noqa: BLE001
+                        pass
+                end_dt = _parse_iso_utc(pos.get("end_date"))
+                sec_rem = (
+                    max(0, int((end_dt - ref_now).total_seconds()))
+                    if end_dt is not None
+                    else int(pos.get("seconds_to_expiry") or 999)
+                )
+                live_model_side = float(pos.get("live_model_prob_side") or pos.get("calibrated_prob_side") or 0.5)
 
+            peak_bid = max(self._peak_bids.get(mid, entry_p), exit_bid)
+            self._peak_bids[mid] = peak_bid
             ret_pct = ((exit_bid - entry_p) / max(0.01, entry_p)) * 100.0
+            raw_z = float((row.get("z_price") if row is not None else pos.get("z_price")) or 0.0)
+            z_adverse = (-raw_z) if side == "YES" else raw_z
+            opened_dt = _parse_iso_utc(pos.get("opened_utc"))
+            held_sec = max(0, int((ref_now - opened_dt).total_seconds())) if opened_dt is not None else 999
+            past_noise_grace = held_sec >= 45 or sec_rem <= 180
+            eff_tp_prob = max(0.92, float(tp_prob or 0.95))
+            is_short = bool(pos.get("is_crypto_short"))
             close_reason = ""
-            if exit_bid >= tp_prob and ret_pct >= 25.0:
+
+            # 1) 尾段锁利：卖一 >= 95¢ 且买盘深度充足时提前落袋（同时适用于 5m 与慢盘高盈利落袋）
+            if exit_bid >= eff_tp_prob and ret_pct >= 10.0 and (bk_src != "CLOB_L2" or bid_depth >= 10.0):
                 close_reason = f"AUTO_EARLY_TP (卖一 {exit_bid*100:.1f}¢ / 浮盈 +{ret_pct:.1f}%)"
-            elif bool(pos.get("is_crypto_short")) and 12 <= sec_rem <= 60 and live_model_side <= 0.22 and exit_bid >= 0.18:
-                close_reason = f"AUTO_LATE_REVERSAL_GUARD (剩{sec_rem}s · 模型胜率{live_model_side*100:.1f}% · 残值{exit_bid*100:.1f}¢)"
+            # 2) 仅当用户显式开启 prediction_allow_mid_sl=True 时，才执行 5m 盘中止损（659 场实测表明 5m 盘中割肉系负期望）
+            elif allow_mid_sl and is_short:
+                if (
+                    sec_rem >= 5
+                    and peak_bid >= max(0.86, entry_p + 0.14)
+                    and exit_bid >= entry_p * 1.03
+                    and (peak_bid - exit_bid) >= (peak_bid - entry_p) * 0.60
+                    and live_model_side <= 0.62
+                ):
+                    close_reason = (
+                        f"AUTO_PROFIT_PROTECT (高点{peak_bid*100:.1f}¢回落至{exit_bid*100:.1f}¢ · 锁定浮盈 +{ret_pct:.1f}%)"
+                    )
+                elif (
+                    sec_rem >= 5
+                    and past_noise_grace
+                    and 0.05 <= exit_bid <= 0.42
+                    and live_model_side <= 0.38
+                    and exit_bid >= (live_model_side + 0.02)
+                ):
+                    close_reason = (
+                        f"AUTO_MID_EV_CUT (剩{sec_rem}s · 模型胜率{live_model_side*100:.1f}% < 卖一{exit_bid*100:.1f}¢ · 截断止损)"
+                    )
+                elif (
+                    sec_rem >= 5
+                    and past_noise_grace
+                    and 0.05 <= exit_bid <= 0.40
+                    and z_adverse >= 0.30
+                    and ret_pct <= -30.0
+                    and live_model_side <= 0.42
+                ):
+                    close_reason = (
+                        f"AUTO_MID_EV_CUT (剩{sec_rem}s · 反穿z={z_adverse:.2f} · 卖一{exit_bid*100:.1f}¢ · 截断止损)"
+                    )
+                elif (
+                    sec_rem >= 3
+                    and exit_bid >= 0.03
+                    and (
+                        (exit_bid <= 0.32 and ret_pct <= -45.0 and live_model_side < 0.38)
+                        or exit_bid <= 0.22
+                        or (sec_rem <= 45 and exit_bid <= 0.36 and ret_pct <= -50.0)
+                    )
+                ):
+                    close_reason = (
+                        f"AUTO_HARD_TAIL_SL (剩{sec_rem}s · 回撤{ret_pct:.1f}% · 卖一{exit_bid*100:.1f}¢ · 硬止损防归零)"
+                    )
+                elif (
+                    3 <= sec_rem <= 75
+                    and exit_bid >= 0.04
+                    and (live_model_side <= 0.34 or (z_adverse >= 0.22 and exit_bid <= 0.38 and ret_pct <= -25.0))
+                ):
+                    close_reason = f"AUTO_LATE_REVERSAL_GUARD (剩{sec_rem}s · 模型胜率{live_model_side*100:.1f}% · 残值{exit_bid*100:.1f}¢)"
 
             if close_reason:
                 res_ex = ledger.close_position_early(
@@ -454,6 +552,8 @@ class PredictionAutoRunner:
                     now=ref_now,
                 )
                 if res_ex.get("ok"):
+                    self._peak_bids.pop(mid, None)
+                    extra_mtm_updates.pop(mid, None)
                     early_exits_now.append({
                         "market_id": mid,
                         "side": side,
@@ -461,6 +561,12 @@ class PredictionAutoRunner:
                         "pnl_usd": float(res_ex["pnl_usd"]),
                         "reason": close_reason,
                     })
+
+        if extra_mtm_updates:
+            try:
+                ledger.mark_positions_to_market(extra_mtm_updates, now=ref_now)
+            except Exception:  # noqa: BLE001
+                pass
 
         # 4) 自动建仓（CLOB L2 真度铁闸 + Brier 缩仓 + Hawkes 连败冷静期 + 相关性 Beta 聚类封顶）
         from quant_system.prediction.calibration_engine import compute_online_brier_guard
@@ -510,7 +616,8 @@ class PredictionAutoRunner:
 
         ranked_rows = sorted(rows, key=_rank_key)
 
-        if (not daily_halted) and (not streak_guard["in_cooldown"]) and len(cur_positions) < max_open:
+        allow_5m_taker = alpha_mode == "legacy_5m_twap"
+        if allow_5m_taker and (not daily_halted) and (not streak_guard["in_cooldown"]) and len(cur_positions) < max_open:
             for r in ranked_rows:
                 if len(cur_positions) + len(entries_now) >= max_open:
                     break
@@ -533,24 +640,27 @@ class PredictionAutoRunner:
                 jv = r.get("jury_verdict")
                 if isinstance(jv, dict) and not bool(jv.get("passed", True)):
                     continue
-                # v3 已启用在线残差温度校准 + 4-Judge + Hawkes 冷静期，对狙击通道叠加的 Brier Edge 惩罚温和限幅 <=0.8%，防止双重压缩锁死开仓
+                entry_p = float(r.get("entry_price_prob") or 0.5)
+                strat_prof = str(getattr(rt_cfg, "prediction_strategy_profile", "sniper_85") or "sniper_85").strip().lower()
+                is_conv_track = isinstance(jv, dict) and str(jv.get("track") or "") == "CONVERGENCE_LOCK"
+                min_entry_p = 0.46 if strat_prof == "sniper_85" else 0.42
+                max_entry_p = 0.90 if is_conv_track else (0.74 if strat_prof == "sniper_85" else 0.78)
+                if not (min_entry_p <= entry_p <= max_entry_p):
+                    continue
+                # v3 已启用在线残差温度校准 + 4-Judge + Hawkes 冷静期；高价位(>70¢)强制净 Edge >= 3.0%，拒绝 +1.6% 蝇头微利追贵单
                 sniper_edge_pen = min(edge_penalty, 0.8)
                 row_edge_req = (
                     float(jv.get("min_edge_required_pct") or 1.5) + sniper_edge_pen
                     if (isinstance(jv, dict) and bool(jv.get("passed")))
                     else eff_min_edge
                 )
+                if entry_p > 0.70:
+                    row_edge_req = max(row_edge_req, 3.0 + sniper_edge_pen)
                 if float(r.get("net_edge_pct") or 0.0) < row_edge_req:
                     continue
                 if not bool(r.get("clob_depth_ok", True)):
                     continue
                 if float(r.get("entry_slippage_bps") or 0.0) > 250.0:
-                    continue
-                entry_p = float(r.get("entry_price_prob") or 0.5)
-                strat_prof = str(getattr(rt_cfg, "prediction_strategy_profile", "sniper_85") or "sniper_85").strip().lower()
-                min_entry_p = 0.46 if strat_prof == "sniper_85" else 0.42
-                max_entry_p = 0.90 if strat_prof == "sniper_85" else 0.91
-                if not (min_entry_p <= entry_p <= max_entry_p):
                     continue
                 sym = str(r.get("underlying_symbol") or "").upper()
                 if sym and sym in held_syms:
@@ -587,8 +697,18 @@ class PredictionAutoRunner:
                 min_conf_side = 0.76 if strat_prof == "sniper_85" else 0.68
                 if cal_side < min_conf_side:
                     continue
-                eff_mult = kelly_mult * probe_mult * beta_cluster_mult
-                stake = round(min(50.0, float(r.get("suggested_stake_usd") or 0.0) * eff_mult), 2)
+                # 赔率-风险等权衰减：高价低赔率单（如 75¢ 博 25¢）自动降仓，杜绝“赚小钱亏大钱、一笔干爆熔断”
+                if entry_p > 0.74:
+                    odds_risk_mult = 0.60
+                elif entry_p > 0.70:
+                    odds_risk_mult = 0.78
+                else:
+                    odds_risk_mult = 1.0
+                eff_mult = kelly_mult * probe_mult * beta_cluster_mult * odds_risk_mult
+                user_max_stake = max(1.0, float(getattr(rt_cfg, "prediction_max_stake_usd", 50.0) or 50.0))
+                # 单笔最高名义仓位同步受 4% 本金上限约束（与 4% 滚动回撤熔断严格解耦，单笔止损最多亏 0.5%~1.4% 本金）
+                safe_stake_cap = min(user_max_stake, max(10.0, round(init_cap * 0.04, 2)))
+                stake = round(min(safe_stake_cap, float(r.get("suggested_stake_usd") or 0.0) * eff_mult), 2)
                 if stake < 2.0:
                     continue
 
@@ -644,6 +764,8 @@ class PredictionAutoRunner:
             self._status["min_edge_pct"] = min_edge
             self._status["max_open_positions"] = max_open
             self._status["early_tp_prob"] = tp_prob
+            self._status["alpha_mode"] = alpha_mode
+            self._status["allow_mid_sl"] = allow_mid_sl
             self._status["daily_loss_cap_pct"] = float(rt_cfg.prediction_daily_loss_cap_pct)
             self._status["require_clob_l2"] = require_clob
             self._status["clob_health"] = clob_health
@@ -672,7 +794,8 @@ class PredictionAutoRunner:
                     str(st_item.get("market_id") or ""),
                 )
             for ex_item in early_exits_now:
-                kind = "EARLY_TP" if "TP" in ex_item["reason"] else "EARLY_SL"
+                rsn = str(ex_item.get("reason") or "")
+                kind = "EARLY_TP" if ("TP" in rsn or "PROFIT_PROTECT" in rsn) else "EARLY_SL"
                 self._append_event(
                     ts_iso,
                     kind,
@@ -706,6 +829,11 @@ class PredictionAutoRunner:
             elif require_clob and int(scan_res.get("clob_l2_count") or 0) == 0:
                 self._status["last_summary"] = (
                     f"Polymarket CLOB L2 暂不可达 · 真度铁闸已暂停自动开仓（已拦 {skipped_no_clob} 笔滞后 Gamma 快照 · 持仓 {len(ledger.state.get('positions') or [])}/{max_open}）"
+                )
+            elif not allow_5m_taker:
+                self._status["last_summary"] = (
+                    f"Route A 多支柱模式运行中（已停用 5m 负期望盲扫 · 仅盯市/官方结算/L2 观测）· "
+                    f"持仓 {len(ledger.state.get('positions') or [])}/{max_open} · CLOB: {scan_res.get('clob_l2_count', 0)}"
                 )
             else:
                 cd_tag = f" · 试探{probe_mult:.1f}×" if probe_mult < 0.99 else ""

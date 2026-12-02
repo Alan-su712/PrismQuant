@@ -196,8 +196,8 @@ def test_dashboard_settings_endpoints_logo_and_dns_rebinding_guard(tmp_path: Pat
             urllib.request.urlopen(bad_req)
         assert err.value.code == 403
 
-        # 5. 未初始化安全金库前：允许保存非交易 AI 密钥与渠道切换，但严禁保存交易所/券商实盘 API 凭据（403 VAULT_NOT_ENROLLED）
-        blocked_venue_body = json.dumps({
+        # 5. 未初始化安全金库时（默认基础硬件加密模式）：允许保存交易所实盘 API 凭据（DPAPI 加密，不回显明文）
+        std_venue_body = json.dumps({
             "config": {"venue": "okx"},
             "secrets": {
                 "okx_api_key": "okx-k-9999",
@@ -205,17 +205,15 @@ def test_dashboard_settings_endpoints_logo_and_dns_rebinding_guard(tmp_path: Pat
                 "okx_api_passphrase": "okx-p-7777",
             },
         }).encode("utf-8")
-        blocked_req = urllib.request.Request(
+        std_req = urllib.request.Request(
             base + "/api/settings",
-            data=blocked_venue_body,
+            data=std_venue_body,
             headers={"Origin": base, "X-AIQ-Token": srv.csrf_token, "Content-Type": "application/json"},
             method="POST",
         )
-        with pytest.raises(urllib.error.HTTPError) as blocked_err:
-            urllib.request.urlopen(blocked_req)
-        assert blocked_err.value.code == 403
-        blocked_payload = json.loads(blocked_err.value.read().decode("utf-8"))
-        assert blocked_payload.get("code") == "VAULT_NOT_ENROLLED"
+        std_resp = json.loads(urllib.request.urlopen(std_req).read().decode("utf-8"))
+        assert std_resp["ok"] is True
+        assert "okx-k-9999" not in json.dumps(std_resp)
 
         # 5b. 初始化并解封安全金库后，允许合法 POST /api/settings 更新多厂商 LLM + 加密渠道 + 实盘密钥，且绝不回显明文
         from quant_system.security.totp_qr import compute_totp

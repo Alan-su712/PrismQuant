@@ -222,12 +222,14 @@ def test_live_auto_trade_two_step_guard_and_kill_reverts_to_paper(tmp_path: Path
         c2, d2 = _post("/api/execution-mode", {"mode": "live", "acknowledge_risk": False, "confirm_phrase": "确认实盘"})
         assert c2 == 400 and d2["ok"] is False
 
-        # 2.5) 未注册安全金库前开启实盘必返回 403 VAULT_NOT_ENROLLED
+        # 2.5) 未注册安全金库时（基础硬件加密模式）允许免 MFA 解锁实盘，随后切回模拟盘测试主动升级金库后的 MFA 强制校验
         c_no_vault, d_no_vault = _post(
             "/api/execution-mode",
             {"mode": "live", "acknowledge_risk": True, "confirm_phrase": "确认实盘"},
         )
-        assert c_no_vault == 403 and d_no_vault["code"] == "VAULT_NOT_ENROLLED"
+        assert c_no_vault == 200 and d_no_vault["ok"] is True
+        c_revert, d_revert = _post("/api/execution-mode", {"mode": "paper"})
+        assert c_revert == 200 and d_revert["ok"] is True
 
         # 3) 调用 /api/security/enroll-init 与 /api/security/enroll-confirm 完成四要素绑定
         ci, di = _post("/api/security/enroll-init", {})

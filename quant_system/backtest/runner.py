@@ -40,7 +40,7 @@ def run_backtest(
         max_order_notional_usd=cfg.max_order_notional_usd,
         max_positions=cfg.max_positions,
         max_position_pct=cfg.max_position_pct,
-        max_orders_per_day=100,
+        max_orders_per_day=cfg.max_orders_per_day,
         daily_loss_limit_usd=cfg.daily_loss_limit_usd,
         max_quote_age_s=120,
         max_spread_bps=cfg.max_spread_bps,

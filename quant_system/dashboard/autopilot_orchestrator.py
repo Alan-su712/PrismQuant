@@ -10,21 +10,28 @@
 
 from __future__ import annotations
 
+import json
+import os
 import threading
 import time
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+from quant_system.dashboard.status_builder import _read_json as safe_read_json
 from quant_system.engine.journal import sanitize_text
 from quant_system.paths import (
     CRYPTO_OMNI_SCAN_PATH,
     PREDICTION_ARB_SCAN_PATH,
     PREDICTION_CALIBRATION_REPORT_PATH,
+    PREDICTION_DERIBIT_SCAN_PATH,
     PREDICTION_PAPER_LEDGER_PATH,
     PREDICTION_SCAN_PATH,
+    PREDICTION_SLOW_LP_STATE_PATH,
+    PRISM_MIND_DIR,
 )
 from quant_system.runtime_config import load_runtime_config
 
@@ -37,6 +44,9 @@ class _AutopilotJob:
     interval_sec: float
     initial_delay_sec: float
     fn: Callable[[], dict[str, Any]]
+    group: str = "general"
+    domain: str = "general"
+    enabled: bool = True
     next_run_mono: float = 0.0
     running: bool = False
     run_count: int = 0
@@ -48,6 +58,30 @@ class _AutopilotJob:
     last_summary: str = ""
     last_error: str = ""
     last_payload: dict[str, Any] | None = None
+
+
+_VALID_DOMAINS: tuple[str, ...] = ("tradfi", "crypto", "prediction")
+_DOMAIN_LABELS_CN: dict[str, str] = {
+    "tradfi": "传统金融 · 美股",
+    "crypto": "加密货币衍生品",
+    "prediction": "预测市场",
+}
+_DOMAIN_LABELS_EN: dict[str, str] = {
+    "tradfi": "TradFi · US Equities",
+    "crypto": "Crypto Derivatives",
+    "prediction": "Prediction Markets",
+}
+
+
+def _infer_domain_from_group(group: str) -> str:
+    g = str(group or "").strip().lower()
+    if g.startswith("tradfi"):
+        return "tradfi"
+    if g.startswith("crypto"):
+        return "crypto"
+    if g in {"prediction", "prism_make", "prism_mind"} or g.startswith("pred"):
+        return "prediction"
+    return "general"
 
 
 class AutopilotOrchestrator:
@@ -67,6 +101,10 @@ class AutopilotOrchestrator:
         pred_ledger_path: Path | None = None,
         pred_arb_path: Path | None = None,
         pred_cal_path: Path | None = None,
+        pred_deribit_path: Path | None = None,
+        pred_slow_lp_path: Path | None = None,
+        memory_path: Path | None = None,
+        hypothesis_registry_path: Path | None = None,
         auto_register_defaults: bool = True,
     ) -> None:
         self.runtime_config_path = runtime_config_path
@@ -80,6 +118,10 @@ class AutopilotOrchestrator:
         self.pred_ledger_path = Path(pred_ledger_path) if pred_ledger_path else PREDICTION_PAPER_LEDGER_PATH
         self.pred_arb_path = Path(pred_arb_path) if pred_arb_path else PREDICTION_ARB_SCAN_PATH
         self.pred_cal_path = Path(pred_cal_path) if pred_cal_path else PREDICTION_CALIBRATION_REPORT_PATH
+        self.pred_deribit_path = Path(pred_deribit_path) if pred_deribit_path else PREDICTION_DERIBIT_SCAN_PATH
+        self.pred_slow_lp_path = Path(pred_slow_lp_path) if pred_slow_lp_path else PREDICTION_SLOW_LP_STATE_PATH
+        self.memory_path = Path(memory_path) if memory_path else None
+        self.hypothesis_registry_path = Path(hypothesis_registry_path) if hypothesis_registry_path else None
 
         self._lock = threading.Lock()
         self._stop_evt = threading.Event()
@@ -87,9 +129,63 @@ class AutopilotOrchestrator:
         self._pool: ThreadPoolExecutor | None = None
         self._jobs: dict[str, _AutopilotJob] = {}
         self._started_utc: str = ""
+        self._global_paused: bool = False
+        self._domain_paused: dict[str, bool] = {d: False for d in _VALID_DOMAINS}
+        self._mind_auto_llm: bool = False
+        self._mind_debate_use_llm: bool = False
+        self._crypto_sec_pool_idx: int = 0
+        self._manual_ctx = threading.local()
+        self._recent_events: deque[dict[str, Any]] = deque(maxlen=60)
+        self.prefs_path: Path = (
+            Path(runtime_config_path).resolve().parent / "autopilot_prefs.json"
+            if runtime_config_path
+            else (PRISM_MIND_DIR / "autopilot_prefs.json")
+        )
 
         if auto_register_defaults:
             self._register_default_jobs()
+        self._load_prefs()
+
+    def _load_prefs(self) -> None:
+        if not self.prefs_path.is_file():
+            return
+        try:
+            raw = json.loads(self.prefs_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return
+        if not isinstance(raw, dict):
+            return
+        with self._lock:
+            self._mind_auto_llm = bool(raw.get("mind_auto_llm", False))
+            self._mind_debate_use_llm = bool(raw.get("mind_debate_use_llm", False))
+            self._global_paused = bool(raw.get("global_paused", False))
+            raw_dp = raw.get("domain_paused")
+            if isinstance(raw_dp, dict):
+                for d in _VALID_DOMAINS:
+                    if d in raw_dp:
+                        self._domain_paused[d] = bool(raw_dp[d])
+            paused_ids = set(str(x) for x in (raw.get("paused_jobs") or []))
+            for jid, job in self._jobs.items():
+                if jid in paused_ids:
+                    job.enabled = False
+
+    def _save_prefs(self) -> None:
+        with self._lock:
+            doc = {
+                "mind_auto_llm": self._mind_auto_llm,
+                "mind_debate_use_llm": self._mind_debate_use_llm,
+                "global_paused": self._global_paused,
+                "domain_paused": dict(self._domain_paused),
+                "paused_jobs": [jid for jid, job in self._jobs.items() if not job.enabled],
+                "updated_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            }
+        try:
+            self.prefs_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.prefs_path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
+            os.replace(tmp, self.prefs_path)
+        except OSError:
+            pass
 
     def register_job(
         self,
@@ -100,8 +196,12 @@ class AutopilotOrchestrator:
         interval_sec: float,
         initial_delay_sec: float,
         fn: Callable[[], dict[str, Any]],
+        group: str = "general",
+        domain: str | None = None,
     ) -> None:
         now_m = time.monotonic()
+        eff_group = str(group or "general")
+        eff_domain = str(domain or _infer_domain_from_group(eff_group)).strip().lower()
         with self._lock:
             self._jobs[job_id] = _AutopilotJob(
                 job_id=job_id,
@@ -110,8 +210,13 @@ class AutopilotOrchestrator:
                 interval_sec=max(5.0, float(interval_sec)),
                 initial_delay_sec=max(0.0, float(initial_delay_sec)),
                 fn=fn,
+                group=eff_group,
+                domain=eff_domain,
                 next_run_mono=now_m + max(0.0, float(initial_delay_sec)),
             )
+
+    def _is_manual_trigger(self) -> bool:
+        return bool(getattr(self._manual_ctx, "manual", False))
 
     def _is_crypto_domain(self) -> tuple[bool, str, Any]:
         rt_cfg = load_runtime_config(self.runtime_config_path)
@@ -120,7 +225,7 @@ class AutopilotOrchestrator:
         return is_crypto, (venue if is_crypto else "binance"), rt_cfg
 
     def _register_default_jobs(self) -> None:
-        # 1) 预测市场组合套利雷达（每 90s 全腿 CLOB L2 校验 + 命中真套利自动模拟成套建仓）
+        # 1) 预测市场组合套利雷达（每 90s 全腿 CLOB L2 校验 + 命中短期真套利自动模拟成套建仓）
         self.register_job(
             job_id="pred_arb_radar",
             label_cn="组合套利雷达",
@@ -128,6 +233,27 @@ class AutopilotOrchestrator:
             interval_sec=90.0,
             initial_delay_sec=6.0,
             fn=self._job_pred_arb_radar,
+            group="prediction",
+        )
+        # 1b) Route A 支柱一：Deribit 实时期权曲面定价与加密门槛盘自动执行（每 90s）
+        self.register_job(
+            job_id="pred_deribit_surface",
+            label_cn="Deribit 期权曲面定价",
+            label_en="Deribit Option Surface",
+            interval_sec=90.0,
+            initial_delay_sec=8.0,
+            fn=self._job_pred_deribit_surface,
+            group="prediction",
+        )
+        # 1c) Route A 支柱二：慢速高流动性事件盘官方 LP 双边做市（每 60s 因果撮合与 LP 奖励核算）
+        self.register_job(
+            job_id="pred_slow_lp_maker",
+            label_cn="慢盘官方 LP 双边做市",
+            label_en="Slow-Event LP Market Maker",
+            interval_sec=60.0,
+            initial_delay_sec=10.0,
+            fn=self._job_pred_slow_lp_maker,
+            group="prediction",
         )
         # 2) 5m Walk-Forward 概率校准实验室（启动 14s 首跑，此后每 15 分钟自动重算）
         self.register_job(
@@ -137,6 +263,7 @@ class AutopilotOrchestrator:
             interval_sec=900.0,
             initial_delay_sec=14.0,
             fn=self._job_pred_calibration_lab,
+            group="prediction",
         )
         # 3) CLOB 实盘 5 重门禁 & EIP-712 Maker Post-Only 演练载荷（每 60s 自动预热）
         self.register_job(
@@ -146,6 +273,7 @@ class AutopilotOrchestrator:
             interval_sec=60.0,
             initial_delay_sec=4.0,
             fn=self._job_pred_clob_preview,
+            group="prediction",
         )
         # 4) 加密衍生品行情矩阵 & Alpha-X 周期自动推进（加密域下每 75s）
         self.register_job(
@@ -155,6 +283,7 @@ class AutopilotOrchestrator:
             interval_sec=75.0,
             initial_delay_sec=18.0,
             fn=self._job_crypto_omni_autopilot,
+            group="crypto",
         )
         # 5) 跨三所费率套利扫描（PrismPulse，加密域下每 3 分钟）
         self.register_job(
@@ -164,6 +293,7 @@ class AutopilotOrchestrator:
             interval_sec=180.0,
             initial_delay_sec=26.0,
             fn=self._job_crypto_pulse_arb,
+            group="crypto",
         )
         # 6) 杠杆压力测试矩阵（加密域下每 10 分钟）
         self.register_job(
@@ -173,15 +303,169 @@ class AutopilotOrchestrator:
             interval_sec=600.0,
             initial_delay_sec=38.0,
             fn=self._job_crypto_lev_audit,
+            group="crypto",
         )
-        # 7) 传统金融 $0 本地实验引擎（GEX / 压力沙盒 / 过拟合，传统域下每 10 分钟）
+        # 7) 传统金融 · 美股核心主区自动化作业（3 项，严格归属 tradfi 分区）
         self.register_job(
-            job_id="tradfi_labs_zero_cost",
-            label_cn="传统金融 $0 实验舱",
-            label_en="TradFi Zero-Cost Labs",
+            job_id="tradfi_risk_radar",
+            label_cn="嘉信实盘持仓风控雷达 & 期权曲面",
+            label_en="Schwab Risk Radar & Vol Surface",
+            interval_sec=300.0,
+            initial_delay_sec=8.0,
+            fn=self._job_tradfi_risk_radar,
+            group="tradfi_core",
+            domain="tradfi",
+        )
+        self.register_job(
+            job_id="tradfi_dynamic_universe",
+            label_cn="20 股动态选股宇宙重扫",
+            label_en="20-Stock Dynamic Universe Scan",
+            interval_sec=900.0,
+            initial_delay_sec=16.0,
+            fn=self._job_tradfi_dynamic_universe,
+            group="tradfi_core",
+            domain="tradfi",
+        )
+        self.register_job(
+            job_id="tradfi_h19_watchlist",
+            label_cn="H19 月度基本面+动量观察清单",
+            label_en="H19 Monthly Fundamental Watchlist",
+            interval_sec=1800.0,
+            initial_delay_sec=28.0,
+            fn=self._job_tradfi_h19_watchlist,
+            group="tradfi_core",
+            domain="tradfi",
+        )
+        # 8) 传统金融 · 美股 V5 前沿实验室 7 大全自动引擎（严格归属 tradfi 分区）
+        self.register_job(
+            job_id="tradfi_lab_stress",
+            label_cn="黑天鹅反事实压力沙盒",
+            label_en="Black-Swan Counterfactual Sandbox",
             interval_sec=600.0,
-            initial_delay_sec=30.0,
-            fn=self._job_tradfi_labs,
+            initial_delay_sec=12.0,
+            fn=self._job_tradfi_lab_stress,
+            group="tradfi_lab",
+            domain="tradfi",
+        )
+        self.register_job(
+            job_id="tradfi_lab_gex",
+            label_cn="期权 GEX 与左尾密度",
+            label_en="Options GEX & Left-Tail Density",
+            interval_sec=300.0,
+            initial_delay_sec=10.0,
+            fn=self._job_tradfi_lab_gex,
+            group="tradfi_lab",
+            domain="tradfi",
+        )
+        self.register_job(
+            job_id="tradfi_lab_debate",
+            label_cn="红蓝对抗投委会",
+            label_en="Red/Blue IC Debate Committee",
+            interval_sec=600.0,
+            initial_delay_sec=22.0,
+            fn=self._job_tradfi_lab_debate,
+            group="tradfi_lab",
+            domain="tradfi",
+        )
+        self.register_job(
+            job_id="tradfi_lab_rmt",
+            label_cn="RMT 黎曼测地突变检测",
+            label_en="RMT Fisher-Rao Regime Shift",
+            interval_sec=600.0,
+            initial_delay_sec=18.0,
+            fn=self._job_tradfi_lab_rmt,
+            group="tradfi_lab",
+            domain="tradfi",
+        )
+        self.register_job(
+            job_id="tradfi_lab_overfit",
+            label_cn="抗过拟合审计 (PBO / DSR)",
+            label_en="Anti-Overfit Audit (PBO / DSR)",
+            interval_sec=900.0,
+            initial_delay_sec=26.0,
+            fn=self._job_tradfi_lab_overfit,
+            group="tradfi_lab",
+            domain="tradfi",
+        )
+        self.register_job(
+            job_id="tradfi_lab_prismflow",
+            label_cn="PrismFlow 因子评估与符号进化",
+            label_en="PrismFlow AST & Symbolic Evolution",
+            interval_sec=900.0,
+            initial_delay_sec=32.0,
+            fn=self._job_tradfi_lab_prismflow,
+            group="tradfi_lab",
+            domain="tradfi",
+        )
+        self.register_job(
+            job_id="tradfi_lab_hypotheses",
+            label_cn="美股假设演化与衰减淘汰",
+            label_en="US Equity Hypothesis Evolution",
+            interval_sec=900.0,
+            initial_delay_sec=36.0,
+            fn=self._job_tradfi_lab_hypotheses,
+            group="tradfi_lab",
+            domain="tradfi",
+        )
+        # 8) PrismMake 双路 WebSocket 常驻拉起与活跃合约自动换绑（每 20s）
+        self.register_job(
+            job_id="prism_make_ws_sync",
+            label_cn="PrismMake 双路 WS 流同步",
+            label_en="PrismMake Dual-WS Sync",
+            interval_sec=20.0,
+            initial_delay_sec=2.0,
+            fn=self._job_prism_make_ws_sync,
+            group="prism_make",
+        )
+        # 9) PrismMake Logit A-S 实时双边做市报价与 5m/15m 跨期套利（每 15s）
+        self.register_job(
+            job_id="prism_make_quotes_and_arb",
+            label_cn="PrismMake 实时做市与跨期套利",
+            label_en="PrismMake Quotes & Cross-Arb",
+            interval_sec=15.0,
+            initial_delay_sec=4.0,
+            fn=self._job_prism_make_quotes_and_arb,
+            group="prism_make",
+        )
+        # 10) PrismMake 真实 L2 快照零未来函数因果做市审计（每 5 分钟）
+        self.register_job(
+            job_id="prism_make_causal_backtest",
+            label_cn="PrismMake 真实 L2 因果回测",
+            label_en="PrismMake Causal L2 Audit",
+            interval_sec=300.0,
+            initial_delay_sec=12.0,
+            fn=self._job_prism_make_causal_backtest,
+            group="prism_make",
+        )
+        # 11) PrismMind 防幻觉 5-Agent 自动巡检辩论（每 90s）
+        self.register_job(
+            job_id="prism_mind_auto_debate",
+            label_cn="PrismMind 5-Agent 自动研投",
+            label_en="PrismMind 5-Agent Auto Debate",
+            interval_sec=90.0,
+            initial_delay_sec=8.0,
+            fn=self._job_prism_mind_auto_debate,
+            group="prism_mind",
+        )
+        # 12) PrismMind Critic 自动因果记忆沉淀与 AST 策略工坊定期体检（每 10 分钟）
+        self.register_job(
+            job_id="prism_mind_critic_and_forge",
+            label_cn="PrismMind 记忆进化与策略体检",
+            label_en="PrismMind Critic & Forge Watch",
+            interval_sec=600.0,
+            initial_delay_sec=20.0,
+            fn=self._job_prism_mind_critic_and_forge,
+            group="prism_mind",
+        )
+        # 13) 三市场全自动假设演化、Benchmark Zoo 对照、DSR 去水分与衰减淘汰（每 15 分钟）
+        self.register_job(
+            job_id="prism_mind_hypothesis_evolution",
+            label_cn="三市场假设演化与衰减淘汰",
+            label_en="Cross-Market Hypothesis Evolution",
+            interval_sec=900.0,
+            initial_delay_sec=25.0,
+            fn=self._job_prism_mind_hypothesis_evolution,
+            group="prism_mind",
         )
 
     # ---------- 后台自动化作业实现 ----------
@@ -205,7 +489,13 @@ class AutopilotOrchestrator:
             secrets_path=self.secrets_path,
         )
         ops = list(res.get("opportunities") or [])
-        exec_ops = [o for o in ops if o.get("executable") and o.get("all_legs_clob_verified")]
+        exec_ops = [
+            o for o in ops
+            if o.get("executable")
+            and o.get("all_legs_clob_verified")
+            and o.get("complete_event_verified", True)
+            and (o.get("max_days_to_expiry") is None or float(o["max_days_to_expiry"]) <= 14.0)
+        ]
         ledger = PredictionPaperLedger(
             ledger_path=self.pred_ledger_path,
             initial_capital=rt_cfg.prediction_paper_capital_usd,
@@ -253,6 +543,94 @@ class AutopilotOrchestrator:
             "summary": f"已扫描 {res.get('events_scanned', 0)} 事件 · CLOB {res.get('clob_books_loaded', 0)} · 真套利 {len(exec_ops)}"
             + (f" · 自动成套 {auto_built}" if auto_built else "")
             + (f" · 到期释放 {len(settled_baskets)}" if settled_baskets else ""),
+            "payload": res,
+        }
+
+    def _job_pred_deribit_surface(self) -> dict[str, Any]:
+        from quant_system.engine.runner import is_kill_switch_active
+        from quant_system.prediction.deribit_options_pricer import (
+            execute_deribit_surface_paper_entries,
+            scan_deribit_crypto_strike_opportunities,
+        )
+        from quant_system.prediction.prediction_ledger import PredictionPaperLedger
+
+        rt_cfg = load_runtime_config(self.runtime_config_path)
+        scan_res = scan_deribit_crypto_strike_opportunities(
+            bankroll_usd=rt_cfg.prediction_paper_capital_usd,
+            min_edge_pct=max(3.5, min(float(rt_cfg.prediction_auto_min_edge_pct), 6.0)),
+            kelly_fraction=rt_cfg.prediction_kelly_fraction,
+            fetch_clob_depth=True,
+            save_path=self.pred_deribit_path,
+            persist=True,
+        )
+        if not scan_res.get("ok"):
+            return {
+                "ok": False,
+                "error": "; ".join(scan_res.get("errors") or ["Deribit 期权曲面不可用"]),
+                "summary": "Deribit 期权曲面暂不可用",
+                "payload": scan_res,
+            }
+
+        placed: list[dict[str, Any]] = []
+        alpha_mode = str(getattr(rt_cfg, "prediction_alpha_mode", "route_a_multi_alpha") or "route_a_multi_alpha").lower()
+        kill_active = is_kill_switch_active(self.kill_switch_path) if self.kill_switch_path else is_kill_switch_active()
+        if alpha_mode == "route_a_multi_alpha" and bool(rt_cfg.prediction_auto_enabled) and (not kill_active):
+            ledger = PredictionPaperLedger(
+                ledger_path=self.pred_ledger_path,
+                initial_capital=rt_cfg.prediction_paper_capital_usd,
+            )
+            init_cap = max(50.0, float(ledger.state.get("initial_capital_usd") or rt_cfg.prediction_paper_capital_usd or 1000.0))
+            today_prefix = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+            today_realized = sum(
+                float(s.get("pnl_usd") or 0.0)
+                for s in (ledger.state.get("settled") or [])
+                if str(s.get("settled_utc") or "").startswith(today_prefix)
+            )
+            max_loss_usd = init_cap * (float(rt_cfg.prediction_daily_loss_cap_pct) / 100.0)
+            daily_halted = bool((today_realized + float(ledger.state.get("unrealized_pnl_usd") or 0.0)) <= -max_loss_usd)
+            if not daily_halted:
+                stake_cap = min(float(rt_cfg.prediction_max_stake_usd), max(10.0, round(init_cap * 0.04, 2)))
+                placed = execute_deribit_surface_paper_entries(
+                    scan_res,
+                    ledger,
+                    max_deribit_open=max(2, min(4, int(rt_cfg.prediction_auto_max_open))),
+                    max_single_stake_usd=stake_cap,
+                    require_clob_l2=bool(rt_cfg.prediction_require_clob_l2),
+                )
+
+        surfs = scan_res.get("surfaces") or {}
+        vrp_btc = (surfs.get("BTC") or {}).get("vrp_ratio")
+        vrp_tag = f" · VRP={vrp_btc:.2f}" if isinstance(vrp_btc, (int, float)) else ""
+        exec_tag = f" · 自动建仓 {len(placed)}" if placed else ""
+        return {
+            "ok": True,
+            "summary": (
+                f"Deribit 曲面匹配 {scan_res.get('matched_count', 0)} 场加密门槛盘 · "
+                f"可执行 {scan_res.get('actionable_count', 0)}{vrp_tag}{exec_tag}"
+            ),
+            "payload": {**scan_res, "auto_placed": placed},
+        }
+
+    def _job_pred_slow_lp_maker(self) -> dict[str, Any]:
+        from quant_system.prediction.slow_lp_maker import step_slow_lp_paper_engine
+
+        rt_cfg = load_runtime_config(self.runtime_config_path)
+        cap = max(100.0, float(rt_cfg.prediction_paper_capital_usd or 1000.0))
+        quote_notional = max(15.0, min(50.0, round(cap * 0.025, 2)))
+        res = step_slow_lp_paper_engine(
+            max_markets=6,
+            quote_notional_usd=quote_notional,
+            max_inventory_usd=round(quote_notional * 3.0, 2),
+            state_path=self.pred_slow_lp_path,
+            persist=True,
+        )
+        return {
+            "ok": True,
+            "summary": (
+                f"慢盘 LP 活跃 {res.get('active_markets_count', 0)} 场 (双边 {res.get('two_sided_count', 0)}) · "
+                f"累计成交 {res.get('total_fills', 0)} · 点差 ${float(res.get('pure_spread_pnl_usd') or 0):+.2f} · "
+                f"LP奖励 ${float(res.get('lp_rewards_accrued_usd') or 0):+.4f}"
+            ),
             "payload": res,
         }
 
@@ -315,6 +693,7 @@ class AutopilotOrchestrator:
         if not is_crypto:
             return {"skipped": True, "summary": "传统金融域跳过衍生品矩阵"}
         from quant_system.crypto_derivs.omni_scanner import scan_crypto_omni_matrix
+        from quant_system.prism_core.exchanges.registry import get_exchange_profile
 
         pool_mode = str(rt_cfg.crypto_scan_pool or "crypto_major").strip().lower()
         scan_res = scan_crypto_omni_matrix(
@@ -326,10 +705,41 @@ class AutopilotOrchestrator:
             secrets_path=self.secrets_path,
         )
         n_rows = len(scan_res.get("rows") or []) if isinstance(scan_res, dict) else 0
+        refreshed_pools: list[str] = [pool_mode]
+
+        # 按轮次只读保鲜一个副扫描池，避免 tradfi_perps / binance_alpha 长期停滞不更新
+        try:
+            prof = get_exchange_profile(vid)
+            supported_pools = ["crypto_major"]
+            if bool(getattr(prof, "supports_tradfi_perps", False)):
+                supported_pools.append("tradfi_perps")
+            if vid == "binance":
+                supported_pools.append("binance_alpha")
+            sec_pools = [p for p in supported_pools if p != pool_mode]
+            if sec_pools:
+                sec_pool = sec_pools[self._crypto_sec_pool_idx % len(sec_pools)]
+                self._crypto_sec_pool_idx += 1
+                scan_crypto_omni_matrix(
+                    venue=vid,
+                    pool_mode=sec_pool,
+                    use_llm=False,
+                    limit=12,
+                    runtime_config_path=self.runtime_config_path,
+                    secrets_path=self.secrets_path,
+                )
+                refreshed_pools.append(sec_pool)
+        except Exception:  # noqa: BLE001
+            pass
+
         return {
             "ok": True,
             "summary": f"{vid.upper()} 行情矩阵 {n_rows} 标的已只读刷新（交易执行由独立模拟/实盘进程托管）",
-            "payload": {"venue": vid, "rows": n_rows, "read_only": True},
+            "payload": {
+                "venue": vid,
+                "rows": n_rows,
+                "read_only": True,
+                "refreshed_pools": refreshed_pools,
+            },
         }
 
     def _job_crypto_pulse_arb(self) -> dict[str, Any]:
@@ -339,10 +749,18 @@ class AutopilotOrchestrator:
         from quant_system.dashboard.kernel_handlers import evaluate_crypto_arb_scan
 
         res = evaluate_crypto_arb_scan({"notional_usd": 1000.0, "allow_network": True}, default_allow_network=True)
-        ops = res.get("opportunities") or []
+        arb = res.get("arb") if isinstance(res.get("arb"), dict) else res
+        ops = list(arb.get("opportunities") or []) if isinstance(arb, dict) else []
+        opp_cnt = int(arb.get("opportunity_count") if isinstance(arb, dict) and arb.get("opportunity_count") is not None else len(ops))
+        act_cnt = int(arb.get("actionable_count") or 0) if isinstance(arb, dict) else 0
+        best = arb.get("best_opportunity") if isinstance(arb, dict) else None
+        extra = ""
+        if act_cnt > 0 and isinstance(best, dict) and best.get("symbol"):
+            best_apr = float(best.get("net_apr_pct") or 0.0)
+            extra = f"（可执行 {act_cnt} · 最优 {best['symbol']} {best_apr:+.1f}%/年）"
         return {
             "ok": bool(res.get("ok", True)),
-            "summary": f"三所费率套利雷达已更新 · 发现 {len(ops)} 组跨所基差",
+            "summary": f"三所费率套利雷达已更新 · 发现 {opp_cnt} 组跨所基差{extra}",
             "payload": res,
         }
 
@@ -353,35 +771,864 @@ class AutopilotOrchestrator:
         from quant_system.experimental.leverage_ruin_audit import run_leverage_ruin_audit
         from quant_system.paths import crypto_leverage_audit_path
 
-        res = run_leverage_ruin_audit(symbol="BTCUSDT", save_path=crypto_leverage_audit_path(vid))
+        res = run_leverage_ruin_audit(symbol="BTCUSDT", venue=vid, save_path=crypto_leverage_audit_path(vid))
         return {
             "ok": True,
             "summary": f"{vid.upper()} BTCUSDT 杠杆压力测试矩阵已自动刷新",
             "payload": res if isinstance(res, dict) else {},
         }
 
-    def _job_tradfi_labs(self) -> dict[str, Any]:
-        is_crypto, _, _ = self._is_crypto_domain()
-        if is_crypto:
-            return {"skipped": True, "summary": "当前为加密域，跳过传统金融实验舱"}
-        from quant_system.experimental.lab_service import run_lab_gex_request, run_lab_overfit_request
+    def _should_skip_tradfi(self, *, require_tradfi_venue: bool = False) -> tuple[bool, Any]:
+        is_crypto, _, rt_cfg = self._is_crypto_domain()
+        if require_tradfi_venue and is_crypto and not self._is_manual_trigger():
+            return True, rt_cfg
+        return False, rt_cfg
 
-        gex = run_lab_gex_request("SPY", options_snapshots_dir=self.options_snapshots_dir)
-        ov = run_lab_overfit_request(
+    def _job_tradfi_risk_radar(self) -> dict[str, Any]:
+        skip, rt_cfg = self._should_skip_tradfi(require_tradfi_venue=True)
+        if skip:
+            return {"skipped": True, "summary": "当前处于加密通道，点击「立即执行」或切回美股即可实时拉取嘉信雷达"}
+        from quant_system.paths import RISK_RADAR_PATH
+        from quant_system.risk_radar import build_risk_radar_report
+
+        venue = str(rt_cfg.venue or "schwab").strip().lower()
+        if venue not in {"schwab", "ibkr"}:
+            venue = "schwab"
+        try:
+            report = build_risk_radar_report(
+                include_8k=True,
+                use_deepseek=False,
+                save_path=self.risk_radar_path or RISK_RADAR_PATH,
+                venue=venue,
+                runtime_config_path=self.runtime_config_path,
+                secrets_path=self.secrets_path,
+            )
+        except Exception as err:  # noqa: BLE001
+            # 未配置/未授权嘉信凭证时优雅跳过，不报红警刷屏
+            msg = sanitize_text(str(err))[:100]
+            if any(k in msg.lower() for k in ("token", "auth", "secret", "key", "credential", "授权", "凭证", "未配置")):
+                return {"skipped": True, "summary": f"嘉信未就绪或待重新授权：{msg}"}
+            raise
+        acc = report.get("account") or {}
+        alerts = report.get("alerts") or []
+        return {
+            "ok": True,
+            "summary": (
+                f"{venue.upper()} 只读雷达已刷新 · 净资产 ${float(acc.get('liquidation_value_usd') or 0):,.0f} · "
+                f"{int(acc.get('n_positions') or 0)} 持仓 · {len(alerts)} 条警报"
+            ),
+            "payload": {
+                "generated_utc": report.get("generated_utc", ""),
+                "venue": venue,
+                "n_positions": int(acc.get("n_positions") or 0),
+                "alert_count": len(alerts),
+            },
+        }
+
+    def _job_tradfi_dynamic_universe(self) -> dict[str, Any]:
+        skip, _ = self._should_skip_tradfi()
+        if skip:
+            return {"skipped": True, "summary": "当前处于加密分区，美股动态选股宇宙待命"}
+        from quant_system.strategy.dynamic_universe import resolve_active_dynamic_universe
+
+        dyn = resolve_active_dynamic_universe()
+        eff = list(dyn.get("effective_universe") or ())
+        src = str(dyn.get("source") or "local_closed_bars")
+        return {
+            "ok": True,
+            "summary": f"动态宇宙已重扫 · 有效标的 {len(eff)} 只 · Top3: {', '.join(eff[:3]) or '-'} ({src})",
+            "payload": dyn if isinstance(dyn, dict) else {"effective_universe": eff},
+        }
+
+    def _job_tradfi_h19_watchlist(self) -> dict[str, Any]:
+        skip, _ = self._should_skip_tradfi()
+        if skip:
+            return {"skipped": True, "summary": "当前处于加密分区，H19 观察清单待命"}
+        from quant_system.paths import H19_WATCHLIST_PATH
+        from quant_system.strategy.h19_watchlist import generate_h19_watchlist_pre2025
+
+        save_p = self.h19_watchlist_path or H19_WATCHLIST_PATH
+        existing = safe_read_json(save_p)
+        cache_fresh = False
+        if save_p.is_file():
+            try:
+                cache_fresh = (time.time() - save_p.stat().st_mtime) < 86_400.0
+            except OSError:
+                cache_fresh = False
+        if cache_fresh and existing and isinstance(existing.get("holdings"), list) and len(existing["holdings"]) > 0:
+            top3 = [str(h.get("symbol") or "") for h in existing["holdings"][:3]]
+            return {
+                "ok": True,
+                "summary": (
+                    f"H19 观察清单校验就绪 · {existing.get('as_of', '-')} · "
+                    f"{len(existing['holdings'])} 只入选 · Top3: {', '.join(top3)}"
+                ),
+                "payload": {"as_of": existing.get("as_of"), "count": len(existing["holdings"]), "top3": top3},
+            }
+        rep = generate_h19_watchlist_pre2025(top_k=20, save_path=save_p)
+        holds = list(rep.get("holdings") or [])
+        top3 = [str(h.get("symbol") or "") for h in holds[:3]]
+        return {
+            "ok": True,
+            "summary": f"H19 观察清单已生成 · {rep.get('as_of', '-')} · {len(holds)} 只入选 · Top3: {', '.join(top3)}",
+            "payload": {"as_of": rep.get("as_of"), "count": len(holds), "top3": top3},
+        }
+
+    def _job_tradfi_lab_stress(self) -> dict[str, Any]:
+        skip, _ = self._should_skip_tradfi()
+        if skip:
+            return {"skipped": True, "summary": "当前处于加密分区，黑天鹅压力沙盒待命"}
+        from quant_system.experimental.lab_service import run_lab_stress_request
+
+        res = run_lab_stress_request(
+            {"scenario": "lehman_2008", "n_paths": 800, "horizon_days": 20},
+            runtime_config_path=self.runtime_config_path,
+            paper_ledger_path=self.paper_ledger_path,
+            risk_radar_path=self.risk_radar_path,
+        )
+        cvar = float(res.get("cvar_99_pct") or 0.0)
+        saved = float(res.get("stop_saved_tail_pct") or 0.0)
+        surv = float(res.get("survival_above_85pct_prob") or 0.0)
+        return {
+            "ok": True,
+            "summary": f"雷曼 800 路径推演完成 · CVaR99 {cvar:+.1f}% · 止损挽回 {saved:+.1f}% · 存活率 {surv:.1f}%",
+            "payload": res if isinstance(res, dict) else {},
+        }
+
+    def _job_tradfi_lab_gex(self) -> dict[str, Any]:
+        skip, _ = self._should_skip_tradfi()
+        if skip:
+            return {"skipped": True, "summary": "当前处于加密分区，期权 GEX 与左尾密度待命"}
+        from quant_system.experimental.lab_service import list_available_gex_symbols, run_lab_gex_request
+
+        syms = list_available_gex_symbols(self.options_snapshots_dir)
+        sym = "SPY" if "SPY" in syms else (syms[0] if syms else "SPY")
+        res = run_lab_gex_request(sym, options_snapshots_dir=self.options_snapshots_dir)
+        regime = str(res.get("gamma_regime") or res.get("regime") or "NORMAL")
+        spot = float(res.get("spot") or 0.0)
+        flip = res.get("zero_gamma_flip") or res.get("gamma_flip_strike")
+        flip_s = f"${float(flip):.1f}" if flip else "--"
+        return {
+            "ok": True,
+            "summary": f"{sym} GEX 已刷新 · Spot ${spot:.2f} · 翻转位 {flip_s} · 体制 {regime}",
+            "payload": res if isinstance(res, dict) else {},
+        }
+
+    def _job_tradfi_lab_debate(self) -> dict[str, Any]:
+        skip, rt_cfg = self._should_skip_tradfi()
+        if skip:
+            return {"skipped": True, "summary": "当前处于加密分区，红蓝对抗投委会待命"}
+        from quant_system.experimental.lab_service import list_available_gex_symbols, run_lab_debate_request
+
+        syms = list_available_gex_symbols(self.options_snapshots_dir)
+        sym = "NVDA" if "NVDA" in syms else (syms[0] if syms else "SPY")
+        with self._lock:
+            use_llm = bool(self._mind_auto_llm)
+        mode = "llm" if use_llm else "heuristic"
+        res = run_lab_debate_request(
+            {"symbol": sym, "mode": mode, "lang": rt_cfg.language},
+            runtime_config_path=self.runtime_config_path,
+            secrets_path=self.secrets_path,
+            options_snapshots_dir=self.options_snapshots_dir,
+            risk_radar_path=self.risk_radar_path,
+            h19_watchlist_path=self.h19_watchlist_path,
+        )
+        verdict = str(res.get("verdict") or res.get("final_action") or "HOLD")
+        cal_p = float(res.get("calibrated_prob") or 0.0)
+        conf_pct = cal_p * 100.0 if cal_p <= 1.0 else cal_p
+        scale_v = float(res.get("position_scale") or 1.0)
+        return {
+            "ok": True,
+            "summary": f"{sym} 红蓝投委会 ({'LLM' if use_llm else '$0 规则'}) · 裁决 {verdict} · 校准胜率 {conf_pct:.0f}% · 仓位 {scale_v:.2f}×",
+            "payload": res if isinstance(res, dict) else {},
+        }
+
+    def _job_tradfi_lab_rmt(self) -> dict[str, Any]:
+        skip, _ = self._should_skip_tradfi()
+        if skip:
+            return {"skipped": True, "summary": "当前处于加密分区，RMT 黎曼测地突变检测待命"}
+        from quant_system.experimental.lab_service import compute_lab_rmt_snapshot
+
+        res = compute_lab_rmt_snapshot(
+            risk_radar_path=self.risk_radar_path,
+            options_dir=self.options_snapshots_dir,
+        )
+        dist = float(res.get("fisher_rao_distance") or res.get("geodesic_distance") or 0.0)
+        regime = str(res.get("regime") or res.get("state") or "NORMAL")
+        return {
+            "ok": True,
+            "summary": f"RMT 谱去噪与黎曼测地刷新 · Fisher-Rao {dist:.3f} · 状态 {regime}",
+            "payload": res if isinstance(res, dict) else {},
+        }
+
+    def _job_tradfi_lab_overfit(self) -> dict[str, Any]:
+        skip, _ = self._should_skip_tradfi()
+        if skip:
+            return {"skipped": True, "summary": "当前处于加密分区，抗过拟合审计待命"}
+        from quant_system.experimental.lab_service import run_lab_overfit_request
+
+        res = run_lab_overfit_request(
             force_run=False,
             runtime_config_path=self.runtime_config_path,
             h19_watchlist_path=self.h19_watchlist_path,
         )
+        pbo = res.get("pbo_pct")
+        dsr_block = res.get("deflated_sharpe") if isinstance(res.get("deflated_sharpe"), dict) else {}
+        haircut_block = res.get("haircut") if isinstance(res.get("haircut"), dict) else {}
+        summary_block = res.get("summary") if isinstance(res.get("summary"), dict) else {}
+        dsr = res.get("dsr_prob_pct")
+        if dsr is None:
+            dsr = dsr_block.get("dsr_pct")
+        dsr_s = f"{float(dsr):.1f}%" if dsr is not None else "--"
+        if pbo is not None:
+            summary_txt = f"抗过拟合审计已刷新 · PBO {float(pbo):.1f}% · DSR {dsr_s}"
+        else:
+            ret_v = haircut_block.get("sharpe_retention_pct")
+            plat_v = summary_block.get("avg_plateau_score")
+            ret_s = f"{float(ret_v):.1f}%" if ret_v is not None else "--"
+            plat_s = f"{float(plat_v):.2f}" if plat_v is not None else "--"
+            summary_txt = f"抗过拟合审计已刷新 · DSR {dsr_s} · 夏普保留 {ret_s} · 高原稳健 {plat_s}"
         return {
             "ok": True,
-            "summary": "传统金融 $0 GEX 与抗过拟合审计已自动刷新",
-            "payload": {"gex_ok": bool(gex), "overfit_ok": bool(ov)},
+            "summary": summary_txt,
+            "payload": res if isinstance(res, dict) else {},
+        }
+
+    def _job_tradfi_lab_prismflow(self) -> dict[str, Any]:
+        skip, _ = self._should_skip_tradfi()
+        if skip:
+            return {"skipped": True, "summary": "当前处于加密分区，PrismFlow 因子进化待命"}
+        from quant_system.dashboard.kernel_handlers import (
+            evaluate_tradfi_kernel_payload,
+            evolve_tradfi_kernel_payload,
+        )
+
+        ev_res = evaluate_tradfi_kernel_payload({})
+        evo_res = evolve_tradfi_kernel_payload({"generations": 3, "population": 12})
+        evo_obj = (evo_res.get("evolution") or {}) if isinstance(evo_res, dict) else {}
+        oos_ic = float(evo_obj.get("oos_mean_ic") or 0.0)
+        oos_t = float(evo_obj.get("oos_ic_tstat") or 0.0)
+        best_dsr = float(evo_obj.get("deflated_sharpe_prob") or 0.0)
+        passed_n = int(evo_obj.get("passed_count") or 0)
+        return {
+            "ok": True,
+            "summary": f"PrismFlow 3 代进化完成 · OOS IC {oos_ic:+.3f} (t={oos_t:.2f}) · DSR {best_dsr * 100:.0f}% · 通过 {passed_n} 因子",
+            "payload": {
+                "pf_eval": ev_res if isinstance(ev_res, dict) else {},
+                "pf_evolve": evo_res if isinstance(evo_res, dict) else {},
+            },
+        }
+
+    def _job_tradfi_lab_hypotheses(self) -> dict[str, Any]:
+        skip, _ = self._should_skip_tradfi()
+        if skip:
+            return {"skipped": True, "summary": "当前处于加密分区，美股假设演化待命"}
+        from quant_system.prism_mind.hypothesis_registry import HypothesisRegistry
+
+        reg = HypothesisRegistry(
+            path=self.hypothesis_registry_path,
+            memory_path=self.memory_path,
+        )
+        res = reg.evolve_domain(
+            "tradfi",
+            allow_network=bool(self._thread is not None and self._thread.is_alive()),
+            use_subprocess_sandbox=True,
+        )
+        snap = res.get("snapshot") or {}
+        cnt = snap.get("counts") or {}
+        return {
+            "ok": True,
+            "summary": (
+                f"美股演化 {res.get('evaluated', 0)} 条假设 · "
+                f"晋升 {cnt.get('PROMOTED', 0)} · 孵化 {cnt.get('INCUBATING', 0)} · "
+                f"淘汰 {cnt.get('DECAYED_RETIRED', 0)}"
+            ),
+            "payload": snap,
+        }
+
+    def _job_prism_make_ws_sync(self) -> dict[str, Any]:
+        from quant_system.prediction.dual_ws_feed import get_global_dual_ws
+
+        scan_doc = safe_read_json(self.pred_scan_path) or {}
+        assets: list[str] = []
+        for r in scan_doc.get("rows") or []:
+            if isinstance(r, dict):
+                for k in ("clob_token_yes", "clob_token_no"):
+                    tid = str(r.get(k) or "").strip()
+                    if tid:
+                        assets.append(tid)
+        ws = get_global_dual_ws(auto_start=True)
+        if assets:
+            ws.update_clob_assets(assets)
+        snap = ws.snapshot()
+        return {
+            "ok": True,
+            "summary": (
+                f"Binance WS={'在线' if snap.get('binance_connected') else '重连中'} · "
+                f"CLOB WS={'在线' if snap.get('clob_connected') else '等待订阅'} ({len(assets)} 资产)"
+            ),
+            "payload": {"ws": snap},
+        }
+
+    def _job_prism_make_quotes_and_arb(self) -> dict[str, Any]:
+        from quant_system.prediction.dual_ws_feed import get_global_dual_ws
+        from quant_system.prediction.logit_market_maker import (
+            compute_logit_as_quotes,
+            detect_cross_duration_arbitrage,
+        )
+
+        scan_doc = safe_read_json(self.pred_scan_path) or {}
+        rows = list(scan_doc.get("rows") or [])
+        ws_snap = get_global_dual_ws(auto_start=False).snapshot()
+        spots_ws = ws_snap.get("spots") or {}
+        books_ws = ws_snap.get("books") or {}
+
+        quotes: list[dict[str, Any]] = []
+        active_two_sided = 0
+        for r in rows[:16]:
+            if not isinstance(r, dict) or not r.get("is_crypto_short"):
+                continue
+            sym = str(r.get("underlying_symbol") or "").upper()
+            tok_yes = str(r.get("clob_token_yes") or "")
+            ws_b = books_ws.get(tok_yes) or {}
+            ws_s = spots_ws.get(sym) or {}
+            m_bid = float(ws_b.get("best_bid") or r.get("clob_best_bid_yes") or 0.0)
+            m_ask = float(ws_b.get("best_ask") or r.get("clob_best_ask_yes") or 0.0)
+            fair_p = float(r.get("calibrated_prob_yes") or r.get("market_prob_yes") or 0.5)
+            sec_rem = float(r.get("seconds_to_expiry") or 0.0)
+            iv = float(r.get("short_interval_sec") or 300.0)
+            sigma_1m = float(r.get("sigma_1m_pct") or 0.15)
+            q = compute_logit_as_quotes(
+                fair_prob=fair_p,
+                market_bid=m_bid,
+                market_ask=m_ask,
+                seconds_remaining=sec_rem,
+                interval_sec=iv,
+                belief_vol_logit_per_sqrt_min=max(0.25, min(1.20, sigma_1m * 2.4)),
+                tick_size=float(ws_b.get("tick_size") or 0.01),
+                spot_pulse_bps=float(ws_s.get("pulse_250ms_bps") or 0.0),
+                ofi_imbalance=float(ws_s.get("ofi_imbalance") or 0.0),
+            )
+            if q.bid_active and q.ask_active:
+                active_two_sided += 1
+            quotes.append({
+                "market_id": str(r.get("market_id") or ""),
+                "symbol": sym.replace("USDT", ""),
+                "interval_min": max(1, int(iv) // 60),
+                "seconds_to_expiry": int(sec_rem),
+                "market_bid": round(m_bid, 4),
+                "market_ask": round(m_ask, 4),
+                **q.to_dict(),
+            })
+
+        arbs = detect_cross_duration_arbitrage(rows)
+        return {
+            "ok": True,
+            "summary": f"自动报价 {len(quotes)} 场（双边活跃 {active_two_sided}）· 跨期套利 {len(arbs)} 组",
+            "payload": {
+                "quotes": quotes,
+                "cross_duration_arbs": arbs,
+                "updated_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            },
+        }
+
+    def _job_prism_make_causal_backtest(self) -> dict[str, Any]:
+        from quant_system.prediction.logit_market_maker import run_causal_maker_backtest
+
+        res = run_causal_maker_backtest(order_size_shares=10.0, max_inventory_shares=30.0)
+        return {
+            "ok": True,
+            "summary": (
+                f"因果 L2 审计 {res.get('markets_tested', 0)} 场 ({res.get('total_raw_frames', 0)} 帧) · "
+                f"纯点差 ${float(res.get('pure_spread_pnl_usd') or 0):+.2f} · 含返佣 ${float(res.get('total_pnl_with_rebate_usd') or 0):+.2f}"
+            ),
+            "payload": res,
+        }
+
+    def _job_prism_mind_auto_debate(self) -> dict[str, Any]:
+        from quant_system.engine.runner import is_kill_switch_active
+        from quant_system.prediction.prediction_ledger import PredictionPaperLedger
+        from quant_system.prediction.slow_lp_maker import _SPORTS_LIVE_RE
+        from quant_system.prediction.superforecaster import binary_fractional_kelly
+        from quant_system.prism_mind.agents import PrismMindOrchestrator
+
+        rt_cfg = load_runtime_config(self.runtime_config_path)
+        alpha_mode = str(getattr(rt_cfg, "prediction_alpha_mode", "route_a_multi_alpha") or "route_a_multi_alpha").lower()
+        scan_doc = safe_read_json(self.pred_scan_path) or {}
+        scan_rows = [r for r in (scan_doc.get("rows") or []) if isinstance(r, dict)]
+
+        # Route A 优先研投慢速宏观/事件盘（非 5m/15m 噪声）；若 scan_rows 已含非 5m 候选（如离线测试）则直接使用
+        non_short_scan = [r for r in scan_rows if not r.get("is_crypto_short")]
+        rows: list[dict[str, Any]] = []
+        if non_short_scan:
+            rows = list(non_short_scan)
+        elif alpha_mode == "route_a_multi_alpha":
+            # 1) 先并入已落盘的 Deribit 门槛盘候选（免额外网络）
+            der_doc = safe_read_json(self.pred_deribit_path) or {}
+            for dr in (der_doc.get("rows") or []):
+                if isinstance(dr, dict) and dr.get("market_id"):
+                    rows.append({
+                        **dr,
+                        "is_crypto_short": False,
+                        "question_zh": f"[加密门槛] {dr.get('question', '')}",
+                    })
+            # 2) 再补充拉取高流动性慢速宏观事件盘（<=60d，排除 Up/Down 与体育滚球盘）
+            if len(rows) < 3:
+                try:
+                    from quant_system.prediction.polymarket_client import PolymarketClient
+
+                    pcli = PolymarketClient.from_runtime(secrets_path=self.secrets_path, timeout=6.0)
+                    macro_raw = pcli.fetch_active_markets(
+                        limit=12,
+                        min_liquidity_usd=10_000.0,
+                        min_volume_usd=20_000.0,
+                        max_days_to_expiry=60.0,
+                        max_per_event=1,
+                    )
+                    seen_mids = {str(x.get("market_id") or "") for x in rows}
+                    for mm in macro_raw:
+                        q_txt = str(mm.get("question") or "")
+                        mid_s = str(mm.get("market_id") or "")
+                        m_y = float(mm.get("market_prob_yes") or 0.5)
+                        if (
+                            not mid_s
+                            or mid_s in seen_mids
+                            or "up or down" in q_txt.lower()
+                            or _SPORTS_LIVE_RE.search(q_txt)
+                            or not (0.10 <= m_y <= 0.90)
+                        ):
+                            continue
+                        seen_mids.add(mid_s)
+                        rows.append({
+                            **mm,
+                            "is_crypto_short": False,
+                            "calibrated_prob_yes": m_y,
+                            "net_edge_pct": 0.0,
+                        })
+                except Exception:  # noqa: BLE001
+                    pass
+            if not rows:
+                rows = list(scan_rows)
+        else:
+            rows = list(scan_rows)
+
+        if not rows:
+            return {"ok": True, "skipped": True, "summary": "暂无盘口候选，待下轮自动研投"}
+
+        # 选取当前净优势最高（或流动性最高）的 Top 3 合约自动执行 5-Agent 防幻觉辩论
+        rows.sort(
+            key=lambda r: (
+                abs(float(r.get("net_edge_pct") or 0.0)),
+                float(r.get("liquidity_usd") or 0.0),
+            ),
+            reverse=True,
+        )
+        use_llm = bool(self._mind_auto_llm or self._mind_debate_use_llm)
+        orch = PrismMindOrchestrator(
+            runtime_config_path=self.runtime_config_path,
+            secrets_path=self.secrets_path,
+            memory_path=self.memory_path,
+        )
+        verdicts: list[dict[str, Any]] = []
+        actionable = 0
+        llm_hits = 0
+        auto_executed: list[dict[str, Any]] = []
+
+        kill_active = is_kill_switch_active(self.kill_switch_path) if self.kill_switch_path else is_kill_switch_active()
+        can_auto_exec = bool(alpha_mode == "route_a_multi_alpha" and rt_cfg.prediction_auto_enabled and (not kill_active))
+        ledger_obj = (
+            PredictionPaperLedger(
+                ledger_path=self.pred_ledger_path,
+                initial_capital=rt_cfg.prediction_paper_capital_usd,
+            )
+            if can_auto_exec
+            else None
+        )
+        if ledger_obj is not None:
+            init_cap = max(50.0, float(ledger_obj.state.get("initial_capital_usd") or rt_cfg.prediction_paper_capital_usd or 1000.0))
+            today_prefix = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+            today_realized = sum(
+                float(s.get("pnl_usd") or 0.0)
+                for s in (ledger_obj.state.get("settled") or [])
+                if str(s.get("settled_utc") or "").startswith(today_prefix)
+            )
+            max_loss_usd = init_cap * (float(rt_cfg.prediction_daily_loss_cap_pct) / 100.0)
+            if (today_realized + float(ledger_obj.state.get("unrealized_pnl_usd") or 0.0)) <= -max_loss_usd:
+                can_auto_exec = False
+
+        for r in rows[:3]:
+            subj = str(r.get("question_zh") or r.get("question") or r.get("market_id") or "")
+            m_p = float(r.get("market_prob_yes") or 0.5)
+            q_p = float(r.get("calibrated_prob_yes") or m_p)
+            v = orch.run_debate(
+                subject=subj,
+                domain="prediction",
+                market_prob=m_p,
+                quant_prior_prob=q_p,
+                use_llm=use_llm,
+                fetch_news=False,
+            ).to_dict()
+            mid_s = str(r.get("market_id") or "")
+            v["market_id"] = mid_s
+            v["end_date"] = str(r.get("end_date") or "")
+            v["auto_executed"] = False
+            verdicts.append(v)
+            act = str(v.get("action") or "HOLD")
+            if act in {"BET_YES", "BET_NO"}:
+                actionable += 1
+            if str(v.get("engine_mode") or "").upper() == "LLM_VERIFIED":
+                llm_hits += 1
+
+            # 真正接入模拟盘自动执行：仅对非 5m 慢盘、0 幻觉、共识 >= 0.65、净优势 >= 5.0% 的高确信裁决建仓
+            if (
+                can_auto_exec
+                and ledger_obj is not None
+                and mid_s
+                and (not r.get("is_crypto_short"))
+                and act in {"BET_YES", "BET_NO"}
+                and float(v.get("hallucination_rate") or 0.0) == 0.0
+                and float(v.get("consensus_score") or 0.0) >= 0.65
+                and abs(float(v.get("net_edge_pct") or 0.0)) >= 5.0
+            ):
+                cur_pos = list(ledger_obj.state.get("positions") or [])
+                mind_open = [p for p in cur_pos if str(p.get("strategy_pillar") or "") == "PRISM_MIND_AUTO"]
+                blocked = {str(p.get("market_id") or "") for p in cur_pos} | {
+                    str(s.get("market_id") or "") for s in (ledger_obj.state.get("settled") or [])
+                }
+                if len(mind_open) < 3 and mid_s not in blocked:
+                    side_s = "YES" if act == "BET_YES" else "NO"
+                    final_yes = float(v.get("final_prob_yes") or m_p)
+                    cal_s = final_yes if side_s == "YES" else (1.0 - final_yes)
+                    raw_ask_y = float(r.get("entry_price_prob") or r.get("best_ask_yes") or m_p)
+                    raw_ask_n = float(r.get("best_ask_no") or max(0.02, 1.0 - float(r.get("best_bid_yes") or m_p)))
+                    entry_p = raw_ask_y if side_s == "YES" else raw_ask_n
+                    if 0.08 <= entry_p <= 0.90 and cal_s > entry_p + 0.04:
+                        kw = binary_fractional_kelly(
+                            calibrated_prob=cal_s,
+                            market_price=entry_p,
+                            kelly_fraction=rt_cfg.prediction_kelly_fraction,
+                            max_event_cap=0.04,
+                        )
+                        init_cap = max(50.0, float(ledger_obj.state.get("initial_capital_usd") or rt_cfg.prediction_paper_capital_usd or 1000.0))
+                        stake_cap = min(float(rt_cfg.prediction_max_stake_usd), max(10.0, round(init_cap * 0.04, 2)))
+                        stake = round(min(stake_cap, init_cap * kw), 2)
+                        if stake >= 2.0:
+                            placed = ledger_obj.place_paper_bet(
+                                market_id=mid_s,
+                                question=f"[PrismMind研投] {subj[:140]}",
+                                side=side_s,
+                                entry_prob=entry_p,
+                                calibrated_prob_side=cal_s,
+                                stake_usd=stake,
+                                extra_meta={
+                                    "is_crypto_short": False,
+                                    "strategy_pillar": "PRISM_MIND_AUTO",
+                                    "entry_mode": "PRISM_MIND_AUTO",
+                                    "raw_model_prob_side": round(cal_s, 4),
+                                    "mid_market_prob_side": round(m_p if side_s == "YES" else (1.0 - m_p), 4),
+                                    "end_date": r.get("end_date"),
+                                    "venue": "polymarket",
+                                    "clob_token_yes": r.get("clob_token_yes"),
+                                    "clob_token_no": r.get("clob_token_no"),
+                                    "clob_token_id": r.get("clob_token_yes" if side_s == "YES" else "clob_token_no"),
+                                    "book_source": str(r.get("book_source") or "CLOB_L2"),
+                                    "resolution_source": "POLYMARKET_GAMMA_OFFICIAL",
+                                },
+                            )
+                            if placed.get("ok"):
+                                v["auto_executed"] = True
+                                auto_executed.append({
+                                    "market_id": mid_s,
+                                    "side": side_s,
+                                    "entry_prob": entry_p,
+                                    "stake_usd": float(placed["position"]["stake_usd"]),
+                                    "net_edge_pct": float(v.get("net_edge_pct") or 0.0),
+                                })
+
+        if use_llm and llm_hits > 0:
+            mode_lbl = f"LLM({llm_hits}/{len(verdicts)})"
+        elif use_llm:
+            mode_lbl = "回退$0本地"
+        else:
+            mode_lbl = "$0本地"
+        exec_tag = f" · 自动建仓 {len(auto_executed)}" if auto_executed else ""
+        return {
+            "ok": True,
+            "summary": f"自动研投 Top {len(verdicts)} 候选（可执行 {actionable} · 模式 {mode_lbl} · 0幻觉{exec_tag}）",
+            "payload": {
+                "verdicts": verdicts,
+                "latest": verdicts[0] if verdicts else None,
+                "use_llm": use_llm,
+                "llm_verified_count": llm_hits,
+                "auto_executed": auto_executed,
+                "updated_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            },
+        }
+
+    def _job_prism_mind_critic_and_forge(self) -> dict[str, Any]:
+        from quant_system.prism_mind.memory import EpisodicReflectionMemory
+        from quant_system.prism_mind.strategy_forge import forge_and_audit_strategy
+
+        mem = EpisodicReflectionMemory(path=self.memory_path)
+        existing_ids = {r.record_id for r in mem._load_all()}
+        ledger = safe_read_json(self.pred_ledger_path) or {}
+        settled = list(ledger.get("settled") or [])
+        added = 0
+        for s in settled[-60:]:
+            if not isinstance(s, dict):
+                continue
+            mid = str(s.get("market_id") or "").strip()
+            s_utc = str(s.get("settled_utc") or s.get("brier_available_utc") or "").strip()
+            if not mid or not s_utc:
+                continue
+            rec_id = f"pred-critic-{mid}-{s_utc}"
+            if rec_id in existing_ids:
+                continue
+            side = str(s.get("side") or "YES").upper()
+            won = s.get("expiry_outcome_won")
+            if won is None:
+                won = s.get("outcome_won")
+            if won is None:
+                continue
+            outcome_yes = bool(won) if side == "YES" else (not bool(won))
+            cal_side = float(s.get("calibrated_prob_side") or 0.5)
+            mid_side = float(s.get("mid_market_prob_side") or s.get("entry_prob") or 0.5)
+            pred_yes = cal_side if side == "YES" else (1.0 - cal_side)
+            mkt_yes = mid_side if side == "YES" else (1.0 - mid_side)
+            sym = str(s.get("underlying_symbol") or "").replace("USDT", "")
+            mem.record_outcome(
+                record_id=rec_id,
+                subject=str(s.get("question") or f"{sym} {mid}")[:100],
+                domain="prediction",
+                decided_utc=str(s.get("opened_utc") or s_utc),
+                available_utc=str(s.get("brier_available_utc") or s_utc),
+                predicted_prob=pred_yes,
+                market_prob=mkt_yes,
+                outcome_yes=outcome_yes,
+                tags=[sym, side, "auto_critic"] if sym else [side, "auto_critic"],
+            )
+            existing_ids.add(rec_id)
+            added += 1
+
+        forge_res = forge_and_audit_strategy("双均线动量突破 + 低波动率过滤")
+        mem_sum = mem.summary(limit=15)
+        return {
+            "ok": True,
+            "summary": (
+                f"Critic 新增 {added} 条因果记忆（累计 {mem_sum.get('total_records', 0)}）· "
+                f"策略工坊零未来验证={'通过' if (forge_res.get('prefix_invariance') or {}).get('passed') else '告警'}"
+            ),
+            "payload": {
+                "critic_added": added,
+                "memory_summary": mem_sum,
+                "forge_audit": forge_res,
+                "updated_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            },
+        }
+
+    def _job_prism_mind_hypothesis_evolution(self) -> dict[str, Any]:
+        from quant_system.prism_mind.hypothesis_registry import HypothesisRegistry
+
+        reg = HypothesisRegistry(
+            path=self.hypothesis_registry_path,
+            memory_path=self.memory_path,
+        )
+        res = reg.evolve_domain(
+            "all",
+            allow_network=bool(self._thread is not None and self._thread.is_alive()),
+            use_subprocess_sandbox=True,
+        )
+        snap = res.get("snapshot") or {}
+        cnt = snap.get("counts") or {}
+        return {
+            "ok": True,
+            "summary": (
+                f"三市场演化 {res.get('evaluated', 0)} 条假设 · "
+                f"晋升 {cnt.get('PROMOTED', 0)} · 孵化 {cnt.get('INCUBATING', 0)} · "
+                f"淘汰 {cnt.get('DECAYED_RETIRED', 0)} · 违规拦截 {cnt.get('AUDIT_FAILED', 0)}"
+            ),
+            "payload": snap,
         }
 
     # ---------- 调度核心与生命周期 ----------
 
+    def pause_job(self, job_id: str) -> dict[str, Any]:
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None:
+                return {"ok": False, "error": f"未知作业: {job_id}"}
+            job.enabled = False
+            msg = f"作业「{job.label_cn}」状态已更改为：已暂停"
+            self._recent_events.appendleft({
+                "ts_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                "job_id": job_id,
+                "level": "warn",
+                "message": msg,
+            })
+        self._save_prefs()
+        return {"ok": True, "job_id": job_id, "enabled": False, "title": "调度设置已更改", "summary": msg}
+
+    def resume_job(self, job_id: str) -> dict[str, Any]:
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None:
+                return {"ok": False, "error": f"未知作业: {job_id}"}
+            job.enabled = True
+            job.next_run_mono = time.monotonic() + 1.0
+            msg = f"作业「{job.label_cn}」状态已更改为：全自动运行中"
+            self._recent_events.appendleft({
+                "ts_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                "job_id": job_id,
+                "level": "ok",
+                "message": msg,
+            })
+        self._save_prefs()
+        return {"ok": True, "job_id": job_id, "enabled": True, "title": "调度设置已更改", "summary": msg}
+
+    def pause_domain(self, domain: str) -> dict[str, Any]:
+        dom = str(domain or "").strip().lower()
+        if dom not in _VALID_DOMAINS:
+            return {"ok": False, "error": f"未知分区: {domain}"}
+        with self._lock:
+            self._domain_paused[dom] = True
+            lbl = _DOMAIN_LABELS_CN.get(dom, dom)
+            msg = f"「{lbl}自动化调度」已更改为：已暂停"
+            self._recent_events.appendleft({
+                "ts_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                "job_id": f"DOMAIN:{dom}",
+                "domain": dom,
+                "level": "warn",
+                "message": msg,
+            })
+        self._save_prefs()
+        return {"ok": True, "domain": dom, "domain_paused": True, "title": "调度设置已更改", "summary": msg}
+
+    def resume_domain(self, domain: str) -> dict[str, Any]:
+        dom = str(domain or "").strip().lower()
+        if dom not in _VALID_DOMAINS:
+            return {"ok": False, "error": f"未知分区: {domain}"}
+        with self._lock:
+            self._domain_paused[dom] = False
+            now_m = time.monotonic()
+            for j in self._jobs.values():
+                if j.domain == dom and j.enabled and not j.running:
+                    j.next_run_mono = min(j.next_run_mono, now_m + 3.0)
+            lbl = _DOMAIN_LABELS_CN.get(dom, dom)
+            msg = f"「{lbl}自动化调度」已更改为：全自动运行中"
+            self._recent_events.appendleft({
+                "ts_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                "job_id": f"DOMAIN:{dom}",
+                "domain": dom,
+                "level": "ok",
+                "message": msg,
+            })
+        self._save_prefs()
+        return {"ok": True, "domain": dom, "domain_paused": False, "title": "调度设置已更改", "summary": msg}
+
+    def pause_all(self) -> dict[str, Any]:
+        with self._lock:
+            self._global_paused = True
+            msg = "「全自动调度总开关」已更改为：全部暂停"
+            self._recent_events.appendleft({
+                "ts_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                "job_id": "ALL",
+                "level": "warn",
+                "message": msg,
+            })
+        self._save_prefs()
+        return {"ok": True, "global_paused": True, "title": "调度设置已更改", "summary": msg}
+
+    def resume_all(self) -> dict[str, Any]:
+        with self._lock:
+            self._global_paused = False
+            now_m = time.monotonic()
+            for j in self._jobs.values():
+                if j.enabled and not j.running:
+                    j.next_run_mono = min(j.next_run_mono, now_m + 3.0)
+            msg = "「全自动调度总开关」已更改为：全部恢复运行"
+            self._recent_events.appendleft({
+                "ts_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                "job_id": "ALL",
+                "level": "ok",
+                "message": msg,
+            })
+        self._save_prefs()
+        return {"ok": True, "global_paused": False, "title": "调度设置已更改", "summary": msg}
+
+    def set_mind_auto_llm(self, enabled: bool) -> dict[str, Any]:
+        with self._lock:
+            self._mind_auto_llm = bool(enabled)
+            msg = f"「允许后台自动调大模型」设置已更改为：{'已开启' if self._mind_auto_llm else '已关闭（使用 $0 本地引擎）'}"
+            self._recent_events.appendleft({
+                "ts_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                "job_id": "prism_mind_auto_debate",
+                "level": "info",
+                "message": msg,
+            })
+        self._save_prefs()
+        return {"ok": True, "mind_auto_llm": self._mind_auto_llm, "title": "设置已更改", "summary": msg}
+
+    def set_mind_debate_llm(self, enabled: bool) -> dict[str, Any]:
+        with self._lock:
+            self._mind_debate_use_llm = bool(enabled)
+            msg = f"「5-Agent 研投使用云端/Ollama 大模型」设置已更改为：{'已开启' if self._mind_debate_use_llm else '已关闭（使用 $0 本地引擎）'}"
+            self._recent_events.appendleft({
+                "ts_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                "job_id": "prism_mind_debate_desk",
+                "level": "info",
+                "message": msg,
+            })
+        self._save_prefs()
+        return {"ok": True, "mind_debate_use_llm": self._mind_debate_use_llm, "title": "设置已更改", "summary": msg}
+
+    def run_domain_now(self, domain: str) -> dict[str, Any]:
+        """异步触发指定分区内全部已启用作业（不阻塞 HTTP，交由后台 Worker 池并发执行）。"""
+        dom = str(domain or "").strip().lower()
+        if dom not in _VALID_DOMAINS:
+            return {"ok": False, "error": f"未知分区: {domain}"}
+        now_m = time.monotonic()
+        queued: list[_AutopilotJob] = []
+        with self._lock:
+            self._domain_paused[dom] = False
+            pool = self._pool
+            is_running = bool(self._thread is not None and self._thread.is_alive() and not self._stop_evt.is_set())
+            for job in self._jobs.values():
+                if job.domain == dom and job.enabled and not job.running:
+                    job.next_run_mono = now_m
+                    if not is_running:
+                        job.running = True
+                    queued.append(job)
+            lbl = _DOMAIN_LABELS_CN.get(dom, dom)
+            msg = f"「{lbl}」已触发全区点火（并发调度 {len(queued)} 项引擎）"
+            self._recent_events.appendleft({
+                "ts_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                "job_id": f"DOMAIN:{dom}",
+                "domain": dom,
+                "level": "info",
+                "message": msg,
+            })
+        if queued and (not is_running):
+            def _bg_fire(jobs_batch: list[_AutopilotJob]) -> None:
+                for jb in jobs_batch:
+                    self._manual_ctx.manual = True
+                    try:
+                        self._execute_job(jb)
+                    finally:
+                        self._manual_ctx.manual = False
+            threading.Thread(target=_bg_fire, args=(queued,), daemon=True, name=f"pq-fire-{dom}").start()
+        elif queued and pool is not None:
+            # 唤醒调度主循环，最多等待 <1.5s 立即被 3 Workers 拉起
+            pass
+        return {
+            "ok": True,
+            "domain": dom,
+            "queued_count": len(queued),
+            "title": "全区调度已点火",
+            "summary": msg,
+        }
+
     def run_job_now(self, job_id: str) -> dict[str, Any]:
-        """同步执行单个已注册作业（供单元测试或手动加速触发）。"""
+        """同步执行单个已注册作业（供单元测试或手动加速触发，不受当前域守卫跳过）。"""
         with self._lock:
             job = self._jobs.get(job_id)
             if job is None:
@@ -389,7 +1636,11 @@ class AutopilotOrchestrator:
             if job.running:
                 return {"ok": False, "error": f"作业 {job_id} 正在运行中"}
             job.running = True
-        return self._execute_job(job)
+        self._manual_ctx.manual = True
+        try:
+            return self._execute_job(job)
+        finally:
+            self._manual_ctx.manual = False
 
     def _execute_job(self, job: _AutopilotJob) -> dict[str, Any]:
         t0 = time.monotonic()
@@ -414,6 +1665,14 @@ class AutopilotOrchestrator:
                     if isinstance(res.get("payload"), dict):
                         job.last_payload = res["payload"]
                     job.next_run_mono = time.monotonic() + job.interval_sec
+                    self._recent_events.appendleft({
+                        "ts_utc": ts_iso,
+                        "job_id": job.job_id,
+                        "domain": job.domain,
+                        "duration_ms": dur_ms,
+                        "level": "ok",
+                        "message": f"{job.label_cn}：{job.last_summary}",
+                    })
             return {"ok": True, "skipped": skipped, "summary": job.last_summary}
         except Exception as err:  # noqa: BLE001
             dur_ms = int((time.monotonic() - t0) * 1000)
@@ -428,6 +1687,14 @@ class AutopilotOrchestrator:
                 # 失败指数退避（最多退避至 3× 周期，绝不打爆 CPU 或代理）
                 backoff = min(job.interval_sec * 3.0, job.interval_sec * (1.5 ** min(job.fail_streak, 3)))
                 job.next_run_mono = time.monotonic() + backoff
+                self._recent_events.appendleft({
+                    "ts_utc": ts_iso,
+                    "job_id": job.job_id,
+                    "domain": job.domain,
+                    "duration_ms": dur_ms,
+                    "level": "err",
+                    "message": f"{job.label_cn} 异常：{err_msg}",
+                })
             return {"ok": False, "error": err_msg}
 
     def start(self) -> None:
@@ -436,7 +1703,7 @@ class AutopilotOrchestrator:
                 return
             self._stop_evt.clear()
             self._started_utc = datetime.now(timezone.utc).isoformat(timespec="seconds")
-            self._pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="pq-autopilot-w")
+            self._pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix="pq-autopilot-w")
             self._thread = threading.Thread(
                 target=self._loop,
                 name="pq-autopilot-master",
@@ -459,10 +1726,16 @@ class AutopilotOrchestrator:
             now_m = time.monotonic()
             due: list[_AutopilotJob] = []
             with self._lock:
-                for job in self._jobs.values():
-                    if (not job.running) and now_m >= job.next_run_mono:
-                        job.running = True
-                        due.append(job)
+                if not self._global_paused:
+                    for job in self._jobs.values():
+                        if (
+                            job.enabled
+                            and (not self._domain_paused.get(job.domain, False))
+                            and (not job.running)
+                            and now_m >= job.next_run_mono
+                        ):
+                            job.running = True
+                            due.append(job)
             pool = self._pool
             for job in due:
                 if self._stop_evt.is_set() or pool is None:
@@ -483,18 +1756,55 @@ class AutopilotOrchestrator:
                 return None
             return dict(job.last_payload)
 
-    def get_status(self) -> dict[str, Any]:
+    def get_status(self, domain: str | None = None) -> dict[str, Any]:
         now_m = time.monotonic()
+        filter_dom = str(domain or "").strip().lower()
+        if filter_dom not in _VALID_DOMAINS:
+            filter_dom = ""
         with self._lock:
             running_flag = bool(self._thread is not None and self._thread.is_alive() and not self._stop_evt.is_set())
             jobs_list: list[dict[str, Any]] = []
+            active_enabled = 0
+            total_runs = 0
+            domains_summary: dict[str, dict[str, Any]] = {
+                d: {
+                    "domain": d,
+                    "label_cn": _DOMAIN_LABELS_CN[d],
+                    "label_en": _DOMAIN_LABELS_EN[d],
+                    "paused": bool(self._global_paused or self._domain_paused.get(d, False)),
+                    "domain_paused": bool(self._domain_paused.get(d, False)),
+                    "job_count": 0,
+                    "enabled_count": 0,
+                    "total_runs": 0,
+                }
+                for d in _VALID_DOMAINS
+            }
             for j in self._jobs.values():
-                next_in = max(0, int(round(j.next_run_mono - now_m))) if running_flag else 0
+                if j.domain in domains_summary:
+                    ds = domains_summary[j.domain]
+                    ds["job_count"] += 1
+                    if j.enabled:
+                        ds["enabled_count"] += 1
+                    ds["total_runs"] += j.run_count
+                if filter_dom and j.domain != filter_dom:
+                    continue
+                if j.enabled:
+                    active_enabled += 1
+                total_runs += j.run_count
+                dom_paused_j = bool(self._global_paused or self._domain_paused.get(j.domain, False))
+                next_in = (
+                    max(0, int(round(j.next_run_mono - now_m)))
+                    if (running_flag and j.enabled and not dom_paused_j)
+                    else 0
+                )
                 jobs_list.append({
                     "id": j.job_id,
+                    "domain": j.domain,
+                    "group": j.group,
                     "label_cn": j.label_cn,
                     "label_en": j.label_en,
                     "interval_sec": int(j.interval_sec),
+                    "enabled": j.enabled,
                     "running": j.running,
                     "run_count": j.run_count,
                     "ok_count": j.ok_count,
@@ -504,12 +1814,31 @@ class AutopilotOrchestrator:
                     "last_summary": j.last_summary,
                     "last_error": j.last_error,
                 })
+            if filter_dom:
+                recent_ev = [
+                    ev for ev in self._recent_events
+                    if ev.get("domain") == filter_dom
+                    or (not ev.get("domain") and ev.get("job_id") in {"ALL"})
+                ][:20]
+            else:
+                recent_ev = list(self._recent_events)[:20]
+            dp_map = dict(self._domain_paused)
         return {
             "ok": True,
             "running": running_flag,
+            "domain": filter_dom or "all",
+            "global_paused": self._global_paused,
+            "domain_paused": bool(dp_map.get(filter_dom, False)) if filter_dom else self._global_paused,
+            "domain_paused_map": dp_map,
+            "domains": domains_summary,
+            "mind_auto_llm": self._mind_auto_llm,
+            "mind_debate_use_llm": self._mind_debate_use_llm,
             "started_utc": self._started_utc,
             "job_count": len(jobs_list),
+            "enabled_count": active_enabled,
+            "total_runs": total_runs,
             "jobs": jobs_list,
+            "recent_events": recent_ev,
         }
 
 
@@ -526,6 +1855,7 @@ def get_autopilot_orchestrator(
     options_snapshots_dir: Path | None = None,
     paper_ledger_path: Path | None = None,
     h19_watchlist_path: Path | None = None,
+    auto_start: bool = False,
 ) -> AutopilotOrchestrator:
     key = str(Path(runtime_config_path).resolve()) if runtime_config_path else "__default__"
     with _ORCH_LOCK:
@@ -541,4 +1871,6 @@ def get_autopilot_orchestrator(
                 h19_watchlist_path=h19_watchlist_path,
             )
             _ORCH_INSTANCES[key] = inst
-        return inst
+    if auto_start:
+        inst.start()
+    return inst

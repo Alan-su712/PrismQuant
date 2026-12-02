@@ -44,6 +44,11 @@ from quant_system.dashboard.routes_trading_settings import (
     handle_trading_get,
     handle_trading_post,
 )
+from quant_system.dashboard.routes_dual_engine import (
+    DUAL_ENGINE_POST_PATHS,
+    handle_dual_engine_get,
+    handle_dual_engine_post,
+)
 from quant_system.dashboard.status_builder import (
     _CACHE_LOCK,
     _JSON_FILE_CACHE,
@@ -103,7 +108,7 @@ CSP_POLICY = (
 )
 
 ALLOWED_POST_PATHS: frozenset[str] = (
-    SECURITY_POST_PATHS | TRADING_POST_PATHS | PREDICTION_LAB_POST_PATHS
+    SECURITY_POST_PATHS | TRADING_POST_PATHS | PREDICTION_LAB_POST_PATHS | DUAL_ENGINE_POST_PATHS
 )
 
 
@@ -493,6 +498,8 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if handle_prediction_lab_get(self, srv, path, qs):
             return
+        if handle_dual_engine_get(self, srv, path, qs):
+            return
 
         self._send_json({"error": "未找到接口"}, 404)
 
@@ -552,6 +559,8 @@ class _Handler(BaseHTTPRequestHandler):
         if handle_trading_post(self, srv, path, body):
             return
         if handle_prediction_lab_post(self, srv, path, body):
+            return
+        if handle_dual_engine_post(self, srv, path, body):
             return
 
         self._send_json({"error": "未找到接口"}, 404)

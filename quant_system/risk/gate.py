@@ -175,7 +175,7 @@ def check_order(
                     side,
                     f"{sym} 报价较参考价异常跳变 ({jump_pct:+.1f}%)，疑似脏价/除权异动，禁止开新仓",
                 )
-        if state.orders_today >= settings.max_orders_per_day:
+        if settings.max_orders_per_day > 0 and state.orders_today >= settings.max_orders_per_day:
             return Rejected(sym, side, f"已达到每日最大下单次数上限 ({settings.max_orders_per_day})")
 
         if state.daily_pnl <= -abs(settings.daily_loss_limit_usd):

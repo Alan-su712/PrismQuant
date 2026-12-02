@@ -492,11 +492,11 @@ DEVELOPER_PARAM_SPECS: dict[str, dict[str, Any]] = {
     "max_orders_per_day": {
         "group": "risk",
         "type": "int",
-        "min": 2,
-        "max": 50,
-        "default": 20,
-        "label": "每日最大委托笔数",
-        "desc": "防止异常高频震荡循环过度交易",
+        "min": 0,
+        "max": 100000,
+        "default": 0,
+        "label": "每日最大委托笔数 (0=不限)",
+        "desc": "0 表示不限制每日下单次数；如需自定义封顶请填入正整数",
     },
     "max_spread_bps": {
         "group": "risk",
@@ -704,13 +704,22 @@ class UserRuntimeConfig:
     prediction_kelly_fraction: float = 0.25
     prediction_horizon: str = "near_60d"  # "crypto_5m15m" | "binance" | "near_60d" | "all"
     prediction_auto_enabled: bool = False
-    prediction_auto_interval_sec: int = 6
+    prediction_auto_interval_sec: int = 1
     prediction_auto_min_edge_pct: float = 5.0
     prediction_auto_max_open: int = 4
-    prediction_early_tp_prob: float = 0.86
+    prediction_early_tp_prob: float = 0.95
     prediction_daily_loss_cap_pct: float = 15.0
+    prediction_max_stake_usd: float = 50.0
     prediction_require_clob_l2: bool = True
     prediction_strategy_profile: str = "sniper_85"  # "sniper_85" | "balanced"
+    prediction_alpha_mode: str = "route_a_multi_alpha"  # "route_a_multi_alpha" | "legacy_5m_twap"
+    prediction_allow_mid_sl: bool = False
+    prediction_live_provider: str = "polymarket"  # "polymarket" | "binance_prediction"
+    prediction_live_enabled: bool = False
+    live_manual_acknowledged_at: str = ""
+    observation_started_utc: str = ""
+    observation_window_days: int = 14
+    observation_note: str = ""
 
     updated_at: str = ""
 
@@ -864,36 +873,35 @@ class UserRuntimeConfig:
         )
 
         self.futures_allow_high_leverage_sandbox = bool(self.futures_allow_high_leverage_sandbox)
-        # 硬性逐仓保证金，严禁全仓 CROSS 传染爆仓
+        # 默认逐仓保证金，避免全仓交叉传染
         self.futures_margin_mode = "ISOLATED"
         f_lev = finite_float(self.futures_leverage, default=3)
-        max_lev = 20 if self.futures_allow_high_leverage_sandbox else 10
+        max_lev = 125 if self.futures_allow_high_leverage_sandbox else 20
         self.futures_leverage = int(round(min(max_lev, max(1, f_lev if f_lev is not None else 3))))
 
         f_risk = finite_float(self.futures_max_risk_per_trade_pct, default=1.5)
         rprof = str(self.crypto_risk_profile or "standard").strip().lower()
         self.crypto_risk_profile = rprof if rprof in VALID_CRYPTO_RISK_PROFILES else "standard"
-        risk_cap_pct = 6.0 if self.crypto_risk_profile == "micro_challenge" else 3.0
-        self.futures_max_risk_per_trade_pct = round(min(risk_cap_pct, max(0.25, f_risk if f_risk is not None else 1.5)), 2)
+        self.futures_max_risk_per_trade_pct = round(min(100.0, max(0.1, f_risk if f_risk is not None else 1.5)), 2)
 
         f_cap = finite_float(self.futures_live_capital_cap_usd, default=100.0)
-        self.futures_live_capital_cap_usd = round(min(50_000.0, max(20.0, f_cap if f_cap is not None else 100.0)), 2)
+        self.futures_live_capital_cap_usd = round(max(1.0, f_cap if f_cap is not None else 100.0), 2)
 
         sub_tab = str(self.crypto_sub_tab or "derivatives").strip().lower()
         self.crypto_sub_tab = sub_tab if sub_tab in VALID_CRYPTO_SUB_TABS else "derivatives"
 
         cp_cap = finite_float(self.crypto_paper_capital_usd, default=10_000.0)
-        self.crypto_paper_capital_usd = round(min(1_000_000.0, max(20.0, cp_cap if cp_cap is not None else 10_000.0)), 2)
+        self.crypto_paper_capital_usd = round(max(1.0, cp_cap if cp_cap is not None else 10_000.0), 2)
         self.crypto_maker_only_entry = bool(self.crypto_maker_only_entry)
 
         be_r = finite_float(self.crypto_breakeven_r, default=1.2)
-        self.crypto_breakeven_r = round(min(3.0, max(0.6, be_r if be_r is not None else 1.2)), 2)
+        self.crypto_breakeven_r = round(min(10.0, max(0.3, be_r if be_r is not None else 1.2)), 2)
 
         tr_m = finite_float(self.crypto_trailing_atr_mult, default=1.8)
-        self.crypto_trailing_atr_mult = round(min(4.0, max(0.8, tr_m if tr_m is not None else 1.8)), 2)
+        self.crypto_trailing_atr_mult = round(min(10.0, max(0.5, tr_m if tr_m is not None else 1.8)), 2)
 
         dd_s = finite_float(self.crypto_live_max_dd_stop_pct, default=20.0)
-        self.crypto_live_max_dd_stop_pct = round(min(45.0, max(5.0, dd_s if dd_s is not None else 20.0)), 1)
+        self.crypto_live_max_dd_stop_pct = round(min(100.0, max(1.0, dd_s if dd_s is not None else 20.0)), 1)
         self.crypto_ws_fast_mode = bool(self.crypto_ws_fast_mode)
 
         exec_m = str(self.execution_mode or "paper").strip().lower()
@@ -901,16 +909,16 @@ class UserRuntimeConfig:
         self.live_auto_trade_enabled = bool(self.live_auto_trade_enabled) and (self.execution_mode == "live")
         self.live_unlock_all_strategies = bool(self.live_unlock_all_strategies)
         lt_cap = finite_float(self.live_tradfi_capital_cap_usd, default=100.0)
-        self.live_tradfi_capital_cap_usd = round(min(100_000.0, max(50.0, lt_cap if lt_cap is not None else 100.0)), 2)
+        self.live_tradfi_capital_cap_usd = round(max(1.0, lt_cap if lt_cap is not None else 100.0), 2)
 
         p_cap = finite_float(self.prediction_paper_capital_usd, default=1000.0)
-        self.prediction_paper_capital_usd = round(min(100_000.0, max(50.0, p_cap if p_cap is not None else 1000.0)), 2)
+        self.prediction_paper_capital_usd = round(max(1.0, p_cap if p_cap is not None else 1000.0), 2)
 
         p_edge = finite_float(self.prediction_min_edge_pct, default=6.0)
-        self.prediction_min_edge_pct = round(min(25.0, max(2.0, p_edge if p_edge is not None else 6.0)), 2)
+        self.prediction_min_edge_pct = round(min(50.0, max(0.5, p_edge if p_edge is not None else 6.0)), 2)
 
         p_kelly = finite_float(self.prediction_kelly_fraction, default=0.25)
-        self.prediction_kelly_fraction = round(min(0.50, max(0.05, p_kelly if p_kelly is not None else 0.25)), 2)
+        self.prediction_kelly_fraction = round(min(1.0, max(0.01, p_kelly if p_kelly is not None else 0.25)), 2)
 
         p_hor = str(self.prediction_horizon or "near_60d").strip().lower()
         self.prediction_horizon = (
@@ -919,26 +927,43 @@ class UserRuntimeConfig:
 
         self.prediction_auto_enabled = bool(self.prediction_auto_enabled)
         try:
-            self.prediction_auto_interval_sec = max(5, min(60, int(self.prediction_auto_interval_sec)))
+            self.prediction_auto_interval_sec = max(1, min(300, int(self.prediction_auto_interval_sec)))
         except (TypeError, ValueError):
-            self.prediction_auto_interval_sec = 6
+            self.prediction_auto_interval_sec = 1
 
         pa_edge = finite_float(self.prediction_auto_min_edge_pct, default=5.0)
-        self.prediction_auto_min_edge_pct = round(min(20.0, max(2.0, pa_edge if pa_edge is not None else 5.0)), 2)
+        self.prediction_auto_min_edge_pct = round(min(50.0, max(0.5, pa_edge if pa_edge is not None else 5.0)), 2)
 
         try:
-            self.prediction_auto_max_open = max(1, min(12, int(self.prediction_auto_max_open)))
+            self.prediction_auto_max_open = max(1, min(50, int(self.prediction_auto_max_open)))
         except (TypeError, ValueError):
             self.prediction_auto_max_open = 4
 
-        pa_tp = finite_float(self.prediction_early_tp_prob, default=0.86)
-        self.prediction_early_tp_prob = round(min(0.96, max(0.70, pa_tp if pa_tp is not None else 0.86)), 3)
+        pa_tp = finite_float(self.prediction_early_tp_prob, default=0.95)
+        self.prediction_early_tp_prob = round(min(0.99, max(0.55, pa_tp if pa_tp is not None else 0.95)), 3)
 
         pa_loss = finite_float(self.prediction_daily_loss_cap_pct, default=15.0)
-        self.prediction_daily_loss_cap_pct = round(min(50.0, max(3.0, pa_loss if pa_loss is not None else 15.0)), 2)
+        self.prediction_daily_loss_cap_pct = round(min(100.0, max(1.0, pa_loss if pa_loss is not None else 15.0)), 2)
+        pa_stake = finite_float(self.prediction_max_stake_usd, default=50.0)
+        self.prediction_max_stake_usd = round(max(1.0, pa_stake if pa_stake is not None else 50.0), 2)
         self.prediction_require_clob_l2 = bool(self.prediction_require_clob_l2)
         p_prof = str(self.prediction_strategy_profile or "sniper_85").strip().lower()
         self.prediction_strategy_profile = p_prof if p_prof in {"sniper_85", "balanced"} else "sniper_85"
+        p_alpha = str(self.prediction_alpha_mode or "route_a_multi_alpha").strip().lower()
+        self.prediction_alpha_mode = (
+            p_alpha if p_alpha in {"route_a_multi_alpha", "legacy_5m_twap"} else "route_a_multi_alpha"
+        )
+        self.prediction_allow_mid_sl = bool(self.prediction_allow_mid_sl)
+        p_prov = str(self.prediction_live_provider or "polymarket").strip().lower()
+        self.prediction_live_provider = p_prov if p_prov in {"polymarket", "binance_prediction"} else "polymarket"
+        self.prediction_live_enabled = bool(self.prediction_live_enabled)
+        self.live_manual_acknowledged_at = str(self.live_manual_acknowledged_at or "").strip()[:64]
+        self.observation_started_utc = str(self.observation_started_utc or "").strip()[:64]
+        try:
+            self.observation_window_days = max(1, min(90, int(self.observation_window_days)))
+        except (TypeError, ValueError):
+            self.observation_window_days = 14
+        self.observation_note = str(self.observation_note or "").strip()[:160]
 
         self.updated_at = str(self.updated_at or "").strip()[:64]
 
@@ -1045,8 +1070,17 @@ class UserRuntimeConfig:
             "prediction_auto_max_open": self.prediction_auto_max_open,
             "prediction_early_tp_prob": self.prediction_early_tp_prob,
             "prediction_daily_loss_cap_pct": self.prediction_daily_loss_cap_pct,
+            "prediction_max_stake_usd": self.prediction_max_stake_usd,
             "prediction_require_clob_l2": self.prediction_require_clob_l2,
             "prediction_strategy_profile": self.prediction_strategy_profile,
+            "prediction_alpha_mode": self.prediction_alpha_mode,
+            "prediction_allow_mid_sl": self.prediction_allow_mid_sl,
+            "prediction_live_provider": self.prediction_live_provider,
+            "prediction_live_enabled": self.prediction_live_enabled,
+            "live_manual_acknowledged_at": self.live_manual_acknowledged_at,
+            "observation_started_utc": self.observation_started_utc,
+            "observation_window_days": self.observation_window_days,
+            "observation_note": self.observation_note,
             "updated_at": self.updated_at,
         }
 
@@ -1150,13 +1184,22 @@ class UserRuntimeConfig:
             prediction_kelly_fraction=raw.get("prediction_kelly_fraction", 0.25),
             prediction_horizon=str(raw.get("prediction_horizon", "near_60d") or "near_60d"),
             prediction_auto_enabled=_b(raw.get("prediction_auto_enabled"), False),
-            prediction_auto_interval_sec=raw.get("prediction_auto_interval_sec", 6),
+            prediction_auto_interval_sec=raw.get("prediction_auto_interval_sec", 1),
             prediction_auto_min_edge_pct=raw.get("prediction_auto_min_edge_pct", 5.0),
             prediction_auto_max_open=raw.get("prediction_auto_max_open", 4),
-            prediction_early_tp_prob=raw.get("prediction_early_tp_prob", 0.86),
+            prediction_early_tp_prob=raw.get("prediction_early_tp_prob", 0.95),
             prediction_daily_loss_cap_pct=raw.get("prediction_daily_loss_cap_pct", 15.0),
+            prediction_max_stake_usd=raw.get("prediction_max_stake_usd", 50.0),
             prediction_require_clob_l2=_b(raw.get("prediction_require_clob_l2"), True),
             prediction_strategy_profile=str(raw.get("prediction_strategy_profile", "sniper_85") or "sniper_85"),
+            prediction_alpha_mode=str(raw.get("prediction_alpha_mode", "route_a_multi_alpha") or "route_a_multi_alpha"),
+            prediction_allow_mid_sl=_b(raw.get("prediction_allow_mid_sl"), False),
+            prediction_live_provider=str(raw.get("prediction_live_provider", "polymarket") or "polymarket"),
+            prediction_live_enabled=_b(raw.get("prediction_live_enabled"), False),
+            live_manual_acknowledged_at=str(raw.get("live_manual_acknowledged_at", "") or ""),
+            observation_started_utc=str(raw.get("observation_started_utc", "") or ""),
+            observation_window_days=raw.get("observation_window_days", 14),
+            observation_note=str(raw.get("observation_note", "") or ""),
             updated_at=str(raw.get("updated_at", "") or ""),
         )
 

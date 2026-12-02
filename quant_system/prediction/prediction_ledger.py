@@ -241,6 +241,12 @@ class PredictionPaperLedger:
                     "book_source",
                     "entry_slippage_bps",
                     "entry_mode",
+                    "strategy_pillar",
+                    "payoff_type",
+                    "deribit_iv_pct",
+                    "vrp_ratio",
+                    "resolution_source",
+                    "expiry_days",
                 ):
                     if mk_k in extra_meta and extra_meta[mk_k] is not None:
                         rec[mk_k] = extra_meta[mk_k]

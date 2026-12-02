@@ -701,6 +701,56 @@ function localizeBackendText(raw) {
   if (_curLang === 'zh-CN') return s;
   if (_curLang === 'zh-TW') return toZhTW(s);
 
+  // 0. 预测市场高频状态条、合约名、平仓理由与通知中心全量英文化（必须在通用词替换之前匹配）
+  s = s.replace(/盯盘(?:正常|Normal)\s*·\s*扫描\s*(\d+)\s*场\s*5m\/15m\s*[（(]CLOB:\s*(\d+)[）)]\s*·\s*持仓\s*(\d+)\/(\d+)\s*·\s*T=([\d.]+)/g,
+    'Live · Scanned $1 5m/15m (CLOB: $2) · Open $3/$4 · T=$5');
+  s = s.replace(/盯盘(?:正常|Normal)\s*·\s*扫描\s*(\d+)\s*场\s*5m\/15m(?:\s*盘口)?[（(]CLOB(?:\s*L2)?:\s*(\d+)[）)]\s*·\s*持仓\s*(\d+)\/(\d+)/g,
+    'Live · Scanned $1 5m/15m (CLOB: $2) · Open $3/$4');
+  s = s.replace(/【(\d+)分钟涨跌】[^（(]*[（(]([A-Z0-9]+)[）)]\s*([\d:–\-]+)\s*UTC\s*收盘高于开盘[?？]?/g,
+    '[$1m Up/Down] $2 $3 UTC Close > Open?');
+  s = s.replace(/【(\d+)分钟涨跌】\s*([A-Z0-9]+)\s*([\d:–\-]+)\s*UTC\s*收盘高于开盘[?？]?/g,
+    '[$1m Up/Down] $2 $3 UTC Close > Open?');
+  s = s.replace(/卖一\s*/g, 'Bid ');
+  s = s.replace(/买一\s*/g, 'Ask ');
+  s = s.replace(/截断止损/g, 'EV Stop');
+  s = s.replace(/模型胜率/g, 'Model P ');
+  s = s.replace(/预测自动建仓\s*·\s*/g, 'Auto Entry · ');
+  s = s.replace(/预测盘中平仓\s*·\s*/g, 'Early Exit · ');
+  s = s.replace(/预测到期结算\s*·\s*/g, 'Market Settled · ');
+  s = s.replace(/预测单日熔断/g, 'Daily Loss Halted');
+  s = s.replace(/预测市场风控提示/g, 'Prediction Risk Alert');
+  s = s.replace(/「允许后台自动调大模型」设置已更改为[：:]\s*已开启/g, 'Setting "Auto-LLM Debate" changed to: Enabled');
+  s = s.replace(/「允许后台自动调大模型」设置已更改为[：:]\s*已关闭[（(]使用 \$0 本地引擎[）)]/g, 'Setting "Auto-LLM Debate" changed to: Disabled ($0 local engine)');
+  s = s.replace(/「5-Agent 研投使用云端\/Ollama 大模型」设置已更改为[：:]\s*已开启/g, 'Setting "5-Agent Cloud/Ollama LLM" changed to: Enabled');
+  s = s.replace(/「5-Agent 研投使用云端\/Ollama 大模型」设置已更改为[：:]\s*已关闭[（(]使用 \$0 本地引擎[）)]/g, 'Setting "5-Agent Cloud/Ollama LLM" changed to: Disabled ($0 local engine)');
+  s = s.replace(/「全自动调度总开关」已更改为[：:]\s*全部暂停/g, 'Global Autopilot switch changed to: Paused');
+  s = s.replace(/「全自动调度总开关」已更改为[：:]\s*全部恢复运行/g, 'Global Autopilot switch changed to: Running');
+  s = s.replace(/作业「([^」]+)」状态已更改为[：:]\s*已暂停/g, 'Job "$1" changed to: Paused');
+  s = s.replace(/作业「([^」]+)」状态已更改为[：:]\s*全自动运行中/g, 'Job "$1" changed to: Running');
+  s = s.replace(/调度设置已更改/g, 'Autopilot Setting Updated');
+  s = s.replace(/设置已更改/g, 'Setting Updated');
+  s = s.replace(/全自动调度中心已执行/g, 'Autopilot Updated');
+  s = s.replace(/PrismMake 双路 WS 已启动/g, 'PrismMake Dual-WS Started');
+  s = s.replace(/PrismMake 因果 L2 回测完成/g, 'PrismMake Causal L2 Backtest Done');
+  s = s.replace(/已验证\s*(\d+)\s*个真实市场\s*\((\d+)\s*帧\s*L2\)\s*·\s*零未来函数/g, 'Audited $1 real markets ($2 L2 frames) · Zero-Lookahead');
+  s = s.replace(/已后台拉起 Binance \+ Polymarket CLOB 毫秒级流引擎。?/g, 'Binance + Polymarket CLOB WebSocket streams started.');
+  s = s.replace(/策略工坊审计[：:]\s*/g, 'Strategy Forge Audit: ');
+  s = s.replace(/PrismMind 5-Agent 裁决[：:]\s*/g, 'PrismMind 5-Agent Verdict: ');
+  s = s.replace(/跨市场假设演化完成/g, 'Hypothesis Evolution Done');
+  s = s.replace(/新假设已完成隔离沙盒审计/g, 'New Hypothesis Audited');
+  s = s.replace(/网络连接失败[：:]\s*/g, 'Network connection failed: ');
+  s = s.replace(/^成交$/g, 'Order Filled');
+  s = s.replace(/^下单$/g, 'Order Placed');
+  s = s.replace(/^异常$/g, 'Error');
+  s = s.replace(/^信号$/g, 'Signal');
+  s = s.replace(/^风控拦截$/g, 'Risk Blocked');
+  s = s.replace(/无有效边际机会/g, 'No actionable edge available');
+  s = s.replace(/当前无满足净优势门槛的盘口机会/g, 'No markets currently meet the net edge threshold');
+  s = s.replace(/选择性贝叶斯融合后概率\s*([\d.]+%)\s*vs\s*市场\s*([\d.]+%)[（(]净优势\s*([+\-\d.]+%)\s*·\s*一致性\s*([\d.]+%)\s*·\s*幻觉率\s*([\d.]+%)[）)]\s*->\s*裁决\s*([A-Z_]+)。?/g,
+    'Selective Bayesian fused prob $1 vs market $2 (Net Edge $3 · Agreement $4 · Hallucination $5) -> Verdict $6.');
+  s = s.replace(/已扫描\s*(\d+)\s*场实时盘口，当前最高扣费净优势为\s*([A-Z0-9]+)\s*([+\-\d.]+%)[^。]*。?/g,
+    'Scanned $1 live markets; top fee-adjusted net edge is $2 $3 (below entry threshold).');
+
   // 1. 美股休市与半日市提醒
   s = s.replace(/(\d{4}-\d{2}-\d{2})\s*为美股法定休市日/g, '$1 US Market Holiday');
   s = s.replace(/(\d{4}-\d{2}-\d{2})\s*为半日市（美东\s*13:00\s*收盘）/g, '$1 Early Close (13:00 ET)');
@@ -845,6 +895,7 @@ function localizeBackendText(raw) {
     '100x leverage burns $1 of margin in round-trip fees and liquidates on a $2 adverse wick (simulated ruin $3); 3x ISOLATED + server STOP_MARKET maximizes capital efficiency with 0% tail ruin.');
   s = s.replace(/盯盘正常\s*·\s*扫描\s*(\d+)\s*场\s*5m\/15m\s*盘口[（(]CLOB L2:\s*(\d+)[）)]\s*·\s*持仓\s*(\d+)\/(\d+)\s*·\s*Brier风控\s*([\d.]+)[×x]/g,
     'Live · Scanned $1 5m/15m markets (CLOB L2: $2) · Open $3/$4 · Brier Guard $5x');
+  s = s.replace(/Brier\s*风控\s*([\d.]+)[×x]/g, 'Brier Guard $1x');
   s = s.replace(/Polymarket CLOB L2 暂不可达\s*·\s*真度铁闸已暂停自动开仓[（(]已拦\s*(\d+)\s*笔滞后 Gamma 快照\s*·\s*持仓\s*(\d+)\/(\d+)[）)]/g,
     'Polymarket CLOB L2 unreachable · Truth gate paused new entries (blocked $1 stale Gamma · Open $2/$3)');
   s = s.replace(/本轮动作[：:]\s*建仓\s*(\d+)\s*·\s*提前平仓\s*(\d+)\s*·\s*到期结算\s*(\d+)/g,
@@ -884,6 +935,24 @@ function localizeBackendText(raw) {
     ['polymarket_private_key 已纳入 LIVE_TRADING_SECRET_KEYS，封存/急停自动内存原地清零', 'polymarket_private_key is hosted under LIVE_TRADING_SECRET_KEYS with zeroization on seal/kill.'],
     ['急停、金库急停锁死或超日亏上限时立即物理阻断全部实盘签署与广播', 'Physically blocks live signing/broadcast whenever KILL_SWITCH, vault emergency lock, or daily stop triggers.'],
     ['强制挂单做市赚取点差与返佣，严禁市价盲扫吃滑点', 'Enforces resting Post-Only Maker quotes to capture spread instead of crossing taker slippage.'],
+    ['基础加密托管 · 私钥就绪', 'Standard Encryption · Key Ready'],
+    ['基础加密模式 · 待录入私钥', 'Standard Mode · Private Key Missing'],
+    ['基础加密托管 · 币安 API 就绪', 'Standard Encryption · Binance API Ready'],
+    ['基础加密模式 · 待配置币安 API', 'Standard Mode · Binance API Missing'],
+    ['安全托管与币安预测 API', 'Secure Custody & Binance Prediction API'],
+    ['安全托管与 Polygon 私钥', 'Secure Custody & Polygon Private Key'],
+    ['金库已解封 · 私钥就绪', 'Vault Unsealed · Key Ready'],
+    ['金库已解封 · 待录入私钥', 'Vault Unsealed · Private Key Missing'],
+    ['金库已解封 · 币安 API 就绪', 'Vault Unsealed · Binance API Ready'],
+    ['金库已解封 · 待配置币安 API', 'Vault Unsealed · Binance API Missing'],
+    ['安全金库与币安预测 API', 'Security Vault & Binance Prediction API'],
+    ['安全金库与 Polygon 私钥', 'Security Vault & Polygon Private Key'],
+    ['模拟盘到期校准样本参考', 'Paper Expiry Calibration Samples'],
+    ['模型 Brier 与模拟盈亏参考', 'Model Brier & Paper PnL Reference'],
+    ['急停开关与单日熔断状态', 'Kill-Switch & Daily Circuit Breaker'],
+    ['Maker 挂单与自设单笔上限', 'Maker Post-Only & Per-Order Cap'],
+    ['运行正常', 'Healthy'],
+    ['币安 Web3 预测交易 (SAPI)', 'Binance Web3 Prediction (SAPI)'],
     ['金库已解封 · 私钥已托管', 'Vault Unsealed · Key Hosted'],
     ['金库已解封 · 尚未录入 polymarket_private_key', 'Vault Unsealed · polymarket_private_key Missing'],
     ['金库已封存', 'Vault Sealed'],
@@ -921,6 +990,107 @@ function localizeBackendText(raw) {
   for (const [zh, en] of predAndCryptoPairs) {
     if (s.includes(zh)) s = s.split(zh).join(en);
   }
+
+  // 8. 三大分区 Mission Control 调度中心全量 22 引擎名称、产出摘要与实时指令流英文映射（先匹配完整句子，再映射作业前缀）
+  // 调度控制指令与事件流消息
+  s = s.replace(/作业「([^」]+)」状态已更改为[：:]\s*已暂停/g, 'Job "$1" status changed to: Paused');
+  s = s.replace(/作业「([^」]+)」状态已更改为[：:]\s*全自动运行中/g, 'Job "$1" status changed to: Auto Running');
+  s = s.replace(/「([^」]+)自动化调度」已更改为[：:]\s*已暂停/g, '"$1 Autopilot" changed to: Paused');
+  s = s.replace(/「([^」]+)自动化调度」已更改为[：:]\s*全自动运行中/g, '"$1 Autopilot" changed to: Auto Running');
+  s = s.replace(/「([^」]+)」已触发全区点火[（(]并发调度\s*(\d+)\s*项引擎[）)]/g, '"$1" domain ignited ($2 engines dispatched concurrently)');
+  s = s.replace(/「全自动调度总开关」已更改为[：:]\s*全部暂停/g, 'Global Autopilot master switch changed to: All Paused');
+  s = s.replace(/「全自动调度总开关」已更改为[：:]\s*全部恢复运行/g, 'Global Autopilot master switch changed to: All Running');
+  s = s.replace(/「允许后台自动调大模型」设置已更改为[：:]\s*已开启/g, 'Setting "Auto-LLM Debate" changed to: Enabled');
+  s = s.replace(/「允许后台自动调大模型」设置已更改为[：:]\s*已关闭[（(]使用\s*\$0\s*本地引擎[）)]/g, 'Setting "Auto-LLM Debate" changed to: Disabled ($0 local engine)');
+  s = s.replace(/「5-Agent 研投使用云端\/Ollama 大模型」设置已更改为[：:]\s*已开启/g, 'Setting "5-Agent Cloud/Ollama LLM" changed to: Enabled');
+  s = s.replace(/「5-Agent 研投使用云端\/Ollama 大模型」设置已更改为[：:]\s*已关闭[（(]使用\s*\$0\s*本地引擎[）)]/g, 'Setting "5-Agent Cloud/Ollama LLM" changed to: Disabled ($0 local engine)');
+  // 22 项引擎成功产出摘要模板
+  s = s.replace(/已扫描\s*(\d+)\s*事件\s*·\s*CLOB\s*(\d+)\s*·\s*真套利\s*(\d+)/g, 'Scanned $1 events · CLOB $2 · Live Arb $3');
+  s = s.replace(/BTCUSDT\s*(\d+)场\s*Walk-Forward\s*已更新\s*·\s*Brier\s*([\d.\-]+)\s*·\s*胜率\s*([\d.\-]+%)/g, 'BTCUSDT $1-market Walk-Forward updated · Brier $2 · Win $3');
+  s = s.replace(/5重门禁已自动核验\s*\((\d+)\/(\d+)\)\s*·\s*EIP-712\s*预览已就绪/g, '5-layer gate verified ($1/$2) · EIP-712 preview ready');
+  s = s.replace(/([A-Z]+)\s*行情矩阵\s*(\d+)\s*标的已只读刷新[（(]交易执行由独立模拟\/实盘进程托管[）)]/g, '$1 matrix refreshed ($2 contracts read-only; execution hosted by paper/live daemon)');
+  s = s.replace(/三所费率套利雷达已更新\s*·\s*发现\s*(\d+)\s*组跨所基差[（(]可执行\s*(\d+)\s*·\s*最优\s*([A-Z0-9]+)\s*([+\-\d.]+%)\/年[）)]/g,
+    '3-venue funding arb updated · $1 spreads ($2 actionable · Top $3 $4/yr)');
+  s = s.replace(/三所费率套利雷达已更新\s*·\s*发现\s*(\d+)\s*组跨所基差/g, '3-venue funding arb updated · $1 cross-exchange spreads found');
+  s = s.replace(/([A-Z]+)\s*BTCUSDT\s*杠杆压力测试矩阵已自动刷新/g, '$1 BTCUSDT leverage stress matrix refreshed');
+  s = s.replace(/([A-Z]+)\s*只读雷达已刷新\s*·\s*净资产\s*(\$[\d,.]+)\s*·\s*(\d+)\s*持仓\s*·\s*(\d+)\s*条警报/g, '$1 read-only radar refreshed · Net Liq $2 · $3 positions · $4 alerts');
+  s = s.replace(/嘉信未就绪或待重新授权[：:]\s*/g, 'Schwab not ready or needs re-auth: ');
+  s = s.replace(/动态宇宙已重扫\s*·\s*有效标的\s*(\d+)\s*只\s*·\s*Top3:\s*/g, 'Dynamic universe rescanned · $1 active stocks · Top3: ');
+  s = s.replace(/H19\s*观察清单校验就绪\s*·\s*([\d\-]+)\s*·\s*(\d+)\s*只入选\s*·\s*Top3:\s*/g, 'H19 watchlist verified · $1 · $2 selected · Top3: ');
+  s = s.replace(/H19\s*观察清单已生成\s*·\s*([\d\-]+)\s*·\s*(\d+)\s*只入选\s*·\s*Top3:\s*/g, 'H19 watchlist generated · $1 · $2 selected · Top3: ');
+  s = s.replace(/雷曼\s*(\d+)\s*路径推演完成\s*·\s*CVaR99\s*([+\-\d.]+%)\s*·\s*止损挽回\s*([+\-\d.]+%)\s*·\s*存活率\s*([\d.]+%)/g, 'Lehman $1-path stress done · CVaR99 $2 · Stop saved $3 · Survival $4');
+  s = s.replace(/([A-Z]+)\s*GEX\s*已刷新\s*·\s*Spot\s*(\$[\d,.]+)\s*·\s*翻转位\s*([^\s·]+)\s*·\s*体制\s*(\S+)/g, '$1 GEX refreshed · Spot $2 · Flip $3 · Regime $4');
+  s = s.replace(/([A-Z]+)\s*红蓝投委会\s*\((LLM|\$0\s*规则)\)\s*·\s*裁决\s*(\S+)\s*·\s*校准胜率\s*([\d.]+%)\s*·\s*仓位\s*([\d.]+)[×x]/g,
+    (_, sym, mode, v, p, sc) => `${sym} IC Debate (${mode === 'LLM' ? 'LLM' : '$0 Rules'}) · Verdict ${v} · Calib ${p} · Scale ${sc}x`);
+  s = s.replace(/RMT\s*谱去噪与黎曼测地刷新\s*·\s*Fisher-Rao\s*([\d.]+)\s*·\s*状态\s*(\S+)/g, 'RMT spectral & Fisher-Rao refreshed · Dist $1 · State $2');
+  s = s.replace(/抗过拟合审计已刷新\s*·\s*PBO\s*([^\s·]+)\s*·\s*DSR\s*(\S+)/g, 'Anti-overfit audit refreshed · PBO $1 · DSR $2');
+  s = s.replace(/抗过拟合审计已刷新\s*·\s*DSR\s*([^\s·]+)\s*·\s*夏普保留\s*([^\s·]+)\s*·\s*高原稳健\s*(\S+)/g,
+    'Anti-overfit audit refreshed · DSR $1 · Sharpe Ret $2 · Plateau $3');
+  s = s.replace(/PrismFlow\s*3\s*代进化完成\s*·\s*OOS IC\s*([+\-\d.]+)\s*\(t=([+\-\d.]+)\)\s*·\s*DSR\s*([\d.]+%)\s*·\s*通过\s*(\d+)\s*因子/g,
+    'PrismFlow 3-gen evolution done · OOS IC $1 (t=$2) · DSR $3 · $4 factors passed');
+  s = s.replace(/美股演化\s*(\d+)\s*条假设\s*·\s*晋升\s*(\d+)\s*·\s*孵化\s*(\d+)\s*·\s*淘汰\s*(\d+)/g,
+    'US evolved $1 hypotheses · Promoted $2 · Incubating $3 · Retired $4');
+  s = s.replace(/三市场演化\s*(\d+)\s*条假设\s*·\s*晋升\s*(\d+)\s*·\s*孵化\s*(\d+)\s*·\s*淘汰\s*(\d+)\s*·\s*违规拦截\s*(\d+)/g,
+    '3-market evolved $1 hypotheses · Promoted $2 · Incubating $3 · Retired $4 · Blocked $5');
+  s = s.replace(/Binance WS=(在线|重连中)\s*·\s*CLOB WS=(在线|等待订阅)\s*\((\d+)\s*资产\)/g,
+    (_, b, c, n) => `Binance WS=${b === '在线' ? 'Online' : 'Reconnecting'} · CLOB WS=${c === '在线' ? 'Online' : 'Subscribing'} (${n} assets)`);
+  s = s.replace(/自动报价\s*(\d+)\s*场[（(]双边活跃\s*(\d+)[）)]\s*·\s*跨期套利\s*(\d+)\s*组/g,
+    'Auto-quoted $1 markets ($2 two-sided) · $3 cross-duration arbs');
+  s = s.replace(/因果\s*L2\s*审计\s*(\d+)\s*场\s*\((\d+)\s*帧\)\s*·\s*纯点差\s*(\$[+\-\d,.]+)\s*·\s*含返佣\s*(\$[+\-\d,.]+)/g,
+    'Causal L2 audit $1 markets ($2 frames) · Spread $3 · w/ Rebate $4');
+  s = s.replace(/自动研投\s*Top\s*(\d+)\s*候选[（(]可执行\s*(\d+)\s*·\s*模式\s*(LLM(?:\(\d+\/\d+\))?|回退\$0本地|\$0本地)\s*·\s*0幻觉[）)]/g,
+    (_, n, act, m) => {
+      const mEn = m.startsWith('LLM') ? m : (m.includes('回退') ? '$0 Local Fallback' : '$0 Local');
+      return `Auto-debated Top ${n} (${act} actionable · Mode ${mEn} · 0% hallucination)`;
+    });
+  s = s.replace(/Critic\s*新增\s*(\d+)\s*条因果记忆[（(]累计\s*(\d+)[）)]\s*·\s*策略工坊零未来验证=(通过|告警)/g,
+    (_, a, tot, st) => `Critic added ${a} causal records (${tot} total) · Forge zero-lookahead=${st === '通过' ? 'PASS' : 'WARN'}`);
+  const autopilotJobPrefixPairs = [
+    ['嘉信实盘持仓风控雷达 & 期权曲面', 'Schwab Risk Radar & Vol Surface'],
+    ['20 股动态选股宇宙重扫', '20-Stock Dynamic Universe Scan'],
+    ['H19 月度基本面+动量观察清单', 'H19 Monthly Fundamental Watchlist'],
+    ['黑天鹅反事实压力沙盒', 'Black-Swan Counterfactual Sandbox'],
+    ['期权 GEX 与左尾密度', 'Options GEX & Left-Tail Density'],
+    ['红蓝对抗投委会', 'Red/Blue IC Debate Committee'],
+    ['RMT 黎曼测地突变检测', 'RMT Fisher-Rao Regime Shift'],
+    ['抗过拟合审计 (PBO / DSR)', 'Anti-Overfit Audit (PBO / DSR)'],
+    ['PrismFlow 因子评估与符号进化', 'PrismFlow AST & Symbolic Evolution'],
+    ['美股假设演化与衰减淘汰', 'US Equity Hypothesis Evolution'],
+    ['组合套利雷达', 'Combinatorial Arb Radar'],
+    ['5m 校准回测实验室', '5m Walk-Forward Lab'],
+    ['CLOB 门禁与 EIP-712 预览', 'CLOB Gate & EIP-712 Preview'],
+    ['衍生品矩阵与 Alpha-X', 'Crypto Matrix & Alpha-X'],
+    ['跨三所费率套利雷达', '3-Venue Funding Arb Radar'],
+    ['杠杆压力测试矩阵', 'Leverage Stress Matrix'],
+    ['PrismMake 双路 WS 流同步', 'PrismMake Dual-WS Sync'],
+    ['PrismMake 实时做市与跨期套利', 'PrismMake Quotes & Cross-Arb'],
+    ['PrismMake 真实 L2 因果回测', 'PrismMake Causal L2 Audit'],
+    ['PrismMind 5-Agent 自动研投', 'PrismMind 5-Agent Auto Debate'],
+    ['PrismMind 记忆进化与策略体检', 'PrismMind Critic & Forge Watch'],
+    ['三市场假设演化与衰减淘汰', 'Cross-Market Hypothesis Evolution'],
+    ['传统金融 · 美股', 'TradFi · US Equities'],
+    ['加密货币衍生品', 'Crypto Derivatives'],
+    ['预测市场', 'Prediction Markets'],
+  ];
+  for (const [zh, en] of autopilotJobPrefixPairs) {
+    if (s.includes(zh)) s = s.split(zh).join(en);
+  }
+  // 跳过/待命/异常状态映射
+  const autopilotStandbyPairs = [
+    ['当前为传统金融域，暂跳过 Polymarket 套利雷达', 'Active venue is TradFi; Polymarket arb radar standing by'],
+    ['当前为传统金融域，跳过 5m 校准实验室', 'Active venue is TradFi; 5m calibration lab standing by'],
+    ['当前为传统金融域，跳过 CLOB 演练预览', 'Active venue is TradFi; CLOB preview standing by'],
+    ['传统金融域跳过衍生品矩阵', 'Active venue is TradFi; crypto matrix standing by'],
+    ['传统金融域跳过跨三所费率套利', 'Active venue is TradFi; 3-venue funding arb standing by'],
+    ['传统金融域跳过杠杆压测', 'Active venue is TradFi; leverage stress standing by'],
+    ['当前处于加密通道，点击「立即执行」或切回美股即可实时拉取嘉信雷达', 'Active venue is Crypto; click Run or switch to US Equities to fetch Schwab radar live'],
+    ['暂无盘口候选，待下轮自动研投', 'No market candidates yet; waiting for next auto-debate cycle'],
+    [' 异常：', ' Error: '],
+    ['：', ': '],
+  ];
+  for (const [zh, en] of autopilotStandbyPairs) {
+    if (s.includes(zh)) s = s.split(zh).join(en);
+  }
   for (const [zh, en] of mapPairs) {
     if (s.includes(zh)) s = s.split(zh).join(en);
   }
@@ -940,7 +1110,7 @@ const I18N = {
     connecting_local: '正在连接本机服务…',
     loading_sysbar: '正在读取系统运行状态…',
     kill_banner_txt: '紧急停止开关已激活：系统已禁止所有开新仓与自动下单。',
-    theme_light: '日间', theme_dark: '夜间', btn_settings: '操作台设置', btn_resume: '恢复',
+    theme_light: '日间', theme_dark: '夜间', btn_settings: '系统设置', btn_resume: '恢复',
     beginner_banner_txt: '当前为<b>新手引导模式</b>：已自动折叠底层十维流形与专家参数，聚焦账户净值、持仓与风险提醒。',
     btn_open_guide: '打开券商 / AI 接入引导', btn_switch_dev: '切至专业模式',
     sec_paper_account: '模拟盘实时账户', sec_paper_sub: '高弹性美股 20 股波段择时 V4.5 · 每 5 秒自动同步',
@@ -954,11 +1124,11 @@ const I18N = {
     card_pos_title: '模拟盘当前持仓与挂单', card_pos_sub: '仅限价单 · 移动止盈 / 跌破即撤', pill_pos_zero: '0 持仓',
     card_sig_title: 'AI 风险灯与股票池信号', card_sig_sub: '按综合量化评分从高到低排序 · 上下滚动查看全部标的', pill_eval: '待评估', empty_signals: '等待策略运行数据…',
     sec_radar_title: '实盘持仓风控雷达', pill_radar_readonly: '100% 只读 · 零下单 · 零融资', radar_not_scanned: '尚未扫描', btn_refresh_radar: '立即刷新雷达（$0）',
-    empty_radar: '尚未生成实盘持仓风控快照：可点击右上角「立即刷新雷达」或双击 持仓风控雷达.bat。',
+    empty_radar: '尚未生成实盘持仓风控快照：可点击右上角「立即刷新雷达」或在终端运行 `prismquant risk-radar`。',
     sec_research_title: '前向观察清单与期权链沉淀', sec_research_sub: 'H19 四柱学术因子 · 嘉信免费 OPRA 期权曲面',
-    card_h19_title: 'H19 四柱月度选股清单', tab_h19_held: '我的持仓', empty_h19: '尚未生成观察清单：请双击 生成H19选股清单.bat。',
-    card_opt_title: 'OPRA 期权链快照沉淀', card_opt_sub: '近月 vs 远月隐含波动率（期限比 > 1.0 代表短期恐慌倒挂）', opt_zero_days: '0 天', empty_opt: '尚未采集期权链快照：请每天收盘前双击 采集期权链.bat。',
-    card_evo_title: '模型复盘与盈亏归因', card_evo_sub: 'FIFO 闭环统计 · 绝不盘中无监督乱改参', pill_evo_pending: '待复盘', empty_evo: '尚未生成复盘报告：可双击 模型复盘与进化报告.bat 生成闭环胜率与盈亏归因。',
+    card_h19_title: 'H19 四柱月度选股清单', tab_h19_held: '我的持仓', empty_h19: '尚未生成观察清单：可在终端运行 `prismquant h19-watchlist` 生成。',
+    card_opt_title: 'OPRA 期权链快照沉淀', card_opt_sub: '近月 vs 远月隐含波动率（期限比 > 1.0 代表短期恐慌倒挂）', opt_zero_days: '0 天', empty_opt: '尚未采集期权链快照：可在终端运行 `prismquant collect-options` 采集。',
+    card_evo_title: '模型复盘与盈亏归因', card_evo_sub: 'FIFO 闭环统计 · 绝不盘中无监督乱改参', pill_evo_pending: '待复盘', empty_evo: '尚未生成复盘报告：可在终端运行 `prismquant evolve-report` 生成闭环胜率与盈亏归因。',
     sec_events_title: '最近运行事件', sec_events_sub: '最新 50 条 · 固定视窗上下滚动 · 悬停查看原始数据',
     tab_ev_all: '全部', tab_ev_trade: '交易与调仓', tab_ev_llm: 'AI 风险灯', tab_ev_warn: '风控与异常', empty_events: '暂无运行日志',
     nav_settings_head: '设置', nav_general: '通用与外观', nav_grp_security: '安全与认证', nav_grp_conn: '连接与网关',
@@ -1018,7 +1188,7 @@ const I18N = {
     risk_pos_group: '仓位与止损熔断 (模拟盘)', lbl_paper_cap: '新建/重置模拟盘初始本金 (USD)', desc_paper_cap: '对新建或执行 reset-paper 后的模拟盘账本生效。',
     lbl_max_slots: '最大并发持仓槽位 / 单票上限比例', desc_max_slots: '如 3 槽 × 0.58 单票上限。',
     lbl_stops: '盘中硬止损线 / 单日亏损停机线 (小数)', desc_stops: '单标的触及止损立刻平仓；单日回撤触及熔断线停止当日新开仓。',
-    lbl_orders_loop: '每日最大委托笔数 / 引擎盯盘周期 (秒)', desc_orders_loop: '防止高频异常循环并调节策略评估节拍。',
+    lbl_orders_loop: '每日最大委托笔数 (0=不限) / 引擎盯盘周期 (秒)', desc_orders_loop: '0 表示不限制每日下单次数，如需自设封顶可填正整数；右侧调节策略评估节拍。',
     risk_micro_group: '微结构执行与摩擦参数', lbl_spread_offset: '最大点差 (bps) / 限价偏移 (bps)', desc_spread_offset: '过滤流动性黑洞点差，并控制限价单主动让价幅度。',
     lbl_dev_quote: '限价最大偏离 (%) / 报价最大延迟 (秒)', desc_dev_quote: '胖手指防错价保护与陈旧盘口拦截。',
     lbl_tif_stale: '委托有效期 (TIF) / 未成交撤单周期数', desc_tif_stale: '控制挂单类型及陈旧订单自动撤销前的等待循环数。',
@@ -1061,6 +1231,8 @@ const I18N = {
     lab_tab_rmt: 'RMT 黎曼测地突变',
     lab_tab_overfit: '抗过拟合审计',
     lab_tab_prismflow: 'PrismFlow 因子进化',
+    lab_tab_hypotheses: '跨市场假设演化',
+    empty_tradfi_hyp: '正在同步美股零未来函数假设演化台账…',
     lbl_pf_formula: 'AST 因子公式',
     btn_pf_eval: '编译求值 ($0)',
     btn_pf_evolve: '遗传进化挖掘 ($0)',
@@ -1104,7 +1276,7 @@ const I18N = {
     desc_cops_cap: '模拟初始本金由用户自主设定（默认 $10,000，支持 $20–$1,000,000）；右侧为实盘资金硬上限。',
     lbl_crypto_cap_short: '初始本金 $',
     lbl_cops_lev: '逐仓杠杆上限 / 单笔最大风险 (%)',
-    desc_cops_lev: '强制 ISOLATED 逐仓隔离与服务端标记价止损，系统底层硬上限为 20x。',
+    desc_cops_lev: '强制 ISOLATED 逐仓隔离与服务端标记价止损，自适应上限 30x，系统底层硬上限为 40x。',
     cops_grp_exec: 'Maker 费率优化、保本追踪与预测参数',
     lbl_cops_maker: 'Maker Post-Only 挂单入场优先',
     desc_cops_maker: '以挂单费率 (0.02%) 替代吃单费率 (0.05%)，降低高频周期约 60% 手续费摩擦。',
@@ -1131,6 +1303,9 @@ const I18N = {
     card_lev_audit_title: '杠杆压力测试与费率摩擦矩阵',
     card_lev_audit_sub: '基于实盘历史波动率测算强平距离、双边交易费率与尾部破产概率',
     btn_run_lev_audit: '重算压力测试矩阵', empty_lev_audit: '正在加载杠杆压力测试矩阵…',
+    card_crypto_hyp_title: '加密衍生品全自动假设演化台账',
+    card_crypto_hyp_sub: '严格收盘 1h K线 · 隔离沙盒 + Prefix Invariance 零未来证明 · Benchmark Zoo + DSR 衰减淘汰',
+    btn_evolve_hyp: '立即演化重验 ($0)', empty_crypto_hyp: '正在同步加密永续全自动假设演化台账…',
     card_pulse_arb_title: 'PrismPulse 跨三所套利与微结构拆单台',
     card_pulse_arb_sub: 'Binance / Bybit / OKX 永续费率基差套利 · Almgren-Chriss 最优冲击拆单与 Micro-Price 定价',
     lbl_pulse_notional: '拆单金额 $',
@@ -1166,18 +1341,99 @@ const I18N = {
     pred_hor_5m15m: '5m/15m 加密涨跌',
     pred_hor_binance: '币安预测',
     pred_clob_badge: 'CLOB L2 实时深度 · BSM/LLM 校准',
-    pred_auto_standby: '7×24 自治待命中',
-    pred_auto_start: '开启 7×24 自动交易',
+    pred_auto_standby: '自动交易未开启',
+    pred_auto_start: '开启自动交易',
     pred_search_ph: '搜索 BTC / 5m / ETH / Fed…',
-    pred_auto_summary: '预测自治引擎待命中：开启后每 6s 自动盯盘 5m/15m 盘口，按 CLOB 扣滑点净 Edge 建仓并支持盘中自动止盈与到期结算。',
+    pred_auto_summary: '自动交易未开启：开启后每秒自动盯盘 5m/15m 盘口，按 CLOB 扣滑点净优势建仓并自动止盈结算。',
+    btn_manuals: '手册与命令',
+    nav_manuals: '命令与实盘手册',
+    btn_close: '关闭',
+    pred_mode_paper_pill: '模拟盘 · 虚拟资金 ($1,000)',
+    pred_mode_paper_desc: '当前为 Polymarket 模拟盘（CLOB L2 实盘深度扣滑点撮合，绝不消耗真实 USDC）。',
+    btn_pred_live_on: '开启预测实盘自动下注',
+    btn_open_live_manual: '实盘交易手册',
+    schwab_oauth_title: 'Charles Schwab (嘉信理财) OAuth2 一体化授权 / 每 7 天续期',
+    schwab_oauth_s1_lbl: '第 1 步：生成嘉信官方登录授权链接',
+    schwab_oauth_s1_desc: '系统将自动使用已加密保存（或上方刚填入）的 Client ID / Secret 生成一次性授权网址并在新标签页打开，完成登录后浏览器将跳转至 https://127.0.0.1/?code=...（提示无法连接属正常现象，切勿刷新）。',
+    schwab_oauth_s1_btn: '生成并打开嘉信登录页',
+    schwab_oauth_open_link: '手动打开授权链接 ↗',
+    schwab_oauth_s2_lbl: '第 2 步：粘贴浏览器回跳的完整网址完成令牌加密保存',
+    schwab_oauth_s2_desc: '将地址栏完整的 https://127.0.0.1/?code=... 粘贴到下方（以密码掩码保护，绝不写入明文日志），点击完成授权并自动做 SPY 只读连通校验。',
+    schwab_oauth_cb_ph: '粘贴 https://127.0.0.1/?code=... 完整回调网址',
+    schwab_oauth_s2_btn: '完成授权并校验连通',
+    pred_cred_title: '预测市场实盘轨道与凭据（Polymarket / 币安预测）',
+    pred_prov_poly: 'Polymarket CLOB (Polygon)',
+    pred_prov_binance: '币安 Web3 预测 (SAPI)',
+    pred_poly_key_lbl: 'Polymarket Polygon 钱包私钥 (polymarket_private_key)',
+    pred_poly_key_desc: '用于 Polygon 链上 Polymarket CLOB 的 EIP-712 订单签名。仅加密托管于本地 PrismVault，封存或点击 KILL 时自动原地清零内存。',
+    pred_poly_funder_lbl: 'Polymarket 代理/资金钱包地址（可选）',
+    pred_poly_funder_desc: '若使用 Polymarket 邮箱/代理合约账户存放 USDC，请填写 Proxy/Funder 地址；EOA 钱包直连可留空。',
+    pred_poly_funder_ph: '0x...（EOA 直连可留空）',
+    pred_cred_save: '保存预测轨道与私钥',
+    pred_cred_clear: '清除已存私钥',
+    pred_bn_title: '复用币安 API 密钥（需勾选 PREDICTION_TRADE 权限）',
+    pred_bn_desc: '直接复用上方 Binance 渠道的 API Key / Secret 访问 /sapi/v1/w3w/wallet/prediction/*，无需导入任何 Polygon 私钥。先点击下方只读探针核实账号下的预测钱包、余额与盘口。',
+    pred_bn_probe_btn: '只读探测币安预测钱包与市场 ($0)',
+    pred_bn_save_track: '设为默认预测实盘轨道',
+    pred_bn_go_venue: '去配置币安 API',
+    man_title: '命令行速查与实盘交易手册',
+    man_sub: '全站已全面转向跨平台标准 CLI 命令（零 .bat 脚本残留）；每条命令支持一键复制，开启任何渠道实盘前必须先阅读《实盘交易手册》。',
+    man_tab_cli: '命令行启动与运维手册',
+    man_tab_live: '实盘交易手册（必读）',
+    man_cli_path_hint: '项目文档：docs/USER_MANUAL.md · CLI 操作台内支持 commands / schwab auth / live-manual',
+    man_btn_go_schwab: '前往重新授权嘉信 (OAuth2)',
+    man_loading_cli: '正在加载命令行速查手册…',
+    man_tab_tutorial: '新手从零教程',
+    man_tut_path_hint: '项目文档：docs/BEGINNER_TUTORIAL.md · CLI 操作台支持 tutorial 指令',
+    man_btn_go_venue: '去配置交易渠道',
+    man_btn_go_vault: '去初始化安全金库',
+    man_loading_tut: '正在加载《新人从零使用教程》…',
+    man_live_path_hint: '项目文档：docs/LIVE_TRADING_MANUAL.md',
+    man_ack_pending: '尚未签署已读',
+    man_loading_live: '正在加载《实盘交易手册》…',
+    live_man_gate_title: '必读前置：《PrismQuant 实盘交易手册》',
+    live_man_gate_desc: '开启实盘前请先阅读风险说明与操作清单，资金上限完全由你自主设定。',
+    live_man_pill_wait: '待阅读',
+    live_man_btn_read: '阅读手册',
+    live_man_ack_chk: '我已完整阅读并理解《实盘交易手册》（docs/LIVE_TRADING_MANUAL.md）',
+    live_man_modal_title: '实盘交易手册与风险须知',
+    live_man_scroll_hint: '请向下滚动至手册底部以启用确认按钮。',
+    live_man_btn_confirm: '确认已完整阅读',
+    notif_title: '通知中心',
+    notif_dnd_off: '弹窗开启',
+    notif_dnd_on: '已静音',
+    notif_clear: '清空',
+    notif_f_all: '全部',
+    notif_f_trade: '交易',
+    notif_f_risk: '风控',
+    notif_f_system: '系统',
+    notif_empty: '暂无通知事件，新成交、风控与系统动态将实时推送至此。',
     pred_resolved_zero: '0 已结算',
     pred_gate_zero: '0 / 100 笔校准',
     pred_tab_positions: '活跃持仓',
     pred_tab_settled: '已结算 & Brier',
-    pred_tab_autolog: '7×24 自治日志',
+    pred_tab_autolog: '自动交易日志',
     pred_tab_calibration: '5m 回测 & 校准实验室',
     pred_tab_arbitrage: '组合套利雷达',
+    pred_tab_routea: 'Route A 多支柱',
+    survival_card_title: '生存优先 · 容错边际与反手痒纪律',
+    survival_loading: '正在审计三市场杠铃隔离与摩擦税…',
+    survival_collapse: '收起',
+    survival_expand: '展开',
+    industrial_card_title: '工业量化底座 · L2 正交组合 · L3 知识库 · L4 体制守门',
+    industrial_hint_collapsed: '默认折叠以零开销运行 · 点击展开查看海龟 CTA、协整配对、延迟压测与知识库研究',
+    pred_tab_prismmake: 'PrismMake 做市',
+    pred_tab_prismmind: 'PrismMind 研投 OS',
+    pred_tab_autopilot: '全自动调度中心',
     pred_tab_livegate: 'CLOB 实盘门禁 & EIP-712',
+    btn_autopilot_top: '调度中心',
+    card_pred_engine_title: '预测量化引擎与实盘工作台',
+    card_pred_engine_sub: '高频做市 · 防幻觉 5-Agent 研投 · 校准回测 · 组合套利 · 实盘 5 重门禁',
+    empty_pred_engine: '正在同步 PrismMake 高频做市与 PrismMind 防幻觉研投引擎…',
+    btn_lab_autopilot: '美股调度中心',
+    autopilot_modal_title: '分区全自动调度中心',
+    autopilot_modal_sub: '按当前所在市场独立调度与管理后台 7×24 全自动引擎',
+    autopilot_modal_loading: '正在连接分区全自动调度引擎…',
     pred_strat_sniper: '85%+ 黄金狙击',
     pred_strat_balanced: '平衡套利',
     btn_pred_reset: '重置',
@@ -1185,16 +1441,16 @@ const I18N = {
     desc_unlock_all_strat: '开启后，策略库中全部 11 套策略均解除「仅模拟盘」限制，可在开启实盘自动下单后直接驱动真实交易（仍受资金上限与硬止损保护）。',
     lbl_cops_ws: '秒级 WebSocket 实时盘口与 1s 止损盯市',
     desc_cops_ws: '直连交易所公共 WebSocket 盘口与主动成交流，实现亚秒级保本/硬止损触发（无额外 API 频次消耗）。',
-    live_modal_title: '解锁实盘自动下单（双保险确认）',
-    live_modal_warn: '警告：开启后引擎将使用真实账户资金按策略信号自动限价委托。请确认资金硬上限与止损参数；任何时刻点击右上红色 KILL 可毫秒级急停并回退模拟盘。',
-    live_modal_cap_lbl: '当前渠道实盘资金硬上限 (USD / USDT)',
+    live_modal_title: '解锁实盘自动下单',
+    live_modal_warn: '开启后引擎将使用真实账户资金按策略信号自动委托，任何时刻点击右上角 KILL 可立即急停并切回模拟盘。',
+    live_modal_cap_lbl: '当前渠道实盘资金上限 (USD / USDT，可自由设定)',
     live_modal_unlock_all: '同时解锁策略库全部 11 套策略允许接入实盘',
     live_modal_ack_risk: '我已知晓真实交易存在亏损风险，并确认已核对止损与资金上限',
     live_modal_phrase_lbl: '请输入「确认实盘」或「CONFIRM LIVE」',
     live_modal_phrase_ph: '确认实盘 / CONFIRM LIVE',
     btn_cancel: '取消',
     btn_confirm_live: '确认解锁实盘自动下单',
-    vault_badge_unset: '金库未初始化',
+    vault_badge_unset: '基础加密',
     vault_badge_locked: '金库 · 急停锁死',
     vault_badge_sealed: '金库 · 已封存',
     vault_badge_unsealed: '金库 · 已解封',
@@ -1244,8 +1500,8 @@ const I18N = {
     sv_wipe_desc: '若同时遗失 Authenticator、主密码、安全问题与 .pqkey 恢复文件，金库密文在密码学上不可破解。执行销毁重置将永久擦除金库密文及已托管的实盘密钥并切回模拟盘（审计链保留历史记录）。',
     sv_ph_wipe: '销毁实盘金库并重置 / WIPE VAULT',
     sv_btn_wipe: '销毁金库并重置',
-    live_modal_need_vault: '安全门禁要求：开启实盘前必须先完成「安全金库与 MFA」初始化（主密码、安全问题、本地 .pqkey 与手机 Authenticator 绑定）。',
-    live_modal_go_enroll: '前往初始化安全金库与 MFA',
+    live_modal_need_vault: '当前使用本机硬件加密模式，可直接开启实盘（免 MFA）。如需更高隔离与急停内存清零，可随时自愿升级「安全金库与 MFA」。',
+    live_modal_go_enroll: '可选：升级 MFA 安全金库',
     live_modal_totp_lbl: 'Authenticator 6 位动态验证码 (Step-Up MFA)',
     live_modal_sealed_hint: '金库当前处于加密封存态，请同时选择三选一凭证完成解封：',
     kr_modal_title: '急停强认证恢复 (MFA + 恢复因子)',
@@ -1288,7 +1544,7 @@ const I18N = {
     desc_cops_cap: '模擬初始本金由用戶自主設定（預設 $10,000，支援 $20–$1,000,000）；右側為實盤資金硬上限。',
     lbl_crypto_cap_short: '初始本金 $',
     lbl_cops_lev: '逐倉槓桿上限 / 單筆最大風險 (%)',
-    desc_cops_lev: '強制 ISOLATED 逐倉隔離與伺服器端標記價停損，系統底層硬上限為 20x。',
+    desc_cops_lev: '強制 ISOLATED 逐倉隔離與伺服器端標記價停損，自適應上限 30x，系統底層硬上限為 40x。',
     cops_grp_exec: 'Maker 費率最佳化、保本追蹤與預測參數',
     lbl_cops_maker: 'Maker Post-Only 掛單入場優先',
     desc_cops_maker: '以掛單費率 (0.02%) 替代吃單費率 (0.05%)，降低高頻週期約 60% 手續費摩擦。',
@@ -1313,7 +1569,12 @@ const I18N = {
     card_lev_audit_title: '槓桿壓力測試與費率摩擦矩陣',
     card_lev_audit_sub: '基於實盤歷史波動率測算強平距離、雙邊交易費率與尾部破產機率',
     btn_run_lev_audit: '重算壓力測試矩陣', empty_lev_audit: '正在載入槓桿壓力測試矩陣…',
+    card_crypto_hyp_title: '加密衍生品全自動假設演化台帳',
+    card_crypto_hyp_sub: '嚴格收盤 1h K線 · 隔離沙盒 + Prefix Invariance 零未來證明 · Benchmark Zoo + DSR 衰減淘汰',
+    btn_evolve_hyp: '立即演化重驗 ($0)', empty_crypto_hyp: '正在同步加密永續全自動假設演化台帳…',
     lab_tab_prismflow: 'PrismFlow 因子進化',
+    lab_tab_hypotheses: '跨市場假設演化',
+    empty_tradfi_hyp: '正在同步美股零未來函數假設演化台帳…',
     lbl_pf_formula: 'AST 因子公式',
     btn_pf_eval: '編譯求值 ($0)',
     btn_pf_evolve: '遺傳進化挖掘 ($0)',
@@ -1339,11 +1600,65 @@ const I18N = {
     card_pred_pos_title: '預測合約模擬倉位與 Brier 結算帳本',
     card_pred_pos_sub: '物理隔離獨立帳本 · Brier Score 樣本外校準追蹤',
     empty_pred_pos: '目前無活躍預測合約持倉。',
-    vault_badge_unset: '金庫未初始化',
+    vault_badge_unset: '基礎加密',
     vault_badge_locked: '金庫 · 急停鎖死',
     vault_badge_sealed: '金庫 · 已封存',
     vault_badge_unsealed: '金庫 · 已解封',
     nav_security_vault: '安全金庫與 MFA',
+    nav_manuals: '命令與實盤手冊',
+    btn_manuals: '手冊與命令',
+    btn_close: '關閉',
+    pred_mode_paper_pill: '模擬盤 · 虛擬資金 ($1,000)',
+    pred_mode_paper_desc: '目前為 Polymarket 模擬盤（CLOB L2 實盤深度扣滑點撮合，絕不消耗真實 USDC）。',
+    btn_pred_live_on: '開啟預測實盤自動下注',
+    btn_open_live_manual: '實盤交易手冊',
+    schwab_oauth_title: 'Charles Schwab (嘉信理財) OAuth2 一體化授權 / 每 7 天續期',
+    schwab_oauth_s1_lbl: '第 1 步：產生嘉信官方登入授權連結',
+    schwab_oauth_s1_desc: '系統將自動使用已加密儲存的 Client ID / Secret 產生一次性授權網址並於新分頁開啟，完成登入後瀏覽器將跳轉至 https://127.0.0.1/?code=...（無法連線屬正常現象，切勿重新整理）。',
+    schwab_oauth_s1_btn: '產生並開啟嘉信登入頁',
+    schwab_oauth_open_link: '手動開啟授權連結 ↗',
+    schwab_oauth_s2_lbl: '第 2 步：貼上瀏覽器回跳的完整網址完成權杖加密儲存',
+    schwab_oauth_s2_desc: '將網址列完整的 https://127.0.0.1/?code=... 貼到下方（密碼遮罩保護，絕不寫入明文日誌），點擊完成授權並自動驗證 SPY 連通性。',
+    schwab_oauth_cb_ph: '貼上 https://127.0.0.1/?code=... 完整回調網址',
+    schwab_oauth_s2_btn: '完成授權並校驗連通',
+    pred_cred_title: '預測市場實盤軌道與憑證（Polymarket / 幣安預測）',
+    pred_prov_poly: 'Polymarket CLOB (Polygon)',
+    pred_prov_binance: '幣安 Web3 預測 (SAPI)',
+    pred_poly_key_lbl: 'Polymarket Polygon 錢包私鑰 (polymarket_private_key)',
+    pred_poly_key_desc: '用於 Polygon 鏈上 Polymarket CLOB 的 EIP-712 訂單簽名。僅加密託管於本機 PrismVault，封存或點擊 KILL 時自動原地清零記憶體。',
+    pred_poly_funder_lbl: 'Polymarket 代理/資金錢包地址（可選）',
+    pred_poly_funder_desc: '若使用 Polymarket 郵箱/代理合約帳戶存放 USDC，請填寫 Proxy/Funder 地址；EOA 錢包直連可留空。',
+    pred_poly_funder_ph: '0x...（EOA 直連可留空）',
+    pred_cred_save: '儲存預測軌道與私鑰',
+    pred_cred_clear: '清除已存私鑰',
+    pred_bn_title: '複用幣安 API 金鑰（需勾選 PREDICTION_TRADE 權限）',
+    pred_bn_desc: '直接複用上方 Binance 渠道的 API Key / Secret 存取 /sapi/v1/w3w/wallet/prediction/*，無需匯入任何 Polygon 私鑰。先點擊下方唯讀探針核實帳號下的預測錢包、餘額與盤口。',
+    pred_bn_probe_btn: '唯讀探測幣安預測錢包與市場 ($0)',
+    pred_bn_save_track: '設為預設預測實盤軌道',
+    pred_bn_go_venue: '去設定幣安 API',
+    man_title: '命令列速查與實盤交易手冊',
+    man_sub: '全站已全面轉向跨平台標準 CLI 命令（零 .bat 腳本殘留）；每條命令支援一鍵複製，開啟任何渠道實盤前必須先閱讀《實盤交易手冊》。',
+    man_tab_cli: '命令列啟動與維運手冊',
+    man_tab_live: '實盤交易手冊（必讀）',
+    man_cli_path_hint: '專案文件：docs/USER_MANUAL.md · CLI 操作台內支援 commands / schwab auth / live-manual',
+    man_btn_go_schwab: '前往重新授權嘉信 (OAuth2)',
+    man_loading_cli: '正在載入命令列速查手冊…',
+    man_tab_tutorial: '新手從零教學',
+    man_tut_path_hint: '專案文件：docs/BEGINNER_TUTORIAL.md · CLI 操作台支援 tutorial 指令',
+    man_btn_go_venue: '去設定交易渠道',
+    man_btn_go_vault: '去初始化安全金庫',
+    man_loading_tut: '正在載入《新人從零使用教學》…',
+    man_live_path_hint: '專案文件：docs/LIVE_TRADING_MANUAL.md',
+    man_ack_pending: '尚未簽署已讀',
+    man_loading_live: '正在載入《實盤交易手冊》…',
+    live_man_gate_title: '實盤風險說明與交易手冊',
+    live_man_gate_desc: '開啟實盤前請先完整閱讀風險揭露與風控機制。',
+    live_man_pill_wait: '待閱讀',
+    live_man_btn_read: '閱讀手冊',
+    live_man_ack_chk: '我已完整閱讀並理解《實盤交易手冊》全部內容',
+    live_man_modal_title: '實盤交易手冊',
+    live_man_scroll_hint: '向下捲動至底部後即可確認已閱讀。',
+    live_man_btn_confirm: '確認已閱讀並理解',
     nav_grp_security: '安全與認證',
     sv_title: '安全金庫與 MFA',
     sv_sub: '四要素零信任密碼學金庫：離線 Authenticator 二維碼 MFA + 交易密碼 / 安全問題 / 本地 .pqkey 安全金鑰三槽獨立封裝，實盤 API Key 封存態記憶體清零、急停強認證恢復與防竄改雜湊鏈審計。',
@@ -1390,8 +1705,8 @@ const I18N = {
     sv_wipe_desc: '若同時遺失 Authenticator、主密碼、安全問題與 .pqkey 恢復檔案，金庫密文在密碼學上不可破解。執行銷毀重設將永久擦除金庫密文及已託管的實盤金鑰並切回模擬盤（審計鏈保留歷史紀錄）。',
     sv_ph_wipe: '銷毀實盤金庫並重設 / WIPE VAULT',
     sv_btn_wipe: '銷毀金庫並重設',
-    live_modal_need_vault: '安全門禁要求：開啟實盤前必須先完成「安全金庫與 MFA」初始化（主密碼、安全問題、本地 .pqkey 與手機 Authenticator 綁定）。',
-    live_modal_go_enroll: '前往初始化安全金庫與 MFA',
+    live_modal_need_vault: '目前使用本機硬體加密模式，可直接開啟實盤（免 MFA）。如需更高隔離與急停記憶體清零，可隨時自願升級「安全金庫與 MFA」。',
+    live_modal_go_enroll: '可選：升級 MFA 安全金庫',
     live_modal_totp_lbl: 'Authenticator 6 位動態驗證碼 (Step-Up MFA)',
     live_modal_sealed_hint: '金庫目前處於加密封存態，請同時選擇三選一憑證完成解封：',
     kr_modal_title: '急停強認證恢復 (MFA + 恢復因子)',
@@ -1407,6 +1722,15 @@ const I18N = {
     kc_bullet_3: '瞬時原地清零記憶體中的實盤安全金庫解密金鑰（實盤 API 密文即刻不可用）；',
     kc_bullet_4: '後續點擊「恢復」必須通過 Authenticator 6 位動態碼 + 主密碼 / 安全問題 / .pqkey 強認證。',
     kc_btn_confirm: '確認緊急停止並封存金庫',
+    notif_title: '通知中心',
+    notif_dnd_off: '彈窗開啟',
+    notif_dnd_on: '已靜音',
+    notif_clear: '清空',
+    notif_f_all: '全部',
+    notif_f_trade: '交易',
+    notif_f_risk: '風控',
+    notif_f_system: '系統',
+    notif_empty: '暫無通知事件，新成交、風控與系統動態將即時推送至此。',
   },
   en: {
     connecting_local: 'Connecting to local service...',
@@ -1490,7 +1814,7 @@ const I18N = {
     risk_pos_group: 'Position Slots & Loss Circuit Breakers (Paper)', lbl_paper_cap: 'Initial Paper Capital (USD)', desc_paper_cap: 'Applies to new paper ledgers or after running reset-paper.',
     lbl_max_slots: 'Max Positions / Single-Name Weight Cap', desc_max_slots: 'e.g. 3 slots with 0.58 single-stock ceiling.',
     lbl_stops: 'Intraday Hard Stop / Daily Loss Limit (Decimal)', desc_stops: 'Per-position immediate exit stop and account-level daily new-entry breaker.',
-    lbl_orders_loop: 'Max Orders per Day / Engine Loop Interval (s)', desc_orders_loop: 'Caps runaway order loops and sets strategy evaluation cadence.',
+    lbl_orders_loop: 'Max Orders per Day (0=Unlimited) / Loop Interval (s)', desc_orders_loop: '0 disables daily order cap (enter a positive integer to cap); right sets strategy cadence.',
     risk_micro_group: 'Execution Microstructure & Friction', lbl_spread_offset: 'Max Spread (bps) / Limit Offset (bps)', desc_spread_offset: 'Rejects wide illiquid spreads and sets limit order price aggression.',
     lbl_dev_quote: 'Max Limit Deviation (%) / Max Quote Age (s)', desc_dev_quote: 'Fat-finger price deviation guard and stale quote rejection threshold.',
     lbl_tif_stale: 'Time in Force (TIF) / Stale Order Cancel Cycles', desc_tif_stale: 'Controls limit order TIF policy and cancel cycles for unfilled resting orders.',
@@ -1533,6 +1857,8 @@ const I18N = {
     lab_tab_rmt: 'RMT & Fisher-Rao',
     lab_tab_overfit: 'Anti-Overfitting',
     lab_tab_prismflow: 'PrismFlow Alpha Evolution',
+    lab_tab_hypotheses: 'Hypothesis Registry',
+    empty_tradfi_hyp: 'Syncing US equities zero-lookahead hypothesis registry...',
     lbl_pf_formula: 'AST Alpha Formula',
     btn_pf_eval: 'Compile & Eval ($0)',
     btn_pf_evolve: 'Run Symbolic Evolution ($0)',
@@ -1576,7 +1902,7 @@ const I18N = {
     desc_cops_cap: 'Customize paper capital freely (default $10,000, range $20–$1,000,000); right field sets the live hard cap.',
     lbl_crypto_cap_short: 'Init Capital $',
     lbl_cops_lev: 'Isolated Leverage Cap / Max Risk per Trade (%)',
-    desc_cops_lev: 'Enforces ISOLATED margin and exchange server-side mark-price stops with a hard 20x ceiling.',
+    desc_cops_lev: 'Enforces ISOLATED margin and exchange server-side mark-price stops (adaptive up to 30x, hard 40x ceiling).',
     cops_grp_exec: 'Maker Fee Optimization, Trailing Stops & Prediction',
     lbl_cops_maker: 'Prioritize Maker Post-Only Entry',
     desc_cops_maker: 'Uses Maker fee tier (0.02%) over Taker (0.05%), reducing round-trip friction by ~60%.',
@@ -1603,6 +1929,9 @@ const I18N = {
     card_lev_audit_title: 'Leverage Stress & Friction Matrix',
     card_lev_audit_sub: 'Empirical volatility stress across liquidation distance, round-trip fees, and tail ruin probability',
     btn_run_lev_audit: 'Recalculate Stress Matrix', empty_lev_audit: 'Loading leverage stress matrix...',
+    card_crypto_hyp_title: 'Crypto Perps Auto Hypothesis Registry',
+    card_crypto_hyp_sub: 'Closed 1h klines · Isolated Sandbox + Prefix Invariance Zero-Lookahead · Benchmark Zoo + DSR Decay Audit',
+    btn_evolve_hyp: 'Re-Evolve Now ($0)', empty_crypto_hyp: 'Syncing crypto perpetuals hypothesis registry...',
     card_pulse_arb_title: 'PrismPulse 3-Venue Arb & Microstructure Execution Desk',
     card_pulse_arb_sub: 'Binance / Bybit / OKX Funding & Basis Arbitrage · Almgren-Chriss Optimal Slicing & Micro-Price',
     lbl_pulse_notional: 'Notional $',
@@ -1638,18 +1967,90 @@ const I18N = {
     pred_hor_5m15m: '5m/15m Crypto Up/Down',
     pred_hor_binance: 'Binance Prediction',
     pred_clob_badge: 'CLOB L2 Live Depth · Student-t / LLM Calibrated',
-    pred_auto_standby: '7x24 Auto-Runner Standby',
-    pred_auto_start: 'Start 7x24 Auto-Trade',
+    pred_auto_standby: 'Auto-Trade Off',
+    pred_auto_start: 'Start Auto-Trade',
     pred_search_ph: 'Search BTC / 5m / ETH / Fed...',
-    pred_auto_summary: 'Autonomous prediction engine standing by: polls 5m/15m orderbooks every 6s, enters on CLOB slippage-adjusted Edge, and manages early take-profit & expiry settlement.',
+    pred_auto_summary: 'Auto-trade off: turn on to scan 5m/15m orderbooks every 1s, enter on CLOB slippage-adjusted Edge, and manage exits automatically.',
+    btn_manuals: 'Manuals & CLI',
+    nav_manuals: 'CLI & Live Manual',
+    btn_close: 'Close',
+    pred_mode_paper_pill: 'Paper Mode · Virtual ($1,000)',
+    pred_mode_paper_desc: 'Running Polymarket paper trading (live CLOB L2 slippage sim, zero real USDC spent).',
+    btn_pred_live_on: 'Enable Prediction Live',
+    btn_open_live_manual: 'Live Trading Manual',
+    schwab_oauth_title: 'Charles Schwab OAuth2 Re-Authorization / 7-Day Renewal',
+    schwab_oauth_s1_lbl: 'Step 1: Generate Official Schwab OAuth Login URL',
+    schwab_oauth_s1_desc: 'Generates a one-time OAuth URL from your encrypted Client ID / Secret and opens it in a new tab. After approval, copy the https://127.0.0.1/?code=... URL (connection refused is expected; do not refresh).',
+    schwab_oauth_s1_btn: 'Generate & Open Schwab Login',
+    schwab_oauth_open_link: 'Open OAuth Link Manually ↗',
+    schwab_oauth_s2_lbl: 'Step 2: Paste Full Callback URL to Encrypt & Save Token',
+    schwab_oauth_s2_desc: 'Paste the full https://127.0.0.1/?code=... URL below (masked, never logged) to save your DPAPI token and verify SPY read-only connectivity.',
+    schwab_oauth_cb_ph: 'Paste full https://127.0.0.1/?code=... callback URL',
+    schwab_oauth_s2_btn: 'Complete Auth & Verify SPY',
+    pred_cred_title: 'Prediction Live Track & Credentials (Polymarket / Binance)',
+    pred_prov_poly: 'Polymarket CLOB (Polygon)',
+    pred_prov_binance: 'Binance Web3 Prediction (SAPI)',
+    pred_poly_key_lbl: 'Polymarket Polygon Private Key (polymarket_private_key)',
+    pred_poly_key_desc: 'Used for Polygon CLOB EIP-712 order signing. Hosted strictly inside local PrismVault and zeroized on seal or KILL.',
+    pred_poly_funder_lbl: 'Polymarket Proxy / Funder Address (Optional)',
+    pred_poly_funder_desc: 'Fill in your Polymarket Proxy/Funder address if holding USDC in an email/proxy account; leave blank for direct EOA.',
+    pred_poly_funder_ph: '0x... (optional for direct EOA)',
+    pred_cred_save: 'Save Track & Private Key',
+    pred_cred_clear: 'Clear Stored Key',
+    pred_bn_title: 'Reuse Binance API Keys (PREDICTION_TRADE permission required)',
+    pred_bn_desc: 'Reuses your Binance API Key / Secret above to access /sapi/v1/w3w/wallet/prediction/* without importing a Polygon private key. Run the read-only probe below to inspect your prediction wallets and markets.',
+    pred_bn_probe_btn: 'Probe Binance Prediction Wallets & Markets ($0)',
+    pred_bn_save_track: 'Set as Default Prediction Track',
+    pred_bn_go_venue: 'Configure Binance API',
+    man_title: 'CLI Reference & Live Trading Manual',
+    man_sub: 'Standard cross-platform CLI commands (zero .bat scripts) with one-click copy, plus mandatory Live Trading Manual before arming live execution.',
+    man_tab_cli: 'CLI Launch & Ops Manual',
+    man_tab_live: 'Live Trading Manual (Mandatory)',
+    man_cli_path_hint: 'Docs: docs/USER_MANUAL.md · CLI Console supports commands / schwab auth / live-manual',
+    man_btn_go_schwab: 'Re-Authorize Schwab (OAuth2)',
+    man_loading_cli: 'Loading CLI command manual...',
+    man_tab_tutorial: "Beginner's Guide",
+    man_tut_path_hint: 'Docs: docs/BEGINNER_TUTORIAL.md · CLI console supports `tutorial`',
+    man_btn_go_venue: 'Configure Venues',
+    man_btn_go_vault: 'Setup Security Vault',
+    man_loading_tut: "Loading Beginner's Guide...",
+    man_live_path_hint: 'Docs: docs/LIVE_TRADING_MANUAL.md',
+    man_ack_pending: 'Not Acknowledged',
+    man_loading_live: 'Loading Live Trading Manual...',
+    live_man_gate_title: 'Live Risk Disclosure & Manual',
+    live_man_gate_desc: 'Read the risk disclosure and safety mechanisms before arming live execution.',
+    live_man_pill_wait: 'Unread',
+    live_man_btn_read: 'Read Manual',
+    live_man_ack_chk: 'I have read and understood the Live Trading Manual',
+    live_man_modal_title: 'Live Trading Manual',
+    live_man_scroll_hint: 'Scroll to the bottom to enable confirmation.',
+    live_man_btn_confirm: 'Confirm Read & Understood',
     pred_resolved_zero: '0 Resolved',
     pred_gate_zero: '0 / 100 Calibrated',
-    pred_tab_positions: 'Active Positions',
-    pred_tab_settled: 'Settled & Brier',
-    pred_tab_autolog: '7x24 Auto Log',
-    pred_tab_calibration: '5m Backtest & Calibration Lab',
-    pred_tab_arbitrage: 'Combinatorial Arb Radar',
-    pred_tab_livegate: 'CLOB Live Gate & EIP-712',
+    pred_tab_positions: 'Positions',
+    pred_tab_settled: 'Settled',
+    pred_tab_autolog: 'Auto Log',
+    pred_tab_calibration: '5m Lab',
+    pred_tab_arbitrage: 'Arb Radar',
+    pred_tab_routea: 'Route A Alpha',
+    survival_card_title: 'Survival First · Room for Error & Discipline',
+    survival_loading: 'Auditing tri-market barbell & friction tax...',
+    survival_collapse: 'Collapse',
+    survival_expand: 'Expand',
+    industrial_card_title: 'Industrial Quant Core · L2 Ensemble · L3 Vault · L4 Regime Gate',
+    industrial_hint_collapsed: 'Collapsed by default for zero poll overhead · Click to inspect Turtle CTA, Pairs, Latency Gate & Vault',
+    pred_tab_prismmake: 'PrismMake',
+    pred_tab_prismmind: 'PrismMind',
+    pred_tab_autopilot: 'Autopilot',
+    pred_tab_livegate: 'Live Gate',
+    btn_autopilot_top: 'Autopilot',
+    card_pred_engine_title: 'Prediction Quant Engines & Live Gate',
+    card_pred_engine_sub: 'High-Freq Maker · Anti-Hallucination 5-Agent · Walk-Forward Lab · Arb Radar · 5-Layer Live Gate',
+    empty_pred_engine: 'Syncing PrismMake Market Maker and PrismMind 5-Agent OS...',
+    btn_lab_autopilot: 'TradFi Autopilot',
+    autopilot_modal_title: 'Domain Autopilot Command Center',
+    autopilot_modal_sub: 'Domain-isolated 7x24 automated orchestration scoped to the active market',
+    autopilot_modal_loading: 'Connecting to Domain Autopilot Orchestrator...',
     pred_strat_sniper: '85%+ Sniper',
     pred_strat_balanced: 'Balanced Arb',
     btn_pred_reset: 'Reset',
@@ -1657,16 +2058,16 @@ const I18N = {
     desc_unlock_all_strat: 'Lifts the default paper-only restriction across all 11 registered strategies so any strategy can drive live orders under your capital cap and hard stop-loss.',
     lbl_cops_ws: '1s WebSocket Live Orderbook & Stop Monitor',
     desc_cops_ws: 'Streams exchange public WebSocket ticks and trades for sub-second breakeven/stop checks without REST rate-limit overhead.',
-    live_modal_title: 'Arm Live Auto-Trading (Two-Step Guard)',
-    live_modal_warn: 'WARNING: Live mode submits real limit/protected orders using real account funds. Verify your capital cap and stops; click red KILL anytime to halt and revert to Paper.',
-    live_modal_cap_lbl: 'Active Venue Live Capital Hard Cap (USD / USDT)',
+    live_modal_title: 'Arm Live Trading',
+    live_modal_warn: 'Live mode submits real orders with your account funds. Click KILL in the top bar anytime to halt and revert to Paper.',
+    live_modal_cap_lbl: 'Live Capital Limit (USD / USDT, customizable)',
     live_modal_unlock_all: 'Also unlock all 11 registered strategies for live execution',
     live_modal_ack_risk: 'I understand live trading carries real capital loss risk and have verified stop-loss & caps',
     live_modal_phrase_lbl: 'Type "CONFIRM LIVE" to unlock',
     live_modal_phrase_ph: 'CONFIRM LIVE',
     btn_cancel: 'Cancel',
     btn_confirm_live: 'Confirm & Arm Live Auto-Trade',
-    vault_badge_unset: 'Vault Unset',
+    vault_badge_unset: 'Standard Enc',
     vault_badge_locked: 'Vault · Locked',
     vault_badge_sealed: 'Vault · Sealed',
     vault_badge_unsealed: 'Vault · Active',
@@ -1716,8 +2117,8 @@ const I18N = {
     sv_wipe_desc: 'If Authenticator, password, security Q&A, and .pqkey are all lost, the vault ciphertext is cryptographically unrecoverable. Factory wipe erases vault ciphertext and hosted live keys and reverts to Paper mode.',
     sv_ph_wipe: 'WIPE VAULT',
     sv_btn_wipe: 'Factory Wipe & Reset',
-    live_modal_need_vault: 'Security Gate: You must initialize "Security Vault & MFA" (master password, security Q&A, local .pqkey, and Authenticator) before arming live trading.',
-    live_modal_go_enroll: 'Go to Security Vault & MFA Setup',
+    live_modal_need_vault: 'Using local OS hardware encryption — you can arm live trading directly without MFA. Optionally upgrade to Security Vault & MFA anytime for extra isolation.',
+    live_modal_go_enroll: 'Optional: Upgrade to MFA Vault',
     live_modal_totp_lbl: 'Authenticator 6-Digit Code (Step-Up MFA)',
     live_modal_sealed_hint: 'Vault is currently sealed; provide 1-of-3 unseal factors below:',
     kr_modal_title: 'Kill-Switch MFA Recovery',
@@ -1738,6 +2139,15 @@ const I18N = {
     btn_chronos_refresh: 'Refresh Tensor',
     btn_chronos_bench: 'Run OOS Ablation & WAL Bench ($0)',
     empty_chronos_box: 'Loading PrismChronos cross-venue transfer entropy and liquidation cascade field telemetry...',
+    notif_title: 'Notifications',
+    notif_dnd_off: 'Popups On',
+    notif_dnd_on: 'Muted',
+    notif_clear: 'Clear',
+    notif_f_all: 'All',
+    notif_f_trade: 'Trade',
+    notif_f_risk: 'Risk',
+    notif_f_system: 'System',
+    notif_empty: 'No notifications yet. New fills, risk guards, and system alerts appear here in real time.',
   },
 };
 
@@ -1757,6 +2167,9 @@ function applyLanguageToDom() {
   document.getElementById('btnLangZhCn')?.classList.toggle('active', _curLang === 'zh-CN');
   document.getElementById('btnLangZhTw')?.classList.toggle('active', _curLang === 'zh-TW');
   document.getElementById('btnLangEn')?.classList.toggle('active', _curLang === 'en');
+  document.getElementById('btnLight')?.setAttribute('title', t('theme_light'));
+  document.getElementById('btnDark')?.setAttribute('title', t('theme_dark'));
+  document.getElementById('btnOpenSettings')?.setAttribute('title', t('btn_settings'));
   document.querySelectorAll('[data-i18n]').forEach(el => {
     const k = el.getAttribute('data-i18n');
     if (!k) return;
@@ -1786,6 +2199,14 @@ function setLanguage(lang, persist = false) {
   }
   if (_pulseArbCache) renderPulseArbAndExec(_pulseArbCache);
   if (_chronosCache) renderChronosCard(_chronosCache);
+  if (typeof _predictionCache !== 'undefined' && _predictionCache && typeof renderPredictionOverview === 'function') {
+    renderPredictionOverview(_predictionCache);
+  }
+  if (typeof renderAutopilotModal === 'function') renderAutopilotModal();
+  if (typeof _manualsCache !== 'undefined' && _manualsCache && typeof renderProjectManuals === 'function') {
+    renderProjectManuals(_manualsCache);
+  }
+  if (typeof renderNotifCenter === 'function') renderNotifCenter();
   if (_settingsSnap) populateSettingsDrawer(_settingsSnap, { syncLangFromCfg: false });
   if (_lastSecurityStatus) {
     renderSecurityVaultPane(_lastSecurityStatus);

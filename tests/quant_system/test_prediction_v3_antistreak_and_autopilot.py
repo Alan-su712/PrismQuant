@@ -162,7 +162,7 @@ def test_online_bayesian_temperature_calibration_reduces_overconfidence() -> Non
     )
     assert 0.75 < p_cal < 0.84
     p_strong = apply_online_bayesian_calibration(0.92, 0.78, temperature=1.25, pool_weight=0.65)
-    assert p_strong >= 0.85  # 强顺势单保留充足净 Edge，绝不被过温压死
+    assert p_strong >= 0.83  # 强顺势单在逆向选择收缩下仍保留充足净 Edge，绝不被过温压死
 
 
 def test_hawkes_loss_streak_cooldown_and_half_size_probe_recovery() -> None:
@@ -208,6 +208,8 @@ def test_beta_cluster_cap_and_mid_ev_stop_loss_in_auto_runner(tmp_path: Path, mo
             prediction_auto_min_edge_pct=2.0,
             prediction_require_clob_l2=True,
             prediction_strategy_profile="sniper_85",
+            prediction_alpha_mode="legacy_5m_twap",
+            prediction_allow_mid_sl=True,
         ),
         cfg_path,
     )
@@ -272,8 +274,8 @@ def test_beta_cluster_cap_and_mid_ev_stop_loss_in_auto_runner(tmp_path: Path, mo
     syms_opened = [e["symbol"] for e in entries]
     assert syms_opened == ["BTCUSDT", "XRPUSDT"]
     assert res1["skipped_beta_cluster"] == 2
-    assert entries[0]["stake_usd"] == 40.0
-    assert abs(entries[1]["stake_usd"] - 22.0) < 0.05  # 40 * 0.55 = 22.0
+    assert abs(entries[0]["stake_usd"] - 31.2) < 0.05  # 40 * 0.78 (entry_p=0.72 高价赔率衰减)
+    assert abs(entries[1]["stake_usd"] - 17.16) < 0.05  # 31.2 * 0.55 (跨窗同向去重衰减)
 
     # 验证账本完整持久化了分离的 raw_model_prob_side 与无偏 mid_market_prob_side
     saved_ledger = PredictionPaperLedger(ledger_path=ledger_path).state
@@ -282,27 +284,28 @@ def test_beta_cluster_cap_and_mid_ev_stop_loss_in_auto_runner(tmp_path: Path, mo
     assert btc_pos["mid_market_prob_side"] == 0.70
     assert btc_pos["calibrated_prob_side"] == 0.85
 
-    # 第 2 轮：中段轻度回踩（z=-0.50, sec_rem=95s, 胜率 0.36）绝不再被未验证的盘中割肉误杀
-    mid_dip = dict(mock_rows_step1[1])
-    mid_dip["z_price"] = -0.50
-    mid_dip["calibrated_prob_yes"] = 0.36
-    mid_dip["clob_best_bid_yes"] = 0.40
-    mid_dip["clob_bid_depth_yes_usd"] = 250.0
-    mid_dip["seconds_to_expiry"] = 95
-    current_scan["rows"] = [mid_dip]
-    res2_mid = runner.run_once(now=t_now + timedelta(seconds=55))
-    assert len(res2_mid["early_exits"]) == 0
+    # 第 2 轮：中段温和洗盘（模型胜率仍 >= 0.52 > 买一价 0.50，期望值为正）绝不被盘中误杀
+    mild_dip = dict(mock_rows_step1[1])
+    mild_dip["z_price"] = -0.10
+    mild_dip["calibrated_prob_yes"] = 0.54
+    mild_dip["clob_best_bid_yes"] = 0.50
+    mild_dip["clob_bid_depth_yes_usd"] = 250.0
+    mild_dip["seconds_to_expiry"] = 95
+    current_scan["rows"] = [mild_dip]
+    res2_mild = runner.run_once(now=t_now + timedelta(seconds=55))
+    assert len(res2_mild["early_exits"]) == 0
 
-    # 第 3 轮：尾盘极端反转（剩 40s, 模型胜率 18%, 买一残值 24c）触发 AUTO_LATE_REVERSAL_GUARD 残值救援
-    late_rev = dict(mid_dip)
-    late_rev["calibrated_prob_yes"] = 0.18
-    late_rev["clob_best_bid_yes"] = 0.24
-    late_rev["seconds_to_expiry"] = 40
-    current_scan["rows"] = [late_rev]
-    res3 = runner.run_once(now=t_now + timedelta(seconds=110))
+    # 第 3 轮：实质反向穿透开盘线（z=-0.50, 模型胜率跌至 0.36 < 买一价 0.40 - 2.5%），触发 AUTO_MID_EV_CUT 盘中期望值止损收回残值
+    mid_rev = dict(mild_dip)
+    mid_rev["z_price"] = -0.50
+    mid_rev["calibrated_prob_yes"] = 0.36
+    mid_rev["clob_best_bid_yes"] = 0.40
+    mid_rev["seconds_to_expiry"] = 75
+    current_scan["rows"] = [mid_rev]
+    res3 = runner.run_once(now=t_now + timedelta(seconds=75))
     exits = res3["early_exits"]
     assert len(exits) == 1
-    assert "AUTO_LATE_REVERSAL_GUARD" in exits[0]["reason"]
+    assert "AUTO_MID_EV_CUT" in exits[0]["reason"]
 
 
 def test_combinatorial_arb_strict_full_clob_gate_rejects_gamma_ghosts() -> None:
@@ -728,3 +731,121 @@ def test_l2_tick_recorder_and_ledger_archive_reset(tmp_path: Path) -> None:
     assert reloaded.state["settled"] == []
     assert reloaded.state["positions"] == []
     assert reloaded.state.get("arb_baskets") in (None, [])
+
+
+def test_hard_tail_stop_and_odds_sizing_prevent_blowup_and_false_cooldown(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """高价低赔率单自动缩仓 + 闪崩无条件防归零硬止损，杜绝 -100% 归零及单笔误触熔断。"""
+    t_now = datetime(2026, 12, 1, 21, 46, 0, tzinfo=timezone.utc)
+    end_5m = "2026-12-01T21:50:00Z"
+    cfg_path = tmp_path / "rt.json"
+    scan_path = tmp_path / "scan.json"
+    ledger_path = tmp_path / "ledger.json"
+    status_path = tmp_path / "status.json"
+    cfg = UserRuntimeConfig(
+        prediction_auto_enabled=True,
+        prediction_paper_capital_usd=1000.0,
+        prediction_max_stake_usd=50.0,
+        prediction_auto_min_edge_pct=3.0,
+        prediction_auto_max_open=4,
+        prediction_early_tp_prob=0.95,
+        prediction_require_clob_l2=True,
+        prediction_strategy_profile="sniper_85",
+        prediction_alpha_mode="legacy_5m_twap",
+        prediction_allow_mid_sl=True,
+    )
+    save_runtime_config(cfg, cfg_path)
+
+    high_odds_row = {
+        "market_id": "m-sol-5m-tail",
+        "underlying_symbol": "SOLUSDT",
+        "question_zh": "【5分钟涨跌】Solana 收盘高于开盘？",
+        "is_crypto_short": True,
+        "window_started": True,
+        "seconds_to_expiry": 190,
+        "short_interval_sec": 300,
+        "end_date": end_5m,
+        "action": "BET_YES",
+        "book_source": "CLOB_L2",
+        "clob_depth_ok": True,
+        "entry_slippage_bps": 18.0,
+        "entry_price_prob": 0.76,
+        "market_prob_yes": 0.76,
+        "market_prob_no": 0.24,
+        "raw_model_prob_yes": 0.88,
+        "calibrated_prob_yes": 0.85,
+        "calibrated_prob_no": 0.15,
+        "net_edge_pct": 8.0,
+        "suggested_stake_usd": 50.0,
+        "z_price": 0.85,
+        "clob_best_bid_yes": 0.75,
+        "clob_bid_depth_yes_usd": 300.0,
+        "jury_verdict": {"passed": True, "min_edge_required_pct": 1.5},
+    }
+    current_scan = {
+        "rows": [high_odds_row],
+        "clob_l2_count": 1,
+        "auto_settled": [],
+        "clob_health": {"ok": True, "status": "CLOB_ONLINE"},
+    }
+    import quant_system.prediction.auto_runner as ar_mod
+
+    monkeypatch.setattr(ar_mod, "scan_prediction_opportunities", lambda **kwargs: current_scan)
+    runner = PredictionAutoRunner(
+        runtime_config_path=cfg_path,
+        scan_path=scan_path,
+        ledger_path=ledger_path,
+        status_path=status_path,
+    )
+
+    # 1) 76¢ 昂贵负期望单必须被 sniper_85 (<=74¢) 走廊直接过滤，不再追高送人头
+    res_skip = runner.run_once(now=t_now)
+    assert len(res_skip["entries"]) == 0, "sniper_85 必须拒买 >=75¢ 低赔率追高单"
+
+    # 2) 73¢ 高价单放行并自动按 0.78x 赔率缩仓（50 * 0.78 = $39.0，低于满仓上限）
+    high_odds_row["entry_price_prob"] = 0.73
+    high_odds_row["market_prob_yes"] = 0.73
+    high_odds_row["market_prob_no"] = 0.27
+    high_odds_row["clob_best_bid_yes"] = 0.72
+    res1 = runner.run_once(now=t_now)
+    assert len(res1["entries"]) == 1
+    assert abs(res1["entries"][0]["stake_usd"] - 39.0) < 0.05
+
+    # 3) 刚进场 35 秒正常盘中回踩至 46¢（剩 155s，50/50 震荡中枢）-> 绝不误杀自宫！
+    shake_row = dict(high_odds_row)
+    shake_row["z_price"] = -0.10
+    shake_row["calibrated_prob_yes"] = 0.48
+    shake_row["clob_best_bid_yes"] = 0.46
+    shake_row["seconds_to_expiry"] = 155
+    current_scan["rows"] = [shake_row]
+    res_shake = runner.run_once(now=t_now + timedelta(seconds=35))
+    assert len(res_shake["early_exits"]) == 0, "46¢ 正常震荡中枢绝不该被过早洗盘砍仓"
+
+    # 4) 尾段闪崩至 34¢（回撤 -53.4%）、哪怕模型滞后还在 0.56、盘口深度掉到 $5、仅剩 8 秒，
+    #    必须触发 AUTO_HARD_TAIL_SL 硬止损收回残值，绝不死扛到 0¢ 归零！
+    crash_row = dict(high_odds_row)
+    crash_row["z_price"] = -0.15
+    crash_row["calibrated_prob_yes"] = 0.56
+    crash_row["clob_best_bid_yes"] = 0.34
+    crash_row["clob_bid_depth_yes_usd"] = 5.0
+    crash_row["seconds_to_expiry"] = 8
+    current_scan["rows"] = [crash_row]
+    res2 = runner.run_once(now=t_now + timedelta(seconds=182))
+    assert len(res2["early_exits"]) == 1
+    ex = res2["early_exits"][0]
+    assert "AUTO_HARD_TAIL_SL" in ex["reason"]
+    assert ex["pnl_usd"] > -25.0  # 仅亏约 -$20.84，远小于归零 -$39/-$50！
+
+    # 5) 单笔或极小微亏连败绝不误触 Hawkes 冷静锁死（streak_guard.in_cooldown == False）
+    assert res2["daily_loss_halted"] is False
+    assert res2["streak_guard"]["in_cooldown"] is False
+    tiny_3 = {
+        "settled": [
+            {"pnl_usd": -2.0, "settled_utc": (t_now - timedelta(seconds=40)).isoformat(timespec="seconds")},
+            {"pnl_usd": -3.0, "settled_utc": (t_now - timedelta(seconds=20)).isoformat(timespec="seconds")},
+            {"pnl_usd": -1.5, "settled_utc": t_now.isoformat(timespec="seconds")},
+        ]
+    }
+    g_tiny = compute_loss_streak_guard(tiny_3, now=t_now + timedelta(seconds=10), init_cap=1000.0)
+    assert g_tiny["in_cooldown"] is False, "累计仅亏 $6.5 (<1.5%本金) 不应锁死 5m 引擎"

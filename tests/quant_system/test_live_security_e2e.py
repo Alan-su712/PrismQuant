@@ -100,7 +100,7 @@ def test_live_security_red_blue_e2e_lifecycle(tmp_path: Path, monkeypatch) -> No
             assert marker in html_body
 
         # --------------------------------------------------------------
-        # 1. 未注册金库开启实盘必被拒 (403 VAULT_NOT_ENROLLED)
+        # 1. 未注册金库（基础硬件加密模式）：允许免 MFA 直接解锁实盘，随后切回模拟盘进入 MFA 金库升级验证
         # --------------------------------------------------------------
         c_no_vault, d_no_vault = _post(
             "/api/execution-mode",
@@ -111,9 +111,10 @@ def test_live_security_red_blue_e2e_lifecycle(tmp_path: Path, monkeypatch) -> No
                 "live_capital_cap_usd": 55.0,
             },
         )
-        assert c_no_vault == 403
-        assert d_no_vault["ok"] is False
-        assert d_no_vault["code"] == "VAULT_NOT_ENROLLED"
+        assert c_no_vault == 200
+        assert d_no_vault["ok"] is True
+        c_back_paper, d_back_paper = _post("/api/execution-mode", {"mode": "paper"})
+        assert c_back_paper == 200 and d_back_paper["ok"] is True
 
         # --------------------------------------------------------------
         # 2. enroll-init + enroll-confirm 四要素激活，迁入密钥并验证封存防偷读

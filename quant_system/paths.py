@@ -65,12 +65,19 @@ PREDICTION_PAPER_LEDGER_PATH = PREDICTION_DIR / "prediction_paper_ledger.json"
 PREDICTION_AUTO_STATUS_PATH = PREDICTION_DIR / "prediction_auto_status.json"
 PREDICTION_CALIBRATION_REPORT_PATH = PREDICTION_DIR / "calibration_report.json"
 PREDICTION_ARB_SCAN_PATH = PREDICTION_DIR / "combinatorial_arb_scan.json"
+PREDICTION_DERIBIT_SCAN_PATH = PREDICTION_DIR / "deribit_surface_scan.json"
+PREDICTION_SLOW_LP_STATE_PATH = PREDICTION_DIR / "slow_lp_state.json"
 PREDICTION_L2_SNAPSHOTS_DIR = PREDICTION_DIR / "l2_snapshots"
 PREDICTION_ARCHIVE_DIR = PREDICTION_DIR / "archive"
 
 # PrismCore v2 物理域与交易所级隔离路径路由
 TRADFI_DIR = RUNTIME / "tradfi"
 CRYPTO_ROOT_DIR = RUNTIME / "crypto"
+PRISM_MIND_DIR = RUNTIME / "prism_mind"
+HYPOTHESIS_REGISTRY_PATH = PRISM_MIND_DIR / "hypothesis_registry.json"
+INDUSTRIAL_DIR = RUNTIME / "industrial"
+KNOWLEDGE_VAULT_DIR = RUNTIME / "knowledge_vault"
+REGIME_GATE_AUDIT_PATH = INDUSTRIAL_DIR / "regime_gate_history.jsonl"
 
 
 def _norm_slug(raw: str, default: str) -> str:

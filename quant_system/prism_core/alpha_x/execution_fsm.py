@@ -38,7 +38,10 @@ def _default_alpha_state(
         "available_balance_usd": cap,
         "equity_usd": cap,
         "peak_equity_usd": cap,
+        "current_drawdown_pct": 0.0,
         "max_drawdown_pct": 0.0,
+        "dd_circuit_latched": False,
+        "symbol_stop_cooldowns": {},
         "realized_pnl_usd": 0.0,
         "unrealized_pnl_usd": 0.0,
         "fees_paid_usd": 0.0,
@@ -121,7 +124,9 @@ def build_attribution_report(state: dict[str, Any]) -> dict[str, Any]:
         "initial_capital_usd": init_cap,
         "current_equity_usd": round(cur_eq, 2),
         "total_return_pct": round(ret_pct, 2),
+        "current_drawdown_pct": round(float(state.get("current_drawdown_pct") or 0.0), 2),
         "max_drawdown_pct": round(float(state.get("max_drawdown_pct") or 0.0), 2),
+        "realized_pnl_usd": round(float(state.get("realized_pnl_usd") or 0.0), 2),
         "closed_trades_count": n,
         "win_rate_pct": round(win_rate, 1),
         "payoff_ratio": round(payoff_ratio, 2),
@@ -207,6 +212,7 @@ class ConvexityExecutionFSM:
         self.state["unrealized_pnl_usd"] = round(upnl, 4)
         self.state["equity_usd"] = round(eq, 4)
         self.state["peak_equity_usd"] = round(peak, 4)
+        self.state["current_drawdown_pct"] = round(max(0.0, dd), 2)
         self.state["max_drawdown_pct"] = round(max(float(self.state.get("max_drawdown_pct") or 0.0), dd), 2)
         self.state["available_balance_usd"] = round(max(0.0, wallet - used_margin), 4)
 
@@ -229,8 +235,35 @@ class ConvexityExecutionFSM:
         if sig.action not in {"LONG", "SHORT"}:
             return {"ok": False, "reason": "信号为观望"}
         self._recompute()
-        if float(self.state.get("max_drawdown_pct") or 0.0) >= self.max_dd_stop_pct:
-            return {"ok": False, "reason": f"已触及总回撤熔断保护线 ({self.max_dd_stop_pct:.1f}%)，停止新开仓"}
+        ref_now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+        now_ts = ref_now.timestamp()
+
+        # 1) 实时当前回撤三段式分级保护（严禁用历史极值 max_drawdown_pct 判永久死刑）
+        cur_dd = float(self.state.get("current_drawdown_pct") or 0.0)
+        if cur_dd >= self.max_dd_stop_pct:
+            self.state["dd_circuit_latched"] = True
+            return {
+                "ok": False,
+                "reason": f"当前实时回撤 ({cur_dd:.1f}%) 触及保护线 ({self.max_dd_stop_pct:.1f}%)，暂停新开仓",
+            }
+        if bool(self.state.get("dd_circuit_latched")):
+            if cur_dd <= self.max_dd_stop_pct * 0.85:
+                self.state["dd_circuit_latched"] = False
+            else:
+                return {
+                    "ok": False,
+                    "reason": f"回撤熔断恢复观察中（当前 {cur_dd:.1f}%，需回落至 <= {self.max_dd_stop_pct * 0.85:.1f}% 解冻）",
+                }
+        dd_risk_mult = 0.50 if cur_dd >= min(8.0, self.max_dd_stop_pct * 0.6) else 1.0
+
+        # 2) 同币种硬止损 45 分钟防反手冷却保护（杜绝多空连挨两记重锤）
+        cd_map = self.state.setdefault("symbol_stop_cooldowns", {})
+        if isinstance(cd_map, dict):
+            expired_syms = [k for k, v in cd_map.items() if float(v or 0.0) <= now_ts]
+            for k in expired_syms:
+                cd_map.pop(k, None)
+            if float(cd_map.get(sig.symbol) or 0.0) > now_ts:
+                return {"ok": False, "reason": f"{sig.symbol} 刚触发硬止损冷却保护中，防反手连打"}
 
         positions = self.state.setdefault("positions", {})
         raw_eq = float(self.state["equity_usd"])
@@ -244,18 +277,62 @@ class ConvexityExecutionFSM:
 
         entry = float(sig.maker_limit_price if self.maker_only_entry else sig.entry_price)
         stop = float(sig.stop_price)
+        tp_price = float(sig.take_profit_price)
         r_dist = abs(entry - stop)
         if entry <= 0 or r_dist <= 1e-12:
             return {"ok": False, "reason": "无效止损距离"}
 
         # 计算逐仓强平距离并确保 >= 2.2x 止损距
         eff_lev = req_lev
+        if dd_risk_mult < 1.0:
+            eff_lev = max(2, min(eff_lev, max(3, eff_lev // 2 + 1)))
         stop_dist_pct = r_dist / entry * 100.0
-        liq_px = estimate_isolated_liquidation_price(entry_price=entry, side=sig.action, leverage=eff_lev)
+
+        # 常规杠杆 (<=12x) 最低止损宽度 0.60% 防极窄止损把名义额放大到爆费
+        if eff_lev <= 12 and stop_dist_pct < 0.60:
+            stop_dist_pct = 0.60
+            r_dist = entry * 0.006
+            rr_mult = max(2.0, float(sig.expected_rr or 2.8))
+            if sig.action == "LONG":
+                stop = round(entry - r_dist, 6)
+                if tp_price <= entry + r_dist * 1.5:
+                    tp_price = round(entry + r_dist * rr_mult, 6)
+            else:
+                stop = round(entry + r_dist, 6)
+                if tp_price >= entry - r_dist * 1.5:
+                    tp_price = round(entry - r_dist * rr_mult, 6)
+
+        liq_px = estimate_isolated_liquidation_price(
+            entry_price=entry,
+            side=sig.action,
+            leverage=eff_lev,
+            symbol=sig.symbol,
+        )
         liq_dist_pct = abs(entry - liq_px) / entry * 100.0
+
+        # 高倍杠杆 (>=25x，含 30x/40x) 自动启用紧致微结构止损走廊：
+        # 收敛止损宽至 <= liq_dist / 2.25（下限 0.42%）并按恒定单笔净值风险反推张数，避免先爆仓或被强行降回低倍
+        if eff_lev >= 25:
+            max_corridor_stop_pct = max(0.42, liq_dist_pct / 2.25)
+            if stop_dist_pct > max_corridor_stop_pct:
+                stop_dist_pct = max_corridor_stop_pct
+                r_dist = entry * (stop_dist_pct / 100.0)
+                rr_mult = max(2.5, float(sig.expected_rr or 3.0))
+                if sig.action == "LONG":
+                    stop = round(entry - r_dist, 6)
+                    tp_price = round(entry + r_dist * rr_mult, 6)
+                else:
+                    stop = round(entry + r_dist, 6)
+                    tp_price = round(entry - r_dist * rr_mult, 6)
+
         while (liq_dist_pct / max(1e-6, stop_dist_pct)) < 2.2 and eff_lev > 1:
             eff_lev -= 1
-            liq_px = estimate_isolated_liquidation_price(entry_price=entry, side=sig.action, leverage=eff_lev)
+            liq_px = estimate_isolated_liquidation_price(
+                entry_price=entry,
+                side=sig.action,
+                leverage=eff_lev,
+                symbol=sig.symbol,
+            )
             liq_dist_pct = abs(entry - liq_px) / entry * 100.0
         if (liq_dist_pct / max(1e-6, stop_dist_pct)) < 2.2:
             return {"ok": False, "reason": "强平安全边际不足 2.2x 止损距"}
@@ -267,7 +344,7 @@ class ConvexityExecutionFSM:
             avail = min(avail, max(0.0, self.capital_cap_usd - used_margin))
         fee_rate_in = MAKER_FEE_RATE if self.maker_only_entry else TAKER_FEE_RATE
         risk_cap = min(6.0, max(0.5, float(max_risk_pct))) / 100.0
-        risk_budget_usd = eq * risk_cap
+        risk_budget_usd = eq * risk_cap * dd_risk_mult
         unit_loss = r_dist + entry * (fee_rate_in + TAKER_FEE_RATE)
         qty = risk_budget_usd / unit_loss
         notional = qty * entry
@@ -290,8 +367,7 @@ class ConvexityExecutionFSM:
 
         iso_margin = notional / eff_lev
         fee_usd = notional * fee_rate_in
-        ref_now = now or datetime.now(timezone.utc)
-        ts = ref_now.astimezone(timezone.utc).isoformat(timespec="seconds")
+        ts = ref_now.isoformat(timespec="seconds")
 
         self.state["wallet_balance_usd"] = round(max(0.0, float(self.state["wallet_balance_usd"]) - fee_usd), 4)
         self.state["realized_pnl_usd"] = round(float(self.state.get("realized_pnl_usd") or 0.0) - fee_usd, 4)
@@ -310,11 +386,14 @@ class ConvexityExecutionFSM:
             "isolated_margin_usd": round(iso_margin, 4),
             "initial_stop_price": round(stop, 6),
             "server_stop_price": round(stop, 6),
-            "take_profit_price": round(float(sig.take_profit_price), 6),
+            "take_profit_price": round(float(tp_price), 6),
             "liquidation_price": round(liq_px, 6),
             "r_unit_price": round(r_dist, 6),
             "breakeven_armed": False,
             "partial_tp_taken": False,
+            "entry_fee_usd": round(fee_usd, 4),
+            "partial_realized_pnl_usd": 0.0,
+            "partial_fees_usd": 0.0,
             "mfe_r": 0.0,
             "mae_r": 0.0,
             "unrealized_pnl_usd": 0.0,
@@ -411,9 +490,10 @@ class ConvexityExecutionFSM:
                 events.append(self._close_full(sym, exit_price=tp, reason="TARGET_TP_FULL", liquidated=False, ts=ts))
                 continue
 
-            # 4) 浮盈 >= 1.2R -> 自动上移止损至保本位 (覆盖双边手续费 +0.15%)
-            if (not pos.get("breakeven_armed")) and cur_r >= self.breakeven_r:
-                be_px = entry * 1.0015 if side == "LONG" else entry * 0.9985
+            # 4) 浮盈 >= 保本阈值 -> 自动上移止损至保本位 (覆盖双边手续费与滑点 +0.18%；>=25x 高倍仓位前置至 0.95R)
+            eff_be_r = min(self.breakeven_r, 0.95) if int(pos.get("leverage") or 3) >= 25 else self.breakeven_r
+            if (not pos.get("breakeven_armed")) and cur_r >= eff_be_r:
+                be_px = entry * 1.0018 if side == "LONG" else entry * 0.9982
                 pos["server_stop_price"] = round(be_px, 6)
                 pos["breakeven_armed"] = True
                 events.append({"event": "BREAKEVEN_ARMED", "symbol": sym, "new_stop": pos["server_stop_price"], "r": round(cur_r, 2)})
@@ -429,6 +509,8 @@ class ConvexityExecutionFSM:
                     self.state["wallet_balance_usd"] = round(max(0.0, float(self.state["wallet_balance_usd"]) + net), 4)
                     self.state["realized_pnl_usd"] = round(float(self.state["realized_pnl_usd"]) + net, 4)
                     self.state["fees_paid_usd"] = round(float(self.state["fees_paid_usd"]) + fee, 4)
+                    pos["partial_realized_pnl_usd"] = round(float(pos.get("partial_realized_pnl_usd") or 0.0) + net, 4)
+                    pos["partial_fees_usd"] = round(float(pos.get("partial_fees_usd") or 0.0) + fee, 4)
                     new_qty = round(old_qty - close_qty, 6)
                     rem_ratio = new_qty / max(1e-12, old_qty)
                     pos["quantity"] = new_qty
@@ -485,6 +567,22 @@ class ConvexityExecutionFSM:
         self.state["wallet_balance_usd"] = round(max(0.0, float(self.state["wallet_balance_usd"]) + net), 4)
         self.state["realized_pnl_usd"] = round(float(self.state["realized_pnl_usd"]) + net, 4)
         self.state["fees_paid_usd"] = round(float(self.state["fees_paid_usd"]) + fee, 4)
+        if liquidated or reason == "SERVER_STOP_MARKET":
+            try:
+                close_dt = datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
+                if close_dt.tzinfo is None:
+                    close_dt = close_dt.replace(tzinfo=timezone.utc)
+            except Exception:  # noqa: BLE001
+                close_dt = datetime.now(timezone.utc)
+            cd_map = self.state.setdefault("symbol_stop_cooldowns", {})
+            if isinstance(cd_map, dict):
+                cd_map[symbol] = round(close_dt.timestamp() + 2700.0, 2)
+
+        partial_pnl = float(pos.get("partial_realized_pnl_usd") or 0.0)
+        partial_fee = float(pos.get("partial_fees_usd") or 0.0)
+        entry_fee = float(pos.get("entry_fee_usd") or 0.0)
+        total_trade_pnl = round(partial_pnl + net - entry_fee, 4)
+        total_trade_fee = round(entry_fee + partial_fee + fee, 4)
         rec = {
             "symbol": symbol,
             "side": side,
@@ -492,8 +590,10 @@ class ConvexityExecutionFSM:
             "leverage": pos.get("leverage"),
             "entry_price": entry,
             "exit_price": round(exit_price, 6),
-            "pnl_usd": round(net, 4),
-            "fee_usd": round(fee, 4),
+            "partial_pnl_usd": round(partial_pnl, 4),
+            "final_leg_pnl_usd": round(net, 4),
+            "pnl_usd": total_trade_pnl,
+            "fee_usd": total_trade_fee,
             "mfe_r": pos.get("mfe_r", 0.0),
             "mae_r": pos.get("mae_r", 0.0),
             "reason": reason,

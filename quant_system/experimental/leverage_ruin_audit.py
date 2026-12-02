@@ -11,7 +11,7 @@ from typing import Any, Sequence
 from quant_system.io_utils import atomic_write_json
 from quant_system.paths import LEVERAGE_AUDIT_PATH
 
-LEVERAGE_TIERS: tuple[int, ...] = (1, 2, 3, 5, 10, 20, 50, 100)
+LEVERAGE_TIERS: tuple[int, ...] = (1, 2, 3, 5, 10, 20, 30, 40, 50, 100)
 TAKER_ROUND_TRIP_FEE = 0.0010  # 0.05% 开 + 0.05% 平 = 0.10% 双边名义费率
 MAINT_MARGIN_RATE = 0.0045  # ~0.45% 维持保证金
 LIQUIDATION_PENALTY_FEE = 0.0125  # 强平清算罚金
@@ -102,7 +102,9 @@ def simulate_leverage_tier(
         verdict = "RECOMMENDED_CORE"
     elif lev <= 10:
         verdict = "CONTROLLED_SWING"
-    elif lev <= 20:
+    elif lev <= 30:
+        verdict = "ADAPTIVE_TIGHT_STOP_ZONE"
+    elif lev <= 40:
         verdict = "SANDBOX_MAX_CAP"
     else:
         verdict = "MATHEMATICAL_RUIN_BLOCKED"
@@ -115,7 +117,7 @@ def simulate_leverage_tier(
         "median_final_equity": round(median_eq, 1),
         "median_return_pct": round(median_eq - 100.0, 1),
         "avg_max_drawdown_pct": round(avg_dd, 1),
-        "allowed_in_prismquant": lev <= 20,
+        "allowed_in_prismquant": lev <= 40,
         "verdict": verdict,
     }
 
@@ -123,27 +125,32 @@ def simulate_leverage_tier(
 def run_leverage_ruin_audit(
     *,
     symbol: str = "BTCUSDT",
+    venue: str = "binance",
     returns_override: Sequence[float] | None = None,
     save_path: Path | None = LEVERAGE_AUDIT_PATH,
     now: datetime | None = None,
 ) -> dict[str, Any]:
-    """对 1x~100x 八档杠杆执行扣除真实双边手续费 + 插针爆仓率的定量压力审计，输出决策依据。"""
+    """对 1x~100x 十档杠杆执行扣除真实双边手续费 + 插针爆仓率的定量压力审计，输出决策依据。"""
     ref_now = now or datetime.now(timezone.utc)
+    vid = str(venue or "binance").strip().lower()
+    if vid not in {"binance", "bybit", "okx"}:
+        vid = "binance"
     sample_returns: list[float] = list(returns_override) if returns_override is not None else []
     data_source = "synthetic_stress_fallback"
 
     if not sample_returns:
         try:
-            from quant_system.crypto_derivs.binance_omni_client import BinanceFuturesClient
+            from quant_system.prism_core.exchanges.registry import get_omni_adapter
 
-            bars = BinanceFuturesClient().klines(symbol, interval="1h", limit=180, closed_only=True)
+            adapter = get_omni_adapter(vid)
+            bars = adapter.klines(symbol, interval="1h", limit=180, closed_only=True)
             if len(bars) >= 24:
                 sample_returns = [
                     (bars[i].close / bars[i - 1].close) - 1.0
                     for i in range(1, len(bars))
                     if bars[i - 1].close > 0
                 ]
-                data_source = f"binance_fapi_1h_{symbol}_{len(sample_returns)}bars"
+                data_source = f"{vid}_perp_1h_{symbol}_{len(sample_returns)}bars"
         except Exception:  # noqa: BLE001
             pass
 
@@ -163,15 +170,17 @@ def run_leverage_ruin_audit(
     out = {
         "generated_utc": ref_now.astimezone(timezone.utc).isoformat(timespec="seconds"),
         "symbol": symbol.upper(),
+        "venue": vid,
         "data_source": data_source,
         "recommended_leverage": 3,
-        "hard_max_leverage": 20,
+        "adaptive_max_leverage": 30,
+        "hard_max_leverage": 40,
         "blocked_tiers": [50, 100],
         "naked_100x_benchmark": naked_100x,
         "tiers": protected_rows,
         "key_takeaway": (
             f"100x 杠杆单次双边手续费即占本金 10.00% 且反向 0.55% 毛刺即强制爆仓（模拟破产率 {naked_100x['ruin_probability_pct']}%）；"
-            "3x 逐仓 + 服务端 STOP_MARKET 定容止损兼具高资金效率与 0 破产存活优势。"
+            "3x 逐仓 + 服务端 STOP_MARKET 定容止损兼具高资金效率与 0 破产存活优势，30x/40x 仅限微结构紧止损走廊与恒定单笔净值风控。"
         ),
     }
     if save_path is not None:

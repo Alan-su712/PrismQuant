@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timedelta
 
 from quant_system.broker.base import OpenOrder, Position, Quote
@@ -75,10 +76,13 @@ def test_risk_gate_all_rules():
     sell_intent = OrderIntent("SPY", "SELL", _quote(), desired_quantity=0.5, reason="stop")
     assert isinstance(check_order(sell_intent, loss_state, cfg), Approved)
 
-    # 4. 每日下单次数上限只限制 BUY，不阻拦持仓止损/平仓 SELL
-    max_orders_state = _state(orders_today=8, positions={"SPY": Position("SPY", 0.5, 100.0)})
-    assert isinstance(check_order(OrderIntent("QQQ", "BUY", _quote("QQQ"), desired_notional=50.0), max_orders_state, cfg), Rejected)
-    assert isinstance(check_order(sell_intent, max_orders_state, cfg), Approved)
+    # 4. 每日下单次数默认 0=不限；显式设置正数上限时仅限制 BUY，不阻拦持仓止损/平仓 SELL
+    max_orders_state = _state(orders_today=200, positions={"SPY": Position("SPY", 0.5, 100.0)})
+    assert isinstance(check_order(OrderIntent("QQQ", "BUY", _quote("QQQ"), desired_notional=50.0), max_orders_state, cfg), Approved)
+    capped_cfg = replace(cfg, max_orders_per_day=8)
+    capped_state = _state(orders_today=8, positions={"SPY": Position("SPY", 0.5, 100.0)})
+    assert isinstance(check_order(OrderIntent("QQQ", "BUY", _quote("QQQ"), desired_notional=50.0), capped_state, capped_cfg), Rejected)
+    assert isinstance(check_order(sell_intent, capped_state, capped_cfg), Approved)
 
     # 5. 最大持仓数上限
     full_pos = {

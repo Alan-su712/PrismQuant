@@ -2,13 +2,15 @@
 function switchSettingsTab(tab) {
   pqSelectCloseAll();
   document.querySelectorAll('#drawerTabs .snav-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
-  ['general', 'venue', 'llm', 'strategy', 'manifold', 'risk', 'crypto-ops', 'alerts', 'engine', 'developer', 'lab', 'security-vault'].forEach(tId => {
+  ['general', 'venue', 'llm', 'strategy', 'manifold', 'risk', 'crypto-ops', 'alerts', 'engine', 'developer', 'lab', 'security-vault', 'manuals'].forEach(tId => {
     const p = document.getElementById('pane-' + tId);
     if (p) p.classList.toggle('active', tId === tab);
   });
   if (tab === 'security-vault') {
     renderSecurityVaultPane(_lastSecurityStatus || (_lastData && _lastData.system) || {});
     loadSecurityVaultStatus();
+  } else if (tab === 'manuals') {
+    loadProjectManuals();
   }
 }
 
@@ -33,7 +35,10 @@ function closeSettingsDrawer() {
 
 document.addEventListener('keydown', (ev) => {
   if (ev.key === 'Escape') {
-    if (document.querySelector('.pq-select.open')) pqSelectCloseAll();
+    if (typeof closeNotifPopover === 'function' && document.getElementById('notifPopover')?.classList.contains('open')) closeNotifPopover();
+    else if (document.getElementById('autopilotModalBackdrop')?.classList.contains('open')) closeAutopilotModal();
+    else if (document.querySelector('.pq-select.open')) pqSelectCloseAll();
+    else if (document.getElementById('liveManualBackdrop')?.classList.contains('open')) closeLiveManualModal();
     else if (document.getElementById('killConfirmModalBackdrop')?.classList.contains('open')) closeKillConfirmModal();
     else if (document.getElementById('killResumeModalBackdrop')?.classList.contains('open')) closeKillResumeModal();
     else if (document.getElementById('liveArmBackdrop')?.classList.contains('open')) closeLiveArmModal();
@@ -158,6 +163,7 @@ function populateSettingsDrawer(snap, opts = {}) {
   document.getElementById('cfgCryptoUniverse').value = Array.isArray(cfg.crypto_universe) ? cfg.crypto_universe.join(', ') : '';
   document.getElementById('cfgVenueBaseUrl').value = cfg.venue_base_url || '';
   renderVenueCardsAndFields();
+  renderPredictionCredSettings();
 
   // 策略库与基准
   pqSelectInit('pqBench', [
@@ -220,7 +226,7 @@ function populateSettingsDrawer(snap, opts = {}) {
   document.getElementById('cfgMaxPosPct').value = Number(ro.max_position_pct ?? 0.58);
   document.getElementById('cfgStopLossPct').value = Number(ro.intraday_stop_loss_pct ?? 0.085);
   document.getElementById('cfgDailyLossPct').value = Number(ro.daily_loss_limit_pct ?? 0.08);
-  document.getElementById('cfgMaxOrdersDay').value = Number(ro.max_orders_per_day ?? 20);
+  document.getElementById('cfgMaxOrdersDay').value = Number(ro.max_orders_per_day ?? 0);
   document.getElementById('cfgMaxSpreadBps').value = Number(ro.max_spread_bps ?? 45);
   document.getElementById('cfgLimitOffsetBps').value = Number(ro.limit_offset_bps ?? 5);
   document.getElementById('cfgMaxLimitDev').value = Number(ro.max_limit_deviation_pct ?? 0.50);
@@ -564,7 +570,10 @@ async function saveDeveloperTuning() {
         max_position_pct: Number(document.getElementById('cfgMaxPosPct').value || 0.58),
         intraday_stop_loss_pct: Number(document.getElementById('cfgStopLossPct').value || 0.085),
         daily_loss_limit_pct: Number(document.getElementById('cfgDailyLossPct').value || 0.08),
-        max_orders_per_day: Number(document.getElementById('cfgMaxOrdersDay').value || 20),
+        max_orders_per_day: (() => {
+          const v = Number(document.getElementById('cfgMaxOrdersDay').value);
+          return Number.isFinite(v) && v >= 0 ? Math.trunc(v) : 0;
+        })(),
         max_spread_bps: Number(document.getElementById('cfgMaxSpreadBps').value || 45),
         limit_offset_bps: Number(document.getElementById('cfgLimitOffsetBps').value || 5),
         max_limit_deviation_pct: Number(document.getElementById('cfgMaxLimitDev').value || 0.50),
@@ -765,6 +774,7 @@ function selectVenueCard(vid) {
   _selectedVenue = vid;
   setFeedback('venueFeedback', true, '');
   renderVenueCardsAndFields();
+  renderPredictionCredSettings();
 }
 
 function renderVenueCardsAndFields() {
@@ -810,6 +820,16 @@ function renderVenueCardsAndFields() {
 
   document.getElementById('ibkrExtraBox').style.display = _selectedVenue === 'ibkr' ? 'block' : 'none';
   document.getElementById('cryptoExtraBox').style.display = isCrypto ? 'block' : 'none';
+  const schwabCard = document.getElementById('schwabOauthCard');
+  if (schwabCard) {
+    schwabCard.style.display = _selectedVenue === 'schwab' ? 'block' : 'none';
+    const sp = document.getElementById('schwabOauthStatusPill');
+    if (sp) {
+      const okAuth = Boolean(cur.schwab_oauth_ready);
+      sp.className = 'pill ' + (okAuth ? 'pill-gain' : 'pill-warn');
+      sp.textContent = okAuth ? loc('OAuth 令牌在线', 'OAuth Token Ready') : loc('待授权 / 每7天续期', 'Re-Auth Required');
+    }
+  }
 
   const fields = cur.secret_fields || [];
   const box = document.getElementById('venueSecretFieldsBox');
@@ -825,11 +845,11 @@ function renderVenueCardsAndFields() {
   const vaultSealed = vaultEnrolled && sv.sealed !== false;
   let gateBanner = '';
   if (!vaultEnrolled) {
-    gateBanner = `<div class="vault-banner-guide locked" style="margin-bottom:10px;">
-      <div style="font-weight:700;margin-bottom:3px;">${loc('零信任前置门禁：配置交易渠道 API 前必须先初始化安全金库与 MFA', 'Zero-Trust Prerequisite: Initialize Security Vault & MFA Before Saving Venue API Keys')}</div>
-      <div>${loc('请先在「安全金库与 MFA」中完成交易主密码、安全问题、本地 .pqkey 与手机 Authenticator 绑定，方可加密保存任何交易所/券商 API 凭据（模拟盘公开行情与渠道切换不受限制）。', 'Complete Master Password, Security Q&A, local .pqkey, and Authenticator setup in Security Vault & MFA before saving exchange/broker API keys (paper mode public quotes remain unrestricted).')}</div>
-      <div style="margin-top:8px;">
-        <button type="button" class="btn btn-primary" onclick="openSettingsDrawer('security-vault')">${loc('前往初始化安全金库与 MFA', 'Go to Security Vault & MFA Setup')}</button>
+    gateBanner = `<div class="vault-banner-guide" style="margin-bottom:10px;">
+      <div style="font-weight:600;margin-bottom:3px;">${loc('基础硬件加密模式已就绪（安全金库 MFA 为自愿可选增强）', 'Standard Hardware Encryption Ready (MFA Security Vault Is Optional)')}</div>
+      <div>${loc('可直接在此保存交易所/券商 API 凭据（本机 OS 硬件加密落盘，绝不写明文日志）并开启实盘；如需多人电脑隔离或动态验证码保护，可随时自愿升级安全金库。', 'You can directly save exchange/broker API keys (stored with OS hardware encryption) and arm live trading without MFA; optionally upgrade to Security Vault anytime for extra isolation.')}</div>
+      <div style="margin-top:6px;">
+        <button type="button" class="btn apple-btn-sm" onclick="openSettingsDrawer('security-vault')">${loc('可选：升级 MFA 安全金库', 'Optional: Upgrade to MFA Vault')}</button>
       </div>
     </div>`;
   } else if (vaultSealed) {
@@ -841,18 +861,16 @@ function renderVenueCardsAndFields() {
       </div>
     </div>`;
   }
-  const inputLocked = !vaultEnrolled || vaultSealed;
+  const inputLocked = vaultEnrolled && vaultSealed;
   box.innerHTML = gateBanner + fields.map(f => {
     const st = f.status || {};
     const fLabel = _curLang === 'en' ? (SECRET_LABEL_EN[f.key] || f.label) : (_curLang === 'zh-TW' ? toZhTW(f.label) : f.label);
     const stTag = st.configured ? loc(`已加密保存 (${st.masked || '****'})`, `Encrypted (${st.masked || '****'})`) : loc('未保存', 'Not Saved');
-    const ph = !vaultEnrolled
-      ? loc('请先完成「安全金库与 MFA」初始化后再填写交易渠道 API', 'Initialize Security Vault & MFA first to unlock API credential input')
-      : (vaultSealed
-        ? loc('金库已封存：请先解封安全金库后再修改 API 密钥', 'Vault sealed: unseal vault first to edit API credentials')
-        : (st.configured
-          ? loc('留空保持已存凭据不变；输入新值覆盖', 'Leave blank to keep stored credential; paste new value to overwrite')
-          : loc('粘贴 ' + fLabel + '（三槽安全金库 + 硬件加密存储）', 'Paste ' + fLabel + ' (3-slot Vault + OS hardware encrypted)')));
+    const ph = vaultSealed
+      ? loc('金库已封存：请先解封安全金库后再修改 API 密钥', 'Vault sealed: unseal vault first to edit API credentials')
+      : (st.configured
+        ? loc('留空保持已存凭据不变；输入新值覆盖', 'Leave blank to keep stored credential; paste new value to overwrite')
+        : loc('粘贴 ' + fLabel + '（本机硬件加密存储）', 'Paste ' + fLabel + ' (OS hardware encrypted)'));
     return `<div class="cfg-row">
       <div class="cfg-label">
         <span>${escapeHtml(fLabel)}</span>
@@ -862,6 +880,238 @@ function renderVenueCardsAndFields() {
              ${inputLocked ? 'disabled' : ''} placeholder="${escapeHtml(ph)}">
     </div>`;
   }).join('');
+}
+
+let _selectedPredProvider = 'polymarket';
+let _predProvUserPinned = false;
+
+function selectPredictionLiveProvider(prov) {
+  _selectedPredProvider = (prov === 'binance_prediction') ? 'binance_prediction' : 'polymarket';
+  _predProvUserPinned = true;
+  renderPredictionCredSettings();
+}
+
+function renderPredictionCredSettings() {
+  const card = document.getElementById('predCredSettingsCard');
+  if (!card) return;
+  const cfg = (_settingsSnap && _settingsSnap.config) || {};
+  const pc = (_settingsSnap && _settingsSnap.prediction_credentials) || {};
+  const sv = (_settingsSnap && _settingsSnap.security_vault)
+    || (_lastSecurityStatus && _lastSecurityStatus.vault)
+    || (_lastData && _lastData.system && _lastData.system.security_vault)
+    || {};
+  if (!_predProvUserPinned) {
+    const savedProv = String(pc.provider || cfg.prediction_live_provider || 'polymarket').toLowerCase();
+    _selectedPredProvider = (savedProv === 'binance_prediction') ? 'binance_prediction' : 'polymarket';
+  }
+  const isBn = _selectedPredProvider === 'binance_prediction';
+  document.getElementById('predProvTabPoly')?.classList.toggle('active', !isBn);
+  document.getElementById('predProvTabBinance')?.classList.toggle('active', isBn);
+  const polyBox = document.getElementById('predPolyCredBox');
+  const bnBox = document.getElementById('predBinanceCredBox');
+  if (polyBox) polyBox.style.display = isBn ? 'none' : 'block';
+  if (bnBox) bnBox.style.display = isBn ? 'block' : 'none';
+
+  const pkSt = pc.polymarket_private_key || {};
+  const funderSt = pc.polymarket_funder_address || {};
+  const bnKeySt = pc.binance_api_key || {};
+  const bnSecSt = pc.binance_api_secret || {};
+  const bnReady = Boolean(bnKeySt.configured && bnSecSt.configured);
+  const polyReady = Boolean(pkSt.configured);
+
+  const statusPill = document.getElementById('predCredStatusPill');
+  if (statusPill) {
+    const trackReady = isBn ? bnReady : polyReady;
+    statusPill.className = 'pill ' + (trackReady ? 'pill-gain' : 'pill-warn');
+    if (isBn) {
+      statusPill.textContent = bnReady
+        ? loc('币安预测轨 · API 已就绪', 'Binance Prediction · API Ready')
+        : loc('币安预测轨 · 待配置币安 API', 'Binance Prediction · API Missing');
+    } else {
+      statusPill.textContent = polyReady
+        ? loc('Polymarket 轨 · 私钥已加密托管', 'Polymarket · Key Encrypted')
+        : loc('Polymarket 轨 · 待录入私钥', 'Polymarket · Key Required');
+    }
+  }
+
+  const vaultEnrolled = Boolean(sv.enrolled);
+  const vaultSealed = vaultEnrolled && sv.sealed !== false;
+  const inputLocked = vaultEnrolled && vaultSealed;
+  const hintEl = document.getElementById('predPolyVaultHint');
+  if (hintEl) {
+    if (vaultSealed) {
+      hintEl.innerHTML = `<div class="vault-banner-guide" style="margin-bottom:10px;">
+        <div style="font-weight:700;margin-bottom:3px;">${loc('安全金库当前已封存：请先解封后再录入或更新 Polygon 私钥', 'Security Vault Sealed: Unseal Vault Before Editing Polygon Key')}</div>
+        <div style="margin-top:6px;"><button type="button" class="btn apple-btn-sm" onclick="openSettingsDrawer('security-vault')">${loc('前往解封安全金库', 'Go to Unseal Vault')}</button></div>
+      </div>`;
+    } else {
+      hintEl.innerHTML = '';
+    }
+  }
+
+  const pkPill = document.getElementById('predPolyKeyPill');
+  if (pkPill) {
+    pkPill.className = 'pill ' + (polyReady ? 'pill-gain' : 'pill-mute');
+    pkPill.textContent = polyReady
+      ? loc(`已加密保存 (${pkSt.masked || '****'})`, `Encrypted (${pkSt.masked || '****'})`)
+      : loc('未录入', 'Not Saved');
+  }
+  const fPill = document.getElementById('predPolyFunderPill');
+  if (fPill) {
+    fPill.className = 'pill ' + (funderSt.configured ? 'pill-gain' : 'pill-mute');
+    fPill.textContent = funderSt.configured
+      ? loc(`已保存 (${funderSt.masked || '****'})`, `Saved (${funderSt.masked || '****'})`)
+      : loc('未设置 (EOA)', 'Optional (EOA)');
+  }
+
+  const pkInp = document.getElementById('cfgPolyPrivateKey');
+  if (pkInp) {
+    pkInp.disabled = inputLocked;
+    pkInp.placeholder = inputLocked
+      ? loc('请先解封安全金库后再录入 Polygon 私钥', 'Unseal Security Vault first to enter Polygon private key')
+      : (polyReady
+        ? loc('留空保持已存私钥不变；粘贴新私钥覆盖', 'Leave blank to keep stored key; paste new key to overwrite')
+        : loc('粘贴 64 位十六进制 Polygon 私钥（0x...，加密存入 PrismVault）', 'Paste 64-hex Polygon private key (0x..., stored in PrismVault)'));
+  }
+  const clearBtn = document.getElementById('btnClearPolyKey');
+  if (clearBtn) clearBtn.style.display = polyReady ? 'inline-flex' : 'none';
+
+  const bnPill = document.getElementById('predBinanceApiPill');
+  if (bnPill) {
+    bnPill.className = 'pill ' + (bnReady ? 'pill-gain' : 'pill-warn');
+    bnPill.textContent = bnReady
+      ? loc(`币安 API 已托管 (${bnKeySt.masked || '****'})`, `Binance API Hosted (${bnKeySt.masked || '****'})`)
+      : loc('尚未配置币安 API', 'Binance API Not Configured');
+  }
+  const goBnBtn = document.getElementById('btnGoBinanceVenue');
+  if (goBnBtn) goBnBtn.style.display = bnReady ? 'none' : 'inline-flex';
+}
+
+async function savePredictionCredSettings() {
+  const pkVal = String(document.getElementById('cfgPolyPrivateKey')?.value || '').trim();
+  const funderVal = String(document.getElementById('cfgPolyFunderAddr')?.value || '').trim();
+  if (pkVal) {
+    const cleanHex = pkVal.startsWith('0x') || pkVal.startsWith('0X') ? pkVal.slice(2) : pkVal;
+    if (!/^[0-9a-fA-F]{64}$/.test(cleanHex)) {
+      setFeedback('predCredFeedback', false, loc('Polygon 私钥格式无效：应为 64 位十六进制字符（可选 0x 前缀）。', 'Invalid Polygon private key: expected 64 hexadecimal characters (optional 0x prefix).'));
+      return;
+    }
+  }
+  if (funderVal && !/^0x[0-9a-fA-F]{40}$/.test(funderVal)) {
+    setFeedback('predCredFeedback', false, loc('代理/资金钱包地址格式无效：应为 0x 开头的 40 位十六进制地址。', 'Invalid proxy/funder address: expected 0x followed by 40 hex characters.'));
+    return;
+  }
+  const secretsPatch = {};
+  if (pkVal) secretsPatch.polymarket_private_key = pkVal;
+  if (funderVal) secretsPatch.polymarket_funder_address = funderVal;
+  const payload = {
+    config: { prediction_live_provider: _selectedPredProvider },
+    secrets: secretsPatch,
+  };
+  try {
+    const { res, data } = await postJsonApi('/api/settings', payload);
+    if (!res.ok || !data.ok) throw new Error(data.error || loc('保存失败', 'Save failed'));
+    const pkEl = document.getElementById('cfgPolyPrivateKey');
+    const fdEl = document.getElementById('cfgPolyFunderAddr');
+    if (pkEl) pkEl.value = '';
+    if (fdEl) fdEl.value = '';
+    _predProvUserPinned = false;
+    populateSettingsDrawer(data.settings);
+    const trackName = _selectedPredProvider === 'binance_prediction'
+      ? loc('币安 Web3 预测 (SAPI)', 'Binance Web3 Prediction (SAPI)')
+      : 'Polymarket CLOB (Polygon)';
+    setFeedback('predCredFeedback', true, loc(`预测市场实盘轨道已设为「${trackName}」${pkVal ? '，Polygon 私钥已加密存入本地安全金库' : ''}。`, `Prediction live track set to "${trackName}"${pkVal ? ' and Polygon private key encrypted in PrismVault' : ''}.`));
+    if (typeof loadPredictionOverview === 'function') await loadPredictionOverview();
+  } catch (err) {
+    setFeedback('predCredFeedback', false, localizeBackendText(String(err.message || err)));
+  }
+}
+
+async function clearPolymarketKey() {
+  try {
+    const { res, data } = await postJsonApi('/api/settings', {
+      clear_secrets: ['polymarket_private_key', 'polymarket_funder_address'],
+    });
+    if (!res.ok || !data.ok) throw new Error(data.error || loc('清除失败', 'Clear failed'));
+    populateSettingsDrawer(data.settings);
+    setFeedback('predCredFeedback', true, loc('已从本地安全存储清除 Polymarket 私钥与代理地址。', 'Polymarket private key and proxy address cleared from local vault.'));
+    if (typeof loadPredictionOverview === 'function') await loadPredictionOverview();
+  } catch (err) {
+    setFeedback('predCredFeedback', false, localizeBackendText(String(err.message || err)));
+  }
+}
+
+async function probeBinancePredictionApi() {
+  const btn = document.getElementById('btnProbeBinancePred');
+  const box = document.getElementById('binancePredProbeBox');
+  if (btn) btn.disabled = true;
+  if (box) {
+    box.style.display = 'block';
+    box.innerHTML = `<div class="muted">${loc('正在执行币安 Web3 预测只读探针（wallet/list · payment-options · market/list，零下单）…', 'Running Binance Web3 Prediction read-only probe (wallet/list, payment-options, market/list; $0)...')}</div>`;
+  }
+  setFeedback('predCredFeedback', true, '');
+  try {
+    const { res, data } = await postJsonApi('/api/prediction/binance/probe', {});
+    if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+    if (!box) return;
+    const wallets = Array.isArray(data.wallets) ? data.wallets : [];
+    const pays = Array.isArray(data.payment_options) ? data.payment_options : [];
+    const mkts = Array.isArray(data.sample_markets) ? data.sample_markets : [];
+    const wTxt = wallets.length
+      ? wallets.slice(0, 2).map(w => escapeHtml(w.address_masked || w.chain || 'Wallet')).join(', ')
+      : loc('0 个', '0');
+    const pTxt = pays.length
+      ? pays.slice(0, 3).map(p => `${escapeHtml(p.asset || 'USDT')}: ${escapeHtml(String(p.available || p.balance || '0'))}`).join(' · ')
+      : '--';
+    const mktRows = mkts.length
+      ? `<div class="pred-probe-mkt-list">${mkts.slice(0, 6).map(m => {
+          const title = String(m.title || m.market_id || '-');
+          const st = String(m.status || m.category || '');
+          return `<div class="pred-probe-mkt-item"><span>${escapeHtml(title)}</span><span class="pill pill-mute">${escapeHtml(st || 'LIVE')}</span></div>`;
+        }).join('')}</div>`
+      : '';
+    const diagHtml = data.diagnostic
+      ? `<div style="margin-top:6px;color:${data.ok ? 'var(--gain)' : 'var(--warn)'};font-weight:600;">${escapeHtml(localizeBackendText(data.diagnostic))}</div>`
+      : '';
+    box.innerHTML = `<div class="pred-probe-grid">
+      <div class="pred-probe-stat"><div class="pred-probe-stat-k">${loc('预测钱包', 'Wallets')}</div><div class="pred-probe-stat-v">${wallets.length} (${wTxt})</div></div>
+      <div class="pred-probe-stat"><div class="pred-probe-stat-k">${loc('可用支付余额', 'Payment Options')}</div><div class="pred-probe-stat-v">${pTxt}</div></div>
+      <div class="pred-probe-stat"><div class="pred-probe-stat-k">${loc('活跃预测盘口', 'Active Markets')}</div><div class="pred-probe-stat-v">${Number(data.market_count || mkts.length)}</div></div>
+    </div>${mktRows}${diagHtml}`;
+    if (data.ok) {
+      setFeedback('predCredFeedback', true, loc('币安 Web3 预测只读探针通过：接口与权限连通正常。', 'Binance Web3 Prediction read-only probe passed.'));
+    } else {
+      setFeedback('predCredFeedback', false, localizeBackendText(data.diagnostic || data.error || loc('探针未通过，请检查币安 API 权限与网络区域。', 'Probe failed — check Binance API permissions and network region.')));
+    }
+  } catch (err) {
+    if (box) box.innerHTML = `<div style="color:var(--loss);">${escapeHtml(localizeBackendText(String(err.message || err)))}</div>`;
+    setFeedback('predCredFeedback', false, localizeBackendText(String(err.message || err)));
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function jumpToPolymarketKeySetup(prov = 'polymarket') {
+  closeLiveArmModal();
+  _selectedPredProvider = (prov === 'binance_prediction') ? 'binance_prediction' : 'polymarket';
+  _predProvUserPinned = true;
+  await openSettingsDrawer('venue');
+  renderPredictionCredSettings();
+  const card = document.getElementById('predCredSettingsCard');
+  if (card) card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  if (_selectedPredProvider === 'polymarket') {
+    setTimeout(() => {
+      const inp = document.getElementById('cfgPolyPrivateKey');
+      if (inp && !inp.disabled) inp.focus();
+    }, 260);
+  }
+}
+
+async function jumpToBinanceApiSetup() {
+  closeLiveArmModal();
+  await openSettingsDrawer('venue');
+  selectVenueCard('binance');
+  document.getElementById('venueCardsGrid')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 
 function collectVenueSecretsFromInputs() {
@@ -902,7 +1152,7 @@ async function saveVenueSettings() {
 }
 
 async function saveCryptoOpsSettings() {
-  const levVal = Math.max(1, Math.min(20, Math.round(Number(document.getElementById('cfgFuturesLev').value || 3))));
+  const levVal = Math.max(1, Math.min(125, Math.round(Number(document.getElementById('cfgFuturesLev').value || 3))));
   const payload = {
     config: {
       crypto_risk_profile: pqSelectGetValue('pqCryptoRiskProfile', 'standard'),
@@ -1234,6 +1484,7 @@ function switchLabTab(tab) {
     rmt: 'labSubRmt',
     overfit: 'labSubOverfit',
     prismflow: 'labSubPrismflow',
+    hypotheses: 'labSubHypotheses',
   };
   Object.entries(map).forEach(([k, id]) => {
     const el = document.getElementById(id);
@@ -1241,6 +1492,8 @@ function switchLabTab(tab) {
   });
   if (tab === 'prismflow' && !_labState.pfEval) {
     runPrismFlowEval();
+  } else if (tab === 'hypotheses') {
+    loadHypothesisRegistry('tradfi', true);
   }
   if (_labState.loaded || _labState.pfEval || _labState.pfEvolve) {
     requestAnimationFrame(() => renderLabAll());
@@ -1324,8 +1577,23 @@ async function loadLabOverview() {
     _labState.debate = data.debate || null;
     _labState.rmt = data.rmt || null;
     _labState.overfit = data.overfit || null;
+    if (data.pf_eval && typeof data.pf_eval === 'object') _labState.pfEval = data.pf_eval;
+    if (data.pf_evolve && typeof data.pf_evolve === 'object') _labState.pfEvolve = data.pf_evolve;
+    if (data.hypotheses && typeof data.hypotheses === 'object') {
+      _hypRegistryState.byDomain.tradfi = data.hypotheses;
+    }
+    if (data.autopilot_tradfi) {
+      const dot = document.getElementById('labAutopilotDot');
+      if (dot) {
+        const paused = Boolean(data.autopilot_tradfi.global_paused || data.autopilot_tradfi.domain_paused);
+        dot.className = `apple-dot ${paused ? 'warn' : 'ok'}`;
+      }
+    }
     _labState.loaded = true;
     renderLabAll();
+    if (_labState.activeTab === 'hypotheses') {
+      _renderDomainHypothesisTarget('tradfi');
+    }
     ensureLabDebateLanguage();
   } catch (_) {}
 }
@@ -2398,19 +2666,24 @@ async function setFuturesLeverage(lev) {
     _curFuturesLevMode = 'auto';
     syncFuturesLevButtons();
     try {
-      await postJsonApi('/api/settings', { config: { crypto_leverage_mode: 'auto' } });
+      await postJsonApi('/api/settings', {
+        config: {
+          crypto_leverage_mode: 'auto',
+          futures_allow_high_leverage_sandbox: true,
+        },
+      });
       loadCryptoOmni();
     } catch (_e) {}
     return;
   }
-  const clamped = Math.max(1, Math.min(20, Math.round(Number(lev) || 3)));
+  const clamped = Math.max(1, Math.min(125, Math.round(Number(lev) || 3)));
   _curFuturesLevMode = 'fixed';
   _curFuturesLev = clamped;
   syncFuturesLevButtons();
   const payload = {
     crypto_leverage_mode: 'fixed',
     futures_leverage: clamped,
-    futures_allow_high_leverage_sandbox: clamped > 10,
+    futures_allow_high_leverage_sandbox: clamped > 20,
   };
   try {
     await postJsonApi('/api/settings', { config: payload });
@@ -2447,6 +2720,7 @@ async function loadCryptoOmni() {
   if (!_chronosCache && !_chronosLoading) {
     loadChronosTelemetry(false);
   }
+  loadHypothesisRegistry('crypto', false);
 }
 
 async function loadChronosTelemetry(force = false) {
@@ -2637,7 +2911,7 @@ function renderChronosCard(d) {
   }
 
   html += `</div>`;
-  box.innerHTML = html;
+  pqSetHtml(box, html);
 }
 
 async function scanCryptoOmni(useLlm) {
@@ -2869,7 +3143,7 @@ function renderPulseArbAndExec(d) {
   });
   rightHtml += '</tbody></table></div></div>';
 
-  box.innerHTML = `<div class="pulse-grid">${leftHtml}${rightHtml}</div>`;
+  pqSetHtml(box, `<div class="pulse-grid">${leftHtml}${rightHtml}</div>`);
 }
 
 function renderCryptoOmni(d) {
@@ -2906,12 +3180,12 @@ function renderCryptoOmni(d) {
   const makerOn = cfg.crypto_maker_only_entry !== false;
   const beR = Number(cfg.crypto_breakeven_r || 1.2);
   const isMicro = cfg.crypto_risk_profile === 'micro_challenge' || cfg.crypto_risk_profile === 'aggressive';
-  const autoLevCap = isMicro ? (cfg.futures_allow_high_leverage_sandbox ? 15 : 10) : (cfg.futures_allow_high_leverage_sandbox ? 10 : 5);
+  const autoLevCap = cfg.futures_allow_high_leverage_sandbox ? 30 : (isMicro ? 10 : 5);
   const scopeLabel = tradeScope === 'tradfi_perps'
-    ? loc('执行池：仅传统映射 (美股/黄金)', 'Exec Pool: TradFi Perps Only')
+    ? loc('仅传统映射', 'TradFi Only')
     : (tradeScope === 'both'
-      ? loc('执行池：加密 + 传统映射联合', 'Exec Pool: Crypto + TradFi')
-      : loc('执行池：仅加密主流永续', 'Exec Pool: Crypto Major Only'));
+      ? loc('加密+传统联合', 'Crypto + TradFi')
+      : loc('仅加密主流', 'Crypto Major'));
 
   // WebSocket 秒级实时流遥测徽标更新
   const wsEl = document.getElementById('wsRealtimePill');
@@ -2932,18 +3206,18 @@ function renderCryptoOmni(d) {
     }
   }
 
-  // 风控约束矩阵（去口语，机构级表述）
+  // 风控约束矩阵（单行紧凑机构级表述，杜绝折行）
   const lockStrip = document.getElementById('cryptoLockStrip');
   if (lockStrip) {
     const items = [
       `<span class="pill pill-turbo">${scopeLabel}</span>`,
-      `<span class="pill pill-gain">${loc('强制逐仓 ISOLATED', 'ISOLATED Margin')}</span>`,
-      `<span class="pill pill-info">${levMode === 'auto' ? loc(`自适应杠杆 Auto (≤${autoLevCap}x · 硬顶 20x)`, `Auto Lev (≤${autoLevCap}x · 20x Cap)`) : loc(`固定杠杆 ${lev}x (硬顶 20x)`, `Fixed Lev ${lev}x (20x Cap)`)}</span>`,
-      `<span class="pill pill-gain">${loc('服务端标记价硬止损', 'Server Mark-Price Stop')}</span>`,
-      `<span class="pill pill-info">${loc(`单笔风险 <= ${maxRisk}%`, `Risk/Trade <= ${maxRisk}%`)}</span>`,
-      `<span class="pill ${makerOn ? 'pill-gain' : 'pill-mute'}">${makerOn ? loc('Maker 限价优先 (0.02%)', 'Maker-First (0.02%)') : loc('Taker 吃单 (0.05%)', 'Taker (0.05%)')}</span>`,
-      `<span class="pill pill-info">${loc(`${beR.toFixed(1)}R 自动保本`, `${beR.toFixed(1)}R Breakeven`)}</span>`,
-      `<span class="pill pill-warn">${loc(`实盘保证金上限 $${capUsd.toFixed(0)}`, `Live Margin Cap $${capUsd.toFixed(0)}`)}</span>`,
+      `<span class="pill pill-gain">${loc('逐仓 ISOLATED', 'ISOLATED')}</span>`,
+      `<span class="pill pill-info">${levMode === 'auto' ? loc(`Auto ≤${autoLevCap}x · 硬顶40x`, `Auto ≤${autoLevCap}x · 40x Cap`) : loc(`固定 ${lev}x · 硬顶40x`, `Fixed ${lev}x · 40x Cap`)}</span>`,
+      `<span class="pill pill-gain">${loc('标记价硬止损', 'Mark-Price Stop')}</span>`,
+      `<span class="pill pill-info">${loc(`单笔风险 ≤${maxRisk}%`, `Risk ≤${maxRisk}%`)}</span>`,
+      `<span class="pill ${makerOn ? 'pill-gain' : 'pill-mute'}">${makerOn ? loc('Maker 0.02%', 'Maker 0.02%') : loc('Taker 0.05%', 'Taker 0.05%')}</span>`,
+      `<span class="pill pill-info">${loc(`${beR.toFixed(1)}R 保本`, `${beR.toFixed(1)}R BE`)}</span>`,
+      `<span class="pill pill-warn">${loc(`实盘上限 $${capUsd.toFixed(0)}`, `Live Cap $${capUsd.toFixed(0)}`)}</span>`,
     ];
     if (ax && ax.pulse_kernel) {
       const pk = ax.pulse_kernel;
@@ -2951,13 +3225,13 @@ function renderCryptoOmni(d) {
       const lead = pk.lead_plan || {};
       const carryPct = Number(lead.funding_carry_budget_pct || 0);
       const shieldCls = activeSyms.length > 0 ? 'pill-warn' : 'pill-gain';
-      const shieldZh = activeSyms.length > 0 ? `退让防御(${activeSyms.length})` : '护盾绿灯';
+      const shieldZh = activeSyms.length > 0 ? `退让(${activeSyms.length})` : '绿灯';
       const shieldEn = activeSyms.length > 0 ? `Shield(${activeSyms.length})` : 'Clear';
       items.push(
-        `<span class="pill ${shieldCls}">${loc(`PrismPulse 护盾: ${shieldZh} · Carry 预算 ${carryPct.toFixed(0)}%`, `PrismPulse Shield: ${shieldEn} · Carry Budget ${carryPct.toFixed(0)}%`)}</span>`
+        `<span class="pill ${shieldCls}">${loc(`护盾:${shieldZh} · Carry ${carryPct.toFixed(0)}%`, `Shield:${shieldEn} · Carry ${carryPct.toFixed(0)}%`)}</span>`
       );
     }
-    lockStrip.innerHTML = `<b style="margin-right:4px;">${loc('风控约束矩阵：', 'Risk Constraints:')}</b>` + items.join('');
+    lockStrip.innerHTML = `<b style="margin-right:2px;white-space:nowrap;">${loc('风控矩阵：', 'Risk:')}</b>` + items.join('');
   }
 
   // KPI 卡片：展示自研 Alpha-X 独立合约模拟账户净值与归因
@@ -3039,13 +3313,13 @@ function renderCryptoOmni(d) {
   const meta = document.getElementById('cryptoScanMeta');
   if (scan && scan.supported === false) {
     if (meta) meta.textContent = `${exName} · ${scan.pool_mode}`;
-    scanBox.innerHTML = `<div class="empty">${escapeHtml(localizeBackendText(scan.notice || loc('当前交易所不支持此资产子池。', 'Selected pool is not supported on this exchange.')))}</div>`;
+    pqSetHtml(scanBox, `<div class="empty">${escapeHtml(localizeBackendText(scan.notice || loc('当前交易所不支持此资产子池。', 'Selected pool is not supported on this exchange.')))}</div>`);
     scanBox.classList.add('empty');
   } else if (scan && Array.isArray(scan.rows) && scan.rows.length > 0) {
     if (meta) meta.textContent = `${exName} · ${loc('更新 ', 'Updated ')}${fmtBjTime(scan.generated_utc)} · ${scan.pool_mode}`;
     const isAlpha = scan.pool_mode === 'binance_alpha';
     if (isAlpha) {
-      let ah = `<div class="table-box"><table><thead><tr>
+      let ah = `<div class="table-box" data-scroll-id="crypto-scan-alpha"><table><thead><tr>
         <th>${loc('Alpha 代币', 'Alpha Token')}</th><th>${loc('公链', 'Chain')}</th>
         <th class="num">${loc('现价', 'Price')}</th><th class="num">24h %</th>
         <th class="num">${loc('24h 成交额', '24h Vol')}</th><th class="num">${loc('池流动性', 'Liquidity')}</th>
@@ -3065,10 +3339,10 @@ function renderCryptoOmni(d) {
         </tr>`;
       }
       ah += '</tbody></table></div>';
-      scanBox.innerHTML = ah;
+      pqSetHtml(scanBox, ah);
       scanBox.classList.remove('empty');
     } else {
-      let sh = `<div class="table-box"><table><thead><tr>
+      let sh = `<div class="table-box" data-scroll-id="crypto-scan-perp"><table><thead><tr>
         <th>${loc('合约标的', 'Contract')}</th><th class="ctr">${loc('资产类别', 'Asset Class')}</th>
         <th class="num">${loc('标记价 / 基差', 'Mark / Basis')}</th>
         <th class="num">${loc('8h / 年化费率', '8h / Ann Fund')}</th>
@@ -3101,11 +3375,11 @@ function renderCryptoOmni(d) {
         </tr>`;
       }
       sh += '</tbody></table></div>';
-      scanBox.innerHTML = sh;
+      pqSetHtml(scanBox, sh);
       scanBox.classList.remove('empty');
     }
   } else {
-    scanBox.innerHTML = `<div class="empty">${t('empty_crypto_scan')}</div>`;
+    pqSetHtml(scanBox, `<div class="empty">${t('empty_crypto_scan')}</div>`);
     scanBox.classList.add('empty');
   }
 
@@ -3152,10 +3426,10 @@ function renderCryptoOmni(d) {
       </tr>`;
     }
     ph += '</tbody></table></div>';
-    fPosBox.innerHTML = ph;
+    pqSetHtml(fPosBox, ph);
     fPosBox.classList.remove('empty');
   } else {
-    fPosBox.innerHTML = `<div class="empty">${t('empty_fut_pos')}</div>`;
+    pqSetHtml(fPosBox, `<div class="empty">${t('empty_fut_pos')}</div>`);
   }
 
   if (attrBox) {
@@ -3206,7 +3480,7 @@ function renderCryptoOmni(d) {
       </tr>`;
     }
     lh += `</tbody></table></div><div class="card-foot"><div>${escapeHtml(localizeBackendText(audit.key_takeaway || ''))}</div></div>`;
-    levBox.innerHTML = lh;
+    pqSetHtml(levBox, lh);
     levBox.classList.remove('empty');
   }
   if (d.pulse_arb && typeof renderPulseArbAndExec === 'function') {
@@ -4007,7 +4281,412 @@ async function confirmKillResume() {
   }
 }
 
-function openLiveArmModal() {
+let _liveArmScope = 'default';
+let _liveManualReadDone = false;
+let _manualsCache = null;
+let _schwabOauthSessionId = '';
+
+function _renderSafeMarkdown(mdText, opts = {}) {
+  const skipFirstH1 = Boolean(opts.skipFirstH1);
+  const lines = String(mdText || '').replace(/\r\n/g, '\n').split('\n');
+  let html = '';
+  let inList = false;
+  let inCode = false;
+  let codeBuf = [];
+  let quoteBuf = [];
+  let skippedH1 = false;
+  const fmtInline = (raw) => escapeHtml(raw)
+    .replace(/`([^`]+)`/g, '<code>$1</code>')
+    .replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>');
+  const flushQuote = () => {
+    if (quoteBuf.length) {
+      html += `<blockquote>${quoteBuf.map(q => fmtInline(q)).join('<br>')}</blockquote>`;
+      quoteBuf = [];
+    }
+  };
+  const flushList = () => {
+    if (inList) { html += '</ul>'; inList = false; }
+  };
+
+  for (const line of lines) {
+    if (line.trim().startsWith('```')) {
+      flushQuote(); flushList();
+      if (!inCode) {
+        inCode = true;
+        codeBuf = [];
+      } else {
+        html += `<pre class="manual-code-pre">${escapeHtml(codeBuf.join('\n'))}</pre>`;
+        inCode = false;
+      }
+      continue;
+    }
+    if (inCode) { codeBuf.push(line); continue; }
+    const tr = line.trim();
+    if (!tr) {
+      flushQuote(); flushList();
+      continue;
+    }
+    if (tr.startsWith('> ')) {
+      flushList();
+      quoteBuf.push(tr.slice(2));
+      continue;
+    }
+    flushQuote();
+    if (tr.startsWith('### ')) {
+      flushList();
+      html += `<h4>${fmtInline(tr.slice(4))}</h4>`;
+    } else if (tr.startsWith('## ')) {
+      flushList();
+      html += `<h3>${fmtInline(tr.slice(3))}</h3>`;
+    } else if (tr.startsWith('# ')) {
+      flushList();
+      if (skipFirstH1 && !skippedH1) {
+        skippedH1 = true;
+      } else {
+        html += `<h2>${fmtInline(tr.slice(2))}</h2>`;
+      }
+    } else if (/^[-*]\s+/.test(tr) || /^\d+\.\s+/.test(tr)) {
+      if (!inList) { html += '<ul>'; inList = true; }
+      html += `<li>${fmtInline(tr.replace(/^[-*]\s+/, '').replace(/^\d+\.\s+/, ''))}</li>`;
+    } else if (tr === '---') {
+      flushList();
+      html += '<hr>';
+    } else {
+      flushList();
+      html += `<p>${fmtInline(tr)}</p>`;
+    }
+  }
+  flushQuote(); flushList();
+  if (inCode) html += `<pre class="manual-code-pre">${escapeHtml(codeBuf.join('\n'))}</pre>`;
+  return html || `<div class="empty">${loc('暂无手册内容', 'Manual content unavailable')}</div>`;
+}
+
+function switchManualsSubTab(tab) {
+  document.querySelectorAll('#manualsSubTabs button').forEach(b => b.classList.toggle('active', b.dataset.mtab === tab));
+  const tutPane = document.getElementById('manualsTutorialPane');
+  const cliPane = document.getElementById('manualsCliPane');
+  const livePane = document.getElementById('manualsLivePane');
+  if (tutPane) tutPane.style.display = tab === 'tutorial' ? 'block' : 'none';
+  if (cliPane) cliPane.style.display = tab === 'cli' ? 'block' : 'none';
+  if (livePane) livePane.style.display = tab === 'live' ? 'block' : 'none';
+}
+
+function copyCliCommand(cmdText, btnEl) {
+  const txt = String(cmdText || '');
+  if (!txt) return;
+  const markCopied = () => {
+    if (typeof pushNotification === 'function') {
+      pushNotification({
+        category: 'system',
+        level: 'info',
+        title: loc('命令已复制', 'Command Copied'),
+        body: txt,
+        source: 'CLI',
+      });
+    }
+    if (!btnEl) return;
+    const old = btnEl.textContent;
+    btnEl.textContent = loc('已复制', 'Copied');
+    setTimeout(() => { btnEl.textContent = old; }, 1400);
+  };
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(txt).then(markCopied).catch(() => {});
+  }
+}
+
+async function loadProjectManuals(force = false) {
+  if (_manualsCache && !force) {
+    renderProjectManuals(_manualsCache);
+    return _manualsCache;
+  }
+  try {
+    const res = await fetch('/api/docs/manuals', { cache: 'no-store' });
+    const data = await readJsonSafe(res);
+    if (!res.ok || !data.ok) throw new Error(data.error || ('HTTP ' + res.status));
+    _manualsCache = data;
+    renderProjectManuals(data);
+    return data;
+  } catch (err) {
+    const box = document.getElementById('manualsCmdListBox');
+    if (box) box.innerHTML = `<div class="empty">${loc('读取手册失败：', 'Failed to load manuals: ')}${escapeHtml(String(err.message || err))}</div>`;
+    return null;
+  }
+}
+
+function renderProjectManuals(data) {
+  if (!data) return;
+  const isEn = _curLang === 'en';
+  const isTw = _curLang === 'zh-TW';
+  const pickDoc = (zhText, enText) => {
+    if (isEn) return enText || zhText || '';
+    return isTw ? toZhTW(zhText || '') : (zhText || '');
+  };
+  const cmdBox = document.getElementById('manualsCmdListBox');
+  if (cmdBox && Array.isArray(data.cli_commands)) {
+    const cliReady = Boolean(data.cli_installed);
+    const repoRoot = String(data.repo_root || '');
+    let html = `<div class="sgroup-card" style="padding:11px 14px;margin-bottom:10px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+      <div style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--ink-2);line-height:1.55;">
+        <span class="apple-dot ${cliReady ? 'ok' : 'warn'}"></span>
+        <span>${cliReady
+          ? loc(`本机已注册全局命令 <code>prismquant</code>（新开 PowerShell 在任意目录可直接输入使用；若在旧窗口请点右侧「Win 免激活」直接复制运行）。`, `Global <code>prismquant</code> CLI registered (open a new PowerShell to run anywhere, or click "Win .venv" to copy an absolute-path command).`)
+          : loc(`如 PowerShell 提示找不到 prismquant，请点击右侧「Win 免激活」直接运行，或在项目目录 <code>${escapeHtml(repoRoot)}</code> 执行 <code>.\\.venv\\Scripts\\python.exe -m pip install --no-deps -e .</code> 注册全局命令。`, `If PowerShell cannot find prismquant, use "Win .venv" or run editable install inside ${escapeHtml(repoRoot)}.`)}</span>
+      </div>
+    </div>`;
+    for (const grp of data.cli_commands) {
+      const grpTitle = pickDoc(grp.group || '', grp.group_en || grp.group || '');
+      html += `<div class="sgroup-title" style="margin-top:12px;">${escapeHtml(grpTitle)}</div><div class="sgroup-card">`;
+      for (const item of (grp.items || [])) {
+        const cMain = String(item.cmd || '');
+        const cWin = String(item.win_cmd || '');
+        const itemLabel = pickDoc(item.label || '', item.label_en || item.label || '');
+        const itemDesc = pickDoc(item.desc || '', item.desc_en || item.desc || '');
+        html += `<div class="srow manual-cmd-row">
+          <div class="srow-left" style="flex:1;min-width:220px;">
+            <div class="srow-label">${escapeHtml(itemLabel)}</div>
+            <div class="srow-desc">${escapeHtml(itemDesc)}</div>
+            <div class="manual-cmd-code"><code>${escapeHtml(cMain)}</code></div>
+          </div>
+          <div class="srow-right" style="gap:6px;flex-shrink:0;">
+            <button type="button" class="btn" style="height:28px;padding:0 10px;font-size:11.5px;" onclick="copyCliCommand('${escapeHtml(cMain).replace(/'/g, "\\'")}', this)">${loc('复制命令', 'Copy')}</button>
+            <button type="button" class="btn btn-ghost" style="height:28px;padding:0 10px;font-size:11.5px;" title="${escapeHtml(cWin)}" onclick="copyCliCommand('${escapeHtml(cWin).replace(/'/g, "\\'")}', this)">${loc('Win 免激活', 'Win .venv')}</button>
+          </div>
+        </div>`;
+      }
+      html += '</div>';
+    }
+    cmdBox.className = '';
+    cmdBox.innerHTML = html;
+  }
+  const tutBox = document.getElementById('manualsTutorialDocBox');
+  const tutMd = pickDoc(data.tutorial_md, data.tutorial_md_en);
+  if (tutBox && tutMd) {
+    tutBox.innerHTML = _renderSafeMarkdown(tutMd, { skipFirstH1: true });
+  }
+  const liveBox = document.getElementById('manualsLiveDocBox');
+  const liveMd = pickDoc(data.live_manual_md, data.live_manual_md_en);
+  if (liveBox && liveMd) {
+    liveBox.innerHTML = _renderSafeMarkdown(liveMd, { skipFirstH1: true });
+  }
+  const ackBadge = document.getElementById('manualsLiveAckBadge');
+  if (ackBadge) {
+    const ackAt = String(data.live_manual_acknowledged_at || '').trim();
+    ackBadge.className = 'pill ' + (ackAt ? 'pill-gain' : 'pill-warn');
+    ackBadge.textContent = ackAt ? loc(`已确认阅读 (${ackAt.slice(0, 10)})`, `Acknowledged (${ackAt.slice(0, 10)})`) : loc('开启实盘前必读', 'Required Before Live');
+  }
+}
+
+async function startSchwabWebOauth() {
+  const btn = document.getElementById('btnSchwabStartOauth');
+  if (btn) btn.disabled = true;
+  setFeedback('schwabOauthFeedback', true, loc('正在生成嘉信 OAuth2 登录链接…', 'Generating Schwab OAuth2 URL...'));
+  try {
+    const cid = document.getElementById('sec_schwab_client_id')?.value?.trim() || '';
+    const csec = document.getElementById('sec_schwab_client_secret')?.value?.trim() || '';
+    const payload = (cid && csec) ? { client_id: cid, client_secret: csec } : {};
+    const { res, data } = await postJsonApi('/api/schwab/oauth/start', payload);
+    if (!res.ok || !data.ok) throw new Error(data.error || ('HTTP ' + res.status));
+    _schwabOauthSessionId = String(data.session_id || '');
+    const linkEl = document.getElementById('schwabAuthUrlLink');
+    if (linkEl && data.authorization_url) {
+      linkEl.href = data.authorization_url;
+      linkEl.style.display = 'inline-block';
+    }
+    if (data.authorization_url) {
+      window.open(data.authorization_url, '_blank', 'noopener,noreferrer');
+    }
+    setFeedback('schwabOauthFeedback', true, loc('已打开嘉信官方授权页！登录同意后，复制地址栏完整 https://127.0.0.1/?code=... 粘贴到下方第 2 步。', 'Schwab login opened. After approval, copy the full https://127.0.0.1/?code=... callback URL into Step 2 below.'));
+  } catch (err) {
+    setFeedback('schwabOauthFeedback', false, localizeBackendText(String(err.message || err)));
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function completeSchwabWebOauth() {
+  const cbInp = document.getElementById('schwabCallbackUrlInput');
+  const cbUrl = String(cbInp?.value || '').trim();
+  if (!_schwabOauthSessionId) {
+    setFeedback('schwabOauthFeedback', false, loc('请先点击第 1 步「生成并打开嘉信登录页」。', 'Please click Step 1 to generate the Schwab login URL first.'));
+    return;
+  }
+  if (!cbUrl) {
+    setFeedback('schwabOauthFeedback', false, loc('请先粘贴浏览器回跳后的完整回调网址。', 'Please paste the full callback URL first.'));
+    return;
+  }
+  const btn = document.getElementById('btnSchwabCompleteOauth');
+  if (btn) btn.disabled = true;
+  setFeedback('schwabOauthFeedback', true, loc('正在交换 OAuth 令牌并执行 SPY 只读连通校验…', 'Exchanging OAuth token & verifying SPY connectivity...'));
+  try {
+    const { res, data } = await postJsonApi('/api/schwab/oauth/complete', {
+      session_id: _schwabOauthSessionId,
+      callback_url: cbUrl,
+      verify_connectivity: true,
+    });
+    if (!res.ok || !data.ok) throw new Error(data.error || ('HTTP ' + res.status));
+    _schwabOauthSessionId = '';
+    if (cbInp) cbInp.value = '';
+    setFeedback('schwabOauthFeedback', true, localizeBackendText(data.message || loc('嘉信 OAuth2 授权已完成并加密保存！', 'Schwab OAuth2 token saved and verified!')));
+    await loadSettingsIntoDrawer();
+    await refresh();
+  } catch (err) {
+    setFeedback('schwabOauthFeedback', false, localizeBackendText(String(err.message || err)));
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function openLiveManualModal(fromArmModal = false) {
+  const modalBody = document.getElementById('liveManualModalBody');
+  const ackBtn = document.getElementById('btnAckLiveManual');
+  const hintEl = document.getElementById('liveManualScrollHint');
+  if (modalBody) modalBody.innerHTML = loc('正在加载《实盘交易手册》…', 'Loading Live Trading Manual...');
+  if (ackBtn) {
+    ackBtn.disabled = !_liveManualReadDone;
+    ackBtn.style.display = fromArmModal ? 'inline-flex' : 'inline-flex';
+  }
+  if (hintEl) {
+    hintEl.style.color = _liveManualReadDone ? 'var(--gain)' : 'var(--warn)';
+    hintEl.textContent = _liveManualReadDone
+      ? loc('已完成滚动阅读，可点击下方按钮确认。', 'Scroll check passed. You may confirm below.')
+      : loc('请向下滚动阅读至手册底部以解锁「确认已完整阅读」按钮。', 'Please scroll to the bottom of the manual to enable confirmation.');
+  }
+  document.getElementById('liveManualBackdrop')?.classList.add('open');
+  const docs = await loadProjectManuals();
+  const liveMd = docs
+    ? (_curLang === 'en' ? (docs.live_manual_md_en || docs.live_manual_md) : (_curLang === 'zh-TW' ? toZhTW(docs.live_manual_md || '') : docs.live_manual_md))
+    : '';
+  if (modalBody && liveMd) {
+    modalBody.innerHTML = _renderSafeMarkdown(liveMd, { skipFirstH1: true });
+    modalBody.scrollTop = 0;
+    setTimeout(() => onLiveManualScroll(modalBody), 80);
+  }
+}
+
+function onLiveManualScroll(el) {
+  if (!el) return;
+  const reachedBottom = (el.scrollTop + el.clientHeight) >= (el.scrollHeight - 28);
+  if (reachedBottom) {
+    const ackBtn = document.getElementById('btnAckLiveManual');
+    const hintEl = document.getElementById('liveManualScrollHint');
+    if (ackBtn) ackBtn.disabled = false;
+    if (hintEl) {
+      hintEl.style.color = 'var(--gain)';
+      hintEl.textContent = loc('已滚动至手册底部，可点击下方「我已完整阅读并理解《实盘交易手册》」。', 'Reached bottom of manual. You may confirm below.');
+    }
+  }
+}
+
+function closeLiveManualModal() {
+  document.getElementById('liveManualBackdrop')?.classList.remove('open');
+}
+
+function confirmLiveManualRead() {
+  _liveManualReadDone = true;
+  const cb = document.getElementById('liveModalManualRead');
+  const pill = document.getElementById('liveModalManualPill');
+  if (cb) {
+    cb.disabled = false;
+    cb.checked = true;
+  }
+  if (pill) {
+    pill.className = 'pill pill-gain';
+    pill.textContent = loc('已阅读', 'Read');
+  }
+  closeLiveManualModal();
+}
+
+async function onTogglePredictionLiveClick() {
+  const cfg = (_predictionCache && _predictionCache.config) || {};
+  if (cfg.prediction_live_enabled) {
+    try {
+      const { res, data } = await postJsonApi('/api/prediction/live-mode', { mode: 'paper' });
+      if (!res.ok || !data.ok) throw new Error(data.error || ('HTTP ' + res.status));
+      await loadPredictionOverview();
+    } catch (err) {
+      alert(localizeBackendText(String(err.message || err)));
+    }
+    return;
+  }
+  openLiveArmModal('prediction');
+}
+
+let _liveArmPredProvider = 'polymarket';
+
+function switchLiveArmPredProvider(prov) {
+  _liveArmPredProvider = (prov === 'binance_prediction') ? 'binance_prediction' : 'polymarket';
+  _renderLiveArmPredSection();
+}
+
+function _renderLiveArmPredSection() {
+  const isBn = _liveArmPredProvider === 'binance_prediction';
+  const trackSwitch = document.getElementById('liveModalPredTrackSwitch');
+  if (trackSwitch) {
+    trackSwitch.style.display = 'flex';
+    trackSwitch.innerHTML = `<button type="button" class="${!isBn ? 'active' : ''}" onclick="switchLiveArmPredProvider('polymarket')">Polymarket CLOB (Polygon)</button>`
+      + `<button type="button" class="${isBn ? 'active' : ''}" onclick="switchLiveArmPredProvider('binance_prediction')">${loc('币安 Web3 预测 (SAPI)', 'Binance Web3 Prediction (SAPI)')}</button>`;
+  }
+  const titleEl = document.querySelector('#liveArmBackdrop h3');
+  if (titleEl) {
+    titleEl.textContent = isBn
+      ? loc('解锁币安 Web3 预测市场实盘', 'Enable Binance Web3 Prediction Live')
+      : loc('解锁 Polymarket 预测市场实盘', 'Enable Polymarket Prediction Live');
+  }
+  const gatesMap = (_predictionCache && _predictionCache.live_gates) || {};
+  const lg = gatesMap[_liveArmPredProvider] || (_predictionCache && _predictionCache.live_gate) || {};
+  const passedN = Number(lg.passed_count || 0);
+  const totalN = Number(lg.total_checks || 5);
+  const vName = isBn ? 'BINANCE WEB3 PREDICTION (SAPI)' : 'POLYMARKET CLOB (EIP-712)';
+  const rowEl = document.getElementById('liveModalCredRow');
+  if (rowEl) {
+    rowEl.innerHTML = `<span>${loc('目标轨道', 'Track')} <b>${vName}</b></span>`
+      + `<span class="pill ${lg.live_unlocked ? 'pill-gain' : 'pill-info'}">${loc(`参考就绪度 ${passedN}/${totalN}`, `Readiness ${passedN}/${totalN}`)}</span>`;
+  }
+  const predGateRow = document.getElementById('liveModalPredGateRow');
+  if (predGateRow) {
+    const checks = Array.isArray(lg.checks) ? lg.checks : [];
+    predGateRow.style.display = 'block';
+    predGateRow.innerHTML = checks.length
+      ? checks.map(c => {
+          const dotCls = c.passed ? 'ok' : (c.advisory ? 'warn' : 'err');
+          const tagTxt = c.advisory ? loc('参考', 'Ref') : loc('安全', 'Sec');
+          let actionBtn = '';
+          if (c.id === 'vault_mfa_key' && !c.passed) {
+            const vEnrolled = Boolean(lg.vault_enrolled);
+            const vUnsealed = Boolean(lg.vault_unsealed);
+            if (vEnrolled && !vUnsealed) {
+              actionBtn = `<button type="button" class="apple-gate-action" onclick="closeLiveArmModal(); openSettingsDrawer('security-vault');">${loc('去解封金库', 'Unseal Vault')}</button>`;
+            } else if (isBn) {
+              actionBtn = `<button type="button" class="apple-gate-action" onclick="jumpToBinanceApiSetup()">${loc('去配置币安 API', 'Set Binance API')}</button>`;
+            } else {
+              actionBtn = `<button type="button" class="apple-gate-action" onclick="jumpToPolymarketKeySetup('polymarket')">${loc('去录入私钥', 'Add Private Key')}</button>`;
+            }
+          }
+          return `<div class="apple-gate-row">
+            <div class="apple-gate-left">
+              <span class="apple-dot ${dotCls}"></span>
+              <span class="apple-gate-title">${escapeHtml(localizeBackendText(c.title || c.id || ''))}</span>
+              <span class="apple-gate-tag">${tagTxt}</span>
+            </div>
+            <div class="apple-gate-right">
+              <div class="apple-gate-val">${escapeHtml(localizeBackendText(c.current || ''))}</div>
+              ${actionBtn}
+            </div>
+          </div>`;
+        }).join('')
+      : `<div class="muted">${loc('正在同步就绪度参考…', 'Loading readiness metrics...')}</div>`;
+  }
+  const capLbl = document.getElementById('liveModalCapLabel');
+  if (capLbl) {
+    capLbl.textContent = isBn
+      ? loc('单笔实盘下注上限 (USDT，可自由设定)', 'Max Stake Per Order (USDT, customizable)')
+      : loc('单笔实盘下注上限 (USDC，可自由设定)', 'Max Stake Per Order (USDC, customizable)');
+  }
+}
+
+function openLiveArmModal(scope = 'default') {
+  _liveArmScope = scope === 'prediction' ? 'prediction' : 'default';
+  const isPred = _liveArmScope === 'prediction';
   const sys = (_lastData && _lastData.system) || {};
   const sv = sys.security_vault || {};
   const enrolled = Boolean(sv.enrolled);
@@ -4016,13 +4695,48 @@ function openLiveArmModal() {
   const capVal = Number(isCrypto ? (sys.futures_live_capital_cap_usd ?? 100) : (sys.live_tradfi_capital_cap_usd ?? 100));
   const credOk = Boolean(sys.live_credentials_ready);
   const vName = String(sys.venue || 'schwab').toUpperCase();
-  const rowEl = document.getElementById('liveModalCredRow');
-  if (rowEl) {
-    rowEl.innerHTML = `${loc('当前交易渠道：', 'Active Venue: ')}<b>${escapeHtml(vName)}</b> · `
-      + (credOk
-        ? `<span class="pill pill-gain">${loc('API 凭据已就绪', 'API Credentials Ready')}</span>`
-        : `<span class="pill pill-loss">${loc('未配置 API 凭据（请先在设置页配置）', 'Missing API Credentials')}</span>`);
+  const trackSwitch = document.getElementById('liveModalPredTrackSwitch');
+  if (isPred) {
+    const savedProv = String((_predictionCache && _predictionCache.config && _predictionCache.config.prediction_live_provider) || 'polymarket').toLowerCase();
+    _liveArmPredProvider = (savedProv === 'binance_prediction') ? 'binance_prediction' : 'polymarket';
+    _renderLiveArmPredSection();
+    if (!_predictionCache && typeof loadPredictionOverview === 'function') {
+      loadPredictionOverview().then(() => {
+        if (_liveArmScope === 'prediction') _renderLiveArmPredSection();
+      });
+    }
+  } else {
+    if (trackSwitch) trackSwitch.style.display = 'none';
+    const titleEl = document.querySelector('#liveArmBackdrop h3');
+    if (titleEl) titleEl.textContent = loc('解锁实盘自动下单', 'Enable Live Auto-Trading');
+    const rowEl = document.getElementById('liveModalCredRow');
+    if (rowEl) {
+      rowEl.innerHTML = `<span>${loc('交易渠道', 'Venue')} <b>${escapeHtml(vName)}</b></span>`
+        + (credOk
+          ? `<span class="pill pill-gain">${loc('API 凭据已就绪', 'Credentials Ready')}</span>`
+          : `<span class="pill pill-loss">${loc('未配置 API 凭据', 'Missing Credentials')}</span>`);
+    }
+    const predGateRow = document.getElementById('liveModalPredGateRow');
+    if (predGateRow) predGateRow.style.display = 'none';
+    const capLbl = document.getElementById('liveModalCapLabel');
+    if (capLbl) capLbl.textContent = loc('当前渠道实盘资金上限 (USD / USDT，可自由设定)', 'Live Capital Limit (USD / USDT, customizable)');
   }
+  const capRow = document.getElementById('liveModalCapRow');
+  if (capRow) capRow.style.display = 'block';
+  const ulkWrap = document.getElementById('liveModalUnlockAll')?.closest('label');
+  if (ulkWrap) ulkWrap.style.display = isPred ? 'none' : 'flex';
+
+  const manualCb = document.getElementById('liveModalManualRead');
+  const manualPill = document.getElementById('liveModalManualPill');
+  if (manualCb) {
+    manualCb.disabled = !_liveManualReadDone;
+    manualCb.checked = _liveManualReadDone;
+  }
+  if (manualPill) {
+    manualPill.className = 'pill ' + (_liveManualReadDone ? 'pill-gain' : 'pill-mute');
+    manualPill.textContent = _liveManualReadDone ? loc('已阅读', 'Read') : loc('待阅读', 'Required');
+  }
+
   const unenrolledBanner = document.getElementById('liveModalVaultUnenrolledBanner');
   if (unenrolledBanner) unenrolledBanner.style.display = enrolled ? 'none' : 'block';
   const mfaWrap = document.getElementById('liveModalMfaWrap');
@@ -4040,7 +4754,10 @@ function openLiveArmModal() {
     if (el) el.value = '';
   });
   const capInp = document.getElementById('liveModalCapInput');
-  if (capInp) capInp.value = String(capVal);
+  if (capInp) {
+    const predCapVal = Number((_predictionCache && _predictionCache.config && _predictionCache.config.prediction_max_stake_usd) ?? 50);
+    capInp.value = String(isPred ? predCapVal : capVal);
+  }
   const ulk = document.getElementById('liveModalUnlockAll');
   if (ulk) ulk.checked = Boolean(sys.live_unlock_all_strategies);
   const ack = document.getElementById('liveModalAckRisk');
@@ -4058,6 +4775,11 @@ function closeLiveArmModal() {
 async function confirmEnableLiveAuto() {
   const sys = (_lastData && _lastData.system) || {};
   const sv = sys.security_vault || {};
+  const manualRead = Boolean(document.getElementById('liveModalManualRead')?.checked) && _liveManualReadDone;
+  if (!manualRead) {
+    setFeedback('liveModalFeedback', false, loc('请先点击上方「阅读实盘交易手册」并完整阅读到底部确认后再开启实盘！', 'Please open and read the Live Trading Manual completely before enabling live mode.'));
+    return;
+  }
   const capVal = Number(document.getElementById('liveModalCapInput')?.value || 55);
   const unlockAll = Boolean(document.getElementById('liveModalUnlockAll')?.checked);
   const ack = Boolean(document.getElementById('liveModalAckRisk')?.checked);
@@ -4066,7 +4788,10 @@ async function confirmEnableLiveAuto() {
     mode: 'live',
     confirm_phrase: phrase,
     acknowledge_risk: ack,
+    live_manual_read: true,
     live_capital_cap_usd: capVal,
+    prediction_max_stake_usd: capVal,
+    prediction_live_provider: _liveArmPredProvider,
     unlock_all_strategies: unlockAll,
   };
   if (sv.enrolled) {
@@ -4075,17 +4800,24 @@ async function confirmEnableLiveAuto() {
       Object.assign(payload, _buildFactorPayload('liveModal'));
     }
   }
+  const endpoint = _liveArmScope === 'prediction' ? '/api/prediction/live-mode' : '/api/execution-mode';
   try {
-    const { res, data } = await postJsonApi('/api/execution-mode', payload);
+    const { res, data } = await postJsonApi(endpoint, payload);
     if (!res.ok || !data.ok) throw new Error(data.error || loc('解锁失败', 'Failed to arm live mode'));
     closeLiveArmModal();
-    await refresh();
+    if (_liveArmScope === 'prediction') {
+      await loadPredictionOverview();
+    } else {
+      await refresh();
+    }
   } catch (err) {
     setFeedback('liveModalFeedback', false, localizeBackendText(String(err.message || err)));
   }
 }
 
 let _predLedgerTab = 'positions';
+let _predEngineTab = 'routea';
+let _routeAState = { loading: false, data: null, lastFetchMs: 0, runningJob: '' };
 let _predExpandedIds = new Set();
 let _predTickTimer = null;
 let _predPollTimer = null;
@@ -4159,7 +4891,7 @@ function _ensurePredTimers() {
       if (st && (st.running || st.enabled)) {
         loadPredictionOverview();
       }
-    }, 5000);
+    }, 1500);
   }
 }
 
@@ -4176,20 +4908,742 @@ let _predLabWindows = 240;
 let _predBacktestRunning = false;
 let _predArbScanning = false;
 let _predClobPreview = null;
+function _readBoolPref(key, fallback = false) {
+  try {
+    const v = localStorage.getItem(key);
+    if (v === '1' || v === 'true') return true;
+    if (v === '0' || v === 'false') return false;
+  } catch (_) {}
+  return fallback;
+}
+
+function _writeBoolPref(key, val) {
+  try { localStorage.setItem(key, val ? '1' : '0'); } catch (_) {}
+}
+
+let _prismMakeState = { status: null, backtest: null, loading: false, btRunning: false, lastFetchMs: 0 };
+let _prismMindState = {
+  debate: null,
+  autoDebates: [],
+  forge: null,
+  memory: null,
+  debating: false,
+  forging: false,
+  lastFetchMs: 0,
+  subject: 'Fed cuts interest rates next meeting',
+  marketProb: '55',
+  priorProb: '',
+  useLlm: _readBoolPref('pq-prismmind-use-llm', false),
+  forgePrompt: '双均线动量突破 + 低波动率过滤',
+};
+let _autopilotCenterState = { data: null, domain: 'tradfi', loading: false, busyJob: '', lastFetchMs: 0, fetchedAtMs: 0 };
+let _autopilotModalTickTimer = null;
+let _autopilotModalSyncTimer = null;
+
+function _stopAutopilotModalTimers() {
+  if (_autopilotModalTickTimer) { clearInterval(_autopilotModalTickTimer); _autopilotModalTickTimer = null; }
+  if (_autopilotModalSyncTimer) { clearInterval(_autopilotModalSyncTimer); _autopilotModalSyncTimer = null; }
+}
+
+function _startAutopilotModalTimers() {
+  _stopAutopilotModalTimers();
+  _autopilotModalTickTimer = setInterval(() => {
+    const bd = document.getElementById('autopilotModalBackdrop');
+    if (!bd || !bd.classList.contains('open')) { _stopAutopilotModalTimers(); return; }
+    const c = _autopilotCenterState.data;
+    if (!c || c.global_paused || c.domain_paused) return;
+    const elapsedSec = Math.max(0, Math.floor((Date.now() - (_autopilotCenterState.fetchedAtMs || Date.now())) / 1000));
+    document.querySelectorAll('#autopilotModalBody [data-mc-cd-job]').forEach(el => {
+      const baseRem = Number(el.getAttribute('data-base-rem') || 0);
+      const iv = Math.max(5, Number(el.getAttribute('data-iv') || 60));
+      const isRun = el.getAttribute('data-running') === '1';
+      if (isRun) return;
+      const rem = Math.max(0, baseRem - elapsedSec);
+      const pct = Math.max(4, Math.min(100, ((iv - rem) / iv) * 100));
+      const txtEl = el.querySelector('.mc-cd-rem-txt');
+      const barEl = el.querySelector('.mc-cd-fill');
+      if (txtEl) txtEl.textContent = rem > 0 ? `${rem}s` : loc('即将触发', 'Due');
+      if (barEl) barEl.style.width = `${pct.toFixed(1)}%`;
+    });
+  }, 1000);
+  _autopilotModalSyncTimer = setInterval(() => {
+    const bd = document.getElementById('autopilotModalBackdrop');
+    if (!bd || !bd.classList.contains('open')) { _stopAutopilotModalTimers(); return; }
+    loadAutopilotCenter(_autopilotCenterState.domain || _getCurrentAutopilotDomain());
+  }, 4000);
+}
+
+function _getCurrentAutopilotDomain() {
+  const sysTrack = (_lastData && _lastData.system && _lastData.system.market_track)
+    || (_settingsSnap && _settingsSnap.config && _settingsSnap.config.market_track)
+    || '';
+  if (sysTrack && sysTrack !== 'crypto_spot') return 'tradfi';
+  const predPane = document.getElementById('partitionPredictionView');
+  if (predPane && predPane.style.display !== 'none') return 'prediction';
+  const cryptoPane = document.getElementById('partitionCryptoDerivView');
+  if (cryptoPane && cryptoPane.style.display !== 'none') return 'crypto';
+  return sysTrack === 'crypto_spot' ? 'crypto' : 'tradfi';
+}
+
+function _autopilotDomainMeta(dom) {
+  if (dom === 'tradfi') {
+    return {
+      tag: 'US EQUITIES · MISSION CONTROL',
+      iconSvg: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 20h18"/><path d="M5 16l4-5 4 3 6-8"/><circle cx="19" cy="6" r="1.5" fill="currentColor"/></svg>',
+      title: loc('传统金融 · 美股自动化调度中心', 'TradFi · US Equities Autopilot Center'),
+      sub: loc('独立调度美股核心主区（3 引擎）与 V5 前沿实验室（7 引擎）全自动闭环 · 与加密/预测严格分区隔离', 'Domain-isolated 7x24 orchestration for US Equities Core (3) & V5 Frontier Lab (7)'),
+      llmLabel: loc('红蓝投委会允许后台调大模型', 'Auto-LLM for IC Debate'),
+      pauseBtn: loc('暂停美股调度', 'Pause TradFi'),
+      resumeBtn: loc('恢复美股调度', 'Resume TradFi'),
+      igniteBtn: loc('全区一键点火', 'Run All TradFi'),
+      runningTag: loc('美股调度中枢运行中', 'TradFi Core Online'),
+      pausedTag: loc('美股调度中枢已暂停', 'TradFi Core Paused'),
+    };
+  }
+  if (dom === 'crypto') {
+    return {
+      tag: 'CRYPTO PERPS · MISSION CONTROL',
+      iconSvg: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 21 7 21 17 12 22 3 17 3 7"/><polyline points="3.3 7 12 12 20.7 7"/><line x1="12" y1="22" x2="12" y2="12"/></svg>',
+      title: loc('加密货币衍生品自动化调度中心', 'Crypto Derivatives Autopilot Center'),
+      sub: loc('独立调度多所永续行情矩阵、Alpha-X 引擎、跨三所费率套利与杠杆压力测试 · 与美股严格分区隔离', 'Domain-isolated 7x24 orchestration for Crypto Matrix, Alpha-X, 3-Venue Funding Arb & Leverage Stress'),
+      llmLabel: loc('允许后台自动调大模型', 'Auto-LLM'),
+      pauseBtn: loc('暂停加密调度', 'Pause Crypto'),
+      resumeBtn: loc('恢复加密调度', 'Resume Crypto'),
+      igniteBtn: loc('全区一键点火', 'Run All Crypto'),
+      runningTag: loc('加密调度中枢运行中', 'Crypto Core Online'),
+      pausedTag: loc('加密调度中枢已暂停', 'Crypto Core Paused'),
+    };
+  }
+  return {
+    tag: 'PREDICTION · MISSION CONTROL',
+    iconSvg: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 3v4M12 17v4M3 12h4M17 12h4"/><circle cx="12" cy="12" r="2.2" fill="currentColor"/></svg>',
+    title: loc('预测市场自动化调度中心', 'Prediction Markets Autopilot Center'),
+    sub: loc('独立调度组合套利雷达、5m 校准、CLOB 门禁、PrismMake 高频做市与 PrismMind 5-Agent 研投 · 与美股严格分区隔离', 'Domain-isolated 7x24 orchestration for Prediction Arb, Calibration, CLOB Gate, PrismMake & PrismMind'),
+    llmLabel: loc('允许后台自动调大模型', 'Auto-LLM Debate'),
+    pauseBtn: loc('暂停预测调度', 'Pause Prediction'),
+    resumeBtn: loc('恢复预测调度', 'Resume Prediction'),
+    igniteBtn: loc('全区一键点火', 'Run All Prediction'),
+    runningTag: loc('预测调度中枢运行中', 'Prediction Core Online'),
+    pausedTag: loc('预测调度中枢已暂停', 'Prediction Core Paused'),
+  };
+}
+let _hypRegistryState = {
+  byDomain: { tradfi: null, crypto: null, prediction: null },
+  loading: { tradfi: false, crypto: false, prediction: false },
+  evolving: { tradfi: false, crypto: false, prediction: false },
+  drafts: {
+    tradfi: '美股趋势跟随 + 低波动回撤护盾',
+    crypto: '加密永续 24h 唐奇安突破 + 波动滤网',
+    prediction: '预测市场二元概率漂移滤波 + 极端赔率回归',
+  },
+};
+
+function _renderDomainHypothesisTarget(domain) {
+  const dom = String(domain || 'tradfi');
+  if (dom === 'tradfi') {
+    const box = document.getElementById('tradfiHypothesisBox');
+    if (box) pqSetHtml(box, _buildHypothesisRegistryHtml('tradfi'));
+  } else if (dom === 'crypto') {
+    const box = document.getElementById('cryptoHypothesisBox');
+    if (box) pqSetHtml(box, _buildHypothesisRegistryHtml('crypto'));
+  } else if (dom === 'prediction') {
+    const box = document.getElementById('predHypothesisInlineBox');
+    if (box) pqSetHtml(box, _buildHypothesisRegistryHtml('prediction'));
+  }
+}
+
+async function loadHypothesisRegistry(domain = 'tradfi', force = false) {
+  const dom = String(domain || 'tradfi');
+  if (_hypRegistryState.loading[dom]) return;
+  if (!force && _hypRegistryState.byDomain[dom]) {
+    _renderDomainHypothesisTarget(dom);
+    return;
+  }
+  _hypRegistryState.loading[dom] = true;
+  try {
+    const res = await fetch('/api/prism-mind/hypotheses?domain=' + encodeURIComponent(dom), { cache: 'no-store' });
+    const d = await readJsonSafe(res);
+    if (res.ok && d && d.ok) {
+      _hypRegistryState.byDomain[dom] = d;
+    }
+  } catch (_) {}
+  _hypRegistryState.loading[dom] = false;
+  _renderDomainHypothesisTarget(dom);
+}
+
+async function evolveHypothesesUI(domain = 'tradfi') {
+  const dom = String(domain || 'tradfi');
+  if (_hypRegistryState.evolving[dom]) return;
+  _hypRegistryState.evolving[dom] = true;
+  _renderDomainHypothesisTarget(dom);
+  try {
+    const { res, data } = await postJsonApi('/api/prism-mind/hypotheses/evolve', { domain: dom }, 60000);
+    if (res.ok && data && data.ok && data.snapshot) {
+      _hypRegistryState.byDomain[dom] = data.snapshot;
+      if (typeof pushNotification === 'function') {
+        pushNotification({
+          category: 'system',
+          level: 'ok',
+          title: loc('跨市场假设演化完成', 'Hypothesis Evolution Done'),
+          body: loc(`已审计 ${data.evaluated || 0} 条假设（晋升 ${data.promoted || 0} · 淘汰 ${data.retired || 0}）`, `Audited ${data.evaluated || 0} hypotheses (Promoted ${data.promoted || 0}, Retired ${data.retired || 0})`),
+          source: 'HypothesisRegistry',
+        });
+      }
+    }
+  } catch (_) {}
+  _hypRegistryState.evolving[dom] = false;
+  _renderDomainHypothesisTarget(dom);
+}
+
+async function proposeHypothesisUI(domain = 'tradfi') {
+  const dom = String(domain || 'tradfi');
+  const prompt = String(_hypRegistryState.drafts[dom] || '').trim();
+  if (!prompt || _hypRegistryState.evolving[dom]) return;
+  _hypRegistryState.evolving[dom] = true;
+  _renderDomainHypothesisTarget(dom);
+  try {
+    const { res, data } = await postJsonApi('/api/prism-mind/hypotheses/propose', { domain: dom, prompt }, 45000);
+    if (res.ok && data && data.ok && data.snapshot) {
+      _hypRegistryState.byDomain[dom] = data.snapshot;
+      if (typeof pushNotification === 'function') {
+        const hyp = data.hypothesis || {};
+        pushNotification({
+          category: 'system',
+          level: hyp.status === 'AUDIT_FAILED' ? 'warn' : 'ok',
+          title: loc('新假设已完成隔离沙盒审计', 'New Hypothesis Audited'),
+          body: `${hyp.title || prompt} -> ${hyp.status || 'DONE'}`,
+          source: 'HypothesisRegistry',
+        });
+      }
+    }
+  } catch (_) {}
+  _hypRegistryState.evolving[dom] = false;
+  _renderDomainHypothesisTarget(dom);
+}
+
+function _buildHypothesisRegistryHtml(domain) {
+  const dom = String(domain || 'tradfi');
+  const snap = _hypRegistryState.byDomain[dom];
+  const busy = Boolean(_hypRegistryState.evolving[dom]);
+  if (!snap) {
+    return `<div class="empty" style="padding:18px;">${loc('正在连接跨市场假设演化引擎…', 'Connecting to Hypothesis Registry...')}</div>`;
+  }
+  const cnt = snap.counts || {};
+  const list = Array.isArray(snap.hypotheses) ? snap.hypotheses : [];
+  const trials = (snap.total_trials_by_domain || {})[dom] || 0;
+  const stMap = {
+    PROMOTED: { cls: 'pill-gain', dot: 'ok', txt: loc('已晋升', 'Promoted') },
+    INCUBATING: { cls: 'pill-info', dot: 'ok', txt: loc('孵化追踪', 'Incubating') },
+    PROPOSED: { cls: 'pill-mute', dot: 'warn', txt: loc('待首验', 'Proposed') },
+    DECAYED_RETIRED: { cls: 'pill-warn', dot: 'warn', txt: loc('衰减淘汰', 'Retired') },
+    AUDIT_FAILED: { cls: 'pill-loss', dot: 'err', txt: loc('违规拒收', 'Rejected') },
+  };
+  let html = `<div class="pred-lab-wrap" style="padding:0;">
+    <div class="pred-lab-toolbar" style="margin-bottom:8px;">
+      <div class="pred-lab-controls" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+        <span class="pill pill-info"><span class="apple-dot ok" style="display:inline-block;margin-right:5px;"></span>${loc('7×24 自动演化 · 15m · 隔离沙盒', '7x24 Auto-Evolution · 15m · Isolated Sandbox')}</span>
+        <span class="pill pill-gain">${loc(`晋升 ${cnt.PROMOTED || 0}`, `Promoted ${cnt.PROMOTED || 0}`)}</span>
+        <span class="pill pill-mute">${loc(`孵化 ${cnt.INCUBATING || 0} · 淘汰 ${cnt.DECAYED_RETIRED || 0} · 累计试验 ${trials}`, `Incub. ${cnt.INCUBATING || 0} · Retired ${cnt.DECAYED_RETIRED || 0} · Trials ${trials}`)}</span>
+      </div>
+      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+        <input type="text" class="cfg-input" style="width:230px;height:28px;font-size:11.5px;" value="${escapeHtml(_hypRegistryState.drafts[dom] || '')}" oninput="_hypRegistryState.drafts['${dom}']=this.value" placeholder="${loc('输入新假设思路入库审计…', 'Propose new hypothesis...')}">
+        <button type="button" class="btn btn-primary" style="height:28px;font-size:11.5px;" ${busy ? 'disabled' : ''} onclick="proposeHypothesisUI('${dom}')">${busy ? loc('审计中…', 'Auditing...') : loc('提交并零未来验证', 'Propose & Audit')}</button>
+        <button type="button" class="btn btn-ghost" style="height:28px;font-size:11.5px;" ${busy ? 'disabled' : ''} onclick="evolveHypothesesUI('${dom}')">${loc('重验演化', 'Re-Evolve')}</button>
+      </div>
+    </div>`;
+
+  if (list.length === 0) {
+    html += `<div class="empty" style="padding:18px;">${loc('暂无该市场假设记录。', 'No hypotheses recorded for this market yet.')}</div></div>`;
+    return html;
+  }
+
+  html += `<div class="table-box pred-ledger-scroll" style="max-height:260px;"><table class="pred-macro-table"><thead><tr>
+    <th>${loc('策略假设 / 数据源', 'Hypothesis / Data Source')}</th>
+    <th>${loc('生命周期状态', 'Lifecycle')}</th>
+    <th>${loc('零未来证明', 'Zero-Lookahead')}</th>
+    <th class="num">${loc('40% OOS 收益 / 基准 B&H', '40% OOS vs B&H')}</th>
+    <th class="num">${loc('OOS Sharpe / DSR 去水分', 'OOS SR / DSR')}</th>
+    <th class="num">${loc('评估 / 连续通过', 'Evals / Streak')}</th>
+  </tr></thead><tbody>`;
+  for (const h of list) {
+    const meta = stMap[h.status] || stMap.PROPOSED;
+    const oosR = h.latest_oos_return_pct != null ? `${Number(h.latest_oos_return_pct) >= 0 ? '+' : ''}${Number(h.latest_oos_return_pct).toFixed(2)}%` : '--';
+    const bhR = (h.benchmarks && h.benchmarks.buy_and_hold_pct != null) ? `${Number(h.benchmarks.buy_and_hold_pct) >= 0 ? '+' : ''}${Number(h.benchmarks.buy_and_hold_pct).toFixed(2)}%` : '--';
+    const srStr = h.latest_oos_sharpe != null ? Number(h.latest_oos_sharpe).toFixed(2) : '--';
+    const dsrStr = h.latest_dsr_prob != null ? `${(Number(h.latest_dsr_prob) * 100).toFixed(0)}%` : '--';
+    const rCls = h.latest_oos_return_pct != null ? (Number(h.latest_oos_return_pct) >= 0 ? 'gain' : 'loss') : '';
+    html += `<tr>
+      <td><b>${escapeHtml(h.title || h.hypothesis_id)}</b><span class="sec-sub" style="display:block;font-size:11px;">${escapeHtml(h.symbol || '')} · ${escapeHtml(h.bar_source || loc('等待首轮自动审计', 'Pending first auto-audit'))}${h.retirement_reason ? ' · ' + escapeHtml(h.retirement_reason) : ''}</span></td>
+      <td><span class="pill ${meta.cls}" style="font-size:11px;">${escapeHtml(meta.txt)}</span></td>
+      <td><span style="display:inline-flex;align-items:center;gap:5px;font-size:11.5px;"><span class="apple-dot ${h.prefix_invariance_passed ? 'ok' : (h.eval_count > 0 ? 'err' : 'warn')}"></span>${h.prefix_invariance_passed ? 'Prefix PASSED' : (h.eval_count > 0 ? 'BLOCKED' : 'PENDING')}</span></td>
+      <td class="num"><span class="${rCls}">${oosR}</span> <span class="sec-sub">/ ${bhR}</span></td>
+      <td class="num">${srStr} <span class="sec-sub">· DSR ${dsrStr}</span></td>
+      <td class="num">${h.eval_count || 0} · ${h.consecutive_oos_pass || 0}</td>
+    </tr>`;
+  }
+  html += `</tbody></table></div></div>`;
+  return html;
+}
+
+function openAutopilotModal(explicitDomain = '') {
+  const dom = ['tradfi', 'crypto', 'prediction'].includes(explicitDomain)
+    ? explicitDomain
+    : _getCurrentAutopilotDomain();
+  if (_autopilotCenterState.domain !== dom) {
+    _autopilotCenterState.domain = dom;
+    _autopilotCenterState.data = null;
+  }
+  const bd = document.getElementById('autopilotModalBackdrop');
+  if (bd) bd.classList.add('open');
+  renderAutopilotModal();
+  loadAutopilotCenter(dom);
+  _startAutopilotModalTimers();
+}
+
+function closeAutopilotModal() {
+  _stopAutopilotModalTimers();
+  document.getElementById('autopilotModalBackdrop')?.classList.remove('open');
+}
+
+function renderAutopilotModal() {
+  const c = _autopilotCenterState.data;
+  const dom = _autopilotCenterState.domain || _getCurrentAutopilotDomain();
+  const meta = _autopilotDomainMeta(dom);
+  const sheetEl = document.getElementById('autopilotModalSheet');
+  if (sheetEl) sheetEl.setAttribute('data-domain', dom);
+  const icoEl = document.getElementById('autopilotDomainIcon');
+  if (icoEl) pqSetHtml(icoEl, meta.iconSvg);
+  const tagEl = document.getElementById('autopilotDomainTag');
+  if (tagEl) tagEl.textContent = meta.tag;
+  const titleEl = document.getElementById('autopilotModalTitle');
+  const subEl = document.getElementById('autopilotModalSub');
+  if (titleEl) titleEl.textContent = meta.title;
+  if (subEl) subEl.textContent = meta.sub;
+
+  const dot = document.getElementById('topAutopilotDot');
+  if (dot && c) {
+    const isPaused = Boolean(c.global_paused || c.domain_paused);
+    dot.className = `ap-top-ico ${isPaused ? 'warn' : 'ok'}`;
+  }
+  if (dom === 'tradfi' && c) {
+    const labDot = document.getElementById('labAutopilotDot');
+    if (labDot) {
+      const isPaused = Boolean(c.global_paused || c.domain_paused);
+      labDot.className = `apple-dot ${isPaused ? 'warn' : 'ok'}`;
+    }
+  }
+  const bd = document.getElementById('autopilotModalBackdrop');
+  const body = document.getElementById('autopilotModalBody');
+  if (!bd || !body || !bd.classList.contains('open')) return;
+  pqSetHtml(body, _renderAutopilotCenterPanel());
+}
+
+function setPredEngineTab(tab) {
+  const allowed = ['routea', 'prismmake', 'prismmind', 'calibration', 'arbitrage', 'livegate'];
+  _predEngineTab = allowed.includes(tab) ? tab : 'routea';
+  document.querySelectorAll('#predEngineTabs button').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.etab === _predEngineTab);
+  });
+  if (_predEngineTab === 'routea') {
+    loadRouteAStatus(true);
+  } else if (_predEngineTab === 'prismmake') {
+    loadPrismMakeStatus();
+  } else if (_predEngineTab === 'prismmind') {
+    loadPrismMindAutoStatus(true);
+  }
+  if (_predictionCache) renderPredictionEnginePanel(_predictionCache, true);
+}
 
 function setPredLedgerTab(tab) {
-  const allowed = ['positions', 'settled', 'autolog', 'calibration', 'arbitrage', 'livegate'];
+  if (tab === 'autopilot') {
+    openAutopilotModal();
+    return;
+  }
+  if (['routea', 'prismmake', 'prismmind', 'calibration', 'arbitrage', 'livegate'].includes(tab)) {
+    setPredEngineTab(tab);
+    return;
+  }
+  const allowed = ['positions', 'settled', 'autolog'];
   _predLedgerTab = allowed.includes(tab) ? tab : 'positions';
   document.querySelectorAll('#predLedgerTabs button').forEach(btn => {
     btn.classList.toggle('active', btn.dataset.tab === _predLedgerTab);
   });
+  if (_predictionCache) renderPredictionLedgerPanel(_predictionCache, true);
+}
+
+async function loadAutopilotCenter(explicitDomain = '') {
+  const dom = ['tradfi', 'crypto', 'prediction'].includes(explicitDomain)
+    ? explicitDomain
+    : (_autopilotCenterState.domain || _getCurrentAutopilotDomain());
+  _autopilotCenterState.domain = dom;
+  if (_autopilotCenterState.loading) return;
+  _autopilotCenterState.loading = true;
+  try {
+    const res = await fetch(`/api/autopilot/center?domain=${encodeURIComponent(dom)}`, { cache: 'no-store' });
+    const d = await readJsonSafe(res);
+    if (res.ok && d.ok) {
+      _autopilotCenterState.data = d;
+      _autopilotCenterState.lastFetchMs = Date.now();
+      _autopilotCenterState.fetchedAtMs = Date.now();
+      if (typeof d.mind_auto_llm === 'boolean') _writeBoolPref('pq-autopilot-auto-llm', d.mind_auto_llm);
+      if (typeof d.mind_debate_use_llm === 'boolean') {
+        _prismMindState.useLlm = d.mind_debate_use_llm;
+        _writeBoolPref('pq-prismmind-use-llm', d.mind_debate_use_llm);
+      }
+    }
+  } catch (_) {}
+  _autopilotCenterState.loading = false;
+  renderAutopilotModal();
+}
+
+function _formatAutopilotNotif(action, jobId, extra, data) {
+  const act = String(action || '');
+  const jobs = (_autopilotCenterState.data && Array.isArray(_autopilotCenterState.data.jobs)) ? _autopilotCenterState.data.jobs : [];
+  const jobObj = jobs.find(j => j.id === jobId);
+  const jobName = jobObj ? loc(jobObj.label_cn, jobObj.label_en) : jobId;
+  const dom = (extra && extra.domain) || _autopilotCenterState.domain || 'tradfi';
+  const domTitle = _autopilotDomainMeta(dom).title;
+  if (act === 'set_mind_auto_llm') {
+    const on = Boolean(extra && extra.enabled);
+    return {
+      title: loc('设置已更改', 'Setting Updated'),
+      body: on
+        ? loc('「允许后台自动调大模型」设置已更改为：已开启', 'Setting "Auto-LLM Debate" changed to: Enabled')
+        : loc('「允许后台自动调大模型」设置已更改为：已关闭（使用 $0 本地引擎）', 'Setting "Auto-LLM Debate" changed to: Disabled ($0 local engine)'),
+    };
+  }
+  if (act === 'set_mind_debate_llm') {
+    const on = Boolean(extra && extra.enabled);
+    return {
+      title: loc('设置已更改', 'Setting Updated'),
+      body: on
+        ? loc('「5-Agent 研投使用云端/Ollama 大模型」设置已更改为：已开启', 'Setting "5-Agent Cloud/Ollama LLM" changed to: Enabled')
+        : loc('「5-Agent 研投使用云端/Ollama 大模型」设置已更改为：已关闭（使用 $0 本地引擎）', 'Setting "5-Agent Cloud/Ollama LLM" changed to: Disabled ($0 local engine)'),
+    };
+  }
+  if (act === 'pause_domain') {
+    return {
+      title: loc('调度设置已更改', 'Autopilot Setting Updated'),
+      body: loc(`「${domTitle}」已更改为：已暂停（不影响其他市场分区）`, `"${domTitle}" changed to: Paused (other market domains unaffected)`),
+    };
+  }
+  if (act === 'resume_domain') {
+    return {
+      title: loc('调度设置已更改', 'Autopilot Setting Updated'),
+      body: loc(`「${domTitle}」已更改为：全自动运行中`, `"${domTitle}" changed to: Running`),
+    };
+  }
+  if (act === 'run_domain_now') {
+    const qn = Number((data && data.queued_count) || 0);
+    return {
+      title: loc('全区调度已点火', 'Domain Autopilot Ignited'),
+      body: loc(`「${domTitle}」已并发触发 ${qn} 项引擎立即执行`, `"${domTitle}" dispatched ${qn} engines concurrently`),
+    };
+  }
+  if (act === 'pause_all') {
+    return {
+      title: loc('调度设置已更改', 'Autopilot Setting Updated'),
+      body: loc('「全自动调度总开关」已更改为：全部暂停', 'Global Autopilot switch changed to: Paused'),
+    };
+  }
+  if (act === 'resume_all') {
+    return {
+      title: loc('调度设置已更改', 'Autopilot Setting Updated'),
+      body: loc('「全自动调度总开关」已更改为：全部恢复运行', 'Global Autopilot switch changed to: Running'),
+    };
+  }
+  if (act === 'pause_job') {
+    return {
+      title: loc('调度设置已更改', 'Autopilot Setting Updated'),
+      body: loc(`作业「${jobName}」状态已更改为：已暂停`, `Job "${jobName}" changed to: Paused`),
+    };
+  }
+  if (act === 'resume_job') {
+    return {
+      title: loc('调度设置已更改', 'Autopilot Setting Updated'),
+      body: loc(`作业「${jobName}」状态已更改为：全自动运行中`, `Job "${jobName}" changed to: Running`),
+    };
+  }
+  if (act === 'run_now') {
+    const tail = data && data.summary ? `（${data.summary}）` : '';
+    return {
+      title: loc('作业已手动触发', 'Job Triggered'),
+      body: loc(`已立即执行「${jobName}」${tail}`, `Executed "${jobName}" now${tail}`),
+    };
+  }
+  return {
+    title: loc(data && data.title ? data.title : '设置已更改', 'Setting Updated'),
+    body: String((data && (data.summary || data.error)) || loc('设置已保存生效', 'Settings saved')),
+  };
+}
+
+async function controlAutopilotCenter(action, jobId = '', extra = {}) {
+  const dom = (extra && extra.domain) || _autopilotCenterState.domain || _getCurrentAutopilotDomain();
+  _autopilotCenterState.busyJob = jobId || action;
+  if (action === 'set_mind_auto_llm') _writeBoolPref('pq-autopilot-auto-llm', Boolean(extra && extra.enabled));
+  renderAutopilotModal();
+  try {
+    const { res, data } = await postJsonApi(
+      '/api/autopilot/control',
+      Object.assign({ action, job_id: jobId, domain: dom }, extra),
+      45000
+    );
+    if (data && data.center) {
+      _autopilotCenterState.data = data.center;
+      _autopilotCenterState.lastFetchMs = Date.now();
+      _autopilotCenterState.fetchedAtMs = Date.now();
+      if (typeof data.center.mind_auto_llm === 'boolean') _writeBoolPref('pq-autopilot-auto-llm', data.center.mind_auto_llm);
+      if (typeof data.center.mind_debate_use_llm === 'boolean') {
+        _prismMindState.useLlm = data.center.mind_debate_use_llm;
+        _writeBoolPref('pq-prismmind-use-llm', data.center.mind_debate_use_llm);
+      }
+    } else {
+      await loadAutopilotCenter(dom);
+    }
+    if (action === 'run_domain_now') {
+      setTimeout(() => {
+        loadAutopilotCenter(dom);
+        if (dom === 'tradfi') loadLabOverview();
+      }, 2200);
+    }
+    if (action === 'run_now' && String(jobId).startsWith('tradfi_lab')) {
+      loadLabOverview();
+      if (jobId === 'tradfi_lab_hypotheses') loadHypothesisRegistry('tradfi', true);
+    } else if (action === 'run_now' && String(jobId).startsWith('tradfi_')) {
+      if (typeof refresh === 'function') refresh();
+    }
+    if (typeof pushNotification === 'function') {
+      const ok = Boolean(res.ok && data && data.ok);
+      const msg = ok
+        ? _formatAutopilotNotif(action, jobId, Object.assign({ domain: dom }, extra), data)
+        : { title: loc('设置更改失败', 'Update Failed'), body: String((data && data.error) || loc('请稍后重试', 'Please retry')) };
+      pushNotification({
+        category: 'system',
+        level: ok ? 'ok' : 'warn',
+        title: msg.title,
+        body: msg.body,
+        source: 'Autopilot',
+      });
+    }
+  } catch (_) {}
+  _autopilotCenterState.busyJob = '';
+  renderAutopilotModal();
+}
+
+async function togglePrismMindUseLlm(checked) {
+  const on = Boolean(checked);
+  _prismMindState.useLlm = on;
+  _writeBoolPref('pq-prismmind-use-llm', on);
+  try {
+    const { res, data } = await postJsonApi('/api/autopilot/control', { action: 'set_mind_debate_llm', enabled: on }, 15000);
+    if (data && data.center) {
+      _autopilotCenterState.data = data.center;
+      _autopilotCenterState.lastFetchMs = Date.now();
+    }
+    if (typeof pushNotification === 'function') {
+      const ok = Boolean(res.ok && data && data.ok);
+      const msg = _formatAutopilotNotif('set_mind_debate_llm', '', { enabled: on }, data);
+      pushNotification({
+        category: 'system',
+        level: ok ? 'ok' : 'warn',
+        title: msg.title,
+        body: msg.body,
+        source: 'PrismMind',
+      });
+    }
+  } catch (_) {}
+}
+
+async function loadRouteAStatus(forceRedraw = false) {
+  if (_routeAState.loading) return;
+  _routeAState.loading = true;
+  try {
+    const res = await fetch('/api/prediction/route-a/status', { cache: 'no-store' });
+    const d = await readJsonSafe(res);
+    if (res.ok && d.ok) {
+      _routeAState.data = d;
+      _routeAState.lastFetchMs = Date.now();
+    }
+  } catch (_) {}
+  _routeAState.loading = false;
+  if (_predictionCache && _predEngineTab === 'routea' && forceRedraw) {
+    renderPredictionEnginePanel(_predictionCache, true);
+  }
+}
+
+async function switchPredictionAlphaMode(mode) {
+  const target = mode === 'legacy_5m_twap' ? 'legacy_5m_twap' : 'route_a_multi_alpha';
+  try {
+    const { res, data } = await postJsonApi('/api/prediction/auto-toggle', { alpha_mode: target });
+    if (res.ok && data.ok) {
+      if (typeof pushNotification === 'function') {
+        pushNotification({
+          category: 'system',
+          level: 'ok',
+          title: loc('预测策略引擎已切换', 'Prediction Alpha Mode Switched'),
+          body: target === 'route_a_multi_alpha'
+            ? loc('已切换至 Route A 多支柱真 Alpha（Deribit 期权曲面 + 慢盘官方 LP + PrismMind 慢盘执行 + 真完备集套利）。', 'Switched to Route A Multi-Alpha (Deribit Surface + Slow LP + PrismMind + Verified Arb).')
+            : loc('已切换至 5m 亚式 60s TWAP 观测/交易模式。', 'Switched to 5m Asian 60s TWAP mode.'),
+          source: 'Route A',
+        });
+      }
+      await loadRouteAStatus(true);
+      await loadPredictionOverview();
+    }
+  } catch (_) {}
+}
+
+async function triggerRouteAJob(jobId) {
+  if (_routeAState.runningJob) return;
+  _routeAState.runningJob = jobId;
+  if (_predictionCache && _predEngineTab === 'routea') renderPredictionEnginePanel(_predictionCache, true);
+  try {
+    const { res, data } = await postJsonApi('/api/autopilot/control', { action: 'run_now', job_id: jobId, domain: 'prediction' }, 45000);
+    if (res.ok && data.ok && typeof pushNotification === 'function') {
+      pushNotification({
+        category: 'system',
+        level: 'ok',
+        title: loc('支柱刷新完成', 'Alpha Pillar Refreshed'),
+        body: localizeBackendText(String(data.summary || jobId)),
+        source: 'Route A',
+      });
+    }
+  } catch (_) {}
+  _routeAState.runningJob = '';
+  await loadRouteAStatus(true);
+  await loadPredictionOverview();
+}
+
+async function loadPrismMakeStatus() {
+  if (_prismMakeState.loading) return;
+  _prismMakeState.loading = true;
+  try {
+    const res = await fetch('/api/prism-make/status', { cache: 'no-store' });
+    const d = await readJsonSafe(res);
+    if (res.ok && d.ok) {
+      _prismMakeState.status = d;
+      if (d.auto_backtest) _prismMakeState.backtest = d.auto_backtest;
+      _prismMakeState.lastFetchMs = Date.now();
+    }
+  } catch (_) {}
+  _prismMakeState.loading = false;
+  if (_predictionCache && _predEngineTab === 'prismmake') renderPredictionEnginePanel(_predictionCache, true);
+}
+
+async function loadPrismMindAutoStatus(forceRedraw = false) {
+  try {
+    const res = await fetch('/api/prism-mind/status', { cache: 'no-store' });
+    const d = await readJsonSafe(res);
+    if (res.ok && d.ok) {
+      _prismMindState.memory = d.memory || _prismMindState.memory;
+      _prismMindState.autoDebates = Array.isArray(d.auto_debates) ? d.auto_debates : [];
+      if (typeof d.mind_debate_use_llm === 'boolean') {
+        _prismMindState.useLlm = d.mind_debate_use_llm;
+        _writeBoolPref('pq-prismmind-use-llm', d.mind_debate_use_llm);
+      }
+      if (typeof d.mind_auto_llm === 'boolean') {
+        _writeBoolPref('pq-autopilot-auto-llm', d.mind_auto_llm);
+      }
+      if (!_prismMindState.debate && d.latest_debate) _prismMindState.debate = d.latest_debate;
+      if (!_prismMindState.forge && d.auto_forge) _prismMindState.forge = d.auto_forge;
+      _prismMindState.lastFetchMs = Date.now();
+    }
+  } catch (_) {}
+  if (_predictionCache && _predEngineTab === 'prismmind' && forceRedraw) {
+    renderPredictionEnginePanel(_predictionCache, true);
+  }
+  loadHypothesisRegistry('prediction', forceRedraw);
+}
+
+async function startPrismMakeWs() {
+  try {
+    const { res, data } = await postJsonApi('/api/prism-make/ws-start', {});
+    if (res.ok && data.ok) {
+      if (typeof pushNotification === 'function') {
+        pushNotification({ category: 'system', level: 'ok', title: loc('PrismMake 双路 WS 已启动', 'PrismMake Dual-WS Started'), body: loc('已后台拉起 Binance + Polymarket CLOB 毫秒级流引擎。', 'Binance + Polymarket CLOB WebSocket streams started.'), source: 'PrismMake' });
+      }
+      await loadPrismMakeStatus();
+    }
+  } catch (_) {}
+}
+
+async function runPrismMakeBacktestUI() {
+  if (_prismMakeState.btRunning) return;
+  _prismMakeState.btRunning = true;
   if (_predictionCache) renderPredictionLedgerPanel(_predictionCache);
+  try {
+    const { res, data } = await postJsonApi('/api/prism-make/backtest', { order_size_shares: 10, max_inventory_shares: 30 }, 45000);
+    if (res.ok && data.ok) {
+      _prismMakeState.backtest = data;
+      if (typeof pushNotification === 'function') {
+        pushNotification({ category: 'system', level: 'info', title: loc('PrismMake 因果 L2 回测完成', 'PrismMake Causal L2 Backtest Done'), body: loc(`已验证 ${data.markets_tested} 个真实市场 (${data.total_raw_frames} 帧 L2) · 零未来函数`, `Audited ${data.markets_tested} markets (${data.total_raw_frames} L2 frames)`), source: 'PrismMake' });
+      }
+    }
+  } catch (_) {}
+  _prismMakeState.btRunning = false;
+  if (_predictionCache && _predEngineTab === 'prismmake') renderPredictionEnginePanel(_predictionCache, true);
+}
+
+async function loadPrismMindMemory() {
+  try {
+    const res = await fetch('/api/prism-mind/memory', { cache: 'no-store' });
+    const d = await readJsonSafe(res);
+    if (res.ok && d.ok) _prismMindState.memory = d;
+  } catch (_) {}
+  if (_predictionCache && _predEngineTab === 'prismmind') renderPredictionEnginePanel(_predictionCache, true);
+}
+
+async function runPrismMindDebateUI() {
+  if (_prismMindState.debating) return;
+  const subj = String(document.getElementById('pmSubjectInput')?.value ?? _prismMindState.subject ?? '').trim();
+  const mProbStr = String(document.getElementById('pmMarketProbInput')?.value ?? _prismMindState.marketProb ?? '55');
+  const qRaw = String(document.getElementById('pmPriorProbInput')?.value ?? _prismMindState.priorProb ?? '').trim();
+  const useLlmEl = document.getElementById('pmUseLlmChk');
+  const useLlm = useLlmEl ? Boolean(useLlmEl.checked) : Boolean(_prismMindState.useLlm);
+  if (!subj) return;
+  _prismMindState.subject = subj;
+  _prismMindState.marketProb = mProbStr;
+  _prismMindState.priorProb = qRaw;
+  _prismMindState.useLlm = useLlm;
+  const mProb = Number(mProbStr || 55) / 100.0;
+  _prismMindState.debating = true;
+  if (_predictionCache) renderPredictionEnginePanel(_predictionCache, true);
+  try {
+    const payload = { subject: subj, domain: 'prediction', market_prob: mProb, use_llm: useLlm };
+    if (qRaw) payload.quant_prior_prob = Number(qRaw) / 100.0;
+    const { res, data } = await postJsonApi('/api/prism-mind/debate', payload, 45000);
+    if (res.ok && data.ok) {
+      _prismMindState.debate = data;
+      if (typeof pushNotification === 'function') {
+        pushNotification({ category: 'trade', level: data.action === 'ABSTAIN_HALLUCINATION' ? 'warn' : 'ok', title: loc(`PrismMind 5-Agent 裁决：${data.action}`, `PrismMind Verdict: ${data.action}`), body: String(data.rationale || ''), source: 'PrismMind' });
+      }
+    }
+  } catch (_) {}
+  _prismMindState.debating = false;
+  if (_predictionCache && _predEngineTab === 'prismmind') renderPredictionEnginePanel(_predictionCache, true);
+}
+
+async function runPrismMindForgeUI() {
+  if (_prismMindState.forging) return;
+  const prompt = String(document.getElementById('pmForgePromptInput')?.value ?? _prismMindState.forgePrompt ?? '').trim() || '双均线动量突破 + 低波动率过滤';
+  _prismMindState.forgePrompt = prompt;
+  _prismMindState.forging = true;
+  if (_predictionCache) renderPredictionEnginePanel(_predictionCache, true);
+  try {
+    const { res, data } = await postJsonApi('/api/prism-mind/forge', { prompt }, 30000);
+    _prismMindState.forge = data;
+    if (typeof pushNotification === 'function') {
+      pushNotification({ category: 'system', level: data.approved ? 'ok' : 'warn', title: loc(`策略工坊审计：${data.overfit_verdict || ''}`, `Strategy Forge: ${data.overfit_verdict || ''}`), body: String((data.prefix_invariance && data.prefix_invariance.reason) || ''), source: 'PrismMind' });
+    }
+  } catch (_) {}
+  _prismMindState.forging = false;
+  if (_predictionCache && _predEngineTab === 'prismmind') renderPredictionEnginePanel(_predictionCache, true);
 }
 
 async function scanPredArbitrage() {
   if (_predArbScanning) return;
   _predArbScanning = true;
-  if (_predictionCache) renderPredictionLedgerPanel(_predictionCache);
+  if (_predictionCache) renderPredictionEnginePanel(_predictionCache, true);
   const meta = document.getElementById('predScanMeta');
   if (meta) meta.textContent = loc('正在扫描 Polymarket 多候选完备集与跨期/行权价逻辑倒挂…', 'Scanning Complete-Set & Monotonicity arbs...');
   try {
@@ -4207,7 +5661,7 @@ async function scanPredArbitrage() {
     if (meta) meta.textContent = String(err.message || err);
   } finally {
     _predArbScanning = false;
-    if (_predictionCache) renderPredictionLedgerPanel(_predictionCache);
+    if (_predictionCache) renderPredictionEnginePanel(_predictionCache, true);
   }
 }
 
@@ -4236,7 +5690,7 @@ async function previewPredClobOrder() {
     if (!res.ok || !d.ok) throw new Error(d.error || 'Preview failed');
     _predClobPreview = d;
     if (_predictionCache && d.gate) _predictionCache.live_gate = d.gate;
-    if (_predictionCache) renderPredictionLedgerPanel(_predictionCache);
+    if (_predictionCache) renderPredictionEnginePanel(_predictionCache, true);
     if (meta) meta.textContent = d.message || loc('已生成 EIP-712 Maker Post-Only 演练单', 'EIP-712 Maker preview generated');
   } catch (err) {
     if (meta) meta.textContent = String(err.message || err);
@@ -4245,18 +5699,18 @@ async function previewPredClobOrder() {
 
 function setPredLabSymbol(sym) {
   _predLabSymbol = String(sym || 'BTCUSDT').toUpperCase();
-  if (_predictionCache) renderPredictionLedgerPanel(_predictionCache);
+  if (_predictionCache) renderPredictionEnginePanel(_predictionCache, true);
 }
 
 function setPredLabWindows(winN) {
   _predLabWindows = Math.max(40, Math.min(600, Number(winN) || 240));
-  if (_predictionCache) renderPredictionLedgerPanel(_predictionCache);
+  if (_predictionCache) renderPredictionEnginePanel(_predictionCache, true);
 }
 
 async function runPredBacktest() {
   if (_predBacktestRunning) return;
   _predBacktestRunning = true;
-  if (_predictionCache) renderPredictionLedgerPanel(_predictionCache);
+  if (_predictionCache) renderPredictionEnginePanel(_predictionCache, true);
   const meta = document.getElementById('predScanMeta');
   if (meta) {
     meta.textContent = loc(
@@ -4285,7 +5739,7 @@ async function runPredBacktest() {
     if (meta) meta.textContent = String(err.message || err);
   } finally {
     _predBacktestRunning = false;
-    if (_predictionCache) renderPredictionLedgerPanel(_predictionCache);
+    if (_predictionCache) renderPredictionEnginePanel(_predictionCache, true);
   }
 }
 
@@ -4371,8 +5825,94 @@ async function scanPrediction(useLlm) {
   }
 }
 
+function showPredToast(ok, message, titleOverride, categoryOverride) {
+  if (typeof pushNotification === 'function') {
+    pushNotification({
+      category: categoryOverride || (ok ? 'trade' : 'risk'),
+      level: ok ? 'ok' : 'warn',
+      title: titleOverride || (ok ? loc('预测市场成交', 'Prediction Order Filled') : loc('预测市场风控提示', 'Prediction Notice')),
+      body: String(message || ''),
+      source: 'Polymarket',
+    });
+    return;
+  }
+}
+
+function ingestPredictionEventsForNotif(d) {
+  if (!d || typeof pushNotification !== 'function' || typeof _notifState === 'undefined') return;
+  const lg = d.ledger || {};
+  const positions = Array.isArray(lg.positions) ? lg.positions : [];
+  const settled = Array.isArray(lg.settled) ? lg.settled : [];
+
+  if (!_notifState.predBootstrapped) {
+    _notifState.predBootstrapped = true;
+    for (const p of positions) {
+      if (p && p.market_id) _notifState.predSeenPos.add(`${p.market_id}:${p.opened_utc || ''}`);
+    }
+    for (const s of settled) {
+      if (s && s.market_id) _notifState.predSeenSettled.add(`${s.market_id}:${s.settled_utc || ''}`);
+    }
+    for (const s of settled.slice(-5)) {
+      const sym = String(s.underlying_symbol || '').replace('USDT', '') || 'Polymarket';
+      const pnl = Number(s.pnl_usd || 0);
+      const isEarly = String(s.settlement_type || '') === 'EARLY_EXIT';
+      pushNotification({
+        id: `pred-set-${s.market_id || ''}-${s.settled_utc || ''}`,
+        category: 'trade',
+        level: pnl >= 0 ? 'ok' : 'err',
+        title: isEarly
+          ? loc(`预测盘中平仓 · ${sym}`, `Prediction Early Exit · ${sym}`)
+          : loc(`预测到期结算 · ${sym}`, `Prediction Settled · ${sym}`),
+        body: `${s.side || ''} ${((Number(s.entry_prob || 0)) * 100).toFixed(1)}¢ -> ${((Number(s.exit_prob ?? (s.outcome_won ? 1 : 0))) * 100).toFixed(0)}¢ · ${pnl >= 0 ? '+' : ''}$${pnl.toFixed(2)}`,
+        source: 'Polymarket',
+        ts: s.settled_utc,
+        silent: true,
+      });
+    }
+    return;
+  }
+
+  for (const p of positions) {
+    const pk = `${p.market_id || ''}:${p.opened_utc || ''}`;
+    if (!p.market_id || _notifState.predSeenPos.has(pk)) continue;
+    _notifState.predSeenPos.add(pk);
+    const sym = String(p.underlying_symbol || '').replace('USDT', '') || 'Polymarket';
+    pushNotification({
+      id: `pred-open-${pk}`,
+      category: 'trade',
+      level: 'info',
+      title: loc(`预测自动建仓 · ${sym}`, `Prediction Auto Entry · ${sym}`),
+      body: `${p.side || ''} @ ${(Number(p.entry_prob || 0) * 100).toFixed(1)}¢ · $${Number(p.stake_usd || 0).toFixed(2)}`,
+      source: 'Polymarket',
+      ts: p.opened_utc,
+    });
+  }
+
+  for (const s of settled.slice(-8)) {
+    const sk = `${s.market_id || ''}:${s.settled_utc || ''}`;
+    if (!s.market_id || _notifState.predSeenSettled.has(sk)) continue;
+    _notifState.predSeenSettled.add(sk);
+    const sym = String(s.underlying_symbol || '').replace('USDT', '') || 'Polymarket';
+    const pnl = Number(s.pnl_usd || 0);
+    const isEarly = String(s.settlement_type || '') === 'EARLY_EXIT';
+    pushNotification({
+      id: `pred-set-${s.market_id || ''}-${s.settled_utc || ''}`,
+      category: 'trade',
+      level: pnl >= 0 ? 'ok' : 'err',
+      title: isEarly
+        ? loc(`预测盘中平仓 · ${sym}`, `Prediction Early Exit · ${sym}`)
+        : loc(`预测到期结算 · ${sym}`, `Prediction Settled · ${sym}`),
+      body: `${s.side || ''} ${(Number(s.entry_prob || 0) * 100).toFixed(1)}¢ -> ${(Number(s.exit_prob ?? (s.outcome_won ? 1 : 0)) * 100).toFixed(0)}¢ · ${pnl >= 0 ? '+' : ''}$${pnl.toFixed(2)}`,
+      source: 'Polymarket',
+      ts: s.settled_utc,
+    });
+  }
+}
+
 async function placeBestPredBet(marketId, forcedSide) {
   const meta = document.getElementById('predScanMeta');
+  const btn = !marketId ? document.getElementById('btnPredBetBest') : null;
+  if (btn) btn.disabled = true;
   try {
     const payload = {};
     if (marketId) payload.market_id = marketId;
@@ -4380,15 +5920,18 @@ async function placeBestPredBet(marketId, forcedSide) {
     const { res, data: d } = await postJsonApi('/api/prediction/paper-bet', payload);
     if (!res.ok || !d.ok) throw new Error(d.error || d.reason || 'Bet failed');
     await loadPredictionOverview();
-    if (meta) {
-      const pos = d.position || {};
-      meta.textContent = loc(
-        `已完成模拟建仓：${pos.side || ''} @ ${((pos.entry_prob || 0) * 100).toFixed(1)}¢ · ${fmtUsd(pos.stake_usd || 0)}`,
-        `Paper bet filled: ${pos.side || ''} @ ${((pos.entry_prob || 0) * 100).toFixed(1)}c · ${fmtUsd(pos.stake_usd || 0)}`
-      );
-    }
+    const pos = d.position || {};
+    const okMsg = loc(
+      `已完成模拟建仓：${pos.side || ''} @ ${((pos.entry_prob || 0) * 100).toFixed(1)}¢ · ${fmtUsd(pos.stake_usd || 0)}`,
+      `Paper bet filled: ${pos.side || ''} @ ${((pos.entry_prob || 0) * 100).toFixed(1)}c · ${fmtUsd(pos.stake_usd || 0)}`
+    );
+    if (meta) meta.textContent = okMsg;
+    showPredToast(true, okMsg);
   } catch (err) {
-    if (meta) meta.textContent = String(err.message || err);
+    const errMsg = String(err.message || err);
+    showPredToast(false, errMsg);
+  } finally {
+    if (btn) btn.disabled = false;
   }
 }
 
@@ -4527,9 +6070,40 @@ function _renderAutopilotPill(apStatus, jobId) {
   return `<span class="pill pill-gain" style="font-size:11px;" title="${escapeHtml(job.last_summary || '')}">${loc(`全自动运行 · ${nxtStr}后刷新`, `Autopilot · Next ${nxtStr}`)}</span>`;
 }
 
+const _PRED_COIN_ORDER = { BTC: 0, ETH: 1, SOL: 2, XRP: 3, BNB: 4, DOGE: 5 };
+
+function _sortCryptoArenaRowsStable(rows) {
+  const nowMs = Date.now();
+  return [...rows].sort((a, b) => {
+    const aIv = Math.max(60, Number(a.short_interval_sec || 300));
+    const bIv = Math.max(60, Number(b.short_interval_sec || 300));
+    const aClk = _computePredWindowClock(a.event_start_utc || '', a.end_date || '', aIv, a.seconds_to_expiry, a.window_started !== false, nowMs);
+    const bClk = _computePredWindowClock(b.event_start_utc || '', b.end_date || '', bIv, b.seconds_to_expiry, b.window_started !== false, nowMs);
+    // 1) 正在交易中的盘口永远在前，即将开盘在后
+    const aUp = aClk.phase === 'upcoming' ? 1 : 0;
+    const bUp = bClk.phase === 'upcoming' ? 1 : 0;
+    if (aUp !== bUp) return aUp - bUp;
+    // 2) 周期固定：5m 在前，15m 在后
+    if (aIv !== bIv) return aIv - bIv;
+    // 3) 币种固定槽位：BTC -> ETH -> SOL -> XRP -> 其余按字母
+    const aSym = String(a.underlying_symbol || '').replace('USDT', '') || String(a.slug || '').split('-')[0].toUpperCase() || 'ZZZ';
+    const bSym = String(b.underlying_symbol || '').replace('USDT', '') || String(b.slug || '').split('-')[0].toUpperCase() || 'ZZZ';
+    const aRank = _PRED_COIN_ORDER[aSym] ?? 99;
+    const bRank = _PRED_COIN_ORDER[bSym] ?? 99;
+    if (aRank !== bRank) return aRank - bRank;
+    if (aSym !== bSym) return aSym.localeCompare(bSym);
+    // 4) 同币同周期按到期时间固定
+    const aEnd = String(a.end_date || '');
+    const bEnd = String(b.end_date || '');
+    if (aEnd !== bEnd) return aEnd.localeCompare(bEnd);
+    return String(a.market_id || '').localeCompare(String(b.market_id || ''));
+  });
+}
+
 function _renderCryptoArenaCards(rows) {
+  const orderedRows = _sortCryptoArenaRowsStable(rows);
   let html = '<div class="pred-arena-grid">';
-  for (const r of rows) {
+  for (const r of orderedRows) {
     const act = String(r.action || 'PASS');
     const sym = String(r.underlying_symbol || '').replace('USDT', '') || String(r.slug || '').split('-')[0].toUpperCase() || 'COIN';
     const coinCls = ['BTC', 'ETH', 'SOL', 'XRP'].includes(sym) ? sym.toLowerCase() : '';
@@ -4586,7 +6160,7 @@ function _renderCryptoArenaCards(rows) {
       if (stakeSug > 0 && (!jv || jv.passed) && (act === 'BET_YES' || act === 'BET_NO')) {
         const isUp = act === 'BET_YES';
         const dirTxt = isUp ? loc('建议买涨', 'Buy UP') : loc('建议买跌', 'Buy DOWN');
-        return `<span class="pred-verdict-chip ${isUp ? 'go-up' : 'go-dn'}" title="${escapeHtml(quantTip)}">★ ${dirTxt} · ${fmtUsd(stakeSug)}</span>`;
+        return `<span class="pred-verdict-chip ${isUp ? 'go-up' : 'go-dn'}" title="${escapeHtml(quantTip)}">${dirTxt} · ${fmtUsd(stakeSug)}</span>`;
       }
       const jTip = jv ? `${_curLang === 'en' ? (jv.summary_en || '') : (jv.summary_cn || '')} | ${quantTip}` : quantTip;
       return `<span class="pred-verdict-chip" title="${escapeHtml(jTip)}">${escapeHtml(_humanizePredHoldReason(jv))}</span>`;
@@ -4637,11 +6211,11 @@ function _renderCryptoArenaCards(rows) {
 
       <div class="pred-trade-row">
         <button type="button" class="pred-side-btn up ${act === 'BET_YES' ? 'recommended' : ''}" onclick="placeBestPredBet('${escapeHtml(r.market_id)}','YES')">
-          <span>▲ ${loc('买涨 UP', 'BUY UP')}${act === 'BET_YES' ? `<span class="pred-side-sub">★</span>` : ''}</span>
+          <span>${loc('买涨 UP', 'BUY UP')}</span>
           <span class="pred-side-right"><span class="pred-side-px">${askUp.toFixed(1)}¢</span><span class="pred-side-mult">${multUp > 0 ? `${multUp.toFixed(1)}×` : ''}</span></span>
         </button>
         <button type="button" class="pred-side-btn down ${act === 'BET_NO' ? 'recommended' : ''}" onclick="placeBestPredBet('${escapeHtml(r.market_id)}','NO')">
-          <span>▼ ${loc('买跌 DOWN', 'BUY DOWN')}${act === 'BET_NO' ? `<span class="pred-side-sub">★</span>` : ''}</span>
+          <span>${loc('买跌 DOWN', 'BUY DOWN')}</span>
           <span class="pred-side-right"><span class="pred-side-px">${askDn.toFixed(1)}¢</span><span class="pred-side-mult">${multDn > 0 ? `${multDn.toFixed(1)}×` : ''}</span></span>
         </button>
       </div>
@@ -4722,7 +6296,7 @@ function _renderMacroMatrixTable(rows) {
   return html;
 }
 
-function renderPredictionLedgerPanel(d) {
+function renderPredictionLedgerPanel(d, forceRedraw = false) {
   const lg = d.ledger || {};
   const auto = d.auto_status || {};
   const pPos = lg.positions || [];
@@ -4745,10 +6319,10 @@ function renderPredictionLedgerPanel(d) {
 
   if (_predLedgerTab === 'positions') {
     if (pPos.length === 0) {
-      posBox.innerHTML = `<div class="empty">${loc('当前无活跃预测持仓：点击上方卡片「买 UP / 买 DOWN」或开启顶部 7×24 自治引擎自动捕捉 5m/15m 机会。', 'No active prediction positions.')}</div>`;
+      pqSetHtml(posBox, `<div class="empty">${loc('当前无活跃预测持仓：点击上方卡片「买 UP / 买 DOWN」或开启顶部 7×24 自治引擎自动捕捉 5m/15m 机会。', 'No active prediction positions.')}</div>`);
       return;
     }
-    let lh = `<div class="table-box"><table class="pred-macro-table">
+    let lh = `<div class="table-box pred-ledger-scroll" data-scroll-id="pred-pos"><table class="pred-macro-table">
       <colgroup>
         <col style="width:36%;">
         <col style="width:9%;">
@@ -4779,9 +6353,11 @@ function renderPredictionLedgerPanel(d) {
       const midSafe = escapeHtml(String(p.market_id || ''));
       const coinSym = _detectCoinFromPred(p);
       const coinIco = coinSym ? _renderCoinLogoSvg(coinSym, true) : '';
+      const rawTitle = _cleanPredTitle(p.question || p.market_id);
+      const dispTitle = _curLang === 'en' ? localizeBackendText(rawTitle) : rawTitle;
       lh += `<tr>
         <td class="pred-q-cell">
-          <div class="pred-q-zh pred-q-row">${coinIco}<span>${escapeHtml(_cleanPredTitle(p.question || p.market_id))}</span></div>
+          <div class="pred-q-zh pred-q-row">${coinIco}<span>${escapeHtml(dispTitle)}</span></div>
           <div class="pred-q-en">${p.end_date ? `${loc('到期', 'End')} ${escapeHtml(String(p.end_date).slice(11, 19))} UTC` : ''} ${p.mtm_book_source ? `· ${escapeHtml(p.mtm_book_source)}` : ''}</div>
         </td>
         <td class="ctr"><span class="pill ${p.side === 'YES' ? 'pill-gain' : 'pill-loss'}">${escapeHtml(sideLbl)}</span>${modeBadge}</td>
@@ -4793,17 +6369,17 @@ function renderPredictionLedgerPanel(d) {
       </tr>`;
     }
     lh += '</tbody></table></div>';
-    posBox.innerHTML = lh;
+    pqSetHtml(posBox, lh);
     posBox.classList.remove('empty');
     return;
   }
 
   if (_predLedgerTab === 'settled') {
     if (pSettled.length === 0) {
-      posBox.innerHTML = `<div class="empty">${loc('暂无已结算或提前平仓记录，5m/15m 到期后会自动按币安收盘价结算并记录 Brier 校准分。', 'No settled bets yet.')}</div>`;
+      pqSetHtml(posBox, `<div class="empty">${loc('暂无已结算或提前平仓记录，5m/15m 到期后会自动按币安收盘价结算并记录 Brier 校准分。', 'No settled bets yet.')}</div>`);
       return;
     }
-    let sh = `<div class="table-box"><table class="pred-macro-table">
+    let sh = `<div class="table-box pred-ledger-scroll" data-scroll-id="pred-settled"><table class="pred-macro-table">
       <colgroup>
         <col style="width:36%;">
         <col style="width:12%;">
@@ -4829,10 +6405,13 @@ function renderPredictionLedgerPanel(d) {
         : `<span class="muted">${s.is_crypto_short ? loc('待到期回填', 'Pending Expiry') : loc('提前平仓不计入', 'Early Exit')}</span>`;
       const sCoin = _detectCoinFromPred(s);
       const sCoinIco = sCoin ? _renderCoinLogoSvg(sCoin, true) : '';
+      const sRawTitle = _cleanPredTitle(s.question || s.market_id);
+      const sDispTitle = _curLang === 'en' ? localizeBackendText(sRawTitle) : sRawTitle;
+      const sExitReason = s.exit_reason ? (_curLang === 'en' ? localizeBackendText(s.exit_reason) : s.exit_reason) : '';
       sh += `<tr>
         <td class="pred-q-cell">
-          <div class="pred-q-zh pred-q-row">${sCoinIco}<span>${escapeHtml(_cleanPredTitle(s.question || s.market_id))}</span></div>
-          ${s.exit_reason ? `<div class="pred-q-en">${escapeHtml(s.exit_reason)}</div>` : ''}
+          <div class="pred-q-zh pred-q-row">${sCoinIco}<span>${escapeHtml(sDispTitle)}</span></div>
+          ${sExitReason ? `<div class="pred-q-en">${escapeHtml(sExitReason)}</div>` : ''}
         </td>
         <td class="ctr">
           <span class="pill ${isEarly ? 'pill-warn' : 'pill-info'}" style="font-size:10.5px;">${isEarly ? loc('盘中平仓', 'Early') : loc('到期结算', 'Expiry')}</span>
@@ -4845,45 +6424,80 @@ function renderPredictionLedgerPanel(d) {
       </tr>`;
     }
     sh += '</tbody></table></div>';
-    posBox.innerHTML = sh;
+    pqSetHtml(posBox, sh);
     posBox.classList.remove('empty');
     return;
   }
 
-  if (_predLedgerTab === 'calibration') {
-    posBox.innerHTML = _renderPredictionCalibrationLab(d);
-    posBox.classList.remove('empty');
-    return;
-  }
-  if (_predLedgerTab === 'arbitrage') {
-    posBox.innerHTML = _renderPredictionArbRadar(d);
-    posBox.classList.remove('empty');
-    return;
-  }
-  if (_predLedgerTab === 'livegate') {
-    posBox.innerHTML = _renderPredictionLiveGatePanel(d);
-    posBox.classList.remove('empty');
-    return;
-  }
-
-  // 7×24 自治引擎日志 Tab
+  // 自动交易日志 Tab（账本卡第 3 签）
   if (pLogs.length === 0) {
-    posBox.innerHTML = `<div class="empty">${loc('暂无自治引擎动作记录：点击顶部「开启 7×24 自动交易」后，每轮建仓、盘中止盈、尾盘保护与到期结算都会实时记录于此。', 'No auto-pilot events yet.')}</div>`;
+    pqSetHtml(posBox, `<div class="empty">${loc('暂无自动交易动作记录：开启自动交易后，每轮建仓、盘中止盈、尾盘保护与到期结算都会实时记录于此。', 'No auto-trade events yet.')}</div>`);
     return;
   }
-  let logHtml = '<div class="pred-auto-log">';
+  let logHtml = '<div class="pred-auto-log pred-ledger-scroll" data-scroll-id="pred-autolog">';
   for (const ev of pLogs) {
     const k = String(ev.kind || 'SCAN');
     const kCls = k === 'ENTRY' ? 'pill-info' : (k === 'EARLY_TP' || k === 'SETTLE' ? 'pill-gain' : (k === 'EARLY_SL' ? 'pill-warn' : (k === 'HALT' || k === 'ERROR' ? 'pill-loss' : 'pill-mute')));
+    const msgTxt = _curLang === 'en' ? localizeBackendText(ev.message || '') : (ev.message || '');
     logHtml += `<div class="pred-log-item">
       <span class="pred-log-ts">${fmtBjTime(ev.ts_utc)}</span>
       <span class="pill ${kCls}" style="font-size:10px;padding:1px 6px;">${escapeHtml(k)}</span>
-      <span style="color:var(--ink);">${escapeHtml(ev.message || '')}</span>
+      <span style="color:var(--ink);">${escapeHtml(msgTxt)}</span>
     </div>`;
   }
   logHtml += '</div>';
-  posBox.innerHTML = logHtml;
+  pqSetHtml(posBox, logHtml);
   posBox.classList.remove('empty');
+}
+
+function renderPredictionEnginePanel(d, forceRedraw = false) {
+  const engBox = document.getElementById('predEngineBox');
+  if (!engBox || !d) return;
+  const arbOps = Array.isArray(d.arbitrage && d.arbitrage.opportunities) ? d.arbitrage.opportunities : [];
+  const arbCntEl = document.getElementById('predTabArbCount');
+  if (arbCntEl) arbCntEl.textContent = `(${arbOps.length})`;
+
+  if (_predEngineTab === 'routea') {
+    if (Date.now() - (_routeAState.lastFetchMs || 0) > 12000) {
+      loadRouteAStatus(true);
+    }
+    pqSetHtml(engBox, _renderRouteAPanel(d));
+    engBox.classList.remove('empty');
+    return;
+  }
+  if (_predEngineTab === 'calibration') {
+    pqSetHtml(engBox, _renderPredictionCalibrationLab(d));
+    engBox.classList.remove('empty');
+    return;
+  }
+  if (_predEngineTab === 'arbitrage') {
+    pqSetHtml(engBox, _renderPredictionArbRadar(d));
+    engBox.classList.remove('empty');
+    return;
+  }
+  if (_predEngineTab === 'prismmake') {
+    if (Date.now() - (_prismMakeState.lastFetchMs || 0) > 6000) {
+      loadPrismMakeStatus();
+    }
+    pqSetHtml(engBox, _renderPrismMakePanel());
+    engBox.classList.remove('empty');
+    return;
+  }
+  if (_predEngineTab === 'prismmind') {
+    if (Date.now() - (_prismMindState.lastFetchMs || 0) > 15000) {
+      loadPrismMindAutoStatus(false);
+    }
+    if (!forceRedraw && document.getElementById('pmUseLlmChk')) {
+      return;
+    }
+    pqSetHtml(engBox, _renderPrismMindPanel());
+    engBox.classList.remove('empty');
+    return;
+  }
+  if (_predEngineTab === 'livegate') {
+    pqSetHtml(engBox, _renderPredictionLiveGatePanel(d));
+    engBox.classList.remove('empty');
+  }
 }
 
 function _buildReliabilitySvg(bins) {
@@ -5081,7 +6695,7 @@ function _renderPredictionArbRadar(d) {
   if (ops.length === 0) {
     html += `<div class="empty" style="padding:22px 16px;">${loc('组合套利雷达已接入 7×24 全自动后台巡检（每 90 秒自动抓取全站 NegRisk 与跨期盘并执行全腿 CLOB 深度核验），首次扫描完成后将自动呈现。', 'Combinatorial Arb Radar runs automatically every 90s with full-leg CLOB depth verification.')}</div>`;
   } else {
-    html += `<div class="table-box"><table class="pred-macro-table">
+    html += `<div class="table-box pred-ledger-scroll"><table class="pred-macro-table">
       <colgroup>
         <col style="width:45%;">
         <col style="width:11%;">
@@ -5152,6 +6766,687 @@ function _renderPredictionArbRadar(d) {
   return html;
 }
 
+function _renderRouteAPanel(d) {
+  const ra = _routeAState.data || {};
+  const cfg = (d && d.config) || {};
+  const alphaMode = String(ra.alpha_mode || cfg.prediction_alpha_mode || 'route_a_multi_alpha');
+  const isRouteA = alphaMode === 'route_a_multi_alpha';
+  const der = ra.deribit_surface || {};
+  const derRows = Array.isArray(der.rows) ? der.rows : [];
+  const derSurfs = der.surfaces || {};
+  const slp = ra.slow_lp || {};
+  const slpQuotes = Array.isArray(slp.active_quotes) ? slp.active_quotes : [];
+  const mind = ra.prism_mind || {};
+  const mindVerdicts = Array.isArray(mind.verdicts) ? mind.verdicts : [];
+  const arb = ra.combinatorial_arb || {};
+  const pPos = ra.pillar_positions || {};
+  const running = _routeAState.runningJob || '';
+
+  const btcSurf = derSurfs.BTC || {};
+  const ethSurf = derSurfs.ETH || {};
+  const derPos = pPos.DERIBIT_SURFACE || { open: 0, stake_usd: 0 };
+  const mindPos = pPos.PRISM_MIND_AUTO || { open: 0, stake_usd: 0 };
+  const arbPos = pPos.ARB_COMPLETE_SET || { open: 0, stake_usd: 0 };
+  const lpPure = Number(slp.pure_spread_pnl_usd || 0);
+  const lpRew = Number(slp.lp_rewards_accrued_usd || 0);
+  const lpTot = Number(slp.total_pnl_usd || (lpPure + lpRew));
+
+  let html = `<div class="pred-lab-wrap">
+    <div class="pred-lab-toolbar">
+      <div class="pred-lab-controls" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        <div class="seg" role="group" aria-label="Alpha Mode">
+          <button type="button" class="${isRouteA ? 'active' : ''}" onclick="switchPredictionAlphaMode('route_a_multi_alpha')">${loc('Route A 多支柱真 Alpha（推荐）', 'Route A Multi-Alpha (Rec)')}</button>
+          <button type="button" class="${!isRouteA ? 'active' : ''}" onclick="switchPredictionAlphaMode('legacy_5m_twap')">${loc('5m 亚式 TWAP 观测', '5m Asian TWAP')}</button>
+        </div>
+        <span class="pill ${isRouteA ? 'pill-gain' : 'pill-mute'}"><span class="apple-dot ${isRouteA ? 'ok' : 'warn'}" style="display:inline-block;margin-right:5px;"></span>${isRouteA ? loc('已停用负期望 5m 盲扫 · 官方 Gamma 真结算', '5m Blind Taker Off · Official Gamma Settlement') : loc('5m 亚式 60s TWAP 模式', '5m Asian 60s TWAP Mode')}</span>
+      </div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;">
+        <button type="button" class="btn btn-ghost" ${running ? 'disabled' : ''} onclick="triggerRouteAJob('pred_deribit_surface')">${running === 'pred_deribit_surface' ? loc('刷新中…', 'Refreshing...') : loc('刷新 Deribit 曲面', 'Refresh Deribit')}</button>
+        <button type="button" class="btn btn-ghost" ${running ? 'disabled' : ''} onclick="triggerRouteAJob('pred_slow_lp_maker')">${running === 'pred_slow_lp_maker' ? loc('撮合中…', 'Stepping...') : loc('刷新慢盘 LP', 'Refresh Slow LP')}</button>
+        <button type="button" class="btn btn-ghost" onclick="setPredLedgerTab('autopilot')">${loc('调度中心', 'Autopilot')}</button>
+      </div>
+    </div>
+
+    <div class="apple-gate-list" style="margin:10px 0;">
+      <div class="apple-gate-row">
+        <span class="apple-dot ${derRows.length > 0 ? 'ok' : 'warn'}"></span>
+        <div class="apple-gate-main">
+          <span class="apple-gate-title">${loc('支柱一 · Deribit 期权曲面定价（Breeden-Litzenberger + 单触及反射 + 因果 VRP）', 'Pillar 1 · Deribit Option Surface (Breeden-Litzenberger + Reflection + Causal VRP)')}</span>
+          <span class="apple-gate-tag">BTC IV ${btcSurf.atm_iv_pct ?? '--'}% (VRP ${btcSurf.vrp_ratio ?? '--'}) · ETH IV ${ethSurf.atm_iv_pct ?? '--'}% (VRP ${ethSurf.vrp_ratio ?? '--'})</span>
+        </div>
+        <span class="apple-gate-val">${der.matched_count || derRows.length} ${loc('场匹配', 'matched')} · ${der.actionable_count || 0} ${loc('可执行', 'actionable')} · ${loc('在仓', 'open')} ${derPos.open} ($${Number(derPos.stake_usd || 0).toFixed(0)})</span>
+      </div>
+      <div class="apple-gate-row">
+        <span class="apple-dot ${slpQuotes.length > 0 ? 'ok' : 'warn'}"></span>
+        <div class="apple-gate-main">
+          <span class="apple-gate-title">${loc('支柱二 · 慢速事件盘官方 Liquidity Rewards 双边做市（0% 费率 · lag>=1 因果撮合）', 'Pillar 2 · Slow-Event Official LP Market Maker (0% Fee · Causal lag>=1)')}</span>
+          <span class="apple-gate-tag">${loc('纯点差', 'Spread')} $${lpPure.toFixed(2)} · ${loc('官方 LP 奖励', 'LP Rewards')} $${lpRew.toFixed(4)} · ${loc('累计成交', 'Fills')} ${slp.total_fills || 0}</span>
+        </div>
+        <span class="apple-gate-val ${lpTot >= 0 ? 'gain' : 'loss'}">${slpQuotes.length} ${loc('盘挂单', 'active')} · $${lpTot >= 0 ? '+' : ''}${lpTot.toFixed(2)}</span>
+      </div>
+      <div class="apple-gate-row">
+        <span class="apple-dot ${mindVerdicts.length > 0 ? 'ok' : 'warn'}"></span>
+        <div class="apple-gate-main">
+          <span class="apple-gate-title">${loc('支柱三 · PrismMind 5-Agent 防幻觉慢盘自动执行（0 幻觉 · 共识 >= 65% · 净 Edge >= 5%）', 'Pillar 3 · PrismMind 5-Agent Slow-Event Auto Execution (0 Hallucination)')}</span>
+          <span class="apple-gate-tag">${loc('已研投', 'Debated')} ${mindVerdicts.length} ${loc('场', 'mkts')} · ${loc('本轮自动建仓', 'Auto Entries')} ${(mind.auto_executed || []).length}</span>
+        </div>
+        <span class="apple-gate-val">${loc('在仓', 'open')} ${mindPos.open} ($${Number(mindPos.stake_usd || 0).toFixed(0)})</span>
+      </div>
+      <div class="apple-gate-row">
+        <span class="apple-dot ok"></span>
+        <div class="apple-gate-main">
+          <span class="apple-gate-title">${loc('支柱四 · 完备集与单调性真套利（/events/{id} 100% 全腿核验 · 期限 <= 14 天）', 'Pillar 4 · Verified Complete-Set & Monotonicity Arb (Full Legs · <= 14d)')}</span>
+          <span class="apple-gate-tag">${loc('已扫事件', 'Scanned')} ${arb.events_scanned || 0} · CLOB ${arb.clob_books_loaded || 0}</span>
+        </div>
+        <span class="apple-gate-val">${loc('短期真套利', 'Short True Arbs')} ${arb.executable_count || 0} · ${loc('在仓', 'open')} ${arbPos.open} ($${Number(arbPos.stake_usd || 0).toFixed(0)})</span>
+      </div>
+    </div>`;
+
+  // 支柱一表格：Deribit 期权曲面 vs Polymarket CLOB（固定高度滚动）
+  html += `<div style="margin-top:12px;">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+      <strong style="font-size:13px;">${loc('Deribit 期权曲面定价矩阵（加密日盘 / 周盘 / 月盘）', 'Deribit Option Surface Pricing Matrix (Daily / Weekly / Monthly)')}</strong>
+      <span class="sec-sub">${der.generated_utc ? escapeHtml(der.generated_utc) : loc('后台每 90s 自动刷新', 'Auto-refreshes every 90s')}</span>
+    </div>`;
+  if (derRows.length === 0) {
+    html += `<div class="empty" style="padding:18px;">${loc('后台调度引擎正在拉取 Deribit BTC/ETH 实时期权链与 Polymarket 加密门槛盘…', 'Fetching live Deribit BTC/ETH option surface and Polymarket strike markets...')}</div>`;
+  } else {
+    html += `<div class="table-box pred-ledger-scroll"><table class="pred-macro-table"><thead><tr>
+      <th>${loc('标的 / 结构 / 合约', 'Asset / Payoff / Market')}</th>
+      <th class="num">${loc('期限', 'Expiry')}</th>
+      <th class="num">${loc('Deribit IV(P)', 'IV(P)')}</th>
+      <th class="num">${loc('Deribit 概率', 'Deribit P')}</th>
+      <th class="num">${loc('盘口概率', 'CLOB Mid')}</th>
+      <th class="num">${loc('扣费净 Edge', 'Net Edge')}</th>
+      <th>${loc('信号', 'Signal')}</th>
+    </tr></thead><tbody>`;
+    for (const r of derRows.slice(0, 24)) {
+      const act = String(r.action || 'PASS');
+      const edgeNum = Number(r.net_edge_pct || 0);
+      const pillCls = act === 'BET_YES' ? 'pill-gain' : (act === 'BET_NO' ? 'pill-loss' : 'pill-mute');
+      html += `<tr>
+        <td title="${escapeHtml(r.question || '')}"><b>${escapeHtml(r.asset || '')}</b> <span class="pill pill-mute" style="font-size:10px;">${escapeHtml(r.payoff_type || '')}</span> $${Number(r.strike_usd || 0).toLocaleString()} <div class="sec-sub">${escapeHtml(String(r.question || '').slice(0, 56))}</div></td>
+        <td class="num">${Number(r.expiry_days || 0).toFixed(1)}d</td>
+        <td class="num">${Number(r.deribit_iv_p_pct || 0).toFixed(1)}%</td>
+        <td class="num">${(Number(r.deribit_prob_yes || 0.5) * 100).toFixed(1)}%</td>
+        <td class="num">${(Number(r.market_prob_yes || 0.5) * 100).toFixed(1)}¢</td>
+        <td class="num ${edgeNum >= 4 ? 'gain' : (edgeNum < 0 ? 'loss' : '')}">${edgeNum >= 0 ? '+' : ''}${edgeNum.toFixed(2)}%</td>
+        <td><span class="pill ${pillCls}" style="font-size:11px;">${escapeHtml(act)}</span></td>
+      </tr>`;
+    }
+    html += `</tbody></table></div>`;
+  }
+  html += `</div>`;
+
+  // 支柱二表格：慢速事件盘官方 LP 双边做市（固定高度滚动）
+  html += `<div style="margin-top:14px;">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+      <strong style="font-size:13px;">${loc('慢速事件盘官方 LP 双边挂单矩阵（0% Maker 费率 · 远离 HFT 毒流）', 'Slow-Event Official LP Two-Sided Quotes (0% Maker Fee)')}</strong>
+      <span class="sec-sub">${slp.updated_utc ? `${loc('周期', 'Cycle')} #${slp.cycles || 0} · ${escapeHtml(slp.updated_utc)}` : loc('后台每 60s 自动撮合', 'Auto-steps every 60s')}</span>
+    </div>`;
+  if (slpQuotes.length === 0) {
+    html += `<div class="empty" style="padding:18px;">${loc('后台调度引擎正在严选高流动性低波动官方 LP 奖励慢盘并挂出双边 Post-Only 限价单…', 'Selecting low-toxicity official LP reward markets and posting two-sided Post-Only quotes...')}</div>`;
+  } else {
+    html += `<div class="table-box pred-ledger-scroll"><table class="pred-macro-table"><thead><tr>
+      <th>${loc('慢速事件盘', 'Slow Event Market')}</th>
+      <th class="num">${loc('流动性 / 日奖池', 'Liq / Daily Pool')}</th>
+      <th class="num">${loc('盘口买一 / 卖一', 'Mkt Bid / Ask')}</th>
+      <th class="num">${loc('LP 买单 / 卖单', 'LP Bid / Ask')}</th>
+      <th class="num">${loc('二次方得分', 'LP Score')}</th>
+      <th class="num">${loc('净库存', 'Inv')}</th>
+    </tr></thead><tbody>`;
+    for (const q of slpQuotes) {
+      const bStr = q.bid_price != null ? `${(q.bid_price * 100).toFixed(1)}¢` : '--';
+      const aStr = q.ask_price != null ? `${(q.ask_price * 100).toFixed(1)}¢` : '--';
+      html += `<tr>
+        <td title="${escapeHtml(q.question || '')}">${escapeHtml(String(q.question || '').slice(0, 58))} <span class="sec-sub">(${Number(q.expiry_days || 0).toFixed(0)}d)</span></td>
+        <td class="num">$${Math.round(Number(q.liquidity_usd || 0) / 1000)}k / $${Number(q.rewards_daily_usd || 0).toFixed(0)}</td>
+        <td class="num">${(Number(q.market_bid || 0) * 100).toFixed(1)}¢ / ${(Number(q.market_ask || 0) * 100).toFixed(1)}¢</td>
+        <td class="num"><span class="gain">${bStr}</span> / <span class="loss">${aStr}</span></td>
+        <td class="num">${(Number(q.lp_score_norm || 0) * 100).toFixed(0)}%</td>
+        <td class="num">${Number(q.inventory_shares || 0).toFixed(1)}</td>
+      </tr>`;
+    }
+    html += `</tbody></table></div>`;
+  }
+  html += `</div></div>`;
+  return html;
+}
+
+function _renderPrismMakePanel() {
+  const st = _prismMakeState.status || {};
+  const ws = st.ws || {};
+  const quotes = Array.isArray(st.quotes) ? st.quotes : [];
+  const arbs = Array.isArray(st.cross_duration_arbs) ? st.cross_duration_arbs : [];
+  const bt = _prismMakeState.backtest;
+
+  const bnOk = Boolean(ws.binance_connected);
+  const clobOk = Boolean(ws.clob_connected);
+  let html = `<div class="pred-lab-wrap">
+    <div class="pred-lab-toolbar">
+      <div class="pred-lab-controls" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        <span class="pill pill-gain"><span class="apple-dot ok" style="display:inline-block;margin-right:5px;"></span>${loc('7×24 全自动调度中 · 报价 15s / 回测 5m', '7x24 Auto-Scheduled · 15s / 5m')}</span>
+        <span class="pill ${bnOk ? 'pill-gain' : 'pill-mute'}"><span class="apple-dot ${bnOk ? 'ok' : 'warn'}" style="display:inline-block;margin-right:5px;"></span>Binance WS ${bnOk ? `${ws.binance_avg_latency_ms ?? '-'}ms` : loc('自动重连中', 'Connecting')}</span>
+        <span class="pill ${clobOk ? 'pill-gain' : 'pill-mute'}"><span class="apple-dot ${clobOk ? 'ok' : 'warn'}" style="display:inline-block;margin-right:5px;"></span>CLOB WS ${clobOk ? `${ws.clob_msg_count || 0} msgs` : loc('自动订阅中', 'Subscribing')}</span>
+      </div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;">
+        <button type="button" class="btn btn-ghost" onclick="setPredLedgerTab('autopilot')">${loc('调度中心', 'Autopilot Center')}</button>
+        <button type="button" class="btn btn-ghost" ${_prismMakeState.btRunning ? 'disabled' : ''} onclick="runPrismMakeBacktestUI()">${_prismMakeState.btRunning ? loc('重算中…', 'Running...') : loc('立即重跑 L2 审计', 'Re-run L2 Audit')}</button>
+      </div>
+    </div>`;
+
+  if (bt) {
+    const settleTag = bt.settlement_source ? ` · ${escapeHtml(bt.settlement_source)}` : '';
+    const verdictRow = bt.honest_verdict
+      ? `<div class="apple-gate-row"><span class="apple-dot ${bt.pure_spread_pnl_usd >= 0 ? 'ok' : 'warn'}"></span><div class="apple-gate-main"><span class="apple-gate-title">${loc('诚实结算诊断', 'Honest Settlement Verdict')}</span><span class="apple-gate-tag">${escapeHtml(bt.honest_verdict)}</span></div><span class="apple-gate-val">${loc('胜率', 'WR')} ${Number(bt.market_win_rate_pct || 0).toFixed(1)}%</span></div>`
+      : '';
+    html += `<div class="apple-gate-list" style="margin:10px 0;">
+      <div class="apple-gate-row"><span class="apple-dot ok"></span><div class="apple-gate-main"><span class="apple-gate-title">${loc('严格零未来函数 L2 因果回测结论（滞后 ≥1 帧真实穿透下界）', 'Zero-Lookahead Causal L2 Maker Audit (Lag >= 1 Frame)')}${settleTag}</span></div><span class="apple-gate-val">${bt.markets_tested} ${loc('市场', 'mkts')} · ${bt.total_raw_frames} ${loc('帧', 'frames')} · ${bt.total_fills} ${loc('成交', 'fills')}</span></div>
+      <div class="apple-gate-row"><span class="apple-dot ${bt.total_pnl_with_rebate_usd >= 0 ? 'ok' : 'warn'}"></span><div class="apple-gate-main"><span class="apple-gate-title">${loc('纯点差净盈亏 / 含 20bps Maker 返佣 / 前后半段 IS-OOS 切分', 'Pure Spread PnL / With 20bps Rebate / Chronological IS-OOS')}</span></div><span class="apple-gate-val">$${Number(bt.pure_spread_pnl_usd || 0).toFixed(2)} / $${Number(bt.total_pnl_with_rebate_usd || 0).toFixed(2)} · IS $${Number(bt.is_half_pnl_usd || 0).toFixed(2)} vs OOS $${Number(bt.oos_half_pnl_usd || 0).toFixed(2)}</span></div>
+      ${verdictRow}
+    </div>`;
+  }
+
+  if (arbs.length > 0) {
+    html += `<div class="apple-gate-list" style="margin-bottom:10px;">` + arbs.slice(0, 4).map(a =>
+      `<div class="apple-gate-row"><span class="apple-dot ok"></span><div class="apple-gate-main"><span class="apple-gate-title">${escapeHtml(a.symbol)} · ${escapeHtml(a.arb_kind)}</span><span class="apple-gate-tag">${escapeHtml(a.leg_summary)}</span></div><span class="apple-gate-val gain">+${Number(a.net_roi_pct || 0).toFixed(2)}% ROI</span></div>`
+    ).join('') + `</div>`;
+  }
+
+  if (quotes.length === 0) {
+    html += `<div class="empty" style="padding:24px;">${loc('后台调度引擎每 15 秒自动同步 5m/15m 盘口并计算 Logit-Space Avellaneda-Stoikov 实时双边挂单矩阵，正在等待首个周期数据…', 'Autopilot syncs 5m/15m order books every 15s to compute live Logit A-S two-sided quotes...')}</div>`;
+  } else {
+    html += `<div class="table-box pred-ledger-scroll"><table class="pred-macro-table"><thead><tr>
+      <th>${loc('合约', 'Contract')}</th>
+      <th class="num">${loc('盘口买一 / 卖一', 'Mkt Bid / Ask')}</th>
+      <th class="num">${loc('公允 Fair', 'Fair')}</th>
+      <th class="num">${loc('Maker 买单 / 卖单', 'Maker Bid / Ask')}</th>
+      <th class="num">${loc('半价差 (Logit)', 'Half Spread')}</th>
+      <th>${loc('毒流护栏状态', 'Toxic Guard')}</th>
+    </tr></thead><tbody>`;
+    for (const q of quotes) {
+      const bStr = q.bid_price != null ? `${(q.bid_price * 100).toFixed(1)}¢` : '--';
+      const aStr = q.ask_price != null ? `${(q.ask_price * 100).toFixed(1)}¢` : '--';
+      html += `<tr>
+        <td><b>${escapeHtml(q.symbol)}</b> · ${q.interval_min}m <span class="sec-sub">(${q.seconds_to_expiry}s)</span></td>
+        <td class="num">${(q.market_bid * 100).toFixed(1)}¢ / ${(q.market_ask * 100).toFixed(1)}¢</td>
+        <td class="num">${(q.fair_prob * 100).toFixed(1)}%</td>
+        <td class="num"><span class="gain">${bStr}</span> / <span class="loss">${aStr}</span></td>
+        <td class="num">${Number(q.half_spread_logit || 0).toFixed(2)}</td>
+        <td><span class="pill pill-mute" style="font-size:11px;">${escapeHtml(q.toxic_guard_reason || '')}</span></td>
+      </tr>`;
+    }
+    html += '</tbody></table></div>';
+  }
+  html += '</div>';
+  return html;
+}
+
+function selectPrismMindAutoDebate(idx) {
+  const list = Array.isArray(_prismMindState.autoDebates) ? _prismMindState.autoDebates : [];
+  const item = list[Number(idx)];
+  if (!item) return;
+  _prismMindState.debate = item;
+  if (_predictionCache && _predEngineTab === 'prismmind') renderPredictionEnginePanel(_predictionCache, true);
+}
+
+function _renderPrismMindPanel() {
+  const db = _prismMindState.debate;
+  const fg = _prismMindState.forge;
+  const mem = _prismMindState.memory || {};
+  const autoList = Array.isArray(_prismMindState.autoDebates) ? _prismMindState.autoDebates : [];
+  let html = `<div class="pred-lab-wrap">
+    <div class="pred-lab-toolbar" style="margin-bottom:10px;">
+      <div class="pred-lab-controls" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        <span class="pill pill-info"><span class="apple-dot ok" style="display:inline-block;margin-right:5px;"></span>${loc('7×24 全自动调度中 · 5-Agent 90s / 因果记忆与工坊 10m', '7x24 Autopilot · 5-Agent 90s / Critic & Forge 10m')}</span>
+        <span class="pill pill-mute">${loc(`因果记忆 ${mem.total_records || 0} 条`, `${mem.total_records || 0} Causal Memories`)}</span>
+        <span class="sec-sub">${loc(`已自动研投 ${autoList.length} 个高优事件 · 零点击自动刷新`, `${autoList.length} auto-debated events · Zero-Click`)}</span>
+      </div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;">
+        <button type="button" class="btn btn-ghost" onclick="setPredLedgerTab('autopilot')">${loc('调度中心', 'Autopilot Center')}</button>
+        <button type="button" class="btn btn-ghost" onclick="loadPrismMindAutoStatus(true)">${loc('同步自动产出', 'Sync Auto Output')}</button>
+      </div>
+    </div>`;
+  if (autoList.length > 0) {
+    html += `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:10px;">
+      <span class="sec-sub" style="font-size:11.5px;">${loc('最新自动研投标的：', 'Latest Auto-Debated:')}</span>` +
+      autoList.slice(0, 4).map((item, idx) => {
+        const active = db && db.subject === item.subject;
+        const label = String(item.subject || '').slice(0, 34);
+        return `<button type="button" class="btn ${active ? 'btn-primary' : 'btn-ghost'}" style="height:26px;padding:0 10px;font-size:11px;" onclick="selectPrismMindAutoDebate(${idx})">${escapeHtml(label)} · ${escapeHtml(item.action || 'PASS')}</button>`;
+      }).join('') + `</div>`;
+  }
+  html += `<div style="display:grid;grid-template-columns:1.15fr 1fr;gap:12px;">
+      <div class="sgroup-card" style="padding:14px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
+          <b style="font-size:13px;color:var(--ink);">${loc('防幻觉 5-Agent 研投辩论台（Evidence-ID Grounded）', 'Anti-Hallucination 5-Agent Debate Desk')}</b>
+          <span class="pill pill-info" style="font-size:11px;">${loc(`因果记忆 ${mem.total_records || 0} 条`, `${mem.total_records || 0} Causal Memories`)}</span>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">
+          <input id="pmSubjectInput" type="text" class="cfg-input" style="flex:1;min-width:180px;height:32px;" value="${escapeHtml(_prismMindState.subject || '')}" oninput="_prismMindState.subject=this.value" placeholder="${loc('输入事件问题或标的', 'Event or ticker')}">
+          <input id="pmMarketProbInput" type="number" class="cfg-input" style="width:76px;height:32px;" min="2" max="98" value="${escapeHtml(_prismMindState.marketProb || '55')}" oninput="_prismMindState.marketProb=this.value" title="${loc('市场概率%', 'Market Prob %')}">
+          <input id="pmPriorProbInput" type="number" class="cfg-input" style="width:76px;height:32px;" min="2" max="98" value="${escapeHtml(_prismMindState.priorProb || '')}" oninput="_prismMindState.priorProb=this.value" placeholder="${loc('先验%', 'Prior%')}" title="${loc('可选量化先验%', 'Optional Quant Prior %')}">
+          <button type="button" class="btn btn-primary" style="height:32px;" ${_prismMindState.debating ? 'disabled' : ''} onclick="runPrismMindDebateUI()">${_prismMindState.debating ? loc('辩论中…', 'Running...') : loc('启动 5-Agent 研投', 'Run 5-Agent')}</button>
+        </div>
+        <label style="display:inline-flex;align-items:center;gap:6px;font-size:11.5px;color:var(--muted);margin-bottom:8px;cursor:pointer;">
+          <input id="pmUseLlmChk" type="checkbox" ${_prismMindState.useLlm ? 'checked' : ''} onchange="togglePrismMindUseLlm(this.checked)"> ${loc('使用已配置的云端 / Ollama 大模型（不勾选则运行 $0 确定性本地引擎）', 'Use configured LLM gateway (unchecked = $0 deterministic local engine)')}
+        </label>`;
+  if (db) {
+    const actCls = db.action === 'BET_YES' ? 'pill-gain' : (db.action === 'BET_NO' ? 'pill-loss' : 'pill-warn');
+    html += `<div class="apple-gate-list" style="margin-bottom:8px;">
+      <div class="apple-gate-row"><span class="apple-dot ${db.hallucination_rate === 0 ? 'ok' : 'warn'}"></span><div class="apple-gate-main"><span class="apple-gate-title">${escapeHtml(db.rationale || '')}</span></div><span class="pill ${actCls}">${escapeHtml(db.action)}</span></div>
+      <div class="apple-gate-row"><span class="apple-dot ok"></span><div class="apple-gate-main"><span class="apple-gate-title">${loc('防幻觉审计 / 共识度 / 建议凯利仓位', 'Hallucination Rate / Consensus / Kelly')}</span></div><span class="apple-gate-val">${loc('幻觉率', 'Halluc.')} ${(Number(db.hallucination_rate || 0) * 100).toFixed(0)}% · ${loc('共识', 'Cons.')} ${(Number(db.consensus_score || 0) * 100).toFixed(0)}% · Kelly ${(Number(db.suggested_kelly_frac || 0) * 100).toFixed(2)}%</span></div>
+    </div>`;
+    html += `<div class="pred-ledger-scroll" style="max-height:240px;"><div class="apple-gate-list">` + (db.opinions || []).map(op =>
+      `<div class="apple-gate-row"><span class="apple-dot ${op.stance === 'BULL' ? 'ok' : (op.stance === 'BEAR' ? 'err' : 'warn')}"></span><div class="apple-gate-main"><span class="apple-gate-title">${escapeHtml(op.role)} (${escapeHtml(op.stance)} · ${(Number(op.prob_yes || 0) * 100).toFixed(1)}%)</span><span class="sec-sub" style="display:block;font-size:11.5px;">${escapeHtml(op.thesis || '')}</span></div></div>`
+    ).join('') + `</div></div>`;
+  } else {
+    html += `<div class="empty" style="padding:20px;">${loc('后台调度引擎每 90 秒自动抓取高优事件运行 Sentinel → Quantist → Skeptic → GroundingAuditor → RiskGate 辩论；亦可在此输入任意主题手动定向研投。', 'Autopilot runs 5-Agent evidence-grounded debates every 90s; or enter any topic above for on-demand debate.')}</div>`;
+  }
+  html += `</div>
+      <div class="sgroup-card" style="padding:14px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
+          <b style="font-size:13px;color:var(--ink);">${loc('安全 AST 策略工坊（物理零未来函数验证）', 'Safe AST Strategy Forge (Zero-Lookahead Proof)')}</b>
+          <span class="pill pill-mute" style="font-size:11px;">MCP: prismquant mcp</span>
+        </div>
+        <div style="display:flex;gap:6px;margin-bottom:10px;">
+          <input id="pmForgePromptInput" type="text" class="cfg-input" style="flex:1;height:32px;" value="${escapeHtml(_prismMindState.forgePrompt || '')}" oninput="_prismMindState.forgePrompt=this.value" placeholder="${loc('输入策略思路（如：动量突破 或 均值回归）', 'Describe strategy idea')}">
+          <button type="button" class="btn btn-primary" style="height:32px;" ${_prismMindState.forging ? 'disabled' : ''} onclick="runPrismMindForgeUI()">${_prismMindState.forging ? loc('体检中…', 'Auditing...') : loc('编译并零未来体检', 'Forge & Audit')}</button>
+        </div>`;
+  if (fg) {
+    const wf = fg.walk_forward || {};
+    const isM = wf.in_sample_60pct || {};
+    const oosM = wf.out_of_sample_40pct || {};
+    html += `<div class="apple-gate-list">
+      <div class="apple-gate-row"><span class="apple-dot ${fg.approved ? 'ok' : 'err'}"></span><div class="apple-gate-main"><span class="apple-gate-title">${escapeHtml(fg.title || '')}</span></div><span class="pill ${fg.approved ? 'pill-gain' : 'pill-loss'}">${escapeHtml(fg.overfit_verdict || '')}</span></div>
+      <div class="apple-gate-row"><span class="apple-dot ${(fg.prefix_invariance && fg.prefix_invariance.passed) ? 'ok' : 'err'}"></span><div class="apple-gate-main"><span class="apple-gate-title">${loc('Prefix Invariance 物理零未来函数验证', 'Prefix Invariance Zero-Lookahead Proof')}</span></div><span class="apple-gate-val">${escapeHtml((fg.prefix_invariance && fg.prefix_invariance.reason) || 'N/A')}</span></div>
+      <div class="apple-gate-row"><span class="apple-dot ok"></span><div class="apple-gate-main"><span class="apple-gate-title">${loc('Purged Walk-Forward：IS (60%) vs OOS (40%)', 'Purged Walk-Forward IS vs OOS')}</span></div><span class="apple-gate-val">IS ${isM.total_return_pct ?? '-'}% (SR ${isM.sharpe ?? '-'}) | OOS ${oosM.total_return_pct ?? '-'}% (SR ${oosM.sharpe ?? '-'})</span></div>
+    </div>`;
+  } else {
+    html += `<div class="empty" style="padding:20px;">${loc('输入自然语言策略思路，系统自动执行双重 AST 沙盒审计、Prefix Invariance 前缀不变性物理证明与 60/40 Purged Walk-Forward 样本外衰减体检。', 'Describe a strategy to run AST sandbox audit, Prefix Invariance zero-lookahead proof, and Purged Walk-Forward check.')}</div>`;
+  }
+  html += `</div></div>
+    <div class="sgroup-card" style="padding:14px;margin-top:12px;">
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
+        <b style="font-size:13px;color:var(--ink);">${loc('预测市场假设演化台账（HypothesisRegistry · 隔离沙盒 + Benchmark Zoo + DSR）', 'Prediction Hypothesis Registry (Isolated Sandbox + Benchmark Zoo + DSR)')}</b>
+        <span class="pill pill-mute" style="font-size:11px;">${loc('美股 / 加密 / 预测 三域物理隔离', 'TradFi / Crypto / Prediction Isolated')}</span>
+      </div>
+      <div id="predHypothesisInlineBox">${_buildHypothesisRegistryHtml('prediction')}</div>
+    </div>
+  </div>`;
+  return html;
+}
+
+function _mcJobIconSvg(jobId) {
+  const id = String(jobId || '');
+  const base = 'viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"';
+  if (id.includes('radar') || id.includes('arb')) {
+    return `<svg ${base}><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/><path d="M12 12l6.5-4.5"/></svg>`;
+  }
+  if (id.includes('stress') || id.includes('lev_audit')) {
+    return `<svg ${base}><path d="M12 3l8 4v6c0 5-3.5 7.5-8 9-4.5-1.5-8-4-8-9V7l8-4z"/><path d="M9.5 12.5l2 2 4-4.5"/></svg>`;
+  }
+  if (id.includes('gex') || id.includes('calibration')) {
+    return `<svg ${base}><path d="M3 18c3 0 4-11 9-11s6 11 9 11"/><line x1="3" y1="20" x2="21" y2="20"/></svg>`;
+  }
+  if (id.includes('debate') || id.includes('mind')) {
+    return `<svg ${base}><path d="M12 2a7 7 0 0 1 7 7c0 2.5-1.3 4.5-3 5.7V17H8v-2.3C6.3 13.5 5 11.5 5 9a7 7 0 0 1 7-7z"/><line x1="9" y1="21" x2="15" y2="21"/></svg>`;
+  }
+  if (id.includes('rmt') || id.includes('universe')) {
+    return `<svg ${base}><circle cx="6" cy="6" r="2.2"/><circle cx="18" cy="6" r="2.2"/><circle cx="6" cy="18" r="2.2"/><circle cx="18" cy="18" r="2.2"/><path d="M8.2 6h7.6M6 8.2v7.6M18 8.2v7.6M8.2 18h7.6"/></svg>`;
+  }
+  if (id.includes('overfit') || id.includes('clob')) {
+    return `<svg ${base}><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 12l2.5 2.5L16 9"/></svg>`;
+  }
+  if (id.includes('prismflow') || id.includes('hypotheses') || id.includes('forge')) {
+    return `<svg ${base}><path d="M12 3v4M12 17v4M4.9 6.5l3.1 2M16 15.5l3.1 2M19.1 6.5l-3.1 2M8 15.5l-3.1 2"/><circle cx="12" cy="12" r="3.2"/></svg>`;
+  }
+  if (id.includes('ws') || id.includes('make')) {
+    return `<svg ${base}><polyline points="2 12 6 12 9 4 15 20 18 12 22 12"/></svg>`;
+  }
+  return `<svg ${base}><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M7 13l3-3 3 2 4-5"/></svg>`;
+}
+
+function _renderAutopilotTopologySvg(dom, jobs, pausedDom) {
+  const byId = {};
+  for (const j of jobs) byId[j.id] = j;
+  const nodeColor = (ids) => {
+    const arr = (Array.isArray(ids) ? ids : [ids]).map(k => byId[k]).filter(Boolean);
+    if (!arr.length) return 'var(--muted)';
+    if (arr.some(x => x.last_error)) return 'var(--loss)';
+    if (pausedDom || arr.every(x => x.enabled === false)) return 'var(--warn)';
+    if (arr.some(x => x.running)) return 'var(--mc-accent-2)';
+    return 'var(--gain)';
+  };
+  const beamCls = (ids) => {
+    const arr = (Array.isArray(ids) ? ids : [ids]).map(k => byId[k]).filter(Boolean);
+    if (arr.some(x => x.last_error)) return 'mc-flow-beam err';
+    if (pausedDom || !arr.length || arr.every(x => x.enabled === false)) return 'mc-flow-beam paused';
+    return 'mc-flow-beam';
+  };
+  const hubRingCls = pausedDom ? 'mc-hub-ring paused' : 'mc-hub-ring';
+  const activeCount = jobs.filter(j => j.enabled !== false).length;
+
+  const drawNode = (x, y, w, h, title, sub, ids, align = 'left') => {
+    const col = nodeColor(ids);
+    const dotX = align === 'left' ? x + 12 : x + w - 12;
+    const textX = align === 'left' ? x + 23 : x + 11;
+    return `<g>
+      <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="10" fill="var(--card-bg)" stroke="var(--border-strong)" stroke-width="1"/>
+      <circle cx="${dotX}" cy="${y + h / 2}" r="3.4" fill="${col}"/>
+      <text x="${textX}" y="${y + 15}" fill="var(--ink)" font-size="10.5" font-weight="700">${escapeHtml(title)}</text>
+      <text x="${textX}" y="${y + 27}" fill="var(--muted)" font-size="9.2">${escapeHtml(sub)}</text>
+    </g>`;
+  };
+
+  if (dom === 'tradfi') {
+    const leftNodes = [
+      { y: 16, id: 'tradfi_risk_radar', t: loc('嘉信持仓雷达', 'Schwab Radar'), s: loc('持仓 · 期权曲面', 'Holdings · IV') },
+      { y: 76, id: 'tradfi_dynamic_universe', t: loc('20股动态宇宙', '20-Stock Univ'), s: loc('零未来横截面', 'Zero-Lookahead') },
+      { y: 136, id: 'tradfi_h19_watchlist', t: loc('H19 观察清单', 'H19 Watchlist'), s: loc('基本面 + 动量', 'Fund + Mom') },
+    ];
+    const rightGroups = [
+      { y: 10, ids: ['tradfi_lab_stress', 'tradfi_lab_gex'], t: loc('黑天鹅 + GEX', 'Stress + GEX'), s: loc('尾部风险 / 伽马', 'CVaR99 / Gamma') },
+      { y: 54, ids: ['tradfi_lab_debate', 'tradfi_lab_rmt'], t: loc('红蓝投委 + RMT', 'IC Debate + RMT'), s: loc('对抗裁决 / 测地线', 'Debate / Regime') },
+      { y: 98, ids: ['tradfi_lab_overfit', 'tradfi_lab_prismflow'], t: loc('抗过拟合 + 因子', 'PBO + PrismFlow'), s: loc('DSR / 3代进化', 'DSR / SymEvo') },
+      { y: 142, ids: ['tradfi_lab_hypotheses'], t: loc('美股假设演化', 'US Hypotheses'), s: loc('隔离沙盒 · 淘汰', 'Sandbox · Decay') },
+    ];
+    let paths = '';
+    for (const ln of leftNodes) {
+      const cy = ln.y + 17;
+      const d = `M 156 ${cy} C 202 ${cy}, 204 93, 236 93`;
+      paths += `<path d="${d}" class="mc-flow-line"/><path d="${d}" class="${beamCls(ln.id)}"/>`;
+    }
+    for (const rg of rightGroups) {
+      const cy = rg.y + 17;
+      const d = `M 324 93 C 358 93, 360 ${cy}, 400 ${cy}`;
+      paths += `<path d="${d}" class="mc-flow-line"/><path d="${d}" class="${beamCls(rg.ids)}"/>`;
+    }
+    return `<svg class="mc-topo-svg" viewBox="0 0 560 186" preserveAspectRatio="xMidYMid meet">
+      ${paths}
+      ${leftNodes.map(n => drawNode(10, n.y, 146, 34, n.t, n.s, n.id, 'left')).join('')}
+      ${rightGroups.map(n => drawNode(400, n.y, 150, 34, n.t, n.s, n.ids, 'left')).join('')}
+      <g>
+        <circle cx="280" cy="93" r="46" class="${hubRingCls}"/>
+        <circle cx="280" cy="93" r="36" fill="var(--card-bg)" stroke="var(--mc-accent)" stroke-width="1.8"/>
+        <text x="280" y="88" text-anchor="middle" fill="var(--mc-accent)" font-size="11" font-weight="800">TRADFI</text>
+        <text x="280" y="102" text-anchor="middle" fill="var(--ink)" font-size="10" font-weight="700">${activeCount}/10 ${loc('引擎', 'ENG')}</text>
+      </g>
+    </svg>`;
+  }
+
+  if (dom === 'crypto') {
+    const sources = [
+      { y: 22, t: 'Binance Futures', s: 'USDT-M · 1s WS' },
+      { y: 78, t: 'Bybit V5 Perps', s: loc('全市场费率流', 'Funding Stream') },
+      { y: 134, t: 'OKX V5 Swap', s: loc('基差与强平场', 'Basis & Liq') },
+    ];
+    const engines = [
+      { y: 18, id: 'crypto_omni_autopilot', t: loc('全市场矩阵 & Alpha-X', 'Matrix & Alpha-X'), s: loc('多周期信号推进', 'Multi-TF Alpha') },
+      { y: 76, id: 'crypto_pulse_arb', t: loc('跨三所费率套利雷达', '3-Venue Funding Arb'), s: loc('PrismPulse 拆单', 'Almgren-Chriss') },
+      { y: 134, id: 'crypto_lev_audit', t: loc('杠杆压力测试矩阵', 'Leverage Stress'), s: loc('尾部破产蒙特卡洛', 'MC Tail Ruin') },
+    ];
+    let paths = '';
+    for (const s of sources) {
+      const cy = s.y + 16;
+      const d = `M 148 ${cy} C 194 ${cy}, 200 93, 232 93`;
+      paths += `<path d="${d}" class="mc-flow-line"/><path d="${d}" class="${beamCls(['crypto_omni_autopilot', 'crypto_pulse_arb'])}"/>`;
+    }
+    for (const e of engines) {
+      const cy = e.y + 17;
+      const d = `M 322 93 C 354 93, 358 ${cy}, 390 ${cy}`;
+      paths += `<path d="${d}" class="mc-flow-line"/><path d="${d}" class="${beamCls(e.id)}"/>`;
+    }
+    return `<svg class="mc-topo-svg" viewBox="0 0 560 186" preserveAspectRatio="xMidYMid meet">
+      ${paths}
+      ${sources.map(s => drawNode(10, s.y, 138, 32, s.t, s.s, 'crypto_omni_autopilot', 'left')).join('')}
+      ${engines.map(e => drawNode(390, e.y, 160, 34, e.t, e.s, e.id, 'left')).join('')}
+      <g>
+        <circle cx="277" cy="93" r="46" class="${hubRingCls}"/>
+        <circle cx="277" cy="93" r="36" fill="var(--card-bg)" stroke="var(--mc-accent)" stroke-width="1.8"/>
+        <text x="277" y="88" text-anchor="middle" fill="var(--mc-accent)" font-size="11" font-weight="800">CRYPTO</text>
+        <text x="277" y="102" text-anchor="middle" fill="var(--ink)" font-size="10" font-weight="700">${activeCount}/3 ${loc('永续', 'PERP')}</text>
+      </g>
+    </svg>`;
+  }
+
+  // prediction domain topology
+  const feeds = [
+    { y: 36, t: 'Polymarket CLOB', s: loc('L2 盘口 · EIP-712', 'L2 Book · EIP-712'), ids: ['prism_make_ws_sync', 'pred_clob_preview'] },
+    { y: 114, t: 'Binance Spot WS', s: loc('毫秒现货脉冲', 'Sub-sec Spot Pulse'), ids: ['prism_make_ws_sync', 'pred_calibration_lab'] },
+  ];
+  const clusters = [
+    { y: 16, ids: ['pred_arb_radar', 'pred_calibration_lab', 'pred_clob_preview'], t: loc('预测自治 (3 引擎)', 'Pred Core (3)'), s: loc('套利 · 校准 · 门禁', 'Arb · Calib · Gate') },
+    { y: 76, ids: ['prism_make_ws_sync', 'prism_make_quotes_and_arb', 'prism_make_causal_backtest'], t: loc('PrismMake 做市 (3)', 'PrismMake MM (3)'), s: loc('双路WS · A-S · L2审计', 'Dual-WS · A-S · L2') },
+    { y: 136, ids: ['prism_mind_auto_debate', 'prism_mind_critic_and_forge', 'prism_mind_hypothesis_evolution'], t: loc('PrismMind 研投 (3)', 'PrismMind OS (3)'), s: loc('5-Agent · 记忆 · 演化', '5-Agent · Mem · Evo') },
+  ];
+  let paths = '';
+  for (const f of feeds) {
+    const cy = f.y + 18;
+    const d = `M 152 ${cy} C 196 ${cy}, 200 93, 232 93`;
+    paths += `<path d="${d}" class="mc-flow-line"/><path d="${d}" class="${beamCls(f.ids)}"/>`;
+  }
+  for (const cl of clusters) {
+    const cy = cl.y + 17;
+    const d = `M 322 93 C 354 93, 358 ${cy}, 390 ${cy}`;
+    paths += `<path d="${d}" class="mc-flow-line"/><path d="${d}" class="${beamCls(cl.ids)}"/>`;
+  }
+  return `<svg class="mc-topo-svg" viewBox="0 0 560 186" preserveAspectRatio="xMidYMid meet">
+    ${paths}
+    ${feeds.map(f => drawNode(10, f.y, 142, 36, f.t, f.s, f.ids, 'left')).join('')}
+    ${clusters.map(cl => drawNode(390, cl.y, 160, 34, cl.t, cl.s, cl.ids, 'left')).join('')}
+    <g>
+      <circle cx="277" cy="93" r="46" class="${hubRingCls}"/>
+      <circle cx="277" cy="93" r="36" fill="var(--card-bg)" stroke="var(--mc-accent)" stroke-width="1.8"/>
+      <text x="277" y="88" text-anchor="middle" fill="var(--mc-accent)" font-size="10.5" font-weight="800">PREDICT</text>
+      <text x="277" y="102" text-anchor="middle" fill="var(--ink)" font-size="10" font-weight="700">${activeCount}/9 ${loc('引擎', 'ENG')}</text>
+    </g>
+  </svg>`;
+}
+
+function _renderAutopilotJobCard(j, dom, pausedDom) {
+  const en = j.enabled !== false;
+  const isBusy = _autopilotCenterState.busyJob === j.id || Boolean(j.running);
+  const isErr = Boolean(j.last_error);
+  const isPaused = (!en) || pausedDom;
+  const cardCls = isBusy ? 'is-running' : (isErr ? 'is-err' : (isPaused ? 'is-paused' : ''));
+  const stCls = isBusy ? 'st-run' : (isErr ? 'st-err' : (isPaused ? 'st-warn' : 'st-ok'));
+  const stTxt = isBusy ? loc('执行中', 'Running') : (isErr ? loc('异常退避', 'Backoff') : (isPaused ? loc('已暂停', 'Paused') : loc('全自动', 'Auto')));
+  const ivSec = Math.max(5, Number(j.interval_sec || 60));
+  const ivTxt = ivSec >= 60 ? `${Math.round(ivSec / 60)}m` : `${ivSec}s`;
+  const remSec = isPaused ? ivSec : (isBusy ? 0 : Math.max(0, Number(j.next_in_sec || 0)));
+  const pct = isPaused ? 0 : (isBusy ? 100 : Math.max(4, Math.min(100, ((ivSec - remSec) / ivSec) * 100)));
+  const nxtTxt = isPaused ? loc('已暂停', 'Paused') : (isBusy ? loc('正在运算…', 'Running...') : `${remSec}s`);
+  const summaryTxt = localizeBackendText(j.last_error || j.last_summary || loc('等待首次自动调度或点击立即执行…', 'Scheduled for first run...'));
+  const runIcon = isBusy
+    ? '<svg class="mc-spin" viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9"/></svg>'
+    : '<svg viewBox="0 0 16 16" width="10" height="10" fill="currentColor"><path d="M4.2 2.8l9 5.2-9 5.2V2.8z"/></svg>';
+
+  return `<div class="mc-job-card ${cardCls}" data-mc-cd-job="${escapeHtml(j.id)}" data-base-rem="${remSec}" data-iv="${ivSec}" data-running="${isBusy ? '1' : '0'}">
+    <div class="mc-job-top">
+      <div class="mc-job-idwrap">
+        <div class="mc-job-ico">${_mcJobIconSvg(j.id)}</div>
+        <div class="mc-job-name">${escapeHtml(loc(j.label_cn, j.label_en))}</div>
+      </div>
+      <span class="mc-job-status ${stCls}"><span class="mc-pulse-dot ${(!isPaused && !isErr) ? 'alive' : ''}" style="width:6px;height:6px;"></span>${escapeHtml(stTxt)}</span>
+    </div>
+    <div class="mc-job-summary">${escapeHtml(summaryTxt)}</div>
+    <div class="mc-cd-wrap">
+      <div class="mc-cd-meta">
+        <span>${loc('周期', 'Cycle')} ${ivTxt}</span>
+        <span>${loc('下次', 'Next')} <b class="mc-cd-rem-txt" style="color:var(--ink);">${escapeHtml(nxtTxt)}</b></span>
+      </div>
+      <div class="mc-cd-track"><div class="mc-cd-fill" style="width:${pct.toFixed(1)}%;"></div></div>
+    </div>
+    <div class="mc-job-foot">
+      <span class="mc-job-metrics">${loc('已跑', 'Runs')} <b style="color:var(--ink);">${j.run_count || 0}</b> · ${j.last_duration_ms || 0}ms</span>
+      <div class="mc-job-actions">
+        <button type="button" class="btn btn-ghost mc-act-btn" ${isBusy ? 'disabled' : ''} onclick="controlAutopilotCenter('run_now', '${escapeHtml(j.id)}', { domain: '${dom}' })">${runIcon}<span>${loc('执行', 'Run')}</span></button>
+        <button type="button" class="btn btn-ghost mc-act-btn" onclick="controlAutopilotCenter('${en ? 'pause_job' : 'resume_job'}', '${escapeHtml(j.id)}', { domain: '${dom}' })">${en ? loc('暂停', 'Pause') : loc('恢复', 'Resume')}</button>
+      </div>
+    </div>
+  </div>`;
+}
+
+function _renderAutopilotCenterPanel() {
+  const c = _autopilotCenterState.data;
+  const dom = _autopilotCenterState.domain || _getCurrentAutopilotDomain();
+  const meta = _autopilotDomainMeta(dom);
+  if (!c) {
+    return `<div class="empty" style="padding:36px;">${loc('正在连接分区全自动调度引擎…', 'Connecting to Domain Autopilot Orchestrator...')}</div>`;
+  }
+  const allJobs = Array.isArray(c.jobs) ? c.jobs : [];
+  const jobs = allJobs.filter(j => !j.domain || j.domain === dom);
+  const pausedDom = Boolean(c.global_paused || c.domain_paused);
+  const autoLlm = Boolean(c.mind_auto_llm);
+  const enabledCnt = jobs.filter(j => j.enabled !== false).length;
+  const runningCnt = jobs.filter(j => j.running).length;
+  const errCnt = jobs.filter(j => j.last_error).length;
+  const totalRuns = jobs.reduce((acc, j) => acc + Number(j.run_count || 0), 0);
+  const ratio = jobs.length > 0 ? (pausedDom ? 0 : enabledCnt / jobs.length) : 0;
+  const circ = 2 * Math.PI * 46;
+  const dashOff = circ * (1 - ratio);
+
+  const showAutoLlm = (dom === 'tradfi' || dom === 'prediction');
+  const toggleAction = pausedDom ? 'resume_domain' : 'pause_domain';
+  const igniteBusy = _autopilotCenterState.busyJob === 'run_domain_now';
+  const dws = c.dual_ws || {};
+  const wsChip = (dom === 'prediction')
+    ? `<span class="mc-ws-chip"><span class="apple-dot ${dws.binance_connected ? 'ok' : 'warn'}"></span>Binance ${dws.binance_avg_latency_ms != null ? `${Math.round(dws.binance_avg_latency_ms)}ms` : '--'} · CLOB ${dws.clob_msg_count || 0} msg</span>`
+    : '';
+
+  const events = (Array.isArray(c.recent_events) ? c.recent_events : []).slice(0, 12);
+  const feedHtml = events.length
+    ? events.map(ev => {
+        const lvlCls = ev.level === 'err' ? 'err' : (ev.level === 'warn' ? 'warn' : (ev.level === 'ok' ? 'ok' : ''));
+        const ts = fmtBjTime(ev.ts_utc, { shortDate: true });
+        const dur = ev.duration_ms ? ` · ${ev.duration_ms}ms` : '';
+        return `<div class="mc-feed-item">
+          <span class="mc-feed-dot ${lvlCls}"></span>
+          <div class="mc-feed-body">
+            <div class="mc-feed-msg">${escapeHtml(localizeBackendText(ev.message || ''))}</div>
+            <div class="mc-feed-ts">${escapeHtml(ts)}${escapeHtml(dur)}</div>
+          </div>
+        </div>`;
+      }).join('')
+    : `<div class="empty" style="padding:22px 10px;font-size:11.5px;">${loc('暂无本区指令回执，点击右上角「全区一键点火」立即触发首轮巡检。', 'No domain telemetry events yet. Click Run All to ignite.')}</div>`;
+
+  // 按模块构建 Bento 卡片分组
+  const groupDefsByDomain = {
+    tradfi: [
+      { key: 'tradfi_core', title: loc('美股核心主区引擎', 'US Equities Core Engines'), gridCls: 'mc-grid' },
+      { key: 'tradfi_lab', title: loc('美股 V5 前沿实验室全自动矩阵', 'US V5 Frontier Lab Engines'), gridCls: 'mc-grid cols-4' },
+    ],
+    crypto: [
+      { key: 'crypto', title: loc('加密衍生品全自动核心引擎', 'Crypto Derivatives Core Engines'), gridCls: 'mc-grid' },
+    ],
+    prediction: [
+      { key: 'prediction', title: loc('预测市场自治引擎', 'Prediction Market Autopilot'), gridCls: 'mc-grid' },
+      { key: 'prism_make', title: loc('PrismMake 高频做市引擎', 'PrismMake High-Freq Market Making'), gridCls: 'mc-grid' },
+      { key: 'prism_mind', title: loc('PrismMind 防幻觉研投引擎', 'PrismMind 5-Agent Research OS'), gridCls: 'mc-grid' },
+    ],
+  };
+  const groupDefs = groupDefsByDomain[dom] || [{ key: 'all', title: loc('本区引擎', 'Domain Engines'), gridCls: 'mc-grid' }];
+  let groupsHtml = '';
+  const placedIds = new Set();
+  for (const gd of groupDefs) {
+    const grpJobs = gd.key === 'all' ? jobs : jobs.filter(j => j.group === gd.key);
+    if (!grpJobs.length) continue;
+    grpJobs.forEach(j => placedIds.add(j.id));
+    const grpActive = grpJobs.filter(j => j.enabled !== false && !pausedDom).length;
+    groupsHtml += `<div class="mc-group-block">
+      <div class="mc-group-head">
+        <div class="mc-group-title"><span class="mc-group-bar"></span><span>${escapeHtml(gd.title)}</span></div>
+        <span class="mc-group-count">${grpActive} / ${grpJobs.length} ${loc('活跃', 'Active')}</span>
+      </div>
+      <div class="${gd.gridCls}">${grpJobs.map(j => _renderAutopilotJobCard(j, dom, pausedDom)).join('')}</div>
+    </div>`;
+  }
+  const leftovers = jobs.filter(j => !placedIds.has(j.id));
+  if (leftovers.length) {
+    groupsHtml += `<div class="mc-group-block">
+      <div class="mc-group-head"><div class="mc-group-title"><span class="mc-group-bar"></span><span>${loc('其他引擎', 'Other Engines')}</span></div></div>
+      <div class="mc-grid">${leftovers.map(j => _renderAutopilotJobCard(j, dom, pausedDom)).join('')}</div>
+    </div>`;
+  }
+
+  return `<div class="mc-wrap">
+    <div class="mc-command-bar">
+      <div class="mc-cmd-left">
+        <span class="mc-live-pill ${pausedDom ? 'paused' : ''}">
+          <span class="mc-pulse-dot ${pausedDom ? '' : 'alive'}"></span>
+          <span>${pausedDom ? meta.pausedTag : meta.runningTag}</span>
+        </span>
+        ${wsChip}
+      </div>
+      <div class="mc-cmd-right">
+        ${showAutoLlm ? `<label class="mc-switch">
+          <input id="apAutoLlmChk" type="checkbox" ${autoLlm ? 'checked' : ''} onchange="controlAutopilotCenter('set_mind_auto_llm', '', { enabled: this.checked, domain: '${dom}' })">
+          <span class="mc-switch-track"></span>
+          <span>${escapeHtml(meta.llmLabel)}</span>
+        </label>` : ''}
+        <button type="button" class="btn mc-ignite-btn" ${igniteBusy ? 'disabled' : ''} onclick="controlAutopilotCenter('run_domain_now', '', { domain: '${dom}' })">
+          <svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor" style="margin-right:4px;"><path d="M8.8 1.5L3 9.2h4.2L6.6 14.5 13 6.6H8.8V1.5z"/></svg>
+          <span>${escapeHtml(meta.igniteBtn)}</span>
+        </button>
+        <button type="button" class="btn btn-ghost" onclick="loadAutopilotCenter('${dom}')">${loc('刷新', 'Refresh')}</button>
+        <button type="button" class="btn ${pausedDom ? 'btn-primary' : 'btn-ghost'}" onclick="controlAutopilotCenter('${toggleAction}', '', { domain: '${dom}' })">${pausedDom ? meta.resumeBtn : meta.pauseBtn}</button>
+      </div>
+    </div>
+
+    <div class="mc-hero">
+      <div class="mc-panel">
+        <div class="mc-panel-head">
+          <span class="mc-panel-title">${loc('调度核心仪', 'CORE TELEMETRY')}</span>
+          <span class="mc-panel-meta">3 Workers</span>
+        </div>
+        <div class="mc-gauge-wrap">
+          <div class="mc-gauge-svg-box">
+            <svg viewBox="0 0 116 116" width="116" height="116">
+              <defs>
+                <linearGradient id="mcGaugeGrad_${dom}" x1="0%" y1="0%" x2="100%" y2="100%">
+                  <stop offset="0%" stop-color="var(--mc-accent)"/>
+                  <stop offset="100%" stop-color="var(--mc-accent-2)"/>
+                </linearGradient>
+              </defs>
+              <circle cx="58" cy="58" r="46" fill="none" stroke="var(--track)" stroke-width="8"/>
+              <circle cx="58" cy="58" r="46" fill="none" stroke="url(#mcGaugeGrad_${dom})" stroke-width="8" stroke-linecap="round"
+                stroke-dasharray="${circ.toFixed(1)}" stroke-dashoffset="${dashOff.toFixed(1)}" transform="rotate(-90 58 58)"/>
+            </svg>
+            <div class="mc-gauge-center">
+              <div class="mc-gauge-num">${pausedDom ? 0 : enabledCnt}<span style="font-size:13px;color:var(--muted);font-weight:600;">/${jobs.length}</span></div>
+              <div class="mc-gauge-sub">${pausedDom ? loc('已暂停', 'Paused') : loc('活跃引擎', 'Active')}</div>
+            </div>
+          </div>
+          <div class="mc-stat-row">
+            <div class="mc-stat-mini"><div class="v">${totalRuns}</div><div class="k">${loc('累计执行', 'Runs')}</div></div>
+            <div class="mc-stat-mini"><div class="v" style="color:var(--mc-accent);">${runningCnt}</div><div class="k">${loc('执行中', 'Busy')}</div></div>
+            <div class="mc-stat-mini"><div class="v" style="color:${errCnt ? 'var(--loss)' : 'var(--gain)'};">${errCnt}</div><div class="k">${loc('异常退避', 'Errors')}</div></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="mc-panel mc-topo-panel">
+        <div class="mc-panel-head">
+          <span class="mc-panel-title">${loc('实时调度拓扑管线', 'LIVE ORCHESTRATION TOPOLOGY')}</span>
+          <span class="mc-panel-meta">${pausedDom ? loc('流光休眠', 'Standby') : loc('实时脉动', 'Live Stream')}</span>
+        </div>
+        ${_renderAutopilotTopologySvg(dom, jobs, pausedDom)}
+      </div>
+
+      <div class="mc-panel mc-feed-panel">
+        <div class="mc-panel-head">
+          <span class="mc-panel-title">${loc('本区实时指令流', 'DOMAIN EVENT FEED')}</span>
+          <span class="mc-panel-meta">${events.length} ${loc('条', 'ev')}</span>
+        </div>
+        <div class="mc-feed-list" data-scroll-id="mc-feed-${dom}">${feedHtml}</div>
+      </div>
+    </div>
+
+    ${groupsHtml}
+  </div>`;
+}
+
 function _renderPredictionLiveGatePanel(d) {
   const gate = d.live_gate || { live_unlocked: false, passed_count: 0, total_checks: 5, checks: [], summary: '' };
   const checks = Array.isArray(gate.checks) ? gate.checks : [];
@@ -5173,7 +7468,7 @@ function _renderPredictionLiveGatePanel(d) {
       ${checks.map(c => `<div class="pred-gate-item ${c.passed ? 'pass' : ''}">
         <div class="pred-gate-top">
           <span>${escapeHtml(localizeBackendText(c.title))}</span>
-          <span class="pill ${c.passed ? 'pill-gain' : 'pill-warn'}" style="font-size:10.5px;">${c.passed ? loc('✓ 已达标', '✓ Passed') : loc('待达标', 'Pending')}</span>
+          <span class="pill ${c.passed ? 'pill-gain' : 'pill-warn'}" style="font-size:10.5px;">${c.passed ? loc('已达标', 'Passed') : loc('待达标', 'Pending')}</span>
         </div>
         <div style="font-size:12px;color:var(--ink);"><b>${escapeHtml(localizeBackendText(c.current))}</b> <span class="muted">/ ${loc('要求：', 'Req: ')}${escapeHtml(localizeBackendText(c.required))}</span></div>
         <div style="font-size:11px;color:var(--muted);">${escapeHtml(localizeBackendText(c.detail))}</div>
@@ -5228,6 +7523,7 @@ async function resetPredictionPaperLedger() {
 }
 
 function renderPredictionOverview(d) {
+  ingestPredictionEventsForNotif(d);
   const cfg = d.config || {};
   const scan = d.scan || null;
   const lg = d.ledger || {};
@@ -5239,6 +7535,36 @@ function renderPredictionOverview(d) {
   document.querySelectorAll('#predStrategySeg button[data-prof]').forEach(btn => {
     btn.classList.toggle('active', btn.dataset.prof === stratProf);
   });
+
+  // 0) 预测市场执行模式与实盘开关指挥条（明确区分模拟盘 vs Polymarket CLOB 实盘）
+  const predLiveOn = Boolean(cfg.prediction_live_enabled);
+  const pModePill = document.getElementById('predModePill');
+  const pModeDesc = document.getElementById('predModeDesc');
+  const pLiveBtn = document.getElementById('btnPredLiveToggle');
+  const pBar = document.getElementById('predExecModeBar');
+  const liveGate = d.live_gate || {};
+  const gatePassed = Boolean(liveGate.all_passed);
+  const paperCapDisp = Number(lg.initial_capital_usd ?? cfg.prediction_paper_capital_usd ?? 1000);
+  if (pBar) pBar.classList.toggle('live-armed', predLiveOn);
+  if (pModePill) {
+    pModePill.className = 'pill ' + (predLiveOn ? 'pill-loss' : 'pill-info');
+    pModePill.textContent = predLiveOn
+      ? loc('实盘已武装 · Polymarket CLOB 真金', 'LIVE ARMED · Polymarket CLOB')
+      : loc(`模拟盘 · 虚拟资金 ($${paperCapDisp.toFixed(0)})`, `Paper Mode · Virtual ($${paperCapDisp.toFixed(0)})`);
+  }
+  if (pModeDesc) {
+    pModeDesc.textContent = predLiveOn
+      ? loc('当前为真实 USDC 下注模式（EIP-712 Maker 限价 · 单笔硬顶 $50 · 随时可切回模拟盘或按 KILL 急停）。', 'Live USDC execution armed (EIP-712 Maker · $50 cap · switch back or hit KILL anytime).')
+      : (gatePassed
+        ? loc('当前为 Polymarket 模拟盘（不消耗真实 USDC）。5 重实盘门禁已全绿，点击右侧可开启实盘。', 'Paper trading active (no real USDC spent). All 5 live gates passed.')
+        : loc('当前为 Polymarket 模拟盘（CLOB L2 实盘深度扣滑点撮合，绝不消耗真实 USDC；开启实盘需先读手册并满足 5 重门禁）。', 'Paper trading active (live CLOB L2 slippage sim, zero real USDC; manual + 5-gate required for live).'));
+  }
+  if (pLiveBtn) {
+    pLiveBtn.className = predLiveOn ? 'btn btn-kill-quiet' : 'btn';
+    pLiveBtn.textContent = predLiveOn
+      ? loc('切回预测模拟盘', 'Switch to Paper')
+      : loc('开启预测实盘自动下注', 'Enable Prediction Live');
+  }
 
   // 1) 顶部自治驾驶舱状态同步（含 Hawkes 连败冷静熔断可视态）
   const autoPill = document.getElementById('predAutoPill');
@@ -5255,7 +7581,7 @@ function renderPredictionOverview(d) {
     autoPill.classList.toggle('halted', isHalted || inCooldown);
   }
   if (autoText) {
-    const ivLoop = Number(auto.interval_sec || 6);
+    const ivLoop = Number(auto.interval_sec || 1);
     const cdMin = Math.floor(Number(sg.cooldown_remaining_sec || 0) / 60);
     const cdSec = Number(sg.cooldown_remaining_sec || 0) % 60;
     autoText.textContent = isHalted
@@ -5263,21 +7589,21 @@ function renderPredictionOverview(d) {
       : (inCooldown
         ? loc(`Hawkes 冷静保护 · 剩 ${String(cdMin).padStart(2, '0')}:${String(cdSec).padStart(2, '0')}`, `Hawkes Cooldown · ${String(cdMin).padStart(2, '0')}:${String(cdSec).padStart(2, '0')}`)
         : (isAutoOn
-          ? loc(`7×24 自治运行中 · 每${ivLoop}s巡检`, `Auto-Pilot · Every ${ivLoop}s`)
-          : loc('7×24 自治待命中', 'Auto-Pilot Standby')));
+          ? loc(`自动交易运行中 · ${ivLoop}s 盯盘`, `Auto-Trade Live · ${ivLoop}s`)
+          : loc('自动交易未开启', 'Auto-Trade Off')));
     autoText.title = isAutoOn
-      ? loc(`后台守护线程每隔 ${ivLoop} 秒自动扫描 5m/15m 盘口、执行开平仓与到期结算（非倒计时）`, `Background daemon scans 5m/15m orderbooks every ${ivLoop}s for entries, early exits & settlements`)
+      ? loc(`后台守护线程每隔 ${ivLoop} 秒自动扫描 5m/15m 盘口、执行开平仓与到期结算`, `Background daemon scans 5m/15m orderbooks every ${ivLoop}s for entries, early exits & settlements`)
       : '';
   }
   if (autoBtn) {
-    autoBtn.textContent = isAutoOn ? loc('暂停自治', 'Pause') : loc('开启 7×24 自动交易', 'Enable Auto-Pilot');
+    autoBtn.textContent = isAutoOn ? loc('暂停自动', 'Pause') : loc('开启自动交易', 'Start Auto-Trade');
   }
   if (autoSum) {
     autoSum.textContent = auto.last_error
       ? `${loc('异常：', 'Notice: ')}${localizeBackendText(auto.last_error)}`
       : (auto.last_summary
         ? localizeBackendText(auto.last_summary)
-        : loc('预测自治引擎待命中：开启后自动扣滑点建仓、盘中提前止盈并到期自动结算。', 'Auto-pilot ready: enters on slippage-adjusted Edge, manages early take-profit & expiry settlement.'));
+        : loc('自动交易未开启：开启后每秒自动盯盘 5m/15m 盘口，按扣滑点净优势建仓并自动止盈结算。', 'Auto-trade off: turn on to scan 5m/15m orderbooks every 1s, enter on slippage-adjusted Edge, and manage exits automatically.'));
   }
   if (autoStats) {
     autoStats.textContent = loc(
@@ -5302,7 +7628,7 @@ function renderPredictionOverview(d) {
   if (typeof lg.market_baseline_brier === 'number' && typeof brier === 'number') {
     const beat = brier < lg.market_baseline_brier;
     document.getElementById('predBrierSub').innerHTML = loc(
-      `市场基线 ${lg.market_baseline_brier.toFixed(4)} · <b class="${beat ? 'gain' : 'loss'}">${beat ? '领先市场 ✓' : '待优化'}</b>`,
+      `市场基线 ${lg.market_baseline_brier.toFixed(4)} · <b class="${beat ? 'gain' : 'loss'}">${beat ? '领先市场' : '待优化'}</b>`,
       `Mkt Base ${lg.market_baseline_brier.toFixed(4)} · <b class="${beat ? 'gain' : 'loss'}">${beat ? 'Beating Market' : 'Lagging'}</b>`
     );
   } else {
@@ -5324,9 +7650,10 @@ function renderPredictionOverview(d) {
   if (gateValEl) gateValEl.textContent = loc(`${brierCount} / 100 笔校准`, `${brierCount} / 100 Brier`);
   if (gateBarEl) gateBarEl.style.width = `${gatePct}%`;
   const dailyPnl = Number(auto.daily_pnl_usd || 0);
+  const maxStakeDisp = Math.max(1, Number(cfg.prediction_max_stake_usd || 50));
   document.getElementById('predLiveFoot').innerHTML = loc(
-    `今日 <b class="${dailyPnl >= 0 ? 'gain' : 'loss'}">${fmtSignedUsd(dailyPnl)}</b> · 熔断 -${Number(cfg.prediction_daily_loss_cap_pct || 15).toFixed(0)}% · 上限 $50/笔`,
-    `Today <b class="${dailyPnl >= 0 ? 'gain' : 'loss'}">${fmtSignedUsd(dailyPnl)}</b> · Cap -${Number(cfg.prediction_daily_loss_cap_pct || 15).toFixed(0)}% · Max $50`
+    `今日 <b class="${dailyPnl >= 0 ? 'gain' : 'loss'}">${fmtSignedUsd(dailyPnl)}</b> · 熔断 -${Number(cfg.prediction_daily_loss_cap_pct || 15).toFixed(0)}% · 单笔 $${maxStakeDisp.toFixed(0)}`,
+    `Today <b class="${dailyPnl >= 0 ? 'gain' : 'loss'}">${fmtSignedUsd(dailyPnl)}</b> · Cap -${Number(cfg.prediction_daily_loss_cap_pct || 15).toFixed(0)}% · $${maxStakeDisp.toFixed(0)}/bet`
   );
 
   // 3) 盘口主区：双形态渲染（5m/15m 加密涨跌 -> 2列高清竞技场卡片；宏观 -> 宽比例机构事件表）
@@ -5376,17 +7703,18 @@ function renderPredictionOverview(d) {
     if (useArenaCards) {
       if (matTitle) matTitle.textContent = loc('5m / 15m 加密涨跌实时盘口', '5m / 15m Crypto Up/Down Arena');
       if (matSub) matSub.textContent = loc('绿买涨 / 红买跌 · 进度条圆点为 AI 预测看涨概率 · 悬停可查波动率与滑点明细', 'Green = UP / Red = DOWN · Dot marks AI forecast · Hover card for vol & slippage');
-      box.innerHTML = bannerHtml + _renderCryptoArenaCards(scan.rows);
+      pqSetHtml(box, bannerHtml + _renderCryptoArenaCards(scan.rows));
     } else {
       if (matTitle) matTitle.textContent = loc('宏观与全市场预测校准矩阵', 'Active Prediction Calibration Matrix');
       if (matSub) matSub.textContent = loc('宽屏可读布局 · 点击「论据」展开多空盲测分析与 CLOB 真实深度滑点', 'Click Thesis to inspect blind pro/con arguments and CLOB L2 depth');
-      box.innerHTML = bannerHtml + _renderMacroMatrixTable(scan.rows);
+      pqSetHtml(box, bannerHtml + _renderMacroMatrixTable(scan.rows));
     }
     box.classList.remove('empty');
   }
 
-  // 4) 底部三 Tab 账本与自治日志
+  // 4) 底部纯粹 3 签账本 + 独立 5 签量化引擎工作台
   renderPredictionLedgerPanel(d);
+  renderPredictionEnginePanel(d);
 }
 
 function _flashRtChange(el, key, newVal) {
@@ -5562,16 +7890,50 @@ function applyTradfiRealtimeMtm(payload) {
   }
 }
 
+let _lastTopbarSyncMs = 0;
+
+function updateTopbarSyncTime(isoStr, safePaused = false) {
+  const stamp = document.getElementById('updatedAt');
+  if (!stamp || !isoStr) return;
+  const dt = new Date(isoStr);
+  const ms = dt.getTime();
+  if (!Number.isNaN(ms)) {
+    if (ms < _lastTopbarSyncMs) return;
+    _lastTopbarSyncMs = ms;
+  }
+  stamp.textContent = _formatTopbarSyncText(isoStr) + (safePaused ? loc(' · 连续异常已暂停', ' · Safe-Paused') : '');
+}
+
 function _formatTopbarSyncText(isoStr) {
   const dt = new Date(isoStr);
   if (Number.isNaN(dt.getTime())) {
-    return `${loc('最后同步：', 'Synced: ')}${fmtBjTime(isoStr)}`;
+    return `${fmtBjTime(isoStr)}`;
   }
-  const pad = n => String(n).padStart(2, '0');
-  const bj = new Date(dt.getTime() + 8 * 3600 * 1000);
-  const bjFull = `${bj.getUTCFullYear()}-${pad(bj.getUTCMonth() + 1)}-${pad(bj.getUTCDate())} ${pad(bj.getUTCHours())}:${pad(bj.getUTCMinutes())}:${pad(bj.getUTCSeconds())}`;
-  const utcHms = `${pad(dt.getUTCHours())}:${pad(dt.getUTCMinutes())}:${pad(dt.getUTCSeconds())}`;
-  return loc(`最后同步：${bjFull} 北京 · ${utcHms} UTC`, `Synced: ${bjFull} CST · ${utcHms} UTC`);
+  const tz = (typeof _curTz === 'string' && _curTz) ? _curTz : 'Asia/Shanghai';
+  let formatted = '';
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: tz,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+    }).formatToParts(dt);
+    const get = t => (parts.find(p => p.type === t) || {}).value || '00';
+    const hh = get('hour') === '24' ? '00' : get('hour');
+    formatted = `${get('year')}-${get('month')}-${get('day')} ${hh}:${get('minute')}:${get('second')}`;
+  } catch (_) {
+    const pad = n => String(n).padStart(2, '0');
+    const bj = new Date(dt.getTime() + 8 * 3600 * 1000);
+    formatted = `${bj.getUTCFullYear()}-${pad(bj.getUTCMonth() + 1)}-${pad(bj.getUTCDate())} ${pad(bj.getUTCHours())}:${pad(bj.getUTCMinutes())}:${pad(bj.getUTCSeconds())}`;
+  }
+  const tzTag = tz === 'America/New_York'
+    ? loc('美东', 'ET')
+    : (tz === 'UTC' ? 'UTC' : loc('北京', 'CST'));
+  return `${formatted} ${tzTag}`;
 }
 
 async function pollRealtimeMtm() {
@@ -5593,11 +7955,8 @@ async function pollRealtimeMtm() {
       applyTradfiRealtimeMtm(data);
     }
     if (data.server_utc) {
-      const stamp = document.getElementById('updatedAt');
-      if (stamp) {
-        const paused = Boolean(_lastData && _lastData.status && _lastData.status.safe_paused);
-        stamp.textContent = _formatTopbarSyncText(data.server_utc) + (paused ? loc(' · 连续异常已暂停', ' · Safe-Paused') : '');
-      }
+      const paused = Boolean(_lastData && _lastData.status && _lastData.status.safe_paused);
+      updateTopbarSyncTime(data.server_utc, paused);
     }
   } catch (_) {} finally {
     _mtmInFlight = false;
@@ -5612,6 +7971,308 @@ function startRealtimeMtmLoop() {
       if (!document.hidden) pollRealtimeMtm();
     });
   }
+}
+
+let _survivalLastData = null;
+
+function _syncSurvivalCollapseUi() {
+  const card = document.getElementById('survivalDisciplineCard');
+  const btn = document.getElementById('survivalToggleBtn');
+  if (!card) return;
+  let collapsed = false;
+  try {
+    collapsed = localStorage.getItem('pq-survival-collapsed') === '1';
+  } catch (_) {}
+  card.classList.toggle('collapsed', collapsed);
+  if (btn) {
+    btn.textContent = collapsed ? loc('展开', 'Expand') : loc('收起', 'Collapse');
+  }
+}
+
+function toggleSurvivalCard() {
+  const card = document.getElementById('survivalDisciplineCard');
+  if (!card) return;
+  const next = !card.classList.contains('collapsed');
+  try {
+    localStorage.setItem('pq-survival-collapsed', next ? '1' : '0');
+  } catch (_) {}
+  _syncSurvivalCollapseUi();
+}
+
+async function setSurvivalObservation(action, days = 14) {
+  try {
+    const { res, data } = await postJsonApi('/api/survival/observation', { action, days });
+    if (res.ok && data && data.ok && data.survival_discipline) {
+      renderSurvivalDisciplineCard(data.survival_discipline);
+      if (typeof pushNotification === 'function') {
+        pushNotification({
+          category: 'system',
+          level: 'ok',
+          title: action === 'clear'
+            ? loc('已结束静默观察期', 'Observation Window Cleared')
+            : loc(`已开启 ${days} 天前向静默观察期`, `${days}-Day Forward Observation Started`),
+          body: action === 'clear'
+            ? loc('已清除前向静默观察计时器。', 'Cleared voluntary forward observation timer.')
+            : loc('买完等待、克制手痒，让真实样本外时间验证策略质量。', 'Hold off tinkering and let real out-of-sample time verify the strategy.'),
+          source: 'Survival',
+        });
+      }
+    }
+  } catch (_) {}
+}
+
+function renderSurvivalDisciplineCard(rep) {
+  if (!rep || typeof rep !== 'object') return;
+  _survivalLastData = rep;
+  _syncSurvivalCollapseUi();
+
+  const score = Number(rep.room_for_error_score ?? 0);
+  const grade = String(rep.survival_grade || 'BALANCED');
+  const pill = document.getElementById('survivalScorePill');
+  if (pill) {
+    pill.textContent = `${score} / 100 · ${grade === 'FORTRESS' ? loc('稳健容错', 'Fortress') : (grade === 'BALANCED' ? loc('平衡容错', 'Balanced') : loc('高危偏脆', 'Fragile'))}`;
+    pill.className = `pill ${grade === 'FORTRESS' ? 'pill-gain' : (grade === 'BALANCED' ? 'pill-info' : 'pill-warn')}`;
+  }
+  const headTxt = document.getElementById('survivalHeadlineText');
+  if (headTxt) {
+    headTxt.textContent = loc(rep.headline_cn || '', rep.headline_en || '');
+  }
+
+  const body = document.getElementById('survivalDisciplineBody');
+  if (!body) return;
+  const bb = rep.barbell || {};
+  const fr = rep.friction_audit || {};
+  const bm = rep.do_nothing_benchmark || {};
+  const obs = rep.observation_window || {};
+  const corePct = Math.max(0, Math.min(100, Number(bb.core_share_pct ?? 100)));
+  const satPct = Math.max(0, Math.min(100, Number(bb.satellite_share_pct ?? 0)));
+  const floorPct = Number(rep.survival_floor_pct ?? corePct);
+
+  const bmAlpha = bm.alpha_vs_do_nothing_pct;
+  const bmAlphaStr = (typeof bmAlpha === 'number' && Number.isFinite(bmAlpha))
+    ? `${bmAlpha >= 0 ? '+' : ''}${bmAlpha.toFixed(2)}%`
+    : loc('样本积累中', 'Collecting');
+  const bmAlphaCls = (typeof bmAlpha === 'number' && Number.isFinite(bmAlpha))
+    ? (bmAlpha >= 0 ? 'gain' : 'loss')
+    : '';
+
+  const obsHtml = obs.active
+    ? `<div class="survival-kv"><span>${loc('已静默前向运行', 'Silent Forward Run')}</span><b>${Number(obs.elapsed_days || 0).toFixed(1)} / ${Number(obs.target_days || 14)} ${loc('天', 'd')}</b></div>
+       <div class="prog" style="margin:6px 0 4px;"><i style="width:${Math.min(100, Number(obs.progress_pct || 0))}%"></i></div>
+       <div class="survival-kv"><span>${loc('距复盘解封剩余', 'Remaining')}</span><b>${Number(obs.remaining_days || 0).toFixed(1)} ${loc('天', 'd')}</b></div>
+       <div class="survival-obs-actions">
+         <button type="button" class="btn btn-ghost" onclick="setSurvivalObservation('clear')">${loc('结束观察期', 'End Window')}</button>
+       </div>`
+    : `<div class="survival-kv"><span>${loc('前向静默状态', 'Status')}</span><b>${loc('未开启（易手痒改参）', 'Not Active')}</b></div>
+       <div class="survival-kv"><span>${loc('行为铁律', 'Rule')}</span><b>${loc('买完等待 · 样本>=30再评', 'Wait · Judge >=30 fills')}</b></div>
+       <div class="survival-obs-actions">
+         <button type="button" class="btn btn-ghost" onclick="setSurvivalObservation('start', 7)">${loc('开启 7 天静默观察', 'Start 7d Lock')}</button>
+         <button type="button" class="btn btn-ghost" onclick="setSurvivalObservation('start', 14)">${loc('开启 14 天静默观察', 'Start 14d Lock')}</button>
+       </div>`;
+
+  const html = `<div class="survival-grid">
+    <div class="survival-col">
+      <div class="survival-col-head">
+        <span>${loc('杠铃资金隔离（核心复利 vs 实验沙盒）', 'Barbell Isolation (Core vs Satellite)')}</span>
+        <span class="pill pill-info">${loc('归零存活底线', 'Survival Floor')} ${floorPct.toFixed(1)}%</span>
+      </div>
+      <div class="survival-barbell-track">
+        <div class="survival-barbell-core" style="width:${corePct}%"></div>
+        <div class="survival-barbell-sat" style="width:${satPct}%"></div>
+      </div>
+      <div class="survival-kv"><span>${loc('核心零杠杆层 (美股)', 'Core Unlevered (US)')}</span><b>$${Number(bb.core_equity_usd || 0).toLocaleString()} (${corePct.toFixed(1)}%)</b></div>
+      <div class="survival-kv"><span>${loc('实验沙盒层 (合约+预测)', 'Satellite (Perp+Pred)')}</span><b>$${Number(bb.satellite_pool_usd || 0).toLocaleString()} (${satPct.toFixed(1)}%) · ${Number(bb.active_leverage || 1)}x</b></div>
+    </div>
+
+    <div class="survival-col">
+      <div class="survival-col-head">
+        <span>${loc('摩擦税与「买完断网」基准对照', 'Friction Tax vs Do-Nothing Benchmark')}</span>
+        <span class="pill ${fr.sample_sufficient ? 'pill-gain' : 'pill-mute'}">${Number(fr.total_trades || 0)} ${loc('笔样本', 'fills')}</span>
+      </div>
+      <div class="survival-kv"><span>${loc('累计估算摩擦税', 'Est. Friction Cost')}</span><b>$${Number(fr.estimated_friction_usd || 0).toFixed(2)}</b></div>
+      <div class="survival-kv"><span>${loc('相对买完持有基准', 'vs Buy & Hold')} (${escapeHtml(bm.benchmark_symbol || 'QQQ')})</span><b class="${bmAlphaCls}">${bmAlphaStr}</b></div>
+      <div class="survival-kv"><span>${loc('慢盘官方 LP 活跃场次', 'Slow-Event LP Markets')}</span><b>${Number(bb.slow_lp_active_markets || 0)} ${loc('场 (0% 费率)', 'mkts (0% fee)')}</b></div>
+    </div>
+
+    <div class="survival-col">
+      <div class="survival-col-head">
+        <span>${loc('反手痒前向静默观察期', 'Anti-Tinkering Forward Window')}</span>
+        <span class="pill ${obs.active ? 'pill-gain' : 'pill-mute'}">${obs.active ? loc('观察中', 'Active') : loc('待开启', 'Idle')}</span>
+      </div>
+      ${obsHtml}
+    </div>
+  </div>`;
+  pqSetHtml(body, html);
+}
+
+let _industrialCache = null;
+
+function toggleIndustrialQuantCard() {
+  const card = document.getElementById('industrialQuantCard');
+  const btn = document.getElementById('industrialToggleBtn');
+  if (!card) return;
+  const collapsed = card.classList.toggle('collapsed');
+  const head = card.querySelector('.survival-head');
+  if (head) head.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+  if (btn) btn.textContent = collapsed ? loc('展开', 'Expand') : loc('收起', 'Collapse');
+  if (!collapsed && !_industrialCache) {
+    loadIndustrialOverview(false);
+  }
+}
+
+async function loadIndustrialOverview(recordAudit = false) {
+  const body = document.getElementById('industrialQuantBody');
+  if (body && !_industrialCache) {
+    pqSetHtml(body, `<div style="padding:12px 16px;font-size:12px;color:var(--muted)">${loc('正在运算海龟 CTA、协整配对、延迟压测与低频 Regime 守门人…', 'Running Turtle CTA, Pairs Stat-Arb, Latency Gate & Regime Gate...')}</div>`);
+  }
+  try {
+    const res = recordAudit
+      ? await fetch('/api/industrial/run-audit', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-PrismQuant-Token': CSRF || '' },
+          body: JSON.stringify({ latency_ms: 500 }),
+        })
+      : await fetch('/api/industrial/overview?latency_ms=500', { cache: 'no-store' });
+    const data = await readJsonSafe(res);
+    if (!res.ok || !data.ok) {
+      throw new Error(data.error || ('HTTP ' + res.status));
+    }
+    _industrialCache = data;
+    renderIndustrialQuantCard(data);
+  } catch (err) {
+    if (body) {
+      pqSetHtml(body, `<div style="padding:12px 16px;font-size:12px;color:var(--loss)">${loc('工业量化底座读取失败：', 'Industrial overview failed: ')}${escapeHtml(String(err))}</div>`);
+    }
+  }
+}
+
+async function submitIndustrialKnowledgeNote(ev) {
+  if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
+  const titleEl = document.getElementById('indNoteTitle');
+  const domEl = document.getElementById('indNoteDomain');
+  const contentEl = document.getElementById('indNoteContent');
+  const fbEl = document.getElementById('indNoteFeedback');
+  const title = String(titleEl ? titleEl.value : '').trim();
+  const domain = String(domEl ? domEl.value : 'tradfi').trim();
+  const content = String(contentEl ? contentEl.value : '').trim();
+  if (!content) {
+    if (fbEl) fbEl.textContent = loc('请先粘贴研报观点或交易想法正文。', 'Please enter research note content first.');
+    return;
+  }
+  if (fbEl) fbEl.textContent = loc('正在存入本地知识库并执行四重防过拟合绞肉机审计…', 'Saving note to Knowledge Vault and running 4-stage audit...');
+  try {
+    const res = await fetch('/api/industrial/ingest-note', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-PrismQuant-Token': CSRF || '' },
+      body: JSON.stringify({ title: title || loc('看板研报笔记', 'Dashboard Note'), domain, content, latency_ms: 500 }),
+    });
+    const out = await readJsonSafe(res);
+    if (!res.ok || !out.ok) throw new Error(out.error || ('HTTP ' + res.status));
+    if (titleEl) titleEl.value = '';
+    if (contentEl) contentEl.value = '';
+    const verdict = `${out.overfit_verdict || '--'} | OOS SR ${Number(out.oos_sharpe || 0).toFixed(2)} | DSR ${(Number(out.dsr_prob || 0) * 100).toFixed(1)}% | ${out.latency_verdict || '--'}`;
+    if (fbEl) fbEl.textContent = loc('四重绞肉机完成：', 'Audit finished: ') + verdict;
+    await loadIndustrialOverview(false);
+  } catch (err) {
+    if (fbEl) fbEl.textContent = loc('研究流水线失败：', 'Research pipeline failed: ') + String(err);
+  }
+}
+
+function renderIndustrialQuantCard(data) {
+  const pill = document.getElementById('industrialRegimePill');
+  const headline = document.getElementById('industrialHeadlineText');
+  const body = document.getElementById('industrialQuantBody');
+  if (!body || !data) return;
+
+  const reg = data.l4_regime_gate || {};
+  const caps = reg.strategy_caps || {};
+  const cta = data.l2_turtle_cta || {};
+  const pairs = data.l2_pairs_stat_arb || {};
+  const ens = data.l2_ensemble || {};
+  const lat = data.l2_latency_gate || {};
+  const kb = data.l3_knowledge_research || {};
+
+  const regimeTag = String(reg.regime || 'RANGE');
+  if (pill) {
+    pill.textContent = `L4 · ${regimeTag}`;
+    pill.className = 'pill ' + (regimeTag === 'CRISIS' ? 'pill-loss' : (regimeTag === 'TREND_DOWN' ? 'pill-warn' : 'pill-gain'));
+  }
+  if (headline) {
+    headline.textContent = reg.reason_zh || '';
+  }
+
+  const bestMethod = ens.recommended_by_oos || 'inverse_volatility';
+  const bestAlloc = (ens.allocations || {})[bestMethod] || {};
+  const bestWeights = bestAlloc.weights || {};
+  const bestOos = bestAlloc.oos_metrics || {};
+  const weightStr = Object.entries(bestWeights).map(([k, v]) => `${k} ${(Number(v) * 100).toFixed(0)}%`).join(' · ') || '--';
+
+  const latRows = (lat.profile || []).map((p) => (
+    `<div class="ind-lat-row"><span>${Number(p.latency_ms)}ms</span><span>SR ${Number(p.sharpe || 0).toFixed(2)}</span><span>${loc('保留', 'Retain')} ${Number(p.sharpe_retention_pct || 0).toFixed(0)}%</span><span>${loc('滑点', 'Slip')} ${Number(p.avg_latency_slippage_bps || 0).toFixed(1)}bps</span></div>`
+  )).join('');
+
+  const kbRows = (kb.audits || []).map((a) => (
+    `<div class="ind-lat-row"><span style="max-width:52%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escapeHtml(a.title || '')}">${escapeHtml(a.title || a.filename || '')}</span><span class="pill ${a.approved ? 'pill-gain' : 'pill-mute'}">${escapeHtml(a.overfit_verdict || '--')}</span><span>SR ${Number(a.oos_sharpe || 0).toFixed(2)}</span></div>`
+  )).join('');
+
+  const html = `
+  <div class="ind-grid">
+    <div class="ind-box">
+      <div class="survival-col-head">
+        <span>${loc('L4 · 低频体制守门人（防接飞刀）', 'L4 · Low-Freq Regime Gate (Anti-Falling-Knife)')}</span>
+        <button type="button" class="btn btn-ghost" style="height:24px;padding:0 8px;font-size:11px" onclick="loadIndustrialOverview(true)">${loc('即时重算并落盘', 'Re-Audit & Log')}</button>
+      </div>
+      <div class="survival-kv"><span>${loc('当前宏观体制 / 信心', 'Regime / Confidence')}</span><b>${escapeHtml(regimeTag)} (${(Number(reg.confidence || 0) * 100).toFixed(0)}%)</b></div>
+      <div class="survival-kv"><span>${loc('海龟 CTA 权限上限', 'Turtle CTA Cap')}</span><b>${(Number(caps.turtle_cta || 0) * 100).toFixed(0)}%</b></div>
+      <div class="survival-kv"><span>${loc('均值回归/配对上限', 'Pairs / Mean-Rev Cap')}</span><b class="${Number(caps.pairs_stat_arb || 0) <= 0.15 ? 'loss' : 'gain'}">${(Number(caps.pairs_stat_arb || 0) * 100).toFixed(0)}%</b></div>
+      <div class="survival-kv"><span>${loc('最低现金缓冲要求', 'Min Cash Buffer')}</span><b>${(Number(caps.cash_buffer_min || 0) * 100).toFixed(0)}%</b></div>
+      <div style="font-size:11.2px;color:var(--muted);margin-top:6px;line-height:1.45">${escapeHtml(reg.constitution_note || '')}</div>
+    </div>
+
+    <div class="ind-box">
+      <div class="survival-col-head">
+        <span>${loc('L2 · 正交双体制与 Ensemble 组合', 'L2 · Orthogonal Dual-Regime & Ensemble')}</span>
+        <span class="pill pill-gain">${loc('独立策略数', 'Eff-N')} ${Number(ens.effective_independent_strategies || 0).toFixed(2)}</span>
+      </div>
+      <div class="survival-kv"><span>${loc('海龟 CTA（Donchian+ATR）', 'Turtle CTA (Donchian+ATR)')}</span><b>SR ${Number((cta.metrics || {}).sharpe || 0).toFixed(2)} · MDD ${Number((cta.metrics || {}).max_drawdown_pct || 0).toFixed(1)}%</b></div>
+      <div class="survival-kv"><span>${loc('协整配对（中性+防脱轨）', 'Pairs Stat-Arb (Neutral)')}</span><b>Beta ${Number(pairs.beta_to_primary || 0).toFixed(2)} · ${loc('熔断', 'Stops')} ${Number(pairs.stop_triggers || 0)}</b></div>
+      <div class="survival-kv"><span>${loc('OOS 最优配权方式', 'OOS Best Allocator')}</span><b>${escapeHtml(bestMethod)} (OOS SR ${Number(bestOos.sharpe || 0).toFixed(2)})</b></div>
+      <div style="font-size:11.2px;color:var(--muted);margin-top:6px;line-height:1.45">${loc('建议权重：', 'Target Weights: ')}${escapeHtml(weightStr)}</div>
+    </div>
+
+    <div class="ind-box">
+      <div class="survival-col-head">
+        <span>${loc('L2 · 延迟敏感度压测闸门（Infra > Data > Model）', 'L2 · Latency Sensitivity Gate (Infra > Data > Model)')}</span>
+        <span class="pill ${lat.passed ? 'pill-gain' : 'pill-loss'}">${escapeHtml(lat.verdict || '--')}</span>
+      </div>
+      <div class="ind-scroll">${latRows}</div>
+      <div style="font-size:11.2px;color:var(--muted);margin-top:6px;line-height:1.45">${escapeHtml(lat.reason_zh || '')}</div>
+    </div>
+
+    <div class="ind-box">
+      <div class="survival-col-head">
+        <span>${loc('L3 · 本地知识库离线研究工坊（四重绞肉机）', 'L3 · Local Knowledge Vault Research Pipeline')}</span>
+        <span class="pill pill-mute">${Number(kb.total_notes || 0)} ${loc('份笔记', 'notes')}</span>
+      </div>
+      <div class="ind-scroll">${kbRows}</div>
+      <form class="ind-note-form" onsubmit="submitIndustrialKnowledgeNote(event)">
+        <div style="display:flex;gap:6px">
+          <input id="indNoteTitle" type="text" placeholder="${loc('研报/想法标题（如：波动率突破过滤）', 'Note title')}" />
+          <select id="indNoteDomain" style="width:110px">
+            <option value="tradfi">TradFi</option>
+            <option value="crypto">Crypto</option>
+            <option value="prediction">Prediction</option>
+          </select>
+        </div>
+        <textarea id="indNoteContent" placeholder="${loc('直接粘贴一篇研报段落、推文观点或策略想法，自动过 AST + 零未来 + DSR + 500ms 延迟四重证伪…', 'Paste a research note or thesis to run 4-stage anti-overfit audit...')}"></textarea>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+          <button type="submit" class="btn btn-primary" style="height:26px;padding:0 10px;font-size:11.2px">${loc('存入知识库并过四重绞肉机', 'Save & Run 4-Stage Audit')}</button>
+          <span id="indNoteFeedback" style="font-size:11px;color:var(--muted)"></span>
+        </div>
+      </form>
+    </div>
+  </div>`;
+  pqSetHtml(body, html);
 }
 
 initTheme();

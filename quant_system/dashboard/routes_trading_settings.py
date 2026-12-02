@@ -59,6 +59,7 @@ TRADING_GET_PATHS: frozenset[str] = frozenset({
     "/api/crypto/ws-status",
     "/api/crypto/chronos",
     "/api/realtime/mtm",
+    "/api/survival/discipline",
 })
 
 TRADING_POST_PATHS: frozenset[str] = frozenset({
@@ -71,6 +72,7 @@ TRADING_POST_PATHS: frozenset[str] = frozenset({
     "/api/crypto/paper-step",
     "/api/crypto/alpha-x/step",
     "/api/crypto/leverage-audit",
+    "/api/survival/observation",
 })
 
 
@@ -465,36 +467,32 @@ def handle_trading_get(handler: Any, srv: Any, path: str, qs: dict[str, list[str
             )
         return True
 
+    if path == "/api/survival/discipline":
+        try:
+            from quant_system.survival_discipline import compute_survival_discipline_report
+
+            eff_ledger_p = Path(srv.paper_ledger_path or PAPER_LEDGER_PATH)
+            rep = compute_survival_discipline_report(
+                runtime_config_path=srv.runtime_config_path,
+                tradfi_ledger=_read_json_cached(eff_ledger_p),
+            )
+            handler._send_json(rep, 200)
+        except Exception as err:  # noqa: BLE001
+            handler._send_json(
+                {"ok": False, "error": sanitize_text(f"读取生存与行为纪律指标失败：{type(err).__name__}: {err}")},
+                500,
+            )
+        return True
+
     return False
 
 
 def handle_trading_post(handler: Any, srv: Any, path: str, body: dict[str, Any]) -> bool:
     if path == "/api/settings":
         try:
-            raw_secrets = body.get("secrets") if isinstance(body.get("secrets"), dict) else {}
-            pending_live_keys = [
-                str(k)
-                for k, v in raw_secrets.items()
-                if str(k) in LIVE_TRADING_SECRET_KEYS and str(v or "").strip()
-            ]
-            if pending_live_keys and not srv.security_vault.is_enrolled():
-                srv.security_audit.record(
-                    "VENUE_SECRET_BLOCKED_NO_VAULT",
-                    "WARNING",
-                    {"keys": sorted(pending_live_keys)},
-                )
-                handler._send_json(
-                    {
-                        "ok": False,
-                        "code": "VAULT_NOT_ENROLLED",
-                        "error": (
-                            "配置或保存交易渠道实盘 API 凭据前，必须先在「安全金库与 MFA」中完成"
-                            "交易密码、安全问题、本地 .pqkey 与 Authenticator 绑定。"
-                        ),
-                    },
-                    403,
-                )
-                return True
+            # 安全金库 MFA 改为自愿可选增强：
+            # - 未注册金库时，实盘凭据通过本机 OS 硬件加密（DPAPI）保存；
+            # - 一旦用户主动初始化了安全金库，则由 secrets_store.set_secret() 强制校验解封态（封存时抛 SecretStoreError -> 403 VAULT_SEALED）。
             snap = apply_settings_update(
                 body,
                 config_path=srv.runtime_config_path,
@@ -826,7 +824,7 @@ def handle_trading_post(handler: Any, srv: Any, path: str, body: dict[str, Any])
             req_v = str(body.get("venue") or rt_cfg.venue or "binance").strip().lower()
             vid = req_v if req_v in {"binance", "bybit", "okx"} else "binance"
             sym = str(body.get("symbol") or "BTCUSDT").strip().upper()[:16]
-            res = run_leverage_ruin_audit(symbol=sym, save_path=crypto_leverage_audit_path(vid))
+            res = run_leverage_ruin_audit(symbol=sym, venue=vid, save_path=crypto_leverage_audit_path(vid))
             handler._send_json({"ok": True, "audit": res}, 200)
         except Exception as err:  # noqa: BLE001
             handler._send_json(
@@ -856,6 +854,39 @@ def handle_trading_post(handler: Any, srv: Any, path: str, body: dict[str, Any])
         except Exception as err:  # noqa: BLE001
             handler._send_json(
                 {"ok": False, "error": sanitize_text(f"刷新风控雷达失败：{type(err).__name__}: {err}")},
+                500,
+            )
+        return True
+
+    if path == "/api/survival/observation":
+        try:
+            from quant_system.survival_discipline import compute_survival_discipline_report
+
+            action = str(body.get("action") or "start").strip().lower()
+            days = max(1, min(90, int(_safe_float(body.get("days"), 14.0) or 14)))
+            note = str(body.get("note") or "").strip()[:160]
+            now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+            def _obs_mut(cfg: UserRuntimeConfig) -> None:
+                if action in {"clear", "stop", "reset"}:
+                    cfg.observation_started_utc = ""
+                    cfg.observation_note = ""
+                else:
+                    cfg.observation_started_utc = now_iso
+                    cfg.observation_window_days = days
+                    cfg.observation_note = note or f"前向静默观察 {days} 天 · 管住手让样本外时间验证"
+                cfg.__post_init__()
+
+            updated = update_runtime_config_atomic(_obs_mut, srv.runtime_config_path)
+            eff_ledger_p = Path(srv.paper_ledger_path or PAPER_LEDGER_PATH)
+            rep = compute_survival_discipline_report(
+                cfg=updated,
+                tradfi_ledger=_read_json_cached(eff_ledger_p),
+            )
+            handler._send_json({"ok": True, "survival_discipline": rep}, 200)
+        except Exception as err:  # noqa: BLE001
+            handler._send_json(
+                {"ok": False, "error": sanitize_text(f"更新前向静默观察期失败：{type(err).__name__}: {err}")},
                 500,
             )
         return True

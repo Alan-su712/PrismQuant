@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from typing import Any, Mapping, Sequence
@@ -198,20 +199,26 @@ class CrossExchangeOmniArbEngine:
 
         if allow_network:
             max_workers = max(1, min(3, len(self.venues)))
-            with ThreadPoolExecutor(max_workers=max_workers) as pool:
+            pool = ThreadPoolExecutor(max_workers=max_workers)
+            deadline = time.monotonic() + max(0.5, float(timeout)) + 1.0
+            try:
                 futures = {
                     vid: pool.submit(self._fetch_venue_quotes, vid, norm_symbols, timeout)
                     for vid in self.venues
                 }
                 for vid, fut in futures.items():
                     try:
-                        quotes = fut.result(timeout=max(0.5, float(timeout)) + 1.0)
+                        rem = max(0.05, deadline - time.monotonic())
+                        quotes = fut.result(timeout=rem)
                         if quotes:
                             live_quotes[vid] = quotes
                         else:
                             venue_errors[vid] = "no_matching_quotes"
                     except Exception as exc:  # noqa: BLE001
                         venue_errors[vid] = f"{type(exc).__name__}: {exc}"
+            finally:
+                # 严禁阻塞等待超时挂起线程（如单所网络抖动），避免拖慢整轮扫描
+                pool.shutdown(wait=False, cancel_futures=True)
 
         connected_venues = sorted(live_quotes.keys())
         has_common_symbol = self._count_common_symbols(live_quotes) > 0

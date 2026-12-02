@@ -185,12 +185,15 @@ def fetch_raw_gamma_events(
     client: PolymarketClient,
     *,
     max_events: int = 40,
+    errors_out: list[str] | None = None,
 ) -> list[dict[str, Any]]:
-    """安全小页拉取 Polymarket 原始多候选事件（每页 20 条，避免 12MB 响应超限）。"""
-    page_size = 20
-    pages = max(1, min(3, (int(max_events) + page_size - 1) // page_size))
-    out: list[dict[str, Any]] = []
+    """通过轻量 Gamma /markets 分页拉取高活跃子盘并本地按 event_id 聚合（绕开 /events 单页 >12MB 体积炸弹）。"""
+    page_size = 80
+    pages = 2 if int(max_events) > 20 else 1
+    grouped: dict[str, dict[str, Any]] = {}
+    seen_market_ids: set[str] = set()
     offset = 0
+
     for _ in range(pages):
         qs = urllib.parse.urlencode({
             "active": "true",
@@ -201,17 +204,91 @@ def fetch_raw_gamma_events(
             "offset": offset,
         })
         try:
-            raw = client._transport("GET", f"{client.gamma_url}/events?{qs}", {}, None, min(client.timeout, 8.0))
-            evs = decode_transport_result(raw, "Polymarket Arb Gamma")
-            if not isinstance(evs, list) or not evs:
+            raw = client._transport("GET", f"{client.gamma_url}/markets?{qs}", {}, None, min(client.timeout, 10.0))
+            mks = decode_transport_result(raw, "Polymarket Arb Gamma Markets")
+            if not isinstance(mks, list) or not mks:
                 break
-            out.extend(e for e in evs if isinstance(e, dict) and not e.get("closed"))
-            offset += len(evs)
-            if len(evs) < page_size:
+            for mk in mks:
+                if not isinstance(mk, dict) or mk.get("closed") or mk.get("archived"):
+                    continue
+                mid = str(mk.get("id") or mk.get("conditionId") or "").strip()
+                if not mid or mid in seen_market_ids:
+                    continue
+                seen_market_ids.add(mid)
+                evs = mk.get("events")
+                ev0 = evs[0] if (isinstance(evs, list) and evs and isinstance(evs[0], dict)) else {}
+                eid = str(ev0.get("id") or mk.get("negRiskMarketID") or mid).strip()
+                is_neg = bool(
+                    ev0.get("negRisk")
+                    or ev0.get("enableNegRisk")
+                    or mk.get("negRisk")
+                    or mk.get("enableNegRisk")
+                )
+                grp = grouped.get(eid)
+                if grp is None:
+                    grp = {
+                        "id": eid,
+                        "title": str(ev0.get("title") or mk.get("question") or "").strip(),
+                        "slug": str(ev0.get("slug") or mk.get("slug") or "").strip(),
+                        "endDate": str(ev0.get("endDate") or mk.get("endDate") or ""),
+                        "negRisk": is_neg,
+                        "enableNegRisk": is_neg,
+                        "closed": False,
+                        "complete_event_verified": False,
+                        "markets": [],
+                    }
+                    grouped[eid] = grp
+                elif is_neg:
+                    grp["negRisk"] = True
+                    grp["enableNegRisk"] = True
+                grp["markets"].append(mk)
+            offset += len(mks)
+            if len(mks) < page_size:
                 break
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            if errors_out is not None:
+                errors_out.append(f"{type(exc).__name__}: {exc}")
             break
-    return out[: max(1, int(max_events))]
+
+    events_list = list(grouped.values())
+    events_list.sort(
+        key=lambda ev: (
+            1 if (ev.get("negRisk") and len(ev.get("markets") or []) >= 3) else 0,
+            len(ev.get("markets") or []),
+        ),
+        reverse=True,
+    )
+    selected = events_list[: max(1, int(max_events))]
+
+    # 对候选多腿 NegRisk 事件并发拉取单个 /events/{id} 做 100% 全腿完备性核验，彻底根治漏腿假套利
+    neg_candidates = [
+        ev for ev in selected
+        if (ev.get("negRisk") or ev.get("enableNegRisk"))
+        and len(ev.get("markets") or []) >= 2
+        and str(ev.get("id") or "").isdigit()
+    ][:12]
+    if neg_candidates and hasattr(client, "fetch_event_by_id"):
+        from concurrent.futures import ThreadPoolExecutor
+
+        def _verify_one(ev_item: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any] | None]:
+            return ev_item, client.fetch_event_by_id(str(ev_item.get("id") or ""), timeout=min(client.timeout, 5.0))
+
+        with ThreadPoolExecutor(max_workers=min(4, len(neg_candidates))) as pool:
+            for ev_item, full_ev in pool.map(_verify_one, neg_candidates):
+                if isinstance(full_ev, dict) and isinstance(full_ev.get("markets"), list):
+                    active_subs = [
+                        m for m in full_ev["markets"]
+                        if isinstance(m, dict) and not m.get("closed") and not m.get("archived")
+                    ]
+                    if active_subs:
+                        ev_item["markets"] = active_subs
+                        ev_item["complete_event_verified"] = True
+                        if full_ev.get("endDate"):
+                            ev_item["endDate"] = str(full_ev["endDate"])
+                        if full_ev.get("title"):
+                            ev_item["title"] = str(full_ev["title"])
+
+    return selected
 
 
 def scan_complete_set_arbs(
@@ -235,11 +312,32 @@ def scan_complete_set_arbs(
         if not (3 <= len(subs) <= 18):
             continue
         is_neg_risk = bool(ev.get("negRisk") or ev.get("enableNegRisk"))
+        # 未显式标注 complete_event_verified 时默认 True（兼容完整事件对象/单测）；
+        # 若来自 /markets 局部聚合且未能通过 /events/{id} 补齐全部子盘，则明确标为 False，严禁误判漏腿假套利！
+        complete_verified = bool(ev.get("complete_event_verified", True))
+        sum_gamma_mid = sum(float(m.get("market_prob_yes") or 0.0) for m in subs)
+        if not complete_verified or (is_neg_risk and sum_gamma_mid < 0.88):
+            continue
         ev_id = str(ev.get("id") or ev.get("slug") or "")
         ev_title = str(ev.get("title") or ev.get("slug") or ev_id)
         has_other = any("other" in str(m["label"]).lower() for m in subs)
         n_legs = len(subs)
         per_leg_probe = max(8.0, float(target_stake_usd) / n_legs)
+
+        # 计算最长到期天数（供自动执行引擎过滤长达一年的资金黑洞）
+        now_utc = datetime.now(timezone.utc)
+        max_days_exp: float | None = None
+        for m in subs:
+            ed_s = str(m.get("end_date") or "").strip()
+            if ed_s:
+                try:
+                    dt_e = datetime.fromisoformat(ed_s.replace("Z", "+00:00"))
+                    if dt_e.tzinfo is None:
+                        dt_e = dt_e.replace(tzinfo=timezone.utc)
+                    d_rem = max(0.0, (dt_e - now_utc).total_seconds() / 86400.0)
+                    max_days_exp = d_rem if max_days_exp is None else max(max_days_exp, d_rem)
+                except ValueError:
+                    pass
 
         # 1) 检查 Long Complete-Set：全包买 YES，到期必有且仅有 1 项兑付 $1.00
         yes_legs: list[dict[str, Any]] = []
@@ -288,6 +386,8 @@ def scan_complete_set_arbs(
                 "event_id": ev_id,
                 "title": ev_title,
                 "is_neg_risk": is_neg_risk,
+                "complete_event_verified": complete_verified,
+                "max_days_to_expiry": round(max_days_exp, 2) if max_days_exp is not None else None,
                 "leg_count": n_legs,
                 "clob_leg_count": clob_legs_yes,
                 "all_legs_clob_verified": all_clob_yes,
@@ -339,6 +439,8 @@ def scan_complete_set_arbs(
                     "event_id": ev_id,
                     "title": ev_title,
                     "is_neg_risk": True,
+                    "complete_event_verified": complete_verified,
+                    "max_days_to_expiry": round(max_days_exp, 2) if max_days_exp is not None else None,
                     "leg_count": n_legs,
                     "clob_leg_count": clob_legs_no,
                     "all_legs_clob_verified": all_clob_no,
@@ -495,8 +597,15 @@ def scan_combinatorial_arbitrage(
 ) -> dict[str, Any]:
     """一站式扫描 Polymarket 全站完备集 Dutch Book 与逻辑包含倒挂套利机会（严格全腿 CLOB 深度核验）。"""
     ref_now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
-    pclient = client or PolymarketClient.from_runtime(secrets_path=secrets_path, timeout=8.0)
-    events = list(raw_events) if raw_events is not None else fetch_raw_gamma_events(pclient, max_events=max_events)
+    pclient = client or PolymarketClient.from_runtime(secrets_path=secrets_path, timeout=10.0)
+    fetch_errors: list[str] = []
+    if raw_events is not None:
+        events = list(raw_events)
+    else:
+        try:
+            events = fetch_raw_gamma_events(pclient, max_events=max_events, errors_out=fetch_errors)
+        except TypeError:
+            events = fetch_raw_gamma_events(pclient, max_events=max_events)
 
     clob_books: dict[str, dict[str, Any]] = dict(clob_books_override or {})
     if fetch_clob_depth and clob_books_override is None and events:
@@ -557,6 +666,7 @@ def scan_combinatorial_arbitrage(
         "executable_count": len(executable),
         "fee_bps": float(fee_bps),
         "target_stake_usd": float(target_stake_usd),
+        "fetch_errors": fetch_errors,
         "opportunities": combined[:24],
     }
     if persist:

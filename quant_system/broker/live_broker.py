@@ -268,8 +268,9 @@ class LiveBroker(LedgerBookkeepingMixin):
             "limit_price": clean_price,
             "submitted_at": now.isoformat(),
         }
-        orders_map = self._ledger.setdefault("orders_by_day", {})
-        orders_map[day_key] = int(orders_map.get(day_key, 0)) + 1
+        if norm_side == "BUY":
+            orders_map = self._ledger.setdefault("orders_by_day", {})
+            orders_map[day_key] = int(orders_map.get(day_key, 0)) + 1
         self._save()
         # 下单后立即复核一次持仓与挂单
         self.sync()

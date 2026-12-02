@@ -108,8 +108,10 @@ def test_prediction_auto_runner_entry_early_tp_and_daily_loss_halt(tmp_path: Pat
         prediction_auto_enabled=True,
         prediction_auto_min_edge_pct=5.0,
         prediction_auto_max_open=3,
-        prediction_early_tp_prob=0.86,
+        prediction_early_tp_prob=0.95,
         prediction_daily_loss_cap_pct=15.0,
+        prediction_strategy_profile="balanced",
+        prediction_alpha_mode="legacy_5m_twap",
     )
     save_runtime_config(cfg, cfg_p)
 
@@ -165,13 +167,13 @@ def test_prediction_auto_runner_entry_early_tp_and_daily_loss_halt(tmp_path: Pat
         return b"[]"
 
     def _bn_kline_tx(method: str, url: str, headers: dict, body: bytes | None, timeout: float) -> bytes:
-        # BTC 窗口开盘 96,000，现价大涨至 96,300 (+0.31%)，BSM 看涨概率远高于 51c 卖一价
+        # BTC 窗口开盘 96,000，现价大涨至 96,700 (+0.73%)，新抗过拟合定价看涨概率远高于 51c 卖一价
         rows = []
         base_ms = (win_ts - 20 * 60) * 1000
         for i in range(23):
             oms = base_ms + i * 60_000
             op = 96_000.0
-            cl = 96_300.0 if oms >= win_ts * 1000 else (96_000.0 + ((i % 3) - 1) * 35.0)
+            cl = 96_700.0 if oms >= win_ts * 1000 else (96_000.0 + ((i % 3) - 1) * 35.0)
             rows.append([oms, str(op), str(max(op, cl) + 15.0), str(min(op, cl) - 15.0), str(cl), "10.0", oms + 59999])
         return json.dumps(rows).encode("utf-8")
 
@@ -193,9 +195,9 @@ def test_prediction_auto_runner_entry_early_tp_and_daily_loss_halt(tmp_path: Pat
     assert r1["entries"][0]["side"] == "YES"
     assert r1["entries"][0]["entry_prob"] == 0.51
 
-    # Round 2: 1 分钟后盘口买一涨至 0.90 (>= early_tp_prob=0.86)，自动提前止盈落袋
-    phase_state["ask_yes"] = "0.92"
-    phase_state["bid_yes"] = "0.90"
+    # Round 2: 1 分钟后盘口买一涨至 0.96 (>= 新版 0.92+ 止盈阈值)，自动提前止盈落袋
+    phase_state["ask_yes"] = "0.97"
+    phase_state["bid_yes"] = "0.96"
     now2 = datetime.fromtimestamp(win_ts + 180, tz=timezone.utc)
     r2 = runner.run_once(now=now2)
     assert len(r2["early_exits"]) == 1

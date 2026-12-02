@@ -35,21 +35,21 @@ def test_runtime_config_three_partitions_and_hard_leverage_clamps(tmp_path: Path
     c1 = UserRuntimeConfig.from_dict({"venue": "binance", "futures_leverage": 100, "futures_margin_mode": "CROSS"})
     assert c1.workspace_partition == "crypto_omni"
     assert c1.futures_margin_mode == "ISOLATED"
-    assert c1.futures_leverage == 10  # 未开高倍沙盒默认锁 10x
+    assert c1.futures_leverage == 20  # 未开高倍沙盒默认保护上限 20x
 
-    # 开启高倍沙盒仍绝对硬封顶 <= 20x（严禁 100x）
+    # 开启高倍沙盒后由用户自主配置（仅遵守交易所 125x 合规上限，不再家长式锁死本金与凯利）
     c2 = UserRuntimeConfig.from_dict({
         "venue": "binance",
         "workspace_partition": "prediction",
         "futures_allow_high_leverage_sandbox": True,
-        "futures_leverage": 100,
+        "futures_leverage": 150,
         "futures_live_capital_cap_usd": 5,
         "prediction_kelly_fraction": 1.0,
     })
     assert c2.workspace_partition == "prediction"
-    assert c2.futures_leverage == 20
-    assert c2.futures_live_capital_cap_usd == 20.0
-    assert c2.prediction_kelly_fraction == 0.50  # 绝不允许 Full Kelly >= 1.0
+    assert c2.futures_leverage == 125
+    assert c2.futures_live_capital_cap_usd == 5.0
+    assert c2.prediction_kelly_fraction == 1.0
 
     snap = apply_settings_update(
         {"config": {"workspace_partition": "crypto_omni", "crypto_scan_pool": "tradfi_perps", "futures_leverage": 5}},
@@ -91,12 +91,12 @@ def test_binance_futures_client_tradfi_parsing_and_atomic_stop_rollback() -> Non
     assert info["counts_by_type"]["COIN"] == 1
     assert info["counts_by_type"]["EQUITY"] == 1
 
-    # 100x 在客户端前置即遭阻断
+    # 超过交易所法定最大档位 125x 在客户端前置即遭阻断
     try:
-        cli.ensure_isolated_and_leverage("BTCUSDT", 100)
-        assert False, "should reject 100x"
+        cli.ensure_isolated_and_leverage("BTCUSDT", 150)
+        assert False, "should reject >125x"
     except Exception as err:
-        assert "100x" in str(err)
+        assert "125x" in str(err)
 
     # 服务端 STOP_MARKET 失败时自动市价回滚平仓，绝不留裸奔仓位
     try:
@@ -115,13 +115,20 @@ def test_futures_risk_guard_seven_locks_and_bidirectional_paper_broker(tmp_path:
     ks_p = tmp_path / "KILL"
     weekend_t = datetime(2026, 11, 28, 12, 0, tzinfo=timezone.utc)  # Saturday UTC
 
-    # 1. 严禁 100x
+    # 1. 超过交易所 125x 档位必拦，未开高倍沙盒的 100x 自动平滑降至安全档位 10x
+    r150 = guard.evaluate_entry(
+        symbol="BTCUSDT", side="LONG", entry_price=60000.0, stop_price=58500.0,
+        requested_leverage=150, equity_usd=10000.0, available_balance_usd=10000.0,
+        kill_switch_path=ks_p, now=weekend_t,
+    )
+    assert r150.approved is False and "EXCHANGE_LEVERAGE_CEILING" in r150.triggered_locks
+
     r100 = guard.evaluate_entry(
         symbol="BTCUSDT", side="LONG", entry_price=60000.0, stop_price=58500.0,
         requested_leverage=100, equity_usd=10000.0, available_balance_usd=10000.0,
         kill_switch_path=ks_p, now=weekend_t,
     )
-    assert r100.approved is False and "HARD_LEVERAGE_CEILING_20X" in r100.triggered_locks
+    assert r100.approved is True and r100.effective_leverage == 10
 
     # 2. 严禁全仓 CROSS
     rcross = guard.evaluate_entry(
@@ -311,7 +318,11 @@ def test_dashboard_http_routes_and_cli_partition_commands(tmp_path: Path) -> Non
         )
         with urllib.request.urlopen(req, timeout=5) as resp:
             aud = json.loads(resp.read().decode("utf-8"))
-        assert aud["ok"] is True and aud["audit"]["hard_max_leverage"] == 20
+        assert aud["ok"] is True and aud["audit"]["hard_max_leverage"] == 40
+        tiers_map = {t["leverage"]: t for t in aud["audit"]["tiers"]}
+        assert tiers_map[30]["allowed_in_prismquant"] is True
+        assert tiers_map[40]["allowed_in_prismquant"] is True
+        assert tiers_map[50]["allowed_in_prismquant"] is False
     finally:
         srv.shutdown()
         srv.server_close()
