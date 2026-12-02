@@ -108,7 +108,8 @@ class UnifiedLLMClient(DeepSeekClient):
         self.runtime_config = runtime_cfg
         self._json_mode_rejected = False
         self.ollama_reasoning_effort: str = "none"
-        self.request_timeout: float | None = None
+        # 真正遵守用户配置的 llm_timeout_seconds（修复父类硬编码 30s 导致 27B 本地模型冷加载超时的问题）
+        self.request_timeout: float | None = float(runtime_cfg.llm_timeout_seconds)
 
     def _build_headers(self, key: str) -> dict[str, str]:
         headers = super()._build_headers(key)
@@ -213,18 +214,23 @@ def test_llm_connection(
     if provider == "ollama":
         payload["reasoning_effort"] = "none"
 
+    eff_timeout = (
+        max(float(timeout), float(runtime_cfg.llm_timeout_seconds), 45.0)
+        if provider == "ollama"
+        else float(timeout)
+    )
     t0 = time.perf_counter()
     try:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         try:
-            resp = post_fn(api_url, headers, body, float(timeout))
+            resp = post_fn(api_url, headers, body, eff_timeout)
         except urllib.error.HTTPError as error:
             if error.code in {400, 422}:
                 fallback_payload = {
                     k: v for k, v in payload.items() if k not in {"response_format", "reasoning_effort"}
                 }
                 fallback_body = json.dumps(fallback_payload, ensure_ascii=False).encode("utf-8")
-                resp = post_fn(api_url, headers, fallback_body, float(timeout))
+                resp = post_fn(api_url, headers, fallback_body, eff_timeout)
             else:
                 raise
         latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
