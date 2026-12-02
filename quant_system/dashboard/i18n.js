@@ -702,6 +702,18 @@ function localizeBackendText(raw) {
   if (_curLang === 'zh-TW') return toZhTW(s);
 
   // 0. 预测市场高频状态条、合约名、平仓理由与通知中心全量英文化（必须在通用词替换之前匹配）
+  s = s.replace(/LLM\s*风险评估已过期或不可用[，,]\s*禁止开新仓/g, 'LLM risk assessment expired or unavailable; new entries blocked');
+  s = s.replace(/LLM\s*红灯[^，,。;；]*禁止开新仓/g, 'LLM red-light alert; new entries blocked');
+  s = s.replace(/([a-zA-Z0-9_-]+)\s*请求失败\s*HTTP\s*(\d+)/g, '$1 request failed (HTTP $2)');
+  s = s.replace(/单日亏损达到熔断上限[^。]*/g, 'Daily loss limit reached; circuit breaker triggered');
+  s = s.replace(/最大持仓(?:数)?已满[^。]*/g, 'Max open positions reached');
+  s = s.replace(/冷却期内禁止重复开仓[^。]*/g, 'Cooldown active; duplicate entry blocked');
+  s = s.replace(/当前处于美股休市或盘前盘后[^。]*/g, 'US market closed or extended hours; entry skipped');
+  s = s.replace(/触发风控保护拦截/g, 'Blocked by risk guard');
+  s = s.replace(/传统金融域跳过杠杆压测/g, 'Skipped leverage stress test in TradFi domain');
+  s = s.replace(/当前为传统金融域[，,]\s*暂跳过\s*Polymarket\s*套利雷达/g, 'TradFi domain active; skipped Polymarket arb radar');
+  s = s.replace(/当前为传统金融域[，,]\s*跳过\s*5m\s*校准实验室/g, 'TradFi domain active; skipped 5m calibration lab');
+  s = s.replace(/当前为传统金融域[，,]\s*跳过\s*CLOB\s*演练预览/g, 'TradFi domain active; skipped CLOB preview');
   s = s.replace(/盯盘(?:正常|Normal)\s*·\s*扫描\s*(\d+)\s*场\s*5m\/15m\s*[（(]CLOB:\s*(\d+)[）)]\s*·\s*持仓\s*(\d+)\/(\d+)\s*·\s*T=([\d.]+)/g,
     'Live · Scanned $1 5m/15m (CLOB: $2) · Open $3/$4 · T=$5');
   s = s.replace(/盯盘(?:正常|Normal)\s*·\s*扫描\s*(\d+)\s*场\s*5m\/15m(?:\s*盘口)?[（(]CLOB(?:\s*L2)?:\s*(\d+)[）)]\s*·\s*持仓\s*(\d+)\/(\d+)/g,
@@ -1512,11 +1524,14 @@ const I18N = {
     kr_btn_confirm: '验证并解除急停恢复',
     kc_modal_title: '确认触发紧急停止 (KILL)',
     kc_modal_warn: '此操作将立即中断所有自动交易并锁死安全金库，请确认是否继续：',
+    kc_modal_warn_plain: '此操作将立即中断所有自动交易并切回模拟盘，请确认是否继续：',
     kc_bullet_1: '立即激活全局 KILL_SWITCH，冻结美股与加密引擎全部新开仓与自动委托；',
     kc_bullet_2: '若当前处于实盘模式，立即强制切回安全模拟盘；',
     kc_bullet_3: '瞬时原地清零内存中的实盘安全金库解密密钥（实盘 API 密文即刻不可用）；',
     kc_bullet_4: '后续点击「恢复」必须通过 Authenticator 6 位动态码 + 主密码 / 安全问题 / .pqkey 强认证。',
+    kc_bullet_4_plain: '后续点击「恢复」即可直接解除紧急停止（未启用安全金库，无需 MFA 认证）。',
     kc_btn_confirm: '确认紧急停止并封存金库',
+    kc_btn_confirm_plain: '确认紧急停止',
     card_chronos_title: 'PrismChronos 确定性内核与跨所反射性张量台',
     card_chronos_sub: '64B 零拷贝 HLC WAL · 3x3 跨所互激 Hawkes 传递熵 · 贝叶斯强平级联场 R_cas · 跳跃扩散 OU 最优控制',
     btn_chronos_refresh: '刷新三所张量',
@@ -1717,11 +1732,14 @@ const I18N = {
     kr_btn_confirm: '驗證並解除急停恢復',
     kc_modal_title: '確認觸發緊急停止 (KILL)',
     kc_modal_warn: '此操作將立即中斷所有自動交易並鎖死安全金庫，請確認是否繼續：',
+    kc_modal_warn_plain: '此操作將立即中斷所有自動交易並切回模擬盤，請確認是否繼續：',
     kc_bullet_1: '立即啟用全域 KILL_SWITCH，凍結美股與加密引擎全部新開倉與自動委託；',
     kc_bullet_2: '若目前處於實盤模式，立即強制切回安全模擬盤；',
     kc_bullet_3: '瞬時原地清零記憶體中的實盤安全金庫解密金鑰（實盤 API 密文即刻不可用）；',
     kc_bullet_4: '後續點擊「恢復」必須通過 Authenticator 6 位動態碼 + 主密碼 / 安全問題 / .pqkey 強認證。',
+    kc_bullet_4_plain: '後續點擊「恢復」即可直接解除緊急停止（未啟用安全金庫，無需 MFA 認證）。',
     kc_btn_confirm: '確認緊急停止並封存金庫',
+    kc_btn_confirm_plain: '確認緊急停止',
     notif_title: '通知中心',
     notif_dnd_off: '彈窗開啟',
     notif_dnd_on: '已靜音',
@@ -2129,11 +2147,14 @@ const I18N = {
     kr_btn_confirm: 'Verify & Resume Engine',
     kc_modal_title: 'Confirm Emergency Stop (KILL)',
     kc_modal_warn: 'This action immediately halts all automated trading and seals the cryptographic vault. Please confirm:',
+    kc_modal_warn_plain: 'This action immediately halts all automated trading and reverts to Paper mode. Please confirm:',
     kc_bullet_1: 'Activate global KILL_SWITCH and freeze all new US equity & crypto entries/orders immediately;',
     kc_bullet_2: 'Force immediate fallback to Paper mode if Live auto-trading is active;',
     kc_bullet_3: 'Zeroize in-memory live vault decryption keys immediately (live API credentials become unreadable);',
     kc_bullet_4: 'Resuming later requires 6-digit Authenticator MFA + Master Password / Security Q&A / .pqkey verification.',
+    kc_bullet_4_plain: 'Click "Resume" later to clear the emergency stop directly (Vault/MFA not enabled).',
     kc_btn_confirm: 'Confirm KILL & Seal Vault',
+    kc_btn_confirm_plain: 'Confirm Emergency Stop',
     card_chronos_title: 'PrismChronos Deterministic Kernel & Reflexive Tensor Desk',
     card_chronos_sub: '64B Zero-Copy HLC WAL · 3x3 Cross-Venue Hawkes TE · Bayesian Liq Cascade R_cas · Jump-Diffusion OU Control',
     btn_chronos_refresh: 'Refresh Tensor',

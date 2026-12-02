@@ -1244,7 +1244,7 @@ function fmtBjTime(raw, { shortDate = false } = {}) {
   const lang = (typeof _curLang === 'string' && _curLang) ? _curLang : 'zh-CN';
   const tzSuffix = tz === 'UTC'
     ? 'UTC'
-    : (tz === 'America/New_York' ? (lang === 'en' ? 'ET' : '美东') : (lang === 'en' ? 'CST' : '北京'));
+    : (tz === 'America/New_York' ? (lang === 'en' ? 'ET' : '美东') : 'Beijing');
   try {
     const parts = new Intl.DateTimeFormat('en-CA', {
       timeZone: tz,
