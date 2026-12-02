@@ -5798,3 +5798,7 @@ html[data-subtab="prediction"] #execCmdBar {
 @media (max-width: 980px) {
   .ind-grid { grid-template-columns: 1fr; }
 }
+html[data-subtab="prediction"] #survivalDisciplineCard,
+html[data-subtab="prediction"] #industrialQuantCard {
+  display: none !important;
+}
