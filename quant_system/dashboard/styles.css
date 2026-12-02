@@ -5341,7 +5341,8 @@ html[data-subtab="prediction"] #execCmdBar {
   stroke-width: 2;
   stroke-linecap: round;
   stroke-dasharray: 6 12;
-  animation: mcFlowDash 1.9s linear infinite;
+  animation: mcFlowDash 1.8s linear infinite;
+  will-change: stroke-dashoffset;
   opacity: 0.85;
 }
 .mc-flow-beam.paused {
@@ -5464,8 +5465,11 @@ html[data-subtab="prediction"] #execCmdBar {
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 12px;
 }
+.mc-grid.cols-2 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
 .mc-grid.cols-4 {
-  grid-template-columns: repeat(auto-fill, minmax(285px, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
 }
 .mc-job-card {
   position: relative;
@@ -5619,11 +5623,11 @@ html[data-subtab="prediction"] #execCmdBar {
 @media (max-width: 1060px) {
   .mc-hero { grid-template-columns: 1fr 1fr; }
   .mc-feed-panel { grid-column: 1 / -1; }
-  .mc-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .mc-grid, .mc-grid.cols-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 700px) {
   .mc-hero { grid-template-columns: 1fr; }
-  .mc-grid { grid-template-columns: 1fr; }
+  .mc-grid, .mc-grid.cols-2, .mc-grid.cols-4 { grid-template-columns: 1fr; }
 }
 
 /* ===== Survival First & Barbell Discipline Card (Apple Minimalist Flat) ===== */

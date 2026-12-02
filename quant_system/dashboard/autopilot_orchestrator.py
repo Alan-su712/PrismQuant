@@ -513,7 +513,7 @@ class AutopilotOrchestrator:
             interval_sec=14400.0,
             initial_delay_sec=45.0,
             fn=self._job_pred_superforecaster_arena,
-            group="prism_mind",
+            group="prediction",
         )
 
     # ---------- 后台自动化作业实现 ----------

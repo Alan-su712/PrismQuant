@@ -3615,6 +3615,33 @@ function toggleQaMask(inputId, btn) {
 }
 
 function openKillConfirmModal() {
+  const sv = (_lastSecurityStatus && _lastSecurityStatus.security_vault)
+    || (_lastData && _lastData.system && _lastData.system.security_vault)
+    || {};
+  const enrolled = Boolean(sv.enrolled);
+  const warnEl = document.getElementById('kcModalWarn');
+  const b3El = document.getElementById('kcBullet3');
+  const b4El = document.getElementById('kcBullet4');
+  const btnEl = document.getElementById('btnConfirmKillNow');
+
+  if (warnEl) {
+    const k = enrolled ? 'kc_modal_warn' : 'kc_modal_warn_plain';
+    warnEl.setAttribute('data-i18n', k);
+    warnEl.textContent = t(k);
+  }
+  if (b3El) {
+    b3El.style.display = enrolled ? '' : 'none';
+  }
+  if (b4El) {
+    const k4 = enrolled ? 'kc_bullet_4' : 'kc_bullet_4_plain';
+    b4El.setAttribute('data-i18n', k4);
+    b4El.textContent = t(k4);
+  }
+  if (btnEl) {
+    const kb = enrolled ? 'kc_btn_confirm' : 'kc_btn_confirm_plain';
+    btnEl.setAttribute('data-i18n', kb);
+    btnEl.textContent = t(kb);
+  }
   document.getElementById('killConfirmModalBackdrop')?.classList.add('open');
 }
 
@@ -4997,7 +5024,7 @@ function _autopilotDomainMeta(dom) {
       tag: 'US EQUITIES · MISSION CONTROL',
       iconSvg: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 20h18"/><path d="M5 16l4-5 4 3 6-8"/><circle cx="19" cy="6" r="1.5" fill="currentColor"/></svg>',
       title: loc('传统金融 · 美股自动化调度中心', 'TradFi · US Equities Autopilot Center'),
-      sub: loc('独立调度美股核心主区（3 引擎）与 V5 前沿实验室（7 引擎）全自动闭环 · 与加密/预测严格分区隔离', 'Domain-isolated 7x24 orchestration for US Equities Core (3) & V5 Frontier Lab (7)'),
+      sub: loc('独立调度美股核心主区（3 引擎）与 V5 前沿实验室（8 引擎）全自动闭环 · 与加密/预测严格分区隔离', 'Domain-isolated 7x24 orchestration for US Equities Core (3) & V5 Frontier Lab (8)'),
       llmLabel: loc('红蓝投委会允许后台调大模型', 'Auto-LLM for IC Debate'),
       pauseBtn: loc('暂停美股调度', 'Pause TradFi'),
       resumeBtn: loc('恢复美股调度', 'Resume TradFi'),
@@ -5231,17 +5258,20 @@ function renderAutopilotModal() {
     const isPaused = Boolean(c.global_paused || c.domain_paused);
     dot.className = `ap-top-ico ${isPaused ? 'warn' : 'ok'}`;
   }
-  if (dom === 'tradfi' && c) {
-    const labDot = document.getElementById('labAutopilotDot');
-    if (labDot) {
-      const isPaused = Boolean(c.global_paused || c.domain_paused);
-      labDot.className = `apple-dot ${isPaused ? 'warn' : 'ok'}`;
-    }
-  }
   const bd = document.getElementById('autopilotModalBackdrop');
   const body = document.getElementById('autopilotModalBody');
   if (!bd || !body || !bd.classList.contains('open')) return;
+
+  // 原地保活拓扑 SVG DOM，避免 4 秒轮询销毁重建导致流动动画重播卡顿跳帧
+  const prevTopoSvg = body.querySelector('.mc-topo-panel .mc-topo-svg');
+  const prevTopoSig = prevTopoSvg ? prevTopoSvg.getAttribute('data-topo-sig') : '';
   pqSetHtml(body, _renderAutopilotCenterPanel());
+  if (prevTopoSvg && prevTopoSig) {
+    const nextTopoSvg = body.querySelector('.mc-topo-panel .mc-topo-svg');
+    if (nextTopoSvg && nextTopoSvg.getAttribute('data-topo-sig') === prevTopoSig) {
+      nextTopoSvg.replaceWith(prevTopoSvg);
+    }
+  }
 }
 
 function setPredEngineTab(tab) {
@@ -7359,7 +7389,8 @@ function _renderAutopilotTopologySvg(dom, jobs, pausedDom) {
       const d = `M 324 93 C 358 93, 360 ${cy}, 400 ${cy}`;
       paths += `<path d="${d}" class="mc-flow-line"/><path d="${d}" class="${beamCls(rg.ids)}"/>`;
     }
-    return `<svg class="mc-topo-svg" viewBox="0 0 560 186" preserveAspectRatio="xMidYMid meet">
+    const topoSig = `tradfi|${_curLang}|${pausedDom ? 1 : 0}|${activeCount}|${jobs.map(j => `${j.id}:${j.enabled !== false ? 1 : 0}:${j.last_error ? 1 : 0}`).join(',')}`;
+    return `<svg class="mc-topo-svg" data-topo-sig="${escapeHtml(topoSig)}" viewBox="0 0 560 186" preserveAspectRatio="xMidYMid meet">
       ${paths}
       ${leftNodes.map(n => drawNode(10, n.y, 146, 34, n.t, n.s, n.id, 'left')).join('')}
       ${rightGroups.map(n => drawNode(400, n.y, 150, 34, n.t, n.s, n.ids, 'left')).join('')}
@@ -7395,7 +7426,8 @@ function _renderAutopilotTopologySvg(dom, jobs, pausedDom) {
       const d = `M 322 93 C 354 93, 358 ${cy}, 390 ${cy}`;
       paths += `<path d="${d}" class="mc-flow-line"/><path d="${d}" class="${beamCls(e.id)}"/>`;
     }
-    return `<svg class="mc-topo-svg" viewBox="0 0 560 186" preserveAspectRatio="xMidYMid meet">
+    const topoSig = `crypto|${_curLang}|${pausedDom ? 1 : 0}|${activeCount}|${jobs.map(j => `${j.id}:${j.enabled !== false ? 1 : 0}:${j.last_error ? 1 : 0}`).join(',')}`;
+    return `<svg class="mc-topo-svg" data-topo-sig="${escapeHtml(topoSig)}" viewBox="0 0 560 186" preserveAspectRatio="xMidYMid meet">
       ${paths}
       ${sources.map(s => drawNode(10, s.y, 138, 32, s.t, s.s, 'crypto_omni_autopilot', 'left')).join('')}
       ${engines.map(e => drawNode(390, e.y, 160, 34, e.t, e.s, e.id, 'left')).join('')}
@@ -7414,7 +7446,7 @@ function _renderAutopilotTopologySvg(dom, jobs, pausedDom) {
     { y: 114, t: 'Binance Spot WS', s: loc('毫秒现货脉冲', 'Sub-sec Spot Pulse'), ids: ['prism_make_ws_sync', 'pred_calibration_lab'] },
   ];
   const clusters = [
-    { y: 16, ids: ['pred_arb_radar', 'pred_calibration_lab', 'pred_clob_preview'], t: loc('预测自治 (3 引擎)', 'Pred Core (3)'), s: loc('套利 · 校准 · 门禁', 'Arb · Calib · Gate') },
+    { y: 16, ids: ['pred_arb_radar', 'pred_deribit_surface', 'pred_slow_lp_maker', 'pred_calibration_lab', 'pred_clob_preview', 'pred_superforecaster_arena'], t: loc('预测自治 (6 引擎)', 'Pred Core (6)'), s: loc('曲面 · 做市 · 侦探 · 门禁', 'Surface · LP · Agent · Gate') },
     { y: 76, ids: ['prism_make_ws_sync', 'prism_make_quotes_and_arb', 'prism_make_causal_backtest'], t: loc('PrismMake 做市 (3)', 'PrismMake MM (3)'), s: loc('双路WS · A-S · L2审计', 'Dual-WS · A-S · L2') },
     { y: 136, ids: ['prism_mind_auto_debate', 'prism_mind_critic_and_forge', 'prism_mind_hypothesis_evolution'], t: loc('PrismMind 研投 (3)', 'PrismMind OS (3)'), s: loc('5-Agent · 记忆 · 演化', '5-Agent · Mem · Evo') },
   ];
@@ -7429,7 +7461,8 @@ function _renderAutopilotTopologySvg(dom, jobs, pausedDom) {
     const d = `M 322 93 C 354 93, 358 ${cy}, 390 ${cy}`;
     paths += `<path d="${d}" class="mc-flow-line"/><path d="${d}" class="${beamCls(cl.ids)}"/>`;
   }
-  return `<svg class="mc-topo-svg" viewBox="0 0 560 186" preserveAspectRatio="xMidYMid meet">
+  const topoSig = `prediction|${_curLang}|${pausedDom ? 1 : 0}|${activeCount}|${jobs.map(j => `${j.id}:${j.enabled !== false ? 1 : 0}:${j.last_error ? 1 : 0}`).join(',')}`;
+  return `<svg class="mc-topo-svg" data-topo-sig="${escapeHtml(topoSig)}" viewBox="0 0 560 186" preserveAspectRatio="xMidYMid meet">
     ${paths}
     ${feeds.map(f => drawNode(10, f.y, 142, 36, f.t, f.s, f.ids, 'left')).join('')}
     ${clusters.map(cl => drawNode(390, cl.y, 160, 34, cl.t, cl.s, cl.ids, 'left')).join('')}
@@ -7437,7 +7470,7 @@ function _renderAutopilotTopologySvg(dom, jobs, pausedDom) {
       <circle cx="277" cy="93" r="46" class="${hubRingCls}"/>
       <circle cx="277" cy="93" r="36" fill="var(--card-bg)" stroke="var(--mc-accent)" stroke-width="1.8"/>
       <text x="277" y="88" text-anchor="middle" fill="var(--mc-accent)" font-size="10.5" font-weight="800">PREDICT</text>
-      <text x="277" y="102" text-anchor="middle" fill="var(--ink)" font-size="10" font-weight="700">${activeCount}/9 ${loc('引擎', 'ENG')}</text>
+      <text x="277" y="102" text-anchor="middle" fill="var(--ink)" font-size="10" font-weight="700">${activeCount}/12 ${loc('引擎', 'ENG')}</text>
     </g>
   </svg>`;
 }
@@ -7552,12 +7585,13 @@ function _renderAutopilotCenterPanel() {
     if (!grpJobs.length) continue;
     grpJobs.forEach(j => placedIds.add(j.id));
     const grpActive = grpJobs.filter(j => j.enabled !== false && !pausedDom).length;
+    const effGridCls = (grpJobs.length === 4 || grpJobs.length === 2) ? 'mc-grid cols-2' : gd.gridCls;
     groupsHtml += `<div class="mc-group-block">
       <div class="mc-group-head">
         <div class="mc-group-title"><span class="mc-group-bar"></span><span>${escapeHtml(gd.title)}</span></div>
         <span class="mc-group-count">${grpActive} / ${grpJobs.length} ${loc('活跃', 'Active')}</span>
       </div>
-      <div class="${gd.gridCls}">${grpJobs.map(j => _renderAutopilotJobCard(j, dom, pausedDom)).join('')}</div>
+      <div class="${effGridCls}">${grpJobs.map(j => _renderAutopilotJobCard(j, dom, pausedDom)).join('')}</div>
     </div>`;
   }
   const leftovers = jobs.filter(j => !placedIds.has(j.id));

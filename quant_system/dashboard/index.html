@@ -287,10 +287,6 @@
             <button type="button" data-labtab="prismflow" data-i18n="lab_tab_prismflow" onclick="switchLabTab('prismflow')">PrismFlow 因子进化</button>
             <button type="button" data-labtab="hypotheses" data-i18n="lab_tab_hypotheses" onclick="switchLabTab('hypotheses')">跨市场假设演化</button>
           </div>
-          <button type="button" class="btn btn-autopilot-top" id="btnLabAutopilot" onclick="openAutopilotModal('tradfi')" style="height:29px;padding:0 11px;font-size:12px;">
-            <span class="apple-dot ok" id="labAutopilotDot" aria-hidden="true"></span>
-            <span data-i18n="btn_lab_autopilot">美股调度中心</span>
-          </button>
           <button type="button" class="btn" data-i18n="btn_lab_switches" onclick="openSettingsDrawer('lab')">实验开关</button>
         </div>
       </div>
@@ -2087,20 +2083,20 @@
     </div>
   </div>
 
-  <!-- 紧急停止 (KILL) 二次确认弹窗（防误触） -->
+  <!-- 紧急停止 (KILL) 二次确认弹窗（防误触，按是否开启安全金库/MFA 动态切换文案） -->
   <div id="killConfirmModalBackdrop" class="live-modal-backdrop" onclick="if(event.target===this)closeKillConfirmModal()">
     <div class="live-modal" role="dialog" aria-modal="true" aria-label="Confirm Emergency Kill Switch">
       <h3 data-i18n="kc_modal_title">确认触发紧急停止 (KILL)</h3>
-      <div class="live-modal-warn" data-i18n="kc_modal_warn">此操作将立即中断所有自动交易并锁死安全金库，请确认是否继续：</div>
+      <div class="live-modal-warn" id="kcModalWarn" data-i18n="kc_modal_warn_plain">此操作将立即中断所有自动交易并切回模拟盘，请确认是否继续：</div>
       <ul class="kc-list">
         <li data-i18n="kc_bullet_1">立即激活全局 KILL_SWITCH，冻结美股与加密引擎全部新开仓与自动委托；</li>
         <li data-i18n="kc_bullet_2">若当前处于实盘模式，立即强制切回安全模拟盘；</li>
-        <li data-i18n="kc_bullet_3">瞬时原地清零内存中的实盘安全金库解密密钥（实盘 API 密文即刻不可用）；</li>
-        <li data-i18n="kc_bullet_4">后续点击「恢复」必须通过 Authenticator 6 位动态码 + 主密码 / 安全问题 / .pqkey 强认证。</li>
+        <li id="kcBullet3" data-i18n="kc_bullet_3" style="display:none;">瞬时原地清零内存中的实盘安全金库解密密钥（实盘 API 密文即刻不可用）；</li>
+        <li id="kcBullet4" data-i18n="kc_bullet_4_plain">后续点击「恢复」即可直接解除紧急停止（未启用安全金库，无需 MFA 认证）。</li>
       </ul>
       <div class="cfg-actions" style="justify-content:flex-end;margin-top:10px;">
         <button type="button" class="btn btn-ghost" data-i18n="btn_cancel" onclick="closeKillConfirmModal()">取消</button>
-        <button type="button" class="btn btn-kill-quiet" id="btnConfirmKillNow" style="background:var(--loss-solid);color:#fff;border-color:var(--loss-solid);" data-i18n="kc_btn_confirm" onclick="confirmExecuteKill()">确认紧急停止并封存金库</button>
+        <button type="button" class="btn btn-kill-quiet" id="btnConfirmKillNow" style="background:var(--loss-solid);color:#fff;border-color:var(--loss-solid);" data-i18n="kc_btn_confirm_plain" onclick="confirmExecuteKill()">确认紧急停止</button>
       </div>
     </div>
   </div>
