@@ -7078,10 +7078,10 @@ async function runSuperforecasterInvestigateUI() {
   }
 
   _sfAgentState.investigating = true;
-  _sfAgentState.statusMsg = loc('正在运行多轮 ReAct 自主搜证（Google/Bing/Wiki/HN + 本地 27B 红蓝防幻觉辩论，约需 40–100 秒）…', 'Running multi-turn ReAct investigation with local LLM...');
+  _sfAgentState.statusMsg = loc('正在运行多轮 ReAct 自主搜证（Google/Bing/Wiki/HN + 本地 27B 红蓝防幻觉辩论，约需 2–5 分钟）…', 'Running multi-turn ReAct investigation with local 27B LLM (2-5 min)...');
   if (_predictionCache && _predEngineTab === 'prismmind') renderPredictionEnginePanel(_predictionCache, true);
   try {
-    const { res, data } = await postJsonApi('/api/prism-mind/superforecaster/investigate', payload, 240000);
+    const { res, data } = await postJsonApi('/api/prism-mind/superforecaster/investigate', payload, 420000);
     if (res.ok && data.ok) {
       _sfAgentState.report = data;
       _sfAgentState.arena = data.arena_summary || _sfAgentState.arena;
