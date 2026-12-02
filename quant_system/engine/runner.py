@@ -1143,8 +1143,10 @@ def should_hot_reload_paper(
     latest_strategy: str,
     current_crypto_exec_mode: str = "",
     latest_crypto_exec_mode: str = "",
+    current_llm_sig: tuple[object, ...] = (),
+    latest_llm_sig: tuple[object, ...] = (),
 ) -> bool:
-    """判断模拟盘是否应在检测到网页配置变更后自动无感热切渠道/策略（实盘永久禁止）。"""
+    """判断模拟盘是否应在检测到网页配置变更后自动无感热切渠道/策略/AI模型（实盘永久禁止）。"""
     if mode != "paper" or fake_data or once or custom_settings is not None:
         return False
     if not pinned_venue and latest_venue and latest_venue != current_venue:
@@ -1157,6 +1159,8 @@ def should_hot_reload_paper(
         and latest_crypto_exec_mode
         and current_crypto_exec_mode != latest_crypto_exec_mode
     ):
+        return True
+    if current_llm_sig and latest_llm_sig and current_llm_sig != latest_llm_sig:
         return True
     return False
 
@@ -1632,6 +1636,14 @@ def run(
                 market = client
                 llm_client = UnifiedLLMClient(rt_cfg, cap_usd=cfg.llm_cost_cap_usd)
                 risk_filter = LLMRiskFilter(llm_client, settings=cfg, enabled=bool(rt_cfg.llm_enabled))
+                eff_llm_sig: tuple[object, ...] = (
+                    str(rt_cfg.llm_provider or "").strip().lower(),
+                    str(rt_cfg.resolved_llm_model() or "").strip(),
+                    str(rt_cfg.resolved_llm_base_url() or "").strip(),
+                    bool(rt_cfg.llm_enabled),
+                    round(float(rt_cfg.llm_cost_cap_usd), 4),
+                    int(rt_cfg.llm_timeout_seconds),
+                )
                 if is_crypto_track:
                     c_root = PAPER_LEDGER_PATH.parents[1] / f"crypto_{eff_venue}"
                     eff_paper_ledger = c_root / "paper" / "ledger.json"
@@ -1712,6 +1724,14 @@ def run(
                                 latest_s = latest.strategy_mode or DEFAULT_STRATEGY_MODE
                                 if latest_is_cry and latest_s not in {"core_index", "alpha_stock_swing"}:
                                     latest_s = "alpha_stock_swing"
+                                latest_llm_sig: tuple[object, ...] = (
+                                    str(latest.llm_provider or "").strip().lower(),
+                                    str(latest.resolved_llm_model() or "").strip(),
+                                    str(latest.resolved_llm_base_url() or "").strip(),
+                                    bool(latest.llm_enabled),
+                                    round(float(latest.llm_cost_cap_usd), 4),
+                                    int(latest.llm_timeout_seconds),
+                                )
                                 if should_hot_reload_paper(
                                     mode=mode,
                                     fake_data=fake_data,
@@ -1725,9 +1745,11 @@ def run(
                                     latest_strategy=latest_s,
                                     current_crypto_exec_mode=eff_crypto_exec_mode or "tradfi",
                                     latest_crypto_exec_mode=latest_exec_m or "tradfi",
+                                    current_llm_sig=locals().get("eff_llm_sig", ()),
+                                    latest_llm_sig=latest_llm_sig,
                                 ):
                                     print(
-                                        f"[热切换] 检测到渠道/策略变更 ({eff_venue}/{eff_strategy} -> {latest_v}/{latest_s})，正在无缝重建模拟盘引擎…",
+                                        f"[热切换] 检测到渠道/策略/AI模型变更 ({eff_venue}/{eff_strategy} -> {latest_v}/{latest_s}, LLM={latest_llm_sig[0]}/{latest_llm_sig[1]})，正在无缝重建模拟盘引擎…",
                                         flush=True,
                                     )
                                     runner.journal.record(
