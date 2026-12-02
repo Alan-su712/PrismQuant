@@ -49,6 +49,102 @@ _OPTION_SPAM = (
     re.compile(r"\b[A-Z]{1,5}\d{6}[CP]\d{8}\b"),
     re.compile(r"\b\d+(?:\.\d+)?\s+(?:call|put)\b", re.IGNORECASE),
 )
+_TOPIC_STOPWORDS = frozenset({
+    "will", "would", "could", "should", "does", "do", "is", "are", "be", "the", "a", "an",
+    "in", "on", "at", "by", "to", "for", "of", "and", "or", "with", "above", "below", "over",
+    "under", "before", "after", "through", "during", "reach", "dip", "hit", "stay", "close",
+    "higher", "lower", "than", "yes", "no", "between", "from", "into", "this", "that",
+})
+
+
+def build_topic_query(topic: str, *, days: int = 3) -> str:
+    """将任意中英文预测事件/资产问题提炼为干净的 Google News 检索词。"""
+    raw = str(topic or "").strip()
+    if not raw:
+        return "financial market news when:2d"
+    # 剥离类似 [Deribit期权] 前缀与价格数字干扰，保留核心实体词
+    cleaned = re.sub(r"\[[^\]]*\]", " ", raw)
+    cleaned = re.sub(r"\$[0-9,.]+[kKmMbB]?", " ", cleaned)
+    cleaned = re.sub(r"[?？!！,，。:：;；()（）\"'“”‘’]", " ", cleaned)
+    tokens: list[str] = []
+    for tok in cleaned.split():
+        low = tok.lower()
+        if low in _TOPIC_STOPWORDS or len(low) <= 1 or low.isdigit():
+            continue
+        if low not in {t.lower() for t in tokens}:
+            tokens.append(tok)
+        if len(tokens) >= 6:
+            break
+    core = " ".join(tokens) if tokens else raw[:60]
+    d = max(1, min(14, int(days)))
+    return f"{core} when:{d}d"
+
+
+def fetch_topic_news(
+    topic: str,
+    *,
+    now: datetime | None = None,
+    max_items: int = 5,
+    hours: int = 72,
+    timeout: float = 8.0,
+    fetcher: Callable[[str, float], bytes] | None = None,
+) -> list[dict[str, str]]:
+    """免 API Key 实时联网抓取任意预测事件/宏观/加密话题的 Google News RSS 最新头条（含 XXE/512KB 防护）。"""
+    ref = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    cutoff = ref - timedelta(hours=max(1, int(hours)))
+    days = max(1, (int(hours) + 23) // 24)
+    q_str = build_topic_query(topic, days=days)
+    has_zh = bool(re.search(r"[\u4e00-\u9fff]", q_str))
+    params = (
+        {"q": q_str, "hl": "zh-CN", "gl": "CN", "ceid": "CN:zh-Hans"}
+        if has_zh
+        else {"q": q_str, "hl": "en-US", "gl": "US", "ceid": "US:en"}
+    )
+    url = NEWS_RSS_BASE + urllib.parse.urlencode(params)
+    fetch = fetcher or _default_fetch
+    try:
+        raw = fetch(url, timeout)
+    except Exception:  # noqa: BLE001
+        return []
+
+    raw_bytes = raw.encode("utf-8", errors="replace") if isinstance(raw, str) else bytes(raw)
+    if len(raw_bytes) > MAX_RSS_BYTES:
+        return []
+    upper_bytes = raw_bytes.upper()
+    if b"<!DOCTYPE" in upper_bytes or b"<!ENTITY" in upper_bytes:
+        return []
+    try:
+        root = ET.fromstring(raw_bytes)
+    except ET.ParseError:
+        return []
+
+    items: list[dict[str, str]] = []
+    for item in root.findall(".//item"):
+        title = (item.findtext("title") or "").strip()
+        pub_raw = (item.findtext("pubDate") or "").strip()
+        if not title or is_option_spam(title):
+            continue
+        pub_iso = ""
+        if pub_raw:
+            try:
+                parsed = email.utils.parsedate_to_datetime(pub_raw)
+                if parsed.tzinfo is None:
+                    parsed = parsed.replace(tzinfo=timezone.utc)
+                parsed_utc = parsed.astimezone(timezone.utc)
+                if parsed_utc < cutoff or parsed_utc > ref + timedelta(minutes=5):
+                    continue
+                pub_iso = parsed_utc.isoformat()
+            except (TypeError, ValueError):
+                pub_iso = pub_raw[:32]
+        clean_title = " ".join(title.split())[:180]
+        items.append({"title": clean_title, "published_at": pub_iso})
+        if len(items) >= max(1, int(max_items)):
+            break
+    return items
+
+
+# 向后兼容别名
+fetch_symbol_news = fetch_topic_news
 
 
 def _extract_crypto_base(sym: str) -> str | None:
