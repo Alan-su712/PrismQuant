@@ -246,7 +246,7 @@ def test_autopilot_narrative_jobs_dedupe_and_respect_llm_switch(tmp_path: Path, 
     # 默认 mind_auto_llm=False -> 走 $0 零显存规则模式，侦查 SPY 与 BTCUSDT
     r_tf1 = orch._job_tradfi_narrative_detective()
     assert r_tf1["ok"] is True
-    assert "$0零显存" in r_tf1["summary"]
+    assert "$0规则" in r_tf1["summary"]
     assert r_tf1["payload"]["investigated"]["symbol"] == "SPY"
 
     # 第二次自动触发应跳过 12h 冷却内的 SPY，轮巡到 QQQ
