@@ -107,9 +107,33 @@ class UnifiedLLMClient(DeepSeekClient):
         )
         self.runtime_config = runtime_cfg
         self._json_mode_rejected = False
+        self._schema_mode_rejected = False
         self.ollama_reasoning_effort: str = "none"
-        # 真正遵守用户配置的 llm_timeout_seconds（修复父类硬编码 30s 导致 27B 本地模型冷加载超时的问题）
+        # 真正遵守用户配置的 llm_timeout_seconds（修复父类硬编码 30s 导致本地模型冷加载超时的问题）
         self.request_timeout: float | None = float(runtime_cfg.llm_timeout_seconds)
+
+    def is_compact_local_model(self) -> bool:
+        """识别本机 Ollama 轻量小模型（3B–14B，如 qwen3.5:9b），用于启用证据精选与轻量自洽投票。"""
+        if self.provider != "ollama":
+            return False
+        m = str(self.model or "").lower()
+        return any(tag in m for tag in ("1b", "2b", "3b", "4b", "7b", "8b", "9b", "12b", "14b", "mini", "small"))
+
+    def release_ollama_vram(self, keep_alive: str = "15s") -> bool:
+        """后台调度器跑完本地 Ollama 推理后快速缩短显存驻留（如 15s），避免长占显卡影响日常使用。"""
+        if self.provider != "ollama" or not self.api_url or not self.model:
+            return False
+        base = self.api_url.split("/v1/")[0].rstrip("/")
+        url = f"{base}/api/generate"
+        body = json.dumps(
+            {"model": self.model, "prompt": "", "keep_alive": str(keep_alive)},
+            ensure_ascii=False,
+        ).encode("utf-8")
+        try:
+            self._http_post(url, {"Content-Type": "application/json"}, body, 4.0)
+            return True
+        except Exception:  # noqa: BLE001
+            return False
 
     def _build_headers(self, key: str) -> dict[str, str]:
         headers = super()._build_headers(key)
@@ -122,6 +146,9 @@ class UnifiedLLMClient(DeepSeekClient):
         if self.provider == "ollama" and "reasoning_effort" not in req_payload:
             # 默认 none 防 Qwen3/3.5 思考链超时；深度研投按需切为 low 并放宽 max_tokens/timeout
             req_payload["reasoning_effort"] = str(self.ollama_reasoning_effort or "none")
+        if self._schema_mode_rejected and isinstance(req_payload.get("response_format"), dict):
+            if req_payload["response_format"].get("type") == "json_schema":
+                req_payload["response_format"] = {"type": "json_object"}
         if self._json_mode_rejected:
             req_payload.pop("response_format", None)
         eff_timeout = float(self.request_timeout) if self.request_timeout is not None else float(timeout)
@@ -129,7 +156,17 @@ class UnifiedLLMClient(DeepSeekClient):
         try:
             return self._http_post(self.api_url, headers, body, eff_timeout)
         except urllib.error.HTTPError as error:
-            # 部分兼容接口（如部分 OpenRouter/Claude/旧版 Ollama）不支持 response_format 或 reasoning_effort，自动降级重试 1 次
+            # 若网关不支持 json_schema，先优雅降级回 json_object 重试
+            rf = req_payload.get("response_format")
+            if error.code in {400, 422} and isinstance(rf, dict) and rf.get("type") == "json_schema":
+                self._schema_mode_rejected = True
+                downgraded = dict(req_payload)
+                downgraded["response_format"] = {"type": "json_object"}
+                try:
+                    return self._http_post(self.api_url, headers, json.dumps(downgraded, ensure_ascii=False).encode("utf-8"), eff_timeout)
+                except urllib.error.HTTPError:
+                    pass
+            # 部分兼容接口不支持 response_format 或 reasoning_effort，自动降级重试 1 次
             if error.code in {400, 422} and ("response_format" in req_payload or "reasoning_effort" in req_payload):
                 self._json_mode_rejected = True
                 fallback_payload = {
@@ -154,9 +191,25 @@ class UnifiedLLMClient(DeepSeekClient):
             raise DeepSeekError(f"{self.provider} 返回 JSON 不是对象")
         return parsed
 
-    def complete_json(self, system: str, prompt: str, *, max_tokens: int | None = None) -> dict:
+    def complete_json(
+        self,
+        system: str,
+        prompt: str,
+        *,
+        max_tokens: int | None = None,
+        json_schema: dict | None = None,
+        schema_name: str = "prismquant_output",
+        temperature_override: float | None = None,
+    ) -> dict:
         eff = self.default_max_tokens if max_tokens is None else int(max_tokens)
-        return super().complete_json(system, prompt, max_tokens=eff)
+        return super().complete_json(
+            system,
+            prompt,
+            max_tokens=eff,
+            json_schema=json_schema,
+            schema_name=schema_name,
+            temperature_override=temperature_override,
+        )
 
 
 def test_llm_connection(

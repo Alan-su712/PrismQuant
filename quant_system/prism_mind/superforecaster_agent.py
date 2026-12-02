@@ -399,25 +399,80 @@ class SuperforecasterDetectiveAgent:
         crowd_meta = dict(det_meta)
 
         if client is not None:
-            evidence_block = pkt.render_prompt_block()
+            compact_local = bool(hasattr(client, "is_compact_local_model") and client.is_compact_local_model())
+            evidence_block = pkt.render_prompt_block(max_items=12 if compact_local else None)
+            valid_id_list = sorted(pkt.valid_ids())
+            id_item: dict[str, Any] = {"type": "string", "enum": valid_id_list} if valid_id_list else {"type": "string"}
+            claim_schema = {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "text": {"type": "string"},
+                        "evidence_ids": {"type": "array", "items": id_item, "minItems": 1},
+                    },
+                    "required": ["text", "evidence_ids"],
+                },
+                "minItems": 1,
+            }
+            sf_schema = {
+                "type": "object",
+                "properties": {
+                    "reasoning_steps": {"type": "array", "items": {"type": "string"}},
+                    "stance": {"type": "string", "enum": ["BULL", "BEAR", "NEUTRAL"]},
+                    "prob_yes": {"type": "number", "minimum": 0.02, "maximum": 0.98},
+                    "confidence": {"type": "number", "minimum": 0.1, "maximum": 1.0},
+                    "crowd_bias": {"type": "string", "enum": ["OVERREACTION_HIGH", "OVERREACTION_LOW", "RATIONAL"]},
+                    "crowd_emotion_score": {"type": "integer", "minimum": 0, "maximum": 100},
+                    "narrative_summary": {"type": "string"},
+                    "invalidation_trigger": {"type": "string"},
+                    "thesis": {"type": "string"},
+                    "claims": claim_schema,
+                    "risk_flags": {"type": "array", "items": {"type": "string"}},
+                },
+                "required": [
+                    "reasoning_steps", "stance", "prob_yes", "confidence", "crowd_bias",
+                    "crowd_emotion_score", "narrative_summary", "invalidation_trigger", "thesis", "claims", "risk_flags",
+                ],
+            }
+            da_schema = {
+                "type": "object",
+                "properties": {
+                    "reasoning_steps": {"type": "array", "items": {"type": "string"}},
+                    "stance": {"type": "string", "enum": ["BULL", "BEAR", "NEUTRAL"]},
+                    "prob_yes": {"type": "number", "minimum": 0.02, "maximum": 0.98},
+                    "confidence": {"type": "number", "minimum": 0.1, "maximum": 1.0},
+                    "thesis": {"type": "string"},
+                    "claims": claim_schema,
+                    "risk_flags": {"type": "array", "items": {"type": "string"}},
+                },
+                "required": ["reasoning_steps", "stance", "prob_yes", "confidence", "thesis", "claims", "risk_flags"],
+            }
             sf_sys = (
                 "You are a disciplined Superforecaster & Behavioral Crowd Psychologist. "
-                "Analyze the multi-source evidence to detect crowd overreaction (FOMO/panic) vs reality, "
-                "and output strict JSON ONLY with keys: "
+                "First write 2-3 crisp Chinese reasoning_steps anchored in evidence to detect crowd overreaction vs reality, "
+                "then output strict JSON ONLY with keys: reasoning_steps ([str]), "
                 "stance (BULL|BEAR|NEUTRAL), prob_yes (0.02..0.98), confidence (0.1..1.0), "
                 "crowd_bias (OVERREACTION_HIGH|OVERREACTION_LOW|RATIONAL), crowd_emotion_score (0..100 integer), "
                 "narrative_summary (concise Chinese), invalidation_trigger (concise Chinese condition that proves you wrong), "
                 "thesis (concise Chinese), claims ([{text, evidence_ids}]), risk_flags ([str]). "
-                'Example: {"stance":"BEAR","prob_yes":0.62,"confidence":0.72,"crowd_bias":"OVERREACTION_HIGH","crowd_emotion_score":78,'
-                '"narrative_summary":"...","invalidation_trigger":"...","thesis":"...","claims":[{"text":"...","evidence_ids":["E1","E3"]}],"risk_flags":[]}. '
                 "CRITICAL ANTI-HALLUCINATION RULE: Every claim MUST cite valid verbatim evidence IDs from GROUND_TRUTH_EVIDENCE (e.g. E1, E2). Never invent IDs."
             )
             try:
-                raw_sf = client.complete_json(
-                    sf_sys,
-                    f"OUTSIDE_VIEW_BASE_RATE={base_rate*100:.1f}%\n{evidence_block}",
-                    max_tokens=720,
-                )
+                try:
+                    raw_sf = client.complete_json(
+                        sf_sys,
+                        f"OUTSIDE_VIEW_BASE_RATE={base_rate*100:.1f}%\n{evidence_block}",
+                        max_tokens=720,
+                        json_schema=sf_schema,
+                        schema_name="superforecaster_proposal",
+                    )
+                except TypeError:
+                    raw_sf = client.complete_json(
+                        sf_sys,
+                        f"OUTSIDE_VIEW_BASE_RATE={base_rate*100:.1f}%\n{evidence_block}",
+                        max_tokens=720,
+                    )
                 if isinstance(raw_sf, dict) and raw_sf.get("prob_yes") is not None:
                     p_sf = _clamp_prob(raw_sf.get("prob_yes"), m_p)
                     conf_sf = max(0.1, min(1.0, float(raw_sf.get("confidence") or 0.65)))
@@ -457,11 +512,20 @@ class SuperforecasterDetectiveAgent:
                 "CRITICAL ANTI-HALLUCINATION RULE: Every claim MUST cite valid verbatim evidence IDs from GROUND_TRUTH_EVIDENCE."
             )
             try:
-                raw_da = client.complete_json(
-                    da_sys,
-                    f"{evidence_block}\n\nSUPERFORECASTER_PROPOSAL: prob_yes={fore_op.prob_yes}, crowd_bias={crowd_meta['crowd_bias']}, thesis={fore_op.thesis}",
-                    max_tokens=560,
-                )
+                try:
+                    raw_da = client.complete_json(
+                        da_sys,
+                        f"{evidence_block}\n\nSUPERFORECASTER_PROPOSAL: prob_yes={fore_op.prob_yes}, crowd_bias={crowd_meta['crowd_bias']}, thesis={fore_op.thesis}",
+                        max_tokens=560,
+                        json_schema=da_schema,
+                        schema_name="superforecaster_devils_advocate",
+                    )
+                except TypeError:
+                    raw_da = client.complete_json(
+                        da_sys,
+                        f"{evidence_block}\n\nSUPERFORECASTER_PROPOSAL: prob_yes={fore_op.prob_yes}, crowd_bias={crowd_meta['crowd_bias']}, thesis={fore_op.thesis}",
+                        max_tokens=560,
+                    )
                 if isinstance(raw_da, dict) and raw_da.get("prob_yes") is not None:
                     p_da = _clamp_prob(raw_da.get("prob_yes"), m_p)
                     conf_da = max(0.1, min(1.0, float(raw_da.get("confidence") or 0.65)))

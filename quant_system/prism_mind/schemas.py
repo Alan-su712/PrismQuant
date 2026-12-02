@@ -47,15 +47,51 @@ class EvidencePacket:
         self.items.append(item)
         return item
 
-    def render_prompt_block(self) -> str:
+    def render_prompt_block(self, *, max_items: int | None = None) -> str:
+        items_to_show = list(self.items)
+        pruned_count = 0
+        if max_items is not None and max_items > 0 and len(items_to_show) > max_items:
+            anchor_prefixes = (
+                "MARKET_",
+                "QUANT_",
+                "TOOL_TRADFI_",
+                "TOOL_CRYPTO_",
+                "TOOL_PAST_MISTAKES",
+                "POLYMARKET_",
+                "RESOLUTION_",
+            )
+            anchors = [it for it in items_to_show if str(it.source or "").upper().startswith(anchor_prefixes)]
+            others = [it for it in items_to_show if it not in anchors]
+
+            subj_toks = {
+                w.lower()
+                for w in re.findall(r"[A-Za-z0-9]{2,}|[\u4e00-\u9fff]{2}", str(self.subject or ""))
+            }
+
+            def _score_item(it: EvidenceItem) -> tuple[int, str]:
+                toks = {
+                    w.lower()
+                    for w in re.findall(r"[A-Za-z0-9]{2,}|[\u4e00-\u9fff]{2}", str(it.summary or ""))
+                }
+                overlap = len(subj_toks & toks)
+                return (overlap, str(it.timestamp_utc or ""))
+
+            keep_others_n = max(0, int(max_items) - len(anchors))
+            top_others = sorted(others, key=_score_item, reverse=True)[:keep_others_n]
+            chosen_ids = {it.evidence_id for it in anchors} | {it.evidence_id for it in top_others}
+            items_to_show = [it for it in self.items if it.evidence_id in chosen_ids][: int(max_items)]
+            pruned_count = max(0, len(self.items) - len(items_to_show))
+
         lines = [
             f"SUBJECT: {self.subject} | DOMAIN: {self.domain} | AS_OF_UTC: {self.as_of_utc}",
             f"MARKET_PROB: {self.market_prob if self.market_prob is not None else 'N/A'} | QUANT_PRIOR_PROB: {self.quant_prior_prob if self.quant_prior_prob is not None else 'N/A'}",
             "GROUND_TRUTH_EVIDENCE (You MUST cite only these IDs; inventing numbers or IDs triggers automatic rejection):",
         ]
-        for it in self.items:
+        for it in items_to_show:
             m_txt = f" | metrics={it.metrics}" if it.metrics else ""
             lines.append(f"  [{it.evidence_id}] ({it.source} @ {it.timestamp_utc}): {it.summary}{m_txt}")
+        if pruned_count > 0:
+            lines.append(f"  (Compact-model focus mode: kept top {len(items_to_show)} highest-signal items, omitted {pruned_count} lower-relevance duplicates)")
         return "\n".join(lines)
 
     def to_dict(self) -> dict[str, Any]:
