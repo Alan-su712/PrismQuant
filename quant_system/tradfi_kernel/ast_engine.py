@@ -343,7 +343,10 @@ def _op_winsorize(x: np.ndarray, limit: float) -> np.ndarray:
 
 
 def _op_pit_gate(x: np.ndarray, lag_bars: int) -> np.ndarray:
-    return _op_ref(x, lag_bars)
+    lag = int(lag_bars)
+    if lag < 1:
+        raise ValueError(f"PitGate requires lag_bars >= 1 to prevent same-bar/look-ahead leakage, got {lag}")
+    return _op_ref(x, lag)
 
 
 def _op_decay_linear(x: np.ndarray, w: int) -> np.ndarray:
@@ -736,7 +739,7 @@ _OPERATOR_SPECS: dict[str, OperatorSpec] = {
         param_names=("lag_bars",),
         param_defaults=(1,),
         param_types=(int,),
-        min_values=(0,),
+        min_values=(1,),
         lookback_fn=lambda args, params: args[0].required_lookback + int(params[0]),
         kernel_fn=lambda x, lag_bars: _op_pit_gate(x, int(lag_bars)),
     ),

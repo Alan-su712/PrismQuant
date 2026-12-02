@@ -46,21 +46,20 @@ PrismQuant is built on a **Local-First, Zero-Cloud Telemetry** security model. A
 - **No Replay / Non-Idempotent Blind Live Orders**: Live execution requires explicit multi-step unlocks and cannot be triggered from unauthenticated requests or non-interactive terminals.
 - **TradFi Live Gate (`check_live_gate`)**:
   - Requires **90 calendar days & 60 trading days** of crash-free paper trading (`validate-paper` pass, ledger error `< $0.01`), `capital_usd <= $100.0` initial pilot cap, non-paper-only strategy status, `1.0x` zero-margin enforcement, and interactive confirmation (`我确认使用真实资金交易`).
-- **Pre-Arm Venue API Vault Enrollment Gate（交易渠道 API 前置金库门禁）**:
-  - Any live broker/exchange secret in `LIVE_TRADING_SECRET_KEYS` (`binance_*`, `bybit_*`, `okx_*`, `schwab_*`, `ibkr_account_id`) is hard-gated behind `SovereignVault` enrollment.
-  - Before 4-factor vault initialization completes, `POST /api/settings` rejects saving any live venue credential with `HTTP 403 VAULT_NOT_ENROLLED` (and logs `VENUE_SECRET_BLOCKED_NO_VAULT`), while still permitting non-trading LLM keys and paper venue switching.
+- **Optional User-Controlled 4-Factor Vault (`SovereignVault`, 用户自主可选安全金库)**:
+  - Enabling `SovereignVault` and TOTP MFA is an explicit user choice. When not enrolled, credentials remain encrypted at rest via Windows DPAPI (`AQS1`) or POSIX `AES-256-GCM` (`PQS2`), and `/api/resume` clears `KILL_SWITCH` directly without prompting for MFA.
   - Once enrolled, `quant_system/secrets_store.py` routes all reads, writes, and deletions (`get_secret`, `set_secret`, `delete_secret`) for `LIVE_TRADING_SECRET_KEYS` exclusively through `SovereignVault` (`sovereign-vault.pqv`), blocking legacy `.dpapi` file and environment-variable fallbacks (`get_secret()` returns `""` when sealed).
 - **CLI / Web Dual-Surface Anti-Bypass（CLI/Web 双端统一防绕过）**:
   - Web endpoints (`/api/settings`, `/api/execution-mode`, `/api/resume`, `/api/security/*`) and CLI commands (`pquant vault --action status|seal|wipe`, `pquant kill`, `pquant live` via `check_live_gate`, `apply_settings_update`) share the exact same `SovereignVault` singleton state machine, `secrets_store.py` routing layer, and `TamperEvidentAuditChain`.
-  - Both `POST /api/kill` and `pquant vault --action seal` force `execution_mode = "paper"`, set `live_auto_trade_enabled = false`, and zeroize the in-memory DEK. Even if `KILL_SWITCH` is cleared via `pquant resume` on CLI, `crypto_runner.py` and `get_secret()` still refuse live secret access and live execution while the vault remains `sealed` or `emergency_locked`.
-- **Dashboard Dual-Confirmation & MFA Gate (`/api/execution-mode`)**:
-  - Switching `execution_mode` to `live` requires: `KILL_SWITCH` inactive, `acknowledge_risk: true`, exact confirmation phrase (`确认实盘` / `確認實盤` / `CONFIRM LIVE`), `SovereignVault` enrolled (otherwise `403 VAULT_NOT_ENROLLED`), fresh 6-digit Authenticator TOTP verification (`verify_step_up_mfa` or `unseal` with 1-of-3 factor), verified venue credentials, API permission scope audit (`safe_for_live: true`, `withdraw_enabled: false`), and hard capital ceiling clamping (`live_tradfi_capital_cap_usd` / `futures_live_capital_cap_usd`).
+  - Both `POST /api/kill` and `pquant vault --action seal` force `execution_mode = "paper"`, set `live_auto_trade_enabled = false`, and zeroize the in-memory DEK. Even if `KILL_SWITCH` is cleared via `pquant resume` on CLI, `crypto_runner.py` and `get_secret()` still refuse live secret access and live execution while an enrolled vault remains `sealed` or `emergency_locked`.
+- **Dashboard Dual-Confirmation & Optional MFA Gate (`/api/execution-mode`)**:
+  - Switching `execution_mode` to `live` requires: `KILL_SWITCH` inactive, `acknowledge_risk: true`, exact confirmation phrase (`确认实盘` / `確認實盤` / `CONFIRM LIVE`), verified venue credentials, API permission scope audit (`safe_for_live: true`, `withdraw_enabled: false`), and hard capital ceiling clamping (`live_tradfi_capital_cap_usd` / `futures_live_capital_cap_usd`). When `SovereignVault` is enrolled, fresh 6-digit Authenticator TOTP verification is additionally required.
 - **7-Lock Crypto Perpetual Guard (`FuturesRiskGuard`)**:
-  - Enforces `KILL_SWITCH`, 5% daily drawdown circuit breaker, mandatory `ISOLATED` margin, `20x` absolute leverage cap (`3x` off-hours cap for TradFi perps), mandatory server-side `STOP_MARKET`, liquidation distance `>= 2.2x` stop distance (with auto-deleverage), funding bleed breaker (`±0.15% / 8h`), and fractional Kelly sizing.
+  - Enforces `KILL_SWITCH`, 5% daily drawdown circuit breaker, `ISOLATED` margin preference (with honest `UTA_ACCOUNT_MARGIN` reporting on Bybit UTA fallback), tiered leverage policy (`3x` recommended / `10x` sandbox default / up to exchange `1x–125x` ceiling when high-leverage sandbox is explicitly enabled; `3x` off-hours cap for TradFi perps), mandatory server-side `STOP_MARKET`, liquidation distance `>= 2.2x` stop distance (with auto-deleverage), funding bleed breaker (`±0.15% / 8h`), and fractional Kelly sizing.
 - **Confirmed `KILL_SWITCH` Fallback (Protective Exits Preserved), MFA Recovery & Non-Destructive Brute-Force Lockout**:
-  - On the Web Dashboard, clicking `KILL` opens a secondary confirmation modal (`openKillConfirmModal()`) to prevent accidental trips before invoking `POST /api/kill`.
-  - Triggering `pquant kill` or `POST /api/kill` creates `.runtime/quant_system/KILL_SWITCH`, blocks all new `BUY` position openings immediately across all venues **while preserving protective `SELL` / `reduceOnly` stop-loss exits for existing long/perp positions**, reverts `execution_mode` back to `paper`, and triggers `SovereignVault.seal_and_zeroize(emergency=True)` to wipe in-memory DEK bytes and persist `emergency_locked: true`.
-  - When the vault is enrolled, `POST /api/resume` enforces `403 MFA_RESUME_REQUIRED` unless both a fresh 6-digit TOTP code and 1-of-3 recovery slots pass verification. Reaching `>= 6` failed attempts triggers a **non-destructive 3600s hard lockout (`VAULT_BRUTE_FORCE_LOCKED`)** requiring the offline 256-bit `.pqkey` recovery key + TOTP after cooldown — preventing local DoS scripts from maliciously deleting hosted API keys.
+  - On the Web Dashboard, clicking `KILL` opens a vault-aware confirmation modal (`openKillConfirmModal()`) to prevent accidental trips before invoking `POST /api/kill`.
+  - Triggering `pquant kill` or `POST /api/kill` creates `.runtime/quant_system/KILL_SWITCH`, blocks all new `BUY` position openings immediately across all venues **while preserving protective `SELL` / `reduceOnly` stop-loss exits for existing long/perp positions**, reverts `execution_mode` back to `paper`, and triggers `SovereignVault.seal_and_zeroize(emergency=True)` when enrolled.
+  - When the vault is enrolled, `POST /api/resume` enforces `403 MFA_RESUME_REQUIRED` unless both a fresh 6-digit TOTP code and 1-of-3 recovery slots pass verification. Reaching `>= 6` failed attempts triggers a **non-destructive 3600s hard lockout (`VAULT_BRUTE_FORCE_LOCKED`)** requiring the offline 160-bit `.pqkey` recovery key + TOTP after cooldown.
 
 ---
 
@@ -73,13 +72,13 @@ PrismQuant is built on a **Local-First, Zero-Cloud Telemetry** security model. A
   - **Three Independent Unseal Slots (`scrypt(N=16384, r=8, p=1)` + `AES-256-GCM`)**:
     1. **Master Password Slot**: `>= 10` characters containing both letters and digits.
     2. **Security Q&A Slot**: Two security questions with NFKC Unicode normalization and whitespace/case-insensitive answer canonicalization.
-    3. **Offline Recovery Key Slot (`.pqkey`)**: High-entropy 256-bit `PQSK-XXXX-...` key drawn from a 32-character ambiguity-free alphabet (`ABCDEFGHJKLMNPQRSTUVWXYZ23456789`, excluding `I/O/0/1`) downloadable as `prismquant-recovery.pqkey`.
-- **In-Memory Zeroization & Bounded Session TTL**:
-  - The unsealed DEK is held in a mutable `bytearray` (`_dek_buf`) with a default `14,400s` (4-hour) TTL lease (`ttl <= 0` enforces strictly memory-only residency with zero `.session` disk write; persisted `.session` tickets are capped at `86,400s` / 24h and wrapped with `AES-256-GCM` + OS protection).
+    3. **Offline Recovery Key Slot (`.pqkey`)**: High-entropy 160-bit `PQSK-XXXX-...` key (32 characters drawn from an ambiguity-free 32-character Base32 alphabet `ABCDEFGHJKLMNPQRSTUVWXYZ23456789`, excluding `I/O/0/1`) downloadable as `prismquant-recovery.pqkey`.
+- **In-Memory Zeroization, Bounded Session TTL & Same-OS-User Boundary**:
+  - The unsealed DEK is held in a mutable `bytearray` (`_dek_buf`) with a default `14,400s` (4-hour) TTL lease. **To defend against same-OS-user script scraping, choose `ttl <= 0` memory-only mode (zero `.session` disk file).** Persisted `.session` tickets (capped at `86,400s` / 24h, wrapped with host-keyed `AES-256-GCM` + OS protection) trade same-user disk residency for restart convenience.
   - `seal_and_zeroize()` overwrites every byte of `_dek_buf` to `0` in-place, shreds session tickets, and immediately causes `get_secret()` for live venue keys to return `""` (`vault_sealed`).
 - **Non-Destructive Brute-Force Lockout & Authenticated Factory Wipe**:
   - Unseal failures persist across restarts with tiered cooldowns (`3 -> 15s`, `4 -> 60s`, `5 -> 900s` + `emergency_locked = True` + `KILL_SWITCH`; `>= 6 -> 3600s` `VAULT_BRUTE_FORCE_LOCKED` requiring `.pqkey` + TOTP).
-  - Web `POST /api/security/factory-wipe` requires cryptographic proof of ownership (`.pqkey` 256-bit recovery key, or master password + TOTP when not emergency-locked; otherwise `403 VAULT_WIPE_AUTH_REQUIRED`) alongside `"WIPE VAULT"`, and **never** clears an active `KILL_SWITCH`.
+  - Web `POST /api/security/factory-wipe` requires cryptographic proof of ownership (`.pqkey` 160-bit recovery key, or master password + TOTP when not emergency-locked; otherwise `403 VAULT_WIPE_AUTH_REQUIRED`) alongside `"WIPE VAULT"`, and **never** clears an active `KILL_SWITCH`.
 
 ### 4.2 Offline RFC 6238 TOTP & Pure-Python QR-SVG (`totp_qr.py`)
 - Implements RFC 6238 HMAC-SHA1 6-digit TOTP (`period=30`, `window=±1`) with a persistent + in-memory replay cache preventing reuse of any TOTP code within the same 30-second window.
@@ -89,9 +88,9 @@ PrismQuant is built on a **Local-First, Zero-Cloud Telemetry** security model. A
 - **Pre-Arm Exchange Scope Audit (`audit_exchange_api_permissions`)**: Before `POST /api/execution-mode` arms `live`, the server probes Binance (`/sapi/v1/account/apiRestrictions`), Bybit V5 (`/v5/user/query-api`), or OKX (`/api/v5/account/config`) read-only permission endpoints (`scope_verifiable: true`). Any key with `enableWithdrawals`, `enableInternalTransfer`, `permitsUniversalTransfer`, `Wallet` permissions, or `withdraw` scope is **hard-blocked with `403 API_SCOPE_BLOCKED`**. TradFi OAuth sessions (`schwab`, `ibkr`) explicitly report `scope_verifiable: false` (`verification_mode: "broker_oauth_session"`) and rely on broker-side transfer MFA plus PrismQuant's capital ceiling gates.
 - **Order Velocity & Price Deviation Breaker (`OrderVelocityBreaker`)**: Enforces sliding-window order rate limits (`max_orders_per_minute = 8`) and fat-finger limit price deviation bounds (`max_deviation_pct = 3.0%`), tripping `KILL_SWITCH` on breach.
 
-### 4.4 Keyed `HMAC-SHA256` Audit Chain & Host Security Sentinel (`audit_chain.py`, `host_sentinel.py`)
-- **Keyed HMAC + SHA-256 Chained Black Box (`TamperEvidentAuditChain`)**: Appends redacted security events under `FileLock` to `security_audit_chain.jsonl`, computing both a chained SHA-256 `entry_hash` from `GENESIS_PREV_HASH` and a host-keyed **`HMAC-SHA256` (`entry_hmac`)** (`schema_version: 2`). Modifying an entry and recomputing unkeyed SHA-256 hashes or stripping `entry_hmac` is immediately detected by `verify_chain()`.
-- **Host Security Sentinel (`HostSecuritySentinel`)**: Runs `$0` local posture inspections (`POST /api/security/audit-verify`) covering workspace plaintext secret files, environment variable exposure, OpenSSL/TLS baseline (`>= TLSv1.2`), X.509 validity windows (`notBefore`/`notAfter`), TOFU TLS certificate pinning (`tls_cert_pins.json`), secret directory permissions, and optional clock skew checks.
+### 4.4 Watermarked `HMAC-SHA256` Audit Chain & Host Security Sentinel (`audit_chain.py`, `host_sentinel.py`)
+- **Keyed HMAC + Anti-Truncation Watermark (`TamperEvidentAuditChain`)**: Appends redacted security events under `FileLock` to `security_audit_chain.jsonl`, computing both a chained SHA-256 `entry_hash` from `GENESIS_PREV_HASH` and a host-keyed **`HMAC-SHA256` (`entry_hmac`)** (`schema_version: 2`), alongside a signed `.watermark.json` anchor. Modifying an entry, deleting the tail line, truncating/clearing the file, or rewriting the chain as unsigned v1 entries is detected by `verify_chain()`.
+- **Host Security Sentinel (`HostSecuritySentinel`)**: Runs `$0` local posture inspections (`POST /api/security/audit-verify`) covering workspace plaintext secret files, environment variable exposure, OpenSSL/TLS baseline (`>= TLSv1.2`), secret directory permissions, optional clock skew checks, and (when `check_tls: true` is passed) active `inspect_tls_endpoint` probes with X.509 validity windows and TOFU TLS certificate pinning (`tls_cert_pins.json`).
 
 ---
 
@@ -111,5 +110,5 @@ If you discover a security vulnerability (credential leak, CSRF/Host bypass, ris
 
 | Version | Security Support |
 | --- | --- |
-| `0.9.0-preview` (`master`) | Active |
-| `< 0.9.0` | Unsupported |
+| `0.10.0` (`master`) | Active |
+| `< 0.10.0` | Unsupported |

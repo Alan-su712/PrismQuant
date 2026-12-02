@@ -521,6 +521,8 @@ def simulate_alpha_backtest(
     pending_buys: list[tuple[str, str, float]] = []
     pending_buy_mult: float = 1.0
     stopped_cooldown: dict[str, int] = {}
+    missing_bar_streak: dict[str, int] = {}
+    last_known_close: dict[str, float] = {}
 
     nav_list: list[float] = []
     eval_dates: list[date] = []
@@ -725,11 +727,25 @@ def simulate_alpha_backtest(
                     snap = base_snap
                 snapshots[sym] = snap
 
-        for sym, pos in positions.items():
+        for sym, pos in list(positions.items()):
             b_i = bar_idx_by_sym[sym].get(day)
             if b_i is None:
+                # 严格因果退市/长期停牌清算保护：连续缺失 >= 5 个交易日无报价时按最后已知收盘价扣滑点强平并释放槽位
+                miss_cnt = missing_bar_streak.get(sym, 0) + 1
+                missing_bar_streak[sym] = miss_cnt
+                if miss_cnt >= 5:
+                    last_px = last_known_close.get(sym, pos.entry_price)
+                    exec_px = max(1e-4, last_px * (1.0 - cost_mult))
+                    cash += pos.qty * exec_px
+                    trade_pnls.append(exec_px / pos.entry_price - 1.0)
+                    positions.pop(sym, None)
+                    pending_sells.discard(sym)
+                    pending_trims.pop(sym, None)
+                    exit_counts["DELISTED_LIQUIDATION"] = exit_counts.get("DELISTED_LIQUIDATION", 0) + 1
                 continue
+            missing_bar_streak[sym] = 0
             bar = bars_by_sym[sym][b_i]
+            last_known_close[sym] = float(bar.close)
             dec = evaluate_position_exit(
                 entry_price=pos.entry_price,
                 high_water_mark=pos.high_water_mark,

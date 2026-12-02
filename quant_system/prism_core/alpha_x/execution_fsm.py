@@ -504,7 +504,8 @@ class ConvexityExecutionFSM:
                 close_qty = round(old_qty * 0.40, 6)
                 if 0.0 < close_qty < old_qty:
                     raw_pnl = ((px - entry) * close_qty) if side == "LONG" else ((entry - px) * close_qty)
-                    fee = close_qty * px * MAKER_FEE_RATE
+                    # 市价部分减仓按真实 Taker 吃单费率记账（不再低估为 Maker 费率）
+                    fee = close_qty * px * TAKER_FEE_RATE
                     net = raw_pnl - fee
                     self.state["wallet_balance_usd"] = round(max(0.0, float(self.state["wallet_balance_usd"]) + net), 4)
                     self.state["realized_pnl_usd"] = round(float(self.state["realized_pnl_usd"]) + net, 4)

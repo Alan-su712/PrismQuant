@@ -269,8 +269,8 @@ def _system_info(
 
     return {
         "brand_name": "PrismQuant",
-        "version": "0.9.0-preview",
-        "version_display": "V0.9.0 Preview",
+        "version": "0.10.0",
+        "version_display": "v0.10.0",
         "ui_mode": rt_cfg.ui_mode,
         "language": rt_cfg.language,
         "dashboard_poll_seconds": rt_cfg.dashboard_poll_seconds,

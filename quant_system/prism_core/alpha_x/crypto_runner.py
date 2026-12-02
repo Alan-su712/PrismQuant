@@ -787,6 +787,38 @@ def run_alpha_x_cycle(
                     live_armed = False
                     continue
 
+                # 接入七道合约风控锁（FuturesRiskGuard）：强平缓冲 >=2.2x、5% 单日回撤熔断、极端资金费率拦截
+                init_eq = max(1.0, float(fsm.state.get("initial_capital_usd") or 100.0))
+                peak_eq = max(init_eq, float(fsm.state.get("peak_equity_usd") or init_eq))
+                cur_eq = float(fsm.state.get("equity_usd") or init_eq)
+                cur_avail = max(
+                    0.0,
+                    float(fsm.state.get("available_balance_usd") or 0.0)
+                    + float(pos.get("isolated_margin_usd") or 0.0),
+                )
+                guard_chk = fsm.guard.evaluate_entry(
+                    symbol=str(pos["symbol"]),
+                    side=str(pos["side"]),
+                    entry_price=float(pos["entry_price"]),
+                    stop_price=float(pos["initial_stop_price"]),
+                    requested_leverage=int(pos["leverage"]),
+                    margin_mode="ISOLATED",
+                    equity_usd=cur_eq,
+                    available_balance_usd=cur_avail,
+                    daily_pnl_usd=min(0.0, cur_eq - peak_eq),
+                    funding_rate_pct=float(funding_rates_pct.get(str(pos["symbol"]), 0.0)),
+                    max_risk_per_trade_pct=max_risk,
+                    allow_high_leverage_sandbox=bool(rt_cfg.futures_allow_high_leverage_sandbox),
+                    is_tradfi_perp=is_tf_sym,
+                    conviction=float(sig.conviction),
+                    kill_switch_path=eff_kill_path,
+                    now=ref_now,
+                )
+                if not guard_chk.approved:
+                    _rollback_opened_position(fsm, sig.symbol, pos, rt_cfg)
+                    live_errors.append(f"risk_guard {sig.symbol}: {guard_chk.reason}")
+                    continue
+
                 _ORDER_VELOCITY_BREAKER.kill_switch_path = eff_kill_path
                 _ORDER_VELOCITY_BREAKER.audit_chain = TamperEvidentAuditChain(
                     eff_kill_path.parent / "security_audit_chain.jsonl"

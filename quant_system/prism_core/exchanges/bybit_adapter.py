@@ -546,7 +546,8 @@ class BybitOmniAdapter:
                 lev_res = {"note": "leverage_unchanged"}
             else:
                 raise
-        out: dict[str, Any] = {"symbol": sym, "marginType": "ISOLATED", "leverage": lev, "exchange_ack": lev_res}
+        actual_margin = "UTA_ACCOUNT_MARGIN" if uta_fallback else "ISOLATED"
+        out: dict[str, Any] = {"symbol": sym, "marginType": actual_margin, "leverage": lev, "exchange_ack": lev_res}
         if uta_fallback:
             out["uta_fallback"] = uta_fallback
         return out
@@ -576,7 +577,7 @@ class BybitOmniAdapter:
         if float(quantity) <= 0.0 or float(limit_price) <= 0.0 or float(stop_price) <= 0.0:
             raise BrokerError("rejected", "开仓数量、限价与服务端止损价必须严格 > 0")
 
-        self.ensure_isolated_and_leverage(sym, leverage)
+        margin_ack = self.ensure_isolated_and_leverage(sym, leverage)
         if sym not in self._meta_cache and not self._has_custom_transport:
             try:
                 self.exchange_info()
@@ -611,15 +612,18 @@ class BybitOmniAdapter:
             order_body["tpTriggerBy"] = "MarkPrice"
 
         res = self._signed_request("POST", "/v5/order/create", order_body)
-        return {
+        order_out: dict[str, Any] = {
             "symbol": sym,
             "side": bybit_side.upper(),
-            "margin_mode": "ISOLATED",
+            "margin_mode": str(margin_ack.get("marginType") or "ISOLATED"),
             "leverage": int(leverage),
             "client_order_id": order_link_id,
             "entry_order": res,
             "stop_order": {"attached_stopLoss": stop_str, "triggerBy": "MarkPrice"},
         }
+        if margin_ack.get("uta_fallback"):
+            order_out["uta_fallback"] = margin_ack["uta_fallback"]
+        return order_out
 
     def reduce_position(
         self,

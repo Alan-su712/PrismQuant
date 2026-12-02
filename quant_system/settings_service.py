@@ -26,7 +26,7 @@ from quant_system.runtime_config import (
 from quant_system.secrets_store import delete_secret, get_secret_masked, set_secret
 from quant_system.strategy.registry import STRATEGY_REGISTRY, strategy_choices
 
-VERSION_DISPLAY = "V0.9.0 Preview"
+VERSION_DISPLAY = "v0.10.0"
 
 OFFICIAL_LLM_HOSTS: dict[str, frozenset[str]] = {
     "deepseek": frozenset({"api.deepseek.com"}),
