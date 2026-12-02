@@ -66,6 +66,86 @@ def _clamp(val: Any, lo: float, hi: float, default: float) -> float:
     return round(max(lo, min(hi, x)), 4)
 
 
+def _complete_json_compat(
+    client: Any,
+    system_prompt: str,
+    user_prompt: str,
+    *,
+    max_tokens: int,
+    json_schema: dict[str, Any] | None = None,
+    schema_name: str = "narrative_output",
+    temperature_override: float | None = None,
+) -> Any:
+    """向后兼容调用 complete_json：真实网关透传 json_schema 与温度微调，简易测试 Mock 自动退回基础签名。"""
+    try:
+        return client.complete_json(
+            system_prompt,
+            user_prompt,
+            max_tokens=max_tokens,
+            json_schema=json_schema,
+            schema_name=schema_name,
+            temperature_override=temperature_override,
+        )
+    except TypeError:
+        return client.complete_json(system_prompt, user_prompt, max_tokens=max_tokens)
+
+
+def _is_compact_local(client: Any | None) -> bool:
+    return bool(client is not None and hasattr(client, "is_compact_local_model") and client.is_compact_local_model())
+
+
+def _build_bull_schema(valid_id_list: list[str]) -> dict[str, Any]:
+    id_item: dict[str, Any] = {"type": "string", "enum": valid_id_list} if valid_id_list else {"type": "string"}
+    return {
+        "type": "object",
+        "properties": {
+            "reasoning_steps": {"type": "array", "items": {"type": "string"}},
+            "narrative_regime": {"type": "string", "enum": list(VALID_NARRATIVE_REGIMES)},
+            "crowd_mania_score": {"type": "integer", "minimum": 0, "maximum": 100},
+            "downside_risk_prob": {"type": "number", "minimum": 0.05, "maximum": 0.95},
+            "confidence": {"type": "number", "minimum": 0.1, "maximum": 0.95},
+            "headline_zh": {"type": "string"},
+            "invalidation_trigger": {"type": "string"},
+            "rationale": {"type": "string"},
+            "cited_evidence_ids": {"type": "array", "items": id_item, "minItems": 1},
+        },
+        "required": [
+            "reasoning_steps",
+            "narrative_regime",
+            "crowd_mania_score",
+            "downside_risk_prob",
+            "confidence",
+            "headline_zh",
+            "invalidation_trigger",
+            "rationale",
+            "cited_evidence_ids",
+        ],
+    }
+
+
+def _build_skeptic_schema(valid_id_list: list[str]) -> dict[str, Any]:
+    id_item: dict[str, Any] = {"type": "string", "enum": valid_id_list} if valid_id_list else {"type": "string"}
+    return {
+        "type": "object",
+        "properties": {
+            "reasoning_steps": {"type": "array", "items": {"type": "string"}},
+            "crowd_mania_score": {"type": "integer", "minimum": 0, "maximum": 100},
+            "downside_risk_prob": {"type": "number", "minimum": 0.05, "maximum": 0.95},
+            "confidence": {"type": "number", "minimum": 0.1, "maximum": 0.95},
+            "rationale": {"type": "string"},
+            "cited_evidence_ids": {"type": "array", "items": id_item, "minItems": 1},
+        },
+        "required": [
+            "reasoning_steps",
+            "crowd_mania_score",
+            "downside_risk_prob",
+            "confidence",
+            "rationale",
+            "cited_evidence_ids",
+        ],
+    }
+
+
 def _deterministic_baseline_scores(domain: str, snap: dict[str, Any]) -> tuple[int, float, str]:
     """根据客观宏观/拥挤指标计算零幻觉确定性先验：(crowd_mania_score, downside_risk_prob, narrative_regime)。"""
     mania = 50.0
@@ -598,30 +678,65 @@ class MarketNarrativeRegimeAgent:
         invalidation_trigger = det_meta["invalidation_trigger"]
         headline_zh = ""
 
+        compact_local = _is_compact_local(client)
+        self_consistency_samples = 1
+
         if client is not None:
-            valid_ids = ", ".join(sorted(pkt.valid_ids()))
-            # 正方：基本面与顺风趋势视角
+            valid_id_list = sorted(pkt.valid_ids())
+            valid_ids = ", ".join(valid_id_list)
+            prompt_block = pkt.render_prompt_block(max_items=12 if compact_local else None)
+            bull_schema = _build_bull_schema(valid_id_list)
+            skep_schema = _build_skeptic_schema(valid_id_list)
+
+            # 正方：基本面与顺风趋势视角（先列 2-3 条证据推理要点，再出数值结论）
             sys_bull = (
                 "You are NarrativeBull (Macro & Behavioral Analyst) in a strict anti-hallucination quantitative committee. "
-                "Assess whether the current move is supported by fundamentals/trend or if fear is overblown. "
-                "Output strict JSON ONLY with keys: downside_risk_prob (0.05..0.95, probability of significant drawdown in next N days), "
-                "confidence (0.1..0.95), crowd_mania_score (0=extreme panic, 50=rational, 100=extreme bubble mania), "
+                "First write 2-3 crisp Chinese reasoning_steps anchored in evidence, then output regime & probabilities. "
+                "Output strict JSON ONLY with keys: reasoning_steps ([str]), "
                 f"narrative_regime (one of {list(VALID_NARRATIVE_REGIMES)}), "
-                "headline_zh (1 crisp Chinese sentence summarizing the real narrative), "
-                "invalidation_trigger (specific observable event that proves you wrong in Chinese), "
+                "crowd_mania_score (0=extreme panic, 50=rational, 100=extreme bubble mania), "
+                "downside_risk_prob (0.05..0.95), confidence (0.1..0.95), "
+                "headline_zh (1 crisp Chinese sentence), invalidation_trigger (specific observable Chinese event), "
                 f"rationale (concise Chinese citing exact IDs from [{valid_ids}]), "
-                "cited_evidence_ids (non-empty JSON array of exact IDs ONLY from the packet). "
-                'Example: {"downside_risk_prob": 0.42, "confidence": 0.72, "crowd_mania_score": 48, '
-                '"narrative_regime": "RATIONAL_RANGE", "headline_zh": "市场消化利率扰动，尚未出现系统性踩踏", '
-                '"invalidation_trigger": "若VIX突破28且信用利差急速走阔", "rationale": "结合E1和E2，波动受控。", '
-                '"cited_evidence_ids": ["E1", "E2"]}'
+                "cited_evidence_ids (non-empty JSON array of exact IDs ONLY from the packet)."
             )
             try:
-                raw_b = client.complete_json(sys_bull, pkt.render_prompt_block(), max_tokens=520)
+                raw_b = _complete_json_compat(
+                    client,
+                    sys_bull,
+                    prompt_block,
+                    max_tokens=580,
+                    json_schema=bull_schema,
+                    schema_name="narrative_bull",
+                    temperature_override=0.10 if compact_local else None,
+                )
                 if isinstance(raw_b, dict):
                     cites = [str(x).strip().upper() for x in (raw_b.get("cited_evidence_ids") or []) if str(x).strip()]
                     if cites:
                         p_b = _clamp(raw_b.get("downside_risk_prob"), 0.05, 0.95, det_bull.prob_yes)
+                        b_mania = int(round(_clamp(raw_b.get("crowd_mania_score"), 0, 100, float(base_mania))))
+
+                        # 面向 9B 本地小模型的轻量 2 路微温自洽采样（仅多耗 ~1-2s，显著平滑单次抖动）
+                        if compact_local:
+                            try:
+                                raw_b2 = _complete_json_compat(
+                                    client,
+                                    sys_bull,
+                                    prompt_block,
+                                    max_tokens=480,
+                                    json_schema=bull_schema,
+                                    schema_name="narrative_bull_sc2",
+                                    temperature_override=0.30,
+                                )
+                                if isinstance(raw_b2, dict) and raw_b2.get("downside_risk_prob") is not None:
+                                    p_b2 = _clamp(raw_b2.get("downside_risk_prob"), 0.05, 0.95, p_b)
+                                    m_b2 = int(round(_clamp(raw_b2.get("crowd_mania_score"), 0, 100, float(b_mania))))
+                                    p_b = round(0.5 * (p_b + p_b2), 4)
+                                    b_mania = int(round(0.5 * (b_mania + m_b2)))
+                                    self_consistency_samples = 2
+                            except Exception:  # noqa: BLE001
+                                pass
+
                         b_text = str(raw_b.get("rationale") or det_bull.thesis)[:520]
                         bull_op = AgentOpinion(
                             role="NarrativeBull",
@@ -635,7 +750,7 @@ class MarketNarrativeRegimeAgent:
                         cand_reg = str(raw_b.get("narrative_regime") or "").strip().upper()
                         if cand_reg in VALID_NARRATIVE_REGIMES:
                             final_regime = cand_reg
-                        crowd_mania = int(round(_clamp(raw_b.get("crowd_mania_score"), 0, 100, float(base_mania))))
+                        crowd_mania = b_mania
                         if str(raw_b.get("invalidation_trigger") or "").strip():
                             invalidation_trigger = str(raw_b["invalidation_trigger"]).strip()[:200]
                         if str(raw_b.get("headline_zh") or "").strip():
@@ -646,20 +761,26 @@ class MarketNarrativeRegimeAgent:
             # 反方红队：魔鬼代言人 & 人性拥挤审视者
             sys_skep = (
                 "You are CrowdSkeptic (Contrarian Devil's Advocate) auditing human madness, crowded leverage, and falling-knife traps. "
-                "Challenge NarrativeBull's thesis using ONLY provided evidence IDs. "
-                "Output strict JSON ONLY with keys: downside_risk_prob (0.05..0.95), confidence (0.1..0.95), "
-                "crowd_mania_score (0..100), rationale (concise Chinese attacking blind spots and citing IDs), "
-                f"cited_evidence_ids (non-empty array from [{valid_ids}]). "
-                'Example: {"downside_risk_prob": 0.68, "confidence": 0.76, "crowd_mania_score": 25, '
-                '"rationale": "E2显示极度恐慌下散户仍高比例做多，存在多杀多踩踏隐患。", "cited_evidence_ids": ["E1", "E2"]}'
+                "First write 2-3 concise Chinese reasoning_steps challenging NarrativeBull using ONLY provided evidence IDs, then output scores. "
+                "Output strict JSON ONLY with keys: reasoning_steps ([str]), crowd_mania_score (0..100), "
+                "downside_risk_prob (0.05..0.95), confidence (0.1..0.95), rationale (concise Chinese citing IDs), "
+                f"cited_evidence_ids (non-empty array from [{valid_ids}])."
             )
             user_skep = (
-                f"{pkt.render_prompt_block()}\n\n"
+                f"{prompt_block}\n\n"
                 f"NARRATIVE_BULL_VIEW: regime={final_regime}, downside_risk={bull_op.prob_yes*100:.1f}%, "
                 f"mania={crowd_mania}/100 | {bull_op.thesis}"
             )
             try:
-                raw_s = client.complete_json(sys_skep, user_skep, max_tokens=460)
+                raw_s = _complete_json_compat(
+                    client,
+                    sys_skep,
+                    user_skep,
+                    max_tokens=520,
+                    json_schema=skep_schema,
+                    schema_name="narrative_skeptic",
+                    temperature_override=0.15 if compact_local else None,
+                )
                 if isinstance(raw_s, dict):
                     cites = [str(x).strip().upper() for x in (raw_s.get("cited_evidence_ids") or []) if str(x).strip()]
                     if cites:
@@ -740,6 +861,8 @@ class MarketNarrativeRegimeAgent:
             "bl_views": bl_views,
             "hallucination_rate": hallucination_rate,
             "engine_mode": engine_mode,
+            "compact_local_optimized": compact_local,
+            "self_consistency_samples": self_consistency_samples,
             "tool_calls_used": total_used,
             "headline_zh": headline_zh,
             "invalidation_trigger": invalidation_trigger,

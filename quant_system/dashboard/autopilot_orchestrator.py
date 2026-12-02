@@ -1637,6 +1637,7 @@ class AutopilotOrchestrator:
         )
         if use_llm:
             self._record_auto_llm_outcome(succeeded=(str(rep.get("engine_mode") or "") == "LLM_VERIFIED"))
+            self._release_local_vram_if_ollama(keep_alive="15s")
 
         summ = rep.get("arena_summary") or arena.summary()
         mode_lbl = "AI/LLM" if str(rep.get("engine_mode") or "") == "LLM_VERIFIED" else "$0规则"
@@ -1709,6 +1710,7 @@ class AutopilotOrchestrator:
         )
         if use_llm:
             self._record_auto_llm_outcome(succeeded=(str(rep.get("engine_mode") or "") == "LLM_REACT_VERIFIED"))
+            self._release_local_vram_if_ollama(keep_alive="15s")
 
         summ = rep.get("arena_summary") or arena.summary(domain=domain)
         mode_lbl = "AI/LLM" if str(rep.get("engine_mode") or "") == "LLM_REACT_VERIFIED" else "$0规则"
@@ -1721,6 +1723,18 @@ class AutopilotOrchestrator:
             ),
             "payload": {"settled": settle_res, "investigated": rep, "arena": summ},
         }
+
+    def _release_local_vram_if_ollama(self, *, keep_alive: str = "15s") -> None:
+        """后台调度器跑完本地 Ollama 推理后 15s 自动释放显存，平时静音护卡不影响游戏或办公。"""
+        try:
+            rt_cfg = load_runtime_config(self.runtime_config_path)
+            if str(rt_cfg.llm_provider or "").strip().lower() != "ollama":
+                return
+            from quant_system.llm.provider_gateway import UnifiedLLMClient
+
+            UnifiedLLMClient(cfg=rt_cfg, secrets_path=self.secrets_path).release_ollama_vram(keep_alive=keep_alive)
+        except Exception:  # noqa: BLE001
+            pass
 
     def _job_tradfi_narrative_detective(self) -> dict[str, Any]:
         return self._run_market_narrative_job(domain="tradfi", default_symbols=("SPY", "QQQ"), cooldown_hours=12.0)

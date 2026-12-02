@@ -224,6 +224,9 @@ class DeepSeekClient:
         *,
         key: str,
         max_tokens: int,
+        json_schema: dict | None = None,
+        schema_name: str = "prismquant_output",
+        temperature_override: float | None = None,
     ) -> tuple[dict | None, bool, int]:
         reserve = _estimate_reserve(
             prompt + system,
@@ -254,11 +257,27 @@ class DeepSeekClient:
             ledger["requests"] = ledger["requests"][-200:]
             self._write_ledger(ledger)
 
+        eff_temp = self.temperature
+        if temperature_override is not None:
+            eff_temp = round(min(1.0, max(0.0, float(temperature_override))), 3)
+
+        if isinstance(json_schema, dict) and json_schema and self.provider == "ollama":
+            resp_fmt: dict = {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": str(schema_name or "prismquant_output"),
+                    "strict": True,
+                    "schema": json_schema,
+                },
+            }
+        else:
+            resp_fmt = {"type": "json_object"}
+
         payload = {
             "model": self.model,
-            "temperature": self.temperature,
+            "temperature": eff_temp,
             "max_tokens": max_tokens,
-            "response_format": {"type": "json_object"},
+            "response_format": resp_fmt,
             "messages": [
                 {"role": "system", "content": system},
                 {"role": "user", "content": prompt},
@@ -329,7 +348,16 @@ class DeepSeekClient:
                         break
                 self._write_ledger(ledger)
 
-    def complete_json(self, system: str, prompt: str, *, max_tokens: int | None = None) -> dict:
+    def complete_json(
+        self,
+        system: str,
+        prompt: str,
+        *,
+        max_tokens: int | None = None,
+        json_schema: dict | None = None,
+        schema_name: str = "prismquant_output",
+        temperature_override: float | None = None,
+    ) -> dict:
         if not self.api_url:
             raise DeepSeekError(f"未配置 {self.provider} API URL")
         if not self.model:
@@ -346,6 +374,9 @@ class DeepSeekClient:
             prompt,
             key=key,
             max_tokens=eff_tokens,
+            json_schema=json_schema,
+            schema_name=schema_name,
+            temperature_override=temperature_override,
         )
         if parsed is not None:
             return parsed
@@ -359,6 +390,9 @@ class DeepSeekClient:
                 prompt,
                 key=key,
                 max_tokens=retry_tokens,
+                json_schema=json_schema,
+                schema_name=schema_name,
+                temperature_override=temperature_override,
             )
             reasoning_tokens = r2 or reasoning_tokens
             if parsed is not None:
