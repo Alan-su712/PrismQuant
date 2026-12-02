@@ -213,7 +213,7 @@ def test_autopilot_job_13_http_routes_mcp_and_cli(tmp_path: Path, capsys) -> Non
         memory_path=tmp_path / "mem.jsonl",
     )
     st = orch.get_status()
-    assert st["job_count"] == 24
+    assert st["job_count"] == 25
     j13 = orch.run_job_now("prism_mind_hypothesis_evolution")
     assert j13["ok"] is True
 
