@@ -7917,7 +7917,7 @@ function renderPredictionOverview(d) {
       : '';
     if (meta) {
       const fullTime = fmtBjTime(scan.generated_utc);
-      const shortTime = String(fullTime || '').replace(/^\d{4}-\d{2}-\d{2}\s+/, '').replace(/\s*北京$/, '');
+      const shortTime = String(fullTime || '').replace(/^\d{4}-\d{2}-\d{2}\s+/, '').replace(/\s*(?:北京|Beijing|CST)$/, '');
       meta.textContent = `${shortTime || fullTime} · ${scan.total_scanned} ${loc('场', 'mkts')}${settledNote}`;
       meta.title = `${loc('最后更新 ', 'Updated ')}${fullTime}`;
     }
@@ -8164,7 +8164,7 @@ function _formatTopbarSyncText(isoStr) {
   }
   const tzTag = tz === 'America/New_York'
     ? loc('美东', 'ET')
-    : (tz === 'UTC' ? 'UTC' : loc('北京', 'CST'));
+    : (tz === 'UTC' ? 'UTC' : 'Beijing');
   return `${formatted} ${tzTag}`;
 }
 
