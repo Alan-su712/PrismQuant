@@ -7078,7 +7078,7 @@ async function runSuperforecasterInvestigateUI() {
   }
 
   _sfAgentState.investigating = true;
-  _sfAgentState.statusMsg = loc('正在运行多轮 ReAct 自主搜证（Google/Bing/Wiki/HN + 本地 27B 红蓝防幻觉辩论，约需 2–5 分钟）…', 'Running multi-turn ReAct investigation with local 27B LLM (2-5 min)...');
+  _sfAgentState.statusMsg = loc('正在运行多轮 ReAct 自主搜证（Google/Bing/Wiki/HN + AI 红蓝防幻觉辩论）…', 'Running multi-turn ReAct investigation with AI debate...');
   if (_predictionCache && _predEngineTab === 'prismmind') renderPredictionEnginePanel(_predictionCache, true);
   try {
     const { res, data } = await postJsonApi('/api/prism-mind/superforecaster/investigate', payload, 420000);
@@ -7160,7 +7160,7 @@ function _renderSuperforecasterDeskHtml() {
     </div>
     <div class="pred-ledger-scroll" style="max-height:220px;"><div class="apple-gate-list">${traceRows}${opRows}</div></div>`;
   } else {
-    repHtml = `<div class="empty" style="padding:14px;">${loc('点击「拉取今日慢速现实事件」选一条高流动性事件，再点「启动 27B 多轮自主侦查」——Agent 将自主拆题、跨 Google/Bing/Wiki/HN 多轮搜证、识别散户狂热并自动写入 Brier 赛马账本。', 'Load slow reality events and run multi-turn ReAct investigation with local LLM + Brier Arena tracking.')}</div>`;
+    repHtml = `<div class="empty" style="padding:14px;">${loc('点击「拉取今日慢速现实事件」选一条高流动性事件，再点「启动 AI 多轮自主侦查」——Agent 将自主拆题、跨 Google/Bing/Wiki/HN 多轮搜证、识别散户狂热并自动写入 Brier 赛马账本。', 'Load slow reality events and run multi-turn ReAct investigation with AI + Brier Arena tracking.')}</div>`;
   }
 
   const skillTxt = arena.brier_skill_score !== null && arena.brier_skill_score !== undefined
@@ -7176,7 +7176,7 @@ function _renderSuperforecasterDeskHtml() {
       </div>
       <div style="display:flex;gap:6px;flex-wrap:wrap;">
         <button type="button" class="btn btn-ghost" style="height:28px;font-size:11.5px;" ${st.loadingEvents ? 'disabled' : ''} onclick="loadSuperforecasterEventsUI(true)">${st.loadingEvents ? loc('拉取中…', 'Loading...') : loc('拉取今日慢速现实事件', 'Load Slow Events')}</button>
-        <button type="button" class="btn btn-primary" style="height:28px;font-size:11.5px;" ${st.investigating ? 'disabled' : ''} onclick="runSuperforecasterInvestigateUI()">${st.investigating ? loc('多轮搜证中…', 'Investigating...') : loc('启动 27B 多轮自主侦查', 'Run ReAct Detective')}</button>
+        <button type="button" class="btn btn-primary" style="height:28px;font-size:11.5px;" ${st.investigating ? 'disabled' : ''} onclick="runSuperforecasterInvestigateUI()">${st.investigating ? loc('多轮搜证中…', 'Investigating...') : loc('启动 AI 多轮自主侦查', 'Run ReAct Detective')}</button>
         <button type="button" class="btn btn-ghost" style="height:28px;font-size:11.5px;" ${st.settling ? 'disabled' : ''} onclick="settleSuperforecasterArenaUI()">${st.settling ? loc('结算中…', 'Settling...') : loc('官方 Gamma 结算赛马', 'Settle Brier Arena')}</button>
       </div>
     </div>
@@ -7382,7 +7382,7 @@ function _renderAutopilotTopologySvg(dom, jobs, pausedDom) {
       { y: 8, id: 'crypto_omni_autopilot', t: loc('全市场矩阵 & Alpha-X', 'Matrix & Alpha-X'), s: loc('多周期信号推进', 'Multi-TF Alpha') },
       { y: 52, id: 'crypto_pulse_arb', t: loc('跨三所费率套利雷达', '3-Venue Funding Arb'), s: loc('PrismPulse 拆单', 'Almgren-Chriss') },
       { y: 96, id: 'crypto_lev_audit', t: loc('杠杆压力测试矩阵', 'Leverage Stress'), s: loc('尾部破产蒙特卡洛', 'MC Tail Ruin') },
-      { y: 140, id: 'crypto_narrative_detective', t: loc('人性情绪与拥挤侦探', 'Crowd Narrative Agent'), s: loc('恐慌贪婪 · 多空比 · 27B', 'F&G · L/S · 27B') },
+      { y: 140, id: 'crypto_narrative_detective', t: loc('人性情绪与拥挤侦探', 'Crowd Narrative Agent'), s: loc('恐慌贪婪 · 多空比 · AI', 'F&G · L/S · AI') },
     ];
     let paths = '';
     for (const s of sources) {
@@ -8489,7 +8489,7 @@ function renderMarketNarrativeDesk() {
         <input id="indNarrativeSymInput" type="text" value="${escapeHtml(curSym)}" style="width:94px;height:24px;padding:0 7px;font-size:11.2px;border:1px solid var(--border);border-radius:6px;background:var(--sub-bg);color:var(--ink)" onchange="_marketNarrativeState.symbolByDomain['${dom}']=String(this.value||'').trim().toUpperCase()" />
       </div>
       <div style="display:flex;align-items:center;gap:6px">
-        <button type="button" class="btn btn-primary" style="height:25px;padding:0 10px;font-size:11.2px" ${_marketNarrativeState.busy ? 'disabled' : ''} onclick="runMarketNarrativeAgentUI(true)">${_marketNarrativeState.busy ? loc('27B 多轮搜证中…', '27B Investigating...') : loc('启动 27B 多轮侦查', 'Run 27B ReAct Scan')}</button>
+        <button type="button" class="btn btn-primary" style="height:25px;padding:0 10px;font-size:11.2px" ${_marketNarrativeState.busy ? 'disabled' : ''} onclick="runMarketNarrativeAgentUI(true)">${_marketNarrativeState.busy ? loc('AI 多轮搜证中…', 'AI Investigating...') : loc('启动 AI 多轮侦查', 'Run AI ReAct Scan')}</button>
         <button type="button" class="btn btn-ghost" style="height:25px;padding:0 9px;font-size:11.2px" ${_marketNarrativeState.busy ? 'disabled' : ''} onclick="settleMarketNarrativeArenaUI()">${loc('刷新真实行情结算', 'Settle Real Prices')}</button>
       </div>
     </div>
@@ -8510,7 +8510,7 @@ function renderMarketNarrativeDesk() {
           <div style="font-size:11px;color:var(--muted);line-height:1.45;margin-bottom:4px"><b>${loc('反方红队：', 'Skeptic: ')}</b>${escapeHtml(skepOp.thesis || skepOp.rationale || '--')}</div>
           <div style="font-size:11px;color:var(--ink-2);line-height:1.4;margin-bottom:5px"><b>${loc('认错失效条件：', 'Invalidation: ')}</b>${escapeHtml(rep.invalidation_trigger || '--')}</div>
           ${traceRows}
-        ` : `<div style="font-size:11.5px;color:var(--muted);line-height:1.5">${loc('点击右上角「启动 27B 多轮侦查」，即可唤醒本地 $0 Qwen3.8 27B 联合 VIX/恐慌贪婪/散户多空比与双路新闻完成多轮自主搜证，并自动登记 5 日真实行情验真赛马。', 'Click "Run 27B ReAct Scan" to invoke local $0 Qwen3.8 27B with VIX / Fear&Greed / Retail L/S & multi-source news, then record into the 5-day real-price verification arena.')}</div>`}
+        ` : `<div style="font-size:11.5px;color:var(--muted);line-height:1.5">${loc('点击右上角「启动 AI 多轮侦查」，即可调用当前配置的大模型（如本地 $0 Qwen3.5 9B 或云端 API）联合 VIX/恐慌贪婪/散户多空比与双路新闻完成多轮自主搜证，并自动登记 5 日真实行情验真赛马。', 'Click "Run AI ReAct Scan" to invoke the configured LLM with VIX / Fear&Greed / Retail L/S & multi-source news, then record into the 5-day real-price verification arena.')}</div>`}
       </div>
     </div>`;
   pqSetHtml(host, html);
@@ -8524,7 +8524,7 @@ async function runMarketNarrativeAgentUI(useLlm = true) {
   _marketNarrativeState.symbolByDomain[dom] = sym;
   _marketNarrativeState.busy = true;
   _marketNarrativeState.feedbackOk = true;
-  _marketNarrativeState.feedback = loc(`正在用本地 27B 对 ${sym} 开展多轮跨源搜证与红蓝辩论（约 2–5 分钟，完全 $0）…`, `Running local 27B multi-round investigation on ${sym} (~2-5 min, $0)...`);
+  _marketNarrativeState.feedback = loc(`正在用当前大模型对 ${sym} 开展多轮跨源搜证与红蓝辩论…`, `Running AI multi-round investigation on ${sym}...`);
   renderMarketNarrativeDesk();
   try {
     const { res, data } = await postJsonApi('/api/prism-mind/market-narrative/investigate', {

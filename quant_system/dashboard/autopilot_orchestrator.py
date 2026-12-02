@@ -1639,7 +1639,7 @@ class AutopilotOrchestrator:
             self._record_auto_llm_outcome(succeeded=(str(rep.get("engine_mode") or "") == "LLM_VERIFIED"))
 
         summ = rep.get("arena_summary") or arena.summary()
-        mode_lbl = "27B/LLM" if str(rep.get("engine_mode") or "") == "LLM_VERIFIED" else "$0零显存"
+        mode_lbl = "AI/LLM" if str(rep.get("engine_mode") or "") == "LLM_VERIFIED" else "$0规则"
         return {
             "ok": True,
             "summary": (
@@ -1711,7 +1711,7 @@ class AutopilotOrchestrator:
             self._record_auto_llm_outcome(succeeded=(str(rep.get("engine_mode") or "") == "LLM_REACT_VERIFIED"))
 
         summ = rep.get("arena_summary") or arena.summary(domain=domain)
-        mode_lbl = "27B/LLM" if str(rep.get("engine_mode") or "") == "LLM_REACT_VERIFIED" else "$0零显存"
+        mode_lbl = "AI/LLM" if str(rep.get("engine_mode") or "") == "LLM_REACT_VERIFIED" else "$0规则"
         return {
             "ok": True,
             "summary": (
