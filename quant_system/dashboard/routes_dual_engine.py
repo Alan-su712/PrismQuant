@@ -23,7 +23,9 @@ from quant_system.prism_mind.agent_tools import tool_fetch_polymarket_slow_event
 from quant_system.prism_mind.agents import run_prism_mind_debate
 from quant_system.prism_mind.brier_arena import SuperforecasterBrierArena
 from quant_system.prism_mind.hypothesis_registry import HypothesisRegistry
+from quant_system.prism_mind.market_narrative_agent import run_market_narrative_investigation
 from quant_system.prism_mind.memory import EpisodicReflectionMemory
+from quant_system.prism_mind.narrative_arena import MarketNarrativeArena
 from quant_system.prism_mind.strategy_forge import forge_and_audit_strategy
 from quant_system.prism_mind.superforecaster_agent import run_superforecaster_investigation
 
@@ -37,6 +39,8 @@ DUAL_ENGINE_POST_PATHS: frozenset[str] = frozenset({
     "/api/prism-mind/hypotheses/evolve",
     "/api/prism-mind/superforecaster/investigate",
     "/api/prism-mind/superforecaster/settle",
+    "/api/prism-mind/market-narrative/investigate",
+    "/api/prism-mind/market-narrative/settle",
     "/api/industrial/run-audit",
     "/api/industrial/ingest-note",
     "/api/industrial/sync-data",
@@ -203,6 +207,21 @@ def handle_dual_engine_get(handler: Any, srv: Any, path: str, qs: dict[str, list
             }, 200)
         except Exception as err:  # noqa: BLE001
             handler._send_json({"ok": False, "error": sanitize_text(f"读取 Superforecaster 状态失败：{err}")}, 500)
+        return True
+
+    if path == "/api/prism-mind/market-narrative/status":
+        try:
+            orch = _resolve_orchestrator(srv)
+            dom = str((qs.get("domain") or ["all"])[0] or "all").strip().lower()
+            if dom not in {"tradfi", "crypto", "all"}:
+                dom = "all"
+            arena = MarketNarrativeArena(
+                path=getattr(orch, "market_narrative_arena_path", None),
+                memory_path=getattr(orch, "memory_path", None),
+            )
+            handler._send_json({"ok": True, "arena": arena.summary(domain=dom)}, 200)
+        except Exception as err:  # noqa: BLE001
+            handler._send_json({"ok": False, "error": sanitize_text(f"读取美股/加密叙事侦探状态失败：{err}")}, 500)
         return True
 
     if path == "/api/industrial/overview":
@@ -437,6 +456,49 @@ def handle_dual_engine_post(handler: Any, srv: Any, path: str, body: dict[str, A
             handler._send_json(res, 200)
         except Exception as err:  # noqa: BLE001
             handler._send_json({"ok": False, "error": sanitize_text(f"Brier 赛马官方结算失败：{err}")}, 500)
+        return True
+
+    if path == "/api/prism-mind/market-narrative/investigate":
+        try:
+            dom = str(body.get("domain") or "tradfi").strip().lower()
+            if dom not in {"tradfi", "crypto"}:
+                handler._send_json({"ok": False, "error": "domain 必须为 tradfi 或 crypto"}, 400)
+                return True
+            sym = str(body.get("symbol") or ("SPY" if dom == "tradfi" else "BTCUSDT")).strip().upper()[:16]
+            h_days = max(1, min(30, int(_safe_float(body.get("horizon_days"), 5) or 5)))
+            use_llm = bool(body.get("use_llm", True))
+            record_arena = bool(body.get("record_arena", True))
+            orch = _resolve_orchestrator(srv)
+            rep = run_market_narrative_investigation(
+                domain=dom,
+                symbol=sym,
+                horizon_days=h_days,
+                use_llm=use_llm,
+                record_arena=record_arena,
+                runtime_config_path=srv.runtime_config_path,
+                secrets_path=srv.secrets_path,
+                arena_path=getattr(orch, "market_narrative_arena_path", None),
+                memory_path=getattr(orch, "memory_path", None),
+            )
+            handler._send_json(rep, 200 if rep.get("ok") else 400)
+        except Exception as err:  # noqa: BLE001
+            handler._send_json({"ok": False, "error": sanitize_text(f"美股/加密叙事多轮侦查失败：{err}")}, 500)
+        return True
+
+    if path == "/api/prism-mind/market-narrative/settle":
+        try:
+            dom = str(body.get("domain") or "all").strip().lower()
+            if dom not in {"tradfi", "crypto", "all"}:
+                dom = "all"
+            orch = _resolve_orchestrator(srv)
+            arena = MarketNarrativeArena(
+                path=getattr(orch, "market_narrative_arena_path", None),
+                memory_path=getattr(orch, "memory_path", None),
+            )
+            res = arena.settle_due_assessments(domain=dom)
+            handler._send_json(res, 200)
+        except Exception as err:  # noqa: BLE001
+            handler._send_json({"ok": False, "error": sanitize_text(f"美股/加密真实行情结算失败：{err}")}, 500)
         return True
 
     if path == "/api/industrial/run-audit":

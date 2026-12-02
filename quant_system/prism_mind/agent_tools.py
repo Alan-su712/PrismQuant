@@ -31,6 +31,8 @@ ALLOWED_AGENT_TOOLS: frozenset[str] = frozenset({
     "wikipedia",
     "tech_sentiment",
     "past_mistakes",
+    "tradfi_macro_pulse",
+    "crypto_crowd_pulse",
 })
 
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
@@ -275,6 +277,10 @@ def dispatch_agent_tool(
         return tool_search_tech_sentiment(query, max_items=4, fetcher=fetcher)
     if name == "past_mistakes":
         return tool_query_past_mistakes(query, domain=domain, as_of_utc=as_of_utc, memory_path=memory_path, limit=3)
+    if name == "tradfi_macro_pulse":
+        return tool_fetch_tradfi_macro_pulse(query or "SPY", fetcher=fetcher)
+    if name == "crypto_crowd_pulse":
+        return tool_fetch_crypto_crowd_pulse(query or "BTCUSDT", fetcher=fetcher)
     return []
 
 
@@ -374,3 +380,390 @@ def tool_fetch_polymarket_slow_events(
         if len(picked) >= max(1, int(limit)):
             break
     return picked
+
+
+def _sanitize_market_symbol(raw: str, *, default: str, is_crypto: bool = False) -> str:
+    clean = re.sub(r"[^A-Za-z0-9._^-]", "", str(raw or "").strip().upper())[:16]
+    if not clean:
+        clean = default
+    if is_crypto and not clean.endswith(("USDT", "USDC", "USD", "BUSD")):
+        clean = f"{clean}USDT"
+    return clean
+
+
+def _extract_yahoo_closes(raw_bytes: bytes) -> list[float]:
+    try:
+        payload = json.loads(raw_bytes.decode("utf-8", errors="ignore"))
+        result = ((payload or {}).get("chart") or {}).get("result") or []
+        if not result:
+            return []
+        quotes = ((result[0].get("indicators") or {}).get("quote") or [{}])[0]
+        raw_closes = quotes.get("close") or []
+        out = [float(x) for x in raw_closes if x is not None and float(x) > 0.0]
+        return out
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def _compute_price_stats(closes: list[float], *, periods_per_year: float = 252.0) -> dict[str, Any]:
+    if not closes:
+        return {}
+    import math
+
+    n = len(closes)
+    last_px = float(closes[-1])
+    w5 = min(5, n - 1)
+    w20 = min(20, n - 1)
+    w60 = min(60, n - 1)
+    ret_5d = ((last_px / closes[-1 - w5]) - 1.0) * 100.0 if w5 > 0 else 0.0
+    ret_20d = ((last_px / closes[-1 - w20]) - 1.0) * 100.0 if w20 > 0 else 0.0
+    ret_60d = ((last_px / closes[-1 - w60]) - 1.0) * 100.0 if w60 > 0 else 0.0
+    peak_60 = max(closes[-w60 - 1 :]) if w60 > 0 else last_px
+    dd_60 = ((last_px / peak_60) - 1.0) * 100.0 if peak_60 > 0 else 0.0
+
+    ann_vol = 0.0
+    if w20 >= 2:
+        rets = [(closes[i] / closes[i - 1]) - 1.0 for i in range(n - w20, n)]
+        mu = sum(rets) / len(rets)
+        var = sum((r - mu) ** 2 for r in rets) / max(1, len(rets) - 1)
+        ann_vol = math.sqrt(max(0.0, var)) * math.sqrt(periods_per_year) * 100.0
+
+    return {
+        "last_close": round(last_px, 4),
+        "ret_5d_pct": round(ret_5d, 2),
+        "ret_20d_pct": round(ret_20d, 2),
+        "ret_60d_pct": round(ret_60d, 2),
+        "ann_vol_20d_pct": round(ann_vol, 2),
+        "drawdown_60d_pct": round(dd_60, 2),
+        "bars_used": n,
+    }
+
+
+def fetch_tradfi_macro_snapshot(
+    symbol: str = "SPY",
+    *,
+    timeout: float = 8.0,
+    fetcher: Callable[[str, float], bytes] | None = None,
+    cache_dir: Path | None = None,
+) -> dict[str, Any]:
+    """拉取美股宏观恐慌与跨资产客观快照（^VIX / ^VIX3M / ^TNX + 本地 12 资产日线缓存）。"""
+    sym = _sanitize_market_symbol(symbol, default="SPY", is_crypto=False)
+    fetch_fn = fetcher or _default_fetch_bytes
+    now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+    # 1) 宏观恐慌/利率指标（Yahoo Finance 零密钥）
+    macro_quotes: dict[str, list[float]] = {}
+    for key, ysym in (("vix", "%5EVIX"), ("vix3m", "%5EVIX3M"), ("tnx", "%5ETNX")):
+        url = f"https://query1.finance.yahoo.com/v8/finance/chart/{ysym}?range=1mo&interval=1d"
+        try:
+            raw = fetch_fn(url, timeout)
+            vals = _extract_yahoo_closes(raw)
+            if vals:
+                macro_quotes[key] = vals
+        except Exception:  # noqa: BLE001
+            continue
+
+    vix_vals = macro_quotes.get("vix") or []
+    vix3m_vals = macro_quotes.get("vix3m") or []
+    tnx_vals = macro_quotes.get("tnx") or []
+
+    vix_level = round(vix_vals[-1], 2) if vix_vals else None
+    vix_5d_chg = round(vix_vals[-1] - vix_vals[-min(6, len(vix_vals))], 2) if len(vix_vals) >= 2 else None
+    vix3m_level = round(vix3m_vals[-1], 2) if vix3m_vals else None
+    vix_term_ratio = round(vix_level / vix3m_level, 3) if (vix_level and vix3m_level and vix3m_level > 0) else None
+    tnx_yield_pct = round(tnx_vals[-1], 3) if tnx_vals else None
+    tnx_5d_bps = round((tnx_vals[-1] - tnx_vals[-min(6, len(tnx_vals))]) * 100.0, 1) if len(tnx_vals) >= 2 else None
+
+    # 2) 目标标的日线（优先本地缓存，未命中则在线查 Yahoo 3mo）
+    from quant_system.industrial.cross_asset_data import load_cached_daily_bars
+
+    sym_bars = load_cached_daily_bars(sym, cache_dir=cache_dir, max_bars=120)
+    closes = [float(b.get("close") or 0.0) for b in sym_bars if float(b.get("close") or 0.0) > 0.0]
+    price_source = "local_cross_asset_cache"
+    if len(closes) < 10:
+        url = f"https://query1.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(sym)}?range=3mo&interval=1d"
+        try:
+            raw = fetch_fn(url, timeout)
+            remote_closes = _extract_yahoo_closes(raw)
+            if remote_closes:
+                closes = remote_closes
+                price_source = "yahoo_finance_live"
+        except Exception:  # noqa: BLE001
+            pass
+
+    price_stats = _compute_price_stats(closes, periods_per_year=252.0)
+
+    # 3) 跨资产信用利差与避险轮动代理（HYG/TLT、GLD/SPY）
+    def _ret20(s: str) -> float | None:
+        bs = load_cached_daily_bars(s, cache_dir=cache_dir, max_bars=60)
+        cs = [float(b.get("close") or 0.0) for b in bs if float(b.get("close") or 0.0) > 0.0]
+        if len(cs) < 21:
+            return None
+        return round(((cs[-1] / cs[-21]) - 1.0) * 100.0, 2)
+
+    hyg_20 = _ret20("HYG")
+    tlt_20 = _ret20("TLT")
+    gld_20 = _ret20("GLD")
+    spy_20 = _ret20("SPY")
+    credit_spread_momentum_pct = round(hyg_20 - tlt_20, 2) if (hyg_20 is not None and tlt_20 is not None) else None
+    gold_vs_spy_20d_pct = round(gld_20 - spy_20, 2) if (gld_20 is not None and spy_20 is not None) else None
+
+    return {
+        "ok": bool(price_stats or vix_level is not None),
+        "domain": "tradfi",
+        "symbol": sym,
+        "timestamp_utc": now_iso,
+        "price_source": price_source,
+        **price_stats,
+        "vix_level": vix_level,
+        "vix_5d_change": vix_5d_chg,
+        "vix3m_level": vix3m_level,
+        "vix_term_ratio": vix_term_ratio,
+        "tnx_yield_pct": tnx_yield_pct,
+        "tnx_5d_bps": tnx_5d_bps,
+        "credit_spread_hyg_minus_tlt_20d_pct": credit_spread_momentum_pct,
+        "gold_minus_spy_20d_pct": gold_vs_spy_20d_pct,
+    }
+
+
+def tool_fetch_tradfi_macro_pulse(
+    symbol: str = "SPY",
+    *,
+    timeout: float = 8.0,
+    fetcher: Callable[[str, float], bytes] | None = None,
+    cache_dir: Path | None = None,
+) -> list[dict[str, Any]]:
+    """工具 6：美股宏观恐慌与跨资产风险偏好脉搏（^VIX / 期限结构 / 美债 / 信用利差 / 标的动量）。"""
+    snap = fetch_tradfi_macro_snapshot(symbol, timeout=timeout, fetcher=fetcher, cache_dir=cache_dir)
+    if not snap.get("ok"):
+        return []
+    ts = str(snap["timestamp_utc"])
+    sym = str(snap["symbol"])
+    out: list[dict[str, Any]] = []
+
+    if snap.get("last_close") is not None:
+        out.append({
+            "source": "TOOL_TRADFI_PRICE",
+            "timestamp_utc": ts,
+            "summary": (
+                f"{sym} 最新收盘 {snap['last_close']:.2f}：5日 {snap['ret_5d_pct']:+.2f}%、"
+                f"20日 {snap['ret_20d_pct']:+.2f}%、60日 {snap['ret_60d_pct']:+.2f}%、"
+                f"20日年化波动 {snap['ann_vol_20d_pct']:.1f}%、距60日高点回撤 {snap['drawdown_60d_pct']:.1f}%"
+            ),
+            "metrics": {
+                "last_close": snap["last_close"],
+                "ret_5d_pct": snap["ret_5d_pct"],
+                "ret_20d_pct": snap["ret_20d_pct"],
+                "ann_vol_20d_pct": snap["ann_vol_20d_pct"],
+                "drawdown_60d_pct": snap["drawdown_60d_pct"],
+            },
+        })
+
+    macro_parts: list[str] = []
+    if snap.get("vix_level") is not None:
+        v_txt = f"VIX={snap['vix_level']:.2f}"
+        if snap.get("vix_5d_change") is not None:
+            v_txt += f"(5日{snap['vix_5d_change']:+.2f})"
+        macro_parts.append(v_txt)
+    if snap.get("vix_term_ratio") is not None:
+        tr = float(snap["vix_term_ratio"])
+        state = "期限倒挂/机构避险恐慌" if tr >= 1.03 else ("极度自满" if tr <= 0.85 else "正常升水")
+        macro_parts.append(f"VIX/VIX3M={tr:.3f}({state})")
+    if snap.get("tnx_yield_pct") is not None:
+        t_txt = f"10Y美债={snap['tnx_yield_pct']:.2f}%"
+        if snap.get("tnx_5d_bps") is not None:
+            t_txt += f"(5日{snap['tnx_5d_bps']:+.1f}bps)"
+        macro_parts.append(t_txt)
+    if snap.get("credit_spread_hyg_minus_tlt_20d_pct") is not None:
+        macro_parts.append(f"信用偏好HYG-TLT(20日)={snap['credit_spread_hyg_minus_tlt_20d_pct']:+.2f}%")
+    if snap.get("gold_minus_spy_20d_pct") is not None:
+        macro_parts.append(f"避险轮动GLD-SPY(20日)={snap['gold_minus_spy_20d_pct']:+.2f}%")
+
+    if macro_parts:
+        out.append({
+            "source": "TOOL_TRADFI_MACRO_PULSE",
+            "timestamp_utc": ts,
+            "summary": "美股宏观情绪与跨资产脉搏：" + "；".join(macro_parts),
+            "metrics": {
+                "vix_level": snap.get("vix_level"),
+                "vix_term_ratio": snap.get("vix_term_ratio"),
+                "tnx_yield_pct": snap.get("tnx_yield_pct"),
+                "credit_spread_20d_pct": snap.get("credit_spread_hyg_minus_tlt_20d_pct"),
+            },
+        })
+    return out
+
+
+def fetch_crypto_crowd_snapshot(
+    symbol: str = "BTCUSDT",
+    *,
+    timeout: float = 8.0,
+    fetcher: Callable[[str, float], bytes] | None = None,
+    cache_dir: Path | None = None,
+) -> dict[str, Any]:
+    """拉取加密货币人性情绪与杠杆拥挤度客观快照（Fear&Greed + Binance永续资金费率/基差/散户多空比）。"""
+    sym = _sanitize_market_symbol(symbol, default="BTCUSDT", is_crypto=True)
+    fetch_fn = fetcher or _default_fetch_bytes
+    now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+    # 1) Alternative.me Crypto Fear & Greed Index
+    fng_value: int | None = None
+    fng_label: str = ""
+    fng_5d_change: int | None = None
+    try:
+        raw_fng = fetch_fn("https://api.alternative.me/fng/?limit=5", timeout)
+        fng_doc = json.loads(raw_fng.decode("utf-8", errors="ignore"))
+        rows = fng_doc.get("data") or []
+        if rows:
+            fng_value = int(float(rows[0].get("value")))
+            fng_label = _clean_text(rows[0].get("value_classification"), 40)
+            if len(rows) >= 2:
+                fng_5d_change = fng_value - int(float(rows[-1].get("value")))
+    except Exception:  # noqa: BLE001
+        pass
+
+    # 2) Binance Futures 永续资金费率与基差
+    mark_price: float | None = None
+    index_price: float | None = None
+    funding_rate_pct: float | None = None
+    funding_ann_pct: float | None = None
+    basis_bps: float | None = None
+    try:
+        u_prem = f"https://fapi.binance.com/fapi/v1/premiumIndex?symbol={urllib.parse.quote(sym)}"
+        prem = json.loads(fetch_fn(u_prem, timeout).decode("utf-8", errors="ignore"))
+        if isinstance(prem, dict) and prem.get("markPrice"):
+            mark_price = round(float(prem["markPrice"]), 4)
+            index_price = round(float(prem.get("indexPrice") or mark_price), 4)
+            fr = float(prem.get("lastFundingRate") or 0.0)
+            funding_rate_pct = round(fr * 100.0, 4)
+            funding_ann_pct = round(fr * 3.0 * 365.0 * 100.0, 2)
+            if index_price > 0:
+                basis_bps = round(((mark_price / index_price) - 1.0) * 10000.0, 2)
+    except Exception:  # noqa: BLE001
+        pass
+
+    # 3) Binance Futures 全网账户多空持仓比（散户拥挤度铁证）
+    long_account_pct: float | None = None
+    short_account_pct: float | None = None
+    long_short_ratio: float | None = None
+    try:
+        u_ls = (
+            "https://fapi.binance.com/futures/data/globalLongShortAccountRatio"
+            f"?symbol={urllib.parse.quote(sym)}&period=1d&limit=3"
+        )
+        ls_rows = json.loads(fetch_fn(u_ls, timeout).decode("utf-8", errors="ignore"))
+        if isinstance(ls_rows, list) and ls_rows:
+            latest = ls_rows[-1]
+            long_account_pct = round(float(latest.get("longAccount") or 0.0) * 100.0, 2)
+            short_account_pct = round(float(latest.get("shortAccount") or 0.0) * 100.0, 2)
+            long_short_ratio = round(float(latest.get("longShortRatio") or 1.0), 3)
+    except Exception:  # noqa: BLE001
+        pass
+
+    # 4) 标的日线走势（优先本地缓存，未命中则查 Binance Spot 90d Klines）
+    from quant_system.industrial.cross_asset_data import load_cached_daily_bars
+
+    sym_bars = load_cached_daily_bars(sym, cache_dir=cache_dir, max_bars=120)
+    closes = [float(b.get("close") or 0.0) for b in sym_bars if float(b.get("close") or 0.0) > 0.0]
+    price_source = "local_cross_asset_cache"
+    if len(closes) < 10:
+        try:
+            u_kl = f"https://api.binance.com/api/v3/klines?symbol={urllib.parse.quote(sym)}&interval=1d&limit=90"
+            krows = json.loads(fetch_fn(u_kl, timeout).decode("utf-8", errors="ignore"))
+            if isinstance(krows, list) and len(krows) >= 2:
+                # 剔除未收盘的最后一根日线，仅保留已收盘日线防未来函数
+                closes = [float(r[4]) for r in krows[:-1] if isinstance(r, list) and len(r) >= 5 and float(r[4]) > 0]
+                price_source = "binance_spot_live"
+        except Exception:  # noqa: BLE001
+            pass
+
+    price_stats = _compute_price_stats(closes, periods_per_year=365.0)
+    if price_stats.get("last_close") is None and mark_price is not None:
+        price_stats["last_close"] = mark_price
+
+    return {
+        "ok": bool(price_stats or fng_value is not None or mark_price is not None),
+        "domain": "crypto",
+        "symbol": sym,
+        "timestamp_utc": now_iso,
+        "price_source": price_source,
+        **price_stats,
+        "mark_price": mark_price,
+        "index_price": index_price,
+        "fear_greed_index": fng_value,
+        "fear_greed_label": fng_label,
+        "fear_greed_5d_change": fng_5d_change,
+        "funding_rate_8h_pct": funding_rate_pct,
+        "funding_rate_ann_pct": funding_ann_pct,
+        "perp_basis_bps": basis_bps,
+        "global_long_account_pct": long_account_pct,
+        "global_short_account_pct": short_account_pct,
+        "global_long_short_ratio": long_short_ratio,
+    }
+
+
+def tool_fetch_crypto_crowd_pulse(
+    symbol: str = "BTCUSDT",
+    *,
+    timeout: float = 8.0,
+    fetcher: Callable[[str, float], bytes] | None = None,
+    cache_dir: Path | None = None,
+) -> list[dict[str, Any]]:
+    """工具 7：加密货币恐慌贪婪指数、永续资金费率与全网散户多空拥挤度脉搏。"""
+    snap = fetch_crypto_crowd_snapshot(symbol, timeout=timeout, fetcher=fetcher, cache_dir=cache_dir)
+    if not snap.get("ok"):
+        return []
+    ts = str(snap["timestamp_utc"])
+    sym = str(snap["symbol"])
+    out: list[dict[str, Any]] = []
+
+    if snap.get("last_close") is not None:
+        out.append({
+            "source": "TOOL_CRYPTO_PRICE",
+            "timestamp_utc": ts,
+            "summary": (
+                f"{sym} 参考价 {snap['last_close']:.2f}（永续标记 {snap.get('mark_price') or snap['last_close']:.2f}）："
+                f"5日 {snap.get('ret_5d_pct', 0.0):+.2f}%、20日 {snap.get('ret_20d_pct', 0.0):+.2f}%、"
+                f"20日年化波动 {snap.get('ann_vol_20d_pct', 0.0):.1f}%、距60日高点回撤 {snap.get('drawdown_60d_pct', 0.0):.1f}%"
+            ),
+            "metrics": {
+                "last_close": snap["last_close"],
+                "ret_5d_pct": snap.get("ret_5d_pct", 0.0),
+                "ret_20d_pct": snap.get("ret_20d_pct", 0.0),
+                "ann_vol_20d_pct": snap.get("ann_vol_20d_pct", 0.0),
+                "drawdown_60d_pct": snap.get("drawdown_60d_pct", 0.0),
+            },
+        })
+
+    crowd_parts: list[str] = []
+    if snap.get("fear_greed_index") is not None:
+        fg_txt = f"全网恐慌贪婪指数={snap['fear_greed_index']}/100({snap.get('fear_greed_label') or ''})"
+        if snap.get("fear_greed_5d_change") is not None:
+            fg_txt += f"[5日{snap['fear_greed_5d_change']:+d}]"
+        crowd_parts.append(fg_txt)
+    if snap.get("funding_rate_ann_pct") is not None:
+        crowd_parts.append(
+            f"Binance永续资金费率8h={snap['funding_rate_8h_pct']:+.4f}%(年化{snap['funding_rate_ann_pct']:+.1f}%)"
+        )
+    if snap.get("perp_basis_bps") is not None:
+        crowd_parts.append(f"永续-现货基差={snap['perp_basis_bps']:+.1f}bps")
+    if snap.get("global_long_short_ratio") is not None:
+        lsr = float(snap["global_long_short_ratio"])
+        crowd_note = "散户极度拥挤做多" if lsr >= 2.2 else ("散户偏空拥挤" if lsr <= 0.75 else "多空相对均衡")
+        crowd_parts.append(
+            f"全网账户多头{snap['global_long_account_pct']:.1f}%/空头{snap['global_short_account_pct']:.1f}%(多空比{lsr:.2f},{crowd_note})"
+        )
+
+    if crowd_parts:
+        out.append({
+            "source": "TOOL_CRYPTO_CROWD_PULSE",
+            "timestamp_utc": ts,
+            "summary": "加密货币群体情绪与杠杆拥挤脉搏：" + "；".join(crowd_parts),
+            "metrics": {
+                "fear_greed_index": snap.get("fear_greed_index"),
+                "funding_rate_ann_pct": snap.get("funding_rate_ann_pct"),
+                "perp_basis_bps": snap.get("perp_basis_bps"),
+                "global_long_short_ratio": snap.get("global_long_short_ratio"),
+            },
+        })
+    return out

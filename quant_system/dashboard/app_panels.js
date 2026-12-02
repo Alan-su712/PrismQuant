@@ -7346,7 +7346,7 @@ function _renderAutopilotTopologySvg(dom, jobs, pausedDom) {
       { y: 10, ids: ['tradfi_lab_stress', 'tradfi_lab_gex'], t: loc('黑天鹅 + GEX', 'Stress + GEX'), s: loc('尾部风险 / 伽马', 'CVaR99 / Gamma') },
       { y: 54, ids: ['tradfi_lab_debate', 'tradfi_lab_rmt'], t: loc('红蓝投委 + RMT', 'IC Debate + RMT'), s: loc('对抗裁决 / 测地线', 'Debate / Regime') },
       { y: 98, ids: ['tradfi_lab_overfit', 'tradfi_lab_prismflow'], t: loc('抗过拟合 + 因子', 'PBO + PrismFlow'), s: loc('DSR / 3代进化', 'DSR / SymEvo') },
-      { y: 142, ids: ['tradfi_lab_hypotheses'], t: loc('美股假设演化', 'US Hypotheses'), s: loc('隔离沙盒 · 淘汰', 'Sandbox · Decay') },
+      { y: 142, ids: ['tradfi_lab_hypotheses', 'tradfi_narrative_detective'], t: loc('假设演化 + 叙事侦探', 'Hypotheses + Narrative'), s: loc('沙盒淘汰 · 人性宏观', 'Sandbox · Macro Mania') },
     ];
     let paths = '';
     for (const ln of leftNodes) {
@@ -7367,7 +7367,7 @@ function _renderAutopilotTopologySvg(dom, jobs, pausedDom) {
         <circle cx="280" cy="93" r="46" class="${hubRingCls}"/>
         <circle cx="280" cy="93" r="36" fill="var(--card-bg)" stroke="var(--mc-accent)" stroke-width="1.8"/>
         <text x="280" y="88" text-anchor="middle" fill="var(--mc-accent)" font-size="11" font-weight="800">TRADFI</text>
-        <text x="280" y="102" text-anchor="middle" fill="var(--ink)" font-size="10" font-weight="700">${activeCount}/10 ${loc('引擎', 'ENG')}</text>
+        <text x="280" y="102" text-anchor="middle" fill="var(--ink)" font-size="10" font-weight="700">${activeCount}/11 ${loc('引擎', 'ENG')}</text>
       </g>
     </svg>`;
   }
@@ -7379,9 +7379,10 @@ function _renderAutopilotTopologySvg(dom, jobs, pausedDom) {
       { y: 134, t: 'OKX V5 Swap', s: loc('基差与强平场', 'Basis & Liq') },
     ];
     const engines = [
-      { y: 18, id: 'crypto_omni_autopilot', t: loc('全市场矩阵 & Alpha-X', 'Matrix & Alpha-X'), s: loc('多周期信号推进', 'Multi-TF Alpha') },
-      { y: 76, id: 'crypto_pulse_arb', t: loc('跨三所费率套利雷达', '3-Venue Funding Arb'), s: loc('PrismPulse 拆单', 'Almgren-Chriss') },
-      { y: 134, id: 'crypto_lev_audit', t: loc('杠杆压力测试矩阵', 'Leverage Stress'), s: loc('尾部破产蒙特卡洛', 'MC Tail Ruin') },
+      { y: 8, id: 'crypto_omni_autopilot', t: loc('全市场矩阵 & Alpha-X', 'Matrix & Alpha-X'), s: loc('多周期信号推进', 'Multi-TF Alpha') },
+      { y: 52, id: 'crypto_pulse_arb', t: loc('跨三所费率套利雷达', '3-Venue Funding Arb'), s: loc('PrismPulse 拆单', 'Almgren-Chriss') },
+      { y: 96, id: 'crypto_lev_audit', t: loc('杠杆压力测试矩阵', 'Leverage Stress'), s: loc('尾部破产蒙特卡洛', 'MC Tail Ruin') },
+      { y: 140, id: 'crypto_narrative_detective', t: loc('人性情绪与拥挤侦探', 'Crowd Narrative Agent'), s: loc('恐慌贪婪 · 多空比 · 27B', 'F&G · L/S · 27B') },
     ];
     let paths = '';
     for (const s of sources) {
@@ -7402,7 +7403,7 @@ function _renderAutopilotTopologySvg(dom, jobs, pausedDom) {
         <circle cx="277" cy="93" r="46" class="${hubRingCls}"/>
         <circle cx="277" cy="93" r="36" fill="var(--card-bg)" stroke="var(--mc-accent)" stroke-width="1.8"/>
         <text x="277" y="88" text-anchor="middle" fill="var(--mc-accent)" font-size="11" font-weight="800">CRYPTO</text>
-        <text x="277" y="102" text-anchor="middle" fill="var(--ink)" font-size="10" font-weight="700">${activeCount}/3 ${loc('永续', 'PERP')}</text>
+        <text x="277" y="102" text-anchor="middle" fill="var(--ink)" font-size="10" font-weight="700">${activeCount}/4 ${loc('引擎', 'ENG')}</text>
       </g>
     </svg>`;
   }
@@ -8400,11 +8401,194 @@ async function syncIndustrialCrossAssetData() {
   }
 }
 
+let _marketNarrativeState = {
+  domain: '',
+  symbolByDomain: { tradfi: 'SPY', crypto: 'BTCUSDT' },
+  arena: null,
+  busy: false,
+  feedback: '',
+  feedbackOk: true,
+};
+
+function _resolveNarrativeDomain() {
+  if (_marketNarrativeState.domain === 'tradfi' || _marketNarrativeState.domain === 'crypto') {
+    return _marketNarrativeState.domain;
+  }
+  return (typeof _activeDomain !== 'undefined' && _activeDomain === 'crypto') ? 'crypto' : 'tradfi';
+}
+
+function selectMarketNarrativeDomain(dom, presetSymbol) {
+  const clean = dom === 'crypto' ? 'crypto' : 'tradfi';
+  _marketNarrativeState.domain = clean;
+  if (presetSymbol) {
+    _marketNarrativeState.symbolByDomain[clean] = String(presetSymbol).toUpperCase();
+  }
+  renderMarketNarrativeDesk();
+}
+
+function renderMarketNarrativeDesk() {
+  const host = document.getElementById('indNarrativeDeskBody');
+  if (!host) return;
+  const dom = _resolveNarrativeDomain();
+  const curSym = _marketNarrativeState.symbolByDomain[dom] || (dom === 'crypto' ? 'BTCUSDT' : 'SPY');
+  const arena = _marketNarrativeState.arena || {};
+  const byDom = (arena.by_domain || {})[dom] || {};
+  const rep = byDom.latest_report || (arena.latest_reports || {})[dom] || null;
+  const presets = dom === 'crypto' ? ['BTCUSDT', 'ETHUSDT', 'SOLUSDT'] : ['SPY', 'QQQ', 'NVDA'];
+
+  const regCode = rep ? String(rep.narrative_regime || 'RATIONAL_RANGE') : '--';
+  const regCls = (regCode === 'PANIC_CRASH' || regCode === 'EUPHORIA_BUBBLE')
+    ? 'pill-loss'
+    : (regCode === 'FEAR_OVERSOLD' ? 'pill-warn' : (regCode === 'HEALTHY_TREND' ? 'pill-gain' : 'pill-mute'));
+  const mania = rep ? Number(rep.crowd_mania_score ?? 50) : null;
+  const riskPct = rep ? (Number(rep.downside_risk_prob ?? 0.5) * 100).toFixed(0) + '%' : '--';
+  const multPct = rep ? (Number(rep.risk_multiplier ?? 1.0) * 100).toFixed(0) + '%' : '--';
+  const hallPct = rep ? (Number(rep.hallucination_rate ?? 0) * 100).toFixed(1) + '%' : '--';
+  const snap = (rep && rep.macro_snapshot) || {};
+
+  let macroFacts = '';
+  if (rep) {
+    if (dom === 'tradfi') {
+      const parts = [];
+      if (snap.vix_level != null) parts.push(`VIX ${Number(snap.vix_level).toFixed(2)}`);
+      if (snap.vix_term_ratio != null) parts.push(`VIX/VIX3M ${Number(snap.vix_term_ratio).toFixed(3)}`);
+      if (snap.tnx_yield_pct != null) parts.push(`10Y ${Number(snap.tnx_yield_pct).toFixed(2)}%`);
+      if (snap.credit_spread_hyg_minus_tlt_20d_pct != null) parts.push(`HYG-TLT ${Number(snap.credit_spread_hyg_minus_tlt_20d_pct) >= 0 ? '+' : ''}${Number(snap.credit_spread_hyg_minus_tlt_20d_pct).toFixed(2)}%`);
+      macroFacts = parts.join(' · ');
+    } else {
+      const parts = [];
+      if (snap.fear_greed_index != null) parts.push(`F&G ${snap.fear_greed_index}/100`);
+      if (snap.funding_rate_ann_pct != null) parts.push(`${loc('年化费率', 'Fund Ann')} ${Number(snap.funding_rate_ann_pct) >= 0 ? '+' : ''}${Number(snap.funding_rate_ann_pct).toFixed(1)}%`);
+      if (snap.global_long_short_ratio != null) parts.push(`${loc('散户多空比', 'Retail L/S')} ${Number(snap.global_long_short_ratio).toFixed(2)}`);
+      if (snap.drawdown_60d_pct != null) parts.push(`60d DD ${Number(snap.drawdown_60d_pct).toFixed(1)}%`);
+      macroFacts = parts.join(' · ');
+    }
+  }
+
+  const traceRows = ((rep && rep.research_trace) || []).filter(t => String(t.stage || '').startsWith('TOOL_ROUND_') || t.stage === 'GAP_AUDIT_ROUND_2').map(t => {
+    if (t.stage === 'GAP_AUDIT_ROUND_2') {
+      return `<div class="ind-lat-row"><span>${loc('Round 2 缺口审计', 'Round 2 Gap Audit')}</span><span style="max-width:70%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escapeHtml(t.gap_reason || '')}">${escapeHtml(t.gap_reason || (t.need_more ? 'Follow-up' : 'Sufficient'))}</span></div>`;
+    }
+    return `<div class="ind-lat-row"><span><b>${escapeHtml(t.tool || '')}</b> · ${escapeHtml(String(t.query || '').slice(0, 42))}</span><span>+${Number(t.hits_added || 0)} ${loc('证据', 'ev')}</span></div>`;
+  }).join('');
+
+  const hitStr = byDom.direction_hit_rate_pct != null ? `${Number(byDom.direction_hit_rate_pct).toFixed(1)}%` : '--';
+  const skillStr = byDom.brier_skill_vs_baseline_pct != null
+    ? `${Number(byDom.brier_skill_vs_baseline_pct) >= 0 ? '+' : ''}${Number(byDom.brier_skill_vs_baseline_pct).toFixed(1)}%`
+    : '--';
+
+  const bullOp = (rep && rep.bull_opinion) || {};
+  const skepOp = (rep && rep.skeptic_opinion) || {};
+
+  const html = `
+    <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px">
+      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+        <button type="button" class="btn ${dom === 'tradfi' ? 'btn-primary' : 'btn-ghost'}" style="height:24px;padding:0 10px;font-size:11.2px" onclick="selectMarketNarrativeDomain('tradfi')">${loc('美股 TradFi', 'US Equities')}</button>
+        <button type="button" class="btn ${dom === 'crypto' ? 'btn-primary' : 'btn-ghost'}" style="height:24px;padding:0 10px;font-size:11.2px" onclick="selectMarketNarrativeDomain('crypto')">${loc('加密货币 Crypto', 'Crypto')}</button>
+        ${presets.map(p => `<button type="button" class="btn btn-ghost" style="height:22px;padding:0 7px;font-size:10.8px;${curSym === p ? 'border-color:var(--brand);color:var(--brand)' : ''}" onclick="selectMarketNarrativeDomain('${dom}','${p}')">${p}</button>`).join('')}
+        <input id="indNarrativeSymInput" type="text" value="${escapeHtml(curSym)}" style="width:94px;height:24px;padding:0 7px;font-size:11.2px;border:1px solid var(--border);border-radius:6px;background:var(--sub-bg);color:var(--ink)" onchange="_marketNarrativeState.symbolByDomain['${dom}']=String(this.value||'').trim().toUpperCase()" />
+      </div>
+      <div style="display:flex;align-items:center;gap:6px">
+        <button type="button" class="btn btn-primary" style="height:25px;padding:0 10px;font-size:11.2px" ${_marketNarrativeState.busy ? 'disabled' : ''} onclick="runMarketNarrativeAgentUI(true)">${_marketNarrativeState.busy ? loc('27B 多轮搜证中…', '27B Investigating...') : loc('启动 27B 多轮侦查', 'Run 27B ReAct Scan')}</button>
+        <button type="button" class="btn btn-ghost" style="height:25px;padding:0 9px;font-size:11.2px" ${_marketNarrativeState.busy ? 'disabled' : ''} onclick="settleMarketNarrativeArenaUI()">${loc('刷新真实行情结算', 'Settle Real Prices')}</button>
+      </div>
+    </div>
+    ${_marketNarrativeState.feedback ? `<div style="font-size:11.2px;margin-bottom:6px;color:${_marketNarrativeState.feedbackOk ? 'var(--gain)' : 'var(--loss)'}">${escapeHtml(_marketNarrativeState.feedback)}</div>` : ''}
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px">
+      <div style="border:1px solid var(--border);border-radius:8px;padding:8px 10px;background:var(--sub-bg)">
+        <div class="survival-kv"><span>${loc('最新侦查标的 / 叙事体制', 'Latest Symbol / Regime')}</span><span class="pill ${regCls}">${escapeHtml(rep ? `${rep.symbol} · ${regCode}` : loc('尚未侦查', 'No Scan Yet'))}</span></div>
+        <div class="survival-kv"><span>${loc('人性狂热指数 (0恐慌-100泡沫)', 'Crowd Mania (0-100)')}</span><b>${mania != null ? `${mania}/100` : '--'} · ${escapeHtml((rep && rep.crowd_emotion_label) || '--')}</b></div>
+        <div class="survival-kv"><span>${loc('5日下行风险 / L1降风险乘数', '5d Downside Risk / L1 Mult')}</span><b>${riskPct} · ${multPct}</b></div>
+        <div class="survival-kv"><span>${loc('幻觉率 / 搜证工具调用', 'Hallucination / Tool Calls')}</span><b class="${rep && Number(rep.hallucination_rate || 0) === 0 ? 'gain' : ''}">${hallPct} · ${rep ? Number(rep.tool_calls_used || 0) : 0} ${loc('次', 'calls')}</b></div>
+        <div class="survival-kv"><span>${loc('5日验真赛马 (命中 / Skill / 待结)', '5d Arena (Hit / Skill / Open)')}</span><b>${hitStr} · ${skillStr} · ${Number(byDom.open_count || 0)}/${Number(byDom.settled_count || 0)}</b></div>
+        ${macroFacts ? `<div style="font-size:11px;color:var(--ink-2);margin-top:5px">${escapeHtml(macroFacts)}</div>` : ''}
+      </div>
+      <div style="border:1px solid var(--border);border-radius:8px;padding:8px 10px;background:var(--sub-bg);max-height:175px;overflow-y:auto">
+        ${rep ? `
+          <div style="font-size:11.6px;font-weight:600;color:var(--ink);margin-bottom:4px">${escapeHtml(rep.headline_zh || '')}</div>
+          <div style="font-size:11px;color:var(--muted);line-height:1.45;margin-bottom:4px"><b>${loc('正方视角：', 'Bull: ')}</b>${escapeHtml(bullOp.thesis || bullOp.rationale || '--')}</div>
+          <div style="font-size:11px;color:var(--muted);line-height:1.45;margin-bottom:4px"><b>${loc('反方红队：', 'Skeptic: ')}</b>${escapeHtml(skepOp.thesis || skepOp.rationale || '--')}</div>
+          <div style="font-size:11px;color:var(--ink-2);line-height:1.4;margin-bottom:5px"><b>${loc('认错失效条件：', 'Invalidation: ')}</b>${escapeHtml(rep.invalidation_trigger || '--')}</div>
+          ${traceRows}
+        ` : `<div style="font-size:11.5px;color:var(--muted);line-height:1.5">${loc('点击右上角「启动 27B 多轮侦查」，即可唤醒本地 $0 Qwen3.8 27B 联合 VIX/恐慌贪婪/散户多空比与双路新闻完成多轮自主搜证，并自动登记 5 日真实行情验真赛马。', 'Click "Run 27B ReAct Scan" to invoke local $0 Qwen3.8 27B with VIX / Fear&Greed / Retail L/S & multi-source news, then record into the 5-day real-price verification arena.')}</div>`}
+      </div>
+    </div>`;
+  pqSetHtml(host, html);
+}
+
+async function runMarketNarrativeAgentUI(useLlm = true) {
+  if (_marketNarrativeState.busy) return;
+  const dom = _resolveNarrativeDomain();
+  const inp = document.getElementById('indNarrativeSymInput');
+  const sym = String((inp && inp.value) || _marketNarrativeState.symbolByDomain[dom] || (dom === 'crypto' ? 'BTCUSDT' : 'SPY')).trim().toUpperCase();
+  _marketNarrativeState.symbolByDomain[dom] = sym;
+  _marketNarrativeState.busy = true;
+  _marketNarrativeState.feedbackOk = true;
+  _marketNarrativeState.feedback = loc(`正在用本地 27B 对 ${sym} 开展多轮跨源搜证与红蓝辩论（约 2–5 分钟，完全 $0）…`, `Running local 27B multi-round investigation on ${sym} (~2-5 min, $0)...`);
+  renderMarketNarrativeDesk();
+  try {
+    const { res, data } = await postJsonApi('/api/prism-mind/market-narrative/investigate', {
+      domain: dom,
+      symbol: sym,
+      horizon_days: 5,
+      use_llm: Boolean(useLlm),
+      record_arena: true,
+    }, 420000);
+    if (!res.ok || !data.ok) {
+      throw new Error(data.error || ('HTTP ' + res.status));
+    }
+    const stRes = await fetch('/api/prism-mind/market-narrative/status?domain=all', { cache: 'no-store' });
+    const stData = await readJsonSafe(stRes);
+    if (stRes.ok && stData.arena) {
+      _marketNarrativeState.arena = stData.arena;
+    }
+    _marketNarrativeState.feedbackOk = true;
+    _marketNarrativeState.feedback = loc(
+      `侦查完成：${data.symbol} -> ${data.narrative_regime}（狂热 ${data.crowd_mania_score}/100 · 幻觉率 ${(Number(data.hallucination_rate || 0) * 100).toFixed(1)}% · 已登记 5 日赛马）`,
+      `Done: ${data.symbol} -> ${data.narrative_regime} (Mania ${data.crowd_mania_score}/100, Hallucination ${(Number(data.hallucination_rate || 0) * 100).toFixed(1)}%)`
+    );
+  } catch (err) {
+    _marketNarrativeState.feedbackOk = false;
+    _marketNarrativeState.feedback = loc('多轮侦查失败：', 'Investigation failed: ') + String(err);
+  } finally {
+    _marketNarrativeState.busy = false;
+    renderMarketNarrativeDesk();
+  }
+}
+
+async function settleMarketNarrativeArenaUI() {
+  if (_marketNarrativeState.busy) return;
+  const dom = _resolveNarrativeDomain();
+  _marketNarrativeState.busy = true;
+  _marketNarrativeState.feedbackOk = true;
+  _marketNarrativeState.feedback = loc('正在拉取真实收盘价核对到期赛马记录…', 'Settling due assessments against real market closes...');
+  renderMarketNarrativeDesk();
+  try {
+    const { res, data } = await postJsonApi('/api/prism-mind/market-narrative/settle', { domain: 'all' }, 30000);
+    if (!res.ok || !data.ok) throw new Error(data.error || ('HTTP ' + res.status));
+    if (data.summary) _marketNarrativeState.arena = data.summary;
+    _marketNarrativeState.feedbackOk = true;
+    _marketNarrativeState.feedback = loc(
+      `真实行情核对完成：本次新结算 ${Number(data.newly_settled_count || 0)} 笔（${dom.toUpperCase()} 待结 ${Number((((data.summary || {}).by_domain || {})[dom] || {}).open_count || 0)} 笔）`,
+      `Settled ${Number(data.newly_settled_count || 0)} due record(s).`
+    );
+  } catch (err) {
+    _marketNarrativeState.feedbackOk = false;
+    _marketNarrativeState.feedback = loc('真实行情结算失败：', 'Settlement failed: ') + String(err);
+  } finally {
+    _marketNarrativeState.busy = false;
+    renderMarketNarrativeDesk();
+  }
+}
+
 function renderIndustrialQuantCard(data) {
   const pill = document.getElementById('industrialRegimePill');
   const headline = document.getElementById('industrialHeadlineText');
   const body = document.getElementById('industrialQuantBody');
   if (!body || !data) return;
+  if (data.l4_narrative_detective) {
+    _marketNarrativeState.arena = data.l4_narrative_detective;
+  }
 
   const reg = data.l4_regime_gate || {};
   const caps = reg.strategy_caps || {};
@@ -8505,8 +8689,17 @@ function renderIndustrialQuantCard(data) {
         </div>
       </form>
     </div>
+
+    <div class="ind-box" style="grid-column:1 / -1">
+      <div class="survival-col-head">
+        <span>${loc('L4+ · 牛顿人性狂热与宏观叙事侦探 Agent（美股 / 加密 · 5 日真实行情赛马验真）', 'L4+ · Behavioral Mania & Macro Narrative Detective (TradFi / Crypto · 5d Real-Price Arena)')}</span>
+        <span class="pill pill-mute">${loc('严守 L1 宪法 · 仅降风险预警', 'L1 Safe · De-Risk Only')}</span>
+      </div>
+      <div id="indNarrativeDeskBody"></div>
+    </div>
   </div>`;
   pqSetHtml(body, html);
+  renderMarketNarrativeDesk();
 }
 
 initTheme();

@@ -94,6 +94,7 @@ def build_industrial_overview(
     vault_dir: Path | None = None,
     audit_log_path: Path | None = None,
     cross_asset_cache_dir: Path | None = None,
+    narrative_arena_path: Path | None = None,
     local_infra_latency_ms: int = 500,
     record_regime_audit: bool = False,
 ) -> dict[str, Any]:
@@ -311,6 +312,14 @@ def build_industrial_overview(
 
     cache_summary = list_cached_cross_asset_summary(cache_dir=cross_asset_cache_dir)
 
+    # 9) L4+ 人性狂热与宏观叙事侦探最新缓存快照（纯本地 JSON 读取，零网络阻塞）
+    try:
+        from quant_system.prism_mind.narrative_arena import MarketNarrativeArena
+
+        narrative_summary = MarketNarrativeArena(path=narrative_arena_path).summary(domain="all")
+    except Exception:  # noqa: BLE001
+        narrative_summary = {"ok": False, "by_domain": {}, "latest_reports": {}}
+
     return {
         "ok": True,
         "generated_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -344,6 +353,7 @@ def build_industrial_overview(
         "l3_knowledge_research": kb_summary,
         "l4_regime_gate": regime,
         "l4_regime_history": load_recent_regime_history(audit_log_path, limit=6),
+        "l4_narrative_detective": narrative_summary,
     }
 
 
