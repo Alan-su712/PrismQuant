@@ -106,6 +106,7 @@ class AutopilotOrchestrator:
         memory_path: Path | None = None,
         hypothesis_registry_path: Path | None = None,
         superforecaster_arena_path: Path | None = None,
+        market_narrative_arena_path: Path | None = None,
         auto_register_defaults: bool = True,
     ) -> None:
         self.runtime_config_path = runtime_config_path
@@ -124,6 +125,9 @@ class AutopilotOrchestrator:
         self.memory_path = Path(memory_path) if memory_path else None
         self.hypothesis_registry_path = Path(hypothesis_registry_path) if hypothesis_registry_path else None
         self.superforecaster_arena_path = Path(superforecaster_arena_path) if superforecaster_arena_path else None
+        self.market_narrative_arena_path = (
+            Path(market_narrative_arena_path) if market_narrative_arena_path else None
+        )
 
         self._lock = threading.Lock()
         self._stop_evt = threading.Event()
@@ -317,6 +321,17 @@ class AutopilotOrchestrator:
             fn=self._job_crypto_lev_audit,
             group="crypto",
         )
+        # 6b) 加密人性情绪与杠杆拥挤侦探（极低频每 4 小时，先结算再挑 1 标的、12h 去重、严控显存）
+        self.register_job(
+            job_id="crypto_narrative_detective",
+            label_cn="加密人性情绪与杠杆拥挤侦探",
+            label_en="Crypto Crowd & Narrative Detective",
+            interval_sec=14400.0,
+            initial_delay_sec=85.0,
+            fn=self._job_crypto_narrative_detective,
+            group="crypto",
+            domain="crypto",
+        )
         # 7) 传统金融 · 美股核心主区自动化作业（3 项，严格归属 tradfi 分区）
         self.register_job(
             job_id="tradfi_risk_radar",
@@ -416,6 +431,17 @@ class AutopilotOrchestrator:
             interval_sec=900.0,
             initial_delay_sec=36.0,
             fn=self._job_tradfi_lab_hypotheses,
+            group="tradfi_lab",
+            domain="tradfi",
+        )
+        # 7b) 美股人性狂热与宏观叙事侦探（极低频每 6 小时，先结算再挑 1 标的、12h 去重、严控显存）
+        self.register_job(
+            job_id="tradfi_narrative_detective",
+            label_cn="美股人性狂热与宏观叙事侦探",
+            label_en="US Equity Macro & Mania Detective",
+            interval_sec=21600.0,
+            initial_delay_sec=65.0,
+            fn=self._job_tradfi_narrative_detective,
             group="tradfi_lab",
             domain="tradfi",
         )
@@ -1623,6 +1649,84 @@ class AutopilotOrchestrator:
             ),
             "payload": {"settled": settle_res, "investigated": rep, "arena": summ},
         }
+
+    def _run_market_narrative_job(
+        self,
+        *,
+        domain: str,
+        default_symbols: tuple[str, ...],
+        cooldown_hours: float = 12.0,
+    ) -> dict[str, Any]:
+        """极低频护显卡市场叙事侦探作业：先结算真实行情 -> 12h 单标的去重 -> 尊重 mind_auto_llm 开关。"""
+        from quant_system.prism_mind.market_narrative_agent import MarketNarrativeRegimeAgent
+        from quant_system.prism_mind.narrative_arena import MarketNarrativeArena
+
+        arena = MarketNarrativeArena(
+            path=self.market_narrative_arena_path,
+            memory_path=self.memory_path,
+        )
+        # 1) 先用 1 秒免费 HTTP 结算全部到期真实行情记录（0 显存）
+        settle_res = arena.settle_due_assessments(domain=domain)
+        newly_settled = int(settle_res.get("newly_settled_count") or 0)
+
+        # 2) 单标的 12 小时严格去重（手动强制触发时放行首个核心标的）
+        manual = self._is_manual_trigger()
+        picked_sym: str | None = None
+        for cand in default_symbols:
+            age_h = arena.last_assessment_age_hours(domain, cand)
+            if manual or age_h is None or age_h >= cooldown_hours:
+                picked_sym = cand
+                break
+
+        if picked_sym is None:
+            summ = arena.summary(domain=domain)
+            return {
+                "ok": True,
+                "summary": (
+                    f"{domain.upper()} 新结 {newly_settled} 笔（待结 {summ['open_count']} / 已结 {summ['settled_count']}）· "
+                    f"核心标的 {','.join(default_symbols)} 均在 {int(cooldown_hours)}h 冷却内"
+                ),
+                "payload": {"settled": settle_res, "arena": summ, "investigated": None},
+            }
+
+        # 3) 尊重后台 LLM 开关与日配额（默认关闭跑 $0 零显存；夜间打开唤醒本地 27B）
+        with self._lock:
+            want_llm = bool(self._mind_auto_llm)
+        use_llm = bool(want_llm and self._consume_auto_llm_quota(count=1))
+
+        agent = MarketNarrativeRegimeAgent(
+            runtime_config_path=self.runtime_config_path,
+            secrets_path=self.secrets_path,
+            arena_path=self.market_narrative_arena_path,
+            memory_path=self.memory_path,
+        )
+        rep = agent.investigate(
+            domain=domain,
+            symbol=picked_sym,
+            horizon_days=5,
+            use_llm=use_llm,
+            record_arena=True,
+        )
+        if use_llm:
+            self._record_auto_llm_outcome(succeeded=(str(rep.get("engine_mode") or "") == "LLM_REACT_VERIFIED"))
+
+        summ = rep.get("arena_summary") or arena.summary(domain=domain)
+        mode_lbl = "27B/LLM" if str(rep.get("engine_mode") or "") == "LLM_REACT_VERIFIED" else "$0零显存"
+        return {
+            "ok": True,
+            "summary": (
+                f"新结 {newly_settled} 笔 · 侦查 {picked_sym} ({mode_lbl}) -> {rep.get('narrative_regime')} "
+                f"(狂热 {rep.get('crowd_mania_score')}/100 · 下行风险 {float(rep.get('downside_risk_prob') or 0.5)*100:.0f}% · "
+                f"仓位乘数 {float(rep.get('risk_multiplier') or 1.0)*100:.0f}%) · 待结 {summ.get('open_count', 0)}"
+            ),
+            "payload": {"settled": settle_res, "investigated": rep, "arena": summ},
+        }
+
+    def _job_tradfi_narrative_detective(self) -> dict[str, Any]:
+        return self._run_market_narrative_job(domain="tradfi", default_symbols=("SPY", "QQQ"), cooldown_hours=12.0)
+
+    def _job_crypto_narrative_detective(self) -> dict[str, Any]:
+        return self._run_market_narrative_job(domain="crypto", default_symbols=("BTCUSDT", "ETHUSDT"), cooldown_hours=12.0)
 
     # ---------- 调度核心与生命周期 ----------
 

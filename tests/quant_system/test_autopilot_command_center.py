@@ -24,8 +24,8 @@ def test_autopilot_registers_all_22_jobs_and_domain_isolation(tmp_path: Path) ->
     )
     st = orch.get_status()
     assert st["ok"] is True
-    assert st["job_count"] == 25
-    assert st["enabled_count"] == 25
+    assert st["job_count"] == 27
+    assert st["enabled_count"] == 27
     assert st["global_paused"] is False
     assert st["mind_auto_llm"] is False
 
@@ -41,11 +41,13 @@ def test_autopilot_registers_all_22_jobs_and_domain_isolation(tmp_path: Path) ->
         "tradfi_lab_overfit",
         "tradfi_lab_prismflow",
         "tradfi_lab_hypotheses",
+        "tradfi_narrative_detective",
     }
     expected_crypto = {
         "crypto_omni_autopilot",
         "crypto_pulse_arb",
         "crypto_lev_audit",
+        "crypto_narrative_detective",
     }
     expected_pred = {
         "prism_make_ws_sync",
@@ -63,15 +65,15 @@ def test_autopilot_registers_all_22_jobs_and_domain_isolation(tmp_path: Path) ->
     }
     assert ids == (expected_tradfi | expected_crypto | expected_pred)
 
-    # 严格按域分区过滤：美股区只含 10 项美股核心+实验室作业，零加密/预测混入
+    # 严格按域分区过滤：美股区只含 11 项美股核心+实验室作业，零加密/预测混入
     st_tf = orch.get_status(domain="tradfi")
     assert st_tf["domain"] == "tradfi"
-    assert st_tf["job_count"] == 10
+    assert st_tf["job_count"] == 11
     assert {j["id"] for j in st_tf["jobs"]} == expected_tradfi
     assert all(j["domain"] == "tradfi" for j in st_tf["jobs"])
 
     st_cr = orch.get_status(domain="crypto")
-    assert st_cr["job_count"] == 3
+    assert st_cr["job_count"] == 4
     assert {j["id"] for j in st_cr["jobs"]} == expected_crypto
 
     st_pr = orch.get_status(domain="prediction")
@@ -88,11 +90,11 @@ def test_autopilot_registers_all_22_jobs_and_domain_isolation(tmp_path: Path) ->
     # 单任务暂停 / 恢复
     p_res = orch.pause_job("tradfi_lab_stress")
     assert p_res["ok"] is True and p_res["enabled"] is False
-    assert orch.get_status(domain="tradfi")["enabled_count"] == 9
+    assert orch.get_status(domain="tradfi")["enabled_count"] == 10
 
     r_res = orch.resume_job("tradfi_lab_stress")
     assert r_res["ok"] is True and r_res["enabled"] is True
-    assert orch.get_status(domain="tradfi")["enabled_count"] == 10
+    assert orch.get_status(domain="tradfi")["enabled_count"] == 11
 
     # 全局暂停 / 恢复 与两个大模型开关的持久化落盘及清晰中文通知摘要
     assert orch.pause_all()["global_paused"] is True
@@ -253,16 +255,16 @@ def test_autopilot_http_routes_and_cli_json(tmp_path: Path, capsys) -> None:
         with urllib.request.urlopen(f"{base}/api/autopilot/center", timeout=5) as resp:
             center = json.loads(resp.read().decode("utf-8"))
         assert center["ok"] is True
-        assert center["job_count"] == 25
+        assert center["job_count"] == 27
         assert "dual_ws" in center
         assert set((center.get("domains") or {}).keys()) == {"tradfi", "crypto", "prediction"}
 
-        # 按域分区查询：美股区严格只返回 10 项美股核心+实验室作业
+        # 按域分区查询：美股区严格只返回 11 项美股核心+实验室作业
         with urllib.request.urlopen(f"{base}/api/autopilot/center?domain=tradfi", timeout=5) as resp:
             tf_center = json.loads(resp.read().decode("utf-8"))
         assert tf_center["ok"] is True
         assert tf_center["domain"] == "tradfi"
-        assert tf_center["job_count"] == 10
+        assert tf_center["job_count"] == 11
         assert all(j["domain"] == "tradfi" for j in tf_center["jobs"])
 
         with urllib.request.urlopen(f"{base}/api/prism-mind/status", timeout=5) as resp:
@@ -291,13 +293,13 @@ def test_autopilot_http_routes_and_cli_json(tmp_path: Path, capsys) -> None:
 
         code, res = _post({"action": "pause_domain", "domain": "tradfi"})
         assert code == 200 and res["ok"] is True and res["domain_paused"] is True
-        assert res["center"]["domain"] == "tradfi" and res["center"]["job_count"] == 10
+        assert res["center"]["domain"] == "tradfi" and res["center"]["job_count"] == 11
 
         code, res = _post({"action": "resume_domain", "domain": "tradfi"})
         assert code == 200 and res["ok"] is True and res["domain_paused"] is False
 
         code, res = _post({"action": "run_domain_now", "domain": "crypto"})
-        assert code == 200 and res["ok"] is True and res["queued_count"] == 3
+        assert code == 200 and res["ok"] is True and res["queued_count"] == 4
 
         code, res = _post({"action": "pause_job", "job_id": "tradfi_lab_stress", "domain": "tradfi"})
         assert code == 200 and res["ok"] is True and res["enabled"] is False
@@ -317,7 +319,7 @@ def test_autopilot_http_routes_and_cli_json(tmp_path: Path, capsys) -> None:
         assert isinstance(lab_ov.get("pf_eval"), dict) and lab_ov["pf_eval"].get("ok") is True
         assert isinstance(lab_ov.get("pf_evolve"), dict) and lab_ov["pf_evolve"].get("ok") is True
         assert lab_ov["autopilot_tradfi"]["domain"] == "tradfi"
-        assert lab_ov["autopilot_tradfi"]["job_count"] == 10
+        assert lab_ov["autopilot_tradfi"]["job_count"] == 11
 
         code, res = _post({"action": "run_now"})
         assert code == 400 and res["ok"] is False
@@ -329,4 +331,4 @@ def test_autopilot_http_routes_and_cli_json(tmp_path: Path, capsys) -> None:
     assert rc == 0
     out = json.loads(capsys.readouterr().out)
     assert out["ok"] is True
-    assert out["job_count"] == 25
+    assert out["job_count"] == 27
