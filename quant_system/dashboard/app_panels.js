@@ -2540,6 +2540,8 @@ function applyDomainAndSubTabDom(forceFetch) {
   const cyView = document.getElementById('partitionCryptoView');
   const prView = document.getElementById('partitionPredictionView');
   const radarWrap = document.getElementById('radarSectionWrap');
+  const survivalCard = document.getElementById('survivalDisciplineCard');
+  const industrialCard = document.getElementById('industrialQuantCard');
 
   if (partSeg) partSeg.style.display = isCrypto ? 'inline-flex' : 'none';
   if (tradfiBadge) tradfiBadge.style.display = isCrypto ? 'none' : 'inline-flex';
@@ -2551,6 +2553,8 @@ function applyDomainAndSubTabDom(forceFetch) {
     if (cyView) cyView.style.display = 'none';
     if (prView) prView.style.display = 'none';
     if (radarWrap) radarWrap.style.display = 'block';
+    if (survivalCard) survivalCard.style.display = '';
+    if (industrialCard) industrialCard.style.display = '';
     return;
   }
 
@@ -2589,6 +2593,8 @@ function applyDomainAndSubTabDom(forceFetch) {
   if (cyView) cyView.style.display = isPred ? 'none' : 'block';
   if (prView) prView.style.display = isPred ? 'block' : 'none';
   if (radarWrap) radarWrap.style.display = isPred ? 'none' : 'block';
+  if (survivalCard) survivalCard.style.display = isPred ? 'none' : '';
+  if (industrialCard) industrialCard.style.display = isPred ? 'none' : '';
 
   syncCryptoPoolButtons();
   syncCryptoScopeButtons();

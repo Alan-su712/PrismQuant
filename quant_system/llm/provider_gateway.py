@@ -116,16 +116,21 @@ class UnifiedLLMClient(DeepSeekClient):
 
     def _send_chat_request(self, payload: dict, headers: dict[str, str], timeout: float = 30.0) -> dict:
         req_payload = dict(payload)
+        if self.provider == "ollama" and "reasoning_effort" not in req_payload:
+            # 防止 Qwen3/3.5 等思考系本地模型把全部 max_tokens 耗在 <think> 中导致 content 为空或超时
+            req_payload["reasoning_effort"] = "none"
         if self._json_mode_rejected:
             req_payload.pop("response_format", None)
         body = json.dumps(req_payload, ensure_ascii=False).encode("utf-8")
         try:
             return self._http_post(self.api_url, headers, body, timeout)
         except urllib.error.HTTPError as error:
-            # 部分兼容接口（如部分 OpenRouter/Claude/Ollama 模型）不支持 response_format=json_object，自动降级重试 1 次
-            if error.code in {400, 422} and "response_format" in req_payload:
+            # 部分兼容接口（如部分 OpenRouter/Claude/旧版 Ollama）不支持 response_format 或 reasoning_effort，自动降级重试 1 次
+            if error.code in {400, 422} and ("response_format" in req_payload or "reasoning_effort" in req_payload):
                 self._json_mode_rejected = True
-                fallback_payload = {k: v for k, v in req_payload.items() if k != "response_format"}
+                fallback_payload = {
+                    k: v for k, v in req_payload.items() if k not in {"response_format", "reasoning_effort"}
+                }
                 fallback_body = json.dumps(fallback_payload, ensure_ascii=False).encode("utf-8")
                 return self._http_post(self.api_url, headers, fallback_body, timeout)
             raise
@@ -195,13 +200,15 @@ def test_llm_connection(
     payload: dict = {
         "model": model,
         "temperature": 0.0,
-        "max_tokens": 16,
+        "max_tokens": 24,
         "response_format": {"type": "json_object"},
         "messages": [
             {"role": "system", "content": "Reply with valid JSON object only."},
             {"role": "user", "content": 'Return {"ok": true}'},
         ],
     }
+    if provider == "ollama":
+        payload["reasoning_effort"] = "none"
 
     t0 = time.perf_counter()
     try:
@@ -210,7 +217,9 @@ def test_llm_connection(
             resp = post_fn(api_url, headers, body, float(timeout))
         except urllib.error.HTTPError as error:
             if error.code in {400, 422}:
-                fallback_payload = {k: v for k, v in payload.items() if k != "response_format"}
+                fallback_payload = {
+                    k: v for k, v in payload.items() if k not in {"response_format", "reasoning_effort"}
+                }
                 fallback_body = json.dumps(fallback_payload, ensure_ascii=False).encode("utf-8")
                 resp = post_fn(api_url, headers, fallback_body, float(timeout))
             else:

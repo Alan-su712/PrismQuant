@@ -1489,8 +1489,17 @@ function renderDashboard(d) {
   const si = sys.session_info || {};
   const usage = ((s.llm || {}).usage) || {};
   const llmErr = (s.llm || {}).last_error;
-  const spent = typeof usage.spent_usd === 'number' ? '$' + usage.spent_usd.toFixed(3) : '$0.000';
-  const cap = typeof usage.cap_usd === 'number' ? '$' + usage.cap_usd.toFixed(0) : '$10';
+  const spentVal = typeof sys.llm_spent_usd === 'number'
+    ? sys.llm_spent_usd
+    : (typeof usage.spent_usd === 'number' ? usage.spent_usd : 0);
+  const capVal = typeof sys.llm_cost_cap_usd === 'number'
+    ? sys.llm_cost_cap_usd
+    : (typeof usage.cap_usd === 'number' ? usage.cap_usd : 10);
+  const spent = '$' + Number(spentVal || 0).toFixed(3);
+  const capNum = Number(capVal);
+  const cap = Number.isFinite(capNum)
+    ? ('$' + (Math.abs(capNum - Math.round(capNum)) < 1e-6 ? capNum.toFixed(0) : capNum.toFixed(2)))
+    : '$10';
   const vs = s.vol_signal || {};
   let volPill = '';
   if (vs && vs.panic_level) {
@@ -1539,7 +1548,7 @@ function renderDashboard(d) {
     <div class="sys-group">
       <span class="sys-item sys-link" onclick="openSettingsDrawer('venue')" title="${escapeHtml(loc('点击切换传统金融或加密交易平台', 'Switch TradFi broker or crypto exchange'))}">${loc('渠道', 'Venue')} <b>${escapeHtml(venueShort)}</b> <span class="pill ${venueOk ? 'pill-gain' : 'pill-loss'}">${venueStateTxt}</span></span>
       <span class="sys-item sys-link" onclick="openSettingsDrawer('llm')" title="${escapeHtml(loc('点击配置第三方大模型 API', 'Configure AI gateway & API keys'))}">${loc('AI 网关', 'AI Gateway')} ${llmPillHtml}</span>
-      <span class="sys-item">${loc('AI 预算', 'AI Budget')} <b>${escapeHtml(spent)}</b> / ${escapeHtml(cap)} ${llmErr ? '<span class="pill pill-warn">' + escapeHtml(localizeBackendText(llmErr)) + '</span>' : ''}</span>
+      <span class="sys-item sys-link" onclick="openSettingsDrawer('llm')" title="${escapeHtml(loc('点击配置第三方大模型 API 与费用上限', 'Configure AI gateway & budget cap'))}">${loc('AI 预算', 'AI Budget')} <b>${escapeHtml(spent)}</b> / ${escapeHtml(cap)} ${llmErr ? '<span class="pill pill-warn">' + escapeHtml(localizeBackendText(llmErr)) + '</span>' : ''}</span>
       ${isCryptoDomain ? cryptoProfileTag : `${volPill}${turboSysPill}${mlPill}`}
     </div>
     <div class="sys-group">
