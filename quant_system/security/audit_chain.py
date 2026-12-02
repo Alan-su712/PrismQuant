@@ -110,6 +110,7 @@ class TamperEvidentAuditChain:
             if lock_path is not None
             else self.path.with_name(f"{self.path.name}.lock")
         )
+        self.watermark_path = self.path.with_name(f".{self.path.name}.watermark.json")
         if hmac_key is None:
             self._explicit_hmac_key: bytes | None = None
         elif isinstance(hmac_key, bytes):
@@ -125,6 +126,30 @@ class TamperEvidentAuditChain:
                 hashlib.sha256,
             ).digest()
         return resolve_audit_hmac_key()
+
+    def _compute_watermark_hmac(self, audit_key: bytes, seq: int, head_hash: str) -> str:
+        pre = f"wm|v{AUDIT_SCHEMA_VERSION}|{seq}|{head_hash}".encode("utf-8")
+        return hmac.new(audit_key, pre, hashlib.sha256).hexdigest()
+
+    def _write_watermark_unlocked(self, audit_key: bytes, seq: int, head_hash: str) -> None:
+        doc = {
+            "schema_version": AUDIT_SCHEMA_VERSION,
+            "seq": int(seq),
+            "head_hash": str(head_hash),
+            "watermark_hmac": self._compute_watermark_hmac(audit_key, int(seq), str(head_hash)),
+        }
+        tmp = self.watermark_path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(doc, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+        os.replace(tmp, self.watermark_path)
+
+    def _read_watermark_unlocked(self) -> dict[str, Any] | None:
+        if not self.watermark_path.is_file():
+            return None
+        try:
+            raw = json.loads(self.watermark_path.read_text(encoding="utf-8"))
+            return raw if isinstance(raw, dict) else {"_corrupt": True}
+        except (OSError, json.JSONDecodeError):
+            return {"_corrupt": True}
 
     def _read_tail_state_unlocked(self) -> tuple[int, str]:
         if not self.path.is_file():
@@ -214,6 +239,7 @@ class TamperEvidentAuditChain:
                 fh.write(line)
                 fh.flush()
                 os.fsync(fh.fileno())
+            self._write_watermark_unlocked(audit_key, seq, entry_hash)
             return entry
 
     def record(
@@ -235,19 +261,47 @@ class TamperEvidentAuditChain:
         )
 
     def verify_chain(self) -> dict[str, Any]:
-        """逐行重算校验 seq 连续性、prev_hash 衔接、entry_hash 一致性以及 v2 Keyed HMAC-SHA256 签名。"""
+        """逐行重算校验 seq 连续性、prev_hash 衔接、entry_hash 一致性、v2 Keyed HMAC 与防截断水线。"""
         with FileLock(self.lock_path):
-            if not self.path.is_file():
-                return {
-                    "valid": True,
-                    "entries_checked": 0,
-                    "head_hash": GENESIS_PREV_HASH,
-                    "tampered_seq": None,
-                    "error": "",
-                }
-            raw_lines = self.path.read_text(encoding="utf-8").splitlines()
+            watermark = self._read_watermark_unlocked()
+            file_exists = self.path.is_file()
+            raw_lines = self.path.read_text(encoding="utf-8").splitlines() if file_exists else []
 
         audit_key = self._resolve_audit_key()
+
+        wm_seq = 0
+        wm_head = ""
+        wm_tampered = False
+        wm_error = ""
+        if watermark is not None:
+            if watermark.get("_corrupt"):
+                wm_tampered = True
+                wm_error = "审计链防截断水线文件损坏（疑似篡改）"
+            else:
+                wm_seq = int(watermark.get("seq") or 0)
+                wm_head = str(watermark.get("head_hash") or "")
+                wm_hmac = str(watermark.get("watermark_hmac") or "")
+                expected_wm_hmac = self._compute_watermark_hmac(audit_key, wm_seq, wm_head)
+                if wm_seq < 1 or not wm_head or not hmac.compare_digest(wm_hmac, expected_wm_hmac):
+                    wm_tampered = True
+                    wm_error = "审计链防截断水线 HMAC 校验失败（疑似删行、清空或密钥不匹配）"
+
+        if not file_exists:
+            if wm_tampered or wm_seq > 0:
+                return {
+                    "valid": False,
+                    "entries_checked": 0,
+                    "head_hash": GENESIS_PREV_HASH,
+                    "tampered_seq": 1,
+                    "error": wm_error or f"审计链文件已被删除或清空（水线记录至少存在 {wm_seq} 条记录）",
+                }
+            return {
+                "valid": True,
+                "entries_checked": 0,
+                "head_hash": GENESIS_PREV_HASH,
+                "tampered_seq": None,
+                "error": "",
+            }
         expected_seq = 1
         expected_prev = GENESIS_PREV_HASH
         head_hash = GENESIS_PREV_HASH
@@ -388,6 +442,41 @@ class TamperEvidentAuditChain:
             expected_prev = recomputed
             expected_seq += 1
             entries_checked += 1
+
+        if wm_tampered:
+            return {
+                "valid": False,
+                "entries_checked": entries_checked,
+                "head_hash": head_hash,
+                "tampered_seq": max(1, wm_seq or entries_checked),
+                "error": wm_error,
+            }
+
+        if wm_seq > 0:
+            if entries_checked == 0:
+                return {
+                    "valid": False,
+                    "entries_checked": 0,
+                    "head_hash": GENESIS_PREV_HASH,
+                    "tampered_seq": 1,
+                    "error": f"审计链文件已被清空（水线记录至少存在 {wm_seq} 条记录）",
+                }
+            if not seen_v2:
+                return {
+                    "valid": False,
+                    "entries_checked": entries_checked,
+                    "head_hash": head_hash,
+                    "tampered_seq": 1,
+                    "error": "检测到 v2 HMAC 审计链被降级重写为无签名 v1 记录",
+                }
+            if entries_checked < wm_seq or (entries_checked == wm_seq and head_hash != wm_head):
+                return {
+                    "valid": False,
+                    "entries_checked": entries_checked,
+                    "head_hash": head_hash,
+                    "tampered_seq": entries_checked + 1 if entries_checked < wm_seq else entries_checked,
+                    "error": f"审计链尾部疑似被删行或截断（当前 {entries_checked} 条 < 水线 {wm_seq} 条或头哈希不匹配）",
+                }
 
         return {
             "valid": True,

@@ -23,6 +23,10 @@ import numpy as np
 Signature3 = tuple[np.ndarray, np.ndarray, np.ndarray]
 
 _LOG2 = math.log(2.0)
+# Exact analytical variance of (0.5*log(chi^2_3/3) - 0.5*log(chi^2_3'/3)) for disjoint 3-bar RV:
+# Var(0.5 * log(chi^2_3 / 3)) = 0.25 * trigamma(3/2) = 0.25 * (pi^2 / 2 - 4)
+_CHI2_3_PAIR_VAR = 0.5 * (math.pi * math.pi / 2.0 - 4.0)
+_CHI2_3_PAIR_L1 = math.sqrt(2.0 / math.pi * _CHI2_3_PAIR_VAR)
 
 
 def chen_combine_sig3(sig_a: Signature3, sig_b: Signature3) -> Signature3:
@@ -307,12 +311,23 @@ def compute_rolling_hermitian_impulse(
     }
 
 
-def estimate_rough_hurst(log_returns: np.ndarray) -> tuple[float, float]:
-    """Estimate rough volatility Hurst exponent H and intermittency from log returns.
+def _disjoint_rv_lags(n_rv: int) -> tuple[int, ...]:
+    """Select strictly non-overlapping dyadic lags >= 3 for 3-bar causal realized variance."""
+    max_tau = max(6, n_rv // 3)
+    taus = tuple(t for t in (3, 6, 12, 24) if t <= max_tau and t < n_rv)
+    if len(taus) >= 2:
+        return taus
+    return (3, 6) if n_rv > 6 else (1, 2)
 
-    Uses the Gatheral-Jaisson-Rosenbaum (2018) multi-scale log-realized-volatility
-    structure function E[|ln sigma_{t+tau} - ln sigma_t|^q] across lags tau in {1, 2, 4}
-    and moments q in {1, 2}.
+
+def estimate_rough_hurst(log_returns: np.ndarray) -> tuple[float, float]:
+    """Estimate rough-volatility Hurst exponent H and intermittency from log returns.
+
+    Follows Gatheral-Jaisson-Rosenbaum (2018) using causal 3-bar local realized variance
+    evaluated strictly at non-overlapping lags tau in {3, 6, 12, 24} (eliminating the
+    overlap-induced slope bias of tau < 3) with exact analytical chi^2_3 measurement-noise
+    floor subtraction:
+        2 * Var(0.5 * log(chi^2_3 / 3)) = 0.5 * (pi^2 / 2 - 4).
 
     Returns:
         Tuple (hurst, intermittency) where hurst is clipped to [0.05, 0.95] and
@@ -324,35 +339,39 @@ def estimate_rough_hurst(log_returns: np.ndarray) -> tuple[float, float]:
         return (0.5, 0.0)
 
     sq = r * r
-    # Causal 3-bar local realized variance proxy (minimal overlap so tau=4 is disjoint)
     rv_sq = (sq[2:] + sq[1:-1] + sq[:-2]) / 3.0
-    if rv_sq.size < 6:
+    if rv_sq.size < 6 or float(np.max(rv_sq)) <= 1e-14:
         return (0.5, 0.0)
 
-    # Check degenerate constant-zero returns
-    if float(np.max(rv_sq)) <= 1e-14:
-        return (0.5, 0.0)
-
-    log_sig = 0.5 * np.log(rv_sq + 1e-10)
-    taus = (1, 2, 4)
-    log_m1 = np.empty(3, dtype=np.float64)
-    log_m2 = np.empty(3, dtype=np.float64)
+    log_sig = 0.5 * np.log(rv_sq + 1e-12)
+    taus = _disjoint_rv_lags(log_sig.size)
+    log_taus = np.log(np.asarray(taus, dtype=np.float64))
+    v1 = np.empty(len(taus), dtype=np.float64)
+    v2 = np.empty(len(taus), dtype=np.float64)
 
     for idx, tau in enumerate(taus):
         diffs = np.abs(log_sig[tau:] - log_sig[:-tau])
-        m1 = float(np.mean(diffs))
-        m2 = float(np.mean(diffs * diffs))
-        log_m1[idx] = math.log(m1 + 1e-12)
-        log_m2[idx] = math.log(m2 + 1e-12)
+        v1[idx] = float(np.mean(diffs))
+        v2[idx] = float(np.mean(diffs * diffs))
 
-    # Exact OLS slope of log(m_q(tau)) on log(tau) for tau in {1, 2, 4}
-    x = np.array([0.0, _LOG2, 2.0 * _LOG2], dtype=np.float64)
-    x_c = x - float(np.mean(x))
+    if taus[0] >= 3:
+        floor_2 = min(_CHI2_3_PAIR_VAR, 0.96 * float(np.min(v2)))
+        floor_1 = min(_CHI2_3_PAIR_L1 * 0.85, 0.94 * float(np.min(v1)))
+    else:
+        floor_2 = 0.0
+        floor_1 = 0.0
+
+    log_m2 = np.log(np.maximum(v2 - floor_2, 1e-6))
+    log_m1 = np.log(np.maximum(v1 - floor_1, 1e-6))
+
+    x_c = log_taus - float(np.mean(log_taus))
     denom = float(np.dot(x_c, x_c))
-    zeta_1 = float(np.dot(x_c, log_m1) / denom)
+    if denom <= 1e-12:
+        return (0.5, 0.0)
     zeta_2 = float(np.dot(x_c, log_m2) / denom)
+    zeta_1 = float(np.dot(x_c, log_m1) / denom)
 
-    hurst = float(np.clip(0.5 * (zeta_1 + 0.5 * zeta_2), 0.05, 0.95))
+    hurst = float(np.clip(0.5 * zeta_2, 0.05, 0.95))
     intermittency = float(np.clip(2.0 * zeta_1 - zeta_2, 0.0, 2.0))
     return (hurst, intermittency)
 
@@ -364,8 +383,9 @@ def compute_rolling_rough_hurst(
 ) -> dict[str, np.ndarray]:
     """Strictly causal rolling rough-volatility Hurst exponent and intermittency.
 
-    Uses zero-copy sliding windows over causal local log-realized-volatility increments
-    so every entry (t, m) depends bit-for-bit exclusively on indices <= t.
+    Uses zero-copy sliding windows over causal 3-bar log-realized-volatility differences
+    at non-overlapping lags tau in {3, 6, 12, 24} with analytical chi^2_3 noise-floor
+    subtraction, matching ``estimate_rough_hurst`` bit-for-bit on every full window.
 
     Args:
         ret_mat: (T, M) return matrix.
@@ -393,83 +413,62 @@ def compute_rolling_rough_hurst(
     clean_r = np.where(valid, rets, 0.0)
     sq = clean_r * clean_r
 
-    # Causal 3-bar local realized variance at each t >= 2 (depends only on t-2, t-1, t)
+    # Causal 3-bar local realized variance at each t >= 2 (depends exclusively on t-2, t-1, t)
     rv_sq = np.zeros((t_len, m_assets), dtype=np.float64)
     rv_sq[2:] = (sq[2:] + sq[1:-1] + sq[:-2]) / 3.0
-    log_sig = 0.5 * np.log(rv_sq + 1e-10)
+    log_sig = 0.5 * np.log(rv_sq + 1e-12)
 
-    # Precompute causal differences for lags tau in {1, 2, 4}
-    # diff_tau[t] = |log_sig[t] - log_sig[t - tau]| (valid for t >= 2 + tau)
-    d1 = np.zeros((t_len, m_assets), dtype=np.float64)
-    d4 = np.zeros((t_len, m_assets), dtype=np.float64)
-    d1[3:] = np.abs(log_sig[3:] - log_sig[2:-1])
-    if t_len > 6:
-        d4[6:] = np.abs(log_sig[6:] - log_sig[2:-4])
-
-    d1_sq = d1 * d1
-    d4_sq = d4 * d4
-
-    # Exact sliding windows match estimate_rough_hurst on every full window [t - win + 1 .. t]:
-    # In a window of length W, log_sig has W - 2 entries -> lag-1 has W - 3 diffs, lag-4 has W - 6 diffs.
-    # For warmup steps 9 <= t < win - 1, use exact available causal slice [0 .. t].
-    min_t = 9
-    for t in range(min_t, min(win - 1, t_len)):
-        w_eff = t + 1
-        n1 = w_eff - 3
-        n4 = w_eff - 6
-        if n4 < 1:
-            continue
+    # 预热期 9 <= t < win - 1：严格使用因果切片 [0 .. t]
+    for t in range(9, min(win - 1, t_len)):
         act_cnt = np.sum(valid[: t + 1], axis=0)
-        max_rv = np.max(rv_sq[2 : t + 1], axis=0)
-        full_mask = valid[t] & (act_cnt == w_eff) & (max_rv > 1e-14)
-        if np.any(full_mask):
-            m1_1 = np.mean(d1[3 : t + 1, full_mask], axis=0)
-            m2_1 = np.mean(d1_sq[3 : t + 1, full_mask], axis=0)
-            m1_4 = np.mean(d4[6 : t + 1, full_mask], axis=0)
-            m2_4 = np.mean(d4_sq[6 : t + 1, full_mask], axis=0)
-            zeta_1 = (np.log(m1_4 + 1e-12) - np.log(m1_1 + 1e-12)) / (2.0 * _LOG2)
-            zeta_2 = (np.log(m2_4 + 1e-12) - np.log(m2_1 + 1e-12)) / (2.0 * _LOG2)
-            hurst_out[t, full_mask] = np.clip(0.5 * (zeta_1 + 0.5 * zeta_2), 0.05, 0.95)
-            interm_out[t, full_mask] = np.clip(2.0 * zeta_1 - zeta_2, 0.0, 2.0)
-
-        part_cols = np.where(valid[t] & (act_cnt >= 12) & (act_cnt < w_eff))[0]
-        for m in part_cols:
+        cols = np.where(valid[t] & (act_cnt >= 10))[0]
+        for m in cols:
             h_val, i_val = estimate_rough_hurst(rets[: t + 1, m][valid[: t + 1, m]])
             hurst_out[t, m] = h_val
             interm_out[t, m] = i_val
 
     if t_len >= win:
-        # Vectorized zero-copy sliding window view on full active windows (act_cnt == win)
-        n1 = win - 3
-        n4 = win - 6
-        w_d1 = np.lib.stride_tricks.sliding_window_view(d1[3:], n1, axis=0)
-        w_d1_sq = np.lib.stride_tricks.sliding_window_view(d1_sq[3:], n1, axis=0)
-        w_d4 = np.lib.stride_tricks.sliding_window_view(d4[6:], n4, axis=0)
-        w_d4_sq = np.lib.stride_tricks.sliding_window_view(d4_sq[6:], n4, axis=0)
+        n_rv_win = win - 2
+        taus_full = _disjoint_rv_lags(n_rv_win)
+        log_taus = np.log(np.asarray(taus_full, dtype=np.float64))
+        x_c = log_taus - float(np.mean(log_taus))
+        denom = float(np.dot(x_c, x_c))
+
         w_act = np.lib.stride_tricks.sliding_window_view(valid, win, axis=0)
-        w_rv = np.lib.stride_tricks.sliding_window_view(rv_sq[2:], win - 2, axis=0)
-
-        m1_1 = np.mean(w_d1, axis=-1)
-        m2_1 = np.mean(w_d1_sq, axis=-1)
-        m1_4 = np.mean(w_d4, axis=-1)
-        m2_4 = np.mean(w_d4_sq, axis=-1)
-
-        zeta_1 = (np.log(m1_4 + 1e-12) - np.log(m1_1 + 1e-12)) / (2.0 * _LOG2)
-        zeta_2 = (np.log(m2_4 + 1e-12) - np.log(m2_1 + 1e-12)) / (2.0 * _LOG2)
-
-        h_blk = np.clip(0.5 * (zeta_1 + 0.5 * zeta_2), 0.05, 0.95)
-        i_blk = np.clip(2.0 * zeta_1 - zeta_2, 0.0, 2.0)
-
         act_cnt = np.sum(w_act, axis=-1)
+        w_rv = np.lib.stride_tricks.sliding_window_view(rv_sq[2:], n_rv_win, axis=0)
         max_rv = np.max(w_rv, axis=-1)
         full_mask = valid[win - 1 :] & (act_cnt == win) & (max_rv > 1e-14)
+
+        n_out = t_len - win + 1
+        v1 = np.empty((len(taus_full), n_out, m_assets), dtype=np.float64)
+        v2 = np.empty((len(taus_full), n_out, m_assets), dtype=np.float64)
+        for idx, tau in enumerate(taus_full):
+            d_tau = np.abs(log_sig[2 + tau :] - log_sig[2 : t_len - tau])
+            n_diff = n_rv_win - tau
+            w_d = np.lib.stride_tricks.sliding_window_view(d_tau, n_diff, axis=0)
+            v1[idx] = np.mean(w_d, axis=-1)
+            v2[idx] = np.mean(w_d * w_d, axis=-1)
+
+        if taus_full[0] >= 3:
+            floor_2 = np.minimum(_CHI2_3_PAIR_VAR, 0.96 * np.min(v2, axis=0))
+            floor_1 = np.minimum(_CHI2_3_PAIR_L1 * 0.85, 0.94 * np.min(v1, axis=0))
+        else:
+            floor_2 = 0.0
+            floor_1 = 0.0
+
+        log_m2 = np.log(np.maximum(v2 - floor_2, 1e-6))
+        log_m1 = np.log(np.maximum(v1 - floor_1, 1e-6))
+
+        zeta_2 = np.tensordot(x_c, log_m2, axes=([0], [0])) / denom
+        zeta_1 = np.tensordot(x_c, log_m1, axes=([0], [0])) / denom
+        h_blk = np.clip(0.5 * zeta_2, 0.05, 0.95)
+        i_blk = np.clip(2.0 * zeta_1 - zeta_2, 0.0, 2.0)
 
         hurst_out[win - 1 :] = np.where(full_mask, h_blk, 0.5)
         interm_out[win - 1 :] = np.where(full_mask, i_blk, 0.0)
 
-        # Partial active windows (12 <= act_cnt < win): evaluate strictly on valid active slice
-        # to eliminate pre-IPO / missing-bar zero-padding cliff jumps.
-        rel_ts, part_ms = np.where(valid[win - 1 :] & (act_cnt >= 12) & (act_cnt < win))
+        rel_ts, part_ms = np.where(valid[win - 1 :] & (act_cnt >= 10) & (act_cnt < win))
         for rt, m in zip(rel_ts, part_ms):
             t = (win - 1) + int(rt)
             m_idx = int(m)

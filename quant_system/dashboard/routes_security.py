@@ -586,6 +586,23 @@ def handle_security_post(handler: Any, srv: Any, path: str, body: dict[str, Any]
                 secrets_dir=secrets_dir,
                 check_network_clock=bool(body.get("check_network_clock", False)),
             )
+            tls_results: list[dict[str, Any]] = []
+            if bool(body.get("check_tls", False)):
+                raw_hosts = body.get("tls_hosts")
+                if isinstance(raw_hosts, list) and raw_hosts:
+                    targets = [str(h).strip() for h in raw_hosts if str(h).strip()][:6]
+                else:
+                    rt_cfg = load_runtime_config(srv.runtime_config_path)
+                    v_map = {
+                        "schwab": "api.schwabapi.com",
+                        "binance": "api.binance.com",
+                        "bybit": "api.bybit.com",
+                        "okx": "www.okx.com",
+                    }
+                    primary = v_map.get(str(rt_cfg.venue or "schwab").strip().lower(), "api.binance.com")
+                    targets = [primary]
+                for host in targets:
+                    tls_results.append(srv.host_sentinel.inspect_tls_endpoint(host, 443, timeout=4.0))
             handler._send_json(
                 {
                     "ok": True,
@@ -594,6 +611,7 @@ def handle_security_post(handler: Any, srv: Any, path: str, body: dict[str, Any]
                         "recent": srv.security_audit.recent_entries(limit=30),
                     },
                     "host_posture": posture,
+                    "tls_endpoints": tls_results,
                     "vault": srv.security_vault.status(),
                 },
                 200,

@@ -499,12 +499,14 @@ def scan_monotonicity_arbs(
                 continue
 
             # 判断是否存在严格逻辑蕴含 A => B：
-            # 1) 同截止日，ABOVE 方向：高行权价 A > 低行权价 B (破 $120k => 破 $100k)
+            # 1) 同截止日且同合约类型（同为盘中触及或同为到期收盘）：
+            #    ABOVE 方向：高行权价 A > 低行权价 B (破 $120k => 破 $100k)
             #    BELOW 方向：低行权价 A < 高行权价 B (跌破 $60k => 跌破 $70k)
-            # 2) 同行权价，较早截止日 A < 较晚截止日 B (3月前破 => 6月前破)
+            # 2) 同行权价，较早截止日 A < 较晚截止日 B (同为盘中触及：3月前破 => 6月前破)
             arb_type = ""
             arb_cn = ""
-            if s_a["end_day"] == s_b["end_day"]:
+            same_barrier_kind = bool(s_a.get("is_barrier_touch")) == bool(s_b.get("is_barrier_touch"))
+            if s_a["end_day"] == s_b["end_day"] and same_barrier_kind:
                 if s_a["direction"] == "ABOVE" and s_a["strike_usd"] > s_b["strike_usd"]:
                     arb_type = "STRIKE_MONOTONICITY"
                     arb_cn = "行权价单调倒挂"

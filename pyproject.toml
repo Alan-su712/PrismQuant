@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "prismquant"
-version = "1.0.0rc1"
+version = "0.10.0"
 description = "PrismQuant — Spectral Manifold & Counterfactual Self-Evolving Multi-Venue Quant Terminal"
 readme = "README.md"
 license = "Apache-2.0"

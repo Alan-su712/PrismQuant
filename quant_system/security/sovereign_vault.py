@@ -280,7 +280,7 @@ def _validate_master_password(password: str) -> bytes:
 
 
 def generate_recovery_key() -> str:
-    """生成基于 32 字节 CSPRNG 的高熵可备份恢复密钥 (PQSK-XXXX-...-XXXX)。"""
+    """生成 160-bit 熵（32 字符无歧义 Base32）的可备份恢复密钥 (PQSK-XXXX-...-XXXX)。"""
     raw = secrets.token_bytes(32)
     chars = [_PQKEY_ALPHABET[b & 31] for b in raw]
     groups = ["".join(chars[i : i + 4]) for i in range(0, 32, 4)]
@@ -395,12 +395,15 @@ class SovereignVault:
 
     @staticmethod
     def _derive_session_aes_key(payload: dict[str, Any]) -> bytes:
+        from quant_system.secrets_store import resolve_audit_hmac_key
+
+        host_secret = resolve_audit_hmac_key()
         seed = (
             f"{payload.get('totp_secret_b32', '')}|"
             f"{float(payload.get('enrolled_at', 0.0)):.6f}|"
             f"{payload.get('recovery_key_hint', '')}"
         ).encode("utf-8")
-        return hashlib.blake2b(seed, person=b"PQ_SESSION_GCM_2", digest_size=32).digest()
+        return hashlib.blake2b(seed, key=host_secret[:64], person=b"PQ_SESSION_GCM_3", digest_size=32).digest()
 
     def _shred_session_file_unlocked(self) -> None:
         if self.session_path.exists():

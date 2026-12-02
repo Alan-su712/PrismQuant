@@ -609,7 +609,7 @@ def serve(
         return 1
     display_host = DEFAULT_HOST if host == "0.0.0.0" else host
     url = f"http://{display_host}:{server.server_port}/"
-    print(f"PrismQuant V0.9.0 Preview 看板与操作台已启动：{url} (bind={host})", flush=True)
+    print(f"PrismQuant v0.10.0 看板与操作台已启动：{url} (bind={host})", flush=True)
     try:
         from quant_system.broker import schwab_oauth
 
