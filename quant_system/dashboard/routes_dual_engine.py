@@ -19,10 +19,13 @@ from quant_system.industrial.industrial_service import (
     ingest_note_and_research,
     sync_cross_asset_daily_history,
 )
+from quant_system.prism_mind.agent_tools import tool_fetch_polymarket_slow_events
 from quant_system.prism_mind.agents import run_prism_mind_debate
+from quant_system.prism_mind.brier_arena import SuperforecasterBrierArena
 from quant_system.prism_mind.hypothesis_registry import HypothesisRegistry
 from quant_system.prism_mind.memory import EpisodicReflectionMemory
 from quant_system.prism_mind.strategy_forge import forge_and_audit_strategy
+from quant_system.prism_mind.superforecaster_agent import run_superforecaster_investigation
 
 DUAL_ENGINE_POST_PATHS: frozenset[str] = frozenset({
     "/api/autopilot/control",
@@ -32,6 +35,8 @@ DUAL_ENGINE_POST_PATHS: frozenset[str] = frozenset({
     "/api/prism-mind/forge",
     "/api/prism-mind/hypotheses/propose",
     "/api/prism-mind/hypotheses/evolve",
+    "/api/prism-mind/superforecaster/investigate",
+    "/api/prism-mind/superforecaster/settle",
     "/api/industrial/run-audit",
     "/api/industrial/ingest-note",
     "/api/industrial/sync-data",
@@ -182,6 +187,22 @@ def handle_dual_engine_get(handler: Any, srv: Any, path: str, qs: dict[str, list
             handler._send_json(reg.snapshot(domain=dom), 200)
         except Exception as err:  # noqa: BLE001
             handler._send_json({"ok": False, "error": sanitize_text(f"读取跨市场假设台账失败：{err}")}, 500)
+        return True
+
+    if path == "/api/prism-mind/superforecaster/status":
+        try:
+            orch = _resolve_orchestrator(srv)
+            arena = SuperforecasterBrierArena(memory_path=getattr(orch, "memory_path", None))
+            fetch_evts = str((qs.get("fetch_events") or ["0"])[0] or "0").strip().lower() in {"1", "true", "yes"}
+            lim = max(1, min(15, int(_safe_float((qs.get("limit") or ["8"])[0], 8) or 8)))
+            events = tool_fetch_polymarket_slow_events(limit=lim) if fetch_evts else []
+            handler._send_json({
+                "ok": True,
+                "arena": arena.summary(),
+                "slow_events": events,
+            }, 200)
+        except Exception as err:  # noqa: BLE001
+            handler._send_json({"ok": False, "error": sanitize_text(f"读取 Superforecaster 状态失败：{err}")}, 500)
         return True
 
     if path == "/api/industrial/overview":
@@ -375,6 +396,47 @@ def handle_dual_engine_post(handler: Any, srv: Any, path: str, body: dict[str, A
             handler._send_json(res, 200)
         except Exception as err:  # noqa: BLE001
             handler._send_json({"ok": False, "error": sanitize_text(f"执行假设演化失败：{err}")}, 500)
+        return True
+
+    if path == "/api/prism-mind/superforecaster/investigate":
+        try:
+            q = str(body.get("question") or body.get("subject") or "").strip()
+            if not q:
+                handler._send_json({"ok": False, "error": "请输入或选择一个预测市场慢速事件问题"}, 400)
+                return True
+            m_prob = float(_safe_float(body.get("market_prob"), 0.50) or 0.50)
+            mid = str(body.get("market_id") or "").strip()
+            desc = str(body.get("description") or "").strip()
+            res_src = str(body.get("resolution_source") or "").strip()
+            end_d = str(body.get("end_date") or "").strip()
+            use_llm = bool(body.get("use_llm", True))
+            rec_arena = bool(body.get("record_to_arena", True))
+            orch = _resolve_orchestrator(srv)
+            rep = run_superforecaster_investigation(
+                question=q,
+                market_prob=m_prob,
+                market_id=mid,
+                description=desc,
+                resolution_source=res_src,
+                end_date=end_d,
+                use_llm=use_llm,
+                record_to_arena=rec_arena,
+                runtime_config_path=srv.runtime_config_path,
+                memory_path=getattr(orch, "memory_path", None),
+            )
+            handler._send_json(rep, 200 if rep.get("ok") else 400)
+        except Exception as err:  # noqa: BLE001
+            handler._send_json({"ok": False, "error": sanitize_text(f"Superforecaster 多轮侦查失败：{err}")}, 500)
+        return True
+
+    if path == "/api/prism-mind/superforecaster/settle":
+        try:
+            orch = _resolve_orchestrator(srv)
+            arena = SuperforecasterBrierArena(memory_path=getattr(orch, "memory_path", None))
+            res = arena.settle_open_forecasts()
+            handler._send_json(res, 200)
+        except Exception as err:  # noqa: BLE001
+            handler._send_json({"ok": False, "error": sanitize_text(f"Brier 赛马官方结算失败：{err}")}, 500)
         return True
 
     if path == "/api/industrial/run-audit":

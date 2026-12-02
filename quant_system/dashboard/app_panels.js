@@ -5615,9 +5615,9 @@ async function runPrismMindDebateUI() {
   _prismMindState.debating = true;
   if (_predictionCache) renderPredictionEnginePanel(_predictionCache, true);
   try {
-    const payload = { subject: subj, domain: 'prediction', market_prob: mProb, use_llm: useLlm };
+    const payload = { subject: subj, domain: 'prediction', market_prob: mProb, use_llm: useLlm, fetch_news: true };
     if (qRaw) payload.quant_prior_prob = Number(qRaw) / 100.0;
-    const { res, data } = await postJsonApi('/api/prism-mind/debate', payload, 45000);
+    const { res, data } = await postJsonApi('/api/prism-mind/debate', payload, 180000);
     if (res.ok && data.ok) {
       _prismMindState.debate = data;
       if (typeof pushNotification === 'function') {
@@ -6996,6 +6996,196 @@ function selectPrismMindAutoDebate(idx) {
   if (_predictionCache && _predEngineTab === 'prismmind') renderPredictionEnginePanel(_predictionCache, true);
 }
 
+let _sfAgentState = {
+  loadingEvents: false,
+  investigating: false,
+  settling: false,
+  events: [],
+  selectedIdx: -1,
+  report: null,
+  arena: null,
+  statusMsg: '',
+};
+
+async function loadSuperforecasterEventsUI(fetchRemote = true) {
+  if (_sfAgentState.loadingEvents) return;
+  _sfAgentState.loadingEvents = true;
+  _sfAgentState.statusMsg = fetchRemote
+    ? loc('正在从 Polymarket 拉取今日慢速现实事件（已过滤 5m/体育）…', 'Fetching live Polymarket slow reality events...')
+    : '';
+  if (_predictionCache && _predEngineTab === 'prismmind') renderPredictionEnginePanel(_predictionCache, true);
+  try {
+    const res = await fetch(`/api/prism-mind/superforecaster/status?fetch_events=${fetchRemote ? '1' : '0'}&limit=8`, { cache: 'no-store' });
+    const d = await readJsonSafe(res);
+    if (res.ok && d.ok) {
+      _sfAgentState.arena = d.arena || _sfAgentState.arena;
+      if (Array.isArray(d.slow_events) && d.slow_events.length > 0) {
+        _sfAgentState.events = d.slow_events;
+        if (_sfAgentState.selectedIdx < 0 || _sfAgentState.selectedIdx >= d.slow_events.length) {
+          _sfAgentState.selectedIdx = 0;
+        }
+        _sfAgentState.statusMsg = loc(`已精选 ${d.slow_events.length} 条高流量慢速现实事件`, `Loaded ${d.slow_events.length} slow reality events`);
+      } else if (fetchRemote) {
+        _sfAgentState.statusMsg = loc('暂未匹配到符合流动性的慢盘事件，可直接在上方手动输入任意问题侦查', 'No liquid slow events returned; enter any custom question above.');
+      }
+    }
+  } catch (err) {
+    _sfAgentState.statusMsg = loc('事件拉取异常：', 'Event load failed: ') + String(err);
+  }
+  _sfAgentState.loadingEvents = false;
+  if (_predictionCache && _predEngineTab === 'prismmind') renderPredictionEnginePanel(_predictionCache, true);
+}
+
+function selectSuperforecasterEventUI(idx) {
+  _sfAgentState.selectedIdx = Number(idx);
+  const ev = _sfAgentState.events[Number(idx)];
+  if (ev) {
+    _prismMindState.subject = ev.question;
+    _prismMindState.marketProb = String(Math.round(Number(ev.market_prob_yes || 0.5) * 100));
+  }
+  if (_predictionCache && _predEngineTab === 'prismmind') renderPredictionEnginePanel(_predictionCache, true);
+}
+
+async function runSuperforecasterInvestigateUI() {
+  if (_sfAgentState.investigating) return;
+  const ev = (_sfAgentState.selectedIdx >= 0 && _sfAgentState.events[_sfAgentState.selectedIdx]) || null;
+  const customQ = String(document.getElementById('pmSubjectInput')?.value ?? _prismMindState.subject ?? '').trim();
+  const customP = Number(document.getElementById('pmMarketProbInput')?.value ?? _prismMindState.marketProb ?? 50) / 100.0;
+  const useLlmEl = document.getElementById('pmUseLlmChk');
+  const useLlm = useLlmEl ? Boolean(useLlmEl.checked) : true;
+
+  const payload = ev && (!customQ || customQ === ev.question)
+    ? {
+        market_id: ev.market_id,
+        question: ev.question,
+        market_prob: ev.market_prob_yes,
+        description: ev.description || '',
+        resolution_source: ev.resolution_source || '',
+        end_date: ev.end_date || '',
+        use_llm: useLlm,
+        record_to_arena: true,
+      }
+    : {
+        question: customQ || (ev ? ev.question : ''),
+        market_prob: Number.isFinite(customP) ? customP : 0.5,
+        use_llm: useLlm,
+        record_to_arena: true,
+      };
+  if (!payload.question) {
+    _sfAgentState.statusMsg = loc('请先拉取并选择一条慢速事件，或在上方输入事件问题', 'Select an event or type a question first.');
+    if (_predictionCache && _predEngineTab === 'prismmind') renderPredictionEnginePanel(_predictionCache, true);
+    return;
+  }
+
+  _sfAgentState.investigating = true;
+  _sfAgentState.statusMsg = loc('正在运行多轮 ReAct 自主搜证（Google/Bing/Wiki/HN + 本地 27B 红蓝防幻觉辩论，约需 40–100 秒）…', 'Running multi-turn ReAct investigation with local LLM...');
+  if (_predictionCache && _predEngineTab === 'prismmind') renderPredictionEnginePanel(_predictionCache, true);
+  try {
+    const { res, data } = await postJsonApi('/api/prism-mind/superforecaster/investigate', payload, 240000);
+    if (res.ok && data.ok) {
+      _sfAgentState.report = data;
+      _sfAgentState.arena = data.arena_summary || _sfAgentState.arena;
+      _sfAgentState.statusMsg = loc(
+        `侦查完成：${data.action} · 校准 ${(Number(data.final_prob_yes || 0) * 100).toFixed(1)}% vs 盘口 ${(Number(data.market_prob_yes || 0) * 100).toFixed(1)}%`,
+        `Done: ${data.action} · ${(Number(data.final_prob_yes || 0) * 100).toFixed(1)}% vs ${(Number(data.market_prob_yes || 0) * 100).toFixed(1)}%`,
+      );
+      if (typeof pushNotification === 'function') {
+        pushNotification({
+          category: 'trade',
+          level: data.action === 'ABSTAIN_HALLUCINATION' ? 'warn' : 'ok',
+          title: loc(`Superforecaster 侦查完成：${data.action}`, `Superforecaster: ${data.action}`),
+          body: String(data.rationale || ''),
+          source: 'Superforecaster',
+        });
+      }
+    } else {
+      _sfAgentState.statusMsg = loc('侦查失败：', 'Investigation failed: ') + String(data.error || res.status);
+    }
+  } catch (err) {
+    _sfAgentState.statusMsg = loc('侦查请求异常：', 'Request error: ') + String(err);
+  }
+  _sfAgentState.investigating = false;
+  if (_predictionCache && _predEngineTab === 'prismmind') renderPredictionEnginePanel(_predictionCache, true);
+}
+
+async function settleSuperforecasterArenaUI() {
+  if (_sfAgentState.settling) return;
+  _sfAgentState.settling = true;
+  _sfAgentState.statusMsg = loc('正在向 Polymarket 官方 Gamma 核对已到期事件结算…', 'Checking official Gamma resolutions...');
+  if (_predictionCache && _predEngineTab === 'prismmind') renderPredictionEnginePanel(_predictionCache, true);
+  try {
+    const { res, data } = await postJsonApi('/api/prism-mind/superforecaster/settle', {}, 30000);
+    if (res.ok && data.ok) {
+      _sfAgentState.arena = data.summary || _sfAgentState.arena;
+      _sfAgentState.statusMsg = loc(`官方结算完成：新结算 ${data.newly_settled_count || 0} 场`, `Settled ${data.newly_settled_count || 0} newly resolved events`);
+    }
+  } catch (err) {
+    _sfAgentState.statusMsg = loc('结算查询异常：', 'Settle failed: ') + String(err);
+  }
+  _sfAgentState.settling = false;
+  if (_predictionCache && _predEngineTab === 'prismmind') renderPredictionEnginePanel(_predictionCache, true);
+}
+
+function _renderSuperforecasterDeskHtml() {
+  const st = _sfAgentState;
+  const rep = st.report;
+  const arena = st.arena || {};
+  const evHtml = st.events.length
+    ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">` + st.events.map((e, i) => {
+        const active = i === st.selectedIdx;
+        return `<button type="button" class="btn ${active ? 'btn-primary' : 'btn-ghost'}" style="height:26px;padding:0 9px;font-size:11px;" onclick="selectSuperforecasterEventUI(${i})" title="${escapeHtml(e.question)}">${escapeHtml(String(e.question).slice(0, 36))} · ${(Number(e.market_prob_yes || 0) * 100).toFixed(0)}%</button>`;
+      }).join('') + `</div>`
+    : '';
+
+  let repHtml = '';
+  if (rep) {
+    const actCls = rep.action === 'BET_YES' ? 'pill-gain' : (rep.action === 'BET_NO' ? 'pill-loss' : 'pill-warn');
+    const emo = Number(rep.crowd_emotion_score || 50);
+    const emoCls = emo >= 70 ? 'pill-loss' : (emo <= 30 ? 'pill-warn' : 'pill-gain');
+    const traceRows = (rep.investigation_trace || []).map((t) => {
+      if (t.stage && t.stage.startsWith('TOOL_ROUND_')) {
+        return `<div class="apple-gate-row"><span class="apple-dot ${t.hits_added > 0 ? 'ok' : 'warn'}"></span><div class="apple-gate-main"><span class="apple-gate-title">${escapeHtml(t.stage)} · ${escapeHtml(t.tool)}("${escapeHtml(t.query)}")</span></div><span class="apple-gate-val">+${Number(t.hits_added || 0)} ${loc('条证据', 'evid')}</span></div>`;
+      }
+      if (t.stage === 'STAGE2_GAP_REVIEW') {
+        return `<div class="apple-gate-row"><span class="apple-dot info"></span><div class="apple-gate-main"><span class="apple-gate-title">${loc('第 2 轮缺口复审', 'Round-2 Gap Audit')} · ${escapeHtml(t.gap_reason || (t.need_more ? 'Need follow-up' : 'Sufficient'))}</span></div><span class="apple-gate-val">${t.need_more ? loc('触发追查', 'Follow-up') : loc('证据充足', 'Done')}</span></div>`;
+      }
+      return '';
+    }).join('');
+    const opRows = (rep.opinions || []).map((o) =>
+      `<div class="apple-gate-row"><span class="apple-dot ${o.stance === 'BULL' ? 'ok' : (o.stance === 'BEAR' ? 'err' : 'warn')}"></span><div class="apple-gate-main"><span class="apple-gate-title">${escapeHtml(o.role)} (${escapeHtml(o.stance)} · ${(Number(o.prob_yes || 0) * 100).toFixed(1)}% · ${escapeHtml(o.engine_mode || '')})</span><span class="sec-sub" style="display:block;font-size:11.3px;">${escapeHtml(o.thesis || '')}</span></div></div>`
+    ).join('');
+    repHtml = `<div class="apple-gate-list" style="margin-bottom:8px;">
+      <div class="apple-gate-row"><span class="apple-dot ${rep.hallucination_rate === 0 ? 'ok' : 'err'}"></span><div class="apple-gate-main"><span class="apple-gate-title">${escapeHtml(rep.rationale || '')}</span><span class="sec-sub" style="display:block;font-size:11.3px;">${loc('叙事诊断：', 'Narrative: ')}${escapeHtml(rep.narrative_summary || '')}</span></div><span class="pill ${actCls}">${escapeHtml(rep.action)}</span></div>
+      <div class="apple-gate-row"><span class="apple-dot ok"></span><div class="apple-gate-main"><span class="apple-gate-title">${loc('人性情绪温度 / 幻觉率 / 搜证调用', 'Crowd Emotion / Hallucination / Tools')}</span><span class="sec-sub" style="display:block;font-size:11.2px;">${loc('认错失效条件：', 'Invalidation Trigger: ')}${escapeHtml(rep.invalidation_trigger || '--')}</span></div><span class="pill ${emoCls}">${escapeHtml(rep.crowd_bias || 'RATIONAL')} (${emo}/100)</span></div>
+    </div>
+    <div class="pred-ledger-scroll" style="max-height:220px;"><div class="apple-gate-list">${traceRows}${opRows}</div></div>`;
+  } else {
+    repHtml = `<div class="empty" style="padding:14px;">${loc('点击「拉取今日慢速现实事件」选一条高流动性事件，再点「启动 27B 多轮自主侦查」——Agent 将自主拆题、跨 Google/Bing/Wiki/HN 多轮搜证、识别散户狂热并自动写入 Brier 赛马账本。', 'Load slow reality events and run multi-turn ReAct investigation with local LLM + Brier Arena tracking.')}</div>`;
+  }
+
+  const skillTxt = arena.brier_skill_score !== null && arena.brier_skill_score !== undefined
+    ? `${(Number(arena.brier_skill_score) * 100).toFixed(1)}%`
+    : '--';
+  const arenaLine = `${loc('待结算', 'Open')} ${Number(arena.open_count || 0)} · ${loc('官方已结', 'Settled')} ${Number(arena.settled_count || 0)} · Skill ${skillTxt}`;
+
+  return `<div class="sgroup-card" style="padding:14px;margin-top:12px;">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+      <div>
+        <b style="font-size:13px;color:var(--ink);">${loc('Superforecaster 自主多轮搜证侦探 Agent（ReAct · 多源验真 · Brier 赛马）', 'Superforecaster ReAct Detective Agent & Brier Arena')}</b>
+        <span class="sec-sub" style="margin-left:8px;font-size:11.3px;">${escapeHtml(arenaLine)}</span>
+      </div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;">
+        <button type="button" class="btn btn-ghost" style="height:28px;font-size:11.5px;" ${st.loadingEvents ? 'disabled' : ''} onclick="loadSuperforecasterEventsUI(true)">${st.loadingEvents ? loc('拉取中…', 'Loading...') : loc('拉取今日慢速现实事件', 'Load Slow Events')}</button>
+        <button type="button" class="btn btn-primary" style="height:28px;font-size:11.5px;" ${st.investigating ? 'disabled' : ''} onclick="runSuperforecasterInvestigateUI()">${st.investigating ? loc('多轮搜证中…', 'Investigating...') : loc('启动 27B 多轮自主侦查', 'Run ReAct Detective')}</button>
+        <button type="button" class="btn btn-ghost" style="height:28px;font-size:11.5px;" ${st.settling ? 'disabled' : ''} onclick="settleSuperforecasterArenaUI()">${st.settling ? loc('结算中…', 'Settling...') : loc('官方 Gamma 结算赛马', 'Settle Brier Arena')}</button>
+      </div>
+    </div>
+    ${st.statusMsg ? `<div style="font-size:11.5px;color:var(--ink-2);margin-bottom:8px;">${escapeHtml(st.statusMsg)}</div>` : ''}
+    ${evHtml}
+    ${repHtml}
+  </div>`;
+}
+
 function _renderPrismMindPanel() {
   const db = _prismMindState.debate;
   const fg = _prismMindState.forge;
@@ -7072,6 +7262,7 @@ function _renderPrismMindPanel() {
     html += `<div class="empty" style="padding:20px;">${loc('输入自然语言策略思路，系统自动执行双重 AST 沙盒审计、Prefix Invariance 前缀不变性物理证明与 60/40 Purged Walk-Forward 样本外衰减体检。', 'Describe a strategy to run AST sandbox audit, Prefix Invariance zero-lookahead proof, and Purged Walk-Forward check.')}</div>`;
   }
   html += `</div></div>
+    ${_renderSuperforecasterDeskHtml()}
     <div class="sgroup-card" style="padding:14px;margin-top:12px;">
       <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
         <b style="font-size:13px;color:var(--ink);">${loc('预测市场假设演化台账（HypothesisRegistry · 隔离沙盒 + Benchmark Zoo + DSR）', 'Prediction Hypothesis Registry (Isolated Sandbox + Benchmark Zoo + DSR)')}</b>
