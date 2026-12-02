@@ -133,6 +133,16 @@ class AutopilotOrchestrator:
         self._domain_paused: dict[str, bool] = {d: False for d in _VALID_DOMAINS}
         self._mind_auto_llm: bool = False
         self._mind_debate_use_llm: bool = False
+        # 四重防烧 Token 护栏：单市场 4h 冷却 + 美股 6h 冷却 + 单日自动上限 + 连续失败自动熔断
+        self._llm_market_cache: dict[str, tuple[float, float, dict[str, Any]]] = {}
+        self._llm_tradfi_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+        self._llm_daily_day: str = ""
+        self._llm_daily_calls: int = 0
+        self._llm_consecutive_failures: int = 0
+        self._llm_market_cooldown_sec: float = 14400.0  # 同一慢速预测事件 4 小时内不重复烧 LLM（除非赔率跳变 >=5%）
+        self._llm_tradfi_cooldown_sec: float = 21600.0  # 同一美股标的 6 小时内不重复烧 LLM
+        self._llm_max_auto_calls_per_day: int = 12      # 后台自动任务全天最多 12 次云端 LLM 调用
+        self._llm_max_consecutive_failures: int = 3     # 连续失败 3 次（如欠费/限流）自动熔断关闭云端开关
         self._crypto_sec_pool_idx: int = 0
         self._manual_ctx = threading.local()
         self._recent_events: deque[dict[str, Any]] = deque(maxlen=60)
@@ -914,6 +924,42 @@ class AutopilotOrchestrator:
             "payload": res if isinstance(res, dict) else {},
         }
 
+    def _consume_auto_llm_quota(self, *, count: int = 1) -> bool:
+        """检查并扣减当日后台自动 LLM 配额（超限自动降级 $0 本地引擎，严防烧穿余额）。"""
+        today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        with self._lock:
+            if self._llm_daily_day != today:
+                self._llm_daily_day = today
+                self._llm_daily_calls = 0
+            if self._llm_daily_calls + count > self._llm_max_auto_calls_per_day:
+                return False
+            self._llm_daily_calls += count
+            return True
+
+    def _record_auto_llm_outcome(self, *, succeeded: bool) -> bool:
+        """记录后台 LLM 调用结果；连续失败 >=3 次时自动熔断关闭后台云端开关，止血防轰炸。"""
+        tripped = False
+        with self._lock:
+            if succeeded:
+                self._llm_consecutive_failures = 0
+                return False
+            self._llm_consecutive_failures += 1
+            if self._llm_consecutive_failures >= self._llm_max_consecutive_failures and (
+                self._mind_auto_llm or self._mind_debate_use_llm
+            ):
+                self._mind_auto_llm = False
+                self._mind_debate_use_llm = False
+                tripped = True
+                self._recent_events.appendleft({
+                    "ts_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                    "job_id": "llm_circuit_breaker",
+                    "level": "warn",
+                    "message": "云端 LLM 连续失败 3 次（如欠费/限流），已自动熔断关闭后台自动大模型并切回 $0 本地引擎",
+                })
+        if tripped:
+            self._save_prefs()
+        return tripped
+
     def _job_tradfi_lab_debate(self) -> dict[str, Any]:
         skip, rt_cfg = self._should_skip_tradfi()
         if skip:
@@ -923,7 +969,25 @@ class AutopilotOrchestrator:
         syms = list_available_gex_symbols(self.options_snapshots_dir)
         sym = "NVDA" if "NVDA" in syms else (syms[0] if syms else "SPY")
         with self._lock:
-            use_llm = bool(self._mind_auto_llm)
+            want_llm = bool(self._mind_auto_llm)
+        now_m = time.monotonic()
+        if want_llm:
+            cached_tf = self._llm_tradfi_cache.get(sym)
+            if cached_tf is not None and (now_m - cached_tf[0]) < self._llm_tradfi_cooldown_sec:
+                res = cached_tf[1]
+                verdict = str(res.get("verdict") or res.get("final_action") or "HOLD")
+                cal_p = float(res.get("calibrated_prob") or 0.0)
+                conf_pct = cal_p * 100.0 if cal_p <= 1.0 else cal_p
+                scale_v = float(res.get("position_scale") or 1.0)
+                return {
+                    "ok": True,
+                    "summary": f"{sym} 红蓝投委会 (LLM 6h缓存省流) · 裁决 {verdict} · 校准胜率 {conf_pct:.0f}% · 仓位 {scale_v:.2f}×",
+                    "payload": res if isinstance(res, dict) else {},
+                }
+            use_llm = self._consume_auto_llm_quota(count=1)
+        else:
+            use_llm = False
+
         mode = "llm" if use_llm else "heuristic"
         res = run_lab_debate_request(
             {"symbol": sym, "mode": mode, "lang": rt_cfg.language},
@@ -933,6 +997,11 @@ class AutopilotOrchestrator:
             risk_radar_path=self.risk_radar_path,
             h19_watchlist_path=self.h19_watchlist_path,
         )
+        if use_llm:
+            llm_ok = bool(res.get("llm_used") or str(res.get("mode") or "").lower() == "llm")
+            self._record_auto_llm_outcome(succeeded=llm_ok)
+            if llm_ok and isinstance(res, dict):
+                self._llm_tradfi_cache[sym] = (now_m, res)
         verdict = str(res.get("verdict") or res.get("final_action") or "HOLD")
         cal_p = float(res.get("calibrated_prob") or 0.0)
         conf_pct = cal_p * 100.0 if cal_p <= 1.0 else cal_p
@@ -1256,19 +1325,42 @@ class AutopilotOrchestrator:
             if (today_realized + float(ledger_obj.state.get("unrealized_pnl_usd") or 0.0)) <= -max_loss_usd:
                 can_auto_exec = False
 
+        now_m = time.monotonic()
+        cache_hits = 0
         for r in rows[:3]:
             subj = str(r.get("question_zh") or r.get("question") or r.get("market_id") or "")
             m_p = float(r.get("market_prob_yes") or 0.5)
             q_p = float(r.get("calibrated_prob_yes") or m_p)
-            v = orch.run_debate(
-                subject=subj,
-                domain="prediction",
-                market_prob=m_p,
-                quant_prior_prob=q_p,
-                use_llm=use_llm,
-                fetch_news=False,
-            ).to_dict()
             mid_s = str(r.get("market_id") or "")
+
+            # 防烧 Token 核心护栏：开启 LLM 时，同一慢速事件 4 小时内且赔率变化 <5% 直接复用缓存，绝不每 90 秒重复烧钱
+            cached_entry = self._llm_market_cache.get(mid_s) if (use_llm and mid_s) else None
+            if (
+                cached_entry is not None
+                and (now_m - cached_entry[0]) < self._llm_market_cooldown_sec
+                and abs(m_p - cached_entry[1]) < 0.05
+            ):
+                v = dict(cached_entry[2])
+                cache_hits += 1
+            else:
+                # 若想调云端 LLM，先检查当日自动配额与当前开关状态（防止中途熔断后继续调）
+                with self._lock:
+                    still_llm = bool(self._mind_auto_llm or self._mind_debate_use_llm)
+                allow_cloud_this_call = bool(use_llm and still_llm and self._consume_auto_llm_quota(count=1))
+                v = orch.run_debate(
+                    subject=subj,
+                    domain="prediction",
+                    market_prob=m_p,
+                    quant_prior_prob=q_p,
+                    use_llm=allow_cloud_this_call,
+                    fetch_news=False,
+                ).to_dict()
+                if allow_cloud_this_call:
+                    is_llm_ok = str(v.get("engine_mode") or "").upper() == "LLM_VERIFIED"
+                    self._record_auto_llm_outcome(succeeded=is_llm_ok)
+                    if is_llm_ok and mid_s:
+                        self._llm_market_cache[mid_s] = (now_m, m_p, dict(v))
+
             v["market_id"] = mid_s
             v["end_date"] = str(r.get("end_date") or "")
             v["auto_executed"] = False

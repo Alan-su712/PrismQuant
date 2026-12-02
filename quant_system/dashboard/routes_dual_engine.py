@@ -17,6 +17,7 @@ from quant_system.prediction.logit_market_maker import (
 from quant_system.industrial.industrial_service import (
     build_industrial_overview,
     ingest_note_and_research,
+    sync_cross_asset_daily_history,
 )
 from quant_system.prism_mind.agents import run_prism_mind_debate
 from quant_system.prism_mind.hypothesis_registry import HypothesisRegistry
@@ -33,6 +34,7 @@ DUAL_ENGINE_POST_PATHS: frozenset[str] = frozenset({
     "/api/prism-mind/hypotheses/evolve",
     "/api/industrial/run-audit",
     "/api/industrial/ingest-note",
+    "/api/industrial/sync-data",
 })
 
 
@@ -410,6 +412,17 @@ def handle_dual_engine_post(handler: Any, srv: Any, path: str, body: dict[str, A
             handler._send_json(res, 200 if res.get("ok") else 400)
         except Exception as err:  # noqa: BLE001
             handler._send_json({"ok": False, "error": sanitize_text(f"知识库入库与四重绞肉机验证失败：{err}")}, 500)
+        return True
+
+    if path == "/api/industrial/sync-data":
+        try:
+            force = bool(body.get("force", True))
+            max_age = 0.0 if force else 12.0
+            sync_res = sync_cross_asset_daily_history(max_age_hours=max_age)
+            ov = build_industrial_overview(local_infra_latency_ms=500, record_regime_audit=False)
+            handler._send_json({"ok": bool(sync_res.get("ok")), "sync": sync_res, "overview": ov}, 200)
+        except Exception as err:  # noqa: BLE001
+            handler._send_json({"ok": False, "error": sanitize_text(f"跨资产真数据同步失败：{err}")}, 500)
         return True
 
     return False
