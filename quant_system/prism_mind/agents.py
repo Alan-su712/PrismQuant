@@ -306,10 +306,11 @@ class PrismMindOrchestrator:
 
         q_sys = (
             "You are Quantist, a quantitative modeling agent. Output strict JSON with keys: "
-            "stance (BULL|BEAR|NEUTRAL), prob_yes (0.02..0.98), confidence (0.1..1.0), thesis (str), "
+            "stance (BULL|BEAR|NEUTRAL), prob_yes (0.02..0.98), confidence (0.1..1.0), thesis (concise Chinese), "
             "claims ([{text, evidence_ids}]), risk_flags ([str]). "
-            "CRITICAL ANTI-HALLUCINATION RULE: Every claim MUST cite valid evidence IDs from GROUND_TRUTH_EVIDENCE. "
-            "Never invent prices or numbers not present in the packet."
+            'Example: {"stance":"BULL","prob_yes":0.62,"confidence":0.7,"thesis":"...","claims":[{"text":"...","evidence_ids":["E1","E2"]}],"risk_flags":[]}. '
+            "CRITICAL ANTI-HALLUCINATION RULE: Every item in claims MUST include non-empty evidence_ids copied verbatim from GROUND_TRUTH_EVIDENCE (e.g. E1, E2). "
+            "Never invent prices, IDs, or numbers not present in the packet."
         )
         quantist_op = self._run_llm_agent(
             client,
@@ -322,8 +323,9 @@ class PrismMindOrchestrator:
 
         s_sys = (
             "You are Skeptic, a red-team adversarial risk agent. Challenge Quantist's thesis, expose hidden tail risks "
-            "and adverse selection, and output strict JSON with keys: stance, prob_yes, confidence, thesis, claims, risk_flags. "
-            "CRITICAL ANTI-HALLUCINATION RULE: Every claim MUST cite valid evidence IDs from GROUND_TRUTH_EVIDENCE."
+            "and adverse selection, and output strict JSON with keys: stance, prob_yes, confidence, thesis (concise Chinese), claims, risk_flags. "
+            'Example: {"stance":"BEAR","prob_yes":0.45,"confidence":0.65,"thesis":"...","claims":[{"text":"...","evidence_ids":["E1"]}],"risk_flags":["tail_risk"]}. '
+            "CRITICAL ANTI-HALLUCINATION RULE: Every item in claims MUST include non-empty evidence_ids copied verbatim from GROUND_TRUTH_EVIDENCE."
         )
         skeptic_op = self._run_llm_agent(
             client,
