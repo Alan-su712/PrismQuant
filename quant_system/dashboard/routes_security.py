@@ -36,6 +36,7 @@ SECURITY_POST_PATHS: frozenset[str] = frozenset({
     "/api/security/enroll-init",
     "/api/security/enroll-confirm",
     "/api/security/unseal",
+    "/api/security/session-policy",
     "/api/security/seal",
     "/api/security/audit-verify",
     "/api/security/factory-wipe",
@@ -428,6 +429,15 @@ def handle_security_post(handler: Any, srv: Any, path: str, body: dict[str, Any]
                     if ek_s and ev_s:
                         initial_live_secrets[ek_s] = ev_s
 
+            raw_enroll_ttl = body.get("ttl_seconds", 86_400)
+            try:
+                req_enroll_ttl = int(raw_enroll_ttl)
+            except (TypeError, ValueError):
+                req_enroll_ttl = 86_400
+            enroll_perm = bool(body.get("persist_permanent", False))
+            enroll_ext = bool(body.get("allow_extended_ttl", req_enroll_ttl > 86_400))
+            eff_enroll_ttl = 0 if (enroll_perm or req_enroll_ttl <= 0) else max(3600, min(30 * 86_400, req_enroll_ttl))
+
             enroll_res = srv.security_vault.enroll(
                 master_password=master_password,
                 security_qa=qa_pairs,
@@ -435,6 +445,9 @@ def handle_security_post(handler: Any, srv: Any, path: str, body: dict[str, Any]
                 totp_code=totp_code,
                 recovery_key=recovery_key,
                 initial_live_secrets=initial_live_secrets,
+                ttl_seconds=eff_enroll_ttl,
+                persist_permanent=enroll_perm,
+                allow_extended_ttl=enroll_ext,
             )
             migrated_keys = purge_live_secrets_from_legacy_store(srv.secrets_path)
             with srv._security_lock:
@@ -483,8 +496,15 @@ def handle_security_post(handler: Any, srv: Any, path: str, body: dict[str, Any]
             req_ttl = int(raw_ttl)
         except (TypeError, ValueError):
             req_ttl = 86_400
-        # <=0 表示仅内存态解封（绝不写入磁盘 .session）；正数磁盘票据在金库内部封顶为 86400s
-        eff_ttl = 0 if req_ttl <= 0 else max(3600, min(86_400, req_ttl))
+        persist_permanent = bool(body.get("persist_permanent", False))
+        allow_extended_ttl = bool(body.get("allow_extended_ttl", req_ttl > 86_400))
+        # persist_permanent=True：用户显式选择本机硬件锁永久解封（跨重启永不回锁）；
+        # persist_permanent=False 且 ttl<=0：纯内存态解封（绝不写入磁盘 .session）
+        eff_ttl = (
+            0
+            if (persist_permanent or req_ttl <= 0)
+            else max(3600, min(30 * 86_400 if allow_extended_ttl else 86_400, req_ttl))
+        )
         try:
             res = srv.security_vault.unseal(
                 totp_code=totp_code,
@@ -493,17 +513,26 @@ def handle_security_post(handler: Any, srv: Any, path: str, body: dict[str, Any]
                 security_answers=security_answers,
                 recovery_key=recovery_key,
                 ttl_seconds=eff_ttl,
+                persist_permanent=persist_permanent,
+                allow_extended_ttl=allow_extended_ttl,
             )
             srv.security_audit.record(
                 "VAULT_UNSEALED",
                 "INFO",
-                {"auth_method": auth_method, "ttl_seconds": eff_ttl, "memory_only": bool(res.get("memory_only"))},
+                {
+                    "auth_method": auth_method,
+                    "ttl_seconds": eff_ttl,
+                    "persist_permanent": bool(res.get("persist_permanent")),
+                    "memory_only": bool(res.get("memory_only")),
+                },
             )
             handler._send_json(
                 {
                     "ok": True,
                     "vault": srv.security_vault.status(),
                     "ttl_seconds": res.get("ttl_seconds", eff_ttl),
+                    "never_expire": bool(res.get("never_expire")),
+                    "persist_permanent": bool(res.get("persist_permanent")),
                     "memory_only": bool(res.get("memory_only")),
                 },
                 200,
@@ -538,6 +567,50 @@ def handle_security_post(handler: Any, srv: Any, path: str, body: dict[str, Any]
         except Exception as err:  # noqa: BLE001
             handler._send_json(
                 {"ok": False, "error": sanitize_text(f"解封金库异常：{type(err).__name__}: {err}")},
+                500,
+            )
+        return True
+
+    if path == "/api/security/session-policy":
+        persist_permanent = bool(body.get("persist_permanent", False))
+        raw_ttl = body.get("ttl_seconds", 86_400)
+        try:
+            req_ttl = int(raw_ttl)
+        except (TypeError, ValueError):
+            req_ttl = 86_400
+        eff_ttl = 0 if (persist_permanent or req_ttl <= 0) else max(3600, min(30 * 86_400, req_ttl))
+        try:
+            res = srv.security_vault.switch_session_policy(
+                persist_permanent=persist_permanent,
+                ttl_seconds=eff_ttl,
+                allow_extended_ttl=True,
+            )
+            srv.security_audit.record(
+                "VAULT_SESSION_POLICY_UPDATED",
+                "INFO",
+                {
+                    "persist_permanent": bool(res.get("persist_permanent")),
+                    "ttl_seconds": int(res.get("ttl_seconds", 0)),
+                    "memory_only": bool(res.get("memory_only")),
+                },
+            )
+            handler._send_json(
+                {
+                    "ok": True,
+                    "vault": srv.security_vault.status(),
+                    "persist_permanent": bool(res.get("persist_permanent")),
+                    "never_expire": bool(res.get("never_expire")),
+                    "ttl_seconds": int(res.get("ttl_seconds", 0)),
+                },
+                200,
+            )
+        except VaultSealedError as err:
+            handler._send_json({"ok": False, "code": "VAULT_SEALED", "error": sanitize_text(str(err))}, 403)
+        except (VaultError, ValueError) as err:
+            handler._send_json({"ok": False, "error": sanitize_text(str(err))}, 400)
+        except Exception as err:  # noqa: BLE001
+            handler._send_json(
+                {"ok": False, "error": sanitize_text(f"更新金库租期策略失败：{type(err).__name__}: {err}")},
                 500,
             )
         return True
