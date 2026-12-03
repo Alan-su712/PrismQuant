@@ -690,7 +690,7 @@ class UserRuntimeConfig:
     crypto_risk_profile: str = "standard"  # "standard" | "micro_challenge"
     crypto_paper_capital_usd: float = 10_000.0
     crypto_maker_only_entry: bool = True
-    crypto_breakeven_r: float = 1.2
+    crypto_breakeven_r: float = 1.65
     crypto_trailing_atr_mult: float = 1.8
     crypto_live_max_dd_stop_pct: float = 20.0
     crypto_ws_fast_mode: bool = True
@@ -894,8 +894,8 @@ class UserRuntimeConfig:
         self.crypto_paper_capital_usd = round(max(1.0, cp_cap if cp_cap is not None else 10_000.0), 2)
         self.crypto_maker_only_entry = bool(self.crypto_maker_only_entry)
 
-        be_r = finite_float(self.crypto_breakeven_r, default=1.2)
-        self.crypto_breakeven_r = round(min(10.0, max(0.3, be_r if be_r is not None else 1.2)), 2)
+        be_r = finite_float(self.crypto_breakeven_r, default=1.65)
+        self.crypto_breakeven_r = round(min(10.0, max(0.3, be_r if be_r is not None else 1.65)), 2)
 
         tr_m = finite_float(self.crypto_trailing_atr_mult, default=1.8)
         self.crypto_trailing_atr_mult = round(min(10.0, max(0.5, tr_m if tr_m is not None else 1.8)), 2)
@@ -1171,7 +1171,7 @@ class UserRuntimeConfig:
             crypto_risk_profile=str(raw.get("crypto_risk_profile", "standard") or "standard"),
             crypto_paper_capital_usd=raw.get("crypto_paper_capital_usd", 10_000.0),
             crypto_maker_only_entry=_b(raw.get("crypto_maker_only_entry"), True),
-            crypto_breakeven_r=raw.get("crypto_breakeven_r", 1.2),
+            crypto_breakeven_r=raw.get("crypto_breakeven_r", 1.65),
             crypto_trailing_atr_mult=raw.get("crypto_trailing_atr_mult", 1.8),
             crypto_live_max_dd_stop_pct=raw.get("crypto_live_max_dd_stop_pct", 20.0),
             crypto_ws_fast_mode=_b(raw.get("crypto_ws_fast_mode"), True),

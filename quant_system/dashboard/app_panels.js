@@ -192,7 +192,7 @@ function populateSettingsDrawer(snap, opts = {}) {
     document.getElementById('cfgCryptoMakerOnly').checked = cfg.crypto_maker_only_entry !== false;
     const wsCb = document.getElementById('cfgCryptoWsFast');
     if (wsCb) wsCb.checked = cfg.crypto_ws_fast_mode !== false;
-    document.getElementById('cfgCryptoBeR').value = Number(cfg.crypto_breakeven_r ?? 1.2);
+    document.getElementById('cfgCryptoBeR').value = Number(cfg.crypto_breakeven_r ?? 1.65);
     document.getElementById('cfgCryptoTrailAtr').value = Number(cfg.crypto_trailing_atr_mult ?? 1.8);
     document.getElementById('cfgPredMinEdge').value = Number(cfg.prediction_min_edge_pct ?? 6);
     document.getElementById('cfgPredKelly').value = Number(cfg.prediction_kelly_fraction ?? 0.25);
@@ -1163,7 +1163,7 @@ async function saveCryptoOpsSettings() {
       futures_max_risk_per_trade_pct: Number(document.getElementById('cfgFuturesRiskPct').value || 1.5),
       crypto_maker_only_entry: Boolean(document.getElementById('cfgCryptoMakerOnly').checked),
       crypto_ws_fast_mode: Boolean(document.getElementById('cfgCryptoWsFast')?.checked ?? true),
-      crypto_breakeven_r: Number(document.getElementById('cfgCryptoBeR').value || 1.2),
+      crypto_breakeven_r: Number(document.getElementById('cfgCryptoBeR').value || 1.65),
       crypto_trailing_atr_mult: Number(document.getElementById('cfgCryptoTrailAtr').value || 1.8),
       prediction_min_edge_pct: Number(document.getElementById('cfgPredMinEdge').value || 6),
       prediction_kelly_fraction: Number(document.getElementById('cfgPredKelly').value || 0.25),
@@ -3211,7 +3211,7 @@ function renderCryptoOmni(d) {
   const capUsd = Number(cfg.futures_live_capital_cap_usd || 100);
   const maxRisk = Number(cfg.futures_max_risk_per_trade_pct || 1.5);
   const makerOn = cfg.crypto_maker_only_entry !== false;
-  const beR = Number(cfg.crypto_breakeven_r || 1.2);
+  const beR = Number(cfg.crypto_breakeven_r || 1.65);
   const isMicro = cfg.crypto_risk_profile === 'micro_challenge' || cfg.crypto_risk_profile === 'aggressive';
   const autoLevCap = cfg.futures_allow_high_leverage_sandbox ? 30 : (isMicro ? 10 : 5);
   const scopeLabel = tradeScope === 'tradfi_perps'

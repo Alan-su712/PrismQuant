@@ -105,10 +105,25 @@ def build_attribution_report(state: dict[str, Any]) -> dict[str, Any]:
     for rec in by_regime.values():
         rec["win_rate_pct"] = round((rec["wins"] / rec["trades"] * 100.0) if rec["trades"] else 0.0, 1)
 
+    cur_dd_pct = float(state.get("current_drawdown_pct") or 0.0)
+    max_dd_pct = float(state.get("max_drawdown_pct") or 0.0)
+    be_stops = sum(1 for t in closed if str(t.get("reason") or "") == "BREAKEVEN_STOP")
     suggestions: list[str] = []
     if n < 5:
         suggestions.append("样本量尚少（< 5 笔闭环成交），建议保持 72 小时连续模拟积累 MFE/MAE 归因数据。")
     else:
+        if payoff_ratio < 1.1:
+            suggestions.append(
+                f"已实现盈亏比偏低 ({payoff_ratio:.2f} < 1.10)，建议提高保本门槛 (如 1.65R) 并收紧单笔止损风险。"
+            )
+        if be_stops / max(1, n) >= 0.25:
+            suggestions.append(
+                f"保本止损占比偏高 ({be_stops}/{n} 笔)，过早贴成本线提保本易将趋势单扫成碎利，建议启用两段式减压保护。"
+            )
+        if cur_dd_pct >= 12.0 or max_dd_pct >= 15.0:
+            suggestions.append(
+                f"权益回撤偏大 (当前 {cur_dd_pct:.1f}% / 最大 {max_dd_pct:.1f}%)，建议降低高倍杠杆并过滤低效震荡假突破。"
+            )
         if avg_mfe >= 1.8 and payoff_ratio < 1.5:
             suggestions.append("平均最大有利浮盈 (MFE) 充沛但已实现盈亏比偏低，可适当放宽追踪止盈 ATR 乘数以吃满主趋势。")
         if avg_mae >= 0.85 and win_rate < 40.0:
@@ -158,6 +173,12 @@ class ConvexityExecutionFSM:
         trailing_atr_mult: float = 1.8,
         maker_only_entry: bool = True,
         max_dd_stop_pct: float = 20.0,
+        stop_cooldown_seconds: float = 2700.0,
+        half_risk_r: float | None = None,
+        breakeven_lock_r: float = 0.0,
+        partial_tp_r: float = 2.2,
+        stale_tradfi_hours: float = 0.0,
+        stale_crypto_hours: float = 0.0,
     ) -> None:
         self.venue_id = str(venue_id or "binance").strip().lower()
         self.state_path = Path(state_path or crypto_alpha_state_path(self.venue_id))
@@ -166,6 +187,14 @@ class ConvexityExecutionFSM:
         self.trailing_atr_mult = max(0.8, float(trailing_atr_mult))
         self.maker_only_entry = bool(maker_only_entry)
         self.max_dd_stop_pct = max(5.0, float(max_dd_stop_pct))
+        self.stop_cooldown_seconds = max(300.0, float(stop_cooldown_seconds))
+        self.half_risk_r: float | None = (
+            max(0.5, float(half_risk_r)) if half_risk_r is not None else None
+        )
+        self.breakeven_lock_r = max(0.0, min(0.8, float(breakeven_lock_r)))
+        self.partial_tp_r = max(1.5, float(partial_tp_r))
+        self.stale_tradfi_hours = max(0.0, float(stale_tradfi_hours))
+        self.stale_crypto_hours = max(0.0, float(stale_crypto_hours))
         self.capital_cap_usd: float | None = (
             max(0.0, float(capital_cap_usd)) if capital_cap_usd is not None else None
         )
@@ -229,6 +258,8 @@ class ConvexityExecutionFSM:
         max_risk_pct: float = 4.5,
         min_notional_usd: float = 5.0,
         allow_high_leverage_sandbox: bool = False,
+        asset_class: str = "CRYPTO_PERP",
+        max_tradfi_slots: int | None = None,
         now: datetime | None = None,
     ) -> dict[str, Any]:
         """校验 7 道风控与 MIN_NOTIONAL，采用 Maker 限价省费开仓。"""
@@ -271,6 +302,20 @@ class ConvexityExecutionFSM:
         max_slots = 2 if eff_eq < 200.0 else 3
         if sig.symbol in positions or len(positions) >= max_slots:
             return {"ok": False, "reason": f"并发持仓槽位受限 ({len(positions)}/{max_slots})"}
+
+        # 混合域槽位配额：加密+传统联合模式下限制 TRADFI_PERP 上限，始终为 7×24 加密主流保留专属槽位
+        norm_asset_cls = str(asset_class or "CRYPTO_PERP").strip().upper()
+        if norm_asset_cls == "TRADFI_PERP" and max_tradfi_slots is not None:
+            cur_tf_cnt = sum(
+                1
+                for p in positions.values()
+                if isinstance(p, dict) and str(p.get("asset_class") or "").upper() == "TRADFI_PERP"
+            )
+            if cur_tf_cnt >= max(0, int(max_tradfi_slots)):
+                return {
+                    "ok": False,
+                    "reason": f"传统资产映射配额已满 ({cur_tf_cnt}/{int(max_tradfi_slots)})，保留其余槽位给加密主流合约",
+                }
 
         req_lev = int(leverage_override or sig.recommended_leverage)
         req_lev = max(1, min(MAX_ALLOWED_LEVERAGE if allow_high_leverage_sandbox else 10, req_lev))
@@ -389,6 +434,8 @@ class ConvexityExecutionFSM:
             "take_profit_price": round(float(tp_price), 6),
             "liquidation_price": round(liq_px, 6),
             "r_unit_price": round(r_dist, 6),
+            "asset_class": norm_asset_cls,
+            "half_risk_armed": False,
             "breakeven_armed": False,
             "partial_tp_taken": False,
             "entry_fee_usd": round(fee_usd, 4),
@@ -490,16 +537,70 @@ class ConvexityExecutionFSM:
                 events.append(self._close_full(sym, exit_price=tp, reason="TARGET_TP_FULL", liquidated=False, ts=ts))
                 continue
 
-            # 4) 浮盈 >= 保本阈值 -> 自动上移止损至保本位 (覆盖双边手续费与滑点 +0.18%；>=25x 高倍仓位前置至 0.95R)
-            eff_be_r = min(self.breakeven_r, 0.95) if int(pos.get("leverage") or 3) >= 25 else self.breakeven_r
+            # 3b) 僵死持仓时间止损 (TIME_STOP_STALE)：释放横盘死资金槽位
+            opened_raw = str(pos.get("opened_utc") or "")
+            if opened_raw and (self.stale_tradfi_hours > 0.0 or self.stale_crypto_hours > 0.0):
+                try:
+                    opened_dt = datetime.fromisoformat(opened_raw.replace("Z", "+00:00"))
+                    if opened_dt.tzinfo is None:
+                        opened_dt = opened_dt.replace(tzinfo=timezone.utc)
+                    age_hours = max(0.0, (ref_now - opened_dt).total_seconds() / 3600.0)
+                except Exception:  # noqa: BLE001
+                    age_hours = 0.0
+                is_tf_pos = str(pos.get("asset_class") or "").upper() == "TRADFI_PERP"
+                if (
+                    is_tf_pos
+                    and self.stale_tradfi_hours > 0.0
+                    and age_hours >= self.stale_tradfi_hours
+                    and (not pos.get("breakeven_armed"))
+                    and (not pos.get("partial_tp_taken"))
+                    and cur_r < 0.50
+                ):
+                    events.append(self._close_full(sym, exit_price=px, reason="TIME_STOP_STALE", liquidated=False, ts=ts))
+                    continue
+                if (
+                    (not is_tf_pos)
+                    and self.stale_crypto_hours > 0.0
+                    and age_hours >= self.stale_crypto_hours
+                    and (not pos.get("partial_tp_taken"))
+                    and (-0.30 <= cur_r <= 0.40)
+                ):
+                    events.append(self._close_full(sym, exit_price=px, reason="TIME_STOP_STALE", liquidated=False, ts=ts))
+                    continue
+
+            # 4a) 两段式保护阶段 1：浮盈 >= half_risk_r (如 1.10R) 先将硬止损从 -1.0R 收窄至 -0.45R（留出回调呼吸空间）
+            if (
+                self.half_risk_r is not None
+                and (not pos.get("half_risk_armed"))
+                and (not pos.get("breakeven_armed"))
+                and cur_r >= self.half_risk_r
+            ):
+                reduced_stop = round(entry - 0.45 * r_unit, 6) if side == "LONG" else round(entry + 0.45 * r_unit, 6)
+                if (side == "LONG" and reduced_stop > float(pos["server_stop_price"])) or (
+                    side == "SHORT" and reduced_stop < float(pos["server_stop_price"])
+                ):
+                    pos["server_stop_price"] = reduced_stop
+                    pos["half_risk_armed"] = True
+                    events.append({"event": "HALF_RISK_ARMED", "symbol": sym, "new_stop": reduced_stop, "r": round(cur_r, 2)})
+
+            # 4b) 两段式保护阶段 2：浮盈 >= 保本阈值 -> 自动上移止损至保本/锁盈位（告别过早贴成本线扫渣）
+            hi_lev_cap = 1.25 if self.breakeven_r >= 1.5 else 0.95
+            eff_be_r = min(self.breakeven_r, hi_lev_cap) if int(pos.get("leverage") or 3) >= 25 else self.breakeven_r
             if (not pos.get("breakeven_armed")) and cur_r >= eff_be_r:
-                be_px = entry * 1.0018 if side == "LONG" else entry * 0.9982
-                pos["server_stop_price"] = round(be_px, 6)
+                if self.breakeven_lock_r > 0.0:
+                    lock_px = (
+                        max(entry * 1.0018, entry + r_unit * self.breakeven_lock_r)
+                        if side == "LONG"
+                        else min(entry * 0.9982, entry - r_unit * self.breakeven_lock_r)
+                    )
+                else:
+                    lock_px = entry * 1.0018 if side == "LONG" else entry * 0.9982
+                pos["server_stop_price"] = round(lock_px, 6)
                 pos["breakeven_armed"] = True
                 events.append({"event": "BREAKEVEN_ARMED", "symbol": sym, "new_stop": pos["server_stop_price"], "r": round(cur_r, 2)})
 
-            # 5) 浮盈 >= 2.2R -> 减仓 40% 锁定已实现利润，剩余 60% 开启 ATR 吊灯移动追踪
-            if (not pos.get("partial_tp_taken")) and cur_r >= 2.2:
+            # 5) 浮盈 >= partial_tp_r (默认 2.2R，运行期 2.4R) -> 减仓 40% 锁定已实现利润，剩余 60% 开启 ATR 吊灯移动追踪
+            if (not pos.get("partial_tp_taken")) and cur_r >= self.partial_tp_r:
                 old_qty = float(pos["quantity"])
                 close_qty = round(old_qty * 0.40, 6)
                 if 0.0 < close_qty < old_qty:
@@ -577,7 +678,7 @@ class ConvexityExecutionFSM:
                 close_dt = datetime.now(timezone.utc)
             cd_map = self.state.setdefault("symbol_stop_cooldowns", {})
             if isinstance(cd_map, dict):
-                cd_map[symbol] = round(close_dt.timestamp() + 2700.0, 2)
+                cd_map[symbol] = round(close_dt.timestamp() + self.stop_cooldown_seconds, 2)
 
         partial_pnl = float(pos.get("partial_realized_pnl_usd") or 0.0)
         partial_fee = float(pos.get("partial_fees_usd") or 0.0)

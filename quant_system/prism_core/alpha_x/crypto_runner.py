@@ -174,6 +174,12 @@ def step_ws_fast_positions(
         trailing_atr_mult=cur_rt.crypto_trailing_atr_mult,
         maker_only_entry=cur_rt.crypto_maker_only_entry,
         max_dd_stop_pct=cur_rt.crypto_live_max_dd_stop_pct,
+        stop_cooldown_seconds=10_800.0,
+        half_risk_r=1.10,
+        breakeven_lock_r=0.25,
+        partial_tp_r=2.40,
+        stale_tradfi_hours=8.0,
+        stale_crypto_hours=16.0,
     )
     open_pos = fsm_fast.state.get("positions") or {}
     if not open_pos or ws_feed is None:
@@ -414,6 +420,12 @@ def run_alpha_x_cycle(
         trailing_atr_mult=rt_cfg.crypto_trailing_atr_mult,
         maker_only_entry=rt_cfg.crypto_maker_only_entry,
         max_dd_stop_pct=rt_cfg.crypto_live_max_dd_stop_pct,
+        stop_cooldown_seconds=10_800.0,
+        half_risk_r=1.10,
+        breakeven_lock_r=0.25,
+        partial_tp_r=2.40,
+        stale_tradfi_hours=8.0,
+        stale_crypto_hours=16.0,
     )
 
     # 批量一次拉取元数据与行情缓存减少 API 次数
@@ -740,18 +752,32 @@ def run_alpha_x_cycle(
         )
 
     # 按确信度排序尝试开新仓（KILL_SWITCH 激活时强制冻结新开仓）
+    # 宏观/微观震荡软门禁：若本轮加密池中位效率比偏低（震荡市），自动抬高 SQUEEZE_BREAKOUT 确信度门槛至 >=72
+    crypto_kers = sorted(
+        float(s.get("ker_15m") or 0.0)
+        for s in signals_out
+        if str(s.get("symbol") or "").upper() not in tradfi_set and s.get("ker_15m") is not None
+    )
+    median_crypto_ker = crypto_kers[len(crypto_kers) // 2] if crypto_kers else 0.35
+    choppy_market_guard = median_crypto_ker < 0.28
+    eff_max_tradfi_slots: int | None = 1 if eff_scope == "both" else None
+
     candidates.sort(key=lambda x: (-x[0].conviction, -x[0].expected_rr))
     opened: list[dict[str, Any]] = []
     if not kill_active:
-        max_risk = (
-            4.5
-            if prof == "micro_challenge"
-            else min(2.5, max(0.5, float(rt_cfg.futures_max_risk_per_trade_pct or 1.5)))
-        )
+        cur_eq_for_risk = float(fsm.state.get("equity_usd") or cap or 10_000.0)
+        if prof == "micro_challenge":
+            # 仅 <$500 极小本金保留 4.5% 单笔冲刺风险；大本金自动阶梯收敛防单笔止损失血过大
+            max_risk = 4.5 if cur_eq_for_risk < 500.0 else (3.0 if cur_eq_for_risk < 1000.0 else 2.2)
+        else:
+            max_risk = min(2.5, max(0.5, float(rt_cfg.futures_max_risk_per_trade_pct or 1.5)))
         for sig, min_not in candidates:
             if kill_active:
                 break
+            if choppy_market_guard and sig.regime == "SQUEEZE_BREAKOUT" and float(sig.conviction) < 72.0:
+                continue
             is_tf_sym = str(sig.symbol).upper() in tradfi_set
+            asset_cls = "TRADFI_PERP" if is_tf_sym else "CRYPTO_PERP"
             if leverage_override is not None:
                 eff_req_lev = int(leverage_override)
             elif eff_lev_mode == "auto":
@@ -772,12 +798,14 @@ def run_alpha_x_cycle(
                 max_risk_pct=max_risk,
                 min_notional_usd=min_not,
                 allow_high_leverage_sandbox=rt_cfg.futures_allow_high_leverage_sandbox,
+                asset_class=asset_cls,
+                max_tradfi_slots=eff_max_tradfi_slots,
                 now=ref_now,
             )
             if not res.get("ok"):
                 continue
             pos = res["position"]
-            pos["asset_class"] = "TRADFI_PERP" if is_tf_sym else "CRYPTO_PERP"
+            pos["asset_class"] = asset_cls
             pos["leverage_mode"] = "fixed" if (leverage_override is not None or eff_lev_mode == "fixed") else "auto"
             if live_armed:
                 cur_vst = vault.status()

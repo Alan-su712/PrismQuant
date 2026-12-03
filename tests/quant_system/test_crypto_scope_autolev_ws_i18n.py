@@ -194,7 +194,7 @@ if (!localizeBackendText('$10.00 / 笔 · Post-Only Maker').includes('$10.00 / b
 console.log('ALL_EN_LOCALIZE_OK:', samples.length);
 """
     )
-    res = subprocess.run(["node", "-e", probe], capture_output=True, text=True, encoding="utf-8", check=False)
+    res = subprocess.run(["node"], input=probe, capture_output=True, text=True, encoding="utf-8", check=False)
     assert res.returncode == 0, f"Node EN localize check failed:\nSTDOUT:{res.stdout}\nSTDERR:{res.stderr}"
     assert "ALL_EN_LOCALIZE_OK: 13" in res.stdout
 
