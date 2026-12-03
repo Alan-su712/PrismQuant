@@ -177,7 +177,7 @@ def step_ws_fast_positions(
         stop_cooldown_seconds=10_800.0,
         half_risk_r=1.10,
         breakeven_lock_r=0.25,
-        partial_tp_r=2.40,
+        partial_tp_r=2.20,
         stale_tradfi_hours=8.0,
         stale_crypto_hours=16.0,
     )
@@ -423,7 +423,7 @@ def run_alpha_x_cycle(
         stop_cooldown_seconds=10_800.0,
         half_risk_r=1.10,
         breakeven_lock_r=0.25,
-        partial_tp_r=2.40,
+        partial_tp_r=2.20,
         stale_tradfi_hours=8.0,
         stale_crypto_hours=16.0,
     )

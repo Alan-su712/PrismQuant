@@ -463,7 +463,8 @@ def test_full_trilingual_i18n_zero_leakage():
     body_stripped = re.sub(r"<([a-z0-9]+)[^>]*\bdata-i18n=[^>]*>.*?</\1>", "", body, flags=re.S)
     body_stripped = re.sub(r'placeholder="[^"]*"', lambda m: "" if "data-i18n-placeholder" in body_stripped[max(0, m.start() - 180):m.end() + 40] else m.group(0), body_stripped)
     body_stripped = re.sub(r'<button id="btnLangZh(?:Cn|Tw)"[^>]*>[简繁]</button>', "", body_stripped)
-    assert not re.findall(r"[\u4e00-\u9fff]+", body_stripped), f"Untagged static CJK in HTML: {re.findall(r'[\u4e00-\u9fff]+', body_stripped)}"
+    untagged_cjk = re.findall(r"[\u4e00-\u9fff]+", body_stripped)
+    assert not untagged_cjk, f"Untagged static CJK in HTML: {untagged_cjk}"
 
     # 2. 用 Node 真机求值模块化前端 JS 的三语运行时片段，逐项校验所有键、指导文案与转换函数
     i18n_keys = set(re.findall(r'data-i18n="([^"]+)"', html))

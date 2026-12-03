@@ -1552,6 +1552,7 @@ const I18N = {
     sv_ph_totp: '6 位动态验证码',
     sv_btn_activate: '验证 MFA 并激活零信任金库',
     sv_active_state_lbl: '金库加密状态与剩余解封租期',
+    sv_btn_make_perm: '切换为永久不回锁',
     sv_btn_seal_now: '立即清零内存并锁死金库',
     sv_masked_keys_lbl: '受金库保护的实盘 API 密钥索引（永不回显明文）',
     sv_unseal_box_title: 'MFA + 三选一凭证解封面板',
@@ -1760,6 +1761,7 @@ const I18N = {
     sv_ph_totp: '6 位動態驗證碼',
     sv_btn_activate: '驗證 MFA 並啟用零信任金庫',
     sv_active_state_lbl: '金庫加密狀態與剩餘解封租期',
+    sv_btn_make_perm: '切換為永久不回鎖',
     sv_btn_seal_now: '立即清零記憶體並鎖死金庫',
     sv_masked_keys_lbl: '受金庫保護的實盤 API 金鑰索引（永不回顯明文）',
     sv_unseal_box_title: 'MFA + 三選一憑證解封面板',
@@ -2175,6 +2177,7 @@ const I18N = {
     sv_ph_totp: '6-digit TOTP code',
     sv_btn_activate: 'Verify MFA & Activate Vault',
     sv_active_state_lbl: 'Vault Encryption State & Remaining Unseal Lease',
+    sv_btn_make_perm: 'Switch to Permanent',
     sv_btn_seal_now: 'Zeroize Memory & Seal Vault Now',
     sv_masked_keys_lbl: 'Vault-Protected Live API Keys (Plaintext Never Echoed)',
     sv_unseal_box_title: 'MFA + 1-of-3 Factor Unseal Panel',
@@ -2278,6 +2281,9 @@ function setLanguage(lang, persist = false) {
     renderLabAll();
   }
   if (_pulseArbCache) renderPulseArbAndExec(_pulseArbCache);
+  if (typeof _cryptoOmniCache !== 'undefined' && _cryptoOmniCache && typeof renderCryptoOmni === 'function') {
+    renderCryptoOmni(_cryptoOmniCache);
+  }
   if (_chronosCache) renderChronosCard(_chronosCache);
   if (typeof _predictionCache !== 'undefined' && _predictionCache && typeof renderPredictionOverview === 'function') {
     renderPredictionOverview(_predictionCache);
