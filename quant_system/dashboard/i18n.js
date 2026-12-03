@@ -2259,6 +2259,7 @@ function applyLanguageToDom() {
     const val = t(k);
     if (k === 'beginner_banner_txt' || k === 'live_lock_bar_html') el.innerHTML = val;
     else el.textContent = val;
+    delete el.__pqLastHtml;
   });
   document.querySelectorAll('[data-i18n-placeholder]').forEach(el => {
     const k = el.getAttribute('data-i18n-placeholder');

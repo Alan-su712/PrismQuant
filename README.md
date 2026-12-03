@@ -15,17 +15,9 @@
 
 PrismQuant 是一款面向专业量化开发者与自托管研究者的本地优先开源终端。全部行情解析、点时（PIT）回测、几何/谱算子推演、模拟/实盘独立账本与 NIST `AES-256-GCM` 凭据加密均运行于你的**本地主机**（Zero-Cloud Telemetry），通过物理隔离的 **TradFi（美股/期权/SEC）**、**Crypto（7×24 现货与 U 本位永续合约）** 与 **Prediction（Polymarket 预测市场）** 三大业务域，打通从学术假设预注册检验到风控执行的全链路。
 
-| 🇨🇳 简体中文 · 瑞士日间主题 (`Light`) | 🇺🇸 English · 机构暗夜主题 (`Dark`) |
+| ☀️ 瑞士日间主题 (`Light`) | 🌙 机构暗夜主题 (`Dark`) |
 | :---: | :---: |
-| ![PrismQuant 中文日间总览](docs/assets/dashboard_zh_light.png) | ![PrismQuant English Dark Overview](docs/assets/dashboard_en_dark.png) |
-
-<details>
-<summary><b>🔬 点击展开：V5 实验室（OPRA 做市商 GEX 磁吸墙 · Breeden-Litzenberger 左尾密度 · 红蓝对抗投委会）实机预览</b></summary>
-<br>
-
-![PrismQuant V5 Lab OPRA GEX & RND](docs/assets/dashboard_lab_gex.png)
-
-</details>
+| ![PrismQuant 日间主题总览](docs/assets/dashboard_zh_light.png) | ![PrismQuant 暗夜主题总览](docs/assets/dashboard_zh_dark.png) |
 
 ### ⚡ 5 秒零密钥体验（无需 API Key / 外部数据包）
 
