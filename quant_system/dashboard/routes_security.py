@@ -19,6 +19,7 @@ from quant_system.secrets_store import (
 )
 from quant_system.security import (
     VaultError,
+    VaultSealedError,
     VaultSecurityError,
     audit_exchange_api_permissions,
     build_otpauth_uri,

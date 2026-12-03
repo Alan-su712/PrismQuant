@@ -13,7 +13,7 @@ import time
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Callable, Sequence
+from typing import Any, Callable, Sequence
 
 from quant_system.broker.base import BrokerError, Quote
 from quant_system.broker.live_broker import LiveBroker

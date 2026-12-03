@@ -4,7 +4,7 @@
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg?logo=python&logoColor=white)](pyproject.toml)
-[![Tests: 580+ Pytest Suite](https://img.shields.io/badge/Tests-580%2B%20Pytest%20Suite-0A9EDC.svg)](.github/workflows/ci.yml)
+[![Tests: 625+ Pytest Suite](https://img.shields.io/badge/Tests-625%2B%20Pytest%20Suite-0A9EDC.svg)](.github/workflows/ci.yml)
 [![Local-First: Zero-Cloud](https://img.shields.io/badge/Local--First-Zero--Cloud-10B981.svg)](SECURITY.md)
 [![Tri-Track: TradFi + Crypto + Prediction](https://img.shields.io/badge/Tri--Track-TradFi%20%2B%20Crypto%20%2B%20Prediction-8B5CF6.svg)](ARCHITECTURE.md)
 

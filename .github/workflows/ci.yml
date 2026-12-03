@@ -39,14 +39,24 @@ jobs:
         with:
           node-version: "20"
 
-      - name: Install PrismQuant & pytest
+      - name: Install PrismQuant & dev quality gates
         run: |
           python -m pip install --upgrade pip
-          pip install -e . pytest
+          pip install -e ".[dev]"
 
-      - name: Verify CLI entrypoint
+      - name: Verify CLI entrypoint & Zero-Key Quickstart
         run: |
           pquant --help
+          python examples/quickstart_demo.py
+
+      - name: Static Fatal-Error Lint (ruff)
+        run: |
+          ruff check --select E9,F63,F7,F82 quant_system prismquant research tests examples
+
+      - name: Verify Packaging (sdist + wheel asset & secret hygiene)
+        run: |
+          python -m build
+          python -c "import glob, zipfile; whls=glob.glob('dist/*.whl'); assert len(whls)==1, whls; z=zipfile.ZipFile(whls[0]); names=z.namelist(); assert any(n.endswith('quant_system/dashboard/index.html') for n in names); assert any(n.endswith('quant_system/dashboard/app_panels.js') for n in names); assert not any('.runtime' in n or n.endswith('.dpapi') or n.endswith('.pqv') for n in names); print('WHEEL_OK:', whls[0], 'files=', len(names))"
 
       - name: Run kernel-bench if available
         shell: bash
