@@ -459,3 +459,85 @@ def test_futures_risk_guard_blocks_unsafe_leverage_entry(tmp_path: Path) -> None
     )
     assert ok_res.approved is True
     assert ok_res.buffer_ratio >= 2.2
+
+
+def test_vault_permanent_unseal_persists_across_restart_and_never_locks_after_24h(tmp_path: Path) -> None:
+    """图7恶性Bug回归：选「永久保持解封（本机硬件锁）」后跨重启、超 24h / 30d 均不回锁；手动封存或急停立刻清零。"""
+    from quant_system.security.sovereign_vault import (
+        SovereignVault,
+        generate_recovery_key,
+    )
+    from quant_system.security.totp_qr import compute_totp, generate_totp_secret
+
+    vault_path = tmp_path / "perm-vault.pqv"
+    v1 = SovereignVault(vault_path=vault_path)
+    totp_sec = generate_totp_secret()
+    rk = generate_recovery_key()
+    t0 = 1_760_000_000.0
+
+    # 1. 初始化默认 24h，随后通过 switch_session_policy 一键切为「永久保持解封（本机硬件锁）」
+    v1.enroll(
+        master_password="StrongPassword2026!",
+        security_qa=[("Q1", "Ans1"), ("Q2", "Ans2")],
+        totp_secret_b32=totp_sec,
+        totp_code=compute_totp(totp_sec, timestamp=t0),
+        recovery_key=rk,
+        initial_live_secrets={"binance_api_key": "bn-key-perm-001"},
+        ttl_seconds=86_400,
+        now=t0,
+    )
+    sw = v1.switch_session_policy(persist_permanent=True, ttl_seconds=0, now=t0 + 10.0)
+    assert sw["ok"] is True
+    assert sw["persist_permanent"] is True
+    assert sw["never_expire"] is True
+    assert vault_path.with_suffix(".session").exists()
+
+    # 2. 模拟看板重启（全新实例）且时间推进 45 天（远超原 24h 上限）——必须自动恢复且不回锁！
+    v2 = SovereignVault(vault_path=vault_path)
+    t_45d = t0 + 45 * 86_400.0
+    st2 = v2.status(now=t_45d)
+    assert st2["enrolled"] is True
+    assert st2["sealed"] is False
+    assert st2["never_expire"] is True
+    assert st2["persist_permanent"] is True
+    assert st2["memory_only"] is False
+    assert v2.get_live_secret("binance_api_key", now=t_45d) == "bn-key-perm-001"
+
+    # 3. 手动封存后必须立即销毁永久票据，新实例进入封存态
+    v2.seal_and_zeroize(emergency=False, reason="manual_seal")
+    assert not vault_path.with_suffix(".session").exists()
+    v3 = SovereignVault(vault_path=vault_path)
+    assert v3.status(now=t_45d + 5.0)["sealed"] is True
+
+    # 4. 通过 unseal(persist_permanent=True) 再次永久解封，跨重启 100 天仍保持解封
+    t_re = t_45d + 60.0
+    u_res = v3.unseal(
+        totp_code=compute_totp(totp_sec, timestamp=t_re),
+        auth_method="password",
+        master_password="StrongPassword2026!",
+        ttl_seconds=0,
+        persist_permanent=True,
+        now=t_re,
+    )
+    assert u_res["persist_permanent"] is True
+    assert u_res["memory_only"] is False
+    v4 = SovereignVault(vault_path=vault_path)
+    assert v4.status(now=t_re + 100 * 86_400.0)["sealed"] is False
+    assert v4.status(now=t_re + 100 * 86_400.0)["persist_permanent"] is True
+
+    # 5. 用户显式选择 7 天租期 (allow_extended_ttl=True) 不应再被截断为 24h
+    t_7d_start = t_re + 120.0
+    u7 = v4.unseal(
+        totp_code=compute_totp(totp_sec, timestamp=t_7d_start),
+        auth_method="password",
+        master_password="StrongPassword2026!",
+        ttl_seconds=7 * 86_400,
+        persist_permanent=False,
+        allow_extended_ttl=True,
+        now=t_7d_start,
+    )
+    assert u7["disk_ttl_seconds"] == 7 * 86_400
+    v5 = SovereignVault(vault_path=vault_path)
+    assert v5.status(now=t_7d_start + 3 * 86_400.0)["sealed"] is False
+    assert v5.status(now=t_7d_start + 8 * 86_400.0)["sealed"] is True
+

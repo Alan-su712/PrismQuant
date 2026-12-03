@@ -49,6 +49,7 @@ if TYPE_CHECKING:
 VAULT_SCHEMA_VERSION = 2
 VAULT_MAGIC = "PQV2"
 MAX_SESSION_TTL_SECONDS = 86_400
+MAX_EXTENDED_SESSION_TTL_SECONDS = 30 * 86_400
 BRUTE_FORCE_HARD_LOCKOUT_SECONDS = 3_600.0
 
 _SCRYPT_N = 16384
@@ -340,6 +341,7 @@ class SovereignVault:
         self._unsealed_until: float = 0.0
         self._ttl_seconds: int = MAX_SESSION_TTL_SECONDS
         self._never_expire: bool = False
+        self._memory_only: bool = False
         self._enrolled_at: float = 0.0
         self._replay_cache: set[tuple[int, str]] = set()
 
@@ -427,21 +429,35 @@ class SovereignVault:
         ttl_seconds: int,
         enrolled_at: float,
         never_expire: bool = False,
+        persist_permanent: bool = False,
+        max_ttl_seconds: int = MAX_SESSION_TTL_SECONDS,
     ) -> None:
-        # 严禁 ttl<=0 或无限期会话将 DEK 持久化至磁盘
-        if never_expire or int(ttl_seconds) <= 0:
+        # 未显式启用本机硬件锁永久会话时，ttl<=0 或 never_expire 严禁将 DEK 持久化至磁盘
+        is_perm_disk = bool(persist_permanent)
+        if not is_perm_disk and (never_expire or int(ttl_seconds) <= 0):
             self._shred_session_file_unlocked()
             return
         if len(dek) != _DEK_LEN or len(session_aes_key) != 32 or not session_token:
             return
 
-        capped_ttl = min(int(ttl_seconds), MAX_SESSION_TTL_SECONDS)
-        capped_until = float(unsealed_until)
+        if is_perm_disk:
+            capped_ttl = 0
+            capped_until = 0.0
+            extended_flag = False
+        else:
+            eff_cap = max(MAX_SESSION_TTL_SECONDS, min(int(max_ttl_seconds), MAX_EXTENDED_SESSION_TTL_SECONDS))
+            capped_ttl = min(int(ttl_seconds), eff_cap)
+            capped_until = float(unsealed_until)
+            extended_flag = capped_ttl > MAX_SESSION_TTL_SECONDS
+
         inner_doc = {
             "dek": _b64e(dek),
             "session_token": str(session_token),
             "unsealed_until": capped_until,
             "ttl_seconds": capped_ttl,
+            "never_expire": is_perm_disk,
+            "persist_permanent": is_perm_disk,
+            "extended_ttl": extended_flag,
             "enrolled_at": float(enrolled_at),
         }
         inner_raw = json.dumps(inner_doc, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
@@ -457,7 +473,9 @@ class SovereignVault:
             "cipher": cipher_env,
             "unsealed_until": capped_until,
             "ttl_seconds": capped_ttl,
-            "never_expire": False,
+            "never_expire": is_perm_disk,
+            "persist_permanent": is_perm_disk,
+            "extended_ttl": extended_flag,
             "enrolled_at": float(enrolled_at),
         }
         raw = json.dumps(outer_doc, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
@@ -498,27 +516,31 @@ class SovereignVault:
                 self._shred_session_file_unlocked()
                 return False
 
-            # 拒绝旧版明文内层票据或任何声明无限期/超出 24h TTL 上限的票据
+            # 拒绝旧版明文内层票据或未显式签认的伪造无限期票据
+            outer_perm = bool(doc.get("persist_permanent", False)) and bool(doc.get("never_expire", False))
             if (
                 doc.get("v") != VAULT_SCHEMA_VERSION
                 or doc.get("magic") != VAULT_MAGIC
                 or not isinstance(doc.get("cipher"), dict)
-                or bool(doc.get("never_expire", False))
+                or (bool(doc.get("never_expire", False)) and not outer_perm)
             ):
                 self._shred_session_file_unlocked()
                 return False
 
             until = float(doc.get("unsealed_until", 0.0))
             raw_ttl = int(doc.get("ttl_seconds", 0))
-            if (
-                raw_ttl <= 0
-                or raw_ttl > MAX_SESSION_TTL_SECONDS
-                or until <= 0.0
-                or cur > until
-                or (until - cur) > (MAX_SESSION_TTL_SECONDS + 5.0)
-            ):
-                self._shred_session_file_unlocked()
-                return False
+            outer_ext = bool(doc.get("extended_ttl", False))
+            max_allowed = MAX_EXTENDED_SESSION_TTL_SECONDS if outer_ext else MAX_SESSION_TTL_SECONDS
+            if not outer_perm:
+                if (
+                    raw_ttl <= 0
+                    or raw_ttl > max_allowed
+                    or until <= 0.0
+                    or cur > until
+                    or (until - cur) > (max_allowed + 5.0)
+                ):
+                    self._shred_session_file_unlocked()
+                    return False
 
             expected_enrolled = float(payload.get("enrolled_at", 0.0))
             sess_enrolled = float(doc.get("enrolled_at", 0.0))
@@ -540,8 +562,12 @@ class SovereignVault:
             inner_until = float(inner_doc.get("unsealed_until", 0.0))
             inner_ttl = int(inner_doc.get("ttl_seconds", 0))
             inner_enrolled = float(inner_doc.get("enrolled_at", 0.0))
+            inner_perm = bool(inner_doc.get("persist_permanent", False)) and bool(inner_doc.get("never_expire", False))
+            inner_ext = bool(inner_doc.get("extended_ttl", False))
             if (
-                abs(inner_until - until) > 1e-3
+                inner_perm != outer_perm
+                or inner_ext != outer_ext
+                or abs(inner_until - until) > 1e-3
                 or inner_ttl != raw_ttl
                 or abs(inner_enrolled - expected_enrolled) > 1e-3
             ):
@@ -550,7 +576,6 @@ class SovereignVault:
 
             dek = _b64d(str(inner_doc.get("dek", "")))
             tok = str(inner_doc.get("session_token") or "").strip()
-            ttl_s = min(MAX_SESSION_TTL_SECONDS, max(60, raw_ttl))
             if len(dek) != _DEK_LEN or not tok:
                 self._shred_session_file_unlocked()
                 return False
@@ -559,9 +584,16 @@ class SovereignVault:
                 self._dek_buf = bytearray(dek)
                 self._session_aes_key = bytearray(session_aes_key)
                 self._session_token = tok
-                self._unsealed_until = until
-                self._ttl_seconds = ttl_s
-                self._never_expire = False
+                if outer_perm:
+                    self._unsealed_until = 0.0
+                    self._ttl_seconds = 0
+                    self._never_expire = True
+                    self._memory_only = False
+                else:
+                    self._unsealed_until = until
+                    self._ttl_seconds = min(max_allowed, max(60, raw_ttl))
+                    self._never_expire = False
+                    self._memory_only = False
                 self._enrolled_at = expected_enrolled
             return True
         except Exception:  # noqa: BLE001
@@ -584,7 +616,7 @@ class SovereignVault:
             ):
                 return
             ttl_s = min(
-                MAX_SESSION_TTL_SECONDS,
+                MAX_EXTENDED_SESSION_TTL_SECONDS,
                 max(60, int(self._ttl_seconds or MAX_SESSION_TTL_SECONDS)),
             )
             remain = self._unsealed_until - cur
@@ -597,6 +629,7 @@ class SovereignVault:
                     unsealed_until=self._unsealed_until,
                     ttl_seconds=ttl_s,
                     enrolled_at=self._enrolled_at,
+                    max_ttl_seconds=MAX_EXTENDED_SESSION_TTL_SECONDS if ttl_s > MAX_SESSION_TTL_SECONDS else MAX_SESSION_TTL_SECONDS,
                 )
 
     # ------------------------------------------------------------------
@@ -619,6 +652,7 @@ class SovereignVault:
             self._session_token = None
             self._unsealed_until = 0.0
             self._never_expire = False
+            self._memory_only = False
 
     def _check_unsealed(self, *, now: float | None = None) -> bytes:
         cur = time.time() if now is None else float(now)
@@ -712,6 +746,8 @@ class SovereignVault:
                 or ((not self._never_expire) and cur > self._unsealed_until)
             )
             never_exp_val = False if sealed else bool(self._never_expire)
+            mem_only_val = False if sealed else bool(self._never_expire and self._memory_only)
+            persist_perm_val = False if sealed else bool(self._never_expire and not self._memory_only)
             unsealed_until_val = 0.0 if (sealed or never_exp_val) else self._unsealed_until
             ttl_val = 0 if never_exp_val else int(self._ttl_seconds)
 
@@ -729,7 +765,8 @@ class SovereignVault:
             "unsealed_until": unsealed_until_val,
             "ttl_seconds": ttl_val,
             "never_expire": never_exp_val,
-            "memory_only": never_exp_val,
+            "persist_permanent": persist_perm_val,
+            "memory_only": mem_only_val,
             "auto_renew": not never_exp_val,
             "recovery_key_hint": str(payload.get("recovery_key_hint", "")),
             "security_questions": list(payload.get("security_questions", [])),
@@ -750,15 +787,19 @@ class SovereignVault:
         recovery_key: str,
         initial_live_secrets: dict[str, str] | None = None,
         ttl_seconds: int = MAX_SESSION_TTL_SECONDS,
+        persist_permanent: bool = False,
+        allow_extended_ttl: bool = False,
         now: float | None = None,
     ) -> dict[str, Any]:
-        """初始化三槽封装零信任金库 (PQV2 / AES-256-GCM) 并完成首次内存解封。"""
+        """初始化三槽封装零信任金库 (PQV2 / AES-256-GCM) 并完成首次解封。"""
         if self.vault_path.exists():
             raise VaultSecurityError("实盘安全金库已初始化，请先解锁或执行销毁重置")
         raw_ttl = int(ttl_seconds)
-        memory_only = raw_ttl <= 0
-        mem_ttl = 0 if memory_only else raw_ttl
-        disk_ttl = 0 if memory_only else min(raw_ttl, MAX_SESSION_TTL_SECONDS)
+        is_perm_disk = bool(persist_permanent)
+        memory_only = (not is_perm_disk) and (raw_ttl <= 0)
+        eff_cap = MAX_EXTENDED_SESSION_TTL_SECONDS if allow_extended_ttl else MAX_SESSION_TTL_SECONDS
+        mem_ttl = 0 if (is_perm_disk or memory_only) else raw_ttl
+        disk_ttl = 0 if (is_perm_disk or memory_only) else min(raw_ttl, eff_cap)
 
         cur = time.time() if now is None else float(now)
         pwd_bytes = _validate_master_password(master_password)
@@ -837,9 +878,10 @@ class SovereignVault:
                 self._dek_buf = bytearray(dek)
                 self._session_aes_key = bytearray(session_aes_key)
                 self._session_token = secrets.token_urlsafe(32)
-                self._never_expire = memory_only
-                self._unsealed_until = 0.0 if memory_only else (cur + mem_ttl)
-                self._ttl_seconds = mem_ttl
+                self._never_expire = is_perm_disk or memory_only
+                self._memory_only = memory_only
+                self._unsealed_until = 0.0 if (is_perm_disk or memory_only) else (cur + disk_ttl)
+                self._ttl_seconds = 0 if (is_perm_disk or memory_only) else disk_ttl
                 self._enrolled_at = float(payload["enrolled_at"])
                 self._replay_cache.clear()
                 if memory_only:
@@ -849,10 +891,12 @@ class SovereignVault:
                         dek=dek,
                         session_aes_key=session_aes_key,
                         session_token=self._session_token,
-                        unsealed_until=cur + disk_ttl,
+                        unsealed_until=0.0 if is_perm_disk else (cur + disk_ttl),
                         ttl_seconds=disk_ttl,
                         enrolled_at=self._enrolled_at,
-                        never_expire=False,
+                        never_expire=is_perm_disk,
+                        persist_permanent=is_perm_disk,
+                        max_ttl_seconds=eff_cap,
                     )
         finally:
             dek = b""
@@ -863,6 +907,8 @@ class SovereignVault:
             "session_token": self._session_token,
             "ttl_seconds": mem_ttl,
             "disk_ttl_seconds": disk_ttl,
+            "never_expire": is_perm_disk or memory_only,
+            "persist_permanent": is_perm_disk,
             "memory_only": memory_only,
             "recovery_key_hint": payload["recovery_key_hint"],
             "masked_keys": dict(masked_index),
@@ -989,14 +1035,21 @@ class SovereignVault:
         security_answers: Sequence[str] | None = None,
         recovery_key: str = "",
         ttl_seconds: int = MAX_SESSION_TTL_SECONDS,
+        persist_permanent: bool = False,
+        allow_extended_ttl: bool = False,
         now: float | None = None,
         is_emergency_recovery: bool = False,
     ) -> dict[str, Any]:
-        """双因子解封金库：TOTP (防重放) + 三槽之一。ttl_seconds<=0 表示仅内存态解封（绝不写入 .session 文件）。"""
+        """双因子解封金库：TOTP (防重放) + 三槽之一。
+        - persist_permanent=True：用户显式启用本机硬件锁永久解封（跨重启永不回锁，直到手动封存或 KILL）；
+        - persist_permanent=False 且 ttl_seconds<=0：仅内存态解封（绝不写入 .session 文件）。
+        """
         raw_ttl = int(ttl_seconds)
-        memory_only = raw_ttl <= 0
-        mem_ttl = 0 if memory_only else raw_ttl
-        disk_ttl = 0 if memory_only else min(raw_ttl, MAX_SESSION_TTL_SECONDS)
+        is_perm_disk = bool(persist_permanent)
+        memory_only = (not is_perm_disk) and (raw_ttl <= 0)
+        eff_cap = MAX_EXTENDED_SESSION_TTL_SECONDS if allow_extended_ttl else MAX_SESSION_TTL_SECONDS
+        mem_ttl = 0 if (is_perm_disk or memory_only) else raw_ttl
+        disk_ttl = 0 if (is_perm_disk or memory_only) else min(raw_ttl, eff_cap)
         cur = time.time() if now is None else float(now)
 
         with self._lock, FileLock(self.vault_path.with_suffix(".lock")):
@@ -1100,9 +1153,10 @@ class SovereignVault:
             self._dek_buf = bytearray(dek)
             self._session_aes_key = bytearray(session_aes_key)
             self._session_token = secrets.token_urlsafe(32)
-            self._never_expire = memory_only
-            self._unsealed_until = 0.0 if memory_only else (cur + mem_ttl)
-            self._ttl_seconds = mem_ttl
+            self._never_expire = is_perm_disk or memory_only
+            self._memory_only = memory_only
+            self._unsealed_until = 0.0 if (is_perm_disk or memory_only) else (cur + disk_ttl)
+            self._ttl_seconds = 0 if (is_perm_disk or memory_only) else disk_ttl
             self._enrolled_at = float(payload.get("enrolled_at", 0.0))
             if memory_only:
                 self._shred_session_file_unlocked()
@@ -1111,10 +1165,12 @@ class SovereignVault:
                     dek=dek,
                     session_aes_key=session_aes_key,
                     session_token=self._session_token,
-                    unsealed_until=cur + disk_ttl,
+                    unsealed_until=0.0 if is_perm_disk else (cur + disk_ttl),
                     ttl_seconds=disk_ttl,
                     enrolled_at=self._enrolled_at,
-                    never_expire=False,
+                    never_expire=is_perm_disk,
+                    persist_permanent=is_perm_disk,
+                    max_ttl_seconds=eff_cap,
                 )
             dek = b""
             session_aes_key = b""
@@ -1124,9 +1180,60 @@ class SovereignVault:
                 "session_token": self._session_token,
                 "ttl_seconds": mem_ttl,
                 "disk_ttl_seconds": disk_ttl,
-                "never_expire": memory_only,
+                "never_expire": is_perm_disk or memory_only,
+                "persist_permanent": is_perm_disk,
                 "memory_only": memory_only,
             }
+
+    def switch_session_policy(
+        self,
+        *,
+        persist_permanent: bool = False,
+        ttl_seconds: int = MAX_SESSION_TTL_SECONDS,
+        allow_extended_ttl: bool = True,
+        now: float | None = None,
+    ) -> dict[str, Any]:
+        """在当前已解封态下原地切换会话租期策略（支持一键切换为本机硬件锁永久不回锁）。"""
+        cur = time.time() if now is None else float(now)
+        dek = self._check_unsealed(now=cur)
+        raw_ttl = int(ttl_seconds)
+        is_perm_disk = bool(persist_permanent)
+        memory_only = (not is_perm_disk) and (raw_ttl <= 0)
+        eff_cap = MAX_EXTENDED_SESSION_TTL_SECONDS if allow_extended_ttl else MAX_SESSION_TTL_SECONDS
+        disk_ttl = 0 if (is_perm_disk or memory_only) else max(3600, min(raw_ttl, eff_cap))
+
+        with self._lock, FileLock(self.vault_path.with_suffix(".lock")):
+            payload = self._read_vault_unlocked()
+            session_aes_key = self._derive_session_aes_key(payload)
+            self._session_aes_key = bytearray(session_aes_key)
+            if not self._session_token:
+                self._session_token = secrets.token_urlsafe(32)
+            self._enrolled_at = float(payload.get("enrolled_at", self._enrolled_at or 0.0))
+            self._never_expire = is_perm_disk or memory_only
+            self._memory_only = memory_only
+            self._unsealed_until = 0.0 if (is_perm_disk or memory_only) else (cur + disk_ttl)
+            self._ttl_seconds = 0 if (is_perm_disk or memory_only) else disk_ttl
+            if memory_only:
+                self._shred_session_file_unlocked()
+            else:
+                self._write_session_file_unlocked(
+                    dek=dek,
+                    session_aes_key=session_aes_key,
+                    session_token=self._session_token,
+                    unsealed_until=self._unsealed_until,
+                    ttl_seconds=disk_ttl,
+                    enrolled_at=self._enrolled_at,
+                    never_expire=is_perm_disk,
+                    persist_permanent=is_perm_disk,
+                    max_ttl_seconds=eff_cap,
+                )
+        return {
+            "ok": True,
+            "ttl_seconds": self._ttl_seconds,
+            "never_expire": self._never_expire,
+            "persist_permanent": is_perm_disk,
+            "memory_only": memory_only,
+        }
 
     def verify_step_up_mfa(
         self,

@@ -3036,7 +3036,17 @@ function renderPulseArbAndExec(d) {
     ? loc('三所实时行情', 'Live 3-Venue')
     : loc('确定性快照回退', 'Synthetic Snapshot');
 
-  // 左栏：跨所永续费率差与基差套利榜
+  // 左栏：跨所永续费率差与基差套利榜（配对称 3 联 KPI 与右栏等高对齐）
+  const bestOpp = opps.length
+    ? opps.reduce((a, b) => (Number(b.net_apr_pct || 0) > Number(a.net_apr_pct || 0) ? b : a), opps[0])
+    : null;
+  const bestApr = bestOpp ? Number(bestOpp.net_apr_pct || 0) : 0;
+  const bestAprCls = bestApr >= 15 ? 'gain' : (bestApr >= 8 ? 'warn-c' : (bestApr > 0 ? '' : 'muted'));
+  const maxSpread8h = opps.length
+    ? Math.max(...opps.map(o => Math.abs(Number(o.funding_diff_8h_pct || 0))))
+    : 0;
+  const bestBeH = bestOpp ? Number(bestOpp.breakeven_hours || 0) : 0;
+
   let leftHtml = `
     <div class="pulse-panel">
       <div class="pulse-panel-head">
@@ -3045,6 +3055,23 @@ function renderPulseArbAndExec(d) {
           <div class="pulse-panel-sub">${loc('数据源', 'Source')}: ${escapeHtml(srcLabel)} · ${loc('可套利', 'Actionable')}: ${arb.actionable_count || 0}/${arb.opportunity_count || 0}${connected.length ? ` (${escapeHtml(connected.join(', '))})` : ''}</div>
         </div>
         <span class="pill pill-info">${loc('点击行切换拆单标的', 'Click Row to Slice')}</span>
+      </div>
+      <div class="pulse-kpi-grid">
+        <div class="lab-kpi accent-gain">
+          <div class="lab-kpi-k">${loc('最优净年化 APR', 'Best Net APR')}</div>
+          <div class="lab-kpi-v ${bestAprCls}">${bestApr >= 0 ? '+' : ''}${bestApr.toFixed(2)}%</div>
+          <div class="lab-kpi-sub">${bestOpp ? escapeHtml(bestOpp.symbol || '-') : '-'} · ${bestBeH >= 9000 || bestBeH <= 0 ? '-' : `${loc('回本', 'BE')} ${bestBeH.toFixed(1)}h`}</div>
+        </div>
+        <div class="lab-kpi accent-brand">
+          <div class="lab-kpi-k">${loc('可执行套利对', 'Actionable Pairs')}</div>
+          <div class="lab-kpi-v">${arb.actionable_count || 0} <span style="font-size:12px;font-weight:600;color:var(--muted);">/ ${arb.opportunity_count || opps.length}</span></div>
+          <div class="lab-kpi-sub">${connected.length ? escapeHtml(connected.map(v => String(v).toUpperCase()).join(' · ')) : loc('多所在线', 'Multi-Venue')}</div>
+        </div>
+        <div class="lab-kpi accent-brand">
+          <div class="lab-kpi-k">${loc('最大 8h 费率差', 'Peak 8h Spread')}</div>
+          <div class="lab-kpi-v">+${maxSpread8h.toFixed(4)}%</div>
+          <div class="lab-kpi-sub">${loc('扣双边手续费后排序', 'Ranked net of fees')}</div>
+        </div>
       </div>
       <div class="table-box"><table class="pulse-table"><thead><tr>
         <th>${loc('标的', 'Symbol')}</th>
@@ -3797,6 +3824,8 @@ function renderSecurityVaultPane(payload) {
 
   const nowSec = Date.now() / 1000;
   const isPermUnseal = sv.sealed === false && (Boolean(sv.never_expire) || Number(sv.ttl_seconds) === 0);
+  const isPersistPerm = isPermUnseal && Boolean(sv.persist_permanent) && !Boolean(sv.memory_only);
+  const isMemoryOnly = isPermUnseal && Boolean(sv.memory_only);
   const remainSec = (sv.sealed === false && !isPermUnseal && sv.unsealed_until) ? Math.max(0, sv.unsealed_until - nowSec) : 0;
   const heroEl = document.getElementById('vaultHeroBanner');
   const titleEl = document.getElementById('vaultActiveTitle');
@@ -3809,8 +3838,10 @@ function renderSecurityVaultPane(payload) {
       titleEl.innerHTML = `<span>${loc('安全金库已进入急停强锁状态', 'Vault Emergency Locked')}</span><span class="pill pill-loss">${loc('内存已清零', 'Zeroized')}</span>`;
     } else if (sv.sealed !== false) {
       titleEl.innerHTML = `<span>${loc('安全金库处于加密封存态', 'Security Vault Sealed')}</span><span class="pill pill-warn">${loc('内存已清零', 'Zeroized')}</span>`;
-    } else if (isPermUnseal) {
+    } else if (isPersistPerm) {
       titleEl.innerHTML = `<span>${loc('安全金库已永久解封', 'Security Vault Permanently Active')}</span><span class="pill pill-gain">${loc('永久有效 · 本机硬件锁', 'Permanent · HW-Locked')}</span>`;
+    } else if (isMemoryOnly) {
+      titleEl.innerHTML = `<span>${loc('安全金库已纯内存解封', 'Security Vault Active (Memory Only)')}</span><span class="pill pill-info">${loc('零落盘 · 重启即锁', 'RAM Only · Locks on Restart')}</span>`;
     } else {
       titleEl.innerHTML = `<span>${loc('安全金库已限时解封', 'Security Vault Active')}</span><span class="pill pill-gain">${loc('剩余租期 ', 'TTL ')}${_fmtCountdownSeconds(remainSec)}</span>`;
     }
@@ -3821,8 +3852,12 @@ function renderSecurityVaultPane(payload) {
       metaEl.textContent = `${loc('急停触发后所有实盘 API 密文已数学锁死，必须通过 Authenticator + 恢复因子验证解封', 'All live API secrets are mathematically locked; verify Authenticator + recovery factor to resume')} · ${pqHint}`;
     } else if (sv.sealed !== false) {
       metaEl.textContent = `${loc('实盘 API 密钥当前不可读取，模拟盘与只读行情仍可正常使用', 'Live API credentials are sealed & unreadable; paper mode and read-only views remain active')} · ${pqHint}`;
+    } else if (isPersistPerm) {
+      metaEl.textContent = `${loc('已启用本机硬件锁永久解封（跨重启永不自动回锁；仅在手动锁死或触发 KILL 时立即物理清零）', 'Hardware-locked permanent unseal active (never auto-locks across restarts; manual seal or KILL shreds immediately)')} · ${pqHint}`;
+    } else if (isMemoryOnly) {
+      metaEl.textContent = `${loc('当前为纯内存零落盘模式（不写 .session 票据，重启看板后自动回锁）', 'Memory-only zero-disk session active (no .session file on disk; auto-seals on restart)')} · ${pqHint}`;
     } else {
-      metaEl.textContent = `${loc('已启用本机硬件锁会话与活跃自动续期（重启看板无需重复验证；点右侧锁死或 KILL 立即物理清零）', 'Hardware-locked local session & active auto-renewal enabled (survives dashboard restart; manual seal or KILL shreds immediately)')} · ${pqHint}`;
+      metaEl.textContent = `${loc('已启用本机硬件锁定时会话（到期自动回锁；可随时一键切换为永久不回锁，或点右侧锁死 / KILL 立即清零）', 'Hardware-locked timed session active (auto-locks on expiry; switch to permanent anytime, or manual seal / KILL shreds immediately)')} · ${pqHint}`;
     }
   }
 
@@ -3842,6 +3877,11 @@ function renderSecurityVaultPane(payload) {
     unsealBox.style.display = sv.sealed !== false ? 'block' : 'none';
     _populateQaLabels('vaultUnseal', sv);
   }
+  const permBtn = document.getElementById('btnVaultMakePerm');
+  if (permBtn) {
+    permBtn.style.display = (sv.sealed === false && !sv.emergency_locked && !isPersistPerm) ? '' : 'none';
+    permBtn.textContent = loc('切换为永久不回锁', 'Switch to Permanent');
+  }
   const sealBtn = document.getElementById('btnSealVault');
   if (sealBtn) sealBtn.disabled = sv.sealed !== false && !sv.emergency_locked;
 }
@@ -3850,6 +3890,7 @@ const _AUDIT_EVENT_LABELS = {
   VAULT_ENROLLED: ['四要素安全金库激活完成', 'Vault Enrolled & Activated'],
   VAULT_ENROLL_FAILED: ['安全金库初始化校验失败', 'Vault Enrollment Failed'],
   VAULT_UNSEALED: ['安全金库 MFA 验证解封', 'Vault Unsealed via MFA'],
+  VAULT_SESSION_POLICY_UPDATED: ['更新金库会话租期策略', 'Vault Session Policy Updated'],
   VAULT_UNSEAL_FAILED: ['金库解封验证失败', 'Vault Unseal Denied'],
   VAULT_SEALED: ['手动封存并清零金库内存', 'Vault Sealed & Zeroized'],
   VAULT_EMERGENCY_LOCK: ['触发紧急强锁与内存清零', 'Vault Emergency Lock & Zeroize'],
@@ -4153,22 +4194,53 @@ function initVaultTtlSelect() {
       badgeClass: 'pill-info',
     },
     {
-      value: '0',
+      value: 'permanent',
       label: loc('永久保持解封（本机硬件锁）', 'Keep Unsealed Permanently'),
-      sub: loc('手动锁死或 KILL 前永不过期', 'Never expires until manual seal or KILL'),
+      sub: loc('跨重启永不回锁 · 仅手动锁死或 KILL 清零', 'Never auto-locks across restarts until manual seal or KILL'),
       badge: loc('永久', 'Forever'),
       badgeClass: 'pill-turbo',
     },
-  ], curVal);
+    {
+      value: 'memory',
+      label: loc('仅本次内存解封（零落盘）', 'Memory-Only (Zero Disk)'),
+      sub: loc('不写 .session 票据 · 重启即锁', 'No .session file · Auto-locks on restart'),
+      badge: loc('高安', 'RAM'),
+      badgeClass: 'pill-warn',
+    },
+  ], curVal === '0' ? 'permanent' : curVal);
+}
+
+async function switchVaultToPermanent() {
+  try {
+    const { res, data } = await postJsonApi('/api/security/session-policy', {
+      persist_permanent: true,
+      ttl_seconds: 0,
+    });
+    if (!res.ok || !data.ok) {
+      throw new Error(data.error || loc('切换永久保持解封失败', 'Failed to switch to permanent unseal'));
+    }
+    setFeedback('vaultActiveFeedback', true, loc('已切换为「永久保持解封（本机硬件锁）」，跨重启不再 24h 自动回锁。', 'Switched to Permanent HW-Locked Unseal (never auto-locks across restarts).'));
+    await loadSecurityVaultStatus();
+    await refresh();
+  } catch (err) {
+    setFeedback('vaultActiveFeedback', false, err.message || String(err));
+  }
 }
 
 async function unsealSecurityVault() {
   const totp = String(document.getElementById('vaultUnsealTotp')?.value || '').trim();
   const rawTtl = pqSelectGetValue('pqVaultUnsealTtl', '86400');
-  const ttlSec = rawTtl === '0' ? 0 : (Number(rawTtl) || 86400);
+  const isPermanent = rawTtl === 'permanent' || rawTtl === '0';
+  const isMemoryOnly = rawTtl === 'memory';
+  const ttlSec = (isPermanent || isMemoryOnly) ? 0 : (Number(rawTtl) || 86400);
   const factorBody = _buildFactorPayload('vaultUnseal');
   try {
-    const { res, data } = await postJsonApi('/api/security/unseal', Object.assign({ totp_code: totp, ttl_seconds: ttlSec }, factorBody));
+    const { res, data } = await postJsonApi('/api/security/unseal', Object.assign({
+      totp_code: totp,
+      ttl_seconds: ttlSec,
+      persist_permanent: isPermanent,
+      allow_extended_ttl: ttlSec > 86400,
+    }, factorBody));
     if (!res.ok || !data.ok) {
       if (data && (data.code === 'VAULT_AUTO_SHREDDED' || data.shredded)) {
         await loadSecurityVaultStatus();
@@ -4180,7 +4252,12 @@ async function unsealSecurityVault() {
       const el = document.getElementById(id);
       if (el) el.value = '';
     });
-    setFeedback('vaultActiveFeedback', true, loc('MFA 与凭证核验通过，安全金库已限时解封。', 'MFA verified; vault unsealed.'));
+    const okMsg = isPermanent
+      ? loc('MFA 与凭证核验通过，安全金库已永久解封（本机硬件锁，跨重启永不回锁）。', 'MFA verified; vault permanently unsealed (HW-locked, survives restarts).')
+      : (isMemoryOnly
+        ? loc('MFA 与凭证核验通过，安全金库已纯内存解封（零落盘，重启即锁）。', 'MFA verified; vault unsealed in RAM only (locks on restart).')
+        : loc('MFA 与凭证核验通过，安全金库已按所选租期解封。', 'MFA verified; vault unsealed for selected lease.'));
+    setFeedback('vaultActiveFeedback', true, okMsg);
     await loadSecurityVaultStatus();
     await refresh();
   } catch (err) {
@@ -5064,12 +5141,15 @@ let _hypRegistryState = {
   byDomain: { tradfi: null, crypto: null, prediction: null },
   loading: { tradfi: false, crypto: false, prediction: false },
   evolving: { tradfi: false, crypto: false, prediction: false },
-  drafts: {
-    tradfi: '美股趋势跟随 + 低波动回撤护盾',
-    crypto: '加密永续 24h 唐奇安突破 + 波动滤网',
-    prediction: '预测市场二元概率漂移滤波 + 极端赔率回归',
-  },
+  drafts: { tradfi: '', crypto: '', prediction: '' },
 };
+
+function _defaultHypDraft(domain) {
+  const dom = String(domain || 'tradfi');
+  if (dom === 'crypto') return loc('加密永续 24h 唐奇安突破 + 波动滤网', 'Crypto Perps 24h Donchian Breakout + Vol Filter');
+  if (dom === 'prediction') return loc('预测市场二元概率漂移滤波 + 极端赔率回归', 'Prediction Binary Prob-Drift Filter + Tail Reversion');
+  return loc('美股趋势跟随 + 低波动回撤护盾', 'US Equity Trend Following + Low-Vol Drawdown Shield');
+}
 
 function _renderDomainHypothesisTarget(domain) {
   const dom = String(domain || 'tradfi');
@@ -5130,7 +5210,7 @@ async function evolveHypothesesUI(domain = 'tradfi') {
 
 async function proposeHypothesisUI(domain = 'tradfi') {
   const dom = String(domain || 'tradfi');
-  const prompt = String(_hypRegistryState.drafts[dom] || '').trim();
+  const prompt = String(_hypRegistryState.drafts[dom] || _defaultHypDraft(dom)).trim();
   if (!prompt || _hypRegistryState.evolving[dom]) return;
   _hypRegistryState.evolving[dom] = true;
   _renderDomainHypothesisTarget(dom);
@@ -5179,7 +5259,7 @@ function _buildHypothesisRegistryHtml(domain) {
         <span class="pill pill-mute">${loc(`孵化 ${cnt.INCUBATING || 0} · 淘汰 ${cnt.DECAYED_RETIRED || 0} · 累计试验 ${trials}`, `Incub. ${cnt.INCUBATING || 0} · Retired ${cnt.DECAYED_RETIRED || 0} · Trials ${trials}`)}</span>
       </div>
       <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-        <input type="text" class="cfg-input" style="width:230px;height:28px;font-size:11.5px;" value="${escapeHtml(_hypRegistryState.drafts[dom] || '')}" oninput="_hypRegistryState.drafts['${dom}']=this.value" placeholder="${loc('输入新假设思路入库审计…', 'Propose new hypothesis...')}">
+        <input type="text" class="cfg-input" style="width:260px;height:28px;font-size:11.5px;" value="${escapeHtml(_hypRegistryState.drafts[dom] || _defaultHypDraft(dom))}" oninput="_hypRegistryState.drafts['${dom}']=this.value" placeholder="${loc('输入新假设思路入库审计…', 'Propose new hypothesis...')}">
         <button type="button" class="btn btn-primary" style="height:28px;font-size:11.5px;" ${busy ? 'disabled' : ''} onclick="proposeHypothesisUI('${dom}')">${busy ? loc('审计中…', 'Auditing...') : loc('提交并零未来验证', 'Propose & Audit')}</button>
         <button type="button" class="btn btn-ghost" style="height:28px;font-size:11.5px;" ${busy ? 'disabled' : ''} onclick="evolveHypothesesUI('${dom}')">${loc('重验演化', 'Re-Evolve')}</button>
       </div>
@@ -5205,8 +5285,10 @@ function _buildHypothesisRegistryHtml(domain) {
     const srStr = h.latest_oos_sharpe != null ? Number(h.latest_oos_sharpe).toFixed(2) : '--';
     const dsrStr = h.latest_dsr_prob != null ? `${(Number(h.latest_dsr_prob) * 100).toFixed(0)}%` : '--';
     const rCls = h.latest_oos_return_pct != null ? (Number(h.latest_oos_return_pct) >= 0 ? 'gain' : 'loss') : '';
+    const hypTitle = localizeBackendText(h.title || h.hypothesis_id);
+    const retireTxt = h.retirement_reason ? localizeBackendText(h.retirement_reason) : '';
     html += `<tr>
-      <td><b>${escapeHtml(h.title || h.hypothesis_id)}</b><span class="sec-sub" style="display:block;font-size:11px;">${escapeHtml(h.symbol || '')} · ${escapeHtml(h.bar_source || loc('等待首轮自动审计', 'Pending first auto-audit'))}${h.retirement_reason ? ' · ' + escapeHtml(h.retirement_reason) : ''}</span></td>
+      <td><b>${escapeHtml(hypTitle)}</b><span class="sec-sub" style="display:block;font-size:11px;">${escapeHtml(h.symbol || '')} · ${escapeHtml(h.bar_source || loc('等待首轮自动审计', 'Pending first auto-audit'))}${retireTxt ? ' · ' + escapeHtml(retireTxt) : ''}</span></td>
       <td><span class="pill ${meta.cls}" style="font-size:11px;">${escapeHtml(meta.txt)}</span></td>
       <td><span style="display:inline-flex;align-items:center;gap:5px;font-size:11.5px;"><span class="apple-dot ${h.prefix_invariance_passed ? 'ok' : (h.eval_count > 0 ? 'err' : 'warn')}"></span>${h.prefix_invariance_passed ? 'Prefix PASSED' : (h.eval_count > 0 ? 'BLOCKED' : 'PENDING')}</span></td>
       <td class="num"><span class="${rCls}">${oosR}</span> <span class="sec-sub">/ ${bhR}</span></td>
@@ -7926,7 +8008,7 @@ function renderPredictionOverview(d) {
     let bannerHtml = '';
     if (scan.binance_status && scan.binance_status.message) {
       const bnOk = Boolean(scan.binance_status.ok);
-      bannerHtml = `<div style="margin:10px 14px 0;padding:9px 12px;border-radius:6px;font-size:12px;border:1px solid ${bnOk ? 'var(--gain-bd)' : 'var(--warn-bd)'};background:${bnOk ? 'var(--gain-bg)' : 'var(--warn-bg)'};color:${bnOk ? 'var(--gain)' : 'var(--warn)'};">${escapeHtml(scan.binance_status.message)}</div>`;
+      bannerHtml = `<div style="margin:10px 14px 0;padding:9px 12px;border-radius:6px;font-size:12px;border:1px solid ${bnOk ? 'var(--gain-bd)' : 'var(--warn-bd)'};background:${bnOk ? 'var(--gain-bg)' : 'var(--warn-bg)'};color:${bnOk ? 'var(--gain)' : 'var(--warn)'};">${escapeHtml(localizeBackendText(scan.binance_status.message))}</div>`;
     }
 
     const shortRows = scan.rows.filter(r => Boolean(r.is_crypto_short));

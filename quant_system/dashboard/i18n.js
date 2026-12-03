@@ -1057,7 +1057,25 @@ function localizeBackendText(raw) {
     });
   s = s.replace(/Critic\s*新增\s*(\d+)\s*条因果记忆[（(]累计\s*(\d+)[）)]\s*·\s*策略工坊零未来验证=(通过|告警)/g,
     (_, a, tot, st) => `Critic added ${a} causal records (${tot} total) · Forge zero-lookahead=${st === '通过' ? 'PASS' : 'WARN'}`);
+  // Crowd Narrative Agent & Prediction Route A / Binance Prediction / Hypothesis Registry
+  s = s.replace(/(CRYPTO|US_EQUITY)\s*新结\s*(\d+)\s*笔[（(]待结\s*(\d+)\s*\/\s*已结\s*(\d+)[）)]\s*·\s*/g,
+    '$1 newly settled $2 (Pending $3 / Settled $4) · ');
+  s = s.replace(/(CRYPTO|US_EQUITY)\s*新结\s*(\d+)\s*笔[（(]待结\s*(\d+)\s*\/\s*已结\s*(\d+)[）)]/g,
+    '$1 newly settled $2 (Pending $3 / Settled $4)');
+  s = s.replace(/核心标的\s*([A-Za-z0-9,_\-./ ]+?)\s*均在\s*(\d+)h\s*冷却内/g,
+    'Core symbols $1 are within $2h cooldown');
+  s = s.replace(/Route A\s*多支柱模式运行中[（(]已停用\s*5m\s*负期望盲扫\s*·\s*仅盯市\/官方结算\/L2\s*观测[）)]\s*·\s*持仓\s*(\d+\/\d+)\s*·\s*CLOB:\s*(\d+)/g,
+    'Route A Multi-Alpha running (5m negative-EV sweep disabled · Mark/Settlement/L2 only) · Positions $1 · CLOB: $2');
+  s = s.replace(/Route A\s*多支柱模式运行中[（(]已停用\s*5m\s*负期望盲扫\s*·\s*仅盯市\/官方结算\/L2\s*观测[）)]/g,
+    'Route A Multi-Alpha running (5m negative-EV sweep disabled · Mark/Settlement/L2 only)');
+  s = s.replace(/币安官方预测市场已连通[，,]?\s*拉取\s*(\d+)\s*个事件合约/g,
+    'Binance Official Prediction connected — fetched $1 event contracts');
+  s = s.replace(/连续\s*(\d+)\s*轮样本外衰减\s*\(([^)]+)\)/g,
+    'Decayed OOS for $1 consecutive rounds ($2)');
+  s = s.replace(/审计一票否决[：:]\s*/g, 'Audit Veto: ');
   const autopilotJobPrefixPairs = [
+    ['加密人性情绪与杠杆拥挤侦探', 'Crypto Crowd & Leverage Agent'],
+    ['美股人性情绪与宏观叙事侦探', 'US Macro Narrative & Mania Agent'],
     ['嘉信实盘持仓风控雷达 & 期权曲面', 'Schwab Risk Radar & Vol Surface'],
     ['20 股动态选股宇宙重扫', '20-Stock Dynamic Universe Scan'],
     ['H19 月度基本面+动量观察清单', 'H19 Monthly Fundamental Watchlist'],
@@ -1080,6 +1098,12 @@ function localizeBackendText(raw) {
     ['PrismMind 5-Agent 自动研投', 'PrismMind 5-Agent Auto Debate'],
     ['PrismMind 记忆进化与策略体检', 'PrismMind Critic & Forge Watch'],
     ['三市场假设演化与衰减淘汰', 'Cross-Market Hypothesis Evolution'],
+    ['加密永续唐奇安通道突破 + 极端波动熔断（严格因果）', 'Crypto Perps Donchian Breakout + Extreme Vol Breaker (Causal)'],
+    ['双均线动量突破 + 低波动率过滤器（严格因果）', 'Dual-MA Momentum Breakout + Low-Vol Filter (Causal)'],
+    ['滚动 Z-Score 均值回归 + 趋势保护（严格因果）', 'Rolling Z-Score Mean Reversion + Trend Guard (Causal)'],
+    ['美股长短周期趋势跟随 + 波动率回撤盾（严格因果）', 'US Equity Dual-Horizon Trend + Vol Drawdown Shield (Causal)'],
+    ['预测市场 L2 概率漂移滤波 + 极端赔率回归（严格因果）', 'Prediction L2 Prob-Drift Filter + Tail Reversion (Causal)'],
+    ['预测市场二元概率过度反应均值回归（严格因果）', 'Prediction Binary Overreaction Mean Reversion (Causal)'],
     ['传统金融 · 美股', 'TradFi · US Equities'],
     ['加密货币衍生品', 'Crypto Derivatives'],
     ['预测市场', 'Prediction Markets'],
@@ -1110,7 +1134,7 @@ function localizeBackendText(raw) {
 }
 const RING_PALETTE = ['#1a5cd6', '#0b7d72', '#6938c7', '#c46b00', '#0284c7', '#4f46e5', '#64748b'];
 
-/* ==================== PrismQuant V0.9.0 Preview 自研 PQSelect、三语引擎 & 全页开发者设置中心 ==================== */
+/* ==================== PrismQuant v0.10.0 自研 PQSelect、三语引擎 & 全页开发者设置中心 ==================== */
 let _curLang = 'zh-CN';
 let _curTz = 'Asia/Shanghai';
 let _pollTimer = null;
