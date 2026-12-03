@@ -8613,7 +8613,7 @@ function renderMarketNarrativeDesk() {
     <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px">
       <div style="border:1px solid var(--border);border-radius:8px;padding:8px 10px;background:var(--sub-bg)">
         <div class="survival-kv"><span>${loc('最新侦查标的 / 叙事体制', 'Latest Symbol / Regime')}</span><span class="pill ${regCls}">${escapeHtml(rep ? `${rep.symbol} · ${regCode}` : loc('尚未侦查', 'No Scan Yet'))}</span></div>
-        <div class="survival-kv"><span>${loc('人性狂热指数 (0恐慌-100泡沫)', 'Crowd Mania (0-100)')}</span><b>${mania != null ? `${mania}/100` : '--'} · ${escapeHtml((rep && rep.crowd_emotion_label) || '--')}</b></div>
+        <div class="survival-kv"><span>${loc('人性狂热指数 (0恐慌-100泡沫)', 'Crowd Mania (0-100)')}</span><b>${mania != null ? `${mania}/100` : '--'} · ${escapeHtml(localizeBackendText((rep && rep.crowd_emotion_label) || '--'))}</b></div>
         <div class="survival-kv"><span>${loc('5日下行风险 / L1降风险乘数', '5d Downside Risk / L1 Mult')}</span><b>${riskPct} · ${multPct}</b></div>
         <div class="survival-kv"><span>${loc('幻觉率 / 搜证工具调用', 'Hallucination / Tool Calls')}</span><b class="${rep && Number(rep.hallucination_rate || 0) === 0 ? 'gain' : ''}">${hallPct} · ${rep ? Number(rep.tool_calls_used || 0) : 0} ${loc('次', 'calls')}</b></div>
         <div class="survival-kv"><span>${loc('5日验真赛马 (命中 / Skill / 待结)', '5d Arena (Hit / Skill / Open)')}</span><b>${hitStr} · ${skillStr} · ${Number(byDom.open_count || 0)}/${Number(byDom.settled_count || 0)}</b></div>
@@ -8621,10 +8621,10 @@ function renderMarketNarrativeDesk() {
       </div>
       <div style="border:1px solid var(--border);border-radius:8px;padding:8px 10px;background:var(--sub-bg);max-height:175px;overflow-y:auto">
         ${rep ? `
-          <div style="font-size:11.6px;font-weight:600;color:var(--ink);margin-bottom:4px">${escapeHtml(rep.headline_zh || '')}</div>
-          <div style="font-size:11px;color:var(--muted);line-height:1.45;margin-bottom:4px"><b>${loc('正方视角：', 'Bull: ')}</b>${escapeHtml(bullOp.thesis || bullOp.rationale || '--')}</div>
-          <div style="font-size:11px;color:var(--muted);line-height:1.45;margin-bottom:4px"><b>${loc('反方红队：', 'Skeptic: ')}</b>${escapeHtml(skepOp.thesis || skepOp.rationale || '--')}</div>
-          <div style="font-size:11px;color:var(--ink-2);line-height:1.4;margin-bottom:5px"><b>${loc('认错失效条件：', 'Invalidation: ')}</b>${escapeHtml(rep.invalidation_trigger || '--')}</div>
+          <div style="font-size:11.6px;font-weight:600;color:var(--ink);margin-bottom:4px">${escapeHtml(localizeBackendText(rep.headline_zh || ''))}</div>
+          <div style="font-size:11px;color:var(--muted);line-height:1.45;margin-bottom:4px"><b>${loc('正方视角：', 'Bull: ')}</b>${escapeHtml(localizeBackendText(bullOp.thesis || bullOp.rationale || '--'))}</div>
+          <div style="font-size:11px;color:var(--muted);line-height:1.45;margin-bottom:4px"><b>${loc('反方红队：', 'Skeptic: ')}</b>${escapeHtml(localizeBackendText(skepOp.thesis || skepOp.rationale || '--'))}</div>
+          <div style="font-size:11px;color:var(--ink-2);line-height:1.4;margin-bottom:5px"><b>${loc('认错失效条件：', 'Invalidation: ')}</b>${escapeHtml(localizeBackendText(rep.invalidation_trigger || '--'))}</div>
           ${traceRows}
         ` : `<div style="font-size:11.5px;color:var(--muted);line-height:1.5">${loc('点击右上角「启动 AI 多轮侦查」，即可调用当前配置的大模型（如本地 $0 Qwen3.5 9B 或云端 API）联合 VIX/恐慌贪婪/散户多空比与双路新闻完成多轮自主搜证，并自动登记 5 日真实行情验真赛马。', 'Click "Run AI ReAct Scan" to invoke the configured LLM with VIX / Fear&Greed / Retail L/S & multi-source news, then record into the 5-day real-price verification arena.')}</div>`}
       </div>
@@ -8720,7 +8720,7 @@ function renderIndustrialQuantCard(data) {
     pill.className = 'pill ' + (regimeTag === 'CRISIS' ? 'pill-loss' : (regimeTag === 'TREND_DOWN' ? 'pill-warn' : 'pill-gain'));
   }
   if (headline) {
-    headline.textContent = reg.reason_zh || '';
+    headline.textContent = localizeBackendText(reg.reason_zh || '');
   }
 
   const bestMethod = ens.recommended_by_oos || 'inverse_volatility';
@@ -8733,9 +8733,10 @@ function renderIndustrialQuantCard(data) {
     `<div class="ind-lat-row"><span>${Number(p.latency_ms)}ms</span><span>SR ${Number(p.sharpe || 0).toFixed(2)}</span><span>${loc('保留', 'Retain')} ${Number(p.sharpe_retention_pct || 0).toFixed(0)}%</span><span>${loc('滑点', 'Slip')} ${Number(p.avg_latency_slippage_bps || 0).toFixed(1)}bps</span></div>`
   )).join('');
 
-  const kbRows = (kb.audits || []).map((a) => (
-    `<div class="ind-lat-row"><span style="max-width:52%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escapeHtml(a.title || '')}">${escapeHtml(a.title || a.filename || '')}</span><span class="pill ${a.approved ? 'pill-gain' : 'pill-mute'}">${escapeHtml(a.overfit_verdict || '--')}</span><span>SR ${Number(a.oos_sharpe || 0).toFixed(2)}</span></div>`
-  )).join('');
+  const kbRows = (kb.audits || []).map((a) => {
+    const noteTitle = localizeBackendText(a.title || a.filename || '');
+    return `<div class="ind-lat-row"><span style="max-width:52%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escapeHtml(noteTitle)}">${escapeHtml(noteTitle)}</span><span class="pill ${a.approved ? 'pill-gain' : 'pill-mute'}">${escapeHtml(a.overfit_verdict || '--')}</span><span>SR ${Number(a.oos_sharpe || 0).toFixed(2)}</span></div>`;
+  }).join('');
 
   const cacheMeta = data.cross_asset_cache || {};
   const ctaSyms = (cacheMeta.cta_aligned_symbols || []).join(', ') || 'SPY, QQQ';
@@ -8755,7 +8756,7 @@ function renderIndustrialQuantCard(data) {
       <div class="survival-kv"><span>${loc('海龟 CTA 权限上限', 'Turtle CTA Cap')}</span><b>${(Number(caps.turtle_cta || 0) * 100).toFixed(0)}%</b></div>
       <div class="survival-kv"><span>${loc('均值回归/配对上限', 'Pairs / Mean-Rev Cap')}</span><b class="${Number(caps.pairs_stat_arb || 0) <= 0.15 ? 'loss' : 'gain'}">${(Number(caps.pairs_stat_arb || 0) * 100).toFixed(0)}%</b></div>
       <div class="survival-kv"><span>${loc('最低现金缓冲要求', 'Min Cash Buffer')}</span><b>${(Number(caps.cash_buffer_min || 0) * 100).toFixed(0)}%</b></div>
-      <div style="font-size:11.2px;color:var(--muted);margin-top:6px;line-height:1.45">${escapeHtml(reg.constitution_note || '')}</div>
+      <div style="font-size:11.2px;color:var(--muted);margin-top:6px;line-height:1.45">${escapeHtml(localizeBackendText(reg.constitution_note || ''))}</div>
     </div>
 
     <div class="ind-box">
@@ -8780,7 +8781,7 @@ function renderIndustrialQuantCard(data) {
         <span class="pill ${lat.passed ? 'pill-gain' : 'pill-loss'}">${escapeHtml(lat.verdict || '--')}</span>
       </div>
       <div class="ind-scroll">${latRows}</div>
-      <div style="font-size:11.2px;color:var(--muted);margin-top:6px;line-height:1.45">${escapeHtml(lat.reason_zh || '')}</div>
+      <div style="font-size:11.2px;color:var(--muted);margin-top:6px;line-height:1.45">${escapeHtml(localizeBackendText(lat.reason_zh || ''))}</div>
     </div>
 
     <div class="ind-box">
@@ -8823,5 +8824,6 @@ initUiMode();
 initLanguage();
 refresh();
 loadLabOverview();
+loadIndustrialOverview(false);
 resetPollTimer(5);
 startRealtimeMtmLoop();

@@ -4147,26 +4147,38 @@ html[data-subtab="prediction"] #execCmdBar {
   align-items: center;
   gap: 8px;
 }
+/* 中文/繁体模式保持经典紧凑单行流式排版 */
 .omni-controls.omni-controls-stack {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.omni-controls-row,
+.omni-controls-group {
+  display: contents;
+}
+/* 英文模式词长较宽，启用对称两行分组避免单按钮落单掉行 */
+html[lang="en"] .omni-controls.omni-controls-stack {
   flex-direction: column;
   align-items: stretch;
   gap: 8px;
   width: 100%;
 }
-.omni-controls-row {
+html[lang="en"] .omni-controls-row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
 }
-.omni-controls-group {
+html[lang="en"] .omni-controls-group {
   display: inline-flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
 }
-.omni-controls-right {
+html[lang="en"] .omni-controls-right {
   margin-left: auto;
 }
 .omni-lev-bar {

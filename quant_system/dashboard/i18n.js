@@ -1073,7 +1073,42 @@ function localizeBackendText(raw) {
   s = s.replace(/连续\s*(\d+)\s*轮样本外衰减\s*\(([^)]+)\)/g,
     'Decayed OOS for $1 consecutive rounds ($2)');
   s = s.replace(/审计一票否决[：:]\s*/g, 'Audit Veto: ');
+  // Industrial Quant Core (L2 Latency Gate / L3 Knowledge Vault / L4 Regime Gate / L4+ Narrative Detective)
+  s = s.replace(/延迟免疫型策略[：:]\s*本地\s*(\d+)ms\s*下保留\s*([\d.]+)%\s*夏普[（(]([^）)]+)[）)][，,]?\s*适合本地终端稳健执行。?/g,
+    'Latency-immune strategy: retains $2% Sharpe at $1ms local latency ($3); well-suited for local terminal execution.');
+  s = s.replace(/延迟可容忍[：:]\s*本地\s*(\d+)ms\s*下保留\s*([\d.]+)%\s*夏普[（(]([^）)]+)[）)][，,]?\s*需控单边换手与滑点。?/g,
+    'Latency-tolerable: retains $2% Sharpe at $1ms local latency ($3); monitor one-way turnover and slippage.');
+  s = s.replace(/一票否决[：:]\s*0ms\s*理想夏普\s*([\d.-]+)[，,]?\s*但在本地\s*(\d+)ms\s*延迟下衰减至\s*([\d.-]+)[，,]?\s*该策略强依赖托管级低延迟\s*Infra[，,]?\s*本地运行必亏滑点。?/g,
+    'Vetoed: 0ms ideal Sharpe $1 decays to $3 at $2ms local latency; requires colocation infra and loses to slippage locally.');
+  s = s.replace(/严重衰减警示[：:]\s*本地\s*(\d+)ms\s*下夏普保留率仅\s*([\d.]+)%[（(]([^）)]+)[）)][，,]?\s*半衰期约\s*(\d+)ms[，,]?\s*建议降频或放弃。?/g,
+    'Severe decay warning: only $2% Sharpe retained at $1ms ($3), half-life ~$4ms; slow down frequency or discard.');
+  s = s.replace(/判定为\s*RANGE\s*震荡盘整体制[（(]20日收益\s*([+\-\d.]+%)[，,]?\s*效率比\s*ER=([\d.]+)[，,]?\s*年化波动\s*([\d.]+%)[）)][：:]\s*市场中性协整配对与慢盘官方\s*LP\s*全速放行[，,]?\s*海龟趋势收缩至\s*45%\s*减少震荡磨损。?/g,
+    'Regime: RANGE consolidation (20d Ret $1, ER=$2, Ann Vol $3) — Pairs Stat-Arb & Slow LP at 100%, Turtle CTA capped at 45% to cut whipsaw.');
+  s = s.replace(/判定为\s*TREND_UP\s*顺风趋势体制[（(]20日收益\s*([+\-\d.]+%)[，,]?\s*效率比\s*ER=([\d.]+)[）)][：:]\s*海龟\s*CTA\s*100%\s*放行[，,]?\s*均值回归配对限额\s*55%\s*以免误空强势领涨腿。?/g,
+    'Regime: TREND_UP tailwind (20d Ret $1, ER=$2) — Turtle CTA at 100%, Pairs Mean-Rev capped at 55% to avoid shorting leaders.');
+  s = s.replace(/判定为\s*TREND_DOWN\s*单边下行趋势[（(]20日收益\s*([+\-\d.]+%)[，,]?\s*效率比\s*ER=([\d.]+)[）)][：:]\s*放行海龟趋势\/防守机制[，,]?\s*并将均值回归\/配对套利权限收缩至\s*15%[，,]?\s*防止逆势接飞刀。?/g,
+    'Regime: TREND_DOWN selloff (20d Ret $1, ER=$2) — Turtle CTA/defense active, Mean-Rev/Pairs capped at 15% to prevent catching falling knives.');
+  s = s.replace(/触发\s*CRISIS\s*危机防守体制[（(]60日回撤\s*([+\-\d.]+%)[，,]?\s*20日年化波动\s*([\d.]+%)[）)][：:]\s*已将均值回归\/配对套利上限强制归零[，,]?\s*物理阻断暴跌接飞刀[，,]?\s*强制保留\s*>=65%\s*现金缓冲。?/g,
+    'Regime: CRISIS defense (60d DD $1, 20d Ann Vol $2) — Mean-Rev/Pairs hard-zeroed against crash knives; >=65% cash buffer enforced.');
+  s = s.replace(/受\s*L1\s*生存宪法约束[：:]\s*Regime Gate\s*仅有降风险与体制切换建议权[，,]?\s*严禁自动加杠杆或越权下实盘单。?/g,
+    'Bound by L1 Survival Constitution: Regime Gate is de-risk & advisory only — never auto-leverages or bypasses live order gates.');
+  s = s.replace(/([A-Za-z0-9._\-/]+)\s*当前判定为[「"]([^」"]+)[」"][（(]狂热指数\s*(\d+)\/100[，,]?\s*未来\s*(\d+)\s*日下行风险\s*(\d+%)[）)][，,]?\s*建议仓位上限乘数\s*(\d+%)[、,]\s*均值回归上限\s*(\d+%)。?/g,
+    (_, sym, lbl, mania, days, risk, mult, pairs) => `${sym} assessed as "${localizeBackendText(lbl)}" (Mania ${mania}/100, ${days}d Downside Risk ${risk}); suggested risk cap ${mult}, mean-rev cap ${pairs}.`);
+  s = s.replace(/基于\s*([A-Za-z0-9, ]+?)\s*的客观量价与情绪锚点[，,]?\s*([A-Za-z0-9._\-/]+)\s*当前狂热指数约\s*(\d+)\/100[，,]?\s*若无新增系统性流动性冲击[，,]?\s*下行风险可控制在\s*(\d+%)\s*附近。?/g,
+    (_, eids, sym, mania, risk) => `Grounded in objective price/sentiment anchors (${eids.trim()}), ${sym} crowd mania sits near ${mania}/100; absent fresh systemic liquidity shocks, downside risk stays bounded near ${risk}.`);
+  s = s.replace(/反方魔鬼代言人结合\s*([A-Za-z0-9, ]+?)\s*警示[：:]\s*市场叙事切换往往先于均线拐头[，,]?\s*当前客观判定为\s*([A-Z_]+)[（(]下行风险\s*(\d+%)[）)][，,]?\s*须严防逆势接飞刀或高位追泡沫。?/g,
+    (_, eids, reg, risk) => `Devil's advocate citing ${eids.trim()} warns narrative regime shifts often precede MA turns; current regime ${reg} (downside risk ${risk}) warrants strict defense against falling knives or late-cycle bubbles.`);
+  s = s.replace(/若\s*([A-Za-z0-9._\-/]+)\s*未来\s*(\d+)\s*日收复关键均线且\s*VIX\s*回落至\s*18\s*以下[（(]或加密恐慌指数回到\s*40\+\s*且散户多空比回归\s*1\.4\s*以下[）)][，,]?\s*则本次防守预警失效。?/g,
+    'Invalidated if $1 reclaims key MAs within $2d while VIX drops below 18 (or Crypto Fear & Greed rebounds above 40 with Retail L/S below 1.4).');
   const autopilotJobPrefixPairs = [
+    ['非理性狂热泡沫', 'Irrational Euphoria Bubble'],
+    ['基本面健康趋势', 'Healthy Fundamental Trend'],
+    ['理性震荡均衡', 'Rational Range Equilibrium'],
+    ['恐慌情绪错杀', 'Fear-Driven Oversold'],
+    ['系统性危机踩踏', 'Systemic Crisis Stampede'],
+    ['海龟交易与 ATR 波动率定容法则', 'Turtle CTA & ATR Volatility Sizing Rules'],
+    ['协整配对与防单边接飞刀铁律', 'Cointegrated Pairs & Anti-Falling-Knife Law'],
+    ['Infra > Data > Model 与波动率风险溢价', 'Infra > Data > Model & Volatility Risk Premium'],
     ['加密人性情绪与杠杆拥挤侦探', 'Crypto Crowd & Leverage Agent'],
     ['美股人性情绪与宏观叙事侦探', 'US Macro Narrative & Mania Agent'],
     ['嘉信实盘持仓风控雷达 & 期权曲面', 'Schwab Risk Radar & Vol Surface'],
@@ -2248,6 +2283,12 @@ function setLanguage(lang, persist = false) {
     renderPredictionOverview(_predictionCache);
   }
   if (typeof renderAutopilotModal === 'function') renderAutopilotModal();
+  if (typeof _industrialCache !== 'undefined' && _industrialCache && typeof renderIndustrialQuantCard === 'function') {
+    renderIndustrialQuantCard(_industrialCache);
+  }
+  if (typeof _renderDomainHypothesisTarget === 'function') {
+    ['tradfi', 'crypto', 'prediction'].forEach(d => _renderDomainHypothesisTarget(d));
+  }
   if (typeof _manualsCache !== 'undefined' && _manualsCache && typeof renderProjectManuals === 'function') {
     renderProjectManuals(_manualsCache);
   }
