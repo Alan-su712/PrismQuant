@@ -599,7 +599,7 @@ class ConvexityExecutionFSM:
                 pos["breakeven_armed"] = True
                 events.append({"event": "BREAKEVEN_ARMED", "symbol": sym, "new_stop": pos["server_stop_price"], "r": round(cur_r, 2)})
 
-            # 5) 浮盈 >= partial_tp_r (默认 2.2R，运行期 2.4R) -> 减仓 40% 锁定已实现利润，剩余 60% 开启 ATR 吊灯移动追踪
+            # 5) 浮盈 >= partial_tp_r (默认 2.2R) -> 减仓 40% 锁定已实现利润，剩余 60% 开启 ATR 吊灯移动追踪
             if (not pos.get("partial_tp_taken")) and cur_r >= self.partial_tp_r:
                 old_qty = float(pos["quantity"])
                 close_qty = round(old_qty * 0.40, 6)
@@ -663,7 +663,9 @@ class ConvexityExecutionFSM:
         side = str(pos["side"]).upper()
         iso_m = float(pos["isolated_margin_usd"])
         raw_pnl = ((exit_price - entry) * qty) if side == "LONG" else ((entry - exit_price) * qty)
-        fee = qty * exit_price * (TAKER_FEE_RATE if (liquidated or "STOP" in reason) else MAKER_FEE_RATE)
+        # 主动触发的全仓平仓（止损/强平/目标止盈/超时换仓）统一按保守 Taker 费率计费，不低估摩擦
+        fee_rate = MAKER_FEE_RATE if (not liquidated and "MAKER" in reason.upper()) else TAKER_FEE_RATE
+        fee = qty * exit_price * fee_rate
         net = -iso_m if liquidated else (raw_pnl - fee)
 
         self.state["wallet_balance_usd"] = round(max(0.0, float(self.state["wallet_balance_usd"]) + net), 4)

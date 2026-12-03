@@ -541,3 +541,53 @@ def test_vault_permanent_unseal_persists_across_restart_and_never_locks_after_24
     assert v5.status(now=t_7d_start + 3 * 86_400.0)["sealed"] is False
     assert v5.status(now=t_7d_start + 8 * 86_400.0)["sealed"] is True
 
+
+def test_wasserstein_ndtri_numpy_fallback_matches_scipy() -> None:
+    """P0: wasserstein_manifold._ndtri_numpy 纯 NumPy 兜底与 scipy.special.ndtri 最大误差必须 < 1e-8。"""
+    from quant_system.experimental.wasserstein_manifold import _ndtri_numpy, ndtri
+
+    grid = np.linspace(1e-6, 1.0 - 1e-6, 2000, dtype=np.float64)
+    approx = _ndtri_numpy(grid)
+    ref = ndtri(grid)
+    assert np.all(np.isfinite(approx))
+    assert float(np.max(np.abs(approx - ref))) < 1e-8
+
+
+def test_estimate_rough_hurst_clamps_extreme_amplitudes_without_overflow_warning() -> None:
+    """P1: 极端大幅值收益序列输入 estimate_rough_hurst 时绝不产生 float64 overflow RuntimeWarning。"""
+    import warnings
+
+    extreme = np.array([1e200, -1e200, 1e180, -1e180] * 15, dtype=np.float64)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        h, interm = estimate_rough_hurst(extreme)
+    assert 0.05 <= h <= 0.95
+    assert 0.0 <= interm <= 2.0
+
+
+def test_execution_fsm_target_tp_full_charges_conservative_taker_fee(tmp_path: Path) -> None:
+    """P1: TARGET_TP_FULL 主动触发平仓统一按保守 TAKER_FEE_RATE 记账，不低估摩擦成本。"""
+    from quant_system.prism_core.alpha_x.execution_fsm import ConvexityExecutionFSM, TAKER_FEE_RATE
+
+    fsm = ConvexityExecutionFSM(state_path=tmp_path / "alpha_x_state.json", initial_capital_usd=10_000.0)
+    fsm.state["positions"]["BTCUSDT"] = {
+        "symbol": "BTCUSDT",
+        "side": "LONG",
+        "quantity": 0.1,
+        "entry_price": 50_000.0,
+        "mark_price": 50_000.0,
+        "isolated_margin_usd": 1_000.0,
+        "leverage": 5,
+        "server_stop_price": 49_000.0,
+        "take_profit_price": 55_000.0,
+        "liq_price": 40_000.0,
+        "r_unit": 1_000.0,
+        "entry_fee_usd": 1.0,
+        "opened_utc": "2026-12-01T00:00:00Z",
+    }
+    rec = fsm._close_full("BTCUSDT", exit_price=55_000.0, reason="TARGET_TP_FULL", liquidated=False, ts="2026-12-02T00:00:00Z")
+    expected_exit_fee = 0.1 * 55_000.0 * TAKER_FEE_RATE
+    assert abs(float(fsm.state["fees_paid_usd"]) - expected_exit_fee) < 1e-4
+    assert rec["reason"] == "TARGET_TP_FULL"
+
+

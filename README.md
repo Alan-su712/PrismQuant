@@ -21,7 +21,7 @@ PrismQuant 是一款面向专业量化开发者与自托管研究者的本地优
 
 ### ⚡ 5 秒零密钥体验（无需 API Key / 外部数据包）
 
-克隆后可直接一键运行纯 NumPy 核心数学算子与编译器级防前视检验（或直接在 GitHub / Jupyter 打开预执行带内联矢量图的交互式 Notebook [`examples/PrismQuant_Math_and_PIT_Quickstart.ipynb`](examples/PrismQuant_Math_and_PIT_Quickstart.ipynb)）：
+克隆后可直接一键运行核心几何/拓扑数学算子与防前视守卫检验（或直接在 GitHub / Jupyter 打开预执行带内联矢量图的交互式 Notebook [`examples/PrismQuant_Math_and_PIT_Quickstart.ipynb`](examples/PrismQuant_Math_and_PIT_Quickstart.ipynb)）：
 
 ```bash
 python examples/quickstart_demo.py
@@ -34,18 +34,18 @@ python examples/quickstart_demo.py
 4. **`PrismFlow` 无前视因果算子集与 `PitGate(lag >= 1)` 显式滞后守卫** + **Bailey & López de Prado 多重检验缩水夏普（DSR）**；
 5. **`PrismPulse` 限价单队列排位成交模型** vs. 传统 OHLCV 触价假成交幻觉对比。
 
-> **模块成熟度诚实说明（`v0.10.0`）**：
-> - `Implemented`：PIT 数据加载防越界、35 项预注册研究证伪档案、纯 NumPy 数学算子套件、本地 5 标签三语看板、全站 27 项纸面模拟调度与零密钥多源 AI 侦探 Agent；
-> - `Experimental`：实盘自动执行路径（TradFi Live / Crypto Alpha-X Live / Prediction CLOB Live）处于实验阶段且默认关闭，强烈建议先在模拟盘充分前向观察后再评估实盘风险。
+> **模块成熟度与已知实盘限制诚实说明（`v0.10.0`）**：
+> - **`Implemented`**：PIT 数据加载防越界、35 项预注册研究证伪档案与机读审计账本（[`docs/research/falsification_ledger.json`](docs/research/falsification_ledger.json)）、轻量 NumPy/SciPy 数学算子套件（含纯 NumPy 兜底）、本地 5 标签三语看板、全站 27 项纸面模拟调度与零密钥多源 AI 侦探 Agent；
+> - **`Experimental`（已知实盘限制）**：实盘自动执行路径（TradFi Live / Crypto Alpha-X Live / Prediction CLOB Live）处于实验阶段且默认关闭。接入真实资金前请知悉当前 4 项已知限制：① 加密实盘引擎尚无后台周期性交易所仓位对账循环；② `POST_ONLY` 限价挂单暂未异步回查真实成交回执；③ Alpha-X 触发保本/吊灯追踪止损改价时暂未自动撤销重挂交易所服务端 `STOP_MARKET` 单；④ 安全金库的可选“永久解封”模式与 `switch_session_policy` 遵循“同 OS 用户信任边界”（默认关闭，若防范同机同用户恶意脚本请使用 `ttl <= 0` 纯内存模式）。**强烈建议先在纸面模拟盘前向运行至少 30 天，再评估实盘风险。**
 
 ### 为什么 PrismQuant 与众不同：拒绝晒过拟合假曲线（0/35 美股证伪 · 659 场预测实证 · 生存优先）
 
 开源量化圈充斥着隐含未来函数、幸存者偏差与事后调参的“年化 200% 神话”。PrismQuant 把**防自欺（Anti-Overfitting Rigor）**与**生存优先（Room for Error）**刻在加载器、算子引擎、风控底座与看板最底层：
 - **加载器硬锁死 `holdout/` 样本外禁区**：`research/data_layer/guard.py` 在 DuckDB 读取层强制截断 `<= 2024-12-31`，任何触碰 `2025+` `holdout/` 的代码直接抛 `OutOfRange` 异常终止。
-- **`trials.csv` 7,974 行实验留痕与 H1–H35 全量公开证伪**：`docs/research/` 完整公开了 35 项预注册假设（动量、SEC PIT 基本面、9 轮严格 Purged 因果机器学习、176 万条 SEC Form 4 内部人交易、6 轮期权 VRP/LEAPS 凸性结构），每项假设各自执行 6 项严苛门槛与单假设 Bonferroni / DSR 校正（全局共留下 7,974 行实验记录）。最终 **0/35 通过全部 6 项门槛**，系统因此诚实地将线上美股默认基准维持为低摩擦 `SPY/QQQ` 等权持有（[`STRATEGY_LIBRARY.md`](docs/research/STRATEGY_LIBRARY.md)）。
+- **`trials.csv` 7,974 行实验留痕与 H1–H35 全量公开证伪**：`docs/research/` 完整公开了 35 项预注册假设（动量、SEC PIT 基本面、9 轮严格 Purged 因果机器学习、176 万条 SEC Form 4 内部人交易、6 轮期权 VRP/LEAPS 凸性结构），每项假设各自执行 6 项严苛门槛与单假设 Bonferroni / DSR 校正（全局共留下 7,974 行实验记录）。最终 **0/35 通过全部 6 项门槛**，系统因此诚实地将线上美股默认基准维持为低摩擦 `SPY/QQQ` 等权持有（[`STRATEGY_LIBRARY.md`](docs/research/STRATEGY_LIBRARY.md) · 机读 JSON 账本 [`falsification_ledger.json`](docs/research/falsification_ledger.json)）。
 - **659 场真实 Polymarket CLOB L2 盘口证伪与战略换轨**：实录 24MB 真实盘口并直查官方 Gamma 结算后，诚实暴露了 5m/15m 加密快盘底层为 **Chainlink 60s TWAP**（用币安单点结算会产生 8.74% 错判，慢速 REST 5m Taker/Maker 在动态高费率与毫秒 HFT 逆向选择下期望值为负）。系统因此果断停用默认 5m 盲扫，升级至 **Route A 四支柱**（Deribit 期权曲面定价、慢速事件盘 0 费率官方 LP 做市、PrismMind 慢盘防幻觉执行、`/events/{id}` 全腿核验短期完备集套利）。
 - **生存优先、杠铃隔离与反手痒纪律（`quant_system/survival_discipline.py`）**：把“波动是手续费而非罚款”、“绝不从短期小样本倒推能力”、“永远留足容错空间不被清出牌桌”落成看板顶部的跨三市场审计引擎——实时量化核心零杠杆复利层与实验沙盒层的杠铃比例、极端归零存活底线、累计摩擦税、相对“买完断网持有”基准超额及自愿 7/14 天前向静默观察期。
-- **零重依赖纯 NumPy 精确数学算子**：不靠调黑盒包堆砌名词——内置 $\mathbb{Z}_2$ 边界矩阵精确列消元 Vietoris-Rips $H_0/H_1$ 持续同调（`tda_homology.py`）、分段线性三阶截断路径签名与 Chen 恒等式/厄米特 Lévy 面积谱领滞（`rough_signature.py`）、对数域稳定化去偏 Sinkhorn 散度（`wasserstein_manifold.py`）与解析 Ledoit-Wolf + 有界单纯形 Bregman KL 镜面下降（`entropic_wdro.py`）。
+- **轻量科学计算栈精确数学算子（零重型外部求解器）**：基于 NumPy + SciPy 科学计算栈（核心算子内置纯 NumPy 兜底），不靠黑盒量化库堆砌名词——内置 $\mathbb{Z}_2$ 边界矩阵精确列消元 Vietoris-Rips $H_0/H_1$ 持续同调（`tda_homology.py`）、分段线性三阶截断路径签名与 Chen 恒等式/厄米特 Lévy 面积谱领滞（`rough_signature.py`）、对数域稳定化去偏 Sinkhorn 散度（`wasserstein_manifold.py`）与解析 Ledoit-Wolf + 有界单纯形 Bregman KL 镜面下降（`entropic_wdro.py`）。
 
 ---
 
@@ -203,7 +203,7 @@ PrismQuant 默认从**虚拟资金 `$10,000` 模拟盘**起步，实盘通道采
 3. **Web 看板双保险确认（`POST /api/execution-mode`）**：
    - 须满足 `KILL_SWITCH` 未激活、勾选风险确认声明、手动输入 `确认实盘` / `CONFIRM LIVE`、目标渠道真实 API 凭据就绪。
 4. **合约 7 道保命风控锁（`FuturesRiskGuard`）**：
-   - 日内 5% 回撤熔断、强制逐仓 `ISOLATED`、`20x` 硬封顶（美股盘外衍生品 `<= 3x`）、强制服务端 `STOP_MARKET`、强平距 `>= 2.2x` 止损距自动降杠杆、极端资金费率（`±0.15% / 8h`）熔断与 1/4 分数凯利定容。
+   - 日内 5% 回撤熔断、优先逐仓 `ISOLATED`（Bybit UTA 账户模式无法切换时如实回报 `UTA_ACCOUNT_MARGIN`）、分级杠杆天花板（`3x` 推荐 / `10x` 沙盒默认 / 显式高倍沙盒遵守交易所 `1x–125x`，美股盘外衍生品 `<= 3x`）、强制服务端 `STOP_MARKET`、强平距 `>= 2.2x` 止损距自动降杠杆、极端资金费率（`±0.15% / 8h`）熔断与 1/4 分数凯利定容。
 
 ---
 

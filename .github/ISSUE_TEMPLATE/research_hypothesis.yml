@@ -1,0 +1,38 @@
+name: Research Hypothesis Pre-Registration / 量化假设预注册
+description: Pre-register a new falsifiable quantitative hypothesis (H36+) before running any backtest.
+title: "[Hypothesis H36+]: "
+labels: ["research", "pre-registration"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        PrismQuant enforces **pre-register → freeze code → single-shot run → honest reporting** (see `docs/research/falsification_ledger.json`).
+  - type: textarea
+    id: thesis
+    attributes:
+      label: Economic Thesis & Exact Formula / 经济学逻辑与精确定义
+      description: State the exact causal signal, universe, rebalance frequency, and holding rule BEFORE running a backtest.
+    validations:
+      required: true
+  - type: textarea
+    id: gates
+    attributes:
+      label: Falsification Criteria & Stress Tests / 证伪门槛
+      placeholder: |
+        - Benchmark: SPY / PIT S&P 500 Equal-Weight (2010-01-01 to 2024-12-31)
+        - Transaction costs: 5 bps/side baseline + 20 bps round-trip stress
+        - Execution lag: t+1 close + t+2 decay >= 85%
+        - Multiple-testing adjustment: Bonferroni / Deflated Sharpe Ratio (DSR)
+    validations:
+      required: true
+  - type: checkboxes
+    id: pit_pledge
+    attributes:
+      label: Anti-Lookahead & Holdout Pledge / 防前视与样本外封存承诺
+      options:
+        - label: Strictly uses `research/data_layer/guard.py` (`<= 2024-12-31`) and NEVER reads `holdout/`
+          required: true
+        - label: All fundamentals/filings enforce `filing_date < decision_date` (PIT-safe)
+          required: true
+        - label: Will publish the full report even if the hypothesis is rejected (`0/6` gates)
+          required: true

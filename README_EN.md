@@ -19,7 +19,7 @@ PrismQuant is an open-source, self-hosted quantitative research and execution te
 
 ### ⚡ 5-Second Zero-Key Quickstart (No API Keys or External Data Required)
 
-Experience PrismQuant's exact mathematical primitives and anti-lookahead compiler guards immediately after cloning — or browse the pre-executed interactive notebook with inline SVG Persistence Diagrams and DSR decay curves at [`examples/PrismQuant_Math_and_PIT_Quickstart.ipynb`](examples/PrismQuant_Math_and_PIT_Quickstart.ipynb):
+Experience PrismQuant's exact mathematical primitives and causal anti-lookahead guards immediately after cloning — or browse the pre-executed interactive notebook with inline SVG Persistence Diagrams and DSR decay curves at [`examples/PrismQuant_Math_and_PIT_Quickstart.ipynb`](examples/PrismQuant_Math_and_PIT_Quickstart.ipynb):
 
 ```bash
 python examples/quickstart_demo.py
@@ -32,18 +32,18 @@ In under 2 seconds, this standalone script executes and verifies:
 4. **`PrismFlow` Causal Operator Set with `PitGate(lag >= 1)` Lag Guard** & **Multiple-Testing Deflated Sharpe Ratio (DSR)**;
 5. **`PrismPulse` Queue-Position-Aware Maker Fill Simulation** vs. naive OHLCV touch-fill illusions.
 
-> **Module Maturity Status (`v0.10.0`)**:
-> - `Implemented`: PIT data embargo guards, 35 pre-registered falsification dossiers, pure-NumPy math primitives, local 5-tab trilingual dashboard, 27-job paper autopilot center, and zero-key multi-source AI detective agents;
-> - `Experimental`: Live auto-execution paths (TradFi Live / Crypto Alpha-X Live / Prediction CLOB Live) are experimental and disabled by default — always validate on paper ledgers first.
+> **Module Maturity & Known Live-Trading Limitations (`v0.10.0`)**:
+> - **`Implemented`**: PIT data embargo guards, 35 pre-registered falsification dossiers + machine-readable ledger ([`docs/research/falsification_ledger.json`](docs/research/falsification_ledger.json)), lightweight NumPy/SciPy math primitives (with pure-NumPy fallbacks), local 5-tab trilingual dashboard, 27-job paper autopilot center, and zero-key multi-source AI detective agents;
+> - **`Experimental` (Known Live Limitations)**: Live auto-execution paths (TradFi Live / Crypto Alpha-X Live / Prediction CLOB Live) are experimental and disabled by default. Before committing real funds, note 4 known limitations in `v0.10.0`: (1) no periodic background exchange-vs-local position reconciliation loop in crypto live mode yet; (2) `POST_ONLY` limit orders do not yet poll asynchronous fill confirmation before local state updates; (3) dynamic breakeven/trailing stop moves update local FSM state without automatically cancel-replacing exchange `STOP_MARKET` orders yet; (4) optional hardware-locked permanent vault unseal (`persist_permanent`, disabled by default) and `switch_session_policy` share the same-OS-user trust boundary — use `ttl <= 0` memory-only mode if defending against hostile same-user processes. **Validate on paper ledgers for at least 30 days before evaluating live capital.**
 
 ### Why PrismQuant Stands Out: Scientific Honesty & Survival First (`0/35` TradFi · 659-Market Prediction Audit)
 
 Most open-source trading repos showcase cherry-picked 200% CAGR backtests riddled with look-ahead and survivorship bias. PrismQuant enforces **anti-self-deception** and **Room for Error (Survival First)** at the loader, operator, and dashboard level:
 - **Hard-Sealed `holdout/` Embargo**: `research/data_layer/guard.py` enforces a strict `<= 2024-12-31` date ceiling inside DuckDB loaders; touching `2025+` `holdout/` raises `OutOfRange` immediately.
-- **7,974 Logged Rows in `trials.csv` & 35 Pre-Registered Hypotheses (`0/35` Passed All 6 Gates)**: `docs/research/` publishes every hypothesis (momentum, SEC PIT fundamentals, 9 purged causal ML rounds, 1.76M SEC Form 4 insider filings, and 6 options VRP/LEAPS convexity structures), each evaluated under 6 strict out-of-sample gates with per-hypothesis Bonferroni and Bailey & López de Prado Deflated Sharpe Ratio (DSR) penalties. Because **0/35** beat `SPY/QQQ` across all 6 gates, the default TradFi baseline remains low-turnover `SPY/QQQ` equal-weight ([`STRATEGY_LIBRARY.md`](docs/research/STRATEGY_LIBRARY.md)).
+- **7,974 Logged Rows in `trials.csv` & 35 Pre-Registered Hypotheses (`0/35` Passed All 6 Gates)**: `docs/research/` publishes every hypothesis (momentum, SEC PIT fundamentals, 9 purged causal ML rounds, 1.76M SEC Form 4 insider filings, and 6 options VRP/LEAPS convexity structures), each evaluated under 6 strict out-of-sample gates with per-hypothesis Bonferroni and Bailey & López de Prado Deflated Sharpe Ratio (DSR) penalties. Because **0/35** beat `SPY/QQQ` across all 6 gates, the default TradFi baseline remains low-turnover `SPY/QQQ` equal-weight ([`STRATEGY_LIBRARY.md`](docs/research/STRATEGY_LIBRARY.md) · machine-readable ledger [`falsification_ledger.json`](docs/research/falsification_ledger.json)).
 - **659-Market Live Polymarket CLOB L2 Audit & Route A Pivot**: Recording 24 MB of real Polymarket L2 books and cross-checking official Gamma resolutions revealed that 5m/15m crypto Up/Down markets settle on **Chainlink 60s TWAP** (8.74% mismatch against Binance spot close) and that REST-latency 5m taker/maker execution is negative-EV against dynamic taker fees and millisecond HFTs. PrismQuant therefore disables blind 5m taker betting by default and pivots to **Route A Multi-Alpha** (Deribit option-surface pricing, slow-event 0%-fee official LP market making, `PrismMind` slow-event execution, and full-leg-verified short-dated combinatorial arbitrage).
 - **Survival-First Barbell & Anti-Tinkering Discipline (`quant_system/survival_discipline.py`)**: A zero-dependency tri-market behavioral audit card tracks Core unlevered compounding vs. Satellite experimental exposure, instant-ruin survival floor, estimated friction tax vs. a "Buy & Hold (Do-Nothing)" benchmark, and a voluntary 7/14-day forward observation window to curb overtrading and hindsight bias.
-- **Exact Pure-NumPy Mathematical Primitives**: Exact Vietoris-Rips $H_0$ (Prim MST) & $H_1$ ($\mathbb{Z}_2$ boundary column reduction with Elder Rule in `tda_homology.py`), depth-3 truncated path signatures via Chen's identity & Hermitian Lévy-area lead-lag eigen-decomposition (`rough_signature.py`), log-domain debiased Sinkhorn divergence (`wasserstein_manifold.py`), and analytical Ledoit-Wolf shrinkage + bounded-simplex Bregman KL mirror descent (`entropic_wdro.py`).
+- **Lightweight NumPy/SciPy Mathematical Primitives (Zero Heavy External Solvers)**: Built cleanly on NumPy + SciPy (with pure-NumPy fallbacks for core routines): exact Vietoris-Rips $H_0$ (Prim MST) & $H_1$ ($\mathbb{Z}_2$ boundary column reduction with Elder Rule in `tda_homology.py`), depth-3 truncated path signatures via Chen's identity & Hermitian Lévy-area lead-lag eigen-decomposition (`rough_signature.py`), log-domain debiased Sinkhorn divergence (`wasserstein_manifold.py`), and analytical Ledoit-Wolf shrinkage + bounded-simplex Bregman KL mirror descent (`entropic_wdro.py`).
 
 ---
 
@@ -196,7 +196,7 @@ PrismQuant defaults to a `$10,000` virtual paper ledger and enforces hard progra
 3. **Dashboard Dual-Confirmation (`POST /api/execution-mode`)**:
    - Requires `KILL_SWITCH` inactive, explicit risk acknowledgment, typed confirmation phrase (`CONFIRM LIVE` / `确认实盘`), verified venue credentials, and hard capital ceilings.
 4. **7-Lock Crypto Perpetual Guard (`FuturesRiskGuard`)**:
-   - Enforces `KILL_SWITCH`, 5% daily drawdown circuit breaker, mandatory `ISOLATED` margin, `20x` absolute leverage ceiling (`3x` off-hours cap for TradFi perps), mandatory server-side `STOP_MARKET`, liquidation distance `>= 2.2x` stop distance (auto-deleveraging), extreme funding bleed breaker (`±0.15% / 8h`), and fractional-Kelly sizing.
+   - Enforces `KILL_SWITCH`, 5% daily drawdown circuit breaker, `ISOLATED` margin preference (reporting `UTA_ACCOUNT_MARGIN` honestly on Bybit UTA fallback), tiered leverage caps (`3x` recommended / `10x` sandbox default / exchange `1x–125x` only when high-leverage sandbox is explicitly enabled, `3x` off-hours cap for TradFi perps), mandatory server-side `STOP_MARKET`, liquidation distance `>= 2.2x` stop distance (auto-deleveraging), extreme funding bleed breaker (`±0.15% / 8h`), and fractional-Kelly sizing.
 
 ---
 

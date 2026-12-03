@@ -14,9 +14,9 @@ All notable changes to **PrismQuant** are documented in this file.
 - **Hardened `PitGate(lag >= 1)`**: Enforced positive lag at both AST compilation (`OPERATOR_REGISTRY["PitGate"].min_values = (1,)`) and NumPy operator execution (`_op_pit_gate`).
 - **Delisted Holding Liquidation in Backtesting**: Added strictly causal missing-bar tracking (`>= 5` consecutive missing sessions triggers `DELISTED_LIQUIDATION`) in `alpha_stock_swing_backtest.py` so acquired/delisted tickers never freeze portfolio slots.
 
-#### 2. Exact Pure-NumPy Mathematical & Microstructure Primitives（纯 NumPy 精确数学与微结构算子）
-- **Vietoris-Rips $H_0/H_1$ Persistent Homology** ($\mathbb{Z}_2$ column reduction), **Order-3 Rough Path Signatures** (Chen's identity `< 1e-16`), **Hermitian Lévy-Area Lead-Lag**, **Debiased Sinkhorn Divergence** ($S_\varepsilon(X,X) = 0$), and **Queue-Position-Aware Maker Simulator**.
-- **Unbiased Rough-Volatility Hurst Estimator**: Replaced overlapping 3-bar lags with strictly disjoint lags $\tau \in \{3, 6, 12, 24\}$ plus exact analytical $\chi_3^2$ measurement-noise floor subtraction ($\frac{1}{2}(\frac{\pi^2}{2}-4)$), bit-for-bit causal with `compute_rolling_rough_hurst`.
+#### 2. Exact NumPy/SciPy Mathematical & Microstructure Primitives（轻量科学计算栈精确数学与微结构算子）
+- **Vietoris-Rips $H_0/H_1$ Persistent Homology** ($\mathbb{Z}_2$ column reduction), **Order-3 Rough Path Signatures** (Chen's identity `< 1e-16`), **Hermitian Lévy-Area Lead-Lag**, **Debiased Sinkhorn Divergence** ($S_\varepsilon(X,X) = 0$, with pure-NumPy fallback when SciPy is absent), and **Queue-Position-Aware Maker Simulator**.
+- **Improved Disjoint-Lag Rough-Volatility Hurst Estimator**: Replaced overlapping 3-bar lags with strictly disjoint lags $\tau \in \{3, 6, 12, 24\}$ plus analytical $\chi_3^2$ measurement-noise floor subtraction ($\frac{1}{2}(\frac{\pi^2}{2}-4)$) and extreme-return overflow clamping, restoring monotonic $H$ discrimination bit-for-bit causally with `compute_rolling_rough_hurst`.
 - **Prediction Combinatorial Arbitrage Fix**: Enforced matching `is_barrier_touch` contract semantics in `STRIKE_MONOTONICITY` to eliminate cross-type false arbitrage alerts.
 
 #### 3. PrismVault Local-First Security & Host Defense（本地优先安全与宿主防线）

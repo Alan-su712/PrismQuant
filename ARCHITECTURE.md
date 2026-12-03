@@ -43,7 +43,7 @@ flowchart TB
         subgraph CRYPTO["Domain 2: Crypto (7x24 Spot / USD-M Perps)"]
             C_KERN["PrismPulse-Crypto Kernel (quant_system/prism_core/pulse_kernel/)<br/>microstructure_book.py: ContKukanovStoikovOFI · RollingVPINTracker<br/>HawkesCascadeEstimator · MicrostructureReflexShield<br/>queue_sim_engine.py: QueueAwarePerpSimulator<br/>reflex_orchestrator.py: PrismPulseOrchestrator · CryptoStrategyManifest"]
             C_CORE["Realtime & Alpha-X Core (quant_system/prism_core/)<br/>RFC 6455 TLS WS (ws_stream.py) · OmniExchangeAdapter<br/>ConvexityExecutionFSM · FuturesPaperBroker"]
-            C_RISK["7-Lock Perpetual Risk Guard:<br/>FuturesRiskGuard (futures_risk_guard.py)<br/>ISOLATED · <=20x · STOP_MARKET · 2.2x Liq Buffer"]
+            C_RISK["7-Lock Perpetual Risk Guard:<br/>FuturesRiskGuard (futures_risk_guard.py)<br/>ISOLATED · 3x/10x Sandbox (Opt-in <=125x) · STOP_MARKET · 2.2x Liq Buffer"]
             C_VENUE["Venues: Binance · Bybit V5 · OKX V5"]
             C_CORE --> C_KERN --> C_RISK --> C_VENUE
         end
@@ -83,14 +83,14 @@ flowchart TB
 |---------------------------------------------------|   |---------------------------------------------------|
 | Kernel: PrismFlow-TradFi (tradfi_kernel/)         |   | Kernel: PrismPulse-Crypto (prism_core/pulse_kernel|
 |  - Zero-dep (T,N) Tensor AST + DAG Subexpr Cache  |   |  - ContKukanovStoikovOFI + RollingVPINTracker     |
-|  - PitGate Compiler-Level Zero-Lookahead Guard    |   |  - HawkesCascadeEstimator + ReflexShield          |
+|  - Causal Operator Set + PitGate(lag>=1) Guard    |   |  - HawkesCascadeEstimator + ReflexShield          |
 |  - Auto-inferred required_lookback                |   |  - QueueAwarePerpSimulator (Queue Position Fill)  |
 |  - SpectralManifoldAllocator (RMT MP Denoiser)    |   |  - PrismPulseOrchestrator (Alpha-X / Carry Budget)|
 |  - Unified TradFiStrategyManifest + PrismFlowKernel|  |  - Zero-Dep Pure-Python RFC 6455 TLS 1s WebSocket |
 |  - Backed by research/pit_factors/ & options/     |   |  - ConvexityExecutionFSM + FuturesPaperBroker     |
 |---------------------------------------------------|   |---------------------------------------------------|
 | Risk Guard: quant_system/risk/gate.py             |   | Risk Guard: FuturesRiskGuard (7 Hard Locks)       |
-| Live Gate : 90d/60td + <=$100 + Interactive Phrase|   |  ISOLATED | <=20x | STOP_MARKET | 2.2x Liq Buffer |
+| Live Gate : 90d/60td + <=$100 + Interactive Phrase|   |  ISOLATED | 3x/10x-125x | STOP_MARKET | 2.2x Liq  |
 | Venues    : Charles Schwab | IBKR Client Portal   |   | Venues    : Binance | Bybit V5 | OKX V5           |
 | Storage   : .runtime/quant_system/tradfi/<venue>/ |   | Storage   : .runtime/quant_system/crypto/<venue>/ |
 +---------------------------------------------------+   +---------------------------------------------------+
@@ -120,9 +120,9 @@ flowchart TB
 1. **零重依赖 `(T, N)` 张量 AST 表达式引擎（`ast_engine.py`）**：
    - 直接基于 NumPy 稠密 `(T, N)`（时间步 × 资产截面）矩阵构建 `PanelTensorContext`（由 `bars_dict_to_panel()` 无缝将多标的 `Bar` 序列对齐为 `$open/$high/$low/$close/$volume` 张量）；
    - `compile_expression()` 将公式字符串解析为不可变 AST 节点树（`ConstNode`, `FieldNode`, `UnaryOpNode`, `BinOpNode`, `OperatorNode`），内置 `Ref`, `Delta`, `Ret`, `Mean`, `Std`, `EMA`, `WilderRSI`, `TsMax`, `TsMin`, `Slope`, `RollingCorr`, `KaufmanER`, `CSRank`, `CSZScore`, `CSDemean`, `Winsorize` 与 `PitGate` 17 类向量化算子，彻底摆脱私有 `.bin` 文件束缚。
-2. **`PitGate` 编译器级零前视守卫 & 自动预热期推导**：
-   - `PitGate(expr, lag_bars=1)` 强制对内部子表达式执行严格因果滞后门控，并在 `OperatorSpec.lookback_fn` 编译期递归静态计算整棵表达式树的 **`required_lookback`**；
-   - `PrismFlowKernel._compile_and_score_panel()` 自动选取所有因子的最大 `required_lookback` 与 `vol_lookback` 作为严格屏蔽边界，从编译器层面阻断任何负滞后或样本预热期未满的未来函数污染。
+2. **无前视因果算子集、`PitGate(lag >= 1)` 显式滞后守卫 & 自动预热期推导**：
+   - 全部 17 类内置算子仅允许向后回看（无负滞后算子）；`PitGate(expr, lag_bars=1)` 在编译期（`min_values=(1,)`）与运行期（`_op_pit_gate`）双层拒绝 `lag_bars < 1`，并由 `OperatorSpec.lookback_fn` 递归计算整棵表达式树的 **`required_lookback`**；
+   - `PrismFlowKernel._compile_and_score_panel()` 自动选取所有因子的最大 `required_lookback` 与 `vol_lookback` 作为严格预热屏蔽边界，拦截预热期未满与显式零滞后引入的前视污染。
 3. **DAG 规范键（`canonical_key`）子表达式缓存**：
    - `PanelTensorContext.eval_node()` 基于每个 AST 节点的 `canonical_key()` 在单次求值会话中缓存共享子表达式张量，自动消除多因子组合中公共子表达式（如共用的 `Ret($close, 1)`、`CSZScore(...)`）的重复矩阵计算。
 4. **RMT Marchenko-Pastur 谱去噪分配器与统一 `TradFiStrategyManifest`**：
@@ -218,18 +218,18 @@ flowchart TB
 └── paper/ | live/ | logs/ | cache/  # 美股基础模拟/实盘账本、JSONL 日志与 SEC/CBOE 缓存
 ```
 
-### 5.2 交易渠道前置门禁与实盘双保险确认（Venue Vault Gate & Live Dual-Confirmation）
+### 5.2 用户自主可选安全金库与实盘双保险确认（Opt-In Vault & Live Dual-Confirmation）
 
-1. **交易渠道 API 前置金库门禁 (`POST /api/settings` & `secrets_store.py`)**：
-   - 在写入任何交易渠道实盘 API 凭据（`LIVE_TRADING_SECRET_KEYS`：`binance_*` / `bybit_*` / `okx_*` / `schwab_*` / `ibkr_account_id`）之前，`DashboardServer` 强制校验 `SovereignVault.is_enrolled()`，未初始化四要素金库时直接以 `HTTP 403 VAULT_NOT_ENROLLED` 阻断并记录 `VENUE_SECRET_BLOCKED_NO_VAULT`（普通非交易 LLM 密钥与模拟盘渠道切换不受影响）。
-   - 金库完成初始化后，`quant_system/secrets_store.py` 对所有 `LIVE_TRADING_SECRET_KEYS` 的 `get_secret()` / `set_secret()` / `delete_secret()` 强制路由至 `SovereignVault`（`sovereign-vault.pqv`），封存态下彻底屏蔽旧 `.dpapi` 文件与环境变量回退，实现 **CLI/Web 双端统一防绕过**。
+1. **用户自主可选开启的四要素零信任金库 (`POST /api/settings` & `secrets_store.py`)**：
+   - 是否开启零信任安全金库与离线 TOTP MFA 的选择权完全交由用户：未注册金库时，本地 API 凭据仍受 Windows DPAPI (`AQS1`) / POSIX `AES-256-GCM` (`PQS2`) 基础加密保护；
+   - **一旦用户主动完成金库四要素初始化**，`quant_system/secrets_store.py` 立即将所有 `LIVE_TRADING_SECRET_KEYS`（`binance_*` / `bybit_*` / `okx_*` / `schwab_*` / `ibkr_account_id`）独占路由至 `SovereignVault`（`sovereign-vault.pqv`），封存态下彻底屏蔽旧 `.dpapi` 文件与环境变量回退，实现 **CLI/Web 双端统一防绕过**。
 2. **CLI 传统证券实盘门禁 (`check_live_gate` in `quant_system/__main__.py`)**：
    - 必须存在且通过 `validate-paper` 验收（`90` 个日历日 + `60` 个美股交易日零崩溃、账本逐笔复算误差 `< $0.01`）；
    - 初始试水资金上限 `<= $100.00` 且强制锁定 `1.0x` 零融资整股；
    - 策略不能处于 `paper_only` 状态；
    - 必须在真实交互式 TTY 终端中手动输入完整确认句：`我确认使用真实资金交易`。
-3. **Web 看板双保险与 MFA 实盘门禁（`POST /api/execution-mode` in `quant_system/dashboard/server.py`）**：
-   - 校验 `KILL_SWITCH` 未激活、`SovereignVault` 已注册、Authenticator 6 位动态码（`verify_step_up_mfa` 或未解封时带 1-of-3 槽因子 `unseal`）；
+3. **Web 看板双保险与实盘门禁（`POST /api/execution-mode` in `quant_system/dashboard/server.py`）**：
+   - 校验 `KILL_SWITCH` 未激活；若用户已启用 `SovereignVault`，同步校验 Authenticator 6 位动态码（`verify_step_up_mfa` 或未解封时带 1-of-3 槽因子 `unseal`）；
    - 校验 `acknowledge_risk === true` 且手动输入确认短语 `确认实盘` / `確認實盤` / `CONFIRM LIVE`；
    - 校验当前激活渠道（Schwab / IBKR / Binance / Bybit / OKX）真实 API 凭据已就绪并通过 `audit_exchange_api_permissions()` 提币权限红灯审计；
    - 自动钳制实盘资金硬上限（TradFi `[$50, $100,000]`，Crypto `[$20, $50,000]`）。
@@ -240,8 +240,8 @@ flowchart TB
   严格实行 **Fail-Closed**：检查 `KILL_SWITCH`、美东常规交易时段（09:30–16:00）、同向未成交冲突、买卖盘报价有效性与鲜度（`max_quote_age_s`）、买卖点差（`max_spread_bps`）、`last` 与 `mid` 脏价冲突检查（仅限 `BUY`，**`SELL` 平仓永不被滞后成交价或 LLM 红灯阻拦**）、单日下单次数与单日亏损熔断、持仓数上限、LLM 风险灯（红灯禁买、黄灯减半）以及限价偏离度校验。
 - **加密 U 本位永续合约 7 道硬风控锁（`quant_system/crypto_derivs/futures_risk_guard.py::FuturesRiskGuard`）**：
   1. **Lock 0 — 全局熔断与日内回撤锁**：`KILL_SWITCH` 激活、权益 `<= $5` 或当日回撤 `>= 5.0%` 立即拒单；
-  2. **Lock 1 — 强制逐仓锁 (`ISOLATED`)**：严禁 `CROSS` 全仓模式，实盘与模拟一律锁死逐仓；
-  3. **Lock 2 — 杠杆硬天花板**：绝对上限 `20x`（默认沙盒上限 `10x`，仅 `BTCUSDT`/`ETHUSDT` 启用沙盒开关可至 `20x`；美股盘外时段 `TRADFI_PERP_SYMBOLS` 强制锁定 `<= 3x`）；
+  2. **Lock 1 — 优先逐仓锁 (`ISOLATED`)**：默认要求逐仓模式（Bybit UTA 账户模式不支持逐仓切换时如实回报 `UTA_ACCOUNT_MARGIN` 并阻断未授权跨仓误报）；
+  3. **Lock 2 — 分级杠杆天花板**：默认推荐 `3x`、沙盒默认上限 `10x`（美股盘外时段 `TRADFI_PERP_SYMBOLS` 锁定 `<= 3x`），仅在用户显式开启高倍沙盒开关后方允许遵守交易所 `1x–125x` 合规上限，且仍受 Lock 4 强平安全距强约束；
   4. **Lock 3 — 服务端硬止损锁 (`STOP_MARKET`)**：禁止任何无有效止损价或止损距 `< 0.35%` 的裸奔开仓；
   5. **Lock 4 — 强平安全距自动降杠杆 (`>= 2.2x`)**：精确计算含 `0.5%` 维持保证金率与单边手续费的逐仓强平价，若 `强平距 / 止损距 < 2.2`，自动逐级降低有效杠杆直至满足或拒单；
   6. **Lock 5 — 极端资金费率失血熔断**：非套保单边持仓在 `8h` 资金费率超过 `±0.15%`（约 164% APR）时禁止顺拥挤方向追单；
@@ -249,11 +249,11 @@ flowchart TB
 
 ### 5.4 `KILL_SWITCH` 全局一键熔断（保留止损逃生通道）、CLI/Web 双端防绕过与非破坏性强锁
 
-通过快捷键（`紧急停止.bat`）、CLI（`pquant kill` / `pquant vault --action seal`）或看板 HTTP（点击 `KILL` 触发二次确认弹窗 `openKillConfirmModal()` 后调用 `POST /api/kill`）写入 `.runtime/quant_system/KILL_SWITCH` 后：
+通过快捷脚本（`scripts/windows/emergency_kill.bat`）、CLI（`pquant kill` / `pquant vault --action seal`）或看板 HTTP（点击 `KILL` 触发二次确认弹窗 `openKillConfirmModal()` 后调用 `POST /api/kill`）写入 `.runtime/quant_system/KILL_SWITCH` 后：
 - 所有证券、现货与衍生品网关立即阻断一切 `BUY` 开新仓与无仓裸卖空，**同时始终放行已有持仓的保护性 `SELL` / `reduceOnly` 平仓止损指令**，杜绝急停锁死导致持仓无法逃生；
 - 看板 `/api/kill` 与 CLI `pquant vault --action seal` 通过 `update_runtime_config_atomic` 将 `execution_mode` 原子降级回 `"paper"` 且 `live_auto_trade_enabled = False`，而模拟盘守护进程物理硬锁 `allow_live_execution=False`；
 - 若零信任安全金库已激活，急停同步调用 `SovereignVault.seal_and_zeroize(emergency=True)` 将内存 DEK 字节数组逐字节覆写清零、粉碎落盘会话票据并持久化 `emergency_locked = True`。解除急停恢复（`POST /api/resume`）必须同时通过 Authenticator 6 位动态码 + 三槽凭证之一强认证；
-- **非破坏性防爆破硬锁定（`VAULT_BRUTE_FORCE_LOCKED`）**：连续认证失败达 $\ge 6$ 次时触发 `3600s` 长期强锁冷却并记录 `CRITICAL` 级审计事件，要求冷却后凭高熵 256-bit `.pqkey` 离线恢复密钥 + TOTP 解锁，而**绝不自动删除用户加密金库文件**（免疫本机恶意爆破删库 DoS）；Web 端 `/api/security/factory-wipe` 强制校验 `.pqkey` 恢复密钥所有权且绝不自动清除激活态 `KILL_SWITCH`。
+- **非破坏性防爆破硬锁定（`VAULT_BRUTE_FORCE_LOCKED`）**：连续认证失败达 $\ge 6$ 次时触发 `3600s` 长期强锁冷却并记录 `CRITICAL` 级审计事件，要求冷却后凭高熵 **160-bit** `.pqkey` 离线恢复密钥（32 字符无歧义 Base32）+ TOTP 解锁，而**绝不自动删除用户加密金库文件**（免疫本机恶意爆破删库 DoS）；Web 端 `/api/security/factory-wipe` 强制校验 `.pqkey` 恢复密钥所有权且绝不自动清除激活态 `KILL_SWITCH`。
 
 ---
 
@@ -261,9 +261,9 @@ flowchart TB
 
 为抵御同机恶意脚本偷读配置、实盘 API Key 提币权限滥用与急停后未授权恢复，PrismQuant 在 `quant_system/security/` 构建了四层纵深安全架构，并打通 Web 看板与 `pquant vault` CLI 双端一致性约束：
 
-1. **三槽 `AES-256-GCM` 密码学金库、前置门禁与内存清零（`sovereign_vault.py::SovereignVault`）**：
-   - 采用双层标准加密包络（`PQV2`）：外层使用 Windows DPAPI `AQS1` 或 POSIX `PBKDF2-HMAC-SHA256`（`600,000` 次迭代，主密钥与密文目录物理分离于 `~/.config/prismquant/master.key`）+ NIST **`AES-256-GCM`** (`PQS2`)；内层使用 `scrypt(N=16384, r=8, p=1)` 与 **`AES-256-GCM`** 将 32 字节数据加密密钥（DEK）独立封装进 **主交易密码槽**、**NFKC 规范化安全问答槽** 与 **256-bit 离线恢复密钥槽（`PQSK-...`，`.pqkey` 文件）**。
-   - 交易渠道实盘 API 凭据（`LIVE_TRADING_SECRET_KEYS`）写入前强制金库注册门禁（`403 VAULT_NOT_ENROLLED`）；解封态 DEK 驻留于可变 `bytearray`（`ttl <= 0` 严格仅内存驻留零落盘，持久化会话上限 `24h` 且经 `AES-256-GCM` 二次封装）；封存或急停时原地逐字节清零。
+1. **三槽 `AES-256-GCM` 密码学金库、灵活会话策略与内存清零（`sovereign_vault.py::SovereignVault`）**：
+   - 采用双层标准加密包络（`PQV2`）：外层使用 Windows DPAPI `AQS1` 或 POSIX `PBKDF2-HMAC-SHA256`（`600,000` 次迭代，主密钥与密文目录物理分离于 `~/.config/prismquant/master.key`）+ NIST **`AES-256-GCM`** (`PQS2`)；内层使用 `scrypt(N=16384, r=8, p=1)` 与 **`AES-256-GCM`** 将 32 字节数据加密密钥（DEK）独立封装进 **主交易密码槽**、**NFKC 规范化安全问答槽** 与 **160-bit 离线恢复密钥槽（`PQSK-...`，32 字符无歧义 Base32，`.pqkey` 文件）**。
+   - 用户自主决定是否启用金库；启用后所有 `LIVE_TRADING_SECRET_KEYS` 独占路由至金库。解封态 DEK 驻留于可变 `bytearray`，支持三档会话策略：**纯内存零落盘（`ttl <= 0`，抗同 OS 用户恶意脚本最高防线）**、限时硬件绑定会话（如 7d / 30d）与 **硬件绑定永久解封（`persist_permanent=True`，默认关闭，重启后保持解封直至手动封存或 `KILL`，在同 OS 用户权限下存在与便利性权衡的信任边界）**；封存或急停时原地逐字节清零。
    - 支持 CLI 运维命令：`pquant vault --action status|seal|wipe` 与 `pquant kill` / `pquant resume`。
 2. **离线 RFC 6238 TOTP 与纯 Python ISO/IEC 18004 QR-SVG（`totp_qr.py`）**：
    - 零外部依赖实现 QR 码 Version 1-L ~ 6-L 字节模式编码（GF(256) Reed-Solomon 纠错 + 8 掩码惩罚评分）并直接输出本地内联 SVG，TOTP 密钥永不经由外网二维码服务；内置持久化 + 内存时间步重放缓存 `(step, code)` 阻断 30 秒同窗重放。

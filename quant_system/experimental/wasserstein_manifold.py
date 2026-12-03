@@ -20,7 +20,79 @@ import math
 from functools import lru_cache
 
 import numpy as np
-from scipy.special import ndtri
+
+try:
+    from scipy.special import ndtri as _scipy_ndtri
+except ImportError:  # pragma: no cover - optional pure-NumPy fallback
+    _scipy_ndtri = None
+
+
+def _ndtri_numpy(p: np.ndarray) -> np.ndarray:
+    """Pure-NumPy inverse standard normal CDF (Acklam rational approximation, |err| < 1.15e-9)."""
+    arr = np.clip(np.asarray(p, dtype=np.float64), 1e-12, 1.0 - 1e-12)
+    a = (
+        -3.969683028665376e01,
+        2.209460984245205e02,
+        -2.759285104469687e02,
+        1.383577518672690e02,
+        -3.066479806614716e01,
+        2.506628277459239e00,
+    )
+    b = (
+        -5.447609879822406e01,
+        1.615858368580409e02,
+        -1.556989798598866e02,
+        6.680131188771972e01,
+        -1.328068155288572e01,
+    )
+    c = (
+        -7.784894002430293e-03,
+        -3.223964580411365e-01,
+        -2.400758277161838e00,
+        -2.549732539343734e00,
+        4.374664141464968e00,
+        2.938163982698783e00,
+    )
+    d = (
+        7.784695709041462e-03,
+        3.224671290700398e-01,
+        2.445134137142996e00,
+        3.754408661907416e00,
+    )
+    p_low = 0.02425
+    p_high = 1.0 - p_low
+    out = np.empty_like(arr, dtype=np.float64)
+
+    m_low = arr < p_low
+    if np.any(m_low):
+        q = np.sqrt(-2.0 * np.log(arr[m_low]))
+        out[m_low] = (((((c[0] * q + c[1]) * q + c[2]) * q + c[3]) * q + c[4]) * q + c[5]) / (
+            (((d[0] * q + d[1]) * q + d[2]) * q + d[3]) * q + 1.0
+        )
+
+    m_high = arr > p_high
+    if np.any(m_high):
+        q = np.sqrt(-2.0 * np.log(1.0 - arr[m_high]))
+        out[m_high] = -(((((c[0] * q + c[1]) * q + c[2]) * q + c[3]) * q + c[4]) * q + c[5]) / (
+            (((d[0] * q + d[1]) * q + d[2]) * q + d[3]) * q + 1.0
+        )
+
+    m_mid = ~(m_low | m_high)
+    if np.any(m_mid):
+        q = arr[m_mid] - 0.5
+        r = q * q
+        out[m_mid] = (
+            (((((a[0] * r + a[1]) * r + a[2]) * r + a[3]) * r + a[4]) * r + a[5]) * q
+            / (((((b[0] * r + b[1]) * r + b[2]) * r + b[3]) * r + b[4]) * r + 1.0)
+        )
+    return out
+
+
+def ndtri(p: np.ndarray) -> np.ndarray:
+    """Inverse standard normal CDF (uses scipy.special.ndtri when installed, else pure NumPy)."""
+    if _scipy_ndtri is not None:
+        return np.asarray(_scipy_ndtri(p), dtype=np.float64)
+    return _ndtri_numpy(p)
 
 _PHI = 0.5 * (1.0 + math.sqrt(5.0))
 

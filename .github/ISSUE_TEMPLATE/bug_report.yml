@@ -1,0 +1,50 @@
+name: Bug Report / 缺陷反馈
+description: Report a bug, look-ahead bias, security flaw, or dashboard/execution defect.
+title: "[Bug]: "
+labels: ["bug", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting an issue! For security vulnerabilities (vault, credentials, or auth bypass), please follow `SECURITY.md` instead of posting secrets publicly.
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component / 模块
+      options:
+        - Research / PIT Data Layer / Backtest
+        - Math Suite (TDA / Signature / Sinkhorn / WDRO)
+        - Crypto Alpha-X / PrismPulse
+        - Prediction Markets (Polymarket)
+        - Local Web Dashboard / i18n
+        - PrismVault / Security / Audit Chain
+        - CLI / Packaging / CI
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened? / 问题描述
+      description: Clear and concise summary of the bug and expected behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to Reproduce / 复现步骤
+      placeholder: |
+        1. Command or endpoint invoked
+        2. Input parameters / config (strip any API keys!)
+        3. Observed error or unexpected output
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment / 运行环境
+      placeholder: |
+        - OS: Windows 11 / Ubuntu 24.04 / macOS
+        - Python version: 3.12.x
+        - PrismQuant version / commit: v0.10.0
+    validations:
+      required: true
