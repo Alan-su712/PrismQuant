@@ -13,17 +13,9 @@
 
 PrismQuant is an open-source, self-hosted quantitative research and execution terminal built around **anti-overfitting honesty**. All market ingestion, point-in-time (PIT) backtesting, geometric/topological inference, paper/live isolated ledgers, and NIST `AES-256-GCM` credential encryption run strictly on your **local machine** with zero cloud telemetry across **TradFi (US Equities, OPRA Options, SEC filings)**, **Crypto (7×24 Spot & USD-M Perpetual Futures)**, and **Prediction Markets (Polymarket)**.
 
-| 🇺🇸 English · Institutional Dark Theme | 🇨🇳 简体中文 · Swiss Light Theme |
+| 🌙 Institutional Dark Theme (`Dark`) | ☀️ Swiss Light Theme (`Light`) |
 | :---: | :---: |
-| ![PrismQuant English Dark Overview](docs/assets/dashboard_en_dark.png) | ![PrismQuant Chinese Light Overview](docs/assets/dashboard_zh_light.png) |
-
-<details>
-<summary><b>🔬 Click to Expand: V5 Lab Live Preview (OPRA Dealer GEX Magnet Walls · Breeden-Litzenberger Left-Tail RND · Adversarial IC)</b></summary>
-<br>
-
-![PrismQuant V5 Lab OPRA GEX & RND](docs/assets/dashboard_lab_gex.png)
-
-</details>
+| ![PrismQuant Institutional Dark Overview](docs/assets/dashboard_en_dark.png) | ![PrismQuant Swiss Light Overview](docs/assets/dashboard_en_light.png) |
 
 ### ⚡ 5-Second Zero-Key Quickstart (No API Keys or External Data Required)
 
