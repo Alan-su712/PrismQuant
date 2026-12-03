@@ -203,13 +203,13 @@ def route_regime_signal(
         )
 
     # --- 体制 2：波动率挤压多周期趋势突破 (SQUEEZE_BREAKOUT) ---
-    # 强过滤低效率震荡市：KER >= 0.24 才允许做趋势突破
-    trend_long_ok = feat.trend_4h_bias >= 0.08 and feat.trend_1h_bias >= 0.10
-    trend_short_ok = feat.trend_4h_bias <= -0.08 and feat.trend_1h_bias <= -0.10
-    flow_long_ok = feat.taker_cvd_ratio >= 1.06 and feat.l2_imbalance >= -0.05
-    flow_short_ok = feat.taker_cvd_ratio <= 0.94 and feat.l2_imbalance <= 0.05
+    # 强过滤低效率震荡市：KER >= 0.34 + 4h/1h 强共振 + 显著突破 Z-Score + 持仓量确认，严防震荡假突破
+    trend_long_ok = feat.trend_4h_bias >= 0.12 and feat.trend_1h_bias >= 0.14
+    trend_short_ok = feat.trend_4h_bias <= -0.12 and feat.trend_1h_bias <= -0.14
+    flow_long_ok = feat.taker_cvd_ratio >= 1.06 and feat.l2_imbalance >= -0.05 and feat.oi_change_pct >= -0.3
+    flow_short_ok = feat.taker_cvd_ratio <= 0.94 and feat.l2_imbalance <= 0.05 and feat.oi_change_pct >= -0.3
 
-    if feat.ker_15m >= 0.24 and trend_long_ok and flow_long_ok and (feat.breakout_z_15m >= 0.35 or (feat.squeeze_ratio <= 0.92 and feat.breakout_z_15m >= 0.15)):
+    if feat.ker_15m >= 0.34 and trend_long_ok and flow_long_ok and (feat.breakout_z_15m >= 0.55 or (feat.squeeze_ratio <= 0.85 and feat.breakout_z_15m >= 0.30)):
         stop_pct = max(1.0, min(4.2, atr1h * 1.35))
         rr = 3.0
         stop_px = round(mark * (1.0 - stop_pct / 100.0), 6)
@@ -240,7 +240,7 @@ def route_regime_signal(
             rationale=f"多周期挤压突破多 · 4h/1h共振 · KER={feat.ker_15m:.2f} · 突破Z={feat.breakout_z_15m:+.2f} · CVD={feat.taker_cvd_ratio:.2f}",
         )
 
-    if feat.ker_15m >= 0.24 and trend_short_ok and flow_short_ok and (feat.breakout_z_15m <= -0.35 or (feat.squeeze_ratio <= 0.92 and feat.breakout_z_15m <= -0.15)):
+    if feat.ker_15m >= 0.34 and trend_short_ok and flow_short_ok and (feat.breakout_z_15m <= -0.55 or (feat.squeeze_ratio <= 0.85 and feat.breakout_z_15m <= -0.30)):
         stop_pct = max(1.0, min(4.2, atr1h * 1.35))
         rr = 3.0
         stop_px = round(mark * (1.0 + stop_pct / 100.0), 6)
@@ -270,6 +270,52 @@ def route_regime_signal(
             recommended_leverage=lev,
             rationale=f"多周期破位趋势空 · 4h/1h共振 · KER={feat.ker_15m:.2f} · 突破Z={feat.breakout_z_15m:+.2f} · CVD={feat.taker_cvd_ratio:.2f}",
         )
+
+    # --- 体制 2b：低效率震荡盘整均值回归 (RANGE_MEAN_REVERSION) ---
+    # 当市场处于无序震荡 (KER < 0.28) 且无强单边大趋势 (|4h| <= 0.25) 时，低杠杆低吸高抛替代盲追突破
+    if feat.ker_15m < 0.28 and abs(feat.trend_4h_bias) <= 0.25:
+        if feat.rsi6_15m <= 26.0 and (feat.l2_imbalance >= 0.04 or feat.wick_lower_atr >= 0.65) and feat.taker_cvd_ratio >= 0.92:
+            stop_pct = max(0.85, min(2.6, atr15 * 1.35))
+            rr = 2.2
+            stop_px = round(mark * (1.0 - stop_pct / 100.0), 6)
+            tp_px = round(mark * (1.0 + (stop_pct * rr) / 100.0), 6)
+            conv = min(88.0, 62.0 + (26.0 - feat.rsi6_15m) * 1.1 + max(0.0, feat.l2_imbalance) * 18.0 + max(-6.0, cat_boost))
+            return AlphaXSignal(
+                symbol=feat.symbol,
+                venue_id=feat.venue_id,
+                regime="RANGE_MEAN_REVERSION",
+                action="LONG",
+                conviction=round(conv, 1),
+                expected_rr=rr,
+                entry_price=mark,
+                maker_limit_price=round(mark * 0.9997, 6),
+                stop_price=stop_px,
+                take_profit_price=tp_px,
+                stop_dist_pct=round(stop_pct, 2),
+                recommended_leverage=3 if is_micro else 2,
+                rationale=f"震荡超卖均值回归多 · KER={feat.ker_15m:.2f} · RSI6={feat.rsi6_15m:.0f} · L2={feat.l2_imbalance:+.2f}",
+            )
+        if feat.rsi6_15m >= 74.0 and (feat.l2_imbalance <= -0.04 or feat.wick_upper_atr >= 0.65) and feat.taker_cvd_ratio <= 1.08:
+            stop_pct = max(0.85, min(2.6, atr15 * 1.35))
+            rr = 2.2
+            stop_px = round(mark * (1.0 + stop_pct / 100.0), 6)
+            tp_px = round(mark * (1.0 - (stop_pct * rr) / 100.0), 6)
+            conv = min(88.0, 62.0 + (feat.rsi6_15m - 74.0) * 1.1 + abs(min(0.0, feat.l2_imbalance)) * 18.0 + max(-6.0, -cat_boost))
+            return AlphaXSignal(
+                symbol=feat.symbol,
+                venue_id=feat.venue_id,
+                regime="RANGE_MEAN_REVERSION",
+                action="SHORT",
+                conviction=round(conv, 1),
+                expected_rr=rr,
+                entry_price=mark,
+                maker_limit_price=round(mark * 1.0003, 6),
+                stop_price=stop_px,
+                take_profit_price=tp_px,
+                stop_dist_pct=round(stop_pct, 2),
+                recommended_leverage=3 if is_micro else 2,
+                rationale=f"震荡超买均值回归空 · KER={feat.ker_15m:.2f} · RSI6={feat.rsi6_15m:.0f} · L2={feat.l2_imbalance:+.2f}",
+            )
 
     # --- 体制 3：极端资金费率轧空 / 拥挤反转 (FUNDING_REVERSAL) ---
     if feat.annualized_funding_pct <= -25.0 and feat.taker_cvd_ratio >= 1.08:

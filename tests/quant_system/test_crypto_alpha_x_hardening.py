@@ -409,3 +409,213 @@ def test_p0_1_sidecar_venue_prefers_exchange_with_open_positions(
     monkeypatch.setattr("quant_system.paths.crypto_alpha_state_path", lambda v: paths[v])
     chosen = _resolve_sidecar_crypto_venue(UserRuntimeConfig(venue="schwab"))
     assert chosen == "bybit"
+
+
+def test_alpha_x_chop_filter_and_range_mean_reversion_router() -> None:
+    """收紧 SQUEEZE_BREAKOUT 过滤低效震荡假突破，并在低效震荡超卖极值时触发低杠杆 RANGE_MEAN_REVERSION。"""
+    from quant_system.prism_core.alpha_x.feature_bus import MultiTimeframeFeatures
+    from quant_system.prism_core.alpha_x.regime_router import route_regime_signal
+
+    def _feat(**kw: Any) -> MultiTimeframeFeatures:
+        base = dict(
+            symbol="SOLUSDT",
+            venue_id="binance",
+            mark_price=100.0,
+            min_notional_usd=5.0,
+            trend_4h_bias=0.15,
+            trend_1h_bias=0.16,
+            ker_15m=0.26,
+            atr_15m_pct=1.0,
+            atr_1h_pct=1.5,
+            squeeze_ratio=0.90,
+            breakout_z_15m=0.40,
+            rsi6_15m=52.0,
+            wick_lower_atr=0.2,
+            wick_upper_atr=0.2,
+            funding_rate_pct=0.01,
+            annualized_funding_pct=10.95,
+            oi_change_pct=0.4,
+            taker_cvd_ratio=1.10,
+            l2_imbalance=0.02,
+            l2_spread_bps=3.0,
+            volume_24h_usd=500_000_000.0,
+        )
+        base.update(kw)
+        return MultiTimeframeFeatures(**base)
+
+    # 1) 旧版 KER=0.26 / Z=0.40 震荡假突破必须被过滤观望
+    sig_fake = route_regime_signal(_feat(ker_15m=0.26, breakout_z_15m=0.40))
+    assert sig_fake.action == "HOLD"
+
+    # 2) 真正高效率强趋势突破 (KER=0.42, Z=0.70, OI>0) 放行 SQUEEZE_BREAKOUT
+    sig_real = route_regime_signal(_feat(ker_15m=0.42, breakout_z_15m=0.70, oi_change_pct=0.6))
+    assert sig_real.action == "LONG"
+    assert sig_real.regime == "SQUEEZE_BREAKOUT"
+
+    # 3) 震荡盘整 (KER=0.18, |4h|<=0.25) 出现超卖极值与买盘支撑 -> 触发低杠杆 RANGE_MEAN_REVERSION
+    sig_mr = route_regime_signal(
+        _feat(
+            ker_15m=0.18,
+            trend_4h_bias=0.05,
+            trend_1h_bias=-0.04,
+            breakout_z_15m=-0.20,
+            rsi6_15m=23.5,
+            l2_imbalance=0.10,
+            taker_cvd_ratio=0.98,
+        )
+    )
+    assert sig_mr.action == "LONG"
+    assert sig_mr.regime == "RANGE_MEAN_REVERSION"
+    assert sig_mr.recommended_leverage <= 3
+
+
+def test_alpha_x_tradfi_slot_quota_and_stale_time_stop(tmp_path: Path) -> None:
+    """混合域下 TRADFI_PERP 最多占 1 槽保护加密槽位，且僵死超时的传统持仓自动触发 TIME_STOP_STALE 释放槽位。"""
+    st_path = tmp_path / "alpha_x_quota.json"
+    fsm = ConvexityExecutionFSM(
+        venue_id="binance",
+        state_path=st_path,
+        initial_capital_usd=10_000.0,
+        risk_profile="standard",
+        stale_tradfi_hours=8.0,
+        stale_crypto_hours=16.0,
+    )
+    t0 = datetime(2026, 12, 3, 0, 0, tzinfo=timezone.utc)
+
+    # 第 1 个传统映射持仓成功开仓
+    r1 = fsm.try_open_from_signal(
+        _make_signal("QQQUSDT", "LONG", entry=500.0, stop=495.0, tp=515.0, leverage=5),
+        leverage_override=5,
+        max_risk_pct=1.5,
+        asset_class="TRADFI_PERP",
+        max_tradfi_slots=1,
+        now=t0,
+    )
+    assert r1["ok"] is True
+
+    # 第 2 个传统映射持仓必须被配额拦截
+    r2 = fsm.try_open_from_signal(
+        _make_signal("SPYUSDT", "LONG", entry=600.0, stop=594.0, tp=618.0, leverage=5),
+        leverage_override=5,
+        max_risk_pct=1.5,
+        asset_class="TRADFI_PERP",
+        max_tradfi_slots=1,
+        now=t0,
+    )
+    assert r2["ok"] is False
+    assert "配额" in str(r2.get("reason") or "")
+
+    # 加密主流合约仍可顺畅占用其余 2 个专属槽位
+    r3 = fsm.try_open_from_signal(
+        _make_signal("BTCUSDT", "SHORT", entry=90_000.0, stop=91_500.0, tp=85_500.0, leverage=5),
+        leverage_override=5,
+        max_risk_pct=1.5,
+        asset_class="CRYPTO_PERP",
+        max_tradfi_slots=1,
+        now=t0,
+    )
+    assert r3["ok"] is True
+
+    # 9 小时后 QQQUSDT 仍在原地微利 (+0.2R < 0.5R) -> 触发 TIME_STOP_STALE 自动平仓释放槽位
+    evs = fsm.update_positions(
+        {"QQQUSDT": 501.0, "BTCUSDT": 89_500.0},
+        now=t0 + timedelta(hours=9),
+    )
+    assert any(e.get("symbol") == "QQQUSDT" and e.get("reason") == "TIME_STOP_STALE" for e in evs)
+    assert "QQQUSDT" not in fsm.state["positions"]
+    assert "BTCUSDT" in fsm.state["positions"]
+
+
+def test_alpha_x_two_stage_breakeven_3h_cooldown_and_strict_attribution(tmp_path: Path) -> None:
+    """两段式保本 (1.1R 减半风险 -> 1.65R 锁 +0.25R)、3h 硬止损冷却及严口径归因告警回归。"""
+    st_path = tmp_path / "alpha_x_two_stage.json"
+    fsm = ConvexityExecutionFSM(
+        venue_id="binance",
+        state_path=st_path,
+        initial_capital_usd=10_000.0,
+        risk_profile="standard",
+        breakeven_r=1.65,
+        half_risk_r=1.10,
+        breakeven_lock_r=0.25,
+        partial_tp_r=2.40,
+        stop_cooldown_seconds=10_800.0,
+    )
+    t0 = datetime(2026, 12, 3, 0, 0, tzinfo=timezone.utc)
+
+    # 入场 100，止损 98 (1R = 2.0)，止盈 112 (6R)
+    r_open = fsm.try_open_from_signal(
+        _make_signal("ETHUSDT", "LONG", entry=100.0, stop=98.0, tp=112.0, leverage=5),
+        leverage_override=5,
+        max_risk_pct=1.5,
+        now=t0,
+    )
+    assert r_open["ok"] is True
+
+    # 1) 涨至 102.3 (+1.15R) -> 仅触发 HALF_RISK_ARMED，止损缩窄至 99.1 (-0.45R)，不贴成本线
+    ev1 = fsm.update_positions({"ETHUSDT": 102.3}, now=t0 + timedelta(minutes=10))
+    assert any(e.get("event") == "HALF_RISK_ARMED" for e in ev1)
+    assert not any(e.get("event") == "BREAKEVEN_ARMED" for e in ev1)
+    assert fsm.state["positions"]["ETHUSDT"]["server_stop_price"] == pytest.approx(99.1, abs=1e-4)
+
+    # 2) 正常回调至 100.0 (旧版 1.2R 贴成本线会被扫渣) -> 新版安然持有！
+    ev_pb = fsm.update_positions({"ETHUSDT": 100.0}, now=t0 + timedelta(minutes=20))
+    assert ev_pb == []
+    assert "ETHUSDT" in fsm.state["positions"]
+
+    # 3) 继续拉升至 103.4 (+1.70R) -> 触发 BREAKEVEN_ARMED，锁定 +0.25R (100.5) 真实利润
+    ev2 = fsm.update_positions({"ETHUSDT": 103.4}, now=t0 + timedelta(minutes=30))
+    assert any(e.get("event") == "BREAKEVEN_ARMED" for e in ev2)
+    assert fsm.state["positions"]["ETHUSDT"]["server_stop_price"] == pytest.approx(100.5, abs=1e-4)
+
+    # 4) 验证 3 小时硬止损冷却：SOLUSDT 止损后 2 小时仍拦截、3 小时 5 分钟后放行
+    fsm.try_open_from_signal(
+        _make_signal("SOLUSDT", "LONG", entry=100.0, stop=98.0, tp=108.0, leverage=5),
+        leverage_override=5,
+        max_risk_pct=1.5,
+        now=t0 + timedelta(minutes=35),
+    )
+    ev_sl = fsm.update_positions({"ETHUSDT": 103.4, "SOLUSDT": 97.5}, now=t0 + timedelta(minutes=40))
+    assert any(e.get("symbol") == "SOLUSDT" and e.get("reason") == "SERVER_STOP_MARKET" for e in ev_sl)
+
+    res_2h = fsm.try_open_from_signal(
+        _make_signal("SOLUSDT", "SHORT", entry=97.0, stop=99.0, tp=91.0, leverage=5),
+        leverage_override=5,
+        max_risk_pct=1.5,
+        now=t0 + timedelta(minutes=40) + timedelta(hours=2),
+    )
+    assert res_2h["ok"] is False
+    assert "冷却" in str(res_2h.get("reason") or "")
+
+    res_3h = fsm.try_open_from_signal(
+        _make_signal("SOLUSDT", "SHORT", entry=97.0, stop=99.0, tp=91.0, leverage=5),
+        leverage_override=5,
+        max_risk_pct=1.5,
+        now=t0 + timedelta(minutes=40) + timedelta(hours=3, minutes=5),
+    )
+    assert res_3h["ok"] is True
+
+    # 5) 严格归因诊断：低盈亏比 + 高回撤绝不再误报“均衡”
+    bad_state = {
+        "venue": "binance",
+        "risk_profile": "standard",
+        "initial_capital_usd": 10_000.0,
+        "equity_usd": 11_000.0,
+        "current_drawdown_pct": 18.5,
+        "max_drawdown_pct": 21.0,
+        "realized_pnl_usd": 1000.0,
+        "fees_paid_usd": 600.0,
+        "closed_trades": [
+            {"pnl_usd": 45.0, "reason": "BREAKEVEN_STOP", "regime": "SQUEEZE_BREAKOUT", "mfe_r": 1.4, "mae_r": 0.2},
+            {"pnl_usd": 50.0, "reason": "BREAKEVEN_STOP", "regime": "SQUEEZE_BREAKOUT", "mfe_r": 1.5, "mae_r": 0.2},
+            {"pnl_usd": 60.0, "reason": "BREAKEVEN_STOP", "regime": "SQUEEZE_BREAKOUT", "mfe_r": 1.6, "mae_r": 0.2},
+            {"pnl_usd": -400.0, "reason": "SERVER_STOP_MARKET", "regime": "SQUEEZE_BREAKOUT", "mfe_r": 0.2, "mae_r": 1.0},
+            {"pnl_usd": -380.0, "reason": "SERVER_STOP_MARKET", "regime": "SQUEEZE_BREAKOUT", "mfe_r": 0.1, "mae_r": 1.0},
+            {"pnl_usd": 300.0, "reason": "TRAILING_STOP_PROFIT", "regime": "SQUEEZE_BREAKOUT", "mfe_r": 2.4, "mae_r": 0.1},
+        ],
+    }
+    att = build_attribution_report(bad_state)
+    notes_joined = " ".join(att["tuning_notes"])
+    assert "均衡" not in notes_joined
+    assert "盈亏比偏低" in notes_joined
+    assert "回撤偏大" in notes_joined
+
