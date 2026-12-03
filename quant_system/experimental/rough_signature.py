@@ -338,6 +338,8 @@ def estimate_rough_hurst(log_returns: np.ndarray) -> tuple[float, float]:
     if r.size < 10:
         return (0.5, 0.0)
 
+    # Clamp extreme synthetic amplitudes to avoid float64 overflow in r * r
+    r = np.clip(r, -50.0, 50.0)
     sq = r * r
     rv_sq = (sq[2:] + sq[1:-1] + sq[:-2]) / 3.0
     if rv_sq.size < 6 or float(np.max(rv_sq)) <= 1e-14:

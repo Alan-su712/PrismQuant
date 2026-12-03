@@ -34,6 +34,13 @@ archive/
 console/daily_logs/*.log
 console/daily_logs/*.lock
 
+# Build artifacts & large regenerable research coverage CSVs
+build/
+dist/
+.memsearch/
+research/data_layer/output/coverage_rows*.csv
+research/data_layer/output_v2/coverage_rows*.csv
+
 # Legacy nested third-party repos
 Lean/
 QuantDinger/

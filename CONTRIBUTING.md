@@ -14,7 +14,7 @@
 ### 本地初始化
 
 ```bash
-git clone https://github.com/<your-org>/PrismQuant.git
+git clone <your-prismquant-repo-url>
 cd PrismQuant
 
 python -m venv .venv
