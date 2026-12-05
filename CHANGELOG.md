@@ -5,6 +5,45 @@ All notable changes to **PrismQuant** are documented in this file.
 
 ---
 
+## [v0.11.0] — Unreleased
+
+> 本版本尚未打 tag；版本号在发布时统一 bump 到 0.11.0。以下为相对 v0.10.0 的增量（包含此前工作区中未提交的功能与本次修复）。
+
+### Highlights / 核心发布亮点
+
+#### 1. Trading Terminal & 11-Venue Cost Model（自托管交易终端与 11 渠道成本模型）
+- 新增 Trading Terminal：多周期 K 线、实时盘口/成交、下单票据、账本与风控卡，多标签隔离（`?venue=schwab` / `?venue=binance`）。
+- 券商/交易所矩阵扩到 11 家：Schwab / IBKR / Alpaca / Tradier + Binance / Bybit / OKX / Bitget / Gate.io / KuCoin / Hyperliquid，配套加权成本模型（滑点 / 手续费 / 融券）。
+- **行情口径诚实化**：加密盘口为币安公开 WS（depth10 + aggTrade），美股为 Yahoo/券商 L1 代理并明示 `feed_source` 与休市状态，不冒充 NBBO；`offline`/`fallback` 行情源下实盘下单返回 `409 QUOTE_SOURCE_UNTRUSTED`。
+- 实盘四重门禁：`KILL_SWITCH` + PrismVault + 单笔上限 + 手输标的确认；Gate/KuCoin 在交易所侧止损落地前硬拒绝实盘建仓；Bitget 实盘解锁因无法远程核验提币权限默认阻断。
+
+#### 2. Lumen OS Research Workbench（本地优先研究工作站）
+- DuckDB L2/L3 富数据仓（12 美股 + 7×24 加密），Overview / Features / Factor Lab / Regime / Strategy 五实验室。
+- Factor Lab：AST 沙盒、0–100 因子罗盘、多因子存档；保存的因子指标显式标注 `client_reported` / `unverified` 并做数值钳制与白名单校验。
+- 研究纪律保持硬门：80/20 PIT 锁、6 道统计门槛、DSR、Trial 台账；**合成数据不再参与冠军晋级**，Chronos 合成压力测试在 UI/CLI/文档中显式标注“非真实 OOS”。
+
+#### 3. Agent / Plugin / Compute
+- 新增标准 MCP stdio JSON-RPC 2.0 服务器、7 个主流 AI Coding Agent 配置一键导出与通用 `SKILL.md`；MCP 工具按 Tier 分层（Tier-0 只读）。
+- 插件 Harness 微内核 + CPU/GPU 算力节流；**用户目录 `.prismquant/plugins` 默认不扫描**，需 `PRISMQUANT_TRUST_USER_PLUGINS=1` 显式授权。
+- 云端同机房执行器仅发布部署模板（daemon 未随包发布，默认关闭），相关配置推送/远程停止接口在未启用时返回 400。
+
+#### 4. PrismCore（纯数学 CTA × Alpha-X v2）
+- 纯数学 CTA 加密轨（PCM-CTA）+ Alpha-X v2 状态机；私有 userDataStream 与周期性对账以“未接线”脚手架形式发布并在已知未完成项中如实披露。
+- PrismChronos 64B 零拷贝 HLC WAL、Hawkes 毒单防护、合成行情多引擎消融（明确标注合成行情，非真实历史 OOS）。
+
+#### 5. Security & Correctness Hardening（安全与正确性）
+- **发布签名**：新增 Ed25519 发布清单（canonical JSON + 产物 SHA-256 + `git_sha`）；`pquant verify-release` 纯 Python（RFC 8032）校验，空信任锚即拒绝；配套离线签名脚本与 `docs/RELEASE_SIGNING.md`。
+- 更新器：仅从显式配置的 `owner/repo` 以 https 拉取（拒绝本机 `git origin`/`inferred_repo`），保持 `--ff-only` 与脏工作区硬拦截。
+- `/api/test-venue` 自定义网关必须携带完整临时凭据，杜绝用金库密钥对任意 host 签名外发；`LIVE_TRADING_SECRET_KEYS` 覆盖全部 11 所。
+- `api_scope_auditor` 对无法远程核验提币权限的渠道实盘解锁直接 403；CSP 放行币安公开 WS 域名；research 请求体上限 1 MiB；leverage-audit 网络拉取 2.5s deadline。
+- 修复：Bybit 私有 WS 缺失 `orderStatus` 不再默认为 FILLED；未知渠道显式抛错而非回退 Binance；11 处 i18n `data-i18n-title`/placeholder 补全并新增键。
+
+#### 6. Quality Gates（质量门）
+- `pytest` 724 passed / 1 skipped；`ruff check . --select E9,F63,F7,F82` 全过；`python -m build` wheel 卫生检查通过；`examples/quickstart_demo.py` 通过。
+- 新增 `test_release_hardening_round5/round6` 与 `test_release_manifest` 回归，README/SECURITY 的“已知未完成项”与代码状态保持一致。
+
+---
+
 ## [v0.10.0] — 2026-12-03
 
 ### Highlights / 核心发布亮点

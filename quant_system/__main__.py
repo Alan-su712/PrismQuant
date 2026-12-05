@@ -424,7 +424,7 @@ def cmd_chronos_bench(*, as_json: bool = False) -> int:
         f"毒流成交 {shd['naive_toxic_fills']} -> {shd['shielded_toxic_fills']} | "
         f"逆向选择亏损缩减 {shd['adverse_selection_reduction_pct']:.2f}%"
     )
-    print("[3. 零未来函数样本外消融对照 (5 Seeds × 420 Bars = 2,100 OOS Bars, 含全额费率/点差/8h费率)]")
+    print("[3. 合成行情消融对照 (确定性种子 5 Seeds × 420 Bars = 2,100 根, 含全额费率/点差/8h费率; 非真实历史 OOS)]")
     for row in rep["ablation_comparison"]:
         print(
             f"  - {row['label_zh']:<44s} | 净收益 {row['mean_net_return_pct']:+6.2f}% | "
@@ -630,12 +630,15 @@ def main(argv: list[str] | None = None) -> int:
     p_resume.add_argument("--pqkey", default=None, help="恢复密钥内容或 .pqkey 文件路径")
     p_resume.add_argument("--secrets-path", default=None, help="自定义加密凭据库路径（默认使用系统配置目录）")
     p_resume.add_argument("--kill-path", default=None, help="自定义 KILL_SWITCH 文件路径（默认使用系统运行目录）")
-    p_bt = sub.add_parser("backtest", help="只读回测（不记录试验台账）")
+    p_bt = sub.add_parser("backtest", help="只读回测（支持纯数学 CTA / H1-H35 审计 / 传统分钟线）")
     p_bt.add_argument(
         "--mode",
-        choices=list(AUDIT_REGISTRY.keys()) + ["intraday"],
+        choices=list(AUDIT_REGISTRY.keys()) + ["intraday", "cta"],
         default="h35",
     )
+    p_bt.add_argument("--market", choices=["crypto", "tradfi", "tradfi_50"], default="crypto", help="CTA 回测市场池（仅 --mode cta）")
+    p_bt.add_argument("--interval", default="15m", help="K 线周期，如 15m/1h/4h（仅 --mode cta）")
+    p_bt.add_argument("--limit", type=int, default=1500, help="样本 K 线深度（仅 --mode cta）")
     sub.add_parser("validate-paper", help="检验是否满足 3 个月（90 日历天 / 60 交易日）模拟盘验收标准")
     sub.add_parser("connect", help="重新授权嘉信 OAuth（打开浏览器完成登录）")
     sub.add_parser("smoke", help="只读查询一次 SPY 报价检查令牌是否有效")
@@ -680,7 +683,7 @@ def main(argv: list[str] | None = None) -> int:
     p_kb = sub.add_parser("kernel-bench", help="一键实跑 PrismFlow-TradFi 与 PrismPulse-Crypto 双自研内核基准测试")
     p_kb.add_argument("--json", action="store_true", help="输出结构化 JSON 基准报告")
 
-    p_cb = sub.add_parser("chronos-bench", help="一键实跑 PrismChronos 二进制内核吞吐与三代加密引擎样本外消融技术验收")
+    p_cb = sub.add_parser("chronos-bench", help="一键实跑 PrismChronos 二进制内核吞吐与三引擎合成行情消融技术验收（非真实历史 OOS）")
     p_cb.add_argument("--json", action="store_true", help="输出结构化 JSON 验收报告")
 
     p_vault = sub.add_parser("vault", help="管理零信任实盘安全金库（状态查看 / 立即封存清零 / 销毁重置）")
@@ -711,7 +714,42 @@ def main(argv: list[str] | None = None) -> int:
     p_mind.add_argument("--llm", action="store_true", help="启用已配置的云端/Ollama 大模型进行真多智能体辩论")
     p_mind.add_argument("--news", action="store_true", help="同时抓取实时新闻并注入防幻觉证据包")
 
-    sub.add_parser("mcp", help="启动 PrismQuant 标准 Model Context Protocol (MCP stdio JSON-RPC 2.0) 工具服务器")
+    p_mcp = sub.add_parser("mcp", help="启动 PrismQuant 标准 Model Context Protocol (MCP stdio JSON-RPC 2.0) 工具服务器")
+    p_mcp.add_argument("--allow-paper-write", action="store_true", help="授权 Tier-1 参数热调与插件启停（默认仅 Tier-0 只读；Tier-2 实盘始终仅允许提案或急停）")
+    p_mcp.add_argument("--actor", default="agent:mcp", help="写入 HMAC 审计链的 Agent 标识名")
+    p_mcp.add_argument("--legacy-mind", action="store_true", help="使用旧版 PrismMind 专用 MCP 桥接")
+
+    p_comp = sub.add_parser("compute", help="软硬件协同加速与 CPU/GPU 显存节流阀体检/压测")
+    p_comp.add_argument("action", choices=["status", "bench"], help="status=查看本机硬件配额与显存守卫 | bench=运行节流加速基准")
+    p_comp.add_argument("--json", action="store_true", help="输出原始 JSON")
+
+    p_plug = sub.add_parser("plugin", help="Microkernel Harness 插件管理（列表/启停/脚手架）")
+    p_plug.add_argument("action", choices=["list", "enable", "disable", "scaffold"], help="插件操作")
+    p_plug.add_argument("target", nargs="?", default="", help="插件 ID（enable/disable）或名称（scaffold）")
+    p_plug.add_argument(
+        "--kind",
+        choices=["data_feed", "venue_adapter", "compute_backend", "strategy_operator", "risk_hook", "agent_channel"],
+        default="strategy_operator",
+        help="scaffold 生成的插件类型",
+    )
+    p_plug.add_argument("--json", action="store_true", help="输出原始 JSON")
+
+    p_agent = sub.add_parser("agent", help="一键导出主流 AI Coding Agent 的 MCP 配置与通用 SKILL.md")
+    p_agent.add_argument("action", choices=["init"], help="init=导出 MCP 配置与 SKILL.md")
+    p_agent.add_argument(
+        "--client",
+        choices=["all", "claude-code", "cursor", "opencode", "antigravity", "codex", "pi", "deepseek-harness"],
+        default="all",
+        help="目标 Agent 客户端（默认全部导出）",
+    )
+    p_agent.add_argument("--allow-paper-write", action="store_true", help="生成的配置是否附带 --allow-paper-write")
+    p_agent.add_argument("--out-dir", default="", help="自定义导出目录（默认 .prismquant/agents）")
+
+    p_net = sub.add_parser("net", help="低延迟网络与云端同机房测速工具")
+    p_net.add_argument("action", choices=["bench"], help="bench=实测各交易所 WS 端点 TCP/TLS RTT 与机房选址建议")
+    p_net.add_argument("--venue", choices=["all", "binance", "bybit", "okx"], default="all")
+    p_net.add_argument("--samples", type=int, default=3, help="每个交易所采样次数（默认 3）")
+    p_net.add_argument("--json", action="store_true", help="输出原始 JSON")
     p_ap = sub.add_parser("autopilot", help="查看全站 13 项全自动调度中心作业清单与实时状态")
     p_ap.add_argument("--json", action="store_true", help="输出原始 JSON 状态")
 
@@ -719,6 +757,13 @@ def main(argv: list[str] | None = None) -> int:
     p_hyp.add_argument("--domain", choices=["all", "tradfi", "crypto", "prediction"], default="all", help="筛选市场域")
     p_hyp.add_argument("--evolve", action="store_true", help="立即执行一轮隔离沙盒验证与衰减审计")
     p_hyp.add_argument("--json", action="store_true", help="输出原始 JSON")
+
+    p_ver = sub.add_parser("verify-release", help="校验发布清单的 Ed25519 签名与产物 SHA256（防供应链替换）")
+    p_ver.add_argument("--manifest", required=True, help="release_manifest.json 路径")
+    p_ver.add_argument("--signature", required=True, help="release_manifest.sig 路径（base64 签名）")
+    p_ver.add_argument("--keys", default="", help="受信任公钥 JSON（默认使用内置 release_keys.json）")
+    p_ver.add_argument("--artifacts-dir", default="", help="若提供，同时校验产物文件 SHA256 与清单一致")
+    p_ver.add_argument("--json", action="store_true", help="输出原始 JSON")
 
     args = parser.parse_args(argv)
     cmd = args.command
@@ -916,6 +961,16 @@ def main(argv: list[str] | None = None) -> int:
         print("已解除紧急停止开关。" if removed else "当前未处于紧急停止状态。")
         return 0
     if cmd == "backtest":
+        if args.mode == "cta":
+            from quant_system.backtest.runner import run_cta_backtest
+
+            res = run_cta_backtest(
+                market=getattr(args, "market", "crypto"),
+                interval=getattr(args, "interval", "15m"),
+                limit=int(getattr(args, "limit", 1500) or 1500),
+            )
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return 0 if res.get("status") == "completed" else 1
         if args.mode in AUDIT_REGISTRY:
             import importlib
 
@@ -1234,9 +1289,101 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0
     if cmd == "mcp":
-        from quant_system.prism_mind.mcp_bridge import serve_mcp_stdio
+        if bool(getattr(args, "legacy_mind", False)):
+            from quant_system.prism_mind.mcp_bridge import serve_mcp_stdio
 
-        return serve_mcp_stdio()
+            return serve_mcp_stdio()
+        from quant_system.agent_bridge import PrismQuantMCPServer
+
+        srv = PrismQuantMCPServer(
+            allow_paper_write=bool(getattr(args, "allow_paper_write", False)),
+            actor=str(getattr(args, "actor", "agent:mcp") or "agent:mcp"),
+        )
+        return srv.serve_stdio()
+    if cmd == "compute":
+        from quant_system.compute import HardwareBudgetGovernor, run_compute_benchmark
+
+        gov = HardwareBudgetGovernor.from_runtime_config()
+        if args.action == "bench":
+            res = run_compute_benchmark(governor=gov)
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return 0
+        snap = gov.probe_hardware()
+        route_b, route_r = gov.select_backend(n_elements=250_000, est_vram_mb=256.0, snapshot=snap)
+        payload = {"hardware": snap.to_dict(), "sample_large_task_route": {"backend": route_b, "reason": route_r}}
+        if args.json:
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
+            return 0
+        print(
+            f"PrismQuant Hardware Budget Governor\n"
+            f"  CPU     : {snap.allowed_cpu_threads}/{snap.cpu_logical_cores} threads allowed (cap={snap.max_cpu_ratio*100:.0f}%, arch={snap.arch})\n"
+            f"  GPU     : {snap.gpu_name or 'None'} | VRAM free {snap.vram_free_mb:.0f} / {snap.vram_total_mb:.0f} MB (guard min_free={snap.min_free_vram_mb} MB)\n"
+            f"  Backends: {', '.join(snap.available_backends)} | Large-task route: {route_b} ({route_r})"
+        )
+        return 0
+    if cmd == "plugin":
+        from quant_system.harness import discover_and_load_plugins, scaffold_plugin
+        from quant_system.runtime_config import load_runtime_config, save_runtime_config
+
+        cfg = load_runtime_config()
+        if args.action == "scaffold":
+            out_p = scaffold_plugin(args.target or "custom_plugin", kind=str(args.kind))
+            print(f"Scaffolded plugin template: {out_p}")
+            return 0
+        reg = discover_and_load_plugins(runtime_config=cfg)
+        if args.action == "list":
+            rows = reg.list_plugins()
+            if args.json:
+                print(json.dumps(rows, ensure_ascii=False, indent=2))
+                return 0
+            print(f"PrismQuant Microkernel Harness · {len(rows)} plugins")
+            for r in rows:
+                state = "ON " if r["enabled"] else "OFF"
+                tag = "builtin" if r["builtin"] else "user"
+                print(f"  [{state}] {r['plugin_id']:28s} | {r['kind']:18s} | {tag:7s} | {r['name']}")
+            return 0
+        pid = str(args.target or "").strip()
+        if not pid or reg.get(pid) is None:
+            print(f"Unknown plugin id: {pid}")
+            return 2
+        ov = dict(cfg.plugin_overrides or {})
+        entry = dict(ov.get(pid) or {})
+        entry["enabled"] = args.action == "enable"
+        ov[pid] = entry
+        cfg.plugin_overrides = ov
+        save_runtime_config(cfg)
+        print(f"Plugin {pid} set to enabled={entry['enabled']}")
+        return 0
+    if cmd == "agent":
+        from quant_system.agent_bridge import export_agent_configs
+
+        out_dir = Path(args.out_dir) if str(args.out_dir or "").strip() else None
+        res = export_agent_configs(
+            client=str(args.client),
+            output_dir=out_dir,
+            allow_paper_write=bool(args.allow_paper_write),
+        )
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0
+    if cmd == "net":
+        from quant_system.cloud import benchmark_venue_latency
+
+        venues = ("binance", "bybit", "okx") if args.venue == "all" else (str(args.venue),)
+        res = benchmark_venue_latency(venues=venues, samples=int(args.samples))
+        if args.json:
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return 0
+        print("PrismQuant Exchange WS TCP/TLS Latency Benchmark:")
+        for v, info in res["venues"].items():
+            if info.get("ok"):
+                print(
+                    f"  - {v:8s} ({info['host']:26s}) | TCP P50={info['tcp_rtt_p50_ms']:6.2f}ms "
+                    f"(min={info['tcp_rtt_min_ms']:.2f}ms) | {info['latency_grade']}\n"
+                    f"      Co-Region Hint: {info['co_region_recommendation']}"
+                )
+            else:
+                print(f"  - {v:8s} FAILED: {info.get('error')} | Hint: {info.get('co_region_recommendation')}")
+        return 0
     if cmd == "autopilot":
         from quant_system.dashboard.autopilot_orchestrator import get_autopilot_orchestrator
 
@@ -1273,6 +1420,27 @@ def main(argv: list[str] | None = None) -> int:
             d_str = f"{dsr * 100:.0f}%" if dsr is not None else "--"
             print(f"  - [{h['domain']:10s}] {h['status']:15s} | OOS {r_str:>8s} | DSR {d_str:>4s} | {h['title']}")
         return 0
+    if cmd == "verify-release":
+        from pathlib import Path as _Path
+
+        from quant_system.security.release_manifest import verify_release_manifest_files
+
+        res = verify_release_manifest_files(
+            manifest_path=_Path(args.manifest),
+            signature_path=_Path(args.signature),
+            keys_path=(_Path(args.keys) if args.keys else None),
+            artifacts_dir=(_Path(args.artifacts_dir) if args.artifacts_dir else None),
+        )
+        if args.json:
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+        elif res.get("ok"):
+            print(
+                f"✅ 发布清单签名有效 · version={res.get('version')} · git_sha={str(res.get('git_sha'))[:12]} "
+                f"· key_id={res.get('key_id')} · manifest_sha256={str(res.get('manifest_sha256'))[:16]}…"
+            )
+        else:
+            print(f"❌ 发布清单校验失败：{res.get('reason')} {res.get('error') or ''}".strip())
+        return 0 if res.get("ok") else 2
     return 2
 
 
