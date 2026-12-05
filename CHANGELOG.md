@@ -39,8 +39,14 @@ All notable changes to **PrismQuant** are documented in this file.
 - 修复：Bybit 私有 WS 缺失 `orderStatus` 不再默认为 FILLED；未知渠道显式抛错而非回退 Binance；11 处 i18n `data-i18n-title`/placeholder 补全并新增键。
 
 #### 6. Quality Gates（质量门）
-- `pytest` 724 passed / 1 skipped；`ruff check . --select E9,F63,F7,F82` 全过；`python -m build` wheel 卫生检查通过；`examples/quickstart_demo.py` 通过。
+- `pytest` 754 passed / 1 skipped；`ruff check . --select E9,F63,F7,F82` 全过；`python -m build` wheel 卫生检查通过；`examples/quickstart_demo.py` 通过。
 - 新增 `test_release_hardening_round5/round6` 与 `test_release_manifest` 回归，README/SECURITY 的“已知未完成项”与代码状态保持一致。
+
+#### 7. Release Hygiene & Network Diagnostics（发布卫生与网络自检）
+- `pquant release-audit`：发布前脱敏审计（仓库跟踪文件 + wheel），拦截专有行情/特征数据、模型权重、训练记录、策略/模型指纹与密钥材料，对公开覆盖证据（`coverage_summary*.json`/`spots.json` 等）降级为人工确认；`--json` 可接 CI，block 项非零退出。
+- `pquant channel-doctor`：嘉信 / 币安 REST+WS / Yahoo / Bybit / OKX 逐条直连与代理双路探测，输出 `direct_only` / `proxy_required` / `proxy_geo_blocked`（451）等判定与建议，定位“代理一关就连不上”。
+- 按域名代理分流：`PRISMQUANT_PROXY_RULES` 环境变量或 `.runtime/proxy_rules.json`（如 `api.schwabapi.com=direct;*.binance.com=proxy;*.yahoo.com=proxy`），REST 与私有/公开 WS 共用同一路由；规则为空时行为与旧版一致。
+- 新增 `test_proxy_router` / `test_channel_doctor` / `test_release_audit` 回归。
 
 ---
 

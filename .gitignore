@@ -49,3 +49,22 @@ research/data/
 research/results/
 research/etf_trend/.git/
 research/experiments/v47_fcf_yield_momentum/snapshot_v47_original/.git/
+# Data artifacts & model weights (never publish proprietary data / training records / fingerprints)
+*.parquet
+*.feather
+*.h5
+*.hdf5
+*.duckdb
+*.npy
+*.npz
+*.pkl
+*.pickle
+*.joblib
+*.pt
+*.pth
+*.ckpt
+*.onnx
+*.safetensors
+research/data_layer/output*/
+research/data_layer/raw/
+research/data_layer/warehouse*/
