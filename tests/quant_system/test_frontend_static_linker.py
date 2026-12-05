@@ -93,6 +93,9 @@ def _load_html_and_script() -> tuple[str, str, str]:
             js_chunks.append(inline_body)
     assert linked_js_srcs == [
         "/static/i18n.js",
+        "/static/kline_chart.js",
+        "/static/research_os.js",
+        "/static/trading_terminal.js",
         "/static/app_core.js",
         "/static/app_panels.js",
     ], f"Unexpected modular JS load order in index.html: {linked_js_srcs}"
@@ -335,7 +338,7 @@ def test_dashboard_modular_assets_served_over_http(tmp_path: Path) -> None:
             css_body = resp.read().decode("utf-8")
             assert len(css_body) > 10_000 and ":root" in css_body
 
-        for js_route in ("/static/i18n.js", "/static/app_core.js", "/static/app_panels.js"):
+        for js_route in ("/static/i18n.js", "/static/trading_terminal.js", "/static/app_core.js", "/static/app_panels.js"):
             with urllib.request.urlopen(f"{base}{js_route}", timeout=5) as resp:
                 assert resp.status == 200
                 assert resp.headers.get("Content-Type") == "application/javascript; charset=utf-8"

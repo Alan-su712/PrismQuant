@@ -33,7 +33,7 @@ from quant_system.prism_core.pulse_kernel import (
     PrismPulseOrchestrator,
 )
 from quant_system.prism_core.realtime.ws_stream import get_realtime_feed, is_tick_fresh
-from quant_system.runtime_config import MICRO_CHALLENGE_UNIVERSE, load_runtime_config
+from quant_system.runtime_config import MICRO_CHALLENGE_UNIVERSE, load_runtime_config, resolve_param_group
 from quant_system.secrets_store import get_vault_for_secrets_path
 from quant_system.security.api_scope_auditor import OrderVelocityBreaker
 from quant_system.security.audit_chain import TamperEvidentAuditChain
@@ -162,6 +162,7 @@ def step_ws_fast_positions(
         else (cur_rt.futures_live_capital_cap_usd if fast_live_armed else cur_rt.crypto_paper_capital_usd)
     )
     eff_prof = str(risk_profile or cur_rt.crypto_risk_profile or "standard")
+    ax_p = resolve_param_group(cur_rt, "alpha_x")
     eff_state_path = state_path or crypto_alpha_state_path(vid, mode="live" if fast_live_armed else "paper")
     fsm_fast = ConvexityExecutionFSM(
         vid,
@@ -170,16 +171,16 @@ def step_ws_fast_positions(
         initial_capital_usd=eff_cap,
         capital_cap_usd=float(cur_rt.futures_live_capital_cap_usd) if fast_live_armed else None,
         risk_profile=eff_prof,
-        breakeven_r=cur_rt.crypto_breakeven_r,
-        trailing_atr_mult=cur_rt.crypto_trailing_atr_mult,
+        breakeven_r=float(ax_p["breakeven_r"]),
+        trailing_atr_mult=float(ax_p["trailing_atr_mult"]),
         maker_only_entry=cur_rt.crypto_maker_only_entry,
         max_dd_stop_pct=cur_rt.crypto_live_max_dd_stop_pct,
-        stop_cooldown_seconds=10_800.0,
-        half_risk_r=1.10,
-        breakeven_lock_r=0.25,
-        partial_tp_r=2.20,
-        stale_tradfi_hours=8.0,
-        stale_crypto_hours=16.0,
+        stop_cooldown_seconds=float(ax_p["stop_cooldown_seconds"]),
+        half_risk_r=float(ax_p["half_risk_r"]),
+        breakeven_lock_r=float(ax_p["breakeven_lock_r"]),
+        partial_tp_r=float(ax_p["partial_tp_r"]),
+        stale_tradfi_hours=float(ax_p["tradfi_stale_hours"]),
+        stale_crypto_hours=float(ax_p["crypto_stale_hours"]),
     )
     open_pos = fsm_fast.state.get("positions") or {}
     if not open_pos or ws_feed is None:
@@ -339,9 +340,32 @@ def run_alpha_x_cycle(
     now: datetime | None = None,
 ) -> dict[str, Any]:
     """执行一轮完整的 Alpha-X 多周期特征抓取 -> 四体制路由 -> 状态机盯市与开平仓闭环。"""
+    from quant_system.runtime_config import is_crypto_venue
+
     rt_cfg = load_runtime_config(runtime_config_path)
+    crypto_strat = str(getattr(rt_cfg, "crypto_strategy_mode", "pure_math_cta") or "pure_math_cta").strip().lower()
+    if (
+        crypto_strat == "pure_math_cta"
+        and not allow_live_execution
+        and adapter is None
+    ):
+        from quant_system.prism_core.alpha_x.pure_math_cta_crypto import run_crypto_pure_math_cta_cycle
+
+        return run_crypto_pure_math_cta_cycle(
+            venue_id=venue_id,
+            symbols=symbols,
+            capital_usd=capital_usd,
+            risk_profile=risk_profile,
+            leverage_override=leverage_override,
+            runtime_config_path=runtime_config_path,
+            kill_switch_path=kill_switch_path,
+            state_path=state_path,
+            attribution_path=attribution_path,
+            now=now,
+        )
+
     vid = str(venue_id or (rt_cfg.venue if rt_cfg.active_domain == "crypto" else "binance")).strip().lower()
-    if vid not in {"binance", "bybit", "okx"}:
+    if not is_crypto_venue(vid):
         vid = "binance"
     prof = str(risk_profile or rt_cfg.crypto_risk_profile or "standard").strip().lower()
     cap = float(capital_usd if capital_usd is not None else rt_cfg.crypto_paper_capital_usd)
@@ -408,6 +432,7 @@ def run_alpha_x_cycle(
             logger.warning(fail_msg)
             live_errors.append(fail_msg)
 
+    ax_p = resolve_param_group(rt_cfg, "alpha_x")
     eff_state_path = state_path or crypto_alpha_state_path(vid, mode="live" if live_armed else "paper")
     fsm = ConvexityExecutionFSM(
         vid,
@@ -416,16 +441,16 @@ def run_alpha_x_cycle(
         initial_capital_usd=cap,
         capital_cap_usd=effective_live_cap,
         risk_profile=prof,
-        breakeven_r=rt_cfg.crypto_breakeven_r,
-        trailing_atr_mult=rt_cfg.crypto_trailing_atr_mult,
+        breakeven_r=float(ax_p["breakeven_r"]),
+        trailing_atr_mult=float(ax_p["trailing_atr_mult"]),
         maker_only_entry=rt_cfg.crypto_maker_only_entry,
         max_dd_stop_pct=rt_cfg.crypto_live_max_dd_stop_pct,
-        stop_cooldown_seconds=10_800.0,
-        half_risk_r=1.10,
-        breakeven_lock_r=0.25,
-        partial_tp_r=2.20,
-        stale_tradfi_hours=8.0,
-        stale_crypto_hours=16.0,
+        stop_cooldown_seconds=float(ax_p["stop_cooldown_seconds"]),
+        half_risk_r=float(ax_p["half_risk_r"]),
+        breakeven_lock_r=float(ax_p["breakeven_lock_r"]),
+        partial_tp_r=float(ax_p["partial_tp_r"]),
+        stale_tradfi_hours=float(ax_p["tradfi_stale_hours"]),
+        stale_crypto_hours=float(ax_p["crypto_stale_hours"]),
     )
 
     # 批量一次拉取元数据与行情缓存减少 API 次数
@@ -479,6 +504,13 @@ def run_alpha_x_cycle(
     fsm._recompute()
     cur_dd_pct = float(fsm.state.get("current_drawdown_pct") or 0.0)
     eff_dd_stop = max(12.0, float(getattr(fsm, "max_dd_stop_pct", 20.0) or 20.0))
+    # 若处于空仓回撤爬坑期（且净值仍健康），向 Pulse 编排器传受限预算回撤，避免 0% 现金永久锁死
+    is_recovery_probe = (
+        cur_dd_pct >= eff_dd_stop
+        and len(fsm.state.get("positions") or {}) == 0
+        and float(fsm.state.get("equity_usd") or 0.0) >= float(fsm.state.get("initial_capital_usd") or 10_000.0) * 0.50
+    )
+    pulse_dd_pct = round(eff_dd_stop * 0.85, 2) if is_recovery_probe else cur_dd_pct
     pulse_orch = PrismPulseOrchestrator(
         CryptoStrategyManifest(
             drawdown_throttle_pct=round(min(8.0, eff_dd_stop * 0.40), 2),
@@ -582,7 +614,7 @@ def run_alpha_x_cycle(
                 diag,
                 ker_15m=feat.ker_15m,
                 annualized_funding_pct=feat.annualized_funding_pct,
-                current_dd_pct=cur_dd_pct,
+                current_dd_pct=pulse_dd_pct,
             )
             if diag.shield_active:
                 shield_active_symbols.append(sym)
@@ -759,8 +791,11 @@ def run_alpha_x_cycle(
         if str(s.get("symbol") or "").upper() not in tradfi_set and s.get("ker_15m") is not None
     )
     median_crypto_ker = crypto_kers[len(crypto_kers) // 2] if crypto_kers else 0.35
-    choppy_market_guard = median_crypto_ker < 0.28
-    eff_max_tradfi_slots: int | None = 1 if eff_scope == "both" else None
+    chop_ker_thr = float(ax_p.get("chop_ker_threshold", 0.28))
+    chop_min_conv = float(ax_p.get("chop_min_conviction", 72.0))
+    choppy_market_guard = chop_ker_thr > 0.0 and median_crypto_ker < chop_ker_thr
+    cfg_max_tf_slots = int(ax_p.get("max_tradfi_slots", 1))
+    eff_max_tradfi_slots: int | None = (cfg_max_tf_slots if cfg_max_tf_slots > 0 else None) if eff_scope == "both" else None
 
     candidates.sort(key=lambda x: (-x[0].conviction, -x[0].expected_rr))
     opened: list[dict[str, Any]] = []
@@ -774,7 +809,7 @@ def run_alpha_x_cycle(
         for sig, min_not in candidates:
             if kill_active:
                 break
-            if choppy_market_guard and sig.regime == "SQUEEZE_BREAKOUT" and float(sig.conviction) < 72.0:
+            if choppy_market_guard and sig.regime == "SQUEEZE_BREAKOUT" and float(sig.conviction) < chop_min_conv:
                 continue
             is_tf_sym = str(sig.symbol).upper() in tradfi_set
             asset_cls = "TRADFI_PERP" if is_tf_sym else "CRYPTO_PERP"
@@ -1000,9 +1035,11 @@ def run_crypto_paper_daemon(
     pinned_capital = float(capital_usd) if capital_usd is not None else None
     pinned_profile = str(risk_profile).strip().lower() if risk_profile else None
     while True:
+        from quant_system.runtime_config import is_crypto_venue
+
         rt_cfg = load_runtime_config()
         vid = pinned_venue or str(rt_cfg.venue if rt_cfg.active_domain == "crypto" else "binance").strip().lower()
-        if vid not in {"binance", "bybit", "okx"}:
+        if not is_crypto_venue(vid):
             vid = "binance"
         eff_cap = pinned_capital if pinned_capital is not None else float(rt_cfg.crypto_paper_capital_usd or 10_000.0)
         eff_prof = pinned_profile if pinned_profile is not None else str(rt_cfg.crypto_risk_profile or "standard")
@@ -1060,7 +1097,7 @@ def run_crypto_paper_daemon(
                         try:
                             latest_cfg = load_runtime_config()
                             latest_v = str(latest_cfg.venue if latest_cfg.active_domain == "crypto" else vid).strip().lower()
-                            if latest_v in {"binance", "bybit", "okx"} and latest_v != vid:
+                            if is_crypto_venue(latest_v) and latest_v != vid:
                                 print(f"[Alpha-X 热切换] 检测到交易所切换 ({vid} -> {latest_v})，正在切换秒级流与账本…", flush=True)
                                 reload_venue = True
                                 break
@@ -1083,8 +1120,7 @@ def run_crypto_paper_daemon(
                 if reload_venue:
                     break
         finally:
-            if ws_feed is not None and reload_venue:
-                ws_feed.stop()
+            # 热切换保留单例健康长连接供后台伴生/再次切回复用，避免断连竞态
             _release_single_instance_lock(lock_fh)
         if not reload_venue:
             return 0

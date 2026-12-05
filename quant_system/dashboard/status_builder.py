@@ -147,11 +147,24 @@ def _latest_options_summary(options_dir: Path) -> dict | None:
     return summary
 
 
+def _with_venue_override(rt_cfg: Any, venue_override: str | None) -> Any:
+    raw = str(venue_override or "").strip().lower()
+    if not raw or raw not in VENUE_PRESETS:
+        return rt_cfg
+    if raw == str(getattr(rt_cfg, "venue", "") or "").strip().lower():
+        return rt_cfg
+    from dataclasses import replace as _dc_replace
+
+    target_track = str(VENUE_PRESETS[raw].get("market_track") or "us_equity")
+    return _dc_replace(rt_cfg, venue=raw, market_track=target_track)
+
+
 def _system_info(
     *,
     runtime_config_path: Path | None = None,
     secrets_path: Path | None = None,
     security_vault: Any = None,
+    venue_override: str | None = None,
 ) -> dict:
     """纯本机检查，不联网、不花钱。"""
     try:
@@ -165,7 +178,7 @@ def _system_info(
     except Exception:  # noqa: BLE001
         deepseek = False
 
-    rt_cfg = load_runtime_config(runtime_config_path)
+    rt_cfg = _with_venue_override(load_runtime_config(runtime_config_path), venue_override)
     p_meta = LLM_PROVIDER_PRESETS.get(rt_cfg.llm_provider, LLM_PROVIDER_PRESETS["deepseek"])
     v_meta = VENUE_PRESETS.get(rt_cfg.venue, VENUE_PRESETS["schwab"])
 
@@ -667,8 +680,9 @@ def build_status_payload(
     secrets_path: Path | None = None,
     security_vault: Any = None,
     auto_start_feeds: bool = False,
+    venue_override: str | None = None,
 ) -> dict:
-    rt_cfg = load_runtime_config(runtime_config_path)
+    rt_cfg = _with_venue_override(load_runtime_config(runtime_config_path), venue_override)
     is_crypto_default = rt_cfg.market_track == "crypto_spot"
     c_root = PAPER_LEDGER_PATH.parents[1] / f"crypto_{rt_cfg.venue}"
 
@@ -828,6 +842,7 @@ def build_status_payload(
             runtime_config_path=runtime_config_path,
             secrets_path=secrets_path,
             security_vault=security_vault,
+            venue_override=venue_override,
         ),
         "status": status_data,
         "paper_ledger": paper_ledger,

@@ -52,6 +52,7 @@ PREDICTION_LAB_POST_PATHS: frozenset[str] = frozenset({
     "/api/lab/stress",
     "/api/lab/debate",
     "/api/lab/overfit",
+    "/api/experimental/refresh",
     "/api/prediction/scan",
     "/api/prediction/paper-bet",
     "/api/prediction/auto-toggle",
@@ -520,6 +521,19 @@ def handle_prediction_lab_post(handler: Any, srv: Any, path: str, body: dict[str
         except Exception as err:  # noqa: BLE001
             handler._send_json(
                 {"ok": False, "error": sanitize_text(f"抗过拟合审计计算失败：{type(err).__name__}: {err}")},
+                500,
+            )
+        return True
+
+    if path == "/api/experimental/refresh":
+        try:
+            from quant_system.experimental.lab_service import refresh_manifold_genome_snapshot
+
+            res = refresh_manifold_genome_snapshot(runtime_config_path=srv.runtime_config_path)
+            handler._send_json(res, 200 if res.get("ok") else 400)
+        except Exception as err:  # noqa: BLE001
+            handler._send_json(
+                {"ok": False, "error": sanitize_text(f"流形与 CSEvo 刷新失败：{type(err).__name__}: {err}")},
                 500,
             )
         return True

@@ -3,7 +3,8 @@
 本模块对 PrismChronos 的全部四大技术突破执行严格可复现、零未来函数、含全额交易摩擦的技术验收：
 1. `.pqwal` 64B 二进制内核基准：实测单核写入/校验吞吐（events/sec）、相对 JSON 空间压缩率及 Bit-Exact 重放一致性；
 2. 跨所 Hawkes 反狙击护盾消融：对比盲挂 Maker 与开启跨所传递熵护盾后的逆向选择毒流亏损（Adverse Selection bps）缩减率；
-3. 三代策略多随机种子样本外消融对照（扣除双边费率 + 动态点差 + 逆向选择冲击 + 8h 资金费率）：
+3. 三代策略多随机种子**合成行情**消融对照（行情由固定种子 RNG 确定性生成，用于消融/回归对照，
+   并非真实历史样本外回测；扣除双边费率 + 动态点差 + 逆向选择冲击 + 8h 资金费率）：
    - `Baseline-TA`：GitHub 传统开源常见的 EMA + RSI6 + ATR 策略；
    - `Alpha-X v1`：旧版静态四体制阈值路由；
    - `PrismChronos v2`：跨所 Hawkes 错价 + 贝叶斯强平级联相变 `R_cas` + 跳跃扩散 OU 最优控制；
@@ -334,7 +335,11 @@ def _calc_ker(closes: Sequence[float], window: int = 16) -> float:
 
 
 def _simulate_single_seed_walk_forward(seed: int, n_bars: int = 420) -> Dict[str, dict[str, Any]]:
-    """单随机种子严格因果推进仿真（无任何未来数据访问，每步先决策、再用 t+1 真实演化与摩擦结算）。"""
+    """单随机种子严格因果推进**合成行情**仿真（无未来数据访问；每步先决策、再用 t+1 演化与摩擦结算）。
+
+    注意：价格路径由 `np.random.default_rng(seed)` 合成，成绩仅用于消融对照与回归测试，
+    不构成真实历史样本外表现，也不应作为实盘收益预期。
+    """
     rng = np.random.default_rng(seed)
     hawkes = CrossVenueHawkesEngine("BTCUSDT", ("binance", "bybit", "okx"), decay_half_life_ms=350.0)
     liq_field = LiquidationCascadeField("BTCUSDT")
@@ -696,6 +701,19 @@ def run_chronos_ablation_suite(
         "seeds_count": len(seeds),
         "oos_bars_per_seed": n_bars,
         "total_oos_bars": len(seeds) * n_bars,
+        "simulation": {
+            "is_synthetic": True,
+            "market_model": "deterministic_seeded_synthetic_market",
+            "note_zh": (
+                f"本成绩单由固定随机种子的合成行情仿真生成（{len(seeds)} 种子 × {n_bars} 根），"
+                "仅用于内核/策略消融对照与回归，不是真实历史样本外回测。"
+            ),
+            "note_en": (
+                f"Scores come from a deterministic seeded synthetic market simulation "
+                f"({len(seeds)} seeds × {n_bars} bars); this is an ablation/regression harness, "
+                "not a real historical out-of-sample backtest."
+            ),
+        },
         "gates": gates,
         "kernel_wal_benchmark": wal_bench,
         "hawkes_shield_ablation": shield_bench,

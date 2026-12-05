@@ -241,7 +241,98 @@ VENUE_PRESETS: dict[str, dict[str, Any]] = {
             {"key": "okx_api_passphrase", "env": "OKX_API_PASSPHRASE", "label": "API Passphrase"},
         ],
     },
+    "alpaca": {
+        "label": "Alpaca Markets (美股零佣金 API 券商)",
+        "market_track": "us_equity",
+        "default_base_url": "https://paper-api.alpaca.markets",
+        "supports_public_quotes_without_key": False,
+        "session_24_7": False,
+        "spot_only": True,
+        "secret_fields": [
+            {"key": "alpaca_api_key", "env": "ALPACA_API_KEY", "label": "API Key ID"},
+            {"key": "alpaca_api_secret", "env": "ALPACA_API_SECRET", "label": "API Secret Key"},
+        ],
+    },
+    "tradier": {
+        "label": "Tradier Brokerage (美股与期权原生 REST 券商)",
+        "market_track": "us_equity",
+        "default_base_url": "https://sandbox.tradier.com",
+        "supports_public_quotes_without_key": False,
+        "session_24_7": False,
+        "spot_only": True,
+        "secret_fields": [
+            {"key": "tradier_access_token", "env": "TRADIER_ACCESS_TOKEN", "label": "Bearer Access Token"},
+            {"key": "tradier_account_id", "env": "TRADIER_ACCOUNT_ID", "label": "Account ID (可选)"},
+        ],
+    },
+    "bitget": {
+        "label": "Bitget (现货 + USDT-M 永续 · 加密)",
+        "market_track": "crypto_spot",
+        "default_base_url": "https://api.bitget.com",
+        "supports_public_quotes_without_key": True,
+        "session_24_7": True,
+        "spot_only": False,
+        "secret_fields": [
+            {"key": "bitget_api_key", "env": "BITGET_API_KEY", "label": "API Key"},
+            {"key": "bitget_api_secret", "env": "BITGET_API_SECRET", "label": "API Secret"},
+            {"key": "bitget_api_passphrase", "env": "BITGET_API_PASSPHRASE", "label": "API Passphrase"},
+        ],
+    },
+    "gateio": {
+        "label": "Gate.io (现货 + USDT 永续 · 加密)",
+        "market_track": "crypto_spot",
+        "default_base_url": "https://api.gateio.ws",
+        "supports_public_quotes_without_key": True,
+        "session_24_7": True,
+        "spot_only": False,
+        "secret_fields": [
+            {"key": "gateio_api_key", "env": "GATEIO_API_KEY", "label": "API Key (v4)"},
+            {"key": "gateio_api_secret", "env": "GATEIO_API_SECRET", "label": "API Secret (v4)"},
+        ],
+    },
+    "kucoin": {
+        "label": "KuCoin (库币现货 + Futures 永续 · 加密)",
+        "market_track": "crypto_spot",
+        "default_base_url": "https://api.kucoin.com",
+        "supports_public_quotes_without_key": True,
+        "session_24_7": True,
+        "spot_only": False,
+        "secret_fields": [
+            {"key": "kucoin_api_key", "env": "KUCOIN_API_KEY", "label": "API Key"},
+            {"key": "kucoin_api_secret", "env": "KUCOIN_API_SECRET", "label": "API Secret"},
+            {"key": "kucoin_api_passphrase", "env": "KUCOIN_API_PASSPHRASE", "label": "API Passphrase"},
+        ],
+    },
+    "hyperliquid": {
+        "label": "Hyperliquid DEX (链上永续 DEX · 零封锁)",
+        "market_track": "crypto_spot",
+        "default_base_url": "https://api.hyperliquid.xyz",
+        "supports_public_quotes_without_key": True,
+        "session_24_7": True,
+        "spot_only": False,
+        "secret_fields": [
+            {"key": "hyperliquid_wallet_address", "env": "HYPERLIQUID_WALLET_ADDRESS", "label": "Wallet Address 0x... (只读查账 · 可选)"},
+            {"key": "hyperliquid_private_key", "env": "HYPERLIQUID_PRIVATE_KEY", "label": "API Agent Private Key (实盘签名 · 可选)"},
+        ],
+    },
 }
+
+TRADFI_VENUE_IDS: frozenset[str] = frozenset(
+    vid for vid, meta in VENUE_PRESETS.items() if meta.get("market_track") == "us_equity"
+)
+CRYPTO_VENUE_IDS: frozenset[str] = frozenset(
+    vid for vid, meta in VENUE_PRESETS.items() if meta.get("market_track") == "crypto_spot"
+)
+
+
+def is_tradfi_venue(venue_id: str | None) -> bool:
+    """判断给定渠道 ID 是否属于传统金融（美股）渠道。"""
+    return str(venue_id or "").strip().lower() in TRADFI_VENUE_IDS
+
+
+def is_crypto_venue(venue_id: str | None) -> bool:
+    """判断给定渠道 ID 是否属于加密货币 CEX/DEX 渠道。"""
+    return str(venue_id or "").strip().lower() in CRYPTO_VENUE_IDS
 
 _SYMBOL_RE = re.compile(r"^[A-Z0-9._-]{2,20}$")
 
@@ -341,8 +432,8 @@ DEVELOPER_PARAM_SPECS: dict[str, dict[str, Any]] = {
         "type": "choice",
         "choices": ("csevo", "wdro", "sym_evo", "off"),
         "default": "csevo",
-        "label": "V4.5 实验数学模式",
-        "desc": "csevo=三宇宙反事实自进化 | wdro=拓扑鲁棒凸优化 | sym_evo=纯符号遗传 | off=纯V3规则",
+        "label": "实验数学流形模式 1.0",
+        "desc": "csevo=三轨反事实自进化 | wdro=拓扑鲁棒凸优化 | sym_evo=纯符号遗传 | off=纯规则基线",
     },
     "calm_bull_leverage": {
         "group": "strategy",
@@ -457,19 +548,19 @@ DEVELOPER_PARAM_SPECS: dict[str, dict[str, Any]] = {
         "group": "risk",
         "type": "int",
         "min": 1,
-        "max": 12,
+        "max": 200,
         "default": 3,
         "label": "最大同时持仓槽位",
-        "desc": "模拟盘最大并发持仓数量",
+        "desc": "模拟盘最大并发持仓数量（1–200，机构宽基分散可设 20–50+）",
     },
     "max_position_pct": {
         "group": "risk",
         "type": "float",
-        "min": 0.10,
+        "min": 0.01,
         "max": 1.00,
         "default": 0.58,
         "label": "单标的仓位上限比例",
-        "desc": "单只标的占账户净值最大比例",
+        "desc": "单只标的占账户净值最大比例（0.01–1.00，机构 50 股分散建议 0.02–0.03）",
     },
     "intraday_stop_loss_pct": {
         "group": "risk",
@@ -578,6 +669,257 @@ DEVELOPER_PARAM_SPECS: dict[str, dict[str, Any]] = {
         "label": "引擎盯盘轮询周期 (秒)",
         "desc": "每轮采集盘口与信号评估的间隔秒数",
     },
+    # ==================== Alpha-X 衍生品全参数自由覆盖组 (alpha_x) ====================
+    "half_risk_r": {
+        "group": "alpha_x",
+        "type": "float",
+        "min": 0.2,
+        "max": 5.0,
+        "soft_min": 0.7,
+        "soft_max": 1.8,
+        "default": 1.10,
+        "label": "减半风险触发盈亏比 (R)",
+        "desc": "浮盈达到该 R 倍数时将止损收窄至 half_risk_stop_r（0=跳过阶段一）",
+    },
+    "half_risk_stop_r": {
+        "group": "alpha_x",
+        "type": "float",
+        "min": -0.95,
+        "max": 0.0,
+        "soft_min": -0.65,
+        "soft_max": -0.20,
+        "default": -0.45,
+        "label": "阶段一收窄后止损位 (R)",
+        "desc": "触发 half_risk_r 后止损由 -1.0R 推至该 R 位，保留正常呼吸空间",
+    },
+    "breakeven_r": {
+        "group": "alpha_x",
+        "type": "float",
+        "min": 0.4,
+        "max": 8.0,
+        "soft_min": 1.0,
+        "soft_max": 2.5,
+        "default": 1.65,
+        "label": "保本锁盈触发盈亏比 (R)",
+        "desc": "浮盈达到该 R 倍数时触发阶段二保本锁盈止损",
+    },
+    "breakeven_lock_r": {
+        "group": "alpha_x",
+        "type": "float",
+        "min": 0.0,
+        "max": 2.0,
+        "soft_min": 0.05,
+        "soft_max": 0.60,
+        "default": 0.25,
+        "label": "保本锁盈净锁定幅度 (R)",
+        "desc": "保本触发后将止损推至 entry + breakeven_lock_r * R，覆盖手续费与滑点",
+    },
+    "partial_tp_r": {
+        "group": "alpha_x",
+        "type": "float",
+        "min": 0.8,
+        "max": 12.0,
+        "soft_min": 1.6,
+        "soft_max": 4.0,
+        "default": 2.20,
+        "label": "阶梯部分止盈触发 (R)",
+        "desc": "浮盈达到该 R 倍数时平掉部分仓位并开启 ATR 吊灯移动追踪",
+    },
+    "trailing_atr_mult": {
+        "group": "alpha_x",
+        "type": "float",
+        "min": 0.5,
+        "max": 6.0,
+        "soft_min": 1.2,
+        "soft_max": 3.0,
+        "default": 1.80,
+        "label": "ATR 吊灯移动追踪倍数",
+        "desc": "追踪止盈开启后的止损回撤宽容度（ATR 倍数）",
+    },
+    "stop_cooldown_seconds": {
+        "group": "alpha_x",
+        "type": "float",
+        "min": 0.0,
+        "max": 86400.0,
+        "soft_min": 1800.0,
+        "soft_max": 21600.0,
+        "default": 10800.0,
+        "label": "同标的止损防双打冷却 (秒)",
+        "desc": "触发硬止损/强平后同标的冷却时长（默认 3 小时 = 10800s，0=不冷却）",
+    },
+    "max_tradfi_slots": {
+        "group": "alpha_x",
+        "type": "int",
+        "min": 0,
+        "max": 10,
+        "soft_min": 0,
+        "soft_max": 2,
+        "default": 1,
+        "label": "混合模式传统映射最大槽位",
+        "desc": "加密+传统联合模式下传统映射永续最大同时占槽数（0=不限或全留给加密）",
+    },
+    "tradfi_stale_hours": {
+        "group": "alpha_x",
+        "type": "float",
+        "min": 0.0,
+        "max": 168.0,
+        "soft_min": 4.0,
+        "soft_max": 24.0,
+        "default": 8.0,
+        "label": "传统映射僵死持仓时间止损 (小时)",
+        "desc": "0=关闭；超过该小时数仍未保本且滞留横盘自动平仓释放槽位",
+    },
+    "crypto_stale_hours": {
+        "group": "alpha_x",
+        "type": "float",
+        "min": 0.0,
+        "max": 336.0,
+        "soft_min": 8.0,
+        "soft_max": 48.0,
+        "default": 16.0,
+        "label": "加密主流僵死持仓时间止损 (小时)",
+        "desc": "0=关闭；超过该小时数仍未部分止盈且横盘滞留自动换仓",
+    },
+    "chop_ker_threshold": {
+        "group": "alpha_x",
+        "type": "float",
+        "min": 0.0,
+        "max": 0.80,
+        "soft_min": 0.18,
+        "soft_max": 0.40,
+        "default": 0.28,
+        "label": "震荡市效率比软门禁 (KER)",
+        "desc": "加密池中位 15m KER 低于该阈值时自动收紧突破确信度门槛",
+    },
+    "chop_min_conviction": {
+        "group": "alpha_x",
+        "type": "float",
+        "min": 40.0,
+        "max": 98.0,
+        "soft_min": 65.0,
+        "soft_max": 85.0,
+        "default": 72.0,
+        "label": "震荡市突破最低确信度",
+        "desc": "触发震荡软门禁时 SQUEEZE_BREAKOUT 所需最低确信度评分",
+    },
+    # ==================== CPU / GPU 软硬件协同节流阀组 (hardware) ====================
+    "compute_backend": {
+        "group": "hardware",
+        "type": "choice",
+        "choices": ("auto", "numpy", "numba", "cuda", "mps"),
+        "default": "auto",
+        "label": "数学算力后端",
+        "desc": "auto=按可用显存与规模智能调度 | numpy/numba/cuda/mps=显式指定",
+    },
+    "max_cpu_ratio": {
+        "group": "hardware",
+        "type": "float",
+        "min": 0.10,
+        "max": 0.95,
+        "soft_min": 0.25,
+        "soft_max": 0.70,
+        "default": 0.50,
+        "label": "CPU 最大核数占用上限",
+        "desc": "防止量化任务打满整机 CPU 拖卡前台（默认 50% 逻辑核）",
+    },
+    "max_cpu_threads": {
+        "group": "hardware",
+        "type": "int",
+        "min": 0,
+        "max": 256,
+        "default": 0,
+        "label": "显式 CPU 线程上限 (0=按比例)",
+        "desc": "大于 0 时直接按指定线程数封顶 BLAS 与计算线程池",
+    },
+    "max_vram_fraction": {
+        "group": "hardware",
+        "type": "float",
+        "min": 0.05,
+        "max": 0.85,
+        "soft_min": 0.15,
+        "soft_max": 0.50,
+        "default": 0.30,
+        "label": "GPU 显存单任务占用上限",
+        "desc": "单次 GPU 加速计算允许占用的总显存比例上限（默认 30%）",
+    },
+    "min_free_vram_mb": {
+        "group": "hardware",
+        "type": "int",
+        "min": 256,
+        "max": 32768,
+        "soft_min": 1024,
+        "soft_max": 4096,
+        "default": 2048,
+        "label": "GPU 强制保留空闲显存 (MB)",
+        "desc": "当前空闲显存低于该值时（如 Ollama 占用）自动无感退回限核 CPU，杜绝 OOM",
+    },
+    "batch_cooldown_ms": {
+        "group": "hardware",
+        "type": "int",
+        "min": 0,
+        "max": 500,
+        "default": 15,
+        "label": "大批量计算占空比冷却 (ms)",
+        "desc": "分块蒙特卡洛/回测每批间主动让出时间片，保持桌面丝滑",
+    },
+    # ==================== 全链路 WebSocket 韧性参数组 (network) ====================
+    "ws_ping_interval_s": {
+        "group": "network",
+        "type": "float",
+        "min": 3.0,
+        "max": 60.0,
+        "soft_min": 10.0,
+        "soft_max": 25.0,
+        "default": 15.0,
+        "label": "WS 独立心跳 Ping 间隔 (秒)",
+        "desc": "独立心跳线程定时发 Ping 保活并采样 RTT",
+    },
+    "ws_pong_timeout_s": {
+        "group": "network",
+        "type": "float",
+        "min": 2.0,
+        "max": 45.0,
+        "soft_min": 5.0,
+        "soft_max": 20.0,
+        "default": 10.0,
+        "label": "WS Pong 超时强制断链阈值 (秒)",
+        "desc": "发出 Ping 后超过该时长未收到 Pong 立即掐断半开僵尸连接并重连",
+    },
+    "ws_backoff_base_s": {
+        "group": "network",
+        "type": "float",
+        "min": 0.2,
+        "max": 10.0,
+        "default": 1.0,
+        "label": "WS 指数退避基础间隔 (秒)",
+        "desc": "闪断重连第 1 次尝试的基础退避基准",
+    },
+    "ws_backoff_max_s": {
+        "group": "network",
+        "type": "float",
+        "min": 2.0,
+        "max": 120.0,
+        "default": 30.0,
+        "label": "WS 指数退避上限 (秒)",
+        "desc": "连续断网时重连等待的最大封顶间隔",
+    },
+    "ws_jitter_mode": {
+        "group": "network",
+        "type": "choice",
+        "choices": ("full", "equal", "none"),
+        "default": "full",
+        "label": "WS 重连随机抖动策略",
+        "desc": "full=全随机抖动（最防惊群）| equal=半随机抖动 | none=确定性指数退避",
+    },
+    "ws_stable_reset_s": {
+        "group": "network",
+        "type": "float",
+        "min": 5.0,
+        "max": 300.0,
+        "default": 30.0,
+        "label": "WS 退避清零所需稳定在线时长 (秒)",
+        "desc": "连接连续存活超过该时长后才重置退避阶梯，防止秒断雪崩",
+    },
 }
 
 
@@ -605,6 +947,58 @@ def _sanitize_override_dict(raw: Any, group: str) -> dict[str, Any]:
     return out
 
 
+def resolve_param_group(rt_cfg: UserRuntimeConfig | None, group: str) -> dict[str, Any]:
+    """按声明式 Schema 合并默认值与用户显式覆盖（零硬编码教条）。"""
+    resolved: dict[str, Any] = {}
+    for key, spec in DEVELOPER_PARAM_SPECS.items():
+        if spec["group"] == group:
+            resolved[key] = spec["default"]
+    if rt_cfg is None:
+        return resolved
+    # 兼容老字段同步到 alpha_x 默认基线
+    if group == "alpha_x":
+        if getattr(rt_cfg, "crypto_breakeven_r", None) is not None:
+            resolved["breakeven_r"] = float(rt_cfg.crypto_breakeven_r)
+        if getattr(rt_cfg, "crypto_trailing_atr_mult", None) is not None:
+            resolved["trailing_atr_mult"] = float(rt_cfg.crypto_trailing_atr_mult)
+    attr_map = {
+        "strategy": "strategy_overrides",
+        "risk": "risk_overrides",
+        "alpha_x": "alpha_x_overrides",
+        "hardware": "hardware_overrides",
+        "network": "network_overrides",
+    }
+    raw_ov = getattr(rt_cfg, attr_map.get(group, ""), None)
+    if isinstance(raw_ov, dict):
+        resolved.update(_sanitize_override_dict(raw_ov, group))
+    return resolved
+
+
+def collect_param_soft_warnings(rt_cfg: UserRuntimeConfig | None) -> list[dict[str, Any]]:
+    """检查用户自主覆盖的参数是否超出推荐安全区间（仅提醒、不教条阻断）。"""
+    if rt_cfg is None:
+        return []
+    warnings_out: list[dict[str, Any]] = []
+    for group in ("strategy", "risk", "alpha_x", "hardware", "network"):
+        eff = resolve_param_group(rt_cfg, group)
+        for key, val in eff.items():
+            spec = DEVELOPER_PARAM_SPECS.get(key)
+            if not spec or not isinstance(val, (int, float)):
+                continue
+            smin = spec.get("soft_min")
+            smax = spec.get("soft_max")
+            if (smin is not None and val < float(smin)) or (smax is not None and val > float(smax)):
+                warnings_out.append({
+                    "group": group,
+                    "key": key,
+                    "value": val,
+                    "soft_min": smin,
+                    "soft_max": smax,
+                    "label": spec.get("label", key),
+                })
+    return warnings_out
+
+
 ALLOWED_WEBHOOK_EVENTS: tuple[str, ...] = (
     "fill",
     "stop_loss",
@@ -612,6 +1006,34 @@ ALLOWED_WEBHOOK_EVENTS: tuple[str, ...] = (
     "crash",
     "daily_summary",
 )
+
+VALID_TRADFI_KLINE_SOURCES: frozenset[str] = frozenset(
+    {"auto", "schwab", "ibkr", "alpaca", "tradier", "yahoo", "twelvedata", "polygon", "custom"}
+)
+VALID_CRYPTO_KLINE_SOURCES: frozenset[str] = frozenset(
+    {"auto", "binance_futures", "binance_vision", "bybit", "okx", "bitget", "gateio", "kucoin", "hyperliquid", "custom"}
+)
+VALID_CUSTOM_KLINE_FORMATS: frozenset[str] = frozenset(
+    {"auto", "ohlcv_json", "binance_array", "tv_udf"}
+)
+
+
+def _clean_kline_template_url(raw: object) -> str:
+    txt = str(raw or "").strip()
+    if not txt:
+        return ""
+    if not (txt.startswith("https://") or txt.startswith("http://")):
+        return ""
+    return txt[:512]
+
+
+def _clean_auth_header_name(raw: object, default: str = "Authorization") -> str:
+    txt = str(raw or "").strip()
+    if not txt:
+        return default
+    # 允许 "query:apikey" 或常见 HTTP 请求头字符
+    cleaned = "".join(ch for ch in txt if ch.isalnum() or ch in "-_:")
+    return cleaned[:48] or default
 
 
 @dataclass
@@ -642,6 +1064,7 @@ class UserRuntimeConfig:
     market_track: str = "us_equity"
     venue: str = ""
     strategy_mode: str = "core_index"
+    crypto_strategy_mode: str = "pure_math_cta"
     benchmark_symbol: str = "QQQ"
     paper_capital_usd: float = 10_000.0
     crypto_universe: tuple[str, ...] = field(default_factory=lambda: DEFAULT_CRYPTO_UNIVERSE)
@@ -649,6 +1072,11 @@ class UserRuntimeConfig:
     dynamic_universe_enabled: bool = True
     strategy_overrides: dict[str, Any] = field(default_factory=dict)
     risk_overrides: dict[str, Any] = field(default_factory=dict)
+    alpha_x_overrides: dict[str, Any] = field(default_factory=dict)
+    hardware_overrides: dict[str, Any] = field(default_factory=dict)
+    network_overrides: dict[str, Any] = field(default_factory=dict)
+    plugin_overrides: dict[str, Any] = field(default_factory=dict)
+    allow_expert_override: bool = False
 
     webhook_enabled: bool = False
     webhook_events: tuple[str, ...] = ("fill", "stop_loss", "crash")
@@ -673,6 +1101,17 @@ class UserRuntimeConfig:
     ibkr_verify_ssl: bool = False
     ibkr_account_id: str = ""
     venue_base_url: str = ""
+
+    # 双市场 K 线数据源选择与自定义 HTTP JSON 端点接入
+    tradfi_kline_source: str = "auto"  # "auto" | "schwab" | "ibkr" | "yahoo" | "twelvedata" | "polygon" | "custom"
+    crypto_kline_source: str = "auto"  # "auto" | "binance_futures" | "binance_vision" | "bybit" | "okx" | "custom"
+    kline_fallback_enabled: bool = True
+    tradfi_kline_custom_url: str = ""
+    tradfi_kline_custom_format: str = "auto"  # "auto" | "ohlcv_json" | "binance_array" | "tv_udf"
+    tradfi_kline_custom_auth_header: str = "Authorization"
+    crypto_kline_custom_url: str = ""
+    crypto_kline_custom_format: str = "auto"
+    crypto_kline_custom_auth_header: str = "Authorization"
 
     # 三大顶层业务分区 & 币安综合衍生品 / 预测市场风控参数
     workspace_partition: str = ""  # "us_equity" | "crypto_omni" | "prediction"
@@ -720,6 +1159,20 @@ class UserRuntimeConfig:
     observation_started_utc: str = ""
     observation_window_days: int = 14
     observation_note: str = ""
+
+    # GitHub 项目实时更新检查与可选 Webhook 推送（完全由用户自主开关）
+    github_update_enabled: bool = False
+    github_update_notify: bool = True
+    github_update_channel: str = "releases"  # "releases" | "commits"
+
+    # 本地大脑 <-> 云端同机房 <5ms 执行节点配置（共享 HMAC 密钥存加密金库，绝不写进本文件）
+    cloud_executor_enabled: bool = False
+    cloud_executor_url: str = ""
+    cloud_executor_region: str = "aws-tokyo"  # aws-tokyo | aws-singapore | aws-us-east | aws-frankfurt | custom
+    github_update_repo: str = ""  # "owner/repo"；留空时尝试从本机 git origin 推断
+    github_update_branch: str = "master"
+    github_update_poll_minutes: int = 30
+    github_webhook_enabled: bool = False
 
     updated_at: str = ""
 
@@ -813,6 +1266,11 @@ class UserRuntimeConfig:
         ):
             self.strategy_overrides["hard_stop_max_pct"] = self.strategy_overrides["hard_stop_min_pct"]
         self.risk_overrides = _sanitize_override_dict(self.risk_overrides, "risk")
+        self.alpha_x_overrides = _sanitize_override_dict(self.alpha_x_overrides, "alpha_x")
+        self.hardware_overrides = _sanitize_override_dict(self.hardware_overrides, "hardware")
+        self.network_overrides = _sanitize_override_dict(self.network_overrides, "network")
+        self.plugin_overrides = dict(self.plugin_overrides) if isinstance(self.plugin_overrides, dict) else {}
+        self.allow_expert_override = bool(self.allow_expert_override)
 
         self.webhook_enabled = bool(self.webhook_enabled)
         if isinstance(self.webhook_events, (list, tuple)):
@@ -849,9 +1307,23 @@ class UserRuntimeConfig:
         self.ibkr_account_id = str(self.ibkr_account_id or "").strip()[:32]
         self.venue_base_url = _clean_url(self.venue_base_url, default="")
 
+        tk_src = str(self.tradfi_kline_source or "auto").strip().lower()
+        self.tradfi_kline_source = tk_src if tk_src in VALID_TRADFI_KLINE_SOURCES else "auto"
+        ck_src = str(self.crypto_kline_source or "auto").strip().lower()
+        self.crypto_kline_source = ck_src if ck_src in VALID_CRYPTO_KLINE_SOURCES else "auto"
+        self.kline_fallback_enabled = bool(self.kline_fallback_enabled)
+        self.tradfi_kline_custom_url = _clean_kline_template_url(self.tradfi_kline_custom_url)
+        tfmt = str(self.tradfi_kline_custom_format or "auto").strip().lower()
+        self.tradfi_kline_custom_format = tfmt if tfmt in VALID_CUSTOM_KLINE_FORMATS else "auto"
+        self.tradfi_kline_custom_auth_header = _clean_auth_header_name(self.tradfi_kline_custom_auth_header)
+        self.crypto_kline_custom_url = _clean_kline_template_url(self.crypto_kline_custom_url)
+        cfmt = str(self.crypto_kline_custom_format or "auto").strip().lower()
+        self.crypto_kline_custom_format = cfmt if cfmt in VALID_CUSTOM_KLINE_FORMATS else "auto"
+        self.crypto_kline_custom_auth_header = _clean_auth_header_name(self.crypto_kline_custom_auth_header)
+
         part = str(self.workspace_partition or "").strip().lower()
         if part not in VALID_WORKSPACE_PARTITIONS:
-            part = "crypto_omni" if self.venue in {"binance", "bybit", "okx"} else "us_equity"
+            part = "crypto_omni" if is_crypto_venue(self.venue) else "us_equity"
         self.workspace_partition = part
 
         cmode = str(self.crypto_exec_mode or "usdm_futures").strip().lower()
@@ -965,6 +1437,27 @@ class UserRuntimeConfig:
             self.observation_window_days = 14
         self.observation_note = str(self.observation_note or "").strip()[:160]
 
+        self.github_update_enabled = bool(self.github_update_enabled)
+        self.github_update_notify = bool(self.github_update_notify)
+        gh_ch = str(self.github_update_channel or "releases").strip().lower()
+        self.github_update_channel = gh_ch if gh_ch in {"releases", "commits"} else "releases"
+        gh_repo_raw = str(self.github_update_repo or "").strip()
+        if gh_repo_raw:
+            gh_repo_raw = re.sub(r"^https?://(?:www\.)?github\.com/", "", gh_repo_raw, flags=re.IGNORECASE)
+            gh_repo_raw = re.sub(r"^git@github\.com:", "", gh_repo_raw, flags=re.IGNORECASE)
+            gh_repo_raw = gh_repo_raw.removesuffix(".git").strip("/")
+            m_repo = re.match(r"^([A-Za-z0-9_.-]{1,64}/[A-Za-z0-9_.-]{1,100})$", gh_repo_raw)
+            self.github_update_repo = m_repo.group(1) if m_repo else ""
+        else:
+            self.github_update_repo = ""
+        gh_br = re.sub(r"[^A-Za-z0-9_./-]", "", str(self.github_update_branch or "master").strip())[:64]
+        self.github_update_branch = gh_br or "master"
+        try:
+            self.github_update_poll_minutes = max(5, min(1440, int(self.github_update_poll_minutes)))
+        except (TypeError, ValueError):
+            self.github_update_poll_minutes = 30
+        self.github_webhook_enabled = bool(self.github_webhook_enabled)
+
         self.updated_at = str(self.updated_at or "").strip()[:64]
 
     def resolved_llm_base_url(self) -> str:
@@ -986,7 +1479,7 @@ class UserRuntimeConfig:
     @property
     def active_domain(self) -> str:
         """顶级业务域唯一事实来源：加密综合平台返回 'crypto'，传统美股券商返回 'tradfi'。"""
-        return "crypto" if self.venue in {"binance", "bybit", "okx"} else "tradfi"
+        return "crypto" if is_crypto_venue(self.venue) else "tradfi"
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -1012,6 +1505,7 @@ class UserRuntimeConfig:
             "market_track": self.market_track,
             "venue": self.venue,
             "strategy_mode": self.strategy_mode,
+            "crypto_strategy_mode": self.crypto_strategy_mode,
             "benchmark_symbol": self.benchmark_symbol,
             "paper_capital_usd": self.paper_capital_usd,
             "crypto_universe": list(self.crypto_universe),
@@ -1019,6 +1513,11 @@ class UserRuntimeConfig:
             "dynamic_universe_enabled": self.dynamic_universe_enabled,
             "strategy_overrides": dict(self.strategy_overrides),
             "risk_overrides": dict(self.risk_overrides),
+            "alpha_x_overrides": dict(self.alpha_x_overrides),
+            "hardware_overrides": dict(self.hardware_overrides),
+            "network_overrides": dict(self.network_overrides),
+            "plugin_overrides": dict(self.plugin_overrides),
+            "allow_expert_override": self.allow_expert_override,
             "webhook_enabled": self.webhook_enabled,
             "webhook_events": list(self.webhook_events),
             "log_level": self.log_level,
@@ -1037,6 +1536,15 @@ class UserRuntimeConfig:
             "ibkr_verify_ssl": self.ibkr_verify_ssl,
             "ibkr_account_id": "",
             "venue_base_url": self.venue_base_url,
+            "tradfi_kline_source": self.tradfi_kline_source,
+            "crypto_kline_source": self.crypto_kline_source,
+            "kline_fallback_enabled": self.kline_fallback_enabled,
+            "tradfi_kline_custom_url": self.tradfi_kline_custom_url,
+            "tradfi_kline_custom_format": self.tradfi_kline_custom_format,
+            "tradfi_kline_custom_auth_header": self.tradfi_kline_custom_auth_header,
+            "crypto_kline_custom_url": self.crypto_kline_custom_url,
+            "crypto_kline_custom_format": self.crypto_kline_custom_format,
+            "crypto_kline_custom_auth_header": self.crypto_kline_custom_auth_header,
             "workspace_partition": self.workspace_partition,
             "crypto_exec_mode": self.crypto_exec_mode,
             "crypto_scan_pool": self.crypto_scan_pool,
@@ -1081,6 +1589,16 @@ class UserRuntimeConfig:
             "observation_started_utc": self.observation_started_utc,
             "observation_window_days": self.observation_window_days,
             "observation_note": self.observation_note,
+            "github_update_enabled": self.github_update_enabled,
+            "cloud_executor_enabled": bool(self.cloud_executor_enabled),
+            "cloud_executor_url": str(self.cloud_executor_url or "").strip(),
+            "cloud_executor_region": str(self.cloud_executor_region or "aws-tokyo").strip(),
+            "github_update_notify": self.github_update_notify,
+            "github_update_channel": self.github_update_channel,
+            "github_update_repo": self.github_update_repo,
+            "github_update_branch": self.github_update_branch,
+            "github_update_poll_minutes": self.github_update_poll_minutes,
+            "github_webhook_enabled": self.github_webhook_enabled,
             "updated_at": self.updated_at,
         }
 
@@ -1131,6 +1649,7 @@ class UserRuntimeConfig:
             market_track=track_raw,
             venue=venue_raw,
             strategy_mode=str(raw.get("strategy_mode", "core_index") or "core_index"),
+            crypto_strategy_mode=str(raw.get("crypto_strategy_mode", "pure_math_cta") or "pure_math_cta").strip().lower(),
             benchmark_symbol=str(raw.get("benchmark_symbol", "QQQ") or "QQQ"),
             paper_capital_usd=raw.get("paper_capital_usd", 10_000.0),
             crypto_universe=raw.get("crypto_universe", DEFAULT_CRYPTO_UNIVERSE),
@@ -1138,6 +1657,11 @@ class UserRuntimeConfig:
             dynamic_universe_enabled=_b(raw.get("dynamic_universe_enabled"), True),
             strategy_overrides=raw.get("strategy_overrides", {}),
             risk_overrides=raw.get("risk_overrides", {}),
+            alpha_x_overrides=raw.get("alpha_x_overrides", {}),
+            hardware_overrides=raw.get("hardware_overrides", {}),
+            network_overrides=raw.get("network_overrides", {}),
+            plugin_overrides=raw.get("plugin_overrides", {}),
+            allow_expert_override=_b(raw.get("allow_expert_override"), False),
             webhook_enabled=_b(raw.get("webhook_enabled"), False),
             webhook_events=raw.get("webhook_events", ("fill", "stop_loss", "crash")),
             log_level=str(raw.get("log_level", "INFO") or "INFO"),
@@ -1156,6 +1680,15 @@ class UserRuntimeConfig:
             ibkr_verify_ssl=_b(raw.get("ibkr_verify_ssl"), False),
             ibkr_account_id=str(raw.get("ibkr_account_id", "") or ""),
             venue_base_url=str(raw.get("venue_base_url", "") or ""),
+            tradfi_kline_source=str(raw.get("tradfi_kline_source", "auto") or "auto"),
+            crypto_kline_source=str(raw.get("crypto_kline_source", "auto") or "auto"),
+            kline_fallback_enabled=_b(raw.get("kline_fallback_enabled"), True),
+            tradfi_kline_custom_url=str(raw.get("tradfi_kline_custom_url", "") or ""),
+            tradfi_kline_custom_format=str(raw.get("tradfi_kline_custom_format", "auto") or "auto"),
+            tradfi_kline_custom_auth_header=str(raw.get("tradfi_kline_custom_auth_header", "Authorization") or "Authorization"),
+            crypto_kline_custom_url=str(raw.get("crypto_kline_custom_url", "") or ""),
+            crypto_kline_custom_format=str(raw.get("crypto_kline_custom_format", "auto") or "auto"),
+            crypto_kline_custom_auth_header=str(raw.get("crypto_kline_custom_auth_header", "Authorization") or "Authorization"),
             workspace_partition=str(raw.get("workspace_partition", "") or ""),
             crypto_exec_mode=str(raw.get("crypto_exec_mode", "usdm_futures") or "usdm_futures"),
             crypto_scan_pool=str(raw.get("crypto_scan_pool", "crypto_major") or "crypto_major"),
@@ -1200,6 +1733,16 @@ class UserRuntimeConfig:
             observation_started_utc=str(raw.get("observation_started_utc", "") or ""),
             observation_window_days=raw.get("observation_window_days", 14),
             observation_note=str(raw.get("observation_note", "") or ""),
+            github_update_enabled=_b(raw.get("github_update_enabled"), False),
+            github_update_notify=_b(raw.get("github_update_notify"), True),
+            cloud_executor_enabled=_b(raw.get("cloud_executor_enabled"), False),
+            cloud_executor_url=str(raw.get("cloud_executor_url", "") or "").strip(),
+            cloud_executor_region=str(raw.get("cloud_executor_region", "aws-tokyo") or "aws-tokyo").strip(),
+            github_update_channel=str(raw.get("github_update_channel", "releases") or "releases"),
+            github_update_repo=str(raw.get("github_update_repo", "") or ""),
+            github_update_branch=str(raw.get("github_update_branch", "master") or "master"),
+            github_update_poll_minutes=raw.get("github_update_poll_minutes", 30),
+            github_webhook_enabled=_b(raw.get("github_webhook_enabled"), False),
             updated_at=str(raw.get("updated_at", "") or ""),
         )
 

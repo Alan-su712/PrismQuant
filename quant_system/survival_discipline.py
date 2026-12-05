@@ -90,8 +90,10 @@ def compute_survival_discipline_report(
     rt = cfg or load_runtime_config(runtime_config_path)
 
     # 1) 读取三市场账本（若调用方未传入则只读默认隔离路径）
+    from quant_system.runtime_config import is_crypto_venue
+
     venue_crypto = str(rt.venue or "binance").strip().lower()
-    if venue_crypto not in {"binance", "bybit", "okx"}:
+    if not is_crypto_venue(venue_crypto):
         venue_crypto = "binance"
 
     tf_doc = tradfi_ledger if isinstance(tradfi_ledger, dict) else {}

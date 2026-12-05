@@ -259,8 +259,10 @@ def evaluate_crypto_kernel_telemetry(
     symbol = str(body.get("symbol") or "BTCUSDT").strip().upper()
     if not symbol:
         raise ValueError("symbol 不能为空")
+    from quant_system.runtime_config import is_crypto_venue
+
     req_venue = str(body.get("venue") or rt_cfg.venue or "binance").strip().lower()
-    venue = req_venue if req_venue in {"binance", "bybit", "okx"} else "binance"
+    venue = req_venue if is_crypto_venue(req_venue) else "binance"
 
     try:
         ker_15m = float(body.get("ker_15m", 0.34))

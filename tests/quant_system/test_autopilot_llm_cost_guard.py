@@ -83,7 +83,7 @@ def test_prism_mind_auto_debate_caches_market_for_4h_and_caps_daily_quota(tmp_pa
 
 
 def test_consecutive_llm_failures_trip_circuit_breaker(tmp_path: Path) -> None:
-    """云端 LLM 连续失败 3 次（如欠费/限流）必须自动熔断关闭后台开关并持久化。"""
+    """云端 LLM 连续失败 3 次时进入临时退避冷却（拒绝烧钱轰炸），但绝不篡改用户保存的开关与重启持久化。"""
     orch = AutopilotOrchestrator(
         runtime_config_path=tmp_path / "rt.json",
         pred_scan_path=tmp_path / "scan.json",
@@ -98,9 +98,30 @@ def test_consecutive_llm_failures_trip_circuit_breaker(tmp_path: Path) -> None:
     assert orch._record_auto_llm_outcome(succeeded=False) is False
     assert orch._record_auto_llm_outcome(succeeded=False) is True
 
+    # 冷却期内拒绝继续消耗云端配额，但用户开关与落盘偏好必须保持 True
+    assert orch._consume_auto_llm_quota(count=1) is False
     st = orch.get_status()
-    assert st["mind_auto_llm"] is False
-    assert st["mind_debate_use_llm"] is False
+    assert st["llm_circuit_open"] is True
+    assert st["llm_cooldown_remaining_sec"] > 0
+    assert st["mind_auto_llm"] is True
+    assert st["mind_debate_use_llm"] is True
     saved = json.loads(orch.prefs_path.read_text(encoding="utf-8"))
-    assert saved["mind_auto_llm"] is False
-    assert saved["mind_debate_use_llm"] is False
+    assert saved["mind_auto_llm"] is True
+    assert saved["mind_debate_use_llm"] is True
+
+    # 模拟看板重启（重新实例化 Orchestrator）：持久化开关必须原样保留为 True，且冷却态清零
+    orch_restarted = AutopilotOrchestrator(
+        runtime_config_path=tmp_path / "rt.json",
+        pred_scan_path=tmp_path / "scan.json",
+        pred_ledger_path=tmp_path / "ledger.json",
+        memory_path=tmp_path / "mem.jsonl",
+        hypothesis_registry_path=tmp_path / "hyp.json",
+    )
+    assert orch_restarted.get_status()["mind_auto_llm"] is True
+    assert orch_restarted.get_status()["mind_debate_use_llm"] is True
+    assert orch_restarted._consume_auto_llm_quota(count=1) is True
+
+    # 用户手动重新打开可立刻解除临时冷却
+    orch.set_mind_auto_llm(True)
+    assert orch.get_status()["llm_circuit_open"] is False
+    assert orch._consume_auto_llm_quota(count=1) is True

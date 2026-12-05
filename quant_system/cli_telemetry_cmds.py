@@ -850,8 +850,10 @@ class TelemetryCommandsMixin:
     def _cmd_perp(self, args: list[str], as_json: bool) -> int:
         """Multi-exchange derivatives 6D scanner, Alpha-X paper cycle, and leverage stress audit."""
         sub = args[0].strip().lower() if args else "scan"
+        from quant_system.runtime_config import is_crypto_venue
+
         cfg = _rt_cfg.load_runtime_config(self.config_path)
-        active_venue = cfg.venue if cfg.venue in ("binance", "bybit", "okx") else "binance"
+        active_venue = cfg.venue if is_crypto_venue(cfg.venue) else "binance"
         if sub == "scan":
             from quant_system.crypto_derivs.omni_scanner import scan_crypto_omni_matrix
 

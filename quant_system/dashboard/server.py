@@ -49,6 +49,21 @@ from quant_system.dashboard.routes_dual_engine import (
     handle_dual_engine_get,
     handle_dual_engine_post,
 )
+from quant_system.dashboard.routes_agent_harness import (
+    AGENT_HARNESS_POST_PATHS,
+    handle_agent_harness_get,
+    handle_agent_harness_post,
+)
+from quant_system.dashboard.routes_research_os import (
+    RESEARCH_OS_POST_PATHS,
+    handle_research_os_get,
+    handle_research_os_post,
+)
+from quant_system.dashboard.routes_trading_terminal import (
+    TRADING_TERMINAL_POST_PATHS,
+    handle_trading_terminal_get,
+    handle_trading_terminal_post,
+)
 from quant_system.dashboard.status_builder import (
     _CACHE_LOCK,
     _JSON_FILE_CACHE,
@@ -97,18 +112,28 @@ LOGO_PATH = DASHBOARD_DIR / "logo.svg"
 STATIC_ASSET_MAP: dict[str, tuple[Path, str]] = {
     "/static/styles.css": (DASHBOARD_DIR / "styles.css", "css"),
     "/static/i18n.js": (DASHBOARD_DIR / "i18n.js", "js"),
+    "/static/kline_chart.js": (DASHBOARD_DIR / "kline_chart.js", "js"),
+    "/static/research_os.js": (DASHBOARD_DIR / "research_os.js", "js"),
+    "/static/trading_terminal.js": (DASHBOARD_DIR / "trading_terminal.js", "js"),
     "/static/app_core.js": (DASHBOARD_DIR / "app_core.js", "js"),
     "/static/app_panels.js": (DASHBOARD_DIR / "app_panels.js", "js"),
 }
 
 CSP_POLICY = (
     "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
-    "img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; "
+    "img-src 'self' data: blob:; font-src 'self' data:; "
+    "connect-src 'self' wss://*.binance.com wss://data-stream.binance.vision wss://*.binance.vision wss://*.bybit.com wss://*.okx.com; "
     "frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
 )
 
 ALLOWED_POST_PATHS: frozenset[str] = (
-    SECURITY_POST_PATHS | TRADING_POST_PATHS | PREDICTION_LAB_POST_PATHS | DUAL_ENGINE_POST_PATHS
+    SECURITY_POST_PATHS
+    | TRADING_POST_PATHS
+    | PREDICTION_LAB_POST_PATHS
+    | DUAL_ENGINE_POST_PATHS
+    | AGENT_HARNESS_POST_PATHS
+    | RESEARCH_OS_POST_PATHS
+    | TRADING_TERMINAL_POST_PATHS
 )
 
 
@@ -404,7 +429,7 @@ class _Handler(BaseHTTPRequestHandler):
                 pass
         return False
 
-    def _read_json_body(self, max_bytes: int = 32768) -> tuple[dict | None, str | None]:
+    def _read_json_body(self, max_bytes: int = 1_048_576) -> tuple[dict | None, str | None]:
         """受限读取并解析 POST JSON 请求体，同时拒绝未声明长度的分块流。"""
         if self.headers.get("Transfer-Encoding"):
             return None, "不支持 Transfer-Encoding 分块请求，请提供明确 Content-Length"
@@ -500,6 +525,12 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if handle_dual_engine_get(self, srv, path, qs):
             return
+        if handle_agent_harness_get(self, srv, path, qs):
+            return
+        if handle_research_os_get(self, srv, path, qs):
+            return
+        if handle_trading_terminal_get(self, srv, path, qs):
+            return
 
         self._send_json({"error": "未找到接口"}, 404)
 
@@ -518,6 +549,34 @@ class _Handler(BaseHTTPRequestHandler):
             self._send_json({"error": "Host 校验失败：仅允许本机 127.0.0.1 / localhost 访问"}, 403)
             return
 
+        path = parsed_url.path
+        if path == "/api/system/github-webhook":
+            try:
+                raw_len = int(self.headers.get("Content-Length", "0") or "0")
+            except ValueError:
+                self._send_json({"ok": False, "error": "无效的 Content-Length"}, 400)
+                return
+            if raw_len < 0 or raw_len > 1_048_576:
+                self._send_json({"ok": False, "error": "Webhook 负载体积超限（上限 1MB）"}, 413)
+                return
+            raw_bytes = self.rfile.read(raw_len) if raw_len > 0 else b"{}"
+            try:
+                from quant_system.github_updater import handle_github_webhook_event
+
+                st_code, wh_res = handle_github_webhook_event(
+                    raw_body=raw_bytes,
+                    event_type=self.headers.get("X-GitHub-Event", ""),
+                    signature_header=self.headers.get("X-Hub-Signature-256", ""),
+                    config_path=srv.runtime_config_path,
+                    secrets_path=srv.secrets_path,
+                )
+                self._send_json(wh_res, st_code)
+            except Exception as err:  # noqa: BLE001
+                from quant_system.engine.journal import sanitize_text
+
+                self._send_json({"ok": False, "error": sanitize_text(f"Webhook 处理失败：{type(err).__name__}: {err}")}, 500)
+            return
+
         if not self._verify_dashboard_token(srv, qs):
             self._send_json(
                 {
@@ -529,7 +588,6 @@ class _Handler(BaseHTTPRequestHandler):
             )
             return
 
-        path = parsed_url.path
         if path not in ALLOWED_POST_PATHS:
             self._send_json({"error": "未找到接口"}, 404)
             return
@@ -561,6 +619,12 @@ class _Handler(BaseHTTPRequestHandler):
         if handle_prediction_lab_post(self, srv, path, body):
             return
         if handle_dual_engine_post(self, srv, path, body):
+            return
+        if handle_agent_harness_post(self, srv, path, body):
+            return
+        if handle_research_os_post(self, srv, path, body):
+            return
+        if handle_trading_terminal_post(self, srv, path, body):
             return
 
         self._send_json({"error": "未找到接口"}, 404)
@@ -644,6 +708,12 @@ def serve(
                 h19_watchlist_path=server.h19_watchlist_path,
             )
             autopilot.start()
+            from quant_system.github_updater import ensure_github_update_watcher
+
+            ensure_github_update_watcher(
+                config_path=server.runtime_config_path,
+                secrets_path=server.secrets_path,
+            )
     except Exception:  # noqa: BLE001
         autopilot = None
     if open_browser:

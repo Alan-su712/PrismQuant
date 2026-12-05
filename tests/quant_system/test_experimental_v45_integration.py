@@ -140,7 +140,7 @@ def test_alpha_params_and_registry_v45_contract() -> None:
     assert p.experimental_mode == "csevo"
     spec = STRATEGY_REGISTRY["alpha_stock_swing"]
     assert spec.label_cn == (
-        "高弹性美股 20 股波段择时 V4.5（十维实验流形·SE-SymEvo符号自进化·CSEvo平行宇宙·1.35×顺风）"
+        "高弹性美股 20 股波段择时 1.0（十维实验流形·SE-SymEvo符号自进化·CSEvo三轨赛马·1.35×顺风）"
     )
     assert spec.paper_only is True
 
@@ -550,14 +550,14 @@ def test_dashboard_api_state_fallbacks_and_v45_html_rendering(tmp_path: Path) ->
             for route in ("/", "/static/styles.css", "/static/i18n.js", "/static/app_core.js", "/static/app_panels.js")
         )
         for token in (
-            "V4.5 实验数学流形",
+            "实验数学流形 & 自进化基因舱 1.0",
             "Experimental Math",
             "SE-SymEvo 符号基因演化舱",
             "育苗观察舱 (t≥1.6 锁)",
             "CSEvo 反事实平行影子账本权重条",
-            "V3 规则锚",
-            "V4 拓扑鲁棒 WDRO",
-            "V4.5 谱同调符号自进化",
+            "轨道 A · 规则基线",
+            "轨道 B · 拓扑鲁棒 WDRO",
+            "轨道 C · 谱同调符号自进化",
             "Hawkes 传染临界度",
             "Sliced-Wasserstein SW",
             "TDA 持续同调环流",

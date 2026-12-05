@@ -328,10 +328,23 @@ def test_guard_failed_check_is_not_cached(tmp_path: Path):
 
 def test_static_no_place_order_outside_broker_modules():
     allowed = {"live_broker.py", "schwab_client.py"}
+    # Terminal HTTP routes / facade are allowed to delegate order actions to the TradingTerminalService only:
+    # routes -> `svc.<method>()`, service -> `self.<method>()`. Broker client objects are never touched directly.
+    facade_files = {"routes_trading_terminal.py", "service.py"}
+    facade_receivers = {"svc", "self", "service"}
     for path in (ROOT / "quant_system").rglob("*.py"):
         if path.name in allowed:
             continue
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-                assert node.func.attr not in {"place_order", "cancel_order"}, f"{path} 不得直接调用 {node.func.attr}"
+                attr = node.func.attr
+                if attr not in {"place_order", "cancel_order"}:
+                    continue
+                recv = node.func.value
+                delegated = (
+                    path.name in facade_files
+                    and isinstance(recv, ast.Name)
+                    and recv.id in facade_receivers
+                )
+                assert delegated, f"{path} 不得直接调用 {attr}（只能经 TradingTerminalService 门面委托）"

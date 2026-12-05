@@ -21,6 +21,8 @@ def test_default_strategy_is_conservative_index():
 
 def test_registry_covers_all_modes_and_matches_settings():
     expected = {
+        "pure_math_cta",
+        "broad_quant_50",
         "core_index",
         "alpha_stock_swing",
         "prismflow_ast_rmt",

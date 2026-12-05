@@ -159,3 +159,50 @@ def test_risk_filter_chunks_20_stocks_into_batches(tmp_path: Path):
     assert "STK00" in res3 and "STK19" not in res3
     assert rf.light_for("STK00", t2) == "yellow"
     assert rf.light_for("STK19", t2) == "missing"
+
+
+def test_risk_filter_normalizes_keys_ignores_extra_and_retries_missing(tmp_path: Path):
+    syms = ("AAPL", "MSFT")
+    cfg = Settings(universe=syms, llm_cost_cap_usd=10.0)
+    seen_prompts: list[str] = []
+
+    def _noisy_then_ok(_url, _headers, body, _timeout):
+        payload_req = json.loads(body.decode("utf-8")) if isinstance(body, (bytes, bytearray)) else body
+        user_msg = payload_req["messages"][-1]["content"]
+        seen_prompts.append(user_msg)
+        if len(seen_prompts) == 1:
+            # 第一次故意漏掉 MSFT，触发定向纠偏重试
+            return {
+                "choices": [{"message": {"content": json.dumps({
+                    "assessments": {"AAPL": {"light": "green", "reason": "正常"}}
+                })}}]
+            }
+        # 第二次夹带大小写、$前缀与无关多余键 SPY，仍应精准提取 AAPL/MSFT
+        return {
+            "choices": [{"message": {"content": json.dumps({
+                "assessments": {
+                    " $aapl ": {"light": "green", "reason": "正常"},
+                    "msft": {"light": "yellow", "reason": "财报临近"},
+                    "SPY": {"light": "green", "reason": "模型顺手附带的示例键"},
+                }
+            })}}]
+        }
+
+    client = DeepSeekClient(
+        usage_path=tmp_path / "u_norm.json",
+        lock_path=tmp_path / "u_norm.lock",
+        cap_usd=10.0,
+        key_provider=lambda: "sk-test-norm",
+        http_post=_noisy_then_ok,
+    )
+    rf = LLMRiskFilter(client, headline_fetcher=lambda _s: ([], None), settings=cfg)
+    t0 = datetime(2026, 12, 3, 19, 0, tzinfo=timezone.utc)
+    out = rf.refresh(syms, t0, chunk_size=5)
+    assert len(seen_prompts) == 2
+    # 首轮示例不再硬编码误导性的 SPY，而是真实批次首股 AAPL
+    assert '"AAPL":{"light":"green"' in seen_prompts[0]
+    assert "格式纠偏" in seen_prompts[1] and "MSFT" in seen_prompts[1]
+    assert set(out.keys()) == {"AAPL", "MSFT"}
+    assert out["AAPL"].light == "green"
+    assert out["MSFT"].light == "yellow"
+    assert rf.snapshot(t0)["last_error"] == ""

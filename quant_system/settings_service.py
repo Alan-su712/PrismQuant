@@ -18,10 +18,15 @@ from quant_system.onboarding_guides import (
 )
 from quant_system.paths import LOGS_DIR
 from quant_system.runtime_config import (
+    CRYPTO_VENUE_IDS,
     DEVELOPER_PARAM_SPECS,
     LLM_PROVIDER_PRESETS,
+    TRADFI_VENUE_IDS,
     VENUE_PRESETS,
     UserRuntimeConfig,
+    collect_param_soft_warnings,
+    is_crypto_venue,
+    resolve_param_group,
 )
 from quant_system.secrets_store import delete_secret, get_secret_masked, set_secret
 from quant_system.strategy.registry import STRATEGY_REGISTRY, strategy_choices
@@ -66,6 +71,43 @@ OFFICIAL_VENUE_HOSTS: dict[str, frozenset[str]] = {
         "127.0.0.1",
         "localhost",
     }),
+    "bitget": frozenset({
+        "api.bitget.com",
+        "127.0.0.1",
+        "localhost",
+    }),
+    "gateio": frozenset({
+        "api.gateio.ws",
+        "fx-api-testnet.gateio.ws",
+        "127.0.0.1",
+        "localhost",
+    }),
+    "kucoin": frozenset({
+        "api.kucoin.com",
+        "api-futures.kucoin.com",
+        "openapi-sandbox.kucoin.com",
+        "127.0.0.1",
+        "localhost",
+    }),
+    "hyperliquid": frozenset({
+        "api.hyperliquid.xyz",
+        "api.hyperliquid-testnet.xyz",
+        "127.0.0.1",
+        "localhost",
+    }),
+    "alpaca": frozenset({
+        "api.alpaca.markets",
+        "paper-api.alpaca.markets",
+        "data.alpaca.markets",
+        "127.0.0.1",
+        "localhost",
+    }),
+    "tradier": frozenset({
+        "api.tradier.com",
+        "sandbox.tradier.com",
+        "127.0.0.1",
+        "localhost",
+    }),
     "ibkr": frozenset({"127.0.0.1", "localhost", "::1"}),
     "schwab": frozenset({"api.schwabapi.com"}),
 }
@@ -89,6 +131,7 @@ def build_strategy_catalog() -> list[dict[str, Any]]:
             "defensive_symbol": spec.defensive_symbol,
             "universe": list(spec.universe),
             "universe_size": len(spec.universe),
+            "asset_kind": str(getattr(spec, "asset_kind", "etf_basket")),
         })
     return out
 
@@ -196,6 +239,38 @@ def build_settings_snapshot(
         "binance_api_key": get_secret_masked("binance_api_key", path=secrets_path),
         "binance_api_secret": get_secret_masked("binance_api_secret", path=secrets_path),
     }
+    kline_sources = {
+        "tradfi_api_key": get_secret_masked("kline_tradfi_api_key", env_var="PRISMQUANT_TRADFI_KLINE_KEY", path=secrets_path),
+        "crypto_api_key": get_secret_masked("kline_crypto_api_key", env_var="PRISMQUANT_CRYPTO_KLINE_KEY", path=secrets_path),
+    }
+    cloud_executor = {
+        "enabled": bool(getattr(cfg, "cloud_executor_enabled", False)),
+        "url": str(getattr(cfg, "cloud_executor_url", "") or ""),
+        "region": str(getattr(cfg, "cloud_executor_region", "aws-tokyo") or "aws-tokyo"),
+        "secret_status": get_secret_masked(
+            "cloud_executor_secret",
+            env_var="PRISMQUANT_CLOUD_CONTROL_SECRET",
+            path=secrets_path,
+        ),
+    }
+    github_update_credentials = {
+        "token": get_secret_masked("github_update_token", env_var="GITHUB_TOKEN", path=secrets_path),
+        "webhook_secret": get_secret_masked("github_webhook_secret", env_var="PRISMQUANT_GITHUB_WEBHOOK_SECRET", path=secrets_path),
+    }
+    resolved_param_groups = {
+        "strategy": resolve_param_group(cfg, "strategy"),
+        "risk": resolve_param_group(cfg, "risk"),
+        "alpha_x": resolve_param_group(cfg, "alpha_x"),
+        "hardware": resolve_param_group(cfg, "hardware"),
+        "network": resolve_param_group(cfg, "network"),
+        "llm": {
+            "llm_temperature": cfg.llm_temperature,
+            "llm_max_tokens": cfg.llm_max_tokens,
+            "llm_refresh_minutes": cfg.llm_refresh_minutes,
+            "llm_max_age_minutes": cfg.llm_max_age_minutes,
+            "llm_timeout_seconds": cfg.llm_timeout_seconds,
+        },
+    }
     return {
         "version": VERSION_DISPLAY,
         "config": cfg.to_dict(),
@@ -211,11 +286,16 @@ def build_settings_snapshot(
         "llm_presets": llm_presets_out,
         "venue_presets": venue_presets_out,
         "prediction_credentials": prediction_credentials,
+        "kline_sources": kline_sources,
+        "cloud_executor": cloud_executor,
+        "github_update_credentials": github_update_credentials,
         "webhook_status": webhook_status,
         "runtime_env": runtime_env,
         "strategies": list(strategy_choices()),
         "strategy_catalog": build_strategy_catalog(),
         "param_specs": DEVELOPER_PARAM_SPECS,
+        "resolved_param_groups": resolved_param_groups,
+        "param_soft_warnings": collect_param_soft_warnings(cfg),
         "venue_guides": VENUE_ONBOARDING_GUIDES,
         "llm_guides": LLM_ONBOARDING_GUIDES,
     }
@@ -229,6 +309,33 @@ def _extract_url_hostname(raw_url: str) -> str:
         return str(urlparse(text).hostname or "").strip().lower()
     except Exception:  # noqa: BLE001
         return ""
+
+
+def validate_custom_kline_url(raw_url: str) -> tuple[bool, str]:
+    """校验自定义 K 线数据源 URL：放行 https:// 与本机回环 http://，拦截 SSRF 云元数据与非法协议。"""
+    import ipaddress
+
+    txt = str(raw_url or "").strip()
+    if not txt:
+        return True, ""
+    parsed = urlparse(txt)
+    scheme = (parsed.scheme or "").lower()
+    host = (parsed.hostname or "").strip().lower()
+    if scheme not in {"http", "https"} or not host:
+        return False, "自定义数据源 URL 必须为合法的 https://（或本机 http://127.0.0.1 / localhost）地址"
+    is_loopback = host in {"localhost", "127.0.0.1", "::1"}
+    try:
+        ip_obj = ipaddress.ip_address(host)
+        if ip_obj.is_link_local or ip_obj.is_multicast or ip_obj.is_unspecified:
+            return False, f"安全拦截：禁止访问链路本地/元数据地址 ({host})"
+        if ip_obj.is_loopback:
+            is_loopback = True
+    except ValueError:
+        if host in {"metadata.google.internal", "metadata.azure.com"}:
+            return False, f"安全拦截：禁止访问云元数据地址 ({host})"
+    if scheme == "http" and not is_loopback:
+        return False, "安全拦截：外网自定义数据源必须使用 HTTPS，仅本机回环地址允许 HTTP"
+    return True, ""
 
 
 def _validate_endpoint_exfiltration_guard(
@@ -278,11 +385,16 @@ def _validate_endpoint_exfiltration_guard(
             else ""
         )
         trusted_vhosts = OFFICIAL_VENUE_HOSTS.get(new_cfg.venue, frozenset())
-        v_key_name = f"{new_cfg.venue}_api_key"
-        provided_new_vkey = bool(str(sec_map.get(v_key_name) or "").strip())
-        clearing_vkey = v_key_name in cleared
+        v_sec_fields = [
+            str(sf.get("key") or "")
+            for sf in (VENUE_PRESETS.get(new_cfg.venue, {}).get("secret_fields") or [])
+            if sf.get("key")
+        ]
+        provided_new_vkey = any(bool(str(sec_map.get(k) or "").strip()) for k in v_sec_fields)
+        clearing_vkey = any(k in cleared for k in v_sec_fields)
         if (
-            new_cfg.venue in {"binance", "bybit", "okx"}
+            new_cfg.venue not in {"schwab", "ibkr"}
+            and new_cfg.venue in VENUE_PRESETS
             and new_vhost
             and new_vhost != prev_vhost
             and new_vhost not in trusted_vhosts
@@ -336,6 +448,10 @@ def apply_settings_update(
         "dynamic_universe_enabled",
         "strategy_overrides",
         "risk_overrides",
+        "alpha_x_overrides",
+        "hardware_overrides",
+        "network_overrides",
+        "plugin_overrides",
         "webhook_enabled",
         "webhook_events",
         "log_level",
@@ -353,6 +469,15 @@ def apply_settings_update(
         "ibkr_gateway_url",
         "ibkr_verify_ssl",
         "venue_base_url",
+        "tradfi_kline_source",
+        "crypto_kline_source",
+        "kline_fallback_enabled",
+        "tradfi_kline_custom_url",
+        "tradfi_kline_custom_format",
+        "tradfi_kline_custom_auth_header",
+        "crypto_kline_custom_url",
+        "crypto_kline_custom_format",
+        "crypto_kline_custom_auth_header",
         "workspace_partition",
         "crypto_exec_mode",
         "crypto_scan_pool",
@@ -383,6 +508,16 @@ def apply_settings_update(
         "prediction_early_tp_prob",
         "prediction_daily_loss_cap_pct",
         "prediction_live_provider",
+        "github_update_enabled",
+        "github_update_notify",
+        "github_update_channel",
+        "github_update_repo",
+        "github_update_branch",
+        "github_update_poll_minutes",
+        "github_webhook_enabled",
+        "cloud_executor_enabled",
+        "cloud_executor_url",
+        "cloud_executor_region",
     }
 
     def _build_candidate_config(prev_cfg_obj: UserRuntimeConfig) -> UserRuntimeConfig:
@@ -390,6 +525,9 @@ def apply_settings_update(
         if payload.get("reset_overrides"):
             current["strategy_overrides"] = {}
             current["risk_overrides"] = {}
+            current["alpha_x_overrides"] = {}
+            current["hardware_overrides"] = {}
+            current["network_overrides"] = {}
             current["us_custom_universe"] = []
             current["llm_temperature"] = 0.1
             current["llm_max_tokens"] = 1024
@@ -399,10 +537,44 @@ def apply_settings_update(
             current["llm_news_lookback_hours"] = 48
             current["llm_json_fallback"] = True
 
+        reset_grp = str(payload.get("reset_param_group") or "").strip().lower()
+        if reset_grp:
+            grp_override_map = {
+                "strategy": "strategy_overrides",
+                "risk": "risk_overrides",
+                "alpha_x": "alpha_x_overrides",
+                "hardware": "hardware_overrides",
+                "network": "network_overrides",
+            }
+            if reset_grp in grp_override_map:
+                current[grp_override_map[reset_grp]] = {}
+            elif reset_grp == "llm":
+                current["llm_temperature"] = 0.1
+                current["llm_max_tokens"] = 1024
+                current["llm_refresh_minutes"] = 30
+                current["llm_max_age_minutes"] = 60
+                current["llm_timeout_seconds"] = 30
+            elif reset_grp == "all":
+                for fld in grp_override_map.values():
+                    current[fld] = {}
+                current["llm_temperature"] = 0.1
+                current["llm_max_tokens"] = 1024
+                current["llm_refresh_minutes"] = 30
+                current["llm_max_age_minutes"] = 60
+                current["llm_timeout_seconds"] = 30
+
+        override_fields = {
+            "strategy_overrides",
+            "risk_overrides",
+            "alpha_x_overrides",
+            "hardware_overrides",
+            "network_overrides",
+            "plugin_overrides",
+        }
         merged = dict(current)
         for k in allowed_cfg_keys:
             if k in cfg_patch:
-                if k in {"strategy_overrides", "risk_overrides"} and isinstance(cfg_patch[k], dict):
+                if k in override_fields and isinstance(cfg_patch[k], dict):
                     if payload.get("replace_overrides"):
                         merged[k] = dict(cfg_patch[k])
                     else:
@@ -428,7 +600,7 @@ def apply_settings_update(
                 raise ValueError(f"不支持的交易渠道: {cfg_patch['venue']}")
             merged["market_track"] = VENUE_PRESETS[v_id]["market_track"]
             if "workspace_partition" not in cfg_patch:
-                merged["workspace_partition"] = "crypto_omni" if v_id in {"binance", "bybit", "okx"} else "us_equity"
+                merged["workspace_partition"] = "crypto_omni" if is_crypto_venue(v_id) else "us_equity"
             if v_id != current["venue"] and not str(cfg_patch.get("venue_base_url") or "").strip():
                 merged["venue_base_url"] = ""
             if v_id in {"schwab", "ibkr"}:
@@ -446,8 +618,24 @@ def apply_settings_update(
                     raise ValueError("实盘运行期间禁止免 MFA 上调实盘资金硬上限，请先切回模拟盘或经实盘二次授权修改")
 
         if clear_list:
-            merged["execution_mode"] = "paper"
-            merged["live_auto_trade_enabled"] = False
+            # 若仅清理 K 线或 GitHub 更新密钥，不应误触发实盘降级
+            non_trade_clears = {
+                "kline_tradfi_api_key",
+                "kline_crypto_api_key",
+                "github_update_token",
+                "github_webhook_secret",
+            }
+            non_kline_clears = [k for k in clear_list if str(k) not in non_trade_clears]
+            if non_kline_clears:
+                merged["execution_mode"] = "paper"
+                merged["live_auto_trade_enabled"] = False
+
+        for url_field in ("tradfi_kline_custom_url", "crypto_kline_custom_url"):
+            if url_field in cfg_patch:
+                raw_u = str(cfg_patch.get(url_field) or "").strip()
+                ok_u, err_u = validate_custom_kline_url(raw_u)
+                if not ok_u:
+                    raise ValueError(err_u)
 
         cand = UserRuntimeConfig.from_dict(merged)
         _validate_endpoint_exfiltration_guard(
@@ -514,6 +702,11 @@ def _allowed_secret_keys() -> set[str]:
         "alert_webhook_url",
         "polymarket_private_key",
         "polymarket_funder_address",
+        "kline_tradfi_api_key",
+        "kline_crypto_api_key",
+        "github_update_token",
+        "github_webhook_secret",
+        "cloud_executor_secret",
     }
     for m in LLM_PROVIDER_PRESETS.values():
         if m.get("secret_name"):

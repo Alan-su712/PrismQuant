@@ -462,6 +462,11 @@ def test_full_trilingual_i18n_zero_leakage():
     body = re.sub(r"(?is)<script\b[^>]*>.*?</script>|<style\b[^>]*>.*?</style>|<!--.*?-->", "", html)
     body_stripped = re.sub(r"<([a-z0-9]+)[^>]*\bdata-i18n=[^>]*>.*?</\1>", "", body, flags=re.S)
     body_stripped = re.sub(r'placeholder="[^"]*"', lambda m: "" if "data-i18n-placeholder" in body_stripped[max(0, m.start() - 180):m.end() + 40] else m.group(0), body_stripped)
+    body_stripped = re.sub(
+        r"<[a-z0-9]+[^>]*>",
+        lambda m: re.sub(r'title="[^"]*"', 'title=""', m.group(0)) if "data-i18n-title" in m.group(0) else m.group(0),
+        body_stripped,
+    )
     body_stripped = re.sub(r'<button id="btnLangZh(?:Cn|Tw)"[^>]*>[简繁]</button>', "", body_stripped)
     untagged_cjk = re.findall(r"[\u4e00-\u9fff]+", body_stripped)
     assert not untagged_cjk, f"Untagged static CJK in HTML: {untagged_cjk}"
@@ -469,7 +474,8 @@ def test_full_trilingual_i18n_zero_leakage():
     # 2. 用 Node 真机求值模块化前端 JS 的三语运行时片段，逐项校验所有键、指导文案与转换函数
     i18n_keys = set(re.findall(r'data-i18n="([^"]+)"', html))
     ph_keys = set(re.findall(r'data-i18n-placeholder="([^"]+)"', html))
-    all_dom_keys = sorted(i18n_keys | ph_keys)
+    title_keys = set(re.findall(r'data-i18n-title="([^"]+)"', html))
+    all_dom_keys = sorted(i18n_keys | ph_keys | title_keys)
     assert len(all_dom_keys) >= 120
 
     script_src = read_dashboard_js_text()

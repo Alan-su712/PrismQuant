@@ -48,6 +48,20 @@ from quant_system.secrets_store import (
 )
 from quant_system.venues.factory import test_venue_connection
 
+# 未保存/非官方网关的连通性测试必须由本次请求提供完整临时凭据，禁止复用金库密钥对
+# 任意 host 签名（否则 /api/test-venue 会变成签名预言机，把已存密钥外发）。
+_REQUIRED_TEST_VENUE_CREDS: dict[str, tuple[str, ...]] = {
+    "binance": ("api_key", "api_secret"),
+    "bybit": ("api_key", "api_secret"),
+    "okx": ("api_key", "api_secret", "passphrase"),
+    "bitget": ("api_key", "api_secret", "passphrase"),
+    "gateio": ("api_key", "api_secret"),
+    "kucoin": ("api_key", "api_secret", "passphrase"),
+    "alpaca": ("api_key", "api_secret"),
+    "tradier": ("access_token", "account_id"),
+    "hyperliquid": ("wallet_address", "private_key"),
+}
+
 TRADING_GET_PATHS: frozenset[str] = frozenset({
     "/api/health",
     "/api/status",
@@ -60,6 +74,7 @@ TRADING_GET_PATHS: frozenset[str] = frozenset({
     "/api/crypto/chronos",
     "/api/realtime/mtm",
     "/api/survival/discipline",
+    "/api/system/update-status",
 })
 
 TRADING_POST_PATHS: frozenset[str] = frozenset({
@@ -67,12 +82,16 @@ TRADING_POST_PATHS: frozenset[str] = frozenset({
     "/api/test-llm",
     "/api/test-venue",
     "/api/test-webhook",
+    "/api/test-kline-source",
     "/api/refresh-radar",
     "/api/crypto/scan",
     "/api/crypto/paper-step",
     "/api/crypto/alpha-x/step",
     "/api/crypto/leverage-audit",
     "/api/survival/observation",
+    "/api/system/update/check",
+    "/api/system/update/apply",
+    "/api/system/github-webhook",
 })
 
 
@@ -92,6 +111,7 @@ def handle_trading_get(handler: Any, srv: Any, path: str, qs: dict[str, list[str
 
     if path in {"/api/status", "/api/state"}:
         try:
+            req_venue = str((qs.get("venue") or [""])[0] or "").strip().lower() or None
             payload = build_status_payload(
                 status_path=srv.status_path,
                 paper_ledger_path=srv.paper_ledger_path,
@@ -109,6 +129,7 @@ def handle_trading_get(handler: Any, srv: Any, path: str, qs: dict[str, list[str
                 secrets_path=srv.secrets_path,
                 security_vault=srv.security_vault,
                 auto_start_feeds=bg_feeds,
+                venue_override=req_venue,
             )
             handler._send_json(payload, 200)
         except Exception as err:  # noqa: BLE001
@@ -147,9 +168,11 @@ def handle_trading_get(handler: Any, srv: Any, path: str, qs: dict[str, list[str
             )
             from quant_system.prism_core.exchanges.registry import get_exchange_profile
 
+            from quant_system.runtime_config import is_crypto_venue
+
             rt_cfg = load_runtime_config(srv.runtime_config_path)
             req_venue = str((qs.get("venue") or [""])[0] or rt_cfg.venue or "binance").strip().lower()
-            if req_venue not in {"binance", "bybit", "okx"}:
+            if not is_crypto_venue(req_venue):
                 req_venue = "binance"
             ex_prof = get_exchange_profile(req_venue)
             req_pool = str((qs.get("pool") or [""])[0] or rt_cfg.crypto_scan_pool or "crypto_major").strip().lower()
@@ -284,8 +307,10 @@ def handle_trading_get(handler: Any, srv: Any, path: str, qs: dict[str, list[str
             from quant_system.paths import crypto_alpha_state_path, crypto_attribution_path
             from quant_system.prism_core.alpha_x.execution_fsm import build_attribution_report, load_alpha_x_state
 
+            from quant_system.runtime_config import is_crypto_venue
+
             rt_cfg = load_runtime_config(srv.runtime_config_path)
-            vid = rt_cfg.venue if rt_cfg.venue in {"binance", "bybit", "okx"} else "binance"
+            vid = rt_cfg.venue if is_crypto_venue(rt_cfg.venue) else "binance"
             st = load_alpha_x_state(
                 vid,
                 state_path=crypto_alpha_state_path(vid),
@@ -305,9 +330,11 @@ def handle_trading_get(handler: Any, srv: Any, path: str, qs: dict[str, list[str
         try:
             from quant_system.prism_core.realtime.ws_stream import get_realtime_feed
 
+            from quant_system.runtime_config import is_crypto_venue
+
             rt_cfg = load_runtime_config(srv.runtime_config_path)
             vid = str((qs.get("venue") or [""])[0] or rt_cfg.venue or "binance").strip().lower()
-            if vid not in {"binance", "bybit", "okx"}:
+            if not is_crypto_venue(vid):
                 vid = "binance"
             feed = get_realtime_feed(vid, auto_start=(rt_cfg.crypto_ws_fast_mode and bg_feeds))
             handler._send_json(
@@ -332,9 +359,11 @@ def handle_trading_get(handler: Any, srv: Any, path: str, qs: dict[str, list[str
             from quant_system.prism_core.chronos_kernel import build_live_chronos_telemetry
             from quant_system.prism_core.realtime.ws_stream import get_realtime_feed
 
+            from quant_system.runtime_config import is_crypto_venue
+
             rt_cfg = load_runtime_config(srv.runtime_config_path)
             vid = str((qs.get("venue") or [""])[0] or rt_cfg.venue or "binance").strip().lower()
-            if vid not in {"binance", "bybit", "okx"}:
+            if not is_crypto_venue(vid):
                 vid = "binance"
             scan_data = (
                 _read_json_cached(crypto_scan_path(vid, "crypto_major"))
@@ -345,7 +374,7 @@ def handle_trading_get(handler: Any, srv: Any, path: str, qs: dict[str, list[str
             scan_rows = raw_rows if isinstance(raw_rows, list) else []
             ws_map: dict[str, dict[str, Any]] = {}
             if bg_feeds:
-                for v_cand in ("binance", "bybit", "okx"):
+                for v_cand in tuple(dict.fromkeys((vid, "binance", "bybit", "okx"))):
                     f_obj = get_realtime_feed(
                         v_cand,
                         auto_start=(v_cand == vid and rt_cfg.crypto_ws_fast_mode),
@@ -377,6 +406,8 @@ def handle_trading_get(handler: Any, srv: Any, path: str, qs: dict[str, list[str
 
             rt_cfg = load_runtime_config(srv.runtime_config_path)
             domain = str((qs.get("domain") or [""])[0] or rt_cfg.active_domain or "tradfi").strip().lower()
+            raw_kline_sym = str((qs.get("kline_sym") or [""])[0] or "").strip().upper()
+            kline_sym = raw_kline_sym if (raw_kline_sym and all(ch.isalnum() or ch in "._-" for ch in raw_kline_sym) and len(raw_kline_sym) <= 24) else ""
             now_iso = datetime.now(timezone.utc).isoformat()
 
             if domain == "crypto":
@@ -388,9 +419,10 @@ def handle_trading_get(handler: Any, srv: Any, path: str, qs: dict[str, list[str
                 )
                 from quant_system.prism_core.alpha_x.execution_fsm import load_alpha_x_state
                 from quant_system.prism_core.realtime.ws_stream import get_realtime_feed
+                from quant_system.runtime_config import is_crypto_venue
 
                 vid = str((qs.get("venue") or [""])[0] or rt_cfg.venue or "binance").strip().lower()
-                if vid not in {"binance", "bybit", "okx"}:
+                if not is_crypto_venue(vid):
                     vid = "binance"
                 req_pool = str((qs.get("pool") or [""])[0] or rt_cfg.crypto_scan_pool or "crypto_major").strip().lower()
                 ax_state = load_alpha_x_state(
@@ -405,6 +437,8 @@ def handle_trading_get(handler: Any, srv: Any, path: str, qs: dict[str, list[str
                 )
                 scan_data = _read_json_cached(crypto_scan_path(vid, req_pool))
                 sub_syms_mtm: list[str] = []
+                if kline_sym:
+                    sub_syms_mtm.append(kline_sym)
                 if isinstance(ax_state, dict) and isinstance(ax_state.get("positions"), dict):
                     sub_syms_mtm.extend(str(k).upper() for k in ax_state["positions"].keys())
                 sub_syms_mtm.extend(str(s).upper() for s in list(rt_cfg.crypto_universe)[:6])
@@ -420,6 +454,15 @@ def handle_trading_get(handler: Any, srv: Any, path: str, qs: dict[str, list[str
                 ws_status = feed.status() if feed is not None else {"venue": vid, "connected": False}
                 ws_ticks = feed.all_snapshots() if feed is not None else {}
                 _, _, _, mtm = overlay_crypto_realtime_mtm(ax_state, f_ledger, scan_data, ws_ticks)
+                live_quotes: dict[str, dict[str, Any]] = {}
+                for qsym, qsnap in (ws_ticks or {}).items():
+                    qdict = qsnap.to_dict() if hasattr(qsnap, "to_dict") else (qsnap if isinstance(qsnap, dict) else {})
+                    qpx = _safe_float(qdict.get("mark_price") or qdict.get("price") or 0.0)
+                    if qpx > 0.0:
+                        live_quotes[str(qsym).upper()] = {
+                            "price": qpx,
+                            "ts_ms": int(qdict.get("updated_ms") or qdict.get("ts_ms") or 0),
+                        }
                 handler._send_json(
                     {
                         "ok": True,
@@ -428,11 +471,14 @@ def handle_trading_get(handler: Any, srv: Any, path: str, qs: dict[str, list[str
                         "server_utc": now_iso,
                         "ws_status": ws_status,
                         "mtm": mtm,
+                        "quotes": live_quotes,
                     },
                     200,
                 )
             else:
-                vid = rt_cfg.venue if rt_cfg.venue in {"schwab", "ibkr"} else "schwab"
+                from quant_system.runtime_config import is_tradfi_venue
+
+                vid = rt_cfg.venue if is_tradfi_venue(rt_cfg.venue) else "schwab"
                 eff_status_p = Path(srv.status_path or STATUS_PATH)
                 eff_ledger_p = Path(srv.paper_ledger_path or PAPER_LEDGER_PATH)
                 status_data = _read_json_cached(eff_status_p)
@@ -445,10 +491,20 @@ def handle_trading_get(handler: Any, srv: Any, path: str, qs: dict[str, list[str
                 sig_syms: list[str] = []
                 if isinstance(status_data, dict) and isinstance(status_data.get("signals"), dict):
                     sig_syms.extend(str(k).upper() for k in list(status_data["signals"].keys())[:12])
-                watch_syms = list(dict.fromkeys([*pos_syms, *sig_syms, *DEFAULT_TRADFI_WATCH_SYMBOLS]))[:24]
+                lead_syms = [kline_sym] if kline_sym else []
+                watch_syms = list(dict.fromkeys([*lead_syms, *pos_syms, *sig_syms, *DEFAULT_TRADFI_WATCH_SYMBOLS]))[:200]
                 t_feed = get_tradfi_realtime_feed(vid, symbols=watch_syms, auto_start=bg_feeds)
                 t_ticks = t_feed.all_snapshots()
                 _, mtm = overlay_tradfi_realtime_mtm(status_data, paper_ledger, t_ticks)
+                live_quotes = {}
+                for qsym, qsnap in (t_ticks or {}).items():
+                    if isinstance(qsnap, dict):
+                        qpx = _safe_float(qsnap.get("price") or qsnap.get("last") or 0.0)
+                        if qpx > 0.0:
+                            live_quotes[str(qsym).upper()] = {
+                                "price": qpx,
+                                "ts_ms": int(qsnap.get("updated_ms") or 0),
+                            }
                 handler._send_json(
                     {
                         "ok": True,
@@ -457,12 +513,64 @@ def handle_trading_get(handler: Any, srv: Any, path: str, qs: dict[str, list[str
                         "server_utc": now_iso,
                         "feed_status": t_feed.status(),
                         "mtm": mtm,
+                        "quotes": live_quotes,
                     },
                     200,
                 )
         except Exception as err:  # noqa: BLE001
             handler._send_json(
                 {"ok": False, "error": sanitize_text(f"读取秒级实时盯市异常：{type(err).__name__}: {err}")},
+                500,
+            )
+        return True
+
+    if path == "/api/market/klines":
+        try:
+            from quant_system.dashboard.kline_service import fetch_market_klines
+
+            mkt = str((qs.get("market") or ["crypto"])[0] or "crypto").strip().lower()
+            sym = str((qs.get("symbol") or [""])[0] or "").strip().upper()
+            iv = str((qs.get("interval") or ["15m"])[0] or "15m").strip().lower()
+            venue_q = str((qs.get("venue") or [""])[0] or "").strip().lower() or None
+            raw_lim = (qs.get("limit") or ["600"])[0]
+            try:
+                lim = max(30, min(1000, int(raw_lim)))
+            except (TypeError, ValueError):
+                lim = 600
+            force_refresh = str((qs.get("refresh") or [""])[0]).strip().lower() in {"1", "true", "yes"}
+
+            out = fetch_market_klines(
+                market=mkt,
+                symbol=sym or ("BTCUSDT" if mkt == "crypto" else "SPY"),
+                interval=iv,
+                venue=venue_q,
+                limit=lim,
+                runtime_config_path=srv.runtime_config_path,
+                secrets_path=srv.secrets_path,
+                paper_ledger_path=srv.paper_ledger_path,
+                bypass_cache=force_refresh,
+            )
+            status_code = 200 if out.get("ok") else (400 if "非法" in str(out.get("error") or "") else 200)
+            handler._send_json(out, status_code)
+        except Exception as err:  # noqa: BLE001
+            handler._send_json(
+                {"ok": False, "error": sanitize_text(f"读取 K 线数据异常：{type(err).__name__}: {err}"), "candles": []},
+                500,
+            )
+        return True
+
+    if path == "/api/system/update-status":
+        try:
+            from quant_system.github_updater import get_update_status
+
+            st = get_update_status(
+                config_path=srv.runtime_config_path,
+                secrets_path=srv.secrets_path,
+            )
+            handler._send_json(st, 200)
+        except Exception as err:  # noqa: BLE001
+            handler._send_json(
+                {"ok": False, "error": sanitize_text(f"读取 GitHub 更新状态失败：{type(err).__name__}: {err}")},
                 500,
             )
         return True
@@ -512,6 +620,74 @@ def handle_trading_post(handler: Any, srv: Any, path: str, body: dict[str, Any])
             )
         except Exception as err:  # noqa: BLE001
             handler._send_json({"ok": False, "error": sanitize_text(f"保存配置失败：{type(err).__name__}: {err}")}, 500)
+        return True
+
+    if path == "/api/test-kline-source":
+        try:
+            import time as _t
+            from quant_system.dashboard.kline_service import fetch_market_klines
+            from quant_system.settings_service import validate_custom_kline_url
+
+            saved_cfg = load_runtime_config(srv.runtime_config_path)
+            mkt = str(body.get("market") or "tradfi").strip().lower()
+            if mkt not in {"tradfi", "crypto"}:
+                mkt = "tradfi"
+            src = str(body.get("source") or "auto").strip().lower()
+            c_url = str(body.get("custom_url") or "").strip()
+            c_fmt = str(body.get("custom_format") or "auto").strip().lower()
+            c_ah = str(body.get("custom_auth_header") or "Authorization").strip()
+            raw_key = str(body.get("api_key") or "").strip()
+            test_sym = str(body.get("symbol") or ("SPY" if mkt == "tradfi" else "BTCUSDT")).strip().upper()
+            test_iv = str(body.get("interval") or "15m").strip().lower()
+
+            if src == "custom":
+                ok_u, err_u = validate_custom_kline_url(c_url)
+                if not ok_u:
+                    handler._send_json({"ok": False, "error": err_u}, 400)
+                    return True
+                if not c_url:
+                    handler._send_json({"ok": False, "error": "请先填写自定义 K 线端点 URL"}, 400)
+                    return True
+
+            # 防密钥外带：若修改了自定义域名且未显式提供待测 Key，则不自动外发本机已保存密钥
+            saved_url = saved_cfg.tradfi_kline_custom_url if mkt == "tradfi" else saved_cfg.crypto_kline_custom_url
+            eff_key_override: str | None = raw_key if raw_key else None
+            if src == "custom" and not raw_key and _extract_url_hostname(c_url) != _extract_url_hostname(saved_url):
+                eff_key_override = ""
+
+            t0 = _t.monotonic()
+            out = fetch_market_klines(
+                market=mkt,
+                symbol=test_sym,
+                interval=test_iv,
+                limit=60,
+                runtime_config_path=srv.runtime_config_path,
+                secrets_path=srv.secrets_path,
+                source_override=src,
+                custom_url_override=c_url if src == "custom" else None,
+                custom_format_override=c_fmt,
+                custom_auth_header_override=c_ah,
+                api_key_override=eff_key_override,
+                fallback_override=False,
+                bypass_cache=True,
+            )
+            lat_ms = round((_t.monotonic() - t0) * 1000.0, 1)
+            handler._send_json(
+                {
+                    "ok": bool(out.get("ok")),
+                    "market": mkt,
+                    "source": out.get("source"),
+                    "symbol": out.get("symbol"),
+                    "interval": out.get("interval"),
+                    "count": int(out.get("count") or 0),
+                    "last_price": out.get("last_price"),
+                    "latency_ms": lat_ms,
+                    "error": sanitize_text(str(out.get("error") or "")),
+                },
+                200,
+            )
+        except Exception as err:  # noqa: BLE001
+            handler._send_json({"ok": False, "error": sanitize_text(f"测试 K 线数据源失败：{type(err).__name__}: {err}")}, 500)
         return True
 
     if path == "/api/test-llm":
@@ -596,6 +772,14 @@ def handle_trading_post(handler: Any, srv: Any, path: str, body: dict[str, Any])
                     extra_kwargs["passphrase"] = str(sec_in[f"{prefix}api_passphrase"]).strip()
                 if venue_id == "ibkr" and sec_in.get("ibkr_account_id"):
                     extra_kwargs["account_id"] = str(sec_in["ibkr_account_id"]).strip()
+                if venue_id == "tradier":
+                    for field in ("access_token", "account_id"):
+                        if sec_in.get(f"{prefix}{field}"):
+                            extra_kwargs[field] = str(sec_in[f"{prefix}{field}"]).strip()
+                if venue_id == "hyperliquid":
+                    for field in ("wallet_address", "private_key"):
+                        if sec_in.get(f"{prefix}{field}"):
+                            extra_kwargs[field] = str(sec_in[f"{prefix}{field}"]).strip()
 
             custom_vurl = str(cfg_in.get("venue_base_url") or "").strip()
             default_vurl = str(VENUE_PRESETS.get(venue_id, {}).get("default_base_url") or "")
@@ -610,23 +794,31 @@ def handle_trading_post(handler: Any, srv: Any, path: str, body: dict[str, Any])
             untrusted_vhost_change = bool(
                 eff_vhost and eff_vhost not in trusted_vhosts and eff_vhost != saved_vhost
             )
+            untrusted_host = bool(
+                (custom_vurl and custom_vurl != saved_cfg.venue_base_url) or untrusted_vhost_change
+            )
             if (
-                ((custom_vurl and custom_vurl != saved_cfg.venue_base_url) or untrusted_vhost_change)
-                and "api_key" not in extra_kwargs
-                and venue_id in {"binance", "bybit", "okx"}
+                untrusted_host
+                and venue_id in VENUE_PRESETS
+                and venue_id not in {"schwab", "ibkr"}
                 and srv.venue_tester is None
             ):
-                handler._send_json(
-                    {
-                        "ok": False,
-                        "message": (
-                            "安全限制：使用未保存的自定义网关 URL 测试连接时，"
-                            "请同时输入待测 API Key（禁止自动携带金库内已存密钥外发）。"
-                        ),
-                    },
-                    400,
-                )
-                return True
+                required_creds = _REQUIRED_TEST_VENUE_CREDS.get(venue_id, ("api_key", "api_secret"))
+                missing = [
+                    field for field in required_creds if not str(extra_kwargs.get(field) or "").strip()
+                ]
+                if missing:
+                    handler._send_json(
+                        {
+                            "ok": False,
+                            "message": (
+                                "安全限制：测试未保存的自定义网关时，必须在本请求中提供完整的临时凭据"
+                                f"（缺失：{', '.join(missing)}）。禁止复用金库内已保存的密钥对外签名。"
+                            ),
+                        },
+                        400,
+                    )
+                    return True
 
             if srv.venue_tester is not None:
                 res = srv.venue_tester(venue_id, tmp_cfg, **extra_kwargs)
@@ -704,9 +896,11 @@ def handle_trading_post(handler: Any, srv: Any, path: str, body: dict[str, Any])
         try:
             from quant_system.crypto_derivs.omni_scanner import scan_crypto_omni_matrix
 
+            from quant_system.runtime_config import is_crypto_venue
+
             rt_cfg = load_runtime_config(srv.runtime_config_path)
             vid = str(body.get("venue") or rt_cfg.venue or "binance").strip().lower()
-            if vid not in {"binance", "bybit", "okx"}:
+            if not is_crypto_venue(vid):
                 vid = "binance"
             pool_mode = str(body.get("pool_mode") or rt_cfg.crypto_scan_pool or "crypto_major").strip().lower()
             use_llm = bool(body.get("use_llm", False))
@@ -732,9 +926,11 @@ def handle_trading_post(handler: Any, srv: Any, path: str, body: dict[str, Any])
             from quant_system.prism_core.alpha_x.crypto_runner import run_alpha_x_cycle
             from quant_system.prism_core.alpha_x.execution_fsm import ConvexityExecutionFSM, build_attribution_report
 
+            from quant_system.runtime_config import is_crypto_venue
+
             rt_cfg = load_runtime_config(srv.runtime_config_path)
             vid = str(body.get("venue") or rt_cfg.venue or "binance").strip().lower()
-            if vid not in {"binance", "bybit", "okx"}:
+            if not is_crypto_venue(vid):
                 vid = "binance"
             action = str(body.get("action") or "step").strip().lower()
             raw_cap = body.get("capital_usd")
@@ -820,9 +1016,11 @@ def handle_trading_post(handler: Any, srv: Any, path: str, body: dict[str, Any])
             from quant_system.experimental.leverage_ruin_audit import run_leverage_ruin_audit
             from quant_system.paths import crypto_leverage_audit_path
 
+            from quant_system.runtime_config import is_crypto_venue
+
             rt_cfg = load_runtime_config(srv.runtime_config_path)
             req_v = str(body.get("venue") or rt_cfg.venue or "binance").strip().lower()
-            vid = req_v if req_v in {"binance", "bybit", "okx"} else "binance"
+            vid = req_v if is_crypto_venue(req_v) else "binance"
             sym = str(body.get("symbol") or "BTCUSDT").strip().upper()[:16]
             res = run_leverage_ruin_audit(symbol=sym, venue=vid, save_path=crypto_leverage_audit_path(vid))
             handler._send_json({"ok": True, "audit": res}, 200)
@@ -854,6 +1052,49 @@ def handle_trading_post(handler: Any, srv: Any, path: str, body: dict[str, Any])
         except Exception as err:  # noqa: BLE001
             handler._send_json(
                 {"ok": False, "error": sanitize_text(f"刷新风控雷达失败：{type(err).__name__}: {err}")},
+                500,
+            )
+        return True
+
+    if path == "/api/system/update/check":
+        try:
+            from quant_system.github_updater import check_github_updates
+
+            repo_ovr = body.get("repo") if isinstance(body.get("repo"), str) and str(body.get("repo")).strip() else None
+            ch_ovr = body.get("channel") if isinstance(body.get("channel"), str) and str(body.get("channel")).strip() else None
+            br_ovr = body.get("branch") if isinstance(body.get("branch"), str) and str(body.get("branch")).strip() else None
+            force_flag = bool(body.get("force", True))
+            res = check_github_updates(
+                config_path=srv.runtime_config_path,
+                secrets_path=srv.secrets_path,
+                repo_override=repo_ovr,
+                channel_override=ch_ovr,
+                branch_override=br_ovr,
+                force=force_flag,
+            )
+            handler._send_json(res, 200 if res.get("ok") else 400)
+        except Exception as err:  # noqa: BLE001
+            handler._send_json(
+                {"ok": False, "error": sanitize_text(f"检查 GitHub 更新失败：{type(err).__name__}: {err}")},
+                500,
+            )
+        return True
+
+    if path == "/api/system/update/apply":
+        try:
+            from quant_system.github_updater import apply_github_update
+
+            if not bool(body.get("confirm", False)):
+                handler._send_json({"ok": False, "error": "缺少用户确认标记 (confirm=true)，已拒绝执行代码更新"}, 400)
+                return True
+            res = apply_github_update(
+                config_path=srv.runtime_config_path,
+                secrets_path=srv.secrets_path,
+            )
+            handler._send_json(res, 200 if res.get("ok") else 409)
+        except Exception as err:  # noqa: BLE001
+            handler._send_json(
+                {"ok": False, "error": sanitize_text(f"执行 GitHub 安全更新失败：{type(err).__name__}: {err}")},
                 500,
             )
         return True

@@ -257,6 +257,7 @@ class ConvexityExecutionFSM:
         leverage_override: int | None = None,
         max_risk_pct: float = 4.5,
         min_notional_usd: float = 5.0,
+        target_notional_usd: float | None = None,
         allow_high_leverage_sandbox: bool = False,
         asset_class: str = "CRYPTO_PERP",
         max_tradfi_slots: int | None = None,
@@ -269,23 +270,73 @@ class ConvexityExecutionFSM:
         ref_now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
         now_ts = ref_now.timestamp()
 
-        # 1) 实时当前回撤三段式分级保护（严禁用历史极值 max_drawdown_pct 判永久死刑）
+        # 1) 实时当前回撤三段式分级保护 + 冷静期后空仓低倍爬坑试探（打破 0 持仓永久死锁）
         cur_dd = float(self.state.get("current_drawdown_pct") or 0.0)
+        positions = self.state.setdefault("positions", {})
+        raw_eq = float(self.state["equity_usd"])
+        init_cap = max(1.0, float(self.state.get("initial_capital_usd") or 10_000.0))
+        recovery_probe = False
+
         if cur_dd >= self.max_dd_stop_pct:
+            was_latched = bool(self.state.get("dd_circuit_latched"))
             self.state["dd_circuit_latched"] = True
-            return {
-                "ok": False,
-                "reason": f"当前实时回撤 ({cur_dd:.1f}%) 触及保护线 ({self.max_dd_stop_pct:.1f}%)，暂停新开仓",
-            }
-        if bool(self.state.get("dd_circuit_latched")):
+            latched_ts = float(self.state.get("dd_circuit_latched_ts") or 0.0)
+            if latched_ts <= 0.0:
+                if was_latched and not positions:
+                    # 兼容升级前已锁死的空仓旧账本：按最后一笔平仓时间推算已冷静时长
+                    last_closed = (self.state.get("closed_trades") or [])[-1:]
+                    if last_closed:
+                        try:
+                            lc_dt = datetime.fromisoformat(str(last_closed[0].get("closed_utc") or "").replace("Z", "+00:00"))
+                            if lc_dt.tzinfo is None:
+                                lc_dt = lc_dt.replace(tzinfo=timezone.utc)
+                            latched_ts = lc_dt.timestamp()
+                        except Exception:  # noqa: BLE001
+                            latched_ts = now_ts
+                    else:
+                        latched_ts = now_ts
+                else:
+                    latched_ts = now_ts
+                self.state["dd_circuit_latched_ts"] = round(latched_ts, 2)
+
+            # 净盈利利润回吐冷静 5 分钟；真本金亏损冷静 30 分钟；深度超限 (>= stop+8%) 冷静 2 小时
+            if cur_dd >= self.max_dd_stop_pct + 8.0:
+                cool_sec = 7200.0
+            elif raw_eq >= init_cap:
+                cool_sec = 300.0
+            else:
+                cool_sec = 1800.0
+
+            cooled_sec = now_ts - latched_ts
+            can_probe = (
+                len(positions) == 0
+                and cooled_sec >= cool_sec
+                and raw_eq >= init_cap * 0.50
+                and float(sig.conviction or 0.0) >= 75.0
+            )
+            if can_probe:
+                recovery_probe = True
+            else:
+                rem_m = max(1, int(round((cool_sec - cooled_sec) / 60.0))) if cooled_sec < cool_sec else 0
+                if len(positions) > 0:
+                    msg = f"当前实时回撤 ({cur_dd:.1f}%) 触及保护线 ({self.max_dd_stop_pct:.1f}%)，爬坑试探槽位已满"
+                elif rem_m > 0:
+                    msg = f"当前实时回撤 ({cur_dd:.1f}%) 触及保护线 ({self.max_dd_stop_pct:.1f}%)，冷静期剩余约 {rem_m} 分钟"
+                else:
+                    msg = f"当前处于空仓轻仓爬坑模式，信号确信度 ({float(sig.conviction or 0.0):.0f}) 低于 75 门槛"
+                return {"ok": False, "reason": msg}
+        elif bool(self.state.get("dd_circuit_latched")):
             if cur_dd <= self.max_dd_stop_pct * 0.85:
                 self.state["dd_circuit_latched"] = False
+                self.state["dd_circuit_latched_ts"] = 0.0
+            elif len(positions) == 0 and float(sig.conviction or 0.0) >= 75.0 and raw_eq >= init_cap * 0.50:
+                recovery_probe = True
             else:
                 return {
                     "ok": False,
                     "reason": f"回撤熔断恢复观察中（当前 {cur_dd:.1f}%，需回落至 <= {self.max_dd_stop_pct * 0.85:.1f}% 解冻）",
                 }
-        dd_risk_mult = 0.50 if cur_dd >= min(8.0, self.max_dd_stop_pct * 0.6) else 1.0
+        dd_risk_mult = 0.25 if recovery_probe else (0.50 if cur_dd >= min(8.0, self.max_dd_stop_pct * 0.6) else 1.0)
 
         # 2) 同币种硬止损 45 分钟防反手冷却保护（杜绝多空连挨两记重锤）
         cd_map = self.state.setdefault("symbol_stop_cooldowns", {})
@@ -296,10 +347,8 @@ class ConvexityExecutionFSM:
             if float(cd_map.get(sig.symbol) or 0.0) > now_ts:
                 return {"ok": False, "reason": f"{sig.symbol} 刚触发硬止损冷却保护中，防反手连打"}
 
-        positions = self.state.setdefault("positions", {})
-        raw_eq = float(self.state["equity_usd"])
         eff_eq = min(raw_eq, self.capital_cap_usd) if self.capital_cap_usd is not None else raw_eq
-        max_slots = 2 if eff_eq < 200.0 else 3
+        max_slots = 1 if recovery_probe else (2 if eff_eq < 200.0 else 3)
         if sig.symbol in positions or len(positions) >= max_slots:
             return {"ok": False, "reason": f"并发持仓槽位受限 ({len(positions)}/{max_slots})"}
 
@@ -329,7 +378,9 @@ class ConvexityExecutionFSM:
 
         # 计算逐仓强平距离并确保 >= 2.2x 止损距
         eff_lev = req_lev
-        if dd_risk_mult < 1.0:
+        if recovery_probe:
+            eff_lev = max(1, min(eff_lev, 3))
+        elif dd_risk_mult < 1.0:
             eff_lev = max(2, min(eff_lev, max(3, eff_lev // 2 + 1)))
         stop_dist_pct = r_dist / entry * 100.0
 
@@ -391,14 +442,24 @@ class ConvexityExecutionFSM:
         risk_cap = min(6.0, max(0.5, float(max_risk_pct))) / 100.0
         risk_budget_usd = eq * risk_cap * dd_risk_mult
         unit_loss = r_dist + entry * (fee_rate_in + TAKER_FEE_RATE)
-        qty = risk_budget_usd / unit_loss
-        notional = qty * entry
+        risk_cap_notional = (risk_budget_usd / unit_loss) * entry
 
-        # 保证金不得超过可用余额 45%（留足安全垫）
-        max_notional_by_margin = avail * 0.45 * eff_lev
-        if notional > max_notional_by_margin:
-            notional = max_notional_by_margin
+        if target_notional_usd is not None and float(target_notional_usd) > 0.0:
+            # 纯数学 CTA 精确权重定容模式：优先服从组合目标波动率名义额，同时受单笔风险预算与可用余额双重硬保护
+            notional = min(float(target_notional_usd) * dd_risk_mult, risk_cap_notional)
+            max_notional_by_margin = avail * 0.90 * eff_lev
+            if notional > max_notional_by_margin:
+                notional = max_notional_by_margin
             qty = notional / entry
+        else:
+            qty = risk_budget_usd / unit_loss
+            notional = qty * entry
+
+            # 保证金不得超过可用余额 45%（留足安全垫）
+            max_notional_by_margin = avail * 0.45 * eff_lev
+            if notional > max_notional_by_margin:
+                notional = max_notional_by_margin
+                qty = notional / entry
 
         clean_qty = round(qty, 6)
         if clean_qty <= 0.0:

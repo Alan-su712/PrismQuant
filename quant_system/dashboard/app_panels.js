@@ -1,8 +1,8 @@
-/* PrismQuant Dashboard — Settings Studio, V5 Lab, Kernels, PrismVault Security, Prediction & Boot */
+/* PrismQuant Dashboard — Settings Studio, Frontier Lab 1.0, Kernels, PrismVault Security, Prediction & Boot */
 function switchSettingsTab(tab) {
   pqSelectCloseAll();
   document.querySelectorAll('#drawerTabs .snav-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
-  ['general', 'venue', 'llm', 'strategy', 'manifold', 'risk', 'crypto-ops', 'alerts', 'engine', 'developer', 'lab', 'security-vault', 'manuals'].forEach(tId => {
+  ['general', 'venue', 'llm', 'strategy', 'manifold', 'risk', 'crypto-ops', 'alerts', 'engine', 'agent-hub', 'developer', 'lab', 'security-vault', 'manuals', 'updates'].forEach(tId => {
     const p = document.getElementById('pane-' + tId);
     if (p) p.classList.toggle('active', tId === tab);
   });
@@ -11,6 +11,10 @@ function switchSettingsTab(tab) {
     loadSecurityVaultStatus();
   } else if (tab === 'manuals') {
     loadProjectManuals();
+  } else if (tab === 'agent-hub') {
+    loadAgentHubOverview(false);
+  } else if (tab === 'updates') {
+    refreshGithubUpdateStatus();
   }
 }
 
@@ -34,7 +38,19 @@ function closeSettingsDrawer() {
 }
 
 document.addEventListener('keydown', (ev) => {
+  const drawerOpen = document.getElementById('settingsDrawer')?.classList.contains('open');
+  if (drawerOpen && ((ev.ctrlKey || ev.metaKey) && String(ev.key || '').toLowerCase() === 'k')) {
+    ev.preventDefault();
+    const inp = document.getElementById('settingsSearchInput');
+    if (inp) { inp.focus(); inp.select(); }
+    return;
+  }
   if (ev.key === 'Escape') {
+    const drop = document.getElementById('settingsSearchDrop');
+    if (drawerOpen && drop && drop.style.display !== 'none') {
+      closeSettingsSearchDrop();
+      return;
+    }
     if (typeof closeNotifPopover === 'function' && document.getElementById('notifPopover')?.classList.contains('open')) closeNotifPopover();
     else if (document.getElementById('autopilotModalBackdrop')?.classList.contains('open')) closeAutopilotModal();
     else if (document.querySelector('.pq-select.open')) pqSelectCloseAll();
@@ -156,8 +172,11 @@ function populateSettingsDrawer(snap, opts = {}) {
   document.getElementById('cfgLlmApiKey').value = '';
   refreshLlmProviderMeta(false);
 
-  // 渠道
-  _selectedVenue = opts.syncLangFromCfg === false ? (prevVenue || cfg.venue || 'schwab') : (cfg.venue || 'schwab');
+  // 渠道（优先对齐本标签页已锁定的独立渠道，防止多标签页互串）
+  const tabPinned = (typeof _tabPinnedVenue !== 'undefined' && _tabPinnedVenue) ? _tabPinnedVenue : '';
+  _selectedVenue = opts.syncLangFromCfg === false
+    ? (prevVenue || tabPinned || cfg.venue || 'schwab')
+    : (tabPinned || cfg.venue || 'schwab');
   document.getElementById('cfgIbkrGatewayUrl').value = cfg.ibkr_gateway_url || 'https://127.0.0.1:5000/v1/api';
   document.getElementById('cfgIbkrVerifySsl').checked = Boolean(cfg.ibkr_verify_ssl);
   document.getElementById('cfgCryptoUniverse').value = Array.isArray(cfg.crypto_universe) ? cfg.crypto_universe.join(', ') : '';
@@ -178,6 +197,8 @@ function populateSettingsDrawer(snap, opts = {}) {
   if (unlockAllCb) unlockAllCb.checked = Boolean(cfg.live_unlock_all_strategies);
   renderDynamicUniversePreview(snap);
   renderStrategyCatalog(snap);
+  if (typeof renderDevParamWorkbench === 'function') renderDevParamWorkbench(snap);
+  if (typeof renderCloudExecutorSettings === 'function') renderCloudExecutorSettings(snap);
 
   // 加密综合平台与 Alpha-X 独立配置页回填
   if (document.getElementById('pqCryptoRiskProfile')) {
@@ -205,7 +226,7 @@ function populateSettingsDrawer(snap, opts = {}) {
     { value: 'csevo', label: loc('csevo — 三宇宙反事实自进化', 'csevo — 3-Track Counterfactual Ensemble'), badge: loc('默认', 'Default'), badgeClass: 'pill-info' },
     { value: 'wdro', label: loc('wdro — 拓扑鲁棒 WDRO 凸优化', 'wdro — Robust WDRO Convex Optimizer') },
     { value: 'sym_evo', label: loc('sym_evo — 纯符号遗传演化', 'sym_evo — Symbolic Genetic Evolution') },
-    { value: 'off', label: loc('off — 回退纯 V3 规则引擎', 'off — Legacy V3 Rule Engine') },
+    { value: 'off', label: loc('off — 回退基础规则基线引擎', 'off — Baseline Rule Engine') },
   ], so.experimental_mode || 'csevo');
   document.getElementById('cfgCalmBullLev').value = Number(so.calm_bull_leverage ?? 1.35);
   document.getElementById('cfgCalmVixMax').value = Number(so.calm_bull_vix_max ?? 22.0);
@@ -224,6 +245,14 @@ function populateSettingsDrawer(snap, opts = {}) {
   document.getElementById('cfgPaperCapital').value = Number(cfg.paper_capital_usd ?? 10000);
   document.getElementById('cfgMaxPositions').value = Number(ro.max_positions ?? 3);
   document.getElementById('cfgMaxPosPct').value = Number(ro.max_position_pct ?? 0.58);
+  const qPos = document.getElementById('cfgQuickMaxPositions');
+  const qPct = document.getElementById('cfgQuickMaxPosPct');
+  if (qPos) qPos.value = Number(ro.max_positions ?? 3);
+  if (qPct) qPct.value = Math.round(Number(ro.max_position_pct ?? 0.58) * 100);
+  const qt = document.getElementById('quickSlotTitle');
+  const qd = document.getElementById('quickSlotDesc');
+  if (qt) qt.textContent = loc('自定义并发槽位 / 单票上限 (1–200 槽 · 1%–100%)', 'Custom Position Slots / Single-Stock Cap (1–200 slots · 1%–100%)');
+  if (qd) qd.textContent = loc('覆盖策略默认槽位：小资金可用 3–10 槽，大资金或宽基分散可自由设为 20 / 50 / 100 槽 × 2%。', 'Override strategy default slots: use 3–10 slots for smaller accounts, or 20 / 50 / 100 slots × 2% for institutional dispersion.');
   document.getElementById('cfgStopLossPct').value = Number(ro.intraday_stop_loss_pct ?? 0.085);
   document.getElementById('cfgDailyLossPct').value = Number(ro.daily_loss_limit_pct ?? 0.08);
   document.getElementById('cfgMaxOrdersDay').value = Number(ro.max_orders_per_day ?? 0);
@@ -253,6 +282,11 @@ function populateSettingsDrawer(snap, opts = {}) {
   document.getElementById('cfgWebhookUrl').value = '';
   const activeEvs = new Set(cfg.webhook_events || []);
   document.querySelectorAll('.wh-ev-cb').forEach(cb => { cb.checked = activeEvs.has(cb.value); });
+
+  // K 线数据源与自定义行情接入
+  populateKlineSourceSettings(snap);
+  // GitHub 项目实时更新与自主通知设置
+  populateGithubUpdateSettings(snap);
 
   // 诊断与默认策略
   const stratDescMap = _curLang === 'en' ? STRATEGY_NAMES_EN : STRATEGY_NAMES;
@@ -442,19 +476,67 @@ function renderStrategyCatalog(snap) {
     const descTxt = _curLang === 'en'
       ? (STRATEGY_NAMES_EN[s.name] || s.name)
       : (_curLang === 'zh-TW' ? toZhTW(s.label_cn) : s.label_cn);
+    const kind = String(s.asset_kind || 'etf_basket');
+    let kindPill = `<span class="pill pill-mute">${loc('ETF 篮子（自带分散）', 'ETF Basket')}</span>`;
+    if (kind === 'broad_equities') {
+      kindPill = `<span class="pill pill-turbo">${loc('机构宽基分散 (~2%/股)', 'Broad 50 · ~2%/stock')}</span>`;
+    } else if (kind === 'single_stock') {
+      kindPill = `<span class="pill pill-info">${loc('个股策略（可自由扩槽）', 'Single Stocks · Custom Slots')}</span>`;
+    }
     const metaTxt = loc(
-      `槽位 ${s.max_positions} · 单票上限 ${Math.round(s.max_position_pct * 100)}% · 硬止损 ${(s.intraday_stop_loss_pct * 100).toFixed(1)}% · 标的池 ${s.universe_size} 只`,
-      `Slots ${s.max_positions} · Max Pos ${Math.round(s.max_position_pct * 100)}% · Stop ${(s.intraday_stop_loss_pct * 100).toFixed(1)}% · ${s.universe_size} symbols`
+      `默认槽位 ${s.max_positions} · 单票上限 ${Math.round(s.max_position_pct * 100)}% · 硬止损 ${(s.intraday_stop_loss_pct * 100).toFixed(1)}% · 标的池 ${s.universe_size} 只`,
+      `Default Slots ${s.max_positions} · Max Pos ${Math.round(s.max_position_pct * 100)}% · Stop ${(s.intraday_stop_loss_pct * 100).toFixed(1)}% · ${s.universe_size} symbols`
     );
     return `<div class="strat-card ${isAct ? 'active' : ''}">
       <div>
-        <div style="font-weight:700;font-size:12.5px;color:var(--ink)">${escapeHtml(s.name)} ${gatePill} <span class="pill pill-info">${escapeHtml(s.research_id)}</span></div>
+        <div style="font-weight:700;font-size:12.5px;color:var(--ink)">${escapeHtml(s.name)} ${gatePill} ${kindPill} <span class="pill pill-info">${escapeHtml(s.research_id)}</span></div>
         <div style="font-size:11.8px;color:var(--ink-2);margin-top:2px">${escapeHtml(descTxt)}</div>
         <div class="strat-meta">${metaTxt}</div>
       </div>
       <button type="button" class="btn ${isAct ? 'btn-primary' : ''}" style="flex-shrink:0;font-size:11.5px;padding:4px 10px" onclick="activateStrategy('${escapeHtml(s.name)}')">${isAct ? loc('已启用', 'Active') : loc('切换启用', 'Activate')}</button>
     </div>`;
   }).join('');
+}
+
+function applyQuickSlotPreset(slots, pctInt) {
+  const qPos = document.getElementById('cfgQuickMaxPositions');
+  const qPct = document.getElementById('cfgQuickMaxPosPct');
+  if (qPos) qPos.value = String(slots);
+  if (qPct) qPct.value = String(pctInt);
+  saveQuickSlotOverrides();
+}
+
+async function saveQuickSlotOverrides() {
+  const rawSlots = Number(document.getElementById('cfgQuickMaxPositions')?.value || 3);
+  const rawPctInt = Number(document.getElementById('cfgQuickMaxPosPct')?.value || 58);
+  const slots = Math.max(1, Math.min(200, Math.round(Number.isFinite(rawSlots) ? rawSlots : 3)));
+  const pct = Math.max(0.01, Math.min(1.0, Number(((Number.isFinite(rawPctInt) ? rawPctInt : 58) / 100).toFixed(4))));
+  const mainPos = document.getElementById('cfgMaxPositions');
+  const mainPct = document.getElementById('cfgMaxPosPct');
+  if (mainPos) mainPos.value = String(slots);
+  if (mainPct) mainPct.value = String(pct);
+  try {
+    const existingRo = (_settingsSnap && _settingsSnap.config && _settingsSnap.config.risk_overrides)
+      ? { ..._settingsSnap.config.risk_overrides }
+      : {};
+    existingRo.max_positions = slots;
+    existingRo.max_position_pct = pct;
+    const { res, data } = await postJsonApi('/api/settings', {
+      config: { risk_overrides: existingRo },
+    });
+    if (!res.ok || !data.ok) throw new Error(data.error || loc('保存失败', 'Save failed'));
+    populateSettingsDrawer(data.settings);
+    setFeedback(
+      'strategyFeedback',
+      true,
+      loc(
+        `已保存自定义槽位：${slots} 槽 × 单票上限 ${Math.round(pct * 100)}%（重启模拟盘后生效）。`,
+        `Saved custom slots: ${slots} slots × ${Math.round(pct * 100)}% max per stock (restart paper runner to apply).`
+      )
+    );
+  } catch (err) {
+    setFeedback('strategyFeedback', false, loc('保存失败：', 'Save failed: ') + err.message);
+  }
 }
 
 async function activateStrategy(stratName) {
@@ -819,7 +901,12 @@ function renderVenueCardsAndFields() {
     : (cur.supports_public_quotes_without_key ? loc('公开行情免密钥可用 · 实盘需配 Key', 'Public Quotes Ready · Key Needed for Live') : loc('需配置授权凭据', 'Auth Credentials Required'));
 
   document.getElementById('ibkrExtraBox').style.display = _selectedVenue === 'ibkr' ? 'block' : 'none';
-  document.getElementById('cryptoExtraBox').style.display = isCrypto ? 'block' : 'none';
+  const supportsBaseUrl = isCrypto || _selectedVenue === 'alpaca' || _selectedVenue === 'tradier';
+  document.getElementById('cryptoExtraBox').style.display = supportsBaseUrl ? 'block' : 'none';
+  const vBaseEl = document.getElementById('cfgVenueBaseUrl');
+  if (vBaseEl && cur.default_base_url) {
+    vBaseEl.placeholder = cur.default_base_url;
+  }
   const schwabCard = document.getElementById('schwabOauthCard');
   if (schwabCard) {
     schwabCard.style.display = _selectedVenue === 'schwab' ? 'block' : 'none';
@@ -1140,14 +1227,218 @@ async function saveVenueSettings() {
   try {
     const { res, data } = await postJsonApi('/api/settings', payload);
     if (!res.ok || !data.ok) throw new Error(data.error || loc('保存失败', 'Save failed'));
+    if (typeof setTabPinnedVenue === 'function') setTabPinnedVenue(_selectedVenue, true);
     _cryptoOmniCache = null;
     _subTabUserPinned = false;
     _poolUserPinned = false;
     populateSettingsDrawer(data.settings);
-    setFeedback('venueFeedback', true, loc(`交易渠道已切换为 ${_selectedVenue.toUpperCase()} 并完成加密保存，工作区已自动隔离切换。`, `Venue switched to ${_selectedVenue.toUpperCase()} and workspace domain synced.`));
+    setFeedback('venueFeedback', true, loc(`交易渠道已保存为 ${_selectedVenue.toUpperCase()} 并锁定到当前标签页（其他已打开标签页不受影响）。`, `Venue saved & pinned to ${_selectedVenue.toUpperCase()} for this tab (other open tabs remain isolated).`));
     await refresh();
   } catch (err) {
     setFeedback('venueFeedback', false, loc('保存渠道配置失败：', 'Save failed: ') + err.message);
+  }
+}
+
+function populateKlineSourceSettings(snap) {
+  const cfg = (snap && snap.config) || {};
+  const ks = (snap && snap.kline_sources) || {};
+  const fbEl = document.getElementById('cfgKlineFallbackEnabled');
+  if (fbEl) fbEl.checked = cfg.kline_fallback_enabled !== false;
+
+  const fmtOpts = [
+    { value: 'auto', label: loc('自动识别 (Auto)', 'Auto-Detect'), badge: loc('推荐', 'Rec'), badgeClass: 'pill-info' },
+    { value: 'ohlcv_json', label: loc('标准对象数组 ({t,o,h,l,c,v})', 'Object Array ({t,o,h,l,c,v})') },
+    { value: 'binance_array', label: loc('交易所二维数组 ([ts,o,h,l,c,v])', 'Exchange 2D Array ([ts,o,h,l,c,v])') },
+    { value: 'tv_udf', label: loc('TradingView UDF 列式', 'TradingView UDF Columns') },
+  ];
+
+  pqSelectInit(
+    'pqTradfiKlineSource',
+    [
+      { value: 'auto', label: loc('自动优选（券商实时 → Yahoo）', 'Auto (Broker -> Yahoo)'), badge: loc('默认', 'Default'), badgeClass: 'pill-info' },
+      { value: 'schwab', label: loc('嘉信理财 Schwab API', 'Charles Schwab API'), badge: 'Live', badgeClass: 'pill-gain' },
+      { value: 'ibkr', label: loc('盈透证券 IBKR Gateway', 'IBKR Gateway') },
+      { value: 'alpaca', label: loc('Alpaca Markets API (Paper/Live)', 'Alpaca Markets API (Paper/Live)'), badge: 'Broker' },
+      { value: 'tradier', label: loc('Tradier Brokerage API', 'Tradier Brokerage API'), badge: 'Broker' },
+      { value: 'yahoo', label: loc('Yahoo Finance v8（免密钥）', 'Yahoo Finance v8 (No Key)') },
+      { value: 'twelvedata', label: loc('Twelve Data API', 'Twelve Data API'), badge: 'Key' },
+      { value: 'polygon', label: loc('Polygon.io API', 'Polygon.io API'), badge: 'Key' },
+      { value: 'custom', label: loc('自定义 HTTP JSON 端点', 'Custom HTTP JSON Endpoint'), badge: 'Custom', badgeClass: 'pill-warn' },
+    ],
+    cfg.tradfi_kline_source || 'auto',
+    () => onKlineSourceSelectChange('tradfi')
+  );
+  pqSelectInit('pqTradfiKlineCustomFmt', fmtOpts, cfg.tradfi_kline_custom_format || 'auto');
+
+  const tUrl = document.getElementById('cfgTradfiKlineCustomUrl');
+  const tAuth = document.getElementById('cfgTradfiKlineCustomAuth');
+  const tKey = document.getElementById('cfgTradfiKlineApiKey');
+  const tPill = document.getElementById('tradfiKlineKeyPill');
+  const tClr = document.getElementById('btnClearTradfiKlineKey');
+  if (tUrl) tUrl.value = cfg.tradfi_kline_custom_url || '';
+  if (tAuth) tAuth.value = cfg.tradfi_kline_custom_auth_header || 'Authorization';
+  if (tKey) tKey.value = '';
+  const tk = ks.tradfi_api_key || {};
+  if (tPill) {
+    tPill.className = 'pill ' + (tk.configured ? 'pill-gain' : 'pill-mute');
+    tPill.textContent = tk.configured ? loc(`已托管 (${tk.masked || '****'})`, `Saved (${tk.masked || '****'})`) : loc('未配置', 'Not Set');
+  }
+  if (tClr) tClr.style.display = tk.configured ? 'inline-flex' : 'none';
+
+  pqSelectInit(
+    'pqCryptoKlineSource',
+    [
+      { value: 'auto', label: loc('自动优选（原所 → 免451镜像 → 映射）', 'Auto (Exchange -> Global -> Mirror)'), badge: loc('默认', 'Default'), badgeClass: 'pill-info' },
+      { value: 'binance_futures', label: loc('Binance U 本位永续 (fapi)', 'Binance USD-M Perps (fapi)') },
+      { value: 'binance_vision', label: loc('Binance 全球镜像（免 451）', 'Binance Global Mirror (451-Free)'), badge: 'Live', badgeClass: 'pill-gain' },
+      { value: 'bybit', label: loc('Bybit V5 永续', 'Bybit V5 Linear Perps') },
+      { value: 'okx', label: loc('OKX V5 永续', 'OKX V5 Perpetual Swaps') },
+      { value: 'bitget', label: loc('Bitget V2 永续（免 451）', 'Bitget V2 Perps (451-Free)'), badge: 'Live', badgeClass: 'pill-gain' },
+      { value: 'gateio', label: loc('Gate.io v4 永续（免 451）', 'Gate.io v4 Perps (451-Free)'), badge: 'Live', badgeClass: 'pill-gain' },
+      { value: 'kucoin', label: loc('KuCoin Futures 永续（免 451）', 'KuCoin Futures (451-Free)'), badge: 'Live', badgeClass: 'pill-gain' },
+      { value: 'hyperliquid', label: loc('Hyperliquid DEX（链上免封锁）', 'Hyperliquid DEX (On-Chain)'), badge: 'DEX', badgeClass: 'pill-gain' },
+      { value: 'custom', label: loc('自定义 HTTP JSON 端点', 'Custom HTTP JSON Endpoint'), badge: 'Custom', badgeClass: 'pill-warn' },
+    ],
+    cfg.crypto_kline_source || 'auto',
+    () => onKlineSourceSelectChange('crypto')
+  );
+  pqSelectInit('pqCryptoKlineCustomFmt', fmtOpts, cfg.crypto_kline_custom_format || 'auto');
+
+  const cUrl = document.getElementById('cfgCryptoKlineCustomUrl');
+  const cAuth = document.getElementById('cfgCryptoKlineCustomAuth');
+  const cKey = document.getElementById('cfgCryptoKlineApiKey');
+  const cPill = document.getElementById('cryptoKlineKeyPill');
+  const cClr = document.getElementById('btnClearCryptoKlineKey');
+  if (cUrl) cUrl.value = cfg.crypto_kline_custom_url || '';
+  if (cAuth) cAuth.value = cfg.crypto_kline_custom_auth_header || 'Authorization';
+  if (cKey) cKey.value = '';
+  const ck = ks.crypto_api_key || {};
+  if (cPill) {
+    cPill.className = 'pill ' + (ck.configured ? 'pill-gain' : 'pill-mute');
+    cPill.textContent = ck.configured ? loc(`已托管 (${ck.masked || '****'})`, `Saved (${ck.masked || '****'})`) : loc('未配置', 'Not Set');
+  }
+  if (cClr) cClr.style.display = ck.configured ? 'inline-flex' : 'none';
+
+  onKlineSourceSelectChange('tradfi');
+  onKlineSourceSelectChange('crypto');
+}
+
+function onKlineSourceSelectChange(scope) {
+  const isT = scope === 'tradfi';
+  const customBox = document.getElementById(isT ? 'tradfiKlineCustomBox' : 'cryptoKlineCustomBox');
+  const keyBox = document.getElementById(isT ? 'tradfiKlineKeyBox' : 'cryptoKlineKeyBox');
+  const val = String(pqSelectGetValue(isT ? 'pqTradfiKlineSource' : 'pqCryptoKlineSource', 'auto')).toLowerCase();
+  if (customBox) customBox.style.display = val === 'custom' ? 'block' : 'none';
+  if (keyBox) {
+    const needKey = val === 'custom' || val === 'twelvedata' || val === 'polygon';
+    keyBox.style.display = needKey ? 'block' : 'none';
+  }
+}
+
+async function openKlineSourceSettings() {
+  await openSettingsDrawer('venue');
+  setTimeout(() => {
+    const card = document.getElementById('klineSourceSettingsCard');
+    if (card) card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }, 140);
+}
+
+async function saveKlineSourceSettings() {
+  const payload = {
+    config: {
+      kline_fallback_enabled: Boolean(document.getElementById('cfgKlineFallbackEnabled')?.checked ?? true),
+      tradfi_kline_source: String(pqSelectGetValue('pqTradfiKlineSource', 'auto')),
+      tradfi_kline_custom_url: String(document.getElementById('cfgTradfiKlineCustomUrl')?.value || '').trim(),
+      tradfi_kline_custom_format: String(pqSelectGetValue('pqTradfiKlineCustomFmt', 'auto')),
+      tradfi_kline_custom_auth_header: String(document.getElementById('cfgTradfiKlineCustomAuth')?.value || 'Authorization').trim() || 'Authorization',
+      crypto_kline_source: String(pqSelectGetValue('pqCryptoKlineSource', 'auto')),
+      crypto_kline_custom_url: String(document.getElementById('cfgCryptoKlineCustomUrl')?.value || '').trim(),
+      crypto_kline_custom_format: String(pqSelectGetValue('pqCryptoKlineCustomFmt', 'auto')),
+      crypto_kline_custom_auth_header: String(document.getElementById('cfgCryptoKlineCustomAuth')?.value || 'Authorization').trim() || 'Authorization',
+    },
+    secrets: {},
+  };
+  const tk = String(document.getElementById('cfgTradfiKlineApiKey')?.value || '').trim();
+  const ck = String(document.getElementById('cfgCryptoKlineApiKey')?.value || '').trim();
+  if (tk) payload.secrets.kline_tradfi_api_key = tk;
+  if (ck) payload.secrets.kline_crypto_api_key = ck;
+  try {
+    const { res, data } = await postJsonApi('/api/settings', payload);
+    if (!res.ok || !data.ok) throw new Error(data.error || loc('保存失败', 'Save failed'));
+    populateSettingsDrawer(data.settings);
+    setFeedback('klineSourceFeedback', true, loc('K 线数据源配置已保存并立即切换，正在刷新图表…', 'K-Line data source saved and applied. Refreshing charts...'));
+    if (typeof window.refreshKlineChart === 'function') {
+      window.refreshKlineChart('tradfi');
+      window.refreshKlineChart('crypto');
+    }
+  } catch (err) {
+    setFeedback('klineSourceFeedback', false, loc('保存 K 线数据源失败：', 'Save failed: ') + err.message);
+  }
+}
+
+async function clearKlineSourceKey(scope) {
+  const keyName = scope === 'tradfi' ? 'kline_tradfi_api_key' : 'kline_crypto_api_key';
+  try {
+    const { res, data } = await postJsonApi('/api/settings', { clear_secrets: [keyName] });
+    if (!res.ok || !data.ok) throw new Error(data.error || loc('清除失败', 'Clear failed'));
+    populateSettingsDrawer(data.settings);
+    setFeedback('klineSourceFeedback', true, loc('已清除对应数据源托管密钥。', 'Saved K-Line API key cleared.'));
+  } catch (err) {
+    setFeedback('klineSourceFeedback', false, loc('清除密钥失败：', 'Clear failed: ') + err.message);
+  }
+}
+
+async function testKlineSourceSetting(scope) {
+  const isT = scope === 'tradfi';
+  const btn = document.getElementById(isT ? 'btnTestTradfiKlineSrc' : 'btnTestCryptoKlineSrc');
+  const src = String(pqSelectGetValue(isT ? 'pqTradfiKlineSource' : 'pqCryptoKlineSource', 'auto'));
+  const body = {
+    market: isT ? 'tradfi' : 'crypto',
+    source: src,
+    custom_url: String(document.getElementById(isT ? 'cfgTradfiKlineCustomUrl' : 'cfgCryptoKlineCustomUrl')?.value || '').trim(),
+    custom_format: String(pqSelectGetValue(isT ? 'pqTradfiKlineCustomFmt' : 'pqCryptoKlineCustomFmt', 'auto')),
+    custom_auth_header: String(document.getElementById(isT ? 'cfgTradfiKlineCustomAuth' : 'cfgCryptoKlineCustomAuth')?.value || 'Authorization').trim(),
+    api_key: String(document.getElementById(isT ? 'cfgTradfiKlineApiKey' : 'cfgCryptoKlineApiKey')?.value || '').trim(),
+    symbol: isT ? 'SPY' : 'BTCUSDT',
+    interval: '15m',
+  };
+  if (btn) btn.disabled = true;
+  setFeedback('klineSourceFeedback', true, loc(`正在测试 ${isT ? '美股 (SPY)' : '加密 (BTCUSDT)'} 数据源 [${src}]…`, `Testing ${isT ? 'US Equities (SPY)' : 'Crypto (BTCUSDT)'} source [${src}]...`));
+  try {
+    const { res, data } = await postJsonApi('/api/test-kline-source', body);
+    if (!res.ok || !data.ok) throw new Error(data.error || loc('未拉取到有效 K 线数据', 'No candles returned'));
+    const prettySrcMap = {
+      schwab_broker_live: 'Schwab Live',
+      ibkr_broker_live: 'IBKR Live',
+      alpaca_broker_live: 'Alpaca Live',
+      tradier_broker_live: 'Tradier Live',
+      yahoo_chart_fallback: 'Yahoo Live',
+      twelvedata_live: 'Twelve Data',
+      polygon_live: 'Polygon Live',
+      binance_futures_live: 'Binance Live',
+      binance_vision_live: 'Binance Global',
+      bybit_futures_live: 'Bybit Live',
+      okx_futures_live: 'OKX Live',
+      bitget_futures_live: 'Bitget Live',
+      gateio_futures_live: 'Gate.io Live',
+      kucoin_futures_live: 'KuCoin Live',
+      hyperliquid_futures_live: 'Hyperliquid DEX',
+      tradfi_perp_mirror: 'Perp Underlying',
+      custom_kline_live: 'Custom Live',
+    };
+    const srcLabel = prettySrcMap[data.source] || data.source || src;
+    setFeedback(
+      'klineSourceFeedback',
+      true,
+      loc(
+        `连通成功 · ${srcLabel} · ${data.count} 根 K 线 · 最新价 $${data.last_price} · ${data.latency_ms}ms`,
+        `Connected · ${srcLabel} · ${data.count} bars · Last $${data.last_price} · ${data.latency_ms}ms`
+      )
+    );
+  } catch (err) {
+    setFeedback('klineSourceFeedback', false, loc('测试失败：', 'Test failed: ') + err.message);
+  } finally {
+    if (btn) btn.disabled = false;
   }
 }
 
@@ -2525,40 +2816,138 @@ let _predictionCache = null;
 function _activeExchangeLabel() {
   const ep = _activeExchangeProfile || {};
   if (_curLang === 'en') return ep.display_name || (_activeVenueId ? _activeVenueId.toUpperCase() : 'Exchange');
-  const cnMap = { binance: '币安 Binance', bybit: 'Bybit', okx: 'OKX' };
+  const cnMap = {
+    binance: '币安 Binance', bybit: 'Bybit', okx: 'OKX',
+    bitget: 'Bitget', gateio: 'Gate.io', kucoin: '库币 KuCoin', hyperliquid: 'Hyperliquid DEX',
+  };
   const raw = cnMap[_activeVenueId] || ep.display_name || (_activeVenueId ? _activeVenueId.toUpperCase() : '交易所');
   return _curLang === 'zh-TW' ? toZhTW(raw) : raw;
+}
+
+let _curTradfiView = (() => {
+  try {
+    const v = sessionStorage.getItem('pq-tradfi-view') || localStorage.getItem('pq-tradfi-view') || 'overview';
+    return ['overview', 'signals', 'lab', 'research_os', 'trading', 'logs'].includes(v) ? v : 'overview';
+  } catch (_) {
+    return 'overview';
+  }
+})();
+
+function switchTradfiView(view, persist) {
+  const isBeginner = document.documentElement.getAttribute('data-ui-mode') === 'beginner';
+  let clean = ['overview', 'signals', 'lab', 'research_os', 'trading', 'logs'].includes(view) ? view : 'overview';
+  if (isBeginner && clean === 'lab') clean = 'overview';
+  _curTradfiView = clean;
+  document.documentElement.dataset.tfView = clean;
+  document.querySelectorAll('#tradfiNavSeg button[data-tfview]').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.tfview === clean);
+  });
+  const isRos = clean === 'research_os';
+  const isTrading = clean === 'trading';
+  const isImmersive = isRos || isTrading;
+  document.documentElement.dataset.immersive = isImmersive ? '1' : '0';
+  const usTop = document.getElementById('partitionUsTop');
+  const usBot = document.getElementById('partitionUsBottom');
+  const radarWrap = document.getElementById('radarSectionWrap');
+  const rosView = document.getElementById('partitionResearchOsView');
+  const tradeView = document.getElementById('partitionTradingView');
+  const survivalCard = document.getElementById('survivalDisciplineCard');
+  const industrialCard = document.getElementById('industrialQuantCard');
+  if (usTop) usTop.style.display = isImmersive ? 'none' : 'block';
+  if (usBot) usBot.style.display = isImmersive ? 'none' : 'block';
+  if (radarWrap) radarWrap.style.display = isImmersive ? 'none' : 'block';
+  if (rosView) rosView.style.display = isRos ? 'block' : 'none';
+  if (tradeView) tradeView.style.display = isTrading ? 'block' : 'none';
+  if (survivalCard) survivalCard.style.display = isImmersive ? 'none' : '';
+  if (industrialCard) industrialCard.style.display = isImmersive ? 'none' : '';
+  if (!isTrading && typeof window.pauseTradingTerminal === 'function') {
+    window.pauseTradingTerminal();
+  }
+  if (persist) {
+    try { sessionStorage.setItem('pq-tradfi-view', clean); } catch (_) {}
+    try { localStorage.setItem('pq-tradfi-view', clean); } catch (_) {}
+    if (typeof window.scrollTo === 'function') {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  }
+  if (clean === 'overview' && typeof window.resizeActiveKlineChart === 'function') {
+    window.requestAnimationFrame(() => window.resizeActiveKlineChart('tradfi'));
+  } else if (clean === 'lab' && typeof loadLabOverview === 'function') {
+    loadLabOverview();
+  } else if (isTrading && typeof window.initTradingTerminal === 'function') {
+    window.initTradingTerminal({ market: 'tradfi', forceMarket: true, venue: _activeVenueId });
+  } else if (isRos) {
+    if (typeof window.initResearchOs === 'function') {
+      window.initResearchOs({ market: 'tradfi' });
+    } else {
+      const sb = document.getElementById('rosBackendStaleBanner');
+      if (sb) {
+        sb.style.display = 'flex';
+        sb.innerHTML = '<b>检测到本机看板后台仍是旧进程（/static/research_os.js 返回 404）</b>：请重启本机看板进程（<code>prismquant dashboard --open</code>）后按 <code>Ctrl + F5</code> 强刷，所有交互与图表将立刻生效。';
+      }
+    }
+  }
 }
 
 function applyDomainAndSubTabDom(forceFetch) {
   const isCrypto = _activeDomain === 'crypto';
   const ep = _activeExchangeProfile || {};
   const partSeg = document.getElementById('partitionSeg');
+  const tradfiSeg = document.getElementById('tradfiNavSeg');
   const tradfiBadge = document.getElementById('tradfiDomainPill');
   const usTop = document.getElementById('partitionUsTop');
   const usBot = document.getElementById('partitionUsBottom');
   const cyView = document.getElementById('partitionCryptoView');
   const prView = document.getElementById('partitionPredictionView');
+  const rosView = document.getElementById('partitionResearchOsView');
+  const tradeView = document.getElementById('partitionTradingView');
   const radarWrap = document.getElementById('radarSectionWrap');
   const survivalCard = document.getElementById('survivalDisciplineCard');
   const industrialCard = document.getElementById('industrialQuantCard');
 
   if (partSeg) partSeg.style.display = isCrypto ? 'inline-flex' : 'none';
-  if (tradfiBadge) tradfiBadge.style.display = isCrypto ? 'none' : 'inline-flex';
+  if (tradfiSeg) tradfiSeg.style.display = isCrypto ? 'none' : 'inline-flex';
+  if (tradfiBadge) tradfiBadge.style.display = 'none';
 
   if (!isCrypto) {
     document.documentElement.dataset.subtab = 'tradfi';
-    if (usTop) usTop.style.display = 'block';
-    if (usBot) usBot.style.display = 'block';
+    const isBeginner = document.documentElement.getAttribute('data-ui-mode') === 'beginner';
+    if (isBeginner && _curTradfiView === 'lab') _curTradfiView = 'overview';
+    document.documentElement.dataset.tfView = _curTradfiView;
+    document.querySelectorAll('#tradfiNavSeg button[data-tfview]').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.tfview === _curTradfiView);
+    });
+    const isRosTf = _curTradfiView === 'research_os';
+    const isTradeTf = _curTradfiView === 'trading';
+    const isImmTf = isRosTf || isTradeTf;
+    document.documentElement.dataset.immersive = isImmTf ? '1' : '0';
+    if (usTop) usTop.style.display = isImmTf ? 'none' : 'block';
+    if (usBot) usBot.style.display = isImmTf ? 'none' : 'block';
     if (cyView) cyView.style.display = 'none';
     if (prView) prView.style.display = 'none';
-    if (radarWrap) radarWrap.style.display = 'block';
-    if (survivalCard) survivalCard.style.display = '';
-    if (industrialCard) industrialCard.style.display = '';
+    if (rosView) rosView.style.display = isRosTf ? 'block' : 'none';
+    if (tradeView) tradeView.style.display = isTradeTf ? 'block' : 'none';
+    if (radarWrap) radarWrap.style.display = isImmTf ? 'none' : 'block';
+    if (survivalCard) survivalCard.style.display = isImmTf ? 'none' : '';
+    if (industrialCard) industrialCard.style.display = isImmTf ? 'none' : '';
+    if (!isTradeTf && typeof window.pauseTradingTerminal === 'function') {
+      window.pauseTradingTerminal();
+    }
+    if (typeof window.syncKlineContextFromDashboard === 'function') {
+      const tPos = (_lastData && _lastData.status && _lastData.status.positions) ? Object.keys(_lastData.status.positions) : [];
+      window.syncKlineContextFromDashboard({ tradfiVenue: _activeVenueId, tradfiPositions: tPos });
+    }
+    if (_curTradfiView === 'overview' && typeof window.resizeActiveKlineChart === 'function') {
+      window.requestAnimationFrame(() => window.resizeActiveKlineChart('tradfi'));
+    } else if (isTradeTf && typeof window.initTradingTerminal === 'function') {
+      window.initTradingTerminal({ market: 'tradfi', forceMarket: true, venue: _activeVenueId });
+    } else if (isRosTf && typeof window.initResearchOs === 'function') {
+      window.initResearchOs({ market: 'tradfi' });
+    }
     return;
   }
 
-  // 加密综合平台顶级域：物理隐藏传统金融主视图，顶栏仅保留 2 枚互斥工作台（衍生品引擎 vs 预测市场）
+  // 加密综合平台顶级域：物理隐藏传统金融主视图，顶栏保留 4 枚互斥工作台（行情与交易 / 量化与风控 / 研究台 / 预测市场）
   if (usTop) usTop.style.display = 'none';
   if (usBot) usBot.style.display = 'none';
   const supTradfi = ep.supports_tradfi_perps === true;
@@ -2577,7 +2966,13 @@ function applyDomainAndSubTabDom(forceFetch) {
     _curCryptoSubTab = 'derivatives';
     if (supTradfi && !_poolUserPinned) _curCryptoPool = 'tradfi_perps';
   }
-  const sub = _curCryptoSubTab === 'prediction' ? 'prediction' : 'derivatives';
+  if (!_subTabUserPinned && _curCryptoSubTab === 'derivatives') {
+    try {
+      const savedCv = sessionStorage.getItem('pq-crypto-view') || localStorage.getItem('pq-crypto-view');
+      if (savedCv === 'crypto_lab' || savedCv === 'research_os' || savedCv === 'trading') _curCryptoSubTab = savedCv;
+    } catch (_) {}
+  }
+  const sub = ['prediction', 'crypto_lab', 'research_os', 'trading', 'derivatives'].includes(_curCryptoSubTab) ? _curCryptoSubTab : 'derivatives';
   _curCryptoSubTab = sub;
 
   if (!supTradfi && _curCryptoPool === 'tradfi_perps') _curCryptoPool = 'crypto_major';
@@ -2589,39 +2984,84 @@ function applyDomainAndSubTabDom(forceFetch) {
   });
 
   const isPred = sub === 'prediction';
-  document.documentElement.dataset.subtab = isPred ? 'prediction' : 'derivatives';
-  if (cyView) cyView.style.display = isPred ? 'none' : 'block';
+  const isRos = sub === 'research_os';
+  const isTrading = sub === 'trading';
+  const isImm = isRos || isTrading;
+  document.documentElement.dataset.subtab = sub;
+  document.documentElement.dataset.immersive = isImm ? '1' : '0';
+  if (cyView) cyView.style.display = (isPred || isImm) ? 'none' : 'block';
   if (prView) prView.style.display = isPred ? 'block' : 'none';
-  if (radarWrap) radarWrap.style.display = isPred ? 'none' : 'block';
-  if (survivalCard) survivalCard.style.display = isPred ? 'none' : '';
-  if (industrialCard) industrialCard.style.display = isPred ? 'none' : '';
+  if (rosView) rosView.style.display = isRos ? 'block' : 'none';
+  if (tradeView) tradeView.style.display = isTrading ? 'block' : 'none';
+  if (radarWrap) radarWrap.style.display = (isPred || isImm) ? 'none' : 'block';
+  if (survivalCard) survivalCard.style.display = (isPred || isImm) ? 'none' : '';
+  if (industrialCard) industrialCard.style.display = (isPred || isImm) ? 'none' : '';
+  if (!isTrading && typeof window.pauseTradingTerminal === 'function') {
+    window.pauseTradingTerminal();
+  }
 
   syncCryptoPoolButtons();
   syncCryptoScopeButtons();
   syncFuturesLevButtons();
   const cacheVenue = (_cryptoOmniCache && _cryptoOmniCache.venue) || '';
-  const needOmni = !isPred && (forceFetch || !_cryptoOmniCache || cacheVenue !== _activeVenueId);
+  const needOmni = !isPred && !isImm && (forceFetch || !_cryptoOmniCache || cacheVenue !== _activeVenueId);
   const needPred = isPred && (forceFetch || !_predictionCache);
   if (needOmni) loadCryptoOmni();
   if (needPred) loadPredictionOverview();
+  if (sub === 'derivatives' && typeof window.syncKlineContextFromDashboard === 'function') {
+    const cPos = (_cryptoOmniCache && _cryptoOmniCache.alpha_x_state && _cryptoOmniCache.alpha_x_state.positions)
+      ? Object.keys(_cryptoOmniCache.alpha_x_state.positions)
+      : [];
+    window.syncKlineContextFromDashboard({ cryptoVenue: _activeVenueId, cryptoPositions: cPos });
+    if (typeof window.resizeActiveKlineChart === 'function') {
+      window.requestAnimationFrame(() => window.resizeActiveKlineChart('crypto'));
+    }
+  } else if (sub === 'crypto_lab') {
+    if (typeof loadChronosTelemetry === 'function') loadChronosTelemetry(false);
+    if (typeof loadHypothesisRegistry === 'function') loadHypothesisRegistry('crypto', false);
+  } else if (isTrading && typeof window.initTradingTerminal === 'function') {
+    window.initTradingTerminal({ market: 'crypto', forceMarket: true, venue: _activeVenueId });
+  } else if (isRos && typeof window.initResearchOs === 'function') {
+    window.initResearchOs({ market: 'crypto' });
+  }
 }
 
 async function switchCryptoSubTab(subTab, persist) {
   _subTabUserPinned = true;
-  const clean = subTab === 'prediction' ? 'prediction' : 'derivatives';
+  const clean = ['prediction', 'crypto_lab', 'research_os', 'trading', 'derivatives'].includes(subTab) ? subTab : 'derivatives';
   _curCryptoSubTab = clean;
+  try { sessionStorage.setItem('pq-crypto-view', clean); } catch (_) {}
+  try { localStorage.setItem('pq-crypto-view', clean); } catch (_) {}
   applyDomainAndSubTabDom(true);
-  if (persist) {
+  if (persist && typeof window.scrollTo === 'function') {
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+  if (persist && clean !== 'research_os' && clean !== 'trading') {
     try {
       await postJsonApi('/api/settings', {
         config: {
-          crypto_sub_tab: clean,
+          crypto_sub_tab: clean === 'prediction' ? 'prediction' : 'derivatives',
           workspace_partition: clean === 'prediction' ? 'prediction' : 'crypto_omni',
         },
       });
     } catch (_e) { /* non-blocking persistence */ }
   }
 }
+
+// 键盘数字快捷键 1/2/3/4/5/6 极速切换顶栏工作台（输入框或弹窗打开时自动静默）
+document.addEventListener('keydown', (ev) => {
+  if (ev.ctrlKey || ev.altKey || ev.metaKey) return;
+  const tag = String((ev.target && ev.target.tagName) || '').toUpperCase();
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (ev.target && ev.target.isContentEditable)) return;
+  if (document.querySelector('.drawer-backdrop.open, .modal-backdrop.open, #autopilotModalBackdrop.open')) return;
+  if (_activeDomain === 'crypto') {
+    const mapC = { '1': 'derivatives', '2': 'crypto_lab', '3': 'research_os', '4': 'trading', '5': 'prediction' };
+    if (mapC[ev.key]) switchCryptoSubTab(mapC[ev.key], true);
+  } else {
+    const mapT = { '1': 'overview', '2': 'signals', '3': 'lab', '4': 'research_os', '5': 'trading', '6': 'logs' };
+    if (mapT[ev.key]) switchTradfiView(mapT[ev.key], true);
+  }
+});
 
 function syncFuturesLevButtons() {
   document.querySelectorAll('#cryptoLevBar button[data-lev]').forEach(btn => {
@@ -2790,6 +3230,7 @@ function renderChronosCard(d) {
   const comp = Array.isArray(bench.ablation_comparison) ? bench.ablation_comparison : [];
   const v2Row = comp.find(r => r.engine_id === 'prism_chronos_v2') || {};
   const allPass = Boolean(bench.all_gates_passed);
+  const simInfo = (bench && typeof bench.simulation === 'object' && bench.simulation) ? bench.simulation : {};
 
   const writeM = (Number(wal.write_throughput_eps || 0) / 1e6).toFixed(2);
   const verM = (Number(wal.verify_throughput_eps || 0) / 1e6).toFixed(2);
@@ -2845,9 +3286,9 @@ function renderChronosCard(d) {
         <div class="lab-kpi-sub">${loc(`毒单成交 ${shd.naive_toxic_fills ?? '-'} → ${shd.shielded_toxic_fills ?? '-'} 笔`, `Toxic fills ${shd.naive_toxic_fills ?? '-'} -> ${shd.shielded_toxic_fills ?? '-'}`)}</div>
       </div>
       <div class="lab-kpi ${allPass ? 'accent-gain' : 'accent-loss'}">
-        <div class="lab-kpi-k">${loc('样本外盲测 Sharpe / 统计门禁', 'OOS Walk-Forward Sharpe & Gate')}</div>
+        <div class="lab-kpi-k">${loc('合成行情压力测试 Sharpe / 统计门禁', 'Synthetic-Market Stress Sharpe & Gate')}</div>
         <div class="lab-kpi-v" style="color:${allPass ? 'var(--gain)' : 'var(--loss)'}">${v2Row.sharpe_ratio !== undefined ? Number(v2Row.sharpe_ratio).toFixed(2) : '-'} · ${allPass ? 'PASS' : 'CHECK'}</div>
-        <div class="lab-kpi-sub">Bootstrap p=${prf.bootstrap_p_vs_alpha_x_v1 ?? 0} · DSR ${Math.round(Number(prf.chronos_dsr_confidence || 1) * 100)}%</div>
+        <div class="lab-kpi-sub">Bootstrap p=${prf.bootstrap_p_vs_alpha_x_v1 ?? 0} · DSR ${Math.round(Number(prf.chronos_dsr_confidence || 1) * 100)}%${simInfo.is_synthetic ? loc(' · 合成仿真（非真实 OOS）', ' · synthetic sim, not real OOS') : ''}</div>
       </div>
     </div>`;
 
@@ -5344,16 +5785,34 @@ function renderAutopilotModal() {
   const body = document.getElementById('autopilotModalBody');
   if (!bd || !body || !bd.classList.contains('open')) return;
 
-  // 原地保活拓扑 SVG DOM，避免 4 秒轮询销毁重建导致流动动画重播卡顿跳帧
-  const prevTopoSvg = body.querySelector('.mc-topo-panel .mc-topo-svg');
-  const prevTopoSig = prevTopoSvg ? prevTopoSvg.getAttribute('data-topo-sig') : '';
-  pqSetHtml(body, _renderAutopilotCenterPanel());
-  if (prevTopoSvg && prevTopoSig) {
-    const nextTopoSvg = body.querySelector('.mc-topo-panel .mc-topo-svg');
-    if (nextTopoSvg && nextTopoSvg.getAttribute('data-topo-sig') === prevTopoSig) {
-      nextTopoSvg.replaceWith(prevTopoSvg);
-    }
+  const built = _buildAutopilotCenterParts();
+  if (!built) {
+    pqSetHtml(body, _renderAutopilotCenterPanel());
+    return;
   }
+
+  // 若当前域与语言的骨架已在 DOM 中，仅局部原地更新变化槽位：
+  // 中间拓扑 SVG 节点绝对不从 document 拔出再插回，彻底消除每 4 秒 CSS 流动动画卡顿重启！
+  const existingWrap = body.querySelector('.mc-wrap');
+  if (
+    existingWrap
+    && existingWrap.getAttribute('data-mc-dom') === built.dom
+    && existingWrap.getAttribute('data-mc-lang') === built.lang
+  ) {
+    const cmdSlot = existingWrap.querySelector('[data-mc-slot="cmd"]');
+    if (cmdSlot) pqSetHtml(cmdSlot, built.cmdHtml);
+    const gaugeSlot = existingWrap.querySelector('[data-mc-slot="gauge"]');
+    if (gaugeSlot) pqSetHtml(gaugeSlot, built.gaugeHtml);
+    const feedSlot = existingWrap.querySelector('[data-mc-slot="feed"]');
+    if (feedSlot) pqSetHtml(feedSlot, built.feedPanelHtml);
+    const groupsSlot = existingWrap.querySelector('[data-mc-slot="groups"]');
+    if (groupsSlot) pqSetHtml(groupsSlot, built.groupsHtml);
+    const topoPanel = existingWrap.querySelector('.mc-topo-panel');
+    if (topoPanel) _patchAutopilotTopologyInPlace(topoPanel, built.dom, built.jobs, built.pausedDom);
+    return;
+  }
+
+  pqSetHtml(body, _renderAutopilotCenterPanel());
 }
 
 function setPredEngineTab(tab) {
@@ -5389,6 +5848,8 @@ function setPredLedgerTab(tab) {
   if (_predictionCache) renderPredictionLedgerPanel(_predictionCache, true);
 }
 
+let _autopilotCtrlSeq = 0;
+
 async function loadAutopilotCenter(explicitDomain = '') {
   const dom = ['tradfi', 'crypto', 'prediction'].includes(explicitDomain)
     ? explicitDomain
@@ -5396,10 +5857,12 @@ async function loadAutopilotCenter(explicitDomain = '') {
   _autopilotCenterState.domain = dom;
   if (_autopilotCenterState.loading) return;
   _autopilotCenterState.loading = true;
+  const reqSeq = _autopilotCtrlSeq;
   try {
     const res = await fetch(`/api/autopilot/center?domain=${encodeURIComponent(dom)}`, { cache: 'no-store' });
     const d = await readJsonSafe(res);
-    if (res.ok && d.ok) {
+    // 若请求在途期间用户触发了开关/暂停等写操作，丢弃过期的旧轮询快照避免把开关盖回旧状态
+    if (res.ok && d.ok && reqSeq === _autopilotCtrlSeq) {
       _autopilotCenterState.data = d;
       _autopilotCenterState.lastFetchMs = Date.now();
       _autopilotCenterState.fetchedAtMs = Date.now();
@@ -5411,7 +5874,9 @@ async function loadAutopilotCenter(explicitDomain = '') {
     }
   } catch (_) {}
   _autopilotCenterState.loading = false;
-  renderAutopilotModal();
+  if (reqSeq === _autopilotCtrlSeq) {
+    renderAutopilotModal();
+  }
 }
 
 function _formatAutopilotNotif(action, jobId, extra, data) {
@@ -5497,8 +5962,21 @@ function _formatAutopilotNotif(action, jobId, extra, data) {
 
 async function controlAutopilotCenter(action, jobId = '', extra = {}) {
   const dom = (extra && extra.domain) || _autopilotCenterState.domain || _getCurrentAutopilotDomain();
+  _autopilotCtrlSeq += 1;
+  const mySeq = _autopilotCtrlSeq;
   _autopilotCenterState.busyJob = jobId || action;
-  if (action === 'set_mind_auto_llm') _writeBoolPref('pq-autopilot-auto-llm', Boolean(extra && extra.enabled));
+  const prevAutoLlm = _autopilotCenterState.data ? _autopilotCenterState.data.mind_auto_llm : undefined;
+  const prevDebateLlm = _autopilotCenterState.data ? _autopilotCenterState.data.mind_debate_use_llm : undefined;
+  if (action === 'set_mind_auto_llm') {
+    const nextOn = Boolean(extra && extra.enabled);
+    _writeBoolPref('pq-autopilot-auto-llm', nextOn);
+    if (_autopilotCenterState.data) _autopilotCenterState.data.mind_auto_llm = nextOn;
+  } else if (action === 'set_mind_debate_llm') {
+    const nextOn = Boolean(extra && extra.enabled);
+    _prismMindState.useLlm = nextOn;
+    _writeBoolPref('pq-prismmind-use-llm', nextOn);
+    if (_autopilotCenterState.data) _autopilotCenterState.data.mind_debate_use_llm = nextOn;
+  }
   renderAutopilotModal();
   try {
     const { res, data } = await postJsonApi(
@@ -5506,7 +5984,19 @@ async function controlAutopilotCenter(action, jobId = '', extra = {}) {
       Object.assign({ action, job_id: jobId, domain: dom }, extra),
       45000
     );
-    if (data && data.center) {
+    if (!res.ok || !data || !data.ok) {
+      // 请求失败时回滚乐观状态
+      if (mySeq === _autopilotCtrlSeq && _autopilotCenterState.data) {
+        if (action === 'set_mind_auto_llm' && typeof prevAutoLlm === 'boolean') {
+          _autopilotCenterState.data.mind_auto_llm = prevAutoLlm;
+          _writeBoolPref('pq-autopilot-auto-llm', prevAutoLlm);
+        }
+        if (action === 'set_mind_debate_llm' && typeof prevDebateLlm === 'boolean') {
+          _autopilotCenterState.data.mind_debate_use_llm = prevDebateLlm;
+          _writeBoolPref('pq-prismmind-use-llm', prevDebateLlm);
+        }
+      }
+    } else if (data && data.center && mySeq === _autopilotCtrlSeq) {
       _autopilotCenterState.data = data.center;
       _autopilotCenterState.lastFetchMs = Date.now();
       _autopilotCenterState.fetchedAtMs = Date.now();
@@ -5515,7 +6005,7 @@ async function controlAutopilotCenter(action, jobId = '', extra = {}) {
         _prismMindState.useLlm = data.center.mind_debate_use_llm;
         _writeBoolPref('pq-prismmind-use-llm', data.center.mind_debate_use_llm);
       }
-    } else {
+    } else if (mySeq === _autopilotCtrlSeq) {
       await loadAutopilotCenter(dom);
     }
     if (action === 'run_domain_now') {
@@ -7438,11 +7928,12 @@ function _renderAutopilotTopologySvg(dom, jobs, pausedDom) {
 
   const drawNode = (x, y, w, h, title, sub, ids, align = 'left') => {
     const col = nodeColor(ids);
+    const idKey = (Array.isArray(ids) ? ids : [ids]).join(',');
     const dotX = align === 'left' ? x + 12 : x + w - 12;
     const textX = align === 'left' ? x + 23 : x + 11;
     return `<g>
       <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="10" fill="var(--card-bg)" stroke="var(--border-strong)" stroke-width="1"/>
-      <circle cx="${dotX}" cy="${y + h / 2}" r="3.4" fill="${col}"/>
+      <circle cx="${dotX}" cy="${y + h / 2}" r="3.4" fill="${col}" data-topo-dot="${escapeHtml(idKey)}"/>
       <text x="${textX}" y="${y + 15}" fill="var(--ink)" font-size="10.5" font-weight="700">${escapeHtml(title)}</text>
       <text x="${textX}" y="${y + 27}" fill="var(--muted)" font-size="9.2">${escapeHtml(sub)}</text>
     </g>`;
@@ -7464,23 +7955,23 @@ function _renderAutopilotTopologySvg(dom, jobs, pausedDom) {
     for (const ln of leftNodes) {
       const cy = ln.y + 17;
       const d = `M 156 ${cy} C 202 ${cy}, 204 93, 236 93`;
-      paths += `<path d="${d}" class="mc-flow-line"/><path d="${d}" class="${beamCls(ln.id)}"/>`;
+      paths += `<path d="${d}" class="mc-flow-line"/><path d="${d}" class="${beamCls(ln.id)}" data-topo-beam="${escapeHtml(ln.id)}"/>`;
     }
     for (const rg of rightGroups) {
       const cy = rg.y + 17;
       const d = `M 324 93 C 358 93, 360 ${cy}, 400 ${cy}`;
-      paths += `<path d="${d}" class="mc-flow-line"/><path d="${d}" class="${beamCls(rg.ids)}"/>`;
+      paths += `<path d="${d}" class="mc-flow-line"/><path d="${d}" class="${beamCls(rg.ids)}" data-topo-beam="${escapeHtml(rg.ids.join(','))}"/>`;
     }
-    const topoSig = `tradfi|${_curLang}|${pausedDom ? 1 : 0}|${activeCount}|${jobs.map(j => `${j.id}:${j.enabled !== false ? 1 : 0}:${j.last_error ? 1 : 0}`).join(',')}`;
+    const topoSig = `tradfi|${_curLang}`;
     return `<svg class="mc-topo-svg" data-topo-sig="${escapeHtml(topoSig)}" viewBox="0 0 560 186" preserveAspectRatio="xMidYMid meet">
       ${paths}
       ${leftNodes.map(n => drawNode(10, n.y, 146, 34, n.t, n.s, n.id, 'left')).join('')}
       ${rightGroups.map(n => drawNode(400, n.y, 150, 34, n.t, n.s, n.ids, 'left')).join('')}
       <g>
-        <circle cx="280" cy="93" r="46" class="${hubRingCls}"/>
+        <circle cx="280" cy="93" r="46" class="${hubRingCls}" data-topo-ring="1"/>
         <circle cx="280" cy="93" r="36" fill="var(--card-bg)" stroke="var(--mc-accent)" stroke-width="1.8"/>
         <text x="280" y="88" text-anchor="middle" fill="var(--mc-accent)" font-size="11" font-weight="800">TRADFI</text>
-        <text x="280" y="102" text-anchor="middle" fill="var(--ink)" font-size="10" font-weight="700">${activeCount}/11 ${loc('引擎', 'ENG')}</text>
+        <text x="280" y="102" text-anchor="middle" fill="var(--ink)" font-size="10" font-weight="700" data-topo-active-txt="1">${activeCount}/${jobs.length} ${loc('引擎', 'ENG')}</text>
       </g>
     </svg>`;
   }
@@ -7501,23 +7992,23 @@ function _renderAutopilotTopologySvg(dom, jobs, pausedDom) {
     for (const s of sources) {
       const cy = s.y + 16;
       const d = `M 148 ${cy} C 194 ${cy}, 200 93, 232 93`;
-      paths += `<path d="${d}" class="mc-flow-line"/><path d="${d}" class="${beamCls(['crypto_omni_autopilot', 'crypto_pulse_arb'])}"/>`;
+      paths += `<path d="${d}" class="mc-flow-line"/><path d="${d}" class="${beamCls(['crypto_omni_autopilot', 'crypto_pulse_arb'])}" data-topo-beam="crypto_omni_autopilot,crypto_pulse_arb"/>`;
     }
     for (const e of engines) {
       const cy = e.y + 17;
       const d = `M 322 93 C 354 93, 358 ${cy}, 390 ${cy}`;
-      paths += `<path d="${d}" class="mc-flow-line"/><path d="${d}" class="${beamCls(e.id)}"/>`;
+      paths += `<path d="${d}" class="mc-flow-line"/><path d="${d}" class="${beamCls(e.id)}" data-topo-beam="${escapeHtml(e.id)}"/>`;
     }
-    const topoSig = `crypto|${_curLang}|${pausedDom ? 1 : 0}|${activeCount}|${jobs.map(j => `${j.id}:${j.enabled !== false ? 1 : 0}:${j.last_error ? 1 : 0}`).join(',')}`;
+    const topoSig = `crypto|${_curLang}`;
     return `<svg class="mc-topo-svg" data-topo-sig="${escapeHtml(topoSig)}" viewBox="0 0 560 186" preserveAspectRatio="xMidYMid meet">
       ${paths}
       ${sources.map(s => drawNode(10, s.y, 138, 32, s.t, s.s, 'crypto_omni_autopilot', 'left')).join('')}
       ${engines.map(e => drawNode(390, e.y, 160, 34, e.t, e.s, e.id, 'left')).join('')}
       <g>
-        <circle cx="277" cy="93" r="46" class="${hubRingCls}"/>
+        <circle cx="277" cy="93" r="46" class="${hubRingCls}" data-topo-ring="1"/>
         <circle cx="277" cy="93" r="36" fill="var(--card-bg)" stroke="var(--mc-accent)" stroke-width="1.8"/>
         <text x="277" y="88" text-anchor="middle" fill="var(--mc-accent)" font-size="11" font-weight="800">CRYPTO</text>
-        <text x="277" y="102" text-anchor="middle" fill="var(--ink)" font-size="10" font-weight="700">${activeCount}/4 ${loc('引擎', 'ENG')}</text>
+        <text x="277" y="102" text-anchor="middle" fill="var(--ink)" font-size="10" font-weight="700" data-topo-active-txt="1">${activeCount}/${jobs.length} ${loc('引擎', 'ENG')}</text>
       </g>
     </svg>`;
   }
@@ -7536,25 +8027,65 @@ function _renderAutopilotTopologySvg(dom, jobs, pausedDom) {
   for (const f of feeds) {
     const cy = f.y + 18;
     const d = `M 152 ${cy} C 196 ${cy}, 200 93, 232 93`;
-    paths += `<path d="${d}" class="mc-flow-line"/><path d="${d}" class="${beamCls(f.ids)}"/>`;
+    paths += `<path d="${d}" class="mc-flow-line"/><path d="${d}" class="${beamCls(f.ids)}" data-topo-beam="${escapeHtml(f.ids.join(','))}"/>`;
   }
   for (const cl of clusters) {
     const cy = cl.y + 17;
     const d = `M 322 93 C 354 93, 358 ${cy}, 390 ${cy}`;
-    paths += `<path d="${d}" class="mc-flow-line"/><path d="${d}" class="${beamCls(cl.ids)}"/>`;
+    paths += `<path d="${d}" class="mc-flow-line"/><path d="${d}" class="${beamCls(cl.ids)}" data-topo-beam="${escapeHtml(cl.ids.join(','))}"/>`;
   }
-  const topoSig = `prediction|${_curLang}|${pausedDom ? 1 : 0}|${activeCount}|${jobs.map(j => `${j.id}:${j.enabled !== false ? 1 : 0}:${j.last_error ? 1 : 0}`).join(',')}`;
+  const topoSig = `prediction|${_curLang}`;
   return `<svg class="mc-topo-svg" data-topo-sig="${escapeHtml(topoSig)}" viewBox="0 0 560 186" preserveAspectRatio="xMidYMid meet">
     ${paths}
     ${feeds.map(f => drawNode(10, f.y, 142, 36, f.t, f.s, f.ids, 'left')).join('')}
     ${clusters.map(cl => drawNode(390, cl.y, 160, 34, cl.t, cl.s, cl.ids, 'left')).join('')}
     <g>
-      <circle cx="277" cy="93" r="46" class="${hubRingCls}"/>
+      <circle cx="277" cy="93" r="46" class="${hubRingCls}" data-topo-ring="1"/>
       <circle cx="277" cy="93" r="36" fill="var(--card-bg)" stroke="var(--mc-accent)" stroke-width="1.8"/>
       <text x="277" y="88" text-anchor="middle" fill="var(--mc-accent)" font-size="10.5" font-weight="800">PREDICT</text>
-      <text x="277" y="102" text-anchor="middle" fill="var(--ink)" font-size="10" font-weight="700">${activeCount}/12 ${loc('引擎', 'ENG')}</text>
+      <text x="277" y="102" text-anchor="middle" fill="var(--ink)" font-size="10" font-weight="700" data-topo-active-txt="1">${activeCount}/${jobs.length} ${loc('引擎', 'ENG')}</text>
     </g>
   </svg>`;
+}
+
+function _patchAutopilotTopologyInPlace(topoPanel, dom, jobs, pausedDom) {
+  if (!topoPanel) return;
+  const byId = {};
+  for (const j of jobs) byId[j.id] = j;
+  const metaEl = topoPanel.querySelector('.mc-topo-meta');
+  if (metaEl) {
+    const txt = pausedDom ? loc('流光休眠', 'Standby') : loc('实时脉动', 'Live Stream');
+    if (metaEl.textContent !== txt) metaEl.textContent = txt;
+  }
+  const activeCount = jobs.filter(j => j.enabled !== false).length;
+  const activeTxtEl = topoPanel.querySelector('[data-topo-active-txt]');
+  if (activeTxtEl) {
+    const nextTxt = `${activeCount}/${jobs.length} ${loc('引擎', 'ENG')}`;
+    if (activeTxtEl.textContent !== nextTxt) activeTxtEl.textContent = nextTxt;
+  }
+  const ringEl = topoPanel.querySelector('[data-topo-ring]');
+  if (ringEl) {
+    const nextRing = pausedDom ? 'mc-hub-ring paused' : 'mc-hub-ring';
+    if (ringEl.getAttribute('class') !== nextRing) ringEl.setAttribute('class', nextRing);
+  }
+  topoPanel.querySelectorAll('[data-topo-beam]').forEach(el => {
+    const ids = String(el.getAttribute('data-topo-beam') || '').split(',').filter(Boolean);
+    const arr = ids.map(k => byId[k]).filter(Boolean);
+    const nextCls = arr.some(x => x.last_error)
+      ? 'mc-flow-beam err'
+      : ((pausedDom || !arr.length || arr.every(x => x.enabled === false)) ? 'mc-flow-beam paused' : 'mc-flow-beam');
+    if (el.getAttribute('class') !== nextCls) el.setAttribute('class', nextCls);
+  });
+  topoPanel.querySelectorAll('[data-topo-dot]').forEach(el => {
+    const ids = String(el.getAttribute('data-topo-dot') || '').split(',').filter(Boolean);
+    const arr = ids.map(k => byId[k]).filter(Boolean);
+    let nextFill = 'var(--gain)';
+    if (!arr.length) nextFill = 'var(--muted)';
+    else if (arr.some(x => x.last_error)) nextFill = 'var(--loss)';
+    else if (pausedDom || arr.every(x => x.enabled === false)) nextFill = 'var(--warn)';
+    else if (arr.some(x => x.running)) nextFill = 'var(--mc-accent-2)';
+    if (el.getAttribute('fill') !== nextFill) el.setAttribute('fill', nextFill);
+  });
 }
 
 function _renderAutopilotJobCard(j, dom, pausedDom) {
@@ -7601,13 +8132,11 @@ function _renderAutopilotJobCard(j, dom, pausedDom) {
   </div>`;
 }
 
-function _renderAutopilotCenterPanel() {
+function _buildAutopilotCenterParts() {
   const c = _autopilotCenterState.data;
   const dom = _autopilotCenterState.domain || _getCurrentAutopilotDomain();
   const meta = _autopilotDomainMeta(dom);
-  if (!c) {
-    return `<div class="empty" style="padding:36px;">${loc('正在连接分区全自动调度引擎…', 'Connecting to Domain Autopilot Orchestrator...')}</div>`;
-  }
+  if (!c) return null;
   const allJobs = Array.isArray(c.jobs) ? c.jobs : [];
   const jobs = allJobs.filter(j => !j.domain || j.domain === dom);
   const pausedDom = Boolean(c.global_paused || c.domain_paused);
@@ -7644,7 +8173,6 @@ function _renderAutopilotCenterPanel() {
       }).join('')
     : `<div class="empty" style="padding:22px 10px;font-size:11.5px;">${loc('暂无本区指令回执，点击右上角「全区一键点火」立即触发首轮巡检。', 'No domain telemetry events yet. Click Run All to ignite.')}</div>`;
 
-  // 按模块构建 Bento 卡片分组
   const groupDefsByDomain = {
     tradfi: [
       { key: 'tradfi_core', title: loc('美股核心主区引擎', 'US Equities Core Engines'), gridCls: 'mc-grid' },
@@ -7684,8 +8212,7 @@ function _renderAutopilotCenterPanel() {
     </div>`;
   }
 
-  return `<div class="mc-wrap">
-    <div class="mc-command-bar">
+  const cmdHtml = `
       <div class="mc-cmd-left">
         <span class="mc-live-pill ${pausedDom ? 'paused' : ''}">
           <span class="mc-pulse-dot ${pausedDom ? '' : 'alive'}"></span>
@@ -7705,11 +8232,9 @@ function _renderAutopilotCenterPanel() {
         </button>
         <button type="button" class="btn btn-ghost" onclick="loadAutopilotCenter('${dom}')">${loc('刷新', 'Refresh')}</button>
         <button type="button" class="btn ${pausedDom ? 'btn-primary' : 'btn-ghost'}" onclick="controlAutopilotCenter('${toggleAction}', '', { domain: '${dom}' })">${pausedDom ? meta.resumeBtn : meta.pauseBtn}</button>
-      </div>
-    </div>
+      </div>`;
 
-    <div class="mc-hero">
-      <div class="mc-panel">
+  const gaugeHtml = `
         <div class="mc-panel-head">
           <span class="mc-panel-title">${loc('调度核心仪', 'CORE TELEMETRY')}</span>
           <span class="mc-panel-meta">3 Workers</span>
@@ -7737,27 +8262,41 @@ function _renderAutopilotCenterPanel() {
             <div class="mc-stat-mini"><div class="v" style="color:var(--mc-accent);">${runningCnt}</div><div class="k">${loc('执行中', 'Busy')}</div></div>
             <div class="mc-stat-mini"><div class="v" style="color:${errCnt ? 'var(--loss)' : 'var(--gain)'};">${errCnt}</div><div class="k">${loc('异常退避', 'Errors')}</div></div>
           </div>
-        </div>
-      </div>
+        </div>`;
 
-      <div class="mc-panel mc-topo-panel">
-        <div class="mc-panel-head">
-          <span class="mc-panel-title">${loc('实时调度拓扑管线', 'LIVE ORCHESTRATION TOPOLOGY')}</span>
-          <span class="mc-panel-meta">${pausedDom ? loc('流光休眠', 'Standby') : loc('实时脉动', 'Live Stream')}</span>
-        </div>
-        ${_renderAutopilotTopologySvg(dom, jobs, pausedDom)}
-      </div>
-
-      <div class="mc-panel mc-feed-panel">
+  const feedPanelHtml = `
         <div class="mc-panel-head">
           <span class="mc-panel-title">${loc('本区实时指令流', 'DOMAIN EVENT FEED')}</span>
           <span class="mc-panel-meta">${events.length} ${loc('条', 'ev')}</span>
         </div>
-        <div class="mc-feed-list" data-scroll-id="mc-feed-${dom}">${feedHtml}</div>
+        <div class="mc-feed-list" data-scroll-id="mc-feed-${dom}">${feedHtml}</div>`;
+
+  return { dom, lang: _curLang, jobs, pausedDom, cmdHtml, gaugeHtml, feedPanelHtml, groupsHtml };
+}
+
+function _renderAutopilotCenterPanel() {
+  const built = _buildAutopilotCenterParts();
+  if (!built) {
+    return `<div class="empty" style="padding:36px;">${loc('正在连接分区全自动调度引擎…', 'Connecting to Domain Autopilot Orchestrator...')}</div>`;
+  }
+  return `<div class="mc-wrap" data-mc-dom="${escapeHtml(built.dom)}" data-mc-lang="${escapeHtml(built.lang)}">
+    <div class="mc-command-bar" data-mc-slot="cmd">${built.cmdHtml}</div>
+
+    <div class="mc-hero">
+      <div class="mc-panel" data-mc-slot="gauge">${built.gaugeHtml}</div>
+
+      <div class="mc-panel mc-topo-panel">
+        <div class="mc-panel-head">
+          <span class="mc-panel-title">${loc('实时调度拓扑管线', 'LIVE ORCHESTRATION TOPOLOGY')}</span>
+          <span class="mc-panel-meta mc-topo-meta">${built.pausedDom ? loc('流光休眠', 'Standby') : loc('实时脉动', 'Live Stream')}</span>
+        </div>
+        ${_renderAutopilotTopologySvg(built.dom, built.jobs, built.pausedDom)}
       </div>
+
+      <div class="mc-panel mc-feed-panel" data-mc-slot="feed">${built.feedPanelHtml}</div>
     </div>
 
-    ${groupsHtml}
+    <div data-mc-slot="groups">${built.groupsHtml}</div>
   </div>`;
 }
 
@@ -8256,17 +8795,62 @@ async function pollRealtimeMtm() {
   const domain = _activeDomain === 'crypto' ? 'crypto' : 'tradfi';
   const venue = _activeVenueId || (_lastData && _lastData.system && _lastData.system.venue) || _selectedVenue || 'binance';
   const pool = _curCryptoPool || 'crypto_major';
+  const klineSym = (typeof window.getActiveKlineSymbol === 'function')
+    ? String(window.getActiveKlineSymbol(domain === 'crypto' ? 'crypto' : 'tradfi') || '')
+    : '';
   _mtmInFlight = true;
   try {
-    const url = `/api/realtime/mtm?domain=${encodeURIComponent(domain)}&venue=${encodeURIComponent(venue)}&pool=${encodeURIComponent(pool)}`;
+    const kParam = klineSym ? `&kline_sym=${encodeURIComponent(klineSym)}` : '';
+    const url = `/api/realtime/mtm?domain=${encodeURIComponent(domain)}&venue=${encodeURIComponent(venue)}&pool=${encodeURIComponent(pool)}${kParam}`;
     const res = await fetch(url, { cache: 'no-store' });
     if (!res.ok) return;
     const data = await readJsonSafe(res);
     if (!data || !data.ok) return;
     if (data.domain === 'crypto') {
       applyCryptoRealtimeMtm(data);
+      if (typeof window.updateCryptoKlineLiveTick === 'function') {
+        const ticksOut = {};
+        const qm = data.quotes || {};
+        for (const k of Object.keys(qm)) {
+          const qp = Number((qm[k] && qm[k].price) || 0);
+          if (qp > 0) ticksOut[k] = { mark_price: qp, ts_ms: Number(qm[k].ts_ms || 0) };
+        }
+        if (data.mtm) {
+          const pm = data.mtm.positions || {};
+          for (const k of Object.keys(pm)) {
+            if (pm[k] && Number(pm[k].mark_price) > 0) ticksOut[k] = { mark_price: Number(pm[k].mark_price) };
+          }
+          const rm = data.mtm.rows || data.mtm.scan_prices || {};
+          for (const k of Object.keys(rm)) {
+            const mp = Number((rm[k] && (rm[k].mark_price || rm[k].price)) || rm[k] || 0);
+            if (mp > 0 && !ticksOut[k]) ticksOut[k] = { mark_price: mp };
+          }
+          if (typeof window.syncKlineContextFromDashboard === 'function') {
+            window.syncKlineContextFromDashboard({ cryptoVenue: data.venue, cryptoPositions: Object.keys(pm) });
+          }
+        }
+        window.updateCryptoKlineLiveTick(ticksOut);
+      }
     } else {
       applyTradfiRealtimeMtm(data);
+      if (typeof window.updateTradfiKlineLiveTick === 'function') {
+        const tOut = {};
+        const qm = data.quotes || {};
+        for (const k of Object.keys(qm)) {
+          const qp = Number((qm[k] && qm[k].price) || 0);
+          if (qp > 0) tOut[k] = { last: qp, ts_ms: Number(qm[k].ts_ms || 0) };
+        }
+        if (data.mtm) {
+          const pm = data.mtm.positions || {};
+          for (const k of Object.keys(pm)) {
+            if (pm[k] && Number(pm[k].last_price) > 0) tOut[k] = { last: Number(pm[k].last_price) };
+          }
+          if (typeof window.syncKlineContextFromDashboard === 'function') {
+            window.syncKlineContextFromDashboard({ tradfiVenue: data.venue, tradfiPositions: Object.keys(pm) });
+          }
+        }
+        window.updateTradfiKlineLiveTick(tOut);
+      }
     }
     if (data.server_utc) {
       const paused = Boolean(_lastData && _lastData.status && _lastData.status.safe_paused);
@@ -8289,19 +8873,40 @@ function startRealtimeMtmLoop() {
 
 let _survivalLastData = null;
 
+function syncCoreBarsVisibility() {
+  let hidden = false;
+  try {
+    hidden = localStorage.getItem('pq-hide-core-bars') === '1';
+  } catch (_) {}
+  document.documentElement.dataset.hideCoreBars = hidden ? '1' : '0';
+  const cb = document.getElementById('cfgShowCoreBars');
+  if (cb) cb.checked = !hidden;
+}
+
+function setCoreBarsHidden(hidden) {
+  const flag = Boolean(hidden);
+  try {
+    localStorage.setItem('pq-hide-core-bars', flag ? '1' : '0');
+  } catch (_) {}
+  syncCoreBarsVisibility();
+}
+
 function _syncSurvivalCollapseUi() {
   const card = document.getElementById('survivalDisciplineCard');
   const btn = document.getElementById('survivalToggleBtn');
   if (!card) return;
-  let collapsed = false;
+  let collapsed = true;
   try {
-    collapsed = localStorage.getItem('pq-survival-collapsed') === '1';
+    const saved = localStorage.getItem('pq-survival-collapsed');
+    if (saved !== null) collapsed = saved === '1';
   } catch (_) {}
   card.classList.toggle('collapsed', collapsed);
   if (btn) {
     btn.textContent = collapsed ? loc('展开', 'Expand') : loc('收起', 'Collapse');
   }
 }
+
+syncCoreBarsVisibility();
 
 function toggleSurvivalCard() {
   const card = document.getElementById('survivalDisciplineCard');
@@ -8463,11 +9068,10 @@ async function loadIndustrialOverview(recordAudit = false) {
 async function submitIndustrialKnowledgeNote(ev) {
   if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
   const titleEl = document.getElementById('indNoteTitle');
-  const domEl = document.getElementById('indNoteDomain');
   const contentEl = document.getElementById('indNoteContent');
   const fbEl = document.getElementById('indNoteFeedback');
   const title = String(titleEl ? titleEl.value : '').trim();
-  const domain = String(domEl ? domEl.value : 'tradfi').trim();
+  const domain = String(pqSelectGetValue('pqIndNoteDomain', 'tradfi') || 'tradfi').trim();
   const content = String(contentEl ? contentEl.value : '').trim();
   if (!content) {
     if (fbEl) fbEl.textContent = loc('请先粘贴研报观点或交易想法正文。', 'Please enter research note content first.');
@@ -8793,11 +9397,7 @@ function renderIndustrialQuantCard(data) {
       <form class="ind-note-form" onsubmit="submitIndustrialKnowledgeNote(event)">
         <div style="display:flex;gap:6px">
           <input id="indNoteTitle" type="text" placeholder="${loc('研报/想法标题（如：波动率突破过滤）', 'Note title')}" />
-          <select id="indNoteDomain" style="width:110px">
-            <option value="tradfi">TradFi</option>
-            <option value="crypto">Crypto</option>
-            <option value="prediction">Prediction</option>
-          </select>
+          <div class="pq-select" id="pqIndNoteDomain" style="width:124px"></div>
         </div>
         <textarea id="indNoteContent" placeholder="${loc('直接粘贴一篇研报段落、推文观点或策略想法，自动过 AST + 零未来 + DSR + 500ms 延迟四重证伪…', 'Paste a research note or thesis to run 4-stage anti-overfit audit...')}"></textarea>
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
@@ -8816,8 +9416,1229 @@ function renderIndustrialQuantCard(data) {
     </div>
   </div>`;
   pqSetHtml(body, html);
+  pqSelectInit('pqIndNoteDomain', [
+    { value: 'tradfi', label: 'TradFi' },
+    { value: 'crypto', label: 'Crypto' },
+    { value: 'prediction', label: 'Prediction' },
+  ], pqSelectGetValue('pqIndNoteDomain', 'tradfi') || 'tradfi');
   renderMarketNarrativeDesk();
 }
+
+/* ===== 本地 AI Agent 人机共驾 & Everything-is-a-Plugin Harness 中心 ===== */
+let _agentHubCache = null;
+let _selectedAgentClientId = 'claude-code';
+
+async function loadAgentHubOverview(force = false) {
+  if (_agentHubCache && !force) {
+    renderAgentHubOverview(_agentHubCache);
+  }
+  try {
+    const res = await fetch('/api/agent-hub/overview', { cache: 'no-store' });
+    const data = await readJsonSafe(res);
+    if (res.status === 404) {
+      throw new Error(loc('后端 8770 看板进程仍是旧版本，请重启 prismquant dashboard --port 8770 后刷新。', 'Dashboard backend on :8770 is still an older process. Restart `prismquant dashboard --port 8770` and refresh.'));
+    }
+    if (!res.ok || !data.ok) throw new Error(data.error || ('HTTP ' + res.status));
+    _agentHubCache = data;
+    setFeedback('ahExportFeedback', true, '');
+    renderAgentHubOverview(data);
+  } catch (err) {
+    setFeedback('ahExportFeedback', false, loc('加载 Agent 与插件中心失败：', 'Failed to load Agent Hub: ') + (err.message || err));
+  }
+}
+
+function renderAgentHubOverview(data) {
+  if (!data) return;
+  const clients = Array.isArray(data.clients) ? data.clients : [];
+  if (clients.length && !clients.some(c => c.id === _selectedAgentClientId)) {
+    _selectedAgentClientId = clients[0].id;
+  }
+
+  const tools = Array.isArray(data.tools) ? data.tools : [];
+  const plugins = Array.isArray(data.plugins) ? data.plugins : [];
+  const psum = data.plugin_summary || {};
+  const hw = data.hardware || {};
+  const extToolCount = tools.filter(t => String(t.source || '').startsWith('plugin:')).length;
+  const detectedClients = clients.filter(c => c.detected_on_path).length;
+
+  const kpiAgents = document.getElementById('ahKpiAgents');
+  const kpiAgentsSub = document.getElementById('ahKpiAgentsSub');
+  if (kpiAgents) kpiAgents.textContent = String(clients.length || 7);
+  if (kpiAgentsSub) kpiAgentsSub.textContent = loc(`本机已检出 ${detectedClients} 端 · STDIO MCP`, `${detectedClients} detected on PATH · MCP`);
+
+  const kpiTools = document.getElementById('ahKpiTools');
+  const kpiToolsSub = document.getElementById('ahKpiToolsSub');
+  if (kpiTools) kpiTools.textContent = String(tools.length);
+  if (kpiToolsSub) kpiToolsSub.textContent = loc(`内置 ${tools.length - extToolCount} · 插件扩展 ${extToolCount}`, `${tools.length - extToolCount} core · ${extToolCount} plugin`);
+
+  const kpiPlugins = document.getElementById('ahKpiPlugins');
+  const kpiPluginsSub = document.getElementById('ahKpiPluginsSub');
+  if (kpiPlugins) kpiPlugins.textContent = `${psum.enabled || 0}/${psum.total || plugins.length}`;
+  if (kpiPluginsSub) kpiPluginsSub.textContent = loc(`含 ${psum.external || 0} 个外部热插拔扩展`, `${psum.external || 0} external plugins/`);
+
+  const kpiHw = document.getElementById('ahKpiHw');
+  const kpiHwSub = document.getElementById('ahKpiHwSub');
+  const cpuTot = hw.cpu_logical_cores || hw.logical_cpu_cores || '-';
+  const hasGpu = Boolean(hw.gpu_name && hw.gpu_backend && hw.gpu_backend !== 'none');
+  const vramFree = Math.round(Number(hw.vram_free_mb ?? hw.gpu_free_vram_mb ?? 0));
+  const vramTot = Math.round(Number(hw.vram_total_mb ?? hw.gpu_total_vram_mb ?? 0));
+  if (kpiHw) kpiHw.textContent = `${hw.allowed_cpu_threads || '-'}/${cpuTot}T`;
+  if (kpiHwSub) {
+    kpiHwSub.textContent = hasGpu
+      ? `${String(hw.gpu_name).replace(/^NVIDIA GeForce\s+/i, '')} · ${vramFree}MB free`
+      : loc('CPU 多核节流加速', 'Throttled CPU');
+  }
+
+  const tabsEl = document.getElementById('ahClientTabs');
+  if (tabsEl) {
+    pqSetHtml(tabsEl, clients.map(c => {
+      const active = c.id === _selectedAgentClientId ? 'active' : '';
+      const dot = c.detected_on_path ? `<span class="ah-dot-live" aria-hidden="true"></span>` : '';
+      return `<button type="button" class="ah-client-chip ${active}" onclick="selectAgentClient('${escapeHtml(c.id)}')">${dot}${escapeHtml(c.label)}</button>`;
+    }).join(''));
+  }
+  renderAgentClientPreview();
+
+  // MCP 工具试跑台
+  const toolPill = document.getElementById('ahToolCountPill');
+  if (toolPill) {
+    const extTools = tools.filter(t => String(t.source || '').startsWith('plugin:')).length;
+    toolPill.textContent = extTools > 0
+      ? loc(`${tools.length} 个工具（含 ${extTools} 个插件扩展）`, `${tools.length} tools (${extTools} from plugins)`)
+      : loc(`${tools.length} 个 MCP 工具`, `${tools.length} MCP tools`);
+  }
+  const toolSelEl = document.getElementById('pqAhToolSelect');
+  if (toolSelEl) {
+    const prev = pqSelectGetValue('pqAhToolSelect', '');
+    const roTools = tools.filter(t => Number(t.tier || 0) === 0);
+    const otherTools = tools.filter(t => Number(t.tier || 0) > 0);
+    const ordered = [...roTools, ...otherTools];
+    const opts = ordered.map(t => {
+      const tag = String(t.source || '').startsWith('plugin:') ? '[Plugin] ' : '';
+      return { value: t.name, label: `${tag}${t.name} (Tier-${t.tier})` };
+    });
+    const initTool = (prev && ordered.some(t => t.name === prev)) ? prev : (ordered[0] ? ordered[0].name : '');
+    pqSelectInit('pqAhToolSelect', opts, initTool, () => onAgentToolSelectChange());
+    onAgentToolSelectChange();
+  }
+
+  // Human-in-the-Loop 提案队列
+  const props = Array.isArray(data.proposals) ? data.proposals : [];
+  const pendPill = document.getElementById('ahPendingPropPill');
+  if (pendPill) {
+    const pend = Number(data.pending_proposals || 0);
+    pendPill.textContent = loc(`${pend} 条待审批`, `${pend} pending`);
+    pendPill.className = pend > 0 ? 'pill pill-warn' : 'pill pill-mute';
+  }
+  const propBox = document.getElementById('ahProposalsBox');
+  if (propBox) {
+    if (!props.length) {
+      pqSetHtml(propBox, `<div class="empty">${escapeHtml(loc('暂无 Agent 提交的待审批交易提案。', 'No pending trade proposals submitted by AI Agents yet.'))}</div>`);
+    } else {
+      pqSetHtml(propBox, props.map(p => {
+        const st = String(p.status || '').toUpperCase();
+        const isPend = st === 'PENDING_HUMAN_APPROVAL';
+        const badgeCls = st === 'APPROVED' ? 'pill-good' : (st === 'REJECTED' ? 'pill-bad' : 'pill-warn');
+        const btns = isPend
+          ? `<div style="display:flex;gap:6px;margin-top:6px;">
+              <button type="button" class="btn btn-primary" style="height:24px;padding:0 9px;font-size:11px;" onclick="decideAgentProposal('${escapeHtml(p.proposal_id)}', true)">${escapeHtml(loc('批准提案', 'Approve'))}</button>
+              <button type="button" class="btn btn-ghost" style="height:24px;padding:0 9px;font-size:11px;" onclick="decideAgentProposal('${escapeHtml(p.proposal_id)}', false)">${escapeHtml(loc('驳回', 'Reject'))}</button>
+            </div>`
+          : '';
+        return `<div style="padding:8px 10px;border:1px solid var(--border);border-radius:8px;margin-bottom:6px;background:var(--card-bg);">
+          <div style="display:flex;justify-content:space-between;gap:8px;align-items:center;">
+            <b>${escapeHtml(p.symbol || '')} · ${escapeHtml(p.side || '')} · $${Number(p.notional_usd || 0).toFixed(2)}</b>
+            <span class="pill ${badgeCls}">${escapeHtml(st)}</span>
+          </div>
+          <div style="font-size:11.2px;color:var(--muted);margin-top:3px;">${escapeHtml(p.actor || '')} · ${escapeHtml(p.venue || '')} · ${escapeHtml(p.rationale || '')}</div>
+          ${btns}
+        </div>`;
+      }).join(''));
+    }
+  }
+
+  // Harness 插件列表
+  const pPill = document.getElementById('ahPluginSummaryPill');
+  if (pPill) {
+    pPill.textContent = loc(
+      `已启用 ${psum.enabled || 0}/${psum.total || plugins.length} · 外部扩展 ${psum.external || 0}`,
+      `${psum.enabled || 0}/${psum.total || plugins.length} enabled · ${psum.external || 0} external`
+    );
+  }
+  const pathHint = document.getElementById('ahPluginsPathHint');
+  if (pathHint) {
+    pathHint.textContent = loc(
+      `开放开发者插件目录：${data.workspace_plugins_dir || 'plugins/'}（放入 plugin.json + plugin.py 后点击上方热重载即可接入，无需修改核心代码 · 文档 docs/PLUGIN_SDK.md）`,
+      `Open developer plugins dir: ${data.workspace_plugins_dir || 'plugins/'} (drop plugin.json + plugin.py and click Hot-Rescan — zero core edits · docs/PLUGIN_SDK.md)`
+    );
+  }
+  const listBox = document.getElementById('ahPluginListBox');
+  if (listBox) {
+    pqSetHtml(listBox, plugins.map(p => {
+      const pid = String(p.plugin_id || '');
+      const isExt = !p.builtin;
+      const srcLabel = p.source === 'workspace_plugins'
+        ? loc('plugins/ 外部扩展', 'plugins/ External')
+        : (p.source === 'user_plugins'
+          ? loc('.prismquant/ 用户插件', 'User Local')
+          : (p.source === 'entry_point' ? 'pip entry_point' : loc('核心内置', 'Core Built-in')));
+      const srcCls = isExt ? 'pill-info' : 'pill-mute';
+      const enCls = p.enabled ? 'pill-good' : 'pill-mute';
+      const enText = p.enabled ? loc('已启用', 'Enabled') : loc('已停用', 'Disabled');
+      const toggleLabel = p.enabled ? loc('停用', 'Disable') : loc('启用', 'Enable');
+      const errLine = p.last_error
+        ? `<div style="font-size:11px;color:var(--loss);margin-top:3px;">${escapeHtml(p.last_error)}</div>`
+        : '';
+      return `<div class="ah-plugin-card ${isExt ? 'is-external' : ''}">
+        <div style="min-width:0;flex:1;">
+          <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+            <b style="font-size:12.6px;color:var(--ink);">${escapeHtml(p.name || pid)}</b>
+            <span class="pill ${srcCls}">${escapeHtml(srcLabel)}</span>
+            <span class="pill pill-mute">${escapeHtml(p.kind || '')}</span>
+            <span class="pill ${enCls}">${escapeHtml(enText)}</span>
+          </div>
+          <div style="font-size:11.5px;color:var(--muted);margin-top:3px;line-height:1.4;">${escapeHtml(p.description || '')}</div>
+          <div style="font-size:10.8px;color:var(--muted);margin-top:3px;font-family:var(--font-code);">${escapeHtml(pid)} · v${escapeHtml(p.version || '0.1.0')}${p.author ? ' · ' + escapeHtml(p.author) : ''}</div>
+          ${errLine}
+        </div>
+        <button type="button" class="btn ${p.enabled ? 'btn-ghost' : 'btn-primary'}" style="height:28px;padding:0 11px;font-size:11.5px;flex-shrink:0;" onclick="toggleHarnessPlugin('${escapeHtml(pid)}', ${p.enabled ? 'false' : 'true'})">${escapeHtml(toggleLabel)}</button>
+      </div>`;
+    }).join(''));
+  }
+
+  const kindSel = document.getElementById('pqAhScaffKind');
+  if (kindSel && Array.isArray(data.plugin_kinds)) {
+    const prevK = pqSelectGetValue('pqAhScaffKind', '');
+    const kOpts = data.plugin_kinds.map(k => ({
+      value: k.id,
+      label: `${loc(k.zh, k.en)} (${k.id})`,
+    }));
+    const initK = (prevK && data.plugin_kinds.some(k => k.id === prevK)) ? prevK : (kOpts[0] ? kOpts[0].value : 'strategy_operator');
+    pqSelectInit('pqAhScaffKind', kOpts, initK);
+  }
+
+  // 硬件预算摘要 + Agent 审计流
+  const hwEl = document.getElementById('ahHardwareSummary');
+  if (hwEl) {
+    const gpuTxt = hasGpu
+      ? `${hw.gpu_name} (${vramFree} / ${vramTot} MB VRAM free)`
+      : loc('未检测到独立 CUDA GPU（CPU 多核节流加速）', 'No CUDA GPU detected (Throttled multi-core CPU)');
+    const route = hw.sample_route || {};
+    hwEl.textContent = loc(
+      `CPU ${hw.allowed_cpu_threads || '-'}/${cpuTot} 线程上限 · ${gpuTxt} · 默认调度后端：${route.backend || 'numpy'}`,
+      `CPU Cap ${hw.allowed_cpu_threads || '-'}/${cpuTot} threads · ${gpuTxt} · Route: ${route.backend || 'numpy'}`
+    );
+  }
+  const auditBox = document.getElementById('ahAuditBox');
+  if (auditBox) {
+    const logs = Array.isArray(data.recent_audit) ? data.recent_audit : [];
+    if (!logs.length) {
+      pqSetHtml(auditBox, `<div class="empty">${escapeHtml(loc('暂无 Agent MCP 调用记录。', 'No Agent MCP tool calls recorded yet.'))}</div>`);
+    } else {
+      pqSetHtml(auditBox, logs.slice(0, 8).map(row => {
+        const d = row.details || {};
+        return `<div class="ah-audit-row">
+          <span><b>${escapeHtml(d.tool || row.event || '')}</b> · ${escapeHtml(d.actor || '')}</span>
+          <span>${escapeHtml(d.outcome || d.decision || row.severity || '')} · ${escapeHtml(String(row.timestamp_utc || '').slice(0, 19).replace('T', ' '))}</span>
+        </div>`;
+      }).join(''));
+    }
+  }
+}
+
+function selectAgentClient(cid) {
+  _selectedAgentClientId = cid;
+  if (_agentHubCache) renderAgentHubOverview(_agentHubCache);
+}
+
+function renderAgentClientPreview() {
+  if (!_agentHubCache) return;
+  const clients = _agentHubCache.clients || [];
+  const cur = clients.find(c => c.id === _selectedAgentClientId) || clients[0];
+  if (!cur) return;
+  const allowPw = !!document.getElementById('ahAllowPaperWrite')?.checked;
+  const metaEl = document.getElementById('ahClientMeta');
+  if (metaEl) {
+    const det = cur.detected_on_path ? loc('本机已探测到 CLI', 'Detected on PATH') : loc('手动复制或一键导出接入', 'Copy or export config');
+    metaEl.textContent = `${cur.label} (${cur.badge}) · ${cur.filename} · ${det}`;
+  }
+  const pre = document.getElementById('ahClientConfigPre');
+  if (pre) pre.textContent = allowPw ? cur.config_paper_write : cur.config_readonly;
+}
+
+async function copyAgentClientConfig() {
+  const txt = document.getElementById('ahClientConfigPre')?.textContent || '';
+  if (!txt) return;
+  try {
+    await navigator.clipboard.writeText(txt);
+    setFeedback('ahExportFeedback', true, loc('已复制 MCP 配置到剪贴板。', 'Copied MCP config to clipboard.'));
+  } catch (err) {
+    setFeedback('ahExportFeedback', false, loc('复制失败：', 'Copy failed: ') + err);
+  }
+}
+
+async function exportSelectedAgentConfig() {
+  await exportAgentSkillPack(_selectedAgentClientId || 'all');
+}
+
+async function exportAgentSkillPack(clientId) {
+  const allowPw = !!document.getElementById('ahAllowPaperWrite')?.checked;
+  try {
+    const res = await postJsonApi('/api/agent-hub/export-skill', { client: clientId, allow_paper_write: allowPw });
+    setFeedback('ahExportFeedback', true, loc(
+      `已导出 ${(res.files || []).length} 个配置文件与 SKILL.md 至：${res.output_dir || '.prismquant/agents'}`,
+      `Exported ${(res.files || []).length} config files & SKILL.md to: ${res.output_dir || '.prismquant/agents'}`
+    ));
+  } catch (err) {
+    setFeedback('ahExportFeedback', false, loc('导出失败：', 'Export failed: ') + err.message);
+  }
+}
+
+function onAgentToolSelectChange() {
+  if (!_agentHubCache) return;
+  const name = pqSelectGetValue('pqAhToolSelect', '');
+  const tool = (_agentHubCache.tools || []).find(t => t.name === name);
+  const descEl = document.getElementById('ahToolDesc');
+  if (descEl) {
+    descEl.textContent = tool ? `[${tool.source || 'builtin'} · Tier-${tool.tier}] ${tool.description || ''}` : '';
+  }
+}
+
+async function invokeAgentWorkbenchTool() {
+  const tool = pqSelectGetValue('pqAhToolSelect', '');
+  const rawArgs = document.getElementById('ahToolArgs')?.value || '{}';
+  const outEl = document.getElementById('ahToolOutput');
+  let parsedArgs = {};
+  try {
+    parsedArgs = rawArgs.trim() ? JSON.parse(rawArgs) : {};
+  } catch (err) {
+    if (outEl) { outEl.style.display = 'block'; outEl.textContent = 'Invalid JSON arguments: ' + err.message; }
+    return;
+  }
+  if (outEl) { outEl.style.display = 'block'; outEl.textContent = loc('正在运行 MCP 工具…', 'Running MCP tool…'); }
+  try {
+    const res = await postJsonApi('/api/agent-hub/invoke-tool', { tool, arguments: parsedArgs });
+    if (outEl) outEl.textContent = JSON.stringify(res.result, null, 2);
+    loadAgentHubOverview(true);
+  } catch (err) {
+    if (outEl) outEl.textContent = 'Error: ' + err.message;
+  }
+}
+
+async function decideAgentProposal(proposalId, approve) {
+  try {
+    await postJsonApi('/api/agent-hub/proposals/decide', {
+      proposal_id: proposalId,
+      approve: !!approve,
+      note: approve ? 'Approved in Web Dashboard' : 'Rejected in Web Dashboard',
+    });
+    loadAgentHubOverview(true);
+  } catch (err) {
+    setFeedback('ahExportFeedback', false, loc('审批提案失败：', 'Proposal decision failed: ') + err.message);
+  }
+}
+
+async function toggleHarnessPlugin(pluginId, enabled) {
+  try {
+    await postJsonApi('/api/harness/plugins/toggle', { plugin_id: pluginId, enabled: !!enabled });
+    loadAgentHubOverview(true);
+  } catch (err) {
+    setFeedback('ahScaffFeedback', false, loc('切换插件状态失败：', 'Toggle plugin failed: ') + err.message);
+  }
+}
+
+async function rescanHarnessPlugins() {
+  try {
+    const res = await postJsonApi('/api/harness/plugins/rescan', {});
+    _agentHubCache = res;
+    renderAgentHubOverview(res);
+    setFeedback('ahScaffFeedback', true, loc('已完成热重载扫描，所有 plugins/ 插件已同步生效。', 'Hot-rescan complete; plugins/ synced.'));
+  } catch (err) {
+    setFeedback('ahScaffFeedback', false, loc('热重载失败：', 'Hot-rescan failed: ') + err.message);
+  }
+}
+
+async function createHarnessPluginScaffold() {
+  const name = (document.getElementById('ahScaffName')?.value || '').trim();
+  const kind = pqSelectGetValue('pqAhScaffKind', 'strategy_operator') || 'strategy_operator';
+  const description = (document.getElementById('ahScaffDesc')?.value || '').trim();
+  if (!name) {
+    setFeedback('ahScaffFeedback', false, loc('请先填写新插件名称（如 my_alpha_factor）。', 'Please enter a plugin name first.'));
+    return;
+  }
+  try {
+    const res = await postJsonApi('/api/harness/plugins/scaffold', { name, kind, description });
+    if (res.overview) {
+      _agentHubCache = res.overview;
+      renderAgentHubOverview(res.overview);
+    }
+    const nameEl = document.getElementById('ahScaffName');
+    const descEl = document.getElementById('ahScaffDesc');
+    if (nameEl) nameEl.value = '';
+    if (descEl) descEl.value = '';
+    setFeedback('ahScaffFeedback', true, loc(
+      `已生成新开发者插件包并热加载：${res.created_dir}`,
+      `Scaffolded & hot-loaded plugin package: ${res.created_dir}`
+    ));
+  } catch (err) {
+    setFeedback('ahScaffFeedback', false, loc('生成插件失败：', 'Scaffold failed: ') + err.message);
+  }
+}
+
+async function runHardwareComputeBenchmark() {
+  const el = document.getElementById('ahBenchOutput');
+  if (el) el.textContent = loc('正在运行受限硬件算力基准测试…', 'Running throttled CPU/GPU benchmark…');
+  try {
+    const res = await postJsonApi('/api/compute/benchmark', {});
+    const b = res.benchmark || {};
+    if (el) {
+      el.textContent = loc(
+        `压测完成：总耗时 ${b.total_ms || '-'} ms · 后端 ${b.backend || '-'} · 线程 ${b.allowed_threads || '-'}`,
+        `Benchmark done: ${b.total_ms || '-'} ms · backend=${b.backend || '-'} · threads=${b.allowed_threads || '-'}`
+      );
+    }
+  } catch (err) {
+    if (el) el.textContent = 'Error: ' + err.message;
+  }
+}
+
+/* ===== 零教条 56 项全参数开发者控制中心 ===== */
+let _devParamActiveGroup = 'strategy';
+const _DEV_PARAM_GROUPS = [
+  { id: 'strategy', zh: '策略与流形', en: 'Strategy & Manifold', field: 'strategy_overrides' },
+  { id: 'risk', zh: '风控与槽位', en: 'Risk & Slots', field: 'risk_overrides' },
+  { id: 'alpha_x', zh: 'Alpha-X 合约', en: 'Alpha-X Perps', field: 'alpha_x_overrides' },
+  { id: 'hardware', zh: 'CPU/GPU 硬件', en: 'CPU/GPU Compute', field: 'hardware_overrides' },
+  { id: 'network', zh: 'WS 心跳网络', en: 'WS & Network', field: 'network_overrides' },
+  { id: 'llm', zh: 'AI / LLM', en: 'AI / LLM', field: null },
+  { id: 'all', zh: '全部', en: 'All', field: null },
+];
+
+function renderDevParamWorkbench(snap) {
+  const s = snap || _settingsSnap;
+  if (!s || !s.param_specs) return;
+  const specs = s.param_specs || {};
+  const cfg = s.config || {};
+  const warns = Array.isArray(s.param_soft_warnings) ? s.param_soft_warnings : [];
+
+  const warnEl = document.getElementById('devParamWarnBanner');
+  if (warnEl) {
+    if (warns.length) {
+      warnEl.style.display = 'block';
+      pqSetHtml(warnEl, `<b>${escapeHtml(loc(`软警告提醒（${warns.length} 项超出机构推荐安全区间，已放行你的自主设定）：`, `Soft Advisory (${warns.length} values outside recommended bands — still allowed):`))}</b><br>`
+        + warns.map(w => `• ${escapeHtml(typeof w === 'string' ? w : (w.message || JSON.stringify(w)))}`).join('<br>'));
+    } else {
+      warnEl.style.display = 'none';
+      warnEl.textContent = '';
+    }
+  }
+
+  // 统计各组数量与已自定义覆盖总数
+  let overriddenTotal = 0;
+  for (const [k, sp] of Object.entries(specs)) {
+    if (_isDevParamOverridden(k, sp, cfg)) overriddenTotal += 1;
+  }
+  const pill = document.getElementById('devParamCountPill');
+  if (pill) {
+    const total = Object.keys(specs).length;
+    pill.textContent = loc(
+      `共 ${total} 项 · 已自定义 ${overriddenTotal} 项`,
+      `${total} params · ${overriddenTotal} customized`
+    );
+  }
+
+  const tabsEl = document.getElementById('devParamTabs');
+  if (tabsEl) {
+    pqSetHtml(tabsEl, _DEV_PARAM_GROUPS.map(g => {
+      const cnt = g.id === 'all'
+        ? Object.keys(specs).length
+        : Object.values(specs).filter(sp => sp.group === g.id).length;
+      const act = g.id === _devParamActiveGroup ? 'active' : '';
+      return `<button type="button" class="ah-client-chip ${act}" onclick="selectDevParamGroup('${g.id}')">${escapeHtml(loc(g.zh, g.en))} (${cnt})</button>`;
+    }).join(''));
+  }
+
+  renderDevParamRows();
+}
+
+function _devParamCurrentValue(key, spec, snap) {
+  const groups = (snap && snap.resolved_param_groups) || {};
+  const cfg = (snap && snap.config) || {};
+  const grp = spec.group;
+  if (groups[grp] && Object.prototype.hasOwnProperty.call(groups[grp], key)) {
+    return groups[grp][key];
+  }
+  if (grp === 'llm' && Object.prototype.hasOwnProperty.call(cfg, key)) {
+    return cfg[key];
+  }
+  const grpMeta = _DEV_PARAM_GROUPS.find(g => g.id === grp);
+  if (grpMeta && grpMeta.field && cfg[grpMeta.field] && Object.prototype.hasOwnProperty.call(cfg[grpMeta.field], key)) {
+    return cfg[grpMeta.field][key];
+  }
+  return spec.default;
+}
+
+function _isDevParamOverridden(key, spec, cfg) {
+  const grp = spec.group;
+  if (grp === 'llm') {
+    if (!Object.prototype.hasOwnProperty.call(cfg, key)) return false;
+    return String(cfg[key]) !== String(spec.default);
+  }
+  const grpMeta = _DEV_PARAM_GROUPS.find(g => g.id === grp);
+  if (grpMeta && grpMeta.field && cfg[grpMeta.field] && Object.prototype.hasOwnProperty.call(cfg[grpMeta.field], key)) {
+    return true;
+  }
+  return false;
+}
+
+function selectDevParamGroup(grpId) {
+  _devParamActiveGroup = grpId;
+  renderDevParamWorkbench(_settingsSnap);
+}
+
+function renderDevParamRows() {
+  const snap = _settingsSnap;
+  const grid = document.getElementById('devParamGrid');
+  if (!snap || !snap.param_specs || !grid) return;
+  const specs = snap.param_specs || {};
+  const cfg = snap.config || {};
+  const q = String(document.getElementById('devParamSearch')?.value || '').trim().toLowerCase();
+
+  const entries = Object.entries(specs).filter(([k, sp]) => {
+    if (_devParamActiveGroup !== 'all' && sp.group !== _devParamActiveGroup) return false;
+    if (!q) return true;
+    const hay = `${k} ${sp.label || ''} ${sp.desc || ''} ${sp.group || ''}`.toLowerCase();
+    return hay.includes(q);
+  });
+
+  if (!entries.length) {
+    pqSetHtml(grid, `<div class="empty">${escapeHtml(loc('没有匹配的参数项。', 'No matching parameters.'))}</div>`);
+    return;
+  }
+
+  pqSetHtml(grid, entries.map(([k, sp]) => {
+    const val = _devParamCurrentValue(k, sp, snap);
+    const isOv = _isDevParamOverridden(k, sp, cfg);
+    const ovBadge = isOv
+      ? `<span class="pill pill-info">${escapeHtml(loc('已自定义', 'Custom'))}</span>`
+      : '';
+    const softTxt = (sp.soft_min !== undefined || sp.soft_max !== undefined)
+      ? ` · ${loc('推荐', 'Rec')}: ${sp.soft_min ?? '-'}~${sp.soft_max ?? '-'}`
+      : '';
+    const rangeTxt = sp.type === 'choice'
+      ? `${loc('默认', 'Def')}: ${sp.default} · ${loc('可选', 'Choices')}: ${(sp.choices || []).join(' / ')}`
+      : `${loc('默认', 'Def')}: ${sp.default} · ${loc('范围', 'Range')}: ${sp.min ?? '-'}~${sp.max ?? '-'}${softTxt}`;
+
+    let ctrlHtml = '';
+    if (sp.type === 'choice' && Array.isArray(sp.choices)) {
+      ctrlHtml = `<div class="pq-select devp-field" id="pqDevp_${escapeHtml(k)}" data-pkey="${escapeHtml(k)}" data-pgroup="${escapeHtml(sp.group)}" data-ptype="choice" style="width:100%;"></div>`;
+    } else {
+      const step = sp.type === 'int' ? '1' : 'any';
+      const minAttr = sp.min !== undefined ? `min="${sp.min}"` : '';
+      const maxAttr = sp.max !== undefined ? `max="${sp.max}"` : '';
+      ctrlHtml = `<input type="number" class="ah-input devp-field" style="text-align:right;font-family:var(--font-code);" data-pkey="${escapeHtml(k)}" data-pgroup="${escapeHtml(sp.group)}" data-ptype="${escapeHtml(sp.type || 'float')}" ${minAttr} ${maxAttr} step="${step}" value="${escapeHtml(val ?? sp.default ?? '')}" />`;
+    }
+
+    return `<div class="devp-row ${isOv ? 'is-overridden' : ''}">
+      <div class="devp-meta">
+        <div class="devp-title-line">
+          <b style="font-size:12.5px;color:var(--ink);">${escapeHtml(sp.label || k)}</b>
+          <span class="devp-key">${escapeHtml(k)}</span>
+          ${ovBadge}
+        </div>
+        <div class="devp-desc">${escapeHtml(sp.desc || '')}</div>
+        <div class="devp-bounds">${escapeHtml(rangeTxt)}</div>
+      </div>
+      <div class="devp-ctrl">${ctrlHtml}</div>
+    </div>`;
+  }).join(''));
+
+  // 初始化所有枚举项的自研 pqSelect 扩展菜单（零原生 <select>）
+  for (const [k, sp] of entries) {
+    if (sp.type === 'choice' && Array.isArray(sp.choices)) {
+      const val = _devParamCurrentValue(k, sp, snap);
+      pqSelectInit(
+        `pqDevp_${k}`,
+        sp.choices.map(ch => ({ value: String(ch), label: String(ch) })),
+        String(val ?? sp.default ?? '')
+      );
+    }
+  }
+}
+
+async function saveDevParamWorkbench() {
+  const fields = document.querySelectorAll('#devParamGrid .devp-field');
+  if (!fields.length) return;
+  const patch = {};
+  const grpMap = {
+    strategy: 'strategy_overrides',
+    risk: 'risk_overrides',
+    alpha_x: 'alpha_x_overrides',
+    hardware: 'hardware_overrides',
+    network: 'network_overrides',
+  };
+  const specs = (_settingsSnap && _settingsSnap.param_specs) || {};
+  for (const el of fields) {
+    const key = el.dataset.pkey;
+    const grp = el.dataset.pgroup;
+    const ptype = el.dataset.ptype;
+    if (!key || !grp) continue;
+    let parsed = ptype === 'choice' ? pqSelectGetValue(el.id, '') : el.value;
+    if (ptype === 'int') {
+      if (String(parsed).trim() === '') parsed = null;
+      else parsed = parseInt(parsed, 10);
+    } else if (ptype === 'float') {
+      if (String(parsed).trim() === '') parsed = null;
+      else parsed = parseFloat(parsed);
+    }
+    if ((ptype === 'int' || ptype === 'float') && parsed !== null && !Number.isFinite(parsed)) {
+      setFeedback('devParamFeedback', false, loc(`参数 ${key} 数值无效`, `Invalid numeric value for ${key}`));
+      return;
+    }
+    const curVal = _devParamCurrentValue(key, specs[key] || {}, _settingsSnap);
+    if (parsed !== null && String(parsed) === String(curVal)) continue;
+    if (grp === 'llm') {
+      if (parsed !== null) patch[key] = parsed;
+    } else if (grpMap[grp]) {
+      const fld = grpMap[grp];
+      if (!patch[fld]) patch[fld] = {};
+      patch[fld][key] = parsed;
+    }
+  }
+  if (!Object.keys(patch).length) {
+    setFeedback('devParamFeedback', true, loc('当前分组没有待保存的参数改动。', 'No parameter changes to save in this group.'));
+    return;
+  }
+  try {
+    const res = await postJsonApi('/api/settings', { config: patch });
+    if (res && res.settings) populateSettingsDrawer(res.settings);
+    const warns = (res && res.settings && res.settings.param_soft_warnings) || [];
+    setFeedback('devParamFeedback', true, warns.length
+      ? loc(`已保存（含 ${warns.length} 条软警告提醒，已按你的设定放行）。`, `Saved (${warns.length} soft advisories active).`)
+      : loc('已保存并即时生效。', 'Saved and applied immediately.'));
+  } catch (err) {
+    setFeedback('devParamFeedback', false, loc('保存失败：', 'Save failed: ') + err.message);
+  }
+}
+
+async function resetDevParamGroup() {
+  const grp = _devParamActiveGroup || 'strategy';
+  try {
+    const res = await postJsonApi('/api/settings', { reset_param_group: grp, config: {} });
+    if (res && res.settings) populateSettingsDrawer(res.settings);
+    setFeedback('devParamFeedback', true, loc(`已将分组 [${grp}] 恢复为系统默认值。`, `Reset [${grp}] parameters to defaults.`));
+  } catch (err) {
+    setFeedback('devParamFeedback', false, loc('重置失败：', 'Reset failed: ') + err.message);
+  }
+}
+
+/* ===== 全球 5 大市场低延迟测速 & 云端同机房 <5ms 执行节点遥控 ===== */
+function renderCloudExecutorSettings(snap) {
+  const s = snap || _settingsSnap;
+  if (!s) return;
+  const ce = s.cloud_executor || {};
+  const cfg = s.config || {};
+  const enEl = document.getElementById('cfgCloudEnabled');
+  const urlEl = document.getElementById('cfgCloudUrl');
+  const badge = document.getElementById('cldSecretBadge');
+  if (enEl) enEl.checked = Boolean(ce.enabled ?? cfg.cloud_executor_enabled);
+  if (urlEl) urlEl.value = String(ce.url ?? cfg.cloud_executor_url ?? '');
+  if (document.getElementById('pqCloudRegion')) {
+    pqSelectInit('pqCloudRegion', [
+      { value: 'aws-tokyo', label: 'AWS Tokyo (ap-northeast-1 · Binance/OKX 1–4ms)' },
+      { value: 'aws-singapore', label: 'AWS Singapore (ap-southeast-1 · Bybit 2–5ms)' },
+      { value: 'aws-us-east', label: 'AWS US-East Virginia (us-east-1 · Schwab/IBKR 3–12ms)' },
+      { value: 'aws-frankfurt', label: 'AWS Frankfurt (eu-central-1 · EU Venues)' },
+      { value: 'custom', label: loc('自定义私有同机房节点', 'Custom Private Co-Location') },
+    ], String(ce.region ?? cfg.cloud_executor_region ?? 'aws-tokyo'));
+  }
+  if (badge) {
+    const st = ce.secret_status || {};
+    if (st.configured) {
+      badge.className = 'pill pill-good';
+      badge.textContent = loc(`HMAC 密钥已加密 (${st.masked || '****'})`, `HMAC Encrypted (${st.masked || '****'})`);
+    } else {
+      badge.className = 'pill pill-mute';
+      badge.textContent = loc('密钥未设', 'Secret Unset');
+    }
+  }
+}
+
+async function runCloudNetBench() {
+  const box = document.getElementById('cldBenchGrid');
+  const btn = document.getElementById('btnRunNetBench');
+  if (btn) btn.disabled = true;
+  if (box) {
+    pqSetHtml(box, `<div class="empty">${escapeHtml(loc('正在并发探测 5 大市场 TCP + TLS 真实往返延迟（约 3–6 秒）…', 'Measuring real TCP + TLS RTT across 5 venues (~3–6s)…'))}</div>`);
+  }
+  try {
+    const res = await postJsonApi('/api/cloud/net-bench', { samples: 2 });
+    const venues = res.venues || {};
+    const names = {
+      binance: 'Binance Futures',
+      bybit: 'Bybit V5',
+      okx: 'OKX V5',
+      schwab: 'Charles Schwab (US)',
+      polymarket: 'Polymarket CLOB',
+    };
+    const rows = Object.entries(venues).map(([vid, info]) => {
+      const title = names[vid] || vid.toUpperCase();
+      if (!info || !info.ok) {
+        return `<div class="devp-row">
+          <div class="devp-meta">
+            <div class="devp-title-line"><b>${escapeHtml(title)}</b> <span class="devp-key">${escapeHtml(info?.host || '')}</span> <span class="pill pill-bad">${escapeHtml(loc('不可达', 'Unreachable'))}</span></div>
+            <div class="devp-desc">${escapeHtml(info?.error || 'timeout')} · ${escapeHtml(info?.co_region_recommendation || '')}</div>
+          </div>
+        </div>`;
+      }
+      const p50 = Number(info.tcp_rtt_p50_ms || 0);
+      const pillCls = p50 < 5 ? 'pill-good' : (p50 < 25 ? 'pill-info' : 'pill-warn');
+      const gradeTxt = p50 < 5
+        ? loc('同机房极速 (<5ms)', 'Co-Region (<5ms)')
+        : (p50 < 25 ? loc('同区低延迟 (<25ms)', 'Regional (<25ms)') : loc('跨境高延迟 (建议上云)', 'Cross-Region (Co-Locate)'));
+      return `<div class="devp-row">
+        <div class="devp-meta">
+          <div class="devp-title-line">
+            <b style="font-size:12.6px;">${escapeHtml(title)}</b>
+            <span class="devp-key">${escapeHtml(info.host || '')}</span>
+            <span class="pill ${pillCls}">${escapeHtml(gradeTxt)}</span>
+          </div>
+          <div class="devp-desc">${escapeHtml(loc('推荐同机房：', 'Recommended Co-Region: '))}${escapeHtml(info.co_region_recommendation || '')}</div>
+        </div>
+        <div style="text-align:right;font-family:var(--font-code);flex-shrink:0;">
+          <div style="font-size:14px;font-weight:700;color:var(--ink);">TCP ${p50.toFixed(1)} ms</div>
+          <div style="font-size:10.8px;color:var(--muted);">min ${Number(info.tcp_rtt_min_ms || 0).toFixed(1)} · TLS ${Number(info.tls_avg_ms || 0).toFixed(1)} ms</div>
+        </div>
+      </div>`;
+    });
+    if (box) pqSetHtml(box, `<div class="devp-list" style="max-height:none;">${rows.join('')}</div>`);
+  } catch (err) {
+    if (box) pqSetHtml(box, `<div class="empty">${escapeHtml(loc('测速失败：', 'Benchmark failed: ') + err.message)}</div>`);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function saveCloudExecutorConfig(generateSecret = false) {
+  const enabled = Boolean(document.getElementById('cfgCloudEnabled')?.checked);
+  const url = String(document.getElementById('cfgCloudUrl')?.value || '').trim();
+  const region = String(pqSelectGetValue('pqCloudRegion', 'aws-tokyo') || 'aws-tokyo').trim();
+  const secretEl = document.getElementById('cfgCloudSecret');
+  const secret = String(secretEl?.value || '').trim();
+  try {
+    const res = await postJsonApi('/api/cloud/config', {
+      enabled,
+      url,
+      region,
+      secret,
+      generate_secret: Boolean(generateSecret),
+    });
+    if (secretEl) secretEl.value = '';
+    if (res.settings) populateSettingsDrawer(res.settings);
+    const wrap = document.getElementById('cldDeploySnippetWrap');
+    const pre = document.getElementById('cldDeploySnippetPre');
+    if (res.deploy_snippet && wrap && pre) {
+      wrap.style.display = 'block';
+      pre.textContent = res.deploy_snippet;
+      setFeedback('cldFeedback', true, loc('已生成 256-bit 加密共享密钥并写入本机金库，请复制下方云端部署命令。', 'Generated & encrypted 256-bit HMAC secret. Copy the deploy snippet below.'));
+    } else {
+      setFeedback('cldFeedback', true, loc('云端执行节点配置已保存。', 'Cloud executor configuration saved.'));
+    }
+  } catch (err) {
+    setFeedback('cldFeedback', false, loc('保存失败：', 'Save failed: ') + err.message);
+  }
+}
+
+async function copyCloudDeploySnippet() {
+  const txt = document.getElementById('cldDeploySnippetPre')?.textContent || '';
+  if (!txt) return;
+  try {
+    await navigator.clipboard.writeText(txt);
+    setFeedback('cldFeedback', true, loc('已复制云端 Docker 部署命令。', 'Copied cloud Docker deploy command.'));
+  } catch (err) {
+    setFeedback('cldFeedback', false, loc('复制失败：', 'Copy failed: ') + err);
+  }
+}
+
+async function invokeCloudControl(action) {
+  if (action === 'remote-kill') {
+    const ok = window.confirm(loc(
+      '确认向云端执行节点签发远程紧急停止 (KILL) 指令吗？云端将立刻熔断一切新开仓委托。',
+      'Send HMAC-signed remote KILL to the cloud executor? All new entries on the cloud node will halt immediately.'
+    ));
+    if (!ok) return;
+  }
+  const url = String(document.getElementById('cfgCloudUrl')?.value || '').trim();
+  setFeedback('cldFeedback', true, loc(`正在向云端节点发送 HMAC 签名 [${action}]…`, `Sending HMAC-signed [${action}] to cloud node…`));
+  try {
+    const res = await postJsonApi(`/api/cloud/${action}`, { url });
+    setFeedback('cldFeedback', true, loc(
+      `云端指令 [${action}] 执行成功 · RTT ${res.rtt_ms ?? '-'} ms · HTTP ${res.status_code ?? 200}`,
+      `Cloud [${action}] succeeded · RTT ${res.rtt_ms ?? '-'} ms · HTTP ${res.status_code ?? 200}`
+    ));
+  } catch (err) {
+    setFeedback('cldFeedback', false, loc(`云端 [${action}] 失败：`, `Cloud [${action}] failed: `) + err.message);
+  }
+}
+
+/* ==================== GitHub 项目实时更新设置与控制 ==================== */
+let _lastGhUpdateStatus = null;
+
+function populateGithubUpdateSettings(snap) {
+  if (!snap || typeof snap !== 'object') return;
+  const cfg = snap.config || {};
+  const creds = snap.github_update_credentials || {};
+  const enEl = document.getElementById('cfgGhUpdateEnabled');
+  const ntEl = document.getElementById('cfgGhUpdateNotify');
+  const whEl = document.getElementById('cfgGhWebhookEnabled');
+  const rpEl = document.getElementById('cfgGhUpdateRepo');
+  const brEl = document.getElementById('cfgGhUpdateBranch');
+  const plEl = document.getElementById('cfgGhUpdatePollMin');
+  const tkEl = document.getElementById('cfgGhUpdateToken');
+  const wsEl = document.getElementById('cfgGhWebhookSecret');
+  if (enEl) enEl.checked = Boolean(cfg.github_update_enabled);
+  if (ntEl) ntEl.checked = cfg.github_update_notify !== false;
+  if (whEl) whEl.checked = Boolean(cfg.github_webhook_enabled);
+  if (rpEl) rpEl.value = cfg.github_update_repo || '';
+  if (brEl) brEl.value = cfg.github_update_branch || 'master';
+  if (plEl) plEl.value = String(cfg.github_update_poll_minutes || 30);
+  if (tkEl) tkEl.value = '';
+  if (wsEl) wsEl.value = '';
+
+  pqSelectInit(
+    'pqGhUpdateChannel',
+    [
+      { value: 'releases', label: loc('稳定版 Releases（推荐）', 'Stable Releases (Recommended)'), badge: 'Release', badgeClass: 'pill-gain' },
+      { value: 'commits', label: loc('分支最新 Commits 提交', 'Branch Latest Commits'), badge: 'Branch', badgeClass: 'pill-info' },
+    ],
+    cfg.github_update_channel || 'releases'
+  );
+
+  const tkSt = creds.token || {};
+  const tkPill = document.getElementById('ghTokenStatusPill');
+  const tkClr = document.getElementById('btnClearGhToken');
+  if (tkPill) {
+    tkPill.className = 'pill ' + (tkSt.configured ? 'pill-gain' : 'pill-mute');
+    tkPill.textContent = tkSt.configured ? loc(`已托管 (${tkSt.masked || '****'})`, `Saved (${tkSt.masked || '****'})`) : loc('未配置', 'Not Set');
+  }
+  if (tkClr) tkClr.style.display = tkSt.configured ? 'inline-flex' : 'none';
+
+  const whSt = creds.webhook_secret || {};
+  const whPill = document.getElementById('ghWebhookSecretPill');
+  const whClr = document.getElementById('btnClearGhWhSecret');
+  if (whPill) {
+    whPill.className = 'pill ' + (whSt.configured ? 'pill-gain' : 'pill-mute');
+    whPill.textContent = whSt.configured ? loc(`已托管 (${whSt.masked || '****'})`, `Saved (${whSt.masked || '****'})`) : loc('未配置', 'Not Set');
+  }
+  if (whClr) whClr.style.display = whSt.configured ? 'inline-flex' : 'none';
+
+  const epEl = document.getElementById('ghWebhookEndpointCode');
+  if (epEl && window.location && window.location.origin) {
+    epEl.textContent = `${window.location.origin}/api/system/github-webhook`;
+  }
+}
+
+function renderGithubUpdateStatusCard(st) {
+  _lastGhUpdateStatus = st || null;
+  const badge = document.getElementById('ghUpdateBadge');
+  const meta = document.getElementById('ghUpdateStatusMeta');
+  const box = document.getElementById('ghUpdateSummaryBox');
+  const applyBtn = document.getElementById('btnGhApplyUpdate');
+  const openBtn = document.getElementById('btnGhOpenRelease');
+  if (!st || !box) return;
+
+  const local = st.local || {};
+  const localVer = local.local_version ? `v${local.local_version}` : 'v0.10.0';
+  const localSha = local.head_short_sha ? ` (${local.branch || 'HEAD'}@${local.head_short_sha})` : '';
+  const dirtyTxt = local.dirty ? loc(` · 本机有 ${local.dirty_files_count || 0} 处未提交修改`, ` · ${local.dirty_files_count || 0} uncommitted local changes`) : '';
+  if (meta) {
+    const chk = st.last_checked_utc ? loc('上次检测 ', 'Checked ') + fmtBjTime(st.last_checked_utc) : loc('尚未执行远端检测', 'Never checked yet');
+    const wh = st.last_webhook_utc ? ` · Webhook ${st.last_webhook_event || ''} (${fmtBjTime(st.last_webhook_utc)})` : '';
+    meta.textContent = `${loc('本机：', 'Local: ')}${localVer}${localSha}${dirtyTxt} · ${chk}${wh}`;
+  }
+  if (badge) {
+    if (st.update_available) {
+      badge.className = 'pill pill-warn';
+      badge.textContent = loc(`发现新版本 ${st.latest_label || ''}`, `Update Available ${st.latest_label || ''}`);
+    } else if (st.last_check_status === 'error') {
+      badge.className = 'pill pill-loss';
+      badge.textContent = loc('检测异常', 'Check Error');
+    } else if (st.last_checked_utc) {
+      badge.className = 'pill pill-gain';
+      badge.textContent = loc('已是最新', 'Up to Date');
+    } else {
+      badge.className = 'pill pill-mute';
+      badge.textContent = st.enabled ? loc('待首次检测', 'Pending Check') : loc('自动检测已关闭', 'Auto-Check Off');
+    }
+  }
+
+  const lines = [];
+  lines.push(`<div><strong>${loc('监控目标：', 'Target Repo: ')}</strong><code>${escapeHtml(st.repo || loc('未配置（请在下方填写 owner/repo）', 'Not configured (enter owner/repo below)'))}</code> · <span>${st.channel === 'commits' ? loc(`Commits 分支 (${st.branch || 'master'})`, `Branch Commits (${st.branch || 'master'})`) : loc('稳定版 Releases', 'Stable Releases')}</span></div>`);
+  if (st.latest_label) {
+    const aheadTxt = st.ahead_by > 0 ? loc(`（领先本机 ${st.ahead_by} 个提交）`, ` (${st.ahead_by} commits ahead)`) : '';
+    lines.push(`<div style="margin-top:4px;"><strong>${loc('远端最新：', 'Remote Latest: ')}</strong><code>${escapeHtml(st.latest_label)}</code>${escapeHtml(aheadTxt)} — ${escapeHtml(st.latest_title || '')}</div>`);
+  }
+  if (st.latest_notes) {
+    const snippet = String(st.latest_notes).slice(0, 320);
+    lines.push(`<div style="margin-top:6px;white-space:pre-wrap;color:var(--muted);font-size:12px;">${escapeHtml(snippet)}${st.latest_notes.length > 320 ? '…' : ''}</div>`);
+  }
+  if (Array.isArray(st.recent_commits) && st.recent_commits.length > 0) {
+    const items = st.recent_commits.map(c => `<li><code>${escapeHtml(c.sha || '')}</code> ${escapeHtml(c.message || '')}</li>`).join('');
+    lines.push(`<ul style="margin:6px 0 0 16px;padding:0;font-size:12px;">${items}</ul>`);
+  }
+  if (st.last_error) {
+    lines.push(`<div style="margin-top:6px;color:var(--loss);">${loc('最近错误：', 'Last Error: ')}${escapeHtml(st.last_error)}</div>`);
+  }
+  if (!st.can_apply_update && st.apply_block_reason) {
+    lines.push(`<div style="margin-top:6px;color:var(--warn);font-size:12px;">${loc('一键拉取门禁：', 'Pull Guard: ')}${escapeHtml(st.apply_block_reason)}</div>`);
+  }
+  box.innerHTML = lines.join('');
+
+  if (applyBtn) {
+    applyBtn.disabled = !st.can_apply_update;
+  }
+  if (openBtn) {
+    if (st.latest_url && /^https:\/\//i.test(st.latest_url)) {
+      openBtn.href = st.latest_url;
+      openBtn.style.display = 'inline-flex';
+    } else {
+      openBtn.style.display = 'none';
+    }
+  }
+}
+
+async function refreshGithubUpdateStatus() {
+  try {
+    const res = await fetch('/api/system/update-status', { cache: 'no-store' });
+    const data = await res.json();
+    if (data && data.ok) {
+      renderGithubUpdateStatusCard(data);
+    }
+  } catch (_) {}
+}
+
+async function saveGithubUpdateSettings() {
+  const repo = String(document.getElementById('cfgGhUpdateRepo')?.value || '').trim();
+  const branch = String(document.getElementById('cfgGhUpdateBranch')?.value || 'master').trim() || 'master';
+  const pollMin = Math.max(5, Math.min(1440, parseInt(document.getElementById('cfgGhUpdatePollMin')?.value || '30', 10) || 30));
+  const channel = String(pqSelectGetValue('pqGhUpdateChannel', 'releases'));
+  const enabled = Boolean(document.getElementById('cfgGhUpdateEnabled')?.checked);
+  const notify = Boolean(document.getElementById('cfgGhUpdateNotify')?.checked);
+  const whEnabled = Boolean(document.getElementById('cfgGhWebhookEnabled')?.checked);
+  const tok = String(document.getElementById('cfgGhUpdateToken')?.value || '').trim();
+  const whSec = String(document.getElementById('cfgGhWebhookSecret')?.value || '').trim();
+
+  const secrets = {};
+  if (tok) secrets.github_update_token = tok;
+  if (whSec) secrets.github_webhook_secret = whSec;
+
+  setFeedback('ghUpdateSaveFeedback', true, loc('正在保存更新设置…', 'Saving update settings...'));
+  try {
+    const { res, data } = await postJsonApi('/api/settings', {
+      config: {
+        github_update_enabled: enabled,
+        github_update_notify: notify,
+        github_update_channel: channel,
+        github_update_repo: repo,
+        github_update_branch: branch,
+        github_update_poll_minutes: pollMin,
+        github_webhook_enabled: whEnabled,
+      },
+      secrets: Object.keys(secrets).length ? secrets : undefined,
+    });
+    if (!res.ok || !data.ok) throw new Error(data.error || loc('保存失败', 'Save failed'));
+    _settingsSnap = data.settings;
+    populateGithubUpdateSettings(_settingsSnap);
+    setFeedback('ghUpdateSaveFeedback', true, loc('更新设置已加密保存并即时生效。', 'Update settings saved and applied.'));
+    await refreshGithubUpdateStatus();
+  } catch (err) {
+    setFeedback('ghUpdateSaveFeedback', false, loc('保存失败：', 'Save failed: ') + err.message);
+  }
+}
+
+async function clearGithubUpdateSecret(secretKey) {
+  try {
+    const { res, data } = await postJsonApi('/api/settings', { clear_secrets: [secretKey] });
+    if (!res.ok || !data.ok) throw new Error(data.error || loc('清理失败', 'Clear failed'));
+    _settingsSnap = data.settings;
+    populateGithubUpdateSettings(_settingsSnap);
+    setFeedback('ghUpdateSaveFeedback', true, loc('已清除该加密凭据。', 'Credential cleared.'));
+    await refreshGithubUpdateStatus();
+  } catch (err) {
+    setFeedback('ghUpdateSaveFeedback', false, loc('清理失败：', 'Clear failed: ') + err.message);
+  }
+}
+
+async function checkGithubUpdateNow() {
+  const btn = document.getElementById('btnGhCheckNow');
+  if (btn) btn.disabled = true;
+  setFeedback('ghUpdateActionFeedback', true, loc('正在连接 GitHub API 检查最新版本…', 'Checking GitHub API for latest updates...'));
+  try {
+    const repo = String(document.getElementById('cfgGhUpdateRepo')?.value || '').trim();
+    const branch = String(document.getElementById('cfgGhUpdateBranch')?.value || '').trim();
+    const channel = String(pqSelectGetValue('pqGhUpdateChannel', 'releases'));
+    const { res, data } = await postJsonApi('/api/system/update/check', {
+      repo,
+      channel,
+      branch,
+      force: true,
+    });
+    if (data && data.local) renderGithubUpdateStatusCard(data);
+    if (!res.ok || !data.ok) throw new Error(data.error || loc('检查失败', 'Check failed'));
+    if (data.update_available) {
+      setFeedback('ghUpdateActionFeedback', true, loc(`发现新版本：${data.latest_label} — ${data.latest_title || ''}`, `Update available: ${data.latest_label} — ${data.latest_title || ''}`));
+    } else {
+      setFeedback('ghUpdateActionFeedback', true, loc('检测完成，当前已是最新版本。', 'Check complete — you are up to date.'));
+    }
+  } catch (err) {
+    setFeedback('ghUpdateActionFeedback', false, loc('检查失败：', 'Check failed: ') + err.message);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function applyGithubUpdateNow() {
+  const btn = document.getElementById('btnGhApplyUpdate');
+  if (!window.confirm(loc('确认执行安全快进拉取 (git pull --ff-only)？若本机有未提交改动或处于实盘模式，后端将自动拒绝以保护数据。', 'Run safe fast-forward pull (git pull --ff-only)? Dirty worktrees or live mode are automatically blocked.'))) {
+    return;
+  }
+  if (btn) btn.disabled = true;
+  setFeedback('ghUpdateActionFeedback', true, loc('正在执行 git pull --ff-only…', 'Running git pull --ff-only...'));
+  try {
+    const { res, data } = await postJsonApi('/api/system/update/apply', { confirm: true });
+    if (!res.ok || !data.ok) throw new Error(data.error || loc('更新被安全门禁拦截', 'Update blocked by safety guard'));
+    setFeedback('ghUpdateActionFeedback', true, data.message || loc('代码更新成功，请重启看板生效。', 'Code updated; please restart dashboard.'));
+    await refreshGithubUpdateStatus();
+  } catch (err) {
+    setFeedback('ghUpdateActionFeedback', false, loc('更新未执行：', 'Update halted: ') + err.message);
+  } finally {
+    await refreshGithubUpdateStatus();
+  }
+}
+
+function copyGithubWebhookPath() {
+  const txt = String(document.getElementById('ghWebhookEndpointCode')?.textContent || '/api/system/github-webhook');
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(txt).then(() => {
+      setFeedback('ghUpdateSaveFeedback', true, loc(`已复制：${txt}`, `Copied: ${txt}`));
+    }).catch(() => {});
+  }
+}
+
+/* ===== 设置抽屉全局即时搜索（全 15 个标签页 + 56 项开发者参数秒定位） ===== */
+let _ssHits = [];
+let _ssActiveIdx = -1;
+
+function _buildSettingsSearchIndex() {
+  const entries = [];
+  const isBeginner = document.documentElement.getAttribute('data-ui-mode') === 'beginner';
+  const navLabels = {};
+  document.querySelectorAll('#drawerTabs .snav-btn[data-tab]').forEach(btn => {
+    const tab = btn.dataset.tab;
+    navLabels[tab] = (btn.textContent || tab).trim();
+  });
+
+  // 1. 扫描全部 15 个标签页的标题、分组与设置行
+  document.querySelectorAll('#settingsDrawer .drawer-pane[id^="pane-"]').forEach(pane => {
+    const tab = pane.id.replace(/^pane-/, '');
+    const navBtn = document.querySelector(`#drawerTabs .snav-btn[data-tab="${tab}"]`);
+    if (isBeginner && navBtn && navBtn.getAttribute('data-dev-only') === '1') return;
+    const tabLabel = navLabels[tab] || tab;
+
+    const pTitle = pane.querySelector('.sstage-title')?.textContent?.trim() || tabLabel;
+    const pSub = pane.querySelector('.sstage-sub')?.textContent?.trim() || '';
+    entries.push({
+      kind: 'pane',
+      tab,
+      tabLabel,
+      title: pTitle,
+      desc: pSub,
+      el: pane.querySelector('.sstage-title') || pane,
+      hay: `${tab} ${tabLabel} ${pTitle} ${pSub}`.toLowerCase(),
+    });
+
+    pane.querySelectorAll('.sgroup-title').forEach(gt => {
+      if (isBeginner && gt.getAttribute('data-dev-only') === '1') return;
+      const t = (gt.textContent || '').replace(/\s+/g, ' ').trim();
+      if (!t || t.length < 2) return;
+      entries.push({
+        kind: 'group',
+        tab,
+        tabLabel,
+        title: t,
+        desc: tabLabel,
+        el: gt,
+        hay: `${tab} ${tabLabel} ${t}`.toLowerCase(),
+      });
+    });
+
+    pane.querySelectorAll('.srow, .srow-stack').forEach(row => {
+      if (isBeginner && row.getAttribute('data-dev-only') === '1') return;
+      const lbl = row.querySelector('.srow-label')?.textContent?.trim();
+      if (!lbl) return;
+      const desc = row.querySelector('.srow-desc')?.textContent?.trim() || '';
+      entries.push({
+        kind: 'row',
+        tab,
+        tabLabel,
+        title: lbl,
+        desc,
+        el: row,
+        hay: `${tab} ${tabLabel} ${lbl} ${desc}`.toLowerCase(),
+      });
+    });
+  });
+
+  // 2. 补充索引全部 56 项 DEVELOPER_PARAM_SPECS 声明式开发者参数
+  const specs = (_settingsSnap && _settingsSnap.param_specs) || {};
+  const devLabel = navLabels.developer || loc('开发者设置', 'Developer');
+  for (const [pkey, sp] of Object.entries(specs)) {
+    const lbl = sp.label || pkey;
+    const desc = sp.desc || '';
+    entries.push({
+      kind: 'dev_param',
+      tab: 'developer',
+      tabLabel: `${devLabel} · ${sp.group || ''}`,
+      title: `${lbl} (${pkey})`,
+      desc,
+      paramKey: pkey,
+      paramGroup: sp.group || 'all',
+      hay: `developer ${sp.group || ''} ${pkey} ${lbl} ${desc}`.toLowerCase(),
+    });
+  }
+  return entries;
+}
+
+function _ssHighlight(text, terms) {
+  let safe = escapeHtml(text || '');
+  for (const t of terms) {
+    if (!t) continue;
+    const re = new RegExp(`(${t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`, 'ig');
+    safe = safe.replace(re, '<mark class="ss-mark">$1</mark>');
+  }
+  return safe;
+}
+
+function onSettingsSearchInput() {
+  const inp = document.getElementById('settingsSearchInput');
+  const drop = document.getElementById('settingsSearchDrop');
+  const clr = document.getElementById('settingsSearchClear');
+  if (!inp || !drop) return;
+  const raw = String(inp.value || '').trim();
+  if (clr) clr.style.display = raw ? 'grid' : 'none';
+  if (!raw) {
+    _ssHits = [];
+    _ssActiveIdx = -1;
+    drop.style.display = 'none';
+    return;
+  }
+  const terms = raw.toLowerCase().split(/\s+/).filter(Boolean);
+  const index = _buildSettingsSearchIndex();
+  const matched = [];
+  for (const item of index) {
+    if (terms.every(t => item.hay.includes(t))) {
+      let score = 0;
+      const tLow = item.title.toLowerCase();
+      for (const t of terms) {
+        if (tLow === t) score += 20;
+        else if (tLow.includes(t)) score += 10;
+        else score += 3;
+      }
+      if (item.kind === 'row') score += 2;
+      if (item.kind === 'dev_param') score += 1;
+      matched.push({ item, score });
+    }
+  }
+  matched.sort((a, b) => b.score - a.score);
+  _ssHits = matched.slice(0, 18).map(m => m.item);
+  _ssActiveIdx = _ssHits.length ? 0 : -1;
+  _renderSettingsSearchDrop(terms);
+}
+
+function _renderSettingsSearchDrop(terms) {
+  const drop = document.getElementById('settingsSearchDrop');
+  if (!drop) return;
+  drop.style.display = 'block';
+  if (!_ssHits.length) {
+    pqSetHtml(drop, `<div class="empty" style="padding:14px;">${escapeHtml(loc('未找到匹配的设置项，可试试：云端、延迟、槽位、插件、MCP、CPU、K线、止损。', 'No matching settings found. Try: cloud, latency, slots, plugin, MCP, CPU, kline, stop.'))}</div>`);
+    return;
+  }
+  pqSetHtml(drop, _ssHits.map((it, idx) => `
+    <button type="button" class="ss-item ${idx === _ssActiveIdx ? 'active' : ''}" data-ss-idx="${idx}" onmousedown="event.preventDefault(); jumpToSettingsSearchHit(${idx})">
+      <div class="ss-item-head">
+        <span class="ss-item-title">${_ssHighlight(it.title, terms)}</span>
+        <span class="pill pill-mute" style="flex-shrink:0;">${escapeHtml(it.tabLabel)}</span>
+      </div>
+      ${it.desc ? `<div class="ss-item-desc">${_ssHighlight(it.desc, terms)}</div>` : ''}
+    </button>
+  `).join(''));
+}
+
+function onSettingsSearchKeydown(ev) {
+  const drop = document.getElementById('settingsSearchDrop');
+  if (!drop || drop.style.display === 'none' || !_ssHits.length) return;
+  if (ev.key === 'ArrowDown') {
+    ev.preventDefault();
+    _ssActiveIdx = (_ssActiveIdx + 1) % _ssHits.length;
+    const terms = String(document.getElementById('settingsSearchInput')?.value || '').trim().toLowerCase().split(/\s+/).filter(Boolean);
+    _renderSettingsSearchDrop(terms);
+  } else if (ev.key === 'ArrowUp') {
+    ev.preventDefault();
+    _ssActiveIdx = (_ssActiveIdx - 1 + _ssHits.length) % _ssHits.length;
+    const terms = String(document.getElementById('settingsSearchInput')?.value || '').trim().toLowerCase().split(/\s+/).filter(Boolean);
+    _renderSettingsSearchDrop(terms);
+  } else if (ev.key === 'Enter') {
+    ev.preventDefault();
+    if (_ssActiveIdx >= 0) jumpToSettingsSearchHit(_ssActiveIdx);
+  }
+}
+
+function jumpToSettingsSearchHit(idx) {
+  const hit = _ssHits[idx];
+  if (!hit) return;
+  closeSettingsSearchDrop();
+  switchSettingsTab(hit.tab);
+  window.requestAnimationFrame(() => {
+    let targetEl = hit.el;
+    if (hit.kind === 'dev_param') {
+      if (typeof selectDevParamGroup === 'function') selectDevParamGroup(hit.paramGroup || 'all');
+      const pSearch = document.getElementById('devParamSearch');
+      if (pSearch) {
+        pSearch.value = hit.paramKey || '';
+        if (typeof renderDevParamRows === 'function') renderDevParamRows();
+      }
+      targetEl = document.getElementById('devParamGrid');
+    }
+    if (targetEl && typeof targetEl.scrollIntoView === 'function') {
+      targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      targetEl.classList.remove('ss-hit-flash');
+      void targetEl.offsetWidth;
+      targetEl.classList.add('ss-hit-flash');
+      setTimeout(() => targetEl && targetEl.classList.remove('ss-hit-flash'), 1900);
+    }
+  });
+}
+
+function closeSettingsSearchDrop() {
+  const drop = document.getElementById('settingsSearchDrop');
+  if (drop) drop.style.display = 'none';
+}
+
+function clearSettingsSearch() {
+  const inp = document.getElementById('settingsSearchInput');
+  const clr = document.getElementById('settingsSearchClear');
+  if (inp) { inp.value = ''; inp.focus(); }
+  if (clr) clr.style.display = 'none';
+  closeSettingsSearchDrop();
+}
+
+document.addEventListener('click', (ev) => {
+  const wrap = document.getElementById('settingsSearchWrap');
+  const drop = document.getElementById('settingsSearchDrop');
+  if (wrap && !wrap.contains(ev.target) && (!drop || !drop.contains(ev.target))) {
+    closeSettingsSearchDrop();
+  }
+});
 
 initTheme();
 initUiMode();
