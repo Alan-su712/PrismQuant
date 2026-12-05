@@ -8,16 +8,22 @@ from typing import Any
 from quant_system.engine.journal import sanitize_text
 from quant_system.runtime_config import VENUE_PRESETS, UserRuntimeConfig, load_runtime_config
 from quant_system.secrets_store import get_secret
+from quant_system.venues.alpaca_client import DEFAULT_ALPACA_PAPER_URL, AlpacaClient
 from quant_system.venues.base import MarketVenue
 from quant_system.venues.binance_client import DEFAULT_BINANCE_BASE_URL, BinanceSpotClient
+from quant_system.venues.bitget_client import DEFAULT_BITGET_BASE_URL, BitgetSpotClient
 from quant_system.venues.bybit_client import (
     DEFAULT_BYBIT_BASE_URL,
     BybitSpotClient,
     load_bybit_oauth_credentials,
 )
+from quant_system.venues.gateio_client import DEFAULT_GATEIO_BASE_URL, GateIOSpotClient
+from quant_system.venues.hyperliquid_client import DEFAULT_HYPERLIQUID_BASE_URL, HyperliquidClient
 from quant_system.venues.ibkr_client import DEFAULT_IBKR_GATEWAY_URL, IBKRClient
+from quant_system.venues.kucoin_client import DEFAULT_KUCOIN_BASE_URL, KuCoinSpotClient
 from quant_system.venues.okx_client import DEFAULT_OKX_BASE_URL, OKXSpotClient
 from quant_system.venues.schwab_venue import SchwabVenue
+from quant_system.venues.tradier_client import DEFAULT_TRADIER_SANDBOX_URL, TradierClient
 
 
 def create_venue_client(
@@ -99,6 +105,44 @@ def create_venue_client(
             base_url=base_url,
             **kwargs,
         )
+
+    if vid == "alpaca":
+        api_key = kwargs.pop("api_key", get_secret("alpaca_api_key", env_var="ALPACA_API_KEY", path=secrets_path))
+        api_secret = kwargs.pop("api_secret", get_secret("alpaca_api_secret", env_var="ALPACA_API_SECRET", path=secrets_path))
+        base_url = kwargs.pop("base_url", custom_base or DEFAULT_ALPACA_PAPER_URL)
+        return AlpacaClient(api_key=api_key, api_secret=api_secret, base_url=base_url, **kwargs)
+
+    if vid == "tradier":
+        token = kwargs.pop("access_token", get_secret("tradier_access_token", env_var="TRADIER_ACCESS_TOKEN", path=secrets_path))
+        acct_id = kwargs.pop("account_id", get_secret("tradier_account_id", env_var="TRADIER_ACCOUNT_ID", path=secrets_path))
+        base_url = kwargs.pop("base_url", custom_base or DEFAULT_TRADIER_SANDBOX_URL)
+        return TradierClient(access_token=token, account_id=acct_id, base_url=base_url, **kwargs)
+
+    if vid == "bitget":
+        api_key = kwargs.pop("api_key", get_secret("bitget_api_key", env_var="BITGET_API_KEY", path=secrets_path))
+        api_secret = kwargs.pop("api_secret", get_secret("bitget_api_secret", env_var="BITGET_API_SECRET", path=secrets_path))
+        passphrase = kwargs.pop("passphrase", get_secret("bitget_api_passphrase", env_var="BITGET_API_PASSPHRASE", path=secrets_path))
+        base_url = kwargs.pop("base_url", custom_base or DEFAULT_BITGET_BASE_URL)
+        return BitgetSpotClient(api_key=api_key, api_secret=api_secret, passphrase=passphrase, base_url=base_url, **kwargs)
+
+    if vid == "gateio":
+        api_key = kwargs.pop("api_key", get_secret("gateio_api_key", env_var="GATEIO_API_KEY", path=secrets_path))
+        api_secret = kwargs.pop("api_secret", get_secret("gateio_api_secret", env_var="GATEIO_API_SECRET", path=secrets_path))
+        base_url = kwargs.pop("base_url", custom_base or DEFAULT_GATEIO_BASE_URL)
+        return GateIOSpotClient(api_key=api_key, api_secret=api_secret, base_url=base_url, **kwargs)
+
+    if vid == "kucoin":
+        api_key = kwargs.pop("api_key", get_secret("kucoin_api_key", env_var="KUCOIN_API_KEY", path=secrets_path))
+        api_secret = kwargs.pop("api_secret", get_secret("kucoin_api_secret", env_var="KUCOIN_API_SECRET", path=secrets_path))
+        passphrase = kwargs.pop("passphrase", get_secret("kucoin_api_passphrase", env_var="KUCOIN_API_PASSPHRASE", path=secrets_path))
+        base_url = kwargs.pop("base_url", custom_base or DEFAULT_KUCOIN_BASE_URL)
+        return KuCoinSpotClient(api_key=api_key, api_secret=api_secret, passphrase=passphrase, base_url=base_url, **kwargs)
+
+    if vid == "hyperliquid":
+        wallet = kwargs.pop("wallet_address", get_secret("hyperliquid_wallet_address", env_var="HYPERLIQUID_WALLET_ADDRESS", path=secrets_path))
+        priv = kwargs.pop("private_key", get_secret("hyperliquid_private_key", env_var="HYPERLIQUID_PRIVATE_KEY", path=secrets_path))
+        base_url = kwargs.pop("base_url", custom_base or DEFAULT_HYPERLIQUID_BASE_URL)
+        return HyperliquidClient(wallet_address=wallet, private_key=priv, base_url=base_url, **kwargs)
 
     raise ValueError(f"不支持的交易通道：{vid}")
 

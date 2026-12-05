@@ -75,7 +75,23 @@ def test_runtime_config_defaults_sanitization_and_persistence(tmp_path: Path) ->
         "ollama",
         "custom",
     }
-    assert set(VENUE_PRESETS) == {"schwab", "ibkr", "binance", "bybit", "okx"}
+    assert set(VENUE_PRESETS) == {
+        "schwab",
+        "ibkr",
+        "binance",
+        "bybit",
+        "okx",
+        "bitget",
+        "gateio",
+        "kucoin",
+        "hyperliquid",
+        "alpaca",
+        "tradier",
+    }
+    for _v in ("bitget", "gateio", "kucoin", "hyperliquid"):
+        assert VENUE_PRESETS[_v]["supports_public_quotes_without_key"] is True
+    for _v in ("alpaca", "tradier"):
+        assert VENUE_PRESETS[_v]["supports_public_quotes_without_key"] is False
     assert VENUE_PRESETS["binance"]["supports_public_quotes_without_key"] is True
     assert VENUE_PRESETS["bybit"]["supports_public_quotes_without_key"] is True
     assert VENUE_PRESETS["okx"]["supports_public_quotes_without_key"] is True

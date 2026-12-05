@@ -58,24 +58,34 @@ class VenueCapabilities:
 
 
 def from_venue_symbol(symbol: str, venue_id: str | None = None) -> str:
-    """将交易所原生交易对（如 OKX 的 BTC-USDT）统一归一化为内部标准代码（BTCUSDT / SPY）。"""
-    del venue_id
-    clean = str(symbol or "").strip().upper()
-    if not clean:
-        return ""
-    m = _CRYPTO_SEP_RE.match(clean)
-    if m:
-        return f"{m.group(1)}{m.group(2)}"
-    return clean
-
-
-def to_venue_symbol(symbol: str, venue_id: str) -> str:
-    """将内部标准代码转换为目标通道原生交易对格式（如 OKX: BTCUSDT -> BTC-USDT）。"""
+    """将交易所原生交易对（如 OKX/KuCoin BTC-USDT、Gate BTC_USDT、Hyperliquid BTC）统一归一化为内部标准代码。"""
     vid = str(venue_id or "").strip().lower()
     clean = str(symbol or "").strip().upper()
     if not clean:
         return ""
-    if vid == "okx":
+    if vid == "kucoin" and clean in {"XBTUSDTM", "XBT-USDT", "XBTUSDT"}:
+        return "BTCUSDT"
+    if clean.endswith("USDTM") and len(clean) > 5:
+        base = clean[:-5]
+        return "BTCUSDT" if base == "XBT" else f"{base}USDT"
+    if clean.endswith("-USDT-SWAP"):
+        return f"{clean[:-10]}USDT"
+    if vid == "hyperliquid" and not clean.endswith(("USDT", "USDC", "USD")) and "-" not in clean and "_" not in clean:
+        return f"{clean}USDT"
+    m = _CRYPTO_SEP_RE.match(clean)
+    if m:
+        base = "BTC" if m.group(1) == "XBT" else m.group(1)
+        return f"{base}{m.group(2)}"
+    return clean
+
+
+def to_venue_symbol(symbol: str, venue_id: str) -> str:
+    """将内部标准代码转换为目标通道原生交易对格式。"""
+    vid = str(venue_id or "").strip().lower()
+    clean = str(symbol or "").strip().upper()
+    if not clean:
+        return ""
+    if vid in {"okx", "kucoin"}:
         m_sep = _CRYPTO_SEP_RE.match(clean)
         if m_sep:
             return f"{m_sep.group(1)}-{m_sep.group(2)}"
@@ -85,6 +95,22 @@ def to_venue_symbol(symbol: str, venue_id: str) -> str:
         if clean.endswith("USD") and len(clean) > 3 and "-" not in clean:
             return f"{clean[:-3]}-USD"
         return clean
+    if vid == "gateio":
+        m_sep = _CRYPTO_SEP_RE.match(clean)
+        if m_sep:
+            return f"{m_sep.group(1)}_{m_sep.group(2)}"
+        m_cat = _CRYPTO_CONCAT_RE.match(clean)
+        if m_cat:
+            return f"{m_cat.group(1)}_{m_cat.group(2)}"
+        if clean.endswith("USD") and len(clean) > 3 and "_" not in clean:
+            return f"{clean[:-3]}_USD"
+        return clean
+    if vid == "hyperliquid":
+        norm = from_venue_symbol(clean)
+        for suffix in ("USDT", "USDC", "USD"):
+            if norm.endswith(suffix) and len(norm) > len(suffix):
+                return norm[: -len(suffix)]
+        return norm
     return from_venue_symbol(clean, vid)
 
 

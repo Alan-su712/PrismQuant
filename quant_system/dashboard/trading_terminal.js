@@ -1,0 +1,2142 @@
+/* PrismQuant Independent Trading Terminal — Material You x Apple Aesthetics
+ * Three-column layout: Left (PRICE + VOLUME + INDICATORS charts) | Center (Order Ticket + Orders/Positions/Fills) | Right (Order Book + Recent Trades)
+ * Zero native <select>: 100% .pq-select controls. Live mode strictly protected by 4-layer safety gate.
+ */
+(function () {
+  'use strict';
+
+  const _TT = {
+    initialized: false,
+    active: false,
+    venue: '',
+    market: 'crypto', // crypto | tradfi
+    symbol: 'BTCUSDT',
+    interval: '1m', // 1m | 5m | 30m | 1h | 4h
+    mode: 'paper', // paper | live
+    side: 'BUY', // BUY | SELL
+    orderType: 'LIMIT', // LIMIT | MARKET
+    sizeMode: 'asset', // asset | usd
+    indicators: { sma20: true, ema50: true, boll: false, vwap: false },
+    subIndicator: 'macd', // macd | rsi
+    bottomTab: 'orders', // orders | positions | fills
+    snapshot: null,
+    candles: [],
+    book: null,
+    account: null,
+    liveSafety: null,
+    priceTouched: false,
+    searchOpen: false,
+    searchItems: [],
+    searchHiIdx: 0,
+    searchTimer: null,
+    searchSeq: 0,
+    hoverIdx: -1,
+    hoverX: -1,
+    hoverY: -1,
+    hoverPane: '',
+    visibleCount: 110,
+    rightOffset: 0,
+    dragging: false,
+    dragStartX: 0,
+    dragStartOffset: 0,
+    pollTimer: null,
+    clockTimer: null,
+    ws: null,
+    wsConnected: false,
+    wsKey: '',
+    wsReconnectTimer: null,
+    wsBackoff: 1500,
+    wsRafPending: false,
+    lastMidPrice: 0,
+    priceFlashDir: '',
+    reqSeq: 0,
+    submitting: false,
+    pendingLivePayload: null,
+  };
+
+  function _isLight() {
+    return document.documentElement.getAttribute('data-theme') === 'light';
+  }
+
+  function _L(cn, en) {
+    if (typeof loc === 'function') return loc(cn, en);
+    return cn;
+  }
+
+  function _esc(s) {
+    if (typeof escapeHtml === 'function') return escapeHtml(String(s == null ? '' : s));
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function _fmtPx(v, dec) {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return '--';
+    const d = dec != null ? dec : (n >= 1000 ? 2 : (n >= 1 ? 3 : 5));
+    return n.toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
+  }
+
+  function _fmtQty(v, dec) {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return '--';
+    const d = dec != null ? dec : (_TT.market === 'tradfi' ? 4 : 5);
+    return n.toLocaleString('en-US', { minimumFractionDigits: Math.min(2, d), maximumFractionDigits: d });
+  }
+
+  function _fmtUsd(v) {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return '$0.00';
+    return '$' + n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  }
+
+  function _fmtTimeShort(epochSec) {
+    const dt = new Date(Number(epochSec) * 1000);
+    if (Number.isNaN(dt.getTime())) return '--';
+    const pad = (x) => String(x).padStart(2, '0');
+    return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())} ${pad(dt.getHours())}:${pad(dt.getMinutes())}`;
+  }
+
+  function _fmtAxisTime(epochSec, interval, showDate) {
+    const dt = new Date(Number(epochSec) * 1000);
+    if (Number.isNaN(dt.getTime())) return '';
+    const pad = (x) => String(x).padStart(2, '0');
+    const iv = String(interval || '1m').toLowerCase();
+    if (iv === '1d') {
+      return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}`;
+    }
+    const hhmm = `${pad(dt.getHours())}:${pad(dt.getMinutes())}`;
+    if (showDate || iv === '1h' || iv === '4h') {
+      return `${pad(dt.getMonth() + 1)}-${pad(dt.getDate())} ${hhmm}`;
+    }
+    return hhmm;
+  }
+
+  function _fmtClockHms(ms) {
+    const dt = new Date(Number(ms));
+    if (Number.isNaN(dt.getTime())) return '--:--:--';
+    const pad = (x) => String(x).padStart(2, '0');
+    return `${pad(dt.getHours())}:${pad(dt.getMinutes())}:${pad(dt.getSeconds())}`;
+  }
+
+  function _fmtCompactVol(v) {
+    const n = Number(v);
+    if (!Number.isFinite(n) || n <= 0) return '--';
+    if (n >= 1e9) return (n / 1e9).toFixed(2) + 'B';
+    if (n >= 1e6) return (n / 1e6).toFixed(2) + 'M';
+    if (n >= 1e3) return (n / 1e3).toFixed(1) + 'K';
+    return n.toFixed(0);
+  }
+
+  function _intervalSeconds(iv) {
+    const map = { '1m': 60, '5m': 300, '15m': 900, '30m': 1800, '1h': 3600, '4h': 14400, '1d': 86400 };
+    return map[String(iv || '1m').toLowerCase()] || 60;
+  }
+
+  function _formatBarCountdown() {
+    const bk = _TT.book || {};
+    if (_TT.market === 'tradfi' && bk.market_session === 'closed') {
+      return _L('休市', 'CLOSED');
+    }
+    if (!_TT.candles.length) return '';
+    const last = _TT.candles[_TT.candles.length - 1];
+    const ivSec = _intervalSeconds(_TT.interval);
+    const barEndSec = Number(last.t) + ivSec;
+    const nowSec = Math.floor(Date.now() / 1000);
+    const rem = barEndSec - nowSec;
+    if (rem <= 0 || rem > ivSec * 2) return '';
+    const h = Math.floor(rem / 3600);
+    const m = Math.floor((rem % 3600) / 60);
+    const s = rem % 60;
+    const pad = (x) => String(x).padStart(2, '0');
+    return h > 0 ? `${pad(h)}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
+  }
+
+  function _mergeTailCandles(tailList) {
+    if (!Array.isArray(tailList) || !tailList.length) return false;
+    if (!_TT.candles.length) {
+      _TT.candles = tailList.slice();
+      return true;
+    }
+    let changed = false;
+    tailList.forEach((raw) => {
+      const t = Number(raw.t != null ? raw.t : raw.time);
+      if (!Number.isFinite(t) || t <= 0) return;
+      const item = {
+        t,
+        o: Number(raw.o != null ? raw.o : raw.open),
+        h: Number(raw.h != null ? raw.h : raw.high),
+        l: Number(raw.l != null ? raw.l : raw.low),
+        c: Number(raw.c != null ? raw.c : raw.close),
+        v: Number(raw.v != null ? raw.v : raw.volume || 0),
+      };
+      const last = _TT.candles[_TT.candles.length - 1];
+      if (!last || t > Number(last.t)) {
+        _TT.candles.push(item);
+        if (_TT.candles.length > 360) _TT.candles.shift();
+        changed = true;
+      } else if (t === Number(last.t)) {
+        if (last.c !== item.c || last.h !== item.h || last.l !== item.l || last.v !== item.v) {
+          _TT.candles[_TT.candles.length - 1] = item;
+          changed = true;
+        }
+      }
+    });
+    return changed;
+  }
+
+  function _baseAsset() {
+    if (_TT.snapshot && _TT.snapshot.base_asset) return _TT.snapshot.base_asset;
+    if (_TT.market === 'tradfi') return _TT.symbol;
+    return _TT.symbol.replace(/(USDT|USDC|FDUSD|BUSD)$/i, '') || _TT.symbol;
+  }
+
+  function _displayPair() {
+    if (_TT.book && _TT.book.display_symbol) return _TT.book.display_symbol;
+    if (_TT.market === 'tradfi') return _TT.symbol;
+    return `${_baseAsset()}/USDT`;
+  }
+
+  function _quoteCur() {
+    return _TT.market === 'crypto' ? 'USDT' : 'USD';
+  }
+
+  function _setFeedback(ok, msg) {
+    const el = document.getElementById('ttOrderFeedback');
+    if (!el) return;
+    if (!msg) {
+      el.style.display = 'none';
+      el.textContent = '';
+      return;
+    }
+    el.style.display = 'block';
+    el.className = 'tt-order-fb ' + (ok ? 'is-ok' : 'is-err');
+    el.textContent = msg;
+  }
+
+  async function _ttPost(path, body) {
+    if (typeof postJsonApi === 'function') {
+      const out = await postJsonApi(path, body, 15000);
+      const httpOk = Boolean(out && out.res ? out.res.ok : (out && out.ok));
+      const data = (out && out.data && typeof out.data === 'object') ? out.data : { ok: false, error: _L('请求无响应', 'Empty response') };
+      return { ok: httpOk, status: out && out.res ? out.res.status : (httpOk ? 200 : 500), data };
+    }
+    const headers = { 'Content-Type': 'application/json' };
+    if (window.__PQ_BOOTSTRAP_CSRF__) headers['X-PrismQuant-Token'] = window.__PQ_BOOTSTRAP_CSRF__;
+    const r = await fetch(path, { method: 'POST', headers, body: JSON.stringify(body || {}) });
+    const data = await r.json().catch(() => ({ ok: false, error: 'HTTP ' + r.status }));
+    return { ok: r.ok, status: r.status, data };
+  }
+
+  function _venueDisplayLabel() {
+    const v = String(_TT.venue || (typeof _activeVenueId !== 'undefined' ? _activeVenueId : '') || (_TT.market === 'tradfi' ? 'schwab' : 'binance')).toLowerCase();
+    const mapCn = {
+      schwab: '嘉信 Schwab · 美股',
+      ibkr: '盈透 IBKR · 美股',
+      alpaca: 'Alpaca · 美股',
+      tradier: 'Tradier · 美股',
+      binance: '币安 Binance · 加密',
+      bybit: 'Bybit · 加密',
+      okx: 'OKX · 加密',
+      bitget: 'Bitget · 加密',
+      gateio: 'Gate.io · 加密',
+      kucoin: 'KuCoin · 加密',
+      hyperliquid: 'Hyperliquid · 加密',
+    };
+    const mapEn = {
+      schwab: 'Schwab · US Equity',
+      ibkr: 'IBKR · US Equity',
+      alpaca: 'Alpaca · US Equity',
+      tradier: 'Tradier · US Equity',
+      binance: 'Binance · Crypto',
+      bybit: 'Bybit · Crypto',
+      okx: 'OKX · Crypto',
+      bitget: 'Bitget · Crypto',
+      gateio: 'Gate.io · Crypto',
+      kucoin: 'KuCoin · Crypto',
+      hyperliquid: 'Hyperliquid · Crypto',
+    };
+    return _L(mapCn[v] || `${v.toUpperCase()} · ${_TT.market === 'tradfi' ? '美股' : '加密'}`, mapEn[v] || `${v.toUpperCase()} · ${_TT.market.toUpperCase()}`);
+  }
+
+  function _syncSymbolSelect(symbols) {
+    const wrap = document.getElementById('pqTtSymbol');
+    const txt = document.getElementById('ttSymTriggerText');
+    const inp = document.getElementById('ttSymSearchInput');
+    if (wrap) wrap.dataset.value = _TT.symbol;
+    if (txt) {
+      txt.textContent = _TT.market === 'crypto'
+        ? _TT.symbol.replace(/(USDT|USDC)$/i, '/$1')
+        : `${_TT.symbol} · US`;
+    }
+    if (inp) {
+      inp.placeholder = _TT.market === 'crypto'
+        ? _L('搜全站币对（如 PEPE / SOL / BTC），回车直达…', 'Search any crypto pair (PEPE, SOL, BTC)…')
+        : _L('搜全美股/ETF（如 PLTR / 台积电 / BRK-B），回车直达…', 'Search any US stock/ETF (PLTR, AMD, TSMC)…');
+    }
+    if (!_TT.searchItems.length && Array.isArray(symbols) && symbols.length) {
+      _TT.searchItems = symbols.map((s) => ({
+        symbol: s,
+        display: _TT.market === 'crypto' ? s.replace(/(USDT|USDC)$/i, '/$1') : `${s} · US`,
+        name: (typeof _symbolNames !== 'undefined' && _symbolNames[s]) ? _symbolNames[s] : (_TT.market === 'crypto' ? 'Spot Pair' : 'US Equity'),
+        exchange: _TT.market === 'crypto' ? 'BINANCE' : 'US',
+      }));
+    }
+  }
+
+  function _renderSymbolSearchResults() {
+    const box = document.getElementById('ttSymResults');
+    if (!box) return;
+    const list = _TT.searchItems || [];
+    if (!list.length) {
+      box.innerHTML = `<div class="tt-sym-empty">${_L('未找到匹配标的，可直接输入代码按回车查询', 'No matches. Press Enter to load ticker directly.')}</div>`;
+      return;
+    }
+    box.innerHTML = list.map((it, idx) => {
+      const sym = String(it.symbol || '').toUpperCase();
+      const activeCls = sym === _TT.symbol ? ' is-active' : '';
+      const hiCls = idx === _TT.searchHiIdx ? ' is-hi' : '';
+      return `<button type="button" class="tt-sym-item${activeCls}${hiCls}" onclick="ttSelectSearchedSymbol('${_esc(sym)}')">
+        <span class="tt-sym-item-left">
+          <span class="tt-sym-item-code">${_esc(it.display || sym)}</span>
+          <span class="tt-sym-item-name">${_esc(it.name || '')}</span>
+        </span>
+        <span class="tt-sym-item-exch">${_esc(it.exchange || (_TT.market === 'crypto' ? 'SPOT' : 'US'))}</span>
+      </button>`;
+    }).join('');
+  }
+
+  async function _fetchSymbolSearch(q) {
+    const seq = ++_TT.searchSeq;
+    const box = document.getElementById('ttSymResults');
+    if (box && !_TT.searchItems.length) {
+      box.innerHTML = `<div class="tt-sym-empty">${_L('正在检索全市场标的…', 'Searching market symbols…')}</div>`;
+    }
+    try {
+      const qs = new URLSearchParams({ market: _TT.market, q: String(q || ''), limit: '20' });
+      const r = await fetch(`/api/terminal/search?${qs.toString()}`, { cache: 'no-store' });
+      const d = await r.json();
+      if (seq !== _TT.searchSeq) return;
+      if (d && d.ok && Array.isArray(d.items)) {
+        _TT.searchItems = d.items;
+        _TT.searchHiIdx = 0;
+        _renderSymbolSearchResults();
+      }
+    } catch (_) {
+      if (seq === _TT.searchSeq) _renderSymbolSearchResults();
+    }
+  }
+
+  function _positionSymbolPop() {
+    const btn = document.getElementById('ttSymTriggerBtn');
+    const pop = document.getElementById('ttSymPop');
+    if (!btn || !pop) return;
+    if (pop.parentElement !== document.body) {
+      document.body.appendChild(pop);
+    }
+    const rect = btn.getBoundingClientRect();
+    const popW = Math.min(312, window.innerWidth - 24);
+    const left = Math.max(12, Math.min(window.innerWidth - popW - 12, rect.right - popW));
+    const maxH = 340;
+    const spaceBelow = window.innerHeight - rect.bottom - 12;
+    const top = spaceBelow >= 220 ? (rect.bottom + 6) : Math.max(12, rect.top - maxH - 6);
+    pop.style.width = `${popW}px`;
+    pop.style.left = `${Math.round(left)}px`;
+    pop.style.top = `${Math.round(top)}px`;
+  }
+
+  function _closeSymbolSearch() {
+    _TT.searchOpen = false;
+    const wrap = document.getElementById('pqTtSymbol');
+    const pop = document.getElementById('ttSymPop');
+    if (wrap) wrap.classList.remove('is-open');
+    if (pop) pop.classList.remove('is-open');
+  }
+
+  window.ttToggleSymbolSearch = function ttToggleSymbolSearch(ev) {
+    if (ev) ev.stopPropagation();
+    const wrap = document.getElementById('pqTtSymbol');
+    const pop = document.getElementById('ttSymPop');
+    const inp = document.getElementById('ttSymSearchInput');
+    if (!wrap || !pop) return;
+    _TT.searchOpen = !_TT.searchOpen;
+    wrap.classList.toggle('is-open', _TT.searchOpen);
+    pop.classList.toggle('is-open', _TT.searchOpen);
+    if (_TT.searchOpen) {
+      _positionSymbolPop();
+      if (inp) {
+        inp.value = '';
+        setTimeout(() => inp.focus(), 20);
+      }
+      _TT.searchHiIdx = 0;
+      _fetchSymbolSearch('');
+    }
+  };
+
+  window.ttOnSymbolSearchInput = function ttOnSymbolSearchInput() {
+    const inp = document.getElementById('ttSymSearchInput');
+    const q = inp ? inp.value.trim() : '';
+    if (_TT.searchTimer) window.clearTimeout(_TT.searchTimer);
+    _TT.searchTimer = setTimeout(() => _fetchSymbolSearch(q), 140);
+  };
+
+  window.ttOnSymbolSearchKeydown = function ttOnSymbolSearchKeydown(ev) {
+    if (!ev) return;
+    const list = _TT.searchItems || [];
+    if (ev.key === 'Escape') {
+      ev.preventDefault();
+      _closeSymbolSearch();
+      return;
+    }
+    if (ev.key === 'ArrowDown') {
+      ev.preventDefault();
+      if (list.length) {
+        _TT.searchHiIdx = (_TT.searchHiIdx + 1) % list.length;
+        _renderSymbolSearchResults();
+      }
+      return;
+    }
+    if (ev.key === 'ArrowUp') {
+      ev.preventDefault();
+      if (list.length) {
+        _TT.searchHiIdx = (_TT.searchHiIdx - 1 + list.length) % list.length;
+        _renderSymbolSearchResults();
+      }
+      return;
+    }
+    if (ev.key === 'Enter') {
+      ev.preventDefault();
+      const inp = document.getElementById('ttSymSearchInput');
+      const raw = inp ? inp.value.trim().toUpperCase() : '';
+      if (list.length && list[_TT.searchHiIdx] && list[_TT.searchHiIdx].symbol) {
+        window.ttSelectSearchedSymbol(list[_TT.searchHiIdx].symbol);
+      } else if (raw) {
+        let sym = raw.replace(/\s+/g, '').replace('/', '');
+        if (_TT.market === 'crypto' && !/(USDT|USDC|BUSD|FDUSD)$/i.test(sym)) {
+          sym = sym + 'USDT';
+        }
+        window.ttSelectSearchedSymbol(sym);
+      }
+    }
+  };
+
+  window.ttSelectSearchedSymbol = function ttSelectSearchedSymbol(sym) {
+    const clean = String(sym || '').trim().toUpperCase();
+    _closeSymbolSearch();
+    if (!clean || clean === _TT.symbol) return;
+    _TT.symbol = clean;
+    _TT.priceTouched = false;
+    _TT.rightOffset = 0;
+    _TT.candles = [];
+    _TT.book = null;
+    _syncSymbolSelect();
+    _loadSnapshot();
+  };
+
+  if (typeof document !== 'undefined') {
+    document.addEventListener('click', (e) => {
+      if (!_TT.searchOpen) return;
+      const wrap = document.getElementById('pqTtSymbol');
+      const pop = document.getElementById('ttSymPop');
+      if ((wrap && wrap.contains(e.target)) || (pop && pop.contains(e.target))) return;
+      _closeSymbolSearch();
+    });
+    window.addEventListener('resize', () => {
+      if (_TT.searchOpen) _positionSymbolPop();
+    });
+    window.addEventListener('scroll', () => {
+      if (_TT.searchOpen) _positionSymbolPop();
+    }, true);
+  }
+
+  function _syncControlsDom() {
+    document.querySelectorAll('#ttIntervalPills button[data-tt-iv]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.ttIv === _TT.interval);
+    });
+    document.querySelectorAll('#ttIndPills button[data-tt-ind]').forEach((b) => {
+      const k = b.dataset.ttInd;
+      b.classList.toggle('active', Boolean(_TT.indicators[k]));
+    });
+    document.querySelectorAll('#ttSubIndPills button[data-tt-sub]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.ttSub === _TT.subIndicator);
+    });
+    document.querySelectorAll('#ttMarketSeg button[data-tt-mkt]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.ttMkt === _TT.market);
+    });
+    document.querySelectorAll('#ttModeSeg button[data-tt-mode]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.ttMode === _TT.mode);
+    });
+    document.querySelectorAll('#ttSideSeg button[data-tt-side]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.ttSide === _TT.side);
+    });
+    document.querySelectorAll('#ttTypeSeg button[data-tt-type]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.ttType === _TT.orderType);
+    });
+    document.querySelectorAll('#ttSizeModeSeg button[data-tt-sz]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.ttSz === _TT.sizeMode);
+    });
+    document.querySelectorAll('#ttBottomTabs button[data-tt-btab]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.ttBtab === _TT.bottomTab);
+    });
+
+    const szAssetBtn = document.getElementById('ttSzAssetBtn');
+    if (szAssetBtn) {
+      szAssetBtn.textContent = _TT.market === 'tradfi'
+        ? _L(`按股数 (${_baseAsset()})`, `By Shares (${_baseAsset()})`)
+        : _L(`按 ${_baseAsset()}`, `By ${_baseAsset()}`);
+    }
+    const szUsdBtn = document.getElementById('ttSzUsdBtn');
+    if (szUsdBtn) szUsdBtn.textContent = _L(`按 ${_quoteCur()}`, `By ${_quoteCur()}`);
+
+    const pxInp = document.getElementById('ttPriceInput');
+    const pxUnit = document.getElementById('ttPriceUnit');
+    const amtUnit = document.getElementById('ttAmountUnit');
+    if (pxUnit) pxUnit.textContent = _quoteCur();
+    if (amtUnit) amtUnit.textContent = _TT.sizeMode === 'usd' ? _quoteCur() : _baseAsset();
+    if (pxInp) {
+      pxInp.disabled = _TT.orderType === 'MARKET';
+      if (_TT.orderType === 'MARKET' && _TT.book) {
+        const px = _TT.side === 'BUY' ? _TT.book.ask : _TT.book.bid;
+        pxInp.value = Number(px || _TT.book.mid_price || 0).toFixed(_TT.book.price_decimals || 2);
+      }
+    }
+
+    const subBtn = document.getElementById('ttSubmitOrderBtn');
+    if (subBtn) {
+      subBtn.classList.toggle('is-buy', _TT.side === 'BUY');
+      subBtn.classList.toggle('is-sell', _TT.side === 'SELL');
+      subBtn.classList.toggle('is-live', _TT.mode === 'live');
+      const actionTxt = _TT.side === 'BUY'
+        ? _L(`买入 ${_baseAsset()}`, `Buy ${_baseAsset()}`)
+        : _L(`卖出 ${_baseAsset()}`, `Sell ${_baseAsset()}`);
+      subBtn.textContent = _TT.mode === 'live' ? `${_L('实盘', 'LIVE')} · ${actionTxt}` : actionTxt;
+    }
+
+    const liveWarn = document.getElementById('ttLiveSafetyNote');
+    if (liveWarn) {
+      if (_TT.mode === 'live') {
+        liveWarn.style.display = 'block';
+        const sf = _TT.liveSafety || {};
+        if (sf.can_trade_live) {
+          liveWarn.className = 'tt-live-note is-ok';
+          const permTag = sf.vault_permanent ? _L(' · 金库永久解封', ' · Vault Permanent') : '';
+          liveWarn.textContent = _L(
+            `实盘安全门禁已就绪${permTag} · 单笔上限 ${_fmtUsd(sf.max_order_usd || 250)} · 提交时需弹窗二次确认`,
+            `Live Gate Ready${permTag} · Single Cap ${_fmtUsd(sf.max_order_usd || 250)} · 2-Step Confirm on Submit`
+          );
+        } else {
+          liveWarn.className = 'tt-live-note is-warn';
+          const isEn = typeof _curLang !== 'undefined' && _curLang === 'en';
+          const reasonMsg = isEn
+            ? ((sf.reasons_en && sf.reasons_en[0]) || 'Unseal PrismVault and disable KILL switch first.')
+            : ((sf.reasons && sf.reasons[0]) || '需先解封金库并关闭 KILL 开关');
+          liveWarn.textContent = _L(`实盘受保护：${reasonMsg}`, `Live Protected: ${reasonMsg}`);
+        }
+      } else {
+        liveWarn.style.display = 'none';
+      }
+    }
+  }
+
+  function _renderStatusHeader() {
+    const pairEl = document.getElementById('ttTopPairLabel');
+    const venueBadgeEl = document.getElementById('ttVenueBadge');
+    const healthEl = document.getElementById('ttTopHealthPill');
+    const streamEl = document.getElementById('ttTopStreamMeta');
+    const metaChips = document.getElementById('ttChartMetaChips');
+    const bk = _TT.book || {};
+    const session = String(bk.market_session || '');
+    const isClosed = _TT.market === 'tradfi' && session === 'closed';
+    const isWsLive = _TT.market === 'crypto' && _TT.wsConnected;
+
+    if (pairEl) {
+      const venueTag = _TT.market === 'crypto' ? _L('现货', 'Spot') : _L('美股', 'US Equity');
+      pairEl.innerHTML = `<strong>${_esc(_TT.symbol)}</strong><span>/ ${venueTag}</span>`;
+    }
+    if (venueBadgeEl) {
+      venueBadgeEl.textContent = _venueDisplayLabel();
+    }
+    if (healthEl) {
+      if (isWsLive) {
+        healthEl.className = 'tt-health-pill is-ok';
+        healthEl.innerHTML = `<i class="tt-dot tt-dot-pulse"></i>${_L('WS 实时直连', 'WS Live')}`;
+      } else if (isClosed) {
+        healthEl.className = 'tt-health-pill is-warn';
+        healthEl.innerHTML = `<i class="tt-dot"></i>${_L('美股休市', 'Market Closed')}`;
+      } else if (bk.healthy !== false) {
+        const sessTxt = session === 'pre_market'
+          ? _L('盘前实时', 'Pre-Market')
+          : (session === 'after_hours' ? _L('盘后实时', 'After-Hours') : _L('行情实时', 'Live Feed'));
+        healthEl.className = 'tt-health-pill is-ok';
+        healthEl.innerHTML = `<i class="tt-dot tt-dot-pulse"></i>${sessTxt}`;
+      } else {
+        healthEl.className = 'tt-health-pill is-warn';
+        healthEl.innerHTML = `<i class="tt-dot"></i>${_L('离线参考', 'Offline Ref')}`;
+      }
+    }
+    if (streamEl) {
+      const srcMap = {
+        binance_ws_live: _L('币安 L2 毫秒直连', 'Binance L2 WS'),
+        binance_l2_live: _L('币安 L2 盘口', 'Binance L2'),
+        schwab_l1_live: _L('嘉信 L1 NBBO', 'Schwab L1 NBBO'),
+        yahoo_l1_proxy: _L('雅虎代理报价', 'Yahoo L1 Proxy'),
+        offline_reference: _L('离线参考', 'Offline Ref'),
+      };
+      const feedKey = isWsLive ? 'binance_ws_live' : bk.feed_source;
+      const srcTxt = srcMap[feedKey] || feedKey || _L('就绪', 'Ready');
+      const spreadTxt = bk.spread_bps != null ? `${Number(bk.spread_bps).toFixed(2)} bps` : '--';
+      const qTime = bk.quote_time_ms ? _fmtClockHms(bk.quote_time_ms) : (bk.quote_time_str || '--:--:--');
+      const switchHint = isClosed
+        ? ` <span class="tt-stream-sep">·</span> <button type="button" class="tt-stream-jump" onclick="openVenueInNewTab('binance')">${_L('新标签页开币安 ↗', 'Open Binance Tab ↗')}</button>`
+        : '';
+      streamEl.innerHTML =
+        `<span class="tt-stream-k">${_L('行情流', 'STREAM')}</span> ` +
+        `<span class="tt-stream-v">${_esc(srcTxt)}</span> ` +
+        `<span class="tt-stream-sep">·</span> ` +
+        `<span class="tt-stream-sp">${_L('点差', 'Spread')} ${spreadTxt}</span> ` +
+        `<span class="tt-stream-sep">·</span> ` +
+        `<span class="tt-stream-ts" title="${_L('最近真实报价时间', 'Latest quote timestamp')}">${_esc(qTime)}</span>` +
+        switchHint;
+    }
+    if (metaChips) {
+      const activeInds = Object.keys(_TT.indicators)
+        .filter((k) => _TT.indicators[k])
+        .map((k) => k.toUpperCase());
+      const cd = _formatBarCountdown();
+      metaChips.innerHTML = [
+        `<span class="tt-meta-chip">${_esc(_TT.interval.toUpperCase())} OHLCV</span>`,
+        `<span class="tt-meta-chip">${_TT.candles.length} Bars</span>`,
+        ...(cd ? [`<span class="tt-meta-chip tt-meta-cd">${_esc(cd)}</span>`] : []),
+        ...activeInds.map((x) => `<span class="tt-meta-chip is-accent">${x}</span>`),
+      ].join('');
+    }
+  }
+
+  function _renderOrderBookAndTrades() {
+    const bk = _TT.book;
+    const obEl = document.getElementById('ttOrderBookBody');
+    const trEl = document.getElementById('ttRecentTradesBody');
+    if (!bk || !obEl || !trEl) return;
+
+    const pDec = bk.price_decimals != null ? bk.price_decimals : 2;
+    const qDec = bk.qty_decimals != null ? bk.qty_decimals : 4;
+    const isL1 = bk.depth_mode === 'l1_nbbo';
+
+    // 动态同步盘口与成交卡片的真实标题与表头（L2 深度 vs 诚实 L1 NBBO）
+    const obCard = obEl.closest('.tt-book-card');
+    if (obCard) {
+      const h3 = obCard.querySelector('h3');
+      const cols = obCard.querySelector('.tt-ob-cols');
+      if (h3) {
+        h3.textContent = isL1
+          ? _L('嘉信 L1 最优盘口 (NBBO)', 'Schwab L1 NBBO Quote')
+          : _L('实时买卖盘口 (L2)', 'Live Order Book (L2)');
+      }
+      if (cols) cols.style.display = isL1 ? 'none' : '';
+    }
+    const trCard = trEl.closest('.tt-book-card');
+    if (trCard) {
+      const h3 = trCard.querySelector('h3');
+      if (h3) {
+        h3.textContent = bk.tape_mode === 'bar_tape_1m'
+          ? _L('近期分钟成交节拍 (1m)', 'Recent 1m Bar Tape')
+          : _L('最新逐笔成交 (Tick)', 'Live Trade Tape (Tick)');
+      }
+    }
+
+    const flashCls = _TT.priceFlashDir === 'up'
+      ? ' is-flash-up'
+      : (_TT.priceFlashDir === 'down' ? ' is-flash-down' : '');
+
+    if (isL1) {
+      const askPx = Number(bk.ask || 0);
+      const bidPx = Number(bk.bid || 0);
+      const askSz = Number(bk.ask_size || 0);
+      const bidSz = Number(bk.bid_size || 0);
+      const totSz = Math.max(1, askSz + bidSz);
+      const bidPct = askSz + bidSz > 0 ? Math.round((bidSz / totSz) * 100) : 50;
+      const askPct = 100 - bidPct;
+      const regClose = Number(bk.regular_close || 0);
+      const regPct = Number(bk.regular_pct || 0);
+      const ds = bk.day_stats || {};
+      const hasExtDiff = regClose > 0 && Math.abs(Number(bk.last_price || 0) - regClose) >= 0.02;
+      const sessionBadge = bk.market_session === 'closed'
+        ? `<span class="tt-l1-badge is-closed">${_L('休市 · 非交易时段', 'Market Closed')}</span>`
+        : (bk.market_session === 'after_hours'
+          ? `<span class="tt-l1-badge is-ext">${_L('盘后扩展时段', 'After-Hours')}</span>`
+          : (bk.market_session === 'pre_market'
+            ? `<span class="tt-l1-badge is-ext">${_L('盘前扩展时段', 'Pre-Market')}</span>`
+            : `<span class="tt-l1-badge is-open">${_L('盘中 L1 实时', 'Regular Live')}</span>`));
+
+      obEl.innerHTML = `
+        <div class="tt-l1-wrap">
+          <div class="tt-l1-head">
+            <span class="tt-l1-exch">${_esc(bk.exchange || 'US')} · L1 NBBO</span>
+            ${sessionBadge}
+          </div>
+
+          <div class="tt-l1-quotes">
+            <div class="tt-l1-side is-ask" onclick="ttPickBookPrice('${askPx.toFixed(pDec)}')" title="${_L('点击回填卖一价', 'Fill best ask')}">
+              <span class="tt-l1-k">${_L('卖一 Ask', 'Best Ask')}</span>
+              <strong class="tt-l1-px">${_fmtPx(askPx, pDec)}</strong>
+              <span class="tt-l1-sz">${askSz > 0 ? `${_fmtQty(askSz, 0)} ${_L('股', 'sh')}` : '--'}</span>
+            </div>
+            <div class="tt-l1-side is-bid" onclick="ttPickBookPrice('${bidPx.toFixed(pDec)}')" title="${_L('点击回填买一价', 'Fill best bid')}">
+              <span class="tt-l1-k">${_L('买一 Bid', 'Best Bid')}</span>
+              <strong class="tt-l1-px">${_fmtPx(bidPx, pDec)}</strong>
+              <span class="tt-l1-sz">${bidSz > 0 ? `${_fmtQty(bidSz, 0)} ${_L('股', 'sh')}` : '--'}</span>
+            </div>
+          </div>
+
+          <div class="tt-l1-imbalance" title="${_L('买一/卖一实时挂单量占比', 'L1 Bid/Ask Size Ratio')}">
+            <div class="tt-l1-imb-labels">
+              <span class="is-bid">${_L('买盘', 'Bid')} ${bidPct}%</span>
+              <span class="tt-l1-sp">${_L('点差', 'Spread')} ${Number(bk.spread_bps || 0).toFixed(2)} bps</span>
+              <span class="is-ask">${_L('卖盘', 'Ask')} ${askPct}%</span>
+            </div>
+            <div class="tt-l1-imb-bar">
+              <i class="is-bid" style="width:${bidPct}%"></i>
+              <i class="is-ask" style="width:${askPct}%"></i>
+            </div>
+          </div>
+
+          <div class="tt-ob-mid${flashCls}" onclick="ttPickBookPrice('${Number(bk.mid_price || 0).toFixed(pDec)}')" title="${_L('点击填入中间价', 'Click to fill mid price')}">
+            <strong class="tt-ob-mid-px">${_fmtPx(bk.last_price || bk.mid_price, pDec)}</strong>
+            <span class="tt-ob-mid-lbl">${hasExtDiff ? _L('盘后最新报价', 'Extended Quote') : _L('L1 最新报价', 'L1 Last Price')}</span>
+          </div>
+
+          ${hasExtDiff ? `
+          <div class="tt-l1-ext-note">
+            <span>${_L('常规盘收盘', 'Regular Close')} <b>${_fmtPx(regClose, pDec)}</b></span>
+            <span class="${regPct >= 0 ? 'is-gain' : 'is-loss'}">${regPct >= 0 ? '+' : ''}${regPct.toFixed(2)}%</span>
+          </div>` : ''}
+
+          <div class="tt-l1-stats">
+            <div><span>${_L('今开', 'Open')}</span><b>${ds.open > 0 ? _fmtPx(ds.open, pDec) : '--'}</b></div>
+            <div><span>${_L('最高', 'High')}</span><b>${ds.high > 0 ? _fmtPx(ds.high, pDec) : '--'}</b></div>
+            <div><span>${_L('最低', 'Low')}</span><b>${ds.low > 0 ? _fmtPx(ds.low, pDec) : '--'}</b></div>
+            <div><span>${_L('日成交量', 'Volume')}</span><b>${_fmtCompactVol(ds.volume)}</b></div>
+          </div>
+
+          <div class="tt-l1-foot">
+            <span>${_L('报价时间', 'Quote Time')} ${_esc(bk.quote_time_ms ? _fmtClockHms(bk.quote_time_ms) : (bk.quote_time_str || '--'))}</span>
+            <span>${_L('真实一档 · 零伪造深度', 'True L1 · No Synthetic Depth')}</span>
+          </div>
+        </div>`;
+    } else {
+      const asks = Array.isArray(bk.asks) ? bk.asks.slice(-6) : [];
+      const bids = Array.isArray(bk.bids) ? bk.bids.slice(0, 6) : [];
+      const maxTotal = Math.max(
+        1,
+        ...asks.map((r) => Number(r.total) || 0),
+        ...bids.map((r) => Number(r.total) || 0)
+      );
+
+      const rowHtml = (r, sideCls) => {
+        const pct = Math.min(100, Math.max(6, ((Number(r.total) || 0) / maxTotal) * 100));
+        const rawPx = Number(r.price).toFixed(pDec);
+        return `<div class="tt-ob-row ${sideCls}" onclick="ttPickBookPrice('${rawPx}')" title="${_L(`点击回填限价 ${rawPx}`, `Click to fill limit price ${rawPx}`)}">
+          <span class="tt-ob-bar" style="width:${pct.toFixed(1)}%"></span>
+          <span class="tt-ob-px">${_fmtPx(r.price, pDec)}</span>
+          <span class="tt-ob-amt">${_fmtQty(r.amount, qDec)}</span>
+          <span class="tt-ob-tot">${_fmtPx(r.total, 2)}</span>
+        </div>`;
+      };
+
+      const midHtml = `<div class="tt-ob-mid${flashCls}" onclick="ttPickBookPrice('${Number(bk.mid_price || 0).toFixed(pDec)}')" title="${_L('点击填入中间价', 'Click to fill mid price')}">
+        <strong class="tt-ob-mid-px">${_fmtPx(bk.mid_price, pDec)}</strong>
+        <span class="tt-ob-mid-lbl">${_L('盘口中间价', 'Mid Price')}</span>
+      </div>`;
+
+      obEl.innerHTML =
+        asks.map((r) => rowHtml(r, 'is-ask')).join('') +
+        midHtml +
+        bids.map((r) => rowHtml(r, 'is-bid')).join('');
+    }
+
+    const trades = Array.isArray(bk.recent_trades) ? bk.recent_trades.slice(0, 14) : [];
+    const isBarTape = bk.tape_mode === 'bar_tape_1m';
+    trEl.innerHTML = trades.length
+      ? trades
+          .map(
+            (t) => `<div class="tt-tr-row ${t.side === 'buy' ? 'is-buy' : 'is-sell'}">
+              <span class="tt-tr-px">${_fmtPx(t.price, pDec)}</span>
+              <span class="tt-tr-amt">${isBarTape ? _fmtCompactVol(t.amount) : _fmtQty(t.amount, qDec)}</span>
+              <span class="tt-tr-time">${_esc(t.time || '--')}</span>
+            </div>`
+          )
+          .join('')
+      : `<div class="tt-empty-mini">${_L('等待实时成交数据…', 'Waiting for live trades…')}</div>`;
+  }
+
+  function _renderAccountSummary() {
+    const acct = _TT.account;
+    const bk = _TT.book || {};
+    const box = document.getElementById('ttAccountStats');
+    if (!box) return;
+    if (!acct) {
+      box.innerHTML = `<div class="tt-empty-mini">${_L('正在加载账户状态…', 'Loading account status…')}</div>`;
+      return;
+    }
+
+    const base = _baseAsset();
+    const pDec = bk.price_decimals != null ? bk.price_decimals : 2;
+    const qDec = bk.qty_decimals != null ? bk.qty_decimals : 4;
+    const markPx = Number(bk.mid_price || 0);
+    const estEl = document.getElementById('ttOrderEstValue');
+
+    const amtVal = Number((document.getElementById('ttAmountInput') || {}).value) || 0;
+    const pxVal = _TT.orderType === 'MARKET'
+      ? Number((_TT.side === 'BUY' ? bk.ask : bk.bid) || markPx)
+      : (Number((document.getElementById('ttPriceInput') || {}).value) || markPx);
+    const estNotional = _TT.sizeMode === 'usd' ? amtVal : amtVal * pxVal;
+    const estQty = _TT.sizeMode === 'usd' ? (pxVal > 0 ? amtVal / pxVal : 0) : amtVal;
+    if (estEl) {
+      estEl.textContent = estNotional > 0
+        ? `${_L('预估', 'Est.')} ${_fmtUsd(estNotional)} · ${_fmtQty(estQty, qDec)} ${base}`
+        : `${_L('标记价', 'Mark')} ${_fmtPx(markPx, pDec)}`;
+    }
+
+    const pnlCls = Number(acct.total_pnl || 0) >= 0 ? 'is-gain' : 'is-loss';
+    const pnlSign = Number(acct.total_pnl || 0) >= 0 ? '+' : '';
+
+    box.innerHTML = `
+      <div class="tt-stat-row">
+        <div class="tt-stat-k">${_L('现金', 'Cash')} (${_quoteCur()})</div>
+        <div class="tt-stat-v">
+          <strong>${_fmtUsd(acct.cash_total)}</strong>
+          <span>${_L('可用', 'Avail')} ${_fmtUsd(acct.cash_available)} · ${_L('锁定', 'Locked')} ${_fmtUsd(acct.cash_locked)}</span>
+        </div>
+      </div>
+      <div class="tt-stat-row">
+        <div class="tt-stat-k">${_esc(base)} / ${_L('仓位', 'Position')}</div>
+        <div class="tt-stat-v">
+          <strong>${_fmtQty(acct.position_qty, qDec)} ${_esc(base)}</strong>
+          <span>${_L('可用', 'Avail')} ${_fmtQty(acct.position_available, qDec)} · ${_L('锁定', 'Locked')} ${_fmtQty(acct.position_locked, qDec)}</span>
+        </div>
+      </div>
+      <div class="tt-stat-row">
+        <div class="tt-stat-k">${_L('账户估值', 'Equity')}</div>
+        <div class="tt-stat-v">
+          <strong>${_fmtUsd(acct.equity)}</strong>
+          <span class="${pnlCls}">${pnlSign}${_fmtUsd(acct.total_pnl)} (${pnlSign}${Number(acct.total_pnl_pct || 0).toFixed(2)}%) · ${_L('标记', 'Mark')} ${_fmtPx(markPx, pDec)}</span>
+        </div>
+      </div>
+    `;
+  }
+
+  function _renderBottomPanel() {
+    const acct = _TT.account;
+    const body = document.getElementById('ttBottomBody');
+    const cOrd = document.getElementById('ttCountOrders');
+    const cPos = document.getElementById('ttCountPositions');
+    const cFill = document.getElementById('ttCountFills');
+    if (!body || !acct) return;
+
+    const orders = Array.isArray(acct.open_orders) ? acct.open_orders : [];
+    const positions = Array.isArray(acct.positions) ? acct.positions : [];
+    const fills = Array.isArray(acct.fills) ? acct.fills : [];
+    if (cOrd) cOrd.textContent = String(orders.length);
+    if (cPos) cPos.textContent = String(positions.length);
+    if (cFill) cFill.textContent = String(fills.length);
+
+    if (_TT.bottomTab === 'orders') {
+      if (!orders.length) {
+        body.innerHTML = `<div class="tt-empty-mini">${_L('当前暂无未成交限价挂单。挂低于卖一的买单或高于买一的卖单将在此排队等待撮合。', 'No open limit orders. Bids below best ask or asks above best bid queue here for matching.')}</div>`;
+        return;
+      }
+      body.innerHTML = `<div class="tt-mini-list">${orders
+        .map(
+          (o) => `<div class="tt-mini-item">
+            <div class="tt-mi-main">
+              <span class="tt-side-tag ${o.side === 'BUY' ? 'is-buy' : 'is-sell'}">${o.side}</span>
+              <strong>${_esc(o.symbol)}</strong>
+              <span class="tt-mi-num">${_fmtQty(o.quantity, 5)} @ ${_fmtPx(o.limit_price, 2)}</span>
+            </div>
+            <button type="button" class="tt-cancel-btn" onclick="ttCancelOrder('${_esc(o.order_id)}')">${_L('撤单', 'Cancel')}</button>
+          </div>`
+        )
+        .join('')}</div>`;
+      return;
+    }
+
+    if (_TT.bottomTab === 'positions') {
+      if (!positions.length) {
+        body.innerHTML = `<div class="tt-empty-mini">${_L('暂无模拟盘持仓。点击上方买入按钮立即建立第一笔测试头寸。', 'No open paper positions. Click Buy above to open your first test position.')}</div>`;
+        return;
+      }
+      body.innerHTML = `<div class="tt-mini-list">${positions
+        .map((p) => {
+          const pc = Number(p.unrealized_pnl || 0) >= 0 ? 'is-gain' : 'is-loss';
+          return `<div class="tt-mini-item">
+            <div class="tt-mi-main">
+              <strong>${_esc(p.display_symbol || p.symbol)}</strong>
+              <span class="tt-mi-num">${_fmtQty(p.quantity, 5)} · ${_L('均价', 'Avg')} ${_fmtPx(p.avg_price, 2)}</span>
+              <span class="tt-mi-pnl ${pc}">${Number(p.unrealized_pnl || 0) >= 0 ? '+' : ''}${_fmtUsd(p.unrealized_pnl)}</span>
+            </div>
+            <button type="button" class="tt-cancel-btn" onclick="ttFlattenSymbol('${_esc(p.symbol)}')">${_L('平仓', 'Flatten')}</button>
+          </div>`;
+        })
+        .join('')}</div>`;
+      return;
+    }
+
+    if (!fills.length) {
+      body.innerHTML = `<div class="tt-empty-mini">${_L('暂无成交记录。', 'No fill records yet.')}</div>`;
+      return;
+    }
+    body.innerHTML = `<div class="tt-mini-list">${fills
+      .slice(0, 12)
+      .map(
+        (f) => `<div class="tt-mini-item">
+          <div class="tt-mi-main">
+            <span class="tt-side-tag ${f.side === 'BUY' ? 'is-buy' : 'is-sell'}">${_esc(f.side)}</span>
+            <strong>${_esc(f.symbol)}</strong>
+            <span class="tt-mi-num">${_fmtQty(f.quantity, 5)} @ ${_fmtPx(f.price, 2)}</span>
+          </div>
+          <span class="tt-mi-sub">${_fmtUsd(f.notional || (Number(f.quantity) * Number(f.price)))}</span>
+        </div>`
+      )
+      .join('')}</div>`;
+  }
+
+  /* ==================== 三联专业图表渲染（PRICE + VOLUME + INDICATORS） ==================== */
+
+  function _prepCanvas(id, minH) {
+    const cv = document.getElementById(id);
+    if (!cv || !cv.parentElement) return null;
+    const rect = cv.parentElement.getBoundingClientRect();
+    const w = Math.max(280, Math.floor(rect.width));
+    const h = Math.max(minH || 100, Math.floor(rect.height || minH || 100));
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    if (cv.width !== Math.floor(w * dpr) || cv.height !== Math.floor(h * dpr)) {
+      cv.width = Math.floor(w * dpr);
+      cv.height = Math.floor(h * dpr);
+      cv.style.width = w + 'px';
+      cv.style.height = h + 'px';
+    }
+    const ctx = cv.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    return { cv, ctx, w, h };
+  }
+
+  function _palette() {
+    if (_isLight()) {
+      return {
+        bg: '#ffffff',
+        grid: 'rgba(15, 23, 42, 0.06)',
+        text: '#64748b',
+        textStrong: '#0f172a',
+        up: '#059669',
+        down: '#e11d48',
+        upSoft: 'rgba(5, 150, 105, 0.42)',
+        downSoft: 'rgba(225, 29, 72, 0.42)',
+        sma20: '#f59e0b',
+        ema50: '#3b82f6',
+        boll: 'rgba(148, 163, 184, 0.72)',
+        vwap: '#8b5cf6',
+        cross: 'rgba(15, 23, 42, 0.35)',
+        tagBg: '#0f172a',
+        tagTxt: '#ffffff',
+      };
+    }
+    return {
+      bg: 'transparent',
+      grid: 'rgba(148, 163, 184, 0.08)',
+      text: '#7f91ad',
+      textStrong: '#e6eefc',
+      up: '#2dd4a0',
+      down: '#f45b69',
+      upSoft: 'rgba(45, 212, 160, 0.46)',
+      downSoft: 'rgba(244, 91, 105, 0.46)',
+      sma20: '#f5b041',
+      ema50: '#5ba4ff',
+      boll: 'rgba(148, 163, 184, 0.50)',
+      vwap: '#a78bfa',
+      cross: 'rgba(226, 232, 240, 0.32)',
+      tagBg: '#27364f',
+      tagTxt: '#f1f5f9',
+    };
+  }
+
+  function _drawLine(ctx, arr, startIdx, endIdx, xOf, yOf, color, width, dash) {
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = width || 1.4;
+    if (dash) ctx.setLineDash(dash);
+    ctx.beginPath();
+    let started = false;
+    for (let i = startIdx; i < endIdx; i++) {
+      const v = arr[i];
+      if (v == null || !Number.isFinite(v)) {
+        started = false;
+        continue;
+      }
+      const x = xOf(i);
+      const y = yOf(v);
+      if (!started) {
+        ctx.moveTo(x, y);
+        started = true;
+      } else {
+        ctx.lineTo(x, y);
+      }
+    }
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function _renderAllCharts() {
+    const candles = _TT.candles;
+    const hudEl = document.getElementById('ttPriceHud');
+    const pPrep = _prepCanvas('ttPriceCanvas', 280);
+    const vPrep = _prepCanvas('ttVolCanvas', 108);
+    const iPrep = _prepCanvas('ttIndCanvas', 108);
+    if (!pPrep || !vPrep || !iPrep) return;
+
+    const pal = _palette();
+    if (!candles || candles.length < 2) {
+      pPrep.ctx.fillStyle = pal.text;
+      pPrep.ctx.font = '13px var(--font-ui)';
+      pPrep.ctx.fillText(_L('正在同步实时 K 线与指标…', 'Syncing live candles & indicators…'), 18, 36);
+      return;
+    }
+
+    const indApi = window.PrismKlineIndicators || {};
+    const closes = candles.map((c) => Number(c.c));
+    const sma20 = indApi.calcSMA ? indApi.calcSMA(closes, 20) : [];
+    const ema50 = indApi.calcEMA ? indApi.calcEMA(closes, 50) : [];
+    const boll = indApi.calcBOLL ? indApi.calcBOLL(closes, 20, 2) : { upper: [], lower: [] };
+    const vwap = indApi.calcVWAP ? indApi.calcVWAP(candles) : [];
+    const macd = indApi.calcMACD ? indApi.calcMACD(closes, 12, 26, 9) : { dif: [], dea: [], hist: [] };
+    const rsi = indApi.calcRSI ? indApi.calcRSI(closes, 14) : [];
+
+    const n = candles.length;
+    const vis = Math.max(24, Math.min(n, _TT.visibleCount));
+    const maxOff = Math.max(0, n - vis);
+    _TT.rightOffset = Math.max(0, Math.min(maxOff, _TT.rightOffset));
+    const endIdx = n - _TT.rightOffset;
+    const startIdx = Math.max(0, endIdx - vis);
+    const span = Math.max(1, endIdx - startIdx);
+
+    const padL = 12;
+    const padR = 68;
+    const plotW = Math.max(120, pPrep.w - padL - padR);
+    const step = plotW / span;
+    const barW = Math.max(2, Math.min(11, step * 0.68));
+    const xOf = (idx) => padL + (idx - startIdx + 0.5) * step;
+
+    let activeIdx = endIdx - 1;
+    if (_TT.hoverX >= padL && _TT.hoverX <= padL + plotW) {
+      const rel = Math.floor((_TT.hoverX - padL) / step);
+      activeIdx = Math.max(startIdx, Math.min(endIdx - 1, startIdx + rel));
+    }
+    _TT.hoverIdx = activeIdx;
+
+    const dec = (_TT.book && _TT.book.price_decimals != null) ? _TT.book.price_decimals : 2;
+    const curC = candles[activeIdx];
+    if (hudEl && curC) {
+      const s20 = sma20[activeIdx];
+      const e50 = ema50[activeIdx];
+      const md = macd.dif[activeIdx];
+      hudEl.innerHTML =
+        `<span class="tt-hud-time">${_fmtTimeShort(curC.t)}</span>` +
+        `<span>O <b>${_fmtPx(curC.o, dec)}</b></span>` +
+        `<span>H <b>${_fmtPx(curC.h, dec)}</b></span>` +
+        `<span>L <b>${_fmtPx(curC.l, dec)}</b></span>` +
+        `<span class="${curC.c >= curC.o ? 'is-gain' : 'is-loss'}">C <b>${_fmtPx(curC.c, dec)}</b></span>` +
+        (_TT.indicators.sma20 && s20 != null ? `<span class="tt-hud-sma">SMA20 ${_fmtPx(s20, dec)}</span>` : '') +
+        (_TT.indicators.ema50 && e50 != null ? `<span class="tt-hud-ema">EMA50 ${_fmtPx(e50, dec)}</span>` : '') +
+        (md != null ? `<span class="tt-hud-macd">MACD ${md.toFixed(2)}</span>` : '');
+    }
+
+    // 计算对齐的 X 轴时间刻度索引（5~7 个自适应不重叠刻度）
+    const tickCount = Math.max(4, Math.min(7, Math.floor(plotW / 112)));
+    const tickIndices = [];
+    const seenDates = new Set();
+    for (let k = 0; k < tickCount; k++) {
+      const frac = tickCount === 1 ? 0.5 : (k + 0.35) / tickCount;
+      const idx = Math.min(endIdx - 1, Math.max(startIdx, Math.round(startIdx + frac * (span - 1))));
+      if (tickIndices.length && tickIndices[tickIndices.length - 1].idx === idx) continue;
+      const dt = new Date(Number(candles[idx].t) * 1000);
+      const dayKey = `${dt.getFullYear()}-${dt.getMonth()}-${dt.getDate()}`;
+      const showDate = k === 0 || !seenDates.has(dayKey);
+      seenDates.add(dayKey);
+      tickIndices.push({ idx, x: xOf(idx), label: _fmtAxisTime(candles[idx].t, _TT.interval, showDate) });
+    }
+
+    function _drawTimeAxis(ctx, w, botY, drawHoverPill) {
+      ctx.save();
+      ctx.strokeStyle = pal.grid;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(padL, botY);
+      ctx.lineTo(w - padR, botY);
+      ctx.stroke();
+
+      ctx.font = '10px var(--font-code)';
+      ctx.fillStyle = pal.text;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      tickIndices.forEach((tk) => {
+        if (tk.x < padL + 26 || tk.x > w - padR - 26) return;
+        ctx.beginPath();
+        ctx.moveTo(tk.x, botY);
+        ctx.lineTo(tk.x, botY + 4);
+        ctx.stroke();
+        ctx.fillText(tk.label, tk.x, botY + 13);
+      });
+
+      if (drawHoverPill && _TT.hoverX >= padL && _TT.hoverX <= padL + plotW && curC) {
+        const hx = xOf(activeIdx);
+        const pillTxt = _fmtAxisTime(curC.t, _TT.interval, true);
+        const tw = Math.max(66, ctx.measureText(pillTxt).width + 14);
+        const px = Math.max(padL, Math.min(w - padR - tw, hx - tw / 2));
+        const py = botY + 3;
+        const ph = 18;
+        ctx.fillStyle = _isLight() ? '#1d1d1f' : '#2563eb';
+        ctx.beginPath();
+        if (ctx.roundRect) {
+          ctx.roundRect(px, py, tw, ph, 5);
+        } else {
+          ctx.rect(px, py, tw, ph);
+        }
+        ctx.fill();
+        ctx.fillStyle = '#ffffff';
+        ctx.font = '600 10px var(--font-code)';
+        ctx.fillText(pillTxt, px + tw / 2, py + ph / 2 + 0.5);
+      }
+      ctx.restore();
+    }
+
+    /* --- 1) PRICE 主图 --- */
+    {
+      const { ctx, w, h } = pPrep;
+      const topY = 14;
+      const botY = h - 26;
+      let hi = -Infinity;
+      let lo = Infinity;
+      for (let i = startIdx; i < endIdx; i++) {
+        const c = candles[i];
+        if (c.h > hi) hi = c.h;
+        if (c.l < lo) lo = c.l;
+        if (_TT.indicators.boll && boll.upper[i] != null) {
+          if (boll.upper[i] > hi) hi = boll.upper[i];
+          if (boll.lower[i] < lo) lo = boll.lower[i];
+        }
+      }
+      const padRange = Math.max((hi - lo) * 0.08, hi * 0.0005, 1e-6);
+      hi += padRange;
+      lo -= padRange;
+      const yOf = (val) => topY + ((hi - val) / Math.max(1e-9, hi - lo)) * (botY - topY);
+      const valOfY = (yy) => hi - ((yy - topY) / Math.max(1, botY - topY)) * (hi - lo);
+
+      ctx.font = '10.5px var(--font-code)';
+      ctx.fillStyle = pal.text;
+      ctx.strokeStyle = pal.grid;
+      ctx.lineWidth = 1;
+      for (let g = 0; g <= 4; g++) {
+        const yy = topY + ((botY - topY) * g) / 4;
+        const pVal = hi - ((hi - lo) * g) / 4;
+        ctx.beginPath();
+        ctx.moveTo(padL, yy);
+        ctx.lineTo(w - padR, yy);
+        ctx.stroke();
+        ctx.fillText(_fmtPx(pVal, dec), w - padR + 6, yy + 3.5);
+      }
+      ctx.save();
+      ctx.globalAlpha = 0.45;
+      tickIndices.forEach((tk) => {
+        ctx.beginPath();
+        ctx.moveTo(tk.x, topY);
+        ctx.lineTo(tk.x, botY);
+        ctx.stroke();
+      });
+      ctx.restore();
+
+      for (let i = startIdx; i < endIdx; i++) {
+        const c = candles[i];
+        const x = xOf(i);
+        const up = c.c >= c.o;
+        const col = up ? pal.up : pal.down;
+        ctx.strokeStyle = col;
+        ctx.fillStyle = col;
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.moveTo(x, yOf(c.h));
+        ctx.lineTo(x, yOf(c.l));
+        ctx.stroke();
+        const yO = yOf(c.o);
+        const yC = yOf(c.c);
+        const top = Math.min(yO, yC);
+        const bh = Math.max(1.4, Math.abs(yC - yO));
+        ctx.fillRect(x - barW / 2, top, barW, bh);
+      }
+
+      if (_TT.indicators.boll) {
+        _drawLine(ctx, boll.upper, startIdx, endIdx, xOf, yOf, pal.boll, 1.1, [3, 3]);
+        _drawLine(ctx, boll.lower, startIdx, endIdx, xOf, yOf, pal.boll, 1.1, [3, 3]);
+      }
+      if (_TT.indicators.sma20) _drawLine(ctx, sma20, startIdx, endIdx, xOf, yOf, pal.sma20, 1.5);
+      if (_TT.indicators.ema50) _drawLine(ctx, ema50, startIdx, endIdx, xOf, yOf, pal.ema50, 1.5);
+      if (_TT.indicators.vwap) _drawLine(ctx, vwap, startIdx, endIdx, xOf, yOf, pal.vwap, 1.3, [4, 2]);
+
+      if (_TT.account && Number(_TT.account.position_qty) > 0 && Number(_TT.account.position_avg_price) > 0) {
+        const py = yOf(Number(_TT.account.position_avg_price));
+        if (py >= topY && py <= botY) {
+          ctx.save();
+          ctx.strokeStyle = '#38bdf8';
+          ctx.setLineDash([5, 4]);
+          ctx.lineWidth = 1.2;
+          ctx.beginPath();
+          ctx.moveTo(padL, py);
+          ctx.lineTo(w - padR, py);
+          ctx.stroke();
+          ctx.fillStyle = '#38bdf8';
+          ctx.fillText(`AVG ${_fmtPx(_TT.account.position_avg_price, dec)}`, padL + 6, py - 4);
+          ctx.restore();
+        }
+      }
+      if (_TT.account && Array.isArray(_TT.account.open_orders)) {
+        _TT.account.open_orders
+          .filter((o) => o.symbol === _TT.symbol)
+          .slice(0, 4)
+          .forEach((o) => {
+            const oy = yOf(Number(o.limit_price));
+            if (oy >= topY && oy <= botY) {
+              ctx.save();
+              const oc = o.side === 'BUY' ? pal.up : pal.down;
+              ctx.strokeStyle = oc;
+              ctx.setLineDash([3, 3]);
+              ctx.lineWidth = 1.1;
+              ctx.beginPath();
+              ctx.moveTo(padL, oy);
+              ctx.lineTo(w - padR, oy);
+              ctx.stroke();
+              ctx.fillStyle = oc;
+              ctx.fillText(`${o.side} ${_fmtPx(o.limit_price, dec)}`, padL + 6, oy - 3);
+              ctx.restore();
+            }
+          });
+      }
+
+      const lastC = candles[endIdx - 1];
+      if (lastC) {
+        const ly = Math.max(topY + 10, Math.min(botY - 16, yOf(lastC.c)));
+        const lc = lastC.c >= lastC.o ? pal.up : pal.down;
+        const cdTxt = _formatBarCountdown();
+        ctx.save();
+        ctx.strokeStyle = lc;
+        ctx.globalAlpha = 0.55;
+        ctx.setLineDash([2, 3]);
+        ctx.beginPath();
+        ctx.moveTo(padL, ly);
+        ctx.lineTo(w - padR, ly);
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = lc;
+        const tagH = cdTxt ? 28 : 18;
+        ctx.beginPath();
+        if (ctx.roundRect) {
+          ctx.roundRect(w - padR + 2, ly - 9, padR - 4, tagH, 4);
+        } else {
+          ctx.rect(w - padR + 2, ly - 9, padR - 4, tagH);
+        }
+        ctx.fill();
+        ctx.fillStyle = '#07131f';
+        ctx.font = 'bold 10.5px var(--font-code)';
+        ctx.fillText(_fmtPx(lastC.c, dec), w - padR + 6, ly + 3.5);
+        if (cdTxt) {
+          ctx.font = '600 9.5px var(--font-code)';
+          ctx.globalAlpha = 0.85;
+          ctx.fillText(cdTxt, w - padR + 6, ly + 15);
+        }
+        ctx.restore();
+      }
+
+      if (_TT.hoverX >= padL && _TT.hoverX <= padL + plotW) {
+        const hx = xOf(activeIdx);
+        ctx.save();
+        ctx.strokeStyle = pal.cross;
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        ctx.moveTo(hx, topY);
+        ctx.lineTo(hx, botY);
+        ctx.stroke();
+
+        if (_TT.hoverPane === 'price' && _TT.hoverY >= topY && _TT.hoverY <= botY) {
+          const hy = _TT.hoverY;
+          const hoverPx = valOfY(hy);
+          ctx.beginPath();
+          ctx.moveTo(padL, hy);
+          ctx.lineTo(w - padR, hy);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.fillStyle = _isLight() ? '#1d1d1f' : '#334155';
+          ctx.beginPath();
+          if (ctx.roundRect) {
+            ctx.roundRect(w - padR + 2, hy - 9, padR - 4, 18, 4);
+          } else {
+            ctx.rect(w - padR + 2, hy - 9, padR - 4, 18);
+          }
+          ctx.fill();
+          ctx.fillStyle = '#ffffff';
+          ctx.font = '600 10px var(--font-code)';
+          ctx.fillText(_fmtPx(hoverPx, dec), w - padR + 6, hy + 3.5);
+        }
+        ctx.restore();
+      }
+
+      _drawTimeAxis(ctx, w, botY, true);
+    }
+
+    /* --- 2) VOLUME 副图 --- */
+    {
+      const { ctx, w, h } = vPrep;
+      const topY = 10;
+      const botY = h - 12;
+      let maxV = 1e-6;
+      for (let i = startIdx; i < endIdx; i++) {
+        const vv = Math.max(0, Number(candles[i].v) || 0);
+        if (vv > maxV) maxV = vv;
+      }
+      ctx.font = '10px var(--font-code)';
+      ctx.fillStyle = pal.text;
+      ctx.strokeStyle = pal.grid;
+      for (let g = 0; g <= 2; g++) {
+        const yy = topY + ((botY - topY) * g) / 2;
+        ctx.beginPath();
+        ctx.moveTo(padL, yy);
+        ctx.lineTo(w - padR, yy);
+        ctx.stroke();
+        const lv = maxV * (1 - g / 2);
+        const lvTxt = lv >= 1e6 ? (lv / 1e6).toFixed(1) + 'M' : (lv >= 1e3 ? (lv / 1e3).toFixed(1) + 'K' : lv.toFixed(1));
+        ctx.fillText(lvTxt, w - padR + 6, yy + 3);
+      }
+      for (let i = startIdx; i < endIdx; i++) {
+        const c = candles[i];
+        const vv = Math.max(0, Number(c.v) || 0);
+        const bh = (vv / maxV) * (botY - topY);
+        const x = xOf(i);
+        ctx.fillStyle = c.c >= c.o ? pal.upSoft : pal.downSoft;
+        ctx.fillRect(x - barW / 2, botY - bh, barW, Math.max(1, bh));
+      }
+      if (_TT.hoverX >= padL && _TT.hoverX <= padL + plotW) {
+        const hx = xOf(activeIdx);
+        ctx.save();
+        ctx.strokeStyle = pal.cross;
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        ctx.moveTo(hx, topY);
+        ctx.lineTo(hx, botY);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    /* --- 3) INDICATORS (MACD / RSI) 副图 --- */
+    {
+      const { ctx, w, h } = iPrep;
+      const topY = 12;
+      const botY = h - 24;
+      ctx.font = '10px var(--font-code)';
+      ctx.fillStyle = pal.text;
+      ctx.strokeStyle = pal.grid;
+
+      if (_TT.subIndicator === 'rsi') {
+        const yOf = (v) => topY + ((100 - v) / 100) * (botY - topY);
+        [70, 50, 30].forEach((lv) => {
+          const yy = yOf(lv);
+          ctx.beginPath();
+          ctx.moveTo(padL, yy);
+          ctx.lineTo(w - padR, yy);
+          ctx.stroke();
+          ctx.fillText(String(lv), w - padR + 6, yy + 3);
+        });
+        _drawLine(ctx, rsi, startIdx, endIdx, xOf, yOf, pal.vwap, 1.5);
+      } else {
+        let maxAbs = 1e-6;
+        for (let i = startIdx; i < endIdx; i++) {
+          const vals = [macd.dif[i], macd.dea[i], macd.hist[i]];
+          vals.forEach((v) => {
+            if (v != null && Math.abs(v) > maxAbs) maxAbs = Math.abs(v);
+          });
+        }
+        const yOf = (v) => topY + ((maxAbs - v) / (2 * maxAbs)) * (botY - topY);
+        const yZero = yOf(0);
+        ctx.beginPath();
+        ctx.moveTo(padL, yZero);
+        ctx.lineTo(w - padR, yZero);
+        ctx.stroke();
+        ctx.fillText('0.0', w - padR + 6, yZero + 3);
+
+        for (let i = startIdx; i < endIdx; i++) {
+          const hv = Number(macd.hist[i] || 0);
+          const x = xOf(i);
+          const yv = yOf(hv);
+          ctx.fillStyle = hv >= 0 ? pal.upSoft : pal.downSoft;
+          ctx.fillRect(x - barW / 2, Math.min(yZero, yv), barW, Math.max(1, Math.abs(yv - yZero)));
+        }
+        _drawLine(ctx, macd.dif, startIdx, endIdx, xOf, yOf, pal.ema50, 1.35);
+        _drawLine(ctx, macd.dea, startIdx, endIdx, xOf, yOf, pal.sma20, 1.35);
+      }
+      if (_TT.hoverX >= padL && _TT.hoverX <= padL + plotW) {
+        const hx = xOf(activeIdx);
+        ctx.save();
+        ctx.strokeStyle = pal.cross;
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        ctx.moveTo(hx, topY);
+        ctx.lineTo(hx, botY);
+        ctx.stroke();
+        ctx.restore();
+      }
+      _drawTimeAxis(ctx, w, botY, true);
+    }
+  }
+
+  function _bindChartInteractions() {
+    const cv = document.getElementById('ttPriceCanvas');
+    if (!cv || cv.dataset.ttBound === '1') return;
+    cv.dataset.ttBound = '1';
+
+    cv.addEventListener('wheel', (e) => {
+      if (!_TT.candles.length) return;
+      e.preventDefault();
+      const next = Math.max(28, Math.min(260, Math.round(_TT.visibleCount * (e.deltaY > 0 ? 1.15 : 0.86))));
+      if (next !== _TT.visibleCount) {
+        _TT.visibleCount = next;
+        _renderAllCharts();
+      }
+    }, { passive: false });
+
+    cv.addEventListener('mousedown', (e) => {
+      if (e.button !== 0 || !_TT.candles.length) return;
+      _TT.dragging = true;
+      _TT.dragStartX = e.clientX;
+      _TT.dragStartOffset = _TT.rightOffset;
+    });
+
+    window.addEventListener('mousemove', (e) => {
+      if (!_TT.dragging) return;
+      const dx = e.clientX - _TT.dragStartX;
+      const step = Math.max(2, (cv.clientWidth - 80) / Math.max(10, _TT.visibleCount));
+      _TT.rightOffset = Math.max(0, _TT.dragStartOffset + Math.round(dx / step));
+      _renderAllCharts();
+    });
+
+    window.addEventListener('mouseup', () => {
+      _TT.dragging = false;
+    });
+
+    const bindHover = (el, paneName) => {
+      if (!el) return;
+      el.addEventListener('mousemove', (e) => {
+        if (_TT.dragging || !_TT.candles.length) return;
+        const rect = el.getBoundingClientRect();
+        _TT.hoverX = e.clientX - rect.left;
+        _TT.hoverY = e.clientY - rect.top;
+        _TT.hoverPane = paneName;
+        _renderAllCharts();
+      });
+      el.addEventListener('mouseleave', () => {
+        _TT.hoverX = -1;
+        _TT.hoverY = -1;
+        _TT.hoverPane = '';
+        _renderAllCharts();
+      });
+    };
+    bindHover(cv, 'price');
+    bindHover(document.getElementById('ttVolCanvas'), 'vol');
+    bindHover(document.getElementById('ttIndCanvas'), 'ind');
+
+    cv.addEventListener('dblclick', () => {
+      _TT.rightOffset = 0;
+      _TT.visibleCount = 110;
+      _renderAllCharts();
+    });
+  }
+
+  /* ==================== 实时推送（Binance 毫秒 WS + 美股/兜底高频增量同步） ==================== */
+
+  function _scheduleWsRender(redrawCharts) {
+    if (_TT.wsRafPending) return;
+    _TT.wsRafPending = true;
+    window.requestAnimationFrame(() => {
+      _TT.wsRafPending = false;
+      if (!_TT.active) return;
+      _renderStatusHeader();
+      _renderOrderBookAndTrades();
+      if (redrawCharts) _renderAllCharts();
+    });
+  }
+
+  function _disconnectCryptoWs() {
+    if (_TT.wsReconnectTimer) {
+      window.clearTimeout(_TT.wsReconnectTimer);
+      _TT.wsReconnectTimer = null;
+    }
+    _TT.wsConnected = false;
+    _TT.wsKey = '';
+    if (_TT.ws) {
+      try {
+        _TT.ws.onopen = null;
+        _TT.ws.onmessage = null;
+        _TT.ws.onerror = null;
+        _TT.ws.onclose = null;
+        _TT.ws.close();
+      } catch (_) {}
+      _TT.ws = null;
+    }
+  }
+
+  function _connectCryptoWs() {
+    if (!_TT.active || _TT.market !== 'crypto' || typeof WebSocket === 'undefined') {
+      _disconnectCryptoWs();
+      return;
+    }
+    const symLow = String(_TT.symbol || 'BTCUSDT').toLowerCase();
+    const iv = String(_TT.interval || '1m').toLowerCase();
+    const wantKey = `${symLow}:${iv}`;
+    if (_TT.ws && _TT.wsKey === wantKey && (_TT.ws.readyState === WebSocket.OPEN || _TT.ws.readyState === WebSocket.CONNECTING)) {
+      return;
+    }
+    _disconnectCryptoWs();
+    _TT.wsKey = wantKey;
+
+    const url = `wss://data-stream.binance.vision/stream?streams=${symLow}@depth10@100ms/${symLow}@aggTrade/${symLow}@kline_${iv}`;
+    let ws;
+    try {
+      ws = new WebSocket(url);
+    } catch (_) {
+      return;
+    }
+    _TT.ws = ws;
+
+    ws.onopen = () => {
+      if (_TT.ws !== ws) return;
+      _TT.wsConnected = true;
+      _TT.wsBackoff = 1500;
+      _renderStatusHeader();
+    };
+
+    ws.onmessage = (evt) => {
+      if (_TT.ws !== ws || !_TT.active || _TT.market !== 'crypto') return;
+      let msg;
+      try {
+        msg = JSON.parse(evt.data);
+      } catch (_) {
+        return;
+      }
+      const stream = String(msg.stream || '');
+      const d = msg.data;
+      if (!d) return;
+
+      if (stream.includes('@depth')) {
+        const asksRaw = Array.isArray(d.asks) ? d.asks.slice(0, 6) : [];
+        const bidsRaw = Array.isArray(d.bids) ? d.bids.slice(0, 6) : [];
+        if (!asksRaw.length || !bidsRaw.length) return;
+        let cumA = 0;
+        const asksParsed = asksRaw.map(([p, q]) => {
+          const px = Number(p), qty = Number(q);
+          cumA += px * qty;
+          return { price: px, amount: qty, total: Number(cumA.toFixed(2)) };
+        });
+        let cumB = 0;
+        const bidsParsed = bidsRaw.map(([p, q]) => {
+          const px = Number(p), qty = Number(q);
+          cumB += px * qty;
+          return { price: px, amount: qty, total: Number(cumB.toFixed(2)) };
+        });
+        const bestAsk = asksParsed[0].price;
+        const bestBid = bidsParsed[0].price;
+        const mid = (bestAsk + bestBid) / 2;
+        const prevMid = Number(_TT.lastMidPrice || 0);
+        if (prevMid > 0 && mid !== prevMid) {
+          _TT.priceFlashDir = mid > prevMid ? 'up' : 'down';
+        }
+        _TT.lastMidPrice = mid;
+        const spreadBps = mid > 0 ? Number((((bestAsk - bestBid) / mid) * 10000).toFixed(2)) : 0;
+        const pDec = mid >= 1000 ? 2 : (mid >= 1 ? 3 : 5);
+        const qDec = mid >= 1000 ? 5 : (mid >= 1 ? 4 : 2);
+        const curBk = _TT.book || { recent_trades: [] };
+        _TT.book = Object.assign({}, curBk, {
+          symbol: _TT.symbol,
+          display_symbol: _displayPair(),
+          market: 'crypto',
+          feed_source: 'binance_ws_live',
+          depth_mode: 'l2_book',
+          tape_mode: 'tick_live',
+          market_session: 'open_24_7',
+          healthy: true,
+          bid: bestBid,
+          ask: bestAsk,
+          mid_price: Number(mid.toFixed(pDec)),
+          last_price: curBk.last_price || Number(mid.toFixed(pDec)),
+          spread_bps: spreadBps,
+          price_decimals: pDec,
+          qty_decimals: qDec,
+          asks: asksParsed.slice().reverse(),
+          bids: bidsParsed,
+          quote_time_ms: Date.now(),
+        });
+        if (_TT.orderType === 'MARKET') {
+          const pxInp = document.getElementById('ttPriceInput');
+          if (pxInp) pxInp.value = Number(_TT.side === 'BUY' ? bestAsk : bestBid).toFixed(pDec);
+        }
+        _scheduleWsRender(false);
+        return;
+      }
+
+      if (stream.includes('@aggTrade')) {
+        const px = Number(d.p || 0);
+        const qty = Number(d.q || 0);
+        const tsMs = Number(d.T || Date.now());
+        if (!(px > 0)) return;
+        const side = d.m ? 'sell' : 'buy';
+        const prevLast = _TT.book ? Number(_TT.book.last_price || 0) : 0;
+        if (prevLast > 0 && px !== prevLast) {
+          _TT.priceFlashDir = px > prevLast ? 'up' : 'down';
+        }
+        if (!_TT.book) {
+          _TT.book = { recent_trades: [], depth_mode: 'l2_book', tape_mode: 'tick_live', healthy: true };
+        }
+        const list = Array.isArray(_TT.book.recent_trades) ? _TT.book.recent_trades.slice(0, 15) : [];
+        list.unshift({
+          price: px,
+          amount: qty,
+          side,
+          time: _fmtClockHms(tsMs),
+          ts_ms: tsMs,
+        });
+        _TT.book.recent_trades = list.slice(0, 16);
+        _TT.book.last_price = px;
+        _TT.book.quote_time_ms = tsMs;
+        if (_TT.candles.length) {
+          const last = _TT.candles[_TT.candles.length - 1];
+          last.c = px;
+          if (px > last.h) last.h = px;
+          if (px < last.l) last.l = px;
+        }
+        _scheduleWsRender(true);
+        return;
+      }
+
+      if (stream.includes('@kline_')) {
+        const k = d.k;
+        if (!k) return;
+        const bar = {
+          t: Math.floor(Number(k.t) / 1000),
+          o: Number(k.o),
+          h: Number(k.h),
+          l: Number(k.l),
+          c: Number(k.c),
+          v: Number(k.v),
+        };
+        if (_mergeTailCandles([bar])) {
+          _scheduleWsRender(true);
+        }
+      }
+    };
+
+    const scheduleReconnect = () => {
+      if (_TT.ws !== ws) return;
+      _TT.wsConnected = false;
+      _TT.ws = null;
+      _renderStatusHeader();
+      if (!_TT.active || _TT.market !== 'crypto') return;
+      const wait = Math.min(8000, _TT.wsBackoff);
+      _TT.wsBackoff = Math.min(8000, Math.round(_TT.wsBackoff * 1.6));
+      _TT.wsReconnectTimer = setTimeout(() => {
+        if (_TT.active && _TT.market === 'crypto') _connectCryptoWs();
+      }, wait);
+    };
+    ws.onerror = scheduleReconnect;
+    ws.onclose = scheduleReconnect;
+  }
+
+  /* ==================== 数据加载与轮询 ==================== */
+
+  async function _loadSnapshot() {
+    const seq = ++_TT.reqSeq;
+    const reqMarket = _TT.market;
+    const reqSymbol = _TT.symbol;
+    const isFirstChart = !_TT.candles || _TT.candles.length === 0;
+    const isFirstBook = !_TT.book;
+    if (typeof pqSetLoading === 'function') {
+      if (isFirstChart) {
+        pqSetLoading('ttChartCol', true, _L(`正在加载 ${reqSymbol} 实时 K 线与技术指标…`, `Loading ${reqSymbol} live K-lines & indicators…`));
+      }
+      if (isFirstBook) {
+        pqSetLoading('ttBookCol', true, _L('正在同步实时买卖盘口与逐笔成交…', 'Syncing live order book & trades…'));
+      }
+    }
+    try {
+      const qs = new URLSearchParams({
+        market: reqMarket,
+        symbol: reqSymbol,
+        interval: _TT.interval,
+        mode: _TT.mode,
+        limit: '240',
+      });
+      const r = await fetch(`/api/terminal/snapshot?${qs.toString()}`, { cache: 'no-store' });
+      const data = await r.json();
+      if (seq !== _TT.reqSeq) return; // 丢弃过时竞态响应
+      if (!data || !data.ok) {
+        _setFeedback(false, (data && data.error) || _L('加载独立交易终端失败', 'Failed to load trading terminal'));
+        return;
+      }
+      _TT.snapshot = data;
+      _TT.symbol = data.symbol || _TT.symbol;
+      _TT.book = data.book || null;
+      _TT.lastMidPrice = _TT.book ? Number(_TT.book.mid_price || 0) : 0;
+      _TT.account = data.account || null;
+      _TT.liveSafety = data.live_safety || null;
+      _TT.candles = (data.klines && Array.isArray(data.klines.candles)) ? data.klines.candles : [];
+
+      _syncSymbolSelect(data.symbols);
+      if (!_TT.priceTouched && _TT.book && _TT.book.mid_price > 0) {
+        const pxInp = document.getElementById('ttPriceInput');
+        if (pxInp) pxInp.value = Number(_TT.book.mid_price).toFixed(_TT.book.price_decimals || 2);
+      }
+
+      _syncControlsDom();
+      _renderStatusHeader();
+      _renderOrderBookAndTrades();
+      _renderAccountSummary();
+      _renderBottomPanel();
+      _renderAllCharts();
+
+      if (reqMarket === 'crypto') {
+        _connectCryptoWs();
+      } else {
+        _disconnectCryptoWs();
+      }
+    } catch (err) {
+      if (seq === _TT.reqSeq) {
+        _setFeedback(false, _L('网络异常：', 'Network error: ') + String(err && err.message ? err.message : err));
+      }
+    } finally {
+      if (seq === _TT.reqSeq && typeof pqSetLoading === 'function') {
+        pqSetLoading('ttChartCol', false);
+        pqSetLoading('ttBookCol', false);
+      }
+    }
+  }
+
+  async function _pollBookAndTrades() {
+    if (!_TT.active || document.hidden) return;
+    const seq = _TT.reqSeq;
+    const reqMarket = _TT.market;
+    const reqSymbol = _TT.symbol;
+    const wsActive = reqMarket === 'crypto' && _TT.wsConnected;
+    try {
+      const qs = new URLSearchParams({
+        market: reqMarket,
+        symbol: reqSymbol,
+        interval: wsActive ? '' : _TT.interval,
+        force: wsActive ? '0' : '1',
+      });
+      const r = await fetch(`/api/terminal/book-trades?${qs.toString()}`, { cache: 'no-store' });
+      const data = await r.json();
+      if (seq !== _TT.reqSeq || !data || !data.ok) return;
+      _TT.account = data.account || _TT.account;
+      _TT.liveSafety = data.live_safety || _TT.liveSafety;
+
+      if (!wsActive) {
+        const nextBook = data.book || _TT.book;
+        if (nextBook) {
+          const nextMid = Number(nextBook.mid_price || 0);
+          if (_TT.lastMidPrice > 0 && nextMid > 0 && nextMid !== _TT.lastMidPrice) {
+            _TT.priceFlashDir = nextMid > _TT.lastMidPrice ? 'up' : 'down';
+          }
+          _TT.lastMidPrice = nextMid;
+          _TT.book = nextBook;
+        }
+        const merged = _mergeTailCandles(data.tail_candles);
+        const isClosedTradfi = reqMarket === 'tradfi' && _TT.book && _TT.book.market_session === 'closed';
+        if (!isClosedTradfi && _TT.book && _TT.book.healthy && _TT.candles.length && _TT.book.mid_price > 0) {
+          const last = _TT.candles[_TT.candles.length - 1];
+          const px = Number(_TT.book.last_price || _TT.book.mid_price);
+          if (last && Number.isFinite(px) && px > 0) {
+            last.c = px;
+            if (px > last.h) last.h = px;
+            if (px < last.l) last.l = px;
+          }
+        }
+        if (_TT.orderType === 'MARKET' && _TT.book) {
+          const pxInp = document.getElementById('ttPriceInput');
+          if (pxInp) {
+            const px = _TT.side === 'BUY' ? _TT.book.ask : _TT.book.bid;
+            pxInp.value = Number(px || _TT.book.mid_price || 0).toFixed(_TT.book.price_decimals || 2);
+          }
+        }
+        _renderStatusHeader();
+        _renderOrderBookAndTrades();
+        if (merged || !isClosedTradfi) _renderAllCharts();
+      }
+      _renderAccountSummary();
+      _renderBottomPanel();
+    } catch (_) {}
+  }
+
+  function _startPolling() {
+    if (_TT.pollTimer) window.clearInterval(_TT.pollTimer);
+    if (_TT.clockTimer) window.clearInterval(_TT.clockTimer);
+    _TT.pollTimer = window.setInterval(_pollBookAndTrades, 1500);
+    _TT.clockTimer = window.setInterval(() => {
+      if (!_TT.active || document.hidden || !_TT.candles.length) return;
+      _renderStatusHeader();
+      _renderAllCharts();
+    }, 1000);
+  }
+
+  function _stopPolling() {
+    if (_TT.pollTimer) {
+      window.clearInterval(_TT.pollTimer);
+      _TT.pollTimer = null;
+    }
+    if (_TT.clockTimer) {
+      window.clearInterval(_TT.clockTimer);
+      _TT.clockTimer = null;
+    }
+    _disconnectCryptoWs();
+  }
+
+  /* ==================== 全局导出交互函数（通过静态链接器检查） ==================== */
+
+  window.initTradingTerminal = function initTradingTerminal(opts) {
+    _TT.active = true;
+    const prevMarket = _TT.market;
+    if (opts && opts.venue) {
+      _TT.venue = String(opts.venue).toLowerCase();
+    } else if (typeof _activeVenueId !== 'undefined' && _activeVenueId) {
+      _TT.venue = String(_activeVenueId).toLowerCase();
+    }
+    if (opts && opts.market) {
+      const m = opts.market === 'tradfi' ? 'tradfi' : 'crypto';
+      const marketChanged = !_TT.initialized || (opts.forceMarket && m !== prevMarket);
+      if (marketChanged) {
+        _TT.market = m;
+        _TT.symbol = m === 'tradfi' ? 'NVDA' : 'BTCUSDT';
+        _TT.priceTouched = false;
+        _TT.rightOffset = 0;
+        _TT.candles = [];
+        _TT.book = null;
+        _TT.searchItems = [];
+        const amtInp = document.getElementById('ttAmountInput');
+        if (amtInp) amtInp.value = m === 'tradfi' ? '5' : '0.02';
+      }
+    }
+    if (!_TT.initialized) {
+      _TT.initialized = true;
+      _bindChartInteractions();
+      window.addEventListener('resize', () => {
+        if (_TT.active) _renderAllCharts();
+      });
+      if (typeof MutationObserver !== 'undefined') {
+        const obs = new MutationObserver(() => {
+          if (_TT.active) _renderAllCharts();
+        });
+        obs.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+      }
+    }
+    _syncSymbolSelect();
+    _syncControlsDom();
+    _loadSnapshot();
+    _startPolling();
+  };
+
+  window.pauseTradingTerminal = function pauseTradingTerminal() {
+    _TT.active = false;
+    _stopPolling();
+  };
+
+  window.refreshTradingTerminalI18n = function refreshTradingTerminalI18n() {
+    if (!_TT.initialized) return;
+    _syncControlsDom();
+    _renderStatusHeader();
+    _renderOrderBookAndTrades();
+    _renderAccountSummary();
+    _renderBottomPanel();
+  };
+
+  window.ttRefreshSnapshot = function ttRefreshSnapshot() {
+    _loadSnapshot();
+  };
+
+  window.ttSetMarket = function ttSetMarket(mkt) {
+    const clean = mkt === 'tradfi' ? 'tradfi' : 'crypto';
+    if (clean === _TT.market) return;
+    _TT.market = clean;
+    _TT.symbol = clean === 'tradfi' ? 'NVDA' : 'BTCUSDT';
+    _TT.priceTouched = false;
+    _TT.rightOffset = 0;
+    const amtInp = document.getElementById('ttAmountInput');
+    if (amtInp) amtInp.value = clean === 'tradfi' ? '5' : '0.02';
+    _syncSymbolSelect();
+    _setFeedback(true, '');
+    _syncControlsDom();
+    _loadSnapshot();
+  };
+
+  window.ttSetMode = function ttSetMode(mode) {
+    _TT.mode = mode === 'live' ? 'live' : 'paper';
+    _setFeedback(true, '');
+    _syncControlsDom();
+  };
+
+  window.ttSetInterval = function ttSetInterval(iv) {
+    _TT.interval = iv || '1m';
+    _TT.rightOffset = 0;
+    _syncControlsDom();
+    _loadSnapshot();
+  };
+
+  window.ttToggleInd = function ttToggleInd(name) {
+    if (!Object.prototype.hasOwnProperty.call(_TT.indicators, name)) return;
+    _TT.indicators[name] = !_TT.indicators[name];
+    _syncControlsDom();
+    _renderStatusHeader();
+    _renderAllCharts();
+  };
+
+  window.ttSetSubInd = function ttSetSubInd(sub) {
+    _TT.subIndicator = sub === 'rsi' ? 'rsi' : 'macd';
+    _syncControlsDom();
+    _renderAllCharts();
+  };
+
+  window.ttSetSide = function ttSetSide(side) {
+    _TT.side = side === 'SELL' ? 'SELL' : 'BUY';
+    _syncControlsDom();
+    _renderAccountSummary();
+  };
+
+  window.ttSetOrderType = function ttSetOrderType(tp) {
+    _TT.orderType = tp === 'MARKET' ? 'MARKET' : 'LIMIT';
+    _syncControlsDom();
+    _renderAccountSummary();
+  };
+
+  window.ttSetSizeMode = function ttSetSizeMode(sm) {
+    _TT.sizeMode = sm === 'usd' ? 'usd' : 'asset';
+    _syncControlsDom();
+    _renderAccountSummary();
+  };
+
+  window.ttOnPriceInput = function ttOnPriceInput() {
+    _TT.priceTouched = true;
+    _renderAccountSummary();
+  };
+
+  window.ttOnAmountInput = function ttOnAmountInput() {
+    _renderAccountSummary();
+  };
+
+  window.ttPickBookPrice = function ttPickBookPrice(pxStr) {
+    const pxInp = document.getElementById('ttPriceInput');
+    if (!pxInp) return;
+    if (_TT.orderType === 'MARKET') {
+      _TT.orderType = 'LIMIT';
+    }
+    pxInp.value = pxStr;
+    _TT.priceTouched = true;
+    _syncControlsDom();
+    _renderAccountSummary();
+    pxInp.classList.remove('tt-flash');
+    void pxInp.offsetWidth;
+    pxInp.classList.add('tt-flash');
+  };
+
+  window.ttSetPctSize = function ttSetPctSize(pct) {
+    const acct = _TT.account;
+    const bk = _TT.book;
+    const amtInp = document.getElementById('ttAmountInput');
+    if (!acct || !bk || !amtInp) return;
+    const frac = Math.max(0.01, Math.min(1, Number(pct) / 100));
+    const px = _TT.orderType === 'MARKET'
+      ? Number((_TT.side === 'BUY' ? bk.ask : bk.bid) || bk.mid_price || 0)
+      : (Number((document.getElementById('ttPriceInput') || {}).value) || Number(bk.mid_price || 0));
+    const qDec = bk.qty_decimals != null ? bk.qty_decimals : 4;
+
+    if (_TT.side === 'BUY') {
+      const spendUsd = Number(acct.cash_available || 0) * frac * 0.998;
+      if (_TT.sizeMode === 'usd') {
+        amtInp.value = spendUsd.toFixed(2);
+      } else {
+        amtInp.value = px > 0 ? (spendUsd / px).toFixed(qDec) : '0';
+      }
+    } else {
+      const sellQty = Number(acct.position_available || 0) * frac;
+      if (_TT.sizeMode === 'usd') {
+        amtInp.value = (sellQty * px).toFixed(2);
+      } else {
+        amtInp.value = sellQty.toFixed(qDec);
+      }
+    }
+    _renderAccountSummary();
+  };
+
+  window.ttSetBottomTab = function ttSetBottomTab(tab) {
+    _TT.bottomTab = ['orders', 'positions', 'fills'].includes(tab) ? tab : 'orders';
+    _syncControlsDom();
+    _renderBottomPanel();
+  };
+
+  window.ttCloseLiveConfirm = function ttCloseLiveConfirm() {
+    const modal = document.getElementById('ttLiveConfirmModal');
+    if (modal) modal.style.display = 'none';
+    _TT.pendingLivePayload = null;
+  };
+
+  window.ttConfirmLiveSubmit = async function ttConfirmLiveSubmit() {
+    const payload = _TT.pendingLivePayload;
+    if (!payload) return;
+    const symInp = document.getElementById('ttLiveConfirmSymInput');
+    const chk = document.getElementById('ttLiveConfirmCheck');
+    const entered = symInp ? symInp.value.trim().toUpperCase() : '';
+    if (!chk || !chk.checked) {
+      _setFeedback(false, _L('请勾选实盘风险确认框', 'Please check the live-risk acknowledgement box'));
+      return;
+    }
+    if (entered !== payload.symbol) {
+      _setFeedback(false, _L(`请输入准确标的 ${payload.symbol} 以确认实盘委托`, `Enter exact symbol ${payload.symbol} to confirm live order`));
+      return;
+    }
+    payload.live_confirmed = true;
+    payload.confirm_symbol = entered;
+    window.ttCloseLiveConfirm();
+    await _executeOrderPayload(payload);
+  };
+
+  async function _executeOrderPayload(payload) {
+    if (_TT.submitting) return;
+    _TT.submitting = true;
+    const btn = document.getElementById('ttSubmitOrderBtn');
+    if (btn) btn.disabled = true;
+    try {
+      const out = await _ttPost('/api/terminal/order', payload);
+      const d = out && out.data ? out.data : {};
+      if (!out.ok || !d.ok) {
+        _setFeedback(false, d.error || _L('下单失败', 'Order rejected'));
+        return;
+      }
+      if (d.account) _TT.account = d.account;
+      if (d.book) _TT.book = d.book;
+      const stTxt = d.result && d.result.status === 'OPEN'
+        ? _L('限价挂单已提交，正在盘口排队撮合', 'Limit order resting on book')
+        : _L('订单已成交', 'Order filled');
+      _setFeedback(true, `${payload.side} ${payload.symbol} · ${stTxt}`);
+      _renderOrderBookAndTrades();
+      _renderAccountSummary();
+      _renderBottomPanel();
+      _renderAllCharts();
+    } finally {
+      _TT.submitting = false;
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  window.ttSubmitOrder = async function ttSubmitOrder() {
+    const amt = Number((document.getElementById('ttAmountInput') || {}).value);
+    const lpx = Number((document.getElementById('ttPriceInput') || {}).value);
+    if (!Number.isFinite(amt) || amt <= 0) {
+      _setFeedback(false, _L('请输入大于 0 的委托数量或金额', 'Enter an order quantity or notional > 0'));
+      return;
+    }
+    if (_TT.orderType === 'LIMIT' && (!Number.isFinite(lpx) || lpx <= 0)) {
+      _setFeedback(false, _L('请输入有效的限价委托价格', 'Enter a valid limit price'));
+      return;
+    }
+    const payload = {
+      market: _TT.market,
+      symbol: _TT.symbol,
+      side: _TT.side,
+      order_type: _TT.orderType,
+      size_mode: _TT.sizeMode,
+      amount: amt,
+      limit_price: _TT.orderType === 'LIMIT' ? lpx : null,
+      mode: _TT.mode,
+    };
+
+    if (_TT.mode === 'live') {
+      _TT.pendingLivePayload = payload;
+      const modal = document.getElementById('ttLiveConfirmModal');
+      const desc = document.getElementById('ttLiveConfirmDesc');
+      const symInp = document.getElementById('ttLiveConfirmSymInput');
+      const chk = document.getElementById('ttLiveConfirmCheck');
+      if (desc) {
+        const unit = _TT.sizeMode === 'usd' ? _quoteCur() : _baseAsset();
+        desc.textContent = _L(
+          `即将向实盘通道发送：${payload.side} ${payload.symbol}（${payload.order_type}，数量/金额 ${amt} ${unit}）。此操作涉及真实资金。`,
+          `About to route LIVE order: ${payload.side} ${payload.symbol} (${payload.order_type}, size ${amt} ${unit}). Real capital is at risk.`
+        );
+      }
+      if (symInp) symInp.value = '';
+      if (chk) chk.checked = false;
+      if (modal) modal.style.display = 'flex';
+      return;
+    }
+
+    await _executeOrderPayload(payload);
+  };
+
+  window.ttCancelOrder = async function ttCancelOrder(orderId) {
+    const out = await _ttPost('/api/terminal/cancel', {
+      market: _TT.market,
+      symbol: _TT.symbol,
+      order_id: orderId,
+      mode: _TT.mode,
+    });
+    const d = out && out.data ? out.data : {};
+    if (!out.ok || !d.ok) {
+      _setFeedback(false, d.error || _L('撤单失败', 'Cancel failed'));
+      return;
+    }
+    if (d.account) _TT.account = d.account;
+    _setFeedback(true, _L(`已撤销挂单 ${orderId}`, `Cancelled order ${orderId}`));
+    _renderAccountSummary();
+    _renderBottomPanel();
+    _renderAllCharts();
+  };
+
+  window.ttFlattenSymbol = async function ttFlattenSymbol(sym) {
+    const target = sym || _TT.symbol;
+    const out = await _ttPost('/api/terminal/flatten', {
+      market: _TT.market,
+      symbol: target,
+      mode: _TT.mode,
+    });
+    const d = out && out.data ? out.data : {};
+    if (!out.ok || !d.ok) {
+      _setFeedback(false, d.error || _L('平仓失败', 'Flatten failed'));
+      return;
+    }
+    if (d.account) _TT.account = d.account;
+    _setFeedback(true, _L(`已市价平仓 ${target}`, `Flattened ${target} at market`));
+    _renderAccountSummary();
+    _renderBottomPanel();
+    _renderAllCharts();
+  };
+
+  window.ttResetPaperAccount = async function ttResetPaperAccount() {
+    const out = await _ttPost('/api/terminal/reset-paper', {
+      market: _TT.market,
+      symbol: _TT.symbol,
+    });
+    const d = out && out.data ? out.data : {};
+    if (!out.ok || !d.ok) {
+      _setFeedback(false, d.error || _L('重置模拟盘失败', 'Paper reset failed'));
+      return;
+    }
+    if (d.account) _TT.account = d.account;
+    _setFeedback(true, _L('独立模拟盘已重置为 $10,000 初始虚拟本金', 'Independent paper account reset to $10,000 virtual cash'));
+    _renderAccountSummary();
+    _renderBottomPanel();
+    _renderAllCharts();
+  };
+})();
