@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "_comment": "Pinned Ed25519 public keys for `pquant verify-release`. Generate a keypair with `python -c \"from quant_system.security.release_manifest import generate_keypair; print(generate_keypair())\"`, keep the seed hex offline, and add only the public key here. Rotate by appending a new key_id (old releases keep verifying).",
+  "keys": []
+}
