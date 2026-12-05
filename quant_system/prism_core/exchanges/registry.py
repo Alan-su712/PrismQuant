@@ -7,7 +7,11 @@ from typing import Any
 
 from quant_system.prism_core.exchanges.base import ExchangeProfile, OmniExchangeAdapter
 from quant_system.prism_core.exchanges.binance_adapter import BINANCE_PROFILE, BinanceOmniAdapter
+from quant_system.prism_core.exchanges.bitget_adapter import BITGET_PROFILE, BitgetOmniAdapter
 from quant_system.prism_core.exchanges.bybit_adapter import BYBIT_PROFILE, BybitOmniAdapter
+from quant_system.prism_core.exchanges.gateio_adapter import GATEIO_PROFILE, GateIOOmniAdapter
+from quant_system.prism_core.exchanges.hyperliquid_adapter import HYPERLIQUID_PROFILE, HyperliquidOmniAdapter
+from quant_system.prism_core.exchanges.kucoin_adapter import KUCOIN_PROFILE, KuCoinOmniAdapter
 from quant_system.prism_core.exchanges.okx_adapter import OKX_PROFILE, OKXOmniAdapter
 
 SCHWAB_PROFILE = ExchangeProfile(
@@ -42,12 +46,50 @@ IBKR_PROFILE = ExchangeProfile(
     default_min_notional_usd=1.0,
 )
 
+ALPACA_PROFILE = ExchangeProfile(
+    venue_id="alpaca",
+    display_name="Alpaca Markets",
+    display_name_zh="Alpaca 美股",
+    domain="tradfi",
+    perp_api_label="US Equity REST v2 (Paper/Live)",
+    supports_perpetuals=False,
+    supports_tradfi_perps=False,
+    supports_options=False,
+    supports_alpha_pool=False,
+    supports_funding_arb=False,
+    maker_fee_bps=0.0,
+    taker_fee_bps=0.0,
+    default_min_notional_usd=1.0,
+)
+
+TRADIER_PROFILE = ExchangeProfile(
+    venue_id="tradier",
+    display_name="Tradier Brokerage",
+    display_name_zh="Tradier 美股",
+    domain="tradfi",
+    perp_api_label="US Equity & Options REST v1",
+    supports_perpetuals=False,
+    supports_tradfi_perps=False,
+    supports_options=True,
+    supports_alpha_pool=False,
+    supports_funding_arb=False,
+    maker_fee_bps=0.0,
+    taker_fee_bps=0.0,
+    default_min_notional_usd=1.0,
+)
+
 EXCHANGE_PROFILES: dict[str, ExchangeProfile] = {
     "schwab": SCHWAB_PROFILE,
     "ibkr": IBKR_PROFILE,
+    "alpaca": ALPACA_PROFILE,
+    "tradier": TRADIER_PROFILE,
     "binance": BINANCE_PROFILE,
     "bybit": BYBIT_PROFILE,
     "okx": OKX_PROFILE,
+    "bitget": BITGET_PROFILE,
+    "gateio": GATEIO_PROFILE,
+    "kucoin": KUCOIN_PROFILE,
+    "hyperliquid": HYPERLIQUID_PROFILE,
 }
 
 
@@ -67,10 +109,23 @@ def get_omni_adapter(
     timeout: float = 10.0,
     transport: Any = None,
 ) -> OmniExchangeAdapter:
-    """按当前激活渠道返回对应的加密衍生品统一适配器（严格消除写死币安）。"""
+    """按当前激活渠道返回对应的加密衍生品统一适配器（支持全 7 大加密平台）。"""
     vid = str(venue_id or "binance").strip().lower()
     if vid == "bybit":
         return BybitOmniAdapter.from_runtime(secrets_path=secrets_path, timeout=timeout, transport=transport)
     if vid == "okx":
         return OKXOmniAdapter.from_runtime(secrets_path=secrets_path, timeout=timeout, transport=transport)
-    return BinanceOmniAdapter.from_runtime(secrets_path=secrets_path, timeout=timeout, transport=transport)
+    if vid == "bitget":
+        return BitgetOmniAdapter.from_runtime(secrets_path=secrets_path, timeout=timeout, transport=transport)
+    if vid == "gateio":
+        return GateIOOmniAdapter.from_runtime(secrets_path=secrets_path, timeout=timeout, transport=transport)
+    if vid == "kucoin":
+        return KuCoinOmniAdapter.from_runtime(secrets_path=secrets_path, timeout=timeout, transport=transport)
+    if vid == "hyperliquid":
+        return HyperliquidOmniAdapter.from_runtime(secrets_path=secrets_path, timeout=timeout, transport=transport)
+    if vid == "binance":
+        return BinanceOmniAdapter.from_runtime(secrets_path=secrets_path, timeout=timeout, transport=transport)
+    raise ValueError(
+        f"未知的加密交易所渠道 {venue_id!r}：统一衍生品适配器仅支持 "
+        "binance/bybit/okx/bitget/gateio/kucoin/hyperliquid"
+    )
