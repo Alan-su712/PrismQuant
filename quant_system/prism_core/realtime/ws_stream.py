@@ -712,29 +712,41 @@ class CryptoRealtimeFeed:
     def _open_tls_socket(self, host: str, port: int, timeout: float = 8.0) -> ssl.SSLSocket:
         """建立直连或自动穿透 Windows/环境变量 HTTP 代理 (HTTP CONNECT) 的 TLS 套接字。"""
         proxy_url = ""
+        route = None
         try:
-            from quant_system.runtime_config import load_runtime_config
+            from quant_system.net.proxy_router import resolve_proxy_route
 
-            proxy_url = str(load_runtime_config().http_proxy_url or "").strip()
+            route = resolve_proxy_route(f"https://{host}:{port}")
         except Exception:  # noqa: BLE001
+            route = None
+        if route is not None and route.mode == "direct":
             proxy_url = ""
-        if not proxy_url:
-            import urllib.request
-            from quant_system.venues.base import _DEFAULT_GETPROXIES, _filter_dead_local_proxies
+        elif route is not None and route.mode == "proxy" and route.proxy_url:
+            proxy_url = route.proxy_url
+        else:
+            try:
+                from quant_system.runtime_config import load_runtime_config
 
-            cur_fn = urllib.request.getproxies
-            if cur_fn is _DEFAULT_GETPROXIES and os.name == "nt" and hasattr(urllib.request, "getproxies_registry"):
-                raw_reg = urllib.request.getproxies_registry()
-                proxies = raw_reg if (isinstance(raw_reg, dict) and any(raw_reg.get(k) for k in ("http", "https"))) else urllib.request.getproxies_environment()
-                proxies = _filter_dead_local_proxies(proxies) if isinstance(proxies, dict) else {}
-            else:
-                proxies = cur_fn()
-            proxy_url = str((proxies or {}).get("https") or (proxies or {}).get("http") or "").strip()
-        elif proxy_url:
-            from quant_system.venues.base import _is_local_proxy_reachable
-
-            if not _is_local_proxy_reachable(proxy_url):
+                proxy_url = str(load_runtime_config().http_proxy_url or "").strip()
+            except Exception:  # noqa: BLE001
                 proxy_url = ""
+            if not proxy_url:
+                import urllib.request
+                from quant_system.venues.base import _DEFAULT_GETPROXIES, _filter_dead_local_proxies
+
+                cur_fn = urllib.request.getproxies
+                if cur_fn is _DEFAULT_GETPROXIES and os.name == "nt" and hasattr(urllib.request, "getproxies_registry"):
+                    raw_reg = urllib.request.getproxies_registry()
+                    proxies = raw_reg if (isinstance(raw_reg, dict) and any(raw_reg.get(k) for k in ("http", "https"))) else urllib.request.getproxies_environment()
+                    proxies = _filter_dead_local_proxies(proxies) if isinstance(proxies, dict) else {}
+                else:
+                    proxies = cur_fn()
+                proxy_url = str((proxies or {}).get("https") or (proxies or {}).get("http") or "").strip()
+            elif proxy_url:
+                from quant_system.venues.base import _is_local_proxy_reachable
+
+                if not _is_local_proxy_reachable(proxy_url):
+                    proxy_url = ""
 
         raw_sock: socket.socket
         if proxy_url and proxy_url.lower().startswith(("http://", "https://")):
