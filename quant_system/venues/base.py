@@ -378,10 +378,26 @@ def _filter_dead_local_proxies(proxies: dict[str, str]) -> dict[str, str]:
     return out
 
 
+def _proxy_route_for(target_url: str):
+    """按域名规则返回代理路由（opt-in）；无规则或异常时返回 None，保持旧行为。"""
+    try:
+        from quant_system.net.proxy_router import resolve_proxy_route
+
+        return resolve_proxy_route(target_url)
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _resolve_live_proxies(target_url: str = "") -> dict[str, str]:
     """实时读取最新代理配置（2 秒轻量缓存 + 本机死代理 80ms 剔除 + 代理拓扑切换自动清连接池）。"""
     if target_url and _is_local_host(target_url):
         return {}
+    route = _proxy_route_for(target_url)
+    if route is not None:
+        if route.mode == "direct":
+            return {}
+        if route.proxy_url:
+            return {"http": route.proxy_url, "https": route.proxy_url}
     global _PROXY_CACHE_TS, _PROXY_CACHE_FN, _PROXY_CACHE_VALUE
     now = time.monotonic()
     cur_fn = urllib.request.getproxies
