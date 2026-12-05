@@ -241,8 +241,24 @@ pquant agent init --client all       # Export MCP configs & SKILL.md for 7 AI cl
 pquant plugin list                   # List Microkernel Harness plugins
 pquant compute status                # Inspect CPU/GPU quotas & Ollama VRAM guard
 pquant net bench --venue all         # Benchmark exchange RTT & co-location options
+pquant channel-doctor                # Per-channel direct/proxy connectivity probe with verdicts (--json)
+pquant release-audit                 # Pre-release data audit: proprietary data / model weights / keys
 pquant validate-paper                # Check 90-day / 60-trading-day paper gate
 ```
+
+#### Channel Doctor & Per-Domain Proxy Routing (optional)
+
+```bash
+pquant channel-doctor                           # Probe Schwab / Binance / Yahoo / Bybit / OKX
+pquant channel-doctor --host api.binance.com:443 --json
+```
+
+When full direct egress is impossible (e.g. Schwab direct OK, Binance blocked, Yahoo direct 403), route per domain with rules in either form:
+
+- Env var: `$env:PRISMQUANT_PROXY_RULES = "api.schwabapi.com=direct;*.binance.com=proxy;*.yahoo.com=proxy"`
+- Rules file `.runtime/proxy_rules.json`: `{"rules": ["api.schwabapi.com=direct", "*.binance.com=proxy"]}`
+
+`direct` forces a direct connection; `proxy` uses the current system/configured proxy. With no rules the behavior is identical to before (system proxy auto-detection only).
 
 </details>
 
@@ -250,7 +266,7 @@ pquant validate-paper                # Check 90-day / 60-trading-day paper gate
 
 ## Honest Maturity Disclosure
 
-- **Ready for Research & Paper Trading**: PIT anti-lookahead loader, H1–H35 falsification ledger, **Lumen OS** 5-module workbench + DuckDB L2/L3 warehouse, **Pure-Math CTA × Alpha-X v2** dual-market paper engines with volatility targeting, trilingual Web terminal, multi-tab Independent Trading Terminal, PrismVault zero-trust vault, native MCP Server + 7-client skill packs, Plugin Harness, and full Pytest regression suite.
+- **Ready for Research & Paper Trading**: PIT anti-lookahead loader, H1–H35 falsification ledger, **Lumen OS** 5-module workbench + DuckDB L2/L3 warehouse, **Pure-Math CTA × Alpha-X v2** dual-market paper engines with volatility targeting, trilingual Web terminal, multi-tab Independent Trading Terminal, PrismVault zero-trust vault, native MCP Server + 7-client skill packs, Plugin Harness, full Pytest regression suite, pre-release data audit (`pquant release-audit`), and channel connectivity doctor (`pquant channel-doctor`).
 - **Live Execution Paths (Experimental)**: All live order routes are disabled by default. Before risking real money, run paper forward-testing continuously for **30–90 days** and inspect realized slippage and drawdowns. Hard single-order caps, exact-ticker 2-step confirmation modals, liquidation-distance locks, and withdrawal-permission API blocks stay enforced.
 - **Known Gaps (v0.10.0, disclosed honestly)**: (1) Among newly added crypto venues, only Binance/Bybit/OKX have fought live adversaries; Bitget order routing is close to usable but live unlock is blocked by default because withdrawal permissions cannot be verified remotely (paper/read-only for now); Gate.io/KuCoin live entries are intentionally disabled (no exchange-side stop implemented yet), Hyperliquid is read-only and Alpaca/Tradier are client-level only. (2) Private user-data streams (listenKey/userDataStream) and periodic exchange-vs-local reconciliation are not wired yet; code is reserved for a later release and live sync currently relies on order acknowledgements plus the local ledger. (3) `deploy/cloud-executor/` is a deployment template — the cloud daemon is not shipped, and the feature is off by default. (4) Research OS falls back to **synthetic demo data** when no real DuckDB warehouse is present; in that mode champions are never promoted and no live proposals are emitted. PrismChronos "out-of-sample ablation" is a **fixed-seed synthetic-market stress test**, not real historical OOS. (5) User plugins under the working-directory `.prismquant/plugins/` are not executed automatically; set `PRISMQUANT_TRUST_USER_PLUGINS=1` to opt in.
 

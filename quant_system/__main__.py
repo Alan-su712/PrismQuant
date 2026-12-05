@@ -750,6 +750,15 @@ def main(argv: list[str] | None = None) -> int:
     p_net.add_argument("--venue", choices=["all", "binance", "bybit", "okx"], default="all")
     p_net.add_argument("--samples", type=int, default=3, help="每个交易所采样次数（默认 3）")
     p_net.add_argument("--json", action="store_true", help="输出原始 JSON")
+    p_doc = sub.add_parser(
+        "channel-doctor",
+        help="渠道连通性自检：逐域名对比直连/代理可达性（币安/嘉信/Yahoo/Bybit/OKX），定位被墙、451 与代理残留",
+    )
+    p_doc.add_argument("--json", action="store_true", help="输出结构化 JSON")
+    p_doc.add_argument("--timeout", type=float, default=3.0, help="单次探测超时秒数（默认 3）")
+    p_doc.add_argument("--proxy", default="", help="显式代理 URL（默认自动读取系统/运行时配置）")
+    p_doc.add_argument("--no-proxy", action="store_true", help="只测直连，不测代理")
+    p_doc.add_argument("--host", action="append", default=[], help="自定义目标 host[:port]，可重复")
     p_ap = sub.add_parser("autopilot", help="查看全站 13 项全自动调度中心作业清单与实时状态")
     p_ap.add_argument("--json", action="store_true", help="输出原始 JSON 状态")
 
@@ -765,6 +774,13 @@ def main(argv: list[str] | None = None) -> int:
     p_ver.add_argument("--artifacts-dir", default="", help="若提供，同时校验产物文件 SHA256 与清单一致")
     p_ver.add_argument("--json", action="store_true", help="输出原始 JSON")
 
+    p_ra = sub.add_parser(
+        "release-audit",
+        help="发布前脱敏审计：扫描仓库/wheel 是否混入专有数据、训练记录、模型/策略指纹与密钥",
+    )
+    p_ra.add_argument("--json", action="store_true", help="输出结构化 JSON")
+    p_ra.add_argument("--wheel", default="", help="可选 wheel 路径；默认自动查找 dist/*.whl")
+    p_ra.add_argument("--root", default="", help="仓库根目录；默认当前工作目录")
     args = parser.parse_args(argv)
     cmd = args.command
 
@@ -1384,6 +1400,24 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 print(f"  - {v:8s} FAILED: {info.get('error')} | Hint: {info.get('co_region_recommendation')}")
         return 0
+    if cmd == "channel-doctor":
+        from quant_system.net.channel_doctor import (
+            format_report_text,
+            parse_custom_targets,
+            report_json,
+            run_channel_doctor,
+        )
+
+        custom = parse_custom_targets(list(args.host or [])) if args.host else None
+        include_proxy = not bool(args.no_proxy)
+        report = run_channel_doctor(
+            targets=custom,
+            proxy_url=(str(args.proxy).strip() or None) if include_proxy else "",
+            timeout=float(args.timeout),
+            include_proxy=include_proxy,
+        )
+        print(report_json(report) if args.json else format_report_text(report))
+        return 0
     if cmd == "autopilot":
         from quant_system.dashboard.autopilot_orchestrator import get_autopilot_orchestrator
 
@@ -1420,6 +1454,13 @@ def main(argv: list[str] | None = None) -> int:
             d_str = f"{dsr * 100:.0f}%" if dsr is not None else "--"
             print(f"  - [{h['domain']:10s}] {h['status']:15s} | OOS {r_str:>8s} | DSR {d_str:>4s} | {h['title']}")
         return 0
+    if cmd == "release-audit":
+        from quant_system.security.release_audit import audit_repository, format_report_text, report_json
+
+        root = Path(args.root) if str(args.root or "").strip() else Path.cwd()
+        report = audit_repository(root, wheel=(str(args.wheel or "").strip() or None))
+        print(report_json(report) if args.json else format_report_text(report))
+        return 0 if report.get("ok") else 1
     if cmd == "verify-release":
         from pathlib import Path as _Path
 
