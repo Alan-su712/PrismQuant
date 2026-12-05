@@ -1,0 +1,915 @@
+"""PrismQuant Research OS — AI 中央科研调度台 (AI Central Research Orchestrator)。
+
+将研究台全部 7 大能力串联为 7×24 全自动无人值守科研流水线：
+  Stage 1: 富数据仓自检与按需补仓（美股 L3 高频子柱 BVC + ^VIX/^TNX · 加密真实订单流）
+  Stage 2: 截面 × 动量 6 因子全自动赛马选强
+  Stage 3: 高频 Footprint 订单流足迹 & 价值区偏移扫雷
+  Stage 4: 候选因子库防泄漏树评估 + 自动相关性去重 + 高分因子自动归档 Saved Runs
+  Stage 5: HMM 四体制状态识别与动态风险预算判定
+  Stage 6: 纯数学 CTA 权重网格寻优（严守 80% 样本内选参 → 20% 硬锁 OOS 验真）+ 三级数学风险桥对照
+  Stage 7: AI 科研审稿官总评 + 过审方案生成待人工审批研究提案（严禁 AI 绕过数学规则直接实盘下单）
+"""
+
+from __future__ import annotations
+
+import threading
+import time
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from quant_system.agent_bridge.proposal_queue import ProposalQueue, default_proposals_path
+from quant_system.io_utils import atomic_write_json, safe_read_json
+from quant_system.paths import RUNTIME
+from quant_system.research_os.cross_sectional import CS_FACTOR_SPECS, run_cross_sectional_momentum_analysis
+from quant_system.research_os.cta_engine import run_pure_math_cta_pipeline
+from quant_system.research_os.data_warehouse import DEFAULT_WAREHOUSE_PATH, get_warehouse_status
+from quant_system.research_os.tradfi_alt_factors import compute_tradfi_alt_overlay
+from quant_system.research_os.factor_lab import (
+    SAVED_RUNS_LOCK,
+    SAVED_RUNS_PATH,
+    compute_factor_correlation_matrix,
+    evaluate_factor_expression,
+    evaluate_factor_library_with_tree,
+    list_saved_factor_runs,
+    save_factor_run,
+)
+from quant_system.research_os.hmm_regime import REGIME_META, fit_hmm_regimes
+from quant_system.research_os.service import (
+    resolve_research_candles,
+    resolve_universe_panel,
+    run_footprint_service,
+    run_llm_diagnose_service,
+    run_warehouse_sync_service,
+)
+
+STAGE_SPECS: tuple[tuple[str, str], ...] = (
+    ("warehouse", "1. 富数据仓自检"),
+    ("cross_sectional", "2. 截面动量赛马"),
+    ("footprint", "3. 高频 Footprint"),
+    ("factor_tree", "4. 因子树与去重"),
+    ("regime", "5. HMM 四体制"),
+    ("cta_opt", "6. CTA 风险桥寻优"),
+    ("llm_audit", "7. AI 审稿与提案"),
+)
+
+# 基础 4 套 + 受控配方寻优小网格（换手死区/MTF 滤波变体；严格在 80% 样本内比较，绝不偷看 20% 样本外 OOS；非强化学习）
+_CTA_RECIPES: tuple[dict[str, Any], ...] = (
+    {"id": "balanced", "label_cn": "均衡全维配方", "w_csmom": 0.35, "w_tsmom": 0.35, "w_orderflow": 0.20, "w_oi_fr": 0.10, "top_k": 3, "rebalance_bars": 6, "no_trade_band": 0.0, "mtf_trend_filter": False},
+    {"id": "momentum_lead", "label_cn": "截面×时序动量主导", "w_csmom": 0.45, "w_tsmom": 0.40, "w_orderflow": 0.10, "w_oi_fr": 0.05, "top_k": 3, "rebalance_bars": 6, "no_trade_band": 0.0, "mtf_trend_filter": False},
+    {"id": "orderflow_micro", "label_cn": "微观订单流主导", "w_csmom": 0.20, "w_tsmom": 0.25, "w_orderflow": 0.40, "w_oi_fr": 0.15, "top_k": 3, "rebalance_bars": 6, "no_trade_band": 0.0, "mtf_trend_filter": False},
+    {"id": "defensive_wide", "label_cn": "宽池分散防御型", "w_csmom": 0.30, "w_tsmom": 0.30, "w_orderflow": 0.25, "w_oi_fr": 0.15, "top_k": 4, "rebalance_bars": 8, "no_trade_band": 0.03, "mtf_trend_filter": False},
+    {"id": "low_friction_mtf_v1", "label_cn": "低换手死区×多周期滤波", "w_csmom": 0.35, "w_tsmom": 0.35, "w_orderflow": 0.20, "w_oi_fr": 0.10, "top_k": 3, "rebalance_bars": 12, "no_trade_band": 0.05, "mtf_trend_filter": True},
+    {"id": "low_friction_band8", "label_cn": "深度换手缓冲×动量共振", "w_csmom": 0.40, "w_tsmom": 0.40, "w_orderflow": 0.15, "w_oi_fr": 0.05, "top_k": 4, "rebalance_bars": 14, "no_trade_band": 0.08, "mtf_trend_filter": True},
+)
+
+
+def _recipe_fingerprint(rcp: dict[str, Any], market: str, interval: str) -> str:
+    return (
+        f"{market}|{interval}|{rcp.get('id')}|r{rcp.get('rebalance_bars', 6)}|"
+        f"b{round(float(rcp.get('no_trade_band', 0.0)), 3)}|m{int(bool(rcp.get('mtf_trend_filter', False)))}"
+    )
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+class ResearchCentralDispatcher:
+    """研究台 AI 中央调度引擎：异步 7 阶段全自动闭环 + 7×24 守护巡航 + 台账持久化。"""
+
+    def __init__(
+        self,
+        *,
+        base_dir: Path | None = None,
+        warehouse_path: Path | None = None,
+        saved_runs_path: Path | None = None,
+        saved_runs_lock: Path | None = None,
+        proposals_path: Path | None = None,
+        runtime_config_path: Path | None = None,
+        secrets_path: Path | None = None,
+    ) -> None:
+        self.base_dir = Path(base_dir) if base_dir is not None else (RUNTIME / "research_os")
+        self.base_dir.mkdir(parents=True, exist_ok=True)
+        self.warehouse_path = Path(warehouse_path) if warehouse_path is not None else (self.base_dir / "market_warehouse.duckdb")
+        self.saved_runs_path = Path(saved_runs_path) if saved_runs_path is not None else (self.base_dir / "saved_factor_runs.json")
+        self.saved_runs_lock = Path(saved_runs_lock) if saved_runs_lock is not None else (self.base_dir / "saved_factor_runs.lock")
+        self.proposals_path = Path(proposals_path) if proposals_path is not None else default_proposals_path()
+        self.runtime_config_path = runtime_config_path
+        self.secrets_path = secrets_path
+
+        self.config_path = self.base_dir / "ai_dispatcher_config.json"
+        self.state_path = self.base_dir / "ai_dispatcher_state.json"
+        self.evolution_path = self.base_dir / "ai_evolution_ledger.json"
+
+        self._lock = threading.RLock()
+        self._stop_evt = threading.Event()
+        self._daemon_thread: threading.Thread | None = None
+        self._worker_thread: threading.Thread | None = None
+
+        self._config: dict[str, Any] = self._load_config()
+        saved_state = safe_read_json(self.state_path, default={})
+        if not isinstance(saved_state, dict):
+            saved_state = {}
+        evo_raw = safe_read_json(self.evolution_path, default={})
+        if not isinstance(evo_raw, dict):
+            evo_raw = {}
+        self._evolution: dict[str, Any] = {
+            "generation": int(evo_raw.get("generation") or 0),
+            "champions": dict(evo_raw.get("champions") or {}),
+            "failed_fingerprints": list(evo_raw.get("failed_fingerprints") or [])[-80:],
+            "promotions": list(evo_raw.get("promotions") or [])[-20:],
+        }
+        self._running: bool = False
+        self._active_run: dict[str, Any] | None = None
+        self._latest_report: dict[str, Any] | None = saved_state.get("latest_report") if isinstance(saved_state.get("latest_report"), dict) else None
+        self._history: list[dict[str, Any]] = list(saved_state.get("history") or [])[-20:]
+        self._next_auto_ts: float = 0.0
+
+    # ------------------------------------------------------------------
+    # 配置持久化与更新
+    # ------------------------------------------------------------------
+    def _default_config(self) -> dict[str, Any]:
+        return {
+            "auto_enabled": False,
+            "market_mode": "tradfi",  # tradfi | crypto | both
+            "interval": "15m",
+            "limit": 1500,
+            "cycle_minutes": 60,
+            "auto_sync_if_stale": True,
+            "use_llm": True,
+            "auto_propose_if_pass": True,
+        }
+
+    def _load_config(self) -> dict[str, Any]:
+        cfg = self._default_config()
+        raw = safe_read_json(self.config_path, default={})
+        if isinstance(raw, dict):
+            for k in cfg:
+                if k in raw:
+                    cfg[k] = raw[k]
+        return cfg
+
+    def update_config(self, patch: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            cfg = dict(self._config)
+            if "auto_enabled" in patch:
+                cfg["auto_enabled"] = bool(patch["auto_enabled"])
+            if "market_mode" in patch:
+                mm = str(patch["market_mode"] or "tradfi").strip().lower()
+                cfg["market_mode"] = mm if mm in {"tradfi", "tradfi_50", "crypto", "both"} else "tradfi"
+            if "interval" in patch:
+                iv = str(patch["interval"] or "15m").strip().lower()
+                cfg["interval"] = iv if iv in {"5m", "15m", "1h", "4h", "1d"} else "15m"
+            if "limit" in patch:
+                try:
+                    cfg["limit"] = max(500, min(5000, int(patch["limit"])))
+                except (TypeError, ValueError):
+                    pass
+            if "cycle_minutes" in patch:
+                try:
+                    cfg["cycle_minutes"] = max(10, min(1440, int(patch["cycle_minutes"])))
+                except (TypeError, ValueError):
+                    pass
+            if "auto_sync_if_stale" in patch:
+                cfg["auto_sync_if_stale"] = bool(patch["auto_sync_if_stale"])
+            if "use_llm" in patch:
+                cfg["use_llm"] = bool(patch["use_llm"])
+            if "auto_propose_if_pass" in patch:
+                cfg["auto_propose_if_pass"] = bool(patch["auto_propose_if_pass"])
+            self._config = cfg
+            if cfg["auto_enabled"]:
+                self._next_auto_ts = time.time() + cfg["cycle_minutes"] * 60.0
+                self.start_daemon()
+            else:
+                self._next_auto_ts = 0.0
+            atomic_write_json(self.config_path, cfg)
+            return dict(cfg)
+
+    def _save_state(self) -> None:
+        with self._lock:
+            payload = {
+                "updated_utc": _utc_now_iso(),
+                "latest_report": self._latest_report,
+                "history": self._history[-20:],
+            }
+        try:
+            atomic_write_json(self.state_path, payload)
+            atomic_write_json(self.evolution_path, self._evolution)
+        except Exception:
+            pass
+
+    # ------------------------------------------------------------------
+    # 7×24 守护巡航线程
+    # ------------------------------------------------------------------
+    def start_daemon(self) -> None:
+        with self._lock:
+            if self._daemon_thread is not None and self._daemon_thread.is_alive():
+                return
+            self._stop_evt.clear()
+            t = threading.Thread(target=self._daemon_loop, name="pq-research-ai-dispatcher", daemon=True)
+            self._daemon_thread = t
+            t.start()
+
+    def stop_daemon(self) -> None:
+        self._stop_evt.set()
+
+    def _daemon_loop(self) -> None:
+        while not self._stop_evt.is_set():
+            try:
+                with self._lock:
+                    enabled = bool(self._config.get("auto_enabled", False))
+                    cycle_sec = max(600.0, float(self._config.get("cycle_minutes", 60)) * 60.0)
+                    busy = self._running
+                    due = enabled and (not busy) and (self._next_auto_ts <= 0.0 or time.time() >= self._next_auto_ts)
+                if due:
+                    self.run_cycle_sync(trigger="scheduled_autopilot")
+                    with self._lock:
+                        self._next_auto_ts = time.time() + cycle_sec
+            except Exception:
+                pass
+            self._stop_evt.wait(10.0)
+
+    # ------------------------------------------------------------------
+    # 状态快照（供前端实时 1.5s 轮询）
+    # ------------------------------------------------------------------
+    def get_status(self) -> dict[str, Any]:
+        with self._lock:
+            cfg = dict(self._config)
+            active = dict(self._active_run) if self._active_run else None
+            latest = dict(self._latest_report) if self._latest_report else None
+            hist = list(self._history[-12:])
+            next_in_sec = max(0, int(self._next_auto_ts - time.time())) if (cfg.get("auto_enabled") and self._next_auto_ts > 0) else None
+            return {
+                "ok": True,
+                "running": self._running,
+                "config": cfg,
+                "next_auto_in_sec": next_in_sec,
+                "active_run": active,
+                "latest_report": latest,
+                "evolution": dict(self._evolution),
+                "history": list(reversed(hist)),
+            }
+
+    # ------------------------------------------------------------------
+    # 异步触发 & 同步执行 7 阶段全自动闭环
+    # ------------------------------------------------------------------
+    def run_now_async(
+        self,
+        *,
+        market: str | None = None,
+        interval: str | None = None,
+        force_sync: bool = False,
+        use_llm: bool | None = None,
+        trigger: str = "manual_one_click",
+    ) -> dict[str, Any]:
+        with self._lock:
+            if self._running and self._active_run is not None:
+                return {
+                    "ok": True,
+                    "already_running": True,
+                    "run_id": self._active_run["run_id"],
+                    "status": self.get_status(),
+                }
+            run_id = f"ros-auto-{uuid.uuid4().hex[:8]}"
+            self._running = True
+            self._active_run = self._init_run_skeleton(
+                run_id=run_id,
+                market=market or str(self._config.get("market_mode", "tradfi")),
+                interval=interval or str(self._config.get("interval", "15m")),
+                trigger=trigger,
+            )
+
+        def _worker() -> None:
+            try:
+                self._execute_cycle_internal(
+                    run_id=run_id,
+                    market_mode=market or str(self._config.get("market_mode", "tradfi")),
+                    interval=interval or str(self._config.get("interval", "15m")),
+                    force_sync=force_sync,
+                    use_llm=bool(self._config.get("use_llm", True)) if use_llm is None else bool(use_llm),
+                    trigger=trigger,
+                )
+            finally:
+                with self._lock:
+                    self._running = False
+
+        t = threading.Thread(target=_worker, name=f"pq-ros-run-{run_id}", daemon=True)
+        self._worker_thread = t
+        t.start()
+        return {"ok": True, "already_running": False, "run_id": run_id, "status": self.get_status()}
+
+    def run_cycle_sync(
+        self,
+        *,
+        market: str | None = None,
+        interval: str | None = None,
+        force_sync: bool = False,
+        use_llm: bool | None = None,
+        trigger: str = "sync_call",
+    ) -> dict[str, Any]:
+        with self._lock:
+            if self._running and self._active_run is not None:
+                return {"ok": False, "error": "AI 中央调度台正在执行中，请稍候完成当前轮次"}
+            run_id = f"ros-auto-{uuid.uuid4().hex[:8]}"
+            mkt_mode = market or str(self._config.get("market_mode", "tradfi"))
+            iv = interval or str(self._config.get("interval", "15m"))
+            self._running = True
+            self._active_run = self._init_run_skeleton(run_id=run_id, market=mkt_mode, interval=iv, trigger=trigger)
+        try:
+            return self._execute_cycle_internal(
+                run_id=run_id,
+                market_mode=mkt_mode,
+                interval=iv,
+                force_sync=force_sync,
+                use_llm=bool(self._config.get("use_llm", True)) if use_llm is None else bool(use_llm),
+                trigger=trigger,
+            )
+        finally:
+            with self._lock:
+                self._running = False
+
+    def _init_run_skeleton(self, *, run_id: str, market: str, interval: str, trigger: str) -> dict[str, Any]:
+        return {
+            "run_id": run_id,
+            "trigger": trigger,
+            "market_mode": market,
+            "interval": interval,
+            "started_utc": _utc_now_iso(),
+            "finished_utc": "",
+            "elapsed_sec": 0.0,
+            "current_stage": STAGE_SPECS[0][0],
+            "stages": [
+                {"id": sid, "label_cn": lbl, "status": "pending", "elapsed_ms": 0, "summary_cn": "排队等待中…"}
+                for sid, lbl in STAGE_SPECS
+            ],
+        }
+
+    def _set_stage(self, stage_id: str, status: str, summary_cn: str, elapsed_ms: int = 0) -> None:
+        with self._lock:
+            if not self._active_run:
+                return
+            self._active_run["current_stage"] = stage_id
+            for st in self._active_run["stages"]:
+                if st["id"] == stage_id:
+                    st["status"] = status
+                    st["summary_cn"] = summary_cn
+                    if elapsed_ms > 0:
+                        st["elapsed_ms"] = elapsed_ms
+                    break
+
+    def _execute_cycle_internal(
+        self,
+        *,
+        run_id: str,
+        market_mode: str,
+        interval: str,
+        force_sync: bool,
+        use_llm: bool,
+        trigger: str,
+    ) -> dict[str, Any]:
+        t_start = time.time()
+        limit = int(self._config.get("limit", 1500))
+        auto_sync = bool(self._config.get("auto_sync_if_stale", True))
+        auto_propose = bool(self._config.get("auto_propose_if_pass", True))
+
+        # 若选择 both，主跑 tradfi 并顺手做 crypto 增量巡检；支持 tradfi_50 美股 50 股机构宽池
+        primary_market = "crypto" if market_mode == "crypto" else ("tradfi_50" if market_mode == "tradfi_50" else "tradfi")
+        db_market = "crypto" if primary_market == "crypto" else "tradfi"
+        anchor_sym = "BTCUSDT" if db_market == "crypto" else "SPY"
+
+        # --------------------------------------------------------------
+        # Stage 1: 富数据仓自检与按需补仓
+        # --------------------------------------------------------------
+        s1_t0 = time.time()
+        self._set_stage("warehouse", "running", f"巡检 {primary_market.upper()} DuckDB 富数据仓…")
+        synced_flag = False
+        wh_status = get_warehouse_status(market=db_market, interval=interval, db_path=self.warehouse_path)
+        ds_list = wh_status.get("datasets") or []
+        l2_plus_cnt = sum(1 for d in ds_list if str(d.get("richness_level") or "") in {"L2_REAL_ORDERFLOW", "L3_FULL_MICROSTRUCTURE"})
+        min_needed = 20 if primary_market == "tradfi_50" else 4
+        need_sync = force_sync or (auto_sync and l2_plus_cnt < min_needed)
+
+        if need_sync:
+            try:
+                sync_res = run_warehouse_sync_service(
+                    market=primary_market,
+                    interval=interval,
+                    target_bars=max(3000, limit),
+                    include_derivatives=True,
+                    warehouse_path=self.warehouse_path,
+                )
+                synced_flag = bool(sync_res.get("ok"))
+                if market_mode == "both":
+                    run_warehouse_sync_service(
+                        market="crypto",
+                        interval=interval,
+                        target_bars=max(3000, limit),
+                        include_derivatives=True,
+                        warehouse_path=self.warehouse_path,
+                    )
+            except Exception:
+                synced_flag = False
+
+        panel, panel_meta = resolve_universe_panel(
+            market=primary_market,
+            interval=interval,
+            limit=limit,
+            warehouse_path=self.warehouse_path,
+        )
+        rich_info = panel_meta.get("richness") or {}
+        anchor_bars, anchor_meta = resolve_research_candles(
+            market=primary_market,
+            symbol=anchor_sym,
+            interval=interval,
+            limit=limit,
+            candles_override=panel.get(anchor_sym),
+            warehouse_path=self.warehouse_path,
+        )
+        s1_ms = int((time.time() - s1_t0) * 1000)
+        synthetic_data = bool(panel_meta.get("is_synthetic_fallback"))
+        self._set_stage(
+            "warehouse",
+            "done",
+            f"{rich_info.get('level', 'L1')} · {len(panel)} 标的 × {rich_info.get('bar_count', len(anchor_bars))} 根"
+            + (" (已自动补仓)" if synced_flag else " (仓内已达标直读)")
+            + (" · 合成演示数据（不参与冠军晋级）" if synthetic_data else ""),
+            s1_ms,
+        )
+
+        # --------------------------------------------------------------
+        # Stage 2: 截面 × 动量 6 因子全自动赛马
+        # --------------------------------------------------------------
+        s2_t0 = time.time()
+        self._set_stage("cross_sectional", "running", "并行赛马 6 大截面与动量因子 (80/20 盲测)…")
+        best_cs: dict[str, Any] = {}
+        cs_board: list[dict[str, Any]] = []
+        for spec in CS_FACTOR_SPECS:
+            try:
+                r = run_cross_sectional_momentum_analysis(panel, factor_id=spec["id"], forward_horizon=8, interval=interval)
+                if r.get("ok"):
+                    sm = r.get("summary") or {}
+                    entry = {
+                        "factor_id": spec["id"],
+                        "name_cn": spec["name_cn"],
+                        "oos_ic": float(sm.get("oos_ic_mean", 0.0)),
+                        "oos_t": float(sm.get("oos_ic_tstat", 0.0)),
+                        "is_ic": float(sm.get("is_ic_mean", 0.0)),
+                        "cs_cta_ret_pct": float(sm.get("cs_cta_total_ret_pct", 0.0)),
+                    }
+                    cs_board.append(entry)
+                    if not best_cs or abs(entry["oos_ic"]) > abs(float((best_cs.get("summary") or {}).get("oos_ic_mean", 0.0))):
+                        best_cs = r
+            except Exception:
+                continue
+        cs_board.sort(key=lambda x: abs(x["oos_ic"]), reverse=True)
+        cs_leader = cs_board[0] if cs_board else {"factor_id": "csmom_vol_adj", "name_cn": "波动率调节截面动量", "oos_ic": 0.0, "oos_t": 0.0}
+        top_longs = [x["symbol"] for x in (best_cs.get("latest_ranking") or [])[:3]]
+        s2_ms = int((time.time() - s2_t0) * 1000)
+        self._set_stage(
+            "cross_sectional",
+            "done",
+            f"领跑：{cs_leader['name_cn']} (OOS IC {cs_leader['oos_ic']:+.4f}) · 强势 {', '.join(top_longs) or anchor_sym}",
+            s2_ms,
+        )
+
+        # --------------------------------------------------------------
+        # Stage 3: 高频 Footprint & 价值区偏移扫雷
+        # --------------------------------------------------------------
+        s3_t0 = time.time()
+        self._set_stage("footprint", "running", f"扫描 {anchor_sym} 高频 Footprint 与价值区偏移…")
+        try:
+            fp_res = run_footprint_service(
+                symbol=anchor_sym,
+                limit=3000,
+                num_bars=16,
+                force_fetch=False,
+                warehouse_path=self.warehouse_path,
+            )
+        except Exception as err:
+            fp_res = {"ok": False, "error": str(err)}
+        vm = fp_res.get("va_migration") or {}
+        sweeps = fp_res.get("stop_sweeps") or []
+        s3_ms = int((time.time() - s3_t0) * 1000)
+        if fp_res.get("ok"):
+            self._set_stage(
+                "footprint",
+                "done",
+                f"{anchor_sym}：{vm.get('label_cn', '均衡')} (POC {vm.get('poc_shift_bps', 0):+.1f}bp · 扫单 {len(sweeps)} 处)",
+                s3_ms,
+            )
+        else:
+            self._set_stage("footprint", "warn", f"{anchor_sym} Footprint 降级跳过", s3_ms)
+
+        # --------------------------------------------------------------
+        # Stage 4: 候选因子库防泄漏树评估 + 自动去重 + 高分因子入库
+        # --------------------------------------------------------------
+        s4_t0 = time.time()
+        self._set_stage("factor_tree", "running", "防泄漏树评估候选因子库并执行相关性自动去重…")
+        tree_res = evaluate_factor_library_with_tree(anchor_bars, forward_horizon=4, n_splits=4)
+        ranking = tree_res.get("ranking") or [] if tree_res.get("ok") else []
+        top_formulas = [r["formula"] for r in ranking[:5]]
+        kept_formulas: list[str] = []
+        pruned_pairs: int = 0
+        if len(top_formulas) >= 2:
+            corr_res = compute_factor_correlation_matrix(anchor_bars, top_formulas)
+            red = corr_res.get("redundant_pairs") or [] if corr_res.get("ok") else []
+            pruned_pairs = len(red)
+            drop_set = {p["b"] for p in red if "b" in p}
+            kept_formulas = [f for f in top_formulas if f not in drop_set]
+        else:
+            kept_formulas = top_formulas
+
+        best_factor_eval: dict[str, Any] = {}
+        auto_saved_count = 0
+        if kept_formulas:
+            best_factor_eval = evaluate_factor_expression(anchor_bars, kept_formulas[0], forward_horizon=4, interval=interval)
+            if best_factor_eval.get("ok"):
+                comp = best_factor_eval.get("compass") or {}
+                if float(comp.get("score") or 0.0) >= 55.0:
+                    existing = list_saved_factor_runs(self.saved_runs_path)
+                    already = any(r.get("formula") == kept_formulas[0] and r.get("symbol") == anchor_sym for r in existing)
+                    if not already:
+                        save_factor_run(
+                            {
+                                "name": f"[AI精选] {kept_formulas[0][:28]}",
+                                "formula": kept_formulas[0],
+                                "market": primary_market,
+                                "symbol": anchor_sym,
+                                "interval": interval,
+                                "forward_horizon": 4,
+                                "compass_score": comp.get("score", 0.0),
+                                "verdict": comp.get("verdict", "moderate"),
+                                "verdict_cn": comp.get("verdict_cn", ""),
+                                "metrics": best_factor_eval.get("metrics") or {},
+                            },
+                            path=self.saved_runs_path,
+                            lock_path=self.saved_runs_lock,
+                        )
+                        auto_saved_count = 1
+
+        s4_ms = int((time.time() - s4_t0) * 1000)
+        self._set_stage(
+            "factor_tree",
+            "done",
+            f"树组合 OOS IC {tree_res.get('tree_combo_oos_rank_ic', 0):+.4f} · 去重 {pruned_pairs} 对 · 留存 {len(kept_formulas)} 条正交因子",
+            s4_ms,
+        )
+
+        # --------------------------------------------------------------
+        # Stage 5: HMM 四体制状态诊断与动态风险预算
+        # --------------------------------------------------------------
+        s5_t0 = time.time()
+        self._set_stage("regime", "running", f"拟合 {anchor_sym} 4-State Gaussian HMM 体制…")
+        hmm_res = fit_hmm_regimes(anchor_bars, interval=interval)
+        cur_regime = str(hmm_res.get("current_regime") or "range")
+        reg_meta = REGIME_META.get(cur_regime, REGIME_META["range"])
+        rec_hv_scale = 0.25 if cur_regime == "high_vol" else (0.35 if cur_regime == "trend_down" else 0.45)
+        s5_ms = int((time.time() - s5_t0) * 1000)
+        self._set_stage(
+            "regime",
+            "done",
+            f"当前体制：{reg_meta['label_cn']} (置信 {round(float(hmm_res.get('current_confidence', 0.5)) * 100)}%) · 推荐高波降杠 {rec_hv_scale}",
+            s5_ms,
+        )
+
+        # --------------------------------------------------------------
+        # Stage 6: 纯数学 CTA 受控配方寻优（固定小网格 + 换手死区 + 多周期滤波；严守 80% 样本内选优 → 20% 硬锁 OOS + 冠军/失败记忆库）
+        # --------------------------------------------------------------
+        s6_t0 = time.time()
+        self._set_stage("cta_opt", "running", "80% 样本内受控配方寻优（固定小网格 + 换手死区 + 多周期滤波，非强化学习）+ 20% 盲测对决冠军…")
+
+        # 美股模式自动读取 OPRA GEX + SEC 另类微结构护城河信号（只读透明）
+        alt_overlay: dict[str, Any] = {}
+        if db_market == "tradfi":
+            try:
+                alt_overlay = compute_tradfi_alt_overlay(list(panel.keys())[:8])
+            except Exception:
+                alt_overlay = {}
+
+        evo_key = f"{primary_market}:{interval}"
+        with self._lock:
+            failed_set = set(self._evolution.get("failed_fingerprints") or [])
+            cur_champ = self._evolution.get("champions", {}).get(evo_key)
+
+        # 生成本轮受控候选池：基础配方 + 换手死区/MTF 进化变体（自动跳过近期失败指纹，但始终保留至少 3 个基线）
+        candidates: list[dict[str, Any]] = []
+        skipped_failed = 0
+        for idx_r, rcp in enumerate(_CTA_RECIPES):
+            fp_key = _recipe_fingerprint(rcp, primary_market, interval)
+            if idx_r >= 2 and fp_key in failed_set:
+                skipped_failed += 1
+                continue
+            candidates.append(dict(rcp))
+        if cur_champ and isinstance(cur_champ.get("recipe"), dict):
+            champ_rcp = dict(cur_champ["recipe"])
+            if not any(c.get("id") == champ_rcp.get("id") for c in candidates):
+                candidates.insert(0, champ_rcp)
+
+        best_recipe = candidates[0]
+        best_cta: dict[str, Any] = {}
+        best_is_score = -1e9
+        recipe_leaderboard: list[dict[str, Any]] = []
+
+        for rcp in candidates:
+            try:
+                out = run_pure_math_cta_pipeline(
+                    panel,
+                    market=db_market,
+                    interval=interval,
+                    w_csmom=float(rcp.get("w_csmom", 0.35)),
+                    w_tsmom=float(rcp.get("w_tsmom", 0.35)),
+                    w_orderflow=float(rcp.get("w_orderflow", 0.20)),
+                    w_oi_fr=float(rcp.get("w_oi_fr", 0.10)),
+                    top_k=int(rcp.get("top_k", 3)),
+                    rebalance_bars=int(rcp.get("rebalance_bars", 6)),
+                    no_trade_band=float(rcp.get("no_trade_band", 0.0)),
+                    mtf_trend_filter=bool(rcp.get("mtf_trend_filter", False)),
+                    allow_short=True,
+                    high_vol_scale=rec_hv_scale,
+                )
+                if not out.get("ok"):
+                    continue
+                is_m = out.get("stage_b_in_sample_80") or {}
+                oos_m = out.get("stage_b_oos_20") or {}
+                # 严格只按 80% 样本内风险调整收益选优（绝不拿 20% OOS 选参防过拟合！）
+                is_obj = float(is_m.get("sharpe", -5.0)) - 0.08 * float(is_m.get("max_drawdown_pct", 0.0))
+                recipe_leaderboard.append({
+                    "id": rcp["id"],
+                    "label_cn": rcp["label_cn"],
+                    "rebalance_bars": int(rcp.get("rebalance_bars", 6)),
+                    "no_trade_band": float(rcp.get("no_trade_band", 0.0)),
+                    "mtf_trend_filter": bool(rcp.get("mtf_trend_filter", False)),
+                    "is_sharpe": float(is_m.get("sharpe", 0.0)),
+                    "is_ret_pct": float(is_m.get("total_return_pct", 0.0)),
+                    "oos_sharpe": float(oos_m.get("sharpe", 0.0)),
+                    "oos_ret_pct": float(oos_m.get("total_return_pct", 0.0)),
+                    "oos_dd_pct": float(oos_m.get("max_drawdown_pct", 0.0)),
+                })
+                if is_obj > best_is_score:
+                    best_is_score = is_obj
+                    best_recipe = rcp
+                    best_cta = out
+            except Exception:
+                continue
+
+        cta_oos = best_cta.get("stage_b_oos_20") or {}
+        cta_full = best_cta.get("stage_b_hifi_full") or {}
+        cta_audit = best_cta.get("oos_audit") or {}
+        bridge = best_cta.get("three_tier_bridge") or {}
+
+        # 受控配方冠军裁决（仅 20% 硬锁 OOS 严苛胜出才晋级，否则记入失败指纹记忆库防重复试错）
+        promoted = False
+        evo_verdict = "保持现任冠军"
+        cand_sr = float(cta_oos.get("sharpe", 0.0))
+        cand_dd = float(cta_oos.get("max_drawdown_pct", 99.0))
+        cand_ret = float(cta_oos.get("total_return_pct", 0.0))
+        cand_dsr = float(cta_full.get("dsr_prob", 0.0))
+        cand_fp = _recipe_fingerprint(best_recipe, primary_market, interval)
+
+        with self._lock:
+            self._evolution["generation"] = int(self._evolution.get("generation", 0)) + 1
+            gen_now = self._evolution["generation"]
+            if cur_champ is None:
+                promoted = True
+                evo_verdict = f"确立初代基准 (Gen #{gen_now} · 受控配方小网格)"
+            elif cand_sr > float(cur_champ.get("oos_sharpe", -9.0)) + 0.05 and cand_dd <= float(cur_champ.get("oos_max_dd_pct", 99.0)) + 1.5 and cand_dsr >= 0.40:
+                promoted = True
+                evo_verdict = f"新王晋级 (Gen #{gen_now} · OOS SR {cur_champ.get('oos_sharpe', 0):.2f} → {cand_sr:.2f})"
+            else:
+                if cand_fp != (cur_champ.get("fingerprint") if cur_champ else "") and cand_sr < 0.0:
+                    fps = list(self._evolution.get("failed_fingerprints") or [])
+                    if cand_fp not in fps:
+                        fps.append(cand_fp)
+                        self._evolution["failed_fingerprints"] = fps[-80:]
+                evo_verdict = f"未击败现任冠军 (已拦截 {skipped_failed} 个失败指纹)"
+
+            if promoted and synthetic_data:
+                promoted = False
+                evo_verdict = "合成演示数据不参与冠军晋级（请先同步真实 DuckDB 富数据仓后再赛马）"
+            if promoted:
+                champ_rec = {
+                    "market": primary_market,
+                    "interval": interval,
+                    "generation": gen_now,
+                    "promoted_utc": _utc_now_iso(),
+                    "fingerprint": cand_fp,
+                    "recipe": dict(best_recipe, high_vol_scale=rec_hv_scale),
+                    "oos_sharpe": round(cand_sr, 3),
+                    "oos_return_pct": round(cand_ret, 2),
+                    "oos_max_dd_pct": round(cand_dd, 2),
+                    "dsr_prob": round(cand_dsr, 3),
+                }
+                self._evolution.setdefault("champions", {})[evo_key] = champ_rec
+                promos = list(self._evolution.get("promotions") or [])
+                promos.append({"gen": gen_now, "market": primary_market, "recipe_cn": best_recipe["label_cn"], "oos_sharpe": round(cand_sr, 2), "utc": champ_rec["promoted_utc"]})
+                self._evolution["promotions"] = promos[-20:]
+                cur_champ = champ_rec
+
+        s6_ms = int((time.time() - s6_t0) * 1000)
+        self._set_stage(
+            "cta_opt",
+            "done",
+            f"最优：{best_recipe['label_cn']} · 20% 盲测 {cand_ret:+.2f}% (Sharpe {cand_sr:.2f} · 死区跳过 {bridge.get('band_skipped_trades', 0)} 次 · {evo_verdict})",
+            s6_ms,
+        )
+
+        # --------------------------------------------------------------
+        # Stage 7: AI 科研审稿官总评 + 过审方案生成待人工审批研究提案
+        # --------------------------------------------------------------
+        s7_t0 = time.time()
+        self._set_stage("llm_audit", "running", "AI 科研审稿官汇总 6 步真实数据出具总评与改进假设…")
+        diag = run_llm_diagnose_service(
+            {
+                "market": primary_market,
+                "interval": interval,
+                "data_richness": rich_info,
+                "data_synthetic": synthetic_data,
+                "cross_sectional_summary": (best_cs.get("summary") or {}),
+                "cta_summary": best_cta,
+                "factor_summary": (best_factor_eval.get("metrics") or {}),
+            },
+            runtime_config_path=self.runtime_config_path,
+            secrets_path=self.secrets_path,
+            use_llm=use_llm,
+        )
+        llm_report = diag.get("report") or {}
+        grade = str(llm_report.get("grade") or "CAUTION")
+
+        # 严守铁律：仅当通过 20% 盲测门禁且 AI 审稿 PASS 时，推一条待人工审批的研究提案（绝不自动实盘下单）
+        proposal_created: dict[str, Any] | None = None
+        if auto_propose and not synthetic_data and bool(cta_audit.get("passed_oos_gate")) and grade == "PASS":
+            allocs = best_cta.get("latest_sim_allocation") or []
+            if allocs:
+                top_pos = allocs[0]
+                try:
+                    pq = ProposalQueue(path=self.proposals_path)
+                    proposal_created = pq.create(
+                        actor="agent:research_ai_dispatcher",
+                        venue="schwab" if primary_market == "tradfi" else "binance",
+                        symbol=str(top_pos["symbol"]),
+                        side="BUY" if top_pos["side"] == "LONG" else "SELL",
+                        notional_usd=200.0,
+                        rationale=(
+                            f"AI中央调度台[{run_id}] 过审方案({best_recipe['label_cn']})："
+                            f"20% OOS Sharpe {cta_oos.get('sharpe', 0):.2f}, MaxDD -{cta_oos.get('max_drawdown_pct', 0):.2f}%, "
+                            f"体制={reg_meta['label_cn']}，待人工审批。"
+                        ),
+                    )
+                except Exception:
+                    proposal_created = None
+
+        s7_ms = int((time.time() - s7_t0) * 1000)
+        self._set_stage(
+            "llm_audit",
+            "done",
+            f"总评 {grade} ({diag.get('mode', 'rules')})"
+            + (f" · 已推提案 {proposal_created['proposal_id']}" if proposal_created else " · 未达实盘提案门禁（保持观察）"),
+            s7_ms,
+        )
+
+        total_sec = round(time.time() - t_start, 2)
+        finished_iso = _utc_now_iso()
+
+        with self._lock:
+            stages_snapshot = list(self._active_run["stages"]) if self._active_run else []
+            if self._active_run:
+                self._active_run["finished_utc"] = finished_iso
+                self._active_run["elapsed_sec"] = total_sec
+
+        report = {
+            "ok": True,
+            "run_id": run_id,
+            "trigger": trigger,
+            "market": primary_market,
+            "market_mode": market_mode,
+            "interval": interval,
+            "anchor_symbol": anchor_sym,
+            "started_utc": self._active_run["started_utc"] if self._active_run else finished_iso,
+            "finished_utc": finished_iso,
+            "elapsed_sec": total_sec,
+            "stages": stages_snapshot,
+            "warehouse": {
+                "richness_level": rich_info.get("level", "L1_NAKED_OHLCV"),
+                "richness_label_cn": rich_info.get("label_cn", ""),
+                "source": str(panel_meta.get("source") or ""),
+                "synthetic": synthetic_data,
+                "universe_size": len(panel),
+                "bar_count": rich_info.get("bar_count", len(anchor_bars)),
+                "auto_synced": synced_flag,
+            },
+            "cross_sectional": {
+                "leader": cs_leader,
+                "top_longs": top_longs,
+                "board": cs_board[:4],
+            },
+            "footprint": {
+                "ok": bool(fp_res.get("ok")),
+                "symbol": anchor_sym,
+                "source": fp_res.get("source", ""),
+                "va_direction": vm.get("direction", "overlap"),
+                "va_label_cn": vm.get("label_cn", "--"),
+                "poc_shift_bps": vm.get("poc_shift_bps", 0.0),
+                "stop_sweep_count": len(sweeps),
+            },
+            "factor_tree": {
+                "tree_combo_oos_rank_ic": tree_res.get("tree_combo_oos_rank_ic", 0.0),
+                "nonlinear_gain": tree_res.get("nonlinear_gain", 0.0),
+                "pruned_redundant_pairs": pruned_pairs,
+                "kept_formulas": kept_formulas,
+                "auto_saved_count": auto_saved_count,
+            },
+            "regime": {
+                "current_regime": cur_regime,
+                "label_cn": reg_meta["label_cn"],
+                "color": reg_meta["color"],
+                "confidence_pct": round(float(hmm_res.get("current_confidence", 0.5)) * 100.0, 1),
+                "recommended_high_vol_scale": rec_hv_scale,
+            },
+            "cta_optimization": {
+                "selected_recipe": dict(best_recipe, high_vol_scale=rec_hv_scale),
+                "leaderboard": recipe_leaderboard,
+                "passed_oos_gate": bool(cta_audit.get("passed_oos_gate")),
+                "verdict_cn": cta_audit.get("verdict_cn", ""),
+                "oos_return_pct": float(cta_oos.get("total_return_pct", 0.0)),
+                "oos_sharpe": float(cta_oos.get("sharpe", 0.0)),
+                "oos_max_dd_pct": float(cta_oos.get("max_drawdown_pct", 0.0)),
+                "bridge_dd_reduction_pct": float(bridge.get("dd_reduction_by_bridge_pct", 0.0)),
+                "bridge_turnover_reduction_pct": float(bridge.get("turnover_reduction_by_bridge_pct", 0.0)),
+                "band_skipped_trades": int(bridge.get("band_skipped_trades", 0)),
+                "latest_sim_allocation": (best_cta.get("latest_sim_allocation") or [])[:6],
+            },
+            "evolution": {
+                "generation": self._evolution.get("generation", 1),
+                "promoted": promoted,
+                "verdict_cn": evo_verdict,
+                "skipped_failed_candidates": skipped_failed,
+                "failed_memory_size": len(self._evolution.get("failed_fingerprints") or []),
+                "champion": cur_champ,
+            },
+            "alt_factors": alt_overlay,
+            "ai_audit": {
+                "mode": diag.get("mode", "rules"),
+                "provider": diag.get("provider", ""),
+                "model": diag.get("model", ""),
+                "grade": grade,
+                "headline": llm_report.get("headline", ""),
+                "next_math_hypotheses": (llm_report.get("next_math_hypotheses") or [])[:4],
+                "proposal": proposal_created,
+            },
+        }
+
+        hist_entry = {
+            "run_id": run_id,
+            "finished_utc": finished_iso,
+            "elapsed_sec": total_sec,
+            "market": primary_market,
+            "interval": interval,
+            "trigger": trigger,
+            "richness_level": rich_info.get("level", ""),
+            "recipe_cn": best_recipe["label_cn"],
+            "oos_return_pct": float(cta_oos.get("total_return_pct", 0.0)),
+            "oos_sharpe": float(cta_oos.get("sharpe", 0.0)),
+            "grade": grade,
+            "passed_oos_gate": bool(cta_audit.get("passed_oos_gate")),
+        }
+
+        with self._lock:
+            self._latest_report = report
+            self._history.append(hist_entry)
+            self._history = self._history[-20:]
+        self._save_state()
+        return report
+
+
+_DISPATCHERS_LOCK = threading.Lock()
+_DISPATCHERS: dict[str, ResearchCentralDispatcher] = {}
+
+
+def get_research_dispatcher(
+    *,
+    base_dir: Path | None = None,
+    warehouse_path: Path | None = None,
+    saved_runs_path: Path | None = None,
+    saved_runs_lock: Path | None = None,
+    runtime_config_path: Path | None = None,
+    secrets_path: Path | None = None,
+) -> ResearchCentralDispatcher:
+    root = Path(base_dir) if base_dir is not None else (RUNTIME / "research_os")
+    key = str(root.resolve())
+    with _DISPATCHERS_LOCK:
+        inst = _DISPATCHERS.get(key)
+        if inst is None:
+            inst = ResearchCentralDispatcher(
+                base_dir=root,
+                warehouse_path=warehouse_path or (root / "market_warehouse.duckdb"),
+                saved_runs_path=saved_runs_path or (root / "saved_factor_runs.json"),
+                saved_runs_lock=saved_runs_lock or (root / "saved_factor_runs.lock"),
+                runtime_config_path=runtime_config_path,
+                secrets_path=secrets_path,
+            )
+            if inst._config.get("auto_enabled"):
+                inst.start_daemon()
+            _DISPATCHERS[key] = inst
+        return inst
