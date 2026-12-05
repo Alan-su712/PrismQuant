@@ -1,0 +1,9 @@
+{
+  "id": "community.volatility_guard",
+  "name": "Volatility Regime Guard (Example Risk Hook)",
+  "version": "1.0.0",
+  "kind": "risk_hook",
+  "entry": "plugin.py",
+  "author": "PrismQuant Community SDK",
+  "description": "Example external risk_hook plugin: tightens position sizing automatically when realized volatility exceeds threshold without touching core engine code."
+}

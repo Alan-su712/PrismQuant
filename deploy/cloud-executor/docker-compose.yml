@@ -1,0 +1,25 @@
+services:
+  prismquant-executor:
+    build:
+      context: ../..
+      dockerfile: deploy/cloud-executor/Dockerfile
+    container_name: prismquant-executor
+    restart: unless-stopped
+    # Strictly NO public ports exposed. Manage via WireGuard / Tailscale / SSH local port-forward only.
+    network_mode: bridge
+    environment:
+      - PRISMQUANT_RUNTIME_DIR=/var/lib/prismquant
+      - OMP_NUM_THREADS=2
+      - OPENBLAS_NUM_THREADS=2
+    volumes:
+      - ./runtime:/var/lib/prismquant
+    deploy:
+      resources:
+        limits:
+          cpus: "1.5"
+          memory: 1024M
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
