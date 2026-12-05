@@ -1,0 +1,9 @@
+{
+  "id": "community.agent_market_brief",
+  "name": "Agent Market Brief Tool (Example MCP Extension)",
+  "version": "1.0.0",
+  "kind": "agent_channel",
+  "entry": "plugin.py",
+  "author": "PrismQuant Community SDK",
+  "description": "Example external plugin that dynamically registers a custom Tier-0 MCP tool (`plugin_market_pulse_brief`) callable by Claude Code, Cursor, Antigravity, Codex, OpenCode & the Dashboard."
+}
