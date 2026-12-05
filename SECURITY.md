@@ -1,6 +1,6 @@
 # Security Policy / 安全策略
 
-PrismQuant is built on a **Local-First, Zero-Cloud Telemetry** security model. All market data processing, mathematical manifold calculations, paper/live execution ledgers, and credential encryption occur strictly on your local host.
+PrismQuant is built on a **Local-First, Zero-Cloud Telemetry** security model. All market data processing, mathematical manifold calculations, paper/live execution ledgers, and credential encryption occur strictly on your local host. An **optional self-hosted cloud execution plane** (`deploy/cloud-executor/`) can be deployed by the user, but the cloud daemon is not shipped or enabled by default; no telemetry is ever uploaded to the maintainers.
 
 ---
 
@@ -14,6 +14,7 @@ PrismQuant is built on a **Local-First, Zero-Cloud Telemetry** security model. A
   - On POSIX hosts, `secrets_store.py` uses NIST-standard **`AES-256-GCM`** (`cryptography.hazmat.primitives.ciphers.aead.AESGCM`, 256-bit key, 96-bit random nonce) under envelope header `PQS2` (with read-only backward compatibility for legacy `PQS1` stores):
     - Key derivation via `hashlib.pbkdf2_hmac("sha256", master_key, salt_16B, 600_000, dklen=32)` meeting OWASP 2023+ recommendations (`[100_000, 10_000_000]` bounded header iterations).
     - **Physical Master Key Separation**: Master key resolution checks `PRISMQUANT_MASTER_KEY` first, then `PRISMQUANT_MASTER_KEY_FILE`, and otherwise generates a `0o600` key at `~/.config/prismquant/master.key` — **physically separated** from `.runtime/secrets` ciphertext mounts so volume snapshots never contain both lock and key together.
+    - **Docker degradation note**: the shipped `docker-compose.yml` passes the master key via the `PRISMQUANT_MASTER_KEY` environment variable (container volumes usually cannot hold the host-side key file). This is a deliberate, documented degradation: container/process users that can read the environment can read the key. Prefer a mounted key file (`PRISMQUANT_MASTER_KEY_FILE` with a `0o600` secret volume) or an ephemeral passphrase for higher assurance.
 - **Zero Plaintext Exposure & Priority Fallback**:
   - UI and CLI surfaces only consume `get_secret_masked()` / `mask_secret()` (rendering `****<last4>`).
   - `get_secret()` checks encrypted vault (`AQS1`/`PQS1`) first and falls back to explicit environment variables (`DEEPSEEK_API_KEY`, `BINANCE_API_KEY`, etc.) for containerized deployments.
@@ -26,17 +27,17 @@ PrismQuant is built on a **Local-First, Zero-Cloud Telemetry** security model. A
 `DashboardServer` enforces strict local-only access and request verification:
 
 1. **Loopback-Only Socket Binding (with Container Bridge Mode)**:
-   - By default, `create_server()` restricts `host` to `{"127.0.0.1", "localhost"}` (default `127.0.0.1:8770`) and raises `ValueError` for any wildcard/external bind unless explicitly launched in container bridge mode (`pquant dashboard --host 0.0.0.0`, mapped exclusively to host `127.0.0.1:8770:8770` in `docker-compose.yml`, with optional `PRISMQUANT_DASHBOARD_TOKEN` bearer/session auth).
+   - By default, `create_server()` restricts `host` to `{"127.0.0.1", "localhost"}` (default `127.0.0.1:8770`) and raises `ValueError` for any wildcard/external bind unless explicitly launched in container bridge mode (`pquant dashboard --host 0.0.0.0`, mapped exclusively to host `127.0.0.1:8770:8770` in `docker-compose.yml`, with optional `PRISMQUANT_DASHBOARD_TOKEN` bearer/session auth). Non-loopback modes are intended only behind container/network isolation: Host/Origin checks remain active but a same-network peer that can forge the Host header must be kept away by the port mapping; set `PRISMQUANT_DASHBOARD_TOKEN` whenever the port is reachable from anything beyond your own machine.
    - `allow_reuse_address` is explicitly disabled on Windows (`os.name != "nt"`) to prevent port-hijacking / socket race binding.
 2. **DNS Rebinding & Strict Content-Security-Policy (`is_valid_host` + `CSP`)**:
    - Every `GET` and `POST` request validates the HTTP `Host` header against an exact allowlist: `127.0.0.1`, `localhost`, `127.0.0.1:<port>`, and `localhost:<port>`. Foreign `Host` headers receive `HTTP 403`.
-   - Every response emits a strict `Content-Security-Policy` (`connect-src 'self'; frame-ancestors 'none'; base-uri 'self'`) blocking outbound browser exfiltration.
+   - Every response emits a strict `Content-Security-Policy` (`connect-src 'self'` plus explicit market-data WebSocket origins `wss://*.binance.com`, `wss://data-stream.binance.vision`, `wss://*.binance.vision`, `wss://*.bybit.com`, `wss://*.okx.com` used by the trading terminal; `frame-ancestors 'none'; base-uri 'self'`) blocking arbitrary outbound browser exfiltration. Note: the Trading Terminal connects direct-to-exchange public market streams from the browser; all private/authenticated traffic stays on the local backend.
 3. **Origin, CSRF & Anti-Exfiltration Guards (`is_valid_origin` + Per-Session Token)**:
    - Every state-mutating `POST` request must originate from `http://127.0.0.1:<port>` or `http://localhost:<port>` (`is_valid_origin()`).
    - Each server process generates a fresh 24-byte URL-safe cryptographic token (`secrets.token_urlsafe(24)`), injected into `index.html` and verified in constant time via `secrets.compare_digest()` (`X-PrismQuant-Token` / `X-AIQ-Token`).
-   - Changing `llm_base_url` or `venue_base_url` to a custom non-official hostname requires re-supplying the target API key, preventing two-step credential exfiltration of saved official keys.
+   - Changing `llm_base_url` or `venue_base_url` to a custom non-official hostname requires re-supplying the target credentials. In particular `POST /api/test-venue` for an unsaved custom gateway must carry the **complete temporary credentials in the request body** (api_key + api_secret, plus passphrase for OKX/Bitget/KuCoin, access_token + account_id for Tradier, wallet_address + private_key for Hyperliquid) and will **never** fall back to signing with vault-saved keys; missing fields are rejected with HTTP 400.
 4. **Bounded Parsing & Endpoint Allowlist**:
-   - `_read_json_body()` enforces a strict `32,768` byte (`32 KB`) payload cap and rejects malformed or non-object JSON.
+   - `_read_json_body()` enforces a 1 MiB (`1,048,576` byte) default payload cap (research/board endpoints legitimately submit large JSON) and rejects malformed or non-object JSON.
    - Only explicitly enumerated `POST` paths (`allowed_post_paths`) are accepted; all API responses include `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`.
 
 ---
@@ -68,7 +69,7 @@ PrismQuant is built on a **Local-First, Zero-Cloud Telemetry** security model. A
 ### 4.1 `SovereignVault` Three-Slot `AES-256-GCM` Key Wrapping & Zeroization (`sovereign_vault.py`)
 - **Two-Layer Envelope (`PQV2`)**:
   - **Outer Host Lock**: Wraps the vault file using Windows DPAPI (`AQS1`) or POSIX `PBKDF2-HMAC` (600,000 iterations) + `AES-256-GCM` (`PQS2`) via `secrets_store.py`.
-  - **Inner 3-Slot DEK Wrapping**: A 32-byte random Data Encryption Key (`_DEK_LEN = 32`) encrypts live trading API credentials (`binance_*`, `bybit_*`, `okx_*`, `schwab_*`, `ibkr_*`, `polymarket_*`) with NIST **`AES-256-GCM`** (`AESGCM`, 96-bit random nonce, authenticated AAD).
+  - **Inner 3-Slot DEK Wrapping**: A 32-byte random Data Encryption Key (`_DEK_LEN = 32`) encrypts live trading API credentials for every supported venue (`binance_*`, `bybit_*`, `okx_*`, `bitget_*`, `gateio_*`, `kucoin_*`, `hyperliquid_wallet_address/private_key`, `alpaca_*`, `tradier_*`, `schwab_*`, `ibkr_*`, `polymarket_*`) with NIST **`AES-256-GCM`** (`AESGCM`, 96-bit random nonce, authenticated AAD).
   - **Three Independent Unseal Slots (`scrypt(N=16384, r=8, p=1)` + `AES-256-GCM`)**:
     1. **Master Password Slot**: `>= 10` characters containing both letters and digits.
     2. **Security Q&A Slot**: Two security questions with NFKC Unicode normalization and whitespace/case-insensitive answer canonicalization.
