@@ -11,6 +11,7 @@ import collections
 import hashlib
 import json
 import os
+import random
 import socket
 import ssl
 import struct
@@ -23,6 +24,29 @@ from typing import Any, Deque, Sequence
 from quant_system.security.host_sentinel import HostSecuritySentinel
 
 _WS_MAGIC = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+
+def compute_reconnect_backoff(
+    attempt: int,
+    *,
+    base_s: float = 1.0,
+    max_s: float = 30.0,
+    jitter_mode: str = "full",
+    rng: random.Random | None = None,
+) -> float:
+    """计算带随机抖动的指数退避重连时长（防交易所闪断恢复时的惊群重连风暴）。"""
+    base = max(0.05, float(base_s))
+    cap = max(base, float(max_s))
+    exp_delay = min(cap, base * (2.0 ** max(0, min(int(attempt), 10))))
+    mode = str(jitter_mode or "full").strip().lower()
+    r = rng if rng is not None else random
+    if mode == "none":
+        return round(exp_delay, 4)
+    if mode == "equal":
+        return round(exp_delay * 0.5 + r.uniform(0.0, exp_delay * 0.5), 4)
+    # Default: AWS-style Full Jitter with a small floor to avoid zero-sleep hot loops
+    floor = min(base * 0.25, exp_delay)
+    return round(r.uniform(floor, exp_delay), 4)
 
 
 @dataclass
@@ -391,24 +415,65 @@ MAX_WS_SUB_SYMBOLS = 48
 
 
 class CryptoRealtimeFeed:
-    """单线程常驻零依赖 TLS WebSocket 实时行情流（自动重连、热增量订阅、心跳保活、线程安全快照读取）。"""
+    """独立心跳线程 + 抖动指数退避的零依赖 TLS WebSocket 实时行情流（热增量订阅、Dead-Peer 强拆、线程安全快照）。"""
 
-    def __init__(self, venue_id: str, symbols: Sequence[str]) -> None:
+    def __init__(
+        self,
+        venue_id: str,
+        symbols: Sequence[str],
+        *,
+        ping_interval_s: float | None = None,
+        pong_timeout_s: float | None = None,
+        backoff_base_s: float | None = None,
+        backoff_max_s: float | None = None,
+        jitter_mode: str | None = None,
+        stable_reset_s: float | None = None,
+    ) -> None:
         self.venue_id = str(venue_id or "binance").strip().lower()
         self.symbols = tuple(dict.fromkeys(str(s).strip().upper() for s in symbols if str(s).strip()))[:MAX_WS_SUB_SYMBOLS]
+        net_defaults = {
+            "ws_ping_interval_s": 15.0,
+            "ws_pong_timeout_s": 10.0,
+            "ws_backoff_base_s": 1.0,
+            "ws_backoff_max_s": 30.0,
+            "ws_jitter_mode": "full",
+            "ws_stable_reset_s": 30.0,
+        }
+        try:
+            from quant_system.runtime_config import load_runtime_config, resolve_param_group
+
+            net_defaults.update(resolve_param_group(load_runtime_config(), "network"))
+        except Exception:  # noqa: BLE001
+            pass
+        self.ping_interval_s = max(0.05, float(ping_interval_s if ping_interval_s is not None else net_defaults["ws_ping_interval_s"]))
+        self.pong_timeout_s = max(0.05, float(pong_timeout_s if pong_timeout_s is not None else net_defaults["ws_pong_timeout_s"]))
+        self.backoff_base_s = max(0.05, float(backoff_base_s if backoff_base_s is not None else net_defaults["ws_backoff_base_s"]))
+        self.backoff_max_s = max(self.backoff_base_s, float(backoff_max_s if backoff_max_s is not None else net_defaults["ws_backoff_max_s"]))
+        self.jitter_mode = str(jitter_mode if jitter_mode is not None else net_defaults["ws_jitter_mode"]).strip().lower()
+        self.stable_reset_s = max(0.1, float(stable_reset_s if stable_reset_s is not None else net_defaults["ws_stable_reset_s"]))
+
         self._lock = threading.Lock()
+        self._send_lock = threading.Lock()
         self._ticks: dict[str, LiveMicroTick] = {}
         self._trade_windows: dict[str, Deque[tuple[int, bool, float]]] = {}
         self._pending_sub_symbols: list[str] = []
         self._sub_req_id = 1
         self._stop_ev = threading.Event()
+        self._lifecycle_lock = threading.Lock()
+        self._active_sock: socket.socket | None = None
         self._thread: threading.Thread | None = None
+        self._hb_thread: threading.Thread | None = None
         self._connected = False
         self._messages_count = 0
+        self._reconnect_count = 0
+        self._dead_peer_cuts = 0
         self._last_error = ""
         self._connected_at = 0.0
         self._clock_state: dict[str, float] = {"rtt_ms": 60.0}
+        self._rtt_samples: Deque[float] = collections.deque(maxlen=64)
         self._last_ping_perf: float = 0.0
+        self._ping_sent_mono: float = 0.0
+        self._last_pong_mono: float = 0.0
         self._endpoint_idx = 0
 
     def subscribe_symbols(self, extra_symbols: Sequence[str]) -> list[str]:
@@ -433,19 +498,53 @@ class CryptoRealtimeFeed:
         return added
 
     def start(self) -> None:
-        if self._thread is not None and self._thread.is_alive():
-            return
-        self._stop_ev.clear()
-        self._thread = threading.Thread(
-            target=self._run_loop,
-            name=f"prism-ws-{self.venue_id}",
-            daemon=True,
-        )
-        self._thread.start()
+        while True:
+            old_thread: threading.Thread | None = None
+            with self._lifecycle_lock:
+                cur = self._thread
+                if cur is not None and cur.is_alive():
+                    if not self._stop_ev.is_set():
+                        return
+                    old_thread = cur
+                else:
+                    self._stop_ev.clear()
+                    self._thread = threading.Thread(
+                        target=self._run_loop,
+                        name=f"prism-ws-{self.venue_id}",
+                        daemon=True,
+                    )
+                    self._thread.start()
+                    return
+            # 若旧线程正处于 stop() 收尾中，等待其退出后再重新拉起，杜绝 stop->start 竞态永久断连
+            if old_thread is not None and old_thread is not threading.current_thread():
+                old_thread.join(timeout=3.0)
+                if old_thread.is_alive():
+                    with self._lifecycle_lock:
+                        self._stop_ev.clear()
+                        self._thread = threading.Thread(
+                            target=self._run_loop,
+                            name=f"prism-ws-{self.venue_id}",
+                            daemon=True,
+                        )
+                        self._thread.start()
+                        return
 
-    def stop(self) -> None:
-        self._stop_ev.set()
-        self._connected = False
+    def stop(self, *, wait: bool = True, timeout: float = 3.0) -> None:
+        sock_to_close: socket.socket | None = None
+        old_thread: threading.Thread | None = None
+        with self._lifecycle_lock:
+            self._stop_ev.set()
+            self._connected = False
+            sock_to_close = self._active_sock
+            self._active_sock = None
+            old_thread = self._thread
+        if sock_to_close is not None:
+            try:
+                sock_to_close.close()
+            except OSError:
+                pass
+        if wait and old_thread is not None and old_thread.is_alive() and old_thread is not threading.current_thread():
+            old_thread.join(timeout=max(0.1, float(timeout)))
 
     def snapshot(self, symbol: str) -> LiveMicroTick | None:
         with self._lock:
@@ -462,6 +561,11 @@ class CryptoRealtimeFeed:
             lats = [t.latency_ms for t in self._ticks.values() if t.last_update_ms > 0 and (now_ms - t.last_update_ms) < 30_000]
             avg_lat = round(sum(lats) / len(lats), 1) if lats else None
             fresh_syms = sum(1 for t in self._ticks.values() if t.last_update_ms > 0 and (now_ms - t.last_update_ms) < 15_000)
+            rtts = sorted(self._rtt_samples)
+            p50 = round(rtts[len(rtts) // 2], 1) if rtts else None
+            p95 = round(rtts[min(len(rtts) - 1, int(len(rtts) * 0.95))], 1) if rtts else None
+            pong_age = round(max(0.0, time.monotonic() - self._last_pong_mono), 2) if self._last_pong_mono > 0 else None
+            hb_alive = bool(self._hb_thread is not None and self._hb_thread.is_alive())
             return {
                 "venue": self.venue_id,
                 "connected": bool(self._connected),
@@ -470,8 +574,75 @@ class CryptoRealtimeFeed:
                 "messages_received": self._messages_count,
                 "avg_latency_ms": avg_lat,
                 "ping_rtt_ms": round(float(self._clock_state.get("rtt_ms", 0.0)), 1) if self._connected else None,
+                "ping_rtt_p50_ms": p50,
+                "ping_rtt_p95_ms": p95,
+                "reconnect_count": self._reconnect_count,
+                "dead_peer_cuts": self._dead_peer_cuts,
+                "last_pong_age_s": pong_age,
+                "heartbeat_alive": hb_alive,
+                "jitter_mode": self.jitter_mode,
                 "last_error": self._last_error,
             }
+
+    def _safe_send(self, sock: socket.socket, frame: bytes) -> None:
+        with self._send_lock:
+            sock.sendall(frame)
+
+    def _record_pong(self) -> None:
+        now_m = time.monotonic()
+        with self._lock:
+            self._last_pong_mono = now_m
+            if self._last_ping_perf > 0:
+                rtt = max(0.5, min(2000.0, (time.perf_counter() - self._last_ping_perf) * 1000.0))
+                self._clock_state["rtt_ms"] = rtt
+                self._rtt_samples.append(rtt)
+                self._last_ping_perf = 0.0
+
+    def _build_ping_frame(self) -> bytes:
+        if self.venue_id == "bybit":
+            return build_ws_client_frame('{"op":"ping"}')
+        if self.venue_id == "okx":
+            return build_ws_client_frame("ping")
+        return build_ws_client_frame(b"", opcode=0x9)
+
+    def _heartbeat_loop(self, sock: socket.socket, conn_stop: threading.Event) -> None:
+        """独立 Ping 心跳守卫线程：周期发 Ping 并在 Pong 超时时强拆半开僵尸 TCP 连接。"""
+        check_step = min(0.5, max(0.05, self.pong_timeout_s / 4.0))
+        while not conn_stop.is_set() and not self._stop_ev.is_set():
+            if conn_stop.wait(self.ping_interval_s):
+                return
+            if self._stop_ev.is_set():
+                return
+            sent_mono = time.monotonic()
+            with self._lock:
+                self._last_ping_perf = time.perf_counter()
+                self._ping_sent_mono = sent_mono
+            try:
+                self._safe_send(sock, self._build_ping_frame())
+            except OSError:
+                return
+            deadline = sent_mono + self.pong_timeout_s
+            while not conn_stop.is_set() and not self._stop_ev.is_set():
+                with self._lock:
+                    if self._last_pong_mono >= sent_mono:
+                        break
+                rem = deadline - time.monotonic()
+                if rem <= 0.0:
+                    # Dead-Peer Detected: 主动 shutdown + close 强制唤醒阻塞在 recv() 的主读线程
+                    with self._lock:
+                        self._dead_peer_cuts += 1
+                        self._last_error = f"Heartbeat pong timeout ({self.pong_timeout_s:.1f}s)"
+                    try:
+                        sock.shutdown(socket.SHUT_RDWR)
+                    except OSError:
+                        pass
+                    try:
+                        sock.close()
+                    except OSError:
+                        pass
+                    return
+                if conn_stop.wait(min(check_step, rem)):
+                    return
 
     def _build_sub_messages(self, symbols: Sequence[str]) -> list[dict[str, Any]]:
         """构造分批 SUBSCRIBE 协议帧（遵守交易所单帧参数长度与限频约束）。"""
@@ -628,6 +799,14 @@ class CryptoRealtimeFeed:
             path = f"{path}?{parsed.query}"
 
         sock = self._open_tls_socket(host, port, timeout=8.0)
+        with self._lifecycle_lock:
+            if self._stop_ev.is_set():
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+                return
+            self._active_sock = sock
         try:
             key = base64.b64encode(os.urandom(16)).decode("ascii")
             req = (
@@ -657,137 +836,202 @@ class CryptoRealtimeFeed:
                 raise ConnectionError("WebSocket Sec-WebSocket-Accept mismatch")
 
             for sub in sub_msgs:
-                sock.sendall(build_ws_client_frame(json.dumps(sub, separators=(",", ":"))))
+                self._safe_send(sock, build_ws_client_frame(json.dumps(sub, separators=(",", ":"))))
 
+            now_mono = time.monotonic()
             with self._lock:
                 self._clock_state = {"rtt_ms": hs_rtt_ms}
+                self._rtt_samples.append(hs_rtt_ms)
                 self._pending_sub_symbols.clear()
-            self._last_ping_perf = 0.0
+                self._last_ping_perf = 0.0
+                self._ping_sent_mono = 0.0
+                self._last_pong_mono = now_mono
             self._connected = True
             self._last_error = ""
             self._connected_at = time.time()
             buf = bytearray(resp[hdr_end:])
             frag_buf = bytearray()
             frag_opcode = 0
-            last_ping = time.time()
 
-            while not self._stop_ev.is_set():
-                # 零断线热增量订阅：切观察池时不断开健康长连接，直接在线下发 SUBSCRIBE 帧
-                pending_batch: list[str] = []
-                with self._lock:
-                    if self._pending_sub_symbols:
-                        pending_batch = list(self._pending_sub_symbols)
-                        self._pending_sub_symbols.clear()
-                if pending_batch:
-                    for sub_msg in self._build_sub_messages(pending_batch):
-                        sock.sendall(build_ws_client_frame(json.dumps(sub_msg, separators=(",", ":"))))
+            # 启动独立 Ping 心跳守卫线程（与主读循环完全解耦）
+            conn_stop = threading.Event()
+            hb_thread = threading.Thread(
+                target=self._heartbeat_loop,
+                args=(sock, conn_stop),
+                name=f"prism-ws-hb-{self.venue_id}",
+                daemon=True,
+            )
+            self._hb_thread = hb_thread
+            hb_thread.start()
 
-                while True:
-                    frame = _parse_ws_server_frame_ex(buf)
-                    if frame is None:
-                        break
-                    fin, opcode, payload = frame
-                    if opcode == 0x8:  # Close
-                        return
-                    if opcode == 0x9:  # Ping -> Pong
-                        sock.sendall(build_ws_client_frame(payload, opcode=0xA))
-                        continue
-                    if opcode == 0xA:  # Pong
-                        if self._last_ping_perf > 0:
-                            rtt = max(4.0, min(1000.0, (time.perf_counter() - self._last_ping_perf) * 1000.0))
-                            with self._lock:
-                                self._clock_state["rtt_ms"] = rtt
-                            self._last_ping_perf = 0.0
-                        continue
-                    # RFC 6455 分片帧重组支持 (FIN=0 + Continuation 0x0)
-                    if opcode in (0x1, 0x2) and not fin:
-                        frag_opcode = opcode
-                        frag_buf.clear()
-                        frag_buf.extend(payload)
-                        continue
-                    if opcode == 0x0:
-                        if frag_opcode == 0:
+            try:
+                while not self._stop_ev.is_set():
+                    # 零断线热增量订阅：切观察池时不断开健康长连接，直接在线下发 SUBSCRIBE 帧
+                    pending_batch: list[str] = []
+                    with self._lock:
+                        if self._pending_sub_symbols:
+                            pending_batch = list(self._pending_sub_symbols)
+                            self._pending_sub_symbols.clear()
+                    if pending_batch:
+                        for sub_msg in self._build_sub_messages(pending_batch):
+                            self._safe_send(sock, build_ws_client_frame(json.dumps(sub_msg, separators=(",", ":"))))
+
+                    while True:
+                        frame = _parse_ws_server_frame_ex(buf)
+                        if frame is None:
+                            break
+                        fin, opcode, payload = frame
+                        if opcode == 0x8:  # Close
+                            return
+                        if opcode == 0x9:  # Ping -> Pong
+                            self._safe_send(sock, build_ws_client_frame(payload, opcode=0xA))
                             continue
-                        if len(frag_buf) + len(payload) > MAX_WS_FRAME_BYTES * 2:
-                            raise ConnectionError("Fragmented WebSocket message exceeds buffer cap")
-                        frag_buf.extend(payload)
-                        if not fin:
+                        if opcode == 0xA:  # Pong
+                            self._record_pong()
                             continue
-                        opcode = frag_opcode
-                        payload = bytes(frag_buf)
-                        frag_buf.clear()
-                        frag_opcode = 0
-                    if opcode == 0x1:  # Text
-                        txt = payload.decode("utf-8", errors="ignore").strip()
-                        if txt == "pong":
-                            if self._last_ping_perf > 0:
-                                rtt = max(4.0, min(1000.0, (time.perf_counter() - self._last_ping_perf) * 1000.0))
-                                with self._lock:
-                                    self._clock_state["rtt_ms"] = rtt
-                                self._last_ping_perf = 0.0
+                        # RFC 6455 分片帧重组支持 (FIN=0 + Continuation 0x0)
+                        if opcode in (0x1, 0x2) and not fin:
+                            frag_opcode = opcode
+                            frag_buf.clear()
+                            frag_buf.extend(payload)
                             continue
-                        if txt == "ping":
-                            sock.sendall(build_ws_client_frame("pong"))
-                            continue
-                        try:
-                            obj = json.loads(txt)
-                        except json.JSONDecodeError:
-                            continue
-                        if isinstance(obj, dict):
-                            if str(obj.get("op") or obj.get("ret_msg") or "").lower() == "pong":
-                                if self._last_ping_perf > 0:
-                                    rtt = max(4.0, min(1000.0, (time.perf_counter() - self._last_ping_perf) * 1000.0))
-                                    with self._lock:
-                                        self._clock_state["rtt_ms"] = rtt
-                                    self._last_ping_perf = 0.0
+                        if opcode == 0x0:
+                            if frag_opcode == 0:
                                 continue
-                            with self._lock:
-                                ingest_exchange_message(
-                                    self.venue_id,
-                                    obj,
-                                    self._ticks,
-                                    self._trade_windows,
-                                    clock_state=self._clock_state,
-                                )
-                                self._messages_count += 1
+                            if len(frag_buf) + len(payload) > MAX_WS_FRAME_BYTES * 2:
+                                raise ConnectionError("Fragmented WebSocket message exceeds buffer cap")
+                            frag_buf.extend(payload)
+                            if not fin:
+                                continue
+                            opcode = frag_opcode
+                            payload = bytes(frag_buf)
+                            frag_buf.clear()
+                            frag_opcode = 0
+                        if opcode == 0x1:  # Text
+                            txt = payload.decode("utf-8", errors="ignore").strip()
+                            if txt == "pong":
+                                self._record_pong()
+                                continue
+                            if txt == "ping":
+                                self._safe_send(sock, build_ws_client_frame("pong"))
+                                continue
+                            try:
+                                obj = json.loads(txt)
+                            except json.JSONDecodeError:
+                                continue
+                            if isinstance(obj, dict):
+                                if str(obj.get("op") or obj.get("ret_msg") or "").lower() == "pong":
+                                    self._record_pong()
+                                    continue
+                                with self._lock:
+                                    ingest_exchange_message(
+                                        self.venue_id,
+                                        obj,
+                                        self._ticks,
+                                        self._trade_windows,
+                                        clock_state=self._clock_state,
+                                    )
+                                    self._messages_count += 1
 
-                if time.time() - last_ping >= 18.0:
-                    last_ping = time.time()
-                    self._last_ping_perf = time.perf_counter()
-                    if self.venue_id == "bybit":
-                        sock.sendall(build_ws_client_frame('{"op":"ping"}'))
-                    elif self.venue_id == "okx":
-                        sock.sendall(build_ws_client_frame("ping"))
-                    else:
-                        sock.sendall(build_ws_client_frame(b"", opcode=0x9))
-
-                try:
-                    chunk = sock.recv(16384)
-                    if not chunk:
-                        return
-                    buf.extend(chunk)
-                except socket.timeout:
-                    continue
+                    try:
+                        chunk = sock.recv(16384)
+                        if not chunk:
+                            return
+                        buf.extend(chunk)
+                    except socket.timeout:
+                        continue
+            finally:
+                conn_stop.set()
+                if hb_thread.is_alive() and hb_thread is not threading.current_thread():
+                    hb_thread.join(timeout=1.0)
+                if self._hb_thread is hb_thread:
+                    self._hb_thread = None
         finally:
             self._connected = False
+            with self._lifecycle_lock:
+                if self._active_sock is sock:
+                    self._active_sock = None
             try:
                 sock.close()
             except OSError:
                 pass
 
+    def _poll_omni_http_once(self) -> None:
+        """为 Bitget / Gate.io / KuCoin / Hyperliquid 提供免密钥秒级公共行情流（复用统一 OmniExchangeAdapter）。"""
+        from quant_system.prism_core.exchanges.registry import get_omni_adapter
+
+        adapter = get_omni_adapter(self.venue_id, timeout=6.0)
+        t0 = time.monotonic()
+        prem = adapter.premium_index()
+        lat_ms = round((time.monotonic() - t0) * 1000.0, 1)
+        now_ms = int(time.time() * 1000)
+        with self._lock:
+            target_syms = set(self._symbols)
+            updated = 0
+            for sym, row in (prem or {}).items():
+                if target_syms and sym not in target_syms:
+                    continue
+                mark = float(row.get("mark_price") or 0.0)
+                idx = float(row.get("index_price") or mark)
+                if mark <= 0.0:
+                    continue
+                snap = self._ticks.get(sym)
+                if snap is None:
+                    snap = LiveMicroTick(venue_id=self.venue_id, symbol=sym)
+                    self._ticks[sym] = snap
+                snap.bid = mark
+                snap.ask = mark
+                snap.mid = mark
+                snap.last_price = mark
+                snap.mark_price = mark
+                snap.index_price = idx
+                snap.spread_bps = 0.0
+                snap.last_update_ms = now_ms
+                snap.mark_update_ms = now_ms
+                snap.latency_ms = lat_ms
+                updated += 1
+            if updated > 0:
+                self._connected = True
+                self._last_error = ""
+                self._messages_count += updated
+                self._endpoint_url = f"http-poll://{self.venue_id}"
+
     def _run_loop(self) -> None:
-        backoff = 1.5
+        if self.venue_id not in {"binance", "bybit", "okx"}:
+            while not self._stop_ev.is_set():
+                try:
+                    self._poll_omni_http_once()
+                except Exception as err:  # noqa: BLE001
+                    self._connected = False
+                    self._last_error = f"{type(err).__name__}: {err}"
+                if self._stop_ev.wait(1.5):
+                    break
+            return
+        attempt = 0
         while not self._stop_ev.is_set():
+            t_start = time.monotonic()
             try:
                 self._connect_and_stream_once()
-                backoff = 1.5
             except Exception as err:  # noqa: BLE001
                 self._connected = False
                 self._last_error = f"{type(err).__name__}: {err}"
                 self._endpoint_idx += 1
-            if self._stop_ev.wait(backoff):
+            if self._stop_ev.is_set():
                 break
-            backoff = min(15.0, backoff * 1.6)
+            alive_dur = time.monotonic() - t_start
+            if alive_dur >= self.stable_reset_s:
+                attempt = 0
+            delay = compute_reconnect_backoff(
+                attempt,
+                base_s=self.backoff_base_s,
+                max_s=self.backoff_max_s,
+                jitter_mode=self.jitter_mode,
+            )
+            with self._lock:
+                self._reconnect_count += 1
+            attempt += 1
+            if self._stop_ev.wait(delay):
+                break
 
 
 _FEED_LOCK = threading.Lock()
@@ -795,11 +1039,12 @@ _FEEDS: dict[str, CryptoRealtimeFeed] = {}
 
 
 def get_realtime_feed(venue_id: str, symbols: Sequence[str] | None = None, *, auto_start: bool = True) -> CryptoRealtimeFeed | None:
-    """获取并按需启动指定加密交易所的常驻 WebSocket 实时流单例。"""
+    """获取并按需启动指定加密交易所（含 Bitget / Gate.io / KuCoin / Hyperliquid）的常驻实时流单例。"""
+    from quant_system.runtime_config import MICRO_CHALLENGE_UNIVERSE, is_crypto_venue
+
     vid = str(venue_id or "").strip().lower()
-    if vid not in {"binance", "bybit", "okx"}:
+    if not is_crypto_venue(vid):
         return None
-    from quant_system.runtime_config import MICRO_CHALLENGE_UNIVERSE
 
     syms = tuple(dict.fromkeys(str(s).strip().upper() for s in (symbols or MICRO_CHALLENGE_UNIVERSE) if str(s).strip()))
     with _FEED_LOCK:

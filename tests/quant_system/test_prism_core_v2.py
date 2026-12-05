@@ -290,7 +290,19 @@ def test_okx_omni_adapter_swap_mapping_and_profiles() -> None:
     assert abs(obi.imbalance_ratio) < 0.01
 
     profiles = list_exchange_profiles()
-    assert set(profiles.keys()) == {"schwab", "ibkr", "binance", "bybit", "okx"}
+    assert set(profiles.keys()) == {
+        "schwab",
+        "ibkr",
+        "binance",
+        "bybit",
+        "okx",
+        "bitget",
+        "gateio",
+        "kucoin",
+        "hyperliquid",
+        "alpaca",
+        "tradier",
+    }
     assert get_exchange_profile("binance").supports_tradfi_perps is True
     assert get_exchange_profile("bybit").supports_tradfi_perps is False
     assert get_exchange_profile("schwab").domain == "tradfi"
@@ -685,10 +697,15 @@ def test_make_json_transport_idempotent_retry_and_localhost_bypass(monkeypatch: 
     assert vbase._resolve_live_proxies("https://api.bybit.com/v5/market/time").get("https") == "http://127.0.0.1:7892"
 
     # 2. POST 超时不重试（1 次），GET 超时自动重试（3 次）
-    calls: list[str] = []
+    import threading
+
+    main_thread = threading.main_thread().name
+    calls: list[tuple[str, str]] = []
 
     def fake_open_live(req, *, timeout=15.0, ssl_context=None, proxies=None):
-        calls.append(req.get_method())
+        # 只统计本测试线程：更早用例可能遗留后台线程，它们也会复用被 monkeypatch 的模块级 open_url_live，
+        # 若不按线程过滤会导致重试次数断言随机器负载偶发失败（测试隔离问题，非传输层缺陷）。
+        calls.append((req.get_method(), threading.current_thread().name))
         raise urllib.error.URLError("timed out")
 
     monkeypatch.setattr(vbase, "open_url_live", fake_open_live)
@@ -696,12 +713,12 @@ def test_make_json_transport_idempotent_retry_and_localhost_bypass(monkeypatch: 
 
     with pytest.raises(BrokerError):
         transport("POST", "https://api.bybit.com/v5/order/create", {}, b"{}", 1.0)
-    assert calls == ["POST"]
+    assert [m for m, th in calls if th == main_thread] == ["POST"]
 
     calls.clear()
     with pytest.raises(BrokerError):
         transport("GET", "https://api.bybit.com/v5/market/time", {}, None, 1.0)
-    assert len(calls) == 3
+    assert [m for m, th in calls if th == main_thread] == ["GET", "GET", "GET"]
 
 
 def test_ws_stream_rotates_backup_endpoints_and_schwab_proxy_watch(monkeypatch: pytest.MonkeyPatch) -> None:

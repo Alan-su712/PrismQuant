@@ -239,8 +239,8 @@ def test_autopilot_narrative_jobs_dedupe_and_respect_llm_switch(tmp_path: Path, 
         hypothesis_registry_path=tmp_path / "hyp.json",
         market_narrative_arena_path=arena_p,
     )
-    assert orch.get_status()["job_count"] == 27
-    assert orch.get_status(domain="tradfi")["job_count"] == 11
+    assert orch.get_status()["job_count"] == 31
+    assert orch.get_status(domain="tradfi")["job_count"] == 12
     assert orch.get_status(domain="crypto")["job_count"] == 4
 
     # 默认 mind_auto_llm=False -> 走 $0 零显存规则模式，侦查 SPY 与 BTCUSDT

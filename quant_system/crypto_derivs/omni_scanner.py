@@ -296,8 +296,10 @@ def scan_crypto_omni_matrix(
     ref_now = now or datetime.now(timezone.utc)
     rt_cfg = load_runtime_config(runtime_config_path)
 
-    eff_venue = str(venue or (rt_cfg.venue if rt_cfg.venue in {"binance", "bybit", "okx"} else "binance")).strip().lower()
-    if eff_venue not in {"binance", "bybit", "okx"}:
+    from quant_system.runtime_config import is_crypto_venue
+
+    eff_venue = str(venue or (rt_cfg.venue if is_crypto_venue(rt_cfg.venue) else "binance")).strip().lower()
+    if not is_crypto_venue(eff_venue):
         eff_venue = "binance"
 
     target_save: Path | None = (

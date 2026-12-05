@@ -306,7 +306,7 @@ class TradFiRealtimeFeed:
         self.idle_sleep_sec = max(15.0, float(idle_sleep_sec))
         self._custom_fetcher = quote_fetcher
         self._lock = threading.Lock()
-        self._symbols: list[str] = list(dict.fromkeys(str(s).strip().upper() for s in symbols if str(s).strip()))[:25]
+        self._symbols: list[str] = list(dict.fromkeys(str(s).strip().upper() for s in symbols if str(s).strip()))[:200]
         self._ticks: dict[str, dict[str, Any]] = {}
         self._connected = False
         self._source = "idle"
@@ -314,6 +314,9 @@ class TradFiRealtimeFeed:
         self._last_error = ""
         self._last_access_ts = time.time()
         self._poll_count = 0
+        self._yahoo_cursor = 0
+        self._schwab_auth_fail_until = 0.0
+        self._schwab_client: Any = None
         self._stop_ev = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -324,7 +327,7 @@ class TradFiRealtimeFeed:
                 merged = list(dict.fromkeys([
                     *(str(s).strip().upper() for s in symbols if str(s).strip()),
                     *self._symbols,
-                ]))[:25]
+                ]))[:200]
                 self._symbols = merged
 
     def start(self) -> None:
@@ -368,52 +371,58 @@ class TradFiRealtimeFeed:
         if self._custom_fetcher is not None:
             return self._custom_fetcher(symbols)
 
-        # 1. 若配置为嘉信或盈透，优先尝试本机官方券商通道（毫秒级单次批量请求）
+        # 1. 若配置为嘉信或盈透，优先尝试本机官方券商通道（毫秒级单次批量请求，兼容 .env / schwab_oauth / secrets.json）
         t0 = time.monotonic()
-        if self.venue_id == "schwab":
+        if self.venue_id == "schwab" and time.monotonic() >= self._schwab_auth_fail_until:
             try:
+                from quant_system.broker.base import BrokerError
                 from quant_system.broker.schwab_client import SchwabClient
-                from quant_system.secrets_store import has_secret
 
-                if has_secret("schwab_app_key", env_var="SCHWAB_APP_KEY") and has_secret("schwab_app_secret", env_var="SCHWAB_APP_SECRET"):
-                    qmap = SchwabClient().quotes(symbols)
-                    if qmap:
-                        lat = round((time.monotonic() - t0) * 1000.0, 1)
-                        now_ms = int(time.time() * 1000)
-                        out: dict[str, dict[str, Any]] = {}
-                        for sym, q in qmap.items():
-                            px = _safe_pos_float(getattr(q, "last", 0.0))
-                            bid = _safe_pos_float(getattr(q, "bid", 0.0))
-                            ask = _safe_pos_float(getattr(q, "ask", 0.0))
-                            if px <= 0.0 and bid > 0.0 and ask > 0.0:
-                                px = 0.5 * (bid + ask)
-                            if px > 0.0:
-                                out[str(sym).upper()] = {
-                                    "symbol": str(sym).upper(),
-                                    "price": round(px, 4),
-                                    "bid": round(bid if bid > 0 else px, 4),
-                                    "ask": round(ask if ask > 0 else px, 4),
-                                    "prev_close": 0.0,
-                                    "change_pct": 0.0,
-                                    "latency_ms": lat,
-                                    "source": "schwab_live",
-                                    "updated_ms": now_ms,
-                                }
-                        if out:
-                            return "schwab_live", out
+                if self._schwab_client is None:
+                    self._schwab_client = SchwabClient()
+                qmap = self._schwab_client.quotes(symbols)
+                if qmap:
+                    lat = round((time.monotonic() - t0) * 1000.0, 1)
+                    now_ms = int(time.time() * 1000)
+                    out: dict[str, dict[str, Any]] = {}
+                    for sym, q in qmap.items():
+                        px = _safe_pos_float(getattr(q, "last", 0.0))
+                        bid = _safe_pos_float(getattr(q, "bid", 0.0))
+                        ask = _safe_pos_float(getattr(q, "ask", 0.0))
+                        if px <= 0.0 and bid > 0.0 and ask > 0.0:
+                            px = 0.5 * (bid + ask)
+                        if px > 0.0:
+                            out[str(sym).upper()] = {
+                                "symbol": str(sym).upper(),
+                                "price": round(px, 4),
+                                "bid": round(bid if bid > 0 else px, 4),
+                                "ask": round(ask if ask > 0 else px, 4),
+                                "prev_close": 0.0,
+                                "change_pct": 0.0,
+                                "latency_ms": lat,
+                                "source": "schwab_live",
+                                "updated_ms": now_ms,
+                            }
+                    if out:
+                        return "schwab_live", out
+            except BrokerError as b_err:
+                if getattr(b_err, "kind", "") == "auth":
+                    self._schwab_auth_fail_until = time.monotonic() + 60.0
             except Exception:  # noqa: BLE001
                 pass
-        elif self.venue_id == "ibkr":
+        elif self.venue_id in {"ibkr", "alpaca", "tradier"}:
             try:
                 from quant_system.runtime_config import load_runtime_config
-                from quant_system.venues.ibkr_client import IBKRClient
+                from quant_system.venues.factory import create_venue_client
 
                 rt = load_runtime_config()
-                qmap = IBKRClient(gateway_url=rt.ibkr_gateway_url, verify_ssl=rt.ibkr_verify_ssl).quotes(symbols)
+                vcli = create_venue_client(self.venue_id, rt)
+                qmap = vcli.quotes(symbols)
                 if qmap:
                     lat = round((time.monotonic() - t0) * 1000.0, 1)
                     now_ms = int(time.time() * 1000)
                     out = {}
+                    src_tag = f"{self.venue_id}_live"
                     for sym, q in qmap.items():
                         px = _safe_pos_float(getattr(q, "last", 0.0))
                         if px > 0.0:
@@ -425,26 +434,38 @@ class TradFiRealtimeFeed:
                                 "prev_close": 0.0,
                                 "change_pct": 0.0,
                                 "latency_ms": lat,
-                                "source": "ibkr_live",
+                                "source": src_tag,
                                 "updated_ms": now_ms,
                             }
                     if out:
-                        return "ibkr_live", out
+                        return src_tag, out
             except Exception:  # noqa: BLE001
                 pass
 
-        # 2. 免密钥公开美股实时源回退（小批量并发拉取，每只独立 2.2s 超时保护）
-        batch = symbols[:16]
+        # 2. 免密钥公开美股实时源回退（滚动分片并发拉取，自动覆盖全部 48~200 只持仓永不饿死）
+        n_syms = len(symbols)
+        if n_syms <= 16:
+            batch = list(symbols)
+        else:
+            start_i = self._yahoo_cursor % n_syms
+            batch = [symbols[(start_i + k) % n_syms] for k in range(16)]
+            self._yahoo_cursor = (start_i + 16) % n_syms
         out_pub: dict[str, dict[str, Any]] = {}
-        with ThreadPoolExecutor(max_workers=min(6, max(1, len(batch)))) as pool:
+        pool = ThreadPoolExecutor(max_workers=min(6, max(1, len(batch))))
+        try:
             futs = {pool.submit(_fetch_yahoo_chart_price, s, timeout=2.2): s for s in batch}
-            for fut in as_completed(futs, timeout=4.0):
-                try:
-                    item = fut.result()
-                    if item and item.get("price", 0.0) > 0.0:
-                        out_pub[item["symbol"]] = item
-                except Exception:  # noqa: BLE001
-                    continue
+            try:
+                for fut in as_completed(futs, timeout=3.8):
+                    try:
+                        item = fut.result()
+                        if item and item.get("price", 0.0) > 0.0:
+                            out_pub[item["symbol"]] = item
+                    except Exception:  # noqa: BLE001
+                        continue
+            except TimeoutError:
+                pass
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
         if out_pub:
             return "public_us_live", out_pub
         return "unavailable", {}
@@ -489,9 +510,11 @@ def get_tradfi_realtime_feed(
     *,
     auto_start: bool = True,
 ) -> TradFiRealtimeFeed:
-    """获取并按需懒启动传统金融（Schwab / IBKR / 美股）常驻秒级实时报价单例。"""
+    """获取并按需懒启动传统金融（Schwab / IBKR / Alpaca / Tradier）常驻秒级实时报价单例。"""
+    from quant_system.runtime_config import is_tradfi_venue
+
     vid = str(venue_id or "schwab").strip().lower()
-    if vid not in {"schwab", "ibkr"}:
+    if not is_tradfi_venue(vid):
         vid = "schwab"
     with _TRADFI_FEED_LOCK:
         feed = _TRADFI_FEEDS.get(vid)

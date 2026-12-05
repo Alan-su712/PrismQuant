@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import random
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Sequence
@@ -122,6 +123,28 @@ def simulate_leverage_tier(
     }
 
 
+DATA_FETCH_DEADLINE_S = 2.5
+
+
+def _fetch_klines_bounded(venue: str, symbol: str, *, timeout_s: float = DATA_FETCH_DEADLINE_S) -> list[Any] | None:
+    """带 deadline 的行情拉取：超时/异常即回退合成压力路径，绝不让看板请求被网络拖死。"""
+    box: dict[str, Any] = {}
+
+    def _work() -> None:
+        try:
+            from quant_system.prism_core.exchanges.registry import get_omni_adapter
+
+            box["bars"] = get_omni_adapter(venue).klines(symbol, interval="1h", limit=180, closed_only=True)
+        except Exception as err:  # noqa: BLE001
+            box["error"] = err
+
+    th = threading.Thread(target=_work, name="pq-leverage-audit-fetch", daemon=True)
+    th.start()
+    th.join(max(0.1, float(timeout_s)))
+    bars = box.get("bars")
+    return list(bars) if isinstance(bars, list) else None
+
+
 def run_leverage_ruin_audit(
     *,
     symbol: str = "BTCUSDT",
@@ -132,27 +155,23 @@ def run_leverage_ruin_audit(
 ) -> dict[str, Any]:
     """对 1x~100x 十档杠杆执行扣除真实双边手续费 + 插针爆仓率的定量压力审计，输出决策依据。"""
     ref_now = now or datetime.now(timezone.utc)
+    from quant_system.runtime_config import is_crypto_venue
+
     vid = str(venue or "binance").strip().lower()
-    if vid not in {"binance", "bybit", "okx"}:
+    if not is_crypto_venue(vid):
         vid = "binance"
     sample_returns: list[float] = list(returns_override) if returns_override is not None else []
     data_source = "synthetic_stress_fallback"
 
     if not sample_returns:
-        try:
-            from quant_system.prism_core.exchanges.registry import get_omni_adapter
-
-            adapter = get_omni_adapter(vid)
-            bars = adapter.klines(symbol, interval="1h", limit=180, closed_only=True)
-            if len(bars) >= 24:
-                sample_returns = [
-                    (bars[i].close / bars[i - 1].close) - 1.0
-                    for i in range(1, len(bars))
-                    if bars[i - 1].close > 0
-                ]
-                data_source = f"{vid}_perp_1h_{symbol}_{len(sample_returns)}bars"
-        except Exception:  # noqa: BLE001
-            pass
+        bars = _fetch_klines_bounded(vid, symbol)
+        if bars is not None and len(bars) >= 24:
+            sample_returns = [
+                (bars[i].close / bars[i - 1].close) - 1.0
+                for i in range(1, len(bars))
+                if bars[i - 1].close > 0
+            ]
+            data_source = f"{vid}_perp_1h_{symbol}_{len(sample_returns)}bars"
 
     if len(sample_returns) < 12:
         # 典型加密 1h 真实肥尾收益率基线（std ~1.1%, 含偶发 -3.5% 插针）

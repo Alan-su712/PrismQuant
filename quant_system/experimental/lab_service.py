@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import math
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
@@ -475,4 +476,145 @@ def build_lab_overview(
             runtime_config_path=runtime_config_path,
             h19_watchlist_path=h19_watchlist_path,
         ),
+    }
+
+
+def _fetch_yahoo_daily_bars(symbol: str, *, days: int = 420, timeout_s: float = 8.0) -> list[Any]:
+    """零密钥公开拉取美股日线（仅作为 Schwab 未授权时的只读兜底）。"""
+    import urllib.request
+    from quant_system.data.bars import Bar
+
+    url = f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}?range=2y&interval=1d"
+    req = urllib.request.Request(url, headers={"User-Agent": "PrismQuant/1.0"})
+    with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+        data = json.loads(resp.read().decode("utf-8", errors="replace"))
+    chart = ((data.get("chart") or {}).get("result") or [None])[0] or {}
+    ts_list = chart.get("timestamp") or []
+    quote = (((chart.get("indicators") or {}).get("quote") or [None])[0]) or {}
+    opens = quote.get("open") or []
+    highs = quote.get("high") or []
+    lows = quote.get("low") or []
+    closes = quote.get("close") or []
+    vols = quote.get("volume") or []
+    out: list[Bar] = []
+    for i, ts_sec in enumerate(ts_list[-days:]):
+        idx = len(ts_list) - min(len(ts_list), days) + i
+        if idx >= len(closes):
+            break
+        c = closes[idx]
+        if c is None or c <= 0:
+            continue
+        o = opens[idx] if idx < len(opens) and opens[idx] is not None else c
+        h = highs[idx] if idx < len(highs) and highs[idx] is not None else max(o, c)
+        l = lows[idx] if idx < len(lows) and lows[idx] is not None else min(o, c)
+        v = vols[idx] if idx < len(vols) and vols[idx] is not None else 0.0
+        dt = datetime.fromtimestamp(int(ts_sec), tz=timezone.utc)
+        out.append(Bar(symbol=symbol, timestamp=dt, open=float(o), high=float(h), low=float(l), close=float(c), volume=float(v or 0.0)))
+    return out
+
+
+def refresh_manifold_genome_snapshot(
+    *,
+    runtime_config_path: Path | None = None,
+    genome_path: Path | None = None,
+    bars_map: dict[str, list[Any]] | None = None,
+    now_utc: datetime | None = None,
+) -> dict[str, Any]:
+    """策略解耦的只读 CSEvo / 实验数学流形每日刷新服务（不触发任何交易，严格仅使用已收盘日线）。"""
+    from quant_system.strategy.alpha_stock_swing import ALPHA_STOCK_UNIVERSE
+    from quant_system.data.bars import filter_closed_daily_bars
+    from quant_system.experimental.quantum_lab_pipeline import ExperimentalV45Engine
+    from quant_system.options.live_vol_signal import LiveVolMonitor
+    from quant_system.paths import ALPHA_STATE_PATH
+
+    rt_cfg = load_runtime_config(runtime_config_path) if runtime_config_path is not None else load_runtime_config()
+    eff_genome_path = Path(genome_path) if genome_path is not None else (ALPHA_STATE_PATH.parent / "evolved_genome.json")
+    eff_now = now_utc or datetime.now(timezone.utc)
+    bench_sym = "QQQ"
+    exp_mode = str((rt_cfg.strategy_overrides or {}).get("experimental_mode") or "csevo").strip().lower()
+    if exp_mode == "off":
+        exp_mode = "csevo"
+
+    raw_bars: dict[str, list[Any]] = {}
+    source_used = "injected"
+    if bars_map is not None:
+        raw_bars = dict(bars_map)
+    else:
+        syms = tuple(dict.fromkeys((*ALPHA_STOCK_UNIVERSE, "QQQ", "SPY")))
+        start_dt = eff_now - timedelta(days=420)
+        schwab_client = None
+        try:
+            from quant_system.broker.schwab_client import SchwabClient
+
+            schwab_client = SchwabClient()
+        except Exception:  # noqa: BLE001
+            schwab_client = None
+
+        source_used = "none"
+        for sym in syms:
+            fetched: list[Any] = []
+            if schwab_client is not None:
+                try:
+                    fetched = list(schwab_client.daily_bars(sym, start=start_dt, end=eff_now) or [])
+                    if fetched:
+                        source_used = "schwab_live"
+                except Exception:  # noqa: BLE001
+                    fetched = []
+            if not fetched:
+                try:
+                    fetched = _fetch_yahoo_daily_bars(sym, days=320, timeout_s=6.0)
+                    if fetched and source_used != "schwab_live":
+                        source_used = "yahoo_public"
+                except Exception:  # noqa: BLE001
+                    fetched = []
+            if fetched:
+                raw_bars[sym] = fetched
+
+    closed_map: dict[str, list[Any]] = {}
+    for sym, blist in raw_bars.items():
+        cl = filter_closed_daily_bars(blist or [], eff_now, is_crypto=False)
+        if len(cl) >= 40:
+            closed_map[str(sym).upper()] = cl
+
+    if bench_sym not in closed_map or len(closed_map) < 5:
+        return {
+            "ok": False,
+            "error": "insufficient_closed_daily_bars",
+            "symbols_loaded": len(closed_map),
+            "source": source_used,
+        }
+
+    vix_lvl: float | None = None
+    vix_ratio: float | None = None
+    try:
+        vs = LiveVolMonitor().fetch()
+        vix_lvl = vs.vix
+        vix_ratio = vs.term_ratio
+    except Exception:  # noqa: BLE001
+        pass
+
+    eng = ExperimentalV45Engine(experimental_mode=exp_mode)
+    tel = eng.compute_live_telemetry(
+        closed_map,
+        bench_symbol=bench_sym,
+        vix_level=vix_lvl,
+        vix_term_ratio=vix_ratio,
+        state_path=eff_genome_path,
+    )
+    saved_date = str(tel.get("as_of") or "")
+    saved_gen = int(((tel.get("sym_evo") or {}).get("generation")) or 0)
+    if eff_genome_path.is_file():
+        try:
+            gdoc = json.loads(eff_genome_path.read_text(encoding="utf-8"))
+            saved_date = str(gdoc.get("last_processed_date") or saved_date)
+            saved_gen = int(((gdoc.get("sym_evo") or {}).get("generation")) or saved_gen)
+        except Exception:  # noqa: BLE001
+            pass
+    return {
+        "ok": True,
+        "source": source_used,
+        "symbols_loaded": len(closed_map),
+        "last_processed_date": saved_date,
+        "generation": saved_gen,
+        "experimental_v45": tel,
     }

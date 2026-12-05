@@ -31,6 +31,27 @@ PRISMFLOW_AST_UNIVERSE: tuple[str, ...] = (
     "SPY", "QQQ", "IWM", "TLT", "GLD", "AAPL", "MSFT", "NVDA", "AMZN", "GOOGL", "META", "SHY",
 )
 
+# 美股纯数学 CTA 12 龙头高流动池 + SHY 现金防御垫
+PURE_MATH_CTA_UNIVERSE: tuple[str, ...] = (
+    "SPY", "QQQ", "NVDA", "AAPL", "MSFT", "AMZN", "META", "GOOGL", "AVGO", "TSLA", "AMD", "GLD", "SHY",
+)
+
+# 跨 7 大行业 50 只高流动性美股龙头（供 broad_quant_50 机构宽基 2%/股 分散多因子引擎使用）
+BROAD_QUANT_50_UNIVERSE: tuple[str, ...] = (
+    # Technology & Semiconductors (12)
+    "AAPL", "MSFT", "NVDA", "AVGO", "ORCL", "CRM", "AMD", "ADBE", "CSCO", "QCOM", "TXN", "INTU",
+    # Communication & Consumer Discretionary (10)
+    "AMZN", "GOOGL", "META", "NFLX", "TSLA", "HD", "MCD", "BKNG", "LOW", "TJX",
+    # Healthcare & Life Sciences (8)
+    "LLY", "UNH", "JNJ", "ABBV", "MRK", "TMO", "ABT", "ISRG",
+    # Financials (8)
+    "JPM", "V", "MA", "BAC", "GS", "MS", "BLK", "SPGI",
+    # Industrials & Aerospace (6)
+    "GE", "CAT", "RTX", "HON", "UNP", "ETN",
+    # Consumer Staples & Energy (6)
+    "WMT", "COST", "PG", "KO", "XOM", "CVX",
+)
+
 DEFAULT_UNIVERSE: tuple[str, ...] = (
     "SPY", "QQQ", "IWM", "DIA", "AAPL", "MSFT", "NVDA", "AMZN", "META", "GOOGL",
 )
@@ -52,6 +73,7 @@ class StrategySpec:
     research_id: str
     paper_only: bool
     target_fn: TargetFn | None
+    asset_kind: str = "etf_basket"  # "etf_basket" | "single_stock" | "broad_equities"
 
 
 def _baa_target(bars: dict, _held: list[str]) -> dict[str, float]:
@@ -121,7 +143,204 @@ def _prismflow_ast_target(bars: dict, held: list[str]) -> dict[str, float]:
     return weights if weights else {"SHY": 1.0}
 
 
+def _cap_and_normalize_weights(raw: dict[str, float], *, max_weight: float = 0.03) -> dict[str, float]:
+    """迭代截断单票上限并再分配，确保每只股票严格 <= max_weight（如 3%）、总权重 <= 1.0。"""
+    clean = {str(k).upper(): float(v) for k, v in raw.items() if float(v) > 1e-8}
+    if not clean:
+        return {}
+    cap = max(0.01, min(1.0, float(max_weight)))
+    # 若标的数 * cap <= 1.0，每只直接受 cap 限制（剩余自然留现金）
+    if len(clean) * cap <= 1.0 + 1e-9:
+        tot = sum(clean.values())
+        return {k: round(min(cap, v / tot), 6) for k, v in clean.items()}
+
+    weights = {k: v / sum(clean.values()) for k, v in clean.items()}
+    for _ in range(12):
+        over = {k for k, w in weights.items() if w > cap + 1e-9}
+        if not over:
+            break
+        excess = sum(weights[k] - cap for k in over)
+        for k in over:
+            weights[k] = cap
+        under = [k for k in weights if k not in over and weights[k] < cap - 1e-9]
+        if not under or excess <= 1e-12:
+            break
+        under_sum = sum(weights[k] for k in under)
+        for k in under:
+            weights[k] += excess * (weights[k] / under_sum if under_sum > 1e-12 else 1.0 / len(under))
+    return {k: round(min(cap, w), 6) for k, w in weights.items() if w > 1e-5}
+
+
+def _broad_quant_50_target(bars: dict, held: list[str]) -> dict[str, float]:
+    """机构级 50 股宽基分散多因子：PrismFlow RMT 谱去噪 + 单票 <= 3% 硬帽（目标 ~2%/股）。"""
+    non_empty = {str(sym).upper(): seq for sym, seq in (bars or {}).items() if seq}
+    if not non_empty:
+        return {}
+    max_len = max(len(seq) for seq in non_empty.values())
+    if max_len < 16:
+        return {}
+    current_weights = {s: 1.0 / max(len(held), 1) for s in held} if held else None
+    raw: dict[str, float] = {}
+    try:
+        res = PrismFlowKernel().evaluate_live_targets(
+            non_empty,
+            manifest="prismflow_qvm_momentum",
+            current_weights=current_weights,
+        )
+        req_lb = int(res.get("required_lookback", 16))
+        if max_len < req_lb:
+            return {}
+        raw = {str(k).upper(): float(v) for k, v in (res.get("target_weights") or {}).items() if float(v) > 1e-6}
+    except Exception:  # noqa: BLE001
+        raw = {}
+
+    # 若核输出集中度过高或标的数不足，按可用池做温和等权底仓混合以保证宽基分散度（单票目标 ~2%）
+    avail = [s for s in BROAD_QUANT_50_UNIVERSE if s in non_empty and len(non_empty[s]) >= 16]
+    if not avail:
+        avail = sorted(non_empty.keys())
+    if len(raw) < min(20, len(avail)):
+        eq = 1.0 / max(1, len(avail))
+        blended = {s: 0.60 * eq + 0.40 * raw.get(s, 0.0) for s in avail}
+    else:
+        blended = raw
+    capped = _cap_and_normalize_weights(blended, max_weight=0.03)
+    return capped if capped else {"SHY": 1.0}
+
+
+def _pure_math_cta_target(bars: dict, held: list[str]) -> dict[str, float]:
+    """美股纯数学 CTA 正式引擎：直连研究台 cta_engine（截面动量 × 时序动量 × 协方差收缩 QP × HMM）。"""
+    del held
+    non_empty = {str(sym).upper(): seq for sym, seq in (bars or {}).items() if seq and str(sym).upper() != "SHY"}
+    if len(non_empty) < 2:
+        return {"SHY": 1.0}
+
+    panel: dict[str, list[dict[str, float | int]]] = {}
+    for sym, seq in non_empty.items():
+        rows: list[dict[str, float | int]] = []
+        for idx, b in enumerate(seq[-360:]):
+            if isinstance(b, dict):
+                t_val = int(b.get("t") or b.get("time") or (idx + 1) * 86400)
+                o = float(b.get("o") or b.get("open") or 0.0)
+                h = float(b.get("h") or b.get("high") or o)
+                l = float(b.get("l") or b.get("low") or o)
+                c = float(b.get("c") or b.get("close") or o)
+                v = float(b.get("v") or b.get("volume") or 0.0)
+            else:
+                ts_obj = getattr(b, "timestamp", None)
+                t_val = int(ts_obj.timestamp()) if hasattr(ts_obj, "timestamp") else (idx + 1) * 86400
+                o = float(getattr(b, "open", 0.0) or 0.0)
+                h = float(getattr(b, "high", o) or o)
+                l = float(getattr(b, "low", o) or o)
+                c = float(getattr(b, "close", o) or o)
+                v = float(getattr(b, "volume", 0.0) or 0.0)
+            if c > 0.0:
+                rows.append({"t": t_val, "o": o if o > 0 else c, "h": max(h, c), "l": min(l, c) if l > 0 else c, "c": c, "v": max(0.0, v)})
+        if len(rows) >= 35:
+            panel[sym] = rows
+
+    if len(panel) < 2:
+        return {}
+
+    # 默认采用经 OOS 验真的 low_friction_mtf_v1 配方；若研究台影子盘已部署美股配方则自动继承其参数
+    recipe: dict[str, float | int | bool] = {
+        "top_k": 4,
+        "w_csmom": 0.35,
+        "w_tsmom": 0.35,
+        "w_orderflow": 0.20,
+        "w_oi_fr": 0.10,
+        "rebalance_bars": 12,
+        "no_trade_band": 0.05,
+        "mtf_trend_filter": True,
+        "high_vol_scale": 0.35,
+    }
+    try:
+        import json as _json
+        from quant_system.paths import RUNTIME as _RT
+
+        sp_file = _RT / "research_os" / "shadow_paper_state.json"
+        if sp_file.is_file():
+            sp_data = _json.loads(sp_file.read_text(encoding="utf-8"))
+            sp_rcp = sp_data.get("recipe") if isinstance(sp_data, dict) else None
+            if isinstance(sp_rcp, dict) and str(sp_rcp.get("market") or "").startswith("tradfi"):
+                for rk in ("top_k", "rebalance_bars"):
+                    if rk in sp_rcp:
+                        recipe[rk] = int(sp_rcp[rk])
+                for rk in ("w_csmom", "w_tsmom", "w_orderflow", "w_oi_fr", "no_trade_band", "high_vol_scale"):
+                    if rk in sp_rcp:
+                        recipe[rk] = float(sp_rcp[rk])
+                if "mtf_trend_filter" in sp_rcp:
+                    recipe["mtf_trend_filter"] = bool(sp_rcp["mtf_trend_filter"])
+    except Exception:  # noqa: BLE001
+        pass
+
+    try:
+        from quant_system.research_os.cta_engine import run_pure_math_cta_pipeline
+
+        res = run_pure_math_cta_pipeline(
+            panel,
+            market="tradfi",
+            interval="1d",
+            top_k=int(recipe["top_k"]),
+            allow_short=False,
+            w_csmom=float(recipe["w_csmom"]),
+            w_tsmom=float(recipe["w_tsmom"]),
+            w_orderflow=float(recipe["w_orderflow"]),
+            w_oi_fr=float(recipe["w_oi_fr"]),
+            rebalance_bars=int(recipe["rebalance_bars"]),
+            no_trade_band=float(recipe["no_trade_band"]),
+            mtf_trend_filter=bool(recipe["mtf_trend_filter"]),
+            high_vol_scale=float(recipe["high_vol_scale"]),
+        )
+        raw_w: dict[str, float] = {}
+        for item in res.get("latest_sim_allocation") or []:
+            if str(item.get("side") or "").upper() == "LONG":
+                sym_u = str(item.get("symbol") or "").upper()
+                wt = float(item.get("weight_pct") or 0.0) / 100.0
+                if sym_u and wt > 1e-4:
+                    raw_w[sym_u] = wt
+        if not raw_w:
+            return {"SHY": 1.0}
+        capped = _cap_and_normalize_weights(raw_w, max_weight=0.32)
+        tot = sum(capped.values())
+        if tot > 0.95:
+            scale = 0.95 / tot
+            capped = {k: round(v * scale, 6) for k, v in capped.items()}
+        return capped if capped else {"SHY": 1.0}
+    except Exception:  # noqa: BLE001
+        return {"SHY": 1.0}
+
+
 STRATEGY_REGISTRY: dict[str, StrategySpec] = {
+    "pure_math_cta": StrategySpec(
+        name="pure_math_cta",
+        label_cn="纯数学 CTA 动量风控引擎（截面选强 × 时序动量 × 协方差收缩 QP × HMM）",
+        universe=PURE_MATH_CTA_UNIVERSE,
+        max_positions=6,
+        max_position_pct=0.32,
+        defensive_symbol="SHY",
+        intraday_stop_loss_pct=0.075,
+        history_days=260,
+        validated=False,
+        research_id="pure-math-cta-v1",
+        paper_only=True,
+        target_fn=_pure_math_cta_target,
+        asset_kind="broad_equities",
+    ),
+    "intraday_pulse": StrategySpec(
+        name="intraday_pulse",
+        label_cn="PrismPulse-US 美股 20 股秒级微观动量与 VWAP 脉冲短线引擎（1s 盯盘 · 快进快出）",
+        universe=ALPHA_STOCK_UNIVERSE,
+        max_positions=4,
+        max_position_pct=0.26,
+        defensive_symbol="SHY",
+        intraday_stop_loss_pct=0.012,
+        history_days=14,
+        validated=False,
+        research_id="prismpulse-us-1s",
+        paper_only=True,
+        target_fn=None,
+        asset_kind="single_stock",
+    ),
     "core_index": StrategySpec(
         name="core_index",
         label_cn="核心指数 SPY/QQQ 各50%",
@@ -135,10 +354,26 @@ STRATEGY_REGISTRY: dict[str, StrategySpec] = {
         research_id="default",
         paper_only=False,
         target_fn=None,
+        asset_kind="etf_basket",
+    ),
+    "broad_quant_50": StrategySpec(
+        name="broad_quant_50",
+        label_cn="机构宽基 50 股分散多因子 1.0（每只约 2% · 单票硬帽 3% · RMT 谱去噪）",
+        universe=BROAD_QUANT_50_UNIVERSE,
+        max_positions=50,
+        max_position_pct=0.03,
+        defensive_symbol="SHY",
+        intraday_stop_loss_pct=0.08,
+        history_days=260,
+        validated=False,
+        research_id="broad-50-rmt",
+        paper_only=True,
+        target_fn=_broad_quant_50_target,
+        asset_kind="broad_equities",
     ),
     "alpha_stock_swing": StrategySpec(
         name="alpha_stock_swing",
-        label_cn="高弹性美股 20 股波段择时 V4.5（十维实验流形·SE-SymEvo符号自进化·CSEvo平行宇宙·1.35×顺风）",
+        label_cn="高弹性美股 20 股波段择时 1.0（十维实验流形·SE-SymEvo符号自进化·CSEvo三轨赛马·1.35×顺风）",
         universe=ALPHA_STOCK_UNIVERSE,
         max_positions=3,
         max_position_pct=0.58,
@@ -149,6 +384,7 @@ STRATEGY_REGISTRY: dict[str, StrategySpec] = {
         research_id="alpha-swing-paper",
         paper_only=True,
         target_fn=None,
+        asset_kind="single_stock",
     ),
     "prismflow_ast_rmt": StrategySpec(
         name="prismflow_ast_rmt",
@@ -163,6 +399,7 @@ STRATEGY_REGISTRY: dict[str, StrategySpec] = {
         research_id="prismflow-v1",
         paper_only=True,
         target_fn=_prismflow_ast_target,
+        asset_kind="single_stock",
     ),
     "causal_leader_80_20": StrategySpec(
         name="causal_leader_80_20",
@@ -276,20 +513,6 @@ STRATEGY_REGISTRY: dict[str, StrategySpec] = {
         paper_only=True,
         target_fn=_dual_mom_target,
     ),
-    "intraday_pulse": StrategySpec(
-        name="intraday_pulse",
-        label_cn="PrismPulse-US 美股 20 股秒级微观动量与 VWAP 脉冲短线引擎（1s 盯盘 · 快进快出）",
-        universe=ALPHA_STOCK_UNIVERSE,
-        max_positions=4,
-        max_position_pct=0.26,
-        defensive_symbol="SHY",
-        intraday_stop_loss_pct=0.012,
-        history_days=14,
-        validated=False,
-        research_id="prismpulse-us-1s",
-        paper_only=True,
-        target_fn=None,
-    ),
     "intraday": StrategySpec(
         name="intraday",
         label_cn="1分钟日内（未验收）",
@@ -303,6 +526,7 @@ STRATEGY_REGISTRY: dict[str, StrategySpec] = {
         research_id="intraday",
         paper_only=True,
         target_fn=None,
+        asset_kind="single_stock",
     ),
 }
 

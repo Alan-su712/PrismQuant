@@ -213,6 +213,61 @@ def run_backtest(
         return result
 
 
+def run_cta_backtest(
+    *,
+    market: str = "crypto",
+    interval: str = "15m",
+    limit: int = 1500,
+    allow_short: bool = True,
+    output_path: Path | None = None,
+) -> dict:
+    """直连 Lumen OS 本地 DuckDB 富数据仓与纯数学 CTA × Alpha-X v2 引擎运行 CLI 端到端回测验收。"""
+    import time
+
+    from quant_system.research_os.service import run_pure_math_cta_service
+
+    t0 = time.perf_counter()
+    res = run_pure_math_cta_service(
+        market=market,
+        interval=interval,
+        limit=max(200, int(limit)),
+        allow_short=allow_short,
+    )
+    elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+    if not res.get("ok"):
+        out = {"status": "failed", "elapsed_ms": elapsed_ms, "error": res.get("error", "CTA backtest failed")}
+        _save_result(out, output_path)
+        return out
+
+    summary = {
+        "status": "completed",
+        "mode": "cta",
+        "engine_version": res.get("engine_version", "pure_math_cta_alphax_v2"),
+        "causal_hmm": bool(res.get("causal_hmm", True)),
+        "full_cov_vol_targeting": bool(res.get("full_cov_vol_targeting", True)),
+        "alphax_tactical_enabled": bool(res.get("alphax_tactical_enabled", True)),
+        "alphax_stops_triggered": int(res.get("alphax_stops_triggered", 0)),
+        "max_gross_leverage": res.get("max_gross_leverage"),
+        "market": res.get("market", market),
+        "interval": res.get("interval", interval),
+        "universe_size": res.get("universe_size"),
+        "total_bars": res.get("total_bars"),
+        "elapsed_ms": elapsed_ms,
+        "in_sample_80": res.get("stage_b_in_sample_80"),
+        "oos_20": res.get("stage_b_oos_20"),
+        "walk_forward": res.get("walk_forward"),
+        "oos_audit": res.get("oos_audit"),
+        "three_tier_summary": {
+            "dd_reduction_by_bridge_pct": (res.get("three_tier_bridge") or {}).get("dd_reduction_by_bridge_pct"),
+            "turnover_reduction_by_bridge_pct": (res.get("three_tier_bridge") or {}).get("turnover_reduction_by_bridge_pct"),
+        },
+        "cost_breakdown": res.get("cost_breakdown"),
+        "data_source": (res.get("data_meta") or {}).get("source"),
+    }
+    _save_result(summary, output_path)
+    return summary
+
+
 def _save_result(payload: dict, output_path: Path | None) -> None:
     target = Path(output_path or (BACKTEST_DIR / "latest_result.json"))
     target.parent.mkdir(parents=True, exist_ok=True)

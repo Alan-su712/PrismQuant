@@ -411,6 +411,54 @@ def test_p0_1_sidecar_venue_prefers_exchange_with_open_positions(
     assert chosen == "bybit"
 
 
+def test_p0_2_zero_position_drawdown_circuit_enters_recovery_probe_after_cooldown(tmp_path: Path) -> None:
+    """空仓触及 >=20% 回撤熔断时不得永久死锁：冷静期满后允许最多 1 笔 <=3x / 0.25x 轻仓爬坑试探。"""
+    st_path = tmp_path / "alpha_x_probe.json"
+    fsm = ConvexityExecutionFSM(
+        venue_id="binance",
+        state_path=st_path,
+        initial_capital_usd=10_000.0,
+        risk_profile="standard",
+        max_dd_stop_pct=20.0,
+    )
+    t0 = datetime(2026, 12, 3, 14, 0, tzinfo=timezone.utc)
+    # 模拟总收益仍为 +31.8%，但相对峰值回撤 20.95% 且 0 持仓
+    fsm.state["peak_equity_usd"] = 16_673.28
+    fsm.state["wallet_balance_usd"] = 13_179.84
+    fsm.state["max_drawdown_pct"] = 21.87
+    fsm._recompute()
+
+    # 1) 刚触发熔断立即拒单进入冷静期
+    r_imm = fsm.try_open_from_signal(
+        _make_signal("ETHUSDT", "LONG", entry=2000.0, stop=1960.0, tp=2120.0, leverage=10),
+        leverage_override=10,
+        max_risk_pct=1.5,
+        now=t0,
+    )
+    assert r_imm["ok"] is False
+    assert fsm.state["dd_circuit_latched"] is True
+
+    # 2) 冷静 6 分钟后（盈利账户利润回吐冷静期 5m）允许 1 笔 <=3x 低杠杆轻仓爬坑试探
+    r_probe = fsm.try_open_from_signal(
+        _make_signal("ETHUSDT", "LONG", entry=2000.0, stop=1960.0, tp=2120.0, leverage=10),
+        leverage_override=10,
+        max_risk_pct=1.5,
+        now=t0 + timedelta(minutes=6),
+    )
+    assert r_probe["ok"] is True
+    assert int(r_probe["position"]["leverage"]) <= 3
+
+    # 3) 爬坑期间严格限制最多 1 槽位，第二笔开仓必须被拒
+    r_second = fsm.try_open_from_signal(
+        _make_signal("SOLUSDT", "LONG", entry=100.0, stop=98.0, tp=106.0, leverage=5),
+        leverage_override=5,
+        max_risk_pct=1.5,
+        now=t0 + timedelta(minutes=7),
+    )
+    assert r_second["ok"] is False
+
+
+
 def test_alpha_x_chop_filter_and_range_mean_reversion_router() -> None:
     """收紧 SQUEEZE_BREAKOUT 过滤低效震荡假突破，并在低效震荡超卖极值时触发低杠杆 RANGE_MEAN_REVERSION。"""
     from quant_system.prism_core.alpha_x.feature_bus import MultiTimeframeFeatures

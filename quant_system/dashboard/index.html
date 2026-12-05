@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN" data-theme="light" data-ui-mode="dev">
+<html lang="zh-CN" data-theme="dark" data-ui-mode="dev">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -9,13 +9,38 @@
   <link rel="stylesheet" href="/static/styles.css">
 </head>
 <body>
-  <!-- 极简瑞士机构风格顶栏（小米超椭圆 Logo · 去中文副标 · 三语实时切换） -->
+  <!-- 首屏液态毛玻璃启动加载幕布（三棱镜能量环 + 官方 Logo + 折光扫描束，首帧数据抵达后丝滑淡出） -->
+  <div id="pqBootLoader" class="pq-boot-loader" role="status" aria-live="polite">
+    <div class="pq-boot-aurora" aria-hidden="true"></div>
+    <div class="pq-boot-card">
+      <div class="pq-boot-emblem" aria-hidden="true">
+        <span class="pq-boot-glow"></span>
+        <span class="pq-boot-ring pq-boot-ring-outer"></span>
+        <span class="pq-boot-ring pq-boot-ring-inner"></span>
+        <div class="pq-boot-logo-core">
+          <svg class="pq-boot-logo-svg" width="52" height="52" viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <path d="M16 1C27.75 1 31 4.25 31 16C31 27.75 27.75 31 16 31C4.25 31 1 27.75 1 16C1 4.25 4.25 1 16 1Z" fill="var(--squircle-bg)" stroke="var(--squircle-stroke)" stroke-width="1"/>
+            <g transform="translate(4.8, 5.2) scale(0.70)">
+              <path class="pq-prism-f1" d="M15.2 3.2L3.8 24.8H9.8L15.2 14.6V3.2Z" fill="var(--logo-1)"/>
+              <path class="pq-prism-f2" d="M17.0 3.2L23.5 15.5H17.0V3.2Z" fill="var(--logo-2)"/>
+              <path class="pq-prism-f3" d="M16.1 17.6H24.6L28.4 24.8H12.3L16.1 17.6Z" fill="var(--logo-3)"/>
+            </g>
+          </svg>
+        </div>
+      </div>
+      <div class="pq-boot-title" data-i18n="boot_loading_title">PrismQuant 量化研究与执行终端</div>
+      <div class="pq-boot-sub" data-i18n="boot_loading_sub">正在连接本机量化引擎与实时行情通道…</div>
+      <div class="pq-boot-beam" aria-hidden="true"><span></span></div>
+    </div>
+  </div>
+
+  <!-- Apple Liquid Glass × Material You 极简悬浮导航岛（三段居中 · 绝对垂直居中 · 去杂乱文字按钮） -->
   <header class="topbar">
     <div class="topbar-inner">
       <div class="topbar-left">
-        <div class="brand">
+        <div class="brand" title="PrismQuant · Lumen OS — Quantitative Research & Execution Engine">
           <div class="brand-mark" aria-hidden="true">
-            <svg width="38" height="38" viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <svg width="32" height="32" viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg">
               <path d="M16 1C27.75 1 31 4.25 31 16C31 27.75 27.75 31 16 31C4.25 31 1 27.75 1 16C1 4.25 4.25 1 16 1Z" fill="var(--squircle-bg)" stroke="var(--squircle-stroke)" stroke-width="1"/>
               <g transform="translate(4.8, 5.2) scale(0.70)">
                 <path d="M15.2 3.2L3.8 24.8H9.8L15.2 14.6V3.2Z" fill="var(--logo-1)"/>
@@ -27,63 +52,81 @@
           <div class="brand-text">
             <div class="brand-title-row">
               <h1>PrismQuant</h1>
-              <span class="ver-tag">v0.10.0</span>
               <span id="tradfiDomainPill" class="ver-tag domain-tag" data-i18n="part_tradfi_badge" style="display:none;">传统金融</span>
             </div>
             <div class="sync-line">
               <span id="liveDot" class="dot idle"></span>
-              <span id="updatedAt" data-i18n="connecting_local">正在连接本机服务…</span>
+              <span class="brand-os-sub">Lumen OS</span>
+              <span id="updatedAt" class="sr-sync-ts" data-i18n="connecting_local">连接中…</span>
             </div>
           </div>
         </div>
-
-        <div class="part-seg" id="partitionSeg" role="tablist" aria-label="Market Partition" style="display:none;">
-          <button id="btnPartDeriv" class="active" data-subtab="derivatives" data-i18n="part_crypto_deriv" onclick="switchCryptoSubTab('derivatives', true)">衍生品与映射引擎</button>
-          <button id="btnPartPred" data-subtab="prediction" data-i18n="part_pred" onclick="switchCryptoSubTab('prediction', true)">预测市场</button>
-        </div>
       </div>
 
+      <nav class="topbar-center" aria-label="Primary Workspace Navigation">
+        <div class="part-seg" id="tradfiNavSeg" role="tablist" aria-label="US Equities Workspace" style="display:none;">
+          <button type="button" id="btnTfOverview" class="active" data-tfview="overview" data-i18n="nav_tf_overview" onclick="switchTradfiView('overview', true)">总览</button>
+          <button type="button" id="btnTfSignals" data-tfview="signals" data-i18n="nav_tf_signals" onclick="switchTradfiView('signals', true)">信号雷达</button>
+          <button type="button" id="btnTfLab" data-tfview="lab" data-dev-only="1" data-i18n="nav_tf_lab" onclick="switchTradfiView('lab', true)">实验室</button>
+          <button type="button" id="btnTfResearch" data-tfview="research_os" data-i18n="nav_research_os" onclick="switchTradfiView('research_os', true)">研究台</button>
+          <button type="button" id="btnTfTrading" data-tfview="trading" data-i18n="nav_trading" onclick="switchTradfiView('trading', true)">独立交易</button>
+          <button type="button" id="btnTfLogs" data-tfview="logs" data-i18n="nav_tf_logs" onclick="switchTradfiView('logs', true)">日志</button>
+        </div>
+
+        <div class="part-seg" id="partitionSeg" role="tablist" aria-label="Market Partition" style="display:none;">
+          <button type="button" id="btnPartDeriv" class="active" data-subtab="derivatives" data-i18n="part_crypto_trade" onclick="switchCryptoSubTab('derivatives', true)">行情交易</button>
+          <button type="button" id="btnPartCryptoLab" data-subtab="crypto_lab" data-i18n="part_crypto_quant" onclick="switchCryptoSubTab('crypto_lab', true)">量化风控</button>
+          <button type="button" id="btnPartResearch" data-subtab="research_os" data-i18n="nav_research_os" onclick="switchCryptoSubTab('research_os', true)">研究台</button>
+          <button type="button" id="btnPartTrading" data-subtab="trading" data-i18n="nav_trading" onclick="switchCryptoSubTab('trading', true)">独立交易</button>
+          <button type="button" id="btnPartPred" data-subtab="prediction" data-i18n="part_pred" onclick="switchCryptoSubTab('prediction', true)">预测市场</button>
+        </div>
+      </nav>
+
       <div class="controls">
+        <button type="button" id="btnVaultBadge" class="vault-top-btn state-unset" onclick="openSettingsDrawer('security-vault')" title="Vault + API Status" data-i18n-title="top_vault_title">
+          <span class="v-dot" aria-hidden="true"></span>
+          <span id="vaultBadgePill" data-i18n="vault_badge_unset">金库未设</span>
+        </button>
         <div class="seg seg-theme-icon" role="group" aria-label="Theme">
-          <button type="button" id="btnLight" aria-label="Light Mode" title="Light" onclick="applyTheme('light', true)">
+          <button type="button" id="btnLight" aria-label="Light Mode" title="Light Mode" onclick="applyTheme('light', true)">
             <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <circle cx="12" cy="12" r="4"/>
               <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>
             </svg>
           </button>
-          <button type="button" id="btnDark" aria-label="Dark Mode" title="Dark" onclick="applyTheme('dark', true)">
+          <button type="button" id="btnDark" aria-label="Dark Mode" title="Dark Mode" onclick="applyTheme('dark', true)">
             <svg viewBox="0 0 24 24" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
             </svg>
           </button>
         </div>
-        <span class="ctrl-sep" aria-hidden="true"></span>
-        <button type="button" id="btnOpenAutopilot" class="btn btn-autopilot-top" onclick="openAutopilotModal()">
+        <button type="button" id="btnOpenAutopilot" class="btn-icon-round" onclick="openAutopilotModal()" title="Autopilot Mission Control" data-i18n-title="btn_autopilot_title" aria-label="Autopilot Mission Control">
           <span class="ap-top-ico ok" id="topAutopilotDot" aria-hidden="true">
-            <svg viewBox="0 0 24 24" width="14.5" height="14.5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
               <rect x="3" y="4" width="18" height="7" rx="3.5"/>
               <circle cx="17.5" cy="7.5" r="1.6" fill="currentColor" stroke="none"/>
               <rect x="3" y="13" width="18" height="7" rx="3.5"/>
               <circle cx="6.5" cy="16.5" r="1.6" fill="currentColor" stroke="none"/>
             </svg>
           </span>
-          <span data-i18n="btn_autopilot_top">调度中心</span>
         </button>
-        <button type="button" id="btnVaultBadge" class="vault-top-btn state-unset" onclick="openSettingsDrawer('security-vault')">
-          <svg class="v-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
-          <span class="v-dot" aria-hidden="true"></span>
-          <span id="vaultBadgePill" data-i18n="vault_badge_unset">金库未设</span>
+        <button type="button" id="btnOpenAgentHub" class="btn-icon-round" onclick="openSettingsDrawer('agent-hub')" title="Agent + Plugin Hub" data-i18n-title="btn_agenthub_title" aria-label="Agent Hub">
+          <svg viewBox="0 0 24 24" width="14.5" height="14.5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/>
+          </svg>
         </button>
-        <button class="btn btn-ghost" data-i18n="btn_resume" onclick="toggleKill('/api/resume')">恢复</button>
-        <button class="btn btn-kill-quiet" onclick="openKillConfirmModal()">KILL</button>
-        <button id="btnOpenSettings" type="button" class="btn btn-settings" aria-label="Settings" title="Settings" onclick="openSettingsDrawer('general')">
+        <button type="button" class="btn-icon-round" data-i18n-title="btn_resume" title="Resume" aria-label="Resume" onclick="toggleKill('/api/resume')">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+        </button>
+        <button class="btn btn-kill-quiet" onclick="openKillConfirmModal()" title="Emergency KILL Switch" data-i18n-title="top_kill_title">KILL</button>
+        <button id="btnOpenSettings" type="button" class="btn-icon-round" aria-label="Settings" title="Settings" onclick="openSettingsDrawer('general')">
           <svg class="btn-settings-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="12" cy="12" r="3"/>
             <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
           </svg>
         </button>
         <div class="notif-bell-wrap" id="notifBellWrap">
-          <button type="button" id="btnNotifBell" class="notif-bell-btn" aria-label="Notifications" aria-expanded="false" onclick="toggleNotifPopover(event)">
+          <button type="button" id="btnNotifBell" class="btn-icon-round notif-bell-btn" aria-label="Notifications" aria-expanded="false" onclick="toggleNotifPopover(event)" title="Notifications" data-i18n-title="notif_title">
             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/>
               <path d="M13.73 21a2 2 0 0 1-3.46 0"/>
@@ -141,6 +184,7 @@
         <span class="pill pill-mute" id="wsRealtimePill" style="display:none;">WS -</span>
       </div>
       <div class="exec-cmd-right">
+        <button type="button" id="btnRestoreCoreBars" class="btn btn-ghost" data-i18n="btn_show_core_bars" onclick="setCoreBarsHidden(false)">显示底盘条</button>
         <button type="button" id="btnToggleLiveAuto" class="btn" data-i18n="btn_arm_live" onclick="onToggleLiveAutoClick()">开启实盘自动下单</button>
         <button type="button" id="btnToggleSimpleView" class="btn btn-ghost" data-i18n="btn_view_simple" onclick="toggleSimpleProView()">切换极简视图</button>
         <button type="button" class="btn btn-ghost" data-i18n="btn_quick_guide" onclick="toggleQuickGuide()">30 秒看懂</button>
@@ -172,22 +216,25 @@
       </div>
     </div>
 
-    <!-- ==================== 跨市场生存优先 · 杠铃隔离 · 反手痒纪律卡（可折叠） ==================== -->
-    <section class="card survival-card" id="survivalDisciplineCard">
-      <div class="survival-head" onclick="toggleSurvivalCard()" role="button" tabindex="0" aria-expanded="true">
+    <!-- ==================== 跨市场生存优先 · 杠铃隔离 · 反手痒纪律卡（可折叠 / 可隐藏） ==================== -->
+    <section class="card survival-card collapsed" id="survivalDisciplineCard" data-tf-section="logs" data-cr-section="crypto_lab">
+      <div class="survival-head" onclick="toggleSurvivalCard()" role="button" tabindex="0" aria-expanded="false">
         <div class="survival-head-left">
           <svg class="sf-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
           <span class="survival-title" data-i18n="survival_card_title">生存优先 · 容错边际与反手痒纪律</span>
           <span class="pill pill-gain" id="survivalScorePill">-- / 100</span>
           <span class="survival-headline" id="survivalHeadlineText" data-i18n="survival_loading">正在审计三市场杠铃隔离与摩擦税…</span>
         </div>
-        <button type="button" class="btn btn-ghost survival-toggle-btn" id="survivalToggleBtn" onclick="event.stopPropagation(); toggleSurvivalCard()" data-i18n="survival_collapse">收起</button>
+        <div class="survival-head-actions">
+          <button type="button" class="btn btn-ghost survival-toggle-btn" id="survivalToggleBtn" onclick="event.stopPropagation(); toggleSurvivalCard()" data-i18n="survival_expand">展开</button>
+          <button type="button" class="btn btn-ghost survival-hide-btn" onclick="event.stopPropagation(); setCoreBarsHidden(true)" data-i18n="btn_hide_bar" title="隐藏顶部概览条">隐藏</button>
+        </div>
       </div>
       <div class="survival-body" id="survivalDisciplineBody"></div>
     </section>
 
-    <!-- ==================== L2-L4 工业量化底座 · 正交双体制 · 延迟闸门 · 知识库研究（默认折叠按需展开） ==================== -->
-    <section class="card survival-card collapsed" id="industrialQuantCard">
+    <!-- ==================== L2-L4 工业量化底座 · 正交双体制 · 延迟闸门 · 知识库研究（默认折叠 / 可隐藏） ==================== -->
+    <section class="card survival-card collapsed" id="industrialQuantCard" data-tf-section="logs" data-cr-section="crypto_lab">
       <div class="survival-head" onclick="toggleIndustrialQuantCard()" role="button" tabindex="0" aria-expanded="false">
         <div class="survival-head-left">
           <svg class="sf-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/></svg>
@@ -195,7 +242,10 @@
           <span class="pill pill-mute" id="industrialRegimePill">REGIME --</span>
           <span class="survival-headline" id="industrialHeadlineText" data-i18n="industrial_hint_collapsed">默认折叠以零开销运行 · 点击展开查看海龟 CTA、协整配对、延迟压测与知识库研究</span>
         </div>
-        <button type="button" class="btn btn-ghost survival-toggle-btn" id="industrialToggleBtn" onclick="event.stopPropagation(); toggleIndustrialQuantCard()" data-i18n="survival_expand">展开</button>
+        <div class="survival-head-actions">
+          <button type="button" class="btn btn-ghost survival-toggle-btn" id="industrialToggleBtn" onclick="event.stopPropagation(); toggleIndustrialQuantCard()" data-i18n="survival_expand">展开</button>
+          <button type="button" class="btn btn-ghost survival-hide-btn" onclick="event.stopPropagation(); setCoreBarsHidden(true)" data-i18n="btn_hide_bar" title="隐藏顶部概览条">隐藏</button>
+        </div>
       </div>
       <div class="survival-body" id="industrialQuantBody"></div>
     </section>
@@ -204,15 +254,15 @@
     <div id="partitionUsTop">
 
     <!-- 一、模拟盘实时账户与核心指标 -->
-    <div class="sec-bar">
+    <div class="sec-bar" data-tf-section="overview">
       <div class="sec-heading">
         <h2 data-i18n="sec_paper_account">模拟盘实时账户</h2>
-        <span class="sec-sub" id="modeSub" data-i18n="sec_paper_sub">高弹性美股 20 股波段择时 V4.5 · 每 5 秒自动同步</span>
+        <span class="sec-sub" id="modeSub" data-i18n="sec_paper_sub">高弹性美股 20 股波段择时 1.0 · 每 5 秒自动同步</span>
       </div>
       <div id="modeBadge"></div>
     </div>
 
-    <section class="kpi-grid-4">
+    <section class="kpi-grid-4" data-tf-section="overview">
       <div class="card kpi-card accent-brand">
         <div class="kpi-top"><span data-i18n="kpi_equity">模拟盘总权益</span><span id="paperCapPill" class="pill pill-mute" data-i18n="pill_cap_init">本金 $10,000</span></div>
         <div class="kpi-num" id="equityVal">-</div>
@@ -239,7 +289,7 @@
     </section>
 
     <!-- 收益走势图：模拟盘总权益 vs SPY 基准 & CSEvo 三宇宙净值赛马 -->
-    <section class="charts-grid-2">
+    <section class="charts-grid-2" data-tf-section="overview">
       <div class="card" id="equityCurveCard">
         <div class="card-head">
           <h3><span data-i18n="card_eq_title">模拟盘权益曲线</span> <span class="card-head-sub" data-i18n="card_eq_sub">vs SPY 基准 · 悬停节点看明细</span></h3>
@@ -250,27 +300,99 @@
 
       <div class="card" id="csevoRaceCard" data-dev-only="1">
         <div class="card-head">
-          <h3><span data-i18n="card_race_title">CSEvo 三宇宙净值赛马</span> <span class="card-head-sub" data-i18n="card_race_sub">V3 / V4 / V4.5 扣滑点与利息后实时净值</span></h3>
+          <h3><span data-i18n="card_race_title">CSEvo 三轨平行净值赛马</span> <span class="card-head-sub" data-i18n="card_race_sub">Track A / B / C 扣滑点与利息后实时净值</span></h3>
           <span id="csevoRaceMeta" class="pill pill-mute" data-i18n="pill_syncing">待同步</span>
         </div>
-        <div id="csevoRaceBox" class="empty" data-i18n="empty_csevo_race">等待 V4.5 平行影子账本数据…</div>
+        <div id="csevoRaceBox" class="empty" data-i18n="empty_csevo_race">等待平行影子账本数据…</div>
       </div>
     </section>
 
-    <!-- 二、V4.5 实验数学流形 & 自进化基因舱（开发者模式全量呈现） -->
-    <div class="card" id="v45Card" data-dev-only="1">
+    <!-- 传统金融专业多周期 K 线看盘终端 -->
+    <div class="card kline-card" id="tradfiKlineCard" data-tf-section="overview">
+      <div class="kline-top-strip">
+        <div class="kline-ticker-block">
+          <div class="kline-sym-identity">
+            <span class="kline-market-tag" data-i18n="part_tradfi_badge">美股</span>
+            <span id="tradfiKlineActiveSym" class="kline-sym-main">SPY</span>
+            <span id="tradfiKlineActiveIv" class="kline-iv-chip">15m</span>
+          </div>
+          <div class="kline-price-group">
+            <span id="tradfiKlinePrice" class="kline-price-now">--</span>
+            <span id="tradfiKlineChg" class="kline-chg-badge">--</span>
+          </div>
+          <div id="tradfiKlineStats" class="kline-stat-inline"></div>
+        </div>
+        <div class="kline-top-right">
+          <button type="button" id="tradfiKlineMeta" class="kline-src-pill" onclick="openKlineSourceSettings()" title="Configure K-Line data source" data-i18n="kline_loading">连接中</button>
+          <div class="kline-search-box">
+            <svg class="kline-search-ico" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+            <input id="tradfiKlineInput" type="text" class="kline-input" maxlength="16" placeholder="代码 回车切换" data-i18n-placeholder="kline_ph_tradfi" onkeydown="handleKlineInputKey(event, 'tradfi')">
+          </div>
+          <button type="button" class="kline-icon-btn" onclick="refreshKlineChart('tradfi')" title="Refresh" aria-label="Refresh">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+          </button>
+          <button type="button" class="kline-icon-btn" onclick="toggleKlineFullscreen('tradfi')" title="Fullscreen" aria-label="Fullscreen">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <div class="kline-nav-strip">
+        <div id="tradfiKlineSymPills" class="kline-sym-pills"></div>
+        <div class="kline-nav-right">
+          <div class="kline-iv-bar">
+            <button type="button" class="kline-iv-btn" data-iv="1m" onclick="switchKlineInterval('tradfi','1m')">1m</button>
+            <button type="button" class="kline-iv-btn" data-iv="5m" onclick="switchKlineInterval('tradfi','5m')">5m</button>
+            <button type="button" class="kline-iv-btn active" data-iv="15m" onclick="switchKlineInterval('tradfi','15m')">15m</button>
+            <button type="button" class="kline-iv-btn" data-iv="1h" onclick="switchKlineInterval('tradfi','1h')">1h</button>
+            <button type="button" class="kline-iv-btn" data-iv="1d" onclick="switchKlineInterval('tradfi','1d')">1D</button>
+            <button type="button" class="kline-iv-btn" data-iv="1w" onclick="switchKlineInterval('tradfi','1w')">1W</button>
+            <button type="button" class="kline-iv-btn" data-iv="1mo" onclick="switchKlineInterval('tradfi','1mo')">1M</button>
+          </div>
+          <span class="kline-vsep" aria-hidden="true"></span>
+          <div class="kline-ind-bar">
+            <button type="button" class="kline-ind-btn active" data-ind="ema" onclick="toggleKlineIndicator('tradfi','ema')">EMA</button>
+            <button type="button" class="kline-ind-btn" data-ind="boll" onclick="toggleKlineIndicator('tradfi','boll')">BOLL</button>
+            <button type="button" class="kline-ind-btn" data-ind="vwap" onclick="toggleKlineIndicator('tradfi','vwap')">VWAP</button>
+            <button type="button" class="kline-ind-btn active" data-ind="regime" onclick="toggleKlineIndicator('tradfi','regime')" data-i18n="kline_ind_regime">HMM体制</button>
+            <button type="button" class="kline-ind-btn active" data-ind="posLines" onclick="toggleKlineIndicator('tradfi','posLines')" data-i18n="kline_ind_pos">仓位线</button>
+            <button type="button" class="kline-ind-btn ros-kline-jump" onclick="openResearchOsFromKline('tradfi')" title="Research Workbench">Research ↗</button>
+          </div>
+          <span class="kline-vsep" aria-hidden="true"></span>
+          <div class="kline-ind-bar">
+            <button type="button" class="kline-ind-btn active" data-ind="vol" onclick="toggleKlineIndicator('tradfi','vol')">VOL</button>
+            <button type="button" class="kline-ind-btn" data-ind="macd" onclick="toggleKlineIndicator('tradfi','macd')">MACD</button>
+            <button type="button" class="kline-ind-btn" data-ind="rsi" onclick="toggleKlineIndicator('tradfi','rsi')">RSI</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="kline-canvas-wrap">
+        <div id="tradfiKlineHud" class="kline-float-hud"></div>
+        <div id="tradfiKlinePosBar" class="kline-pos-float" style="display:none;"></div>
+        <canvas id="tradfiKlineCanvas" class="kline-canvas"></canvas>
+        <button type="button" id="tradfiKlineJumpBtn" class="kline-jump-latest" style="display:none;" onclick="resetKlineViewport('tradfi')" title="Jump to latest" aria-label="Jump to latest">⇥</button>
+        <div id="tradfiKlineState" class="kline-state-overlay" style="display:none;"></div>
+      </div>
+    </div>
+
+    <!-- 二、实验数学流形 & 自进化基因舱 1.0（开发者模式全量呈现） -->
+    <div class="card" id="v45Card" data-dev-only="1" data-tf-section="lab">
       <div class="card-head">
         <h3>
-          <span data-i18n="card_v45_title">V4.5 实验数学流形 &amp; 自进化基因舱</span>
+          <span data-i18n="card_v45_title">实验数学流形 &amp; 自进化基因舱 1.0</span>
           <span class="card-head-sub" data-i18n="card_v45_sub">Experimental Math &amp; Self-Evolution Lab · 市场体检 + 策略赛马 + 公式进化（100% 只读）</span>
         </h3>
-        <span id="v45Meta" class="pill pill-mute" data-i18n="pill_syncing">待同步</span>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <span id="v45Meta" class="pill pill-mute" data-i18n="pill_syncing">待同步</span>
+          <button type="button" id="btnRefreshManifold" class="btn btn-ghost" style="height:24px;padding:0 9px;font-size:11.5px;border-radius:8px;" data-i18n="btn_refresh_manifold" onclick="refreshManifoldGenomeNow()">刷新体检</button>
+        </div>
       </div>
-      <div id="v45Box" class="empty" data-i18n="empty_v45">等待模拟盘运行首周期写入 V4.5 实验流形遥测与符号基因舱快照（evolved_genome.json）…</div>
+      <div id="v45Box" class="empty" data-i18n="empty_v45">等待模拟盘或调度中心写入实验流形遥测与符号基因舱快照（evolved_genome.json）…</div>
     </div>
 
     <!-- 二之二、实验室（Beta 测试阶段技术功能） -->
-    <div class="card" id="frontierLabCard" data-dev-only="1">
+    <div class="card" id="frontierLabCard" data-dev-only="1" data-tf-section="lab">
       <div class="card-head" style="flex-wrap:wrap;gap:10px">
         <h3>
           <span data-i18n="card_lab_title">实验室</span>
@@ -401,7 +523,7 @@
     </div>
 
     <!-- 三、模拟盘持仓与 20 股行情信号池（通栏展示，彻底无横向滚动条） -->
-    <div class="card">
+    <div class="card" data-tf-section="overview">
       <div class="card-head">
         <h3><span data-i18n="card_pos_title">模拟盘当前持仓与挂单</span> <span class="card-head-sub" data-i18n="card_pos_sub">仅限价单 · 移动止盈 / 跌破即撤</span></h3>
         <span id="posCountMeta" class="pill pill-mute" data-i18n="pill_pos_zero">0 持仓</span>
@@ -409,7 +531,7 @@
       <div id="positionsBox" class="empty" data-i18n="pill_flat">当前空仓</div>
     </div>
 
-    <div class="card">
+    <div class="card" data-tf-section="signals">
       <div class="card-head">
         <h3><span data-i18n="card_sig_title">AI 风险灯与股票池信号</span> <span class="card-head-sub" data-i18n="card_sig_sub">按综合量化评分从高到低排序 · 上下滚动查看全部标的</span></h3>
         <span id="sigCountMeta" class="pill pill-mute" data-i18n="pill_eval">待评估</span>
@@ -420,7 +542,7 @@
 
     <!-- ==================== 分区二：加密综合交易平台（多所统一内核 PrismCore Alpha-X） ==================== -->
     <div id="partitionCryptoView" style="display:none;">
-      <div class="sec-bar">
+      <div class="sec-bar" data-cr-section="derivatives">
         <div class="sec-heading">
           <h2 id="cryptoEngineHeading" data-i18n="sec_crypto_title">衍生品与多空执行引擎</h2>
           <span class="pill pill-info" id="cryptoApiLabelPill">ISOLATED · STOP_MARKET</span>
@@ -453,20 +575,13 @@
               <button type="button" class="btn" onclick="scanCryptoOmni(true)" data-i18n="btn_crypto_scan_ai">AI 催化复核</button>
               <button type="button" class="btn" onclick="stepCryptoPaper('step')" data-i18n="btn_crypto_paper_step">执行 Alpha-X 周期</button>
             </div>
-            <div class="omni-controls-group omni-controls-right">
-              <div class="omni-lev-bar" style="gap:4px;padding:3px 10px;">
-                <span style="font-size:11px;color:var(--muted);" data-i18n="lbl_crypto_cap_short">初始本金 $</span>
-                <input id="cryptoPaperCapInput" type="number" min="20" max="1000000" step="100" value="10000" style="width:76px;border:none;background:transparent;color:var(--ink);font-size:12px;font-weight:600;outline:none;text-align:right;" title="USDT (20 - 1,000,000)">
-              </div>
-              <button type="button" class="btn btn-ghost" onclick="stepCryptoPaper('reset')" data-i18n="btn_crypto_paper_reset">重置模拟账户</button>
-            </div>
           </div>
         </div>
       </div>
 
       <div class="lock-strip" id="cryptoLockStrip"></div>
 
-      <section class="kpi-grid-4" id="cryptoKpiGrid">
+      <section class="kpi-grid-4" id="cryptoKpiGrid" data-cr-section="derivatives">
         <div class="card kpi-card accent-brand">
           <div class="kpi-top"><span data-i18n="kpi_fut_eq">Alpha-X 账户净值 (USDT)</span><span class="pill pill-info" id="futMarginModePill">ISOLATED 3x</span></div>
           <div class="kpi-num" id="futEquityVal">$10,000.00</div>
@@ -489,7 +604,77 @@
         </div>
       </section>
 
-      <div class="card">
+      <!-- 加密货币衍生品专业多周期 K 线看盘终端 -->
+      <div class="card kline-card" id="cryptoKlineCard" data-cr-section="derivatives">
+        <div class="kline-top-strip">
+          <div class="kline-ticker-block">
+            <div class="kline-sym-identity">
+              <span class="kline-market-tag kline-tag-perp">PERP</span>
+              <span id="cryptoKlineActiveSym" class="kline-sym-main">BTCUSDT</span>
+              <span id="cryptoKlineActiveIv" class="kline-iv-chip">15m</span>
+            </div>
+            <div class="kline-price-group">
+              <span id="cryptoKlinePrice" class="kline-price-now">--</span>
+              <span id="cryptoKlineChg" class="kline-chg-badge">--</span>
+            </div>
+            <div id="cryptoKlineStats" class="kline-stat-inline"></div>
+          </div>
+          <div class="kline-top-right">
+            <button type="button" id="cryptoKlineMeta" class="kline-src-pill" onclick="openKlineSourceSettings()" title="Configure K-Line data source" data-i18n="kline_loading">连接中</button>
+            <div class="kline-search-box">
+              <svg class="kline-search-ico" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+              <input id="cryptoKlineInput" type="text" class="kline-input" maxlength="20" placeholder="合约 回车切换" data-i18n-placeholder="kline_ph_crypto" onkeydown="handleKlineInputKey(event, 'crypto')">
+            </div>
+            <button type="button" class="kline-icon-btn" onclick="refreshKlineChart('crypto')" title="Refresh" aria-label="Refresh">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+            </button>
+            <button type="button" class="kline-icon-btn" onclick="toggleKlineFullscreen('crypto')" title="Fullscreen" aria-label="Fullscreen">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+            </button>
+          </div>
+        </div>
+
+        <div class="kline-nav-strip">
+          <div id="cryptoKlineSymPills" class="kline-sym-pills"></div>
+          <div class="kline-nav-right">
+            <div class="kline-iv-bar">
+              <button type="button" class="kline-iv-btn" data-iv="1m" onclick="switchKlineInterval('crypto','1m')">1m</button>
+              <button type="button" class="kline-iv-btn" data-iv="5m" onclick="switchKlineInterval('crypto','5m')">5m</button>
+              <button type="button" class="kline-iv-btn active" data-iv="15m" onclick="switchKlineInterval('crypto','15m')">15m</button>
+              <button type="button" class="kline-iv-btn" data-iv="1h" onclick="switchKlineInterval('crypto','1h')">1h</button>
+              <button type="button" class="kline-iv-btn" data-iv="4h" onclick="switchKlineInterval('crypto','4h')">4h</button>
+              <button type="button" class="kline-iv-btn" data-iv="1d" onclick="switchKlineInterval('crypto','1d')">1D</button>
+              <button type="button" class="kline-iv-btn" data-iv="1w" onclick="switchKlineInterval('crypto','1w')">1W</button>
+              <button type="button" class="kline-iv-btn" data-iv="1mo" onclick="switchKlineInterval('crypto','1mo')">1M</button>
+            </div>
+            <span class="kline-vsep" aria-hidden="true"></span>
+            <div class="kline-ind-bar">
+              <button type="button" class="kline-ind-btn active" data-ind="ema" onclick="toggleKlineIndicator('crypto','ema')">EMA</button>
+              <button type="button" class="kline-ind-btn" data-ind="boll" onclick="toggleKlineIndicator('crypto','boll')">BOLL</button>
+              <button type="button" class="kline-ind-btn" data-ind="vwap" onclick="toggleKlineIndicator('crypto','vwap')">VWAP</button>
+              <button type="button" class="kline-ind-btn active" data-ind="regime" onclick="toggleKlineIndicator('crypto','regime')" data-i18n="kline_ind_regime">HMM体制</button>
+              <button type="button" class="kline-ind-btn active" data-ind="posLines" onclick="toggleKlineIndicator('crypto','posLines')" data-i18n="kline_ind_pos_crypto">止损/强平</button>
+              <button type="button" class="kline-ind-btn ros-kline-jump" onclick="openResearchOsFromKline('crypto')" title="Research Workbench">Research ↗</button>
+            </div>
+            <span class="kline-vsep" aria-hidden="true"></span>
+            <div class="kline-ind-bar">
+              <button type="button" class="kline-ind-btn active" data-ind="vol" onclick="toggleKlineIndicator('crypto','vol')">VOL</button>
+              <button type="button" class="kline-ind-btn" data-ind="macd" onclick="toggleKlineIndicator('crypto','macd')">MACD</button>
+              <button type="button" class="kline-ind-btn" data-ind="rsi" onclick="toggleKlineIndicator('crypto','rsi')">RSI</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="kline-canvas-wrap">
+          <div id="cryptoKlineHud" class="kline-float-hud"></div>
+          <div id="cryptoKlinePosBar" class="kline-pos-float" style="display:none;"></div>
+          <canvas id="cryptoKlineCanvas" class="kline-canvas"></canvas>
+          <button type="button" id="cryptoKlineJumpBtn" class="kline-jump-latest" style="display:none;" onclick="resetKlineViewport('crypto')" title="Jump to latest" aria-label="Jump to latest">⇥</button>
+          <div id="cryptoKlineState" class="kline-state-overlay" style="display:none;"></div>
+        </div>
+      </div>
+
+      <div class="card" data-cr-section="derivatives">
         <div class="card-head">
           <h3><span data-i18n="card_omni_scan_title">衍生品微观结构与量化评分矩阵</span> <span class="card-head-sub" data-i18n="card_omni_scan_sub">资金费率 · 持仓量四象限 · 主动成交 CVD · 期权偏度 · 严格零未来函数</span></h3>
           <div class="seg" id="cryptoPoolTabs">
@@ -501,7 +686,7 @@
         <div id="cryptoScanBox" class="empty" data-i18n="empty_crypto_scan">点击上方「刷新行情矩阵」实时拉取当前交易所永续资金费率、持仓量与微观结构指标。</div>
       </div>
 
-      <div class="card">
+      <div class="card" data-cr-section="derivatives">
         <div class="card-head">
           <h3><span data-i18n="card_fut_pos_title">Alpha-X 双向持仓、1.2R 保本止损与 MFE/MAE 归因</span> <span class="card-head-sub" data-i18n="card_fut_pos_sub">四体制路由 · 服务端标记价止损 · 2.2R 阶梯追踪止盈</span></h3>
           <span class="pill pill-mute" id="futFillsBadge">0 cycles</span>
@@ -510,7 +695,7 @@
         <div id="alphaAttrBox" class="card-foot" style="display:none;"></div>
       </div>
 
-      <div class="card" id="chronosTensorCard">
+      <div class="card" id="chronosTensorCard" data-cr-section="crypto_lab">
         <div class="card-head">
           <h3><span data-i18n="card_chronos_title">PrismChronos 确定性内核与跨所反射性张量台</span> <span class="card-head-sub" data-i18n="card_chronos_sub">64B 零拷贝 HLC WAL · 3x3 跨所互激 Hawkes 传递熵 · 贝叶斯强平级联场 R_cas · 跳跃扩散 OU 最优控制</span></h3>
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
@@ -523,7 +708,7 @@
         </div>
       </div>
 
-      <div class="card" id="pulseArbCard">
+      <div class="card" id="pulseArbCard" data-cr-section="crypto_lab">
         <div class="card-head">
           <h3><span data-i18n="card_pulse_arb_title">PrismPulse 跨三所套利与微结构拆单台</span> <span class="card-head-sub" data-i18n="card_pulse_arb_sub">Binance / Bybit / OKX 永续费率基差套利 · Almgren-Chriss 最优冲击拆单与 Micro-Price 定价</span></h3>
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
@@ -539,7 +724,7 @@
         </div>
       </div>
 
-      <div class="card">
+      <div class="card" data-cr-section="crypto_lab">
         <div class="card-head">
           <h3><span data-i18n="card_lev_audit_title">杠杆压力测试与费率摩擦矩阵</span> <span class="card-head-sub" data-i18n="card_lev_audit_sub">基于实盘历史波动率测算强平距离、双边交易费率与尾部破产概率</span></h3>
           <button type="button" class="btn" onclick="runLeverageAudit()" data-i18n="btn_run_lev_audit">重算压力测试矩阵</button>
@@ -547,7 +732,7 @@
         <div id="levAuditBox" class="empty" data-i18n="empty_lev_audit">正在加载杠杆压力测试矩阵…</div>
       </div>
 
-      <div class="card" id="cryptoHypothesisCard">
+      <div class="card" id="cryptoHypothesisCard" data-cr-section="crypto_lab">
         <div class="card-head">
           <h3><span data-i18n="card_crypto_hyp_title">加密衍生品全自动假设演化台账</span> <span class="card-head-sub" data-i18n="card_crypto_hyp_sub">严格收盘 1h K线 · 隔离沙盒 + Prefix Invariance 零未来证明 · Benchmark Zoo + DSR 衰减淘汰</span></h3>
           <button type="button" class="btn" onclick="evolveHypothesesUI('crypto')" data-i18n="btn_evolve_hyp">立即演化重验 ($0)</button>
@@ -679,8 +864,730 @@
       </div>
     </div><!-- /#partitionPredictionView -->
 
+    <!-- ==================== 跨市场沉浸式 Research OS（Material You × Apple 美学 · 左宽右窄工作台 · 多通道 VP） ==================== -->
+    <div id="partitionResearchOsView" style="display:none;">
+      <div class="ros-shell">
+        <div id="rosBackendStaleBanner" class="ros-stale-banner" style="display:none;"></div>
+        <div id="rosNakedKWarning" class="ros-naked-warn" style="display:none;"></div>
+
+        <!-- 极简唯一二级胶囊导航条（全量三语适配） -->
+        <div class="ros-top-strip">
+          <div id="rosStepTabs" class="ros-pill-nav" role="tablist">
+            <button type="button" class="ros-pill-btn ros-step-btn active" data-ros-step="cross_sectional" data-i18n="ros_tab_overview" onclick="switchRosStep('cross_sectional')">截面与动量</button>
+            <button type="button" class="ros-pill-btn ros-step-btn" data-ros-step="features" data-i18n="ros_tab_features" onclick="switchRosStep('features')">筹码与足迹</button>
+            <button type="button" class="ros-pill-btn ros-step-btn" data-ros-step="factor" data-i18n="ros_tab_factor" onclick="switchRosStep('factor')">因子研究</button>
+            <button type="button" class="ros-pill-btn ros-step-btn" data-ros-step="regime" data-i18n="ros_tab_regime" onclick="switchRosStep('regime')">市场体制</button>
+            <button type="button" class="ros-pill-btn ros-step-btn" data-ros-step="cta" data-i18n="ros_tab_strategy" onclick="switchRosStep('cta')">策略与 CTA</button>
+          </div>
+          <div class="ros-top-meta-right">
+            <span id="rosRichnessBadge" class="ros-status-chip" onclick="rosSyncWarehouse()" title="Sync latest L3 rich warehouse" data-i18n-title="ros_sync_warehouse_title"><i class="ros-chip-dot"></i><span data-i18n="ros_chip_l3">L3 富数据仓</span></span>
+            <button type="button" id="btnRosAiCollapseToggle" class="ros-status-chip" onclick="rosToggleAiCollapse()"><span id="rosAiDispDot" class="ros-ai-dot is-idle"></span><span data-i18n="ros_chip_ai">AI 调度台</span></button>
+            <button type="button" class="ros-status-chip" data-i18n="ros_chip_trading" onclick="rosJumpToTrading()">独立交易 →</button>
+          </div>
+        </div>
+
+        <!-- AI 中央科研调度抽屉（默认完全收起零占位，点击顶部「AI 调度台」胶囊展开全部 7 步与模拟盘影跑） -->
+        <div class="card ros-ai-drawer is-hidden" id="rosAiDispatcherCard">
+          <div class="ros-ai-compact-bar">
+            <div class="ros-ai-compact-left">
+              <span class="ros-ai-compact-title" data-i18n="ros_disp_title">AI 中央科研调度台</span>
+              <span id="rosAiDispStatusPill" class="ros-ai-status-txt" data-i18n="ros_disp_idle">待命中 · 7×24 无人值守巡航</span>
+            </div>
+            <div class="ros-ai-hub-actions">
+              <div class="pq-select ros-pq-sel-disp" id="pqRosDispMarket" data-value="tradfi"></div>
+              <div class="pq-select ros-pq-sel-sm" id="pqRosDispCycle" data-value="60"></div>
+              <button id="btnRosDispAutoToggle" type="button" class="btn btn-sm ros-btn-auto" data-i18n="ros_disp_auto" onclick="rosToggleAiDispatcherAuto()">7×24 自动巡航</button>
+              <button id="btnRosDispRunNow" type="button" class="btn btn-primary btn-sm" data-i18n="ros_disp_run" onclick="rosRunAiDispatcherNow()">立即运行</button>
+              <button type="button" class="btn btn-ghost btn-sm" data-i18n="ros_disp_collapse" onclick="rosToggleAiCollapse()">收起</button>
+            </div>
+          </div>
+          <div class="ros-ai-collapse-body">
+            <div class="ros-ai-rail-wrap">
+              <div id="rosAiDispStages" class="ros-ai-rail"></div>
+              <div id="rosAiDispStageDetail" class="ros-ai-stage-detail" style="display:none;"></div>
+            </div>
+            <div id="rosAiDispReport" class="ros-ai-report-box" style="display:none;"></div>
+            <div id="rosShadowTrackBox" class="ros-shadow-bar"></div>
+          </div>
+        </div>
+
+        <!-- ==================== 第一段：上半屏黄金双栏（左 Hero+配置+6列KPI | 右 2张紧凑齐平三语侧卡，彻底零左下空洞！） ==================== -->
+        <div class="ros-top-workbench">
+          <div class="ros-top-left">
+            <div class="ros-hero-clean">
+              <div>
+                <h2 id="rosHeroTitle" data-i18n="ros_title">全链路量化研究工作台</h2>
+                <p id="rosHeroSub" data-i18n="ros_hero_sub">非裸K富数据仓 · 严格前 80% 样本内研发与后 20% 硬锁盲测，全流程数学透明可复现。</p>
+              </div>
+              <div class="ros-hero-cta-wrap">
+                <button type="button" id="btnRosHeroRun" class="ros-btn-glacier" onclick="rosRunActiveStep()" data-i18n="ros_btn_run_step">运行截面分析</button>
+                <span id="rosDataBadge" class="ros-cta-status" data-i18n="ros_badge_ready">就绪</span>
+              </div>
+            </div>
+
+            <div class="card ros-config-card">
+              <div class="ros-config-head">
+                <h3 data-i18n="ros_cfg_title">研究全局配置</h3>
+                <p data-i18n="ros_cfg_sub">统一配置市场、标的、周期与样本深度，全局科研引擎实时联动。</p>
+              </div>
+              <div class="ros-config-grid-4">
+                <div class="ros-field">
+                  <span class="ros-field-lbl" data-i18n="ros_lbl_market">交易市场</span>
+                  <div class="pq-select ros-pq-sel" id="pqRosMarket" data-value="crypto"></div>
+                </div>
+                <div class="ros-field">
+                  <span class="ros-field-lbl" data-i18n="ros_lbl_symbol">焦点标的</span>
+                  <div class="ros-sym-input-wrap">
+                    <input id="rosSymbolInput" class="ros-text-inp" type="text" value="BTCUSDT" placeholder="NVDA / BTCUSDT" onkeydown="if(event.key==='Enter')rosApplySymbolInput()">
+                    <button type="button" class="ros-sym-go-btn" data-i18n="ros_btn_switch" onclick="rosApplySymbolInput()">切换</button>
+                  </div>
+                </div>
+                <div class="ros-field">
+                  <span class="ros-field-lbl" data-i18n="ros_lbl_freq">K 线周期</span>
+                  <div class="pq-select ros-pq-sel-sm" id="pqRosInterval" data-value="15m"></div>
+                </div>
+                <div class="ros-field">
+                  <span class="ros-field-lbl" data-i18n="ros_lbl_bars">样本深度</span>
+                  <div class="pq-select ros-pq-sel-sm" id="pqRosLimit" data-value="1500"></div>
+                </div>
+              </div>
+              <details class="ros-adv-details">
+                <summary data-i18n="ros_adv_summary">高级设置 · 快捷标的池与 DuckDB 数据仓维护</summary>
+                <div style="margin-top:12px;display:flex;flex-direction:column;gap:10px;">
+                  <div id="rosQuickSymbols" class="ros-quick-syms"></div>
+                  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                    <button id="btnRosSyncWh" type="button" class="btn btn-sm ros-btn-subtle" data-i18n="ros_btn_sync_wh" onclick="rosSyncWarehouse()">同步富数据仓</button>
+                    <button id="btnRosMaintainWh" type="button" class="btn btn-sm ros-btn-ghost" data-i18n="ros_btn_compact_wh" onclick="rosMaintainWarehouse()">压缩维护</button>
+                    <span id="rosWarehousePill" class="ros-meta-text" data-i18n="ros_wh_loading">DuckDB 读取中…</span>
+                  </div>
+                </div>
+              </details>
+            </div>
+
+            <!-- 顶部统一无边框 6 列大数字 KPI 带 -->
+            <div id="rosHeroKpiStrip" class="ros-kpi-strip-6">
+              <div class="ros-kpi-bare"><span class="ros-kpi-bare-k" data-i18n="ros_kpi_universe">标的池深度</span><span class="ros-kpi-bare-v">--</span></div>
+              <div class="ros-kpi-bare"><span class="ros-kpi-bare-k" data-i18n="ros_kpi_ic">样本内 IC</span><span class="ros-kpi-bare-v">--</span></div>
+              <div class="ros-kpi-bare"><span class="ros-kpi-bare-k" data-i18n="ros_kpi_oos_ic">盲测 OOS IC</span><span class="ros-kpi-bare-v">--</span></div>
+              <div class="ros-kpi-bare"><span class="ros-kpi-bare-k" data-i18n="ros_kpi_oos_t">盲测 t 值</span><span class="ros-kpi-bare-v">--</span></div>
+              <div class="ros-kpi-bare"><span class="ros-kpi-bare-k" data-i18n="ros_kpi_ls">多空收益</span><span class="ros-kpi-bare-v">--</span></div>
+              <div class="ros-kpi-bare"><span class="ros-kpi-bare-k" data-i18n="ros_kpi_cta">CTA 净收益</span><span class="ros-kpi-bare-v">--</span></div>
+            </div>
+          </div>
+
+          <!-- 右侧 2 张紧凑高密度三语磨砂侧卡（高度自然齐平左侧，彻底消灭左下空块 + 全量多语言！） -->
+          <aside class="ros-side-col" aria-label="Research Metadata">
+            <div class="ros-meta-card" id="rosSideUniverse">
+              <div class="ros-meta-card-title" data-i18n="ros_side_pool_title">样本池与数据质量</div>
+              <div class="ros-kv-list">
+                <div class="ros-kv-row"><span class="ros-kv-k" data-i18n="ros_side_k_market">当前市场</span><span class="ros-kv-v" id="rosSideMktVal">--</span></div>
+                <div class="ros-kv-row"><span class="ros-kv-k" data-i18n="ros_side_k_symbol">焦点标的</span><span class="ros-kv-v" id="rosSideSymVal">--</span></div>
+                <div class="ros-kv-row"><span class="ros-kv-k" data-i18n="ros_side_k_tier">数据富度</span><span class="ros-kv-v" id="rosSideTierVal">--</span></div>
+                <div class="ros-kv-row"><span class="ros-kv-k" data-i18n="ros_side_k_rows">本地仓容</span><span class="ros-kv-v" id="rosSideRowsVal">--</span></div>
+                <div class="ros-kv-row"><span class="ros-kv-k" data-i18n="ros_side_k_freq">采样深度</span><span class="ros-kv-v" id="rosSideFreqVal">--</span></div>
+                <div class="ros-kv-row"><span class="ros-kv-k" data-i18n="ros_side_k_features">微结构特征</span><span class="ros-kv-v" data-i18n="ros_side_v_features">17 维特征 · 6 截面因子</span></div>
+              </div>
+            </div>
+
+            <div class="ros-meta-card" id="rosSideContract">
+              <div class="ros-meta-card-title" data-i18n="ros_side_contract_title">防泄漏方法契约</div>
+              <div class="ros-kv-list">
+                <div class="ros-kv-row"><span class="ros-kv-k" data-i18n="ros_side_k_split">样本切分</span><span class="ros-kv-v" data-i18n="ros_side_v_split">前 80% 研发 / 后 20% 盲测</span></div>
+                <div class="ros-kv-row"><span class="ros-kv-k" data-i18n="ros_side_k_val">防泄漏验证</span><span class="ros-kv-v" data-i18n="ros_side_v_val">滚动时序 + 隔离带</span></div>
+                <div class="ros-kv-row"><span class="ros-kv-k" data-i18n="ros_side_k_bridge">数学风控桥</span><span class="ros-kv-v" data-i18n="ros_side_v_bridge">协方差收缩 + QP + HMM</span></div>
+              </div>
+              <div class="ros-meta-bullets">
+                <span data-i18n="ros_side_b1">• 严禁打乱时序与随机切分</span>
+                <span data-i18n="ros_side_b2">• 研究结论不等同于直接实盘下单</span>
+              </div>
+            </div>
+          </aside>
+        </div><!-- /.ros-top-workbench -->
+
+        <!-- ==================== 第二段：下半屏 100% 满宽舒展数据可视化与表格画布 ==================== -->
+        <div class="ros-canvas-stage" id="rosCanvasStage">
+
+        <!-- Step 1: 截面与动量（100% 满宽双图 + 上下独立满宽双表，零左侧空白空洞、零截断省略号） -->
+        <div id="rosPane-cross_sectional" class="ros-pane active">
+          <div class="card ros-section-card" style="padding:14px 20px;">
+            <div class="ros-inline-toolbar" style="padding:0;">
+              <div class="ros-inline-tb-left">
+                <span class="ros-tb-lbl" data-i18n="ros_cs_factor_lbl">截面因子</span>
+                <div class="pq-select ros-pq-sel" id="pqRosCsFactor" data-value="csmom_vol_adj"></div>
+                <span class="ros-tb-lbl" data-i18n="ros_cs_horizon_lbl">持有周期</span>
+                <div class="pq-select ros-pq-sel-sm" id="pqRosCsHorizon" data-value="8"></div>
+                <button id="btnRosRunCs" type="button" class="btn btn-sm" data-i18n="ros_cs_refresh" onclick="rosRunCrossSectional()">刷新截面</button>
+              </div>
+              <div id="rosCsCapitalHint" class="ros-tb-note"></div>
+            </div>
+          </div>
+          <div id="rosCsSummary" style="display:none;"></div>
+
+          <div class="ros-two-col">
+            <div class="card ros-section-card">
+              <div class="ros-card-head">
+                <div>
+                  <h3 data-i18n="ros_cs_curves_title">5 档横截面分组净值 &amp; 纯数学 CTA 优选曲线</h3>
+                  <span class="ros-card-sub" data-i18n="ros_cs_curves_sub">绿线=强势组(Q5)、红线=弱势组(Q1)、蓝线=市场中性多空(Q5-Q1)、紫线=截面选强+TSMOM过滤 CTA；右侧淡影区为后 20% 盲测区</span>
+                </div>
+              </div>
+              <div class="ros-canvas-wrap ros-h-260"><canvas id="rosCsCurvesCanvas"></canvas></div>
+            </div>
+            <div class="card ros-section-card">
+              <div class="ros-card-head">
+                <div>
+                  <h3 data-i18n="ros_cs_ic_title">滚动横截面 RankIC 与累积 IC（检验截面选股/选币稳定性）</h3>
+                  <span class="ros-card-sub" data-i18n="ros_cs_ic_sub">每期横跨全池算 Spearman 排名相关；右侧淡影区为后 20% 硬锁样本外盲测表现</span>
+                </div>
+              </div>
+              <div class="ros-canvas-wrap ros-h-260"><canvas id="rosCsIcCanvas"></canvas></div>
+            </div>
+          </div>
+
+          <div class="card ros-section-card">
+            <div class="ros-card-head">
+              <div>
+                <h3 data-i18n="ros_cs_lb_title">6 大截面 &amp; 动量因子横向赛马榜（80% 样本内 vs 20% 盲测）</h3>
+                <span class="ros-card-sub" data-i18n="ros_cs_lb_sub">点击任意一行可立刻切换查看该因子的分组净值与全池排名</span>
+              </div>
+            </div>
+            <div id="rosCsLeaderboard" class="ros-table-wrap"></div>
+          </div>
+
+          <div class="card ros-section-card">
+            <div class="ros-card-head">
+              <div>
+                <h3 data-i18n="ros_cs_rank_title">最新一期全标的横截面强弱榜（仅研究参考，非下单指令）</h3>
+                <span class="ros-card-sub" data-i18n="ros_cs_rank_sub">同时展示截面动量分、时序动量 (TSMOM) 与真实主动买卖失衡 (OFI)</span>
+              </div>
+            </div>
+            <div id="rosCsLatestRank" class="ros-table-wrap"></div>
+          </div>
+        </div>
+
+        <!-- Step 2: 筹码分布与特征筛查 -->
+        <div id="rosPane-features" class="ros-pane">
+          <!-- 新增：真实逐笔 aggTrades Footprint 订单流足迹 + 价值区偏移 -->
+          <div class="card ros-section-card">
+            <div class="ros-card-head">
+              <div>
+                <h3 data-i18n="ros_fp_title">真实逐笔 Footprint 订单流足迹（对标 ATAS）&amp; 价值区偏移（Value Area Migration）</h3>
+                <span class="ros-card-sub" data-i18n="ros_fp_sub">直接读取真实逐笔 aggTrades（非裸 K 估算）：每档红绿热力块=主动卖/主动买失衡，金框=柱内 POC，橙点=止损扫单吸收区；右侧量化前期→近期价值区偏移方向。</span>
+              </div>
+              <div class="ros-inline-acts">
+                <span id="rosFpSourceBadge" class="ros-data-badge" data-i18n="ros_fp_ready">逐笔就绪</span>
+                <button id="btnRosRunFootprint" type="button" class="btn btn-primary btn-sm" data-i18n="ros_fp_btn" onclick="rosRunFootprint(true)">拉取最新逐笔 Footprint</button>
+              </div>
+            </div>
+            <div id="rosVaMigrationBox" class="ros-va-mig-bar"></div>
+            <div class="ros-canvas-wrap ros-h-270"><canvas id="rosFootprintCanvas"></canvas></div>
+            <div id="rosStopSweepsBox" class="ros-cluster-box" style="display:none;"></div>
+          </div>
+
+          <!-- 图 3 对标：多通道交互式 Volume Profile（全量三语适配） -->
+          <div class="card ros-vp-v2-card" id="rosVpCard">
+            <div class="ros-vp-v2-head">
+              <h3 data-i18n="ros_vp_title">订单流筹码分布 (Volume Profile)</h3>
+              <div class="ros-inline-acts">
+                <label class="ros-mini-lbl"><span data-i18n="ros_vp_bins">价位分档</span> <input id="rosVpBinsInput" class="ros-num-inp" type="number" min="12" max="48" value="36"></label>
+                <button id="btnRosRunFeatures" type="button" class="btn btn-primary btn-sm" data-i18n="ros_vp_refresh" onclick="rosRunFeatures()">刷新分布</button>
+              </div>
+            </div>
+            <div class="ros-vp-channels">
+              <div id="rosVpChannelChips" class="ros-vp-chip-group">
+                <button type="button" class="ros-vp-ch-chip active" data-ch="buy_notional" onclick="rosToggleVpChannel('buy_notional')"><span class="ros-vp-ch-box">√</span><span class="ros-vp-ch-line" style="background:#10b981"></span><span data-i18n="ros_vp_ch_buy_not">主动买额</span></button>
+                <button type="button" class="ros-vp-ch-chip active" data-ch="sell_notional" onclick="rosToggleVpChannel('sell_notional')"><span class="ros-vp-ch-box">√</span><span class="ros-vp-ch-line" style="background:#f43f5e"></span><span data-i18n="ros_vp_ch_sell_not">主动卖额</span></button>
+                <button type="button" class="ros-vp-ch-chip" data-ch="buy_count" onclick="rosToggleVpChannel('buy_count')"><span class="ros-vp-ch-box"></span><span class="ros-vp-ch-line" style="background:#14b8a6"></span><span data-i18n="ros_vp_ch_buy_cnt">主买笔数</span></button>
+                <button type="button" class="ros-vp-ch-chip" data-ch="sell_count" onclick="rosToggleVpChannel('sell_count')"><span class="ros-vp-ch-box"></span><span class="ros-vp-ch-line" style="background:#fb923c"></span><span data-i18n="ros_vp_ch_sell_cnt">主卖笔数</span></button>
+                <button type="button" class="ros-vp-ch-chip active" data-ch="duration" onclick="rosToggleVpChannel('duration')"><span class="ros-vp-ch-box">√</span><span class="ros-vp-ch-line" style="background:#9333ea"></span><span data-i18n="ros_vp_ch_dur">停留时长</span></button>
+                <button type="button" class="ros-vp-ch-chip" data-ch="total_notional" onclick="rosToggleVpChannel('total_notional')"><span class="ros-vp-ch-box"></span><span class="ros-vp-ch-line" style="background:#3b82f6"></span><span data-i18n="ros_vp_ch_tot">总成交额</span></button>
+              </div>
+              <span id="rosVpBucketCount" class="ros-vp-buckets-cnt">--</span>
+            </div>
+            <div class="ros-vp-canvas-box"><canvas id="rosVpCanvas"></canvas></div>
+            <div id="rosVpHoverStrip" class="ros-vp-hover-strip">
+              <div class="ros-vp-hv-item"><span class="ros-vp-hv-k" data-i18n="ros_vp_hv_price">价位桶价格</span><div class="ros-vp-hv-v" id="rosVpHvPrice">--</div></div>
+              <div class="ros-vp-hv-item"><span class="ros-vp-hv-k" data-i18n="ros_vp_hv_buy">主动买入额</span><div class="ros-vp-hv-v" id="rosVpHvBuy"><i class="ros-vp-dot" style="background:#10b981"></i><span>--</span></div></div>
+              <div class="ros-vp-hv-item"><span class="ros-vp-hv-k" data-i18n="ros_vp_hv_sell">主动卖出额</span><div class="ros-vp-hv-v" id="rosVpHvSell"><i class="ros-vp-dot" style="background:#f43f5e"></i><span>--</span></div></div>
+              <div class="ros-vp-hv-item"><span class="ros-vp-hv-k" data-i18n="ros_vp_hv_dur">价格停留时长</span><div class="ros-vp-hv-v" id="rosVpHvDur"><i class="ros-vp-dot" style="background:#9333ea"></i><span>--</span></div></div>
+            </div>
+            <div id="rosVpSummary" class="ros-mini-stats-grid" style="margin-top:12px;"></div>
+            <div id="rosVpClusters" class="ros-cluster-box"></div>
+          </div>
+
+          <div class="card ros-section-card">
+            <div class="ros-card-head">
+              <div>
+                <h3 data-i18n="ros_vp_rows_title">筹码核心价位明细</h3>
+                <span class="ros-card-sub" data-i18n="ros_vp_rows_sub">按成交密集度展示核心价位桶的主动买额、卖额、净 Delta 与停留时长</span>
+              </div>
+            </div>
+            <div id="rosVpRowsTable" class="ros-table-wrap"></div>
+          </div>
+
+          <div class="card ros-section-card">
+            <div class="ros-card-head">
+              <div>
+                <h3 data-i18n="ros_tree_title">树模型特征筛查（含真实订单流 / OI / 资金费率 17 维特征）</h3>
+                <span class="ros-card-sub" data-i18n="ros_tree_sub">按时间顺序滚动切分并硬隔离窗口，绝不偷看未来数据；绿条越长代表对预测越有贡献</span>
+              </div>
+            </div>
+            <div id="rosMethodContract" class="ros-contract-box"></div>
+            <div id="rosTreeImpList" class="ros-imp-list">
+              <div class="empty" data-i18n="ros_tree_loading">正在运行防泄漏树模型特征筛查…</div>
+            </div>
+            <div class="ros-sub-caption" data-i18n="ros_tree_pdp_cap">排名前 3 特征 · 数值变化对未来收益的边际影响（bps）</div>
+            <div id="rosTreePdpBox" class="ros-pdp-grid"></div>
+          </div>
+        </div>
+
+        <!-- Step 3: 单因子体检与去重 -->
+        <div id="rosPane-factor" class="ros-pane">
+          <!-- 图 1 同款：无边框 6 列等宽大数字 KPI 带 -->
+          <div id="rosFactorKpiStrip" class="ros-kpi-strip-6">
+            <div class="ros-kpi-bare"><span class="ros-kpi-bare-k">COMPASS SCORE</span><span class="ros-kpi-bare-v">--</span></div>
+            <div class="ros-kpi-bare"><span class="ros-kpi-bare-k">RANKIC</span><span class="ros-kpi-bare-v">--</span></div>
+            <div class="ros-kpi-bare"><span class="ros-kpi-bare-k">RANKICIR</span><span class="ros-kpi-bare-v">--</span></div>
+            <div class="ros-kpi-bare"><span class="ros-kpi-bare-k">NEFF T-STAT</span><span class="ros-kpi-bare-v">--</span></div>
+            <div class="ros-kpi-bare"><span class="ros-kpi-bare-k">HIT MONO</span><span class="ros-kpi-bare-v">--</span></div>
+            <div class="ros-kpi-bare"><span class="ros-kpi-bare-k">Q5-Q1 SPREAD</span><span class="ros-kpi-bare-v">--</span></div>
+          </div>
+
+          <div class="card ros-section-card">
+            <div class="ros-card-head">
+              <div>
+                <h3 data-i18n="ros_fac_ast_title">单因子 AST 公式体检台（支持真实订单流 / OI / 资金费率字段）</h3>
+                <span class="ros-card-sub" data-i18n="ros_fac_ast_sub">怎么看：综合分 ≥70 为强候选；RankIC 绝对值 &gt; 0.03 才算有预测力；底部相关性 ≥ 0.70 的两个因子只能留一个。</span>
+              </div>
+              <div class="ros-inline-acts">
+                <span id="rosFactorSaveFeedback" class="ros-save-fb"></span>
+                <button type="button" class="btn btn-sm" data-i18n="ros_fac_btn_save" onclick="rosSaveCurrentFactor()">存进档案库</button>
+                <button type="button" class="btn btn-sm" data-i18n="ros_fac_btn_cta" onclick="rosSendFactorToSim()">去跑纯数学 CTA →</button>
+                <button id="btnRosRunFactor" type="button" class="btn btn-primary btn-sm" data-i18n="ros_fac_btn_run" onclick="rosRunFactorLab()">开始体检</button>
+              </div>
+            </div>
+            <div class="ros-formula-bar">
+              <input id="rosFormulaInput" class="ros-formula-inp" type="text" value="ts_zscore(ts_ema(orderflow_imbalance, 6), 20)" data-i18n-placeholder="ros_fac_ph" placeholder="输入因子公式，如 ts_zscore(oi_change_z, 20) 或点击下方模板" onkeydown="if(event.key==='Enter')rosRunFactorLab()">
+              <div class="pq-select ros-pq-sel-sm" id="pqRosHorizon" data-value="4"></div>
+              <div class="pq-select ros-pq-sel-sm" id="pqRosRollWin" data-value="40"></div>
+            </div>
+            <div class="ros-preset-inline">
+              <span class="ros-preset-lbl" data-i18n="ros_fac_preset_lbl">一键套用经典因子：</span>
+              <div id="rosPresetChips" class="ros-preset-grid"></div>
+            </div>
+          </div>
+
+          <div class="ros-compass-layout">
+            <div class="card ros-section-card ros-compass-card">
+              <div id="rosCompassBox"><div class="empty" data-i18n="ros_fac_compass_loading">正在计算因子雷达评分…</div></div>
+            </div>
+            <div class="card ros-section-card">
+              <div class="ros-card-head">
+                <div>
+                  <h3 data-i18n="ros_fac_scorecard_title">核心体检成绩单 &amp; 不同行情下的表现</h3>
+                  <span class="ros-card-sub" data-i18n="ros_fac_scorecard_sub">一眼判断这个因子是真规律还是碰运气，以及它只在趋势市管用还是震荡市管用</span>
+                </div>
+              </div>
+              <div id="rosFactorMetrics" class="ros-metrics-grid"></div>
+              <div class="ros-sub-caption" data-i18n="ros_fac_regime_ic_cap">按 4 种市场状态拆分预测力（RankIC）</div>
+              <div id="rosFactorRegimeIc" class="ros-regic-row"></div>
+            </div>
+          </div>
+
+          <div class="ros-two-col">
+            <div class="card ros-section-card">
+              <div class="ros-card-head">
+                <div>
+                  <h3 data-i18n="ros_fac_rolling_title">滚动预测力趋势（Rolling RankIC）</h3>
+                  <span class="ros-card-sub" data-i18n="ros_fac_rolling_sub">绿柱越多、蓝线越平稳向上，说明因子长期有效不失效</span>
+                </div>
+              </div>
+              <div class="ros-canvas-wrap ros-h-220"><canvas id="rosRollingIcCanvas"></canvas></div>
+            </div>
+            <div class="card ros-section-card">
+              <div class="ros-card-head">
+                <div>
+                  <h3 data-i18n="ros_fac_quant_title">5 档分组收益单调性 &amp; 上涨概率递增检验（Q1 → Q5）</h3>
+                  <span class="ros-card-sub" data-i18n="ros_fac_quant_sub">柱体=平均收益(bps)，橙色折线=上涨概率(Hit Rate %)：阿瑞铁律——好因子必须看到上涨概率随分组明显递增</span>
+                </div>
+              </div>
+              <div class="ros-canvas-wrap ros-h-220"><canvas id="rosQuantileCanvas"></canvas></div>
+            </div>
+          </div>
+
+          <div class="card ros-section-card">
+            <div class="ros-card-head">
+              <div>
+                <h3 data-i18n="ros_fac_triple_title">三图联动诊断（上：K线+市场状态 / 中：因子打分 / 下：未来实际涨跌 bps）</h3>
+                <span class="ros-card-sub" data-i18n="ros_fac_triple_sub">把因子信号和真实走势上下对齐，肉眼定位什么时候该用、什么时候容易失效</span>
+              </div>
+            </div>
+            <div class="ros-canvas-wrap ros-h-270"><canvas id="rosTripleDiagCanvas"></canvas></div>
+          </div>
+
+          <div class="ros-two-col">
+            <div class="card ros-section-card">
+              <div class="ros-card-head">
+                <div>
+                  <h3 data-i18n="ros_fac_corr_title">多因子相关性去重矩阵（踢掉换皮重复因子）</h3>
+                  <span class="ros-card-sub" data-i18n="ros_fac_corr_sub">红越深越正相关、蓝越深越负相关；绝对值 ≥ 0.70 会自动标红提醒二选一</span>
+                </div>
+                <button type="button" class="btn btn-primary btn-sm" data-i18n="ros_fac_corr_btn" onclick="rosRunCorrelation()">计算相关性</button>
+              </div>
+              <textarea id="rosCorrFormulas" class="ros-corr-textarea" rows="5" data-i18n-placeholder="ros_fac_corr_ph" placeholder="每行一条因子公式..."></textarea>
+              <div id="rosCorrMatrixBox" class="ros-corr-wrap"></div>
+              <div id="rosCorrAlerts" class="ros-corr-alerts"></div>
+            </div>
+
+            <div class="card ros-section-card">
+              <div class="ros-card-head">
+                <div>
+                  <h3 data-i18n="ros_fac_saved_title">我的因子档案库（Saved Runs）</h3>
+                  <span class="ros-card-sub" data-i18n="ros_fac_saved_sub">把高分因子存下来留底，随时一键回看复现</span>
+                </div>
+              </div>
+              <div id="rosSavedRunsList" class="ros-saved-list"></div>
+            </div>
+          </div>
+
+          <!-- 新增：树模型直接评估候选因子库 -->
+          <div class="card ros-section-card">
+            <div class="ros-card-head">
+              <div>
+                <h3 data-i18n="ros_ftree_title">树模型评估候选因子库（Factor-Library Nonlinear Evaluator · 带 Embargo 防泄漏）</h3>
+                <span class="ros-card-sub" data-i18n="ros_ftree_sub">把整组候选因子同时喂给防泄漏浅层 GBDT，检验多因子非线性融合相比最强单因子是否真的有样本外正向增益</span>
+              </div>
+              <button id="btnRosFactorTree" type="button" class="btn btn-primary btn-sm" data-i18n="ros_ftree_btn" onclick="rosRunFactorTreeEval()">运行因子库树模型评估</button>
+            </div>
+            <div id="rosFactorTreeSummary" class="ros-metrics-grid"></div>
+            <div id="rosFactorTreeTable" class="ros-table-wrap">
+              <div class="empty" data-i18n="ros_ftree_empty">点击「运行因子库树模型评估」检验整组预置/自定义因子的非线性协同贡献…</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Step 4: 市场状态识别 (HMM) -->
+        <div id="rosPane-regime" class="ros-pane">
+          <div class="card ros-section-card">
+            <div class="ros-card-head">
+              <div>
+                <h3 data-i18n="ros_reg_title">市场状态自动识别（4-State HMM 隐马尔可夫模型）</h3>
+                <span class="ros-card-sub" data-i18n="ros_reg_sub">在大样本上自动把行情涂成 4 种色块（绿=上升、红=下跌、灰=震荡、橙=高波剧震），高波阶段应主动降仓避险</span>
+              </div>
+              <button id="btnRosRunRegime" type="button" class="btn btn-primary btn-sm" data-i18n="ros_reg_btn" onclick="rosRunRegime()">重新识别</button>
+            </div>
+            <div id="rosRegimeCards" class="ros-regime-cards"></div>
+            <div class="ros-canvas-wrap ros-h-310"><canvas id="rosRegimeCanvas"></canvas></div>
+          </div>
+
+          <div class="ros-two-col">
+            <div class="card ros-section-card">
+              <div class="ros-card-head">
+                <div>
+                  <h3 data-i18n="ros_reg_trans_title">状态切换概率矩阵（行情有多容易变盘）</h3>
+                  <span class="ros-card-sub" data-i18n="ros_reg_trans_sub">对角线越接近 100% 说明该状态越持续，非对角线表示转入下一状态的概率</span>
+                </div>
+              </div>
+              <div id="rosRegimeTransBox" class="ros-table-wrap"></div>
+            </div>
+            <div class="card ros-section-card">
+              <div class="ros-card-head">
+                <div>
+                  <h3 data-i18n="ros_reg_split_title">不同市场状态下的策略盈亏拆账</h3>
+                  <span class="ros-card-sub" data-i18n="ros_reg_split_sub">看清策略到底是在趋势市赚钱，还是在震荡市疯狂磨损</span>
+                </div>
+              </div>
+              <div id="rosRegimeSplitTable" class="ros-table-wrap"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Step 5: 纯数学多资产 CTA 仿真 (80/20 OOS) + LLM 只读科研审稿官 -->
+        <div id="rosPane-cta" class="ros-pane">
+          <div class="card ros-section-card">
+            <div class="ros-card-head">
+              <div>
+                <h3 data-i18n="ros_cta_title">纯数学多资产 CTA 策略引擎（零 LLM 下单 · 80% 研发 vs 20% 硬锁盲测 OOS）</h3>
+                <span class="ros-card-sub" data-i18n="ros_cta_sub">融合「截面动量 + 时序动量 + 真实订单流 + OI/费率」纯数学合成信号，叠加波动率反比配权与 HMM 高波降杠杆，严查 20% 样本外盲测衰减。</span>
+              </div>
+              <div class="ros-inline-acts">
+                <button id="btnRosRunLlmAudit" type="button" class="btn btn-sm" data-i18n="ros_cta_btn_llm" onclick="rosRunLlmDiagnose()">召唤 AI 科研审稿官诊断</button>
+                <button id="btnRosRunCta" type="button" class="btn btn-primary btn-sm" data-i18n="ros_cta_btn_run" onclick="rosRunCtaPipeline()">运行纯数学 CTA 盲测</button>
+              </div>
+            </div>
+            <div class="ros-sim-params-grid">
+              <div><label class="ros-mini-lbl" data-i18n="ros_cta_p_wcs">截面动量权重 (CSMOM)</label><input id="rosCtaWCs" class="ros-num-inp-full" type="number" step="0.05" value="0.35"></div>
+              <div><label class="ros-mini-lbl" data-i18n="ros_cta_p_wts">时序动量权重 (TSMOM)</label><input id="rosCtaWTs" class="ros-num-inp-full" type="number" step="0.05" value="0.35"></div>
+              <div><label class="ros-mini-lbl" data-i18n="ros_cta_p_wof">真实订单流权重 (OFI)</label><input id="rosCtaWOf" class="ros-num-inp-full" type="number" step="0.05" value="0.20"></div>
+              <div><label class="ros-mini-lbl" data-i18n="ros_cta_p_woi">持仓/费率权重 (OI-FR)</label><input id="rosCtaWOi" class="ros-num-inp-full" type="number" step="0.05" value="0.10"></div>
+              <div><label class="ros-mini-lbl" data-i18n="ros_cta_p_topk">多空各选 Top K 标的</label><input id="rosCtaTopK" class="ros-num-inp-full" type="number" min="1" max="8" value="3"></div>
+              <div><label class="ros-mini-lbl" data-i18n="ros_cta_p_rebal">调仓间隔 (根 K 线)</label><input id="rosCtaRebal" class="ros-num-inp-full" type="number" min="1" max="48" value="6"></div>
+              <div>
+                <label class="ros-mini-lbl" data-i18n="ros_cta_p_mode">多空模式</label>
+                <div class="pq-select ros-pq-sel-full" id="pqRosCtaShort" data-value="1"></div>
+              </div>
+              <div><label class="ros-mini-lbl" data-i18n="ros_cta_p_hv">高波降杠杆系数</label><input id="rosCtaHvScale" class="ros-num-inp-full" type="number" step="0.05" min="0.1" max="1.0" value="0.35"></div>
+              <div><label class="ros-mini-lbl" data-i18n="ros_cta_p_band">换手死区 (No-Trade Band)</label><input id="rosCtaNoTradeBand" class="ros-num-inp-full" type="number" step="0.01" min="0.0" max="0.20" value="0.04"></div>
+              <div>
+                <label class="ros-mini-lbl" data-i18n="ros_cta_p_mtf">多周期趋势滤波 (MTF)</label>
+                <div class="pq-select ros-pq-sel-full" id="pqRosCtaMtf" data-value="1"></div>
+              </div>
+            </div>
+          </div>
+
+          <div id="rosCtaCompareCards" class="ros-two-col"></div>
+
+          <!-- 新增：揭开 Strategy -> Simulation 专业鸿沟（三级数学风险桥对比 + BTC vs 非BTC 实证对照） -->
+          <div class="ros-two-col">
+            <div class="card ros-section-card">
+              <div class="ros-card-head">
+                <div>
+                  <h3 data-i18n="ros_cta_3t_title">专业 vs 业余鸿沟：裸信号 → 数学风险桥 → 实盘仿真（三级对照）</h3>
+                  <span class="ros-card-sub" data-i18n="ros_cta_3t_sub">Ledoit-Wolf 协方差收缩 + QP 换手惩罚 + HMM 条件风险预算，看清数学风控桥到底砍掉了多少回撤与无效换手</span>
+                </div>
+              </div>
+              <div id="rosThreeTierBox" class="ros-table-wrap"></div>
+            </div>
+            <div class="card ros-section-card">
+              <div class="ros-card-head">
+                <div>
+                  <h3 data-i18n="ros_cta_btc_title">BTC 单跑 vs 非 BTC 多资产 vs 截面×CTA 联合全池（实证对照）</h3>
+                  <span class="ros-card-sub" data-i18n="ros_cta_btc_sub">同一套微观 CTA 规则横向实测：验证主锚定资产（止损密集）与高弹性多资产分散池的真实收益回撤差异</span>
+                </div>
+              </div>
+              <div id="rosBtcBenchBox" class="ros-table-wrap"></div>
+            </div>
+          </div>
+
+          <div class="card ros-section-card">
+            <div class="ros-card-head">
+              <div>
+                <h3 data-i18n="ros_cta_curve_title">纯数学 CTA 三级净值曲线（黄虚线=裸信号 · 绿线=+数学风险桥 · 蓝实线=+实盘仿真 · 右侧淡影=20% 盲测 OOS）</h3>
+              </div>
+            </div>
+            <div class="ros-canvas-wrap ros-h-260"><canvas id="rosCtaCurvesCanvas"></canvas></div>
+          </div>
+
+          <!-- LLM 只读科研审稿官诊断卡片 -->
+          <div class="card ros-section-card ros-llm-card">
+            <div class="ros-card-head">
+              <div>
+                <h3 data-i18n="ros_llm_title">AI 科研审稿官诊断书（LLM 只读辅助分析 · 严禁替代数学下买卖单）</h3>
+                <span class="ros-card-sub" data-i18n="ros_llm_sub">把上面的真实数据富度、截面 IC、80/20 盲测衰减与损耗拆解喂给已配置的大模型，用大白话帮你揪出过拟合与改进方向</span>
+              </div>
+              <button type="button" class="btn btn-primary btn-sm" data-i18n="ros_llm_btn" onclick="rosRunLlmDiagnose()">生成 / 刷新 AI 诊断书</button>
+            </div>
+            <div id="rosLlmAuditBox" class="ros-llm-box">
+              <div class="empty" data-i18n="ros_llm_empty">点击「生成 / 刷新 AI 诊断书」，调用你已配置的 LLM（或内置统计审稿专家）输出只读复盘报告。</div>
+            </div>
+          </div>
+
+          <div class="ros-two-col">
+            <div class="card ros-section-card">
+              <div class="ros-card-head"><h3 data-i18n="ros_cta_cost_title">实盘损耗拆解 &amp; 最新纯数学模拟配仓（研究快照）</h3></div>
+              <div id="rosCtaCostBox" class="ros-gap-box"></div>
+              <div id="rosCtaAllocBox" class="ros-alloc-tags"></div>
+            </div>
+            <div class="card ros-section-card">
+              <div class="ros-card-head"><h3 data-i18n="ros_cta_reg_title">纯数学 CTA · 4 种市场状态分账表</h3></div>
+              <div id="rosCtaRegimeTable" class="ros-table-wrap"></div>
+            </div>
+          </div>
+        </div>
+        </div><!-- /.ros-canvas-stage -->
+      </div>
+    </div><!-- /#partitionResearchOsView -->
+
+    <!-- ==================== 独立下单系统（Independent Trading Terminal · 精准对标图 2 三栏布局） ==================== -->
+    <div id="partitionTradingView" style="display:none;">
+      <div class="tt-shell">
+        <!-- 极简实时状态条（全量三语适配） -->
+        <div class="tt-status-bar">
+          <div class="tt-status-left">
+            <div id="ttTopPairLabel" class="tt-pair-label"><strong>BTCUSDT</strong><span data-i18n="tt_market_spot">/ 现货</span></div>
+            <span id="ttVenueBadge" class="tt-venue-badge" data-i18n="tt_venue_default">嘉信 Schwab · 美股</span>
+            <span id="ttTopHealthPill" class="tt-health-pill is-ok"><i class="tt-dot"></i><span data-i18n="tt_health_ok">正常</span></span>
+            <div class="tt-seg-inline" id="ttMarketSeg" role="group" aria-label="Market Switch" style="display:none;">
+              <button type="button" class="active" data-tt-mkt="crypto" data-i18n="tt_mkt_crypto" onclick="ttSetMarket('crypto')">加密市场</button>
+              <button type="button" data-tt-mkt="tradfi" data-i18n="tt_mkt_tradfi" onclick="ttSetMarket('tradfi')">美股市场</button>
+            </div>
+            <div class="tt-seg-inline" id="ttModeSeg" role="group" aria-label="Execution Mode">
+              <button type="button" class="active" data-tt-mode="paper" data-i18n="tt_mode_paper" onclick="ttSetMode('paper')">模拟盘</button>
+              <button type="button" data-tt-mode="live" data-i18n="tt_mode_live" onclick="ttSetMode('live')">实盘通道</button>
+            </div>
+          </div>
+          <div class="tt-status-right">
+            <div id="ttTopStreamMeta" class="tt-stream-meta"><span class="tt-stream-k" data-i18n="tt_stream_label">行情流</span> <span class="tt-stream-v" data-i18n="tt_stream_connecting">连接中…</span></div>
+            <button type="button" class="btn btn-ghost btn-sm" data-i18n="tt_btn_reset" onclick="ttResetPaperAccount()" title="重置模拟盘至 $10,000">重置模拟金</button>
+            <button type="button" class="btn btn-ghost btn-sm" data-i18n="tt_btn_refresh" onclick="ttRefreshSnapshot()">刷新</button>
+          </div>
+        </div>
+
+        <!-- 三栏独立交易终端：左图表 | 中下单与挂单持仓 | 右 Order Book + Recent Trades -->
+        <div class="tt-grid-3">
+          <!-- 左栏：周期/指标大胶囊 + 三联专业图表 -->
+          <section class="card tt-chart-col" id="ttChartCol">
+            <div class="tt-chart-toolbar">
+              <div class="tt-pill-row" id="ttIntervalPills">
+                <button type="button" class="tt-circle-pill active" data-tt-iv="1m" onclick="ttSetInterval('1m')">1m</button>
+                <button type="button" class="tt-circle-pill" data-tt-iv="5m" onclick="ttSetInterval('5m')">5m</button>
+                <button type="button" class="tt-circle-pill" data-tt-iv="30m" onclick="ttSetInterval('30m')">30m</button>
+                <button type="button" class="tt-circle-pill" data-tt-iv="1h" onclick="ttSetInterval('1h')">1h</button>
+                <button type="button" class="tt-circle-pill" data-tt-iv="4h" onclick="ttSetInterval('4h')">4h</button>
+              </div>
+              <div class="tt-pill-row" id="ttIndPills">
+                <button type="button" class="tt-circle-pill active" data-tt-ind="sma20" onclick="ttToggleInd('sma20')">SMA20</button>
+                <button type="button" class="tt-circle-pill active" data-tt-ind="ema50" onclick="ttToggleInd('ema50')">EMA50</button>
+                <button type="button" class="tt-circle-pill" data-tt-ind="boll" onclick="ttToggleInd('boll')">BOLL</button>
+                <button type="button" class="tt-circle-pill" data-tt-ind="vwap" onclick="ttToggleInd('vwap')">VWAP</button>
+                <div class="tt-seg-inline" id="ttSubIndPills" style="margin-left:auto;">
+                  <button type="button" class="active" data-tt-sub="macd" onclick="ttSetSubInd('macd')">MACD</button>
+                  <button type="button" data-tt-sub="rsi" onclick="ttSetSubInd('rsi')">RSI</button>
+                </div>
+              </div>
+              <div id="ttChartMetaChips" class="tt-meta-chips"></div>
+            </div>
+
+            <div class="tt-pane-block">
+              <div class="tt-pane-head">
+                <span class="tt-pane-title" data-i18n="tt_pane_price">价格走势</span>
+                <div id="ttPriceHud" class="tt-price-hud" data-i18n="tt_price_loading">加载实时报价…</div>
+              </div>
+              <div class="tt-canvas-host-price"><canvas id="ttPriceCanvas"></canvas></div>
+            </div>
+
+            <div class="tt-pane-block">
+              <div class="tt-pane-head">
+                <span class="tt-pane-title" data-i18n="tt_pane_vol">成交量</span>
+                <span class="tt-pane-title">HISTOGRAM</span>
+              </div>
+              <div class="tt-canvas-host-vol"><canvas id="ttVolCanvas"></canvas></div>
+            </div>
+
+            <div class="tt-pane-block">
+              <div class="tt-pane-head">
+                <span class="tt-pane-title" data-i18n="tt_pane_ind">技术指标</span>
+                <span class="tt-pane-title">RSI / MOMENTUM / MACD</span>
+              </div>
+              <div class="tt-canvas-host-ind"><canvas id="ttIndCanvas"></canvas></div>
+            </div>
+          </section>
+
+          <!-- 中栏：独立下单面板 + 挂单/持仓/成交管理 -->
+          <section class="tt-ticket-col">
+            <div class="card tt-ticket-card">
+              <div class="tt-ticket-top">
+                <h3 data-i18n="tt_ticket_title">独立下单面板</h3>
+                <div class="tt-sym-picker" id="pqTtSymbol" data-value="BTCUSDT">
+                  <button type="button" class="tt-sym-trigger" id="ttSymTriggerBtn" onclick="ttToggleSymbolSearch(event)" title="Search across all markets" data-i18n-title="tt_sym_search_title">
+                    <svg class="tt-sym-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                    <span id="ttSymTriggerText">NVDA · US</span>
+                    <span class="tt-sym-caret">▾</span>
+                  </button>
+                  <div class="tt-sym-pop" id="ttSymPop" role="listbox" aria-label="Symbol Search">
+                    <div class="tt-sym-search-bar">
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                      <input type="text" id="ttSymSearchInput" autocomplete="off" spellcheck="false" data-i18n-placeholder="tt_sym_search_ph" placeholder="搜代码/中英文名，回车直达…" oninput="ttOnSymbolSearchInput()" onkeydown="ttOnSymbolSearchKeydown(event)">
+                    </div>
+                    <div class="tt-sym-results" id="ttSymResults"></div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="tt-seg-2" id="ttSideSeg">
+                <button type="button" class="active" data-tt-side="BUY" data-i18n="tt_side_buy" onclick="ttSetSide('BUY')">买入</button>
+                <button type="button" data-tt-side="SELL" data-i18n="tt_side_sell" onclick="ttSetSide('SELL')">卖出</button>
+              </div>
+
+              <div class="tt-seg-2" id="ttTypeSeg">
+                <button type="button" class="active" data-tt-type="LIMIT" data-i18n="tt_type_limit" onclick="ttSetOrderType('LIMIT')">限价委托</button>
+                <button type="button" data-tt-type="MARKET" data-i18n="tt_type_market" onclick="ttSetOrderType('MARKET')">市价委托</button>
+              </div>
+
+              <div class="tt-seg-2" id="ttSizeModeSeg">
+                <button type="button" id="ttSzAssetBtn" class="active" data-tt-sz="asset" data-i18n="tt_sz_asset" onclick="ttSetSizeMode('asset')">按 BTC</button>
+                <button type="button" id="ttSzUsdBtn" data-tt-sz="usd" data-i18n="tt_sz_usd" onclick="ttSetSizeMode('usd')">按 USDT</button>
+              </div>
+
+              <div class="tt-input-box">
+                <input id="ttPriceInput" type="number" step="any" placeholder="委托价格" data-i18n-placeholder="tt_ph_price" oninput="ttOnPriceInput()">
+                <span id="ttPriceUnit" class="tt-input-unit">USDT</span>
+              </div>
+
+              <div class="tt-input-box">
+                <input id="ttAmountInput" type="number" step="any" placeholder="委托数量" data-i18n-placeholder="tt_ph_amount" value="0.01" oninput="ttOnAmountInput()">
+                <span id="ttAmountUnit" class="tt-input-unit">BTC</span>
+              </div>
+
+              <div class="tt-pct-row">
+                <button type="button" class="tt-pct-btn" onclick="ttSetPctSize(25)">25%</button>
+                <button type="button" class="tt-pct-btn" onclick="ttSetPctSize(50)">50%</button>
+                <button type="button" class="tt-pct-btn" onclick="ttSetPctSize(75)">75%</button>
+                <button type="button" class="tt-pct-btn" onclick="ttSetPctSize(100)">100%</button>
+              </div>
+
+              <div id="ttOrderEstValue" class="tt-est-line" data-i18n="tt_order_est_placeholder">预估 --</div>
+
+              <div id="ttAccountStats" class="tt-account-stats"></div>
+
+              <div id="ttLiveSafetyNote" class="tt-live-note is-warn" style="display:none;"></div>
+              <div id="ttOrderFeedback" class="tt-order-fb" style="display:none;"></div>
+
+              <button type="button" id="ttSubmitOrderBtn" class="tt-submit-btn is-buy" data-i18n="tt_submit_default" onclick="ttSubmitOrder()">买入 BTC</button>
+            </div>
+
+            <!-- 下方紧凑三页签：挂单 / 持仓 / 成交 -->
+            <div class="card tt-bottom-card">
+              <div class="tt-bottom-tabs">
+                <div class="tt-btab-pills" id="ttBottomTabs">
+                  <button type="button" class="active" data-tt-btab="orders" onclick="ttSetBottomTab('orders')"><span data-i18n="tt_tab_orders">挂单</span> <span id="ttCountOrders">0</span></button>
+                  <button type="button" data-tt-btab="positions" onclick="ttSetBottomTab('positions')"><span data-i18n="tt_tab_positions">持仓</span> <span id="ttCountPositions">0</span></button>
+                  <button type="button" data-tt-btab="fills" onclick="ttSetBottomTab('fills')"><span data-i18n="tt_tab_fills">成交</span> <span id="ttCountFills">0</span></button>
+                </div>
+              </div>
+              <div id="ttBottomBody"></div>
+            </div>
+          </section>
+
+          <!-- 右栏：实时 Order Book + Mid Price + Recent Trades -->
+          <section class="tt-book-col" id="ttBookCol">
+            <div class="card tt-book-card">
+              <h3 data-i18n="tt_ob_title">实时买卖盘口</h3>
+              <div class="tt-ob-cols"><span data-i18n="tt_col_price">价格</span><span data-i18n="tt_col_amount">数量</span><span data-i18n="tt_col_total">累计额</span></div>
+              <div id="ttOrderBookBody" class="tt-ob-body"></div>
+            </div>
+
+            <div class="card tt-book-card">
+              <h3 data-i18n="tt_tr_title">最新逐笔成交</h3>
+              <div class="tt-ob-cols"><span data-i18n="tt_col_price">价格</span><span data-i18n="tt_col_amount">数量</span><span data-i18n="tt_col_time">时间</span></div>
+              <div id="ttRecentTradesBody" class="tt-tr-body"></div>
+            </div>
+          </section>
+        </div>
+      </div>
+    </div><!-- /#partitionTradingView -->
+
+    <!-- 独立下单系统：实盘 4 重安全门禁二次确认弹窗 -->
+    <div id="ttLiveConfirmModal" class="tt-modal-backdrop" onclick="if(event.target===this)ttCloseLiveConfirm()">
+      <div class="tt-modal-card" role="dialog" aria-modal="true" aria-label="Live Order Confirmation">
+        <h3 data-i18n="tt_live_modal_title">实盘委托二次风控确认</h3>
+        <p id="ttLiveConfirmDesc" data-i18n="tt_live_modal_desc">即将发送真实资金委托，请核对标的与数量。</p>
+        <div class="tt-input-box">
+          <input id="ttLiveConfirmSymInput" type="text" placeholder="请输入标的代码确认（如 NVDA / BTCUSDT）" data-i18n-placeholder="tt_live_modal_ph">
+        </div>
+        <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--ink-2);cursor:pointer;">
+          <input id="ttLiveConfirmCheck" type="checkbox">
+          <span data-i18n="tt_live_modal_chk">我已确认这是真实资金实盘委托，且已核对方向、价格与风险上限。</span>
+        </label>
+        <div class="tt-modal-actions">
+          <button type="button" class="btn btn-ghost" data-i18n="tt_live_modal_cancel" onclick="ttCloseLiveConfirm()">取消</button>
+          <button type="button" class="btn btn-kill-quiet" style="background:var(--loss-solid);color:#fff;border-color:var(--loss-solid);" data-i18n="tt_live_modal_confirm" onclick="ttConfirmLiveSubmit()">确认发送实盘委托</button>
+        </div>
+      </div>
+    </div>
+
     <!-- ==================== 跨分区共享：实盘持仓风控雷达（美股 / 币安现货+合约自适应） ==================== -->
-    <div id="radarSectionWrap">
+    <div id="radarSectionWrap" data-tf-section="signals" data-cr-section="crypto_lab">
     <!-- 四、实盘持仓风控雷达（100% 只读） -->
     <div class="sec-bar">
       <div class="sec-heading">
@@ -702,14 +1609,14 @@
 
     <div id="partitionUsBottom">
     <!-- 五、前向研究与数据沉淀（开发者模式展开） -->
-    <div class="sec-bar" data-dev-only="1">
+    <div class="sec-bar" data-dev-only="1" data-tf-section="signals">
       <div class="sec-heading">
         <h2 data-i18n="sec_research_title">前向观察清单与期权链沉淀</h2>
         <span class="sec-sub" data-i18n="sec_research_sub">H19 四柱学术因子 · 嘉信免费 OPRA 期权曲面</span>
       </div>
     </div>
 
-    <div class="card" data-dev-only="1">
+    <div class="card" data-dev-only="1" data-tf-section="signals">
       <div class="card-head">
         <h3><span data-i18n="card_h19_title">H19 四柱月度选股清单</span> <span id="h19Meta" class="card-head-sub"></span></h3>
         <div class="seg" id="h19Tabs">
@@ -721,7 +1628,7 @@
       <div id="h19Box" class="empty" data-i18n="empty_h19">尚未生成观察清单：可在终端运行 `prismquant h19-watchlist` 生成。</div>
     </div>
 
-    <div class="card" data-dev-only="1">
+    <div class="card" data-dev-only="1" data-tf-section="lab">
       <div class="card-head">
         <h3><span data-i18n="card_opt_title">OPRA 期权链快照沉淀</span> <span class="card-head-sub" data-i18n="card_opt_sub">近月 vs 远月隐含波动率（期限比 &gt; 1.0 代表短期恐慌倒挂）</span></h3>
         <span id="optMeta" class="pill pill-mute" data-i18n="opt_zero_days">0 天</span>
@@ -729,7 +1636,7 @@
       <div id="optBox" class="empty" data-i18n="empty_opt">尚未采集期权链快照：可在终端运行 `prismquant collect-options` 采集。</div>
     </div>
 
-    <div class="card" data-dev-only="1">
+    <div class="card" data-dev-only="1" data-tf-section="logs">
       <div class="card-head">
         <h3><span data-i18n="card_evo_title">模型复盘与盈亏归因</span> <span class="card-head-sub" data-i18n="card_evo_sub">FIFO 闭环统计 · 绝不盘中无监督乱改参</span></h3>
         <span id="evoMeta" class="pill pill-mute" data-i18n="pill_evo_pending">待复盘</span>
@@ -737,11 +1644,11 @@
       <div id="evoBox" class="empty" data-i18n="empty_evo">尚未生成复盘报告：可在终端运行 `prismquant evolve-report` 生成闭环胜率与盈亏归因。</div>
     </div>
 
-    <!-- 六、最近运行事件（固定高度区域，仅上下滚动） -->
-    <div class="sec-bar">
+    <!-- 六、最近运行事件（独立日志分区，自然平铺展开） -->
+    <div class="sec-bar" data-tf-section="logs">
       <div class="sec-heading">
         <h2 data-i18n="sec_events_title">最近运行事件</h2>
-        <span class="sec-sub" data-i18n="sec_events_sub">最新 50 条 · 固定视窗上下滚动 · 悬停查看原始数据</span>
+        <span class="sec-sub" data-i18n="sec_events_sub">最新 50 条 · 完整展开 · 悬停查看原始数据</span>
       </div>
       <div class="seg" id="eventTabs">
         <button class="active" data-filter="all" data-i18n="tab_ev_all" onclick="setEventFilter('all')">全部</button>
@@ -751,7 +1658,7 @@
       </div>
     </div>
 
-    <div class="card">
+    <div class="card" data-tf-section="logs">
       <div id="eventsBox" class="empty" data-i18n="empty_events">暂无运行日志</div>
     </div>
     </div><!-- /#partitionUsBottom -->
@@ -761,7 +1668,14 @@
   <div id="settingsBackdrop" class="drawer-backdrop" onclick="if(event.target===this)closeSettingsDrawer()">
     <div id="settingsDrawer" class="settings-drawer" role="dialog" aria-modal="true" aria-label="PrismQuant Settings">
       <nav class="snav" id="drawerTabs">
-        <div class="snav-header" data-i18n="nav_settings_head">设置</div>
+        <div class="ss-wrap ss-wrap-nav" id="settingsSearchWrap">
+          <svg class="ss-ico" viewBox="0 0 24 24" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
+          </svg>
+          <input id="settingsSearchInput" class="ss-input" type="text" autocomplete="off" spellcheck="false" data-i18n-placeholder="ss_ph" placeholder="搜索设置… (Ctrl+K)" oninput="onSettingsSearchInput()" onfocus="onSettingsSearchInput()" onkeydown="onSettingsSearchKeydown(event)" />
+          <button type="button" id="settingsSearchClear" class="ss-clear" aria-label="Clear search" style="display:none;" onclick="clearSettingsSearch()">×</button>
+          <kbd class="ss-kbd">⌘K</kbd>
+        </div>
         <button class="snav-btn active" data-tab="general" onclick="switchSettingsTab('general')">
           <svg class="snav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
           <span data-i18n="nav_general">通用与外观</span>
@@ -812,6 +1726,10 @@
           <svg class="snav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
           <span data-i18n="nav_system">诊断与终端</span>
         </button>
+        <button class="snav-btn" data-tab="agent-hub" onclick="switchSettingsTab('agent-hub')">
+          <svg class="snav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4"/></svg>
+          <span data-i18n="nav_agent_hub">Agent 共驾与插件</span>
+        </button>
         <button class="snav-btn" data-tab="developer" onclick="switchSettingsTab('developer')">
           <svg class="snav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
           <span data-i18n="nav_developer">开发者设置</span>
@@ -823,6 +1741,10 @@
         <button class="snav-btn" data-tab="manuals" onclick="switchSettingsTab('manuals')">
           <svg class="snav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
           <span data-i18n="nav_manuals">命令与实盘手册</span>
+        </button>
+        <button class="snav-btn" data-tab="updates" onclick="switchSettingsTab('updates')">
+          <svg class="snav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
+          <span data-i18n="nav_updates">软件更新 (GitHub)</span>
         </button>
 
         <div class="snav-foot">
@@ -840,6 +1762,7 @@
           </div>
         </div>
       </nav>
+      <div id="settingsSearchDrop" class="ss-dropdown ss-dropdown-nav" role="listbox" style="display:none;"></div>
 
       <div class="sstage">
         <button class="smodal-close" aria-label="Close" onclick="closeSettingsDrawer()"><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M3.5 3.5l9 9M12.5 3.5l-9 9"/></svg></button>
@@ -887,6 +1810,15 @@
                 </div>
                 <div class="srow-right">
                   <label class="pq-switch"><input type="checkbox" id="cfgCompactTables" onchange="saveGeneralSettings()"><span class="pq-slider"></span></label>
+                </div>
+              </div>
+              <div class="srow">
+                <div class="srow-left">
+                  <div class="srow-label" data-i18n="lbl_show_core_bars">显示顶部底盘概览条</div>
+                  <div class="srow-desc" data-i18n="desc_show_core_bars">控制是否显示「生存优先」与「工业量化底座」两条顶部条幅，关闭可释放更多首屏行情与 K 线空间。</div>
+                </div>
+                <div class="srow-right">
+                  <label class="pq-switch"><input type="checkbox" id="cfgShowCoreBars" checked onchange="setCoreBarsHidden(!this.checked)"><span class="pq-slider"></span></label>
                 </div>
               </div>
             </div>
@@ -962,6 +1894,8 @@
             </div>
             <div class="cfg-actions">
               <button type="button" class="btn" id="btnTestVenue" data-i18n="btn_test_venue" onclick="testVenueSettings()">测试渠道行情 / 账户 ($0)</button>
+              <button type="button" class="btn" id="btnSwitchTabVenueOnly" onclick="switchTabVenueOnly(_selectedVenue)" title="Switch this tab only; other opened tabs are unaffected" data-i18n-title="ven_tab_only_title" data-i18n="ven_tab_only_btn">仅本标签页切换</button>
+              <button type="button" class="btn" id="btnOpenVenueNewTab" onclick="openVenueInNewTab(_selectedVenue)" title="Open this venue in its own new browser tab" data-i18n-title="ven_new_tab_title" data-i18n="ven_new_tab_btn">新标签页打开 ↗</button>
               <button type="button" class="btn btn-primary" id="btnSaveVenue" data-i18n="btn_save_venue" onclick="saveVenueSettings()">保存渠道配置</button>
             </div>
             <div id="venueFeedback" class="cfg-feedback"></div>
@@ -1050,6 +1984,118 @@
 
                 <div id="predCredFeedback" class="cfg-feedback" style="margin-top:8px;"></div>
               </div>
+            </div>
+
+            <!-- K 线数据源自由选择与自定义接入 -->
+            <div class="sgroup-title" id="klineSourceSettingsCard" style="margin-top:20px;">
+              <span data-i18n="ksrc_group_title">K 线数据源与自定义行情接入</span>
+              <span class="pill pill-info" data-i18n="ksrc_group_badge">双市场独立</span>
+            </div>
+            <div class="sgroup-card">
+              <div class="srow">
+                <div class="srow-left">
+                  <div class="srow-label" data-i18n="ksrc_fallback_lbl">主源失败时自动容错回退</div>
+                  <div class="srow-desc" data-i18n="ksrc_fallback_desc">开启后若所选源短暂超时或地区受限，自动切至备选公共源避免空图；关闭则严格锁定指定数据源。</div>
+                </div>
+                <div class="srow-right"><label class="pq-switch"><input type="checkbox" id="cfgKlineFallbackEnabled" checked><span class="pq-slider"></span></label></div>
+              </div>
+
+              <div class="ksrc-grid">
+                <!-- 传统美股 K 线源 -->
+                <div class="ksrc-pane">
+                  <div class="ksrc-pane-head">
+                    <span class="kline-market-tag" data-i18n="part_tradfi_badge">美股</span>
+                    <strong data-i18n="ksrc_tradfi_title">传统金融 K 线源</strong>
+                  </div>
+                  <div class="cfg-row">
+                    <div class="cfg-label"><span data-i18n="ksrc_select_lbl">行情数据源</span></div>
+                    <div class="pq-select" id="pqTradfiKlineSource" style="width:100%"></div>
+                  </div>
+                  <div id="tradfiKlineCustomBox" style="display:none;margin-top:8px;">
+                    <div class="cfg-row">
+                      <div class="cfg-label"><span data-i18n="ksrc_url_lbl">自定义端点 URL 模板</span></div>
+                      <input type="text" id="cfgTradfiKlineCustomUrl" class="cfg-input" autocomplete="off" placeholder="https://api.example.com/klines?symbol={symbol}&interval={interval}&limit={limit}">
+                      <div class="srow-desc" style="margin-top:4px;" data-i18n="ksrc_url_hint">支持占位符 {symbol}、{interval}、{limit}；仅放行 HTTPS 或本机 127.0.0.1 / localhost。</div>
+                    </div>
+                    <div class="ksrc-subrow">
+                      <div class="cfg-row">
+                        <div class="cfg-label"><span data-i18n="ksrc_fmt_lbl">JSON 响应格式</span></div>
+                        <div class="pq-select" id="pqTradfiKlineCustomFmt" style="width:100%"></div>
+                      </div>
+                      <div class="cfg-row">
+                        <div class="cfg-label"><span data-i18n="ksrc_auth_lbl">鉴权 Header / 参数</span></div>
+                        <input type="text" id="cfgTradfiKlineCustomAuth" class="cfg-input" autocomplete="off" value="Authorization" placeholder="Authorization / X-API-Key / query:apikey">
+                      </div>
+                    </div>
+                  </div>
+                  <div id="tradfiKlineKeyBox" style="display:none;margin-top:8px;">
+                    <div class="cfg-row">
+                      <div class="cfg-label">
+                        <span data-i18n="ksrc_key_lbl">API Key / Token（加密托管）</span>
+                        <span id="tradfiKlineKeyPill" class="pill pill-mute">-</span>
+                      </div>
+                      <div class="pwd-field-wrap">
+                        <input type="password" id="cfgTradfiKlineApiKey" class="cfg-input" autocomplete="off" data-i18n-placeholder="ksrc_key_ph" placeholder="留空则保持已存密钥不变">
+                        <button type="button" class="pwd-eye-btn" aria-label="Toggle visibility" onclick="toggleSecretVisibility('cfgTradfiKlineApiKey', this)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg></button>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="cfg-actions" style="margin-top:10px;">
+                    <button type="button" class="btn btn-sm" id="btnTestTradfiKlineSrc" onclick="testKlineSourceSetting('tradfi')" data-i18n="ksrc_btn_test_tradfi">测试美股源</button>
+                    <button type="button" class="btn btn-sm" id="btnClearTradfiKlineKey" style="display:none;" onclick="clearKlineSourceKey('tradfi')" data-i18n="ksrc_btn_clear_key">清除密钥</button>
+                  </div>
+                </div>
+
+                <!-- 加密衍生品 K 线源 -->
+                <div class="ksrc-pane">
+                  <div class="ksrc-pane-head">
+                    <span class="kline-market-tag kline-tag-perp">PERP</span>
+                    <strong data-i18n="ksrc_crypto_title">加密衍生品 K 线源</strong>
+                  </div>
+                  <div class="cfg-row">
+                    <div class="cfg-label"><span data-i18n="ksrc_select_lbl">行情数据源</span></div>
+                    <div class="pq-select" id="pqCryptoKlineSource" style="width:100%"></div>
+                  </div>
+                  <div id="cryptoKlineCustomBox" style="display:none;margin-top:8px;">
+                    <div class="cfg-row">
+                      <div class="cfg-label"><span data-i18n="ksrc_url_lbl">自定义端点 URL 模板</span></div>
+                      <input type="text" id="cfgCryptoKlineCustomUrl" class="cfg-input" autocomplete="off" placeholder="https://api.example.com/klines?symbol={symbol}&interval={interval}&limit={limit}">
+                      <div class="srow-desc" style="margin-top:4px;" data-i18n="ksrc_url_hint">支持占位符 {symbol}、{interval}、{limit}；仅放行 HTTPS 或本机 127.0.0.1 / localhost。</div>
+                    </div>
+                    <div class="ksrc-subrow">
+                      <div class="cfg-row">
+                        <div class="cfg-label"><span data-i18n="ksrc_fmt_lbl">JSON 响应格式</span></div>
+                        <div class="pq-select" id="pqCryptoKlineCustomFmt" style="width:100%"></div>
+                      </div>
+                      <div class="cfg-row">
+                        <div class="cfg-label"><span data-i18n="ksrc_auth_lbl">鉴权 Header / 参数</span></div>
+                        <input type="text" id="cfgCryptoKlineCustomAuth" class="cfg-input" autocomplete="off" value="Authorization" placeholder="Authorization / X-API-Key / query:apikey">
+                      </div>
+                    </div>
+                  </div>
+                  <div id="cryptoKlineKeyBox" style="display:none;margin-top:8px;">
+                    <div class="cfg-row">
+                      <div class="cfg-label">
+                        <span data-i18n="ksrc_key_lbl">API Key / Token（加密托管）</span>
+                        <span id="cryptoKlineKeyPill" class="pill pill-mute">-</span>
+                      </div>
+                      <div class="pwd-field-wrap">
+                        <input type="password" id="cfgCryptoKlineApiKey" class="cfg-input" autocomplete="off" data-i18n-placeholder="ksrc_key_ph" placeholder="留空则保持已存密钥不变">
+                        <button type="button" class="pwd-eye-btn" aria-label="Toggle visibility" onclick="toggleSecretVisibility('cfgCryptoKlineApiKey', this)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg></button>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="cfg-actions" style="margin-top:10px;">
+                    <button type="button" class="btn btn-sm" id="btnTestCryptoKlineSrc" onclick="testKlineSourceSetting('crypto')" data-i18n="ksrc_btn_test_crypto">测试加密源</button>
+                    <button type="button" class="btn btn-sm" id="btnClearCryptoKlineKey" style="display:none;" onclick="clearKlineSourceKey('crypto')" data-i18n="ksrc_btn_clear_key">清除密钥</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="cfg-actions" style="padding:12px 16px;border-top:1px solid var(--divider);">
+                <button type="button" class="btn btn-primary" id="btnSaveKlineSources" onclick="saveKlineSourceSettings()" data-i18n="ksrc_btn_save">保存 K 线数据源并刷新图表</button>
+              </div>
+              <div id="klineSourceFeedback" class="cfg-feedback ksrc-feedback"></div>
             </div>
 
             <div id="venueGuideContainer" style="margin-top:18px"></div>
@@ -1193,15 +2239,36 @@
             </div>
             <div id="strategyFeedback" class="cfg-feedback"></div>
 
-            <div class="sgroup-title"><span data-i18n="strat_catalog_group">注册策略库 (11 套策略)</span></div>
+            <div class="sgroup-title"><span data-i18n="strat_catalog_group">注册策略库 (12 套策略)</span></div>
             <div class="sgroup-card" style="margin-bottom:12px;">
               <div class="srow">
                 <div class="srow-left">
-                  <div class="srow-label"><span data-i18n="lbl_unlock_all_strat">允许全部 11 套策略接入实盘</span> <span class="ver-tag">LIVE UNLOCK</span></div>
-                  <div class="srow-desc" data-i18n="desc_unlock_all_strat">开启后，策略库中全部 11 套策略均解除「仅模拟盘」限制，可在开启实盘自动下单后直接驱动真实交易（仍受资金上限与硬止损保护）。</div>
+                  <div class="srow-label"><span data-i18n="lbl_unlock_all_strat">允许全部策略接入实盘</span> <span class="ver-tag">LIVE UNLOCK</span></div>
+                  <div class="srow-desc" data-i18n="desc_unlock_all_strat">开启后，策略库中全部策略均解除「仅模拟盘」限制，可在开启实盘自动下单后直接驱动真实交易（仍受资金上限与硬止损保护）。</div>
                 </div>
                 <div class="srow-right">
                   <label class="pq-switch"><input type="checkbox" id="cfgUnlockAllStrat" onchange="toggleUnlockAllStrategies()"><span class="pq-slider"></span></label>
+                </div>
+              </div>
+              <div class="srow" style="flex-wrap:wrap;gap:10px;align-items:center;">
+                <div class="srow-left" style="min-width:240px;">
+                  <div class="srow-label" id="quickSlotTitle" data-i18n="lbl_quick_slots">自定义并发槽位 / 单票上限 (1–200 槽 · 1%–100%)</div>
+                  <div class="srow-desc" id="quickSlotDesc" data-i18n="desc_quick_slots">覆盖策略默认槽位：小资金可用 3–10 槽，大资金或宽基分散可自由设为 20 / 50 / 100 槽 × 2%。</div>
+                </div>
+                <div class="srow-right" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                  <input type="number" id="cfgQuickMaxPositions" class="srow-input" style="width:72px" min="1" max="200" step="1" value="3" title="Max Positions (1-200)">
+                  <span class="muted" style="font-size:12px;" data-i18n="unit_slots_x">槽 ×</span>
+                  <input type="number" id="cfgQuickMaxPosPct" class="srow-input" style="width:72px" min="1" max="100" step="1" value="58" title="Max Single-Stock % (1-100)">
+                  <span class="muted" style="font-size:12px;">%</span>
+                  <button type="button" class="btn btn-primary" style="padding:4px 10px;font-size:11.5px;" data-i18n="btn_save_slots" onclick="saveQuickSlotOverrides()">保存槽位</button>
+                </div>
+                <div style="width:100%;display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding-top:2px;">
+                  <span class="muted" style="font-size:11px;" data-i18n="lbl_quick_presets">快捷预设：</span>
+                  <button type="button" class="btn btn-ghost" style="height:22px;padding:0 8px;font-size:11px;" data-i18n="preset_slot_3" onclick="applyQuickSlotPreset(3, 58)">3槽 × 58%</button>
+                  <button type="button" class="btn btn-ghost" style="height:22px;padding:0 8px;font-size:11px;" data-i18n="preset_slot_10" onclick="applyQuickSlotPreset(10, 12)">10槽 × 12%</button>
+                  <button type="button" class="btn btn-ghost" style="height:22px;padding:0 8px;font-size:11px;" data-i18n="preset_slot_20" onclick="applyQuickSlotPreset(20, 5)">20槽 × 5%</button>
+                  <button type="button" class="btn btn-ghost" style="height:22px;padding:0 8px;font-size:11px;" data-i18n="preset_slot_50" onclick="applyQuickSlotPreset(50, 2)">机构 50槽 × 2%</button>
+                  <button type="button" class="btn btn-ghost" style="height:22px;padding:0 8px;font-size:11px;" data-i18n="preset_slot_100" onclick="applyQuickSlotPreset(100, 1)">超宽 100槽 × 1%</button>
                 </div>
               </div>
             </div>
@@ -1211,12 +2278,12 @@
           <!-- 5. 流形与自进化内核 -->
           <div id="pane-manifold" class="drawer-pane">
             <h2 class="sstage-title" data-i18n="mani_title">流形与自进化内核</h2>
-            <p class="sstage-sub" data-i18n="mani_sub">调节 V4.5 十维实验数学流形、SE-SymEvo 影子育苗基因舱、WDRO 鲁棒分布球与 Hawkes 尾部阻尼参数。</p>
+            <p class="sstage-sub" data-i18n="mani_sub">调节 1.0 十维实验数学流形、SE-SymEvo 影子育苗基因舱、WDRO 鲁棒分布球与 Hawkes 尾部阻尼参数。</p>
 
             <div class="sgroup-title" data-i18n="mani_core_group">核心流形调度</div>
             <div class="sgroup-card">
               <div class="srow">
-                <div class="srow-left"><div class="srow-label" data-i18n="lbl_exp_mode">实验数学运行模式</div><div class="srow-desc" data-i18n="desc_exp_mode">切换反事实三宇宙融合、纯 WDRO 凸优化、符号演化或纯 V3 规则。</div></div>
+                <div class="srow-left"><div class="srow-label" data-i18n="lbl_exp_mode">实验数学运行模式</div><div class="srow-desc" data-i18n="desc_exp_mode">切换反事实三轨融合、纯 WDRO 凸优化、符号演化或基础规则基线引擎。</div></div>
                 <div class="srow-right"><div class="pq-select" id="pqExpMode" style="min-width:240px"></div></div>
               </div>
               <div class="srow">
@@ -1292,11 +2359,11 @@
                 <div class="srow-right"><input type="number" id="cfgPaperCapital" class="srow-input" min="100" step="500" value="10000"></div>
               </div>
               <div class="srow">
-                <div class="srow-left"><div class="srow-label" data-i18n="lbl_max_slots">最大并发持仓槽位 / 单票上限比例</div><div class="srow-desc" data-i18n="desc_max_slots">如 3 槽 × 0.58 单票上限。</div></div>
+                <div class="srow-left"><div class="srow-label" data-i18n="lbl_max_slots">最大并发持仓槽位 / 单票上限比例</div><div class="srow-desc" data-i18n="desc_max_slots">支持 1–200 槽与 0.01–1.00 单票上限（如机构宽基 50 槽 × 0.02）。</div></div>
                 <div class="srow-right">
-                  <input type="number" id="cfgMaxPositions" class="srow-input" style="width:80px" min="1" max="12" step="1" value="3">
+                  <input type="number" id="cfgMaxPositions" class="srow-input" style="width:80px" min="1" max="200" step="1" value="3">
                   <span class="muted">/</span>
-                  <input type="number" id="cfgMaxPosPct" class="srow-input" style="width:80px" min="0.10" max="1.00" step="0.02" value="0.58">
+                  <input type="number" id="cfgMaxPosPct" class="srow-input" style="width:80px" min="0.01" max="1.00" step="0.01" value="0.58">
                 </div>
               </div>
               <div class="srow">
@@ -1423,6 +2490,62 @@
             </div>
             <div id="engineFeedback" class="cfg-feedback"></div>
 
+            <!-- 5 大市场低延迟测速与同机房云端执行节点（<5ms 本地开发↔云端隔离） -->
+            <div class="sgroup-title">
+              <span data-i18n="cld_bench_title">全球 5 大市场低延迟测速（TCP + TLS RTT &amp; 同机房选址）</span>
+              <button type="button" class="btn btn-primary" style="height:28px;padding:0 12px;font-size:11.8px;" id="btnRunNetBench" onclick="runCloudNetBench()" data-i18n="cld_btn_bench">实测 5 大市场延迟</button>
+            </div>
+            <div class="sgroup-card">
+              <div class="srow-stack">
+                <div class="srow-desc" style="margin:0 0 10px;" data-i18n="cld_bench_desc">实时测量本机到 Binance / Bybit / OKX / Schwab / Polymarket 交易网关的 TCP 往返与 TLS 握手耗时，并给出同机房低成本 VPS 选址建议。</div>
+                <div id="cldBenchGrid" class="empty" data-i18n="cld_bench_idle">点击右上角「实测 5 大市场延迟」开始探测真实网络往返耗时（纯只读握手，零下单）。</div>
+              </div>
+            </div>
+
+            <div class="sgroup-title">
+              <span data-i18n="cld_node_title">云端同机房 &lt;5ms 执行节点与 HMAC 签名遥控</span>
+              <span id="cldSecretBadge" class="pill pill-mute" data-i18n="cld_secret_unset">密钥未设</span>
+            </div>
+            <div class="sgroup-card">
+              <div class="srow">
+                <div class="srow-left">
+                  <div class="srow-label" data-i18n="cld_lbl_en">启用本地大脑 ↔ 云端执行节点桥接</div>
+                  <div class="srow-desc" data-i18n="cld_desc_en">本机保留看板、研究、AI Agent 与主金库；仅通过 SSH 隧道或 Tailscale 私网向同机房无头执行器签名同步参数与急停。</div>
+                </div>
+                <div class="srow-right"><label class="pq-switch"><input type="checkbox" id="cfgCloudEnabled"><span class="pq-slider"></span></label></div>
+              </div>
+              <div class="srow-stack">
+                <div class="ah-scaffold-grid" style="margin-bottom:8px;">
+                  <div>
+                    <div class="srow-desc" style="margin:0 0 4px;" data-i18n="cld_lbl_url">云端控制端点 URL（推荐 SSH 隧道或 Tailscale 私网）</div>
+                    <input id="cfgCloudUrl" class="ah-input" type="text" data-i18n-placeholder="cld_ph_url" placeholder="http://127.0.0.1:18770 或 https://tokyo-exec.ts.net" />
+                  </div>
+                  <div>
+                    <div class="srow-desc" style="margin:0 0 4px;" data-i18n="cld_lbl_region">目标同机房云区域（$10–$18/月 VPS）</div>
+                    <div class="pq-select" id="pqCloudRegion" style="width:100%;"></div>
+                  </div>
+                </div>
+                <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px;">
+                  <input id="cfgCloudSecret" class="ah-input" type="password" style="flex:1;min-width:220px;" data-i18n-placeholder="cld_ph_secret" placeholder="输入 ≥16 位共享 HMAC-SHA256 密钥（留空保留已加密密钥）" />
+                  <button type="button" class="btn" style="height:34px;padding:0 12px;font-size:12px;" onclick="saveCloudExecutorConfig(true)" data-i18n="cld_btn_gen_secret">一键生成 256-bit 密钥并生成部署命令</button>
+                </div>
+                <div class="cfg-actions" style="margin-top:0;">
+                  <button type="button" class="btn btn-primary" onclick="saveCloudExecutorConfig(false)" data-i18n="cld_btn_save">保存云端节点</button>
+                  <button type="button" class="btn" onclick="invokeCloudControl('ping')" data-i18n="cld_btn_ping">HMAC 连通测速 (Ping)</button>
+                  <button type="button" class="btn" onclick="invokeCloudControl('push-config')" data-i18n="cld_btn_push">签名推送本机参数</button>
+                  <button type="button" class="btn btn-kill-quiet" onclick="invokeCloudControl('remote-kill')" data-i18n="cld_btn_kill">远程拉闸 KILL</button>
+                </div>
+                <div id="cldFeedback" class="feedback" style="margin-top:8px;"></div>
+                <div id="cldDeploySnippetWrap" class="ah-code-wrap" style="margin-top:10px;display:none;">
+                  <div class="ah-code-bar">
+                    <span data-i18n="cld_deploy_bar">一次性云端 Docker 部署片段（请立刻妥善保存，刷新后不再回显明文密钥）</span>
+                    <button type="button" class="btn btn-ghost" style="height:24px;padding:0 9px;font-size:11.2px;" onclick="copyCloudDeploySnippet()" data-i18n="cld_btn_copy_deploy">复制部署命令</button>
+                  </div>
+                  <pre id="cldDeploySnippetPre" class="ah-code-pre"></pre>
+                </div>
+              </div>
+            </div>
+
             <div class="sgroup-title" data-i18n="sys_ops_group">风控快捷操作与 CLI 终端</div>
             <div class="sgroup-card">
               <div class="srow-stack">
@@ -1448,7 +2571,28 @@
           <!-- 9. 开发者设置（独立底层工程与调试工作台） -->
           <div id="pane-developer" class="drawer-pane">
             <h2 class="sstage-title" data-i18n="dev_title">开发者设置</h2>
-            <p class="sstage-sub" data-i18n="dev_sub">配置本地回环端口、全局网络代理、CLI 运行语言、模拟盘影子空跑调试、REST API 实时探针及原始 JSON 配置编辑器。</p>
+            <p class="sstage-sub" data-i18n="dev_sub">零教条全参数自由控制中心（56 项核心算法/风控/合约/硬件/网络参数）、本地代理、API 探针及原始 JSON 配置编辑器。</p>
+
+            <!-- 零教条 56 项全参数开发者工作台 -->
+            <div class="sgroup-title">
+              <span data-i18n="devp_group_title">零教条全参数自由控制中心 (56 项 · 自由调参 · 软警告不强拦)</span>
+              <span id="devParamCountPill" class="pill pill-info">56</span>
+            </div>
+            <div class="sgroup-card">
+              <div class="srow-stack">
+                <div id="devParamWarnBanner" class="devp-warn-banner" style="display:none;"></div>
+                <div class="devp-toolbar">
+                  <div id="devParamTabs" class="ah-client-tabs" style="margin-bottom:0;flex:1;"></div>
+                  <input id="devParamSearch" class="ah-input devp-search" type="text" data-i18n-placeholder="devp_ph_search" placeholder="搜索参数名或说明…" oninput="renderDevParamRows()" />
+                </div>
+                <div id="devParamGrid" class="devp-list"></div>
+                <div class="devp-actions">
+                  <button type="button" class="btn btn-primary" style="height:32px;padding:0 14px;font-size:12px;" onclick="saveDevParamWorkbench()" data-i18n="devp_btn_save">保存本组参数修改</button>
+                  <button type="button" class="btn btn-ghost" style="height:32px;padding:0 12px;font-size:12px;" onclick="resetDevParamGroup()" data-i18n="devp_btn_reset_grp">恢复本组默认</button>
+                  <span id="devParamFeedback" class="feedback" style="margin:0;"></span>
+                </div>
+              </div>
+            </div>
 
             <div class="sgroup-title" data-i18n="dev_net_group">本地服务、网络与代理</div>
             <div class="sgroup-card">
@@ -1875,6 +3019,134 @@
             </div>
           </div>
 
+          <!-- 14. 软件更新 (GitHub 实时接口与自主通知设置) -->
+          <div id="pane-updates" class="drawer-pane">
+            <h2 class="sstage-title" data-i18n="upd_title">软件更新与 GitHub 实时接口</h2>
+            <p class="sstage-sub" data-i18n="upd_sub">完全由你自主控制是否开启 GitHub 更新检测、是否接收通知提醒及是否启用实时 Webhook 推送；关闭后零外网请求，实盘模式下硬拦截自动覆盖代码。</p>
+
+            <!-- 1) 当前版本与远端状态 -->
+            <div class="sgroup-title">
+              <span data-i18n="upd_status_title">当前版本与远端更新状态</span>
+              <span class="pill pill-mute" id="ghUpdateBadge">-</span>
+            </div>
+            <div class="sgroup-card">
+              <div class="srow-stack">
+                <div class="srow-desc" id="ghUpdateStatusMeta" style="margin-bottom:8px;">-</div>
+                <div id="ghUpdateSummaryBox" style="font-size:12.5px;line-height:1.65;color:var(--ink-2);background:var(--sub-bg);border:1px solid var(--border);border-radius:10px;padding:10px 12px;">-</div>
+                <div class="cfg-actions" style="margin-top:10px;">
+                  <button type="button" class="btn btn-primary" id="btnGhCheckNow" onclick="checkGithubUpdateNow()" data-i18n="upd_btn_check">立即检查更新</button>
+                  <button type="button" class="btn" id="btnGhApplyUpdate" onclick="applyGithubUpdateNow()" data-i18n="upd_btn_apply">一键安全拉取更新 (git pull --ff-only)</button>
+                  <a class="btn btn-ghost" id="btnGhOpenRelease" href="#" target="_blank" rel="noopener noreferrer" style="display:none;" data-i18n="upd_btn_open_gh">查看 GitHub 发布页 ↗</a>
+                </div>
+                <div id="ghUpdateActionFeedback" class="cfg-feedback" style="margin-top:6px;"></div>
+              </div>
+            </div>
+
+            <!-- 2) 独立自主药丸开关 -->
+            <div class="sgroup-title" data-i18n="upd_toggles_title">更新接收与通知偏好（独立自主开关）</div>
+            <div class="sgroup-card">
+              <div class="srow">
+                <div class="srow-left">
+                  <div class="srow-label" data-i18n="upd_lbl_enabled">启用 GitHub 后台自动更新检测</div>
+                  <div class="srow-desc" data-i18n="upd_hint_enabled">关闭时完全零外网请求；开启后按设定间隔采用 ETag 条件请求低配额检测。</div>
+                </div>
+                <div class="srow-right">
+                  <label class="pq-switch"><input type="checkbox" id="cfgGhUpdateEnabled" onchange="saveGithubUpdateSettings()"><span class="pq-slider"></span></label>
+                </div>
+              </div>
+              <div class="srow">
+                <div class="srow-left">
+                  <div class="srow-label" data-i18n="upd_lbl_notify">接收新版本实时通知提醒</div>
+                  <div class="srow-desc" data-i18n="upd_hint_notify">关闭后即使检测到更新也不会向通知中心弹窗打扰，仅保留在此页面手动查阅。</div>
+                </div>
+                <div class="srow-right">
+                  <label class="pq-switch"><input type="checkbox" id="cfgGhUpdateNotify" onchange="saveGithubUpdateSettings()"><span class="pq-slider"></span></label>
+                </div>
+              </div>
+              <div class="srow">
+                <div class="srow-left">
+                  <div class="srow-label" data-i18n="upd_lbl_webhook">启用 GitHub Webhook 秒级实时推送入口</div>
+                  <div class="srow-desc" data-i18n="upd_hint_webhook">默认关闭；开启并配置下方 Webhook Secret 后，可强制 HMAC-SHA256 验签接收 release / push 事件。</div>
+                </div>
+                <div class="srow-right">
+                  <label class="pq-switch"><input type="checkbox" id="cfgGhWebhookEnabled" onchange="saveGithubUpdateSettings()"><span class="pq-slider"></span></label>
+                </div>
+              </div>
+            </div>
+
+            <!-- 3) 双通道仓库与加密凭据 -->
+            <div class="sgroup-title" data-i18n="upd_source_title">GitHub 仓库、双通道与加密凭据</div>
+            <div class="sgroup-card">
+              <div class="srow">
+                <div class="srow-left">
+                  <div class="srow-label" data-i18n="upd_lbl_channel">更新追踪通道</div>
+                  <div class="srow-desc" data-i18n="upd_hint_channel">在稳定发行版 Releases 与分支最新 Commits 提交之间自由切换。</div>
+                </div>
+                <div class="srow-right"><div class="pq-select" id="pqGhUpdateChannel" style="min-width:210px;"></div></div>
+              </div>
+              <div class="srow">
+                <div class="srow-left">
+                  <div class="srow-label" data-i18n="upd_lbl_repo">GitHub 仓库 (owner/repo)</div>
+                  <div class="srow-desc" data-i18n="upd_hint_repo">支持直接粘贴仓库地址或 owner/repo；留空自动读取本机 git origin。</div>
+                </div>
+                <div class="srow-right">
+                  <input type="text" id="cfgGhUpdateRepo" class="srow-input" style="width:220px;" autocomplete="off" placeholder="owner/PrismQuant">
+                </div>
+              </div>
+              <div class="srow">
+                <div class="srow-left">
+                  <div class="srow-label" data-i18n="upd_lbl_branch">跟踪分支 (Commits 通道)</div>
+                  <div class="srow-desc" data-i18n="upd_hint_branch">选择 Commits 通道时监测的目标分支名称（如 master / main）。</div>
+                </div>
+                <div class="srow-right">
+                  <input type="text" id="cfgGhUpdateBranch" class="srow-input" style="width:150px;" autocomplete="off" placeholder="master">
+                </div>
+              </div>
+              <div class="srow">
+                <div class="srow-left">
+                  <div class="srow-label" data-i18n="upd_lbl_poll">自动检查间隔 (分钟 · 5~1440)</div>
+                  <div class="srow-desc" data-i18n="upd_hint_poll">后台低频轮询周期，命中 ETag 304 零配额消耗。</div>
+                </div>
+                <div class="srow-right">
+                  <input type="number" id="cfgGhUpdatePollMin" class="srow-input" style="width:100px;" min="5" max="1440" step="5" value="30">
+                </div>
+              </div>
+              <div class="srow-stack">
+                <div class="cfg-label">
+                  <span data-i18n="upd_lbl_token">GitHub Personal Token（可选 · 加密托管）</span>
+                  <div style="display:flex;align-items:center;gap:6px;">
+                    <span class="pill pill-mute" id="ghTokenStatusPill">-</span>
+                    <button type="button" class="btn" id="btnClearGhToken" style="padding:2px 8px;font-size:11px;display:none;" onclick="clearGithubUpdateSecret('github_update_token')" data-i18n="upd_btn_clear">清除</button>
+                  </div>
+                </div>
+                <input type="password" id="cfgGhUpdateToken" class="cfg-input" autocomplete="off" placeholder="ghp_... / github_pat_...">
+              </div>
+              <div class="srow-stack">
+                <div class="cfg-label">
+                  <span data-i18n="upd_lbl_wh_secret">Webhook HMAC Secret（开启推送必填）</span>
+                  <div style="display:flex;align-items:center;gap:6px;">
+                    <span class="pill pill-mute" id="ghWebhookSecretPill">-</span>
+                    <button type="button" class="btn" id="btnClearGhWhSecret" style="padding:2px 8px;font-size:11px;display:none;" onclick="clearGithubUpdateSecret('github_webhook_secret')" data-i18n="upd_btn_clear">清除</button>
+                  </div>
+                </div>
+                <input type="password" id="cfgGhWebhookSecret" class="cfg-input" autocomplete="off" placeholder="whsec_...">
+              </div>
+              <div class="srow">
+                <div class="srow-left">
+                  <div class="srow-label" data-i18n="upd_wh_endpoint_lbl">Webhook 接收路径</div>
+                  <div class="srow-desc"><code id="ghWebhookEndpointCode">/api/system/github-webhook</code></div>
+                </div>
+                <div class="srow-right">
+                  <button type="button" class="btn" onclick="copyGithubWebhookPath()" data-i18n="upd_btn_copy_wh">复制接收地址</button>
+                </div>
+              </div>
+            </div>
+            <div class="cfg-actions">
+              <button type="button" class="btn btn-primary" onclick="saveGithubUpdateSettings()" data-i18n="upd_btn_save">保存更新设置</button>
+            </div>
+            <div id="ghUpdateSaveFeedback" class="cfg-feedback"></div>
+          </div>
+
           <!-- 13. 命令手册与实盘指南 -->
           <div id="pane-manuals" class="drawer-pane">
             <h2 class="sstage-title" data-i18n="man_title">教程、命令与实盘手册</h2>
@@ -1907,6 +3179,137 @@
                 <span id="manualsLiveAckBadge" class="pill pill-mute" data-i18n="man_ack_pending">尚未签署已读</span>
               </div>
               <div id="manualsLiveDocBox" class="live-manual-body" data-i18n="man_loading_live">正在加载《实盘交易手册》…</div>
+            </div>
+          </div>
+
+          <!-- 14. 本地 AI Agent 人机共驾与 Harness 插件中心 -->
+          <div id="pane-agent-hub" class="drawer-pane">
+            <div class="ah-head-row">
+              <div>
+                <h2 class="sstage-title" data-i18n="ah_title">本地 AI Agent 人机共驾 &amp; 插件生态中心</h2>
+                <p class="sstage-sub" style="margin-bottom:0;" data-i18n="ah_sub">一键接入 7 大本地 AI Agent、在线试跑 MCP 工具、审批 Agent 交易提案，并自由开发热插拔扩展插件（plugins/）。</p>
+              </div>
+              <button type="button" class="btn" style="height:30px;padding:0 12px;font-size:12px;" onclick="loadAgentHubOverview(true)" data-i18n="ah_btn_refresh">刷新状态</button>
+            </div>
+
+            <!-- 顶部 4 枚精工 KPI 概览卡 -->
+            <div class="ah-kpi-grid">
+              <div class="ah-kpi">
+                <span class="ah-kpi-lbl" data-i18n="ah_kpi_agents">支持本地 AI Agent</span>
+                <span class="ah-kpi-val" id="ahKpiAgents">7</span>
+                <span class="ah-kpi-sub" id="ahKpiAgentsSub">STDIO MCP · JSON-RPC 2.0</span>
+              </div>
+              <div class="ah-kpi">
+                <span class="ah-kpi-lbl" data-i18n="ah_kpi_tools">可用 MCP 工具</span>
+                <span class="ah-kpi-val" id="ahKpiTools">—</span>
+                <span class="ah-kpi-sub" id="ahKpiToolsSub">Tier-0 / 1 / 2</span>
+              </div>
+              <div class="ah-kpi">
+                <span class="ah-kpi-lbl" data-i18n="ah_kpi_plugins">Harness 插件</span>
+                <span class="ah-kpi-val" id="ahKpiPlugins">—</span>
+                <span class="ah-kpi-sub" id="ahKpiPluginsSub" data-i18n="ah_plugins_sub">plugins/ 热插拔</span>
+              </div>
+              <div class="ah-kpi">
+                <span class="ah-kpi-lbl" data-i18n="ah_kpi_hw">本机硅片算力</span>
+                <span class="ah-kpi-val" id="ahKpiHw">—</span>
+                <span class="ah-kpi-sub" id="ahKpiHwSub" data-i18n="ah_hw_sub">CPU / GPU 节流保护</span>
+              </div>
+            </div>
+
+            <!-- A. 本地 7 大 AI Agent MCP 一键接入 -->
+            <div class="sgroup-title">
+              <span data-i18n="ah_sec_clients">1 · 本地 AI Agent 一键接入（STDIO MCP Server）</span>
+              <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                <label style="display:inline-flex;align-items:center;gap:5px;font-size:11.5px;color:var(--ink-2);cursor:pointer;font-weight:500;">
+                  <input type="checkbox" id="ahAllowPaperWrite" onchange="renderAgentClientPreview()" />
+                  <span data-i18n="ah_lbl_allow_pw">允许模拟盘热调参 (Tier-1)</span>
+                </label>
+                <button type="button" class="btn btn-primary" style="height:28px;padding:0 11px;font-size:11.5px;" onclick="exportAgentSkillPack('all')" data-i18n="ah_btn_export_all">导出全部 7 端配置与 SKILL.md</button>
+              </div>
+            </div>
+            <div class="sgroup-card">
+              <div class="srow-stack">
+                <div id="ahClientTabs" class="ah-client-tabs"></div>
+                <div class="ah-code-wrap">
+                  <div class="ah-code-bar">
+                    <span id="ahClientMeta">—</span>
+                    <div style="display:flex;gap:6px;">
+                      <button type="button" class="btn btn-ghost" style="height:24px;padding:0 9px;font-size:11.2px;" onclick="copyAgentClientConfig()" data-i18n="ah_btn_copy_cfg">复制 MCP 配置</button>
+                      <button type="button" class="btn btn-ghost" style="height:24px;padding:0 9px;font-size:11.2px;" onclick="exportSelectedAgentConfig()" data-i18n="ah_btn_export_one">导出当前端配置</button>
+                    </div>
+                  </div>
+                  <pre id="ahClientConfigPre" class="ah-code-pre"></pre>
+                </div>
+                <div id="ahExportFeedback" class="feedback" style="margin-top:8px;"></div>
+              </div>
+            </div>
+
+            <!-- B. Everything-is-a-Plugin 开发者插件中心 -->
+            <div class="sgroup-title">
+              <span data-i18n="ah_sec_plugins">2 · Harness 开放式插件中心（Everything-is-a-Plugin）</span>
+              <div style="display:flex;gap:6px;align-items:center;">
+                <span id="ahPluginSummaryPill" class="pill pill-mute">0</span>
+                <button type="button" class="btn" style="height:26px;padding:0 10px;font-size:11.5px;" onclick="rescanHarnessPlugins()" data-i18n="ah_btn_rescan">热重载扫描 plugins/</button>
+              </div>
+            </div>
+            <div class="sgroup-card">
+              <div class="srow-stack">
+                <div id="ahPluginsPathHint" class="srow-desc" style="margin:0 0 10px;"></div>
+                <div id="ahPluginListBox" class="ah-plugin-grid"></div>
+
+                <div class="ah-scaffold-box">
+                  <div class="srow-label" style="margin-bottom:8px;" data-i18n="ah_scaffold_title">一键创建新开发者插件脚手架（无需改核心代码）</div>
+                  <div class="ah-scaffold-grid">
+                    <input id="ahScaffName" class="ah-input" type="text" data-i18n-placeholder="ah_ph_scaff_name" placeholder="插件名，如 my_alpha_factor" />
+                    <div class="pq-select" id="pqAhScaffKind" style="width:100%;"></div>
+                  </div>
+                  <div style="display:flex;gap:8px;align-items:center;">
+                    <input id="ahScaffDesc" class="ah-input" type="text" style="flex:1;" data-i18n-placeholder="ah_ph_scaff_desc" placeholder="一句话说明这个插件做什么（可选）" />
+                    <button type="button" class="btn btn-primary" style="height:34px;padding:0 14px;font-size:12px;flex-shrink:0;" onclick="createHarnessPluginScaffold()" data-i18n="ah_btn_scaffold">生成插件包并热加载</button>
+                  </div>
+                  <div id="ahScaffFeedback" class="feedback" style="margin-top:8px;"></div>
+                </div>
+              </div>
+            </div>
+
+            <!-- C. MCP 工具在线试跑台 & 人类审批提案队列 -->
+            <div class="sgroup-title">
+              <span data-i18n="ah_sec_workbench">3 · MCP 工具在线试跑台 &amp; 人类审批提案队列</span>
+              <span id="ahToolCountPill" class="pill pill-mute">0 tools</span>
+            </div>
+            <div class="sgroup-card">
+              <div class="srow-stack">
+                <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px;">
+                  <div class="pq-select" id="pqAhToolSelect" style="flex:1;min-width:220px;"></div>
+                  <button type="button" class="btn btn-primary" style="height:34px;padding:0 14px;font-size:12px;flex-shrink:0;" onclick="invokeAgentWorkbenchTool()" data-i18n="ah_btn_run_tool">运行只读工具</button>
+                </div>
+                <div id="ahToolDesc" class="srow-desc" style="margin:0 0 8px;"></div>
+                <textarea id="ahToolArgs" class="ah-textarea" rows="2" data-i18n-placeholder="ah_ph_tool_args" placeholder='{"focus_symbol": "NVDA"}'>{}</textarea>
+                <pre id="ahToolOutput" class="ah-code-pre" style="margin-top:8px;border:1px solid var(--border);border-radius:9px;background:var(--card-bg);display:none;"></pre>
+              </div>
+              <div class="srow-stack">
+                <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
+                  <span class="srow-label" data-i18n="ah_lbl_proposals">Agent 实盘提案队列（Human-in-the-Loop）</span>
+                  <span id="ahPendingPropPill" class="pill pill-mute">0</span>
+                </div>
+                <div id="ahProposalsBox" class="empty" data-i18n="ah_empty_proposals">暂无 Agent 提交的待审批交易提案。</div>
+              </div>
+            </div>
+
+            <!-- D. 本机硅片算力预算与 Agent 审计流 -->
+            <div class="sgroup-title">
+              <span data-i18n="ah_sec_hw">4 · 本机 CPU / GPU 算力节流 &amp; 最近 Agent 审计流</span>
+              <button type="button" class="btn" style="height:26px;padding:0 10px;font-size:11.5px;" onclick="runHardwareComputeBenchmark()" data-i18n="ah_btn_bench">实跑受限硬件压测</button>
+            </div>
+            <div class="sgroup-card">
+              <div class="srow-stack">
+                <div id="ahHardwareSummary" class="srow-label" style="font-weight:500;margin-bottom:4px;">—</div>
+                <div id="ahBenchOutput" class="srow-desc" style="margin:0;"></div>
+              </div>
+              <div class="srow-stack">
+                <div class="srow-label" style="margin-bottom:8px;" data-i18n="ah_lbl_audit">最近 Agent 工具调用审计（HMAC-SHA256 防篡改链）</div>
+                <div id="ahAuditBox" class="ah-audit-list"></div>
+              </div>
             </div>
           </div>
 
@@ -2136,6 +3539,9 @@
 
   <script>window.__PQ_BOOTSTRAP_CSRF__ = "__CSRF_TOKEN__";</script>
   <script src="/static/i18n.js"></script>
+  <script src="/static/kline_chart.js"></script>
+  <script src="/static/research_os.js"></script>
+  <script src="/static/trading_terminal.js"></script>
   <script src="/static/app_core.js"></script>
   <script src="/static/app_panels.js"></script>
 </body>

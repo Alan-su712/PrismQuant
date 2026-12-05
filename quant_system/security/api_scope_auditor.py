@@ -380,7 +380,9 @@ def audit_exchange_api_permissions(
     norm_venue = str(venue or "").strip().lower()
     checked_at = datetime.now(timezone.utc).isoformat()
 
-    if norm_venue not in {"binance", "bybit", "okx", "schwab", "ibkr"}:
+    from quant_system.runtime_config import VENUE_PRESETS, is_tradfi_venue
+
+    if norm_venue not in VENUE_PRESETS:
         res = {
             "safe_for_live": False,
             "withdraw_enabled": False,
@@ -394,7 +396,7 @@ def audit_exchange_api_permissions(
         _record_scope_audit(audit_chain, "API_SCOPE_AUDIT", "WARNING", res)
         return res
 
-    is_tradfi_broker = norm_venue in {"schwab", "ibkr"}
+    is_tradfi_broker = is_tradfi_venue(norm_venue)
 
     if permissions_payload is not None:
         if norm_venue == "binance":
@@ -480,7 +482,7 @@ def audit_exchange_api_permissions(
                     transport=tx,
                     timeout=float(timeout),
                 )
-            else:
+            elif norm_venue == "okx":
                 core = _fetch_okx_permissions(
                     api_key=eff_key,
                     api_secret=eff_secret,
@@ -489,6 +491,20 @@ def audit_exchange_api_permissions(
                     transport=tx,
                     timeout=float(timeout),
                 )
+            else:
+                # Bitget / Gate.io / KuCoin / Hyperliquid 等无统一远程提币权限自省端点：
+                # 无法远程核验提币权限 => 不得标记为 safe_for_live（默认阻断实盘解锁，避免"审计通过"的假象）
+                core = {
+                    "safe_for_live": False,
+                    "withdraw_enabled": False,
+                    "scope_verifiable": False,
+                    "verification_mode": "manual_key_scope_required",
+                    "reason": (
+                        f"{norm_venue.upper()} 暂不支持远程核验提币权限（scope_verifiable=False），"
+                        "无法确认未开启提币/划转权限，实盘解锁默认阻断；请在交易所后台使用仅交易权限的独立密钥，认证后等待支持人工确认流程的版本"
+                    ),
+                    "permissions": {"scope_verifiable": False},
+                }
 
     result = {
         "safe_for_live": bool(core["safe_for_live"]),

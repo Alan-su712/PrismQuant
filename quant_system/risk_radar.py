@@ -22,10 +22,11 @@ from typing import Any, Callable
 
 from quant_system.options.schwab_chain import parse_schwab_chain, summarize_surface
 from quant_system.paths import RISK_RADAR_PATH
+from quant_system.runtime_config import CRYPTO_VENUE_IDS
 
 FORBIDDEN_SECRET_KEYS = ("accountNumber", "hashValue", "access_token", "refresh_token", "api_secret", "apiSecret")
 BENCHMARK_SYMBOLS = ("SPY", "QQQ")
-_CRYPTO_VENUES = {"binance", "bybit", "okx"}
+_CRYPTO_VENUES = CRYPTO_VENUE_IDS
 _CRYPTO_STABLE_COINS = {"USDT", "USDC", "FDUSD", "BUSD", "TUSD", "USDP", "DAI", "USD"}
 _DEFAULT_SAVE_SENTINEL = Path("__DEFAULT_RADAR_PATH__")
 
@@ -518,9 +519,9 @@ def _build_crypto_spot_radar(
         ),
     })
 
-    # 加密综合交易所（Binance / Bybit / OKX）统一通过 PrismCore 协议只读探测永续合约实盘保证金与强平风险
+    # 加密综合交易所统一通过 PrismCore 协议只读探测永续合约实盘保证金与强平风险
     futures_summary: dict[str, Any] | None = None
-    if venue_id in {"binance", "bybit", "okx"}:
+    if venue_id in _CRYPTO_VENUES:
         try:
             from quant_system.prism_core.exchanges.registry import get_omni_adapter
 

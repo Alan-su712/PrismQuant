@@ -120,6 +120,130 @@ VENUE_ONBOARDING_GUIDES: dict[str, dict[str, Any]] = {
         ],
         "tips": "在 PrismQuant 中统一使用 BTCUSDT / ETHUSDT 格式，OKX 适配器会自动无感转换为 OKX 要求的 BTC-USDT 格式。",
     },
+    "alpaca": {
+        "title": "Alpaca Markets (美股零佣金量化 API 券商) 接入指南",
+        "portal_url": "https://app.alpaca.markets/paper/dashboard/overview",
+        "portal_label": "Alpaca Developer Dashboard",
+        "paper_free_quotes": False,
+        "summary": "全球量化开发者最受欢迎的美股 API 券商，免费赠送无限期 Paper 模拟账户与 IEX 行情，支持碎股、零佣金限价单与 Paper/Live 端点自由切换。",
+        "steps": [
+            "访问 app.alpaca.markets 注册账号（Paper 沙盒账户免资金入金即可立即开通）。",
+            "在左侧切换至「Paper Trading」（默认网关 https://paper-api.alpaca.markets）或「Live Trading」（网关 https://api.alpaca.markets）。",
+            "在右侧 API Keys 面板点击「Generate New Key」，复制 APCA-API-KEY-ID 与 APCA-API-SECRET-KEY 填入上方并保存。",
+            "行情数据由 https://data.alpaca.markets 自动统一提供（免费版包含 IEX 实时盘口与多周期日线/分钟线）。",
+            "点击「测试渠道行情/账户」确认返回账户权益与 SPY 报价即可投入模拟或实盘。",
+        ],
+        "permissions_allow": [
+            "Paper Trading API（强烈推荐先在 paper-api.alpaca.markets 验证）",
+            "Market Data v2（IEX/SIP 美股实时报价、日线与 1 分钟 K 线）",
+        ],
+        "permissions_deny": [
+            "切勿将 Live Trading Secret Key 与 Paper Key 混用或泄露到公共仓库",
+        ],
+        "tips": "需要从 Paper 切到真实美股账户时，只需将网关 URL 改为 https://api.alpaca.markets 并填入 Live API Key/Secret。",
+    },
+    "tradier": {
+        "title": "Tradier Brokerage (美股与期权原生 REST 券商) 接入指南",
+        "portal_url": "https://dash.tradier.com/settings/api",
+        "portal_label": "Tradier Developer Portal",
+        "paper_free_quotes": False,
+        "summary": "原生极简 Bearer Token 鉴权的美股与期权 API 券商，免 OAuth 7 天过期烦恼，自带 Sandbox 沙盒（https://sandbox.tradier.com）与实盘双端点。",
+        "steps": [
+            "注册并登录 dash.tradier.com，进入 Settings -> API Access。",
+            "在 Sandbox 选项卡复制 Sandbox Access Token（对应默认网关 https://sandbox.tradier.com），或使用实盘 Production Token（网关 https://api.tradier.com）。",
+            "Account ID 可留空（系统会自动调用 /v1/user/profile 识别主账户），也可手动填入指定账户编号。",
+            "点击保存并运行「测试渠道行情/账户」验证美股报价与持仓读取。",
+        ],
+        "permissions_allow": [
+            "Market Data & Brokerage Read/Trade（实时/15分钟延迟报价、历史 K 线与限价单）",
+        ],
+        "permissions_deny": [
+            "请妥善保管 Production Bearer Token，切勿上传至公开环境",
+        ],
+        "tips": "Tradier Sandbox 账户免费提供完整模拟撮合与测试行情；切换实盘请将网关修改为 https://api.tradier.com 并更换 Production Token。",
+    },
+    "bitget": {
+        "title": "Bitget (现货 V2 + USDT-M 永续) 7×24 API 接入指南",
+        "portal_url": "https://www.bitget.com/account/newapi",
+        "portal_label": "Bitget API Management",
+        "paper_free_quotes": True,
+        "summary": "主流头部加密交易所，Spot V2 与 USDT-M 永续全量免密钥公开行情/K 线/资金费率/盘口（无 Binance 451 地域封锁）；实盘鉴权需 API Key + Secret + Passphrase。",
+        "steps": [
+            "【仅跑模拟盘可跳过】Bitget 现货与永续公开行情、K 线、资金费率完全免密钥，保存切换后即可直接 7×24 运行模拟盘。",
+            "如需接入实盘账户：登录 Bitget -> 头像 -> API 管理 -> 创建 API（选择「系统生成 API 密钥」）。",
+            "设置自定义 Passphrase（口令短语），权限仅勾选「读取」与「现货交易 / 合约交易」，并绑定本机出口 IP。",
+            "将 API Key、API Secret 与 Passphrase 填入上方保存（本机加密存储），点击「测试渠道行情/账户」。",
+        ],
+        "permissions_allow": [
+            "只读查询（资产余额、持仓与委托状态）",
+            "现货 / USDT-M 永续交易（受本系统硬风控上限与实盘门禁保护）",
+        ],
+        "permissions_deny": [
+            "严禁勾选「提现（Withdraw）」与「内部转账」权限",
+        ],
+        "tips": "Bitget 公开行情与 K 线节点全球直连稳定，非常适合作为 Binance 451 受限地区的首选替代数据源与实盘通道。",
+    },
+    "gateio": {
+        "title": "Gate.io (现货 v4 + USDT 永续) 7×24 API 接入指南",
+        "portal_url": "https://www.gate.io/myaccount/api_key_manage",
+        "portal_label": "Gate.io APIv4 Console",
+        "paper_free_quotes": True,
+        "summary": "全球上币最全的加密交易所之一，APIv4 免密钥直连现货/永续实时行情、K 线、持仓量与资金费率，采用 HMAC-SHA512 强签名鉴权。",
+        "steps": [
+            "【仅跑模拟盘可跳过】Gate.io APIv4 公开行情与 K 线零密钥直连，无需填写任何密钥即可直接跑 7×24 模拟盘与看图。",
+            "如需实盘账户：登录 Gate.io -> 安全设置 -> API 管理 -> 创建 APIv4 Key。",
+            "权限勾选「现货交易」与/或「永续合约交易」的读写权限，强烈建议绑定静态出口 IP。",
+            "复制 APIv4 Key 与 Secret 填入上方并保存，点击「测试渠道行情/账户」。",
+        ],
+        "permissions_allow": [
+            "现货账户 / 永续合约账户只读与限价交易",
+        ],
+        "permissions_deny": [
+            "严禁开启「钱包提现（Wallet Withdraw）」权限",
+        ],
+        "tips": "PrismQuant 内部统一使用 BTCUSDT 代码，Gate.io 适配器会自动无感转换为 Gate v4 原生的 BTC_USDT 格式。",
+    },
+    "kucoin": {
+        "title": "KuCoin (库币现货 + Futures 永续) 7×24 API 接入指南",
+        "portal_url": "https://www.kucoin.com/account/api",
+        "portal_label": "KuCoin API Management",
+        "paper_free_quotes": True,
+        "summary": "老牌全球加密交易所，支持 Spot v1 与 KuCoin Futures 永续合约公开行情免密钥直连，自动完成 XBTUSDTM ↔ BTCUSDT 合约映射。",
+        "steps": [
+            "【仅跑模拟盘可跳过】KuCoin 现货与永续公开盘口、K 线和资金费率完全免密钥直连，切换即可运行模拟盘。",
+            "如需接入实盘：登录 KuCoin -> API 管理 -> 创建 API，选择「API 交易」并设置 Passphrase（API v2 加密口令）。",
+            "权限勾选「通用（General）」与「现货交易 / 合约交易」，绑定本机 IP 后保存 Key / Secret / Passphrase。",
+            "点击「测试渠道行情/账户」验证连通性与资产余额。",
+        ],
+        "permissions_allow": [
+            "通用只读（资产查询）与现货/合约限价交易",
+        ],
+        "permissions_deny": [
+            "严禁开启「划转（Transfer）」与「提现（Withdraw）」权限",
+        ],
+        "tips": "KuCoin Futures 将 BTC 永续命名为 XBTUSDTM，适配器已内置自动双向映射，你只需按常规 BTCUSDT 操作即可。",
+    },
+    "hyperliquid": {
+        "title": "Hyperliquid DEX (链上永续去中心化交易所) 接入指南",
+        "portal_url": "https://app.hyperliquid.xyz/API",
+        "portal_label": "Hyperliquid API Wallet",
+        "paper_free_quotes": True,
+        "summary": "全球交易量第一的链上永续订单簿 DEX：零 KYC、零地域封锁、亚秒级 L2 盘口/资金费率/OI/K 线免密钥全量直连；填入任意 0x 钱包地址即可只读审计链上持仓与权益。",
+        "steps": [
+            "【仅跑模拟盘 / 行情研究可完全留空】Hyperliquid /info 节点全网公开免密钥、免封锁，直接保存切换即可跑 7×24 模拟盘与专业 K 线。",
+            "【只读查账 / 链上持仓雷达】填入你的主钱包地址（0x 开头的 42 位以太坊地址，无需私钥！）即可实时拉取链上账户权益、保证金、永续持仓与挂单。",
+            "【可选实盘签名】如需链上实盘下单，请在 app.hyperliquid.xyz/API 创建一个独立「Agent API Wallet」（仅有下单权限、绝无提币权限），填入 Agent 私钥（需安装 eth-account）。",
+            "点击「测试渠道行情/账户」验证链上 /info 节点延迟与实时 BTC 价格，随后即可启动 7×24 模拟盘或切换为首选 K 线数据源。",
+        ],
+        "permissions_allow": [
+            "公开 /info JSON-RPC（全市场永续报价、K 线、L2 订单簿、资金费率与持仓量）",
+            "0x 钱包地址只读 clearinghouseState 链上审计（完全零私钥风险）",
+        ],
+        "permissions_deny": [
+            "严禁将主钱包助记词或主钱包私钥直接填入任何程序，若需链上实盘请仅使用 Hyperliquid 官方受限 Agent API Wallet",
+        ],
+        "tips": "Hyperliquid 链上完全公开透明且无地理封锁，支持测试网 https://api.hyperliquid-testnet.xyz。",
+    },
 }
 
 LLM_ONBOARDING_GUIDES: dict[str, dict[str, Any]] = {

@@ -50,6 +50,67 @@ let _eventFilter = 'all';
 let _refreshInFlight = false;
 let _settingsSnap = null;
 let _selectedVenue = 'schwab';
+const _KNOWN_VENUES = ['schwab', 'ibkr', 'alpaca', 'tradier', 'binance', 'bybit', 'okx', 'bitget', 'gateio', 'kucoin', 'hyperliquid'];
+let _tabPinnedVenue = (() => {
+  try {
+    const qp = new URLSearchParams(window.location.search).get('venue');
+    if (qp && _KNOWN_VENUES.includes(qp.trim().toLowerCase())) {
+      const clean = qp.trim().toLowerCase();
+      sessionStorage.setItem('pq-tab-venue', clean);
+      return clean;
+    }
+    const ss = sessionStorage.getItem('pq-tab-venue');
+    if (ss && _KNOWN_VENUES.includes(ss.trim().toLowerCase())) {
+      return ss.trim().toLowerCase();
+    }
+  } catch (_) {}
+  return '';
+})();
+
+function setTabPinnedVenue(vid, updateUrl) {
+  const clean = String(vid || '').trim().toLowerCase();
+  if (!clean || !_KNOWN_VENUES.includes(clean)) return;
+  _tabPinnedVenue = clean;
+  try { sessionStorage.setItem('pq-tab-venue', clean); } catch (_) {}
+  if (updateUrl !== false && window.history && typeof window.history.replaceState === 'function') {
+    try {
+      const u = new URL(window.location.href);
+      u.searchParams.set('venue', clean);
+      window.history.replaceState(null, '', u.toString());
+    } catch (_) {}
+  }
+}
+
+function openVenueInNewTab(vid) {
+  const clean = String(vid || _selectedVenue || _activeVenueId || 'schwab').trim().toLowerCase();
+  if (!_KNOWN_VENUES.includes(clean)) return;
+  const u = new URL(window.location.href);
+  u.searchParams.set('venue', clean);
+  window.open(u.toString(), '_blank', 'noopener');
+}
+
+async function switchTabVenueOnly(vid) {
+  const clean = String(vid || _selectedVenue || 'schwab').trim().toLowerCase();
+  if (!_KNOWN_VENUES.includes(clean)) return;
+  setTabPinnedVenue(clean, true);
+  if (typeof _cryptoOmniCache !== 'undefined') _cryptoOmniCache = null;
+  if (typeof _subTabUserPinned !== 'undefined') _subTabUserPinned = false;
+  if (typeof _poolUserPinned !== 'undefined') _poolUserPinned = false;
+  if (typeof setFeedback === 'function') {
+    setFeedback(
+      'venueFeedback',
+      true,
+      loc(
+        `当前标签页已独立切换至 ${clean.toUpperCase()}（不会影响其他已打开的浏览器标签页）。`,
+        `This tab is now pinned to ${clean.toUpperCase()} without affecting other browser tabs.`
+      )
+    );
+  }
+  await refresh();
+}
+window.setTabPinnedVenue = setTabPinnedVenue;
+window.openVenueInNewTab = openVenueInNewTab;
+window.switchTabVenueOnly = switchTabVenueOnly;
 let _curPredHorizon = 'near_60d';
 const _vaultFactorState = {
   vaultUnseal: 'password',
@@ -152,6 +213,9 @@ function applyTheme(theme, persist = false) {
   if (typeof _pqSelectState !== 'undefined' && _pqSelectState['pqTheme']) {
     pqSelectSetValue('pqTheme', t, false);
   }
+  if (typeof window.redrawResearchOsCharts === 'function') {
+    window.redrawResearchOsCharts();
+  }
   if (persist && typeof postJsonApi === 'function') {
     postJsonApi('/api/settings', { config: { theme_pref: t } }).catch(() => {});
   }
@@ -164,8 +228,7 @@ function initTheme() {
     applyTheme(saved);
     return;
   }
-  const preferDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
-  applyTheme(preferDark ? 'dark' : 'light');
+  applyTheme('dark');
 }
 
 function escapeHtml(text) {
@@ -321,7 +384,7 @@ function renderRiskRadar(radar, sysInfo) {
   const isCryptoTrack = Boolean(
     (effectiveRadar && effectiveRadar.market_track === 'crypto_spot')
     || (!effectiveRadar && sysInfo && sysInfo.market_track === 'crypto_spot')
-    || ['binance', 'bybit', 'okx'].includes(activeVenue)
+    || ['binance', 'bybit', 'okx', 'bitget', 'gateio', 'kucoin', 'hyperliquid'].includes(activeVenue)
   );
   if (venuePill) {
     const rawVLabel = _curLang === 'en'
@@ -728,21 +791,21 @@ function renderExperimentalV45(exp) {
         </div>
         <div class="v45-plain-hint">${loc('三套量化引擎平行赛马：实时扣除换手滑点与融资利息后，系统自动把仓位权重向更稳健的版本倾斜。', 'Three engines compete in parallel after simulated slippage and margin interest; posterior capital shifts toward the most robust regime track.')}</div>
         <div class="csevo-bar" role="img" aria-label="CSEvo Parallel Weights">
-          <div class="csevo-seg csevo-seg-v3" style="width:${(wV3 * 100).toFixed(2)}%" title="${loc('V3 规则锚', 'V3 Rule Anchor')} ${(wV3 * 100).toFixed(1)}%"></div>
-          <div class="csevo-seg csevo-seg-v4" style="width:${(wV4 * 100).toFixed(2)}%" title="${loc('V4 拓扑鲁棒 WDRO', 'V4 WDRO Robust')} ${(wV4 * 100).toFixed(1)}%"></div>
-          <div class="csevo-seg csevo-seg-v45" style="width:${(wV45 * 100).toFixed(2)}%" title="${loc('V4.5 谱同调符号自进化', 'V4.5 Spectral SymEvo')} ${(wV45 * 100).toFixed(1)}%"></div>
+          <div class="csevo-seg csevo-seg-v3" style="width:${(wV3 * 100).toFixed(2)}%" title="${loc('轨道 A · 规则基线', 'Track A · Rule Baseline')} ${(wV3 * 100).toFixed(1)}%"></div>
+          <div class="csevo-seg csevo-seg-v4" style="width:${(wV4 * 100).toFixed(2)}%" title="${loc('轨道 B · 拓扑鲁棒 WDRO', 'Track B · WDRO Robust')} ${(wV4 * 100).toFixed(1)}%"></div>
+          <div class="csevo-seg csevo-seg-v45" style="width:${(wV45 * 100).toFixed(2)}%" title="${loc('轨道 C · 谱同调符号自进化', 'Track C · Spectral SymEvo')} ${(wV45 * 100).toFixed(1)}%"></div>
         </div>
         <div class="csevo-legend">
           <div class="csevo-leg-item">
-            <span class="csevo-leg-lbl"><i class="swatch" style="background:var(--brand)"></i>${loc('V3 规则锚', 'V3 Rule Anchor')}</span>
+            <span class="csevo-leg-lbl"><i class="swatch" style="background:var(--brand)"></i>${loc('轨道 A · 规则基线', 'Track A · Rule Baseline')}</span>
             <span class="csevo-leg-val">${(wV3 * 100).toFixed(1)}%</span>
           </div>
           <div class="csevo-leg-item">
-            <span class="csevo-leg-lbl"><i class="swatch" style="background:var(--teal)"></i>${loc('V4 拓扑鲁棒 WDRO', 'V4 WDRO Robust')}</span>
+            <span class="csevo-leg-lbl"><i class="swatch" style="background:var(--teal)"></i>${loc('轨道 B · 拓扑鲁棒 WDRO', 'Track B · WDRO Robust')}</span>
             <span class="csevo-leg-val">${(wV4 * 100).toFixed(1)}%</span>
           </div>
           <div class="csevo-leg-item">
-            <span class="csevo-leg-lbl"><i class="swatch" style="background:var(--turbo)"></i>${loc('V4.5 谱同调符号自进化', 'V4.5 Spectral SymEvo')}</span>
+            <span class="csevo-leg-lbl"><i class="swatch" style="background:var(--turbo)"></i>${loc('轨道 C · 谱同调符号自进化', 'Track C · Spectral SymEvo')}</span>
             <span class="csevo-leg-val">${(wV45 * 100).toFixed(1)}%</span>
           </div>
         </div>
@@ -795,6 +858,31 @@ function renderExperimentalV45(exp) {
       </div>
     </div>`;
   pqSetHtml(box, html);
+}
+
+let _manifoldRefreshing = false;
+async function refreshManifoldGenomeNow() {
+  if (_manifoldRefreshing) return;
+  const btn = document.getElementById('btnRefreshManifold');
+  _manifoldRefreshing = true;
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = loc('刷新中…', 'Refreshing...');
+  }
+  try {
+    const { res, data } = await postJsonApi('/api/experimental/refresh', {});
+    if (res.ok && data && data.ok && data.experimental_v45) {
+      renderExperimentalV45(data.experimental_v45);
+      if (typeof refresh === 'function') refresh();
+    }
+  } catch (_) {
+  } finally {
+    _manifoldRefreshing = false;
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = t('btn_refresh_manifold');
+    }
+  }
 }
 
 let _lastEqSig = '';
@@ -932,10 +1020,11 @@ function renderCurves(curves) {
       }).join('');
 
       const lastY = yOf(latestEq);
-      const tagBg = retPct > 0.01 ? 'var(--gain)' : (retPct < -0.01 ? 'var(--loss)' : 'var(--brand)');
+      const tagBg = retPct > 0.01 ? 'var(--gain-badge)' : (retPct < -0.01 ? 'var(--loss-badge)' : 'var(--brand-badge)');
+      const tagBd = retPct > 0.01 ? 'var(--gain-bd)' : (retPct < -0.01 ? 'var(--loss-bd)' : 'var(--brand-bd)');
       const rightTag = `
-        <rect x="${W - padR + 8}" y="${(lastY - 10).toFixed(1)}" width="66" height="20" rx="10" fill="${tagBg}"/>
-        <text x="${W - padR + 41}" y="${(lastY + 3.6).toFixed(1)}" text-anchor="middle" fill="#ffffff" font-size="10.5" font-weight="700">$${Math.round(latestEq).toLocaleString('en-US')}</text>`;
+        <rect x="${W - padR + 8}" y="${(lastY - 10).toFixed(1)}" width="66" height="20" rx="10" fill="${tagBg}" stroke="${tagBd}" stroke-width="1"/>
+        <text x="${W - padR + 41}" y="${(lastY + 3.6).toFixed(1)}" text-anchor="middle" fill="#f8fafc" font-size="10.5" font-weight="700">$${Math.round(latestEq).toLocaleString('en-US')}</text>`;
 
       const xLabels = uniqIdxs.map(i =>
         `<text x="${xOf(i).toFixed(1)}" y="${H - 6}" text-anchor="middle" fill="var(--muted)" font-size="11">${escapeHtml(String(series[i].date || '').slice(5))}</text>`
@@ -1040,9 +1129,9 @@ function renderCurves(curves) {
   raceBox.classList.remove('empty');
 
   const metaCfg = [
-    { key: 'v3_anchor',   label: loc('V3 规则锚', 'V3 Rule Anchor'),                 short: loc('V3 规则锚', 'V3 Anchor'),   color: 'var(--brand)' },
-    { key: 'v4_wdro',     label: loc('V4 拓扑鲁棒 WDRO', 'V4 WDRO Robust'),          short: loc('V4 拓扑WDRO', 'V4 WDRO'),   color: 'var(--teal)' },
-    { key: 'v45_sym_evo', label: loc('V4.5 谱同调自进化', 'V4.5 Spectral SymEvo'),  short: loc('V4.5 自进化', 'V4.5 SymEvo'), color: 'var(--turbo)' },
+    { key: 'v3_anchor',   label: loc('轨道 A · 规则基线', 'Track A · Rule Baseline'),    short: loc('轨道 A', 'Track A'), color: 'var(--brand)' },
+    { key: 'v4_wdro',     label: loc('轨道 B · 拓扑鲁棒 WDRO', 'Track B · WDRO Robust'), short: loc('轨道 B', 'Track B'), color: 'var(--teal)' },
+    { key: 'v45_sym_evo', label: loc('轨道 C · 谱同调自进化', 'Track C · Spectral SymEvo'), short: loc('轨道 C', 'Track C'), color: 'var(--turbo)' },
   ];
   const hist = Array.isArray(race.nav_history) ? race.nav_history.filter(h => h && typeof h === 'object') : [];
   const navVals = metaCfg.map(m => safeNum(race.nav[m.key], 1.0));
@@ -1276,9 +1365,10 @@ function fmtEventTime(iso) {
 }
 
 function formatEventDetail(ev) {
-  const d = ev && ev.data && typeof ev.data === 'object' ? ev.data : null;
-  if (!d) return localizeBackendText(String(ev && ev.data || '-'));
-  const kind = ev.event;
+  const rawPayload = (ev && ev.data !== undefined && ev.data !== null) ? ev.data : (ev && ev.details !== undefined ? ev.details : null);
+  const d = rawPayload && typeof rawPayload === 'object' ? rawPayload : null;
+  if (!d) return localizeBackendText(String(rawPayload || '-'));
+  const kind = String(ev.event || '');
   if (kind === 'loop') {
     const modeTxt = d.mode === 'live' ? loc('实盘', 'Live') : loc('模拟盘', 'Paper');
     const stratMap = _curLang === 'en' ? STRATEGY_SHORT_EN : STRATEGY_SHORT;
@@ -1320,6 +1410,25 @@ function formatEventDetail(ev) {
   if (kind === 'error' || kind === 'crash') {
     return `${loc('运行异常：', 'Runtime Error: ')}${localizeBackendText(d.message || d.error || JSON.stringify(d))}`;
   }
+  if (kind === 'AGENT_MCP_TOOL_CALL') {
+    const actor = d.actor || 'agent';
+    const tool = d.tool || '-';
+    const tier = d.tier !== undefined ? `T${d.tier}` : '';
+    const outcome = d.outcome || 'ok';
+    return loc(
+      `调用方 ${actor} · 工具 ${tool}${tier ? ' (' + tier + ')' : ''} · 结果 ${outcome}`,
+      `Actor ${actor} · Tool ${tool}${tier ? ' (' + tier + ')' : ''} · ${outcome}`
+    );
+  }
+  if (kind.startsWith('CLOUD_EXECUTOR_')) {
+    const url = d.url || '-';
+    const okTxt = d.ok === false ? loc('失败', 'Failed') : loc('成功', 'OK');
+    const rtt = typeof d.rtt_ms === 'number' ? ` · ${d.rtt_ms.toFixed(2)}ms` : '';
+    return loc(`节点 ${url} · 状态 ${okTxt}${rtt}`, `Node ${url} · ${okTxt}${rtt}`);
+  }
+  if (d.reason || d.message) {
+    return localizeBackendText(String(d.reason || d.message));
+  }
   return JSON.stringify(d);
 }
 
@@ -1327,10 +1436,11 @@ function renderEvents(rawEvents) {
   const box = document.getElementById('eventsBox');
   const rev = rawEvents.slice().reverse();
   const filtered = rev.filter(ev => {
-    const e = ev.event;
+    const e = String(ev.event || '');
+    const sev = String(ev.severity || '').toUpperCase();
     if (_eventFilter === 'trade') return ['order', 'fill', 'signal', 'rebalance'].includes(e);
     if (_eventFilter === 'llm') return e === 'llm';
-    if (_eventFilter === 'warn') return ['risk_reject', 'error', 'crash'].includes(e);
+    if (_eventFilter === 'warn') return ['risk_reject', 'error', 'crash'].includes(e) || sev === 'WARNING' || sev === 'CRITICAL' || e.includes('KILL');
     return true;
   });
   if (filtered.length === 0) {
@@ -1341,21 +1451,27 @@ function renderEvents(rawEvents) {
   const tzHdr = _curTz === 'UTC'
     ? loc('时间（UTC）', 'Time (UTC)')
     : (_curTz === 'America/New_York' ? loc('时间（美东）', 'Time (ET)') : loc('时间（北京时间）', 'Time (CST)'));
-  let html = `<div class="table-vscroll events-scroll" data-scroll-id="events-scroll"><table>
-    <colgroup><col style="width:170px"><col style="width:94px"><col></colgroup>
+  let html = `<div class="table-box events-flow"><table class="events-table">
+    <colgroup><col style="width:170px"><col style="width:156px"><col></colgroup>
     <thead><tr><th>${tzHdr}</th><th>${loc('事件类型', 'Type')}</th><th>${loc('摘要详情', 'Details')}</th></tr></thead><tbody>`;
   for (const ev of filtered) {
-    const cls = ['error', 'crash', 'risk_reject'].includes(ev.event)
+    const eName = String(ev.event || '');
+    const sev = String(ev.severity || '').toUpperCase();
+    const cls = (['error', 'crash', 'risk_reject'].includes(eName) || sev === 'CRITICAL' || eName.includes('KILL'))
       ? 'pill-loss'
-      : (['fill', 'rebalance'].includes(ev.event) ? 'pill-gain' : (ev.event === 'llm' ? 'pill-warn' : 'pill-info'));
-    const rawJson = JSON.stringify(ev.data);
+      : (sev === 'WARNING' || eName === 'llm'
+        ? 'pill-warn'
+        : (['fill', 'rebalance'].includes(eName) ? 'pill-gain' : 'pill-info'));
+    const rawPayload = (ev.data !== undefined && ev.data !== null) ? ev.data : (ev.details !== undefined ? ev.details : {});
+    const rawJson = JSON.stringify(rawPayload);
     const summary = formatEventDetail(ev);
-    const bjFull = fmtBjTime(ev.time);
-    const evLabelRaw = evNameMap[ev.event] || ev.event;
+    const evTime = ev.time || ev.ts_utc || ev.ts || '';
+    const bjFull = fmtBjTime(evTime);
+    const evLabelRaw = evNameMap[eName] || eName;
     const evLabel = _curLang === 'zh-TW' ? toZhTW(evLabelRaw) : evLabelRaw;
     html += `<tr>
-      <td class="code-txt muted" title="${escapeHtml(bjFull + loc(' | 原始：', ' | Raw: ') + (ev.time || ''))}">${escapeHtml(fmtEventTime(ev.time))}</td>
-      <td><span class="pill ${cls}">${escapeHtml(evLabel)}</span></td>
+      <td class="code-txt muted" title="${escapeHtml(bjFull + loc(' | 原始：', ' | Raw: ') + evTime)}">${escapeHtml(fmtEventTime(evTime))}</td>
+      <td><span class="pill ${cls}" title="${escapeHtml(eName)}">${escapeHtml(evLabel)}</span></td>
       <td class="ev-detail" title="${escapeHtml(rawJson)}">${escapeHtml(summary)}</td>
     </tr>`;
   }
@@ -1419,9 +1535,33 @@ function renderDashboard(d) {
   }
 
   const prevVenue = _activeVenueId;
-  _activeVenueId = String(sys.venue || 'schwab').toLowerCase();
-  _activeDomain = String(sys.active_domain || (['binance', 'bybit', 'okx'].includes(_activeVenueId) ? 'crypto' : 'tradfi')).toLowerCase();
+  const resolvedVenue = String(_tabPinnedVenue || sys.venue || 'schwab').toLowerCase();
+  if (!_tabPinnedVenue && _KNOWN_VENUES.includes(resolvedVenue)) {
+    setTabPinnedVenue(resolvedVenue, true);
+  }
+  _activeVenueId = resolvedVenue;
+  _activeDomain = String(
+    sys.active_domain
+    || (['binance', 'bybit', 'okx', 'bitget', 'gateio', 'kucoin', 'hyperliquid'].includes(_activeVenueId) ? 'crypto' : 'tradfi')
+  ).toLowerCase();
   _activeExchangeProfile = sys.exchange_profile || null;
+  try {
+    const tabVenueNames = {
+      schwab: loc('嘉信 Schwab', 'Schwab'),
+      ibkr: 'IBKR',
+      alpaca: 'Alpaca',
+      tradier: 'Tradier',
+      binance: loc('币安 Binance', 'Binance'),
+      bybit: 'Bybit',
+      okx: 'OKX',
+      bitget: 'Bitget',
+      gateio: 'Gate.io',
+      kucoin: 'KuCoin',
+      hyperliquid: 'Hyperliquid',
+    };
+    const vTitle = tabVenueNames[_activeVenueId] || _activeVenueId.toUpperCase();
+    document.title = `PrismQuant · ${vTitle}`;
+  } catch (_) {}
   if (prevVenue && prevVenue !== _activeVenueId) {
     _cryptoOmniCache = null;
     _curCryptoPool = 'crypto_major';
@@ -1524,14 +1664,26 @@ function renderDashboard(d) {
   const activeVenue = sys.venue || 'schwab';
   const exProf = _activeExchangeProfile || {};
   const venueShortMap = _curLang === 'en'
-    ? { schwab: 'Schwab', ibkr: 'IBKR', binance: 'Binance Omni', bybit: 'Bybit Omni', okx: 'OKX Omni' }
-    : { schwab: '嘉信 Schwab', ibkr: '盈透 IBKR', binance: '币安综合平台', bybit: 'Bybit 综合平台', okx: 'OKX 综合平台' };
+    ? {
+      schwab: 'Schwab', ibkr: 'IBKR', alpaca: 'Alpaca', tradier: 'Tradier',
+      binance: 'Binance Omni', bybit: 'Bybit Omni', okx: 'OKX Omni',
+      bitget: 'Bitget Omni', gateio: 'Gate.io Omni', kucoin: 'KuCoin Omni', hyperliquid: 'Hyperliquid DEX',
+    }
+    : {
+      schwab: '嘉信 Schwab', ibkr: '盈透 IBKR', alpaca: 'Alpaca 美股', tradier: 'Tradier 美股',
+      binance: '币安综合平台', bybit: 'Bybit 综合平台', okx: 'OKX 综合平台',
+      bitget: 'Bitget 综合平台', gateio: 'Gate.io 综合平台', kucoin: '库币 KuCoin', hyperliquid: 'Hyperliquid DEX',
+    };
   const venueShortRaw = venueShortMap[activeVenue] || exProf.display_name || activeVenue.toUpperCase();
   const venueShort = _curLang === 'zh-TW' ? toZhTW(venueShortRaw) : venueShortRaw;
   const venueOk = activeVenue === 'schwab' ? Boolean(sys.schwab_ready) : Boolean(sys.venue_ready ?? true);
   const venueStateTxt = activeVenue === 'schwab'
     ? (venueOk ? loc('已就绪', 'Ready') : loc('未授权', 'Auth Req'))
-    : (isCryptoDomain ? loc('衍生品 / 现货就绪', 'Perps & Spot Ready') : loc('网关待连', 'Gateway Pending'));
+    : (isCryptoDomain
+      ? loc('衍生品 / 现货就绪', 'Perps & Spot Ready')
+      : (activeVenue === 'ibkr'
+        ? loc('网关待连', 'Gateway Pending')
+        : (venueOk ? loc('API 已就绪', 'API Ready') : loc('待配密钥', 'Key Req'))));
   const llmProv = sys.llm_provider || 'deepseek';
   const llmEnabled = sys.llm_enabled !== false;
   const llmOk = llmProv === 'deepseek' ? Boolean(sys.deepseek_configured) : Boolean(sys.llm_configured);
@@ -1544,9 +1696,15 @@ function renderDashboard(d) {
     ? `<span class="sys-item sys-link" onclick="openSettingsDrawer('crypto-ops')">${loc('风控档位', 'Profile')} <span class="pill ${isAgg ? 'pill-warn' : 'pill-info'}">${isAgg ? loc('积极进取', 'Aggressive') : loc('标准稳健', 'Standard')}</span></span>`
     : '';
 
+  const peerVenue = isCryptoDomain ? 'schwab' : 'binance';
+  const peerLabel = isCryptoDomain
+    ? loc('新标签页开嘉信 ↗', 'Open Schwab Tab ↗')
+    : loc('新标签页开币安 ↗', 'Open Binance Tab ↗');
+
   document.getElementById('sysBar').innerHTML = `
     <div class="sys-group">
-      <span class="sys-item sys-link" onclick="openSettingsDrawer('venue')" title="${escapeHtml(loc('点击切换传统金融或加密交易平台', 'Switch TradFi broker or crypto exchange'))}">${loc('渠道', 'Venue')} <b>${escapeHtml(venueShort)}</b> <span class="pill ${venueOk ? 'pill-gain' : 'pill-loss'}">${venueStateTxt}</span></span>
+      <span class="sys-item sys-link" onclick="openSettingsDrawer('venue')" title="${escapeHtml(loc('点击切换当前标签页渠道或配置密钥', 'Switch venue for this tab or configure credentials'))}">${loc('渠道', 'Venue')} <b>${escapeHtml(venueShort)}</b> <span class="pill ${venueOk ? 'pill-gain' : 'pill-loss'}">${venueStateTxt}</span></span>
+      <button type="button" class="tt-stream-jump" onclick="openVenueInNewTab('${peerVenue}')" title="${escapeHtml(loc('在独立浏览器标签页打开另一交易渠道，互不干扰', 'Open another venue in an isolated browser tab'))}">${peerLabel}</button>
       <span class="sys-item sys-link" onclick="openSettingsDrawer('llm')" title="${escapeHtml(loc('点击配置第三方大模型 API', 'Configure AI gateway & API keys'))}">${loc('AI 网关', 'AI Gateway')} ${llmPillHtml}</span>
       <span class="sys-item sys-link" onclick="openSettingsDrawer('llm')" title="${escapeHtml(loc('点击配置第三方大模型 API 与费用上限', 'Configure AI gateway & budget cap'))}">${loc('AI 预算', 'AI Budget')} <b>${escapeHtml(spent)}</b> / ${escapeHtml(cap)} ${llmErr ? '<span class="pill pill-warn">' + escapeHtml(localizeBackendText(llmErr)) + '</span>' : ''}</span>
       ${isCryptoDomain ? cryptoProfileTag : `${volPill}${turboSysPill}${mlPill}`}
@@ -1804,17 +1962,54 @@ function renderDashboard(d) {
   ingestDashboardEventsForNotif(d);
 }
 
+function pqDismissBootLoader() {
+  const el = document.getElementById('pqBootLoader');
+  if (el && !el.classList.contains('is-done')) {
+    el.classList.add('is-done');
+  }
+}
+window.pqDismissBootLoader = pqDismissBootLoader;
+
+function pqSetLoading(target, on, label) {
+  const host = typeof target === 'string' ? document.getElementById(target) : target;
+  if (!host) return;
+  let ov = host.querySelector(':scope > .pq-loading-overlay');
+  if (!on) {
+    if (ov) ov.remove();
+    return;
+  }
+  host.classList.add('pq-load-host');
+  const txt = String(label || (typeof loc === 'function' ? loc('正在加载数据…', 'Loading…') : 'Loading…'));
+  if (!ov) {
+    ov = document.createElement('div');
+    ov.className = 'pq-loading-overlay' + (host.offsetHeight > 680 ? ' is-tall' : '');
+    ov.innerHTML = '<div class="pq-loading-box"><div class="pq-spinner" aria-hidden="true"></div><div class="pq-loading-text"></div></div>';
+    host.appendChild(ov);
+  } else {
+    ov.classList.toggle('is-tall', host.offsetHeight > 680);
+  }
+  const tEl = ov.querySelector('.pq-loading-text');
+  if (tEl) tEl.textContent = txt;
+}
+window.pqSetLoading = pqSetLoading;
+setTimeout(pqDismissBootLoader, 2200);
+
 async function refresh() {
   if (_refreshInFlight) return;
   _refreshInFlight = true;
   try {
-    const res = await fetch('/api/status', { cache: 'no-store' });
+    const statusUrl = _tabPinnedVenue
+      ? `/api/status?venue=${encodeURIComponent(_tabPinnedVenue)}`
+      : '/api/status';
+    const res = await fetch(statusUrl, { cache: 'no-store' });
     const d = await readJsonSafe(res);
     if (!res.ok) throw new Error(d.error || ('HTTP ' + res.status));
     _lastData = d;
     renderDashboard(d);
+    pqDismissBootLoader();
   } catch (err) {
     document.getElementById('updatedAt').textContent = loc('连接失败：', 'Connection failed: ') + err;
+    pqDismissBootLoader();
   } finally {
     _refreshInFlight = false;
   }
@@ -1938,7 +2133,10 @@ function pqSelectPositionPortal(el, menu) {
   const gap = 5;
   const maxMenuCap = 276;
 
-  menu.style.minWidth = `${Math.round(rect.width)}px`;
+  const trigW = Math.round(rect.width);
+  const maxMenuW = Math.max(trigW, Math.min(560, vw - pad * 2));
+  menu.style.minWidth = `${trigW}px`;
+  menu.style.maxWidth = `${maxMenuW}px`;
   menu.style.maxHeight = `${maxMenuCap}px`;
   menu.style.visibility = 'hidden';
   if (menu.parentElement !== document.body) {
@@ -1946,7 +2144,7 @@ function pqSelectPositionPortal(el, menu) {
     document.body.appendChild(menu);
   }
   const natH = Math.min(maxMenuCap, Math.max(44, menu.scrollHeight + 2));
-  const natW = Math.min(400, Math.max(rect.width, menu.offsetWidth || rect.width));
+  const natW = Math.min(maxMenuW, Math.max(rect.width, menu.offsetWidth || rect.width));
 
   const spaceBelow = vh - rect.bottom - pad - gap;
   const spaceAbove = rect.top - pad - gap;
@@ -1961,7 +2159,7 @@ function pqSelectPositionPortal(el, menu) {
     top = Math.max(pad, rect.top - gap - renderH);
   }
 
-  let left = el.classList.contains('menu-left') ? rect.left : (rect.right - natW);
+  let left = (el.classList.contains('menu-left') || natW <= rect.width + 1) ? rect.left : (rect.right - natW);
   if (left + natW > vw - pad) left = vw - pad - natW;
   if (left < pad) left = pad;
 
@@ -2096,13 +2294,18 @@ function setFeedback(elId, ok, msg) {
 /* ==================== 全站极简通知中心 + macOS 弹出通知栈 ==================== */
 const _NOTIF_STORAGE_KEY = 'pq-notif-history-v1';
 const _NOTIF_DND_KEY = 'pq-notif-dnd-v1';
+const _NOTIF_CLEARED_KEY = 'pq-notif-cleared-at-v1';
 const _NOTIF_MAX_ITEMS = 80;
 const _NOTIF_DEDUP_WINDOW_MS = 60_000;
-const _NOTIF_STALE_BOOTSTRAP_MS = 2 * 3600 * 1000;
+const _NOTIF_ERR_DEDUP_WINDOW_MS = 10 * 60_000;
+const _NOTIF_STALE_BOOTSTRAP_MS = 15 * 60 * 1000;
+const _NOTIF_LIVE_MAX_AGE_MS = 15 * 60 * 1000;
 const _notifState = {
   items: [],
   seenIds: new Set(),
   recentFingerprints: new Map(),
+  clearedAtMs: 0,
+  lastVenue: '',
   filter: 'all',
   dnd: false,
   open: false,
@@ -2127,13 +2330,25 @@ function _parseEventEpochMs(tsRaw) {
 function _initNotifCenterState() {
   try {
     _notifState.dnd = localStorage.getItem(_NOTIF_DND_KEY) === '1';
+    const rawCleared = Number(localStorage.getItem(_NOTIF_CLEARED_KEY) || 0);
+    _notifState.clearedAtMs = Number.isFinite(rawCleared) && rawCleared > 0 ? rawCleared : 0;
     const raw = localStorage.getItem(_NOTIF_STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed)) {
-        const cleaned = parsed
-          .filter(it => it && !_isLegacy80CapAlert(it.body))
-          .slice(0, _NOTIF_MAX_ITEMS);
+        const seenErrFp = new Set();
+        const cleaned = [];
+        for (const it of parsed) {
+          if (!it || _isLegacy80CapAlert(it.body)) continue;
+          // 清洗历史上已堆积的重复报错刷屏（如 80 条相同 timed out），仅保留最新 1 条
+          if (it.level === 'err' || it.level === 'warn') {
+            const fp = `${it.source || ''}|${it.title || ''}|${it.body || ''}`;
+            if (seenErrFp.has(fp)) continue;
+            seenErrFp.add(fp);
+          }
+          cleaned.push(it);
+          if (cleaned.length >= _NOTIF_MAX_ITEMS) break;
+        }
         _notifState.items = cleaned;
         for (const it of _notifState.items) {
           if (it && it.id) _notifState.seenIds.add(String(it.id));
@@ -2151,6 +2366,9 @@ function _saveNotifState() {
   try {
     localStorage.setItem(_NOTIF_STORAGE_KEY, JSON.stringify(_notifState.items.slice(0, _NOTIF_MAX_ITEMS)));
     localStorage.setItem(_NOTIF_DND_KEY, _notifState.dnd ? '1' : '0');
+    if (_notifState.clearedAtMs > 0) {
+      localStorage.setItem(_NOTIF_CLEARED_KEY, String(_notifState.clearedAtMs));
+    }
   } catch (_) {}
 }
 
@@ -2252,8 +2470,9 @@ function pushNotification(opts) {
   const evMs = _parseEventEpochMs(rawTs);
   const nowMs = Number.isFinite(evMs) ? evMs : Date.now();
   const fp = `${cat}|${srcStr}|${titleStr}|${bodyStr}`;
+  const dedupWin = (lvl === 'err' || lvl === 'warn') ? _NOTIF_ERR_DEDUP_WINDOW_MS : _NOTIF_DEDUP_WINDOW_MS;
   const prevMs = _notifState.recentFingerprints.get(fp);
-  if (prevMs !== undefined && Math.abs(nowMs - prevMs) <= _NOTIF_DEDUP_WINDOW_MS) {
+  if (prevMs !== undefined && Math.abs(nowMs - prevMs) <= dedupWin) {
     return;
   }
   _notifState.recentFingerprints.set(fp, nowMs);
@@ -2371,6 +2590,8 @@ function toggleNotifDnd() {
 
 function clearAllNotifications() {
   _notifState.items = [];
+  _notifState.clearedAtMs = Date.now();
+  _notifState.recentFingerprints.clear();
   _saveNotifState();
   renderNotifCenter();
 }
@@ -2423,24 +2644,32 @@ function ingestDashboardEventsForNotif(d) {
   _notifState.lastKillState = killNow;
 
   const evs = Array.isArray(d.events) ? d.events : [];
+  const curVenue = String((d.system && d.system.venue) || 'engine').toUpperCase();
+  const venueSwitched = Boolean(_notifState.lastVenue && _notifState.lastVenue !== curVenue);
+  _notifState.lastVenue = curVenue;
+
   const interesting = evs.filter(e => ['fill', 'order', 'risk_reject', 'error', 'crash'].includes(String(e && e.event || '')));
   const _evKey = (e) => {
     const tRaw = String((e && (e.time || e.ts)) || '');
-    return `dash-${tRaw}-${(e && e.event) || ''}-${JSON.stringify((e && e.data) || {}).slice(0, 48)}`;
+    return `dash-${curVenue}-${tRaw}-${(e && e.event) || ''}-${JSON.stringify((e && e.data) || {}).slice(0, 48)}`;
   };
   const nowEpoch = Date.now();
-  if (!_notifState.dashBootstrapped) {
+  const _isStaleOrCleared = (evType, evTime) => {
+    const evEpoch = _parseEventEpochMs(evTime);
+    if (!Number.isFinite(evEpoch)) return false;
+    if (_notifState.clearedAtMs > 0 && evEpoch <= _notifState.clearedAtMs) return true;
+    if (['risk_reject', 'error', 'crash'].includes(evType) && (nowEpoch - evEpoch) > _NOTIF_LIVE_MAX_AGE_MS) {
+      return true;
+    }
+    return false;
+  };
+  if (!_notifState.dashBootstrapped || venueSwitched) {
     _notifState.dashBootstrapped = true;
     for (const e of interesting.slice(-6)) {
       const evTime = String((e && (e.time || e.ts)) || '');
       const evType = String(e.event || '');
       const fmt = _formatDashEventNotif(e);
-      if (_isLegacy80CapAlert(fmt.body)) continue;
-      const evEpoch = _parseEventEpochMs(evTime);
-      // 超过 2 小时的陈旧风控/报错日志不再在刷新页面时重播刷屏
-      if (['risk_reject', 'error', 'crash'].includes(evType) && Number.isFinite(evEpoch) && (nowEpoch - evEpoch) > _NOTIF_STALE_BOOTSTRAP_MS) {
-        continue;
-      }
+      if (_isLegacy80CapAlert(fmt.body) || _isStaleOrCleared(evType, evTime)) continue;
       const lvl = evType === 'fill' ? 'ok' : (evType === 'risk_reject' ? 'warn' : (evType === 'order' ? 'info' : 'err'));
       const cat = (evType === 'fill' || evType === 'order') ? 'trade' : (evType === 'risk_reject' ? 'risk' : 'system');
       pushNotification({
@@ -2449,7 +2678,7 @@ function ingestDashboardEventsForNotif(d) {
         level: lvl,
         title: fmt.title,
         body: fmt.body,
-        source: String((d.system && d.system.venue) || 'engine').toUpperCase(),
+        source: curVenue,
         ts: evTime,
         silent: true,
       });
@@ -2466,7 +2695,7 @@ function ingestDashboardEventsForNotif(d) {
     const evTime = String((e && (e.time || e.ts)) || '');
     const evType = String(e.event || '');
     const fmt = _formatDashEventNotif(e);
-    if (_isLegacy80CapAlert(fmt.body)) {
+    if (_isLegacy80CapAlert(fmt.body) || _isStaleOrCleared(evType, evTime)) {
       _notifState.seenIds.add(k);
       continue;
     }
@@ -2478,7 +2707,7 @@ function ingestDashboardEventsForNotif(d) {
       level: lvl,
       title: fmt.title,
       body: fmt.body,
-      source: String((d.system && d.system.venue) || 'engine').toUpperCase(),
+      source: curVenue,
       ts: evTime,
       silent: false,
     });
@@ -2486,3 +2715,78 @@ function ingestDashboardEventsForNotif(d) {
 }
 
 _initNotifCenterState();
+
+/* 后台只读监听本机 GitHub 更新快照（仅在用户开启检测且开启通知提醒时推送一次，不重复打扰） */
+const _GH_NOTIFIED_KEY = 'pq-gh-notified-id-v1';
+async function pollGithubUpdateNotification() {
+  try {
+    const res = await fetch('/api/system/update-status', { cache: 'no-store' });
+    if (!res.ok) return;
+    const st = await res.json();
+    if (!st || !st.ok || !st.enabled || !st.notify_enabled || !st.update_available || !st.latest_id) return;
+    const key = `${st.repo || ''}:${st.latest_id}`;
+    let prev = '';
+    try { prev = localStorage.getItem(_GH_NOTIFIED_KEY) || ''; } catch (_) {}
+    if (prev === key) return;
+    try { localStorage.setItem(_GH_NOTIFIED_KEY, key); } catch (_) {}
+    pushNotification({
+      id: `gh-upd-${key}`,
+      category: 'system',
+      level: 'info',
+      title: loc(`发现 PrismQuant 新更新 · ${st.latest_label || st.latest_id}`, `PrismQuant Update Available · ${st.latest_label || st.latest_id}`),
+      body: (st.latest_title || loc('点击右上角设置 → 软件更新 (GitHub) 查看详情或一键安全拉取。', 'Open Settings -> Software Updates (GitHub) to review or apply.')),
+      source: 'GITHUB',
+      ts: st.latest_published_utc || st.last_checked_utc || new Date().toISOString(),
+      silent: false,
+    });
+  } catch (_) {}
+}
+setTimeout(pollGithubUpdateNotification, 6000);
+setInterval(pollGithubUpdateNotification, 60000);
+
+/* 全站自动显隐滚动条：默认隐藏，仅在滚动 / 滚轮滑动时短暂显现，停滑 850ms 后自动消失 */
+(function _initAutoHideScrollbars() {
+  const timers = new WeakMap();
+  const HIDE_DELAY_MS = 850;
+  function _mark(el) {
+    if (!el || el.nodeType !== 1) return;
+    el.classList.add('pq-scrolling');
+    const prev = timers.get(el);
+    if (prev) clearTimeout(prev);
+    const tid = setTimeout(() => {
+      el.classList.remove('pq-scrolling');
+      timers.delete(el);
+    }, HIDE_DELAY_MS);
+    timers.set(el, tid);
+  }
+  function _findScrollable(node) {
+    let cur = node && node.nodeType === 1 ? node : (node && node.parentElement);
+    while (cur && cur !== document.body && cur !== document.documentElement) {
+      const canY = cur.scrollHeight > cur.clientHeight + 1;
+      const canX = cur.scrollWidth > cur.clientWidth + 1;
+      if (canY || canX) {
+        const cs = getComputedStyle(cur);
+        const oy = cs.overflowY;
+        const ox = cs.overflowX;
+        if ((canY && (oy === 'auto' || oy === 'scroll' || oy === 'overlay')) ||
+            (canX && (ox === 'auto' || ox === 'scroll' || ox === 'overlay'))) {
+          return cur;
+        }
+      }
+      cur = cur.parentElement;
+    }
+    return document.documentElement;
+  }
+  window.addEventListener('scroll', (e) => {
+    const t = e.target;
+    if (t === document || t === document.documentElement || t === document.body) {
+      _mark(document.documentElement);
+    } else if (t && t.nodeType === 1) {
+      _mark(t);
+    }
+  }, { capture: true, passive: true });
+  window.addEventListener('wheel', (e) => {
+    const scroller = _findScrollable(e.target);
+    _mark(scroller);
+  }, { capture: true, passive: true });
+})();

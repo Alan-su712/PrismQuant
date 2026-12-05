@@ -145,10 +145,12 @@ class AutopilotOrchestrator:
         self._llm_daily_day: str = ""
         self._llm_daily_calls: int = 0
         self._llm_consecutive_failures: int = 0
+        self._llm_circuit_open_until_mono: float = 0.0
+        self._llm_circuit_cooldown_sec: float = 900.0   # 连续失败 3 次后临时冷却 15 分钟（仅降级本地，绝不篡改用户开关）
         self._llm_market_cooldown_sec: float = 14400.0  # 同一慢速预测事件 4 小时内不重复烧 LLM（除非赔率跳变 >=5%）
         self._llm_tradfi_cooldown_sec: float = 21600.0  # 同一美股标的 6 小时内不重复烧 LLM
         self._llm_max_auto_calls_per_day: int = 12      # 后台自动任务全天最多 12 次云端 LLM 调用
-        self._llm_max_consecutive_failures: int = 3     # 连续失败 3 次（如欠费/限流）自动熔断关闭云端开关
+        self._llm_max_consecutive_failures: int = 3     # 连续失败 3 次进入临时退避冷却（不覆写用户持久化偏好）
         self._crypto_sec_pool_idx: int = 0
         self._manual_ctx = threading.local()
         self._recent_events: deque[dict[str, Any]] = deque(maxlen=60)
@@ -235,10 +237,31 @@ class AutopilotOrchestrator:
         return bool(getattr(self._manual_ctx, "manual", False))
 
     def _is_crypto_domain(self) -> tuple[bool, str, Any]:
+        from quant_system.runtime_config import is_crypto_venue
+
         rt_cfg = load_runtime_config(self.runtime_config_path)
         venue = str(rt_cfg.venue or "binance").strip().lower()
-        is_crypto = venue in {"binance", "bybit", "okx"}
+        is_crypto = is_crypto_venue(venue)
         return is_crypto, (venue if is_crypto else "binance"), rt_cfg
+
+    def _resolve_crypto_autopilot_venue(self) -> tuple[str, Any]:
+        """解析只读加密调度任务的目标交易所：切回美股时自动保鲜活跃加密所，永不中断停摆。"""
+        is_crypto, vid, rt_cfg = self._is_crypto_domain()
+        if is_crypto:
+            return vid, rt_cfg
+        from quant_system.paths import crypto_alpha_state_path
+        from quant_system.runtime_config import CRYPTO_VENUE_IDS
+
+        first_existing = ""
+        for cand in ("binance", "bybit", "okx", *sorted(v for v in CRYPTO_VENUE_IDS if v not in {"binance", "bybit", "okx"})):
+            sp = crypto_alpha_state_path(cand)
+            if sp.is_file():
+                if not first_existing:
+                    first_existing = cand
+                raw = safe_read_json(sp)
+                if isinstance(raw, dict) and (raw.get("positions") or {}):
+                    return cand, rt_cfg
+        return (first_existing or "binance"), rt_cfg
 
     def _register_default_jobs(self) -> None:
         # 1) 预测市场组合套利雷达（每 90s 全腿 CLOB L2 校验 + 命中短期真套利自动模拟成套建仓）
@@ -434,6 +457,16 @@ class AutopilotOrchestrator:
             group="tradfi_lab",
             domain="tradfi",
         )
+        self.register_job(
+            job_id="tradfi_manifold_evolve",
+            label_cn="实验数学流形与 CSEvo 每日收盘演进",
+            label_en="Manifold & CSEvo Daily Close Evolution",
+            interval_sec=21600.0,
+            initial_delay_sec=45.0,
+            fn=self._job_tradfi_manifold_evolve,
+            group="tradfi_lab",
+            domain="tradfi",
+        )
         # 7b) 美股人性狂热与宏观叙事侦探（极低频每 6 小时，先结算再挑 1 标的、12h 去重、严控显存）
         self.register_job(
             job_id="tradfi_narrative_detective",
@@ -515,8 +548,95 @@ class AutopilotOrchestrator:
             fn=self._job_pred_superforecaster_arena,
             group="prediction",
         )
+        # 15) Research OS AI 中央科研调度闭环（美股 L3 + 加密订单流全自动 7 阶段科研巡航，每 60 分钟）
+        self.register_job(
+            job_id="research_os_central_cycle",
+            label_cn="AI 中央科研调度闭环 (7 步全自动)",
+            label_en="Research OS AI Central Dispatcher",
+            interval_sec=3600.0,
+            initial_delay_sec=90.0,
+            fn=self._job_research_os_central_cycle,
+            group="prism_mind",
+        )
+        # 16) Research OS 隔离模拟盘前向影跑推进（每 5 分钟推进激活中的冠军配方影盘）
+        self.register_job(
+            job_id="research_os_shadow_paper",
+            label_cn="研究台模拟盘前向影跑 (Shadow Track)",
+            label_en="Research OS Shadow Paper Track",
+            interval_sec=300.0,
+            initial_delay_sec=35.0,
+            fn=self._job_research_os_shadow_paper,
+            group="prism_mind",
+        )
+        # 17) DuckDB 富数据仓长期挂机自愈压缩（每 24 小时清理过期逐笔并 CHECKPOINT）
+        self.register_job(
+            job_id="research_os_warehouse_maintain",
+            label_cn="DuckDB 富数据仓日常自愈与压缩",
+            label_en="DuckDB Warehouse Maintenance",
+            interval_sec=86400.0,
+            initial_delay_sec=180.0,
+            fn=self._job_research_os_warehouse_maintain,
+            group="prism_mind",
+        )
 
     # ---------- 后台自动化作业实现 ----------
+
+    def _job_research_os_shadow_paper(self) -> dict[str, Any]:
+        from quant_system.research_os.shadow_paper_bridge import get_shadow_paper_bridge
+
+        base_dir = (self.runtime_config_path.parent / "research_os") if self.runtime_config_path else None
+        bridge = get_shadow_paper_bridge(base_dir=base_dir)
+        st = bridge.get_status()
+        if not self._is_manual_trigger() and not bool(st.get("active")):
+            return {"skipped": True, "summary": "模拟盘前向影跑未激活（可在研究台一键部署冠军配方）"}
+        res = bridge.step_forward_paper()
+        if not res.get("ok"):
+            return {"ok": False, "summary": str(res.get("error") or "影跑推进跳过")}
+        gap = res.get("reality_gap") or {}
+        return {
+            "ok": True,
+            "summary": (
+                f"影盘净值 ${res.get('equity_usd', 10000):.2f} ({res.get('forward_return_pct', 0):+.2f}%) · "
+                f"估算滑点(半价差) {gap.get('realized_slippage_bps', 0):.1f}bp vs 预期 {gap.get('expected_slippage_bps', 3):.1f}bp"
+            ),
+        }
+
+    def _job_research_os_warehouse_maintain(self) -> dict[str, Any]:
+        from quant_system.research_os.data_warehouse import DEFAULT_WAREHOUSE_PATH, maintain_warehouse
+
+        wh = (self.runtime_config_path.parent / "research_os" / "market_warehouse.duckdb") if self.runtime_config_path else DEFAULT_WAREHOUSE_PATH
+        res = maintain_warehouse(db_path=wh, max_agg_age_days=7)
+        return {
+            "ok": bool(res.get("ok")),
+            "summary": f"清理过期逐笔 {res.get('deleted_expired_ticks', 0)} 条 · 体积 {res.get('size_before_mb', 0)}MB → {res.get('size_after_mb', 0)}MB",
+        }
+
+    def _job_research_os_central_cycle(self) -> dict[str, Any]:
+        from quant_system.research_os.ai_central_dispatcher import get_research_dispatcher
+
+        base_dir = (self.runtime_config_path.parent / "research_os") if self.runtime_config_path else None
+        disp = get_research_dispatcher(
+            base_dir=base_dir,
+            runtime_config_path=self.runtime_config_path,
+            secrets_path=self.secrets_path,
+        )
+        is_crypto, _, _ = self._is_crypto_domain()
+        mkt = "crypto" if is_crypto else "tradfi"
+        if not self._is_manual_trigger() and not bool(disp.get_status().get("config", {}).get("auto_enabled", False)):
+            return {"skipped": True, "summary": "AI 中央科研调度台未开启自动巡航（可在研究台一键开启）"}
+        rep = disp.run_cycle_sync(market=mkt, trigger="autopilot_center")
+        if not rep.get("ok"):
+            return {"ok": False, "summary": str(rep.get("error") or "AI 中央科研调度执行跳过")}
+        cta = rep.get("cta_optimization") or {}
+        audit = rep.get("ai_audit") or {}
+        return {
+            "ok": True,
+            "run_id": rep.get("run_id"),
+            "summary": (
+                f"[{mkt.upper()}] {audit.get('grade', 'CAUTION')} · {cta.get('selected_recipe', {}).get('label_cn', '')} · "
+                f"20% OOS {cta.get('oos_return_pct', 0):+.2f}% (Sharpe {cta.get('oos_sharpe', 0):.2f})"
+            ),
+        }
 
     def _job_pred_arb_radar(self) -> dict[str, Any]:
         is_crypto, _, rt_cfg = self._is_crypto_domain()
@@ -736,10 +856,8 @@ class AutopilotOrchestrator:
         }
 
     def _job_crypto_omni_autopilot(self) -> dict[str, Any]:
-        """纯只读刷新加密衍生品行情矩阵（严禁在网页看板进程内未经授权调用 Alpha-X 写账本或与独立守护进程竞争）。"""
-        is_crypto, vid, rt_cfg = self._is_crypto_domain()
-        if not is_crypto:
-            return {"skipped": True, "summary": "传统金融域跳过衍生品矩阵"}
+        """纯只读刷新加密衍生品行情矩阵（切回美股时继续保鲜，严禁在看板进程调用 Alpha-X 写账本）。"""
+        vid, rt_cfg = self._resolve_crypto_autopilot_venue()
         from quant_system.crypto_derivs.omni_scanner import scan_crypto_omni_matrix
         from quant_system.prism_core.exchanges.registry import get_exchange_profile
 
@@ -791,9 +909,7 @@ class AutopilotOrchestrator:
         }
 
     def _job_crypto_pulse_arb(self) -> dict[str, Any]:
-        is_crypto, _, _ = self._is_crypto_domain()
-        if not is_crypto:
-            return {"skipped": True, "summary": "传统金融域跳过跨三所费率套利"}
+        self._resolve_crypto_autopilot_venue()
         from quant_system.dashboard.kernel_handlers import evaluate_crypto_arb_scan
 
         res = evaluate_crypto_arb_scan({"notional_usd": 1000.0, "allow_network": True}, default_allow_network=True)
@@ -813,9 +929,7 @@ class AutopilotOrchestrator:
         }
 
     def _job_crypto_lev_audit(self) -> dict[str, Any]:
-        is_crypto, vid, _ = self._is_crypto_domain()
-        if not is_crypto:
-            return {"skipped": True, "summary": "传统金融域跳过杠杆压测"}
+        vid, _ = self._resolve_crypto_autopilot_venue()
         from quant_system.experimental.leverage_ruin_audit import run_leverage_ruin_audit
         from quant_system.paths import crypto_leverage_audit_path
 
@@ -839,8 +953,10 @@ class AutopilotOrchestrator:
         from quant_system.paths import RISK_RADAR_PATH
         from quant_system.risk_radar import build_risk_radar_report
 
+        from quant_system.runtime_config import is_tradfi_venue
+
         venue = str(rt_cfg.venue or "schwab").strip().lower()
-        if venue not in {"schwab", "ibkr"}:
+        if not is_tradfi_venue(venue):
             venue = "schwab"
         try:
             report = build_risk_radar_report(
@@ -963,9 +1079,12 @@ class AutopilotOrchestrator:
         }
 
     def _consume_auto_llm_quota(self, *, count: int = 1) -> bool:
-        """检查并扣减当日后台自动 LLM 配额（超限自动降级 $0 本地引擎，严防烧穿余额）。"""
+        """检查临时冷却窗口并扣减当日后台自动 LLM 配额（冷却/超限自动降级 $0 本地引擎，绝不篡改用户开关）。"""
         today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        now_m = time.monotonic()
         with self._lock:
+            if now_m < self._llm_circuit_open_until_mono:
+                return False
             if self._llm_daily_day != today:
                 self._llm_daily_day = today
                 self._llm_daily_calls = 0
@@ -975,27 +1094,28 @@ class AutopilotOrchestrator:
             return True
 
     def _record_auto_llm_outcome(self, *, succeeded: bool) -> bool:
-        """记录后台 LLM 调用结果；连续失败 >=3 次时自动熔断关闭后台云端开关，止血防轰炸。"""
+        """记录后台 LLM 调用结果；连续失败 >=3 次进入 15 分钟临时退避冷却（保留用户开关，绝不篡改持久化偏好）。"""
         tripped = False
+        now_m = time.monotonic()
         with self._lock:
             if succeeded:
                 self._llm_consecutive_failures = 0
+                self._llm_circuit_open_until_mono = 0.0
                 return False
             self._llm_consecutive_failures += 1
             if self._llm_consecutive_failures >= self._llm_max_consecutive_failures and (
                 self._mind_auto_llm or self._mind_debate_use_llm
             ):
-                self._mind_auto_llm = False
-                self._mind_debate_use_llm = False
+                self._llm_circuit_open_until_mono = now_m + self._llm_circuit_cooldown_sec
+                self._llm_consecutive_failures = 0
                 tripped = True
+                mins = max(1, int(round(self._llm_circuit_cooldown_sec / 60.0)))
                 self._recent_events.appendleft({
                     "ts_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                     "job_id": "llm_circuit_breaker",
                     "level": "warn",
-                    "message": "云端 LLM 连续失败 3 次（如欠费/限流），已自动熔断关闭后台自动大模型并切回 $0 本地引擎",
+                    "message": f"云端 LLM 连续失败 3 次（如超时/限流/未配置），已临时退避冷却 {mins} 分钟并切回 $0 本地引擎（你的开关设置保持不变）",
                 })
-        if tripped:
-            self._save_prefs()
         return tripped
 
     def _job_tradfi_lab_debate(self) -> dict[str, Any]:
@@ -1151,6 +1271,21 @@ class AutopilotOrchestrator:
                 f"淘汰 {cnt.get('DECAYED_RETIRED', 0)}"
             ),
             "payload": snap,
+        }
+
+    def _job_tradfi_manifold_evolve(self) -> dict[str, Any]:
+        skip, _ = self._should_skip_tradfi()
+        if skip:
+            return {"skipped": True, "summary": "当前处于加密分区，流形基因舱待命"}
+        from quant_system.experimental.lab_service import refresh_manifold_genome_snapshot
+
+        res = refresh_manifold_genome_snapshot()
+        if not res.get("ok"):
+            return {"ok": False, "summary": f"流形体检跳过：{res.get('error', 'unknown')}", "payload": res}
+        return {
+            "ok": True,
+            "summary": f"流形与 CSEvo 已同步至 {res.get('last_processed_date') or '--'} · 第 {res.get('generation', 0)} 代 ({res.get('symbols_loaded', 0)} 标的)",
+            "payload": res,
         }
 
     def _job_prism_make_ws_sync(self) -> dict[str, Any]:
@@ -1850,6 +1985,10 @@ class AutopilotOrchestrator:
     def set_mind_auto_llm(self, enabled: bool) -> dict[str, Any]:
         with self._lock:
             self._mind_auto_llm = bool(enabled)
+            if self._mind_auto_llm:
+                # 用户主动重新开启时，立即解除退避冷却并清零失败计数
+                self._llm_consecutive_failures = 0
+                self._llm_circuit_open_until_mono = 0.0
             msg = f"「允许后台自动调大模型」设置已更改为：{'已开启' if self._mind_auto_llm else '已关闭（使用 $0 本地引擎）'}"
             self._recent_events.appendleft({
                 "ts_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -1863,6 +2002,9 @@ class AutopilotOrchestrator:
     def set_mind_debate_llm(self, enabled: bool) -> dict[str, Any]:
         with self._lock:
             self._mind_debate_use_llm = bool(enabled)
+            if self._mind_debate_use_llm:
+                self._llm_consecutive_failures = 0
+                self._llm_circuit_open_until_mono = 0.0
             msg = f"「5-Agent 研投使用云端/Ollama 大模型」设置已更改为：{'已开启' if self._mind_debate_use_llm else '已关闭（使用 $0 本地引擎）'}"
             self._recent_events.appendleft({
                 "ts_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -2125,6 +2267,8 @@ class AutopilotOrchestrator:
             "domains": domains_summary,
             "mind_auto_llm": self._mind_auto_llm,
             "mind_debate_use_llm": self._mind_debate_use_llm,
+            "llm_circuit_open": bool(time.monotonic() < self._llm_circuit_open_until_mono),
+            "llm_cooldown_remaining_sec": max(0, int(round(self._llm_circuit_open_until_mono - time.monotonic()))),
             "started_utc": self._started_utc,
             "job_count": len(jobs_list),
             "enabled_count": active_enabled,
