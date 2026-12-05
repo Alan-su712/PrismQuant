@@ -1,0 +1,1014 @@
+"""PrismQuant Research OS — Factor Lab 单因子体检罗盘、滚动 IC、分位单调性、多因子相关性热力矩阵与 Saved Runs 档案库。
+
+支持安全 AST 时间序列公式（严禁 eval/exec），覆盖阿瑞 Research OS 同款微结构算子：
+ts_zscore, ts_mean, ts_std, ts_sum, ts_rank, ts_max, ts_min, ts_delta, ts_ret, ts_ema,
+ts_corr, ts_slope, ts_skew, s_log1p, log, abs, sign, clip, winsorize, rsi, kaufman_er, delay
+"""
+
+from __future__ import annotations
+
+import ast
+import hashlib
+import math
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable, Sequence
+
+import numpy as np
+
+from quant_system.io_utils import FileLock, atomic_write_json, safe_read_json
+from quant_system.paths import RUNTIME
+from quant_system.research_os.hmm_regime import fit_hmm_regimes
+from quant_system.research_os.orderflow_features import extract_microstructure_features
+
+SAVED_RUNS_PATH = RUNTIME / "research_os" / "saved_factor_runs.json"
+SAVED_RUNS_LOCK = RUNTIME / "research_os" / "saved_factor_runs.lock"
+
+PRESET_FACTORS: list[dict[str, str]] = [
+    {
+        "id": "ofi_momentum",
+        "name_cn": "订单流净失衡动量 (OFI Z20)",
+        "name_en": "Order-Flow Imbalance Z20",
+        "formula": "ts_zscore(ts_ema(orderflow_imbalance, 6), 20)",
+        "category": "orderflow",
+    },
+    {
+        "id": "trade_count_surge",
+        "name_cn": "成交笔数脉冲 (阿瑞同款)",
+        "name_en": "Trade Count Log-Z20",
+        "formula": "ts_zscore(s_log1p(trade_count), 20)",
+        "category": "microstructure",
+    },
+    {
+        "id": "entropy_compression",
+        "name_cn": "收益香农熵压缩反转",
+        "name_en": "Entropy Compression",
+        "formula": "-ts_zscore(np_entropy, 20)",
+        "category": "microstructure",
+    },
+    {
+        "id": "buy_duration_pressure",
+        "name_cn": "主动买额驻留压力",
+        "name_en": "Buy Notional Duration",
+        "formula": "winsorize(ts_ema(buy_notional_duration, 5), 3.0)",
+        "category": "orderflow",
+    },
+    {
+        "id": "vwap_mean_reversion",
+        "name_cn": "VWAP 偏离均值回归",
+        "name_en": "VWAP Mean Reversion",
+        "formula": "-ts_zscore(vwap_dist, 24) * (1.0 - kaufman_er)",
+        "category": "mean_reversion",
+    },
+    {
+        "id": "vol_adjusted_momentum",
+        "name_cn": "波动率调节动量 (Sharpe-Mom)",
+        "name_en": "Vol-Adjusted Momentum",
+        "formula": "clip(ts_ret(close, 12) / (rv_14 + 0.0005), -4.0, 4.0)",
+        "category": "momentum",
+    },
+    {
+        "id": "rsi_orderflow_combo",
+        "name_cn": "RSI 极值 × 主动买盘共振",
+        "name_en": "RSI × Buy Ratio Resonance",
+        "formula": "ts_zscore((50.0 - rsi(close, 14)) * (buy_ratio - 0.5), 20)",
+        "category": "hybrid",
+    },
+    {
+        "id": "amihud_reversal",
+        "name_cn": "低流动性冲击反转",
+        "name_en": "Amihud Illiquidity Reversal",
+        "formula": "-ts_zscore(ret_5 * (1.0 + abs(amihud_illiq)), 20)",
+        "category": "microstructure",
+    },
+]
+
+
+# ---------------------------------------------------------------------------
+# 1. 安全时间序列算子库（全部严格因果，绝不引用未来 bar）
+# ---------------------------------------------------------------------------
+def _to_arr(x: Any, n: int) -> np.ndarray:
+    if isinstance(x, np.ndarray):
+        return x.astype(np.float64, copy=False)
+    return np.full(n, float(x), dtype=np.float64)
+
+
+def _op_delay(x: np.ndarray, d: int) -> np.ndarray:
+    step = max(0, int(d))
+    out = np.full(x.size, np.nan, dtype=np.float64)
+    if step == 0:
+        return x.copy()
+    if step < x.size:
+        out[step:] = x[:-step]
+    return out
+
+
+def _op_ts_delta(x: np.ndarray, d: int) -> np.ndarray:
+    return x - _op_delay(x, d)
+
+
+def _op_ts_ret(x: np.ndarray, d: int) -> np.ndarray:
+    prev = _op_delay(x, d)
+    return np.where(np.abs(prev) > 1e-12, (x - prev) / prev, np.nan)
+
+
+def _op_ts_mean(x: np.ndarray, w: int) -> np.ndarray:
+    w = max(1, int(w))
+    n = x.size
+    out = np.full(n, np.nan, dtype=np.float64)
+    for i in range(n):
+        lo = max(0, i - w + 1)
+        seg = x[lo : i + 1]
+        fin = seg[np.isfinite(seg)]
+        if fin.size >= max(1, min(w, 2)):
+            out[i] = float(np.mean(fin))
+    return out
+
+
+def _op_ts_sum(x: np.ndarray, w: int) -> np.ndarray:
+    w = max(1, int(w))
+    n = x.size
+    out = np.full(n, np.nan, dtype=np.float64)
+    for i in range(n):
+        lo = max(0, i - w + 1)
+        seg = x[lo : i + 1]
+        fin = seg[np.isfinite(seg)]
+        if fin.size >= 1:
+            out[i] = float(np.sum(fin))
+    return out
+
+
+def _op_ts_std(x: np.ndarray, w: int) -> np.ndarray:
+    w = max(2, int(w))
+    n = x.size
+    out = np.full(n, np.nan, dtype=np.float64)
+    for i in range(n):
+        lo = max(0, i - w + 1)
+        seg = x[lo : i + 1]
+        fin = seg[np.isfinite(seg)]
+        if fin.size >= 2:
+            out[i] = float(np.std(fin))
+    return out
+
+
+def _op_ts_zscore(x: np.ndarray, w: int) -> np.ndarray:
+    mu = _op_ts_mean(x, w)
+    sd = _op_ts_std(x, w)
+    out = np.zeros_like(x, dtype=np.float64)
+    mask = np.isfinite(sd) & (sd > 1e-12) & np.isfinite(x) & np.isfinite(mu)
+    np.divide(x - mu, sd, out=out, where=mask)
+    out[~np.isfinite(x)] = np.nan
+    return np.clip(out, -6.0, 6.0)
+
+
+def _op_ts_rank(x: np.ndarray, w: int) -> np.ndarray:
+    w = max(2, int(w))
+    n = x.size
+    out = np.full(n, np.nan, dtype=np.float64)
+    for i in range(n):
+        if not math.isfinite(x[i]):
+            continue
+        lo = max(0, i - w + 1)
+        seg = x[lo : i + 1]
+        fin = seg[np.isfinite(seg)]
+        if fin.size >= 2:
+            out[i] = float(np.mean(fin <= x[i]))
+    return out
+
+
+def _op_ts_max(x: np.ndarray, w: int) -> np.ndarray:
+    w = max(1, int(w))
+    n = x.size
+    out = np.full(n, np.nan, dtype=np.float64)
+    for i in range(n):
+        seg = x[max(0, i - w + 1) : i + 1]
+        fin = seg[np.isfinite(seg)]
+        if fin.size:
+            out[i] = float(np.max(fin))
+    return out
+
+
+def _op_ts_min(x: np.ndarray, w: int) -> np.ndarray:
+    w = max(1, int(w))
+    n = x.size
+    out = np.full(n, np.nan, dtype=np.float64)
+    for i in range(n):
+        seg = x[max(0, i - w + 1) : i + 1]
+        fin = seg[np.isfinite(seg)]
+        if fin.size:
+            out[i] = float(np.min(fin))
+    return out
+
+
+def _op_ts_ema(x: np.ndarray, span: int) -> np.ndarray:
+    w = max(1, int(span))
+    alpha = 2.0 / (w + 1.0)
+    out = np.full(x.size, np.nan, dtype=np.float64)
+    prev = math.nan
+    for i in range(x.size):
+        val = float(x[i])
+        if not math.isfinite(val):
+            out[i] = prev
+            continue
+        prev = val if not math.isfinite(prev) else (alpha * val + (1.0 - alpha) * prev)
+        out[i] = prev
+    return out
+
+
+def _op_ts_corr(x: np.ndarray, y: np.ndarray, w: int) -> np.ndarray:
+    w = max(3, int(w))
+    n = x.size
+    out = np.full(n, np.nan, dtype=np.float64)
+    for i in range(n):
+        lo = max(0, i - w + 1)
+        sx = x[lo : i + 1]
+        sy = y[lo : i + 1]
+        m = np.isfinite(sx) & np.isfinite(sy)
+        if int(np.sum(m)) >= 3:
+            vx, vy = sx[m], sy[m]
+            if float(np.std(vx)) > 1e-12 and float(np.std(vy)) > 1e-12:
+                out[i] = float(np.corrcoef(vx, vy)[0, 1])
+            else:
+                out[i] = 0.0
+    return out
+
+
+def _op_ts_slope(x: np.ndarray, w: int) -> np.ndarray:
+    w = max(3, int(w))
+    n = x.size
+    out = np.full(n, np.nan, dtype=np.float64)
+    for i in range(n):
+        lo = max(0, i - w + 1)
+        seg = x[lo : i + 1]
+        m = np.isfinite(seg)
+        k = int(np.sum(m))
+        if k >= 3:
+            idx = np.arange(k, dtype=np.float64)
+            idx -= np.mean(idx)
+            y = seg[m] - np.mean(seg[m])
+            denom = float(np.sum(idx * idx))
+            out[i] = float(np.sum(idx * y) / denom) if denom > 1e-12 else 0.0
+    return out
+
+
+def _op_ts_skew(x: np.ndarray, w: int) -> np.ndarray:
+    w = max(4, int(w))
+    n = x.size
+    out = np.full(n, np.nan, dtype=np.float64)
+    for i in range(n):
+        lo = max(0, i - w + 1)
+        seg = x[lo : i + 1]
+        fin = seg[np.isfinite(seg)]
+        if fin.size >= 4:
+            mu = float(np.mean(fin))
+            sd = float(np.std(fin))
+            if sd > 1e-12:
+                out[i] = float(np.mean(((fin - mu) / sd) ** 3))
+            else:
+                out[i] = 0.0
+    return out
+
+
+def _op_s_log1p(x: np.ndarray) -> np.ndarray:
+    return np.sign(x) * np.log1p(np.abs(x))
+
+
+def _op_winsorize(x: np.ndarray, limit: float = 3.0) -> np.ndarray:
+    lim = max(0.5, float(limit))
+    n = x.size
+    out = np.full(n, np.nan, dtype=np.float64)
+    # 严格因果滚动截尾，避免全样本泄漏
+    for i in range(n):
+        if not math.isfinite(x[i]):
+            continue
+        seg = x[max(0, i - 59) : i + 1]
+        fin = seg[np.isfinite(seg)]
+        if fin.size < 5:
+            out[i] = x[i]
+            continue
+        mu = float(np.median(fin))
+        mad = float(np.median(np.abs(fin - mu))) * 1.4826
+        sd = mad if mad > 1e-12 else float(np.std(fin))
+        if sd <= 1e-12:
+            out[i] = x[i]
+        else:
+            out[i] = float(np.clip(x[i], mu - lim * sd, mu + lim * sd))
+    return out
+
+
+def _op_rsi(x: np.ndarray, w: int = 14) -> np.ndarray:
+    w = max(2, int(w))
+    n = x.size
+    out = np.full(n, np.nan, dtype=np.float64)
+    if n <= w:
+        return out
+    diff = np.diff(x, prepend=x[0])
+    gains = np.where(diff > 0, diff, 0.0)
+    losses = np.where(diff < 0, -diff, 0.0)
+    avg_g = float(np.mean(gains[1 : w + 1]))
+    avg_l = float(np.mean(losses[1 : w + 1]))
+    out[w] = 100.0 if avg_l <= 1e-12 else 100.0 - 100.0 / (1.0 + avg_g / avg_l)
+    for i in range(w + 1, n):
+        avg_g = (avg_g * (w - 1) + float(gains[i])) / w
+        avg_l = (avg_l * (w - 1) + float(losses[i])) / w
+        out[i] = 100.0 if avg_l <= 1e-12 else 100.0 - 100.0 / (1.0 + avg_g / avg_l)
+    return out
+
+
+def _op_kaufman_er(x: np.ndarray, w: int = 10) -> np.ndarray:
+    w = max(2, int(w))
+    n = x.size
+    out = np.full(n, np.nan, dtype=np.float64)
+    abs_d = np.abs(np.diff(x, prepend=x[0]))
+    for i in range(w, n):
+        denom = float(np.sum(abs_d[i - w + 1 : i + 1]))
+        out[i] = abs(x[i] - x[i - w]) / denom if denom > 1e-12 else 0.0
+    return out
+
+
+_SAFE_OPS: dict[str, Callable[..., np.ndarray]] = {
+    "delay": lambda a, d: _op_delay(a, int(d)),
+    "ref": lambda a, d: _op_delay(a, int(d)),
+    "ts_delta": lambda a, d: _op_ts_delta(a, int(d)),
+    "delta": lambda a, d: _op_ts_delta(a, int(d)),
+    "ts_ret": lambda a, d: _op_ts_ret(a, int(d)),
+    "ret": lambda a, d: _op_ts_ret(a, int(d)),
+    "ts_mean": lambda a, w: _op_ts_mean(a, int(w)),
+    "mean": lambda a, w: _op_ts_mean(a, int(w)),
+    "ts_sum": lambda a, w: _op_ts_sum(a, int(w)),
+    "ts_std": lambda a, w: _op_ts_std(a, int(w)),
+    "std": lambda a, w: _op_ts_std(a, int(w)),
+    "ts_zscore": lambda a, w: _op_ts_zscore(a, int(w)),
+    "zscore": lambda a, w: _op_ts_zscore(a, int(w)),
+    "ts_rank": lambda a, w: _op_ts_rank(a, int(w)),
+    "ts_max": lambda a, w: _op_ts_max(a, int(w)),
+    "ts_min": lambda a, w: _op_ts_min(a, int(w)),
+    "ts_ema": lambda a, w: _op_ts_ema(a, int(w)),
+    "ema": lambda a, w: _op_ts_ema(a, int(w)),
+    "ts_corr": lambda a, b, w: _op_ts_corr(a, b, int(w)),
+    "ts_slope": lambda a, w: _op_ts_slope(a, int(w)),
+    "ts_skew": lambda a, w: _op_ts_skew(a, int(w)),
+    "s_log1p": lambda a: _op_s_log1p(a),
+    "log1p": lambda a: np.log1p(np.maximum(a, 0.0)),
+    "log": lambda a: np.log(np.maximum(a, 1e-12)),
+    "abs": lambda a: np.abs(a),
+    "sign": lambda a: np.sign(a),
+    "clip": lambda a, lo, hi: np.clip(a, float(lo), float(hi)),
+    "winsorize": lambda a, k=3.0: _op_winsorize(a, float(k)),
+    "rsi": lambda a, w=14: _op_rsi(a, int(w)),
+    "kaufman_er": lambda a, w=10: _op_kaufman_er(a, int(w)),
+}
+
+
+def compile_and_eval_factor(formula: str, fields: dict[str, np.ndarray]) -> np.ndarray:
+    """安全编译并求值单资产因子 AST 表达式（拒绝任意属性访问、下标、导入与非白名单函数）。"""
+    clean = str(formula or "").strip()
+    if not clean or len(clean) > 400:
+        raise ValueError("因子公式为空或超过 400 字符上限")
+    try:
+        tree = ast.parse(clean, mode="eval")
+    except SyntaxError as err:
+        raise ValueError(f"因子公式语法错误: {err.msg}") from err
+
+    n = len(next(iter(fields.values())))
+
+    def _eval(node: ast.AST) -> np.ndarray | float:
+        if isinstance(node, ast.Expression):
+            return _eval(node.body)
+        if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
+            val = float(node.value)
+            if not math.isfinite(val):
+                raise ValueError("公式包含非有限常量")
+            return val
+        if isinstance(node, ast.Name):
+            key = node.id.strip().lower()
+            if key in fields:
+                return fields[key].astype(np.float64, copy=False)
+            raise ValueError(f"未知字段 '{node.id}'，可用字段: {', '.join(sorted(fields.keys()))}")
+        if isinstance(node, ast.UnaryOp):
+            operand = _eval(node.operand)
+            if isinstance(node.op, ast.USub):
+                return -operand
+            if isinstance(node.op, ast.UAdd):
+                return +operand
+            raise ValueError("不支持的一元运算符")
+        if isinstance(node, ast.BinOp):
+            lhs = _eval(node.left)
+            rhs = _eval(node.right)
+            if isinstance(node.op, ast.Add):
+                return lhs + rhs
+            if isinstance(node.op, ast.Sub):
+                return lhs - rhs
+            if isinstance(node.op, ast.Mult):
+                return lhs * rhs
+            if isinstance(node.op, ast.Div):
+                rhs_arr = _to_arr(rhs, n) if isinstance(lhs, np.ndarray) or isinstance(rhs, np.ndarray) else rhs
+                if isinstance(rhs_arr, np.ndarray):
+                    lhs_arr = _to_arr(lhs, n)
+                    return np.where(np.abs(rhs_arr) > 1e-12, lhs_arr / rhs_arr, np.nan)
+                return lhs / rhs if abs(float(rhs)) > 1e-12 else math.nan
+            if isinstance(node.op, ast.Pow):
+                if isinstance(rhs, (int, float)) and abs(float(rhs)) <= 4.0:
+                    return np.power(np.abs(lhs), float(rhs)) * (np.sign(lhs) if float(rhs) % 2 == 1 else 1.0)
+                raise ValueError("幂运算仅支持 [-4, 4] 常量指数")
+            raise ValueError("不支持的二元运算符")
+        if isinstance(node, ast.Call):
+            if not isinstance(node.func, ast.Name) or node.keywords:
+                raise ValueError("仅支持位置参数调用白名单算子")
+            fn_name = node.func.id.strip().lower()
+            if fn_name not in _SAFE_OPS:
+                raise ValueError(f"不支持的算子 '{node.func.id}'，可用算子: {', '.join(sorted(_SAFE_OPS.keys()))}")
+            args_eval = [_eval(arg) for arg in node.args]
+            # 第一个参数若为标量先广播成数组
+            if args_eval and not isinstance(args_eval[0], np.ndarray):
+                args_eval[0] = _to_arr(args_eval[0], n)
+            # ts_corr 第二个参数也转为数组
+            if fn_name == "ts_corr" and len(args_eval) >= 2 and not isinstance(args_eval[1], np.ndarray):
+                args_eval[1] = _to_arr(args_eval[1], n)
+            try:
+                return _SAFE_OPS[fn_name](*args_eval)
+            except TypeError as exc:
+                raise ValueError(f"算子 '{fn_name}' 参数数量不正确: {exc}") from exc
+        raise ValueError(f"不允许的表达式语法节点: {type(node).__name__}")
+
+    result = _eval(tree)
+    arr = _to_arr(result, n)
+    arr[~np.isfinite(arr)] = np.nan
+    return arr
+
+
+# ---------------------------------------------------------------------------
+# 2. 统计体检与 Result Compass 6 维综合罗盘
+# ---------------------------------------------------------------------------
+def _rankdata(arr: np.ndarray) -> np.ndarray:
+    order = np.argsort(arr, kind="mergesort")
+    ranks = np.empty_like(order, dtype=np.float64)
+    ranks[order] = np.arange(1, arr.size + 1, dtype=np.float64)
+    return ranks
+
+
+def _pearson(a: np.ndarray, b: np.ndarray) -> float:
+    m = np.isfinite(a) & np.isfinite(b)
+    if int(np.sum(m)) < 6:
+        return 0.0
+    x, y = a[m], b[m]
+    sx, sy = float(np.std(x)), float(np.std(y))
+    if sx <= 1e-12 or sy <= 1e-12:
+        return 0.0
+    return float(np.corrcoef(x, y)[0, 1])
+
+
+def _spearman(a: np.ndarray, b: np.ndarray) -> float:
+    m = np.isfinite(a) & np.isfinite(b)
+    if int(np.sum(m)) < 6:
+        return 0.0
+    rx = _rankdata(a[m])
+    ry = _rankdata(b[m])
+    sx, sy = float(np.std(rx)), float(np.std(ry))
+    if sx <= 1e-12 or sy <= 1e-12:
+        return 0.0
+    return float(np.corrcoef(rx, ry)[0, 1])
+
+
+def evaluate_factor_expression(
+    candles: Sequence[dict[str, Any]],
+    formula: str,
+    *,
+    forward_horizon: int = 4,
+    rolling_window: int = 40,
+    quantiles: int = 5,
+    interval: str = "15m",
+) -> dict[str, Any]:
+    """完整评估单条因子公式，输出 Result Compass、Rolling IC、5 分位单调性、三图联动诊断序列与分体制 IC。"""
+    n = len(candles)
+    horizon = max(1, min(48, int(forward_horizon)))
+    win = max(16, min(120, int(rolling_window)))
+    q_cnt = max(3, min(10, int(quantiles)))
+
+    if n < 50 + horizon:
+        return {"ok": False, "error": f"因子检验至少需要 {50 + horizon} 根 K 线，当前仅 {n} 根"}
+
+    extracted = extract_microstructure_features(candles)
+    fields = extracted["fields"]
+    ts = extracted["ts"]
+    closes = fields["close"]
+
+    try:
+        raw_factor = compile_and_eval_factor(formula, fields)
+    except ValueError as err:
+        return {"ok": False, "error": str(err)}
+
+    # 未来收益标签（严格只用于评估，绝不回馈给因子公式）
+    fwd_ret = np.full(n, np.nan, dtype=np.float64)
+    fwd_ret[:-horizon] = np.log(closes[horizon:] / closes[:-horizon])
+
+    valid_mask = np.isfinite(raw_factor) & np.isfinite(fwd_ret)
+    valid_idx = np.where(valid_mask)[0]
+    if valid_idx.size < 30:
+        return {"ok": False, "error": f"因子有效非空样本过少（仅 {valid_idx.size} 根），请缩短滚动窗口或检查公式"}
+
+    f_val = raw_factor[valid_idx]
+    r_val = fwd_ret[valid_idx]
+    coverage_pct = float(valid_idx.size / max(1, n - horizon) * 100.0)
+
+    # 核心相关性与自相关
+    ic_full = _pearson(f_val, r_val)
+    rank_ic_full = _spearman(f_val, r_val)
+    autocorr = _pearson(f_val[:-1], f_val[1:]) if f_val.size > 10 else 0.0
+
+    # Rolling IC / RankIC 序列（用于观察衰减与稳定性）
+    rolling_series: list[dict[str, Any]] = []
+    roll_ics: list[float] = []
+    roll_rics: list[float] = []
+    cum_ric = 0.0
+    for idx_pos in range(win - 1, valid_idx.size):
+        bar_i = int(valid_idx[idx_pos])
+        seg_f = f_val[idx_pos - win + 1 : idx_pos + 1]
+        seg_r = r_val[idx_pos - win + 1 : idx_pos + 1]
+        ic_w = _pearson(seg_f, seg_r)
+        ric_w = _spearman(seg_f, seg_r)
+        roll_ics.append(ic_w)
+        roll_rics.append(ric_w)
+        cum_ric += ric_w
+        rolling_series.append({
+            "idx": bar_i,
+            "t": int(ts[bar_i]),
+            "ic": round(ic_w, 4),
+            "rank_ic": round(ric_w, 4),
+            "cum_rank_ic": round(cum_ric, 4),
+        })
+
+    ic_mean = float(np.mean(roll_ics)) if roll_ics else ic_full
+    ic_std = float(np.std(roll_ics)) if len(roll_ics) > 2 else 1.0
+    ric_mean = float(np.mean(roll_rics)) if roll_rics else rank_ic_full
+    ric_std = float(np.std(roll_rics)) if len(roll_rics) > 2 else 1.0
+
+    icir = ic_mean / max(ic_std, 1e-6)
+    rank_icir = ric_mean / max(ric_std, 1e-6)
+    dom_sign = 1.0 if rank_ic_full >= 0 else -1.0
+    sign_agreement_pct = float(np.mean([(x * dom_sign) > 0 for x in roll_rics]) * 100.0) if roll_rics else 50.0
+
+    # 5 分位分组单调性统计
+    edges = np.quantile(f_val, np.linspace(0.0, 1.0, q_cnt + 1))
+    quantile_bars: list[dict[str, Any]] = []
+    q_means: list[float] = []
+    for q in range(q_cnt):
+        lo_e, hi_e = float(edges[q]), float(edges[q + 1])
+        if q == q_cnt - 1:
+            q_mask = (f_val >= lo_e) & (f_val <= hi_e)
+        else:
+            q_mask = (f_val >= lo_e) & (f_val < hi_e)
+        sub_r = r_val[q_mask]
+        mean_bps = float(np.mean(sub_r) * 1e4) if sub_r.size else 0.0
+        win_r = float(np.mean(sub_r > 0) * 100.0) if sub_r.size else 0.0
+        q_means.append(mean_bps)
+        quantile_bars.append({
+            "bucket": f"Q{q + 1}",
+            "count": int(sub_r.size),
+            "mean_ret_bps": round(mean_bps, 2),
+            "win_rate_pct": round(win_r, 1),
+            "range_low": round(lo_e, 4),
+            "range_high": round(hi_e, 4),
+        })
+
+    q_hits = [float(qb["win_rate_pct"]) for qb in quantile_bars]
+    mono_corr = _spearman(np.arange(q_cnt, dtype=np.float64), np.array(q_means, dtype=np.float64))
+    hit_mono_corr = _spearman(np.arange(q_cnt, dtype=np.float64), np.array(q_hits, dtype=np.float64))
+    spread_bps = (q_means[-1] - q_means[0]) * dom_sign if len(q_means) >= 2 else 0.0
+    hit_spread_pct = (q_hits[-1] - q_hits[0]) * dom_sign if len(q_hits) >= 2 else 0.0
+
+    # 时序自相关修正的有效独立样本量 Neff 与修正 t-stat（落实阿瑞原话：时序 IC/自相关天生比截面高，须用更严标尺）
+    pos_ac = max(0.0, min(0.95, float(autocorr)))
+    neff = max(6.0, (float(valid_idx.size) / max(1.0, float(horizon))) * ((1.0 - pos_ac) / (1.0 + pos_ac)))
+    neff_t_stat = rank_ic_full * math.sqrt(max(1.0, neff - 2.0) / max(1e-6, 1.0 - rank_ic_full * rank_ic_full))
+
+    # 尾部稳健性：去极值前后 RankIC 保持率
+    f_clip = np.clip(f_val, np.quantile(f_val, 0.05), np.quantile(f_val, 0.95))
+    ric_trim = _spearman(f_clip, r_val)
+    tail_ratio = min(1.0, abs(ric_trim) / max(abs(rank_ic_full), 1e-4)) if abs(rank_ic_full) > 0.005 else 0.4
+
+    # Result Compass 6 维评分（0~100，融合收益单调性与上涨概率单调性，按时序更严标尺）
+    score_pred = min(100.0, abs(rank_ic_full) / 0.10 * 100.0)
+    score_stab = min(100.0, abs(rank_icir) / 1.3 * 100.0)
+    score_sign = max(0.0, min(100.0, (sign_agreement_pct - 45.0) / 45.0 * 100.0))
+    score_mono = min(100.0, (0.55 * abs(mono_corr) + 0.45 * abs(hit_mono_corr)) * 100.0)
+    score_turn = max(0.0, min(100.0, (autocorr + 0.1) / 0.95 * 100.0))
+    score_tail = max(0.0, min(100.0, tail_ratio * 100.0))
+
+    compass_score = round(
+        0.25 * score_pred
+        + 0.21 * score_stab
+        + 0.16 * score_sign
+        + 0.18 * score_mono
+        + 0.10 * score_turn
+        + 0.10 * score_tail,
+        1,
+    )
+    if compass_score >= 70.0 and abs(rank_ic_full) >= 0.05 and abs(neff_t_stat) >= 1.6:
+        verdict = "strong"
+        verdict_cn = "强信号候选 (过时序严标)"
+    elif compass_score >= 52.0 and abs(rank_ic_full) >= 0.03:
+        verdict = "moderate"
+        verdict_cn = "中等有效"
+    elif compass_score >= 34.0:
+        verdict = "weak"
+        verdict_cn = "偏弱待改进"
+    else:
+        verdict = "noise"
+        verdict_cn = "统计噪声"
+
+    compass_axes = [
+        {"key": "predictability", "label_cn": "预测力", "label_en": "Predictability", "score": round(score_pred, 1)},
+        {"key": "stability", "label_cn": "稳定性", "label_en": "Stability (IR)", "score": round(score_stab, 1)},
+        {"key": "sign_consistency", "label_cn": "胜率一致", "label_en": "Sign Agreement", "score": round(score_sign, 1)},
+        {"key": "monotonicity", "label_cn": "分层单调", "label_en": "Monotonicity", "score": round(score_mono, 1)},
+        {"key": "persistence", "label_cn": "低换手度", "label_en": "Persistence", "score": round(score_turn, 1)},
+        {"key": "tail_robust", "label_cn": "抗极值性", "label_en": "Tail Robust", "score": round(score_tail, 1)},
+    ]
+
+    # 对齐 HMM 体制并计算分体制 RankIC
+    hmm_res = fit_hmm_regimes(candles, interval=interval)
+    regimes = hmm_res.get("regimes") or ["range"] * n
+    regime_ic_breakdown: list[dict[str, Any]] = []
+    for reg_key in ("trend_up", "trend_down", "range", "high_vol"):
+        sub_mask = valid_mask & np.array([regimes[i] == reg_key for i in range(n)], dtype=bool)
+        cnt_r = int(np.sum(sub_mask))
+        ric_r = _spearman(raw_factor[sub_mask], fwd_ret[sub_mask]) if cnt_r >= 8 else 0.0
+        ic_r = _pearson(raw_factor[sub_mask], fwd_ret[sub_mask]) if cnt_r >= 8 else 0.0
+        regime_ic_breakdown.append({
+            "regime": reg_key,
+            "count": cnt_r,
+            "ic": round(ic_r, 4),
+            "rank_ic": round(ric_r, 4),
+        })
+
+    # 因果滚动标准化因子值，用于三图联动诊断（抽样上限 320 点保持响应轻快）
+    f_z = _op_ts_zscore(raw_factor, 24)
+    stride = max(1, int(math.ceil(n / 320)))
+    diagnostic_series: list[dict[str, Any]] = []
+    for i in range(0, n, stride):
+        diagnostic_series.append({
+            "idx": i,
+            "t": int(ts[i]),
+            "c": round(float(closes[i]), 5),
+            "factor_raw": round(float(raw_factor[i]), 5) if math.isfinite(raw_factor[i]) else None,
+            "factor_z": round(float(f_z[i]), 3) if math.isfinite(f_z[i]) else None,
+            "fwd_ret_bps": round(float(fwd_ret[i] * 1e4), 2) if math.isfinite(fwd_ret[i]) else None,
+            "regime": regimes[i],
+        })
+
+    return {
+        "ok": True,
+        "formula": str(formula).strip(),
+        "forward_horizon": horizon,
+        "rolling_window": win,
+        "sample_count": int(valid_idx.size),
+        "coverage_pct": round(coverage_pct, 1),
+        "direction": "positive" if dom_sign > 0 else "negative",
+        "disclaimer": "Research outputs are not trading signals",
+        "metrics": {
+            "ic": round(ic_full, 4),
+            "rank_ic": round(rank_ic_full, 4),
+            "icir": round(icir, 3),
+            "rank_icir": round(rank_icir, 3),
+            "autocorr": round(autocorr, 4),
+            "neff_samples": round(neff, 1),
+            "neff_t_stat": round(max(-20.0, min(20.0, neff_t_stat)), 2),
+            "sign_agreement_pct": round(sign_agreement_pct, 1),
+            "monotonicity": round(mono_corr, 3),
+            "hit_rate_monotonicity": round(hit_mono_corr, 3),
+            "q5_q1_hit_spread_pct": round(hit_spread_pct, 1),
+            "top_bottom_spread_bps": round(spread_bps, 2),
+            "benchmark_standard": "time_series_strict",
+            "benchmark_note_cn": "时序因子 IC 与自相关天生高于截面因子：须结合自相关修正独立 t 值 (Neff t ≥ 1.6) 与 Q1→Q5 上涨概率递增联合判断。",
+        },
+        "compass": {
+            "score": compass_score,
+            "verdict": verdict,
+            "verdict_cn": verdict_cn,
+            "axes": compass_axes,
+        },
+        "rolling_ic": rolling_series,
+        "quantiles": quantile_bars,
+        "regime_ic": regime_ic_breakdown,
+        "diagnostic_series": diagnostic_series,
+    }
+
+
+def compute_factor_correlation_matrix(
+    candles: Sequence[dict[str, Any]],
+    formulas: Sequence[dict[str, str] | str],
+    *,
+    redundancy_threshold: float = 0.70,
+) -> dict[str, Any]:
+    """计算多因子 N×N Spearman 相关性热力矩阵，并自动标记高相关冗余对与正交候选对。"""
+    if len(candles) < 35:
+        return {"ok": False, "error": "K 线数量不足，无法计算多因子相关性矩阵"}
+
+    extracted = extract_microstructure_features(candles)
+    fields = extracted["fields"]
+
+    items: list[tuple[str, str, np.ndarray]] = []
+    errors: list[dict[str, str]] = []
+    for idx, entry in enumerate(formulas[:12]):
+        if isinstance(entry, dict):
+            name = str(entry.get("name") or entry.get("label") or f"F{idx + 1}").strip()[:42]
+            expr = str(entry.get("formula") or "").strip()
+        else:
+            expr = str(entry).strip()
+            name = expr[:36]
+        if not expr:
+            continue
+        try:
+            vals = compile_and_eval_factor(expr, fields)
+            if int(np.sum(np.isfinite(vals))) >= 20:
+                items.append((name, expr, vals))
+            else:
+                errors.append({"formula": expr, "error": "有效值不足 20 根"})
+        except ValueError as err:
+            errors.append({"formula": expr, "error": str(err)})
+
+    k = len(items)
+    if k < 2:
+        return {"ok": False, "error": "至少需要 2 条有效因子公式才能计算相关性矩阵", "errors": errors}
+
+    matrix: list[list[float]] = []
+    redundant_pairs: list[dict[str, Any]] = []
+    orthogonal_pairs: list[dict[str, Any]] = []
+    for i in range(k):
+        row: list[float] = []
+        for j in range(k):
+            if i == j:
+                c_val = 1.0
+            else:
+                c_val = _spearman(items[i][2], items[j][2])
+            row.append(round(c_val, 3))
+            if j > i:
+                pair_info = {
+                    "a_name": items[i][0],
+                    "a_formula": items[i][1],
+                    "b_name": items[j][0],
+                    "b_formula": items[j][1],
+                    "corr": round(c_val, 3),
+                }
+                if abs(c_val) >= redundancy_threshold:
+                    redundant_pairs.append(pair_info)
+                elif abs(c_val) <= 0.30:
+                    orthogonal_pairs.append(pair_info)
+        matrix.append(row)
+
+    redundant_pairs.sort(key=lambda x: abs(x["corr"]), reverse=True)
+    orthogonal_pairs.sort(key=lambda x: abs(x["corr"]))
+
+    return {
+        "ok": True,
+        "count": k,
+        "redundancy_threshold": float(redundancy_threshold),
+        "factors": [{"name": it[0], "formula": it[1]} for it in items],
+        "matrix": matrix,
+        "redundant_pairs": redundant_pairs,
+        "orthogonal_pairs": orthogonal_pairs[:8],
+        "errors": errors,
+    }
+
+
+# ---------------------------------------------------------------------------
+# 3. Saved Runs 因子体检存档管理
+# ---------------------------------------------------------------------------
+def list_saved_factor_runs(path: Path = SAVED_RUNS_PATH) -> list[dict[str, Any]]:
+    raw = safe_read_json(path, default={"runs": []})
+    runs = raw.get("runs") if isinstance(raw, dict) else []
+    if not isinstance(runs, list):
+        return []
+    return runs
+
+
+def save_factor_run(
+    record: dict[str, Any],
+    *,
+    path: Path = SAVED_RUNS_PATH,
+    lock_path: Path = SAVED_RUNS_LOCK,
+    max_items: int = 80,
+) -> dict[str, Any]:
+    formula = str(record.get("formula") or "").strip()[:2000]
+    if not formula:
+        raise ValueError("缺少 formula 字段，无法存档")
+
+    def _num(raw: Any, lo: float, hi: float, default: float = 0.0) -> float:
+        try:
+            val = float(raw)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            val = default
+        if not math.isfinite(val):
+            return default
+        return round(max(lo, min(hi, val)), 6)
+
+    # 服务端无法在此复算全部指标（依赖调用方传回的 K 线快照），因此绝不把客户端提交的
+    # 指标当成已核验结论：只做范围钳制 + 白名单过滤，并显式标注 integrity=unverified。
+    metric_ranges: dict[str, tuple[float, float]] = {
+        "ic": (-1.0, 1.0),
+        "rank_ic": (-1.0, 1.0),
+        "icir": (-100.0, 100.0),
+        "rank_icir": (-100.0, 100.0),
+        "autocorr": (-1.0, 1.0),
+        "neff_samples": (0.0, 1e7),
+        "neff_t_stat": (-100.0, 100.0),
+        "sign_agreement_pct": (0.0, 100.0),
+        "monotonicity": (-1.0, 1.0),
+        "hit_rate_monotonicity": (-1.0, 1.0),
+        "q5_q1_hit_spread_pct": (-100.0, 100.0),
+        "top_bottom_spread_bps": (-1e7, 1e7),
+    }
+    raw_metrics = record.get("metrics") if isinstance(record.get("metrics"), dict) else {}
+    metrics: dict[str, Any] = {}
+    for key, (lo, hi) in metric_ranges.items():
+        if key in raw_metrics:
+            metrics[key] = _num(raw_metrics.get(key), lo, hi)
+    for key in ("benchmark_standard", "benchmark_note_cn"):
+        if key in raw_metrics:
+            metrics[key] = str(raw_metrics.get(key) or "")[:240]
+
+    market = str(record.get("market") or "crypto").strip().lower()
+    if market not in {"crypto", "tradfi"}:
+        market = "crypto"
+    symbol = str(record.get("symbol") or "BTCUSDT").strip().upper()[:24]
+    interval = str(record.get("interval") or "15m").strip()[:12]
+
+    now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    run_id = hashlib.sha1(f"{formula}|{symbol}|{now_iso}".encode("utf-8")).hexdigest()[:12]
+    entry = {
+        "run_id": run_id,
+        "saved_utc": now_iso,
+        "name": str(record.get("name") or formula[:38]).strip()[:80],
+        "formula": formula,
+        "market": market,
+        "symbol": symbol,
+        "interval": interval,
+        "forward_horizon": int(_num(record.get("forward_horizon"), 1, 48, 4)),
+        "compass_score": _num(record.get("compass_score"), 0.0, 100.0),
+        "verdict": str(record.get("verdict") or "weak").strip()[:24],
+        "verdict_cn": str(record.get("verdict_cn") or "待观察").strip()[:48],
+        "metrics": metrics,
+        "metrics_source": "client_reported",
+        "integrity": "unverified",
+        "integrity_note": "客户端提交的指标未经服务端复算，仅作研究记录，不得作为实盘开仓依据",
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with FileLock(lock_path, timeout_s=5.0):
+        runs = list_saved_factor_runs(path)
+        runs.insert(0, entry)
+        runs = runs[:max_items]
+        atomic_write_json(path, {"updated_utc": now_iso, "runs": runs})
+    return entry
+
+
+def delete_saved_factor_run(
+    run_id: str,
+    *,
+    path: Path = SAVED_RUNS_PATH,
+    lock_path: Path = SAVED_RUNS_LOCK,
+) -> bool:
+    clean_id = str(run_id or "").strip()
+    if not clean_id:
+        return False
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with FileLock(lock_path, timeout_s=5.0):
+        runs = list_saved_factor_runs(path)
+        next_runs = [r for r in runs if str(r.get("run_id") or "") != clean_id]
+        if len(next_runs) == len(runs):
+            return False
+        atomic_write_json(
+            path,
+            {"updated_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"), "runs": next_runs},
+        )
+    return True
+
+
+# ---------------------------------------------------------------------------
+# 4. 树模型评估「候选因子库」（落实阿瑞 [18:12-18:20]：树模型更适合评估因子库而非仅原始特征）
+# ---------------------------------------------------------------------------
+def evaluate_factor_library_with_tree(
+    candles: Sequence[dict[str, Any]],
+    formulas: Sequence[dict[str, str] | str] | None = None,
+    *,
+    forward_horizon: int = 4,
+    n_splits: int = 5,
+    embargo_bars: int | None = None,
+) -> dict[str, Any]:
+    """在严格 TimeSeriesSplit + Embargo 防泄漏契约下，用树模型评估整组候选因子的非线性边际贡献与组合增益。"""
+    from sklearn.ensemble import HistGradientBoostingRegressor
+
+    n = len(candles)
+    horizon = max(1, min(48, int(forward_horizon)))
+    embargo = max(horizon, int(embargo_bars)) if embargo_bars is not None else max(horizon, 6)
+    if n < 100 + horizon + embargo:
+        return {"ok": False, "error": f"因子库树模型评估至少需要 {100 + horizon + embargo} 根 K 线，当前仅 {n} 根"}
+
+    extracted = extract_microstructure_features(candles)
+    fields = extracted["fields"]
+    closes = fields["close"]
+    y_full = np.full(n, np.nan, dtype=np.float64)
+    y_full[:-horizon] = np.log(closes[horizon:] / closes[:-horizon])
+
+    raw_list = list(formulas) if formulas else [{"name": p["name_cn"], "formula": p["formula"]} for p in PRESET_FACTORS]
+    compiled: list[tuple[str, str, np.ndarray]] = []
+    for idx, item in enumerate(raw_list[:14]):
+        if isinstance(item, dict):
+            name = str(item.get("name") or item.get("name_cn") or f"F{idx + 1}")
+            expr = str(item.get("formula") or "").strip()
+        else:
+            expr = str(item).strip()
+            name = expr[:34]
+        if not expr:
+            continue
+        try:
+            vals = compile_and_eval_factor(expr, fields)
+            if int(np.sum(np.isfinite(vals))) >= 40:
+                compiled.append((name, expr, vals))
+        except ValueError:
+            continue
+
+    if len(compiled) < 2:
+        return {"ok": False, "error": "至少需要 2 条有效因子公式才能运行因子库树模型评估"}
+
+    warmup = 26
+    valid_end = n - horizon
+    X = np.column_stack([np.nan_to_num(c[2][warmup:valid_end], nan=0.0, posinf=0.0, neginf=0.0) for c in compiled])
+    y = y_full[warmup:valid_end]
+    m, k = X.shape
+
+    splits = max(3, min(5, int(n_splits)))
+    val_size = max(20, int((m - embargo * splits) // (splits + 2)))
+    folds: list[tuple[int, int, int]] = []
+    for s in range(splits):
+        ve = m - (splits - 1 - s) * val_size
+        vs = ve - val_size
+        te = vs - embargo
+        if te >= 40 and ve > vs + 10:
+            folds.append((te, vs, ve))
+    if not folds:
+        return {"ok": False, "error": "样本不足以切分带 Embargo 的多折因子库验证"}
+
+    rng = np.random.default_rng(20260405)
+    perm_mat = np.zeros((len(folds), k), dtype=np.float64)
+    single_oos_mat = np.zeros((len(folds), k), dtype=np.float64)
+    combo_ics: list[float] = []
+
+    for fi, (te, vs, ve) in enumerate(folds):
+        Xtr_raw, ytr = X[:te], y[:te]
+        Xva_raw, yva = X[vs:ve], y[vs:ve]
+        med = np.median(Xtr_raw, axis=0)
+        sd = np.maximum(np.std(Xtr_raw, axis=0), 1e-8)
+        Xtr = np.clip((Xtr_raw - med) / sd, -5.0, 5.0)
+        Xva = np.clip((Xva_raw - med) / sd, -5.0, 5.0)
+
+        model = HistGradientBoostingRegressor(
+            max_iter=45,
+            max_depth=3,
+            min_samples_leaf=max(10, int(te * 0.06)),
+            learning_rate=0.055,
+            l2_regularization=3.0,
+            random_state=100 + fi,
+        )
+        model.fit(Xtr, ytr)
+        pred = model.predict(Xva)
+        base_ic = _spearman(pred, yva)
+        combo_ics.append(base_ic)
+
+        for j in range(k):
+            single_oos_mat[fi, j] = _spearman(Xva[:, j], yva)
+            drops = []
+            for _ in range(5):
+                Xp = Xva.copy()
+                Xp[:, j] = rng.permutation(Xp[:, j])
+                drops.append(base_ic - _spearman(model.predict(Xp), yva))
+            perm_mat[fi, j] = float(np.mean(drops))
+
+    mean_combo_ic = float(np.mean(combo_ics))
+    ranking = []
+    for j, (name, expr, _) in enumerate(compiled):
+        mean_imp = float(np.mean(perm_mat[:, j]))
+        mean_single = float(np.mean(single_oos_mat[:, j]))
+        pos_f = int(np.sum(perm_mat[:, j] > 0))
+        ranking.append({
+            "name": name,
+            "formula": expr,
+            "tree_perm_importance": round(mean_imp, 4),
+            "single_oos_rank_ic": round(mean_single, 4),
+            "positive_folds": pos_f,
+            "total_folds": len(folds),
+        })
+    ranking.sort(key=lambda r: r["tree_perm_importance"], reverse=True)
+    best_single = max([abs(r["single_oos_rank_ic"]) for r in ranking], default=0.0)
+
+    return {
+        "ok": True,
+        "factor_count": k,
+        "folds": len(folds),
+        "embargo_bars": embargo,
+        "tree_combo_oos_rank_ic": round(mean_combo_ic, 4),
+        "best_single_factor_abs_ic": round(best_single, 4),
+        "nonlinear_gain": round(abs(mean_combo_ic) - best_single, 4),
+        "note_cn": "严格按阿瑞建议：用防泄漏树模型评估整组候选因子的非线性组合价值（对比最强单因子，正增益说明多因子存在互补协同）。",
+        "ranking": ranking,
+    }
