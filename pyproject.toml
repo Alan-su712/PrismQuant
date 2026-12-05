@@ -57,6 +57,12 @@ dependencies = [
 polymarket = [
     "eth-account>=0.11",
 ]
+accel-cpu = [
+    "numba>=0.60",
+]
+accel-cuda = [
+    "cupy-cuda12x>=13.0",
+]
 dev = [
     "pytest>=8.0",
     "ruff>=0.6",

@@ -1,7 +1,7 @@
 # PrismQuant Architecture Whitepaper / 系统架构白皮书
 
-> **Dual-Domain Physical Isolation · Dual Self-Developed Kernels · V4.5/V5 10D Experimental Mathematical Manifold · Counterfactual Self-Evolution**  
-> **双顶级域物理隔离 · 双自研量化内核 · 十维实验数学流形 · 反事实三核自进化体系**
+> **Dual-Domain Physical Isolation · Dual Self-Developed Kernels · 1.0 10D Experimental Mathematical Manifold · Counterfactual Self-Evolution**  
+> **双顶级域物理隔离 · 双自研量化内核 · 十维实验数学流形 1.0 · 反事实三核自进化体系**
 
 ---
 
@@ -23,11 +23,11 @@ flowchart TB
         VAULT["Cross-Platform Secret Vault & PrismVault<br/>Windows DPAPI (AQS1) · POSIX AES-256-GCM (PQS2 / PQV2)<br/>(secrets_store.py, security/sovereign_vault.py)"]
     end
 
-    subgraph MATH["V4.5 / V5 10D Mathematical Manifold & Self-Evolution Engine (quant_system/experimental/)"]
+    subgraph MATH["1.0 10D Mathematical Manifold & Self-Evolution Engine (quant_system/experimental/)"]
         GA["Group A · Geometry & Contagion<br/>rough_signature · wasserstein_manifold<br/>hawkes_contagion · tda_homology"]
         GB["Group B · Spectral & Robust Opt<br/>koopman_dmd · kalman_state_space<br/>entropic_wdro · rmt_fisher_rao"]
         GC["Group C · 3-Core Self-Evolution<br/>SE-SymEvo (self_evolving_sym)<br/>FACI-AdaHedge (conformal_eah)<br/>CSEvo (csevo_meta_ledger)"]
-        V5["V5 Lab & AI Gate<br/>OPRA Dealer GEX & Breeden-Litzenberger RND<br/>Adversarial IC Debate (Bull/Bear/CRO)<br/>8-Gateway LLM Risk Filter"]
+        V5["Frontier Lab 1.0 & AI Gate<br/>OPRA Dealer GEX & Breeden-Litzenberger RND<br/>Adversarial IC Debate (Bull/Bear/CRO)<br/>8-Gateway LLM Risk Filter"]
     end
 
     subgraph DOMAINS["Dual-Domain Physical Isolation & Dual Self-Developed Kernels"]
@@ -98,7 +98,7 @@ flowchart TB
           +---------------------------------------+---------------------------------------+
                                                   |
 +---------------------------------------------------------------------------------------------------+
-|             V4.5 / V5 Experimental Math Suite & 3-Core Self-Evolution (experimental/)             |
+|             1.0 Experimental Math Suite & 3-Core Self-Evolution (experimental/)                     |
 |  [10D Manifold] Rough Sig · Sliced-W2 · Hawkes · TDA H0/H1 · Koopman DMD · Student-t Kalman       |
 |                 Ledoit-Wolf Entropic WDRO · RMT Fisher-Rao · Dealer GEX & Breeden-Litzenberger RND|
 |  [投委会 & 自进化] Bull/Bear/CRO Bayesian+Shannon Debate · SE-SymEvo · FACI-AdaHedge · CSEvo      |
@@ -160,7 +160,7 @@ flowchart TB
 
 ---
 
-## 4. V4.5 / V5 10D Experimental Math Suite & 3-Core Self-Evolution（十维实验数学套件与三核自进化引擎）
+## 4. 10D Experimental Math Suite & 3-Core Self-Evolution 1.0（十维实验数学套件与三核自进化引擎 1.0）
 
 位于 `quant_system/experimental/` 的实验数学引擎在严格因果约束（`as_of <= t`）下协同运行：
 
@@ -175,9 +175,9 @@ flowchart TB
 | **Group B.1** | `koopman_dmd.py` | 奇异值分解 Koopman 动力系统谱模态分解（DMD） | 提取线性化系统主模态特征值、增长率与振荡周期 |
 | **Group B.2** | `kalman_state_space.py` | 4 维 Joseph 形式 Student-$t$ 鲁棒卡尔曼状态空间滤波 | 抑制厚尾异常脉冲对趋势/速度/加速度状态估计的污染 |
 | **Group B.3** | `entropic_wdro.py` | Ledoit-Wolf 收缩相关矩阵 + 熵正则 Wasserstein 分布鲁棒镜面下降 | 在分布模糊球半径约束下求解最坏分布期望收益最优权重 |
-| **V5 Lab 1** | `rmt_fisher_rao.py` | Marchenko-Pastur 随机矩阵特征值去噪 + SPD 黎曼 Fisher-Rao 测地距离 | 剥离采样噪声特征根并量化协方差流形跃迁距离 |
-| **V5 Lab 2** | `dealer_gex_rnd.py` | OPRA 期权做市商净 Gamma 敞口（GEX）& Breeden-Litzenberger RND | 提取 Zero-Gamma 翻转价、Call/Put 磁吸墙及 30D 左尾崩盘隐含概率 $P_Q(S_T \le 0.90 S_0)$ |
-| **V5 Lab 3** | `adversarial_ic_debate.py` | 红蓝对抗投委会（Bull Researcher vs Bear Short-Seller vs CRO） | 对数几率空间 Bayesian 融合 + Shannon 不一致熵 $H(q) \in [0,1]$ 动态定容或 `VETO` |
+| **Lab 1.0 · 1** | `rmt_fisher_rao.py` | Marchenko-Pastur 随机矩阵特征值去噪 + SPD 黎曼 Fisher-Rao 测地距离 | 剥离采样噪声特征根并量化协方差流形跃迁距离 |
+| **Lab 1.0 · 2** | `dealer_gex_rnd.py` | OPRA 期权做市商净 Gamma 敞口（GEX）& Breeden-Litzenberger RND | 提取 Zero-Gamma 翻转价、Call/Put 磁吸墙及 30D 左尾崩盘隐含概率 $P_Q(S_T \le 0.90 S_0)$ |
+| **Lab 1.0 · 3** | `adversarial_ic_debate.py` | 红蓝对抗投委会（Bull Researcher vs Bear Short-Seller vs CRO） | 对数几率空间 Bayesian 融合 + Shannon 不一致熵 $H(q) \in [0,1]$ 动态定容或 `VETO` |
 
 > 此外，`black_swan_sandbox.py` 提供历史危机情景压力测试沙盒，`leverage_ruin_audit.py` 提供高杠杆爆仓概率蒙特卡洛审计，`overfitting_audit.py` 提供多重检验抗过拟合审计。
 
@@ -189,7 +189,7 @@ flowchart TB
 2. **`FACI-AdaHedge` (`quant_system/experimental/conformal_eah.py`)**：
    - 结合 Purged-Embargo 交叉验证隔离与自适应学习率在线博弈（AdaHedge）及全自适应保形推理（FACI），为不同子模型专家动态分配对冲权重并提供有限样本覆盖率保障的误差区间下界（LCB）。
 3. **`CSEvo` (`quant_system/experimental/csevo_meta_ledger.py`)**：
-   - 维护**三宇宙反事实平行影子账本**（例如纯规则基线 `V3`、凸优化/ML 轨道 `V4`、十维流形全进化轨道 `V4.5`），按真实扣除滑点、手续费与模拟利息后的净值序列进行贝叶斯后验赛马权重分配，确保进化方向永远以净履约现实为唯一裁判。
+   - 维护**三轨反事实平行影子账本**（规则基线轨道 `Track A`、拓扑鲁棒 WDRO 轨道 `Track B`、十维流形符号自进化轨道 `Track C`），按真实扣除滑点、手续费与模拟利息后的净值序列进行贝叶斯后验赛马权重分配，确保进化方向永远以净履约现实为唯一裁判。
 
 ---
 

@@ -1,0 +1,177 @@
+================================================================================
+  PrismQuant · Lumen OS (v0.10.0+) CLI Command Cheatsheet (English)
+  Repo Root: F:\PrismQuant   |   Default Dashboard: http://127.0.0.1:8770/
+  Isolated Multi-Tab Workspaces:
+    US Equities (Schwab): http://127.0.0.1:8770/?venue=schwab
+    Crypto (Binance):     http://127.0.0.1:8770/?venue=binance
+================================================================================
+
+[0] Activate Virtual Environment (Recommended; unlocks `pquant` / `prismquant`)
+--------------------------------------------------------------------------------
+  # Windows PowerShell:
+  cd F:\PrismQuant
+  .\.venv\Scripts\Activate.ps1
+
+  # Linux / macOS:
+  source .venv/bin/activate
+
+  # Or run directly without activation:
+  .\.venv\Scripts\prismquant.exe <subcommand>
+  .\.venv\Scripts\python.exe -m quant_system <subcommand>
+
+
+[1] Web Dashboard & Windows Boot Auto-Start (`PrismQuant-AutoStart`)
+--------------------------------------------------------------------------------
+  # 1.1 Launch Web Dashboard (8770) + Dual-Market Paper Engine together (Rec)
+  pquant up --port 8770
+  pquant up --port 8770 --no-open          # Silent background boot (no browser popup)
+  pquant up --port 8770 --crypto           # Explicitly attach 24/7 crypto paper daemon
+
+  # 1.2 Launch Web Dashboard only
+  pquant dashboard --port 8770 --open
+
+  # 1.3 Manage Windows Scheduled Task Auto-Start (`scripts\autostart_up.ps1`)
+  Get-ScheduledTask -TaskName "PrismQuant-AutoStart"
+  Start-ScheduledTask -TaskName "PrismQuant-AutoStart"    # Start / reload background stack
+  Stop-ScheduledTask -TaskName "PrismQuant-AutoStart"     # Stop scheduled task
+
+  # 1.4 PowerShell Hard-Restart 8770 Backend (reload after Python code changes)
+  Get-CimInstance Win32_Process | Where-Object { $_.Name -match "python|prismquant" -and $_.CommandLine -match "prismquant|quant_system" } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
+  Start-ScheduledTask -TaskName "PrismQuant-AutoStart"
+
+  # 1.5 Windows One-Click Batch Launchers (`scripts\windows\`)
+  scripts\windows\start_dashboard.bat      # Launch Web dashboard
+  scripts\windows\start_crypto_paper.bat   # Launch Crypto Pure-Math CTA × Alpha-X paper
+  scripts\windows\health_check.bat         # Read-only pre-flight health check
+  scripts\windows\emergency_kill.bat       # Emergency global KILL_SWITCH
+
+
+[2] Pure-Math CTA × Alpha-X Dual-Market Paper, Reset & Status
+--------------------------------------------------------------------------------
+  # 2.1 Run US Equities Paper Engine (default: pure_math_cta)
+  pquant paper
+  pquant paper --once                      # Single cycle then exit
+  pquant paper --strategy pure_math_cta    # Pure-Math Multi-Asset CTA (LW + QP + Vol Target)
+  pquant paper --strategy broad_quant_50   # 50-stock institutional diversified sleeve (~2%/name)
+  pquant paper --strategy intraday_pulse   # 1s US intraday microstructure momentum
+  pquant paper --strategy core_index       # SPY/QQQ 50/50 benchmark
+
+  # 2.2 Run 24/7 Crypto Perpetual Paper Engine (Pure-Math CTA × Alpha-X v2 Vol Targeting)
+  pquant crypto-paper
+
+  # 2.3 Safely archive old paper ledgers and reset cleanly to $10,000 virtual cash
+  pquant reset-paper
+
+  # 2.4 Inspect live system summary, Autopilot jobs & cross-market hypothesis ledger
+  pquant status
+  pquant autopilot
+  pquant autopilot --json
+  pquant hypotheses --domain all
+
+
+[3] Lumen OS Research Workbench & Local DuckDB L2/L3 Warehouse
+--------------------------------------------------------------------------------
+  # 3.1 Open Lumen OS inside the Web UI (Top nav -> "Research")
+  #   - Overview : 6-factor Cross-Sectional 80/20 OOS race & live universe ranking
+  #   - Features : Orderflow Volume Profile + Live Tick Footprint VA Migration + Tree Screen
+  #   - Factor   : Safe AST Result Compass + Collinearity Matrix + Nonlinear Factor Tree
+  #   - Regime   : 4-State HMM clustering + Transition Matrix + Regime PnL Split
+  #   - Strategy : Pure-Math CTA 80/20 OOS + Tier 1/2/3 Risk Bridge + AI Reviewer + 24/7 Cruise
+
+  # 3.2 Read-only research audits & deterministic kernel benchmarks
+  pquant evolve-report                     # Paper attribution & evolution diagnostics (read-only)
+  pquant kernel-bench                      # PrismFlow-TradFi / PrismPulse-Crypto kernel bench
+  pquant chronos-bench                     # PrismChronos deterministic WAL + synthetic-market ablation (not real OOS)
+  pquant make-bench                        # PrismMake causal prediction market-making bench
+  pquant mind                              # PrismMind 5-Agent anti-hallucination debate ($0 local)
+
+
+[4] Zero-Trust Security Vault (PrismVault), Kill-Switch & Pre-Flight Checks
+--------------------------------------------------------------------------------
+  # 4.1 Immediately engage global KILL_SWITCH (blocks new opens; preserves stop-loss exits)
+  pquant kill
+
+  # 4.2 Release KILL_SWITCH (requires TOTP + passphrase / .pqkey when Vault is enrolled)
+  pquant resume
+  pquant resume --totp 123456 --password "YOUR_PASSPHRASE"
+
+  # 4.3 PrismVault management (supports timed session or permanent unseal in Web Settings)
+  pquant vault --action status             # Inspect seal state, permanent flag & HMAC chain
+  pquant vault --action seal               # Immediately seal vault, zero RAM DEK & force paper
+
+  # 4.4 Pre-flight health check / Schwab OAuth renewal / 90-day paper gate
+  pquant health
+  pquant smoke
+  pquant connect
+  pquant validate-paper
+
+
+[5] Developer REPL Console & Hot Parameter Overrides
+--------------------------------------------------------------------------------
+  pquant console --lang en
+  pquant console -c "params show"
+  pquant console -c "params set max_positions 50"
+  pquant console -c "params set max_position_pct 0.02"
+  pquant console -c "strategy list"
+  pquant console -c "strategy use pure_math_cta"
+
+
+[6] Local Ollama LLM Co-Pilot ($0 Offline Research Audit & Catalyst Parsing)
+--------------------------------------------------------------------------------
+  $env:OLLAMA_MODELS = 'F:\OllamaModels'
+  $env:OLLAMA_HOST = '127.0.0.1:11434'
+  $env:OLLAMA_MAX_LOADED_MODELS = '1'
+  $env:OLLAMA_NUM_PARALLEL = '1'
+  $env:OLLAMA_FLASH_ATTENTION = '1'
+  $env:OLLAMA_KV_CACHE_TYPE = 'q8_0'
+  $env:OLLAMA_CONTEXT_LENGTH = '16384'
+  ollama serve
+
+  Invoke-RestMethod http://127.0.0.1:11434/api/tags
+
+
+[7] CPU / GPU Co-Acceleration & Anti-Starvation Governor
+--------------------------------------------------------------------------------
+  pquant compute status
+  pquant compute status --json
+  pquant compute bench
+  pip install -e ".[accel-cpu]"            # Optional Numba CPU JIT acceleration
+  pip install -e ".[accel-cuda]"           # Optional NVIDIA CUDA (CuPy) acceleration
+
+
+[8] Microkernel Plugin Harness (Everything Is a Plugin)
+--------------------------------------------------------------------------------
+  pquant plugin list
+  pquant plugin list --json
+  pquant plugin disable builtin.strategy.alpha_x
+  pquant plugin enable builtin.strategy.alpha_x
+  pquant plugin scaffold my_vol_guard --kind risk_hook
+  pquant plugin scaffold my_alpha_factor --kind strategy_operator
+
+
+[9] Human + AI Agent Co-Piloting (Native STDIO MCP Server + 7 Clients)
+--------------------------------------------------------------------------------
+  # 9.1 Export MCP configs & universal SKILL.md for all 7 clients:
+  # (Claude Code / Cursor / OpenCode / Antigravity / Codex / Pi / DeepSeek Harness)
+  pquant agent init --client all
+  pquant agent init --client claude-code --allow-paper-write
+
+  # 9.2 Launch STDIO MCP Server directly
+  pquant mcp                               # Default Tier-0 read-only (safest; zero live orders)
+  pquant mcp --allow-paper-write           # Tier-1 paper tuning & plugin toggles (live stays locked)
+
+
+[10] Low-Latency Network Bench, <5ms Cloud Executor & Quality Verification
+--------------------------------------------------------------------------------
+  pquant net bench --venue all --samples 3
+  pquant net bench --venue binance --samples 5
+
+  cd deploy/cloud-executor
+  docker compose up -d --build
+  docker compose logs -f prismquant-executor
+
+  .\.venv\Scripts\python.exe examples\quickstart_demo.py
+  .\.venv\Scripts\python.exe -m ruff check --select E9,F63,F7,F82 quant_system prismquant tests examples
+  .\.venv\Scripts\python.exe -m pytest -q -m "not slow" tests/quant_system/
+  .\.venv\Scripts\python.exe -m build
+================================================================================
