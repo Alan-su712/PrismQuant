@@ -173,6 +173,28 @@ python examples/quickstart_demo.py
 
 ---
 
+## 🗂️ 数据 onboarding（30 秒让 Lumen OS 有数据）
+
+Lumen OS 的五个实验室默认读取本机 DuckDB 富数据仓；**新装环境数据仓为空**，先跑下面任一命令即可：
+
+```bash
+# A. 零网络：写入确定性演示数据（合成行情，仅用于体验/联调，禁止作为实盘依据）
+pquant data init --demo --market all
+
+# B. 有网络：从统一行情源同步真实富微观 K 线（默认 12 标的 × 1000 根）
+pquant data sync --market crypto --interval 15m --limit 1000
+
+# C. 查看数据仓覆盖（标的 / 根数 / 时间跨度 / L1-L3 评级 / 来源）
+pquant data status
+```
+
+- 数据写入 `.runtime/quant_system/research_os/market_warehouse.duckdb`，可用 `--db` 指定其它路径。
+- `data init --demo` 只写合成数据（`source=offline_deterministic_benchmark`），重复执行会替换旧演示行、不会膨胀。
+- **保护已有真实数据**：若某标的已有真实行情，`init --demo` 默认跳过；确需覆盖用 `--force`。
+- 网络不可达时 `data sync` 逐标的硬截止（20s）并返回清晰错误，不会挂死 CLI。
+
+---
+
 ## 快速开始与命令行速查
 
 > 📋 **三语纯文本命令行速查手册（直接用记事本打开复制即用）**：  
@@ -188,6 +210,10 @@ python -m venv .venv
 # Windows PowerShell: .\.venv\Scripts\Activate.ps1
 # Linux / macOS:      source .venv/bin/activate
 pip install --upgrade pip && pip install -e .
+
+# 0. 数据 onboarding（新装环境数据仓为空）：注入演示数据，或同步真实行情
+pquant data init --demo --market all          # 或: pquant data sync --market crypto --limit 1000
+pquant data status
 
 # 1. 一键同时拉起 Web 看板 (8770) 与模拟盘引擎
 pquant up --port 8770
@@ -283,7 +309,7 @@ pquant channel-doctor --host api.binance.com:443 --json
 
 - **已经可以放心用来研究和跑模拟盘的部分**：PIT 样本外防越界数据加载器、H1–H35 证伪账本、**Lumen OS** 五大研究模块与本地 DuckDB L2/L3 富数据仓、**纯数学 CTA × Alpha-X v2** 双市场模拟盘与组合目标波动率自适应杠杆、三语双主题分区看板、多标签独立交易终端、PrismVault 零信任金库、原生 MCP Server + 7 大客户端技能包、插件 Harness、完整 Pytest 回归套件、发布前脱敏审计（`pquant release-audit`）与渠道连通性自检（`pquant channel-doctor`）。
 - **涉及真钱的实盘通道（Experimental）**：所有自动实盘执行路径默认物理关闭。在往任何交易所或券商打真钱之前，请至少在纸面模拟盘里连续前向跑满 **30–90 天**，亲眼核对过真实滑点、手续费和回撤曲线再做决定。实盘硬上限、弹窗二次手输标的确认、强平安全距与 API 提币权限拦截默认全部开启。
-- **已知未完成项（v0.10.0 如实披露）**：① 新接入的加密交易所中，**仅 Binance/Bybit/OKX 主链路经过实盘对抗验证**；Bitget 报单通道接近可用，但其实盘解锁因无法远程核验提币权限而默认阻断（当前仅纸交易 / 只读）；Gate.io / KuCoin 的实盘建仓已主动禁用（尚未实现交易所侧止损单，避免裸仓）；Hyperliquid 仅只读、Alpaca/Tradier 仅客户端层。② **私有用户数据流（listenKey/userDataStream）与周期性交易所-本地对账尚未接线**，相关代码为后续版本预留，当前实盘同步依赖下单回执与本地账本。③ `deploy/cloud-executor/` 是部署模板，云端执行守护进程未随包发布，默认关闭。④ Research OS 在无真实 DuckDB 富数据仓时会回退到**合成演示数据**，此时不晋级冠军、不出实盘提案；PrismChronos 的“样本外消融”是**固定种子的合成行情压力测试**，不是真实历史 OOS。⑤ 工作目录 `.prismquant/plugins/` 的用户插件默认不自动执行，需设置 `PRISMQUANT_TRUST_USER_PLUGINS=1` 显式授权。
+- **已知未完成项（v0.10.0 如实披露）**：① 新接入的加密交易所中，**仅 Binance/Bybit/OKX 主链路经过实盘对抗验证**；Bitget 报单通道接近可用，但其实盘解锁因无法远程核验提币权限而默认阻断（当前仅纸交易 / 只读）；Gate.io / KuCoin 的实盘建仓已主动禁用（尚未实现交易所侧止损单，避免裸仓）；Hyperliquid 仅只读、Alpaca/Tradier 仅客户端层。② 私有用户数据流（listenKey/userDataStream）仍未接线；**周期性交易所-本地持仓对账已实现**（默认关闭，配置 `crypto_reconcile_enabled: true` 开启，默认每 30s 一次，严重漂移自动触发 KILL_SWITCH，只告警不下单），私有 WS 成交推送为后续版本。③ `deploy/cloud-executor/` 是部署模板，云端执行守护进程未随包发布，默认关闭。④ Research OS 在无真实 DuckDB 富数据仓时会回退到**合成演示数据**，此时不晋级冠军、不出实盘提案；PrismChronos 的“样本外消融”是**固定种子的合成行情压力测试**，不是真实历史 OOS。⑤ 工作目录 `.prismquant/plugins/` 的用户插件默认不自动执行，需设置 `PRISMQUANT_TRUST_USER_PLUGINS=1` 显式授权。
 
 ---
 
