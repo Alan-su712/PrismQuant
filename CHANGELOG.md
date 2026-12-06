@@ -46,6 +46,22 @@ All notable changes to **PrismQuant** are documented in this file.
 - CI 新增 “Frontend maintainability audit (read-only)” 步骤；新增 `tests/quant_system/test_frontend_audit.py` 4 个契约测试（文件清单/加载顺序、翻译键完整、体积预算、文档覆盖）。
 - 说明：本轮不搬移运行时 JS（无可靠 JS AST 时不冒险拆分），维护性先落到“可量化 + 可回归 + 写清约定”。
 
+### 回测加速：批量数据读取 + 轻量模式 + 结果缓存
+- `quant_system/research_os/data_warehouse.py` 新增 `load_rich_bars_many()`（单 DuckDB 连接批量读取），`resolve_universe_panel` 改批量路径；12 标的 × 3000 根 CTA 回测 1.44s → 1.0s（`--fast`），缓存命中约 1ms（冷启动 1.0–1.5s）。
+- `pquant backtest --fast` 跳过 BTC/非 BTC 对照子回测，报告标注 `fast_mode` 与 `skipped`；主指标（IS/OOS/DSR/WF）与完整模式逐位一致（测试锁定）。
+- 新增 `quant_system/backtest/cta_cache.py`：缓存 key 含 9 个源文件指纹 + warehouse 指纹，源码或数据变化自动失效；`PRISMQUANT_BACKTEST_CACHE=0` 禁用；CLI 默认启用、程序化 API 默认关闭（避免测试被旧缓存污染）。
+- 测试：`tests/quant_system/test_backtest_speedups.py` 5 用例（批量读取等价、缓存命中/失效/损坏重算、fast 模式等价、runner 透传）；`quant_system/backtest` 目录体量守卫上限 4→5（新增独立缓存模块）。
+
+### 执行真实性：队列感知撮合不再“击穿即全额成交”
+- `queue_sim_engine.on_bar_fill_check` 触价判定改相对容差（`max(1e-12, limit*1e-9)`）；击穿成交额受**可用主动流量封顶**，部分成交保持 PARTIAL 等待后续流量；击穿但零主动流量记为 `BAR_BREACH_HOLD_NO_FLOW` 保守不成交；`on_trade_flow` 同步容差。
+- 新增 `summarize_fill_events()`：成交笔数/成交名义额/按成交额加权逆向选择 bps/队列阻塞次数/零流量持有次数，供回测报告与看板展示。
+- 新增 `docs/EXECUTION_REALISM.md`（明确未建模项：逐档深度、撤单竞争、网络延迟、最小手数；CTA 回测尚未接入队列模型）；新增 `tests/quant_system/test_queue_realism.py` 5 用例，更新 kernel 测试为“按流量封顶”语义。
+
+### 宣称校准与证据表
+- 新增 `docs/CLAIMS.md`：把性能、正确性、安全、实盘能力、研究结论的关键数字逐条对应到代码路径、测试与复现命令，并写明边界。
+- 清理过度表述：Chronos“零拷贝 0.90M eps”→“64B 定长 WAL，本机实测约 3.8M 写入 / 12.7M 校验 eps”；“100% 开源”→“工程代码开源（不含私有资产）”；README_EN “100% deterministic” 补“同数据同参数”前提；ARCHITECTURE 的 CSP 说明同步行情 WebSocket 白名单。
+- README / README_EN 文档索引加入 CLAIMS 与 EXECUTION_REALISM 链接。
+
 ---
 
 ## [v0.10.0] — 2026-12-06（首个公开版本 / First Public Release）

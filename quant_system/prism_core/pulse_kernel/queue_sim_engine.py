@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 from typing import Any
 
@@ -302,8 +303,9 @@ class QueueAwarePerpSimulator:
         for order in self.active_orders(norm_symbol):
             if flow_usd <= 1e-12:
                 break
+            tol = max(1e-12, order.limit_price * 1e-9)
             if order.side == "BUY":
-                if px < order.limit_price:
+                if px < order.limit_price - tol:
                     # 价格直接向下击穿买限价，清零队列并受可用冲击成交量约束立即成交
                     pen = max(
                         base_penalty,
@@ -313,13 +315,13 @@ class QueueAwarePerpSimulator:
                     filled = min(order.remaining_notional_usd, flow_usd)
                     flow_usd -= filled
                     events.append(self._apply_fill(order, filled, pen, "TRADE_THROUGH_BUY"))
-                elif px == order.limit_price and taker == "SELL":
+                elif abs(px - order.limit_price) <= tol and taker == "SELL":
                     filled, consumed = self._consume_queue_and_fill(order, flow_usd)
                     flow_usd -= consumed
                     reason = "QUEUE_CLEARED_FILL" if filled > 0.0 else "QUEUE_AHEAD_CONSUMED"
                     events.append(self._apply_fill(order, filled, 0.0, reason))
             else:
-                if px > order.limit_price:
+                if px > order.limit_price + tol:
                     pen = max(
                         base_penalty,
                         (px - order.limit_price) / order.limit_price * 10_000.0 * 0.5,
@@ -328,7 +330,7 @@ class QueueAwarePerpSimulator:
                     filled = min(order.remaining_notional_usd, flow_usd)
                     flow_usd -= filled
                     events.append(self._apply_fill(order, filled, pen, "TRADE_THROUGH_SELL"))
-                elif px == order.limit_price and taker == "BUY":
+                elif abs(px - order.limit_price) <= tol and taker == "BUY":
                     filled, consumed = self._consume_queue_and_fill(order, flow_usd)
                     flow_usd -= consumed
                     reason = "QUEUE_CLEARED_FILL" if filled > 0.0 else "QUEUE_AHEAD_CONSUMED"
@@ -348,8 +350,14 @@ class QueueAwarePerpSimulator:
     ) -> list[FillSimulationEvent]:
         """K 线级高保真队列撮合校验。
 
-        - 若价格完全击穿限价 (买单 low < limit_price, 卖单 high > limit_price): 成交并施加逆向选择惩罚;
-        - 若仅触及限价 (买单 low == limit_price, 卖单 high == limit_price): 仅当对应方向主动成交额
+        模型假设（详见 docs/EXECUTION_REALISM.md）：
+        - 触价判定带相对容差 ``1e-9``（浮点比较不依赖精确相等）；
+        - 若价格击穿限价（买单 low < limit - tol，卖单 high > limit + tol）：清零前方队列后，
+          成交额受**可用主动成交量**约束（买单用 aggressive_sell_notional_usd，卖单用
+          aggressive_buy_notional_usd），只按该流量部分/全部成交并施加逆向选择惩罚；
+        - 击穿但主动流量为 0（跳空穿透/无成交回报）时**保守不成交**（``BAR_BREACH_HOLD_NO_FLOW``），
+          调用方可从事件里看到该状态，避免“击穿即全额成交”的高估；
+        - 仅触及限价（|low - limit| <= tol / |high - limit| <= tol）：仅当对应方向主动成交额
           消化完 queue_ahead_usd 后，方按剩余成交额部分或全部成交。
         """
         norm_symbol = symbol.strip().upper()
@@ -367,26 +375,43 @@ class QueueAwarePerpSimulator:
         events: list[FillSimulationEvent] = []
 
         for order in self.active_orders(norm_symbol):
+            tol = max(1e-12, order.limit_price * 1e-9)
             if order.side == "BUY":
-                if bar_low < order.limit_price:
+                if bar_low < order.limit_price - tol:
                     breach_bps = (order.limit_price - bar_low) / order.limit_price * 10_000.0
                     pen = max(base_penalty, breach_bps * 0.25)
-                    order.queue_ahead_usd = 0.0
-                    filled = order.remaining_notional_usd
-                    events.append(self._apply_fill(order, filled, pen, "BAR_BREACH_ADVERSE_FILL"))
-                elif bar_low == order.limit_price:
+                    filled = min(order.remaining_notional_usd, sell_flow)
+                    if filled <= 1e-12:
+                        events.append(
+                            self._apply_fill(order, 0.0, pen, "BAR_BREACH_HOLD_NO_FLOW")
+                        )
+                    else:
+                        order.queue_ahead_usd = 0.0
+                        sell_flow -= filled
+                        events.append(
+                            self._apply_fill(order, filled, pen, "BAR_BREACH_ADVERSE_FILL")
+                        )
+                elif abs(bar_low - order.limit_price) <= tol:
                     filled, consumed = self._consume_queue_and_fill(order, sell_flow)
                     sell_flow -= consumed
                     reason = "BAR_TOUCH_QUEUE_FILL" if filled > 0.0 else "BAR_TOUCH_QUEUE_BLOCKED"
                     events.append(self._apply_fill(order, filled, 0.0, reason))
             else:
-                if bar_high > order.limit_price:
+                if bar_high > order.limit_price + tol:
                     breach_bps = (bar_high - order.limit_price) / order.limit_price * 10_000.0
                     pen = max(base_penalty, breach_bps * 0.25)
-                    order.queue_ahead_usd = 0.0
-                    filled = order.remaining_notional_usd
-                    events.append(self._apply_fill(order, filled, pen, "BAR_BREACH_ADVERSE_FILL"))
-                elif bar_high == order.limit_price:
+                    filled = min(order.remaining_notional_usd, buy_flow)
+                    if filled <= 1e-12:
+                        events.append(
+                            self._apply_fill(order, 0.0, pen, "BAR_BREACH_HOLD_NO_FLOW")
+                        )
+                    else:
+                        order.queue_ahead_usd = 0.0
+                        buy_flow -= filled
+                        events.append(
+                            self._apply_fill(order, filled, pen, "BAR_BREACH_ADVERSE_FILL")
+                        )
+                elif abs(bar_high - order.limit_price) <= tol:
                     filled, consumed = self._consume_queue_and_fill(order, buy_flow)
                     buy_flow -= consumed
                     reason = "BAR_TOUCH_QUEUE_FILL" if filled > 0.0 else "BAR_TOUCH_QUEUE_BLOCKED"
@@ -464,3 +489,31 @@ class QueueAwarePerpSimulator:
             status=order.status,
             reason=reason,
         )
+
+
+def summarize_fill_events(events: Iterable[FillSimulationEvent]) -> dict[str, Any]:
+    """把一次推演的成交事件汇总为执行真实性指标（供回测报告/看板展示）。
+
+    返回字段：事件数、成交笔数、成交名义额、按成交额加权的逆向选择 bps、
+    “击穿但无主动流量（保守持有）”次数、“队列未消化阻塞”次数，以及按 reason 的分布。
+    """
+    seq = list(events)
+    fills = [e for e in seq if e.filled_delta_usd > 0.0]
+    filled_usd = round(sum(e.filled_delta_usd for e in fills), 6)
+    weighted_adverse = (
+        round(sum(e.filled_delta_usd * e.adverse_selection_bps for e in fills) / filled_usd, 4)
+        if filled_usd > 0.0
+        else 0.0
+    )
+    reasons: dict[str, int] = {}
+    for event in seq:
+        reasons[event.reason] = reasons.get(event.reason, 0) + 1
+    return {
+        "event_count": len(seq),
+        "fill_count": len(fills),
+        "filled_notional_usd": filled_usd,
+        "weighted_adverse_selection_bps": weighted_adverse,
+        "hold_no_flow_count": reasons.get("BAR_BREACH_HOLD_NO_FLOW", 0),
+        "queue_blocked_count": reasons.get("BAR_TOUCH_QUEUE_BLOCKED", 0),
+        "reasons": dict(sorted(reasons.items())),
+    }

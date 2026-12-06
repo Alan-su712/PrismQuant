@@ -69,7 +69,7 @@ Individuals cannot out-spend HFT firms on co-located FPGAs or million-dollar sat
 PrismQuant enforces hard walls between all three layers:
 
 - **Pure-Math CTA Makes Exposure Decisions (`pure_math_cta`)**  
-  Blends cross-sectional momentum (CSMOM), multi-horizon time-series momentum (TSMOM), real orderflow imbalance (OFI), and OI/funding signals. Uses **Ledoit-Wolf covariance shrinkage + Quadratic Programming (QP)** to compute optimal relative weights $w_i^*$, then scales portfolio gross leverage via **Volatility Targeting** ($\sigma_p = \sqrt{w^{*T}\Sigma_{\text{ann}} w^*}$), **HMM 4-State High-Vol De-Risking**, and smooth drawdown throttling. 100% deterministic math, zero hallucination, fully reproducible.
+  Blends cross-sectional momentum (CSMOM), multi-horizon time-series momentum (TSMOM), real orderflow imbalance (OFI), and OI/funding signals. Uses **Ledoit-Wolf covariance shrinkage + Quadratic Programming (QP)** to compute optimal relative weights $w_i^*$, then scales portfolio gross leverage via **Volatility Targeting** ($\sigma_p = \sqrt{w^{*T}\Sigma_{\text{ann}} w^*}$), **HMM 4-State High-Vol De-Risking**, and smooth drawdown throttling. Deterministic math (identical data and parameters produce identical results), zero hallucination, fully reproducible.
 - **Alpha-X v2 Handles Tactical Execution (`ConvexityExecutionFSM`)**  
   Instead of fighting CTA direction, Alpha-X v2 inspects 15m Kaufman Efficiency Ratio (KER), Bollinger squeeze alignment, and volume impulse on CTA selections—adding modest convexity on aligned squeezes, cooling overextended entries with deep Maker limit orders, and enforcing server-side ATR hard stops, `1.65R` auto-breakeven, partial profit locks, and trailing stops while keeping liquidation prices far outside normal risk bounds.
 - **LLMs Stay Read-Only (Zero Access to the Order Button)**  
@@ -107,7 +107,7 @@ Rather than forcing you to mine factors on bare OHLCV candles, Lumen OS runs on 
 The local Web Terminal (`http://127.0.0.1:8770/`) supports instant **English / 简体中文 / 繁體中文** switching, Light and Dark aurora-glass themes, and **isolated multi-tab workspaces**—open `?venue=schwab` for US equities in one tab and `?venue=binance` for crypto in another without state collisions.
 
 - **US Equities Workspace (TradFi)**: Schwab / IBKR / Alpaca / Tradier connectivity, interactive candlesticks, Signal Radar, `pure_math_cta`, `broad_quant_50`, `intraday_pulse`, and **Frontier Lab 1.0** (10D math manifold, `SE-SymEvo`, `CSEvo`, and 2008 Lehman stress sandbox).
-- **24/7 Crypto Derivatives Workspace (Crypto Omni)**: Unified execution across Binance / Bybit / OKX / Bitget / Gate.io / KuCoin / Hyperliquid, powered by **Pure-Math CTA × Alpha-X v2** and the **`PrismChronos` 64B zero-copy HLC WAL deterministic kernel (`0.90M eps`)**.
+- **24/7 Crypto Derivatives Workspace (Crypto Omni)**: Unified execution across Binance / Bybit / OKX / Bitget / Gate.io / KuCoin / Hyperliquid, powered by **Pure-Math CTA × Alpha-X v2** and the **`PrismChronos` 64B fixed-record HLC WAL deterministic kernel (measured on our dev box: ~3.8M write eps / ~12.7M verify eps; hardware- and load-dependent, reproducible via `pquant chronos-bench`)**.
 - **Independent Trading Terminal**: Interactive multi-timeframe charts (pan/zoom, dual-axis crosshair pills, bar countdown, SMA/EMA/BOLL/VWAP/MACD/RSI), full-market symbol search with strict venue isolation, direct Binance public WebSocket L2/ticks, US-equity L1 proxy quotes (Yahoo/broker) with explicit `feed_source` and market-closed badge (never presented as exchange-tape NBBO), and a 4-layer live safety gate (`KILL_SWITCH` + `PrismVault` + single-order cap + exact-ticker confirmation modal). Offline/fallback quote sources are rejected for live orders.
 - **Prediction Markets (Route A)**: Deribit options surface pricing, zero-fee slow-event LP market making, `PrismMind` 5-Agent anti-hallucination reasoning, and verified multi-leg arbitrage.
 - **Security, Agent Co-Piloting & Microkernel**: **PrismVault** (Argon2id + AES-256-GCM + TOTP + HMAC audit chain, supporting timed auto-seal or permanent local unseal), native **STDIO MCP Server** with one-click setup for 7 AI coding clients (`pquant agent init --client all`), hot-pluggable **Microkernel Plugin Harness**, local CPU/GPU memory governor (preserving Ollama VRAM), and a co-located cloud-executor **deployment template** (`deploy/cloud-executor/`; daemon not shipped, `<5ms` is the co-location siting goal).
@@ -124,7 +124,7 @@ You will spend months cleaning data, watching hypotheses you loved die out-of-sa
 
 Because of that, PrismQuant draws a permanent, non-negotiable line between what is open and what stays private:
 
-- **100% Open-Source**: The complete local-first engineering stack, Lumen OS research operating system, DuckDB rich warehouse framework, the generic mathematical skeleton of Pure-Math CTA × Alpha-X v2, Independent Trading Terminal, PrismVault, MCP Server, Plugin Harness, and anti-lookahead guards.
+- **Open-Source (excluding the private assets below)**: The complete local-first engineering stack, Lumen OS research operating system, DuckDB rich warehouse framework, the generic mathematical skeleton of Pure-Math CTA × Alpha-X v2, Independent Trading Terminal, PrismVault, MCP Server, Plugin Harness, and anti-lookahead guards.
 - **Permanently Private (Never Published, Never Committed)**: **Private Model Fingerprints, personal training records and weight checkpoints, and live production strategy / parameter fingerprints.**
 
 This isn't gatekeeping—it is basic market physics. **A public GitHub repo containing ready-to-profit live parameter fingerprints is a contradiction in terms.** Even if a set of parameters worked yesterday, crowding and adverse selection would kill its edge within days of going public.
@@ -278,7 +278,7 @@ When full direct egress is impossible (e.g. Schwab direct OK, Binance blocked, Y
 
 - [Architecture Whitepaper (`ARCHITECTURE.md`)](ARCHITECTURE.md)
 - [Industrial Quant Blueprint (`docs/INDUSTRIAL_QUANT_BLUEPRINT.md`)](docs/INDUSTRIAL_QUANT_BLUEPRINT.md)
-- [Security & PrismVault (`SECURITY.md`)](SECURITY.md) · [Release Signing & Verification (`docs/RELEASE_SIGNING.md`)](docs/RELEASE_SIGNING.md)
+- [Security & PrismVault (`SECURITY.md`)](SECURITY.md) · [Release Signing & Verification (`docs/RELEASE_SIGNING.md`)](docs/RELEASE_SIGNING.md) · [Claims & Evidence (`docs/CLAIMS.md`)](docs/CLAIMS.md) · [Execution Realism (`docs/EXECUTION_REALISM.md`)](docs/EXECUTION_REALISM.md)
 - [User Manual (`docs/USER_MANUAL.md`)](docs/USER_MANUAL.md) · [Live Risk Manual (`docs/LIVE_TRADING_MANUAL.md`)](docs/LIVE_TRADING_MANUAL.md) · [CLI Cheatsheets (`docs/commands/`)](docs/commands/COMMANDS_EN.txt)
 - [H1–H35 Falsification Archive (`docs/research/STRATEGY_LIBRARY.md`)](docs/research/STRATEGY_LIBRARY.md) · [Machine Ledger (`falsification_ledger.json`)](docs/research/falsification_ledger.json)
 - [Contributing (`CONTRIBUTING.md`)](CONTRIBUTING.md) · [Apache-2.0 License (`LICENSE`)](LICENSE)
