@@ -1,0 +1,134 @@
+"""Init 进程（M1）hermetic 测试：不联网、不依赖真实看板。"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import time
+from types import SimpleNamespace
+
+from quant_system.ops import init_supervisor as svc
+
+
+def _sleep_cmd(seconds: int = 30) -> list[str]:
+    return [sys.executable, "-c", f"import time; time.sleep({seconds})"]
+
+
+def _wait_status(supervisor: svc.InitSupervisor, name: str, targets: tuple[str, ...], timeout_s: float = 10.0):
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        supervisor.poll()
+        state = supervisor.state(name)
+        if state is not None and state.status in targets:
+            return state
+        time.sleep(0.05)
+    raise AssertionError(f"{name} 未在 {timeout_s}s 内进入 {targets}，当前={supervisor.state(name)}")
+
+
+def test_start_status_and_stop_hermetic(tmp_path):
+    supervisor = svc.InitSupervisor(app_dir=tmp_path)
+    spec = svc.ServiceSpec(name="sleeper", argv=_sleep_cmd(30))
+    state = supervisor.start(spec, attach=False)
+
+    assert state.pid and svc.pid_alive(state.pid)
+    assert svc.role_pid_path(tmp_path, "sleeper").read_text(encoding="utf-8").strip() == str(state.pid)
+    snapshot = svc.read_state(tmp_path)
+    assert snapshot["services"]["sleeper"]["status"] == "running"
+    assert snapshot["services"]["sleeper"]["pid"] == state.pid
+
+    stopped = supervisor.stop("sleeper")
+    assert stopped.status == "stopped"
+    assert not svc.pid_alive(state.pid)
+    assert svc.read_state(tmp_path)["services"]["sleeper"]["status"] == "stopped"
+
+
+def test_child_exit_is_classified(tmp_path):
+    supervisor = svc.InitSupervisor(app_dir=tmp_path)
+    quick = svc.ServiceSpec(name="quick", argv=[sys.executable, "-c", "print('hi')"])
+    supervisor.start(quick, attach=False)
+    state = _wait_status(supervisor, "quick", ("stopped", "exited"))
+    assert state.exit_code == 0
+    assert state.status == "stopped"
+
+
+def test_restart_increments_backoff_without_sleep(tmp_path):
+    supervisor = svc.InitSupervisor(app_dir=tmp_path)
+    spec = svc.ServiceSpec(name="flap", argv=_sleep_cmd(30))
+    supervisor.start(spec, attach=False)
+    new_state, delay = supervisor.restart(spec)
+    try:
+        assert delay == 2.0
+        assert new_state.restarts == 1
+        assert new_state.pid and svc.pid_alive(new_state.pid)
+    finally:
+        supervisor.stop_all()
+
+
+def test_attach_to_existing_pid(tmp_path):
+    proc = subprocess.Popen(_sleep_cmd(30))
+    try:
+        svc.role_pid_path(tmp_path, "shared").parent.mkdir(parents=True, exist_ok=True)
+        svc.role_pid_path(tmp_path, "shared").write_text(str(proc.pid), encoding="utf-8")
+        supervisor = svc.InitSupervisor(app_dir=tmp_path)
+        state = supervisor.start(svc.ServiceSpec(name="shared", argv=_sleep_cmd(30)))
+        assert state.attached is True
+        assert state.pid == proc.pid
+        assert svc.pid_alive(proc.pid)
+    finally:
+        proc.terminate()
+        proc.wait(timeout=5)
+        svc.role_pid_path(tmp_path, "shared").unlink(missing_ok=True)
+
+
+def test_stop_from_state_terminates_live_pid(tmp_path):
+    proc = subprocess.Popen(_sleep_cmd(30))
+    try:
+        state_dir = svc.state_path(tmp_path).parent
+        state_dir.mkdir(parents=True, exist_ok=True)
+        svc.state_path(tmp_path).write_text(
+            json.dumps(
+                {
+                    "schema": svc.STATE_SCHEMA,
+                    "app_dir": str(tmp_path),
+                    "services": {"dash": {"name": "dash", "pid": proc.pid, "status": "running"}},
+                }
+            ),
+            encoding="utf-8",
+        )
+        result = svc.stop_from_state(tmp_path)
+        assert "dash" in result["alive"]
+        assert "dash" in result["stopped"]
+        proc.wait(timeout=5)
+        assert not svc.pid_alive(proc.pid)
+        assert svc.read_state(tmp_path)["services"]["dash"]["status"] == "stopped"
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+
+
+def test_cli_status_json_and_text_render(tmp_path, capsys):
+    supervisor = svc.InitSupervisor(app_dir=tmp_path)
+    supervisor.start(svc.ServiceSpec(name="sleeper", argv=_sleep_cmd(30)), attach=False)
+    try:
+        rc = svc.cli_service(SimpleNamespace(action="status", json=True, app_dir=str(tmp_path)))
+        assert rc == 0
+        payload = json.loads(capsys.readouterr().out)
+        assert "sleeper" in payload["services"]
+        text = svc.render_status_text(payload)
+        assert "sleeper" in text and "running" in text
+
+        rc = svc.cli_service(SimpleNamespace(action="stop", json=True, app_dir=str(tmp_path), force=False))
+        assert rc == 0
+        stopped = json.loads(capsys.readouterr().out)
+        assert "sleeper" in stopped["stopped"]
+    finally:
+        supervisor.stop_all()
+
+
+def test_build_default_specs_flags():
+    specs = {spec.name: spec for spec in svc.build_default_specs(port=8811, open_browser=True)}
+    assert set(specs) == {"dashboard", "paper"}
+    assert "--port" in specs["dashboard"].argv and "8811" in specs["dashboard"].argv
+    assert "--open" in specs["dashboard"].argv
+    assert specs["paper"].argv[-1].endswith("paper")

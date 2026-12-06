@@ -220,6 +220,11 @@ pquant data status
 # 1. 一键同时拉起 Web 看板 (8770) 与模拟盘引擎
 pquant up --port 8770
 
+# 1b. 查看 / 体面停止 pquant up 拉起的服务（状态与日志见 .runtime/quant_system/）
+pquant service status
+pquant service logs --name dashboard --tail 80
+pquant service stop
+
 # 2. 双市场多标签页独立访问（互不串台）
 #    美股工作区：http://127.0.0.1:8770/?venue=schwab
 #    币安工作区：http://127.0.0.1:8770/?venue=binance

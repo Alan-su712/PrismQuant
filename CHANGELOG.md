@@ -15,6 +15,13 @@ All notable changes to **PrismQuant** are documented in this file.
 - 发布自动化：新增 `.github/workflows/release.yml`（quality → build + Ed25519 签名 manifest → PyPI trusted publishing → GitHub Release，需仓库侧配置 PyPI Trusted Publisher 与签名 seed secret）；新增 `scripts/prepare_public_repo.py` 干净公开仓 seed（只导出 HEAD 跟踪文件，排除私有数据/模型/运行时，保留 `research/trials.csv` 公开证据、不复制 `.git`）与 6 个 hermetic 测试。
 - 验证：本次改动后全量 `835 passed, 1 skipped, 14 deselected`；`ruff --select F`、模块契约、发布审计均通过。
 
+### Init 式进程管理（M1，`pquant up` 重构）
+- 新增 `quant_system/ops/init_supervisor.py`：本机 init 进程按角色拉起/轮询/重启/停止服务（看板、模拟盘），角色状态原子落盘到 `.runtime/quant_system/services.json`、pid 文件与日志分流到 `.runtime/quant_system/logs/<role>.log`。
+- 能力：异常退出按既有 2s→4s→8s→16s→32s→60s 指数退避重启（`--no-restart` 关闭）、15s 周期健康探测（仅告警不误杀）、退出时统一 terminate→wait→kill 不残留孤儿；支持 attach 已存活角色；Windows 用 `GetExitCodeProcess == STILL_ACTIVE` 判活（避免把已退出但句柄未回收的进程当存活）。
+- `pquant up` 现在走该 init 循环（UX 与参数保持兼容）；新增 `pquant service status|stop|logs --name <dashboard|paper>`，可在另一个终端查询/体面停止/查看日志。
+- 测试：`tests/quant_system/test_init_supervisor.py` 7 个 hermetic 用例（启动/分类退出/退避重启/attach/状态停止/CLI JSON/默认角色参数），不联网、不依赖真实看板；模块契约同步为 249 模块 / 834 条边 / 0 违规。
+- 诚实边界：这是本机单机进程监督，不是容器/权限隔离；插件仍进程内执行，真沙箱属于 M2（见 ROADMAP v1.0.0）。
+
 ### 数据 onboarding（`pquant data` CLI）
 - 新增 `pquant data init --demo`：零网络写入确定性演示数据（`source=offline_deterministic_benchmark`，合成行情、禁止实盘依据），让新装 Lumen OS 五实验室立即有数据可看。
 - 新增 `pquant data sync`：经统一 K 线服务同步真实富微观数据入本机 DuckDB 仓，逐标的 20s 硬截止，网络不可达时返回清晰错误而不是挂死。

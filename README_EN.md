@@ -189,6 +189,12 @@ pip install --upgrade pip && pip install -e .
 # 1. Start Web Dashboard (8770) + Paper Engine together
 pquant up --port 8770
 
+# 1b. Inspect / stop the services started by `pquant up`
+#     (state and logs live under .runtime/quant_system/)
+pquant service status
+pquant service logs --name dashboard --tail 80
+pquant service stop
+
 # 2. Isolated Multi-Tab Workspaces (run side-by-side)
 #    US Equities: http://127.0.0.1:8770/?venue=schwab
 #    Binance:     http://127.0.0.1:8770/?venue=binance
