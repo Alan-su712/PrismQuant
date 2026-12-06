@@ -23,6 +23,7 @@ python scripts/frontend_audit.py # 前端体积/i18n 契约
 | HMM 4 状态 Baum-Welch 3000 根约 40ms（numba）/ 纯 NumPy 回退约 0.5–1s | `quant_system/research_os/hmm_regime.py` `_get_numba_kernels()`；`tests/quant_system/test_hmm_accel.py` | numba 为可选依赖 `pip install -e ".[accel-cpu]"`；无 numba 自动回退，状态逐位一致、gamma ≤1e-7 |
 | PrismChronos 64B WAL：写入约 3.8M 事件/秒、校验约 12.7M 事件/秒 | `pquant chronos-bench --json`（50k 事件合成负载） | 本机测量，硬件/系统差异大；不是交易所真实吞吐承诺 |
 | CSV/parquet 富数据仓 DuckDB 读取：12 标的 × 3000 根约 0.55–0.62s | `resolve_universe_panel` 批量读取路径；`load_rich_bars_many` | 磁盘缓存/首次查询影响；数据仓越大越慢 |
+| 扩展性（合成行情、fast 模式）：24 标的×400 根约 0.5s；120 标的×1200 根约 16s；200 标的×1500 根约 40s；Python 峰值分配约 114MB | `python scripts/scalability_bench.py --symbols 200 --bars 1500 --json`；`tests/quant_system/test_scalability_smoke.py` | 合成行情、本机 CPU；耗时随标的数近似线性（每标的一次特征+HMM 计算）；不含数据读取/磁盘 IO；真实数据仓需另加 IO 时间 |
 
 ## 2. 正确性与前视防护
 
@@ -32,7 +33,7 @@ python scripts/frontend_audit.py # 前端体积/i18n 契约
 | OOS 20% 盲测 + 最短 20 天样本量闸门；样本不足时明确“禁止实盘” | `cta_engine.py` OOS gate；`tests/quant_system/test_cta_backtest_hardening.py` | 门槛是启发式（20 天、DSR≥0.55、Sharpe≥0.5、回撤≤18%），不是统计定理 |
 | 因果 HMM（只用 `train_end` 之前数据拟合，前向滤波） | `hmm_regime.py` `_forward_filter_causal`；`test_cta_backtest_hardening.py` 未来数据扰动测试 | “因果”指不使用未来信息，不代表模型正确 |
 | Walk-Forward 只在 OOS 区域有效；样本不足回退并显式标注 | `cta_engine.py` walk_forward；`sample_region`/`note_cn` | 回退模式不是严格样本外 |
-| 队列感知成交：浮点容差触价、击穿按主动流量封顶、零流量保守持有 | `pulse_kernel/queue_sim_engine.py`；`tests/quant_system/test_queue_realism.py`；[`docs/EXECUTION_REALISM.md`](EXECUTION_REALISM.md) | 不建模逐档深度/撤单竞争/延迟/最小手数；OHLCV 流量为区间近似；CTA 回测**尚未接入**该队列模型 |
+| 队列感知成交：浮点容差触价、击穿按主动流量封顶、零流量保守持有 | `pulse_kernel/queue_sim_engine.py`；`tests/quant_system/test_queue_realism.py`；[`docs/EXECUTION_REALISM.md`](EXECUTION_REALISM.md)；`pquant kernel-bench --json` 的 `pulse_kernel.queue_fill_metrics` | 不建模逐档深度/撤单竞争/延迟/最小手数；OHLCV 流量为区间近似；CTA 回测**尚未接入**该队列模型 |
 | 审计链可检测尾部截断/清空/删文件/v1 降级 | `tests/quant_system/test_audit_credibility_fixes.py::test_audit_chain_detects_*`；`.watermark.json` HMAC | 防篡改不等于防本机管理员删除整个目录；备份需用户自管 |
 | 合成数据不晋级冠军、不出实盘提案；Chronos 消融标注“合成行情压力测试” | `research_os/ai_central_dispatcher.py`；`tests/quant_system/test_release_hardening_round5.py`；ablation `simulation.is_synthetic` | 仅覆盖 Research OS 赛马/提案链路；其他模块若用合成数据需各自标注 |
 

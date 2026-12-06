@@ -30,6 +30,7 @@ from quant_system.prism_core.pulse_kernel.queue_sim_engine import (
     estimate_funding_carry_apr,
     estimate_funding_carry_breakdown,
     get_tiered_mmr,
+    summarize_fill_events,
 )
 from quant_system.prism_core.pulse_kernel.reflex_orchestrator import (
     CryptoStrategyManifest,
@@ -62,4 +63,5 @@ __all__ = [
     "estimate_funding_carry_apr",
     "estimate_funding_carry_breakdown",
     "get_tiered_mmr",
+    "summarize_fill_events",
 ]

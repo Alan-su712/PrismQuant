@@ -320,7 +320,7 @@ pquant channel-doctor --host api.binance.com:443 --json
 - [系统架构白皮书 (`ARCHITECTURE.md`)](ARCHITECTURE.md)
 - [四层工业量化蓝图 (`docs/INDUSTRIAL_QUANT_BLUEPRINT.md`)](docs/INDUSTRIAL_QUANT_BLUEPRINT.md)
 - [安全模型与 PrismVault (`SECURITY.md`)](SECURITY.md) · [发布签名与校验 (`docs/RELEASE_SIGNING.md`)](docs/RELEASE_SIGNING.md)
-- [前端可维护性说明 (`docs/FRONTEND.md`)](docs/FRONTEND.md) · [只读审计脚本 (`scripts/frontend_audit.py`)](scripts/frontend_audit.py)
+- [前端可维护性说明 (`docs/FRONTEND.md`)](docs/FRONTEND.md) · [只读审计脚本 (`scripts/frontend_audit.py`)](scripts/frontend_audit.py) · [扩展性基准 (`scripts/scalability_bench.py`)](scripts/scalability_bench.py)
 - [宣称与证据对照表 (`docs/CLAIMS.md`)](docs/CLAIMS.md) — 所有性能/安全/研究数字如何复现、边界在哪
 - [执行真实性模型 (`docs/EXECUTION_REALISM.md`)](docs/EXECUTION_REALISM.md) — 队列感知撮合建模了什么、没建模什么
 - [命令行与使用手册 (`docs/USER_MANUAL.md`)](docs/USER_MANUAL.md) · [实盘风控铁律 (`docs/LIVE_TRADING_MANUAL.md`)](docs/LIVE_TRADING_MANUAL.md) · [三语命令速查 (`docs/commands/`)](docs/commands/COMMANDS_ZH_CN.txt)
