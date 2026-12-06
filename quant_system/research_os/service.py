@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import math
+import os
 import threading
 import time
 from datetime import datetime, timezone
@@ -99,6 +100,45 @@ def _fit_hmm_cached(
     return res
 
 
+# ---------------------------------------------------------------------------
+# 实时行情回退的硬截止：半死代理/网络黑洞会让 TLS 握手长时间不返回，
+# 导致研究类 HTTP 端点被网络阻塞拖死（数据仓可用时不会走到网络回退）。
+# 这里给回退设一个可配置硬截止，超时直接走离线合成兜底。
+# ---------------------------------------------------------------------------
+_NETWORK_FALLBACK_DEADLINE_S = 6.0
+
+
+def _network_fallback_deadline() -> float:
+    try:
+        raw = str(os.environ.get("PRISMQUANT_RESEARCH_NET_DEADLINE_S") or "").strip()
+        if raw:
+            return max(1.0, min(30.0, float(raw)))
+    except (TypeError, ValueError):
+        pass
+    return _NETWORK_FALLBACK_DEADLINE_S
+
+
+def _fetch_market_klines_bounded(**kwargs: Any) -> dict[str, Any]:
+    """带硬截止的 fetch_market_klines 包装（守护线程不阻塞请求线程；超时抛 TimeoutError）。"""
+    box: dict[str, Any] = {}
+    done = threading.Event()
+
+    def _run() -> None:
+        try:
+            box["value"] = fetch_market_klines(**kwargs)
+        except BaseException as exc:  # noqa: BLE001
+            box["error"] = exc
+        finally:
+            done.set()
+
+    threading.Thread(target=_run, name="pq-research-net-fallback", daemon=True).start()
+    if not done.wait(_network_fallback_deadline()):
+        raise TimeoutError("实时行情回退超过硬截止，已切换离线合成兜底")
+    if "error" in box:
+        raise box["error"]
+    return box["value"]  # type: ignore[return-value]
+
+
 def generate_deterministic_benchmark_candles(
     symbol: str = "BTCUSDT",
     interval: str = "15m",
@@ -155,7 +195,7 @@ def resolve_research_candles(
 
     # 2) 回退到实时/公共行情接口（Binance Vision 现已完整保留 12 字段订单流）
     try:
-        res = fetch_market_klines(
+        res = _fetch_market_klines_bounded(
             market=market,
             symbol=symbol,
             interval=interval,
