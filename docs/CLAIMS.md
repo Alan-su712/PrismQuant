@@ -76,3 +76,12 @@ pquant release-audit
 python scripts/frontend_audit.py
 pytest tests -q
 ```
+
+## 8. 进程与服务管理（M1）
+
+| 宣称 | 证据 | 边界 |
+|---|---|---|
+| `pquant up` 是“本机 init”：按角色拉起看板/模拟盘，异常退出指数退避重启，退出时统一回收子进程 | `quant_system/ops/init_supervisor.py`；`tests/quant_system/test_init_supervisor.py`（7 例，hermetic） | 单机进程监督，非容器/权限隔离；健康探测连续失败只告警不重启 |
+| 服务状态可跨终端查询与停止，日志按角色分流 | `.runtime/quant_system/services.json`、`services/<role>.pid`、`logs/<role>.log`；`pquant service status/stop/logs` | 状态文件由 `pquant up` 进程写入；`service stop` 对 Windows 控制台子进程使用 `taskkill /F`（强制终止，状态已先落盘） |
+| attach 已存活角色、Windows 判活基于进程退出码而非仅句柄 | `InitSupervisor.start(attach=True)`、`pid_alive()` 用 `GetExitCodeProcess == STILL_ACTIVE` | 无法判定的 pid 视为不存活并清理，避免错误 attach |
+
