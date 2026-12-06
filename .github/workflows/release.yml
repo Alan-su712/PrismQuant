@@ -217,7 +217,7 @@ jobs:
       contents: read
     steps:
       - name: Download signed release artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: release-dist
           path: dist
@@ -243,7 +243,7 @@ jobs:
       contents: write
     steps:
       - name: Download signed release artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: release-dist
           path: dist
