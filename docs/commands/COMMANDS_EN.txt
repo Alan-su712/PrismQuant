@@ -1,5 +1,5 @@
 ================================================================================
-  PrismQuant · Lumen OS (v0.10.0+) CLI Command Cheatsheet (English)
+  PrismQuant · Lumen OS (v0.11.0+) CLI Command Cheatsheet (English)
   Repo Root: F:\PrismQuant   |   Default Dashboard: http://127.0.0.1:8770/
   Isolated Multi-Tab Workspaces:
     US Equities (Schwab): http://127.0.0.1:8770/?venue=schwab

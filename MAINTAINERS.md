@@ -1,6 +1,6 @@
 # Maintainers
 
-**Current for:** PrismQuant `0.10.0` (first public release, 2026-12-06)
+**Current for:** PrismQuant `0.11.0` (first public release, 2026-12-06)
 **Last reviewed:** 2026-12-06
 **Scope:** This file is the source of truth for who maintains PrismQuant, what each role owns, and how maintainer status is granted, renewed, or retired. Governance rules live in [`GOVERNANCE.md`](GOVERNANCE.md).
 
@@ -14,7 +14,7 @@ PrismQuant is an independent, self-funded open-source project. Maintainer status
 | --- | --- | --- | --- |
 | Alan | [@Alan-su712](https://github.com/Alan-su712) | Lead maintainer (interim BDFL) | Release signing and verification, security response, core architecture, `research_os`, `prism_core` |
 
-At `0.10.0` this is a single-maintainer project. That is a real bus-factor risk, and it is stated here rather than hidden: growing the roster is an explicit project goal (see [`GOVERNANCE.md`](GOVERNANCE.md) §2), not a claim of institutional backing. No company, foundation, or sponsor currently governs the project.
+At `0.11.0` this is a single-maintainer project. That is a real bus-factor risk, and it is stated here rather than hidden: growing the roster is an explicit project goal (see [`GOVERNANCE.md`](GOVERNANCE.md) §2), not a claim of institutional backing. No company, foundation, or sponsor currently governs the project.
 
 There are no emeritus maintainers yet.
 
@@ -22,8 +22,8 @@ There are no emeritus maintainers yet.
 
 - **Lead maintainer** — Final decision-maker during the BDFL phase (see `GOVERNANCE.md` §2). Owns repository administration, the offline release-signing key ceremony, security coordination, and maintenance of the governance files. May delegate any duty in writing (issue, PR, or this file) but remains accountable for it.
 - **Maintainer** — Reviews and merges pull requests, triages issues, mentors contributors, enforces the Code of Conduct, keeps documentation and the claims ledger honest, and participates in release sign-off. All maintainers are expected to be able to run the release checklist.
-- **Release manager** — Named per release. Runs the release checklist, builds and signs artifacts, verifies them from a clean machine, publishes, and writes release notes. At `0.10.0` this is the lead maintainer; once a council exists, the role rotates by release or quarter.
-- **Security responder** — Owns private vulnerability reports, coordinates fixes and disclosure, and maintains the supported-version table in [`SECURITY.md`](SECURITY.md). At `0.10.0` this is the lead maintainer. The responder may pull in any maintainer with relevant expertise under a private need-to-know arrangement.
+- **Release manager** — Named per release. Runs the release checklist, builds and signs artifacts, verifies them from a clean machine, publishes, and writes release notes. At `0.11.0` this is the lead maintainer; once a council exists, the role rotates by release or quarter.
+- **Security responder** — Owns private vulnerability reports, coordinates fixes and disclosure, and maintains the supported-version table in [`SECURITY.md`](SECURITY.md). At `0.11.0` this is the lead maintainer. The responder may pull in any maintainer with relevant expertise under a private need-to-know arrangement.
 - **Area reviewer** — A trusted, non-maintainer contributor who regularly reviews a specific area. Area reviewers are credited in release notes but do not gain merge rights, release-key access, or a vote unless they become maintainers through §3.
 
 ---
@@ -142,10 +142,10 @@ Governance changes follow `GOVERNANCE.md` §10. They are not edited silently as 
 ## 8. Contact
 
 - **Security reports:** GitHub Security Advisories on the repository (preferred), or the private channel described in [`SECURITY.md`](SECURITY.md). Do not open a public issue with exploit details.
-- **Code of Conduct reports:** `conduct@<project-domain-TODO>` (placeholder; see the TODO note below), or a private message to any maintainer listed in §1. If the report concerns the lead, contact another maintainer or use the GitHub private advisory channel.
+- **Code of Conduct reports:** the private GitHub channel (https://github.com/Alan-su712/PrismQuant/security/advisories/new), or a private message to any maintainer listed in §1. If the report concerns the lead, contact another maintainer or use the GitHub private advisory channel.
 - **General project questions:** GitHub Issues and GitHub Discussions. Please do not cold-email maintainers for support.
 
-> **TODO before public launch:** replace `<project-domain-TODO>` with the registered project domain and create the `conduct@` mailbox (plus any alias used by `SECURITY.md`). Until that mailbox exists, use the GitHub private channels above. See `docs/LAUNCH_PLAYBOOK.md` for the launch checklist item that tracks this.
+> **Contact policy:** no project e-mail domain is registered yet. Reports go through the private GitHub advisory channel above; a domain mailbox may be added later without changing this policy.
 
 ---
 

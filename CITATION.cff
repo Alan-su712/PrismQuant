@@ -12,7 +12,7 @@ authors:
   # CFF 1.2.0 has no "type" discriminator for organizations: an entity is
   # identified by its shape (a "name" with no person-only fields).
   - name: "PrismQuant Contributors"
-version: "0.10.0"
+version: "0.11.0"
 date-released: 2026-12-06
 license: Apache-2.0
 repository-code: "https://github.com/Alan-su712/PrismQuant"
