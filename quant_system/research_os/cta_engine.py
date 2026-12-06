@@ -64,7 +64,8 @@ def _segment_metrics(
         "max_drawdown_pct": round(mdd, 2),
         "win_rate_pct": round(win, 1),
         "turnover": round(float(np.sum(turnover_arr)), 2),
-        "dsr_prob": _deflated_sharpe_ratio(sharpe, max(10, int(round(sample_days * 4.0))), n_trials=n_trials),
+        # 日频校准夏普的独立观测数≈样本天数；旧实现乘 4 虚增样本量，DSR 置信度被系统性高估。
+        "dsr_prob": _deflated_sharpe_ratio(sharpe, max(1, int(round(sample_days))), n_trials=n_trials),
     }
 
 
@@ -580,7 +581,10 @@ def run_pure_math_cta_pipeline(
     # 4 折滚动前进验证（Walk-Forward 多折盲测切片，避免只看最后单一 20% 切分的运气波动）
     wf_folds: list[dict[str, Any]] = []
     n_wf = 4
-    wf_start = max(40, int(T * 0.35))
+    # Walk-Forward 必须只用样本外切片：OOS 段不足 4 窗×16 根时退回全样本滚动回放并显式标注。
+    oos_wf_bars = int(T - oos_split)
+    oos_region_sufficient = bool(oos_wf_bars >= n_wf * 16)
+    wf_start = int(oos_split) if oos_region_sufficient else max(40, int(T * 0.35))
     wf_span = max(1, (T - wf_start) // n_wf)
     for fi in range(n_wf):
         s0 = wf_start + fi * wf_span
@@ -604,7 +608,15 @@ def run_pure_math_cta_pipeline(
         "total_folds": len(wf_folds),
         "mean_oos_sharpe": round(float(np.mean([f["sharpe"] for f in wf_folds])), 2) if wf_folds else 0.0,
         "median_oos_return_pct": round(float(np.median([f["return_pct"] for f in wf_folds])), 2) if wf_folds else 0.0,
-        "wf_passed": bool(len(wf_folds) >= 3 and wf_pos >= max(2, len(wf_folds) - 1)),
+        "sample_region": "oos_20" if oos_region_sufficient else "full_range_fallback",
+        "note_cn": (
+            "仅使用 80/20 盲测切分后的最近 20% 样本外区间做 4 窗滚动前向验证"
+            if oos_region_sufficient
+            else f"样本外仅 {oos_wf_bars} 根（< {n_wf * 16} 根），退回全样本滚动回放，非严格 Walk-Forward，仅作参考"
+        ),
+        "wf_passed": bool(
+            oos_region_sufficient and len(wf_folds) >= 3 and wf_pos >= max(2, len(wf_folds) - 1)
+        ),
     }
 
     # BTC / 主锚定资产单跑 vs 非 BTC 多资产对照（实证阿瑞 [15:48-17:20] 洞见）
@@ -627,7 +639,16 @@ def run_pure_math_cta_pipeline(
     is_sr = m_hifi_is["sharpe"]
     oos_sr = m_hifi_oos["sharpe"]
     oos_retention_pct = round(max(-100.0, min(200.0, (oos_sr / is_sr) * 100.0)), 1) if is_sr > 0.3 else (100.0 if oos_sr >= is_sr else 0.0)
-    passed_oos_gate = m_hifi_oos["sharpe"] >= 0.5 and m_hifi_oos["max_drawdown_pct"] <= 18.0 and m_hifi_full["dsr_prob"] >= 0.55
+    # OOS 闸门必须先验样本量：15m 级 20% 切片若只有几天，夏普再高也只是噪声（校准夏普会顶到上限）。
+    min_oos_days = 20.0
+    oos_days = float(m_hifi_oos.get("sample_days") or 0.0)
+    oos_sample_sufficient = bool(oos_days >= min_oos_days and not bool(m_hifi_oos.get("short_window_warning")))
+    passed_oos_gate = bool(
+        oos_sample_sufficient
+        and oos_sr >= 0.5
+        and float(m_hifi_oos["max_drawdown_pct"]) <= 18.0
+        and float(m_hifi_full["dsr_prob"]) >= 0.55
+    )
 
     eq_raw = np.cumprod(1.0 + np.clip(ret_raw, -0.9, 5.0))
     eq_brg = np.cumprod(1.0 + np.clip(ret_bridge, -0.9, 5.0))
@@ -732,10 +753,17 @@ def run_pure_math_cta_pipeline(
         "oos_audit": {
             "passed_oos_gate": passed_oos_gate,
             "sharpe_retention_pct": oos_retention_pct,
+            "oos_sample_days": round(oos_days, 1),
+            "min_required_oos_days": min_oos_days,
+            "oos_sample_sufficient": oos_sample_sufficient,
             "verdict_cn": (
                 "通过 20% 样本外盲测门槛，可进入纸盘前向观察"
                 if passed_oos_gate
-                else "未通过 20% 样本外盲测门槛（存在过拟合或摩擦过高风险，禁止实盘）"
+                else (
+                    f"样本外样本不足（{oos_days:.1f} 天 < {min_oos_days:.0f} 天），无法通过 20% 盲测闸门，仅作观察（禁止实盘）"
+                    if not oos_sample_sufficient
+                    else "未通过 20% 样本外盲测门槛（存在过拟合或摩擦过高风险，禁止实盘）"
+                )
             ),
             "dd_halt_bars": halt_bars,
         },

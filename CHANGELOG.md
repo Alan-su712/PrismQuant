@@ -39,14 +39,20 @@ All notable changes to **PrismQuant** are documented in this file.
 - 修复：Bybit 私有 WS 缺失 `orderStatus` 不再默认为 FILLED；未知渠道显式抛错而非回退 Binance；11 处 i18n `data-i18n-title`/placeholder 补全并新增键。
 
 #### 6. Quality Gates（质量门）
-- `pytest` 754 passed / 1 skipped；`ruff check . --select E9,F63,F7,F82` 全过；`python -m build` wheel 卫生检查通过；`examples/quickstart_demo.py` 通过。
-- 新增 `test_release_hardening_round5/round6` 与 `test_release_manifest` 回归，README/SECURITY 的“已知未完成项”与代码状态保持一致。
+- `pytest` 762 passed / 1 skipped；`ruff check . --select E9,F63,F7,F82` 全过；`python -m build` wheel 卫生检查通过；`examples/quickstart_demo.py` 通过。
+- 新增 `test_release_hardening_round5/round6`、`test_release_manifest` 与 `test_cta_backtest_hardening` 回归，README/SECURITY 的“已知未完成项”与代码状态保持一致。
 
 #### 7. Release Hygiene & Network Diagnostics（发布卫生与网络自检）
 - `pquant release-audit`：发布前脱敏审计（仓库跟踪文件 + wheel），拦截专有行情/特征数据、模型权重、训练记录、策略/模型指纹与密钥材料，对公开覆盖证据（`coverage_summary*.json`/`spots.json` 等）降级为人工确认；`--json` 可接 CI，block 项非零退出。
 - `pquant channel-doctor`：嘉信 / 币安 REST+WS / Yahoo / Bybit / OKX 逐条直连与代理双路探测，输出 `direct_only` / `proxy_required` / `proxy_geo_blocked`（451）等判定与建议，定位“代理一关就连不上”。
 - 按域名代理分流：`PRISMQUANT_PROXY_RULES` 环境变量或 `.runtime/proxy_rules.json`（如 `api.schwabapi.com=direct;*.binance.com=proxy;*.yahoo.com=proxy`），REST 与私有/公开 WS 共用同一路由；规则为空时行为与旧版一致。
 - 新增 `test_proxy_router` / `test_channel_doctor` / `test_release_audit` 回归。
+
+#### 8. Fast Backtest Finish（快速回测链路收尾）
+- 完成此前只落盘、未验证的快速回测链路验收：`pquant backtest --mode cta` 端到端可跑（DuckDB 富数据仓 → 纯数学 CTA → Stage A 向量化粗筛 / Stage B 高保真 → OOS 审计）。
+- 修正统计口径：日频校准夏普的 DSR 独立观测数改用样本天数（旧实现 `sample_days * 4` 系统性虚增置信度）；OOS 闸门加入样本量硬门槛（≥ 20 天且非短窗口），不足时明确“仅作观察（禁止实盘）”；Walk-Forward 仅在样本外区域足够时启用，否则显式标注“全样本回放、非严格 Walk-Forward”。
+- 研究 HTTP 端点的实时行情回退加入硬截止（默认 6s，`PRISMQUANT_RESEARCH_NET_DEADLINE_S` 可调）：半死代理/网络黑洞不再把研究端点挂死，超时自动降级离线合成数据并显式标注来源。
+- 新增 `test_cta_backtest_hardening` 回归：校准夏普（UTC 日重采样/短窗口警告/无时间戳分块）、DSR 单调性、因果 HMM 无前视、OOS 样本量闸门、CTA CLI runner 组装与落盘、网络回退硬截止。
 
 ---
 
