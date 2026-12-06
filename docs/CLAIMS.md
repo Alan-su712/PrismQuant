@@ -85,3 +85,18 @@ pytest tests -q
 | 服务状态可跨终端查询与停止，日志按角色分流 | `.runtime/quant_system/services.json`、`services/<role>.pid`、`logs/<role>.log`；`pquant service status/stop/logs` | 状态文件由 `pquant up` 进程写入；`service stop` 对 Windows 控制台子进程使用 `taskkill /F`（强制终止，状态已先落盘） |
 | attach 已存活角色、Windows 判活基于进程退出码而非仅句柄 | `InitSupervisor.start(attach=True)`、`pid_alive()` 用 `GetExitCodeProcess == STILL_ACTIVE` | 无法判定的 pid 视为不存活并清理，避免错误 attach |
 
+## 9. 插件沙箱（M2）
+
+| 宣称 | 证据 | 边界 |
+|---|---|---|
+| 外部插件在独立子进程中加载执行，崩溃/超时不会拖垮主进程 | `quant_system/harness/plugin_sandbox.py`、`quant_system/harness/sandbox_worker.py`；`tests/quant_system/test_plugin_sandbox.py`（14 例，hermetic） | 进程隔离，非内核/容器隔离；worker 每次 CLI 调用新建 |
+| 运行时授权必须 ⊆ 插件 `plugin.json` 声明，未知权限直接拒绝 | `validate_permissions()`、`KNOWN_PLUGIN_PERMISSIONS`；测试 `test_manifest_declared_permissions_and_validation` | 声明上限来自 JSON，不接受插件代码自报权限 |
+| 未授权能力（fs 写、网络、子进程、secrets）会被拦截 | worker `sys.addaudithook` 门禁 + 父进程 `host_call` 复核；测试覆盖 fs.write/network/`ctypes` | 合作式审计钩子，无法防御刻意对抗/解释器逃逸 |
+| 超时与内存上限有明确语义 | `SandboxLimits`（invoke/startup/shutdown/`memory_limit_mb`）；超时即 kill；POSIX `RLIMIT_AS` | **Windows 无内存硬限**，仅超时+崩溃隔离兜底 |
+| `pquant plugin sandbox` 可离线验证插件能力 | CLI 退出码 0/1/2/3；`pquant plugin sandbox --path plugins/example_volatility_guard --method health` | 未实现插件签名/来源校验 |
+
+```bash
+pquant plugin audit --json
+pquant plugin sandbox --path plugins/example_volatility_guard --method health
+pytest tests/quant_system/test_plugin_sandbox.py -q
+```

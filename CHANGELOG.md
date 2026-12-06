@@ -22,6 +22,14 @@ All notable changes to **PrismQuant** are documented in this file.
 - 测试：`tests/quant_system/test_init_supervisor.py` 7 个 hermetic 用例（启动/分类退出/退避重启/attach/状态停止/CLI JSON/默认角色参数），不联网、不依赖真实看板；模块契约同步为 249 模块 / 834 条边 / 0 违规。
 - 诚实边界：这是本机单机进程监督，不是容器/权限隔离；插件仍进程内执行，真沙箱属于 M2（见 ROADMAP v1.0.0）。
 
+### 插件沙箱与权限门禁（M2，进程隔离）
+- 新增 `quant_system/harness/sandbox_worker.py`（子进程侧）与 `quant_system/harness/plugin_sandbox.py`（宿主侧）：插件在独立 worker 中加载执行，父进程按行分隔 JSON 协议调用；单次调用/启动均有超时，超时即杀 worker，崩溃以明确错误上报，主进程不受影响。
+- 权限清单强制：运行时授权必须 ⊆ `plugin.json` 声明的权限（未知权限名直接拒绝）；宿主能力 `secrets.get`/`fs.read_text`/`network`/`process`/`fs:write` 均按清单校验；worker 内审计钩子拦截未授权文件/网络/子进程访问，并禁止 `ctypes`/`cffi`/`multiprocessing` 与白名单外的内核模块导入。
+- 新增 `pquant plugin sandbox --path <dir> [--permissions a,b] [--method health|evaluate_risk|compute_signal] [--payload JSON] [--timeout s]`；退出码 0/1/2/3 表示成功/执行失败/参数错误/权限拒绝；worker 日志分流到 `.runtime/quant_system/sandbox_logs/<plugin_id>.log`。
+- 内存上限：POSIX 支持 `RLIMIT_AS`（`SandboxLimits(memory_limit_mb=...)`），Windows 无等价原语，由超时/崩溃隔离兜底（`docs/SANDBOX.md` 如实披露）。
+- 测试：`tests/quant_system/test_plugin_sandbox.py` 14 个 hermetic 用例（权限声明/正常调用/host_call 放行与拒绝/未授权 fs.write、network 被拦/`ctypes` 导入被拦/超时杀 worker/崩溃上报/CLI 契约）。
+- 诚实边界：进程隔离 + 合作式审计钩子，不是操作系统级沙箱；插件签名/来源校验与容器级隔离属于 v1.0.0 路线图。
+
 ### 数据 onboarding（`pquant data` CLI）
 - 新增 `pquant data init --demo`：零网络写入确定性演示数据（`source=offline_deterministic_benchmark`，合成行情、禁止实盘依据），让新装 Lumen OS 五实验室立即有数据可看。
 - 新增 `pquant data sync`：经统一 K 线服务同步真实富微观数据入本机 DuckDB 仓，逐标的 20s 硬截止，网络不可达时返回清晰错误而不是挂死。
