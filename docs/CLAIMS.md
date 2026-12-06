@@ -100,3 +100,12 @@ pquant plugin audit --json
 pquant plugin sandbox --path plugins/example_volatility_guard --method health
 pytest tests/quant_system/test_plugin_sandbox.py -q
 ```
+
+## 10. M3 上线门禁与纸交易 soak
+
+| 宣称 | 证据 | 边界 |
+|---|---|---|
+| `pquant soak collect` 每天写一条可审计证据 | `quant_system/ops/soak.py`；`tests/quant_system/test_go_live_and_soak.py` | 只是证据收集器：不补齐缺失日期、不推断数字；同日重复收集会覆盖 |
+| `pquant go-live check` 在证据不足时拒绝放行 | `quant_system/ops/go_live.py`；测试中 `blocking_failures` 断言 | 单机本地门禁，不是监管意义上的合规审查；不替代人工复核 |
+| 门禁覆盖密钥/风控/对账/演练/soak | 同文件 `_credential_check`/`_risk_caps_check`/`_reconcile_check`/`_kill_switch_check`/`_soak_check` | 密钥仅检查“存在”，不检查交易所侧权限（提币权限需人工在交易所后台确认） |
+| go-live 证据可复核 | `.runtime/quant_system/go_live_evidence/*.json`（配置 SHA256 + 逐项结果） | 本地文件，需自行归档；默认不随仓库提交 |

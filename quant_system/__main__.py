@@ -628,6 +628,27 @@ def main(argv: list[str] | None = None) -> int:
     p_svc.add_argument("--force", action="store_true", help="stop 时强制结束（Windows taskkill /F）")
     p_svc.add_argument("--json", action="store_true", help="以 JSON 输出")
 
+    p_soak = sub.add_parser("soak", help="纸交易 soak 证据收集与评估（实盘上线门禁）")
+    p_soak.add_argument("action", choices=("collect", "status"), help="collect=记录当日证据, status=评估累计证据")
+    p_soak.add_argument("--ledger", default=None, help="collect 时从纸交易账本 JSON 自动收集")
+    p_soak.add_argument("--from-json", default=None, help="collect 时从自定义 JSON 快照收集")
+    p_soak.add_argument("--equity", type=float, default=None, help="collect 时直接指定权益")
+    p_soak.add_argument("--trades", type=int, default=0, help="collect 时当日成交笔数")
+    p_soak.add_argument("--positions", type=int, default=0, help="collect 时当日持仓数")
+    p_soak.add_argument("--drawdown-pct", type=float, default=0.0, help="collect 时当日最大回撤（百分比）")
+    p_soak.add_argument("--kill-events", type=int, default=0, help="collect 时当日 kill 事件数")
+    p_soak.add_argument("--date", default=None, help="记录日期（默认 UTC 今天）")
+    p_soak.add_argument("--min-days", type=int, default=30, help="status 时要求的最少天数")
+    p_soak.add_argument("--json", action="store_true", help="以 JSON 输出")
+
+    p_gl = sub.add_parser("go-live", help="实盘上线门禁检查（密钥/风控/对账/演练/soak）")
+    p_gl.add_argument("action", nargs="?", choices=("check",), default="check", help="check=执行门禁检查（默认）")
+    p_gl.add_argument("--json", action="store_true", help="以 JSON 输出")
+    p_gl.add_argument("--min-soak-days", type=int, default=30, help="soak 最少天数（默认 30）")
+    p_gl.add_argument("--config-path", default=None, help="自定义 runtime_config 路径")
+    p_gl.add_argument("--secrets-path", default=None, help="自定义加密凭据库路径")
+    p_gl.add_argument("--out", default=None, help="证据 JSON 输出路径")
+
     sub.add_parser("status", help="查看当前系统状态摘要")
     p_kill = sub.add_parser("kill", help="立即激活紧急停止开关 (KILL_SWITCH)")
     p_kill.add_argument("--secrets-path", default=None, help="自定义加密凭据库路径（默认使用系统配置目录）")
@@ -1054,6 +1075,59 @@ def main(argv: list[str] | None = None) -> int:
         from quant_system.ops.init_supervisor import cli_service
 
         return cli_service(args)
+    if cmd == "soak":
+        from quant_system.ops.soak import (
+            build_record,
+            collect_from_ledger,
+            evaluate_soak,
+            load_records,
+            record_from_payload,
+            status_text,
+            write_record,
+        )
+
+        if args.action == "status":
+            verdict = evaluate_soak(load_records(app_dir=Path.cwd()), min_days=int(args.min_days))
+            print(json.dumps(verdict, ensure_ascii=False, indent=2) if args.json else status_text(verdict))
+            return 0 if verdict["ok"] else 1
+        if args.ledger:
+            record = collect_from_ledger(Path(args.ledger))
+        elif args.from_json:
+            record = record_from_payload(
+                json.loads(Path(args.from_json).read_text(encoding="utf-8")),
+                trading_date=args.date,
+            )
+        elif args.equity is not None:
+            record = build_record(
+                trading_date=args.date,
+                equity=float(args.equity),
+                positions=int(args.positions),
+                trades=int(args.trades),
+                kill_events=int(args.kill_events),
+                max_drawdown_pct=float(args.drawdown_pct),
+                source="cli",
+            )
+        else:
+            print("soak collect 需要 --ledger、--from-json 或 --equity 之一")
+            return 2
+        path = write_record(record)
+        if args.json:
+            print(json.dumps({"ok": True, "path": str(path), "record": record.as_dict()}, ensure_ascii=False, indent=2))
+        else:
+            print(f"soak record written: {path}")
+        return 0
+    if cmd == "go-live":
+        from quant_system.ops.go_live import format_report_text, run_go_live_check
+
+        evidence = run_go_live_check(
+            app_dir=Path.cwd(),
+            runtime_config_path=args.config_path,
+            secrets_path=args.secrets_path,
+            min_soak_days=int(args.min_soak_days),
+            output_path=args.out,
+        )
+        print(json.dumps(evidence, ensure_ascii=False, indent=2) if args.json else format_report_text(evidence))
+        return 0 if evidence["ok"] else 1
     if cmd == "smoke":
         return cmd_smoke()
     if cmd == "health":

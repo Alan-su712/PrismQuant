@@ -195,6 +195,10 @@ pquant service status
 pquant service logs --name dashboard --tail 80
 pquant service stop
 
+# 1c. Go-live gate (paper by default; requires 30 days of soak + keys/risk/reconciliation/kill-switch drill)
+pquant soak status
+pquant go-live check
+
 # 2. Isolated Multi-Tab Workspaces (run side-by-side)
 #    US Equities: http://127.0.0.1:8770/?venue=schwab
 #    Binance:     http://127.0.0.1:8770/?venue=binance
@@ -287,7 +291,7 @@ When full direct egress is impossible (e.g. Schwab direct OK, Binance blocked, Y
 - [Architecture Whitepaper (`ARCHITECTURE.md`)](ARCHITECTURE.md)
 - [Industrial Quant Blueprint (`docs/INDUSTRIAL_QUANT_BLUEPRINT.md`)](docs/INDUSTRIAL_QUANT_BLUEPRINT.md)
 - [Security & PrismVault (`SECURITY.md`)](SECURITY.md) · [Release Signing & Verification (`docs/RELEASE_SIGNING.md`)](docs/RELEASE_SIGNING.md) · [Claims & Evidence (`docs/CLAIMS.md`)](docs/CLAIMS.md) · [Execution Realism (`docs/EXECUTION_REALISM.md`)](docs/EXECUTION_REALISM.md)
-- [Plugin Sandbox & Permissions (`docs/SANDBOX.md`)](docs/SANDBOX.md) · [Plugin Permission Model (`docs/PLUGIN_SECURITY.md`)](docs/PLUGIN_SECURITY.md) · [Module Layer Contracts (`docs/MODULE_CONTRACTS.md`)](docs/MODULE_CONTRACTS.md)
+- [Plugin Sandbox & Permissions (`docs/SANDBOX.md`)](docs/SANDBOX.md) · [Plugin Permission Model (`docs/PLUGIN_SECURITY.md`)](docs/PLUGIN_SECURITY.md) · [Module Layer Contracts (`docs/MODULE_CONTRACTS.md`)](docs/MODULE_CONTRACTS.md) · [Go-live runbook (`docs/GO_LIVE_RUNBOOK.md`)](docs/GO_LIVE_RUNBOOK.md)
 - [User Manual (`docs/USER_MANUAL.md`)](docs/USER_MANUAL.md) · [Live Risk Manual (`docs/LIVE_TRADING_MANUAL.md`)](docs/LIVE_TRADING_MANUAL.md) · [CLI Cheatsheets (`docs/commands/`)](docs/commands/COMMANDS_EN.txt)
 - [H1–H35 Falsification Archive (`docs/research/STRATEGY_LIBRARY.md`)](docs/research/STRATEGY_LIBRARY.md) · [Machine Ledger (`falsification_ledger.json`)](docs/research/falsification_ledger.json)
 - [Contributing (`CONTRIBUTING.md`)](CONTRIBUTING.md) · [Apache-2.0 License (`LICENSE`)](LICENSE)

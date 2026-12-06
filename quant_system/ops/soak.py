@@ -1,0 +1,304 @@
+"""Paper-trading soak harness (M3).
+
+The soak harness records one auditable JSON snapshot per trading day and
+evaluates whether the accumulated evidence is strong enough for a go-live
+review. It never places orders and never mutates trading state: it only reads
+ledger/config artifacts and writes its own evidence files under
+``.runtime/quant_system/soak/``.
+
+Design goals (operator honesty):
+
+* one record per calendar day, idempotent by date; re-collecting a day
+  overwrites that day's record (the harness is a *collector*, not a journal);
+* missing ledger data is never invented - the caller must pass real values;
+* evaluation is explicit about every criterion (days / drawdown / trades /
+  kill events) and returns human-readable reasons.
+
+Callers should schedule ``pquant soak collect`` once per day (Windows Task
+Scheduler / cron) and run ``pquant go-live check`` before flipping to live.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import tempfile
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Iterable, Mapping
+
+SOAK_SCHEMA = 1
+SOAK_DIR_NAME = "soak"
+DEFAULT_MIN_DAYS = 30
+DEFAULT_MAX_DRAWDOWN_PCT = 12.0
+DEFAULT_MIN_TRADES = 20
+DEFAULT_MAX_KILL_EVENTS = 0
+
+_EQUITY_KEYS = ("equity", "equity_usd", "total_equity", "equity_value")
+_POSITION_KEYS = ("positions", "position_count", "open_positions")
+_TRADE_KEYS = ("trades", "trade_count", "num_trades")
+_DD_KEYS = ("max_drawdown_pct", "drawdown_pct", "dd_pct")
+_KILL_KEYS = ("kill_events", "kill_switch_events")
+_DRIFT_KEYS = ("reconcile_drifts", "reconciliation_drifts")
+
+
+@dataclass(frozen=True)
+class SoakRecord:
+    """One day of paper-trading evidence."""
+
+    schema: int
+    date: str
+    equity: float
+    positions: int
+    trades: int
+    kill_events: int
+    reconcile_drifts: int
+    max_drawdown_pct: float
+    source: str
+    note: str = ""
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "schema": self.schema,
+            "date": self.date,
+            "equity": round(float(self.equity), 6),
+            "positions": int(self.positions),
+            "trades": int(self.trades),
+            "kill_events": int(self.kill_events),
+            "reconcile_drifts": int(self.reconcile_drifts),
+            "max_drawdown_pct": round(float(self.max_drawdown_pct), 6),
+            "source": self.source,
+            "note": self.note,
+        }
+
+
+def _to_float(value: Any, default: float = 0.0) -> float:
+    try:
+        out = float(value)
+    except (TypeError, ValueError):
+        return float(default)
+    if not math.isfinite(out):
+        return float(default)
+    return out
+
+
+def _to_int(value: Any, default: int = 0) -> int:
+    out = _to_float(value, float(default))
+    return int(round(out))
+
+
+def _today() -> str:
+    return datetime.now(timezone.utc).date().isoformat()
+
+
+def soak_dir(app_dir: Path | str | None = None) -> Path:
+    base = Path(app_dir) if app_dir else Path.cwd()
+    return base / ".runtime" / "quant_system" / SOAK_DIR_NAME
+
+
+def build_record(
+    *,
+    trading_date: str | None = None,
+    equity: float,
+    positions: int = 0,
+    trades: int = 0,
+    kill_events: int = 0,
+    reconcile_drifts: int = 0,
+    max_drawdown_pct: float = 0.0,
+    source: str = "manual",
+    note: str = "",
+) -> SoakRecord:
+    """Build a validated record (raises ``ValueError`` on impossible values)."""
+    day = str(trading_date or _today()).strip()
+    try:
+        datetime.strptime(day, "%Y-%m-%d")
+    except ValueError as exc:  # noqa: PERF203 - one-off validation
+        raise ValueError(f"invalid trading_date: {day!r}") from exc
+    eq = _to_float(equity, default=-1.0)
+    if eq < 0:
+        raise ValueError("equity must be a finite non-negative number")
+    dd = max(0.0, _to_float(max_drawdown_pct, 0.0))
+    return SoakRecord(
+        schema=SOAK_SCHEMA,
+        date=day,
+        equity=eq,
+        positions=max(0, _to_int(positions)),
+        trades=max(0, _to_int(trades)),
+        kill_events=max(0, _to_int(kill_events)),
+        reconcile_drifts=max(0, _to_int(reconcile_drifts)),
+        max_drawdown_pct=dd,
+        source=str(source or "manual")[:64],
+        note=str(note or "")[:500],
+    )
+
+
+def record_from_payload(payload: Mapping[str, Any], *, trading_date: str | None = None) -> SoakRecord:
+    """Convert an external JSON payload (health/ledger export) into a record."""
+    if not isinstance(payload, Mapping):
+        raise ValueError("soak payload must be a JSON object")
+
+    def _first(keys: Iterable[str]) -> Any:
+        for key in keys:
+            if key in payload and payload[key] is not None:
+                return payload[key]
+        return None
+
+    equity = _first(_EQUITY_KEYS)
+    if equity is None:
+        raise ValueError("soak payload is missing an equity field (equity/total_equity)")
+    positions = _first(_POSITION_KEYS)
+    trades = _first(_TRADE_KEYS)
+    if trades is not None and not isinstance(trades, (int, float, str)):
+        trades = len(trades)
+    if positions is not None and not isinstance(positions, (int, float, str)):
+        positions = len(positions)
+    return build_record(
+        trading_date=trading_date or str(payload.get("date") or _today()),
+        equity=_to_float(equity),
+        positions=_to_int(positions),
+        trades=_to_int(trades),
+        kill_events=_to_int(_first(_KILL_KEYS)),
+        reconcile_drifts=_to_int(_first(_DRIFT_KEYS)),
+        max_drawdown_pct=_to_float(_first(_DD_KEYS)),
+        source=str(payload.get("source") or "payload"),
+        note=str(payload.get("note") or ""),
+    )
+
+
+def collect_from_ledger(path: Path | str) -> SoakRecord:
+    """Best-effort daily record from a paper ledger JSON file.
+
+    Supported shapes: ``{"daily_equity": {date: {"equity": ...}}}`` (paper
+    broker) or a flat dict containing an equity field. Raises ``ValueError``
+    when no usable data is present - the collector never fabricates numbers.
+    """
+    ledger_path = Path(path)
+    raw = json.loads(ledger_path.read_text(encoding="utf-8"))
+    if not isinstance(raw, Mapping):
+        raise ValueError("ledger root must be a JSON object")
+    payload: dict[str, Any] = {}
+    daily = raw.get("daily_equity")
+    if isinstance(daily, Mapping) and daily:
+        last_day = sorted(str(k) for k in daily)[-1]
+        snap = daily[last_day]
+        if isinstance(snap, Mapping):
+            payload.update(snap)
+            payload.setdefault("date", last_day)
+    for key in _EQUITY_KEYS + _TRADE_KEYS + _DD_KEYS + _POSITION_KEYS:
+        if key not in payload and key in raw:
+            payload[key] = raw[key]
+    if isinstance(raw.get("positions"), Mapping):
+        payload["positions"] = raw["positions"]
+    payload.setdefault("source", f"ledger:{ledger_path.name}")
+    return record_from_payload(payload)
+
+
+def write_record(record: SoakRecord, *, app_dir: Path | str | None = None) -> Path:
+    """Atomically write ``<soak_dir>/<date>.json`` and return the path."""
+    target_dir = soak_dir(app_dir)
+    target_dir.mkdir(parents=True, exist_ok=True)
+    target = target_dir / f"{record.date}.json"
+    fd, tmp_name = tempfile.mkstemp(prefix=".soak-", suffix=".tmp", dir=str(target_dir))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+            json.dump(record.as_dict(), fh, ensure_ascii=False, indent=2, sort_keys=True)
+            fh.write("\n")
+        os.replace(tmp_name, target)
+    finally:
+        if os.path.exists(tmp_name):
+            os.unlink(tmp_name)
+    return target
+
+
+def load_records(*, app_dir: Path | str | None = None) -> list[SoakRecord]:
+    """Load and sort all soak records; corrupt files are skipped."""
+    directory = soak_dir(app_dir)
+    if not directory.is_dir():
+        return []
+    records: list[SoakRecord] = []
+    for path in sorted(directory.glob("*.json")):
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(raw, Mapping):
+                continue
+            day = str(raw.get("date") or path.stem)
+            records.append(
+                build_record(
+                    trading_date=day,
+                    equity=_to_float(raw.get("equity"), -1.0),
+                    positions=_to_int(raw.get("positions")),
+                    trades=_to_int(raw.get("trades")),
+                    kill_events=_to_int(raw.get("kill_events")),
+                    reconcile_drifts=_to_int(raw.get("reconcile_drifts")),
+                    max_drawdown_pct=_to_float(raw.get("max_drawdown_pct")),
+                    source=str(raw.get("source") or "file"),
+                    note=str(raw.get("note") or ""),
+                )
+            )
+        except (ValueError, OSError):
+            continue
+    records.sort(key=lambda rec: rec.date)
+    return records
+
+
+def evaluate_soak(
+    records: Iterable[SoakRecord],
+    *,
+    min_days: int = DEFAULT_MIN_DAYS,
+    max_drawdown_pct: float = DEFAULT_MAX_DRAWDOWN_PCT,
+    min_trades: int = DEFAULT_MIN_TRADES,
+    max_kill_events: int = DEFAULT_MAX_KILL_EVENTS,
+) -> dict[str, Any]:
+    """Evaluate accumulated soak evidence against go-live thresholds."""
+    rows = list(records)
+    days = len(rows)
+    total_trades = sum(rec.trades for rec in rows)
+    worst_dd = max((rec.max_drawdown_pct for rec in rows), default=0.0)
+    kill_events = sum(rec.kill_events for rec in rows)
+    drifts = sum(rec.reconcile_drifts for rec in rows)
+    criteria = {
+        "min_days": days >= max(1, int(min_days)),
+        "max_drawdown": worst_dd <= float(max_drawdown_pct) + 1e-9,
+        "min_trades": total_trades >= max(1, int(min_trades)),
+        "kill_events": kill_events <= max(0, int(max_kill_events)),
+    }
+    reasons: list[str] = []
+    if not criteria["min_days"]:
+        reasons.append(f"仅 {days} 天纸交易证据，要求至少 {int(min_days)} 天")
+    if not criteria["max_drawdown"]:
+        reasons.append(f"最大回撤 {worst_dd:.2f}% 超过阈值 {float(max_drawdown_pct):.2f}%")
+    if not criteria["min_trades"]:
+        reasons.append(f"累计成交 {total_trades} 笔，要求至少 {int(min_trades)} 笔")
+    if not criteria["kill_events"]:
+        reasons.append(f"出现 {kill_events} 次 kill-switch 事件（要求 ≤ {int(max_kill_events)}）")
+    return {
+        "ok": all(criteria.values()),
+        "days": days,
+        "first_date": rows[0].date if rows else "",
+        "last_date": rows[-1].date if rows else "",
+        "total_trades": total_trades,
+        "max_drawdown_pct": round(worst_dd, 6),
+        "kill_events": kill_events,
+        "reconcile_drifts": drifts,
+        "criteria": criteria,
+        "thresholds": {
+            "min_days": int(min_days),
+            "max_drawdown_pct": float(max_drawdown_pct),
+            "min_trades": int(min_trades),
+            "max_kill_events": int(max_kill_events),
+        },
+        "reasons": reasons,
+    }
+
+
+def status_text(result: Mapping[str, Any]) -> str:
+    lines = [
+        f"soak: {'OK' if result.get('ok') else 'NOT READY'}  "
+        f"days={result.get('days', 0)}  trades={result.get('total_trades', 0)}  "
+        f"max_dd={result.get('max_drawdown_pct', 0)}%  kill_events={result.get('kill_events', 0)}"
+    ]
+    for reason in result.get("reasons") or []:
+        lines.append(f"  - {reason}")
+    return "\n".join(lines)

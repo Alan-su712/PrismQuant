@@ -91,6 +91,12 @@ All notable changes to **PrismQuant** are documented in this file.
 - `pquant kernel-bench --json` 新增 `pulse_kernel.queue_fill_metrics`（成交笔数/成交名义额/按成交额加权逆向选择 bps/队列阻塞次数/零流量持有次数），把执行真实性指标化落到 CLI 输出。
 - CI 加固：workflow 增加 `permissions: contents: read` 与 job `timeout-minutes: 45`；ruff 门禁加入 W6；新增 release hygiene audit（`pquant release-audit --json`，防私有数据/密钥/指纹误提交）与扩展性冒烟步骤。
 
+### 上线门禁与纸交易 soak（M3）
+- 新增 `quant_system/ops/soak.py` 与 `pquant soak collect|status`：每天写一条可审计证据到 `.runtime/quant_system/soak/YYYY-MM-DD.json`（权益/持仓/成交数/回撤/kill 事件/对账漂移），从纸交易账本或 JSON 快照收集；同一天重复收集覆盖而不是追加。
+- 新增 `quant_system/ops/go_live.py` 与 `pquant go-live check`：阻断项=交易所凭据（binance/bybit/okx）、人工确认时间、资金上限 ≤100 USD、回撤熔断 ≤20%、周期对账开启且间隔 ≤60s、KILL_SWITCH 演练、≥30 天 soak 证据；通过后写证据快照 `.runtime/quant_system/go_live_evidence/YYYY-MM-DD.json`（含配置 SHA256）。
+- 新增 `docs/GO_LIVE_RUNBOOK.md`：上线前检查、每日运维、告警与回滚、证据留存；明确“不自动切 live、不替用户保管提币权限”。
+- 新增 `tests/quant_system/test_go_live_and_soak.py` 10 个 hermetic 用例；未改动交易/风控语义，默认仍是 paper。
+
 ---
 
 ## [v0.10.0] — 2026-12-06（首个公开版本 / First Public Release）
