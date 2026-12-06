@@ -3,11 +3,11 @@
 
   This file is a draft. Do NOT replace README.md with it until:
     1. prismquant is published on PyPI and the install command works;
-    2. the repository is public and OWNER/REPO placeholders are replaced;
+    2. the repository is public and prismquant-studio/PrismQuant placeholders are replaced;
     3. the OpenSSF Scorecard workflow has produced a score;
     4. a maintainer has re-run every command below on a clean machine.
 
-  Replace OWNER/REPO with the final GitHub path. Keep the claims section
+  Replace prismquant-studio/PrismQuant with the final GitHub path. Keep the claims section
   linked to docs/CLAIMS.md, and keep the "What we do NOT claim" section
   honest as the product changes.
 -->
@@ -20,11 +20,11 @@
 
 Research, backtest, reconcile, and verify your work on your own machine — with every claim traceable to evidence.
 
-<!-- Badge placeholders: replace OWNER/REPO; swap the PyPI badge after publication. -->
+<!-- Badge placeholders: replace prismquant-studio/PrismQuant; swap the PyPI badge after publication. -->
 ![PyPI](https://img.shields.io/badge/pypi-coming%20soon-lightgrey)
-![CI](https://github.com/OWNER/REPO/actions/workflows/ci.yml/badge.svg)
+![CI](https://github.com/prismquant-studio/PrismQuant/actions/workflows/ci.yml/badge.svg)
 ![License](https://img.shields.io/badge/license-Apache--2.0-blue)
-![OpenSSF Scorecard](https://img.shields.io/ossf-scorecard/github.com/OWNER/REPO)
+![OpenSSF Scorecard](https://img.shields.io/ossf-scorecard/github.com/prismquant-studio/PrismQuant)
 
 </div>
 
