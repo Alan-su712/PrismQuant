@@ -640,6 +640,8 @@ def main(argv: list[str] | None = None) -> int:
     p_bt.add_argument("--market", choices=["crypto", "tradfi", "tradfi_50"], default="crypto", help="CTA 回测市场池（仅 --mode cta）")
     p_bt.add_argument("--interval", default="15m", help="K 线周期，如 15m/1h/4h（仅 --mode cta）")
     p_bt.add_argument("--limit", type=int, default=1500, help="样本 K 线深度（仅 --mode cta）")
+    p_bt.add_argument("--fast", action="store_true", help="轻量模式：跳过 BTC/非BTC 对照基准等报告增强项（仅 --mode cta）")
+    p_bt.add_argument("--no-cache", action="store_true", help="禁用回测结果缓存（仅 --mode cta，默认开启）")
     sub.add_parser("validate-paper", help="检验是否满足 3 个月（90 日历天 / 60 交易日）模拟盘验收标准")
     sub.add_parser("connect", help="重新授权嘉信 OAuth（打开浏览器完成登录）")
     sub.add_parser("smoke", help="只读查询一次 SPY 报价检查令牌是否有效")
@@ -1001,6 +1003,8 @@ def main(argv: list[str] | None = None) -> int:
                 market=getattr(args, "market", "crypto"),
                 interval=getattr(args, "interval", "15m"),
                 limit=int(getattr(args, "limit", 1500) or 1500),
+                fast=bool(getattr(args, "fast", False)),
+                use_cache=not bool(getattr(args, "no_cache", False)),
             )
             print(json.dumps(res, ensure_ascii=False, indent=2))
             return 0 if res.get("status") == "completed" else 1

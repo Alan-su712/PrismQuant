@@ -836,6 +836,30 @@ def upsert_rich_bars(
     return {"ok": True, "symbol": sym, "inserted": len(rows), "total_bars": tot_cnt, "richness": richness}
 
 
+def _rich_rows_to_bars(rows) -> list[dict[str, Any]]:
+    """把 DuckDB rich_bars 查询结果行转换为标准 OHLCV bar dict 列表（单标的/批量共用）。"""
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        out.append({
+            "t": int(r[0]),
+            "o": float(r[1]),
+            "h": float(r[2]),
+            "l": float(r[3]),
+            "c": float(r[4]),
+            "v": float(r[5]),
+            "qv": float(r[6]),
+            "n": int(r[7]),
+            "tbv": float(r[8]),
+            "tbqv": float(r[9]),
+            "oi": float(r[10]),
+            "oi_usd": float(r[11]),
+            "funding_rate": float(r[12]),
+            "taker_ls_ratio": float(r[13]),
+            "source": str(r[14] or ""),
+        })
+    return out
+
+
 def load_rich_bars_from_warehouse(
     market: str,
     symbol: str,
@@ -864,26 +888,44 @@ def load_rich_bars_from_warehouse(
             [mkt, sym, iv, max(50, int(limit))],
         ).fetchall()
 
-    return [
-        {
-            "t": int(r[0]),
-            "o": float(r[1]),
-            "h": float(r[2]),
-            "l": float(r[3]),
-            "c": float(r[4]),
-            "v": float(r[5]),
-            "qv": float(r[6]),
-            "n": int(r[7]),
-            "tbv": float(r[8]),
-            "tbqv": float(r[9]),
-            "oi": float(r[10]),
-            "oi_usd": float(r[11]),
-            "funding_rate": float(r[12]),
-            "taker_ls_ratio": float(r[13]),
-            "source": str(r[14] or ""),
-        }
-        for r in rows
-    ]
+    return _rich_rows_to_bars(rows)
+
+
+
+
+def load_rich_bars_many(
+    market: str,
+    symbols: Sequence[str],
+    interval: str = "15m",
+    *,
+    limit: int = 3000,
+    db_path: Path = DEFAULT_WAREHOUSE_PATH,
+) -> dict[str, list[dict[str, Any]]]:
+    """一次连接批量读取多标的富数据（等价于逐标的 load_rich_bars_from_warehouse，省掉重复开库与文件锁开销）。"""
+    sym_list = [str(s).strip().upper() for s in symbols if str(s).strip()]
+    if not sym_list:
+        return {}
+    if not db_path.is_file():
+        return {sym: [] for sym in sym_list}
+    mkt = "tradfi" if str(market).lower() in {"tradfi", "us_equity"} else "crypto"
+    iv = str(interval).lower()
+    lim = max(50, int(limit))
+    sql = """
+        SELECT ts, o, h, l, c, v, qv, trades, tbv, tbqv, oi, oi_usd, funding_rate, taker_ls_ratio, source
+        FROM (
+            SELECT * FROM rich_bars
+            WHERE market=? AND symbol=? AND interval=?
+            ORDER BY ts DESC
+            LIMIT ?
+        ) sub
+        ORDER BY ts ASC
+        """
+    out: dict[str, list[dict[str, Any]]] = {}
+    with warehouse_connection(db_path) as con:
+        for sym in sym_list:
+            rows = con.execute(sql, [mkt, sym, iv, lim]).fetchall()
+            out[sym] = _rich_rows_to_bars(rows)
+    return out
 
 
 def get_warehouse_status(

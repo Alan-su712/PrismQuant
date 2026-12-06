@@ -248,7 +248,9 @@ def test_alpha_stock_swing_intraday_live_price_matches_eod_return_indexing() -> 
 def test_backtest_and_pit_archive_physical_count_and_path_resolution() -> None:
     backtest_dir = ROOT / "quant_system" / "backtest"
     py_files = sorted(p.name for p in backtest_dir.glob("*.py"))
-    assert len(py_files) <= 4, f"Expected <= 4 .py files in quant_system/backtest, got {py_files}"
+    # 目录体量守卫：用于防止 backtest 目录无节制膨胀。2026-12 新增 cta_cache.py（CTA 结果缓存），
+    # 属有意新增的独立职责模块，因此把上限 4 → 5；新增模块必须显式调高上限并说明职责，而不是随手堆文件。
+    assert len(py_files) <= 5, f"Expected <= 5 .py files in quant_system/backtest, got {py_files}"
 
     mod_audit = importlib.import_module("quant_system.backtest.pit_momentum_audit")
     mod_pit = importlib.import_module("quant_system.strategy.pit_momentum")
