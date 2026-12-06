@@ -29,10 +29,10 @@
 #      docs/RELEASE_SIGNING.md. Never commit the seed and never store it in
 #      `.runtime`; keep an offline/air-gapped backup.
 #
-# 4. Tag format: `vX.Y.Z` (e.g. `v0.10.0`) and it must match
+# 4. Tag format: `vX.Y.Z` (e.g. `v0.11.0`) and it must match
 #    `[project].version` in pyproject.toml exactly. Trigger with:
-#      git tag -a v0.10.0 -m "PrismQuant v0.10.0"
-#      git push origin v0.10.0
+#      git tag -a v0.11.0 -m "PrismQuant v0.11.0"
+#      git push origin v0.11.0
 #    or run this workflow manually with the `tag` input.
 # =============================================================================
 
@@ -48,7 +48,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to build and publish (e.g. v0.10.0)"
+        description: "Release tag to build and publish (e.g. v0.11.0)"
         required: true
         type: string
 

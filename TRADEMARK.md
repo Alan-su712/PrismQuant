@@ -2,9 +2,9 @@
 
 **Marks covered:** **PrismQuant** and **Lumen OS**, together with the PrismQuant logo and any stylized wordmark derived from them (the "Marks").
 
-**Contact:** `trademark@<project-domain-TODO>`
+**Contact:** GitHub Issues at https://github.com/Alan-su712/PrismQuant/issues (label `trademark`)
 
-> **TODO before public launch:** replace `<project-domain-TODO>` with the registered project domain and make sure the mailbox is monitored. Until then, use GitHub Issues for ordinary questions; do not send confidential material to an unmonitored address.
+> **Contact policy:** no project e-mail domain is registered yet. Permission requests and reports go through GitHub Issues; do not send confidential material to an unmonitored address.
 
 This policy explains what you may and may not do with the Marks. It is a community policy, not legal advice, and it does not replace the law in your jurisdiction. The project is not currently claiming registered trademark status in any jurisdiction; it uses the Marks as source identifiers and may use `™` to make that claim clear. Nothing here should be read as a representation that a registration exists.
 
@@ -24,10 +24,10 @@ The goal is narrow: prevent confusion about **who made what**, while leaving wri
 ## 3. Allowed uses (no permission needed)
 
 - **Unmodified references in text.** Writing about PrismQuant, comparing it with other tools, teaching it, reviewing it, or citing it in research. Use the name as a proper noun and do not alter it.
-- **Factual, nominative use.** "This tutorial uses PrismQuant", "compatible with PrismQuant 0.10.0", "built on PrismQuant" (when true), "a PrismQuant-based workflow".
+- **Factual, nominative use.** "This tutorial uses PrismQuant", "compatible with PrismQuant 0.11.0", "built on PrismQuant" (when true), "a PrismQuant-based workflow".
 - **Truthful relationship statements** that do not imply endorsement: "PrismQuant is a trademark of the PrismQuant project" or "This project is not affiliated with the PrismQuant maintainers."
 - **Unmodified screenshots and logo copies** in articles, talks, documentation, course materials, and issue reports, when the surrounding text does not suggest that the project endorses you, your product, or your service.
-- **Package and repository metadata** that accurately identifies a dependency, for example "requires PrismQuant ≥ 0.10.0".
+- **Package and repository metadata** that accurately identifies a dependency, for example "requires PrismQuant ≥ 0.11.0".
 - **Forks**: see §5. Forks may state factually that they are "a fork of PrismQuant", but must not present themselves as the official project.
 
 When you use the logo, use the unmodified file, keep clear space around it, and do not recolor, crop, distort, animate, or combine it with other marks.
@@ -42,7 +42,7 @@ When you use the logo, use the unmodified file, keep clear space around it, and 
 - **Composite or derivative logos**, including a logo that combines PrismQuant's with another mark.
 - **Use in advertising or paid placement** in a way that suggests endorsement.
 
-Request permission at `trademark@<project-domain-TODO>`. Include what you want to use, where, for how long, and whether it is commercial. The project may grant a limited, revocable, non-exclusive permission in writing. Silence is not permission.
+Request permission via GitHub Issues (label `trademark`). Include what you want to use, where, for how long, and whether it is commercial. The project may grant a limited, revocable, non-exclusive permission in writing. Silence is not permission.
 
 ## 5. Forks and derivative distributions
 
@@ -50,7 +50,7 @@ Forks are welcome under Apache-2.0, and the project does not require you to hide
 
 1. **Choose a different name and logo**, so users can tell the fork apart from the official project. Do not use "PrismQuant" or "Lumen OS" as the fork's product name, nor a confusingly similar variant (for example, "PrismQuantX", "LumenOS Pro", or "PrismQuant-Community" used as the project's own identity).
 2. **Remove or replace the project logos** in the fork's README, UI, icons, metadata, and release artifacts.
-3. **State the relationship factually**: "This is a fork of PrismQuant, based on version 0.10.0. It is not affiliated with or endorsed by the PrismQuant maintainers."
+3. **State the relationship factually**: "This is a fork of PrismQuant, based on version 0.11.0. It is not affiliated with or endorsed by the PrismQuant maintainers."
 4. **Keep the Apache-2.0 notices and attribution** required by the license. This is a copyright obligation and is separate from trademark.
 5. **Not imply endorsement** of the fork, its operators, or its claims by the original project.
 
@@ -71,7 +71,7 @@ So:
 
 ## 7. Reporting misuse
 
-If you believe someone is using the Marks in a confusing or infringing way, write to `trademark@<project-domain-TODO>` with links, screenshots, and a short description. The project prefers a quiet, factual resolution and will normally contact the person first. It reserves the right to escalate, including through hosting providers or applicable legal process, where the use is commercial, deceptive, or harms users.
+If you believe someone is using the Marks in a confusing or infringing way, open a GitHub Issue (label `trademark`) with links, screenshots, and a short description. The project prefers a quiet, factual resolution and will normally contact the person first. It reserves the right to escalate, including through hosting providers or applicable legal process, where the use is commercial, deceptive, or harms users.
 
 Counter-notices and good-faith disputes are welcome. If you believe your use is allowed by this policy or by law, say so and explain why; the project will read it before escalating.
 

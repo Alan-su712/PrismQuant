@@ -45,6 +45,6 @@ body:
       placeholder: |
         - OS: Windows 11 / Ubuntu 24.04 / macOS
         - Python version: 3.12.x
-        - PrismQuant version / commit: v0.10.0
+        - PrismQuant version / commit: v0.11.0
     validations:
       required: true

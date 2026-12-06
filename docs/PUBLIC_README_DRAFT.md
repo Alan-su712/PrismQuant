@@ -105,7 +105,7 @@ We publish a claims ledger: each claim, the evidence behind it, and the boundary
 
 - Read it: [`docs/CLAIMS.md`](docs/CLAIMS.md).
 - The current headline is a negative result: **35 registered hypotheses, 0 passed**, with the holdout sealed and the multiple-testing correction documented.
-- The test baseline is recorded per release; at v0.10.0 it was **821 passed, 1 skipped, 14 deselected**.
+- The test baseline is recorded per release; at v0.11.0 it was **868 passed, 1 skipped, 14 deselected**.
 - Execution realism is modeled, not clairvoyant. Where a metric is modeled rather than observed, the ledger says so.
 
 If you find a claim that does not reproduce, that is a bug. Open an issue with the command and the environment; we will narrow or remove the claim.

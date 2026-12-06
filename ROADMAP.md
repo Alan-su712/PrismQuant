@@ -9,7 +9,7 @@ This roadmap describes the direction of PrismQuant (product surface: **Lumen OS*
 | Milestone | Theme | Status | Target window |
 | --- | --- | --- | --- |
 | [v0.10.0](#v0100--research-workbench-apache-20) | Research workbench, backtesting, reconciliation, data onboarding, signed releases | **Released** 2026-12-06 | Done |
-| [v0.11.0](#v0110--public-launch-and-safe-extensibility) | Public launch: PyPI, public repository, governance, plugin permissions, `pquant up` | In progress | Q1 2027 |
+| [v0.11.0](#v0110--public-launch-and-safe-extensibility) | Public launch: PyPI, public repository, governance, plugin permissions, `pquant up`, go-live gate | **Staged on `master` (private)** — M1/M2/M3 landed; public launch blocked on PyPI trusted publishing + public-repository cutover | Q1 2027 |
 | [v0.12.0](#v0120--execution-realism-in-the-loop) | Execution-realism metrics in backtest reports, data onboarding v2, English docs | Planned | Q2 2027 |
 | [v1.0.0](#v100--isolation-and-live-adversarial-validation) | Process isolation, Binance private WebSocket write path, multi-venue live adversarial validation | Planned, criteria-gated | When the exit criteria pass; not before H2 2027 |
 
@@ -43,6 +43,8 @@ Delivered:
 ## v0.11.0 — Public launch and safe extensibility
 
 Opening a project that has so far shipped signed source releases to early users, so that strangers can install it from a package index, inspect the full history, extend it, and verify what they run.
+
+**Status:** staged on the private `master` branch. The init-style supervision path (`pquant up` + `pquant service`), the plugin sandbox with a permission manifest (`pquant plugin sandbox|audit`), and the go-live gate (`pquant go-live check` + `pquant soak`) are implemented and covered by hermetic tests. Remaining launch blockers are external: PyPI trusted publisher configuration, the public-repository cutover, and a real publish rehearsal with the maintainer signing seed.
 
 Scope:
 

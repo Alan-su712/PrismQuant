@@ -111,5 +111,6 @@ If you discover a security vulnerability (credential leak, CSRF/Host bypass, ris
 
 | Version | Security Support |
 | --- | --- |
-| `0.10.0` (`master`) | Active |
+| `0.11.0` (`master`) | Active |
+| `0.10.0` | Supported (signed release) |
 | `< 0.10.0` | Unsupported |

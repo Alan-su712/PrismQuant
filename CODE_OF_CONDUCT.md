@@ -62,7 +62,7 @@ representative at an online or offline event.
 
 Instances of abusive, harassing, or otherwise unacceptable behavior may be
 reported to the community leaders responsible for enforcement at
-`conduct@<project-domain-TODO>`.
+the private GitHub channel (https://github.com/Alan-su712/PrismQuant/security/advisories/new).
 All complaints will be reviewed and investigated promptly and fairly.
 
 All community leaders are obligated to respect the privacy and security of the
@@ -160,9 +160,9 @@ Security vulnerabilities are handled under [`SECURITY.md`](SECURITY.md), not thi
 
 ## 3. How to report
 
-**Preferred:** email `conduct@<project-domain-TODO>` with the subject line `CoC report`.
+**Preferred:** email the private GitHub channel (https://github.com/Alan-su712/PrismQuant/security/advisories/new) with the subject line `CoC report`.
 
-> **TODO before public launch:** replace `<project-domain-TODO>` with the registered project domain, create the mailbox, and add a monitored backup recipient. The address must be documented in `MAINTAINERS.md` and `docs/LAUNCH_PLAYBOOK.md` before the repository becomes public. Until the mailbox exists, use the private channels below.
+> **Contact policy:** the project has no registered e-mail domain yet. Use the private GitHub advisory channel above; if a domain mailbox is provisioned later it will be added here and in `MAINTAINERS.md` without changing this policy.
 
 **Fallback channels, in order:**
 
@@ -226,7 +226,7 @@ Interim measures are not sanctions. They are reversible and are reviewed as part
 
 | Purpose | Channel |
 | --- | --- |
-| Code of Conduct report | `conduct@<project-domain-TODO>` (placeholder — replace before launch) |
+| Code of Conduct report | the private GitHub channel (https://github.com/Alan-su712/PrismQuant/security/advisories/new) |
 | Backup / conflicted coordinator | Any uninvolved maintainer in [`MAINTAINERS.md`](MAINTAINERS.md) |
 | All maintainers conflicted | GitHub private **Report a vulnerability** form, labeled `Code of Conduct — private` |
 | Security vulnerability | GitHub private **Report a vulnerability** form; see [`SECURITY.md`](SECURITY.md) |
