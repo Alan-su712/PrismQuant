@@ -29,20 +29,15 @@
    - **Avatar**：上传 `docs/assets/prism_studio_avatar.png`（已生成，512×512）
    - **Website / Location**：暂留空（不虚构域名）
 
-## Phase 1 — 建好后我接手（需要一次授权）
+## Phase 1 — 组织配置（已完成 2026-12-06）
 
-你要做的只有一步：
+已通过 GitHub API 完成：
 
-```powershell
-gh auth refresh -h github.com -s admin:org,write:org
-```
-
-然后告诉我“组织建好了”，我会自动完成：
-
-1. 创建团队 `core`（visible），把你加入；
-2. 创建组织资料仓库 `prismquant-studio/.github`，写入 `profile/README.md`（内容 = 本仓 `docs/ORG_PROFILE_README.md`）；
-3. 组织安全设置：要求 2FA、限制第三方 OAuth App、启用 Dependabot alerts / secret scanning（免费公开仓可用项）；
-4. 校验组织主页渲染与链接。
+1. ✅ 组织资料：Display name = `PRISM Studio`，Description = `Evidence-first, local-first quant research studio.`，头像由 owner 上传；
+2. ✅ 团队 `core`（id `21026689`，closed，1 名成员）已创建；
+3. ✅ 组织资料仓库 [`prismquant-studio/.github`](https://github.com/prismquant-studio/.github) 已公开，`profile/README.md` 已发布（commit `8987d4c`，内容 = 本仓 `docs/ORG_PROFILE_README.md`）；
+4. ✅ 新仓库安全默认：Dependabot alerts / security updates、dependency graph、secret scanning + push protection、commit signoff 全部开启；
+5. ⚠️ **2FA 强制**：GitHub API 不接受该字段（返回成功但不生效），需你在网页手动开启：Organization `Settings → Authentication security → Require two-factor authentication`（这也是 GitHub 的推荐做法）。
 
 ## Phase 2 — 公开时把仓库放进组织（现在不做）
 
@@ -76,9 +71,9 @@ git remote set-url origin https://github.com/prismquant-studio/PrismQuant.git
 
 ## 检查清单
 
-- [ ] Phase 0 组织创建完成（`prismquant-studio`，Display name `PRISM Studio`）
-- [ ] `gh auth refresh -s admin:org,write:org` 已执行
-- [ ] `core` team 已创建
-- [ ] `.github/profile/README.md` 已发布并渲染正常
-- [ ] 2FA 要求 / secret scanning / Dependabot 已开启
+- [x] Phase 0 组织创建完成（`prismquant-studio`，2026-12-06T15:36:51Z，Display name `PRISM Studio`）
+- [x] `core` team 已创建（id `21026689`）
+- [x] `.github/profile/README.md` 已发布（commit `8987d4c`）
+- [x] secret scanning / push protection / Dependabot 默认开启
+- [ ] 2FA 强制开启（仅网页端：Settings → Authentication security）
 - [ ] 公开时执行 Phase 2，并全量替换旧 URL
