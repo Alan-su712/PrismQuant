@@ -617,6 +617,7 @@ def main(argv: list[str] | None = None) -> int:
     p_up.add_argument("--strategy", default=None, help="覆盖模拟盘运行策略")
     p_up.add_argument("--capital", type=float, default=None, help="覆盖模拟盘虚拟本金")
     p_up.add_argument("--crypto", action="store_true", help="同时以加密合约 Alpha-X 模拟盘模式启动")
+    p_up.add_argument("--no-restart", action="store_true", help="看板异常退出时不自动重启（默认最多重启 6 次）")
 
     sub.add_parser("status", help="查看当前系统状态摘要")
     p_kill = sub.add_parser("kill", help="立即激活紧急停止开关 (KILL_SWITCH)")
@@ -1026,51 +1027,109 @@ def main(argv: list[str] | None = None) -> int:
         import time as _time
         import webbrowser
 
+        from quant_system.ops.supervisor import MAX_RESTARTS, probe_http, restart_delay, should_restart
+
         port = int(args.port or 8770)
         url = f"http://127.0.0.1:{port}/"
+        no_restart = bool(getattr(args, "no_restart", False))
+        owns_dashboard = False
         dash_proc = None
-        port_open = False
-        try:
-            with socket.create_connection(("127.0.0.1", port), timeout=0.6):
-                port_open = True
-        except OSError:
-            port_open = False
+        dash_cmd = [sys.executable, "-m", "prismquant", "dashboard", "--port", str(port)]
+        if not args.no_open:
+            dash_cmd.append("--open")
 
-        if port_open:
+        def _port_ready(host: str, target_port: int, timeout_s: float) -> bool:
+            deadline = _time.monotonic() + max(0.2, float(timeout_s))
+            while _time.monotonic() < deadline:
+                try:
+                    with socket.create_connection((host, target_port), timeout=0.3):
+                        return True
+                except OSError:
+                    _time.sleep(0.2)
+            return False
+
+        if _port_ready("127.0.0.1", port, 0.5):
             print(f"[1/2] 检测到 PrismQuant 看板已在 {url} 运行。")
             if not args.no_open:
                 webbrowser.open(url)
         else:
             print(f"[1/2] 正在后台启动 PrismQuant 网页看板 ({url})...")
-            dash_cmd = [sys.executable, "-m", "prismquant", "dashboard", "--port", str(port)]
-            if not args.no_open:
-                dash_cmd.append("--open")
             dash_proc = subprocess.Popen(dash_cmd)
-            for _ in range(25):
-                _time.sleep(0.2)
-                try:
-                    with socket.create_connection(("127.0.0.1", port), timeout=0.3):
-                        break
-                except OSError:
-                    continue
+            owns_dashboard = True
+            if not _port_ready("127.0.0.1", port, 6.0):
+                print(f"[看板] 端口 {port} 在 6s 内未就绪；继续运行模拟盘，稍后请手动检查 {url}")
 
-        try:
-            if args.crypto:
-                print("[2/2] 正在启动 PrismCore Alpha-X 7×24 加密合约模拟盘引擎（按 Ctrl+C 退出）...")
-                return subprocess.call([sys.executable, "-m", "prismquant", "crypto-paper", "--interval", "30"])
+        if args.crypto:
+            print("[2/2] 正在启动 PrismCore Alpha-X 7×24 加密合约模拟盘引擎（按 Ctrl+C 退出）...")
+            paper_cmd = [sys.executable, "-m", "prismquant", "crypto-paper", "--interval", "30"]
+        else:
             print("[2/2] 正在启动 PrismQuant 模拟盘主引擎（按 Ctrl+C 退出）...")
             paper_cmd = [sys.executable, "-m", "prismquant", "paper"]
             if args.strategy:
                 paper_cmd.extend(["--strategy", str(args.strategy)])
             if args.capital is not None:
                 paper_cmd.extend(["--capital", str(args.capital)])
-            return subprocess.call(paper_cmd)
+
+        paper_proc = subprocess.Popen(paper_cmd)
+        restarts = 0
+        return_code = 0
+        health_misses = 0
+        next_health_check = _time.monotonic() + 15.0
+        try:
+            while True:
+                _time.sleep(0.4)
+                if owns_dashboard and dash_proc is not None and dash_proc.poll() is not None:
+                    exit_code = int(dash_proc.returncode or 0)
+                    if not no_restart and should_restart(exit_code, attempts=restarts):
+                        delay = restart_delay(restarts)
+                        restarts += 1
+                        print(
+                            f"[看板] 异常退出 (code={exit_code})，{delay:.0f}s 后自动重启"
+                            f"（第 {restarts}/{MAX_RESTARTS} 次）...",
+                            flush=True,
+                        )
+                        _time.sleep(delay)
+                        dash_proc = subprocess.Popen(dash_cmd)
+                        health_misses = 0
+                        if not _port_ready("127.0.0.1", port, 6.0):
+                            print(f"[看板] 重启后端口未就绪：{url}", flush=True)
+                    else:
+                        owns_dashboard = False
+                        print(f"[看板] 已退出 (code={exit_code})，停止自动重启；模拟盘继续运行。", flush=True)
+                if owns_dashboard and dash_proc is not None and dash_proc.poll() is None:
+                    if _time.monotonic() >= next_health_check:
+                        next_health_check = _time.monotonic() + 15.0
+                        if probe_http(f"{url}api/status", timeout=1.0):
+                            health_misses = 0
+                        else:
+                            health_misses += 1
+                            if health_misses == 3:
+                                print(f"[看板] 连续 3 次健康检查失败：{url}api/status", flush=True)
+                                health_misses = 0
+                if paper_proc.poll() is not None:
+                    return_code = int(paper_proc.returncode or 0)
+                    break
         except KeyboardInterrupt:
             print("\n已安全停止模拟盘引擎。")
-            return 0
         finally:
-            if dash_proc is not None and dash_proc.poll() is None:
-                dash_proc.terminate()
+            for proc in (dash_proc, paper_proc):
+                if proc is None or proc.poll() is not None:
+                    continue
+                try:
+                    proc.terminate()
+                except OSError:
+                    pass
+            for proc in (dash_proc, paper_proc):
+                if proc is None:
+                    continue
+                try:
+                    proc.wait(timeout=5.0)
+                except Exception:  # noqa: BLE001 - 超时强制结束
+                    try:
+                        proc.kill()
+                    except OSError:
+                        pass
+        return return_code
     if cmd == "smoke":
         return cmd_smoke()
     if cmd == "health":
