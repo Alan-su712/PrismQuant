@@ -414,6 +414,99 @@ def ingest_exchange_message(
 MAX_WS_SUB_SYMBOLS = 48
 
 
+def open_tls_socket(host: str, port: int, timeout: float = 8.0) -> ssl.SSLSocket:
+    """建立直连或自动穿透 Windows/环境变量 HTTP 代理 (HTTP CONNECT) 的 TLS 套接字。"""
+    proxy_url = ""
+    route = None
+    try:
+        from quant_system.net.proxy_router import resolve_proxy_route
+
+        route = resolve_proxy_route(f"https://{host}:{port}")
+    except Exception:  # noqa: BLE001
+        route = None
+    if route is not None and route.mode == "direct":
+        proxy_url = ""
+    elif route is not None and route.mode == "proxy" and route.proxy_url:
+        proxy_url = route.proxy_url
+    else:
+        try:
+            from quant_system.runtime_config import load_runtime_config
+
+            proxy_url = str(load_runtime_config().http_proxy_url or "").strip()
+        except Exception:  # noqa: BLE001
+            proxy_url = ""
+        if not proxy_url:
+            import urllib.request
+            from quant_system.venues.base import _DEFAULT_GETPROXIES, _filter_dead_local_proxies
+
+            cur_fn = urllib.request.getproxies
+            if cur_fn is _DEFAULT_GETPROXIES and os.name == "nt" and hasattr(urllib.request, "getproxies_registry"):
+                raw_reg = urllib.request.getproxies_registry()
+                proxies = raw_reg if (isinstance(raw_reg, dict) and any(raw_reg.get(k) for k in ("http", "https"))) else urllib.request.getproxies_environment()
+                proxies = _filter_dead_local_proxies(proxies) if isinstance(proxies, dict) else {}
+            else:
+                proxies = cur_fn()
+            proxy_url = str((proxies or {}).get("https") or (proxies or {}).get("http") or "").strip()
+        elif proxy_url:
+            from quant_system.venues.base import _is_local_proxy_reachable
+
+            if not _is_local_proxy_reachable(proxy_url):
+                proxy_url = ""
+
+    raw_sock: socket.socket
+    if proxy_url and proxy_url.lower().startswith(("http://", "https://")):
+        pp = urllib.parse.urlparse(proxy_url)
+        p_host = pp.hostname or "127.0.0.1"
+        p_port = pp.port or 8080
+        raw_sock = None
+        try:
+            raw_sock = socket.create_connection((p_host, p_port), timeout=min(3.0, timeout))
+            connect_req = (
+                f"CONNECT {host}:{port} HTTP/1.1\r\n"
+                f"Host: {host}:{port}\r\n"
+                "Proxy-Connection: Keep-Alive\r\n\r\n"
+            )
+            raw_sock.sendall(connect_req.encode("ascii"))
+            p_resp = b""
+            while b"\r\n\r\n" not in p_resp and len(p_resp) < 4096:
+                ch = raw_sock.recv(1024)
+                if not ch:
+                    raise ConnectionError("Proxy CONNECT EOF")
+                p_resp += ch
+            first_line = p_resp.split(b"\r\n", 1)[0].decode("latin-1", errors="replace")
+            if " 200 " not in first_line and not first_line.endswith(" 200"):
+                raise ConnectionError(f"Proxy CONNECT rejected: {first_line}")
+        except (ConnectionError, TimeoutError, OSError):
+            if raw_sock is not None:
+                try:
+                    raw_sock.close()
+                except OSError:
+                    pass
+            # 本地代理已关闭、拒绝或超时时自动无缝回退直连
+            raw_sock = socket.create_connection((host, port), timeout=timeout)
+        except BaseException:
+            if raw_sock is not None:
+                try:
+                    raw_sock.close()
+                except OSError:
+                    pass
+            raise
+    else:
+        raw_sock = socket.create_connection((host, port), timeout=timeout)
+
+    try:
+        ctx = HostSecuritySentinel.create_hardened_ssl_context(verify_cert=True)
+        sock = ctx.wrap_socket(raw_sock, server_hostname=host)
+        sock.settimeout(3.0)
+        return sock
+    except BaseException:
+        try:
+            raw_sock.close()
+        except OSError:
+            pass
+        raise
+
+
 class CryptoRealtimeFeed:
     """独立心跳线程 + 抖动指数退避的零依赖 TLS WebSocket 实时行情流（热增量订阅、Dead-Peer 强拆、线程安全快照）。"""
 
@@ -710,96 +803,8 @@ class CryptoRealtimeFeed:
         return urls[idx], subs
 
     def _open_tls_socket(self, host: str, port: int, timeout: float = 8.0) -> ssl.SSLSocket:
-        """建立直连或自动穿透 Windows/环境变量 HTTP 代理 (HTTP CONNECT) 的 TLS 套接字。"""
-        proxy_url = ""
-        route = None
-        try:
-            from quant_system.net.proxy_router import resolve_proxy_route
-
-            route = resolve_proxy_route(f"https://{host}:{port}")
-        except Exception:  # noqa: BLE001
-            route = None
-        if route is not None and route.mode == "direct":
-            proxy_url = ""
-        elif route is not None and route.mode == "proxy" and route.proxy_url:
-            proxy_url = route.proxy_url
-        else:
-            try:
-                from quant_system.runtime_config import load_runtime_config
-
-                proxy_url = str(load_runtime_config().http_proxy_url or "").strip()
-            except Exception:  # noqa: BLE001
-                proxy_url = ""
-            if not proxy_url:
-                import urllib.request
-                from quant_system.venues.base import _DEFAULT_GETPROXIES, _filter_dead_local_proxies
-
-                cur_fn = urllib.request.getproxies
-                if cur_fn is _DEFAULT_GETPROXIES and os.name == "nt" and hasattr(urllib.request, "getproxies_registry"):
-                    raw_reg = urllib.request.getproxies_registry()
-                    proxies = raw_reg if (isinstance(raw_reg, dict) and any(raw_reg.get(k) for k in ("http", "https"))) else urllib.request.getproxies_environment()
-                    proxies = _filter_dead_local_proxies(proxies) if isinstance(proxies, dict) else {}
-                else:
-                    proxies = cur_fn()
-                proxy_url = str((proxies or {}).get("https") or (proxies or {}).get("http") or "").strip()
-            elif proxy_url:
-                from quant_system.venues.base import _is_local_proxy_reachable
-
-                if not _is_local_proxy_reachable(proxy_url):
-                    proxy_url = ""
-
-        raw_sock: socket.socket
-        if proxy_url and proxy_url.lower().startswith(("http://", "https://")):
-            pp = urllib.parse.urlparse(proxy_url)
-            p_host = pp.hostname or "127.0.0.1"
-            p_port = pp.port or 8080
-            raw_sock = None
-            try:
-                raw_sock = socket.create_connection((p_host, p_port), timeout=min(3.0, timeout))
-                connect_req = (
-                    f"CONNECT {host}:{port} HTTP/1.1\r\n"
-                    f"Host: {host}:{port}\r\n"
-                    "Proxy-Connection: Keep-Alive\r\n\r\n"
-                )
-                raw_sock.sendall(connect_req.encode("ascii"))
-                p_resp = b""
-                while b"\r\n\r\n" not in p_resp and len(p_resp) < 4096:
-                    ch = raw_sock.recv(1024)
-                    if not ch:
-                        raise ConnectionError("Proxy CONNECT EOF")
-                    p_resp += ch
-                first_line = p_resp.split(b"\r\n", 1)[0].decode("latin-1", errors="replace")
-                if " 200 " not in first_line and not first_line.endswith(" 200"):
-                    raise ConnectionError(f"Proxy CONNECT rejected: {first_line}")
-            except (ConnectionError, TimeoutError, OSError):
-                if raw_sock is not None:
-                    try:
-                        raw_sock.close()
-                    except OSError:
-                        pass
-                # 本地代理已关闭、拒绝或超时时自动无缝回退直连
-                raw_sock = socket.create_connection((host, port), timeout=timeout)
-            except BaseException:
-                if raw_sock is not None:
-                    try:
-                        raw_sock.close()
-                    except OSError:
-                        pass
-                raise
-        else:
-            raw_sock = socket.create_connection((host, port), timeout=timeout)
-
-        try:
-            ctx = HostSecuritySentinel.create_hardened_ssl_context(verify_cert=True)
-            sock = ctx.wrap_socket(raw_sock, server_hostname=host)
-            sock.settimeout(3.0)
-            return sock
-        except BaseException:
-            try:
-                raw_sock.close()
-            except OSError:
-                pass
-            raise
+        """兼容旧调用：委托给模块级 open_tls_socket。"""
+        return open_tls_socket(host, port, timeout=timeout)
 
     def _connect_and_stream_once(self) -> None:
         url, sub_msgs = self._endpoint_and_sub()

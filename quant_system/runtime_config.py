@@ -1136,6 +1136,8 @@ class UserRuntimeConfig:
     crypto_reconcile_enabled: bool = False
     crypto_reconcile_interval_seconds: float = 30.0
     crypto_reconcile_kill_on_critical: bool = True
+    crypto_private_ws_enabled: bool = False
+    crypto_private_ws_stale_seconds: float = 60.0
     # 双保险实盘自动下单控制与全策略库实盘解锁
     execution_mode: str = "paper"  # "paper" | "live"
     live_auto_trade_enabled: bool = False
@@ -1384,6 +1386,11 @@ class UserRuntimeConfig:
             min(3600.0, max(5.0, rec_iv if rec_iv is not None else 30.0)), 1
         )
         self.crypto_reconcile_kill_on_critical = bool(self.crypto_reconcile_kill_on_critical)
+        self.crypto_private_ws_enabled = bool(self.crypto_private_ws_enabled)
+        pw_iv = finite_float(self.crypto_private_ws_stale_seconds, default=60.0)
+        self.crypto_private_ws_stale_seconds = round(
+            min(600.0, max(10.0, pw_iv if pw_iv is not None else 60.0)), 1
+        )
 
         exec_m = str(self.execution_mode or "paper").strip().lower()
         self.execution_mode = exec_m if exec_m in {"paper", "live"} else "paper"
@@ -1576,6 +1583,8 @@ class UserRuntimeConfig:
             "crypto_reconcile_enabled": self.crypto_reconcile_enabled,
             "crypto_reconcile_interval_seconds": self.crypto_reconcile_interval_seconds,
             "crypto_reconcile_kill_on_critical": self.crypto_reconcile_kill_on_critical,
+            "crypto_private_ws_enabled": self.crypto_private_ws_enabled,
+            "crypto_private_ws_stale_seconds": self.crypto_private_ws_stale_seconds,
             "execution_mode": self.execution_mode,
             "live_auto_trade_enabled": self.live_auto_trade_enabled,
             "live_unlock_all_strategies": self.live_unlock_all_strategies,
@@ -1723,6 +1732,8 @@ class UserRuntimeConfig:
             crypto_reconcile_enabled=_b(raw.get("crypto_reconcile_enabled"), False),
             crypto_reconcile_interval_seconds=raw.get("crypto_reconcile_interval_seconds", 30.0),
             crypto_reconcile_kill_on_critical=_b(raw.get("crypto_reconcile_kill_on_critical"), True),
+            crypto_private_ws_enabled=_b(raw.get("crypto_private_ws_enabled"), False),
+            crypto_private_ws_stale_seconds=raw.get("crypto_private_ws_stale_seconds", 60.0),
             execution_mode=str(raw.get("execution_mode", "paper") or "paper"),
             live_auto_trade_enabled=_b(raw.get("live_auto_trade_enabled"), False),
             live_unlock_all_strategies=_b(raw.get("live_unlock_all_strategies"), False),
