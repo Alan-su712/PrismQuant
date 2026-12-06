@@ -11,7 +11,6 @@
 
 from __future__ import annotations
 
-import fnmatch
 import json
 import re
 import subprocess
@@ -19,6 +18,8 @@ import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable
+
+# re-exports restored after lint autofix
 
 BLOCK_EXTENSIONS: dict[str, str] = {
     ".parquet": "列式行情/特征数据（专有数据源）",

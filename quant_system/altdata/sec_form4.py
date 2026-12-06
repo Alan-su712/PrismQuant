@@ -16,7 +16,7 @@ import sys
 import time
 import urllib.request
 import zipfile
-from bisect import bisect_left, bisect_right
+from bisect import bisect_left
 from datetime import date, datetime, timedelta
 from pathlib import Path
 

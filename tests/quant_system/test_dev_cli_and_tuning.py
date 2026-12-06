@@ -9,8 +9,6 @@ from pathlib import Path
 
 from quant_system.cli_console import (
     QuantDeveloperConsole,
-    apply_settings_update,
-    build_settings_snapshot,
     run_cli_console,
 )
 from quant_system.config import settings_for_strategy
@@ -899,7 +897,7 @@ def test_pro_mode_rename_and_dedicated_developer_settings_pane(tmp_path: Path):
     # 2. 6 项开发者设置真实落盘 + 非法代理 URL 拦截 + runtime_env 零密钥泄露
     cfg_p = tmp_path / "user_config.json"
     sec_p = tmp_path / "secrets.dpapi.json"
-    snap = apply_settings_update(
+    apply_settings_update(
         {
             "config": {
                 "ui_mode": "pro",

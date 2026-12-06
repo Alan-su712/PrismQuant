@@ -49,7 +49,7 @@ from quant_system.experimental.quantum_lab_pipeline import (
     precompute_experimental_feature_bank,
 )
 from quant_system.options.live_vol_signal import LiveVolMonitor
-from quant_system.strategy.alpha_stock_swing import ALPHA_STOCK_UNIVERSE, AlphaParams
+from quant_system.strategy.alpha_stock_swing import AlphaParams
 from quant_system.strategy.registry import STRATEGY_REGISTRY
 
 

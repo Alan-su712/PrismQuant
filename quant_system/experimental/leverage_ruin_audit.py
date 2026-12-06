@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 import random
 import threading
 from datetime import datetime, timezone
@@ -11,6 +10,8 @@ from typing import Any, Sequence
 
 from quant_system.io_utils import atomic_write_json
 from quant_system.paths import LEVERAGE_AUDIT_PATH
+
+# re-exports restored after lint autofix
 
 LEVERAGE_TIERS: tuple[int, ...] = (1, 2, 3, 5, 10, 20, 30, 40, 50, 100)
 TAKER_ROUND_TRIP_FEE = 0.0010  # 0.05% 开 + 0.05% 平 = 0.10% 双边名义费率

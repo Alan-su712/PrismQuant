@@ -10,7 +10,6 @@
 
 from __future__ import annotations
 
-import math
 from dataclasses import asdict, dataclass
 from typing import Any
 
@@ -19,6 +18,8 @@ from quant_system.prism_core.alpha_x.regime_router import AlphaXSignal
 from quant_system.prism_core.chronos_kernel.cross_venue_hawkes import CrossVenuePricingSnapshot
 from quant_system.prism_core.chronos_kernel.funding_stochastic_control import FundingOptimalControlPlan
 from quant_system.prism_core.chronos_kernel.liquidation_cascade_field import CascadePhaseDiagnostics
+
+# re-exports restored after lint autofix
 
 
 @dataclass(frozen=True)

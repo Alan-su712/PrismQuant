@@ -125,11 +125,6 @@ def _vectorized_hysteresis_pos(
     if n <= 1:
         return pos
     z_prev = sig_z[:-1]
-    # 仅筛选可能触发入场或退出的稀疏索引
-    if allow_short:
-        active_mask = (z_prev >= ez) | (z_prev <= -ez) | (np.abs(z_prev) <= xz) | (z_prev <= xz) | (z_prev >= -xz)
-    else:
-        active_mask = (z_prev >= ez) | (z_prev <= xz)
 
     # 快速路径：将三类确定事件直接编码，减少 Python 循环分支开销
     # +2: >= ez (必入多/反手多), -2: <= -ez (必入空/反手空), 0: 位于 (-xz, xz) 必平仓

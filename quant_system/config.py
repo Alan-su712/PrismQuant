@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from quant_system.strategy.registry import CORE_INDEX_UNIVERSE, DEFAULT_UNIVERSE, STRATEGY_REGISTRY
+from quant_system.strategy.registry import DEFAULT_UNIVERSE, STRATEGY_REGISTRY
 
 
 @dataclass(frozen=True)

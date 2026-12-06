@@ -15,7 +15,6 @@ from quant_system.io_utils import ensure_utc
 from quant_system.prism_core.exchanges.base import (
     ExchangeProfile,
     OrderBookImbalance,
-    format_step_value,
 )
 from quant_system.security.host_sentinel import HostSecuritySentinel
 from quant_system.venues.base import (

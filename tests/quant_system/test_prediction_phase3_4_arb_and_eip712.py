@@ -18,7 +18,6 @@ from quant_system.prediction.clob_live_executor import (
     preview_or_submit_clob_maker_order,
 )
 from quant_system.prediction.combinatorial_arb import (
-    scan_combinatorial_arbitrage,
     scan_complete_set_arbs,
     scan_monotonicity_arbs,
 )

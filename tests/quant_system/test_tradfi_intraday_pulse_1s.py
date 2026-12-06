@@ -5,7 +5,6 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-import pytest
 
 from quant_system.broker.base import Quote
 from quant_system.broker.paper_broker import PaperBroker
@@ -15,7 +14,7 @@ from quant_system.data.bars import Bar
 from quant_system.engine.journal import Journal
 from quant_system.engine.runner import TradingRunner
 from quant_system.llm.risk_filter import LLMRiskFilter
-from quant_system.strategy.alpha_stock_swing import AlphaParams, compute_stock_snapshot, evaluate_market_regime
+from quant_system.strategy.alpha_stock_swing import AlphaParams, evaluate_market_regime
 from quant_system.tradfi_kernel.intraday_pulse_engine import (
     PulseParams,
     TickRingBuffer,

@@ -128,7 +128,6 @@ def _rolling_shannon_entropy(ret: np.ndarray, w: int = 20, bins: int = 6) -> np.
 
 def _estimate_taker_split(candles: Sequence[dict[str, Any]]) -> tuple[np.ndarray, np.ndarray, np.ndarray, str]:
     """拆分每根 K 线的主动买量/主动卖量与成交笔数；若原数据含真实 taker_buy_vol 则优先采用，否则使用标准 BVC/CLV 估计。"""
-    n = len(candles)
     vol = np.array([max(float(c.get("v") or 0.0), 0.0) for c in candles], dtype=np.float64)
     o = np.array([max(float(c.get("o") or c.get("c") or 0.0), 1e-12) for c in candles], dtype=np.float64)
     h = np.array([max(float(c.get("h") or c.get("c") or 0.0), 1e-12) for c in candles], dtype=np.float64)

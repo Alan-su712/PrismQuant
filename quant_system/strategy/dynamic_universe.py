@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import json
 import math
-import statistics
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -32,6 +31,8 @@ from quant_system.data.bars import Bar
 from quant_system.io_utils import atomic_write_json
 from quant_system.paths import CACHE_DIR, DYNAMIC_UNIVERSE_PATH, H19_WATCHLIST_PATH, ROOT
 from quant_system.strategy.alpha_stock_swing import ALPHA_BENCHMARK_SYMBOL, ALPHA_STOCK_UNIVERSE
+
+# re-exports restored after lint autofix
 
 PRE2025_PRICES_PATH = ROOT / "data_clean" / "pre2025" / "prices.parquet"
 BT_BAR_CACHE_DIR = CACHE_DIR / "alpha_bt_bars"

@@ -31,11 +31,13 @@ from quant_system.venues.crypto_protocol import (
     execute_public_request,
     filter_query_items,
     format_decimal as _fmt_decimal,
-    format_okx_iso_timestamp as format_okx_timestamp,
-    sign_okx_v5_base64 as okx_sign_base64,
     sync_okx_server_time,
     unwrap_okx_v5_payload,
 )
+
+# re-exports restored after lint autofix
+from quant_system.venues.crypto_protocol import format_okx_iso_timestamp as format_okx_timestamp  # noqa: F401  # re-export (restored after lint autofix)
+from quant_system.venues.crypto_protocol import sign_okx_v5_base64 as okx_sign_base64  # noqa: F401  # re-export (restored after lint autofix)
 
 _CASH_CCYS = {"USDT", "USD"}
 

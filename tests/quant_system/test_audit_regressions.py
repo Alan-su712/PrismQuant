@@ -7,18 +7,16 @@ import urllib.error
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-import pytest
 
-from quant_system.broker.base import BrokerError, Position, Quote
+from quant_system.broker.base import Quote
 from quant_system.broker.live_broker import LiveBroker
 from quant_system.broker.paper_broker import PaperBroker
 from quant_system.broker.schwab_client import RateLimiter, SchwabClient
 from quant_system.calendar import ET
 from quant_system.config import Settings
-from quant_system.data.bars import Bar
 from quant_system.engine.journal import Journal
 from quant_system.engine.runner import TradingRunner
-from quant_system.llm.deepseek_client import DeepSeekClient, DeepSeekError
+from quant_system.llm.deepseek_client import DeepSeekClient
 from quant_system.llm.risk_filter import LLMRiskFilter
 from quant_system.risk.gate import Approved, OrderIntent, RiskState, check_order
 

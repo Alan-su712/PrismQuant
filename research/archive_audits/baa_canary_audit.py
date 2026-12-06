@@ -9,11 +9,9 @@ from __future__ import annotations
 import csv
 import json
 import sys
-from dataclasses import dataclass
 from datetime import datetime
 
 import numpy as np
-import pandas as pd
 
 from quant_system.backtest.pit_momentum_audit import (
     BASE_DATE,
@@ -29,8 +27,6 @@ from quant_system.backtest.pit_momentum_audit import (
 from quant_system.paths import BACKTEST_DIR, DOCS_DIR, ROOT
 from quant_system.strategy.baa_canary import (
     BAA_G4_UNIVERSE,
-    DEFENSIVE_UNIVERSE,
-    OFFENSIVE_G4,
     OFFENSIVE_G12,
     BAAParams,
     compute_baa_weights,

@@ -661,7 +661,6 @@ def test_v3_score_pow_vs_norm_invvol_slot_weights():
 
 
 def test_v3_backtests_margin_interest_deleverage_trim_and_array_parity():
-    from datetime import date
     from quant_system.backtest.alpha_full_cycle_1999_backtest import (
         _regime_from_arrays,
         precompute_stock_arrays,

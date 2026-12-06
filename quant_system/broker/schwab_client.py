@@ -7,7 +7,6 @@ import math
 import re
 import threading
 import time
-from collections import deque
 from datetime import datetime, timedelta, timezone
 from typing import Callable
 

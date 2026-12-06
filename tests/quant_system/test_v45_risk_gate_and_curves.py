@@ -14,7 +14,7 @@ import pytest
 
 from quant_system.broker.base import Position, Quote
 from quant_system.config import Settings
-from quant_system.dashboard.server import HTML_PATH, _sanitize_json_value, build_status_payload
+from quant_system.dashboard.server import _sanitize_json_value, build_status_payload
 from quant_system.engine.evolution_report import (
     build_evolution_report,
     compute_portfolio_risk_metrics,

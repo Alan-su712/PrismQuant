@@ -202,7 +202,7 @@ class PrismMindOrchestrator:
         ]
         if len(pkt.items) >= 3:
             claims.append({
-                "text": f"综合最新补充情报与结构化证据支持当前方向判断。",
+                "text": "综合最新补充情报与结构化证据支持当前方向判断。",
                 "evidence_ids": [pkt.items[2].evidence_id],
             })
         return AgentOpinion(

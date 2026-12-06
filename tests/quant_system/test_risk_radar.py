@@ -91,7 +91,7 @@ def test_risk_radar_sanitizes_secrets_and_flags_all_core_risks(tmp_path: Path):
         }]
 
     out_path = tmp_path / "risk_radar.json"
-    rep = build_risk_radar_report(
+    build_risk_radar_report(
         include_8k=True,
         use_deepseek=False,
         save_path=out_path,

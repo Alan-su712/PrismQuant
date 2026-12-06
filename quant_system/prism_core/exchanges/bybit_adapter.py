@@ -29,10 +29,12 @@ from quant_system.venues.crypto_protocol import (
     datetime_to_epoch_ms,
     execute_bybit_v5_signed_request,
     execute_public_request,
-    sign_bybit_v5_hmac_sha256 as bybit_v5_hmac_sha256,
     sync_bybit_server_time,
     unwrap_bybit_v5_payload,
 )
+
+# re-exports restored after lint autofix
+from quant_system.venues.crypto_protocol import sign_bybit_v5_hmac_sha256 as bybit_v5_hmac_sha256  # noqa: F401  # re-export (restored after lint autofix)
 
 BYBIT_PROFILE = ExchangeProfile(
     venue_id="bybit",

@@ -495,7 +495,6 @@ console.log('BOOT_OK');
 
 def test_chinese_qa_answers_and_ux_security_controls(tmp_path: Path) -> None:
     """验证中文安全问题答案全链路解封与前端 UX 控件（无密码框禁中文 IME、KILL 二次确认弹窗、单层金库按钮）。"""
-    import time
 
     html_path = Path(__file__).resolve().parents[2] / "quant_system" / "dashboard" / "index.html"
     html = html_path.read_text(encoding="utf-8")

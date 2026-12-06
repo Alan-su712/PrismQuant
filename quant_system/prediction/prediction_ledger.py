@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import math
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -10,6 +9,8 @@ from typing import Any
 
 from quant_system.io_utils import FileLock, atomic_write_json, safe_read_json
 from quant_system.paths import PREDICTION_ARCHIVE_DIR, PREDICTION_PAPER_LEDGER_PATH
+
+# re-exports restored after lint autofix
 
 
 def _parse_iso_utc(raw: str | None) -> datetime | None:

@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 from quant_system.prediction.binance_prediction_client import BinancePredictionClient
 from quant_system.prediction.clob_live_executor import evaluate_prediction_live_gate
-from quant_system.runtime_config import UserRuntimeConfig, load_runtime_config
+from quant_system.runtime_config import load_runtime_config
 from quant_system.secrets_store import get_secret, get_vault_for_secrets_path
 from quant_system.security import generate_recovery_key, generate_totp_secret
 from quant_system.security.totp_qr import compute_totp

@@ -24,7 +24,6 @@ from typing import Any, Callable
 from quant_system.dashboard.status_builder import _read_json as safe_read_json
 from quant_system.engine.journal import sanitize_text
 from quant_system.paths import (
-    CRYPTO_OMNI_SCAN_PATH,
     PREDICTION_ARB_SCAN_PATH,
     PREDICTION_CALIBRATION_REPORT_PATH,
     PREDICTION_DERIBIT_SCAN_PATH,

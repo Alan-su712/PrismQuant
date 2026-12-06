@@ -8,7 +8,6 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
 
 from quant_system.dashboard.server import create_server
 from quant_system.prediction.auto_runner import PredictionAutoRunner

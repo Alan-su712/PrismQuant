@@ -9,11 +9,9 @@ from __future__ import annotations
 import csv
 import json
 import sys
-from dataclasses import dataclass
 from datetime import date, datetime
 
 import numpy as np
-import pandas as pd
 from scipy.stats import spearmanr
 
 from quant_system.backtest.pit_fip_momentum_audit import evaluate_gates

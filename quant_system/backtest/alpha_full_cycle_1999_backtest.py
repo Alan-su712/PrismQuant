@@ -12,11 +12,9 @@
 from __future__ import annotations
 
 import json
-import math
 import sys
 from dataclasses import replace
 from datetime import date, datetime, timezone
-from pathlib import Path
 from typing import Callable, Sequence
 
 import duckdb
@@ -47,9 +45,7 @@ from quant_system.strategy.alpha_stock_swing import (
     ALPHA_BENCHMARK_SYMBOL,
     ALPHA_STOCK_UNIVERSE,
     AlphaParams,
-    MarketRegime,
     StockSnapshot,
-    _ema_series,
     compute_calm_bull_multiplier,
     compute_normalized_slot_weights,
     compute_stock_snapshot,
@@ -58,6 +54,8 @@ from quant_system.strategy.alpha_stock_swing import (
     evaluate_position_exit,
     rank_alpha_candidates,
 )
+
+# re-exports restored after lint autofix
 
 PRE2025_MEMBERS = ROOT / "data_clean" / "pre2025" / "members.parquet"
 FULL_CYCLE_RESULT_PATH = BACKTEST_DIR / "alpha_full_cycle_1999_now.json"

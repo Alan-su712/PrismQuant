@@ -5,7 +5,6 @@ for AI Quant V4.5 Experimental Groups B & C and Self-Evolving Pipeline.
 from __future__ import annotations
 
 import json
-import math
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -14,16 +13,12 @@ import pytest
 
 from quant_system.data.bars import Bar
 from quant_system.experimental import (
-    BASIS_FEATURES,
     DEFAULT_CSEVO_POLICIES,
-    DEFAULT_FACI_EXPERTS,
-    OPERATORS,
     CounterfactualShadowLedgerAllocator,
     ExperimentalV45Engine,
     FACIAdaHedgeEngine,
     RobustStudentTKalman4D,
     SelfEvolvingSymbolicEngine,
-    SymbolicOrganism,
     compute_live_telemetry,
     compute_rolling_kalman_kinematics,
     compute_rolling_koopman_modes,
@@ -379,7 +374,7 @@ def test_se_symevo_probationary_nursery_graduation_culling_and_roundtrip() -> No
     }
 
     good_org = eng.add_organism(good_tree, organism_id="good_alpha")
-    bad_org_1 = eng.add_organism(bad_tree_1, organism_id="bad_alpha_1")
+    eng.add_organism(bad_tree_1, organism_id="bad_alpha_1")
     eng.add_organism(bad_tree_2, organism_id="bad_alpha_2")
     for idx in range(5):
         eng.add_organism(neutral_tree, organism_id=f"neutral_{idx}")
@@ -484,7 +479,6 @@ def test_faci_adahedge_embargo_kl_anchor_aci_and_roundtrip() -> None:
     faci = FACIAdaHedgeEngine(horizon_bars=5, anchor_weight=0.58, alpha_target=0.15, aci_gamma=0.04)
     w_init = faci.weights.copy()
 
-    syms = ["A", "B", "C", "D"]
     prices = {"A": 100.0, "B": 100.0, "C": 100.0, "D": 100.0}
     signals = {
         "A": {"BaseScore": -2.0, "HermLevy": 2.0, "KalmanSNR": 0.0, "HurstAlign": 0.0, "KoopmanMode": 0.0, "SymEvo": 0.0},

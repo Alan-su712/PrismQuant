@@ -42,7 +42,6 @@ from quant_system.experimental.entropic_wdro import (
     solve_entropic_wdro_weights,
 )
 from quant_system.experimental.hawkes_contagion import (
-    HawkesContagionFilter,
     compute_rolling_hawkes_criticality,
 )
 from quant_system.experimental.kalman_state_space import (
@@ -54,19 +53,15 @@ from quant_system.experimental.koopman_dmd import (
 from quant_system.experimental.rough_signature import (
     compute_rolling_hermitian_impulse,
     compute_rolling_rough_hurst,
-    estimate_rough_hurst,
-    hermitian_lead_lag_step,
 )
 from quant_system.experimental.self_evolving_sym import (
     SelfEvolvingSymbolicEngine,
 )
 from quant_system.experimental.tda_homology import (
     compute_rolling_tda_instability,
-    vietoris_rips_h0_h1_persistence,
 )
 from quant_system.experimental.wasserstein_manifold import (
     compute_rolling_wasserstein_regime,
-    sliced_wasserstein_2,
 )
 from quant_system.io_utils import atomic_write_json, ensure_utc
 from quant_system.strategy.alpha_stock_swing import (

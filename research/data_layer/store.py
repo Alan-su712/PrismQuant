@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import sys
 import zipfile
 from datetime import date
 from functools import lru_cache
@@ -16,7 +15,7 @@ from .guard import (
     ensure_parquet_max,
     reject_holdout,
 )
-from .paths import DATA_DIR, DERIVED_READY, FINSABER_GLOB, ROOT, companyfacts_path
+from .paths import DATA_DIR, DERIVED_READY, FINSABER_GLOB, companyfacts_path
 from .prices import load_split_suffix, normalize_symbol
 from .shares import legacy_share_rows, v1_share_rows
 

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -15,6 +14,8 @@ from quant_system.crypto_derivs.futures_risk_guard import (
 from quant_system.io_utils import atomic_write_json, safe_read_json
 from quant_system.paths import crypto_alpha_state_path, crypto_attribution_path
 from quant_system.prism_core.alpha_x.regime_router import AlphaXSignal
+
+# re-exports restored after lint autofix
 
 MAKER_FEE_RATE = 0.0002  # 0.02% Post-Only 挂单费率（较 Taker 省 60%）
 TAKER_FEE_RATE = 0.0005  # 0.05% 市价吃单/止损触发费率

@@ -16,7 +16,6 @@ import pandas as pd
 from quant_system.backtest.pit_momentum_audit import MEMBERS, PRICES, SAMPLE_END, Market
 from quant_system.backtest.pit_pead_mcap_audit import CikStoreCache, resolve_cik_v2
 from quant_system.strategy.pit_ml_features import (
-    FEATURE_NAMES,
     ML_LOAD_FROM,
     build_ml_panel,
     rank_normalize_cs,

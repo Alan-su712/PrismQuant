@@ -25,7 +25,6 @@ from quant_system.prediction.crypto_short_pricer import (
     _norm_cdf,
     apply_online_bayesian_calibration,
     compute_student_t_jump_up_probability,
-    estimate_ewma_vol_and_jump_regime,
     estimate_parkinson_ewma_vol,
     fetch_binance_1m_klines,
 )

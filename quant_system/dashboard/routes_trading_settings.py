@@ -42,7 +42,6 @@ from quant_system.runtime_config import (
     update_runtime_config_atomic,
 )
 from quant_system.secrets_store import (
-    LIVE_TRADING_SECRET_KEYS,
     SecretStoreError,
     get_secret,
 )

@@ -164,7 +164,6 @@ def test_unified_server_clock_sync_helpers_and_timestamp_cache() -> None:
 
 def test_clock_drift_auto_resync_and_fresh_resign_once_across_venues() -> None:
     """验证 -1021 / 10002 / 50102 网关时间戳拒签时自动校准并重新签名 1 次（含 POST 写接口与防死循环）。"""
-    server_dt = datetime(2026, 12, 1, 12, 0, 0, tzinfo=timezone.utc)
     local_drifted_dt = datetime(2026, 12, 1, 12, 0, 15, tzinfo=timezone.utc)  # 本机快 15 秒
     server_ms = 1_796_126_400_000
 

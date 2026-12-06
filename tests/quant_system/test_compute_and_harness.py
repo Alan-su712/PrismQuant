@@ -16,7 +16,6 @@ from quant_system.compute import (
     spectral_cov_denoise,
 )
 from quant_system.harness import (
-    HarnessRegistry,
     PluginKind,
     PluginManifest,
     PrismPlugin,

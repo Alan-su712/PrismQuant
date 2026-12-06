@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from datetime import date, timedelta
 
-import numpy as np
 
 from quant_system.strategy.pit_qvm_features import (
     ALL_31_FEATURES,

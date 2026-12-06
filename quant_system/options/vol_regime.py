@@ -134,7 +134,6 @@ def load_vol_options_market() -> VolOptionsMarket:
 
 def compute_vol_surface_features(vm: VolOptionsMarket) -> np.ndarray:
     """构建 (N, 6) 严格因果波动率曲面 + 跨资产信用特征矩阵。"""
-    n = len(vm.dates)
     log_vix = np.log(np.maximum(vm.vix, 5.0))
     term_ratio = np.clip(vm.vix / np.maximum(vm.vix3m, 5.0), 0.5, 2.0)
     vvix_scaled = np.clip(vm.vvix / 100.0, 0.5, 2.5)

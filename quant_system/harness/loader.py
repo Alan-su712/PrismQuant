@@ -37,6 +37,75 @@ def default_workspace_plugins_dir() -> Path:
     return _REPO_ROOT / "plugins"
 
 
+PLUGIN_PERMISSIONS_ENV = "PRISMQUANT_PLUGIN_PERMISSIONS"
+KNOWN_PLUGIN_PERMISSIONS = frozenset(
+    {
+        "market:read",
+        "market:write",
+        "secrets:read",
+        "fs:read",
+        "fs:write",
+        "network",
+        "process",
+        "hooks:risk",
+    }
+)
+# 一旦信任了工作目录用户插件（trust_user_plugins），默认只授予只读行情权限；
+# 其余权限必须在 plugin.json 的 "permissions" 中声明，并通过环境变量逐项授予。
+DEFAULT_USER_PLUGIN_PERMISSIONS = frozenset({"market:read"})
+_PLUGIN_SECURITY: dict[str, dict[str, Any]] = {}
+
+
+def granted_plugin_permissions() -> set[str]:
+    """读取 `PRISMQUANT_PLUGIN_PERMISSIONS`（逗号分隔，`*` 表示全部已知权限）。"""
+    raw = str(os.environ.get(PLUGIN_PERMISSIONS_ENV, "")).strip()
+    if not raw:
+        return set()
+    items = {part.strip() for part in raw.split(",") if part.strip()}
+    if "*" in items:
+        return set(KNOWN_PLUGIN_PERMISSIONS)
+    return {p for p in items if p in KNOWN_PLUGIN_PERMISSIONS}
+
+
+def _declared_permissions(meta: dict[str, Any] | None) -> tuple[str, ...]:
+    raw = (meta or {}).get("permissions")
+    if raw is None:
+        return ()
+    if isinstance(raw, str):
+        raw = [raw]
+    if not isinstance(raw, (list, tuple)):
+        return ()
+    return tuple(sorted({str(p).strip() for p in raw if str(p).strip()}))
+
+
+def _permission_gate(
+    *, source: str, declared: tuple[str, ...], path: Path
+) -> tuple[bool, tuple[str, ...]]:
+    """来源信任 + 权限最小化：workspace/entry_point 视为已审代码全信任；
+    用户插件在 trust_user_plugins 之上，声明的额外权限必须由环境变量逐项授予。"""
+    if source in {"workspace_plugins", "entry_point"}:
+        return True, declared
+    if not declared:
+        return True, tuple(sorted(DEFAULT_USER_PLUGIN_PERMISSIONS))
+    allowed = set(DEFAULT_USER_PLUGIN_PERMISSIONS) | granted_plugin_permissions()
+    missing = [p for p in declared if p not in allowed]
+    if missing:
+        logger.warning(
+            "Blocked user plugin %s: permissions %s not granted. Set %s=%s to allow.",
+            path,
+            ",".join(missing),
+            PLUGIN_PERMISSIONS_ENV,
+            ",".join(missing),
+        )
+        return False, ()
+    return True, declared
+
+
+def plugin_security_report() -> list[dict[str, Any]]:
+    """返回本次进程内已加载插件的权限/来源审计表（供 `pquant plugin audit` 与看板展示）。"""
+    return [dict(item) for item in sorted(_PLUGIN_SECURITY.values(), key=lambda r: r.get("plugin_id", ""))]
+
+
 def _tag_newly_registered(
     registry: HarnessRegistry,
     before: set[str],
@@ -48,6 +117,8 @@ def _tag_newly_registered(
     after = {row["plugin_id"] for row in registry.list_plugins()}
     added = sorted(after - before)
     meta = manifest_meta if isinstance(manifest_meta, dict) else {}
+    declared = _declared_permissions(meta)
+    trusted = source in {"workspace_plugins", "entry_point"}
     for pid in added:
         plug = registry.get(pid)
         if plug is None:
@@ -64,6 +135,23 @@ def _tag_newly_registered(
             source=source,
             source_path=str(source_path),
         )
+        actual = tuple(plug.manifest.permissions or ())
+        undeclared = [p for p in actual if declared and p not in declared]
+        if undeclared:
+            logger.warning(
+                "Plugin %s requested permissions not declared in plugin.json: %s",
+                pid,
+                ",".join(undeclared),
+            )
+        _PLUGIN_SECURITY[pid] = {
+            "plugin_id": pid,
+            "source": source,
+            "trusted": trusted,
+            "declared_permissions": list(declared),
+            "manifest_permissions": list(actual),
+            "undeclared_permissions": undeclared,
+            "source_path": str(source_path),
+        }
     return added
 
 
@@ -128,6 +216,13 @@ def _scan_plugins_directory(pdir: Path, registry: HarnessRegistry, *, source: st
             continue
         if not entry_file.exists() or not entry_file.is_file():
             continue
+        declared = _declared_permissions(meta)
+        allowed, granted = _permission_gate(source=source, declared=declared, path=entry_file)
+        if not allowed:
+            continue
+        if granted and granted != declared:
+            meta = dict(meta)
+            meta["permissions"] = list(granted)
         try:
             loaded.extend(_load_local_plugin_file(entry_file, registry, source=source, manifest_meta=meta))
         except Exception as err:  # noqa: BLE001
