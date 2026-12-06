@@ -73,6 +73,9 @@ jobs:
           node -e "const fs=require('fs'),path=require('path');const dir='quant_system/dashboard';const jsFiles=fs.readdirSync(dir).filter(f=>f.endsWith('.js')).sort();if(jsFiles.length<3)throw new Error('Expected >=3 modular JS files');jsFiles.forEach(f=>{new Function(fs.readFileSync(path.join(dir,f),'utf8'));});const html=fs.readFileSync(path.join(dir,'index.html'),'utf8');let inl=0;const re=/<script([^>]*)>([\s\S]*?)<\/script>/gi;let m;while((m=re.exec(html))!==null){if(!/\bsrc=/i.test(m[1])&&m[2].trim()){new Function(m[2]);inl++;}}console.log('JS_SYNTAX_OK:',jsFiles.length,'files +',inl,'inline');"
           python -c "import pathlib, re, sys; root=pathlib.Path('.'); pats=[r'0x[0-9a-fA-F]{64}', r'sk-[A-Za-z0-9]{24,}']; files=[p for ext in ('*.py','*.html','*.js','*.css') for p in root.glob(f'quant_system/**/{ext}')]; hits=[(str(p),m.group(0)[:16]) for p in files for pat in pats for m in re.finditer(pat, p.read_text(encoding='utf-8',errors='ignore'))]; print('LEAK_HITS:', len(hits), 'SCANNED:', len(files)); sys.exit(1 if hits else 0)"
 
+      - name: Frontend maintainability audit (read-only)
+        run: python scripts/frontend_audit.py
+
       - name: Run pytest suite
         run: |
           pytest tests -q
