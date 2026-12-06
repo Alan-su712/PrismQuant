@@ -736,7 +736,7 @@ def main(argv: list[str] | None = None) -> int:
     p_comp.add_argument("--json", action="store_true", help="输出原始 JSON")
 
     p_plug = sub.add_parser("plugin", help="Microkernel Harness 插件管理（列表/启停/脚手架/权限审计）")
-    p_plug.add_argument("action", choices=["list", "enable", "disable", "scaffold", "audit"], help="插件操作")
+    p_plug.add_argument("action", choices=["list", "enable", "disable", "scaffold", "audit", "sandbox"], help="插件操作")
     p_plug.add_argument("target", nargs="?", default="", help="插件 ID（enable/disable）或名称（scaffold）")
     p_plug.add_argument(
         "--kind",
@@ -745,6 +745,11 @@ def main(argv: list[str] | None = None) -> int:
         help="scaffold 生成的插件类型",
     )
     p_plug.add_argument("--json", action="store_true", help="输出原始 JSON")
+    p_plug.add_argument("--path", default="", help="sandbox: 插件目录（须含 plugin.json 与 plugin.py）")
+    p_plug.add_argument("--permissions", default="", help="sandbox: 逗号分隔的授权（必须是 plugin.json 声明的子集）")
+    p_plug.add_argument("--method", default="health", help="sandbox: health | evaluate_risk | compute_signal")
+    p_plug.add_argument("--payload", default="{}", help="sandbox: 方法入参 JSON（对象）")
+    p_plug.add_argument("--timeout", type=float, default=5.0, help="sandbox: 单次调用超时秒数")
 
     p_agent = sub.add_parser("agent", help="一键导出主流 AI Coding Agent 的 MCP 配置与通用 SKILL.md")
     p_agent.add_argument("action", choices=["init"], help="init=导出 MCP 配置与 SKILL.md")
@@ -1334,6 +1339,10 @@ def main(argv: list[str] | None = None) -> int:
         from quant_system.harness import discover_and_load_plugins, scaffold_plugin
         from quant_system.runtime_config import load_runtime_config, save_runtime_config
 
+        if args.action == "sandbox":
+            from quant_system.harness.plugin_sandbox import run_sandbox_cli
+
+            return run_sandbox_cli(args)
         cfg = load_runtime_config()
         if args.action == "scaffold":
             out_p = scaffold_plugin(args.target or "custom_plugin", kind=str(args.kind))

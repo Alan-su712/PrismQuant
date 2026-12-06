@@ -287,6 +287,8 @@ pquant vault --action seal           # 立即封存金库、清零内存密钥�
 pquant kill && pquant resume         # 激活 / 解除全局 KILL_SWITCH
 pquant agent init --client all       # 一键导出 7 大 AI Agent 客户端 MCP 配置与 SKILL.md
 pquant plugin list                   # 查看微内核 Harness 插件列表
+pquant plugin audit                  # 插件权限审计：信任层级 / 声明权限 / 未声明权限
+pquant plugin sandbox --path plugins/example_volatility_guard --method health  # 独立子进程沙箱加载插件（权限必须 ⊆ plugin.json 声明）
 pquant compute status                # 查看 CPU/GPU 算力配额与 Ollama 显存护栏
 pquant net bench --venue all         # 实测各交易所 RTT 与同机房选址建议
 pquant channel-doctor                # 渠道连通性自检：直连/代理分路探测并给出判定（--json 可机读）
@@ -328,6 +330,7 @@ pquant channel-doctor --host api.binance.com:443 --json
 - [前端可维护性说明 (`docs/FRONTEND.md`)](docs/FRONTEND.md) · [只读审计脚本 (`scripts/frontend_audit.py`)](scripts/frontend_audit.py) · [扩展性基准 (`scripts/scalability_bench.py`)](scripts/scalability_bench.py)
 - [宣称与证据对照表 (`docs/CLAIMS.md`)](docs/CLAIMS.md) — 所有性能/安全/研究数字如何复现、边界在哪
 - [执行真实性模型 (`docs/EXECUTION_REALISM.md`)](docs/EXECUTION_REALISM.md) — 队列感知撮合建模了什么、没建模什么
+- [插件沙箱与权限门禁 (`docs/SANDBOX.md`)](docs/SANDBOX.md) · [插件权限模型 (`docs/PLUGIN_SECURITY.md`)](docs/PLUGIN_SECURITY.md) · [模块分层契约 (`docs/MODULE_CONTRACTS.md`)](docs/MODULE_CONTRACTS.md)
 - [命令行与使用手册 (`docs/USER_MANUAL.md`)](docs/USER_MANUAL.md) · [实盘风控铁律 (`docs/LIVE_TRADING_MANUAL.md`)](docs/LIVE_TRADING_MANUAL.md) · [三语命令速查 (`docs/commands/`)](docs/commands/COMMANDS_ZH_CN.txt)
 - [H1–H35 证伪档案 (`docs/research/STRATEGY_LIBRARY.md`)](docs/research/STRATEGY_LIBRARY.md) · [机读账本 (`falsification_ledger.json`)](docs/research/falsification_ledger.json)
 - [贡献指南 (`CONTRIBUTING.md`)](CONTRIBUTING.md) · [Apache-2.0 协议 (`LICENSE`)](LICENSE)

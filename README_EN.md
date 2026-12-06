@@ -247,6 +247,8 @@ pquant vault --action seal           # Seal immediately, zero RAM keys & force p
 pquant kill && pquant resume         # Engage / release global KILL_SWITCH
 pquant agent init --client all       # Export MCP configs & SKILL.md for 7 AI clients
 pquant plugin list                   # List Microkernel Harness plugins
+pquant plugin audit                  # Plugin permission audit (trust tier / declared / undeclared)
+pquant plugin sandbox --path plugins/example_volatility_guard --method health  # Load a plugin in an isolated subprocess sandbox
 pquant compute status                # Inspect CPU/GPU quotas & Ollama VRAM guard
 pquant net bench --venue all         # Benchmark exchange RTT & co-location options
 pquant channel-doctor                # Per-channel direct/proxy connectivity probe with verdicts (--json)
@@ -285,6 +287,7 @@ When full direct egress is impossible (e.g. Schwab direct OK, Binance blocked, Y
 - [Architecture Whitepaper (`ARCHITECTURE.md`)](ARCHITECTURE.md)
 - [Industrial Quant Blueprint (`docs/INDUSTRIAL_QUANT_BLUEPRINT.md`)](docs/INDUSTRIAL_QUANT_BLUEPRINT.md)
 - [Security & PrismVault (`SECURITY.md`)](SECURITY.md) · [Release Signing & Verification (`docs/RELEASE_SIGNING.md`)](docs/RELEASE_SIGNING.md) · [Claims & Evidence (`docs/CLAIMS.md`)](docs/CLAIMS.md) · [Execution Realism (`docs/EXECUTION_REALISM.md`)](docs/EXECUTION_REALISM.md)
+- [Plugin Sandbox & Permissions (`docs/SANDBOX.md`)](docs/SANDBOX.md) · [Plugin Permission Model (`docs/PLUGIN_SECURITY.md`)](docs/PLUGIN_SECURITY.md) · [Module Layer Contracts (`docs/MODULE_CONTRACTS.md`)](docs/MODULE_CONTRACTS.md)
 - [User Manual (`docs/USER_MANUAL.md`)](docs/USER_MANUAL.md) · [Live Risk Manual (`docs/LIVE_TRADING_MANUAL.md`)](docs/LIVE_TRADING_MANUAL.md) · [CLI Cheatsheets (`docs/commands/`)](docs/commands/COMMANDS_EN.txt)
 - [H1–H35 Falsification Archive (`docs/research/STRATEGY_LIBRARY.md`)](docs/research/STRATEGY_LIBRARY.md) · [Machine Ledger (`falsification_ledger.json`)](docs/research/falsification_ledger.json)
 - [Contributing (`CONTRIBUTING.md`)](CONTRIBUTING.md) · [Apache-2.0 License (`LICENSE`)](LICENSE)
