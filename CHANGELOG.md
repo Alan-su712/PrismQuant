@@ -21,6 +21,12 @@ All notable changes to **PrismQuant** are documented in this file.
 - 新增 `quant_system/prism_core/alpha_x/live_reconcile.py`（纯函数、可单测）与 `tests/quant_system/test_live_reconcile.py` 13 个用例（配对/幽灵/孤儿/方向/数量漂移/熔断/节流/配置往返）。
 - 测试：定向 13 passed；相关 settings/venue 测试 22 passed；未改动下单与风控核心逻辑（仅新增对账读取路径，配置关闭时零新增行为）。
 
+### `pquant up` 常驻监督（看板可靠性）
+- `pquant up` 改为监督循环：看板子进程异常退出时按 2s→4s→8s→16s→32s→60s 指数退避自动重启（默认最多 6 次，`--no-restart` 可关闭），并对 `/api/status` 做 15s 周期健康检查（连续 3 次失败打印告警，仅告警不重启，避免端口抖动误杀）。
+- Ctrl+C / 模拟盘正常退出时，统一 `terminate → wait(5s) → kill` 通知看板子进程，不残留孤儿进程；模拟盘重复实例被拒绝（exit 2）时正常退出。
+- 新增 `quant_system/ops/supervisor.py`（纯函数：退避/重启判定/回环探测，强制绕过系统代理）与 `tests/quant_system/test_up_supervisor.py` 5 个用例；`pquant up --help` 新增 `--no-restart`。
+- 验证：定向 5 passed；`pquant up --port 8799 --no-open` 实测拉起看板、paper 重复实例拒绝退出、无孤儿进程残留。
+
 ---
 
 ## [v0.10.0] — 2026-12-06（首个公开版本 / First Public Release）
