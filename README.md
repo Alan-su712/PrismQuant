@@ -6,6 +6,8 @@
 
 ### 一套写给独立量化交易者的本地优先研究与执行系统
 
+**A [PRISM Studio](https://github.com/prismquant-studio) project · 研究诚信优先的量化工作台**
+
 **简体中文** · [English](README_EN.md)
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-2563EB.svg)](LICENSE)

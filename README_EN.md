@@ -6,6 +6,8 @@
 
 ### A Local-First Quantitative Research & Execution System Built for Independent Traders
 
+**A [PRISM Studio](https://github.com/prismquant-studio) project · evidence-first quant research workbench**
+
 [简体中文](README.md) · **English**
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-2563EB.svg)](LICENSE)
