@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import math
 import re
 from datetime import datetime, timezone
 from pathlib import Path
@@ -13,6 +12,8 @@ from quant_system.io_utils import atomic_write_json
 from quant_system.paths import PREDICTION_SCAN_PATH
 from quant_system.prediction.polymarket_client import PolymarketClient, simulate_clob_fill
 from quant_system.runtime_config import load_runtime_config
+
+# re-exports restored after lint autofix
 
 
 _TERM_ZH_REPLACEMENTS: tuple[tuple[str, str], ...] = (

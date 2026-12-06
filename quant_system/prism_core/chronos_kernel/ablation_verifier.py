@@ -18,7 +18,6 @@ import json
 import math
 import tempfile
 import time
-from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Sequence
@@ -35,7 +34,6 @@ from quant_system.prism_core.chronos_kernel.binary_wal import (
     BinaryWALWriter,
     DeterministicReplayState,
     ZeroCopyWALReader,
-    compute_frame_checksum_vectorized,
 )
 from quant_system.prism_core.chronos_kernel.cross_venue_hawkes import (
     CrossVenueHawkesEngine,
@@ -46,8 +44,6 @@ from quant_system.prism_core.chronos_kernel.funding_stochastic_control import (
 )
 from quant_system.prism_core.chronos_kernel.hlc_clock import (
     CHRONOS_EPOCH_OFFSET_US,
-    HybridLogicalClock,
-    pack_hlc,
     symbol_fnv1a_u32,
 )
 from quant_system.prism_core.chronos_kernel.liquidation_cascade_field import (

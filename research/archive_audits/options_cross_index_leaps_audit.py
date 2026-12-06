@@ -75,7 +75,6 @@ def build_monthly_leader_schedule(
     switch_hysteresis: float = 0.15,
 ) -> list[tuple[int, str, float]]:
     """逐月末严格因果计算 (signal_idx, leader_asset, target_delta) 序列。"""
-    n = len(vm.dates)
     rv_spy = pd.Series(vm.r_spy).rolling(63, min_periods=20).std().fillna(0.16 / np.sqrt(252)).to_numpy(float) * np.sqrt(252.0)
     rv_qqq = pd.Series(vm.r_qqq).rolling(63, min_periods=20).std().fillna(0.20 / np.sqrt(252)).to_numpy(float) * np.sqrt(252.0)
     sma_spy = pd.Series(vm.spy_adj).rolling(200, min_periods=100).mean().to_numpy(float)

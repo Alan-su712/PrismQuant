@@ -75,7 +75,7 @@ def test_live_h19_watchlist_ranks_quality_lowvol_winner_first(tmp_path: Path):
         "CCC": _mock_sec_facts(assets=100e9, cfo=2e9, ni=1e9, rev_now=40e9, rev_prev=48e9, oi=2e9),
     }
     out_path = tmp_path / "h19_watchlist.json"
-    rep = generate_h19_watchlist_live(
+    generate_h19_watchlist_live(
         symbols=["AAA", "BBB", "CCC"],
         top_k=2,
         min_dollar_volume=1_000_000.0,

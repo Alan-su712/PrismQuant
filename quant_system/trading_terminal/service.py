@@ -16,7 +16,7 @@ from typing import Any, Callable
 
 from quant_system.broker.base import BrokerError, Quote
 from quant_system.broker.paper_broker import PaperBroker
-from quant_system.dashboard.kline_service import fetch_market_klines
+from quant_system.data.market_data import fetch_market_klines
 from quant_system.engine.journal import sanitize_text
 from quant_system.paths import KILL_SWITCH_PATH, RUNTIME
 from quant_system.runtime_config import load_runtime_config

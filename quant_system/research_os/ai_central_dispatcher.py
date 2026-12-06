@@ -19,16 +19,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from quant_system.agent_bridge.proposal_queue import ProposalQueue, default_proposals_path
 from quant_system.io_utils import atomic_write_json, safe_read_json
 from quant_system.paths import RUNTIME
 from quant_system.research_os.cross_sectional import CS_FACTOR_SPECS, run_cross_sectional_momentum_analysis
 from quant_system.research_os.cta_engine import run_pure_math_cta_pipeline
-from quant_system.research_os.data_warehouse import DEFAULT_WAREHOUSE_PATH, get_warehouse_status
+from quant_system.research_os.data_warehouse import get_warehouse_status
 from quant_system.research_os.tradfi_alt_factors import compute_tradfi_alt_overlay
 from quant_system.research_os.factor_lab import (
-    SAVED_RUNS_LOCK,
-    SAVED_RUNS_PATH,
     compute_factor_correlation_matrix,
     evaluate_factor_expression,
     evaluate_factor_library_with_tree,
@@ -43,6 +40,13 @@ from quant_system.research_os.service import (
     run_llm_diagnose_service,
     run_warehouse_sync_service,
 )
+
+def _default_proposals_path_lazy() -> Path:
+    """延迟导入 agent_bridge（代理层），保持 research_os 不反向依赖高层包。"""
+    from quant_system.agent_bridge.proposal_queue import default_proposals_path
+
+    return default_proposals_path()
+
 
 STAGE_SPECS: tuple[tuple[str, str], ...] = (
     ("warehouse", "1. 富数据仓自检"),
@@ -95,7 +99,11 @@ class ResearchCentralDispatcher:
         self.warehouse_path = Path(warehouse_path) if warehouse_path is not None else (self.base_dir / "market_warehouse.duckdb")
         self.saved_runs_path = Path(saved_runs_path) if saved_runs_path is not None else (self.base_dir / "saved_factor_runs.json")
         self.saved_runs_lock = Path(saved_runs_lock) if saved_runs_lock is not None else (self.base_dir / "saved_factor_runs.lock")
-        self.proposals_path = Path(proposals_path) if proposals_path is not None else default_proposals_path()
+        self.proposals_path = (
+            Path(proposals_path)
+            if proposals_path is not None
+            else _default_proposals_path_lazy()
+        )
         self.runtime_config_path = runtime_config_path
         self.secrets_path = secrets_path
 
@@ -744,6 +752,8 @@ class ResearchCentralDispatcher:
             if allocs:
                 top_pos = allocs[0]
                 try:
+                    from quant_system.agent_bridge.proposal_queue import ProposalQueue
+
                     pq = ProposalQueue(path=self.proposals_path)
                     proposal_created = pq.create(
                         actor="agent:research_ai_dispatcher",

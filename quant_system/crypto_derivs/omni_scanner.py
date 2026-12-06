@@ -6,14 +6,13 @@ import json
 import math
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from quant_system.crypto_derivs.binance_omni_client import (
     BinanceFuturesClient,
     BinanceOptionsAndAlphaClient,
 )
 from quant_system.io_utils import atomic_write_json
-from quant_system.paths import CRYPTO_OMNI_SCAN_PATH
 from quant_system.runtime_config import (
     DEFAULT_CRYPTO_UNIVERSE,
     DEFAULT_TRADFI_PERP_UNIVERSE,

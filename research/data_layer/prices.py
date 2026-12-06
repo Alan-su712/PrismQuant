@@ -7,12 +7,11 @@ No forward fill.
 
 from __future__ import annotations
 
-import sys
 from datetime import date
 from pathlib import Path
 
 from .guard import SAMPLE_END, ensure_parquet_max, reject_holdout
-from .paths import DATA_DIR, ROOT
+from .paths import DATA_DIR
 
 
 def normalize_symbol(value: str) -> str:

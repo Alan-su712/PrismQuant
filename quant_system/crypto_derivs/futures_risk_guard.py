@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import math
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -13,6 +12,8 @@ from quant_system.calendar import is_regular_session
 from quant_system.engine.runner import is_kill_switch_active
 from quant_system.io_utils import safe_read_json
 from quant_system.paths import FUTURES_PAPER_LEDGER_PATH, KILL_SWITCH_PATH
+
+# re-exports restored after lint autofix
 
 DEFAULT_RECOMMENDED_LEVERAGE = 3
 SANDBOX_DEFAULT_MAX_LEVERAGE = 10

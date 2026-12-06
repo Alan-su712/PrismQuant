@@ -28,7 +28,7 @@ from typing import Any, Callable, Mapping, Sequence
 
 import numpy as np
 
-from quant_system.dashboard.kline_service import fetch_market_klines
+from quant_system.data.market_data import fetch_market_klines
 from quant_system.paths import KILL_SWITCH_PATH
 from quant_system.prism_core.alpha_x.execution_fsm import (
     ConvexityExecutionFSM,

@@ -75,7 +75,7 @@ def _deterministic_rule_audit(snapshot: dict[str, Any]) -> dict[str, Any]:
         + ("检测到属于 L1 裸 K，缺失真实主动买卖额、逐笔笔数与持仓量，严禁跑微结构订单流策略，请先一键同步 Crypto 深度富数据仓。"
            if is_naked
            else "已接入真实非裸 K 订单流/衍生品字段，具备微结构研究基础。")
-        + (f" 样本量偏少（建议 ≥1500 根覆盖多轮体制切换）。" if n_bars < 1500 else " 样本深度已达标，覆盖多段市场周期。")
+        + (" 样本量偏少（建议 ≥1500 根覆盖多轮体制切换）。" if n_bars < 1500 else " 样本深度已达标，覆盖多段市场周期。")
     )
 
     edge_diagnosis = (

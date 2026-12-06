@@ -9,12 +9,10 @@ from __future__ import annotations
 import csv
 import json
 import sys
-from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
 
 import numpy as np
-import pandas as pd
 
 from quant_system.backtest.pit_momentum_audit import simulate, stats, sub_stats, yearly_table
 from quant_system.paths import BACKTEST_DIR, DOCS_DIR, ROOT

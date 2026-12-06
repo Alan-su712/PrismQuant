@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from quant_system.broker.base import BrokerError, Position, Quote
+from quant_system.broker.base import BrokerError, Position
 from quant_system.broker.live_broker import LiveBroker
 from quant_system.broker.schwab_client import SchwabClient
 from quant_system.calendar import ET, next_session_info

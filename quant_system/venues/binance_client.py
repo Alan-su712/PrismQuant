@@ -38,11 +38,12 @@ from quant_system.venues.crypto_protocol import (
     datetime_to_epoch_ms,
     execute_binance_signed_request,
     execute_public_request,
-    format_decimal as _fmt_decimal,
-    sign_binance_hmac_sha256 as binance_hmac_sha256,
     sync_binance_server_time,
     unwrap_binance_payload,
 )
+
+# re-exports restored after lint autofix
+from quant_system.venues.crypto_protocol import sign_binance_hmac_sha256 as binance_hmac_sha256  # noqa: F401  # re-export (restored after lint autofix)
 
 _CASH_ASSETS = {"USDT", "USD"}
 _FORBIDDEN_SUBSTRINGS = ("/fapi", "/dapi", "fapi.", "dapi.", "futures", "/sapi/v1/margin")

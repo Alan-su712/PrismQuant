@@ -18,10 +18,8 @@ from quant_system.onboarding_guides import (
 )
 from quant_system.paths import LOGS_DIR
 from quant_system.runtime_config import (
-    CRYPTO_VENUE_IDS,
     DEVELOPER_PARAM_SPECS,
     LLM_PROVIDER_PRESETS,
-    TRADFI_VENUE_IDS,
     VENUE_PRESETS,
     UserRuntimeConfig,
     collect_param_soft_warnings,

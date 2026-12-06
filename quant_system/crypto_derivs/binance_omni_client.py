@@ -25,7 +25,7 @@ from quant_system.venues.crypto_protocol import (
     execute_binance_signed_request,
     execute_public_request,
     format_decimal as _fmt_decimal,
-    sign_binance_hmac_sha256 as binance_hmac_sha256,
+    sign_binance_hmac_sha256 as binance_hmac_sha256,  # noqa: F401  # re-export (identity-tested)
     sync_binance_server_time,
     unwrap_binance_payload,
 )

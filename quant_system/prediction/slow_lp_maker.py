@@ -14,7 +14,6 @@
 
 from __future__ import annotations
 
-import math
 import re
 import urllib.parse
 from datetime import datetime, timezone
@@ -26,6 +25,8 @@ from quant_system.paths import PREDICTION_SLOW_LP_STATE_PATH
 from quant_system.prediction.logit_market_maker import _logit, _round_to_tick, _sigmoid
 from quant_system.prediction.polymarket_client import PolymarketClient, _parse_json_list
 from quant_system.venues.base import decode_transport_result, to_float
+
+# re-exports restored after lint autofix
 
 _SPORTS_LIVE_RE = re.compile(
     r"\b(?:vs\.?|o/u|over/under|spread:|moneyline|rebounds|assists|points|touchdowns|goals|corners|innings|"

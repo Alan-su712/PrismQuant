@@ -27,14 +27,14 @@ from __future__ import annotations
 import collections
 import math
 from dataclasses import dataclass
-from datetime import datetime, time
+from datetime import datetime
 from typing import Deque, Mapping, Sequence
 
 import numpy as np
 
-from quant_system.broker.base import Position, Quote
-from quant_system.calendar import ET, effective_flatten_time
-from quant_system.data.bars import Bar, filter_closed_bars
+from quant_system.broker.base import Quote
+from quant_system.calendar import effective_flatten_time
+from quant_system.data.bars import Bar
 
 
 @dataclass(frozen=True)
@@ -335,7 +335,6 @@ def compute_pulse_snapshot(
     rel_qqq = intraday_ret - bench_intraday_ret
     dist_vwap = (mid / vwap - 1.0) if vwap > 1e-9 else 0.0
     bounce_from_low = (mid / s_low - 1.0) if s_low > 1e-9 else 0.0
-    pullback_from_high = (mid / s_high - 1.0) if s_high > 1e-9 else 0.0
 
     spread_ok = spread_bps <= p.max_spread_bps
     trend_up = ema9 >= ema21 * 0.9995

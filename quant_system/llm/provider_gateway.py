@@ -11,7 +11,6 @@ from pathlib import Path
 from typing import Callable
 
 from quant_system.llm.deepseek_client import (
-    DEFAULT_JSON_MAX_TOKENS,
     STALE_RESERVATION_SECONDS,
     DeepSeekClient,
     DeepSeekError,

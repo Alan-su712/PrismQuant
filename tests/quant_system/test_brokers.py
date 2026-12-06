@@ -19,7 +19,7 @@ def test_paper_broker_fill_fractional_cancel_and_reload(tmp_path: Path):
     pb = PaperBroker(ledger, initial_capital=100.0, clock=lambda: now)
 
     # 提交碎股买单
-    oid = pb.submit_limit("NVDA", "BUY", 0.4, 125.0)
+    pb.submit_limit("NVDA", "BUY", 0.4, 125.0)
     assert len(pb.open_orders()) == 1
     assert pb.available_cash() == 50.0
 

@@ -15,7 +15,6 @@
 
 from __future__ import annotations
 
-import json
 import math
 import re
 import threading
@@ -35,6 +34,8 @@ from quant_system.prediction.polymarket_client import (
 )
 from quant_system.prediction.superforecaster import binary_fractional_kelly
 from quant_system.venues.base import TransportFn, decode_transport_result, make_json_transport, to_float
+
+# re-exports restored after lint autofix
 
 DERIBIT_PUBLIC_API = "https://www.deribit.com/api/v2/public"
 BINANCE_KLINES_API = "https://api.binance.com/api/v3/klines"

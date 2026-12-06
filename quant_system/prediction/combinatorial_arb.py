@@ -453,7 +453,7 @@ def scan_complete_set_arbs(
                     "risk_note": (
                         f"官方 NegRisk 互斥盘：全包 {n_legs} 腿 NO 到期必有 {n_legs-1} 腿兑付 $1"
                         if all_clob_no
-                        else f"官方 NegRisk 互斥盘（缺全腿 CLOB 实盘深度，仅 Gamma 参考）"
+                        else "官方 NegRisk 互斥盘（缺全腿 CLOB 实盘深度，仅 Gamma 参考）"
                     ),
                     "legs": no_legs,
                 })

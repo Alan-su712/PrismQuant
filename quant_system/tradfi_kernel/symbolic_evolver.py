@@ -34,7 +34,6 @@ from quant_system.tradfi_kernel.ast_engine import (
 )
 from quant_system.tradfi_kernel.manifold_allocator import SpectralManifoldAllocator
 from quant_system.tradfi_kernel.strategy_manifest import (
-    PrismFlowKernel,
     TradFiStrategyManifest,
     _spearman_rank_ic,
 )

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import numpy as np
 import pytest
 
 from quant_system.backtest.options_barbell_convexity_audit import (

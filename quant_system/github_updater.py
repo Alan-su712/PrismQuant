@@ -18,7 +18,7 @@ from typing import Any, Callable
 from quant_system import __version__
 from quant_system.io_utils import atomic_write_json, safe_read_json
 from quant_system.paths import ROOT, RUNTIME
-from quant_system.runtime_config import UserRuntimeConfig, load_runtime_config
+from quant_system.runtime_config import load_runtime_config
 from quant_system.secrets_store import get_secret
 
 GITHUB_API_BASE = "https://api.github.com"

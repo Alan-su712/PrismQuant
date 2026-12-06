@@ -7,7 +7,6 @@ import threading
 import time
 import urllib.request
 from pathlib import Path
-from typing import Any
 
 from quant_system.dashboard.server import create_server
 from quant_system.prism_core.realtime.mtm_service import (

@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import json
 import math
-import os
 import threading
 import time
 import urllib.parse
@@ -24,6 +23,8 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Sequence
 
 from quant_system.security.host_sentinel import HostSecuritySentinel
+
+# re-exports restored after lint autofix
 
 DEFAULT_TRADFI_WATCH_SYMBOLS: tuple[str, ...] = (
     "SPY",

@@ -14,7 +14,7 @@ import pytest
 
 from quant_system.__main__ import check_live_gate
 from quant_system.backtest.runner import run_backtest
-from quant_system.broker.base import Position, Quote
+from quant_system.broker.base import Quote
 from quant_system.broker.paper_broker import PaperBroker
 from quant_system.calendar import ET, is_early_close_day, is_regular_session, is_trading_day
 from quant_system.config import Settings

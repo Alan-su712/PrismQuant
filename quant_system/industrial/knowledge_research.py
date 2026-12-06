@@ -17,7 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from quant_system.industrial.regime_gate import DEFAULT_KNOWLEDGE_VAULT_DIR, ensure_knowledge_vault
+from quant_system.industrial.regime_gate import ensure_knowledge_vault
 
 
 def _slugify_filename(title: str) -> str:

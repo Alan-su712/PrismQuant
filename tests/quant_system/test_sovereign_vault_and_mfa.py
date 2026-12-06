@@ -24,7 +24,6 @@ from quant_system.security import (
 )
 from quant_system.security.totp_qr import (
     _GF_EXP,
-    _GF_LOG,
     _QR_VERSION_SPECS,
     _compute_format_bits,
     _gf_mul,
@@ -234,7 +233,7 @@ def test_offline_qr_svg_rendering_and_matrix_decodability(monkeypatch: pytest.Mo
     secret = generate_totp_secret()
     uri = build_otpauth_uri(secret, account="LiveVault", issuer="PrismQuant")
     assert uri.startswith("otpauth://totp/PrismQuant:LiveVault?secret=")
-    assert f"&issuer=PrismQuant" in uri
+    assert "&issuer=PrismQuant" in uri
     assert len(uri.encode("utf-8")) <= 106  # 落入 Version 5-L 容量内
 
     svg = render_qr_svg(uri, border=4, module_px=5)
@@ -705,7 +704,7 @@ def test_pqv2_aesgcm_and_legacy_v1_vault_backward_compatibility(tmp_path: Path) 
     d_ek, d_mk = sv._derive_dek_subkeys(legacy_dek)
     sec_raw = json.dumps({"binance_api_secret": "LEGACY_V1_BINANCE_SEC"}).encode("utf-8")
     totp_sec = generate_totp_secret()
-    rk = generate_recovery_key()
+    generate_recovery_key()
 
     v1_vault = SovereignVault(tmp_path / "legacy_v1.pqv")
     v1_payload = {
@@ -876,7 +875,6 @@ def test_six_plus_failures_trigger_3600s_nondestructive_lockout_without_shreddin
 def test_authenticated_factory_wipe_verification_and_guards(tmp_path: Path) -> None:
     vault, ctx = _enroll_sample_vault(tmp_path, now=1_700_040_000.0)
     totp_sec = str(ctx["totp_secret"])
-    rk = str(ctx["recovery_key"])
     pwd = str(ctx["master_password"])
     vault_file: Path = ctx["vault_file"]  # type: ignore[assignment]
 

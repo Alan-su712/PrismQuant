@@ -25,11 +25,14 @@ from quant_system.venues.crypto_protocol import (
     OKX_FALLBACK_BASES,
     execute_okx_v5_signed_request,
     execute_public_request,
-    format_okx_iso_timestamp as format_okx_timestamp,
-    sign_okx_v5_base64 as okx_sign_base64,
     sync_okx_server_time,
     unwrap_okx_v5_payload,
 )
+
+# re-exports restored after lint autofix
+from quant_system.venues.crypto_protocol import format_okx_iso_timestamp as format_okx_timestamp  # noqa: F401  # re-export (restored after lint autofix)
+
+from quant_system.venues.crypto_protocol import sign_okx_v5_base64 as okx_sign_base64  # noqa: F401  # re-export (identity-tested)
 
 OKX_PROFILE = ExchangeProfile(
     venue_id="okx",

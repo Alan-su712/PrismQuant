@@ -10,7 +10,7 @@ import warnings
 from pathlib import Path
 
 from quant_system.config import DEFAULT_STRATEGY_MODE, PAPER_DEFAULT_CAPITAL_USD, Settings
-from quant_system.dashboard.server import DEFAULT_PORT, build_status_payload, serve
+from quant_system.dashboard.server import build_status_payload, serve
 from quant_system.engine.paper_validation import validate_paper
 from quant_system.engine.runner import disable_kill_switch, enable_kill_switch, run
 from quant_system.paths import PAPER_VALIDATION_PATH
@@ -728,8 +728,8 @@ def main(argv: list[str] | None = None) -> int:
     p_comp.add_argument("action", choices=["status", "bench"], help="status=查看本机硬件配额与显存守卫 | bench=运行节流加速基准")
     p_comp.add_argument("--json", action="store_true", help="输出原始 JSON")
 
-    p_plug = sub.add_parser("plugin", help="Microkernel Harness 插件管理（列表/启停/脚手架）")
-    p_plug.add_argument("action", choices=["list", "enable", "disable", "scaffold"], help="插件操作")
+    p_plug = sub.add_parser("plugin", help="Microkernel Harness 插件管理（列表/启停/脚手架/权限审计）")
+    p_plug.add_argument("action", choices=["list", "enable", "disable", "scaffold", "audit"], help="插件操作")
     p_plug.add_argument("target", nargs="?", default="", help="插件 ID（enable/disable）或名称（scaffold）")
     p_plug.add_argument(
         "--kind",
@@ -1194,7 +1194,6 @@ def main(argv: list[str] | None = None) -> int:
         from quant_system.options.paper_options import OptionsPaperBroker
         from quant_system.options.schwab_chain import (
             collect_live_option_snapshots,
-            scan_put_credit_spreads,
             summarize_surface,
         )
         from quant_system.paths import PAPER_DIR
@@ -1428,6 +1427,21 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Scaffolded plugin template: {out_p}")
             return 0
         reg = discover_and_load_plugins(runtime_config=cfg)
+        if args.action == "audit":
+            from quant_system.harness import plugin_security_report
+
+            rows = plugin_security_report()
+            if args.json:
+                print(json.dumps({"count": len(rows), "plugins": rows}, ensure_ascii=False, indent=2))
+                return 0
+            print(f"PrismQuant plugin permission audit · {len(rows)} loaded plugins")
+            for r in rows:
+                perms = ",".join(r.get("declared_permissions") or []) or "-"
+                print(
+                    f"  {r['plugin_id']:28s} | {r['source']:15s} | "
+                    f"trusted={str(r['trusted']).lower():5s} | permissions={perms}"
+                )
+            return 1 if any(r.get("undeclared_permissions") for r in rows) else 0
         if args.action == "list":
             rows = reg.list_plugins()
             if args.json:

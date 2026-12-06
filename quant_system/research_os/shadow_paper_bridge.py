@@ -20,7 +20,6 @@ from quant_system.broker.paper_broker import PaperBroker
 from quant_system.io_utils import atomic_write_json, safe_read_json
 from quant_system.paths import RUNTIME
 from quant_system.research_os.cta_engine import run_pure_math_cta_pipeline
-from quant_system.research_os.data_warehouse import DEFAULT_WAREHOUSE_PATH
 from quant_system.research_os.service import resolve_universe_panel
 
 

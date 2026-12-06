@@ -168,10 +168,7 @@ def _evaluate_legacy(store: Store, base: dict, vendor: str | None, prices: dict[
     rows, tag = store.share_rows(vendor)
     chosen_rows = shares_asof(rows, base["day"], LEGACY_MAX_END_AGE)
     if not chosen_rows or base["symbol"] not in prices:
-        status = SHARES_MISSING if not chosen_rows else SHARES_MISSING
         detail = "legacy 180 日内没有合格股数" if not chosen_rows else "legacy 当天没有收盘价"
-        if not chosen_rows:
-            status = SHARES_MISSING
         return CapResult(
             **base, cik=vendor, status=SHARES_MISSING, share_tag=tag, detail=detail,
         )

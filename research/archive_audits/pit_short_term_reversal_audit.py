@@ -12,7 +12,6 @@ import sys
 from datetime import datetime
 
 import numpy as np
-import pandas as pd
 
 from quant_system.backtest.pit_fip_momentum_audit import (
     evaluate_gates,

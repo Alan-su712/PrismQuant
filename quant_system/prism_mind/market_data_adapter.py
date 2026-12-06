@@ -16,7 +16,6 @@ import math
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
 
 from quant_system.paths import PREDICTION_L2_SNAPSHOTS_DIR, ROOT
 

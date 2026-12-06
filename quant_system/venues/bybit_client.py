@@ -41,10 +41,12 @@ from quant_system.venues.crypto_protocol import (
     execute_public_request,
     filter_query_items,
     format_decimal as _fmt_decimal,
-    sign_bybit_v5_hmac_sha256 as bybit_v5_hmac_sha256,
     sync_bybit_server_time,
     unwrap_bybit_v5_payload,
 )
+
+# re-exports restored after lint autofix
+from quant_system.venues.crypto_protocol import sign_bybit_v5_hmac_sha256 as bybit_v5_hmac_sha256  # noqa: F401  # re-export (restored after lint autofix)
 
 _CASH_COINS = {"USDT", "USD"}
 _DEFAULT_BYBIT_COST_BASIS_PATH = spot_cost_basis_path("bybit")

@@ -35,7 +35,6 @@ from data_layer.status import (
 )
 from data_layer.store import Store
 
-SAMPLE_END = date(2024, 12, 31)
 FIRST_SIGNAL = date(2010, 1, 1)
 HOLDINGS = ROOT / "research" / "experiments" / "v47_fcf_yield_momentum" / "fixed_outputs" / "adopted_holdings.csv"
 SPOTS = (

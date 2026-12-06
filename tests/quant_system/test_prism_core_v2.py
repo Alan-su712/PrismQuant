@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 
 from quant_system.crypto_derivs.omni_scanner import scan_crypto_omni_matrix
-from quant_system.dashboard.server import HTML_PATH, build_status_payload
+from quant_system.dashboard.server import build_status_payload
 from quant_system.data.bars import Bar
 from quant_system.prism_core.alpha_x.execution_fsm import (
     MAKER_FEE_RATE,

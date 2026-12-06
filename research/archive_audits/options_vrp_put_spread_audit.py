@@ -409,7 +409,7 @@ def render_report(res: dict) -> str:
         "# H28 SPY 限定风险波动率风险溢价（VRP）垂直看跌信用价差：严格回测报告",
         "",
         f"运行时间：{res['ran_at']}。评估期 {res['sample'][0]} 至 {res['sample'][1]}，净值从 2009-12-31 收盘的 1 起算。",
-        f"登记文件：`docs/research/H28_options_vrp_put_spread_registration.md`（登记先于运行，运行后没有改过参数）。",
+        "登记文件：`docs/research/H28_options_vrp_put_spread_registration.md`（登记先于运行，运行后没有改过参数）。",
         "数据只来自 `data_clean/pre2025/prices.parquet` 与 `data_clean/pre2025/cboe/cboe_vol_pre2025.parquet`，均经 `guard` 封死在 2024-12-31；**没有打开 `holdout/`**。",
         "",
         f"> **仿真口径声明**：{res['simulation_disclaimer']}。",

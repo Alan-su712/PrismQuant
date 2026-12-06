@@ -14,7 +14,6 @@ from quant_system.broker.base import BrokerError, OpenOrder, Position, Quote
 from quant_system.broker.live_broker import LiveBroker
 from quant_system.broker.schwab_client import RateLimiter, SchwabClient
 from quant_system.config import settings_for_strategy
-from quant_system.crypto_derivs.binance_omni_client import BinanceFuturesClient
 from quant_system.crypto_derivs.futures_risk_guard import CryptoLiveGate
 from quant_system.data.bars import Bar
 from quant_system.engine.journal import Journal
@@ -27,7 +26,6 @@ from quant_system.engine.runner import (
 )
 from quant_system.io_utils import atomic_write_json
 from quant_system.llm.risk_filter import LLMRiskFilter
-from quant_system.paths import crypto_alpha_state_path
 from quant_system.prism_core.alpha_x import crypto_runner
 from quant_system.prism_core.alpha_x.execution_fsm import ConvexityExecutionFSM
 from quant_system.prism_core.alpha_x.regime_router import AlphaXSignal

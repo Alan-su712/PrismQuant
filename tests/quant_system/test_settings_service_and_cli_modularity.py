@@ -14,7 +14,7 @@ from quant_system.cli_config_cmds import ConfigAndControlCommandsMixin
 from quant_system.cli_console import QuantDeveloperConsole, run_cli_console
 from quant_system.cli_telemetry_cmds import TelemetryCommandsMixin
 from quant_system.engine.runner import is_kill_switch_active
-from quant_system.runtime_config import UserRuntimeConfig, load_runtime_config, save_runtime_config
+from quant_system.runtime_config import load_runtime_config, save_runtime_config
 from quant_system.settings_service import (
     OFFICIAL_LLM_HOSTS,
     OFFICIAL_VENUE_HOSTS,
@@ -22,7 +22,6 @@ from quant_system.settings_service import (
     _extract_url_hostname,
     _parse_typed_param,
     apply_settings_update,
-    build_settings_snapshot,
     build_strategy_catalog,
     downgrade_to_paper_atomic,
 )
