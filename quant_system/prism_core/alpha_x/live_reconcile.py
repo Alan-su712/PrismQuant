@@ -89,7 +89,7 @@ def maybe_reconcile_live_positions(
     kill_switch_path: Path | str | None = None,
     enabled: bool = False,
     interval_seconds: float = 30.0,
-    kill_on_critical: bool = True,
+    kill_on_critical: bool = False,
     now: float | None = None,
 ) -> dict[str, Any] | None:
     """按配置与节流周期执行一次实盘持仓对账；不满足条件返回 None。
@@ -109,8 +109,10 @@ def maybe_reconcile_live_positions(
 
     local = local_positions_map(local_positions)
     exchange = exchange_positions_map(account_summary)
+    # 只有调用方显式给出 KILL_SWITCH 路径时才允许落盘熔断，避免单元测试/误用污染
+    # 仓库级 .runtime 状态（生产链路 crypto_runner 总是传入显式路径）。
     reconciler = ExchangePositionReconciler(
-        engage_kill_on_critical=bool(kill_on_critical),
+        engage_kill_on_critical=bool(kill_on_critical) and kill_switch_path is not None,
         kill_switch_path=Path(kill_switch_path) if kill_switch_path else None,
     )
     report = reconciler.reconcile(local, exchange)
