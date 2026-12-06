@@ -7,6 +7,14 @@ All notable changes to **PrismQuant** are documented in this file.
 
 ## [v0.11.0] — Unreleased（数据 onboarding 与 Lumen OS 完善）
 
+### 社区与发布基础设施（Community & release infrastructure）
+- 治理六件套：`GOVERNANCE.md`、`MAINTAINERS.md`、`CODE_OF_CONDUCT.md`、`CITATION.cff`、`ROADMAP.md`、`TRADEMARK.md`，以及 `docs/ORG_PROFILE_README.md`、`docs/LAUNCH_PLAYBOOK.md`、`docs/PUBLIC_README_DRAFT.md`（发布前占位符需人工替换）。
+- 结构门禁：新增 `scripts/check_module_contracts.py`（AST 分层 import 检查，函数内 lazy import 合法；当前 248 模块 / 826 条模块级边 / 0 违规）与 `docs/MODULE_CONTRACTS.md`；新增 `quant_system/data/market_data.py` 门面并消除 29 处底层→上层倒流，不改变运行语义。
+- 插件权限：`quant_system/harness/loader.py` 支持权限清单（market:read/write、secrets:read、fs:read/write、network、process、hooks:risk），用户目录插件默认最小权限且需显式 opt-in，新增 `pquant plugin audit` 与 `docs/PLUGIN_SECURITY.md`（诚实边界：仍是进程内执行，真沙箱在 v1.0.0 路线图）。
+- 代码卫生：pyflakes F 类问题 176 项清零（F401/F541/F841/F811），保留并测试 re-export 门面；CI 新增强制 `ruff --select F` 与模块契约检查步骤。
+- 发布自动化：新增 `.github/workflows/release.yml`（quality → build + Ed25519 签名 manifest → PyPI trusted publishing → GitHub Release，需仓库侧配置 PyPI Trusted Publisher 与签名 seed secret）；新增 `scripts/prepare_public_repo.py` 干净公开仓 seed（只导出 HEAD 跟踪文件，排除私有数据/模型/运行时，保留 `research/trials.csv` 公开证据、不复制 `.git`）与 6 个 hermetic 测试。
+- 验证：本次改动后全量 `835 passed, 1 skipped, 14 deselected`；`ruff --select F`、模块契约、发布审计均通过。
+
 ### 数据 onboarding（`pquant data` CLI）
 - 新增 `pquant data init --demo`：零网络写入确定性演示数据（`source=offline_deterministic_benchmark`，合成行情、禁止实盘依据），让新装 Lumen OS 五实验室立即有数据可看。
 - 新增 `pquant data sync`：经统一 K 线服务同步真实富微观数据入本机 DuckDB 仓，逐标的 20s 硬截止，网络不可达时返回清晰错误而不是挂死。
