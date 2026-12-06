@@ -161,7 +161,7 @@ So PrismQuant puts every line of code and every watt of local compute into open-
 No broker account or API keys needed. Clone and run one command to inspect the mathematical operators, anti-lookahead guard, and queue simulator in 2 seconds (or open [`examples/PrismQuant_Math_and_PIT_Quickstart.ipynb`](examples/PrismQuant_Math_and_PIT_Quickstart.ipynb)):
 
 ```bash
-git clone https://github.com/your-org/PrismQuant.git
+git clone https://github.com/Alan-su712/PrismQuant.git
 cd PrismQuant
 python examples/quickstart_demo.py
 ```
@@ -183,6 +183,8 @@ python -m venv .venv
 # Windows PowerShell: .\.venv\Scripts\Activate.ps1
 # Linux / macOS:      source .venv/bin/activate
 pip install --upgrade pip && pip install -e .
+# Optional: CPU acceleration (numba HMM kernels; 3k-bar backtest 9.7s -> 1.6s, zero API cost)
+# pip install -e ".[accel-cpu]"
 
 # 1. Start Web Dashboard (8770) + Paper Engine together
 pquant up --port 8770

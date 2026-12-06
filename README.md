@@ -166,7 +166,7 @@ Web 终端默认跑在 `http://127.0.0.1:8770/`，支持**简体中文 / 繁體�
 不用注册券商，也不用填任何 API Key。克隆下来跑一行命令，2 秒内直接验证 PrismQuant 的数学算子、防前视守卫和微结构撮合底座（也可以直接打开带内联图表的 Notebook [`examples/PrismQuant_Math_and_PIT_Quickstart.ipynb`](examples/PrismQuant_Math_and_PIT_Quickstart.ipynb)）：
 
 ```bash
-git clone https://github.com/your-org/PrismQuant.git
+git clone https://github.com/Alan-su712/PrismQuant.git
 cd PrismQuant
 python examples/quickstart_demo.py
 ```
@@ -210,6 +210,8 @@ python -m venv .venv
 # Windows PowerShell: .\.venv\Scripts\Activate.ps1
 # Linux / macOS:      source .venv/bin/activate
 pip install --upgrade pip && pip install -e .
+# 可选：CPU 加速包（numba HMM 内核；3k 根回测 9.7s → 1.6s，纯本机零 API 成本）
+# pip install -e ".[accel-cpu]"
 
 # 0. 数据 onboarding（新装环境数据仓为空）：注入演示数据，或同步真实行情
 pquant data init --demo --market all          # 或: pquant data sync --market crypto --limit 1000
