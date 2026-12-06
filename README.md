@@ -225,6 +225,10 @@ pquant service status
 pquant service logs --name dashboard --tail 80
 pquant service stop
 
+# 1c. 实盘上线门禁（默认 paper；需 30 天纸交易 soak + 密钥/风控/对账/kill-switch 演练全部通过）
+pquant soak status                             # 查看累计纸交易证据
+pquant go-live check                           # 上线前门禁；退出码 0=通过
+
 # 2. 双市场多标签页独立访问（互不串台）
 #    美股工作区：http://127.0.0.1:8770/?venue=schwab
 #    币安工作区：http://127.0.0.1:8770/?venue=binance
@@ -330,7 +334,7 @@ pquant channel-doctor --host api.binance.com:443 --json
 - [前端可维护性说明 (`docs/FRONTEND.md`)](docs/FRONTEND.md) · [只读审计脚本 (`scripts/frontend_audit.py`)](scripts/frontend_audit.py) · [扩展性基准 (`scripts/scalability_bench.py`)](scripts/scalability_bench.py)
 - [宣称与证据对照表 (`docs/CLAIMS.md`)](docs/CLAIMS.md) — 所有性能/安全/研究数字如何复现、边界在哪
 - [执行真实性模型 (`docs/EXECUTION_REALISM.md`)](docs/EXECUTION_REALISM.md) — 队列感知撮合建模了什么、没建模什么
-- [插件沙箱与权限门禁 (`docs/SANDBOX.md`)](docs/SANDBOX.md) · [插件权限模型 (`docs/PLUGIN_SECURITY.md`)](docs/PLUGIN_SECURITY.md) · [模块分层契约 (`docs/MODULE_CONTRACTS.md`)](docs/MODULE_CONTRACTS.md)
+- [插件沙箱与权限门禁 (`docs/SANDBOX.md`)](docs/SANDBOX.md) · [插件权限模型 (`docs/PLUGIN_SECURITY.md`)](docs/PLUGIN_SECURITY.md) · [模块分层契约 (`docs/MODULE_CONTRACTS.md`)](docs/MODULE_CONTRACTS.md) · [实盘上线 Runbook (`docs/GO_LIVE_RUNBOOK.md`)](docs/GO_LIVE_RUNBOOK.md)
 - [命令行与使用手册 (`docs/USER_MANUAL.md`)](docs/USER_MANUAL.md) · [实盘风控铁律 (`docs/LIVE_TRADING_MANUAL.md`)](docs/LIVE_TRADING_MANUAL.md) · [三语命令速查 (`docs/commands/`)](docs/commands/COMMANDS_ZH_CN.txt)
 - [H1–H35 证伪档案 (`docs/research/STRATEGY_LIBRARY.md`)](docs/research/STRATEGY_LIBRARY.md) · [机读账本 (`falsification_ledger.json`)](docs/research/falsification_ledger.json)
 - [贡献指南 (`CONTRIBUTING.md`)](CONTRIBUTING.md) · [Apache-2.0 协议 (`LICENSE`)](LICENSE)
