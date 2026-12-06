@@ -27,6 +27,13 @@ from quant_system.secrets_store import set_secret
 from quant_system.settings_service import apply_settings_update
 
 
+def _newer_release_tag() -> str:
+    import prismquant
+
+    major, minor, patch = (int(x) for x in prismquant.__version__.split(".")[:3])
+    return f"v{major}.{minor}.{patch + 1}"
+
+
 def _sign_gh(raw: bytes, secret: str) -> str:
     return "sha256=" + hmac.new(secret.encode("utf-8"), raw, hashlib.sha256).hexdigest()
 
@@ -60,6 +67,7 @@ def test_releases_channel_and_etag_304(tmp_path: Path):
     )
 
     seen_headers: list[dict[str, str]] = []
+    tag = _newer_release_tag()
 
     def mock_http(url: str, headers: dict[str, str], timeout: float) -> tuple[int, dict[str, str], bytes]:
         del timeout
@@ -68,10 +76,10 @@ def test_releases_channel_and_etag_304(tmp_path: Path):
         if headers.get("If-None-Match") == '"etag-v11"':
             return 304, {"etag": '"etag-v11"'}, b""
         body = json.dumps({
-            "tag_name": "v0.11.0",
-            "name": "PrismQuant v0.11.0",
+            "tag_name": tag,
+            "name": f"PrismQuant {tag}",
             "body": "- Added 11 trading venues\n- Added GitHub live updater",
-            "html_url": "https://github.com/acme/prismquant/releases/tag/v0.11.0",
+            "html_url": f"https://github.com/acme/prismquant/releases/tag/{tag}",
             "published_at": "2026-12-04T00:00:00Z",
         }).encode("utf-8")
         return 200, {"etag": '"etag-v11"'}, body
@@ -79,7 +87,7 @@ def test_releases_channel_and_etag_304(tmp_path: Path):
     res1 = check_github_updates(config_path=cfg_p, secrets_path=sec_p, state_path=st_p, http_get=mock_http)
     assert res1["ok"] is True
     assert res1["update_available"] is True
-    assert res1["latest_label"] == "v0.11.0"
+    assert res1["latest_label"] == tag
     assert res1["source_kind"] == "release"
 
     # 第二次非 force 请求命中 ETag 304，不重复消耗配额且保留远端最新快照

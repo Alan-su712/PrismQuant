@@ -833,7 +833,7 @@ class CryptoRealtimeFeed:
                 "Connection: Upgrade\r\n"
                 f"Sec-WebSocket-Key: {key}\r\n"
                 "Sec-WebSocket-Version: 13\r\n"
-                "User-Agent: PrismQuant/0.10.0\r\n\r\n"
+                "User-Agent: PrismQuant/0.11.0\r\n\r\n"
             )
             t_hs0 = time.perf_counter()
             sock.sendall(req.encode("ascii"))

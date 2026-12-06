@@ -1304,7 +1304,7 @@ function localizeBackendText(raw) {
 }
 const RING_PALETTE = ['#1a5cd6', '#0b7d72', '#6938c7', '#c46b00', '#0284c7', '#4f46e5', '#64748b'];
 
-/* ==================== PrismQuant v0.10.0 自研 PQSelect、三语引擎 & 全页开发者设置中心 ==================== */
+/* ==================== PrismQuant v0.11.0 自研 PQSelect、三语引擎 & 全页开发者设置中心 ==================== */
 let _curLang = 'zh-CN';
 let _curTz = 'Asia/Shanghai';
 let _pollTimer = null;

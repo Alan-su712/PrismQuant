@@ -82,7 +82,7 @@ class PluginContext:
 
     runtime_config: Any
     plugin_config: dict[str, Any] = field(default_factory=dict)
-    kernel_version: str = "0.10.0"
+    kernel_version: str = "0.11.0"
 
 
 class PrismPlugin(ABC):
