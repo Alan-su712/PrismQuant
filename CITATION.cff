@@ -1,0 +1,25 @@
+# Citation metadata for PrismQuant (Citation File Format 1.2.0).
+# Validate with:
+#   .\.venv\Scripts\python.exe -c "import yaml; yaml.safe_load(open('CITATION.cff', encoding='utf-8'))"
+# Schema: https://citation-file-format.github.io/1.2.0/schema-guide.html
+
+cff-version: 1.2.0
+message: "If you use PrismQuant in research or in a product, please cite it using the metadata below."
+title: "PrismQuant"
+abstract: "A local-first, evidence-first quantitative research and trading workbench with reproducible backtests, a public claims ledger, and signed releases."
+type: software
+authors:
+  # CFF 1.2.0 has no "type" discriminator for organizations: an entity is
+  # identified by its shape (a "name" with no person-only fields).
+  - name: "PrismQuant Contributors"
+version: "0.10.0"
+date-released: 2026-12-06
+license: Apache-2.0
+repository-code: "https://github.com/Alan-su712/PrismQuant"
+keywords:
+  - quantitative research
+  - backtesting
+  - algorithmic trading
+  - local-first
+  - reproducibility
+  - model risk
