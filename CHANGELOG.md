@@ -37,7 +37,7 @@ All notable changes to **PrismQuant** are documented in this file.
 - `orderflow_features` 的滚动均值/总体标准差/归一化香农熵由逐窗口 Python 循环改为前缀和 + `sliding_window_view` + 桶索引累加；真实 BTCUSDT 15m 数据上 33 个特征字段与旧实现**逐位一致**（max abs diff = 0.0），单标的特征提取 0.278s → 0.015s（约 18.5×）。
 - HMM Baum-Welch 的前向/后向/Xi/Viterbi 循环改为可选 numba `njit` 内核（`cache=True`，首次运行编译一次后落盘缓存），未安装 numba 时自动回退纯 NumPy；Viterbi 状态标签逐位一致，gamma/参数误差 ≤ 1e-7，log-likelihood 误差 ≤ 1e-6。
 - 安装方式：`pip install -e ".[accel-cpu]"`（可选，不装也能跑，只是慢一些）；CI 默认不装 numba，走纯 NumPy 路径。
-- 实测（本机 CPU）：3,000 根 × 12 标的纯数学 CTA 回测 **9.69s → 1.56s（约 6.2×）**；HMM 拟合 1.15s → 0.037s（热启动），单次 CLI 回测端到端约 2.6s。
+- 实测（本机 CPU）：3,000 根 × 12 标的纯数学 CTA 回测 **9.69s → 1.56s（约 6.2×）**；HMM 拟合 1.15s → 0.037s（热启动），单次 CLI 回测端到端约 3.3s（含 Python 进程启动与 numba 缓存加载；纯回测 pipeline 约 1.6s）。
 - 新增 `tests/quant_system/test_hmm_accel.py`（加速路径与纯 NumPy 兜底等价性、惰性加载）；未改动任何交易/风控语义与输出口径。
 
 ### 前端可维护性：只读审计 + 架构文档（不拆分运行时 JS）
