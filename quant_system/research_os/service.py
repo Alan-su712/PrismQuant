@@ -26,6 +26,7 @@ from quant_system.research_os.data_warehouse import (
     generate_correlated_universe_benchmark,
     get_warehouse_status,
     load_rich_bars_from_warehouse,
+    load_rich_bars_many,
     maintain_warehouse,
     sync_rich_universe_to_warehouse,
 )
@@ -275,9 +276,10 @@ def resolve_universe_panel(
         }
 
     # 1) 优先从 DuckDB 富数据仓读取全标的池
+    batch = load_rich_bars_many(mkt, sym_list, interval, limit=limit, db_path=warehouse_path)
     panel: dict[str, list[dict[str, Any]]] = {}
     for sym in sym_list:
-        bars = load_rich_bars_from_warehouse(mkt, sym, interval, limit=limit, db_path=warehouse_path)
+        bars = batch.get(sym) or []
         if len(bars) >= 120:
             panel[sym] = bars
 
@@ -432,6 +434,7 @@ def run_pure_math_cta_service(
     oos_ratio: float = 0.20,
     warehouse_path: Path = DEFAULT_WAREHOUSE_PATH,
     panel_override: Mapping[str, Sequence[dict[str, Any]]] | None = None,
+    fast_mode: bool = False,
 ) -> dict[str, Any]:
     panel, data_meta = resolve_universe_panel(
         market=market,
@@ -461,6 +464,7 @@ def run_pure_math_cta_service(
         funding_annual_bps=funding_annual_bps,
         max_dd_halt_pct=max_dd_halt_pct,
         oos_ratio=oos_ratio,
+        fast_mode=fast_mode,
     )
     res["data_meta"] = data_meta
     return res

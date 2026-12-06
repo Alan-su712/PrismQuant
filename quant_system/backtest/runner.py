@@ -220,18 +220,55 @@ def run_cta_backtest(
     limit: int = 1500,
     allow_short: bool = True,
     output_path: Path | None = None,
+    fast: bool = False,
+    use_cache: bool = False,
+    cache_dir: Path | None = None,
 ) -> dict:
-    """直连 Lumen OS 本地 DuckDB 富数据仓与纯数学 CTA × Alpha-X v2 引擎运行 CLI 端到端回测验收。"""
+    """直连 Lumen OS 本地 DuckDB 富数据仓与纯数学 CTA × Alpha-X v2 引擎运行 CLI 端到端回测验收。
+
+    fast=True：轻量模式，跳过 BTC/非 BTC 对照基准等报告增强项（主回测指标不变）；
+    use_cache=True：按确定性输入（市场/周期/深度/方向/轻量模式/代码指纹/富数据仓指纹）复用历史结果，
+    CLI 默认开启，程序化调用默认关闭，避免测试与调试被旧缓存干扰。
+    """
     import time
 
+    from quant_system.backtest.cta_cache import (
+        build_cache_key,
+        cache_enabled_from_env,
+        load_cached_result,
+        store_cached_result,
+    )
     from quant_system.research_os.service import run_pure_math_cta_service
 
     t0 = time.perf_counter()
+    cache_key = ""
+    if use_cache and cache_enabled_from_env():
+        try:
+            cache_key = build_cache_key(
+                market=market,
+                interval=interval,
+                limit=max(200, int(limit)),
+                allow_short=allow_short,
+                fast=fast,
+            )
+        except Exception:  # noqa: BLE001 - 缓存指纹异常不得影响回测主流程
+            cache_key = ""
+    if cache_key:
+        cached = load_cached_result(cache_key, cache_dir=cache_dir)
+        if cached is not None:
+            cached_result, created_utc = cached
+            out = dict(cached_result)
+            out["elapsed_ms"] = round((time.perf_counter() - t0) * 1000.0, 1)
+            out["cache"] = {"hit": True, "key": cache_key[:12], "created_utc": created_utc}
+            _save_result(out, output_path)
+            return out
+
     res = run_pure_math_cta_service(
         market=market,
         interval=interval,
         limit=max(200, int(limit)),
         allow_short=allow_short,
+        fast_mode=fast,
     )
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 1)
     if not res.get("ok"):
@@ -243,6 +280,8 @@ def run_cta_backtest(
         "status": "completed",
         "mode": "cta",
         "engine_version": res.get("engine_version", "pure_math_cta_alphax_v2"),
+        "fast_mode": bool(fast),
+        "skipped": list(res.get("skipped") or []),
         "causal_hmm": bool(res.get("causal_hmm", True)),
         "full_cov_vol_targeting": bool(res.get("full_cov_vol_targeting", True)),
         "alphax_tactical_enabled": bool(res.get("alphax_tactical_enabled", True)),
@@ -264,6 +303,9 @@ def run_cta_backtest(
         "cost_breakdown": res.get("cost_breakdown"),
         "data_source": (res.get("data_meta") or {}).get("source"),
     }
+    if cache_key:
+        summary["cache"] = {"hit": False, "key": cache_key[:12]}
+        store_cached_result(cache_key, summary, cache_dir=cache_dir)
     _save_result(summary, output_path)
     return summary
 

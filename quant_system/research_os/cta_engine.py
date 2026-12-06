@@ -283,6 +283,7 @@ def run_pure_math_cta_pipeline(
     funding_annual_bps: float = 900.0,
     max_dd_halt_pct: float = 15.0,
     oos_ratio: float = 0.20,
+    fast_mode: bool = False,
 ) -> dict[str, Any]:
     """运行纯数学多资产 CTA（含三级数学风险桥对比 + 截面选强×微观CTA择时联合 + BTC vs 非BTC对照组 + 80/20盲测）。"""
     panel = _align_universe_panel(panel_by_sym)
@@ -621,20 +622,25 @@ def run_pure_math_cta_pipeline(
 
     # BTC / 主锚定资产单跑 vs 非 BTC 多资产对照（实证阿瑞 [15:48-17:20] 洞见）
     non_anchor_indices = [j for j in range(N) if j != anchor_idx]
-    btc_solo = _run_subset_cta_eval(
-        [anchor_idx], bar_ret, composite, ofi_mat, rv, regimes,
-        oos_split=oos_split, interval=interval, market=market,
-        allow_short=allow_short, rebal_step=rebal_step, high_vol_scale=high_vol_scale,
-        fee_rate=fee_rate, slip_rate=slip_rate, fund_per_bar=fund_per_bar,
-        timestamps=ts, max_gross_leverage=eff_max_lev,
-    )
-    non_btc_multi = _run_subset_cta_eval(
-        non_anchor_indices, bar_ret, composite, ofi_mat, rv, regimes,
-        oos_split=oos_split, interval=interval, market=market,
-        allow_short=allow_short, rebal_step=rebal_step, high_vol_scale=high_vol_scale,
-        fee_rate=fee_rate, slip_rate=slip_rate, fund_per_bar=fund_per_bar,
-        timestamps=ts, max_gross_leverage=eff_max_lev,
-    )
+    if fast_mode:
+        # 轻量模式：跳过两次子集回放（报告增强项），主回测指标完全不受影响
+        btc_solo: dict[str, Any] = {"ok": False, "skipped": True}
+        non_btc_multi: dict[str, Any] = {"ok": False, "skipped": True}
+    else:
+        btc_solo = _run_subset_cta_eval(
+            [anchor_idx], bar_ret, composite, ofi_mat, rv, regimes,
+            oos_split=oos_split, interval=interval, market=market,
+            allow_short=allow_short, rebal_step=rebal_step, high_vol_scale=high_vol_scale,
+            fee_rate=fee_rate, slip_rate=slip_rate, fund_per_bar=fund_per_bar,
+            timestamps=ts, max_gross_leverage=eff_max_lev,
+        )
+        non_btc_multi = _run_subset_cta_eval(
+            non_anchor_indices, bar_ret, composite, ofi_mat, rv, regimes,
+            oos_split=oos_split, interval=interval, market=market,
+            allow_short=allow_short, rebal_step=rebal_step, high_vol_scale=high_vol_scale,
+            fee_rate=fee_rate, slip_rate=slip_rate, fund_per_bar=fund_per_bar,
+            timestamps=ts, max_gross_leverage=eff_max_lev,
+        )
 
     is_sr = m_hifi_is["sharpe"]
     oos_sr = m_hifi_oos["sharpe"]
@@ -679,6 +685,8 @@ def run_pure_math_cta_pipeline(
     return {
         "ok": True,
         "engine_version": "pure_math_cta_alphax_v2",
+        "fast_mode": bool(fast_mode),
+        "skipped": (["btc_vs_universe_benchmark"] if fast_mode else []),
         "causal_hmm": bool(hmm_res.get("causal_mode", True)),
         "full_cov_vol_targeting": True,
         "alphax_tactical_enabled": bool(enable_alphax_tactical),
@@ -719,6 +727,7 @@ def run_pure_math_cta_pipeline(
         },
         "btc_vs_universe_benchmark": {
             "anchor_symbol": anchor_sym,
+            "skipped": bool(fast_mode),
             "note_cn": f"实证阿瑞洞见：同一套微观 CTA 规则分别跑在 {anchor_sym} 单资产 vs 非 {anchor_sym} 多资产池 vs 截面选强×微观CTA联合全池。",
             "rows": [
                 {
