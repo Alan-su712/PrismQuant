@@ -320,6 +320,7 @@ pquant channel-doctor --host api.binance.com:443 --json
 - [系统架构白皮书 (`ARCHITECTURE.md`)](ARCHITECTURE.md)
 - [四层工业量化蓝图 (`docs/INDUSTRIAL_QUANT_BLUEPRINT.md`)](docs/INDUSTRIAL_QUANT_BLUEPRINT.md)
 - [安全模型与 PrismVault (`SECURITY.md`)](SECURITY.md) · [发布签名与校验 (`docs/RELEASE_SIGNING.md`)](docs/RELEASE_SIGNING.md)
+- [前端可维护性说明 (`docs/FRONTEND.md`)](docs/FRONTEND.md) · [只读审计脚本 (`scripts/frontend_audit.py`)](scripts/frontend_audit.py)
 - [命令行与使用手册 (`docs/USER_MANUAL.md`)](docs/USER_MANUAL.md) · [实盘风控铁律 (`docs/LIVE_TRADING_MANUAL.md`)](docs/LIVE_TRADING_MANUAL.md) · [三语命令速查 (`docs/commands/`)](docs/commands/COMMANDS_ZH_CN.txt)
 - [H1–H35 证伪档案 (`docs/research/STRATEGY_LIBRARY.md`)](docs/research/STRATEGY_LIBRARY.md) · [机读账本 (`falsification_ledger.json`)](docs/research/falsification_ledger.json)
 - [贡献指南 (`CONTRIBUTING.md`)](CONTRIBUTING.md) · [Apache-2.0 协议 (`LICENSE`)](LICENSE)

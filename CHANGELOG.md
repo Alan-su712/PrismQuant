@@ -40,6 +40,12 @@ All notable changes to **PrismQuant** are documented in this file.
 - 实测（本机 CPU）：3,000 根 × 12 标的纯数学 CTA 回测 **9.69s → 1.56s（约 6.2×）**；HMM 拟合 1.15s → 0.037s（热启动），单次 CLI 回测端到端约 2.6s。
 - 新增 `tests/quant_system/test_hmm_accel.py`（加速路径与纯 NumPy 兜底等价性、惰性加载）；未改动任何交易/风控语义与输出口径。
 
+### 前端可维护性：只读审计 + 架构文档（不拆分运行时 JS）
+- 新增 `scripts/frontend_audit.py`：审计 dashboard 6 个 JS 的体量/行数/顶层函数数、`index.html` 翻译键完整性（881 个 DOM 键全部能在 `zh-CN` 字典中找到定义）、实际加载顺序与体积预算；只读，不修改任何运行时资源。
+- 新增 `docs/FRONTEND.md`：文件职责与加载顺序、i18n/emoji/`window` 兼容等硬性约定、拆分 `app_panels.js` 所需 AST 前提与兼容迁移策略、审计脚本用法。
+- CI 新增 “Frontend maintainability audit (read-only)” 步骤；新增 `tests/quant_system/test_frontend_audit.py` 4 个契约测试（文件清单/加载顺序、翻译键完整、体积预算、文档覆盖）。
+- 说明：本轮不搬移运行时 JS（无可靠 JS AST 时不冒险拆分），维护性先落到“可量化 + 可回归 + 写清约定”。
+
 ---
 
 ## [v0.10.0] — 2026-12-06（首个公开版本 / First Public Release）
