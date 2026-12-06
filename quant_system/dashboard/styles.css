@@ -5319,13 +5319,23 @@ html[lang="en"] .omni-controls-right {
   background: var(--mc-soft);
   border: 1px solid var(--mc-bd);
 }
-.mc-close-btn {
+/* Close button: 必须带 .autopilot-modal-head 提高优先级，否则会被本文件末尾
+   Lumen 主题的 `.btn { padding: 0 16px; min-height: 36px }`（同优先级、后定义）
+   覆盖 —— 34px 宽的按钮两侧各 16px padding + 2px 边框后内容宽度为 0，
+   内部 SVG 叉号被 flex 压缩成 0 宽，只剩一个空圆圈。 */
+.autopilot-modal-head .mc-close-btn {
   width: 34px;
   height: 34px;
+  min-height: 34px;
   padding: 0;
   justify-content: center;
-  border-radius: 11px;
   flex-shrink: 0;
+}
+.autopilot-modal-head .mc-close-btn svg {
+  display: block;
+  width: 13px;
+  height: 13px;
+  flex: 0 0 auto;
 }
 .autopilot-modal-body {
   position: relative;
