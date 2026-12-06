@@ -974,6 +974,41 @@ def run_alpha_x_cycle(
                     continue
             opened.append(pos)
 
+    # 实盘周期对账：只读比对本地账本与交易所真实持仓；漂移只告警，严重漂移按配置触发 KILL_SWITCH。
+    if live_armed and bool(getattr(rt_cfg, "crypto_reconcile_enabled", False)):
+        try:
+            from quant_system.prism_core.alpha_x.live_reconcile import maybe_reconcile_live_positions
+
+            rec_report = maybe_reconcile_live_positions(
+                venue=vid,
+                account_summary=ex.account_summary(),
+                local_positions=fsm.state.get("positions") or {},
+                kill_switch_path=eff_kill_path,
+                enabled=True,
+                interval_seconds=float(getattr(rt_cfg, "crypto_reconcile_interval_seconds", 30.0)),
+                kill_on_critical=bool(getattr(rt_cfg, "crypto_reconcile_kill_on_critical", True)),
+                now=ref_now.timestamp(),
+            )
+            if rec_report is not None:
+                step_events.append(
+                    {
+                        "event": "LIVE_POSITION_RECONCILIATION",
+                        "level": "INFO" if rec_report.get("in_sync") else "WARNING",
+                        "venue": vid,
+                        "in_sync": bool(rec_report.get("in_sync")),
+                        "critical_drifts": int(rec_report.get("critical_drifts") or 0),
+                        "total_drifts": int(rec_report.get("total_drifts") or 0),
+                        "kill_switch_triggered": bool(rec_report.get("kill_switch_triggered")),
+                        "drifts": rec_report.get("drifts") or [],
+                    }
+                )
+                if rec_report.get("kill_switch_triggered"):
+                    kill_active = True
+                    live_armed = False
+                    live_errors.append("周期性持仓对账检测到严重漂移，已触发 KILL_SWITCH 熔断")
+        except Exception as rec_err:  # noqa: BLE001
+            live_errors.append(f"periodic reconcile: {type(rec_err).__name__}: {rec_err}")
+
     if pulse_records:
         pulse_records.sort(key=lambda item: (-item[0], -item[1], -item[2]))
         lead_plan_dict = pulse_records[0][3]

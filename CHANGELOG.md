@@ -5,6 +5,24 @@ All notable changes to **PrismQuant** are documented in this file.
 
 ---
 
+## [v0.11.0] — Unreleased（数据 onboarding 与 Lumen OS 完善）
+
+### 数据 onboarding（`pquant data` CLI）
+- 新增 `pquant data init --demo`：零网络写入确定性演示数据（`source=offline_deterministic_benchmark`，合成行情、禁止实盘依据），让新装 Lumen OS 五实验室立即有数据可看。
+- 新增 `pquant data sync`：经统一 K 线服务同步真实富微观数据入本机 DuckDB 仓，逐标的 20s 硬截止，网络不可达时返回清晰错误而不是挂死。
+- 新增 `pquant data status`：查看数据仓覆盖（标的/根数/时间跨度/L1-L3 评级/来源）。
+- 安全护栏：`init --demo` 默认跳过已有真实数据的标的（`--force` 才覆盖）、重复执行替换旧演示行不膨胀。
+- 测试：`tests/quant_system/test_data_onboarding.py` 10 个用例（演示仓、幂等、真实数据保护、同步成功/失败/超时、CLI 契约）；本次未改动任何交易/风控逻辑。
+
+### 实盘周期持仓对账（Alpha-X）
+- 复用既有 `ExchangePositionReconciler`，在 `run_alpha_x_cycle` 实盘循环中按配置周期比对本地 FSM 账本与交易所 `account_summary` 持仓，识别幽灵仓位、孤儿仓位、方向不一致、数量漂移。
+- 默认**关闭**（`crypto_reconcile_enabled=false`）；开启后默认每 30s 一次（下限 5s）、严重漂移自动触发 KILL_SWITCH 熔断，且**只告警不下单**，不回滚/不反向开仓。
+- 新增配置：`crypto_reconcile_enabled`、`crypto_reconcile_interval_seconds`、`crypto_reconcile_kill_on_critical`（新增字段仅在 `runtime_config.from_dict/to_dict` 与设置白名单追加，未改既有默认行为）。
+- 新增 `quant_system/prism_core/alpha_x/live_reconcile.py`（纯函数、可单测）与 `tests/quant_system/test_live_reconcile.py` 13 个用例（配对/幽灵/孤儿/方向/数量漂移/熔断/节流/配置往返）。
+- 测试：定向 13 passed；相关 settings/venue 测试 22 passed；未改动下单与风控核心逻辑（仅新增对账读取路径，配置关闭时零新增行为）。
+
+---
+
 ## [v0.10.0] — 2026-12-06（首个公开版本 / First Public Release）
 
 > 本条目即首个公开发布版本。相对 2026-12-03 内部里程碑的全部增量与发布前加固均并入此条目；本地内部 tag 已在发布提交上重建为 `v0.10.0`，`pyproject.toml` 与运行时版本号保持 `0.10.0` 不变。

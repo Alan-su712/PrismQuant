@@ -1133,6 +1133,9 @@ class UserRuntimeConfig:
     crypto_trailing_atr_mult: float = 1.8
     crypto_live_max_dd_stop_pct: float = 20.0
     crypto_ws_fast_mode: bool = True
+    crypto_reconcile_enabled: bool = False
+    crypto_reconcile_interval_seconds: float = 30.0
+    crypto_reconcile_kill_on_critical: bool = True
     # 双保险实盘自动下单控制与全策略库实盘解锁
     execution_mode: str = "paper"  # "paper" | "live"
     live_auto_trade_enabled: bool = False
@@ -1375,6 +1378,12 @@ class UserRuntimeConfig:
         dd_s = finite_float(self.crypto_live_max_dd_stop_pct, default=20.0)
         self.crypto_live_max_dd_stop_pct = round(min(100.0, max(1.0, dd_s if dd_s is not None else 20.0)), 1)
         self.crypto_ws_fast_mode = bool(self.crypto_ws_fast_mode)
+        self.crypto_reconcile_enabled = bool(self.crypto_reconcile_enabled)
+        rec_iv = finite_float(self.crypto_reconcile_interval_seconds, default=30.0)
+        self.crypto_reconcile_interval_seconds = round(
+            min(3600.0, max(5.0, rec_iv if rec_iv is not None else 30.0)), 1
+        )
+        self.crypto_reconcile_kill_on_critical = bool(self.crypto_reconcile_kill_on_critical)
 
         exec_m = str(self.execution_mode or "paper").strip().lower()
         self.execution_mode = exec_m if exec_m in {"paper", "live"} else "paper"
@@ -1564,6 +1573,9 @@ class UserRuntimeConfig:
             "crypto_trailing_atr_mult": self.crypto_trailing_atr_mult,
             "crypto_live_max_dd_stop_pct": self.crypto_live_max_dd_stop_pct,
             "crypto_ws_fast_mode": self.crypto_ws_fast_mode,
+            "crypto_reconcile_enabled": self.crypto_reconcile_enabled,
+            "crypto_reconcile_interval_seconds": self.crypto_reconcile_interval_seconds,
+            "crypto_reconcile_kill_on_critical": self.crypto_reconcile_kill_on_critical,
             "execution_mode": self.execution_mode,
             "live_auto_trade_enabled": self.live_auto_trade_enabled,
             "live_unlock_all_strategies": self.live_unlock_all_strategies,
@@ -1708,6 +1720,9 @@ class UserRuntimeConfig:
             crypto_trailing_atr_mult=raw.get("crypto_trailing_atr_mult", 1.8),
             crypto_live_max_dd_stop_pct=raw.get("crypto_live_max_dd_stop_pct", 20.0),
             crypto_ws_fast_mode=_b(raw.get("crypto_ws_fast_mode"), True),
+            crypto_reconcile_enabled=_b(raw.get("crypto_reconcile_enabled"), False),
+            crypto_reconcile_interval_seconds=raw.get("crypto_reconcile_interval_seconds", 30.0),
+            crypto_reconcile_kill_on_critical=_b(raw.get("crypto_reconcile_kill_on_critical"), True),
             execution_mode=str(raw.get("execution_mode", "paper") or "paper"),
             live_auto_trade_enabled=_b(raw.get("live_auto_trade_enabled"), False),
             live_unlock_all_strategies=_b(raw.get("live_unlock_all_strategies"), False),
