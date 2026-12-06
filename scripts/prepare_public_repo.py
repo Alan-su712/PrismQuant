@@ -275,6 +275,9 @@ def _rmtree_onerror(func: Any, path: str, exc_info: Any) -> None:
 
 
 def _clear_directory(target: Path) -> None:
+    if not target.exists():
+        target.mkdir(parents=True, exist_ok=True)
+        return
     for child in list(target.iterdir()):
         try:
             if child.is_dir() and not child.is_symlink():

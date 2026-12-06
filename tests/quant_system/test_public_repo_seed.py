@@ -231,3 +231,16 @@ def test_refuses_target_inside_source_worktree(tmp_path: Path, source_repo: dict
     assert payload["ok"] is False
     assert "working tree" in payload["error"]
     assert not target.exists()
+
+
+def test_force_creates_missing_target_directory(tmp_path: Path, source_repo: dict[str, object]) -> None:
+    source = source_repo["repo"]
+    env = source_repo["env"]
+    target = tmp_path / "fresh-parent" / "public-repo"
+
+    result = _run_seed(source, env, target, "--force", "--json")  # type: ignore[arg-type]
+    assert result.returncode == 0, result.stderr
+    payload = json.loads(result.stdout)
+    assert payload["ok"] is True
+    assert (target / "README.md").is_file()
+    assert not (target / "research" / "data_layer").exists()
