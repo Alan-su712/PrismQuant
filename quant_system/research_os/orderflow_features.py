@@ -42,25 +42,37 @@ FEATURE_CATALOG: list[dict[str, str]] = [
 
 
 def _rolling_mean(x: np.ndarray, w: int) -> np.ndarray:
+    """滚动均值（O(n) 前缀和实现，语义与原逐窗口实现逐位一致）。
+
+    原始实现用 Python 循环逐窗口累加；这里改用前缀和一次算完，避免 n*w 级
+    解释器开销。NaN 仍按原语义视作 0 参与累加（nan_to_num），分母为窗口长度。
+    """
     n = x.size
     out = np.full(n, np.nan, dtype=np.float64)
     if n == 0 or w <= 0:
         return out
     cs = np.cumsum(np.insert(np.nan_to_num(x, nan=0.0), 0, 0.0))
-    for i in range(n):
-        lo = max(0, i - w + 1)
-        out[i] = (cs[i + 1] - cs[lo]) / float(i - lo + 1)
+    idx = np.arange(n)
+    lo = np.maximum(0, idx - w + 1)
+    counts = (idx - lo + 1).astype(np.float64)
+    out[:] = (cs[idx + 1] - cs[lo]) / counts
     return out
 
 
 def _rolling_std(x: np.ndarray, w: int) -> np.ndarray:
+    """滚动总体标准差（滑动窗口视图 + 向量化归约，逐窗口结果与原实现一致）。"""
     n = x.size
     out = np.zeros(n, dtype=np.float64)
     w = max(2, int(w))
-    for i in range(n):
-        lo = max(0, i - w + 1)
-        seg = x[lo : i + 1]
+    if n == 0:
+        return out
+    head = min(n, w - 1)  # 头部不足窗口长度，逐元素精确计算（最多 w-1 个）
+    for i in range(head):
+        seg = x[: i + 1]
         out[i] = float(np.std(seg)) if seg.size > 1 else 0.0
+    if n >= w:
+        windows = np.lib.stride_tricks.sliding_window_view(x, w)
+        out[w - 1 :] = np.std(windows, axis=1)
     return out
 
 
@@ -73,20 +85,44 @@ def _rolling_z(x: np.ndarray, w: int = 20) -> np.ndarray:
 
 
 def _rolling_shannon_entropy(ret: np.ndarray, w: int = 20, bins: int = 6) -> np.ndarray:
+    """滚动香农熵（归一化到 [0,1]）。
+
+    逐窗口直方图改为：先取每窗最小/最大值，再把值映射到桶索引，用
+    np.add.at 一次性累加，得到与 np.histogram 相同的计数（首 3 个样本仍返回 1.0，
+    退化窗口——全等值——熵为 0，与原实现一致）。
+    """
     n = ret.size
     out = np.zeros(n, dtype=np.float64)
-    max_ent = math.log(bins)
-    for i in range(n):
-        lo = max(0, i - w + 1)
-        seg = ret[lo : i + 1]
-        if seg.size < 4:
-            out[i] = 1.0
-            continue
+    max_ent = math.log(bins) if bins > 1 else 1.0
+    w = max(1, int(w))
+    bins = max(1, int(bins))
+    out[: min(n, 3)] = 1.0
+    head = min(n, w - 1)
+    for i in range(3, head):  # 头部不足窗口长度，逐窗口精确计算
+        seg = ret[: i + 1]
         hist, _ = np.histogram(seg, bins=bins)
         probs = hist / float(np.sum(hist))
         probs = probs[probs > 0]
-        ent = -float(np.sum(probs * np.log(probs)))
-        out[i] = ent / max_ent if max_ent > 0 else 0.0
+        out[i] = -float(np.sum(probs * np.log(probs))) / max_ent
+    if n >= w:
+        windows = np.lib.stride_tricks.sliding_window_view(ret, w)
+        m = windows.shape[0]
+        mn = windows.min(axis=1)
+        mx = windows.max(axis=1)
+        span = mx - mn
+        degenerate = span <= 1e-12
+        safe_span = np.where(degenerate, 1.0, span)
+        x = (windows - mn[:, None]) / safe_span[:, None]
+        idx = np.floor(x * bins).astype(np.int64)
+        np.clip(idx, 0, bins - 1, out=idx)
+        counts = np.zeros((m, bins), dtype=np.float64)
+        row_idx = np.arange(m)[:, None]
+        np.add.at(counts, (row_idx, idx), 1.0)
+        probs = counts / float(w)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            ent = -np.sum(np.where(probs > 0, probs * np.log(probs), 0.0), axis=1) / max_ent
+        ent[degenerate] = 0.0
+        out[w - 1 :] = ent
     return out
 
 
