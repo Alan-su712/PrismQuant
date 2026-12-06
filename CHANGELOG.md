@@ -5,9 +5,9 @@ All notable changes to **PrismQuant** are documented in this file.
 
 ---
 
-## [v0.11.0] — Unreleased
+## [v0.10.0] — 2026-12-06（首个公开版本 / First Public Release）
 
-> 本版本尚未打 tag；版本号在发布时统一 bump 到 0.11.0。以下为相对 v0.10.0 的增量（包含此前工作区中未提交的功能与本次修复）。
+> 本条目即首个公开发布版本。相对 2026-12-03 内部里程碑的全部增量与发布前加固均并入此条目；本地内部 tag 已在发布提交上重建为 `v0.10.0`，`pyproject.toml` 与运行时版本号保持 `0.10.0` 不变。
 
 ### Highlights / 核心发布亮点
 
@@ -56,7 +56,9 @@ All notable changes to **PrismQuant** are documented in this file.
 
 ---
 
-## [v0.10.0] — 2026-12-03
+## [v0.10.0-internal] — 2026-12-03（内部里程碑，未公开发布）
+
+> 该里程碑未推送、未公开发布；其内容已随上方 `v0.10.0` 首个公开版本一并发布，保留本节仅用于研发历史审计。
 
 ### Highlights / 核心发布亮点
 
@@ -85,4 +87,4 @@ All notable changes to **PrismQuant** are documented in this file.
 #### 5. Trilingual Local Dashboard & CI Quality Gates（三语零构建看板与 CI 质量门）
 - Full `en` / `zh-CN` / `zh-TW` localization across Autopilot Centers, Industrial Quant Core (`L2/L3/L4/L4+`), Prediction Arena, Hypothesis Registry, and Notification Center, with automatic background L4 regime preloading.
 - Added `ruff` fatal-error lint, `python -m build` wheel packaging/hygiene verification, and `examples/quickstart_demo.py` automated checks to GitHub Actions CI across Ubuntu & Windows (Python 3.11 / 3.12).
-- Verified **625+ Pytest suite passing** with zero hardcoded secrets.
+- Verified **760+ Pytest suite passing** (current: 762 passed / 1 skipped) with zero hardcoded secrets.
