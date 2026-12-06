@@ -88,7 +88,7 @@ def detect_local_git_info(repo_root: Path = ROOT) -> dict[str, Any]:
     """只读采集本机仓库版本、Git HEAD SHA、当前分支、脏工作区状态与 origin 远端。"""
     is_git_repo = (Path(repo_root) / ".git").exists()
     info: dict[str, Any] = {
-        "local_version": str(__version__ or "0.10.0"),
+        "local_version": str(__version__ or "0.11.0"),
         "is_git_repo": is_git_repo,
         "head_sha": "",
         "head_short_sha": "",

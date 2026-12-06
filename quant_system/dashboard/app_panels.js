@@ -10248,7 +10248,7 @@ function renderGithubUpdateStatusCard(st) {
   if (!st || !box) return;
 
   const local = st.local || {};
-  const localVer = local.local_version ? `v${local.local_version}` : 'v0.10.0';
+  const localVer = local.local_version ? `v${local.local_version}` : 'v0.11.0';
   const localSha = local.head_short_sha ? ` (${local.branch || 'HEAD'}@${local.head_short_sha})` : '';
   const dirtyTxt = local.dirty ? loc(` · 本机有 ${local.dirty_files_count || 0} 处未提交修改`, ` · ${local.dirty_files_count || 0} uncommitted local changes`) : '';
   if (meta) {

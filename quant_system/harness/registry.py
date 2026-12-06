@@ -232,7 +232,7 @@ def register_builtin_plugins(registry: HarnessRegistry) -> None:
         PluginManifest(
             plugin_id="builtin.venue.binance",
             name="Binance Spot & USD-M Perpetuals",
-            version="0.10.0",
+            version="0.11.0",
             kind=PluginKind.VENUE_ADAPTER,
             description="7x24 Binance public/private REST & RFC 6455 TLS WebSocket adapter",
             permissions=("network:exchange", "market:read", "execution:paper_or_live"),
@@ -241,7 +241,7 @@ def register_builtin_plugins(registry: HarnessRegistry) -> None:
         PluginManifest(
             plugin_id="builtin.venue.bybit",
             name="Bybit V5 Linear & Spot",
-            version="0.10.0",
+            version="0.11.0",
             kind=PluginKind.VENUE_ADAPTER,
             description="Bybit V5 unified trading account adapter with honest UTA margin telemetry",
             permissions=("network:exchange", "market:read", "execution:paper_or_live"),
@@ -250,7 +250,7 @@ def register_builtin_plugins(registry: HarnessRegistry) -> None:
         PluginManifest(
             plugin_id="builtin.venue.okx",
             name="OKX V5 Swap & Spot",
-            version="0.10.0",
+            version="0.11.0",
             kind=PluginKind.VENUE_ADAPTER,
             description="OKX V5 perpetual swap & spot adapter",
             permissions=("network:exchange", "market:read", "execution:paper_or_live"),
@@ -259,7 +259,7 @@ def register_builtin_plugins(registry: HarnessRegistry) -> None:
         PluginManifest(
             plugin_id="builtin.compute.governor",
             name="Hardware Budget Governor (CPU/GPU)",
-            version="0.10.0",
+            version="0.11.0",
             kind=PluginKind.COMPUTE_BACKEND,
             description="Throttled multi-core CPU & VRAM-guarded CUDA/MPS math accelerator",
             permissions=("compute:cpu", "compute:gpu_guarded"),
@@ -268,7 +268,7 @@ def register_builtin_plugins(registry: HarnessRegistry) -> None:
         PluginManifest(
             plugin_id="builtin.strategy.alpha_x",
             name="Alpha-X Multi-Regime Derivatives Engine",
-            version="0.10.0",
+            version="0.11.0",
             kind=PluginKind.STRATEGY_OPERATOR,
             description="Multi-timeframe squeeze/reversion/carry router with two-stage protection",
             permissions=("market:read", "paper:write"),
@@ -277,7 +277,7 @@ def register_builtin_plugins(registry: HarnessRegistry) -> None:
         PluginManifest(
             plugin_id="builtin.channel.mcp",
             name="Universal AI Agent MCP Bridge",
-            version="0.10.0",
+            version="0.11.0",
             kind=PluginKind.AGENT_CHANNEL,
             description="Standard JSON-RPC 2.0 MCP server for Claude Code, Cursor, Codex, OpenCode, Antigravity, Pi & DeepSeek Harness",
             permissions=("agent:tier0_read", "agent:tier1_paper_optin", "agent:tier2_proposal_only"),

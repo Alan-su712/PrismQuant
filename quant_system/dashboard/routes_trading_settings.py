@@ -868,8 +868,8 @@ def handle_trading_post(handler: Any, srv: Any, path: str, body: dict[str, Any])
                 except socket.gaierror:
                     pass
                 msg_payload = json.dumps({
-                    "text": "PrismQuant v0.10.0 · Webhook 告警通道连通性测试成功",
-                    "content": "PrismQuant v0.10.0 · Webhook 告警通道连通性测试成功",
+                    "text": "PrismQuant v0.11.0 · Webhook 告警通道连通性测试成功",
+                    "content": "PrismQuant v0.11.0 · Webhook 告警通道连通性测试成功",
                     "msg_type": "text",
                 }).encode("utf-8")
                 from quant_system.venues.base import open_url_live
@@ -877,7 +877,7 @@ def handle_trading_post(handler: Any, srv: Any, path: str, body: dict[str, Any])
                 req = urllib.request.Request(
                     raw_url,
                     data=msg_payload,
-                    headers={"Content-Type": "application/json", "User-Agent": "PrismQuant/0.10.0"},
+                    headers={"Content-Type": "application/json", "User-Agent": "PrismQuant/0.11.0"},
                     method="POST",
                 )
                 with open_url_live(req, timeout=8.0) as resp:
