@@ -62,6 +62,12 @@ All notable changes to **PrismQuant** are documented in this file.
 - 清理过度表述：Chronos“零拷贝 0.90M eps”→“64B 定长 WAL，本机实测约 3.8M 写入 / 12.7M 校验 eps”；“100% 开源”→“工程代码开源（不含私有资产）”；README_EN “100% deterministic” 补“同数据同参数”前提；ARCHITECTURE 的 CSP 说明同步行情 WebSocket 白名单。
 - README / README_EN 文档索引加入 CLAIMS 与 EXECUTION_REALISM 链接。
 
+### 扩展性验证与 CI 加固
+- 新增 `scripts/scalability_bench.py`：合成面板（无需 DuckDB/网络）贯穿纯数学 CTA pipeline，输出标的数、K 线根数、耗时、Python 峰值分配与引擎版本，支持 JSON；实测 24×400≈0.5s、120×1200≈16s、200×1500≈40s、峰值约 114MB（数字随硬件变化，见 docs/CLAIMS.md）。
+- 新增 `tests/quant_system/test_scalability_smoke.py`：32 标的×320 根 pipeline 冒烟 + bench 脚本 JSON 契约，防止大面板路径回归。
+- `pquant kernel-bench --json` 新增 `pulse_kernel.queue_fill_metrics`（成交笔数/成交名义额/按成交额加权逆向选择 bps/队列阻塞次数/零流量持有次数），把执行真实性指标化落到 CLI 输出。
+- CI 加固：workflow 增加 `permissions: contents: read` 与 job `timeout-minutes: 45`；ruff 门禁加入 W6；新增 release hygiene audit（`pquant release-audit --json`，防私有数据/密钥/指纹误提交）与扩展性冒烟步骤。
+
 ---
 
 ## [v0.10.0] — 2026-12-06（首个公开版本 / First Public Release）

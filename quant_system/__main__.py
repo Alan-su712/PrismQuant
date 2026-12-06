@@ -225,6 +225,7 @@ def cmd_kernel_bench(*, as_json: bool = False) -> int:
         QueueAwarePerpSimulator,
         compute_tiered_isolated_liq_price,
         estimate_funding_carry_apr,
+        summarize_fill_events,
     )
     from quant_system.tradfi_kernel import PrismFlowKernel
 
@@ -370,6 +371,7 @@ def cmd_kernel_bench(*, as_json: bool = False) -> int:
             "shock_plan": shock_plan.to_dict(),
             "queue_fill_ratio": round(order.fill_ratio, 4),
             "queue_fill_events": len(fills),
+            "queue_fill_metrics": summarize_fill_events(fills),
             "funding_net_apr_pct": round(net_carry_apr, 4),
             "tiered_liq_price_usd": round(tiered_liq, 2),
         },

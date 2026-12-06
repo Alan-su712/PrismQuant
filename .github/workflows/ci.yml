@@ -1,5 +1,8 @@
 name: PrismQuant CI
 
+permissions:
+  contents: read
+
 on:
   push:
     branches:
@@ -18,6 +21,7 @@ jobs:
   test:
     name: ${{ matrix.os }} / Python ${{ matrix.python-version }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -51,12 +55,15 @@ jobs:
 
       - name: Static Fatal-Error Lint (ruff)
         run: |
-          ruff check --select E9,F63,F7,F82 quant_system prismquant research tests examples
+          ruff check --select E9,F63,F7,F82,W6 quant_system prismquant research tests examples
 
       - name: Verify Packaging (sdist + wheel asset & secret hygiene)
         run: |
           python -m build
           python -c "import glob, zipfile; whls=glob.glob('dist/*.whl'); assert len(whls)==1, whls; z=zipfile.ZipFile(whls[0]); names=z.namelist(); assert any(n.endswith('quant_system/dashboard/index.html') for n in names); assert any(n.endswith('quant_system/dashboard/app_panels.js') for n in names); assert not any('.runtime' in n or n.endswith('.dpapi') or n.endswith('.pqv') for n in names); print('WHEEL_OK:', whls[0], 'files=', len(names))"
+
+      - name: Release hygiene audit (no private data / keys / fingerprints in git)
+        run: python -m quant_system release-audit --json
 
       - name: Run kernel-bench if available
         shell: bash
@@ -66,6 +73,9 @@ jobs:
           else
             echo "INFO: 'pquant kernel-bench' is not registered in this branch yet; skipping."
           fi
+
+      - name: Scalability smoke (synthetic 24 symbols, no network/warehouse)
+        run: python scripts/scalability_bench.py --symbols 24 --bars 240 --json
 
       - name: Verify Dashboard JS Syntax & Zero Hardcoded Secrets
         shell: bash
