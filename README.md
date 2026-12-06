@@ -109,7 +109,7 @@
 Web 终端默认跑在 `http://127.0.0.1:8770/`，支持**简体中文 / 繁體中文 / English** 实时无残影切换，提供瑞士日间与极光暗夜双主题，并支持 **多标签页独立工作区隔离**——浏览器一边开 `?venue=schwab` 盯美股，一边开 `?venue=binance` 跑币安，状态彻底隔离互不干扰。
 
 - **美股传统金融工作区（TradFi）**：对接 Schwab / IBKR / Alpaca / Tradier，内置专业 K 线、信号雷达、`pure_math_cta`、`broad_quant_50`（50 股机构宽基分散）、`intraday_pulse`（1 秒微观脉冲）以及 **前沿实验室 1.0**（十维数学流形、符号自进化 `SE-SymEvo`、三轨赛马 `CSEvo` 与 2008 雷曼黑天鹅压力沙盒）。
-- **7×24 加密衍生品工作区（Crypto Omni）**：统一覆盖 Binance / Bybit / OKX / Bitget / Gate.io / KuCoin / Hyperliquid，支持加密主流、传统映射永续或联合池；底层搭载 **纯数学 CTA × Alpha-X v2** 双核引擎与 **`PrismChronos` 64B 零拷贝 HLC WAL 确定性内核（`0.90M eps`）**。
+- **7×24 加密衍生品工作区（Crypto Omni）**：统一覆盖 Binance / Bybit / OKX / Bitget / Gate.io / KuCoin / Hyperliquid，支持加密主流、传统映射永续或联合池；底层搭载 **纯数学 CTA × Alpha-X v2** 双核引擎与 **`PrismChronos` 64B 定长 HLC WAL 确定性内核（本机实测写入约 3.8M 事件/秒、校验约 12.7M 事件/秒，随硬件与负载变化，可由 `pquant chronos-bench` 复测）**。
 - **独立下单终端（Trading Terminal）**：左栏交互式多周期 K 线（缩放拖拽、双轴十字光标、倒计时与 SMA/EMA/BOLL/VWAP/MACD/RSI），中栏限价/市价票据与 `Orders / Positions / Fills` 账本，右栏实时盘口与逐笔成交流。支持全市场即时搜索与严格业务域隔离；加密盘口由币安公开 WebSocket 直连（L2 depth10 + aggTrade），美股盘口为 Yahoo/券商 L1 代理报价并明示 `feed_source` 与休市状态（不冒充交易所逐笔 NBBO），实盘入口由 `KILL_SWITCH` + `PrismVault` + 单笔硬上限 + 手输标的二次确认四重门禁把守，且离线/降级报价源直接拒绝实盘委托。
 - **预测市场（Prediction Markets · Route A）**：基于 Polymarket 实盘数据教训重构，聚焦 Deribit 期权曲面定价、慢速事件盘 0 费率官方 LP 做市、`PrismMind` 5-Agent 慢盘防幻觉研判与全腿核验组合套利。
 - **安全底座、人机共驾与算力微内核**：
@@ -129,7 +129,7 @@ Web 终端默认跑在 `http://127.0.0.1:8770/`，支持**简体中文 / 繁體�
 
 也正因为如此，PrismQuant 对开源边界划下一条永远不会动摇的红线：
 
-- **我们 100% 开源的**：整套本地优先系统架构、Lumen OS 研究操作系统、DuckDB 富数据仓框架、纯数学 CTA × Alpha-X v2 的通用数学骨架、独立下单终端、零信任金库、插件微内核与防泄漏验证工程。
+- **我们开源的**：整套本地优先系统架构、Lumen OS 研究操作系统、DuckDB 富数据仓框架、纯数学 CTA × Alpha-X v2 的通用数学骨架、独立下单终端、零信任金库、插件微内核与防泄漏验证工程（不含下列私有资产）。
 - **我们绝对不会公开的**：**私人实盘的模型指纹（Model Fingerprints）、历史训练记录与权重检查点（Training Records & Checkpoints）、以及线上实盘的策略参数指纹与专属调优配比（Live Strategy Fingerprints）。**
 
 这不是藏私，而是金融博弈最基本的物理常识：**一个公开挂在 GitHub 上、谁拉下来就能直接印钞的参数指纹，根本不可能存在。** 哪怕它今天真的有效，一旦公开，拥挤交易和对手盘的逆向收割就会在几天之内把它打回负期望。
@@ -321,6 +321,8 @@ pquant channel-doctor --host api.binance.com:443 --json
 - [四层工业量化蓝图 (`docs/INDUSTRIAL_QUANT_BLUEPRINT.md`)](docs/INDUSTRIAL_QUANT_BLUEPRINT.md)
 - [安全模型与 PrismVault (`SECURITY.md`)](SECURITY.md) · [发布签名与校验 (`docs/RELEASE_SIGNING.md`)](docs/RELEASE_SIGNING.md)
 - [前端可维护性说明 (`docs/FRONTEND.md`)](docs/FRONTEND.md) · [只读审计脚本 (`scripts/frontend_audit.py`)](scripts/frontend_audit.py)
+- [宣称与证据对照表 (`docs/CLAIMS.md`)](docs/CLAIMS.md) — 所有性能/安全/研究数字如何复现、边界在哪
+- [执行真实性模型 (`docs/EXECUTION_REALISM.md`)](docs/EXECUTION_REALISM.md) — 队列感知撮合建模了什么、没建模什么
 - [命令行与使用手册 (`docs/USER_MANUAL.md`)](docs/USER_MANUAL.md) · [实盘风控铁律 (`docs/LIVE_TRADING_MANUAL.md`)](docs/LIVE_TRADING_MANUAL.md) · [三语命令速查 (`docs/commands/`)](docs/commands/COMMANDS_ZH_CN.txt)
 - [H1–H35 证伪档案 (`docs/research/STRATEGY_LIBRARY.md`)](docs/research/STRATEGY_LIBRARY.md) · [机读账本 (`falsification_ledger.json`)](docs/research/falsification_ledger.json)
 - [贡献指南 (`CONTRIBUTING.md`)](CONTRIBUTING.md) · [Apache-2.0 协议 (`LICENSE`)](LICENSE)

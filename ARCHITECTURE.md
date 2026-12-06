@@ -286,6 +286,6 @@ flowchart TB
    - 交互式操作台按职责拆分为轻量主入口 `cli_console.py`、只读遥测与体检 Mixin `cli_telemetry_cmds.py`，以及配置/风控交互 Mixin `cli_config_cmds.py`。
 3. **模块化 HTTP 路由与零构建外置前端（`quant_system/dashboard/`）**：
    - 后端服务拆分为精简网关 `server.py`、状态聚合器 `status_builder.py`、双内核评测器 `kernel_handlers.py` 以及三大业务路由模块（`routes_security.py`、`routes_trading_settings.py`、`routes_prediction_lab.py`）；
-   - 前端坚持**零 npm 构建链、100% 离线可审计**原则，拆分为语义化骨架 `index.html`、双主题设计系统 `styles.css`、三语词典与本地化引擎 `i18n.js`、核心状态/安全金库运行时 `app_core.js` 及多域业务面板渲染器 `app_panels.js`，通过 `STATIC_ASSET_MAP` 严格白名单与 `Content-Security-Policy`（`connect-src 'self'`）安全分发。
+   - 前端坚持**零 npm 构建链、100% 离线可审计**原则，拆分为语义化骨架 `index.html`、双主题设计系统 `styles.css`、三语词典与本地化引擎 `i18n.js`、核心状态/安全金库运行时 `app_core.js` 及多域业务面板渲染器 `app_panels.js`，通过 `STATIC_ASSET_MAP` 严格白名单与 `Content-Security-Policy`（`connect-src 'self'` 加行情 WebSocket 白名单，如币安公开行情域）安全分发。
 4. **研究审计公共面板加载器与交互式算子复现（`research/archive_audits/_etf_market_common.py`, `examples/`）**：
    - 统一封装带 `ensure_parquet_max <= 2024-12-31` 样本外防线的点时面板与月末调仓索引构建器；同时提供零密钥秒级验证脚本 `examples/quickstart_demo.py` 与预执行矢量图 Notebook `examples/PrismQuant_Math_and_PIT_Quickstart.ipynb`。

@@ -169,15 +169,27 @@ def test_queue_position_aware_matching_no_false_fill_before_queue_cleared() -> N
     assert buy_order.remaining_notional_usd == pytest.approx(12_000.0)
     assert buy_order.status == "PARTIAL"
 
-    # Bar 3: 价格直接向下击穿买限价 (low < 50000) -> 剩余 12,000 成交并施加逆向选择惩罚
+    # Bar 3: 价格直接向下击穿买限价 (low < 50000) -> 受可用主动卖流 5,000 约束仅部分成交，并施加逆向选择惩罚
     ev3 = sim.on_bar_fill_check(
         symbol="BTCUSDT",
         high=50_020.0,
         low=49_900.0,  # 向下击穿 20 bps
         aggressive_sell_notional_usd=5_000.0,
     )
-    assert ev3[0].filled_delta_usd == pytest.approx(12_000.0)
+    assert ev3[0].filled_delta_usd == pytest.approx(5_000.0)
     assert ev3[0].adverse_selection_bps >= 3.0
+    assert ev3[0].queue_ahead_remaining_usd == pytest.approx(0.0)
+    assert buy_order.status == "PARTIAL"
+    assert buy_order.remaining_notional_usd == pytest.approx(7_000.0)
+
+    # Bar 4: 剩余 7,000 由下一根 K 线的主动卖流成交，订单完成
+    ev4 = sim.on_bar_fill_check(
+        symbol="BTCUSDT",
+        high=50_010.0,
+        low=49_880.0,
+        aggressive_sell_notional_usd=7_000.0,
+    )
+    assert ev4[0].filled_delta_usd == pytest.approx(7_000.0)
     assert buy_order.status == "FILLED"
     assert buy_order.remaining_notional_usd == pytest.approx(0.0)
 
