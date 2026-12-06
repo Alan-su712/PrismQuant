@@ -499,6 +499,8 @@ def apply_settings_update(
         "crypto_reconcile_enabled",
         "crypto_reconcile_interval_seconds",
         "crypto_reconcile_kill_on_critical",
+        "crypto_private_ws_enabled",
+        "crypto_private_ws_stale_seconds",
         "live_unlock_all_strategies",
         "live_tradfi_capital_cap_usd",
         "prediction_paper_capital_usd",

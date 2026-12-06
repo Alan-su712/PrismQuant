@@ -18,6 +18,12 @@ All notable changes to **PrismQuant** are documented in this file.
 - 复用既有 `ExchangePositionReconciler`，在 `run_alpha_x_cycle` 实盘循环中按配置周期比对本地 FSM 账本与交易所 `account_summary` 持仓，识别幽灵仓位、孤儿仓位、方向不一致、数量漂移。
 - 默认**关闭**（`crypto_reconcile_enabled=false`）；开启后默认每 30s 一次（下限 5s）、严重漂移自动触发 KILL_SWITCH 熔断，且**只告警不下单**，不回滚/不反向开仓。
 - 新增配置：`crypto_reconcile_enabled`、`crypto_reconcile_interval_seconds`、`crypto_reconcile_kill_on_critical`（新增字段仅在 `runtime_config.from_dict/to_dict` 与设置白名单追加，未改既有默认行为）。
+
+### Binance 私有 User-Data WS（默认关闭，只读）
+- 新增 `quant_system/prism_core/realtime/binance_user_stream.py`：REST `listenKey` 生命周期（创建/保活 1500s/关闭）、WebSocket 握手与帧循环（复用 `ws_stream` 的帧编解码、Ping→Pong、断线指数退避重连）、`ORDER_TRADE_UPDATE`/`ACCOUNT_UPDATE` 实时解析为仓位/订单快照。
+- 接入周期对账：新配置 `crypto_private_ws_enabled`（默认 false）与 `crypto_private_ws_stale_seconds`（默认 60s）；开启后对账优先使用新鲜的私有 WS 快照，过期/不可用自动回退 REST `account_summary`，并在报告标注 `exchange_source` 与 `private_ws_fresh`。
+- 安全边界：只读、不下单；密钥仅在启用时按需从金库读取；流创建失败静默降级 REST；`reset_private_streams()` 仅供测试清理。
+- 测试：`tests/quant_system/test_binance_user_stream.py` 6 例（假 REST/假 socket，无网络）+ `tests/quant_system/test_private_ws_reconcile.py` 6 例（快照优先/过期回退/未启用不建流/冲突报告/清理）；未改动交易/风控逻辑。
 - 新增 `quant_system/prism_core/alpha_x/live_reconcile.py`（纯函数、可单测）与 `tests/quant_system/test_live_reconcile.py` 13 个用例（配对/幽灵/孤儿/方向/数量漂移/熔断/节流/配置往返）。
 - 测试：定向 13 passed；相关 settings/venue 测试 22 passed；未改动下单与风控核心逻辑（仅新增对账读取路径，配置关闭时零新增行为）。
 

@@ -9,19 +9,76 @@
 
 from __future__ import annotations
 
+import threading
 import time
 from pathlib import Path
 from typing import Any, Mapping
 
+from quant_system.prism_core.realtime.binance_user_stream import BinanceUserDataStream
 from quant_system.prism_core.realtime.reconciler import ExchangePositionReconciler
 
 # 每个交易所最近一次对账时间（进程内节流；进程重启后立即重新对账一次）。
 _LAST_RUN: dict[str, float] = {}
 
+# 实盘私有 User-Data 流缓存（默认不创建；仅在显式启用 private_ws 时懒加载）。
+_PRIVATE_STREAMS: dict[str, BinanceUserDataStream] = {}
+_PRIVATE_LOCK = threading.Lock()
+
 
 def reset_reconcile_throttle() -> None:
     """清空节流状态（仅供测试/手工重置）。"""
     _LAST_RUN.clear()
+
+
+def reset_private_streams() -> None:
+    """停止并清空私有 User-Data 流缓存（仅供测试/手工重置）。"""
+    with _PRIVATE_LOCK:
+        streams = list(_PRIVATE_STREAMS.values())
+        _PRIVATE_STREAMS.clear()
+    for stream in streams:
+        try:
+            stream.stop(timeout=2.0)
+        except Exception:  # noqa: BLE001 - 清理失败不影响主流程
+            pass
+
+
+def _get_private_stream(
+    venue_key: str, api_key: str, api_secret: str
+) -> BinanceUserDataStream | None:
+    """按交易所懒加载并复用私有 User-Data 流；任何失败都降级为 None。"""
+    if venue_key != "BINANCE" or not str(api_key or "").strip():
+        return None
+    with _PRIVATE_LOCK:
+        existing = _PRIVATE_STREAMS.get(venue_key)
+    if existing is not None:
+        return existing
+    try:
+        stream = BinanceUserDataStream(api_key=api_key, api_secret=api_secret)
+        stream.start()
+    except Exception:  # noqa: BLE001 - 流不可用时回退 REST
+        return None
+    with _PRIVATE_LOCK:
+        current = _PRIVATE_STREAMS.setdefault(venue_key, stream)
+    if current is not stream:
+        try:
+            stream.stop(timeout=2.0)
+        except Exception:  # noqa: BLE001
+            pass
+    return current
+
+
+def _normalize_snapshot(snapshot: Mapping[str, Any] | None) -> dict[str, dict[str, Any]]:
+    """把私有流仓位快照规范化为 symbol -> {side, quantity}，忽略空仓。"""
+    out: dict[str, dict[str, Any]] = {}
+    for symbol, pos in (snapshot or {}).items():
+        if not isinstance(pos, Mapping):
+            continue
+        sym = str(symbol or "").strip().upper()
+        qty = abs(_as_float(pos.get("quantity")))
+        if not sym or qty <= 1e-12:
+            continue
+        out[sym] = {"side": str(pos.get("side") or "").strip().upper(), "quantity": qty}
+    return out
 
 
 def _as_float(value: Any) -> float:
@@ -90,6 +147,10 @@ def maybe_reconcile_live_positions(
     enabled: bool = False,
     interval_seconds: float = 30.0,
     kill_on_critical: bool = False,
+    private_ws: bool = False,
+    api_key: str = "",
+    api_secret: str = "",
+    private_ws_stale_seconds: float = 60.0,
     now: float | None = None,
 ) -> dict[str, Any] | None:
     """按配置与节流周期执行一次实盘持仓对账；不满足条件返回 None。
@@ -109,6 +170,22 @@ def maybe_reconcile_live_positions(
 
     local = local_positions_map(local_positions)
     exchange = exchange_positions_map(account_summary)
+    exchange_source = "rest"
+    private_ws_fresh = False
+    # 显式启用私有 WS 且快照新鲜时，用 WS 仓位覆盖 REST 快照；否则保持 REST。
+    if private_ws and _as_float(private_ws_stale_seconds) > 0:
+        stream = _get_private_stream(venue_key, api_key, api_secret)
+        if stream is not None:
+            try:
+                private_ws_fresh = bool(stream.is_fresh(float(private_ws_stale_seconds)))
+            except Exception:  # noqa: BLE001 - 快照不可读时回退 REST
+                private_ws_fresh = False
+            if private_ws_fresh:
+                try:
+                    exchange = _normalize_snapshot(stream.positions_snapshot())
+                    exchange_source = "private_ws"
+                except Exception:  # noqa: BLE001
+                    private_ws_fresh = False
     # 只有调用方显式给出 KILL_SWITCH 路径时才允许落盘熔断，避免单元测试/误用污染
     # 仓库级 .runtime 状态（生产链路 crypto_runner 总是传入显式路径）。
     reconciler = ExchangePositionReconciler(
@@ -118,6 +195,8 @@ def maybe_reconcile_live_positions(
     report = reconciler.reconcile(local, exchange)
     report["venue"] = venue_key
     report["checked_at_utc"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now_ts))
+    report["exchange_source"] = exchange_source
+    report["private_ws_fresh"] = private_ws_fresh
     return report
 
 
@@ -125,5 +204,6 @@ __all__ = [
     "exchange_positions_map",
     "local_positions_map",
     "maybe_reconcile_live_positions",
+    "reset_private_streams",
     "reset_reconcile_throttle",
 ]

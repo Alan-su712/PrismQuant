@@ -34,7 +34,7 @@ from quant_system.prism_core.pulse_kernel import (
 )
 from quant_system.prism_core.realtime.ws_stream import get_realtime_feed, is_tick_fresh
 from quant_system.runtime_config import MICRO_CHALLENGE_UNIVERSE, load_runtime_config, resolve_param_group
-from quant_system.secrets_store import get_vault_for_secrets_path
+from quant_system.secrets_store import get_secret, get_vault_for_secrets_path
 from quant_system.security.api_scope_auditor import OrderVelocityBreaker
 from quant_system.security.audit_chain import TamperEvidentAuditChain
 
@@ -979,6 +979,9 @@ def run_alpha_x_cycle(
         try:
             from quant_system.prism_core.alpha_x.live_reconcile import maybe_reconcile_live_positions
 
+            pw_enabled = bool(getattr(rt_cfg, "crypto_private_ws_enabled", False))
+            pw_key = get_secret("binance_api_key", path=secrets_path) if pw_enabled else ""
+            pw_secret = get_secret("binance_api_secret", path=secrets_path) if pw_enabled else ""
             rec_report = maybe_reconcile_live_positions(
                 venue=vid,
                 account_summary=ex.account_summary(),
@@ -987,6 +990,12 @@ def run_alpha_x_cycle(
                 enabled=True,
                 interval_seconds=float(getattr(rt_cfg, "crypto_reconcile_interval_seconds", 30.0)),
                 kill_on_critical=bool(getattr(rt_cfg, "crypto_reconcile_kill_on_critical", True)),
+                private_ws=pw_enabled,
+                api_key=pw_key,
+                api_secret=pw_secret,
+                private_ws_stale_seconds=float(
+                    getattr(rt_cfg, "crypto_private_ws_stale_seconds", 60.0)
+                ),
                 now=ref_now.timestamp(),
             )
             if rec_report is not None:
