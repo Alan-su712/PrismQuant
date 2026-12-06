@@ -781,6 +781,22 @@ def main(argv: list[str] | None = None) -> int:
     p_ra.add_argument("--json", action="store_true", help="输出结构化 JSON")
     p_ra.add_argument("--wheel", default="", help="可选 wheel 路径；默认自动查找 dist/*.whl")
     p_ra.add_argument("--root", default="", help="仓库根目录；默认当前工作目录")
+
+    p_data = sub.add_parser(
+        "data",
+        help="数据 onboarding：一键演示数据仓（--demo）/ 真实行情同步 / 覆盖状态",
+    )
+    p_data.add_argument("action", choices=["init", "sync", "status"], help="init=写入演示数据；sync=同步真实行情；status=查看覆盖状态")
+    p_data.add_argument("--demo", action="store_true", help="init: 写入确定性演示数据（合成，不可作为实盘依据）")
+    p_data.add_argument("--market", choices=["crypto", "tradfi", "all"], default="crypto", help="市场（默认 crypto；all=两个市场都处理）")
+    p_data.add_argument("--symbols", default="", help="逗号分隔标的；默认使用内置列表")
+    p_data.add_argument("--interval", default="15m", help="K 线周期（默认 15m）")
+    p_data.add_argument("--bars", type=int, default=1200, help="init: 每个标的数据根数（默认 1200）")
+    p_data.add_argument("--limit", type=int, default=1000, help="sync: 每个标的拉取根数（默认 1000）")
+    p_data.add_argument("--venue", default="", help="sync: 指定交易所/券商渠道（默认 auto）")
+    p_data.add_argument("--db", default="", help="自定义富数据仓 DuckDB 路径")
+    p_data.add_argument("--force", action="store_true", help="init: 覆盖已存在的真实数据（默认跳过保护）")
+    p_data.add_argument("--json", action="store_true", help="输出结构化 JSON")
     args = parser.parse_args(argv)
     cmd = args.command
 
@@ -1454,6 +1470,61 @@ def main(argv: list[str] | None = None) -> int:
             d_str = f"{dsr * 100:.0f}%" if dsr is not None else "--"
             print(f"  - [{h['domain']:10s}] {h['status']:15s} | OOS {r_str:>8s} | DSR {d_str:>4s} | {h['title']}")
         return 0
+    if cmd == "data":
+        from quant_system.research_os import onboarding
+        from quant_system.research_os.data_warehouse import DEFAULT_WAREHOUSE_PATH as _WH_PATH
+
+        db_path = Path(args.db) if str(args.db or "").strip() else _WH_PATH
+        symbols = [s.strip() for s in str(args.symbols or "").split(",") if s.strip()] or None
+        markets = ["crypto", "tradfi"] if args.market == "all" else [str(args.market)]
+        results = []
+        if args.action == "init":
+            if not args.demo:
+                print("data init 需要 --demo（写入确定性演示数据）；同步真实行情请用 `pquant data sync`。")
+                return 2
+            for mkt in markets:
+                results.append(
+                    onboarding.init_demo_warehouse(
+                        market=mkt,
+                        interval=str(args.interval),
+                        bars=int(args.bars),
+                        symbols=symbols,
+                        db_path=db_path,
+                        force=bool(args.force),
+                    )
+                )
+        elif args.action == "sync":
+            for mkt in markets:
+                results.append(
+                    onboarding.sync_rich_warehouse(
+                        market=mkt,
+                        interval=str(args.interval),
+                        limit=int(args.limit),
+                        symbols=symbols,
+                        venue=(str(args.venue).strip() or None),
+                        db_path=db_path,
+                    )
+                )
+        else:
+            results.append(
+                onboarding.warehouse_summary(
+                    market=None if args.market == "all" else str(args.market),
+                    interval=str(args.interval),
+                    db_path=db_path,
+                )
+            )
+        payload = results if len(results) > 1 else results[0]
+        if args.json:
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
+        else:
+            formatter = {
+                "init": onboarding.format_init_text,
+                "sync": onboarding.format_sync_text,
+                "status": onboarding.format_status_text,
+            }[str(args.action)]
+            for res in results:
+                print(formatter(res))
+        return 0 if all(bool(r.get("ok")) for r in results) else 1
     if cmd == "release-audit":
         from quant_system.security.release_audit import audit_repository, format_report_text, report_json
 
