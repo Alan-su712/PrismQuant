@@ -166,6 +166,129 @@ def _diag_gaussian_logpdf(X: np.ndarray, means: np.ndarray, vars_: np.ndarray) -
     return out
 
 
+
+_NUMBA_KERNELS: dict | None = None
+_NUMBA_TRIED = False
+
+
+def _get_numba_kernels() -> dict | None:
+    """惰性加载 numba 加速核（可选依赖 accel-cpu）。不可用时返回 None，走纯 NumPy 兜底。"""
+    global _NUMBA_KERNELS, _NUMBA_TRIED
+    if _NUMBA_TRIED:
+        return _NUMBA_KERNELS
+    _NUMBA_TRIED = True
+    try:
+        from numba import njit  # type: ignore[import-not-found]
+    except Exception:  # pragma: no cover - 环境无 numba 时走纯 NumPy
+        return None
+
+    @njit(cache=True, fastmath=False)
+    def _forward_kernel(log_pi, log_A, log_B):  # pragma: no cover - 由 numba 编译
+        T, K = log_B.shape
+        la = np.empty((T, K), dtype=np.float64)
+        for k in range(K):
+            la[0, k] = log_pi[k] + log_B[0, k]
+        for t in range(1, T):
+            for j in range(K):
+                m = -1e300
+                for i in range(K):
+                    v = la[t - 1, i] + log_A[i, j]
+                    if v > m:
+                        m = v
+                s = 0.0
+                for i in range(K):
+                    s += math.exp(la[t - 1, i] + log_A[i, j] - m)
+                la[t, j] = m + math.log(s) + log_B[t, j]
+        m0 = -1e300
+        for k in range(K):
+            if la[T - 1, k] > m0:
+                m0 = la[T - 1, k]
+        s0 = 0.0
+        for k in range(K):
+            s0 += math.exp(la[T - 1, k] - m0)
+        return la, m0 + math.log(s0)
+
+    @njit(cache=True, fastmath=False)
+    def _backward_kernel(log_A, log_B):  # pragma: no cover - 由 numba 编译
+        T, K = log_B.shape
+        lb = np.zeros((T, K), dtype=np.float64)
+        for t in range(T - 2, -1, -1):
+            for i in range(K):
+                m = -1e300
+                for j in range(K):
+                    v = log_A[i, j] + log_B[t + 1, j] + lb[t + 1, j]
+                    if v > m:
+                        m = v
+                s = 0.0
+                for j in range(K):
+                    s += math.exp(log_A[i, j] + log_B[t + 1, j] + lb[t + 1, j] - m)
+                lb[t, i] = m + math.log(s)
+        return lb
+
+    @njit(cache=True, fastmath=False)
+    def _xi_sum_kernel(log_alpha, log_A, log_B, log_beta):  # pragma: no cover - 由 numba 编译
+        T, K = log_B.shape
+        acc = np.zeros((K, K), dtype=np.float64)
+        for t in range(T - 1):
+            m = -1e300
+            for i in range(K):
+                for j in range(K):
+                    v = log_alpha[t, i] + log_A[i, j] + log_B[t + 1, j] + log_beta[t + 1, j]
+                    if v > m:
+                        m = v
+            norm = 0.0
+            for i in range(K):
+                for j in range(K):
+                    norm += math.exp(
+                        log_alpha[t, i] + log_A[i, j] + log_B[t + 1, j] + log_beta[t + 1, j] - m
+                    )
+            norm = m + math.log(norm)
+            for i in range(K):
+                for j in range(K):
+                    acc[i, j] += math.exp(
+                        log_alpha[t, i] + log_A[i, j] + log_B[t + 1, j] + log_beta[t + 1, j] - norm
+                    )
+        return acc
+
+    @njit(cache=True, fastmath=False)
+    def _viterbi_kernel(log_pi, log_A, log_B):  # pragma: no cover - 由 numba 编译
+        T, K = log_B.shape
+        dp = np.empty((T, K), dtype=np.float64)
+        ptr = np.zeros((T, K), dtype=np.int32)
+        for k in range(K):
+            dp[0, k] = log_pi[k] + log_B[0, k]
+        for t in range(1, T):
+            for j in range(K):
+                best = -1e300
+                bi = 0
+                for i in range(K):
+                    v = dp[t - 1, i] + log_A[i, j]
+                    if v > best:
+                        best = v
+                        bi = i
+                dp[t, j] = best + log_B[t, j]
+                ptr[t, j] = bi
+        states = np.zeros(T, dtype=np.int32)
+        best = -1e300
+        bi = 0
+        for k in range(K):
+            if dp[T - 1, k] > best:
+                best = dp[T - 1, k]
+                bi = k
+        states[T - 1] = bi
+        for t in range(T - 2, -1, -1):
+            states[t] = ptr[t + 1, states[t + 1]]
+        return states
+
+    _NUMBA_KERNELS = {
+        "forward": _forward_kernel,
+        "backward": _backward_kernel,
+        "xi_sum": _xi_sum_kernel,
+        "viterbi": _viterbi_kernel,
+    }
+    return _NUMBA_KERNELS
+
+
 def _init_deterministic_centers(obs: np.ndarray, n_states: int = 4) -> tuple[np.ndarray, np.ndarray]:
     """按趋势与波动分位数构造确定性 4 态初始质心（完全可复现，避免随机初始化标签漂移）。"""
     trend = obs[:, 0]
@@ -213,6 +336,7 @@ def _baum_welch_diag(
     """对数域对角高斯 HMM Baum-Welch + Viterbi 解码（带粘性转移先验减少高频噪点跳变）。"""
     T, D = obs.shape
     K = n_states
+    kernels = _get_numba_kernels()
     means, vars_ = _init_deterministic_centers(obs, n_states=K)
 
     pi = np.full(K, 1.0 / K, dtype=np.float64)
@@ -229,22 +353,27 @@ def _baum_welch_diag(
         log_pi = np.log(np.maximum(pi, 1e-12))
 
         # Forward (log domain)
-        log_alpha = np.empty((T, K), dtype=np.float64)
-        log_alpha[0] = log_pi + log_B[0]
-        for t in range(1, T):
-            # (K, K): prev_i -> curr_j
-            scores = log_alpha[t - 1][:, None] + log_A
-            m = np.max(scores, axis=0)
-            log_alpha[t] = m + np.log(np.sum(np.exp(scores - m), axis=0)) + log_B[t]
-
-        ll = _logsumexp_1d(log_alpha[T - 1])
+        if kernels is not None:
+            log_alpha, ll = kernels["forward"](log_pi, log_A, log_B)
+        else:
+            log_alpha = np.empty((T, K), dtype=np.float64)
+            log_alpha[0] = log_pi + log_B[0]
+            for t in range(1, T):
+                # (K, K): prev_i -> curr_j
+                scores = log_alpha[t - 1][:, None] + log_A
+                m = np.max(scores, axis=0)
+                log_alpha[t] = m + np.log(np.sum(np.exp(scores - m), axis=0)) + log_B[t]
+            ll = _logsumexp_1d(log_alpha[T - 1])
 
         # Backward (log domain)
-        log_beta = np.zeros((T, K), dtype=np.float64)
-        for t in range(T - 2, -1, -1):
-            scores = log_A + (log_B[t + 1] + log_beta[t + 1])[None, :]
-            m = np.max(scores, axis=1, keepdims=True)
-            log_beta[t] = (m[:, 0] + np.log(np.sum(np.exp(scores - m), axis=1)))
+        if kernels is not None:
+            log_beta = kernels["backward"](log_A, log_B)
+        else:
+            log_beta = np.zeros((T, K), dtype=np.float64)
+            for t in range(T - 2, -1, -1):
+                scores = log_A + (log_B[t + 1] + log_beta[t + 1])[None, :]
+                m = np.max(scores, axis=1, keepdims=True)
+                log_beta[t] = (m[:, 0] + np.log(np.sum(np.exp(scores - m), axis=1)))
 
         # Posteriors gamma (T, K)
         log_gamma = log_alpha + log_beta
@@ -253,12 +382,15 @@ def _baum_welch_diag(
         gamma = np.exp(log_gamma)
 
         # Expected transition counts xi_sum (K, K)
-        xi_sum = np.zeros((K, K), dtype=np.float64)
-        for t in range(T - 1):
-            log_xi = log_alpha[t][:, None] + log_A + (log_B[t + 1] + log_beta[t + 1])[None, :]
-            m_x = float(np.max(log_xi))
-            norm_x = m_x + float(np.log(np.sum(np.exp(log_xi - m_x))))
-            xi_sum += np.exp(log_xi - norm_x)
+        if kernels is not None:
+            xi_sum = kernels["xi_sum"](log_alpha, log_A, log_B, log_beta)
+        else:
+            xi_sum = np.zeros((K, K), dtype=np.float64)
+            for t in range(T - 1):
+                log_xi = log_alpha[t][:, None] + log_A + (log_B[t + 1] + log_beta[t + 1])[None, :]
+                m_x = float(np.max(log_xi))
+                norm_x = m_x + float(np.log(np.sum(np.exp(log_xi - m_x))))
+                xi_sum += np.exp(log_xi - norm_x)
 
         # M-step with Dirichlet / ridge smoothing to keep states sticky and non-singular
         pi = np.maximum(gamma[0] + 1e-3, 1e-6)
@@ -290,18 +422,21 @@ def _baum_welch_diag(
     log_A = np.log(np.maximum(A, 1e-12))
     log_pi = np.log(np.maximum(pi, 1e-12))
 
-    dp = np.empty((T, K), dtype=np.float64)
-    ptr = np.zeros((T, K), dtype=np.int32)
-    dp[0] = log_pi + log_B[0]
-    for t in range(1, T):
-        scores = dp[t - 1][:, None] + log_A
-        ptr[t] = np.argmax(scores, axis=0)
-        dp[t] = scores[ptr[t], np.arange(K)] + log_B[t]
+    if kernels is not None:
+        states = kernels["viterbi"](log_pi, log_A, log_B)
+    else:
+        dp = np.empty((T, K), dtype=np.float64)
+        ptr = np.zeros((T, K), dtype=np.int32)
+        dp[0] = log_pi + log_B[0]
+        for t in range(1, T):
+            scores = dp[t - 1][:, None] + log_A
+            ptr[t] = np.argmax(scores, axis=0)
+            dp[t] = scores[ptr[t], np.arange(K)] + log_B[t]
 
-    states = np.zeros(T, dtype=np.int32)
-    states[T - 1] = int(np.argmax(dp[T - 1]))
-    for t in range(T - 2, -1, -1):
-        states[t] = ptr[t + 1, states[t + 1]]
+        states = np.zeros(T, dtype=np.int32)
+        states[T - 1] = int(np.argmax(dp[T - 1]))
+        for t in range(T - 2, -1, -1):
+            states[t] = ptr[t + 1, states[t + 1]]
 
     return states, gamma, A, means, vars_, float(prev_ll)
 
