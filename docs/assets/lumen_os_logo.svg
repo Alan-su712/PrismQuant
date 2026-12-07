@@ -1,0 +1,31 @@
+<svg width="256" height="256" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="lumenBg" x1="6" y1="4" x2="58" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0B162C"/>
+      <stop offset="55%" stop-color="#112447"/>
+      <stop offset="100%" stop-color="#0C1B36"/>
+    </linearGradient>
+    <linearGradient id="lumenRing" x1="12" y1="12" x2="52" y2="52" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="50%" stop-color="#818CF8"/>
+      <stop offset="100%" stop-color="#22D3EE"/>
+    </linearGradient>
+    <linearGradient id="lumenStar" x1="32" y1="12" x2="32" y2="52" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="55%" stop-color="#BAE6FD"/>
+      <stop offset="100%" stop-color="#38BDF8"/>
+    </linearGradient>
+    <radialGradient id="lumenGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.45"/>
+      <stop offset="65%" stop-color="#6366F1" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#38BDF8" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <path d="M32 2C55.5 2 62 8.5 62 32C62 55.5 55.5 62 32 62C8.5 62 2 55.5 2 32C2 8.5 8.5 2 32 2Z" fill="url(#lumenBg)" stroke="url(#lumenRing)" stroke-opacity="0.45" stroke-width="1.5"/>
+  <circle cx="32" cy="32" r="22" fill="url(#lumenGlow)"/>
+  <circle cx="32" cy="32" r="18.5" stroke="url(#lumenRing)" stroke-width="1.5" stroke-dasharray="6 4" stroke-opacity="0.85"/>
+  <circle cx="32" cy="32" r="13" stroke="#E0F2FE" stroke-opacity="0.28" stroke-width="1"/>
+  <path d="M32 11.5L36.2 27.8L52.5 32L36.2 36.2L32 52.5L27.8 36.2L11.5 32L27.8 27.8L32 11.5Z" fill="url(#lumenStar)"/>
+  <path d="M32 24.5L39.5 32L32 39.5L24.5 32L32 24.5Z" fill="#0EA5E9" fill-opacity="0.35"/>
+  <circle cx="32" cy="32" r="3.2" fill="#FFFFFF"/>
+</svg>

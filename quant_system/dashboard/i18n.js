@@ -825,10 +825,60 @@ function toZhTW(text) {
   }
   return res;
 }
+const SUPPORTED_LANGS = ['zh-CN', 'zh-TW', 'en', 'ja', 'ko', 'de', 'fr', 'es'];
+const _EXTERNAL_LOCALES = { ja: true, ko: true, de: true, fr: true, es: true };
+const _LOCALE_PHRASES = {};
+const _LOCALE_LOAD_PROMISES = {};
+
+function normalizeLang(lang) {
+  const raw = String(lang || '').trim();
+  return SUPPORTED_LANGS.includes(raw) ? raw : 'zh-CN';
+}
+
+function isNonZhLang() {
+  return _curLang !== 'zh-CN' && _curLang !== 'zh-TW';
+}
+
+function loadLocalePack(lang) {
+  const norm = normalizeLang(lang);
+  if (!_EXTERNAL_LOCALES[norm]) return Promise.resolve(true);
+  if (I18N[norm] && Object.keys(I18N[norm]).length > 0) return Promise.resolve(true);
+  if (_LOCALE_LOAD_PROMISES[norm]) return _LOCALE_LOAD_PROMISES[norm];
+  _LOCALE_LOAD_PROMISES[norm] = fetch('/static/locales/' + norm + '.json', { cache: 'no-store' })
+    .then(res => (res.ok ? res.json() : null))
+    .then(pack => {
+      if (pack && typeof pack === 'object') {
+        if (pack.keys && typeof pack.keys === 'object') {
+          I18N[norm] = Object.assign({}, I18N.en || {}, pack.keys);
+        }
+        if (pack.phrases && typeof pack.phrases === 'object') {
+          _LOCALE_PHRASES[norm] = pack.phrases;
+        }
+      }
+      return true;
+    })
+    .catch(() => false);
+  return _LOCALE_LOAD_PROMISES[norm];
+}
+
+function _translateDynamicPhrase(enText) {
+  const s = String(enText ?? '');
+  if (!s || !_EXTERNAL_LOCALES[_curLang]) return s;
+  const dict = _LOCALE_PHRASES[_curLang];
+  if (!dict) return s;
+  if (dict[s] !== undefined) return dict[s];
+  const trimmed = s.trim();
+  if (trimmed && dict[trimmed] !== undefined) {
+    return s.replace(trimmed, dict[trimmed]);
+  }
+  return s;
+}
+
 function loc(zhCn, enText) {
-  if (_curLang === 'en') return String(enText ?? '');
+  if (_curLang === 'zh-CN') return String(zhCn ?? '');
   if (_curLang === 'zh-TW') return toZhTW(zhCn);
-  return String(zhCn ?? '');
+  if (_curLang === 'en') return String(enText ?? '');
+  return _translateDynamicPhrase(enText);
 }
 function localizeBackendText(raw) {
   let s = String(raw ?? '');
@@ -1348,7 +1398,7 @@ const I18N = {
     mode_dev_title: '专业模式',
     mode_dev_desc: '面向专业量化交易与策略研究的完整视图，展示十维实验流形、策略注册库与执行风控闸门。',
     gen_lang_theme: '语言与视觉', lbl_language: '界面语言 (Language)',
-    desc_language: '支持简体中文、繁體中文与 English 实时无刷新切换。',
+    desc_language: '支持简体中文、繁體中文、English、日本語、한국어、Deutsch、Français 与 Español 实时无刷新切换。',
     lbl_theme: '外观主题 (Theme)', desc_theme: '选择浅色瓷白、深色碳黑或自动跟随操作系统外观。',
     lbl_compact: '紧凑数据表密度', desc_compact: '缩小行情与日志表格行高，同屏展示更多标的与成交记录。',
     lbl_show_core_bars: '显示顶部底盘概览条', desc_show_core_bars: '控制是否显示「生存优先」与「工业量化底座」两条顶部条幅，关闭可释放更多首屏行情与 K 线空间。',
@@ -1752,6 +1802,55 @@ const I18N = {
     btn_manuals: '手册与命令',
     nav_manuals: '命令与实盘手册',
     nav_updates: '软件更新 (GitHub)',
+    nav_about: '关于系统',
+    lbl_aurora_style: '动态流光背景风格',
+    desc_aurora_style: '自由切换 6 套光学流光配色或纯净极简背景，点击即刻无刷新生效（浅色/深色双主题自适应）。',
+    aurora_prism: '棱镜极光',
+    aurora_ocean: '深海冰川',
+    aurora_emerald: '翡翠幽林',
+    aurora_sunset: '落日琥珀',
+    aurora_violet: '星云紫晶',
+    aurora_minimal: '纯净极简',
+    pred_hor_events: '事件预测 · 期权曲面',
+    pred_flt_all: '全部匹配事件',
+    pred_flt_edge: '仅看正 Edge',
+    about_update_active: '已接入 GitHub 更新通道 · 支持 Releases/Commits 双轨检测、ETag 零配额轮询与安全快进拉取。',
+    about_upd_section: '软件更新 · GitHub 通道',
+    about_upd_card_title: '版本检测与安全快进升级',
+    about_upd_btn_check: '立即检查更新',
+    about_upd_btn_apply: '一键安全拉取更新',
+    about_upd_btn_release: '查看发布详情 ↗',
+    about_upd_btn_cfg: '通道与高级配置 ▾',
+    about_upd_private_tip: '公开仓库免 Token 即可检测与拉取；如需提高 API 速率配额或访问受限仓库，可在下方加密托管只读 GitHub PAT（仅需 Contents: Read-only）。',
+    about_upd_lbl_repo: 'GitHub 仓库 (owner/repo)',
+    about_upd_lbl_branch: '追踪分支 (Branch)',
+    about_upd_lbl_channel: '更新追踪通道',
+    about_upd_lbl_poll: '后台自动检测间隔（分钟）',
+    about_upd_lbl_token: 'GitHub 访问 Token (PAT · 可选)',
+    about_upd_btn_clear_tok: '清除 Token',
+    about_upd_tok_ph: '粘贴 github_pat_...（留空保持已加密托管的 Token 不变）',
+    about_upd_sw_auto: '启用后台定时 ETag 自动检测（零配额）',
+    about_upd_sw_notify: '发现新版本时推送至通知中心',
+    about_upd_btn_save: '加密保存更新设置',
+    about_title: '关于系统',
+    about_sub: '本地优先的开源量化研究与交易操作系统 · 架构声明、仓库信息与法律风险告知。',
+    about_powered_by: '基于 Lumen OS 1.0',
+    about_tagline: '本地优先 · 纯数学 CTA × Alpha-X 执行内核 · 零信任金库 PrismVault · 只读 AI 科研共驾',
+    about_repo_section: '仓库与系统信息',
+    about_lbl_repo: '官方开源仓库 (GitHub)',
+    about_btn_copy_repo: '复制地址',
+    about_lbl_org: '研发组织',
+    about_lbl_arch: '核心底层架构',
+    about_lbl_license: '开源许可协议',
+    about_lbl_update_plan: '软件自动更新',
+    about_update_later: '在线自动更新系统暂未启用，将于后续正式版本中重新设计接入。',
+    about_copyright_section: '版权声明与开源边界',
+    about_copyright_body: '本软件的系统工程框架、Lumen OS 1.0 研究台与通用数学骨架依据 Apache License 2.0 协议开源分发，二次分发或修改须保留原始版权声明与许可条款。私有实盘模型指纹、训练记录与专属策略参数指纹不随公开仓库分发，并保留全部独立知识产权。',
+    about_legal_section: '法律与金融风险声明',
+    about_legal_head: '重要风险提示（请务必阅读）',
+    about_legal_body_1: '1. 非投资建议声明：PrismQuant 及其内置的 Lumen OS 1.0、回测引擎与 AI 只读分析工具仅供定量金融研究、软件工程学习与模拟盘测试之用，不构成任何形式的投资建议、收益保证、交易邀约或证券/衍生品推销。',
+    about_legal_body_2: '2. 市场与杠杆风险：证券、加密永续合约及链上预测市场存在剧烈波动、流动性枯竭、滑点偏差及极端行情下全部本金亏损的风险；任何历史回测、样本外测试或模拟盘表现均不代表未来实际收益。',
+    about_legal_body_3: '3. 责任边界与合规义务：本软件按“现状 (AS IS)”提供，不作任何明示或默示担保。用户应自行确认并遵守所在司法辖区的金融与税务法律法规；所有 API 密钥授权、风控参数设定及实盘交易决策均由用户独立做出并自行承担全部财务与法律后果，开发者及贡献者不对任何直接、间接或附带损失承担责任。',
     upd_title: '软件更新与 GitHub 实时接口',
     upd_sub: '完全由你自主控制是否开启 GitHub 更新检测、是否接收通知提醒及是否启用实时 Webhook 推送；关闭后零外网请求，实盘模式下硬拦截自动覆盖代码。',
     upd_status_title: '当前版本与远端更新状态',
@@ -1998,7 +2097,7 @@ const I18N = {
     gen_sub: '設定工作台檢視模式、多語言介面、外觀主題與即時輪詢策略。',
     gen_layout: '介面佈局',
     lbl_language: '介面語言 (Language)',
-    desc_language: '支援簡體中文、繁體中文與 English 即時無重新整理切換。',
+    desc_language: '支援簡體中文、繁體中文、English、日本語、한국어、Deutsch、Français 與 Español 即時無重新整理切換。',
     lbl_compact: '緊湊資料表密度',
     lbl_show_core_bars: '顯示頂部底盤概覽條', desc_show_core_bars: '控制是否顯示「生存優先」與「工業量化底座」兩條頂部條幅，關閉可釋放更多首屏行情與 K 線空間。',
     btn_show_core_bars: '顯示底盤條', btn_hide_bar: '隱藏', btn_refresh_manifold: '刷新體檢',
@@ -2221,6 +2320,55 @@ const I18N = {
     nav_security_vault: '安全金庫與 MFA',
     nav_manuals: '命令與實盤手冊',
     nav_updates: '軟體更新 (GitHub)',
+    nav_about: '關於系統',
+    lbl_aurora_style: '動態流光背景風格',
+    desc_aurora_style: '自由切換 6 套光學流光配色或純淨極簡背景，點擊即刻無重新整理生效（淺色/深色雙主題自適應）。',
+    aurora_prism: '稜鏡極光',
+    aurora_ocean: '深海冰川',
+    aurora_emerald: '翡翠幽林',
+    aurora_sunset: '落日琥珀',
+    aurora_violet: '星雲紫晶',
+    aurora_minimal: '純淨極簡',
+    pred_hor_events: '事件預測 · 選擇權曲面',
+    pred_flt_all: '全部符合事件',
+    pred_flt_edge: '僅看正 Edge',
+    about_update_active: '已接入 GitHub 更新通道 · 支援 Releases/Commits 雙軌檢測、ETag 零配額輪詢與安全快進拉取。',
+    about_upd_section: '軟體更新 · GitHub 通道',
+    about_upd_card_title: '版本檢測與安全快進升級',
+    about_upd_btn_check: '立即檢查更新',
+    about_upd_btn_apply: '一鍵安全拉取更新',
+    about_upd_btn_release: '檢視發布詳情 ↗',
+    about_upd_btn_cfg: '通道與進階設定 ▾',
+    about_upd_private_tip: '公開倉庫免 Token 即可檢測與拉取；如需提高 API 速率配額或存取受限倉庫，可在下方加密託管唯讀 GitHub PAT（僅需 Contents: Read-only）。',
+    about_upd_lbl_repo: 'GitHub 倉庫 (owner/repo)',
+    about_upd_lbl_branch: '追蹤分支 (Branch)',
+    about_upd_lbl_channel: '更新追蹤通道',
+    about_upd_lbl_poll: '背景自動檢測間隔（分鐘）',
+    about_upd_lbl_token: 'GitHub 存取 Token (PAT · 選填)',
+    about_upd_btn_clear_tok: '清除 Token',
+    about_upd_tok_ph: '貼上 github_pat_...（留空保持已加密託管的 Token 不變）',
+    about_upd_sw_auto: '啟用背景定時 ETag 自動檢測（零配額）',
+    about_upd_sw_notify: '發現新版本時推送至通知中心',
+    about_upd_btn_save: '加密儲存更新設定',
+    about_title: '關於系統',
+    about_sub: '本地優先的開源量化研究與交易作業系統 · 架構聲明、倉庫資訊與法律風險告知。',
+    about_powered_by: '基於 Lumen OS 1.0',
+    about_tagline: '本地優先 · 純數學 CTA × Alpha-X 執行核心 · 零信任金庫 PrismVault · 唯讀 AI 科研共駕',
+    about_repo_section: '倉庫與系統資訊',
+    about_lbl_repo: '官方開源倉庫 (GitHub)',
+    about_btn_copy_repo: '複製網址',
+    about_lbl_org: '研發組織',
+    about_lbl_arch: '核心底層架構',
+    about_lbl_license: '開源授權條款',
+    about_lbl_update_plan: '軟體自動更新',
+    about_update_later: '線上自動更新系統暫未啟用，將於後續正式版本中重新設計接入。',
+    about_copyright_section: '版權聲明與開源邊界',
+    about_copyright_body: '本軟體的系統工程框架、Lumen OS 1.0 研究台與通用數學骨架依據 Apache License 2.0 協議開源分發，二次分發或修改須保留原始版權聲明與授權條款。私有實盤模型指紋、訓練紀錄與專屬策略參數指紋不隨公開倉庫分發，並保留全部獨立智慧財產權。',
+    about_legal_section: '法律與金融風險聲明',
+    about_legal_head: '重要風險提示（請務必閱讀）',
+    about_legal_body_1: '1. 非投資建議聲明：PrismQuant 及其內建的 Lumen OS 1.0、回測引擎與 AI 唯讀分析工具僅供定量金融研究、軟體工程學習與模擬盤測試之用，不構成任何形式的投資建議、收益保證、交易邀約或證券/衍生品推銷。',
+    about_legal_body_2: '2. 市場與槓桿風險：證券、加密永續合約及鏈上預測市場存在劇烈波動、流動性枯竭、滑價偏差及極端行情下全部本金虧損的風險；任何歷史回測、樣本外測試或模擬盤表現均不代表未來實際收益。',
+    about_legal_body_3: '3. 責任邊界與合規義務：本軟體按「現狀 (AS IS)」提供，不作任何明示或默示擔保。使用者應自行確認並遵守所在司法轄區的金融與稅務法律法規；所有 API 金鑰授權、風控參數設定及實盤交易決策均由使用者獨立做出並自行承擔全部財務與法律後果，開發者及貢獻者不對任何直接、間接或附帶損失承擔責任。',
     upd_title: '軟體更新與 GitHub 即時介面',
     upd_sub: '完全由你自主控制是否開啟 GitHub 更新偵測、是否接收通知提醒及是否啟用即時 Webhook 推送；關閉後零外網請求，實盤模式下硬攔截自動覆蓋程式碼。',
     upd_status_title: '目前版本與遠端更新狀態',
@@ -2415,7 +2563,7 @@ const I18N = {
     mode_dev_title: 'Pro Mode',
     mode_dev_desc: 'Full quantitative trading workbench displaying 10D manifold telemetry, strategy catalog, execution & risk gates.',
     gen_lang_theme: 'Language & Appearance', lbl_language: 'Interface Language',
-    desc_language: 'Instant zero-reload switching between Simplified Chinese, Traditional Chinese, and English.',
+    desc_language: 'Instant zero-reload switching across 8 languages: ZH-CN, ZH-TW, EN, JA, KO, DE, FR, and ES.',
     lbl_theme: 'Appearance Theme', desc_theme: 'Choose crisp light porcelain, deep carbon dark, or follow OS appearance.',
     lbl_compact: 'Compact Table Density', desc_compact: 'Tighter row padding to display more quotes, positions, and logs on one screen.',
     lbl_show_core_bars: 'Show Top Core Status Bars', desc_show_core_bars: 'Toggle the top Survival Discipline & Industrial Quant Core strips to free up vertical viewport space.',
@@ -2819,6 +2967,55 @@ const I18N = {
     btn_manuals: 'Manuals & CLI',
     nav_manuals: 'CLI & Live Manual',
     nav_updates: 'Updates (GitHub)',
+    nav_about: 'About System',
+    lbl_aurora_style: 'Dynamic Aurora Background',
+    desc_aurora_style: 'Switch across 6 optical aurora palettes or a clean minimal backdrop instantly (auto-tuned for both Light & Dark themes).',
+    aurora_prism: 'Prism Aurora',
+    aurora_ocean: 'Glacier Ocean',
+    aurora_emerald: 'Emerald Forest',
+    aurora_sunset: 'Sunset Amber',
+    aurora_violet: 'Nebula Violet',
+    aurora_minimal: 'Pure Minimal',
+    pred_hor_events: 'Event Markets · Surface',
+    pred_flt_all: 'All Matched Events',
+    pred_flt_edge: 'Positive Edge Only',
+    about_update_active: 'GitHub Update channel active · Releases/Commits dual-track checks, zero-quota ETag polling & safe fast-forward pull.',
+    about_upd_section: 'Software Update · GitHub Channel',
+    about_upd_card_title: 'Version Check & Safe Fast-Forward Upgrade',
+    about_upd_btn_check: 'Check for Updates',
+    about_upd_btn_apply: 'Safe Fast-Forward Pull',
+    about_upd_btn_release: 'View Release ↗',
+    about_upd_btn_cfg: 'Channel & Config ▾',
+    about_upd_private_tip: 'Public repos work without any token; optionally save an encrypted read-only GitHub PAT (Contents: Read-only) below for higher API limits or restricted repos.',
+    about_upd_lbl_repo: 'GitHub Repository (owner/repo)',
+    about_upd_lbl_branch: 'Tracked Branch',
+    about_upd_lbl_channel: 'Update Channel',
+    about_upd_lbl_poll: 'Auto-Check Interval (min)',
+    about_upd_lbl_token: 'GitHub Access Token (PAT · Optional)',
+    about_upd_btn_clear_tok: 'Clear Token',
+    about_upd_tok_ph: 'Paste github_pat_... (leave blank to keep stored token)',
+    about_upd_sw_auto: 'Enable background ETag auto-check (zero quota)',
+    about_upd_sw_notify: 'Push update alerts to Notification Center',
+    about_upd_btn_save: 'Save Encrypted Update Settings',
+    about_title: 'About System',
+    about_sub: 'Local-first open-source quantitative research & execution OS · architecture, repository, copyright, and legal risk disclosures.',
+    about_powered_by: 'Powered by Lumen OS 1.0',
+    about_tagline: 'Local-First · Pure-Math CTA × Alpha-X Execution Core · PrismVault Zero-Trust Vault · Read-Only AI Research Co-Pilot',
+    about_repo_section: 'Repository & System Information',
+    about_lbl_repo: 'Official Repository (GitHub)',
+    about_btn_copy_repo: 'Copy URL',
+    about_lbl_org: 'Organization',
+    about_lbl_arch: 'Core Architecture',
+    about_lbl_license: 'Open-Source License',
+    about_lbl_update_plan: 'Software Updates',
+    about_update_later: 'Built-in auto-update is deferred and will be redesigned in a future stable release.',
+    about_copyright_section: 'Copyright & Open-Source Boundary',
+    about_copyright_body: 'The system engineering stack, Lumen OS 1.0 research workbench, and generic mathematical skeleton are open-sourced under the Apache License 2.0; redistributions and modifications must retain the original copyright notice and license terms. Private live model fingerprints, training records, and proprietary strategy parameter fingerprints are excluded from public distribution and remain independently reserved.',
+    about_legal_section: 'Legal & Financial Risk Disclaimer',
+    about_legal_head: 'Important Risk Notice (Please Read Carefully)',
+    about_legal_body_1: '1. No Investment Advice: PrismQuant, Lumen OS 1.0, its backtesting engines, and read-only AI research tools are provided strictly for quantitative finance research, software engineering education, and paper simulation. Nothing herein constitutes investment advice, profit guarantees, or solicitation to trade any security or derivative.',
+    about_legal_body_2: '2. Market & Leverage Risk: Equities, perpetual crypto derivatives, and prediction markets carry severe volatility, liquidity droughts, execution slippage, and the risk of total principal loss. Historical backtests, out-of-sample audits, and paper trading results do not guarantee future performance.',
+    about_legal_body_3: '3. Limitation of Liability & Compliance: This software is provided "AS IS" without warranties of any kind. Operators are solely responsible for complying with applicable financial and tax laws in their jurisdiction. All API authorizations, risk parameters, and live trading decisions are executed solely at the operator\'s own risk; authors and contributors accept no liability for any direct, indirect, or consequential losses.',
     upd_title: 'Software Updates & GitHub Live Feed',
     upd_sub: 'Full opt-in control over GitHub update checks, notifications, and live HMAC Webhook push; zero outbound requests when off, and hard-blocked from overwriting code in live trading mode.',
     upd_status_title: 'Local Version & Remote Update Status',
@@ -3061,12 +3258,13 @@ const I18N = {
 };
 
 function t(key) {
-  if (_curLang === 'en') {
-    return (I18N.en && I18N.en[key] !== undefined) ? I18N.en[key] : ((I18N['zh-CN'] && I18N['zh-CN'][key]) || key);
-  }
   if (_curLang === 'zh-TW') {
     if (I18N['zh-TW'] && I18N['zh-TW'][key] !== undefined) return I18N['zh-TW'][key];
     return toZhTW((I18N['zh-CN'] && I18N['zh-CN'][key]) || key);
+  }
+  if (_curLang !== 'zh-CN') {
+    if (I18N[_curLang] && I18N[_curLang][key] !== undefined) return I18N[_curLang][key];
+    if (I18N.en && I18N.en[key] !== undefined) return I18N.en[key];
   }
   return (I18N['zh-CN'] && I18N['zh-CN'][key]) || key;
 }
@@ -3097,10 +3295,8 @@ function applyLanguageToDom() {
   });
 }
 
-function setLanguage(lang, persist = false) {
-  _curLang = (lang === 'zh-TW' || lang === 'en') ? lang : 'zh-CN';
+function _refreshAllLocalizedViews() {
   applyLanguageToDom();
-  try { localStorage.setItem('pq-lang', _curLang); } catch (_) {}
   _lastEqSig = '';
   if (_settingsSnap && _settingsSnap.config) _settingsSnap.config.language = _curLang;
   if (_pqSelectState['pqLang']) pqSelectSetValue('pqLang', _curLang, false);
@@ -3140,6 +3336,20 @@ function setLanguage(lang, persist = false) {
     }
   } else {
     ensureDefaultVaultQuestions();
+  }
+}
+
+function setLanguage(lang, persist = false) {
+  _curLang = normalizeLang(lang);
+  try { localStorage.setItem('pq-lang', _curLang); } catch (_) {}
+  _refreshAllLocalizedViews();
+  if (_EXTERNAL_LOCALES[_curLang] && !(I18N[_curLang] && Object.keys(I18N[_curLang]).length > 0)) {
+    const targetLang = _curLang;
+    loadLocalePack(targetLang).then((ok) => {
+      if (ok && _curLang === targetLang) {
+        _refreshAllLocalizedViews();
+      }
+    });
   }
   if (persist) {
     postJsonApi('/api/settings', { config: { language: _curLang } }).catch(() => {});

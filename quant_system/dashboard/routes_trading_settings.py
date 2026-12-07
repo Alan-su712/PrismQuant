@@ -923,7 +923,11 @@ def handle_trading_post(handler: Any, srv: Any, path: str, body: dict[str, Any])
         try:
             from quant_system.paths import crypto_alpha_state_path, crypto_attribution_path
             from quant_system.prism_core.alpha_x.crypto_runner import run_alpha_x_cycle
-            from quant_system.prism_core.alpha_x.execution_fsm import ConvexityExecutionFSM, build_attribution_report
+            from quant_system.prism_core.alpha_x.execution_fsm import (
+                ConvexityExecutionFSM,
+                alpha_x_state_lock,
+                build_attribution_report,
+            )
 
             from quant_system.runtime_config import is_crypto_venue
 
@@ -943,6 +947,7 @@ def handle_trading_post(handler: Any, srv: Any, path: str, body: dict[str, Any])
             prof = str(body.get("risk_profile") or rt_cfg.crypto_risk_profile).strip().lower()
             if prof not in {"standard", "micro_challenge"}:
                 prof = rt_cfg.crypto_risk_profile
+            st_path = crypto_alpha_state_path(vid)
             if action == "reset":
                 if raw_cap is not None and str(raw_cap).strip() != "":
                     req_prof = body.get("risk_profile")
@@ -953,14 +958,15 @@ def handle_trading_post(handler: Any, srv: Any, path: str, body: dict[str, Any])
                             cfg.crypto_risk_profile = prof
 
                     update_runtime_config_atomic(_reset_crypto_mut, srv.runtime_config_path)
-                fsm = ConvexityExecutionFSM(
-                    vid,
-                    state_path=crypto_alpha_state_path(vid),
-                    attribution_path=crypto_attribution_path(vid),
-                    initial_capital_usd=cap,
-                    risk_profile=prof,
-                )
-                st = fsm.reset(initial_capital_usd=cap, risk_profile=prof)
+                with alpha_x_state_lock(st_path):
+                    fsm = ConvexityExecutionFSM(
+                        vid,
+                        state_path=st_path,
+                        attribution_path=crypto_attribution_path(vid),
+                        initial_capital_usd=cap,
+                        risk_profile=prof,
+                    )
+                    st = fsm.reset(initial_capital_usd=cap, risk_profile=prof)
                 handler._send_json(
                     {
                         "ok": True,
@@ -989,17 +995,32 @@ def handle_trading_post(handler: Any, srv: Any, path: str, body: dict[str, Any])
             if req_scope not in {"crypto_major", "tradfi_perps", "both"}:
                 req_scope = rt_cfg.crypto_trade_scope
 
-            res = run_alpha_x_cycle(
-                venue_id=vid,
-                trade_scope=req_scope,
-                capital_usd=cap,
-                risk_profile=prof,
-                leverage_override=eff_lev_override,
-                leverage_mode=req_lev_mode,
-                runtime_config_path=srv.runtime_config_path,
-                secrets_path=srv.secrets_path,
-                kill_switch_path=srv.kill_switch_path,
-            )
+            if str(getattr(rt_cfg, "crypto_strategy_mode", "") or "").strip().lower() == "pure_math_cta":
+                # 纯数学 CTA 内部会在拉完外部行情后再细粒度加锁，避免持锁阻塞 1s WS
+                res = run_alpha_x_cycle(
+                    venue_id=vid,
+                    trade_scope=req_scope,
+                    capital_usd=cap,
+                    risk_profile=prof,
+                    leverage_override=eff_lev_override,
+                    leverage_mode=req_lev_mode,
+                    runtime_config_path=srv.runtime_config_path,
+                    secrets_path=srv.secrets_path,
+                    kill_switch_path=srv.kill_switch_path,
+                )
+            else:
+                with alpha_x_state_lock(st_path):
+                    res = run_alpha_x_cycle(
+                        venue_id=vid,
+                        trade_scope=req_scope,
+                        capital_usd=cap,
+                        risk_profile=prof,
+                        leverage_override=eff_lev_override,
+                        leverage_mode=req_lev_mode,
+                        runtime_config_path=srv.runtime_config_path,
+                        secrets_path=srv.secrets_path,
+                        kill_switch_path=srv.kill_switch_path,
+                    )
             handler._send_json(res, 200)
         except (ValueError, TypeError) as err:
             handler._send_json({"ok": False, "error": sanitize_text(f"Alpha-X 参数无效：{err}")}, 400)

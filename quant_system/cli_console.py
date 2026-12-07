@@ -453,7 +453,7 @@ class QuantDeveloperConsole(TelemetryCommandsMixin, ConfigAndControlCommandsMixi
             [self._t("Research & Safety", "回测与安全"), "lab status|stress|gex|debate|rmt|overfit [--run] | universe dynamic on|off|status | backtest | validate | evolve | kill | resume"],
             [self._t("Venues & AI 2026", "渠道与模型"), "venue list|use <id>|test [id]|guide <id> | schwab auth|status | connect | llm list|use <id>|model [id]|temp|on|off|test|guide <id>"],
             [self._t("Vault & Config", "密钥与配置"), "secret list|set <key>|del <key> | guide <id> | wizard [venue|llm] | config show|reset"],
-            [self._t("Manuals & Session", "手册与会话"), "commands | live-manual | lang en|zh-CN|zh-TW | mode dev|beginner | ? (shortcuts) | banner | clear | exit"],
+            [self._t("Manuals & Session", "手册与会话"), "commands | live-manual | lang en|zh-CN|zh-TW|ja|ko|de|fr|es | mode dev|beginner | ? (shortcuts) | banner | clear | exit"],
         ]
         self.out_table(
             self._t(
@@ -477,20 +477,22 @@ class QuantDeveloperConsole(TelemetryCommandsMixin, ConfigAndControlCommandsMixi
             if as_json:
                 self.out(json.dumps({"cli_language": self.lang, "supported": list(SUPPORTED_CLI_LANGS)}, ensure_ascii=False))
                 return 0
+            opts_en = " | ".join(f"`lang {lg}`" for lg in SUPPORTED_CLI_LANGS)
             self.out(
                 self._t(
-                    f"Current CLI language: `{self.lang}` (options: `lang en` | `lang zh-CN` | `lang zh-TW`)",
-                    f"当前 CLI 语言：`{self.lang}`（可选：`lang en` 英文 | `lang zh-CN` 简体中文 | `lang zh-TW` 繁體中文）",
+                    f"Current CLI language: `{self.lang}` (options: {opts_en})",
+                    f"当前 CLI 语言：`{self.lang}`（可选：{' | '.join(SUPPORTED_CLI_LANGS)}）",
                 )
             )
             return 0
         raw_target = args[0].strip()
         target = normalize_cli_lang(raw_target, default="")
         if target not in SUPPORTED_CLI_LANGS:
+            opts_list = ", ".join(f"`lang {lg}`" for lg in SUPPORTED_CLI_LANGS)
             self.out(
                 self._t(
-                    f"Unsupported language `{raw_target}`. Use `lang en`, `lang zh-CN`, or `lang zh-TW`.",
-                    f"不支持的语言 `{raw_target}`，请输入 `lang en`、`lang zh-CN` 或 `lang zh-TW`。",
+                    f"Unsupported language `{raw_target}`. Use {opts_list}.",
+                    f"不支持的语言 `{raw_target}`，可选语言：{' / '.join(SUPPORTED_CLI_LANGS)}。",
                 ),
                 style="yellow",
             )
@@ -546,7 +548,7 @@ class QuantDeveloperConsole(TelemetryCommandsMixin, ConfigAndControlCommandsMixi
             "help": None,
             "?": None,
             "shortcuts": None,
-            "lang": {"en": None, "zh-CN": None, "zh-TW": None},
+            "lang": {lg: None for lg in SUPPORTED_CLI_LANGS},
             "mode": {"pro": None, "beginner": None, "dev": None},
             "status": {"--json": None},
             "doctor": {"--json": None},

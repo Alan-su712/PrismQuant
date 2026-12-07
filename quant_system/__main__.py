@@ -569,7 +569,7 @@ def main(argv: list[str] | None = None) -> int:
 
     p_console = sub.add_parser("console", help="Launch PrismQuant Developer Quant CLI (REPL / Live TUI / Trilingual)")
     p_console.add_argument("--simple", action="store_true", help="Launch in Beginner Guided Mode")
-    p_console.add_argument("--lang", choices=["en", "zh-CN", "zh-TW"], default=None, help="CLI display language (default: en)")
+    p_console.add_argument("--lang", choices=["en", "zh-CN", "zh-TW", "ja", "ko", "de", "fr", "es"], default=None, help="CLI display language (default: en)")
     p_console.add_argument("-c", "--exec", dest="exec_cmd", default=None, help="Execute a single CLI command non-interactively (e.g. 'params show')")
 
     p_paper = sub.add_parser("paper", help="运行分钟级实时模拟盘（支持美股与 7×24 加密现货）")
@@ -618,7 +618,8 @@ def main(argv: list[str] | None = None) -> int:
     p_up.add_argument("--no-open", action="store_true", help="启动后不自动弹出浏览器")
     p_up.add_argument("--strategy", default=None, help="覆盖模拟盘运行策略")
     p_up.add_argument("--capital", type=float, default=None, help="覆盖模拟盘虚拟本金")
-    p_up.add_argument("--crypto", action="store_true", help="同时以加密合约 Alpha-X 模拟盘模式启动")
+    p_up.add_argument("--crypto", action="store_true", help="以加密合约 Alpha-X 模拟盘模式启动（单加密模式）")
+    p_up.add_argument("--all-markets", action="store_true", help="同时守护看板 + 美股模拟盘 + 7×24 加密模拟盘（双市场并行）")
     p_up.add_argument("--no-restart", action="store_true", help="看板异常退出时不自动重启（默认最多重启 6 次）")
 
     p_svc = sub.add_parser("service", help="查看/停止 pquant up 拉起的本地服务（init 进程管理）")
@@ -1069,6 +1070,7 @@ def main(argv: list[str] | None = None) -> int:
             strategy=getattr(args, "strategy", None),
             capital=getattr(args, "capital", None),
             crypto=bool(getattr(args, "crypto", False)),
+            all_markets=bool(getattr(args, "all_markets", False)),
             no_restart=bool(getattr(args, "no_restart", False)),
         )
     if cmd == "service":

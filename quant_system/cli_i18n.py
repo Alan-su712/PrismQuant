@@ -1,10 +1,13 @@
-"""PrismQuant V0.9.0 Preview — Trilingual CLI Engine (en / zh-CN / zh-TW), 2026 English Guides & Half-Block Prism Logo."""
+"""PrismQuant Multi-Language CLI Engine (en / zh-CN / zh-TW / ja / ko / de / fr / es), Guides & Half-Block Prism Logo."""
 
 from __future__ import annotations
 
+import json
+import re
+from pathlib import Path
 from typing import Any
 
-SUPPORTED_CLI_LANGS: tuple[str, ...] = ("en", "zh-CN", "zh-TW")
+SUPPORTED_CLI_LANGS: tuple[str, ...] = ("en", "zh-CN", "zh-TW", "ja", "ko", "de", "fr", "es")
 
 _LANG_ALIASES: dict[str, str] = {
     "en": "en",
@@ -26,6 +29,36 @@ _LANG_ALIASES: dict[str, str] = {
     "繁體": "zh-TW",
     "繁体中文": "zh-TW",
     "繁體中文": "zh-TW",
+    "ja": "ja",
+    "ja-jp": "ja",
+    "jp": "ja",
+    "japanese": "ja",
+    "日本語": "ja",
+    "日文": "ja",
+    "ko": "ko",
+    "ko-kr": "ko",
+    "kr": "ko",
+    "korean": "ko",
+    "한국어": "ko",
+    "韩文": "ko",
+    "韓文": "ko",
+    "de": "de",
+    "de-de": "de",
+    "german": "de",
+    "deutsch": "de",
+    "德文": "de",
+    "fr": "fr",
+    "fr-fr": "fr",
+    "french": "fr",
+    "français": "fr",
+    "francais": "fr",
+    "法文": "fr",
+    "es": "es",
+    "es-es": "es",
+    "spanish": "es",
+    "español": "es",
+    "espanol": "es",
+    "西班牙文": "es",
 }
 
 
@@ -296,12 +329,176 @@ def to_zh_tw(text: str) -> str:
     return out.translate(_S2T_TRANS)
 
 
+_EXTERNAL_CLI_LANGS: frozenset[str] = frozenset({"ja", "ko", "de", "fr", "es"})
+_CLI_PACK_CACHE: dict[str, dict[str, str]] = {}
+
+_CLI_EXTRA_PHRASES: dict[str, dict[str, str]] = {
+    "ja": {
+        "Monitor & Control": "監視・プロセス制御",
+        "Market & Ledger": "市況・台帳",
+        "Omni Partitions": "マルチ市場パーティション",
+        "Strategy & Tuning": "戦略・パラメータ調整",
+        "Research & Safety": "リサーチ・安全制御",
+        "Venues & AI 2026": "取引所・AIモデル",
+        "Vault & Config": "金庫・設定",
+        "Manuals & Session": "マニュアル・セッション",
+        "Domain": "領域",
+        "Command Syntax": "コマンド構文",
+        " ? shortcuts · Tab complete · lang · Ctrl+L clear": " ? ショートカット · Tab 補完 · lang · Ctrl+L クリア",
+        "Invalid mode. Use `mode pro` or `mode beginner`.": "無効なモードです。`mode pro` または `mode beginner` を指定してください。",
+        "✓ Switched to Pro Mode (pro).": "✓ プロモード (pro) に切り替えました。",
+        "✓ Switched to Beginner Mode (beginner).": "✓ ビギナーモード (beginner) に切り替えました。",
+        "Tip: run `guide schwab|ibkr|binance|bybit|okx|deepseek|openai|openrouter|gemini|ollama` for step-by-step setup.": "ヒント: 詳細な設定手順は `guide schwab|ibkr|binance|bybit|okx|deepseek|openai|openrouter|gemini|ollama` を実行してください。",
+    },
+    "ko": {
+        "Monitor & Control": "모니터링 및 프로세스 제어",
+        "Market & Ledger": "시세 및 원장",
+        "Omni Partitions": "멀티 마켓 파티션",
+        "Strategy & Tuning": "전략 및 파라미터 튜닝",
+        "Research & Safety": "리서치 및 안전 제어",
+        "Venues & AI 2026": "거래소 및 AI 모델",
+        "Vault & Config": "금고 및 설정",
+        "Manuals & Session": "매뉴얼 및 세션",
+        "Domain": "영역",
+        "Command Syntax": "명령어 구문",
+        " ? shortcuts · Tab complete · lang · Ctrl+L clear": " ? 단축키 · Tab 자동완성 · lang · Ctrl+L 지우기",
+        "Invalid mode. Use `mode pro` or `mode beginner`.": "잘못된 모드입니다. `mode pro` 또는 `mode beginner`를 입력하세요.",
+        "✓ Switched to Pro Mode (pro).": "✓ 프로 모드 (pro)로 전환했습니다.",
+        "✓ Switched to Beginner Mode (beginner).": "✓ 비기너 모드 (beginner)로 전환했습니다.",
+        "Tip: run `guide schwab|ibkr|binance|bybit|okx|deepseek|openai|openrouter|gemini|ollama` for step-by-step setup.": "팁: 단계별 설정 가이드는 `guide schwab|ibkr|binance|bybit|okx|deepseek|openai|openrouter|gemini|ollama`를 실행하세요.",
+    },
+    "de": {
+        "Monitor & Control": "Monitoring & Prozesssteuerung",
+        "Market & Ledger": "Markt & Kontobuch",
+        "Omni Partitions": "Multi-Markt-Partitionen",
+        "Strategy & Tuning": "Strategie & Parameter",
+        "Research & Safety": "Forschung & Sicherheit",
+        "Venues & AI 2026": "Handelsplätze & KI-Modelle",
+        "Vault & Config": "Tresor & Konfiguration",
+        "Manuals & Session": "Handbücher & Sitzung",
+        "Domain": "Bereich",
+        "Command Syntax": "Befehlssyntax",
+        " ? shortcuts · Tab complete · lang · Ctrl+L clear": " ? Kürzel · Tab-Vervollständigung · lang · Strg+L leeren",
+        "Invalid mode. Use `mode pro` or `mode beginner`.": "Ungültiger Modus. Verwenden Sie `mode pro` oder `mode beginner`.",
+        "✓ Switched to Pro Mode (pro).": "✓ In den Pro-Modus (pro) gewechselt.",
+        "✓ Switched to Beginner Mode (beginner).": "✓ In den Einsteiger-Modus (beginner) gewechselt.",
+        "Tip: run `guide schwab|ibkr|binance|bybit|okx|deepseek|openai|openrouter|gemini|ollama` for step-by-step setup.": "Tipp: Führen Sie `guide schwab|ibkr|binance|bybit|okx|deepseek|openai|openrouter|gemini|ollama` für die Schritt-für-Schritt-Einrichtung aus.",
+    },
+    "fr": {
+        "Monitor & Control": "Supervision & Contrôle",
+        "Market & Ledger": "Marché & Registre",
+        "Omni Partitions": "Partitions Multi-Marchés",
+        "Strategy & Tuning": "Stratégie & Paramètres",
+        "Research & Safety": "Recherche & Sécurité",
+        "Venues & AI 2026": "Plateformes & Modèles IA",
+        "Vault & Config": "Coffre-fort & Configuration",
+        "Manuals & Session": "Manuels & Session",
+        "Domain": "Domaine",
+        "Command Syntax": "Syntaxe des commandes",
+        " ? shortcuts · Tab complete · lang · Ctrl+L clear": " ? raccourcis · Tab complétion · lang · Ctrl+L effacer",
+        "Invalid mode. Use `mode pro` or `mode beginner`.": "Mode invalide. Utilisez `mode pro` ou `mode beginner`.",
+        "✓ Switched to Pro Mode (pro).": "✓ Basculé en mode Pro (pro).",
+        "✓ Switched to Beginner Mode (beginner).": "✓ Basculé en mode Débutant (beginner).",
+        "Tip: run `guide schwab|ibkr|binance|bybit|okx|deepseek|openai|openrouter|gemini|ollama` for step-by-step setup.": "Astuce : lancez `guide schwab|ibkr|binance|bybit|okx|deepseek|openai|openrouter|gemini|ollama` pour le guide pas à pas.",
+    },
+    "es": {
+        "Monitor & Control": "Monitoreo y Control",
+        "Market & Ledger": "Mercado y Libro Contable",
+        "Omni Partitions": "Particiones Multimercado",
+        "Strategy & Tuning": "Estrategia y Parámetros",
+        "Research & Safety": "Investigación y Seguridad",
+        "Venues & AI 2026": "Mercados y Modelos IA",
+        "Vault & Config": "Bóveda y Configuración",
+        "Manuals & Session": "Manuales y Sesión",
+        "Domain": "Dominio",
+        "Command Syntax": "Sintaxis de comandos",
+        " ? shortcuts · Tab complete · lang · Ctrl+L clear": " ? atajos · Tab autocompletar · lang · Ctrl+L limpiar",
+        "Invalid mode. Use `mode pro` or `mode beginner`.": "Modo no válido. Usa `mode pro` o `mode beginner`.",
+        "✓ Switched to Pro Mode (pro).": "✓ Cambiado a Modo Pro (pro).",
+        "✓ Switched to Beginner Mode (beginner).": "✓ Cambiado a Modo Principiante (beginner).",
+        "Tip: run `guide schwab|ibkr|binance|bybit|okx|deepseek|openai|openrouter|gemini|ollama` for step-by-step setup.": "Consejo: ejecuta `guide schwab|ibkr|binance|bybit|okx|deepseek|openai|openrouter|gemini|ollama` para la guía paso a paso.",
+    },
+}
+
+
+def _load_cli_locale_phrases(lang: str) -> dict[str, str]:
+    if lang not in _EXTERNAL_CLI_LANGS:
+        return {}
+    if lang in _CLI_PACK_CACHE:
+        return _CLI_PACK_CACHE[lang]
+    merged: dict[str, str] = {}
+    pack_path = Path(__file__).resolve().parent / "dashboard" / "locales" / f"{lang}.json"
+    if pack_path.is_file():
+        try:
+            raw = json.loads(pack_path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                phrases = raw.get("phrases")
+                if isinstance(phrases, dict):
+                    merged.update({str(k): str(v) for k, v in phrases.items() if isinstance(v, str) and v})
+        except Exception:
+            pass
+    merged.update(_CLI_EXTRA_PHRASES.get(lang) or {})
+    _CLI_PACK_CACHE[lang] = merged
+    return merged
+
+
+def _translate_cli_template(lang: str, en_text: str) -> str | None:
+    m = re.match(r"^✓ CLI language switched to `([^`]+)` \(persisted\)\.$", en_text)
+    if m:
+        t = m.group(1)
+        return {
+            "ja": f"✓ CLI 言語を `{t}` に切り替えました（保存済み）。",
+            "ko": f"✓ CLI 언어가 `{t}`(으)로 전환되었습니다 (저장됨).",
+            "de": f"✓ CLI-Sprache auf `{t}` umgestellt (gespeichert).",
+            "fr": f"✓ Langue CLI basculée vers `{t}` (enregistrée).",
+            "es": f"✓ Idioma de la CLI cambiado a `{t}` (guardado).",
+        }.get(lang)
+    m = re.match(r"^Current CLI language: `([^`]+)` \(options: (.+)\)$", en_text)
+    if m:
+        cur, opts = m.group(1), m.group(2)
+        return {
+            "ja": f"現在の CLI 言語: `{cur}`（選択肢: {opts}）",
+            "ko": f"현재 CLI 언어: `{cur}` (옵션: {opts})",
+            "de": f"Aktuelle CLI-Sprache: `{cur}` (Optionen: {opts})",
+            "fr": f"Langue CLI actuelle : `{cur}` (options : {opts})",
+            "es": f"Idioma actual de la CLI: `{cur}` (opciones: {opts})",
+        }.get(lang)
+    m = re.match(r"^Unsupported language `([^`]+)`\. Use (.+)\.$", en_text)
+    if m:
+        bad, opts = m.group(1), m.group(2)
+        return {
+            "ja": f"未対応の言語 `{bad}` です。{opts} を使用してください。",
+            "ko": f"지원하지 않는 언어 `{bad}`입니다. {opts} 중 하나를 사용하세요.",
+            "de": f"Nicht unterstützte Sprache `{bad}`. Verwenden Sie {opts}.",
+            "fr": f"Langue non prise en charge `{bad}`. Utilisez {opts}.",
+            "es": f"Idioma no compatible `{bad}`. Usa {opts}.",
+        }.get(lang)
+    m = re.match(r"^PrismQuant (.+) · Developer Quant CLI Reference \(/ prefix & Tab supported\)$", en_text)
+    if m:
+        ver = m.group(1)
+        return {
+            "ja": f"PrismQuant {ver} · 開発者向けクオンツ CLI リファレンス（/ 接頭辞・Tab 補完対応）",
+            "ko": f"PrismQuant {ver} · 개발자용 퀀트 CLI 레퍼런스 (/ 접두어 및 Tab 자동완성 지원)",
+            "de": f"PrismQuant {ver} · Entwickler-Quant-CLI-Referenz (/ Präfix & Tab-Vervollständigung)",
+            "fr": f"PrismQuant {ver} · Référence CLI Quant Développeur (préfixe / & complétion Tab)",
+            "es": f"PrismQuant {ver} · Referencia CLI Quant para Desarrolladores (prefijo / y Tab)",
+        }.get(lang)
+    return None
+
+
 def tr(lang: str, en_text: str, zh_cn_text: str) -> str:
-    """Resolve a localized string for `en` (default), `zh-CN`, or `zh-TW`."""
+    """Resolve a localized string for all 8 supported CLI languages."""
     if lang == "zh-CN":
         return zh_cn_text
     if lang == "zh-TW":
         return to_zh_tw(zh_cn_text)
+    if lang in _EXTERNAL_CLI_LANGS:
+        phrases = _load_cli_locale_phrases(lang)
+        if en_text in phrases:
+            return phrases[en_text]
+        tmpl = _translate_cli_template(lang, en_text)
+        if tmpl is not None:
+            return tmpl
     return en_text
 
 

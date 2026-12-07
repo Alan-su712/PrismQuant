@@ -133,31 +133,32 @@
             </svg>
             <span id="notifUnreadBadge" class="notif-badge" style="display:none;">0</span>
           </button>
-          <div id="notifPopover" class="notif-popover" role="dialog" aria-label="Notification Center">
-            <div class="notif-pop-head">
-              <div class="notif-pop-title-row">
-                <span class="notif-pop-title" data-i18n="notif_title">通知中心</span>
-                <span id="notifCountPill" class="notif-count-pill">0</span>
-              </div>
-              <div class="notif-pop-actions">
-                <button type="button" id="btnNotifDnd" class="notif-act-btn" onclick="toggleNotifDnd()" data-i18n="notif_dnd_off">弹窗开启</button>
-                <button type="button" id="btnNotifClear" class="notif-act-btn" onclick="clearAllNotifications()" data-i18n="notif_clear">清空</button>
-              </div>
-            </div>
-            <div class="notif-filter-bar" id="notifFilterBar">
-              <button type="button" class="active" data-nfilt="all" onclick="setNotifFilter('all')" data-i18n="notif_f_all">全部</button>
-              <button type="button" data-nfilt="trade" onclick="setNotifFilter('trade')" data-i18n="notif_f_trade">交易</button>
-              <button type="button" data-nfilt="risk" onclick="setNotifFilter('risk')" data-i18n="notif_f_risk">风控</button>
-              <button type="button" data-nfilt="system" onclick="setNotifFilter('system')" data-i18n="notif_f_system">系统</button>
-            </div>
-            <div id="notifList" class="notif-list">
-              <div class="notif-empty" data-i18n="notif_empty">暂无通知事件，新成交、风控与系统动态将实时推送至此。</div>
-            </div>
-          </div>
         </div>
       </div>
     </div>
   </header>
+
+  <div id="notifPopover" class="notif-popover" role="dialog" aria-label="Notification Center">
+    <div class="notif-pop-head">
+      <div class="notif-pop-title-row">
+        <span class="notif-pop-title" data-i18n="notif_title">通知中心</span>
+        <span id="notifCountPill" class="notif-count-pill">0</span>
+      </div>
+      <div class="notif-pop-actions">
+        <button type="button" id="btnNotifDnd" class="notif-act-btn" onclick="toggleNotifDnd()" data-i18n="notif_dnd_off">弹窗开启</button>
+        <button type="button" id="btnNotifClear" class="notif-act-btn" onclick="clearAllNotifications()" data-i18n="notif_clear">清空</button>
+      </div>
+    </div>
+    <div class="notif-filter-bar" id="notifFilterBar">
+      <button type="button" class="active" data-nfilt="all" onclick="setNotifFilter('all')" data-i18n="notif_f_all">全部</button>
+      <button type="button" data-nfilt="trade" onclick="setNotifFilter('trade')" data-i18n="notif_f_trade">交易</button>
+      <button type="button" data-nfilt="risk" onclick="setNotifFilter('risk')" data-i18n="notif_f_risk">风控</button>
+      <button type="button" data-nfilt="system" onclick="setNotifFilter('system')" data-i18n="notif_f_system">系统</button>
+    </div>
+    <div id="notifList" class="notif-list">
+      <div class="notif-empty" data-i18n="notif_empty">暂无通知事件，新成交、风控与系统动态将实时推送至此。</div>
+    </div>
+  </div>
 
   <div id="pqToastStack" class="pq-toast-stack" aria-live="polite"></div>
 
@@ -775,26 +776,25 @@
         <div class="pred-hero-nav">
           <div class="pred-nav-left">
             <div class="seg" id="predHorizonSeg">
-              <button type="button" data-horizon="crypto_5m15m" onclick="setPredictionHorizon('crypto_5m15m')"><svg class="sf-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg><span data-i18n="pred_hor_5m15m">5m/15m 加密涨跌</span></button>
-              <button type="button" data-horizon="binance" onclick="setPredictionHorizon('binance')"><svg class="sf-ico-bnb" viewBox="0 0 32 32" fill="currentColor" aria-hidden="true"><path d="M16 5.2L10.4 10.8L12.9 13.3L16 10.2L19.1 13.3L21.6 10.8L16 5.2ZM16 26.8L21.6 21.2L19.1 18.7L16 21.8L12.9 18.7L10.4 21.2L16 26.8ZM7.8 13.5L5.2 16L7.8 18.5L10.3 16L7.8 13.5ZM24.2 13.5L21.7 16L24.2 18.5L26.8 16L24.2 13.5ZM16 13.3L13.3 16L16 18.7L18.7 16L16 13.3Z"/></svg><span data-i18n="pred_hor_binance">币安预测</span></button>
-              <button type="button" class="active" data-horizon="near_60d" onclick="setPredictionHorizon('near_60d')"><span data-i18n="pred_hor_near">近期活跃 (≤60天)</span></button>
-              <button type="button" data-horizon="all" onclick="setPredictionHorizon('all')"><span data-i18n="pred_hor_all">全部市场</span></button>
+              <button type="button" class="active" data-horizon="route_a_events" onclick="setPredictionHorizon('route_a_events')"><svg class="sf-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg><span data-i18n="pred_hor_events">事件预测 · 期权曲面</span></button>
+              <button type="button" data-horizon="near_60d" onclick="setPredictionHorizon('near_60d')"><span data-i18n="pred_hor_near">宏观事件 (≤60天)</span></button>
+              <button type="button" data-horizon="all" onclick="setPredictionHorizon('all')"><span data-i18n="pred_hor_all">全部事件市场</span></button>
             </div>
             <div class="seg" id="predStrategySeg">
-              <button type="button" class="active" data-prof="sniper_85" onclick="setPredictionStrategyProfile('sniper_85')"><svg class="sf-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/><line x1="12" y1="2" x2="12" y2="5"/><line x1="12" y1="19" x2="12" y2="22"/><line x1="2" y1="12" x2="5" y2="12"/><line x1="19" y1="12" x2="22" y2="12"/></svg><span data-i18n="pred_strat_sniper">85%+ 黄金狙击</span></button>
-              <button type="button" data-prof="balanced" onclick="setPredictionStrategyProfile('balanced')"><svg class="sf-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="2" y1="14" x2="6" y2="14"/><line x1="10" y1="8" x2="14" y2="8"/><line x1="18" y1="16" x2="22" y2="16"/></svg><span data-i18n="pred_strat_balanced">平衡套利</span></button>
+              <button type="button" class="active" data-eflt="all_events" onclick="setPredEventFilter('all_events')"><span data-i18n="pred_flt_all">全部匹配事件</span></button>
+              <button type="button" data-eflt="edge_only" onclick="setPredEventFilter('edge_only')"><span data-i18n="pred_flt_edge">仅看正 Edge</span></button>
             </div>
           </div>
           <div class="pred-search-wrap">
             <span class="pred-search-icon">
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
             </span>
-            <input id="predSearchInput" type="text" class="pred-search-input" data-i18n-placeholder="pred_search_ph" placeholder="搜索 BTC / 5m / ETH / Fed…" oninput="document.getElementById('predClearSearchBtn').style.display=this.value?'inline-block':'none'" onkeydown="if(event.key==='Enter'){scanPrediction(false);}">
+            <input id="predSearchInput" type="text" class="pred-search-input" data-i18n-placeholder="pred_search_ph" placeholder="搜索 BTC / ETH / Fed / 宏观事件…" oninput="onPredSearchInput(this.value)" onkeydown="if(event.key==='Enter'){if(_curPredHorizon!=='route_a_events')scanPrediction(false);}">
             <button id="predClearSearchBtn" type="button" class="pred-search-clear" title="Clear" aria-label="Clear search" onclick="clearPredSearch()">×</button>
           </div>
         </div>
         <div class="pred-auto-strip">
-          <span id="predAutoSummary" data-i18n="pred_auto_summary">预测自治引擎待命中：开启后每 6s 自动盯盘 5m/15m 盘口，按 CLOB 扣滑点净 Edge 建仓并支持盘中自动止盈与到期结算。</span>
+          <span id="predAutoSummary" data-i18n="pred_auto_summary">Route A 事件预测模式：自动追踪 Deribit 期权曲面事件、慢速宏观 LP 与 5-Agent 研投，严守 [12¢, 72¢] 赔率走廊与跨支柱相关性封顶。</span>
           <span id="predAutoStats" class="mono">-</span>
         </div>
       </div>
@@ -825,10 +825,10 @@
 
       <div class="card">
         <div class="card-head">
-          <h3><span id="predMatrixTitle" data-i18n="card_pred_table_title">实时二元合约盘口与定价偏差矩阵</span> <span class="card-head-sub" id="predMatrixSub" data-i18n="card_pred_table_sub">BSM/盲测模型校准概率 vs CLOB 真实吃单价 · 净优势 Δ = p_hat - VWAP</span></h3>
+          <h3><span id="predMatrixTitle" data-i18n="card_pred_table_title">Route A 事件预测实时盘口矩阵</span> <span class="card-head-sub" id="predMatrixSub" data-i18n="card_pred_table_sub">Deribit 期权曲面 + 宏观事件盘口 · 校准概率 vs CLOB 真实吃单价 · 支持手动模拟买 YES / 买 NO</span></h3>
           <span class="pill pill-mute" id="predScanBadge">-</span>
         </div>
-        <div id="predScanBox" class="empty" data-i18n="empty_pred_scan">点击「刷新扫描」实时拉取 5m/15m 加密涨跌或宏观预测事件与 CLOB 盘口深度。</div>
+        <div id="predScanBox" class="empty" data-i18n="empty_pred_scan">正在同步 Route A 事件预测盘口（Deribit 期权曲面事件 + 宏观慢盘 CLOB 深度）…</div>
       </div>
 
       <div class="card">
@@ -1742,25 +1742,10 @@
           <svg class="snav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
           <span data-i18n="nav_manuals">命令与实盘手册</span>
         </button>
-        <button class="snav-btn" data-tab="updates" onclick="switchSettingsTab('updates')">
-          <svg class="snav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
-          <span data-i18n="nav_updates">软件更新 (GitHub)</span>
+        <button class="snav-btn" data-tab="about" onclick="switchSettingsTab('about')">
+          <svg class="snav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+          <span data-i18n="nav_about">关于系统</span>
         </button>
-
-        <div class="snav-foot">
-          <svg width="28" height="28" viewBox="0 0 32 32" fill="none" aria-hidden="true">
-            <path d="M16 1C27.75 1 31 4.25 31 16C31 27.75 27.75 31 16 31C4.25 31 1 27.75 1 16C1 4.25 4.25 1 16 1Z" fill="var(--squircle-bg)" stroke="var(--squircle-stroke)" stroke-width="1"/>
-            <g transform="translate(4.8, 5.2) scale(0.70)">
-              <path d="M15.2 3.2L3.8 24.8H9.8L15.2 14.6V3.2Z" fill="var(--logo-1)"/>
-              <path d="M17.0 3.2L23.5 15.5H17.0V3.2Z" fill="var(--logo-2)"/>
-              <path d="M16.1 17.6H24.6L28.4 24.8H12.3L16.1 17.6Z" fill="var(--logo-3)"/>
-            </g>
-          </svg>
-          <div class="snav-foot-meta">
-            <b>PrismQuant</b>
-            <span>v0.11.0 · DPAPI</span>
-          </div>
-        </div>
       </nav>
       <div id="settingsSearchDrop" class="ss-dropdown ss-dropdown-nav" role="listbox" style="display:none;"></div>
 
@@ -1802,6 +1787,38 @@
                   <div class="srow-desc" data-i18n="desc_theme">选择浅色瓷白、深色碳黑或自动跟随操作系统外观。</div>
                 </div>
                 <div class="srow-right"><div class="pq-select" id="pqTheme"></div></div>
+              </div>
+              <div class="srow srow-aurora">
+                <div class="srow-aurora-head">
+                  <div class="srow-label" data-i18n="lbl_aurora_style">动态流光背景风格</div>
+                  <div class="srow-desc" data-i18n="desc_aurora_style">自由切换 6 套光学流光配色或纯净极简背景，点击即刻无刷新生效（浅色/深色双主题自适应）。</div>
+                </div>
+                <div class="aurora-style-grid" id="auroraStyleGrid" role="radiogroup" aria-label="Dynamic Aurora Background Style">
+                  <button type="button" class="aurora-swatch-btn active" data-aurora-opt="prism" onclick="applyAuroraStyle('prism', true)">
+                    <span class="aurora-swatch-preview preview-prism" aria-hidden="true"></span>
+                    <span class="aurora-swatch-name" data-i18n="aurora_prism">棱镜极光</span>
+                  </button>
+                  <button type="button" class="aurora-swatch-btn" data-aurora-opt="ocean" onclick="applyAuroraStyle('ocean', true)">
+                    <span class="aurora-swatch-preview preview-ocean" aria-hidden="true"></span>
+                    <span class="aurora-swatch-name" data-i18n="aurora_ocean">深海冰川</span>
+                  </button>
+                  <button type="button" class="aurora-swatch-btn" data-aurora-opt="emerald" onclick="applyAuroraStyle('emerald', true)">
+                    <span class="aurora-swatch-preview preview-emerald" aria-hidden="true"></span>
+                    <span class="aurora-swatch-name" data-i18n="aurora_emerald">翡翠幽林</span>
+                  </button>
+                  <button type="button" class="aurora-swatch-btn" data-aurora-opt="sunset" onclick="applyAuroraStyle('sunset', true)">
+                    <span class="aurora-swatch-preview preview-sunset" aria-hidden="true"></span>
+                    <span class="aurora-swatch-name" data-i18n="aurora_sunset">落日琥珀</span>
+                  </button>
+                  <button type="button" class="aurora-swatch-btn" data-aurora-opt="violet" onclick="applyAuroraStyle('violet', true)">
+                    <span class="aurora-swatch-preview preview-violet" aria-hidden="true"></span>
+                    <span class="aurora-swatch-name" data-i18n="aurora_violet">星云紫晶</span>
+                  </button>
+                  <button type="button" class="aurora-swatch-btn" data-aurora-opt="minimal" onclick="applyAuroraStyle('minimal', true)">
+                    <span class="aurora-swatch-preview preview-minimal" aria-hidden="true"></span>
+                    <span class="aurora-swatch-name" data-i18n="aurora_minimal">纯净极简</span>
+                  </button>
+                </div>
               </div>
               <div class="srow">
                 <div class="srow-left">
@@ -3019,132 +3036,239 @@
             </div>
           </div>
 
-          <!-- 14. 软件更新 (GitHub 实时接口与自主通知设置) -->
-          <div id="pane-updates" class="drawer-pane">
-            <h2 class="sstage-title" data-i18n="upd_title">软件更新与 GitHub 实时接口</h2>
-            <p class="sstage-sub" data-i18n="upd_sub">完全由你自主控制是否开启 GitHub 更新检测、是否接收通知提醒及是否启用实时 Webhook 推送；关闭后零外网请求，实盘模式下硬拦截自动覆盖代码。</p>
+          <!-- 14. 关于系统 (PrismQuant × Lumen OS 1.0 旗舰视觉殿堂) -->
+          <div id="pane-about" class="drawer-pane">
+            <h2 class="sstage-title" data-i18n="about_title">关于系统</h2>
+            <p class="sstage-sub" data-i18n="about_sub">本地优先的开源量化研究与交易操作系统 · 架构声明、仓库信息与法律风险告知。</p>
 
-            <!-- 1) 当前版本与远端状态 -->
-            <div class="sgroup-title">
-              <span data-i18n="upd_status_title">当前版本与远端更新状态</span>
-              <span class="pill pill-mute" id="ghUpdateBadge">-</span>
-            </div>
-            <div class="sgroup-card">
-              <div class="srow-stack">
-                <div class="srow-desc" id="ghUpdateStatusMeta" style="margin-bottom:8px;">-</div>
-                <div id="ghUpdateSummaryBox" style="font-size:12.5px;line-height:1.65;color:var(--ink-2);background:var(--sub-bg);border:1px solid var(--border);border-radius:10px;padding:10px 12px;">-</div>
-                <div class="cfg-actions" style="margin-top:10px;">
-                  <button type="button" class="btn btn-primary" id="btnGhCheckNow" onclick="checkGithubUpdateNow()" data-i18n="upd_btn_check">立即检查更新</button>
-                  <button type="button" class="btn" id="btnGhApplyUpdate" onclick="applyGithubUpdateNow()" data-i18n="upd_btn_apply">一键安全拉取更新 (git pull --ff-only)</button>
-                  <a class="btn btn-ghost" id="btnGhOpenRelease" href="#" target="_blank" rel="noopener noreferrer" style="display:none;" data-i18n="upd_btn_open_gh">查看 GitHub 发布页 ↗</a>
+            <!-- 1) 光学旗舰 Hero 舞台：PrismQuant ⟶ Lumen OS 1.0 -->
+            <div class="about-hero">
+              <div class="about-hero-aurora" aria-hidden="true">
+                <span class="about-aurora-orb orb-cyan"></span>
+                <span class="about-aurora-orb orb-indigo"></span>
+                <span class="about-aurora-orb orb-teal"></span>
+              </div>
+              <div class="about-hero-sheen" aria-hidden="true"></div>
+              <div class="about-hero-mesh" aria-hidden="true"></div>
+              <div class="about-hero-kicker">PRISM STUDIO · QUANTITATIVE OPERATING SYSTEM</div>
+
+              <div class="about-emblem-stage">
+                <div class="about-emblem-unit">
+                  <div class="about-logo-badge about-logo-prism" title="PrismQuant">
+                    <svg width="58" height="58" viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg">
+                      <path d="M16 1C27.75 1 31 4.25 31 16C31 27.75 27.75 31 16 31C4.25 31 1 27.75 1 16C1 4.25 4.25 1 16 1Z" fill="var(--squircle-bg)" stroke="var(--squircle-stroke)" stroke-width="1"/>
+                      <g transform="translate(4.8, 5.2) scale(0.70)">
+                        <path d="M15.2 3.2L3.8 24.8H9.8L15.2 14.6V3.2Z" fill="var(--logo-1)"/>
+                        <path d="M17.0 3.2L23.5 15.5H17.0V3.2Z" fill="var(--logo-2)"/>
+                        <path d="M16.1 17.6H24.6L28.4 24.8H12.3L16.1 17.6Z" fill="var(--logo-3)"/>
+                      </g>
+                    </svg>
+                  </div>
+                  <span class="about-emblem-cap">PrismQuant</span>
                 </div>
-                <div id="ghUpdateActionFeedback" class="cfg-feedback" style="margin-top:6px;"></div>
+
+                <div class="about-beam-bridge" aria-hidden="true">
+                  <span class="about-beam-line"></span>
+                  <span class="about-beam-node"></span>
+                  <span class="about-beam-line"></span>
+                </div>
+
+                <div class="about-emblem-unit">
+                  <div class="about-logo-badge about-logo-lumen" title="Lumen OS 1.0">
+                    <svg width="58" height="58" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg">
+                      <defs>
+                        <linearGradient id="aboutLumenBg" x1="6" y1="4" x2="58" y2="60" gradientUnits="userSpaceOnUse">
+                          <stop offset="0%" stop-color="#0B162C"/>
+                          <stop offset="55%" stop-color="#112447"/>
+                          <stop offset="100%" stop-color="#0C1B36"/>
+                        </linearGradient>
+                        <linearGradient id="aboutLumenRing" x1="12" y1="12" x2="52" y2="52" gradientUnits="userSpaceOnUse">
+                          <stop offset="0%" stop-color="#38BDF8"/>
+                          <stop offset="50%" stop-color="#818CF8"/>
+                          <stop offset="100%" stop-color="#22D3EE"/>
+                        </linearGradient>
+                        <linearGradient id="aboutLumenStar" x1="32" y1="12" x2="32" y2="52" gradientUnits="userSpaceOnUse">
+                          <stop offset="0%" stop-color="#FFFFFF"/>
+                          <stop offset="55%" stop-color="#BAE6FD"/>
+                          <stop offset="100%" stop-color="#38BDF8"/>
+                        </linearGradient>
+                      </defs>
+                      <path d="M32 2C55.5 2 62 8.5 62 32C62 55.5 55.5 62 32 62C8.5 62 2 55.5 2 32C2 8.5 8.5 2 32 2Z" fill="url(#aboutLumenBg)" stroke="url(#aboutLumenRing)" stroke-opacity="0.6" stroke-width="1.6"/>
+                      <circle class="about-lumen-orbit" cx="32" cy="32" r="18.5" stroke="url(#aboutLumenRing)" stroke-width="1.5" stroke-dasharray="6 4" stroke-opacity="0.9"/>
+                      <circle cx="32" cy="32" r="13" stroke="#E0F2FE" stroke-opacity="0.30" stroke-width="1"/>
+                      <path d="M32 11.5L36.2 27.8L52.5 32L36.2 36.2L32 52.5L27.8 36.2L11.5 32L27.8 27.8L32 11.5Z" fill="url(#aboutLumenStar)"/>
+                      <path d="M32 24.5L39.5 32L32 39.5L24.5 32L32 24.5Z" fill="#0EA5E9" fill-opacity="0.35"/>
+                      <circle cx="32" cy="32" r="3.2" fill="#FFFFFF"/>
+                    </svg>
+                  </div>
+                  <span class="about-emblem-cap">Lumen OS 1.0</span>
+                </div>
+              </div>
+
+              <div class="about-brand-line">
+                <span class="about-brand-name">PrismQuant</span>
+                <span class="about-ver-pill">v0.11.0</span>
+              </div>
+              <div class="about-lumen-pill">
+                <span class="about-lumen-dot"></span>
+                <span data-i18n="about_powered_by">基于 Lumen OS 1.0</span>
+              </div>
+              <p class="about-tagline" data-i18n="about_tagline">本地优先 · 纯数学 CTA × Alpha-X 执行内核 · 零信任金库 PrismVault · 只读 AI 科研共驾</p>
+
+              <div class="about-spec-strip">
+                <span class="about-spec-chip">Local-First</span>
+                <span class="about-spec-chip">Pure-Math CTA × Alpha-X</span>
+                <span class="about-spec-chip">PrismVault Zero-Trust</span>
+                <span class="about-spec-chip">Apache-2.0</span>
               </div>
             </div>
 
-            <!-- 2) 独立自主药丸开关 -->
-            <div class="sgroup-title" data-i18n="upd_toggles_title">更新接收与通知偏好（独立自主开关）</div>
-            <div class="sgroup-card">
-              <div class="srow">
-                <div class="srow-left">
-                  <div class="srow-label" data-i18n="upd_lbl_enabled">启用 GitHub 后台自动更新检测</div>
-                  <div class="srow-desc" data-i18n="upd_hint_enabled">关闭时完全零外网请求；开启后按设定间隔采用 ETag 条件请求低配额检测。</div>
+            <!-- 2) Bento 仓库与系统规格矩阵 -->
+            <div class="sgroup-title" data-i18n="about_repo_section">仓库与系统信息</div>
+            <div class="about-repo-card">
+              <div class="about-repo-main">
+                <div class="about-repo-ico" aria-hidden="true">
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M12 1.27a11 11 0 0 0-3.48 21.46c.55.09.73-.28.73-.55v-1.84c-3.03.64-3.67-1.46-3.67-1.46-.55-1.29-1.28-1.65-1.28-1.65-.92-.65.1-.65.1-.65 1.1 0 1.73 1.1 1.73 1.1.92 1.65 2.57 1.2 3.21.92a2 2 0 0 1 .64-1.47c-2.47-.27-5.04-1.19-5.04-5.5 0-1.1.46-2.1 1.2-2.84a3.76 3.76 0 0 1 0-2.93s.91-.28 3.11 1.1c1.8-.49 3.7-.49 5.5 0 2.1-1.38 3.02-1.1 3.02-1.1a3.76 3.76 0 0 1 0 2.93c.83.74 1.2 1.74 1.2 2.94 0 4.21-2.57 5.13-5.04 5.4.45.37.82.92.82 2.02v3.03c0 .27.1.64.73.55A11 11 0 0 0 12 1.27"/></svg>
                 </div>
-                <div class="srow-right">
-                  <label class="pq-switch"><input type="checkbox" id="cfgGhUpdateEnabled" onchange="saveGithubUpdateSettings()"><span class="pq-slider"></span></label>
-                </div>
-              </div>
-              <div class="srow">
-                <div class="srow-left">
-                  <div class="srow-label" data-i18n="upd_lbl_notify">接收新版本实时通知提醒</div>
-                  <div class="srow-desc" data-i18n="upd_hint_notify">关闭后即使检测到更新也不会向通知中心弹窗打扰，仅保留在此页面手动查阅。</div>
-                </div>
-                <div class="srow-right">
-                  <label class="pq-switch"><input type="checkbox" id="cfgGhUpdateNotify" onchange="saveGithubUpdateSettings()"><span class="pq-slider"></span></label>
+                <div class="about-repo-text">
+                  <div class="about-repo-k" data-i18n="about_lbl_repo">官方开源仓库 (GitHub)</div>
+                  <a class="about-repo-url" href="https://github.com/Alan-su712/PrismQuant" target="_blank" rel="noopener noreferrer">github.com/Alan-su712/PrismQuant</a>
                 </div>
               </div>
-              <div class="srow">
-                <div class="srow-left">
-                  <div class="srow-label" data-i18n="upd_lbl_webhook">启用 GitHub Webhook 秒级实时推送入口</div>
-                  <div class="srow-desc" data-i18n="upd_hint_webhook">默认关闭；开启并配置下方 Webhook Secret 后，可强制 HMAC-SHA256 验签接收 release / push 事件。</div>
+              <div class="about-repo-actions">
+                <a class="btn btn-primary about-btn-sm" href="https://github.com/Alan-su712/PrismQuant" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
+                <button type="button" class="btn about-btn-sm" onclick="copyAboutRepoUrl()" data-i18n="about_btn_copy_repo">复制地址</button>
+              </div>
+            </div>
+            <div id="aboutCopyFeedback" class="cfg-feedback about-copy-feedback"></div>
+
+            <div class="about-bento-grid">
+              <div class="about-bento-cell">
+                <div class="about-bento-head">
+                  <svg class="about-bento-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
+                  <span class="about-bento-k" data-i18n="about_lbl_org">研发组织</span>
                 </div>
-                <div class="srow-right">
-                  <label class="pq-switch"><input type="checkbox" id="cfgGhWebhookEnabled" onchange="saveGithubUpdateSettings()"><span class="pq-slider"></span></label>
+                <div class="about-bento-v"><a class="about-link" href="https://github.com/prismquant-studio" target="_blank" rel="noopener noreferrer">PRISM Studio ↗</a></div>
+                <div class="about-bento-sub">github.com/prismquant-studio</div>
+              </div>
+
+              <div class="about-bento-cell">
+                <div class="about-bento-head">
+                  <svg class="about-bento-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="4" y="4" width="16" height="16" rx="3"/><rect x="9" y="9" width="6" height="6" rx="1"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"/></svg>
+                  <span class="about-bento-k" data-i18n="about_lbl_arch">核心底层架构</span>
                 </div>
+                <div class="about-bento-v">Lumen OS 1.0</div>
+                <div class="about-bento-sub">DuckDB L2/L3 · Pure-Math CTA × Alpha-X</div>
+              </div>
+
+              <div class="about-bento-cell">
+                <div class="about-bento-head">
+                  <svg class="about-bento-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></svg>
+                  <span class="about-bento-k" data-i18n="about_lbl_license">开源许可协议</span>
+                </div>
+                <div class="about-bento-v">Apache License 2.0</div>
+                <div class="about-bento-sub">SPDX: Apache-2.0 · Open Architecture</div>
+              </div>
+
+              <div class="about-bento-cell">
+                <div class="about-bento-head">
+                  <svg class="about-bento-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg>
+                  <span class="about-bento-k" data-i18n="about_lbl_update_plan">软件自动更新</span>
+                </div>
+                <div class="about-bento-v" style="font-size:12.5px;font-weight:600;" data-i18n="about_update_active">已接入 GitHub 更新通道 · 支持 Releases/Commits 双轨检测、ETag 零配额轮询与安全快进拉取。</div>
               </div>
             </div>
 
-            <!-- 3) 双通道仓库与加密凭据 -->
-            <div class="sgroup-title" data-i18n="upd_source_title">GitHub 仓库、双通道与加密凭据</div>
-            <div class="sgroup-card">
-              <div class="srow">
-                <div class="srow-left">
-                  <div class="srow-label" data-i18n="upd_lbl_channel">更新追踪通道</div>
-                  <div class="srow-desc" data-i18n="upd_hint_channel">在稳定发行版 Releases 与分支最新 Commits 提交之间自由切换。</div>
+            <!-- 2.5) macOS 级极简光学「软件更新 (GitHub)」卡片 -->
+            <div class="sgroup-title" data-i18n="about_upd_section">软件更新 · GitHub 通道</div>
+            <div class="about-update-card" id="aboutUpdateCard">
+              <div class="about-upd-head">
+                <div class="about-upd-head-left">
+                  <div class="about-upd-title" data-i18n="about_upd_card_title">版本检测与安全快进升级</div>
+                  <div class="about-upd-meta" id="ghUpdateStatusMeta">-</div>
                 </div>
-                <div class="srow-right"><div class="pq-select" id="pqGhUpdateChannel" style="min-width:210px;"></div></div>
+                <span class="pill pill-mute" id="ghUpdateBadge">-</span>
               </div>
-              <div class="srow">
-                <div class="srow-left">
-                  <div class="srow-label" data-i18n="upd_lbl_repo">GitHub 仓库 (owner/repo)</div>
-                  <div class="srow-desc" data-i18n="upd_hint_repo">支持直接粘贴仓库地址或 owner/repo；留空自动读取本机 git origin。</div>
-                </div>
-                <div class="srow-right">
-                  <input type="text" id="cfgGhUpdateRepo" class="srow-input" style="width:220px;" autocomplete="off" placeholder="owner/PrismQuant">
-                </div>
+
+              <div class="about-upd-summary" id="ghUpdateSummaryBox"></div>
+
+              <div class="about-upd-actions">
+                <button type="button" class="btn btn-primary about-btn-sm" id="btnGhCheckNow" onclick="checkGithubUpdateNow()" data-i18n="about_upd_btn_check">立即检查更新</button>
+                <button type="button" class="btn about-btn-sm" id="btnGhApplyUpdate" onclick="applyGithubUpdateNow()" disabled data-i18n="about_upd_btn_apply">一键安全拉取更新</button>
+                <a class="btn btn-ghost about-btn-sm" id="btnGhOpenRelease" href="#" target="_blank" rel="noopener noreferrer" style="display:none;" data-i18n="about_upd_btn_release">查看发布详情 ↗</a>
+                <button type="button" class="btn btn-ghost about-btn-sm about-upd-cfg-toggle" id="btnAboutUpdCfgToggle" onclick="toggleAboutUpdateConfig()" data-i18n="about_upd_btn_cfg">通道与高级配置 ▾</button>
               </div>
-              <div class="srow">
-                <div class="srow-left">
-                  <div class="srow-label" data-i18n="upd_lbl_branch">跟踪分支 (Commits 通道)</div>
-                  <div class="srow-desc" data-i18n="upd_hint_branch">选择 Commits 通道时监测的目标分支名称（如 master / main）。</div>
-                </div>
-                <div class="srow-right">
-                  <input type="text" id="cfgGhUpdateBranch" class="srow-input" style="width:150px;" autocomplete="off" placeholder="master">
-                </div>
-              </div>
-              <div class="srow">
-                <div class="srow-left">
-                  <div class="srow-label" data-i18n="upd_lbl_poll">自动检查间隔 (分钟 · 5~1440)</div>
-                  <div class="srow-desc" data-i18n="upd_hint_poll">后台低频轮询周期，命中 ETag 304 零配额消耗。</div>
-                </div>
-                <div class="srow-right">
-                  <input type="number" id="cfgGhUpdatePollMin" class="srow-input" style="width:100px;" min="5" max="1440" step="5" value="30">
-                </div>
-              </div>
-              <div class="srow-stack">
-                <div class="cfg-label">
-                  <span data-i18n="upd_lbl_token">GitHub Personal Token（可选 · 加密托管）</span>
-                  <div style="display:flex;align-items:center;gap:6px;">
-                    <span class="pill pill-mute" id="ghTokenStatusPill">-</span>
-                    <button type="button" class="btn" id="btnClearGhToken" style="padding:2px 8px;font-size:11px;display:none;" onclick="clearGithubUpdateSecret('github_update_token')" data-i18n="upd_btn_clear">清除</button>
+              <div id="ghUpdateActionFeedback" class="cfg-feedback about-copy-feedback"></div>
+
+              <div class="about-upd-config" id="aboutUpdateConfigPanel" style="display:none;">
+                <div class="about-upd-cfg-tip" data-i18n="about_upd_private_tip">公开仓库免 Token 即可检测与拉取；如需提高 API 速率配额或访问受限仓库，可在下方加密托管只读 GitHub PAT（仅需 Contents: Read-only）。</div>
+
+                <div class="about-upd-grid">
+                  <div class="about-upd-field">
+                    <label for="cfgGhUpdateRepo" data-i18n="about_upd_lbl_repo">GitHub 仓库 (owner/repo)</label>
+                    <input type="text" id="cfgGhUpdateRepo" class="cfg-input" value="Alan-su712/PrismQuant" placeholder="Alan-su712/PrismQuant">
+                  </div>
+                  <div class="about-upd-field">
+                    <label for="cfgGhUpdateBranch" data-i18n="about_upd_lbl_branch">追踪分支 (Branch)</label>
+                    <input type="text" id="cfgGhUpdateBranch" class="cfg-input" value="master" placeholder="master">
+                  </div>
+                  <div class="about-upd-field">
+                    <label data-i18n="about_upd_lbl_channel">更新追踪通道</label>
+                    <div class="pq-select" id="pqGhUpdateChannel"></div>
+                  </div>
+                  <div class="about-upd-field">
+                    <label for="cfgGhUpdatePollMin" data-i18n="about_upd_lbl_poll">后台自动检测间隔（分钟）</label>
+                    <input type="number" id="cfgGhUpdatePollMin" class="cfg-input" min="5" max="1440" value="30">
                   </div>
                 </div>
-                <input type="password" id="cfgGhUpdateToken" class="cfg-input" autocomplete="off" placeholder="ghp_... / github_pat_...">
-              </div>
-              <div class="srow-stack">
-                <div class="cfg-label">
-                  <span data-i18n="upd_lbl_wh_secret">Webhook HMAC Secret（开启推送必填）</span>
-                  <div style="display:flex;align-items:center;gap:6px;">
-                    <span class="pill pill-mute" id="ghWebhookSecretPill">-</span>
-                    <button type="button" class="btn" id="btnClearGhWhSecret" style="padding:2px 8px;font-size:11px;display:none;" onclick="clearGithubUpdateSecret('github_webhook_secret')" data-i18n="upd_btn_clear">清除</button>
+
+                <div class="about-upd-token-row">
+                  <div class="about-upd-token-head">
+                    <label for="cfgGhUpdateToken" data-i18n="about_upd_lbl_token">GitHub 访问 Token (PAT · 可选)</label>
+                    <div style="display:flex;align-items:center;gap:8px;">
+                      <span class="pill pill-mute" id="ghTokenStatusPill" data-i18n="pill_unconfigured">未配置</span>
+                      <button type="button" class="btn btn-ghost about-btn-sm" id="btnClearGhToken" style="display:none;" onclick="clearGithubUpdateSecret('github_update_token')" data-i18n="about_upd_btn_clear_tok">清除 Token</button>
+                    </div>
                   </div>
+                  <input type="password" id="cfgGhUpdateToken" class="cfg-input" autocomplete="off" data-i18n-placeholder="about_upd_tok_ph" placeholder="粘贴 github_pat_...（留空保持已加密托管的 Token 不变）">
                 </div>
-                <input type="password" id="cfgGhWebhookSecret" class="cfg-input" autocomplete="off" placeholder="whsec_...">
-              </div>
-              <div class="srow">
-                <div class="srow-left">
-                  <div class="srow-label" data-i18n="upd_wh_endpoint_lbl">Webhook 接收路径</div>
-                  <div class="srow-desc"><code id="ghWebhookEndpointCode">/api/system/github-webhook</code></div>
+
+                <div class="about-upd-switches">
+                  <label class="about-upd-sw-item">
+                    <span data-i18n="about_upd_sw_auto">启用后台定时 ETag 自动检测（零配额）</span>
+                    <span class="pq-switch"><input type="checkbox" id="cfgGhUpdateEnabled"><span class="pq-slider"></span></span>
+                  </label>
+                  <label class="about-upd-sw-item">
+                    <span data-i18n="about_upd_sw_notify">发现新版本时推送至通知中心</span>
+                    <span class="pq-switch"><input type="checkbox" id="cfgGhUpdateNotify" checked><span class="pq-slider"></span></span>
+                  </label>
                 </div>
-                <div class="srow-right">
-                  <button type="button" class="btn" onclick="copyGithubWebhookPath()" data-i18n="upd_btn_copy_wh">复制接收地址</button>
+
+                <div class="about-upd-save-row">
+                  <button type="button" class="btn btn-primary about-btn-sm" onclick="saveGithubUpdateSettings()" data-i18n="about_upd_btn_save">加密保存更新设置</button>
                 </div>
+                <div id="ghUpdateSaveFeedback" class="cfg-feedback about-copy-feedback"></div>
               </div>
             </div>
-            <div class="cfg-actions">
-              <button type="button" class="btn btn-primary" onclick="saveGithubUpdateSettings()" data-i18n="upd_btn_save">保存更新设置</button>
+
+            <!-- 3) 版权声明 -->
+            <div class="sgroup-title" data-i18n="about_copyright_section">版权声明与开源边界</div>
+            <div class="about-copy-card">
+              <div class="about-copy-title">Copyright © 2025–2026 PRISM Studio · PrismQuant Contributors. All rights reserved.</div>
+              <p class="about-body-text" data-i18n="about_copyright_body">本软件的系统工程框架、Lumen OS 1.0 研究台与通用数学骨架依据 Apache License 2.0 协议开源分发，二次分发或修改须保留原始版权声明与许可条款。私有实盘模型指纹、训练记录与专属策略参数指纹不随公开仓库分发，并保留全部独立知识产权。</p>
             </div>
-            <div id="ghUpdateSaveFeedback" class="cfg-feedback"></div>
+
+            <!-- 4) 法律与金融风险声明 -->
+            <div class="sgroup-title" data-i18n="about_legal_section">法律与金融风险声明</div>
+            <div class="about-legal-box">
+              <div class="about-legal-head">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+                <span data-i18n="about_legal_head">重要风险提示（请务必阅读）</span>
+              </div>
+              <p class="about-legal-text" data-i18n="about_legal_body_1">1. 非投资建议声明：PrismQuant 及其内置的 Lumen OS 1.0、回测引擎与 AI 只读分析工具仅供定量金融研究、软件工程学习与模拟盘测试之用，不构成任何形式的投资建议、收益保证、交易邀约或证券/衍生品推销。</p>
+              <p class="about-legal-text" data-i18n="about_legal_body_2">2. 市场与杠杆风险：证券、加密永续合约及链上预测市场存在剧烈波动、流动性枯竭、滑点偏差及极端行情下全部本金亏损的风险；任何历史回测、样本外测试或模拟盘表现均不代表未来实际收益。</p>
+              <p class="about-legal-text" data-i18n="about_legal_body_3">3. 责任边界与合规义务：本软件按“现状 (AS IS)”提供，不作任何明示或默示担保。用户应自行确认并遵守所在司法辖区的金融与税务法律法规；所有 API 密钥授权、风控参数设定及实盘交易决策均由用户独立做出并自行承担全部财务与法律后果，开发者及贡献者不对任何直接、间接或附带损失承担责任。</p>
+            </div>
           </div>
 
           <!-- 13. 命令手册与实盘指南 -->

@@ -394,18 +394,25 @@
       this.resize();
     }
 
-    updateLivePrice(price, tsMs) {
+    updateLivePrice(price, tsMs, expectedSymbol) {
       const px = Number(price);
       if (!Number.isFinite(px) || px <= 0 || !this.candles.length) return { changed: false, rolled: false, dir: 0 };
+      if (expectedSymbol && String(this.symbol || '').toUpperCase() !== String(expectedSymbol).toUpperCase()) {
+        return { changed: false, rolled: false, dir: 0 };
+      }
       const last = this.candles[this.candles.length - 1];
       if (!last) return { changed: false, rolled: false, dir: 0 };
+      const prevPx = Number(last.c);
+      // 跨标的/坏包价格防呆：单次实时 tick 偏离上一收盘 >45% 直接拒收，杜绝画出 -97% 假断头铡
+      if (prevPx > 0 && (px < prevPx * 0.55 || px > prevPx * 1.80)) {
+        return { changed: false, rolled: false, dir: 0 };
+      }
       const ivMap = { '1m': 60, '5m': 300, '15m': 900, '1h': 3600, '4h': 14400, '1d': 86400, '1w': 604800, '1mo': 2592000 };
       const stepSec = ivMap[String(this.interval || '15m').toLowerCase()] || 900;
       const nowSec = (Number(tsMs) > 1e12 ? Math.floor(Number(tsMs) / 1000) : Math.floor(Date.now() / 1000));
       const bucketTs = Math.floor(nowSec / stepSec) * stepSec;
 
       let rolled = false;
-      const prevPx = Number(last.c);
       // 若跨入新的 K 线周期时间桶（且不超过 1 个正常跨度避免休市空跳），自动切出一根新实时蜡烛
       if (stepSec <= 14400 && bucketTs > last.t && (bucketTs - last.t) <= stepSec * 2) {
         this.candles.push({ t: bucketTs, o: px, h: px, l: px, c: px, v: 0 });
@@ -992,6 +999,8 @@
       positionSymbols: [],
       chart: null,
       loading: false,
+      loadingKey: '',
+      reqSeq: 0,
       loadedOnce: false,
       lastFetchAt: 0,
     },
@@ -1004,6 +1013,8 @@
       positionSymbols: [],
       chart: null,
       loading: false,
+      loadingKey: '',
+      reqSeq: 0,
       loadedOnce: false,
       lastFetchAt: 0,
     },
@@ -1166,10 +1177,16 @@
 
   async function loadKlineData(scope, forceRefresh) {
     const st = _STATE[scope];
-    if (!st || st.loading) return;
+    if (!st) return;
+    const reqSym = String(st.symbol || '').toUpperCase();
+    const reqIv = String(st.interval || '15m').toLowerCase();
+    const reqKey = `${reqSym}|${reqIv}|${st.venue || ''}`;
+    if (st.loading && !forceRefresh && st.loadingKey === reqKey) return;
     const chart = _ensureChart(scope);
     if (!chart) return;
+    const reqSeq = ++st.reqSeq;
     st.loading = true;
+    st.loadingKey = reqKey;
 
     const pfx = scope === 'tradfi' ? 'tradfi' : 'crypto';
     const metaEl = document.getElementById(pfx + 'KlineMeta');
@@ -1177,34 +1194,38 @@
     const titleIvEl = document.getElementById(pfx + 'KlineActiveIv');
     const cardEl = document.getElementById(pfx + 'KlineCard');
     const refreshBtn = cardEl ? cardEl.querySelector('.kline-icon-btn') : null;
-    if (titleSymEl) titleSymEl.textContent = st.symbol;
-    if (titleIvEl) titleIvEl.textContent = fmtIntervalChip(st.interval);
+    if (titleSymEl) titleSymEl.textContent = reqSym;
+    if (titleIvEl) titleIvEl.textContent = fmtIntervalChip(reqIv);
     if (refreshBtn) refreshBtn.classList.add('is-spinning');
     if (metaEl) {
       metaEl.textContent = (typeof t === 'function' ? t('kline_loading') : '同步中');
       metaEl.className = 'kline-src-pill';
     }
-    if (!chart.candles || chart.candles.length === 0) {
-      _setOverlayState(scope, 'loading', `正在同步 ${st.symbol} (${fmtIntervalChip(st.interval)}) 行情…`, '');
+    if (!chart.candles || chart.candles.length === 0 || String(chart.symbol || '').toUpperCase() !== reqSym) {
+      _setOverlayState(scope, 'loading', `正在同步 ${reqSym} (${fmtIntervalChip(reqIv)}) 行情…`, '');
     }
     _syncToolbarState(scope);
 
     try {
       const qs = new URLSearchParams({
         market: st.market,
-        symbol: st.symbol,
-        interval: st.interval,
+        symbol: reqSym,
+        interval: reqIv,
         venue: st.venue || '',
         limit: '600',
       });
       if (forceRefresh) qs.set('refresh', '1');
       const resp = await fetch('/api/market/klines?' + qs.toString(), { cache: 'no-store' });
       const data = await resp.json();
+      // 严格序号 + 标的校验：丢弃切币种/切周期后晚到的过期响应，杜绝跨币种串台
+      if (reqSeq !== st.reqSeq || reqSym !== String(st.symbol || '').toUpperCase() || reqIv !== String(st.interval || '').toLowerCase()) {
+        return;
+      }
       st.loadedOnce = true;
       st.lastFetchAt = Date.now();
       if (data && data.ok && Array.isArray(data.candles) && data.candles.length > 0) {
         _setOverlayState(scope, 'hidden');
-        chart.setData(data);
+        chart.setData(Object.assign({}, data, { symbol: reqSym, interval: reqIv }));
         _updateHeaderSummary(scope, data.candles, data.overlays);
         const srcMap = {
           binance_futures_live: 'Binance Live',
@@ -1232,15 +1253,16 @@
           metaEl.className = 'kline-src-pill is-live';
         }
       } else {
-        chart.setData({ candles: [], overlays: { position: null, markers: [] }, symbol: st.symbol, interval: st.interval });
+        chart.setData({ candles: [], overlays: { position: null, markers: [] }, symbol: reqSym, interval: reqIv });
         _updateHeaderSummary(scope, [], null);
-        _setOverlayState(scope, 'error', `${st.symbol} 行情暂时不可用`, _humanizeKlineError(data && data.error));
+        _setOverlayState(scope, 'error', `${reqSym} 行情暂时不可用`, _humanizeKlineError(data && data.error));
         if (metaEl) {
           metaEl.textContent = '连接重试';
           metaEl.className = 'kline-src-pill is-warn';
         }
       }
     } catch (err) {
+      if (reqSeq !== st.reqSeq) return;
       if (!chart.candles || chart.candles.length === 0) {
         _setOverlayState(scope, 'error', '本地行情接口暂不可达', _humanizeKlineError(err && err.message));
       }
@@ -1249,8 +1271,11 @@
         metaEl.className = 'kline-src-pill is-warn';
       }
     } finally {
-      st.loading = false;
-      if (refreshBtn) refreshBtn.classList.remove('is-spinning');
+      if (reqSeq === st.reqSeq) {
+        st.loading = false;
+        st.loadingKey = '';
+        if (refreshBtn) refreshBtn.classList.remove('is-spinning');
+      }
     }
   }
 
@@ -1367,22 +1392,27 @@
       _STATE.tradfi.positionSymbols = opts.tradfiPositions.map((s) => String(s).toUpperCase());
       _renderSymbolPills('tradfi');
     }
+    let cryptoSymbolSwitched = false;
     if (Array.isArray(opts.cryptoPositions)) {
       const prevEmpty = _STATE.crypto.positionSymbols.length === 0;
       _STATE.crypto.positionSymbols = opts.cryptoPositions.map((s) => String(s).toUpperCase());
       // 若首次加载且有活跃持仓，默认优先展示第一个持仓合约（直接看到入场/止损/强平线！）
       if (prevEmpty && !_STATE.crypto.loadedOnce && _STATE.crypto.positionSymbols.length > 0) {
-        _STATE.crypto.symbol = _STATE.crypto.positionSymbols[0];
+        const nextSym = _STATE.crypto.positionSymbols[0];
+        if (nextSym && nextSym !== _STATE.crypto.symbol) {
+          _STATE.crypto.symbol = nextSym;
+          cryptoSymbolSwitched = true;
+        }
       }
       _renderSymbolPills('crypto');
     }
-    // 仅当对应分区可见且尚未加载过（或距上次刷新超过周期）时自动加载
+    // 仅当对应分区可见且尚未加载过（或首持仓切换了默认标的）时自动加载
     const usTop = document.getElementById('partitionUsTop');
     if (usTop && usTop.style.display !== 'none' && !_STATE.tradfi.loadedOnce) {
       loadKlineData('tradfi', false);
     }
     const cryView = document.getElementById('partitionCryptoView');
-    if (cryView && cryView.style.display !== 'none' && !_STATE.crypto.loadedOnce) {
+    if (cryView && cryView.style.display !== 'none' && (!_STATE.crypto.loadedOnce || cryptoSymbolSwitched)) {
       loadKlineData('crypto', false);
     }
   };
@@ -1404,10 +1434,11 @@
 
   window.updateCryptoKlineLiveTick = function updateCryptoKlineLiveTick(ticksMap) {
     const st = _STATE.crypto;
-    if (!st.chart || !ticksMap || typeof ticksMap !== 'object') return;
+    if (!st.chart || st.loading || !ticksMap || typeof ticksMap !== 'object') return;
+    if (String(st.chart.symbol || '').toUpperCase() !== String(st.symbol || '').toUpperCase()) return;
     const t = ticksMap[st.symbol];
     if (t && Number(t.mark_price) > 0) {
-      const res = st.chart.updateLivePrice(Number(t.mark_price), t.ts_ms);
+      const res = st.chart.updateLivePrice(Number(t.mark_price), t.ts_ms, st.symbol);
       if (res && res.changed) {
         _updateHeaderSummary('crypto', st.chart.candles, st.chart.overlays);
         _flashLivePrice('crypto', res.dir);
@@ -1420,11 +1451,12 @@
 
   window.updateTradfiKlineLiveTick = function updateTradfiKlineLiveTick(ticksMap) {
     const st = _STATE.tradfi;
-    if (!st.chart || !ticksMap || typeof ticksMap !== 'object') return;
+    if (!st.chart || st.loading || !ticksMap || typeof ticksMap !== 'object') return;
+    if (String(st.chart.symbol || '').toUpperCase() !== String(st.symbol || '').toUpperCase()) return;
     const t = ticksMap[st.symbol];
     const px = t ? Number(t.last || t.price || t.mark_price || 0) : 0;
     if (px > 0) {
-      const res = st.chart.updateLivePrice(px, t.ts_ms);
+      const res = st.chart.updateLivePrice(px, t.ts_ms, st.symbol);
       if (res && res.changed) {
         _updateHeaderSummary('tradfi', st.chart.candles, st.chart.overlays);
         _flashLivePrice('tradfi', res.dir);

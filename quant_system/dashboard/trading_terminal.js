@@ -529,7 +529,7 @@
           );
         } else {
           liveWarn.className = 'tt-live-note is-warn';
-          const isEn = typeof _curLang !== 'undefined' && _curLang === 'en';
+          const isEn = typeof isNonZhLang === 'function' ? isNonZhLang() : (typeof _curLang !== 'undefined' && _curLang !== 'zh-CN' && _curLang !== 'zh-TW');
           const reasonMsg = isEn
             ? ((sf.reasons_en && sf.reasons_en[0]) || 'Unseal PrismVault and disable KILL switch first.')
             : ((sf.reasons && sf.reasons[0]) || '需先解封金库并关闭 KILL 开关');

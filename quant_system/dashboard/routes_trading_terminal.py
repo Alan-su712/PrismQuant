@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import threading
 from pathlib import Path
 from typing import Any
 
 from quant_system.engine.journal import sanitize_text
 from quant_system.trading_terminal.service import TradingTerminalService
+
+_SERVICE_CACHE_LOCK = threading.Lock()
 
 TRADING_TERMINAL_POST_PATHS: frozenset[str] = frozenset(
     {
@@ -22,20 +25,27 @@ def _service_for(srv: Any) -> TradingTerminalService:
     cached = getattr(srv, "_trading_terminal_service", None)
     if cached is not None:
         return cached
-    raw_paper = getattr(srv, "paper_ledger_path", None)
-    if raw_paper is not None:
-        rt_dir = Path(raw_paper).resolve().parent / "trading_terminal"
-    else:
-        rt_dir = None
-    svc = TradingTerminalService(
-        runtime_dir=rt_dir,
-        kill_switch_path=getattr(srv, "kill_switch_path", None),
-        runtime_config_path=getattr(srv, "runtime_config_path", None),
-        secrets_path=getattr(srv, "secrets_path", None),
-        security_vault=getattr(srv, "security_vault", None),
-    )
-    setattr(srv, "_trading_terminal_service", svc)
-    return svc
+    with _SERVICE_CACHE_LOCK:
+        cached = getattr(srv, "_trading_terminal_service", None)
+        if cached is not None:
+            return cached
+        raw_paper = getattr(srv, "paper_ledger_path", None)
+        if raw_paper is not None:
+            paper_parent = Path(raw_paper).resolve().parent
+            # PAPER_LEDGER_PATH 默认在 RUNTIME/paper/ledger.json，避免误落到 RUNTIME/paper/trading_terminal
+            base_rt = paper_parent.parent if paper_parent.name.lower() in {"paper", "live"} else paper_parent
+            rt_dir = base_rt / "trading_terminal"
+        else:
+            rt_dir = None
+        svc = TradingTerminalService(
+            runtime_dir=rt_dir,
+            kill_switch_path=getattr(srv, "kill_switch_path", None),
+            runtime_config_path=getattr(srv, "runtime_config_path", None),
+            secrets_path=getattr(srv, "secrets_path", None),
+            security_vault=getattr(srv, "security_vault", None),
+        )
+        setattr(srv, "_trading_terminal_service", svc)
+        return svc
 
 
 def _qs_first(qs: dict[str, list[str]], key: str, default: str = "") -> str:

@@ -111,7 +111,8 @@ async function switchTabVenueOnly(vid) {
 window.setTabPinnedVenue = setTabPinnedVenue;
 window.openVenueInNewTab = openVenueInNewTab;
 window.switchTabVenueOnly = switchTabVenueOnly;
-let _curPredHorizon = 'near_60d';
+let _curPredHorizon = 'route_a_events';
+let _predEventFilter = 'all_events';
 const _vaultFactorState = {
   vaultUnseal: 'password',
   liveModal: 'password',
@@ -127,7 +128,7 @@ let _chronosLoading = false;
 
 function cnOf(sym) {
   const raw = _symbolNames[String(sym || '').trim().toUpperCase()] || '';
-  if (!raw || _curLang === 'en') return '';
+  if (!raw || isNonZhLang()) return '';
   return _curLang === 'zh-TW' ? toZhTW(raw) : raw;
 }
 function symText(sym) {
@@ -221,7 +222,40 @@ function applyTheme(theme, persist = false) {
   }
 }
 
+const AURORA_STYLES = ['prism', 'ocean', 'emerald', 'sunset', 'violet', 'minimal'];
+
+function applyAuroraStyle(style, persist = false) {
+  const s = AURORA_STYLES.includes(String(style || '')) ? String(style) : 'prism';
+  document.documentElement.setAttribute('data-aurora', s);
+  document.querySelectorAll('#auroraStyleGrid .aurora-swatch-btn').forEach((btn) => {
+    const active = btn.getAttribute('data-aurora-opt') === s;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-checked', active ? 'true' : 'false');
+  });
+  if (persist) {
+    try { localStorage.setItem('pq-aurora-style', s); } catch (_) {}
+  }
+}
+
+function initAuroraStyle() {
+  let saved = 'prism';
+  try {
+    const raw = localStorage.getItem('pq-aurora-style');
+    if (raw && AURORA_STYLES.includes(raw)) saved = raw;
+  } catch (_) {}
+  applyAuroraStyle(saved, false);
+}
+
+try {
+  window.addEventListener('storage', (ev) => {
+    if (ev && ev.key === 'pq-aurora-style' && ev.newValue) {
+      applyAuroraStyle(ev.newValue, false);
+    }
+  });
+} catch (_) {}
+
 function initTheme() {
+  initAuroraStyle();
   let saved = null;
   try { saved = localStorage.getItem('aiq-theme'); } catch (_) {}
   if (saved === 'light' || saved === 'dark') {
@@ -387,7 +421,7 @@ function renderRiskRadar(radar, sysInfo) {
     || ['binance', 'bybit', 'okx', 'bitget', 'gateio', 'kucoin', 'hyperliquid'].includes(activeVenue)
   );
   if (venuePill) {
-    const rawVLabel = _curLang === 'en'
+    const rawVLabel = isNonZhLang()
       ? (VENUE_LABEL_EN[activeVenue] || activeVenue.toUpperCase())
       : toLocaleZh((effectiveRadar && effectiveRadar.venue_label) || (sysInfo && sysInfo.venue === activeVenue && sysInfo.venue_label) || activeVenue.toUpperCase());
     const shortV = String(rawVLabel || activeVenue.toUpperCase()).split('(')[0].trim();
@@ -1371,7 +1405,7 @@ function formatEventDetail(ev) {
   const kind = String(ev.event || '');
   if (kind === 'loop') {
     const modeTxt = d.mode === 'live' ? loc('实盘', 'Live') : loc('模拟盘', 'Paper');
-    const stratMap = _curLang === 'en' ? STRATEGY_SHORT_EN : STRATEGY_SHORT;
+    const stratMap = isNonZhLang() ? STRATEGY_SHORT_EN : STRATEGY_SHORT;
     const rawStrat = stratMap[d.strategy_mode] || d.strategy_mode || '-';
     const strat = _curLang === 'zh-TW' ? toZhTW(rawStrat) : rawStrat;
     const cashTxt = typeof d.cash === 'number' ? fmtUsd(d.cash) : '-';
@@ -1447,7 +1481,7 @@ function renderEvents(rawEvents) {
     pqSetHtml(box, `<div class="empty">${t('empty_events')}</div>`);
     return;
   }
-  const evNameMap = _curLang === 'en' ? EVENT_NAMES_EN : EVENT_NAMES;
+  const evNameMap = isNonZhLang() ? EVENT_NAMES_EN : EVENT_NAMES;
   const tzHdr = _curTz === 'UTC'
     ? loc('时间（UTC）', 'Time (UTC)')
     : (_curTz === 'America/New_York' ? loc('时间（美东）', 'Time (ET)') : loc('时间（北京时间）', 'Time (CST)'));
@@ -1486,9 +1520,7 @@ function renderDashboard(d) {
   const sys = d.system || {};
   try {
     if (!localStorage.getItem('pq-lang') && sys.language && sys.language !== _curLang) {
-      _curLang = (sys.language === 'zh-TW' || sys.language === 'en') ? sys.language : 'zh-CN';
-      applyLanguageToDom();
-      _lastEqSig = '';
+      setLanguage(sys.language, false);
     }
   } catch (_) {}
   if (sys.dashboard_poll_seconds && Number(sys.dashboard_poll_seconds) !== _pollSec) {
@@ -1621,7 +1653,7 @@ function renderDashboard(d) {
     turboSysPill = `<span class="sys-item">${loc('仓位档位', 'Leverage')} <span class="pill ${tCls}" title="${escapeHtml(turboTitle)}">${escapeHtml(turboLabel)}${escapeHtml(ratioHint)}</span></span>`;
   }
   document.getElementById('modeBadge').innerHTML = `<span class="pill ${s.mode ? 'pill-info' : 'pill-mute'}">${escapeHtml(modeName)}</span> ${sess}${regimePill}${turboBadge}`;
-  const stratDescMap = _curLang === 'en' ? STRATEGY_NAMES_EN : STRATEGY_NAMES;
+  const stratDescMap = isNonZhLang() ? STRATEGY_NAMES_EN : STRATEGY_NAMES;
   const rawStratDesc = stratDescMap[s.strategy_mode] || loc('默认核心指数 SPY/QQQ 各 50%', 'Core Index SPY/QQQ 50/50');
   const stratDesc = _curLang === 'zh-TW' ? toZhTW(rawStratDesc) : rawStratDesc;
   document.getElementById('modeSub').textContent = `${stratDesc} · ${loc(`每 ${_pollSec} 秒同步`, `Sync ${_pollSec}s`)}`;
@@ -1663,7 +1695,7 @@ function renderDashboard(d) {
   const isCryptoDomain = (_activeDomain === 'crypto') || isCryptoTrack;
   const activeVenue = sys.venue || 'schwab';
   const exProf = _activeExchangeProfile || {};
-  const venueShortMap = _curLang === 'en'
+  const venueShortMap = isNonZhLang()
     ? {
       schwab: 'Schwab', ibkr: 'IBKR', alpaca: 'Alpaca', tradier: 'Tradier',
       binance: 'Binance Omni', bybit: 'Bybit Omni', okx: 'OKX Omni',
@@ -1696,15 +1728,9 @@ function renderDashboard(d) {
     ? `<span class="sys-item sys-link" onclick="openSettingsDrawer('crypto-ops')">${loc('风控档位', 'Profile')} <span class="pill ${isAgg ? 'pill-warn' : 'pill-info'}">${isAgg ? loc('积极进取', 'Aggressive') : loc('标准稳健', 'Standard')}</span></span>`
     : '';
 
-  const peerVenue = isCryptoDomain ? 'schwab' : 'binance';
-  const peerLabel = isCryptoDomain
-    ? loc('新标签页开嘉信 ↗', 'Open Schwab Tab ↗')
-    : loc('新标签页开币安 ↗', 'Open Binance Tab ↗');
-
   document.getElementById('sysBar').innerHTML = `
     <div class="sys-group">
       <span class="sys-item sys-link" onclick="openSettingsDrawer('venue')" title="${escapeHtml(loc('点击切换当前标签页渠道或配置密钥', 'Switch venue for this tab or configure credentials'))}">${loc('渠道', 'Venue')} <b>${escapeHtml(venueShort)}</b> <span class="pill ${venueOk ? 'pill-gain' : 'pill-loss'}">${venueStateTxt}</span></span>
-      <button type="button" class="tt-stream-jump" onclick="openVenueInNewTab('${peerVenue}')" title="${escapeHtml(loc('在独立浏览器标签页打开另一交易渠道，互不干扰', 'Open another venue in an isolated browser tab'))}">${peerLabel}</button>
       <span class="sys-item sys-link" onclick="openSettingsDrawer('llm')" title="${escapeHtml(loc('点击配置第三方大模型 API', 'Configure AI gateway & API keys'))}">${loc('AI 网关', 'AI Gateway')} ${llmPillHtml}</span>
       <span class="sys-item sys-link" onclick="openSettingsDrawer('llm')" title="${escapeHtml(loc('点击配置第三方大模型 API 与费用上限', 'Configure AI gateway & budget cap'))}">${loc('AI 预算', 'AI Budget')} <b>${escapeHtml(spent)}</b> / ${escapeHtml(cap)} ${llmErr ? '<span class="pill pill-warn">' + escapeHtml(localizeBackendText(llmErr)) + '</span>' : ''}</span>
       ${isCryptoDomain ? cryptoProfileTag : `${volPill}${turboSysPill}${mlPill}`}
@@ -2562,11 +2588,25 @@ function closeNotifPopover() {
   renderNotifCenter();
 }
 
+function _positionNotifPopover() {
+  const pop = document.getElementById('notifPopover');
+  const bar = document.querySelector('.topbar-inner') || document.querySelector('header.topbar');
+  const btn = document.getElementById('btnNotifBell');
+  if (!pop || (!bar && !btn)) return;
+  const barRect = bar ? bar.getBoundingClientRect() : btn.getBoundingClientRect();
+  const anchorRight = bar ? barRect.right : btn.getBoundingClientRect().right;
+  pop.style.top = Math.round(barRect.bottom + 14) + 'px';
+  pop.style.right = Math.max(12, Math.round(window.innerWidth - anchorRight)) + 'px';
+}
+
 function toggleNotifPopover(ev) {
   if (ev) ev.stopPropagation();
   _notifState.open = !_notifState.open;
   const pop = document.getElementById('notifPopover');
-  if (pop) pop.classList.toggle('open', _notifState.open);
+  if (pop) {
+    if (_notifState.open) _positionNotifPopover();
+    pop.classList.toggle('open', _notifState.open);
+  }
   if (_notifState.open) {
     let changed = false;
     for (const it of _notifState.items) {
@@ -2599,13 +2639,19 @@ function clearAllNotifications() {
 document.addEventListener('click', (ev) => {
   if (!_notifState.open) return;
   const wrap = document.getElementById('notifBellWrap');
-  if (wrap && !wrap.contains(ev.target)) closeNotifPopover();
+  const pop = document.getElementById('notifPopover');
+  if (wrap && wrap.contains(ev.target)) return;
+  if (pop && pop.contains(ev.target)) return;
+  closeNotifPopover();
+});
+window.addEventListener('resize', () => {
+  if (_notifState.open) _positionNotifPopover();
 });
 
 function _formatDashEventNotif(e) {
   const evType = String((e && e.event) || '');
   const d = (e && e.data && typeof e.data === 'object') ? e.data : {};
-  const titleMap = (_curLang === 'en' ? EVENT_NAMES_EN : EVENT_NAMES) || {};
+  const titleMap = (isNonZhLang() ? EVENT_NAMES_EN : EVENT_NAMES) || {};
   const title = titleMap[evType] || evType || loc('系统事件', 'System Event');
   let body = '';
   if (evType === 'fill' || evType === 'order') {

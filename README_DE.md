@@ -1,0 +1,376 @@
+<div align="center">
+
+<p>
+  <img src="docs/assets/logo_github.svg" width="88" height="88" alt="PrismQuant Logo" />
+  &nbsp;&nbsp;&nbsp;
+  <img src="docs/assets/lumen_os_logo.svg" width="88" height="88" alt="Lumen OS 1.0 Logo" />
+</p>
+
+# PrismQuant · Lumen OS 1.0
+
+### Local-First Open-Source-Betriebssystem für quantitatives Research & Execution
+
+**Ein [PRISM Studio](https://github.com/prismquant-studio)-Projekt · Powered by Lumen OS 1.0 · Institutionelle Forschungs- und Ausführungsinfrastruktur für unabhängige Trader**
+
+[English](README.md) · [简体中文](README_ZH_CN.md) · [繁體中文](README_ZH_TW.md) · [日本語](README_JA.md) · [한국어](README_KO.md) · **Deutsch** · [Français](README_FR.md) · [Español](README_ES.md)
+
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-2563EB.svg)](LICENSE)
+[![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg?logo=python&logoColor=white)](pyproject.toml)
+[![Lumen OS 1.0: Pure-Math CTA × Alpha-X v3](https://img.shields.io/badge/Lumen%20OS%201.0-Pure--Math%20CTA%20%C3%97%20Alpha--X%20v3-0A9EDC.svg)](ARCHITECTURE.md)
+[![i18n: 8 Languages Web & CLI](https://img.shields.io/badge/i18n-8%20Languages%20(Web%20%26%20CLI)-6366F1.svg)](docs/BEGINNER_TUTORIAL_EN.md)
+[![AI Agents: MCP + 7 Clients](https://img.shields.io/badge/AI%20Agents-MCP%20%C2%B7%207%20Clients-7C3AED.svg)](ARCHITECTURE.md)
+[![Local-First: PrismVault](https://img.shields.io/badge/Local--First-PrismVault-10B981.svg)](SECURITY.md)
+[![Markets: US Equities · Crypto · Prediction](https://img.shields.io/badge/Markets-US%20Equities%20%C2%B7%20Crypto%20%C2%B7%20Prediction-F59E0B.svg)](ARCHITECTURE.md)
+
+[Was ist PrismQuant?](#was-ist-prismquant) · [Systemarchitektur](#systemarchitektur) · [Kernfunktionen](#kernfunktionen) · [Schnellstart](#schnellstart) · [Eigenes Alpha entwickeln](#eigenes-alpha-entwickeln-zwei-tracks-in-der-werft) · [Philosophie & Open-Source-Grenzen](#engineering-philosophie--open-source-grenzen) · [Reifegrad-Offenlegung](#ehrliche-reifegrad-offenlegung) · [Dokumentation](#dokumentation)
+
+</div>
+
+---
+
+## Was ist PrismQuant?
+
+**PrismQuant** ist ein selbstgehostetes, **Local-First Open-Source-Betriebssystem für quantitatives Research und deterministische Orderausführung**, das vollständig auf Ihrer eigenen Hardware läuft.
+
+Es vereint die fünf Säulen des systematischen Handels in einem durchgängigen lokalen Engineering-Stack: ein **DuckDB L2/L3-Rich-Data-Warehouse**, die **5-modulige Forschungs-Workbench Lumen OS**, eine **Pure-Math Multi-Asset CTA × Alpha-X Konvexitäts-Execution-Engine**, ein **unabhängiges Multi-Venue-Trading-Terminal** sowie den **Zero-Trust-Schlüsseltresor PrismVault samt nativer MCP-Schnittstelle für KI-Coding-Agenten**. Ihre Daten, Ihr Strategiecode, Ihre API-Schlüssel und Ihr Ausführungsstatus verlassen niemals Ihren Rechner – keine Cloud-Verwahrung, keine VIP-Paywalls und kein Black-Box-„KI-Trading-Bot“-Theater.
+
+| Säule | Lieferumfang von PrismQuant |
+| :--- | :--- |
+| **Märkte** | US-Aktien & ETFs (Schwab / IBKR / Alpaca / Tradier), 24/7 Krypto-Perpetuals (Binance / Bybit / OKX u. a.), On-Chain-Prognosemärkte (Polymarket Route A) |
+| **Entscheidung × Ausführung** | **Pure-Math CTA × Alpha-X v3** (weicher Multi-Horizon-Trend `1h/4h/1d` + Querschnitts-Momentum + reale Bybit/OKX Funding/OI + Ledoit-Wolf-QP + Volatilitäts-Targeting) × **`ConvexityExecutionFSM`** (Maker-0.02%-Einstieg + serverseitige ATR-Stops + Gewinner-Pyramiding ab `+1.80R` nach Breakeven + Trailing-Gewinnsicherung) |
+| **Research-OS** | **Lumen OS 1.0**: lokales DuckDB L2/L3-Warehouse, Point-in-Time-Anti-Lookahead-Sperre, sicheres AST-Faktorlabor, Tick-Footprint, strikt kausales 4-State-HMM, hart verriegelter 80/20-OOS-Split und mehrstufige Walk-Forward-Validierung |
+| **8-Sprachen-UI & CLI** | Sofortiger, neuladefreier Wechsel zwischen **8 Sprachen** (ZH-CN, ZH-TW, EN, JA, KO, DE, FR, ES) in Web & CLI, zweischichtige animierte Aurora-Perlweiß-/Dunkel-Themes, echtes Milchglas-Benachrichtigungszentrum und tab-basierte Börsenisolation |
+| **Sicherheit & Betrieb** | **PrismVault** (Argon2id + AES-256-GCM + TOTP + HMAC-Audit-Kette), isolierte Subprozess-Plugin-Sandbox, globaler `KILL_SWITCH`, M1-Multi-Service-Supervisor, M3-30-Tage-Paper-Soak & Go-Live-Freigabeprüfung |
+| **KI-Co-Piloting** | Nativer **STDIO-MCP-Server** (Ein-Klick-Setup für 7 KI-Clients inkl. Claude Code, Cursor, Codex) + schreibgeschützter KI-Research-Reviewer; **LLMs besitzen keinerlei Zugriff auf Live-Order-Routing** |
+
+---
+
+## Systemarchitektur
+
+PrismQuant erzwingt eine strikte Schichttrennung zwischen Datenaufnahme, Forschung, deterministischer Mathematik-Ausführung, Zero-Trust-Sicherheit und schreibgeschützten KI-Werkzeugen:
+
+```mermaid
+flowchart TB
+    subgraph L1["1. Marktdaten-Ingestion & DuckDB L2/L3-Rich-Warehouse (PIT-verriegelt)"]
+        D1["US-Aktien<br/>Schwab / Yahoo BVC / VIX / OPRA GEX"]
+        D2["Krypto-Spot & Perpetuals<br/>Binance Vision (ohne 451) · Bybit/OKX Real Funding & OI"]
+        D3["On-Chain & Volatilität<br/>Polymarket L2-Orderbücher · Deribit Options-Volatilitätsfläche"]
+        W[("DuckDB L2/L3 Lokales Warehouse<br/>+ research/data_layer/guard.py PIT-Hartsperre")]
+        D1 & D2 & D3 --> W
+    end
+
+    subgraph L2["2. Lumen OS Quantitative Research Workbench (80/20 Blind-OOS)"]
+        R1["Overview · 6-Faktor-Querschnittsrennen"]
+        R2["Features · Tick-Footprint & leckfreies Baum-Screening"]
+        R3["Factor Lab · Sicheres AST-Formellabor & Kollinearitätsmatrix"]
+        R4["Regime · Strikt kausaler 4-State-HMM-Filter"]
+        R5["Strategy · 3-Stufen-Risikobrücke & Walk-Forward"]
+        W --> R1 & R2 & R3 & R4 & R5
+    end
+
+    subgraph L3["3. Deterministischer Entscheidungs- & Konvexitäts-Ausführungskern"]
+        CTA["Pure-Math CTA Kern<br/>1h/4h/1d Multi-Horizon · Ledoit-Wolf QP · Volatilitäts-Targeting"]
+        FSM["Alpha-X ConvexityExecutionFSM<br/>Maker Post-Only · ATR-Hartstopp · Breakeven · Gewinner-Pyramiding"]
+        CHRONOS["PrismChronos 64B Fixed-Record HLC-WAL-Kernel"]
+        R5 -->|Auditierte Rezepte| CTA --> FSM --> CHRONOS
+    end
+
+    subgraph L4["4. Zero-Trust-Sicherheit, Sandbox & Betriebsüberwachung"]
+        VAULT["PrismVault Zero-Trust-Tresor<br/>Argon2id + AES-256-GCM + TOTP"]
+        SANDBOX["Isolierte Subprozess-Plugin-Sandbox<br/>Audit-Hooks + Least-Privilege-Manifest"]
+        OPS["M1 InitSupervisor · M3 Soak/Go-Live-Gate · Globaler KILL_SWITCH"]
+        VAULT & SANDBOX & OPS -. Harte Sicherheits-Gates .-> FSM
+    end
+
+    subgraph L5["5. Interaktive Oberflächen & schreibgeschütztes KI-Co-Piloting"]
+        WEB["Web-Dashboard :8770 · Lumen OS 1.0<br/>Isolierte Multi-Tab-Workspaces · 8-Sprachen-UI · Aurora-Glas"]
+        TERM["Unabhängiges Trading-Terminal<br/>Symbol-isolierte K-Line · L2/L1-Orderbuch · 4-Stufen-Live-Gate"]
+        MCP["Nativer STDIO-MCP-Server + Read-Only-KI-Reviewer<br/>7 KI-Clients · Null Order-Routing-Rechte"]
+        WEB & TERM <--> FSM
+        MCP -. Read-Only-Audit / Research / Ops .-> L2
+    end
+```
+
+**Vier unverhandelbare Trennungsgrenzen:**
+- **Mathematik bestimmt das Exposure**: `Pure-Math CTA` löst anlageklassenübergreifende Gewichte mittels Ledoit-Wolf-Kovarianz-Shrinkage und Volatilitäts-Targeting – deterministisch, frei von Halluzinationen, zu 100 % reproduzierbar.
+- **Zustandsmaschinen sichern das Überleben**: `ConvexityExecutionFSM` setzt harte Stopps, Liquidationsabstände, Breakeven-Absicherungen und risikofreies Gewinner-Pyramiding im Millisekundenbereich durch – niemals über LLM-Freitext.
+- **KI beschleunigt schreibgeschütztes Research**: LLMs und MCP-Clients prüfen OOS-Zerfall, parsen Pflichtmitteilungen und führen Systemdiagnosen durch – physisch abgekoppelt von der Live-Orderausführung.
+- **Der Mensch hält den Not-Aus-Schalter**: `PrismVault` + globaler `KILL_SWITCH` + 4-stufige Live-Orderbestätigung bedeuten, dass ein einziger Befehl alle Schlüssel versiegelt und den gesamten Betrieb sofort stoppt.
+
+---
+
+## Kernfunktionen
+
+### 1. Lumen OS: Fünf Forschungslabore jenseits von „nacktem OHLCV“
+- **Overview — Querschnitts- & Momentum-Wettbewerb**: Bewertet 6 Kernfaktoren (`CSMOM`, `TSMOM`, `OFI-Mom`, `OI-FR`, `Resid-Mom`, `Micro-Pulse`) über einen hart verriegelten **80 % In-Sample / 20 % Out-of-Sample**-Split mit 5-Quintil-Kapitalkurven und rollierendem RankIC.
+- **Features — Live-Tick-Footprint & leckfreies Screening**: Aggregiert realen Taker-Flow und Preisverweildauer zur Messung der `VAL / POC / VAH`-Value-Area-Migration sowie Stop-Sweep-Absorption; erzwingt `TimeSeriesSplit + Embargo + Fold-Only Standardization` für OOS-Permutationswichtigkeit und PDPs.
+- **Factor Lab — Sichere AST-Formel-Sandbox**: Vollständig `eval`-freier AST-Evaluator mit **0–100 Ergebnis-Kompass**, 8 Kernmetriken (einschließlich autokorrelationsbereinigter `Neff t-stat`), Multi-Faktor-Kollinearitätsmatrix (`|r| ≥ 0.70`) und persistenten `Saved Runs`.
+- **Regime — Strikt kausales 4-State-HMM**: Schätzt Parameter ausschließlich im Trainingsfenster und berechnet reine Vorwärtsfilterung $P(S_t \mid X_{1:t})$ über **Trend Up / Trend Down / Range / High Vol** inklusive Übergangsmatrizen und regimebedingter PnL-Attribution.
+- **Strategy — 3-Stufen-Risikobrücke & 24/7-Autonomer Dispatcher**: Zerlegt Renditen entlang `Tier 1 Rohsignal → Tier 2 Ledoit-Wolf + QP + HMM-Risikobrücke → Tier 3 Netto-PnL nach Gebühren, Market-Impact-Slippage und direktionalem Funding-Carry`, komplett mit mehrstufigem Walk-Forward und Ein-Klick-Überführung in einen isolierten **Forward Shadow Paper Track**.
+
+### 2. Multi-Markt-Engines & Unabhängiges Trading-Terminal
+- **Isoliertes Multi-Tab-Web-Terminal (`http://127.0.0.1:8770/`)**: Sofortiger, neuladefreier **8-Sprachen-Wechsel** in Web-UI und CLI (简体中文 / 繁體中文 / English / 日本語 / 한국어 / Deutsch / Français / Español), Perlweiß- & Tief-Aurora-Dual-Themes mit zweischichtigem animiertem Lichtfluss, echtes Milchglas-Benachrichtigungszentrum, optische Flaggschiff-Ansicht „About System“ sowie strikte tab-basierte Börsentrennung (`?venue=schwab` parallel neben `?venue=binance`).
+- **US-Aktien (TradFi)**: Anbindung an Schwab / IBKR / Alpaca / Tradier, standardmäßiges `pure_math_cta` (keine harte LLM-Abhängigkeit, defensives `SHY`-Leg vom 2-%-Einzeltitel-Limit ausgenommen), plus `broad_quant_50`, `intraday_pulse` sowie Frontier Lab (10D-Mathematik-Mannigfaltigkeit, `SE-SymEvo`, 2008-Lehman-Stresstest-Sandbox).
+- **24/7 Krypto-Derivate (Crypto Omni)**: Georesiliente `binance.vision`-Spot-/Orderflow-Ingestion + Bybit-V5-/OKX-V5-Failover für reale Funding Rates & Open Interest; Standardstrategie **`low_friction_mtf_1h_v3_derivs`** (weiches `1h/4h/1d` Multi-Horizon-CTA, 12h-Rebalancing-Drosselung für geringe Reibungsverluste, Seitwärtsmarkt-Filter, Maker-`0.02%`-Einstiegspreise und risikofreies Gewinner-Pyramiding ab `+1.80R` nach Breakeven); symbol-isolierter K-Line-Chart mit fixiertem Toolbar-Layout, gestützt durch den `PrismChronos` 64B Fixed-Record HLC-WAL-Kernel (~3.8M Write-EPS / ~12.7M Verify-EPS auf unserer Entwicklungsmaschine, reproduzierbar via `pquant chronos-bench`).
+- **Unabhängiges Trading-Terminal**: Interaktive Multi-Timeframe-Charts (SMA/EMA/BOLL/VWAP/MACD/RSI), Sofort-Symbolsuche, öffentlicher Live-Binance-WS-Stream für L2-`depth10` + `aggTrade`, explizite `feed_source`-L1-Proxy-Kurse für US-Aktien sowie ein 4-stufiges Live-Sicherheitsgate (`KILL_SWITCH` + `PrismVault` + Einzelorder-Limit + exakte Ticker-Bestätigung).
+- **Prognosemärkte (Route A)**: Nach empirischer Falsifikation der 5-Minuten-Binance-vs.-Polymarket-Arbitrage über 659 reale Märkte neu aufgebaut; fokussiert auf Deribit-Options-Volatilitätsflächen, gebührenfreies Slow-Event-LP-Market-Making und verifizierte Multi-Leg-Arbitrage.
+
+### 3. Zero-Trust-Sicherheit, Subprozess-Sandbox & KI-Agenten-Co-Piloting
+- **PrismVault**: Lokale Verschlüsselung mit Argon2id + AES-256-GCM, TOTP-2FA, manipulationssichere HMAC-Audit-Kette, zeitgesteuertes Auto-Seal oder dauerhaftes lokales Entsiegeln sowie sofortiges Ausnullen der Schlüssel im RAM.
+- **Isolierte Subprozess-Plugin-Sandbox (M2)**: CPython-Audit-Hooks blockieren nicht deklarierte Dateisystem-, Netzwerk- oder Subprozesszugriffe (einschließlich `os.open`-Schreibflags und Symlink-Ausbrüchen) anhand von Least-Privilege-`plugin.json`-Manifesten.
+- **Nativer STDIO-MCP-Server + 7 KI-Clients**: `pquant agent init --client all` konfiguriert Claude Code, Cursor, Codex, Antigravity, OpenCode, Pi und DeepSeek Harness mit einem einzigen Befehl (standardmäßig Tier-0 schreibgeschützt).
+
+---
+
+## Schnellstart
+
+> 📋 **Copy-Paste-CLI-Spickzettel im Klartext (dreisprachig)**:  
+> [English (`COMMANDS_EN.txt`)](docs/commands/COMMANDS_EN.txt) · [简体中文 (`COMMANDS_ZH_CN.txt`)](docs/commands/COMMANDS_ZH_CN.txt) · [繁體中文 (`COMMANDS_ZH_TW.txt`)](docs/commands/COMMANDS_ZH_TW.txt)
+
+### ⚡ 5-Sekunden-Demo ohne API-Schlüssel
+
+Kein Broker-Konto und keine API-Keys erforderlich. Verifizieren Sie die Mathematik-Operatoren, die PIT-Anti-Lookahead-Sperre und den Queue-Simulator in 2 Sekunden (oder öffnen Sie [`examples/PrismQuant_Math_and_PIT_Quickstart.ipynb`](examples/PrismQuant_Math_and_PIT_Quickstart.ipynb)):
+
+```bash
+git clone https://github.com/Alan-su712/PrismQuant.git
+cd PrismQuant
+python examples/quickstart_demo.py
+```
+
+### 🚀 Lokales 5-Minuten-Setup (Python ≥ 3.11)
+
+```bash
+git clone https://github.com/Alan-su712/PrismQuant.git
+cd PrismQuant
+
+python -m venv .venv
+# Windows PowerShell: .\.venv\Scripts\Activate.ps1
+# Linux / macOS:      source .venv/bin/activate
+pip install --upgrade pip && pip install -e .
+# Optionale CPU-Beschleunigung (Numba-HMM-Kernel; 3k-Bar-Backtest 9.7s -> 1.6s)
+# pip install -e ".[accel-cpu]"
+
+# 1. Lokales DuckDB-Warehouse initialisieren (Offline-Demo oder echte 1h-Bars + Bybit/OKX Funding & OI)
+pquant data init --demo --market all
+# pquant data sync --market crypto --interval 1h --limit 2000
+pquant data status
+
+# 2. Web-Dashboard (8770) + Dual-Markt-Paper-Engines unter M1-Supervision starten
+pquant up --all-markets --port 8770
+
+# 3. Isolierte Multi-Tab-Workspaces nebeneinander öffnen
+#    US-Aktien: http://127.0.0.1:8770/?venue=schwab
+#    Binance:   http://127.0.0.1:8770/?venue=binance
+```
+
+### Alltagsbetrieb, Backtest & Freigabe-Befehle
+
+```bash
+pquant service status                          # Dashboard + Dual-Markt-Paper-Daemons prüfen
+pquant service logs --name dashboard --tail 80 # Service-Logs fortlaufend anzeigen
+pquant service stop                            # Überwachten Stack sauber herunterfahren
+pquant backtest --mode cta --market crypto --interval 1h --limit 2000  # Schneller CLI-CTA-Backtest
+pquant reset-paper                             # Ledger archivieren & Paper-Konto sauber auf $10,000 zurücksetzen
+pquant console --lang de                       # Interaktives 8-Sprachen-Entwickler-CLI (zh-CN/zh-TW/en/ja/ko/de/fr/es)
+pquant soak status && pquant go-live check     # 30-Tage-Soak-Nachweis & Live-Readiness-Gate
+pquant mcp                                     # Nativen STDIO-MCP-Server starten
+pquant health                                  # 100 % schreibgeschützter System-Health-Check
+```
+
+<details>
+<summary><strong>⚡ Aufklappen: Windows-Autostart · Makefile · Docker · Vault / Sandbox / Domain-Proxy</strong></summary>
+
+#### Windows-Autostart (PowerShell-Vorlage)
+```powershell
+$action  = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -WindowStyle Hidden -File `"$PWD\scripts\autostart_up.ps1`""
+$trigger = New-ScheduledTaskTrigger -AtLogOn
+Register-ScheduledTask -TaskName "PrismQuant-AutoStart" -Action $action -Trigger $trigger -Description "PrismQuant dashboard + dual-market paper engines"
+Start-ScheduledTask -TaskName "PrismQuant-AutoStart"
+```
+
+#### Linux / macOS (`Makefile`) & Docker Compose
+```bash
+make setup && make dashboard
+make paper && make crypto
+make bench && make test
+
+docker compose up -d prismquant-dashboard
+docker compose --profile paper up -d
+```
+
+#### Vault, Agenten, Plugin-Sandbox & Kanal-Diagnose
+```bash
+pquant vault --action status         # PrismVault-Siegelstatus & HMAC-Audit-Kette prüfen
+pquant vault --action seal           # Vault versiegeln, RAM-Schlüssel nullen & Paper-Modus erzwingen
+pquant kill && pquant resume         # Globalen KILL_SWITCH aktivieren / freigeben
+pquant agent init --client all       # MCP-Konfigurationen & SKILL.md für 7 KI-Clients exportieren
+pquant plugin audit                  # Plugin-Berechtigungsmanifeste auditieren
+pquant plugin sandbox --path plugins/example_volatility_guard --method health
+pquant channel-doctor                # Kanalweise Direkt-/Proxy-Konnektivitätsprüfung (--json)
+pquant release-audit                 # Pre-Release-Prüfung auf private Daten, Gewichte & Schlüssel
+```
+
+#### Domain-basiertes Proxy-Routing (Optional)
+```powershell
+$env:PRISMQUANT_PROXY_RULES = "api.schwabapi.com=direct;*.binance.com=proxy;*.yahoo.com=proxy"
+# Oder in .runtime/proxy_rules.json schreiben: {"rules": ["api.schwabapi.com=direct", "*.binance.com=proxy"]}
+```
+
+</details>
+
+---
+
+## Eigenes Alpha entwickeln: Zwei Tracks in der Werft
+
+PrismQuant veröffentlicht die **Werft** als Open Source – keine magische Parameterdatei, die binnen einer Woche überfüllt und wertlos wird. Ob Sie mit Ihrem lokalen KI-Coding-Agenten schnell iterieren oder deterministische Engines von Grund auf selbst entwickeln möchten, folgen Sie einfach einem der beiden Tracks unten – **private Plugins unter `.prismquant/plugins/` werden standardmäßig per `.gitignore` ausgeschlossen, sodass Sie nahtlos mit Upstream-Updates mitgehen und zugleich 100 % Ihrer proprietären Strategiefingerabdrücke privat halten.**
+
+### Track A · Unabhängige Trader & Rapid Prototyping (5-stufiges lokales KI-Agenten-Co-Piloting)
+
+Anstatt ein LLM Live-`BUY/SELL`-Orders halluzinieren zu lassen, dreht PrismQuant den Workflow um: **Ihr lokaler KI-Coding-Agent schreibt deterministische Mathematik-Plugins, während die PIT-Sperren, die Subprozess-Sandbox und die Paper-Soak-Gates von PrismQuant überangepasste Ideen gnadenlos stresstesten und aussortieren.**
+
+1. **Lokalen KI-Coding-Agenten anbinden (Null Live-Order-Berechtigung)**:
+   ```bash
+   # Native STDIO-MCP-Konfiguration + SKILL.md für Claude Code, Cursor, Codex, Antigravity, OpenCode, Pi & DeepSeek Harness exportieren
+   pquant agent init --client all
+   ```
+2. **Invasionsfreies Strategie- oder Risiko-Plugin generieren** (niemals Core-Engine-Dateien forken oder patchen):
+   ```bash
+   # Öffentlich unter plugins/ teilen oder privat unter .prismquant/plugins/ ablegen (git-ignored)
+   pquant plugin scaffold my_cta_alpha --kind strategy_operator
+   ```
+3. **Diesen Co-Piloting-Prompt direkt in Ihren lokalen KI-Agenten kopieren**:
+   > *„Lies `docs/PLUGIN_SDK.md`, `quant_system/research_os/cta_engine.py` und `plugins/example_volatility_guard/`. Implementiere unter `.prismquant/plugins/my_cta_alpha/` einen strikt kausalen Multi-Horizon-Momentum- + Funding-Rate-CTA-Operator ohne Lookahead, füge `pytest`-Unit-Tests hinzu, führe `pquant backtest` und `pquant plugin sandbox` aus und berichte Out-of-Sample-Sharpe, Max Drawdown, Turnover-Drag sowie Overfitting-Diagnostik.“*
+   - Tipp: Sie können Rohideen auch in Sekunden in **Lumen OS 1.0 → Factor Lab** mithilfe `eval`-freier AST-Formeln (0–100-Kompass + Kollinearitätsmatrix) vorsondieren, bevor Sie Gewinner in ein Plugin kapseln.
+4. **Die drei Qualitäts-Gates der Werft durchlaufen**:
+   ```bash
+   pquant backtest --mode cta --market crypto --interval 1h --limit 2000   # Blinder 80/20-OOS-Split + realistische Friktion
+   pquant plugin audit                                                    # Least-Privilege-Manifest-Prüfung
+   pquant plugin sandbox --path plugins/my_cta_alpha --method health      # Subprozess-Isolationsprüfung
+   ```
+5. **Shadow Paper Track → 30–90 Tage Paper Soak → Go-Live-Gate**:
+   Überführen Sie überzeugende Rezepte in den **Forward Shadow Paper Track** in Lumen OS, um Live-Slippage gegen den Backtest (Reality Gap) zu messen, absolvieren Sie 30–90 Tage Paper Soak und bestehen Sie `pquant soak status && pquant go-live check`, bevor Sie echtes Kapital riskieren.
+
+### Track B · Quantitative Researcher & Systems Engineers (Kernel-Erweiterung auf Code-Ebene)
+
+Entwickelt für Ingenieure, die deterministische Alpha-Engines, eigene Risiko-Overlays, Mikrostruktur-Simulatoren und eigenständige Plugin-Pakete schreiben (vollständige Protokollspezifikation in [`docs/PLUGIN_SDK.md`](docs/PLUGIN_SDK.md)):
+
+1. **`PrismPlugin` über 6 Mikrokernel-Erweiterungspunkte implementieren (Hot-Reload & `pip`-Entry-Points)**
+   - Sechs `PluginKind`-Protokolle: `strategy_operator` (Alpha/Gewichtung), `risk_hook` (ausschließlich monotone Verschärfung – `size_scale ∈ [0.0, 1.0]`, physisch unfähig, `KILL_SWITCH` zu umgehen), `agent_channel` (eigene schreibgeschützte MCP-Tools), `data_feed`, `venue_adapter` und `compute_backend`.
+   ```python
+   # plugins/my_cta_alpha/plugin.py (oder privat .prismquant/plugins/my_cta_alpha/plugin.py)
+   from quant_system.harness.protocols import (
+       PluginKind, PluginManifest, PrismPlugin, RiskHookDecision,
+   )
+
+   class MyCtaOperator(PrismPlugin):
+       manifest = PluginManifest(
+           plugin_id="custom.strategy.my_cta_alpha",
+           name="My Causal CTA Operator",
+           version="0.1.0",
+           kind=PluginKind.STRATEGY_OPERATOR,
+       )
+
+       def compute_signal(self, context: dict) -> dict:
+           # Strikt kausal: ausschließlich auf abgeschlossenen historischen Bars in `context` operieren
+           return {"ok": True, "plugin_id": self.manifest.plugin_id, "signals": {...}}
+
+       def evaluate_risk(self, intent: dict) -> RiskHookDecision:
+           # RISK_HOOK erzwingt size_scale in [0.0, 1.0] (nur verschärfen oder ablehnen)
+           return RiskHookDecision(action="TIGHTEN", reason="VOL_SPIKE", size_scale=0.6)
+
+   def register_plugins(registry) -> None:
+       registry.register(MyCtaOperator())
+   ```
+   - Verteilen Sie proprietäre oder Community-Erweiterungen als eigenständige Python-Pakete über `[project.entry-points."prismquant.plugins"]` in Ihrer eigenen `pyproject.toml`.
+2. **Core-Registries, Read-Only-Risiko-Overlays & Queue-Mikrostruktur-Simulation erweitern**
+   - **US-Aktien**: Registrieren Sie rein kausale `target_fn(bars, held) -> dict[str, float]`-Strategien in [`quant_system/strategy/registry.py`](quant_system/strategy/registry.py) (`StrategySpec`) oder komponieren Sie schreibgeschützte mathematische Risikoventile nach dem Vorbild von [`quant_system/strategy/lab_risk_overlay.py`](quant_system/strategy/lab_risk_overlay.py) (RMT Fisher-Rao / 10D-Mannigfaltigkeit / OPRA GEX & SEC 8-K / Chronos Cascade Guard);
+   - **Krypto- & MFT-Research**: Binden Sie direkt an [`cta_engine.py`](quant_system/research_os/cta_engine.py) × [`ConvexityExecutionFSM`](quant_system/prism_core/alpha_x/execution_fsm.py) an und stresstesten Sie Latenzsensitivität sowie Maker-Queue-Fills über [`queue_sim_engine.py`](quant_system/prism_core/pulse_kernel/queue_sim_engine.py) (strikte Price-Time-Priority) + [`two_stage_sim.py`](quant_system/research_os/two_stage_sim.py).
+3. **Verbindliche Engineering- & Statistik-CI-Pipeline**
+   ```bash
+   python scripts/check_module_contracts.py                               # 254-Module-AST-Schichtvertrag (0 Verstöße)
+   ruff check --select F,E9 quant_system prismquant tests examples        # Null fatale statische Defekte
+   pytest -q -m "not slow" tests/quant_system/                            # 910+ vollständige Regressionsabsicherung
+   pquant plugin audit && pquant release-audit                            # Least-Privilege- + Anti-Leak-Prüfung
+   ```
+
+---
+
+## Engineering-Philosophie & Open-Source-Grenzen
+
+### 1. Warum unabhängige Quants auf Pure-Math CTA + Read-Only-LLM setzen sollten (nicht auf „KI-Trading-Bots“)
+
+GitHub ist voller „Autonomous AI Quant“-Dashboards, die kostenlose Tageskerzen an ein LLM verfüttern, vier rollenspielende „Analysten-Agenten“ in Prosa debattieren lassen und am Ende `BUY` oder `SELL` abstimmen. Jeder, der jemals echte Slippage gehandelt hat, weiß, warum das Spielzeug ist:
+
+- **LLMs sagen Tokens voraus, keine nicht-stationären Renditeverteilungen**: Ändern Sie einen Seed oder zwei Prompt-Zeilen, und dieselben Kerzen kippen von Long auf Short – ein seriöses Backtesting ist unmöglich.
+- **Multi-Agenten-Debatten verstärken korreliertes Rauschen (`r ≈ 0.95`)**: Das Verbrennen von API-Tokens und 15 Sekunden Latenz erzeugt keinen unabhängigen statistischen Vorteil.
+- **Risikokontrolle per Freitext scheitert im Flash-Crash**: Wenn ein Markt in 15 Sekunden um 8 % fällt, müssen deterministische Zustandsmaschinen und serverseitige Stops in Millisekunden auslösen – und nicht auf einen streamenden Absatz warten.
+- **Reibungsfreie Backtests verschleiern die Realität**: Wer Spreads, Queue-Priorität, Market Impact und Funding-Carry ignoriert, verwandelt Verlustideen in trügerische 45-Grad-Kapitalkurven.
+
+Einzelpersonen können HFT-Firmen bei Co-Location-FPGAs oder millionenteuren Satellitendaten nicht überbieten. Die tragfähige Architektur für unabhängige Quants lautet: **Pure-Math Multi-Asset CTA für das Exposure, deterministische Zustandsmaschinen für das Überleben und schreibgeschützte LLMs als Hebel für das Research**.
+
+### 2. Unser öffentlicher Strategiefriedhof: 35 Strategien bei Tageslicht verworfen
+
+Die meisten Quant-Repositories löschen gescheiterte Experimente und polieren eine einzelne Kurve für GitHub-Sterne. Wir veröffentlichen unser Falsifikationsarchiv ungeschminkt:
+
+- [`research/data_layer/guard.py`](research/data_layer/guard.py) verriegelt den DuckDB-Loader physisch auf `<= 2024-12-31`; jeder Zugriffsversuch auf versiegelte Holdout-Daten ab `2025+` wirft sofort einen Fehler.
+- [`docs/research/STRATEGY_LIBRARY.md`](docs/research/STRATEGY_LIBRARY.md) und [`falsification_ledger.json`](docs/research/falsification_ledger.json) dokumentieren 7,974 Zeilen vorregistrierter Experimente über Momentum, SEC-PIT-Fundamentaldaten, 9 Runden strikt bereinigten kausalen ML, 1.76M Form-4-Meldungen und 6 Optionsstrategien. Nach 6 statistischen Prüfgates und Deflated-Sharpe-Ratio-(DSR)-Strafen überlebten **0/35 Strategien** (0 von 35).
+- Über 24 MB aufgezeichneter Polymarket-L2-Orderbücher und 659 reale Abrechnungen haben wir nachgewiesen, dass die virale „Binance-Spot-vs.-5-Minuten-Prognosemarkt-Arbitrage“ eine negative Gewinnerwartung hat (die 60s-Chainlink-TWAP-Abrechnung erzeugt bereits vor dynamischen Gebühren und Adverse Selection eine Einzelpunkt-Fehlbepreisungsrate von `8.74%`), und die Strategie auf Slow-Event-Market-Making sowie Options-Volatilitätsflächen umgestellt.
+
+### 3. Open-Source-Grenze: Wir veröffentlichen die Werft, niemals die Fingerabdrücke
+
+Unabhängiger systematischer Handel ist jahrelanges Handwerk. PrismQuant zieht eine dauerhafte Trennlinie:
+
+- **Open Source**: Der vollständige Local-First-Engineering-Stack, die Lumen OS Research Workbench, das DuckDB-Warehouse-Framework, das generische mathematische Gerüst von Pure-Math CTA × Alpha-X, das unabhängige Trading-Terminal, PrismVault, die Plugin-Sandbox, der MCP-Server sowie alle Anti-Lookahead-Sperren.
+- **Dauerhaft privat (niemals veröffentlicht)**: **Private Modell-Fingerabdrücke, persönliche Trainingsprotokolle und Gewichtungs-Checkpoints sowie produktive Live-Strategie- und Parameter-Fingerabdrücke.**
+
+Ein öffentliches GitHub-Repo mit schlüsselfertigen Live-Parameter-Fingerabdrücken kann nicht überleben – Crowding und Adverse Selection würden jeden Edge binnen Tagen zerstören. Wir stellen die Werft als Open Source bereit, damit Sie Ihr eigenes privates Alpha bauen, falsifizieren und weiterentwickeln können.
+
+**Unabhängiges Quant-Trading ist ein mehrjähriger Marathon, kein Wochenendsprint.** Das „Training“ einer belastbaren persönlichen Pure-Math-CTA-Strategie bedeutet niemals drei Stunden GPU-Fitting gefolgt von sofortigem Live-Handel – eine krisenfeste persönliche CTA benötigt typischerweise **6–18 Monate (oft 1–2 Jahre)** disziplinierter Out-of-Sample-Iteration über echte Marktregime hinweg:
+
+| Phase | Realistischer Zeitbedarf | Was wirklich passiert (und warum Abkürzungen scheitern) |
+| :--- | :--- | :--- |
+| **Phase 1 · Infrastruktur & saubere PIT-Daten** | **2–4 Wochen** *(durch PrismQuant auf ~1 Tag verkürzt)* | Aufbau leckagefreier Datenlager, realistischer Gebühren-/Slippage-/Funding-Buchhaltung, Tresore und Kill-Switches |
+| **Phase 2 · Hypothesen-Falsifikation & Blind-OOS** | **1–3 Monate** | Stresstests über gesperrte 80/20-Splits und Walk-Forward-Folds – über 90 % schöner Backtests scheitern hier |
+| **Phase 3 · Forward-Paper-Soak & Reality Gap** | **3–6 Monate** | 24/7-Paper- & Shadow-Betrieb über Trend-, Seitwärts- und Crash-Regime zum Abgleich realer Slippage gegen Simulation |
+| **Phase 4 · Mikro-Kapital-Live-Nachtraining** | **6–12+ Monate** | Minimaler Echtgeldeinsatz (`$100–$1,000`) unter realer Order-Queue, Funding-Shifts und Regimewechseln – behutsam kalibrieren, bevor skaliert wird |
+
+PrismQuant spart Ihnen Monate an Infrastruktur-Boilerplate und versteckten Ausführungsfehlern – doch **die reale Zeit und Disziplin zum Beweis echten Out-of-Sample-Alphas kann kein Code für Sie überspringen.**
+
+### 4. Warum wir niemals chinesische A-Aktien oder Hongkong-Aktien unterstützen
+
+**PrismQuant unterstützt weder chinesische A-Aktien noch Hongkong-Aktien, plant keinerlei Anpassung und rät Nutzern ausdrücklich davon ab, selbstständig A-Aktien-Broker-Adapter einzubinden.** Sieben strukturelle Hürden benachteiligen unabhängige Desktop-Quants dort systematisch:
+
+| Strukturelle Hürde | Auswirkung auf unabhängigen systematischen Handel |
+| :--- | :--- |
+| **`T+1`-Abwicklungssperre** | Ein fehlgeschlagener Intraday-Einstieg lässt sich erst am nächsten Handelstag glattstellen und erzwingt blindes Overnight-Gap-Risiko |
+| **Tägliche Kurslimit-Schwarze-Löcher** | Limit-Down-Warteschlangen drücken die Stop-Loss-Ausführungswahrscheinlichkeit auf `0%` und entkräften kontinuierliche VaR- und Drawdown-Modelle |
+| **Asymmetrische Leerverkäufe** | Wertpapierleihe für Privatanleger ist knapp, teuer und unterliegt plötzlichen Regulierungsstopps – marktneutrale Long/Short-Konstruktionen brechen zusammen |
+| **Extrem schwer fassbares & kurzlebiges Momentum** | A-Aktien-Momentum-Faktoren sind durch spekulatives Limit-Up-Chasing, plötzliche Politikmeldungen und abrupte Sektorrotation extrem verrauscht, kaum sauber zu extrahieren und verfallen nach kürzester Halbwertszeit |
+| **Kapitalfalle für Kleinanleger (< 2 Mio. RMB / ~280 Tsd. USD)** | Ohne Großkapital (≥ 2 Mio. RMB) führen Terminal-Hürden, Transaktionskosten, fehlende Absicherung und Co-Location-Hedgefonds dazu, dass Retail-Quant in A-Aktien praktisch Kapital an Gegenparteien verschenkt |
+| **Geschlossene Terminals & Co-Location-Wettrüsten** | Proprietäre Windows-Terminals mit hohen Mindestanforderungen (QMT/Ptrade) und Storno-Limits gegen börsennahe institutionelle FPGA-Queues |
+| **Hongkonger Stempelsteuer & dünne Mid-Caps** | Beidseitige Stempelsteuer, Abgaben und Board-Lots drücken die meisten mittel- bis hochfrequenten Retail-Erwartungswerte schon vor Slippage ins Minus |
+
+PrismQuant konzentriert 100 % seiner Entwicklungsarbeit auf globale Märkte mit offenen APIs, `T+0`-Abwicklung und zweiseitiger Handelbarkeit, in denen unabhängige Entwickler faire Wettbewerbsbedingungen vorfinden: **US-Aktien, 24/7 Krypto-Derivate und On-Chain-Prognosemärkte**.
+
+---
+
+## Ehrliche Reifegrad-Offenlegung
+
+- **Einsatzbereit für Research & Paper-Trading**: PIT-Anti-Lookahead-Loader, H1–H35-Falsifikationsregister, 5-modulige **Lumen OS 1.0**-Workbench + DuckDB L2/L3-Warehouse (mit georesilientem Bybit/OKX Funding & OI), Dual-Markt-Paper-Engines (**Pure-Math CTA × Alpha-X v3**), **8-sprachiges** Web-/CLI-Terminal & unabhängiges Trading-Terminal, PrismVault Zero-Trust-Tresor, Subprozess-Plugin-Sandbox, nativer MCP-Server + 7-Client-Skill-Packs, M1-Supervisor / M3-Soak- & Go-Live-Gate sowie 910+ Pytest-Regressionstests.
+- **Live-Ausführungspfade (Experimentell, standardmäßig deaktiviert)**: Sämtliches Live-Order-Routing bleibt standardmäßig abgeschaltet. Betreiben Sie Paper-Forward-Tests kontinuierlich über **30–90 Tage** (`pquant soak status`), prüfen Sie realisierte Slippage sowie Drawdowns und bestehen Sie `pquant go-live check`, bevor Sie echtes Kapital riskieren.
+- **Bekannte Grenzen (v0.11.0)**: (1) Unter den Krypto-Börsen wurden bislang nur Binance / Bybit / OKX gegen Live-Fehlerszenarien gehärtet; die Live-Freischaltung von Bitget bleibt gesperrt, da Auszahlungsberechtigungen nicht remote verifizierbar sind; Live-Einstiege bei Gate.io / KuCoin bleiben ohne börsenseitige Stops deaktiviert; Hyperliquid ist schreibgeschützt; Alpaca / Tradier sind nur auf Client-Ebene angebunden. (2) Der schreibgeschützte private Binance-User-Data-WS sowie der periodische Abgleich zwischen Börsen- und Lokalpositionen sind implementiert und standardmäßig deaktiviert (platzieren niemals Orders). (3) `deploy/cloud-executor/` liefert ausschließlich Deployment-Vorlagen und signiertes Control-Plane-Scaffolding; ein Cloud-Daemon ist nicht enthalten. (4) Ohne echte DuckDB-Warehouse-Daten fällt Lumen OS auf synthetische Demodaten zurück, wobei Champion-Promotion und Live-Vorschläge gesperrt sind. (5) Workspace-Plugins unter `.prismquant/plugins/` werden niemals automatisch ausgeführt, solange `PRISMQUANT_TRUST_USER_PLUGINS=1` nicht explizit gesetzt ist.
+
+---
+
+## Dokumentation
+
+- [Architektur-Whitepaper (`ARCHITECTURE.md`)](ARCHITECTURE.md) · [Industrial Quant Blueprint (`docs/INDUSTRIAL_QUANT_BLUEPRINT.md`)](docs/INDUSTRIAL_QUANT_BLUEPRINT.md)
+- [Sicherheit & PrismVault (`SECURITY.md`)](SECURITY.md) · [Plugin-SDK (`docs/PLUGIN_SDK.md`)](docs/PLUGIN_SDK.md) · [Plugin-Sandbox (`docs/SANDBOX.md`)](docs/SANDBOX.md) · [Plugin-Berechtigungen (`docs/PLUGIN_SECURITY.md`)](docs/PLUGIN_SECURITY.md) · [Modul-Schichtverträge (`docs/MODULE_CONTRACTS.md`)](docs/MODULE_CONTRACTS.md)
+- [Aussagen & Nachweise (`docs/CLAIMS.md`)](docs/CLAIMS.md) · [Ausführungsrealismus (`docs/EXECUTION_REALISM.md`)](docs/EXECUTION_REALISM.md) · [Release-Signierung (`docs/RELEASE_SIGNING.md`)](docs/RELEASE_SIGNING.md) · [Go-Live-Runbook (`docs/GO_LIVE_RUNBOOK.md`)](docs/GO_LIVE_RUNBOOK.md)
+- [Einsteiger-Tutorial (`docs/BEGINNER_TUTORIAL_EN.md`)](docs/BEGINNER_TUTORIAL_EN.md) · [Live-Trading-Handbuch (`docs/LIVE_TRADING_MANUAL_EN.md`)](docs/LIVE_TRADING_MANUAL_EN.md) · [CLI-Spickzettel (`docs/commands/COMMANDS_EN.txt`)](docs/commands/COMMANDS_EN.txt) · [Benutzerhandbuch (`docs/USER_MANUAL.md`)](docs/USER_MANUAL.md)
+- [H1–H35-Falsifikationsarchiv (`docs/research/STRATEGY_LIBRARY.md`)](docs/research/STRATEGY_LIBRARY.md) · [Maschinenlesbares Register (`falsification_ledger.json`)](docs/research/falsification_ledger.json)
+- [Mitwirken (`CONTRIBUTING.md`)](CONTRIBUTING.md) · [Apache-2.0-Lizenz (`LICENSE`)](LICENSE)
+
+---
+
+> **Haftungsausschluss**: PrismQuant dient ausschließlich der quantitativen Finanzforschung, der Software-Engineering-Ausbildung und der Paper-Simulation. Nichts in diesem Repository stellt eine Anlageberatung oder Gewinngarantie dar. Finanzmärkte bergen erhebliche Kapitalverlustrisiken; jeder Live-Einsatz erfolgt vollständig auf eigenes Risiko des Betreibers.

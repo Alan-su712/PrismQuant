@@ -1,0 +1,377 @@
+<div align="center">
+
+<p>
+  <img src="docs/assets/logo_github.svg" width="88" height="88" alt="PrismQuant Logo" />
+  &nbsp;&nbsp;&nbsp;
+  <img src="docs/assets/lumen_os_logo.svg" width="88" height="88" alt="Lumen OS 1.0 Logo" />
+</p>
+
+# PrismQuant · Lumen OS 1.0
+
+### 本地优先的开源量化研究与交易操作系统
+
+**A [PRISM Studio](https://github.com/prismquant-studio) project · 基于 Lumen OS 1.0 · 为独立量化交易者打造的机构级研究与执行底座**
+
+[English](README.md) · **简体中文** · [繁體中文](README_ZH_TW.md) · [日本語](README_JA.md) · [한국어](README_KO.md) · [Deutsch](README_DE.md) · [Français](README_FR.md) · [Español](README_ES.md)
+
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-2563EB.svg)](LICENSE)
+[![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg?logo=python&logoColor=white)](pyproject.toml)
+[![Lumen OS 1.0: Pure-Math CTA × Alpha-X v3](https://img.shields.io/badge/Lumen%20OS%201.0-Pure--Math%20CTA%20%C3%97%20Alpha--X%20v3-0A9EDC.svg)](ARCHITECTURE.md)
+[![i18n: 8 Languages Web & CLI](https://img.shields.io/badge/i18n-8%20Languages%20(Web%20%26%20CLI)-6366F1.svg)](docs/BEGINNER_TUTORIAL.md)
+[![AI Agents: MCP + 7 Clients](https://img.shields.io/badge/AI%20Agents-MCP%20%C2%B7%207%20Clients-7C3AED.svg)](ARCHITECTURE.md)
+[![Local-First: PrismVault](https://img.shields.io/badge/Local--First-PrismVault-10B981.svg)](SECURITY.md)
+[![Markets: US Equities · Crypto · Prediction](https://img.shields.io/badge/Markets-US%20Equities%20%C2%B7%20Crypto%20%C2%B7%20Prediction-F59E0B.svg)](ARCHITECTURE.md)
+
+[这是什么](#prismquant-是什么) · [系统架构](#系统架构) · [核心能力](#核心能力) · [快速开始](#快速开始) · [造船指南](#造船指南如何打造你的专属策略) · [设计哲学与开源红线](#设计哲学与开源红线) · [成熟度披露](#诚实成熟度披露) · [文档索引](#文档索引)
+
+</div>
+
+---
+
+## PrismQuant 是什么？
+
+**PrismQuant** 是一套完全运行在你自己电脑上的 **开源、本地优先（Local-First）量化研究与执行操作系统**。
+
+它将现代量化交易最核心的五个环节收拢进一套单机工程底座：**DuckDB L2/L3 富数据仓**、**Lumen OS 五大研究实验室**、**纯数学多资产 CTA × Alpha-X 凸性执行引擎**、**多市场独立下单终端**，以及 **PrismVault 零信任本地金库 + 原生 MCP AI 协作接口**。数据、策略源码、券商密钥与执行状态全部留在本地，不托管密钥，不收订阅费，也没有“黑盒 AI 喊单”噱头。
+
+| 维度 | PrismQuant 提供的工程底座 |
+| :--- | :--- |
+| **覆盖市场** | 美股现货与 ETF（Schwab / IBKR / Alpaca / Tradier）、7×24 加密永续合约（Binance / Bybit / OKX 等）、链上预测市场（Polymarket Route A） |
+| **决策与执行双核** | **Pure-Math CTA × Alpha-X v3**（`1h/4h/1d` 柔和多周期合成 + 截面动量 + Bybit/OKX 真实资金费率/OI + Ledoit-Wolf QP + 目标波动率杠杆）× **`ConvexityExecutionFSM`**（Maker 0.02% 降费 + ATR 硬止损 + 保本后 `+1.80R` 赢家加仓 + 移动止盈） |
+| **研究操作系统** | **Lumen OS 1.0**：DuckDB L2/L3 本地富数据仓、防前视 Point-in-Time 硬锁、AST 安全因子实验室、真实逐笔 Footprint、4-State 因果 HMM、80/20 硬锁盲测与多折 Walk-Forward |
+| **多语言与交互终端** | Web 看板与 CLI 全面支持 **8 语种零刷新实时切换**（简中 / 繁中 / EN / 日本語 / 한국어 / Deutsch / Français / Español）、双层动态流光珠光白/深邃极光主题、真毛玻璃通知中心与多标签页渠道隔离 |
+| **安全与风控工程** | **PrismVault**（Argon2id + AES-256-GCM + TOTP + HMAC 审计链）、子进程权限沙箱、全局 `KILL_SWITCH`、M1 多服务监督器、M3 30 天浸泡与实盘上线门禁 |
+| **AI 协作边界** | 原生 **STDIO MCP Server**（一键对接 Claude Code / Cursor / Codex 等 7 大客户端）+ 只读 AI 科研审稿官；**LLM 严禁接触实盘下单键** |
+
+---
+
+## 系统架构
+
+PrismQuant 采用严格分层的本地优先架构，每一层之间通过确定性契约与安全边界物理隔离：
+
+```mermaid
+flowchart TB
+    subgraph L1["1. 数据接入与 DuckDB L2/L3 富数据仓（防前视硬锁）"]
+        D1["美股行情<br/>Schwab / Yahoo BVC / VIX / OPRA GEX"]
+        D2["加密现货与衍生品<br/>Binance Vision 免451 · Bybit/OKX 真实 Funding & OI"]
+        D3["链上与宏观<br/>Polymarket L2 盘口 · Deribit 期权曲面"]
+        W[("DuckDB L2/L3 本地富数据仓<br/>+ research/data_layer/guard.py PIT 红线")]
+        D1 & D2 & D3 --> W
+    end
+
+    subgraph L2["2. Lumen OS 量化研究台（80/20 硬锁盲测）"]
+        R1["Overview · 6 因子截面动量赛马"]
+        R2["Features · 逐笔 Footprint & 防泄漏树筛选"]
+        R3["Factor Lab · AST 沙盒公式验台 & 去重矩阵"]
+        R4["Regime · 4-State 严格因果 HMM 体制识别"]
+        R5["Strategy · 三级风控桥归因 & 多折 Walk-Forward"]
+        W --> R1 & R2 & R3 & R4 & R5
+    end
+
+    subgraph L3["3. 确定性决策与凸性执行双核"]
+        CTA["Pure-Math CTA 战略大脑<br/>1h/4h/1d 多周期 · Ledoit-Wolf QP · 目标波动率杠杆"]
+        FSM["Alpha-X ConvexityExecutionFSM<br/>Maker Post-Only · ATR 硬止损 · 保本 · 赢家加仓 · 移动止盈"]
+        CHRONOS["PrismChronos 64B HLC WAL 确定性内核"]
+        R5 -->|审验通过配方| CTA --> FSM --> CHRONOS
+    end
+
+    subgraph L4["4. 零信任安全、沙箱与运维监督层"]
+        VAULT["PrismVault 零信任金库<br/>Argon2id + AES-256-GCM + TOTP"]
+        SANDBOX["独立子进程插件沙箱<br/>审计钩子 + 最小权限清单"]
+        OPS["M1 InitSupervisor · M3 Soak/Go-Live 门禁 · 全局 KILL_SWITCH"]
+        VAULT & SANDBOX & OPS -. 硬门禁守护 .-> FSM
+    end
+
+    subgraph L5["5. 交互终端与只读 AI 协作界面"]
+        WEB["Web 监控看板 :8770 · Lumen OS 1.0<br/>多标签页渠道隔离 · 8 语种实时切换 · 动态流光玻璃"]
+        TERM["独立下单终端<br/>防串台交互 K 线 · L2/L1 盘口 · 四重实盘安全门"]
+        MCP["原生 STDIO MCP Server + 只读 AI 审稿官<br/>7 大 AI 客户端 · 严禁触碰实盘下单"]
+        WEB & TERM <--> FSM
+        MCP -. 只读审稿 / 巡检 / 科研 .-> L2
+    end
+```
+
+**四条不可越界的职责分工：**
+- **数学管方向与仓位**：`Pure-Math CTA` 用确定性协方差收缩与目标波动率模型求解暴露，零随机幻觉，随时可逐行复现。
+- **状态机管止损与生死**：`ConvexityExecutionFSM` 毫秒级守护硬止损、强平安全距、保本锁利与赢家安全加仓，绝不把风控交给自然语言。
+- **AI 管只读科研与运维**：LLM 与 MCP 客户端专职审阅样本外衰退、提炼公告与编写验证代码，**物理隔绝实盘下单权限**。
+- **人握最终急停钥匙**：`PrismVault` + 全局 `KILL_SWITCH` + 四重实盘确认门禁，任何时刻一条命令即可封存密钥并全线熔断。
+
+---
+
+## 核心能力
+
+### 1. Lumen OS：告别「裸 K 线」的五大研究实验室
+- **Overview · 截面与动量赛马**：严格按 **80% 样本内 / 20% 硬锁样本外（OOS）** 切分，对 6 大核心因子（`CSMOM`、`TSMOM`、`OFI-Mom`、`OI-FR`、`Resid-Mom`、`Micro-Pulse`）同屏输出 5 档分组净值与滚动 RankIC。
+- **Features · 真实逐笔 Footprint & 防泄漏筛选**：聚合真实主动买卖额与价格停留时长，量化前半/后半 `VAL / POC / VAH` 价值区偏移与扫单吸收区；强制 `TimeSeriesSplit + Embargo + 折内标准化` 计算样本外置换重要度与 PDP。
+- **Factor Lab · AST 安全公式实验室**：无 `eval` 风险的 AST 沙盒公式求值，一键产出 **0–100 综合罗盘**、8 项核心统计指标（含自相关修正 `Neff t-stat`）、多因子共线性去重矩阵（标出 `|r| ≥ 0.70` 冗余对）与持久化 `Saved Runs`。
+- **Regime · 4-State 严格因果 HMM**：只在样本内拟合参数、全段执行纯前向滤波 $P(S_t \mid X_{1:t})$，输出上升 / 下跌 / 震荡 / 高波四态色带、马尔可夫转移矩阵与分体制盈亏拆账。
+- **Strategy · 三级风控桥与 7×24 自动科研调度**：逐层拆解「Tier 1 裸信号 → Tier 2 Ledoit-Wolf + QP + HMM 风险桥 → Tier 3 扣完真实手续费/滑点/方向性资金费率」，支持多折 Walk-Forward 与一键推入独立 **模拟盘前向影跑（Shadow Paper Track）** 监测实盘落差。
+
+### 2. 多市场双核引擎与独立下单终端
+- **Web 多标签页渠道隔离（`http://127.0.0.1:8770/`）**：Web 看板与 CLI 原生支持 **8 语种实时切换**（简体中文 / 繁體中文 / English / 日本語 / 한국어 / Deutsch / Français / Español）；内置清透珠光白 & 深邃极光双主题与双层动态流光背景、真毛玻璃通知中心、光学旗舰「关于系统」面板；可同时打开 `?venue=schwab` 盯美股与 `?venue=binance` 跑加密，状态彻底隔离。
+- **美股传统金融（TradFi）**：对接 Schwab / IBKR / Alpaca / Tradier，默认接入 `pure_math_cta`（无本地 LLM 硬依赖，防御腿 `SHY` 豁免单股 2% 限制），并内置 `broad_quant_50`、`intraday_pulse` 及前沿实验室（10D 流形、符号自进化 `SE-SymEvo`、2008 黑天鹅压力沙盒）。
+- **7×24 加密衍生品（Crypto Omni）**：支持免 451 `binance.vision` K 线 + Bybit V5 / OKX V5 真实 Funding/OI 自动容灾；默认运行 **`low_friction_mtf_1h_v3_derivs`**（`1h/4h/1d` 柔和多周期合成、12h 低频调仓节流、锯齿震荡市拒开仓、`Maker 0.02%` 挂单降费与 `+1.80R` 保本后赢家安全加仓）；配备跨币种防串台与固定操控栏交互 K 线，以及 `PrismChronos` 64B 定长 HLC WAL 确定性内核（本机实测写入 ~3.8M eps / 校验 ~12.7M eps，可用 `pquant chronos-bench` 复测）。
+- **独立下单终端（Trading Terminal）**：交互式多周期 K 线（SMA/EMA/BOLL/VWAP/MACD/RSI）、全市场即时搜索、加密直连公开 WS 盘口（L2 depth10 + aggTrade）、美股明示 `feed_source` 的 L1 代理报价；实盘下单由 `KILL_SWITCH` + `PrismVault` + 单笔限额 + 手输标的二次确认四重门禁把守。
+- **预测市场（Route A）**：基于 659 场 Polymarket 实盘盘口证伪重构，聚焦 Deribit 期权曲面定价、慢速事件盘 0 费率官方 LP 做市与全腿核验组合套利。
+
+### 3. 零信任安全、子进程插件沙箱与 AI Agent 共驾
+- **PrismVault 零信任本地金库**：Argon2id + AES-256-GCM 加密凭据、TOTP 双因素与防篡改 HMAC 审计链，支持定时自动封存或本机永久解封，一条命令清零内存密钥。
+- **独立子进程插件沙箱（M2）**：Python 审计钩子拦截越权文件/网络/子进程调用（含 `os.open` 写位与符号链接防护），插件权限严格受限于 `plugin.json` 最小声明清单。
+- **原生 MCP Server + 7 大 AI 客户端**：运行 `pquant agent init --client all` 一键导出 Claude Code / Cursor / Codex / Antigravity / OpenCode / Pi / DeepSeek Harness 配置与技能包（默认 Tier-0 只读）。
+
+---
+
+## 快速开始
+
+> 📋 **三语纯文本命令行速查手册（直接打开复制即用）**：  
+> [简体中文 (`COMMANDS_ZH_CN.txt`)](docs/commands/COMMANDS_ZH_CN.txt) · [繁體中文 (`COMMANDS_ZH_TW.txt`)](docs/commands/COMMANDS_ZH_TW.txt) · [English (`COMMANDS_EN.txt`)](docs/commands/COMMANDS_EN.txt)
+
+### ⚡ 5 秒零密钥体验
+
+无需券商账号或 API Key，克隆后 2 秒直接验证数学算子、防前视守卫与队列撮合内核（也可直接打开交互式 Notebook [`examples/PrismQuant_Math_and_PIT_Quickstart.ipynb`](examples/PrismQuant_Math_and_PIT_Quickstart.ipynb)）：
+
+```bash
+git clone https://github.com/Alan-su712/PrismQuant.git
+cd PrismQuant
+python examples/quickstart_demo.py
+```
+
+### 🚀 5 分钟本地完整启动（Python ≥ 3.11）
+
+```bash
+git clone https://github.com/Alan-su712/PrismQuant.git
+cd PrismQuant
+
+python -m venv .venv
+# Windows PowerShell: .\.venv\Scripts\Activate.ps1
+# Linux / macOS:      source .venv/bin/activate
+pip install --upgrade pip && pip install -e .
+# 可选：CPU 加速包（Numba HMM 内核；3k 根回测 9.7s → 1.6s）
+# pip install -e ".[accel-cpu]"
+
+# 1. 初始化本地 DuckDB 富数据仓（零网络演示数据 或 在线同步真实 1h 行情 + Funding/OI）
+pquant data init --demo --market all
+# pquant data sync --market crypto --interval 1h --limit 2000
+pquant data status
+
+# 2. 一键拉起 Web 看板 (8770) + 美股/加密双市场模拟盘（M1 多服务监督器托管）
+pquant up --all-markets --port 8770
+
+# 3. 浏览器多标签页独立访问
+#    美股工作区：http://127.0.0.1:8770/?venue=schwab
+#    币安工作区：http://127.0.0.1:8770/?venue=binance
+```
+
+### 常用运维、回测与门禁命令
+
+```bash
+pquant service status                          # 查看看板与双市场模拟盘运行状态
+pquant service logs --name dashboard --tail 80 # 查看实时日志
+pquant service stop                            # 优雅停止全部托管服务
+pquant backtest --mode cta --market crypto --interval 1h --limit 2000  # CLI 快速 CTA 回测
+pquant reset-paper                             # 归档旧账本，以 $10,000 干净重置模拟盘
+pquant console --lang zh-CN                    # 8 语种交互式开发者操作台 (zh-CN/zh-TW/en/ja/ko/de/fr/es)
+pquant soak status && pquant go-live check     # 查看 30 天浸泡证据与实盘上线门禁
+pquant mcp                                     # 启动原生 STDIO MCP Server
+pquant health                                  # 100% 只读全系统体检
+```
+
+<details>
+<summary><strong>⚡ 展开查看：Windows 开机自启 · 批处理 · Makefile · Docker · 金库/沙箱/分域名代理</strong></summary>
+
+#### Windows 开机自启（PowerShell 模板）
+```powershell
+$action  = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -WindowStyle Hidden -File `"$PWD\scripts\autostart_up.ps1`""
+$trigger = New-ScheduledTaskTrigger -AtLogOn
+Register-ScheduledTask -TaskName "PrismQuant-AutoStart" -Action $action -Trigger $trigger -Description "PrismQuant dashboard + dual-market paper engines"
+Start-ScheduledTask -TaskName "PrismQuant-AutoStart"
+```
+
+#### Linux / macOS (`Makefile`) & Docker Compose
+```bash
+make setup && make dashboard    # 安装环境并启动 127.0.0.1:8770
+make paper && make crypto       # 分别启动美股与 7×24 加密模拟盘
+make bench && make test         # 运行自研内核基准与完整 Pytest 回归
+
+docker compose up -d prismquant-dashboard
+docker compose --profile paper up -d
+```
+
+#### 安全金库、AI Agent、插件沙箱与连通性诊断
+```bash
+pquant vault --action status         # 查看 PrismVault 封存状态与 HMAC 审计链
+pquant vault --action seal           # 立即封存金库、清零内存密钥并降级模拟盘
+pquant kill && pquant resume         # 激活 / 解除全局 KILL_SWITCH
+pquant agent init --client all       # 一键导出 7 大 AI Agent 客户端 MCP 配置与 SKILL.md
+pquant plugin audit                  # 审计插件权限声明
+pquant plugin sandbox --path plugins/example_volatility_guard --method health
+pquant channel-doctor                # 逐渠道直连/代理连通性自检（支持 --json）
+pquant release-audit                 # 发布前敏感数据/权重/密钥扫描
+```
+
+#### 分域名代理路由（当直连与代理需要分流时）
+```powershell
+$env:PRISMQUANT_PROXY_RULES = "api.schwabapi.com=direct;*.binance.com=proxy;*.yahoo.com=proxy"
+# 或写入 .runtime/proxy_rules.json: {"rules": ["api.schwabapi.com=direct", "*.binance.com=proxy"]}
+```
+
+</details>
+
+---
+
+## 造船指南：如何打造你的专属策略
+
+PrismQuant 开源的是经得起实盘折腾的 **“造船厂”**，而不是挂在首页人人同质化收割的“万能参数”。无论你是想借力本地 AI 快速验证灵感，还是本身就是资深量化程序员，都可以沿着以下**双轨路径**把你自己的私有 Alpha 接入系统——**私有策略放进 `.prismquant/plugins/` 天然被 `.gitignore` 隔离，既能随主仓库平滑升级，又 100% 守住你的私有策略指纹**。
+
+### 轨道 A · 独立交易者 & 快速原型（本地 AI Coding Agent 共驾 5 步闭环）
+
+与其他“让 LLM 直接发买卖单”的伪 AI 量化项目截然相反，PrismQuant 的正确用法是：**让你的本地 AI Coding Agent 帮你写确定性纯数学插件，再用造船厂的防前视盲测、子进程沙箱与模拟浸泡门禁铁面无私地拷打验真。**
+
+1. **一键接入你的本地 AI Agent（共驾就位）**：
+   ```bash
+   # 为 Claude Code / Cursor / Codex / Antigravity / OpenCode / Pi / DeepSeek Harness 生成原生 MCP 配置与 SKILL.md
+   pquant agent init --client all
+   ```
+   接入后，你的 AI Agent 自动拥有只读查询数据仓、运行回测与体检的能力，且**架构上物理隔绝实盘下单键**。
+2. **生成零侵入策略 / 风控插件脚手架**（无需修改内核源码）：
+   ```bash
+   # 公开分享放入 plugins/；绝密私有策略放入 .prismquant/plugins/（永不误传 Git）
+   pquant plugin scaffold my_cta_alpha --kind strategy_operator
+   ```
+3. **直接粘贴给你的本地 AI Agent 开始共驾开发**（可直接复制使用的黄金 Prompt 模板）：
+   > *“请阅读 `docs/PLUGIN_SDK.md`、`quant_system/research_os/cta_engine.py` 与示范插件 `plugins/example_volatility_guard/`。在 `.prismquant/plugins/my_cta_alpha/` 为我实现一个严格因果、零未来函数的多周期动量与资金费率 CTA 算子，补齐 pytest 单元测试，并用 `pquant backtest` 和 `pquant plugin sandbox` 跑完样本外验证，输出夏普、最大回撤、换手磨损与过拟合风险诊断。”*
+   - 你也可以先在网页 **Lumen OS 1.0 → Factor Lab** 里用无 `eval` AST 公式 1 秒跑出 **0–100 因子体检罗盘** 与共线性去重矩阵，筛出有效因子后再交给 AI 封装成插件。
+4. **过三道造船厂“硬质检台”**（把 99% 过拟合伪 Alpha 提前枪毙）：
+   ```bash
+   pquant backtest --mode cta --market crypto --interval 1h --limit 2000   # 样本外硬锁 + 扣费滑点验算
+   pquant plugin audit                                                    # 审计最小权限声明
+   pquant plugin sandbox --path plugins/my_cta_alpha --method health      # 独立子进程沙箱验身
+   ```
+5. **影子影跑 → 30–90 天模拟浸泡 → 上线门禁**：
+   在 Lumen OS Strategy 一键推入 **Forward Shadow Paper Track** 监测实盘滑点落差（Reality Gap），挂机浸泡 30–90 天后运行 `pquant soak status && pquant go-live check`，全部绿灯再谈小额实盘。
+
+### 轨道 B · 专业量化研究员 & 系统工程师（代码级内核扩展路径）
+
+面向习惯直接手写数学引擎、自定义微结构仿真与独立分发策略包的资深开发者（完整接口文档见 [`docs/PLUGIN_SDK.md`](docs/PLUGIN_SDK.md)）：
+
+1. **实现 `PrismPlugin` 协议（6 大微内核扩展点，支持热插拔与 `pip` 独立分发）**
+   - 六大 `PluginKind`：`strategy_operator`（自定义因子/权重引擎）、`risk_hook`（只允许单向收紧的风控阀，物理禁止放大风险或绕过 `KILL_SWITCH`）、`agent_channel`（动态注册新 MCP 工具）、`data_feed`（行情/另类数据源）、`venue_adapter`（新券商/交易所适配）、`compute_backend`（CPU/GPU 算力后端）。
+   ```python
+   # plugins/my_cta_alpha/plugin.py (或私有目录 .prismquant/plugins/my_cta_alpha/plugin.py)
+   from quant_system.harness.protocols import (
+       PluginKind, PluginManifest, PrismPlugin, RiskHookDecision,
+   )
+
+   class MyCtaOperator(PrismPlugin):
+       manifest = PluginManifest(
+           plugin_id="custom.strategy.my_cta_alpha",
+           name="My Causal CTA Operator",
+           version="0.1.0",
+           kind=PluginKind.STRATEGY_OPERATOR,
+       )
+
+       def compute_signal(self, context: dict) -> dict:
+           # 严格因果：仅使用 context 中当前已收盘历史序列，严禁偷看未来 bar
+           return {"ok": True, "plugin_id": self.manifest.plugin_id, "signals": {...}}
+
+       def evaluate_risk(self, intent: dict) -> RiskHookDecision:
+           # RISK_HOOK 强制 size_scale ∈ [0.0, 1.0]，只可收紧/拒单
+           return RiskHookDecision(action="TIGHTEN", reason="VOL_SPIKE", size_scale=0.6)
+
+   def register_plugins(registry) -> None:
+       registry.register(MyCtaOperator())
+   ```
+   - 如需作为独立私有仓库分发，在自己包的 `pyproject.toml` 中声明 `[project.entry-points."prismquant.plugins"]`，`pip install` 后主内核自动挂载。
+2. **直连核心策略注册表、风控叠加层与两阶段队列仿真**
+   - **美股策略扩展**：在 [`quant_system/strategy/registry.py`](quant_system/strategy/registry.py) 按 `StrategySpec` 契约注册严格因果纯函数 `target_fn(bars, held) -> dict[str, float]`；或参照 [`quant_system/strategy/lab_risk_overlay.py`](quant_system/strategy/lab_risk_overlay.py)（RMT Fisher-Rao / 十维流形 / OPRA GEX & SEC 8-K / Chronos 雪崩反挡车）接入只读风控阀门；
+   - **加密微结构 & 中高频研究**：直接对接 [`cta_engine.py`](quant_system/research_os/cta_engine.py) × [`ConvexityExecutionFSM`](quant_system/prism_core/alpha_x/execution_fsm.py)，并用 [`queue_sim_engine.py`](quant_system/prism_core/pulse_kernel/queue_sim_engine.py)（严格 Price-Time Priority 队列撮合）与 [`two_stage_sim.py`](quant_system/research_os/two_stage_sim.py) 做延迟注入与 Maker 排队成交仿真。
+3. **强制工程与统计回归门禁（本地 & CI 一条龙）**
+   ```bash
+   python scripts/check_module_contracts.py                               # 254 模块 AST 分层依赖 0 违规
+   ruff check --select F,E9 quant_system prismquant tests examples        # 零致命语法/未定义缺陷
+   pytest -q -m "not slow" tests/quant_system/                            # 910+ 全仓回归守护
+   pquant plugin audit && pquant release-audit                            # 权限最小化 + 防私有数据外泄
+   ```
+
+---
+
+## 设计哲学与开源红线
+
+### 1. 为什么个人量化只适合「纯数学 CTA + 只读 LLM」，而不是伪 AI 喊单？
+
+GitHub 上充斥着大量给大模型套一层华丽前端、捏出几个“分析师 Agent”互相写小作文投票 `BUY/SELL` 的量化项目。只要拿真金白银跑过实盘就会明白，这类方案在工程和统计上根本站不住脚：
+
+- **LLM 是文本条件概率模型，不是金融时序定价器**：换个随机种子或改两句 Prompt，同一段行情上午喊满仓做多、下午就能劝你反手做空，连可复现回测都做不到。
+- **多 Agent 辩论只是把相关性 `0.95` 的同源噪音放大四倍**：烧掉高额 Token 与十几秒延迟，不会凭空变出样本外 Alpha。
+- **自然语言扛不住插针风控**：15 秒暴跌 8% 时，确定性状态机和服务端硬止损必须在毫秒级砍仓，等不到“AI 风控官”流式输出完风险提示。
+- **忽略微结构与交易成本**：大多数玩具脚本用免费日线裸 K 算零滑点瞬时成交，掩盖了点差、滑点冲击与资金费率的致命磨损。
+
+对独立交易者而言，拼不过高频机构的微秒 FPGA，也买不起百万美元级另类数据，唯一经得起时间检验的路径就是：**确定性纯数学 CTA 做配置 + 凸性微结构状态机管执行 + 只读 LLM 提效科研与运维**。
+
+### 2. 公开留存的“证伪墓碑”：当众枪毙 35 个策略
+
+绝大多数开源量化仓库只挑一条好看的 45 度曲线贴在首页。PrismQuant 把失败档案原封不动公开在仓库里：
+
+- [`research/data_layer/guard.py`](research/data_layer/guard.py) 在 DuckDB 读取层物理锁死样本外红线（`<= 2024-12-31`），任何试图偷看 `2025+` 封存数据的脚本都会直接报错熔断。
+- [`docs/research/STRATEGY_LIBRARY.md`](docs/research/STRATEGY_LIBRARY.md) 与机读账本 [`falsification_ledger.json`](docs/research/falsification_ledger.json) 留存了 7,974 行预注册实验（覆盖动量、SEC PIT 基本面、9 轮严格 Purged ML、176 万条 Form 4 内部人交易与 6 轮期权策略）；经过 6 道统计门槛与缩水夏普（DSR）惩罚后，**35 个假设全部证伪（0/35 通过）**。
+- 在 Polymarket 上实录 24 MB 真实 L2 盘口并逐笔核对 659 场快盘结算后，我们证伪了网传的“币安现货套利 5 分钟预测盘”——底层按 Chainlink 60s TWAP 结算（单点误判率 `8.74%`，算上动态费率与逆向选择为负期望），随即将代码彻底重构为慢盘做市与期权曲面定价。
+
+### 3. 开源边界：只开源造船厂（骨架），绝不公开私有指纹
+
+个人量化是一场按年计算的马拉松。PrismQuant 划定一条永不动摇的红线：
+
+- **我们开源的**：完整的本地优先系统架构、Lumen OS 研究台、DuckDB 富数据仓框架、纯数学 CTA × Alpha-X 通用数学骨架、独立下单终端、PrismVault、子进程沙箱、MCP Server 与防前视验证工程。
+- **我们绝不公开的**：**私人实盘的模型指纹（Model Fingerprints）、历史训练记录与权重检查点（Training Records & Checkpoints），以及线上实盘策略参数指纹（Live Strategy Fingerprints）。**
+
+挂在公开仓库里人人可直接印钞的“万能参数”在金融博弈中不可能存在——一旦公开，拥挤交易与对手盘逆向收割会在几天内将其打回负期望。我们开源的是经得起实战折腾的造船厂，属于你自己的 Alpha 必须在严谨的研究与长期前向验证中打磨出来。
+
+**个人量化是一条漫长且孤独的道路，从来没有“部署当晚自动印钞”的捷径。** 纯数学 CTA 的真正“训练”，绝不是把数据丢进 GPU 跑 3 小时看 `loss` 下降就大功告成——一套能穿越牛熊的个人 CTA 策略，通常需要 **6–18 个月（甚至 1–2 年以上）** 的跨市场体制打磨与前向验证：
+
+| 阶段 | 真实耗时 | 为什么急不得（核心修炼内容） |
+| :--- | :--- | :--- |
+| **Phase 1 · 工程底座与防前视数据仓** | **2–4 周** *（PrismQuant 已帮你压缩至 1 天）* | 搭通无未来函数 PIT 数据层、真实手续费/滑点/资金费率账本、金库与熔断机制 |
+| **Phase 2 · 因子证伪与样本外盲测** | **1–3 个月** | 在硬锁 80/20 与多折 Walk-Forward 下反复证伪——90% 以上漂亮的回测曲线都会在这一关被枪毙 |
+| **Phase 3 · 模拟盘前向浸泡（Paper Soak）** | **3–6 个月** | 7×24 挂机穿越趋势、锯齿横盘与极端暴跌等多种体制，核验实盘滑点落差（Reality Gap）与真实最大回撤 |
+| **Phase 4 · 极小资金实盘后训练与跨周期校准** | **6–12 个月+** | 用极小真实资金（如 `$100–$1,000`）经受真实成交排队、资金费率漂移与情绪考验，克制迭代直到穿越完整市场周期后再逐步放大 |
+
+PrismQuant 能帮你省掉数月重复造轮子与踩工程深坑的弯路，但**验证样本外真 Alpha 所需的时间沉淀与风控纪律，没有任何代码能替你跳过**。
+
+### 4. 为什么不支持中国 A 股与港股？
+
+**PrismQuant 不支持 A 股，不支持港股，没有适配计划，也明确不建议用户自行接入 A 股交易渠道。** 这不是偏好问题，而是个人量化会正面撞上的七堵制度与微结构硬墙：
+
+| 硬墙 | 对个人量化的实质破坏 |
+| :--- | :--- |
+| **`T+1` 锁死止损权** | 买入后逻辑崩坏在物理上无法当日平仓，只能硬吃隔夜跳空，风险模型形同虚设 |
+| **涨跌停板流动性黑洞** | 连续一字跌停时止损单成交概率为 `0%`，所有基于连续价格假设的 VaR 与回撤控制瞬间失效 |
+| **缺乏对称做空机制** | 个人难以获取稳定低成本融券，且做空机制易受窗口政策暂停，市场中性策略退化为纯多头赌大盘 |
+| **动量因子极难采集且时效性极低** | A 股受游资打板、政策突发与剧烈板块轮动主导，纯净趋势动量信号极难采集提纯，且因子半衰期极短、极易反手反转失效 |
+| **非大资金（< 200 万人民币）纯属送钱** | 在缺乏 200 万人民币以上大资金规模、低成本分散与对冲工具的前提下，叠加高门槛封闭柜台与头部量化私募机房收割，个人中小资金去 A 股玩量化在期望上几乎等同于直接送钱 |
+| **封闭柜台与托管机房落差** | 依赖高门槛 Windows 封闭终端（QMT/Ptrade）与严苛撤单限制，家用 PC 难以与交易所托管 FPGA 逐笔队列抗衡 |
+| **港股刚性税费与流动性断层** | 双边印花税与整手门槛叠加中小盘流动性荒漠，扣费后绝大多数波段与中高频策略期望直接转负 |
+
+因此 PrismQuant 将全部工程资源投入对个人开发者开放标准 API、支持 `T+0` 双向自由止损的全球市场：**美股、7×24 加密衍生品，以及链上预测市场**。
+
+---
+
+## 诚实成熟度披露
+
+- **可用于研究与模拟盘**：PIT 防前视加载器、H1–H35 证伪账本、**Lumen OS 1.0** 五大实验室 + DuckDB L2/L3 富数据仓（含 Bybit/OKX 免 451 真实 Funding/OI）、美股/加密双市场 **Pure-Math CTA × Alpha-X v3** 模拟盘、**8 语种** Web/CLI 终端与独立下单终端、PrismVault 零信任金库、子进程插件沙箱、原生 MCP Server + 7 客户端技能包、M1 监督器 / M3 浸泡门禁、以及 910+ 项全仓 Pytest 回归测试。
+- **实盘路由（实验阶段，默认关闭）**：所有实盘委托路径默认锁定为模拟盘。投入真金白银前请至少连续运行 **30–90 天**模拟盘前向浸泡（`pquant soak status`），核验真实滑点与回撤，并通过 `pquant go-live check` 全项门禁。
+- **v0.11.0 已知边界**：(1) 加密渠道中仅 Binance / Bybit / OKX 经过实盘对抗验证；Bitget 暂不支持远端校验提现权限故默认锁实盘；Gate.io / KuCoin 未实现交易所端止损默认禁实盘；Hyperliquid 为只读，Alpaca / Tradier 为客户端级接入。(2) Binance 私有用户数据流（只读对账，绝不发单）与定期交易所-本地仓位对账已实现且默认关闭（可在配置中开启）。(3) `deploy/cloud-executor/` 仅提供部署脚手架与签名控制面模板，未随包发布云端执行守护进程。(4) 无本地 DuckDB 真实数据时 Lumen OS 降级为合成演示数据，该模式下严禁晋级冠军配方或发出实盘提案。(5) 工作区 `.prismquant/plugins/` 下用户插件默认不自动执行，需显式设置 `PRISMQUANT_TRUST_USER_PLUGINS=1`。
+
+---
+
+## 文档索引
+
+- [系统架构白皮书 (`ARCHITECTURE.md`)](ARCHITECTURE.md) · [工业级量化蓝图 (`docs/INDUSTRIAL_QUANT_BLUEPRINT.md`)](docs/INDUSTRIAL_QUANT_BLUEPRINT.md)
+- [安全与 PrismVault (`SECURITY.md`)](SECURITY.md) · [插件开发手册 (`docs/PLUGIN_SDK.md`)](docs/PLUGIN_SDK.md) · [插件沙箱 (`docs/SANDBOX.md`)](docs/SANDBOX.md) · [插件权限模型 (`docs/PLUGIN_SECURITY.md`)](docs/PLUGIN_SECURITY.md) · [模块契约 (`docs/MODULE_CONTRACTS.md`)](docs/MODULE_CONTRACTS.md)
+- [声明与证据 (`docs/CLAIMS.md`)](docs/CLAIMS.md) · [执行保真模型 (`docs/EXECUTION_REALISM.md`)](docs/EXECUTION_REALISM.md) · [发布签名 (`docs/RELEASE_SIGNING.md`)](docs/RELEASE_SIGNING.md) · [实盘上线手册 (`docs/GO_LIVE_RUNBOOK.md`)](docs/GO_LIVE_RUNBOOK.md)
+- [新手从零教程 (`docs/BEGINNER_TUTORIAL.md`)](docs/BEGINNER_TUTORIAL.md) · [实盘交易手册 (`docs/LIVE_TRADING_MANUAL.md`)](docs/LIVE_TRADING_MANUAL.md) · [命令行速查集 (`docs/commands/COMMANDS_ZH_CN.txt`)](docs/commands/COMMANDS_ZH_CN.txt) · [用户手册 (`docs/USER_MANUAL.md`)](docs/USER_MANUAL.md)
+- [H1–H35 证伪档案 (`docs/research/STRATEGY_LIBRARY.md`)](docs/research/STRATEGY_LIBRARY.md) · [机读账本 (`falsification_ledger.json`)](docs/research/falsification_ledger.json)
+- [参与贡献 (`CONTRIBUTING.md`)](CONTRIBUTING.md) · [Apache-2.0 许可证 (`LICENSE`)](LICENSE)
+
+---
+
+> **免责声明**：本项目仅面向定量金融研究、系统工程教育与纸盘模拟测试，不构成任何投资建议或收益承诺。金融市场存在显著本金亏损风险，任何实盘部署均由使用者独立评估并自行承担全部责任。
