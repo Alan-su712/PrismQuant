@@ -7,6 +7,13 @@ All notable changes to **PrismQuant** are documented in this file.
 
 ## [v0.11.0] — 2026-12-07（Lumen OS 1.0 · 8 语种全量本地化 · Pure-Math CTA v3 & 4 大实验室风控护城河）
 
+### English Highlights (v0.11.0 · Lumen OS 1.0)
+- **Evidence & Falsification Ledger (`pquant evidence`, `GET /evidence`, `GET /api/evidence/ledger`)**: Interactive zero-CDN ledger and deterministic vector overview card (`docs/assets/evidence_falsification_card.svg`) exposing all 35 pre-registered hypotheses (`0/35` survived), 7,977 logged trials, Bailey–López de Prado DSR decay (`99.5% -> 10.5%`), public vs. private reproducibility boundaries, and pinned Ed25519 keys.
+- **English-First Core Docs**: Promoted English primary editions of `ARCHITECTURE.md` (with `ARCHITECTURE_ZH.md`) and `docs/CLAIMS.md` (with `docs/CLAIMS_ZH.md`) alongside an explicit Public vs. Private Reproducibility Matrix.
+- **Pure-Math CTA × Alpha-X v3 & 4 Read-Only Lab Risk Valves**: Upgraded crypto engine to `low_friction_mtf_1h_v3_derivs` (`1h/4h/1d` soft MTF, geo-resilient `binance.vision` + Bybit/OKX Funding/OI failover, 12h rebalance throttle, Maker `0.02%`, `+1.80R` post-breakeven pyramiding) and wired 4 read-only math risk overlays (`quant_system/strategy/lab_risk_overlay.py`).
+- **8-Language Web & CLI Localization + Lumen OS 1.0 UI**: Zero-reload switching across 8 languages (EN / ZH-CN / ZH-TW / JA / KO / DE / FR / ES) with 5 parity-tested locale JSON packs shipped in wheel builds, aurora glass themes, and hardened Polymarket Route A event cards.
+- **Release & CI Hardening**: Added `pquant --version`, cleaned stale `README_EN.md` references, enforced UTF-8 console fallback on Windows, configured `pythonpath = ["."]` for bare `pytest`, and made clean-environment cross-platform tests hermetic across Ubuntu/Windows × Python 3.11/3.12.
+
 ### 核心策略、实验室护城河与预测市场硬化
 - **Pure-Math CTA × Alpha-X v3**：加密主力引擎升级为 `low_friction_mtf_1h_v3_derivs`（`1h/4h/1d` 柔和多周期合成 + 免 451 `binance.vision` + Bybit V5 / OKX V5 真实 Funding & OI 自动容灾 + 12h 调仓节流 + `Maker 0.02%` 降费 + `+1.80R` 保本后赢家加仓）；修复回测止损记账口径、1s WS 资金费率竞态与 `atr_pcts` 单位问题。
 - **4 大实验室纯数学风控阀门回流主引擎（`quant_system/strategy/lab_risk_overlay.py`）**：将 RMT 随机矩阵 × SPD Fisher-Rao 测地体制漂移阀（双市场共享）、十维数学流形危机预警阀（美股直连 `evolved_genome.json`）、OPRA 真实负 Gamma + SEC 8-K 个股避险阀（美股）以及 `PrismChronos` 贝叶斯强平级联雪崩反挡车拦截（加密）以严格因果、容错降级的只读阀门接回 `Pure-Math CTA` 主干。

@@ -24,6 +24,12 @@
 
 [這是什麼](#prismquant-是什麼) · [系統架構](#系統架構) · [核心能力](#核心能力) · [快速開始](#快速開始) · [造船指南](#造船指南如何打造您的專屬策略) · [設計哲學與開源紅線](#設計哲學與開源紅線) · [成熟度揭露](#誠實成熟度揭露) · [文件索引](#文件索引)
 
+
+<p>
+  <a href="docs/CLAIMS.md">
+    <img src="docs/assets/evidence_falsification_card.svg" width="100%" alt="PrismQuant 0/35 證偽帳本與證據總覽" />
+  </a>
+</p>
 </div>
 
 ---

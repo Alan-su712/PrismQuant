@@ -24,6 +24,12 @@
 
 [Was ist PrismQuant?](#was-ist-prismquant) · [Systemarchitektur](#systemarchitektur) · [Kernfunktionen](#kernfunktionen) · [Schnellstart](#schnellstart) · [Eigenes Alpha entwickeln](#eigenes-alpha-entwickeln-zwei-tracks-in-der-werft) · [Philosophie & Open-Source-Grenzen](#engineering-philosophie--open-source-grenzen) · [Reifegrad-Offenlegung](#ehrliche-reifegrad-offenlegung) · [Dokumentation](#dokumentation)
 
+
+<p>
+  <a href="docs/CLAIMS.md">
+    <img src="docs/assets/evidence_falsification_card.svg" width="100%" alt="PrismQuant 0/35 Evidenz- und Falsifikations-Ledger" />
+  </a>
+</p>
 </div>
 
 ---

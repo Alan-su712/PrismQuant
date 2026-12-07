@@ -8,23 +8,88 @@
 
 # PrismQuant · Lumen OS 1.0
 
-### Local-First Open-Source Quantitative Research & Execution OS
+### Evidence-First, Local-First Quantitative Research & Execution OS
 
-**A [PRISM Studio](https://github.com/prismquant-studio) project · Powered by Lumen OS 1.0 · Institutional-grade research and execution machinery built for independent traders**
+**An open-source quant OS that publishes its own `0/35` failed hypotheses, `7,977` logged research trials, and Ed25519-signed falsification evidence.**
+
+A [PRISM Studio](https://github.com/prismquant-studio) project · Powered by **Lumen OS 1.0** · Zero cloud custody · Zero API keys required to verify
 
 **English** · [简体中文](README_ZH_CN.md) · [繁體中文](README_ZH_TW.md) · [日本語](README_JA.md) · [한국어](README_KO.md) · [Deutsch](README_DE.md) · [Français](README_FR.md) · [Español](README_ES.md)
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-2563EB.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg?logo=python&logoColor=white)](pyproject.toml)
-[![Lumen OS 1.0: Pure-Math CTA × Alpha-X v3](https://img.shields.io/badge/Lumen%20OS%201.0-Pure--Math%20CTA%20%C3%97%20Alpha--X%20v3-0A9EDC.svg)](ARCHITECTURE.md)
+[![Falsification Ledger: 0/35 Passed](https://img.shields.io/badge/Falsification%20Ledger-0%2F35%20Survived-E11D48.svg)](docs/CLAIMS.md)
+[![Supply Chain: Ed25519 Signed](https://img.shields.io/badge/Releases-Ed25519%20Signed-10B981.svg)](docs/RELEASE_SIGNING.md)
 [![i18n: 8 Languages Web & CLI](https://img.shields.io/badge/i18n-8%20Languages%20(Web%20%26%20CLI)-6366F1.svg)](docs/BEGINNER_TUTORIAL_EN.md)
 [![AI Agents: MCP + 7 Clients](https://img.shields.io/badge/AI%20Agents-MCP%20%C2%B7%207%20Clients-7C3AED.svg)](ARCHITECTURE.md)
-[![Local-First: PrismVault](https://img.shields.io/badge/Local--First-PrismVault-10B981.svg)](SECURITY.md)
-[![Markets: US Equities · Crypto · Prediction](https://img.shields.io/badge/Markets-US%20Equities%20%C2%B7%20Crypto%20%C2%B7%20Prediction-F59E0B.svg)](ARCHITECTURE.md)
 
-[What Is PrismQuant](#what-is-prismquant) · [Architecture](#system-architecture) · [Core Capabilities](#core-capabilities) · [Quick Start](#quick-start) · [Build Your Own Alpha](#build-your-own-alpha-two-tracks-inside-the-shipyard) · [Philosophy & Open-Source Red Lines](#engineering-philosophy--open-source-red-lines) · [Maturity Disclosure](#honest-maturity-disclosure) · [Documentation](#documentation)
+[60s Zero-Key Evidence](#60-second-zero-key-evidence-chain) · [Interface Showcase](#lumen-os-10-interface-showcase) · [Reproducibility Matrix](#public-vs-private-reproducibility-matrix) · [Architecture](#system-architecture) · [Core Capabilities](#core-capabilities) · [Quick Start](#quick-start) · [Claims Ledger](docs/CLAIMS.md) · [Documentation](#documentation)
+
+<p>
+  <a href="docs/CLAIMS.md">
+    <img src="docs/assets/evidence_falsification_card.svg" width="100%" alt="PrismQuant 0/35 Evidence and Falsification Ledger Overview" />
+  </a>
+</p>
 
 </div>
+
+---
+
+## Why PrismQuant?
+
+Most open-source quant repositories hide failed experiments and cherry-pick a single backtest curve for stars. **PrismQuant treats falsification as a first-class product feature**:
+
+1. **Public Falsification Ledger (`0/35` Survived)**: Across 35 pre-registered hypotheses and `7,977` logged trials (`2010–2024`, `5 bps/side`, `t+1 close`, `2025+` holdout sealed), **0 out of 35 cleared all 6 statistical and multiple-testing gates**. Inspect every rejection in [`docs/research/falsification_ledger.json`](docs/research/falsification_ledger.json), [`research/trials.csv`](research/trials.csv), or interactively via `pquant evidence` and `http://127.0.0.1:8770/evidence`.
+2. **Claims Ledger With Explicit Boundaries**: Every performance, correctness, and security claim in [`docs/CLAIMS.md`](docs/CLAIMS.md) links directly to the code, command, test, and boundary where it stops applying.
+3. **Verifiable Supply Chain & Zero-Trust Local Security**: Releases use pure-Python RFC 8032 **Ed25519** manifests with pinned public keys (`pquant verify-release`), pre-publish redaction audits (`pquant release-audit`), an Argon2id + AES-256-GCM + TOTP vault (**PrismVault**), and a subprocess plugin sandbox (M2).
+
+---
+
+## 60-Second Zero-Key Evidence Chain
+
+Requires **Python 3.11+**. No broker account, no API keys, and no market-data subscription needed:
+
+```bash
+# 1. Install from source (PyPI `pip install prismquant` coming on public tag release)
+git clone https://github.com/Alan-su712/PrismQuant.git && cd PrismQuant
+pip install -e .
+
+# 2. Verify math operators, PitGate(lag>=1), DSR collapse (99.5% -> 10.5%) & queue fills (~3s)
+python examples/quickstart_demo.py
+
+# 3. Export the interactive 0/35 Evidence & Falsification Ledger + seed local offline demo warehouse
+pquant evidence --html evidence.html
+pquant data init --demo --market all && pquant dashboard --port 8770
+# Open http://127.0.0.1:8770/ (Lumen OS 1.0) and http://127.0.0.1:8770/evidence (0/35 Ledger)
+```
+
+---
+
+## Lumen OS 1.0 Interface Showcase
+
+Zero-build, zero-CDN local Web OS with instant **8-language switching** (EN / ZH-CN / ZH-TW / JA / KO / DE / FR / ES), adaptive dark/light aurora themes, and strict per-tab venue isolation:
+
+| Control Plane (Dark) | Control Plane (Light) |
+| :---: | :---: |
+| ![PrismQuant Lumen OS Dark](docs/assets/dashboard_en_dark.png) | ![PrismQuant Lumen OS Light](docs/assets/dashboard_en_light.png) |
+| **Lumen OS 5-Module Research Workbench** | **Crypto Omni & TradFi Quant Surfaces** |
+| ![Lumen OS Research Workbench](docs/assets/research_os_dark.png) | ![Crypto Quant Terminal](docs/assets/crypto_quant_en.png) |
+
+---
+
+## Public vs. Private Reproducibility Matrix
+
+We explicitly separate what any reader can reproduce offline right now from historical studies produced on our private institutional warehouse (see full breakdown in [`docs/CLAIMS.md`](docs/CLAIMS.md)):
+
+| Claim / Artifact | Public Offline? | Command / Evidence | Disclosure Boundary |
+| :--- | :---: | :--- | :--- |
+| **Math Operators, PitGate AST, DSR Collapse & Queue Simulator** | **YES (3s)** | `python examples/quickstart_demo.py` | Deterministic synthetic series; zero network or API keys |
+| **0/35 Falsification Ledger & 7,977 Trial Audit** | **YES (5s)** | `pquant evidence --json` / `GET /evidence` | Reads tracked `falsification_ledger.json` & `research/trials.csv` |
+| **Lumen OS Demo Warehouse & CTA Backtest** | **YES (60s)** | `pquant data init --demo --market all && pquant backtest --mode cta` | Uses `offline_deterministic_benchmark` synthetic bars (never promoted live) |
+| **920+ Regression Suite, Module Contracts & Release Audit** | **YES (CI)** | `pytest tests -q && pquant release-audit --json` | Hermetic cross-platform CI (Ubuntu/Windows × Python 3.11/3.12) |
+| **H1–H35 Historical US Equity & Options Re-Runs (2010–2024)** | **NO (Private Data)** | [`docs/research/STRATEGY_LIBRARY.md`](docs/research/STRATEGY_LIBRARY.md) | Raw PIT price/SEC/options warehouse is excluded due to license & size; full summary metrics and rejection proofs are published openly |
+
+> **What We Do NOT Claim**: No guaranteed returns or investment advice; backtests do not predict live PnL; v0.11.0 is **research & paper ready** (live trading stays disabled by default behind multi-layer safety gates); demo data is synthetic and never promoted to live proposals.
 
 ---
 
@@ -364,11 +429,11 @@ PrismQuant focuses 100% of its engineering effort on open-API, `T+0`, two-sided 
 
 ## Documentation
 
-- [Architecture Whitepaper (`ARCHITECTURE.md`)](ARCHITECTURE.md) · [Industrial Quant Blueprint (`docs/INDUSTRIAL_QUANT_BLUEPRINT.md`)](docs/INDUSTRIAL_QUANT_BLUEPRINT.md)
+- [Architecture Whitepaper (`ARCHITECTURE.md` · English)](ARCHITECTURE.md) · [系统架构白皮书 (`ARCHITECTURE_ZH.md`)](ARCHITECTURE_ZH.md) · [Industrial Quant Blueprint (`docs/INDUSTRIAL_QUANT_BLUEPRINT.md`)](docs/INDUSTRIAL_QUANT_BLUEPRINT.md)
+- [Claims & Evidence Ledger (`docs/CLAIMS.md` · English)](docs/CLAIMS.md) · [宣称与证据对照表 (`docs/CLAIMS_ZH.md`)](docs/CLAIMS_ZH.md) · [Execution Realism (`docs/EXECUTION_REALISM.md`)](docs/EXECUTION_REALISM.md) · [Release Signing (`docs/RELEASE_SIGNING.md`)](docs/RELEASE_SIGNING.md) · [Go-Live Runbook (`docs/GO_LIVE_RUNBOOK.md`)](docs/GO_LIVE_RUNBOOK.md)
 - [Security & PrismVault (`SECURITY.md`)](SECURITY.md) · [Plugin SDK (`docs/PLUGIN_SDK.md`)](docs/PLUGIN_SDK.md) · [Plugin Sandbox (`docs/SANDBOX.md`)](docs/SANDBOX.md) · [Plugin Permissions (`docs/PLUGIN_SECURITY.md`)](docs/PLUGIN_SECURITY.md) · [Module Layer Contracts (`docs/MODULE_CONTRACTS.md`)](docs/MODULE_CONTRACTS.md)
-- [Claims & Evidence (`docs/CLAIMS.md`)](docs/CLAIMS.md) · [Execution Realism (`docs/EXECUTION_REALISM.md`)](docs/EXECUTION_REALISM.md) · [Release Signing (`docs/RELEASE_SIGNING.md`)](docs/RELEASE_SIGNING.md) · [Go-Live Runbook (`docs/GO_LIVE_RUNBOOK.md`)](docs/GO_LIVE_RUNBOOK.md)
 - [Beginner's Guide (`docs/BEGINNER_TUTORIAL_EN.md`)](docs/BEGINNER_TUTORIAL_EN.md) · [Live Trading Manual (`docs/LIVE_TRADING_MANUAL_EN.md`)](docs/LIVE_TRADING_MANUAL_EN.md) · [CLI Cheatsheets (`docs/commands/COMMANDS_EN.txt`)](docs/commands/COMMANDS_EN.txt) · [User Manual (`docs/USER_MANUAL.md`)](docs/USER_MANUAL.md)
-- [H1–H35 Falsification Archive (`docs/research/STRATEGY_LIBRARY.md`)](docs/research/STRATEGY_LIBRARY.md) · [Machine Ledger (`falsification_ledger.json`)](docs/research/falsification_ledger.json)
+- [H1–H35 Falsification Archive (`docs/research/STRATEGY_LIBRARY.md`)](docs/research/STRATEGY_LIBRARY.md) · [Machine Ledger (`falsification_ledger.json`)](docs/research/falsification_ledger.json) · [Trial Log (`research/trials.csv`)](research/trials.csv)
 - [Contributing (`CONTRIBUTING.md`)](CONTRIBUTING.md) · [Apache-2.0 License (`LICENSE`)](LICENSE)
 
 ---

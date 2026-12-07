@@ -24,6 +24,12 @@
 
 [¿Qué es PrismQuant?](#qué-es-prismquant) · [Arquitectura](#arquitectura-del-sistema) · [Capacidades principales](#capacidades-principales) · [Inicio rápido](#inicio-rápido) · [Construye tu propio Alpha](#construye-tu-propio-alpha-dos-vías-dentro-del-astillero) · [Filosofía y líneas rojas](#filosofía-de-ingeniería-y-líneas-rojas-de-código-abierto) · [Madurez del proyecto](#declaración-honesta-de-madurez) · [Documentación](#documentación)
 
+
+<p>
+  <a href="docs/CLAIMS.md">
+    <img src="docs/assets/evidence_falsification_card.svg" width="100%" alt="PrismQuant — Registro de evidencia y falsación 0/35" />
+  </a>
+</p>
 </div>
 
 ---
