@@ -20,11 +20,21 @@ from quant_system.experimental.lab_service import run_lab_overfit_request
 from quant_system.strategy import dynamic_universe
 
 
+def _setuptools_supports_pep639() -> bool:
+    try:
+        import setuptools
+
+        major = int(str(getattr(setuptools, "__version__", "0")).split(".", 1)[0])
+        return major >= 77
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _import_setuptools_build_meta():
     try:
         import setuptools.build_meta as build_meta
 
-        return build_meta
+        return build_meta if _setuptools_supports_pep639() else None
     except ModuleNotFoundError:
         base = Path(sys.base_prefix)
         candidates = [
@@ -37,7 +47,7 @@ def _import_setuptools_build_meta():
         try:
             import setuptools.build_meta as build_meta
 
-            return build_meta
+            return build_meta if _setuptools_supports_pep639() else None
         except ModuleNotFoundError:
             return None
 
@@ -58,9 +68,16 @@ def test_wheel_packaging_archive_integrity(tmp_path: Path, monkeypatch: pytest.M
             whl_filename = build_meta.build_wheel(str(tmp_path))
             whl_path = tmp_path / whl_filename
         else:
+            import os
+
+            clean_env = {
+                k: v for k, v in os.environ.items()
+                if k.lower() not in {"http_proxy", "https_proxy", "all_proxy"}
+            }
             proc = subprocess.run(
                 [sys.executable, "-m", "build", "--wheel", "--outdir", str(tmp_path)],
                 cwd=str(repo_root),
+                env=clean_env,
                 capture_output=True,
                 text=True,
                 timeout=180,

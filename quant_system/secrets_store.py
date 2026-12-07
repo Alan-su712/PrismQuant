@@ -43,6 +43,9 @@ _MASTER_KEY_FILE = "master.key"
 
 _AUDIT_KEY_LOCK = threading.RLock()
 _AUDIT_KEY_CACHE: dict[tuple[str, str], bytes] = {}
+_POSIX_KDF_LOCK = threading.RLock()
+_POSIX_KDF_CACHE: dict[tuple[bytes, bytes, int], bytes] = {}
+_POSIX_KDF_CACHE_MAX = 64
 
 LIVE_TRADING_SECRET_KEYS = frozenset(
     {
@@ -262,12 +265,29 @@ def _atomic_write_bytes(target: Path, encrypted: bytes, *, retries: int = 5, ret
                 pass
 
 
+def clear_posix_kdf_cache() -> None:
+    """清空进程内 POSIX PBKDF2 派生密钥缓存。"""
+    with _POSIX_KDF_LOCK:
+        _POSIX_KDF_CACHE.clear()
+
+
 def _derive_posix_aes_key(
     key_material: bytes,
     salt: bytes,
     iterations: int = _PBKDF2_ITERATIONS,
 ) -> bytes:
-    return hashlib.pbkdf2_hmac("sha256", key_material, salt, int(iterations), dklen=32)
+    iters = int(iterations)
+    cache_key = (hashlib.sha256(key_material).digest(), bytes(salt), iters)
+    with _POSIX_KDF_LOCK:
+        cached = _POSIX_KDF_CACHE.get(cache_key)
+        if cached is not None:
+            return cached
+    derived = hashlib.pbkdf2_hmac("sha256", key_material, salt, iters, dklen=32)
+    with _POSIX_KDF_LOCK:
+        if len(_POSIX_KDF_CACHE) >= _POSIX_KDF_CACHE_MAX:
+            _POSIX_KDF_CACHE.pop(next(iter(_POSIX_KDF_CACHE)))
+        _POSIX_KDF_CACHE[cache_key] = derived
+    return derived
 
 
 def _derive_posix_keys(

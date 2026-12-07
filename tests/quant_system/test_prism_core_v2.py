@@ -762,6 +762,9 @@ def test_ws_stream_rotates_backup_endpoints_and_schwab_proxy_watch(monkeypatch: 
         return FakeClient(created_count)
 
     proxy_state = {"http": "http://127.0.0.1:7890", "https": "http://127.0.0.1:7890"}
+    import os
+
+    _saved_proxy_env = {k: os.environ.get(k) for k in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy")}
     monkeypatch.setattr(schwab_oauth, "_current_proxy_map", lambda: dict(proxy_state))
     monkeypatch.setattr(schwab_oauth, "_store_mtime_ns", lambda: 12345)
     monkeypatch.setattr(schwab_oauth, "_read_store", lambda: {"client_id": "cid", "client_secret": "csec"})
@@ -784,6 +787,11 @@ def test_ws_stream_rotates_backup_endpoints_and_schwab_proxy_watch(monkeypatch: 
         assert closed_sessions == [1]
     finally:
         schwab_oauth.reset_client()
+        for _k, _v in _saved_proxy_env.items():
+            if _v is None:
+                os.environ.pop(_k, None)
+            else:
+                os.environ[_k] = _v
 
 
 def test_all_crypto_clients_auto_recover_from_clock_drift_errors() -> None:
