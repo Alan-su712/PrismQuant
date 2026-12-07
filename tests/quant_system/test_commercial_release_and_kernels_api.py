@@ -319,7 +319,7 @@ def test_cli_kernel_bench_json_and_text(capsys) -> None:
 def test_commercial_release_suite_and_pyproject_metadata() -> None:
     pyproject_data = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     proj = pyproject_data["project"]
-    assert proj["name"] == "prismquant"
+    assert proj["name"] == "prismquant-os"
     assert proj["version"]
     assert proj["license"] == "Apache-2.0"
     assert "LICENSE" in proj.get("license-files", [])
