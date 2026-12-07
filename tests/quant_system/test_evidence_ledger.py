@@ -125,3 +125,35 @@ def test_dashboard_evidence_http_routes(tmp_path: Path) -> None:
         srv.shutdown()
         srv.server_close()
         t.join(timeout=3)
+
+
+def test_bundled_evidence_snapshots_match_repo_sources() -> None:
+    from quant_system.research_os.evidence_ledger import (
+        _load_trials_summary,
+        bundled_falsification_ledger_path,
+        bundled_trials_summary_path,
+    )
+
+    repo_root = Path(__file__).resolve().parents[2]
+    repo_ledger = json.loads((repo_root / "docs" / "research" / "falsification_ledger.json").read_text(encoding="utf-8"))
+    bundled_ledger = json.loads(bundled_falsification_ledger_path().read_text(encoding="utf-8"))
+    assert bundled_ledger == repo_ledger
+
+    live_trials = _load_trials_summary(repo_root, allow_bundled_fallback=False)
+    bundled_trials = json.loads(bundled_trials_summary_path().read_text(encoding="utf-8"))
+    assert bundled_trials == live_trials
+
+
+def test_evidence_payload_falls_back_to_bundled_data_outside_repo(tmp_path: Path) -> None:
+    payload = build_evidence_payload(repo_root=tmp_path)
+    hl = payload["headline"]
+    assert hl["hypotheses_total"] == 35
+    assert hl["hypotheses_passed"] == 0
+    assert hl["logged_trials"] >= 7974
+    assert hl["pinned_ed25519_keys"] >= 1
+    assert payload["falsification"]["available"] is True
+    assert payload["falsification"]["source"].startswith("bundled:")
+    assert payload["trials"]["available"] is True
+    assert payload["trials"]["source"].startswith("bundled:")
+    assert len(payload["falsification"]["hypotheses"]) == 35
+

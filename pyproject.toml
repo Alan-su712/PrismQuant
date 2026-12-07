@@ -83,7 +83,7 @@ Issues = "https://github.com/Alan-su712/PrismQuant/issues"
 include = ["prismquant*", "quant_system*", "research*"]
 
 [tool.setuptools.package-data]
-quant_system = ["dashboard/*.html", "dashboard/*.svg", "dashboard/*.css", "dashboard/*.js", "dashboard/locales/*.json", "security/*.json"]
+quant_system = ["dashboard/*.html", "dashboard/*.svg", "dashboard/*.css", "dashboard/*.js", "dashboard/locales/*.json", "security/*.json", "research_os/data/*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
