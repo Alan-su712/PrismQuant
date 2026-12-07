@@ -14,4 +14,4 @@
 
 - [ ] **Zero Look-Ahead & Holdout Embargo**: No negative-lag operators, no future leakage, and zero access to sealed `holdout/` (`2025+`).
 - [ ] **Fail-Closed Risk & Security**: Live execution stays disabled by default; no plaintext credentials, `.dpapi`, `.pqv`, `.pqkey`, or `.runtime/` artifacts committed.
-- [ ] **Honest Documentation**: Claims in `README.md`, `README_EN.md`, `ARCHITECTURE.md`, and `SECURITY.md` match implemented code behavior.
+- [ ] **Honest Documentation**: Claims in `README.md` (and translated `README_*.md`), `ARCHITECTURE.md`, and `SECURITY.md` match implemented code behavior.

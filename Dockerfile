@@ -13,7 +13,7 @@ RUN groupadd --gid 10001 prism \
     && useradd --uid 10001 --gid prism --create-home --shell /bin/bash prism
 
 # Copy packaging metadata and source packages
-COPY pyproject.toml README.md README_EN.md LICENSE ./
+COPY pyproject.toml README.md LICENSE ./
 COPY prismquant ./prismquant
 COPY quant_system ./quant_system
 COPY research ./research
