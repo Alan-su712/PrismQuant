@@ -829,6 +829,15 @@ def main(argv: list[str] | None = None) -> int:
     p_ra.add_argument("--wheel", default="", help="可选 wheel 路径；默认自动查找 dist/*.whl")
     p_ra.add_argument("--root", default="", help="仓库根目录；默认当前工作目录")
 
+    p_ev = sub.add_parser(
+        "evidence",
+        help="生成或导出 Evidence & Falsification Ledger（0/35 证伪账本 JSON / 交互式 HTML / 矢量 SVG 卡片）",
+    )
+    p_ev.add_argument("--json", action="store_true", help="输出结构化 JSON 摘要")
+    p_ev.add_argument("--html", default="", help="导出独立零依赖交互式 HTML 账本路径")
+    p_ev.add_argument("--svg", default="", help="导出 1200x640 矢量 SVG 概览卡片路径")
+    p_ev.add_argument("--root", default="", help="仓库根目录；默认自动定位仓库根")
+
     p_data = sub.add_parser(
         "data",
         help="数据 onboarding：一键演示数据仓（--demo）/ 真实行情同步 / 覆盖状态",
@@ -1617,6 +1626,41 @@ def main(argv: list[str] | None = None) -> int:
         report = audit_repository(root, wheel=(str(args.wheel or "").strip() or None))
         print(report_json(report) if args.json else format_report_text(report))
         return 0 if report.get("ok") else 1
+    if cmd == "evidence":
+        from quant_system.research_os.evidence_ledger import (
+            build_evidence_payload,
+            render_evidence_html,
+            render_evidence_svg_card,
+        )
+
+        root = Path(args.root) if str(args.root or "").strip() else None
+        payload = build_evidence_payload(root)
+        written: list[str] = []
+        html_out = str(args.html or "").strip()
+        if html_out:
+            out_p = Path(html_out)
+            out_p.parent.mkdir(parents=True, exist_ok=True)
+            out_p.write_text(render_evidence_html(payload), encoding="utf-8")
+            written.append(str(out_p))
+        svg_out = str(args.svg or "").strip()
+        if svg_out:
+            out_p = Path(svg_out)
+            out_p.parent.mkdir(parents=True, exist_ok=True)
+            out_p.write_text(render_evidence_svg_card(payload), encoding="utf-8")
+            written.append(str(out_p))
+        if args.json:
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
+        else:
+            hl = payload["headline"]
+            print(
+                f"PrismQuant Evidence & Falsification Ledger (v{payload['version']}): "
+                f"{hl['hypotheses_passed']}/{hl['hypotheses_total']} hypotheses passed "
+                f"({hl['pass_rate_pct']:.1f}%), {hl['logged_trials']:,} logged trial rows, "
+                f"{hl['pinned_ed25519_keys']} pinned Ed25519 key(s)."
+            )
+            for item in written:
+                print(f"Exported: {item}")
+        return 0
     if cmd == "verify-release":
         from pathlib import Path as _Path
 

@@ -558,6 +558,16 @@ class _Handler(BaseHTTPRequestHandler):
             else:
                 self._send_json({"error": "未找到图标资源"}, 404)
             return
+        if path in {"/evidence", "/evidence/"}:
+            from quant_system.research_os.evidence_ledger import build_evidence_payload, render_evidence_html
+
+            self._send_html(render_evidence_html(build_evidence_payload()))
+            return
+        if path == "/api/evidence/ledger":
+            from quant_system.research_os.evidence_ledger import build_evidence_payload
+
+            self._send_json(build_evidence_payload())
+            return
 
         if handle_security_get(self, srv, path, qs):
             return
