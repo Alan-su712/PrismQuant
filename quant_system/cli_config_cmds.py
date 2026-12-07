@@ -144,13 +144,21 @@ class ConfigAndControlCommandsMixin:
                     cur_val = cfg.risk_overrides.get(key, spec["default"])
                 if sub == "diff" and not overridden:
                     continue
+                if spec["type"] == "choice":
+                    bounds_str = "/".join(str(c) for c in spec.get("choices", ()))
+                elif spec["type"] == "bool":
+                    bounds_str = "true/false"
+                elif "min" in spec and "max" in spec:
+                    bounds_str = f"[{spec['min']}, {spec['max']}]"
+                else:
+                    bounds_str = "-"
                 entries.append({
                     "key": key,
                     "group": spec["group"],
                     "value": cur_val,
                     "default": spec["default"],
                     "overridden": overridden,
-                    "bounds": f"[{spec['min']}, {spec['max']}]" if spec["type"] != "choice" else "/".join(spec["choices"]),
+                    "bounds": bounds_str,
                     "label": param_label(key, spec["label"], self.lang),
                 })
             if as_json:

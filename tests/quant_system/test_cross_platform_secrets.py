@@ -202,7 +202,7 @@ def test_app_data_dir_resolution(tmp_path, monkeypatch):
     assert app_data_dir() == custom_dir
 
     monkeypatch.delenv("PRISMQUANT_SECRETS_DIR", raising=False)
-    monkeypatch.setattr(os, "name", "nt")
+    monkeypatch.setattr(secrets_store, "_is_windows", lambda: True)
     local_app = tmp_path / "local_app"
     monkeypatch.setenv("LOCALAPPDATA", str(local_app))
     assert app_data_dir() == local_app / "PrismQuant"
@@ -211,7 +211,7 @@ def test_app_data_dir_resolution(tmp_path, monkeypatch):
     legacy_dir.mkdir(parents=True)
     assert app_data_dir() == legacy_dir
 
-    monkeypatch.setattr(os, "name", "posix")
+    monkeypatch.setattr(secrets_store, "_is_windows", lambda: False)
     fake_home = tmp_path / "posix_home"
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
     assert secrets_store.app_data_dir() == fake_home / ".config" / "prismquant"

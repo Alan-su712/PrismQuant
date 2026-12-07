@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -33,13 +34,16 @@ def _import_setuptools_build_meta():
         for cand in candidates:
             if cand.is_dir() and str(cand) not in sys.path:
                 sys.path.append(str(cand))
-        import setuptools.build_meta as build_meta
+        try:
+            import setuptools.build_meta as build_meta
 
-        return build_meta
+            return build_meta
+        except ModuleNotFoundError:
+            return None
 
 
 def test_wheel_packaging_archive_integrity(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Verify setuptools.build_meta.build_wheel packages all critical commercial artifacts."""
+    """Verify wheel build packages all critical commercial artifacts."""
     repo_root = Path(__file__).resolve().parents[2]
     build_dir = repo_root / "build"
     egg_info_dir = repo_root / "prismquant.egg-info"
@@ -50,8 +54,23 @@ def test_wheel_packaging_archive_integrity(tmp_path: Path, monkeypatch: pytest.M
     monkeypatch.chdir(repo_root)
 
     try:
-        whl_filename = build_meta.build_wheel(str(tmp_path))
-        whl_path = tmp_path / whl_filename
+        if build_meta is not None:
+            whl_filename = build_meta.build_wheel(str(tmp_path))
+            whl_path = tmp_path / whl_filename
+        else:
+            proc = subprocess.run(
+                [sys.executable, "-m", "build", "--wheel", "--outdir", str(tmp_path)],
+                cwd=str(repo_root),
+                capture_output=True,
+                text=True,
+                timeout=180,
+                check=False,
+            )
+            assert proc.returncode == 0, f"python -m build --wheel failed: {proc.stdout}\n{proc.stderr}"
+            whls = sorted(tmp_path.glob("*.whl"))
+            assert len(whls) == 1, f"Expected 1 built wheel, found {whls}"
+            whl_path = whls[0]
+            whl_filename = whl_path.name
         assert whl_path.is_file(), f"Expected built wheel at {whl_path}"
         assert whl_filename.endswith(".whl")
 
@@ -64,6 +83,11 @@ def test_wheel_packaging_archive_integrity(tmp_path: Path, monkeypatch: pytest.M
             "quant_system/dashboard/i18n.js",
             "quant_system/dashboard/app_core.js",
             "quant_system/dashboard/app_panels.js",
+            "quant_system/dashboard/locales/de.json",
+            "quant_system/dashboard/locales/es.json",
+            "quant_system/dashboard/locales/fr.json",
+            "quant_system/dashboard/locales/ja.json",
+            "quant_system/dashboard/locales/ko.json",
             "quant_system/tradfi_kernel/ast_engine.py",
             "quant_system/prism_core/pulse_kernel/microstructure_book.py",
             "prismquant/__main__.py",
