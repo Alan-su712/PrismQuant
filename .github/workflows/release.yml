@@ -29,10 +29,12 @@
 #      docs/RELEASE_SIGNING.md. Never commit the seed and never store it in
 #      `.runtime`; keep an offline/air-gapped backup.
 #
-# 4. Tag format: `vX.Y.Z` (e.g. `v0.11.0`) and it must match
-#    `[project].version` in pyproject.toml exactly. Trigger with:
-#      git tag -a v0.11.0 -m "PrismQuant v0.11.0"
-#      git push origin v0.11.0
+# 4. Tag format: `vX.Y.Z` (e.g. `v0.11.0`) or PEP 440 pre-release (e.g. `v0.11.0rc1`),
+#    matching `[project].version` in pyproject.toml exactly. Pre-release tags
+#    automatically publish as GitHub Pre-releases (`(Preview)`) and PyPI pre-releases.
+#    Trigger with:
+#      git tag -a v0.11.0rc1 -m "PrismQuant v0.11.0rc1 (Preview)"
+#      git push origin v0.11.0rc1
 #    or run this workflow manually with the `tag` input.
 # =============================================================================
 
@@ -99,6 +101,9 @@ jobs:
     timeout-minutes: 45
     permissions:
       contents: read
+    outputs:
+      is_prerelease: ${{ steps.version_check.outputs.is_prerelease }}
+      release_version: ${{ steps.version_check.outputs.release_version }}
     steps:
       - name: Checkout release tag
         uses: actions/checkout@v4
@@ -117,6 +122,7 @@ jobs:
           pip install -e ".[dev]"
 
       - name: Verify tag matches pyproject version
+        id: version_check
         env:
           RELEASE_TAG_REF: ${{ github.event.inputs.tag || github.ref_name }}
         run: |
@@ -136,13 +142,21 @@ jobs:
                   f"::error::Release tag {tag!r} does not match pyproject version "
                   f"{version!r} (expected 'v{version}')"
               )
-          if not re.fullmatch(r"v\d+\.\d+\.\d+(?:[.\-+][0-9A-Za-z.\-+]+)?", tag):
+          if not re.fullmatch(
+              r"v\d+\.\d+\.\d+(?:(?:a|b|rc)\d+|(?:\.post\d+)|(?:\.dev\d+)|(?:[.\-+][0-9A-Za-z.\-+]+))?",
+              tag,
+          ):
               sys.exit(
-                  f"::error::Unsupported release tag {tag!r}; expected format vX.Y.Z"
+                  f"::error::Unsupported release tag {tag!r}; expected format vX.Y.Z or PEP 440 pre-release (e.g. v0.11.0rc1)"
               )
+          is_pre = bool(re.search(r"(?:(?:a|b|rc)\d+|dev\d+|alpha|beta|preview)", version, re.IGNORECASE))
           with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as fh:
               fh.write(f"RELEASE_VERSION={version}\n")
-          print(f"Version check passed: tag={tag} version={version}")
+              fh.write(f"IS_PRERELEASE={'true' if is_pre else 'false'}\n")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"release_version={version}\n")
+              fh.write(f"is_prerelease={'true' if is_pre else 'false'}\n")
+          print(f"Version check passed: tag={tag} version={version} is_prerelease={is_pre}")
           PY
 
       - name: Build sdist and wheel
@@ -252,7 +266,8 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.event.inputs.tag || github.ref_name }}
-          name: PrismQuant ${{ github.event.inputs.tag || github.ref_name }}
+          name: PrismQuant ${{ github.event.inputs.tag || github.ref_name }}${{ needs.build-sign.outputs.is_prerelease == 'true' && ' (Preview)' || '' }}
+          prerelease: ${{ needs.build-sign.outputs.is_prerelease == 'true' }}
           generate_release_notes: true
           fail_on_unmatched_files: true
           files: |

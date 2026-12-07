@@ -571,8 +571,8 @@ def main(argv: list[str] | None = None) -> int:
             import schwab.client  # noqa: F401
         except Exception:  # noqa: BLE001
             pass
-    parser = argparse.ArgumentParser(prog="pquant", description="PrismQuant v0.11.0 Developer Quant CLI")
-    parser.add_argument("--version", action="version", version="%(prog)s 0.11.0")
+    parser = argparse.ArgumentParser(prog="pquant", description="PrismQuant v0.11.0rc1 Developer Quant CLI")
+    parser.add_argument("--version", action="version", version="%(prog)s 0.11.0rc1")
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_console = sub.add_parser("console", help="Launch PrismQuant Developer Quant CLI (REPL / Live TUI / Trilingual)")

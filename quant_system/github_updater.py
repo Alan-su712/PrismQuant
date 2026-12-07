@@ -27,7 +27,7 @@ GITHUB_API_BASE = "https://api.github.com"
 UPDATE_STATE_PATH = RUNTIME / "github_update_state.json"
 
 _REPO_RE = re.compile(r"^([A-Za-z0-9_.-]{1,64}/[A-Za-z0-9_.-]{1,100})$")
-_SEMVER_RE = re.compile(r"^v?(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:[-.]([A-Za-z0-9.-]+))?$")
+_SEMVER_RE = re.compile(r"^v?(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:[-.]?([A-Za-z][A-Za-z0-9.-]*))?$")
 
 # 传输签名: (url, headers, timeout) -> (status_code, resp_headers_lower, body_bytes)
 GitHubHttpGetFn = Callable[[str, dict[str, str], float], tuple[int, dict[str, str], bytes]]

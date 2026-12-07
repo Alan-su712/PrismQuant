@@ -16,4 +16,4 @@ def test_cli_version_flag_outputs_release_version() -> None:
     )
     combined = (proc.stdout or "") + (proc.stderr or "")
     assert proc.returncode == 0, f"expected rc=0, got {proc.returncode}; output={combined!r}"
-    assert "0.11.0" in combined, f"expected version 0.11.0 in output, got {combined!r}"
+    assert "0.11.0rc1" in combined, f"expected version 0.11.0rc1 in output, got {combined!r}"
