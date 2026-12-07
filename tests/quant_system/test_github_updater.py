@@ -29,8 +29,11 @@ from quant_system.settings_service import apply_settings_update
 
 def _newer_release_tag() -> str:
     import prismquant
+    from quant_system.github_updater import parse_semver
 
-    major, minor, patch = (int(x) for x in prismquant.__version__.split(".")[:3])
+    parsed = parse_semver(prismquant.__version__)
+    assert parsed is not None, f"unparseable version: {prismquant.__version__!r}"
+    major, minor, patch = parsed[:3]
     return f"v{major}.{minor}.{patch + 1}"
 
 
@@ -49,6 +52,9 @@ def test_semver_and_repo_normalization():
     assert is_newer_semver("v0.10.0", "0.10.0") is False
     assert is_newer_semver("v0.9.9", "0.10.0") is False
     assert is_newer_semver("v0.10.0", "0.10.0-beta.1") is True
+    assert is_newer_semver("v0.11.0", "0.11.0rc1") is True
+    assert is_newer_semver("v0.11.0rc2", "0.11.0rc1") is True
+    assert is_newer_semver("v0.11.0rc1", "0.11.0rc1") is False
 
 
 def test_releases_channel_and_etag_304(tmp_path: Path):

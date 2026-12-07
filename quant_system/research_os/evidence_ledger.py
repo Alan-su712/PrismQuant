@@ -360,7 +360,7 @@ def build_evidence_payload(repo_root: Path | None = None) -> dict[str, Any]:
         "schema_version": 1,
         "project": "PrismQuant",
         "surface": "Lumen OS 1.0",
-        "version": "0.11.0",
+        "version": "0.11.0rc1",
         "headline": {
             "title": "Evidence & Falsification Ledger",
             "tagline": "A local-first quant OS that publishes its 0/35 failed hypotheses, 7,977 logged trials, and Ed25519-signed release proofs.",
@@ -602,7 +602,7 @@ def render_evidence_svg_card(payload: dict[str, Any]) -> str:
   <!-- Footer Command Bar -->
   <rect x="44" y="594" width="1112" height="30" rx="8" fill="#111827" stroke="#1e293b"/>
   <text x="60" y="613" fill="#38bdf8" font-size="11.5" font-weight="600" font-family="ui-monospace,SFMono-Regular,Consolas,monospace">$ python examples/quickstart_demo.py &amp;&amp; pquant evidence --html evidence.html</text>
-  <text x="1140" y="613" text-anchor="end" fill="#94a3b8" font-size="11" font-family="system-ui,-apple-system,Segoe UI,sans-serif">No API keys required · Apache-2.0 · PrismQuant v0.11.0</text>
+  <text x="1140" y="613" text-anchor="end" fill="#94a3b8" font-size="11" font-family="system-ui,-apple-system,Segoe UI,sans-serif">No API keys required · Apache-2.0 · PrismQuant v{html.escape(str(payload.get("version", "0.11.0rc1")))}</text>
 </svg>
 '''
 
