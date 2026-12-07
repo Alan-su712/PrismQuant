@@ -19,6 +19,7 @@ import os
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -29,6 +30,35 @@ from quant_system.ops.supervisor import MAX_RESTARTS, probe_http, restart_delay,
 STATE_SCHEMA = 1
 STATE_FILE = "services.json"
 LOG_DIR = "logs"
+
+
+def _atomic_write_json(path: Path, payload: Mapping[str, Any], *, retries: int = 5) -> Path:
+    """同目录临时文件原子写入 JSON，并在 Windows 瞬时文件锁下短暂重试。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.stem}-", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+            json.dump(payload, fh, ensure_ascii=False, indent=2)
+        last_err: OSError | None = None
+        for attempt in range(max(1, int(retries))):
+            try:
+                os.replace(tmp_name, path)
+                return path
+            except PermissionError as exc:
+                last_err = exc
+                time.sleep(0.02 * (attempt + 1))
+            except OSError as exc:
+                last_err = exc
+                time.sleep(0.02 * (attempt + 1))
+        if last_err is not None:
+            raise last_err
+        return path
+    finally:
+        if os.path.exists(tmp_name):
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
 
 
 def default_app_dir() -> Path:
@@ -183,6 +213,7 @@ class InitSupervisor:
         self._procs: dict[str, subprocess.Popen] = {}
         self._states: dict[str, ServiceState] = {}
         self._specs: dict[str, ServiceSpec] = {}
+        self._next_restart_at: dict[str, float] = {}
         log_dir(self.app_dir).mkdir(parents=True, exist_ok=True)
 
     # ---- 生命周期 -------------------------------------------------
@@ -237,21 +268,57 @@ class InitSupervisor:
                 role_pid_path(self.app_dir, name).unlink(missing_ok=True)
             except OSError:
                 pass
-        self.persist()
+        try:
+            self.persist()
+        except OSError:
+            pass
         return list(self._states.values())
 
+    def schedule_restart(self, name: str, *, now: float | None = None) -> tuple[float, float] | None:
+        """为异常退出的服务登记非阻塞退避重启时间点（返回 ``(delay, next_restart_at)``）。"""
+        state = self._states.get(name)
+        if state is None:
+            return None
+        existing = self._next_restart_at.get(name)
+        cur = float(now if now is not None else time.monotonic())
+        if existing is not None:
+            return max(0.0, existing - cur), existing
+        delay = restart_delay(state.restarts)
+        target = cur + delay
+        self._next_restart_at[name] = target
+        return delay, target
+
+    def next_restart_at(self, name: str) -> float | None:
+        return self._next_restart_at.get(name)
+
+    def clear_scheduled_restart(self, name: str) -> None:
+        self._next_restart_at.pop(name, None)
+
+    def due_restarts(self, *, now: float | None = None) -> list[str]:
+        """返回已到达退避截止时间、可以立即重启的服务名列表（非阻塞）。"""
+        cur = float(now if now is not None else time.monotonic())
+        return [name for name, deadline in list(self._next_restart_at.items()) if cur >= deadline]
+
     def restart(self, spec: ServiceSpec, *, timestamp: float | None = None) -> tuple[ServiceState, float]:
-        """按退避策略重启（调用方负责 sleep，保持本类可测）。"""
+        """按退避策略重启（非阻塞：调用方通过 next_restart_at 调度，保持本类可测）。"""
         state = self._states.get(spec.name) or ServiceState(name=spec.name)
         delay = restart_delay(state.restarts)
-        state.restarts += 1
+        next_restarts = state.restarts + 1
+        started_ts = float(timestamp if timestamp is not None else self._clock())
+        self._next_restart_at.pop(spec.name, None)
+        state.restarts = next_restarts
         state.status = "pending"
         state.exit_code = None
         state.attached = False
-        state.started_at = float(timestamp if timestamp is not None else self._clock())
+        state.started_at = started_ts
         new_state = self.start(spec, attach=False)
-        new_state.restarts = state.restarts
+        new_state.restarts = next_restarts
+        new_state.started_at = started_ts
         self._states[spec.name] = new_state
+        try:
+            self.persist()
+        except OSError:
+            pass
         return new_state, delay
 
     def stop(self, name: str, *, timeout: float = 5.0) -> ServiceState:
@@ -300,12 +367,7 @@ class InitSupervisor:
         return snapshot
 
     def persist(self) -> Path:
-        path = state_path(self.app_dir)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(self.status(), ensure_ascii=False, indent=2), encoding="utf-8")
-        tmp.replace(path)
-        return path
+        return _atomic_write_json(state_path(self.app_dir), self.status())
 
     def log_path(self, name: str) -> Path:
         return self._log_path(name)
@@ -318,9 +380,12 @@ class InitSupervisor:
         state = self._states.get(name)
         if state is None or state.status != "running":
             return False
-        if state.restartable:
+        if name == "dashboard":
             return probe_http(f"http://127.0.0.1:{self._port_of(name)}/api/status", timeout=1.0)
-        return True
+        proc = self._procs.get(name)
+        if proc is not None:
+            return proc.poll() is None
+        return bool(state.pid and pid_alive(state.pid))
 
     def _port_of(self, name: str) -> int:
         env = dict(self._specs[name].env) if name in self._specs else {}
@@ -373,10 +438,7 @@ def stop_from_state(app_dir: str | Path | None = None, *, force: bool = False) -
         info["pid"] = None
     snapshot["updated_utc"] = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime())
     try:
-        path = state_path(app_dir)
-        tmp = path.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(snapshot, ensure_ascii=False, indent=2), encoding="utf-8")
-        tmp.replace(path)
+        _atomic_write_json(state_path(app_dir), snapshot)
     except OSError:
         pass
     return {"alive": alive, "stopped": stopped, "services": services}
@@ -386,25 +448,25 @@ def build_default_specs(
     *,
     port: int = 8770,
     crypto: bool = False,
+    all_markets: bool = False,
     strategy: str | None = None,
     capital: float | None = None,
     open_browser: bool = False,
     python: str | None = None,
 ) -> list[ServiceSpec]:
-    """`pquant up` 的默认角色集合（看板 + 模拟盘）。"""
+    """`pquant up` 的默认角色集合（看板 + 模拟盘；all_markets=True 时同时守护美股与 7×24 加密模拟盘）。"""
     exe = python or sys.executable
     dash_argv = [exe, "-m", "prismquant", "dashboard", "--port", str(port)]
     if open_browser:
         dash_argv.append("--open")
-    if crypto:
-        paper_argv = [exe, "-m", "prismquant", "crypto-paper", "--interval", "30"]
-    else:
-        paper_argv = [exe, "-m", "prismquant", "paper"]
-        if strategy:
-            paper_argv.extend(["--strategy", str(strategy)])
-        if capital is not None:
-            paper_argv.extend(["--capital", str(capital)])
-    return [
+    us_paper_argv = [exe, "-m", "prismquant", "paper"]
+    if strategy:
+        us_paper_argv.extend(["--strategy", str(strategy)])
+    if capital is not None:
+        us_paper_argv.extend(["--capital", str(capital)])
+    crypto_paper_argv = [exe, "-m", "prismquant", "crypto-paper", "--interval", "30"]
+
+    specs = [
         ServiceSpec(
             name="dashboard",
             argv=dash_argv,
@@ -412,8 +474,17 @@ def build_default_specs(
             restartable=True,
             description="本地看板",
         ),
-        ServiceSpec(name="paper", argv=paper_argv, description="模拟盘引擎"),
     ]
+    if all_markets:
+        specs.append(ServiceSpec(name="paper", argv=us_paper_argv, restartable=True, description="美股模拟盘引擎"))
+        specs.append(
+            ServiceSpec(name="crypto_paper", argv=crypto_paper_argv, restartable=True, description="7×24 加密模拟盘引擎")
+        )
+    elif crypto:
+        specs.append(ServiceSpec(name="paper", argv=crypto_paper_argv, description="7×24 加密模拟盘引擎"))
+    else:
+        specs.append(ServiceSpec(name="paper", argv=us_paper_argv, description="模拟盘引擎"))
+    return specs
 
 
 def cli_service(args: Any) -> int:
@@ -461,9 +532,10 @@ def run_up(
     strategy: str | None = None,
     capital: float | None = None,
     crypto: bool = False,
+    all_markets: bool = False,
     no_restart: bool = False,
 ) -> int:
-    """`pquant up` 的 init 循环：看板 + 模拟盘，崩溃退避重启、健康探测、体面退出。"""
+    """`pquant up` 的 init 循环：看板 + 模拟盘（支持 --all-markets 双市场并行守护），崩溃退避重启、健康探测、体面退出。"""
     import socket
     import webbrowser
 
@@ -484,6 +556,7 @@ def run_up(
         for spec in build_default_specs(
             port=port,
             crypto=crypto,
+            all_markets=all_markets,
             strategy=strategy,
             capital=capital,
             open_browser=not no_open,
@@ -491,6 +564,7 @@ def run_up(
     }
     supervisor = InitSupervisor()
     owns_dashboard = False
+    owns_crypto = False
     return_code = 0
     health_misses = 0
     next_health_check = time.monotonic() + 15.0
@@ -505,37 +579,73 @@ def run_up(
             owns_dashboard = True
             if not _port_ready(6.0):
                 print(f"[看板] 端口 {port} 在 6s 内未就绪；继续运行模拟盘，稍后请手动检查 {url}")
-        if crypto:
+        if all_markets:
+            print("[2/3] 正在启动美股模拟盘主引擎...")
+            supervisor.start(specs["paper"])
+            print("[3/3] 正在启动 7×24 加密 Pure-Math CTA × Alpha-X 模拟盘引擎（按 Ctrl+C 退出）...")
+            supervisor.start(specs["crypto_paper"])
+            owns_crypto = True
+        elif crypto:
             print("[2/2] 正在启动 PrismCore Alpha-X 7×24 加密合约模拟盘引擎（按 Ctrl+C 退出）...")
+            supervisor.start(specs["paper"])
         else:
             print("[2/2] 正在启动 PrismQuant 模拟盘主引擎（按 Ctrl+C 退出）...")
-        supervisor.start(specs["paper"])
+            supervisor.start(specs["paper"])
         while True:
             time.sleep(0.4)
             supervisor.poll()
+            now_mono = time.monotonic()
+
             dashboard = supervisor.state("dashboard")
             if owns_dashboard and dashboard is not None and dashboard.status == "exited":
-                if not no_restart and should_restart(dashboard.exit_code, attempts=dashboard.restarts):
-                    delay = restart_delay(dashboard.restarts)
-                    attempt = dashboard.restarts + 1
-                    print(
-                        f"[看板] 异常退出 (code={dashboard.exit_code})，{delay:.0f}s 后自动重启"
-                        f"（第 {attempt}/{MAX_RESTARTS} 次）...",
-                        flush=True,
-                    )
-                    time.sleep(delay)
+                if supervisor.next_restart_at("dashboard") is None:
+                    if not no_restart and should_restart(dashboard.exit_code, attempts=dashboard.restarts):
+                        scheduled = supervisor.schedule_restart("dashboard", now=now_mono)
+                        if scheduled is not None:
+                            delay, _deadline = scheduled
+                            attempt = dashboard.restarts + 1
+                            print(
+                                f"[看板] 异常退出 (code={dashboard.exit_code})，{delay:.0f}s 后自动重启"
+                                f"（第 {attempt}/{MAX_RESTARTS} 次）...",
+                                flush=True,
+                            )
+                    else:
+                        owns_dashboard = False
+                        print(
+                            f"[看板] 已退出 (code={dashboard.exit_code})，停止自动重启；模拟盘继续运行。",
+                            flush=True,
+                        )
+                elif now_mono >= (supervisor.next_restart_at("dashboard") or 0.0):
                     supervisor.restart(specs["dashboard"])
                     health_misses = 0
                     if not _port_ready(6.0):
                         print(f"[看板] 重启后端口未就绪：{url}", flush=True)
-                else:
-                    owns_dashboard = False
-                    print(
-                        f"[看板] 已退出 (code={dashboard.exit_code})，停止自动重启；模拟盘继续运行。",
-                        flush=True,
-                    )
-            if owns_dashboard and time.monotonic() >= next_health_check:
-                next_health_check = time.monotonic() + 15.0
+
+            if owns_crypto:
+                c_state = supervisor.state("crypto_paper")
+                if c_state is not None and c_state.status == "exited":
+                    if supervisor.next_restart_at("crypto_paper") is None:
+                        if not no_restart and should_restart(c_state.exit_code, attempts=c_state.restarts):
+                            scheduled = supervisor.schedule_restart("crypto_paper", now=now_mono)
+                            if scheduled is not None:
+                                delay, _deadline = scheduled
+                                attempt = c_state.restarts + 1
+                                print(
+                                    f"[加密模拟盘] 异常退出 (code={c_state.exit_code})，{delay:.0f}s 后自动重启"
+                                    f"（第 {attempt}/{MAX_RESTARTS} 次）...",
+                                    flush=True,
+                                )
+                        else:
+                            owns_crypto = False
+                            print(
+                                f"[加密模拟盘] 已退出 (code={c_state.exit_code})，停止自动重启。",
+                                flush=True,
+                            )
+                    elif now_mono >= (supervisor.next_restart_at("crypto_paper") or 0.0):
+                        supervisor.restart(specs["crypto_paper"])
+
+            if owns_dashboard and now_mono >= next_health_check:
+                next_health_check = now_mono + 15.0
                 dashboard = supervisor.state("dashboard")
                 if dashboard is not None and dashboard.status == "running":
                     if probe_http(f"{url}api/status", timeout=1.0):
@@ -545,10 +655,25 @@ def run_up(
                         if health_misses == 3:
                             print(f"[看板] 连续 3 次健康检查失败：{url}api/status", flush=True)
                             health_misses = 0
+
             paper = supervisor.state("paper")
             if paper is not None and paper.status in ("exited", "stopped"):
-                return_code = int(paper.exit_code or 0)
-                break
+                if all_markets and not no_restart and should_restart(paper.exit_code, attempts=paper.restarts):
+                    if supervisor.next_restart_at("paper") is None:
+                        scheduled = supervisor.schedule_restart("paper", now=now_mono)
+                        if scheduled is not None:
+                            delay, _deadline = scheduled
+                            attempt = paper.restarts + 1
+                            print(
+                                f"[美股模拟盘] 异常退出 (code={paper.exit_code})，{delay:.0f}s 后自动重启"
+                                f"（第 {attempt}/{MAX_RESTARTS} 次）...",
+                                flush=True,
+                            )
+                    elif now_mono >= (supervisor.next_restart_at("paper") or 0.0):
+                        supervisor.restart(specs["paper"])
+                else:
+                    return_code = int(paper.exit_code or 0)
+                    break
     except KeyboardInterrupt:
         print("\n已安全停止模拟盘引擎。")
     finally:

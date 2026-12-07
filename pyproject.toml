@@ -74,16 +74,16 @@ pquant = "quant_system.__main__:main"
 prismquant = "quant_system.__main__:main"
 
 [project.urls]
-Homepage = "https://github.com/prismquant/prismquant"
-Repository = "https://github.com/prismquant/prismquant"
-Documentation = "https://github.com/prismquant/prismquant/blob/main/ARCHITECTURE.md"
-Issues = "https://github.com/prismquant/prismquant/issues"
+Homepage = "https://github.com/Alan-su712/PrismQuant"
+Repository = "https://github.com/Alan-su712/PrismQuant"
+Documentation = "https://github.com/Alan-su712/PrismQuant/blob/main/ARCHITECTURE.md"
+Issues = "https://github.com/Alan-su712/PrismQuant/issues"
 
 [tool.setuptools.packages.find]
 include = ["prismquant*", "quant_system*", "research*"]
 
 [tool.setuptools.package-data]
-quant_system = ["dashboard/*.html", "dashboard/*.svg", "dashboard/*.css", "dashboard/*.js", "security/*.json"]
+quant_system = ["dashboard/*.html", "dashboard/*.svg", "dashboard/*.css", "dashboard/*.js", "dashboard/locales/*.json", "security/*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

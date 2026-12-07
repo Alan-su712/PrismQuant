@@ -1,5 +1,9 @@
 ' Zero-flash hidden launcher for PrismQuant Dashboard + Paper Engine
-Dim shell
+Dim fso, shell, scriptsDir, repoRoot, psScript
+Set fso = CreateObject("Scripting.FileSystemObject")
 Set shell = CreateObject("WScript.Shell")
-shell.CurrentDirectory = "F:\PrismQuant"
-shell.Run "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""F:\PrismQuant\scripts\autostart_up.ps1""", 0, False
+scriptsDir = fso.GetParentFolderName(WScript.ScriptFullName)
+repoRoot = fso.GetParentFolderName(scriptsDir)
+psScript = fso.BuildPath(scriptsDir, "autostart_up.ps1")
+shell.CurrentDirectory = repoRoot
+shell.Run "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File """ & psScript & """", 0, False

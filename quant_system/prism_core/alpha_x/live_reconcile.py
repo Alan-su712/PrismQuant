@@ -169,23 +169,78 @@ def maybe_reconcile_live_positions(
     _LAST_RUN[venue_key] = now_ts
 
     local = local_positions_map(local_positions)
-    exchange = exchange_positions_map(account_summary)
-    exchange_source = "rest"
+    rest_positions_valid = isinstance(account_summary, Mapping) and isinstance(
+        account_summary.get("positions"), (list, tuple)
+    )
+    exchange = exchange_positions_map(account_summary) if rest_positions_valid else {}
+    exchange_source = "rest" if rest_positions_valid else "degraded"
     private_ws_fresh = False
-    # 显式启用私有 WS 且快照新鲜时，用 WS 仓位覆盖 REST 快照；否则保持 REST。
+    # 显式启用私有 WS 时：未同步基线则先用有效 REST 快照 seed_positions；
+    # 即使私有 WS 新鲜，也只做按 symbol 的增量合并，绝不整表覆盖成空 {}。
     if private_ws and _as_float(private_ws_stale_seconds) > 0:
         stream = _get_private_stream(venue_key, api_key, api_secret)
         if stream is not None:
-            try:
-                private_ws_fresh = bool(stream.is_fresh(float(private_ws_stale_seconds)))
-            except Exception:  # noqa: BLE001 - 快照不可读时回退 REST
-                private_ws_fresh = False
+            synced_attr = getattr(stream, "positions_synced", None)
+            if synced_attr is False and rest_positions_valid and callable(getattr(stream, "seed_positions", None)):
+                try:
+                    stream.seed_positions(exchange)
+                    synced_attr = getattr(stream, "positions_synced", True)
+                except Exception:  # noqa: BLE001
+                    synced_attr = False
+            synced_ok = True if synced_attr is None else bool(synced_attr)
+            if synced_ok:
+                try:
+                    private_ws_fresh = bool(stream.is_fresh(float(private_ws_stale_seconds)))
+                except Exception:  # noqa: BLE001 - 快照不可读时回退 REST
+                    private_ws_fresh = False
             if private_ws_fresh:
                 try:
-                    exchange = _normalize_snapshot(stream.positions_snapshot())
-                    exchange_source = "private_ws"
+                    ws_positions = _normalize_snapshot(stream.positions_snapshot())
+                    dirty_fn = getattr(stream, "updated_position_symbols", None)
+                    if callable(dirty_fn):
+                        dirty_syms = {str(s).strip().upper() for s in (dirty_fn() or set()) if str(s).strip()}
+                        if rest_positions_valid:
+                            for sym in dirty_syms:
+                                if sym in ws_positions:
+                                    exchange[sym] = ws_positions[sym]
+                                else:
+                                    exchange.pop(sym, None)
+                        else:
+                            exchange = dict(ws_positions)
+                        if dirty_syms or not rest_positions_valid:
+                            exchange_source = "private_ws"
+                    else:
+                        # 兼容仅实现 is_fresh / positions_snapshot 的测试桩：按 symbol 增量合并，不整表清空 REST
+                        if ws_positions:
+                            for sym, pos in ws_positions.items():
+                                exchange[sym] = pos
+                            exchange_source = "private_ws"
+                        elif not rest_positions_valid:
+                            exchange = {}
+                            exchange_source = "private_ws"
+                        elif not exchange:
+                            exchange_source = "private_ws"
                 except Exception:  # noqa: BLE001
                     private_ws_fresh = False
+
+    # REST account_summary 异常降级缺失 "positions" 键且无有效私有 WS 基线时，
+    # 显式返回降级跳过结果，绝不误判空仓触发 KILL_SWITCH。
+    if not rest_positions_valid and not private_ws_fresh:
+        return {
+            "in_sync": True,
+            "critical_drifts": 0,
+            "total_drifts": 0,
+            "kill_switch_triggered": False,
+            "drifts": [],
+            "venue": venue_key,
+            "checked_at_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now_ts)),
+            "exchange_source": "degraded",
+            "private_ws_fresh": False,
+            "degraded": True,
+            "skipped": True,
+            "skip_reason": "rest_account_summary_missing_positions",
+        }
+
     # 只有调用方显式给出 KILL_SWITCH 路径时才允许落盘熔断，避免单元测试/误用污染
     # 仓库级 .runtime 状态（生产链路 crypto_runner 总是传入显式路径）。
     reconciler = ExchangePositionReconciler(

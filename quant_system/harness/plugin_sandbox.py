@@ -204,6 +204,15 @@ class PluginSandbox:
         self._ready_frame = frame
         return frame
 
+    @staticmethod
+    def _close_pipes(proc: subprocess.Popen[str]) -> None:
+        for stream in (proc.stdin, proc.stdout, proc.stderr):
+            if stream is not None:
+                try:
+                    stream.close()
+                except (OSError, ValueError):
+                    pass
+
     def close(self) -> None:
         proc = self._proc
         self.ready = False
@@ -218,7 +227,15 @@ class PluginSandbox:
             try:
                 proc.wait(timeout=float(self.limits.shutdown_timeout_s))
             except subprocess.TimeoutExpired:
-                proc.kill()
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+                try:
+                    proc.wait(timeout=2.0)
+                except subprocess.TimeoutExpired:
+                    pass
+            self._close_pipes(proc)
         log = self._log_handle
         if log is not None:
             try:
@@ -291,8 +308,17 @@ class PluginSandbox:
     def _kill_worker(self) -> None:
         self.ready = False
         proc = self._proc
-        if proc is not None and proc.poll() is None:
-            proc.kill()
+        if proc is not None:
+            if proc.poll() is None:
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+                try:
+                    proc.wait(timeout=2.0)
+                except subprocess.TimeoutExpired:
+                    pass
+            self._close_pipes(proc)
 
     def _answer_host_call(self, frame: dict[str, Any]) -> None:
         method = str(frame.get("method") or "")
@@ -319,7 +345,11 @@ class PluginSandbox:
         if method == "secrets.get":
             raise SandboxError("no secrets provider configured on host")
         if method == "fs.read_text":
-            path = Path(str(params.get("path") or "")).resolve()
+            raw_path = str(params.get("path") or "").strip()
+            if not raw_path:
+                raise SandboxPermissionError("fs.read_text requires non-empty path")
+            candidate = Path(raw_path)
+            path = (candidate if candidate.is_absolute() else (self.app_dir / candidate)).resolve()
             allowed = any(
                 path.is_relative_to((self.app_dir / root).resolve()) for root in DEFAULT_READ_ROOTS
             )

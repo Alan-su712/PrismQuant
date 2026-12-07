@@ -16,4 +16,4 @@ if ($listening) {
 Set-Location $RootDir
 $env:PYTHONIOENCODING = "utf-8"
 $env:PYTHONUTF8 = "1"
-& $PythonExe -m prismquant up --port 8770 --no-open >> $OutLog 2>> $ErrLog
+& $PythonExe -m prismquant up --port 8770 --no-open --all-markets >> $OutLog 2>> $ErrLog
