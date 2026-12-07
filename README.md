@@ -69,11 +69,22 @@ pquant data init --demo --market all && pquant dashboard --port 8770
 
 Zero-build, zero-CDN local Web OS with instant **8-language switching** (EN / ZH-CN / ZH-TW / JA / KO / DE / FR / ES), adaptive dark/light aurora themes, and strict per-tab venue isolation:
 
-| Control Plane (Dark) | Control Plane (Light) |
+| Control Plane (Dark Aurora) | Control Plane (Pearl Light) |
 | :---: | :---: |
 | ![PrismQuant Lumen OS Dark](docs/assets/dashboard_en_dark.png) | ![PrismQuant Lumen OS Light](docs/assets/dashboard_en_light.png) |
-| **Lumen OS 5-Module Research Workbench** | **Crypto Omni & TradFi Quant Surfaces** |
-| ![Lumen OS Research Workbench](docs/assets/research_os_dark.png) | ![Crypto Quant Terminal](docs/assets/crypto_quant_en.png) |
+| **Lumen OS 5-Module Research Workbench (80/20 Blind OOS)** | **Alpha-X Crypto Perpetuals & Live K-Line Terminal** |
+| ![Lumen OS Research Workbench](docs/assets/research_os_dark.png) | ![Alpha-X Crypto Derivatives Terminal](docs/assets/crypto_trade_en.png) |
+
+<details>
+<summary><strong>More Lumen OS 1.0 Surfaces: 10D Math Manifold Lab · Light Research OS · PrismChronos Risk Matrix</strong></summary>
+
+| 10D Experimental Manifold & Black-Swan Sandbox | Lumen OS Research Workbench (Pearl Light) |
+| :---: | :---: |
+| ![10D Experimental Manifold Lab](docs/assets/tradfi_lab_en.png) | ![Lumen OS Research Light](docs/assets/research_os_light.png) |
+
+![PrismChronos Deterministic Kernel & Risk Matrix](docs/assets/crypto_quant_en.png)
+
+</details>
 
 ---
 

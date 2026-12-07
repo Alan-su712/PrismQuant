@@ -52,8 +52,17 @@ pquant data init --demo --market all && pquant dashboard   # 启动 Lumen OS 1.0
 | 控制面 · 深邃极光主题 | 控制面 · 珠光浅色主题 |
 | :---: | :---: |
 | ![PrismQuant 控制面深色](docs/assets/dashboard_zh_dark.png) | ![PrismQuant 控制面浅色](docs/assets/dashboard_zh_light.png) |
-| **Lumen OS 五大研究实验室** | **加密衍生品与美股量化操作台** |
-| ![Lumen OS 研究台](docs/assets/research_os_dark.png) | ![加密量化工作台](docs/assets/crypto_quant_zh.png) |
+| **Lumen OS 五大研究实验室（80/20 盲测）** | **Alpha-X 加密衍生品与实盘 K 线终端** |
+| ![Lumen OS 研究台](docs/assets/research_os_zh_dark.png) | ![Alpha-X 加密衍生品终端](docs/assets/crypto_trade_zh.png) |
+
+<details>
+<summary><strong>展开更多 Lumen OS 1.0 实机界面：十维流形前沿实验室 · PrismChronos 微结构风控矩阵</strong></summary>
+
+| 十维数学流形与黑天鹅沙盒 | PrismChronos 确定性内核与微结构矩阵 |
+| :---: | :---: |
+| ![十维数学流形实验室](docs/assets/tradfi_lab_zh.png) | ![PrismChronos 量化风控矩阵](docs/assets/crypto_quant_zh.png) |
+
+</details>
 
 ## 公开版与私有仓可复现性边界矩阵
 
