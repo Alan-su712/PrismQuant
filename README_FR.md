@@ -24,6 +24,12 @@
 
 [Présentation](#présentation-de-prismquant) · [Architecture](#architecture-système) · [Fonctionnalités clés](#fonctionnalités-clés) · [Démarrage rapide](#démarrage-rapide) · [Construire votre propre Alpha](#construire-votre-propre-alpha--deux-voies-dans-le-chantier-naval) · [Philosophie et lignes rouges](#philosophie-technique-et-lignes-rouges-open-source) · [Maturité du projet](#transparence-sur-la-maturité-du-projet) · [Documentation](#documentation)
 
+
+<p>
+  <a href="docs/CLAIMS.md">
+    <img src="docs/assets/evidence_falsification_card.svg" width="100%" alt="PrismQuant — Registre de preuves et falsification 0/35" />
+  </a>
+</p>
 </div>
 
 ---

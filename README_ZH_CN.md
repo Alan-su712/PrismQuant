@@ -8,23 +8,64 @@
 
 # PrismQuant · Lumen OS 1.0
 
-### 本地优先的开源量化研究与交易操作系统
+### 证据优先、本地优先的开源量化研究与交易操作系统
 
-**A [PRISM Studio](https://github.com/prismquant-studio) project · 基于 Lumen OS 1.0 · 为独立量化交易者打造的机构级研究与执行底座**
+**一个敢在开源仓库公开自己 `0/35` 失败假设、`7,977` 条研究试验记录与 Ed25519 签名证伪证据的量化底座。**
+
+A [PRISM Studio](https://github.com/prismquant-studio) project · 基于 **Lumen OS 1.0** · 零云托管 · 零 API 密钥 60 秒验证证据链
 
 [English](README.md) · **简体中文** · [繁體中文](README_ZH_TW.md) · [日本語](README_JA.md) · [한국어](README_KO.md) · [Deutsch](README_DE.md) · [Français](README_FR.md) · [Español](README_ES.md)
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-2563EB.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg?logo=python&logoColor=white)](pyproject.toml)
-[![Lumen OS 1.0: Pure-Math CTA × Alpha-X v3](https://img.shields.io/badge/Lumen%20OS%201.0-Pure--Math%20CTA%20%C3%97%20Alpha--X%20v3-0A9EDC.svg)](ARCHITECTURE.md)
-[![i18n: 8 Languages Web & CLI](https://img.shields.io/badge/i18n-8%20Languages%20(Web%20%26%20CLI)-6366F1.svg)](docs/BEGINNER_TUTORIAL.md)
-[![AI Agents: MCP + 7 Clients](https://img.shields.io/badge/AI%20Agents-MCP%20%C2%B7%207%20Clients-7C3AED.svg)](ARCHITECTURE.md)
-[![Local-First: PrismVault](https://img.shields.io/badge/Local--First-PrismVault-10B981.svg)](SECURITY.md)
-[![Markets: US Equities · Crypto · Prediction](https://img.shields.io/badge/Markets-US%20Equities%20%C2%B7%20Crypto%20%C2%B7%20Prediction-F59E0B.svg)](ARCHITECTURE.md)
+[![Falsification Ledger: 0/35 Survived](https://img.shields.io/badge/证伪账本-0%2F35%20通过-E11D48.svg)](docs/CLAIMS_ZH.md)
+[![Supply Chain: Ed25519 Signed](https://img.shields.io/badge/发布签名-Ed25519%20可验签-10B981.svg)](docs/RELEASE_SIGNING.md)
+[![i18n: 8 Languages Web & CLI](https://img.shields.io/badge/i18n-8%20语种%20(Web%20%26%20CLI)-6366F1.svg)](docs/BEGINNER_TUTORIAL.md)
+[![AI Agents: MCP + 7 Clients](https://img.shields.io/badge/AI%20Agents-MCP%20%C2%B7%207%20Clients-7C3AED.svg)](ARCHITECTURE_ZH.md)
 
-[这是什么](#prismquant-是什么) · [系统架构](#系统架构) · [核心能力](#核心能力) · [快速开始](#快速开始) · [造船指南](#造船指南如何打造你的专属策略) · [设计哲学与开源红线](#设计哲学与开源红线) · [成熟度披露](#诚实成熟度披露) · [文档索引](#文档索引)
+[60 秒零密钥证据链](#60-秒零密钥证据链) · [实机界面预览](#lumen-os-10-实机界面预览) · [可复现性边界](#公开版与私有仓可复现性边界矩阵) · [系统架构](#系统架构) · [核心能力](#核心能力) · [快速开始](#快速开始) · [宣称与证据账本](docs/CLAIMS_ZH.md) · [文档索引](#文档索引)
+
+<p>
+  <a href="docs/CLAIMS_ZH.md">
+    <img src="docs/assets/evidence_falsification_card.svg" width="100%" alt="PrismQuant 0/35 证伪账本与证据总览" />
+  </a>
+</p>
 
 </div>
+
+---
+
+## 60 秒零密钥证据链
+
+仅需 **Python 3.11+**，无需任何券商账号、API Key 或付费行情即可在 1 分钟内跑出完整证据链：
+
+```bash
+git clone https://github.com/Alan-su712/PrismQuant.git && cd PrismQuant
+pip install -e .
+python examples/quickstart_demo.py                         # 3 秒验证 PitGate、DSR 多重检验崩塌 (99.5%->10.5%) 与队列成交
+pquant evidence --html evidence.html                       # 一键导出可交互 0/35 证伪账本独立网页
+pquant data init --demo --market all && pquant dashboard   # 启动 Lumen OS 1.0 看板与 /evidence 证伪页
+```
+
+## Lumen OS 1.0 实机界面预览
+
+| 控制面 · 深邃极光主题 | 控制面 · 珠光浅色主题 |
+| :---: | :---: |
+| ![PrismQuant 控制面深色](docs/assets/dashboard_zh_dark.png) | ![PrismQuant 控制面浅色](docs/assets/dashboard_zh_light.png) |
+| **Lumen OS 五大研究实验室** | **加密衍生品与美股量化操作台** |
+| ![Lumen OS 研究台](docs/assets/research_os_dark.png) | ![加密量化工作台](docs/assets/crypto_quant_zh.png) |
+
+## 公开版与私有仓可复现性边界矩阵
+
+完整对照见 [`docs/CLAIMS_ZH.md`](docs/CLAIMS_ZH.md)（英文主版 [`docs/CLAIMS.md`](docs/CLAIMS.md)）：
+
+| 能力 / 结论 | 公开离线可复现？ | 复现命令 / 证据位置 | 诚实边界说明 |
+| :--- | :---: | :--- | :--- |
+| **核心数学算子、PitGate、DSR 衰减与队列撮合** | **是（3 秒）** | `python examples/quickstart_demo.py` | 确定性合成数据，零密钥零网络 |
+| **0/35 证伪账本与 7,977 条试验审计** | **是（5 秒）** | `pquant evidence --json` / `GET /evidence` | 直接读取仓内跟踪的 `falsification_ledger.json` 与 `research/trials.csv` |
+| **Lumen OS 演示仓与 CTA 回测** | **是（60 秒）** | `pquant data init --demo --market all && pquant backtest --mode cta` | 使用 `offline_deterministic_benchmark` 合成数据，严禁晋级实盘提案 |
+| **920+ 回归测试、模块契约与发布脱敏审计** | **是（CI 全绿）** | `pytest tests -q && pquant release-audit --json` | Ubuntu/Windows × Python 3.11/3.12 离线可复现 |
+| **H1–H35 历史全美股/期权原始数据重跑（2010–2024）** | **否（需私有数据仓）** | [`docs/research/STRATEGY_LIBRARY.md`](docs/research/STRATEGY_LIBRARY.md) | 原始 PIT 行情与 SEC/期权仓因版权与体积未随公开仓分发；所有汇总指标与淘汰证明均公开可核查 |
 
 ---
 
