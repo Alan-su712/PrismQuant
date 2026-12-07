@@ -692,9 +692,15 @@ def execute_deribit_surface_paper_entries(
     max_deribit_open: int = 3,
     max_single_stake_usd: float = 40.0,
     require_clob_l2: bool = True,
+    brier_kelly_mult: float = 1.0,
+    max_entry_prob: float = 0.72,
+    high_price_threshold: float = 0.65,
+    high_price_min_edge_pct: float = 7.5,
     now: datetime | None = None,
 ) -> list[dict[str, Any]]:
-    """将 Deribit 期权曲面筛选出的高确信度加密门槛机会按相关性去重自动写入预测模拟盘。"""
+    """将 Deribit 期权曲面筛选出的高确信度加密门槛机会按跨支柱相关性封顶与赔率走廊自动写入预测模拟盘。"""
+    from quant_system.prediction.prediction_ledger import check_correlated_exposure_cap, infer_underlying_symbol
+
     ref_now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     state = ledger.state or {}
     positions = list(state.get("positions") or [])
@@ -705,11 +711,15 @@ def execute_deribit_surface_paper_entries(
     if len(deribit_open) >= int(max_deribit_open):
         return []
 
-    # 相关性聚类护栏：同一 (asset, side) 最多持有 1 笔 Deribit 门槛盘，避免 BTC 暴跌同时打爆 3 个不同行权价
+    init_cap = max(50.0, float(state.get("initial_capital_usd") or 1000.0))
+    eff_brier_mult = max(0.25, min(1.0, float(brier_kelly_mult or 1.0)))
+
+    # 相关性聚类护栏：跨全盘定向持仓共享（同资产同方向同周最多 1 笔，且单资产总在途 <= 6% 本金）
     held_asset_side: set[tuple[str, str]] = {
-        (str(p.get("underlying_symbol") or "").upper(), str(p.get("side") or "").upper())
+        (infer_underlying_symbol(str(p.get("question") or ""), str(p.get("underlying_symbol") or "")), str(p.get("side") or "").upper())
         for p in deribit_open
     }
+    tracked_positions: list[dict[str, Any]] = list(positions)
 
     placed: list[dict[str, Any]] = []
     for r in scan_res.get("rows") or []:
@@ -726,19 +736,41 @@ def execute_deribit_surface_paper_entries(
         if not bool(r.get("clob_depth_ok", False)):
             continue
         side_s = "YES" if act == "BET_YES" else "NO"
-        sym = str(r.get("underlying_symbol") or "").upper()
-        if (sym, side_s) in held_asset_side:
+        sym = infer_underlying_symbol(str(r.get("question") or ""), str(r.get("underlying_symbol") or ""))
+        if sym and (sym, side_s) in held_asset_side:
             continue
 
         entry_p = float(r.get("entry_price_prob") or 0.5)
-        if not (0.08 <= entry_p <= 0.90):
+        # 严守正凸性赔率走廊：拒买 >72¢ 负偏度“捡钢镚”单
+        if not (0.12 <= entry_p <= float(max_entry_prob)):
             continue
+        net_edge_pct = float(r.get("net_edge_pct") or 0.0)
+        odds_mult = 1.0
+        if entry_p > float(high_price_threshold):
+            if net_edge_pct < float(high_price_min_edge_pct):
+                continue
+            odds_mult = 0.55
+
         cal_s = float(r.get("calibrated_prob_yes") if side_s == "YES" else r.get("calibrated_prob_no"))
         raw_s = float(r.get("deribit_prob_yes") if side_s == "YES" else (1.0 - float(r.get("deribit_prob_yes") or 0.5)))
         mkt_s = float(r.get("market_prob_yes") if side_s == "YES" else (1.0 - float(r.get("market_prob_yes") or 0.5)))
-        stake = round(min(float(max_single_stake_usd), float(r.get("suggested_stake_usd") or 0.0)), 2)
-        if stake < 2.0:
+        raw_stake = round(min(float(max_single_stake_usd), float(r.get("suggested_stake_usd") or 0.0) * eff_brier_mult * odds_mult), 2)
+        if raw_stake < 2.0:
             continue
+
+        corr = check_correlated_exposure_cap(
+            tracked_positions,
+            underlying_symbol=sym,
+            end_date=r.get("end_date"),
+            side=side_s,
+            stake_usd=raw_stake,
+            initial_capital=init_cap,
+            max_symbol_pct=0.06,
+            min_stake_usd=2.0,
+        )
+        if not corr.get("ok"):
+            continue
+        stake = float(corr["adjusted_stake_usd"])
 
         res = ledger.place_paper_bet(
             market_id=mid,
@@ -771,14 +803,16 @@ def execute_deribit_surface_paper_entries(
         )
         if res.get("ok"):
             blocked_ids.add(mid)
-            held_asset_side.add((sym, side_s))
+            if sym:
+                held_asset_side.add((sym, side_s))
+            tracked_positions.append(dict(res["position"]))
             placed.append({
                 "market_id": mid,
                 "asset": r.get("asset"),
                 "side": side_s,
                 "entry_prob": entry_p,
                 "stake_usd": float(res["position"]["stake_usd"]),
-                "net_edge_pct": float(r.get("net_edge_pct") or 0.0),
+                "net_edge_pct": net_edge_pct,
                 "payoff_type": r.get("payoff_type"),
             })
     return placed

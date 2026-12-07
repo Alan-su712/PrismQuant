@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import re
 import urllib.parse
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -133,13 +133,17 @@ def compute_slow_lp_quote(
 
     mid = 0.5 * (mb + ma)
     v_prob = max(0.01, min(0.08, float(rewards_max_spread_cents) / 100.0))
-    # Logit 空间温和库存偏斜：净多库存压低报价促成卖单去库存，净空库存抬高报价促成买单回补
+    # Logit 空间强化库存偏斜（0.16）：单边吃货后更快压低/抬高报价主动去库存，杜绝逆势死接飞刀
     q_norm = max(-1.0, min(1.0, float(inventory_shares) / max(1.0, float(max_inventory_shares))))
-    r_prob = _sigmoid(_logit(mid) - q_norm * 0.08)
+    r_prob = _sigmoid(_logit(mid) - q_norm * 0.16)
 
-    # 目标半价差取盘口半价差与 0.45*v 的较大值，既贴近中位价拿高二次方 LP 积分又严守 Post-Only
+    # 防毒流退档半价差：退后至 0.65*v 与 (mkt_half + tick) 的较大值并严格保底在 v 带宽内，
+    # 既保住官方二次方 LP 得分，又大幅拉开与知情扫单的逆向选择距离
     mkt_half = 0.5 * (ma - mb)
-    target_half = max(mkt_half, min(v_prob * 0.55, max(tk, v_prob * 0.35)))
+    safe_band_cap = max(tk, v_prob - tk) if v_prob > tk else v_prob * 0.5
+    target_half = min(safe_band_cap, max(mkt_half + tk, v_prob * 0.65))
+    if target_half < mkt_half:
+        target_half = mkt_half
     raw_bid = min(r_prob - target_half, ma - tk)
     raw_ask = max(r_prob + target_half, mb + tk)
 
@@ -320,6 +324,11 @@ def step_slow_lp_paper_engine(
             if not (0.01 <= cur_bid < cur_ask <= 0.99):
                 continue
             cur_mid = 0.5 * (cur_bid + cur_ask)
+            prev_mid = to_float(p_rec.get("last_mid"), cur_mid)
+            if abs(cur_mid - prev_mid) >= 0.025:
+                # 突发信息流跳价熔断（>=2.5¢）：进入冷静期暂停新挂单，避免被连续逆向扫盘
+                cd_sec = max(120.0, dt_sec * 1.5)
+                p_rec["toxic_cooldown_until"] = (ref_now + timedelta(seconds=cd_sec)).isoformat(timespec="seconds")
             p_rec["last_mid"] = round(cur_mid, 4)
 
             prev_q = p_rec.get("resting_quote")
@@ -436,6 +445,29 @@ def step_slow_lp_paper_engine(
             p_rec["rewards_daily_usd"] = c["rewards_daily_usd"]
             p_rec["rewards_max_spread_cents"] = c["rewards_max_spread_cents"]
             p_rec["liquidity_usd"] = c["liquidity_usd"]
+
+            cd_until = _parse_iso_utc(p_rec.get("toxic_cooldown_until"))
+            if cd_until is not None and ref_now < cd_until:
+                p_rec["resting_quote"] = None
+                active_quotes.append({
+                    "market_id": mid_id,
+                    "question": c["question"][:90],
+                    "expiry_days": c["expiry_days"],
+                    "liquidity_usd": c["liquidity_usd"],
+                    "rewards_daily_usd": c["rewards_daily_usd"],
+                    "rewards_max_spread_cents": c["rewards_max_spread_cents"],
+                    "market_bid": round(m_bid, 4),
+                    "market_ask": round(m_ask, 4),
+                    "inventory_shares": round(float(p_rec.get("shares") or 0.0), 2),
+                    "bid_active": False,
+                    "ask_active": False,
+                    "bid_price": None,
+                    "ask_price": None,
+                    "mid_price": round(mid_px, 4),
+                    "lp_score_norm": 0.0,
+                    "reason": "TOXIC_JUMP_COOLDOWN",
+                })
+                continue
 
             q = compute_slow_lp_quote(
                 market_bid=m_bid,
