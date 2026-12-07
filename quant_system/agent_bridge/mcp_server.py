@@ -32,10 +32,14 @@ from quant_system.security.audit_chain import TamperEvidentAuditChain
 
 MCP_PROTOCOL_VERSION = "2024-11-05"
 _REPO_ROOT = Path(__file__).resolve().parents[2]
+_BUNDLED_LEDGER = Path(__file__).resolve().parents[1] / "research_os" / "data" / "falsification_ledger.json"
 
 
 def _ledger_path() -> Path:
-    return _REPO_ROOT / "docs" / "research" / "falsification_ledger.json"
+    repo_candidate = _REPO_ROOT / "docs" / "research" / "falsification_ledger.json"
+    if repo_candidate.is_file():
+        return repo_candidate
+    return _BUNDLED_LEDGER
 
 
 TOOL_DEFINITIONS: list[dict[str, Any]] = [

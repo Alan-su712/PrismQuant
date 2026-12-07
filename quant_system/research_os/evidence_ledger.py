@@ -23,6 +23,8 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
+from quant_system import __version__ as _PKG_VERSION
+
 _EULER_GAMMA = 0.5772156649015329
 
 FAMILY_LABELS: dict[str, str] = {
@@ -46,6 +48,14 @@ FAMILY_COLORS: dict[str, str] = {
 
 def _default_repo_root() -> Path:
     return Path(__file__).resolve().parents[2]
+
+
+def bundled_falsification_ledger_path() -> Path:
+    return Path(__file__).resolve().parent / "data" / "falsification_ledger.json"
+
+
+def bundled_trials_summary_path() -> Path:
+    return Path(__file__).resolve().parent / "data" / "trials_summary.json"
 
 
 def _norm_cdf(x: float) -> float:
@@ -128,8 +138,18 @@ def deflated_sharpe_probability(
     return float(_norm_cdf(z))
 
 
-def _load_falsification_ledger(repo_root: Path) -> dict[str, Any]:
+def _load_falsification_ledger(
+    repo_root: Path,
+    *,
+    allow_bundled_fallback: bool = True,
+) -> dict[str, Any]:
     path = repo_root / "docs" / "research" / "falsification_ledger.json"
+    source_label = "docs/research/falsification_ledger.json"
+    if not path.is_file() and allow_bundled_fallback:
+        bundled = bundled_falsification_ledger_path()
+        if bundled.is_file():
+            path = bundled
+            source_label = "bundled:quant_system/research_os/data/falsification_ledger.json"
     if not path.is_file():
         return {
             "available": False,
@@ -192,7 +212,7 @@ def _load_falsification_ledger(repo_root: Path) -> dict[str, Any]:
 
     return {
         "available": True,
-        "source": "docs/research/falsification_ledger.json",
+        "source": source_label,
         "release": str(raw.get("release") or "v0.11.0"),
         "evaluation_window": dict(raw.get("evaluation_window") or {}),
         "benchmarks": dict(raw.get("benchmarks_2010_2024") or {}),
@@ -203,9 +223,24 @@ def _load_falsification_ledger(repo_root: Path) -> dict[str, Any]:
     }
 
 
-def _load_trials_summary(repo_root: Path) -> dict[str, Any]:
+def _load_trials_summary(
+    repo_root: Path,
+    *,
+    allow_bundled_fallback: bool = True,
+) -> dict[str, Any]:
     path = repo_root / "research" / "trials.csv"
     if not path.is_file():
+        if allow_bundled_fallback:
+            bundled = bundled_trials_summary_path()
+            if bundled.is_file():
+                try:
+                    cached = json.loads(bundled.read_text(encoding="utf-8"))
+                    if isinstance(cached, dict) and cached.get("available"):
+                        result = dict(cached)
+                        result["source"] = "bundled:quant_system/research_os/data/trials_summary.json"
+                        return result
+                except Exception:  # noqa: BLE001
+                    pass
         return {
             "available": False,
             "source": "research/trials.csv",
@@ -268,6 +303,10 @@ def _load_trials_summary(repo_root: Path) -> dict[str, Any]:
 
 def _load_signing_and_audit(repo_root: Path) -> dict[str, Any]:
     keys_path = repo_root / "quant_system" / "security" / "release_keys.json"
+    if not keys_path.is_file():
+        bundled_keys = Path(__file__).resolve().parents[1] / "security" / "release_keys.json"
+        if bundled_keys.is_file():
+            keys_path = bundled_keys
     pinned_keys: list[dict[str, str]] = []
     if keys_path.is_file():
         try:
@@ -360,7 +399,7 @@ def build_evidence_payload(repo_root: Path | None = None) -> dict[str, Any]:
         "schema_version": 1,
         "project": "PrismQuant",
         "surface": "Lumen OS 1.0",
-        "version": "0.11.0rc1",
+        "version": _PKG_VERSION,
         "headline": {
             "title": "Evidence & Falsification Ledger",
             "tagline": "A local-first quant OS that publishes its 0/35 failed hypotheses, 7,977 logged trials, and Ed25519-signed release proofs.",

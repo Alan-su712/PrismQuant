@@ -1,0 +1,96 @@
+{
+  "available": true,
+  "source": "research/trials.csv",
+  "total_rows": 7977,
+  "unreliable_rows": 7831,
+  "pre_registered_rows": 143,
+  "valid_sharpe_count": 1506,
+  "sharpe_min": -1.06,
+  "sharpe_max": 1.212,
+  "sharpe_histogram": [
+    {
+      "range": "-1.2..-0.6",
+      "lo": -1.2,
+      "hi": -0.6,
+      "count": 6
+    },
+    {
+      "range": "-0.6..-0.2",
+      "lo": -0.6,
+      "hi": -0.2,
+      "count": 2
+    },
+    {
+      "range": "-0.2..+0.0",
+      "lo": -0.2,
+      "hi": 0.0,
+      "count": 11
+    },
+    {
+      "range": "+0.0..+0.2",
+      "lo": 0.0,
+      "hi": 0.2,
+      "count": 25
+    },
+    {
+      "range": "+0.2..+0.4",
+      "lo": 0.2,
+      "hi": 0.4,
+      "count": 74
+    },
+    {
+      "range": "+0.4..+0.6",
+      "lo": 0.4,
+      "hi": 0.6,
+      "count": 719
+    },
+    {
+      "range": "+0.6..+0.8",
+      "lo": 0.6,
+      "hi": 0.8,
+      "count": 573
+    },
+    {
+      "range": "+0.8..+1.0",
+      "lo": 0.8,
+      "hi": 1.0,
+      "count": 88
+    },
+    {
+      "range": "+1.0..+1.4",
+      "lo": 1.0,
+      "hi": 1.4,
+      "count": 8
+    }
+  ],
+  "dsr_decay_curve": [
+    {
+      "n_trials": 1,
+      "dsr_pct": 99.5
+    },
+    {
+      "n_trials": 5,
+      "dsr_pct": 91.5
+    },
+    {
+      "n_trials": 25,
+      "dsr_pct": 71.3
+    },
+    {
+      "n_trials": 100,
+      "dsr_pct": 51.0
+    },
+    {
+      "n_trials": 500,
+      "dsr_pct": 30.9
+    },
+    {
+      "n_trials": 2000,
+      "dsr_pct": 18.5
+    },
+    {
+      "n_trials": 7974,
+      "dsr_pct": 10.5
+    }
+  ]
+}
