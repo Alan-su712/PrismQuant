@@ -1,15 +1,16 @@
 ================================================================================
-  PrismQuant · Lumen OS (v0.11.0+) 常用指令速查集（简体中文）
-  主仓库根目录：F:\PrismQuant   |   看板默认地址：http://127.0.0.1:8770/
+  PrismQuant · Lumen OS 1.0 (v0.11.0) 常用指令速查集（简体中文）
+  项目根目录：<path-to-PrismQuant>   |   看板默认地址：http://127.0.0.1:8770/
   双市场独立标签页：
     美股工作区：http://127.0.0.1:8770/?venue=schwab
     币安工作区：http://127.0.0.1:8770/?venue=binance
+  Web UI & CLI 均原生支持 8 语种：zh-CN / zh-TW / en / ja / ko / de / fr / es
 ================================================================================
 
 [0] 激活虚拟环境（推荐先执行，之后可直接敲 pquant 或 prismquant）
 --------------------------------------------------------------------------------
   # Windows PowerShell:
-  cd F:\PrismQuant
+  cd <path-to-PrismQuant>
   .\.venv\Scripts\Activate.ps1
 
   # Linux / macOS:
@@ -21,43 +22,50 @@
   .\.venv\Scripts\python.exe -m quant_system <子命令>
 
 
-[1] Web 看板与后台开机自启（Windows 计划任务 PrismQuant-AutoStart）
+[1] Web 看板、M1 服务监督与 Windows 开机自启（PrismQuant-AutoStart）
 --------------------------------------------------------------------------------
   # 1.1 一键同时启动本机看板 (8770) + 美股 & 加密双市场模拟盘（推荐）
-  pquant up --port 8770
-  pquant up --port 8770 --no-open          # 静默后台启动（不弹浏览器）
-  pquant up --port 8770 --crypto           # 显式附带 7x24 加密模拟守护进程
+  pquant up --port 8770 --all-markets              # 守护看板 + 美股 + 7x24 加密模拟盘
+  pquant up --port 8770 --no-open --all-markets    # 静默后台双市场守护
+  pquant up --port 8770 --crypto                   # 仅拉起看板 + 7x24 加密模拟盘
 
   # 1.2 仅启动 Web 看板（并自动打开浏览器）
   pquant dashboard --port 8770 --open
 
-  # 1.3 Windows 开机自启计划任务运维（调用 scripts\autostart_up.ps1）
+  # 1.3 M1 本地服务状态、日志与优雅停机
+  pquant service status                            # 查看托管服务 PID / 状态 / 重启次数
+  pquant service logs --name dashboard --tail 80   # 查看看板末尾 80 行实时日志
+  pquant service stop                              # 优雅停止全部托管角色（可加 --force）
+
+  # 1.4 Windows 开机自启计划任务运维（调用 scripts\autostart_up.ps1）
   Get-ScheduledTask -TaskName "PrismQuant-AutoStart"
-  Start-ScheduledTask -TaskName "PrismQuant-AutoStart"    # 立即拉起/重启后台服务
+  Start-ScheduledTask -TaskName "PrismQuant-AutoStart"    # 立即拉起后台服务
   Stop-ScheduledTask -TaskName "PrismQuant-AutoStart"     # 停止计划任务
 
-  # 1.4 PowerShell 强制重启 8770 看板与后台引擎（代码更新后重载后端）
-  Get-CimInstance Win32_Process | Where-Object { $_.Name -match "python|prismquant" -and $_.CommandLine -match "prismquant|quant_system" } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
+  # 1.5 PowerShell 安全重载后端（含 $PID 防误杀保护，代码更新后使用）
+  Stop-ScheduledTask -TaskName "PrismQuant-AutoStart"
+  Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and $_.Name -match "^(python|prismquant)" -and $_.CommandLine -match "prismquant|quant_system" } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
   Start-ScheduledTask -TaskName "PrismQuant-AutoStart"
 
-  # 1.5 Windows 快捷双击脚本（项目 scripts\windows\ 目录）
-  scripts\windows\start_dashboard.bat      # 启动看板
-  scripts\windows\start_crypto_paper.bat   # 启动加密 Pure-Math CTA × Alpha-X 模拟盘
-  scripts\windows\health_check.bat         # 系统只读体检
-  scripts\windows\emergency_kill.bat       # 紧急一键熔断 (KILL_SWITCH)
+  # 1.6 Windows 快捷双击脚本（项目 scripts\windows\ 目录）
+  scripts\windows\start_dashboard.bat              # 启动看板
+  scripts\windows\start_crypto_paper.bat           # 启动加密 Pure-Math CTA × Alpha-X v3 模拟盘
+  scripts\windows\health_check.bat                 # 系统只读体检
+  scripts\windows\emergency_kill.bat               # 紧急一键熔断 (KILL_SWITCH)
 
 
-[2] 纯数学 CTA × Alpha-X 双市场模拟盘、重置与实时状态
+[2] Pure-Math CTA × Alpha-X v3 双市场模拟盘、重置与实时状态
 --------------------------------------------------------------------------------
-  # 2.1 运行美股主模拟盘（默认已接入纯数学 CTA，支持多策略热切换）
+  # 2.1 运行美股主模拟盘（默认 pure_math_cta，无本地 LLM 硬依赖，防御腿 SHY 豁免 2% 上限）
   pquant paper
-  pquant paper --once                      # 仅跑一个周期后退出
-  pquant paper --strategy pure_math_cta    # 纯数学多资产 CTA（Ledoit-Wolf + QP + 波动率目标）
-  pquant paper --strategy broad_quant_50   # 50 股机构宽基分散策略 (~2%/股)
-  pquant paper --strategy intraday_pulse   # 1s 美股脉冲短线引擎
-  pquant paper --strategy core_index       # SPY/QQQ 50/50 基准
+  pquant paper --once                              # 仅跑一个周期后退出
+  pquant paper --strategy pure_math_cta            # 纯数学多资产 CTA（Ledoit-Wolf + QP + 波动率目标）
+  pquant paper --strategy broad_quant_50           # 50 股机构宽基分散策略 (~2%/股)
+  pquant paper --strategy intraday_pulse           # 1s 美股脉冲短线引擎
+  pquant paper --strategy core_index               # SPY/QQQ 50/50 基准
 
-  # 2.2 单独运行 7x24 加密永续模拟盘（Pure-Math CTA × Alpha-X v2 目标波动率自适应杠杆）
+  # 2.2 单独运行 7x24 加密永续模拟盘
+  # （默认 low_friction_mtf_1h_v3_derivs：1h/4h/1d 多周期 + Bybit/OKX 真实 Funding/OI + 12h 节流 + +1.80R 保本加仓）
   pquant crypto-paper
 
   # 2.3 安全归档旧账本并以 $10,000 虚拟本金干净重启模拟盘
@@ -70,47 +78,64 @@
   pquant hypotheses --domain all
 
 
-[3] Lumen OS 研究工作台与本地 DuckDB L2/L3 富数据仓
+[3] Lumen OS 1.0 研究工作台、本地 DuckDB 富数据仓与快速回测
 --------------------------------------------------------------------------------
-  # 3.1 打开 Lumen OS 研究工作台（顶部导航点击「研究台 / Research」）
-  #   - Overview : 6 因子横截面动量 80/20 盲测赛马与最新全池排名
-  #   - Features : 订单流 Volume Profile + 逐笔 Footprint 价值区偏移 + 防泄漏树特征
-  #   - Factor   : 安全 AST 因子体检罗盘 + 相关性去重矩阵 + 因子库非线性树评估
-  #   - Regime   : 4-State HMM 体制识别 + 状态转移矩阵 + 分体制拆账
-  #   - Strategy : 纯数学 CTA 80/20 盲测 + Tier1/2/3 风险桥 + AI 审稿官 + 7x24 调度台
+  # 3.1 初始化 / 同步本地 DuckDB L2/L3 富数据仓
+  pquant data init --demo --market all                           # 零网络初始化演示数据
+  pquant data sync --market crypto --interval 1h --limit 2000    # 同步真实 1h K线 + Bybit/OKX Funding & OI
+  pquant data status
 
-  # 3.2 只读运行进化复盘、内核吞吐与做市基准
-  pquant evolve-report                     # 模拟盘实测复盘与进化归因（只读）
-  pquant kernel-bench                      # PrismFlow-TradFi / PrismPulse-Crypto 双内核基准
-  pquant chronos-bench                     # PrismChronos 确定性内核与合成行情消融对照（非真实 OOS）
-  pquant make-bench                        # 预测市场 PrismMake 因果做市基准
-  pquant mind                              # PrismMind 5-Agent 防幻觉研投辩论（支持 $0 离线）
+  # 3.2 CLI 快速纯数学 CTA 只读回测
+  pquant backtest --mode cta --market crypto --interval 1h --limit 2000
+
+  # 3.3 网页端 Lumen OS 1.0 五大实验室（顶栏点击「研究台」）
+  #   - Overview : 6 因子横截面动量 80/20 硬锁盲测与全池排名
+  #   - Features : 订单流 Volume Profile + 逐笔 Footprint 价值区偏移 + 防泄漏树筛选
+  #   - Factor   : 无 eval 安全 AST 因子体检罗盘 + 共线性去重矩阵
+  #   - Regime   : 4-State 严格因果 HMM 体制识别 + 状态转移矩阵 + 分体制拆账
+  #   - Strategy : 三级风控桥归因 + 多折 Walk-Forward + 只读 AI 审稿官 + 影跑跟踪
+
+  # 3.4 只读进化复盘、自研内核基准与防幻觉研投辩论
+  pquant evolve-report                             # 模拟盘实测复盘与进化归因（只读）
+  pquant kernel-bench                              # PrismFlow-TradFi / PrismPulse-Crypto 双内核基准
+  pquant chronos-bench                             # PrismChronos 64B WAL 内核吞吐验收（非真实 OOS）
+  pquant make-bench                                # 预测市场 PrismMake 因果做市基准
+  pquant mind                                      # PrismMind 5-Agent 防幻觉研投辩论（支持 $0 离线）
 
 
-[4] 安全金库（PrismVault）、急停熔断与实盘前体检（Fail-Closed）
+[4] 安全金库（PrismVault）、急停熔断与 M3 实盘上线硬门禁
 --------------------------------------------------------------------------------
-  # 4.1 立即拉闸急停（全局禁止开新仓，但保留止损平仓逃生通道）
+  # 4.1 立即拉闸急停（全局禁止开新仓，清零内存密钥，保留止损逃生通道）
   pquant kill
 
-  # 4.2 解除急停（若启用了安全金库需附带 TOTP + 主密码或 .pqkey）
+  # 4.2 解除急停（启用金库时需附带 TOTP + 主密码或 .pqkey；恢复后默认回模拟盘）
   pquant resume
   pquant resume --totp 123456 --password "你的主密码"
 
-  # 4.3 零信任安全金库管理（支持在网页「设置 -> 安全金库」永久解锁或限时解封）
-  pquant vault --action status             # 查看金库状态（含是否永久解封 & HMAC 链校验）
-  pquant vault --action seal               # 立即封存金库、清零内存 DEK 并降级模拟盘
+  # 4.3 零信任安全金库管理（网页「设置 -> 安全金库与 MFA」支持永久解封或限时封存）
+  pquant vault --action status                     # 查看金库状态与防篡改 HMAC 审计链
+  pquant vault --action seal                       # 立即封存金库、清零内存 DEK 并降级模拟盘
 
-  # 4.4 上线前只读体检 / 嘉信 OAuth 续签 / 实盘验收检查
-  pquant health
-  pquant smoke
-  pquant connect
-  pquant validate-paper                    # 检验 90 日历天 / 60 交易日模拟盘验收门槛
+  # 4.4 M3 实盘上线前体检、浸泡评估、上线门禁与供应链验签
+  pquant health                                    # 100% 只读全系统体检
+  pquant channel-doctor                            # 逐渠道直连/分域名代理连通性自检（支持 --json）
+  pquant smoke                                     # 只读查询 SPY 报价检验嘉信令牌
+  pquant connect                                   # 嘉信 OAuth 7 天授权续签
+  pquant validate-paper                            # 检验 90 日历天 / 60 交易日美股模拟盘门槛
+  pquant soak status                               # 查看 30 天模拟盘浸泡证据与峰值回撤
+  pquant go-live check                             # 实盘上线综合硬门禁检查（支持 --json）
+  pquant verify-release                            # 校验发布清单 Ed25519 签名与产物 SHA256
+  pquant release-audit                             # 发布前敏感数据/权重/密钥防泄漏扫描
 
 
-[5] 开发者 REPL 操作台与全参数自由热调
+[5] 8 语种开发者 REPL 操作台与全参数热调
 --------------------------------------------------------------------------------
-  # 5.1 进入交互式开发者操作台（支持 zh-CN / zh-TW / en）
+  # 5.1 启动交互式开发者操作台（原生支持 8 语种：zh-CN / zh-TW / en / ja / ko / de / fr / es）
   pquant console --lang zh-CN
+  pquant console --lang en
+  pquant console --lang ja
+  # 进入 REPL 后可随时输入：lang zh-CN | lang en | lang ja | lang ko | lang de | lang fr | lang es
+  # 也可直接输入：tutorial（新手教程）、live-manual（实盘手册）、commands（常用指令）
 
   # 5.2 非交互单条命令查看/热调策略与风控参数
   pquant console -c "params show"
@@ -120,10 +145,10 @@
   pquant console -c "strategy use pure_math_cta"
 
 
-[6] 本地 Ollama 大模型辅助启动（$0 离线科研审稿与事件解读）
+[6] 本地 Ollama 大模型辅助启动（$0 离线只读科研审稿与事件解读）
 --------------------------------------------------------------------------------
-  # 6.1 PowerShell 显存优化参数启动 Ollama（适配 12GB 显存 + F 盘模型目录）
-  $env:OLLAMA_MODELS = 'F:\OllamaModels'
+  # 6.1 PowerShell 显存优化参数启动 Ollama（适配 12GB 显存 + 自定义模型目录）
+  $env:OLLAMA_MODELS = '<path-to-OllamaModels>'
   $env:OLLAMA_HOST = '127.0.0.1:11434'
   $env:OLLAMA_MAX_LOADED_MODELS = '1'
   $env:OLLAMA_NUM_PARALLEL = '1'
@@ -138,17 +163,19 @@
 
 [7] CPU / GPU 软硬件协同加速与防满载节流阀
 --------------------------------------------------------------------------------
-  pquant compute status                    # 查看本机 CPU 配额、GPU 显存与 Ollama 护栏
+  pquant compute status                            # 查看本机 CPU 配额、GPU 显存与 Ollama 护栏
   pquant compute status --json
-  pquant compute bench                     # 运行蒙特卡洛 / 成对距离 / RMT 谱去噪压测
-  pip install -e ".[accel-cpu]"            # 可选：Numba CPU JIT 加速
-  pip install -e ".[accel-cuda]"           # 可选：NVIDIA CUDA (CuPy) 加速
+  pquant compute bench                             # 运行蒙特卡洛 / 成对距离 / RMT 谱去噪压测
+  pip install -e ".[accel-cpu]"                    # 可选：Numba CPU JIT 加速
+  pip install -e ".[accel-cuda]"                   # 可选：NVIDIA CUDA (CuPy) 加速
 
 
-[8] Microkernel 插件 Harness 管理（一切皆插件）
+[8] Microkernel 插件 Harness 与子进程沙箱（M2）
 --------------------------------------------------------------------------------
-  pquant plugin list                       # 列出全部内置与自定义插件
+  pquant plugin list                               # 列出全部内置与自定义插件
   pquant plugin list --json
+  pquant plugin audit                              # 审计插件最小权限声明清单
+  pquant plugin sandbox --path plugins/example_volatility_guard --method health
   pquant plugin disable builtin.strategy.alpha_x
   pquant plugin enable builtin.strategy.alpha_x
   pquant plugin scaffold my_vol_guard --kind risk_hook
@@ -163,26 +190,22 @@
   pquant agent init --client claude-code --allow-paper-write
 
   # 9.2 直接启动标准 STDIO MCP Server
-  pquant mcp                               # 默认 Tier-0 只读模式（最安全，绝不碰实盘下单）
-  pquant mcp --allow-paper-write           # 开放 Tier-1 调参与插件启停（实盘仍严格门禁隔离）
+  pquant mcp                                       # 默认 Tier-0 只读模式（绝不碰实盘下单）
+  pquant mcp --allow-paper-write                   # 开放 Tier-1 调参与插件启停（实盘仍物理隔离）
 
 
-[10] 低延迟网络测速、云端同机房部署（<5ms）与质量回归
+[10] 低延迟网络测速、云端同机房脚手架与质量回归
 --------------------------------------------------------------------------------
   # 10.1 实测本机到各交易所的 TCP/TLS RTT 与机房选址建议
   pquant net bench --venue all --samples 3
   pquant net bench --venue binance --samples 5
 
-  # 10.2 云端同机房轻节点部署（AWS Tokyo ap-northeast-1）
-  cd deploy/cloud-executor
-  docker compose up -d --build
-  docker compose logs -f prismquant-executor
-
-  # 10.3 5 秒零密钥纯数学底座演示
+  # 10.2 5 秒零密钥纯数学底座演示
   .\.venv\Scripts\python.exe examples\quickstart_demo.py
 
-  # 10.4 静态代码检查与 Pytest 回归测试
-  .\.venv\Scripts\python.exe -m ruff check --select E9,F63,F7,F82 quant_system prismquant tests examples
+  # 10.3 静态代码检查、前端审计与全仓 Pytest 回归测试
+  .\.venv\Scripts\python.exe -m ruff check --select F,E9 quant_system prismquant tests examples
+  .\.venv\Scripts\python.exe -m pytest -q tests/quant_system/test_frontend_audit.py
   .\.venv\Scripts\python.exe -m pytest -q -m "not slow" tests/quant_system/
   .\.venv\Scripts\python.exe -m build
 ================================================================================
