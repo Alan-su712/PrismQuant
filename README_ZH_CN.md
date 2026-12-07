@@ -23,7 +23,7 @@ A [PRISM Studio](https://github.com/prismquant-studio) project · 基于 **Lumen
 [![i18n: 8 Languages Web & CLI](https://img.shields.io/badge/i18n-8%20语种%20(Web%20%26%20CLI)-6366F1.svg)](docs/BEGINNER_TUTORIAL.md)
 [![AI Agents: MCP + 7 Clients](https://img.shields.io/badge/AI%20Agents-MCP%20%C2%B7%207%20Clients-7C3AED.svg)](ARCHITECTURE_ZH.md)
 
-[60 秒零密钥证据链](#60-秒零密钥证据链) · [实机界面预览](#lumen-os-10-实机界面预览) · [可复现性边界](#公开版与私有仓可复现性边界矩阵) · [系统架构](#系统架构) · [核心能力](#核心能力) · [快速开始](#快速开始) · [宣称与证据账本](docs/CLAIMS_ZH.md) · [文档索引](#文档索引)
+[60 秒零密钥证据链](#60-秒零密钥证据链) · [可复现性边界](#公开版与私有仓可复现性边界矩阵) · [系统架构](#系统架构) · [核心能力](#核心能力) · [快速开始](#快速开始) · [宣称与证据账本](docs/CLAIMS_ZH.md) · [文档索引](#文档索引)
 
 <p>
   <a href="docs/CLAIMS_ZH.md">
@@ -47,22 +47,7 @@ pquant evidence --html evidence.html                       # 一键导出可交�
 pquant data init --demo --market all && pquant dashboard   # 启动 Lumen OS 1.0 看板与 /evidence 证伪页
 ```
 
-## Lumen OS 1.0 实机界面预览
-
-| 控制面 · 深邃极光主题 | 控制面 · 珠光浅色主题 |
-| :---: | :---: |
-| ![PrismQuant 控制面深色](docs/assets/dashboard_zh_dark.png) | ![PrismQuant 控制面浅色](docs/assets/dashboard_zh_light.png) |
-| **Lumen OS 五大研究实验室（80/20 盲测）** | **Alpha-X 加密衍生品与实盘 K 线终端** |
-| ![Lumen OS 研究台](docs/assets/research_os_zh_dark.png) | ![Alpha-X 加密衍生品终端](docs/assets/crypto_trade_zh.png) |
-
-<details>
-<summary><strong>展开更多 Lumen OS 1.0 实机界面：十维流形前沿实验室 · PrismChronos 微结构风控矩阵</strong></summary>
-
-| 十维数学流形与黑天鹅沙盒 | PrismChronos 确定性内核与微结构矩阵 |
-| :---: | :---: |
-| ![十维数学流形实验室](docs/assets/tradfi_lab_zh.png) | ![PrismChronos 量化风控矩阵](docs/assets/crypto_quant_zh.png) |
-
-</details>
+<!-- 可选：仓库转为公开后，可将 2 张精选实机图拖入 GitHub Issue 获取 user-attachments 外链贴于此处（仓库零二进制膨胀）。 -->
 
 ## 公开版与私有仓可复现性边界矩阵
 
