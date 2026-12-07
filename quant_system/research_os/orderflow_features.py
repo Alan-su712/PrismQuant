@@ -59,19 +59,76 @@ def _rolling_mean(x: np.ndarray, w: int) -> np.ndarray:
     return out
 
 
+def _safe_float(val: Any, default: float = 0.0) -> float:
+    if val is None:
+        return float(default)
+    try:
+        out = float(val)
+    except (TypeError, ValueError):
+        return float(default)
+    if not math.isfinite(out):
+        return float(default)
+    return out
+
+
+def _causal_rolling_positive_median(arr: np.ndarray, window: int = 60, fallback: float = 1.0) -> np.ndarray:
+    """严格因果滚动正值中位数（每个位置 i 仅使用 [max(0, i-window+1)..i]，零前视泄漏）。"""
+    n = arr.size
+    out = np.empty(n, dtype=np.float64)
+    w = max(2, int(window))
+    last_med = float(fallback)
+    for i in range(n):
+        lo = max(0, i - w + 1)
+        seg = arr[lo : i + 1]
+        pos = seg[seg > 0]
+        if pos.size > 0:
+            last_med = float(np.median(pos))
+        out[i] = last_med
+    return out
+
+
+def _parse_clean_ohlcv(candles: Sequence[dict[str, Any]]) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """安全解析 OHLCV 序列，过滤 NaN / 非有限值 / 非正价格，防止上游坏点污染特征矩阵。"""
+    n = len(candles)
+    o = np.empty(n, dtype=np.float64)
+    h = np.empty(n, dtype=np.float64)
+    l = np.empty(n, dtype=np.float64)
+    c = np.empty(n, dtype=np.float64)
+    v = np.empty(n, dtype=np.float64)
+    last_close = 1.0
+    for i, bar in enumerate(candles):
+        c_raw = _safe_float(bar.get("c"), last_close)
+        c_val = c_raw if c_raw > 0.0 else last_close
+        o_raw = _safe_float(bar.get("o"), c_val)
+        o_val = o_raw if o_raw > 0.0 else c_val
+        h_raw = _safe_float(bar.get("h"), c_val)
+        h_val = h_raw if h_raw > 0.0 else c_val
+        l_raw = _safe_float(bar.get("l"), c_val)
+        l_val = l_raw if l_raw > 0.0 else c_val
+        v_raw = _safe_float(bar.get("v"), 0.0)
+        c[i] = max(c_val, 1e-12)
+        o[i] = max(o_val, 1e-12)
+        h[i] = max(h_val, o_val, c_val, 1e-12)
+        l[i] = max(min(l_val, o_val, c_val), 1e-12)
+        v[i] = max(v_raw, 0.0)
+        last_close = c_val
+    return o, h, l, c, v
+
+
 def _rolling_std(x: np.ndarray, w: int) -> np.ndarray:
-    """滚动总体标准差（滑动窗口视图 + 向量化归约，逐窗口结果与原实现一致）。"""
-    n = x.size
+    """滚动总体标准差（滑动窗口视图 + 向量化归约，NaN 统一 nan_to_num 清洗）。"""
+    clean = np.nan_to_num(np.asarray(x, dtype=np.float64), nan=0.0, posinf=0.0, neginf=0.0)
+    n = clean.size
     out = np.zeros(n, dtype=np.float64)
     w = max(2, int(w))
     if n == 0:
         return out
     head = min(n, w - 1)  # 头部不足窗口长度，逐元素精确计算（最多 w-1 个）
     for i in range(head):
-        seg = x[: i + 1]
+        seg = clean[: i + 1]
         out[i] = float(np.std(seg)) if seg.size > 1 else 0.0
     if n >= w:
-        windows = np.lib.stride_tricks.sliding_window_view(x, w)
+        windows = np.lib.stride_tricks.sliding_window_view(clean, w)
         out[w - 1 :] = np.std(windows, axis=1)
     return out
 
@@ -87,25 +144,32 @@ def _rolling_z(x: np.ndarray, w: int = 20) -> np.ndarray:
 def _rolling_shannon_entropy(ret: np.ndarray, w: int = 20, bins: int = 6) -> np.ndarray:
     """滚动香农熵（归一化到 [0,1]）。
 
-    逐窗口直方图改为：先取每窗最小/最大值，再把值映射到桶索引，用
-    np.add.at 一次性累加，得到与 np.histogram 相同的计数（首 3 个样本仍返回 1.0，
-    退化窗口——全等值——熵为 0，与原实现一致）。
+    逐窗口直方图改为：先清洗非有限值，再取每窗最小/最大值把值映射到桶索引，用
+    np.add.at 一次性累加，得到与 np.histogram 相同的计数（首 3 个样本始终返回 1.0，
+    即使 w <= 3 也不覆盖 out[:3]；退化窗口——全等值——熵为 0）。
     """
-    n = ret.size
+    clean = np.nan_to_num(np.asarray(ret, dtype=np.float64), nan=0.0, posinf=0.0, neginf=0.0)
+    n = clean.size
     out = np.zeros(n, dtype=np.float64)
-    max_ent = math.log(bins) if bins > 1 else 1.0
     w = max(1, int(w))
     bins = max(1, int(bins))
+    max_ent = math.log(bins) if bins > 1 else 1.0
     out[: min(n, 3)] = 1.0
     head = min(n, w - 1)
     for i in range(3, head):  # 头部不足窗口长度，逐窗口精确计算
-        seg = ret[: i + 1]
+        seg = clean[: i + 1]
+        if float(np.max(seg) - np.min(seg)) <= 1e-12:
+            out[i] = 0.0
+            continue
         hist, _ = np.histogram(seg, bins=bins)
         probs = hist / float(np.sum(hist))
         probs = probs[probs > 0]
         out[i] = -float(np.sum(probs * np.log(probs))) / max_ent
-    if n >= w:
-        windows = np.lib.stride_tricks.sliding_window_view(ret, w)
+    start = max(3, w - 1)
+    if n >= w and n > start:
+        windows = np.lib.stride_tricks.sliding_window_view(clean, w)
+        offset = start - (w - 1)
+        windows = windows[offset:]
         m = windows.shape[0]
         mn = windows.min(axis=1)
         mx = windows.max(axis=1)
@@ -122,22 +186,21 @@ def _rolling_shannon_entropy(ret: np.ndarray, w: int = 20, bins: int = 6) -> np.
         with np.errstate(divide="ignore", invalid="ignore"):
             ent = -np.sum(np.where(probs > 0, probs * np.log(probs), 0.0), axis=1) / max_ent
         ent[degenerate] = 0.0
-        out[w - 1 :] = ent
+        out[start:] = ent
     return out
 
 
 def _estimate_taker_split(candles: Sequence[dict[str, Any]]) -> tuple[np.ndarray, np.ndarray, np.ndarray, str]:
-    """拆分每根 K 线的主动买量/主动卖量与成交笔数；若原数据含真实 taker_buy_vol 则优先采用，否则使用标准 BVC/CLV 估计。"""
-    vol = np.array([max(float(c.get("v") or 0.0), 0.0) for c in candles], dtype=np.float64)
-    o = np.array([max(float(c.get("o") or c.get("c") or 0.0), 1e-12) for c in candles], dtype=np.float64)
-    h = np.array([max(float(c.get("h") or c.get("c") or 0.0), 1e-12) for c in candles], dtype=np.float64)
-    l = np.array([max(float(c.get("l") or c.get("c") or 0.0), 1e-12) for c in candles], dtype=np.float64)
-    c = np.array([max(float(c.get("c") or 0.0), 1e-12) for c in candles], dtype=np.float64)
+    """拆分每根 K 线的主动买量/主动卖量与成交笔数；严格因果，零前视泄漏。"""
+    o, h, l, c, vol = _parse_clean_ohlcv(candles)
 
     has_exact = any((x.get("tbv") is not None or x.get("taker_buy_vol") is not None) for x in candles)
     if has_exact:
         buy_vol = np.array(
-            [max(0.0, min(float(x.get("v") or 0.0), float(x.get("tbv") or x.get("taker_buy_vol") or 0.0))) for x in candles],
+            [
+                max(0.0, min(vol[i], _safe_float(x.get("tbv") if x.get("tbv") is not None else x.get("taker_buy_vol"), 0.0)))
+                for i, x in enumerate(candles)
+            ],
             dtype=np.float64,
         )
         mode = "taker_exact"
@@ -154,13 +217,19 @@ def _estimate_taker_split(candles: Sequence[dict[str, Any]]) -> tuple[np.ndarray
 
     has_trades = any((x.get("n") is not None or x.get("trades") is not None) for x in candles)
     if has_trades:
-        trade_cnt = np.array([max(1.0, float(x.get("n") or x.get("trades") or 1.0)) for x in candles], dtype=np.float64)
+        trade_cnt = np.array(
+            [max(1.0, _safe_float(x.get("n") if x.get("n") is not None else x.get("trades"), 1.0)) for x in candles],
+            dtype=np.float64,
+        )
     else:
-        # 无逐笔笔数时以相对成交量 + 振幅热度代理活跃笔数（清晰标注）
-        med_v = float(np.median(vol[vol > 0])) if np.any(vol > 0) else 1.0
+        # 无逐笔笔数时以严格因果滚动中位数代理活跃笔数，彻底消除全样本前视泄漏
+        med_v = _causal_rolling_positive_median(vol, window=60, fallback=1.0)
         hl_pct = (h - l) / np.maximum(c, 1e-12)
-        med_hl = float(np.median(hl_pct[hl_pct > 0])) if np.any(hl_pct > 0) else 1e-3
-        trade_cnt = np.maximum(1.0, np.round(40.0 * np.sqrt(np.maximum(vol / med_v, 0.05)) * (0.6 + 0.4 * hl_pct / med_hl)))
+        med_hl = _causal_rolling_positive_median(hl_pct, window=60, fallback=1e-3)
+        trade_cnt = np.maximum(
+            1.0,
+            np.round(40.0 * np.sqrt(np.maximum(vol / np.maximum(med_v, 1e-12), 0.05)) * (0.6 + 0.4 * hl_pct / np.maximum(med_hl, 1e-12))),
+        )
 
     return buy_vol, sell_vol, trade_cnt, mode
 
@@ -168,12 +237,8 @@ def _estimate_taker_split(candles: Sequence[dict[str, Any]]) -> tuple[np.ndarray
 def extract_microstructure_features(candles: Sequence[dict[str, Any]]) -> dict[str, Any]:
     """提取全套基础字段与 14 维微观结构/订单流特征矩阵（完全因果，零前视泄漏）。"""
     n = len(candles)
-    ts = np.array([int(c.get("t") or 0) for c in candles], dtype=np.int64)
-    o = np.array([max(float(c.get("o") or c.get("c") or 0.0), 1e-12) for c in candles], dtype=np.float64)
-    h = np.array([max(float(c.get("h") or c.get("c") or 0.0), 1e-12) for c in candles], dtype=np.float64)
-    l = np.array([max(float(c.get("l") or c.get("c") or 0.0), 1e-12) for c in candles], dtype=np.float64)
-    c = np.array([max(float(c.get("c") or 0.0), 1e-12) for c in candles], dtype=np.float64)
-    v = np.array([max(float(c.get("v") or 0.0), 0.0) for c in candles], dtype=np.float64)
+    ts = np.array([int(_safe_float(bar.get("t"), 0.0)) for bar in candles], dtype=np.int64)
+    o, h, l, c, v = _parse_clean_ohlcv(candles)
     tp = (h + l + c) / 3.0
 
     buy_vol, sell_vol, trade_cnt, split_mode = _estimate_taker_split(candles)
@@ -225,7 +290,7 @@ def extract_microstructure_features(candles: Sequence[dict[str, Any]]) -> dict[s
     amihud_illiq = _rolling_z(np.log1p(amihud_raw * 1e9), 20)
 
     # 真实衍生品微结构字段（持仓量 OI 变化、资金费率拥挤度、主动买卖多空比）
-    oi_arr = np.array([max(0.0, float(x.get("oi") or 0.0)) for x in candles], dtype=np.float64)
+    oi_arr = np.array([max(0.0, _safe_float(x.get("oi"), 0.0)) for x in candles], dtype=np.float64)
     oi_chg = np.zeros(n, dtype=np.float64)
     if n > 1:
         prev_oi = oi_arr[:-1]
@@ -234,13 +299,16 @@ def extract_microstructure_features(candles: Sequence[dict[str, Any]]) -> dict[s
         np.divide(cur_oi - prev_oi, prev_oi, out=oi_chg[1:], where=mask_oi)
     oi_change_z = _rolling_z(oi_chg, 20)
 
-    funding_arr = np.array([float(x.get("funding_rate") or 0.0) for x in candles], dtype=np.float64)
+    funding_arr = np.array([_safe_float(x.get("funding_rate"), 0.0) for x in candles], dtype=np.float64)
     funding_pressure = np.clip(funding_arr * 1e4, -30.0, 30.0)  # bps
 
-    ls_arr = np.array([max(0.05, float(x.get("taker_ls_ratio") or 1.0)) for x in candles], dtype=np.float64)
+    ls_arr = np.array([max(0.05, _safe_float(x.get("taker_ls_ratio"), 1.0)) for x in candles], dtype=np.float64)
     taker_ls_z = _rolling_z(np.log(ls_arr), 20)
 
-    quote_vol = np.array([max(0.0, float(x.get("qv") or (float(x.get("v") or 0.0) * float(x.get("c") or 0.0)))) for x in candles], dtype=np.float64)
+    quote_vol = np.array(
+        [max(0.0, _safe_float(x.get("qv"), v[i] * c[i])) for i, x in enumerate(candles)],
+        dtype=np.float64,
+    )
 
     fields: dict[str, np.ndarray] = {
         "open": o,

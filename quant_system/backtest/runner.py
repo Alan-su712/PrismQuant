@@ -304,8 +304,16 @@ def run_cta_backtest(
         "data_source": (res.get("data_meta") or {}).get("source"),
     }
     if cache_key:
-        summary["cache"] = {"hit": False, "key": cache_key[:12]}
-        store_cached_result(cache_key, summary, cache_dir=cache_dir)
+        if summary.get("data_source") == "offline_deterministic_benchmark":
+            summary["cache"] = {
+                "hit": False,
+                "key": cache_key[:12],
+                "skipped": True,
+                "reason": "offline_deterministic_benchmark",
+            }
+        else:
+            summary["cache"] = {"hit": False, "key": cache_key[:12]}
+            store_cached_result(cache_key, summary, cache_dir=cache_dir)
     _save_result(summary, output_path)
     return summary
 

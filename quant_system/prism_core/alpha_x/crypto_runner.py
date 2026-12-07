@@ -20,6 +20,7 @@ from quant_system.prism_core.alpha_x.execution_fsm import (
     MAKER_FEE_RATE,
     TAKER_FEE_RATE,
     ConvexityExecutionFSM,
+    alpha_x_state_lock,
     build_attribution_report,
 )
 from quant_system.prism_core.alpha_x.feature_bus import fetch_symbol_features
@@ -164,37 +165,76 @@ def step_ws_fast_positions(
     eff_prof = str(risk_profile or cur_rt.crypto_risk_profile or "standard")
     ax_p = resolve_param_group(cur_rt, "alpha_x")
     eff_state_path = state_path or crypto_alpha_state_path(vid, mode="live" if fast_live_armed else "paper")
-    fsm_fast = ConvexityExecutionFSM(
-        vid,
-        state_path=eff_state_path,
-        attribution_path=attribution_path or crypto_attribution_path(vid),
-        initial_capital_usd=eff_cap,
-        capital_cap_usd=float(cur_rt.futures_live_capital_cap_usd) if fast_live_armed else None,
-        risk_profile=eff_prof,
-        breakeven_r=float(ax_p["breakeven_r"]),
-        trailing_atr_mult=float(ax_p["trailing_atr_mult"]),
-        maker_only_entry=cur_rt.crypto_maker_only_entry,
-        max_dd_stop_pct=cur_rt.crypto_live_max_dd_stop_pct,
-        stop_cooldown_seconds=float(ax_p["stop_cooldown_seconds"]),
-        half_risk_r=float(ax_p["half_risk_r"]),
-        breakeven_lock_r=float(ax_p["breakeven_lock_r"]),
-        partial_tp_r=float(ax_p["partial_tp_r"]),
-        stale_tradfi_hours=float(ax_p["tradfi_stale_hours"]),
-        stale_crypto_hours=float(ax_p["crypto_stale_hours"]),
-    )
-    open_pos = fsm_fast.state.get("positions") or {}
-    if not open_pos or ws_feed is None:
+    is_cta_mode = str(getattr(cur_rt, "crypto_strategy_mode", "") or "").strip().lower() == "pure_math_cta"
+
+    if ws_feed is None:
         return {"events": [], "live_executions": [], "live_errors": [], "live_armed": fast_live_armed}
     snaps = ws_feed.all_snapshots()
-    live_marks = {
-        s: float(snaps[s]["mark_price"])
-        for s in open_pos
-        if s in snaps and is_tick_fresh(snaps[s], max_age_ms=max_tick_age_ms)
-    }
-    if not live_marks:
-        return {"events": [], "live_executions": [], "live_errors": [], "live_armed": fast_live_armed}
-    cached_atrs = fsm_fast.state.get("last_atr_pcts") or {}
-    evs = fsm_fast.update_positions(live_marks, cached_atrs, now=now)
+
+    with alpha_x_state_lock(eff_state_path):
+        if is_cta_mode:
+            from quant_system.prism_core.alpha_x.pure_math_cta_crypto import resolve_cta_fsm_params
+
+            cta_p = resolve_cta_fsm_params(cur_rt)
+            fsm_fast = ConvexityExecutionFSM(
+                vid,
+                state_path=eff_state_path,
+                attribution_path=attribution_path or crypto_attribution_path(vid),
+                initial_capital_usd=eff_cap,
+                capital_cap_usd=float(cur_rt.futures_live_capital_cap_usd) if fast_live_armed else None,
+                risk_profile=eff_prof,
+                breakeven_r=cta_p["breakeven_r"],
+                trailing_atr_mult=cta_p["trailing_atr_mult"],
+                maker_only_entry=True,
+                max_dd_stop_pct=cta_p["max_dd_stop_pct"],
+                half_risk_r=None,
+                stale_crypto_hours=0.0,
+                enable_pyramiding=(not fast_live_armed),
+                pyramid_trigger_r=1.80,
+                pyramid_add_ratio=0.25,
+            )
+        else:
+            fsm_fast = ConvexityExecutionFSM(
+                vid,
+                state_path=eff_state_path,
+                attribution_path=attribution_path or crypto_attribution_path(vid),
+                initial_capital_usd=eff_cap,
+                capital_cap_usd=float(cur_rt.futures_live_capital_cap_usd) if fast_live_armed else None,
+                risk_profile=eff_prof,
+                breakeven_r=float(ax_p["breakeven_r"]),
+                trailing_atr_mult=float(ax_p["trailing_atr_mult"]),
+                maker_only_entry=cur_rt.crypto_maker_only_entry,
+                max_dd_stop_pct=cur_rt.crypto_live_max_dd_stop_pct,
+                stop_cooldown_seconds=float(ax_p["stop_cooldown_seconds"]),
+                half_risk_r=float(ax_p["half_risk_r"]),
+                breakeven_lock_r=float(ax_p["breakeven_lock_r"]),
+                partial_tp_r=float(ax_p["partial_tp_r"]),
+                stale_tradfi_hours=float(ax_p["tradfi_stale_hours"]),
+                stale_crypto_hours=float(ax_p["crypto_stale_hours"]),
+            )
+        open_pos = fsm_fast.state.get("positions") or {}
+        if not open_pos:
+            return {"events": [], "live_executions": [], "live_errors": [], "live_armed": fast_live_armed}
+        live_marks = {
+            s: float(snaps[s]["mark_price"])
+            for s in open_pos
+            if s in snaps and is_tick_fresh(snaps[s], max_age_ms=max_tick_age_ms)
+        }
+        if not live_marks:
+            return {"events": [], "live_executions": [], "live_errors": [], "live_armed": fast_live_armed}
+        cached_atrs = fsm_fast.state.get("last_atr_pcts") or {}
+        cta_meta = fsm_fast.state.get("cta_meta") if isinstance(fsm_fast.state.get("cta_meta"), dict) else {}
+        live_funding_rates_pct = (
+            cta_meta.get("live_funding_rates_pct")
+            if isinstance(cta_meta.get("live_funding_rates_pct"), dict)
+            else None
+        )
+        evs = fsm_fast.update_positions(
+            live_marks,
+            cached_atrs,
+            funding_rates_pct=live_funding_rates_pct or None,
+            now=now,
+        )
     live_execs: list[dict[str, Any]] = []
     live_errs: list[str] = []
     if evs and fast_live_armed and ex is not None:

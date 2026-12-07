@@ -60,15 +60,19 @@ def _deterministic_rule_audit(snapshot: dict[str, Any]) -> dict[str, Any]:
     if is_naked or n_bars < 800:
         grade = "REJECT"
         headline = "数据级别或样本深度不足，当前结果不可用于实盘决策"
+        headline_en = "Insufficient data richness or sample depth; not eligible for live execution"
     elif passed and oos_sr >= 0.8:
         grade = "PASS"
         headline = f"样本外盲测表现稳健（OOS 夏普 {oos_sr:.2f}），可送入纸盘前向验证"
+        headline_en = f"Robust out-of-sample performance (OOS Sharpe {oos_sr:.2f}); cleared for paper forward validation"
     elif oos_sr > 0.1 or abs(oos_ic) >= 0.025:
         grade = "CAUTION"
         headline = f"存在温和统计边缘（OOS 夏普 {oos_sr:.2f}），需继续降换手与控摩擦"
+        headline_en = f"Modest statistical edge (OOS Sharpe {oos_sr:.2f}); further turnover and friction reduction advised"
     else:
         grade = "REJECT"
         headline = f"20% 样本外盲测未过关（OOS 夏普 {oos_sr:.2f}），禁止进入实盘"
+        headline_en = f"Failed 20% out-of-sample gate (OOS Sharpe {oos_sr:.2f}); live deployment blocked"
 
     data_audit = (
         f"当前数据评级为 {level}，有效样本 {n_bars} 根。"
@@ -111,14 +115,21 @@ def _deterministic_rule_audit(snapshot: dict[str, Any]) -> dict[str, Any]:
         "对比「纯截面多空」与「截面排名前 20% + TSMOM 正向过滤」的纯数学 CTA，在震荡体制（range）中主动空仓避开反复打脸。",
         "用 DuckDB 同步至少 3,000~5,000 根 L3 真实订单流 + OI + 资金费率数据后，再做多因子相关性去重（只保留 |r| < 0.70 正交因子）。",
     ]
+    hyps_en = [
+        "Extend rebalance interval (e.g. from 4 to 8-12 bars) and add a no-trade buffer (exit_z < entry_z * 0.3) to cut 40%+ fee and slippage drag.",
+        "Benchmark pure cross-sectional L/S against top-20% CS + positive TSMOM filter, staying flat in choppy range regimes to avoid whipsaws.",
+        "Sync at least 3,000-5,000 L3 bars with real orderflow, OI, and funding rates in DuckDB before orthogonalizing factors (keep |r| < 0.70).",
+    ]
     return {
         "grade": grade,
         "headline": headline,
+        "headline_en": headline_en,
         "data_audit": data_audit,
         "edge_diagnosis": edge_diagnosis,
         "overfit_and_cost": overfit_and_cost,
         "regime_advice": regime_advice,
         "next_math_hypotheses": hyps,
+        "next_math_hypotheses_en": hyps_en,
     }
 
 

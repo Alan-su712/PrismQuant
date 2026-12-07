@@ -1271,12 +1271,22 @@ class TradingTerminalService:
         else:
             vault_unsealed = bool(v_st.get("enrolled", False)) and (not bool(v_st.get("sealed", True)))
 
+        norm_mkt = _norm_market(market)
+        primary_cap_key = (
+            "futures_live_capital_cap_usd" if norm_mkt == "crypto" else "live_tradfi_capital_cap_usd"
+        )
         if isinstance(cfg, dict):
-            raw_cap = cfg.get("live_max_order_usd") or cfg.get("max_single_order_usd") or cfg.get("live_capital_usd")
+            raw_cap = (
+                cfg.get("live_max_order_usd")
+                or cfg.get("max_single_order_usd")
+                or cfg.get(primary_cap_key)
+                or cfg.get("live_capital_usd")
+            )
         else:
             raw_cap = (
                 getattr(cfg, "live_max_order_usd", None)
                 or getattr(cfg, "max_single_order_usd", None)
+                or getattr(cfg, primary_cap_key, None)
                 or getattr(cfg, "live_capital_usd", None)
             )
         try:

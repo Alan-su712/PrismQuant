@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -71,11 +72,13 @@ def code_fingerprint() -> str:
 
 
 def warehouse_fingerprint(warehouse_path: Path = DEFAULT_WAREHOUSE_PATH) -> str:
-    """富数据仓指纹：路径 + 大小 + mtime；仓库不存在时返回 missing。"""
+    """富数据仓指纹：主库路径 + 大小/mtime + 同级 DuckDB WAL 文件指纹（防未 checkpoint 命中旧缓存）。"""
     path = Path(warehouse_path)
     if not path.is_file():
         return "missing"
-    return f"{path}:{_file_fingerprint(path)}"
+    wal_path = Path(f"{path}.wal")
+    wal_fp = _file_fingerprint(wal_path) if wal_path.is_file() else "no-wal"
+    return f"{path}:{_file_fingerprint(path)}|wal:{wal_fp}"
 
 
 def build_cache_key(
@@ -152,19 +155,21 @@ def store_cached_result(
         "created_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "result": result,
     }
-    tmp = path.with_suffix(".json.tmp")
+    tmp_name: str | None = None
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
-        os.replace(tmp, path)
+        fd, tmp_name = tempfile.mkstemp(prefix=f".{key[:12]}-", suffix=".tmp", dir=str(path.parent))
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+            json.dump(record, fh, ensure_ascii=False)
+        os.replace(tmp_name, path)
     except OSError:
         return None
     finally:
-        try:
-            if tmp.exists():
-                tmp.unlink()
-        except OSError:
-            pass
+        if tmp_name and os.path.exists(tmp_name):
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
     return path
 
 
