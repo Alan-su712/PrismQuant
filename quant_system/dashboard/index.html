@@ -2435,6 +2435,37 @@
                 </div>
               </div>
             </div>
+
+            <div class="sgroup-title" data-i18n="risk_us23h_group">美股 5×23 小时交易与扩展时段保护</div>
+            <div class="sgroup-card">
+              <div class="srow">
+                <div class="srow-left"><div class="srow-label" data-i18n="lbl_us_session_mode">美股交易时段模式</div><div class="srow-desc" data-i18n="desc_us_session_mode">5×23 覆盖夜盘(21:00–04:00)/盘前/常规/盘后并自动避开 20:00–21:00 ET 清算维护窗；非 RTH 强制仅限价单。</div></div>
+                <div class="srow-right"><div class="pq-select" id="pqUsSessionMode" style="min-width:210px"></div></div>
+              </div>
+              <div class="srow">
+                <div class="srow-left"><div class="srow-label" data-i18n="lbl_ext_spread">盘前盘后 / 夜盘最大点差熔断 (bps)</div><div class="srow-desc" data-i18n="desc_ext_spread">非 RTH 独立点差黑洞拦截线（左侧盘前/盘后，右侧夜盘）。</div></div>
+                <div class="srow-right">
+                  <input type="number" id="cfgExtSpreadBps" class="srow-input" style="width:80px" min="5" max="120" step="5" value="35">
+                  <span class="muted">/</span>
+                  <input type="number" id="cfgOvernightSpreadBps" class="srow-input" style="width:80px" min="10" max="150" step="5" value="50">
+                </div>
+              </div>
+              <div class="srow">
+                <div class="srow-left"><div class="srow-label" data-i18n="lbl_ext_scale">盘前盘后 / 夜盘新开仓仓位折减</div><div class="srow-desc" data-i18n="desc_ext_scale">薄流动性时段自动缩容建底仓（默认 0.75 / 0.50），常规盘开盘后平滑补齐至 100%；止损平仓永不打折。</div></div>
+                <div class="srow-right">
+                  <input type="number" id="cfgExtPosScale" class="srow-input" style="width:80px" min="0.10" max="1.00" step="0.05" value="0.75">
+                  <span class="muted">/</span>
+                  <input type="number" id="cfgOvernightPosScale" class="srow-input" style="width:80px" min="0.10" max="1.00" step="0.05" value="0.50">
+                </div>
+              </div>
+              <div class="srow">
+                <div class="srow-left"><div class="srow-label" data-i18n="lbl_ext_offset_buf">扩展限价让价上限 (bps) / 竞价尖刺缓冲</div><div class="srow-desc" data-i18n="desc_ext_offset_buf">非 RTH 限制买单让价防追扫薄盘口，并在开/收盘竞价窗暂停新开仓。</div></div>
+                <div class="srow-right">
+                  <input type="number" id="cfgExtLimitOffsetBps" class="srow-input" style="width:72px" min="0" max="25" step="0.5" value="2">
+                  <label class="pq-switch" style="margin-left:8px"><input type="checkbox" id="cfgExtAuctionBuf" checked><span class="pq-slider"></span></label>
+                </div>
+              </div>
+            </div>
             <div class="cfg-actions">
               <button type="button" class="btn btn-primary" data-i18n="btn_save_risk" onclick="saveDeveloperTuning()">保存执行与风控参数</button>
               <button type="button" class="btn" data-i18n="btn_reset_factory" onclick="resetDeveloperTuning()">恢复出厂默认</button>
@@ -3137,6 +3168,7 @@
               </div>
               <div class="about-repo-actions">
                 <a class="btn btn-primary about-btn-sm" href="https://github.com/Alan-su712/PrismQuant" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
+                <a class="btn about-btn-sm" href="/evidence" target="_blank" rel="noopener noreferrer" data-i18n="about_btn_evidence">证伪账本 ↗</a>
                 <button type="button" class="btn about-btn-sm" onclick="copyAboutRepoUrl()" data-i18n="about_btn_copy_repo">复制地址</button>
               </div>
             </div>

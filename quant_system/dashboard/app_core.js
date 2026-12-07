@@ -1624,9 +1624,20 @@ function renderDashboard(d) {
   const modeName = s.mode === 'live'
     ? loc('实盘运行中', 'Live Running')
     : (s.mode === 'paper' ? loc('模拟盘运行中', 'Paper Running') : loc('模拟盘未启动', 'Paper Idle'));
+  const usPhase = String(s.session_phase || (sys.session_info && sys.session_info.session_phase) || '').toLowerCase();
+  const usPhaseOpenPill = (ph) => {
+    if (ph === 'pre_market') return `<span class="pill pill-info">${loc('美股盘前 (23h)', 'US Pre-Market (23h)')}</span>`;
+    if (ph === 'after_hours') return `<span class="pill pill-info">${loc('美股盘后 (23h)', 'US After-Hours (23h)')}</span>`;
+    if (ph === 'overnight') return `<span class="pill pill-turbo">${loc('美股夜盘 (23h)', 'US Overnight (23h)')}</span>`;
+    return `<span class="pill pill-gain">${loc('美股交易中', 'US Market Open')}</span>`;
+  };
   const sess = isCryptoTrack
     ? `<span class="pill pill-info">${loc('7×24 加密现货', '24/7 Spot Crypto')}</span>`
-    : (s.session_open ? `<span class="pill pill-gain">${loc('美股交易中', 'US Market Open')}</span>` : `<span class="pill pill-mute">${loc('休市/盘外', 'Closed / Off-Hours')}</span>`);
+    : (s.session_open
+      ? usPhaseOpenPill(usPhase)
+      : (usPhase === 'maintenance'
+        ? `<span class="pill pill-warn">${loc('清算维护 (20–21 ET)', 'Maintenance (20–21 ET)')}</span>`
+        : `<span class="pill pill-mute">${loc('休市/盘外', 'Closed / Off-Hours')}</span>`));
   const sigVals = Object.values(s.signals || {});
   const regimeVal = sigVals.length && sigVals[0] && sigVals[0].regime ? sigVals[0].regime : '';
   const regimeMap = {
@@ -1739,8 +1750,16 @@ function renderDashboard(d) {
       <span class="sys-item">${isCryptoDomain
         ? `<span class="pill pill-info">${loc('7×24 加密衍生品全天候运行', '24/7 Crypto Derivatives Session')}</span>`
         : (si.session_open
-          ? `<span class="pill pill-gain">${loc('美股常规交易时段', 'US Regular Session')}</span>`
-          : loc('下次开盘（北京时间）', 'Next Open (CST) ') + '<b>' + escapeHtml(si.current_or_next_open_bj || '-') + '</b>')}</span>
+          ? (si.session_phase === 'overnight'
+            ? `<span class="pill pill-turbo">${loc('美股 5×23 夜盘时段', 'US 5×23 Overnight')}</span>`
+            : (si.session_phase === 'pre_market'
+              ? `<span class="pill pill-info">${loc('美股 5×23 盘前时段', 'US 5×23 Pre-Market')}</span>`
+              : (si.session_phase === 'after_hours'
+                ? `<span class="pill pill-info">${loc('美股 5×23 盘后时段', 'US 5×23 After-Hours')}</span>`
+                : `<span class="pill pill-gain">${loc('美股常规交易时段', 'US Regular Session')}</span>`)))
+          : (si.session_phase === 'maintenance'
+            ? `<span class="pill pill-warn">${loc('美股清算维护窗 (20:00–21:00 ET)', 'US Maintenance (20:00–21:00 ET)')}</span>`
+            : loc('下次开盘（北京时间）', 'Next Open (CST) ') + '<b>' + escapeHtml(si.current_or_next_open_bj || '-') + '</b>'))}</span>
     </div>`;
 
   const alerts = isCryptoDomain ? [] : (si.upcoming_alerts || []);
@@ -2657,9 +2676,21 @@ function _formatDashEventNotif(e) {
   if (evType === 'fill' || evType === 'order') {
     const sym = String(d.symbol || d.ticker || '').trim();
     const side = String(d.side || d.action || '').toUpperCase();
-    const qty = d.qty != null ? ` ${d.qty}` : '';
-    const px = d.price != null ? ` @ $${Number(d.price).toFixed(2)}` : '';
-    body = `${sym} ${side}${qty}${px}`.trim() || String(d.message || d.reason || '');
+    const rawQty = d.quantity ?? d.qty;
+    const rawPx = d.price ?? d.limit_price;
+    const rawNotional = d.notional ?? d.notional_usd;
+    const qty = rawQty != null && Number.isFinite(Number(rawQty)) ? ` ${Number(rawQty).toFixed(4).replace(/\.?0+$/, '')}` : '';
+    const px = rawPx != null && Number.isFinite(Number(rawPx)) ? ` @ $${Number(rawPx).toFixed(2)}` : '';
+    const notional = rawNotional != null && Number.isFinite(Number(rawNotional)) ? ` · $${Number(rawNotional).toFixed(2)}` : '';
+    const phaseMap = {
+      pre_market: loc('盘前', 'Pre-Market'),
+      after_hours: loc('盘后', 'After-Hours'),
+      overnight: loc('夜盘', 'Overnight'),
+      regular: loc('常规盘', 'RTH'),
+    };
+    const phaseTag = d.session_phase && phaseMap[String(d.session_phase)] ? ` (${phaseMap[String(d.session_phase)]})` : '';
+    const extraReason = evType === 'order' && d.reason ? ` · ${String(d.reason).slice(0, 48)}` : '';
+    body = `${sym} ${side}${qty}${px}${notional}${phaseTag}${extraReason}`.trim() || String(d.message || d.reason || '');
   } else if (evType === 'risk_reject') {
     body = String(d.reason || d.message || d.symbol || loc('触发风控保护拦截', 'Blocked by risk guard'));
   } else {
@@ -2711,11 +2742,14 @@ function ingestDashboardEventsForNotif(d) {
   };
   if (!_notifState.dashBootstrapped || venueSwitched) {
     _notifState.dashBootstrapped = true;
-    for (const e of interesting.slice(-6)) {
+    const recentTradeThresholdMs = 30 * 60 * 1000;
+    for (const e of interesting.slice(-8)) {
       const evTime = String((e && (e.time || e.ts)) || '');
       const evType = String(e.event || '');
       const fmt = _formatDashEventNotif(e);
       if (_isLegacy80CapAlert(fmt.body) || _isStaleOrCleared(evType, evTime)) continue;
+      const evEpoch = _parseEventEpochMs(evTime);
+      const isFreshTrade = (evType === 'fill' || evType === 'order') && Number.isFinite(evEpoch) && (nowEpoch - evEpoch) <= recentTradeThresholdMs;
       const lvl = evType === 'fill' ? 'ok' : (evType === 'risk_reject' ? 'warn' : (evType === 'order' ? 'info' : 'err'));
       const cat = (evType === 'fill' || evType === 'order') ? 'trade' : (evType === 'risk_reject' ? 'risk' : 'system');
       pushNotification({
@@ -2726,7 +2760,7 @@ function ingestDashboardEventsForNotif(d) {
         body: fmt.body,
         source: curVenue,
         ts: evTime,
-        silent: true,
+        silent: !isFreshTrade,
       });
     }
     for (const e of interesting) {

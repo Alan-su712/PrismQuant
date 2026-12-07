@@ -292,6 +292,23 @@ function populateSettingsDrawer(snap, opts = {}) {
     { value: 'day', label: loc('DAY（当日有效）', 'DAY (Day Order)') },
     { value: 'gtc', label: loc('GTC（撤前有效）', 'GTC (Good Till Canceled)') },
   ], ro.order_tif || 'day');
+  pqSelectInit('pqUsSessionMode', [
+    { value: '23h', label: loc('5×23 全天交易 (23h · 含夜盘)', '5×23 Full Session (23h + Overnight)'), badge: loc('推荐', '23h'), badgeClass: 'pill-gain' },
+    { value: 'extended', label: loc('盘前+常规+盘后 (16h 日盘)', 'Pre + Regular + After-Hours (16h)') },
+    { value: 'regular', label: loc('仅常规盘 (09:30–16:00 ET)', 'Regular Hours Only (09:30–16:00 ET)') },
+  ], cfg.us_session_mode || '23h');
+  const extSp = document.getElementById('cfgExtSpreadBps');
+  const ovSp = document.getElementById('cfgOvernightSpreadBps');
+  const extSc = document.getElementById('cfgExtPosScale');
+  const ovSc = document.getElementById('cfgOvernightPosScale');
+  const extOff = document.getElementById('cfgExtLimitOffsetBps');
+  const extBuf = document.getElementById('cfgExtAuctionBuf');
+  if (extSp) extSp.value = Number(ro.extended_max_spread_bps ?? 35);
+  if (ovSp) ovSp.value = Number(ro.overnight_max_spread_bps ?? 50);
+  if (extSc) extSc.value = Number(ro.extended_position_scale ?? 0.75);
+  if (ovSc) ovSc.value = Number(ro.overnight_position_scale ?? 0.50);
+  if (extOff) extOff.value = Number(ro.extended_limit_offset_bps ?? 2);
+  if (extBuf) extBuf.checked = ro.extended_auction_buffer_enabled !== false;
 
   // Webhook 通知
   const whSt = snap.webhook_status || {};
@@ -661,6 +678,7 @@ async function saveDeveloperTuning() {
     replace_overrides: true,
     config: {
       paper_capital_usd: Number(document.getElementById('cfgPaperCapital').value || 10000),
+      us_session_mode: pqSelectGetValue('pqUsSessionMode', '23h'),
       strategy_overrides: {
         experimental_mode: pqSelectGetValue('pqExpMode', 'csevo'),
         calm_bull_leverage: Number(document.getElementById('cfgCalmBullLev').value || 1.35),
@@ -694,6 +712,12 @@ async function saveDeveloperTuning() {
         paper_fee_bps: Number(document.getElementById('cfgPaperFeeBps').value || 0),
         paper_slippage_bps: Number(document.getElementById('cfgPaperSlipBps').value || 0),
         loop_seconds: Number(document.getElementById('cfgLoopSeconds').value || 60),
+        extended_max_spread_bps: Number(document.getElementById('cfgExtSpreadBps')?.value || 35),
+        overnight_max_spread_bps: Number(document.getElementById('cfgOvernightSpreadBps')?.value || 50),
+        extended_position_scale: Number(document.getElementById('cfgExtPosScale')?.value || 0.75),
+        overnight_position_scale: Number(document.getElementById('cfgOvernightPosScale')?.value || 0.50),
+        extended_limit_offset_bps: Number(document.getElementById('cfgExtLimitOffsetBps')?.value || 2),
+        extended_auction_buffer_enabled: document.getElementById('cfgExtAuctionBuf')?.checked !== false,
       },
     },
   };
@@ -3753,6 +3777,14 @@ function renderCryptoOmni(d) {
   const rpnl = useAx ? Number(ax.realized_pnl_usd || 0) : Number(lg.realized_pnl_usd || 0);
   const feesUsd = useAx ? Number(ax.fees_paid_usd || 0) : Number(lg.fees_paid_usd || 0);
   const axPositions = useAx ? (ax.positions || {}) : (lg.positions || {});
+  if (typeof ingestCryptoEventsForNotif === 'function') {
+    ingestCryptoEventsForNotif({
+      venue: String((cfg && cfg.venue) || 'BINANCE').toUpperCase(),
+      positions: axPositions,
+      closed_trades: useAx ? (ax.closed_trades || []) : [],
+      fills: Array.isArray(lg.fills) ? lg.fills : [],
+    });
+  }
   const posKeys = Object.keys(axPositions);
   let cryptoPosCnt = 0;
   let tradfiPosCnt = 0;
@@ -6519,6 +6551,88 @@ function showPredToast(ok, message, titleOverride, categoryOverride) {
       source: 'Polymarket',
     });
     return;
+  }
+}
+
+function ingestCryptoEventsForNotif(d) {
+  if (!d || typeof pushNotification !== 'function' || typeof _notifState === 'undefined') return;
+  if (!_notifState.cryptoSeenPos) _notifState.cryptoSeenPos = new Set();
+  if (!_notifState.cryptoSeenClosed) _notifState.cryptoSeenClosed = new Set();
+  const venue = String(d.venue || 'CRYPTO').toUpperCase();
+  const posObj = (d.positions && typeof d.positions === 'object') ? d.positions : {};
+  const closed = Array.isArray(d.closed_trades) ? d.closed_trades : [];
+  const fills = Array.isArray(d.fills) ? d.fills : [];
+  const posEntries = Object.entries(posObj);
+
+  if (!_notifState.cryptoBootstrapped) {
+    _notifState.cryptoBootstrapped = true;
+    for (const [sym, p] of posEntries) {
+      if (p) _notifState.cryptoSeenPos.add(`${sym}:${p.side || p.direction || ''}:${p.entry_time || p.opened_at || p.entry_price || ''}`);
+    }
+    for (const c of closed) {
+      if (c) _notifState.cryptoSeenClosed.add(`${c.symbol || ''}:${c.exit_time || c.closed_at || c.timestamp || ''}:${c.pnl_usd ?? c.realized_pnl_usd ?? ''}`);
+    }
+    for (const f of fills) {
+      if (f) _notifState.cryptoSeenClosed.add(`fill:${f.order_id || ''}:${f.symbol || ''}:${f.timestamp || ''}`);
+    }
+    return;
+  }
+
+  for (const [sym, p] of posEntries) {
+    if (!p) continue;
+    const pk = `${sym}:${p.side || p.direction || ''}:${p.entry_time || p.opened_at || p.entry_price || ''}`;
+    if (_notifState.cryptoSeenPos.has(pk)) continue;
+    _notifState.cryptoSeenPos.add(pk);
+    const dir = String(p.side || p.direction || 'LONG').toUpperCase();
+    const ep = Number(p.entry_price ?? p.avg_price ?? 0);
+    const notional = Number(p.notional_usd ?? (Number(p.quantity || p.qty || 0) * ep));
+    pushNotification({
+      id: `cry-open-${pk}`,
+      category: 'trade',
+      level: 'info',
+      title: loc(`加密衍生品开仓 · ${sym}`, `Crypto Perp Entry · ${sym}`),
+      body: `${dir} ${sym}${ep > 0 ? ` @ $${ep.toFixed(ep >= 10 ? 2 : 4)}` : ''}${notional > 0 ? ` · $${notional.toFixed(2)}` : ''}`,
+      source: venue,
+      ts: p.entry_time || p.opened_at || new Date().toISOString(),
+    });
+  }
+
+  for (const c of closed.slice(-8)) {
+    if (!c) continue;
+    const ck = `${c.symbol || ''}:${c.exit_time || c.closed_at || c.timestamp || ''}:${c.pnl_usd ?? c.realized_pnl_usd ?? ''}`;
+    if (_notifState.cryptoSeenClosed.has(ck)) continue;
+    _notifState.cryptoSeenClosed.add(ck);
+    const sym = String(c.symbol || 'CRYPTO');
+    const pnl = Number(c.pnl_usd ?? c.realized_pnl_usd ?? 0);
+    const reason = String(c.exit_reason || c.reason || '');
+    pushNotification({
+      id: `cry-close-${ck}`,
+      category: 'trade',
+      level: pnl >= 0 ? 'ok' : 'err',
+      title: loc(`加密衍生品平仓 · ${sym}`, `Crypto Perp Exit · ${sym}`),
+      body: `${String(c.side || c.direction || '').toUpperCase()} ${pnl >= 0 ? '+' : ''}$${pnl.toFixed(2)}${reason ? ` · ${reason}` : ''}`.trim(),
+      source: venue,
+      ts: c.exit_time || c.closed_at || c.timestamp || new Date().toISOString(),
+    });
+  }
+
+  for (const f of fills.slice(-8)) {
+    if (!f) continue;
+    const fk = `fill:${f.order_id || ''}:${f.symbol || ''}:${f.timestamp || ''}`;
+    if (_notifState.cryptoSeenClosed.has(fk)) continue;
+    _notifState.cryptoSeenClosed.add(fk);
+    const sym = String(f.symbol || 'CRYPTO');
+    const side = String(f.side || '').toUpperCase();
+    const px = Number(f.price || 0);
+    pushNotification({
+      id: `cry-fill-${fk}`,
+      category: 'trade',
+      level: 'ok',
+      title: loc(`加密成交 · ${sym}`, `Crypto Fill · ${sym}`),
+      body: `${side} ${sym}${px > 0 ? ` @ $${px.toFixed(px >= 10 ? 2 : 4)}` : ''}`,
+      source: venue,
+      ts: f.timestamp || new Date().toISOString(),
+    });
   }
 }
 

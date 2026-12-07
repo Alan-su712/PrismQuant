@@ -138,8 +138,8 @@
 
   function _formatBarCountdown() {
     const bk = _TT.book || {};
-    if (_TT.market === 'tradfi' && bk.market_session === 'closed') {
-      return _L('休市', 'CLOSED');
+    if (_TT.market === 'tradfi' && (bk.market_session === 'closed' || bk.market_session === 'maintenance')) {
+      return bk.market_session === 'maintenance' ? _L('维护', 'MAINT') : _L('休市', 'CLOSED');
     }
     if (!_TT.candles.length) return '';
     const last = _TT.candles[_TT.candles.length - 1];
@@ -549,7 +549,7 @@
     const metaChips = document.getElementById('ttChartMetaChips');
     const bk = _TT.book || {};
     const session = String(bk.market_session || '');
-    const isClosed = _TT.market === 'tradfi' && session === 'closed';
+    const isClosed = _TT.market === 'tradfi' && (session === 'closed' || session === 'maintenance');
     const isWsLive = _TT.market === 'crypto' && _TT.wsConnected;
 
     if (pairEl) {
@@ -565,11 +565,15 @@
         healthEl.innerHTML = `<i class="tt-dot tt-dot-pulse"></i>${_L('WS 实时直连', 'WS Live')}`;
       } else if (isClosed) {
         healthEl.className = 'tt-health-pill is-warn';
-        healthEl.innerHTML = `<i class="tt-dot"></i>${_L('美股休市', 'Market Closed')}`;
+        healthEl.innerHTML = `<i class="tt-dot"></i>${session === 'maintenance' ? _L('清算维护 (20–21 ET)', 'Maintenance (20–21 ET)') : _L('美股休市', 'Market Closed')}`;
       } else if (bk.healthy !== false) {
         const sessTxt = session === 'pre_market'
-          ? _L('盘前实时', 'Pre-Market')
-          : (session === 'after_hours' ? _L('盘后实时', 'After-Hours') : _L('行情实时', 'Live Feed'));
+          ? _L('盘前实时 (23h)', 'Pre-Market (23h)')
+          : (session === 'after_hours'
+            ? _L('盘后实时 (23h)', 'After-Hours (23h)')
+            : (session === 'overnight'
+              ? _L('夜盘实时 (23h)', 'Overnight (23h)')
+              : _L('行情实时', 'Live Feed')));
         healthEl.className = 'tt-health-pill is-ok';
         healthEl.innerHTML = `<i class="tt-dot tt-dot-pulse"></i>${sessTxt}`;
       } else {
@@ -665,11 +669,15 @@
       const hasExtDiff = regClose > 0 && Math.abs(Number(bk.last_price || 0) - regClose) >= 0.02;
       const sessionBadge = bk.market_session === 'closed'
         ? `<span class="tt-l1-badge is-closed">${_L('休市 · 非交易时段', 'Market Closed')}</span>`
-        : (bk.market_session === 'after_hours'
-          ? `<span class="tt-l1-badge is-ext">${_L('盘后扩展时段', 'After-Hours')}</span>`
-          : (bk.market_session === 'pre_market'
-            ? `<span class="tt-l1-badge is-ext">${_L('盘前扩展时段', 'Pre-Market')}</span>`
-            : `<span class="tt-l1-badge is-open">${_L('盘中 L1 实时', 'Regular Live')}</span>`));
+        : (bk.market_session === 'maintenance'
+          ? `<span class="tt-l1-badge is-closed">${_L('清算维护 · 20:00–21:00 ET', 'Maintenance · 20:00–21:00 ET')}</span>`
+          : (bk.market_session === 'overnight'
+            ? `<span class="tt-l1-badge is-ext">${_L('23h 夜盘时段', '23h Overnight')}</span>`
+            : (bk.market_session === 'after_hours'
+              ? `<span class="tt-l1-badge is-ext">${_L('盘后扩展时段', 'After-Hours')}</span>`
+              : (bk.market_session === 'pre_market'
+                ? `<span class="tt-l1-badge is-ext">${_L('盘前扩展时段', 'Pre-Market')}</span>`
+                : `<span class="tt-l1-badge is-open">${_L('盘中 L1 实时', 'Regular Live')}</span>`))));
 
       obEl.innerHTML = `
         <div class="tt-l1-wrap">
@@ -1757,7 +1765,7 @@
           _TT.book = nextBook;
         }
         const merged = _mergeTailCandles(data.tail_candles);
-        const isClosedTradfi = reqMarket === 'tradfi' && _TT.book && _TT.book.market_session === 'closed';
+        const isClosedTradfi = reqMarket === 'tradfi' && _TT.book && (_TT.book.market_session === 'closed' || _TT.book.market_session === 'maintenance');
         if (!isClosedTradfi && _TT.book && _TT.book.healthy && _TT.candles.length && _TT.book.mid_price > 0) {
           const last = _TT.candles[_TT.candles.length - 1];
           const px = Number(_TT.book.last_price || _TT.book.mid_price);
@@ -2022,15 +2030,43 @@
       const out = await _ttPost('/api/terminal/order', payload);
       const d = out && out.data ? out.data : {};
       if (!out.ok || !d.ok) {
-        _setFeedback(false, d.error || _L('下单失败', 'Order rejected'));
+        const errMsg = d.error || _L('下单失败', 'Order rejected');
+        _setFeedback(false, errMsg);
+        if (typeof pushNotification === 'function') {
+          pushNotification({
+            category: 'risk',
+            level: 'warn',
+            title: _L(`下单被拒 · ${payload.symbol}`, `Order Rejected · ${payload.symbol}`),
+            body: `${payload.side} ${payload.symbol} · ${errMsg}`,
+            source: _TT.mode === 'live' ? 'LIVE' : 'TERMINAL',
+          });
+        }
         return;
       }
       if (d.account) _TT.account = d.account;
       if (d.book) _TT.book = d.book;
-      const stTxt = d.result && d.result.status === 'OPEN'
+      const isOpenOrder = Boolean(d.result && d.result.status === 'OPEN');
+      const stTxt = isOpenOrder
         ? _L('限价挂单已提交，正在盘口排队撮合', 'Limit order resting on book')
         : _L('订单已成交', 'Order filled');
       _setFeedback(true, `${payload.side} ${payload.symbol} · ${stTxt}`);
+      if (typeof pushNotification === 'function') {
+        const r = d.result || {};
+        const pxVal = Number(r.fill_price ?? r.price ?? r.limit_price ?? payload.limit_price ?? 0);
+        const qtyVal = Number(r.filled_qty ?? r.quantity ?? payload.quantity ?? 0);
+        const pxStr = pxVal > 0 ? ` @ $${pxVal.toFixed(pxVal >= 1 ? 2 : 4)}` : '';
+        const qtyStr = qtyVal > 0 ? ` ${qtyVal.toFixed(4).replace(/\.?0+$/, '')}` : '';
+        pushNotification({
+          id: `tt-ord-${r.order_id || Date.now()}`,
+          category: 'trade',
+          level: isOpenOrder ? 'info' : 'ok',
+          title: isOpenOrder
+            ? _L(`独立下单台挂单 · ${payload.symbol}`, `Terminal Order Placed · ${payload.symbol}`)
+            : _L(`独立下单台成交 · ${payload.symbol}`, `Terminal Order Filled · ${payload.symbol}`),
+          body: `${payload.side} ${payload.symbol}${qtyStr}${pxStr} · ${stTxt}`,
+          source: _TT.mode === 'live' ? 'LIVE' : 'TERMINAL',
+        });
+      }
       _renderOrderBookAndTrades();
       _renderAccountSummary();
       _renderBottomPanel();
@@ -2099,6 +2135,16 @@
     }
     if (d.account) _TT.account = d.account;
     _setFeedback(true, _L(`已撤销挂单 ${orderId}`, `Cancelled order ${orderId}`));
+    if (typeof pushNotification === 'function') {
+      pushNotification({
+        id: `tt-cxl-${orderId}-${Date.now()}`,
+        category: 'trade',
+        level: 'info',
+        title: _L(`挂单已撤销 · ${_TT.symbol}`, `Order Cancelled · ${_TT.symbol}`),
+        body: _L(`已撤销委托 ${orderId}`, `Cancelled order ${orderId}`),
+        source: _TT.mode === 'live' ? 'LIVE' : 'TERMINAL',
+      });
+    }
     _renderAccountSummary();
     _renderBottomPanel();
     _renderAllCharts();
@@ -2118,6 +2164,16 @@
     }
     if (d.account) _TT.account = d.account;
     _setFeedback(true, _L(`已市价平仓 ${target}`, `Flattened ${target} at market`));
+    if (typeof pushNotification === 'function') {
+      pushNotification({
+        id: `tt-flat-${target}-${Date.now()}`,
+        category: 'trade',
+        level: 'ok',
+        title: _L(`一键平仓完成 · ${target}`, `Position Flattened · ${target}`),
+        body: _L(`已按市价平仓 ${target}`, `Flattened ${target} at market`),
+        source: _TT.mode === 'live' ? 'LIVE' : 'TERMINAL',
+      });
+    }
     _renderAccountSummary();
     _renderBottomPanel();
     _renderAllCharts();

@@ -711,25 +711,24 @@ class TradingTerminalService:
                 if bid > 0 or ask > 0 or last > 0:
                     feed_source = "schwab_l1_live"
                     st_low = security_status.lower()
-                    if "closed" in st_low or "halt" in st_low:
+                    ext_node = node.get("extended") if isinstance(node.get("extended"), dict) else {}
+                    has_ext_live = bool(
+                        ext_node
+                        and float(ext_node.get("bidPrice") or 0.0) > 0
+                        and float(ext_node.get("askPrice") or 0.0) > 0
+                    )
+                    if "halt" in st_low or ("closed" in st_low and not has_ext_live):
                         market_session = "closed"
                     else:
-                        # 结合美东常规交易时段 (09:30-16:00 ET) 判断盘前/盘中/盘后
-                        now_utc = _utc_now()
-                        wd = now_utc.weekday()
-                        if wd >= 5:
-                            market_session = "closed"
+                        from quant_system.calendar import us_session_phase
+
+                        phase = us_session_phase(_utc_now())
+                        if phase == "regular":
+                            market_session = "open"
+                        elif phase in {"pre_market", "after_hours", "overnight", "maintenance"}:
+                            market_session = phase
                         else:
-                            # 粗略换算 UTC 小时（美东正常约 UTC-4 / UTC-5）
-                            et_min = ((now_utc.hour - 5) % 24) * 60 + now_utc.minute
-                            if 9 * 60 + 30 <= et_min < 16 * 60:
-                                market_session = "open"
-                            elif 4 * 60 <= et_min < 9 * 60 + 30:
-                                market_session = "pre_market"
-                            elif 16 * 60 <= et_min < 20 * 60:
-                                market_session = "after_hours"
-                            else:
-                                market_session = "closed"
+                            market_session = "closed"
         except Exception:
             pass
 
@@ -746,7 +745,10 @@ class TradingTerminalService:
                     ask = round(last + half, 2)
                     regular_close = last
                     feed_source = "yahoo_l1_proxy"
-                    market_session = "closed" if _utc_now().weekday() >= 5 else "open"
+                    from quant_system.calendar import us_session_phase
+
+                    phase_fb = us_session_phase(_utc_now())
+                    market_session = "open" if phase_fb == "regular" else phase_fb
         except Exception:
             pass
 

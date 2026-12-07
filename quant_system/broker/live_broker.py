@@ -236,7 +236,15 @@ class LiveBroker(LedgerBookkeepingMixin):
         self._update_daily_equity(cash_val, broker_positions)
         self._save()
 
-    def submit_limit(self, symbol: str, side: str, qty: float, limit_price: float) -> str:
+    def submit_limit(
+        self,
+        symbol: str,
+        side: str,
+        qty: float,
+        limit_price: float,
+        *,
+        session_phase: str | None = None,
+    ) -> str:
         self.sync()
         if self._account_hash is None:
             raise BrokerError("blocked", "缺少有效嘉信账户哈希")
@@ -252,13 +260,32 @@ class LiveBroker(LedgerBookkeepingMixin):
             if clean_price >= 1.0:
                 clean_price = round(clean_price, 2)
 
-        order_id = self._client.place_limit(
-            self._account_hash,
-            norm_sym,
-            norm_side,
-            clean_qty,
-            clean_price,
-        )
+        if session_phase and getattr(self._client, "market_track", "") != "crypto_spot":
+            try:
+                order_id = self._client.place_limit(
+                    self._account_hash,
+                    norm_sym,
+                    norm_side,
+                    clean_qty,
+                    clean_price,
+                    session_phase=session_phase,
+                )
+            except TypeError:
+                order_id = self._client.place_limit(
+                    self._account_hash,
+                    norm_sym,
+                    norm_side,
+                    clean_qty,
+                    clean_price,
+                )
+        else:
+            order_id = self._client.place_limit(
+                self._account_hash,
+                norm_sym,
+                norm_side,
+                clean_qty,
+                clean_price,
+            )
         now = self._clock()
         day_key = now.astimezone(ET).date().isoformat()
         self._ledger.setdefault("pending_orders", {})[order_id] = {

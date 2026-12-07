@@ -982,7 +982,17 @@
     "about_upd_tok_ph": "Pega github_pat_... (dejar vacío para conservar)",
     "about_upd_sw_auto": "Activar comprobación ETag en segundo plano",
     "about_upd_sw_notify": "Enviar avisos de versión al Centro de notificaciones",
-    "about_upd_btn_save": "Guardar configuración cifrada"
+    "about_upd_btn_save": "Guardar configuración cifrada",
+    "risk_us23h_group": "Trading EE.UU. 5×23h y Guardia de Microestructura",
+    "lbl_us_session_mode": "Modo de sesión bursátil EE.UU.",
+    "desc_us_session_mode": "5×23 cubre Overnight (21:00–04:00), Pre, Regular y After-Hours excluyendo mantenimiento 20:00–21:00 ET; solo órdenes Límite fuera de RTH.",
+    "lbl_ext_spread": "Spread máx. Pre/Post y Overnight (bps)",
+    "desc_ext_spread": "Cortacircuitos de spread fuera de RTH (izquierda: Pre/Post, derecha: Overnight).",
+    "lbl_ext_scale": "Factor de tamaño Pre/Post y Overnight",
+    "desc_ext_scale": "Reduce entradas nuevas con baja liquidez (0.75 / 0.50) y completa al 100 % en RTH; los stops nunca se reducen.",
+    "lbl_ext_offset_buf": "Tope offset límite (bps) / Búfer de subasta",
+    "desc_ext_offset_buf": "Limita la agresividad de órdenes límite fuera de RTH y pausa entradas durante picos de subasta de apertura/cierre.",
+    "about_btn_evidence": "Registro de Evidencia ↗"
   },
   "phrases": {
     "Active": "Activo",

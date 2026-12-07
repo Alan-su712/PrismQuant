@@ -275,7 +275,7 @@ def _system_info(
     from quant_system.prism_core.exchanges.registry import get_exchange_profile, list_exchange_profiles
 
     ex_prof = get_exchange_profile(rt_cfg.venue)
-    sess_info = dict(next_session_info())
+    sess_info = dict(next_session_info(session_mode=getattr(rt_cfg, "us_session_mode", "23h")))
     if rt_cfg.active_domain == "crypto":
         # 加密域绝不透出美股休市/半日市提醒，避免跨市场穿帮
         sess_info["upcoming_alerts"] = []
@@ -302,6 +302,7 @@ def _system_info(
         "venue": rt_cfg.venue,
         "venue_label": v_meta["label"],
         "market_track": rt_cfg.market_track,
+        "us_session_mode": str(getattr(rt_cfg, "us_session_mode", "23h") or "23h"),
         "active_domain": rt_cfg.active_domain,
         "exchange_profile": ex_prof.to_dict(),
         "exchange_profiles": list_exchange_profiles(),
@@ -833,6 +834,24 @@ def build_status_payload(
         curves=curves if isinstance(curves, dict) else None,
     )
 
+    recent_all = journal.recent_events(limit=50)
+    recent_key = journal.recent_trade_events(limit=25)
+    merged_events: list[dict] = []
+    seen_ev_sigs: set[tuple[str, str, str]] = set()
+    for ev in [*recent_key, *recent_all]:
+        if not isinstance(ev, dict):
+            continue
+        sig = (
+            str(ev.get("time") or ev.get("ts") or ""),
+            str(ev.get("event") or ""),
+            json.dumps(ev.get("data") or {}, sort_keys=True, ensure_ascii=False)[:160],
+        )
+        if sig in seen_ev_sigs:
+            continue
+        seen_ev_sigs.add(sig)
+        merged_events.append(ev)
+    merged_events.sort(key=lambda x: str(x.get("time") or x.get("ts") or ""))
+
     return {
         "paper_progress": paper_progress(
             logs_dir=eff_logs_dir,
@@ -849,7 +868,7 @@ def build_status_payload(
         "live_ledger": _read_json(eff_live_ledger_path),
         "paper_validation": _read_json(Path(validation_path or PAPER_VALIDATION_PATH)),
         "kill_switch": is_kill_switch_active(kill_switch_path or KILL_SWITCH_PATH),
-        "events": journal.recent_events(limit=50),
+        "events": merged_events,
         "risk_radar": raw_radar,
         "h19_watchlist": _read_json(Path(h19_watchlist_path or H19_WATCHLIST_PATH)),
         "options_snapshots": _latest_options_summary(eff_options_dir),

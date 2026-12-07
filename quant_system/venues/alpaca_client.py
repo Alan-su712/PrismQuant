@@ -293,6 +293,7 @@ class AlpacaClient:
         return out
 
     def place_limit(self, *args: Any, **kwargs: Any) -> str:
+        session_phase = str(kwargs.pop("session_phase", "") or "").strip().lower()
         _acct, sym, side, qty, limit_price = unpack_place_limit_args(*args, **kwargs)
         clean_sym = str(sym or "").strip().upper()
         clean_side = str(side or "").strip().lower()
@@ -300,7 +301,7 @@ class AlpacaClient:
             raise BrokerError("rejected", f"Alpaca 不支持的下单方向: {side}")
         if qty <= 0 or limit_price <= 0:
             raise BrokerError("rejected", "Alpaca 下单数量与限价必须大于 0")
-        body = {
+        body: dict[str, Any] = {
             "symbol": clean_sym,
             "qty": f"{qty:.6f}".rstrip("0").rstrip("."),
             "side": clean_side,
@@ -308,6 +309,8 @@ class AlpacaClient:
             "time_in_force": "day",
             "limit_price": f"{limit_price:.2f}",
         }
+        if session_phase in {"pre_market", "after_hours", "overnight", "extended"}:
+            body["extended_hours"] = True
         res = self._request("POST", "/v2/orders", body=body)
         if not isinstance(res, dict) or not res.get("id"):
             raise BrokerError("rejected", f"Alpaca 下单未返回订单编号: {res}")

@@ -450,6 +450,7 @@ class IBKRClient:
         return orders
 
     def place_limit(self, *args: Any, **kwargs: Any) -> str:
+        session_phase = str(kwargs.pop("session_phase", "") or "").strip().lower()
         acct_id, symbol, side, qty, limit_price = unpack_place_limit_args(*args, **kwargs)
         norm_sym = str(symbol or "").strip().upper()
         norm_side = str(side or "").strip().upper()
@@ -467,6 +468,7 @@ class IBKRClient:
         acct = self._resolve_account_id(acct_id)
         safe_acct = urllib.parse.quote(acct, safe="")
         conid = self.resolve_conid(norm_sym)
+        outside_rth = session_phase in {"pre_market", "after_hours", "overnight", "extended"}
         order_body = {
             "orders": [
                 {
@@ -478,7 +480,7 @@ class IBKRClient:
                     "quantity": clean_qty,
                     "price": clean_price,
                     "tif": "DAY",
-                    "outsideRTH": False,
+                    "outsideRTH": outside_rth,
                 }
             ]
         }

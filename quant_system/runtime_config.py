@@ -669,6 +669,84 @@ DEVELOPER_PARAM_SPECS: dict[str, dict[str, Any]] = {
         "label": "引擎盯盘轮询周期 (秒)",
         "desc": "每轮采集盘口与信号评估的间隔秒数",
     },
+    "extended_max_spread_bps": {
+        "group": "risk",
+        "type": "float",
+        "min": 5.0,
+        "max": 120.0,
+        "soft_min": 15.0,
+        "soft_max": 60.0,
+        "default": 35.0,
+        "label": "盘前/盘后最大点差上限 (bps)",
+        "desc": "美股盘前 (04:00–09:30) 与盘后 (16:00–20:00 ET) 独立点差黑洞熔断阈值",
+    },
+    "overnight_max_spread_bps": {
+        "group": "risk",
+        "type": "float",
+        "min": 10.0,
+        "max": 150.0,
+        "soft_min": 20.0,
+        "soft_max": 80.0,
+        "default": 50.0,
+        "label": "夜盘最大点差上限 (bps)",
+        "desc": "美股 23 小时夜盘 (21:00–04:00 ET) 独立点差黑洞熔断阈值",
+    },
+    "extended_position_scale": {
+        "group": "risk",
+        "type": "float",
+        "min": 0.10,
+        "max": 1.00,
+        "soft_min": 0.40,
+        "soft_max": 0.90,
+        "default": 0.75,
+        "label": "盘前/盘后新开仓仓位折减系数",
+        "desc": "盘前/盘后薄流动性时段自动缩容比例，常规盘到来后平滑补齐至 100%",
+    },
+    "overnight_position_scale": {
+        "group": "risk",
+        "type": "float",
+        "min": 0.10,
+        "max": 1.00,
+        "soft_min": 0.25,
+        "soft_max": 0.75,
+        "default": 0.50,
+        "label": "夜盘新开仓仓位折减系数",
+        "desc": "夜盘 (21:00–04:00 ET) 自动降仓防薄盘口扫穿，保护性止损平仓永不打折",
+    },
+    "extended_limit_offset_bps": {
+        "group": "risk",
+        "type": "float",
+        "min": 0.0,
+        "max": 25.0,
+        "default": 2.0,
+        "label": "扩展时段限价让价上限 (bps)",
+        "desc": "非 RTH 时段限制买单主动让价幅度，避免追扫薄盘口",
+    },
+    "extended_auction_buffer_enabled": {
+        "group": "risk",
+        "type": "bool",
+        "default": True,
+        "label": "开/收盘竞价尖刺缓冲",
+        "desc": "09:28–09:31 与收盘前后 1 分钟禁止开新仓避开瞬时点差尖刺（止损平仓仍放行）",
+    },
+    "extended_paper_extra_slip_bps": {
+        "group": "risk",
+        "type": "float",
+        "min": 0.0,
+        "max": 30.0,
+        "default": 3.0,
+        "label": "盘前/盘后模拟附加滑点 (bps)",
+        "desc": "模拟盘在盘前/盘后撮合时叠加的真实薄盘口摩擦成本",
+    },
+    "overnight_paper_extra_slip_bps": {
+        "group": "risk",
+        "type": "float",
+        "min": 0.0,
+        "max": 50.0,
+        "default": 6.0,
+        "label": "夜盘模拟附加滑点 (bps)",
+        "desc": "模拟盘在 23 小时夜盘撮合时叠加的真实薄盘口摩擦成本",
+    },
     # ==================== Alpha-X 衍生品全参数自由覆盖组 (alpha_x) ====================
     "half_risk_r": {
         "group": "alpha_x",
@@ -1066,6 +1144,7 @@ class UserRuntimeConfig:
 
     market_track: str = "us_equity"
     venue: str = ""
+    us_session_mode: str = "23h"  # "23h" | "extended" | "regular"
     strategy_mode: str = "core_index"
     crypto_strategy_mode: str = "pure_math_cta"
     benchmark_symbol: str = "QQQ"
@@ -1256,6 +1335,10 @@ class UserRuntimeConfig:
 
         strat = str(self.strategy_mode or "core_index").strip()
         self.strategy_mode = strat[:64] if strat else "core_index"
+
+        from quant_system.calendar import normalize_us_session_mode
+
+        self.us_session_mode = normalize_us_session_mode(self.us_session_mode, default="23h")
 
         bench = str(self.benchmark_symbol or "QQQ").strip().upper()
         self.benchmark_symbol = bench if bench in {"QQQ", "SPY", "BTCUSDT"} else "QQQ"
@@ -1523,6 +1606,7 @@ class UserRuntimeConfig:
             "llm_json_fallback": self.llm_json_fallback,
             "market_track": self.market_track,
             "venue": self.venue,
+            "us_session_mode": self.us_session_mode,
             "strategy_mode": self.strategy_mode,
             "crypto_strategy_mode": self.crypto_strategy_mode,
             "benchmark_symbol": self.benchmark_symbol,
@@ -1672,6 +1756,7 @@ class UserRuntimeConfig:
             llm_json_fallback=_b(raw.get("llm_json_fallback"), True),
             market_track=track_raw,
             venue=venue_raw,
+            us_session_mode=str(raw.get("us_session_mode", "23h") or "23h"),
             strategy_mode=str(raw.get("strategy_mode", "core_index") or "core_index"),
             crypto_strategy_mode=str(raw.get("crypto_strategy_mode", "pure_math_cta") or "pure_math_cta").strip().lower(),
             benchmark_symbol=str(raw.get("benchmark_symbol", "QQQ") or "QQQ"),
@@ -1914,6 +1999,7 @@ def apply_developer_overrides_to_settings(cfg, rt_cfg: UserRuntimeConfig):
         "llm_cost_cap_usd": float(rt_cfg.llm_cost_cap_usd),
         "llm_refresh_minutes": int(rt_cfg.llm_refresh_minutes),
         "llm_max_age_minutes": int(rt_cfg.llm_max_age_minutes),
+        "us_session_mode": str(getattr(rt_cfg, "us_session_mode", "23h") or "23h"),
     }
     if cfg.mode != "paper":
         return replace(cfg, **updates)
@@ -1932,6 +2018,14 @@ def apply_developer_overrides_to_settings(cfg, rt_cfg: UserRuntimeConfig):
         "max_limit_deviation_pct",
         "max_quote_age_s",
         "loop_seconds",
+        "extended_max_spread_bps",
+        "overnight_max_spread_bps",
+        "extended_position_scale",
+        "overnight_position_scale",
+        "extended_limit_offset_bps",
+        "extended_auction_buffer_enabled",
+        "extended_paper_extra_slip_bps",
+        "overnight_paper_extra_slip_bps",
     ):
         if k in ro:
             updates[k] = ro[k]

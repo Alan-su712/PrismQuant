@@ -18,7 +18,13 @@ from typing import Any, Callable, Sequence
 from quant_system.broker.base import BrokerError, Quote
 from quant_system.broker.live_broker import LiveBroker
 from quant_system.broker.paper_broker import PaperBroker
-from quant_system.calendar import ET, is_crypto_symbol, is_regular_session
+from quant_system.calendar import (
+    ET,
+    is_crypto_symbol,
+    is_us_session_open,
+    normalize_us_session_mode,
+    us_session_phase,
+)
 from quant_system.config import (
     DEFAULT_STRATEGY_MODE,
     PAPER_DEFAULT_CAPITAL_USD,
@@ -347,7 +353,15 @@ class TradingRunner:
     def run_cycle(self, *, force_active: bool = False) -> dict:
         now = self._clock()
         kill_active = is_kill_switch_active(self.kill_switch_path)
-        regular_open = is_regular_session(now) or force_active or bool(self.settings.allow_extended_hours_orders)
+        is_crypto_uni = any(is_crypto_symbol(x) for x in self.settings.universe)
+        sess_mode = normalize_us_session_mode(getattr(self.settings, "us_session_mode", "regular"), default="regular")
+        session_phase = "crypto_24_7" if is_crypto_uni else us_session_phase(now)
+        regular_open = (
+            is_crypto_uni
+            or is_us_session_open(now, sess_mode)
+            or force_active
+            or bool(self.settings.allow_extended_hours_orders)
+        )
 
         if not regular_open:
             # 非交易时段仅每 5 分钟记录一次心跳，并保留收盘前最后有效 MTM 估值
@@ -359,15 +373,24 @@ class TradingRunner:
                 self._last_heartbeat_at = now
                 self.journal.record(
                     "heartbeat",
-                    {"mode": self.mode, "session": "closed", "kill_switch": kill_active},
+                    {
+                        "mode": self.mode,
+                        "session": session_phase,
+                        "us_session_mode": sess_mode,
+                        "kill_switch": kill_active,
+                    },
                     now=now,
                 )
-            return self._write_status(now, self._last_quotes, kill_active, session_open=False)
+            return self._write_status(
+                now,
+                self._last_quotes,
+                kill_active,
+                session_open=False,
+                session_phase=session_phase,
+            )
 
         quotes: dict[str, Quote] = {}
         try:
-            from quant_system.calendar import is_crypto_symbol
-
             alpha_mode = self.settings.strategy_mode == "alpha_stock_swing"
             pulse_mode = self.settings.strategy_mode == "intraday_pulse"
             bench_sym = "BTCUSDT" if any(is_crypto_symbol(x) for x in self.settings.universe) else ALPHA_BENCHMARK_SYMBOL
@@ -685,7 +708,13 @@ class TradingRunner:
                 now=now,
             )
 
-        return self._write_status(now, quotes, kill_active, session_open=True)
+        return self._write_status(
+            now,
+            quotes,
+            kill_active,
+            session_open=True,
+            session_phase=session_phase,
+        )
 
     def _read_swing_state(self) -> dict:
         try:
@@ -900,12 +929,29 @@ class TradingRunner:
                 now=now,
             )
             return
-        order_id = self.broker.submit_limit(
-            decision.symbol,
-            decision.side,
-            decision.quantity,
-            decision.limit_price,
-        )
+        if decision.session_phase and decision.session_phase not in {"regular", "crypto_24_7"}:
+            try:
+                order_id = self.broker.submit_limit(
+                    decision.symbol,
+                    decision.side,
+                    decision.quantity,
+                    decision.limit_price,
+                    session_phase=decision.session_phase,
+                )
+            except TypeError:
+                order_id = self.broker.submit_limit(
+                    decision.symbol,
+                    decision.side,
+                    decision.quantity,
+                    decision.limit_price,
+                )
+        else:
+            order_id = self.broker.submit_limit(
+                decision.symbol,
+                decision.side,
+                decision.quantity,
+                decision.limit_price,
+            )
         if str(decision.side).upper() == "BUY":
             self._last_risk_reject = None
         if str(decision.side).upper() == "SELL" and self.settings.strategy_mode == "intraday_pulse":
@@ -968,8 +1014,16 @@ class TradingRunner:
         kill_active: bool,
         *,
         session_open: bool,
+        session_phase: str | None = None,
     ) -> dict:
         eff_quotes = {**self._last_quotes, **(quotes or {})}
+        is_crypto_uni = any(is_crypto_symbol(x) for x in self.settings.universe)
+        eff_phase = session_phase or ("crypto_24_7" if is_crypto_uni else us_session_phase(now))
+        eff_session_mode = (
+            "24_7"
+            if is_crypto_uni
+            else normalize_us_session_mode(getattr(self.settings, "us_session_mode", "regular"), default="regular")
+        )
         try:
             positions = self.broker.positions()
             raw_cash = float(self.broker.cash())
@@ -1006,6 +1060,8 @@ class TradingRunner:
                 "updated_at": now.isoformat(),
                 "updated_et": now.astimezone(ET).strftime("%Y-%m-%d %H:%M:%S ET"),
                 "session_open": session_open,
+                "session_phase": eff_phase,
+                "us_session_mode": eff_session_mode,
                 "kill_switch": kill_active,
                 "safe_paused": self.safe_paused,
                 "consecutive_errors": self.consecutive_errors,
@@ -1043,6 +1099,8 @@ class TradingRunner:
                 "updated_at": now.isoformat(),
                 "updated_et": now.astimezone(ET).strftime("%Y-%m-%d %H:%M:%S ET"),
                 "session_open": session_open,
+                "session_phase": eff_phase,
+                "us_session_mode": eff_session_mode,
                 "kill_switch": kill_active,
                 "safe_paused": self.safe_paused,
                 "consecutive_errors": self.consecutive_errors,
@@ -1096,7 +1154,22 @@ def format_startup_banner(
 def format_status_line(status: dict) -> str:
     """每个周期一行中文摘要，方便不看代码的人确认系统在正常工作。"""
     mode = "实盘" if status.get("mode") == "live" else "模拟盘"
-    sess = "交易中" if status.get("session_open") else "休市"
+    phase = str(status.get("session_phase") or "").strip().lower()
+    s_mode = str(status.get("us_session_mode") or "").strip().lower()
+    phase_labels = {
+        "regular": "常规盘",
+        "pre_market": "盘前",
+        "after_hours": "盘后",
+        "overnight": "夜盘",
+        "maintenance": "清算维护",
+        "crypto_24_7": "7×24",
+    }
+    if status.get("session_open"):
+        p_txt = phase_labels.get(phase, "")
+        m_tag = f"/{s_mode}" if (s_mode in {"23h", "extended"} and phase != "crypto_24_7") else ""
+        sess = f"交易中({p_txt}{m_tag})" if p_txt else "交易中"
+    else:
+        sess = "休市(清算维护)" if phase == "maintenance" else "休市"
     kill = "｜⚠紧急停止已开启" if status.get("kill_switch") else ""
     err = f"｜连续异常{status.get('consecutive_errors')}次" if status.get("consecutive_errors") else ""
     paused = "｜已安全暂停" if status.get("safe_paused") else ""
@@ -1173,8 +1246,10 @@ def should_hot_reload_paper(
     latest_crypto_exec_mode: str = "",
     current_llm_sig: tuple[object, ...] = (),
     latest_llm_sig: tuple[object, ...] = (),
+    current_session_sig: tuple[object, ...] = (),
+    latest_session_sig: tuple[object, ...] = (),
 ) -> bool:
-    """判断模拟盘是否应在检测到网页配置变更后自动无感热切渠道/策略/AI模型（实盘永久禁止）。"""
+    """判断模拟盘是否应在检测到网页配置变更后自动无感热切渠道/策略/AI模型/美股时段（实盘永久禁止）。"""
     if mode != "paper" or fake_data or once or custom_settings is not None:
         return False
     if not pinned_venue and latest_venue and latest_venue != current_venue:
@@ -1189,6 +1264,8 @@ def should_hot_reload_paper(
     ):
         return True
     if current_llm_sig and latest_llm_sig and current_llm_sig != latest_llm_sig:
+        return True
+    if current_session_sig and latest_session_sig and current_session_sig != latest_session_sig:
         return True
     return False
 
@@ -1586,6 +1663,8 @@ def _start_tradfi_paper_sidecar(
                 ),
                 margin_rate_annual=cfg.paper_margin_rate_annual,
                 fee_bps=0.0,
+                extended_extra_slip_bps=cfg.extended_paper_extra_slip_bps,
+                overnight_extra_slip_bps=cfg.overnight_paper_extra_slip_bps,
             )
             tf_runner = TradingRunner(
                 mode="paper",
@@ -2047,6 +2126,13 @@ def run(
                     round(float(rt_cfg.llm_cost_cap_usd), 4),
                     int(rt_cfg.llm_timeout_seconds),
                 )
+                eff_session_sig: tuple[object, ...] = (
+                    str(getattr(rt_cfg, "us_session_mode", "23h") or "23h").strip().lower(),
+                    round(float(cfg.extended_max_spread_bps), 2),
+                    round(float(cfg.overnight_max_spread_bps), 2),
+                    round(float(cfg.extended_position_scale), 3),
+                    round(float(cfg.overnight_position_scale), 3),
+                )
                 if is_crypto_track:
                     c_root = PAPER_LEDGER_PATH.parents[1] / f"crypto_{eff_venue}"
                     eff_paper_ledger = c_root / "paper" / "ledger.json"
@@ -2072,6 +2158,8 @@ def run(
                         ),
                         margin_rate_annual=cfg.paper_margin_rate_annual,
                         fee_bps=10.0 if is_crypto_track else 0.0,
+                        extended_extra_slip_bps=0.0 if is_crypto_track else cfg.extended_paper_extra_slip_bps,
+                        overnight_extra_slip_bps=0.0 if is_crypto_track else cfg.overnight_paper_extra_slip_bps,
                     )
                 else:
                     broker = LiveBroker(client, ledger_path=eff_live_ledger)
@@ -2142,6 +2230,14 @@ def run(
                                     round(float(latest.llm_cost_cap_usd), 4),
                                     int(latest.llm_timeout_seconds),
                                 )
+                                latest_ro = latest.risk_overrides if isinstance(latest.risk_overrides, dict) else {}
+                                latest_session_sig: tuple[object, ...] = (
+                                    str(getattr(latest, "us_session_mode", "23h") or "23h").strip().lower(),
+                                    round(float(latest_ro.get("extended_max_spread_bps", 35.0)), 2),
+                                    round(float(latest_ro.get("overnight_max_spread_bps", 50.0)), 2),
+                                    round(float(latest_ro.get("extended_position_scale", 0.75)), 3),
+                                    round(float(latest_ro.get("overnight_position_scale", 0.50)), 3),
+                                )
                                 if should_hot_reload_paper(
                                     mode=mode,
                                     fake_data=fake_data,
@@ -2157,6 +2253,8 @@ def run(
                                     latest_crypto_exec_mode=latest_exec_m or "tradfi",
                                     current_llm_sig=locals().get("eff_llm_sig", ()),
                                     latest_llm_sig=latest_llm_sig,
+                                    current_session_sig=locals().get("eff_session_sig", ()),
+                                    latest_session_sig=latest_session_sig,
                                 ):
                                     print(
                                         f"[热切换] 检测到渠道/策略/AI模型变更 ({eff_venue}/{eff_strategy} -> {latest_v}/{latest_s}, LLM={latest_llm_sig[0]}/{latest_llm_sig[1]})，正在无缝重建模拟盘引擎…",

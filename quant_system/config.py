@@ -27,6 +27,15 @@ class Settings:
     min_order_notional_usd: float = 1.0
     qty_decimals: int = 4
     allow_extended_hours_orders: bool = False
+    us_session_mode: str = "regular"  # "regular" | "extended" | "23h"
+    extended_max_spread_bps: float = 35.0
+    overnight_max_spread_bps: float = 50.0
+    extended_position_scale: float = 0.75
+    overnight_position_scale: float = 0.50
+    extended_limit_offset_bps: float = 2.0
+    extended_auction_buffer_enabled: bool = True
+    extended_paper_extra_slip_bps: float = 3.0
+    overnight_paper_extra_slip_bps: float = 6.0
     flatten_at_et: str = "15:55"
     loop_seconds: int = 60
     llm_refresh_minutes: int = 30

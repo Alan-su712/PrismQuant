@@ -186,12 +186,17 @@ class SchwabClient:
         if not isinstance(payload, dict):
             raise BrokerError("other", "嘉信报价返回结构无效")
         now = self._clock()
+        from quant_system.calendar import us_session_phase
+
+        phase = us_session_phase(now)
+        is_ext_phase = phase in {"pre_market", "after_hours", "overnight"}
         out: dict[str, Quote] = {}
         for sym in wanted:
             node = payload.get(sym)
             if not isinstance(node, dict):
                 continue
             q = node.get("quote") if isinstance(node.get("quote"), dict) else node
+            ext = node.get("extended") if isinstance(node.get("extended"), dict) else {}
             bid = _to_float(q.get("bidPrice", q.get("bid")))
             ask = _to_float(q.get("askPrice", q.get("ask")))
             last = _to_float(q.get("lastPrice", q.get("mark", q.get("closePrice"))))
@@ -199,6 +204,25 @@ class SchwabClient:
                 q.get("quoteTime", q.get("quoteTimeInLong", q.get("tradeTime", q.get("tradeTimeInLong")))),
                 fallback=now,
             )
+            # 非常规盘时段优先合并 Schwab extended 盘前/盘后/夜盘实时盘口（若时间戳更新或主节点无有效买卖盘）
+            if is_ext_phase and ext:
+                ext_bid = _to_float(ext.get("bidPrice", ext.get("bid")))
+                ext_ask = _to_float(ext.get("askPrice", ext.get("ask")))
+                ext_last = _to_float(ext.get("lastPrice", ext.get("mark")))
+                ext_raw_ts = ext.get("quoteTime", ext.get("tradeTime"))
+                ext_ts = _to_utc_datetime(ext_raw_ts, fallback=ts) if ext_raw_ts is not None else ts
+                use_ext = (ext_bid > 0 and ext_ask > 0 and ext_ask >= ext_bid) and (
+                    bid <= 0 or ask <= 0 or ext_ts >= ts
+                )
+                if use_ext:
+                    bid = ext_bid
+                    ask = ext_ask
+                    if ext_last > 0:
+                        last = ext_last
+                    ts = ext_ts
+                elif ext_last > 0 and ext_ts > ts:
+                    last = ext_last
+                    ts = ext_ts
             out[sym] = Quote(symbol=sym, bid=bid, ask=ask, last=last, timestamp=ts)
         return out
 
@@ -383,6 +407,8 @@ class SchwabClient:
         side: str,
         qty: float,
         limit_price: float,
+        *,
+        session_phase: str | None = None,
     ) -> str:
         norm_side = side.strip().upper()
         if norm_side not in {"BUY", "SELL"}:
@@ -399,9 +425,15 @@ class SchwabClient:
             raise BrokerError("rejected", "下单数量或限价必须大于 0")
         norm_sym = symbol.strip().upper()
         price_str = f"{clean_price:.4f}" if clean_price < 1.0 else f"{clean_price:.2f}"
+        norm_phase = str(session_phase or "regular").strip().lower()
+        schwab_session = (
+            "SEAMLESS"
+            if norm_phase in {"pre_market", "after_hours", "overnight", "extended", "seamless"}
+            else "NORMAL"
+        )
         order_spec = {
             "orderType": "LIMIT",
-            "session": "NORMAL",
+            "session": schwab_session,
             "duration": "DAY",
             "price": price_str,
             "orderStrategyType": "SINGLE",

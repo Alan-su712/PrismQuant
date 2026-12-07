@@ -982,7 +982,17 @@
     "about_upd_tok_ph": "github_pat_... einfügen (leer lassen zum Beibehalten)",
     "about_upd_sw_auto": "Hintergrund-ETag-Prüfung aktivieren (Zero-Quota)",
     "about_upd_sw_notify": "Update-Hinweise an das Benachrichtigungscenter senden",
-    "about_upd_btn_save": "Update-Einstellungen verschlüsselt speichern"
+    "about_upd_btn_save": "Update-Einstellungen verschlüsselt speichern",
+    "risk_us23h_group": "US 5×23-Stunden-Handel & Schutzfilter",
+    "lbl_us_session_mode": "US-Handelssitzungsmodus",
+    "desc_us_session_mode": "5×23 deckt Overnight (21:00–04:00), Pre-, Regulär- & After-Hours ab und sperrt die Wartung 20:00–21:00 ET; außerhalb RTH nur Limit-Orders.",
+    "lbl_ext_spread": "Max. Spread Pre/Post & Overnight (bps)",
+    "desc_ext_spread": "Separate Spread-Schutzschwellen außerhalb RTH (links: Pre/Post, rechts: Overnight).",
+    "lbl_ext_scale": "Positionsfaktor Pre/Post & Overnight",
+    "desc_ext_scale": "Skaliert Neu-Einstiege bei dünner Liquidität (Standard 0.75 / 0.50) und füllt zur RTH-Eröffnung auf 100 % auf; Stop-Exits ungekürzt.",
+    "lbl_ext_offset_buf": "Limit-Offset-Deckel (bps) / Auktionspuffer",
+    "desc_ext_offset_buf": "Begrenzt aggressive Limit-Offsets außerhalb RTH und pausiert Neueinstiege während Eröffnungs-/Schlussauktionen.",
+    "about_btn_evidence": "Evidenz-Ledger ↗"
   },
   "phrases": {
     " · Safe-Paused": " · Safe-Pause",

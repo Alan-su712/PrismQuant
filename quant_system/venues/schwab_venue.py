@@ -87,8 +87,11 @@ class SchwabVenue:
         return self._client.open_orders(acct, now=now)
 
     def place_limit(self, *args: Any, **kwargs: Any) -> str:
+        session_phase = kwargs.pop("session_phase", None)
         acct_id, symbol, side, qty, limit_price = unpack_place_limit_args(*args, **kwargs)
         acct = self._resolve_account_hash(acct_id)
+        if session_phase:
+            return self._client.place_limit(acct, symbol, side, qty, limit_price, session_phase=session_phase)
         return self._client.place_limit(acct, symbol, side, qty, limit_price)
 
     def cancel(self, *args: Any, **kwargs: Any) -> None:

@@ -9,7 +9,13 @@ from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Callable
 
 from quant_system.broker.base import Quote
-from quant_system.calendar import ET, effective_flatten_time, is_crypto_symbol
+from quant_system.calendar import (
+    ET,
+    effective_flatten_time,
+    effective_us_trading_date,
+    is_crypto_symbol,
+    us_session_phase,
+)
 from quant_system.data.bars import Bar, filter_closed_daily_bars
 from quant_system.io_utils import atomic_write_json
 from quant_system.options.live_vol_signal import (
@@ -17,7 +23,7 @@ from quant_system.options.live_vol_signal import (
     compute_vol_signal,
     vol_signal_to_dict,
 )
-from quant_system.risk.gate import OrderIntent
+from quant_system.risk.gate import OrderIntent, us_session_position_scale
 from quant_system.strategy import alpha_stock_swing as alpha_stock_swing_mod
 from quant_system.strategy.alpha_ml_scorer import (
     fit_causal_ridge_from_bars,
@@ -736,6 +742,103 @@ def compute_swing_targets(runner: TradingRunner, now: datetime, today_et: str, h
     return weights
 
 
+def _populate_swing_universe_signals(
+    runner: TradingRunner,
+    signals: dict[str, dict],
+    *,
+    today_et: str,
+    target: dict[str, float],
+    held: dict,
+    quotes: dict[str, Quote],
+    equity: float,
+    us_phase: str,
+    session_scale: float,
+    rebalance_done: bool,
+) -> None:
+    """为波段/纯数学 CTA 全股票池填充实时量化评分、持仓状态与未入选依据，消除持有期信号雷达空白。"""
+    s = runner.settings
+    bars_cache = getattr(runner, "_daily_bars_cache", {}) or {}
+    all_syms = list(dict.fromkeys((*held.keys(), *target.keys(), *s.universe)))
+    target_names = [f"{k} {v:.0%}" for k, v in sorted(target.items(), key=lambda kv: (-kv[1], kv[0]))]
+    target_summary = " / ".join(target_names[:4])
+
+    def _mom20_pct(sym: str) -> float | None:
+        bars = bars_cache.get((sym, today_et))
+        if not bars or len(bars) < 21:
+            return None
+        c0 = float(bars[-21].close)
+        c1 = float(bars[-1].close)
+        if c0 <= 0 or c1 <= 0:
+            return None
+        return (c1 / c0 - 1.0) * 100.0
+
+    for sym in all_syms:
+        tgt_w = float(target.get(sym, 0.0) or 0.0)
+        mom20 = _mom20_pct(sym)
+        mom_txt = f"20D {mom20:+.1f}%" if mom20 is not None else ""
+        if sym in signals:
+            existing = signals[sym]
+            if "score" not in existing:
+                base_sc = 75.0 + tgt_w * 20.0 if existing.get("action") == "BUY" else 20.0
+                existing["score"] = round(min(99.0, max(5.0, base_sc)), 1)
+            if "entry_mode" not in existing:
+                existing["entry_mode"] = "TREND_LEADER" if existing.get("action") == "BUY" else "HOLDING"
+            continue
+
+        if sym in held:
+            pos = held[sym]
+            px = quotes[sym].mid if (sym in quotes and quotes[sym].mid > 0) else pos.avg_price
+            cur_mv = pos.quantity * px
+            cur_w = (cur_mv / equity) if equity > 0 else 0.0
+            eff_w = tgt_w * session_scale
+            if tgt_w > 0 and session_scale < 1.0 - 1e-6 and (tgt_w - cur_w) > 0.05:
+                r_txt = (
+                    f"持仓追踪 · 当前 {cur_w:.0%} / 目标 {tgt_w:.0%}"
+                    f"（{us_phase} {session_scale:.0%} 流动性折减已建底仓，待常规盘补齐）"
+                )
+            elif tgt_w > 0:
+                done_tag = "本期调仓已完成" if rebalance_done else "目标仓位跟踪中"
+                r_txt = f"持仓追踪 · 当前 {cur_w:.0%} / 目标 {tgt_w:.0%}（{done_tag}）"
+            else:
+                r_txt = f"持仓追踪 · 当前 {cur_w:.0%}（止损防线 -{s.intraday_stop_loss_pct:.0%}）"
+            if mom_txt:
+                r_txt = f"{r_txt} · {mom_txt}"
+            score = round(min(98.0, max(60.0, 62.0 + max(tgt_w, cur_w) * 34.0)), 1)
+            signals[sym] = {
+                "action": "HOLD",
+                "entry_mode": "HOLDING",
+                "score": score,
+                "target_weight": round(tgt_w, 4),
+                "current_weight": round(cur_w, 4),
+                "effective_target_weight": round(eff_w, 4),
+                "reason": r_txt,
+            }
+        elif tgt_w > 0:
+            eff_w = tgt_w * session_scale
+            score = round(min(96.0, 60.0 + tgt_w * 32.0), 1)
+            r_txt = f"入选目标池 {tgt_w:.0%}" + (f"（当前时段折减目标 {eff_w:.0%}）" if session_scale < 1.0 - 1e-6 else "")
+            if mom_txt:
+                r_txt = f"{r_txt} · {mom_txt}"
+            signals[sym] = {
+                "action": "HOLD",
+                "entry_mode": "TREND_LEADER",
+                "score": score,
+                "target_weight": round(tgt_w, 4),
+                "reason": r_txt,
+            }
+        else:
+            raw_sc = 35.0 + (mom20 * 1.2 if mom20 is not None else 0.0)
+            score = round(min(58.0, max(10.0, raw_sc)), 1)
+            parts = [p for p in (mom_txt, f"未入选本期目标池（当前配置：{target_summary}）" if target_summary else "动量/风控观察中") if p]
+            signals[sym] = {
+                "action": "HOLD",
+                "entry_mode": "WATCH",
+                "score": score,
+                "target_weight": 0.0,
+                "reason": " · ".join(parts),
+            }
+
+
 def execute_swing_intents(
     runner: TradingRunner,
     now: datetime,
@@ -753,8 +856,15 @@ def execute_swing_intents(
     entries: list[tuple[float, OrderIntent]] = []
     signals: dict[str, dict] = {}
     et_now = now.astimezone(ET)
-    today_et = et_now.strftime("%Y-%m-%d")
+    is_crypto_universe = any(is_crypto_symbol(x) for x in s.universe)
+    today_et = et_now.strftime("%Y-%m-%d") if is_crypto_universe else effective_us_trading_date(now).isoformat()
     current_ym = et_now.strftime("%Y-%m")
+    us_phase = "crypto_24_7" if is_crypto_universe else us_session_phase(now)
+    session_scale = (
+        1.0
+        if (is_crypto_universe or s.allow_extended_hours_orders)
+        else us_session_position_scale(us_phase, s)
+    )
     held = {sym: p for sym, p in positions.items() if p.quantity > 1e-6}
     open_sell = {o.symbol for o in open_orders if o.side == "SELL"}
     open_buy = {o.symbol for o in open_orders if o.side == "BUY"}
@@ -778,8 +888,32 @@ def execute_swing_intents(
             signals[sym] = {"action": "SELL", "reason": reason}
             runner.journal.record("signal", {"symbol": sym, "action": "SELL", "reason": reason}, now=now)
 
+    open_buy_notional = sum(
+        float(o.quantity) * float(o.limit_price)
+        for o in open_orders
+        if str(o.side).upper() == "BUY"
+    )
+    held_mv = sum(
+        p.quantity * (quotes[sym].mid if sym in quotes and quotes[sym].mid > 0 else p.avg_price)
+        for sym, p in held.items()
+    )
+    equity = float(cash) + open_buy_notional + held_mv
+
     # 慢层：每个美东月只调仓一次，调仓完成前每个周期继续推进
     if runner._read_swing_state().get("last_rebalance_ym") == current_ym:
+        snap_target = runner._swing_targets(now, today_et, held)
+        _populate_swing_universe_signals(
+            runner,
+            signals,
+            today_et=today_et,
+            target=snap_target or {},
+            held=held,
+            quotes=quotes,
+            equity=equity,
+            us_phase=us_phase,
+            session_scale=session_scale,
+            rebalance_done=True,
+        )
         return exits, entries, signals
     target = runner._swing_targets(now, today_et, held)
     if not target:
@@ -798,6 +932,18 @@ def execute_swing_intents(
         signals[sym] = {"action": "SELL", "reason": "月度调仓轮出"}
     pending_exit = bool(non_target) or bool(open_sell) or bool(stop_syms)
     if pending_exit:
+        _populate_swing_universe_signals(
+            runner,
+            signals,
+            today_et=today_et,
+            target=target,
+            held=held,
+            quotes=quotes,
+            equity=equity,
+            us_phase=us_phase,
+            session_scale=session_scale,
+            rebalance_done=False,
+        )
         return exits, entries, signals
 
     def blocked(sym: str) -> bool:
@@ -807,28 +953,22 @@ def execute_swing_intents(
             return False
         return (not llm_fresh) or (llm_lights.get(sym, "missing") not in {"green", "yellow"})
 
-    open_buy_notional = sum(
-        float(o.quantity) * float(o.limit_price)
-        for o in open_orders
-        if str(o.side).upper() == "BUY"
-    )
-    held_mv = sum(
-        p.quantity * (quotes[sym].mid if sym in quotes and quotes[sym].mid > 0 else p.avg_price)
-        for sym, p in held.items()
-    )
-    equity = float(cash) + open_buy_notional + held_mv
     base_eq = equity if equity > 0 else s.capital_usd
     rem_cash = max(0.0, float(cash))
 
     settled = True
     for sym, weight in sorted(target.items(), key=lambda kv: (-kv[1], kv[0])):
+        eff_weight = weight * session_scale
         is_topup = sym in held
         if is_topup:
             pos = held[sym]
             px = quotes[sym].mid if (sym in quotes and quotes[sym].mid > 0) else pos.avg_price
             cur_mv = pos.quantity * px
             cur_weight = cur_mv / equity if equity > 0 else 1.0
-            if (weight - cur_weight) <= 0.05:
+            # 非 RTH 降仓期间若距离满权重仍有缺口，保持 settled=False 等待常规盘开盘自动补齐
+            if session_scale < 1.0 - 1e-6 and (weight - cur_weight) > 0.05:
+                settled = False
+            if (eff_weight - cur_weight) <= 0.05:
                 continue
         else:
             cur_mv = 0.0
@@ -842,19 +982,31 @@ def execute_swing_intents(
             s.strategy_mode in {"etf_dual_momentum", "pure_math_cta"}
             and sym == s.defensive_symbol
         )
-        pos_cap = base_eq * (1.0 if full_cap else s.max_position_pct) * (0.5 if light == "yellow" else 1.0)
+        pos_cap = (
+            base_eq
+            * (1.0 if full_cap else s.max_position_pct)
+            * session_scale
+            * (0.5 if light == "yellow" else 1.0)
+        )
         rem_pos_cap = max(0.0, pos_cap - cur_mv) if is_topup else pos_cap
-        target_delta = max(0.0, equity * weight - cur_mv)
+        target_delta = max(0.0, equity * eff_weight - cur_mv)
         desired = min(target_delta, rem_pos_cap, s.max_order_notional_usd, rem_cash)
         desired = math.floor(desired * 100 + 1e-9) / 100
         if desired < s.min_order_notional_usd:
-            continue  # 差额或可用额度低于最小下单门槛，视为该标的本月已处理
+            if session_scale < 1.0 - 1e-6 and (weight * equity - cur_mv) >= s.min_order_notional_usd:
+                settled = False
+            continue  # 差额或可用额度低于最小下单门槛，视为该标的当前时段已处理
         rem_cash = max(0.0, rem_cash - desired)
         settled = False
+        phase_tag = (
+            f" [{us_phase} {session_scale:.0%}流动性折减]"
+            if session_scale < 1.0 - 1e-6
+            else ""
+        )
         reason = (
-            f"月度调仓补仓 目标权重 {weight:.0%}"
+            f"月度调仓补仓 目标权重 {eff_weight:.0%}{phase_tag}"
             if is_topup
-            else f"月度调仓建仓 目标权重 {weight:.0%}"
+            else f"月度调仓建仓 目标权重 {eff_weight:.0%}{phase_tag}"
         )
         entries.append((
             weight,
@@ -878,6 +1030,18 @@ def execute_swing_intents(
         except OSError as err:
             logger.warning("写入 swing_state 失败：%s", err)
         runner.journal.record("rebalance", {"month": current_ym, "target": target}, now=now)
+    _populate_swing_universe_signals(
+        runner,
+        signals,
+        today_et=today_et,
+        target=target,
+        held=held,
+        quotes=quotes,
+        equity=equity,
+        us_phase=us_phase,
+        session_scale=session_scale,
+        rebalance_done=settled,
+    )
     return exits, entries, signals
 
 

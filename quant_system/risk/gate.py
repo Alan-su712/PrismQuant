@@ -7,7 +7,13 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from quant_system.broker.base import OpenOrder, Position, Quote
-from quant_system.calendar import is_regular_session
+from quant_system.calendar import (
+    is_crypto_symbol,
+    is_us_auction_buffer,
+    is_us_session_open,
+    normalize_us_session_mode,
+    us_session_phase,
+)
 from quant_system.config import Settings
 
 
@@ -84,6 +90,16 @@ class Approved:
     limit_price: float
     notional_usd: float
     reason: str
+    session_phase: str = "regular"
+
+
+def us_session_position_scale(phase: str, settings: Settings) -> float:
+    """按美股 5×23 子时段返回新开仓流动性仓位折减系数（常规盘为 1.0）。"""
+    if phase == "overnight":
+        return max(0.10, min(1.0, float(getattr(settings, "overnight_position_scale", 0.50))))
+    if phase in {"pre_market", "after_hours"}:
+        return max(0.10, min(1.0, float(getattr(settings, "extended_position_scale", 0.75))))
+    return 1.0
 
 
 @dataclass(frozen=True)
@@ -110,8 +126,28 @@ def check_order(
     if state.kill_switch_active and side == "BUY":
         return Rejected(sym, side, "紧急停止开关 (KILL_SWITCH) 已激活，禁止开新仓")
 
-    if not settings.allow_extended_hours_orders and not is_regular_session(state.now):
-        return Rejected(sym, side, "当前不在美东常规交易时段 (09:30–16:00)，禁止下单")
+    is_crypto = is_crypto_symbol(sym)
+    sess_mode = normalize_us_session_mode(getattr(settings, "us_session_mode", "regular"), default="regular")
+    phase = "crypto_24_7" if is_crypto else us_session_phase(state.now)
+
+    if not is_crypto and not settings.allow_extended_hours_orders:
+        if sess_mode == "regular":
+            if phase != "regular":
+                return Rejected(sym, side, "当前不在美东常规交易时段 (09:30–16:00)，禁止下单")
+        elif not is_us_session_open(state.now, sess_mode):
+            if phase == "maintenance":
+                return Rejected(sym, side, "当前处于美股每日清算维护窗 (20:00–21:00 ET)，禁止下单")
+            return Rejected(sym, side, f"当前处于美股休市时段 ({phase})，禁止下单")
+
+    is_non_rth_us = (not is_crypto) and (phase in {"pre_market", "after_hours", "overnight"})
+    if (
+        not is_crypto
+        and side == "BUY"
+        and sess_mode != "regular"
+        and bool(getattr(settings, "extended_auction_buffer_enabled", True))
+        and is_us_auction_buffer(state.now)
+    ):
+        return Rejected(sym, side, "当前处于美股开/收盘集合竞价尖刺缓冲期，暂停开新仓")
 
     if any(o.symbol == sym and o.side == side for o in state.open_orders):
         return Rejected(sym, side, f"{sym} 已存在同向未成交委托")
@@ -135,7 +171,16 @@ def check_order(
     if age > settings.max_quote_age_s or age < -5.0:
         return Rejected(sym, side, f"{sym} 报价已过期 ({age:.1f}s)")
 
-    spread_limit = settings.max_spread_bps if side == "BUY" else max(settings.max_spread_bps * 2.0, 50.0)
+    if is_non_rth_us and not settings.allow_extended_hours_orders:
+        phase_spread_cap = (
+            float(getattr(settings, "overnight_max_spread_bps", 50.0))
+            if phase == "overnight"
+            else float(getattr(settings, "extended_max_spread_bps", 35.0))
+        )
+        base_spread_limit = min(float(settings.max_spread_bps), phase_spread_cap)
+    else:
+        base_spread_limit = float(settings.max_spread_bps)
+    spread_limit = base_spread_limit if side == "BUY" else max(base_spread_limit * 2.0, 50.0)
     if quote.spread_bps > spread_limit:
         return Rejected(sym, side, f"{sym} 买卖点差过大 ({quote.spread_bps:.1f} bps)")
 
@@ -201,7 +246,12 @@ def check_order(
                 return Rejected(sym, side, f"{sym} 缺少有效 LLM 风险评估 ({light})")
 
         price_dec = 2 if quote.ask >= 1.0 else (4 if quote.ask >= 0.01 else 8)
-        limit_price = round(quote.ask * (1.0 + settings.limit_offset_bps / 10_000.0), price_dec)
+        eff_offset_bps = (
+            min(float(settings.limit_offset_bps), float(getattr(settings, "extended_limit_offset_bps", 2.0)))
+            if (is_non_rth_us and not settings.allow_extended_hours_orders)
+            else float(settings.limit_offset_bps)
+        )
+        limit_price = round(quote.ask * (1.0 + eff_offset_bps / 10_000.0), price_dec)
         if limit_price <= 0:
             return Rejected(sym, side, "计算限价无效 (<= 0)")
         dev_pct = abs(limit_price - mid) / mid * 100.0
@@ -213,6 +263,11 @@ def check_order(
             and sym == settings.defensive_symbol
         )
         pos_pct = 1.0 if is_defensive_leg else settings.max_position_pct
+        session_scale = (
+            us_session_position_scale(phase, settings)
+            if (is_non_rth_us and not settings.allow_extended_hours_orders)
+            else 1.0
+        )
         # 硬锁：仅 paper 模式允许 >1.0 模拟顺风杠杆，非 paper 模式一律强制锁死 1.0x 纯现金
         eff_lev = (
             float(state.max_gross_leverage)
@@ -223,7 +278,7 @@ def check_order(
         current_pos_notional = float(held_sym.quantity) * mid if has_active_pos else 0.0
         if eff_lev <= 1.0 + 1e-9:
             base_eq = state.equity if state.equity > 0 else settings.capital_usd
-            target_pos_cap = base_eq * pos_pct
+            target_pos_cap = base_eq * pos_pct * session_scale
             if light == "yellow":
                 target_pos_cap *= 0.5
             max_pos_notional = (
@@ -241,7 +296,7 @@ def check_order(
             final_bp_limit = avail_cash
         else:
             base_eq = max(state.equity, settings.capital_usd)
-            target_pos_cap = base_eq * pos_pct * eff_lev
+            target_pos_cap = base_eq * pos_pct * eff_lev * session_scale
             if light == "yellow":
                 target_pos_cap *= 0.5
             max_pos_notional = max(0.0, target_pos_cap - current_pos_notional)
@@ -293,6 +348,7 @@ def check_order(
             limit_price=limit_price,
             notional_usd=notional,
             reason=intent.reason,
+            session_phase=phase,
         )
 
     # SELL 路径：绝不做空；卖出永不受 LLM 红灯/过期阻拦
@@ -335,4 +391,5 @@ def check_order(
         limit_price=limit_price,
         notional_usd=round(qty * limit_price, 4),
         reason=intent.reason,
+        session_phase=phase,
     )
