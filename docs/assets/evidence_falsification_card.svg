@@ -1,0 +1,101 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="640" viewBox="0 0 1200 640" role="img" aria-label="PrismQuant 0/35 Evidence and Falsification Ledger">
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="1200" y2="640" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#070b14"/>
+      <stop offset="52%" stop-color="#0d1526"/>
+      <stop offset="100%" stop-color="#09101d"/>
+    </linearGradient>
+    <radialGradient id="aurora1" cx="16%" cy="14%" r="48%">
+      <stop offset="0%" stop-color="#0ea5e9" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#0ea5e9" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="aurora2" cx="86%" cy="18%" r="44%">
+      <stop offset="0%" stop-color="#6366f1" stop-opacity="0.20"/>
+      <stop offset="100%" stop-color="#6366f1" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="aurora3" cx="50%" cy="95%" r="46%">
+      <stop offset="0%" stop-color="#10b981" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#10b981" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="topAccent" x1="0" y1="0" x2="1200" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="50%" stop-color="#818cf8"/>
+      <stop offset="100%" stop-color="#34d399"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1200" height="640" rx="22" fill="url(#bgGrad)"/>
+  <rect width="1200" height="640" rx="22" fill="url(#aurora1)"/>
+  <rect width="1200" height="640" rx="22" fill="url(#aurora2)"/>
+  <rect width="1200" height="640" rx="22" fill="url(#aurora3)"/>
+  <rect x="1" y="1" width="1198" height="638" rx="21" fill="none" stroke="#334155" stroke-opacity="0.55" stroke-width="1.5"/>
+  <rect x="40" y="0" width="1120" height="3" rx="1.5" fill="url(#topAccent)" fill-opacity="0.9"/>
+
+  <!-- Header -->
+  <g transform="translate(44, 30)">
+    <rect width="40" height="40" rx="11" fill="#0f172a" stroke="#38bdf8" stroke-opacity="0.45"/>
+    <path d="M20 7L9 31H15.2L20 20.5V7Z" fill="#ffffff"/>
+    <path d="M21.8 7L28.8 21.8H21.8V7Z" fill="#94a3b8"/>
+    <path d="M20.8 24H30.2L34 31H17L20.8 24Z" fill="#38bdf8"/>
+  </g>
+  <text x="98" y="48" fill="#38bdf8" font-size="12" font-weight="700" letter-spacing="1.8" font-family="ui-monospace,SFMono-Regular,Consolas,monospace">PRISMQUANT · LUMEN OS 1.0 · EVIDENCE &amp; FALSIFICATION LEDGER</text>
+  <text x="98" y="74" fill="#f8fafc" font-size="22" font-weight="700" font-family="system-ui,-apple-system,Segoe UI,sans-serif">An Open-Source Quant OS That Publishes Its Own 0/35 Failed Hypotheses</text>
+
+  <!-- Right Status Pills -->
+  <rect x="854" y="34" width="144" height="28" rx="14" fill="#0f172a" stroke="#f59e0b" stroke-opacity="0.55"/>
+  <circle cx="870" cy="48" r="4" fill="#f59e0b"/>
+  <text x="881" y="52" fill="#fde68a" font-size="11" font-weight="600" font-family="ui-monospace,Consolas,monospace">2025+ SEALED</text>
+
+  <rect x="1008" y="34" width="148" height="28" rx="14" fill="#0f172a" stroke="#10b981" stroke-opacity="0.55"/>
+  <circle cx="1024" cy="48" r="4" fill="#10b981"/>
+  <text x="1035" y="52" fill="#a7f3d0" font-size="11" font-weight="600" font-family="ui-monospace,Consolas,monospace">Ed25519 SIGNED</text>
+
+  <!-- 4 KPI Cards -->
+  <g font-family="system-ui,-apple-system,Segoe UI,sans-serif">
+    <!-- KPI 1 -->
+    <rect x="44" y="102" width="268" height="114" rx="14" fill="#0f172a" fill-opacity="0.82" stroke="#334155" stroke-opacity="0.7"/>
+    <text x="64" y="128" fill="#94a3b8" font-size="11" font-weight="600" letter-spacing="0.8">PRE-REGISTERED SURVIVAL</text>
+    <text x="64" y="172" fill="#fb7185" font-size="38" font-weight="800" font-family="ui-monospace,Consolas,monospace">0 / 35</text>
+    <text x="64" y="198" fill="#cbd5e1" font-size="12">0.0% passed all 6 statistical gates</text>
+
+    <!-- KPI 2 -->
+    <rect x="326" y="102" width="268" height="114" rx="14" fill="#0f172a" fill-opacity="0.82" stroke="#334155" stroke-opacity="0.7"/>
+    <text x="346" y="128" fill="#94a3b8" font-size="11" font-weight="600" letter-spacing="0.8">PUBLIC TRIAL AUDIT LOG</text>
+    <text x="346" y="172" fill="#38bdf8" font-size="38" font-weight="800" font-family="ui-monospace,Consolas,monospace">7,977</text>
+    <text x="346" y="198" fill="#cbd5e1" font-size="12">rows tracked in research/trials.csv</text>
+
+    <!-- KPI 3 -->
+    <rect x="608" y="102" width="268" height="114" rx="14" fill="#0f172a" fill-opacity="0.82" stroke="#334155" stroke-opacity="0.7"/>
+    <text x="628" y="128" fill="#94a3b8" font-size="11" font-weight="600" letter-spacing="0.8">DSR MULTIPLE-TEST COLLAPSE</text>
+    <text x="628" y="172" fill="#fbbf24" font-size="32" font-weight="800" font-family="ui-monospace,Consolas,monospace">99.5% &#8594; 10.5%</text>
+    <text x="628" y="198" fill="#cbd5e1" font-size="12">SR 1.15 over N=1 vs. N=7,974 trials</text>
+
+    <!-- KPI 4 -->
+    <rect x="890" y="102" width="266" height="114" rx="14" fill="#0f172a" fill-opacity="0.82" stroke="#334155" stroke-opacity="0.7"/>
+    <text x="910" y="128" fill="#94a3b8" font-size="11" font-weight="600" letter-spacing="0.8">VERIFIABLE SUPPLY CHAIN</text>
+    <text x="910" y="170" fill="#34d399" font-size="24" font-weight="800" font-family="ui-monospace,Consolas,monospace">RFC 8032 + HMAC</text>
+    <text x="910" y="198" fill="#cbd5e1" font-size="11.5" font-family="ui-monospace,Consolas,monospace">Key: pq-release-2026-6c048009</text>
+  </g>
+
+  <!-- Left Panel: 6-Gate Falsification Funnel -->
+  <rect x="44" y="236" width="550" height="346" rx="16" fill="#0f172a" fill-opacity="0.78" stroke="#334155" stroke-opacity="0.65"/>
+  <text x="64" y="266" fill="#f8fafc" font-size="15" font-weight="700" font-family="system-ui,-apple-system,Segoe UI,sans-serif">6-Gate Falsification Funnel (H1&#8211;H35 · 2010&#8211;2024 · 5bps/side · t+1 close)</text>
+  <text x="64" y="286" fill="#94a3b8" font-size="11.5" font-family="system-ui,-apple-system,Segoe UI,sans-serif">Every pre-registered hypothesis must pass all 6 statistical, cost &amp; OOS gates to survive.</text>
+  <text x="64" y="317" fill="#cbd5e1" font-size="12" font-family="ui-monospace,SFMono-Regular,Consolas,monospace">0/6 gates</text><rect x="148" y="304" width="320" height="17" rx="4" fill="#1e293b"/><rect x="148" y="304" width="320.0" height="17" rx="4" fill="#ef4444" fill-opacity="0.92"/><text x="478" y="317" fill="#f8fafc" font-size="12" font-weight="600" font-family="ui-monospace,SFMono-Regular,Consolas,monospace">28 (80.0%)</text><text x="64" y="348" fill="#cbd5e1" font-size="12" font-family="ui-monospace,SFMono-Regular,Consolas,monospace">1/6 gates</text><rect x="148" y="335" width="320" height="17" rx="4" fill="#1e293b"/><rect x="148" y="335" width="57.1" height="17" rx="4" fill="#f97316" fill-opacity="0.92"/><text x="478" y="348" fill="#f8fafc" font-size="12" font-weight="600" font-family="ui-monospace,SFMono-Regular,Consolas,monospace"> 5 (14.3%)</text><text x="64" y="379" fill="#cbd5e1" font-size="12" font-family="ui-monospace,SFMono-Regular,Consolas,monospace">2/6 gates</text><rect x="148" y="366" width="320" height="17" rx="4" fill="#1e293b"/><rect x="148" y="366" width="11.4" height="17" rx="4" fill="#f59e0b" fill-opacity="0.92"/><text x="478" y="379" fill="#f8fafc" font-size="12" font-weight="600" font-family="ui-monospace,SFMono-Regular,Consolas,monospace"> 1 ( 2.9%)</text><text x="64" y="410" fill="#cbd5e1" font-size="12" font-family="ui-monospace,SFMono-Regular,Consolas,monospace">3/6 gates</text><rect x="148" y="397" width="320" height="17" rx="4" fill="#1e293b"/><rect x="148" y="397" width="11.4" height="17" rx="4" fill="#eab308" fill-opacity="0.92"/><text x="478" y="410" fill="#f8fafc" font-size="12" font-weight="600" font-family="ui-monospace,SFMono-Regular,Consolas,monospace"> 1 ( 2.9%)</text><text x="64" y="441" fill="#cbd5e1" font-size="12" font-family="ui-monospace,SFMono-Regular,Consolas,monospace">4/6 gates</text><rect x="148" y="428" width="320" height="17" rx="4" fill="#1e293b"/><rect x="148" y="428" width="4.0" height="17" rx="4" fill="#22c55e" fill-opacity="0.28"/><text x="478" y="441" fill="#f8fafc" font-size="12" font-weight="600" font-family="ui-monospace,SFMono-Regular,Consolas,monospace"> 0 ( 0.0%)</text><text x="64" y="472" fill="#cbd5e1" font-size="12" font-family="ui-monospace,SFMono-Regular,Consolas,monospace">5/6 gates</text><rect x="148" y="459" width="320" height="17" rx="4" fill="#1e293b"/><rect x="148" y="459" width="4.0" height="17" rx="4" fill="#10b981" fill-opacity="0.28"/><text x="478" y="472" fill="#f8fafc" font-size="12" font-weight="600" font-family="ui-monospace,SFMono-Regular,Consolas,monospace"> 0 ( 0.0%)</text><text x="64" y="503" fill="#cbd5e1" font-size="12" font-family="ui-monospace,SFMono-Regular,Consolas,monospace">6/6 gates</text><rect x="148" y="490" width="320" height="17" rx="4" fill="#1e293b"/><rect x="148" y="490" width="4.0" height="17" rx="4" fill="#38bdf8" fill-opacity="0.28"/><text x="478" y="503" fill="#f8fafc" font-size="12" font-weight="600" font-family="ui-monospace,SFMono-Regular,Consolas,monospace"> 0 ( 0.0%)</text>
+  <circle cx="64" cy="528" r="4" fill="#818cf8"/><text x="74" y="532" fill="#94a3b8" font-size="11" font-family="system-ui,-apple-system,Segoe UI,sans-serif">Causal Machine Learning: <tspan fill="#e2e8f0" font-weight="600">9</tspan> (0 passed)</text><circle cx="319" cy="528" r="4" fill="#38bdf8"/><text x="329" y="532" fill="#94a3b8" font-size="11" font-family="system-ui,-apple-system,Segoe UI,sans-serif">Options &amp; Alt-Data: <tspan fill="#e2e8f0" font-weight="600">8</tspan> (0 passed)</text><circle cx="64" cy="546" r="4" fill="#34d399"/><text x="74" y="550" fill="#94a3b8" font-size="11" font-family="system-ui,-apple-system,Segoe UI,sans-serif">Momentum &amp; Trend: <tspan fill="#e2e8f0" font-weight="600">7</tspan> (0 passed)</text><circle cx="319" cy="546" r="4" fill="#fbbf24"/><text x="329" y="550" fill="#94a3b8" font-size="11" font-family="system-ui,-apple-system,Segoe UI,sans-serif">Fundamentals &amp; Quality: <tspan fill="#e2e8f0" font-weight="600">6</tspan> (0 passed)</text><circle cx="64" cy="564" r="4" fill="#f472b6"/><text x="74" y="568" fill="#94a3b8" font-size="11" font-family="system-ui,-apple-system,Segoe UI,sans-serif">Defensive &amp; Vol Overlay: <tspan fill="#e2e8f0" font-weight="600">4</tspan> (0 passed)</text><circle cx="319" cy="564" r="4" fill="#fb7185"/><text x="329" y="568" fill="#94a3b8" font-size="11" font-family="system-ui,-apple-system,Segoe UI,sans-serif">Short-Term Reversal: <tspan fill="#e2e8f0" font-weight="600">1</tspan> (0 passed)</text>
+
+  <!-- Right Panel: Sharpe vs Max Drawdown Scatter -->
+  <rect x="610" y="236" width="546" height="346" rx="16" fill="#0f172a" fill-opacity="0.78" stroke="#334155" stroke-opacity="0.65"/>
+  <text x="630" y="266" fill="#f8fafc" font-size="15" font-weight="700" font-family="system-ui,-apple-system,Segoe UI,sans-serif">All 35 Hypotheses: Sharpe Ratio vs. Max Drawdown vs. Benchmarks</text>
+  <text x="630" y="286" fill="#94a3b8" font-size="11.5" font-family="system-ui,-apple-system,Segoe UI,sans-serif">Even top raw candidates (H19: 0.867, H23: 0.815) failed full multiple-testing &amp; OOS gates.</text>
+  <line x1="668.0" y1="483.0" x2="1134.0" y2="483.0" stroke="#1e293b" stroke-width="1"/><text x="660.0" y="487.0" text-anchor="end" fill="#64748b" font-size="10" font-family="ui-monospace,Consolas,monospace">0.00</text><line x1="668.0" y1="440.3" x2="1134.0" y2="440.3" stroke="#1e293b" stroke-width="1"/><text x="660.0" y="444.3" text-anchor="end" fill="#64748b" font-size="10" font-family="ui-monospace,Consolas,monospace">0.25</text><line x1="668.0" y1="397.7" x2="1134.0" y2="397.7" stroke="#1e293b" stroke-width="1"/><text x="660.0" y="401.7" text-anchor="end" fill="#64748b" font-size="10" font-family="ui-monospace,Consolas,monospace">0.50</text><line x1="668.0" y1="355.1" x2="1134.0" y2="355.1" stroke="#1e293b" stroke-width="1"/><text x="660.0" y="359.1" text-anchor="end" fill="#64748b" font-size="10" font-family="ui-monospace,Consolas,monospace">0.75</text><line x1="668.0" y1="312.5" x2="1134.0" y2="312.5" stroke="#1e293b" stroke-width="1"/><text x="660.0" y="316.5" text-anchor="end" fill="#64748b" font-size="10" font-family="ui-monospace,Consolas,monospace">1.00</text><line x1="683.0" y1="304.0" x2="683.0" y2="500.0" stroke="#1e293b" stroke-width="1"/><text x="683.0" y="516.0" text-anchor="middle" fill="#64748b" font-size="10" font-family="ui-monospace,Consolas,monospace">-70%</text><line x1="795.8" y1="304.0" x2="795.8" y2="500.0" stroke="#1e293b" stroke-width="1"/><text x="795.8" y="516.0" text-anchor="middle" fill="#64748b" font-size="10" font-family="ui-monospace,Consolas,monospace">-55%</text><line x1="908.5" y1="304.0" x2="908.5" y2="500.0" stroke="#1e293b" stroke-width="1"/><text x="908.5" y="516.0" text-anchor="middle" fill="#64748b" font-size="10" font-family="ui-monospace,Consolas,monospace">-40%</text><line x1="1021.3" y1="304.0" x2="1021.3" y2="500.0" stroke="#1e293b" stroke-width="1"/><text x="1021.3" y="516.0" text-anchor="middle" fill="#64748b" font-size="10" font-family="ui-monospace,Consolas,monospace">-25%</text><line x1="1134.0" y1="304.0" x2="1134.0" y2="500.0" stroke="#1e293b" stroke-width="1"/><text x="1134.0" y="516.0" text-anchor="middle" fill="#64748b" font-size="10" font-family="ui-monospace,Consolas,monospace">-10%</text>
+  <line x1="668.0" y1="323.4" x2="1134.0" y2="323.4" stroke="#38bdf8" stroke-width="1.2" stroke-dasharray="5 4" stroke-opacity="0.7"/><text x="1130.0" y="318.4" text-anchor="end" fill="#7dd3fc" font-size="10" font-family="ui-monospace,Consolas,monospace">QQQ Ref (0.936)</text><line x1="668.0" y1="339.1" x2="1134.0" y2="339.1" stroke="#22c55e" stroke-width="1.4" stroke-dasharray="5 4" stroke-opacity="0.85"/><text x="1130.0" y="334.1" text-anchor="end" fill="#86efac" font-size="10" font-family="ui-monospace,Consolas,monospace">SPY B&amp;H (0.844)</text><line x1="668.0" y1="356.8" x2="1134.0" y2="356.8" stroke="#fbbf24" stroke-width="1.1" stroke-dasharray="3 4" stroke-opacity="0.7"/><text x="674.0" y="351.8" fill="#fde68a" font-size="10" font-family="ui-monospace,Consolas,monospace">PIT SP500 EW (0.740)</text>
+  <circle cx="855.2" cy="459.9" r="3.8" fill="#34d399" fill-opacity="0.88" stroke="#0b1120" stroke-width="1.2"/><circle cx="961.1" cy="406.4" r="3.8" fill="#34d399" fill-opacity="0.88" stroke="#0b1120" stroke-width="1.2"/><circle cx="926.6" cy="391.9" r="3.8" fill="#34d399" fill-opacity="0.88" stroke="#0b1120" stroke-width="1.2"/><circle cx="869.4" cy="368.6" r="3.8" fill="#fbbf24" fill-opacity="0.88" stroke="#0b1120" stroke-width="1.2"/><circle cx="1094.9" cy="357.3" r="4.6" fill="#f472b6" fill-opacity="0.88" stroke="#0b1120" stroke-width="1.2"/><text x="1101.9" y="360.3" fill="#e2e8f0" font-size="10" font-weight="600" font-family="ui-monospace,Consolas,monospace">H5</text><circle cx="975.4" cy="360.1" r="3.8" fill="#fbbf24" fill-opacity="0.88" stroke="#0b1120" stroke-width="1.2"/><circle cx="1001.7" cy="365.0" r="3.8" fill="#f472b6" fill-opacity="0.88" stroke="#0b1120" stroke-width="1.2"/><circle cx="1003.2" cy="382.2" r="4.6" fill="#fb7185" fill-opacity="0.88" stroke="#0b1120" stroke-width="1.2"/><circle cx="922.0" cy="366.0" r="4.6" fill="#34d399" fill-opacity="0.88" stroke="#0b1120" stroke-width="1.2"/><circle cx="914.5" cy="356.2" r="3.8" fill="#34d399" fill-opacity="0.88" stroke="#0b1120" stroke-width="1.2"/><circle cx="943.8" cy="357.7" r="3.8" fill="#fbbf24" fill-opacity="0.88" stroke="#0b1120" stroke-width="1.2"/><circle cx="921.3" cy="398.4" r="3.8" fill="#818cf8" fill-opacity="0.88" stroke="#0b1120" stroke-width="1.2"/><circle cx="895.0" cy="391.9" r="3.8" fill="#818cf8" fill-opacity="0.88" stroke="#0b1120" stroke-width="1.2"/><circle cx="916.0" cy="382.4" r="3.8" fill="#818cf8" fill-opacity="0.88" stroke="#0b1120" stroke-width="1.2"/><circle cx="943.1" cy="362.8" r="3.8" fill="#818cf8" fill-opacity="0.88" stroke="#0b1120" stroke-width="1.2"/><circle cx="996.5" cy="355.0" r="3.8" fill="#34d399" fill-opacity="0.88" stroke="#0b1120" stroke-width="1.2"/><circle cx="934.1" cy="369.1" r="3.8" fill="#818cf8" fill-opacity="0.88" stroke="#0b1120" stroke-width="1.2"/><circle cx="953.6" cy="381.4" r="3.8" fill="#818cf8" fill-opacity="0.88" stroke="#0b1120" stroke-width="1.2"/><circle cx="945.3" cy="335.2" r="5.6" fill="#fbbf24" fill-opacity="0.88" stroke="#0b1120" stroke-width="1.2"/><text x="952.3" y="338.2" fill="#e2e8f0" font-size="10" font-weight="600" font-family="ui-monospace,Consolas,monospace">H19</text><circle cx="957.4" cy="382.4" r="3.8" fill="#f472b6" fill-opacity="0.88" stroke="#0b1120" stroke-width="1.2"/><circle cx="955.1" cy="385.1" r="3.8" fill="#818cf8" fill-opacity="0.88" stroke="#0b1120" stroke-width="1.2"/><circle cx="971.7" cy="365.4" r="3.8" fill="#fbbf24" fill-opacity="0.88" stroke="#0b1120" stroke-width="1.2"/><circle cx="949.1" cy="344.1" r="5.6" fill="#fbbf24" fill-opacity="0.88" stroke="#0b1120" stroke-width="1.2"/><text x="956.1" y="347.1" fill="#e2e8f0" font-size="10" font-weight="600" font-family="ui-monospace,Consolas,monospace">H23</text><circle cx="949.1" cy="374.2" r="3.8" fill="#818cf8" fill-opacity="0.88" stroke="#0b1120" stroke-width="1.2"/><circle cx="952.9" cy="400.3" r="3.8" fill="#34d399" fill-opacity="0.88" stroke="#0b1120" stroke-width="1.2"/><circle cx="692.8" cy="484.1" r="3.8" fill="#818cf8" fill-opacity="0.88" stroke="#0b1120" stroke-width="1.2"/><circle cx="952.9" cy="359.4" r="3.8" fill="#f472b6" fill-opacity="0.88" stroke="#0b1120" stroke-width="1.2"/><circle cx="998.0" cy="419.7" r="3.8" fill="#38bdf8" fill-opacity="0.88" stroke="#0b1120" stroke-width="1.2"/><circle cx="909.3" cy="365.0" r="4.6" fill="#38bdf8" fill-opacity="0.88" stroke="#0b1120" stroke-width="1.2"/><circle cx="878.5" cy="403.7" r="3.8" fill="#38bdf8" fill-opacity="0.88" stroke="#0b1120" stroke-width="1.2"/><circle cx="928.1" cy="353.1" r="4.6" fill="#38bdf8" fill-opacity="0.88" stroke="#0b1120" stroke-width="1.2"/><circle cx="1003.2" cy="380.5" r="3.8" fill="#38bdf8" fill-opacity="0.88" stroke="#0b1120" stroke-width="1.2"/><circle cx="927.3" cy="375.6" r="3.8" fill="#38bdf8" fill-opacity="0.88" stroke="#0b1120" stroke-width="1.2"/><circle cx="965.6" cy="352.6" r="3.8" fill="#38bdf8" fill-opacity="0.88" stroke="#0b1120" stroke-width="1.2"/><circle cx="956.6" cy="362.6" r="3.8" fill="#38bdf8" fill-opacity="0.88" stroke="#0b1120" stroke-width="1.2"/>
+  <text x="900" y="538" text-anchor="middle" fill="#64748b" font-size="11" font-family="system-ui,-apple-system,Segoe UI,sans-serif">Max Drawdown (%) — less negative is to the right</text>
+  <text x="630" y="564" fill="#94a3b8" font-size="11" font-family="ui-monospace,Consolas,monospace">Source: docs/research/falsification_ledger.json · docs/CLAIMS.md · zero cherry-picking</text>
+
+  <!-- Footer Command Bar -->
+  <rect x="44" y="594" width="1112" height="30" rx="8" fill="#111827" stroke="#1e293b"/>
+  <text x="60" y="613" fill="#38bdf8" font-size="11.5" font-weight="600" font-family="ui-monospace,SFMono-Regular,Consolas,monospace">$ python examples/quickstart_demo.py &amp;&amp; pquant evidence --html evidence.html</text>
+  <text x="1140" y="613" text-anchor="end" fill="#94a3b8" font-size="11" font-family="system-ui,-apple-system,Segoe UI,sans-serif">No API keys required · Apache-2.0 · PrismQuant v0.11.0</text>
+</svg>
