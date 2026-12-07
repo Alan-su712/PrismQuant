@@ -686,9 +686,13 @@ class AutopilotOrchestrator:
                 for b in (ledger.state.get("arb_baskets") or [])
                 if str(b.get("status") or "OPEN") == "OPEN"
             }
+            settled_arb_ids = {
+                str(b.get("arb_id") or "")
+                for b in (ledger.state.get("settled_arb_baskets") or [])
+            }
             for o in exec_ops[:1]:
                 aid = str(o.get("arb_id") or "")
-                if not aid or aid in open_arb_ids:
+                if not aid or aid in open_arb_ids or aid in settled_arb_ids:
                     continue
                 cost_u = float(o.get("cost_per_unit") or 1.0)
                 stake = min(50.0, float(o.get("capacity_usd") or 0.0) * 0.5)
@@ -702,6 +706,11 @@ class AutopilotOrchestrator:
                     legs=list(o.get("legs") or []),
                     bundle_units=units,
                     guaranteed_payout_per_unit=float(o.get("guaranteed_payout_per_unit") or 1.0),
+                    end_date=str(o.get("end_date") or ""),
+                    leg_slippage_bps=15.0,
+                    extra_leg_penalty_bps=5.0,
+                    min_seconds_to_expiry=600.0,
+                    reject_previously_settled=True,
                 )
                 if placed.get("ok"):
                     auto_built += 1
@@ -756,6 +765,10 @@ class AutopilotOrchestrator:
             max_loss_usd = init_cap * (float(rt_cfg.prediction_daily_loss_cap_pct) / 100.0)
             daily_halted = bool((today_realized + float(ledger.state.get("unrealized_pnl_usd") or 0.0)) <= -max_loss_usd)
             if not daily_halted:
+                from quant_system.prediction.auto_runner import load_prediction_auto_status
+
+                auto_st = load_prediction_auto_status(cfg=rt_cfg)
+                brier_mult = float(auto_st.get("brier_kelly_mult") or 1.0)
                 stake_cap = min(float(rt_cfg.prediction_max_stake_usd), max(10.0, round(init_cap * 0.04, 2)))
                 placed = execute_deribit_surface_paper_entries(
                     scan_res,
@@ -763,6 +776,7 @@ class AutopilotOrchestrator:
                     max_deribit_open=max(2, min(4, int(rt_cfg.prediction_auto_max_open))),
                     max_single_stake_usd=stake_cap,
                     require_clob_l2=bool(rt_cfg.prediction_require_clob_l2),
+                    brier_kelly_mult=brier_mult,
                 )
 
         surfs = scan_res.get("surfaces") or {}
@@ -1063,6 +1077,26 @@ class AutopilotOrchestrator:
         if skip:
             return {"skipped": True, "summary": "当前处于加密分区，期权 GEX 与左尾密度待命"}
         from quant_system.experimental.lab_service import list_available_gex_symbols, run_lab_gex_request
+        from quant_system.paths import RUNTIME
+
+        snap_dir = Path(self.options_snapshots_dir) if self.options_snapshots_dir is not None else (RUNTIME / "options_snapshots")
+        collected_now = 0
+        try:
+            today_dir = snap_dir / datetime.now(timezone.utc).strftime("%Y-%m-%d")
+            recent_parquets = sorted(today_dir.glob("*.parquet"), key=lambda p: p.stat().st_mtime, reverse=True) if today_dir.is_dir() else []
+            age_sec = (time.time() - recent_parquets[0].stat().st_mtime) if recent_parquets else 1e9
+            # 盘中每 30 分钟自动通过嘉信免费只读 API 刷新一次真实 OPRA 期权链快照（喂饱美股 GEX 负伽马避险阀）
+            if age_sec >= 1800.0:
+                from quant_system.options.schwab_chain import DEFAULT_OPTION_WATCHLIST, collect_live_option_snapshots
+
+                snaps = collect_live_option_snapshots(
+                    DEFAULT_OPTION_WATCHLIST,
+                    strike_count=24,
+                    snapshot_dir=snap_dir,
+                )
+                collected_now = sum(1 for s in (snaps or []) if isinstance(s, dict) and not s.get("error"))
+        except Exception:  # noqa: BLE001
+            collected_now = 0
 
         syms = list_available_gex_symbols(self.options_snapshots_dir)
         sym = "SPY" if "SPY" in syms else (syms[0] if syms else "SPY")
@@ -1071,9 +1105,10 @@ class AutopilotOrchestrator:
         spot = float(res.get("spot") or 0.0)
         flip = res.get("zero_gamma_flip") or res.get("gamma_flip_strike")
         flip_s = f"${float(flip):.1f}" if flip else "--"
+        opra_tag = f" · 新采 OPRA {collected_now} 标的" if collected_now > 0 else ""
         return {
             "ok": True,
-            "summary": f"{sym} GEX 已刷新 · Spot ${spot:.2f} · 翻转位 {flip_s} · 体制 {regime}",
+            "summary": f"{sym} GEX 已刷新 · Spot ${spot:.2f} · 翻转位 {flip_s} · 体制 {regime}{opra_tag}",
             "payload": res if isinstance(res, dict) else {},
         }
 
@@ -1560,13 +1595,22 @@ class AutopilotOrchestrator:
                     str(s.get("market_id") or "") for s in (ledger_obj.state.get("settled") or [])
                 }
                 if len(mind_open) < 3 and mid_s not in blocked:
+                    from quant_system.prediction.auto_runner import load_prediction_auto_status
+                    from quant_system.prediction.prediction_ledger import (
+                        check_correlated_exposure_cap,
+                        infer_underlying_symbol,
+                    )
+
                     side_s = "YES" if act == "BET_YES" else "NO"
                     final_yes = float(v.get("final_prob_yes") or m_p)
                     cal_s = final_yes if side_s == "YES" else (1.0 - final_yes)
                     raw_ask_y = float(r.get("entry_price_prob") or r.get("best_ask_yes") or m_p)
                     raw_ask_n = float(r.get("best_ask_no") or max(0.02, 1.0 - float(r.get("best_bid_yes") or m_p)))
                     entry_p = raw_ask_y if side_s == "YES" else raw_ask_n
-                    if 0.08 <= entry_p <= 0.90 and cal_s > entry_p + 0.04:
+                    # 严守正凸性赔率走廊 [15¢, 65¢] 且净概率优势 >= 6%（彻底封堵高价区赢3次不够亏1次的负偏度陷阱）
+                    if 0.15 <= entry_p <= 0.65 and cal_s >= entry_p + 0.06:
+                        auto_st = load_prediction_auto_status(cfg=rt_cfg)
+                        brier_mult = max(0.25, min(1.0, float(auto_st.get("brier_kelly_mult") or 1.0)))
                         kw = binary_fractional_kelly(
                             calibrated_prob=cal_s,
                             market_price=entry_p,
@@ -1575,7 +1619,19 @@ class AutopilotOrchestrator:
                         )
                         init_cap = max(50.0, float(ledger_obj.state.get("initial_capital_usd") or rt_cfg.prediction_paper_capital_usd or 1000.0))
                         stake_cap = min(float(rt_cfg.prediction_max_stake_usd), max(10.0, round(init_cap * 0.04, 2)))
-                        stake = round(min(stake_cap, init_cap * kw), 2)
+                        raw_stake = round(min(stake_cap, init_cap * kw * brier_mult), 2)
+                        sym = infer_underlying_symbol(subj, str(r.get("underlying_symbol") or ""))
+                        corr = check_correlated_exposure_cap(
+                            cur_pos,
+                            underlying_symbol=sym,
+                            end_date=r.get("end_date"),
+                            side=side_s,
+                            stake_usd=raw_stake,
+                            initial_capital=init_cap,
+                            max_symbol_pct=0.06,
+                            min_stake_usd=2.0,
+                        )
+                        stake = float(corr.get("adjusted_stake_usd") or 0.0) if corr.get("ok") else 0.0
                         if stake >= 2.0:
                             placed = ledger_obj.place_paper_bet(
                                 market_id=mid_s,
@@ -1588,6 +1644,7 @@ class AutopilotOrchestrator:
                                     "is_crypto_short": False,
                                     "strategy_pillar": "PRISM_MIND_AUTO",
                                     "entry_mode": "PRISM_MIND_AUTO",
+                                    "underlying_symbol": sym,
                                     "raw_model_prob_side": round(cal_s, 4),
                                     "mid_market_prob_side": round(m_p if side_s == "YES" else (1.0 - m_p), 4),
                                     "end_date": r.get("end_date"),

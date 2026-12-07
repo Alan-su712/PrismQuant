@@ -580,7 +580,27 @@ def handle_prediction_lab_post(handler: Any, srv: Any, path: str, body: dict[str
                 initial_capital=rt_cfg.prediction_paper_capital_usd,
             )
             scan_doc = _read_json(_resolved_pred_scan_path()) or {}
-            rows_all = list(scan_doc.get("rows") or [])
+            rows_scan = list(scan_doc.get("rows") or [])
+            deribit_rows: list[dict[str, Any]] = []
+            try:
+                from quant_system.dashboard.autopilot_orchestrator import get_autopilot_orchestrator
+                from quant_system.paths import PREDICTION_DERIBIT_SCAN_PATH
+
+                orch = get_autopilot_orchestrator(
+                    runtime_config_path=srv.runtime_config_path,
+                    secrets_path=srv.secrets_path,
+                    kill_switch_path=srv.kill_switch_path,
+                )
+                der_doc = orch.get_cached_payload("pred_deribit_surface") or _read_json(PREDICTION_DERIBIT_SCAN_PATH) or {}
+                for dr in list(der_doc.get("rows") or []):
+                    item = dict(dr)
+                    item.setdefault("strategy_pillar", "DERIBIT_SURFACE")
+                    item.setdefault("is_crypto_short", False)
+                    deribit_rows.append(item)
+            except Exception:  # noqa: BLE001
+                deribit_rows = []
+            alpha_mode = str(getattr(rt_cfg, "prediction_alpha_mode", "route_a_multi_alpha") or "route_a_multi_alpha").lower()
+            rows_all = (deribit_rows + rows_scan) if alpha_mode == "route_a_multi_alpha" else (rows_scan + deribit_rows)
             target_id = str(body.get("market_id") or "").strip()
             req_side = str(body.get("side") or "").strip().upper()
             row = None
@@ -595,16 +615,16 @@ def handle_prediction_lab_post(handler: Any, srv: Any, path: str, body: dict[str
                         break
             if row is None:
                 if not rows_all:
-                    msg = "当前暂无盘口扫描数据，请先点击「刷新盘口」等待 1–2 秒后再试。"
+                    msg = "当前暂无事件盘口扫描数据，请先点击「刷新扫描」等待 1–2 秒后再试。"
                 else:
                     min_edge_req = float(scan_doc.get("min_edge_pct") or rt_cfg.prediction_auto_min_edge_pct or 3.5)
                     best_r = max(rows_all, key=lambda x: float(x.get("net_edge_pct") or -999.0))
-                    best_sym = str(best_r.get("underlying_symbol") or best_r.get("question_zh") or best_r.get("market_id") or "").replace("USDT", "")
+                    best_sym = str(best_r.get("underlying_symbol") or best_r.get("question_zh") or best_r.get("question") or best_r.get("market_id") or "").replace("USDT", "")[:48]
                     best_edge = float(best_r.get("net_edge_pct") or 0.0)
                     msg = (
-                        f"已扫描 {len(rows_all)} 场实时盘口，当前最高扣费净优势为 {best_sym} {best_edge:+.2f}%"
-                        f"（未达到开仓门槛 ≥{min_edge_req:.1f}% 或胜率/赔率走廊条件），系统暂观望不盲目下单；"
-                        "如需手动测试下单，可直接点击下方任意盘口卡片上的「买涨 UP」或「买跌 DOWN」。"
+                        f"已扫描 {len(rows_all)} 场实时事件盘口，当前最高扣费净优势为 {best_sym} {best_edge:+.2f}%"
+                        f"（未达到自动开仓门槛 ≥{min_edge_req:.1f}% 或赔率走廊条件），系统暂观望；"
+                        "如需手动测试下单，可直接点击下方任意事件卡片上的「买 YES」或「买 NO」。"
                     )
                 handler._send_json(
                     {"ok": False, "code": "NO_QUALIFYING_EDGE", "error": msg},
@@ -623,19 +643,26 @@ def handle_prediction_lab_post(handler: Any, srv: Any, path: str, body: dict[str
                         if float(row.get("calibrated_prob_yes") or 0.5) >= float(row.get("market_prob_yes") or 0.5)
                         else "BET_NO"
                     )
-            cal_side = (
-                float(row.get("calibrated_prob_yes") or 0.5)
-                if side == "BET_YES"
-                else float(row.get("calibrated_prob_no") or 0.5)
-            )
-            stake = float(body.get("stake_usd") or row.get("suggested_stake_usd") or 25.0)
+            mkt_yes = float(row.get("market_prob_yes") or 0.5)
+            mkt_no = float(row.get("market_prob_no") if row.get("market_prob_no") is not None else max(0.01, min(0.99, 1.0 - mkt_yes)))
+            cal_yes = float(row.get("calibrated_prob_yes") or mkt_yes)
+            cal_no = float(row.get("calibrated_prob_no") if row.get("calibrated_prob_no") is not None else max(0.01, min(0.99, 1.0 - cal_yes)))
+            cal_side = cal_yes if side == "BET_YES" else cal_no
+            stake = float(body.get("stake_usd") or row.get("suggested_stake_usd") or 20.0)
+            row_act = str(row.get("action") or "")
             if side == "BET_YES":
                 entry_p = float(
-                    row.get("clob_best_ask_yes") or row.get("entry_price_prob") or row.get("market_prob_yes") or 0.5
+                    row.get("clob_best_ask_yes")
+                    or (row.get("entry_price_prob") if row_act == "BET_YES" else None)
+                    or mkt_yes
+                    or 0.5
                 )
             else:
                 entry_p = float(
-                    row.get("clob_best_ask_no") or row.get("entry_price_prob") or row.get("market_prob_no") or 0.5
+                    row.get("clob_best_ask_no")
+                    or (row.get("entry_price_prob") if row_act == "BET_NO" else None)
+                    or mkt_no
+                    or 0.5
                 )
             out = ledger.place_paper_bet(
                 market_id=str(row.get("market_id")),
@@ -646,19 +673,21 @@ def handle_prediction_lab_post(handler: Any, srv: Any, path: str, body: dict[str
                 stake_usd=stake,
                 extra_meta={
                     "is_crypto_short": bool(row.get("is_crypto_short")),
+                    "strategy_pillar": str(row.get("strategy_pillar") or ("DERIBIT_SURFACE" if row.get("payoff_type") else "MANUAL_EVENT")),
+                    "entry_mode": "MANUAL_EVENT_CARD",
+                    "payoff_type": row.get("payoff_type"),
                     "event_start_utc": row.get("event_start_utc"),
                     "end_date": row.get("end_date"),
-                    "underlying_symbol": row.get("underlying_symbol"),
+                    "underlying_symbol": row.get("underlying_symbol") or row.get("asset"),
                     "short_interval_sec": row.get("short_interval_sec"),
                     "outcome_yes": row.get("outcome_yes"),
                     "outcome_no": row.get("outcome_no"),
-                    "venue": row.get("venue"),
+                    "venue": row.get("venue") or "polymarket",
                     "clob_token_yes": row.get("clob_token_yes"),
                     "clob_token_no": row.get("clob_token_no"),
                     "clob_token_id": row.get("clob_token_yes" if side == "BET_YES" else "clob_token_no"),
                     "book_source": row.get("book_source"),
                     "entry_slippage_bps": row.get("entry_slippage_bps"),
-                    "entry_mode": "MANUAL",
                 },
             )
             handler._send_json(out, 200 if out.get("ok") else 400)

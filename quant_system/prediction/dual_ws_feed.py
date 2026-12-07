@@ -22,7 +22,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from typing import Any
 
-BINANCE_COMBINED_WS_URL = "wss://stream.binance.com:9443/stream"
+BINANCE_COMBINED_WS_URL = "wss://data-stream.binance.vision/stream"
 POLYMARKET_CLOB_WS_URL = "wss://ws-subscriptions-clob.polymarket.com/ws/market"
 DEFAULT_CRYPTO_SYMBOLS: tuple[str, ...] = ("BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT")
 
@@ -309,12 +309,31 @@ class DualWebSocketFeed:
                 "books": books,
             }
 
+    @staticmethod
+    def _loop_exception_handler(loop: asyncio.AbstractEventLoop, context: dict[str, Any]) -> None:
+        exc = context.get("exception")
+        msg = str(context.get("message") or "")
+        # 静默吞掉 websockets 17.4 在 Windows Proactor 握手期遇到 RST 时的已知噪声异常，防止刷爆 dashboard.log
+        if isinstance(exc, AttributeError) and "recv_messages" in str(exc):
+            return
+        if "recv_messages" in msg and "ClientConnection" in msg:
+            return
+        loop.default_exception_handler(context)
+
     def _run_loop(self) -> None:
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        loop.set_exception_handler(self._loop_exception_handler)
         try:
-            asyncio.run(self._async_main())
+            loop.run_until_complete(self._async_main())
         except Exception as err:  # noqa: BLE001
             with self._lock:
                 self._last_error = f"{type(err).__name__}: {err}"
+        finally:
+            try:
+                loop.close()
+            except Exception:  # noqa: BLE001
+                pass
 
     async def _async_main(self) -> None:
         await asyncio.gather(

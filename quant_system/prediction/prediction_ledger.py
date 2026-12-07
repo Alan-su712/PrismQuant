@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -24,6 +25,107 @@ def _parse_iso_utc(raw: str | None) -> datetime | None:
         return dt.astimezone(timezone.utc)
     except ValueError:
         return None
+
+
+_UNDERLYING_PATTERNS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("BTC", ("BITCOIN", "BTC")),
+    ("ETH", ("ETHEREUM", "ETH")),
+    ("SOL", ("SOLANA", "SOL")),
+    ("XRP", ("RIPPLE", "XRP")),
+    ("DOGE", ("DOGECOIN", "DOGE")),
+    ("BNB", ("BINANCE COIN", "BNB")),
+    ("AVAX", ("AVALANCHE", "AVAX")),
+    ("SUI", ("SUI",)),
+)
+
+
+def infer_underlying_symbol(question: str = "", explicit: str = "") -> str:
+    """统一提取预测市场底层加密标的符号（显式字段优先，缺失时从题干精确匹配）。"""
+    sym = str(explicit or "").strip().upper()
+    if sym:
+        return sym
+    q = str(question or "").upper()
+    if not q:
+        return ""
+    for code, kws in _UNDERLYING_PATTERNS:
+        for kw in kws:
+            if len(kw) <= 3:
+                if re.search(rf"(?<![A-Z0-9]){re.escape(kw)}(?![A-Z0-9])", q):
+                    return code
+            elif kw in q:
+                return code
+    return ""
+
+
+def expiry_week_bucket(end_date: str | None) -> str:
+    """将事件到期时间归一化为 ISO 周桶 (YYYY-Www)，用于跨支柱相关性聚簇核算。"""
+    dt = _parse_iso_utc(end_date)
+    if dt is None:
+        return "UNKNOWN"
+    iso = dt.isocalendar()
+    return f"{iso.year}-W{iso.week:02d}"
+
+
+def check_correlated_exposure_cap(
+    positions: list[dict[str, Any]],
+    *,
+    underlying_symbol: str,
+    end_date: str | None,
+    side: str,
+    stake_usd: float,
+    initial_capital: float = 1000.0,
+    max_symbol_pct: float = 0.06,
+    min_stake_usd: float = 2.0,
+) -> dict[str, Any]:
+    """跨支柱（Deribit + PrismMind 等）统一相关性风险预算封顶。
+
+    规则：
+    1. 同一 (underlying_symbol, expiry_week_bucket, side) 全系统最多持有 1 笔主仓，
+       彻底防止多套策略在同一周对同一币种隐性叠加多倍方向敞口；
+    2. 同一 underlying_symbol 跨全部支柱总在途本金 <= max(25, initial_capital * max_symbol_pct)，
+       超额时自动缩放至剩余预算，不足 min_stake_usd 则拒单。
+    """
+    sym = str(underlying_symbol or "").strip().upper()
+    sd = str(side or "").strip().upper()
+    req_stake = round(max(0.0, float(stake_usd or 0.0)), 2)
+    if not sym:
+        return {"ok": req_stake >= min_stake_usd, "adjusted_stake_usd": req_stake, "reason": "NO_UNDERLYING"}
+
+    wk = expiry_week_bucket(end_date)
+    used_sym_usd = 0.0
+    for p in positions or []:
+        p_sym = infer_underlying_symbol(str(p.get("question") or ""), str(p.get("underlying_symbol") or ""))
+        if p_sym != sym:
+            continue
+        used_sym_usd += max(0.0, float(p.get("stake_usd") or 0.0))
+        p_side = str(p.get("side") or "").strip().upper()
+        p_wk = expiry_week_bucket(p.get("end_date"))
+        if p_side == sd and (wk == p_wk or wk == "UNKNOWN" or p_wk == "UNKNOWN"):
+            return {
+                "ok": False,
+                "adjusted_stake_usd": 0.0,
+                "reason": f"CORRELATED_WEEK_SIDE_CAP:{sym}:{wk}:{sd}",
+                "used_symbol_usd": round(used_sym_usd, 2),
+            }
+
+    cap_usd = max(25.0, round(max(50.0, float(initial_capital or 1000.0)) * float(max_symbol_pct), 2))
+    rem_usd = round(max(0.0, cap_usd - used_sym_usd), 2)
+    if rem_usd < float(min_stake_usd):
+        return {
+            "ok": False,
+            "adjusted_stake_usd": 0.0,
+            "reason": f"CORRELATED_SYMBOL_NOTIONAL_CAP:{sym}({used_sym_usd:.2f}/{cap_usd:.2f})",
+            "used_symbol_usd": round(used_sym_usd, 2),
+            "cap_symbol_usd": cap_usd,
+        }
+    adj = round(min(req_stake, rem_usd), 2)
+    return {
+        "ok": adj >= float(min_stake_usd),
+        "adjusted_stake_usd": adj,
+        "reason": "OK" if adj >= req_stake else "SCALED_TO_SYMBOL_CAP",
+        "used_symbol_usd": round(used_sym_usd, 2),
+        "cap_symbol_usd": cap_usd,
+    }
 
 
 def _default_pred_ledger(initial_capital: float = 1000.0, now_iso: str = "") -> dict[str, Any]:
@@ -89,6 +191,13 @@ class PredictionPaperLedger:
         self.state["equity_usd"] = round(float(self.state.get("cash_usd") or 0.0) + pos_val + basket_val, 2)
 
         settled = self.state.get("settled") or []
+        settled_baskets = self.state.get("settled_arb_baskets") or []
+        self.state["directional_realized_pnl_usd"] = round(
+            sum(float(s.get("pnl_usd") or 0.0) for s in settled), 2
+        )
+        self.state["arb_realized_pnl_usd"] = round(
+            sum(float(b.get("pnl_usd") or 0.0) for b in settled_baskets), 2
+        )
         if settled:
             brier_rows = [
                 s for s in settled
@@ -420,14 +529,23 @@ class PredictionPaperLedger:
         guaranteed_payout_per_unit: float,
         end_date: str = "",
         now: datetime | None = None,
+        leg_slippage_bps: float = 0.0,
+        extra_leg_penalty_bps: float = 0.0,
+        min_seconds_to_expiry: float = 600.0,
+        reject_previously_settled: bool = True,
     ) -> dict[str, Any]:
-        """原子写入多腿组合结构性套利篮子（所有腿同进同退，绝不单腿裸奔）。"""
+        """原子写入多腿组合结构性套利篮子（所有腿同进同退，绝不单腿裸奔；含过期与已结算去重防护）。"""
         if not arb_id or not isinstance(legs, list) or len(legs) < 2:
             return {"ok": False, "reason": "套利篮子至少需包含 2 条有效对冲腿"}
         units = float(bundle_units)
         payout_u = float(guaranteed_payout_per_unit)
         if not (math.isfinite(units) and units > 0.0 and math.isfinite(payout_u) and payout_u > 0.0):
             return {"ok": False, "reason": "套利份额与保底兑付参数无效"}
+
+        ref_now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+        slip_mult = 1.0 + max(0.0, float(leg_slippage_bps)) / 10000.0
+        extra_legs = max(0, len(legs) - 3)
+        legging_buffer_per_unit = extra_legs * (max(0.0, float(extra_leg_penalty_bps)) / 10000.0)
 
         norm_legs: list[dict[str, Any]] = []
         cost_per_unit = 0.0
@@ -436,7 +554,8 @@ class PredictionPaperLedger:
             px = float(lg_item.get("ask_price") or 0.0)
             if not (math.isfinite(px) and 0.005 <= px <= 0.995):
                 return {"ok": False, "reason": f"存在异常腿价格: {px}，原子回滚整篮建仓"}
-            cost_per_unit += px
+            eff_px = min(0.995, px * slip_mult)
+            cost_per_unit += eff_px
             leg_end = str(lg_item.get("end_date") or "").strip()
             leg_dt = _parse_iso_utc(leg_end)
             if leg_dt is not None:
@@ -445,29 +564,43 @@ class PredictionPaperLedger:
                 "market_id": str(lg_item.get("market_id") or ""),
                 "label": str(lg_item.get("label") or "")[:120],
                 "side": str(lg_item.get("side") or "YES").upper(),
-                "ask_price": round(px, 4),
+                "ask_price": round(eff_px, 4),
+                "raw_ask_price": round(px, 4),
                 "shares": round(units, 4),
-                "leg_cost_usd": round(units * px, 2),
+                "leg_cost_usd": round(units * eff_px, 2),
                 "book_source": str(lg_item.get("book_source") or "CLOB_L2"),
                 **({"end_date": leg_end} if leg_end else {}),
             })
 
+        cost_per_unit += legging_buffer_per_unit
         resolved_end_date = str(end_date or "").strip()
-        if not resolved_end_date and leg_end_dts:
+        resolved_end_dt = _parse_iso_utc(resolved_end_date)
+        if resolved_end_dt is None and leg_end_dts:
             leg_end_dts.sort(key=lambda item: item[0])
-            resolved_end_date = leg_end_dts[-1][1]
+            resolved_end_dt, resolved_end_date = leg_end_dts[-1]
+        # 过期 / 临近到期硬拦截：绝不允许对已过期事件循环建仓刷模拟套利利润
+        if resolved_end_dt is not None and (resolved_end_dt - ref_now).total_seconds() < float(min_seconds_to_expiry):
+            return {"ok": False, "reason": "套利事件已过期或距离到期不足安全窗口，拒绝建仓"}
+        if leg_end_dts and min(dt for dt, _ in leg_end_dts) < ref_now:
+            return {"ok": False, "reason": "套利篮子存在已过期子腿，拒绝建仓"}
 
         total_cost = round(units * cost_per_unit, 2)
         min_payout = round(units * payout_u, 2)
         locked_profit = round(min_payout - total_cost, 2)
         if total_cost < 1.0:
             return {"ok": False, "reason": "套利篮子总本金过小 (< $1.00)"}
+        if (leg_slippage_bps > 0.0 or extra_leg_penalty_bps > 0.0) and locked_profit <= 0.0:
+            return {"ok": False, "reason": "扣除多腿并发滑点与跛腿摩擦后已无正锁利，拒绝建仓"}
 
         with FileLock(self.path.with_suffix(".lock")):
             self.state = load_prediction_paper_ledger(self.path)
             baskets = self.state.setdefault("arb_baskets", [])
             if any(str(b.get("arb_id")) == str(arb_id) and str(b.get("status") or "OPEN") == "OPEN" for b in baskets):
                 return {"ok": False, "reason": "该组合套利篮子已持仓，避免重复叠加"}
+            if reject_previously_settled and any(
+                str(b.get("arb_id")) == str(arb_id) for b in (self.state.get("settled_arb_baskets") or [])
+            ):
+                return {"ok": False, "reason": "该套利事件历史上已结算，拒绝重复刷单"}
             cash = float(self.state.get("cash_usd") or 0.0)
             if total_cost > cash:
                 # 按可用现金等比例缩放套利份额（保持多腿完全对称配比）
@@ -478,12 +611,11 @@ class PredictionPaperLedger:
                 for nl in norm_legs:
                     nl["shares"] = units
                     nl["leg_cost_usd"] = round(units * float(nl["ask_price"]), 2)
-                total_cost = round(sum(float(nl["leg_cost_usd"]) for nl in norm_legs), 2)
+                total_cost = round(units * cost_per_unit, 2)
                 min_payout = round(units * payout_u, 2)
                 locked_profit = round(min_payout - total_cost, 2)
 
-            ref_now = now or datetime.now(timezone.utc)
-            ts = ref_now.astimezone(timezone.utc).isoformat(timespec="seconds")
+            ts = ref_now.isoformat(timespec="seconds")
             self.state["cash_usd"] = round(cash - total_cost, 2)
             rec = {
                 "arb_id": str(arb_id),
@@ -497,6 +629,7 @@ class PredictionPaperLedger:
                 "min_payout_usd": min_payout,
                 "locked_profit_usd": locked_profit,
                 "guaranteed_roi_pct": round((locked_profit / max(total_cost, 1e-6)) * 100.0, 2),
+                "leg_slippage_bps": round(float(leg_slippage_bps), 1),
                 "legs": norm_legs,
                 "opened_utc": ts,
                 **({"end_date": resolved_end_date} if resolved_end_date else {}),
