@@ -145,7 +145,7 @@ flowchart TB
 
 ### 2. 多市场双核引擎与独立下单终端
 - **Web 多标签页渠道隔离（`http://127.0.0.1:8770/`）**：Web 看板与 CLI 原生支持 **8 语种实时切换**（简体中文 / 繁體中文 / English / 日本語 / 한국어 / Deutsch / Français / Español）；内置清透珠光白 & 深邃极光双主题与双层动态流光背景、真毛玻璃通知中心、光学旗舰「关于系统」面板；可同时打开 `?venue=schwab` 盯美股与 `?venue=binance` 跑加密，状态彻底隔离。
-- **美股传统金融（TradFi）**：对接 Schwab / IBKR / Alpaca / Tradier，默认接入 `pure_math_cta`（无本地 LLM 硬依赖，防御腿 `SHY` 豁免单股 2% 限制），并内置 `broad_quant_50`、`intraday_pulse` 及前沿实验室（10D 流形、符号自进化 `SE-SymEvo`、2008 黑天鹅压力沙盒）。
+- **美股传统金融（TradFi）**：对接 Schwab / IBKR / Alpaca / Tradier，支持 **5×23 全时段交易与微结构风控护栏**（覆盖盘前/常规/盘后/夜盘、20:00–21:00 ET 清算窗硬阻断、非 RTH 强制限价、开收盘竞价缓冲、独立点差熔断与 `0.75×/0.50×` 薄流动性仓位折减，保护性止损平仓不打折），默认接入 `pure_math_cta`（无本地 LLM 硬依赖，防御腿 `SHY` 豁免单股 2% 限制），并内置 `broad_quant_50`、`intraday_pulse` 及前沿实验室（10D 流形、符号自进化 `SE-SymEvo`、2008 黑天鹅压力沙盒）。
 - **7×24 加密衍生品（Crypto Omni）**：支持免 451 `binance.vision` K 线 + Bybit V5 / OKX V5 真实 Funding/OI 自动容灾；默认运行 **`low_friction_mtf_1h_v3_derivs`**（`1h/4h/1d` 柔和多周期合成、12h 低频调仓节流、锯齿震荡市拒开仓、`Maker 0.02%` 挂单降费与 `+1.80R` 保本后赢家安全加仓）；配备跨币种防串台与固定操控栏交互 K 线，以及 `PrismChronos` 64B 定长 HLC WAL 确定性内核（本机实测写入 ~3.8M eps / 校验 ~12.7M eps，可用 `pquant chronos-bench` 复测）。
 - **独立下单终端（Trading Terminal）**：交互式多周期 K 线（SMA/EMA/BOLL/VWAP/MACD/RSI）、全市场即时搜索、加密直连公开 WS 盘口（L2 depth10 + aggTrade）、美股明示 `feed_source` 的 L1 代理报价；实盘下单由 `KILL_SWITCH` + `PrismVault` + 单笔限额 + 手输标的二次确认四重门禁把守。
 - **预测市场（Route A）**：基于 659 场 Polymarket 实盘盘口证伪重构，聚焦 Deribit 期权曲面定价、慢速事件盘 0 费率官方 LP 做市与全腿核验组合套利。
