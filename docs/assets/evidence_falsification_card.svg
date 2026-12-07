@@ -97,5 +97,5 @@
   <!-- Footer Command Bar -->
   <rect x="44" y="594" width="1112" height="30" rx="8" fill="#111827" stroke="#1e293b"/>
   <text x="60" y="613" fill="#38bdf8" font-size="11.5" font-weight="600" font-family="ui-monospace,SFMono-Regular,Consolas,monospace">$ python examples/quickstart_demo.py &amp;&amp; pquant evidence --html evidence.html</text>
-  <text x="1140" y="613" text-anchor="end" fill="#94a3b8" font-size="11" font-family="system-ui,-apple-system,Segoe UI,sans-serif">No API keys required · Apache-2.0 · PrismQuant v0.11.0rc1</text>
+  <text x="1140" y="613" text-anchor="end" fill="#94a3b8" font-size="11" font-family="system-ui,-apple-system,Segoe UI,sans-serif">No API keys required · Apache-2.0 · PrismQuant v0.11.0</text>
 </svg>
