@@ -38,6 +38,7 @@ python scripts/frontend_audit.py # 前端体积/i18n 契约
 | 队列感知成交：浮点容差触价、击穿按主动流量封顶、零流量保守持有 | `pulse_kernel/queue_sim_engine.py`；`tests/quant_system/test_queue_realism.py`；[`docs/EXECUTION_REALISM.md`](EXECUTION_REALISM.md)；`pquant kernel-bench --json` 的 `pulse_kernel.queue_fill_metrics` | 不建模逐档深度/撤单竞争/延迟/最小手数；OHLCV 流量为区间近似；CTA 回测**尚未接入**该队列模型 |
 | 审计链可检测尾部截断/清空/删文件/v1 降级 | `tests/quant_system/test_audit_credibility_fixes.py::test_audit_chain_detects_*`；`.watermark.json` HMAC | 防篡改不等于防本机管理员删除整个目录；备份需用户自管 |
 | 合成数据不晋级冠军、不出实盘提案；Chronos 消融标注“合成行情压力测试” | `research_os/ai_central_dispatcher.py`；`tests/quant_system/test_release_hardening_round5.py`；ablation `simulation.is_synthetic` | 仅覆盖 Research OS 赛马/提案链路；其他模块若用合成数据需各自标注 |
+| 美股 5×23 全时段风控护栏（盘前/盘后/夜盘、20:00–21:00 ET 清算窗硬拦截、强制限价、35/50 bps 独立点差上限、0.75×/0.50× 开仓折减、竞价缓冲）与每日日志隔离 | `quant_system/calendar.py`、`risk/gate.py`、`broker/paper_broker.py`、`broker/live_broker.py`、`engine/journal.py`；`tests/quant_system/test_us_23h_session.py`、`tests/quant_system/test_notifications_and_journal.py` | 底层 `Settings.us_session_mode` 默认 `"regular"`，操作台 `UserRuntimeConfig.us_session_mode` 默认 `"23h"`（可切 `regular`/`extended`/`23h`）；实际扩展时段成交仍受券商夜盘标的白名单与盘口流动性约束 |
 
 ## 3. 安全宣称
 
