@@ -290,6 +290,53 @@ def test_unified_llm_json_mode_fallback_and_test_connection(tmp_path: Path) -> N
     assert "API Key" in conn_missing["message"]
 
 
+def test_ollama_oom_http500_fallback_to_native_chat_and_hard_error(tmp_path: Path) -> None:
+    calls: list[tuple[str, dict]] = []
+
+    def _oom_then_cpu_ok(url: str, _headers: dict[str, str], body: bytes, _timeout: float) -> dict:
+        payload = json.loads(body.decode("utf-8"))
+        calls.append((url, payload))
+        if url.endswith("/v1/chat/completions"):
+            raise _http_error(500, url=url, body=b'{"error":"cudaMalloc failed: out of memory"}')
+        if payload.get("options", {}).get("num_gpu") == 12:
+            raise _http_error(500, url=url, body=b'{"error":"failed to allocate buffer"}')
+        return {
+            "message": {"role": "assistant", "content": '{"ok": true, "fallback": "cpu"}'},
+            "prompt_eval_count": 42,
+            "eval_count": 11,
+        }
+
+    cfg = UserRuntimeConfig(llm_provider="ollama", llm_model="qwen3:8b")
+    client = UnifiedLLMClient(
+        cfg,
+        usage_path=tmp_path / "ollama_u.json",
+        lock_path=tmp_path / "ollama_u.lock",
+        key_provider=lambda: "ollama-local",
+        http_post=_oom_then_cpu_ok,
+    )
+    out = client.complete_json("sys", "user")
+    assert out == {"ok": True, "fallback": "cpu"}
+    assert len(calls) == 3
+    assert calls[0][0].endswith("/v1/chat/completions")
+    assert calls[1][0].endswith("/api/chat")
+    assert calls[1][1]["options"]["num_gpu"] == 12
+    assert calls[2][0].endswith("/api/chat")
+    assert calls[2][1]["options"]["num_gpu"] == 0
+
+    def _always_oom(url: str, _headers: dict[str, str], _body: bytes, _timeout: float) -> dict:
+        raise _http_error(500, url=url, body=b'{"error":"unable to allocate CUDA0 buffer"}')
+
+    failing_client = UnifiedLLMClient(
+        cfg,
+        usage_path=tmp_path / "ollama_fail_u.json",
+        lock_path=tmp_path / "ollama_fail_u.lock",
+        key_provider=lambda: "ollama-local",
+        http_post=_always_oom,
+    )
+    with pytest.raises(DeepSeekError, match="OOM"):
+        failing_client.complete_json("sys", "user")
+
+
 def test_news_xxe_guard_crypto_queries_and_parallel_batch() -> None:
     assert "Bitcoin BTC crypto" in news_query("BTCUSDT")
     assert "Ethereum ETH crypto" in news_query("ETHUSDT")

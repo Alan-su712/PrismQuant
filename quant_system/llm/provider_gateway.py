@@ -140,6 +140,65 @@ class UnifiedLLMClient(DeepSeekClient):
             headers["X-Title"] = "PrismQuant"
         return headers
 
+    def _ollama_native_chat_url(self) -> str:
+        raw_url = str(self.api_url or "").strip()
+        if "/v1/chat/completions" in raw_url:
+            return raw_url.split("/v1/chat/completions", 1)[0].rstrip("/") + "/api/chat"
+        return raw_url.rstrip("/") + "/api/chat"
+
+    def _try_ollama_oom_fallback(
+        self,
+        req_payload: dict,
+        headers: dict[str, str],
+        eff_timeout: float,
+    ) -> dict | None:
+        """Ollama 遭遇 CUDA/内存 OOM HTTP 500 时，自动降级至低显存上下文与半卸载/CPU 重试。"""
+        chat_url = self._ollama_native_chat_url()
+        messages = req_payload.get("messages")
+        if not isinstance(messages, list) or not messages:
+            return None
+        base_opts: dict[str, object] = {
+            "num_ctx": 2048,
+            "temperature": float(req_payload.get("temperature", 0.1) or 0.1),
+        }
+        if req_payload.get("max_tokens"):
+            base_opts["num_predict"] = int(req_payload["max_tokens"])
+        wants_json = isinstance(req_payload.get("response_format"), dict)
+        for ngpu in (12, 0):
+            native_payload: dict[str, object] = {
+                "model": req_payload.get("model") or self.model,
+                "messages": messages,
+                "stream": False,
+                "think": False,
+                "keep_alive": "20s",
+                "options": {**base_opts, "num_gpu": ngpu},
+            }
+            if wants_json:
+                native_payload["format"] = "json"
+            try:
+                raw = self._http_post(
+                    chat_url,
+                    headers,
+                    json.dumps(native_payload, ensure_ascii=False).encode("utf-8"),
+                    eff_timeout,
+                )
+            except urllib.error.HTTPError:
+                continue
+            except Exception:  # noqa: BLE001
+                return None
+            if isinstance(raw, dict):
+                msg = raw.get("message") if isinstance(raw.get("message"), dict) else {}
+                content = msg.get("content")
+                if isinstance(content, str) and content.strip():
+                    return {
+                        "choices": [{"message": {"role": "assistant", "content": content}}],
+                        "usage": {
+                            "prompt_tokens": int(raw.get("prompt_eval_count") or 0),
+                            "completion_tokens": int(raw.get("eval_count") or 0),
+                        },
+                    }
+        return None
+
     def _send_chat_request(self, payload: dict, headers: dict[str, str], timeout: float = 30.0) -> dict:
         req_payload = dict(payload)
         if self.provider == "ollama" and "reasoning_effort" not in req_payload:
@@ -155,6 +214,24 @@ class UnifiedLLMClient(DeepSeekClient):
         try:
             return self._http_post(self.api_url, headers, body, eff_timeout)
         except urllib.error.HTTPError as error:
+            # Ollama HTTP 500 常见于显存或 Windows 虚拟内存提交不足 (OOM)，尝试轻量降级并给出明确根因
+            if self.provider == "ollama" and error.code == 500:
+                err_text = ""
+                try:
+                    err_text = error.read().decode("utf-8", errors="replace").lower()
+                except Exception:  # noqa: BLE001
+                    err_text = ""
+                is_oom = any(
+                    tok in err_text
+                    for tok in ("out of memory", "failed to allocate", "unable to allocate", "cudamalloc")
+                )
+                if is_oom:
+                    recovered = self._try_ollama_oom_fallback(req_payload, headers, eff_timeout)
+                    if recovered is not None:
+                        return recovered
+                    raise DeepSeekError(
+                        "ollama 显存/系统虚拟内存提交不足 (OOM)，请开启 Windows 虚拟内存或切至云端 API"
+                    ) from None
             # 若网关不支持 json_schema，先优雅降级回 json_object 重试
             rf = req_payload.get("response_format")
             if error.code in {400, 422} and isinstance(rf, dict) and rf.get("type") == "json_schema":
