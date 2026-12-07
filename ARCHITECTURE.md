@@ -1,13 +1,15 @@
 # PrismQuant Architecture Whitepaper / 系统架构白皮书
 
-> **Dual-Domain Physical Isolation · Dual Self-Developed Kernels · 1.0 10D Experimental Mathematical Manifold · Counterfactual Self-Evolution**  
-> **双顶级域物理隔离 · 双自研量化内核 · 十维实验数学流形 1.0 · 反事实三核自进化体系**
+> **PrismQuant v0.11.0 · Lumen OS 1.0 · Dual-Domain Physical Isolation · Dual Self-Developed Kernels · 10D Experimental Mathematical Manifold · Counterfactual Self-Evolution**  
+> **PrismQuant v0.11.0 · Lumen OS 1.0 · 双顶级域物理隔离 · 双自研量化内核 · 十维实验数学流形 · 反事实三核自进化体系**
 
 ---
 
 ## 1. Executive Overview（架构总览）
 
-PrismQuant 采用**本地优先（Local-First）**与**双顶级域物理隔离（Dual-Domain Physical Isolation）**架构，将 **传统金融（TradFi：美股、ETF、OPRA 期权、SEC 另类数据）** 与 **加密货币（Crypto：现货、U 本位永续合约、7×24 全天候微结构执行）** 以及 **预测市场（Prediction：Polymarket）** 在数据路径、账本状态、自研内核与风控闸门层面彻底解耦。
+**PrismQuant（当前版本 `v0.11.0` · 搭载 Lumen OS 1.0 工作台）**采用**本地优先（Local-First）**与**双顶级域物理隔离（Dual-Domain Physical Isolation）**架构，将 **传统金融（TradFi：美股、ETF、OPRA 期权、SEC 另类数据）** 与 **加密货币（Crypto：现货、U 本位永续合约、7×24 全天候微结构执行）** 以及 **预测市场（Prediction：Polymarket）** 在数据路径、账本状态、自研内核与风控闸门层面彻底解耦。
+
+在软件栈层面，**Lumen OS 1.0** 是 PrismQuant v0.11.0 的统一研究与控制操作面，涵盖 5 模块研究工作台（本地 DuckDB L2/L3 富微观数据仓、Point-in-Time 防未来泄漏闸门、安全 AST 因子工坊、严格因果 4-State HMM 与硬锁 80/20 OOS/Walk-Forward）、Pure-Math CTA × Alpha-X v3 主执行链、8 语种零刷新本地化 Web/CLI 控制台以及 PrismVault 零信任密钥金库与原生 STDIO MCP 接口。
 
 ---
 

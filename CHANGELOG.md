@@ -12,7 +12,7 @@ All notable changes to **PrismQuant** are documented in this file.
 - **4 大实验室纯数学风控阀门回流主引擎（`quant_system/strategy/lab_risk_overlay.py`）**：将 RMT 随机矩阵 × SPD Fisher-Rao 测地体制漂移阀（双市场共享）、十维数学流形危机预警阀（美股直连 `evolved_genome.json`）、OPRA 真实负 Gamma + SEC 8-K 个股避险阀（美股）以及 `PrismChronos` 贝叶斯强平级联雪崩反挡车拦截（加密）以严格因果、容错降级的只读阀门接回 `Pure-Math CTA` 主干。
 - **预测市场（Polymarket Route A）硬化与事件主舞台**：根治过期组合套利事件循环刷单 Bug，新增多腿并发滑点/跛腿摩擦与定向/套利独立分账；封堵 `>72¢ / >65¢` 负偏度陷阱、上线跨支柱 `(标的, 到期周, 方向)` 与单标的总本金 6% 联合封顶；慢盘 LP 退档防毒流并增加 `≥2.5¢` 跳价熔断；预测市场首屏彻底切换为 **Route A 事件预测高清卡片矩阵**（支持直接买 YES/NO 与实时搜索）。
 - **全仓 8 语种与 Lumen OS 1.0 视觉旗舰升级**：Web 看板与 CLI 全面支持 **8 语种零刷新切换**（简中 / 繁中 / EN / 日本語 / 한국어 / Deutsch / Français / Español，同步 8 份多语言 README 与 5 份外部语言包 JSON，均纳入 `pyproject.toml` wheel 打包）；新增 6 套动态流光背景可视化色板选择器、真毛玻璃通知中心、跨币种防串台固定工具栏 K 线、Lumen OS 1.0 原创光学 Logo 与「关于系统」面板。
-- **全仓验证**：`ruff check --select F,E9` 全清、`scripts/check_module_contracts.py` 254 模块 / 839 边 / 0 违规、`pquant release-audit` 无阻断项、全仓非慢速 Pytest **`911 passed`**。
+- **全仓验证**：`ruff check --select F,E9` 全清、`scripts/check_module_contracts.py` 254 模块 / 839 边 / 0 违规、`pquant release-audit` 无阻断项、全仓非慢速 Pytest **`923 passed`**。
 
 ### 社区与发布基础设施（Community & release infrastructure）
 - 治理六件套：`GOVERNANCE.md`、`MAINTAINERS.md`、`CODE_OF_CONDUCT.md`、`CITATION.cff`、`ROADMAP.md`、`TRADEMARK.md`，以及 `docs/ORG_PROFILE_README.md`、`docs/LAUNCH_PLAYBOOK.md`、`docs/PUBLIC_README_DRAFT.md`（发布前占位符需人工替换）。
