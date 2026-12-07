@@ -1142,7 +1142,7 @@ def format_startup_banner(
     llm_desc = f"{llm_provider} / {llm_model}" if llm_enabled else "已关闭 (纯量化规则)"
     return "\n".join([
         "------------------------------------------------------------",
-        f"  PrismQuant v0.11.0rc1 · {mode_cn}引擎已就绪",
+        f"  PrismQuant v0.11.0 · {mode_cn}引擎已就绪",
         f"  渠道轨道 : {venue.upper()} ({track_cn})",
         f"  运行策略 : {strategy_mode} · 扫描周期 {int(loop_seconds)}s",
         f"  AI 网关  : {llm_desc}",

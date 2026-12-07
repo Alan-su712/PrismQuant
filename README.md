@@ -50,17 +50,16 @@ Most open-source quant repositories hide failed experiments and cherry-pick a si
 Requires **Python 3.11+**. No broker account, no API keys, and no market-data subscription needed:
 
 ```bash
-# 1. Install from source (PyPI `pip install prismquant` coming on public tag release)
-git clone https://github.com/Alan-su712/PrismQuant.git && cd PrismQuant
-pip install -e .
+# 1. Install from PyPI (or from source: git clone https://github.com/Alan-su712/PrismQuant.git && pip install -e .)
+pip install prismquant
 
-# 2. Verify math operators, PitGate(lag>=1), DSR collapse (99.5% -> 10.5%) & queue fills (~3s)
-python examples/quickstart_demo.py
-
-# 3. Export the interactive 0/35 Evidence & Falsification Ledger + seed local offline demo warehouse
+# 2. Export the interactive 0/35 Evidence & Falsification Ledger + seed local offline demo warehouse
 pquant evidence --html evidence.html
 pquant data init --demo --market all && pquant dashboard --port 8770
 # Open http://127.0.0.1:8770/ (Lumen OS 1.0) and http://127.0.0.1:8770/evidence (0/35 Ledger)
+
+# 3. Optional (from cloned source): verify math operators, PitGate(lag>=1), DSR collapse (99.5% -> 10.5%) & queue fills (~3s)
+python examples/quickstart_demo.py
 ```
 
 ---
