@@ -9,7 +9,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "research"))
 
-from data_layer.paths import DATA_DIR, FINSABER_GLOB, companyfacts_path
+from data_layer.paths import (
+    COMPANYFACTS_DERIVED,
+    DATA_DIR,
+    DERIVED_READY,
+    FINSABER_GLOB,
+    companyfacts_path,
+)
 
 
 class ResearchLoaderPathTest(unittest.TestCase):
@@ -28,8 +34,13 @@ class ResearchLoaderPathTest(unittest.TestCase):
         self.assertEqual(DATA_DIR, ROOT / "data_clean" / "pre2025")
         self.assertNotIn("Lean", str(DATA_DIR))
         self.assertNotIn("Lean", FINSABER_GLOB)
-        facts = companyfacts_path("v2")
-        self.assertNotIn("Lean", str(facts))
+        self.assertNotIn("Lean", str(COMPANYFACTS_DERIVED))
+        if DERIVED_READY.exists() and COMPANYFACTS_DERIVED.exists():
+            facts = companyfacts_path("v2")
+            self.assertNotIn("Lean", str(facts))
+        else:
+            with self.assertRaises(FileNotFoundError):
+                companyfacts_path("v2")
 
 
 if __name__ == "__main__":
