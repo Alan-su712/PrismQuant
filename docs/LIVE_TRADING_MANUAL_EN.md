@@ -1,53 +1,74 @@
-# PrismQuant Live Trading Manual & Risk Disclosure
+# PrismQuant · Lumen OS 1.0 Live Trading Manual & Risk Disclosure
 
-> **Open-Source Disclaimer & Risk Notice**: PrismQuant is a self-hosted, local open-source quantitative terminal. Capital allocation, leverage, and position sizing are determined solely by you. The engine strictly executes mathematical models under your configured parameters and cannot eliminate losses caused by market gaps, liquidity droughts, exchange outages, API rate limits, or model decay. Only trade capital you can afford to risk, and start small when onboarding any new venue or strategy.
+> **Open-Source Disclaimer & Risk Notice**: PrismQuant (powered by **Lumen OS 1.0**) is a local-first, self-hosted open-source quantitative research and trading operating system. All capital caps, leverage ceilings, and position sizing parameters are configured and owned solely by the operator. The engine strictly executes deterministic mathematical models (Pure-Math CTA × Alpha-X FSM) according to your settings and **cannot eliminate the risk of capital loss caused by price gaps, flash wicks, liquidity vacuums, exchange outages, API throttling, or out-of-sample model decay**. Only risk capital you can afford to lose, and always progress from sustained paper soaking to small live pilots.
 
 ---
 
-## 1. Core Pre-Live Principles
+## 1. Core Pre-Live Principles & Hard Safety Gates (v0.11.0)
 
-1. **User-Controlled Caps & Gradual Ramp-Up**:
-   - Conservative reference defaults are provided (`$100` for US/Crypto, `$50` per bet for Prediction Markets) and can be customized anytime in Settings or the Arm Live modal.
-   - Start with small test sizing on any new venue or strategy to verify real fills, slippage, fees, and ledger reconciliation before scaling up.
+1. **Soak First, Pass Gates, Then Scale Gradually (M3 Go-Live Gate)**:
+   - Every venue and strategy defaults to **Paper Mode**—the system never silently routes live orders.
+   - Before deploying real capital, run continuous forward paper testing for **30–90 days** and run the CLI readiness gates:
+     - `pquant soak status` — Inspect paper soak duration, peak-to-trough drawdown, fill logs, and drift checks;
+     - `pquant go-live check` — Verify API permissions, risk caps, reconciliation health, kill-switch drills, and soak evidence;
+     - `pquant validate-paper` — Check the 90-calendar-day / 60-trading-day US equities paper validation gate.
+   - Conservative factory defaults (`$100` cap for US/Crypto, `$50` per-order cap for Prediction Markets) can be freely adjusted in Settings or the Live Unlock modal; always verify real fills, fees, and ledger reconciliation with small size first.
 2. **Least-Privilege API Keys (Disable Withdrawals)**:
-   - When binding Binance, Bybit, or OKX keys, grant **Read + Trade only**, disable **Withdrawals / Internal Transfers**, and restrict to your IP whitelist. The terminal automatically checks and flags withdrawal permissions.
-3. **PrismVault Local Encryption & 2FA**:
-   - All live API secrets and private keys are encrypted locally via `PrismVault` (AES-256-GCM / Windows DPAPI) with Authenticator MFA protection. Back up `.pqkey` offline and never commit or upload it to cloud storage.
-4. **Instant `KILL` Emergency Stop**:
-   - Clicking topbar `KILL` (or running `prismquant kill`) immediately halts all new auto-entries, reverts to Paper Mode, and wipes decrypted keys from RAM.
+   - When creating Binance / Bybit / OKX API keys, enable **Read + Spot/Futures Trading ONLY**. **Never enable Withdrawals or Universal Transfers**, and bind your local outbound IP whitelist. PrismQuant checks key permissions before unlock and blocks high-risk credentials (venues where withdrawal permissions cannot be verified remotely stay locked out of live mode).
+3. **PrismVault Zero-Trust Encryption & 2FA**:
+   - All live API keys and private keys are encrypted locally via `PrismVault` (Argon2id + AES-256-GCM / Windows DPAPI), guarded by TOTP 2FA and a tamper-evident HMAC audit chain.
+   - Choose timed auto-seal or local permanent unseal under **Settings → Security Vault & MFA**. Back up your `.pqkey` recovery file offline—never commit it to git or upload it to cloud drives.
+4. **Physical LLM Isolation & Millisecond `KILL` Switch**:
+   - LLMs (Ollama / DeepSeek / OpenAI / Gemini) and MCP AI clients are **physically walled off from live order execution** and serve strictly as read-only research reviewers.
+   - Clicking the top-bar red **`KILL`** button (or running `pquant kill`) freezes all new entries in milliseconds, reverts to Paper Mode, and zeroizes decrypted in-memory keys (while preserving emergency exit/stop paths).
 
 ---
 
-## 2. Market-Specific Operational Notes
+## 2. Market-Specific Live Guidelines
 
 ### 1. US Equities (Charles Schwab / IBKR)
-- **7-Day Schwab OAuth Renewal**: Schwab refresh tokens expire every 7 days. Renew via **Settings -> Venues & Guides -> Re-Authorize Schwab** or CLI `prismquant connect` / `schwab auth`, then verify with `prismquant smoke`.
-- **Intraday Pulse Guardrails**: `intraday_pulse` includes a `09:30–09:35 ET` opening observation window and a 15-minute post-stop cooldown. Daily max orders default to **Unlimited (`max_orders_per_day = 0`)**; set a positive integer in Settings only if you want a custom cap.
-- **Account Margin & Settlement Rules**: Size positions according to your own margin/cash buying power and T+1 settlement rules. PrismQuant no longer imposes the obsolete `$25,000` PDT restriction.
+- **Default Core Strategy (`pure_math_cta`)**: Deterministic multi-asset CTA (Ledoit-Wolf covariance shrinkage + QP allocation + volatility targeting) with **zero hard local-LLM dependency**; defensive Treasury legs (such as `SHY`) are exempt from single-stock 2% caps during risk-off rotation.
+- **Schwab 7-Day OAuth Renewal**: Charles Schwab refresh tokens expire every 7 days. Renew via **Settings → Venues & Guides → Re-authorize Schwab** or `pquant connect`, then verify read-only quotes with `pquant smoke`.
+- **Opening Stabilization & Settlement**: Intraday strategies enforce a `09:30–09:35 ET` opening stabilization window and post-stop cooldown; configure capital caps in line with your margin/cash buying power and T+1 settlement rules.
 
-### 2. Crypto Perpetuals (Binance / Bybit / OKX)
-- **Isolated Margin & Liquidation Buffer**: Enforces `ISOLATED` margin by default with liquidation-distance checks, equity-risk position sizing, and tight stop corridors at higher leverage. Leverage is customizable within exchange limits—always account for wick slippage and liquidation risk at high leverage.
-- **Fees & Funding Rates**: Prioritizes `Maker Post-Only (0.02%)` to reduce round-trip drag; monitor 8-hour perpetual funding rates on held positions.
+### 2. Crypto Perpetual Futures (Binance / Bybit / OKX)
+- **Core Engine (Pure-Math CTA × Alpha-X v3)**: Runs `low_friction_mtf_1h_v3_derivs` by default (`1h/4h/1d` soft multi-horizon synthesis + 12h rebalance throttling + geo-resilient Bybit V5 / OKX V5 real Funding Rate & Open Interest failover + choppy-market entry gate).
+- **Isolated Margin, Liquidation Cushion & Winner Pyramiding**:
+  - Enforces **`ISOLATED` margin** per position with liquidation-distance checks, equity-risk-based sizing, and server-side ATR hard stops;
+  - Risk-free winner pyramiding activates only after breakeven lock inside the `[+1.80R, partial_tp)` corridor and dynamically recalculates the combined liquidation price and stop. High leverage still carries extreme wick and slippage liquidation risk.
+- **Fee & Funding Discipline**: Prefers `Maker Post-Only (0.02%)` execution to reduce round-trip drag while accounting for 8-hour directional funding carry and crowding guards.
+- **Private User-Stream & REST Reconciliation**: Optional read-only Binance private WS streams and periodic REST position reconciliation match positions strictly by `(symbol, positionSide)` to detect drift—they **never place silent catch-up orders**.
 
-### 3. Polymarket Prediction Markets (CLOB L2 + EIP-712)
-- **Readiness Telemetry & User Autonomy**: Displays live out-of-sample expiry settlements, Model vs Market Brier Score, and CLOB L2 depth for your evaluation. Once you acknowledge this manual and complete Vault/2FA + key setup, you may arm live execution with your chosen per-bet stake cap.
-- **Intraday Risk Guardrails**: Enforces CLOB L2 depth verification, multi-tier anti-blowup stop-loss (`AUTO_HARD_TAIL_SL`, `AUTO_MID_EV_CUT`, `AUTO_LATE_REVERSAL_GUARD`, `AUTO_PROFIT_PROTECT`), odds-parity sizing, 4-Judge breadth filtering, and Hawkes loss-streak cooldown.
-
----
-
-## 3. Pre-Launch Checklist
-
-- **Stable Host Environment**: Local machine stays awake with stable network/proxy latency and `prismquant health` passing.
-- **Vault & Recovery Backup**: `PrismVault` initialized, Authenticator working, and `.pqkey` safely stored offline.
-- **Valid Credentials & Scopes**: Crypto API scopes audited (no withdrawal rights); Schwab OAuth valid and `prismquant smoke` passing.
-- **Capital & Risk Caps Verified**: Per-venue capital caps, leverage, and stop parameters match your personal risk tolerance.
-- **Emergency Drill**: You know how to trigger `KILL` and how to manually flatten positions inside the native broker/exchange app.
+### 3. Polymarket Prediction Markets (Route A · CLOB L2 + EIP-712)
+- **Falsification-Driven Slow-Market Focus**: Avoids negative-expectancy 5-minute spot-vs-Polymarket arbitrage in favor of Deribit options surface pricing, zero-fee slow-event LP market making, and depth-verified multi-leg arbitrage.
+- **Intraday Risk Controls**: Enforces real CLOB ask-depth checks, mid-market EV stop-outs (`AUTO_MID_EV_CUT`), and losing-streak cooldowns. Requires manual acknowledgment, Vault/2FA unlock, and explicit per-order caps before live routing.
 
 ---
 
-## 4. Incident Response SOP
+## 3. Independent Trading Terminal — 4-Layer Live Safety Gate
 
-1. Click topbar `KILL` or run `prismquant kill` to freeze auto-entries and seal in-memory keys.
-2. Log in to your official broker or exchange client to inspect live positions/open orders and close manually if needed.
-3. Inspect `.runtime/quant_system/logs/` and the tamper-evident security audit chain to identify the root cause.
-4. Once resolved, unlock via the **Resume** modal or `prismquant resume` with MFA (system resumes safely in Paper Mode by default).
+Manual trading inside **Trading Terminal** starts locked in **Paper Mode**. Submitting any **Live** order requires passing all four gates:
+1. **Kill-Switch Check**: Global `KILL_SWITCH` must be clear;
+2. **PrismVault Check**: Vault must be initialized and currently unsealed;
+3. **Single-Order Notional Cap**: Order value must stay within your configured live single-order limit;
+4. **Exact-Ticker Confirmation**: Operator must manually type the exact symbol (e.g., `BTCUSDT` / `NVDA`) in the confirmation modal before dispatch.
+
+---
+
+## 4. Pre-Live Launch Checklist
+
+- [ ] **Host & Network Stability**: OS sleep disabled, outbound/per-domain proxy latency stable, `pquant health` green.
+- [ ] **Paper Soak & Gates Passed**: Continuous paper forward run completed with `pquant soak status` and `pquant go-live check` clean.
+- [ ] **Vault & Offline Backup Ready**: `PrismVault` initialized, TOTP verified, `.pqkey` stored offline, HMAC audit chain intact.
+- [ ] **API Permissions & OAuth Verified**: Crypto APIs restricted to Trade-only with IP whitelist; Schwab OAuth valid and `pquant smoke` passing.
+- [ ] **Risk Caps Reviewed**: Verified per-venue capital ceilings, max leverage, per-trade risk %, and daily drawdown circuit breakers.
+- [ ] **Emergency Drill Ready**: Familiar with top-bar `KILL`, `pquant kill`, and manual flattening inside native broker/exchange apps.
+
+---
+
+## 5. Incident Response Procedure (SOP)
+
+1. **Immediate Halt**: Click red **`KILL`** in the top bar or run `pquant kill` (and `pquant service stop` if needed) to freeze all automated entries and zeroize in-memory keys.
+2. **Native Venue Reconciliation**: Log directly into the official Schwab / IBKR / Binance / Bybit / OKX client to inspect live positions, conditional stops, and open orders; flatten manually if warranted.
+3. **Root-Cause Forensics**: Inspect `.runtime/quant_system/logs/`, `pquant service logs`, and `pquant vault --action status` to diagnose network drops, API limits, expired OAuth tokens, or position drift.
+4. **2FA Recovery**: Once resolved, clear the halt via the UI **Resume** modal or `pquant resume --totp <6-digit-code>`. **The system always resumes into safe Paper Mode** until you explicitly re-arm live trading.

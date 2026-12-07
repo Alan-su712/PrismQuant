@@ -1,6 +1,6 @@
 # Contributing to PrismQuant / 贡献指南
 
-感谢你关注并参与 PrismQuant 的开发与研究！PrismQuant 是一个**本地优先、科研纪律严明、双域隔离**的开源量化终端，所有代码变更都必须守住 **零未来函数、三语零泄漏、风控默认 Fail-Closed** 三大底线。
+感谢你关注并参与 PrismQuant 的开发与研究！PrismQuant 是一个**本地优先、科研纪律严明、双域隔离**的开源量化终端，所有代码变更都必须守住 **零未来函数、8 语种零泄漏、风控默认 Fail-Closed** 三大底线。
 
 ---
 
@@ -14,7 +14,7 @@
 ### 本地初始化
 
 ```bash
-git clone <your-prismquant-repo-url>
+git clone https://github.com/Alan-su712/PrismQuant.git
 cd PrismQuant
 
 python -m venv .venv

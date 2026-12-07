@@ -1,144 +1,123 @@
-# PrismQuant Beginner's Guide
+# PrismQuant · Lumen OS 1.0 Beginner's Guide
 
-> **Welcome to PrismQuant**: An open-source, 100% local multi-market quantitative trading and monitoring terminal natively supporting **US Equities (Charles Schwab / IBKR)**, **Crypto Perpetuals & Spot (Binance / Bybit / OKX)**, and **Polymarket Prediction Markets**.  
-> Every venue starts in **Paper Mode** by default with zero real funds at risk. All core quant engines, risk gates, and the web dashboard run at **$0 API cost** without requiring paid LLM keys.
+> **Welcome to PrismQuant (powered by Lumen OS 1.0)**: A local-first, open-source quantitative research and trading operating system running entirely on your own machine—supporting **US Equities (Charles Schwab / IBKR)**, **24/7 Crypto Perpetual Futures (Binance / Bybit / OKX)**, and **Polymarket Prediction Markets**.  
+> Every venue starts safely locked in **Paper Mode** (zero real funds touched). Both the Web Dashboard and CLI support **instant 8-language switching** (ZH-CN, ZH-TW, EN, JA, KO, DE, FR, ES) and run 100% locally with `$0` LLM API cost required.
 
 ---
 
-## Step 1: Install Environment & Register Global CLI (First-Time Setup)
+## Step 1: Environment Setup & Global `pquant` Command
 
 ### 1. Prerequisites
-- **Python 3.11 or 3.12** (on Windows, check `Add python.exe to PATH` during installation)
-- **Git** (optional, for pulling updates)
+- **Python 3.11 or 3.12** (check `Add python.exe to PATH` on Windows)
+- **Git** (optional, for cloning/updating source)
 
-### 2. Create Virtual Environment & Install Dependencies (Windows PowerShell)
-Open PowerShell and navigate to your project folder (for example, `F:\PrismQuant`):
-
+### 2. Create Virtual Environment & Install
 ```powershell
-cd F:\PrismQuant
+cd <path-to-PrismQuant>
 python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+# Windows PowerShell: .\.venv\Scripts\Activate.ps1
+# Linux / macOS:      source .venv/bin/activate
+python -m pip install --upgrade pip
+pip install -e .
+# Optional CPU acceleration (Numba HMM / CTA kernels):
+# pip install -e ".[accel-cpu]"
 ```
 
-### 3. Register the Global `prismquant` Command
-Run the editable install below so you can invoke `prismquant` from any PowerShell window and directory:
-
-```powershell
-.\.venv\Scripts\python.exe -m pip install --no-deps -e .
-```
-
-- If a newly opened PowerShell window still cannot find `prismquant`, add `<project>\.venv\Scripts` (e.g., `F:\PrismQuant\.venv\Scripts`) to your Windows User `Path`, then **open a fresh PowerShell window**.
-- You can also click **"Win .venv"** next to any command under **Settings -> CLI & Live Manual -> CLI Launch & Ops Manual** to copy a self-contained absolute-path command that runs immediately without PATH setup.
+> Once installed, use the concise **`pquant`** CLI (alias of `prismquant`) from any terminal. If a new Windows shell cannot find `pquant`, add `<path-to-PrismQuant>\.venv\Scripts` to your user `Path` and reopen PowerShell, or copy absolute-path commands from **Settings → CLI & Live Manual**.
 
 ---
 
-## Step 2: Launch in 30 Seconds & Tour the Topbar
+## Step 2: Launch Dual-Market Engines in 30 Seconds
 
-### 1. One-Command Launch (Dashboard + Paper Engine)
-Run in your terminal:
-
+### 1. One-Command Launch (Dashboard + Dual-Market Paper Stack)
 ```powershell
-prismquant up
+pquant up --all-markets --port 8770
 ```
+Under the M1 process supervisor, this starts and monitors:
+1. Local Web Dashboard at `http://127.0.0.1:8770/` (loopback-only—never exposed to the public internet);
+2. US Equities Paper Engine (`pure_math_cta`) + 24/7 Crypto Perps Paper Engine (**Pure-Math CTA × Alpha-X v3**) + Prediction Market monitor.
 
-This automatically:
-1. Launches the local web dashboard at `http://127.0.0.1:8770/` and opens your browser (loopback-only, never exposed to the public internet);
-2. Starts the background paper engine (along with 7x24 1-second Polymarket Prediction Market autopilot).
+> Helpful variants: `pquant up --crypto` (crypto paper + dashboard only), `pquant dashboard --open` (dashboard only), `pquant service status` (inspect running services), `pquant service stop` (graceful shutdown).
 
-> To launch directly into 7x24 Crypto Perpetuals paper trading, run `prismquant up --crypto`. To open the dashboard only, run `prismquant dashboard --open`.
+### 2. Multi-Tab Venue Isolation
+Open isolated workspaces side by side in separate browser tabs without cross-talk:
+- **US Equities**: `http://127.0.0.1:8770/?venue=schwab`
+- **Binance Crypto**: `http://127.0.0.1:8770/?venue=binance`
 
-### 2. Topbar Controls (Left to Right)
-- **Live Sync Indicator**: Green dot confirms active real-time sync in your selected display timezone.
-- **Market Partition Switcher** (shown on crypto venues): One-click toggle between **Derivatives & Spot** and **Prediction Markets**.
-- **Sun / Moon Toggle**: Switch between Swiss-white Light Mode and pure-carbon Dark Mode.
-- **Autopilot Center**: Opens the domain-isolated **Mission Control** orchestration dashboard (US Equities / Crypto Perps / Prediction Markets).
-- **Security Vault Badge**: Shows live status of your local zero-trust encrypted vault (`PrismVault`: Unset / Sealed / Active).
-- **Resume / KILL**: Red `KILL` is the global emergency stop—freezes all auto-entries in milliseconds, reverts to Paper Mode, and wipes decrypted keys from RAM; `Resume` unlocks after MFA verification.
-- **Settings Gear**: Configure broker/exchange venues, AI gateways, strategy parameters, risk limits, webhooks, manuals, and Security Vault.
-- **Notification Bell**: Site-wide real-time event center with filter tabs (All / Trade / Risk / System) and Do-Not-Disturb toggle.
+### 3. Tour of the Floating Top Bar (Lumen OS 1.0)
+- **Left Brand & Heartbeat**: `PrismQuant · Lumen OS` live sync indicator and clock.
+- **Center 5 Workspaces**:
+  1. **Markets & Trade**: Equity telemetry, cross-symbol guarded interactive K-line chart, positions/fills, and engine controls;
+  2. **Quant & Risk**: Strategy catalog, risk gates, cross-venue funding arbitrage radar, and Autonomous Mission Control;
+  3. **Research Lab (Lumen OS 1.0)**: Five quantitative research labs (Overview / Features / Factor Lab / Regime HMM / Strategy 80-20 OOS);
+  4. **Trading Terminal**: Standalone 3-column manual terminal (K-line + Order Ticket + L2/L1 Order Book & Trades);
+  5. **Prediction**: Polymarket live markets, Net Edge calibration, and Brier Score ledger.
+- **Right Utility Cluster**:
+  - **Vault Pill**: Shows `PrismVault` state (Uninitialized / Sealed / Unsealed);
+  - **Theme Toggle**: Pearl-white animated aurora ↔ Deep-aurora dark theme;
+  - **KILL / Resume**: Red `KILL` triggers millisecond emergency freeze & paper fallback;
+  - **Settings (Gear Icon)**: Manage 8-language UI, venues, AI gateways, risk gates, PrismVault, manuals, and the flagship **About System** pane;
+  - **Notification Bell**: True frosted-glass Notification Center with category filters (`All / Trade / Risk / System`) and Do-Not-Disturb toggle.
 
 ---
 
-## Step 3: Mastering the Three Trading Domains
+## Step 3: Using Each Market, Trading Terminal & Lumen OS 1.0
 
 ### A. US Equities (Charles Schwab / IBKR)
-1. **Select Venue**: Open **Settings -> Venues & Guides**, select **Charles Schwab** or **IBKR**, and save.
-2. **Schwab OAuth2 Authorization (renews every 7 days)**:
-   - Enter your Schwab App Key and App Secret;
-   - Click **Generate & Open Schwab Login** to authorize in your browser;
-   - Copy the full redirected callback URL (`https://127.0.0.1/?code=...`), paste it back into the dashboard, and submit.
-   - Equivalent CLI commands: `prismquant connect` or `schwab auth` inside `prismquant console`.
-3. **Run US Paper Strategies & V5 Frontier Lab**:
-   - Choose **PrismPulse-US (1s Micro-Momentum)** or **V4.5 High-Beta 20-Stock Swing** under **Strategies & Universe**;
-   - Open the **TradFi Autopilot Center** to view and orchestrate all 10 automated US engines (3 Core + 7 V5 Frontier Lab modules: Black-Swan Sandbox, Options GEX, Red/Blue IC Debate, RMT Fisher-Rao, Anti-Overfit Audit, PrismFlow Evolution, and US Hypothesis Evolution).
+1. **Select Venue**: Open **Settings → Venues & Guides** and select **Charles Schwab** or **IBKR**;
+2. **Schwab 7-Day OAuth**: Enter App Key / Secret → open login URL → paste back the redirected `https://127.0.0.1/?code=...` URL (or run `pquant connect` and verify via `pquant smoke`);
+3. **Default Pure-Math CTA**: Runs `pure_math_cta` out of the box (Ledoit-Wolf + QP + Volatility Targeting, zero hard local-LLM dependency; defensive `SHY` leg exempt from single-stock 2% cap). Switch to `broad_quant_50` or `intraday_pulse` anytime in **Strategies & Universe**.
 
-### B. Crypto Perpetuals & TradFi Mapping (Binance / Bybit / OKX)
-1. **Zero-Key Paper Trading**: Select **Binance**, **Bybit**, or **OKX** under **Venues & Guides**—no API keys are required to run 7x24 paper trading on live public orderbooks and funding feeds.
-2. **Launch Alpha-X Perps Engine**: Run `prismquant up --crypto` or `prismquant crypto-paper --interval 30`.
-3. **Isolated Margin & Leverage Control**:
-   - Switch between **Adaptive Leverage** and fixed tiers directly in the dashboard; all positions enforce **ISOLATED** margin with server-side stop protection;
-   - Customize leverage bounds, per-trade risk %, and live margin caps anytime under **Settings -> Perps Risk & Alpha-X**.
+### B. 24/7 Crypto Perpetuals (Binance / Bybit / OKX)
+1. **Zero-Key Paper Trading**: Runs 24/7 without API keys using geo-resilient `binance.vision` K-lines + Bybit V5 / OKX V5 real Funding Rate & Open Interest failover;
+2. **Pure-Math CTA × Alpha-X v3**: Defaults to `low_friction_mtf_1h_v3_derivs` (`1h/4h/1d` soft multi-horizon synthesis, 12h low-friction rebalance throttling, `Maker 0.02%` entry preference, `ISOLATED` margin, and post-breakeven `+1.80R` winner pyramiding);
+3. **Hardened Interactive K-Line**: Cross-symbol live-tick guard + locked non-wrapping toolbar with EMA/BOLL/VWAP, HMM regime ribbons, and stop/liquidation lines.
 
-### C. Polymarket Prediction Markets (5m / 15m Crypto Up/Down)
-1. **Access**: From any crypto venue, click **Prediction Markets** in the topbar (starts with `$1,000` virtual paper bankroll, zero real USDC spent).
-2. **Reading 5m / 15m Arena Cards**:
-   - **Market vs AI Forecast**: Progress bar compares live Polymarket CLOB pricing against the local quantitative model (Garman-Klass volatility + Student-t fat-tail pricing + Bayesian calibration);
-   - **Net Edge**: Expected edge after real CLOB spread and L2 depth slippage; auto-entries trigger only when Net Edge clears your threshold inside the safe odds corridor;
-   - **Manual Test & Optimal Bet**: Click **Optimal Bet** to pick the top positive-edge opportunity, or click **Buy UP** / **Buy DOWN** on any card to test paper execution.
-3. **7x24 Autopilot & Risk Controls**:
-   - Toggle the top **7x24 Auto-Pilot** pill anytime;
-   - Protected by real CLOB L2 depth checks, multi-tier anti-blowup stop-loss (`AUTO_HARD_TAIL_SL`, `AUTO_MID_EV_CUT`, `AUTO_LATE_REVERSAL_GUARD`, `AUTO_PROFIT_PROTECT`), odds-parity sizing, and Hawkes streak cooldown.
+### C. Independent Trading Terminal
+- Click **Trading Terminal** in the top bar for instant full-market symbol search (scoped automatically to your active venue), interactive charts, L2 depth10 / L1 quotes, and simulated or live order tickets;
+- Locked to **Paper Mode** by default; switching to **Live** requires passing the 4-layer safety gate (`KILL_SWITCH` + `PrismVault` + single-order cap + manual ticker confirmation).
+
+### D. Lumen OS 1.0 Research Workbench
+- Seed data via `pquant data init --demo --market all` (offline demo) or `pquant data sync --market crypto --interval 1h --limit 2000` (real 1h bars + Bybit/OKX Funding & OI);
+- Walk through all 5 labs: 6-factor race (`Overview`) → real tick Footprint & leak-free feature screening (`Features`) → safe AST formula sandbox (`Factor Lab`) → strictly causal 4-State HMM (`Regime`) → hard-locked 80/20 OOS & Walk-Forward (`Strategy`).
+
+### E. Polymarket Prediction Markets
+- Comes with virtual paper capital to explore probability edges, Net Edge after spread/depth slippage, Brier Score calibration, and autonomous logs without touching real USDC.
 
 ---
 
-## Step 4: Configure AI Model Gateway (Optional)
+## Step 4: 8-Language Switching & Optional AI Gateways
 
-All core pricing, multi-factor signals, and risk gates run locally at `$0` cost. To enable AI risk lights or LLM-assisted debate:
-1. Open **Settings -> AI Models**;
-2. Choose either:
-   - **100% Free Local**: Select **Ollama Local ($0)**;
-   - **Cloud Providers**: Select **DeepSeek**, **OpenAI**, **Gemini**, **Qwen**, or **OpenRouter**, enter your API key, and click **Test Connection**.
-3. API keys are encrypted locally via OS key protection (Windows DPAPI / PrismVault) and never echoed in plaintext.
-
----
-
-## Step 5: Customize Capital & Risk Limits
-
-PrismQuant follows open-source user sovereignty: conservative defaults are provided as starting points, and **all capital, leverage, and order limits are fully under your control**:
-- **US / Crypto Live Capital Cap**: Defaults to `$100`; adjust freely under **Settings -> Execution & Risk** or **Perps Risk & Alpha-X**.
-- **US Daily Max Orders**: Defaults to `0` (**Unlimited**); enter any positive integer only if you want a custom daily cap.
-- **Prediction Max Stake per Bet**: Defaults to `$50` (with automatic odds-parity scaling on high-priced contracts); adjustable in Settings or the Live Arm modal.
-- **Kelly Fraction**: Defaults to `0.25x` (Quarter-Kelly), customizable from `0.01x` to `1.00x`.
+1. **Zero-Reload 8-Language Support**:
+   - **Web UI**: **Settings → General → Interface Language** (`简体中文 / 繁體中文 / English / 日本語 / 한국어 / Deutsch / Français / Español`);
+   - **CLI Console**: Run `pquant console --lang en` (supports `zh-CN/zh-TW/en/ja/ko/de/fr/es`), or type `lang ja` / `lang de` live inside the REPL.
+2. **Optional Read-Only AI Co-Pilot (`$0` Ready)**:
+   - Core CTA & execution are 100% local math—no AI key is needed to trade or backtest;
+   - Optionally connect local **Ollama ($0)** or **DeepSeek / OpenAI / Gemini / OpenRouter** under **Settings → AI Models**, or run `pquant agent init --client all` to wire Claude Code, Cursor, Codex, and 4 more AI coding agents via native STDIO MCP.
 
 ---
 
-## Step 6: Initialize Security Vault (PrismVault) & 2FA (Before Live Trading)
+## Step 5: PrismVault & Paper-to-Live Checklist
 
-Paper trading requires no Vault setup. Before storing live trading API keys or private keys:
-1. Open **Settings -> Security Vault & MFA**;
-2. Set your **Master Password (>=10 alphanumeric chars)**, **2 Security Questions**, scan the **offline Authenticator QR code**, and save your **`.pqkey`** recovery file offline;
-3. Never upload `.pqkey` to cloud drives or public repos. When sealed or when `KILL` is pressed, decrypted keys are immediately zeroed in RAM.
-
----
-
-## Step 7: Moving Safely from Paper to Live (4-Step Checklist)
-
-1. **Least-Privilege API Keys**: Enable **Read + Trade only**, disable **Withdrawals & Transfers**, and bind your local IP whitelist.
-2. **Read the Live Trading Manual**: Scroll through the mandatory **Live Trading Manual** inside the Arm Live modal and confirm.
-3. **Verify Caps & 2FA**: Double-check your capital/stake limits, enter your 6-digit Authenticator code, and type the confirmation phrase.
-4. **Keep `KILL` Within Reach**: Click red `KILL` (or run `prismquant kill`) anytime to halt all live execution instantly.
+Skip Vault setup while exploring Paper Mode. Before moving to live capital:
+1. **Initialize PrismVault**: Configure master password, scan TOTP QR code, and back up `.pqkey` offline under **Settings → Security Vault & MFA**;
+2. **Pass Soak & Go-Live Gates**: Verify `pquant soak status` and `pquant go-live check` report no blockers;
+3. **Least-Privilege API & Manual Ack**: Restrict exchange API keys to **Read + Trade ONLY** (no withdrawals) with IP whitelist, then read and acknowledge the **Live Trading Manual** inside the unlock modal;
+4. **Master the Emergency Halt**: Click red **`KILL`** or run `pquant kill` anytime to freeze entries in milliseconds and drop safely back to Paper Mode.
 
 ---
 
-## Step 8: Frequently Asked Questions (FAQ)
+## Step 6: Frequently Asked Questions (FAQ)
 
-- **Q1: PowerShell says `prismquant` is not recognized.**  
-  Run `.\.venv\Scripts\python.exe -m pip install --no-deps -e .`, add `.venv\Scripts` to your User `Path`, and open a **new** PowerShell window—or click **"Win .venv"** in **CLI & Live Manual** to copy an absolute-path command.
-- **Q2: Why is the engine flat / standing by?**  
-  Risk gates protect your capital whenever Net Edge is below threshold, during the 5-minute US open warmup window, or during a Hawkes loss-streak cooldown. Check the topbar status or notification bell for the exact reason.
-- **Q3: Schwab quotes or orders stopped working after 7 days.**  
-  Schwab refresh tokens expire every 7 days. Re-authorize in 30 seconds via **Settings -> Venues & Guides -> Charles Schwab** or `prismquant connect`.
-- **Q4: How do I reset paper trading balances?**  
-  Stop the paper engine and run `prismquant reset-paper` for US Equities (auto-archives your old ledger first), or click **Reset** in the Prediction Markets bar.
-- **Q5: How do I mute floating toast popups?**  
-  Click the top-right notification bell and toggle **Popups On** to **Muted** (events are still recorded quietly in the bell history).
+- **Q1: `pquant up` is not recognized in PowerShell?**  
+  Run `.\.venv\Scripts\python.exe -m pip install --no-deps -e .`, add `.venv\Scripts` to your user `Path`, and reopen PowerShell—or call `.\.venv\Scripts\prismquant.exe up --all-markets` directly.
+- **Q2: How do I auto-start the dashboard & dual-market engines on Windows login?**  
+  Register the `PrismQuant-AutoStart` scheduled task pointing to `scripts\autostart_up.ps1` (copy-paste template in `docs/commands/COMMANDS_EN.txt`, Section 1.3).
+- **Q3: Why does the engine stay flat instead of trading every few minutes?**  
+  Pure-Math CTA v3 enforces 12-hour rebalance throttling, choppy-market entry filters, funding crowding guards, and opening stabilization windows to avoid fee drag and low-edge whipsaws.
+- **Q4: Schwab quotes stopped working after a week?**  
+  Schwab OAuth refresh tokens expire every 7 days. Re-authorize under **Settings → Venues & Guides** or run `pquant connect`.
+- **Q5: How do I cleanly reset paper capital back to `$10,000`?**  
+  Run `pquant reset-paper` (archives old ledgers automatically). Prediction Market paper balance resets via its top-right **Reset** button.
+- **Q6: Where do I find system version, repository URL, and legal notices?**  
+  Open **Settings → About System** at the bottom of the settings sidebar for PrismQuant × Lumen OS 1.0 details, GitHub links, copyright, and risk disclosures.
