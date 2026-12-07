@@ -167,9 +167,15 @@ jobs:
           python - <<'PY'
           import os
           import pathlib
+          import re
           import sys
+          import tomllib
 
           version = os.environ["RELEASE_VERSION"]
+          raw_name = tomllib.loads(
+              pathlib.Path("pyproject.toml").read_text(encoding="utf-8")
+          )["project"]["name"]
+          dist_norm = re.sub(r"[-_.]+", "_", raw_name).lower()
           wheels = sorted(pathlib.Path("dist").glob("*.whl"))
           sdists = sorted(pathlib.Path("dist").glob("*.tar.gz"))
           if len(wheels) != 1 or len(sdists) != 1:
@@ -177,14 +183,14 @@ jobs:
                   f"::error::Expected exactly one wheel and one sdist, got "
                   f"{[p.name for p in wheels]} / {[p.name for p in sdists]}"
               )
-          expected_wheel_prefix = f"prismquant-{version}-"
-          expected_sdist = f"prismquant-{version}.tar.gz"
+          expected_wheel_prefix = f"{dist_norm}-{version}-"
+          expected_sdist = f"{dist_norm}-{version}.tar.gz"
           if not wheels[0].name.startswith(expected_wheel_prefix) or sdists[0].name != expected_sdist:
               sys.exit(
-                  f"::error::Artifact names do not match version {version}: "
+                  f"::error::Artifact names do not match {dist_norm} {version}: "
                   f"{wheels[0].name}, {sdists[0].name}"
               )
-          print(f"Artifacts OK for version {version}: {wheels[0].name}, {sdists[0].name}")
+          print(f"Artifacts OK for {raw_name} {version}: {wheels[0].name}, {sdists[0].name}")
           PY
 
       - name: Generate signed release manifest
@@ -225,7 +231,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: pypi
-      url: https://pypi.org/p/prismquant
+      url: https://pypi.org/p/prismquant-os
     permissions:
       id-token: write
       contents: read

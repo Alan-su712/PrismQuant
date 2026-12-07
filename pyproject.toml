@@ -3,7 +3,7 @@ requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "prismquant"
+name = "prismquant-os"
 version = "0.11.0"
 description = "PrismQuant — Spectral Manifold & Counterfactual Self-Evolving Multi-Venue Quant Terminal"
 readme = "README.md"

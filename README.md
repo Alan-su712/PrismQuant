@@ -51,7 +51,7 @@ Requires **Python 3.11+**. No broker account, no API keys, and no market-data su
 
 ```bash
 # 1. Install from PyPI (or from source: git clone https://github.com/Alan-su712/PrismQuant.git && pip install -e .)
-pip install prismquant
+pip install prismquant-os
 
 # 2. Export the interactive 0/35 Evidence & Falsification Ledger + seed local offline demo warehouse
 pquant evidence --html evidence.html
