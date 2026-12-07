@@ -162,6 +162,13 @@ def format_report(report: dict) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
+    for _stream in (sys.stdout, sys.stderr):
+        try:
+            _enc = getattr(_stream, "encoding", None)
+            if _enc and _enc.lower().replace("_", "-") != "utf-8" and hasattr(_stream, "reconfigure"):
+                _stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:  # noqa: BLE001
+            pass
     parser = argparse.ArgumentParser(description="只读前端可维护性审计")
     parser.add_argument("--root", default=".", help="仓库根目录（默认当前目录）")
     parser.add_argument("--json", action="store_true", help="输出 JSON")

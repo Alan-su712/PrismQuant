@@ -553,6 +553,13 @@ def _unseal_vault_with_args(
 
 
 def main(argv: list[str] | None = None) -> int:
+    for _stream in (sys.stdout, sys.stderr):
+        try:
+            _enc = getattr(_stream, "encoding", None)
+            if _enc and _enc.lower().replace("_", "-") != "utf-8" and hasattr(_stream, "reconfigure"):
+                _stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:  # noqa: BLE001
+            pass
     warnings.filterwarnings("ignore", message=r"The httpx module is deprecated.*")
     warnings.filterwarnings("ignore", message=r"schwab-py 2\.0 is coming.*")
     # authlib 导入时会自己加一条 always 过滤器，所以提前在静默状态下导入一次，之后不会再刷屏

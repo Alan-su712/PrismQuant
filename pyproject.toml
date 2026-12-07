@@ -87,6 +87,7 @@ quant_system = ["dashboard/*.html", "dashboard/*.svg", "dashboard/*.css", "dashb
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]
 markers = [
     "slow: 耗时较长的历史数据层全量扫描与封存校验测试",
 ]
