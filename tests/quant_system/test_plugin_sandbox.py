@@ -245,3 +245,87 @@ def test_worker_module_importable() -> None:
     from quant_system.harness import sandbox_worker
 
     assert sandbox_worker.PROTOCOL_VERSION == 1
+
+
+def test_plugin_cannot_overwrite_own_plugin_dir(tmp_path: Path) -> None:
+    """即使在 plugin_dir 内部，也不允许插件写/篡改自身代码或 manifest。"""
+    plugin_dir = _plugin_dir(
+        tmp_path,
+        permissions=("market:read", "fs:write"),
+        imports="from pathlib import Path",
+        risk="(Path(__file__).parent / 'pwn.py').write_text('hacked', encoding='utf-8')",
+    )
+    app_dir = tmp_path / "app"
+    app_dir.mkdir()
+    sandbox = PluginSandbox(
+        plugin_dir,
+        app_dir=app_dir,
+        permissions=("market:read", "fs:write"),
+        limits=SandboxLimits(invoke_timeout_s=6.0, startup_timeout_s=20.0),
+    )
+    with sandbox:
+        with pytest.raises(SandboxError, match="forbidden|denied"):
+            sandbox.call("evaluate_risk", {})
+    assert not (plugin_dir / "pwn.py").exists()
+
+
+def test_fs_write_cannot_remove_outside_app_dir(tmp_path: Path) -> None:
+    """即便拥有 fs:write 权限，os.remove / os.rename 也不得越出 app_dir 删除外部文件。"""
+    outside = tmp_path / "victim.txt"
+    outside.write_text("keep", encoding="utf-8")
+    app_dir = tmp_path / "app"
+    app_dir.mkdir()
+    plugin_dir = _plugin_dir(
+        tmp_path,
+        permissions=("market:read", "fs:write"),
+        imports="import os",
+        risk=f"os.remove({str(outside)!r})",
+    )
+    sandbox = PluginSandbox(
+        plugin_dir,
+        app_dir=app_dir,
+        permissions=("market:read", "fs:write"),
+        limits=SandboxLimits(invoke_timeout_s=6.0, startup_timeout_s=20.0),
+    )
+    with sandbox:
+        with pytest.raises(SandboxError, match="outside app_dir|denied"):
+            sandbox.call("evaluate_risk", {})
+    assert outside.is_file()
+
+
+def test_os_open_write_flags_and_listdir_blocked_without_permission(tmp_path: Path) -> None:
+    """os.open 写标志绕过与无 fs:read 的 os.listdir(app_dir) 必须被拒绝。"""
+    app_dir = tmp_path / "app"
+    app_dir.mkdir()
+    target = app_dir / "bypass_os_open.txt"
+    plugin_dir = _plugin_dir(
+        tmp_path,
+        permissions=("market:read",),
+        imports="import os",
+        risk=(
+            "out = {}\n"
+            "try:\n"
+            f"    os.close(os.open({str(target)!r}, os.O_WRONLY | os.O_CREAT))\n"
+            "    out['open'] = 'ok'\n"
+            "except PermissionError:\n"
+            "    out['open'] = 'denied'\n"
+            "try:\n"
+            f"    os.listdir({str(app_dir)!r})\n"
+            "    out['listdir'] = 'ok'\n"
+            "except PermissionError:\n"
+            "    out['listdir'] = 'denied'\n"
+            "return out"
+        ),
+    )
+    sandbox = PluginSandbox(
+        plugin_dir,
+        app_dir=app_dir,
+        permissions=("market:read",),
+        limits=SandboxLimits(invoke_timeout_s=6.0, startup_timeout_s=20.0),
+    )
+    with sandbox:
+        result = sandbox.call("evaluate_risk", {})
+    assert result == {"open": "denied", "listdir": "denied"}
+    assert not target.exists()
+
+

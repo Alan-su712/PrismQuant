@@ -334,7 +334,7 @@ def test_commercial_release_suite_and_pyproject_metadata() -> None:
         "CONTRIBUTING.md",
         "ARCHITECTURE.md",
         "README.md",
-        "README_EN.md",
+        "README_ZH_CN.md",
         "Dockerfile",
         "docker-compose.yml",
         ".github/workflows/ci.yml",

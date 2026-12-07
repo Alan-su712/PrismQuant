@@ -143,3 +143,40 @@ def test_runner_passes_fast_mode_flag(tmp_path: Path, monkeypatch: pytest.Monkey
     assert captured and captured[0]["fast_mode"] is True
     assert result["fast_mode"] is True
     assert result["skipped"] == []
+
+
+def test_warehouse_fingerprint_invalidates_on_wal_change(tmp_path: Path) -> None:
+    """DuckDB WAL 文件新增或变更时，缓存指纹必须立即变化。"""
+    db = tmp_path / "warehouse.duckdb"
+    db.write_bytes(b"main-db")
+    fp_no_wal = cta_cache.warehouse_fingerprint(db)
+    wal = tmp_path / "warehouse.duckdb.wal"
+    wal.write_bytes(b"wal-v1")
+    fp_wal_v1 = cta_cache.warehouse_fingerprint(db)
+    wal.write_bytes(b"wal-v2-longer")
+    fp_wal_v2 = cta_cache.warehouse_fingerprint(db)
+    assert fp_no_wal != fp_wal_v1
+    assert fp_wal_v1 != fp_wal_v2
+
+
+def test_runner_skips_caching_offline_deterministic_benchmark(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """离线合成基准结果不得写入 CTA 磁盘缓存。"""
+    calls: list[int] = []
+
+    def fake_service(**kwargs):
+        calls.append(1)
+        payload = _fake_cta_result()
+        payload["data_meta"] = {"source": "offline_deterministic_benchmark"}
+        return payload
+
+    monkeypatch.setattr("quant_system.research_os.service.run_pure_math_cta_service", fake_service)
+    monkeypatch.delenv(cta_cache.CACHE_ENV, raising=False)
+    cache_dir = tmp_path / "cache"
+
+    first = run_cta_backtest(limit=500, use_cache=True, cache_dir=cache_dir, output_path=tmp_path / "r1.json")
+    second = run_cta_backtest(limit=500, use_cache=True, cache_dir=cache_dir, output_path=tmp_path / "r2.json")
+    assert first["cache"]["skipped"] is True
+    assert second["cache"]["hit"] is False
+    assert len(calls) == 2
+
+
