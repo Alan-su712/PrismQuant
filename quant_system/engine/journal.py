@@ -81,6 +81,10 @@ def _sanitize_obj(value):
     return value
 
 
+_DAILY_JOURNAL_RE = re.compile(r"^\d{4}-\d{2}-\d{2}\.jsonl$")
+_DEFAULT_TRADE_EVENT_TYPES = frozenset({"fill", "order", "risk_reject", "error", "crash", "rebalance"})
+
+
 class Journal:
     """线程/单进程安全追加写入每日 JSONL 日志。"""
 
@@ -107,10 +111,18 @@ class Journal:
                 fh.write(line)
         return entry
 
-    def recent_events(self, limit: int = 50) -> list[dict]:
+    def _daily_journal_files(self) -> list[Path]:
         if not self.logs_dir.is_dir():
             return []
-        files = sorted(self.logs_dir.glob("*.jsonl"))
+        return sorted(
+            p for p in self.logs_dir.glob("*.jsonl")
+            if _DAILY_JOURNAL_RE.match(p.name)
+        )
+
+    def recent_events(self, limit: int = 50) -> list[dict]:
+        files = self._daily_journal_files()
+        if not files:
+            return []
         rows: list[dict] = []
         for path in reversed(files):
             try:
@@ -126,4 +138,35 @@ class Journal:
                     continue
                 if len(rows) >= limit:
                     return list(reversed(rows))
+        return list(reversed(rows))
+
+    def recent_trade_events(
+        self,
+        limit: int = 25,
+        *,
+        event_types: set[str] | frozenset[str] | tuple[str, ...] | None = None,
+        max_days: int = 5,
+    ) -> list[dict]:
+        """提取近期关键交易/风控/异常事件，防止每分钟 loop 心跳将其冲出前端通知窗。"""
+        files = self._daily_journal_files()
+        if not files or limit <= 0:
+            return []
+        allowed = frozenset(event_types) if event_types is not None else _DEFAULT_TRADE_EVENT_TYPES
+        rows: list[dict] = []
+        for path in reversed(files[-max(1, int(max_days)):]):
+            try:
+                lines = path.read_text(encoding="utf-8").splitlines()
+            except OSError:
+                continue
+            for line in reversed(lines):
+                if not line.strip():
+                    continue
+                try:
+                    item = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(item, dict) and str(item.get("event") or "") in allowed:
+                    rows.append(item)
+                    if len(rows) >= limit:
+                        return list(reversed(rows))
         return list(reversed(rows))

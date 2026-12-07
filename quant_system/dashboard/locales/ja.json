@@ -982,7 +982,17 @@
     "about_upd_tok_ph": "github_pat_... を貼付（空欄で既存の暗号化 Token を維持）",
     "about_upd_sw_auto": "バックグラウンド ETag 自動確認を有効化（ゼロ枠）",
     "about_upd_sw_notify": "新バージョン検出時に通知センターへ通知",
-    "about_upd_btn_save": "更新設定を暗号化保存"
+    "about_upd_btn_save": "更新設定を暗号化保存",
+    "risk_us23h_group": "米国株 5×23時間取引・時間外保護",
+    "lbl_us_session_mode": "米国株 取引セッションモード",
+    "desc_us_session_mode": "5×23は夜間(21:00–04:00)/プレ/通常/アフターをカバーし、20:00–21:00 ETの保守時間帯を自動除外。時間外は指値限定。",
+    "lbl_ext_spread": "時間外 / 夜間 最大スプレッド遮断 (bps)",
+    "desc_ext_spread": "通常時間外の独立スプレッド保護閾値（左：プレ/アフター、右：夜間）。",
+    "lbl_ext_scale": "時間外 / 夜間 新規建てポジション縮小率",
+    "desc_ext_scale": "薄商い時間帯は自動で縮小建玉（既定 0.75 / 0.50）し、通常開場後に100%へ補完。損切り決済は縮小なし。",
+    "lbl_ext_offset_buf": "時間外指値オフセット上限 (bps) / オークション緩衝",
+    "desc_ext_offset_buf": "時間外の強気な指値追随を制限し、寄付き・引けオークション急変時の新規建てを一時停止。",
+    "about_btn_evidence": "反証台帳 ↗"
   },
   "phrases": {
     "Buy": "買い",

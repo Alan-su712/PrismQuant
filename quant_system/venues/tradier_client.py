@@ -285,6 +285,7 @@ class TradierClient:
         return out
 
     def place_limit(self, *args: Any, **kwargs: Any) -> str:
+        session_phase = str(kwargs.pop("session_phase", "") or "").strip().lower()
         acct, sym, side, qty, limit_price = unpack_place_limit_args(*args, **kwargs)
         aid = self._resolve_account_id(acct)
         clean_sym = str(sym or "").strip().upper()
@@ -294,6 +295,7 @@ class TradierClient:
         int_qty = int(round(qty))
         if int_qty <= 0 or limit_price <= 0:
             raise BrokerError("rejected", "Tradier 股票下单仅支持正整数股数且限价必须大于 0")
+        duration = "pre" if session_phase == "pre_market" else ("post" if session_phase in {"after_hours", "overnight"} else "day")
         res = self._request(
             "POST",
             f"/v1/accounts/{urllib.parse.quote(aid, safe='')}/orders",
@@ -303,7 +305,7 @@ class TradierClient:
                 "side": clean_side,
                 "quantity": int_qty,
                 "type": "limit",
-                "duration": "day",
+                "duration": duration,
                 "price": f"{limit_price:.2f}",
             },
         )

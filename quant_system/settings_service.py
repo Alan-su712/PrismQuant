@@ -438,6 +438,7 @@ def apply_settings_update(
         "llm_json_fallback",
         "market_track",
         "venue",
+        "us_session_mode",
         "strategy_mode",
         "benchmark_symbol",
         "paper_capital_usd",

@@ -982,7 +982,17 @@
     "about_upd_tok_ph": "Collez github_pat_... (laisser vide pour conserver)",
     "about_upd_sw_auto": "Activer la vérification ETag en arrière-plan",
     "about_upd_sw_notify": "Notifier les nouvelles versions dans le centre",
-    "about_upd_btn_save": "Enregistrer les paramètres chiffrés"
+    "about_upd_btn_save": "Enregistrer les paramètres chiffrés",
+    "risk_us23h_group": "Trading US 5×23h & Garde Microstructure",
+    "lbl_us_session_mode": "Mode de session actions US",
+    "desc_us_session_mode": "5×23 couvre Overnight (21h–04h), Pré/Régulier/Post-marché et exclut la maintenance 20h–21h ET ; ordres Limite seuls hors RTH.",
+    "lbl_ext_spread": "Spread max Pré/Post & Overnight (bps)",
+    "desc_ext_spread": "Coupe-circuits de spread dédiés hors RTH (gauche : Pré/Post, droite : Overnight).",
+    "lbl_ext_scale": "Réduction de taille Pré/Post & Overnight",
+    "desc_ext_scale": "Réduit les nouvelles entrées en faible liquidité (0.75 / 0.50) et complète à 100 % en RTH ; les stops restent intégraux.",
+    "lbl_ext_offset_buf": "Plafond offset limite (bps) / Tampon enchères",
+    "desc_ext_offset_buf": "Plafonne l’agressivité limite hors RTH et suspend les entrées pendant les pics d’enchères ouverture/clôture.",
+    "about_btn_evidence": "Registre de Preuves ↗"
   },
   "phrases": {
     " · Safe-Paused": " · En pause sûre",

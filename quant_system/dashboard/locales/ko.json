@@ -982,7 +982,17 @@
     "about_upd_tok_ph": "github_pat_... 붙여넣기 (비워두면 저장된 Token 유지)",
     "about_upd_sw_auto": "백그라운드 ETag 자동 확인 활성화 (할당량 0)",
     "about_upd_sw_notify": "새 버전 발견 시 알림 센터로 푸시",
-    "about_upd_btn_save": "업데이트 설정 암호화 저장"
+    "about_upd_btn_save": "업데이트 설정 암호화 저장",
+    "risk_us23h_group": "미국주식 5×23시간 거래 및 시간외 보호",
+    "lbl_us_session_mode": "미국주식 거래 세션 모드",
+    "desc_us_session_mode": "5×23은 야간(21:00–04:00)/프리/정규/애프터를 지원하며 20:00–21:00 ET 점검 창을 자동 제외. 시간외는 지정가 전용.",
+    "lbl_ext_spread": "프리·애프터 / 야간 최대 스프레드 차단 (bps)",
+    "desc_ext_spread": "정규장 외 유동성 블랙홀 방지용 독립 스프레드 상한(좌: 프리/애프터, 우: 야간).",
+    "lbl_ext_scale": "프리·애프터 / 야간 신규 진입 비중 축소",
+    "desc_ext_scale": "저유동성 시간대 자동 분할 축소 진입(기본 0.75 / 0.50) 후 정규장 개장 시 100% 보충; 보호 손절은 축소 없음.",
+    "lbl_ext_offset_buf": "시간외 지정가 오프셋 상한 (bps) / 동시호가 버퍼",
+    "desc_ext_offset_buf": "시간외 추격 지정가를 제한하고 시가·종가 동시호가 스파이크 구간 신규 진입을 일시 중단.",
+    "about_btn_evidence": "반증 원장 ↗"
   },
   "phrases": {
     "Connected": "연결됨",

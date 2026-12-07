@@ -34,6 +34,8 @@ class PaperBroker(LedgerBookkeepingMixin):
         margin_rate_annual: float = 0.065,
         fee_bps: float = 0.0,
         max_order_age_loops: int = 2,
+        extended_extra_slip_bps: float = 0.0,
+        overnight_extra_slip_bps: float = 0.0,
     ) -> None:
         self.ledger_path = Path(ledger_path or PAPER_LEDGER_PATH)
         self._initial_capital = float(initial_capital)
@@ -41,9 +43,13 @@ class PaperBroker(LedgerBookkeepingMixin):
         lev = float(max_gross_leverage)
         rate = float(margin_rate_annual)
         fbps = float(fee_bps)
+        ext_slip = float(extended_extra_slip_bps)
+        ov_slip = float(overnight_extra_slip_bps)
         self._max_gross_leverage = max(1.0, lev) if math.isfinite(lev) else 1.0
         self._margin_rate_annual = max(0.0, rate) if math.isfinite(rate) else 0.065
         self._fee_bps = max(0.0, fbps) if math.isfinite(fbps) else 0.0
+        self._extended_extra_slip_bps = max(0.0, ext_slip) if math.isfinite(ext_slip) else 0.0
+        self._overnight_extra_slip_bps = max(0.0, ov_slip) if math.isfinite(ov_slip) else 0.0
         self._max_order_age_loops = max(1, int(max_order_age_loops))
         self._last_quotes: dict[str, Quote] = {}
         self._ledger = self._load_or_init()
@@ -234,6 +240,8 @@ class PaperBroker(LedgerBookkeepingMixin):
         positions = self._ledger.setdefault("positions", {})
         fills = self._ledger.setdefault("fills", [])
 
+        from quant_system.calendar import is_crypto_symbol, us_session_phase
+
         for order in self._ledger.get("open_orders", []):
             sym = str(order["symbol"])
             side = str(order["side"])
@@ -241,12 +249,20 @@ class PaperBroker(LedgerBookkeepingMixin):
             limit = float(order["limit_price"])
             quote = quotes.get(sym)
             fill_price: float | None = None
+            phase = "crypto_24_7" if is_crypto_symbol(sym) else us_session_phase(now)
+            extra_slip_bps = 0.0
+            if phase == "overnight":
+                extra_slip_bps = self._overnight_extra_slip_bps
+            elif phase in {"pre_market", "after_hours"}:
+                extra_slip_bps = self._extended_extra_slip_bps
 
             if quote is not None:
                 if side == "BUY" and quote.ask > 0 and quote.ask <= limit + 1e-9:
-                    fill_price = round(quote.ask, 4)
+                    raw_fill = quote.ask * (1.0 + extra_slip_bps / 10_000.0) if extra_slip_bps > 0.0 else quote.ask
+                    fill_price = round(min(raw_fill, limit), 4)
                 elif side == "SELL" and quote.bid > 0 and quote.bid >= limit - 1e-9:
-                    fill_price = round(quote.bid, 4)
+                    raw_fill = quote.bid * (1.0 - extra_slip_bps / 10_000.0) if extra_slip_bps > 0.0 else quote.bid
+                    fill_price = round(max(raw_fill, limit), 4)
 
             if fill_price is not None:
                 if side == "BUY":
@@ -287,6 +303,7 @@ class PaperBroker(LedgerBookkeepingMixin):
                             "price": fill_price,
                             "notional": round(cost, 4),
                             "timestamp": now.isoformat(),
+                            "session_phase": phase,
                         }
                         if fee > 0.0:
                             fill_row["fee"] = round(fee, 6)
@@ -316,6 +333,7 @@ class PaperBroker(LedgerBookkeepingMixin):
                             "price": fill_price,
                             "notional": round(proceeds, 4),
                             "timestamp": now.isoformat(),
+                            "session_phase": phase,
                         }
                         if fee > 0.0:
                             fill_row["fee"] = round(fee, 6)
