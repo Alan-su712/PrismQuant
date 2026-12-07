@@ -132,3 +132,30 @@ def test_build_default_specs_flags():
     assert "--port" in specs["dashboard"].argv and "8811" in specs["dashboard"].argv
     assert "--open" in specs["dashboard"].argv
     assert specs["paper"].argv[-1].endswith("paper")
+
+
+def test_build_default_specs_all_markets():
+    specs = {spec.name: spec for spec in svc.build_default_specs(port=8770, all_markets=True)}
+    assert set(specs) == {"dashboard", "paper", "crypto_paper"}
+    assert specs["paper"].restartable is True
+    assert specs["crypto_paper"].restartable is True
+    assert "crypto-paper" in specs["crypto_paper"].argv
+
+
+def test_healthy_and_restart_persists_count_and_started_at(tmp_path):
+    supervisor = svc.InitSupervisor(app_dir=tmp_path)
+    spec = svc.ServiceSpec(name="worker", argv=_sleep_cmd(30))
+    supervisor.start(spec, attach=False)
+    try:
+        assert supervisor.healthy("worker") is True
+        new_state, delay = supervisor.restart(spec, timestamp=1_700_000_999.0)
+        assert delay == 2.0
+        assert new_state.restarts == 1
+        assert new_state.started_at == 1_700_000_999.0
+        persisted = svc.read_state(tmp_path)["services"]["worker"]
+        assert persisted["restarts"] == 1
+        assert persisted["started_at"] == 1_700_000_999.0
+    finally:
+        supervisor.stop_all()
+
+

@@ -205,3 +205,47 @@ def test_go_live_check_blocks_when_credentials_fail(tmp_path: Path) -> None:
     assert "credentials" in evidence["blocking_failures"]
     text = go_live.format_report_text(evidence)
     assert "NOT READY" in text
+
+
+def test_credential_check_only_requires_active_venue(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """只启用单一交易所（如 binance）时，不应强制要求配齐 bybit/okx 凭据。"""
+    cfg = UserRuntimeConfig()
+    cfg.crypto_venue = "binance"
+
+    def fake_has_secret(name: str, path=None) -> bool:
+        return name in {"binance_api_key", "binance_api_secret"}
+
+    monkeypatch.setattr("quant_system.secrets_store.has_secret", fake_has_secret)
+    monkeypatch.setattr("quant_system.secrets_store.get_vault_for_path", lambda _p: None)
+
+    chk = go_live._credential_check(cfg, tmp_path / "secrets.json")
+    assert chk.ok is True
+    assert "binance" in chk.detail
+
+
+def test_soak_equity_58pct_loss_must_fail_and_go_live_guards(tmp_path: Path) -> None:
+    """跨日净值亏 58% 必 FAIL；go_live 校验 dd_stop > 0、interval > 0 与 kill_on_critical=True。"""
+    records = [
+        soak.build_record(
+            trading_date=f"2026-11-{i + 1:02d}",
+            equity=10_000.0 - i * 200.0,
+            trades=1,
+            max_drawdown_pct=0.0,
+        )
+        for i in range(30)
+    ]
+    verdict = soak.evaluate_soak(records, min_days=30, max_drawdown_pct=12.0)
+    assert verdict["ok"] is False
+    assert verdict["max_drawdown_pct"] == pytest.approx(58.0, abs=1e-4)
+
+    cfg = UserRuntimeConfig()
+    cfg.futures_live_capital_cap_usd = 100.0
+    cfg.crypto_live_max_dd_stop_pct = 0.0
+    assert go_live._risk_caps_check(cfg).ok is False  # noqa: SLF001
+
+    cfg.crypto_reconcile_enabled = True
+    cfg.crypto_reconcile_interval_seconds = 30.0
+    cfg.crypto_reconcile_kill_on_critical = False
+    assert go_live._reconcile_check(cfg).ok is False  # noqa: SLF001
+
+

@@ -244,3 +244,34 @@ def test_force_creates_missing_target_directory(tmp_path: Path, source_repo: dic
     assert payload["ok"] is True
     assert (target / "README.md").is_file()
     assert not (target / "research" / "data_layer").exists()
+
+
+def test_keeps_guard_py_and_drops_internal_org_docs(tmp_path: Path, source_repo: dict[str, object]) -> None:
+    """公开导出必须保留 research/data_layer/guard.py，同时排除内部筹备文档与 .env。"""
+    source = source_repo["repo"]
+    env = source_repo["env"]
+    extra_files = {
+        "research/data_layer/__init__.py": "",
+        "research/data_layer/guard.py": "def ensure_parquet_max(*a, **kw): pass\n",
+        "docs/ORG_SETUP.md": "# internal org checklist\n",
+        "docs/LAUNCH_PLAYBOOK.md": "# internal launch playbook\n",
+        "docs/PUBLIC_README_DRAFT.md": "# draft\n",
+        ".env": "SECRET=123\n",
+    }
+    for rel, content in extra_files.items():
+        p = source / rel  # type: ignore[operator]
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(content, encoding="utf-8")
+    assert _git(source, env, "add", "-A").returncode == 0  # type: ignore[arg-type]
+    assert _git(source, env, "commit", "--quiet", "-m", "add guard and internal docs").returncode == 0  # type: ignore[arg-type]
+
+    target = tmp_path / "public-guard-check"
+    result = _run_seed(source, env, target, "--json")  # type: ignore[arg-type]
+    assert result.returncode == 0, result.stderr
+    assert (target / "research" / "data_layer" / "guard.py").is_file()
+    assert (target / "research" / "data_layer" / "__init__.py").is_file()
+    assert not (target / "research" / "data_layer" / "x.parquet").exists()
+    assert not (target / "docs" / "ORG_SETUP.md").exists()
+    assert not (target / "docs" / "LAUNCH_PLAYBOOK.md").exists()
+    assert not (target / "docs" / "PUBLIC_README_DRAFT.md").exists()
+    assert not (target / ".env").exists()
