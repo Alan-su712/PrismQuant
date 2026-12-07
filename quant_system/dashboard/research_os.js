@@ -67,7 +67,7 @@
   }
 
   function _isEn() {
-    return typeof _curLang !== 'undefined' && _curLang === 'en';
+    return typeof isNonZhLang === 'function' ? isNonZhLang() : (typeof _curLang !== 'undefined' && _curLang !== 'zh-CN' && _curLang !== 'zh-TW');
   }
 
   function _L(cn, en) {
@@ -85,7 +85,73 @@
   };
 
   function _csFactorLabel(id, cnFallback) {
-    return _L(cnFallback || id, _CS_FACTOR_EN[id] || cnFallback || id);
+    let en = _CS_FACTOR_EN[id];
+    if (!en && cnFallback) {
+      const cn = String(cnFallback);
+      if (cn.includes('CSMOM') || cn.includes('截面动量')) en = _CS_FACTOR_EN.csmom_vol_adj;
+      else if (cn.includes('TSMOM') || cn.includes('时序动量')) en = _CS_FACTOR_EN.tsmom_multi;
+      else if (cn.includes('订单流') || cn.includes('OFI')) en = _CS_FACTOR_EN.orderflow_momentum;
+      else if (cn.includes('持仓量') || cn.includes('资金费')) en = _CS_FACTOR_EN.oi_funding_momentum;
+      else if (cn.includes('残差')) en = _CS_FACTOR_EN.residual_momentum;
+      else if (cn.includes('熵') || cn.includes('脉冲')) en = _CS_FACTOR_EN.micro_entropy_pulse;
+    }
+    return _L(cnFallback || id, en || cnFallback || id);
+  }
+
+  const _RECIPE_EN_BY_ID = {
+    balanced: 'Balanced Multi-Factor',
+    momentum_lead: 'CS × TSMOM Momentum Lead',
+    orderflow_micro: 'Micro Orderflow Lead',
+    defensive_wide: 'Wide Defensive Diversification',
+    low_friction_mtf_v1: 'Low-Friction Band × MTF Filter',
+    low_friction_band8: 'Deep Turnover Buffer × Momentum',
+    low_friction_mtf_1h_v2: 'Low-Friction 1h MTF CTA',
+    low_friction_mtf_1h_v3_derivs: 'Low-Friction 1h/4h/1d Derivs CTA v3',
+  };
+
+  const _RECIPE_EN_BY_CN = {
+    '均衡全维配方': 'Balanced Multi-Factor',
+    '截面×时序动量主导': 'CS × TSMOM Momentum Lead',
+    '微观订单流主导': 'Micro Orderflow Lead',
+    '宽池分散防御型': 'Wide Defensive Diversification',
+    '低换手死区×多周期滤波': 'Low-Friction Band × MTF Filter',
+    '深度换手缓冲×动量共振': 'Deep Turnover Buffer × Momentum',
+  };
+
+  function _recipeLabel(id, cn, en) {
+    const resolvedEn = en || _RECIPE_EN_BY_ID[id] || _RECIPE_EN_BY_CN[String(cn || '').trim()] || id || cn || '--';
+    return _L(cn || id || '--', resolvedEn);
+  }
+
+  function _auditTextLocalized(cnText, enExplicit) {
+    const raw = String(cnText || '');
+    if (!_isEn()) return raw;
+    if (enExplicit && String(enExplicit).trim()) return String(enExplicit).trim();
+    if (!raw) return '';
+    // Translate deterministic backend Chinese reviewer headlines and hypotheses for legacy persisted runs
+    let m;
+    if ((m = raw.match(/样本外盲测表现稳健（OOS\s*夏普\s*([+-]?\d+(?:\.\d+)?)）/)) !== null) {
+      return `Robust out-of-sample performance (OOS Sharpe ${m[1]}); cleared for paper forward validation`;
+    }
+    if ((m = raw.match(/存在温和统计边缘（OOS\s*夏普\s*([+-]?\d+(?:\.\d+)?)）/)) !== null) {
+      return `Modest statistical edge (OOS Sharpe ${m[1]}); further turnover and friction reduction advised`;
+    }
+    if ((m = raw.match(/20%\s*样本外盲测未过关（OOS\s*夏普\s*([+-]?\d+(?:\.\d+)?)）/)) !== null) {
+      return `Failed 20% out-of-sample gate (OOS Sharpe ${m[1]}); live deployment blocked`;
+    }
+    if (raw.includes('数据级别或样本深度不足')) {
+      return 'Insufficient data richness or sample depth; not eligible for live execution';
+    }
+    if (raw.includes('拉长调仓周期') && raw.includes('换手缓冲区')) {
+      return 'Extend rebalance interval (e.g. 4 → 8–12 bars) and add a no-trade buffer (exit_z < entry_z * 0.3) to cut 40%+ fee and slippage drag.';
+    }
+    if (raw.includes('纯截面多空') && raw.includes('TSMOM')) {
+      return 'Benchmark pure cross-sectional L/S against top-20% CS + positive TSMOM filter, staying flat in choppy range regimes to avoid whipsaws.';
+    }
+    if (raw.includes('DuckDB') && raw.includes('正交因子')) {
+      return 'Sync at least 3,000–5,000 L3 bars with real orderflow, OI, and funding rates in DuckDB before orthogonalizing factors (keep |r| < 0.70).';
+    }
+    return raw;
   }
 
   function _regimeLabel(regimeKey, cnFallback, enFallback) {
@@ -181,7 +247,8 @@
     const pw = parent ? Math.floor(parent.clientWidth - (isPdp ? 14 : 2)) : 0;
     const w = Math.max(140, pw > 60 ? pw : Math.floor(canvas.clientWidth || 620));
     const ph = parent && !isPdp ? Math.floor(parent.clientHeight || 0) : 0;
-    const h = Math.max(minH || 220, ph > 60 ? ph : (minH || 240));
+    // Respect explicit wrapper height when present so bottom axis labels never overflow clipped containers
+    const h = ph > 60 ? ph : (minH || 240);
     const dpr = Math.min(2, window.devicePixelRatio || 1);
     canvas.width = Math.round(w * dpr);
     canvas.height = Math.round(h * dpr);
@@ -1911,13 +1978,13 @@
 
   function _drawCsCurvesCanvas(curves) {
     const canvas = document.getElementById('rosCsCurvesCanvas');
-    const setup = _setupCanvas(canvas, 280);
+    const setup = _setupCanvas(canvas, 256);
     if (!setup || !curves.length) return;
     const { ctx, w, h } = setup;
     const isLight = _isLight();
     ctx.clearRect(0, 0, w, h);
 
-    const padL = 56, padR = 18, padT = 30, padB = 24;
+    const padL = 56, padR = 18, padT = 30, padB = 26;
     const pw = w - padL - padR, ph = h - padT - padB;
     const vals = [];
     curves.forEach((c) => { vals.push(c.q1, c.q_top, c.ls_eq, c.cta_top_eq); });
@@ -1983,13 +2050,13 @@
 
   function _drawCsIcCanvas(series) {
     const canvas = document.getElementById('rosCsIcCanvas');
-    const setup = _setupCanvas(canvas, 280);
+    const setup = _setupCanvas(canvas, 256);
     if (!setup || !series.length) return;
     const { ctx, w, h } = setup;
     const isLight = _isLight();
     ctx.clearRect(0, 0, w, h);
 
-    const padL = 44, padR = 46, padT = 18, padB = 20;
+    const padL = 44, padR = 52, padT = 18, padB = 24;
     const pw = w - padL - padR, ph = h - padT - padB;
     const ics = series.map((s) => Number(s.ic || 0));
     const cums = series.map((s) => Number(s.cum_ic || 0));
@@ -2030,10 +2097,10 @@
     ctx.textAlign = 'right';
     ctx.fillText('+' + maxAbs.toFixed(2), padL - 4, padT + 8);
     ctx.fillText('0.00', padL - 4, y0 + 3);
-    ctx.fillText('-' + maxAbs.toFixed(2), padL - 4, h - padB);
+    ctx.fillText('-' + maxAbs.toFixed(2), padL - 4, Math.min(h - 6, h - padB + 4));
     ctx.textAlign = 'left'; ctx.fillStyle = '#3b82f6';
     ctx.fillText('Cum ' + cHi.toFixed(1), w - padR + 4, padT + 8);
-    ctx.fillText('Cum ' + cLo.toFixed(1), w - padR + 4, h - padB);
+    ctx.fillText('Cum ' + cLo.toFixed(1), w - padR + 4, Math.min(h - 6, h - padB + 4));
   }
 
   /* ==================== 渲染器 7：纯数学多资产 CTA (80/20 OOS) + LLM 科研审稿官 ==================== */
@@ -2946,8 +3013,11 @@
           ? _L('价值区上移', 'VA Shift Up')
           : (fp.va_direction === 'down_shift' ? _L('价值区下移', 'VA Shift Down') : _L('价值区震荡', 'VA Range'));
         const hist = (st.history || []).slice(0, 6);
-        const hyps = (audit.next_math_hypotheses || []).slice(0, 3);
-        const leadHyp = hyps[0] || audit.headline || _L('保持纯数学 80/20 盲测纪律，持续追踪摩擦损耗。', 'Maintain 80/20 OOS discipline and monitor friction drag.');
+        const hypsRaw = (audit.next_math_hypotheses || []).slice(0, 3);
+        const hypsEn = (audit.next_math_hypotheses_en || []).slice(0, 3);
+        const hyps = hypsRaw.map((h, i) => _auditTextLocalized(h, hypsEn[i]));
+        const headlineLoc = _auditTextLocalized(audit.headline || '', audit.headline_en || '');
+        const leadHyp = hyps[0] || headlineLoc || _L('保持纯数学 80/20 盲测纪律，持续追踪摩擦损耗。', 'Maintain 80/20 OOS discipline and monitor friction drag.');
 
         const histHtml = hist.length
           ? `<details class="ros-ai-hist"><summary>${_L(`查看审稿详情与历史巡航台账（${hist.length} 轮）`, `Audit Details & Cruise History (${hist.length} runs)`)}</summary>` +
@@ -2955,14 +3025,14 @@
               ? `<div class="ros-ai-hyps-full">${hyps.map((h, i) => `<div><b>${_L(`建议 ${i + 1}：`, `Note ${i + 1}: `)}</b>${_esc(h)}</div>`).join('')}</div>`
               : '') +
             `<table class="ros-split-table"><thead><tr><th>${_L('完成时间 (UTC)', 'Finished (UTC)')}</th><th>${_L('市场', 'Market')}</th><th>${_L('胜出数学配方', 'Winning Recipe')}</th><th>${_L('20% OOS 收益', '20% OOS Ret')}</th><th>${_L('20% Sharpe', '20% SR')}</th><th>${_L('总评', 'Grade')}</th><th>${_L('耗时', 'Elapsed')}</th></tr></thead><tbody>` +
-            hist.map((h) => `<tr><td>${_esc(String(h.finished_utc || '').replace('T', ' '))}</td><td>${h.market === 'tradfi' ? _L('美股', 'US') : _L('加密', 'Crypto')}</td><td><b>${_esc(h.recipe_cn)}</b></td><td class="${h.oos_return_pct >= 0 ? 'pos' : 'neg'}">${h.oos_return_pct >= 0 ? '+' : ''}${_fmtNum(h.oos_return_pct, 2)}%</td><td>${_fmtNum(h.oos_sharpe, 2)}</td><td><b>${_esc(h.grade)}</b></td><td>${_fmtNum(h.elapsed_sec, 1)}s</td></tr>`).join('') +
+            hist.map((h) => `<tr><td>${_esc(String(h.finished_utc || '').replace('T', ' '))}</td><td>${h.market === 'tradfi' ? _L('美股', 'US') : _L('加密', 'Crypto')}</td><td><b>${_esc(_recipeLabel(h.recipe_id, h.recipe_cn, h.recipe_en))}</b></td><td class="${h.oos_return_pct >= 0 ? 'pos' : 'neg'}">${h.oos_return_pct >= 0 ? '+' : ''}${_fmtNum(h.oos_return_pct, 2)}%</td><td>${_fmtNum(h.oos_sharpe, 2)}</td><td><b>${_esc(h.grade)}</b></td><td>${_fmtNum(h.elapsed_sec, 1)}s</td></tr>`).join('') +
             `</tbody></table></details>`
           : '';
 
-        const leaderName = cs.leader ? _csFactorLabel(cs.leader.id, cs.leader.name_cn) : 'CSMOM';
-        const regName = _regimeLabel(reg.regime, reg.label_cn, reg.label_en);
+        const leaderName = cs.leader ? _csFactorLabel(cs.leader.factor_id || cs.leader.id, cs.leader.name_cn) : 'CSMOM';
+        const regName = _regimeLabel(reg.current_regime || reg.regime, reg.label_cn, reg.label_en);
         const rcpObj = cta.selected_recipe || {};
-        const rcpName = _L(rcpObj.label_cn || rcpObj.id || '--', rcpObj.label_en || rcpObj.id || rcpObj.label_cn || '--');
+        const rcpName = _recipeLabel(rcpObj.id, rcpObj.label_cn, rcpObj.label_en);
 
         repEl.innerHTML =
           `<div class="ros-ai-kpi-grid">` +
@@ -2988,7 +3058,7 @@
             `</div>` +
           `</div>` +
           `<div class="ros-ai-foot-strip">` +
-            `<div class="ros-ai-foot-note"><b>${_L('AI 审稿官结论：', 'AI Reviewer Verdict: ')}</b>${_esc(audit.headline || '')} — ${_esc(leadHyp)}</div>` +
+            `<div class="ros-ai-foot-note"><b>${_L('AI 审稿官结论：', 'AI Reviewer Verdict: ')}</b>${_esc(headlineLoc)} — ${_esc(leadHyp)}</div>` +
             histHtml +
           `</div>`;
       }

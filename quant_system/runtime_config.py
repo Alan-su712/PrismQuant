@@ -1036,13 +1036,16 @@ def _clean_auth_header_name(raw: object, default: str = "Authorization") -> str:
     return cleaned[:48] or default
 
 
+SUPPORTED_LANGUAGES: tuple[str, ...] = ("zh-CN", "zh-TW", "en", "ja", "ko", "de", "fr", "es")
+
+
 @dataclass
 class UserRuntimeConfig:
     """用户可视化与开发者命令行共用的运行期配置。"""
 
     ui_mode: str = "dev"  # "dev" | "beginner"
-    language: str = "zh-CN"  # Web UI: "zh-CN" | "zh-TW" | "en"
-    cli_language: str = "en"  # Developer CLI default English: "en" | "zh-CN" | "zh-TW"
+    language: str = "zh-CN"  # Web UI: zh-CN | zh-TW | en | ja | ko | de | fr | es
+    cli_language: str = "en"  # Developer CLI default English: en | zh-CN | zh-TW | ja | ko | de | fr | es
     theme_pref: str = "light"  # "light" | "dark" | "system"
     dashboard_poll_seconds: int = 5
     display_timezone: str = "Asia/Shanghai"  # "Asia/Shanghai" | "America/New_York" | "UTC"
@@ -1188,10 +1191,10 @@ class UserRuntimeConfig:
         self.ui_mode = mode if mode in {"dev", "beginner"} else "dev"
 
         lang = str(self.language or "zh-CN").strip()
-        self.language = lang if lang in {"zh-CN", "zh-TW", "en"} else "zh-CN"
+        self.language = lang if lang in SUPPORTED_LANGUAGES else "zh-CN"
 
         cli_lang = str(self.cli_language or "en").strip()
-        self.cli_language = cli_lang if cli_lang in {"en", "zh-CN", "zh-TW"} else "en"
+        self.cli_language = cli_lang if cli_lang in SUPPORTED_LANGUAGES else "en"
 
         tpref = str(self.theme_pref or "light").strip().lower()
         self.theme_pref = tpref if tpref in {"light", "dark", "system"} else "light"
@@ -1784,8 +1787,38 @@ def _load_runtime_config_unlocked(cfg_path: Path) -> UserRuntimeConfig:
     return UserRuntimeConfig.from_dict(raw if isinstance(raw, dict) else None)
 
 
-def _save_runtime_config_unlocked(cfg: UserRuntimeConfig, cfg_path: Path) -> UserRuntimeConfig:
+def _is_broad_universe_risk_override(ro: dict[str, Any] | None) -> bool:
+    """识别历史宽基策略（如 broad_quant_50）残留的极小单仓上限与超大持仓数覆写。"""
+    if not isinstance(ro, dict) or not ro:
+        return False
+    mp_pct = finite_float(ro.get("max_position_pct"))
+    mp_cnt = finite_float(ro.get("max_positions"))
+    return (mp_pct is not None and mp_pct <= 0.05 + 1e-9) and (mp_cnt is not None and mp_cnt >= 30.0)
+
+
+def _strip_mismatched_risk_overrides(cfg: UserRuntimeConfig, *, prev_strategy_mode: str | None = None) -> None:
+    """策略切换或切至 pure_math_cta 时清理不匹配的宽基残留 risk_overrides，避免仓位被锁死在 3%。"""
+    ro = cfg.risk_overrides
+    if not isinstance(ro, dict) or not ro:
+        return
+    switched = prev_strategy_mode is not None and str(prev_strategy_mode).strip() != str(cfg.strategy_mode).strip()
+    if (cfg.strategy_mode == "pure_math_cta" and _is_broad_universe_risk_override(ro)) or (
+        switched and _is_broad_universe_risk_override(ro) and cfg.strategy_mode != "broad_quant_50"
+    ):
+        cleaned = dict(ro)
+        cleaned.pop("max_position_pct", None)
+        cleaned.pop("max_positions", None)
+        cfg.risk_overrides = cleaned
+
+
+def _save_runtime_config_unlocked(
+    cfg: UserRuntimeConfig,
+    cfg_path: Path,
+    *,
+    prev_strategy_mode: str | None = None,
+) -> UserRuntimeConfig:
     clean_cfg = UserRuntimeConfig.from_dict(cfg.to_dict())
+    _strip_mismatched_risk_overrides(clean_cfg, prev_strategy_mode=prev_strategy_mode)
     clean_cfg.updated_at = datetime.now(timezone.utc).isoformat()
     atomic_write_json(cfg_path, clean_cfg.to_dict(), indent=2)
     return clean_cfg
@@ -1810,7 +1843,8 @@ def save_runtime_config(cfg: UserRuntimeConfig, path: Path | str | None = None) 
     cfg_path.parent.mkdir(parents=True, exist_ok=True)
     lock_path = _runtime_config_lock_path(cfg_path)
     with FileLock(lock_path):
-        _save_runtime_config_unlocked(cfg, cfg_path)
+        prev_mode = _load_runtime_config_unlocked(cfg_path).strategy_mode if cfg_path.is_file() else None
+        _save_runtime_config_unlocked(cfg, cfg_path, prev_strategy_mode=prev_mode)
     return cfg_path
 
 
@@ -1824,6 +1858,7 @@ def update_runtime_config_atomic(
     lock_path = _runtime_config_lock_path(cfg_path)
     with FileLock(lock_path):
         current = _load_runtime_config_unlocked(cfg_path)
+        prev_mode = current.strategy_mode
         mutated = mutator(current)
         if isinstance(mutated, UserRuntimeConfig):
             candidate = mutated
@@ -1833,7 +1868,7 @@ def update_runtime_config_atomic(
             candidate = UserRuntimeConfig.from_dict(merged)
         else:
             candidate = current
-        return _save_runtime_config_unlocked(candidate, cfg_path)
+        return _save_runtime_config_unlocked(candidate, cfg_path, prev_strategy_mode=prev_mode)
 
 
 def build_alpha_params(
@@ -1874,7 +1909,8 @@ def apply_developer_overrides_to_settings(cfg, rt_cfg: UserRuntimeConfig):
     from dataclasses import replace
 
     updates: dict[str, Any] = {
-        "llm_required": bool(rt_cfg.llm_enabled),
+        # 纯数学 CTA 不强依赖 LLM（本地 Ollama 离线或超时绝不可阻断纯数学买入信号）
+        "llm_required": False if cfg.strategy_mode == "pure_math_cta" else bool(rt_cfg.llm_enabled),
         "llm_cost_cap_usd": float(rt_cfg.llm_cost_cap_usd),
         "llm_refresh_minutes": int(rt_cfg.llm_refresh_minutes),
         "llm_max_age_minutes": int(rt_cfg.llm_max_age_minutes),
@@ -1882,7 +1918,10 @@ def apply_developer_overrides_to_settings(cfg, rt_cfg: UserRuntimeConfig):
     if cfg.mode != "paper":
         return replace(cfg, **updates)
 
-    ro = rt_cfg.risk_overrides or {}
+    ro = dict(rt_cfg.risk_overrides or {})
+    if cfg.strategy_mode == "pure_math_cta" and _is_broad_universe_risk_override(ro):
+        ro.pop("max_position_pct", None)
+        ro.pop("max_positions", None)
     for k in (
         "max_positions",
         "max_position_pct",

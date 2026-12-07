@@ -117,6 +117,11 @@ STATIC_ASSET_MAP: dict[str, tuple[Path, str]] = {
     "/static/trading_terminal.js": (DASHBOARD_DIR / "trading_terminal.js", "js"),
     "/static/app_core.js": (DASHBOARD_DIR / "app_core.js", "js"),
     "/static/app_panels.js": (DASHBOARD_DIR / "app_panels.js", "js"),
+    "/static/locales/ja.json": (DASHBOARD_DIR / "locales" / "ja.json", "json"),
+    "/static/locales/ko.json": (DASHBOARD_DIR / "locales" / "ko.json", "json"),
+    "/static/locales/de.json": (DASHBOARD_DIR / "locales" / "de.json", "json"),
+    "/static/locales/fr.json": (DASHBOARD_DIR / "locales" / "fr.json", "json"),
+    "/static/locales/es.json": (DASHBOARD_DIR / "locales" / "es.json", "json"),
 }
 
 CSP_POLICY = (
@@ -334,60 +339,95 @@ class _Handler(BaseHTTPRequestHandler):
     def _send_json(self, payload: dict, status: int = 200) -> None:
         safe_payload = _sanitize_json_value(payload)
         body = json.dumps(safe_payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
-        self._send_security_headers()
-        self.send_header("Connection", "close")
-        self.end_headers()
-        self.wfile.write(body)
-        self.close_connection = True
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self._send_security_headers()
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            pass
+        finally:
+            self.close_connection = True
 
     def _send_html(self, html: str) -> None:
         body = html.encode("utf-8")
-        self.send_response(200)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
-        self._send_security_headers()
-        self.send_header("Connection", "close")
-        self.end_headers()
-        self.wfile.write(body)
-        self.close_connection = True
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self._send_security_headers()
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            pass
+        finally:
+            self.close_connection = True
 
     def _send_svg(self, svg_bytes: bytes) -> None:
-        self.send_response(200)
-        self.send_header("Content-Type", "image/svg+xml; charset=utf-8")
-        self.send_header("Content-Length", str(len(svg_bytes)))
-        self.send_header("Cache-Control", "public, max-age=3600")
-        self._send_security_headers()
-        self.send_header("Connection", "close")
-        self.end_headers()
-        self.wfile.write(svg_bytes)
-        self.close_connection = True
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "image/svg+xml; charset=utf-8")
+            self.send_header("Content-Length", str(len(svg_bytes)))
+            self.send_header("Cache-Control", "public, max-age=3600")
+            self._send_security_headers()
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(svg_bytes)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            pass
+        finally:
+            self.close_connection = True
 
     def _send_css(self, css_bytes: bytes) -> None:
-        self.send_response(200)
-        self.send_header("Content-Type", "text/css; charset=utf-8")
-        self.send_header("Content-Length", str(len(css_bytes)))
-        self.send_header("Cache-Control", "no-store")
-        self._send_security_headers()
-        self.send_header("Connection", "close")
-        self.end_headers()
-        self.wfile.write(css_bytes)
-        self.close_connection = True
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/css; charset=utf-8")
+            self.send_header("Content-Length", str(len(css_bytes)))
+            self.send_header("Cache-Control", "no-store")
+            self._send_security_headers()
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(css_bytes)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            pass
+        finally:
+            self.close_connection = True
 
     def _send_js(self, js_bytes: bytes) -> None:
-        self.send_response(200)
-        self.send_header("Content-Type", "application/javascript; charset=utf-8")
-        self.send_header("Content-Length", str(len(js_bytes)))
-        self.send_header("Cache-Control", "no-store")
-        self._send_security_headers()
-        self.send_header("Connection", "close")
-        self.end_headers()
-        self.wfile.write(js_bytes)
-        self.close_connection = True
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "application/javascript; charset=utf-8")
+            self.send_header("Content-Length", str(len(js_bytes)))
+            self.send_header("Cache-Control", "no-store")
+            self._send_security_headers()
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(js_bytes)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            pass
+        finally:
+            self.close_connection = True
+
+    def _send_raw_json(self, json_bytes: bytes) -> None:
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(json_bytes)))
+            self.send_header("Cache-Control", "no-store")
+            self._send_security_headers()
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(json_bytes)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            pass
+        finally:
+            self.close_connection = True
 
     def _verify_dashboard_token(self, srv: DashboardServer, qs: dict[str, list[str]]) -> bool:
         expected = srv.dashboard_token
@@ -505,6 +545,8 @@ class _Handler(BaseHTTPRequestHandler):
                 raw_bytes = asset_path.read_bytes()
                 if asset_kind == "css":
                     self._send_css(raw_bytes)
+                elif asset_kind == "json":
+                    self._send_raw_json(raw_bytes)
                 else:
                     self._send_js(raw_bytes)
             else:
