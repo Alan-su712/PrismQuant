@@ -23,7 +23,7 @@ A [PRISM Studio](https://github.com/prismquant-studio) project · Powered by **L
 [![i18n: 8 Languages Web & CLI](https://img.shields.io/badge/i18n-8%20Languages%20(Web%20%26%20CLI)-6366F1.svg)](docs/BEGINNER_TUTORIAL_EN.md)
 [![AI Agents: MCP + 7 Clients](https://img.shields.io/badge/AI%20Agents-MCP%20%C2%B7%207%20Clients-7C3AED.svg)](ARCHITECTURE.md)
 
-[60s Zero-Key Evidence](#60-second-zero-key-evidence-chain) · [Interface Showcase](#lumen-os-10-interface-showcase) · [Reproducibility Matrix](#public-vs-private-reproducibility-matrix) · [Architecture](#system-architecture) · [Core Capabilities](#core-capabilities) · [Quick Start](#quick-start) · [Claims Ledger](docs/CLAIMS.md) · [Documentation](#documentation)
+[60s Zero-Key Evidence](#60-second-zero-key-evidence-chain) · [Reproducibility Matrix](#public-vs-private-reproducibility-matrix) · [Architecture](#system-architecture) · [Core Capabilities](#core-capabilities) · [Quick Start](#quick-start) · [Claims Ledger](docs/CLAIMS.md) · [Documentation](#documentation)
 
 <p>
   <a href="docs/CLAIMS.md">
@@ -65,28 +65,7 @@ pquant data init --demo --market all && pquant dashboard --port 8770
 
 ---
 
-## Lumen OS 1.0 Interface Showcase
-
-Zero-build, zero-CDN local Web OS with instant **8-language switching** (EN / ZH-CN / ZH-TW / JA / KO / DE / FR / ES), adaptive dark/light aurora themes, and strict per-tab venue isolation:
-
-| Control Plane (Dark Aurora) | Control Plane (Pearl Light) |
-| :---: | :---: |
-| ![PrismQuant Lumen OS Dark](docs/assets/dashboard_en_dark.png) | ![PrismQuant Lumen OS Light](docs/assets/dashboard_en_light.png) |
-| **Lumen OS 5-Module Research Workbench (80/20 Blind OOS)** | **Alpha-X Crypto Perpetuals & Live K-Line Terminal** |
-| ![Lumen OS Research Workbench](docs/assets/research_os_dark.png) | ![Alpha-X Crypto Derivatives Terminal](docs/assets/crypto_trade_en.png) |
-
-<details>
-<summary><strong>More Lumen OS 1.0 Surfaces: 10D Math Manifold Lab · Light Research OS · PrismChronos Risk Matrix</strong></summary>
-
-| 10D Experimental Manifold & Black-Swan Sandbox | Lumen OS Research Workbench (Pearl Light) |
-| :---: | :---: |
-| ![10D Experimental Manifold Lab](docs/assets/tradfi_lab_en.png) | ![Lumen OS Research Light](docs/assets/research_os_light.png) |
-
-![PrismChronos Deterministic Kernel & Risk Matrix](docs/assets/crypto_quant_en.png)
-
-</details>
-
----
+<!-- Optional: after switching the repo public, drop 2 hosted GitHub user-attachments screenshots here (zero git bloat). -->
 
 ## Public vs. Private Reproducibility Matrix
 
