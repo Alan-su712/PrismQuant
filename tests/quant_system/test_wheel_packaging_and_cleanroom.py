@@ -56,7 +56,7 @@ def test_wheel_packaging_archive_integrity(tmp_path: Path, monkeypatch: pytest.M
     """Verify wheel build packages all critical commercial artifacts."""
     repo_root = Path(__file__).resolve().parents[2]
     build_dir = repo_root / "build"
-    egg_info_dir = repo_root / "prismquant.egg-info"
+    egg_info_dir = repo_root / "prismquant_os.egg-info"
     had_build = build_dir.exists()
     had_egg_info = egg_info_dir.exists()
 

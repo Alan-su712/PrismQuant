@@ -48,7 +48,7 @@ Opening a project that has so far shipped signed source releases to early users,
 
 Scope:
 
-- **PyPI** — `pip install prismquant`, signed wheels and sdist, Python 3.11 and 3.12.
+- **PyPI** — `pip install prismquant-os`, signed wheels and sdist, Python 3.11 and 3.12.
 - **Public repository** — full history made public under Apache-2.0, with a secret-scanned history and a clean default branch.
 - **Governance** — [`MAINTAINERS.md`](MAINTAINERS.md), [`GOVERNANCE.md`](GOVERNANCE.md), [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md), [`CITATION.cff`](CITATION.cff), [`ROADMAP.md`](ROADMAP.md), [`TRADEMARK.md`](TRADEMARK.md) published and linked from the README.
 - **Plugin permission model** — third-party extensions declare the capabilities they need (filesystem, network, exchange credentials, process execution); the host prompts once per grant, records grants in the audit chain, and denies everything not declared.
