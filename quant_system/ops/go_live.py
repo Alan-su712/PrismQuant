@@ -28,7 +28,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-from quant_system.ops.soak import evaluate_soak, load_records
+from quant_system.ops.soak import DEFAULT_MAX_DRAWDOWN_PCT, evaluate_soak, load_records
 from quant_system.runtime_config import DEFAULT_RUNTIME_CONFIG_PATH, load_runtime_config
 
 GO_LIVE_SCHEMA = 1
@@ -72,27 +72,63 @@ def config_fingerprint(config_path: Path | None = None) -> dict[str, str]:
 
 
 def _credential_check(cfg: Any, secrets_path: Path | None) -> Check:
-    from quant_system.secrets_store import has_secret
+    from quant_system.secrets_store import default_vault_path, get_vault_for_path, has_secret
 
-    missing: list[str] = []
-    checked: list[str] = []
-    for venue in SUPPORTED_VENUES:
+    # 若安全金库已初始化但仍处于封存状态，直接阻断（不强制要求未启用的第三方交易所密钥）
+    try:
+        vpath = default_vault_path(secrets_path) if secrets_path is not None else default_vault_path()
+        vault = get_vault_for_path(vpath)
+        v_st = vault.status() if vault is not None else {}
+        if bool(v_st.get("enrolled", False)) and bool(v_st.get("sealed", True)):
+            return Check(
+                "credentials",
+                "交易所凭据与金库就绪",
+                True,
+                False,
+                "安全金库 (PrismVault) 处于封存状态，请先解封后再检查实盘凭据",
+            )
+    except Exception:
+        pass
+
+    # 优先核验当前配置的激活交易所；若未显式指定有效加密所，则检查是否至少有一家受支持交易所凭据齐全
+    active_raw = str(getattr(cfg, "crypto_venue", "") or getattr(cfg, "venue", "") or "").strip().lower()
+    target_venues = (active_raw,) if active_raw in SUPPORTED_VENUES else SUPPORTED_VENUES
+
+    ready: list[str] = []
+    missing_by_venue: dict[str, list[str]] = {}
+    for venue in target_venues:
         names = [f"{venue}_api_key", f"{venue}_api_secret"]
         if venue in ("okx", "bitget", "kucoin"):
             names.append(f"{venue}_passphrase")
-        present = []
+        missing_here: list[str] = []
         for name in names:
             try:
                 ok = bool(has_secret(name, path=secrets_path))
             except (OSError, ValueError):
                 ok = False
-            present.append((name, ok))
-        checked.append(venue)
-        if not all(ok for _, ok in present):
-            missing.extend(name for name, ok in present if not ok)
-    if missing:
-        return Check("credentials", "交易所凭据齐全", True, False, f"缺少密钥字段：{', '.join(sorted(set(missing)))}")
-    return Check("credentials", "交易所凭据齐全", True, True, f"{', '.join(checked)} 的 API key/secret 均已入库")
+            if not ok:
+                missing_here.append(name)
+        if not missing_here:
+            ready.append(venue)
+        else:
+            missing_by_venue[venue] = missing_here
+
+    if active_raw in SUPPORTED_VENUES:
+        if ready:
+            return Check("credentials", "交易所凭据齐全", True, True, f"当前交易所 {ready[0]} 的 API 凭据已齐全")
+        miss = ", ".join(missing_by_venue.get(active_raw, ()))
+        return Check("credentials", "交易所凭据齐全", True, False, f"当前交易所 {active_raw} 缺少密钥字段：{miss}")
+
+    if ready:
+        return Check("credentials", "交易所凭据齐全", True, True, f"已就绪交易所凭据：{', '.join(ready)}")
+    all_miss = sorted({m for items in missing_by_venue.values() for m in items})
+    return Check(
+        "credentials",
+        "交易所凭据齐全",
+        True,
+        False,
+        f"未检测到任何受支持交易所 ({'/'.join(SUPPORTED_VENUES)}) 的完整 API 凭据；缺少：{', '.join(all_miss)}",
+    )
 
 
 def _acknowledgement_check(cfg: Any) -> Check:
@@ -110,6 +146,8 @@ def _risk_caps_check(cfg: Any) -> Check:
         problems.append(f"futures_live_capital_cap_usd={cap:.2f} > {MAX_CAPITAL_CAP_USD:.2f}")
     if cap <= 0:
         problems.append("futures_live_capital_cap_usd 未设置")
+    if dd_stop <= 0:
+        problems.append("crypto_live_max_dd_stop_pct 未设置或 <= 0")
     if dd_stop > MAX_DD_STOP_PCT + 1e-9:
         problems.append(f"crypto_live_max_dd_stop_pct={dd_stop:.2f}% > {MAX_DD_STOP_PCT:.2f}%")
     if problems:
@@ -120,10 +158,15 @@ def _risk_caps_check(cfg: Any) -> Check:
 def _reconcile_check(cfg: Any) -> Check:
     enabled = bool(getattr(cfg, "crypto_reconcile_enabled", False))
     interval = float(getattr(cfg, "crypto_reconcile_interval_seconds", 0.0) or 0.0)
+    kill_on_critical = getattr(cfg, "crypto_reconcile_kill_on_critical", False) is True
     if not enabled:
         return Check("reconciliation", "周期持仓对账已开启", True, False, "crypto_reconcile_enabled=False：实盘前必须开启周期对账")
+    if interval <= 0:
+        return Check("reconciliation", "周期持仓对账已开启", True, False, f"对账间隔 {interval:.0f}s 无效（必须 > 0s）")
     if interval > MAX_RECONCILE_INTERVAL_S + 1e-9:
         return Check("reconciliation", "周期持仓对账已开启", True, False, f"对账间隔 {interval:.0f}s 超过 {MAX_RECONCILE_INTERVAL_S:.0f}s")
+    if not kill_on_critical:
+        return Check("reconciliation", "周期持仓对账已开启", True, False, "crypto_reconcile_kill_on_critical=False：严重漂移必须联动熔断")
     return Check("reconciliation", "周期持仓对账已开启", True, True, f"对账间隔 {interval:.0f}s，熔断联动开关已配置")
 
 
@@ -145,11 +188,16 @@ def _kill_switch_check(app_dir: Path) -> Check:
     return Check("kill_switch_drill", "KILL_SWITCH 演练", True, False, f"演练失败：engaged={engaged}, cleared={cleared}")
 
 
-def _soak_check(app_dir: Path, min_soak_days: int) -> Check:
+def _soak_check(app_dir: Path, min_soak_days: int, cfg: Any = None) -> Check:
+    max_dd = float(DEFAULT_MAX_DRAWDOWN_PCT)
+    if cfg is not None:
+        cfg_dd = float(getattr(cfg, "crypto_live_max_dd_stop_pct", 0.0) or 0.0)
+        if cfg_dd > 0:
+            max_dd = min(float(DEFAULT_MAX_DRAWDOWN_PCT), cfg_dd)
     verdict = evaluate_soak(
         load_records(app_dir=app_dir),
         min_days=min_soak_days,
-        max_drawdown_pct=MAX_DD_STOP_PCT,
+        max_drawdown_pct=max_dd,
         min_trades=20,
         max_kill_events=0,
     )
@@ -187,7 +235,7 @@ def run_go_live_check(
     checks.append(_risk_caps_check(cfg))
     checks.append(_reconcile_check(cfg))
     checks.append(_kill_switch_check(base))
-    checks.append(_soak_check(base, min_soak_days))
+    checks.append(_soak_check(base, min_soak_days, cfg))
     blocking_failures = [c.check_id for c in checks if c.blocking and not c.ok]
     ts = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     evidence = {

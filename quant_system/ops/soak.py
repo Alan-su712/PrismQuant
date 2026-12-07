@@ -58,6 +58,7 @@ class SoakRecord:
     max_drawdown_pct: float
     source: str
     note: str = ""
+    trades_cumulative: bool = False
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -71,6 +72,7 @@ class SoakRecord:
             "max_drawdown_pct": round(float(self.max_drawdown_pct), 6),
             "source": self.source,
             "note": self.note,
+            "trades_cumulative": bool(self.trades_cumulative),
         }
 
 
@@ -109,6 +111,7 @@ def build_record(
     max_drawdown_pct: float = 0.0,
     source: str = "manual",
     note: str = "",
+    trades_cumulative: bool = False,
 ) -> SoakRecord:
     """Build a validated record (raises ``ValueError`` on impossible values)."""
     day = str(trading_date or _today()).strip()
@@ -131,6 +134,7 @@ def build_record(
         max_drawdown_pct=dd,
         source=str(source or "manual")[:64],
         note=str(note or "")[:500],
+        trades_cumulative=bool(trades_cumulative),
     )
 
 
@@ -164,6 +168,7 @@ def record_from_payload(payload: Mapping[str, Any], *, trading_date: str | None 
         max_drawdown_pct=_to_float(_first(_DD_KEYS)),
         source=str(payload.get("source") or "payload"),
         note=str(payload.get("note") or ""),
+        trades_cumulative=bool(payload.get("trades_cumulative", False)),
     )
 
 
@@ -186,9 +191,15 @@ def collect_from_ledger(path: Path | str) -> SoakRecord:
         if isinstance(snap, Mapping):
             payload.update(snap)
             payload.setdefault("date", last_day)
-    for key in _EQUITY_KEYS + _TRADE_KEYS + _DD_KEYS + _POSITION_KEYS:
+    trades_from_root = not any(k in payload for k in _TRADE_KEYS) and any(k in raw for k in _TRADE_KEYS)
+    for key in _EQUITY_KEYS + _TRADE_KEYS + _DD_KEYS + _POSITION_KEYS + _KILL_KEYS + _DRIFT_KEYS:
         if key not in payload and key in raw:
             payload[key] = raw[key]
+    if "trades_cumulative" not in payload:
+        if "trades_cumulative" in raw:
+            payload["trades_cumulative"] = bool(raw["trades_cumulative"])
+        elif trades_from_root:
+            payload["trades_cumulative"] = True
     if isinstance(raw.get("positions"), Mapping):
         payload["positions"] = raw["positions"]
     payload.setdefault("source", f"ledger:{ledger_path.name}")
@@ -213,34 +224,68 @@ def write_record(record: SoakRecord, *, app_dir: Path | str | None = None) -> Pa
 
 
 def load_records(*, app_dir: Path | str | None = None) -> list[SoakRecord]:
-    """Load and sort all soak records; corrupt files are skipped."""
+    """Load, deduplicate by date (latest wins), and sort all soak records; corrupt files are skipped."""
     directory = soak_dir(app_dir)
     if not directory.is_dir():
         return []
-    records: list[SoakRecord] = []
+    by_date: dict[str, SoakRecord] = {}
     for path in sorted(directory.glob("*.json")):
         try:
             raw = json.loads(path.read_text(encoding="utf-8"))
             if not isinstance(raw, Mapping):
                 continue
             day = str(raw.get("date") or path.stem)
-            records.append(
-                build_record(
-                    trading_date=day,
-                    equity=_to_float(raw.get("equity"), -1.0),
-                    positions=_to_int(raw.get("positions")),
-                    trades=_to_int(raw.get("trades")),
-                    kill_events=_to_int(raw.get("kill_events")),
-                    reconcile_drifts=_to_int(raw.get("reconcile_drifts")),
-                    max_drawdown_pct=_to_float(raw.get("max_drawdown_pct")),
-                    source=str(raw.get("source") or "file"),
-                    note=str(raw.get("note") or ""),
-                )
+            rec = build_record(
+                trading_date=day,
+                equity=_to_float(raw.get("equity"), -1.0),
+                positions=_to_int(raw.get("positions")),
+                trades=_to_int(raw.get("trades")),
+                kill_events=_to_int(raw.get("kill_events")),
+                reconcile_drifts=_to_int(raw.get("reconcile_drifts")),
+                max_drawdown_pct=_to_float(raw.get("max_drawdown_pct")),
+                source=str(raw.get("source") or "file"),
+                note=str(raw.get("note") or ""),
+                trades_cumulative=bool(raw.get("trades_cumulative", False)),
             )
+            by_date[rec.date] = rec
         except (ValueError, OSError):
             continue
-    records.sort(key=lambda rec: rec.date)
-    return records
+    return sorted(by_date.values(), key=lambda rec: rec.date)
+
+
+def _compute_total_trades(rows: list[SoakRecord], *, trades_cumulative: bool | None = None) -> int:
+    if not rows:
+        return 0
+    seq = [int(rec.trades) for rec in rows]
+    explicit_cum = trades_cumulative if trades_cumulative is not None else any(rec.trades_cumulative for rec in rows)
+    if explicit_cum:
+        total = seq[0]
+        for prev, curr in zip(seq, seq[1:]):
+            if curr >= prev:
+                total += curr - prev
+            else:
+                total += curr
+        return total
+    if trades_cumulative is None and len(seq) >= 2:
+        is_monotonic_non_decreasing = all(b >= a for a, b in zip(seq, seq[1:]))
+        if is_monotonic_non_decreasing and seq[-1] > seq[0] and seq[-1] == max(seq):
+            return seq[-1]
+    return sum(seq)
+
+
+def _compute_equity_drawdown_pct(rows: list[SoakRecord]) -> float:
+    """根据跨日 equity 序列计算真实峰值到谷值最大回撤百分比（防每日清零式回撤上报漏报）。"""
+    peak = 0.0
+    max_dd = 0.0
+    for rec in rows:
+        eq = float(rec.equity)
+        if eq > peak:
+            peak = eq
+        elif peak > 0.0:
+            dd = ((peak - eq) / peak) * 100.0
+            if dd > max_dd:
+                max_dd = dd
+    return max_dd
 
 
 def evaluate_soak(
@@ -250,12 +295,23 @@ def evaluate_soak(
     max_drawdown_pct: float = DEFAULT_MAX_DRAWDOWN_PCT,
     min_trades: int = DEFAULT_MIN_TRADES,
     max_kill_events: int = DEFAULT_MAX_KILL_EVENTS,
+    trades_cumulative: bool | None = None,
 ) -> dict[str, Any]:
-    """Evaluate accumulated soak evidence against go-live thresholds."""
-    rows = list(records)
+    """Evaluate accumulated soak evidence against go-live thresholds.
+
+    - 按 ``date`` 去重（同日取最新一条）并按日期升序排列；
+    - 真实最大回撤取跨日 ``equity`` 峰值到谷值回撤与上报 ``max_drawdown_pct`` 的最大值（如亏 58% 必 FAIL）；
+    - 自动识别或按 ``trades_cumulative`` 区分累计快照与单日成交增量，避免累计快照重复求和虚增笔数。
+    """
+    dedup: dict[str, SoakRecord] = {}
+    for rec in records:
+        dedup[rec.date] = rec
+    rows = sorted(dedup.values(), key=lambda rec: rec.date)
     days = len(rows)
-    total_trades = sum(rec.trades for rec in rows)
-    worst_dd = max((rec.max_drawdown_pct for rec in rows), default=0.0)
+    total_trades = _compute_total_trades(rows, trades_cumulative=trades_cumulative)
+    reported_dd = max((rec.max_drawdown_pct for rec in rows), default=0.0)
+    equity_dd = _compute_equity_drawdown_pct(rows)
+    worst_dd = max(reported_dd, equity_dd)
     kill_events = sum(rec.kill_events for rec in rows)
     drifts = sum(rec.reconcile_drifts for rec in rows)
     criteria = {

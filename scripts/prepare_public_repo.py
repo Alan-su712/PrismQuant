@@ -61,22 +61,38 @@ from typing import Any
 DEFAULT_AUTHOR_NAME = "PrismQuant Public Release"
 DEFAULT_AUTHOR_EMAIL = "release@prismquant.invalid"
 
-# Private / untracked-risk paths that must never reach the public seed.  These
-# are matched against POSIX-style repository-relative paths; ``fnmatch`` lets a
-# trailing ``*`` cover nested directories (e.g. ``models/*`` also drops
-# ``models/subdir/weights.bin``).
+# Private / internal / untracked-risk paths that must never reach the public seed.
+# Matched against POSIX-style repository-relative paths.
 EXCLUDE_PATTERNS: tuple[str, ...] = (
     "research/data_layer/*",
     ".runtime/*",
+    ".memsearch/*",
     "data_clean/*",
     "holdout/*",
     "archive/*",
     "dist/*",
+    "models/*",
+    "docs/ORG_SETUP.md",
+    "docs/LAUNCH_PLAYBOOK.md",
+    "docs/PUBLIC_README_DRAFT.md",
+    ".env",
+    ".env.*",
     "*.parquet",
     "*.duckdb",
+    "*.duckdb.wal",
     "*.pqkey",
+    "*.pem",
+    "*.key",
+    "*.sqlite",
+    "*.db",
     "*.log",
-    "models/*",
+)
+
+# Public source files explicitly kept even when their parent directory is excluded:
+# dynamic_universe.py imports ``research.data_layer.guard.ensure_parquet_max`` at runtime.
+KEEP_PATTERNS: tuple[str, ...] = (
+    "research/data_layer/__init__.py",
+    "research/data_layer/guard.py",
 )
 
 # NOTE: research/trials.csv is intentionally public evidence and is NOT matched
@@ -155,6 +171,8 @@ def _normalize_rel(raw: str) -> str:
 def _is_excluded(rel: str) -> bool:
     if rel == ".git" or rel.startswith(".git/"):
         return True
+    if any(fnmatch.fnmatchcase(rel, pattern) for pattern in KEEP_PATTERNS):
+        return False
     return any(fnmatch.fnmatchcase(rel, pattern) for pattern in EXCLUDE_PATTERNS)
 
 

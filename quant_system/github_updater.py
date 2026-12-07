@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
 import json
+import os
 import re
 import subprocess
 import threading
@@ -67,11 +69,19 @@ def is_newer_semver(remote_tag: str | None, local_version: str | None) -> bool:
     return r_ver > l_ver
 
 
-def _run_git(args: list[str], *, cwd: Path = ROOT, timeout: float = 4.0) -> tuple[int, str, str]:
+def _run_git(
+    args: list[str],
+    *,
+    cwd: Path = ROOT,
+    timeout: float = 4.0,
+) -> tuple[int, str, str]:
     try:
+        run_env = dict(os.environ)
+        run_env.setdefault("GIT_TERMINAL_PROMPT", "0")
         proc = subprocess.run(
             ["git", *args],
             cwd=str(cwd),
+            env=run_env,
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -82,6 +92,27 @@ def _run_git(args: list[str], *, cwd: Path = ROOT, timeout: float = 4.0) -> tupl
         return proc.returncode, proc.stdout.strip(), proc.stderr.strip()
     except (OSError, subprocess.SubprocessError) as err:
         return -1, "", str(err)
+
+
+def _run_git_authenticated(
+    args: list[str],
+    *,
+    token: str | None = None,
+    cwd: Path = ROOT,
+    timeout: float = 30.0,
+) -> tuple[int, str, str]:
+    """执行带可选 PAT 安全鉴权的 git 命令：绝不落盘，并脱敏全部输出。"""
+    tok = str(token or "").strip()
+    cmd_args = list(args)
+    b64_auth = ""
+    if tok:
+        b64_auth = base64.b64encode(f"x-access-token:{tok}".encode("utf-8")).decode("ascii")
+        cmd_args = ["-c", f"http.https://github.com/.extraheader=AUTHORIZATION: basic {b64_auth}", *cmd_args]
+    rc, out, err = _run_git(cmd_args, cwd=cwd, timeout=timeout)
+    if tok:
+        out = out.replace(tok, "***").replace(b64_auth, "***")
+        err = err.replace(tok, "***").replace(b64_auth, "***")
+    return rc, out, err
 
 
 def detect_local_git_info(repo_root: Path = ROOT) -> dict[str, Any]:
@@ -656,14 +687,15 @@ def apply_github_update(
         }
 
     remote_ref = f"https://github.com/{eff_repo}.git"
+    token = get_secret("github_update_token", env_var="GITHUB_TOKEN", path=secrets_path)
     before_sha = local.get("head_sha", "")
     pyproj_before = _file_sha256(Path(repo_root) / "pyproject.toml")
 
-    rc_f, _, err_f = _run_git(["fetch", remote_ref, eff_branch], cwd=repo_root, timeout=timeout)
+    rc_f, _, err_f = _run_git_authenticated(["fetch", remote_ref, eff_branch], token=token, cwd=repo_root, timeout=timeout)
     if rc_f != 0:
         return {"ok": False, "error": f"git fetch 失败：{err_f[:240]}"}
 
-    rc_p, out_p, err_p = _run_git(["pull", "--ff-only", remote_ref, eff_branch], cwd=repo_root, timeout=timeout)
+    rc_p, out_p, err_p = _run_git_authenticated(["pull", "--ff-only", remote_ref, eff_branch], token=token, cwd=repo_root, timeout=timeout)
     if rc_p != 0:
         return {
             "ok": False,

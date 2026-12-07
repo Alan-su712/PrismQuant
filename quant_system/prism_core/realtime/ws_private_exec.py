@@ -40,6 +40,7 @@ class PositionSyncEvent:
     entry_price: float
     unrealized_pnl: float
     event_ts_ms: int
+    position_side: str = "BOTH"  # "BOTH" | "LONG" | "SHORT" (Hedge Mode)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -82,6 +83,7 @@ def parse_private_ws_event(venue_id: str, msg: dict[str, Any]) -> list[OrderFill
             for p in msg["a"].get("P") or []:
                 pa = _f(p.get("pa"))
                 side = "LONG" if pa > 0 else ("SHORT" if pa < 0 else "FLAT")
+                ps = str(p.get("ps") or "BOTH").strip().upper() or "BOTH"
                 out.append(
                     PositionSyncEvent(
                         venue="binance",
@@ -91,6 +93,7 @@ def parse_private_ws_event(venue_id: str, msg: dict[str, Any]) -> list[OrderFill
                         entry_price=_f(p.get("ep")),
                         unrealized_pnl=_f(p.get("up")),
                         event_ts_ms=ts,
+                        position_side=ps,
                     )
                 )
         return out

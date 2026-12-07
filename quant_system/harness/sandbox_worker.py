@@ -45,6 +45,7 @@ class _State:
     permissions: frozenset[str] = frozenset()
     plugin_dir: Path = Path(".")
     app_dir: Path = Path(".")
+    stdlib_roots: tuple[Path, ...] = ()
     deadline_s: float = 0.0
     host_call: Callable[[str, dict[str, Any] | None], Any] | None = None
 
@@ -108,8 +109,57 @@ def _fs_roots() -> tuple[Path, Path]:
     return _STATE.plugin_dir, _STATE.app_dir
 
 
+def _discover_stdlib_roots(plugin_dir: Path, app_dir: Path) -> tuple[Path, ...]:
+    """收集 Python 标准库只读根目录（用于允许 importlib 扫描 sys.path，不放行插件/用户目录）。"""
+    candidates: list[Path] = []
+    for base in {sys.prefix, sys.base_prefix}:
+        if not base:
+            continue
+        base_path = Path(base)
+        for sub in ("Lib", "DLLs", "lib"):
+            p = base_path / sub
+            try:
+                resolved = p.resolve()
+            except OSError:
+                continue
+            if not resolved.is_dir():
+                continue
+            # 绝不把 app_dir/plugin_dir 或其祖先当作 stdlib 放行
+            if _within(app_dir, resolved) or _within(plugin_dir, resolved):
+                continue
+            if resolved not in candidates:
+                candidates.append(resolved)
+    return tuple(candidates)
+
+
+_WRITE_OPEN_FLAGS = (
+    getattr(os, "O_WRONLY", 0)
+    | getattr(os, "O_RDWR", 0)
+    | getattr(os, "O_CREAT", 0)
+    | getattr(os, "O_TRUNC", 0)
+    | getattr(os, "O_APPEND", 0)
+)
+_NETWORK_AUDIT_EVENTS = frozenset({"socket.connect", "socket.getaddrinfo", "socket.bind", "socket.sendto"})
+_FS_MUTATION_AUDIT_EVENTS = frozenset(
+    {
+        "os.remove",
+        "os.unlink",
+        "os.rmdir",
+        "os.rename",
+        "os.replace",
+        "os.mkdir",
+        "os.makedirs",
+        "os.truncate",
+        "os.link",
+        "os.symlink",
+        "os.chmod",
+    }
+)
+
+
 def _audit(event: str, args: tuple[Any, ...]) -> None:
     perms = _STATE.permissions
+    plugin_dir, app_dir = _fs_roots()
     if event == "open":
         raw = args[0] if args else None
         if not isinstance(raw, (str, bytes, os.PathLike)):
@@ -118,25 +168,55 @@ def _audit(event: str, args: tuple[Any, ...]) -> None:
         if not text or text in {"-", "/dev/null"}:
             return
         path = Path(text)
-        mode = str(args[1] if len(args) > 1 else "r")
-        plugin_dir, app_dir = _fs_roots()
+        mode_raw = args[1] if len(args) > 1 else None
+        mode = mode_raw if isinstance(mode_raw, str) else ""
+        flags = args[2] if len(args) > 2 and isinstance(args[2], int) else 0
+        writing = any(ch in mode for ch in "wax+") or bool(flags & _WRITE_OPEN_FLAGS)
         if _within(path, plugin_dir):
-            return  # 插件读取自身代码/资源始终允许
-        writing = any(ch in mode for ch in "wax+")
+            if writing:
+                raise PermissionError(f"sandbox: writing inside plugin_dir is forbidden ({text})")
+            return  # 插件只读读取自身代码/资源始终允许
+        if not writing and any(_within(path, root) for root in _STATE.stdlib_roots):
+            return  # 允许标准库只读导入
         if writing:
             if "fs:write" not in perms or not _within(path, app_dir):
                 raise PermissionError(f"sandbox: fs:write denied for {text}")
         elif "fs:read" not in perms or not _within(path, app_dir):
             raise PermissionError(f"sandbox: fs:read denied for {text}")
-    elif event in {"socket.connect", "socket.getaddrinfo", "socket.bind"}:
+    elif event in {"os.listdir", "os.scandir"}:
+        raw = args[0] if args else None
+        if raw is None:
+            target = Path.cwd()
+        elif isinstance(raw, (str, bytes, os.PathLike)):
+            text = os.fsdecode(raw) if isinstance(raw, bytes) else str(raw)
+            target = Path(text) if text else Path.cwd()
+        else:
+            raise PermissionError(f"sandbox: directory listing by fd denied ({event})")
+        if _within(target, plugin_dir):
+            return
+        if any(_within(target, root) for root in _STATE.stdlib_roots):
+            return
+        if "fs:read" in perms and _within(target, app_dir):
+            return
+        raise PermissionError(f"sandbox: fs:read denied ({event}: {target})")
+    elif event in _NETWORK_AUDIT_EVENTS:
         if "network" not in perms:
             raise PermissionError(f"sandbox: network denied ({event})")
     elif event == "subprocess.Popen" or event.startswith(("os.system", "os.exec", "os.spawn")):
         if "process" not in perms:
             raise PermissionError("sandbox: process execution denied")
-    elif event == "os.remove" or event in {"os.rename", "os.mkdir"}:
+    elif event in _FS_MUTATION_AUDIT_EVENTS:
         if "fs:write" not in perms:
-            raise PermissionError("sandbox: filesystem mutation denied")
+            raise PermissionError(f"sandbox: filesystem mutation denied ({event})")
+        # 逐个校验所有路径参数必须严格位于 app_dir 内，且不得篡改 plugin_dir
+        path_args = [a for a in args[:2] if isinstance(a, (str, bytes, os.PathLike))]
+        if not path_args:
+            raise PermissionError(f"sandbox: filesystem mutation requires explicit path ({event})")
+        for raw in path_args:
+            text = os.fsdecode(raw) if isinstance(raw, bytes) else str(raw)
+            target = Path(text)
+            if _within(target, plugin_dir) or not _within(target, app_dir):
+                raise PermissionError(f"sandbox: filesystem mutation outside app_dir denied ({event}: {text})")
 
 
 class _ImportGuard:
@@ -292,6 +372,7 @@ def main(argv: list[str] | None = None) -> int:
     _STATE.permissions = perms
     _STATE.plugin_dir = plugin_dir
     _STATE.app_dir = app_dir
+    _STATE.stdlib_roots = _discover_stdlib_roots(plugin_dir, app_dir)
     _STATE.deadline_s = float(args.deadline_s or 0.0)
     _apply_memory_limit(int(args.memory_mb or 0))
     _PROTOCOL_OUT = sys.stdout
