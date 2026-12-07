@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass
+import threading
 from typing import Any
 
 
@@ -226,6 +227,7 @@ class QueueAwarePerpSimulator:
 
     def __init__(self, default_adverse_penalty_bps: float = 2.5) -> None:
         self.default_adverse_penalty_bps = max(0.0, float(default_adverse_penalty_bps))
+        self._lock = threading.RLock()
         self._orders: dict[str, RestingMakerOrder] = {}
         self._seq: int = 0
 
@@ -241,43 +243,74 @@ class QueueAwarePerpSimulator:
         created_at_ms: int = 0,
     ) -> RestingMakerOrder:
         """创建并登记一张附带前方队列深度的挂单。"""
-        if order_id is None:
-            self._seq += 1
-            order_id = f"mk_{symbol.strip().upper()}_{self._seq}"
-        order = RestingMakerOrder(
-            order_id=order_id,
-            symbol=symbol,
-            side=side,
-            limit_price=limit_price,
-            order_notional_usd=order_notional_usd,
-            queue_ahead_usd=queue_ahead_usd,
-            created_at_ms=created_at_ms,
-        )
-        self._orders[order.order_id] = order
-        return order
+        with self._lock:
+            if order_id is None:
+                self._seq += 1
+                order_id = f"mk_{symbol.strip().upper()}_{self._seq}"
+            order = RestingMakerOrder(
+                order_id=order_id,
+                symbol=symbol,
+                side=side,
+                limit_price=limit_price,
+                order_notional_usd=order_notional_usd,
+                queue_ahead_usd=queue_ahead_usd,
+                created_at_ms=created_at_ms,
+            )
+            self._orders[order.order_id] = order
+            return order
 
     def register_order(self, order: RestingMakerOrder) -> RestingMakerOrder:
         """注册外部构造的 RestingMakerOrder。"""
-        self._orders[order.order_id] = order
-        return order
+        with self._lock:
+            self._orders[order.order_id] = order
+            return order
 
     def get_order(self, order_id: str) -> RestingMakerOrder | None:
-        return self._orders.get(order_id)
+        with self._lock:
+            return self._orders.get(order_id)
 
     def cancel_order(self, order_id: str) -> bool:
-        order = self._orders.get(order_id)
-        if order is None or not order.is_active:
-            return False
-        order.status = "CANCELLED"
-        return True
+        with self._lock:
+            order = self._orders.get(order_id)
+            if order is None or not order.is_active:
+                return False
+            order.status = "CANCELLED"
+            return True
+
+    def prune_inactive(self, *, symbol: str | None = None) -> int:
+        """清理已成交或已撤单的终态订单，防止长周期仿真内存无限增长。"""
+        norm = symbol.strip().upper() if symbol is not None else None
+        with self._lock:
+            stale_ids = [
+                oid
+                for oid, order in self._orders.items()
+                if not order.is_active and (norm is None or order.symbol == norm)
+            ]
+            for oid in stale_ids:
+                self._orders.pop(oid, None)
+            return len(stale_ids)
 
     def active_orders(self, symbol: str | None = None) -> list[RestingMakerOrder]:
         norm = symbol.strip().upper() if symbol is not None else None
-        return [
-            o
-            for o in self._orders.values()
-            if o.is_active and (norm is None or o.symbol == norm)
-        ]
+        with self._lock:
+            return [
+                o
+                for o in self._orders.values()
+                if o.is_active and (norm is None or o.symbol == norm)
+            ]
+
+    @staticmethod
+    def _prioritized_orders(orders: list[RestingMakerOrder]) -> list[RestingMakerOrder]:
+        """按严格 Price-Time Priority 排序：买单价格降序+时间升序，卖单价格升序+时间升序。"""
+        buys = sorted(
+            (o for o in orders if o.side == "BUY"),
+            key=lambda o: (-o.limit_price, o.created_at_ms, o.order_id),
+        )
+        sells = sorted(
+            (o for o in orders if o.side == "SELL"),
+            key=lambda o: (o.limit_price, o.created_at_ms, o.order_id),
+        )
+        return buys + sells
 
     def on_trade_flow(
         self,
@@ -288,7 +321,7 @@ class QueueAwarePerpSimulator:
         taker_side: str,
         adverse_penalty_bps: float | None = None,
     ) -> list[FillSimulationEvent]:
-        """按逐笔主动成交流推进前方队列消耗与挂单撮合。"""
+        """按逐笔主动成交流推进前方队列消耗与挂单撮合（严格 Price-Time Priority）。"""
         norm_symbol = symbol.strip().upper()
         px = float(trade_price)
         flow_usd = max(0.0, float(trade_notional_usd))
@@ -300,41 +333,43 @@ class QueueAwarePerpSimulator:
         )
         events: list[FillSimulationEvent] = []
 
-        for order in self.active_orders(norm_symbol):
-            if flow_usd <= 1e-12:
-                break
-            tol = max(1e-12, order.limit_price * 1e-9)
-            if order.side == "BUY":
-                if px < order.limit_price - tol:
-                    # 价格直接向下击穿买限价，清零队列并受可用冲击成交量约束立即成交
-                    pen = max(
-                        base_penalty,
-                        (order.limit_price - px) / order.limit_price * 10_000.0 * 0.5,
-                    )
-                    order.queue_ahead_usd = 0.0
-                    filled = min(order.remaining_notional_usd, flow_usd)
-                    flow_usd -= filled
-                    events.append(self._apply_fill(order, filled, pen, "TRADE_THROUGH_BUY"))
-                elif abs(px - order.limit_price) <= tol and taker == "SELL":
-                    filled, consumed = self._consume_queue_and_fill(order, flow_usd)
-                    flow_usd -= consumed
-                    reason = "QUEUE_CLEARED_FILL" if filled > 0.0 else "QUEUE_AHEAD_CONSUMED"
-                    events.append(self._apply_fill(order, filled, 0.0, reason))
-            else:
-                if px > order.limit_price + tol:
-                    pen = max(
-                        base_penalty,
-                        (px - order.limit_price) / order.limit_price * 10_000.0 * 0.5,
-                    )
-                    order.queue_ahead_usd = 0.0
-                    filled = min(order.remaining_notional_usd, flow_usd)
-                    flow_usd -= filled
-                    events.append(self._apply_fill(order, filled, pen, "TRADE_THROUGH_SELL"))
-                elif abs(px - order.limit_price) <= tol and taker == "BUY":
-                    filled, consumed = self._consume_queue_and_fill(order, flow_usd)
-                    flow_usd -= consumed
-                    reason = "QUEUE_CLEARED_FILL" if filled > 0.0 else "QUEUE_AHEAD_CONSUMED"
-                    events.append(self._apply_fill(order, filled, 0.0, reason))
+        with self._lock:
+            ordered = self._prioritized_orders(self.active_orders(norm_symbol))
+            for order in ordered:
+                if flow_usd <= 1e-12:
+                    break
+                tol = max(1e-12, order.limit_price * 1e-9)
+                if order.side == "BUY":
+                    if px < order.limit_price - tol:
+                        # 价格直接向下击穿买限价，清零队列并受可用冲击成交量约束立即成交
+                        pen = max(
+                            base_penalty,
+                            (order.limit_price - px) / order.limit_price * 10_000.0 * 0.5,
+                        )
+                        order.queue_ahead_usd = 0.0
+                        filled = min(order.remaining_notional_usd, flow_usd)
+                        flow_usd -= filled
+                        events.append(self._apply_fill(order, filled, pen, "TRADE_THROUGH_BUY"))
+                    elif abs(px - order.limit_price) <= tol and taker == "SELL":
+                        filled, consumed = self._consume_queue_and_fill(order, flow_usd)
+                        flow_usd -= consumed
+                        reason = "QUEUE_CLEARED_FILL" if filled > 0.0 else "QUEUE_AHEAD_CONSUMED"
+                        events.append(self._apply_fill(order, filled, 0.0, reason))
+                else:
+                    if px > order.limit_price + tol:
+                        pen = max(
+                            base_penalty,
+                            (px - order.limit_price) / order.limit_price * 10_000.0 * 0.5,
+                        )
+                        order.queue_ahead_usd = 0.0
+                        filled = min(order.remaining_notional_usd, flow_usd)
+                        flow_usd -= filled
+                        events.append(self._apply_fill(order, filled, pen, "TRADE_THROUGH_SELL"))
+                    elif abs(px - order.limit_price) <= tol and taker == "BUY":
+                        filled, consumed = self._consume_queue_and_fill(order, flow_usd)
+                        flow_usd -= consumed
+                        reason = "QUEUE_CLEARED_FILL" if filled > 0.0 else "QUEUE_AHEAD_CONSUMED"
+                        events.append(self._apply_fill(order, filled, 0.0, reason))
 
         return events
 
@@ -374,48 +409,50 @@ class QueueAwarePerpSimulator:
         )
         events: list[FillSimulationEvent] = []
 
-        for order in self.active_orders(norm_symbol):
-            tol = max(1e-12, order.limit_price * 1e-9)
-            if order.side == "BUY":
-                if bar_low < order.limit_price - tol:
-                    breach_bps = (order.limit_price - bar_low) / order.limit_price * 10_000.0
-                    pen = max(base_penalty, breach_bps * 0.25)
-                    filled = min(order.remaining_notional_usd, sell_flow)
-                    if filled <= 1e-12:
-                        events.append(
-                            self._apply_fill(order, 0.0, pen, "BAR_BREACH_HOLD_NO_FLOW")
-                        )
-                    else:
-                        order.queue_ahead_usd = 0.0
-                        sell_flow -= filled
-                        events.append(
-                            self._apply_fill(order, filled, pen, "BAR_BREACH_ADVERSE_FILL")
-                        )
-                elif abs(bar_low - order.limit_price) <= tol:
-                    filled, consumed = self._consume_queue_and_fill(order, sell_flow)
-                    sell_flow -= consumed
-                    reason = "BAR_TOUCH_QUEUE_FILL" if filled > 0.0 else "BAR_TOUCH_QUEUE_BLOCKED"
-                    events.append(self._apply_fill(order, filled, 0.0, reason))
-            else:
-                if bar_high > order.limit_price + tol:
-                    breach_bps = (bar_high - order.limit_price) / order.limit_price * 10_000.0
-                    pen = max(base_penalty, breach_bps * 0.25)
-                    filled = min(order.remaining_notional_usd, buy_flow)
-                    if filled <= 1e-12:
-                        events.append(
-                            self._apply_fill(order, 0.0, pen, "BAR_BREACH_HOLD_NO_FLOW")
-                        )
-                    else:
-                        order.queue_ahead_usd = 0.0
-                        buy_flow -= filled
-                        events.append(
-                            self._apply_fill(order, filled, pen, "BAR_BREACH_ADVERSE_FILL")
-                        )
-                elif abs(bar_high - order.limit_price) <= tol:
-                    filled, consumed = self._consume_queue_and_fill(order, buy_flow)
-                    buy_flow -= consumed
-                    reason = "BAR_TOUCH_QUEUE_FILL" if filled > 0.0 else "BAR_TOUCH_QUEUE_BLOCKED"
-                    events.append(self._apply_fill(order, filled, 0.0, reason))
+        with self._lock:
+            ordered = self._prioritized_orders(self.active_orders(norm_symbol))
+            for order in ordered:
+                tol = max(1e-12, order.limit_price * 1e-9)
+                if order.side == "BUY":
+                    if bar_low < order.limit_price - tol:
+                        breach_bps = (order.limit_price - bar_low) / order.limit_price * 10_000.0
+                        pen = max(base_penalty, breach_bps * 0.25)
+                        filled = min(order.remaining_notional_usd, sell_flow)
+                        if filled <= 1e-12:
+                            events.append(
+                                self._apply_fill(order, 0.0, pen, "BAR_BREACH_HOLD_NO_FLOW")
+                            )
+                        else:
+                            order.queue_ahead_usd = 0.0
+                            sell_flow -= filled
+                            events.append(
+                                self._apply_fill(order, filled, pen, "BAR_BREACH_ADVERSE_FILL")
+                            )
+                    elif abs(bar_low - order.limit_price) <= tol:
+                        filled, consumed = self._consume_queue_and_fill(order, sell_flow)
+                        sell_flow -= consumed
+                        reason = "BAR_TOUCH_QUEUE_FILL" if filled > 0.0 else "BAR_TOUCH_QUEUE_BLOCKED"
+                        events.append(self._apply_fill(order, filled, 0.0, reason))
+                else:
+                    if bar_high > order.limit_price + tol:
+                        breach_bps = (bar_high - order.limit_price) / order.limit_price * 10_000.0
+                        pen = max(base_penalty, breach_bps * 0.25)
+                        filled = min(order.remaining_notional_usd, buy_flow)
+                        if filled <= 1e-12:
+                            events.append(
+                                self._apply_fill(order, 0.0, pen, "BAR_BREACH_HOLD_NO_FLOW")
+                            )
+                        else:
+                            order.queue_ahead_usd = 0.0
+                            buy_flow -= filled
+                            events.append(
+                                self._apply_fill(order, filled, pen, "BAR_BREACH_ADVERSE_FILL")
+                            )
+                    elif abs(bar_high - order.limit_price) <= tol:
+                        filled, consumed = self._consume_queue_and_fill(order, buy_flow)
+                        buy_flow -= consumed
+                        reason = "BAR_TOUCH_QUEUE_FILL" if filled > 0.0 else "BAR_TOUCH_QUEUE_BLOCKED"
+                        events.append(self._apply_fill(order, filled, 0.0, reason))
 
         return events
 

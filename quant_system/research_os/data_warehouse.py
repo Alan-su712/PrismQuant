@@ -276,65 +276,370 @@ def _fetch_binance_rich_klines_paginated(
     return [], "unavailable"
 
 
+_BYBIT_OI_INTERVAL_MAP: dict[str, str] = {
+    "5m": "5min",
+    "15m": "15min",
+    "30m": "30min",
+    "1h": "1h",
+    "2h": "1h",
+    "4h": "4h",
+    "1d": "1d",
+}
+
+_OKX_OI_PERIOD_MAP: dict[str, str] = {
+    "5m": "5m",
+    "15m": "15m",
+    "30m": "30m",
+    "1h": "1H",
+    "2h": "2H",
+    "4h": "4H",
+    "1d": "1D",
+}
+
+
+def _to_okx_swap_inst_id(symbol: str) -> str:
+    """将 BTCUSDT 标准化为 OKX 永续合约标识 BTC-USDT-SWAP。"""
+    s = str(symbol or "").strip().upper().replace("/", "").replace("-", "")
+    for quote in ("USDT", "USDC", "USD"):
+        if s.endswith(quote) and len(s) > len(quote):
+            return f"{s[: -len(quote)]}-{quote}-SWAP"
+    return f"{s}-USDT-SWAP"
+
+
+def _fetch_bybit_funding_history(
+    symbol: str,
+    *,
+    start_ts: int,
+    end_ts: int,
+    max_pages: int = 6,
+    http_get_json: Callable[[str, float], Any] | None = None,
+) -> list[tuple[int, float]]:
+    """通过免 451 的 Bybit V5 公开线性永续接口分页拉取真实 8h 资金费率历史。"""
+    getter = http_get_json or _http_get_json
+    sym = str(symbol or "").strip().upper()
+    pts_map: dict[int, float] = {}
+    cursor_end_ms = max(0, int(end_ts)) * 1000 if end_ts > 0 else 0
+    for _ in range(max(1, int(max_pages))):
+        params: dict[str, Any] = {"category": "linear", "symbol": sym, "limit": 200}
+        if cursor_end_ms > 0:
+            params["endTime"] = cursor_end_ms
+        url = f"https://api.bybit.com/v5/market/funding/history?{urllib.parse.urlencode(params)}"
+        try:
+            payload = getter(url, 6.0)
+        except Exception:
+            break
+        if not isinstance(payload, dict) or int(payload.get("retCode", -1)) != 0:
+            break
+        rows = ((payload.get("result") or {}).get("list")) or []
+        if not rows:
+            break
+        earliest_ms: int | None = None
+        for r in rows:
+            try:
+                ts_ms = int(float(r.get("fundingRateTimestamp", 0)))
+                fr = float(r.get("fundingRate", 0.0))
+            except (TypeError, ValueError):
+                continue
+            if ts_ms > 0:
+                pts_map[ts_ms // 1000] = fr
+                if earliest_ms is None or ts_ms < earliest_ms:
+                    earliest_ms = ts_ms
+        if earliest_ms is None or len(rows) < 200:
+            break
+        if start_ts > 0 and (earliest_ms // 1000) <= start_ts:
+            break
+        cursor_end_ms = earliest_ms - 1
+        time.sleep(0.03)
+    return sorted(pts_map.items(), key=lambda x: x[0])
+
+
+def _fetch_bybit_oi_history(
+    symbol: str,
+    interval: str,
+    *,
+    start_ts: int,
+    max_pages: int = 24,
+    http_get_json: Callable[[str, float], Any] | None = None,
+) -> list[tuple[int, float, float]]:
+    """通过免 451 的 Bybit V5 公开线性永续接口分页拉取真实历史持仓量 (Open Interest)。"""
+    getter = http_get_json or _http_get_json
+    sym = str(symbol or "").strip().upper()
+    iv_bybit = _BYBIT_OI_INTERVAL_MAP.get(str(interval or "1h").lower(), "1h")
+    pts_map: dict[int, float] = {}
+    cursor = ""
+    for _ in range(max(1, int(max_pages))):
+        params: dict[str, Any] = {
+            "category": "linear",
+            "symbol": sym,
+            "intervalTime": iv_bybit,
+            "limit": 200,
+        }
+        if cursor:
+            params["cursor"] = cursor
+        url = f"https://api.bybit.com/v5/market/open-interest?{urllib.parse.urlencode(params)}"
+        try:
+            payload = getter(url, 6.0)
+        except Exception:
+            break
+        if not isinstance(payload, dict) or int(payload.get("retCode", -1)) != 0:
+            break
+        res = payload.get("result") or {}
+        rows = res.get("list") or []
+        if not rows:
+            break
+        earliest_ts: int | None = None
+        for r in rows:
+            try:
+                ts = int(float(r.get("timestamp", 0)) // 1000)
+                oi = float(r.get("openInterest", 0.0))
+            except (TypeError, ValueError):
+                continue
+            if ts > 0 and oi > 0.0:
+                pts_map[ts] = oi
+                if earliest_ts is None or ts < earliest_ts:
+                    earliest_ts = ts
+        next_cursor = str(res.get("nextPageCursor") or "").strip()
+        if not next_cursor or next_cursor == cursor or len(rows) < 200:
+            break
+        if start_ts > 0 and earliest_ts is not None and earliest_ts <= start_ts:
+            break
+        cursor = next_cursor
+        time.sleep(0.03)
+    return [(ts, oi, 0.0) for ts, oi in sorted(pts_map.items(), key=lambda x: x[0])]
+
+
+def _fetch_okx_funding_history(
+    symbol: str,
+    *,
+    start_ts: int,
+    max_pages: int = 6,
+    http_get_json: Callable[[str, float], Any] | None = None,
+) -> list[tuple[int, float]]:
+    """OKX V5 公开永续资金费率历史（Bybit 不可用时的免 451 二级兜底）。"""
+    getter = http_get_json or _http_get_json
+    inst_id = _to_okx_swap_inst_id(symbol)
+    pts_map: dict[int, float] = {}
+    after_ms = ""
+    for _ in range(max(1, int(max_pages))):
+        params: dict[str, Any] = {"instId": inst_id, "limit": 100}
+        if after_ms:
+            params["after"] = after_ms
+        url = f"https://www.okx.com/api/v5/public/funding-rate-history?{urllib.parse.urlencode(params)}"
+        try:
+            payload = getter(url, 6.0)
+        except Exception:
+            break
+        if not isinstance(payload, dict) or str(payload.get("code", "")) != "0":
+            break
+        rows = payload.get("data") or []
+        if not rows:
+            break
+        earliest_ms: int | None = None
+        for r in rows:
+            try:
+                ts_ms = int(float(r.get("fundingTime", 0)))
+                fr = float(r.get("realizedRate") or r.get("fundingRate") or 0.0)
+            except (TypeError, ValueError):
+                continue
+            if ts_ms > 0:
+                pts_map[ts_ms // 1000] = fr
+                if earliest_ms is None or ts_ms < earliest_ms:
+                    earliest_ms = ts_ms
+        if earliest_ms is None or len(rows) < 100:
+            break
+        if start_ts > 0 and (earliest_ms // 1000) <= start_ts:
+            break
+        after_ms = str(earliest_ms)
+        time.sleep(0.03)
+    return sorted(pts_map.items(), key=lambda x: x[0])
+
+
+def _fetch_okx_oi_history(
+    symbol: str,
+    interval: str,
+    *,
+    http_get_json: Callable[[str, float], Any] | None = None,
+) -> list[tuple[int, float, float]]:
+    """OKX V5 公开合约持仓量历史（Bybit 不可用时的免 451 二级兜底）。"""
+    getter = http_get_json or _http_get_json
+    inst_id = _to_okx_swap_inst_id(symbol)
+    period = _OKX_OI_PERIOD_MAP.get(str(interval or "1h").lower(), "1H")
+    url = (
+        "https://www.okx.com/api/v5/rubik/stat/contracts/open-interest-history"
+        f"?{urllib.parse.urlencode({'instId': inst_id, 'period': period, 'limit': 100})}"
+    )
+    pts: list[tuple[int, float, float]] = []
+    try:
+        payload = getter(url, 6.0)
+        if isinstance(payload, dict) and str(payload.get("code", "")) == "0":
+            for r in payload.get("data") or []:
+                if not isinstance(r, (list, tuple)) or len(r) < 3:
+                    continue
+                ts = int(float(r[0]) // 1000)
+                oi = float(r[2]) if float(r[2]) > 0 else float(r[1])
+                oi_usd = float(r[3]) if len(r) >= 4 else 0.0
+                if ts > 0 and oi > 0.0:
+                    pts.append((ts, oi, oi_usd))
+            pts.sort(key=lambda x: x[0])
+    except Exception:
+        pass
+    return pts
+
+
+def fetch_crypto_live_derivatives_snapshot(
+    symbols: Sequence[str],
+    *,
+    http_get_json: Callable[[str, float], Any] | None = None,
+) -> dict[str, dict[str, Any]]:
+    """并发拉取免 451 实时永续资金费率与持仓量快照（Bybit V5 优先，OKX V5 自动兜底）。"""
+    getter = http_get_json or _http_get_json
+    syms = [str(s).strip().upper() for s in symbols if str(s).strip()]
+
+    def _one(sym: str) -> tuple[str, dict[str, Any]]:
+        try:
+            url = f"https://api.bybit.com/v5/market/tickers?{urllib.parse.urlencode({'category': 'linear', 'symbol': sym})}"
+            payload = getter(url, 4.0)
+            if isinstance(payload, dict) and int(payload.get("retCode", -1)) == 0:
+                rows = ((payload.get("result") or {}).get("list")) or []
+                if rows:
+                    r0 = rows[0]
+                    return sym, {
+                        "funding_rate": float(r0.get("fundingRate") or 0.0),
+                        "oi": float(r0.get("openInterest") or 0.0),
+                        "oi_usd": float(r0.get("openInterestValue") or 0.0),
+                        "source": "bybit_v5",
+                    }
+        except Exception:
+            pass
+        try:
+            inst_id = _to_okx_swap_inst_id(sym)
+            url = f"https://www.okx.com/api/v5/public/funding-rate?{urllib.parse.urlencode({'instId': inst_id})}"
+            payload = getter(url, 4.0)
+            if isinstance(payload, dict) and str(payload.get("code", "")) == "0":
+                rows = payload.get("data") or []
+                if rows:
+                    return sym, {
+                        "funding_rate": float(rows[0].get("fundingRate") or 0.0),
+                        "oi": 0.0,
+                        "oi_usd": 0.0,
+                        "source": "okx_v5",
+                    }
+        except Exception:
+            pass
+        return sym, {"funding_rate": 0.0, "oi": 0.0, "oi_usd": 0.0, "source": "unavailable"}
+
+    out: dict[str, dict[str, Any]] = {}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(6, max(1, len(syms)))) as pool:
+        futs = [pool.submit(_one, s) for s in syms]
+        for fut in futs:
+            try:
+                s, info = fut.result(timeout=6.0)
+                if info.get("source") != "unavailable":
+                    out[s] = info
+            except Exception:
+                continue
+    return out
+
+
 def _enrich_crypto_derivatives_fields(
     symbol: str,
     interval: str,
     bars: list[dict[str, Any]],
     *,
     http_get_json: Callable[[str, float], Any] | None = None,
+    prefer_fapi: bool = True,
 ) -> list[dict[str, Any]]:
-    """为 Crypto K 线前向对齐真实历史持仓量（OI）、资金费率（Funding Rate）与主动买卖多空比。"""
+    """为 Crypto K 线严格因果前向对齐真实历史持仓量（OI）、资金费率（Funding Rate）与多空比。
+
+    多源免 451 容灾链：Binance fapi（若可达） → Bybit V5 公开永续 → OKX V5 公开永续。
+    """
     if not bars:
         return bars
     getter = http_get_json or _http_get_json
     sym = symbol.upper()
     period = interval if interval in {"5m", "15m", "30m", "1h", "2h", "4h", "6h", "12h", "1d"} else "15m"
+    start_ts = int(bars[0].get("t") or 0)
+    end_ts = int(bars[-1].get("t") or 0)
+    span_hours = max(1.0, (end_ts - start_ts) / 3600.0)
+    need_fr_pages = max(1, min(6, int(math.ceil((span_hours / 8.0 + 16.0) / 200.0))))
+    need_oi_pages = max(1, min(26, int(math.ceil((len(bars) + 24) / 200.0))))
 
-    # 1) 历史资金费率（每 8 小时一条，1000 条覆盖约 333 天）
+    deriv_sources: list[str] = []
+
+    # 1) 历史资金费率（每 8 小时一条）：Binance fapi -> Bybit V5 -> OKX V5
     funding_pts: list[tuple[int, float]] = []
-    try:
-        url = f"https://fapi.binance.com/fapi/v1/fundingRate?{urllib.parse.urlencode({'symbol': sym, 'limit': 1000})}"
-        rows = getter(url, 6.0)
-        if isinstance(rows, list):
-            for r in rows:
-                ts = int(float(r.get("fundingTime", 0)) / 1000.0)
-                fr = float(r.get("fundingRate", 0.0))
-                if ts > 0:
-                    funding_pts.append((ts, fr))
-            funding_pts.sort(key=lambda x: x[0])
-    except Exception:
-        pass
+    if prefer_fapi:
+        try:
+            url = f"https://fapi.binance.com/fapi/v1/fundingRate?{urllib.parse.urlencode({'symbol': sym, 'limit': 1000})}"
+            rows = getter(url, 6.0)
+            if isinstance(rows, list):
+                for r in rows:
+                    ts = int(float(r.get("fundingTime", 0)) / 1000.0)
+                    fr = float(r.get("fundingRate", 0.0))
+                    if ts > 0:
+                        funding_pts.append((ts, fr))
+                funding_pts.sort(key=lambda x: x[0])
+                if funding_pts:
+                    deriv_sources.append("binance_fapi")
+        except Exception:
+            pass
+    if not funding_pts:
+        funding_pts = _fetch_bybit_funding_history(
+            sym, start_ts=start_ts, end_ts=end_ts, max_pages=need_fr_pages, http_get_json=getter
+        )
+        if funding_pts:
+            deriv_sources.append("bybit_v5")
+    if not funding_pts:
+        funding_pts = _fetch_okx_funding_history(
+            sym, start_ts=start_ts, max_pages=need_fr_pages, http_get_json=getter
+        )
+        if funding_pts:
+            deriv_sources.append("okx_v5")
 
-    # 2) 历史持仓量 OI（最多 500 条近端高精度序列）
+    # 2) 历史持仓量 OI：Binance fapi -> Bybit V5 -> OKX V5
     oi_pts: list[tuple[int, float, float]] = []
-    try:
-        url = f"https://fapi.binance.com/futures/data/openInterestHist?{urllib.parse.urlencode({'symbol': sym, 'period': period, 'limit': 500})}"
-        rows = getter(url, 6.0)
-        if isinstance(rows, list):
-            for r in rows:
-                ts = int(float(r.get("timestamp", 0)) / 1000.0)
-                oi = float(r.get("sumOpenInterest", 0.0))
-                oi_usd = float(r.get("sumOpenInterestValue", 0.0))
-                if ts > 0 and oi > 0:
-                    oi_pts.append((ts, oi, oi_usd))
-            oi_pts.sort(key=lambda x: x[0])
-    except Exception:
-        pass
+    if prefer_fapi:
+        try:
+            url = f"https://fapi.binance.com/futures/data/openInterestHist?{urllib.parse.urlencode({'symbol': sym, 'period': period, 'limit': 500})}"
+            rows = getter(url, 6.0)
+            if isinstance(rows, list):
+                for r in rows:
+                    ts = int(float(r.get("timestamp", 0)) / 1000.0)
+                    oi = float(r.get("sumOpenInterest", 0.0))
+                    oi_usd = float(r.get("sumOpenInterestValue", 0.0))
+                    if ts > 0 and oi > 0:
+                        oi_pts.append((ts, oi, oi_usd))
+                oi_pts.sort(key=lambda x: x[0])
+                if oi_pts and "binance_fapi" not in deriv_sources:
+                    deriv_sources.append("binance_fapi")
+        except Exception:
+            pass
+    if not oi_pts:
+        oi_pts = _fetch_bybit_oi_history(
+            sym, period, start_ts=start_ts, max_pages=need_oi_pages, http_get_json=getter
+        )
+        if oi_pts and "bybit_v5" not in deriv_sources:
+            deriv_sources.append("bybit_v5")
+    if not oi_pts:
+        oi_pts = _fetch_okx_oi_history(sym, period, http_get_json=getter)
+        if oi_pts and "okx_v5" not in deriv_sources:
+            deriv_sources.append("okx_v5")
 
-    # 3) 主动买卖多空比
+    # 3) 主动买卖多空比（仅 fapi 可达时拉取，否则维持中性 1.0）
     ls_pts: list[tuple[int, float]] = []
-    try:
-        url = f"https://fapi.binance.com/futures/data/takerlongshortRatio?{urllib.parse.urlencode({'symbol': sym, 'period': period, 'limit': 500})}"
-        rows = getter(url, 6.0)
-        if isinstance(rows, list):
-            for r in rows:
-                ts = int(float(r.get("timestamp", 0)) / 1000.0)
-                ratio = float(r.get("buySellRatio", 1.0))
-                if ts > 0 and ratio > 0:
-                    ls_pts.append((ts, ratio))
-            ls_pts.sort(key=lambda x: x[0])
-    except Exception:
-        pass
+    if prefer_fapi:
+        try:
+            url = f"https://fapi.binance.com/futures/data/takerlongshortRatio?{urllib.parse.urlencode({'symbol': sym, 'period': period, 'limit': 500})}"
+            rows = getter(url, 6.0)
+            if isinstance(rows, list):
+                for r in rows:
+                    ts = int(float(r.get("timestamp", 0)) / 1000.0)
+                    ratio = float(r.get("buySellRatio", 1.0))
+                    if ts > 0 and ratio > 0:
+                        ls_pts.append((ts, ratio))
+                ls_pts.sort(key=lambda x: x[0])
+        except Exception:
+            pass
 
     # 严格因果前向填充（绝不拿未来时间戳覆盖过去 K 线）
     fi = 0
@@ -343,6 +648,7 @@ def _enrich_crypto_derivatives_fields(
     cur_fr = 0.0
     cur_oi, cur_oi_usd = 0.0, 0.0
     cur_ls = 1.0
+    deriv_tag = "+".join(deriv_sources) if deriv_sources else "none"
 
     for b in bars:
         t = int(b["t"])
@@ -357,8 +663,9 @@ def _enrich_crypto_derivatives_fields(
             ls_i += 1
         b["funding_rate"] = cur_fr
         b["oi"] = cur_oi
-        b["oi_usd"] = cur_oi_usd
+        b["oi_usd"] = cur_oi_usd if cur_oi_usd > 0.0 else (cur_oi * float(b.get("c") or 0.0))
         b["taker_ls_ratio"] = cur_ls
+        b["derivs_source"] = deriv_tag
     return bars
 
 
@@ -1024,8 +1331,10 @@ def sync_rich_universe_to_warehouse(
                 http_get_json=http_get_json,
                 prefer_fapi=fapi_ok,
             )
-            if bars and include_derivatives and fapi_ok:
-                bars = _enrich_crypto_derivatives_fields(sym, iv, bars, http_get_json=http_get_json)
+            if bars and include_derivatives:
+                bars = _enrich_crypto_derivatives_fields(
+                    sym, iv, bars, http_get_json=http_get_json, prefer_fapi=fapi_ok
+                )
         else:
             bars, src = _fetch_tradfi_deep_bars(
                 sym,

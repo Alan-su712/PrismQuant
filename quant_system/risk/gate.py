@@ -192,7 +192,7 @@ def check_order(
             return Rejected(sym, side, f"持仓数已达上限 ({settings.max_positions})")
 
         light = state.llm_lights.get(sym, "missing")
-        if settings.llm_required:
+        if settings.llm_required and settings.strategy_mode != "pure_math_cta":
             if not state.llm_fresh:
                 return Rejected(sym, side, "LLM 风险评估已过期或不可用，禁止开新仓")
             if light == "red":
@@ -208,7 +208,10 @@ def check_order(
         if dev_pct > settings.max_limit_deviation_pct:
             return Rejected(sym, side, f"限价偏离中间价 {dev_pct:.2f}% 超限")
 
-        is_defensive_leg = settings.strategy_mode == "etf_dual_momentum" and sym == settings.defensive_symbol
+        is_defensive_leg = (
+            settings.strategy_mode in {"etf_dual_momentum", "pure_math_cta"}
+            and sym == settings.defensive_symbol
+        )
         pos_pct = 1.0 if is_defensive_leg else settings.max_position_pct
         # 硬锁：仅 paper 模式允许 >1.0 模拟顺风杠杆，非 paper 模式一律强制锁死 1.0x 纯现金
         eff_lev = (

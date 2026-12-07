@@ -81,15 +81,28 @@ def _ema(arr: np.ndarray, span: int) -> np.ndarray:
     return out
 
 
-def _rolling_std(arr: np.ndarray, window: int) -> np.ndarray:
+def _safe_pos_price(val: Any, fallback: float) -> float:
+    try:
+        v = float(val)
+    except (TypeError, ValueError):
+        return fallback
+    if not math.isfinite(v) or v <= 0.0:
+        return fallback
+    return v
+
+
+def _rolling_std(arr: np.ndarray, window: int, *, fit_end: int | None = None) -> np.ndarray:
     n = arr.size
     out = np.zeros(n, dtype=np.float64)
     w = max(2, int(window))
+    clean = np.nan_to_num(arr, nan=0.0, posinf=0.0, neginf=0.0)
     for i in range(n):
         lo = max(0, i - w + 1)
-        seg = arr[lo : i + 1]
+        seg = clean[lo : i + 1]
         out[i] = float(np.std(seg)) if seg.size > 1 else 0.0
-    med = float(np.median(out[out > 0])) if np.any(out > 0) else 1e-4
+    ref = out[:fit_end] if (fit_end is not None and 2 <= fit_end < n) else out
+    pos = ref[ref > 0]
+    med = float(np.median(pos)) if pos.size > 0 else 1e-4
     out[out <= 1e-12] = med
     return out
 
@@ -101,13 +114,22 @@ def _build_hmm_observations(
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """从 K 线序列提取 3 维无前视观测向量：[滚动趋势收益, 滚动已实现波动, 高低振幅比]。
 
-    当传入 fit_end 时，所有标准化统计量（median / MAD）严格仅使用 [:fit_end] 样本内区间计算，
-    彻底阻断后段 OOS 数据分布泄漏。
+    当传入 fit_end 时，所有标准化统计量（median / MAD / 初始 rv 填充中位数）严格仅使用 [:fit_end]
+    样本内区间计算，彻底阻断后段 OOS 数据分布泄漏。
     """
     n = len(candles)
-    closes = np.array([max(float(c.get("c", 0.0)), 1e-12) for c in candles], dtype=np.float64)
-    highs = np.array([max(float(c.get("h", c.get("c", 0.0))), 1e-12) for c in candles], dtype=np.float64)
-    lows = np.array([max(float(c.get("l", c.get("c", 0.0))), 1e-12) for c in candles], dtype=np.float64)
+    closes = np.empty(n, dtype=np.float64)
+    highs = np.empty(n, dtype=np.float64)
+    lows = np.empty(n, dtype=np.float64)
+    last_close = 1.0
+    for i, bar in enumerate(candles):
+        c_val = _safe_pos_price(bar.get("c"), last_close)
+        h_val = _safe_pos_price(bar.get("h"), c_val)
+        l_val = _safe_pos_price(bar.get("l"), c_val)
+        closes[i] = max(c_val, 1e-12)
+        highs[i] = max(h_val, c_val, 1e-12)
+        lows[i] = max(min(l_val, c_val), 1e-12)
+        last_close = c_val
 
     log_ret = np.zeros(n, dtype=np.float64)
     if n > 1:
@@ -119,8 +141,9 @@ def _build_hmm_observations(
     ema_slow = _ema(closes, 20)
     trend_raw = (ema_fast - ema_slow) / np.maximum(ema_slow, 1e-12)
     ret_smooth = _ema(log_ret, 5)
-    rv = _rolling_std(log_ret, 14)
+    rv = _rolling_std(log_ret, 14, fit_end=fit_end)
     hl_range = np.log(np.maximum(highs, lows) / np.maximum(np.minimum(highs, lows), 1e-12))
+    hl_range = np.nan_to_num(hl_range, nan=0.0, posinf=0.0, neginf=0.0)
     hl_smooth = _ema(hl_range, 6)
 
     obs = np.column_stack([
@@ -128,6 +151,7 @@ def _build_hmm_observations(
         _robust_z_causal(rv, fit_end),
         _robust_z_causal(hl_smooth, fit_end),
     ])
+    obs = np.nan_to_num(obs, nan=0.0, posinf=0.0, neginf=0.0)
     obs = np.clip(obs, -4.5, 4.5)
     return obs, log_ret, rv
 
@@ -484,21 +508,24 @@ def _map_states_to_semantics(
 ) -> dict[int, str]:
     """将隐状态 ID 确定性映射到 4 个金融语义标签（trend_up / trend_down / range / high_vol）。"""
     vol_scores: list[tuple[float, int]] = []
+    active_vol_scores: list[tuple[float, int]] = []
     trend_scores: dict[int, float] = {}
     for k in range(n_states):
         idx = np.where(states == k)[0]
         if idx.size >= 2:
             v_score = float(np.mean(rv[idx])) + 0.35 * max(0.0, float(means[k, 1]))
             t_score = float(np.mean(log_ret[idx])) * 1e3 + 0.5 * float(means[k, 0])
+            active_vol_scores.append((v_score, k))
         else:
             v_score = float(means[k, 1]) + float(means[k, 2])
             t_score = float(means[k, 0])
         vol_scores.append((v_score, k))
         trend_scores[k] = t_score
 
-    # 1. 波动最高的状态固定标定为 high_vol
-    vol_scores.sort(key=lambda item: item[0], reverse=True)
-    high_vol_k = vol_scores[0][1]
+    # 1. 仅从真实激活状态（idx.size >= 2）中挑选波动最高者标定为 high_vol，杜绝空状态抢占
+    candidates = active_vol_scores if active_vol_scores else vol_scores
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    high_vol_k = candidates[0][1]
     remaining = [k for k in range(n_states) if k != high_vol_k]
 
     # 2. 剩余 3 个状态按趋势得分排序：最高 -> trend_up，最低 -> trend_down，中间 -> range
@@ -569,8 +596,16 @@ def fit_hmm_regimes(
             "causal_mode": bool(causal_only or train_end is not None),
         }
 
-    use_causal = bool(causal_only or (train_end is not None and 24 <= int(train_end) < n))
-    fit_end = int(train_end) if (train_end is not None and 24 <= int(train_end) <= n) else n
+    if train_end is not None and 24 <= int(train_end) < n:
+        fit_end = int(train_end)
+        use_causal = True
+    elif causal_only and train_end is None and n > 24:
+        # causal_only=True 且未显式指定 train_end 时，自动取严格样本内切分点做真实因果拟合
+        fit_end = max(24, min(n - 1, max(30, int(n * 0.6)) if n >= 50 else int(n * 0.6)))
+        use_causal = fit_end < n
+    else:
+        fit_end = int(train_end) if (train_end is not None and 24 <= int(train_end) <= n) else n
+        use_causal = False
 
     obs, log_ret, rv = _build_hmm_observations(candles, fit_end=fit_end if use_causal else None)
     if use_causal:
@@ -610,8 +645,8 @@ def fit_hmm_regimes(
         reg = labels[i]
         while j < n and labels[j] == reg:
             j += 1
-        c_start = float(candles[i].get("o") or candles[i].get("c") or 0.0)
-        c_end = float(candles[j - 1].get("c") or 0.0)
+        c_start = _safe_pos_price(candles[i].get("o"), _safe_pos_price(candles[i].get("c"), 0.0))
+        c_end = _safe_pos_price(candles[j - 1].get("c"), c_start)
         seg_ret = ((c_end - c_start) / c_start * 100.0) if c_start > 0 else 0.0
         avg_prob = float(np.mean([posteriors[p][reg] for p in range(i, j)]))
         segments.append({

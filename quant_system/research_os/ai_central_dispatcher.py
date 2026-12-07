@@ -60,12 +60,12 @@ STAGE_SPECS: tuple[tuple[str, str], ...] = (
 
 # 基础 4 套 + 受控配方寻优小网格（换手死区/MTF 滤波变体；严格在 80% 样本内比较，绝不偷看 20% 样本外 OOS；非强化学习）
 _CTA_RECIPES: tuple[dict[str, Any], ...] = (
-    {"id": "balanced", "label_cn": "均衡全维配方", "w_csmom": 0.35, "w_tsmom": 0.35, "w_orderflow": 0.20, "w_oi_fr": 0.10, "top_k": 3, "rebalance_bars": 6, "no_trade_band": 0.0, "mtf_trend_filter": False},
-    {"id": "momentum_lead", "label_cn": "截面×时序动量主导", "w_csmom": 0.45, "w_tsmom": 0.40, "w_orderflow": 0.10, "w_oi_fr": 0.05, "top_k": 3, "rebalance_bars": 6, "no_trade_band": 0.0, "mtf_trend_filter": False},
-    {"id": "orderflow_micro", "label_cn": "微观订单流主导", "w_csmom": 0.20, "w_tsmom": 0.25, "w_orderflow": 0.40, "w_oi_fr": 0.15, "top_k": 3, "rebalance_bars": 6, "no_trade_band": 0.0, "mtf_trend_filter": False},
-    {"id": "defensive_wide", "label_cn": "宽池分散防御型", "w_csmom": 0.30, "w_tsmom": 0.30, "w_orderflow": 0.25, "w_oi_fr": 0.15, "top_k": 4, "rebalance_bars": 8, "no_trade_band": 0.03, "mtf_trend_filter": False},
-    {"id": "low_friction_mtf_v1", "label_cn": "低换手死区×多周期滤波", "w_csmom": 0.35, "w_tsmom": 0.35, "w_orderflow": 0.20, "w_oi_fr": 0.10, "top_k": 3, "rebalance_bars": 12, "no_trade_band": 0.05, "mtf_trend_filter": True},
-    {"id": "low_friction_band8", "label_cn": "深度换手缓冲×动量共振", "w_csmom": 0.40, "w_tsmom": 0.40, "w_orderflow": 0.15, "w_oi_fr": 0.05, "top_k": 4, "rebalance_bars": 14, "no_trade_band": 0.08, "mtf_trend_filter": True},
+    {"id": "balanced", "label_cn": "均衡全维配方", "label_en": "Balanced Multi-Factor", "w_csmom": 0.35, "w_tsmom": 0.35, "w_orderflow": 0.20, "w_oi_fr": 0.10, "top_k": 3, "rebalance_bars": 6, "no_trade_band": 0.0, "mtf_trend_filter": False},
+    {"id": "momentum_lead", "label_cn": "截面×时序动量主导", "label_en": "CS × TSMOM Momentum Lead", "w_csmom": 0.45, "w_tsmom": 0.40, "w_orderflow": 0.10, "w_oi_fr": 0.05, "top_k": 3, "rebalance_bars": 6, "no_trade_band": 0.0, "mtf_trend_filter": False},
+    {"id": "orderflow_micro", "label_cn": "微观订单流主导", "label_en": "Micro Orderflow Lead", "w_csmom": 0.20, "w_tsmom": 0.25, "w_orderflow": 0.40, "w_oi_fr": 0.15, "top_k": 3, "rebalance_bars": 6, "no_trade_band": 0.0, "mtf_trend_filter": False},
+    {"id": "defensive_wide", "label_cn": "宽池分散防御型", "label_en": "Wide Defensive Diversification", "w_csmom": 0.30, "w_tsmom": 0.30, "w_orderflow": 0.25, "w_oi_fr": 0.15, "top_k": 4, "rebalance_bars": 8, "no_trade_band": 0.03, "mtf_trend_filter": False},
+    {"id": "low_friction_mtf_v1", "label_cn": "低换手死区×多周期滤波", "label_en": "Low-Friction Band × MTF Filter", "w_csmom": 0.35, "w_tsmom": 0.35, "w_orderflow": 0.20, "w_oi_fr": 0.10, "top_k": 3, "rebalance_bars": 12, "no_trade_band": 0.05, "mtf_trend_filter": True},
+    {"id": "low_friction_band8", "label_cn": "深度换手缓冲×动量共振", "label_en": "Deep Turnover Buffer × Momentum", "w_csmom": 0.40, "w_tsmom": 0.40, "w_orderflow": 0.15, "w_oi_fr": 0.05, "top_k": 4, "rebalance_bars": 14, "no_trade_band": 0.08, "mtf_trend_filter": True},
 )
 
 
@@ -865,7 +865,9 @@ class ResearchCentralDispatcher:
                 "model": diag.get("model", ""),
                 "grade": grade,
                 "headline": llm_report.get("headline", ""),
+                "headline_en": llm_report.get("headline_en", ""),
                 "next_math_hypotheses": (llm_report.get("next_math_hypotheses") or [])[:4],
+                "next_math_hypotheses_en": (llm_report.get("next_math_hypotheses_en") or [])[:4],
                 "proposal": proposal_created,
             },
         }
@@ -878,7 +880,9 @@ class ResearchCentralDispatcher:
             "interval": interval,
             "trigger": trigger,
             "richness_level": rich_info.get("level", ""),
+            "recipe_id": best_recipe.get("id", ""),
             "recipe_cn": best_recipe["label_cn"],
+            "recipe_en": best_recipe.get("label_en", best_recipe.get("id", "")),
             "oos_return_pct": float(cta_oos.get("total_return_pct", 0.0)),
             "oos_sharpe": float(cta_oos.get("sharpe", 0.0)),
             "grade": grade,

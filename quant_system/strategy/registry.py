@@ -261,7 +261,12 @@ def _pure_math_cta_target(bars: dict, held: list[str]) -> dict[str, float]:
         if sp_file.is_file():
             sp_data = _json.loads(sp_file.read_text(encoding="utf-8"))
             sp_rcp = sp_data.get("recipe") if isinstance(sp_data, dict) else None
-            if isinstance(sp_rcp, dict) and str(sp_rcp.get("market") or "").startswith("tradfi"):
+            sp_interval = str(sp_rcp.get("interval") or "").strip().lower() if isinstance(sp_rcp, dict) else ""
+            if (
+                isinstance(sp_rcp, dict)
+                and str(sp_rcp.get("market") or "").startswith("tradfi")
+                and sp_interval == "1d"
+            ):
                 for rk in ("top_k", "rebalance_bars"):
                     if rk in sp_rcp:
                         recipe[rk] = int(sp_rcp[rk])
@@ -292,7 +297,8 @@ def _pure_math_cta_target(bars: dict, held: list[str]) -> dict[str, float]:
             high_vol_scale=float(recipe["high_vol_scale"]),
         )
         raw_w: dict[str, float] = {}
-        for item in res.get("latest_sim_allocation") or []:
+        alloc_rows = res.get("latest_live_allocation") or res.get("latest_sim_allocation") or []
+        for item in alloc_rows:
             if str(item.get("side") or "").upper() == "LONG":
                 sym_u = str(item.get("symbol") or "").upper()
                 wt = float(item.get("weight_pct") or 0.0) / 100.0
@@ -305,6 +311,13 @@ def _pure_math_cta_target(bars: dict, held: list[str]) -> dict[str, float]:
         if tot > 0.95:
             scale = 0.95 / tot
             capped = {k: round(v * scale, 6) for k, v in capped.items()}
+        # 接入实验室纯数学只读风控叠加层（RMT Fisher-Rao 体制阀 × 十维数学流形危机阀 × OPRA GEX / SEC 8-K 避险阀）
+        try:
+            from quant_system.strategy.lab_risk_overlay import apply_tradfi_lab_risk_overlay
+
+            capped, _ = apply_tradfi_lab_risk_overlay(capped, panel)
+        except Exception:  # noqa: BLE001
+            pass
         return capped if capped else {"SHY": 1.0}
     except Exception:  # noqa: BLE001
         return {"SHY": 1.0}

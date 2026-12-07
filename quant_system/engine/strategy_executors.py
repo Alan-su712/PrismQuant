@@ -720,10 +720,13 @@ def compute_swing_targets(runner: TradingRunner, now: datetime, today_et: str, h
     for sym in s.universe:
         key = (sym, today_et)
         if key not in runner._daily_bars_cache:
-            raw = runner.market.daily_bars(sym, now - timedelta(days=history_days), now)
-            closed = filter_closed_daily_bars(raw, now, is_crypto=is_crypto_symbol(sym))
-            if closed:
-                runner._daily_bars_cache[key] = closed
+            try:
+                raw = runner.market.daily_bars(sym, now - timedelta(days=history_days), now)
+                closed = filter_closed_daily_bars(raw, now, is_crypto=is_crypto_symbol(sym))
+                if closed:
+                    runner._daily_bars_cache[key] = closed
+            except Exception as err:  # noqa: BLE001
+                logger.warning("拉取 %s 日线失败，置空跳过以防中断整轮调仓：%s", sym, err)
         bars_by_symbol[sym] = runner._daily_bars_cache.get(key, [])
     if spec is None or spec.target_fn is None:
         return {}
@@ -800,7 +803,7 @@ def execute_swing_intents(
     def blocked(sym: str) -> bool:
         if sym in stopped_out:
             return True
-        if not s.llm_required:
+        if not s.llm_required or s.strategy_mode == "pure_math_cta":
             return False
         return (not llm_fresh) or (llm_lights.get(sym, "missing") not in {"green", "yellow"})
 
@@ -835,7 +838,10 @@ def execute_swing_intents(
             continue
 
         light = llm_lights.get(sym, "missing")
-        full_cap = s.strategy_mode == "etf_dual_momentum" and sym == s.defensive_symbol
+        full_cap = (
+            s.strategy_mode in {"etf_dual_momentum", "pure_math_cta"}
+            and sym == s.defensive_symbol
+        )
         pos_cap = base_eq * (1.0 if full_cap else s.max_position_pct) * (0.5 if light == "yellow" else 1.0)
         rem_pos_cap = max(0.0, pos_cap - cur_mv) if is_topup else pos_cap
         target_delta = max(0.0, equity * weight - cur_mv)

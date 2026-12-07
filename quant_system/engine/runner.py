@@ -1627,6 +1627,37 @@ def _start_tradfi_paper_sidecar(
     return t if lock_ok["acquired"] else None
 
 
+def _should_skip_crypto_sidecars(*, services_path: Path | None = None) -> bool:
+    """若显式禁用或独立 crypto_paper 服务已处于 running，跳过在美股 paper 进程里拉起重复加密 sidecar。"""
+    if str(os.environ.get("PRISMQUANT_DISABLE_PAPER_SIDECAR", "")).strip().lower() in {"1", "true", "yes", "on"}:
+        return True
+    if services_path is None:
+        # 防止在实机运行中的 pytest 单测（未隔离 STATUS_PATH 时）被宿主机生产 services.json 污染
+        if os.environ.get("PYTEST_CURRENT_TEST") and Path(STATUS_PATH) == Path(_DEFAULT_STATUS_PATH):
+            return False
+        svc_file = Path(STATUS_PATH).parent / "services.json"
+    else:
+        svc_file = Path(services_path)
+    if not svc_file.is_file():
+        return False
+    try:
+        raw = json.loads(svc_file.read_text(encoding="utf-8"))
+        services = raw.get("services") if isinstance(raw, dict) else None
+        cp = services.get("crypto_paper") if isinstance(services, dict) else None
+        if not isinstance(cp, dict):
+            return False
+        if str(cp.get("status") or "").strip().lower() != "running":
+            return False
+        pid = cp.get("pid")
+        if pid is None or pid == "":
+            return True
+        from quant_system.ops.init_supervisor import pid_alive
+
+        return pid_alive(pid)
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _attach_parallel_sidecars(
     stack: contextlib.ExitStack,
     *,
@@ -1655,6 +1686,8 @@ def _attach_parallel_sidecars(
             )
             if th is not None:
                 started.append(th)
+    elif _should_skip_crypto_sidecars():
+        logger.info("检测到独立 crypto_paper 服务运行中或已设置 PRISMQUANT_DISABLE_PAPER_SIDECAR，跳过隐式加密 sidecar。")
     else:
         # 传统美股主循环期间：同步守护所有活跃加密交易所（覆盖 binance / bybit / okx 永续与现货）
         for vid, exec_m in _resolve_sidecar_crypto_targets(

@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import logging
+import os
+import threading
+import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from quant_system.crypto_derivs.futures_risk_guard import (
     MAX_ALLOWED_LEVERAGE,
@@ -19,6 +24,108 @@ from quant_system.prism_core.alpha_x.regime_router import AlphaXSignal
 
 MAKER_FEE_RATE = 0.0002  # 0.02% Post-Only 挂单费率（较 Taker 省 60%）
 TAKER_FEE_RATE = 0.0005  # 0.05% 市价吃单/止损触发费率
+
+logger = logging.getLogger(__name__)
+_STATE_LOCK_GUARD = threading.Lock()
+_STATE_THREAD_LOCKS: dict[str, threading.RLock] = {}
+_STATE_LOCK_LOCAL = threading.local()
+
+
+def _get_state_thread_rlock(key: str) -> threading.RLock:
+    with _STATE_LOCK_GUARD:
+        lock = _STATE_THREAD_LOCKS.get(key)
+        if lock is None:
+            lock = threading.RLock()
+            _STATE_THREAD_LOCKS[key] = lock
+        return lock
+
+
+@contextmanager
+def alpha_x_state_lock(
+    state_path: Path | str,
+    *,
+    timeout_s: float = 10.0,
+    poll_s: float = 0.02,
+) -> Iterator[None]:
+    """跨进程 + 跨线程可重入文件锁（基于同目录 .lock），防止 30s 主周期 / 1s WS / Dashboard 并发写覆盖。"""
+    lock_file = Path(state_path).resolve().with_suffix(".lock")
+    lock_file.parent.mkdir(parents=True, exist_ok=True)
+    key = str(lock_file).lower()
+
+    depths: dict[str, int] | None = getattr(_STATE_LOCK_LOCAL, "depths", None)
+    if depths is None:
+        depths = {}
+        _STATE_LOCK_LOCAL.depths = depths
+
+    cur_depth = depths.get(key, 0)
+    if cur_depth > 0:
+        depths[key] = cur_depth + 1
+        try:
+            yield
+        finally:
+            depths[key] = cur_depth
+        return
+
+    t_lock = _get_state_thread_rlock(key)
+    with t_lock:
+        fh = lock_file.open("a+b")
+        locked = False
+        try:
+            fh.seek(0)
+            if lock_file.stat().st_size == 0:
+                fh.write(b"0")
+                fh.flush()
+            fh.seek(0)
+
+            deadline = time.monotonic() + max(0.05, float(timeout_s))
+            if os.name == "nt":
+                import msvcrt
+
+                while True:
+                    try:
+                        fh.seek(0)
+                        msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+                        locked = True
+                        break
+                    except OSError:
+                        if time.monotonic() >= deadline:
+                            logger.warning("获取 alpha_x 状态锁超时 (%.1fs)，降级放行：%s", timeout_s, lock_file)
+                            break
+                        time.sleep(poll_s)
+            else:
+                import fcntl
+
+                while True:
+                    try:
+                        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        locked = True
+                        break
+                    except OSError:
+                        if time.monotonic() >= deadline:
+                            logger.warning("获取 alpha_x 状态锁超时 (%.1fs)，降级放行：%s", timeout_s, lock_file)
+                            break
+                        time.sleep(poll_s)
+
+            depths[key] = 1
+            try:
+                yield
+            finally:
+                depths.pop(key, None)
+        finally:
+            if locked:
+                try:
+                    if os.name == "nt":
+                        import msvcrt
+
+                        fh.seek(0)
+                        msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+                    else:
+                        import fcntl
+
+                        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+                except OSError:
+                    pass
+            fh.close()
 
 
 def _default_alpha_state(
@@ -180,6 +287,9 @@ class ConvexityExecutionFSM:
         partial_tp_r: float = 2.2,
         stale_tradfi_hours: float = 0.0,
         stale_crypto_hours: float = 0.0,
+        enable_pyramiding: bool = False,
+        pyramid_trigger_r: float = 1.65,
+        pyramid_add_ratio: float = 0.35,
     ) -> None:
         self.venue_id = str(venue_id or "binance").strip().lower()
         self.state_path = Path(state_path or crypto_alpha_state_path(self.venue_id))
@@ -196,6 +306,9 @@ class ConvexityExecutionFSM:
         self.partial_tp_r = max(1.5, float(partial_tp_r))
         self.stale_tradfi_hours = max(0.0, float(stale_tradfi_hours))
         self.stale_crypto_hours = max(0.0, float(stale_crypto_hours))
+        self.enable_pyramiding = bool(enable_pyramiding)
+        self.pyramid_trigger_r = max(1.2, float(pyramid_trigger_r))
+        self.pyramid_add_ratio = max(0.10, min(0.50, float(pyramid_add_ratio)))
         self.capital_cap_usd: float | None = (
             max(0.0, float(capital_cap_usd)) if capital_cap_usd is not None else None
         )
@@ -262,6 +375,7 @@ class ConvexityExecutionFSM:
         allow_high_leverage_sandbox: bool = False,
         asset_class: str = "CRYPTO_PERP",
         max_tradfi_slots: int | None = None,
+        maker_entry: bool | None = None,
         now: datetime | None = None,
     ) -> dict[str, Any]:
         """校验 7 道风控与 MIN_NOTIONAL，采用 Maker 限价省费开仓。"""
@@ -439,7 +553,8 @@ class ConvexityExecutionFSM:
         if self.capital_cap_usd is not None:
             used_margin = sum(float(p.get("isolated_margin_usd") or 0.0) for p in positions.values())
             avail = min(avail, max(0.0, self.capital_cap_usd - used_margin))
-        fee_rate_in = MAKER_FEE_RATE if self.maker_only_entry else TAKER_FEE_RATE
+        use_maker_in = self.maker_only_entry if maker_entry is None else bool(maker_entry)
+        fee_rate_in = MAKER_FEE_RATE if use_maker_in else TAKER_FEE_RATE
         risk_cap = min(6.0, max(0.5, float(max_risk_pct))) / 100.0
         risk_budget_usd = eq * risk_cap * dd_risk_mult
         unit_loss = r_dist + entry * (fee_rate_in + TAKER_FEE_RATE)
@@ -499,6 +614,7 @@ class ConvexityExecutionFSM:
             "asset_class": norm_asset_cls,
             "half_risk_armed": False,
             "breakeven_armed": False,
+            "pyramided": False,
             "partial_tp_taken": False,
             "entry_fee_usd": round(fee_usd, 4),
             "partial_realized_pnl_usd": 0.0,
@@ -509,11 +625,11 @@ class ConvexityExecutionFSM:
             "roe_pct": 0.0,
             "opened_utc": ts,
             "last_funding_slot": int(ref_now.timestamp()) // 28_800,
-            "entry_fee_mode": "MAKER" if self.maker_only_entry else "TAKER",
+            "entry_fee_mode": "MAKER" if use_maker_in else "TAKER",
             "rationale": sig.rationale,
         }
         self.state["updated_utc"] = ts
-        self._append_curve(ts)
+        self._append_curve(ts, force_append=True)
         self.save()
         return {"ok": True, "position": positions[sig.symbol]}
 
@@ -544,9 +660,9 @@ class ConvexityExecutionFSM:
             if prev_slot is None:
                 pos["last_funding_slot"] = cur_funding_slot
             elif cur_funding_slot > int(prev_slot):
-                slots_passed = min(3, cur_funding_slot - int(prev_slot))
-                pos["last_funding_slot"] = cur_funding_slot
                 if funding_rates_pct and sym in funding_rates_pct:
+                    slots_passed = min(3, cur_funding_slot - int(prev_slot))
+                    pos["last_funding_slot"] = cur_funding_slot
                     rate_dec = float(funding_rates_pct.get(sym) or 0.0) / 100.0
                     if abs(rate_dec) > 1e-9:
                         cur_notional = float(pos["quantity"]) * px
@@ -661,6 +777,76 @@ class ConvexityExecutionFSM:
                 pos["breakeven_armed"] = True
                 events.append({"event": "BREAKEVEN_ARMED", "symbol": sym, "new_stop": pos["server_stop_price"], "r": round(cur_r, 2)})
 
+            # 4c) 赢家顺势安全加仓（Winner Pyramiding）：仅在底仓已锁保本且浮盈 >= pyramid_trigger_r (1.65R) 时加仓 +35%，
+            # 并同步抬高保护止损至新均价安全缓冲之外，数学上确保合并仓位零本金风险
+            if (
+                self.enable_pyramiding
+                and bool(pos.get("breakeven_armed"))
+                and (not pos.get("pyramided"))
+                and (not pos.get("partial_tp_taken"))
+                and self.pyramid_trigger_r <= cur_r < self.partial_tp_r
+                and float(self.state.get("current_drawdown_pct") or 0.0) < 8.0
+            ):
+                old_qty = float(pos["quantity"])
+                add_qty = round(old_qty * self.pyramid_add_ratio, 6)
+                lev_p = max(1, int(pos.get("leverage") or 2))
+                add_notional = add_qty * px
+                add_margin = add_notional / lev_p
+                avail_now = float(self.state.get("available_balance_usd") or 0.0)
+                if add_qty > 0.0 and add_notional >= 5.0 and avail_now >= add_margin * 1.25:
+                    add_fee_rate = MAKER_FEE_RATE if self.maker_only_entry else TAKER_FEE_RATE
+                    add_fee = add_notional * add_fee_rate
+                    new_qty = round(old_qty + add_qty, 6)
+                    new_entry = (old_qty * entry + add_qty * px) / max(1e-12, new_qty)
+                    safe_stop = (
+                        max(float(pos["server_stop_price"]), new_entry * 1.0022)
+                        if side == "LONG"
+                        else min(float(pos["server_stop_price"]), new_entry * 0.9978)
+                    )
+                    # 安全校验：抬升后止损位必须严格位于当前价保护侧，否则跳过
+                    if (side == "LONG" and safe_stop < px * 0.998) or (side == "SHORT" and safe_stop > px * 1.002):
+                        self.state["wallet_balance_usd"] = round(
+                            max(0.0, float(self.state["wallet_balance_usd"]) - add_fee), 4
+                        )
+                        self.state["realized_pnl_usd"] = round(
+                            float(self.state.get("realized_pnl_usd") or 0.0) - add_fee, 4
+                        )
+                        self.state["fees_paid_usd"] = round(
+                            float(self.state.get("fees_paid_usd") or 0.0) + add_fee, 4
+                        )
+                        pos["quantity"] = new_qty
+                        pos["entry_price"] = round(new_entry, 6)
+                        pos["isolated_margin_usd"] = round(float(pos["isolated_margin_usd"]) + add_margin, 4)
+                        pos["server_stop_price"] = round(safe_stop, 6)
+                        pos["liquidation_price"] = round(
+                            estimate_isolated_liquidation_price(
+                                entry_price=pos["entry_price"],
+                                side=side,
+                                leverage=lev_p,
+                            ),
+                            6,
+                        )
+                        pos["entry_fee_usd"] = round(float(pos.get("entry_fee_usd") or 0.0) + add_fee, 4)
+                        pos["pyramided"] = True
+                        pos["pyramid_add_qty"] = add_qty
+                        pos["pyramid_add_price"] = round(px, 6)
+                        entry = float(pos["entry_price"])
+                        cur_r = ((px - entry) / r_unit) if side == "LONG" else ((entry - px) / r_unit)
+                        self._recompute()
+                        events.append({
+                            "event": "PYRAMID_ADD_35PCT",
+                            "symbol": sym,
+                            "side": side,
+                            "add_ratio_pct": round(self.pyramid_add_ratio * 100.0, 1),
+                            "add_quantity": add_qty,
+                            "new_quantity": new_qty,
+                            "new_entry_price": pos["entry_price"],
+                            "new_stop": pos["server_stop_price"],
+                            "new_liquidation_price": pos["liquidation_price"],
+                            "fee_usd": round(add_fee, 4),
+                            "fee_mode": "MAKER" if self.maker_only_entry else "TAKER",
+                        })
+
             # 5) 浮盈 >= partial_tp_r (默认 2.2R) -> 减仓 40% 锁定已实现利润，剩余 60% 开启 ATR 吊灯移动追踪
             if (not pos.get("partial_tp_taken")) and cur_r >= self.partial_tp_r:
                 old_qty = float(pos["quantity"])
@@ -714,7 +900,11 @@ class ConvexityExecutionFSM:
 
         self.state["updated_utc"] = ts
         self._recompute()
-        self._append_curve(ts)
+        has_trade_event = any(
+            ev.get("event") in {"CLOSED", "PYRAMID_ADD_35PCT", "PARTIAL_TP_40PCT"}
+            for ev in events
+        )
+        self._append_curve(ts, force_append=has_trade_event)
         self.save()
         return events
 
@@ -769,8 +959,25 @@ class ConvexityExecutionFSM:
         self.state["closed_trades"] = self.state["closed_trades"][-300:]
         return {"event": "CLOSED", "status": "CLOSED", **rec}
 
-    def _append_curve(self, ts: str) -> None:
+    def _append_curve(self, ts: str, *, force_append: bool = False) -> None:
         curve = self.state.setdefault("equity_curve", [])
-        curve.append({"t": ts, "equity": round(float(self.state.get("equity_usd") or 0.0), 4)})
+        eq_val = round(float(self.state.get("equity_usd") or 0.0), 4)
+        if curve and not force_append:
+            last = curve[-1]
+            if isinstance(last, dict) and last.get("t"):
+                try:
+                    t_prev = datetime.fromisoformat(str(last["t"]).replace("Z", "+00:00"))
+                    t_cur = datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
+                    if t_prev.tzinfo is None:
+                        t_prev = t_prev.replace(tzinfo=timezone.utc)
+                    if t_cur.tzinfo is None:
+                        t_cur = t_cur.replace(tzinfo=timezone.utc)
+                    if 0.0 <= (t_cur - t_prev).total_seconds() < 60.0:
+                        # 保留桶起始锚定时间戳 last["t"]，仅原地刷新 equity，防止 1s 连续心跳永远推迟下一分钟采样点
+                        last["equity"] = eq_val
+                        return
+                except Exception:  # noqa: BLE001
+                    pass
+        curve.append({"t": ts, "equity": eq_val})
         if len(curve) > 240:
             del curve[:-240]
