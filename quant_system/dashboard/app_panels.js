@@ -2888,7 +2888,7 @@ let _curTradfiView = (() => {
 
 function switchTradfiView(view, persist) {
   const isBeginner = document.documentElement.getAttribute('data-ui-mode') === 'beginner';
-  let clean = ['overview', 'signals', 'lab', 'research_os', 'trading', 'logs'].includes(view) ? view : 'overview';
+  let clean = ['overview', 'signals', 'risk_center', 'lab', 'research_os', 'trading', 'logs'].includes(view) ? view : 'overview';
   if (isBeginner && clean === 'lab') clean = 'overview';
   _curTradfiView = clean;
   document.documentElement.dataset.tfView = clean;
@@ -2897,13 +2897,15 @@ function switchTradfiView(view, persist) {
   });
   const isRos = clean === 'research_os';
   const isTrading = clean === 'trading';
-  const isImmersive = isRos || isTrading;
+  const isRisk = clean === 'risk_center';
+  const isImmersive = isRos || isTrading || isRisk;
   document.documentElement.dataset.immersive = isImmersive ? '1' : '0';
   const usTop = document.getElementById('partitionUsTop');
   const usBot = document.getElementById('partitionUsBottom');
   const radarWrap = document.getElementById('radarSectionWrap');
   const rosView = document.getElementById('partitionResearchOsView');
   const tradeView = document.getElementById('partitionTradingView');
+  const riskView = document.getElementById('partitionRiskCenterView');
   const survivalCard = document.getElementById('survivalDisciplineCard');
   const industrialCard = document.getElementById('industrialQuantCard');
   if (usTop) usTop.style.display = isImmersive ? 'none' : 'block';
@@ -2911,10 +2913,14 @@ function switchTradfiView(view, persist) {
   if (radarWrap) radarWrap.style.display = isImmersive ? 'none' : 'block';
   if (rosView) rosView.style.display = isRos ? 'block' : 'none';
   if (tradeView) tradeView.style.display = isTrading ? 'block' : 'none';
+  if (riskView) riskView.style.display = isRisk ? 'block' : 'none';
   if (survivalCard) survivalCard.style.display = isImmersive ? 'none' : '';
   if (industrialCard) industrialCard.style.display = isImmersive ? 'none' : '';
   if (!isTrading && typeof window.pauseTradingTerminal === 'function') {
     window.pauseTradingTerminal();
+  }
+  if (!isRisk && typeof window.pauseRiskCenter === 'function') {
+    window.pauseRiskCenter();
   }
   if (persist) {
     try { sessionStorage.setItem('pq-tradfi-view', clean); } catch (_) {}
@@ -2927,6 +2933,8 @@ function switchTradfiView(view, persist) {
     window.requestAnimationFrame(() => window.resizeActiveKlineChart('tradfi'));
   } else if (clean === 'lab' && typeof loadLabOverview === 'function') {
     loadLabOverview();
+  } else if (isRisk && typeof window.initRiskCenter === 'function') {
+    window.initRiskCenter({ scope: 'all' });
   } else if (isTrading && typeof window.initTradingTerminal === 'function') {
     window.initTradingTerminal({ market: 'tradfi', forceMarket: true, venue: _activeVenueId });
   } else if (isRos) {
@@ -2939,6 +2947,9 @@ function switchTradfiView(view, persist) {
         sb.innerHTML = '<b>检测到本机看板后台仍是旧进程（/static/research_os.js 返回 404）</b>：请重启本机看板进程（<code>prismquant dashboard --open</code>）后按 <code>Ctrl + F5</code> 强刷，所有交互与图表将立刻生效。';
       }
     }
+  }
+  if (typeof renderGlobalFooter === 'function' && _lastData) {
+    renderGlobalFooter(_lastData);
   }
 }
 
@@ -2954,6 +2965,7 @@ function applyDomainAndSubTabDom(forceFetch) {
   const prView = document.getElementById('partitionPredictionView');
   const rosView = document.getElementById('partitionResearchOsView');
   const tradeView = document.getElementById('partitionTradingView');
+  const riskView = document.getElementById('partitionRiskCenterView');
   const radarWrap = document.getElementById('radarSectionWrap');
   const survivalCard = document.getElementById('survivalDisciplineCard');
   const industrialCard = document.getElementById('industrialQuantCard');
@@ -2972,7 +2984,8 @@ function applyDomainAndSubTabDom(forceFetch) {
     });
     const isRosTf = _curTradfiView === 'research_os';
     const isTradeTf = _curTradfiView === 'trading';
-    const isImmTf = isRosTf || isTradeTf;
+    const isRiskTf = _curTradfiView === 'risk_center';
+    const isImmTf = isRosTf || isTradeTf || isRiskTf;
     document.documentElement.dataset.immersive = isImmTf ? '1' : '0';
     if (usTop) usTop.style.display = isImmTf ? 'none' : 'block';
     if (usBot) usBot.style.display = isImmTf ? 'none' : 'block';
@@ -2980,11 +2993,15 @@ function applyDomainAndSubTabDom(forceFetch) {
     if (prView) prView.style.display = 'none';
     if (rosView) rosView.style.display = isRosTf ? 'block' : 'none';
     if (tradeView) tradeView.style.display = isTradeTf ? 'block' : 'none';
+    if (riskView) riskView.style.display = isRiskTf ? 'block' : 'none';
     if (radarWrap) radarWrap.style.display = isImmTf ? 'none' : 'block';
     if (survivalCard) survivalCard.style.display = isImmTf ? 'none' : '';
     if (industrialCard) industrialCard.style.display = isImmTf ? 'none' : '';
     if (!isTradeTf && typeof window.pauseTradingTerminal === 'function') {
       window.pauseTradingTerminal();
+    }
+    if (!isRiskTf && typeof window.pauseRiskCenter === 'function') {
+      window.pauseRiskCenter();
     }
     if (typeof window.syncKlineContextFromDashboard === 'function') {
       const tPos = (_lastData && _lastData.status && _lastData.status.positions) ? Object.keys(_lastData.status.positions) : [];
@@ -2992,6 +3009,8 @@ function applyDomainAndSubTabDom(forceFetch) {
     }
     if (_curTradfiView === 'overview' && typeof window.resizeActiveKlineChart === 'function') {
       window.requestAnimationFrame(() => window.resizeActiveKlineChart('tradfi'));
+    } else if (isRiskTf && typeof window.initRiskCenter === 'function') {
+      window.initRiskCenter({ scope: 'all' });
     } else if (isTradeTf && typeof window.initTradingTerminal === 'function') {
       window.initTradingTerminal({ market: 'tradfi', forceMarket: true, venue: _activeVenueId });
     } else if (isRosTf && typeof window.initResearchOs === 'function') {
@@ -3022,10 +3041,10 @@ function applyDomainAndSubTabDom(forceFetch) {
   if (!_subTabUserPinned && _curCryptoSubTab === 'derivatives') {
     try {
       const savedCv = sessionStorage.getItem('pq-crypto-view') || localStorage.getItem('pq-crypto-view');
-      if (savedCv === 'crypto_lab' || savedCv === 'research_os' || savedCv === 'trading') _curCryptoSubTab = savedCv;
+      if (savedCv === 'crypto_lab' || savedCv === 'risk_center' || savedCv === 'research_os' || savedCv === 'trading') _curCryptoSubTab = savedCv;
     } catch (_) {}
   }
-  const sub = ['prediction', 'crypto_lab', 'research_os', 'trading', 'derivatives'].includes(_curCryptoSubTab) ? _curCryptoSubTab : 'derivatives';
+  const sub = ['prediction', 'crypto_lab', 'risk_center', 'research_os', 'trading', 'derivatives'].includes(_curCryptoSubTab) ? _curCryptoSubTab : 'derivatives';
   _curCryptoSubTab = sub;
 
   if (!supTradfi && _curCryptoPool === 'tradfi_perps') _curCryptoPool = 'crypto_major';
@@ -3039,18 +3058,23 @@ function applyDomainAndSubTabDom(forceFetch) {
   const isPred = sub === 'prediction';
   const isRos = sub === 'research_os';
   const isTrading = sub === 'trading';
-  const isImm = isRos || isTrading;
+  const isRisk = sub === 'risk_center';
+  const isImm = isRos || isTrading || isRisk;
   document.documentElement.dataset.subtab = sub;
   document.documentElement.dataset.immersive = isImm ? '1' : '0';
   if (cyView) cyView.style.display = (isPred || isImm) ? 'none' : 'block';
   if (prView) prView.style.display = isPred ? 'block' : 'none';
   if (rosView) rosView.style.display = isRos ? 'block' : 'none';
   if (tradeView) tradeView.style.display = isTrading ? 'block' : 'none';
+  if (riskView) riskView.style.display = isRisk ? 'block' : 'none';
   if (radarWrap) radarWrap.style.display = (isPred || isImm) ? 'none' : 'block';
   if (survivalCard) survivalCard.style.display = (isPred || isImm) ? 'none' : '';
   if (industrialCard) industrialCard.style.display = (isPred || isImm) ? 'none' : '';
   if (!isTrading && typeof window.pauseTradingTerminal === 'function') {
     window.pauseTradingTerminal();
+  }
+  if (!isRisk && typeof window.pauseRiskCenter === 'function') {
+    window.pauseRiskCenter();
   }
 
   syncCryptoPoolButtons();
@@ -3072,16 +3096,21 @@ function applyDomainAndSubTabDom(forceFetch) {
   } else if (sub === 'crypto_lab') {
     if (typeof loadChronosTelemetry === 'function') loadChronosTelemetry(false);
     if (typeof loadHypothesisRegistry === 'function') loadHypothesisRegistry('crypto', false);
+  } else if (isRisk && typeof window.initRiskCenter === 'function') {
+    window.initRiskCenter({ scope: 'crypto' });
   } else if (isTrading && typeof window.initTradingTerminal === 'function') {
     window.initTradingTerminal({ market: 'crypto', forceMarket: true, venue: _activeVenueId });
   } else if (isRos && typeof window.initResearchOs === 'function') {
     window.initResearchOs({ market: 'crypto' });
   }
+  if (typeof renderGlobalFooter === 'function' && _lastData) {
+    renderGlobalFooter(_lastData);
+  }
 }
 
 async function switchCryptoSubTab(subTab, persist) {
   _subTabUserPinned = true;
-  const clean = ['prediction', 'crypto_lab', 'research_os', 'trading', 'derivatives'].includes(subTab) ? subTab : 'derivatives';
+  const clean = ['prediction', 'crypto_lab', 'risk_center', 'research_os', 'trading', 'derivatives'].includes(subTab) ? subTab : 'derivatives';
   _curCryptoSubTab = clean;
   try { sessionStorage.setItem('pq-crypto-view', clean); } catch (_) {}
   try { localStorage.setItem('pq-crypto-view', clean); } catch (_) {}
@@ -3089,7 +3118,7 @@ async function switchCryptoSubTab(subTab, persist) {
   if (persist && typeof window.scrollTo === 'function') {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
-  if (persist && clean !== 'research_os' && clean !== 'trading') {
+  if (persist && clean !== 'research_os' && clean !== 'trading' && clean !== 'risk_center') {
     try {
       await postJsonApi('/api/settings', {
         config: {
@@ -3101,17 +3130,17 @@ async function switchCryptoSubTab(subTab, persist) {
   }
 }
 
-// 键盘数字快捷键 1/2/3/4/5/6 极速切换顶栏工作台（输入框或弹窗打开时自动静默）
+// 键盘数字快捷键 1/2/3/4/5/6/7 极速切换顶栏工作台（输入框或弹窗打开时自动静默）
 document.addEventListener('keydown', (ev) => {
   if (ev.ctrlKey || ev.altKey || ev.metaKey) return;
   const tag = String((ev.target && ev.target.tagName) || '').toUpperCase();
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (ev.target && ev.target.isContentEditable)) return;
   if (document.querySelector('.drawer-backdrop.open, .modal-backdrop.open, #autopilotModalBackdrop.open')) return;
   if (_activeDomain === 'crypto') {
-    const mapC = { '1': 'derivatives', '2': 'crypto_lab', '3': 'research_os', '4': 'trading', '5': 'prediction' };
+    const mapC = { '1': 'derivatives', '2': 'crypto_lab', '3': 'risk_center', '4': 'research_os', '5': 'trading', '6': 'prediction' };
     if (mapC[ev.key]) switchCryptoSubTab(mapC[ev.key], true);
   } else {
-    const mapT = { '1': 'overview', '2': 'signals', '3': 'lab', '4': 'research_os', '5': 'trading', '6': 'logs' };
+    const mapT = { '1': 'overview', '2': 'signals', '3': 'risk_center', '4': 'lab', '5': 'research_os', '6': 'trading', '7': 'logs' };
     if (mapT[ev.key]) switchTradfiView(mapT[ev.key], true);
   }
 });
@@ -9018,12 +9047,18 @@ function applyCryptoRealtimeMtm(payload) {
       }
     }
   }
+  if (typeof renderGlobalFooter === 'function' && _lastData) {
+    renderGlobalFooter(_lastData);
+  }
 }
 
 function applyTradfiRealtimeMtm(payload) {
   if (!payload || !payload.mtm) return;
   const mtm = payload.mtm;
   _updateRealtimeBadge('tradfi', payload.feed_status || null);
+  if (typeof renderUsIndicesFromMtm === 'function') {
+    renderUsIndicesFromMtm(mtm, payload.feed_status || null);
+  }
 
   const hasLivePos = Array.isArray(mtm.updated_positions) && mtm.updated_positions.length > 0;
   if (hasLivePos) {

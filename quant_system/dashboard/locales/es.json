@@ -1416,5 +1416,16 @@
     "Zero-trust vault activated!": "¡Bóveda de confianza cero activada!",
     "MFA verified; vault unsealed for selected lease.": "MFA verificado; bóveda abierta por el plazo seleccionado.",
     "MFA verified; vault permanently unsealed (HW-locked, survives restarts).": "MFA verificado; bóveda abierta permanentemente (bloqueo HW, persiste al reiniciar)."
-  }
+  },
+  "nav_risk_center": "Centro de Riesgos",
+  "idx_nasdaq_name": "NASDAQ Composite",
+  "idx_sp500_name": "Índice S&P 500",
+  "idx_dow_name": "Dow Jones Industrial",
+  "ft_lbl_venue": "Bróker / Venue Activo",
+  "ft_lbl_datasource": "Fuente de Datos y Velas",
+  "ft_lbl_aigateway": "Pasarela IA de Riesgo",
+  "ft_lbl_security": "Bóveda Criptográfica",
+  "ft_copyright_txt": "Motor Cuantitativo Multi-Mercado de Código Abierto (Licencia MIT · Local-First sin Telemetría)",
+  "ft_legal_disclaimer": "Aviso Legal y de Riesgo: Este software se ofrece estrictamente para investigación cuantitativa, backtesting y simulación en papel, sin constituir asesoramiento de inversión ni oferta bursátil. Operar acciones, opciones, derivados cripto y mercados de predicción conlleva alto riesgo de pérdida de capital; el usuario asume toda la responsabilidad legal y de cumplimiento.",
+  "vault_badge_unsealed": "Real · Listo"
 }

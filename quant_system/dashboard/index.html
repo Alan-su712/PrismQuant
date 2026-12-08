@@ -7,7 +7,7 @@
   <script>try{var _t=localStorage.getItem('aiq-theme');var _m=(_t==='light'||_t==='dark')?_t:'dark';document.documentElement.setAttribute('data-theme',_m);var _mc=document.querySelector('meta[name="color-scheme"]');if(_mc)_mc.setAttribute('content',_m);}catch(_){}</script>
   <meta name="aiq-csrf" content="__AIQ_CSRF_TOKEN__">
   <link rel="icon" type="image/svg+xml" href="/logo.svg">
-  <title>PrismQuant v0.11.1</title>
+  <title>PrismQuant v0.12.0</title>
   <link rel="stylesheet" href="/static/styles.css">
 </head>
 <body>
@@ -70,6 +70,7 @@
         <div class="part-seg" id="tradfiNavSeg" role="tablist" aria-label="US Equities Workspace" style="display:none;">
           <button type="button" id="btnTfOverview" class="active" data-tfview="overview" data-i18n="nav_tf_overview" onclick="switchTradfiView('overview', true)">总览</button>
           <button type="button" id="btnTfSignals" data-tfview="signals" data-i18n="nav_tf_signals" onclick="switchTradfiView('signals', true)">信号雷达</button>
+          <button type="button" id="btnTfRisk" data-tfview="risk_center" data-i18n="nav_risk_center" onclick="switchTradfiView('risk_center', true)">风控中心</button>
           <button type="button" id="btnTfLab" data-tfview="lab" data-dev-only="1" data-i18n="nav_tf_lab" onclick="switchTradfiView('lab', true)">实验室</button>
           <button type="button" id="btnTfResearch" data-tfview="research_os" data-i18n="nav_research_os" onclick="switchTradfiView('research_os', true)">研究台</button>
           <button type="button" id="btnTfTrading" data-tfview="trading" data-i18n="nav_trading" onclick="switchTradfiView('trading', true)">独立交易</button>
@@ -79,6 +80,7 @@
         <div class="part-seg" id="partitionSeg" role="tablist" aria-label="Market Partition" style="display:none;">
           <button type="button" id="btnPartDeriv" class="active" data-subtab="derivatives" data-i18n="part_crypto_trade" onclick="switchCryptoSubTab('derivatives', true)">行情交易</button>
           <button type="button" id="btnPartCryptoLab" data-subtab="crypto_lab" data-i18n="part_crypto_quant" onclick="switchCryptoSubTab('crypto_lab', true)">量化风控</button>
+          <button type="button" id="btnPartRisk" data-subtab="risk_center" data-i18n="nav_risk_center" onclick="switchCryptoSubTab('risk_center', true)">风控中心</button>
           <button type="button" id="btnPartResearch" data-subtab="research_os" data-i18n="nav_research_os" onclick="switchCryptoSubTab('research_os', true)">研究台</button>
           <button type="button" id="btnPartTrading" data-subtab="trading" data-i18n="nav_trading" onclick="switchCryptoSubTab('trading', true)">独立交易</button>
           <button type="button" id="btnPartPred" data-subtab="prediction" data-i18n="part_pred" onclick="switchCryptoSubTab('prediction', true)">预测市场</button>
@@ -256,6 +258,54 @@
 
     <!-- ==================== 分区一：美股传统金融 ==================== -->
     <div id="partitionUsTop">
+
+    <!-- 美股三大核心指数实时大盘条（仅美股域展示 · 纳斯达克 / 标普500 / 道琼斯 · 点击联动 K 线） -->
+    <section class="m3-indices-strip" id="usIndicesStrip" data-tf-section="overview" aria-label="US Major Market Indices">
+      <div class="m3-index-card" id="usIdxNasdaq" onclick="openTradfiKline('QQQ', true)" role="button" tabindex="0">
+        <div class="m3-idx-top">
+          <div class="m3-idx-title">
+            <span class="m3-idx-badge">NASDAQ</span>
+            <span class="m3-idx-name" data-i18n="idx_nasdaq_name">纳斯达克综合指数</span>
+          </div>
+          <span class="pill pill-mute" id="usIdxNasdaqPct">--</span>
+        </div>
+        <div class="m3-idx-main">
+          <span class="m3-idx-price" id="usIdxNasdaqPx">--</span>
+          <span class="m3-idx-chg" id="usIdxNasdaqChg">--</span>
+        </div>
+        <div class="m3-idx-foot" id="usIdxNasdaqEtf">ETF QQQ · --</div>
+      </div>
+
+      <div class="m3-index-card" id="usIdxSp500" onclick="openTradfiKline('SPY', true)" role="button" tabindex="0">
+        <div class="m3-idx-top">
+          <div class="m3-idx-title">
+            <span class="m3-idx-badge">S&amp;P 500</span>
+            <span class="m3-idx-name" data-i18n="idx_sp500_name">标普 500 指数</span>
+          </div>
+          <span class="pill pill-mute" id="usIdxSp500Pct">--</span>
+        </div>
+        <div class="m3-idx-main">
+          <span class="m3-idx-price" id="usIdxSp500Px">--</span>
+          <span class="m3-idx-chg" id="usIdxSp500Chg">--</span>
+        </div>
+        <div class="m3-idx-foot" id="usIdxSp500Etf">ETF SPY · --</div>
+      </div>
+
+      <div class="m3-index-card" id="usIdxDow" onclick="openTradfiKline('DIA', true)" role="button" tabindex="0">
+        <div class="m3-idx-top">
+          <div class="m3-idx-title">
+            <span class="m3-idx-badge">DOW 30</span>
+            <span class="m3-idx-name" data-i18n="idx_dow_name">道琼斯工业指数</span>
+          </div>
+          <span class="pill pill-mute" id="usIdxDowPct">--</span>
+        </div>
+        <div class="m3-idx-main">
+          <span class="m3-idx-price" id="usIdxDowPx">--</span>
+          <span class="m3-idx-chg" id="usIdxDowChg">--</span>
+        </div>
+        <div class="m3-idx-foot" id="usIdxDowEtf">ETF DIA · --</div>
+      </div>
+    </section>
 
     <!-- 一、模拟盘实时账户与核心指标 -->
     <div class="sec-bar" data-tf-section="overview">
@@ -546,42 +596,44 @@
 
     <!-- ==================== 分区二：加密综合交易平台（多所统一内核 PrismCore Alpha-X） ==================== -->
     <div id="partitionCryptoView" style="display:none;">
-      <div class="sec-bar" data-cr-section="derivatives">
-        <div class="sec-heading">
-          <h2 id="cryptoEngineHeading" data-i18n="sec_crypto_title">衍生品与多空执行引擎</h2>
-          <span class="pill pill-info" id="cryptoApiLabelPill">ISOLATED · STOP_MARKET</span>
-          <span class="sec-sub" id="cryptoScanMeta">-</span>
-        </div>
-        <div class="omni-controls omni-controls-stack">
-          <div class="omni-controls-row">
-            <div class="omni-lev-bar" id="cryptoScopeBar">
-              <span style="font-size:11px;color:var(--muted);padding:0 4px;" data-i18n="lbl_scope_short">模拟/实盘执行池</span>
-              <button type="button" class="omni-lev-btn active" data-scope="crypto_major" data-i18n="scope_crypto_only" onclick="setCryptoTradeScope('crypto_major')">仅加密主流</button>
-              <button type="button" class="omni-lev-btn" id="btnScopeTradfi" data-scope="tradfi_perps" data-i18n="scope_tradfi_only" onclick="setCryptoTradeScope('tradfi_perps')">仅传统映射</button>
-              <button type="button" class="omni-lev-btn" id="btnScopeBoth" data-scope="both" data-i18n="scope_both" onclick="setCryptoTradeScope('both')">加密+传统联合</button>
+      <section class="card m3-hero-surface" data-cr-section="derivatives">
+        <div class="m3-hero-surface-top">
+          <div class="sec-heading">
+            <h2 id="cryptoEngineHeading" data-i18n="sec_crypto_title">衍生品与多空执行引擎</h2>
+            <span class="pill pill-info" id="cryptoApiLabelPill">ISOLATED · STOP_MARKET</span>
+            <span class="sec-sub" id="cryptoScanMeta">-</span>
+          </div>
+          <div class="omni-controls omni-controls-stack">
+            <div class="omni-controls-row">
+              <div class="omni-lev-bar" id="cryptoScopeBar">
+                <span style="font-size:11px;color:var(--muted);padding:0 4px;" data-i18n="lbl_scope_short">模拟/实盘执行池</span>
+                <button type="button" class="omni-lev-btn active" data-scope="crypto_major" data-i18n="scope_crypto_only" onclick="setCryptoTradeScope('crypto_major')">仅加密主流</button>
+                <button type="button" class="omni-lev-btn" id="btnScopeTradfi" data-scope="tradfi_perps" data-i18n="scope_tradfi_only" onclick="setCryptoTradeScope('tradfi_perps')">仅传统映射</button>
+                <button type="button" class="omni-lev-btn" id="btnScopeBoth" data-scope="both" data-i18n="scope_both" onclick="setCryptoTradeScope('both')">加密+传统联合</button>
+              </div>
+              <div class="omni-lev-bar" id="cryptoLevBar">
+                <span style="font-size:11px;color:var(--muted);padding:0 4px;" data-i18n="lbl_lev_short">逐仓倍数</span>
+                <button type="button" class="omni-lev-btn active" data-lev="auto" onclick="setFuturesLeverage('auto')" style="display:inline-flex;align-items:center;gap:4px;"><svg class="sf-ico" style="width:12px;height:12px;" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="2" y1="14" x2="6" y2="14"/><line x1="10" y1="8" x2="14" y2="8"/><line x1="18" y1="16" x2="22" y2="16"/></svg><span data-i18n="btn_lev_auto">自适应</span></button>
+                <button type="button" class="omni-lev-btn" data-lev="2" onclick="setFuturesLeverage(2)">2x</button>
+                <button type="button" class="omni-lev-btn" data-lev="3" onclick="setFuturesLeverage(3)">3x</button>
+                <button type="button" class="omni-lev-btn" data-lev="5" onclick="setFuturesLeverage(5)">5x</button>
+                <button type="button" class="omni-lev-btn" data-lev="10" onclick="setFuturesLeverage(10)">10x</button>
+                <button type="button" class="omni-lev-btn" data-lev="15" onclick="setFuturesLeverage(15)">15x</button>
+                <button type="button" class="omni-lev-btn" data-lev="20" onclick="setFuturesLeverage(20)">20x</button>
+                <button type="button" class="omni-lev-btn" data-lev="30" onclick="setFuturesLeverage(30)">30x</button>
+                <button type="button" class="omni-lev-btn" data-lev="40" onclick="setFuturesLeverage(40)">40x</button>
+              </div>
             </div>
-            <div class="omni-lev-bar" id="cryptoLevBar">
-              <span style="font-size:11px;color:var(--muted);padding:0 4px;" data-i18n="lbl_lev_short">逐仓倍数</span>
-              <button type="button" class="omni-lev-btn active" data-lev="auto" onclick="setFuturesLeverage('auto')" style="display:inline-flex;align-items:center;gap:4px;"><svg class="sf-ico" style="width:12px;height:12px;" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="2" y1="14" x2="6" y2="14"/><line x1="10" y1="8" x2="14" y2="8"/><line x1="18" y1="16" x2="22" y2="16"/></svg><span data-i18n="btn_lev_auto">自适应</span></button>
-              <button type="button" class="omni-lev-btn" data-lev="2" onclick="setFuturesLeverage(2)">2x</button>
-              <button type="button" class="omni-lev-btn" data-lev="3" onclick="setFuturesLeverage(3)">3x</button>
-              <button type="button" class="omni-lev-btn" data-lev="5" onclick="setFuturesLeverage(5)">5x</button>
-              <button type="button" class="omni-lev-btn" data-lev="10" onclick="setFuturesLeverage(10)">10x</button>
-              <button type="button" class="omni-lev-btn" data-lev="15" onclick="setFuturesLeverage(15)">15x</button>
-              <button type="button" class="omni-lev-btn" data-lev="20" onclick="setFuturesLeverage(20)">20x</button>
-              <button type="button" class="omni-lev-btn" data-lev="30" onclick="setFuturesLeverage(30)">30x</button>
-              <button type="button" class="omni-lev-btn" data-lev="40" onclick="setFuturesLeverage(40)">40x</button>
+            <div class="omni-controls-row omni-controls-actions">
+              <div class="omni-controls-group">
+                <button id="btnScanCrypto" type="button" class="btn btn-primary" onclick="scanCryptoOmni(false)" data-i18n="btn_crypto_scan">刷新行情矩阵</button>
+                <button type="button" class="btn" onclick="scanCryptoOmni(true)" data-i18n="btn_crypto_scan_ai">AI 催化复核</button>
+                <button type="button" class="btn" onclick="stepCryptoPaper('step')" data-i18n="btn_crypto_paper_step">执行 Alpha-X 周期</button>
+              </div>
             </div>
           </div>
-          <div class="omni-controls-row omni-controls-actions">
-            <div class="omni-controls-group">
-              <button id="btnScanCrypto" type="button" class="btn btn-primary" onclick="scanCryptoOmni(false)" data-i18n="btn_crypto_scan">刷新行情矩阵</button>
-              <button type="button" class="btn" onclick="scanCryptoOmni(true)" data-i18n="btn_crypto_scan_ai">AI 催化复核</button>
-              <button type="button" class="btn" onclick="stepCryptoPaper('step')" data-i18n="btn_crypto_paper_step">执行 Alpha-X 周期</button>
-            </div>
-          </div>
         </div>
-      </div>
+      </section>
 
       <div class="lock-strip" id="cryptoLockStrip"></div>
 
@@ -1570,6 +1622,11 @@
       </div>
     </div><!-- /#partitionTradingView -->
 
+    <!-- 独立一级「风控中心」全量六层纵深防御总控台 -->
+    <div id="partitionRiskCenterView" class="rc-shell" style="display:none;">
+      <div id="riskCenterMount"></div>
+    </div><!-- /#partitionRiskCenterView -->
+
     <!-- 独立下单系统：实盘 4 重安全门禁二次确认弹窗 -->
     <div id="ttLiveConfirmModal" class="tt-modal-backdrop" onclick="if(event.target===this)ttCloseLiveConfirm()">
       <div class="tt-modal-card" role="dialog" aria-modal="true" aria-label="Live Order Confirmation">
@@ -1591,37 +1648,35 @@
 
     <!-- ==================== 跨分区共享：实盘持仓风控雷达（美股 / 币安现货+合约自适应） ==================== -->
     <div id="radarSectionWrap" data-tf-section="signals" data-cr-section="crypto_lab">
-    <!-- 四、实盘持仓风控雷达（100% 只读） -->
-    <div class="sec-bar">
-      <div class="sec-heading">
-        <h2 data-i18n="sec_radar_title">实盘持仓风控雷达</h2>
-        <span class="pill pill-mute" id="radarVenuePill">-</span>
-        <span class="pill pill-info" data-i18n="pill_radar_readonly">100% 只读 · 零下单 · 零融资</span>
-        <span class="sec-sub" id="radarTime" data-i18n="radar_not_scanned">尚未扫描</span>
+      <div class="card m3-surface-card">
+        <div class="card-head m3-card-head">
+          <div class="m3-head-cluster">
+            <h3>
+              <span data-i18n="sec_radar_title">实盘持仓风控雷达</span>
+              <span class="pill pill-mute" id="radarVenuePill">-</span>
+              <span class="pill pill-info" data-i18n="pill_radar_readonly">100% 只读 · 零下单 · 零融资</span>
+            </h3>
+            <span class="card-head-sub" id="radarTime" data-i18n="radar_not_scanned">尚未扫描</span>
+          </div>
+          <button id="btnRefreshRadar" class="btn btn-primary" onclick="refreshRadar()">
+            <svg id="radarSpinIcon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+            <span id="radarBtnText" data-i18n="btn_refresh_radar">立即刷新雷达（$0）</span>
+          </button>
+        </div>
+        <div id="radarBox">
+          <div class="empty" data-i18n="empty_radar">尚未生成实盘持仓风控快照：可点击右上角「立即刷新雷达」或双击 持仓风控雷达.bat。</div>
+        </div>
       </div>
-      <button id="btnRefreshRadar" class="btn btn-primary" onclick="refreshRadar()">
-        <svg id="radarSpinIcon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
-        <span id="radarBtnText" data-i18n="btn_refresh_radar">立即刷新雷达（$0）</span>
-      </button>
-    </div>
-
-    <div class="card" id="radarBox">
-      <div class="empty" data-i18n="empty_radar">尚未生成实盘持仓风控快照：可点击右上角「立即刷新雷达」或双击 持仓风控雷达.bat。</div>
-    </div>
     </div><!-- /#radarSectionWrap -->
 
     <div id="partitionUsBottom">
-    <!-- 五、前向研究与数据沉淀（开发者模式展开） -->
-    <div class="sec-bar" data-dev-only="1" data-tf-section="signals">
-      <div class="sec-heading">
-        <h2 data-i18n="sec_research_title">前向观察清单与期权链沉淀</h2>
-        <span class="sec-sub" data-i18n="sec_research_sub">H19 四柱学术因子 · 嘉信免费 OPRA 期权曲面</span>
-      </div>
-    </div>
-
-    <div class="card" data-dev-only="1" data-tf-section="signals">
-      <div class="card-head">
-        <h3><span data-i18n="card_h19_title">H19 四柱月度选股清单</span> <span id="h19Meta" class="card-head-sub"></span></h3>
+    <!-- 五、前向研究与数据沉淀（统一卡片内呈现，告别裸标题） -->
+    <div class="card m3-surface-card" data-dev-only="1" data-tf-section="signals">
+      <div class="card-head m3-card-head">
+        <div class="m3-head-cluster">
+          <h3><span data-i18n="card_h19_title">H19 四柱月度选股清单</span> <span id="h19Meta" class="card-head-sub"></span></h3>
+          <span class="card-head-sub" data-i18n="sec_research_sub">H19 四柱学术因子 · 嘉信免费 OPRA 期权曲面</span>
+        </div>
         <div class="seg" id="h19Tabs">
           <button class="active" data-mode="top20" onclick="setH19Mode('top20')">Top 20</button>
           <button data-mode="held" data-i18n="tab_h19_held" onclick="setH19Mode('held')">我的持仓</button>
@@ -1646,24 +1701,51 @@
       <div id="evoBox" class="empty" data-i18n="empty_evo">尚未生成复盘报告：可在终端运行 `prismquant evolve-report` 生成闭环胜率与盈亏归因。</div>
     </div>
 
-    <!-- 六、最近运行事件（独立日志分区，自然平铺展开） -->
-    <div class="sec-bar" data-tf-section="logs">
-      <div class="sec-heading">
-        <h2 data-i18n="sec_events_title">最近运行事件</h2>
-        <span class="sec-sub" data-i18n="sec_events_sub">最新 50 条 · 完整展开 · 悬停查看原始数据</span>
+    <!-- 六、最近运行事件（Material You 活动时间轴卡片） -->
+    <div class="card m3-surface-card" data-tf-section="logs">
+      <div class="card-head m3-card-head">
+        <div class="m3-head-cluster">
+          <h3><span data-i18n="sec_events_title">最近运行事件</span> <span class="card-head-sub" data-i18n="sec_events_sub">最新 50 条 · 完整展开 · 悬停查看原始数据</span></h3>
+        </div>
+        <div class="seg" id="eventTabs">
+          <button class="active" data-filter="all" data-i18n="tab_ev_all" onclick="setEventFilter('all')">全部</button>
+          <button data-filter="trade" data-i18n="tab_ev_trade" onclick="setEventFilter('trade')">交易与调仓</button>
+          <button data-filter="llm" data-i18n="tab_ev_llm" onclick="setEventFilter('llm')">AI 风险灯</button>
+          <button data-filter="warn" data-i18n="tab_ev_warn" onclick="setEventFilter('warn')">风控与异常</button>
+        </div>
       </div>
-      <div class="seg" id="eventTabs">
-        <button class="active" data-filter="all" data-i18n="tab_ev_all" onclick="setEventFilter('all')">全部</button>
-        <button data-filter="trade" data-i18n="tab_ev_trade" onclick="setEventFilter('trade')">交易与调仓</button>
-        <button data-filter="llm" data-i18n="tab_ev_llm" onclick="setEventFilter('llm')">AI 风险灯</button>
-        <button data-filter="warn" data-i18n="tab_ev_warn" onclick="setEventFilter('warn')">风控与异常</button>
-      </div>
-    </div>
-
-    <div class="card" data-tf-section="logs">
       <div id="eventsBox" class="empty" data-i18n="empty_events">暂无运行日志</div>
     </div>
     </div><!-- /#partitionUsBottom -->
+
+    <!-- 全局页脚：当前接入渠道 & 行情数据源铭牌 + 版权声明 + 法律与金融风险免责声明 -->
+    <footer class="m3-global-footer" id="pqGlobalFooter" role="contentinfo">
+      <div class="m3-footer-telemetry">
+        <div class="m3-ft-chip">
+          <span class="m3-ft-dot" id="ftVenueDot" aria-hidden="true"></span>
+          <span class="m3-ft-k" data-i18n="ft_lbl_venue">接入交易渠道</span>
+          <b class="m3-ft-v" id="ftVenueName">Charles Schwab</b>
+        </div>
+        <div class="m3-ft-chip">
+          <span class="m3-ft-k" data-i18n="ft_lbl_datasource">行情与 K 线数据源</span>
+          <b class="m3-ft-v" id="ftDataSourceName">Schwab L1 / Extended-Hours Feed</b>
+        </div>
+        <div class="m3-ft-chip">
+          <span class="m3-ft-k" data-i18n="ft_lbl_aigateway">AI 风控网关</span>
+          <b class="m3-ft-v" id="ftAiGatewayName">Local Rules ($0)</b>
+        </div>
+        <div class="m3-ft-chip">
+          <span class="m3-ft-k" data-i18n="ft_lbl_security">加密与安全底座</span>
+          <b class="m3-ft-v" id="ftSecurityName">PrismVault AES-256-GCM · scrypt</b>
+        </div>
+      </div>
+      <div class="m3-footer-legal">
+        <div class="m3-footer-copy">
+          <strong id="ftBrandCopy">© 2026 PrismQuant (Lumen OS v0.12.0)</strong> · <span data-i18n="ft_copyright_txt">开源多市场量化研究与执行终端（MIT License · 零遥测纯本地架构）</span>
+        </div>
+        <p class="m3-footer-disclaimer" data-i18n="ft_legal_disclaimer">法律与风险声明：本软件仅供量化算法研究、历史数据回测与模拟盘演练使用，不构成任何证券投资建议、经纪招揽或财务承诺。金融证券、期权、加密货币衍生品及预测市场交易具有高波动与本金亏损风险；历史回测与样本外检验不代表未来收益，使用者须独立承担全部交易决策与合规责任。</p>
+      </div>
+    </footer>
   </div>
 
   <!-- Antigravity 同款全页居中分栏设置中心（8 大专业开发者分区 · 零原生 <select>） -->
@@ -3140,7 +3222,7 @@
 
               <div class="about-brand-line">
                 <span class="about-brand-name">PrismQuant</span>
-                <span class="about-ver-pill">v0.11.1</span>
+                <span class="about-ver-pill">v0.12.0</span>
               </div>
               <div class="about-lumen-pill">
                 <span class="about-lumen-dot"></span>
@@ -3700,6 +3782,7 @@
   <script src="/static/kline_chart.js"></script>
   <script src="/static/research_os.js"></script>
   <script src="/static/trading_terminal.js"></script>
+  <script src="/static/risk_center.js"></script>
   <script src="/static/app_core.js"></script>
   <script src="/static/app_panels.js"></script>
 </body>

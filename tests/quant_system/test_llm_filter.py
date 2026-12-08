@@ -206,3 +206,122 @@ def test_risk_filter_normalizes_keys_ignores_extra_and_retries_missing(tmp_path:
     assert out["AAPL"].light == "green"
     assert out["MSFT"].light == "yellow"
     assert rf.snapshot(t0)["last_error"] == ""
+
+
+def test_ollama_offline_fast_fails_dedupes_and_clears_stale_status_error(tmp_path: Path, monkeypatch):
+    import socket
+    import urllib.error
+
+    from quant_system.dashboard import status_builder
+    from quant_system.runtime_config import UserRuntimeConfig, save_runtime_config
+
+    syms = tuple(f"SYM{i:02d}" for i in range(15))
+    cfg = Settings(universe=syms, llm_cost_cap_usd=10.0)
+    calls = {"n": 0}
+
+    def _refused_post(_url, _headers, _body, _timeout):
+        calls["n"] += 1
+        raise urllib.error.URLError(ConnectionRefusedError(10061, "Connection refused"))
+
+    client = DeepSeekClient(
+        api_url="http://127.0.0.1:11434/v1/chat/completions",
+        provider="ollama",
+        model="qwen3.5:9b",
+        requires_key=False,
+        usage_path=tmp_path / "u_ollama.json",
+        lock_path=tmp_path / "u_ollama.lock",
+        cap_usd=10.0,
+        http_post=_refused_post,
+    )
+    rf = LLMRiskFilter(client, headline_fetcher=lambda _s: ([], None), settings=cfg)
+    t0 = datetime(2026, 12, 8, 14, 0, tzinfo=timezone.utc)
+    res = rf.refresh(syms, t0, chunk_size=5)
+    assert res == {}
+    # 首批遭遇本地服务拒连后立即熔断，不再无意义跑完剩余 2 批
+    assert calls["n"] == 1
+    err_msg = rf.snapshot(t0)["last_error"]
+    assert "ollama 本地服务未启动（127.0.0.1:11434）" == err_msg
+    assert "；" not in err_msg
+
+    # status_builder 清洗：存量 3 遍旧错去重 + 切 provider / 关闭 LLM / 恢复在线自动屏蔽
+    status_file = tmp_path / "status.json"
+    status_file.write_text(
+        json.dumps(
+            {
+                "mode": "paper",
+                "llm": {
+                    "last_error": "ollama 网络连接失败；ollama 网络连接失败；ollama 网络连接失败",
+                },
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    cfg_path = tmp_path / "user_config.json"
+
+    # 1) Ollama 离线：llm_reachable=False 且存量 3 遍旧错自动去重为 1 条
+    save_runtime_config(UserRuntimeConfig(llm_provider="ollama", llm_enabled=True), cfg_path)
+    monkeypatch.setattr(status_builder, "_check_local_ollama_reachable", lambda *_a, **_kw: False)
+    payload_off = status_builder.build_status_payload(
+        status_path=status_file,
+        paper_ledger_path=tmp_path / "paper.json",
+        live_ledger_path=tmp_path / "live.json",
+        validation_path=tmp_path / "val.json",
+        kill_switch_path=tmp_path / "kill.flag",
+        logs_dir=tmp_path / "logs",
+        risk_radar_path=tmp_path / "radar.json",
+        h19_watchlist_path=tmp_path / "h19.json",
+        options_snapshots_dir=tmp_path / "opt",
+        evolution_report_path=tmp_path / "evo.json",
+        runtime_config_path=cfg_path,
+        secrets_path=tmp_path / "secrets.json",
+    )
+    assert payload_off["system"]["llm_reachable"] is False
+    assert payload_off["status"]["llm"]["last_error"] == "ollama 网络连接失败"
+
+    # 2) Ollama 恢复在线：历史断连旧错自动屏蔽
+    monkeypatch.setattr(status_builder, "_check_local_ollama_reachable", lambda *_a, **_kw: True)
+    payload_on = status_builder.build_status_payload(
+        status_path=status_file,
+        paper_ledger_path=tmp_path / "paper.json",
+        live_ledger_path=tmp_path / "live.json",
+        validation_path=tmp_path / "val.json",
+        kill_switch_path=tmp_path / "kill.flag",
+        logs_dir=tmp_path / "logs",
+        risk_radar_path=tmp_path / "radar.json",
+        h19_watchlist_path=tmp_path / "h19.json",
+        options_snapshots_dir=tmp_path / "opt",
+        evolution_report_path=tmp_path / "evo.json",
+        runtime_config_path=cfg_path,
+        secrets_path=tmp_path / "secrets.json",
+    )
+    assert payload_on["system"]["llm_reachable"] is True
+    assert payload_on["status"]["llm"]["last_error"] == ""
+
+    # 3) 切换至 deepseek 或关闭 LLM：旧 ollama 报错不再污染顶栏
+    save_runtime_config(UserRuntimeConfig(llm_provider="deepseek", llm_enabled=True), cfg_path)
+    payload_sw = status_builder.build_status_payload(
+        status_path=status_file,
+        paper_ledger_path=tmp_path / "paper.json",
+        live_ledger_path=tmp_path / "live.json",
+        validation_path=tmp_path / "val.json",
+        kill_switch_path=tmp_path / "kill.flag",
+        logs_dir=tmp_path / "logs",
+        risk_radar_path=tmp_path / "radar.json",
+        h19_watchlist_path=tmp_path / "h19.json",
+        options_snapshots_dir=tmp_path / "opt",
+        evolution_report_path=tmp_path / "evo.json",
+        runtime_config_path=cfg_path,
+        secrets_path=tmp_path / "secrets.json",
+    )
+    assert payload_sw["system"]["llm_reachable"] is None
+    assert payload_sw["status"]["llm"]["last_error"] == ""
+
+    # 4) 纯本机探测守卫：非 loopback 地址绝不探测（返回 None），本机监听端口返回 True
+    monkeypatch.undo()
+    assert status_builder._check_local_ollama_reachable("https://example.com/v1/chat/completions", use_cache=False) is None
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as srv:
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+        port = srv.getsockname()[1]
+        assert status_builder._check_local_ollama_reachable(f"http://127.0.0.1:{port}/v1/chat/completions", use_cache=False) is True

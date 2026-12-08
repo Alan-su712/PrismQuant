@@ -459,9 +459,9 @@ function renderRiskRadar(radar, sysInfo) {
     ? `<span class="pill ${totalPnl >= 0 ? 'pill-gain' : 'pill-loss'}">${totalPnlPct >= 0 ? '+' : ''}${totalPnlPct.toFixed(2)}%</span>`
     : '';
 
-  let html = '<div class="radar-top">';
-  html += buildRingChart(pos, Number(acc.effective_holdings_n || 0));
-  html += '<div class="radar-kpis">';
+  let html = '<div class="radar-top m3-radar-bento">';
+  html += `<div class="m3-radar-ring-surface">${buildRingChart(pos, Number(acc.effective_holdings_n || 0))}</div>`;
+  html += '<div class="radar-kpis m3-radar-kpis">';
   if (isCryptoTrack) {
     html += `<div class="sub-kpi"><div class="k">${loc('真实账户净资产 (USDT)', 'Live Net Equity (USDT)')}</div><div class="v">${fmtUsd(acc.liquidation_value_usd)}</div><div class="s">${loc('现货持仓估值', 'Spot Holdings')} ${fmtUsd(acc.total_market_value_usd)}</div></div>`;
     html += `<div class="sub-kpi"><div class="k">${loc('可用稳定币现金', 'Available Stablecoins')}</div><div class="v ${acc.cash_balance_usd > 0 ? 'gain' : 'warn-c'}">${fmtUsd(acc.cash_balance_usd)}</div><div class="s">${loc('USDT / USDC / FDUSD 现货', 'USDT / USDC / FDUSD Spot')}</div></div>`;
@@ -800,6 +800,13 @@ function renderExperimentalV45(exp) {
   const tdaTag = tdaRatio > 1.45 ? `<span class="pill pill-warn">${loc('结构松动', 'Fragile')}</span>` : `<span class="pill pill-gain">${loc('稳固', 'Stable')}</span>`;
   const koopCls = koopRad > 1.00 ? 'warn-c' : '';
 
+  const etaPct = Math.min(100, Math.max(4, (eta / 1.0) * 100));
+  const sw2Pct = Math.min(100, Math.max(4, (frag / 3.0) * 100));
+  const tdaPct = Math.min(100, Math.max(4, (tdaRatio / 2.2) * 100));
+  const koopPct = Math.min(100, Math.max(4, (koopRad / 1.3) * 100));
+  const confPct = Math.min(100, Math.max(4, confCov * 100));
+  const lwPct = Math.min(100, Math.max(4, lwDelta * 100));
+
   const html = `
     <div class="v45-top">
       <div class="v45-panel">
@@ -851,46 +858,53 @@ function renderExperimentalV45(exp) {
       </div>
     </div>
 
-    <div class="v45-metrics">
-      <div class="v45-tile" title="${loc('Hawkes 传染临界度 η(t)：衡量市场暴跌引发连锁踩踏的风险，超过 0.52 自动收紧仓位', 'Hawkes branching criticality η(t): tightens exposure above 0.52')}">
+    <div class="v45-metrics m3-v45-bento">
+      <div class="v45-tile m3-bento-tile" title="${loc('Hawkes 传染临界度 η(t)：衡量市场暴跌引发连锁踩踏的风险，超过 0.52 自动收紧仓位', 'Hawkes branching criticality η(t): tightens exposure above 0.52')}">
         <div class="v45-tile-top"><span class="plain">${loc('崩盘传染预警', 'Crash Contagion')}</span>${etaTag}</div>
         <div class="v ${etaCls}">${fmtNum(eta, 3)}</div>
+        <div class="m3-mini-track"><i class="${eta > 0.52 ? 'tone-warn' : 'tone-gain'}" style="width:${etaPct.toFixed(1)}%"></i></div>
         <div class="k">${loc('Hawkes 传染临界度 η(t)', 'Hawkes Criticality η(t)')}</div>
         <div class="s">${eta > 0.52 ? loc('已触发降仓阻尼', 'Damping Active') : loc('低于 0.52 安全线', 'Below 0.52 Guardrail')}</div>
       </div>
-      <div class="v45-tile" title="${loc('Sliced-Wasserstein SW₂：衡量行情分布是否发生剧烈风格切换或变盘', 'Sliced-Wasserstein SW2: tracks cross-asset regime shift distance')}">
+      <div class="v45-tile m3-bento-tile" title="${loc('Sliced-Wasserstein SW₂：衡量行情分布是否发生剧烈风格切换或变盘', 'Sliced-Wasserstein SW2: tracks cross-asset regime shift distance')}">
         <div class="v45-tile-top"><span class="plain">${loc('行情变盘雷达', 'Regime Shift')}</span>${sw2Tag}</div>
         <div class="v ${sw2Cls}">${fmtNum(sw2, 3)}</div>
+        <div class="m3-mini-track"><i class="${frag > 1.80 ? 'tone-warn' : 'tone-info'}" style="width:${sw2Pct.toFixed(1)}%"></i></div>
         <div class="k">Sliced-Wasserstein SW₂</div>
         <div class="s">${loc('定向脆弱度', 'Fragility')} ${fmtNum(frag, 2)}</div>
       </div>
-      <div class="v45-tile" title="${loc('TDA 持续同调环流 H₁：监测股票联动网络是否出现异常共振失稳', 'TDA Persistent Homology H1: detects correlation loop instability')}">
+      <div class="v45-tile m3-bento-tile" title="${loc('TDA 持续同调环流 H₁：监测股票联动网络是否出现异常共振失稳', 'TDA Persistent Homology H1: detects correlation loop instability')}">
         <div class="v45-tile-top"><span class="plain">${loc('市场结构体检', 'Topology Health')}</span>${tdaTag}</div>
         <div class="v ${tdaCls}">${fmtNum(tdaH1, 3)}</div>
+        <div class="m3-mini-track"><i class="${tdaRatio > 1.45 ? 'tone-warn' : 'tone-gain'}" style="width:${tdaPct.toFixed(1)}%"></i></div>
         <div class="k">${loc('TDA 持续同调环流 H₁', 'TDA H1 Persistence')}</div>
         <div class="s">${loc('拓扑失稳比', 'Instability Ratio')} ${fmtNum(tdaRatio, 2)}×</div>
       </div>
-      <div class="v45-tile" title="${loc('Koopman 谱半径 ρ(K)：评估当前多头趋势的持续性与是否过热', 'Koopman spectral radius ρ(K): gauges trend persistence vs overheating')}">
+      <div class="v45-tile m3-bento-tile" title="${loc('Koopman 谱半径 ρ(K)：评估当前多头趋势的持续性与是否过热', 'Koopman spectral radius ρ(K): gauges trend persistence vs overheating')}">
         <div class="v45-tile-top"><span class="plain">${loc('趋势续航力度', 'Trend Persistence')}</span><span class="pill pill-mute">≤1.04</span></div>
         <div class="v ${koopCls}">${fmtNum(koopRad, 3)}</div>
+        <div class="m3-mini-track"><i class="${koopRad > 1.00 ? 'tone-warn' : 'tone-info'}" style="width:${koopPct.toFixed(1)}%"></i></div>
         <div class="k">${loc('Koopman 谱半径 ρ(K)', 'Koopman Radius ρ(K)')}</div>
         <div class="s">${loc('持久模态截断阈值', 'Spectral Cutoff')}</div>
       </div>
-      <div class="v45-tile" title="${loc('ACI 保形覆盖率：动态校准模型预测置信区间，确保黑天鹅期间不盲目满仓', 'ACI Conformal Coverage: adapts uncertainty interval during tail shocks')}">
+      <div class="v45-tile m3-bento-tile" title="${loc('ACI 保形覆盖率：动态校准模型预测置信区间，确保黑天鹅期间不盲目满仓', 'ACI Conformal Coverage: adapts uncertainty interval during tail shocks')}">
         <div class="v45-tile-top"><span class="plain">${loc('预测置信兜底', 'Conformal Floor')}</span><span class="pill pill-info">${loc('自适应', 'Adaptive')}</span></div>
         <div class="v">${(confCov * 100).toFixed(1)}%</div>
+        <div class="m3-mini-track"><i class="tone-gain" style="width:${confPct.toFixed(1)}%"></i></div>
         <div class="k">${loc('ACI 保形覆盖率 1-α(t)', 'ACI Coverage 1-α(t)')}</div>
         <div class="s">α=${fmtNum(confAlpha, 3)} · q=${fmtNum(confQ, 3)}</div>
       </div>
-      <div class="v45-tile" title="${loc('Ledoit-Wolf 收缩强度 δ*：自动过滤相关性噪音，防止持仓同涨同跌', 'Ledoit-Wolf shrinkage δ*: denoises correlation clustering')}">
+      <div class="v45-tile m3-bento-tile" title="${loc('Ledoit-Wolf 收缩强度 δ*：自动过滤相关性噪音，防止持仓同涨同跌', 'Ledoit-Wolf shrinkage δ*: denoises correlation clustering')}">
         <div class="v45-tile-top"><span class="plain">${loc('防抱团分散度', 'Dispersion')}</span><span class="pill pill-mute">${loc('去噪', 'Denoised')}</span></div>
         <div class="v">${fmtNum(lwDelta, 3)}</div>
+        <div class="m3-mini-track"><i class="tone-info" style="width:${lwPct.toFixed(1)}%"></i></div>
         <div class="k">${loc('Ledoit-Wolf 收缩强度 δ*', 'Ledoit-Wolf Shrinkage δ*')}</div>
         <div class="s">${loc('相关矩阵谱条件压缩', 'Spectral Conditioning')}</div>
       </div>
-      <div class="v45-tile" title="${loc('厄米特 Lévy 领涨→补涨对：捕捉板块龙头率先拉升后向二线标的的传导信号', 'Hermitian Lévy lead-lag pair detecting sector leader spillover')}">
+      <div class="v45-tile m3-bento-tile m3-bento-wide" title="${loc('厄米特 Lévy 领涨→补涨对：捕捉板块龙头率先拉升后向二线标的的传导信号', 'Hermitian Lévy lead-lag pair detecting sector leader spillover')}">
         <div class="v45-tile-top"><span class="plain">${loc('龙头传导信号', 'Lead-Lag Flow')}</span><span class="pill pill-turbo">${loc('领涨→补涨', 'Lead→Lag')}</span></div>
         <div class="v code-v">${escapeHtml(leadLag)}</div>
+        <div class="m3-mini-track"><i class="tone-turbo" style="width:100%"></i></div>
         <div class="k">${loc('厄米特 Lévy 领涨→补涨对', 'Hermitian Lévy Pair')}</div>
         <div class="s">${loc('有向粗糙路径传导', 'Directed Rough Path')}</div>
       </div>
@@ -1486,34 +1500,50 @@ function renderEvents(rawEvents) {
     return;
   }
   const evNameMap = isNonZhLang() ? EVENT_NAMES_EN : EVENT_NAMES;
-  const tzHdr = _curTz === 'UTC'
-    ? loc('时间（UTC）', 'Time (UTC)')
-    : (_curTz === 'America/New_York' ? loc('时间（美东）', 'Time (ET)') : loc('时间（北京时间）', 'Time (CST)'));
-  let html = `<div class="table-box events-flow"><table class="events-table">
-    <colgroup><col style="width:170px"><col style="width:156px"><col></colgroup>
-    <thead><tr><th>${tzHdr}</th><th>${loc('事件类型', 'Type')}</th><th>${loc('摘要详情', 'Details')}</th></tr></thead><tbody>`;
+  // Android Grouped Activity Timeline：将连续完全一致的常规心跳扫描折叠计数（附 ×N 胶囊）
+  const grouped = [];
   for (const ev of filtered) {
     const eName = String(ev.event || '');
+    const summary = formatEventDetail(ev);
+    const prev = grouped[grouped.length - 1];
+    if (prev && eName === 'loop' && prev.eName === 'loop' && prev.summary === summary) {
+      prev.repeat += 1;
+      prev.oldestTime = ev.time || ev.ts_utc || ev.ts || prev.oldestTime;
+      continue;
+    }
+    grouped.push({ ev, eName, summary, repeat: 1, oldestTime: ev.time || ev.ts_utc || ev.ts || '' });
+  }
+
+  let html = '<div class="m3-timeline-list events-flow">';
+  for (const g of grouped) {
+    const ev = g.ev;
+    const eName = g.eName;
     const sev = String(ev.severity || '').toUpperCase();
-    const cls = (['error', 'crash', 'risk_reject'].includes(eName) || sev === 'CRITICAL' || eName.includes('KILL'))
-      ? 'pill-loss'
-      : (sev === 'WARNING' || eName === 'llm'
-        ? 'pill-warn'
-        : (['fill', 'rebalance'].includes(eName) ? 'pill-gain' : 'pill-info'));
+    const isLoss = ['error', 'crash', 'risk_reject'].includes(eName) || sev === 'CRITICAL' || eName.includes('KILL');
+    const isWarn = sev === 'WARNING' || eName === 'llm';
+    const isGain = ['fill', 'rebalance'].includes(eName);
+    const cls = isLoss ? 'pill-loss' : (isWarn ? 'pill-warn' : (isGain ? 'pill-gain' : 'pill-info'));
+    const tone = isLoss ? 'loss' : (isWarn ? 'warn' : (isGain ? 'gain' : 'info'));
     const rawPayload = (ev.data !== undefined && ev.data !== null) ? ev.data : (ev.details !== undefined ? ev.details : {});
     const rawJson = JSON.stringify(rawPayload);
-    const summary = formatEventDetail(ev);
     const evTime = ev.time || ev.ts_utc || ev.ts || '';
     const bjFull = fmtBjTime(evTime);
     const evLabelRaw = evNameMap[eName] || eName;
     const evLabel = _curLang === 'zh-TW' ? toZhTW(evLabelRaw) : evLabelRaw;
-    html += `<tr>
-      <td class="code-txt muted" title="${escapeHtml(bjFull + loc(' | 原始：', ' | Raw: ') + evTime)}">${escapeHtml(fmtEventTime(evTime))}</td>
-      <td><span class="pill ${cls}" title="${escapeHtml(eName)}">${escapeHtml(evLabel)}</span></td>
-      <td class="ev-detail" title="${escapeHtml(rawJson)}">${escapeHtml(summary)}</td>
-    </tr>`;
+    const repeatChip = g.repeat > 1
+      ? `<span class="pill pill-mute m3-tl-repeat" title="${escapeHtml(loc(`连续折叠 ${g.repeat} 个相同心跳，最早 ${fmtBjTime(g.oldestTime)}`, `Grouped ${g.repeat} identical scans since ${fmtBjTime(g.oldestTime)}`))}">×${g.repeat}</span>`
+      : '';
+    html += `<article class="m3-timeline-card tone-${tone}" title="${escapeHtml(rawJson)}">
+      <div class="m3-tl-left">
+        <span class="m3-tl-dot" aria-hidden="true"></span>
+        <span class="pill ${cls}" title="${escapeHtml(eName)}">${escapeHtml(evLabel)}</span>
+        ${repeatChip}
+      </div>
+      <div class="m3-tl-msg">${escapeHtml(g.summary)}</div>
+      <div class="m3-tl-time" title="${escapeHtml(bjFull + loc(' | 原始：', ' | Raw: ') + evTime)}">${escapeHtml(fmtEventTime(evTime))}</div>
+    </article>`;
   }
-  html += '</tbody></table></div>';
+  html += '</div>';
   pqSetHtml(box, html);
 }
 
@@ -1734,9 +1764,20 @@ function renderDashboard(d) {
   const llmProv = sys.llm_provider || 'deepseek';
   const llmEnabled = sys.llm_enabled !== false;
   const llmOk = llmProv === 'deepseek' ? Boolean(sys.deepseek_configured) : Boolean(sys.llm_configured);
+  const llmOffline = llmEnabled && llmProv === 'ollama' && sys.llm_reachable === false;
   const llmPillHtml = !llmEnabled
     ? `<span class="pill pill-mute">${loc('已关闭(纯规则)', 'Off (Rules Only)')}</span>`
-    : (llmOk ? `<span class="pill pill-gain">${escapeHtml(llmProv)} · ${loc('已就绪', 'Ready')}</span>` : `<span class="pill pill-loss">${escapeHtml(llmProv)} · ${loc('未配置', 'Missing Key')}</span>`);
+    : (llmOffline
+      ? `<span class="pill pill-warn">${escapeHtml(llmProv)} · ${loc('未启动', 'Offline')}</span>`
+      : (llmOk ? `<span class="pill pill-gain">${escapeHtml(llmProv)} · ${loc('已就绪', 'Ready')}</span>` : `<span class="pill pill-loss">${escapeHtml(llmProv)} · ${loc('未配置', 'Missing Key')}</span>`));
+  const llmGatewayTitle = llmOffline
+    ? loc('本机 Ollama 服务未运行（127.0.0.1:11434）· 点击切换云端 API 或关闭 LLM', 'Local Ollama service is offline (127.0.0.1:11434) · Click to switch cloud API or disable LLM')
+    : loc('点击配置第三方大模型 API', 'Configure AI gateway & API keys');
+  const llmErrText = String(llmErr || '').trim();
+  const isRedundantOllamaOfflineErr = llmOffline && /ollama.*(网络连接失败|本地服务未启动|network connection failed|local service offline)/i.test(llmErrText);
+  const llmErrBadge = (llmEnabled && llmErrText && !isRedundantOllamaOfflineErr)
+    ? '<span class="pill pill-warn">' + escapeHtml(localizeBackendText(llmErrText)) + '</span>'
+    : '';
 
   const isAgg = sys.crypto_risk_profile === 'micro_challenge' || sys.crypto_risk_profile === 'aggressive';
   const cryptoProfileTag = isCryptoDomain
@@ -1746,8 +1787,8 @@ function renderDashboard(d) {
   document.getElementById('sysBar').innerHTML = `
     <div class="sys-group">
       <span class="sys-item sys-link" onclick="openSettingsDrawer('venue')" title="${escapeHtml(loc('点击切换当前标签页渠道或配置密钥', 'Switch venue for this tab or configure credentials'))}">${loc('渠道', 'Venue')} <b>${escapeHtml(venueShort)}</b> <span class="pill ${venueOk ? 'pill-gain' : 'pill-loss'}">${venueStateTxt}</span></span>
-      <span class="sys-item sys-link" onclick="openSettingsDrawer('llm')" title="${escapeHtml(loc('点击配置第三方大模型 API', 'Configure AI gateway & API keys'))}">${loc('AI 网关', 'AI Gateway')} ${llmPillHtml}</span>
-      <span class="sys-item sys-link" onclick="openSettingsDrawer('llm')" title="${escapeHtml(loc('点击配置第三方大模型 API 与费用上限', 'Configure AI gateway & budget cap'))}">${loc('AI 预算', 'AI Budget')} <b>${escapeHtml(spent)}</b> / ${escapeHtml(cap)} ${llmErr ? '<span class="pill pill-warn">' + escapeHtml(localizeBackendText(llmErr)) + '</span>' : ''}</span>
+      <span class="sys-item sys-link" onclick="openSettingsDrawer('llm')" title="${escapeHtml(llmGatewayTitle)}">${loc('AI 网关', 'AI Gateway')} ${llmPillHtml}</span>
+      <span class="sys-item sys-link" onclick="openSettingsDrawer('llm')" title="${escapeHtml(loc('点击配置第三方大模型 API 与费用上限', 'Configure AI gateway & budget cap'))}">${loc('AI 预算', 'AI Budget')} <b>${escapeHtml(spent)}</b> / ${escapeHtml(cap)} ${llmErrBadge}</span>
       ${isCryptoDomain ? cryptoProfileTag : `${volPill}${turboSysPill}${mlPill}`}
     </div>
     <div class="sys-group">
@@ -1952,52 +1993,220 @@ function renderDashboard(d) {
     HOLDING: loc('持仓追踪', 'Holding'),
     WATCH: loc('盯盘', 'Watch'),
   };
+let _sigLightFilter = 'all';
+function setSignalLightFilter(flt) {
+  _sigLightFilter = ['all', 'green', 'yellow', 'red', 'held'].includes(flt) ? flt : 'all';
+  if (_lastData) renderDashboard(_lastData);
+}
+
+function renderUsIndicesFromMtm(mtm, feedStatus) {
+  const indices = (mtm && Array.isArray(mtm.indices)) ? mtm.indices : [];
+  const quotes = (mtm && mtm.quotes && typeof mtm.quotes === 'object') ? mtm.quotes : {};
+  const fallbackSpecs = [
+    { id: 'nasdaq', etf_symbol: 'QQQ', pxDom: 'usIdxNasdaqPx', pctDom: 'usIdxNasdaqPct', chgDom: 'usIdxNasdaqChg', etfDom: 'usIdxNasdaqEtf' },
+    { id: 'sp500', etf_symbol: 'SPY', pxDom: 'usIdxSp500Px', pctDom: 'usIdxSp500Pct', chgDom: 'usIdxSp500Chg', etfDom: 'usIdxSp500Etf' },
+    { id: 'dow', etf_symbol: 'DIA', pxDom: 'usIdxDowPx', pctDom: 'usIdxDowPct', chgDom: 'usIdxDowChg', etfDom: 'usIdxDowEtf' },
+  ];
+  for (const sp of fallbackSpecs) {
+    const item = indices.find(x => x && x.id === sp.id) || null;
+    const qEtf = quotes[sp.etf_symbol] || null;
+    const px = item && item.price > 0 ? Number(item.price) : (qEtf && qEtf.price > 0 ? Number(qEtf.price) : 0);
+    const chgPct = item && item.price > 0 ? Number(item.change_pct || 0) : (qEtf ? Number(qEtf.change_pct || 0) : 0);
+    const netChg = item && item.price > 0 ? Number(item.net_change || 0) : 0;
+    const etfPx = item && item.etf_price > 0 ? Number(item.etf_price) : (qEtf && qEtf.price > 0 ? Number(qEtf.price) : 0);
+    const etfPct = item && item.etf_price > 0 ? Number(item.etf_change_pct || 0) : (qEtf ? Number(qEtf.change_pct || 0) : 0);
+
+    const pxEl = document.getElementById(sp.pxDom);
+    const pctEl = document.getElementById(sp.pctDom);
+    const chgEl = document.getElementById(sp.chgDom);
+    const etfEl = document.getElementById(sp.etfDom);
+    if (pxEl) {
+      pxEl.textContent = px > 0 ? px.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '--';
+    }
+    if (pctEl) {
+      if (px > 0) {
+        pctEl.className = 'pill ' + (chgPct > 0.005 ? 'pill-gain' : (chgPct < -0.005 ? 'pill-loss' : 'pill-mute'));
+        pctEl.textContent = `${chgPct >= 0 ? '+' : ''}${chgPct.toFixed(2)}%`;
+      } else {
+        pctEl.className = 'pill pill-mute';
+        pctEl.textContent = '--';
+      }
+    }
+    if (chgEl) {
+      if (px > 0 && Math.abs(netChg) > 1e-6) {
+        chgEl.className = 'm3-idx-chg ' + (netChg >= 0 ? 'gain' : 'loss');
+        chgEl.textContent = `${netChg >= 0 ? '+' : ''}${netChg.toFixed(2)} pt`;
+      } else {
+        chgEl.className = 'm3-idx-chg muted';
+        chgEl.textContent = px > 0 ? loc('实时报价已就绪', 'Live Quote') : loc('同步中…', 'Syncing…');
+      }
+    }
+    if (etfEl) {
+      const srcTag = (feedStatus && feedStatus.source === 'schwab_live')
+        ? 'Schwab'
+        : ((feedStatus && feedStatus.connected) ? 'Live' : '');
+      etfEl.textContent = etfPx > 0
+        ? `${sp.etf_symbol} $${etfPx.toFixed(2)} (${etfPct >= 0 ? '+' : ''}${etfPct.toFixed(2)}%)${srcTag ? ' · ' + srcTag : ''}`
+        : `ETF ${sp.etf_symbol} · --`;
+    }
+  }
+}
+
+function renderUsIndicesStrip(d) {
+  const tr = (d && d.tradfi_realtime) || {};
+  renderUsIndicesFromMtm(tr.mtm || null, tr.status || null);
+}
+
+function renderGlobalFooter(d) {
+  const sys = (d && d.system) || {};
+  const tr = (d && d.tradfi_realtime && d.tradfi_realtime.status) || {};
+  const venueEl = document.getElementById('ftVenueName');
+  const dotEl = document.getElementById('ftVenueDot');
+  const srcEl = document.getElementById('ftDataSourceName');
+  const aiEl = document.getElementById('ftAiGatewayName');
+  const copyEl = document.getElementById('ftBrandCopy');
+
+  const isCrypto = _activeDomain === 'crypto' || sys.market_track === 'crypto_spot';
+  const venueId = String(sys.venue || (isCrypto ? 'binance' : 'schwab')).toLowerCase();
+  const vLabelMap = {
+    schwab: 'Charles Schwab (嘉信理财)',
+    ibkr: 'Interactive Brokers (盈透 IBKR)',
+    alpaca: 'Alpaca Securities',
+    tradier: 'Tradier Brokerage',
+    binance: 'Binance Omni (USDT-M & Spot)',
+    bybit: 'Bybit Unified (UTA)',
+    okx: 'OKX Omni (V5 Perps & Spot)',
+    bitget: 'Bitget Omni',
+    gateio: 'Gate.io Omni',
+    kucoin: 'KuCoin Futures',
+    hyperliquid: 'Hyperliquid L1 DEX',
+  };
+  const vOk = venueId === 'schwab' ? Boolean(sys.schwab_ready) : Boolean(sys.venue_ready ?? true);
+  if (venueEl) {
+    const rawV = vLabelMap[venueId] || sys.venue_label || venueId.toUpperCase();
+    venueEl.textContent = `${rawV} · ${vOk ? loc('已接入', 'Connected') : loc('待授权', 'Auth Req')}`;
+  }
+  if (dotEl) {
+    dotEl.className = 'm3-ft-dot ' + (vOk ? 'ok' : 'warn');
+  }
+  if (srcEl) {
+    if (isCrypto) {
+      const ws = (_cryptoOmniCache && _cryptoOmniCache.ws_realtime && _cryptoOmniCache.ws_realtime.status) || {};
+      const lat = typeof ws.avg_latency_ms === 'number' ? ` · ${Math.round(ws.avg_latency_ms)}ms` : '';
+      const kSrc = String(sys.crypto_kline_source || 'auto');
+      srcEl.textContent = ws.connected
+        ? loc(`${venueId.toUpperCase()} 1s WebSocket 实时流${lat} (K线: ${kSrc})`, `${venueId.toUpperCase()} 1s WebSocket Live${lat} (Bars: ${kSrc})`)
+        : loc(`${venueId.toUpperCase()} REST + Deribit 期权曲面 (K线: ${kSrc})`, `${venueId.toUpperCase()} REST + Deribit Surface (Bars: ${kSrc})`);
+    } else {
+      const lat = typeof tr.avg_latency_ms === 'number' ? ` · ${Math.round(tr.avg_latency_ms)}ms` : '';
+      const kSrc = String(sys.tradfi_kline_source || 'auto');
+      const feedDesc = tr.source === 'schwab_live'
+        ? loc('Schwab L1 NBBO + 5×23 扩展时段', 'Schwab L1 NBBO + 5x23 Extended')
+        : (tr.source === 'public_us_live'
+          ? loc('免密钥美股 Pre/Post 实时源', 'Public US Pre/Post Live')
+          : loc('本地行情同步待命', 'Local Feed Standby'));
+      srcEl.textContent = `${feedDesc}${lat} (${loc('K线', 'Bars')}: ${kSrc})`;
+    }
+  }
+  if (aiEl) {
+    const prov = sys.llm_provider || 'deepseek';
+    const model = sys.llm_model || '';
+    if (sys.llm_enabled === false) {
+      aiEl.textContent = loc('已关闭 · 纯量化数学规则 ($0)', 'Disabled · Pure Math Rules ($0)');
+    } else if (prov === 'ollama') {
+      const online = sys.llm_reachable !== false;
+      aiEl.textContent = `Ollama (${model}) · ${online ? loc('本机在线', 'Local Ready') : loc('本地未启动', 'Offline')}`;
+    } else {
+      aiEl.textContent = `${prov} (${model}) · ${sys.llm_configured ? loc('已配置', 'Ready') : loc('待配密钥', 'Missing Key')}`;
+    }
+  }
+  if (copyEl) {
+    copyEl.textContent = `© 2026 PrismQuant (Lumen OS ${sys.version_display || 'v0.12.0'})`;
+  }
+}
+
   document.getElementById('sigCountMeta').textContent = syms.length ? loc(`共 ${syms.length} 只标的`, `${syms.length} symbols`) : t('pill_eval');
   if (syms.length === 0) {
     pqSetHtml(document.getElementById('signalsBox'), `<div class="empty">${loc('暂无 AI 风险灯与策略信号', 'No AI lights or strategy signals yet')}</div>`);
   } else {
-    const colgroup = hasScores
-      ? '<colgroup><col style="width:4%"><col style="width:17%"><col style="width:9%"><col style="width:9%"><col style="width:9%"><col style="width:10%"><col style="width:8%"><col style="width:34%"></colgroup>'
-      : '<colgroup><col style="width:5%"><col style="width:22%"><col style="width:13%"><col style="width:11%"><col style="width:49%"></colgroup>';
-    let sigHtml = `<div class="table-vscroll signals-scroll" data-scroll-id="signals-scroll"><table>${colgroup}<thead><tr>
-      <th class="ctr">#</th><th>${loc('标的', 'Symbol')}</th>
-      ${hasScores ? `<th class="num">${loc('量化分', 'Score')}</th><th class="num">${loc('ML影子', 'ML Shadow')}</th><th class="ctr">${loc('策略形态', 'Regime Tag')}</th>` : ''}
-      <th class="ctr">${loc('AI 风险灯', 'AI Light')}</th><th class="ctr">${loc('操作信号', 'Action')}</th><th>${loc('核心依据（悬停看完整）', 'Rationale (hover for full)')}</th>
-    </tr></thead><tbody>`;
-    syms.forEach((sym, i) => {
-      const l = lights[sym] || {};
+    const cnts = { all: syms.length, green: 0, yellow: 0, red: 0, held: 0 };
+    syms.forEach((sym) => {
+      const lt = String((lights[sym] || {}).light || '').toLowerCase();
+      if (lt === 'green' || lt === 'yellow' || lt === 'red') cnts[lt] += 1;
       const sg = signals[sym] || {};
-      const act = sg.action || 'HOLD';
-      const actCls = act === 'BUY' ? 'pill-gain' : (act === 'SELL' ? 'pill-loss' : 'pill-mute');
-      const mTag = modeLabels[sg.entry_mode] || '';
-      const mCls = (sg.entry_mode === 'ORB_BREAKOUT' || sg.entry_mode === 'TREND_LEADER')
-        ? 'pill-gain'
-        : (sg.entry_mode === 'ALPHA_SURGE'
-          ? 'pill-turbo'
-          : ((sg.entry_mode === 'VWAP_PULLBACK' || sg.entry_mode === 'MICRO_REVERSAL' || sg.entry_mode === 'DIP_REVERSAL')
-            ? 'pill-info'
-            : (sg.entry_mode === 'HOLDING' ? 'pill-warn' : 'pill-mute')));
-      const mlShadow = typeof sg.ml_shadow_bonus === 'number' ? sg.ml_shadow_bonus : sg.ml_bonus;
-      const mlCell = (typeof mlShadow === 'number' && Math.abs(mlShadow) >= 0.05)
-        ? `<span class="${mlShadow >= 0 ? 'gain' : 'loss'}" title="${escapeHtml(loc('影子观察值，不改写实盘排序总分', 'Shadow diagnostic value; does not override live ranking'))}">${mlShadow >= 0 ? '+' : ''}${mlShadow.toFixed(1)}</span>`
-        : '<span class="muted">-</span>';
-      const scoreCell = hasScores
-        ? `<td class="num" style="font-weight:700;color:${(sg.score || 0) >= 65 ? 'var(--gain)' : 'var(--ink)'}">${typeof sg.score === 'number' ? sg.score.toFixed(1) : '-'}</td><td class="num">${mlCell}</td><td class="ctr">${mTag ? '<span class="pill ' + mCls + '">' + mTag + '</span>' : '<span class="muted">-</span>'}</td>`
-        : '';
-      const reasonTxt = localizeBackendText(String(sg.reason || l.reason || '').replace(/\s+/g, ' ').trim());
-      sigHtml += `<tr>
-        <td class="ctr muted">${i + 1}</td>
-        <td>${symHtml(sym)}</td>
-        ${scoreCell}
-        <td class="ctr">${lightBadge(l.light)}</td>
-        <td class="ctr"><span class="pill ${actCls}">${escapeHtml(act)}</span></td>
-        <td class="sig-reason" title="${escapeHtml(reasonTxt)}">${escapeHtml(reasonTxt || '-')}</td>
-      </tr>`;
+      if (sg.entry_mode === 'HOLDING' || sg.entry_mode === 'TREND_LEADER' || sg.action === 'BUY') cnts.held += 1;
     });
-    sigHtml += '</tbody></table></div>';
+    const fltChip = (k, lbl, c) =>
+      `<button type="button" class="m3-sig-chip${_sigLightFilter === k ? ' active' : ''}" onclick="setSignalLightFilter('${k}')">${escapeHtml(lbl)} <span>${c}</span></button>`;
+
+    const filteredSyms = syms.filter((sym) => {
+      const lt = String((lights[sym] || {}).light || '').toLowerCase();
+      const sg = signals[sym] || {};
+      if (_sigLightFilter === 'green' || _sigLightFilter === 'yellow' || _sigLightFilter === 'red') return lt === _sigLightFilter;
+      if (_sigLightFilter === 'held') return sg.entry_mode === 'HOLDING' || sg.entry_mode === 'TREND_LEADER' || sg.action === 'BUY';
+      return true;
+    });
+
+    let sigHtml = `<div class="m3-signal-filter-bar">
+      ${fltChip('all', loc('全部标的', 'All'), cnts.all)}
+      ${fltChip('held', loc('持仓与精选', 'Held & Leaders'), cnts.held)}
+      ${fltChip('green', loc('绿灯放行', 'Green'), cnts.green)}
+      ${fltChip('yellow', loc('黄灯减半', 'Yellow'), cnts.yellow)}
+      ${fltChip('red', loc('红灯禁买', 'Red'), cnts.red)}
+    </div>`;
+
+    if (filteredSyms.length === 0) {
+      sigHtml += `<div class="empty">${loc('当前筛选条件下暂无匹配标的。', 'No tickers match the active filter.')}</div>`;
+    } else {
+      sigHtml += '<div class="m3-signal-list table-vscroll signals-scroll" data-scroll-id="signals-scroll">';
+      filteredSyms.forEach((sym) => {
+        const rankIdx = syms.indexOf(sym) + 1;
+        const l = lights[sym] || {};
+        const sg = signals[sym] || {};
+        const act = sg.action || 'HOLD';
+        const actCls = act === 'BUY' ? 'pill-gain' : (act === 'SELL' ? 'pill-loss' : 'pill-mute');
+        const mTag = modeLabels[sg.entry_mode] || '';
+        const mCls = (sg.entry_mode === 'ORB_BREAKOUT' || sg.entry_mode === 'TREND_LEADER')
+          ? 'pill-gain'
+          : (sg.entry_mode === 'ALPHA_SURGE'
+            ? 'pill-turbo'
+            : ((sg.entry_mode === 'VWAP_PULLBACK' || sg.entry_mode === 'MICRO_REVERSAL' || sg.entry_mode === 'DIP_REVERSAL')
+              ? 'pill-info'
+              : (sg.entry_mode === 'HOLDING' ? 'pill-warn' : 'pill-mute')));
+        const mlShadow = typeof sg.ml_shadow_bonus === 'number' ? sg.ml_shadow_bonus : sg.ml_bonus;
+        const mlPill = (typeof mlShadow === 'number' && Math.abs(mlShadow) >= 0.05)
+          ? `<span class="pill ${mlShadow >= 0 ? 'pill-gain' : 'pill-loss'}" title="${escapeHtml(loc('影子观察值，不改写实盘排序总分', 'Shadow diagnostic value; does not override live ranking'))}">ML ${mlShadow >= 0 ? '+' : ''}${mlShadow.toFixed(1)}</span>`
+          : '';
+        const scVal = typeof sg.score === 'number' ? sg.score : null;
+        const scFill = scVal !== null ? Math.max(0, Math.min(100, scVal)) : 0;
+        const scTone = scVal !== null && scVal >= 65 ? 'tone-gain' : (scVal !== null && scVal >= 40 ? 'tone-info' : 'tone-warn');
+        const reasonTxt = localizeBackendText(String(sg.reason || l.reason || '').replace(/\s+/g, ' ').trim());
+        sigHtml += `<article class="m3-signal-card">
+          <div class="m3-sig-left">
+            <span class="m3-sig-rank">#${rankIdx}</span>
+            <div class="m3-sig-sym">${symHtml(sym)}</div>
+            ${mTag ? `<span class="pill ${mCls}">${escapeHtml(mTag)}</span>` : ''}
+          </div>
+          <div class="m3-sig-mid">
+            ${scVal !== null ? `
+              <div class="m3-sig-score-box">
+                <span class="m3-sig-score-num ${scVal >= 65 ? 'gain' : ''}">${scVal.toFixed(1)}</span>
+                <span class="m3-sig-score-track"><i class="${scTone}" style="width:${scFill.toFixed(1)}%"></i></span>
+              </div>` : ''}
+            ${mlPill}
+            ${lightBadge(l.light)}
+            <span class="pill ${actCls}">${escapeHtml(act)}</span>
+          </div>
+          <div class="m3-sig-reason" title="${escapeHtml(reasonTxt)}">${escapeHtml(reasonTxt || '-')}</div>
+        </article>`;
+      });
+      sigHtml += '</div>';
+    }
     pqSetHtml(document.getElementById('signalsBox'), sigHtml);
   }
 
+  renderUsIndicesStrip(d);
+  renderGlobalFooter(d);
   renderCurves(d.curves || null);
   if (typeof renderSurvivalDisciplineCard === 'function') {
     renderSurvivalDisciplineCard(d.survival_discipline || null);
@@ -2009,6 +2218,9 @@ function renderDashboard(d) {
   renderEvolutionReport(d.evolution_report, d.curves && d.curves.live_risk_metrics);
   renderEvents(d.events || []);
   ingestDashboardEventsForNotif(d);
+  if (typeof window.refreshRiskCenter === 'function') {
+    window.refreshRiskCenter(false);
+  }
 }
 
 function pqDismissBootLoader() {

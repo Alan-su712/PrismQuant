@@ -26,6 +26,9 @@ class Quote:
     ask: float
     last: float
     timestamp: datetime
+    prev_close: float = 0.0
+    change_pct: float = 0.0
+    net_change: float = 0.0
 
     @property
     def mid(self) -> float:

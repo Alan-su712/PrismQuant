@@ -24,8 +24,8 @@ from quant_system.runtime_config import load_runtime_config
 
 def test_prismquant_brand_and_host_validator():
     assert prismquant.__brand__ == "PrismQuant"
-    assert prismquant.__version__ == "0.11.1"
-    assert prismquant.__version_display__ == "v0.11.1"
+    assert prismquant.__version__ == "0.12.0"
+    assert prismquant.__version_display__ == "v0.12.0"
     assert is_valid_host("127.0.0.1:8770", 8770) is True
     assert is_valid_host("localhost:8770", 8770) is True
     assert is_valid_host("127.0.0.1", 8770) is True
@@ -140,10 +140,10 @@ def test_dashboard_settings_endpoints_logo_and_dns_rebinding_guard(tmp_path: Pat
     port = srv.server_port
     base = f"http://127.0.0.1:{port}"
     try:
-        # 1. 首页品牌、v0.11.1 版本、双模式切换与操作台抽屉存在
+        # 1. 首页品牌、v0.12.0 版本、双模式切换与操作台抽屉存在
         index_html = urllib.request.urlopen(base + "/").read().decode("utf-8")
         assert "PrismQuant" in index_html
-        assert "v0.11.1" in index_html
+        assert "v0.12.0" in index_html
         assert "操作台设置" in index_html
         assert "btnModeBeginner" in index_html and "btnModeDev" in index_html
         assert "settingsDrawer" in index_html

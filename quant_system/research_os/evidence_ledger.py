@@ -213,7 +213,7 @@ def _load_falsification_ledger(
     return {
         "available": True,
         "source": source_label,
-        "release": str(raw.get("release") or "v0.11.1"),
+        "release": str(raw.get("release") or "v0.12.0"),
         "evaluation_window": dict(raw.get("evaluation_window") or {}),
         "benchmarks": dict(raw.get("benchmarks_2010_2024") or {}),
         "summary": dict(raw.get("summary") or {}),
@@ -641,7 +641,7 @@ def render_evidence_svg_card(payload: dict[str, Any]) -> str:
   <!-- Footer Command Bar -->
   <rect x="44" y="594" width="1112" height="30" rx="8" fill="#111827" stroke="#1e293b"/>
   <text x="60" y="613" fill="#38bdf8" font-size="11.5" font-weight="600" font-family="ui-monospace,SFMono-Regular,Consolas,monospace">$ python examples/quickstart_demo.py &amp;&amp; pquant evidence --html evidence.html</text>
-  <text x="1140" y="613" text-anchor="end" fill="#94a3b8" font-size="11" font-family="system-ui,-apple-system,Segoe UI,sans-serif">No API keys required · Apache-2.0 · PrismQuant v{html.escape(str(payload.get("version", "0.11.1")))}</text>
+  <text x="1140" y="613" text-anchor="end" fill="#94a3b8" font-size="11" font-family="system-ui,-apple-system,Segoe UI,sans-serif">No API keys required · Apache-2.0 · PrismQuant v{html.escape(str(payload.get("version", "0.12.0")))}</text>
 </svg>
 '''
 
@@ -821,7 +821,7 @@ def render_evidence_html(payload: dict[str, Any]) -> str:
   <div class="wrap">
     <div class="topbar">
       <div>
-        <div class="brand-kicker">PrismQuant v{html.escape(str(payload.get("version", "0.11.1")))} · Lumen OS 1.0</div>
+        <div class="brand-kicker">PrismQuant v{html.escape(str(payload.get("version", "0.12.0")))} · Lumen OS 1.0</div>
         <h1>Evidence &amp; Falsification Ledger</h1>
         <p class="lead">{html.escape(str(hl.get("tagline", "")))}</p>
       </div>
@@ -894,7 +894,7 @@ def render_evidence_html(payload: dict[str, Any]) -> str:
       </div>
     </div>
 
-    <footer>PrismQuant v{html.escape(str(payload.get("version", "0.11.1")))} · Evidence-First Open-Source Quant Research OS · No profit promises · Zero external CDN dependencies</footer>
+    <footer>PrismQuant v{html.escape(str(payload.get("version", "0.12.0")))} · Evidence-First Open-Source Quant Research OS · No profit promises · Zero external CDN dependencies</footer>
   </div>
 
   <script>

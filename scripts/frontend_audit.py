@@ -29,6 +29,7 @@ JS_FILES = (
     "kline_chart.js",
     "research_os.js",
     "trading_terminal.js",
+    "risk_center.js",
     "app_core.js",
     "app_panels.js",
 )

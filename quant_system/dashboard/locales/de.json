@@ -1516,5 +1516,16 @@
     "● Q1 Weak": "● Q1 Schwach",
     "● Q5 Top": "● Q5 Top",
     "✓ Saved to Runs": "✓ In Läufen gespeichert"
-  }
+  },
+  "nav_risk_center": "Risikozentrum",
+  "idx_nasdaq_name": "NASDAQ Composite",
+  "idx_sp500_name": "S&P 500 Index",
+  "idx_dow_name": "Dow Jones Industrial",
+  "ft_lbl_venue": "Aktiver Handelsplatz",
+  "ft_lbl_datasource": "Kurs- & Kerzenfeed",
+  "ft_lbl_aigateway": "KI-Risiko-Gateway",
+  "ft_lbl_security": "Kryptografischer Tresor",
+  "ft_copyright_txt": "Open-Source Multi-Market Quant Research & Execution Engine (MIT-Lizenz · Null Telemetrie, Lokal)",
+  "ft_legal_disclaimer": "Rechtlicher & Risikohinweis: Diese Software dient ausschließlich der quantitativen Forschung, historischen Backtests und dem simulierten Paper-Trading und stellt keine Anlageberatung, Vermittlung oder Finanzgarantie dar. Der Handel mit Aktien, Optionen, Krypto-Derivaten und Prognosemärkten birgt erhebliche Kapitalverlustrisiken; Nutzer tragen die volle rechtliche, steuerliche und Compliance-Verantwortung.",
+  "vault_badge_unsealed": "Live · Bereit"
 }

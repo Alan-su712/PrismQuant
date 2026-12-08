@@ -1433,5 +1433,16 @@
     "● Q1 Weak": "● Q1 Faible",
     "● Q5 Top": "● Q5 Top",
     "✓ Saved to Runs": "✓ Enregistré dans les essais"
-  }
+  },
+  "nav_risk_center": "Centre des risques",
+  "idx_nasdaq_name": "NASDAQ Composite",
+  "idx_sp500_name": "Indice S&P 500",
+  "idx_dow_name": "Dow Jones Industrial",
+  "ft_lbl_venue": "Plateforme Active",
+  "ft_lbl_datasource": "Flux Marché & Bougies",
+  "ft_lbl_aigateway": "Passerelle IA Risque",
+  "ft_lbl_security": "Coffre Cryptographique",
+  "ft_copyright_txt": "Moteur Quantitatif Multi-Marchés Open-Source (Licence MIT · Local sans Télémétrie)",
+  "ft_legal_disclaimer": "Mentions Légales & Risques : Ce logiciel est destiné strictement à la recherche quantitative, au backtesting et au paper trading, sans constituer un conseil financier ou un démarchage. Les actions, options, dérivés crypto et marchés prédictifs comportent un risque élevé de perte en capital ; l'utilisateur assume l'entière responsabilité juridique et réglementaire.",
+  "vault_badge_unsealed": "Réel · Prêt"
 }
