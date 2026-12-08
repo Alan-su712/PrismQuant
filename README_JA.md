@@ -46,7 +46,7 @@
 | **意思決定 × 執行** | **Pure-Math CTA × Alpha-X v3**（`1h/4h/1d` ソフト・マルチホライズン合成＋クロスセクション・モメンタム＋Bybit/OKX 実資金調達率/OI＋Ledoit-Wolf QP＋ボラティリティ・ターゲティング）× **`ConvexityExecutionFSM`**（Maker 0.02% エントリー＋サーバー側 ATR ストップ＋建値保護後 `+1.80R` 勝者ピラミッディング＋トレーリング利確ロック） |
 | **研究 OS** | **Lumen OS 1.0**：ローカル DuckDB L2/L3 ウェアハウス、Point-in-Time ルックアヘッド防止ガード、安全な AST ファクターラボ、実ティック Footprint、厳格な因果律に基づく 4-State HMM、ハードロックされた 80/20 OOS、マルチフォールド Walk-Forward 検証 |
 | **8言語 Web UI & CLI** | Web ダッシュボードと CLI の双方で **8 言語リロード不要のリアルタイム切替**（简中 / 繁中 / EN / 日本語 / 한국어 / Deutsch / Français / Español）、二層オーロラ・パールホワイト／ディープオーロラテーマ、本格すりガラス通知センター、タブ単位の市場隔離に対応 |
-| **セキュリティ＆運用** | **PrismVault**（Argon2id + AES-256-GCM + TOTP + HMAC 監査チェーン）、独立サブプロセス・プラグインサンドボックス、グローバル `KILL_SWITCH`、M1 マルチサービス監督デーモン、M3 30日間ペーパーソーク検証＆本番稼働ゲート |
+| **セキュリティ＆運用** | **PrismVault**（scrypt + AES-256-GCM + TOTP + HMAC 監査チェーン）、独立サブプロセス・プラグインサンドボックス、グローバル `KILL_SWITCH`、M1 マルチサービス監督デーモン、M3 30日間ペーパーソーク検証＆本番稼働ゲート |
 | **AI 協調開発** | ネイティブ **STDIO MCP Server**（Claude Code、Cursor、Codex を含む 7 つの AI クライアントをワンクリック構成）＋読み取り専用 AI リサーチ査読官；**LLM は実弾発注ルーティングへのアクセス権を一切持たない** |
 
 ---
@@ -82,7 +82,7 @@ flowchart TB
     end
 
     subgraph L4["4. ゼロトラストセキュリティ・サンドボックス・運用監督"]
-        VAULT["PrismVault ゼロトラスト金庫<br/>Argon2id + AES-256-GCM + TOTP"]
+        VAULT["PrismVault ゼロトラスト金庫<br/>scrypt + AES-256-GCM + TOTP"]
         SANDBOX["独立サブプロセス・プラグインサンドボックス<br/>監査フック + 最小権限マニフェスト"]
         OPS["M1 InitSupervisor · M3 ソーク/本番ゲート · グローバル KILL_SWITCH"]
         VAULT & SANDBOX & OPS -. ハード安全ゲート .-> FSM
@@ -122,7 +122,7 @@ flowchart TB
 - **予測市場（Route A）**：659 の実稼働マーケットで「Binance 現物 vs 5 分足 Polymarket アービトラージ」を実証反証したうえで全面再構築。Deribit オプション曲面プライシング、手数料ゼロの低速イベント向け LP マーケットメイク、全レッグ検証済みマルチレッグ裁定に注力します。
 
 ### 3. ゼロトラストセキュリティ、サブプロセス・サンドボックス＆ AI エージェント協調
-- **PrismVault**：ローカル Argon2id + AES-256-GCM による秘密情報暗号化、TOTP 二要素認証、改ざん検知 HMAC 監査チェーン、タイマー自動封印またはローカル常時解錠、メモリ上の鍵の即時ゼロ化に対応。
+- **PrismVault**：ローカル scrypt + AES-256-GCM による秘密情報暗号化、TOTP 二要素認証、改ざん検知 HMAC 監査チェーン、タイマー自動封印またはローカル常時解錠、メモリ上の鍵の即時ゼロ化に対応。
 - **独立サブプロセス・プラグインサンドボックス（M2）**：最小権限の `plugin.json` マニフェストに基づき、CPython 監査フックが未宣言のファイルシステム/ネットワーク/サブプロセス呼び出し（`os.open` 書き込みフラグやシンボリックリンク・エスケープを含む）を遮断します。
 - **ネイティブ STDIO MCP Server + 7 AI クライアント**：`pquant agent init --client all` の一発実行で Claude Code、Cursor、Codex、Antigravity、OpenCode、Pi、DeepSeek Harness の設定とスキルパックを出力します（デフォルトは Tier-0 読み取り専用）。
 

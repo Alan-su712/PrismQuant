@@ -46,7 +46,7 @@ Il réunit les cinq piliers du trading systématique au sein d'une pile d'ingén
 | **Décision × Exécution** | **Pure-Math CTA × Alpha-X v3** (tendance souple multi-horizons `1h/4h/1d` + momentum transversal + Funding/OI réels Bybit/OKX + QP Ledoit-Wolf + ciblage de volatilité) × **`ConvexityExecutionFSM`** (entrée Maker 0.02% + stops ATR côté serveur + pyramidage des positions gagnantes à `+1.80R` après breakeven + verrouillage suiveur des gains) |
 | **OS de recherche** | **Lumen OS 1.0** : entrepôt local DuckDB L2/L3, garde-fou Point-in-Time anti-lookahead, laboratoire de facteurs AST sécurisé, Footprint au tick, HMM à 4 états strictement causal, partition 80/20 OOS verrouillée et Walk-Forward multi-plis |
 | **UI & CLI en 8 langues** | Bascule instantanée sans rechargement entre **8 langues** (ZH-CN, ZH-TW, EN, JA, KO, DE, FR, ES) sur Web et CLI, thèmes blanc nacré / aurore sombre à flux lumineux dynamique bicouche, centre de notifications en verre dépoli authentique et isolation stricte des places par onglet |
-| **Sécurité & Opérations** | **PrismVault** (Argon2id + AES-256-GCM + TOTP + chaîne d'audit HMAC), sandbox de plugins par sous-processus isolé, `KILL_SWITCH` global, superviseur multi-services M1, rodage paper 30 jours M3 et passerelle de mise en production |
+| **Sécurité & Opérations** | **PrismVault** (scrypt + AES-256-GCM + TOTP + chaîne d'audit HMAC), sandbox de plugins par sous-processus isolé, `KILL_SWITCH` global, superviseur multi-services M1, rodage paper 30 jours M3 et passerelle de mise en production |
 | **Copilotage IA** | **Serveur MCP STDIO** natif (configuration en une commande pour 7 clients IA dont Claude Code, Cursor, Codex) + réviseur IA en lecture seule ; **les LLM disposent de zéro accès au routage d'ordres réels** |
 
 ---
@@ -82,7 +82,7 @@ flowchart TB
     end
 
     subgraph L4["4. Sécurité Zero-Trust, Sandbox & Supervision opérationnelle"]
-        VAULT["Coffre Zero-Trust PrismVault<br/>Argon2id + AES-256-GCM + TOTP"]
+        VAULT["Coffre Zero-Trust PrismVault<br/>scrypt + AES-256-GCM + TOTP"]
         SANDBOX["Sandbox de plugins en sous-processus isolé<br/>Audit Hooks + Manifeste moindre privilège"]
         OPS["M1 InitSupervisor · M3 Soak/Go-Live Gate · KILL_SWITCH global"]
         VAULT & SANDBOX & OPS -. Verrous de sécurité stricts .-> FSM
@@ -122,7 +122,7 @@ flowchart TB
 - **Marchés de prédiction (Route A)** : reconstruit après avoir falsifié empiriquement l'arbitrage 5 minutes Binance-vs-Polymarket sur 659 marchés réels ; centré sur le pricing par surface d'options Deribit, la tenue de marché LP sans frais sur événements lents et l'arbitrage multi-jambes vérifié.
 
 ### 3. Sécurité Zero-Trust, Sandbox par sous-processus & Copilotage par agents IA
-- **PrismVault** : chiffrement local Argon2id + AES-256-GCM des secrets, 2FA TOTP, chaîne d'audit HMAC inviolable, scellement automatique temporisé ou déverrouillage local permanent, et mise à zéro instantanée des clés en RAM.
+- **PrismVault** : chiffrement local scrypt + AES-256-GCM des secrets, 2FA TOTP, chaîne d'audit HMAC inviolable, scellement automatique temporisé ou déverrouillage local permanent, et mise à zéro instantanée des clés en RAM.
 - **Sandbox de plugins en sous-processus isolé (M2)** : hooks d'audit CPython bloquant tout accès non déclaré au système de fichiers, au réseau ou aux sous-processus (y compris les drapeaux d'écriture `os.open` et les évasions par liens symboliques) selon des manifestes `plugin.json` à moindre privilège.
 - **Serveur MCP STDIO natif + 7 clients IA** : `pquant agent init --client all` configure Claude Code, Cursor, Codex, Antigravity, OpenCode, Pi et DeepSeek Harness en une seule commande (mode Tier-0 lecture seule par défaut).
 

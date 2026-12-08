@@ -46,7 +46,7 @@
 | **의사결정 × 체결** | **Pure-Math CTA × Alpha-X v3**(`1h/4h/1d` 소프트 다중 시계열 합성 + 횡단면 모멘텀 + Bybit/OKX 실제 펀딩비/OI + Ledoit-Wolf QP + 변동성 타게팅) × **`ConvexityExecutionFSM`**(메이커 0.02% 진입 + 서버 측 ATR 스톱 + 본절 확보 후 `+1.80R` 수익 포지션 피라미딩 + 트레일링 수익 잠금) |
 | **리서치 OS** | **Lumen OS 1.0**: 로컬 DuckDB L2/L3 웨어하우스, Point-in-Time 미래참조 방지 가드, 안전한 AST 팩터 랩, 실시간 틱 Footprint, 엄격한 인과 4-State HMM, 하드락 80/20 OOS 및 다중 폴드 Walk-Forward 검증 |
 | **8개 국어 Web UI & CLI** | Web 대시보드와 CLI 모두에서 **8개 국어 새로고침 없는 실시간 전환**(简中 / 繁中 / EN / 日本語 / 한국어 / Deutsch / Français / Español), 이중 레이어 다이내믹 오로라 펄 화이트/딥 오로라 테마, 트루 프로스티드 글라스 알림 센터 및 탭별 거래소 격리 지원 |
-| **보안 및 운영** | **PrismVault**(Argon2id + AES-256-GCM + TOTP + HMAC 감사 체인), 격리된 서브프로세스 플러그인 샌드박스, 전역 `KILL_SWITCH`, M1 멀티 서비스 슈퍼바이저, M3 30일 페이퍼 소크 테스트 및 실거래 전환 게이트 |
+| **보안 및 운영** | **PrismVault**(scrypt + AES-256-GCM + TOTP + HMAC 감사 체인), 격리된 서브프로세스 플러그인 샌드박스, 전역 `KILL_SWITCH`, M1 멀티 서비스 슈퍼바이저, M3 30일 페이퍼 소크 테스트 및 실거래 전환 게이트 |
 | **AI 협업** | 네이티브 **STDIO MCP Server**(Claude Code, Cursor, Codex 포함 7개 AI 클라이언트 원클릭 연동) + 읽기 전용 AI 리서치 리뷰어; **LLM은 실거래 주문 라우팅에 어떠한 접근 권한도 갖지 않음** |
 
 ---
@@ -82,7 +82,7 @@ flowchart TB
     end
 
     subgraph L4["4. 제로 트러스트 보안, 샌드박스 및 운영 감독"]
-        VAULT["PrismVault 제로 트러스트 금고<br/>Argon2id + AES-256-GCM + TOTP"]
+        VAULT["PrismVault 제로 트러스트 금고<br/>scrypt + AES-256-GCM + TOTP"]
         SANDBOX["격리된 서브프로세스 플러그인 샌드박스<br/>감사 훅 + 최소 권한 매니페스트"]
         OPS["M1 InitSupervisor · M3 소크/실거래 게이트 · 전역 KILL_SWITCH"]
         VAULT & SANDBOX & OPS -. 하드 안전 게이트 .-> FSM
@@ -122,7 +122,7 @@ flowchart TB
 - **예측 시장(Route A)**: 659개 실거래 마켓에서 'Binance 현물 vs 5분 Polymarket 차익거래'를 실증 반증한 뒤 전면 재설계했습니다. Deribit 옵션 곡면 프라이싱, 무수수료 저속 이벤트 LP 마켓메이킹, 전 레그 검증 기반 멀티레그 차익거래에 집중합니다.
 
 ### 3. 제로 트러스트 보안, 서브프로세스 샌드박스 및 AI 에이전트 협업
-- **PrismVault**: 로컬 Argon2id + AES-256-GCM 암호화 저장소, TOTP 2FA, 위변조 탐지 HMAC 감사 체인, 시간제 자동 봉인 또는 영구 로컬 해제, 메모리 키 즉시 영점화(Zeroization)를 지원합니다.
+- **PrismVault**: 로컬 scrypt + AES-256-GCM 암호화 저장소, TOTP 2FA, 위변조 탐지 HMAC 감사 체인, 시간제 자동 봉인 또는 영구 로컬 해제, 메모리 키 즉시 영점화(Zeroization)를 지원합니다.
 - **격리된 서브프로세스 플러그인 샌드박스(M2)**: 최소 권한 `plugin.json` 매니페스트 하에서 CPython 감사 훅이 미선언 파일시스템/네트워크/서브프로세스 호출(`os.open` 쓰기 플래그 및 심볼릭 링크 탈출 포함)을 차단합니다.
 - **네이티브 STDIO MCP Server + 7개 AI 클라이언트**: `pquant agent init --client all` 명령 하나로 Claude Code, Cursor, Codex, Antigravity, OpenCode, Pi, DeepSeek Harness 설정과 스킬 팩을 일괄 구성합니다(기본값은 Tier-0 읽기 전용).
 

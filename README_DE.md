@@ -46,7 +46,7 @@ Es vereint die fünf Säulen des systematischen Handels in einem durchgängigen 
 | **Entscheidung × Ausführung** | **Pure-Math CTA × Alpha-X v3** (weicher Multi-Horizon-Trend `1h/4h/1d` + Querschnitts-Momentum + reale Bybit/OKX Funding/OI + Ledoit-Wolf-QP + Volatilitäts-Targeting) × **`ConvexityExecutionFSM`** (Maker-0.02%-Einstieg + serverseitige ATR-Stops + Gewinner-Pyramiding ab `+1.80R` nach Breakeven + Trailing-Gewinnsicherung) |
 | **Research-OS** | **Lumen OS 1.0**: lokales DuckDB L2/L3-Warehouse, Point-in-Time-Anti-Lookahead-Sperre, sicheres AST-Faktorlabor, Tick-Footprint, strikt kausales 4-State-HMM, hart verriegelter 80/20-OOS-Split und mehrstufige Walk-Forward-Validierung |
 | **8-Sprachen-UI & CLI** | Sofortiger, neuladefreier Wechsel zwischen **8 Sprachen** (ZH-CN, ZH-TW, EN, JA, KO, DE, FR, ES) in Web & CLI, zweischichtige animierte Aurora-Perlweiß-/Dunkel-Themes, echtes Milchglas-Benachrichtigungszentrum und tab-basierte Börsenisolation |
-| **Sicherheit & Betrieb** | **PrismVault** (Argon2id + AES-256-GCM + TOTP + HMAC-Audit-Kette), isolierte Subprozess-Plugin-Sandbox, globaler `KILL_SWITCH`, M1-Multi-Service-Supervisor, M3-30-Tage-Paper-Soak & Go-Live-Freigabeprüfung |
+| **Sicherheit & Betrieb** | **PrismVault** (scrypt + AES-256-GCM + TOTP + HMAC-Audit-Kette), isolierte Subprozess-Plugin-Sandbox, globaler `KILL_SWITCH`, M1-Multi-Service-Supervisor, M3-30-Tage-Paper-Soak & Go-Live-Freigabeprüfung |
 | **KI-Co-Piloting** | Nativer **STDIO-MCP-Server** (Ein-Klick-Setup für 7 KI-Clients inkl. Claude Code, Cursor, Codex) + schreibgeschützter KI-Research-Reviewer; **LLMs besitzen keinerlei Zugriff auf Live-Order-Routing** |
 
 ---
@@ -82,7 +82,7 @@ flowchart TB
     end
 
     subgraph L4["4. Zero-Trust-Sicherheit, Sandbox & Betriebsüberwachung"]
-        VAULT["PrismVault Zero-Trust-Tresor<br/>Argon2id + AES-256-GCM + TOTP"]
+        VAULT["PrismVault Zero-Trust-Tresor<br/>scrypt + AES-256-GCM + TOTP"]
         SANDBOX["Isolierte Subprozess-Plugin-Sandbox<br/>Audit-Hooks + Least-Privilege-Manifest"]
         OPS["M1 InitSupervisor · M3 Soak/Go-Live-Gate · Globaler KILL_SWITCH"]
         VAULT & SANDBOX & OPS -. Harte Sicherheits-Gates .-> FSM
@@ -122,7 +122,7 @@ flowchart TB
 - **Prognosemärkte (Route A)**: Nach empirischer Falsifikation der 5-Minuten-Binance-vs.-Polymarket-Arbitrage über 659 reale Märkte neu aufgebaut; fokussiert auf Deribit-Options-Volatilitätsflächen, gebührenfreies Slow-Event-LP-Market-Making und verifizierte Multi-Leg-Arbitrage.
 
 ### 3. Zero-Trust-Sicherheit, Subprozess-Sandbox & KI-Agenten-Co-Piloting
-- **PrismVault**: Lokale Verschlüsselung mit Argon2id + AES-256-GCM, TOTP-2FA, manipulationssichere HMAC-Audit-Kette, zeitgesteuertes Auto-Seal oder dauerhaftes lokales Entsiegeln sowie sofortiges Ausnullen der Schlüssel im RAM.
+- **PrismVault**: Lokale Verschlüsselung mit scrypt + AES-256-GCM, TOTP-2FA, manipulationssichere HMAC-Audit-Kette, zeitgesteuertes Auto-Seal oder dauerhaftes lokales Entsiegeln sowie sofortiges Ausnullen der Schlüssel im RAM.
 - **Isolierte Subprozess-Plugin-Sandbox (M2)**: CPython-Audit-Hooks blockieren nicht deklarierte Dateisystem-, Netzwerk- oder Subprozesszugriffe (einschließlich `os.open`-Schreibflags und Symlink-Ausbrüchen) anhand von Least-Privilege-`plugin.json`-Manifesten.
 - **Nativer STDIO-MCP-Server + 7 KI-Clients**: `pquant agent init --client all` konfiguriert Claude Code, Cursor, Codex, Antigravity, OpenCode, Pi und DeepSeek Harness mit einem einzigen Befehl (standardmäßig Tier-0 schreibgeschützt).
 

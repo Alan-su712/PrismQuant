@@ -44,7 +44,7 @@ python scripts/frontend_audit.py # 前端体积/i18n 契约
 
 | 宣称 | 证据 | 边界 |
 | --- | --- | --- |
-| 零信任金库：Argon2id + AES-256-GCM + TOTP + 防爆破 + 未初始化时 fail-closed | `quant_system/security/*`、`SECURITY.md`；TOTP RFC 6238 官方向量、AES-GCM AAD 绑定、Host/Origin/CSRF 403 测试 | **本地威胁模型**：不防同一 OS 用户；`persist_permanent` 同用户信任边界；插件默认需 `PRISMQUANT_TRUST_USER_PLUGINS=1`；更新器不自动验签，需手动 `pquant verify-release` |
+| 零信任金库：`scrypt(N=16384, r=8, p=1)` + `AES-256-GCM`（外层 Windows DPAPI / POSIX `PBKDF2-HMAC-SHA256`）+ TOTP + 防爆破 + 未初始化时 fail-closed | `quant_system/security/*`、`SECURITY.md`；TOTP RFC 6238 官方向量、AES-GCM AAD 绑定、Host/Origin/CSRF 403 测试 | **本地威胁模型**：不防同一 OS 用户；`persist_permanent` 同用户信任边界；插件默认需 `PRISMQUANT_TRUST_USER_PLUGINS=1`；更新器不自动验签，需手动 `pquant verify-release` |
 | Ed25519 发布签名（RFC 8032）+ 产物 SHA-256 + 钉死公钥 | `quant_system/security/release_manifest.py`、`docs/RELEASE_SIGNING.md`、`tests/quant_system/test_release_manifest.py` | 私钥离线保存；轮换需发版；签名验证失败时按 fail-closed 拒绝 |
 | CSP：`connect-src` 仅自托管 + 行情 wss 白名单；无 CDN、无 npm 构建 | `quant_system/dashboard/server.py:122-126`；`docs/FRONTEND.md` | 浏览器安全策略，不替代后端鉴权 |
 | 双域伴生/热切换/WS 生命周期有测试覆盖 | `tests/quant_system/test_multi_venue_parallel_continuity.py`、`test_live_security_e2e.py` | 测试为协议/状态机级，不等于跨平台长时间运行保证 |

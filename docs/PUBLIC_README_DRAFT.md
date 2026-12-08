@@ -30,11 +30,11 @@ Research, backtest, reconcile, and verify your work on your own machine — with
 
 PrismQuant (product surface: **Lumen OS**) is a research and trading workbench for independent quants. It runs locally, keeps your data on your disk, needs no API keys for the demo, and ships with a public ledger of what it can and cannot prove.
 
-Current status: **v0.11.0** — public launch. See [`ROADMAP.md`](ROADMAP.md) for what comes next; a roadmap is not a commitment.
+Current status: **v0.11.0** — public launch. See [`ROADMAP.md`](../ROADMAP.md) for what comes next; a roadmap is not a commitment.
 
 ## Why another quant repository?
 
-1. **A claims ledger, not a feature list.** Every public performance or correctness claim in [`docs/CLAIMS.md`](docs/CLAIMS.md) is paired with the evidence that produced it and the boundary where it stops being true. If we cannot reproduce it, we do not claim it.
+1. **A claims ledger, not a feature list.** Every public performance or correctness claim in [`docs/CLAIMS.md`](CLAIMS.md) is paired with the evidence that produced it and the boundary where it stops being true. If we cannot reproduce it, we do not claim it.
 2. **Negative results are published.** Thirty-five hypotheses were registered before testing; **0 of 35 passed**. The failures, the multiple-testing correction, and the sealed holdout are part of the product, not a footnote. A tool that only shows winners teaches you the wrong lesson.
 3. **Releases are signed and auditable.** Release manifests are Ed25519-signed with keys pinned in the repository, and a redaction gate (`release-audit`) checks artifacts before publishing. You can verify what you downloaded instead of trusting a download page.
 
@@ -103,7 +103,7 @@ The design rule is simple: **the report must be reproducible from data, code, an
 
 We publish a claims ledger: each claim, the evidence behind it, and the boundary where it stops applying.
 
-- Read it: [`docs/CLAIMS.md`](docs/CLAIMS.md).
+- Read it: [`docs/CLAIMS.md`](CLAIMS.md).
 - The current headline is a negative result: **35 registered hypotheses, 0 passed**, with the holdout sealed and the multiple-testing correction documented.
 - The test baseline is recorded per release; at v0.11.0 it was **868 passed, 1 skipped, 14 deselected**.
 - Execution realism is modeled, not clairvoyant. Where a metric is modeled rather than observed, the ledger says so.
@@ -119,15 +119,15 @@ If you find a claim that does not reproduce, that is a bug. Open an issue with t
 
 ## Contributing
 
-Contributions are welcome. Start with [`CONTRIBUTING.md`](CONTRIBUTING.md): local setup, the test commands, and the pre-registration rules. Good first issues are labeled and sized for a first PR. By participating you agree to the [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md).
+Contributions are welcome. Start with [`CONTRIBUTING.md`](../CONTRIBUTING.md): local setup, the test commands, and the pre-registration rules. Good first issues are labeled and sized for a first PR. By participating you agree to the [`CODE_OF_CONDUCT.md`](../CODE_OF_CONDUCT.md).
 
 ## Security
 
-PrismQuant is local-first and sends no telemetry by default. Please report vulnerabilities privately through GitHub's **Report a vulnerability** form — never in a public issue. See [`SECURITY.md`](SECURITY.md) for the threat model, supported versions, and response targets.
+PrismQuant is local-first and sends no telemetry by default. Please report vulnerabilities privately through GitHub's **Report a vulnerability** form — never in a public issue. See [`SECURITY.md`](../SECURITY.md) for the threat model, supported versions, and response targets.
 
 ## License
 
-Apache-2.0. The code is open; the names and logos are governed separately by [`TRADEMARK.md`](TRADEMARK.md).
+Apache-2.0. The code is open; the names and logos are governed separately by [`TRADEMARK.md`](../TRADEMARK.md).
 
 ---
 
