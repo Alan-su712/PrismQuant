@@ -72,7 +72,7 @@ Populated synthetic demo UI showcase (offline showcase fixture for visual layout
 
 | Dark Aurora · Overview (EN) | Light Liquid Glass · Overview (ZH-CN) |
 | :---: | :---: |
-| <img src="docs/assets/preview_overview_dark.png" alt="Lumen OS 1.0 Dark Mode Overview" width="100%" /> | <img src="docs/assets/preview_overview_zh_light.png" alt="Lumen OS 1.0 Light Liquid Glass Overview" width="100%" /> |
+| <img src="docs/assets/preview_overview_demo_dark.png" alt="Lumen OS 1.0 Dark Mode Overview" width="100%" /> | <img src="docs/assets/preview_overview_demo_zh_light.png" alt="Lumen OS 1.0 Light Liquid Glass Overview" width="100%" /> |
 | **Interactive `0/35` Evidence & Falsification Ledger (`/evidence`)** | **Cross-Sectional & Momentum Research OS (`80% IS / 20% OOS`)** |
 | <img src="docs/assets/preview_evidence_ledger.png" alt="PrismQuant 0/35 Interactive Evidence Ledger" width="100%" /> | <img src="docs/assets/preview_research_os.png" alt="Lumen OS 1.0 Research Workbench" width="100%" /> |
 

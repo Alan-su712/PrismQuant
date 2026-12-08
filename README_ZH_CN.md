@@ -61,7 +61,7 @@ python examples/quickstart_demo.py
 
 | 深色极光 · 总览工作台（EN） | 浅色液态毛玻璃 · 总览工作台（简体中文） |
 | :---: | :---: |
-| <img src="docs/assets/preview_overview_dark.png" alt="Lumen OS 1.0 深色极光总览" width="100%" /> | <img src="docs/assets/preview_overview_zh_light.png" alt="Lumen OS 1.0 浅色液态毛玻璃总览" width="100%" /> |
+| <img src="docs/assets/preview_overview_demo_dark.png" alt="Lumen OS 1.0 深色极光总览" width="100%" /> | <img src="docs/assets/preview_overview_demo_zh_light.png" alt="Lumen OS 1.0 浅色液态毛玻璃总览" width="100%" /> |
 | **交互式 `0/35` 证伪账本与 7,977 次试验审计（`/evidence`）** | **截面与动量研究工作台（80% IS / 20% 硬锁 OOS）** |
 | <img src="docs/assets/preview_evidence_ledger.png" alt="PrismQuant 0/35 交互式证伪账本" width="100%" /> | <img src="docs/assets/preview_research_os.png" alt="Lumen OS 1.0 量化研究工作台" width="100%" /> |
 
