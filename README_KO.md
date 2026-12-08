@@ -1,9 +1,11 @@
 <div align="center">
 
 <p>
-  <img src="docs/assets/logo_github.svg" width="88" height="88" alt="PrismQuant Logo" />
-  &nbsp;&nbsp;&nbsp;
-  <img src="docs/assets/lumen_os_logo.svg" width="88" height="88" alt="Lumen OS 1.0 Logo" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/banner_dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/banner_light.svg" />
+    <img src="docs/assets/banner_light.svg" width="100%" alt="PrismQuant · Lumen OS 1.0" />
+  </picture>
 </p>
 
 # PrismQuant · Lumen OS 1.0
