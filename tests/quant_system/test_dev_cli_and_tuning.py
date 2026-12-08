@@ -480,7 +480,7 @@ def test_full_trilingual_i18n_zero_leakage():
 
     # 截取纯粹的三语常量与函数片段（STRATEGY_NAMES .. RING_PALETTE + _curLang .. function t），无 DOM 依赖
     m_maps = re.search(r"(?s)(const STRATEGY_NAMES = .*?const RING_PALETTE = [^;]+;)", script_src)
-    m_i18n = re.search(r"(?s)(let _curLang = 'zh-CN';.*?\nconst I18N = \{.*?\n\};\s*\nfunction t\(key\).*?\n\})", script_src)
+    m_i18n = re.search(r"(?s)(let _curLang = '(?:en|zh-CN)';.*?\nconst I18N = \{.*?\n\};\s*\nfunction t\(key\).*?\n\})", script_src)
     assert m_maps and m_i18n
 
     js_probe = (

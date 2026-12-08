@@ -199,10 +199,10 @@ def test_webhook_hmac_verification_and_realtime_events(tmp_path: Path):
         "action": "published",
         "repository": {"full_name": "acme/prismquant"},
         "release": {
-            "tag_name": "v0.12.0",
-            "name": "v0.12.0 Live Release",
+            "tag_name": "v99.0.0",
+            "name": "v99.0.0 Live Release",
             "body": "Instant webhook push!",
-            "html_url": "https://github.com/acme/prismquant/releases/tag/v0.12.0",
+            "html_url": "https://github.com/acme/prismquant/releases/tag/v99.0.0",
             "published_at": "2026-12-04T04:00:00Z",
         },
     }).encode("utf-8")
@@ -217,7 +217,7 @@ def test_webhook_hmac_verification_and_realtime_events(tmp_path: Path):
     assert code_ok == 200 and res_ok["ok"] is True and res_ok["updated"] is True
     st = get_update_status(config_path=cfg_p, secrets_path=sec_p, state_path=st_p)
     assert st["update_available"] is True
-    assert st["latest_label"] == "v0.12.0"
+    assert st["latest_label"] == "v99.0.0"
     assert st["last_webhook_event"] == "release"
 
 

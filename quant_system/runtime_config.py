@@ -1122,7 +1122,7 @@ class UserRuntimeConfig:
     """用户可视化与开发者命令行共用的运行期配置。"""
 
     ui_mode: str = "dev"  # "dev" | "beginner"
-    language: str = "zh-CN"  # Web UI: zh-CN | zh-TW | en | ja | ko | de | fr | es
+    language: str = "en"  # Web UI default English: en | zh-CN | zh-TW | ja | ko | de | fr | es
     cli_language: str = "en"  # Developer CLI default English: en | zh-CN | zh-TW | ja | ko | de | fr | es
     theme_pref: str = "light"  # "light" | "dark" | "system"
     dashboard_poll_seconds: int = 5
@@ -1269,8 +1269,8 @@ class UserRuntimeConfig:
             mode = "dev"
         self.ui_mode = mode if mode in {"dev", "beginner"} else "dev"
 
-        lang = str(self.language or "zh-CN").strip()
-        self.language = lang if lang in SUPPORTED_LANGUAGES else "zh-CN"
+        lang = str(self.language or "en").strip()
+        self.language = lang if lang in SUPPORTED_LANGUAGES else "en"
 
         cli_lang = str(self.cli_language or "en").strip()
         self.cli_language = cli_lang if cli_lang in SUPPORTED_LANGUAGES else "en"
@@ -1736,7 +1736,7 @@ class UserRuntimeConfig:
 
         return cls(
             ui_mode=str(raw.get("ui_mode", "dev") or "dev"),
-            language=str(raw.get("language", "zh-CN") or "zh-CN"),
+            language=str(raw.get("language", "en") or "en"),
             cli_language=str(raw.get("cli_language", "en") or "en"),
             theme_pref=str(raw.get("theme_pref", "light") or "light"),
             dashboard_poll_seconds=raw.get("dashboard_poll_seconds", 5),
