@@ -40,14 +40,30 @@ A [PRISM Studio](https://github.com/prismquant-studio) project · 基于 **Lumen
 仅需 **Python 3.11+**，无需任何券商账号、API Key 或付费行情即可在 1 分钟内跑出完整证据链：
 
 ```bash
-git clone https://github.com/Alan-su712/PrismQuant.git && cd PrismQuant
-pip install -e .
-python examples/quickstart_demo.py                         # 3 秒验证 PitGate、DSR 多重检验崩塌 (99.5%->10.5%) 与队列成交
-pquant evidence --html evidence.html                       # 一键导出可交互 0/35 证伪账本独立网页
-pquant data init --demo --market all && pquant dashboard   # 启动 Lumen OS 1.0 看板与 /evidence 证伪页
+# 1. 从 PyPI 一行安装（或从源码安装：git clone https://github.com/Alan-su712/PrismQuant.git && pip install -e .）
+pip install prismquant-os
+
+# 2. 导出交互式 0/35 证伪账本 + 灌入本地确定性演示数据并启动 Lumen OS 1.0
+pquant evidence --html evidence.html
+pquant data init --demo --market all && pquant dashboard --port 8770
+
+# 3. 可选（源码目录运行）：3 秒验证 PitGate、DSR 多重检验崩塌 (99.5%->10.5%) 与队列成交
+python examples/quickstart_demo.py
 ```
 
-<!-- 可选：仓库转为公开后，可将 2 张精选实机图拖入 GitHub Issue 获取 user-attachments 外链贴于此处（仓库零二进制膨胀）。 -->
+---
+
+## 界面预览（Lumen OS 1.0）
+
+纯零数据出厂配置实拍（深色极光 / 浅色液态毛玻璃双主题、`/evidence` 交互式 `0/35` 证伪账本与截面研究工作台）：
+
+| 深色极光 · 总览工作台（EN） | 浅色液态毛玻璃 · 总览工作台（简体中文） |
+| :---: | :---: |
+| <img src="docs/assets/preview_overview_dark.png" alt="Lumen OS 1.0 深色极光总览" width="100%" /> | <img src="docs/assets/preview_overview_zh_light.png" alt="Lumen OS 1.0 浅色液态毛玻璃总览" width="100%" /> |
+| **交互式 `0/35` 证伪账本与 7,977 次试验审计（`/evidence`）** | **截面与动量研究工作台（80% IS / 20% 硬锁 OOS）** |
+| <img src="docs/assets/preview_evidence_ledger.png" alt="PrismQuant 0/35 交互式证伪账本" width="100%" /> | <img src="docs/assets/preview_research_os.png" alt="Lumen OS 1.0 量化研究工作台" width="100%" /> |
+
+---
 
 ## 公开版与私有仓可复现性边界矩阵
 
