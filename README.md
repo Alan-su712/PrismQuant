@@ -72,9 +72,9 @@ Sanitized showcase screenshots of **PrismQuant v0.12.0** (paper-mode demonstrati
 
 | Dark Aurora · US Equities Overview & Live Indices (EN) | Light Liquid Glass · Overview (ZH-CN) |
 | :---: | :---: |
-| <img src="docs/assets/preview_v012_overview_dark.png" alt="PrismQuant v0.12.0 Dark Mode Overview with US Major Indices" width="100%" /> | <img src="docs/assets/preview_v012_overview_zh_light.png" alt="PrismQuant v0.12.0 Light Liquid Glass Overview" width="100%" /> |
+| <img src="docs/assets/preview_v012_demo_overview_dark.png" alt="PrismQuant v0.12.0 Dark Mode Overview with US Major Indices" width="100%" /> | <img src="docs/assets/preview_v012_demo_overview_zh_light.png" alt="PrismQuant v0.12.0 Light Liquid Glass Overview" width="100%" /> |
 | **Standalone 6-Layer Risk Command Center (`Risk Center`)** | **Polymarket Prediction Markets · Route A Event Surface (EN)** |
-| <img src="docs/assets/preview_v012_risk_center.png" alt="PrismQuant v0.12.0 Standalone 6-Layer Risk Center" width="100%" /> | <img src="docs/assets/preview_v012_prediction_dark.png" alt="PrismQuant v0.12.0 Prediction Markets Route A" width="100%" /> |
+| <img src="docs/assets/preview_v012_demo_risk_center.png" alt="PrismQuant v0.12.0 Standalone 6-Layer Risk Center" width="100%" /> | <img src="docs/assets/preview_v012_demo_prediction_dark.png" alt="PrismQuant v0.12.0 Prediction Markets Route A" width="100%" /> |
 | **Interactive `0/35` Evidence & Falsification Ledger (`/evidence`)** | **Cross-Sectional & Momentum Research OS (`80% IS / 20% OOS`)** |
 | <img src="docs/assets/preview_evidence_ledger.png" alt="PrismQuant 0/35 Interactive Evidence Ledger" width="100%" /> | <img src="docs/assets/preview_research_os.png" alt="Lumen OS Research Workbench" width="100%" /> |
 
