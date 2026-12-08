@@ -64,7 +64,17 @@ python examples/quickstart_demo.py
 
 ---
 
-<!-- Optional: after switching the repo public, drop 2 hosted GitHub user-attachments screenshots here (zero git bloat). -->
+## Interface Preview (Lumen OS 1.0)
+
+Clean factory-default zero-data workbench snapshots (dark aurora & light liquid-glass themes, interactive `0/35` falsification ledger, and cross-sectional Research OS):
+
+| Dark Aurora · Overview (EN) | Light Liquid Glass · Overview (ZH-CN) |
+| :---: | :---: |
+| <img src="docs/assets/preview_overview_dark.png" alt="Lumen OS 1.0 Dark Mode Overview" width="100%" /> | <img src="docs/assets/preview_overview_zh_light.png" alt="Lumen OS 1.0 Light Liquid Glass Overview" width="100%" /> |
+| **Interactive `0/35` Evidence & Falsification Ledger (`/evidence`)** | **Cross-Sectional & Momentum Research OS (`80% IS / 20% OOS`)** |
+| <img src="docs/assets/preview_evidence_ledger.png" alt="PrismQuant 0/35 Interactive Evidence Ledger" width="100%" /> | <img src="docs/assets/preview_research_os.png" alt="Lumen OS 1.0 Research Workbench" width="100%" /> |
+
+---
 
 ## Public vs. Private Reproducibility Matrix
 
