@@ -68,7 +68,7 @@ python examples/quickstart_demo.py
 
 ## Interface Preview (Lumen OS 1.0)
 
-Clean factory-default zero-data workbench snapshots (dark aurora & light liquid-glass themes, interactive `0/35` falsification ledger, and cross-sectional Research OS):
+Populated synthetic demo UI showcase (offline showcase fixture for visual layout demonstration only — **not live trading returns**; see the `0/35` falsification ledger below):
 
 | Dark Aurora · Overview (EN) | Light Liquid Glass · Overview (ZH-CN) |
 | :---: | :---: |
