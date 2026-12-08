@@ -5,6 +5,22 @@ All notable changes to **PrismQuant** are documented in this file.
 
 ---
 
+## [v0.11.1] — 2026-12-08（前端现代 Web 升级 · 美股扩展时段 K 线修复 · 文档与安全口径对齐）
+
+### English Highlights (v0.11.1 Patch)
+- **US Equities Extended-Hours K-Line Fix**: Enabled extended-hours intraday bars (`need_extended_hours_data=True` on Schwab and `includePrePost=true` on Yahoo fallback when `us_session_mode != "regular"`), and upgraded the Independent Trading Terminal (`trading_terminal.js`) to roll live L1 ticks strictly by timestamp bucket (`bucketTs`) without overwriting historical bars or jumping back on tail merges, plus accurate Pre-Market / After-Hours / Overnight quote labels.
+- **DESIGN.md & Modern Web Platform Upgrade**: Added `@google/design.md`-validated `DESIGN.md` (`0 errors / 0 warnings`), raised light-theme `--warn` (`#9a5b00`), `--teal` (`#0f766e`), and `--muted` (`#5b6370`) to WCAG 2.1 AA (`>= 4.5:1`), synchronized `<meta name="color-scheme">` with anti-FOUC boot sync & cross-tab `storage` events, migrated all 21 legacy JS patterns to `.toSorted()` / `.toReversed()` / `.findLast()` / `replaceChildren()`, eliminated all 11 `transition: all` rules, and added `content-visibility: auto`, `overscroll-behavior: contain`, `scrollbar-gutter: stable`, skip-link, `:focus-visible`, and `@media (forced-colors: active)`.
+- **Dashboard UX Polish**: Expanded H19 Watchlist directly to full Top 20 without nested vertical scrolling, matched top collapsible bars (`.survival-card`) to full-pill rounded geometry, and fixed `toggleAboutUpdateConfig()` (`display: flex`) plus generous breathing spacing in the Software Update settings card.
+- **Docs & Security Alignment**: Unified all 12 Markdown documents from `Argon2id` to the actual `scrypt(N=16384, r=8, p=1)` + `AES-256-GCM` / outer DPAPI & `PBKDF2-HMAC-SHA256` implementation, fixed all 7 broken relative links in `docs/PUBLIC_README_DRAFT.md`, and cross-referenced `GO_LIVE_RUNBOOK.md` (Crypto M3) with `LIVE_TRADING_MANUAL*.md` (US Equities & Polymarket).
+
+### 中文更新摘要（v0.11.1 补丁版）
+- **根治美股独立交易 K 线跳变 Bug**：为美股非 `regular` 时段的分钟级 K 线开启嘉信 `need_extended_hours_data=True` 与 Yahoo `includePrePost=true`；前端 `trading_terminal.js` 严格按当前报价时间桶滚动新建/更新实时柱，彻底消除历史旧柱被覆写及 `130.xx ↔ 133.xx` 来回跳变，并按时段精确区分「盘前 / 盘后 / 夜盘最新报价」。
+- **前端设计与现代 Web 架构升级**：新增通过 `designmd lint` 0 error/0 warning 校验的 `DESIGN.md`；修复浅色模式 `--warn` / `--teal` / `--muted` 达标 WCAG AA `>= 4.5:1`；同步 `<meta name="color-scheme">` 与首屏防 FOUC；全量升级 21 处现代 JS API（`.toSorted()` / `.toReversed()` / `.findLast()` / `replaceChildren()`）；消灭全部 11 处 `transition: all` 并补齐 `content-visibility: auto`、`overscroll-behavior: contain`、`scrollbar-gutter: stable`、无障碍跳转与高对比度兜底。
+- **核心交互细节打磨**：H19 月度选股清单默认全展 Top 20 并移除固定高度内部滚动；顶栏下方两条折叠横幅适配大胶囊圆角；修复软件更新高级配置面板 `display: block` 抹杀间距的问题并重塑宽松排版。
+- **文档与代码一致性审计**：全仓 12 份文档 PrismVault KDF 统一对齐真实 `scrypt` / `PBKDF2-HMAC-SHA256` 实现，修复全部 7 处相对路径死链，对齐 `GO_LIVE_RUNBOOK.md` 与 `LIVE_TRADING_MANUAL*.md` 适用范围。
+
+---
+
 ## [v0.11.0] — 2026-12-07（Lumen OS 1.0 · 8 语种全量本地化 · Pure-Math CTA v3 & 4 大实验室风控护城河）
 
 ### English Highlights (v0.11.0 · Lumen OS 1.0)
