@@ -1456,5 +1456,16 @@
     "Update blocked by safety guard": "安全ガードにより更新がブロックされました",
     "Venue connection verified": "取引所接続を確認しました",
     "Venue probe failed": "取引所疎通テストに失敗しました"
-  }
+  },
+  "nav_risk_center": "リスク管理",
+  "idx_nasdaq_name": "NASDAQ 総合指数",
+  "idx_sp500_name": "S&P 500 指数",
+  "idx_dow_name": "ダウ平均株価",
+  "ft_lbl_venue": "接続先ブローカー",
+  "ft_lbl_datasource": "マーケット＆足データ元",
+  "ft_lbl_aigateway": "AI リスクゲートウェイ",
+  "ft_lbl_security": "暗号セキュリティ基盤",
+  "ft_copyright_txt": "オープンソース・マルチマーケット定量研究・執行端末 (MIT License · ローカル完結)",
+  "ft_legal_disclaimer": "法的通知・リスク開示：本ソフトウェアは定量アルゴリズム研究、バックテスト、模擬売買訓練のみを目的としており、投資助言・証券勧誘・収益保証を構成するものではありません。株式・オプション・暗号資産デリバティブ・予測市場取引には元本損失リスクが伴い、利用者がすべての法的・遵守責任を負います。",
+  "vault_badge_unsealed": "本番 · 準備完了"
 }

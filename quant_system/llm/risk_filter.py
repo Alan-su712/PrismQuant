@@ -32,6 +32,39 @@ def _is_retryable_output_error(error: Exception) -> bool:
     return any(tok in msg for tok in ("返回空文本", "非合法 JSON", "JSON 不是对象", "缺少 choices"))
 
 
+def _is_fatal_transport_error(error: Exception | None) -> bool:
+    """识别整轮必然继续失败的传输/鉴权/预算级错误，首批失败即熔断后续批次。"""
+    if error is None:
+        return False
+    msg = str(error)
+    return any(
+        tok in msg
+        for tok in (
+            "本地服务未启动",
+            "网络连接失败",
+            "费用已达上限",
+            "未配置",
+            "HTTP 401",
+            "HTTP 403",
+            "HTTP 429",
+        )
+    )
+
+
+def _dedupe_errors(errors: Sequence[str]) -> list[str]:
+    """按首次出现顺序去重错误片段（同时拆分复合分号项），避免状态栏复读机刷屏。"""
+    out: list[str] = []
+    seen: set[str] = set()
+    for raw in errors:
+        for part in str(raw or "").replace(";", "；").split("；"):
+            clean = part.strip()
+            if not clean or clean in seen:
+                continue
+            seen.add(clean)
+            out.append(clean)
+    return out
+
+
 class LLMRiskFilter:
     """定时批量刷新股票池新闻风险评级；失败或过期时仅限制新开仓，不影响卖出止损。"""
 
@@ -143,6 +176,7 @@ class LLMRiskFilter:
                 f"新闻摘要：{json.dumps(news_bundle, ensure_ascii=False)}"
             )
             last_err: str | None = None
+            last_exc: Exception | None = None
             retry_prompt = prompt
             for attempt in range(2):
                 try:
@@ -150,9 +184,11 @@ class LLMRiskFilter:
                     parsed = self._validate_response(payload, batch, updated_at=ref)
                     merged.update(parsed)
                     last_err = None
+                    last_exc = None
                     break
                 except (DeepSeekError, ValueError) as error:
                     last_err = str(error)
+                    last_exc = error
                     if attempt == 1 or not _is_retryable_output_error(error):
                         break
                     retry_prompt = (
@@ -162,15 +198,18 @@ class LLMRiskFilter:
                     )
             if last_err is not None:
                 errors.append(last_err)
+                if _is_fatal_transport_error(last_exc):
+                    break
 
+        unique_errors = _dedupe_errors(errors)
         if not merged:
-            self._last_error = "；".join(errors) if errors else "LLM 刷新未返回有效结果"
+            self._last_error = "；".join(unique_errors) if unique_errors else "LLM 刷新未返回有效结果"
             self._last_attempt_at = ref
             self._consecutive_failures += 1
             return {}
 
         # 部分批次失败时，仅保留单标的时间戳仍处于新鲜期内的旧评估（绝不无限续命过期灯），并缩短到 5 分钟后自动补齐
-        if errors and self._last_refresh_at is not None:
+        if unique_errors and self._last_refresh_at is not None:
             max_age = timedelta(minutes=self._settings.llm_max_age_minutes)
             for sym in wanted:
                 if sym not in merged and sym in self._assessments:
@@ -182,8 +221,8 @@ class LLMRiskFilter:
         self._last_refresh_at = ref
         self._last_attempt_at = ref
         self._consecutive_failures = 0
-        self._partial_failure = bool(errors)
-        self._last_error = ("部分批次失败：" + "；".join(errors)) if errors else ""
+        self._partial_failure = bool(unique_errors)
+        self._last_error = ("部分批次失败：" + "；".join(unique_errors)) if unique_errors else ""
         return dict(merged)
 
     @staticmethod

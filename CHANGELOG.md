@@ -5,6 +5,24 @@ All notable changes to **PrismQuant** are documented in this file.
 
 ---
 
+## [v0.12.0] — 2026-12-09（独立一级风控中心 · 美股三大指数大盘条 · Material You 全站重构 · Ollama 离线熔断自净）
+
+### English Highlights (v0.12.0)
+- **Dedicated Top-Level Risk Center (`GET /api/risk/overview`, `risk_overview.py`, `risk_center.js`)**: Promoted a standalone, permanently pinned **Risk Center** tab across both US Equities and Crypto domains with a 0–100 Survival Health gauge, 3 live red-line progress bars, an adaptive zero-gap 6-layer defense matrix, live exposure & AI risk traffic-light filtering table, real-time Journal interception feed, and quick paper-mode `risk_overrides` tuning.
+- **Live US Major Market Indices Strip**: Extended `Quote` (`prev_close`, `change_pct`, `net_change`), Schwab L1 live quotes (`$COMPX`, `$SPX`, `$DJI` with Yahoo Finance fallback `^IXIC`, `^GSPC`, `^DJI`), and 1s MTM service (`build_us_market_indices`) to display real-time **NASDAQ**, **S&P 500**, and **DOW 30** cards above US Equities Overview (hidden in Crypto domain), with click-through linkage to `QQQ` / `SPY` / `DIA` K-lines.
+- **Global Compliance & Provenance Footer**: Added `#pqGlobalFooter` across all views showing live 2×2 non-truncated status badges (Trading Venue, Quote & K-Line Feed + Latency, AI Risk Gateway, PrismVault Security), MIT copyright notice, and bilingual financial risk disclaimer.
+- **Full Material You (M3 Expressive) Dashboard Refactor**: Rebuilt all 6 legacy views (**Signals & Radar**, **Frontier Lab**, **Review & Logs** with grouped heartbeat timeline, **Crypto Trade/Quant**, and **Polymarket Prediction Markets**) with unified `.m3-hero-surface` cards, 16px rounded tables across the entire app, zero-gap `flex-wrap` Bento grids (`4+3` / `3+2`), full-pill buttons & prediction cards, unified `Live · Ready` (`实盘 · 已就绪`) vault status pill across all 8 languages, and complete English localization for backend prediction strategy tags (`[Deribit Surface]`, `[PrismMind Research]`, `[Crypto Strike]`, etc.).
+- **Ollama Offline Fast-Fail & Status Self-Healing**: Distinguished local loopback refusal (`127.0.0.1:11434`), added batch-level fatal transport fast-fail and ordered error deduplication in `risk_filter.py`, exposed 60ms loopback reachability (`system.llm_reachable`, 3s TTL) in `status_builder.py`, and suppressed stale duplicate yellow warnings when Ollama is offline or switched off.
+
+### 中文更新摘要（v0.12.0）
+- **独立一级「风控中心（Risk Center）」前后端**：新增纯本机只读风控聚合引擎 `quant_system/dashboard/risk_overview.py`、`GET /api/risk/overview` 接口与 `risk_center.js` 模块，美股与加密双域顶栏永久置顶入口；提供 0–100 生存安全分环形仪表盘、3 条红线进度条、6 层防御矩阵（5 卡自动 3+2 满铺零空洞）、持仓敞口与 AI 红绿灯筛选表、Journal 风控拦截事件流及模拟盘快捷风控调校。
+- **美股三大指数实时大盘条**：升级 `Quote` 与嘉信/Yahoo 实时行情管道及 `1s` 盯市服务，在美股总览顶部实时展示 **纳斯达克（NASDAQ）**、**标普 500（S&P 500）**、**道琼斯（DOW 30）** 点位与涨跌幅（点击联动 `QQQ` / `SPY` / `DIA` K 线，加密域自动隐藏）。
+- **全站底部版权 · 法律风险 · 实时渠道页脚**：新增 `#pqGlobalFooter`，以 2×2 完整不截断铭牌实时展示当前接入交易渠道、行情与 K 线数据源、AI 网关及 PrismVault 安全底座，附 MIT 开源版权与双语法律风险免责声明。
+- **全站 6 大旧页面 Material You (M3 Expressive) 真重构**：彻底重构美股「信号与雷达」「前沿实验室（4+3 满铺 Bento）」「复盘与日志（连续心跳自动折叠时间轴）」、加密「行情与交易 / 量化与风控」及「预测市场（全圆角卡片、胶囊按钮与后端中文前缀英文全覆盖）」；全站表格统一 16px 圆角、加密 3 操作按钮全语言紧贴编组，顶栏绿灯胶囊 8 语言统一升级为 **`实盘 · 已就绪` / `Live · Ready`**。
+- **Ollama 本地离线精准诊断与报错自净**：精准识别本机 `127.0.0.1:11434` 拒连、首批传输熔断与错误保序去重，`status_builder.py` 增加 60ms 本机可达探测并自动清理存量 3 遍重复旧错。
+
+---
+
 ## [v0.11.1] — 2026-12-08（前端现代 Web 升级 · 美股扩展时段 K 线修复 · 文档与安全口径对齐）
 
 ### English Highlights (v0.11.1 Patch)

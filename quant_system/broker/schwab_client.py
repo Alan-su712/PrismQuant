@@ -200,6 +200,7 @@ class SchwabClient:
             bid = _to_float(q.get("bidPrice", q.get("bid")))
             ask = _to_float(q.get("askPrice", q.get("ask")))
             last = _to_float(q.get("lastPrice", q.get("mark", q.get("closePrice"))))
+            prev_close = _to_float(q.get("closePrice", q.get("regularMarketLastPrice")))
             ts = _to_utc_datetime(
                 q.get("quoteTime", q.get("quoteTimeInLong", q.get("tradeTime", q.get("tradeTimeInLong")))),
                 fallback=now,
@@ -223,7 +224,23 @@ class SchwabClient:
                 elif ext_last > 0 and ext_ts > ts:
                     last = ext_last
                     ts = ext_ts
-            out[sym] = Quote(symbol=sym, bid=bid, ask=ask, last=last, timestamp=ts)
+            eff_px = last if last > 0 else (0.5 * (bid + ask) if bid > 0 and ask > 0 else 0.0)
+            if eff_px > 0 and prev_close > 0:
+                net_change = round(eff_px - prev_close, 4)
+                change_pct = round((eff_px / prev_close - 1.0) * 100.0, 2)
+            else:
+                net_change = _to_float(q.get("netChange"))
+                change_pct = _to_float(q.get("netPercentChange", q.get("netPercentChangeInDouble")))
+            out[sym] = Quote(
+                symbol=sym,
+                bid=bid,
+                ask=ask,
+                last=last,
+                timestamp=ts,
+                prev_close=prev_close,
+                change_pct=change_pct,
+                net_change=net_change,
+            )
         return out
 
     def minute_bars(

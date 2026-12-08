@@ -115,6 +115,7 @@ STATIC_ASSET_MAP: dict[str, tuple[Path, str]] = {
     "/static/kline_chart.js": (DASHBOARD_DIR / "kline_chart.js", "js"),
     "/static/research_os.js": (DASHBOARD_DIR / "research_os.js", "js"),
     "/static/trading_terminal.js": (DASHBOARD_DIR / "trading_terminal.js", "js"),
+    "/static/risk_center.js": (DASHBOARD_DIR / "risk_center.js", "js"),
     "/static/app_core.js": (DASHBOARD_DIR / "app_core.js", "js"),
     "/static/app_panels.js": (DASHBOARD_DIR / "app_panels.js", "js"),
     "/static/locales/ja.json": (DASHBOARD_DIR / "locales" / "ja.json", "json"),
@@ -568,6 +569,33 @@ class _Handler(BaseHTTPRequestHandler):
 
             self._send_json(build_evidence_payload())
             return
+        if path == "/api/risk/overview":
+            try:
+                from quant_system.dashboard.risk_overview import build_risk_center_payload
+
+                req_venue = str((qs.get("venue") or [""])[0] or "").strip().lower() or None
+                payload = build_risk_center_payload(
+                    status_path=srv.status_path,
+                    paper_ledger_path=srv.paper_ledger_path,
+                    live_ledger_path=srv.live_ledger_path,
+                    validation_path=srv.validation_path,
+                    kill_switch_path=srv.kill_switch_path,
+                    logs_dir=srv.logs_dir,
+                    risk_radar_path=srv.risk_radar_path,
+                    h19_watchlist_path=srv.h19_watchlist_path,
+                    options_snapshots_dir=srv.options_snapshots_dir,
+                    evolution_report_path=srv.evolution_report_path,
+                    alpha_state_path=srv.alpha_state_path,
+                    genome_path=srv.genome_path,
+                    runtime_config_path=srv.runtime_config_path,
+                    secrets_path=srv.secrets_path,
+                    security_vault=srv.security_vault,
+                    venue_override=req_venue,
+                )
+                self._send_json(payload, 200)
+            except Exception as err:  # noqa: BLE001
+                self._send_json({"error": f"风控中心聚合失败：{type(err).__name__}: {err}"}, 500)
+            return
 
         if handle_security_get(self, srv, path, qs):
             return
@@ -725,7 +753,7 @@ def serve(
         return 1
     display_host = DEFAULT_HOST if host == "0.0.0.0" else host
     url = f"http://{display_host}:{server.server_port}/"
-    print(f"PrismQuant v0.11.1 看板与操作台已启动：{url} (bind={host})", flush=True)
+    print(f"PrismQuant v0.12.0 看板与操作台已启动：{url} (bind={host})", flush=True)
     try:
         from quant_system.broker import schwab_oauth
 

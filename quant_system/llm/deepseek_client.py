@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 import urllib.error
+import urllib.parse
 import urllib.request
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -31,6 +32,27 @@ class DeepSeekError(RuntimeError):
 
 def api_key() -> str:
     return get_secret("deepseek_api_key", env_var="DEEPSEEK_API_KEY")
+
+
+def _format_url_error(provider: str, api_url: str, error: urllib.error.URLError) -> str:
+    """将底层 URLError 格式化为用户可读错误；本机 Ollama 端口拒连时明确指出服务未启动。"""
+    if str(provider or "").strip().lower() == "ollama":
+        reason = getattr(error, "reason", None)
+        reason_txt = str(reason or error).lower()
+        parsed = urllib.parse.urlparse(str(api_url or ""))
+        host = (parsed.hostname or "127.0.0.1").strip()
+        port = parsed.port or (443 if parsed.scheme == "https" else 11434)
+        is_local = host.lower() in {"127.0.0.1", "localhost", "::1"}
+        is_refused = (
+            isinstance(reason, ConnectionRefusedError)
+            or getattr(reason, "winerror", None) == 10061
+            or getattr(reason, "errno", None) in {61, 111, 10061}
+            or "refused" in reason_txt
+            or "拒绝" in reason_txt
+        )
+        if is_local and (is_refused or isinstance(reason, OSError)):
+            return f"ollama 本地服务未启动（{host}:{port}）"
+    return f"{provider} 网络连接失败"
 
 
 def _estimate_reserve(
@@ -327,9 +349,9 @@ class DeepSeekClient:
             # 任何 HTTP 4xx/5xx 均未返回有效补全结果，严禁幻影扣费
             actual = 0.0
             raise DeepSeekError(f"{self.provider} 请求失败 HTTP {error.code}") from None
-        except urllib.error.URLError:
+        except urllib.error.URLError as error:
             actual = 0.0
-            raise DeepSeekError(f"{self.provider} 网络连接失败") from None
+            raise DeepSeekError(_format_url_error(self.provider, self.api_url, error)) from None
         except json.JSONDecodeError:
             raise DeepSeekError(f"{self.provider} 返回非合法 JSON") from None
         except Exception as error:

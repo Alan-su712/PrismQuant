@@ -1496,5 +1496,16 @@
     "Position": "포지션",
     "Trades": "체결",
     "Wallets": "지갑"
-  }
+  },
+  "nav_risk_center": "리스크 센터",
+  "idx_nasdaq_name": "나스닥 종합지수",
+  "idx_sp500_name": "S&P 500 지수",
+  "idx_dow_name": "다우존스 산업평균",
+  "ft_lbl_venue": "연동 거래소/브로커",
+  "ft_lbl_datasource": "시세 및 캔들 데이터 피드",
+  "ft_lbl_aigateway": "AI 리스크 게이트웨이",
+  "ft_lbl_security": "암호화 금고 기반",
+  "ft_copyright_txt": "오픈소스 멀티마켓 퀀트 리서치·체결 엔진 (MIT 라이선스 · 무텔레메트리 로컬 실행)",
+  "ft_legal_disclaimer": "법적 고지 및 투자 위험 안내: 본 소프트웨어는 퀀트 알고리즘 연구, 백테스트 및 모의투자 연습 전용이며 투자 자문이나 금융 상품 권유가 아닙니다. 주식, 옵션, 암호화폐 파생상품 및 예측 시장 거래는 원금 손실 위험이 크며, 모든 법적·규제 책임은 사용자 본인에게 있습니다.",
+  "vault_badge_unsealed": "실거래 · 준비됨"
 }

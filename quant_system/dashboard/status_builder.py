@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import json
 import math
+import socket
 import threading
+import time
+import urllib.parse
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
@@ -42,6 +45,77 @@ _CACHE_LOCK = threading.RLock()
 _OPTIONS_SUMMARY_CACHE: dict[tuple, dict] = {}
 _SPY_SPOTS_CACHE: dict[tuple, dict[str, float]] = {}
 _JSON_FILE_CACHE: dict[Path, tuple[int, int, dict]] = {}
+_OLLAMA_PROBE_CACHE: dict[str, tuple[float, bool]] = {}
+_OLLAMA_PROBE_TTL_SEC = 3.0
+
+
+def _check_local_ollama_reachable(
+    base_url: str,
+    *,
+    timeout: float = 0.06,
+    use_cache: bool = True,
+) -> bool | None:
+    """纯本机 loopback TCP 端口探测（带短 TTL 缓存，绝不发外网请求、绝不阻塞 /api/status）。"""
+    parsed = urllib.parse.urlparse(str(base_url or "http://127.0.0.1:11434/v1/chat/completions"))
+    host = (parsed.hostname or "127.0.0.1").strip()
+    if host.lower() not in {"127.0.0.1", "localhost", "::1"}:
+        return None
+    port = parsed.port or (443 if parsed.scheme == "https" else 11434)
+    cache_key = f"{host.lower()}:{port}"
+    now_mono = time.monotonic()
+    if use_cache:
+        with _CACHE_LOCK:
+            cached = _OLLAMA_PROBE_CACHE.get(cache_key)
+            if cached is not None and (now_mono - cached[0]) < _OLLAMA_PROBE_TTL_SEC:
+                return cached[1]
+    reachable = False
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            reachable = True
+    except OSError:
+        reachable = False
+    with _CACHE_LOCK:
+        _OLLAMA_PROBE_CACHE[cache_key] = (now_mono, reachable)
+    return reachable
+
+
+def _clean_llm_last_error(
+    raw_error: object,
+    *,
+    llm_enabled: bool,
+    llm_provider: str,
+    llm_reachable: bool | None,
+) -> str:
+    """清洗并去重透给看板顶栏的 llm.last_error：关闭/切换 provider/本机恢复在线时自动屏蔽陈旧告警。"""
+    if not llm_enabled:
+        return ""
+    text = str(raw_error or "").strip()
+    if not text:
+        return ""
+    prov = str(llm_provider or "").strip().lower()
+    known_providers = tuple(str(k).lower() for k in LLM_PROVIDER_PRESETS.keys())
+    kept: list[str] = []
+    seen: set[str] = set()
+    for part in text.replace(";", "；").split("；"):
+        clean = part.strip()
+        if not clean:
+            continue
+        low = clean.lower()
+        belongs_other = False
+        for kp in known_providers:
+            if kp != prov and (low.startswith(kp + " ") or low.startswith("部分批次失败：" + kp + " ")):
+                belongs_other = True
+                break
+        if belongs_other:
+            continue
+        if prov == "ollama" and llm_reachable is True and (
+            "网络连接失败" in clean or "本地服务未启动" in clean
+        ):
+            continue
+        if clean not in seen:
+            seen.add(clean)
+            kept.append(clean)
+    return "；".join(kept)
 
 
 def _safe_float(value: object, default: float | None = None) -> float | None:
@@ -195,6 +269,10 @@ def _system_info(
         except Exception:  # noqa: BLE001
             llm_configured = deepseek
 
+    llm_reachable: bool | None = None
+    if rt_cfg.llm_enabled and rt_cfg.llm_provider == "ollama":
+        llm_reachable = _check_local_ollama_reachable(rt_cfg.resolved_llm_base_url())
+
     vault = security_vault if security_vault is not None else get_vault_for_secrets_path(secrets_path)
     try:
         vault_status = vault.status()
@@ -282,8 +360,8 @@ def _system_info(
 
     return {
         "brand_name": "PrismQuant",
-        "version": "0.11.1",
-        "version_display": "v0.11.1",
+        "version": "0.12.0",
+        "version_display": "v0.12.0",
         "ui_mode": rt_cfg.ui_mode,
         "language": rt_cfg.language,
         "dashboard_poll_seconds": rt_cfg.dashboard_poll_seconds,
@@ -294,6 +372,7 @@ def _system_info(
         "llm_provider_label": p_meta["label"],
         "llm_model": rt_cfg.resolved_llm_model(),
         "llm_configured": llm_configured,
+        "llm_reachable": llm_reachable,
         "llm_cost_cap_usd": round(float(rt_cfg.llm_cost_cap_usd), 4),
         "llm_spent_usd": round(
             float(((_read_json(LLM_USAGE_PATH) or {}).get("spent_usd")) or 0.0),
@@ -852,17 +931,34 @@ def build_status_payload(
         merged_events.append(ev)
     merged_events.sort(key=lambda x: str(x.get("time") or x.get("ts") or ""))
 
+    sys_info = _system_info(
+        runtime_config_path=runtime_config_path,
+        secrets_path=secrets_path,
+        security_vault=security_vault,
+        venue_override=venue_override,
+    )
+
+    if isinstance(status_data, dict) and isinstance(status_data.get("llm"), dict):
+        raw_llm = status_data["llm"]
+        if "last_error" in raw_llm:
+            cleaned_err = _clean_llm_last_error(
+                raw_llm.get("last_error"),
+                llm_enabled=bool(sys_info.get("llm_enabled", True)),
+                llm_provider=str(sys_info.get("llm_provider") or rt_cfg.llm_provider),
+                llm_reachable=sys_info.get("llm_reachable"),
+            )
+            if cleaned_err != raw_llm.get("last_error"):
+                status_data = dict(status_data)
+                llm_copy = dict(raw_llm)
+                llm_copy["last_error"] = cleaned_err
+                status_data["llm"] = llm_copy
+
     return {
         "paper_progress": paper_progress(
             logs_dir=eff_logs_dir,
             ledger_path=eff_paper_ledger_path,
         ),
-        "system": _system_info(
-            runtime_config_path=runtime_config_path,
-            secrets_path=secrets_path,
-            security_vault=security_vault,
-            venue_override=venue_override,
-        ),
+        "system": sys_info,
         "status": status_data,
         "paper_ledger": paper_ledger,
         "live_ledger": _read_json(eff_live_ledger_path),
@@ -887,9 +983,12 @@ def build_status_payload(
 __all__ = [
     "_CACHE_LOCK",
     "_JSON_FILE_CACHE",
+    "_OLLAMA_PROBE_CACHE",
     "_OPTIONS_SUMMARY_CACHE",
     "_SPY_SPOTS_CACHE",
     "_build_curves_payload",
+    "_check_local_ollama_reachable",
+    "_clean_llm_last_error",
     "_genome_to_experimental_v45",
     "_latest_options_summary",
     "_read_json",

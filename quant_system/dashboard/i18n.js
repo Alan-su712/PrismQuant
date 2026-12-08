@@ -916,6 +916,14 @@ function localizeBackendText(raw) {
   s = s.replace(/预测到期结算\s*·\s*/g, 'Market Settled · ');
   s = s.replace(/预测单日熔断/g, 'Daily Loss Halted');
   s = s.replace(/预测市场风控提示/g, 'Prediction Risk Alert');
+  s = s.replace(/\[Deribit期权\]/g, '[Deribit Surface]');
+  s = s.replace(/\[PrismMind研投\]/g, '[PrismMind Research]');
+  s = s.replace(/\[加密门槛\]/g, '[Crypto Strike]');
+  s = s.replace(/\[宏观慢盘\]/g, '[Macro Event]');
+  s = s.replace(/\[慢盘LP\]/g, '[Slow LP]');
+  s = s.replace(/\[期权曲面\]/g, '[Option Surface]');
+  s = s.replace(/\[跨支柱套利\]/g, '[Multi-Pillar Arb]');
+  s = s.replace(/\[完备集套利\]/g, '[Complete-Set Arb]');
   s = s.replace(/「允许后台自动调大模型」设置已更改为[：:]\s*已开启/g, 'Setting "Auto-LLM Debate" changed to: Enabled');
   s = s.replace(/「允许后台自动调大模型」设置已更改为[：:]\s*已关闭[（(]使用 \$0 本地引擎[）)]/g, 'Setting "Auto-LLM Debate" changed to: Disabled ($0 local engine)');
   s = s.replace(/「5-Agent 研投使用云端\/Ollama 大模型」设置已更改为[：:]\s*已开启/g, 'Setting "5-Agent Cloud/Ollama LLM" changed to: Enabled');
@@ -935,7 +943,26 @@ function localizeBackendText(raw) {
   s = s.replace(/PrismMind 5-Agent 裁决[：:]\s*/g, 'PrismMind 5-Agent Verdict: ');
   s = s.replace(/跨市场假设演化完成/g, 'Hypothesis Evolution Done');
   s = s.replace(/新假设已完成隔离沙盒审计/g, 'New Hypothesis Audited');
+  s = s.replace(/部分批次失败[：:]\s*/g, 'Partial batch failure: ');
+  s = s.replace(/LLM 刷新未返回有效结果/g, 'LLM refresh returned no valid result');
+  s = s.replace(/本地服务未启动[（(]([^）)]+)[）)]/g, 'Local service offline ($1)');
+  s = s.replace(/本地服务未启动/g, 'Local service offline');
   s = s.replace(/网络连接失败[：:]\s*/g, 'Network connection failed: ');
+  s = s.replace(/网络连接失败/g, 'Network connection failed');
+  if (s.includes('；')) {
+    const _rawParts = s.split('；').map((x) => x.trim()).filter(Boolean);
+    const _parts = [];
+    const _seen = new Set();
+    for (const _c of _rawParts) {
+      if (!_seen.has(_c)) {
+        _seen.add(_c);
+        _parts.push(_c);
+      }
+    }
+    if (_parts.length < _rawParts.length) {
+      s = _parts.join('; ');
+    }
+  }
   s = s.replace(/^成交$/g, 'Order Filled');
   s = s.replace(/^下单$/g, 'Order Placed');
   s = s.replace(/^异常$/g, 'Error');
@@ -1581,7 +1608,7 @@ const I18N = {
     desc_exp_rmt: 'Marchenko-Pastur 剥离相关矩阵噪声特征值，结合对称正定流形测地距离在波动率飙升前捕捉跨资产相关性崩塌。',
     part_us: '传统金融', part_crypto: '衍生品与现货', part_pred: '预测市场',
     part_crypto_deriv: '衍生品与现货', part_crypto_tradfi: '传统资产映射', part_tradfi_badge: '传统金融',
-    nav_tf_overview: '总览与看盘', nav_tf_signals: '信号与雷达', nav_tf_lab: '前沿实验室', nav_research_os: '研究台', nav_trading: '独立交易', nav_tf_logs: '复盘与日志',
+    nav_tf_overview: '总览与看盘', nav_tf_signals: '信号与雷达', nav_risk_center: '风控中心', nav_tf_lab: '前沿实验室', nav_research_os: '研究台', nav_trading: '独立交易', nav_tf_logs: '复盘与日志',
     ros_title: '全链路量化研究工作台', ros_btn_run_step: '运行当前阶段', kline_ind_regime: 'HMM体制',
     boot_loading_title: 'PrismQuant 量化研究与执行终端', boot_loading_sub: '正在连接本机量化引擎与实时行情通道…',
     ros_tab_overview: '截面与动量', ros_tab_features: '筹码与足迹', ros_tab_factor: '因子研究', ros_tab_regime: '市场体制', ros_tab_strategy: '策略与 CTA',
@@ -1991,7 +2018,7 @@ const I18N = {
     vault_badge_unset: '基础加密',
     vault_badge_locked: '金库 · 急停锁死',
     vault_badge_sealed: '金库 · 已封存',
-    vault_badge_unsealed: '金库 · 已解封',
+    vault_badge_unsealed: '实盘 · 已就绪',
     nav_security_vault: '安全金库与 MFA',
     sv_title: '安全金库与 MFA',
     sv_sub: '四要素零信任密码学金库：离线 Authenticator 二维码 MFA + 交易密码 / 安全问题 / 本地 .pqkey 安全密钥三槽独立封装，实盘 API Key 封存态内存清零、急停强认证恢复与防篡改哈希链审计。',
@@ -2095,6 +2122,15 @@ const I18N = {
     ros_sync_warehouse_title: '点击同步最新 L3 富数据仓',
     ah_plugins_sub: 'plugins/ 热插拔',
     ah_hw_sub: 'CPU / GPU 节流保护',
+    idx_nasdaq_name: '纳斯达克综合指数',
+    idx_sp500_name: '标普 500 指数',
+    idx_dow_name: '道琼斯工业指数',
+    ft_lbl_venue: '接入交易渠道',
+    ft_lbl_datasource: '行情与 K 线数据源',
+    ft_lbl_aigateway: 'AI 风控网关',
+    ft_lbl_security: '加密与安全底座',
+    ft_copyright_txt: '开源多市场量化研究与执行终端（MIT License · 零遥测纯本地架构）',
+    ft_legal_disclaimer: '法律与风险声明：本软件仅供量化算法研究、历史数据回测与模拟盘演练使用，不构成任何证券投资建议、经纪招揽或财务承诺。金融证券、期权、加密货币衍生品及预测市场交易具有高波动与本金亏损风险；历史回测与样本外检验不代表未来收益，使用者须独立承担全部交易决策与合规责任。',
   },
   'zh-TW': {
     nav_settings_head: '設定',
@@ -2109,7 +2145,7 @@ const I18N = {
     btn_show_core_bars: '顯示底盤條', btn_hide_bar: '隱藏', btn_refresh_manifold: '刷新體檢',
     part_us: '傳統金融', part_crypto: '衍生品與現貨', part_pred: '預測市場',
     part_crypto_deriv: '衍生品與現貨', part_crypto_tradfi: '傳統資產映射', part_tradfi_badge: '傳統金融 · TradFi',
-    nav_tf_overview: '總覽與看盤', nav_tf_signals: '訊號與雷達', nav_tf_lab: '前沿實驗室', nav_research_os: '研究台', nav_trading: '獨立交易', nav_tf_logs: '復盤與日誌',
+    nav_tf_overview: '總覽與看盤', nav_tf_signals: '訊號與雷達', nav_risk_center: '風控中心', nav_tf_lab: '前沿實驗室', nav_research_os: '研究台', nav_trading: '獨立交易', nav_tf_logs: '復盤與日誌',
     ros_title: '全鏈路量化研究工作台', ros_btn_run_step: '執行當前階段', kline_ind_regime: 'HMM體制',
     boot_loading_title: 'PrismQuant 量化研究與執行終端', boot_loading_sub: '正在連線本機量化引擎與即時行情通道…',
     ros_tab_overview: '截面與動量', ros_tab_features: '籌碼與足跡', ros_tab_factor: '因子研究', ros_tab_regime: '市場體制', ros_tab_strategy: '策略與 CTA',
@@ -2322,7 +2358,7 @@ const I18N = {
     vault_badge_unset: '基礎加密',
     vault_badge_locked: '金庫 · 急停鎖死',
     vault_badge_sealed: '金庫 · 已封存',
-    vault_badge_unsealed: '金庫 · 已解封',
+    vault_badge_unsealed: '實盤 · 已就緒',
     nav_security_vault: '安全金庫與 MFA',
     nav_manuals: '命令與實盤手冊',
     nav_updates: '軟體更新 (GitHub)',
@@ -2533,6 +2569,15 @@ const I18N = {
     notif_f_risk: '風控',
     notif_f_system: '系統',
     notif_empty: '暫無通知事件，新成交、風控與系統動態將即時推送至此。',
+    idx_nasdaq_name: '那斯達克綜合指數',
+    idx_sp500_name: '標普 500 指數',
+    idx_dow_name: '道瓊工業指數',
+    ft_lbl_venue: '接入交易渠道',
+    ft_lbl_datasource: '行情與 K 線數據源',
+    ft_lbl_aigateway: 'AI 風控閘道',
+    ft_lbl_security: '加密與安全底座',
+    ft_copyright_txt: '開源多市場量化研究與執行終端（MIT License · 零遙測純本地架構）',
+    ft_legal_disclaimer: '法律與風險聲明：本軟體僅供量化演算法研究、歷史數據回測與模擬盤演練使用，不構成任何證券投資建議、經紀招攬或財務承諾。金融證券、期權、加密貨幣衍生品與預測市場交易具有高波動與本金虧損風險；歷史回測與樣本外檢驗不代表未來收益，使用者須獨立承擔全部交易決策與合規責任。',
   },
   en: {
     connecting_local: 'Connecting to local service...',
@@ -2753,7 +2798,7 @@ const I18N = {
     desc_exp_rmt: 'Clips Marchenko-Pastur noise eigenvalues and measures affine-invariant Riemannian geodesic shifts before volatility spikes.',
     part_us: 'TradFi', part_crypto: 'Derivatives & Spot', part_pred: 'Prediction Markets',
     part_crypto_deriv: 'Derivatives & Spot', part_crypto_tradfi: 'TradFi Perps', part_tradfi_badge: 'TradFi',
-    nav_tf_overview: 'Overview', nav_tf_signals: 'Signals & Radar', nav_tf_lab: 'Lab', nav_research_os: 'Research', nav_trading: 'Trading', nav_tf_logs: 'Logs',
+    nav_tf_overview: 'Overview', nav_tf_signals: 'Signals & Radar', nav_risk_center: 'Risk Center', nav_tf_lab: 'Lab', nav_research_os: 'Research', nav_trading: 'Trading', nav_tf_logs: 'Logs',
     ros_title: 'PrismQuant Research Workbench', ros_btn_run_step: 'Run Active Stage', kline_ind_regime: 'HMM Regime',
     boot_loading_title: 'PrismQuant Research & Execution OS', boot_loading_sub: 'Connecting to local quant engine and live market feeds…',
     ros_tab_overview: 'Overview', ros_tab_features: 'Features', ros_tab_factor: 'Factor', ros_tab_regime: 'Regime', ros_tab_strategy: 'Strategy',
@@ -3154,7 +3199,7 @@ const I18N = {
     vault_badge_unset: 'Standard Enc',
     vault_badge_locked: 'Vault · Locked',
     vault_badge_sealed: 'Vault · Sealed',
-    vault_badge_unsealed: 'Vault · Active',
+    vault_badge_unsealed: 'Live · Ready',
     nav_security_vault: 'Security Vault & MFA',
     sv_title: 'Security Vault & MFA',
     sv_sub: 'Zero-trust 4-factor cryptographic vault: offline Authenticator QR MFA + 3-slot key wrapping (Master Password / Security Q&A / local .pqkey key), memory zeroization when sealed, MFA emergency recovery, and tamper-evident audit chain.',
@@ -3267,6 +3312,15 @@ const I18N = {
     ros_sync_warehouse_title: 'Sync latest L3 rich data warehouse',
     ah_plugins_sub: 'plugins/ hot-plug',
     ah_hw_sub: 'CPU / GPU throttling guard',
+    idx_nasdaq_name: 'NASDAQ Composite',
+    idx_sp500_name: 'S&P 500 Index',
+    idx_dow_name: 'Dow Jones Industrial',
+    ft_lbl_venue: 'Active Venue',
+    ft_lbl_datasource: 'Market & Bar Feed',
+    ft_lbl_aigateway: 'AI Risk Gateway',
+    ft_lbl_security: 'Cryptographic Vault',
+    ft_copyright_txt: 'Open-Source Multi-Market Quantitative Research & Execution Engine (MIT License · Zero-Telemetry Local-First)',
+    ft_legal_disclaimer: 'Legal & Risk Disclosure: This software is provided strictly for quantitative research, historical backtesting, and simulated paper trading, and does not constitute investment advice, brokerage solicitation, or financial guarantees. Equities, options, crypto derivatives, and prediction markets carry substantial risk of capital loss. Past or out-of-sample performance does not guarantee future results; users assume full legal, tax, and compliance responsibility.',
   },
 };
 

@@ -29,6 +29,10 @@ from quant_system.security.host_sentinel import HostSecuritySentinel
 DEFAULT_TRADFI_WATCH_SYMBOLS: tuple[str, ...] = (
     "SPY",
     "QQQ",
+    "DIA",
+    "$COMPX",
+    "$SPX",
+    "$DJI",
     "NVDA",
     "AAPL",
     "MSFT",
@@ -37,6 +41,18 @@ DEFAULT_TRADFI_WATCH_SYMBOLS: tuple[str, ...] = (
     "META",
     "GOOGL",
     "AMD",
+)
+
+_YAHOO_SYMBOL_ALIAS: dict[str, str] = {
+    "$COMPX": "^IXIC",
+    "$SPX": "^GSPC",
+    "$DJI": "^DJI",
+}
+
+_US_INDEX_SPECS: tuple[tuple[str, str, str, str, str, str], ...] = (
+    ("nasdaq", "纳斯达克综合指数", "NASDAQ Composite", "$COMPX", "^IXIC", "QQQ"),
+    ("sp500", "标普 500 指数", "S&P 500 Index", "$SPX", "^GSPC", "SPY"),
+    ("dow", "道琼斯工业指数", "Dow Jones Industrial", "$DJI", "^DJI", "DIA"),
 )
 
 
@@ -230,13 +246,14 @@ def overlay_crypto_realtime_mtm(
 
 
 def _fetch_yahoo_chart_price(symbol: str, *, timeout: float = 2.5) -> dict[str, Any] | None:
-    """零密钥轻量抓取单只美股 Yahoo Finance 实时最新价（支持盘前/盘中/盘后）。"""
+    """零密钥轻量抓取单只美股 Yahoo Finance 实时最新价（支持盘前/盘中/盘后及三大指数）。"""
     sym = str(symbol or "").strip().upper()
     if not sym:
         return None
+    req_sym = _YAHOO_SYMBOL_ALIAS.get(sym, sym)
     url = (
         "https://query1.finance.yahoo.com/v8/finance/chart/"
-        f"{urllib.parse.quote(sym)}?interval=1m&range=1d&includePrePost=true"
+        f"{urllib.parse.quote(req_sym)}?interval=1m&range=1d&includePrePost=true"
     )
     req = urllib.request.Request(
         url,
@@ -274,6 +291,7 @@ def _fetch_yahoo_chart_price(symbol: str, *, timeout: float = 2.5) -> dict[str, 
         if px <= 0.0:
             return None
         prev_close = _safe_pos_float(meta.get("chartPreviousClose") or meta.get("previousClose"))
+        net_chg = (px - prev_close) if prev_close > 0.0 else 0.0
         chg_pct = ((px / prev_close) - 1.0) * 100.0 if prev_close > 0.0 else 0.0
         return {
             "symbol": sym,
@@ -281,6 +299,7 @@ def _fetch_yahoo_chart_price(symbol: str, *, timeout: float = 2.5) -> dict[str, 
             "bid": round(px, 4),
             "ask": round(px, 4),
             "prev_close": round(prev_close, 4),
+            "net_change": round(net_chg, 4),
             "change_pct": round(chg_pct, 2),
             "latency_ms": lat_ms,
             "source": "public_us_live",
@@ -393,13 +412,17 @@ class TradFiRealtimeFeed:
                         if px <= 0.0 and bid > 0.0 and ask > 0.0:
                             px = 0.5 * (bid + ask)
                         if px > 0.0:
+                            prev_c = _safe_pos_float(getattr(q, "prev_close", 0.0))
+                            net_c = float(getattr(q, "net_change", 0.0) or 0.0)
+                            chg_p = float(getattr(q, "change_pct", 0.0) or 0.0)
                             out[str(sym).upper()] = {
                                 "symbol": str(sym).upper(),
                                 "price": round(px, 4),
                                 "bid": round(bid if bid > 0 else px, 4),
                                 "ask": round(ask if ask > 0 else px, 4),
-                                "prev_close": 0.0,
-                                "change_pct": 0.0,
+                                "prev_close": round(prev_c, 4),
+                                "net_change": round(net_c, 4),
+                                "change_pct": round(chg_p, 2),
                                 "latency_ms": lat,
                                 "source": "schwab_live",
                                 "updated_ms": now_ms,
@@ -427,13 +450,17 @@ class TradFiRealtimeFeed:
                     for sym, q in qmap.items():
                         px = _safe_pos_float(getattr(q, "last", 0.0))
                         if px > 0.0:
+                            prev_c = _safe_pos_float(getattr(q, "prev_close", 0.0))
+                            net_c = float(getattr(q, "net_change", 0.0) or 0.0)
+                            chg_p = float(getattr(q, "change_pct", 0.0) or 0.0)
                             out[str(sym).upper()] = {
                                 "symbol": str(sym).upper(),
                                 "price": round(px, 4),
                                 "bid": round(_safe_pos_float(getattr(q, "bid", 0.0)) or px, 4),
                                 "ask": round(_safe_pos_float(getattr(q, "ask", 0.0)) or px, 4),
-                                "prev_close": 0.0,
-                                "change_pct": 0.0,
+                                "prev_close": round(prev_c, 4),
+                                "net_change": round(net_c, 4),
+                                "change_pct": round(chg_p, 2),
                                 "latency_ms": lat,
                                 "source": src_tag,
                                 "updated_ms": now_ms,
@@ -528,6 +555,45 @@ def get_tradfi_realtime_feed(
         if auto_start:
             feed.start()
         return feed
+
+
+def build_us_market_indices(tradfi_ticks: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """构造纳斯达克、标普500、道琼斯工业三大美股实时大盘指数快照（附 23h ETF 联动报价）。"""
+    ticks = tradfi_ticks if isinstance(tradfi_ticks, dict) else {}
+    out: list[dict[str, Any]] = []
+    for key, name_cn, name_en, primary_sym, alt_sym, etf_sym in _US_INDEX_SPECS:
+        idx_tick = ticks.get(primary_sym) or ticks.get(alt_sym) or {}
+        etf_tick = ticks.get(etf_sym) or {}
+        idx_px = _safe_pos_float((idx_tick or {}).get("price"))
+        etf_px = _safe_pos_float((etf_tick or {}).get("price"))
+        px = idx_px if idx_px > 0.0 else etf_px
+        use_tick = idx_tick if idx_px > 0.0 else etf_tick
+        prev_c = _safe_pos_float((use_tick or {}).get("prev_close"))
+        net_chg = float((use_tick or {}).get("net_change") or 0.0)
+        if abs(net_chg) <= 1e-12 and px > 0.0 and prev_c > 0.0:
+            net_chg = px - prev_c
+        chg_pct = float((use_tick or {}).get("change_pct") or 0.0)
+        if abs(chg_pct) <= 1e-12 and px > 0.0 and prev_c > 0.0:
+            chg_pct = (px / prev_c - 1.0) * 100.0
+        etf_chg_pct = float((etf_tick or {}).get("change_pct") or 0.0)
+        out.append(
+            {
+                "id": key,
+                "name_cn": name_cn,
+                "name_en": name_en,
+                "index_symbol": primary_sym,
+                "etf_symbol": etf_sym,
+                "price": round(px, 2) if px > 0.0 else 0.0,
+                "net_change": round(net_chg, 2),
+                "change_pct": round(chg_pct, 2),
+                "etf_price": round(etf_px, 2) if etf_px > 0.0 else 0.0,
+                "etf_change_pct": round(etf_chg_pct, 2),
+                "is_etf_fallback": bool(idx_px <= 0.0 and etf_px > 0.0),
+                "source": str((use_tick or {}).get("source") or ""),
+                "updated_ms": int((use_tick or {}).get("updated_ms") or 0),
+            }
+        )
+    return out
 
 
 def overlay_tradfi_realtime_mtm(
@@ -649,6 +715,7 @@ def overlay_tradfi_realtime_mtm(
         "updated_positions": updated_positions,
         "positions": pos_mtm_out,
         "quotes": quotes_out,
+        "indices": build_us_market_indices(ticks),
     }
     return (st_out if status_data is not None else None), summary
 
@@ -656,6 +723,7 @@ def overlay_tradfi_realtime_mtm(
 __all__ = [
     "DEFAULT_TRADFI_WATCH_SYMBOLS",
     "TradFiRealtimeFeed",
+    "build_us_market_indices",
     "extract_live_crypto_marks",
     "get_tradfi_realtime_feed",
     "overlay_crypto_realtime_mtm",
