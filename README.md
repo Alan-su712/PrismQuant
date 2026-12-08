@@ -66,15 +66,17 @@ python examples/quickstart_demo.py
 
 ---
 
-## Interface Preview (Lumen OS 1.0)
+## Interface Preview (Lumen OS · v0.12.0)
 
-Populated synthetic demo UI showcase (offline showcase fixture for visual layout demonstration only — **not live trading returns**; see the `0/35` falsification ledger below):
+Sanitized showcase screenshots of **PrismQuant v0.12.0** (paper-mode demonstration fixtures for visual layout preview only — **not live trading returns**; see the `0/35` falsification ledger below):
 
-| Dark Aurora · Overview (EN) | Light Liquid Glass · Overview (ZH-CN) |
+| Dark Aurora · US Equities Overview & Live Indices (EN) | Light Liquid Glass · Overview (ZH-CN) |
 | :---: | :---: |
-| <img src="docs/assets/preview_overview_demo_dark.png" alt="Lumen OS 1.0 Dark Mode Overview" width="100%" /> | <img src="docs/assets/preview_overview_demo_zh_light.png" alt="Lumen OS 1.0 Light Liquid Glass Overview" width="100%" /> |
+| <img src="docs/assets/preview_v012_overview_dark.png" alt="PrismQuant v0.12.0 Dark Mode Overview with US Major Indices" width="100%" /> | <img src="docs/assets/preview_v012_overview_zh_light.png" alt="PrismQuant v0.12.0 Light Liquid Glass Overview" width="100%" /> |
+| **Standalone 6-Layer Risk Command Center (`Risk Center`)** | **Polymarket Prediction Markets · Route A Event Surface (EN)** |
+| <img src="docs/assets/preview_v012_risk_center.png" alt="PrismQuant v0.12.0 Standalone 6-Layer Risk Center" width="100%" /> | <img src="docs/assets/preview_v012_prediction_dark.png" alt="PrismQuant v0.12.0 Prediction Markets Route A" width="100%" /> |
 | **Interactive `0/35` Evidence & Falsification Ledger (`/evidence`)** | **Cross-Sectional & Momentum Research OS (`80% IS / 20% OOS`)** |
-| <img src="docs/assets/preview_evidence_ledger.png" alt="PrismQuant 0/35 Interactive Evidence Ledger" width="100%" /> | <img src="docs/assets/preview_research_os.png" alt="Lumen OS 1.0 Research Workbench" width="100%" /> |
+| <img src="docs/assets/preview_evidence_ledger.png" alt="PrismQuant 0/35 Interactive Evidence Ledger" width="100%" /> | <img src="docs/assets/preview_research_os.png" alt="Lumen OS Research Workbench" width="100%" /> |
 
 ---
 
