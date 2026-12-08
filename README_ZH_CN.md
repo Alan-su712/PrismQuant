@@ -75,7 +75,7 @@ pquant data init --demo --market all && pquant dashboard   # 启动 Lumen OS 1.0
 | **决策与执行双核** | **Pure-Math CTA × Alpha-X v3**（`1h/4h/1d` 柔和多周期合成 + 截面动量 + Bybit/OKX 真实资金费率/OI + Ledoit-Wolf QP + 目标波动率杠杆）× **`ConvexityExecutionFSM`**（Maker 0.02% 降费 + ATR 硬止损 + 保本后 `+1.80R` 赢家加仓 + 移动止盈） |
 | **研究操作系统** | **Lumen OS 1.0**：DuckDB L2/L3 本地富数据仓、防前视 Point-in-Time 硬锁、AST 安全因子实验室、真实逐笔 Footprint、4-State 因果 HMM、80/20 硬锁盲测与多折 Walk-Forward |
 | **多语言与交互终端** | Web 看板与 CLI 全面支持 **8 语种零刷新实时切换**（简中 / 繁中 / EN / 日本語 / 한국어 / Deutsch / Français / Español）、双层动态流光珠光白/深邃极光主题、真毛玻璃通知中心与多标签页渠道隔离 |
-| **安全与风控工程** | **PrismVault**（Argon2id + AES-256-GCM + TOTP + HMAC 审计链）、子进程权限沙箱、全局 `KILL_SWITCH`、M1 多服务监督器、M3 30 天浸泡与实盘上线门禁 |
+| **安全与风控工程** | **PrismVault**（scrypt + AES-256-GCM + TOTP + HMAC 审计链）、子进程权限沙箱、全局 `KILL_SWITCH`、M1 多服务监督器、M3 30 天浸泡与实盘上线门禁 |
 | **AI 协作边界** | 原生 **STDIO MCP Server**（一键对接 Claude Code / Cursor / Codex 等 7 大客户端）+ 只读 AI 科研审稿官；**LLM 严禁接触实盘下单键** |
 
 ---
@@ -111,7 +111,7 @@ flowchart TB
     end
 
     subgraph L4["4. 零信任安全、沙箱与运维监督层"]
-        VAULT["PrismVault 零信任金库<br/>Argon2id + AES-256-GCM + TOTP"]
+        VAULT["PrismVault 零信任金库<br/>scrypt + AES-256-GCM + TOTP"]
         SANDBOX["独立子进程插件沙箱<br/>审计钩子 + 最小权限清单"]
         OPS["M1 InitSupervisor · M3 Soak/Go-Live 门禁 · 全局 KILL_SWITCH"]
         VAULT & SANDBOX & OPS -. 硬门禁守护 .-> FSM
@@ -151,7 +151,7 @@ flowchart TB
 - **预测市场（Route A）**：基于 659 场 Polymarket 实盘盘口证伪重构，聚焦 Deribit 期权曲面定价、慢速事件盘 0 费率官方 LP 做市与全腿核验组合套利。
 
 ### 3. 零信任安全、子进程插件沙箱与 AI Agent 共驾
-- **PrismVault 零信任本地金库**：Argon2id + AES-256-GCM 加密凭据、TOTP 双因素与防篡改 HMAC 审计链，支持定时自动封存或本机永久解封，一条命令清零内存密钥。
+- **PrismVault 零信任本地金库**：scrypt + AES-256-GCM 加密凭据、TOTP 双因素与防篡改 HMAC 审计链，支持定时自动封存或本机永久解封，一条命令清零内存密钥。
 - **独立子进程插件沙箱（M2）**：Python 审计钩子拦截越权文件/网络/子进程调用（含 `os.open` 写位与符号链接防护），插件权限严格受限于 `plugin.json` 最小声明清单。
 - **原生 MCP Server + 7 大 AI 客户端**：运行 `pquant agent init --client all` 一键导出 Claude Code / Cursor / Codex / Antigravity / OpenCode / Pi / DeepSeek Harness 配置与技能包（默认 Tier-0 只读）。
 
@@ -400,9 +400,9 @@ PrismQuant 能帮你省掉数月重复造轮子与踩工程深坑的弯路，但
 
 ## 文档索引
 
-- [系统架构白皮书 (`ARCHITECTURE.md`)](ARCHITECTURE.md) · [工业级量化蓝图 (`docs/INDUSTRIAL_QUANT_BLUEPRINT.md`)](docs/INDUSTRIAL_QUANT_BLUEPRINT.md)
+- [系统架构白皮书 (`ARCHITECTURE_ZH.md` · 中文)](ARCHITECTURE_ZH.md) · [Architecture Whitepaper (`ARCHITECTURE.md` · English)](ARCHITECTURE.md) · [工业级量化蓝图 (`docs/INDUSTRIAL_QUANT_BLUEPRINT.md`)](docs/INDUSTRIAL_QUANT_BLUEPRINT.md)
 - [安全与 PrismVault (`SECURITY.md`)](SECURITY.md) · [插件开发手册 (`docs/PLUGIN_SDK.md`)](docs/PLUGIN_SDK.md) · [插件沙箱 (`docs/SANDBOX.md`)](docs/SANDBOX.md) · [插件权限模型 (`docs/PLUGIN_SECURITY.md`)](docs/PLUGIN_SECURITY.md) · [模块契约 (`docs/MODULE_CONTRACTS.md`)](docs/MODULE_CONTRACTS.md)
-- [声明与证据 (`docs/CLAIMS.md`)](docs/CLAIMS.md) · [执行保真模型 (`docs/EXECUTION_REALISM.md`)](docs/EXECUTION_REALISM.md) · [发布签名 (`docs/RELEASE_SIGNING.md`)](docs/RELEASE_SIGNING.md) · [实盘上线手册 (`docs/GO_LIVE_RUNBOOK.md`)](docs/GO_LIVE_RUNBOOK.md)
+- [声明与证据 (`docs/CLAIMS_ZH.md` · 中文)](docs/CLAIMS_ZH.md) · [Claims Ledger (`docs/CLAIMS.md` · English)](docs/CLAIMS.md) · [执行保真模型 (`docs/EXECUTION_REALISM.md`)](docs/EXECUTION_REALISM.md) · [发布签名 (`docs/RELEASE_SIGNING.md`)](docs/RELEASE_SIGNING.md) · [实盘上线手册 (`docs/GO_LIVE_RUNBOOK.md`)](docs/GO_LIVE_RUNBOOK.md)
 - [新手从零教程 (`docs/BEGINNER_TUTORIAL.md`)](docs/BEGINNER_TUTORIAL.md) · [实盘交易手册 (`docs/LIVE_TRADING_MANUAL.md`)](docs/LIVE_TRADING_MANUAL.md) · [命令行速查集 (`docs/commands/COMMANDS_ZH_CN.txt`)](docs/commands/COMMANDS_ZH_CN.txt) · [用户手册 (`docs/USER_MANUAL.md`)](docs/USER_MANUAL.md)
 - [H1–H35 证伪档案 (`docs/research/STRATEGY_LIBRARY.md`)](docs/research/STRATEGY_LIBRARY.md) · [机读账本 (`falsification_ledger.json`)](docs/research/falsification_ledger.json)
 - [参与贡献 (`CONTRIBUTING.md`)](CONTRIBUTING.md) · [Apache-2.0 许可证 (`LICENSE`)](LICENSE)

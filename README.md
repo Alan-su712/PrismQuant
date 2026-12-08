@@ -41,7 +41,7 @@ Most open-source quant repositories hide failed experiments and cherry-pick a si
 
 1. **Public Falsification Ledger (`0/35` Survived)**: Across 35 pre-registered hypotheses and `7,977` logged trials (`2010–2024`, `5 bps/side`, `t+1 close`, `2025+` holdout sealed), **0 out of 35 cleared all 6 statistical and multiple-testing gates**. Inspect every rejection in [`docs/research/falsification_ledger.json`](docs/research/falsification_ledger.json), [`research/trials.csv`](research/trials.csv), or interactively via `pquant evidence` and `http://127.0.0.1:8770/evidence`.
 2. **Claims Ledger With Explicit Boundaries**: Every performance, correctness, and security claim in [`docs/CLAIMS.md`](docs/CLAIMS.md) links directly to the code, command, test, and boundary where it stops applying.
-3. **Verifiable Supply Chain & Zero-Trust Local Security**: Releases use pure-Python RFC 8032 **Ed25519** manifests with pinned public keys (`pquant verify-release`), pre-publish redaction audits (`pquant release-audit`), an Argon2id + AES-256-GCM + TOTP vault (**PrismVault**), and a subprocess plugin sandbox (M2).
+3. **Verifiable Supply Chain & Zero-Trust Local Security**: Releases use pure-Python RFC 8032 **Ed25519** manifests with pinned public keys (`pquant verify-release`), pre-publish redaction audits (`pquant release-audit`), a scrypt + AES-256-GCM + TOTP vault (**PrismVault**), and a subprocess plugin sandbox (M2).
 
 ---
 
@@ -94,7 +94,7 @@ It unifies the five pillars of systematic trading inside one cohesive local engi
 | **Decision × Execution** | **Pure-Math CTA × Alpha-X v3** (`1h/4h/1d` soft multi-horizon trend + cross-sectional momentum + Bybit/OKX real Funding/OI + Ledoit-Wolf QP + Volatility Targeting) × **`ConvexityExecutionFSM`** (Maker 0.02% entry + server ATR stops + post-breakeven `+1.80R` winner pyramiding + trailing profit lock) |
 | **Research OS** | **Lumen OS 1.0**: local DuckDB L2/L3 warehouse, Point-in-Time anti-lookahead guard, safe AST factor lab, tick Footprint, strictly causal 4-State HMM, hard-locked 80/20 OOS, and multi-fold Walk-Forward |
 | **8-Language UI & CLI** | Instant zero-reload switching across **8 languages** (ZH-CN, ZH-TW, EN, JA, KO, DE, FR, ES) in both Web & CLI, dual-layer aurora pearl/dark themes, true frosted-glass Notification Center, and per-tab venue isolation |
-| **Security & Ops** | **PrismVault** (Argon2id + AES-256-GCM + TOTP + HMAC audit chain), isolated subprocess plugin sandbox, global `KILL_SWITCH`, M1 multi-service supervisor, M3 30-day paper soak & go-live readiness gate |
+| **Security & Ops** | **PrismVault** (scrypt + AES-256-GCM + TOTP + HMAC audit chain), isolated subprocess plugin sandbox, global `KILL_SWITCH`, M1 multi-service supervisor, M3 30-day paper soak & go-live readiness gate |
 | **AI Co-Piloting** | Native **STDIO MCP Server** (one-click setup for 7 AI clients including Claude Code, Cursor, Codex) + read-only AI research reviewer; **LLMs have zero access to live order routing** |
 
 ---
@@ -130,7 +130,7 @@ flowchart TB
     end
 
     subgraph L4["4. Zero-Trust Security, Sandbox & Operations Supervision"]
-        VAULT["PrismVault Zero-Trust Vault<br/>Argon2id + AES-256-GCM + TOTP"]
+        VAULT["PrismVault Zero-Trust Vault<br/>scrypt + AES-256-GCM + TOTP"]
         SANDBOX["Isolated Subprocess Plugin Sandbox<br/>Audit Hooks + Least-Privilege Manifest"]
         OPS["M1 InitSupervisor · M3 Soak/Go-Live Gate · Global KILL_SWITCH"]
         VAULT & SANDBOX & OPS -. Hard Safety Gates .-> FSM
@@ -170,7 +170,7 @@ flowchart TB
 - **Prediction Markets (Route A)**: Rebuilt after empirically falsifying 5-minute Binance-vs-Polymarket arbitrage across 659 live markets; focuses on Deribit options surface pricing, zero-fee slow-event LP market making, and verified multi-leg arbitrage.
 
 ### 3. Zero-Trust Security, Subprocess Sandbox & AI Agent Co-Piloting
-- **PrismVault**: Local Argon2id + AES-256-GCM encrypted secrets, TOTP 2FA, tamper-evident HMAC audit chain, timed auto-seal or permanent local unseal, and instant RAM key zeroization.
+- **PrismVault**: Local scrypt + AES-256-GCM encrypted secrets, TOTP 2FA, tamper-evident HMAC audit chain, timed auto-seal or permanent local unseal, and instant RAM key zeroization.
 - **Isolated Subprocess Plugin Sandbox (M2)**: CPython audit hooks blocking undeclared filesystem/network/subprocess access (including `os.open` write flags and symlink escapes) under least-privilege `plugin.json` manifests.
 - **Native STDIO MCP Server + 7 AI Clients**: `pquant agent init --client all` configures Claude Code, Cursor, Codex, Antigravity, OpenCode, Pi, and DeepSeek Harness in one command (Tier-0 read-only by default).
 

@@ -46,7 +46,7 @@
 | **決策與執行雙核** | **Pure-Math CTA × Alpha-X v3**（`1h/4h/1d` 柔和多週期合成 + 橫截面動量 + Bybit/OKX 真實資金費率/OI + Ledoit-Wolf QP + 目標波動率槓桿）× **`ConvexityExecutionFSM`**（Maker 0.02% 降費 + ATR 硬止損 + 保本後 `+1.80R` 贏家加碼 + 移動止盈） |
 | **研究作業系統** | **Lumen OS 1.0**：DuckDB L2/L3 本地富資料倉、防前視 Point-in-Time 硬鎖、AST 安全因子實驗室、真實逐筆 Footprint、4-State 因果 HMM、80/20 硬鎖盲測與多折 Walk-Forward |
 | **多語言與互動終端** | Web 看板與 CLI 全面支援 **8 語種零重新整理即時切換**（简中 / 繁中 / EN / 日本語 / 한국어 / Deutsch / Français / Español）、雙層動態流光珠光白/深邃極光主題、真毛玻璃通知中心與多分頁渠道隔離 |
-| **安全與風控工程** | **PrismVault**（Argon2id + AES-256-GCM + TOTP + HMAC 稽核鏈）、獨立子進程外掛沙盒、全域 `KILL_SWITCH`、M1 多服務監督器、M3 30 天浸泡與實盤上線門禁 |
+| **安全與風控工程** | **PrismVault**（scrypt + AES-256-GCM + TOTP + HMAC 稽核鏈）、獨立子進程外掛沙盒、全域 `KILL_SWITCH`、M1 多服務監督器、M3 30 天浸泡與實盤上線門禁 |
 | **AI 協作邊界** | 原生 **STDIO MCP Server**（一鍵對接 Claude Code / Cursor / Codex 等 7 大用戶端）+ 唯讀 AI 科研審稿官；**LLM 嚴禁接觸實盤下單鍵** |
 
 ---
@@ -82,7 +82,7 @@ flowchart TB
     end
 
     subgraph L4["4. 零信任安全、沙盒與維運監督層"]
-        VAULT["PrismVault 零信任金庫<br/>Argon2id + AES-256-GCM + TOTP"]
+        VAULT["PrismVault 零信任金庫<br/>scrypt + AES-256-GCM + TOTP"]
         SANDBOX["獨立子進程外掛沙盒<br/>稽核鉤子 + 最小權限清單"]
         OPS["M1 InitSupervisor · M3 Soak/Go-Live 門禁 · 全域 KILL_SWITCH"]
         VAULT & SANDBOX & OPS -. 硬門禁守護 .-> FSM
@@ -122,7 +122,7 @@ flowchart TB
 - **預測市場（Route A）**：基於 659 場 Polymarket 實盤盤口證偽重構，聚焦 Deribit 選擇權曲面定價、慢速事件盤 0 費率官方 LP 做市與全腿核驗組合套利。
 
 ### 3. 零信任安全、子進程外掛沙盒與 AI Agent 共駕
-- **PrismVault 零信任本地金庫**：Argon2id + AES-256-GCM 加密憑證、TOTP 雙因素與防竄改 HMAC 稽核鏈，支援定時自動封存或本機永久解封，一行指令清零記憶體金鑰。
+- **PrismVault 零信任本地金庫**：scrypt + AES-256-GCM 加密憑證、TOTP 雙因素與防竄改 HMAC 稽核鏈，支援定時自動封存或本機永久解封，一行指令清零記憶體金鑰。
 - **獨立子進程外掛沙盒（M2）**：Python 稽核鉤子攔截越權檔案/網路/子進程呼叫（含 `os.open` 寫位與符號連結防護），外掛權限嚴格受限於 `plugin.json` 最小聲明清單。
 - **原生 MCP Server + 7 大 AI 用戶端**：執行 `pquant agent init --client all` 一鍵匯出 Claude Code / Cursor / Codex / Antigravity / OpenCode / Pi / DeepSeek Harness 設定與技能包（預設 Tier-0 唯讀）。
 

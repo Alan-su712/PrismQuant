@@ -6,7 +6,8 @@
 
 ## 0. 适用范围
 
-- 支持实盘的加密渠道：**Binance / Bybit / OKX**（其余交易所为只读或客户端层，禁止实盘）。
+- 本手册及 `pquant go-live check`（M3 自动化上线门禁）当前覆盖支持实盘的 **Crypto 加密渠道：Binance / Bybit / OKX**（其余加密交易所为只读或客户端层，禁止实盘）。
+- **美股常规证券（Charles Schwab / IBKR，含 90 日历天 / 60 交易日 `pquant validate-paper` 验收与嘉信 OAuth 7 天续签）** 以及 **Polymarket 预测市场（Route A · CLOB L2 + EIP-712）** 的实盘接入、四重下单安全门与验收流程，详见 [`LIVE_TRADING_MANUAL.md`](LIVE_TRADING_MANUAL.md)（英文版：[`LIVE_TRADING_MANUAL_EN.md`](LIVE_TRADING_MANUAL_EN.md)）。
 - 本手册不改变交易/风控逻辑，只覆盖上线门禁与运维动作。
 - 所有命令在仓库根目录执行（Windows 用 `.\.venv\Scripts\python.exe -m quant_system ...`）。
 

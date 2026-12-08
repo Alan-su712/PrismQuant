@@ -10,13 +10,13 @@
    - 所有渠道与策略默认锁定在 **模拟盘（Paper Mode）**，绝不静默发真实委托。
    - 接入实盘前，强烈建议至少连续运行 **30–90 天**模拟盘前向浸泡，并通过终端门禁检查：
      - `pquant soak status` — 检查模拟盘浸泡时长、峰值回撤、成交与漂移记录；
-     - `pquant go-live check` — 一次性核验密钥权限、风控上限、对账健康度、急停演练与浸泡证据；
+     - `pquant go-live check` — 一次性核验 Crypto 渠道（Binance / Bybit / OKX）密钥权限、风控上限、对账健康度、急停演练与浸泡证据（完整分步操作见 [`GO_LIVE_RUNBOOK.md`](GO_LIVE_RUNBOOK.md)）；
      - `pquant validate-paper` — 校验美股模拟盘 90 日历天 / 60 交易日验收指标。
    - 系统默认给出保守参考额度（如美股/加密默认 `$100`、预测市场单笔默认 `$50`），你可在设置或实盘解锁弹窗中按自身风险承受力自由调整；初次实盘务必先小额核对真实滑点、手续费与账本对账。
 2. **最小权限 API（强制规避提币权限）**：
    - 绑定 Binance / Bybit / OKX API 时，**只开启「读取 + 合约/现货交易」**，**严禁开启「提币 / 资金划转 / 万向划转」**，并绑定本机固定出口 IP 白名单。系统会在接入与解锁前自动检测提币权限并拦截高危凭据（如无法远端核验提现权限的渠道默认禁止解锁实盘）。
 3. **PrismVault 零信任本地加密与 2FA 保护**：
-   - 所有实盘 API Key 与私钥均由本机 `PrismVault`（Argon2id + AES-256-GCM / Windows DPAPI）加密封装，配备手机 Authenticator 动态码（TOTP）与防篡改 HMAC 审计链。
+   - 所有实盘 API Key 与私钥均由本机 `PrismVault`（内层 `scrypt(N=16384, r=8, p=1)` + `AES-256-GCM`，外层 Windows DPAPI / POSIX `PBKDF2-HMAC-SHA256` + `AES-256-GCM`）加密封装，配备手机 Authenticator 动态码（TOTP）与防篡改 HMAC 审计链。
    - 可在「设置 → 安全金库与 MFA」中按需选择 **限时自动封存** 或 **本机永久解封**；请务必将 `.pqkey` 恢复文件离线备份至安全介质，严禁上传公开仓库或云盘。
 4. **LLM 物理隔离与毫秒级 `KILL` 急停**：
    - 大模型（Ollama / DeepSeek / OpenAI / Gemini 等）与 MCP AI 客户端在架构上**物理隔绝实盘下单权限**，仅做只读科研复盘与风险摘要；真正控制开平仓与止损的始终是确定性数学与执行状态机。

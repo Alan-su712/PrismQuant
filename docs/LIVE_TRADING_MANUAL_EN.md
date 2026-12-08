@@ -10,13 +10,13 @@
    - Every venue and strategy defaults to **Paper Mode**—the system never silently routes live orders.
    - Before deploying real capital, run continuous forward paper testing for **30–90 days** and run the CLI readiness gates:
      - `pquant soak status` — Inspect paper soak duration, peak-to-trough drawdown, fill logs, and drift checks;
-     - `pquant go-live check` — Verify API permissions, risk caps, reconciliation health, kill-switch drills, and soak evidence;
+     - `pquant go-live check` — Verify Crypto venue (Binance / Bybit / OKX) API permissions, risk caps, reconciliation health, kill-switch drills, and soak evidence (see [`GO_LIVE_RUNBOOK.md`](GO_LIVE_RUNBOOK.md) for the step-by-step M3 runbook);
      - `pquant validate-paper` — Check the 90-calendar-day / 60-trading-day US equities paper validation gate.
    - Conservative factory defaults (`$100` cap for US/Crypto, `$50` per-order cap for Prediction Markets) can be freely adjusted in Settings or the Live Unlock modal; always verify real fills, fees, and ledger reconciliation with small size first.
 2. **Least-Privilege API Keys (Disable Withdrawals)**:
    - When creating Binance / Bybit / OKX API keys, enable **Read + Spot/Futures Trading ONLY**. **Never enable Withdrawals or Universal Transfers**, and bind your local outbound IP whitelist. PrismQuant checks key permissions before unlock and blocks high-risk credentials (venues where withdrawal permissions cannot be verified remotely stay locked out of live mode).
 3. **PrismVault Zero-Trust Encryption & 2FA**:
-   - All live API keys and private keys are encrypted locally via `PrismVault` (Argon2id + AES-256-GCM / Windows DPAPI), guarded by TOTP 2FA and a tamper-evident HMAC audit chain.
+   - All live API keys and private keys are encrypted locally via `PrismVault` (inner `scrypt(N=16384, r=8, p=1)` + `AES-256-GCM`, outer Windows DPAPI / POSIX `PBKDF2-HMAC-SHA256` + `AES-256-GCM`), guarded by TOTP 2FA and a tamper-evident HMAC audit chain.
    - Choose timed auto-seal or local permanent unseal under **Settings → Security Vault & MFA**. Back up your `.pqkey` recovery file offline—never commit it to git or upload it to cloud drives.
 4. **Physical LLM Isolation & Millisecond `KILL` Switch**:
    - LLMs (Ollama / DeepSeek / OpenAI / Gemini) and MCP AI clients are **physically walled off from live order execution** and serve strictly as read-only research reviewers.
