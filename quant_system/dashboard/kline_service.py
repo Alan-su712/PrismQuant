@@ -492,17 +492,19 @@ def _fetch_yahoo_chart_candles(
     *,
     http_get: Callable[[str, float], bytes] | None = None,
     timeout: float = 6.0,
+    include_pre_post: bool = False,
 ) -> list[dict[str, Any]]:
     """无密钥公共只读美股 K 线回退源（Yahoo query1/query2 双主机轮询重试 + httpx TLS 容错）。"""
     y_iv, y_rng = _YAHOO_RANGE_BY_INTERVAL.get(interval, ("15m", "1mo"))
     sym_q = urllib.parse.quote(symbol.upper(), safe=".-^=")
+    pre_post_flag = "true" if include_pre_post else "false"
     hosts = ("query1.finance.yahoo.com", "query2.finance.yahoo.com")
     raw_bytes = b""
     last_err: Exception | None = None
     for idx, host in enumerate(hosts):
         url = (
             f"https://{host}/v8/finance/chart/{sym_q}"
-            f"?interval={y_iv}&range={y_rng}&includePrePost=false"
+            f"?interval={y_iv}&range={y_rng}&includePrePost={pre_post_flag}"
         )
         try:
             if http_get is not None:
@@ -733,6 +735,7 @@ def fetch_market_klines(
     api_key_override: str | None = None,
     fallback_override: bool | None = None,
     bypass_cache: bool = False,
+    include_extended_hours: bool | None = None,
 ) -> dict[str, Any]:
     """统一拉取传统美股或加密衍生品多周期 OHLCV K 线与 PrismQuant 交易叠层（支持自由选源与自定义 HTTP JSON 端点）。"""
     from quant_system.secrets_store import get_secret
@@ -790,7 +793,16 @@ def fetch_market_klines(
             else str(get_secret("kline_tradfi_api_key", env_var="PRISMQUANT_TRADFI_KLINE_KEY", path=secrets_path) or "").strip()
         )
 
-    cache_key = (mkt, f"{eff_venue}:{pref_source}:{eff_custom_url[:48]}", sym, iv, lim)
+    use_ext_hours = (
+        bool(include_extended_hours)
+        if include_extended_hours is not None
+        else (
+            mkt == "tradfi"
+            and iv not in {"1d", "1w", "1mo"}
+            and str(getattr(rt_cfg, "us_session_mode", "23h") or "23h").strip().lower() != "regular"
+        )
+    )
+    cache_key = (mkt, f"{eff_venue}:{pref_source}:{eff_custom_url[:48]}:ext={int(use_ext_hours)}", sym, iv, lim)
     now_mono = time.monotonic()
     cached_base: dict[str, Any] | None = None
     no_overrides = (
@@ -945,7 +957,7 @@ def fetch_market_klines(
                 fetch_error = f"polygon: {type(pg_err).__name__}: {pg_err}"
         elif pref_source == "yahoo":
             try:
-                candles = _fetch_yahoo_chart_candles(sym, iv, lim, http_get=yahoo_http_get)
+                candles = _fetch_yahoo_chart_candles(sym, iv, lim, http_get=yahoo_http_get, include_pre_post=use_ext_hours)
                 if candles:
                     source = "yahoo_chart_fallback"
                 else:
@@ -977,7 +989,15 @@ def fetch_market_klines(
                     bars_eq = eq_cli.daily_bars(sym, days=lookback)
                 else:
                     lookback_days = 3 if iv == "1m" else (6 if iv == "5m" else 10)
-                    bars_eq = eq_cli.minute_bars(sym, now_utc - timedelta(days=lookback_days), now_utc)
+                    try:
+                        bars_eq = eq_cli.minute_bars(
+                            sym,
+                            now_utc - timedelta(days=lookback_days),
+                            now_utc,
+                            need_extended_hours=use_ext_hours,
+                        )
+                    except TypeError:
+                        bars_eq = eq_cli.minute_bars(sym, now_utc - timedelta(days=lookback_days), now_utc)
                 if bars_eq:
                     candles = resample_bars(bars_eq, iv)[-lim:]
                     source = f"{eff_venue}_broker_live"
@@ -991,7 +1011,7 @@ def fetch_market_klines(
                         and len(candles) < min(lim, 240)
                     ):
                         try:
-                            older_y = _fetch_yahoo_chart_candles(sym, iv, lim, http_get=yahoo_http_get)
+                            older_y = _fetch_yahoo_chart_candles(sym, iv, lim, http_get=yahoo_http_get, include_pre_post=use_ext_hours)
                             if older_y and candles:
                                 cut_ts = candles[0]["t"]
                                 prefix = [x for x in older_y if x["t"] < cut_ts]
@@ -1005,7 +1025,7 @@ def fetch_market_klines(
         # Yahoo 无密钥热回退
         if not candles and allow_fallback and pref_source != "yahoo":
             try:
-                candles = _fetch_yahoo_chart_candles(sym, iv, lim, http_get=yahoo_http_get)
+                candles = _fetch_yahoo_chart_candles(sym, iv, lim, http_get=yahoo_http_get, include_pre_post=use_ext_hours)
                 if candles:
                     source = "yahoo_chart_fallback"
                     fetch_error = ""

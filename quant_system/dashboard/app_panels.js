@@ -24,7 +24,7 @@ function toggleAboutUpdateConfig() {
   const btn = document.getElementById('btnAboutUpdCfgToggle');
   if (!panel) return;
   const open = panel.style.display === 'none';
-  panel.style.display = open ? 'block' : 'none';
+  panel.style.display = open ? 'flex' : 'none';
   if (btn) {
     btn.textContent = open
       ? loc('收起通道与高级配置 ▴', 'Hide Channel & Config ▴')
@@ -441,7 +441,7 @@ function renderLlmGuide(pid) {
   if (!box || !_settingsSnap) return;
   const meta = (_settingsSnap.llm_presets || {})[pid] || {};
   const gBase = meta.guide || (_settingsSnap.llm_guides || {})[pid];
-  if (!gBase) { box.innerHTML = ''; return; }
+  if (!gBase) { box.replaceChildren(); return; }
   const gEn = LLM_GUIDES_EN[pid];
   const g = (isNonZhLang() && gEn)
     ? Object.assign({}, gBase, gEn)
@@ -469,7 +469,7 @@ function renderVenueGuide(vid) {
   if (!box || !_settingsSnap) return;
   const vmeta = (_settingsSnap.venue_presets || {})[vid] || {};
   const gBase = vmeta.guide || (_settingsSnap.venue_guides || {})[vid];
-  if (!gBase) { box.innerHTML = ''; return; }
+  if (!gBase) { box.replaceChildren(); return; }
   const gEn = VENUE_GUIDES_EN[vid];
   const g = (isNonZhLang() && gEn)
     ? Object.assign({}, gBase, gEn)
@@ -760,7 +760,7 @@ function renderLlmModelChips(meta) {
   const box = document.getElementById('llmModelChips');
   if (!box) return;
   const models = Array.isArray(meta && meta.recommended_models) ? meta.recommended_models : [];
-  box.innerHTML = '';
+  box.replaceChildren();
   if (!models.length) {
     box.style.display = 'none';
     return;
@@ -1085,7 +1085,7 @@ function renderPredictionCredSettings() {
         <div style="margin-top:6px;"><button type="button" class="btn apple-btn-sm" onclick="openSettingsDrawer('security-vault')">${loc('前往解封安全金库', 'Go to Unseal Vault')}</button></div>
       </div>`;
     } else {
-      hintEl.innerHTML = '';
+      hintEl.replaceChildren();
     }
   }
 
@@ -2242,7 +2242,7 @@ function renderLabStress(st) {
 
   const polyArea = (upper, lower) => {
     const topPts = upper.map((v, i) => `${xAt(i).toFixed(1)},${yAt(v).toFixed(1)}`).join(' ');
-    const botPts = [...lower].reverse().map((v, revIdx) => {
+    const botPts = lower.toReversed().map((v, revIdx) => {
       const i = lower.length - 1 - revIdx;
       return `${xAt(i).toFixed(1)},${yAt(v).toFixed(1)}`;
     }).join(' ');
@@ -4474,7 +4474,7 @@ function renderSecurityAuditResult(data) {
   }
 
   if (recent.length) {
-    const orderedRecent = [...recent].sort((a, b) => Number(b.seq || 0) - Number(a.seq || 0));
+    const orderedRecent = recent.toSorted((a, b) => Number(b.seq || 0) - Number(a.seq || 0));
     html += `<div class="vault-events-head">
       <div class="vault-events-title">${loc('最近安全审计黑匣子事件', 'Recent Security Audit Events')}</div>
       <div class="vault-events-meta">${loc(`最新置顶 · 共 ${orderedRecent.length} 条 · 可上下滚动`, `Latest first · ${orderedRecent.length} events · scrollable`)}</div>
@@ -6872,7 +6872,7 @@ const _PRED_COIN_ORDER = { BTC: 0, ETH: 1, SOL: 2, XRP: 3, BNB: 4, DOGE: 5 };
 
 function _sortCryptoArenaRowsStable(rows) {
   const nowMs = Date.now();
-  return [...rows].sort((a, b) => {
+  return rows.toSorted((a, b) => {
     const aIv = Math.max(60, Number(a.short_interval_sec || 300));
     const bIv = Math.max(60, Number(b.short_interval_sec || 300));
     const aClk = _computePredWindowClock(a.event_start_utc || '', a.end_date || '', aIv, a.seconds_to_expiry, a.window_started !== false, nowMs);
@@ -7098,7 +7098,7 @@ function renderPredictionLedgerPanel(d, forceRedraw = false) {
   const lg = d.ledger || {};
   const auto = d.auto_status || {};
   const pPos = lg.positions || [];
-  const pSettled = (lg.settled || []).slice().reverse();
+  const pSettled = (lg.settled || []).toReversed();
   const pLogs = auto.recent_events || [];
 
   const elPosC = document.getElementById('predTabPosCount');
@@ -8571,7 +8571,7 @@ function _renderRouteAEventCards(ra, filterMode, queryStr) {
   const surfs = der.surfaces || {};
   const qLower = String(queryStr || '').trim().toLowerCase();
 
-  const sorted = [...derRows].sort((a, b) => {
+  const sorted = derRows.toSorted((a, b) => {
     const aAct = (a.action === 'BET_YES' || a.action === 'BET_NO') ? 1 : 0;
     const bAct = (b.action === 'BET_YES' || b.action === 'BET_NO') ? 1 : 0;
     if (aAct !== bAct) return bAct - aAct;

@@ -3,6 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <script>try{var _t=localStorage.getItem('aiq-theme');var _m=(_t==='light'||_t==='dark')?_t:'dark';document.documentElement.setAttribute('data-theme',_m);var _mc=document.querySelector('meta[name="color-scheme"]');if(_mc)_mc.setAttribute('content',_m);}catch(_){}</script>
   <meta name="aiq-csrf" content="__AIQ_CSRF_TOKEN__">
   <link rel="icon" type="image/svg+xml" href="/logo.svg">
   <title>PrismQuant v0.11.0</title>
@@ -35,6 +37,7 @@
   </div>
 
   <!-- Apple Liquid Glass × Material You 极简悬浮导航岛（三段居中 · 绝对垂直居中 · 去杂乱文字按钮） -->
+  <a href="#pqMainContent" class="skip-link visually-hidden">Skip to main content</a>
   <header class="topbar">
     <div class="topbar-inner">
       <div class="topbar-left">
@@ -162,7 +165,7 @@
 
   <div id="pqToastStack" class="pq-toast-stack" aria-live="polite"></div>
 
-  <div class="wrap">
+  <div id="pqMainContent" class="wrap" role="main" tabindex="-1">
     <div id="beginnerBanner" class="beginner-banner">
       <span data-i18n="beginner_banner_txt">当前为<b>新手引导模式</b>：已自动折叠底层十维流形与专家参数，聚焦账户净值、持仓与风险提醒。</span>
       <div style="display:flex;gap:6px">
@@ -1620,8 +1623,7 @@
       <div class="card-head">
         <h3><span data-i18n="card_h19_title">H19 四柱月度选股清单</span> <span id="h19Meta" class="card-head-sub"></span></h3>
         <div class="seg" id="h19Tabs">
-          <button class="active" data-mode="top10" onclick="setH19Mode('top10')">Top 10</button>
-          <button data-mode="top20" onclick="setH19Mode('top20')">Top 20</button>
+          <button class="active" data-mode="top20" onclick="setH19Mode('top20')">Top 20</button>
           <button data-mode="held" data-i18n="tab_h19_held" onclick="setH19Mode('held')">我的持仓</button>
         </div>
       </div>

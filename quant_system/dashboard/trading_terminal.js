@@ -179,13 +179,85 @@
         if (_TT.candles.length > 360) _TT.candles.shift();
         changed = true;
       } else if (t === Number(last.t)) {
-        if (last.c !== item.c || last.h !== item.h || last.l !== item.l || last.v !== item.v) {
-          _TT.candles[_TT.candles.length - 1] = item;
+        // 若当前末柱是已融合实时报价的同时间桶柱，优先保留更高/更低极值避免价格回跳
+        const mergedItem = last._liveTick
+          ? {
+              ...item,
+              h: Math.max(item.h, Number(last.h || item.h)),
+              l: Math.min(item.l, Number(last.l || item.l)),
+              c: Number(last.c || item.c),
+              _liveTick: true,
+            }
+          : item;
+        if (
+          last.c !== mergedItem.c ||
+          last.h !== mergedItem.h ||
+          last.l !== mergedItem.l ||
+          last.v !== mergedItem.v ||
+          last.o !== mergedItem.o
+        ) {
+          _TT.candles[_TT.candles.length - 1] = mergedItem;
           changed = true;
+        }
+      } else {
+        // t < last.t：仅原地更新匹配的历史槽位，绝不倒退覆盖已推进的最新实时柱
+        for (let idx = _TT.candles.length - 2; idx >= Math.max(0, _TT.candles.length - 12); idx--) {
+          if (Number(_TT.candles[idx].t) === t) {
+            const cur = _TT.candles[idx];
+            if (cur.c !== item.c || cur.h !== item.h || cur.l !== item.l || cur.v !== item.v) {
+              _TT.candles[idx] = item;
+              changed = true;
+            }
+            break;
+          }
         }
       }
     });
     return changed;
+  }
+
+  function _applyLiveQuoteToCandles(reqMarket) {
+    const bk = _TT.book;
+    if (!bk || !bk.healthy || !_TT.candles.length) return false;
+    const isClosedTradfi = reqMarket === 'tradfi' && (bk.market_session === 'closed' || bk.market_session === 'maintenance');
+    if (isClosedTradfi) return false;
+    const px = Number(bk.last_price || bk.mid_price || 0);
+    if (!Number.isFinite(px) || px <= 0) return false;
+
+    const ivSec = _intervalSeconds(_TT.interval);
+    const quoteSec = bk.quote_time_ms && Number(bk.quote_time_ms) > 1e9
+      ? Math.floor(Number(bk.quote_time_ms) / 1000)
+      : Math.floor(Date.now() / 1000);
+    const bucketTs = Math.floor(quoteSec / ivSec) * ivSec;
+    const last = _TT.candles[_TT.candles.length - 1];
+    const lastTs = Number(last.t || 0);
+
+    if (bucketTs > lastTs) {
+      // 严禁把盘前/盘后/当前分钟的实时报价粗暴写进历史旧柱（防止旧柱拉出虚假巨阳并来回跳变）
+      // 改为在当前时间桶滚动新建独立实时柱，平滑承接后续实时报价跳动
+      _TT.candles.push({
+        t: bucketTs,
+        o: px,
+        h: px,
+        l: px,
+        c: px,
+        v: 0,
+        _liveTick: true,
+      });
+      if (_TT.candles.length > 360) _TT.candles.shift();
+      return true;
+    }
+    if (bucketTs === lastTs) {
+      const prevC = last.c;
+      const prevH = last.h;
+      const prevL = last.l;
+      last.c = px;
+      if (px > last.h) last.h = px;
+      if (px < last.l) last.l = px;
+      last._liveTick = true;
+      return last.c !== prevC || last.h !== prevH || last.l !== prevL;
+    }
+    return false;
   }
 
   function _baseAsset() {
@@ -713,7 +785,13 @@
 
           <div class="tt-ob-mid${flashCls}" onclick="ttPickBookPrice('${Number(bk.mid_price || 0).toFixed(pDec)}')" title="${_L('点击填入中间价', 'Click to fill mid price')}">
             <strong class="tt-ob-mid-px">${_fmtPx(bk.last_price || bk.mid_price, pDec)}</strong>
-            <span class="tt-ob-mid-lbl">${hasExtDiff ? _L('盘后最新报价', 'Extended Quote') : _L('L1 最新报价', 'L1 Last Price')}</span>
+            <span class="tt-ob-mid-lbl">${hasExtDiff
+              ? (bk.market_session === 'pre_market'
+                ? _L('盘前最新报价', 'Pre-Market Quote')
+                : (bk.market_session === 'overnight'
+                  ? _L('夜盘最新报价', 'Overnight Quote')
+                  : _L('盘后最新报价', 'After-Hours Quote')))
+              : _L('L1 最新报价', 'L1 Last Price')}</span>
           </div>
 
           ${hasExtDiff ? `
@@ -1587,7 +1665,7 @@
           spread_bps: spreadBps,
           price_decimals: pDec,
           qty_decimals: qDec,
-          asks: asksParsed.slice().reverse(),
+          asks: asksParsed.toReversed(),
           bids: bidsParsed,
           quote_time_ms: Date.now(),
         });
@@ -1704,6 +1782,9 @@
       _TT.account = data.account || null;
       _TT.liveSafety = data.live_safety || null;
       _TT.candles = (data.klines && Array.isArray(data.klines.candles)) ? data.klines.candles : [];
+      if (reqMarket === 'tradfi') {
+        _applyLiveQuoteToCandles(reqMarket);
+      }
 
       _syncSymbolSelect(data.symbols);
       if (!_TT.priceTouched && _TT.book && _TT.book.mid_price > 0) {
@@ -1765,16 +1846,7 @@
           _TT.book = nextBook;
         }
         const merged = _mergeTailCandles(data.tail_candles);
-        const isClosedTradfi = reqMarket === 'tradfi' && _TT.book && (_TT.book.market_session === 'closed' || _TT.book.market_session === 'maintenance');
-        if (!isClosedTradfi && _TT.book && _TT.book.healthy && _TT.candles.length && _TT.book.mid_price > 0) {
-          const last = _TT.candles[_TT.candles.length - 1];
-          const px = Number(_TT.book.last_price || _TT.book.mid_price);
-          if (last && Number.isFinite(px) && px > 0) {
-            last.c = px;
-            if (px > last.h) last.h = px;
-            if (px < last.l) last.l = px;
-          }
-        }
+        const ticked = _applyLiveQuoteToCandles(reqMarket);
         if (_TT.orderType === 'MARKET' && _TT.book) {
           const pxInp = document.getElementById('ttPriceInput');
           if (pxInp) {
@@ -1784,7 +1856,7 @@
         }
         _renderStatusHeader();
         _renderOrderBookAndTrades();
-        if (merged || !isClosedTradfi) _renderAllCharts();
+        if (merged || ticked) _renderAllCharts();
       }
       _renderAccountSummary();
       _renderBottomPanel();

@@ -226,7 +226,14 @@ class SchwabClient:
             out[sym] = Quote(symbol=sym, bid=bid, ask=ask, last=last, timestamp=ts)
         return out
 
-    def minute_bars(self, symbol: str, start: datetime, end: datetime) -> list[Bar]:
+    def minute_bars(
+        self,
+        symbol: str,
+        start: datetime,
+        end: datetime,
+        *,
+        need_extended_hours: bool = False,
+    ) -> list[Bar]:
         sym = symbol.strip().upper()
         resp = self._call_client(
             f"读取 {sym} 分钟线",
@@ -234,7 +241,7 @@ class SchwabClient:
             sym,
             start_datetime=start,
             end_datetime=end,
-            need_extended_hours_data=False,
+            need_extended_hours_data=bool(need_extended_hours),
             idempotent=True,
         )
         payload = self._json(resp, f"读取 {sym} 分钟线")

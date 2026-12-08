@@ -45,7 +45,7 @@ const DEFAULT_SYMBOL_NAMES = {
 
 let _lastData = null;
 let _symbolNames = Object.assign({}, DEFAULT_SYMBOL_NAMES);
-let _h19Mode = 'top10';
+let _h19Mode = 'top20';
 let _eventFilter = 'all';
 let _refreshInFlight = false;
 let _settingsSnap = null;
@@ -208,6 +208,8 @@ function pqSetHtml(el, html) {
 function applyTheme(theme, persist = false) {
   const t = theme === 'dark' ? 'dark' : 'light';
   document.documentElement.setAttribute('data-theme', t);
+  const metaScheme = document.querySelector('meta[name="color-scheme"]');
+  if (metaScheme) metaScheme.setAttribute('content', t);
   document.getElementById('btnLight')?.classList.toggle('active', t === 'light');
   document.getElementById('btnDark')?.classList.toggle('active', t === 'dark');
   try { localStorage.setItem('aiq-theme', t); } catch (_) {}
@@ -250,6 +252,8 @@ try {
   window.addEventListener('storage', (ev) => {
     if (ev && ev.key === 'pq-aurora-style' && ev.newValue) {
       applyAuroraStyle(ev.newValue, false);
+    } else if (ev && ev.key === 'aiq-theme' && (ev.newValue === 'light' || ev.newValue === 'dark')) {
+      applyTheme(ev.newValue, false);
     }
   });
 } catch (_) {}
@@ -653,7 +657,7 @@ function renderH19Watchlist(wl, radar) {
 
   const rows = _h19Mode === 'held'
     ? heldRows
-    : (_h19Mode === 'top20' ? wl.holdings.slice(0, 20) : wl.holdings.slice(0, 10));
+    : wl.holdings.slice(0, 20);
 
   if (rows.length === 0) {
     html += `<div class="empty">${loc('当前持仓未匹配到 H19 成分股池', 'No held positions matched the H19 universe')}</div>`;
@@ -662,7 +666,7 @@ function renderH19Watchlist(wl, radar) {
     const colgroup = showW
       ? '<colgroup><col style="width:7%"><col style="width:23%"><col style="width:10%"><col style="width:20%"><col style="width:10%"><col style="width:10%"><col style="width:10%"><col style="width:10%"></colgroup>'
       : '<colgroup><col style="width:8%"><col style="width:26%"><col style="width:22%"><col style="width:11%"><col style="width:11%"><col style="width:11%"><col style="width:11%"></colgroup>';
-    html += `<div class="table-vscroll h19-scroll"><table>${colgroup}<thead><tr><th>${loc('排名', 'Rank')}</th><th>${loc('标的', 'Symbol')}</th>${showW ? `<th class="num">${loc('建议权重', 'Target Wt')}</th>` : ''}<th class="num">${loc('四柱综合分', 'Composite')}</th><th class="num">${loc('质量', 'Quality')}</th><th class="num">${loc('成长', 'Growth')}</th><th class="num">${loc('动量', 'Momentum')}</th><th class="num">${loc('安全', 'Safety')}</th></tr></thead><tbody>`;
+    html += `<div class="table-box h19-scroll"><table>${colgroup}<thead><tr><th>${loc('排名', 'Rank')}</th><th>${loc('标的', 'Symbol')}</th>${showW ? `<th class="num">${loc('建议权重', 'Target Wt')}</th>` : ''}<th class="num">${loc('四柱综合分', 'Composite')}</th><th class="num">${loc('质量', 'Quality')}</th><th class="num">${loc('成长', 'Growth')}</th><th class="num">${loc('动量', 'Momentum')}</th><th class="num">${loc('安全', 'Safety')}</th></tr></thead><tbody>`;
     for (const h of rows) {
       const heldTag = heldSyms.has(h.symbol) ? ` <span class="pill pill-info" style="margin-left:4px;">${loc('持仓', 'Held')}</span>` : '';
       const cls = v => (typeof v === 'number' ? (v >= 0.15 ? 'gain' : (v <= -0.15 ? 'loss' : 'muted')) : 'muted');
@@ -1468,7 +1472,7 @@ function formatEventDetail(ev) {
 
 function renderEvents(rawEvents) {
   const box = document.getElementById('eventsBox');
-  const rev = rawEvents.slice().reverse();
+  const rev = rawEvents.toReversed();
   const filtered = rev.filter(ev => {
     const e = String(ev.event || '');
     const sev = String(ev.severity || '').toUpperCase();
@@ -1530,7 +1534,7 @@ function renderDashboard(d) {
   document.getElementById('killBanner').style.display = kill ? 'block' : 'none';
   const pauseEl = document.getElementById('pauseBanner');
   if (s.safe_paused) {
-    const lastErrEv = (d.events || []).slice().reverse().find(e => e.event === 'error' || e.event === 'crash');
+    const lastErrEv = (d.events || []).findLast(e => e.event === 'error' || e.event === 'crash');
     const rawMsg = s.last_error || (lastErrEv && lastErrEv.data && lastErrEv.data.message) || '';
     const errMsg = rawMsg ? loc(`（最近原因：${localizeBackendText(rawMsg)}）`, ` (last error: ${localizeBackendText(rawMsg)})`) : '';
     pauseEl.textContent = loc(

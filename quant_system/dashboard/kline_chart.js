@@ -940,7 +940,7 @@
     _updateHud(idx) {
       if (!this.hud) return;
       if (idx < 0 || idx >= this.candles.length) {
-        this.hud.innerHTML = '';
+        this.hud.replaceChildren();
         return;
       }
       const c = this.candles[idx];
@@ -1095,7 +1095,7 @@
     if (!el) return;
     if (!mode || mode === 'hidden') {
       el.style.display = 'none';
-      el.innerHTML = '';
+      el.replaceChildren();
       return;
     }
     el.style.display = 'flex';
@@ -1124,7 +1124,7 @@
     if (!Array.isArray(candles) || candles.length === 0) {
       if (priceEl) { priceEl.textContent = '--'; priceEl.className = 'kline-price-now'; }
       if (chgEl) { chgEl.textContent = '--'; chgEl.className = 'kline-chg-badge'; }
-      if (statsEl) statsEl.innerHTML = '';
+      if (statsEl) statsEl.replaceChildren();
       if (posEl) posEl.style.display = 'none';
       return;
     }

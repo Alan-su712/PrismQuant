@@ -579,3 +579,89 @@ def test_kline_source_settings_persistence_and_test_endpoint(tmp_path: Path) -> 
     finally:
         feed_srv.shutdown()
         feed_srv.server_close()
+
+
+def test_tradfi_intraday_klines_enable_extended_hours_by_session_mode(tmp_path: Path) -> None:
+    """美股分钟级 K 线在 23h/extended 模式下自动透传 extended_hours=True，regular 模式保持 False。"""
+    cfg_23h = tmp_path / "cfg_23h.json"
+    cfg_reg = tmp_path / "cfg_reg.json"
+    save_runtime_config(UserRuntimeConfig(venue="schwab", us_session_mode="23h"), cfg_23h)
+    save_runtime_config(UserRuntimeConfig(venue="schwab", us_session_mode="regular"), cfg_reg)
+
+    recorded_flags: list[bool] = []
+    base_ts = datetime(2026, 12, 8, 9, 30, tzinfo=timezone.utc)
+
+    class _FakeEqClient:
+        def minute_bars(self, symbol: str, start: datetime, end: datetime, *, need_extended_hours: bool = False) -> list[Bar]:
+            recorded_flags.append(bool(need_extended_hours))
+            return [
+                Bar(
+                    symbol=symbol,
+                    timestamp=base_ts + timedelta(minutes=i),
+                    open=133.0 + i * 0.1,
+                    high=133.2 + i * 0.1,
+                    low=132.9 + i * 0.1,
+                    close=133.1 + i * 0.1,
+                    volume=1000.0,
+                )
+                for i in range(10)
+            ]
+
+    out_23h = fetch_market_klines(
+        market="tradfi",
+        symbol="NVDA",
+        interval="1m",
+        limit=30,
+        runtime_config_path=cfg_23h,
+        equity_client_override=_FakeEqClient(),
+        bypass_cache=True,
+    )
+    assert out_23h["ok"] is True
+    assert recorded_flags == [True]
+
+    out_reg = fetch_market_klines(
+        market="tradfi",
+        symbol="NVDA",
+        interval="1m",
+        limit=30,
+        runtime_config_path=cfg_reg,
+        equity_client_override=_FakeEqClient(),
+        bypass_cache=True,
+    )
+    assert out_reg["ok"] is True
+    assert recorded_flags == [True, False]
+
+    yahoo_urls: list[str] = []
+
+    def _fake_yahoo(url: str, timeout: float) -> bytes:
+        yahoo_urls.append(url)
+        return json.dumps({
+            "chart": {
+                "result": [{
+                    "timestamp": [1796720000 + i * 60 for i in range(5)],
+                    "indicators": {
+                        "quote": [{
+                            "open": [133.0] * 5,
+                            "high": [133.5] * 5,
+                            "low": [132.8] * 5,
+                            "close": [133.4] * 5,
+                            "volume": [500] * 5,
+                        }]
+                    },
+                }]
+            }
+        }).encode("utf-8")
+
+    out_y = fetch_market_klines(
+        market="tradfi",
+        symbol="NVDA",
+        interval="1m",
+        limit=30,
+        runtime_config_path=cfg_23h,
+        source_override="yahoo",
+        yahoo_http_get=_fake_yahoo,
+        bypass_cache=True,
+    )
+    assert out_y["ok"] is True
+    assert yahoo_urls and "includePrePost=true" in yahoo_urls[0]
+
