@@ -1382,7 +1382,7 @@ function fmtBjTime(raw, { shortDate = false } = {}) {
   const dt = new Date(norm);
   if (Number.isNaN(dt.getTime())) return s;
   const tz = (typeof _curTz === 'string' && _curTz) ? _curTz : 'Asia/Shanghai';
-  const lang = (typeof _curLang === 'string' && _curLang) ? _curLang : 'zh-CN';
+  const lang = (typeof _curLang === 'string' && _curLang) ? _curLang : 'en';
   const tzSuffix = tz === 'UTC'
     ? 'UTC'
     : (tz === 'America/New_York' ? (lang === 'en' ? 'ET' : '美东') : 'Beijing');

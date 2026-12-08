@@ -832,7 +832,7 @@ const _LOCALE_LOAD_PROMISES = {};
 
 function normalizeLang(lang) {
   const raw = String(lang || '').trim();
-  return SUPPORTED_LANGS.includes(raw) ? raw : 'zh-CN';
+  return SUPPORTED_LANGS.includes(raw) ? raw : 'en';
 }
 
 function isNonZhLang() {
@@ -1381,8 +1381,8 @@ function localizeBackendText(raw) {
 }
 const RING_PALETTE = ['#1a5cd6', '#0b7d72', '#6938c7', '#c46b00', '#0284c7', '#4f46e5', '#64748b'];
 
-/* ==================== PrismQuant v0.11.0 自研 PQSelect、三语引擎 & 全页开发者设置中心 ==================== */
-let _curLang = 'zh-CN';
+/* ==================== PrismQuant v0.12.0 自研 PQSelect、多语引擎 & 全页开发者设置中心 ==================== */
+let _curLang = 'en';
 let _curTz = 'Asia/Shanghai';
 let _pollTimer = null;
 let _pollSec = 5;
@@ -3431,5 +3431,5 @@ function initLanguage() {
   if (savedTz === 'Asia/Shanghai' || savedTz === 'America/New_York' || savedTz === 'UTC') {
     _curTz = savedTz;
   }
-  setLanguage(saved || 'zh-CN', false);
+  setLanguage(saved || 'en', false);
 }
