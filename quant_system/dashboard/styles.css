@@ -1,4 +1,6 @@
 :root {
+  color-scheme: light dark;
+  scrollbar-gutter: stable;
   --r-xl: 24px;
   --r-lg: 20px;
   --r-md: 14px;
@@ -8,7 +10,10 @@
   --font-num: "SF Pro Display", "Segoe UI Variable Display", "DIN Alternate", "Inter", "PingFang SC", sans-serif;
   --font-code: "JetBrains Mono", "SFMono-Regular", Consolas, "Microsoft YaHei UI", monospace;
   --mono: var(--font-num);
+  --ease-out-expo: cubic-bezier(0.22, 1, 0.36, 1);
 }
+:root:has(> head > meta[name="color-scheme"][content="dark"]) { color-scheme: dark; }
+:root:has(> head > meta[name="color-scheme"][content="light"]) { color-scheme: light; }
 
 /* 日间模式：Apple HIG 清透珠光白底 + 双层动态棱镜流光 + 柔和乳白磨砂模块 */
 html[data-theme="light"] {
@@ -50,13 +55,13 @@ html[data-theme="light"] {
 
   --ink: #1d1d1f;
   --ink-2: #3c424d;
-  --muted: #68707c;
+  --muted: #5b6370;
 
   --brand: #0071e3;
   --brand-bg: rgba(0, 113, 227, 0.09);
   --brand-bd: rgba(0, 113, 227, 0.22);
   --brand-badge: #005bb5;
-  --teal: #0d9488;
+  --teal: #0f766e;
   --gain: #15803d;
   --gain-bg: rgba(22, 163, 74, 0.10);
   --gain-bd: rgba(22, 163, 74, 0.24);
@@ -66,7 +71,7 @@ html[data-theme="light"] {
   --loss-bg: rgba(217, 45, 32, 0.09);
   --loss-bd: rgba(217, 45, 32, 0.22);
   --loss-badge: #b42318;
-  --warn: #c27803;
+  --warn: #9a5b00;
   --warn-bg: rgba(217, 119, 6, 0.10);
   --warn-bd: rgba(217, 119, 6, 0.24);
   --turbo: #7c3aed;
@@ -1202,7 +1207,7 @@ html[data-ui-mode="beginner"] .beginner-banner {
 .table-vscroll::-webkit-scrollbar-track { background: var(--scroll-track); }
 .table-vscroll::-webkit-scrollbar-thumb { background: var(--scroll-thumb); border-radius: 3px; }
 .signals-scroll { max-height: 410px; }
-.h19-scroll     { max-height: 390px; }
+.h19-scroll     { max-height: none; overflow-y: visible; }
 .events-scroll  { max-height: none; overflow-y: visible; }
 .events-flow    { width: 100%; overflow-x: hidden; }
 .events-table .pill { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -3446,7 +3451,7 @@ html[data-compact="1"] table th {
   font-size: 11.5px;
   font-weight: 600;
   cursor: pointer;
-  transition: all 0.15s ease;
+  transition: background-color 0.15s var(--ease-out-expo), border-color 0.15s var(--ease-out-expo), color 0.15s var(--ease-out-expo);
 }
 .pred-auto-btn:hover { background: var(--btn-hover); border-color: var(--border-strong); }
 .pred-auto-pill.running .pred-auto-btn {
@@ -3968,7 +3973,7 @@ html[data-theme="dark"] .pred-duel-track {
   cursor: pointer;
   font-size: 12.6px;
   font-weight: 700;
-  transition: all 0.15s ease;
+  transition: background-color 0.15s var(--ease-out-expo), border-color 0.15s var(--ease-out-expo), color 0.15s var(--ease-out-expo), transform 0.15s var(--ease-out-expo);
 }
 .pred-side-btn.up {
   border: 1px solid var(--gain-bd);
@@ -5918,13 +5923,14 @@ html[data-theme="dark"] .notif-popover {
 
 /* ===== Survival First & Barbell Discipline Card (Ultra-Slim Collapsible Strip) ===== */
 .survival-card {
-  margin-bottom: 10px;
-  padding: 10px 14px;
+  margin-bottom: 12px;
+  padding: 14px 18px;
+  border-radius: 22px;
 }
 .survival-card.collapsed {
-  margin-bottom: 6px;
-  padding: 4px 12px;
-  border-radius: 10px;
+  margin-bottom: 10px;
+  padding: 8px 18px;
+  border-radius: var(--r-pill);
 }
 .survival-head {
   display: flex;
@@ -6371,7 +6377,7 @@ html[data-subtab="prediction"] #industrialQuantCard {
   background: var(--sub-bg);
   color: var(--ink-2);
   cursor: pointer;
-  transition: all 0.14s ease;
+  transition: background-color 0.14s var(--ease-out-expo), border-color 0.14s var(--ease-out-expo), color 0.14s var(--ease-out-expo);
 }
 .kline-icon-btn:hover {
   background: var(--btn-hover);
@@ -6425,7 +6431,7 @@ html[data-subtab="prediction"] #industrialQuantCard {
   font-family: var(--font-code);
   cursor: pointer;
   white-space: nowrap;
-  transition: all 0.13s ease;
+  transition: background-color 0.13s var(--ease-out-expo), border-color 0.13s var(--ease-out-expo), color 0.13s var(--ease-out-expo);
 }
 .kline-sym-btn:hover {
   background: var(--card-bg);
@@ -6650,7 +6656,7 @@ html[data-subtab="prediction"] #industrialQuantCard {
   font-size: 12px;
   font-weight: 700;
   cursor: pointer;
-  transition: all 0.14s ease;
+  transition: background-color 0.14s var(--ease-out-expo), border-color 0.14s var(--ease-out-expo), color 0.14s var(--ease-out-expo);
 }
 .kline-retry-btn:hover {
   background: var(--brand);
@@ -6784,7 +6790,7 @@ body.kline-fs-lock {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  transition: all 0.14s ease;
+  transition: background-color 0.14s var(--ease-out-expo), border-color 0.14s var(--ease-out-expo), color 0.14s var(--ease-out-expo);
 }
 .ah-client-chip:hover {
   border-color: var(--border-strong);
@@ -7240,7 +7246,7 @@ body.kline-fs-lock {
   font-size: 11.5px;
   font-weight: 600;
   cursor: pointer;
-  transition: all 0.14s ease;
+  transition: background-color 0.14s var(--ease-out-expo), border-color 0.14s var(--ease-out-expo), color 0.14s var(--ease-out-expo);
 }
 .ros-sym-go-btn:hover {
   background: var(--brand-bg);
@@ -7269,7 +7275,7 @@ body.kline-fs-lock {
   color: var(--muted);
   cursor: pointer;
   white-space: nowrap;
-  transition: all 0.14s ease;
+  transition: background-color 0.14s var(--ease-out-expo), border-color 0.14s var(--ease-out-expo), color 0.14s var(--ease-out-expo);
 }
 .ros-sym-chip:hover {
   background: var(--sub-bg);
@@ -7395,7 +7401,7 @@ body.kline-fs-lock {
   font-size: 12.8px;
   font-weight: 600;
   cursor: pointer;
-  transition: all 0.16s ease;
+  transition: background-color 0.16s var(--ease-out-expo), border-color 0.16s var(--ease-out-expo), color 0.16s var(--ease-out-expo);
 }
 .ros-step-num {
   width: 19px;
@@ -7411,7 +7417,7 @@ body.kline-fs-lock {
   background: var(--card-bg);
   border: 1px solid var(--border);
   color: var(--muted);
-  transition: all 0.16s ease;
+  transition: background-color 0.16s var(--ease-out-expo), border-color 0.16s var(--ease-out-expo), color 0.16s var(--ease-out-expo);
 }
 .ros-step-lbl {
   white-space: nowrap;
@@ -8370,7 +8376,7 @@ body.kline-fs-lock {
   background: var(--card-bg);
   border: 1.5px solid var(--border-strong);
   color: var(--muted);
-  transition: all 0.16s ease;
+  transition: background-color 0.16s var(--ease-out-expo), border-color 0.16s var(--ease-out-expo), color 0.16s var(--ease-out-expo), transform 0.16s var(--ease-out-expo);
 }
 .ros-rail-step.is-done .ros-rail-dot {
   background: var(--gain);
@@ -11996,31 +12002,31 @@ html[data-theme="dark"] .aurora-swatch-preview.preview-minimal {
  * 「关于系统」内嵌 macOS 级极简光学「软件更新 (GitHub 私有仓库)」卡片
  * ============================================================================ */
 .about-update-card {
-  padding: 18px 20px;
+  padding: 22px 24px;
   margin-bottom: 24px;
-  border-radius: 16px;
+  border-radius: 20px;
   background: var(--card-bg);
   border: 1px solid var(--border);
   box-shadow: var(--shadow-card);
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 16px;
 }
 .about-upd-head {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 12px;
+  gap: 14px;
   flex-wrap: wrap;
 }
 .about-upd-head-left {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 5px;
   min-width: 0;
 }
 .about-upd-title {
-  font-size: 14px;
+  font-size: 14.5px;
   font-weight: 700;
   color: var(--ink);
 }
@@ -12028,15 +12034,15 @@ html[data-theme="dark"] .aurora-swatch-preview.preview-minimal {
   font-family: var(--font-code);
   font-size: 11.5px;
   color: var(--muted);
-  line-height: 1.5;
+  line-height: 1.55;
 }
 .about-upd-summary {
-  padding: 12px 14px;
-  border-radius: 12px;
+  padding: 14px 16px;
+  border-radius: 14px;
   background: var(--sub-bg);
   border: 1px solid var(--border);
   font-size: 12.5px;
-  line-height: 1.65;
+  line-height: 1.7;
   color: var(--ink-2);
 }
 .about-upd-summary:empty {
@@ -12046,24 +12052,24 @@ html[data-theme="dark"] .aurora-swatch-preview.preview-minimal {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 10px;
 }
 .about-upd-cfg-toggle {
   margin-left: auto;
 }
 .about-upd-config {
-  margin-top: 4px;
-  padding-top: 14px;
-  border-top: 1px dashed var(--divider);
+  margin-top: 6px;
+  padding-top: 20px;
+  border-top: 1px solid var(--divider);
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 18px;
 }
 .about-upd-cfg-tip {
-  padding: 10px 12px;
-  border-radius: 10px;
-  font-size: 12px;
-  line-height: 1.55;
+  padding: 13px 16px;
+  border-radius: 14px;
+  font-size: 12.2px;
+  line-height: 1.65;
   background: var(--brand-bg);
   border: 1px solid var(--brand-bd);
   color: var(--ink-2);
@@ -12071,7 +12077,7 @@ html[data-theme="dark"] .aurora-swatch-preview.preview-minimal {
 .about-upd-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
+  gap: 16px 18px;
 }
 @media (max-width: 640px) {
   .about-upd-grid {
@@ -12084,32 +12090,38 @@ html[data-theme="dark"] .aurora-swatch-preview.preview-minimal {
 .about-upd-field {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 8px;
 }
 .about-upd-field label,
 .about-upd-token-head label {
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 600;
-  color: var(--muted);
+  color: var(--ink-2);
+}
+.about-upd-field input,
+.about-upd-token-row input {
+  min-height: 40px;
+  padding: 9px 13px;
+  border-radius: 12px;
 }
 .about-upd-token-row {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 9px;
 }
 .about-upd-token-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 10px;
   flex-wrap: wrap;
 }
 .about-upd-switches {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 10px 12px;
-  border-radius: 12px;
+  gap: 0;
+  padding: 4px 16px;
+  border-radius: 14px;
   background: var(--sub-bg);
   border: 1px solid var(--border);
 }
@@ -12117,12 +12129,183 @@ html[data-theme="dark"] .aurora-swatch-preview.preview-minimal {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  font-size: 12.5px;
+  gap: 16px;
+  padding: 12px 0;
+  font-size: 12.8px;
   color: var(--ink-2);
   cursor: pointer;
+}
+.about-upd-sw-item + .about-upd-sw-item {
+  border-top: 1px solid var(--divider);
 }
 .about-upd-save-row {
   display: flex;
   justify-content: flex-end;
+  padding-top: 4px;
+}
+.about-upd-save-row .btn {
+  padding: 9px 20px;
+  border-radius: 12px;
+  font-size: 13px;
+}
+
+/* ==========================================================================
+   Modern Web Platform & Design System Enhancements (DESIGN.md + MWG)
+   ========================================================================== */
+
+/* 1. Accessible visually-hidden utility & skip-to-main-content link (WCAG 2.4.1) */
+.visually-hidden:where(:not(:focus-within, :active)) {
+  position: absolute !important;
+  clip-path: inset(50%) !important;
+  overflow: hidden !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  white-space: nowrap !important;
+}
+.skip-link:focus-visible {
+  position: fixed;
+  top: 12px;
+  left: 14px;
+  z-index: 9999;
+  padding: 9px 16px;
+  border-radius: var(--r-pill);
+  background: var(--brand);
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration: none;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+#pqMainContent:focus {
+  outline: none;
+}
+
+/* 2. Consistent high-contrast keyboard focus rings across all interactive controls */
+:where(a:any-link, button, input, select, textarea, summary, [role="tab"], [role="button"], [tabindex="0"]):focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+}
+
+/* 3. Balanced headings & readable prose wrapping */
+h1, h2, h3, .card-title, .section-title, .ros-card-title, .drawer-title {
+  text-wrap: balance;
+}
+p, .hint, .field-hint, .sub-note, .empty {
+  text-wrap: pretty;
+}
+
+/* 4. Prevent scroll chaining under modal backdrops, drawers & popovers */
+.drawer-backdrop,
+.live-modal-backdrop,
+.tt-modal-backdrop,
+.autopilot-modal-backdrop,
+.settings-backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+.settings-drawer,
+.drawer-body,
+.drawer-tabs,
+.notif-popover,
+.notif-list,
+.live-modal,
+.tt-modal,
+.autopilot-modal {
+  overscroll-behavior: contain;
+}
+
+/* 4b. Mobile & narrow-viewport overflow hardening (prevent pill/kline clipping) */
+.sysbar .sys-item {
+  min-width: 0;
+  max-width: 100%;
+  flex-wrap: wrap;
+}
+.sysbar .pill {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+@media (max-width: 640px) {
+  .sysbar {
+    padding: 10px 12px;
+    gap: 6px 10px;
+  }
+  .sysbar .sys-item {
+    gap: 5px;
+    white-space: nowrap;
+  }
+  .sysbar .pill {
+    max-width: min(100%, calc(100vw - 56px));
+  }
+  .kline-top-strip {
+    flex-wrap: wrap;
+    gap: 8px 10px;
+    padding: 10px 12px;
+  }
+  .kline-ticker-block {
+    flex-wrap: wrap;
+    gap: 6px 10px;
+    white-space: normal;
+  }
+  .kline-top-right {
+    width: 100%;
+    justify-content: space-between;
+    flex-wrap: wrap;
+  }
+}
+
+/* 5. Container-aware scrollable tables & below-the-fold rendering isolation (lower INP) */
+.ros-table-wrap,
+.tbl-wrap,
+.table-wrap {
+  container-type: inline-size;
+  overscroll-behavior-x: contain;
+}
+.ros-table-wrap,
+#eventsBox,
+.notif-list {
+  content-visibility: auto;
+  contain-intrinsic-size: auto none auto 280px;
+}
+@supports not (content-visibility: auto) {
+  .ros-table-wrap,
+  #eventsBox,
+  .notif-list {
+    contain: layout style paint;
+  }
+}
+
+/* 6. Windows High Contrast / Forced Colors Mode support */
+@media (forced-colors: active) {
+  .card,
+  .topbar-inner,
+  .settings-drawer,
+  .notif-popover,
+  .live-modal,
+  .btn,
+  .pill,
+  .pq-select-trigger,
+  input,
+  textarea {
+    border: 1px solid CanvasText !important;
+    box-shadow: none !important;
+  }
+  :where(a:any-link, button, input, select, textarea, [role="tab"], [role="button"], [tabindex="0"]):focus-visible {
+    outline: 2px solid Highlight !important;
+    outline-offset: 2px;
+  }
+}
+
+/* 7. Reduced-motion safeguard ensuring final visible state without jarring motion */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+  }
 }

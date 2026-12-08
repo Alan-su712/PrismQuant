@@ -658,7 +658,7 @@
       tbl.innerHTML = `<div class="empty">${_L('暂无价格桶明细数据', 'No price bucket details available')}</div>`;
       return;
     }
-    const topRows = [...bins].sort((a, b) => (Number(b.total_notional) || 0) - (Number(a.total_notional) || 0)).slice(0, 12);
+    const topRows = bins.toSorted((a, b) => (Number(b.total_notional) || 0) - (Number(a.total_notional) || 0)).slice(0, 12);
     tbl.innerHTML = `
       <table class="ros-table">
         <thead><tr><th>Bucket Price</th><th>Buy Notional</th><th>Sell Notional</th><th>Net Delta</th><th>Duration</th><th>Zone</th></tr></thead>
@@ -690,7 +690,7 @@
     const setup = _setupCanvas(canvas, 356);
     if (!setup || !binsRaw.length) return;
     // 图 3 风格：按价格从低到高排列在横轴，6 通道尖峰曲线纵轴归一化（0.00 ~ 1.05）叠加
-    const bins = [...binsRaw].sort((a, b) => Number(a.price_mid) - Number(b.price_mid));
+    const bins = binsRaw.toSorted((a, b) => Number(a.price_mid) - Number(b.price_mid));
     const { ctx, w, h } = setup;
     const isLight = _isLight();
     const n = bins.length;
@@ -705,7 +705,7 @@
         const padL = 18;
         const padR = 54;
         const pw = Math.max(80, rect.width - padL - padR);
-        const sorted = [..._ROS.vpLastData.bins].sort((a, b) => Number(a.price_mid) - Number(b.price_mid));
+        const sorted = _ROS.vpLastData.bins.toSorted((a, b) => Number(a.price_mid) - Number(b.price_mid));
         const ratio = Math.max(0, Math.min(1, (x - padL) / pw));
         const idx = Math.min(sorted.length - 1, Math.max(0, Math.round(ratio * (sorted.length - 1))));
         if (idx !== _ROS.vpHoverIdx) {
@@ -1377,7 +1377,7 @@
     const sumEl = document.getElementById('rosFactorTreeSummary');
     const tblEl = document.getElementById('rosFactorTreeTable');
     if (!data || !data.ok) {
-      if (sumEl) sumEl.innerHTML = '';
+      if (sumEl) sumEl.replaceChildren();
       if (tblEl) tblEl.innerHTML = `<div class="empty">${_esc((data && data.error) || _L('因子库树模型评估失败', 'Factor-library tree evaluation failed'))}</div>`;
       return;
     }
@@ -1504,7 +1504,7 @@
     if (!box) return;
     if (!data || !data.ok) {
       box.innerHTML = `<div class="empty">${_esc((data && data.error) || _L('请至少输入 2 条有效因子公式', 'Enter at least 2 valid factor formulas'))}</div>`;
-      if (alerts) alerts.innerHTML = '';
+      if (alerts) alerts.replaceChildren();
       return;
     }
     const factors = data.factors || [];
