@@ -72,7 +72,9 @@ def test_event_index_sqlite_wal_incremental_and_rotation(tmp_path: Path) -> None
     assert (logs_dir / "archive" / "2026-12-01.jsonl.gz").is_file()
 
 
-def test_schwab_oauth_7day_token_health_states(tmp_path: Path) -> None:
+def test_schwab_oauth_7day_token_health_states(tmp_path: Path, monkeypatch) -> None:
+    # Linux CI 无 Windows DPAPI，测试时以恒等变换代替以便全平台稳定验证 7 天寿命逻辑
+    monkeypatch.setattr(schwab_oauth, "_dpapi", lambda data, protect=True: data)
     store = tmp_path / "schwab-oauth.dpapi"
     # 1) 未配置
     h0 = schwab_oauth.get_token_health(store)
