@@ -1,6 +1,6 @@
 """PrismQuant Research OS — Factor Lab 单因子体检罗盘、滚动 IC、分位单调性、多因子相关性热力矩阵与 Saved Runs 档案库。
 
-支持安全 AST 时间序列公式（严禁 eval/exec），覆盖阿瑞 Research OS 同款微结构算子：
+支持安全 AST 时间序列公式（严禁 eval/exec），覆盖微结构与订单流研究算子：
 ts_zscore, ts_mean, ts_std, ts_sum, ts_rank, ts_max, ts_min, ts_delta, ts_ret, ts_ema,
 ts_corr, ts_slope, ts_skew, s_log1p, log, abs, sign, clip, winsorize, rsi, kaufman_er, delay
 """
@@ -34,7 +34,7 @@ PRESET_FACTORS: list[dict[str, str]] = [
     },
     {
         "id": "trade_count_surge",
-        "name_cn": "成交笔数脉冲 (阿瑞同款)",
+        "name_cn": "成交笔数对数脉冲 (Trade Surge)",
         "name_en": "Trade Count Log-Z20",
         "formula": "ts_zscore(s_log1p(trade_count), 20)",
         "category": "microstructure",
@@ -470,6 +470,280 @@ def _spearman(a: np.ndarray, b: np.ndarray) -> float:
     return float(np.corrcoef(rx, ry)[0, 1])
 
 
+def _compute_factor_risk_layer(
+    f_val: np.ndarray,
+    autocorr: float,
+    spread_bps: float,
+    dom_sign: float,
+    rolling_series: Sequence[dict[str, Any]],
+    regime_ic_breakdown: Sequence[dict[str, Any]],
+) -> dict[str, Any]:
+    """Compute factor turnover, break-even friction, kurtosis tail risk, and IC drawdown."""
+    ac_clamped = max(-0.95, min(0.99, float(autocorr)))
+    est_turnover_pct = round(max(2.0, min(100.0, (1.0 - ac_clamped) * 50.0)), 1)
+    break_even_cost_bps = round(max(0.0, abs(float(spread_bps)) / max(est_turnover_pct / 25.0, 0.5)), 2)
+
+    sd = max(float(np.std(f_val)), 1e-12)
+    z = (f_val - float(np.mean(f_val))) / sd
+    tail_kurtosis = round(float(np.mean(z**4) - 3.0), 2)
+
+    cum_val = 0.0
+    peak_val = 0.0
+    max_ic_dd = 0.0
+    for row in rolling_series:
+        cum_val += dom_sign * float(row.get("rank_ic") or 0.0)
+        if cum_val > peak_val:
+            peak_val = cum_val
+        dd = peak_val - cum_val
+        if dd > max_ic_dd:
+            max_ic_dd = dd
+    max_ic_drawdown = round(max_ic_dd, 3)
+
+    valid_regs = [r for r in regime_ic_breakdown if int(r.get("count") or 0) >= 8]
+    worst_reg = min(valid_regs, key=lambda r: dom_sign * float(r.get("rank_ic") or 0.0)) if valid_regs else None
+    worst_regime = str(worst_reg["regime"]) if worst_reg else "range"
+    worst_regime_ic = round(float(worst_reg["rank_ic"]), 4) if worst_reg else 0.0
+
+    if est_turnover_pct >= 55.0 or tail_kurtosis >= 6.0 or max_ic_drawdown >= 1.5:
+        risk_grade = "high"
+    elif est_turnover_pct >= 30.0 or tail_kurtosis >= 3.0 or max_ic_drawdown >= 0.6:
+        risk_grade = "medium"
+    else:
+        risk_grade = "low"
+
+    notes_cn: list[str] = []
+    notes_en: list[str] = []
+    if est_turnover_pct >= 55.0:
+        notes_cn.append(f"换手偏高 (~{est_turnover_pct}%)，需防高频滑点侵蚀")
+        notes_en.append(f"Elevated turnover (~{est_turnover_pct}%); guard against execution slippage")
+    if tail_kurtosis >= 6.0:
+        notes_cn.append(f"超额峰度 {tail_kurtosis}，存在极端尖峰肥尾")
+        notes_en.append(f"High excess kurtosis ({tail_kurtosis}); consider stronger winsorization")
+    if max_ic_drawdown >= 1.0:
+        notes_cn.append(f"累计 RankIC 最大回撤 {max_ic_drawdown}")
+        notes_en.append(f"Rolling IC drawdown reached {max_ic_drawdown}")
+    if not notes_cn:
+        notes_cn.append("换手摩擦与尾部分布受控，具备因果实盘风控耐受度")
+        notes_en.append("Turnover friction and tail kurtosis are well within institutional risk tolerances")
+
+    return {
+        "risk_grade": risk_grade,
+        "estimated_turnover_pct": est_turnover_pct,
+        "break_even_cost_bps": break_even_cost_bps,
+        "max_ic_drawdown": max_ic_drawdown,
+        "tail_kurtosis": tail_kurtosis,
+        "worst_regime": worst_regime,
+        "worst_regime_ic": worst_regime_ic,
+        "risk_note_cn": "；".join(notes_cn),
+        "risk_note_en": "; ".join(notes_en),
+    }
+
+
+def _compute_factor_lifecycle(
+    f_val: np.ndarray,
+    r_val: np.ndarray,
+    rank_ic_full: float,
+    autocorr: float,
+    dom_sign: float,
+    neff_t_stat: float,
+    hit_mono_corr: float,
+    compass_score: float,
+    rolling_series: Sequence[dict[str, Any]],
+) -> dict[str, Any]:
+    """Evaluate factor lifecycle stage, half-life, and early-vs-recent decay."""
+    n_pts = int(f_val.size)
+    mid = n_pts // 2
+    early_ic = _spearman(f_val[:mid], r_val[:mid]) if mid >= 12 else float(rank_ic_full)
+    recent_ic = _spearman(f_val[mid:], r_val[mid:]) if (n_pts - mid) >= 12 else float(rank_ic_full)
+    tail_n = max(12, n_pts // 4)
+    tail_recent_ic = _spearman(f_val[-tail_n:], r_val[-tail_n:]) if n_pts >= 24 else recent_ic
+
+    if abs(early_ic) >= 0.01:
+        raw_ratio = (dom_sign * recent_ic) / max(abs(early_ic), 0.01)
+        decay_ratio = round(max(-2.0, min(2.5, raw_ratio)), 2)
+    else:
+        decay_ratio = 1.0
+
+    abs_ac = abs(float(autocorr))
+    if 0.05 < abs_ac < 0.995:
+        half_life_bars = round(math.log(0.5) / math.log(abs_ac), 1)
+    elif abs_ac <= 0.05:
+        half_life_bars = 0.5
+    else:
+        half_life_bars = 120.0
+
+    if rolling_series:
+        pos_cnt = sum(1 for row in rolling_series if (dom_sign * float(row.get("rank_ic") or 0.0)) > 0.0)
+        pos_rolling_pct = round(pos_cnt / len(rolling_series) * 100.0, 1)
+    else:
+        pos_rolling_pct = 50.0 if rank_ic_full == 0.0 else (100.0 if (dom_sign * rank_ic_full) > 0 else 0.0)
+
+    if compass_score < 34.0 or (abs(early_ic) >= 0.03 and (dom_sign * recent_ic) < -0.01):
+        stage = "retired"
+    elif compass_score >= 34.0 and decay_ratio < 0.45 and abs(early_ic) >= 0.025:
+        stage = "decaying"
+    elif compass_score >= 65.0 and abs(rank_ic_full) >= 0.04 and abs(neff_t_stat) >= 1.6 and decay_ratio >= 0.60:
+        stage = "promoted"
+    elif compass_score >= 50.0 and 0.45 <= decay_ratio < 0.70:
+        stage = "crowded"
+    else:
+        stage = "incubating"
+
+    stage_labels = {
+        "incubating": ("孵化观察", "Incubating"),
+        "crowded": ("拥挤预警", "Crowded"),
+        "promoted": ("核心晋升", "Promoted"),
+        "decaying": ("显著衰减", "Decaying"),
+        "retired": ("淘汰下线", "Retired"),
+    }
+    lbl_cn, lbl_en = stage_labels[stage]
+
+    return {
+        "stage": stage,
+        "stage_label_cn": lbl_cn,
+        "stage_label_en": lbl_en,
+        "early_rank_ic": round(float(early_ic), 4),
+        "recent_rank_ic": round(float(recent_ic), 4),
+        "tail_recent_rank_ic": round(float(tail_recent_ic), 4),
+        "decay_ratio": decay_ratio,
+        "half_life_bars": half_life_bars,
+        "positive_rolling_pct": pos_rolling_pct,
+        "gates": {
+            "abs_ic_pass": bool(abs(rank_ic_full) >= 0.03),
+            "neff_t_pass": bool(abs(neff_t_stat) >= 1.6),
+            "decay_pass": bool(decay_ratio >= 0.60),
+            "mono_pass": bool(abs(hit_mono_corr) >= 0.60),
+        },
+    }
+
+
+def _compute_factor_correlation_profile(
+    formula: str,
+    raw_factor: np.ndarray,
+    fields: dict[str, np.ndarray],
+) -> dict[str, Any]:
+    """Compute Spearman correlation profile against preset library factors for instant deduplication."""
+    clean_formula = str(formula).strip()
+    peers: list[dict[str, Any]] = []
+    for preset in PRESET_FACTORS:
+        p_expr = str(preset.get("formula") or "").strip()
+        if not p_expr or p_expr == clean_formula:
+            continue
+        try:
+            p_vals = compile_and_eval_factor(p_expr, fields)
+        except ValueError:
+            continue
+        mask = np.isfinite(raw_factor) & np.isfinite(p_vals)
+        if int(np.sum(mask)) < 20:
+            continue
+        c_val = _spearman(raw_factor[mask], p_vals[mask])
+        peers.append({
+            "id": str(preset.get("id") or ""),
+            "name_cn": str(preset.get("name_cn") or p_expr[:30]),
+            "name_en": str(preset.get("name_en") or p_expr[:30]),
+            "formula": p_expr,
+            "corr": round(float(c_val), 3),
+        })
+
+    peers.sort(key=lambda x: abs(float(x["corr"])), reverse=True)
+    max_abs_corr = round(max((abs(float(x["corr"])) for x in peers), default=0.0), 3)
+    orthogonality_score = round(max(0.0, min(100.0, (1.0 - max_abs_corr) * 100.0)), 1)
+    is_redundant = bool(max_abs_corr >= 0.70)
+
+    return {
+        "max_abs_corr": max_abs_corr,
+        "orthogonality_score": orthogonality_score,
+        "is_redundant": is_redundant,
+        "most_similar": peers[0] if peers else None,
+        "peers": peers[:6],
+    }
+
+
+def _compute_factor_recommendation(
+    compass_score: float,
+    neff_t_stat: float,
+    rank_icir: float,
+    lifecycle: dict[str, Any],
+    correlation_profile: dict[str, Any],
+) -> dict[str, Any]:
+    """Compute statistical recommendation tier (S/A/B/C/D) and actionable deployment guidance."""
+    dsr_raw = math.erf(abs(float(neff_t_stat)) / math.sqrt(2.0)) * 100.0
+    if abs(float(rank_icir)) < 0.3:
+        dsr_raw *= 0.85
+    dsr_proxy_pct = round(max(0.0, min(99.9, dsr_raw)), 1)
+
+    decay_ratio = float(lifecycle.get("decay_ratio") or 0.0)
+    is_oos_retention_pct = round(max(0.0, min(150.0, decay_ratio * 100.0)), 1)
+    ortho_score = float(correlation_profile.get("orthogonality_score") or 100.0)
+    is_redundant = bool(correlation_profile.get("is_redundant"))
+    stage = str(lifecycle.get("stage") or "incubating")
+
+    quality_score = round(
+        max(
+            0.0,
+            min(
+                100.0,
+                0.40 * float(compass_score)
+                + 0.25 * dsr_proxy_pct
+                + 0.20 * min(100.0, is_oos_retention_pct)
+                + 0.15 * ortho_score,
+            ),
+        ),
+        1,
+    )
+
+    if quality_score >= 80.0 and not is_redundant and stage == "promoted":
+        tier = "S"
+    elif quality_score >= 68.0:
+        tier = "A"
+    elif quality_score >= 54.0:
+        tier = "B"
+    elif quality_score >= 40.0:
+        tier = "C"
+    else:
+        tier = "D"
+
+    if tier in ("S", "A") and not is_redundant:
+        action_code = "deploy_candidate"
+        action_cn = "推荐晋升实盘候选"
+        action_en = "Deploy Candidate"
+        sum_cn = f"综合质量 {quality_score}/100（{tier} 级），统计置信度 {dsr_proxy_pct}% 且正交度达 {ortho_score}%，建议纳入模拟验证池。"
+        sum_en = f"Quality {quality_score}/100 (Tier {tier}) with {dsr_proxy_pct}% DSR confidence & {ortho_score}% orthogonality — ready for paper promotion."
+    elif is_redundant and compass_score >= 52.0:
+        action_code = "orthogonalize_first"
+        action_cn = "先正交去重后入池"
+        action_en = "Orthogonalize First"
+        sim = correlation_profile.get("most_similar") or {}
+        sim_name_cn = sim.get("name_cn") or "现有因子"
+        sim_name_en = sim.get("name_en") or "preset factor"
+        sum_cn = f"有效预测信号存在，但与「{sim_name_cn}」高度共线 (|r|={correlation_profile.get('max_abs_corr')})，需回归正交后入池。"
+        sum_en = f"Valid predictive power, but collinear with {sim_name_en} (|r|={correlation_profile.get('max_abs_corr')}); orthogonalize before combining."
+    elif tier in ("B", "C") or stage in ("incubating", "crowded"):
+        action_code = "shadow_watch"
+        action_cn = "纳入影子观察期"
+        action_en = "Shadow Watch"
+        sum_cn = f"综合推荐 {quality_score}/100（{tier} 级，周期阶段：{lifecycle.get('stage_label_cn')}），建议在多体制下继续累积样本观察。"
+        sum_en = f"Quality {quality_score}/100 (Tier {tier}, Stage: {lifecycle.get('stage_label_en')}); retain in shadow observation across regimes."
+    else:
+        action_code = "reject_noise"
+        action_cn = "建议作为噪声剔除"
+        action_en = "Reject as Noise"
+        sum_cn = f"综合推荐仅 {quality_score}/100（置信度 {dsr_proxy_pct}%），样本外与近端保持度不足，不建议接入组合。"
+        sum_en = f"Quality {quality_score}/100 ({dsr_proxy_pct}% confidence); insufficient out-of-sample persistence — reject from production."
+
+    return {
+        "quality_score": quality_score,
+        "tier": tier,
+        "dsr_proxy_pct": dsr_proxy_pct,
+        "is_oos_retention_pct": is_oos_retention_pct,
+        "action_code": action_code,
+        "action_label_cn": action_cn,
+        "action_label_en": action_en,
+        "summary_cn": sum_cn,
+        "summary_en": sum_en,
+    }
+
+
 def evaluate_factor_expression(
     candles: Sequence[dict[str, Any]],
     formula: str,
@@ -577,7 +851,7 @@ def evaluate_factor_expression(
     spread_bps = (q_means[-1] - q_means[0]) * dom_sign if len(q_means) >= 2 else 0.0
     hit_spread_pct = (q_hits[-1] - q_hits[0]) * dom_sign if len(q_hits) >= 2 else 0.0
 
-    # 时序自相关修正的有效独立样本量 Neff 与修正 t-stat（落实阿瑞原话：时序 IC/自相关天生比截面高，须用更严标尺）
+    # 时序自相关修正的有效独立样本量 Neff 与修正 t-stat（时序自相关通常高于截面，须采用更严修正 t 值标尺）
     pos_ac = max(0.0, min(0.95, float(autocorr)))
     neff = max(6.0, (float(valid_idx.size) / max(1.0, float(horizon))) * ((1.0 - pos_ac) / (1.0 + pos_ac)))
     neff_t_stat = rank_ic_full * math.sqrt(max(1.0, neff - 2.0) / max(1e-6, 1.0 - rank_ic_full * rank_ic_full))
@@ -657,6 +931,38 @@ def evaluate_factor_expression(
             "regime": regimes[i],
         })
 
+    risk_layer = _compute_factor_risk_layer(
+        f_val=f_val,
+        autocorr=autocorr,
+        spread_bps=spread_bps,
+        dom_sign=dom_sign,
+        rolling_series=rolling_series,
+        regime_ic_breakdown=regime_ic_breakdown,
+    )
+    lifecycle = _compute_factor_lifecycle(
+        f_val=f_val,
+        r_val=r_val,
+        rank_ic_full=rank_ic_full,
+        autocorr=autocorr,
+        dom_sign=dom_sign,
+        neff_t_stat=neff_t_stat,
+        hit_mono_corr=hit_mono_corr,
+        compass_score=compass_score,
+        rolling_series=rolling_series,
+    )
+    correlation_profile = _compute_factor_correlation_profile(
+        formula=formula,
+        raw_factor=raw_factor,
+        fields=fields,
+    )
+    recommendation = _compute_factor_recommendation(
+        compass_score=compass_score,
+        neff_t_stat=neff_t_stat,
+        rank_icir=rank_icir,
+        lifecycle=lifecycle,
+        correlation_profile=correlation_profile,
+    )
+
     return {
         "ok": True,
         "formula": str(formula).strip(),
@@ -688,6 +994,10 @@ def evaluate_factor_expression(
             "verdict_cn": verdict_cn,
             "axes": compass_axes,
         },
+        "risk_layer": risk_layer,
+        "lifecycle": lifecycle,
+        "correlation_profile": correlation_profile,
+        "recommendation": recommendation,
         "rolling_ic": rolling_series,
         "quantiles": quantile_bars,
         "regime_ic": regime_ic_breakdown,
@@ -885,7 +1195,7 @@ def delete_saved_factor_run(
 
 
 # ---------------------------------------------------------------------------
-# 4. 树模型评估「候选因子库」（落实阿瑞 [18:12-18:20]：树模型更适合评估因子库而非仅原始特征）
+# 4. 防泄漏树模型评估「候选因子库」（量化多因子非线性协同与边际贡献）
 # ---------------------------------------------------------------------------
 def evaluate_factor_library_with_tree(
     candles: Sequence[dict[str, Any]],
@@ -1009,6 +1319,7 @@ def evaluate_factor_library_with_tree(
         "tree_combo_oos_rank_ic": round(mean_combo_ic, 4),
         "best_single_factor_abs_ic": round(best_single, 4),
         "nonlinear_gain": round(abs(mean_combo_ic) - best_single, 4),
-        "note_cn": "严格按阿瑞建议：用防泄漏树模型评估整组候选因子的非线性组合价值（对比最强单因子，正增益说明多因子存在互补协同）。",
+        "note_cn": "防泄漏时序树模型评估（TimeSeriesSplit + Embargo）：通过置换重要度 ΔRankIC 量化各候选因子在非线性多因子融合中的样本外边际贡献。",
+        "note_en": "Walk-forward TimeSeriesSplit + Embargo tree evaluator: permutation ΔRankIC measures each factor's out-of-sample marginal contribution.",
         "ranking": ranking,
     }

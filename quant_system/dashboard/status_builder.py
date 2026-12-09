@@ -245,8 +245,17 @@ def _system_info(
         from quant_system.broker import schwab_oauth
 
         schwab_ready = bool(schwab_oauth.ready())
+        schwab_token_health = schwab_oauth.get_token_health()
     except Exception:  # noqa: BLE001
         schwab_ready = False
+        schwab_token_health = {
+            "configured": False,
+            "status": "unconfigured",
+            "hours_remaining": None,
+            "expires_utc": "",
+            "needs_reauth": False,
+            "ttl_days": 7,
+        }
     try:
         deepseek = bool(has_secret("deepseek_api_key", env_var="DEEPSEEK_API_KEY", path=secrets_path))
     except Exception:  # noqa: BLE001
@@ -360,8 +369,8 @@ def _system_info(
 
     return {
         "brand_name": "PrismQuant",
-        "version": "0.12.0",
-        "version_display": "v0.12.0",
+        "version": "0.13.0",
+        "version_display": "v0.13.0",
         "ui_mode": rt_cfg.ui_mode,
         "language": rt_cfg.language,
         "dashboard_poll_seconds": rt_cfg.dashboard_poll_seconds,
@@ -415,6 +424,7 @@ def _system_info(
         "prediction_kelly_fraction": rt_cfg.prediction_kelly_fraction,
         "prediction_horizon": rt_cfg.prediction_horizon,
         "venue_ready": venue_ready,
+        "schwab_token_health": schwab_token_health,
         "session_info": sess_info,
     }
 

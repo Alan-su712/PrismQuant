@@ -1,6 +1,6 @@
 """PrismQuant Research OS — 真实逐笔成交（aggTrades）Footprint 订单流足迹与价值区偏移（Value Area Migration）引擎。
 
-直击工程师阿瑞原片 [14:13-18:01] 核心要求：
+微结构逐笔订单流建模核心架构：
 1. 采集交易所真实逐笔成交 aggTrades（每笔含真实 price, qty, quote_qty, is_buyer_maker 主动买/主动卖方向），
    不再仅靠 OHLCV 估算；
 2. 将逐笔聚合为类似 ATAS 的 Footprint（每根时间柱内部各价格档的主动买额、主动卖额、Delta、笔数、单边失衡、

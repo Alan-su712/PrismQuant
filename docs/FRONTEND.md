@@ -5,21 +5,21 @@
 
 ## 1. 文件职责与加载顺序
 
-`index.html` 以固定顺序加载 7 个 JS 文件（顺序有依赖，勿随意调整）：
+`index.html` 以固定顺序加载 9 个 JS 文件（顺序有依赖，勿随意调整）：
 
 | 顺序 | 文件 | 职责 | 大致体量 |
 |---|---|---|---|
-| 1 | `i18n.js` | 三语字典 `I18N`、`t()`、`applyLanguageToDom()`、`setLanguage()` | ~294 KB |
+| 1 | `i18n.js` | 8 语种字典 `I18N`、`t()`、`tFmt()`、`applyLanguageToDom()`、`setLanguage()` | ~304 KB |
 | 2 | `kline_chart.js` | 原生 Canvas K 线图渲染与交互 | ~61 KB |
-| 3 | `research_os.js` | 研究 OS 五实验室面板、轮询与状态渲染 | ~174 KB |
-| 4 | `trading_terminal.js` | 交易终端下单面板、盘口与渠道切换 | ~91 KB |
-| 5 | `risk_center.js` | 独立一级风控中心（六层纵深防御总控、敞口矩阵、拦截流与快捷调校） | ~33 KB |
-| 6 | `app_core.js` | 全局状态、API 封装、顶栏、通知、语言切换 | ~158 KB |
-| 7 | `app_panels.js` | 其余面板渲染（模拟盘/预测/VIX/调度中心等） | ~605 KB |
+| 3 | `research_os.js` | 研究 OS 6 步工作台（截面/足迹/因子/快速回测/体制/CTA）与影跑晋升 | ~192 KB |
+| 4 | `trading_terminal.js` | 独立交易终端下单面板、盘口与渠道切换 | ~91 KB |
+| 5 | `risk_center.js` | 独立一级风控中心（六层纵深防御总控、敞口矩阵、拦截流与快捷调校） | ~37 KB |
+| 6 | `app_core.js` | 全局状态、SSE 增量同步、API 封装、顶栏、通知、语言切换 | ~176 KB |
+| 7 | `frontier_lab.js` | V5 前沿实验室（压测、GEX、RMT、过拟合审计、谱进化赛道） | ~62 KB |
+| 8 | `settings_extras.js` | Agent Hub、56 项开发者参数中心、延迟测速、GitHub 更新与设置即时搜索 | ~58 KB |
+| 9 | `app_panels.js` | 其余核心业务面板渲染（设置抽屉主控、模拟盘/预测/多所衍生品/调度中心） | ~486 KB |
 
-新增面板代码的落点：图表 → `kline_chart.js`；研究实验室 → `research_os.js`；交易终端 → `trading_terminal.js`；
-通用 UI/状态 → `app_core.js`；其余策略面板 → `app_panels.js`。**不要**新建第 7 个 JS 文件而不更新
-`tests/quant_system/test_frontend_static_linker.py` 的加载顺序断言与 `DASHBOARD_JS_NAMES` 相关测试。
+新增面板代码的落点：图表 → `kline_chart.js`；研究台 → `research_os.js`；前沿实验室 → `frontier_lab.js`；交易终端 → `trading_terminal.js`；风控中心 → `risk_center.js`；开发者/更新/搜索扩展 → `settings_extras.js`；通用 UI/状态 → `app_core.js`。新增任何 JS 模块须同步更新 `server.py`、`scripts/frontend_audit.py`、`tests/quant_system/test_frontend_audit.py` 与 `tests/quant_system/test_frontend_static_linker.py`。
 
 ## 2. 硬性约定（都有测试兜底）
 

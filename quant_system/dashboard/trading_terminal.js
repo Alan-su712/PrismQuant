@@ -48,6 +48,7 @@
     wsBackoff: 1500,
     wsRafPending: false,
     lastMidPrice: 0,
+    lastQuoteTimeMs: 0,
     priceFlashDir: '',
     reqSeq: 0,
     submitting: false,
@@ -120,6 +121,16 @@
     if (Number.isNaN(dt.getTime())) return '--:--:--';
     const pad = (x) => String(x).padStart(2, '0');
     return `${pad(dt.getHours())}:${pad(dt.getMinutes())}:${pad(dt.getSeconds())}`;
+  }
+
+  function _monotonicQuoteTimeMs(rawMs) {
+    const cand = Number(rawMs);
+    if (!Number.isFinite(cand) || cand <= 0) return _TT.lastQuoteTimeMs || Date.now();
+    const prev = Number(_TT.lastQuoteTimeMs || 0);
+    // 同标的行情流严格单调递增，彻底杜绝 WS 盘口/逐笔与 REST 缓存双源时间戳差引起秒数前后横跳
+    const next = (prev > 0 && cand < prev && (prev - cand) < 600_000) ? prev : cand;
+    _TT.lastQuoteTimeMs = next;
+    return next;
   }
 
   function _fmtCompactVol(v) {
@@ -1667,7 +1678,7 @@
           qty_decimals: qDec,
           asks: asksParsed.toReversed(),
           bids: bidsParsed,
-          quote_time_ms: Date.now(),
+          quote_time_ms: _monotonicQuoteTimeMs(Date.now()),
         });
         if (_TT.orderType === 'MARKET') {
           const pxInp = document.getElementById('ttPriceInput');
@@ -1700,7 +1711,8 @@
         });
         _TT.book.recent_trades = list.slice(0, 16);
         _TT.book.last_price = px;
-        _TT.book.quote_time_ms = tsMs;
+        // 统一与 @depth20 共用本机接收单调时钟，避免币安撮合服务器时间 d.T 与本机时钟存在偏差时秒数来回跳变
+        _TT.book.quote_time_ms = _monotonicQuoteTimeMs(Date.now());
         if (_TT.candles.length) {
           const last = _TT.candles[_TT.candles.length - 1];
           last.c = px;
@@ -1778,6 +1790,10 @@
       _TT.snapshot = data;
       _TT.symbol = data.symbol || _TT.symbol;
       _TT.book = data.book || null;
+      _TT.lastQuoteTimeMs = 0;
+      if (_TT.book && _TT.book.quote_time_ms) {
+        _TT.book.quote_time_ms = _monotonicQuoteTimeMs(_TT.book.quote_time_ms);
+      }
       _TT.lastMidPrice = _TT.book ? Number(_TT.book.mid_price || 0) : 0;
       _TT.account = data.account || null;
       _TT.liveSafety = data.live_safety || null;
@@ -1843,6 +1859,9 @@
             _TT.priceFlashDir = nextMid > _TT.lastMidPrice ? 'up' : 'down';
           }
           _TT.lastMidPrice = nextMid;
+          if (nextBook.quote_time_ms) {
+            nextBook.quote_time_ms = _monotonicQuoteTimeMs(nextBook.quote_time_ms);
+          }
           _TT.book = nextBook;
         }
         const merged = _mergeTailCandles(data.tail_candles);

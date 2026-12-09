@@ -1,6 +1,6 @@
 """PrismQuant Research OS — 两阶段回测与微结构仿真对比引擎。
 
-显式拆开两个不可混淆的研究阶段（直击阿瑞所强调的 Strategy -> Simulation 专业风控鸿沟）：
+显式拆开两个不可混淆的研究阶段（量化模型与实盘微观执行风控边界）：
 - Stage A · Fast Backtest（向量化快速粗筛）：仅用于秒级验证逻辑方向，不模拟队列/冲击滑点/执行延迟/资金费率/风控降仓；
 - Stage B · High-Fidelity Simulation（实盘微结构仿真）：逐 bar 订单事件仿真，计入 1-bar 执行延迟、
   Maker/Taker 费率分层、平方根市场冲击滑点、限价队列排位成交率、资金费率/借券持有成本、
@@ -493,6 +493,7 @@ def run_two_stage_simulation(
         "stage_a_fast": {
             "badge": "FAST SCREEN ONLY · NOT LIVE-GRADE",
             "warning_cn": "快速回测未计入队列排位、冲击滑点、1-Bar 延迟与资金费率，仅用于秒级证伪想法，严禁直接当实盘依据。",
+            "warning_en": "Fast vectorized screen ignores queue priority, market impact slippage, 1-bar latency, and funding carry — use only for rapid falsification, never as live-grade evidence.",
             "metrics": stats_fast,
             "regime_breakdown": decompose_strategy_by_regime(ret_fast, regimes, interval=interval, positions=pos_fast),
         },
@@ -500,6 +501,7 @@ def run_two_stage_simulation(
             "badge": "HIGH-FIDELITY MICROSTRUCTURE SIM",
             "passed_gate": passed_sim,
             "gate_verdict_cn": "通过高保真仿真门槛，可送入纸盘前向验收" if passed_sim else "未通过高保真仿真门槛（需优化因子/降换手/调风控）",
+            "gate_verdict_en": "Passed High-Fidelity Simulation gate — eligible for paper forward validation" if passed_sim else "Failed High-Fidelity Simulation gate (improve factor, lower turnover, or tune risk controls)",
             "metrics": stats_sim,
             "execution_diagnostics": {
                 "queue_attempts": queue_attempts,

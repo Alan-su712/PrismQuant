@@ -16,6 +16,8 @@ EXPECTED_ORDER = [
     "trading_terminal.js",
     "risk_center.js",
     "app_core.js",
+    "frontier_lab.js",
+    "settings_extras.js",
     "app_panels.js",
 ]
 

@@ -98,6 +98,8 @@ def _load_html_and_script() -> tuple[str, str, str]:
         "/static/trading_terminal.js",
         "/static/risk_center.js",
         "/static/app_core.js",
+        "/static/frontier_lab.js",
+        "/static/settings_extras.js",
         "/static/app_panels.js",
     ], f"Unexpected modular JS load order in index.html: {linked_js_srcs}"
 

@@ -33,6 +33,18 @@ DEFAULT_TRADFI_WATCH_SYMBOLS: tuple[str, ...] = (
     "$COMPX",
     "$SPX",
     "$DJI",
+    "XLK",
+    "SMH",
+    "XLF",
+    "XLV",
+    "XLY",
+    "XLC",
+    "XLI",
+    "XLE",
+    "XLP",
+    "XLU",
+    "XLB",
+    "XLRE",
     "NVDA",
     "AAPL",
     "MSFT",
@@ -53,6 +65,21 @@ _US_INDEX_SPECS: tuple[tuple[str, str, str, str, str, str], ...] = (
     ("nasdaq", "纳斯达克综合指数", "NASDAQ Composite", "$COMPX", "^IXIC", "QQQ"),
     ("sp500", "标普 500 指数", "S&P 500 Index", "$SPX", "^GSPC", "SPY"),
     ("dow", "道琼斯工业指数", "Dow Jones Industrial", "$DJI", "^DJI", "DIA"),
+)
+
+_US_SECTOR_SPECS: tuple[tuple[str, str, str, str], ...] = (
+    ("XLK", "科技", "Technology", "sec_xlk"),
+    ("SMH", "半导体", "Semiconductors", "sec_smh"),
+    ("XLF", "金融", "Financials", "sec_xlf"),
+    ("XLV", "医疗保健", "Health Care", "sec_xlv"),
+    ("XLY", "可选消费", "Cons. Discret.", "sec_xly"),
+    ("XLC", "通信服务", "Comm. Services", "sec_xlc"),
+    ("XLI", "工业", "Industrials", "sec_xli"),
+    ("XLE", "能源", "Energy", "sec_xle"),
+    ("XLP", "必选消费", "Cons. Staples", "sec_xlp"),
+    ("XLU", "公用事业", "Utilities", "sec_xlu"),
+    ("XLB", "原材料", "Materials", "sec_xlb"),
+    ("XLRE", "房地产", "Real Estate", "sec_xlre"),
 )
 
 
@@ -576,6 +603,14 @@ def build_us_market_indices(tradfi_ticks: dict[str, Any] | None) -> list[dict[st
         if abs(chg_pct) <= 1e-12 and px > 0.0 and prev_c > 0.0:
             chg_pct = (px / prev_c - 1.0) * 100.0
         etf_chg_pct = float((etf_tick or {}).get("change_pct") or 0.0)
+        if abs(etf_chg_pct) <= 1e-12 and etf_px > 0.0:
+            etf_prev = _safe_pos_float((etf_tick or {}).get("prev_close"))
+            if etf_prev > 0.0:
+                etf_chg_pct = (etf_px / etf_prev - 1.0) * 100.0
+        # 美股盘前/盘后期间常规指数点位静止（change_pct≈0），自动以 23h ETF 涨跌幅作透明盘前/盘后代理展示
+        is_etf_proxy_change = bool(idx_px > 0.0 and abs(chg_pct) < 1e-4 and abs(etf_chg_pct) >= 0.01)
+        display_chg_pct = etf_chg_pct if is_etf_proxy_change else chg_pct
+        implied_net = (idx_px * (etf_chg_pct / 100.0)) if is_etf_proxy_change else net_chg
         out.append(
             {
                 "id": key,
@@ -586,11 +621,44 @@ def build_us_market_indices(tradfi_ticks: dict[str, Any] | None) -> list[dict[st
                 "price": round(px, 2) if px > 0.0 else 0.0,
                 "net_change": round(net_chg, 2),
                 "change_pct": round(chg_pct, 2),
+                "display_change_pct": round(display_chg_pct, 2),
+                "implied_net_change": round(implied_net, 2),
+                "is_etf_proxy_change": is_etf_proxy_change,
                 "etf_price": round(etf_px, 2) if etf_px > 0.0 else 0.0,
                 "etf_change_pct": round(etf_chg_pct, 2),
                 "is_etf_fallback": bool(idx_px <= 0.0 and etf_px > 0.0),
                 "source": str((use_tick or {}).get("source") or ""),
                 "updated_ms": int((use_tick or {}).get("updated_ms") or 0),
+            }
+        )
+    return out
+
+
+def build_us_sector_heatmap(tradfi_ticks: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """构造美股 11 大 GICS 行业 + 半导体 ETF 的实时板块涨跌矩阵快照。"""
+    ticks = tradfi_ticks if isinstance(tradfi_ticks, dict) else {}
+    out: list[dict[str, Any]] = []
+    for sym, name_cn, name_en, i18n_key in _US_SECTOR_SPECS:
+        tick = ticks.get(sym) or {}
+        px = _safe_pos_float(tick.get("price"))
+        prev_c = _safe_pos_float(tick.get("prev_close"))
+        net_chg = float(tick.get("net_change") or 0.0)
+        if abs(net_chg) <= 1e-12 and px > 0.0 and prev_c > 0.0:
+            net_chg = px - prev_c
+        chg_pct = float(tick.get("change_pct") or 0.0)
+        if abs(chg_pct) <= 1e-12 and px > 0.0 and prev_c > 0.0:
+            chg_pct = (px / prev_c - 1.0) * 100.0
+        out.append(
+            {
+                "symbol": sym,
+                "name_cn": name_cn,
+                "name_en": name_en,
+                "i18n_key": i18n_key,
+                "price": round(px, 2) if px > 0.0 else 0.0,
+                "net_change": round(net_chg, 2),
+                "change_pct": round(chg_pct, 2),
+                "source": str(tick.get("source") or ""),
+                "updated_ms": int(tick.get("updated_ms") or 0),
             }
         )
     return out
@@ -716,6 +784,7 @@ def overlay_tradfi_realtime_mtm(
         "positions": pos_mtm_out,
         "quotes": quotes_out,
         "indices": build_us_market_indices(ticks),
+        "sectors": build_us_sector_heatmap(ticks),
     }
     return (st_out if status_data is not None else None), summary
 
@@ -724,6 +793,7 @@ __all__ = [
     "DEFAULT_TRADFI_WATCH_SYMBOLS",
     "TradFiRealtimeFeed",
     "build_us_market_indices",
+    "build_us_sector_heatmap",
     "extract_live_crypto_marks",
     "get_tradfi_realtime_feed",
     "overlay_crypto_realtime_mtm",

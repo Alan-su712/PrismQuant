@@ -1784,9 +1784,33 @@ function renderDashboard(d) {
     ? `<span class="sys-item sys-link" onclick="openSettingsDrawer('crypto-ops')">${loc('风控档位', 'Profile')} <span class="pill ${isAgg ? 'pill-warn' : 'pill-info'}">${isAgg ? loc('积极进取', 'Aggressive') : loc('标准稳健', 'Standard')}</span></span>`
     : '';
 
+  const tokH = sys.schwab_token_health || {};
+  let schwabTokTag = '';
+  if (!isCryptoDomain && String(sys.venue || 'schwab').toLowerCase() === 'schwab' && tokH.configured) {
+    if (tokH.status === 'expired') {
+      schwabTokTag = `<span class="sys-item sys-link" onclick="openSettingsDrawer('venue')" title="${escapeHtml(loc('嘉信 7 天刷新令牌已过期，点击一键重授权恢复实时行情', 'Schwab 7-day refresh token expired. Click to re-authorize'))}"><span class="pill pill-loss">${loc('嘉信令牌已失效 · 去重授权', 'Schwab Token Expired · Re-Auth')}</span></span>`;
+      if (!window.__pqSchwabTokWarned && typeof pushNotification === 'function') {
+        window.__pqSchwabTokWarned = true;
+        pushNotification({
+          id: 'schwab-token-expired',
+          category: 'system',
+          level: 'warn',
+          title: loc('嘉信 OAuth2 令牌已过期', 'Schwab OAuth2 Token Expired'),
+          body: loc('嘉信 7 天刷新令牌已失效，请前往「设置 → 交易渠道」一键重授权以恢复实时行情。', 'Schwab 7-day refresh token expired. Open Settings -> Venue to re-authorize.'),
+          source: 'SCHWAB',
+          ts: new Date().toISOString(),
+        });
+      }
+    } else if (tokH.status === 'expiring_soon') {
+      const hrs = typeof tokH.hours_remaining === 'number' ? Math.max(0.1, tokH.hours_remaining).toFixed(1) : '<24';
+      schwabTokTag = `<span class="sys-item sys-link" onclick="openSettingsDrawer('venue')" title="${escapeHtml(loc('嘉信 7 天刷新令牌即将到期，建议提前一键续签', 'Schwab 7-day refresh token expiring soon. Click to renew'))}"><span class="pill pill-warn">${loc(`嘉信令牌剩 ${hrs}h · 建议续签`, `Schwab Token ${hrs}h · Renew`)}</span></span>`;
+    }
+  }
+
   document.getElementById('sysBar').innerHTML = `
     <div class="sys-group">
       <span class="sys-item sys-link" onclick="openSettingsDrawer('venue')" title="${escapeHtml(loc('点击切换当前标签页渠道或配置密钥', 'Switch venue for this tab or configure credentials'))}">${loc('渠道', 'Venue')} <b>${escapeHtml(venueShort)}</b> <span class="pill ${venueOk ? 'pill-gain' : 'pill-loss'}">${venueStateTxt}</span></span>
+      ${schwabTokTag}
       <span class="sys-item sys-link" onclick="openSettingsDrawer('llm')" title="${escapeHtml(llmGatewayTitle)}">${loc('AI 网关', 'AI Gateway')} ${llmPillHtml}</span>
       <span class="sys-item sys-link" onclick="openSettingsDrawer('llm')" title="${escapeHtml(loc('点击配置第三方大模型 API 与费用上限', 'Configure AI gateway & budget cap'))}">${loc('AI 预算', 'AI Budget')} <b>${escapeHtml(spent)}</b> / ${escapeHtml(cap)} ${llmErrBadge}</span>
       ${isCryptoDomain ? cryptoProfileTag : `${volPill}${turboSysPill}${mlPill}`}
@@ -1999,6 +2023,136 @@ function setSignalLightFilter(flt) {
   if (_lastData) renderDashboard(_lastData);
 }
 
+let _usSectorsSortMode = 'change';
+let _usSectorsCollapsed = false;
+let _lastUsSectorsMtm = null;
+let _lastUsSectorsFeed = null;
+try {
+  const savedSecSort = localStorage.getItem('pq-sec-sort');
+  if (savedSecSort === 'sector' || savedSecSort === 'change') _usSectorsSortMode = savedSecSort;
+  _usSectorsCollapsed = localStorage.getItem('pq-sec-collapsed') === '1';
+} catch (_) {}
+
+const _DEFAULT_US_SECTORS = [
+  { symbol: 'XLK', name_cn: '科技', name_en: 'Technology', i18n_key: 'sec_xlk' },
+  { symbol: 'SMH', name_cn: '半导体', name_en: 'Semiconductors', i18n_key: 'sec_smh' },
+  { symbol: 'XLF', name_cn: '金融', name_en: 'Financials', i18n_key: 'sec_xlf' },
+  { symbol: 'XLV', name_cn: '医疗保健', name_en: 'Health Care', i18n_key: 'sec_xlv' },
+  { symbol: 'XLY', name_cn: '可选消费', name_en: 'Cons. Discret.', i18n_key: 'sec_xly' },
+  { symbol: 'XLC', name_cn: '通信服务', name_en: 'Comm. Services', i18n_key: 'sec_xlc' },
+  { symbol: 'XLI', name_cn: '工业', name_en: 'Industrials', i18n_key: 'sec_xli' },
+  { symbol: 'XLE', name_cn: '能源', name_en: 'Energy', i18n_key: 'sec_xle' },
+  { symbol: 'XLP', name_cn: '必选消费', name_en: 'Cons. Staples', i18n_key: 'sec_xlp' },
+  { symbol: 'XLU', name_cn: '公用事业', name_en: 'Utilities', i18n_key: 'sec_xlu' },
+  { symbol: 'XLB', name_cn: '原材料', name_en: 'Materials', i18n_key: 'sec_xlb' },
+  { symbol: 'XLRE', name_cn: '房地产', name_en: 'Real Estate', i18n_key: 'sec_xlre' },
+];
+
+function _syncUsSectorsControlLabels() {
+  const sortBtn = document.getElementById('btnUsSectorsSort');
+  const colBtn = document.getElementById('btnUsSectorsToggle');
+  const gridEl = document.getElementById('usSectorsGrid');
+  if (sortBtn) {
+    sortBtn.textContent = _usSectorsSortMode === 'change' ? t('us_sectors_sort_grp') : t('us_sectors_sort_chg');
+    sortBtn.setAttribute('aria-pressed', _usSectorsSortMode === 'change' ? 'true' : 'false');
+  }
+  if (colBtn) {
+    colBtn.textContent = _usSectorsCollapsed ? t('us_sectors_expand') : t('us_sectors_collapse');
+    colBtn.setAttribute('aria-expanded', _usSectorsCollapsed ? 'false' : 'true');
+  }
+  if (gridEl) {
+    gridEl.style.display = _usSectorsCollapsed ? 'none' : '';
+  }
+}
+
+function renderUsSectorsFromMtm(mtm, feedStatus) {
+  _lastUsSectorsMtm = mtm || _lastUsSectorsMtm;
+  _lastUsSectorsFeed = feedStatus || _lastUsSectorsFeed;
+  _syncUsSectorsControlLabels();
+
+  const gridEl = document.getElementById('usSectorsGrid');
+  const sumEl = document.getElementById('usSectorsSummary');
+  if (!gridEl) return;
+
+  const rawSectors = (mtm && Array.isArray(mtm.sectors) && mtm.sectors.length) ? mtm.sectors : null;
+  const quotes = (mtm && mtm.quotes && typeof mtm.quotes === 'object') ? mtm.quotes : {};
+
+  const rows = _DEFAULT_US_SECTORS.map((def, idx) => {
+    const match = rawSectors ? rawSectors.find((s) => s && s.symbol === def.symbol) : null;
+    const q = quotes[def.symbol] || null;
+    const px = match && match.price > 0 ? Number(match.price) : (q && q.price > 0 ? Number(q.price) : 0);
+    const chgPct = match && match.price > 0 ? Number(match.change_pct || 0) : (q ? Number(q.change_pct || 0) : 0);
+    const netChg = match && match.price > 0 ? Number(match.net_change || 0) : 0;
+    const nameTxt = t(def.i18n_key) !== def.i18n_key ? t(def.i18n_key) : loc(def.name_cn, def.name_en);
+    return {
+      idx,
+      symbol: def.symbol,
+      name: nameTxt,
+      price: px,
+      change_pct: chgPct,
+      net_change: netChg,
+    };
+  });
+
+  const liveRows = rows.filter((r) => r.price > 0);
+  if (sumEl) {
+    if (!liveRows.length) {
+      sumEl.textContent = loc('正在同步 12 大板块实时行情…', 'Syncing 12 live sector quotes…');
+    } else {
+      const upCnt = liveRows.filter((r) => r.change_pct > 0.005).length;
+      const dnCnt = liveRows.filter((r) => r.change_pct < -0.005).length;
+      const sorted = liveRows.toSorted((a, b) => b.change_pct - a.change_pct);
+      const leadUp = sorted[0];
+      const leadDn = sorted[sorted.length - 1];
+      const upStr = leadUp ? `${leadUp.symbol} ${leadUp.change_pct >= 0 ? '+' : ''}${leadUp.change_pct.toFixed(2)}%` : '--';
+      const dnStr = leadDn ? `${leadDn.symbol} ${leadDn.change_pct >= 0 ? '+' : ''}${leadDn.change_pct.toFixed(2)}%` : '--';
+      sumEl.textContent = `${upCnt} ${loc('涨', 'Up')} / ${dnCnt} ${loc('跌', 'Down')} · ${loc('领涨', 'Lead')}: ${upStr} · ${loc('领跌', 'Lag')}: ${dnStr}`;
+    }
+  }
+
+  if (_usSectorsCollapsed) return;
+
+  const displayRows = (_usSectorsSortMode === 'change' && liveRows.length)
+    ? rows.toSorted((a, b) => (b.price > 0 ? b.change_pct : -999) - (a.price > 0 ? a.change_pct : -999))
+    : rows;
+
+  gridEl.innerHTML = displayRows.map((r) => {
+    let tone = 'tone-flat';
+    if (r.price > 0) {
+      if (r.change_pct >= 1.0) tone = 'tone-gain-hi';
+      else if (r.change_pct > 0.02) tone = 'tone-gain';
+      else if (r.change_pct <= -1.0) tone = 'tone-loss-hi';
+      else if (r.change_pct < -0.02) tone = 'tone-loss';
+    }
+    const pctStr = r.price > 0 ? `${r.change_pct >= 0 ? '+' : ''}${r.change_pct.toFixed(2)}%` : '--';
+    const pxStr = r.price > 0 ? `$${r.price.toFixed(2)}` : '--';
+    const pctCls = r.price <= 0 ? 'muted' : (r.change_pct > 0.02 ? 'gain' : (r.change_pct < -0.02 ? 'loss' : 'muted'));
+    return `
+      <div class="m3-sector-tile ${tone}" role="button" tabindex="0" onclick="openTradfiKline('${escapeHtml(r.symbol)}', true)" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click();}" title="${escapeHtml(r.name)} (${escapeHtml(r.symbol)})">
+        <div class="m3-sec-row-top">
+          <span class="m3-sec-sym">${escapeHtml(r.symbol)}</span>
+          <span class="m3-sec-pct ${pctCls}">${escapeHtml(pctStr)}</span>
+        </div>
+        <div class="m3-sec-row-bot">
+          <span class="m3-sec-name">${escapeHtml(r.name)}</span>
+          <span class="m3-sec-px">${escapeHtml(pxStr)}</span>
+        </div>
+      </div>`;
+  }).join('');
+}
+
+window.toggleUsSectorsSort = function toggleUsSectorsSort() {
+  _usSectorsSortMode = _usSectorsSortMode === 'change' ? 'sector' : 'change';
+  try { localStorage.setItem('pq-sec-sort', _usSectorsSortMode); } catch (_) {}
+  renderUsSectorsFromMtm(_lastUsSectorsMtm, _lastUsSectorsFeed);
+};
+
+window.toggleUsSectorsCollapse = function toggleUsSectorsCollapse() {
+  _usSectorsCollapsed = !_usSectorsCollapsed;
+  try { localStorage.setItem('pq-sec-collapsed', _usSectorsCollapsed ? '1' : '0'); } catch (_) {}
+  renderUsSectorsFromMtm(_lastUsSectorsMtm, _lastUsSectorsFeed);
+};
+
 function renderUsIndicesFromMtm(mtm, feedStatus) {
   const indices = (mtm && Array.isArray(mtm.indices)) ? mtm.indices : [];
   const quotes = (mtm && mtm.quotes && typeof mtm.quotes === 'object') ? mtm.quotes : {};
@@ -2016,6 +2170,12 @@ function renderUsIndicesFromMtm(mtm, feedStatus) {
     const etfPx = item && item.etf_price > 0 ? Number(item.etf_price) : (qEtf && qEtf.price > 0 ? Number(qEtf.price) : 0);
     const etfPct = item && item.etf_price > 0 ? Number(item.etf_change_pct || 0) : (qEtf ? Number(qEtf.change_pct || 0) : 0);
 
+    const cashFlatWithLiveEtf = Boolean(item && item.is_etf_proxy_change)
+      || (px > 0 && Math.abs(chgPct) <= 0.005 && Math.abs(netChg) <= 1e-6 && etfPx > 0 && Math.abs(etfPct) > 0.005);
+    const impliedNet = (item && typeof item.implied_net_change === 'number' && Math.abs(item.implied_net_change) > 1e-4)
+      ? Number(item.implied_net_change)
+      : (cashFlatWithLiveEtf ? (px * etfPct / 100.0) : netChg);
+
     const pxEl = document.getElementById(sp.pxDom);
     const pctEl = document.getElementById(sp.pctDom);
     const chgEl = document.getElementById(sp.chgDom);
@@ -2024,7 +2184,10 @@ function renderUsIndicesFromMtm(mtm, feedStatus) {
       pxEl.textContent = px > 0 ? px.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '--';
     }
     if (pctEl) {
-      if (px > 0) {
+      if (cashFlatWithLiveEtf) {
+        pctEl.className = 'pill ' + (etfPct > 0.005 ? 'pill-gain' : 'pill-loss');
+        pctEl.textContent = `${sp.etf_symbol} ${etfPct >= 0 ? '+' : ''}${etfPct.toFixed(2)}%`;
+      } else if (px > 0) {
         pctEl.className = 'pill ' + (chgPct > 0.005 ? 'pill-gain' : (chgPct < -0.005 ? 'pill-loss' : 'pill-mute'));
         pctEl.textContent = `${chgPct >= 0 ? '+' : ''}${chgPct.toFixed(2)}%`;
       } else {
@@ -2033,9 +2196,13 @@ function renderUsIndicesFromMtm(mtm, feedStatus) {
       }
     }
     if (chgEl) {
-      if (px > 0 && Math.abs(netChg) > 1e-6) {
+      if (px > 0 && Math.abs(netChg) > 1e-6 && !cashFlatWithLiveEtf) {
         chgEl.className = 'm3-idx-chg ' + (netChg >= 0 ? 'gain' : 'loss');
         chgEl.textContent = `${netChg >= 0 ? '+' : ''}${netChg.toFixed(2)} pt`;
+      } else if (cashFlatWithLiveEtf) {
+        chgEl.className = 'm3-idx-chg ' + (etfPct >= 0 ? 'gain' : 'loss');
+        const impStr = Math.abs(impliedNet) >= 0.1 ? `${impliedNet >= 0 ? '+' : ''}${impliedNet.toFixed(1)} pt · ` : '';
+        chgEl.textContent = `${impStr}${loc('盘前/夜盘 ETF 代理', 'Extended ETF Proxy')}`;
       } else {
         chgEl.className = 'm3-idx-chg muted';
         chgEl.textContent = px > 0 ? loc('实时报价已就绪', 'Live Quote') : loc('同步中…', 'Syncing…');
@@ -2050,6 +2217,7 @@ function renderUsIndicesFromMtm(mtm, feedStatus) {
         : `ETF ${sp.etf_symbol} · --`;
     }
   }
+  renderUsSectorsFromMtm(mtm, feedStatus);
 }
 
 function renderUsIndicesStrip(d) {
@@ -2121,7 +2289,7 @@ function renderGlobalFooter(d) {
     }
   }
   if (copyEl) {
-    copyEl.textContent = `© 2026 PrismQuant (Lumen OS ${sys.version_display || 'v0.12.0'})`;
+    copyEl.textContent = `© 2026 PrismQuant (Lumen OS ${sys.version_display || 'v0.13.0'})`;
   }
 }
 
@@ -2464,7 +2632,12 @@ function pqSelectSetValue(id, val, fireChange = false) {
   const st = _pqSelectState[id];
   if (!st) return;
   const changed = String(st.value) !== String(val);
+  const el = document.getElementById(id);
+  if (!changed && el && el.querySelector('.pq-sel-trigger')) {
+    return;
+  }
   st.value = val;
+  if (el) el.classList.remove('open');
   pqSelectRender(id);
   if (fireChange && changed && typeof st.onChange === 'function') {
     st.onChange(val);
@@ -3039,6 +3212,48 @@ async function pollGithubUpdateNotification() {
 }
 setTimeout(pollGithubUpdateNotification, 6000);
 setInterval(pollGithubUpdateNotification, 60000);
+
+/* 统一 SSE 增量事件流（优先低开销长连接监听引擎状态变化，断线自动退避重连，保留既有轮询兜底） */
+(function _initDashboardEventStream() {
+  if (typeof EventSource !== 'function') return;
+  let es = null;
+  let lastMtime = 0;
+  let lastKill = null;
+  let backoffMs = 2500;
+  let reconnectTimer = null;
+
+  function _connect() {
+    if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+    if (typeof document !== 'undefined' && document.hidden) {
+      reconnectTimer = setTimeout(_connect, 5000);
+      return;
+    }
+    try {
+      es = new EventSource('/api/stream/events?interval_ms=2500&max_events=22');
+      es.addEventListener('tick', (ev) => {
+        backoffMs = 2500;
+        try {
+          const msg = JSON.parse(ev.data || '{}');
+          const mt = Number(msg.status_mtime_ms || 0);
+          const killChanged = (lastKill !== null && Boolean(msg.kill_switch) !== lastKill);
+          lastKill = Boolean(msg.kill_switch);
+          if ((mt > 0 && lastMtime > 0 && mt !== lastMtime) || killChanged) {
+            if (typeof refresh === 'function') refresh();
+          }
+          if (mt > 0) lastMtime = mt;
+        } catch (_) {}
+      });
+      es.onerror = () => {
+        try { if (es) es.close(); } catch (_) {}
+        es = null;
+        backoffMs = Math.min(20000, Math.round(backoffMs * 1.5));
+        reconnectTimer = setTimeout(_connect, backoffMs);
+      };
+    } catch (_) {}
+  }
+
+  setTimeout(_connect, 1800);
+})();
 
 /* 全站自动显隐滚动条：默认隐藏，仅在滚动 / 滚轮滑动时短暂显现，停滑 850ms 后自动消失 */
 (function _initAutoHideScrollbars() {

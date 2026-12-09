@@ -220,3 +220,47 @@ def test_tradfi_bvc_orderflow_macro_l3_and_footprint() -> None:
     assert rich["warning_cn"] == ""
     assert "美股" in rich["label_cn"]
 
+
+def test_factor_lab_4d_diagnostics_and_clean_copy() -> None:
+    """Verify risk_layer, lifecycle, correlation_profile & recommendation are populated with clean institutional copy."""
+    from quant_system.research_os.factor_lab import PRESET_FACTORS
+
+    panel = generate_correlated_universe_benchmark(["BTCUSDT"], interval="15m", count=600)
+    candles = panel["BTCUSDT"]
+
+    ev = evaluate_factor_expression(
+        candles,
+        "ts_zscore(ts_ema(orderflow_imbalance, 6), 20)",
+        forward_horizon=4,
+        rolling_window=40,
+        interval="15m",
+    )
+    assert ev["ok"] is True
+    for block in ("risk_layer", "lifecycle", "correlation_profile", "recommendation"):
+        assert block in ev and isinstance(ev[block], dict), f"missing {block}"
+
+    risk = ev["risk_layer"]
+    assert risk["risk_grade"] in {"low", "medium", "high"}
+    assert risk["estimated_turnover_pct"] > 0.0
+    assert risk["max_ic_drawdown"] >= 0.0
+
+    life = ev["lifecycle"]
+    assert life["stage"] in {"incubating", "crowded", "promoted", "decaying", "retired"}
+    assert life["half_life_bars"] >= 0.5
+    assert set(life["gates"].keys()) == {"abs_ic_pass", "neff_t_pass", "decay_pass", "mono_pass"}
+
+    cp = ev["correlation_profile"]
+    assert 0.0 <= cp["orthogonality_score"] <= 100.0
+    assert len(cp["peers"]) >= 4
+
+    rec = ev["recommendation"]
+    assert rec["tier"] in {"S", "A", "B", "C", "D"}
+    assert 0.0 <= rec["quality_score"] <= 100.0
+    assert rec["action_code"] in {"deploy_candidate", "orthogonalize_first", "shadow_watch", "reject_noise"}
+
+    tree = evaluate_factor_library_with_tree(candles, forward_horizon=4, n_splits=4)
+    assert tree["ok"] is True
+    assert "阿瑞" not in str(tree.get("note_cn", ""))
+    for p in PRESET_FACTORS:
+        assert "阿瑞" not in str(p.get("name_cn", ""))
+
