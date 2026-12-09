@@ -27,9 +27,11 @@ from quant_system.dashboard.status_builder import (
     _safe_float,
     build_status_payload,
 )
+from quant_system.engine.event_index import get_event_index
 from quant_system.paths import (
     FUTURES_PAPER_LEDGER_PATH,
     LEVERAGE_AUDIT_PATH,
+    LOGS_DIR,
 )
 from quant_system.runtime_config import load_runtime_config
 
@@ -326,8 +328,30 @@ def build_risk_center_payload(
     vault_emergency = bool(vault_st.get("emergency_locked"))
     totp_enrolled = bool(vault_st.get("totp_enrolled"))
 
-    # 风控拦截与审计事件流水
-    raw_events = status_payload.get("events") if isinstance(status_payload.get("events"), list) else []
+    # 风控拦截与审计事件流水（结合 SQLite WAL 增量索引加速，毫秒级回溯深层事件）
+    raw_events = list(status_payload.get("events") or []) if isinstance(status_payload.get("events"), list) else []
+    event_index_stats: dict[str, Any] = {"indexed": False, "row_count": 0}
+    try:
+        eff_logs_dir = Path(logs_dir) if logs_dir is not None else LOGS_DIR
+        if eff_logs_dir.is_dir():
+            ev_idx = get_event_index(eff_logs_dir)
+            idx_events = ev_idx.query_recent(limit=240, auto_sync=True)
+            event_index_stats = ev_idx.stats()
+            if idx_events:
+                seen_keys = {
+                    (str(e.get("time") or e.get("ts") or ""), str(e.get("event") or ""), _extract_event_message(e)[:120])
+                    for e in raw_events
+                    if isinstance(e, dict)
+                }
+                for ie in idx_events:
+                    k = (str(ie.get("time") or ie.get("ts") or ""), str(ie.get("event") or ""), _extract_event_message(ie)[:120])
+                    if k not in seen_keys:
+                        seen_keys.add(k)
+                        raw_events.append(ie)
+                raw_events.sort(key=lambda x: str(x.get("time") or x.get("ts") or ""))
+    except Exception:  # noqa: BLE001
+        pass
+
     risk_events: list[dict[str, Any]] = []
     for ev in reversed(raw_events):
         if not isinstance(ev, dict):
@@ -348,6 +372,12 @@ def build_risk_center_payload(
         if len(risk_events) >= 60:
             break
 
+    token_health = sys_info.get("schwab_token_health") if isinstance(sys_info.get("schwab_token_health"), dict) else {}
+    schwab_token_warn = (
+        str(sys_info.get("venue") or rt_cfg.venue).lower() == "schwab"
+        and bool(token_health.get("needs_reauth"))
+    )
+
     # 综合风险等级判定
     red_radar = any(str((a or {}).get("level") or "").lower() in {"red", "critical", "high"} for a in radar_alerts if isinstance(a, dict))
     if kill_active or vault_emergency or (daily_limit_pct > 0 and daily_dd_pct >= daily_limit_pct):
@@ -361,10 +391,15 @@ def build_risk_center_payload(
         or (max_single_pct > 0 and max_wt_pct > max_single_pct)
         or (daily_limit_pct > 0 and daily_dd_pct >= daily_limit_pct * 0.65)
         or survival_score < 65
+        or schwab_token_warn
     ):
         overall_level = "warn"
-        headline_cn = "风控处于警戒降仓态 · 请重点核查集中度、波动率倒挂或 AI 红灯"
-        headline_en = "Risk defense elevated · Review concentration, volatility inversion, or AI red lights"
+        if schwab_token_warn and not (panic_level == "BACKWARDATION" or counts["red"] > 0 or red_radar):
+            headline_cn = "嘉信 OAuth2 令牌即将到期或已失效 · 请尽快完成一键重授权以保持行情连通"
+            headline_en = "Schwab OAuth2 token expiring or expired · Re-authorize to maintain live feeds"
+        else:
+            headline_cn = "风控处于警戒降仓态 · 请重点核查集中度、波动率倒挂或 AI 红灯"
+            headline_en = "Risk defense elevated · Review concentration, volatility inversion, or AI red lights"
     else:
         overall_level = "ok"
         headline_cn = "六层纵深风控全链路正常护航 · 所有硬红线均在安全边际内"
@@ -383,6 +418,7 @@ def build_risk_center_payload(
             "active_domain": str(sys_info.get("active_domain") or rt_cfg.active_domain),
             "venue": str(sys_info.get("venue") or rt_cfg.venue),
             "venue_label": str(sys_info.get("venue_label") or rt_cfg.venue),
+            "schwab_token_health": token_health,
         },
         "meters": {
             "slots": {
@@ -425,6 +461,7 @@ def build_risk_center_payload(
                 "us_session_mode": str(sys_info.get("us_session_mode") or "23h"),
                 "session_phase": str(sess_info.get("session_phase") or ""),
                 "session_open": bool(sess_info.get("session_open")),
+                "schwab_token_health": token_health,
             },
             "l2_futures": {
                 "crypto_risk_profile": crypto_profile,
@@ -493,6 +530,7 @@ def build_risk_center_payload(
         },
         "exposures": exposures[:40],
         "risk_events": risk_events,
+        "event_index": event_index_stats,
         "quick_config": {
             "max_positions": max_slots,
             "max_position_pct": round(raw_max_single, 4),

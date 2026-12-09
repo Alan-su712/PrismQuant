@@ -35,6 +35,8 @@ RESEARCH_OS_POST_PATHS: frozenset[str] = frozenset({
     "/api/research/dispatcher/run-now",
     "/api/research/dispatcher/config",
     "/api/research/shadow/deploy",
+    "/api/research/shadow/deploy-factor",
+    "/api/research/shadow/promote-candidate",
     "/api/research/shadow/step",
     "/api/research/shadow/toggle",
     "/api/research/shadow/reset",
@@ -110,6 +112,9 @@ def handle_research_os_get(handler: Any, srv: Any, path: str, qs: dict[str, list
     if path == "/api/research/shadow/status":
         handler._send_json(_shadow_for(srv).get_status())
         return True
+    if path == "/api/research/shadow/live-candidates":
+        handler._send_json({"ok": True, "live_candidates": _shadow_for(srv).list_live_candidates()})
+        return True
     if path == "/api/research/saved-runs":
         handler._send_json({"ok": True, "runs": list_saved_factor_runs(runs_path)})
         return True
@@ -153,6 +158,19 @@ def handle_research_os_post(handler: Any, srv: Any, path: str, body: dict[str, A
 
         if path == "/api/research/shadow/deploy":
             res = _shadow_for(srv).deploy_recipe(body)
+            handler._send_json(res, 200 if res.get("ok") else 400)
+            return True
+
+        if path == "/api/research/shadow/deploy-factor":
+            res = _shadow_for(srv).deploy_factor_strategy(body)
+            handler._send_json(res, 200 if res.get("ok") else 400)
+            return True
+
+        if path == "/api/research/shadow/promote-candidate":
+            res = _shadow_for(srv).promote_to_live_candidate(
+                note=str(body.get("note") or ""),
+                force=bool(body.get("force", False)),
+            )
             handler._send_json(res, 200 if res.get("ok") else 400)
             return True
 

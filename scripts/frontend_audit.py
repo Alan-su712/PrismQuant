@@ -31,14 +31,16 @@ JS_FILES = (
     "trading_terminal.js",
     "risk_center.js",
     "app_core.js",
+    "frontier_lab.js",
+    "settings_extras.js",
     "app_panels.js",
 )
 
 # 体积预算：硬上限只在明显失控时失败；warn 阈值提醒拆分/收敛。
-SINGLE_FILE_WARN_BYTES = 600_000
-SINGLE_FILE_HARD_BYTES = 700_000
-TOTAL_JS_WARN_BYTES = 1_450_000
-TOTAL_JS_HARD_BYTES = 1_600_000
+SINGLE_FILE_WARN_BYTES = 520_000
+SINGLE_FILE_HARD_BYTES = 650_000
+TOTAL_JS_WARN_BYTES = 1_550_000
+TOTAL_JS_HARD_BYTES = 1_750_000
 
 _FUNC_RE = re.compile(
     r"^(?:function\s+([A-Za-z_$][\w$]*)\s*\(|"

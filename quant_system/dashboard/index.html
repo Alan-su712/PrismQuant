@@ -7,7 +7,7 @@
   <script>try{var _t=localStorage.getItem('aiq-theme');var _m=(_t==='light'||_t==='dark')?_t:'dark';document.documentElement.setAttribute('data-theme',_m);var _mc=document.querySelector('meta[name="color-scheme"]');if(_mc)_mc.setAttribute('content',_m);}catch(_){}</script>
   <meta name="aiq-csrf" content="__AIQ_CSRF_TOKEN__">
   <link rel="icon" type="image/svg+xml" href="/logo.svg">
-  <title>PrismQuant v0.12.0</title>
+  <title>PrismQuant v0.13.0</title>
   <link rel="stylesheet" href="/static/styles.css">
 </head>
 <body>
@@ -261,7 +261,7 @@
 
     <!-- 美股三大核心指数实时大盘条（仅美股域展示 · 纳斯达克 / 标普500 / 道琼斯 · 点击联动 K 线） -->
     <section class="m3-indices-strip" id="usIndicesStrip" data-tf-section="overview" aria-label="US Major Market Indices">
-      <div class="m3-index-card" id="usIdxNasdaq" onclick="openTradfiKline('QQQ', true)" role="button" tabindex="0">
+      <div class="m3-index-card" id="usIdxNasdaq" onclick="openTradfiKline('QQQ', true)" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click();}" role="button" tabindex="0">
         <div class="m3-idx-top">
           <div class="m3-idx-title">
             <span class="m3-idx-badge">NASDAQ</span>
@@ -276,7 +276,7 @@
         <div class="m3-idx-foot" id="usIdxNasdaqEtf">ETF QQQ · --</div>
       </div>
 
-      <div class="m3-index-card" id="usIdxSp500" onclick="openTradfiKline('SPY', true)" role="button" tabindex="0">
+      <div class="m3-index-card" id="usIdxSp500" onclick="openTradfiKline('SPY', true)" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click();}" role="button" tabindex="0">
         <div class="m3-idx-top">
           <div class="m3-idx-title">
             <span class="m3-idx-badge">S&amp;P 500</span>
@@ -291,7 +291,7 @@
         <div class="m3-idx-foot" id="usIdxSp500Etf">ETF SPY · --</div>
       </div>
 
-      <div class="m3-index-card" id="usIdxDow" onclick="openTradfiKline('DIA', true)" role="button" tabindex="0">
+      <div class="m3-index-card" id="usIdxDow" onclick="openTradfiKline('DIA', true)" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click();}" role="button" tabindex="0">
         <div class="m3-idx-top">
           <div class="m3-idx-title">
             <span class="m3-idx-badge">DOW 30</span>
@@ -304,6 +304,28 @@
           <span class="m3-idx-chg" id="usIdxDowChg">--</span>
         </div>
         <div class="m3-idx-foot" id="usIdxDowEtf">ETF DIA · --</div>
+      </div>
+    </section>
+
+    <!-- 美股 12 大核心行业板块实时行情条（仅美股总览展示 · GICS Sector SPDR + SMH · 点击联动 K 线） -->
+    <section class="m3-sectors-card card" id="usSectorsStrip" data-tf-section="overview" aria-label="US Equity Sectors Heatmap">
+      <div class="m3-sectors-head">
+        <div class="m3-sectors-title-wrap">
+          <h3 class="m3-sectors-title" data-i18n="us_sectors_title">美股 12 大板块实时风向</h3>
+          <span class="m3-sectors-summary" id="usSectorsSummary">--</span>
+        </div>
+        <div class="m3-sectors-actions">
+          <button type="button" class="btn btn-sm btn-ghost m3-sec-btn" id="btnUsSectorsSort" onclick="toggleUsSectorsSort()" data-i18n="us_sectors_sort_chg">按涨幅排序</button>
+          <button type="button" class="btn btn-sm btn-ghost m3-sec-btn" id="btnUsSectorsToggle" onclick="toggleUsSectorsCollapse()" aria-expanded="true" data-i18n="us_sectors_collapse">收起板块</button>
+        </div>
+      </div>
+      <div class="m3-sectors-grid" id="usSectorsGrid">
+        <div class="m3-sector-skel" aria-hidden="true"></div>
+        <div class="m3-sector-skel" aria-hidden="true"></div>
+        <div class="m3-sector-skel" aria-hidden="true"></div>
+        <div class="m3-sector-skel" aria-hidden="true"></div>
+        <div class="m3-sector-skel" aria-hidden="true"></div>
+        <div class="m3-sector-skel" aria-hidden="true"></div>
       </div>
     </section>
 
@@ -463,6 +485,7 @@
             <button type="button" data-labtab="prismflow" data-i18n="lab_tab_prismflow" onclick="switchLabTab('prismflow')">PrismFlow 因子进化</button>
             <button type="button" data-labtab="hypotheses" data-i18n="lab_tab_hypotheses" onclick="switchLabTab('hypotheses')">跨市场假设演化</button>
           </div>
+          <button type="button" class="btn btn-ghost" data-i18n="lab_btn_to_research" onclick="switchTradfiView('research_os', true)">前往研究台流水线 →</button>
           <button type="button" class="btn" data-i18n="btn_lab_switches" onclick="openSettingsDrawer('lab')">实验开关</button>
         </div>
       </div>
@@ -931,6 +954,7 @@
             <button type="button" class="ros-pill-btn ros-step-btn active" data-ros-step="cross_sectional" data-i18n="ros_tab_overview" onclick="switchRosStep('cross_sectional')">截面与动量</button>
             <button type="button" class="ros-pill-btn ros-step-btn" data-ros-step="features" data-i18n="ros_tab_features" onclick="switchRosStep('features')">筹码与足迹</button>
             <button type="button" class="ros-pill-btn ros-step-btn" data-ros-step="factor" data-i18n="ros_tab_factor" onclick="switchRosStep('factor')">因子研究</button>
+            <button type="button" class="ros-pill-btn ros-step-btn" data-ros-step="simulation" data-i18n="ros_tab_simulation" onclick="switchRosStep('simulation')">快速回测</button>
             <button type="button" class="ros-pill-btn ros-step-btn" data-ros-step="regime" data-i18n="ros_tab_regime" onclick="switchRosStep('regime')">市场体制</button>
             <button type="button" class="ros-pill-btn ros-step-btn" data-ros-step="cta" data-i18n="ros_tab_strategy" onclick="switchRosStep('cta')">策略与 CTA</button>
           </div>
@@ -992,10 +1016,7 @@
                 </div>
                 <div class="ros-field">
                   <span class="ros-field-lbl" data-i18n="ros_lbl_symbol">焦点标的</span>
-                  <div class="ros-sym-input-wrap">
-                    <input id="rosSymbolInput" class="ros-text-inp" type="text" value="BTCUSDT" placeholder="NVDA / BTCUSDT" onkeydown="if(event.key==='Enter')rosApplySymbolInput()">
-                    <button type="button" class="ros-sym-go-btn" data-i18n="ros_btn_switch" onclick="rosApplySymbolInput()">切换</button>
-                  </div>
+                  <div class="pq-select ros-pq-sel" id="pqRosSymbol" data-value="BTCUSDT"></div>
                 </div>
                 <div class="ros-field">
                   <span class="ros-field-lbl" data-i18n="ros_lbl_freq">K 线周期</span>
@@ -1009,7 +1030,13 @@
               <details class="ros-adv-details">
                 <summary data-i18n="ros_adv_summary">高级设置 · 快捷标的池与 DuckDB 数据仓维护</summary>
                 <div style="margin-top:12px;display:flex;flex-direction:column;gap:10px;">
-                  <div id="rosQuickSymbols" class="ros-quick-syms"></div>
+                  <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                    <div class="ros-sym-input-wrap" style="max-width:260px;">
+                      <input id="rosSymbolInput" class="ros-text-inp" type="text" value="BTCUSDT" placeholder="NVDA / BTCUSDT" onkeydown="if(event.key==='Enter')rosApplySymbolInput()">
+                      <button type="button" class="ros-sym-go-btn" data-i18n="ros_btn_switch" onclick="rosApplySymbolInput()">切换</button>
+                    </div>
+                    <div id="rosQuickSymbols" class="ros-quick-syms"></div>
+                  </div>
                   <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                     <button id="btnRosSyncWh" type="button" class="btn btn-sm ros-btn-subtle" data-i18n="ros_btn_sync_wh" onclick="rosSyncWarehouse()">同步富数据仓</button>
                     <button id="btnRosMaintainWh" type="button" class="btn btn-sm ros-btn-ghost" data-i18n="ros_btn_compact_wh" onclick="rosMaintainWarehouse()">压缩维护</button>
@@ -1053,7 +1080,7 @@
               </div>
               <div class="ros-meta-bullets">
                 <span data-i18n="ros_side_b1">• 严禁打乱时序与随机切分</span>
-                <span data-i18n="ros_side_b2">• 研究结论不等同于直接实盘下单</span>
+                <span data-i18n="ros_side_b2">• 须经模拟盘影跑与人工解锁方接入实盘</span>
               </div>
             </div>
           </aside>
@@ -1217,6 +1244,7 @@
               <div class="ros-inline-acts">
                 <span id="rosFactorSaveFeedback" class="ros-save-fb"></span>
                 <button type="button" class="btn btn-sm" data-i18n="ros_fac_btn_save" onclick="rosSaveCurrentFactor()">存进档案库</button>
+                <button type="button" class="btn btn-sm" data-i18n="ros_fac_btn_fast_bt" onclick="rosSendFactorToFastBacktest()">去跑快速回测 →</button>
                 <button type="button" class="btn btn-sm" data-i18n="ros_fac_btn_cta" onclick="rosSendFactorToSim()">去跑纯数学 CTA →</button>
                 <button id="btnRosRunFactor" type="button" class="btn btn-primary btn-sm" data-i18n="ros_fac_btn_run" onclick="rosRunFactorLab()">开始体检</button>
               </div>
@@ -1249,6 +1277,22 @@
             </div>
           </div>
 
+          <!-- 四维因子深度诊断：推荐质量 · 生命周期 · 风控护栏 · 库内相关性 -->
+          <section id="rosFactorDiag4D" class="ros-diag4-grid" aria-label="Factor 4-Dimensional Diagnostics">
+            <article class="card ros-section-card ros-diag4-card" id="rosFactorRecCard">
+              <div class="ros-skel-line" aria-hidden="true"></div>
+            </article>
+            <article class="card ros-section-card ros-diag4-card" id="rosFactorLifecycleCard">
+              <div class="ros-skel-line" aria-hidden="true"></div>
+            </article>
+            <article class="card ros-section-card ros-diag4-card" id="rosFactorRiskCard">
+              <div class="ros-skel-line" aria-hidden="true"></div>
+            </article>
+            <article class="card ros-section-card ros-diag4-card" id="rosFactorCorrProfileCard">
+              <div class="ros-skel-line" aria-hidden="true"></div>
+            </article>
+          </section>
+
           <div class="ros-two-col">
             <div class="card ros-section-card">
               <div class="ros-card-head">
@@ -1263,7 +1307,7 @@
               <div class="ros-card-head">
                 <div>
                   <h3 data-i18n="ros_fac_quant_title">5 档分组收益单调性 &amp; 上涨概率递增检验（Q1 → Q5）</h3>
-                  <span class="ros-card-sub" data-i18n="ros_fac_quant_sub">柱体=平均收益(bps)，橙色折线=上涨概率(Hit Rate %)：阿瑞铁律——好因子必须看到上涨概率随分组明显递增</span>
+                  <span class="ros-card-sub" data-i18n="ros_fac_quant_sub">柱体=平均收益(bps)，橙色折线=上涨概率(Hit Rate %)：健康因子应呈现 Q1 → Q5 平均收益与上涨概率同步单调递增</span>
                 </div>
               </div>
               <div class="ros-canvas-wrap ros-h-220"><canvas id="rosQuantileCanvas"></canvas></div>
@@ -1315,8 +1359,123 @@
               <button id="btnRosFactorTree" type="button" class="btn btn-primary btn-sm" data-i18n="ros_ftree_btn" onclick="rosRunFactorTreeEval()">运行因子库树模型评估</button>
             </div>
             <div id="rosFactorTreeSummary" class="ros-metrics-grid"></div>
+            <div id="rosFactorTreeNote" class="ros-tree-note" style="display:none;"></div>
             <div id="rosFactorTreeTable" class="ros-table-wrap">
               <div class="empty" data-i18n="ros_ftree_empty">点击「运行因子库树模型评估」检验整组预置/自定义因子的非线性协同贡献…</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Step 3.5: 两阶段快速回测与高保真实盘仿真 (Stage A vs Stage B) -->
+        <div id="rosPane-simulation" class="ros-pane">
+          <div class="card ros-section-card">
+            <div class="ros-card-head">
+              <div>
+                <h3 data-i18n="ros_sim_title">两阶段快速回测台（Stage A 秒级证伪 vs Stage B 高保真微结构仿真）</h3>
+                <span class="ros-card-sub" data-i18n="ros_sim_sub">同一条因子公式同屏对比无摩擦快速回测与 1-Bar 延迟/费率/滑点/队列/资金费率仿真，精准识别伪正向收益</span>
+              </div>
+              <div class="ros-inline-acts">
+                <button id="btnRosSimFrictionToggle" type="button" class="btn btn-sm btn-ghost" data-i18n="ros_sim_friction_btn" aria-expanded="false" onclick="rosToggleSimFriction()">展开微结构摩擦参数</button>
+                <button id="btnRosSimDeployShadow" type="button" class="btn btn-sm ros-btn-subtle" data-i18n="ros_sim_deploy_shadow_btn" onclick="rosDeployFactorToShadow()">部署至模拟盘影跑 →</button>
+                <button id="btnRosRunSim" type="button" class="btn btn-primary btn-sm" data-i18n="ros_sim_run_btn" onclick="rosRunSimulation()">运行快速回测</button>
+              </div>
+            </div>
+            <div class="ros-formula-bar">
+              <input id="rosSimFormula" class="ros-formula-inp" type="text" value="ts_zscore(ts_ema(orderflow_imbalance, 6), 20)" data-i18n-placeholder="ros_sim_formula_ph" placeholder="输入回测信号因子公式，如 ts_zscore(ts_ema(orderflow_imbalance, 6), 20)" onkeydown="if(event.key==='Enter')rosRunSimulation()">
+              <div class="pq-select ros-pq-sel-sm" id="pqRosSimDir" data-value="1"></div>
+              <div class="pq-select ros-pq-sel-sm" id="pqRosSimShort" data-value="1"></div>
+            </div>
+            <div class="ros-preset-inline">
+              <span class="ros-preset-lbl" data-i18n="ros_fac_preset_lbl">一键套用经典因子：</span>
+              <div id="rosSimPresetChips" class="ros-preset-grid"></div>
+            </div>
+            <div class="ros-sim-params-grid">
+              <label class="ros-sim-field">
+                <span data-i18n="ros_sim_entry_z">开仓 Z 阈值</span>
+                <input id="rosSimEntryZ" type="number" step="0.05" min="0.1" max="4.0" value="0.85">
+              </label>
+              <label class="ros-sim-field">
+                <span data-i18n="ros_sim_exit_z">平仓 Z 阈值</span>
+                <input id="rosSimExitZ" type="number" step="0.05" min="-1.0" max="2.5" value="0.15">
+              </label>
+              <label class="ros-sim-field">
+                <span data-i18n="ros_sim_max_dd">回撤熔断停机 (%)</span>
+                <input id="rosSimMaxDdHalt" type="number" step="1.0" min="2.0" max="50.0" value="12.0">
+              </label>
+            </div>
+            <div id="rosSimFrictionGrid" class="ros-sim-friction-wrap" style="display:none;">
+              <div class="ros-sim-params-grid is-6">
+                <label class="ros-sim-field">
+                  <span data-i18n="ros_sim_taker">Taker 费率 (bps)</span>
+                  <input id="rosSimTakerBps" type="number" step="0.5" min="0" max="50" value="5.0">
+                </label>
+                <label class="ros-sim-field">
+                  <span data-i18n="ros_sim_maker">Maker 费率 (bps)</span>
+                  <input id="rosSimMakerBps" type="number" step="0.5" min="-5" max="30" value="2.0">
+                </label>
+                <label class="ros-sim-field">
+                  <span data-i18n="ros_sim_spread">盘口点差 (bps)</span>
+                  <input id="rosSimSpreadBps" type="number" step="0.5" min="0" max="50" value="2.0">
+                </label>
+                <label class="ros-sim-field">
+                  <span data-i18n="ros_sim_queue">限价队列成交率</span>
+                  <input id="rosSimQueueFill" type="number" step="0.05" min="0.1" max="1.0" value="0.72">
+                </label>
+                <label class="ros-sim-field">
+                  <span data-i18n="ros_sim_funding">年化资金/借券费 (bps)</span>
+                  <input id="rosSimFundingBps" type="number" step="50" min="0" max="5000" value="900">
+                </label>
+                <label class="ros-sim-field">
+                  <span data-i18n="ros_sim_hv_scale">高波状态降仓倍率</span>
+                  <input id="rosSimHighVolScale" type="number" step="0.05" min="0.05" max="1.0" value="0.35">
+                </label>
+              </div>
+            </div>
+          </div>
+
+          <div id="rosSimCompareCards" class="ros-two-col">
+            <div class="empty" data-i18n="ros_sim_empty">点击「运行快速回测」执行 Stage A 向量化快筛与 Stage B 微结构仿真对比…</div>
+          </div>
+
+          <div class="ros-two-col">
+            <div class="card ros-section-card">
+              <div class="ros-card-head">
+                <div>
+                  <h3 data-i18n="ros_sim_curve_title">双阶段净值曲线对比（Stage A 虚线 vs Stage B 实线）</h3>
+                  <span class="ros-card-sub" data-i18n="ros_sim_curve_sub">两条曲线之间的阴影面积直观揭示交易摩擦与延迟导致的 Reality Gap 收益失真</span>
+                </div>
+              </div>
+              <div class="ros-canvas-wrap ros-h-270"><canvas id="rosSimCurvesCanvas"></canvas></div>
+            </div>
+            <div class="card ros-section-card">
+              <div class="ros-card-head">
+                <div>
+                  <h3 data-i18n="ros_sim_gap_title">Reality Gap 真实摩擦损耗瀑布分解</h3>
+                  <span class="ros-card-sub" data-i18n="ros_sim_gap_sub">逐项量化手续费、点差冲击、队列错失、资金费率与风控降杠杆的影响</span>
+                </div>
+              </div>
+              <div id="rosRealityGapBox" class="ros-gap-box"></div>
+            </div>
+          </div>
+
+          <div class="ros-two-col">
+            <div class="card ros-section-card">
+              <div class="ros-card-head">
+                <div>
+                  <h3 data-i18n="ros_sim_wf_title">Walk-Forward 多折样本外滚动检验</h3>
+                  <span class="ros-card-sub" data-i18n="ros_sim_wf_sub">逐折盲测 Stage B 仿真稳定性，防止单段历史窗口过拟合</span>
+                </div>
+              </div>
+              <div id="rosSimWalkForwardBox" class="ros-wf-box"></div>
+            </div>
+            <div class="card ros-section-card">
+              <div class="ros-card-head">
+                <div>
+                  <h3 data-i18n="ros_sim_reg_title">4-State HMM 分市场体制仿真盈亏拆账</h3>
+                  <span class="ros-card-sub" data-i18n="ros_sim_reg_sub">拆解上升、下跌、窄幅震荡与高波剧震 4 种状态下的真实归因</span>
+                </div>
+              </div>
+              <div id="rosSimRegimeTable" class="ros-table-wrap"></div>
             </div>
           </div>
         </div>
@@ -1741,7 +1900,7 @@
       </div>
       <div class="m3-footer-legal">
         <div class="m3-footer-copy">
-          <strong id="ftBrandCopy">© 2026 PrismQuant (Lumen OS v0.12.0)</strong> · <span data-i18n="ft_copyright_txt">开源多市场量化研究与执行终端（MIT License · 零遥测纯本地架构）</span>
+          <strong id="ftBrandCopy">© 2026 PrismQuant (Lumen OS v0.13.0)</strong> · <span data-i18n="ft_copyright_txt">开源多市场量化研究与执行终端（Apache License 2.0 · 零遥测纯本地架构）</span>
         </div>
         <p class="m3-footer-disclaimer" data-i18n="ft_legal_disclaimer">法律与风险声明：本软件仅供量化算法研究、历史数据回测与模拟盘演练使用，不构成任何证券投资建议、经纪招揽或财务承诺。金融证券、期权、加密货币衍生品及预测市场交易具有高波动与本金亏损风险；历史回测与样本外检验不代表未来收益，使用者须独立承担全部交易决策与合规责任。</p>
       </div>
@@ -3222,7 +3381,7 @@
 
               <div class="about-brand-line">
                 <span class="about-brand-name">PrismQuant</span>
-                <span class="about-ver-pill">v0.12.0</span>
+                <span class="about-ver-pill">v0.13.0</span>
               </div>
               <div class="about-lumen-pill">
                 <span class="about-lumen-dot"></span>
@@ -3784,6 +3943,8 @@
   <script src="/static/trading_terminal.js"></script>
   <script src="/static/risk_center.js"></script>
   <script src="/static/app_core.js"></script>
+  <script src="/static/frontier_lab.js"></script>
+  <script src="/static/settings_extras.js"></script>
   <script src="/static/app_panels.js"></script>
 </body>
 </html>

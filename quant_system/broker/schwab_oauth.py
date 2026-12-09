@@ -426,6 +426,9 @@ def save_app_credentials(client_id: str, client_secret: str) -> None:
     reset_client()
 
 
+SCHWAB_REFRESH_TOKEN_TTL_SEC = 7 * 86400
+
+
 def save_token(token: dict, *args, **kwargs) -> None:
     path = kwargs.get("store_path")
     raw_token = token.get("token") if isinstance(token, dict) else None
@@ -433,12 +436,110 @@ def save_token(token: dict, *args, **kwargs) -> None:
         raw_token = token
     if not isinstance(raw_token, dict) or not raw_token.get("access_token"):
         raise SchwabOAuthError("嘉信未返回有效访问令牌")
+    now_ts = time.time()
     with _STORE_LOCK:
         value = _read_store(path)
         if not value.get("client_id") or not value.get("client_secret"):
             raise SchwabOAuthError("尚未保存嘉信应用凭据")
+        prev_tok = value.get("token")
+        prev_raw = prev_tok.get("token") if isinstance(prev_tok, dict) else None
+        if not isinstance(prev_raw, dict):
+            prev_raw = prev_tok if isinstance(prev_tok, dict) else {}
+        prev_rt = str(prev_raw.get("refresh_token") or "")
+        new_rt = str(raw_token.get("refresh_token") or "")
+        # 仅当首次授权或拿到全新 refresh_token 时重置 7 天签发时间戳
+        prev_issued = float(value.get("refresh_token_issued_ts") or 0.0)
+        if not prev_issued or (new_rt and new_rt != prev_rt):
+            raw_created = token.get("creation_timestamp") if isinstance(token, dict) else None
+            try:
+                issued_ts = float(raw_created) if raw_created else now_ts
+            except (TypeError, ValueError):
+                issued_ts = now_ts
+            # 若 creation_timestamp 距离当前超过 8 天（极罕见旧数据），取当前时间
+            if issued_ts <= 0 or abs(now_ts - issued_ts) > 14 * 86400:
+                issued_ts = now_ts
+            value["refresh_token_issued_ts"] = round(issued_ts, 3)
+            value["refresh_token_expires_ts"] = round(issued_ts + SCHWAB_REFRESH_TOKEN_TTL_SEC, 3)
         value["token"] = token
         _write_store(value, path)
+
+
+def get_token_health(path: Path | None = None, *, now_ts: float | None = None) -> dict:
+    """纯本机检测 Schwab OAuth2 7 天 Refresh Token 剩余寿命（零外网请求）。"""
+    store = _read_store(path)
+    has_creds = bool(store.get("client_id") and store.get("client_secret"))
+    tok = store.get("token")
+    raw_token = tok.get("token") if isinstance(tok, dict) else None
+    if not isinstance(raw_token, dict):
+        raw_token = tok if isinstance(tok, dict) else None
+    if not isinstance(raw_token, dict) or not raw_token.get("access_token"):
+        return {
+            "configured": False,
+            "has_credentials": has_creds,
+            "status": "unconfigured",
+            "hours_remaining": None,
+            "expires_utc": "",
+            "needs_reauth": False,
+            "ttl_days": 7,
+        }
+
+    now = float(now_ts) if now_ts is not None else time.time()
+    issued_ts = 0.0
+    for cand in (
+        store.get("refresh_token_issued_ts"),
+        tok.get("creation_timestamp") if isinstance(tok, dict) else None,
+        raw_token.get("creation_timestamp"),
+    ):
+        try:
+            v = float(cand or 0.0)
+            if v > 1_000_000_000:
+                issued_ts = v
+                break
+        except (TypeError, ValueError):
+            continue
+
+    expires_ts = 0.0
+    try:
+        ev = float(store.get("refresh_token_expires_ts") or 0.0)
+        if ev > 1_000_000_000:
+            expires_ts = ev
+    except (TypeError, ValueError):
+        expires_ts = 0.0
+
+    if issued_ts <= 0.0:
+        eff_path = path or STORE_PATH
+        try:
+            if eff_path.is_file():
+                issued_ts = float(eff_path.stat().st_mtime)
+        except OSError:
+            issued_ts = now
+    if expires_ts <= 0.0 and issued_ts > 0.0:
+        expires_ts = issued_ts + SCHWAB_REFRESH_TOKEN_TTL_SEC
+
+    rem_sec = expires_ts - now
+    hours_rem = round(rem_sec / 3600.0, 1)
+    from datetime import datetime, timezone
+
+    exp_iso = datetime.fromtimestamp(expires_ts, tz=timezone.utc).isoformat(timespec="seconds") if expires_ts > 0 else ""
+    if rem_sec <= 0:
+        status = "expired"
+        needs_reauth = True
+    elif rem_sec <= 24 * 3600:
+        status = "expiring_soon"
+        needs_reauth = True
+    else:
+        status = "ok"
+        needs_reauth = False
+
+    return {
+        "configured": True,
+        "has_credentials": has_creds,
+        "status": status,
+        "hours_remaining": hours_rem,
+        "expires_utc": exp_iso,
+        "needs_reauth": needs_reauth,
+        "ttl_days": 7,
+    }
 
 
 def _read_token(path: Path | None = None) -> dict:

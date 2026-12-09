@@ -19,8 +19,9 @@ def test_locale_packs_have_identical_keys_and_non_empty_values() -> None:
     for path in files:
         payload = json.loads(path.read_text(encoding="utf-8"))
         assert isinstance(payload, dict), f"{path.name} root must be a JSON object"
-        for required_field in ("lang", "keys", "phrases"):
-            assert required_field in payload, f"{path.name} missing required top-level field {required_field!r}"
+        assert set(payload.keys()) == {"lang", "keys", "phrases"}, (
+            f"{path.name} has unexpected top-level keys: {sorted(set(payload.keys()) - {'lang', 'keys', 'phrases'})}"
+        )
         assert payload["lang"] == path.stem, f"{path.name} lang={payload['lang']!r} != {path.stem!r}"
         assert isinstance(payload["keys"], dict) and len(payload["keys"]) > 0, f"{path.name} keys must be non-empty dict"
         assert isinstance(payload["phrases"], dict) and len(payload["phrases"]) > 0, (
@@ -46,3 +47,16 @@ def test_locale_packs_have_identical_keys_and_non_empty_values() -> None:
         assert not missing and not extra, (
             f"{lang}.json keys mismatch vs {ref_lang}.json: missing={missing[:10]}, extra={extra[:10]}"
         )
+
+
+def test_risk_center_phrases_covered_in_all_locale_packs() -> None:
+    import re
+
+    rc_js = (LOCALES_DIR.parent / "risk_center.js").read_text(encoding="utf-8")
+    en_phrases = sorted({en for _, en in re.findall(r"_L\('([^']*)',\s*'([^']*)'\)", rc_js)})
+    assert len(en_phrases) >= 80
+    for lang in EXPECTED_LANGS:
+        payload = json.loads((LOCALES_DIR / f"{lang}.json").read_text(encoding="utf-8"))
+        phrases = payload["phrases"]
+        missing = [p for p in en_phrases if p not in phrases]
+        assert not missing, f"{lang}.json missing risk_center phrases: {missing[:12]}"

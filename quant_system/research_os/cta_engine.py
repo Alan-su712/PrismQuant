@@ -1,7 +1,7 @@
-"""PrismQuant Research OS — 纯数学多资产 CTA 策略引擎（三级数学风险桥 + 截面×CTA联合 + BTC vs 非BTC实证对照）。
+"""PrismQuant Research OS — 纯数学多资产 CTA 策略引擎（三级数学风险桥 + 截面×CTA联合 + 基准对比对照）。
 
-彻底落地工程师阿瑞 23,698 字逐字稿四大深层要点：
-1. [24:43-25:15] 揭开 Strategy -> Simulation 之间的「专业与业余数学鸿沟」，显式拆成三级对照：
+纯数学多资产微观 CTA 引擎核心设计要点：
+1. 显式拆解 Strategy -> Simulation 之间的数学与执行边界，构建三级对比对照：
    - Tier 1 · Raw Strategy：业余裸信号等权满仓进出（无协方差去噪、无换手惩罚、无 HMM 风控）；
    - Tier 2 · + Math Risk Bridge：Ledoit-Wolf 协方差收缩去噪 + 换手惩罚二次规划 (QP 闭式求解) + HMM 条件波动率目标；
    - Tier 3 · + Hi-Fi Simulation：在 Tier 2 风险受控仓位上叠加 1-bar 延迟、费率、冲击滑点、资金费率与回撤熔断；
@@ -745,7 +745,7 @@ def run_pure_math_cta_pipeline(
         ),
     }
 
-    # BTC / 主锚定资产单跑 vs 非 BTC 多资产对照（实证阿瑞 [15:48-17:20] 洞见）
+    # BTC / 主锚定资产单跑 vs 非 BTC 多资产对照实验
     non_anchor_indices = [j for j in range(N) if j != anchor_idx]
     if fast_mode:
         # 轻量模式：跳过两次子集回放（报告增强项），主回测指标完全不受影响
@@ -942,7 +942,7 @@ def run_pure_math_cta_pipeline(
         "btc_vs_universe_benchmark": {
             "anchor_symbol": anchor_sym,
             "skipped": bool(fast_mode),
-            "note_cn": f"实证阿瑞洞见：同一套微观 CTA 规则分别跑在 {anchor_sym} 单资产 vs 非 {anchor_sym} 多资产池 vs 截面选强×微观CTA联合全池。",
+            "note_cn": f"多资产对照实验：同一套纯数学微观 CTA 规则分别跑在 {anchor_sym} 单资产 vs 非 {anchor_sym} 多资产池 vs 截面选强×微观 CTA 联合全池。",
             "rows": [
                 {
                     "id": "anchor_solo",

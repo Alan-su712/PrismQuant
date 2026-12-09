@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import threading
+import time
 import webbrowser
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -117,6 +120,8 @@ STATIC_ASSET_MAP: dict[str, tuple[Path, str]] = {
     "/static/trading_terminal.js": (DASHBOARD_DIR / "trading_terminal.js", "js"),
     "/static/risk_center.js": (DASHBOARD_DIR / "risk_center.js", "js"),
     "/static/app_core.js": (DASHBOARD_DIR / "app_core.js", "js"),
+    "/static/frontier_lab.js": (DASHBOARD_DIR / "frontier_lab.js", "js"),
+    "/static/settings_extras.js": (DASHBOARD_DIR / "settings_extras.js", "js"),
     "/static/app_panels.js": (DASHBOARD_DIR / "app_panels.js", "js"),
     "/static/locales/ja.json": (DASHBOARD_DIR / "locales" / "ja.json", "json"),
     "/static/locales/ko.json": (DASHBOARD_DIR / "locales" / "ko.json", "json"),
@@ -124,6 +129,46 @@ STATIC_ASSET_MAP: dict[str, tuple[Path, str]] = {
     "/static/locales/fr.json": (DASHBOARD_DIR / "locales" / "fr.json", "json"),
     "/static/locales/es.json": (DASHBOARD_DIR / "locales" / "es.json", "json"),
 }
+
+_STATIC_CACHE_LOCK = threading.RLock()
+# key: asset_path_str -> (mtime_ns, size, etag, raw_bytes, gz_bytes)
+_STATIC_CACHE: dict[str, tuple[int, int, str, bytes, bytes]] = {}
+_ASSET_TAG_RE = re.compile(r'((?:href|src)=["\'])(/static/[A-Za-z0-9_./-]+\.(?:css|js))(["\'])')
+
+
+def _load_static_asset_cached(asset_path: Path) -> tuple[str, bytes, bytes]:
+    """按文件 (mtime_ns, size) 缓存静态资源原文、ETag 与 gzip 预压缩体，实现 <1ms 零重复压缩。"""
+    key = str(asset_path)
+    st = asset_path.stat()
+    mtime_ns, size = st.st_mtime_ns, st.st_size
+    with _STATIC_CACHE_LOCK:
+        cached = _STATIC_CACHE.get(key)
+        if cached is not None and cached[0] == mtime_ns and cached[1] == size:
+            return cached[2], cached[3], cached[4]
+    raw = asset_path.read_bytes()
+    digest = hashlib.sha1(raw).hexdigest()[:16]
+    etag = f'W/"{digest}"'
+    gz = gzip.compress(raw, compresslevel=5) if len(raw) >= 512 else b""
+    with _STATIC_CACHE_LOCK:
+        _STATIC_CACHE[key] = (mtime_ns, size, etag, raw, gz)
+    return etag, raw, gz
+
+
+def _inject_asset_version_hashes(html: str) -> str:
+    """在运行时为 index.html 的 /static/*.css|js 自动附加 ?v=<hash>，改代码刷新即生效，无需手动 Ctrl+F5。"""
+    def _repl(m: re.Match[str]) -> str:
+        prefix, route, suffix = m.group(1), m.group(2), m.group(3)
+        entry = STATIC_ASSET_MAP.get(route)
+        if entry is None:
+            return m.group(0)
+        fp = entry[0]
+        try:
+            st = fp.stat()
+            ver = hashlib.sha1(f"{st.st_mtime_ns}:{st.st_size}".encode("ascii")).hexdigest()[:8]
+            return f"{prefix}{route}?v={ver}{suffix}"
+        except OSError:
+            return m.group(0)
+    return _ASSET_TAG_RE.sub(_repl, html)
 
 CSP_POLICY = (
     "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
@@ -337,95 +382,168 @@ class _Handler(BaseHTTPRequestHandler):
                 f"pq_dash_session={cookie_val}; Path=/; HttpOnly; SameSite=Strict",
             )
 
+    def _accepts_gzip(self) -> bool:
+        ae = str(self.headers.get("Accept-Encoding") or "").lower()
+        return "gzip" in ae
+
+    def _send_payload_bytes(
+        self,
+        raw_bytes: bytes,
+        *,
+        content_type: str,
+        status: int = 200,
+        cache_control: str = "no-store",
+        etag: str = "",
+        precompressed_gz: bytes | None = None,
+    ) -> None:
+        try:
+            if etag and status == 200:
+                inm = str(self.headers.get("If-None-Match") or "").strip()
+                bare_etag = etag.removeprefix("W/")
+                if inm and (inm == etag or inm == bare_etag or etag in {p.strip() for p in inm.split(",")}):
+                    self.send_response(304)
+                    self.send_header("ETag", etag)
+                    self.send_header("Cache-Control", cache_control)
+                    self._send_security_headers()
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    return
+
+            use_gzip = self._accepts_gzip() and len(raw_bytes) >= 512
+            if use_gzip:
+                body = precompressed_gz if precompressed_gz else gzip.compress(raw_bytes, compresslevel=5)
+            else:
+                body = raw_bytes
+
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            if use_gzip:
+                self.send_header("Content-Encoding", "gzip")
+                self.send_header("Vary", "Accept-Encoding")
+            if etag:
+                self.send_header("ETag", etag)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", cache_control)
+            self._send_security_headers()
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            pass
+        finally:
+            self.close_connection = True
+
     def _send_json(self, payload: dict, status: int = 200) -> None:
         safe_payload = _sanitize_json_value(payload)
         body = json.dumps(safe_payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
-        try:
-            self.send_response(status)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
-            self._send_security_headers()
-            self.send_header("Connection", "close")
-            self.end_headers()
-            self.wfile.write(body)
-        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
-            pass
-        finally:
-            self.close_connection = True
+        self._send_payload_bytes(
+            body,
+            content_type="application/json; charset=utf-8",
+            status=status,
+            cache_control="no-store",
+        )
 
     def _send_html(self, html: str) -> None:
         body = html.encode("utf-8")
-        try:
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
-            self._send_security_headers()
-            self.send_header("Connection", "close")
-            self.end_headers()
-            self.wfile.write(body)
-        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
-            pass
-        finally:
-            self.close_connection = True
+        self._send_payload_bytes(
+            body,
+            content_type="text/html; charset=utf-8",
+            status=200,
+            cache_control="no-store",
+        )
 
     def _send_svg(self, svg_bytes: bytes) -> None:
-        try:
-            self.send_response(200)
-            self.send_header("Content-Type", "image/svg+xml; charset=utf-8")
-            self.send_header("Content-Length", str(len(svg_bytes)))
-            self.send_header("Cache-Control", "public, max-age=3600")
-            self._send_security_headers()
-            self.send_header("Connection", "close")
-            self.end_headers()
-            self.wfile.write(svg_bytes)
-        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
-            pass
-        finally:
-            self.close_connection = True
+        self._send_payload_bytes(
+            svg_bytes,
+            content_type="image/svg+xml; charset=utf-8",
+            status=200,
+            cache_control="public, max-age=3600",
+        )
 
-    def _send_css(self, css_bytes: bytes) -> None:
-        try:
-            self.send_response(200)
-            self.send_header("Content-Type", "text/css; charset=utf-8")
-            self.send_header("Content-Length", str(len(css_bytes)))
-            self.send_header("Cache-Control", "no-store")
-            self._send_security_headers()
-            self.send_header("Connection", "close")
-            self.end_headers()
-            self.wfile.write(css_bytes)
-        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
-            pass
-        finally:
-            self.close_connection = True
+    def _send_css(self, css_bytes: bytes, *, etag: str = "", gz: bytes | None = None, cache_control: str = "no-store") -> None:
+        self._send_payload_bytes(
+            css_bytes,
+            content_type="text/css; charset=utf-8",
+            status=200,
+            cache_control=cache_control,
+            etag=etag,
+            precompressed_gz=gz,
+        )
 
-    def _send_js(self, js_bytes: bytes) -> None:
-        try:
-            self.send_response(200)
-            self.send_header("Content-Type", "application/javascript; charset=utf-8")
-            self.send_header("Content-Length", str(len(js_bytes)))
-            self.send_header("Cache-Control", "no-store")
-            self._send_security_headers()
-            self.send_header("Connection", "close")
-            self.end_headers()
-            self.wfile.write(js_bytes)
-        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
-            pass
-        finally:
-            self.close_connection = True
+    def _send_js(self, js_bytes: bytes, *, etag: str = "", gz: bytes | None = None, cache_control: str = "no-store") -> None:
+        self._send_payload_bytes(
+            js_bytes,
+            content_type="application/javascript; charset=utf-8",
+            status=200,
+            cache_control=cache_control,
+            etag=etag,
+            precompressed_gz=gz,
+        )
 
-    def _send_raw_json(self, json_bytes: bytes) -> None:
+    def _send_raw_json(self, json_bytes: bytes, *, etag: str = "", gz: bytes | None = None, cache_control: str = "no-store") -> None:
+        self._send_payload_bytes(
+            json_bytes,
+            content_type="application/json; charset=utf-8",
+            status=200,
+            cache_control=cache_control,
+            etag=etag,
+            precompressed_gz=gz,
+        )
+
+    def _handle_sse_stream(self, srv: DashboardServer, qs: dict[str, list[str]]) -> None:
+        """统一低开销 SSE 实时事件流（推送引擎心跳、风控告警计数、Schwab 令牌健康态与盯市更新戳）。"""
+        try:
+            max_events = int((qs.get("max_events") or ["25"])[0])
+        except ValueError:
+            max_events = 25
+        max_events = max(1, min(60, max_events))
+        try:
+            interval_ms = int((qs.get("interval_ms") or ["2000"])[0])
+        except ValueError:
+            interval_ms = 2000
+        interval_sec = max(0.05, min(10.0, interval_ms / 1000.0))
+
         try:
             self.send_response(200)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Content-Length", str(len(json_bytes)))
-            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("X-Accel-Buffering", "no")
             self._send_security_headers()
             self.send_header("Connection", "close")
             self.end_headers()
-            self.wfile.write(json_bytes)
-        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+
+            from quant_system.broker import schwab_oauth
+            from quant_system.engine.runner import is_kill_switch_active
+
+            for seq in range(1, max_events + 1):
+                rt_cfg = load_runtime_config(srv.runtime_config_path)
+                kill_on = is_kill_switch_active(srv.kill_switch_path)
+                try:
+                    tok_health = schwab_oauth.get_token_health()
+                except Exception:  # noqa: BLE001
+                    tok_health = {"configured": False, "status": "unconfigured", "needs_reauth": False}
+                status_mtime = 0
+                try:
+                    if srv.status_path.is_file():
+                        status_mtime = int(srv.status_path.stat().st_mtime_ns // 1_000_000)
+                except OSError:
+                    status_mtime = 0
+                ev_payload = {
+                    "seq": seq,
+                    "ts_ms": int(time.time() * 1000),
+                    "venue": rt_cfg.venue,
+                    "active_domain": rt_cfg.active_domain,
+                    "execution_mode": rt_cfg.execution_mode,
+                    "kill_switch": kill_on,
+                    "status_mtime_ms": status_mtime,
+                    "schwab_token_health": tok_health,
+                }
+                chunk = f"event: tick\ndata: {json.dumps(ev_payload, ensure_ascii=False)}\n\n".encode("utf-8")
+                self.wfile.write(chunk)
+                self.wfile.flush()
+                if seq < max_events:
+                    time.sleep(interval_sec)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
             pass
         finally:
             self.close_connection = True
@@ -537,19 +655,25 @@ class _Handler(BaseHTTPRequestHandler):
                 .replace("__CSRF_TOKEN__", srv.csrf_token)
                 .replace("__AIQ_CSRF_TOKEN__", srv.csrf_token)
             )
+            html = _inject_asset_version_hashes(html)
             self._send_html(html)
+            return
+        if path == "/api/stream/events":
+            self._handle_sse_stream(srv, qs)
             return
         static_entry = STATIC_ASSET_MAP.get(path)
         if static_entry is not None:
             asset_path, asset_kind = static_entry
             if asset_path.is_file():
-                raw_bytes = asset_path.read_bytes()
+                etag, raw_bytes, gz_bytes = _load_static_asset_cached(asset_path)
+                # 带版本哈希 ?v= 的资产采用 no-cache + ETag 304 秒级校验；裸路径保持 no-store 兼容旧契约
+                cc = "no-cache" if qs.get("v") else "no-store"
                 if asset_kind == "css":
-                    self._send_css(raw_bytes)
+                    self._send_css(raw_bytes, etag=etag, gz=gz_bytes, cache_control=cc)
                 elif asset_kind == "json":
-                    self._send_raw_json(raw_bytes)
+                    self._send_raw_json(raw_bytes, etag=etag, gz=gz_bytes, cache_control=cc)
                 else:
-                    self._send_js(raw_bytes)
+                    self._send_js(raw_bytes, etag=etag, gz=gz_bytes, cache_control=cc)
             else:
                 self._send_json({"error": "未找到静态资源"}, 404)
             return
@@ -753,7 +877,7 @@ def serve(
         return 1
     display_host = DEFAULT_HOST if host == "0.0.0.0" else host
     url = f"http://{display_host}:{server.server_port}/"
-    print(f"PrismQuant v0.12.0 看板与操作台已启动：{url} (bind={host})", flush=True)
+    print(f"PrismQuant v0.13.0 看板与操作台已启动：{url} (bind={host})", flush=True)
     try:
         from quant_system.broker import schwab_oauth
 

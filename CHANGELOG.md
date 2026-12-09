@@ -5,6 +5,34 @@ All notable changes to **PrismQuant** are documented in this file.
 
 ---
 
+## [v0.13.0] — 2026-12-09（快速回测台 · 研投影跑实盘闭环 · 美股 12 板块 & 四维因子矩阵 · 前端拆包与 Web 传输现代化）
+
+### English Highlights (v0.13.0)
+- **Standalone Fast Backtest Workbench (`Stage A vs Stage B` · `#rosPane-simulation`)**: Added a dedicated 4th pipeline step in Research OS featuring custom AST formula input + classic factor presets, collapsible microstructure friction parameters (`Taker/Maker`, spread, queue fill prob, funding/borrow, high-vol scale, max-DD halt), dual Stage A vs Stage B KPI comparison cards, overlaid dual equity curve Canvas with Reality Gap shading, 5-component friction waterfall breakdown, multi-fold Walk-Forward OOS table, and 4-state HMM regime attribution table.
+- **Research-to-Shadow-to-Live Candidate Closed Loop (`shadow_paper_bridge.py`, `routes_research_os.py`)**: Extended `ShadowPaperBridge` to deploy custom AST factor strategies (`POST /api/research/shadow/deploy-factor`), execute forward paper stepping with real quote spreads and causal rolling Z-score signals, track live-gate readiness, and export SHA-256 fingerprinted live candidate packages awaiting explicit human approval (`POST /api/research/shadow/promote-candidate`, `GET /api/research/shadow/live-candidates`). Unified all license notices to **Apache License 2.0**.
+- **US 12-Sector Live Heatmap & Extended-Hours Index ETF Proxy (`mtm_service.py`)**: Added real-time 11 GICS SPDR sector ETFs + `SMH` semiconductor heatmap strip (`#usSectorsStrip`) with sort/collapse memory and click-through K-line navigation; automatically surfaces transparent ETF proxy moves (`QQQ` / `SPY` / `DIA`) with implied point deltas during US pre-market and after-hours sessions.
+- **4-Dimensional Factor Diagnostic Matrix (`factor_lab.py`, `research_os.js`)**: Upgraded `evaluate_factor_expression()` with pure-math causal diagnostics across **Risk Layer**, **Lifecycle & IC Decay**, **Correlation Profile**, and **Recommendation Quality**, rendered as a 2×2 Bento diagnostic grid, and removed all legacy personalized wording across backend & UI.
+- **Modern Web Transport & Frontend Architecture Hardening (`server.py`, `app_panels.js`, `styles.css`)**:
+  - Split `app_panels.js` (605 KB -> 485 KB) into `frontier_lab.js` and `settings_extras.js` with zero audit warnings;
+  - Cut redundant CSS `!important` rules by 77% (156 -> 36) and cleared all core `impeccable` UI anti-patterns;
+  - Added automatic `?v=<mtime_hash>` cache busting, pre-compressed `gzip` (~3.7x smaller), `ETag` `304` negotiation, and a unified SSE stream (`GET /api/stream/events`);
+  - Added pure-stdlib SQLite WAL incremental audit event indexing (`quant_system/engine/event_index.py`) and safe log rotation.
+- **Live Ops & UI Bug Fixes**: Added 7-day Schwab OAuth2 refresh-token lifecycle tracking (`schwab_oauth.get_token_health()`) with `<24h` topbar/L1 renewal alerts; fixed Risk Center event-stream vertical clipping (`.rc-ev-item` `flex-shrink: 0`) and full 8-language locale parity (`de/es/fr/ja/ko.json` key structure); unified Research OS focus symbol control to `.pq-select` with portal-safe rendering; fixed Binance Independent Trading Terminal clock jitter via monotonic quote timestamps (`_monotonicQuoteTimeMs`).
+
+### 中文更新摘要（v0.13.0）
+- **独立「快速回测（Stage A vs Stage B）」工作台**：在研究台新增第 4 步「快速回测」独立界面（`#rosPane-simulation`），支持自定义 AST 因子公式与经典因子预设、可折叠真实微结构摩擦参数、Stage A 向量化快筛 vs Stage B 高保真仿真双卡对比、双净值曲线 + Reality Gap 损耗瀑布图、多折 Walk-Forward 样本外检验与 4-State HMM 分体制大圆角拆账表。
+- **打通「Lumen OS 研究台 → 模拟盘前向影跑 → 实盘待审候选包」全闭环**：扩展 `ShadowPaperBridge` 与 `/api/research/shadow/deploy-factor`、`/promote-candidate`、`/live-candidates`，支持将研究台快速回测/自定义 AST 因子一键热部署至隔离模拟盘影跑，达标后导出带 SHA-256 参数指纹的**实盘待人工审批候选策略包**（严守人工解锁与 6 层硬风控）；全站版权协议统一对齐为 **Apache License 2.0**。
+- **美股 12 大板块实时热力条 & 盘前指数 ETF 代理**：`mtm_service.py` 新增 11 大 GICS 行业 ETF + `SMH` 半导体实时板块矩阵（支持涨跌幅排序、折叠记忆与点击直达 K 线）；美股盘前/盘后大盘指数常规点位静止时，自动透出 `QQQ / SPY / DIA` 隐含点数与 ETF 代理涨跌。
+- **因子研究四维深度诊断矩阵 & 全仓文案专业化**：`evaluate_factor_expression()` 新增纯数学因果 **风控层、生命周期与衰减、相关性画像、推荐质量** 4 大维度并以 2×2 Bento 矩阵展示，彻底清扫全仓个人化残留表述。
+- **Web 传输层现代化、前端巨石拆包与 SQLite WAL 事件索引**：
+  - 从 `app_panels.js`（605 KB → 485 KB）安全拆出 `frontier_lab.js` 与 `settings_extras.js`，`frontend_audit.py` 945 键 0 警告通过；
+  - 清理 77% 冗余 CSS `!important`（156 → 36）并清零全部核心 `impeccable` UI 反模式；
+  - `server.py` 全面上线自动 `?v=<hash>` 防缓存、内存预压缩 `gzip`（约 3.7× 压缩比）、`ETag` 304 协商与统一 SSE 事件流（`GET /api/stream/events`）；
+  - 新增纯标准库 SQLite WAL 增量审计事件索引与超大历史日志安全归档（`quant_system/engine/event_index.py`）。
+- **实盘运维预警与高频体验修复**：新增嘉信 Schwab 7 天 OAuth2 刷新令牌剩余寿命监控（`<24h` / 过期于顶栏与风控 L1 卡片预警并一键跳重授权）；修复风控中心右侧事件流纵向腰斩截断与 5 外语语言包错层覆盖全 8 语种；将研究台「焦点标的」统一为 `.pq-select` 自研下拉选单并修复门户重绘裁剪；修复币安独立下单界面盘口/逐笔双时钟源导致的秒数来回横跳 Bug。
+
+---
+
 ## [v0.12.0] — 2026-12-09（独立一级风控中心 · 美股三大指数大盘条 · Material You 全站重构 · Ollama 离线熔断自净）
 
 ### English Highlights (v0.12.0)

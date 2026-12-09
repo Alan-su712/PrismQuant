@@ -55,15 +55,15 @@ python examples/quickstart_demo.py
 
 ---
 
-## 界面预览（Lumen OS · v0.12.0）
+## 界面预览（Lumen OS · v0.13.0）
 
-**PrismQuant v0.12.0** 脱敏演示界面预览（模拟盘展示数据，**仅用于界面交互展示，不代表实盘或回测收益**；真实策略检验结果见下方 `0/35` 证伪账本）：
+**PrismQuant v0.13.0** 脱敏演示界面预览（模拟盘展示数据，**仅用于界面交互展示，不代表实盘或回测收益**；真实策略检验结果见下方 `0/35` 证伪账本）：
 
 | 深色极光 · 美股总览与三大实时指数（EN） | 浅色液态毛玻璃 · 总览工作台（简体中文） |
 | :---: | :---: |
-| <img src="docs/assets/preview_v012_demo_overview_dark.png" alt="PrismQuant v0.12.0 深色极光美股总览" width="100%" /> | <img src="docs/assets/preview_v012_demo_overview_zh_light.png" alt="PrismQuant v0.12.0 浅色液态毛玻璃总览" width="100%" /> |
+| <img src="docs/assets/preview_v012_demo_overview_dark.png" alt="PrismQuant v0.13.0 深色极光美股总览" width="100%" /> | <img src="docs/assets/preview_v012_demo_overview_zh_light.png" alt="PrismQuant v0.13.0 浅色液态毛玻璃总览" width="100%" /> |
 | **独立一级风控中心 · 6 层防御矩阵（Risk Center）** | **预测市场 · Polymarket Route A 事件矩阵（EN）** |
-| <img src="docs/assets/preview_v012_demo_risk_center.png" alt="PrismQuant v0.12.0 独立一级风控中心" width="100%" /> | <img src="docs/assets/preview_v012_demo_prediction_dark.png" alt="PrismQuant v0.12.0 预测市场 Route A 事件矩阵" width="100%" /> |
+| <img src="docs/assets/preview_v012_demo_risk_center.png" alt="PrismQuant v0.13.0 独立一级风控中心" width="100%" /> | <img src="docs/assets/preview_v012_demo_prediction_dark.png" alt="PrismQuant v0.13.0 预测市场 Route A 事件矩阵" width="100%" /> |
 | **交互式 `0/35` 证伪账本与 7,977 次试验审计（`/evidence`）** | **截面与动量研究工作台（80% IS / 20% 硬锁 OOS）** |
 | <img src="docs/assets/preview_evidence_ledger.png" alt="PrismQuant 0/35 交互式证伪账本" width="100%" /> | <img src="docs/assets/preview_research_os.png" alt="Lumen OS 量化研究工作台" width="100%" /> |
 

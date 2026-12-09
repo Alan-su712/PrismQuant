@@ -11,6 +11,7 @@ from pathlib import Path
 from quant_system.dashboard.server import create_server
 from quant_system.prism_core.realtime.mtm_service import (
     TradFiRealtimeFeed,
+    build_us_sector_heatmap,
     overlay_crypto_realtime_mtm,
     overlay_tradfi_realtime_mtm,
 )
@@ -205,3 +206,25 @@ def test_http_realtime_mtm_endpoint_both_domains(tmp_path: Path, monkeypatch) ->
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_build_us_sector_heatmap_and_tradfi_mtm_sectors() -> None:
+    """Verify 12 US major sector ETFs populate price, change_pct, and appear in TradFi MTM summary."""
+    ticks = {
+        "XLK": {"price": 240.0, "prev_close": 235.0, "source": "schwab_live", "updated_ms": 1700000000000},
+        "SMH": {"price": 260.0, "change_pct": 1.85, "net_change": 4.72, "source": "schwab_live"},
+        "XLE": {"price": 88.20, "prev_close": 90.0, "source": "yahoo_live"},
+    }
+    sectors = build_us_sector_heatmap(ticks)
+    assert len(sectors) == 12
+    by_sym = {s["symbol"]: s for s in sectors}
+    assert set(by_sym.keys()) == {"XLK", "SMH", "XLF", "XLV", "XLY", "XLC", "XLI", "XLE", "XLP", "XLU", "XLB", "XLRE"}
+    assert by_sym["XLK"]["price"] == 240.0
+    assert abs(by_sym["XLK"]["change_pct"] - 2.13) < 0.05
+    assert by_sym["XLK"]["net_change"] == 5.0
+    assert by_sym["SMH"]["change_pct"] == 1.85
+    assert by_sym["XLE"]["change_pct"] == -2.0
+
+    _, summary = overlay_tradfi_realtime_mtm({"positions": {}, "cash": 10000.0}, {"cash": 10000.0}, ticks)
+    assert "sectors" in summary and len(summary["sectors"]) == 12
+    assert "indices" in summary and len(summary["indices"]) == 3
