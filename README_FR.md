@@ -372,6 +372,8 @@ PrismQuant concentre 100 % de son effort d'ingénierie sur des marchés mondiaux
 
 ## Documentation
 
+- **Guides essentiels (v0.13.0 · EN / ZH)** : [Asset Inventory (`docs/ASSET_INVENTORY.md`)](docs/ASSET_INVENTORY.md) · [Quick Start (`docs/QUICK_START.md`)](docs/QUICK_START.md) · [Data Specification (`docs/DATA_SPECIFICATION.md`)](docs/DATA_SPECIFICATION.md) · [Agent Integration (`docs/AGENT_INTEGRATION.md`)](docs/AGENT_INTEGRATION.md) · [Disclaimer (`docs/DISCLAIMER.md`)](docs/DISCLAIMER.md) · [Data Sources (`docs/DATA_SOURCES.md`)](docs/DATA_SOURCES.md)
+
 - [Livre blanc d'architecture (`ARCHITECTURE.md`)](ARCHITECTURE.md) · [Plan directeur quantitatif industriel (`docs/INDUSTRIAL_QUANT_BLUEPRINT.md`)](docs/INDUSTRIAL_QUANT_BLUEPRINT.md)
 - [Sécurité & PrismVault (`SECURITY.md`)](SECURITY.md) · [SDK de plugins (`docs/PLUGIN_SDK.md`)](docs/PLUGIN_SDK.md) · [Sandbox de plugins (`docs/SANDBOX.md`)](docs/SANDBOX.md) · [Permissions des plugins (`docs/PLUGIN_SECURITY.md`)](docs/PLUGIN_SECURITY.md) · [Contrats de couches modulaires (`docs/MODULE_CONTRACTS.md`)](docs/MODULE_CONTRACTS.md)
 - [Affirmations & preuves (`docs/CLAIMS.md`)](docs/CLAIMS.md) · [Réalisme d'exécution (`docs/EXECUTION_REALISM.md`)](docs/EXECUTION_REALISM.md) · [Signature des releases (`docs/RELEASE_SIGNING.md`)](docs/RELEASE_SIGNING.md) · [Runbook Go-Live (`docs/GO_LIVE_RUNBOOK.md`)](docs/GO_LIVE_RUNBOOK.md)

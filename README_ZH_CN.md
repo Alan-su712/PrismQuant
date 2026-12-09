@@ -57,15 +57,15 @@ python examples/quickstart_demo.py
 
 ## 界面预览（Lumen OS · v0.13.0）
 
-**PrismQuant v0.13.0** 脱敏演示界面预览（模拟盘展示数据，**仅用于界面交互展示，不代表实盘或回测收益**；真实策略检验结果见下方 `0/35` 证伪账本）：
+**PrismQuant v0.13.0** 零配置脱敏演示界面预览（合成模拟盘展示数据，**仅用于界面交互展示，不代表实盘或回测收益**；真实策略检验结果见下方 `0/35` 证伪账本）：
 
-| 深色极光 · 美股总览与三大实时指数（EN） | 浅色液态毛玻璃 · 总览工作台（简体中文） |
+| 深色极光 · 美股总览、三大指数与 12 板块热力条（EN） | 浅色液态毛玻璃 · 美股总览与 12 板块热力条（简体中文） |
 | :---: | :---: |
-| <img src="docs/assets/preview_v012_demo_overview_dark.png" alt="PrismQuant v0.13.0 深色极光美股总览" width="100%" /> | <img src="docs/assets/preview_v012_demo_overview_zh_light.png" alt="PrismQuant v0.13.0 浅色液态毛玻璃总览" width="100%" /> |
-| **独立一级风控中心 · 6 层防御矩阵（Risk Center）** | **预测市场 · Polymarket Route A 事件矩阵（EN）** |
-| <img src="docs/assets/preview_v012_demo_risk_center.png" alt="PrismQuant v0.13.0 独立一级风控中心" width="100%" /> | <img src="docs/assets/preview_v012_demo_prediction_dark.png" alt="PrismQuant v0.13.0 预测市场 Route A 事件矩阵" width="100%" /> |
-| **交互式 `0/35` 证伪账本与 7,977 次试验审计（`/evidence`）** | **截面与动量研究工作台（80% IS / 20% 硬锁 OOS）** |
-| <img src="docs/assets/preview_evidence_ledger.png" alt="PrismQuant 0/35 交互式证伪账本" width="100%" /> | <img src="docs/assets/preview_research_os.png" alt="Lumen OS 量化研究工作台" width="100%" /> |
+| <img src="docs/assets/preview_v013_overview_dark_en.png" alt="PrismQuant v0.13.0 深色极光美股总览与 12 板块热力条" width="100%" /> | <img src="docs/assets/preview_v013_overview_light_zh.png" alt="PrismQuant v0.13.0 浅色液态毛玻璃美股总览与 12 板块热力条" width="100%" /> |
+| **独立一级风控中心 · 6 层防御矩阵（Risk Center · EN）** | **研究台 · 两阶段快速回测（Stage A vs Stage B · EN）** |
+| <img src="docs/assets/preview_v013_risk_center.png" alt="PrismQuant v0.13.0 独立一级风控中心" width="100%" /> | <img src="docs/assets/preview_v013_fast_backtest.png" alt="PrismQuant v0.13.0 两阶段快速回测与 Reality Gap 瀑布图" width="100%" /> |
+| **研究台 · 因子四维深度诊断矩阵（简体中文）** | **预测市场 · Polymarket Route A 事件曲面（EN）** |
+| <img src="docs/assets/preview_v013_factor_lab_4d.png" alt="PrismQuant v0.13.0 因子研究四维深度诊断矩阵" width="100%" /> | <img src="docs/assets/preview_v013_prediction_dark.png" alt="PrismQuant v0.13.0 预测市场 Route A 事件曲面" width="100%" /> |
 
 ---
 
@@ -412,13 +412,26 @@ PrismQuant 能帮你省掉数月重复造轮子与踩工程深坑的弯路，但
 
 ## 诚实成熟度披露
 
-- **可用于研究与模拟盘**：PIT 防前视加载器、H1–H35 证伪账本、**Lumen OS 1.0** 五大实验室 + DuckDB L2/L3 富数据仓（含 Bybit/OKX 免 451 真实 Funding/OI）、美股/加密双市场 **Pure-Math CTA × Alpha-X v3** 模拟盘、**8 语种** Web/CLI 终端与独立下单终端、PrismVault 零信任金库、子进程插件沙箱、原生 MCP Server + 7 客户端技能包、M1 监督器 / M3 浸泡门禁、以及 910+ 项全仓 Pytest 回归测试。
+- **可用于研究与模拟盘**：PIT 防前视加载器、H1–H35 证伪账本、**Lumen OS 1.0** 6 步量化研究流水线（含 Stage A vs Stage B 快速回测、因子四维深度诊断矩阵与影跑实盘候选队列）+ DuckDB L2/L3 富数据仓（含 Bybit/OKX 免 451 真实 Funding/OI）、美股/加密双市场 **Pure-Math CTA × Alpha-X v3** 模拟盘、**8 语种** Web/CLI 终端与独立下单终端、PrismVault 零信任金库、子进程插件沙箱、原生 MCP Server + 7 客户端技能包、SQLite WAL 审计事件索引、M1 监督器 / M3 浸泡门禁、以及 950+ 项全仓 Pytest 回归测试。
 - **实盘路由（实验阶段，默认关闭）**：所有实盘委托路径默认锁定为模拟盘。投入真金白银前请至少连续运行 **30–90 天**模拟盘前向浸泡（`pquant soak status`），核验真实滑点与回撤，并通过 `pquant go-live check` 全项门禁。
-- **v0.11.0 已知边界**：(1) 加密渠道中仅 Binance / Bybit / OKX 经过实盘对抗验证；Bitget 暂不支持远端校验提现权限故默认锁实盘；Gate.io / KuCoin 未实现交易所端止损默认禁实盘；Hyperliquid 为只读，Alpaca / Tradier 为客户端级接入。(2) Binance 私有用户数据流（只读对账，绝不发单）与定期交易所-本地仓位对账已实现且默认关闭（可在配置中开启）。(3) `deploy/cloud-executor/` 仅提供部署脚手架与签名控制面模板，未随包发布云端执行守护进程。(4) 无本地 DuckDB 真实数据时 Lumen OS 降级为合成演示数据，该模式下严禁晋级冠军配方或发出实盘提案。(5) 工作区 `.prismquant/plugins/` 下用户插件默认不自动执行，需显式设置 `PRISMQUANT_TRUST_USER_PLUGINS=1`。
+- **v0.13.0 已知边界**：(1) 加密渠道中仅 Binance / Bybit / OKX 经过实盘对抗验证；Bitget 暂不支持远端校验提现权限故默认锁实盘；Gate.io / KuCoin 未实现交易所端止损默认禁实盘；Hyperliquid 为只读，Alpaca / Tradier 为客户端级接入。(2) Binance 私有用户数据流（只读对账，绝不发单）与定期交易所-本地仓位对账已实现且默认关闭（可在配置中开启）。(3) `deploy/cloud-executor/` 仅提供部署脚手架与签名控制面模板，未随包发布云端执行守护进程。(4) 无本地 DuckDB 真实数据时 Lumen OS 降级为合成演示数据，该模式下严禁晋级冠军配方或发出实盘提案。(5) 工作区 `.prismquant/plugins/` 下用户插件默认不自动执行，需显式设置 `PRISMQUANT_TRUST_USER_PLUGINS=1`。
 
 ---
 
 ## 文档索引
+
+### 核心阅读文件（v0.13.0 · 中英双语）
+
+| # | 文档主题 | 中文版 | English | 内容摘要 |
+| :-: | :--- | :--- | :--- | :--- |
+| 1 | **资产盘点** | [`docs/ASSET_INVENTORY_ZH.md`](docs/ASSET_INVENTORY_ZH.md) | [`docs/ASSET_INVENTORY.md`](docs/ASSET_INVENTORY.md) | 28 子包 / 257 模块、9 前端 JS、42 条 CLI 命令、11 渠道成熟度与 950+ 测试门禁全景 |
+| 2 | **快速开始** | [`docs/QUICK_START_ZH.md`](docs/QUICK_START_ZH.md) | [`docs/QUICK_START.md`](docs/QUICK_START.md) | 5 分钟零密钥本地启动、演示仓、快速回测、一键部署影跑与导出实盘候选包 |
+| 3 | **数据说明** | [`docs/DATA_SPECIFICATION_ZH.md`](docs/DATA_SPECIFICATION_ZH.md) | [`docs/DATA_SPECIFICATION.md`](docs/DATA_SPECIFICATION.md) | DuckDB `rich_bars` 表结构、L0–L3 富度分级、PIT 防泄漏、合成数据红线与 SQLite WAL 索引 |
+| 4 | **Agent 接入** | [`docs/AGENT_INTEGRATION_ZH.md`](docs/AGENT_INTEGRATION_ZH.md) | [`docs/AGENT_INTEGRATION.md`](docs/AGENT_INTEGRATION.md) | 原生 STDIO MCP Server (`pquant mcp`)、10 个工具权限、7 大 AI 客户端一键配置与审批队列 |
+| 5 | **免责声明** | [`docs/DISCLAIMER_ZH.md`](docs/DISCLAIMER_ZH.md) | [`docs/DISCLAIMER.md`](docs/DISCLAIMER.md) | Apache-2.0 免担保、非投资建议、各市场/杠杆/预言机风险与操作者合规边界 |
+| 6 | **数据源接入** | [`docs/DATA_SOURCES_ZH.md`](docs/DATA_SOURCES_ZH.md) | [`docs/DATA_SOURCES.md`](docs/DATA_SOURCES.md) | Schwab OAuth2（7 天预警与 5×23）、Yahoo、IBKR、Binance/Bybit/OKX、Polymarket、Deribit 与 SEC 8-K |
+
+### 架构、治理与操作手册
 
 - [系统架构白皮书 (`ARCHITECTURE_ZH.md` · 中文)](ARCHITECTURE_ZH.md) · [Architecture Whitepaper (`ARCHITECTURE.md` · English)](ARCHITECTURE.md) · [工业级量化蓝图 (`docs/INDUSTRIAL_QUANT_BLUEPRINT.md`)](docs/INDUSTRIAL_QUANT_BLUEPRINT.md)
 - [安全与 PrismVault (`SECURITY.md`)](SECURITY.md) · [插件开发手册 (`docs/PLUGIN_SDK.md`)](docs/PLUGIN_SDK.md) · [插件沙箱 (`docs/SANDBOX.md`)](docs/SANDBOX.md) · [插件权限模型 (`docs/PLUGIN_SECURITY.md`)](docs/PLUGIN_SECURITY.md) · [模块契约 (`docs/MODULE_CONTRACTS.md`)](docs/MODULE_CONTRACTS.md)

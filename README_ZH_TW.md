@@ -373,6 +373,8 @@ PrismQuant 能幫您省掉數月重複造輪子與踩工程深坑的彎路，但
 
 ## 文件索引
 
+- **核心閱讀指南 (v0.13.0)**：[資產盤點 (`ASSET_INVENTORY_ZH.md`)](docs/ASSET_INVENTORY_ZH.md) · [快速開始 (`QUICK_START_ZH.md`)](docs/QUICK_START_ZH.md) · [數據說明 (`DATA_SPECIFICATION_ZH.md`)](docs/DATA_SPECIFICATION_ZH.md) · [Agent 接入 (`AGENT_INTEGRATION_ZH.md`)](docs/AGENT_INTEGRATION_ZH.md) · [免責聲明 (`DISCLAIMER_ZH.md`)](docs/DISCLAIMER_ZH.md) · [數據源接入 (`DATA_SOURCES_ZH.md`)](docs/DATA_SOURCES_ZH.md)
+
 - [系統架構白皮書 (`ARCHITECTURE.md`)](ARCHITECTURE.md) · [工業級量化藍圖 (`docs/INDUSTRIAL_QUANT_BLUEPRINT.md`)](docs/INDUSTRIAL_QUANT_BLUEPRINT.md)
 - [安全與 PrismVault (`SECURITY.md`)](SECURITY.md) · [外掛開發手冊 (`docs/PLUGIN_SDK.md`)](docs/PLUGIN_SDK.md) · [外掛沙盒 (`docs/SANDBOX.md`)](docs/SANDBOX.md) · [外掛權限模型 (`docs/PLUGIN_SECURITY.md`)](docs/PLUGIN_SECURITY.md) · [模組契約 (`docs/MODULE_CONTRACTS.md`)](docs/MODULE_CONTRACTS.md)
 - [聲明與證據 (`docs/CLAIMS.md`)](docs/CLAIMS.md) · [執行保真模型 (`docs/EXECUTION_REALISM.md`)](docs/EXECUTION_REALISM.md) · [發布簽章 (`docs/RELEASE_SIGNING.md`)](docs/RELEASE_SIGNING.md) · [實盤上線手冊 (`docs/GO_LIVE_RUNBOOK.md`)](docs/GO_LIVE_RUNBOOK.md)

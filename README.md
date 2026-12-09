@@ -68,15 +68,15 @@ python examples/quickstart_demo.py
 
 ## Interface Preview (Lumen OS · v0.13.0)
 
-Sanitized showcase screenshots of **PrismQuant v0.13.0** (paper-mode demonstration fixtures for visual layout preview only — **not live trading returns**; see the `0/35` falsification ledger below):
+Sanitized showcase screenshots of **PrismQuant v0.13.0** (zero-config paper-mode demonstration fixtures for visual layout preview only — **not live trading returns**; see the `0/35` falsification ledger below):
 
-| Dark Aurora · US Equities Overview & Live Indices (EN) | Light Liquid Glass · Overview (ZH-CN) |
+| Dark Aurora · US Equities Overview, Indices & 12-Sector Heatmap (EN) | Light Liquid Glass · US Equities Overview & 12-Sector Heatmap (ZH-CN) |
 | :---: | :---: |
-| <img src="docs/assets/preview_v012_demo_overview_dark.png" alt="PrismQuant v0.13.0 Dark Mode Overview with US Major Indices" width="100%" /> | <img src="docs/assets/preview_v012_demo_overview_zh_light.png" alt="PrismQuant v0.13.0 Light Liquid Glass Overview" width="100%" /> |
-| **Standalone 6-Layer Risk Command Center (`Risk Center`)** | **Polymarket Prediction Markets · Route A Event Surface (EN)** |
-| <img src="docs/assets/preview_v012_demo_risk_center.png" alt="PrismQuant v0.13.0 Standalone 6-Layer Risk Center" width="100%" /> | <img src="docs/assets/preview_v012_demo_prediction_dark.png" alt="PrismQuant v0.13.0 Prediction Markets Route A" width="100%" /> |
-| **Interactive `0/35` Evidence & Falsification Ledger (`/evidence`)** | **Cross-Sectional & Momentum Research OS (`80% IS / 20% OOS`)** |
-| <img src="docs/assets/preview_evidence_ledger.png" alt="PrismQuant 0/35 Interactive Evidence Ledger" width="100%" /> | <img src="docs/assets/preview_research_os.png" alt="Lumen OS Research Workbench" width="100%" /> |
+| <img src="docs/assets/preview_v013_overview_dark_en.png" alt="PrismQuant v0.13.0 Dark Aurora US Equities Overview with 12-Sector Heatmap" width="100%" /> | <img src="docs/assets/preview_v013_overview_light_zh.png" alt="PrismQuant v0.13.0 Light Liquid Glass Overview with 12-Sector Heatmap" width="100%" /> |
+| **Standalone 6-Layer Risk Command Center (`Risk Center` · EN)** | **Fast Backtest Workbench (`Stage A vs Stage B` & Reality Gap · EN)** |
+| <img src="docs/assets/preview_v013_risk_center.png" alt="PrismQuant v0.13.0 Standalone 6-Layer Risk Center" width="100%" /> | <img src="docs/assets/preview_v013_fast_backtest.png" alt="PrismQuant v0.13.0 Two-Stage Fast Backtest and Reality Gap Waterfall" width="100%" /> |
+| **Factor Lab · 4-Dimensional Diagnostic Matrix (ZH-CN)** | **Polymarket Prediction Markets · Route A Event Surface (EN)** |
+| <img src="docs/assets/preview_v013_factor_lab_4d.png" alt="PrismQuant v0.13.0 4D Factor Diagnostic Bento Matrix" width="100%" /> | <img src="docs/assets/preview_v013_prediction_dark.png" alt="PrismQuant v0.13.0 Prediction Markets Route A Event Surface" width="100%" /> |
 
 ---
 
@@ -92,7 +92,7 @@ We explicitly separate what any reader can reproduce offline right now from hist
 | **920+ Regression Suite, Module Contracts & Release Audit** | **YES (CI)** | `pytest tests -q && pquant release-audit --json` | Hermetic cross-platform CI (Ubuntu/Windows × Python 3.11/3.12) |
 | **H1–H35 Historical US Equity & Options Re-Runs (2010–2024)** | **NO (Private Data)** | [`docs/research/STRATEGY_LIBRARY.md`](docs/research/STRATEGY_LIBRARY.md) | Raw PIT price/SEC/options warehouse is excluded due to license & size; full summary metrics and rejection proofs are published openly |
 
-> **What We Do NOT Claim**: No guaranteed returns or investment advice; backtests do not predict live PnL; v0.11.0 is **research & paper ready** (live trading stays disabled by default behind multi-layer safety gates); demo data is synthetic and never promoted to live proposals.
+> **What We Do NOT Claim**: No guaranteed returns or investment advice; backtests do not predict live PnL; v0.13.0 is **research & paper ready** (live trading stays disabled by default behind multi-layer safety gates); demo data is synthetic and never promoted to live proposals.
 
 ---
 
@@ -424,13 +424,26 @@ PrismQuant focuses 100% of its engineering effort on open-API, `T+0`, two-sided 
 
 ## Honest Maturity Disclosure
 
-- **Ready for Research & Paper Trading**: PIT anti-lookahead loader, H1–H35 falsification ledger, **Lumen OS 1.0** 5-module workbench + DuckDB L2/L3 warehouse (with geo-resilient Bybit/OKX Funding & OI), dual-market **Pure-Math CTA × Alpha-X v3** paper engines, **8-language** Web/CLI terminals & Independent Trading Terminal, PrismVault zero-trust vault, subprocess plugin sandbox, native MCP Server + 7-client skill packs, M1 supervisor / M3 soak & go-live gate, and 910+ Pytest regression tests.
+- **Ready for Research & Paper Trading**: PIT anti-lookahead loader, H1–H35 falsification ledger, **Lumen OS 1.0** 6-step research workbench (including Stage A vs Stage B Fast Backtest, 4D Factor Diagnostics, and Shadow-to-Live Candidate Queue) + DuckDB L2/L3 warehouse (with geo-resilient Bybit/OKX Funding & OI), dual-market **Pure-Math CTA × Alpha-X v3** paper engines, **8-language** Web/CLI terminals & Independent Trading Terminal, PrismVault zero-trust vault, subprocess plugin sandbox, native MCP Server + 7-client skill packs, M1 supervisor / M3 soak & go-live gate, SQLite WAL audit event indexing, and 950+ Pytest regression tests.
 - **Live Execution Paths (Experimental, Off by Default)**: All live order routing stays disabled by default. Run paper forward-testing continuously for **30–90 days** (`pquant soak status`), inspect realized slippage and drawdowns, and pass `pquant go-live check` before risking real capital.
-- **Known Boundaries (v0.11.0)**: (1) Among crypto venues, only Binance / Bybit / OKX have been hardened against live adversaries; Bitget live unlock stays blocked because withdrawal permissions cannot be verified remotely; Gate.io / KuCoin live entries stay disabled without exchange-side stops; Hyperliquid is read-only; Alpaca / Tradier are client-level only. (2) Binance read-only private user-data WS and periodic exchange-vs-local position reconciliation are implemented and off by default (never place orders). (3) `deploy/cloud-executor/` ships deployment templates and signed control-plane scaffolding only; no cloud daemon is shipped. (4) Without real DuckDB warehouse data, Lumen OS falls back to synthetic demo data where champion promotion and live proposals are disabled. (5) Workspace plugins under `.prismquant/plugins/` never auto-execute unless `PRISMQUANT_TRUST_USER_PLUGINS=1` is explicitly set.
+- **Known Boundaries (v0.13.0)**: (1) Among crypto venues, only Binance / Bybit / OKX have been hardened against live adversaries; Bitget live unlock stays blocked because withdrawal permissions cannot be verified remotely; Gate.io / KuCoin live entries stay disabled without exchange-side stops; Hyperliquid is read-only; Alpaca / Tradier are client-level only. (2) Binance read-only private user-data WS and periodic exchange-vs-local position reconciliation are implemented and off by default (never place orders). (3) `deploy/cloud-executor/` ships deployment templates and signed control-plane scaffolding only; no cloud daemon is shipped. (4) Without real DuckDB warehouse data, Lumen OS falls back to synthetic demo data where champion promotion and live proposals are disabled. (5) Workspace plugins under `.prismquant/plugins/` never auto-execute unless `PRISMQUANT_TRUST_USER_PLUGINS=1` is explicitly set.
 
 ---
 
 ## Documentation
+
+### Core Reading Guides (v0.13.0 · Bilingual EN / ZH-CN)
+
+| # | Guide | English | 中文版 | Summary |
+| :-: | :--- | :--- | :--- | :--- |
+| 1 | **Asset Inventory** | [`docs/ASSET_INVENTORY.md`](docs/ASSET_INVENTORY.md) | [`docs/ASSET_INVENTORY_ZH.md`](docs/ASSET_INVENTORY_ZH.md) | 28 packages, 257 modules, 9 frontend JS files, 42 CLI commands, 11 venues & 950+ tests |
+| 2 | **Quick Start** | [`docs/QUICK_START.md`](docs/QUICK_START.md) | [`docs/QUICK_START_ZH.md`](docs/QUICK_START_ZH.md) | 5-minute zero-key setup, demo warehouse, Fast Backtest, Shadow deploy & live candidate export |
+| 3 | **Data Specification** | [`docs/DATA_SPECIFICATION.md`](docs/DATA_SPECIFICATION.md) | [`docs/DATA_SPECIFICATION_ZH.md`](docs/DATA_SPECIFICATION_ZH.md) | DuckDB `rich_bars` schema, L0–L3 richness tiers, PIT embargo, synthetic isolation & SQLite WAL index |
+| 4 | **Agent Integration** | [`docs/AGENT_INTEGRATION.md`](docs/AGENT_INTEGRATION.md) | [`docs/AGENT_INTEGRATION_ZH.md`](docs/AGENT_INTEGRATION_ZH.md) | Native STDIO MCP server (`pquant mcp`), 10 tools, 7 AI clients (`pquant agent init`) & Proposal Queue |
+| 5 | **Disclaimer** | [`docs/DISCLAIMER.md`](docs/DISCLAIMER.md) | [`docs/DISCLAIMER_ZH.md`](docs/DISCLAIMER_ZH.md) | Apache-2.0 AS-IS notice, non-advice policy, multi-market/oracle/leverage risks & compliance boundaries |
+| 6 | **Data Sources** | [`docs/DATA_SOURCES.md`](docs/DATA_SOURCES.md) | [`docs/DATA_SOURCES_ZH.md`](docs/DATA_SOURCES_ZH.md) | Schwab OAuth2 (7-day token alerts & 5x23), Yahoo, IBKR, Binance/Bybit/OKX, Polymarket, Deribit & SEC 8-K |
+
+### Architecture, Governance & Manuals
 
 - [Architecture Whitepaper (`ARCHITECTURE.md` · English)](ARCHITECTURE.md) · [系统架构白皮书 (`ARCHITECTURE_ZH.md`)](ARCHITECTURE_ZH.md) · [Industrial Quant Blueprint (`docs/INDUSTRIAL_QUANT_BLUEPRINT.md`)](docs/INDUSTRIAL_QUANT_BLUEPRINT.md)
 - [Claims & Evidence Ledger (`docs/CLAIMS.md` · English)](docs/CLAIMS.md) · [宣称与证据对照表 (`docs/CLAIMS_ZH.md`)](docs/CLAIMS_ZH.md) · [Execution Realism (`docs/EXECUTION_REALISM.md`)](docs/EXECUTION_REALISM.md) · [Release Signing (`docs/RELEASE_SIGNING.md`)](docs/RELEASE_SIGNING.md) · [Go-Live Runbook (`docs/GO_LIVE_RUNBOOK.md`)](docs/GO_LIVE_RUNBOOK.md)
