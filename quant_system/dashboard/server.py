@@ -383,7 +383,10 @@ class _Handler(BaseHTTPRequestHandler):
             )
 
     def _accepts_gzip(self) -> bool:
-        ae = str(self.headers.get("Accept-Encoding") or "").lower()
+        hdrs = getattr(self, "headers", None)
+        if hdrs is None:
+            return False
+        ae = str(hdrs.get("Accept-Encoding") or "").lower()
         return "gzip" in ae
 
     def _send_payload_bytes(
@@ -398,7 +401,8 @@ class _Handler(BaseHTTPRequestHandler):
     ) -> None:
         try:
             if etag and status == 200:
-                inm = str(self.headers.get("If-None-Match") or "").strip()
+                hdrs = getattr(self, "headers", None)
+                inm = str((hdrs.get("If-None-Match") if hdrs is not None else None) or "").strip()
                 bare_etag = etag.removeprefix("W/")
                 if inm and (inm == etag or inm == bare_etag or etag in {p.strip() for p in inm.split(",")}):
                     self.send_response(304)
