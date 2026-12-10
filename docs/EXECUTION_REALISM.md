@@ -1,10 +1,10 @@
 # 执行真实性模型（Execution Realism）
 
-> 本文说明 PrismPulse-Crypto 的**队列感知（Queue-Position Aware）撮合仿真**到底建模了什么、没建模什么，以及如何复现。凡是回测/看板里出现“含排队成交”“真实滑点”的表述，都必须以本文的假设为边界。
+> 本文说明 Alpha-X / PrismPulse 的**队列感知（Queue-Position Aware）撮合仿真**到底建模了什么、没建模什么，以及如何复现。凡是回测/看板里出现“含排队成交”“真实滑点”的表述，都必须以本文的假设为边界。
 
 ## 1. 模型假设
 
-实现：`quant_system/prism_core/pulse_kernel/queue_sim_engine.py`
+实现：`quant_system/prism_core/alpha_x/queue_sim.py`
 
 - **挂单状态**：`RestingMakerOrder` 记录限价、名义额、前方队列深度 `queue_ahead_usd`、已成交额与状态（OPEN / PARTIAL / FILLED / CANCELLED）。
 - **触价判定带相对容差**：`tol = max(1e-12, limit_price × 1e-9)`。浮点比较不依赖精确相等，避免 `bar_low == limit` 这类脆弱判断。
@@ -28,15 +28,14 @@
 ## 3. 与现有回测的关系
 
 - **CTA 快速回测**（`quant_system/backtest/runner.py` / `research_os/cta_engine.py`）包含手续费、滑点 bps、资金费率与 t+1 收盘成交假设，**尚未接入**本文的队列模型；
-- **PrismPulse 演示**（`pquant kernel-bench`）与 `tests/quant_system/test_queue_realism.py` 使用本文模型；
+- **零密钥示例与测试**（`examples/quickstart_demo.py`）与 `tests/quant_system/test_queue_realism.py` 使用本文模型；
 - 在两套引擎完成口径统一之前，文档中不应写“CTA 回测已包含排队成交”。
 
 ## 4. 复现
 
 ```bash
-pquant kernel-bench --json                     # 含队列撮合、阶梯强平与资金费率套利测算
-pytest tests/quant_system/test_queue_realism.py -q
-pytest tests/quant_system/test_crypto_prismpulse_kernel.py -q
+python examples/quickstart_demo.py
+pytest tests/quant_system/test_queue_realism.py tests/quant_system/test_commercial_release_and_kernels_api.py -q
 ```
 
 ## 5. 变更纪律

@@ -78,20 +78,19 @@ pytest tests -m slow -q
 
 ### A. 新增交易渠道 / 券商适配器
 1. **加密货币多交易所接口（Alpha-X / Omni）**:
-   - 实现 `quant_system/prism_core/exchanges/base.py` 中的 `OmniExchangeAdapter` 协议（含 `exchange_info`, `premium_index`, `orderbook_imbalance`, `klines`, `place_maker_protected_entry`, `flatten_position` 等）。
-   - 在 `quant_system/prism_core/exchanges/registry.py` 注册 `ExchangeProfile` 与适配器工厂。
+   - 实现 `quant_system/venues/perps/base.py` 中的 `OmniExchangeAdapter` 协议（含 `exchange_info`, `premium_index`, `orderbook_imbalance`, `klines`, `place_maker_protected_entry`, `flatten_position` 等）。
+   - 在 `quant_system/venues/perps/registry.py` 注册 `ExchangeProfile` 与适配器工厂。
 2. **通用券商/现货渠道**:
    - 对齐 `quant_system/venues/base.py` 接口规范，并在 `quant_system/venues/factory.py` 与 `quant_system/runtime_config.py`（`VENUE_PRESETS`）完成注册。
    - 若支持实时行情流，在 `quant_system/prism_core/realtime/ws_stream.py` 补充对应的 WebSocket 帧订阅与 `ingest_exchange_message()` 解析逻辑。
 
-### B. 新增策略或实验数学模块
+### B. 新增策略或微结构/研究算子
 1. **标准策略**:
    - 在 `quant_system/strategy/` 新增策略模块，并注册到 `quant_system/strategy/registry.py`（`STRATEGY_REGISTRY`；未经过充分样本外与模拟盘验证的策略必须标记 `paper_only=True`）。
-   - 若涉及历史审计回测，同步注册到 `AUDIT_REGISTRY`。
-2. **实验数学流形 / 因子与内核算子**:
-   - **TradFi 向量化 AST 算子**：在 `quant_system/tradfi_kernel/ast_engine.py`（`_OPERATOR_SPECS`）扩展纯函数式 `(T, N)` 张量算子，必须严格实现精确因果 `lookback_fn` 且通过 `PitGate` 零前视回归校验；组合分配与战略契约扩展见 `manifold_allocator.py` 与 `strategy_manifest.py`。
-   - **Crypto 微结构与执行内核**：在 `quant_system/prism_core/pulse_kernel/`（`microstructure_book.py`、`queue_sim_engine.py`、`reflex_orchestrator.py`）保持事件驱动因果性与真实队列排位/逆向选择惩罚约束。
-   - **V4.5/V5 实验流形**：在 `quant_system/experimental/` 实现严格因果（`as_of <= t`）的矩阵/序列算子，并在 `quant_system/experimental/quantum_lab_pipeline.py` 与 `__init__.py` 中完成接入与单元测试覆盖。
+   - 保持严格零前视因果性，避免未声明的跨周期泄露。
+2. **核心数学与微结构仿真**:
+   - **纯数学研究算子**：在 `quant_system/research_os/` 扩展因子、体制识别与过拟合审计工具，配合 `overfit_metrics.py` 中的 `DSR` 与参数高原得分门禁。
+   - **Crypto 微结构与队列仿真**：在 `quant_system/prism_core/alpha_x/`（含 `queue_sim.py`、`execution_fsm.py`、`regime_router.py`）保持事件驱动因果性与真实队列排位/逆向选择惩罚约束。
 
 ---
 

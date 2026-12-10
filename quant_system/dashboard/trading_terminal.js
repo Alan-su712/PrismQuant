@@ -53,6 +53,11 @@
     reqSeq: 0,
     submitting: false,
     pendingLivePayload: null,
+    fastLiveOrder: false,
+    fastLivePendingConfirm: false,
+    chartRafId: 0,
+    resizeObserver: null,
+    lastChartHostW: 0,
   };
 
   function _isLight() {
@@ -592,11 +597,23 @@
       subBtn.classList.toggle('is-buy', _TT.side === 'BUY');
       subBtn.classList.toggle('is-sell', _TT.side === 'SELL');
       subBtn.classList.toggle('is-live', _TT.mode === 'live');
+      subBtn.classList.toggle('is-fast', _TT.mode === 'live' && _TT.fastLiveOrder);
       const actionTxt = _TT.side === 'BUY'
         ? _L(`买入 ${_baseAsset()}`, `Buy ${_baseAsset()}`)
         : _L(`卖出 ${_baseAsset()}`, `Sell ${_baseAsset()}`);
-      subBtn.textContent = _TT.mode === 'live' ? `${_L('实盘', 'LIVE')} · ${actionTxt}` : actionTxt;
+      if (_TT.mode === 'live' && _TT.fastLiveOrder) {
+        subBtn.textContent = `${_L('实盘极速', 'LIVE FAST')} · ${actionTxt}`;
+      } else {
+        subBtn.textContent = _TT.mode === 'live' ? `${_L('实盘', 'LIVE')} · ${actionTxt}` : actionTxt;
+      }
     }
+
+    const fastRow = document.getElementById('ttFastLiveRow');
+    const fastChk = document.getElementById('ttFastLiveToggle');
+    const fastBar = document.getElementById('ttFastLiveConfirmBar');
+    if (fastRow) fastRow.style.display = _TT.mode === 'live' ? 'flex' : 'none';
+    if (fastChk) fastChk.checked = Boolean(_TT.fastLiveOrder);
+    if (fastBar) fastBar.style.display = (_TT.mode === 'live' && _TT.fastLivePendingConfirm) ? 'flex' : 'none';
 
     const liveWarn = document.getElementById('ttLiveSafetyNote');
     if (liveWarn) {
@@ -606,9 +623,12 @@
         if (sf.can_trade_live) {
           liveWarn.className = 'tt-live-note is-ok';
           const permTag = sf.vault_permanent ? _L(' · 金库永久解封', ' · Vault Permanent') : '';
+          const modeTip = _TT.fastLiveOrder
+            ? _L(' · 快速下单已开启（免二次确认，单笔上限与 4 重风控仍生效）', ' · 1-Click Fast Live ON (single cap & 4-gate locks remain active)')
+            : _L(' · 提交时需弹窗二次确认', ' · 2-Step Confirm on Submit');
           liveWarn.textContent = _L(
-            `实盘安全门禁已就绪${permTag} · 单笔上限 ${_fmtUsd(sf.max_order_usd || 250)} · 提交时需弹窗二次确认`,
-            `Live Gate Ready${permTag} · Single Cap ${_fmtUsd(sf.max_order_usd || 250)} · 2-Step Confirm on Submit`
+            `实盘安全门禁已就绪${permTag} · 单笔上限 ${_fmtUsd(sf.max_order_usd || 250)}${modeTip}`,
+            `Live Gate Ready${permTag} · Single Cap ${_fmtUsd(sf.max_order_usd || 250)}${modeTip}`
           );
         } else {
           liveWarn.className = 'tt-live-note is-warn';
@@ -1002,18 +1022,48 @@
 
   /* ==================== 三联专业图表渲染（PRICE + VOLUME + INDICATORS） ==================== */
 
+  function _clearAllCanvases() {
+    ['ttPriceCanvas', 'ttVolCanvas', 'ttIndCanvas'].forEach((id) => {
+      const cv = document.getElementById(id);
+      if (!cv) return;
+      cv.style.width = '100%';
+      cv.style.height = '100%';
+      const ctx = cv.getContext('2d');
+      if (ctx) {
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.clearRect(0, 0, cv.width || 0, cv.height || 0);
+      }
+    });
+  }
+
+  function _scheduleChartRender() {
+    if (_TT.chartRafId) {
+      window.cancelAnimationFrame(_TT.chartRafId);
+      _TT.chartRafId = 0;
+    }
+    _TT.chartRafId = window.requestAnimationFrame(() => {
+      _TT.chartRafId = 0;
+      if (!_TT.active) return;
+      _renderAllCharts();
+    });
+  }
+
   function _prepCanvas(id, minH) {
+    if (!_TT.active) return null;
     const cv = document.getElementById(id);
     if (!cv || !cv.parentElement) return null;
+    cv.style.width = '100%';
+    cv.style.height = '100%';
     const rect = cv.parentElement.getBoundingClientRect();
-    const w = Math.max(280, Math.floor(rect.width));
+    if (!rect || rect.width < 60 || rect.height < 40) return null;
+    const w = Math.floor(rect.width);
     const h = Math.max(minH || 100, Math.floor(rect.height || minH || 100));
     const dpr = Math.min(2, window.devicePixelRatio || 1);
-    if (cv.width !== Math.floor(w * dpr) || cv.height !== Math.floor(h * dpr)) {
-      cv.width = Math.floor(w * dpr);
-      cv.height = Math.floor(h * dpr);
-      cv.style.width = w + 'px';
-      cv.style.height = h + 'px';
+    const targetW = Math.floor(w * dpr);
+    const targetH = Math.floor(h * dpr);
+    if (cv.width !== targetW || cv.height !== targetH) {
+      cv.width = targetW;
+      cv.height = targetH;
     }
     const ctx = cv.getContext('2d');
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -1813,7 +1863,13 @@
       _renderOrderBookAndTrades();
       _renderAccountSummary();
       _renderBottomPanel();
+      if (typeof pqSetLoading === 'function') {
+        pqSetLoading('ttChartCol', false);
+        pqSetLoading('ttBookCol', false);
+      }
+      if (!_TT.active) return;
       _renderAllCharts();
+      _scheduleChartRender();
 
       if (reqMarket === 'crypto') {
         _connectCryptoWs();
@@ -1926,6 +1982,7 @@
         _TT.candles = [];
         _TT.book = null;
         _TT.searchItems = [];
+        _clearAllCanvases();
         const amtInp = document.getElementById('ttAmountInput');
         if (amtInp) amtInp.value = m === 'tradfi' ? '5' : '0.02';
       }
@@ -1934,23 +1991,49 @@
       _TT.initialized = true;
       _bindChartInteractions();
       window.addEventListener('resize', () => {
-        if (_TT.active) _renderAllCharts();
+        if (_TT.active) _scheduleChartRender();
       });
+      if (typeof ResizeObserver !== 'undefined') {
+        const chartHost = document.getElementById('ttPriceCanvas')?.parentElement || document.getElementById('ttChartCol');
+        if (chartHost) {
+          _TT.resizeObserver = new ResizeObserver((entries) => {
+            if (!_TT.active) return;
+            for (const entry of entries) {
+              const cw = Math.floor((entry.contentRect && entry.contentRect.width) || 0);
+              if (cw >= 60 && cw !== _TT.lastChartHostW) {
+                _TT.lastChartHostW = cw;
+                _scheduleChartRender();
+              }
+            }
+          });
+          _TT.resizeObserver.observe(chartHost);
+        }
+      }
       if (typeof MutationObserver !== 'undefined') {
         const obs = new MutationObserver(() => {
-          if (_TT.active) _renderAllCharts();
+          if (_TT.active) _scheduleChartRender();
         });
-        obs.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+        obs.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-ui-style'] });
       }
     }
     _syncSymbolSelect();
     _syncControlsDom();
+    _renderStatusHeader();
+    if (_TT.candles.length) {
+      _scheduleChartRender();
+    } else {
+      _clearAllCanvases();
+    }
     _loadSnapshot();
     _startPolling();
   };
 
   window.pauseTradingTerminal = function pauseTradingTerminal() {
     _TT.active = false;
+    if (_TT.chartRafId) {
+      window.cancelAnimationFrame(_TT.chartRafId);
+      _TT.chartRafId = 0;
+    }
     _stopPolling();
   };
 
@@ -1974,18 +2057,52 @@
     _TT.symbol = clean === 'tradfi' ? 'NVDA' : 'BTCUSDT';
     _TT.priceTouched = false;
     _TT.rightOffset = 0;
+    _TT.fastLiveOrder = false;
+    _TT.fastLivePendingConfirm = false;
     const amtInp = document.getElementById('ttAmountInput');
     if (amtInp) amtInp.value = clean === 'tradfi' ? '5' : '0.02';
     _syncSymbolSelect();
     _setFeedback(true, '');
     _syncControlsDom();
+    _renderStatusHeader();
     _loadSnapshot();
   };
 
   window.ttSetMode = function ttSetMode(mode) {
     _TT.mode = mode === 'live' ? 'live' : 'paper';
+    if (_TT.mode !== 'live') {
+      _TT.fastLiveOrder = false;
+      _TT.fastLivePendingConfirm = false;
+    }
     _setFeedback(true, '');
     _syncControlsDom();
+  };
+
+  window.ttToggleFastLiveOrder = function ttToggleFastLiveOrder(checked) {
+    if (_TT.mode !== 'live') return;
+    if (!checked) {
+      _TT.fastLiveOrder = false;
+      _TT.fastLivePendingConfirm = false;
+      _syncControlsDom();
+      _setFeedback(true, _L('已关闭实盘快速下单，恢复下单前二次弹窗确认。', '1-Click Fast Live Order disabled; 2-step modal restored.'));
+      return;
+    }
+    // 首次开启：先展示卡内轻量确认条，防止误触
+    _TT.fastLivePendingConfirm = true;
+    _TT.fastLiveOrder = false;
+    _syncControlsDom();
+  };
+
+  window.ttConfirmFastLiveEnable = function ttConfirmFastLiveEnable(confirm) {
+    _TT.fastLivePendingConfirm = false;
+    _TT.fastLiveOrder = Boolean(confirm) && _TT.mode === 'live';
+    _syncControlsDom();
+    if (_TT.fastLiveOrder) {
+      _setFeedback(
+        true,
+        _L('已开启本次会话实盘快速下单：点击买入/卖出将直接发送，单笔上限与 4 重风控锁仍全程生效。', 'Session 1-Click Fast Live Order enabled. Single-order cap & 4-gate safety locks remain enforced.')
+      );
+    }
   };
 
   window.ttSetInterval = function ttSetInterval(iv) {
@@ -2191,6 +2308,13 @@
     };
 
     if (_TT.mode === 'live') {
+      if (_TT.fastLiveOrder) {
+        payload.live_confirmed = true;
+        payload.confirm_symbol = _TT.symbol;
+        payload.fast_order = true;
+        await _executeOrderPayload(payload);
+        return;
+      }
       _TT.pendingLivePayload = payload;
       const modal = document.getElementById('ttLiveConfirmModal');
       const desc = document.getElementById('ttLiveConfirmDesc');

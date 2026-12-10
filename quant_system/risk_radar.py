@@ -523,7 +523,7 @@ def _build_crypto_spot_radar(
     futures_summary: dict[str, Any] | None = None
     if venue_id in _CRYPTO_VENUES:
         try:
-            from quant_system.prism_core.exchanges.registry import get_omni_adapter
+            from quant_system.venues.perps.registry import get_omni_adapter
 
             adapter = get_omni_adapter(venue_id, secrets_path=secrets_path, timeout=8.0)
             futures_summary = adapter.account_summary()

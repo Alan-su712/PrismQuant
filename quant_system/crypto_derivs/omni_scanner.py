@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from quant_system.crypto_derivs.binance_omni_client import (
+from quant_system.venues.perps.binance_perp import (
     BinanceFuturesClient,
     BinanceOptionsAndAlphaClient,
 )
@@ -287,7 +287,7 @@ def scan_crypto_omni_matrix(
 ) -> dict[str, Any]:
     """基于 PrismCore 统一多所协议扫描衍生品矩阵（Binance / Bybit / OKX 严格隔离，零跨所串台）。"""
     from quant_system.paths import crypto_scan_path
-    from quant_system.prism_core.exchanges.registry import get_exchange_profile, get_omni_adapter
+    from quant_system.venues.perps.registry import get_exchange_profile, get_omni_adapter
 
     mode = str(pool_mode or "crypto_major").strip().lower()
     if mode not in VALID_SCAN_POOLS:

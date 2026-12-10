@@ -2,7 +2,7 @@
 
 > **English** | [简体中文](AGENT_INTEGRATION_ZH.md) | [Back to README](../README.md)
 >
-> **Applies to**: PrismQuant `v0.13.0` (`quant_system/agent_bridge/`)
+> **Applies to**: PrismQuant `v0.20.0` (`quant_system/agent_bridge/`)
 > **Protocol**: Standard Model Context Protocol (MCP) `2024-11-05` — JSON-RPC 2.0 over `STDIO` (zero heavy third-party MCP SDK dependencies)
 
 ---
@@ -15,9 +15,11 @@ At the same time, PrismQuant enforces an **unbreakable architectural separation*
 
 ```text
 +-------------------------------+       STDIO (JSON-RPC 2.0)       +-----------------------------------+
-|  Local AI Coding / Ops Agent  | <------------------------------> |  PrismQuantMCPServer (pquant mcp) |
+|  10 Local AI Coding / Agents  | <------------------------------> |  PrismQuantMCPServer (pquant mcp) |
 |  Claude Code / Cursor / Codex |                                  |  Protocol: 2024-11-05               |
-|  OpenCode / Antigravity / ... |                                  +-----------------+-----------------+
+|  OpenCode / Antigravity / Pi  |                                  +-----------------+-----------------+
+|  DeepSeek / WorkBuddy /       |
+|  Qoder / Kimi Code            |
 +-------------------------------+                                                    |
                                            +-----------------------------------------+-----------------------------------------+
                                            |                                         |                                         |
@@ -68,11 +70,10 @@ pquant mcp --allow-paper-write --actor "agent:claude-code"
 | *(none)* | `tier0_readonly` | Permits all 6 Tier-0 read-only tools plus Tier-2 `pq_propose_live_action` and `pq_emergency_kill`. Any Tier-1 call returns `PERMISSION_DENIED_TIER1`. |
 | `--allow-paper-write` | `False` | Unlocks Tier-1 tools (`pq_update_param_override`, `pq_toggle_plugin`, and Tier-1 plugin-registered MCP tools). Does **not** grant live order execution or vault access. |
 | `--actor <name>` | `agent:mcp` | Truncated to 64 characters and recorded on every `AGENT_MCP_TOOL_CALL` audit event and every `TradeProposal`. |
-| `--legacy-mind` | `False` | Launches the legacy PrismMind-only MCP bridge (`quant_system/prism_mind/mcp_bridge.py`). |
 
 ### 2.2 Supported JSON-RPC 2.0 Methods & Built-In MCP Resources
 
-`PrismQuantMCPServer` implements line-delimited JSON-RPC 2.0 over `stdin`/`stdout` with `serverInfo = {"name": "prismquant-mcp", "version": "0.13.0"}`:
+`PrismQuantMCPServer` implements line-delimited JSON-RPC 2.0 over `stdin`/`stdout` with `serverInfo = {"name": "prismquant-mcp", "version": "0.20.0"}`:
 
 - **Methods**: `initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`, `resources/list`, `resources/read`.
 - **Built-In Read-Only Resources**:
@@ -116,21 +117,24 @@ Tier-2 tools enforce asymmetric safety: agents can **propose** an action for hum
 
 ---
 
-## 4. One-Click Export for 7 Major AI Clients
+## 4. One-Click Export for 10 Major AI Clients
 
-`quant_system/agent_bridge/skill_exporter.py` generates ready-to-use client configurations and a universal `SKILL.md` (`prismquant-co-pilot`) for **7 supported AI clients**.
+`quant_system/agent_bridge/skill_exporter.py` generates ready-to-use client configurations and a universal `SKILL.md` (`prismquant-co-pilot`) for **10 supported AI clients**.
 
 ### 4.1 Supported Clients & Generated Artifacts
 
-| Client ID | Target Tool | Generated Config File | Format |
-| :--- | :--- | :--- | :--- |
-| `claude-code` | Claude Code (Anthropic CLI) | `claude_code.mcp.json` | JSON (`mcpServers.prismquant`) |
-| `cursor` | Cursor (AI IDE) | `cursor.mcp.json` | JSON (`mcpServers.prismquant`) |
-| `antigravity` | Antigravity (Google DeepMind) | `antigravity.mcp.json` | JSON (`mcpServers.prismquant`) |
-| `opencode` | OpenCode CLI | `opencode.mcp.json` | JSON (`mcp.prismquant`, `type: "local"`) |
-| `codex` | OpenAI Codex CLI | `codex.mcp.toml` | TOML (`[mcp_servers.prismquant]`) |
-| `pi` | Pi Agent | `pi.mcp.json` | JSON (`servers[]`, `transport: "stdio"`, explicit `safety_tier`) |
-| `deepseek-harness` | DeepSeek Harness | `deepseek_harness.mcp.json` | JSON (`servers[]`, `transport: "stdio"`, explicit `safety_tier`) |
+| Client ID | Target Tool | Generated Config File | Target Config Path | Format |
+| :--- | :--- | :--- | :--- | :--- |
+| `claude-code` | Claude Code (Anthropic CLI) | `claude_code.mcp.json` | `~/.claude.json` · `.mcp.json` | JSON (`mcpServers.prismquant`) |
+| `cursor` | Cursor (AI IDE) | `cursor.mcp.json` | `~/.cursor/mcp.json` | JSON (`mcpServers.prismquant`) |
+| `antigravity` | Antigravity (Google DeepMind) | `antigravity.mcp.json` | `~/.gemini/antigravity/mcp_config.json` | JSON (`mcpServers.prismquant`) |
+| `opencode` | OpenCode CLI | `opencode.mcp.json` | `~/.config/opencode/opencode.json` | JSON (`mcp.prismquant`, `type: "local"`) |
+| `codex` | OpenAI Codex CLI | `codex.mcp.toml` | `~/.codex/config.toml` | TOML (`[mcp_servers.prismquant]`) |
+| `pi` | Pi Agent | `pi.mcp.json` | `.prismquant/agents/pi.mcp.json` | JSON (`servers[]`, `transport: "stdio"`, explicit `safety_tier`) |
+| `deepseek-harness` | DeepSeek Harness | `deepseek_harness.mcp.json` | `.prismquant/agents/deepseek_harness.mcp.json` | JSON (`servers[]`, `transport: "stdio"`, explicit `safety_tier`) |
+| `workbuddy` | WorkBuddy (Tencent AI) | `workbuddy.mcp.json` | `~/.codebuddy.json` · `~/.codebuddy/.mcp.json` | JSON (`mcpServers.prismquant`, `type: "stdio"`) |
+| `qoder` | Qoder (Alibaba AI IDE) | `qoder.mcp.json` | `~/.qoder/settings.json` · `.mcp.json` | JSON (`mcpServers.prismquant`) |
+| `kimi-code` | Kimi Code (Moonshot CLI) | `kimi_code.mcp.json` | `~/.kimi-code/mcp.json` · `.kimi-code/mcp.json` | JSON (`mcpServers.prismquant`) |
 
 Every export also writes `SKILL.md` containing the `prismquant-co-pilot` guardrails (zero look-ahead / `holdout/` embargo, hardware budget checks before heavy sweeps, and Human-in-the-Loop capital discipline).
 
@@ -139,7 +143,7 @@ Every export also writes `SKILL.md` containing the `prismquant-co-pilot` guardra
 By default, configurations are exported into `.prismquant/agents/` in strict Tier-0 read-only mode using the active Python interpreter path (`sys.executable`):
 
 ```bash
-# Export configs for all 7 clients + universal SKILL.md (Tier-0 read-only default)
+# Export configs for all 10 clients + universal SKILL.md (Tier-0 read-only default)
 pquant agent init
 
 # Export only a specific client
@@ -150,6 +154,9 @@ pquant agent init --client antigravity
 pquant agent init --client codex
 pquant agent init --client pi
 pquant agent init --client deepseek-harness
+pquant agent init --client workbuddy
+pquant agent init --client qoder
+pquant agent init --client kimi-code
 
 # Export with Tier-1 --allow-paper-write enabled into a custom directory
 pquant agent init --client all --allow-paper-write --out-dir ./my-agent-pack
@@ -159,19 +166,36 @@ pquant agent init --client all --allow-paper-write --out-dir ./my-agent-pack
 
 When running `pquant dashboard` (or `pquant up`) at `http://127.0.0.1:8770`, open **Settings -> Agent Hub**:
 
-- Automatically detects which of the 7 client binaries (`claude`, `cursor`, `agy`, `codex`, `opencode`, `pi`, `deepseek`) are on your local `PATH`.
-- Previews both **Read-Only (`tier0_readonly`)** and **Paper-Write (`tier1_paper_write`)** config snippets side by side and exports them via `POST /api/agent-hub/export-skill`.
+- Automatically detects which of the 10 local AI clients are installed (by checking CLI binaries on `PATH` and standard home config directories such as `~/.codebuddy`, `~/.qoder`, `~/.kimi-code`).
+- Previews both **Read-Only (`tier0_readonly`)** and **Paper-Write (`tier1_paper_write`)** config snippets side by side with target config path hints and exports them via `POST /api/agent-hub/export-skill`.
 - Provides a built-in **Tier-0 Workbench** (`POST /api/agent-hub/invoke-tool`) that strictly refuses any tool with `tier > 0` (`403 WORKBENCH_READONLY_ONLY`).
 - Displays the **Proposal Queue** for human approval/rejection (`POST /api/agent-hub/proposals/decide`) and the 15 most recent entries from `logs/agent_mcp_audit.jsonl`.
 
 ### 4.4 Sample Generated Config Snippets
 
-**Claude Code / Cursor / Antigravity** (`claude_code.mcp.json`, `cursor.mcp.json`, `antigravity.mcp.json`):
+**Claude Code / Cursor / Antigravity / Qoder / Kimi Code** (`claude_code.mcp.json`, `cursor.mcp.json`, `antigravity.mcp.json`, `qoder.mcp.json`, `kimi_code.mcp.json`):
 
 ```json
 {
   "mcpServers": {
     "prismquant": {
+      "command": "/path/to/venv/bin/python",
+      "args": ["-m", "quant_system", "mcp"],
+      "env": {
+        "PYTHONUNBUFFERED": "1"
+      }
+    }
+  }
+}
+```
+
+**WorkBuddy (Tencent AI)** (`workbuddy.mcp.json`, place into `~/.codebuddy.json` or `~/.codebuddy/.mcp.json`):
+
+```json
+{
+  "mcpServers": {
+    "prismquant": {
+      "type": "stdio",
       "command": "/path/to/venv/bin/python",
       "args": ["-m", "quant_system", "mcp"],
       "env": {
@@ -266,7 +290,7 @@ Verify your local MCP server handshake and tool catalog directly from a terminal
 # 1. Verify JSON-RPC initialize & tools/list over STDIO
 printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}\n{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}\n' | pquant mcp
 
-# 2. Export all 7 client configs + SKILL.md (read-only)
+# 2. Export all 10 client configs + universal SKILL.md (read-only)
 pquant agent init --client all
 ```
 
@@ -274,6 +298,7 @@ pquant agent init --client all
 
 ## Related Documentation
 
+- [Quick Start Guide (`docs/QUICK_START.md`)](QUICK_START.md) · [Quant Beginner Handbook (`docs/QUANT_BEGINNER_GUIDE.md`)](QUANT_BEGINNER_GUIDE.md)
 - [Security & PrismVault Architecture (`SECURITY.md`)](../SECURITY.md)
 - [Plugin SDK (`docs/PLUGIN_SDK.md`)](PLUGIN_SDK.md) | [Plugin Sandbox (`docs/SANDBOX.md`)](SANDBOX.md) | [Plugin Permissions (`docs/PLUGIN_SECURITY.md`)](PLUGIN_SECURITY.md)
 - [Claims & Evidence Ledger (`docs/CLAIMS.md`)](CLAIMS.md)

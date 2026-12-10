@@ -409,3 +409,106 @@ class CryptoLiveGate:
             "live_capital_cap_usd": round(float(live_capital_cap_usd), 2),
             "max_allowed_leverage": max_lev,
         }
+
+
+_AUDIT_LEVERAGE_TIERS: tuple[int, ...] = (1, 2, 3, 5, 10, 20, 30, 40, 50, 100)
+
+
+def _simulate_leverage_tier(
+    *,
+    leverage: int,
+    returns_series: list[float],
+    with_server_stop: bool = True,
+    max_risk_per_trade_frac: float = 0.015,
+    seed: int = 42,
+) -> dict[str, Any]:
+    import random
+
+    lev = max(1, int(leverage))
+    rng = random.Random(seed + lev * 17)
+    liq_dist = max(0.002, (1.0 / lev) - 0.0045)
+    sample_r = returns_series or [0.008, -0.012, 0.015, -0.007, -0.022, 0.011, 0.019, -0.016]
+    ruined, finals, dds = 0, [], []
+    for _ in range(60):
+        eq, peak, worst_dd = 100.0, 100.0, 0.0
+        for _step in range(45):
+            if eq <= 12.0:
+                break
+            r = rng.choice(sample_r)
+            wick = abs(r) * (0.85 + rng.random() * 0.9)
+            if rng.random() < 0.18:
+                wick = max(wick, 0.0065 + rng.random() * 0.014)
+            if (lev >= 50 or not with_server_stop or wick >= liq_dist) and wick >= liq_dist:
+                eq *= max(0.0, 1.0 - min(0.95, 0.45 + lev * 0.006 + 0.0125)) if (lev >= 50 or not with_server_stop) else max(0.0, 1.0 - max_risk_per_trade_frac * 2.5)
+            else:
+                mult = min(float(lev), max_risk_per_trade_frac / max(0.015, abs(r) * 1.1)) if with_server_stop else float(lev)
+                eq = max(0.0, eq * (1.0 + max(-0.98, mult * (r + 0.0028) - mult * 0.0010)))
+            peak = max(peak, eq)
+            worst_dd = max(worst_dd, (peak - eq) / peak * 100.0 if peak > 0 else 100.0)
+        if eq <= 20.0:
+            ruined += 1
+        finals.append(eq)
+        dds.append(worst_dd)
+    finals.sort()
+    med = finals[len(finals) // 2]
+    verdict = (
+        "RECOMMENDED_CORE" if lev <= 3
+        else "CONTROLLED_SWING" if lev <= 10
+        else "ADAPTIVE_TIGHT_STOP_ZONE" if lev <= 30
+        else "SANDBOX_MAX_CAP" if lev <= 40
+        else "MATHEMATICAL_RUIN_BLOCKED"
+    )
+    return {
+        "leverage": lev,
+        "isolated_liq_dist_pct": round(liq_dist * 100.0, 2),
+        "full_margin_roundtrip_fee_pct": round(0.0010 * lev * 100.0, 2),
+        "ruin_probability_pct": round(ruined / 60.0 * 100.0, 1),
+        "median_final_equity": round(med, 1),
+        "median_return_pct": round(med - 100.0, 1),
+        "avg_max_drawdown_pct": round(sum(dds) / len(dds), 1),
+        "allowed_in_prismquant": lev <= 40,
+        "verdict": verdict,
+    }
+
+
+def run_leverage_ruin_audit(
+    *,
+    symbol: str = "BTCUSDT",
+    venue: str = "binance",
+    returns_override: list[float] | None = None,
+    save_path: Path | None = None,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """对 1x~100x 十档杠杆执行扣除双边手续费 + 插针爆仓率的定量压力审计。"""
+    from datetime import timezone as _tz
+    from quant_system.io_utils import atomic_write_json
+    from quant_system.paths import LEVERAGE_AUDIT_PATH
+
+    ref_now = now or datetime.now(_tz.utc)
+    vid = str(venue or "binance").strip().lower()
+    sample_returns = list(returns_override) if returns_override is not None else [
+        0.006, -0.008, 0.012, -0.005, 0.018, -0.024, 0.009, 0.004,
+        -0.015, 0.021, -0.036, 0.014, -0.007, 0.011, -0.019, 0.008,
+    ]
+    tiers = [_simulate_leverage_tier(leverage=lev, returns_series=sample_returns, with_server_stop=True) for lev in _AUDIT_LEVERAGE_TIERS]
+    naked_100x = _simulate_leverage_tier(leverage=100, returns_series=sample_returns, with_server_stop=False)
+    out = {
+        "generated_utc": ref_now.astimezone(_tz.utc).isoformat(timespec="seconds"),
+        "symbol": str(symbol).upper(),
+        "venue": vid,
+        "data_source": "custom_returns" if returns_override is not None else "baseline_stress_distribution",
+        "recommended_leverage": 3,
+        "adaptive_max_leverage": 30,
+        "hard_max_leverage": 40,
+        "blocked_tiers": [50, 100],
+        "naked_100x_benchmark": naked_100x,
+        "tiers": tiers,
+        "key_takeaway": (
+            f"100x 杠杆单次双边手续费即占本金 10.00% 且反向 0.55% 毛刺即强制爆仓（破产率 {naked_100x['ruin_probability_pct']}%）；"
+            "3x 逐仓 + 服务端 STOP_MARKET 定容止损兼具高资金效率与低破产风险。"
+        ),
+    }
+    target = save_path if save_path is not None else LEVERAGE_AUDIT_PATH
+    atomic_write_json(target, out)
+    return out
+

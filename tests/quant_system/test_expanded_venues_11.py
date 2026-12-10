@@ -10,11 +10,11 @@ from typing import Any
 import pytest
 
 from quant_system.onboarding_guides import VENUE_ONBOARDING_GUIDES
-from quant_system.prism_core.exchanges.bitget_adapter import BitgetOmniAdapter
-from quant_system.prism_core.exchanges.gateio_adapter import GateIOOmniAdapter
-from quant_system.prism_core.exchanges.hyperliquid_adapter import HyperliquidOmniAdapter
-from quant_system.prism_core.exchanges.kucoin_adapter import KuCoinOmniAdapter, from_kucoin_futures_symbol, to_kucoin_futures_symbol
-from quant_system.prism_core.exchanges.registry import EXCHANGE_PROFILES, get_exchange_profile, get_omni_adapter
+from quant_system.venues.perps.alt_perps import BitgetOmniAdapter
+from quant_system.venues.perps.alt_perps import GateIOOmniAdapter
+from quant_system.venues.perps.alt_perps import HyperliquidOmniAdapter
+from quant_system.venues.perps.alt_perps import KuCoinOmniAdapter, from_kucoin_futures_symbol, to_kucoin_futures_symbol
+from quant_system.venues.perps.registry import EXCHANGE_PROFILES, get_exchange_profile, get_omni_adapter
 from quant_system.runtime_config import (
     CRYPTO_VENUE_IDS,
     TRADFI_VENUE_IDS,

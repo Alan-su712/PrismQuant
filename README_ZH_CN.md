@@ -23,7 +23,7 @@ A [PRISM Studio](https://github.com/prismquant-studio) project · 基于 **Lumen
 [![Falsification Ledger: 0/35 Survived](https://img.shields.io/badge/证伪账本-0%2F35%20通过-E11D48.svg)](docs/CLAIMS_ZH.md)
 [![Supply Chain: Ed25519 Signed](https://img.shields.io/badge/发布签名-Ed25519%20可验签-10B981.svg)](docs/RELEASE_SIGNING.md)
 [![i18n: 8 Languages Web & CLI](https://img.shields.io/badge/i18n-8%20语种%20(Web%20%26%20CLI)-6366F1.svg)](docs/BEGINNER_TUTORIAL.md)
-[![AI Agents: MCP + 7 Clients](https://img.shields.io/badge/AI%20Agents-MCP%20%C2%B7%207%20Clients-7C3AED.svg)](ARCHITECTURE_ZH.md)
+[![AI Agents: MCP + 10 Clients](https://img.shields.io/badge/AI%20Agents-MCP%20%C2%B7%2010%20Clients-7C3AED.svg)](docs/AGENT_INTEGRATION_ZH.md)
 
 [60 秒零密钥证据链](#60-秒零密钥证据链) · [可复现性边界](#公开版与私有仓可复现性边界矩阵) · [系统架构](#系统架构) · [核心能力](#核心能力) · [快速开始](#快速开始) · [宣称与证据账本](docs/CLAIMS_ZH.md) · [文档索引](#文档索引)
 
@@ -55,17 +55,17 @@ python examples/quickstart_demo.py
 
 ---
 
-## 界面预览（Lumen OS · v0.13.0）
+## 界面预览（Lumen OS · v0.20.0）
 
-**PrismQuant v0.13.0** 零配置脱敏演示界面预览（合成模拟盘展示数据，**仅用于界面交互展示，不代表实盘或回测收益**；真实策略检验结果见下方 `0/35` 证伪账本）：
+**PrismQuant v0.20.0** 零配置脱敏演示界面预览（合成模拟盘展示数据，**仅用于界面交互展示，不代表实盘或回测收益**；真实策略检验结果见下方 `0/35` 证伪账本）：
 
-| 深色极光 · 美股总览、三大指数与 12 板块热力条（EN） | 浅色液态毛玻璃 · 美股总览与 12 板块热力条（简体中文） |
+| 3D 光学三棱镜零信任登录门户（Android 16 Material You · EN） | 深色 Material You · 美股总览、三大指数与 12 板块热力条（EN） |
 | :---: | :---: |
-| <img src="docs/assets/preview_v013_overview_dark_en.png" alt="PrismQuant v0.13.0 深色极光美股总览与 12 板块热力条" width="100%" /> | <img src="docs/assets/preview_v013_overview_light_zh.png" alt="PrismQuant v0.13.0 浅色液态毛玻璃美股总览与 12 板块热力条" width="100%" /> |
-| **独立一级风控中心 · 6 层防御矩阵（Risk Center · EN）** | **研究台 · 两阶段快速回测（Stage A vs Stage B · EN）** |
-| <img src="docs/assets/preview_v013_risk_center.png" alt="PrismQuant v0.13.0 独立一级风控中心" width="100%" /> | <img src="docs/assets/preview_v013_fast_backtest.png" alt="PrismQuant v0.13.0 两阶段快速回测与 Reality Gap 瀑布图" width="100%" /> |
-| **研究台 · 因子四维深度诊断矩阵（简体中文）** | **预测市场 · Polymarket Route A 事件曲面（EN）** |
-| <img src="docs/assets/preview_v013_factor_lab_4d.png" alt="PrismQuant v0.13.0 因子研究四维深度诊断矩阵" width="100%" /> | <img src="docs/assets/preview_v013_prediction_dark.png" alt="PrismQuant v0.13.0 预测市场 Route A 事件曲面" width="100%" /> |
+| <img src="docs/assets/preview_v020_login_3d_prism.png" alt="PrismQuant v0.20.0 3D 光学三棱镜零信任登录门户" width="100%" /> | <img src="docs/assets/preview_v020_overview_dark_en.png" alt="PrismQuant v0.20.0 深色 Material You 美股总览与 12 板块热力条" width="100%" /> |
+| **独立一级风控中心 · 3×2 全对称 6 层防御矩阵（Risk Center · EN）** | **研究台 · 12-KPI 诊断矩阵与自定义日期快速回测（Stage A vs Stage B · EN）** |
+| <img src="docs/assets/preview_v020_risk_center.png" alt="PrismQuant v0.20.0 独立一级风控中心" width="100%" /> | <img src="docs/assets/preview_v020_fast_backtest.png" alt="PrismQuant v0.20.0 两阶段快速回测与 12-KPI 矩阵" width="100%" /> |
+| **设置中心 · 自定义 / 第三方 `.py` 策略插件（AST 沙箱 · EN）** | **5 步交互式新手引导向导 · 0 API 沙盒与 CTA 起步（EN）** |
+| <img src="docs/assets/preview_v020_custom_strategy_settings.png" alt="PrismQuant v0.20.0 自定义 Python 策略插件与 AST 沙箱" width="100%" /> | <img src="docs/assets/preview_v020_onboarding_wizard.png" alt="PrismQuant v0.20.0 5 步交互式新手引导向导" width="100%" /> |
 
 ---
 
@@ -96,7 +96,7 @@ python examples/quickstart_demo.py
 | **研究操作系统** | **Lumen OS 1.0**：DuckDB L2/L3 本地富数据仓、防前视 Point-in-Time 硬锁、AST 安全因子实验室、真实逐笔 Footprint、4-State 因果 HMM、80/20 硬锁盲测与多折 Walk-Forward |
 | **多语言与交互终端** | Web 看板与 CLI 全面支持 **8 语种零刷新实时切换**（简中 / 繁中 / EN / 日本語 / 한국어 / Deutsch / Français / Español）、双层动态流光珠光白/深邃极光主题、真毛玻璃通知中心与多标签页渠道隔离 |
 | **安全与风控工程** | **PrismVault**（scrypt + AES-256-GCM + TOTP + HMAC 审计链）、子进程权限沙箱、全局 `KILL_SWITCH`、M1 多服务监督器、M3 30 天浸泡与实盘上线门禁 |
-| **AI 协作边界** | 原生 **STDIO MCP Server**（一键对接 Claude Code / Cursor / Codex 等 7 大客户端）+ 只读 AI 科研审稿官；**LLM 严禁接触实盘下单键** |
+| **AI 协作边界** | 原生 **STDIO MCP Server**（一键对接 Claude Code / Cursor / Codex / WorkBuddy / 阿里 Qoder / Kimi Code 等 **10 大客户端**）+ 只读 AI 科研审稿官；**LLM 严禁接触实盘下单键** |
 
 ---
 
@@ -340,7 +340,7 @@ PrismQuant 开源的是经得起实盘折腾的 **“造船厂”**，而不是�
    - 如需作为独立私有仓库分发，在自己包的 `pyproject.toml` 中声明 `[project.entry-points."prismquant.plugins"]`，`pip install` 后主内核自动挂载。
 2. **直连核心策略注册表、风控叠加层与两阶段队列仿真**
    - **美股策略扩展**：在 [`quant_system/strategy/registry.py`](quant_system/strategy/registry.py) 按 `StrategySpec` 契约注册严格因果纯函数 `target_fn(bars, held) -> dict[str, float]`；或参照 [`quant_system/strategy/lab_risk_overlay.py`](quant_system/strategy/lab_risk_overlay.py)（RMT Fisher-Rao / 十维流形 / OPRA GEX & SEC 8-K / Chronos 雪崩反挡车）接入只读风控阀门；
-   - **加密微结构 & 中高频研究**：直接对接 [`cta_engine.py`](quant_system/research_os/cta_engine.py) × [`ConvexityExecutionFSM`](quant_system/prism_core/alpha_x/execution_fsm.py)，并用 [`queue_sim_engine.py`](quant_system/prism_core/pulse_kernel/queue_sim_engine.py)（严格 Price-Time Priority 队列撮合）与 [`two_stage_sim.py`](quant_system/research_os/two_stage_sim.py) 做延迟注入与 Maker 排队成交仿真。
+   - **加密微结构 & 中高频研究**：直接对接 [`cta_engine.py`](quant_system/research_os/cta_engine.py) × [`ConvexityExecutionFSM`](quant_system/prism_core/alpha_x/execution_fsm.py)，并用 [`queue_sim.py`](quant_system/prism_core/alpha_x/queue_sim.py)（严格 Price-Time Priority 队列撮合）与 [`two_stage_sim.py`](quant_system/research_os/two_stage_sim.py) 做延迟注入与 Maker 排队成交仿真。
 3. **强制工程与统计回归门禁（本地 & CI 一条龙）**
    ```bash
    python scripts/check_module_contracts.py                               # 254 模块 AST 分层依赖 0 违规
@@ -368,7 +368,7 @@ GitHub 上充斥着大量给大模型套一层华丽前端、捏出几个“分�
 
 绝大多数开源量化仓库只挑一条好看的 45 度曲线贴在首页。PrismQuant 把失败档案原封不动公开在仓库里：
 
-- [`research/data_layer/guard.py`](research/data_layer/guard.py) 在 DuckDB 读取层物理锁死样本外红线（`<= 2024-12-31`），任何试图偷看 `2025+` 封存数据的脚本都会直接报错熔断。
+- [`quant_system/data/pit_guard.py`](quant_system/data/pit_guard.py) 在 DuckDB 读取层物理锁死样本外红线（`<= 2024-12-31`），任何试图偷看 `2025+` 封存数据的脚本都会直接报错熔断。
 - [`docs/research/STRATEGY_LIBRARY.md`](docs/research/STRATEGY_LIBRARY.md) 与机读账本 [`falsification_ledger.json`](docs/research/falsification_ledger.json) 留存了 7,974 行预注册实验（覆盖动量、SEC PIT 基本面、9 轮严格 Purged ML、176 万条 Form 4 内部人交易与 6 轮期权策略）；经过 6 道统计门槛与缩水夏普（DSR）惩罚后，**35 个假设全部证伪（0/35 通过）**。
 - 在 Polymarket 上实录 24 MB 真实 L2 盘口并逐笔核对 659 场快盘结算后，我们证伪了网传的“币安现货套利 5 分钟预测盘”——底层按 Chainlink 60s TWAP 结算（单点误判率 `8.74%`，算上动态费率与逆向选择为负期望），随即将代码彻底重构为慢盘做市与期权曲面定价。
 
@@ -412,24 +412,25 @@ PrismQuant 能帮你省掉数月重复造轮子与踩工程深坑的弯路，但
 
 ## 诚实成熟度披露
 
-- **可用于研究与模拟盘**：PIT 防前视加载器、H1–H35 证伪账本、**Lumen OS 1.0** 6 步量化研究流水线（含 Stage A vs Stage B 快速回测、因子四维深度诊断矩阵与影跑实盘候选队列）+ DuckDB L2/L3 富数据仓（含 Bybit/OKX 免 451 真实 Funding/OI）、美股/加密双市场 **Pure-Math CTA × Alpha-X v3** 模拟盘、**8 语种** Web/CLI 终端与独立下单终端、PrismVault 零信任金库、子进程插件沙箱、原生 MCP Server + 7 客户端技能包、SQLite WAL 审计事件索引、M1 监督器 / M3 浸泡门禁、以及 950+ 项全仓 Pytest 回归测试。
+- **可用于研究与模拟盘**：PIT 防前视加载器、H1–H35 证伪账本、**Lumen OS 1.0** 6 步量化研究流水线（含 2×6 12-KPI 诊断条、自定义日期极速 Stage A vs Stage B 回测、因子四维深度诊断矩阵与影跑实盘候选队列）+ DuckDB L2/L3 富数据仓（含 Bybit/OKX 免 451 真实 Funding/OI）、美股/加密双市场 **Pure-Math CTA × Alpha-X v3** 模拟盘 + **自定义 / 第三方 `.py` 策略插件体系（强制 AST 安全沙箱 + 防未来函数扫描）**、**8 语种** Web/CLI 终端与 **双 UI 设计风格（Android 16 Material You / 经典流光玻璃）**、60fps 3D 光学三棱镜零信任登录门户（防删文件篡改锁 + Authenticator 在线重置 / 恢复出厂设置）、5 步新手引导与《量化科普手册》、**3×2 全对称 6 层风控中心**、独立下单终端（美股 23H 夜盘实时合并 + 实盘 1 键快速下单）、PrismVault 零信任金库、原生 MCP Server + **10 端 AI 客户端**、SQLite WAL 审计事件索引与全仓 Pytest 回归门禁。
 - **实盘路由（实验阶段，默认关闭）**：所有实盘委托路径默认锁定为模拟盘。投入真金白银前请至少连续运行 **30–90 天**模拟盘前向浸泡（`pquant soak status`），核验真实滑点与回撤，并通过 `pquant go-live check` 全项门禁。
-- **v0.13.0 已知边界**：(1) 加密渠道中仅 Binance / Bybit / OKX 经过实盘对抗验证；Bitget 暂不支持远端校验提现权限故默认锁实盘；Gate.io / KuCoin 未实现交易所端止损默认禁实盘；Hyperliquid 为只读，Alpaca / Tradier 为客户端级接入。(2) Binance 私有用户数据流（只读对账，绝不发单）与定期交易所-本地仓位对账已实现且默认关闭（可在配置中开启）。(3) `deploy/cloud-executor/` 仅提供部署脚手架与签名控制面模板，未随包发布云端执行守护进程。(4) 无本地 DuckDB 真实数据时 Lumen OS 降级为合成演示数据，该模式下严禁晋级冠军配方或发出实盘提案。(5) 工作区 `.prismquant/plugins/` 下用户插件默认不自动执行，需显式设置 `PRISMQUANT_TRUST_USER_PLUGINS=1`。
+- **v0.20.0 已知边界**：(1) 加密渠道中仅 Binance / Bybit / OKX 经过实盘对抗验证；Bitget 暂不支持远端校验提现权限故默认锁实盘；Gate.io / KuCoin 未实现交易所端止损默认禁实盘；Hyperliquid 为只读，Alpaca / Tradier 为客户端级接入。(2) Binance 私有用户数据流（只读对账，绝不发单）与定期交易所-本地仓位对账已实现且默认关闭（可在配置中开启）。(3) `deploy/cloud-executor/` 仅提供部署脚手架与签名控制面模板，未随包发布云端执行守护进程。(4) 无本地 DuckDB 真实数据时 Lumen OS 降级为合成演示数据，该模式下严禁晋级冠军配方或发出实盘提案。(5) 工作区 `.prismquant/plugins/` 下用户插件默认不自动执行，需显式设置 `PRISMQUANT_TRUST_USER_PLUGINS=1`；`runtime/user_strategies/` 下自定义 `.py` 策略须通过 AST 安全与防未来函数安检且默认 `paper_only`。
 
 ---
 
 ## 文档索引
 
-### 核心阅读文件（v0.13.0 · 中英双语）
+### 核心阅读文件（v0.20.0 · 中英双语）
 
 | # | 文档主题 | 中文版 | English | 内容摘要 |
 | :-: | :--- | :--- | :--- | :--- |
-| 1 | **资产盘点** | [`docs/ASSET_INVENTORY_ZH.md`](docs/ASSET_INVENTORY_ZH.md) | [`docs/ASSET_INVENTORY.md`](docs/ASSET_INVENTORY.md) | 28 子包 / 257 模块、9 前端 JS、42 条 CLI 命令、11 渠道成熟度与 950+ 测试门禁全景 |
-| 2 | **快速开始** | [`docs/QUICK_START_ZH.md`](docs/QUICK_START_ZH.md) | [`docs/QUICK_START.md`](docs/QUICK_START.md) | 5 分钟零密钥本地启动、演示仓、快速回测、一键部署影跑与导出实盘候选包 |
+| 1 | **资产盘点** | [`docs/ASSET_INVENTORY_ZH.md`](docs/ASSET_INVENTORY_ZH.md) | [`docs/ASSET_INVENTORY.md`](docs/ASSET_INVENTORY.md) | 25 子包 / 198 受控模块、9 前端 JS、1,044 语种键、自定义 `.py` 策略插件与 38+ CLI 指令全景 |
+| 2 | **快速开始** | [`docs/QUICK_START_ZH.md`](docs/QUICK_START_ZH.md) | [`docs/QUICK_START.md`](docs/QUICK_START.md) | 5 分钟零密钥启动、5 步新手引导、自定义 `.py` 策略导入、快速回测与 10 端 MCP 导出 |
 | 3 | **数据说明** | [`docs/DATA_SPECIFICATION_ZH.md`](docs/DATA_SPECIFICATION_ZH.md) | [`docs/DATA_SPECIFICATION.md`](docs/DATA_SPECIFICATION.md) | DuckDB `rich_bars` 表结构、L0–L3 富度分级、PIT 防泄漏、合成数据红线与 SQLite WAL 索引 |
-| 4 | **Agent 接入** | [`docs/AGENT_INTEGRATION_ZH.md`](docs/AGENT_INTEGRATION_ZH.md) | [`docs/AGENT_INTEGRATION.md`](docs/AGENT_INTEGRATION.md) | 原生 STDIO MCP Server (`pquant mcp`)、10 个工具权限、7 大 AI 客户端一键配置与审批队列 |
+| 4 | **Agent 接入** | [`docs/AGENT_INTEGRATION_ZH.md`](docs/AGENT_INTEGRATION_ZH.md) | [`docs/AGENT_INTEGRATION.md`](docs/AGENT_INTEGRATION.md) | 原生 STDIO MCP Server (`pquant mcp`)、10 个工具权限、10 大 AI 客户端一键配置与审批队列 |
 | 5 | **免责声明** | [`docs/DISCLAIMER_ZH.md`](docs/DISCLAIMER_ZH.md) | [`docs/DISCLAIMER.md`](docs/DISCLAIMER.md) | Apache-2.0 免担保、非投资建议、各市场/杠杆/预言机风险与操作者合规边界 |
 | 6 | **数据源接入** | [`docs/DATA_SOURCES_ZH.md`](docs/DATA_SOURCES_ZH.md) | [`docs/DATA_SOURCES.md`](docs/DATA_SOURCES.md) | Schwab OAuth2（7 天预警与 5×23）、Yahoo、IBKR、Binance/Bybit/OKX、Polymarket、Deribit 与 SEC 8-K |
+| 7 | **量化新手科普手册** | [`docs/QUANT_BEGINNER_GUIDE.md`](docs/QUANT_BEGINNER_GUIDE.md) | [`docs/BEGINNER_TUTORIAL_EN.md`](docs/BEGINNER_TUTORIAL_EN.md) | 从零看懂截面/时序、盘口与订单流、因子 IC/ICIR、CTA 风控与自定义策略编写 |
 
 ### 架构、治理与操作手册
 

@@ -99,4 +99,37 @@ prismquant health
 
 ---
 
+## 六、本地 Web 控制台核心交互指南（`http://127.0.0.1:8770/`）
+
+1. **首次启动 5 步交互式引导向导（Onboarding Wizard）**：
+   - 全新工作区打开看板时自动唤起，依次完成：**启动模式选择**（**0 API 极速体验模式 Zero-API Sandbox** vs **券商与实盘 API 接入模式 Broker & Live API**）→ **可选本地管理员账户设置** → **券商与 AI 网关配置** → **创建首个 CTA 策略** → **阅读新手量化知识科普手册**。
+   - 内置科普手册原文位于 [`docs/QUANT_BEGINNER_GUIDE.md`](QUANT_BEGINNER_GUIDE.md)，随时可在 **设置 → 手册与指南 → 新手量化知识科普手册** 中重温截面/时序分析、盘口/Footprint/OFI、因子 `RankIC`/`ICIR`/`t` 值/半衰期、CTA 与六层风控。
+2. **双 UI 设计风格零刷新切换（Dual UI Style Switcher）**：
+   - 在 **设置 → 常规与外观** 中可一键零刷新切换 **Android 16 Material You（M3 Expressive）**（默认）与 **Classic Aurora Glass（经典极光毛玻璃）**，选择自动通过 `localStorage` 跨标签页持久化。
+3. **可选本地管理员账户与登录锁屏（Optional Local Admin Auth）**：
+   - 本机 `localhost` 默认**免登录零摩擦直进**；如需防止他人操作本机终端，可在引导向导或设置中一键开启管理员账户锁屏（`/api/auth/{status,setup,login,logout}`，加盐 `hashlib.scrypt` + `HttpOnly; SameSite=Strict` 会话 Cookie + 连续 5 次错误锁定 60 秒），并支持点击顶栏锁屏按钮随时锁定会话。
+4. **独立交易终端增强（Independent Trading Terminal）**：
+   - **会话级一键极速实盘下单（1-Click Fast Live Order）**：实盘通道提供可选开关（须通过行内二次确认方可开启，仅限当前浏览器会话有效）；开启后跳过重复的二步确认弹窗，但**全部 4 道后端硬风控门禁与单笔金额上限仍然严格强制执行**，且每笔极速实盘委托在审计日志中显式标注 `fast_order: true`。
+   - **Schwab 23H 盘前/盘后/夜盘实时报价**：`TradingTerminalService` 在美股扩展时段优先合并 Schwab `extended` 实时盘口，保障夜盘 NBBO、时间戳与尾根 1m K 线持续实时刷新。
+5. **6 层风控指挥中心（3×2 全对称布局）**：
+   - 全部 3 个范围（**全市场 All Markets**、**美股现货 US Equities**、**加密合约 Crypto Perps**）均渲染完整的 **3×2 六层网格**（美股域含 **US 23H Extended-Hours Guard**，加密域含 **Crypto Vol, Carry & Regime Gate**），下方衔接全宽无空白缝隙的持仓敞口矩阵与实时拦截审计流。
+6. **设置 → 策略库 CTA 策略指南与研究台加速**：
+   - 内置 **保守防御 / 均衡全天候 / 积极动量** 三套 CTA 预设及可视化参数控件：`cta_profile`、`cta_lookback_days`、`cta_target_vol_pct`、`cta_rebalance_bars`、`cta_turnover_buffer`、`cta_corr_cluster_damping`。
+   - 研究台配备 **2×6 12-KPI 遥测带**、**自定义起止日期范围** 与加速版两阶段快速回测（Stage A vs Stage B）。
+
+---
+
+## 七、本地 AI Agent 与 10 客户端 STDIO MCP 集成
+
+PrismQuant 内置标准 STDIO MCP Server，支持一键为全部 **10 大本地 AI 客户端**（`claude-code`、`cursor`、`opencode`、`antigravity`、`codex`、`pi`、`deepseek-harness`、`workbuddy`、`qoder`、`kimi-code`）导出 MCP 配置文件与通用 `SKILL.md`（详见 [`docs/AGENT_INTEGRATION_ZH.md`](AGENT_INTEGRATION_ZH.md)）：
+
+| 功能 | 标准 CLI 命令 | 说明 |
+| :--- | :--- | :--- |
+| **启动只读 STDIO MCP Server（默认）** | `prismquant mcp` | 默认 Tier-0 严格只读，零实盘发单权限 |
+| **启动含模拟盘调参的 MCP Server** | `prismquant mcp --allow-paper-write` | 解锁 Tier-1 非实盘参数热调与插件启停（实盘仍仅限提案或急停） |
+| **一键导出全部 10 客户端配置 + `SKILL.md`** | `prismquant agent init --client all` | 输出至 `.prismquant/agents/`（含 WorkBuddy / 阿里 Qoder / Kimi Code 等 10 家） |
+| **导出单个指定客户端配置** | `prismquant agent init --client workbuddy` | `--client` 可选 `claude-code`、`cursor`、`opencode`、`antigravity`、`codex`、`pi`、`deepseek-harness`、`workbuddy`、`qoder`、`kimi-code` |
+
+---
+
 > **重要提醒**：在开启任何渠道（美股 / 加密永续 / Polymarket 预测市场）的真实资金自动交易前，**必须完整阅读 [`docs/LIVE_TRADING_MANUAL.md`](LIVE_TRADING_MANUAL.md)**。

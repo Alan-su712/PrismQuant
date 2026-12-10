@@ -17,15 +17,14 @@ import pytest
 
 from quant_system.broker.base import BrokerError
 from quant_system.broker.schwab_client import SchwabClient
-from quant_system.crypto_derivs.binance_omni_client import BinanceFuturesClient
+from quant_system.venues.perps.binance_perp import BinanceFuturesClient
 from quant_system.crypto_derivs.futures_paper_broker import FuturesPaperBroker, run_futures_paper_cycle
 from quant_system.dashboard.server import create_server
 from quant_system.engine.journal import Journal
-from quant_system.experimental.dealer_gex_rnd import load_symbol_chain_or_synthetic
 from quant_system.llm.provider_gateway import call_chat_completion, resolve_llm_runtime
-from quant_system.prism_core.exchanges.base import format_step_value, quantize_step
-from quant_system.prism_core.exchanges.bybit_adapter import BybitOmniAdapter
-from quant_system.prism_core.exchanges.okx_adapter import OKXOmniAdapter, format_okx_timestamp
+from quant_system.venues.perps.base import format_step_value, quantize_step
+from quant_system.venues.perps.bybit_perp import BybitOmniAdapter
+from quant_system.venues.perps.okx_perp import OKXOmniAdapter, format_okx_timestamp
 from quant_system.prism_core.realtime.mtm_service import extract_live_crypto_marks, overlay_crypto_realtime_mtm
 from quant_system.prism_core.realtime.ws_stream import _parse_ws_server_frame_ex, parse_ws_server_frame
 from quant_system.runtime_config import UserRuntimeConfig, load_runtime_config, save_runtime_config
@@ -673,14 +672,6 @@ def test_llm_gateway_helpers_boolean_config_and_audit_pipe_hygiene(tmp_path: Pat
     assert "|" not in rec["event"]
     assert "\n" not in rec["event"]
     assert chain.verify_chain()["valid"] is True
-
-    sub_dir = tmp_path / "options_dir"
-    (sub_dir / "2026-11-30").mkdir(parents=True)
-    gex_df, gex_src, _ = load_symbol_chain_or_synthetic("../../escape", options_dir=sub_dir)
-    assert gex_src == "parametric_fallback"
-    assert not gex_df.empty
-    assert "/" not in str(gex_df["underlying"].iloc[0])
-    assert ".." not in str(gex_df["underlying"].iloc[0])
 
     j_dir = tmp_path / "journal_logs"
     j = Journal(j_dir)

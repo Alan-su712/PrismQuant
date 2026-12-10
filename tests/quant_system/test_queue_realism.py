@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import pytest
 
-from quant_system.prism_core.pulse_kernel.queue_sim_engine import (
+from quant_system.prism_core.alpha_x.queue_sim import (
     QueueAwarePerpSimulator,
     summarize_fill_events,
 )

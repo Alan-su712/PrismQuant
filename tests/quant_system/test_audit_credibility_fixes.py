@@ -4,74 +4,39 @@ from __future__ import annotations
 
 import hashlib
 import json
-import math
 import threading
 import tomllib
 import urllib.request
-from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-import numpy as np
 import pytest
 
 import prismquant
 import quant_system
-from quant_system.backtest.alpha_stock_swing_backtest import simulate_alpha_backtest
-from quant_system.calendar import ET
 from quant_system.crypto_derivs.futures_risk_guard import FuturesRiskGuard
 from quant_system.dashboard.server import create_server
-from quant_system.data.bars import Bar
-from quant_system.experimental.rough_signature import estimate_rough_hurst
 from quant_system.prediction.combinatorial_arb import scan_monotonicity_arbs
 from quant_system.prism_core.alpha_x.execution_fsm import (
     MAKER_FEE_RATE,
     TAKER_FEE_RATE,
     ConvexityExecutionFSM,
 )
-from quant_system.prism_core.exchanges.bybit_adapter import BybitOmniAdapter
+from quant_system.venues.perps.bybit_perp import BybitOmniAdapter
 from quant_system.security.audit_chain import TamperEvidentAuditChain
 from quant_system.settings_service import VERSION_DISPLAY
-from quant_system.strategy.alpha_stock_swing import AlphaParams
-from quant_system.tradfi_kernel.ast_engine import (
-    PanelTensorContext,
-    _op_pit_gate,
-    compile_expression,
-)
 from quant_system.venues.base import BrokerError
 
 
 def test_version_unity_across_pyproject_and_packages() -> None:
-    """P0-5: pyproject.toml、quant_system、prismquant 与显示版本号必须严格统一为 0.13.0。"""
+    """P0-5: pyproject.toml、quant_system、prismquant 与显示版本号必须严格统一为 0.20.0。"""
     root = Path(__file__).resolve().parents[2]
     pyproject = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
-    assert pyproject["project"]["version"] == "0.13.0"
-    assert quant_system.__version__ == "0.13.0"
-    assert prismquant.__version__ == "0.13.0"
-    assert prismquant.__version_display__ == "v0.13.0"
-    assert VERSION_DISPLAY == "v0.13.0"
-
-
-def test_pit_gate_rejects_zero_lag_and_accepts_positive_lag() -> None:
-    """P0-1: PitGate(x, 0) 必须在编译期与算子期双层报错，PitGate(x, 1) 严格滞后 1 bar。"""
-    with pytest.raises(ValueError):
-        compile_expression("PitGate($close, 0)")
-
-    arr = np.array([[10.0], [20.0], [30.0], [40.0]], dtype=np.float64)
-    with pytest.raises(ValueError, match="lag_bars >= 1"):
-        _op_pit_gate(arr, 0)
-
-    expr = compile_expression("PitGate($close, 1)")
-    ctx = PanelTensorContext(
-        fields={"close": arr},
-        timestamps=("2024-01-02", "2024-01-03", "2024-01-04", "2024-01-05"),
-        symbols=("AAPL",),
-    )
-    out = expr.evaluate(ctx)
-    assert np.isnan(out[0, 0])
-    assert out[1, 0] == pytest.approx(10.0)
-    assert out[2, 0] == pytest.approx(20.0)
-    assert out[3, 0] == pytest.approx(30.0)
+    assert pyproject["project"]["version"] == "0.20.0"
+    assert quant_system.__version__ == "0.20.0"
+    assert prismquant.__version__ == "0.20.0"
+    assert prismquant.__version_display__ == "v0.20.0"
+    assert VERSION_DISPLAY == "v0.20.0"
 
 
 def test_audit_chain_detects_tail_truncation_clear_delete_and_v1_downgrade(tmp_path: Path) -> None:
@@ -281,86 +246,6 @@ def test_combinatorial_arb_blocks_cross_type_barrier_vs_expiry_false_arb() -> No
     assert arbs[0]["arb_type"] == "STRIKE_MONOTONICITY"
 
 
-def _synth_rough_vol_returns(n: int, hurst: float, seed: int) -> np.ndarray:
-    """生成真实 Gatheral-Jaisson-Rosenbaum 粗糙波动率收益序列 r_t = sigma_0 * exp(B_t^H) * eps_t。"""
-    idx = np.arange(1, n + 1, dtype=np.float64)
-    cov = 0.5 * (
-        np.power(idx[:, None], 2.0 * hurst)
-        + np.power(idx[None, :], 2.0 * hurst)
-        - np.power(np.abs(idx[:, None] - idx[None, :]), 2.0 * hurst)
-    )
-    chol = np.linalg.cholesky(cov + 1e-12 * np.eye(n))
-    rng = np.random.default_rng(seed)
-    scale = 0.55 / (3.0 ** hurst)
-    lv = (chol @ rng.standard_normal(n)) * scale
-    lv = lv - float(np.mean(lv))
-    return 0.015 * np.exp(lv) * rng.standard_normal(n)
-
-
-def test_estimate_rough_hurst_distinguishes_rough_brownian_and_persistent_fbm() -> None:
-    """P1-4: 粗糙波动率 Hurst 估计器必须在 GJR 合成波动率过程上清晰恢复 H=0.10/0.50/0.85，告别旧版 ~0.41 常数失真。"""
-    h_rough = float(np.mean([estimate_rough_hurst(_synth_rough_vol_returns(600, 0.10, seed=s))[0] for s in range(10)]))
-    h_bm = float(np.mean([estimate_rough_hurst(_synth_rough_vol_returns(600, 0.50, seed=s + 50))[0] for s in range(10)]))
-    h_pers = float(np.mean([estimate_rough_hurst(_synth_rough_vol_returns(600, 0.85, seed=s + 100))[0] for s in range(10)]))
-
-    assert h_rough < 0.25, f"粗糙波动率 H=0.10 估计失真: {h_rough}"
-    assert 0.38 < h_bm < 0.68, f"布朗波动率 H=0.50 估计失真: {h_bm}"
-    assert h_pers > 0.72, f"持续波动率 H=0.85 估计失真: {h_pers}"
-    assert h_rough < h_bm < h_pers
-    assert (h_pers - h_rough) > 0.50
-
-
-def _make_trend_bars(
-    symbol: str,
-    n_days: int,
-    *,
-    start: date,
-    daily_growth: float,
-    base_price: float = 100.0,
-    wiggle: float = 0.0,
-) -> list[Bar]:
-    out: list[Bar] = []
-    px = base_price
-    cur = start
-    added = 0
-    while added < n_days:
-        if cur.weekday() < 5:
-            # 周期性呼吸回踩避免单调拉升导致 RSI(5) == 100 被追高过滤器屏蔽
-            step_ret = daily_growth + (wiggle * math.sin(added * 1.15))
-            o = px
-            c = px * (1.0 + step_ret)
-            h = max(o, c) * 1.006
-            l = min(o, c) * 0.994
-            ts = datetime(cur.year, cur.month, cur.day, 16, 0, tzinfo=ET).astimezone(timezone.utc)
-            out.append(Bar(symbol=symbol, timestamp=ts, open=o, high=h, low=l, close=c, volume=5_000_000.0))
-            px = c
-            added += 1
-        cur += timedelta(days=1)
-    return out
-
-
-def test_alpha_backtest_liquidates_delisted_holding_and_frees_slot() -> None:
-    """P1-2: DS2/Alpha 回测遇到持仓股停牌或收购退市（连续缺失 >= 5 交易日）时必须强平清算并释放槽位。"""
-    start = date(2022, 1, 3)
-    qqq = _make_trend_bars("QQQ", 140, start=start, daily_growth=0.0018, base_price=300.0, wiggle=0.004)
-    # 领涨股在第 95 个交易日后突然停止报价（模拟退市/收购退市）
-    delisted_full = _make_trend_bars("DELISTX", 95, start=start, daily_growth=0.0045, base_price=50.0, wiggle=0.012)
-    # 另一只慢一点的正常存活股票，供退市释放槽位后验证现金与交易流畅
-    survivor = _make_trend_bars("ALIVE", 140, start=start, daily_growth=0.0028, base_price=80.0, wiggle=0.010)
-
-    eval_start_day = qqq[70].timestamp.astimezone(ET).date()
-    res = simulate_alpha_backtest(
-        {"QQQ": qqq, "DELISTX": delisted_full, "ALIVE": survivor},
-        params=AlphaParams(max_positions=1),
-        universe=("DELISTX", "ALIVE"),
-        start_date=eval_start_day,
-        cost_bps=10.0,
-    )
-    assert res["exit_counts"].get("DELISTED_LIQUIDATION", 0) >= 1
-    assert res["n_trades"] >= 1
-    assert math.isfinite(res["final_usd"]) and res["final_usd"] > 0.0
-
-
 def test_alpha_x_partial_tp_charges_taker_fee(tmp_path: Path) -> None:
     """P1-3a: Alpha-X 40% 市价部分止盈减仓必须按 TAKER_FEE_RATE 计费，不再错记为 MAKER_FEE_RATE。"""
     fsm = ConvexityExecutionFSM(
@@ -540,29 +425,6 @@ def test_vault_permanent_unseal_persists_across_restart_and_never_locks_after_24
     v5 = SovereignVault(vault_path=vault_path)
     assert v5.status(now=t_7d_start + 3 * 86_400.0)["sealed"] is False
     assert v5.status(now=t_7d_start + 8 * 86_400.0)["sealed"] is True
-
-
-def test_wasserstein_ndtri_numpy_fallback_matches_scipy() -> None:
-    """P0: wasserstein_manifold._ndtri_numpy 纯 NumPy 兜底与 scipy.special.ndtri 最大误差必须 < 1e-8。"""
-    from quant_system.experimental.wasserstein_manifold import _ndtri_numpy, ndtri
-
-    grid = np.linspace(1e-6, 1.0 - 1e-6, 2000, dtype=np.float64)
-    approx = _ndtri_numpy(grid)
-    ref = ndtri(grid)
-    assert np.all(np.isfinite(approx))
-    assert float(np.max(np.abs(approx - ref))) < 1e-8
-
-
-def test_estimate_rough_hurst_clamps_extreme_amplitudes_without_overflow_warning() -> None:
-    """P1: 极端大幅值收益序列输入 estimate_rough_hurst 时绝不产生 float64 overflow RuntimeWarning。"""
-    import warnings
-
-    extreme = np.array([1e200, -1e200, 1e180, -1e180] * 15, dtype=np.float64)
-    with warnings.catch_warnings():
-        warnings.simplefilter("error", RuntimeWarning)
-        h, interm = estimate_rough_hurst(extreme)
-    assert 0.05 <= h <= 0.95
-    assert 0.0 <= interm <= 2.0
 
 
 def test_execution_fsm_target_tp_full_charges_conservative_taker_fee(tmp_path: Path) -> None:

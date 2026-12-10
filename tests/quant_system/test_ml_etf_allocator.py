@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 
 import numpy as np
 
@@ -79,13 +78,6 @@ def test_online_from_bars_short_and_long_history():
     X = np.random.default_rng(1).normal(size=(120, len(ETF_FEATURE_NAMES)))
     y = np.random.default_rng(2).normal(size=120)
     assert np.allclose(predict_etf_models(fit_etf_models(X, y), X), predict_etf_models(fit_etf_models(X, y), X))
-
-
-def test_audit_uses_guard_and_no_holdout():
-    src = Path("research/archive_audits/ml_etf_allocator_audit.py").read_text(encoding="utf-8")
-    assert "ensure_parquet_max" in src
-    code = "\n".join(l for l in src.splitlines() if not l.strip().startswith("#"))
-    assert "holdout/" not in code.replace("绝不读取 holdout/", "").replace("没有打开 `holdout/`", "")
 
 
 def test_params_are_registered_values():

@@ -301,7 +301,7 @@ def test_crypto_klines_fallback_on_http_451_to_binance_vision_and_tradfi_mirror(
             raise RuntimeError("HTTP Error 451: Unavailable For Legal Reasons")
 
     monkeypatch.setattr(
-        "quant_system.prism_core.exchanges.registry.get_omni_adapter",
+        "quant_system.venues.perps.registry.get_omni_adapter",
         lambda venue, secrets_path=None: _GeoBlockedAdapter(),
     )
 

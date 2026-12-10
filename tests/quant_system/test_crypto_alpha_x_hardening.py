@@ -20,7 +20,7 @@ from quant_system.prism_core.alpha_x.execution_fsm import (
     build_attribution_report,
 )
 from quant_system.prism_core.alpha_x.regime_router import AlphaXSignal
-from quant_system.prism_core.exchanges.base import ExchangeProfile, OrderBookImbalance
+from quant_system.venues.perps.base import ExchangeProfile, OrderBookImbalance
 from quant_system.runtime_config import UserRuntimeConfig, save_runtime_config
 
 

@@ -216,11 +216,13 @@ def _load_project_manuals() -> dict[str, Any]:
     live_en_path = repo_root / "docs" / "LIVE_TRADING_MANUAL_EN.md"
     tut_path = repo_root / "docs" / "BEGINNER_TUTORIAL.md"
     tut_en_path = repo_root / "docs" / "BEGINNER_TUTORIAL_EN.md"
+    quant_guide_path = repo_root / "docs" / "QUANT_BEGINNER_GUIDE.md"
     user_md = user_path.read_text(encoding="utf-8") if user_path.is_file() else ""
     live_md = live_path.read_text(encoding="utf-8") if live_path.is_file() else ""
     live_md_en = live_en_path.read_text(encoding="utf-8") if live_en_path.is_file() else live_md
     tut_md = tut_path.read_text(encoding="utf-8") if tut_path.is_file() else ""
     tut_md_en = tut_en_path.read_text(encoding="utf-8") if tut_en_path.is_file() else tut_md
+    quant_guide_md = quant_guide_path.read_text(encoding="utf-8") if quant_guide_path.is_file() else ""
     root_str = str(repo_root)
     cli_exe = repo_root / ".venv" / "Scripts" / "prismquant.exe"
     cli_installed = cli_exe.is_file()
@@ -238,6 +240,9 @@ def _load_project_manuals() -> dict[str, Any]:
                 {"label": "仅启动本机网页看板", "label_en": "Launch Web Dashboard Only", "cmd": "prismquant dashboard --open", "win_cmd": _w("dashboard --open"), "desc": "监听 127.0.0.1:8770（含预测市场 1s 自治巡检）", "desc_en": "Listens on 127.0.0.1:8770 (includes 1s Prediction Market autopilot)"},
                 {"label": "仅启动模拟盘引擎", "label_en": "Run Paper Engine Only", "cmd": "prismquant paper", "win_cmd": _w("paper"), "desc": "按当前所选渠道/策略运行模拟盘", "desc_en": "Runs the paper trading engine for the active venue and strategy"},
                 {"label": "启动 7×24 加密合约模拟盘", "label_en": "Run 7x24 Crypto Perps Paper", "cmd": "prismquant crypto-paper --interval 30", "win_cmd": _w("crypto-paper --interval 30"), "desc": "Alpha-X 逐仓多空模拟引擎", "desc_en": "Alpha-X isolated-margin long/short perpetuals simulation engine"},
+                {"label": "一键启动看板 + 全市场模拟盘", "label_en": "Launch Dashboard + All-Markets Paper", "cmd": "prismquant up --all-markets", "win_cmd": _w("up --all-markets"), "desc": "同时启动 8770 看板、美股与加密模拟盘（零 API 亦可直接体验）", "desc_en": "Starts the 8770 dashboard with both US Equities and Crypto paper engines (zero-API ready)"},
+                {"label": "启动本地 AI Agent MCP 桥接", "label_en": "Start Local AI Agent STDIO MCP Bridge", "cmd": "prismquant mcp", "win_cmd": _w("mcp"), "desc": "为 Claude Code / Cursor / WorkBuddy / Qoder / Kimi Code 等 10 端提供标准 JSON-RPC 2.0 MCP 服务", "desc_en": "Standard JSON-RPC 2.0 STDIO MCP bridge for all 10 local AI Agent clients"},
+                {"label": "导出 10 端 Agent MCP 配置与 SKILL.md", "label_en": "Export 10-Client MCP Configs & SKILL.md", "cmd": "prismquant agent init --client all", "win_cmd": _w("agent init --client all"), "desc": "一键生成全部 10 款本地 AI 编程客户端 MCP 配置包与指令集", "desc_en": "Exports MCP config bundles and SKILL.md for all 10 local AI Agent clients"},
                 {"label": "打开交互式 CLI 操作台", "label_en": "Open Interactive CLI Console", "cmd": "prismquant console", "win_cmd": _w("console"), "desc": "REPL + Live TUI 开发者终端（内置 commands / schwab auth / live-manual）", "desc_en": "REPL + Live TUI developer console (built-in commands / schwab auth / live-manual)"},
             ],
         },
@@ -269,11 +274,13 @@ def _load_project_manuals() -> dict[str, Any]:
         "user_manual_path": "docs/USER_MANUAL.md",
         "tutorial_path": "docs/BEGINNER_TUTORIAL.md",
         "tutorial_path_en": "docs/BEGINNER_TUTORIAL_EN.md",
+        "quant_guide_path": "docs/QUANT_BEGINNER_GUIDE.md",
         "live_manual_path": "docs/LIVE_TRADING_MANUAL.md",
         "live_manual_path_en": "docs/LIVE_TRADING_MANUAL_EN.md",
         "user_manual_md": user_md,
         "tutorial_md": tut_md,
         "tutorial_md_en": tut_md_en,
+        "quant_guide_md": quant_guide_md,
         "live_manual_md": live_md,
         "live_manual_md_en": live_md_en,
         "cli_commands": cli_commands,

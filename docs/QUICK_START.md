@@ -1,9 +1,9 @@
-# PrismQuant v0.13.0 — Quick Start Guide
+# PrismQuant v0.20.0 — Quick Start Guide
 
 > [<- Back to README](../README.md) | **English** · [简体中文](QUICK_START_ZH.md)  
-> Related Docs: [Asset & Module Inventory](ASSET_INVENTORY.md) · [Data Specification & PIT Boundaries](DATA_SPECIFICATION.md) · [Go-Live Runbook](GO_LIVE_RUNBOOK.md) · [Claims & Evidence Ledger](CLAIMS.md)
+> Related Docs: [Asset & Module Inventory](ASSET_INVENTORY.md) · [Quant Beginner Handbook](QUANT_BEGINNER_GUIDE.md) · [Agent & MCP Integration](AGENT_INTEGRATION.md) · [Data Specification & PIT Boundaries](DATA_SPECIFICATION.md) · [Go-Live Runbook](GO_LIVE_RUNBOOK.md) · [Claims & Evidence Ledger](CLAIMS.md)
 
-Get **PrismQuant v0.13.0** (`prismquant-os`, Apache License 2.0) running locally in under 5 minutes with **zero exchange API keys, zero cloud accounts, and zero local LLM dependencies**.
+Get **PrismQuant v0.20.0** (`prismquant-os`, Apache License 2.0) running locally in under 5 minutes with **zero exchange API keys, zero cloud accounts, and zero local LLM dependencies**.
 
 ---
 
@@ -36,7 +36,7 @@ Verify the CLI installation (`pquant` and `prismquant` are aliases):
 
 ```bash
 pquant --version
-# Expected: pquant 0.13.0
+# Expected: pquant 0.20.0
 ```
 
 ---
@@ -74,11 +74,17 @@ pquant service logs --name dashboard --tail 50
 pquant service stop
 ```
 
-### Step 3: Open the Local Web Views
+### Step 3: Open the Local Web Views & 5-Step Onboarding Wizard
 
 - **Main Terminal**: `http://127.0.0.1:8770/`
-  - Supports strict per-tab venue isolation: open `http://127.0.0.1:8770/?venue=schwab` (US Equities) side-by-side with `http://127.0.0.1:8770/?venue=binance` (Crypto).
-  - Switch between 8 UI languages (`EN`, `ZH-CN`, `ZH-TW`, `JA`, `KO`, `DE`, `FR`, `ES`) and light/dark themes without reloading.
+  - **First-Run 5-Step Interactive Onboarding Wizard**: On fresh installs, PrismQuant auto-launches a guided setup wizard covering:
+    1. **Launch Mode**: Choose **Zero-API Sandbox** (zero keys, public feeds + local DuckDB demo warehouse + `$10,000` paper account) or **Broker & Live API** (connect Schwab / IBKR / Binance / Bybit / OKX while staying safely in paper mode until PrismVault is manually unlocked).
+    2. **Optional Local Admin Account & Login Lock**: Localhost stays zero-login by default; optionally enable a local username/password lock screen (`hashlib.scrypt` + `HttpOnly; SameSite=Strict` session cookies + brute-force lockout + topbar quick lock button).
+    3. **Broker & AI Gateway Setup**: Configure optional brokerage credentials or read-only LLM gateways.
+    4. **First CTA Strategy Creation**: Pick a built-in **Conservative / Balanced / Aggressive** CTA starter preset (also editable anytime in **Settings → Strategy Library** with `cta_profile`, `cta_lookback_days`, `cta_target_vol_pct`, `cta_rebalance_bars`, `cta_turnover_buffer`, and `cta_corr_cluster_damping`).
+    5. **Quant Beginner Handbook**: Opens the embedded [`docs/QUANT_BEGINNER_GUIDE.md`](QUANT_BEGINNER_GUIDE.md) (also available anytime under **Settings → Manuals → Quant Knowledge Handbook**) explaining cross-sectional vs. time-series analysis, orderbook/Footprint/OFI data, factor metrics (`RankIC`/`ICIR`/`t-stat`/half-life), CTA strategies, and 6-layer risk control.
+  - **Dual UI Design Style Switcher**: Open **Settings → General & Appearance** to switch zero-reload between **Android 16 Material You (M3 Expressive)** (default) and **Classic Aurora Glass**, persisted in `localStorage` across tabs alongside light/dark themes and 8 UI languages (`EN`, `ZH-CN`, `ZH-TW`, `JA`, `KO`, `DE`, `FR`, `ES`).
+  - **Per-Tab Venue Isolation**: Open `http://127.0.0.1:8770/?venue=schwab` (US Equities, with **Schwab 23H extended-hours live quote merging** across pre-market/after-hours/overnight) side-by-side with `http://127.0.0.1:8770/?venue=binance` (Crypto). In the **Independent Trading Terminal**, live channels also offer an opt-in session-scoped **1-Click Fast Live Order** switch (inline confirmation to enable; skips repeated 2-step modals while keeping all 4 backend hard safety gates & single-order caps enforced, audited with `fast_order: true`).
 - **Interactive 0/35 Evidence & Falsification Ledger**: `http://127.0.0.1:8770/evidence`
   - Zero external CDN dependencies; inspects all 35 pre-registered hypotheses (`0/35` survived), 7,977 logged trials, and Bailey–Lopez de Prado DSR decay.
 
@@ -86,7 +92,7 @@ pquant service stop
 
 ## 3. End-to-End Demo Loop: Research -> Shadow Paper -> Live Candidate
 
-PrismQuant v0.13.0 connects factor research, high-fidelity friction simulation, forward shadow paper tracking, and SHA-256 fingerprinted live-candidate staging into one auditable loop:
+PrismQuant v0.20.0 connects factor research, high-fidelity friction simulation, forward shadow paper tracking, and SHA-256 fingerprinted live-candidate staging into one auditable loop:
 
 ```text
 Research OS -> Factor Lab (4D Matrix) -> Fast Backtest (Stage A vs B)
@@ -116,7 +122,7 @@ Navigate to the **Factor Lab** step, pick a preset or enter a safe AST factor ex
 
 ### Step 3: Standalone Fast Backtest (`Stage A vs Stage B`)
 
-Switch to Step 4 (**Fast Backtest**, `#rosPane-simulation`, `POST /api/research/simulate`) to contrast naive vectorized results against high-fidelity execution realism on the same 80%/20% split:
+Switch to Step 4 (**Fast Backtest**, `#rosPane-simulation`, `POST /api/research/simulate`) to monitor the **2×6 12-KPI Research OS telemetry strip**, pick a **custom date range**, and contrast accelerated naive vectorized screening against high-fidelity execution realism on the same 80%/20% split:
 
 - **Stage A — Fast Backtest**: Sparse event-driven vectorized screen assuming ideal fills, zero queue delay, and optimistic maker-side friction (`maker_fee_bps * 0.5`).
 - **Stage B — High-Fidelity Simulation**: Enforces a strict **1-bar decision-to-execution delay** (signal at `i-2` -> order at `i-1` -> fill at `i`), queue fill probability, market impact slippage, funding/borrow carry cost, target volatility scaling, **strictly causal 4-state HMM** (`high_vol` deleveraging), and max-drawdown circuit halt.
@@ -143,9 +149,9 @@ The exported artifact (inspectable via `GET /api/research/shadow/live-candidates
 
 ---
 
-## 4. Standalone 6-Layer Risk Command Center
+## 4. Standalone 6-Layer Risk Command Center (`3×2` Full Symmetry)
 
-Pinned permanently in the top navigation bar across both US Equities and Crypto views, **Risk Center** (`GET /api/risk/overview`) aggregates all defense layers into a single read-only command deck with a 0–100 Survival Health gauge, red-line progress bars, exposure table, and live interception stream:
+Pinned permanently in the top navigation bar across **All Markets**, **US Equities**, and **Crypto Perps** scopes, **Risk Center** (`GET /api/risk/overview`) renders a complete **`3×2` 6-layer grid** in every scope (including the dedicated **US 23H Extended-Hours Guard** in TradFi scope and **Crypto Vol, Carry & Regime Gate** in Crypto scope) plus a 0–100 Survival Health gauge, red-line progress bars, and full-width zero-gap Exposure Matrix & live Interception Audit Stream:
 
 | Layer | Name | Core Protection Scope |
 | :---: | --- | --- |
@@ -182,6 +188,10 @@ python examples/quickstart_demo.py
 
 # Run pure-math CTA backtest against the initialized demo or synced warehouse
 pquant backtest --mode cta --market crypto --interval 15m --limit 1000 --fast
+
+# Export STDIO MCP configs & universal SKILL.md for all 10 local AI clients
+# (claude-code, cursor, opencode, antigravity, codex, pi, deepseek-harness, workbuddy, qoder, kimi-code)
+pquant agent init --client all
 
 # Diagnose direct vs. proxy connectivity per exchange/broker domain
 pquant channel-doctor
@@ -233,3 +243,20 @@ $env:PRISMQUANT_PROXY_RULES = "api.schwabapi.com=direct;*.binance.com=proxy;*.ya
 ### 4. Windows DuckDB File Lock Notice
 
 `quant_system/research_os/data_warehouse.py` coordinates concurrent reads/writes using a cross-process file lock (`.duckdb.lock`) and retry backoff. If an external DuckDB CLI or BI tool holds an exclusive handle on `market_warehouse.duckdb`, close that external tool before running `pquant data sync`.
+
+---
+
+## Custom / Third-Party `.py` Strategy Plugins (`v0.20.0`)
+
+You can import your own or third-party Python strategies directly—no AI Agent/MCP required:
+
+1. **Web Dashboard**: Open **Settings → Strategies & Universe → Custom / Third-Party Strategy Plugins (`.py`)** to download the starter template (`custom_vol_momentum_demo.py`), upload a `.py` file, paste code online, or drop files into `runtime/user_strategies/` and click **Rescan Folder**.
+2. **CLI Console**:
+   ```bash
+   pquant console
+   # Inside console:
+   strategy template ./my_strategy.py
+   strategy import ./my_strategy.py
+   strategy list
+   ```
+3. **Mandatory AST Dual Audit**: Every imported file is statically verified against unsafe system/network/IO calls (`os`, `subprocess`, `socket`, `requests`, `eval`, `exec`, `open`) and lookahead bias (`.shift(-k)`, `.bfill()`). Approved plugins start `paper_only` and remain guarded by all 6 hard risk layers.

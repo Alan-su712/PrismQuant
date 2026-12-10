@@ -29,11 +29,10 @@ from quant_system.llm.risk_filter import LLMRiskFilter
 from quant_system.prism_core.alpha_x import crypto_runner
 from quant_system.prism_core.alpha_x.execution_fsm import ConvexityExecutionFSM
 from quant_system.prism_core.alpha_x.regime_router import AlphaXSignal
-from quant_system.prism_core.chronos_kernel import CrossVenuePricingSnapshot
-from quant_system.prism_core.exchanges.base import ExchangeProfile, OrderBookImbalance
-from quant_system.prism_core.exchanges.binance_adapter import BinanceOmniAdapter
-from quant_system.prism_core.exchanges.bybit_adapter import BybitOmniAdapter, bybit_v5_hmac_sha256
-from quant_system.prism_core.exchanges.okx_adapter import OKXOmniAdapter
+from quant_system.venues.perps.base import ExchangeProfile, OrderBookImbalance
+from quant_system.venues.perps.binance_perp import BinanceOmniAdapter
+from quant_system.venues.perps.bybit_perp import BybitOmniAdapter, bybit_v5_hmac_sha256
+from quant_system.venues.perps.okx_perp import OKXOmniAdapter
 from quant_system.venues.binance_client import BinanceSpotClient, binance_hmac_sha256
 from quant_system.venues.bybit_client import BybitSpotClient
 from quant_system.venues.okx_client import OKXSpotClient
@@ -850,80 +849,4 @@ def test_fix6_runner_live_lock_unified_crypto_lock_isolated_sell_errors_and_bybi
     by_uta2 = BybitOmniAdapter(api_key="k", api_secret="s", transport=_uta_reject_tr)
     uta_res2 = by_uta2.ensure_isolated_and_leverage("SOLUSDT", 5)
     assert "account_mode_switch_rejected" in uta_res2["uta_fallback"]
-
-
-def test_fix7_no_fake_oi_or_synthetic_depth_and_real_hawkes_snap_wired(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Fix 7: 彻底移除 volume_24h * 0.18 假 OI 与伪造深度，并向张量路由器注入真实 hawkes_snap。"""
-    from quant_system.prism_core.chronos_kernel.ablation_verifier import _LIVE_TENSOR_ROUTER
-    from quant_system.prism_core.chronos_kernel.liquidation_cascade_field import LiquidationCascadeField
-
-    seen_step_oi: list[float] = []
-    seen_diag_depths: list[tuple[float, float]] = []
-    seen_router_calls: list[dict[str, Any]] = []
-
-    orig_step = LiquidationCascadeField.step_bar_or_tick
-    orig_diag = LiquidationCascadeField.diagnose
-    orig_route = _LIVE_TENSOR_ROUTER.route
-
-    def _spy_step(self, **kwargs: Any) -> None:
-        seen_step_oi.append(float(kwargs["open_interest_usd"]))
-        return orig_step(self, **kwargs)
-
-    def _spy_diag(self, **kwargs: Any):
-        seen_diag_depths.append((float(kwargs.get("lob_bid_depth_usd", -1.0)), float(kwargs.get("lob_ask_depth_usd", -1.0))))
-        return orig_diag(self, **kwargs)
-
-    def _spy_route(feat, **kwargs: Any):
-        seen_router_calls.append(kwargs)
-        return orig_route(feat, **kwargs)
-
-    monkeypatch.setattr(LiquidationCascadeField, "step_bar_or_tick", _spy_step)
-    monkeypatch.setattr(LiquidationCascadeField, "diagnose", _spy_diag)
-    monkeypatch.setattr(_LIVE_TENSOR_ROUTER, "route", _spy_route)
-
-    cfg_p = _write_rt_cfg(tmp_path / "rt_paper.json", execution_mode="paper")
-    now_t = datetime(2026, 11, 29, 14, 0, tzinfo=timezone.utc)
-
-    # 1) 当 OI 缺失 (0.0) 且盘口缺失 (0.0) 时：绝不伪造 vol_24h*0.18 (90,000,000) 或假深度，跳过 cascade
-    crypto_runner._PULSE_SHIELDS.pop("binance", None)
-    ad_missing = _ConfigurablePerpAdapter(
-        has_creds=False,
-        oi_payload={"oi_change_pct": 0.0, "open_interest": 0.0, "open_interest_usd": 0.0},
-        l2_book=OrderBookImbalance("SOLUSDT", 0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
-    )
-    crypto_runner.run_alpha_x_cycle(
-        venue_id="binance",
-        symbols=["SOLUSDT"],
-        runtime_config_path=cfg_p,
-        kill_switch_path=tmp_path / "NO_KS",
-        adapter=ad_missing,
-        state_path=tmp_path / "m_state.json",
-        attribution_path=tmp_path / "m_attr.json",
-        now=now_t,
-    )
-    assert seen_step_oi == []
-    assert seen_router_calls[-1]["cascade_diag"] is None
-    assert seen_router_calls[-1]["hawkes_snap"] is None
-    shield_st = crypto_runner._get_pulse_shield("binance")._get_state("SOLUSDT")
-    assert shield_st.last_snapshot is None  # 未注入任何伪造盘口深度
-
-    # 2) 当提供真实 OI (25,000,000) 与真实盘口深度 (150k / 95k) 时：注入真实 OI、真实深度与非空 hawkes_snap
-    ad_real = _ConfigurablePerpAdapter(has_creds=False)
-    crypto_runner.run_alpha_x_cycle(
-        venue_id="binance",
-        symbols=["SOLUSDT"],
-        runtime_config_path=cfg_p,
-        kill_switch_path=tmp_path / "NO_KS",
-        adapter=ad_real,
-        state_path=tmp_path / "r_state.json",
-        attribution_path=tmp_path / "r_attr.json",
-        now=now_t + timedelta(minutes=1),
-    )
-    assert seen_step_oi == [pytest.approx(25_000_000.0)]  # 绝非 500M * 0.18 = 90M！
-    assert seen_diag_depths == [(pytest.approx(150_000.0), pytest.approx(95_000.0))]
-    assert isinstance(seen_router_calls[-1]["hawkes_snap"], CrossVenuePricingSnapshot)
-    assert seen_router_calls[-1]["cascade_diag"] is not None
-    # 兼容静默检查签名工具导入
     assert callable(binance_hmac_sha256) and callable(bybit_v5_hmac_sha256)

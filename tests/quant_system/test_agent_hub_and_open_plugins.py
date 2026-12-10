@@ -110,7 +110,11 @@ def test_dashboard_agent_hub_endpoints_end_to_end(tmp_path: Path):
     try:
         ov = _get("/api/agent-hub/overview")
         assert ov["ok"] is True
-        assert len(ov["clients"]) == 7
+        assert len(ov["clients"]) == 10
+        c_by_id = {c["id"]: c for c in ov["clients"]}
+        for new_cid in ("workbuddy", "qoder", "kimi-code"):
+            assert new_cid in c_by_id
+            assert c_by_id[new_cid]["config_path_hint"]
         assert ov["plugin_summary"]["external"] >= 2
         assert any(t["name"] == "plugin_market_pulse_brief" for t in ov["tools"])
 

@@ -1,13 +1,13 @@
 <!doctype html>
-<html lang="en" data-theme="dark" data-ui-mode="dev">
+<html lang="en" data-theme="dark" data-ui-mode="dev" data-ui-style="material">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
-  <script>try{var _t=localStorage.getItem('aiq-theme');var _m=(_t==='light'||_t==='dark')?_t:'dark';document.documentElement.setAttribute('data-theme',_m);var _mc=document.querySelector('meta[name="color-scheme"]');if(_mc)_mc.setAttribute('content',_m);}catch(_){}</script>
+  <script>try{var _t=localStorage.getItem('aiq-theme');var _m=(_t==='light'||_t==='dark')?_t:'dark';document.documentElement.setAttribute('data-theme',_m);var _u=localStorage.getItem('pq-ui-style');document.documentElement.setAttribute('data-ui-style',(_u==='classic'||_u==='material')?_u:'material');var _mc=document.querySelector('meta[name="color-scheme"]');if(_mc)_mc.setAttribute('content',_m);}catch(_){}</script>
   <meta name="aiq-csrf" content="__AIQ_CSRF_TOKEN__">
   <link rel="icon" type="image/svg+xml" href="/logo.svg">
-  <title>PrismQuant v0.13.0</title>
+  <title>PrismQuant v0.20.0</title>
   <link rel="stylesheet" href="/static/styles.css">
 </head>
 <body>
@@ -71,7 +71,6 @@
           <button type="button" id="btnTfOverview" class="active" data-tfview="overview" data-i18n="nav_tf_overview" onclick="switchTradfiView('overview', true)">总览</button>
           <button type="button" id="btnTfSignals" data-tfview="signals" data-i18n="nav_tf_signals" onclick="switchTradfiView('signals', true)">信号雷达</button>
           <button type="button" id="btnTfRisk" data-tfview="risk_center" data-i18n="nav_risk_center" onclick="switchTradfiView('risk_center', true)">风控中心</button>
-          <button type="button" id="btnTfLab" data-tfview="lab" data-dev-only="1" data-i18n="nav_tf_lab" onclick="switchTradfiView('lab', true)">实验室</button>
           <button type="button" id="btnTfResearch" data-tfview="research_os" data-i18n="nav_research_os" onclick="switchTradfiView('research_os', true)">研究台</button>
           <button type="button" id="btnTfTrading" data-tfview="trading" data-i18n="nav_trading" onclick="switchTradfiView('trading', true)">独立交易</button>
           <button type="button" id="btnTfLogs" data-tfview="logs" data-i18n="nav_tf_logs" onclick="switchTradfiView('logs', true)">日志</button>
@@ -124,6 +123,12 @@
           <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg>
         </button>
         <button class="btn btn-kill-quiet" onclick="openKillConfirmModal()" title="Emergency KILL Switch" data-i18n-title="top_kill_title">KILL</button>
+        <button id="btnAdminLock" type="button" class="btn-icon-round" style="display:none;" aria-label="Lock Session" title="Lock Session" onclick="pqAdminLockNow()">
+          <svg viewBox="0 0 24 24" width="14.5" height="14.5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="4" y="11" width="16" height="10" rx="2"/>
+            <path d="M8 11V7a4 4 0 0 1 8 0v4"/>
+          </svg>
+        </button>
         <button id="btnOpenSettings" type="button" class="btn-icon-round" aria-label="Settings" title="Settings" onclick="openSettingsDrawer('general')">
           <svg class="btn-settings-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="12" cy="12" r="3"/>
@@ -237,23 +242,6 @@
         </div>
       </div>
       <div class="survival-body" id="survivalDisciplineBody"></div>
-    </section>
-
-    <!-- ==================== L2-L4 工业量化底座 · 正交双体制 · 延迟闸门 · 知识库研究（默认折叠 / 可隐藏） ==================== -->
-    <section class="card survival-card collapsed" id="industrialQuantCard" data-tf-section="logs" data-cr-section="crypto_lab">
-      <div class="survival-head" onclick="toggleIndustrialQuantCard()" role="button" tabindex="0" aria-expanded="false">
-        <div class="survival-head-left">
-          <svg class="sf-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/></svg>
-          <span class="survival-title" data-i18n="industrial_card_title">工业量化底座 · L2 正交组合 · L3 知识库 · L4 体制守门</span>
-          <span class="pill pill-mute" id="industrialRegimePill">REGIME --</span>
-          <span class="survival-headline" id="industrialHeadlineText" data-i18n="industrial_hint_collapsed">默认折叠以零开销运行 · 点击展开查看海龟 CTA、协整配对、延迟压测与知识库研究</span>
-        </div>
-        <div class="survival-head-actions">
-          <button type="button" class="btn btn-ghost survival-toggle-btn" id="industrialToggleBtn" onclick="event.stopPropagation(); toggleIndustrialQuantCard()" data-i18n="survival_expand">展开</button>
-          <button type="button" class="btn btn-ghost survival-hide-btn" onclick="event.stopPropagation(); setCoreBarsHidden(true)" data-i18n="btn_hide_bar" title="隐藏顶部概览条">隐藏</button>
-        </div>
-      </div>
-      <div class="survival-body" id="industrialQuantBody"></div>
     </section>
 
     <!-- ==================== 分区一：美股传统金融 ==================== -->
@@ -452,153 +440,6 @@
       </div>
     </div>
 
-    <!-- 二、实验数学流形 & 自进化基因舱 1.0（开发者模式全量呈现） -->
-    <div class="card" id="v45Card" data-dev-only="1" data-tf-section="lab">
-      <div class="card-head">
-        <h3>
-          <span data-i18n="card_v45_title">实验数学流形 &amp; 自进化基因舱 1.0</span>
-          <span class="card-head-sub" data-i18n="card_v45_sub">Experimental Math &amp; Self-Evolution Lab · 市场体检 + 策略赛马 + 公式进化（100% 只读）</span>
-        </h3>
-        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-          <span id="v45Meta" class="pill pill-mute" data-i18n="pill_syncing">待同步</span>
-          <button type="button" id="btnRefreshManifold" class="btn btn-ghost" style="height:24px;padding:0 9px;font-size:11.5px;border-radius:8px;" data-i18n="btn_refresh_manifold" onclick="refreshManifoldGenomeNow()">刷新体检</button>
-        </div>
-      </div>
-      <div id="v45Box" class="empty" data-i18n="empty_v45">等待模拟盘或调度中心写入实验流形遥测与符号基因舱快照（evolved_genome.json）…</div>
-    </div>
-
-    <!-- 二之二、实验室（Beta 测试阶段技术功能） -->
-    <div class="card" id="frontierLabCard" data-dev-only="1" data-tf-section="lab">
-      <div class="card-head" style="flex-wrap:wrap;gap:10px">
-        <h3>
-          <span data-i18n="card_lab_title">实验室</span>
-          <span class="ver-tag">BETA</span>
-          <span class="card-head-sub" data-i18n="card_lab_sub">测试阶段前沿实验功能，请谨慎使用 · 黑天鹅压力沙盒 · 期权 GEX 与左尾密度 · 红蓝对抗投委会 · RMT 黎曼测地突变 · 抗过拟合审计</span>
-        </h3>
-        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-          <div class="seg" id="labViewTabs">
-            <button type="button" class="active" data-labtab="stress" data-i18n="lab_tab_stress" onclick="switchLabTab('stress')">黑天鹅压力沙盒</button>
-            <button type="button" data-labtab="gex" data-i18n="lab_tab_gex" onclick="switchLabTab('gex')">期权 GEX 与左尾密度</button>
-            <button type="button" data-labtab="debate" data-i18n="lab_tab_debate" onclick="switchLabTab('debate')">红蓝对抗投委会</button>
-            <button type="button" data-labtab="rmt" data-i18n="lab_tab_rmt" onclick="switchLabTab('rmt')">RMT 黎曼测地突变</button>
-            <button type="button" data-labtab="overfit" data-i18n="lab_tab_overfit" onclick="switchLabTab('overfit')">抗过拟合审计</button>
-            <button type="button" data-labtab="prismflow" data-i18n="lab_tab_prismflow" onclick="switchLabTab('prismflow')">PrismFlow 因子进化</button>
-            <button type="button" data-labtab="hypotheses" data-i18n="lab_tab_hypotheses" onclick="switchLabTab('hypotheses')">跨市场假设演化</button>
-          </div>
-          <button type="button" class="btn btn-ghost" data-i18n="lab_btn_to_research" onclick="switchTradfiView('research_os', true)">前往研究台流水线 →</button>
-          <button type="button" class="btn" data-i18n="btn_lab_switches" onclick="openSettingsDrawer('lab')">实验开关</button>
-        </div>
-      </div>
-
-      <!-- Tab 1: Black-Swan Counterfactual Crisis Sandbox -->
-      <div id="labSubStress" class="lab-subpane active">
-        <div class="lab-toolbar">
-          <div class="lab-toolbar-left">
-            <span style="font-size:12px;color:var(--muted)" data-i18n="lbl_crisis_scenario">危机压力剧本</span>
-            <div id="pqLabScenario" class="pq-select" style="min-width:255px"></div>
-            <span class="pill pill-info" id="labStressPortBadge">1,000 Paths · 20D</span>
-          </div>
-          <div class="lab-toolbar-right">
-            <button type="button" class="btn btn-primary" id="btnRunStress" data-i18n="btn_run_stress" onclick="runLabStress()">运行反事实推演 ($0)</button>
-          </div>
-        </div>
-        <div id="labStressKpis" class="lab-kpi-grid"></div>
-        <div id="labStressChart" class="lab-chart-wrap">
-          <div class="empty" data-i18n="lab_loading_stress">正在初始化 1,000 条蒙特卡洛反事实压力路径…</div>
-        </div>
-      </div>
-
-      <!-- Tab 2: OPRA Dealer GEX & Breeden-Litzenberger RND -->
-      <div id="labSubGex" class="lab-subpane">
-        <div class="lab-toolbar">
-          <div class="lab-toolbar-left">
-            <span style="font-size:12px;color:var(--muted)" data-i18n="lbl_gex_symbol">期权链标的</span>
-            <div id="pqLabGexSym" class="pq-select" style="min-width:150px"></div>
-            <span class="pill pill-mute" id="labGexSourcePill">OPRA</span>
-          </div>
-          <div class="lab-toolbar-right">
-            <button type="button" class="btn btn-primary" id="btnRunGex" data-i18n="btn_run_gex" onclick="runLabGex()">解算 GEX 与左尾密度 ($0)</button>
-          </div>
-        </div>
-        <div id="labGexKpis" class="lab-kpi-grid"></div>
-        <div id="labGexChart" class="lab-chart-wrap">
-          <div class="empty" data-i18n="lab_loading_gex">正在解算做市商 Gamma 磁吸墙与 Breeden-Litzenberger 风险中性密度…</div>
-        </div>
-      </div>
-
-      <!-- Tab 3: Adversarial Bull/Bear/CRO Investment Committee -->
-      <div id="labSubDebate" class="lab-subpane">
-        <div class="lab-toolbar">
-          <div class="lab-toolbar-left">
-            <span style="font-size:12px;color:var(--muted)" data-i18n="lbl_debate_sym">思辨标的</span>
-            <input id="labDebateSym" type="text" class="lab-sym-input" value="NVDA" placeholder="NVDA" maxlength="12" />
-            <span class="pill pill-mute" id="labDebateModePill">$0 HEURISTIC</span>
-          </div>
-          <div class="lab-toolbar-right">
-            <button type="button" class="btn" id="btnDebateHeur" data-i18n="btn_debate_heur" onclick="runLabDebate('heuristic')">量化规则思辨 ($0)</button>
-            <button type="button" class="btn btn-primary" id="btnDebateLlm" data-i18n="btn_debate_llm" onclick="runLabDebate('llm')">AI 实时红蓝辩论</button>
-          </div>
-        </div>
-        <div id="labDebateArena">
-          <div class="empty" data-i18n="lab_loading_debate">正在召集多头研究员、做空审计员与首席风控官进行对抗思辨…</div>
-        </div>
-      </div>
-
-      <!-- Tab 4: RMT Eigenvalue Denoising & SPD Fisher-Rao Geodesic -->
-      <div id="labSubRmt" class="lab-subpane">
-        <div id="labRmtKpis" class="lab-kpi-grid"></div>
-        <div id="labRmtChart" class="lab-chart-wrap">
-          <div class="empty" data-i18n="lab_loading_rmt">正在计算 Marchenko-Pastur 随机矩阵特征值谱与黎曼流形测地距离…</div>
-        </div>
-      </div>
-
-      <!-- Tab 5: Anti-Overfitting Audit (Zero-Hindsight Rolling Pool + Parameter Plateau + DSR) -->
-      <div id="labSubOverfit" class="lab-subpane">
-        <div class="lab-toolbar">
-          <div class="lab-toolbar-left">
-            <span class="pill pill-info" id="labOverfitWindowPill">pre2025 PIT · 2018-01-02 -> 2024-12-31 · N=36</span>
-            <span class="pill pill-gain" id="labOverfitDynPill" data-i18n="pill_dyn_loading">无后视镜动态选池</span>
-          </div>
-          <div class="lab-toolbar-right">
-            <button type="button" class="btn btn-primary" id="btnRunOverfit" data-i18n="btn_run_overfit" onclick="runLabOverfit(true)">重验高原与去水分 ($0)</button>
-          </div>
-        </div>
-        <div id="labOverfitKpis" class="lab-kpi-grid"></div>
-        <div id="labOverfitChart" class="lab-chart-wrap">
-          <div class="empty" data-i18n="lab_loading_overfit">正在加载无后视镜滚动选池对比与参数高原扰动矩阵…</div>
-        </div>
-      </div>
-
-      <!-- Tab 6: PrismFlow AST Compiler & Symbolic Alpha Evolution -->
-      <div id="labSubPrismflow" class="lab-subpane">
-        <div class="lab-toolbar">
-          <div class="lab-toolbar-left" style="flex:1;min-width:260px">
-            <span style="font-size:12px;color:var(--muted)" data-i18n="lbl_pf_formula">AST 因子公式</span>
-            <input id="pfFormulaInput" type="text" class="lab-sym-input" style="flex:1;min-width:280px;max-width:560px;font-family:var(--font-code);font-size:12px;text-align:left;text-transform:none;" value="CSRank(CSNeutralize(Ret($close, 20), Std(Ret($close, 1), 20)))" placeholder="CSRank(DecayLinear($close, 10) / $close - 1)" maxlength="240" />
-            <span class="pill pill-info" id="pfStatusPill">PrismFlow AST · RMT</span>
-          </div>
-          <div class="lab-toolbar-right">
-            <button type="button" class="btn" id="btnPfEval" data-i18n="btn_pf_eval" onclick="runPrismFlowEval()">编译求值 ($0)</button>
-            <button type="button" class="btn btn-primary" id="btnPfEvolve" data-i18n="btn_pf_evolve" onclick="runPrismFlowEvolve()">遗传进化挖掘 ($0)</button>
-          </div>
-        </div>
-        <div id="pfKpis" class="lab-kpi-grid"></div>
-        <div id="pfWorkspaceGrid" style="display:flex;flex-direction:column;gap:14px;">
-          <div id="pfEvolveBox" class="lab-chart-wrap">
-            <div class="empty" data-i18n="lab_loading_pf_evolve">点击「遗传进化挖掘 ($0)」启动 IS/Purge/OOS 零泄漏符号遗传进化与 DSR 门禁筛选。</div>
-          </div>
-          <div id="pfEvalBox" class="lab-chart-wrap">
-            <div class="empty" data-i18n="lab_loading_pf_eval">点击「编译求值 ($0)」实时编译 AST 表达式并输出截面 Alpha 排名与 RMT 去噪目标权重。</div>
-          </div>
-        </div>
-      </div>
-
-      <!-- Tab 7: Cross-Market Hypothesis Evolution Registry (TradFi) -->
-      <div id="labSubHypotheses" class="lab-subpane">
-        <div id="tradfiHypothesisBox" class="empty" data-i18n="empty_tradfi_hyp">正在同步美股零未来函数假设演化台账…</div>
-      </div>
-    </div>
-
     <!-- 三、模拟盘持仓与 20 股行情信号池（通栏展示，彻底无横向滚动条） -->
     <div class="card" data-tf-section="overview">
       <div class="card-head">
@@ -774,49 +615,12 @@
         <div id="alphaAttrBox" class="card-foot" style="display:none;"></div>
       </div>
 
-      <div class="card" id="chronosTensorCard" data-cr-section="crypto_lab">
-        <div class="card-head">
-          <h3><span data-i18n="card_chronos_title">PrismChronos 确定性内核与跨所反射性张量台</span> <span class="card-head-sub" data-i18n="card_chronos_sub">64B 零拷贝 HLC WAL · 3x3 跨所互激 Hawkes 传递熵 · 贝叶斯强平级联场 R_cas · 跳跃扩散 OU 最优控制</span></h3>
-          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-            <button type="button" class="btn" onclick="loadChronosTelemetry(true)" data-i18n="btn_chronos_refresh">刷新三所张量</button>
-            <button type="button" class="btn btn-primary" id="btnRunChronosBench" onclick="runChronosBenchmarkNow()" data-i18n="btn_chronos_bench">实跑消融与吞吐验收 ($0)</button>
-          </div>
-        </div>
-        <div id="chronosTensorBox">
-          <div class="empty" data-i18n="empty_chronos_box">正在加载 PrismChronos 跨所因果传递熵与强平级联势能场遥测…</div>
-        </div>
-      </div>
-
-      <div class="card" id="pulseArbCard" data-cr-section="crypto_lab">
-        <div class="card-head">
-          <h3><span data-i18n="card_pulse_arb_title">PrismPulse 跨三所套利与微结构拆单台</span> <span class="card-head-sub" data-i18n="card_pulse_arb_sub">Binance / Bybit / OKX 永续费率基差套利 · Almgren-Chriss 最优冲击拆单与 Micro-Price 定价</span></h3>
-          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-            <div class="pulse-notional-wrap">
-              <span class="pulse-notional-lbl" data-i18n="lbl_pulse_notional">拆单金额 $</span>
-              <input id="pulseOrderNotional" type="number" min="50" max="5000000" step="100" value="5000" title="Notional USD (50 - 5,000,000)">
-            </div>
-            <button type="button" class="btn btn-primary" id="btnRunPulseArb" onclick="runPulseArbScan()" data-i18n="btn_run_pulse_arb">扫描三所费率套利 ($0)</button>
-          </div>
-        </div>
-        <div id="pulseArbExecBox">
-          <div class="empty" data-i18n="empty_pulse_arb">点击「扫描三所费率套利 ($0)」实时扫描 Binance / Bybit / OKX 费率差并生成 Almgren-Chriss 最优分片拆单时间表。</div>
-        </div>
-      </div>
-
       <div class="card" data-cr-section="crypto_lab">
         <div class="card-head">
           <h3><span data-i18n="card_lev_audit_title">杠杆压力测试与费率摩擦矩阵</span> <span class="card-head-sub" data-i18n="card_lev_audit_sub">基于实盘历史波动率测算强平距离、双边交易费率与尾部破产概率</span></h3>
           <button type="button" class="btn" onclick="runLeverageAudit()" data-i18n="btn_run_lev_audit">重算压力测试矩阵</button>
         </div>
         <div id="levAuditBox" class="empty" data-i18n="empty_lev_audit">正在加载杠杆压力测试矩阵…</div>
-      </div>
-
-      <div class="card" id="cryptoHypothesisCard" data-cr-section="crypto_lab">
-        <div class="card-head">
-          <h3><span data-i18n="card_crypto_hyp_title">加密衍生品全自动假设演化台账</span> <span class="card-head-sub" data-i18n="card_crypto_hyp_sub">严格收盘 1h K线 · 隔离沙盒 + Prefix Invariance 零未来证明 · Benchmark Zoo + DSR 衰减淘汰</span></h3>
-          <button type="button" class="btn" onclick="evolveHypothesesUI('crypto')" data-i18n="btn_evolve_hyp">立即演化重验 ($0)</button>
-        </div>
-        <div id="cryptoHypothesisBox" class="empty" data-i18n="empty_crypto_hyp">正在同步加密永续全自动假设演化台账…</div>
       </div>
     </div><!-- /#partitionCryptoView -->
 
@@ -931,7 +735,6 @@
             <div class="seg" id="predEngineTabs">
               <button type="button" class="active" data-etab="routea" onclick="setPredEngineTab('routea')"><svg class="sf-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg><span data-i18n="pred_tab_routea">Route A 多支柱</span></button>
               <button type="button" data-etab="prismmake" onclick="setPredEngineTab('prismmake')"><svg class="sf-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg><span data-i18n="pred_tab_prismmake">PrismMake 做市</span></button>
-              <button type="button" data-etab="prismmind" onclick="setPredEngineTab('prismmind')"><svg class="sf-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="5" r="2.5"/><circle cx="5" cy="19" r="2.5"/><circle cx="19" cy="19" r="2.5"/><line x1="10.7" y1="7.2" x2="6.3" y2="16.8"/><line x1="13.3" y1="7.2" x2="17.7" y2="16.8"/><line x1="7.5" y1="19" x2="16.5" y2="19"/></svg><span data-i18n="pred_tab_prismmind">PrismMind 研投 OS</span></button>
               <button type="button" data-etab="calibration" onclick="setPredEngineTab('calibration')"><svg class="sf-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg><span data-i18n="pred_tab_calibration">5m 回测 &amp; 校准实验室</span></button>
               <button type="button" data-etab="arbitrage" onclick="setPredEngineTab('arbitrage')"><svg class="sf-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/><line x1="12" y1="12" x2="18.3" y2="5.7"/></svg><span data-i18n="pred_tab_arbitrage">组合套利雷达</span> <span id="predTabArbCount">(0)</span></button>
               <button type="button" data-etab="livegate" onclick="setPredEngineTab('livegate')"><svg class="sf-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg><span data-i18n="pred_tab_livegate">CLOB 实盘门禁 &amp; EIP-712</span></button>
@@ -1046,14 +849,23 @@
               </details>
             </div>
 
-            <!-- 顶部统一无边框 6 列大数字 KPI 带 -->
+            <!-- 顶部高密度 2×6 专业研究 KPI 矩阵 + 诊断条（自然齐平右侧栏，彻底消灭空白） -->
             <div id="rosHeroKpiStrip" class="ros-kpi-strip-6">
-              <div class="ros-kpi-bare"><span class="ros-kpi-bare-k" data-i18n="ros_kpi_universe">标的池深度</span><span class="ros-kpi-bare-v">--</span></div>
-              <div class="ros-kpi-bare"><span class="ros-kpi-bare-k" data-i18n="ros_kpi_ic">样本内 IC</span><span class="ros-kpi-bare-v">--</span></div>
-              <div class="ros-kpi-bare"><span class="ros-kpi-bare-k" data-i18n="ros_kpi_oos_ic">盲测 OOS IC</span><span class="ros-kpi-bare-v">--</span></div>
-              <div class="ros-kpi-bare"><span class="ros-kpi-bare-k" data-i18n="ros_kpi_oos_t">盲测 t 值</span><span class="ros-kpi-bare-v">--</span></div>
-              <div class="ros-kpi-bare"><span class="ros-kpi-bare-k" data-i18n="ros_kpi_ls">多空收益</span><span class="ros-kpi-bare-v">--</span></div>
-              <div class="ros-kpi-bare"><span class="ros-kpi-bare-k" data-i18n="ros_kpi_cta">CTA 净收益</span><span class="ros-kpi-bare-v">--</span></div>
+              <div class="ros-kpi-grid-12">
+                <div class="ros-kpi-bare"><span class="ros-kpi-bare-k" data-i18n="ros_kpi_universe">标的池深度</span><span class="ros-kpi-bare-v">--</span></div>
+                <div class="ros-kpi-bare"><span class="ros-kpi-bare-k" data-i18n="ros_kpi_ic">样本内 IC</span><span class="ros-kpi-bare-v">--</span></div>
+                <div class="ros-kpi-bare"><span class="ros-kpi-bare-k" data-i18n="ros_kpi_oos_ic">盲测 OOS IC</span><span class="ros-kpi-bare-v">--</span></div>
+                <div class="ros-kpi-bare"><span class="ros-kpi-bare-k" data-i18n="ros_kpi_oos_t">盲测 t 值</span><span class="ros-kpi-bare-v">--</span></div>
+                <div class="ros-kpi-bare"><span class="ros-kpi-bare-k" data-i18n="ros_kpi_ls">多空收益</span><span class="ros-kpi-bare-v">--</span></div>
+                <div class="ros-kpi-bare"><span class="ros-kpi-bare-k" data-i18n="ros_kpi_cta">CTA 净收益</span><span class="ros-kpi-bare-v">--</span></div>
+                <div class="ros-kpi-bare"><span class="ros-kpi-bare-k">IS ICIR</span><span class="ros-kpi-bare-v">--</span></div>
+                <div class="ros-kpi-bare"><span class="ros-kpi-bare-k">OOS ICIR</span><span class="ros-kpi-bare-v">--</span></div>
+                <div class="ros-kpi-bare"><span class="ros-kpi-bare-k">OOS WIN RATE</span><span class="ros-kpi-bare-v">--</span></div>
+                <div class="ros-kpi-bare"><span class="ros-kpi-bare-k">IS SHARPE</span><span class="ros-kpi-bare-v">--</span></div>
+                <div class="ros-kpi-bare"><span class="ros-kpi-bare-k">OOS SHARPE</span><span class="ros-kpi-bare-v">--</span></div>
+                <div class="ros-kpi-bare"><span class="ros-kpi-bare-k">OOS GRADE</span><span class="ros-kpi-bare-v">--</span></div>
+              </div>
+              <div class="ros-kpi-foot-note" data-i18n="ros_kpi_foot_note">80% 样本内研发 / 20% 严禁偷看盲测双轨隔离 · 准备就绪</div>
             </div>
           </div>
 
@@ -1744,6 +1556,21 @@
 
               <div id="ttAccountStats" class="tt-account-stats"></div>
 
+              <div id="ttFastLiveRow" class="tt-fast-live-row" style="display:none;">
+                <div class="tt-fast-live-info">
+                  <div class="tt-fast-live-title"><span data-i18n="tt_fast_live_lbl">实盘快速下单 (1-Click)</span></div>
+                  <div class="tt-fast-live-desc" data-i18n="tt_fast_live_desc">跳过二次确认弹窗毫秒直发（单笔上限与 4 重风控硬锁仍全程生效）</div>
+                </div>
+                <label class="pq-switch"><input type="checkbox" id="ttFastLiveToggle" onchange="ttToggleFastLiveOrder(this.checked)"><span class="pq-slider"></span></label>
+              </div>
+              <div id="ttFastLiveConfirmBar" class="tt-fast-confirm-bar" style="display:none;">
+                <span class="tt-fast-confirm-txt" data-i18n="tt_fast_confirm_txt">确认开启本次会话实盘极速下单？（免弹窗直发，单笔上限与 4 重锁仍生效）</span>
+                <div class="tt-fast-confirm-btns">
+                  <button type="button" class="btn btn-sm btn-primary" data-i18n="tt_fast_confirm_enable" onclick="ttConfirmFastLiveEnable(true)">确认启用</button>
+                  <button type="button" class="btn btn-sm" data-i18n="tt_fast_confirm_cancel" onclick="ttConfirmFastLiveEnable(false)">取消</button>
+                </div>
+              </div>
+
               <div id="ttLiveSafetyNote" class="tt-live-note is-warn" style="display:none;"></div>
               <div id="ttOrderFeedback" class="tt-order-fb" style="display:none;"></div>
 
@@ -1900,7 +1727,7 @@
       </div>
       <div class="m3-footer-legal">
         <div class="m3-footer-copy">
-          <strong id="ftBrandCopy">© 2026 PrismQuant (Lumen OS v0.13.0)</strong> · <span data-i18n="ft_copyright_txt">开源多市场量化研究与执行终端（Apache License 2.0 · 零遥测纯本地架构）</span>
+          <strong id="ftBrandCopy">© 2026 PrismQuant (Lumen OS v0.20.0)</strong> · <span data-i18n="ft_copyright_txt">开源多市场量化研究与执行终端（Apache License 2.0 · 零遥测纯本地架构）</span>
         </div>
         <p class="m3-footer-disclaimer" data-i18n="ft_legal_disclaimer">法律与风险声明：本软件仅供量化算法研究、历史数据回测与模拟盘演练使用，不构成任何证券投资建议、经纪招揽或财务承诺。金融证券、期权、加密货币衍生品及预测市场交易具有高波动与本金亏损风险；历史回测与样本外检验不代表未来收益，使用者须独立承担全部交易决策与合规责任。</p>
       </div>
@@ -1945,10 +1772,6 @@
           <svg class="snav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3v18h18"/><path d="M7 14l4-4 4 3 5-6"/></svg>
           <span data-i18n="nav_strategy">策略库与标的池</span>
         </button>
-        <button class="snav-btn" data-tab="manifold" data-dev-only="1" onclick="switchSettingsTab('manifold')">
-          <svg class="snav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 2 19 22 19 12 2"/></svg>
-          <span data-i18n="nav_manifold">流形与自进化</span>
-        </button>
         <button class="snav-btn" data-tab="risk" data-dev-only="1" onclick="switchSettingsTab('risk')">
           <svg class="snav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
           <span data-i18n="nav_risk">执行与风控闸门</span>
@@ -1976,10 +1799,6 @@
         <button class="snav-btn" data-tab="developer" onclick="switchSettingsTab('developer')">
           <svg class="snav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
           <span data-i18n="nav_developer">开发者设置</span>
-        </button>
-        <button class="snav-btn" data-tab="lab" onclick="switchSettingsTab('lab')">
-          <svg class="snav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 3h6"/><path d="M10 3v5.4L5.2 17.2A2 2 0 0 0 7 20h10a2 2 0 0 0 1.8-2.8L14 8.4V3"/><path d="M8.5 14h7"/></svg>
-          <span data-i18n="nav_lab">实验室</span>
         </button>
         <button class="snav-btn" data-tab="manuals" onclick="switchSettingsTab('manuals')">
           <svg class="snav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
@@ -2030,6 +1849,13 @@
                   <div class="srow-desc" data-i18n="desc_theme">选择浅色瓷白、深色碳黑或自动跟随操作系统外观。</div>
                 </div>
                 <div class="srow-right"><div class="pq-select" id="pqTheme"></div></div>
+              </div>
+              <div class="srow">
+                <div class="srow-left">
+                  <div class="srow-label" data-i18n="lbl_ui_style">界面设计风格 (UI Style)</div>
+                  <div class="srow-desc" data-i18n="desc_ui_style">在 Android Material You 类原生风格与上一版经典极光玻璃风格间实时无刷新切换。</div>
+                </div>
+                <div class="srow-right"><div class="pq-select" id="pqUiStyle"></div></div>
               </div>
               <div class="srow srow-aurora">
                 <div class="srow-aurora-head">
@@ -2098,6 +1924,28 @@
                   <div class="srow-desc" data-i18n="desc_tz">同步心跳与事件日志的时间展示标准。</div>
                 </div>
                 <div class="srow-right"><div class="pq-select" id="pqTz"></div></div>
+              </div>
+            </div>
+
+            <div class="sgroup-title" data-i18n="gen_onboarding_group">新手引导与量化科普</div>
+            <div class="sgroup-card">
+              <div class="srow">
+                <div class="srow-left">
+                  <div class="srow-label" data-i18n="lbl_reopen_onboarding">交互式系统配置引导向导</div>
+                  <div class="srow-desc" data-i18n="desc_reopen_onboarding">随时重跑 5 步开箱向导：切换 0 API 体验模式、配置券商 API 或创建首个 CTA 策略。</div>
+                </div>
+                <div class="srow-right">
+                  <button type="button" class="btn btn-primary" data-i18n="btn_reopen_onboarding" onclick="closeSettingsDrawer(); openOnboardingWizard(1);">启动引导向导</button>
+                </div>
+              </div>
+              <div class="srow">
+                <div class="srow-left">
+                  <div class="srow-label" data-i18n="lbl_quant_academy">新手量化知识科普手册</div>
+                  <div class="srow-desc" data-i18n="desc_quant_academy">专为新手小白打造：从零看懂截面分析、盘口/订单流数据、因子提取、CTA 策略与六层风控。</div>
+                </div>
+                <div class="srow-right">
+                  <button type="button" class="btn" data-i18n="btn_open_quant_academy" onclick="openQuantAcademy()">打开科普手册</button>
+                </div>
               </div>
             </div>
             <div id="generalFeedback" class="cfg-feedback"></div>
@@ -2499,7 +2347,113 @@
             </div>
             <div id="strategyFeedback" class="cfg-feedback"></div>
 
-            <div class="sgroup-title"><span data-i18n="strat_catalog_group">注册策略库 (12 套策略)</span></div>
+            <!-- CTA 策略核心参数设置与配置引导 -->
+            <div class="sgroup-title">
+              <span data-i18n="strat_cta_guide_group">CTA 策略核心参数与配置引导</span>
+              <button type="button" class="btn btn-ghost" style="height:24px;padding:0 10px;font-size:11.5px;" data-i18n="btn_view_cta_academy" onclick="openQuantAcademy()">查看 CTA 科普指南</button>
+            </div>
+            <div class="sgroup-card" style="margin-bottom:16px;">
+              <div class="srow-stack">
+                <div class="srow-label" data-i18n="strat_cta_preset_lbl">起手基线参考模板（点击自动回填风控参数，供回测与自定义迭代）</div>
+                <div class="cta-preset-grid" id="ctaGuidePresets">
+                  <button type="button" class="cta-preset-card" data-cta-preset="conservative" onclick="applyCtaGuidePreset('conservative')">
+                    <div class="cta-preset-head"><strong data-i18n="cta_preset_cons_title">保守防御型 CTA</strong><span data-i18n="cta_preset_cons_tag">回撤优先</span></div>
+                    <div class="cta-preset-desc" data-i18n="cta_preset_cons_desc">40 天趋势窗口 · 10% 目标波 · 12 根低频调仓 · 强相关性降权（适合震荡市与稳健起步）</div>
+                  </button>
+                  <button type="button" class="cta-preset-card active" data-cta-preset="balanced" onclick="applyCtaGuidePreset('balanced')">
+                    <div class="cta-preset-head"><strong data-i18n="cta_preset_bal_title">均衡全天候 CTA</strong><span data-i18n="cta_preset_bal_tag">推荐默认</span></div>
+                    <div class="cta-preset-desc" data-i18n="cta_preset_bal_desc">20 天趋势窗口 · 15% 目标波 · 8 根调仓 + 0.30 换手缓冲（兼顾趋势肥尾与手续费控制）</div>
+                  </button>
+                  <button type="button" class="cta-preset-card" data-cta-preset="aggressive" onclick="applyCtaGuidePreset('aggressive')">
+                    <div class="cta-preset-head"><strong data-i18n="cta_preset_agg_title">积极动量型 CTA</strong><span data-i18n="cta_preset_agg_tag">高弹性</span></div>
+                    <div class="cta-preset-desc" data-i18n="cta_preset_agg_desc">12 天灵敏窗口 · 24% 目标波 · 4 根快速轮动（聚焦高 Beta 龙头与强趋势行情）</div>
+                  </button>
+                </div>
+              </div>
+              <div class="srow">
+                <div class="srow-left">
+                  <div class="srow-label" data-i18n="lbl_cta_primary_strat">主执行策略引擎 (Primary Strategy)</div>
+                  <div class="srow-desc" data-i18n="desc_cta_primary_strat">选择驱动模拟盘与信号雷达的主 CTA/截面引擎，并配套下方动态风控参数。</div>
+                </div>
+                <div class="srow-right"><div class="pq-select" id="pqCtaMainStrat"></div></div>
+              </div>
+              <div class="srow">
+                <div class="srow-left">
+                  <div class="srow-label" data-i18n="lbl_cta_lookback_vol">趋势动量回看周期 (天) / 目标年化波动率 (%)</div>
+                  <div class="srow-desc" data-i18n="desc_cta_lookback_vol">经典 CTA 趋势窗口（5–252 天）与 Volatility Targeting 倒数加权年化波动率基准。</div>
+                </div>
+                <div class="srow-right" style="gap:6px;">
+                  <input type="number" id="cfgCtaLookbackDays" class="srow-input" style="width:76px;" min="5" max="252" step="1" value="20">
+                  <span class="muted" data-i18n="unit_days_slash">天 /</span>
+                  <input type="number" id="cfgCtaTargetVolPct" class="srow-input" style="width:76px;" min="4" max="45" step="0.5" value="15">
+                  <span class="muted">%</span>
+                </div>
+              </div>
+              <div class="srow">
+                <div class="srow-left">
+                  <div class="srow-label" data-i18n="lbl_cta_rebal_buf">调仓步长 (根) / 换手缓冲带 (0–0.8)</div>
+                  <div class="srow-desc" data-i18n="desc_cta_rebal_buf">拉长调仓周期并引入 exit_z &lt; entry_z × 缓冲系数，可优先砍掉 40%+ 滑点与手续费磨损。</div>
+                </div>
+                <div class="srow-right" style="gap:6px;">
+                  <input type="number" id="cfgCtaRebalanceBars" class="srow-input" style="width:76px;" min="1" max="60" step="1" value="8">
+                  <span class="muted" data-i18n="unit_bars_slash">根 /</span>
+                  <input type="number" id="cfgCtaTurnoverBuffer" class="srow-input" style="width:76px;" min="0" max="0.8" step="0.05" value="0.30">
+                </div>
+              </div>
+              <div class="srow">
+                <div class="srow-left">
+                  <div class="srow-label" data-i18n="lbl_cta_corr_damping">跨品种相关性聚类降权强度 (0–1.0)</div>
+                  <div class="srow-desc" data-i18n="desc_cta_corr_damping">越高越严格压制同涨同跌高度相关标的的叠加仓位，提升组合真实夏普。</div>
+                </div>
+                <div class="srow-right">
+                  <input type="number" id="cfgCtaCorrDamping" class="srow-input" style="width:92px;" min="0" max="1" step="0.05" value="0.65">
+                </div>
+              </div>
+            </div>
+            <div class="cfg-actions" style="margin-top:0;margin-bottom:18px;">
+              <button type="button" class="btn btn-primary" data-i18n="btn_save_cta_guide" onclick="saveCtaStrategyGuide()">保存 CTA 策略参数</button>
+              <button type="button" class="btn" data-i18n="btn_open_cta_wizard" onclick="closeSettingsDrawer(); openOnboardingWizard(4);">打开 CTA 分步创建向导</button>
+            </div>
+            <div id="ctaGuideFeedback" class="cfg-feedback" style="margin-bottom:16px;"></div>
+
+            <!-- 自定义 / 第三方 .py 策略插件接入 -->
+            <div class="sgroup-title">
+              <span data-i18n="custom_strat_group">自定义 / 第三方策略接入 (.py 插件)</span>
+              <span class="ver-tag" data-i18n="custom_strat_badge">AST 沙箱 + 防未来函数</span>
+            </div>
+            <div class="sgroup-card" style="margin-bottom:18px;">
+              <div class="srow" style="flex-wrap:wrap;gap:12px;">
+                <div class="srow-left" style="min-width:260px;">
+                  <div class="srow-label" data-i18n="custom_strat_title">导入你自己的或第三方量化策略文件 (.py)</div>
+                  <div class="srow-desc" data-i18n="custom_strat_desc">支持直接上传 .py 文件、在线粘贴代码保存，或放入本机 runtime/user_strategies/ 目录后点击扫描热加载。导入前强制执行 AST 安全沙箱与防未来函数安检，默认模拟盘准入并全程受六层硬风控兜底。</div>
+                </div>
+                <div class="srow-right" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <input type="file" id="customStratFileInput" accept=".py" style="display:none;" onchange="handleCustomStrategyFilePick(event)">
+                  <button type="button" class="btn btn-primary" data-i18n="btn_custom_strat_upload" onclick="document.getElementById('customStratFileInput')?.click()">上传 .py 策略</button>
+                  <button type="button" class="btn" data-i18n="btn_custom_strat_template" onclick="downloadCustomStrategyTemplate()">下载标准模板</button>
+                  <button type="button" class="btn" data-i18n="btn_custom_strat_reload" onclick="reloadCustomStrategiesUI()">重新扫描目录</button>
+                  <button type="button" class="btn btn-ghost" data-i18n="btn_custom_strat_editor" onclick="toggleCustomStrategyEditor()">在线粘贴代码</button>
+                </div>
+              </div>
+              <div id="customStratEditorWrap" class="srow-stack" style="display:none;gap:10px;">
+                <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                  <label style="flex:1;min-width:220px;display:flex;flex-direction:column;gap:4px;">
+                    <span class="srow-desc" data-i18n="custom_strat_fname_lbl">策略文件名（仅限英文/数字/下划线，自动补全 .py）</span>
+                    <input type="text" id="customStratFilename" class="cfg-input" data-i18n-placeholder="ph_custom_strat_fname" placeholder="如 my_cta_strategy.py" value="my_custom_strategy.py">
+                  </label>
+                  <button type="button" class="btn btn-ghost" style="align-self:flex-end;height:34px;" data-i18n="btn_custom_strat_fill_tpl" onclick="fillCustomStrategyTemplate()">填入示例模板</button>
+                </div>
+                <textarea id="customStratCode" class="cfg-input" rows="10" spellcheck="false" style="font-family:var(--font-code);font-size:12px;line-height:1.5;resize:vertical;" data-i18n-placeholder="ph_custom_strat_code" placeholder="粘贴包含 STRATEGY_META 与 compute_target_weights(bars, held) 的 Python 策略源码..."></textarea>
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <button type="button" class="btn btn-primary" data-i18n="btn_custom_strat_save" onclick="submitCustomStrategyCode()">AST 安检并导入</button>
+                  <button type="button" class="btn" data-i18n="btn_custom_strat_cancel" onclick="toggleCustomStrategyEditor(false)">收起编辑器</button>
+                </div>
+              </div>
+              <div id="customStratFeedback" class="cfg-feedback" style="margin:0 16px 8px;"></div>
+              <div id="customStratListBox" style="padding:0 16px 14px;display:flex;flex-direction:column;gap:8px;"></div>
+            </div>
+
+            <div class="sgroup-title"><span data-i18n="strat_catalog_group">注册策略库 (内置 + 自定义)</span></div>
             <div class="sgroup-card" style="margin-bottom:12px;">
               <div class="srow">
                 <div class="srow-left">
@@ -2533,73 +2487,6 @@
               </div>
             </div>
             <div id="strategyCatalogBox"></div>
-          </div>
-
-          <!-- 5. 流形与自进化内核 -->
-          <div id="pane-manifold" class="drawer-pane">
-            <h2 class="sstage-title" data-i18n="mani_title">流形与自进化内核</h2>
-            <p class="sstage-sub" data-i18n="mani_sub">调节 1.0 十维实验数学流形、SE-SymEvo 影子育苗基因舱、WDRO 鲁棒分布球与 Hawkes 尾部阻尼参数。</p>
-
-            <div class="sgroup-title" data-i18n="mani_core_group">核心流形调度</div>
-            <div class="sgroup-card">
-              <div class="srow">
-                <div class="srow-left"><div class="srow-label" data-i18n="lbl_exp_mode">实验数学运行模式</div><div class="srow-desc" data-i18n="desc_exp_mode">切换反事实三轨融合、纯 WDRO 凸优化、符号演化或基础规则基线引擎。</div></div>
-                <div class="srow-right"><div class="pq-select" id="pqExpMode" style="min-width:240px"></div></div>
-              </div>
-              <div class="srow">
-                <div class="srow-left"><div class="srow-label" data-i18n="lbl_calm_lev">模拟盘顺风杠杆上限 (1.00 – 1.35×)</div><div class="srow-desc" data-i18n="desc_calm_lev">仅低波牛市模拟盘生效，实盘永久锁死 1.00×。</div></div>
-                <div class="srow-right"><input type="number" id="cfgCalmBullLev" class="srow-input" min="1.0" max="1.35" step="0.05" value="1.35"></div>
-              </div>
-              <div class="srow">
-                <div class="srow-left"><div class="srow-label" data-i18n="lbl_vix_group">顺风 VIX 上限 / 倒挂触发比 / 倒挂系数</div><div class="srow-desc" data-i18n="desc_vix_group">波动率期限结构恐慌自动降仓阈值。</div></div>
-                <div class="srow-right">
-                  <input type="number" id="cfgCalmVixMax" class="srow-input" style="width:74px" min="12" max="40" step="0.5" value="22">
-                  <input type="number" id="cfgVixBackTh" class="srow-input" style="width:74px" min="0.95" max="1.35" step="0.01" value="1.06">
-                  <input type="number" id="cfgVixBackMult" class="srow-input" style="width:74px" min="0.30" max="1.00" step="0.02" value="0.78">
-                </div>
-              </div>
-            </div>
-
-            <div class="sgroup-title" data-i18n="mani_evo_group">止损、配权与基因演化超参</div>
-            <div class="sgroup-card">
-              <div class="srow">
-                <div class="srow-left"><div class="srow-label" data-i18n="lbl_atr_stop">ATR 紧止损下限 / 上限 (小数)</div><div class="srow-desc" data-i18n="desc_atr_stop">如 0.045 – 0.085 对应 4.5% 到 8.5% 自适应硬止损。</div></div>
-                <div class="srow-right">
-                  <input type="number" id="cfgHardStopMin" class="srow-input" style="width:84px" min="0.02" max="0.15" step="0.005" value="0.045">
-                  <span class="muted">~</span>
-                  <input type="number" id="cfgHardStopMax" class="srow-input" style="width:84px" min="0.03" max="0.25" step="0.005" value="0.085">
-                </div>
-              </div>
-              <div class="srow">
-                <div class="srow-left"><div class="srow-label" data-i18n="lbl_trail_pow">吊灯移动止盈触发浮盈 / ScorePower 幂次</div><div class="srow-desc" data-i18n="desc_trail_pow">浮盈启动追踪止盈门槛，以及龙头配权幂次集中度。</div></div>
-                <div class="srow-right">
-                  <input type="number" id="cfgTrailGain" class="srow-input" style="width:84px" min="0.02" max="0.30" step="0.01" value="0.06">
-                  <span class="muted">/</span>
-                  <input type="number" id="cfgScorePower" class="srow-input" style="width:84px" min="0.5" max="4.0" step="0.1" value="2.0">
-                </div>
-              </div>
-              <div class="srow">
-                <div class="srow-left"><div class="srow-label" data-i18n="lbl_symevo">SE-SymEvo 育苗晋升 t-stat / 最小步数</div><div class="srow-desc" data-i18n="desc_symevo">影子育苗基因必须同时跨过样本外 t-stat 与最少无重叠结算步数。</div></div>
-                <div class="srow-right">
-                  <input type="number" id="cfgSymTstat" class="srow-input" style="width:84px" min="1.2" max="3.0" step="0.1" value="1.6">
-                  <span class="muted">/</span>
-                  <input type="number" id="cfgSymSteps" class="srow-input" style="width:84px" min="10" max="60" step="5" value="25">
-                </div>
-              </div>
-              <div class="srow">
-                <div class="srow-left"><div class="srow-label" data-i18n="lbl_wdro_hawkes">WDRO 鲁棒球缩放 / Hawkes 传染阻尼强度</div><div class="srow-desc" data-i18n="desc_wdro_hawkes">控制协方差鲁棒保守度与极端暴跌传染时的降仓阻尼。</div></div>
-                <div class="srow-right">
-                  <input type="number" id="cfgWdroScale" class="srow-input" style="width:84px" min="0.5" max="2.0" step="0.1" value="1.0">
-                  <span class="muted">/</span>
-                  <input type="number" id="cfgHawkesDamp" class="srow-input" style="width:84px" min="0.0" max="1.5" step="0.1" value="1.0">
-                </div>
-              </div>
-            </div>
-            <div class="cfg-actions">
-              <button type="button" class="btn btn-primary" data-i18n="btn_save_manifold" onclick="saveDeveloperTuning()">保存流形与风控参数</button>
-              <button type="button" class="btn" data-i18n="btn_reset_factory" onclick="resetDeveloperTuning()">恢复出厂默认</button>
-            </div>
-            <div id="manifoldFeedback" class="cfg-feedback"></div>
           </div>
 
           <!-- 6. 执行与风控闸门 -->
@@ -2986,55 +2873,6 @@
             </div>
           </div>
 
-          <!-- 10. 实验室 (Beta Feature Switches) -->
-          <div id="pane-lab" class="drawer-pane">
-            <h2 class="sstage-title" style="display:flex;align-items:center;gap:8px"><span data-i18n="lab_pane_title">实验室</span><span class="ver-tag">BETA</span></h2>
-            <p class="sstage-sub" data-i18n="lab_pane_sub">此处为尚处于测试阶段的前沿实验性功能，请谨慎使用（仅建议用于研究与模拟盘验证）。</p>
-
-            <div class="sgroup-title">
-              <span data-i18n="lab_grp_switches">前沿技术模块开关（切换即自动保存）</span>
-            </div>
-            <div class="sgroup-card">
-              <div class="srow">
-                <div class="srow-left">
-                  <div class="srow-label"><span data-i18n="lbl_exp_bs">黑天鹅反事实压力沙盒</span> <span class="ver-tag">$0 MONTE CARLO</span></div>
-                  <div class="srow-desc" data-i18n="desc_exp_bs">基于 Merton 跳扩散与平稳分块自助法，模拟 2008 雷曼、2020 熔断等极端危机下硬止损对尾部回撤的保护幅度。</div>
-                </div>
-                <div class="srow-right">
-                  <label class="pq-switch"><input id="cfgExpBlackSwan" type="checkbox" checked onchange="saveLabSettings()" /><span class="pq-slider"></span></label>
-                </div>
-              </div>
-              <div class="srow">
-                <div class="srow-left">
-                  <div class="srow-label"><span data-i18n="lbl_exp_gex">OPRA 期权做市商 GEX 磁吸墙与左尾密度</span> <span class="ver-tag">$0 OPRA RND</span></div>
-                  <div class="srow-desc" data-i18n="desc_exp_gex">从本地免费期权链反推 Zero-Gamma 翻转价、Call/Put 阻力支撑墙及 Breeden-Litzenberger 30天左尾崩盘概率。</div>
-                </div>
-                <div class="srow-right">
-                  <label class="pq-switch"><input id="cfgExpGexRnd" type="checkbox" checked onchange="saveLabSettings()" /><span class="pq-slider"></span></label>
-                </div>
-              </div>
-              <div class="srow">
-                <div class="srow-left">
-                  <div class="srow-label"><span data-i18n="lbl_exp_debate">多智能体红蓝对抗投委会</span> <span class="ver-tag">BULL vs BEAR vs CRO</span></div>
-                  <div class="srow-desc" data-i18n="desc_exp_debate">多头研究员、做空审计员与首席风控官三方贝叶斯校准博弈，高分歧香农熵自动半仓或一票否决（默认关闭自动在线消耗，沙盒可随时手动触发）。</div>
-                </div>
-                <div class="srow-right">
-                  <label class="pq-switch"><input id="cfgExpIcDebate" type="checkbox" onchange="saveLabSettings()" /><span class="pq-slider"></span></label>
-                </div>
-              </div>
-              <div class="srow">
-                <div class="srow-left">
-                  <div class="srow-label"><span data-i18n="lbl_exp_rmt">RMT 随机矩阵去噪与黎曼 Fisher-Rao 测地突变</span> <span class="ver-tag">SPD MANIFOLD</span></div>
-                  <div class="srow-desc" data-i18n="desc_exp_rmt">Marchenko-Pastur 剥离相关矩阵噪声特征值，结合对称正定流形测地距离在波动率飙升前捕捉跨资产相关性崩塌。</div>
-                </div>
-                <div class="srow-right">
-                  <label class="pq-switch"><input id="cfgExpRmtFisher" type="checkbox" checked onchange="saveLabSettings()" /><span class="pq-slider"></span></label>
-                </div>
-              </div>
-            </div>
-            <div id="labCfgFeedback" class="cfg-feedback"></div>
-          </div>
-
           <!-- 11. 加密综合平台 · 合约风控与 Alpha-X -->
           <div id="pane-crypto-ops" class="drawer-pane">
             <h2 class="sstage-title" data-i18n="cops_title">衍生品风控与 Alpha-X 引擎配置</h2>
@@ -3118,6 +2956,63 @@
           <div id="pane-security-vault" class="drawer-pane">
             <h2 class="sstage-title" data-i18n="sv_title">安全金库与 MFA</h2>
             <p class="sstage-sub" data-i18n="sv_sub">四要素零信任密码学金库：离线 Authenticator 二维码 MFA + 交易密码 / 安全问题 / 本地 .pqkey 安全密钥三槽独立封装，实盘 API Key 封存态内存清零、急停强认证恢复与防篡改哈希链审计。</p>
+
+            <!-- 卡片 0：可选本地管理员账户与登录保护 -->
+            <div class="sgroup-title">
+              <span data-i18n="sv_grp_admin_auth">本地管理员账户与登录保护（可选）</span>
+              <span id="adminAuthStatusPill" class="pill pill-mute" data-i18n="admin_auth_pill_open">免登模式（本机）</span>
+            </div>
+            <div class="sgroup-card" style="margin-bottom:18px;">
+              <div class="pq-pwd-warn-banner" role="alert">
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+                <div>
+                  <strong data-i18n="admin_pwd_warn_title">重要安全警告：请务必牢记管理员密码</strong>
+                  <p data-i18n="admin_pwd_warn_desc">此密码除保护看板外，亦会在实盘交易与高危管控中用于身份校验。忘记密码绝不可绕过，仅支持使用已绑定的 Authenticator 身份验证器重置，或执行恢复出厂设置（将彻底清空所有券商密钥与配置）。虽然你可自由选择是否开启 MFA，但强烈推荐在设置完管理员密码后立即前往「安全金库与 MFA」绑定身份验证器应用，以防忘记密码导致数据重置。</p>
+                </div>
+              </div>
+              <div class="srow">
+                <div class="srow-left">
+                  <div class="srow-label" data-i18n="lbl_admin_auth_enable">启用管理员账号密码锁屏保护</div>
+                  <div class="srow-desc" data-i18n="desc_admin_auth_enable">开启后访问看板须验证管理员账号密码（采用 scrypt 加盐哈希与 HttpOnly 会话 Cookie，本机单人可保持关闭免登）。</div>
+                </div>
+                <div class="srow-right">
+                  <label class="pq-switch"><input type="checkbox" id="cfgAdminAuthEnabled"><span class="pq-slider"></span></label>
+                </div>
+              </div>
+              <div class="srow-stack">
+                <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+                  <div>
+                    <div class="srow-label" style="font-size:12px;margin-bottom:4px;" data-i18n="lbl_admin_username">管理员登录账号 (Username)</div>
+                    <input type="text" id="cfgAdminUsername" class="cfg-input" data-i18n-placeholder="ph_admin_username" placeholder="如 admin / quant_lead" value="admin">
+                  </div>
+                  <div>
+                    <div class="srow-label" style="font-size:12px;margin-bottom:4px;" data-i18n="lbl_admin_display_name">管理员显示昵称 (Display Name)</div>
+                    <input type="text" id="cfgAdminDisplayName" class="cfg-input" data-i18n-placeholder="ph_admin_display_name" placeholder="如 主理人 / Admin" value="Admin">
+                  </div>
+                </div>
+                <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:8px;">
+                  <div class="pwd-field-wrap">
+                    <input type="password" id="cfgAdminNewPwd" class="cfg-input" autocomplete="new-password" data-i18n-placeholder="ph_admin_new_pwd" placeholder="设置/修改管理员密码（至少 6 位，留空则不改密）">
+                    <button type="button" class="pwd-eye-btn" aria-label="Toggle visibility" onclick="toggleSecretVisibility('cfgAdminNewPwd', this)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg></button>
+                  </div>
+                  <div class="pwd-field-wrap">
+                    <input type="password" id="cfgAdminNewPwd2" class="cfg-input" autocomplete="new-password" data-i18n-placeholder="ph_admin_new_pwd2" placeholder="再次确认新管理员密码">
+                    <button type="button" class="pwd-eye-btn" aria-label="Toggle visibility" onclick="toggleSecretVisibility('cfgAdminNewPwd2', this)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg></button>
+                  </div>
+                </div>
+                <div id="adminCurPwdRow" style="display:none;grid-template-columns:1fr;gap:6px;margin-top:8px;">
+                  <div class="pwd-field-wrap">
+                    <input type="password" id="cfgAdminCurPwd" class="cfg-input" autocomplete="current-password" data-i18n-placeholder="ph_admin_cur_pwd" placeholder="验证当前管理员密码（修改密码或关闭登录保护时必填）">
+                    <button type="button" class="pwd-eye-btn" aria-label="Toggle visibility" onclick="toggleSecretVisibility('cfgAdminCurPwd', this)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg></button>
+                  </div>
+                </div>
+                <div class="cfg-actions" style="margin-top:10px;">
+                  <button type="button" class="btn btn-primary" data-i18n="btn_save_admin_auth" onclick="pqSaveAdminAccountSettings()">保存管理员账户设置</button>
+                  <button type="button" class="btn" data-i18n="btn_lock_now" onclick="pqAdminLockNow()">立即锁屏登出</button>
+                </div>
+                <div id="adminAuthFeedback" class="cfg-feedback" style="margin-top:6px;"></div>
+              </div>
+            </div>
 
             <!-- 卡片 A：四要素实盘金库初始化向导 / 状态管控 -->
             <div class="sgroup-title">
@@ -3381,7 +3276,7 @@
 
               <div class="about-brand-line">
                 <span class="about-brand-name">PrismQuant</span>
-                <span class="about-ver-pill">v0.13.0</span>
+                <span class="about-ver-pill">v0.20.0</span>
               </div>
               <div class="about-lumen-pill">
                 <span class="about-lumen-dot"></span>
@@ -3552,6 +3447,7 @@
             <p class="sstage-sub" data-i18n="man_sub">内置新人从零使用教程、跨平台标准 CLI 速查命令与《实盘交易手册》；每条命令支持一键复制。</p>
             <div class="seg" id="manualsSubTabs" style="margin-bottom:14px;">
               <button type="button" class="active" data-mtab="tutorial" data-i18n="man_tab_tutorial" onclick="switchManualsSubTab('tutorial')">新手从零教程</button>
+              <button type="button" data-mtab="quant_guide" data-i18n="man_tab_quant_guide" onclick="switchManualsSubTab('quant_guide')">量化知识科普手册</button>
               <button type="button" data-mtab="cli" data-i18n="man_tab_cli" onclick="switchManualsSubTab('cli')">命令行启动与运维</button>
               <button type="button" data-mtab="live" data-i18n="man_tab_live" onclick="switchManualsSubTab('live')">实盘交易手册（必读）</button>
             </div>
@@ -3564,6 +3460,16 @@
                 </div>
               </div>
               <div id="manualsTutorialDocBox" class="live-manual-body" data-i18n="man_loading_tut">正在加载《新人从零使用教程》…</div>
+            </div>
+            <div id="manualsQuantGuidePane" style="display:none;">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;flex-wrap:wrap;">
+                <span style="font-size:12px;color:var(--muted);" data-i18n="man_quant_path_hint">项目文档：docs/QUANT_BEGINNER_GUIDE.md · 面向新手小白的截面/数据/因子/CTA 系统教程</span>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                  <button type="button" class="btn" data-i18n="man_btn_reopen_ob" onclick="closeSettingsDrawer(); openOnboardingWizard(1);">重开 5 步新手引导</button>
+                  <button type="button" class="btn btn-primary" data-i18n="man_btn_go_research" onclick="closeSettingsDrawer(); switchTradfiView('research');">前往研究台实操 →</button>
+                </div>
+              </div>
+              <div id="manualsQuantGuideDocBox" class="live-manual-body" data-i18n="man_loading_quant_guide">正在加载《新手量化知识科普手册》…</div>
             </div>
             <div id="manualsCliPane" style="display:none;">
               <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;flex-wrap:wrap;">
@@ -3586,7 +3492,7 @@
             <div class="ah-head-row">
               <div>
                 <h2 class="sstage-title" data-i18n="ah_title">本地 AI Agent 人机共驾 &amp; 插件生态中心</h2>
-                <p class="sstage-sub" style="margin-bottom:0;" data-i18n="ah_sub">一键接入 7 大本地 AI Agent、在线试跑 MCP 工具、审批 Agent 交易提案，并自由开发热插拔扩展插件（plugins/）。</p>
+                <p class="sstage-sub" style="margin-bottom:0;" data-i18n="ah_sub">一键接入 10 大本地 AI Agent、在线试跑 MCP 工具、审批 Agent 交易提案，并自由开发热插拔扩展插件（plugins/）。</p>
               </div>
               <button type="button" class="btn" style="height:30px;padding:0 12px;font-size:12px;" onclick="loadAgentHubOverview(true)" data-i18n="ah_btn_refresh">刷新状态</button>
             </div>
@@ -3595,7 +3501,7 @@
             <div class="ah-kpi-grid">
               <div class="ah-kpi">
                 <span class="ah-kpi-lbl" data-i18n="ah_kpi_agents">支持本地 AI Agent</span>
-                <span class="ah-kpi-val" id="ahKpiAgents">7</span>
+                <span class="ah-kpi-val" id="ahKpiAgents">10</span>
                 <span class="ah-kpi-sub" id="ahKpiAgentsSub">STDIO MCP · JSON-RPC 2.0</span>
               </div>
               <div class="ah-kpi">
@@ -3615,7 +3521,7 @@
               </div>
             </div>
 
-            <!-- A. 本地 7 大 AI Agent MCP 一键接入 -->
+            <!-- A. 本地 10 大 AI Agent MCP 一键接入 -->
             <div class="sgroup-title">
               <span data-i18n="ah_sec_clients">1 · 本地 AI Agent 一键接入（STDIO MCP Server）</span>
               <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
@@ -3623,7 +3529,7 @@
                   <input type="checkbox" id="ahAllowPaperWrite" onchange="renderAgentClientPreview()" />
                   <span data-i18n="ah_lbl_allow_pw">允许模拟盘热调参 (Tier-1)</span>
                 </label>
-                <button type="button" class="btn btn-primary" style="height:28px;padding:0 11px;font-size:11.5px;" onclick="exportAgentSkillPack('all')" data-i18n="ah_btn_export_all">导出全部 7 端配置与 SKILL.md</button>
+                <button type="button" class="btn btn-primary" style="height:28px;padding:0 11px;font-size:11.5px;" onclick="exportAgentSkillPack('all')" data-i18n="ah_btn_export_all">导出全部 10 端配置与 SKILL.md</button>
               </div>
             </div>
             <div class="sgroup-card">
@@ -3936,6 +3842,389 @@
     </div>
   </div>
 
+  <!-- 全屏双栏分屏 · 本地管理员安全登录门户（Android 16 Material You M3 Expressive + 3D 光学三棱镜） -->
+  <div id="pqAuthLockOverlay" class="pq-split-portal pq-auth-overlay" role="dialog" aria-modal="true" aria-label="Admin Sign In">
+    <aside class="pq-split-hero" id="pqAuthHeroStage" aria-hidden="true">
+      <canvas id="pqAuthPrismCanvas" class="pq-prism-3d-canvas"></canvas>
+      <div class="pq-hero-top">
+        <div class="pq-hero-brand">
+          <svg width="34" height="34" viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <path d="M16 1C27.75 1 31 4.25 31 16C31 27.75 27.75 31 16 31C4.25 31 1 27.75 1 16C1 4.25 4.25 1 16 1Z" fill="#0f172a" stroke="rgba(148,163,184,0.28)" stroke-width="1"/>
+            <g transform="translate(4.8, 5.2) scale(0.70)">
+              <path d="M15.2 3.2L3.8 24.8H9.8L15.2 14.6V3.2Z" fill="#ffffff"/>
+              <path d="M17.0 3.2L23.5 15.5H17.0V3.2Z" fill="#94a3b8"/>
+              <path d="M16.1 17.6H24.6L28.4 24.8H12.3L16.1 17.6Z" fill="#38bdf8"/>
+            </g>
+          </svg>
+          <div>
+            <div class="pq-hero-brand-name">PrismQuant</div>
+            <div class="pq-hero-brand-sub">Lumen OS · Local-First Quant Engine</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="pq-hero-copy">
+        <div class="pq-hero-badge">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/><polyline points="16 7 22 7 22 13"/></svg>
+          <span data-i18n="auth_hero_badge">AI 驱动的机构级量化基础设施</span>
+        </div>
+        <h2 class="pq-hero-title" data-i18n="auth_hero_tagline">把不确定的市场波动，
+锻造成可验证的交易纪律。</h2>
+        <p class="pq-hero-desc" data-i18n="auth_hero_desc">一个本机工作台，统一 DuckDB 富数据仓、防泄漏因子研究、两阶段高保真回测、六层纵深风控与受控实盘。</p>
+        <div class="pq-hero-chips">
+          <span class="pq-hero-chip" data-i18n="auth_hero_chip_sandbox">0 API 极速沙盒</span>
+          <span class="pq-hero-chip" data-i18n="auth_hero_chip_holdout">80/20 盲测防偷看</span>
+          <span class="pq-hero-chip" data-i18n="auth_hero_chip_vault">四要素零信任金库</span>
+        </div>
+      </div>
+
+      <div class="pq-hero-foot">Localhost Sovereign Vault · Zero Cloud Custody</div>
+    </aside>
+
+    <main class="pq-split-stage">
+      <div class="pq-stage-topbar">
+        <button type="button" class="pq-portal-chip-btn" onclick="pqPortalToggleTheme()" aria-label="Toggle Theme">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <span class="pq-portal-theme-lbl" data-i18n="portal_theme_lbl">深色 / 浅色</span>
+        </button>
+        <button type="button" class="pq-portal-chip-btn" onclick="pqPortalCycleLang()" aria-label="Switch Language">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+          <span class="pq-portal-lang-lbl" data-i18n="portal_lang_lbl">中文 / EN</span>
+        </button>
+      </div>
+
+      <div class="pq-stage-center">
+        <div class="pq-auth-header-block">
+          <span class="pq-auth-eyebrow" data-i18n="auth_eyebrow">安全访问 · 本地零信任</span>
+          <h3 id="pqAuthGreetingTitle" data-i18n="auth_welcome_title">欢迎回到 PrismQuant</h3>
+          <p id="pqAuthLockUserHint" data-i18n="auth_welcome_sub">验证管理员账户后继续你的策略研究、回测与交易工作。</p>
+        </div>
+
+        <div id="pqAuthTamperBanner" class="pq-pwd-warn-banner is-danger" style="display:none;margin-bottom:14px;" role="alert">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+          <div><p data-i18n="auth_tamper_banner">安全告警：检测到认证配置被异常删除或篡改，已锁定所有敏感接口！请使用身份验证器重置密码，或执行恢复出厂设置。</p></div>
+        </div>
+
+        <form class="pq-auth-card" onsubmit="pqSubmitAdminLogin(event)">
+          <div class="pq-m3-seg" id="pqAuthModeSeg" role="tablist">
+            <button type="button" class="active" data-authtab="login" data-i18n="auth_tab_login" onclick="pqSwitchAuthTab('login')">密码登录</button>
+            <button type="button" data-authtab="recovery" data-i18n="auth_tab_recovery" onclick="pqSwitchAuthTab('recovery')">忘记密码</button>
+          </div>
+
+          <div id="pqAuthPaneLogin" class="pq-auth-pane active">
+            <div class="pq-auth-fields">
+              <div class="pq-m3-field">
+                <span class="pq-m3-field-ico" aria-hidden="true">
+                  <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+                </span>
+                <input type="text" id="pqAuthLoginUser" autocomplete="username" data-i18n-placeholder="ph_auth_login_user" placeholder="管理员账号 (如 admin)">
+              </div>
+              <div class="pq-m3-field">
+                <span class="pq-m3-field-ico" aria-hidden="true">
+                  <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+                </span>
+                <input type="password" id="pqAuthLoginPwd" autocomplete="current-password" data-i18n-placeholder="ph_auth_login_pwd" placeholder="输入管理员密码">
+                <button type="button" class="pq-m3-eye-btn" aria-label="Toggle visibility" onclick="toggleSecretVisibility('pqAuthLoginPwd', this)">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+                </button>
+              </div>
+            </div>
+
+            <div id="pqAuthLoginError" class="pq-auth-err"></div>
+
+            <button type="submit" id="btnPqAuthLogin" class="btn btn-primary pq-auth-submit" data-i18n="auth_btn_submit">登录工作台</button>
+
+            <label class="pq-auth-ack">
+              <input type="checkbox" id="pqAuthDisclaimerAck" checked>
+              <span><span data-i18n="auth_disclaimer_prefix">我已阅读并知晓</span> <button type="button" class="pq-inline-link" data-i18n="auth_disclaimer_link" onclick="pqToggleAuthDisclaimer()">法律风险与免责声明</button></span>
+            </label>
+            <div id="pqAuthDisclaimerBox" class="pq-auth-disclaimer-box" style="display:none;" data-i18n="auth_disclaimer_body">
+              PrismQuant 为本机自托管量化研究与执行软件，不构成任何投资建议；所有历史回测与模拟盘收益均不代表未来实盘表现，用户须独立承担交易与资金风险。
+            </div>
+          </div>
+
+          <div id="pqAuthPaneRecovery" class="pq-auth-pane">
+            <div class="pq-recovery-card">
+              <h4 data-i18n="auth_rec_totp_title">方式一：通过身份验证器 (Authenticator) 重置密码</h4>
+              <p data-i18n="auth_rec_totp_desc">若你已在「安全金库」绑定手机 Authenticator，输入 6 位动态验证码即可在线重置管理员密码并保留所有配置。</p>
+              <div class="pq-auth-fields" style="margin-top:8px;">
+                <div class="pq-m3-field">
+                  <span class="pq-m3-field-ico" aria-hidden="true">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+                  </span>
+                  <input type="text" id="pqRecUser" autocomplete="username" data-i18n-placeholder="ph_auth_login_user" placeholder="管理员账号 (如 admin)">
+                </div>
+                <div class="pq-m3-field">
+                  <span class="pq-m3-field-ico" aria-hidden="true">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+                  </span>
+                  <input type="text" id="pqRecTotpCode" inputmode="numeric" maxlength="6" autocomplete="one-time-code" data-i18n-placeholder="ph_rec_totp_code" placeholder="6 位 Authenticator 动态验证码">
+                </div>
+                <div class="pq-m3-field">
+                  <span class="pq-m3-field-ico" aria-hidden="true">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+                  </span>
+                  <input type="password" id="pqRecNewPwd" autocomplete="new-password" data-i18n-placeholder="ph_rec_new_pwd" placeholder="设置新的管理员密码（至少 6 位）">
+                </div>
+                <div class="pq-m3-field">
+                  <span class="pq-m3-field-ico" aria-hidden="true">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+                  </span>
+                  <input type="password" id="pqRecNewPwd2" autocomplete="new-password" data-i18n-placeholder="ph_rec_new_pwd2" placeholder="再次确认新的管理员密码">
+                </div>
+              </div>
+              <div id="pqRecFeedback" class="pq-auth-err" style="margin-top:6px;"></div>
+              <button type="button" id="btnPqRecTotp" class="btn btn-primary pq-auth-submit" style="margin-top:4px;" data-i18n="btn_rec_totp_submit" onclick="pqSubmitTotpReset()">验证动态码并重置密码</button>
+
+              <details class="pq-danger-details">
+                <summary data-i18n="auth_rec_factory_summary">方式二：未绑定验证器？执行恢复出厂设置（不可逆）</summary>
+                <div class="pq-danger-body">
+                  <p data-i18n="auth_rec_factory_warn">恢复出厂设置将立即激活 KILL 急停，并彻底清空本机全部券商/AI 密文密钥、实盘金库、运行配置与管理员账户，防止他人绕过密码窃取实盘权限。</p>
+                  <div class="pq-m3-field" style="height:42px;margin:8px 0;">
+                    <input type="text" id="pqFactoryPhrase" autocomplete="off" data-i18n-placeholder="ph_rec_factory_phrase" placeholder="输入 RESET-PRISMQUANT 确认恢复出厂">
+                  </div>
+                  <div id="pqFactoryFeedback" class="pq-auth-err"></div>
+                  <button type="button" id="btnPqFactoryReset" class="btn btn-danger pq-auth-submit" style="height:40px;margin-top:4px;" data-i18n="btn_rec_factory_submit" onclick="pqSubmitFactoryReset()">确认清空密钥并恢复出厂设置</button>
+                </div>
+              </details>
+
+              <button type="button" class="btn btn-ghost pq-auth-submit" style="margin-top:8px;height:38px;" data-i18n="auth_rec_back_btn" onclick="pqSwitchAuthTab('login')">返回密码登录</button>
+            </div>
+          </div>
+        </form>
+      </div>
+
+      <div class="pq-stage-footer">&copy; 2025–2026 PrismQuant &middot; Lumen OS. All rights reserved.</div>
+    </main>
+  </div>
+
+  <!-- 全屏双栏分屏 · 全新用户 5 步交互式系统引导向导（Android 16 Material You M3 Expressive + 3D 光学三棱镜） -->
+  <div id="pqOnboardingBackdrop" class="pq-split-portal ob-backdrop" role="dialog" aria-modal="true" aria-label="PrismQuant Onboarding Wizard">
+    <aside class="pq-split-hero ob-split-hero" id="pqObHeroStage">
+      <canvas id="pqObPrismCanvas" class="pq-prism-3d-canvas"></canvas>
+      <div class="pq-hero-top">
+        <div class="pq-hero-brand">
+          <svg width="34" height="34" viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <path d="M16 1C27.75 1 31 4.25 31 16C31 27.75 27.75 31 16 31C4.25 31 1 27.75 1 16C1 4.25 4.25 1 16 1Z" fill="#0f172a" stroke="rgba(148,163,184,0.28)" stroke-width="1"/>
+            <g transform="translate(4.8, 5.2) scale(0.70)">
+              <path d="M15.2 3.2L3.8 24.8H9.8L15.2 14.6V3.2Z" fill="#ffffff"/>
+              <path d="M17.0 3.2L23.5 15.5H17.0V3.2Z" fill="#94a3b8"/>
+              <path d="M16.1 17.6H24.6L28.4 24.8H12.3L16.1 17.6Z" fill="#38bdf8"/>
+            </g>
+          </svg>
+          <div>
+            <div class="pq-hero-brand-name">PrismQuant</div>
+            <div class="pq-hero-brand-sub">Lumen OS &middot; Onboarding</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="pq-hero-copy ob-hero-copy">
+        <div class="pq-hero-badge">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+          <span id="obHeroEyebrow" data-i18n="ob_hero_eyebrow_s1">STEP 1 OF 5 &middot; 启动模式</span>
+        </div>
+        <h2 class="pq-hero-title ob-hero-title" id="obHeroTitle" data-i18n="ob_hero_title_s1">1 分钟搭好你的本机量化研究工作台。</h2>
+        <p class="pq-hero-desc" id="obHeroDesc" data-i18n="ob_hero_desc_s1">零密钥即可运行 0 API 沙盒体验全部因子研究、回测与模拟盘，也可无缝衔接真实券商与六层风控。</p>
+      </div>
+
+      <!-- M3 纵向 5 步导航进度轨道 -->
+      <nav class="ob-rail-steps" id="pqOnboardingSteps" aria-label="Onboarding Steps">
+        <button type="button" class="ob-step-pill active" data-step="1" onclick="obJumpStep(1)">
+          <span class="ob-step-dot">1</span>
+          <span class="ob-step-meta"><strong data-i18n="ob_rail_s1_title">启动模式</strong><small data-i18n="ob_rail_s1_sub">0 API 沙盒或券商接入</small></span>
+        </button>
+        <button type="button" class="ob-step-pill" data-step="2" onclick="obJumpStep(2)">
+          <span class="ob-step-dot">2</span>
+          <span class="ob-step-meta"><strong data-i18n="ob_rail_s2_title">账户安全</strong><small data-i18n="ob_rail_s2_sub">可选本机管理员锁屏</small></span>
+        </button>
+        <button type="button" class="ob-step-pill" data-step="3" onclick="obJumpStep(3)">
+          <span class="ob-step-dot">3</span>
+          <span class="ob-step-meta"><strong data-i18n="ob_rail_s3_title">渠道与 AI 网关</strong><small data-i18n="ob_rail_s3_sub">5 大券商与 10 端 MCP</small></span>
+        </button>
+        <button type="button" class="ob-step-pill" data-step="4" onclick="obJumpStep(4)">
+          <span class="ob-step-dot">4</span>
+          <span class="ob-step-meta"><strong data-i18n="ob_rail_s4_title">创建首个 CTA 策略</strong><small data-i18n="ob_rail_s4_sub">趋势窗口与风控红线</small></span>
+        </button>
+        <button type="button" class="ob-step-pill" data-step="5" onclick="obJumpStep(5)">
+          <span class="ob-step-dot">5</span>
+          <span class="ob-step-meta"><strong data-i18n="ob_rail_s5_title">量化知识科普</strong><small data-i18n="ob_rail_s5_sub">截面 / 数据 / 因子 / CTA</small></span>
+        </button>
+      </nav>
+    </aside>
+
+    <main class="pq-split-stage ob-split-stage">
+      <div class="pq-stage-topbar">
+        <button type="button" class="pq-portal-chip-btn" onclick="pqPortalToggleTheme()" aria-label="Toggle Theme">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <span class="pq-portal-theme-lbl" data-i18n="portal_theme_lbl">深色 / 浅色</span>
+        </button>
+        <button type="button" class="pq-portal-chip-btn" onclick="pqPortalCycleLang()" aria-label="Switch Language">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+          <span class="pq-portal-lang-lbl" data-i18n="portal_lang_lbl">中文 / EN</span>
+        </button>
+        <button type="button" class="pq-portal-chip-btn" data-i18n="ob_skip_top" onclick="closeOnboardingWizard(true)">跳过引导</button>
+      </div>
+
+      <div class="ob-body" id="pqOnboardingBody">
+        <!-- Step 1 -->
+        <div class="ob-pane active" data-step="1">
+          <div class="ob-pane-head">
+            <span class="ob-pane-kicker">STEP 01</span>
+            <h3 data-i18n="ob_s1_title">选择你的启动模式</h3>
+            <p class="ob-sub" data-i18n="ob_s1_sub">两种模式随时可在「设置」中无缝切换，零锁定、零风险。</p>
+          </div>
+          <div class="ob-choice-grid" id="obLaunchModeGrid">
+            <button type="button" class="ob-choice-card active" data-mode="zero_api" onclick="obSelectLaunchMode('zero_api')">
+              <div class="ob-choice-top">
+                <span class="ob-choice-ico"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg></span>
+                <span class="ob-choice-badge" data-i18n="ob_s1_zero_badge">推荐新手 &middot; 0 门槛</span>
+              </div>
+              <h4 data-i18n="ob_s1_zero_title">0 API 极速体验模式 (Zero-API Sandbox)</h4>
+              <p data-i18n="ob_s1_zero_desc">无需申请任何券商或交易所密钥，直接使用公开行情、DuckDB 本地数据仓、全套研究台因子分析、快速回测与 $10,000 模拟盘沙盒。</p>
+            </button>
+            <button type="button" class="ob-choice-card" data-mode="broker_live" onclick="obSelectLaunchMode('broker_live')">
+              <div class="ob-choice-top">
+                <span class="ob-choice-ico"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></svg></span>
+                <span class="ob-choice-badge" data-i18n="ob_s1_broker_badge">专业 / 实盘演进</span>
+              </div>
+              <h4 data-i18n="ob_s1_broker_title">券商与实盘 API 接入模式 (Broker &amp; Live Ready)</h4>
+              <p data-i18n="ob_s1_broker_desc">接入嘉信 Schwab、盈透 IBKR、币安 Binance、Bybit 或 OKX 实时行情与账户，支持 90 天模拟盘验毒与四要素金库实盘护航。</p>
+            </button>
+          </div>
+        </div>
+
+        <!-- Step 2 -->
+        <div class="ob-pane" data-step="2">
+          <div class="ob-pane-head">
+            <span class="ob-pane-kicker">STEP 02</span>
+            <h3 data-i18n="ob_s2_title">可选：本地管理员登录保护</h3>
+            <p class="ob-sub" data-i18n="ob_s2_sub">本机单人使用可保持免登直入；若在远程服务器、内网共享或保护实盘密钥，建议立即创建本地管理员账户。</p>
+          </div>
+          <div class="ob-choice-grid" id="obAuthModeGrid">
+            <button type="button" class="ob-choice-card active" data-auth="skip" onclick="obToggleAuthMode(false)">
+              <div class="ob-choice-top">
+                <span class="ob-choice-ico"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/></svg></span>
+                <span class="ob-choice-badge" data-i18n="ob_s2_skip_badge">默认 &middot; 零阻力</span>
+              </div>
+              <h4 data-i18n="ob_s2_skip_title">暂不设锁（本机 127.0.0.1 免登直入）</h4>
+              <p data-i18n="ob_s2_skip_desc">仅限本机回环访问，后续随时可在「设置 → 安全金库与 MFA」一键开启管理员账号密码锁屏。</p>
+            </button>
+            <button type="button" class="ob-choice-card" data-auth="enable" onclick="obToggleAuthMode(true)">
+              <div class="ob-choice-top">
+                <span class="ob-choice-ico"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></span>
+                <span class="ob-choice-badge" data-i18n="ob_s2_enable_badge">高安全保护</span>
+              </div>
+              <h4 data-i18n="ob_s2_enable_title">立即创建管理员账号与密码</h4>
+              <p data-i18n="ob_s2_enable_desc">采用 scrypt 随机盐哈希本机加密存储 + HttpOnly 会话 Cookie，开启全屏登录门户与顶栏一键锁屏。</p>
+            </button>
+          </div>
+          <div id="obAuthFormBox" class="ob-form-grid" style="display:none;margin-top:16px;">
+            <div class="pq-pwd-warn-banner" style="grid-column:1 / -1;margin:0 0 4px;" role="alert">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+              <div>
+                <strong data-i18n="admin_pwd_warn_title">重要安全警告：请务必牢记管理员密码</strong>
+                <p data-i18n="admin_pwd_warn_desc">此密码除保护看板外，亦会在实盘交易与高危管控中用于身份校验。忘记密码绝不可绕过，仅支持使用已绑定的 Authenticator 身份验证器重置，或执行恢复出厂设置（将彻底清空所有券商密钥与配置）。虽然你可自由选择是否开启 MFA，但强烈推荐在设置完管理员密码后立即前往「安全金库与 MFA」绑定身份验证器应用，以防忘记密码导致数据重置。</p>
+              </div>
+            </div>
+            <label><span data-i18n="ob_s2_lbl_user">管理员登录账号</span><input type="text" id="obAdminUser" class="cfg-input" data-i18n-placeholder="ob_s2_ph_user" placeholder="如 admin" value="admin"></label>
+            <label><span data-i18n="ob_s2_lbl_display">管理员显示昵称</span><input type="text" id="obAdminDisplay" class="cfg-input" data-i18n-placeholder="ob_s2_ph_display" placeholder="如 主理人" value="Admin"></label>
+            <label><span data-i18n="ob_s2_lbl_pwd">设置管理员密码（至少 6 位）</span><input type="password" id="obAdminPwd" class="cfg-input" autocomplete="new-password" data-i18n-placeholder="ob_s2_ph_pwd" placeholder="输入管理员密码"></label>
+            <label><span data-i18n="ob_s2_lbl_pwd2">确认管理员密码</span><input type="password" id="obAdminPwd2" class="cfg-input" autocomplete="new-password" data-i18n-placeholder="ob_s2_ph_pwd2" placeholder="再次输入管理员密码"></label>
+          </div>
+        </div>
+
+        <!-- Step 3 -->
+        <div class="ob-pane" data-step="3">
+          <div class="ob-pane-head">
+            <span class="ob-pane-kicker">STEP 03</span>
+            <h3 data-i18n="ob_s3_title">券商 API 与 AI 网关配置引导</h3>
+            <p class="ob-sub" data-i18n="ob_s3_sub">密钥全部隔离保存在本机加密金库中，永不上传任何第三方云端。</p>
+          </div>
+          <div id="obApiZeroHint" class="ob-info-box">
+            <h4 data-i18n="ob_s3_zero_title">已启用「0 API 极速体验模式」</h4>
+            <p data-i18n="ob_s3_zero_desc">系统已自动路由至免密钥公开行情通道（美股 Yahoo/公开数据 + 加密 Binance 公开行情 + 本地 DuckDB 历史仓）与内置 $10,000 模拟盘账本。你可以直接点击「下一步」创建你的第一个 CTA 策略！</p>
+            <div class="ob-tag-row">
+              <span class="pill pill-gain" data-i18n="ob_s3_pill_quotes">公开行情已就绪</span>
+              <span class="pill pill-info" data-i18n="ob_s3_pill_duckdb">DuckDB 富数据仓</span>
+              <span class="pill pill-info" data-i18n="ob_s3_pill_paper">$10,000 模拟盘沙盒</span>
+            </div>
+          </div>
+          <div id="obApiBrokerBox" class="ob-info-box" style="display:none;">
+            <h4 data-i18n="ob_s3_broker_title">券商与 AI 网关接入清单</h4>
+            <p data-i18n="ob_s3_broker_intro">PrismQuant 支持 5 大交易渠道与本地/云端 AI 网关：</p>
+            <ul class="ob-bullet-list">
+              <li><b data-i18n="ob_s3_li1_b">美股传统金融</b><span data-i18n="ob_s3_li1_txt">：Charles Schwab（嘉信 OAuth2，含 23H 夜盘实时 L1 NBBO）或 Interactive Brokers（盈透本地网关）。</span></li>
+              <li><b data-i18n="ob_s3_li2_b">7×24 加密市场</b><span data-i18n="ob_s3_li2_txt">：Binance、Bybit、OKX（现货与永续合约独立风控轨，公开盘口 WebSocket 毫秒直连）。</span></li>
+              <li><b data-i18n="ob_s3_li3_b">AI 风险红绿灯 &amp; Agent 共驾</b><span data-i18n="ob_s3_li3_txt">：支持本机 0 成本 Ollama、DeepSeek、OpenAI 及 10 款本地 MCP 客户端（Claude Code / Cursor / WorkBuddy / Qoder / Kimi Code 等）。</span></li>
+            </ul>
+            <p style="margin-top:10px;color:var(--brand);font-weight:600;" data-i18n="ob_s3_broker_note">完成本次向导后将自动为你打开「设置 → 交易渠道与向导」进行密钥填写与一键连通测试。</p>
+          </div>
+        </div>
+
+        <!-- Step 4 -->
+        <div class="ob-pane" data-step="4">
+          <div class="ob-pane-head">
+            <span class="ob-pane-kicker">STEP 04</span>
+            <h3 data-i18n="ob_s4_title">创建你的第一个 CTA 趋势策略</h3>
+            <p class="ob-sub" data-i18n="ob_s4_sub">选择一套风控配方，系统将自动配置趋势窗口、波动率目标加权、相关性降权与硬止损红线。</p>
+          </div>
+          <div class="ob-choice-grid is-3" id="obCtaProfileGrid">
+            <button type="button" class="ob-choice-card" data-profile="conservative" onclick="obSelectCtaProfile('conservative')">
+              <div class="ob-choice-badge" data-i18n="ob_s4_cons_badge">低波稳健</div>
+              <h4 data-i18n="cta_preset_cons_title">保守防御型 CTA</h4>
+              <p data-i18n="ob_s4_cons_desc">40 天窗口 &middot; 10% 目标波 &middot; 6% 止损，重仓防御与多资产分散。</p>
+            </button>
+            <button type="button" class="ob-choice-card active" data-profile="balanced" onclick="obSelectCtaProfile('balanced')">
+              <div class="ob-choice-badge" data-i18n="ob_s4_bal_badge">推荐首选</div>
+              <h4 data-i18n="cta_preset_bal_title">均衡全天候 CTA</h4>
+              <p data-i18n="ob_s4_bal_desc">20 天窗口 &middot; 15% 目标波 &middot; 8.5% 止损，吃趋势肥尾并严控换手磨损。</p>
+            </button>
+            <button type="button" class="ob-choice-card" data-profile="aggressive" onclick="obSelectCtaProfile('aggressive')">
+              <div class="ob-choice-badge" data-i18n="ob_s4_agg_badge">积极进取</div>
+              <h4 data-i18n="cta_preset_agg_title">积极动量型 CTA</h4>
+              <p data-i18n="ob_s4_agg_desc">12 天窗口 &middot; 24% 目标波 &middot; 10% 止损，聚焦科技龙头强趋势轮动。</p>
+            </button>
+          </div>
+          <div class="ob-form-grid" style="margin-top:14px;">
+            <label><span data-i18n="ob_s4_lbl_uni">观察标的池（逗号分隔）</span><input type="text" id="obCtaUniverseInput" class="cfg-input"></label>
+            <label><span data-i18n="ob_s4_lbl_lookback">趋势回看窗口 (天)</span><input type="number" id="obCtaLookbackInput" class="cfg-input" min="5" max="252" value="20"></label>
+            <label><span data-i18n="ob_s4_lbl_tvol">年化目标波动率 (%)</span><input type="number" id="obCtaTargetVolInput" class="cfg-input" min="4" max="45" step="0.5" value="15"></label>
+            <label><span data-i18n="ob_s4_lbl_sl">单票硬止损红线 (%)</span><input type="number" id="obCtaStopLossInput" class="cfg-input" min="2" max="20" step="0.5" value="8.5"></label>
+          </div>
+        </div>
+
+        <!-- Step 5 -->
+        <div class="ob-pane" data-step="5">
+          <div class="ob-pane-head">
+            <span class="ob-pane-kicker">STEP 05</span>
+            <h3 data-i18n="ob_s5_title">量化小白必修地图：5 分钟看懂整套系统</h3>
+            <p class="ob-sub" data-i18n="ob_s5_sub">我们为新手准备了内置《新手量化知识科普手册》，手把手教你从零看懂专业量化研究：</p>
+          </div>
+          <div class="ob-academy-grid">
+            <div class="ob-academy-card"><strong data-i18n="ob_s5_c1_title">01 &middot; 截面分析 (Cross-Sectional)</strong><p data-i18n="ob_s5_c1_desc">同一时刻横向对比一篮子标的谁更强（做多 Top Q5、规避弱势 Q1），看懂排名榜与 Q5-Q1 价差。</p></div>
+            <div class="ob-academy-card"><strong data-i18n="ob_s5_c2_title">02 &middot; 数据与订单流 (Footprint / OFI)</strong><p data-i18n="ob_s5_c2_desc">看懂 K 线、L1/L2 盘口点差、主动买盘失衡 (OFI) 与价值区迁移，识别诱多假突破。</p></div>
+            <div class="ob-academy-card"><strong data-i18n="ob_s5_c3_title">03 &middot; 因子提取与防偷看 (IC / t 值)</strong><p data-i18n="ob_s5_c3_desc">读懂 80% 研发 / 20% 严禁偷看盲测、RankIC、ICIR、衰减半衰期与为什么绝不盲目调参。</p></div>
+            <div class="ob-academy-card"><strong data-i18n="ob_s5_c4_title">04 &middot; CTA 进化与六层风控</strong><p data-i18n="ob_s5_c4_desc">掌握波动率目标倒数加权、相关性降权、两阶段高保真回测，以及模拟盘验毒对齐闭环。</p></div>
+          </div>
+        </div>
+
+        <div id="obStepFeedback" class="cfg-feedback" style="margin-top:12px;"></div>
+      </div>
+
+      <div class="ob-foot">
+        <button type="button" id="btnObPrev" class="btn" style="display:none;" data-i18n="ob_btn_prev" onclick="obGoStep(-1)">&larr; 上一步</button>
+        <div class="ob-foot-right">
+          <button type="button" id="btnObNext" class="btn btn-primary" data-i18n="ob_btn_next" onclick="obGoStep(1)">下一步 &rarr;</button>
+          <div id="btnObFinish" style="display:none;gap:10px;flex-wrap:wrap;">
+            <button type="button" class="btn" data-i18n="ob_btn_finish_guide" onclick="obFinishWizard(true)">保存并阅读量化科普手册</button>
+            <button type="button" class="btn btn-primary" data-i18n="ob_btn_finish_desk" onclick="obFinishWizard(false)">保存配置并进入工作台</button>
+          </div>
+        </div>
+      </div>
+    </main>
+  </div>
+
   <script>window.__PQ_BOOTSTRAP_CSRF__ = "__CSRF_TOKEN__";</script>
   <script src="/static/i18n.js"></script>
   <script src="/static/kline_chart.js"></script>
@@ -3943,8 +4232,8 @@
   <script src="/static/trading_terminal.js"></script>
   <script src="/static/risk_center.js"></script>
   <script src="/static/app_core.js"></script>
-  <script src="/static/frontier_lab.js"></script>
   <script src="/static/settings_extras.js"></script>
   <script src="/static/app_panels.js"></script>
+  <script src="/static/onboarding.js"></script>
 </body>
 </html>

@@ -31,9 +31,9 @@ JS_FILES = (
     "trading_terminal.js",
     "risk_center.js",
     "app_core.js",
-    "frontier_lab.js",
     "settings_extras.js",
     "app_panels.js",
+    "onboarding.js",
 )
 
 # 体积预算：硬上限只在明显失控时失败；warn 阈值提醒拆分/收敛。

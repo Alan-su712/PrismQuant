@@ -292,7 +292,7 @@ Diseñada para ingenieros que desarrollan motores de alfa deterministas, capas d
    - Distribuye extensiones propietarias o comunitarias como paquetes Python independientes mediante `[project.entry-points."prismquant.plugins"]` en tu propio `pyproject.toml`.
 2. **Extiende los registros centrales, las capas de riesgo de solo lectura y la simulación de microestructura de cola**
    - **Acciones de EE. UU.**: registra estrategias puramente causales `target_fn(bars, held) -> dict[str, float]` dentro de [`quant_system/strategy/registry.py`](quant_system/strategy/registry.py) (`StrategySpec`), o compone válvulas matemáticas de riesgo de solo lectura siguiendo [`quant_system/strategy/lab_risk_overlay.py`](quant_system/strategy/lab_risk_overlay.py) (RMT Fisher-Rao / Variedad 10D / OPRA GEX y SEC 8-K / Chronos Cascade Guard);
-   - **Investigación Crypto y MFT**: conéctate directamente a [`cta_engine.py`](quant_system/research_os/cta_engine.py) × [`ConvexityExecutionFSM`](quant_system/prism_core/alpha_x/execution_fsm.py), y somete a prueba de estrés la sensibilidad a la latencia y las ejecuciones en cola Maker mediante [`queue_sim_engine.py`](quant_system/prism_core/pulse_kernel/queue_sim_engine.py) (estricta prioridad Precio-Tiempo) + [`two_stage_sim.py`](quant_system/research_os/two_stage_sim.py).
+   - **Investigación Crypto y MFT**: conéctate directamente a [`cta_engine.py`](quant_system/research_os/cta_engine.py) × [`ConvexityExecutionFSM`](quant_system/prism_core/alpha_x/execution_fsm.py), y somete a prueba de estrés la sensibilidad a la latencia y las ejecuciones en cola Maker mediante [`queue_sim.py`](quant_system/prism_core/alpha_x/queue_sim.py) (estricta prioridad Precio-Tiempo) + [`two_stage_sim.py`](quant_system/research_os/two_stage_sim.py).
 3. **Pipeline CI obligatorio de ingeniería y validación estadística**
    ```bash
    python scripts/check_module_contracts.py                               # Contrato de capas AST de 254 módulos (0 violaciones)
@@ -320,7 +320,7 @@ Un operador individual no puede competir en presupuesto con firmas HFT en FPGAs 
 
 La mayoría de los repositorios cuantitativos borran experimentos fallidos y seleccionan una sola curva para conseguir estrellas. Nosotros publicamos abiertamente nuestro archivo de falsación:
 
-- [`research/data_layer/guard.py`](research/data_layer/guard.py) bloquea físicamente el cargador DuckDB en `<= 2024-12-31`; cualquier intento de tocar los datos reservados `2025+` lanza un error de inmediato.
+- [`quant_system/data/pit_guard.py`](quant_system/data/pit_guard.py) bloquea físicamente el cargador DuckDB en `<= 2024-12-31`; cualquier intento de tocar los datos reservados `2025+` lanza un error de inmediato.
 - [`docs/research/STRATEGY_LIBRARY.md`](docs/research/STRATEGY_LIBRARY.md) y [`falsification_ledger.json`](docs/research/falsification_ledger.json) conservan 7,974 líneas de experimentos prerregistrados en momentum, fundamentales SEC PIT, 9 rondas de ML causal estrictamente purgado, 1.76M de reportes Form 4 y 6 estrategias con opciones. Tras 6 filtros estadísticos y las penalizaciones del Deflated Sharpe Ratio (DSR), solo sobrevivieron **0/35** (cero de 35).
 - Sobre 24 MB de libros L2 registrados de Polymarket y 659 liquidaciones reales, demostramos que el viral «arbitraje de 5 minutos entre Binance spot y mercados de predicción» tiene esperanza negativa (la liquidación Chainlink TWAP de 60s ya produce una tasa de desajuste puntual del `8.74%` antes de comisiones dinámicas y selección adversa), y reconstruimos el módulo en torno a creación de mercado en eventos lentos y valoración por superficie de opciones.
 
@@ -372,7 +372,7 @@ PrismQuant concentra el 100 % de su esfuerzo de ingeniería en mercados globales
 
 ## Documentación
 
-- **Guías esenciales (v0.13.0 · EN / ZH)**: [Asset Inventory (`docs/ASSET_INVENTORY.md`)](docs/ASSET_INVENTORY.md) · [Quick Start (`docs/QUICK_START.md`)](docs/QUICK_START.md) · [Data Specification (`docs/DATA_SPECIFICATION.md`)](docs/DATA_SPECIFICATION.md) · [Agent Integration (`docs/AGENT_INTEGRATION.md`)](docs/AGENT_INTEGRATION.md) · [Disclaimer (`docs/DISCLAIMER.md`)](docs/DISCLAIMER.md) · [Data Sources (`docs/DATA_SOURCES.md`)](docs/DATA_SOURCES.md)
+- **Guías esenciales (v0.20.0 · EN / ZH)**: [Asset Inventory (`docs/ASSET_INVENTORY.md`)](docs/ASSET_INVENTORY.md) · [Quick Start (`docs/QUICK_START.md`)](docs/QUICK_START.md) · [Data Specification (`docs/DATA_SPECIFICATION.md`)](docs/DATA_SPECIFICATION.md) · [Agent Integration (`docs/AGENT_INTEGRATION.md`)](docs/AGENT_INTEGRATION.md) · [Disclaimer (`docs/DISCLAIMER.md`)](docs/DISCLAIMER.md) · [Data Sources (`docs/DATA_SOURCES.md`)](docs/DATA_SOURCES.md)
 
 - [Libro blanco de arquitectura (`ARCHITECTURE.md`)](ARCHITECTURE.md) · [Plano cuantitativo industrial (`docs/INDUSTRIAL_QUANT_BLUEPRINT.md`)](docs/INDUSTRIAL_QUANT_BLUEPRINT.md)
 - [Seguridad y PrismVault (`SECURITY.md`)](SECURITY.md) · [SDK de plugins (`docs/PLUGIN_SDK.md`)](docs/PLUGIN_SDK.md) · [Sandbox de plugins (`docs/SANDBOX.md`)](docs/SANDBOX.md) · [Permisos de plugins (`docs/PLUGIN_SECURITY.md`)](docs/PLUGIN_SECURITY.md) · [Contratos de capas modulares (`docs/MODULE_CONTRACTS.md`)](docs/MODULE_CONTRACTS.md)

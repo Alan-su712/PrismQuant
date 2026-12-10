@@ -23,7 +23,6 @@ from quant_system.strategy.ml_etf_allocator import ML_ETF_UNIVERSE, compute_ml_e
 from quant_system.strategy.prior_ml_etf import PRIOR_ETF_UNIVERSE, compute_prior_ml_etf_weights_from_bars
 from quant_system.strategy.us_industry_momentum import INDUSTRY_UNIVERSE, compute_industry_weights_from_bars
 from quant_system.strategy.us_vol_managed_core import H7_UNIVERSE, compute_vol_core_weights_from_bars
-from quant_system.tradfi_kernel import PrismFlowKernel
 
 CORE_INDEX_UNIVERSE: tuple[str, ...] = ("SPY", "QQQ")
 
@@ -74,6 +73,9 @@ class StrategySpec:
     paper_only: bool
     target_fn: TargetFn | None
     asset_kind: str = "etf_basket"  # "etf_basket" | "single_stock" | "broad_equities"
+    is_custom: bool = False
+    source_file: str = ""
+    summary: str = ""
 
 
 def _baa_target(bars: dict, _held: list[str]) -> dict[str, float]:
@@ -119,28 +121,19 @@ def _causal_leader_target(bars: dict, held: list[str]) -> dict[str, float]:
 
 
 def _prismflow_ast_target(bars: dict, held: list[str]) -> dict[str, float]:
-    """调用 PrismFlow-TradFi 内核生成在线目标组合权重，历史不足或异常时安全回退。"""
+    """由统一 Pure-Math CTA 引擎生成多因子目标组合权重，历史不足或异常时安全回退。"""
     non_empty = {sym: seq for sym, seq in (bars or {}).items() if seq}
     if not non_empty:
         return {}
     max_len = max(len(seq) for seq in non_empty.values())
     if max_len < 16:
         return {}
-    current_weights = {s: 1.0 / max(len(held), 1) for s in held} if held else None
     try:
-        res = PrismFlowKernel().evaluate_live_targets(
-            non_empty,
-            manifest="prismflow_qvm_momentum",
-            current_weights=current_weights,
-        )
-    except Exception:
+        weights = _pure_math_cta_target(non_empty, held)
+    except Exception:  # noqa: BLE001
         return {"SHY": 1.0}
-    req_lb = int(res.get("required_lookback", 16))
-    if max_len < req_lb:
-        return {}
-    raw = res.get("target_weights") or {}
-    weights = {str(sym): float(w) for sym, w in raw.items() if float(w) > 1e-6}
-    return weights if weights else {"SHY": 1.0}
+    clean = {str(sym): float(w) for sym, w in weights.items() if float(w) > 1e-6}
+    return clean if clean else {"SHY": 1.0}
 
 
 def _cap_and_normalize_weights(raw: dict[str, float], *, max_weight: float = 0.03) -> dict[str, float]:
@@ -172,29 +165,19 @@ def _cap_and_normalize_weights(raw: dict[str, float], *, max_weight: float = 0.0
 
 
 def _broad_quant_50_target(bars: dict, held: list[str]) -> dict[str, float]:
-    """机构级 50 股宽基分散多因子：PrismFlow RMT 谱去噪 + 单票 <= 3% 硬帽（目标 ~2%/股）。"""
+    """机构级 50 股宽基分散多因子：Pure-Math CTA 评分叠加单票 <= 3% 硬帽（目标 ~2%/股）。"""
     non_empty = {str(sym).upper(): seq for sym, seq in (bars or {}).items() if seq}
     if not non_empty:
         return {}
     max_len = max(len(seq) for seq in non_empty.values())
     if max_len < 16:
         return {}
-    current_weights = {s: 1.0 / max(len(held), 1) for s in held} if held else None
-    raw: dict[str, float] = {}
     try:
-        res = PrismFlowKernel().evaluate_live_targets(
-            non_empty,
-            manifest="prismflow_qvm_momentum",
-            current_weights=current_weights,
-        )
-        req_lb = int(res.get("required_lookback", 16))
-        if max_len < req_lb:
-            return {}
-        raw = {str(k).upper(): float(v) for k, v in (res.get("target_weights") or {}).items() if float(v) > 1e-6}
+        raw = _pure_math_cta_target(non_empty, held)
+        raw = {str(k).upper(): float(v) for k, v in raw.items() if float(v) > 1e-6 and str(k).upper() != "SHY"}
     except Exception:  # noqa: BLE001
         raw = {}
 
-    # 若核输出集中度过高或标的数不足，按可用池做温和等权底仓混合以保证宽基分散度（单票目标 ~2%）
     avail = [s for s in BROAD_QUANT_50_UNIVERSE if s in non_empty and len(non_empty[s]) >= 16]
     if not avail:
         avail = sorted(non_empty.keys())
@@ -248,6 +231,8 @@ def _pure_math_cta_target(bars: dict, held: list[str]) -> dict[str, float]:
         "w_tsmom": 0.35,
         "w_orderflow": 0.20,
         "w_oi_fr": 0.10,
+        "w_carry": 0.15,
+        "corr_cluster_threshold": 0.70,
         "rebalance_bars": 12,
         "no_trade_band": 0.05,
         "mtf_trend_filter": True,
@@ -270,7 +255,7 @@ def _pure_math_cta_target(bars: dict, held: list[str]) -> dict[str, float]:
                 for rk in ("top_k", "rebalance_bars"):
                     if rk in sp_rcp:
                         recipe[rk] = int(sp_rcp[rk])
-                for rk in ("w_csmom", "w_tsmom", "w_orderflow", "w_oi_fr", "no_trade_band", "high_vol_scale"):
+                for rk in ("w_csmom", "w_tsmom", "w_orderflow", "w_oi_fr", "w_carry", "corr_cluster_threshold", "no_trade_band", "high_vol_scale"):
                     if rk in sp_rcp:
                         recipe[rk] = float(sp_rcp[rk])
                 if "mtf_trend_filter" in sp_rcp:
@@ -291,6 +276,8 @@ def _pure_math_cta_target(bars: dict, held: list[str]) -> dict[str, float]:
             w_tsmom=float(recipe["w_tsmom"]),
             w_orderflow=float(recipe["w_orderflow"]),
             w_oi_fr=float(recipe["w_oi_fr"]),
+            w_carry=float(recipe["w_carry"]),
+            corr_cluster_threshold=float(recipe["corr_cluster_threshold"]),
             rebalance_bars=int(recipe["rebalance_bars"]),
             no_trade_band=float(recipe["no_trade_band"]),
             mtf_trend_filter=bool(recipe["mtf_trend_filter"]),
@@ -544,43 +531,45 @@ STRATEGY_REGISTRY: dict[str, StrategySpec] = {
 }
 
 AUDIT_REGISTRY: dict[str, str] = {
-    "h35": "quant_system.backtest.options_barbell_convexity_audit",
-    "h34": "quant_system.backtest.options_cross_index_leaps_audit",
-    "h33": "quant_system.backtest.options_gmm_convexity_audit",
-    "h32": "quant_system.backtest.options_leaps_regime_audit",
-    "h31": "quant_system.backtest.pit_qgm_form4_fusion_audit",
-    "h30": "quant_system.backtest.pit_sec_form4_insider_audit",
-    "h29": "quant_system.backtest.options_core_vrp_overlay_audit",
-    "h28": "quant_system.backtest.options_vrp_put_spread_audit",
-    "h27": "quant_system.backtest.pit_qvm_credit_overlay_audit",
-    "h26": "quant_system.backtest.all_us_stocks_ml_audit",
-    "h25": "quant_system.backtest.all_us_stocks_trend_audit",
-    "h24": "quant_system.backtest.pit_constrained_pillar_ml_audit",
-    "h23": "quant_system.backtest.us_broad800_qvm_audit",
-    "h22": "quant_system.backtest.pit_qvm_payout_audit",
-    "h21": "quant_system.backtest.prior_ml_etf_audit",
-    "h20": "quant_system.backtest.core_satellite_etf_audit",
-    "h19": "quant_system.backtest.pit_four_pillar_audit",
-    "h18": "quant_system.backtest.pit_ml_quintile_cls_audit",
-    "h17": "quant_system.backtest.pit_ml_fund_decay_audit",
-    "h16": "quant_system.backtest.pit_megacap_trend_audit",
-    "h15": "quant_system.backtest.ml_etf_allocator_audit",
-    "h14": "quant_system.backtest.pit_ml_ensemble_3m_audit",
-    "h13": "quant_system.backtest.pit_ml_gbdt_audit",
-    "h12": "quant_system.backtest.pit_ml_ridge_audit",
-    "h11": "quant_system.backtest.pit_pead_mcap_audit",
-    "h10": "quant_system.backtest.pit_residual_momentum_audit",
-    "h9": "quant_system.backtest.us_industry_momentum_audit",
-    "h8": "quant_system.backtest.pit_short_term_reversal_audit",
-    "h7": "quant_system.backtest.us_vol_managed_core_audit",
-    "h6": "quant_system.backtest.pit_quality_accel_trend_audit",
-    "h5": "quant_system.backtest.baa_canary_audit",
-    "h4": "quant_system.backtest.pit_quality_compounders_audit",
-    "h3": "quant_system.backtest.pit_fip_momentum_audit",
-    "h2": "quant_system.backtest.etf_dual_momentum_audit",
-    "h1": "quant_system.backtest.pit_momentum_audit",
+    f"h{i}": "quant_system.research_os.evidence_ledger"
+    for i in range(35, 0, -1)
 }
 
 
 def strategy_choices() -> list[str]:
     return list(STRATEGY_REGISTRY.keys())
+
+
+from quant_system.strategy.custom_loader import (  # noqa: E402
+    bind_strategy_spec_factory,
+    delete_custom_strategy as _delete_custom_strategy,
+    reload_custom_strategies as _reload_custom_strategies,
+    render_custom_strategy_template,
+    save_custom_strategy as _save_custom_strategy,
+)
+
+bind_strategy_spec_factory(StrategySpec)
+
+
+def reload_user_strategies(user_dir=None) -> dict:
+    """重新扫描 runtime/user_strategies/ 并热刷新 STRATEGY_REGISTRY。"""
+    return _reload_custom_strategies(STRATEGY_REGISTRY, user_dir=user_dir)
+
+
+def save_user_strategy(filename: str, code: str, user_dir=None) -> tuple[int, dict]:
+    """校验并保存第三方/自定义 `.py` 策略，成功后自动热注册。"""
+    return _save_custom_strategy(filename, code, STRATEGY_REGISTRY, user_dir=user_dir)
+
+
+def delete_user_strategy(strategy_id: str, user_dir=None) -> tuple[int, dict]:
+    """安全删除指定自定义策略并从注册表热卸载。"""
+    return _delete_custom_strategy(strategy_id, STRATEGY_REGISTRY, user_dir=user_dir)
+
+
+def get_custom_strategy_template() -> str:
+    """返回开箱可用的标准自定义策略 `.py` 模板源码。"""
+    return render_custom_strategy_template()
+
+
+# 启动时自动扫描加载本机已存放的用户自定义策略（若目录不存在则零开销跳过）
+reload_user_strategies()

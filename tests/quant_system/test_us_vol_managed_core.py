@@ -1,8 +1,7 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 import math
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 
 import numpy as np
 
@@ -97,13 +96,6 @@ def test_online_helper():
     short = dict(bars)
     short["SHY"] = bars["SHY"][:50]
     assert compute_vol_core_weights_from_bars(short) == ({}, {"status": "insufficient"})
-
-
-def test_audit_uses_guard_and_no_holdout():
-    src = Path("research/archive_audits/us_vol_managed_core_audit.py").read_text(encoding="utf-8")
-    assert "ensure_parquet_max" in src
-    code = "\n".join(l for l in src.splitlines() if not l.strip().startswith("#"))
-    assert "holdout/" not in code.replace("绝不读取 holdout/", "").replace("没有打开 `holdout/`", "")
 
 
 def test_params_are_registered_values():

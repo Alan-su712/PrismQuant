@@ -29,7 +29,7 @@ from quant_system.runtime_config import (
 from quant_system.secrets_store import delete_secret, get_secret_masked, set_secret
 from quant_system.strategy.registry import STRATEGY_REGISTRY, strategy_choices
 
-VERSION_DISPLAY = "v0.13.0"
+VERSION_DISPLAY = "v0.20.0"
 
 OFFICIAL_LLM_HOSTS: dict[str, frozenset[str]] = {
     "deepseek": frozenset({"api.deepseek.com"}),
@@ -130,6 +130,10 @@ def build_strategy_catalog() -> list[dict[str, Any]]:
             "universe": list(spec.universe),
             "universe_size": len(spec.universe),
             "asset_kind": str(getattr(spec, "asset_kind", "etf_basket")),
+            "is_custom": bool(getattr(spec, "is_custom", False)),
+            "source_file": str(getattr(spec, "source_file", "")),
+            "summary": str(getattr(spec, "summary", "")),
+            "ast_status": "passed" if bool(getattr(spec, "is_custom", False)) else "builtin",
         })
     return out
 

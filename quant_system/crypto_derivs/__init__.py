@@ -2,13 +2,6 @@
 
 from __future__ import annotations
 
-from quant_system.crypto_derivs.binance_omni_client import (
-    DEFAULT_BINANCE_ALPHA_URL,
-    DEFAULT_BINANCE_EAPI_URL,
-    DEFAULT_BINANCE_FAPI_URL,
-    BinanceFuturesClient,
-    BinanceOptionsAndAlphaClient,
-)
 from quant_system.crypto_derivs.futures_paper_broker import (
     FuturesPaperBroker,
     load_futures_paper_ledger,
@@ -26,6 +19,13 @@ from quant_system.crypto_derivs.futures_risk_guard import (
 )
 from quant_system.crypto_derivs.omni_scanner import (
     scan_crypto_omni_matrix,
+)
+from quant_system.venues.perps.binance_perp import (
+    DEFAULT_BINANCE_ALPHA_URL,
+    DEFAULT_BINANCE_EAPI_URL,
+    DEFAULT_BINANCE_FAPI_URL,
+    BinanceFuturesClient,
+    BinanceOptionsAndAlphaClient,
 )
 
 __all__ = [

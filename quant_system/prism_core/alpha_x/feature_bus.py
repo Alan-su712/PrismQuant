@@ -7,7 +7,7 @@ from dataclasses import asdict, dataclass
 from typing import Any, Sequence
 
 from quant_system.data.bars import Bar
-from quant_system.prism_core.exchanges.base import OmniExchangeAdapter
+from quant_system.venues.perps.base import OmniExchangeAdapter
 
 
 @dataclass(frozen=True)

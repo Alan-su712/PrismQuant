@@ -1,6 +1,6 @@
 """一键生成适配主流 AI Coding/Ops Agent 的 MCP 配置文件与标准化 SKILL.md。
 
-支持目标：Claude Code · Cursor · OpenCode · Antigravity · Codex · Pi · DeepSeek Harness。
+支持目标：Claude Code · Cursor · OpenCode · Antigravity · Codex · Pi · DeepSeek Harness · WorkBuddy · Qoder · Kimi Code。
 """
 
 from __future__ import annotations
@@ -18,6 +18,9 @@ SUPPORTED_CLIENTS: tuple[str, ...] = (
     "codex",
     "pi",
     "deepseek-harness",
+    "workbuddy",
+    "qoder",
+    "kimi-code",
 )
 
 
@@ -34,11 +37,13 @@ def build_client_config(client: str, *, allow_paper_write: bool = False, python_
     args = _mcp_args(allow_paper_write)
     c = str(client or "").strip().lower()
 
-    if c in {"claude-code", "cursor", "antigravity"}:
+    if c in {"claude-code", "cursor", "antigravity", "qoder", "kimi-code"}:
         fname = {
             "claude-code": "claude_code.mcp.json",
             "cursor": "cursor.mcp.json",
             "antigravity": "antigravity.mcp.json",
+            "qoder": "qoder.mcp.json",
+            "kimi-code": "kimi_code.mcp.json",
         }[c]
         payload = {
             "mcpServers": {
@@ -50,6 +55,19 @@ def build_client_config(client: str, *, allow_paper_write: bool = False, python_
             }
         }
         return (fname, json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
+
+    if c == "workbuddy":
+        payload = {
+            "mcpServers": {
+                "prismquant": {
+                    "type": "stdio",
+                    "command": py,
+                    "args": args,
+                    "env": {"PYTHONUNBUFFERED": "1"},
+                }
+            }
+        }
+        return ("workbuddy.mcp.json", json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
 
     if c == "opencode":
         payload = {
@@ -93,7 +111,7 @@ def build_client_config(client: str, *, allow_paper_write: bool = False, python_
 def render_universal_skill_md() -> str:
     return """---
 name: prismquant-co-pilot
-description: Co-drive the local PrismQuant quantitative research & risk terminal via MCP (Claude Code, Cursor, OpenCode, Antigravity, Codex, Pi, DeepSeek Harness).
+description: Co-drive the local PrismQuant quantitative research & risk terminal via STDIO MCP across 10 local AI clients (Claude Code, Cursor, OpenCode, Antigravity, Codex, Pi, DeepSeek Harness, WorkBuddy, Qoder, Kimi Code).
 ---
 
 # PrismQuant Human + Agent Co-Driving Skill
@@ -101,13 +119,20 @@ description: Co-drive the local PrismQuant quantitative research & risk terminal
 ## Core Scientific & Safety Guardrails (NEVER VIOLATE)
 1. **Zero Look-Ahead & Holdout Embargo**: Never read or probe `holdout/` (`2025+`). Use `pq_query_falsification_ledger` to inspect the 0/35 pre-registered TradFi hypotheses before proposing new signals.
 2. **Respect Hardware Budgets**: Call `pq_hardware_telemetry` before launching heavy Monte Carlo or matrix sweeps so local GPU VRAM (e.g. shared with Ollama) and CPU headroom stay protected.
-3. **Human-in-the-Loop for Real Money**: Never attempt to bypass `SovereignVault` or live gates. Submit real-capital ideas strictly via `pq_propose_live_action` for human review, or pull `pq_emergency_kill` if an anomaly threatens capital.
+3. **Human-in-the-Loop for Real Money & Local Auth**: Never attempt to bypass `PrismVault` / `SovereignVault`, optional local admin login lock (`/api/auth/*`), the 3x2 6-Layer Risk Command Center, or the 4-layer live order gates (even when the UI's session-scoped 1-Click Fast Live Order switch is enabled, all 4 backend hard gates & single-order caps remain enforced). Submit real-capital ideas strictly via `pq_propose_live_action` for human review, or pull `pq_emergency_kill` if an anomaly threatens capital.
 
 ## Recommended Co-Driving Workflow
 1. Call `pq_get_system_status` and `pq_hardware_telemetry` to inspect active parameters, soft warnings, and hardware caps.
 2. Query `pq_query_falsification_ledger` or inspect plugins via `pq_list_plugins`.
-3. Tune paper/hardware/network parameters transparently via `pq_update_param_override` (requires `--allow-paper-write`).
+3. Tune paper/CTA/hardware/network parameters transparently via `pq_update_param_override` (requires `--allow-paper-write`), including CTA presets/controls (`cta_profile`, `cta_lookback_days`, `cta_target_vol_pct`, `cta_rebalance_bars`, `cta_turnover_buffer`, `cta_corr_cluster_damping`).
 4. Queue live-capital proposals with explicit `stop_price` and `rationale` via `pq_propose_live_action`.
+
+## Key Local CLI Commands & References
+- `pquant data init --demo --market all` / `pquant data sync --market crypto --interval 15m --limit 3000` — Seed or sync the local DuckDB warehouse.
+- `pquant dashboard --port 8770 --open` / `pquant up --all-markets --port 8770` — Launch the local Web Dashboard (5-step onboarding wizard, M3 Expressive / Aurora Glass dual UI styles, 3x2 6-Layer Risk Center, Independent Trading Terminal with Schwab 23H extended-hours quotes).
+- `pquant backtest --mode cta --market crypto --interval 15m --limit 1000 --fast` — Run offline read-only pure-math CTA backtest.
+- `pquant agent init --client all` — Export STDIO MCP configs and this `SKILL.md` for all 10 local AI clients (`claude-code`, `cursor`, `opencode`, `antigravity`, `codex`, `pi`, `deepseek-harness`, `workbuddy`, `qoder`, `kimi-code`).
+- Reference Docs: `docs/AGENT_INTEGRATION.md`, `docs/QUANT_BEGINNER_GUIDE.md`, `docs/QUICK_START.md`.
 """
 
 

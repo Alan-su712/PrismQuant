@@ -18,15 +18,6 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
-from quant_system.dashboard.kernel_handlers import (
-    _parse_tradfi_formulas,
-    build_kernels_overview_payload,
-    evaluate_crypto_arb_scan,
-    evaluate_crypto_kernel_telemetry,
-    evaluate_tradfi_kernel_payload,
-    evolve_tradfi_kernel_payload,
-    generate_synthetic_tradfi_bars,
-)
 from quant_system.dashboard.routes_prediction_lab import (
     PREDICTION_LAB_POST_PATHS,
     handle_prediction_lab_get,
@@ -47,10 +38,10 @@ from quant_system.dashboard.routes_trading_settings import (
     handle_trading_get,
     handle_trading_post,
 )
-from quant_system.dashboard.routes_dual_engine import (
-    DUAL_ENGINE_POST_PATHS,
-    handle_dual_engine_get,
-    handle_dual_engine_post,
+from quant_system.dashboard.auth import (
+    DashboardAuthManager,
+    build_session_cookie_header,
+    extract_session_cookie,
 )
 from quant_system.dashboard.routes_agent_harness import (
     AGENT_HARNESS_POST_PATHS,
@@ -123,6 +114,7 @@ STATIC_ASSET_MAP: dict[str, tuple[Path, str]] = {
     "/static/frontier_lab.js": (DASHBOARD_DIR / "frontier_lab.js", "js"),
     "/static/settings_extras.js": (DASHBOARD_DIR / "settings_extras.js", "js"),
     "/static/app_panels.js": (DASHBOARD_DIR / "app_panels.js", "js"),
+    "/static/onboarding.js": (DASHBOARD_DIR / "onboarding.js", "js"),
     "/static/locales/ja.json": (DASHBOARD_DIR / "locales" / "ja.json", "json"),
     "/static/locales/ko.json": (DASHBOARD_DIR / "locales" / "ko.json", "json"),
     "/static/locales/de.json": (DASHBOARD_DIR / "locales" / "de.json", "json"),
@@ -177,14 +169,23 @@ CSP_POLICY = (
     "frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
 )
 
+AUTH_POST_PATHS: frozenset[str] = frozenset({
+    "/api/auth/setup",
+    "/api/auth/login",
+    "/api/auth/logout",
+    "/api/auth/reset-totp",
+    "/api/auth/factory-reset",
+    "/api/onboarding/complete",
+})
+
 ALLOWED_POST_PATHS: frozenset[str] = (
     SECURITY_POST_PATHS
     | TRADING_POST_PATHS
     | PREDICTION_LAB_POST_PATHS
-    | DUAL_ENGINE_POST_PATHS
     | AGENT_HARNESS_POST_PATHS
     | RESEARCH_OS_POST_PATHS
     | TRADING_TERMINAL_POST_PATHS
+    | AUTH_POST_PATHS
 )
 
 
@@ -315,6 +316,12 @@ class DashboardServer(ThreadingHTTPServer):
             else (eff_logs_base.parent / "security_audit_chain.jsonl")
         )
         self.security_audit = TamperEvidentAuditChain(self.security_audit_path)
+        auth_base_dir = (
+            self.security_audit_path.parent
+            if (security_audit_path is not None or logs_dir is not None)
+            else (self.runtime_config_path.parent if runtime_config_path is not None else self.security_audit_path.parent)
+        )
+        self.auth_manager = DashboardAuthManager(auth_base_dir / "dashboard_auth.json")
         self.host_sentinel = HostSecuritySentinel(
             pin_store_path=self.security_audit_path.parent / "tls_cert_pins.json"
         )
@@ -428,6 +435,10 @@ class _Handler(BaseHTTPRequestHandler):
                 self.send_header("ETag", etag)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", cache_control)
+            pending_admin_cookie = getattr(self, "_pending_admin_cookie", None)
+            if pending_admin_cookie:
+                self.send_header("Set-Cookie", pending_admin_cookie)
+                self._pending_admin_cookie = None
             self._send_security_headers()
             self.send_header("Connection", "close")
             self.end_headers()
@@ -662,6 +673,33 @@ class _Handler(BaseHTTPRequestHandler):
             html = _inject_asset_version_hashes(html)
             self._send_html(html)
             return
+        admin_tok = extract_session_cookie(self.headers.get("Cookie"))
+        if path == "/api/auth/status":
+            is_fresh = not (
+                (srv.runtime_config_path is not None and srv.runtime_config_path.is_file())
+                or (srv.secrets_path is not None and srv.secrets_path.is_file())
+                or (srv.vault_path is not None and srv.vault_path.is_file())
+            )
+            totp_on = False
+            try:
+                totp_on = bool(srv.security_vault.status().get("enrolled"))
+            except Exception:
+                totp_on = False
+            self._send_json(
+                srv.auth_manager.status(admin_tok, is_fresh_workspace=is_fresh, totp_enrolled=totp_on),
+                200,
+            )
+            return
+        if path.startswith("/api/") and srv.auth_manager.is_enabled() and not srv.auth_manager.is_authenticated(admin_tok):
+            self._send_json(
+                {
+                    "ok": False,
+                    "code": "ADMIN_AUTH_REQUIRED",
+                    "error": "本地管理员登录保护已启用，请先登录管理员账户",
+                },
+                401,
+            )
+            return
         if path == "/api/stream/events":
             self._handle_sse_stream(srv, qs)
             return
@@ -730,8 +768,6 @@ class _Handler(BaseHTTPRequestHandler):
         if handle_trading_get(self, srv, path, qs):
             return
         if handle_prediction_lab_get(self, srv, path, qs):
-            return
-        if handle_dual_engine_get(self, srv, path, qs):
             return
         if handle_agent_harness_get(self, srv, path, qs):
             return
@@ -820,13 +856,106 @@ class _Handler(BaseHTTPRequestHandler):
             self._send_json({"ok": False, "error": body_err or "请求体无效"}, 400)
             return
 
+        admin_tok = extract_session_cookie(self.headers.get("Cookie"))
+        if path == "/api/auth/login":
+            st_code, payload, new_tok = srv.auth_manager.login(
+                username=str(body.get("username", "")),
+                password=str(body.get("password", "")),
+            )
+            if st_code == 200 and new_tok:
+                self._pending_admin_cookie = build_session_cookie_header(new_tok)
+            self._send_json(payload, st_code)
+            return
+        if path == "/api/auth/logout":
+            payload = srv.auth_manager.logout(admin_tok)
+            self._pending_admin_cookie = build_session_cookie_header("", clear=True)
+            self._send_json(payload, 200)
+            return
+        if path == "/api/auth/reset-totp":
+            st_code, payload, new_tok = srv.auth_manager.reset_password_with_totp(
+                username=str(body.get("username", "")),
+                totp_code=str(body.get("totp_code", "")),
+                new_password=str(body.get("new_password", "")),
+                verify_totp_fn=lambda code: srv.security_vault.verify_totp_for_admin_reset(code),
+            )
+            if st_code == 200 and new_tok:
+                self._pending_admin_cookie = build_session_cookie_header(new_tok)
+                try:
+                    srv.security_audit.record("ADMIN_PASSWORD_RESET_TOTP", "WARN", {"username": payload.get("username", "")})
+                except Exception:
+                    pass
+            self._send_json(payload, st_code)
+            return
+        if path == "/api/auth/factory-reset":
+            # 先激活 KILL 并清零内存金库，再彻底清除所有敏感密钥与配置文件（绝不允许保留密钥绕过管理员锁）
+            confirm_phrase = str(body.get("confirm_phrase", ""))
+            if confirm_phrase.strip().upper() == "RESET-PRISMQUANT":
+                try:
+                    enable_kill_switch("管理员密码遗忘触发恢复出厂设置", path=srv.kill_switch_path)
+                except Exception:
+                    pass
+                try:
+                    srv.security_vault.seal_and_zeroize(reason="admin_factory_reset")
+                except Exception:
+                    pass
+            wipe_list = [
+                srv.secrets_path,
+                srv.vault_path,
+                srv.runtime_config_path,
+                srv.security_audit_path.parent / "schwab_tokens.json",
+                srv.security_audit_path.parent / "secrets.json",
+            ]
+            st_code, payload = srv.auth_manager.factory_reset(
+                confirm_phrase=confirm_phrase,
+                wipe_paths=[p for p in wipe_list if p is not None],
+            )
+            if st_code == 200:
+                self._pending_admin_cookie = build_session_cookie_header("", clear=True)
+                try:
+                    srv.security_audit.record("ADMIN_FACTORY_RESET", "CRITICAL", {"wiped": payload.get("wiped_files", [])})
+                except Exception:
+                    pass
+            self._send_json(payload, st_code)
+            return
+        if path == "/api/auth/setup":
+            st_code, payload, new_tok = srv.auth_manager.setup_account(
+                enabled=bool(body.get("enabled", False)),
+                username=body.get("username"),
+                display_name=body.get("display_name"),
+                password=body.get("password"),
+                current_password=body.get("current_password"),
+                session_token=admin_tok,
+            )
+            if st_code == 200:
+                if new_tok:
+                    self._pending_admin_cookie = build_session_cookie_header(new_tok)
+                elif not payload.get("enabled"):
+                    self._pending_admin_cookie = build_session_cookie_header("", clear=True)
+            self._send_json(payload, st_code)
+            return
+        if srv.auth_manager.is_enabled() and not srv.auth_manager.is_authenticated(admin_tok):
+            self._send_json(
+                {
+                    "ok": False,
+                    "code": "ADMIN_AUTH_REQUIRED",
+                    "error": "本地管理员登录保护已启用，请先登录管理员账户",
+                },
+                401,
+            )
+            return
+        if path == "/api/onboarding/complete":
+            payload = srv.auth_manager.update_onboarding(
+                completed=bool(body.get("completed", True)),
+                launch_mode=str(body.get("launch_mode") or "").strip().lower() or None,
+            )
+            self._send_json(payload, 200)
+            return
+
         if handle_security_post(self, srv, path, body):
             return
         if handle_trading_post(self, srv, path, body):
             return
         if handle_prediction_lab_post(self, srv, path, body):
-            return
-        if handle_dual_engine_post(self, srv, path, body):
             return
         if handle_agent_harness_post(self, srv, path, body):
             return
@@ -881,7 +1010,7 @@ def serve(
         return 1
     display_host = DEFAULT_HOST if host == "0.0.0.0" else host
     url = f"http://{display_host}:{server.server_port}/"
-    print(f"PrismQuant v0.13.0 看板与操作台已启动：{url} (bind={host})", flush=True)
+    print(f"PrismQuant v0.20.0 看板与操作台已启动：{url} (bind={host})", flush=True)
     try:
         from quant_system.broker import schwab_oauth
 
@@ -955,10 +1084,8 @@ __all__ = [
     "_CACHE_LOCK", "_JSON_FILE_CACHE", "_OPTIONS_SUMMARY_CACHE", "_SPY_SPOTS_CACHE",
     "_build_curves_payload", "_extract_unsealed_venue_creds", "_genome_to_experimental_v45",
     "_latest_options_summary", "_offline_pytest_scope_payload", "_parse_security_qa_input",
-    "_parse_tradfi_formulas", "_read_json", "_read_json_cached", "_resolve_experimental_v45",
+    "_read_json", "_read_json_cached", "_resolve_experimental_v45",
     "_resolve_unseal_factors", "_safe_float", "_sanitize_json_value", "_spy_spots_from_options",
-    "_system_info", "build_kernels_overview_payload", "build_status_payload", "create_server",
-    "evaluate_crypto_arb_scan", "evaluate_crypto_kernel_telemetry", "evaluate_tradfi_kernel_payload",
-    "evolve_tradfi_kernel_payload", "generate_synthetic_tradfi_bars", "is_valid_host",
-    "is_valid_origin", "serve",
+    "_system_info", "build_status_payload", "create_server",
+    "is_valid_host", "is_valid_origin", "serve",
 ]

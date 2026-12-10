@@ -3,7 +3,7 @@ function switchSettingsTab(tab) {
   pqSelectCloseAll();
   const effTab = tab === 'updates' ? 'about' : tab;
   document.querySelectorAll('#drawerTabs .snav-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === effTab));
-  ['general', 'venue', 'llm', 'strategy', 'manifold', 'risk', 'crypto-ops', 'alerts', 'engine', 'agent-hub', 'developer', 'lab', 'security-vault', 'manuals', 'about'].forEach(tId => {
+  ['general', 'venue', 'llm', 'strategy', 'risk', 'crypto-ops', 'alerts', 'engine', 'agent-hub', 'developer', 'security-vault', 'manuals', 'about'].forEach(tId => {
     const p = document.getElementById('pane-' + tId);
     if (p) p.classList.toggle('active', tId === effTab);
   });
@@ -16,6 +16,8 @@ function switchSettingsTab(tab) {
     loadAgentHubOverview(false);
   } else if (effTab === 'about') {
     refreshGithubUpdateStatus();
+  } else if (effTab === 'strategy') {
+    if (typeof loadCustomStrategiesUI === 'function') loadCustomStrategiesUI();
   }
 }
 
@@ -152,6 +154,16 @@ function populateSettingsDrawer(snap, opts = {}) {
     { value: 'system', label: loc('跟随系统 (System)', 'Follow System') },
   ], cfg.theme_pref || document.documentElement.getAttribute('data-theme') || 'light', (v) => { applyThemePref(v, true); });
 
+  let savedUiStyle = document.documentElement.getAttribute('data-ui-style') || 'material';
+  try {
+    const rawStyle = localStorage.getItem('pq-ui-style');
+    if (rawStyle === 'classic' || rawStyle === 'material') savedUiStyle = rawStyle;
+  } catch (_) {}
+  pqSelectInit('pqUiStyle', [
+    { value: 'material', label: loc('Android 类原生 (Material You)', 'Android Native (Material You)'), sub: loc('柔底分层 · 全胶囊控件', 'M3 Expressive · Tonal') },
+    { value: 'classic', label: loc('经典极光玻璃 (Classic Glass)', 'Classic Aurora Glass'), sub: loc('上一版本 · 玻璃描边风', 'Previous · Glass Border') },
+  ], savedUiStyle, (v) => { applyUiStyle(v, true); });
+
   pqSelectInit('pqPoll', [
     { value: '2', label: loc('2 秒（高频盯盘）', '2s (High-Frequency)') },
     { value: '5', label: loc('5 秒（推荐默认）', '5s (Default)') },
@@ -170,6 +182,13 @@ function populateSettingsDrawer(snap, opts = {}) {
 
   const cbCompact = document.getElementById('cfgCompactTables');
   if (cbCompact) cbCompact.checked = Boolean(cfg.compact_tables);
+
+  if (typeof window.populateCtaStrategyGuide === 'function') {
+    window.populateCtaStrategyGuide(cfg);
+  }
+  if (typeof window.pqRefreshAdminAuthStatus === 'function') {
+    window.pqRefreshAdminAuthStatus(false);
+  }
 
   // AI 网关自定义下拉与超参
   const llmPresets = snap.llm_presets || {};
@@ -243,27 +262,7 @@ function populateSettingsDrawer(snap, opts = {}) {
     document.getElementById('cfgPredKelly').value = Number(cfg.prediction_kelly_fraction ?? 0.25);
   }
 
-  // 流形与自进化
-  const so = cfg.strategy_overrides || {};
   const ro = cfg.risk_overrides || {};
-  pqSelectInit('pqExpMode', [
-    { value: 'csevo', label: loc('csevo — 三宇宙反事实自进化', 'csevo — 3-Track Counterfactual Ensemble'), badge: loc('默认', 'Default'), badgeClass: 'pill-info' },
-    { value: 'wdro', label: loc('wdro — 拓扑鲁棒 WDRO 凸优化', 'wdro — Robust WDRO Convex Optimizer') },
-    { value: 'sym_evo', label: loc('sym_evo — 纯符号遗传演化', 'sym_evo — Symbolic Genetic Evolution') },
-    { value: 'off', label: loc('off — 回退基础规则基线引擎', 'off — Baseline Rule Engine') },
-  ], so.experimental_mode || 'csevo');
-  document.getElementById('cfgCalmBullLev').value = Number(so.calm_bull_leverage ?? 1.35);
-  document.getElementById('cfgCalmVixMax').value = Number(so.calm_bull_vix_max ?? 22.0);
-  document.getElementById('cfgVixBackTh').value = Number(so.vix_backwardation_th ?? 1.06);
-  document.getElementById('cfgVixBackMult').value = Number(so.vix_backwardation_mult ?? 0.78);
-  document.getElementById('cfgHardStopMin').value = Number(so.hard_stop_min_pct ?? 0.045);
-  document.getElementById('cfgHardStopMax').value = Number(so.hard_stop_max_pct ?? 0.085);
-  document.getElementById('cfgTrailGain').value = Number(so.trail_activate_gain ?? 0.06);
-  document.getElementById('cfgScorePower').value = Number(so.score_power ?? 2.0);
-  document.getElementById('cfgSymTstat').value = Number(so.sym_evo_min_t_stat ?? 1.6);
-  document.getElementById('cfgSymSteps').value = Number(so.sym_evo_min_nursery_steps ?? 25);
-  document.getElementById('cfgWdroScale').value = Number(so.wdro_radius_scale ?? 1.0);
-  document.getElementById('cfgHawkesDamp').value = Number(so.hawkes_damping_strength ?? 1.0);
 
   // 执行与风控
   document.getElementById('cfgPaperCapital').value = Number(cfg.paper_capital_usd ?? 10000);
@@ -370,14 +369,6 @@ function populateSettingsDrawer(snap, opts = {}) {
   const dDbg = document.getElementById('cfgDebugTrace');
   if (dDbg) dDbg.checked = Boolean(cfg.debug_trace_payloads);
 
-  const eBs = document.getElementById('cfgExpBlackSwan');
-  if (eBs) eBs.checked = (cfg.exp_black_swan_enabled !== false);
-  const eGex = document.getElementById('cfgExpGexRnd');
-  if (eGex) eGex.checked = (cfg.exp_gex_rnd_enabled !== false);
-  const eDeb = document.getElementById('cfgExpIcDebate');
-  if (eDeb) eDeb.checked = Boolean(cfg.exp_ic_debate_enabled);
-  const eRmt = document.getElementById('cfgExpRmtFisher');
-  if (eRmt) eRmt.checked = (cfg.exp_rmt_fisher_rao_enabled !== false);
   pqSelectInit('pqCliLang', [
     { value: 'en', label: 'English (Default)', sub: 'Developer CLI Default' },
     { value: 'zh-CN', label: '简体中文', sub: 'Simplified Chinese' },
@@ -520,7 +511,7 @@ function renderStrategyCatalog(snap) {
         : `<span class="pill pill-warn">${loc('可解锁实盘', 'Unlockable Live')}</span>`;
     }
     const descTxt = isNonZhLang()
-      ? (STRATEGY_NAMES_EN[s.name] || s.name)
+      ? (STRATEGY_NAMES_EN[s.name] || (s.is_custom ? (s.label_cn || s.name) : s.name))
       : (_curLang === 'zh-TW' ? toZhTW(s.label_cn) : s.label_cn);
     const kind = String(s.asset_kind || 'etf_basket');
     let kindPill = `<span class="pill pill-mute">${loc('ETF 篮子（自带分散）', 'ETF Basket')}</span>`;
@@ -529,13 +520,16 @@ function renderStrategyCatalog(snap) {
     } else if (kind === 'single_stock') {
       kindPill = `<span class="pill pill-info">${loc('个股策略（可自由扩槽）', 'Single Stocks · Custom Slots')}</span>`;
     }
+    const customPill = s.is_custom
+      ? ` <span class="pill pill-gain">${loc('自定义插件 · AST 通过', 'Custom Plugin · AST OK')}</span>`
+      : '';
     const metaTxt = loc(
       `默认槽位 ${s.max_positions} · 单票上限 ${Math.round(s.max_position_pct * 100)}% · 硬止损 ${(s.intraday_stop_loss_pct * 100).toFixed(1)}% · 标的池 ${s.universe_size} 只`,
       `Default Slots ${s.max_positions} · Max Pos ${Math.round(s.max_position_pct * 100)}% · Stop ${(s.intraday_stop_loss_pct * 100).toFixed(1)}% · ${s.universe_size} symbols`
     );
     return `<div class="strat-card ${isAct ? 'active' : ''}">
       <div>
-        <div style="font-weight:700;font-size:12.5px;color:var(--ink)">${escapeHtml(s.name)} ${gatePill} ${kindPill} <span class="pill pill-info">${escapeHtml(s.research_id)}</span></div>
+        <div style="font-weight:700;font-size:12.5px;color:var(--ink)">${escapeHtml(s.name)} ${gatePill} ${kindPill}${customPill} <span class="pill pill-info">${escapeHtml(s.research_id)}</span></div>
         <div style="font-size:11.8px;color:var(--ink-2);margin-top:2px">${escapeHtml(descTxt)}</div>
         <div class="strat-meta">${metaTxt}</div>
       </div>
@@ -638,7 +632,6 @@ async function toggleDynamicUniverse() {
         ? loc('已开启无后视镜月度动态滚动选池。', 'Zero-hindsight monthly dynamic rolling pool enabled.')
         : loc('已关闭动态选池，回退固定 20 股默认池。', 'Dynamic rolling pool disabled; reverted to fixed 20-stock default.')
     );
-    loadLabOverview();
   } catch (err) {
     setFeedback('strategyFeedback', false, loc('保存失败：', 'Save failed: ') + err.message);
   }
@@ -679,21 +672,6 @@ async function saveDeveloperTuning() {
     config: {
       paper_capital_usd: Number(document.getElementById('cfgPaperCapital').value || 10000),
       us_session_mode: pqSelectGetValue('pqUsSessionMode', '23h'),
-      strategy_overrides: {
-        experimental_mode: pqSelectGetValue('pqExpMode', 'csevo'),
-        calm_bull_leverage: Number(document.getElementById('cfgCalmBullLev').value || 1.35),
-        calm_bull_vix_max: Number(document.getElementById('cfgCalmVixMax').value || 22),
-        vix_backwardation_th: Number(document.getElementById('cfgVixBackTh').value || 1.06),
-        vix_backwardation_mult: Number(document.getElementById('cfgVixBackMult').value || 0.78),
-        hard_stop_min_pct: Number(document.getElementById('cfgHardStopMin').value || 0.045),
-        hard_stop_max_pct: Number(document.getElementById('cfgHardStopMax').value || 0.085),
-        trail_activate_gain: Number(document.getElementById('cfgTrailGain').value || 0.06),
-        score_power: Number(document.getElementById('cfgScorePower').value || 2.0),
-        sym_evo_min_t_stat: Number(document.getElementById('cfgSymTstat').value || 1.6),
-        sym_evo_min_nursery_steps: Number(document.getElementById('cfgSymSteps').value || 25),
-        wdro_radius_scale: Number(document.getElementById('cfgWdroScale').value || 1.0),
-        hawkes_damping_strength: Number(document.getElementById('cfgHawkesDamp').value || 1.0),
-      },
       risk_overrides: {
         max_positions: Number(document.getElementById('cfgMaxPositions').value || 3),
         max_position_pct: Number(document.getElementById('cfgMaxPosPct').value || 0.58),
@@ -725,11 +703,9 @@ async function saveDeveloperTuning() {
     const { res, data } = await postJsonApi('/api/settings', payload);
     if (!res.ok || !data.ok) throw new Error(data.error || loc('保存失败', 'Save failed'));
     populateSettingsDrawer(data.settings);
-    const msg = loc('开发者模型与模拟盘风控参数已保存（实盘硬红线保持锁死）。', 'Developer manifold & paper risk parameters saved (live hard gates locked).');
-    setFeedback('manifoldFeedback', true, msg);
+    const msg = loc('模拟盘风控参数已保存（实盘硬红线保持锁死）。', 'Paper risk parameters saved (live hard gates locked).');
     setFeedback('tuningFeedback', true, msg);
   } catch (err) {
-    setFeedback('manifoldFeedback', false, loc('保存失败：', 'Save failed: ') + err.message);
     setFeedback('tuningFeedback', false, loc('保存失败：', 'Save failed: ') + err.message);
   }
 }
@@ -739,11 +715,9 @@ async function resetDeveloperTuning() {
     const { res, data } = await postJsonApi('/api/settings', { reset_overrides: true });
     if (!res.ok || !data.ok) throw new Error(data.error || loc('重置失败', 'Reset failed'));
     populateSettingsDrawer(data.settings);
-    const msg = loc('所有开发者模型与风控调参已恢复出厂默认。', 'All developer tuning overrides reset to factory defaults.');
-    setFeedback('manifoldFeedback', true, msg);
+    const msg = loc('所有风控调参已恢复出厂默认。', 'All risk tuning overrides reset to factory defaults.');
     setFeedback('tuningFeedback', true, msg);
   } catch (err) {
-    setFeedback('manifoldFeedback', false, loc('重置失败：', 'Reset failed: ') + err.message);
     setFeedback('tuningFeedback', false, loc('重置失败：', 'Reset failed: ') + err.message);
   }
 }
@@ -1748,7 +1722,6 @@ window.addEventListener('resize', () => {
       _lastEqSig = '';
       renderCurves(_lastData.curves);
     }
-    if (_labState.loaded) renderLabAll();
   }, 120);
 });
 
@@ -1782,16 +1755,14 @@ function _activeExchangeLabel() {
 let _curTradfiView = (() => {
   try {
     const v = sessionStorage.getItem('pq-tradfi-view') || localStorage.getItem('pq-tradfi-view') || 'overview';
-    return ['overview', 'signals', 'lab', 'research_os', 'trading', 'logs'].includes(v) ? v : 'overview';
+    return ['overview', 'signals', 'risk_center', 'research_os', 'trading', 'logs'].includes(v) ? v : 'overview';
   } catch (_) {
     return 'overview';
   }
 })();
 
 function switchTradfiView(view, persist) {
-  const isBeginner = document.documentElement.getAttribute('data-ui-mode') === 'beginner';
-  let clean = ['overview', 'signals', 'risk_center', 'lab', 'research_os', 'trading', 'logs'].includes(view) ? view : 'overview';
-  if (isBeginner && clean === 'lab') clean = 'overview';
+  let clean = ['overview', 'signals', 'risk_center', 'research_os', 'trading', 'logs'].includes(view) ? view : 'overview';
   _curTradfiView = clean;
   document.documentElement.dataset.tfView = clean;
   document.querySelectorAll('#tradfiNavSeg button[data-tfview]').forEach(btn => {
@@ -1809,7 +1780,6 @@ function switchTradfiView(view, persist) {
   const tradeView = document.getElementById('partitionTradingView');
   const riskView = document.getElementById('partitionRiskCenterView');
   const survivalCard = document.getElementById('survivalDisciplineCard');
-  const industrialCard = document.getElementById('industrialQuantCard');
   if (usTop) usTop.style.display = isImmersive ? 'none' : 'block';
   if (usBot) usBot.style.display = isImmersive ? 'none' : 'block';
   if (radarWrap) radarWrap.style.display = isImmersive ? 'none' : 'block';
@@ -1817,7 +1787,6 @@ function switchTradfiView(view, persist) {
   if (tradeView) tradeView.style.display = isTrading ? 'block' : 'none';
   if (riskView) riskView.style.display = isRisk ? 'block' : 'none';
   if (survivalCard) survivalCard.style.display = isImmersive ? 'none' : '';
-  if (industrialCard) industrialCard.style.display = isImmersive ? 'none' : '';
   if (!isTrading && typeof window.pauseTradingTerminal === 'function') {
     window.pauseTradingTerminal();
   }
@@ -1833,8 +1802,6 @@ function switchTradfiView(view, persist) {
   }
   if (clean === 'overview' && typeof window.resizeActiveKlineChart === 'function') {
     window.requestAnimationFrame(() => window.resizeActiveKlineChart('tradfi'));
-  } else if (clean === 'lab' && typeof loadLabOverview === 'function') {
-    loadLabOverview();
   } else if (isRisk && typeof window.initRiskCenter === 'function') {
     window.initRiskCenter({ scope: 'all' });
   } else if (isTrading && typeof window.initTradingTerminal === 'function') {
@@ -1870,7 +1837,6 @@ function applyDomainAndSubTabDom(forceFetch) {
   const riskView = document.getElementById('partitionRiskCenterView');
   const radarWrap = document.getElementById('radarSectionWrap');
   const survivalCard = document.getElementById('survivalDisciplineCard');
-  const industrialCard = document.getElementById('industrialQuantCard');
 
   if (partSeg) partSeg.style.display = isCrypto ? 'inline-flex' : 'none';
   if (tradfiSeg) tradfiSeg.style.display = isCrypto ? 'none' : 'inline-flex';
@@ -1878,8 +1844,7 @@ function applyDomainAndSubTabDom(forceFetch) {
 
   if (!isCrypto) {
     document.documentElement.dataset.subtab = 'tradfi';
-    const isBeginner = document.documentElement.getAttribute('data-ui-mode') === 'beginner';
-    if (isBeginner && _curTradfiView === 'lab') _curTradfiView = 'overview';
+    if (!['overview', 'signals', 'risk_center', 'research_os', 'trading', 'logs'].includes(_curTradfiView)) _curTradfiView = 'overview';
     document.documentElement.dataset.tfView = _curTradfiView;
     document.querySelectorAll('#tradfiNavSeg button[data-tfview]').forEach(btn => {
       btn.classList.toggle('active', btn.dataset.tfview === _curTradfiView);
@@ -1898,7 +1863,6 @@ function applyDomainAndSubTabDom(forceFetch) {
     if (riskView) riskView.style.display = isRiskTf ? 'block' : 'none';
     if (radarWrap) radarWrap.style.display = isImmTf ? 'none' : 'block';
     if (survivalCard) survivalCard.style.display = isImmTf ? 'none' : '';
-    if (industrialCard) industrialCard.style.display = isImmTf ? 'none' : '';
     if (!isTradeTf && typeof window.pauseTradingTerminal === 'function') {
       window.pauseTradingTerminal();
     }
@@ -1971,7 +1935,6 @@ function applyDomainAndSubTabDom(forceFetch) {
   if (riskView) riskView.style.display = isRisk ? 'block' : 'none';
   if (radarWrap) radarWrap.style.display = (isPred || isImm) ? 'none' : 'block';
   if (survivalCard) survivalCard.style.display = (isPred || isImm) ? 'none' : '';
-  if (industrialCard) industrialCard.style.display = (isPred || isImm) ? 'none' : '';
   if (!isTrading && typeof window.pauseTradingTerminal === 'function') {
     window.pauseTradingTerminal();
   }
@@ -1995,9 +1958,6 @@ function applyDomainAndSubTabDom(forceFetch) {
     if (typeof window.resizeActiveKlineChart === 'function') {
       window.requestAnimationFrame(() => window.resizeActiveKlineChart('crypto'));
     }
-  } else if (sub === 'crypto_lab') {
-    if (typeof loadChronosTelemetry === 'function') loadChronosTelemetry(false);
-    if (typeof loadHypothesisRegistry === 'function') loadHypothesisRegistry('crypto', false);
   } else if (isRisk && typeof window.initRiskCenter === 'function') {
     window.initRiskCenter({ scope: 'crypto' });
   } else if (isTrading && typeof window.initTradingTerminal === 'function') {
@@ -2042,7 +2002,7 @@ document.addEventListener('keydown', (ev) => {
     const mapC = { '1': 'derivatives', '2': 'crypto_lab', '3': 'risk_center', '4': 'research_os', '5': 'trading', '6': 'prediction' };
     if (mapC[ev.key]) switchCryptoSubTab(mapC[ev.key], true);
   } else {
-    const mapT = { '1': 'overview', '2': 'signals', '3': 'risk_center', '4': 'lab', '5': 'research_os', '6': 'trading', '7': 'logs' };
+    const mapT = { '1': 'overview', '2': 'signals', '3': 'risk_center', '4': 'research_os', '5': 'trading', '6': 'logs' };
     if (mapT[ev.key]) switchTradfiView(mapT[ev.key], true);
   }
 });
@@ -2128,9 +2088,6 @@ function switchCryptoPool(pool) {
   scanCryptoOmni(false);
 }
 
-let _pulseArbCache = null;
-let _pulseArbLoading = false;
-
 async function loadCryptoOmni() {
   try {
     const qs = new URLSearchParams();
@@ -2144,205 +2101,6 @@ async function loadCryptoOmni() {
       renderCryptoOmni(d);
     }
   } catch (_e) {}
-  if (!_pulseArbCache && !_pulseArbLoading) {
-    runPulseArbScan();
-  }
-  if (!_chronosCache && !_chronosLoading) {
-    loadChronosTelemetry(false);
-  }
-  loadHypothesisRegistry('crypto', false);
-}
-
-async function loadChronosTelemetry(force = false) {
-  if (_chronosLoading) return;
-  const box = document.getElementById('chronosTensorBox');
-  _chronosLoading = true;
-  if (box && !_chronosCache && force) {
-    box.innerHTML = `<div class="empty">${loc('正在同步三所 Hawkes 传递熵与强平级联势能场…', 'Syncing 3-venue Hawkes transfer entropy & liquidation cascade field...')}</div>`;
-  }
-  try {
-    const qs = new URLSearchParams();
-    if (_activeVenueId) qs.set('venue', _activeVenueId);
-    const res = await fetch('/api/crypto/chronos?' + qs.toString(), { cache: 'no-store' });
-    const data = await readJsonSafe(res);
-    if (res.ok && data && data.ok) {
-      _chronosCache = data;
-      renderChronosCard(data);
-    }
-  } catch (_err) {}
-  finally {
-    _chronosLoading = false;
-  }
-}
-
-async function runChronosBenchmarkNow() {
-  const btn = document.getElementById('btnRunChronosBench');
-  const box = document.getElementById('chronosTensorBox');
-  if (btn) btn.disabled = true;
-  try {
-    const { res, data } = await postJsonApi('/api/crypto/chronos/benchmark', {});
-    if (!res.ok || !data || !data.ok) {
-      throw new Error((data && data.error) || loc('消融验收运行失败', 'Ablation benchmark failed'));
-    }
-    if (!_chronosCache) {
-      await loadChronosTelemetry(false);
-    }
-    if (_chronosCache) {
-      _chronosCache.benchmark_summary = data;
-      renderChronosCard(_chronosCache);
-    }
-  } catch (err) {
-    if (box) box.innerHTML = `<div class="empty loss">${escapeHtml(String((err && err.message) || err))}</div>`;
-  } finally {
-    if (btn) btn.disabled = false;
-  }
-}
-
-function renderChronosCard(d) {
-  const box = document.getElementById('chronosTensorBox');
-  if (!box || !d) return;
-  const shares = d.global_information_shares || {};
-  const bnPct = Math.round(Number(shares.binance || 0.34) * 100);
-  const okxPct = Math.round(Number(shares.okx || 0.33) * 100);
-  const byPct = Math.max(0, 100 - bnPct - okxPct);
-  const leader = String(d.global_leader_venue || 'binance').toUpperCase();
-
-  const bench = d.benchmark_summary || {};
-  const wal = bench.kernel_wal_benchmark || {};
-  const shd = bench.hawkes_shield_ablation || {};
-  const prf = bench.statistical_proof || {};
-  const comp = Array.isArray(bench.ablation_comparison) ? bench.ablation_comparison : [];
-  const v2Row = comp.find(r => r.engine_id === 'prism_chronos_v2') || {};
-  const allPass = Boolean(bench.all_gates_passed);
-  const simInfo = (bench && typeof bench.simulation === 'object' && bench.simulation) ? bench.simulation : {};
-
-  const writeM = (Number(wal.write_throughput_eps || 0) / 1e6).toFixed(2);
-  const verM = (Number(wal.verify_throughput_eps || 0) / 1e6).toFixed(2);
-  const savePct = Number(wal.space_saving_pct || 0).toFixed(1);
-  const advRed = Number(shd.adverse_selection_reduction_pct || 0).toFixed(2);
-  const rows = Array.isArray(d.rows) ? d.rows : [];
-  const _fmtPx = (v) => {
-    const n = Number(v || 0);
-    if (!Number.isFinite(n) || n <= 0) return '-';
-    if (n >= 100) return n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-    if (n >= 1) return n.toFixed(4);
-    return n.toFixed(5);
-  };
-
-  const regimeLabel = (reg) => {
-    const map = {
-      SUPERCRITICAL_UP: loc('超临界逼空雪崩', 'SUPERCRITICAL UP'),
-      SUPERCRITICAL_DOWN: loc('超临界踩踏雪崩', 'SUPERCRITICAL DOWN'),
-      EXHAUSTION_LONG_REV: loc('多头出清真空反抽', 'LONG EXHAUSTION REV'),
-      EXHAUSTION_SHORT_REV: loc('空头出清真空回落', 'SHORT EXHAUSTION REV'),
-      SUBCRITICAL_NEUTRAL: loc('亚临界均衡态', 'SUBCRITICAL EQ'),
-    };
-    return map[reg] || String(reg || '-');
-  };
-  const regimePill = (reg) => {
-    if (reg === 'SUPERCRITICAL_UP' || reg === 'EXHAUSTION_LONG_REV') return 'pill-gain';
-    if (reg === 'SUPERCRITICAL_DOWN' || reg === 'EXHAUSTION_SHORT_REV') return 'pill-loss';
-    return 'pill-mute';
-  };
-
-  let html = `<div class="chronos-body">
-    <div class="lab-kpi-grid">
-      <div class="lab-kpi accent-brand">
-        <div class="lab-kpi-k">${loc('64B .pqwal 零拷贝内核吞吐', '64B .pqwal Zero-Copy Throughput')}</div>
-        <div class="lab-kpi-v">${writeM}M / ${verM}M eps</div>
-        <div class="lab-kpi-sub">${loc(`较 JSON 省 ${savePct}% · HLC Bit-Exact 100%`, `-${savePct}% vs JSON · HLC Bit-Exact 100%`)}</div>
-      </div>
-      <div class="lab-kpi accent-warn">
-        <div class="lab-kpi-k">${loc('跨所传递熵信息主导权', 'Cross-Venue TE Price Leader')}</div>
-        <div class="lab-kpi-v">${escapeHtml(leader)} (${Math.max(bnPct, okxPct, byPct)}%)</div>
-        <div class="lab-kpi-sub">
-          BN ${bnPct}% · OKX ${okxPct}% · BY ${byPct}%
-          <div class="chronos-share-bar">
-            <div class="chronos-share-seg" style="width:${bnPct}%;background:var(--brand)"></div>
-            <div class="chronos-share-seg" style="width:${okxPct}%;background:var(--teal)"></div>
-            <div class="chronos-share-seg" style="width:${byPct}%;background:var(--warn)"></div>
-          </div>
-        </div>
-      </div>
-      <div class="lab-kpi accent-gain">
-        <div class="lab-kpi-k">${loc('跨所 Hawkes 反狙击毒流缩减', 'Hawkes Anti-Snipe Shield')}</div>
-        <div class="lab-kpi-v" style="color:var(--gain)">-${advRed}%</div>
-        <div class="lab-kpi-sub">${loc(`毒单成交 ${shd.naive_toxic_fills ?? '-'} → ${shd.shielded_toxic_fills ?? '-'} 笔`, `Toxic fills ${shd.naive_toxic_fills ?? '-'} -> ${shd.shielded_toxic_fills ?? '-'}`)}</div>
-      </div>
-      <div class="lab-kpi ${allPass ? 'accent-gain' : 'accent-loss'}">
-        <div class="lab-kpi-k">${loc('合成行情压力测试 Sharpe / 统计门禁', 'Synthetic-Market Stress Sharpe & Gate')}</div>
-        <div class="lab-kpi-v" style="color:${allPass ? 'var(--gain)' : 'var(--loss)'}">${v2Row.sharpe_ratio !== undefined ? Number(v2Row.sharpe_ratio).toFixed(2) : '-'} · ${allPass ? 'PASS' : 'CHECK'}</div>
-        <div class="lab-kpi-sub">Bootstrap p=${prf.bootstrap_p_vs_alpha_x_v1 ?? 0} · DSR ${Math.round(Number(prf.chronos_dsr_confidence || 1) * 100)}%${simInfo.is_synthetic ? loc(' · 合成仿真（非真实 OOS）', ' · synthetic sim, not real OOS') : ''}</div>
-      </div>
-    </div>`;
-
-  if (rows.length) {
-    html += `<div class="chronos-subhead">
-      <span>${loc('三元微观张量实时监控矩阵（跨所影子公允价 · 强平级联临界比 R_cas · OU 费率半衰期）', 'Live 3-Factor Microstructure Tensor Matrix (Shadow Fair Px · Cascade R_cas · OU Half-Life)')}</span>
-      <span class="pill pill-info">${escapeHtml(String(d.target_venue || 'binance').toUpperCase())}</span>
-    </div>
-    <div class="table-box"><table class="chronos-table"><thead><tr>
-      <th>${loc('合约标的', 'Contract')}</th>
-      <th class="num">${loc('影子公允价 / 错价', 'Shadow Px / Disloc')}</th>
-      <th class="ctr">${loc('强平级联相变态', 'Cascade Phase')}</th>
-      <th class="num">${loc('临界比 R_up / R_dn', 'R_up / R_dn')}</th>
-      <th class="num">${loc('近场多/空强平簇峰', 'Long / Short Liq Peak')}</th>
-      <th class="num">${loc('OU 费率半衰期 / 开仓带', 'OU Half-Life / Entry')}</th>
-      <th class="ctr">${loc('张量净优 / 信号', 'Net Edge / Signal')}</th>
-    </tr></thead><tbody>`;
-    for (const r of rows) {
-      const dis = Number(r.dislocation_bps || 0);
-      const edge = Number(r.posterior_edge_bps || 0);
-      const act = String(r.tensor_action || 'HOLD');
-      const actCls = act === 'LONG' ? 'pill-gain' : (act === 'SHORT' ? 'pill-loss' : 'pill-mute');
-      html += `<tr>
-        <td><b>${escapeHtml(r.symbol)}</b> <span style="font-size:11px;color:var(--muted)">L:${escapeHtml(String(r.leader_venue || '').toUpperCase())}</span></td>
-        <td class="num"><span style="font-family:var(--font-code)">$${_fmtPx(r.shadow_fair_price)}</span> <span class="${dis >= 0 ? 'gain' : 'loss'}" style="font-size:11.5px">(${dis >= 0 ? '+' : ''}${dis.toFixed(2)}bp)</span></td>
-        <td class="ctr"><span class="pill ${regimePill(r.cascade_regime)}">${escapeHtml(regimeLabel(r.cascade_regime))}</span></td>
-        <td class="num" style="font-family:var(--font-code)">${Number(r.criticality_up || 0).toFixed(2)} / ${Number(r.criticality_down || 0).toFixed(2)}</td>
-        <td class="num" style="font-family:var(--font-code);font-size:11.5px;color:var(--ink-2)">$${_fmtPx(r.long_liq_peak_px)} / $${_fmtPx(r.short_liq_peak_px)}</td>
-        <td class="num" style="font-family:var(--font-code)">${Number(r.ou_half_life_h || 0).toFixed(1)}h / ${Number(r.ou_entry_bps || 0).toFixed(1)}bp</td>
-        <td class="ctr"><span class="${edge >= 0 ? 'gain' : 'loss'}" style="font-family:var(--font-code);margin-right:4px">${edge >= 0 ? '+' : ''}${edge.toFixed(1)}bp</span><span class="pill ${actCls}">${escapeHtml(act)}</span></td>
-      </tr>`;
-    }
-    html += `</tbody></table></div>`;
-  }
-
-  if (comp.length) {
-    html += `<div class="chronos-subhead">
-      <span>${loc(`三代加密引擎零未来函数样本外消融验收对照（${bench.seeds_count || 5} 组独立种子 × ${bench.oos_bars_per_seed || 420} 周期 = ${bench.total_oos_bars || 2100} 样本外周期，全额扣除双边费率/点差/8h资金费率）`, `Zero-Lookahead Out-of-Sample Ablation Benchmark (${bench.seeds_count || 5} Seeds × ${bench.oos_bars_per_seed || 420} Bars = ${bench.total_oos_bars || 2100} OOS Bars, Net of Fees/Spread/Funding)`)}</span>
-      <span class="pill ${allPass ? 'pill-gain' : 'pill-warn'}">${allPass ? loc('7/7 硬指标验收全通过', '7/7 GATES PASSED') : loc('待复核', 'CHECK')}</span>
-    </div>
-    <div class="table-box"><table class="chronos-table"><thead><tr>
-      <th>${loc('引擎代际架构', 'Engine Architecture')}</th>
-      <th class="num">${loc('样本外净收益率', 'OOS Net Return')}</th>
-      <th class="num">${loc('年化 Sharpe', 'Ann. Sharpe')}</th>
-      <th class="num">${loc('Sortino', 'Sortino')}</th>
-      <th class="num">${loc('Calmar 收益回撤比', 'Calmar Ratio')}</th>
-      <th class="num">${loc('最大回撤', 'Max Drawdown')}</th>
-      <th class="num">${loc('周期胜率', 'Bar Win Rate')}</th>
-      <th class="ctr">${loc('DSR 防过拟合', 'DSR Confidence')}</th>
-    </tr></thead><tbody>`;
-    for (const c of comp) {
-      const isV2 = c.engine_id === 'prism_chronos_v2';
-      const ret = Number(c.mean_net_return_pct || 0);
-      const lbl = isNonZhLang() ? (c.label_en || c.engine_id) : (_curLang === 'zh-TW' ? toZhTW(c.label_zh || c.engine_id) : (c.label_zh || c.engine_id));
-      html += `<tr style="${isV2 ? 'background:var(--brand-bg);font-weight:600;' : ''}">
-        <td>${escapeHtml(lbl)}</td>
-        <td class="num ${ret >= 0 ? 'gain' : 'loss'}">${ret >= 0 ? '+' : ''}${ret.toFixed(2)}%</td>
-        <td class="num">${Number(c.sharpe_ratio || 0).toFixed(2)}</td>
-        <td class="num">${Number(c.sortino_ratio || 0).toFixed(2)}</td>
-        <td class="num">${Number(c.calmar_ratio || 0).toFixed(2)}</td>
-        <td class="num loss">-${Number(c.max_drawdown_pct || 0).toFixed(2)}%</td>
-        <td class="num">${Number(c.bar_win_rate_pct || 0).toFixed(1)}%</td>
-        <td class="ctr"><span class="pill ${Number(c.deflated_sharpe_ratio || 0) >= 0.9 ? 'pill-gain' : 'pill-loss'}">${(Number(c.deflated_sharpe_ratio || 0) * 100).toFixed(1)}%</span></td>
-      </tr>`;
-    }
-    html += `</tbody></table></div>`;
-  }
-
-  html += `</div>`;
-  pqSetHtml(box, html);
 }
 
 async function scanCryptoOmni(useLlm) {
@@ -2415,193 +2173,6 @@ async function runLeverageAudit() {
   } catch (err) {
     if (box) box.innerHTML = `<div class="empty loss">${escapeHtml(String((err && err.message) || err))}</div>`;
   }
-}
-
-async function runPulseArbScan(symbolOverride) {
-  if (_pulseArbLoading) return;
-  const box = document.getElementById('pulseArbExecBox');
-  const btn = document.getElementById('btnRunPulseArb');
-  const inp = document.getElementById('pulseOrderNotional');
-  let notional = Number(inp ? inp.value : 5000);
-  if (!Number.isFinite(notional) || notional < 50) notional = 5000;
-  const symbol = symbolOverride ? String(symbolOverride).trim().toUpperCase() : ((_pulseArbCache && _pulseArbCache.execution_plan && _pulseArbCache.execution_plan.symbol) || 'BTCUSDT');
-
-  _pulseArbLoading = true;
-  if (btn) btn.disabled = true;
-  if (box && !_pulseArbCache) {
-    box.innerHTML = `<div class="empty">${loc('正在扫描 Binance / Bybit / OKX 跨所费率基差并解算 Almgren-Chriss 最优拆单轨迹…', 'Scanning Binance / Bybit / OKX funding spreads & computing Almgren-Chriss execution schedule...')}</div>`;
-  }
-  try {
-    const { res, data } = await postJsonApi('/api/crypto/kernel/arb-scan', {
-      notional_usd: notional,
-      symbol,
-    });
-    if (!res.ok || !data || !data.ok) {
-      throw new Error((data && data.error) || loc('跨所套利扫描失败', 'Cross-venue arb scan failed'));
-    }
-    _pulseArbCache = data;
-    renderPulseArbAndExec(data);
-  } catch (err) {
-    if (box) box.innerHTML = `<div class="empty loss">${escapeHtml(String((err && err.message) || err))}</div>`;
-  } finally {
-    _pulseArbLoading = false;
-    if (btn) btn.disabled = false;
-  }
-}
-
-function renderPulseArbAndExec(d) {
-  const box = document.getElementById('pulseArbExecBox');
-  if (!box || !d) return;
-  const arb = d.arb || {};
-  const plan = d.execution_plan || {};
-  const opps = Array.isArray(arb.opportunities) ? arb.opportunities : [];
-  const slices = Array.isArray(plan.slices) ? plan.slices : [];
-  const connected = Array.isArray(arb.connected_venues) ? arb.connected_venues : [];
-  const srcLabel = arb.data_source === 'live_multi_exchange'
-    ? loc('三所实时行情', 'Live 3-Venue')
-    : loc('确定性快照回退', 'Synthetic Snapshot');
-
-  // 左栏：跨所永续费率差与基差套利榜（配对称 3 联 KPI 与右栏等高对齐）
-  const bestOpp = opps.length
-    ? opps.reduce((a, b) => (Number(b.net_apr_pct || 0) > Number(a.net_apr_pct || 0) ? b : a), opps[0])
-    : null;
-  const bestApr = bestOpp ? Number(bestOpp.net_apr_pct || 0) : 0;
-  const bestAprCls = bestApr >= 15 ? 'gain' : (bestApr >= 8 ? 'warn-c' : (bestApr > 0 ? '' : 'muted'));
-  const maxSpread8h = opps.length
-    ? Math.max(...opps.map(o => Math.abs(Number(o.funding_diff_8h_pct || 0))))
-    : 0;
-  const bestBeH = bestOpp ? Number(bestOpp.breakeven_hours || 0) : 0;
-
-  let leftHtml = `
-    <div class="pulse-panel">
-      <div class="pulse-panel-head">
-        <div>
-          <div class="pulse-panel-title">${loc('Binance / Bybit / OKX 跨所永续费率套利榜', 'Binance / Bybit / OKX Funding & Basis Arb Rank')}</div>
-          <div class="pulse-panel-sub">${loc('数据源', 'Source')}: ${escapeHtml(srcLabel)} · ${loc('可套利', 'Actionable')}: ${arb.actionable_count || 0}/${arb.opportunity_count || 0}${connected.length ? ` (${escapeHtml(connected.join(', '))})` : ''}</div>
-        </div>
-        <span class="pill pill-info">${loc('点击行切换拆单标的', 'Click Row to Slice')}</span>
-      </div>
-      <div class="pulse-kpi-grid">
-        <div class="lab-kpi accent-gain">
-          <div class="lab-kpi-k">${loc('最优净年化 APR', 'Best Net APR')}</div>
-          <div class="lab-kpi-v ${bestAprCls}">${bestApr >= 0 ? '+' : ''}${bestApr.toFixed(2)}%</div>
-          <div class="lab-kpi-sub">${bestOpp ? escapeHtml(bestOpp.symbol || '-') : '-'} · ${bestBeH >= 9000 || bestBeH <= 0 ? '-' : `${loc('回本', 'BE')} ${bestBeH.toFixed(1)}h`}</div>
-        </div>
-        <div class="lab-kpi accent-brand">
-          <div class="lab-kpi-k">${loc('可执行套利对', 'Actionable Pairs')}</div>
-          <div class="lab-kpi-v">${arb.actionable_count || 0} <span style="font-size:12px;font-weight:600;color:var(--muted);">/ ${arb.opportunity_count || opps.length}</span></div>
-          <div class="lab-kpi-sub">${connected.length ? escapeHtml(connected.map(v => String(v).toUpperCase()).join(' · ')) : loc('多所在线', 'Multi-Venue')}</div>
-        </div>
-        <div class="lab-kpi accent-brand">
-          <div class="lab-kpi-k">${loc('最大 8h 费率差', 'Peak 8h Spread')}</div>
-          <div class="lab-kpi-v">+${maxSpread8h.toFixed(4)}%</div>
-          <div class="lab-kpi-sub">${loc('扣双边手续费后排序', 'Ranked net of fees')}</div>
-        </div>
-      </div>
-      <div class="table-box"><table class="pulse-table"><thead><tr>
-        <th>${loc('标的', 'Symbol')}</th>
-        <th>${loc('多空配对', 'Long / Short Pair')}</th>
-        <th class="num">${loc('8h 费率差', '8h Spread')}</th>
-        <th class="num">${loc('净年化 APR', 'Net APR')}</th>
-        <th class="num">${loc('基差', 'Basis')}</th>
-        <th class="num">${loc('回本', 'Breakeven')}</th>
-      </tr></thead><tbody>
-  `;
-  opps.forEach(op => {
-    const netApr = Number(op.net_apr_pct || 0);
-    const diff8h = Number(op.funding_diff_8h_pct || 0);
-    const basis = Number(op.basis_bps || 0);
-    const beHours = Number(op.breakeven_hours || 0);
-    const activeSym = String(op.symbol || '') === String(plan.symbol || '');
-    const aprCls = netApr >= 15 ? 'gain' : (netApr >= 8 ? 'warn-c' : (netApr > 0 ? '' : 'muted'));
-    const symEnc = encodeURIComponent(String(op.symbol || 'BTCUSDT'));
-    const lVenue = String(op.long_venue || '').toUpperCase();
-    const sVenue = String(op.short_venue || '').toUpperCase();
-    const lPrefix = loc('多 ', 'L:');
-    const sPrefix = loc('空 ', 'S:');
-    leftHtml += `<tr class="${activeSym ? 'pulse-row-active' : ''}" style="cursor:pointer;" onclick="runPulseArbScan(decodeURIComponent('${symEnc}'))">
-      <td><b style="letter-spacing:0.01em;">${escapeHtml(op.symbol || '-')}</b></td>
-      <td>
-        <div class="pulse-pair">
-          <span class="pulse-leg pulse-leg-l">${escapeHtml(lPrefix + lVenue)}</span>
-          <span class="pulse-arrow">/</span>
-          <span class="pulse-leg pulse-leg-s">${escapeHtml(sPrefix + sVenue)}</span>
-        </div>
-      </td>
-      <td class="num" style="font-family:var(--font-code);font-size:11.8px;">${diff8h >= 0 ? '+' : ''}${diff8h.toFixed(4)}%</td>
-      <td class="num ${aprCls}" style="font-family:var(--font-num);font-weight:700;font-size:12.5px;">${netApr >= 0 ? '+' : ''}${netApr.toFixed(2)}%</td>
-      <td class="num muted" style="font-family:var(--font-code);font-size:11.5px;">${basis >= 0 ? '+' : ''}${basis.toFixed(1)}bp</td>
-      <td class="num" style="font-family:var(--font-code);font-size:11.5px;color:var(--ink-2);">${beHours >= 9000 ? '-' : `${beHours.toFixed(1)}h`}</td>
-    </tr>`;
-  });
-  if (!opps.length) {
-    leftHtml += `<tr><td colspan="6" class="ctr muted">${loc('暂无跨所套利机会', 'No cross-venue opportunities')}</td></tr>`;
-  }
-  leftHtml += '</tbody></table></div></div>';
-
-  // 右栏：Almgren-Chriss 最优冲击拆单时间表
-  const midPx = Number(plan.mid_price || 0);
-  const microPx = Number(plan.micro_price || 0);
-  const savedBps = Number(plan.saved_impact_bps || 0);
-  const feeSaveUsd = Number(plan.estimated_fee_saving_usd || 0);
-  const pxDigits = midPx >= 1000 ? 2 : (midPx >= 10 ? 4 : 6);
-  const maxW = Math.max(0.05, ...slices.map(s => Number(s.weight || 0)));
-
-  let rightHtml = `
-    <div class="pulse-panel">
-      <div class="pulse-panel-head">
-        <div>
-          <div class="pulse-panel-title">${loc('Almgren-Chriss 最优冲击拆单时间表', 'Almgren-Chriss Optimal Execution Schedule')} · <span style="color:var(--brand);">${escapeHtml(plan.symbol || 'BTCUSDT')}</span></div>
-          <div class="pulse-panel-sub">${escapeHtml(plan.execution_style || 'BALANCED_ALMGREN_CHRISS')} · &kappa;T=${Number(plan.kappa_horizon || 0).toFixed(3)} · ${plan.n_slices || slices.length} ${loc('分片', 'slices')} / ${plan.horizon_seconds || 120}s</div>
-        </div>
-        <span class="pill pill-gain" style="font-family:var(--font-code);">${escapeHtml(plan.side || 'BUY')} ${fmtUsd(plan.total_notional_usd || 0)}</span>
-      </div>
-      <div class="pulse-kpi-grid">
-        <div class="lab-kpi accent-brand">
-          <div class="lab-kpi-k">${loc('Micro-Price 微观公允价', 'Micro-Price Fair')}</div>
-          <div class="lab-kpi-v">$${microPx.toFixed(pxDigits)}</div>
-          <div class="lab-kpi-sub">Mid $${midPx.toFixed(pxDigits)}</div>
-        </div>
-        <div class="lab-kpi accent-gain">
-          <div class="lab-kpi-k">${loc('预计节省冲击', 'Saved Impact')}</div>
-          <div class="lab-kpi-v gain">${savedBps.toFixed(2)} <span style="font-size:12px;font-weight:600;">bps</span></div>
-          <div class="lab-kpi-sub">${loc('对比单笔市价冲击', 'vs Single Market Order')}</div>
-        </div>
-        <div class="lab-kpi accent-gain">
-          <div class="lab-kpi-k">${loc('综合成本节省', 'Est. Cost Saving')}</div>
-          <div class="lab-kpi-v gain">${fmtUsd(feeSaveUsd)}</div>
-          <div class="lab-kpi-sub">Maker +${Number(plan.fee_advantage_bps || 0).toFixed(1)} bps</div>
-        </div>
-      </div>
-      <div class="table-box"><table class="pulse-table"><thead><tr>
-        <th style="width:36px;text-align:center;">#</th>
-        <th class="num" style="width:68px;">${loc('时间偏移', 'Offset')}</th>
-        <th class="num">${loc('分片权重', 'Weight')}</th>
-        <th class="num">${loc('挂单数量', 'Qty / Notional')}</th>
-        <th class="num">${loc('限价参考', 'Limit Px')}</th>
-        <th class="num" style="width:74px;">${loc('剩余库存', 'Rem %')}</th>
-      </tr></thead><tbody>
-  `;
-  slices.forEach(sl => {
-    const wPct = Number(sl.weight || 0) * 100;
-    const barW = Math.min(100, (Number(sl.weight || 0) / maxW) * 100);
-    rightHtml += `<tr>
-      <td class="muted" style="text-align:center;font-family:var(--font-code);font-size:11px;">#${sl.slice_index}</td>
-      <td class="num" style="font-family:var(--font-code);font-size:11.5px;">+${Number(sl.offset_seconds || 0).toFixed(0)}s</td>
-      <td class="num">
-        <div style="display:inline-flex;align-items:center;gap:7px;">
-          <div class="pf-bar-track" style="width:46px;"><div class="pf-bar-fill" style="width:${barW.toFixed(1)}%;background:var(--brand);"></div></div>
-          <b style="font-family:var(--font-code);font-size:11.5px;min-width:38px;text-align:right;">${wPct.toFixed(1)}%</b>
-        </div>
-      </td>
-      <td class="num"><span class="pulse-qty-main">${Number(sl.quantity || 0).toFixed(5)}</span><span class="pulse-qty-usd">${fmtUsd(sl.notional_usd || 0)}</span></td>
-      <td class="num" style="font-family:var(--font-code);font-weight:600;">$${Number(sl.limit_price || 0).toFixed(pxDigits)}</td>
-      <td class="num muted" style="font-family:var(--font-code);font-size:11.5px;">${(Number(sl.remaining_ratio_after || 0) * 100).toFixed(1)}%</td>
-    </tr>`;
-  });
-  rightHtml += '</tbody></table></div></div>';
-
-  pqSetHtml(box, `<div class="pulse-grid">${leftHtml}${rightHtml}</div>`);
 }
 
 function renderCryptoOmni(d) {
@@ -2948,9 +2519,6 @@ function renderCryptoOmni(d) {
     lh += `</tbody></table></div><div class="card-foot"><div>${escapeHtml(localizeBackendText(audit.key_takeaway || ''))}</div></div>`;
     pqSetHtml(levBox, lh);
     levBox.classList.remove('empty');
-  }
-  if (d.pulse_arb && typeof renderPulseArbAndExec === 'function') {
-    try { renderPulseArbAndExec(d.pulse_arb); } catch (_e) {}
   }
 }
 
@@ -3907,9 +3475,11 @@ function _renderSafeMarkdown(mdText, opts = {}) {
 function switchManualsSubTab(tab) {
   document.querySelectorAll('#manualsSubTabs button').forEach(b => b.classList.toggle('active', b.dataset.mtab === tab));
   const tutPane = document.getElementById('manualsTutorialPane');
+  const quantPane = document.getElementById('manualsQuantGuidePane');
   const cliPane = document.getElementById('manualsCliPane');
   const livePane = document.getElementById('manualsLivePane');
   if (tutPane) tutPane.style.display = tab === 'tutorial' ? 'block' : 'none';
+  if (quantPane) quantPane.style.display = tab === 'quant_guide' ? 'block' : 'none';
   if (cliPane) cliPane.style.display = tab === 'cli' ? 'block' : 'none';
   if (livePane) livePane.style.display = tab === 'live' ? 'block' : 'none';
 }
@@ -4005,6 +3575,11 @@ function renderProjectManuals(data) {
   const tutMd = pickDoc(data.tutorial_md, data.tutorial_md_en);
   if (tutBox && tutMd) {
     tutBox.innerHTML = _renderSafeMarkdown(tutMd, { skipFirstH1: true });
+  }
+  const quantBox = document.getElementById('manualsQuantGuideDocBox');
+  const quantMd = pickDoc(data.quant_guide_md, data.quant_guide_md);
+  if (quantBox && quantMd) {
+    quantBox.innerHTML = _renderSafeMarkdown(quantMd, { skipFirstH1: true });
   }
   const liveBox = document.getElementById('manualsLiveDocBox');
   const liveMd = pickDoc(data.live_manual_md, data.live_manual_md_en);
@@ -4487,20 +4062,6 @@ function _writeBoolPref(key, val) {
 }
 
 let _prismMakeState = { status: null, backtest: null, loading: false, btRunning: false, lastFetchMs: 0 };
-let _prismMindState = {
-  debate: null,
-  autoDebates: [],
-  forge: null,
-  memory: null,
-  debating: false,
-  forging: false,
-  lastFetchMs: 0,
-  subject: 'Fed cuts interest rates next meeting',
-  marketProb: '55',
-  priorProb: '',
-  useLlm: _readBoolPref('pq-prismmind-use-llm', false),
-  forgePrompt: '双均线动量突破 + 低波动率过滤',
-};
 let _autopilotCenterState = { data: null, domain: 'tradfi', loading: false, busyJob: '', lastFetchMs: 0, fetchedAtMs: 0 };
 let _autopilotModalTickTimer = null;
 let _autopilotModalSyncTimer = null;
@@ -4592,169 +4153,6 @@ function _autopilotDomainMeta(dom) {
     pausedTag: loc('预测调度中枢已暂停', 'Prediction Core Paused'),
   };
 }
-let _hypRegistryState = {
-  byDomain: { tradfi: null, crypto: null, prediction: null },
-  loading: { tradfi: false, crypto: false, prediction: false },
-  evolving: { tradfi: false, crypto: false, prediction: false },
-  drafts: { tradfi: '', crypto: '', prediction: '' },
-};
-
-function _defaultHypDraft(domain) {
-  const dom = String(domain || 'tradfi');
-  if (dom === 'crypto') return loc('加密永续 24h 唐奇安突破 + 波动滤网', 'Crypto Perps 24h Donchian Breakout + Vol Filter');
-  if (dom === 'prediction') return loc('预测市场二元概率漂移滤波 + 极端赔率回归', 'Prediction Binary Prob-Drift Filter + Tail Reversion');
-  return loc('美股趋势跟随 + 低波动回撤护盾', 'US Equity Trend Following + Low-Vol Drawdown Shield');
-}
-
-function _renderDomainHypothesisTarget(domain) {
-  const dom = String(domain || 'tradfi');
-  if (dom === 'tradfi') {
-    const box = document.getElementById('tradfiHypothesisBox');
-    if (box) pqSetHtml(box, _buildHypothesisRegistryHtml('tradfi'));
-  } else if (dom === 'crypto') {
-    const box = document.getElementById('cryptoHypothesisBox');
-    if (box) pqSetHtml(box, _buildHypothesisRegistryHtml('crypto'));
-  } else if (dom === 'prediction') {
-    const box = document.getElementById('predHypothesisInlineBox');
-    if (box) pqSetHtml(box, _buildHypothesisRegistryHtml('prediction'));
-  }
-}
-
-async function loadHypothesisRegistry(domain = 'tradfi', force = false) {
-  const dom = String(domain || 'tradfi');
-  if (_hypRegistryState.loading[dom]) return;
-  if (!force && _hypRegistryState.byDomain[dom]) {
-    _renderDomainHypothesisTarget(dom);
-    return;
-  }
-  _hypRegistryState.loading[dom] = true;
-  try {
-    const res = await fetch('/api/prism-mind/hypotheses?domain=' + encodeURIComponent(dom), { cache: 'no-store' });
-    const d = await readJsonSafe(res);
-    if (res.ok && d && d.ok) {
-      _hypRegistryState.byDomain[dom] = d;
-    }
-  } catch (_) {}
-  _hypRegistryState.loading[dom] = false;
-  _renderDomainHypothesisTarget(dom);
-}
-
-async function evolveHypothesesUI(domain = 'tradfi') {
-  const dom = String(domain || 'tradfi');
-  if (_hypRegistryState.evolving[dom]) return;
-  _hypRegistryState.evolving[dom] = true;
-  _renderDomainHypothesisTarget(dom);
-  try {
-    const { res, data } = await postJsonApi('/api/prism-mind/hypotheses/evolve', { domain: dom }, 60000);
-    if (res.ok && data && data.ok && data.snapshot) {
-      _hypRegistryState.byDomain[dom] = data.snapshot;
-      if (typeof pushNotification === 'function') {
-        pushNotification({
-          category: 'system',
-          level: 'ok',
-          title: loc('跨市场假设演化完成', 'Hypothesis Evolution Done'),
-          body: loc(`已审计 ${data.evaluated || 0} 条假设（晋升 ${data.promoted || 0} · 淘汰 ${data.retired || 0}）`, `Audited ${data.evaluated || 0} hypotheses (Promoted ${data.promoted || 0}, Retired ${data.retired || 0})`),
-          source: 'HypothesisRegistry',
-        });
-      }
-    }
-  } catch (_) {}
-  _hypRegistryState.evolving[dom] = false;
-  _renderDomainHypothesisTarget(dom);
-}
-
-async function proposeHypothesisUI(domain = 'tradfi') {
-  const dom = String(domain || 'tradfi');
-  const prompt = String(_hypRegistryState.drafts[dom] || _defaultHypDraft(dom)).trim();
-  if (!prompt || _hypRegistryState.evolving[dom]) return;
-  _hypRegistryState.evolving[dom] = true;
-  _renderDomainHypothesisTarget(dom);
-  try {
-    const { res, data } = await postJsonApi('/api/prism-mind/hypotheses/propose', { domain: dom, prompt }, 45000);
-    if (res.ok && data && data.ok && data.snapshot) {
-      _hypRegistryState.byDomain[dom] = data.snapshot;
-      if (typeof pushNotification === 'function') {
-        const hyp = data.hypothesis || {};
-        pushNotification({
-          category: 'system',
-          level: hyp.status === 'AUDIT_FAILED' ? 'warn' : 'ok',
-          title: loc('新假设已完成隔离沙盒审计', 'New Hypothesis Audited'),
-          body: `${hyp.title || prompt} -> ${hyp.status || 'DONE'}`,
-          source: 'HypothesisRegistry',
-        });
-      }
-    }
-  } catch (_) {}
-  _hypRegistryState.evolving[dom] = false;
-  _renderDomainHypothesisTarget(dom);
-}
-
-function _buildHypothesisRegistryHtml(domain) {
-  const dom = String(domain || 'tradfi');
-  const snap = _hypRegistryState.byDomain[dom];
-  const busy = Boolean(_hypRegistryState.evolving[dom]);
-  if (!snap) {
-    return `<div class="empty" style="padding:18px;">${loc('正在连接跨市场假设演化引擎…', 'Connecting to Hypothesis Registry...')}</div>`;
-  }
-  const cnt = snap.counts || {};
-  const list = Array.isArray(snap.hypotheses) ? snap.hypotheses : [];
-  const trials = (snap.total_trials_by_domain || {})[dom] || 0;
-  const stMap = {
-    PROMOTED: { cls: 'pill-gain', dot: 'ok', txt: loc('已晋升', 'Promoted') },
-    INCUBATING: { cls: 'pill-info', dot: 'ok', txt: loc('孵化追踪', 'Incubating') },
-    PROPOSED: { cls: 'pill-mute', dot: 'warn', txt: loc('待首验', 'Proposed') },
-    DECAYED_RETIRED: { cls: 'pill-warn', dot: 'warn', txt: loc('衰减淘汰', 'Retired') },
-    AUDIT_FAILED: { cls: 'pill-loss', dot: 'err', txt: loc('违规拒收', 'Rejected') },
-  };
-  let html = `<div class="pred-lab-wrap" style="padding:0;">
-    <div class="pred-lab-toolbar" style="margin-bottom:8px;">
-      <div class="pred-lab-controls" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-        <span class="pill pill-info"><span class="apple-dot ok" style="display:inline-block;margin-right:5px;"></span>${loc('7×24 自动演化 · 15m · 隔离沙盒', '7x24 Auto-Evolution · 15m · Isolated Sandbox')}</span>
-        <span class="pill pill-gain">${loc(`晋升 ${cnt.PROMOTED || 0}`, `Promoted ${cnt.PROMOTED || 0}`)}</span>
-        <span class="pill pill-mute">${loc(`孵化 ${cnt.INCUBATING || 0} · 淘汰 ${cnt.DECAYED_RETIRED || 0} · 累计试验 ${trials}`, `Incub. ${cnt.INCUBATING || 0} · Retired ${cnt.DECAYED_RETIRED || 0} · Trials ${trials}`)}</span>
-      </div>
-      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-        <input type="text" class="cfg-input" style="width:260px;height:28px;font-size:11.5px;" value="${escapeHtml(_hypRegistryState.drafts[dom] || _defaultHypDraft(dom))}" oninput="_hypRegistryState.drafts['${dom}']=this.value" placeholder="${loc('输入新假设思路入库审计…', 'Propose new hypothesis...')}">
-        <button type="button" class="btn btn-primary" style="height:28px;font-size:11.5px;" ${busy ? 'disabled' : ''} onclick="proposeHypothesisUI('${dom}')">${busy ? loc('审计中…', 'Auditing...') : loc('提交并零未来验证', 'Propose & Audit')}</button>
-        <button type="button" class="btn btn-ghost" style="height:28px;font-size:11.5px;" ${busy ? 'disabled' : ''} onclick="evolveHypothesesUI('${dom}')">${loc('重验演化', 'Re-Evolve')}</button>
-      </div>
-    </div>`;
-
-  if (list.length === 0) {
-    html += `<div class="empty" style="padding:18px;">${loc('暂无该市场假设记录。', 'No hypotheses recorded for this market yet.')}</div></div>`;
-    return html;
-  }
-
-  html += `<div class="table-box pred-ledger-scroll" style="max-height:260px;"><table class="pred-macro-table"><thead><tr>
-    <th>${loc('策略假设 / 数据源', 'Hypothesis / Data Source')}</th>
-    <th>${loc('生命周期状态', 'Lifecycle')}</th>
-    <th>${loc('零未来证明', 'Zero-Lookahead')}</th>
-    <th class="num">${loc('40% OOS 收益 / 基准 B&H', '40% OOS vs B&H')}</th>
-    <th class="num">${loc('OOS Sharpe / DSR 去水分', 'OOS SR / DSR')}</th>
-    <th class="num">${loc('评估 / 连续通过', 'Evals / Streak')}</th>
-  </tr></thead><tbody>`;
-  for (const h of list) {
-    const meta = stMap[h.status] || stMap.PROPOSED;
-    const oosR = h.latest_oos_return_pct != null ? `${Number(h.latest_oos_return_pct) >= 0 ? '+' : ''}${Number(h.latest_oos_return_pct).toFixed(2)}%` : '--';
-    const bhR = (h.benchmarks && h.benchmarks.buy_and_hold_pct != null) ? `${Number(h.benchmarks.buy_and_hold_pct) >= 0 ? '+' : ''}${Number(h.benchmarks.buy_and_hold_pct).toFixed(2)}%` : '--';
-    const srStr = h.latest_oos_sharpe != null ? Number(h.latest_oos_sharpe).toFixed(2) : '--';
-    const dsrStr = h.latest_dsr_prob != null ? `${(Number(h.latest_dsr_prob) * 100).toFixed(0)}%` : '--';
-    const rCls = h.latest_oos_return_pct != null ? (Number(h.latest_oos_return_pct) >= 0 ? 'gain' : 'loss') : '';
-    const hypTitle = localizeBackendText(h.title || h.hypothesis_id);
-    const retireTxt = h.retirement_reason ? localizeBackendText(h.retirement_reason) : '';
-    html += `<tr>
-      <td><b>${escapeHtml(hypTitle)}</b><span class="sec-sub" style="display:block;font-size:11px;">${escapeHtml(h.symbol || '')} · ${escapeHtml(h.bar_source || loc('等待首轮自动审计', 'Pending first auto-audit'))}${retireTxt ? ' · ' + escapeHtml(retireTxt) : ''}</span></td>
-      <td><span class="pill ${meta.cls}" style="font-size:11px;">${escapeHtml(meta.txt)}</span></td>
-      <td><span style="display:inline-flex;align-items:center;gap:5px;font-size:11.5px;"><span class="apple-dot ${h.prefix_invariance_passed ? 'ok' : (h.eval_count > 0 ? 'err' : 'warn')}"></span>${h.prefix_invariance_passed ? 'Prefix PASSED' : (h.eval_count > 0 ? 'BLOCKED' : 'PENDING')}</span></td>
-      <td class="num"><span class="${rCls}">${oosR}</span> <span class="sec-sub">/ ${bhR}</span></td>
-      <td class="num">${srStr} <span class="sec-sub">· DSR ${dsrStr}</span></td>
-      <td class="num">${h.eval_count || 0} · ${h.consecutive_oos_pass || 0}</td>
-    </tr>`;
-  }
-  html += `</tbody></table></div></div>`;
-  return html;
-}
-
 function openAutopilotModal(explicitDomain = '') {
   const dom = ['tradfi', 'crypto', 'prediction'].includes(explicitDomain)
     ? explicitDomain
@@ -4830,7 +4228,7 @@ function renderAutopilotModal() {
 }
 
 function setPredEngineTab(tab) {
-  const allowed = ['routea', 'prismmake', 'prismmind', 'calibration', 'arbitrage', 'livegate'];
+  const allowed = ['routea', 'prismmake', 'calibration', 'arbitrage', 'livegate'];
   _predEngineTab = allowed.includes(tab) ? tab : 'routea';
   document.querySelectorAll('#predEngineTabs button').forEach(btn => {
     btn.classList.toggle('active', btn.dataset.etab === _predEngineTab);
@@ -4839,8 +4237,6 @@ function setPredEngineTab(tab) {
     loadRouteAStatus(true);
   } else if (_predEngineTab === 'prismmake') {
     loadPrismMakeStatus();
-  } else if (_predEngineTab === 'prismmind') {
-    loadPrismMindAutoStatus(true);
   }
   if (_predictionCache) renderPredictionEnginePanel(_predictionCache, true);
 }
@@ -4850,7 +4246,7 @@ function setPredLedgerTab(tab) {
     openAutopilotModal();
     return;
   }
-  if (['routea', 'prismmake', 'prismmind', 'calibration', 'arbitrage', 'livegate'].includes(tab)) {
+  if (['routea', 'prismmake', 'calibration', 'arbitrage', 'livegate'].includes(tab)) {
     setPredEngineTab(tab);
     return;
   }
@@ -4881,10 +4277,7 @@ async function loadAutopilotCenter(explicitDomain = '') {
       _autopilotCenterState.lastFetchMs = Date.now();
       _autopilotCenterState.fetchedAtMs = Date.now();
       if (typeof d.mind_auto_llm === 'boolean') _writeBoolPref('pq-autopilot-auto-llm', d.mind_auto_llm);
-      if (typeof d.mind_debate_use_llm === 'boolean') {
-        _prismMindState.useLlm = d.mind_debate_use_llm;
-        _writeBoolPref('pq-prismmind-use-llm', d.mind_debate_use_llm);
-      }
+      if (typeof d.mind_debate_use_llm === 'boolean') _writeBoolPref('pq-prismmind-use-llm', d.mind_debate_use_llm);
     }
   } catch (_) {}
   _autopilotCenterState.loading = false;
@@ -4987,7 +4380,6 @@ async function controlAutopilotCenter(action, jobId = '', extra = {}) {
     if (_autopilotCenterState.data) _autopilotCenterState.data.mind_auto_llm = nextOn;
   } else if (action === 'set_mind_debate_llm') {
     const nextOn = Boolean(extra && extra.enabled);
-    _prismMindState.useLlm = nextOn;
     _writeBoolPref('pq-prismmind-use-llm', nextOn);
     if (_autopilotCenterState.data) _autopilotCenterState.data.mind_debate_use_llm = nextOn;
   }
@@ -5015,23 +4407,16 @@ async function controlAutopilotCenter(action, jobId = '', extra = {}) {
       _autopilotCenterState.lastFetchMs = Date.now();
       _autopilotCenterState.fetchedAtMs = Date.now();
       if (typeof data.center.mind_auto_llm === 'boolean') _writeBoolPref('pq-autopilot-auto-llm', data.center.mind_auto_llm);
-      if (typeof data.center.mind_debate_use_llm === 'boolean') {
-        _prismMindState.useLlm = data.center.mind_debate_use_llm;
-        _writeBoolPref('pq-prismmind-use-llm', data.center.mind_debate_use_llm);
-      }
+      if (typeof data.center.mind_debate_use_llm === 'boolean') _writeBoolPref('pq-prismmind-use-llm', data.center.mind_debate_use_llm);
     } else if (mySeq === _autopilotCtrlSeq) {
       await loadAutopilotCenter(dom);
     }
     if (action === 'run_domain_now') {
       setTimeout(() => {
         loadAutopilotCenter(dom);
-        if (dom === 'tradfi') loadLabOverview();
       }, 2200);
     }
-    if (action === 'run_now' && String(jobId).startsWith('tradfi_lab')) {
-      loadLabOverview();
-      if (jobId === 'tradfi_lab_hypotheses') loadHypothesisRegistry('tradfi', true);
-    } else if (action === 'run_now' && String(jobId).startsWith('tradfi_')) {
+    if (action === 'run_now' && String(jobId).startsWith('tradfi_')) {
       if (typeof refresh === 'function') refresh();
     }
     if (typeof pushNotification === 'function') {
@@ -5050,30 +4435,6 @@ async function controlAutopilotCenter(action, jobId = '', extra = {}) {
   } catch (_) {}
   _autopilotCenterState.busyJob = '';
   renderAutopilotModal();
-}
-
-async function togglePrismMindUseLlm(checked) {
-  const on = Boolean(checked);
-  _prismMindState.useLlm = on;
-  _writeBoolPref('pq-prismmind-use-llm', on);
-  try {
-    const { res, data } = await postJsonApi('/api/autopilot/control', { action: 'set_mind_debate_llm', enabled: on }, 15000);
-    if (data && data.center) {
-      _autopilotCenterState.data = data.center;
-      _autopilotCenterState.lastFetchMs = Date.now();
-    }
-    if (typeof pushNotification === 'function') {
-      const ok = Boolean(res.ok && data && data.ok);
-      const msg = _formatAutopilotNotif('set_mind_debate_llm', '', { enabled: on }, data);
-      pushNotification({
-        category: 'system',
-        level: ok ? 'ok' : 'warn',
-        title: msg.title,
-        body: msg.body,
-        source: 'PrismMind',
-      });
-    }
-  } catch (_) {}
 }
 
 async function loadRouteAStatus(forceRedraw = false) {
@@ -5154,31 +4515,6 @@ async function loadPrismMakeStatus() {
   if (_predictionCache && _predEngineTab === 'prismmake') renderPredictionEnginePanel(_predictionCache, true);
 }
 
-async function loadPrismMindAutoStatus(forceRedraw = false) {
-  try {
-    const res = await fetch('/api/prism-mind/status', { cache: 'no-store' });
-    const d = await readJsonSafe(res);
-    if (res.ok && d.ok) {
-      _prismMindState.memory = d.memory || _prismMindState.memory;
-      _prismMindState.autoDebates = Array.isArray(d.auto_debates) ? d.auto_debates : [];
-      if (typeof d.mind_debate_use_llm === 'boolean') {
-        _prismMindState.useLlm = d.mind_debate_use_llm;
-        _writeBoolPref('pq-prismmind-use-llm', d.mind_debate_use_llm);
-      }
-      if (typeof d.mind_auto_llm === 'boolean') {
-        _writeBoolPref('pq-autopilot-auto-llm', d.mind_auto_llm);
-      }
-      if (!_prismMindState.debate && d.latest_debate) _prismMindState.debate = d.latest_debate;
-      if (!_prismMindState.forge && d.auto_forge) _prismMindState.forge = d.auto_forge;
-      _prismMindState.lastFetchMs = Date.now();
-    }
-  } catch (_) {}
-  if (_predictionCache && _predEngineTab === 'prismmind' && forceRedraw) {
-    renderPredictionEnginePanel(_predictionCache, true);
-  }
-  loadHypothesisRegistry('prediction', forceRedraw);
-}
-
 async function startPrismMakeWs() {
   try {
     const { res, data } = await postJsonApi('/api/prism-make/ws-start', {});
@@ -5206,62 +4542,6 @@ async function runPrismMakeBacktestUI() {
   } catch (_) {}
   _prismMakeState.btRunning = false;
   if (_predictionCache && _predEngineTab === 'prismmake') renderPredictionEnginePanel(_predictionCache, true);
-}
-
-async function loadPrismMindMemory() {
-  try {
-    const res = await fetch('/api/prism-mind/memory', { cache: 'no-store' });
-    const d = await readJsonSafe(res);
-    if (res.ok && d.ok) _prismMindState.memory = d;
-  } catch (_) {}
-  if (_predictionCache && _predEngineTab === 'prismmind') renderPredictionEnginePanel(_predictionCache, true);
-}
-
-async function runPrismMindDebateUI() {
-  if (_prismMindState.debating) return;
-  const subj = String(document.getElementById('pmSubjectInput')?.value ?? _prismMindState.subject ?? '').trim();
-  const mProbStr = String(document.getElementById('pmMarketProbInput')?.value ?? _prismMindState.marketProb ?? '55');
-  const qRaw = String(document.getElementById('pmPriorProbInput')?.value ?? _prismMindState.priorProb ?? '').trim();
-  const useLlmEl = document.getElementById('pmUseLlmChk');
-  const useLlm = useLlmEl ? Boolean(useLlmEl.checked) : Boolean(_prismMindState.useLlm);
-  if (!subj) return;
-  _prismMindState.subject = subj;
-  _prismMindState.marketProb = mProbStr;
-  _prismMindState.priorProb = qRaw;
-  _prismMindState.useLlm = useLlm;
-  const mProb = Number(mProbStr || 55) / 100.0;
-  _prismMindState.debating = true;
-  if (_predictionCache) renderPredictionEnginePanel(_predictionCache, true);
-  try {
-    const payload = { subject: subj, domain: 'prediction', market_prob: mProb, use_llm: useLlm, fetch_news: true };
-    if (qRaw) payload.quant_prior_prob = Number(qRaw) / 100.0;
-    const { res, data } = await postJsonApi('/api/prism-mind/debate', payload, 180000);
-    if (res.ok && data.ok) {
-      _prismMindState.debate = data;
-      if (typeof pushNotification === 'function') {
-        pushNotification({ category: 'trade', level: data.action === 'ABSTAIN_HALLUCINATION' ? 'warn' : 'ok', title: loc(`PrismMind 5-Agent 裁决：${data.action}`, `PrismMind Verdict: ${data.action}`), body: String(data.rationale || ''), source: 'PrismMind' });
-      }
-    }
-  } catch (_) {}
-  _prismMindState.debating = false;
-  if (_predictionCache && _predEngineTab === 'prismmind') renderPredictionEnginePanel(_predictionCache, true);
-}
-
-async function runPrismMindForgeUI() {
-  if (_prismMindState.forging) return;
-  const prompt = String(document.getElementById('pmForgePromptInput')?.value ?? _prismMindState.forgePrompt ?? '').trim() || '双均线动量突破 + 低波动率过滤';
-  _prismMindState.forgePrompt = prompt;
-  _prismMindState.forging = true;
-  if (_predictionCache) renderPredictionEnginePanel(_predictionCache, true);
-  try {
-    const { res, data } = await postJsonApi('/api/prism-mind/forge', { prompt }, 30000);
-    _prismMindState.forge = data;
-    if (typeof pushNotification === 'function') {
-      pushNotification({ category: 'system', level: data.approved ? 'ok' : 'warn', title: loc(`策略工坊审计：${data.overfit_verdict || ''}`, `Strategy Forge: ${data.overfit_verdict || ''}`), body: String((data.prefix_invariance && data.prefix_invariance.reason) || ''), source: 'PrismMind' });
-    }
-  } catch (_) {}
-  _prismMindState.forging = false;
-  if (_predictionCache && _predEngineTab === 'prismmind') renderPredictionEnginePanel(_predictionCache, true);
 }
 
 async function scanPredArbitrage() {
@@ -6212,17 +5492,6 @@ function renderPredictionEnginePanel(d, forceRedraw = false) {
     engBox.classList.remove('empty');
     return;
   }
-  if (_predEngineTab === 'prismmind') {
-    if (Date.now() - (_prismMindState.lastFetchMs || 0) > 15000) {
-      loadPrismMindAutoStatus(false);
-    }
-    if (!forceRedraw && document.getElementById('pmUseLlmChk')) {
-      return;
-    }
-    pqSetHtml(engBox, _renderPrismMindPanel());
-    engBox.classList.remove('empty');
-    return;
-  }
   if (_predEngineTab === 'livegate') {
     pqSetHtml(engBox, _renderPredictionLiveGatePanel(d));
     engBox.classList.remove('empty');
@@ -6505,8 +5774,6 @@ function _renderRouteAPanel(d) {
   const derSurfs = der.surfaces || {};
   const slp = ra.slow_lp || {};
   const slpQuotes = Array.isArray(slp.active_quotes) ? slp.active_quotes : [];
-  const mind = ra.prism_mind || {};
-  const mindVerdicts = Array.isArray(mind.verdicts) ? mind.verdicts : [];
   const arb = ra.combinatorial_arb || {};
   const pPos = ra.pillar_positions || {};
   const running = _routeAState.runningJob || '';
@@ -6514,7 +5781,6 @@ function _renderRouteAPanel(d) {
   const btcSurf = derSurfs.BTC || {};
   const ethSurf = derSurfs.ETH || {};
   const derPos = pPos.DERIBIT_SURFACE || { open: 0, stake_usd: 0 };
-  const mindPos = pPos.PRISM_MIND_AUTO || { open: 0, stake_usd: 0 };
   const arbPos = pPos.ARB_COMPLETE_SET || { open: 0, stake_usd: 0 };
   const lpPure = Number(slp.pure_spread_pnl_usd || 0);
   const lpRew = Number(slp.lp_rewards_accrued_usd || 0);
@@ -6554,17 +5820,9 @@ function _renderRouteAPanel(d) {
         <span class="apple-gate-val ${lpTot >= 0 ? 'gain' : 'loss'}">${slpQuotes.length} ${loc('盘挂单', 'active')} · $${lpTot >= 0 ? '+' : ''}${lpTot.toFixed(2)}</span>
       </div>
       <div class="apple-gate-row">
-        <span class="apple-dot ${mindVerdicts.length > 0 ? 'ok' : 'warn'}"></span>
-        <div class="apple-gate-main">
-          <span class="apple-gate-title">${loc('支柱三 · PrismMind 5-Agent 防幻觉慢盘自动执行（0 幻觉 · 共识 >= 65% · 净 Edge >= 5%）', 'Pillar 3 · PrismMind 5-Agent Slow-Event Auto Execution (0 Hallucination)')}</span>
-          <span class="apple-gate-tag">${loc('已研投', 'Debated')} ${mindVerdicts.length} ${loc('场', 'mkts')} · ${loc('本轮自动建仓', 'Auto Entries')} ${(mind.auto_executed || []).length}</span>
-        </div>
-        <span class="apple-gate-val">${loc('在仓', 'open')} ${mindPos.open} ($${Number(mindPos.stake_usd || 0).toFixed(0)})</span>
-      </div>
-      <div class="apple-gate-row">
         <span class="apple-dot ok"></span>
         <div class="apple-gate-main">
-          <span class="apple-gate-title">${loc('支柱四 · 完备集与单调性真套利（/events/{id} 100% 全腿核验 · 期限 <= 14 天）', 'Pillar 4 · Verified Complete-Set & Monotonicity Arb (Full Legs · <= 14d)')}</span>
+          <span class="apple-gate-title">${loc('支柱三 · 完备集与单调性真套利（/events/{id} 100% 全腿核验 · 期限 <= 14 天）', 'Pillar 3 · Verified Complete-Set & Monotonicity Arb (Full Legs · <= 14d)')}</span>
           <span class="apple-gate-tag">${loc('已扫事件', 'Scanned')} ${arb.events_scanned || 0} · CLOB ${arb.clob_books_loaded || 0}</span>
         </div>
         <span class="apple-gate-val">${loc('短期真套利', 'Short True Arbs')} ${arb.executable_count || 0} · ${loc('在仓', 'open')} ${arbPos.open} ($${Number(arbPos.stake_usd || 0).toFixed(0)})</span>
@@ -6711,292 +5969,6 @@ function _renderPrismMakePanel() {
   return html;
 }
 
-function selectPrismMindAutoDebate(idx) {
-  const list = Array.isArray(_prismMindState.autoDebates) ? _prismMindState.autoDebates : [];
-  const item = list[Number(idx)];
-  if (!item) return;
-  _prismMindState.debate = item;
-  if (_predictionCache && _predEngineTab === 'prismmind') renderPredictionEnginePanel(_predictionCache, true);
-}
-
-let _sfAgentState = {
-  loadingEvents: false,
-  investigating: false,
-  settling: false,
-  events: [],
-  selectedIdx: -1,
-  report: null,
-  arena: null,
-  statusMsg: '',
-};
-
-async function loadSuperforecasterEventsUI(fetchRemote = true) {
-  if (_sfAgentState.loadingEvents) return;
-  _sfAgentState.loadingEvents = true;
-  _sfAgentState.statusMsg = fetchRemote
-    ? loc('正在从 Polymarket 拉取今日慢速现实事件（已过滤 5m/体育）…', 'Fetching live Polymarket slow reality events...')
-    : '';
-  if (_predictionCache && _predEngineTab === 'prismmind') renderPredictionEnginePanel(_predictionCache, true);
-  try {
-    const res = await fetch(`/api/prism-mind/superforecaster/status?fetch_events=${fetchRemote ? '1' : '0'}&limit=8`, { cache: 'no-store' });
-    const d = await readJsonSafe(res);
-    if (res.ok && d.ok) {
-      _sfAgentState.arena = d.arena || _sfAgentState.arena;
-      if (Array.isArray(d.slow_events) && d.slow_events.length > 0) {
-        _sfAgentState.events = d.slow_events;
-        if (_sfAgentState.selectedIdx < 0 || _sfAgentState.selectedIdx >= d.slow_events.length) {
-          _sfAgentState.selectedIdx = 0;
-        }
-        _sfAgentState.statusMsg = loc(`已精选 ${d.slow_events.length} 条高流量慢速现实事件`, `Loaded ${d.slow_events.length} slow reality events`);
-      } else if (fetchRemote) {
-        _sfAgentState.statusMsg = loc('暂未匹配到符合流动性的慢盘事件，可直接在上方手动输入任意问题侦查', 'No liquid slow events returned; enter any custom question above.');
-      }
-    }
-  } catch (err) {
-    _sfAgentState.statusMsg = loc('事件拉取异常：', 'Event load failed: ') + String(err);
-  }
-  _sfAgentState.loadingEvents = false;
-  if (_predictionCache && _predEngineTab === 'prismmind') renderPredictionEnginePanel(_predictionCache, true);
-}
-
-function selectSuperforecasterEventUI(idx) {
-  _sfAgentState.selectedIdx = Number(idx);
-  const ev = _sfAgentState.events[Number(idx)];
-  if (ev) {
-    _prismMindState.subject = ev.question;
-    _prismMindState.marketProb = String(Math.round(Number(ev.market_prob_yes || 0.5) * 100));
-  }
-  if (_predictionCache && _predEngineTab === 'prismmind') renderPredictionEnginePanel(_predictionCache, true);
-}
-
-async function runSuperforecasterInvestigateUI() {
-  if (_sfAgentState.investigating) return;
-  const ev = (_sfAgentState.selectedIdx >= 0 && _sfAgentState.events[_sfAgentState.selectedIdx]) || null;
-  const customQ = String(document.getElementById('pmSubjectInput')?.value ?? _prismMindState.subject ?? '').trim();
-  const customP = Number(document.getElementById('pmMarketProbInput')?.value ?? _prismMindState.marketProb ?? 50) / 100.0;
-  const useLlmEl = document.getElementById('pmUseLlmChk');
-  const useLlm = useLlmEl ? Boolean(useLlmEl.checked) : true;
-
-  const payload = ev && (!customQ || customQ === ev.question)
-    ? {
-        market_id: ev.market_id,
-        question: ev.question,
-        market_prob: ev.market_prob_yes,
-        description: ev.description || '',
-        resolution_source: ev.resolution_source || '',
-        end_date: ev.end_date || '',
-        use_llm: useLlm,
-        record_to_arena: true,
-      }
-    : {
-        question: customQ || (ev ? ev.question : ''),
-        market_prob: Number.isFinite(customP) ? customP : 0.5,
-        use_llm: useLlm,
-        record_to_arena: true,
-      };
-  if (!payload.question) {
-    _sfAgentState.statusMsg = loc('请先拉取并选择一条慢速事件，或在上方输入事件问题', 'Select an event or type a question first.');
-    if (_predictionCache && _predEngineTab === 'prismmind') renderPredictionEnginePanel(_predictionCache, true);
-    return;
-  }
-
-  _sfAgentState.investigating = true;
-  _sfAgentState.statusMsg = loc('正在运行多轮 ReAct 自主搜证（Google/Bing/Wiki/HN + AI 红蓝防幻觉辩论）…', 'Running multi-turn ReAct investigation with AI debate...');
-  if (_predictionCache && _predEngineTab === 'prismmind') renderPredictionEnginePanel(_predictionCache, true);
-  try {
-    const { res, data } = await postJsonApi('/api/prism-mind/superforecaster/investigate', payload, 420000);
-    if (res.ok && data.ok) {
-      _sfAgentState.report = data;
-      _sfAgentState.arena = data.arena_summary || _sfAgentState.arena;
-      _sfAgentState.statusMsg = loc(
-        `侦查完成：${data.action} · 校准 ${(Number(data.final_prob_yes || 0) * 100).toFixed(1)}% vs 盘口 ${(Number(data.market_prob_yes || 0) * 100).toFixed(1)}%`,
-        `Done: ${data.action} · ${(Number(data.final_prob_yes || 0) * 100).toFixed(1)}% vs ${(Number(data.market_prob_yes || 0) * 100).toFixed(1)}%`,
-      );
-      if (typeof pushNotification === 'function') {
-        pushNotification({
-          category: 'trade',
-          level: data.action === 'ABSTAIN_HALLUCINATION' ? 'warn' : 'ok',
-          title: loc(`Superforecaster 侦查完成：${data.action}`, `Superforecaster: ${data.action}`),
-          body: String(data.rationale || ''),
-          source: 'Superforecaster',
-        });
-      }
-    } else {
-      _sfAgentState.statusMsg = loc('侦查失败：', 'Investigation failed: ') + String(data.error || res.status);
-    }
-  } catch (err) {
-    _sfAgentState.statusMsg = loc('侦查请求异常：', 'Request error: ') + String(err);
-  }
-  _sfAgentState.investigating = false;
-  if (_predictionCache && _predEngineTab === 'prismmind') renderPredictionEnginePanel(_predictionCache, true);
-}
-
-async function settleSuperforecasterArenaUI() {
-  if (_sfAgentState.settling) return;
-  _sfAgentState.settling = true;
-  _sfAgentState.statusMsg = loc('正在向 Polymarket 官方 Gamma 核对已到期事件结算…', 'Checking official Gamma resolutions...');
-  if (_predictionCache && _predEngineTab === 'prismmind') renderPredictionEnginePanel(_predictionCache, true);
-  try {
-    const { res, data } = await postJsonApi('/api/prism-mind/superforecaster/settle', {}, 30000);
-    if (res.ok && data.ok) {
-      _sfAgentState.arena = data.summary || _sfAgentState.arena;
-      _sfAgentState.statusMsg = loc(`官方结算完成：新结算 ${data.newly_settled_count || 0} 场`, `Settled ${data.newly_settled_count || 0} newly resolved events`);
-    }
-  } catch (err) {
-    _sfAgentState.statusMsg = loc('结算查询异常：', 'Settle failed: ') + String(err);
-  }
-  _sfAgentState.settling = false;
-  if (_predictionCache && _predEngineTab === 'prismmind') renderPredictionEnginePanel(_predictionCache, true);
-}
-
-function _renderSuperforecasterDeskHtml() {
-  const st = _sfAgentState;
-  const rep = st.report;
-  const arena = st.arena || {};
-  const evHtml = st.events.length
-    ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">` + st.events.map((e, i) => {
-        const active = i === st.selectedIdx;
-        return `<button type="button" class="btn ${active ? 'btn-primary' : 'btn-ghost'}" style="height:26px;padding:0 9px;font-size:11px;" onclick="selectSuperforecasterEventUI(${i})" title="${escapeHtml(e.question)}">${escapeHtml(String(e.question).slice(0, 36))} · ${(Number(e.market_prob_yes || 0) * 100).toFixed(0)}%</button>`;
-      }).join('') + `</div>`
-    : '';
-
-  let repHtml = '';
-  if (rep) {
-    const actCls = rep.action === 'BET_YES' ? 'pill-gain' : (rep.action === 'BET_NO' ? 'pill-loss' : 'pill-warn');
-    const emo = Number(rep.crowd_emotion_score || 50);
-    const emoCls = emo >= 70 ? 'pill-loss' : (emo <= 30 ? 'pill-warn' : 'pill-gain');
-    const traceRows = (rep.investigation_trace || []).map((t) => {
-      if (t.stage && t.stage.startsWith('TOOL_ROUND_')) {
-        return `<div class="apple-gate-row"><span class="apple-dot ${t.hits_added > 0 ? 'ok' : 'warn'}"></span><div class="apple-gate-main"><span class="apple-gate-title">${escapeHtml(t.stage)} · ${escapeHtml(t.tool)}("${escapeHtml(t.query)}")</span></div><span class="apple-gate-val">+${Number(t.hits_added || 0)} ${loc('条证据', 'evid')}</span></div>`;
-      }
-      if (t.stage === 'STAGE2_GAP_REVIEW') {
-        return `<div class="apple-gate-row"><span class="apple-dot info"></span><div class="apple-gate-main"><span class="apple-gate-title">${loc('第 2 轮缺口复审', 'Round-2 Gap Audit')} · ${escapeHtml(t.gap_reason || (t.need_more ? 'Need follow-up' : 'Sufficient'))}</span></div><span class="apple-gate-val">${t.need_more ? loc('触发追查', 'Follow-up') : loc('证据充足', 'Done')}</span></div>`;
-      }
-      return '';
-    }).join('');
-    const opRows = (rep.opinions || []).map((o) =>
-      `<div class="apple-gate-row"><span class="apple-dot ${o.stance === 'BULL' ? 'ok' : (o.stance === 'BEAR' ? 'err' : 'warn')}"></span><div class="apple-gate-main"><span class="apple-gate-title">${escapeHtml(o.role)} (${escapeHtml(o.stance)} · ${(Number(o.prob_yes || 0) * 100).toFixed(1)}% · ${escapeHtml(o.engine_mode || '')})</span><span class="sec-sub" style="display:block;font-size:11.3px;">${escapeHtml(o.thesis || '')}</span></div></div>`
-    ).join('');
-    repHtml = `<div class="apple-gate-list" style="margin-bottom:8px;">
-      <div class="apple-gate-row"><span class="apple-dot ${rep.hallucination_rate === 0 ? 'ok' : 'err'}"></span><div class="apple-gate-main"><span class="apple-gate-title">${escapeHtml(rep.rationale || '')}</span><span class="sec-sub" style="display:block;font-size:11.3px;">${loc('叙事诊断：', 'Narrative: ')}${escapeHtml(rep.narrative_summary || '')}</span></div><span class="pill ${actCls}">${escapeHtml(rep.action)}</span></div>
-      <div class="apple-gate-row"><span class="apple-dot ok"></span><div class="apple-gate-main"><span class="apple-gate-title">${loc('人性情绪温度 / 幻觉率 / 搜证调用', 'Crowd Emotion / Hallucination / Tools')}</span><span class="sec-sub" style="display:block;font-size:11.2px;">${loc('认错失效条件：', 'Invalidation Trigger: ')}${escapeHtml(rep.invalidation_trigger || '--')}</span></div><span class="pill ${emoCls}">${escapeHtml(rep.crowd_bias || 'RATIONAL')} (${emo}/100)</span></div>
-    </div>
-    <div class="pred-ledger-scroll" style="max-height:220px;"><div class="apple-gate-list">${traceRows}${opRows}</div></div>`;
-  } else {
-    repHtml = `<div class="empty" style="padding:14px;">${loc('点击「拉取今日慢速现实事件」选一条高流动性事件，再点「启动 AI 多轮自主侦查」——Agent 将自主拆题、跨 Google/Bing/Wiki/HN 多轮搜证、识别散户狂热并自动写入 Brier 赛马账本。', 'Load slow reality events and run multi-turn ReAct investigation with AI + Brier Arena tracking.')}</div>`;
-  }
-
-  const skillTxt = arena.brier_skill_score !== null && arena.brier_skill_score !== undefined
-    ? `${(Number(arena.brier_skill_score) * 100).toFixed(1)}%`
-    : '--';
-  const arenaLine = `${loc('待结算', 'Open')} ${Number(arena.open_count || 0)} · ${loc('官方已结', 'Settled')} ${Number(arena.settled_count || 0)} · Skill ${skillTxt}`;
-
-  return `<div class="sgroup-card" style="padding:14px;margin-top:12px;">
-    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
-      <div>
-        <b style="font-size:13px;color:var(--ink);">${loc('Superforecaster 自主多轮搜证侦探 Agent（ReAct · 多源验真 · Brier 赛马）', 'Superforecaster ReAct Detective Agent & Brier Arena')}</b>
-        <span class="sec-sub" style="margin-left:8px;font-size:11.3px;">${escapeHtml(arenaLine)}</span>
-      </div>
-      <div style="display:flex;gap:6px;flex-wrap:wrap;">
-        <button type="button" class="btn btn-ghost" style="height:28px;font-size:11.5px;" ${st.loadingEvents ? 'disabled' : ''} onclick="loadSuperforecasterEventsUI(true)">${st.loadingEvents ? loc('拉取中…', 'Loading...') : loc('拉取今日慢速现实事件', 'Load Slow Events')}</button>
-        <button type="button" class="btn btn-primary" style="height:28px;font-size:11.5px;" ${st.investigating ? 'disabled' : ''} onclick="runSuperforecasterInvestigateUI()">${st.investigating ? loc('多轮搜证中…', 'Investigating...') : loc('启动 AI 多轮自主侦查', 'Run ReAct Detective')}</button>
-        <button type="button" class="btn btn-ghost" style="height:28px;font-size:11.5px;" ${st.settling ? 'disabled' : ''} onclick="settleSuperforecasterArenaUI()">${st.settling ? loc('结算中…', 'Settling...') : loc('官方 Gamma 结算赛马', 'Settle Brier Arena')}</button>
-      </div>
-    </div>
-    ${st.statusMsg ? `<div style="font-size:11.5px;color:var(--ink-2);margin-bottom:8px;">${escapeHtml(st.statusMsg)}</div>` : ''}
-    ${evHtml}
-    ${repHtml}
-  </div>`;
-}
-
-function _renderPrismMindPanel() {
-  const db = _prismMindState.debate;
-  const fg = _prismMindState.forge;
-  const mem = _prismMindState.memory || {};
-  const autoList = Array.isArray(_prismMindState.autoDebates) ? _prismMindState.autoDebates : [];
-  let html = `<div class="pred-lab-wrap">
-    <div class="pred-lab-toolbar" style="margin-bottom:10px;">
-      <div class="pred-lab-controls" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-        <span class="pill pill-info"><span class="apple-dot ok" style="display:inline-block;margin-right:5px;"></span>${loc('7×24 全自动调度中 · 5-Agent 90s / 因果记忆与工坊 10m', '7x24 Autopilot · 5-Agent 90s / Critic & Forge 10m')}</span>
-        <span class="pill pill-mute">${loc(`因果记忆 ${mem.total_records || 0} 条`, `${mem.total_records || 0} Causal Memories`)}</span>
-        <span class="sec-sub">${loc(`已自动研投 ${autoList.length} 个高优事件 · 零点击自动刷新`, `${autoList.length} auto-debated events · Zero-Click`)}</span>
-      </div>
-      <div style="display:flex;gap:6px;flex-wrap:wrap;">
-        <button type="button" class="btn btn-ghost" onclick="setPredLedgerTab('autopilot')">${loc('调度中心', 'Autopilot Center')}</button>
-        <button type="button" class="btn btn-ghost" onclick="loadPrismMindAutoStatus(true)">${loc('同步自动产出', 'Sync Auto Output')}</button>
-      </div>
-    </div>`;
-  if (autoList.length > 0) {
-    html += `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:10px;">
-      <span class="sec-sub" style="font-size:11.5px;">${loc('最新自动研投标的：', 'Latest Auto-Debated:')}</span>` +
-      autoList.slice(0, 4).map((item, idx) => {
-        const active = db && db.subject === item.subject;
-        const label = String(item.subject || '').slice(0, 34);
-        return `<button type="button" class="btn ${active ? 'btn-primary' : 'btn-ghost'}" style="height:26px;padding:0 10px;font-size:11px;" onclick="selectPrismMindAutoDebate(${idx})">${escapeHtml(label)} · ${escapeHtml(item.action || 'PASS')}</button>`;
-      }).join('') + `</div>`;
-  }
-  html += `<div style="display:grid;grid-template-columns:1.15fr 1fr;gap:12px;">
-      <div class="sgroup-card" style="padding:14px;">
-        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
-          <b style="font-size:13px;color:var(--ink);">${loc('防幻觉 5-Agent 研投辩论台（Evidence-ID Grounded）', 'Anti-Hallucination 5-Agent Debate Desk')}</b>
-          <span class="pill pill-info" style="font-size:11px;">${loc(`因果记忆 ${mem.total_records || 0} 条`, `${mem.total_records || 0} Causal Memories`)}</span>
-        </div>
-        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">
-          <input id="pmSubjectInput" type="text" class="cfg-input" style="flex:1;min-width:180px;height:32px;" value="${escapeHtml(_prismMindState.subject || '')}" oninput="_prismMindState.subject=this.value" placeholder="${loc('输入事件问题或标的', 'Event or ticker')}">
-          <input id="pmMarketProbInput" type="number" class="cfg-input" style="width:76px;height:32px;" min="2" max="98" value="${escapeHtml(_prismMindState.marketProb || '55')}" oninput="_prismMindState.marketProb=this.value" title="${loc('市场概率%', 'Market Prob %')}">
-          <input id="pmPriorProbInput" type="number" class="cfg-input" style="width:76px;height:32px;" min="2" max="98" value="${escapeHtml(_prismMindState.priorProb || '')}" oninput="_prismMindState.priorProb=this.value" placeholder="${loc('先验%', 'Prior%')}" title="${loc('可选量化先验%', 'Optional Quant Prior %')}">
-          <button type="button" class="btn btn-primary" style="height:32px;" ${_prismMindState.debating ? 'disabled' : ''} onclick="runPrismMindDebateUI()">${_prismMindState.debating ? loc('辩论中…', 'Running...') : loc('启动 5-Agent 研投', 'Run 5-Agent')}</button>
-        </div>
-        <label style="display:inline-flex;align-items:center;gap:6px;font-size:11.5px;color:var(--muted);margin-bottom:8px;cursor:pointer;">
-          <input id="pmUseLlmChk" type="checkbox" ${_prismMindState.useLlm ? 'checked' : ''} onchange="togglePrismMindUseLlm(this.checked)"> ${loc('使用已配置的云端 / Ollama 大模型（不勾选则运行 $0 确定性本地引擎）', 'Use configured LLM gateway (unchecked = $0 deterministic local engine)')}
-        </label>`;
-  if (db) {
-    const actCls = db.action === 'BET_YES' ? 'pill-gain' : (db.action === 'BET_NO' ? 'pill-loss' : 'pill-warn');
-    html += `<div class="apple-gate-list" style="margin-bottom:8px;">
-      <div class="apple-gate-row"><span class="apple-dot ${db.hallucination_rate === 0 ? 'ok' : 'warn'}"></span><div class="apple-gate-main"><span class="apple-gate-title">${escapeHtml(db.rationale || '')}</span></div><span class="pill ${actCls}">${escapeHtml(db.action)}</span></div>
-      <div class="apple-gate-row"><span class="apple-dot ok"></span><div class="apple-gate-main"><span class="apple-gate-title">${loc('防幻觉审计 / 共识度 / 建议凯利仓位', 'Hallucination Rate / Consensus / Kelly')}</span></div><span class="apple-gate-val">${loc('幻觉率', 'Halluc.')} ${(Number(db.hallucination_rate || 0) * 100).toFixed(0)}% · ${loc('共识', 'Cons.')} ${(Number(db.consensus_score || 0) * 100).toFixed(0)}% · Kelly ${(Number(db.suggested_kelly_frac || 0) * 100).toFixed(2)}%</span></div>
-    </div>`;
-    html += `<div class="pred-ledger-scroll" style="max-height:240px;"><div class="apple-gate-list">` + (db.opinions || []).map(op =>
-      `<div class="apple-gate-row"><span class="apple-dot ${op.stance === 'BULL' ? 'ok' : (op.stance === 'BEAR' ? 'err' : 'warn')}"></span><div class="apple-gate-main"><span class="apple-gate-title">${escapeHtml(op.role)} (${escapeHtml(op.stance)} · ${(Number(op.prob_yes || 0) * 100).toFixed(1)}%)</span><span class="sec-sub" style="display:block;font-size:11.5px;">${escapeHtml(op.thesis || '')}</span></div></div>`
-    ).join('') + `</div></div>`;
-  } else {
-    html += `<div class="empty" style="padding:20px;">${loc('后台调度引擎每 90 秒自动抓取高优事件运行 Sentinel → Quantist → Skeptic → GroundingAuditor → RiskGate 辩论；亦可在此输入任意主题手动定向研投。', 'Autopilot runs 5-Agent evidence-grounded debates every 90s; or enter any topic above for on-demand debate.')}</div>`;
-  }
-  html += `</div>
-      <div class="sgroup-card" style="padding:14px;">
-        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
-          <b style="font-size:13px;color:var(--ink);">${loc('安全 AST 策略工坊（物理零未来函数验证）', 'Safe AST Strategy Forge (Zero-Lookahead Proof)')}</b>
-          <span class="pill pill-mute" style="font-size:11px;">MCP: prismquant mcp</span>
-        </div>
-        <div style="display:flex;gap:6px;margin-bottom:10px;">
-          <input id="pmForgePromptInput" type="text" class="cfg-input" style="flex:1;height:32px;" value="${escapeHtml(_prismMindState.forgePrompt || '')}" oninput="_prismMindState.forgePrompt=this.value" placeholder="${loc('输入策略思路（如：动量突破 或 均值回归）', 'Describe strategy idea')}">
-          <button type="button" class="btn btn-primary" style="height:32px;" ${_prismMindState.forging ? 'disabled' : ''} onclick="runPrismMindForgeUI()">${_prismMindState.forging ? loc('体检中…', 'Auditing...') : loc('编译并零未来体检', 'Forge & Audit')}</button>
-        </div>`;
-  if (fg) {
-    const wf = fg.walk_forward || {};
-    const isM = wf.in_sample_60pct || {};
-    const oosM = wf.out_of_sample_40pct || {};
-    html += `<div class="apple-gate-list">
-      <div class="apple-gate-row"><span class="apple-dot ${fg.approved ? 'ok' : 'err'}"></span><div class="apple-gate-main"><span class="apple-gate-title">${escapeHtml(fg.title || '')}</span></div><span class="pill ${fg.approved ? 'pill-gain' : 'pill-loss'}">${escapeHtml(fg.overfit_verdict || '')}</span></div>
-      <div class="apple-gate-row"><span class="apple-dot ${(fg.prefix_invariance && fg.prefix_invariance.passed) ? 'ok' : 'err'}"></span><div class="apple-gate-main"><span class="apple-gate-title">${loc('Prefix Invariance 物理零未来函数验证', 'Prefix Invariance Zero-Lookahead Proof')}</span></div><span class="apple-gate-val">${escapeHtml((fg.prefix_invariance && fg.prefix_invariance.reason) || 'N/A')}</span></div>
-      <div class="apple-gate-row"><span class="apple-dot ok"></span><div class="apple-gate-main"><span class="apple-gate-title">${loc('Purged Walk-Forward：IS (60%) vs OOS (40%)', 'Purged Walk-Forward IS vs OOS')}</span></div><span class="apple-gate-val">IS ${isM.total_return_pct ?? '-'}% (SR ${isM.sharpe ?? '-'}) | OOS ${oosM.total_return_pct ?? '-'}% (SR ${oosM.sharpe ?? '-'})</span></div>
-    </div>`;
-  } else {
-    html += `<div class="empty" style="padding:20px;">${loc('输入自然语言策略思路，系统自动执行双重 AST 沙盒审计、Prefix Invariance 前缀不变性物理证明与 60/40 Purged Walk-Forward 样本外衰减体检。', 'Describe a strategy to run AST sandbox audit, Prefix Invariance zero-lookahead proof, and Purged Walk-Forward check.')}</div>`;
-  }
-  html += `</div></div>
-    ${_renderSuperforecasterDeskHtml()}
-    <div class="sgroup-card" style="padding:14px;margin-top:12px;">
-      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
-        <b style="font-size:13px;color:var(--ink);">${loc('预测市场假设演化台账（HypothesisRegistry · 隔离沙盒 + Benchmark Zoo + DSR）', 'Prediction Hypothesis Registry (Isolated Sandbox + Benchmark Zoo + DSR)')}</b>
-        <span class="pill pill-mute" style="font-size:11px;">${loc('美股 / 加密 / 预测 三域物理隔离', 'TradFi / Crypto / Prediction Isolated')}</span>
-      </div>
-      <div id="predHypothesisInlineBox">${_buildHypothesisRegistryHtml('prediction')}</div>
-    </div>
-  </div>`;
-  return html;
-}
-
 function _mcJobIconSvg(jobId) {
   const id = String(jobId || '');
   const base = 'viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"';
@@ -7067,10 +6039,8 @@ function _renderAutopilotTopologySvg(dom, jobs, pausedDom) {
       { y: 136, id: 'tradfi_h19_watchlist', t: loc('H19 观察清单', 'H19 Watchlist'), s: loc('基本面 + 动量', 'Fund + Mom') },
     ];
     const rightGroups = [
-      { y: 10, ids: ['tradfi_lab_stress', 'tradfi_lab_gex'], t: loc('黑天鹅 + GEX', 'Stress + GEX'), s: loc('尾部风险 / 伽马', 'CVaR99 / Gamma') },
-      { y: 54, ids: ['tradfi_lab_debate', 'tradfi_lab_rmt'], t: loc('红蓝投委 + RMT', 'IC Debate + RMT'), s: loc('对抗裁决 / 测地线', 'Debate / Regime') },
-      { y: 98, ids: ['tradfi_lab_overfit', 'tradfi_lab_prismflow'], t: loc('抗过拟合 + 因子', 'PBO + PrismFlow'), s: loc('DSR / 3代进化', 'DSR / SymEvo') },
-      { y: 142, ids: ['tradfi_lab_hypotheses', 'tradfi_narrative_detective'], t: loc('假设演化 + 叙事侦探', 'Hypotheses + Narrative'), s: loc('沙盒淘汰 · 人性宏观', 'Sandbox · Macro Mania') },
+      { y: 36, ids: ['research_os_central_cycle'], t: loc('AI 中央科研调度', 'Research OS AI'), s: loc('7 阶段巡航', '7-Step Pipeline') },
+      { y: 114, ids: ['research_os_shadow_paper', 'research_os_warehouse_maintain'], t: loc('影盘与富数据仓', 'Shadow & DuckDB'), s: loc('前向跟踪 · 维护', 'Forward · Maint') },
     ];
     let paths = '';
     for (const ln of leftNodes) {
@@ -7104,16 +6074,14 @@ function _renderAutopilotTopologySvg(dom, jobs, pausedDom) {
       { y: 134, t: 'OKX V5 Swap', s: loc('基差与强平场', 'Basis & Liq') },
     ];
     const engines = [
-      { y: 8, id: 'crypto_omni_autopilot', t: loc('全市场矩阵 & Alpha-X', 'Matrix & Alpha-X'), s: loc('多周期信号推进', 'Multi-TF Alpha') },
-      { y: 52, id: 'crypto_pulse_arb', t: loc('跨三所费率套利雷达', '3-Venue Funding Arb'), s: loc('PrismPulse 拆单', 'Almgren-Chriss') },
-      { y: 96, id: 'crypto_lev_audit', t: loc('杠杆压力测试矩阵', 'Leverage Stress'), s: loc('尾部破产蒙特卡洛', 'MC Tail Ruin') },
-      { y: 140, id: 'crypto_narrative_detective', t: loc('人性情绪与拥挤侦探', 'Crowd Narrative Agent'), s: loc('恐慌贪婪 · 多空比 · AI', 'F&G · L/S · AI') },
+      { y: 36, id: 'crypto_omni_autopilot', t: loc('全市场矩阵 & Alpha-X', 'Matrix & Alpha-X'), s: loc('多周期信号推进', 'Multi-TF Alpha') },
+      { y: 114, id: 'crypto_lev_audit', t: loc('杠杆压力测试矩阵', 'Leverage Stress'), s: loc('尾部破产蒙特卡洛', 'MC Tail Ruin') },
     ];
     let paths = '';
     for (const s of sources) {
       const cy = s.y + 16;
       const d = `M 148 ${cy} C 194 ${cy}, 200 93, 232 93`;
-      paths += `<path d="${d}" class="mc-flow-line"/><path d="${d}" class="${beamCls(['crypto_omni_autopilot', 'crypto_pulse_arb'])}" data-topo-beam="crypto_omni_autopilot,crypto_pulse_arb"/>`;
+      paths += `<path d="${d}" class="mc-flow-line"/><path d="${d}" class="${beamCls(['crypto_omni_autopilot'])}" data-topo-beam="crypto_omni_autopilot"/>`;
     }
     for (const e of engines) {
       const cy = e.y + 17;
@@ -7140,9 +6108,9 @@ function _renderAutopilotTopologySvg(dom, jobs, pausedDom) {
     { y: 114, t: 'Binance Spot WS', s: loc('毫秒现货脉冲', 'Sub-sec Spot Pulse'), ids: ['prism_make_ws_sync', 'pred_calibration_lab'] },
   ];
   const clusters = [
-    { y: 16, ids: ['pred_arb_radar', 'pred_deribit_surface', 'pred_slow_lp_maker', 'pred_calibration_lab', 'pred_clob_preview', 'pred_superforecaster_arena'], t: loc('预测自治 (6 引擎)', 'Pred Core (6)'), s: loc('曲面 · 做市 · 侦探 · 门禁', 'Surface · LP · Agent · Gate') },
+    { y: 16, ids: ['pred_arb_radar', 'pred_deribit_surface', 'pred_slow_lp_maker', 'pred_calibration_lab', 'pred_clob_preview'], t: loc('预测自治 (5 引擎)', 'Pred Core (5)'), s: loc('曲面 · 做市 · 校准 · 门禁', 'Surface · LP · Cal · Gate') },
     { y: 76, ids: ['prism_make_ws_sync', 'prism_make_quotes_and_arb', 'prism_make_causal_backtest'], t: loc('PrismMake 做市 (3)', 'PrismMake MM (3)'), s: loc('双路WS · A-S · L2审计', 'Dual-WS · A-S · L2') },
-    { y: 136, ids: ['prism_mind_auto_debate', 'prism_mind_critic_and_forge', 'prism_mind_hypothesis_evolution'], t: loc('PrismMind 研投 (3)', 'PrismMind OS (3)'), s: loc('5-Agent · 记忆 · 演化', '5-Agent · Mem · Evo') },
+    { y: 136, ids: ['research_os_central_cycle', 'research_os_shadow_paper', 'research_os_warehouse_maintain'], t: loc('Research OS (3)', 'Research OS (3)'), s: loc('科研 · 影盘 · 仓库', 'Lab · Shadow · DB') },
   ];
   let paths = '';
   for (const f of feeds) {
@@ -7297,7 +6265,6 @@ function _buildAutopilotCenterParts() {
   const groupDefsByDomain = {
     tradfi: [
       { key: 'tradfi_core', title: loc('美股核心主区引擎', 'US Equities Core Engines'), gridCls: 'mc-grid' },
-      { key: 'tradfi_lab', title: loc('美股 V5 前沿实验室全自动矩阵', 'US V5 Frontier Lab Engines'), gridCls: 'mc-grid cols-4' },
     ],
     crypto: [
       { key: 'crypto', title: loc('加密衍生品全自动核心引擎', 'Crypto Derivatives Core Engines'), gridCls: 'mc-grid' },
@@ -7305,7 +6272,7 @@ function _buildAutopilotCenterParts() {
     prediction: [
       { key: 'prediction', title: loc('预测市场自治引擎', 'Prediction Market Autopilot'), gridCls: 'mc-grid' },
       { key: 'prism_make', title: loc('PrismMake 高频做市引擎', 'PrismMake High-Freq Market Making'), gridCls: 'mc-grid' },
-      { key: 'prism_mind', title: loc('PrismMind 防幻觉研投引擎', 'PrismMind 5-Agent Research OS'), gridCls: 'mc-grid' },
+      { key: 'research_os', title: loc('Research OS 自动化科研与影跑', 'Research OS Pipeline & Shadow Track'), gridCls: 'mc-grid' },
     ],
   };
   const groupDefs = groupDefsByDomain[dom] || [{ key: 'all', title: loc('本区引擎', 'Domain Engines'), gridCls: 'mc-grid' }];
@@ -8301,411 +7268,9 @@ function renderSurvivalDisciplineCard(rep) {
   pqSetHtml(body, html);
 }
 
-let _industrialCache = null;
-
-function toggleIndustrialQuantCard() {
-  const card = document.getElementById('industrialQuantCard');
-  const btn = document.getElementById('industrialToggleBtn');
-  if (!card) return;
-  const collapsed = card.classList.toggle('collapsed');
-  const head = card.querySelector('.survival-head');
-  if (head) head.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
-  if (btn) btn.textContent = collapsed ? loc('展开', 'Expand') : loc('收起', 'Collapse');
-  if (!collapsed && !_industrialCache) {
-    loadIndustrialOverview(false);
-  }
-}
-
-async function loadIndustrialOverview(recordAudit = false) {
-  const body = document.getElementById('industrialQuantBody');
-  if (body && !_industrialCache) {
-    pqSetHtml(body, `<div style="padding:12px 16px;font-size:12px;color:var(--muted)">${loc('正在运算海龟 CTA、协整配对、延迟压测与低频 Regime 守门人…', 'Running Turtle CTA, Pairs Stat-Arb, Latency Gate & Regime Gate...')}</div>`);
-  }
-  try {
-    const res = recordAudit
-      ? await fetch('/api/industrial/run-audit', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'X-PrismQuant-Token': CSRF || '' },
-          body: JSON.stringify({ latency_ms: 500 }),
-        })
-      : await fetch('/api/industrial/overview?latency_ms=500', { cache: 'no-store' });
-    const data = await readJsonSafe(res);
-    if (!res.ok || !data.ok) {
-      throw new Error(data.error || ('HTTP ' + res.status));
-    }
-    _industrialCache = data;
-    renderIndustrialQuantCard(data);
-  } catch (err) {
-    if (body) {
-      pqSetHtml(body, `<div style="padding:12px 16px;font-size:12px;color:var(--loss)">${loc('工业量化底座读取失败：', 'Industrial overview failed: ')}${escapeHtml(String(err))}</div>`);
-    }
-  }
-}
-
-async function submitIndustrialKnowledgeNote(ev) {
-  if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
-  const titleEl = document.getElementById('indNoteTitle');
-  const contentEl = document.getElementById('indNoteContent');
-  const fbEl = document.getElementById('indNoteFeedback');
-  const title = String(titleEl ? titleEl.value : '').trim();
-  const domain = String(pqSelectGetValue('pqIndNoteDomain', 'tradfi') || 'tradfi').trim();
-  const content = String(contentEl ? contentEl.value : '').trim();
-  if (!content) {
-    if (fbEl) fbEl.textContent = loc('请先粘贴研报观点或交易想法正文。', 'Please enter research note content first.');
-    return;
-  }
-  if (fbEl) fbEl.textContent = loc('正在存入本地知识库并执行四重防过拟合绞肉机审计…', 'Saving note to Knowledge Vault and running 4-stage audit...');
-  try {
-    const res = await fetch('/api/industrial/ingest-note', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-PrismQuant-Token': CSRF || '' },
-      body: JSON.stringify({ title: title || loc('看板研报笔记', 'Dashboard Note'), domain, content, latency_ms: 500 }),
-    });
-    const out = await readJsonSafe(res);
-    if (!res.ok || !out.ok) throw new Error(out.error || ('HTTP ' + res.status));
-    if (titleEl) titleEl.value = '';
-    if (contentEl) contentEl.value = '';
-    const verdict = `${out.overfit_verdict || '--'} | OOS SR ${Number(out.oos_sharpe || 0).toFixed(2)} | DSR ${(Number(out.dsr_prob || 0) * 100).toFixed(1)}% | ${out.latency_verdict || '--'}`;
-    if (fbEl) fbEl.textContent = loc('四重绞肉机完成：', 'Audit finished: ') + verdict;
-    await loadIndustrialOverview(false);
-  } catch (err) {
-    if (fbEl) fbEl.textContent = loc('研究流水线失败：', 'Research pipeline failed: ') + String(err);
-  }
-}
-
-async function syncIndustrialCrossAssetData() {
-  const fb = document.getElementById('indSyncStatus');
-  if (fb) fb.textContent = loc('正在从 Yahoo + Binance 拉取 12 个跨资产 3 年免费真日线…', 'Syncing 12 cross-asset daily series from Yahoo + Binance...');
-  try {
-    const res = await fetch('/api/industrial/sync-data', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-PrismQuant-Token': CSRF || '' },
-      body: JSON.stringify({ force: true }),
-    });
-    const out = await readJsonSafe(res);
-    if (!res.ok || !out.ok) throw new Error(out.error || ('HTTP ' + res.status));
-    if (out.overview && out.overview.ok) {
-      _industrialCache = out.overview;
-      renderIndustrialQuantCard(out.overview);
-    }
-    const fbAfter = document.getElementById('indSyncStatus');
-    const sc = (out.sync || {}).synced_count || 0;
-    const ec = (out.sync || {}).error_count || 0;
-    if (fbAfter) fbAfter.textContent = loc(`已同步 ${sc} 个跨资产真日线（失败 ${ec}）`, `Synced ${sc} assets (${ec} errors)`);
-  } catch (err) {
-    const fbErr = document.getElementById('indSyncStatus');
-    if (fbErr) fbErr.textContent = loc('跨资产同步失败：', 'Sync failed: ') + String(err);
-  }
-}
-
-let _marketNarrativeState = {
-  domain: '',
-  symbolByDomain: { tradfi: 'SPY', crypto: 'BTCUSDT' },
-  arena: null,
-  busy: false,
-  feedback: '',
-  feedbackOk: true,
-};
-
-function _resolveNarrativeDomain() {
-  if (_marketNarrativeState.domain === 'tradfi' || _marketNarrativeState.domain === 'crypto') {
-    return _marketNarrativeState.domain;
-  }
-  return (typeof _activeDomain !== 'undefined' && _activeDomain === 'crypto') ? 'crypto' : 'tradfi';
-}
-
-function selectMarketNarrativeDomain(dom, presetSymbol) {
-  const clean = dom === 'crypto' ? 'crypto' : 'tradfi';
-  _marketNarrativeState.domain = clean;
-  if (presetSymbol) {
-    _marketNarrativeState.symbolByDomain[clean] = String(presetSymbol).toUpperCase();
-  }
-  renderMarketNarrativeDesk();
-}
-
-function renderMarketNarrativeDesk() {
-  const host = document.getElementById('indNarrativeDeskBody');
-  if (!host) return;
-  const dom = _resolveNarrativeDomain();
-  const curSym = _marketNarrativeState.symbolByDomain[dom] || (dom === 'crypto' ? 'BTCUSDT' : 'SPY');
-  const arena = _marketNarrativeState.arena || {};
-  const byDom = (arena.by_domain || {})[dom] || {};
-  const rep = byDom.latest_report || (arena.latest_reports || {})[dom] || null;
-  const presets = dom === 'crypto' ? ['BTCUSDT', 'ETHUSDT', 'SOLUSDT'] : ['SPY', 'QQQ', 'NVDA'];
-
-  const regCode = rep ? String(rep.narrative_regime || 'RATIONAL_RANGE') : '--';
-  const regCls = (regCode === 'PANIC_CRASH' || regCode === 'EUPHORIA_BUBBLE')
-    ? 'pill-loss'
-    : (regCode === 'FEAR_OVERSOLD' ? 'pill-warn' : (regCode === 'HEALTHY_TREND' ? 'pill-gain' : 'pill-mute'));
-  const mania = rep ? Number(rep.crowd_mania_score ?? 50) : null;
-  const riskPct = rep ? (Number(rep.downside_risk_prob ?? 0.5) * 100).toFixed(0) + '%' : '--';
-  const multPct = rep ? (Number(rep.risk_multiplier ?? 1.0) * 100).toFixed(0) + '%' : '--';
-  const hallPct = rep ? (Number(rep.hallucination_rate ?? 0) * 100).toFixed(1) + '%' : '--';
-  const snap = (rep && rep.macro_snapshot) || {};
-
-  let macroFacts = '';
-  if (rep) {
-    if (dom === 'tradfi') {
-      const parts = [];
-      if (snap.vix_level != null) parts.push(`VIX ${Number(snap.vix_level).toFixed(2)}`);
-      if (snap.vix_term_ratio != null) parts.push(`VIX/VIX3M ${Number(snap.vix_term_ratio).toFixed(3)}`);
-      if (snap.tnx_yield_pct != null) parts.push(`10Y ${Number(snap.tnx_yield_pct).toFixed(2)}%`);
-      if (snap.credit_spread_hyg_minus_tlt_20d_pct != null) parts.push(`HYG-TLT ${Number(snap.credit_spread_hyg_minus_tlt_20d_pct) >= 0 ? '+' : ''}${Number(snap.credit_spread_hyg_minus_tlt_20d_pct).toFixed(2)}%`);
-      macroFacts = parts.join(' · ');
-    } else {
-      const parts = [];
-      if (snap.fear_greed_index != null) parts.push(`F&G ${snap.fear_greed_index}/100`);
-      if (snap.funding_rate_ann_pct != null) parts.push(`${loc('年化费率', 'Fund Ann')} ${Number(snap.funding_rate_ann_pct) >= 0 ? '+' : ''}${Number(snap.funding_rate_ann_pct).toFixed(1)}%`);
-      if (snap.global_long_short_ratio != null) parts.push(`${loc('散户多空比', 'Retail L/S')} ${Number(snap.global_long_short_ratio).toFixed(2)}`);
-      if (snap.drawdown_60d_pct != null) parts.push(`60d DD ${Number(snap.drawdown_60d_pct).toFixed(1)}%`);
-      macroFacts = parts.join(' · ');
-    }
-  }
-
-  const traceRows = ((rep && rep.research_trace) || []).filter(t => String(t.stage || '').startsWith('TOOL_ROUND_') || t.stage === 'GAP_AUDIT_ROUND_2').map(t => {
-    if (t.stage === 'GAP_AUDIT_ROUND_2') {
-      return `<div class="ind-lat-row"><span>${loc('Round 2 缺口审计', 'Round 2 Gap Audit')}</span><span style="max-width:70%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escapeHtml(t.gap_reason || '')}">${escapeHtml(t.gap_reason || (t.need_more ? 'Follow-up' : 'Sufficient'))}</span></div>`;
-    }
-    return `<div class="ind-lat-row"><span><b>${escapeHtml(t.tool || '')}</b> · ${escapeHtml(String(t.query || '').slice(0, 42))}</span><span>+${Number(t.hits_added || 0)} ${loc('证据', 'ev')}</span></div>`;
-  }).join('');
-
-  const hitStr = byDom.direction_hit_rate_pct != null ? `${Number(byDom.direction_hit_rate_pct).toFixed(1)}%` : '--';
-  const skillStr = byDom.brier_skill_vs_baseline_pct != null
-    ? `${Number(byDom.brier_skill_vs_baseline_pct) >= 0 ? '+' : ''}${Number(byDom.brier_skill_vs_baseline_pct).toFixed(1)}%`
-    : '--';
-
-  const bullOp = (rep && rep.bull_opinion) || {};
-  const skepOp = (rep && rep.skeptic_opinion) || {};
-
-  const html = `
-    <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px">
-      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-        <button type="button" class="btn ${dom === 'tradfi' ? 'btn-primary' : 'btn-ghost'}" style="height:24px;padding:0 10px;font-size:11.2px" onclick="selectMarketNarrativeDomain('tradfi')">${loc('美股 TradFi', 'US Equities')}</button>
-        <button type="button" class="btn ${dom === 'crypto' ? 'btn-primary' : 'btn-ghost'}" style="height:24px;padding:0 10px;font-size:11.2px" onclick="selectMarketNarrativeDomain('crypto')">${loc('加密货币 Crypto', 'Crypto')}</button>
-        ${presets.map(p => `<button type="button" class="btn btn-ghost" style="height:22px;padding:0 7px;font-size:10.8px;${curSym === p ? 'border-color:var(--brand);color:var(--brand)' : ''}" onclick="selectMarketNarrativeDomain('${dom}','${p}')">${p}</button>`).join('')}
-        <input id="indNarrativeSymInput" type="text" value="${escapeHtml(curSym)}" style="width:94px;height:24px;padding:0 7px;font-size:11.2px;border:1px solid var(--border);border-radius:6px;background:var(--sub-bg);color:var(--ink)" onchange="_marketNarrativeState.symbolByDomain['${dom}']=String(this.value||'').trim().toUpperCase()" />
-      </div>
-      <div style="display:flex;align-items:center;gap:6px">
-        <button type="button" class="btn btn-primary" style="height:25px;padding:0 10px;font-size:11.2px" ${_marketNarrativeState.busy ? 'disabled' : ''} onclick="runMarketNarrativeAgentUI(true)">${_marketNarrativeState.busy ? loc('AI 多轮搜证中…', 'AI Investigating...') : loc('启动 AI 多轮侦查', 'Run AI ReAct Scan')}</button>
-        <button type="button" class="btn btn-ghost" style="height:25px;padding:0 9px;font-size:11.2px" ${_marketNarrativeState.busy ? 'disabled' : ''} onclick="settleMarketNarrativeArenaUI()">${loc('刷新真实行情结算', 'Settle Real Prices')}</button>
-      </div>
-    </div>
-    ${_marketNarrativeState.feedback ? `<div style="font-size:11.2px;margin-bottom:6px;color:${_marketNarrativeState.feedbackOk ? 'var(--gain)' : 'var(--loss)'}">${escapeHtml(_marketNarrativeState.feedback)}</div>` : ''}
-    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px">
-      <div style="border:1px solid var(--border);border-radius:8px;padding:8px 10px;background:var(--sub-bg)">
-        <div class="survival-kv"><span>${loc('最新侦查标的 / 叙事体制', 'Latest Symbol / Regime')}</span><span class="pill ${regCls}">${escapeHtml(rep ? `${rep.symbol} · ${regCode}` : loc('尚未侦查', 'No Scan Yet'))}</span></div>
-        <div class="survival-kv"><span>${loc('人性狂热指数 (0恐慌-100泡沫)', 'Crowd Mania (0-100)')}</span><b>${mania != null ? `${mania}/100` : '--'} · ${escapeHtml(localizeBackendText((rep && rep.crowd_emotion_label) || '--'))}</b></div>
-        <div class="survival-kv"><span>${loc('5日下行风险 / L1降风险乘数', '5d Downside Risk / L1 Mult')}</span><b>${riskPct} · ${multPct}</b></div>
-        <div class="survival-kv"><span>${loc('幻觉率 / 搜证工具调用', 'Hallucination / Tool Calls')}</span><b class="${rep && Number(rep.hallucination_rate || 0) === 0 ? 'gain' : ''}">${hallPct} · ${rep ? Number(rep.tool_calls_used || 0) : 0} ${loc('次', 'calls')}</b></div>
-        <div class="survival-kv"><span>${loc('5日验真赛马 (命中 / Skill / 待结)', '5d Arena (Hit / Skill / Open)')}</span><b>${hitStr} · ${skillStr} · ${Number(byDom.open_count || 0)}/${Number(byDom.settled_count || 0)}</b></div>
-        ${macroFacts ? `<div style="font-size:11px;color:var(--ink-2);margin-top:5px">${escapeHtml(macroFacts)}</div>` : ''}
-      </div>
-      <div style="border:1px solid var(--border);border-radius:8px;padding:8px 10px;background:var(--sub-bg);max-height:175px;overflow-y:auto">
-        ${rep ? `
-          <div style="font-size:11.6px;font-weight:600;color:var(--ink);margin-bottom:4px">${escapeHtml(localizeBackendText(rep.headline_zh || ''))}</div>
-          <div style="font-size:11px;color:var(--muted);line-height:1.45;margin-bottom:4px"><b>${loc('正方视角：', 'Bull: ')}</b>${escapeHtml(localizeBackendText(bullOp.thesis || bullOp.rationale || '--'))}</div>
-          <div style="font-size:11px;color:var(--muted);line-height:1.45;margin-bottom:4px"><b>${loc('反方红队：', 'Skeptic: ')}</b>${escapeHtml(localizeBackendText(skepOp.thesis || skepOp.rationale || '--'))}</div>
-          <div style="font-size:11px;color:var(--ink-2);line-height:1.4;margin-bottom:5px"><b>${loc('认错失效条件：', 'Invalidation: ')}</b>${escapeHtml(localizeBackendText(rep.invalidation_trigger || '--'))}</div>
-          ${traceRows}
-        ` : `<div style="font-size:11.5px;color:var(--muted);line-height:1.5">${loc('点击右上角「启动 AI 多轮侦查」，即可调用当前配置的大模型（如本地 $0 Qwen3.5 9B 或云端 API）联合 VIX/恐慌贪婪/散户多空比与双路新闻完成多轮自主搜证，并自动登记 5 日真实行情验真赛马。', 'Click "Run AI ReAct Scan" to invoke the configured LLM with VIX / Fear&Greed / Retail L/S & multi-source news, then record into the 5-day real-price verification arena.')}</div>`}
-      </div>
-    </div>`;
-  pqSetHtml(host, html);
-}
-
-async function runMarketNarrativeAgentUI(useLlm = true) {
-  if (_marketNarrativeState.busy) return;
-  const dom = _resolveNarrativeDomain();
-  const inp = document.getElementById('indNarrativeSymInput');
-  const sym = String((inp && inp.value) || _marketNarrativeState.symbolByDomain[dom] || (dom === 'crypto' ? 'BTCUSDT' : 'SPY')).trim().toUpperCase();
-  _marketNarrativeState.symbolByDomain[dom] = sym;
-  _marketNarrativeState.busy = true;
-  _marketNarrativeState.feedbackOk = true;
-  _marketNarrativeState.feedback = loc(`正在用当前大模型对 ${sym} 开展多轮跨源搜证与红蓝辩论…`, `Running AI multi-round investigation on ${sym}...`);
-  renderMarketNarrativeDesk();
-  try {
-    const { res, data } = await postJsonApi('/api/prism-mind/market-narrative/investigate', {
-      domain: dom,
-      symbol: sym,
-      horizon_days: 5,
-      use_llm: Boolean(useLlm),
-      record_arena: true,
-    }, 420000);
-    if (!res.ok || !data.ok) {
-      throw new Error(data.error || ('HTTP ' + res.status));
-    }
-    const stRes = await fetch('/api/prism-mind/market-narrative/status?domain=all', { cache: 'no-store' });
-    const stData = await readJsonSafe(stRes);
-    if (stRes.ok && stData.arena) {
-      _marketNarrativeState.arena = stData.arena;
-    }
-    _marketNarrativeState.feedbackOk = true;
-    _marketNarrativeState.feedback = loc(
-      `侦查完成：${data.symbol} -> ${data.narrative_regime}（狂热 ${data.crowd_mania_score}/100 · 幻觉率 ${(Number(data.hallucination_rate || 0) * 100).toFixed(1)}% · 已登记 5 日赛马）`,
-      `Done: ${data.symbol} -> ${data.narrative_regime} (Mania ${data.crowd_mania_score}/100, Hallucination ${(Number(data.hallucination_rate || 0) * 100).toFixed(1)}%)`
-    );
-  } catch (err) {
-    _marketNarrativeState.feedbackOk = false;
-    _marketNarrativeState.feedback = loc('多轮侦查失败：', 'Investigation failed: ') + String(err);
-  } finally {
-    _marketNarrativeState.busy = false;
-    renderMarketNarrativeDesk();
-  }
-}
-
-async function settleMarketNarrativeArenaUI() {
-  if (_marketNarrativeState.busy) return;
-  const dom = _resolveNarrativeDomain();
-  _marketNarrativeState.busy = true;
-  _marketNarrativeState.feedbackOk = true;
-  _marketNarrativeState.feedback = loc('正在拉取真实收盘价核对到期赛马记录…', 'Settling due assessments against real market closes...');
-  renderMarketNarrativeDesk();
-  try {
-    const { res, data } = await postJsonApi('/api/prism-mind/market-narrative/settle', { domain: 'all' }, 30000);
-    if (!res.ok || !data.ok) throw new Error(data.error || ('HTTP ' + res.status));
-    if (data.summary) _marketNarrativeState.arena = data.summary;
-    _marketNarrativeState.feedbackOk = true;
-    _marketNarrativeState.feedback = loc(
-      `真实行情核对完成：本次新结算 ${Number(data.newly_settled_count || 0)} 笔（${dom.toUpperCase()} 待结 ${Number((((data.summary || {}).by_domain || {})[dom] || {}).open_count || 0)} 笔）`,
-      `Settled ${Number(data.newly_settled_count || 0)} due record(s).`
-    );
-  } catch (err) {
-    _marketNarrativeState.feedbackOk = false;
-    _marketNarrativeState.feedback = loc('真实行情结算失败：', 'Settlement failed: ') + String(err);
-  } finally {
-    _marketNarrativeState.busy = false;
-    renderMarketNarrativeDesk();
-  }
-}
-
-function renderIndustrialQuantCard(data) {
-  const pill = document.getElementById('industrialRegimePill');
-  const headline = document.getElementById('industrialHeadlineText');
-  const body = document.getElementById('industrialQuantBody');
-  if (!body || !data) return;
-  if (data.l4_narrative_detective) {
-    _marketNarrativeState.arena = data.l4_narrative_detective;
-  }
-
-  const reg = data.l4_regime_gate || {};
-  const caps = reg.strategy_caps || {};
-  const cta = data.l2_turtle_cta || {};
-  const pairs = data.l2_pairs_stat_arb || {};
-  const ens = data.l2_ensemble || {};
-  const lat = data.l2_latency_gate || {};
-  const kb = data.l3_knowledge_research || {};
-
-  const regimeTag = String(reg.regime || 'RANGE');
-  if (pill) {
-    pill.textContent = `L4 · ${regimeTag}`;
-    pill.className = 'pill ' + (regimeTag === 'CRISIS' ? 'pill-loss' : (regimeTag === 'TREND_DOWN' ? 'pill-warn' : 'pill-gain'));
-  }
-  if (headline) {
-    headline.textContent = localizeBackendText(reg.reason_zh || '');
-  }
-
-  const bestMethod = ens.recommended_by_oos || 'inverse_volatility';
-  const bestAlloc = (ens.allocations || {})[bestMethod] || {};
-  const bestWeights = bestAlloc.weights || {};
-  const bestOos = bestAlloc.oos_metrics || {};
-  const weightStr = Object.entries(bestWeights).map(([k, v]) => `${k} ${(Number(v) * 100).toFixed(0)}%`).join(' · ') || '--';
-
-  const latRows = (lat.profile || []).map((p) => (
-    `<div class="ind-lat-row"><span>${Number(p.latency_ms)}ms</span><span>SR ${Number(p.sharpe || 0).toFixed(2)}</span><span>${loc('保留', 'Retain')} ${Number(p.sharpe_retention_pct || 0).toFixed(0)}%</span><span>${loc('滑点', 'Slip')} ${Number(p.avg_latency_slippage_bps || 0).toFixed(1)}bps</span></div>`
-  )).join('');
-
-  const kbRows = (kb.audits || []).map((a) => {
-    const noteTitle = localizeBackendText(a.title || a.filename || '');
-    return `<div class="ind-lat-row"><span style="max-width:52%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escapeHtml(noteTitle)}">${escapeHtml(noteTitle)}</span><span class="pill ${a.approved ? 'pill-gain' : 'pill-mute'}">${escapeHtml(a.overfit_verdict || '--')}</span><span>SR ${Number(a.oos_sharpe || 0).toFixed(2)}</span></div>`;
-  }).join('');
-
-  const cacheMeta = data.cross_asset_cache || {};
-  const ctaSyms = (cacheMeta.cta_aligned_symbols || []).join(', ') || 'SPY, QQQ';
-  const ctaRange = Array.isArray(cacheMeta.cta_date_range) ? `${cacheMeta.cta_date_range[0]} ~ ${cacheMeta.cta_date_range[1]}` : `${Number(cacheMeta.cta_aligned_bars || 0)} bars`;
-  const pairCandRows = (pairs.candidates || []).map((c) => (
-    `<div class="ind-lat-row"><span><b>${escapeHtml(c.pair || '--')}</b> (${Number(c.n_bars || 0)}d)</span><span>SR ${Number(c.sharpe || 0).toFixed(2)}</span><span>Beta ${Number(c.beta_to_primary || 0).toFixed(2)}</span><span>${loc('熔断', 'Stops')} ${Number(c.stop_triggers || 0)}</span></div>`
-  )).join('');
-
-  const html = `
-  <div class="ind-grid">
-    <div class="ind-box">
-      <div class="survival-col-head">
-        <span>${loc('L4 · 低频体制守门人（防接飞刀）', 'L4 · Low-Freq Regime Gate (Anti-Falling-Knife)')}</span>
-        <button type="button" class="btn btn-ghost" style="height:24px;padding:0 8px;font-size:11px" onclick="loadIndustrialOverview(true)">${loc('即时重算并落盘', 'Re-Audit & Log')}</button>
-      </div>
-      <div class="survival-kv"><span>${loc('当前宏观体制 / 信心', 'Regime / Confidence')}</span><b>${escapeHtml(regimeTag)} (${(Number(reg.confidence || 0) * 100).toFixed(0)}%)</b></div>
-      <div class="survival-kv"><span>${loc('海龟 CTA 权限上限', 'Turtle CTA Cap')}</span><b>${(Number(caps.turtle_cta || 0) * 100).toFixed(0)}%</b></div>
-      <div class="survival-kv"><span>${loc('均值回归/配对上限', 'Pairs / Mean-Rev Cap')}</span><b class="${Number(caps.pairs_stat_arb || 0) <= 0.15 ? 'loss' : 'gain'}">${(Number(caps.pairs_stat_arb || 0) * 100).toFixed(0)}%</b></div>
-      <div class="survival-kv"><span>${loc('最低现金缓冲要求', 'Min Cash Buffer')}</span><b>${(Number(caps.cash_buffer_min || 0) * 100).toFixed(0)}%</b></div>
-      <div style="font-size:11.2px;color:var(--muted);margin-top:6px;line-height:1.45">${escapeHtml(localizeBackendText(reg.constitution_note || ''))}</div>
-    </div>
-
-    <div class="ind-box">
-      <div class="survival-col-head">
-        <span>${loc('L2 · 跨大类海龟 CTA 与协整配对 Ensemble', 'L2 · Cross-Asset Turtle CTA & Pairs Ensemble')}</span>
-        <div style="display:flex;align-items:center;gap:6px">
-          <button type="button" class="btn btn-ghost" style="height:24px;padding:0 8px;font-size:11px" onclick="syncIndustrialCrossAssetData()">${loc('同步跨资产真数据', 'Sync Real Data')}</button>
-          <span class="pill pill-gain">${loc('独立策略数', 'Eff-N')} ${Number(ens.effective_independent_strategies || 0).toFixed(2)}</span>
-        </div>
-      </div>
-      <div style="font-size:11px;color:var(--muted);margin-bottom:4px">${loc('CTA 实跑品种：', 'CTA Universe: ')}${escapeHtml(ctaSyms)} · ${escapeHtml(ctaRange)} <span id="indSyncStatus" style="margin-left:6px;color:var(--ink-2)"></span></div>
-      <div class="survival-kv"><span>${loc('跨大类海龟 CTA（ATR+2N）', 'Cross-Asset Turtle CTA')}</span><b>SR ${Number((cta.metrics || {}).sharpe || 0).toFixed(2)} · MDD ${Number((cta.metrics || {}).max_drawdown_pct || 0).toFixed(1)}%</b></div>
-      <div class="survival-kv"><span>${loc('主选协整配对', 'Top Pairs Arb')} (${escapeHtml(pairs.pair || '--')})</span><b>SR ${Number((pairs.metrics || {}).sharpe || 0).toFixed(2)} · Beta ${Number(pairs.beta_to_primary || 0).toFixed(2)}</b></div>
-      <div class="survival-kv"><span>${loc('OOS 最优配权方式', 'OOS Best Allocator')}</span><b>${escapeHtml(bestMethod)} (OOS SR ${Number(bestOos.sharpe || 0).toFixed(2)})</b></div>
-      <div style="font-size:11.2px;color:var(--muted);margin-top:4px;line-height:1.4">${loc('建议权重：', 'Target Weights: ')}${escapeHtml(weightStr)}</div>
-      ${pairCandRows ? `<div class="ind-scroll" style="max-height:92px">${pairCandRows}</div>` : ''}
-    </div>
-
-    <div class="ind-box">
-      <div class="survival-col-head">
-        <span>${loc('L2 · 延迟敏感度压测闸门（Infra > Data > Model）', 'L2 · Latency Sensitivity Gate (Infra > Data > Model)')}</span>
-        <span class="pill ${lat.passed ? 'pill-gain' : 'pill-loss'}">${escapeHtml(lat.verdict || '--')}</span>
-      </div>
-      <div class="ind-scroll">${latRows}</div>
-      <div style="font-size:11.2px;color:var(--muted);margin-top:6px;line-height:1.45">${escapeHtml(localizeBackendText(lat.reason_zh || ''))}</div>
-    </div>
-
-    <div class="ind-box">
-      <div class="survival-col-head">
-        <span>${loc('L3 · 本地知识库离线研究工坊（四重绞肉机）', 'L3 · Local Knowledge Vault Research Pipeline')}</span>
-        <span class="pill pill-mute">${Number(kb.total_notes || 0)} ${loc('份笔记', 'notes')}</span>
-      </div>
-      <div class="ind-scroll">${kbRows}</div>
-      <form class="ind-note-form" onsubmit="submitIndustrialKnowledgeNote(event)">
-        <div style="display:flex;gap:6px">
-          <input id="indNoteTitle" type="text" placeholder="${loc('研报/想法标题（如：波动率突破过滤）', 'Note title')}" />
-          <div class="pq-select" id="pqIndNoteDomain" style="width:124px"></div>
-        </div>
-        <textarea id="indNoteContent" placeholder="${loc('直接粘贴一篇研报段落、推文观点或策略想法，自动过 AST + 零未来 + DSR + 500ms 延迟四重证伪…', 'Paste a research note or thesis to run 4-stage anti-overfit audit...')}"></textarea>
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
-          <button type="submit" class="btn btn-primary" style="height:26px;padding:0 10px;font-size:11.2px">${loc('存入知识库并过四重绞肉机', 'Save & Run 4-Stage Audit')}</button>
-          <span id="indNoteFeedback" style="font-size:11px;color:var(--muted)"></span>
-        </div>
-      </form>
-    </div>
-
-    <div class="ind-box" style="grid-column:1 / -1">
-      <div class="survival-col-head">
-        <span>${loc('L4+ · 牛顿人性狂热与宏观叙事侦探 Agent（美股 / 加密 · 5 日真实行情赛马验真）', 'L4+ · Behavioral Mania & Macro Narrative Detective (TradFi / Crypto · 5d Real-Price Arena)')}</span>
-        <span class="pill pill-mute">${loc('严守 L1 宪法 · 仅降风险预警', 'L1 Safe · De-Risk Only')}</span>
-      </div>
-      <div id="indNarrativeDeskBody"></div>
-    </div>
-  </div>`;
-  pqSetHtml(body, html);
-  pqSelectInit('pqIndNoteDomain', [
-    { value: 'tradfi', label: 'TradFi' },
-    { value: 'crypto', label: 'Crypto' },
-    { value: 'prediction', label: 'Prediction' },
-  ], pqSelectGetValue('pqIndNoteDomain', 'tradfi') || 'tradfi');
-  renderMarketNarrativeDesk();
-}
-
 initTheme();
 initUiMode();
 initLanguage();
 refresh();
-loadLabOverview();
-loadIndustrialOverview(false);
 resetPollTimer(5);
 startRealtimeMtmLoop();

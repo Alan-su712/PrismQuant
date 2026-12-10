@@ -15,16 +15,16 @@ from typing import Any
 import pytest
 
 from quant_system.broker.base import BrokerError
-from quant_system.crypto_derivs import binance_omni_client
-from quant_system.crypto_derivs.binance_omni_client import (
+from quant_system.venues.perps import binance_perp as binance_omni_client
+from quant_system.venues.perps.binance_perp import (
     BinanceFuturesClient,
     BinanceOptionsAndAlphaClient,
 )
 from quant_system.prediction import binance_prediction_client
 from quant_system.prediction.binance_prediction_client import BinancePredictionClient
-from quant_system.prism_core.exchanges import bybit_adapter, okx_adapter
-from quant_system.prism_core.exchanges.bybit_adapter import BybitOmniAdapter
-from quant_system.prism_core.exchanges.okx_adapter import OKXOmniAdapter
+from quant_system.venues.perps import bybit_perp as bybit_adapter, okx_perp as okx_adapter
+from quant_system.venues.perps.bybit_perp import BybitOmniAdapter
+from quant_system.venues.perps.okx_perp import OKXOmniAdapter
 from quant_system.venues import binance_client, bybit_client, crypto_protocol, okx_client
 from quant_system.venues.base import clear_cached_time_offset_ms, get_cached_time_offset_ms
 from quant_system.venues.binance_client import BinanceSpotClient
@@ -347,9 +347,9 @@ def test_all_seven_client_modules_delegate_to_unified_crypto_protocol() -> None:
         "quant_system/venues/binance_client.py",
         "quant_system/venues/bybit_client.py",
         "quant_system/venues/okx_client.py",
-        "quant_system/crypto_derivs/binance_omni_client.py",
-        "quant_system/prism_core/exchanges/bybit_adapter.py",
-        "quant_system/prism_core/exchanges/okx_adapter.py",
+        "quant_system/venues/perps/binance_perp.py",
+        "quant_system/venues/perps/bybit_perp.py",
+        "quant_system/venues/perps/okx_perp.py",
         "quant_system/prediction/binance_prediction_client.py",
     )
     forbidden_crypto_imports = {"hmac", "hashlib", "base64"}

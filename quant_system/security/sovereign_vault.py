@@ -1270,6 +1270,43 @@ class SovereignVault:
             self._write_vault_unlocked(payload)
         return True
 
+    def verify_totp_for_admin_reset(
+        self,
+        totp_code: str,
+        *,
+        now: float | None = None,
+    ) -> bool:
+        """校验已绑定的 Authenticator 6 位动态验证码以授权重置本地管理员登录密码（支持金库封存态）。"""
+        cur = time.time() if now is None else float(now)
+        with self._lock, FileLock(self.vault_path.with_suffix(".lock")):
+            if not self.vault_path.is_file():
+                raise VaultSecurityError("尚未初始化四要素安全金库与身份验证器（Authenticator），无法通过验证器重置密码")
+            payload = self._read_vault_unlocked()
+            if not payload.get("enrolled") or not payload.get("totp_secret_b32"):
+                raise VaultSecurityError("尚未绑定 Authenticator 身份验证器，仅可通过恢复出厂设置重置系统")
+            lockout_until = float(payload.get("lockout_until", 0.0))
+            if cur < lockout_until:
+                remain = max(1, int(lockout_until - cur))
+                raise VaultSecurityError(f"身份验证器处于安全冷却锁定中，请 {remain} 秒后再试")
+
+            totp_secret = str(payload.get("totp_secret_b32", ""))
+            ok_mfa, matched_step = verify_totp(
+                totp_secret,
+                str(totp_code or "").strip(),
+                timestamp=cur,
+                replay_cache=self._replay_cache,
+            )
+            used_steps = [int(x) for x in (payload.get("used_totp_steps") or []) if isinstance(x, int)]
+            if not ok_mfa or matched_step is None or matched_step in used_steps:
+                self._record_auth_failure(payload, cur, "Authenticator 6 位动态验证码无效或已被使用")
+
+            used_steps.append(int(matched_step))
+            payload["used_totp_steps"] = used_steps[-16:]
+            payload["failed_attempts"] = 0
+            payload["lockout_until"] = 0.0
+            self._write_vault_unlocked(payload)
+        return True
+
     def seal_and_zeroize(
         self,
         *,

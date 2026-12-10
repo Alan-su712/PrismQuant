@@ -1,4 +1,4 @@
-"""自研双内核、前沿实验舱 (Lab) 与预测市场 (Polymarket / Binance Short) 路由处理器。"""
+"""预测市场 (Polymarket / Binance Short) 与全自动调度器状态路由处理器。"""
 
 from __future__ import annotations
 
@@ -6,22 +6,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from quant_system.dashboard.kernel_handlers import (
-    build_kernels_overview_payload,
-    evaluate_crypto_arb_scan,
-    evaluate_crypto_kernel_telemetry,
-    evaluate_tradfi_kernel_payload,
-    evolve_tradfi_kernel_payload,
-)
 from quant_system.dashboard.status_builder import _read_json, _safe_float
 from quant_system.engine.journal import sanitize_text
-from quant_system.experimental.lab_service import (
-    build_lab_overview,
-    run_lab_debate_request,
-    run_lab_gex_request,
-    run_lab_overfit_request,
-    run_lab_stress_request,
-)
 from quant_system.paths import (
     PAPER_LEDGER_PATH,
     PREDICTION_PAPER_LEDGER_PATH as _ORIG_PRED_LEDGER_PATH,
@@ -34,25 +20,13 @@ from quant_system.runtime_config import (
 )
 
 PREDICTION_LAB_GET_PATHS: frozenset[str] = frozenset({
-    "/api/kernels/overview",
-    "/api/lab/overview",
-    "/api/lab/gex",
-    "/api/lab/overfit",
     "/api/prediction/overview",
     "/api/prediction/route-a/status",
     "/api/autopilot/status",
+    "/api/autopilot/center",
 })
 
 PREDICTION_LAB_POST_PATHS: frozenset[str] = frozenset({
-    "/api/tradfi/kernel/evaluate",
-    "/api/tradfi/kernel/evolve",
-    "/api/crypto/kernel/telemetry",
-    "/api/crypto/kernel/arb-scan",
-    "/api/crypto/chronos/benchmark",
-    "/api/lab/stress",
-    "/api/lab/debate",
-    "/api/lab/overfit",
-    "/api/experimental/refresh",
     "/api/prediction/scan",
     "/api/prediction/paper-bet",
     "/api/prediction/auto-toggle",
@@ -63,6 +37,8 @@ PREDICTION_LAB_POST_PATHS: frozenset[str] = frozenset({
     "/api/prediction/binance/probe",
     "/api/prediction/reset",
     "/api/prediction/close-early",
+    "/api/autopilot/control",
+    "/api/autopilot/run",
 })
 
 
@@ -82,114 +58,40 @@ def _resolved_pred_ledger_override() -> Path | None:
     return None
 
 
+def _get_autopilot_orch(srv: Any) -> Any:
+    from quant_system.dashboard.autopilot_orchestrator import get_autopilot_orchestrator
+
+    return get_autopilot_orchestrator(
+        runtime_config_path=srv.runtime_config_path,
+        secrets_path=srv.secrets_path,
+        kill_switch_path=srv.kill_switch_path,
+        risk_radar_path=srv.resolved_risk_radar_path(),
+        options_snapshots_dir=srv.options_snapshots_dir,
+        paper_ledger_path=srv.paper_ledger_path or PAPER_LEDGER_PATH,
+        h19_watchlist_path=srv.h19_watchlist_path,
+    )
+
+
+def _build_autopilot_center_payload(orch: Any, *, domain: str | None) -> dict[str, Any]:
+    payload = orch.get_status(domain=domain)
+    dual_ws: dict[str, Any] = {}
+    try:
+        from quant_system.prediction.dual_ws_feed import get_global_dual_ws
+
+        dual_ws = dict(get_global_dual_ws(auto_start=False).snapshot() or {})
+    except Exception:  # noqa: BLE001
+        dual_ws = {}
+    payload["dual_ws"] = dual_ws
+    return payload
+
+
 def handle_prediction_lab_get(handler: Any, srv: Any, path: str, qs: dict[str, list[str]]) -> bool:
-    if path == "/api/kernels/overview":
+    if path in {"/api/autopilot/status", "/api/autopilot/center"}:
         try:
-            handler._send_json(build_kernels_overview_payload(), 200)
-        except Exception as err:  # noqa: BLE001
-            handler._send_json(
-                {"ok": False, "error": sanitize_text(f"读取内核概览异常：{type(err).__name__}: {err}")},
-                500,
-            )
-        return True
-
-    if path == "/api/lab/overview":
-        try:
-            from quant_system.dashboard.autopilot_orchestrator import get_autopilot_orchestrator
-
-            sym = (qs.get("symbol") or ["SPY"])[0]
-            overview = build_lab_overview(
-                symbol_gex=sym,
-                runtime_config_path=srv.runtime_config_path,
-                secrets_path=srv.secrets_path,
-                options_snapshots_dir=srv.options_snapshots_dir,
-                paper_ledger_path=srv.paper_ledger_path or PAPER_LEDGER_PATH,
-                risk_radar_path=srv.resolved_risk_radar_path(),
-                h19_watchlist_path=srv.h19_watchlist_path,
-            )
-            orch = get_autopilot_orchestrator(
-                runtime_config_path=srv.runtime_config_path,
-                secrets_path=srv.secrets_path,
-                kill_switch_path=srv.kill_switch_path,
-                risk_radar_path=srv.resolved_risk_radar_path(),
-                options_snapshots_dir=srv.options_snapshots_dir,
-                paper_ledger_path=srv.paper_ledger_path or PAPER_LEDGER_PATH,
-                h19_watchlist_path=srv.h19_watchlist_path,
-            )
-            # 合并传统金融自动化调度中心最新后台缓存（零点击即看最新产出）
-            for cache_key, job_id in (
-                ("stress", "tradfi_lab_stress"),
-                ("debate", "tradfi_lab_debate"),
-                ("rmt", "tradfi_lab_rmt"),
-                ("overfit", "tradfi_lab_overfit"),
-            ):
-                cached = orch.get_cached_payload(job_id)
-                if isinstance(cached, dict) and cached:
-                    overview[cache_key] = cached
-            gex_cached = orch.get_cached_payload("tradfi_lab_gex")
-            if isinstance(gex_cached, dict) and gex_cached and str(gex_cached.get("symbol") or "").upper() == str(sym).upper():
-                overview["gex"] = gex_cached
-            pf_cached = orch.get_cached_payload("tradfi_lab_prismflow")
-            if isinstance(pf_cached, dict) and pf_cached:
-                if isinstance(pf_cached.get("pf_eval"), dict):
-                    overview["pf_eval"] = pf_cached["pf_eval"]
-                if isinstance(pf_cached.get("pf_evolve"), dict):
-                    overview["pf_evolve"] = pf_cached["pf_evolve"]
-            hyp_cached = orch.get_cached_payload("tradfi_lab_hypotheses")
-            if isinstance(hyp_cached, dict) and hyp_cached:
-                overview["hypotheses"] = hyp_cached
-            overview["autopilot_tradfi"] = orch.get_status(domain="tradfi")
-            handler._send_json(overview, 200)
-        except Exception as err:  # noqa: BLE001
-            handler._send_json(
-                {"ok": False, "error": sanitize_text(f"实验舱读取异常：{type(err).__name__}: {err}")},
-                500,
-            )
-        return True
-
-    if path == "/api/lab/gex":
-        try:
-            sym = (qs.get("symbol") or ["SPY"])[0]
-            gex_data = run_lab_gex_request(sym, options_snapshots_dir=srv.options_snapshots_dir)
-            handler._send_json({"ok": True, "gex": gex_data}, 200)
-        except Exception as err:  # noqa: BLE001
-            handler._send_json(
-                {"ok": False, "error": sanitize_text(f"GEX 计算异常：{type(err).__name__}: {err}")},
-                500,
-            )
-        return True
-
-    if path == "/api/lab/overfit":
-        try:
-            force_flag = str((qs.get("refresh") or ["0"])[0]).strip().lower() in {"1", "true", "yes"}
-            overfit_data = run_lab_overfit_request(
-                force_run=force_flag,
-                runtime_config_path=srv.runtime_config_path,
-                h19_watchlist_path=srv.h19_watchlist_path,
-            )
-            handler._send_json({"ok": True, "overfit": overfit_data}, 200)
-        except Exception as err:  # noqa: BLE001
-            handler._send_json(
-                {"ok": False, "error": sanitize_text(f"抗过拟合审计读取异常：{type(err).__name__}: {err}")},
-                500,
-            )
-        return True
-
-    if path == "/api/autopilot/status":
-        try:
-            from quant_system.dashboard.autopilot_orchestrator import get_autopilot_orchestrator
-
             dom = str((qs.get("domain") or [""])[0] or "").strip().lower() or None
-            orch = get_autopilot_orchestrator(
-                runtime_config_path=srv.runtime_config_path,
-                secrets_path=srv.secrets_path,
-                kill_switch_path=srv.kill_switch_path,
-                risk_radar_path=srv.resolved_risk_radar_path(),
-                options_snapshots_dir=srv.options_snapshots_dir,
-                paper_ledger_path=srv.paper_ledger_path or PAPER_LEDGER_PATH,
-                h19_watchlist_path=srv.h19_watchlist_path,
-            )
-            handler._send_json(orch.get_status(domain=dom), 200)
+            orch = _get_autopilot_orch(srv)
+            data = _build_autopilot_center_payload(orch, domain=dom) if path == "/api/autopilot/center" else orch.get_status(domain=dom)
+            handler._send_json(data, 200)
         except Exception as err:  # noqa: BLE001
             handler._send_json(
                 {"ok": False, "error": sanitize_text(f"读取全自动调度器状态异常：{type(err).__name__}: {err}")},
@@ -338,7 +240,7 @@ def handle_prediction_lab_get(handler: Any, srv: Any, path: str, qs: dict[str, l
             )
             deribit_doc = orch.get_cached_payload("pred_deribit_surface") or _read_json(PREDICTION_DERIBIT_SCAN_PATH) or {}
             slow_lp_doc = orch.get_cached_payload("pred_slow_lp_maker") or load_slow_lp_state(PREDICTION_SLOW_LP_STATE_PATH)
-            mind_doc = orch.get_cached_payload("prism_mind_auto_debate") or {}
+            mind_doc: dict[str, Any] = {}
             arb_doc = orch.get_cached_payload("pred_arb_radar") or _read_json(PREDICTION_ARB_SCAN_PATH) or {}
             ledger_st = load_prediction_paper_ledger(
                 _resolved_pred_ledger_override(),
@@ -407,137 +309,6 @@ def handle_prediction_lab_get(handler: Any, srv: Any, path: str, qs: dict[str, l
 
 
 def handle_prediction_lab_post(handler: Any, srv: Any, path: str, body: dict[str, Any]) -> bool:
-    if path == "/api/tradfi/kernel/evaluate":
-        try:
-            res = evaluate_tradfi_kernel_payload(body)
-            handler._send_json(res, 200)
-        except (ValueError, TypeError, SyntaxError) as err:
-            handler._send_json({"ok": False, "error": sanitize_text(f"TradFi 内核公式或参数无效：{err}")}, 400)
-        except Exception as err:  # noqa: BLE001
-            handler._send_json(
-                {"ok": False, "error": sanitize_text(f"TradFi 内核评估异常：{type(err).__name__}: {err}")},
-                500,
-            )
-        return True
-
-    if path == "/api/tradfi/kernel/evolve":
-        try:
-            res = evolve_tradfi_kernel_payload(body)
-            handler._send_json(res, 200)
-        except (ValueError, TypeError, SyntaxError) as err:
-            handler._send_json({"ok": False, "error": sanitize_text(f"TradFi 因子进化参数无效：{err}")}, 400)
-        except Exception as err:  # noqa: BLE001
-            handler._send_json(
-                {"ok": False, "error": sanitize_text(f"TradFi 因子进化异常：{type(err).__name__}: {err}")},
-                500,
-            )
-        return True
-
-    if path == "/api/crypto/kernel/telemetry":
-        try:
-            res = evaluate_crypto_kernel_telemetry(body, runtime_config_path=srv.runtime_config_path)
-            handler._send_json(res, 200)
-        except (ValueError, TypeError) as err:
-            handler._send_json({"ok": False, "error": sanitize_text(f"Crypto 内核参数无效：{err}")}, 400)
-        except Exception as err:  # noqa: BLE001
-            handler._send_json(
-                {"ok": False, "error": sanitize_text(f"Crypto 内核遥测异常：{type(err).__name__}: {err}")},
-                500,
-            )
-        return True
-
-    if path == "/api/crypto/kernel/arb-scan":
-        try:
-            res = evaluate_crypto_arb_scan(
-                body,
-                default_allow_network=bool(getattr(srv, "enable_background_feeds", False)),
-            )
-            handler._send_json(res, 200)
-        except (ValueError, TypeError) as err:
-            handler._send_json({"ok": False, "error": sanitize_text(f"Crypto 套利与拆单参数无效：{err}")}, 400)
-        except Exception as err:  # noqa: BLE001
-            handler._send_json(
-                {"ok": False, "error": sanitize_text(f"Crypto 套利与拆单异常：{type(err).__name__}: {err}")},
-                500,
-            )
-        return True
-
-    if path == "/api/crypto/chronos/benchmark":
-        try:
-            from quant_system.prism_core.chronos_kernel import get_cached_or_run_chronos_benchmark
-
-            bench = get_cached_or_run_chronos_benchmark(force_refresh=True)
-            handler._send_json(bench, 200)
-        except Exception as err:  # noqa: BLE001
-            handler._send_json(
-                {"ok": False, "error": sanitize_text(f"Chronos 消融验收异常：{type(err).__name__}: {err}")},
-                500,
-            )
-        return True
-
-    if path == "/api/lab/stress":
-        try:
-            stress_res = run_lab_stress_request(
-                body,
-                runtime_config_path=srv.runtime_config_path,
-                paper_ledger_path=srv.paper_ledger_path or PAPER_LEDGER_PATH,
-                risk_radar_path=srv.resolved_risk_radar_path(),
-            )
-            handler._send_json({"ok": True, "stress": stress_res}, 200)
-        except Exception as err:  # noqa: BLE001
-            handler._send_json(
-                {"ok": False, "error": sanitize_text(f"压力沙盒计算失败：{type(err).__name__}: {err}")},
-                500,
-            )
-        return True
-
-    if path == "/api/lab/debate":
-        try:
-            debate_res = run_lab_debate_request(
-                body,
-                runtime_config_path=srv.runtime_config_path,
-                secrets_path=srv.secrets_path,
-                options_snapshots_dir=srv.options_snapshots_dir,
-                risk_radar_path=srv.resolved_risk_radar_path(),
-                h19_watchlist_path=srv.h19_watchlist_path,
-            )
-            handler._send_json({"ok": True, "debate": debate_res}, 200)
-        except Exception as err:  # noqa: BLE001
-            handler._send_json(
-                {"ok": False, "error": sanitize_text(f"红蓝投委会运行失败：{type(err).__name__}: {err}")},
-                500,
-            )
-        return True
-
-    if path == "/api/lab/overfit":
-        try:
-            force_flag = bool(body.get("force_run", False))
-            overfit_res = run_lab_overfit_request(
-                force_run=force_flag,
-                runtime_config_path=srv.runtime_config_path,
-                h19_watchlist_path=srv.h19_watchlist_path,
-            )
-            handler._send_json({"ok": True, "overfit": overfit_res}, 200)
-        except Exception as err:  # noqa: BLE001
-            handler._send_json(
-                {"ok": False, "error": sanitize_text(f"抗过拟合审计计算失败：{type(err).__name__}: {err}")},
-                500,
-            )
-        return True
-
-    if path == "/api/experimental/refresh":
-        try:
-            from quant_system.experimental.lab_service import refresh_manifold_genome_snapshot
-
-            res = refresh_manifold_genome_snapshot(runtime_config_path=srv.runtime_config_path)
-            handler._send_json(res, 200 if res.get("ok") else 400)
-        except Exception as err:  # noqa: BLE001
-            handler._send_json(
-                {"ok": False, "error": sanitize_text(f"流形与 CSEvo 刷新失败：{type(err).__name__}: {err}")},
-                500,
-            )
-        return True
-
     if path == "/api/prediction/scan":
         try:
             from quant_system.prediction.superforecaster import scan_prediction_opportunities
@@ -901,20 +672,6 @@ def handle_prediction_lab_post(handler: Any, srv: Any, path: str, body: dict[str
                 runner._save_status()
             archived_mem = ""
             try:
-                from quant_system.prism_mind.memory import EpisodicReflectionMemory
-
-                orch_obj = getattr(srv, "autopilot", None)
-                mem_path = getattr(orch_obj, "memory_path", None)
-                if mem_path is None and srv.runtime_config_path:
-                    cand = Path(srv.runtime_config_path).resolve().parent / "prism_mind" / "episodic_memory.jsonl"
-                    if cand.is_file():
-                        mem_path = cand
-                arch_p = EpisodicReflectionMemory(path=mem_path).archive_and_clear(tag="pred_reset")
-                if arch_p is not None:
-                    archived_mem = str(arch_p)
-            except Exception:  # noqa: BLE001
-                pass
-            try:
                 from quant_system.prediction.slow_lp_maker import reset_slow_lp_state
 
                 reset_slow_lp_state()
@@ -1000,6 +757,77 @@ def handle_prediction_lab_post(handler: Any, srv: Any, path: str, body: dict[str
         except Exception as err:  # noqa: BLE001
             handler._send_json(
                 {"ok": False, "error": sanitize_text(f"盘中提前平仓失败：{type(err).__name__}: {err}")},
+                500,
+            )
+        return True
+
+    if path == "/api/autopilot/control":
+        try:
+            orch = _get_autopilot_orch(srv)
+            action = str(body.get("action") or "").strip().lower()
+            job_id = str(body.get("job_id") or "").strip()
+            dom = str(body.get("domain") or "").strip().lower() or None
+
+            if action in {"pause_job", "resume_job", "run_now"} and not job_id:
+                handler._send_json({"ok": False, "error": "缺少必填参数 job_id"}, 400)
+                return True
+            if action in {"pause_domain", "resume_domain", "run_domain_now"} and not dom:
+                handler._send_json({"ok": False, "error": "缺少必填参数 domain"}, 400)
+                return True
+
+            if action == "pause_job":
+                out = orch.pause_job(job_id)
+            elif action == "resume_job":
+                out = orch.resume_job(job_id)
+            elif action == "run_now":
+                out = orch.run_job_now(job_id)
+            elif action == "pause_domain":
+                out = orch.pause_domain(dom or "")
+            elif action == "resume_domain":
+                out = orch.resume_domain(dom or "")
+            elif action == "run_domain_now":
+                out = orch.run_domain_now(dom or "")
+            elif action == "pause_all":
+                out = orch.pause_all()
+            elif action == "resume_all":
+                out = orch.resume_all()
+            elif action == "set_mind_auto_llm":
+                out = orch.set_mind_auto_llm(bool(body.get("enabled")))
+            elif action == "set_mind_debate_llm":
+                out = orch.set_mind_debate_llm(bool(body.get("enabled")))
+            else:
+                handler._send_json({"ok": False, "error": f"不支持的调度指令: {action or '--'}"}, 400)
+                return True
+
+            if not out.get("ok"):
+                handler._send_json(out, 400)
+                return True
+            out["center"] = _build_autopilot_center_payload(orch, domain=dom)
+            handler._send_json(out, 200)
+        except Exception as err:  # noqa: BLE001
+            handler._send_json(
+                {"ok": False, "error": sanitize_text(f"调度控制执行异常：{type(err).__name__}: {err}")},
+                500,
+            )
+        return True
+
+    if path == "/api/autopilot/run":
+        try:
+            orch = _get_autopilot_orch(srv)
+            job_id = str(body.get("job_id") or "").strip()
+            dom = str(body.get("domain") or "").strip().lower() or None
+            if not job_id:
+                handler._send_json({"ok": False, "error": "缺少必填参数 job_id"}, 400)
+                return True
+            out = orch.run_job_now(job_id)
+            if not out.get("ok"):
+                handler._send_json(out, 400)
+                return True
+            out["center"] = _build_autopilot_center_payload(orch, domain=dom)
+            handler._send_json(out, 200)
+        except Exception as err:  # noqa: BLE001
+            handler._send_json(
+                {"ok": False, "error": sanitize_text(f"单任务手动触发异常：{type(err).__name__}: {err}")},
                 500,
             )
         return True

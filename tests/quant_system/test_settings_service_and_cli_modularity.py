@@ -8,11 +8,11 @@ from pathlib import Path
 
 import pytest
 
-import quant_system.cli_console as cli_console_mod
+import quant_system.cli.console as cli_console_mod
 import quant_system.settings_service as settings_service_mod
-from quant_system.cli_config_cmds import ConfigAndControlCommandsMixin
-from quant_system.cli_console import QuantDeveloperConsole, run_cli_console
-from quant_system.cli_telemetry_cmds import TelemetryCommandsMixin
+from quant_system.cli.config_cmds import ConfigAndControlCommandsMixin
+from quant_system.cli.console import QuantDeveloperConsole, run_cli_console
+from quant_system.cli.telemetry_cmds import TelemetryCommandsMixin
 from quant_system.engine.runner import is_kill_switch_active
 from quant_system.runtime_config import load_runtime_config, save_runtime_config
 from quant_system.settings_service import (
@@ -45,10 +45,10 @@ def test_dashboard_architectural_boundary_no_cli_dependency() -> None:
     """验证 Web Dashboard 层完全不依赖任何 CLI/REPL 模块（消除层级倒置），且 settings_service 零 UI 依赖。"""
     dashboard_dir = REPO_ROOT / "quant_system" / "dashboard"
     forbidden_prefixes = (
-        "quant_system.cli_console",
-        "quant_system.cli_telemetry_cmds",
-        "quant_system.cli_config_cmds",
-        "quant_system.cli_i18n",
+        "quant_system.cli.console",
+        "quant_system.cli.telemetry_cmds",
+        "quant_system.cli.config_cmds",
+        "quant_system.cli.i18n",
     )
     py_files = sorted(dashboard_dir.glob("*.py"))
     assert py_files, "dashboard 目录下应存在路由与状态构建模块"
@@ -68,10 +68,10 @@ def test_dashboard_architectural_boundary_no_cli_dependency() -> None:
 
 
 def test_cli_console_line_count_and_mixin_decomposition() -> None:
-    """验证 cli_console.py 行数 < 750 行、双 Mixin 继承结构完整，且 100% 向后兼容重导出符号。"""
-    cli_console_path = REPO_ROOT / "quant_system" / "cli_console.py"
+    """验证 cli/console.py 行数 < 750 行、双 Mixin 继承结构完整，且 100% 向后兼容重导出符号。"""
+    cli_console_path = REPO_ROOT / "quant_system" / "cli" / "console.py"
     line_count = len(cli_console_path.read_text(encoding="utf-8").splitlines())
-    assert line_count < 750, f"cli_console.py 行数应 < 750，当前为 {line_count} 行"
+    assert line_count < 750, f"cli/console.py 行数应 < 750，当前为 {line_count} 行"
 
     assert issubclass(QuantDeveloperConsole, TelemetryCommandsMixin)
     assert issubclass(QuantDeveloperConsole, ConfigAndControlCommandsMixin)
@@ -86,8 +86,6 @@ def test_cli_console_line_count_and_mixin_decomposition() -> None:
         "_cmd_fills",
         "_cmd_quote",
         "_cmd_signals",
-        "_cmd_manifold",
-        "_cmd_lab",
         "_cmd_risk",
         "_cmd_radar",
         "_cmd_partition",

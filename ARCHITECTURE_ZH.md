@@ -22,33 +22,32 @@
 ```mermaid
 flowchart TB
     subgraph UI["Control Plane & Security Boundary (127.0.0.1:8770)"]
-        CLI["pquant CLI & Trilingual REPL<br/>(quant_system/__main__.py, cli_console.py)"]
-        DASH["Modular DashboardServer + 5-Tab Web Console<br/>Host/Origin/CSRF/CSP Guard<br/>(dashboard/server.py + status_builder + routes_*)"]
+        CLI["pquant CLI & 8-Language REPL<br/>(quant_system/__main__.py, quant_system/cli/)"]
+        DASH["Modular DashboardServer + Lumen OS Console<br/>Host/Origin/CSRF/CSP Guard<br/>(dashboard/server.py + status_builder + routes_*)"]
         VAULT["Cross-Platform Secret Vault & PrismVault<br/>Windows DPAPI (AQS1) · POSIX AES-256-GCM (PQS2 / PQV2)<br/>(secrets_store.py, security/sovereign_vault.py)"]
     end
 
-    subgraph MATH["1.0 10D Mathematical Manifold & Self-Evolution Engine (quant_system/experimental/)"]
-        GA["Group A · Geometry & Contagion<br/>rough_signature · wasserstein_manifold<br/>hawkes_contagion · tda_homology"]
-        GB["Group B · Spectral & Robust Opt<br/>koopman_dmd · kalman_state_space<br/>entropic_wdro · rmt_fisher_rao"]
-        GC["Group C · 3-Core Self-Evolution<br/>SE-SymEvo (self_evolving_sym)<br/>FACI-AdaHedge (conformal_eah)<br/>CSEvo (csevo_meta_ledger)"]
-        V5["Frontier Lab 1.0 & AI Gate<br/>OPRA Dealer GEX & Breeden-Litzenberger RND<br/>Adversarial IC Debate (Bull/Bear/CRO)<br/>8-Gateway LLM Risk Filter"]
+    subgraph RESEARCH["Lumen OS 科研工作台与防过拟合底座 (quant_system/research_os/)"]
+        RO_PIPE["DuckDB 富数据仓 · 33 维微结构特征<br/>四维因子实验室 · Stage A/B 快速回测 · 严格因果 HMM"]
+        RO_STAT["防过拟合与科学证伪账本<br/>overfit_metrics.py (DSR & 高原评估)<br/>0/35 证伪台账 (evidence_ledger.py)"]
+        RO_AI["只读 AI 风控网关 (quant_system/llm/)<br/>新闻红黄绿三色风险门控"]
     end
 
-    subgraph DOMAINS["Dual-Domain Physical Isolation & Dual Self-Developed Kernels"]
+    subgraph DOMAINS["Dual-Domain Physical Isolation & Execution Engines（双顶级域物理隔离）"]
         direction LR
         subgraph TRADFI["Domain 1: TradFi (US Equities / Options / SEC)"]
-            T_KERN["PrismFlow-TradFi Kernel (quant_system/tradfi_kernel/)<br/>ast_engine.py: (T,N) Tensor AST · PitGate · DAG Cache<br/>manifold_allocator.py: SpectralManifoldAllocator (RMT MP)<br/>strategy_manifest.py: TradFiStrategyManifest · PrismFlowKernel"]
-            T_DATA["Research & PIT Layer:<br/>research/pit_factors/ · quant_system/strategy/<br/>quant_system/backtest/ · options/ · altdata/"]
+            T_KERN["Pure-Math CTA × 美股策略引擎<br/>quant_system/research_os/cta_engine.py<br/>quant_system/strategy/ (intraday_pulse · registry · dynamic_universe)"]
+            T_DATA["研究与点时守卫层：<br/>quant_system/data/pit_guard.py (<=2024-12-31)<br/>quant_system/backtest/ · options/ · altdata/"]
             T_RISK["TradFi Gate & Live Lock:<br/>quant_system/risk/gate.py (check_order)<br/>check_live_gate (90d/60td, <=$100, 1.0x)"]
-            T_VENUE["Venues: Charles Schwab OAuth · IBKR Gateway"]
+            T_VENUE["Venues: Charles Schwab OAuth · IBKR Gateway · Alpaca · Tradier"]
             T_DATA --> T_KERN --> T_RISK --> T_VENUE
         end
 
         subgraph CRYPTO["Domain 2: Crypto (7x24 Spot / USD-M Perps)"]
-            C_KERN["PrismPulse-Crypto Kernel (quant_system/prism_core/pulse_kernel/)<br/>microstructure_book.py: ContKukanovStoikovOFI · RollingVPINTracker<br/>HawkesCascadeEstimator · MicrostructureReflexShield<br/>queue_sim_engine.py: QueueAwarePerpSimulator<br/>reflex_orchestrator.py: PrismPulseOrchestrator · CryptoStrategyManifest"]
-            C_CORE["Realtime & Alpha-X Core (quant_system/prism_core/)<br/>RFC 6455 TLS WS (ws_stream.py) · OmniExchangeAdapter<br/>ConvexityExecutionFSM · FuturesPaperBroker"]
+            C_KERN["Alpha-X 微结构与队列仿真引擎 (quant_system/prism_core/alpha_x/)<br/>crypto_runner.py (纯数学 VPIN/Hawkes 护盾) · regime_router.py<br/>queue_sim.py: QueueAwarePerpSimulator & 阶梯 MMR<br/>pure_math_cta_crypto.py · live_reconcile.py"]
+            C_CORE["Realtime & 统一合约适配器 (prism_core/ & venues/perps/)<br/>RFC 6455 TLS WS (ws_stream.py) · OmniExchangeAdapter<br/>ConvexityExecutionFSM · FuturesPaperBroker"]
             C_RISK["7-Lock Perpetual Risk Guard:<br/>FuturesRiskGuard (futures_risk_guard.py)<br/>ISOLATED · 3x/10x Sandbox (Opt-in <=125x) · STOP_MARKET · 2.2x Liq Buffer"]
-            C_VENUE["Venues: Binance · Bybit V5 · OKX V5"]
+            C_VENUE["Venues: Binance · Bybit V5 · OKX V5 · Perp Registry"]
             C_CORE --> C_KERN --> C_RISK --> C_VENUE
         end
     end
@@ -102,98 +101,42 @@ flowchart TB
           +---------------------------------------+---------------------------------------+
                                                   |
 +---------------------------------------------------------------------------------------------------+
-|             1.0 Experimental Math Suite & 3-Core Self-Evolution (experimental/)                     |
-|  [10D Manifold] Rough Sig · Sliced-W2 · Hawkes · TDA H0/H1 · Koopman DMD · Student-t Kalman       |
-|                 Ledoit-Wolf Entropic WDRO · RMT Fisher-Rao · Dealer GEX & Breeden-Litzenberger RND|
-|  [投委会 & 自进化] Bull/Bear/CRO Bayesian+Shannon Debate · SE-SymEvo · FACI-AdaHedge · CSEvo      |
+|             Lumen OS 科研工作台与防过拟合底座 (research_os/)                                       |
+|  [Research OS] DuckDB 富数据仓 · 33 维微结构特征 · 四维因子诊断 · Stage A/B 快速回测                |
+|                严格因果 HMM · Pure-Math CTA · 影跑直通实盘桥 · DSR/高原校验 (overfit_metrics)       |
+|  [只读叠加层]   纯数学 RMT 漂移、本地 OPRA GEX / SEC 8-K 与反挡车阈值保护 (lab_risk_overlay.py)      |
 +---------------------------------------------------------------------------------------------------+
 ```
 
 ---
 
-## 3. Deep-Dive: Dual Self-Developed Kernel Breakthroughs（双自研底层内核技术突破）
+## 3. 核心科研、微观执行与队列仿真支柱
 
-### 3.1 `PrismFlow-TradFi` (`quant_system/tradfi_kernel/` vs. Microsoft Qlib)
+### 3.1 Pure-Math CTA、PIT 封口守卫与防过拟合统计（`quant_system/research_os/` & `data/pit_guard.py`）
 
-在传统开源量化框架（如 Microsoft Qlib）中，因子表达与回测往往受限于：
-1. **重度离线二进制格式绑定**：必须先将行情/基本面编译为私有 `.bin` 列存并依赖固定日历映射，难以与实时券商快照（Schwab / IBKR）及 SEC EDGAR 点时（PIT）动态流无缝统一；
-2. **前视偏差隐式风险**：算子窗口、截面标准化与标签对齐若由脚本手工编写，极易在滚动窗口或合并财报 `filing_date` 时引入微弱前视泄漏；
-3. **缺少内生谱流形与自进化闭环**：传统框架仅提供静态预测模型训练，缺乏与 RMT 谱去噪、分布鲁棒优化（WDRO）和反事实影子账本（CSEvo）的原生耦合。
+1. **严格点时样本封口守卫（`quant_system/data/pit_guard.py`）**：
+   - 将历史 DuckDB/Parquet/CSV 加载物理锁定在 `<= 2024-12-31` 上限内，并严禁打开 `holdout/` 封存目录，越界直接 Fail-Closed 抛出 `OutOfRange`。
+2. **80% IS / 20% OOS 硬切分与严格因果 HMM（`research_os/hmm_regime.py`）**：
+   - 强制 80% 样本内训练、20% 样本外盲测，全序列体制标签严格采用前向滤波 $P(S_t \mid X_{1:t})$，彻底隔离后向平滑与 Viterbi 未来泄露。
+3. **缩水夏普比率 DSR 与参数高原稳健度（`research_os/overfit_metrics.py`）**：
+   - 结合 Bailey & López de Prado 缩水夏普比率（`compute_deflated_sharpe_ratio`）与邻域参数高原评分（`score_parameter_plateau`）惩罚多重试错偏差。
 
-**`PrismFlow-TradFi` (`quant_system/tradfi_kernel/`) 的四大核心突破**：
-1. **零重依赖 `(T, N)` 张量 AST 表达式引擎（`ast_engine.py`）**：
-   - 直接基于 NumPy 稠密 `(T, N)`（时间步 × 资产截面）矩阵构建 `PanelTensorContext`（由 `bars_dict_to_panel()` 无缝将多标的 `Bar` 序列对齐为 `$open/$high/$low/$close/$volume` 张量）；
-   - `compile_expression()` 将公式字符串解析为不可变 AST 节点树（`ConstNode`, `FieldNode`, `UnaryOpNode`, `BinOpNode`, `OperatorNode`），内置 `Ref`, `Delta`, `Ret`, `Mean`, `Std`, `EMA`, `WilderRSI`, `TsMax`, `TsMin`, `Slope`, `RollingCorr`, `KaufmanER`, `CSRank`, `CSZScore`, `CSDemean`, `Winsorize` 与 `PitGate` 17 类向量化算子，彻底摆脱私有 `.bin` 文件束缚。
-2. **无前视因果算子集、`PitGate(lag >= 1)` 显式滞后守卫 & 自动预热期推导**：
-   - 全部 17 类内置算子仅允许向后回看（无负滞后算子）；`PitGate(expr, lag_bars=1)` 在编译期（`min_values=(1,)`）与运行期（`_op_pit_gate`）双层拒绝 `lag_bars < 1`，并由 `OperatorSpec.lookback_fn` 递归计算整棵表达式树的 **`required_lookback`**；
-   - `PrismFlowKernel._compile_and_score_panel()` 自动选取所有因子的最大 `required_lookback` 与 `vol_lookback` 作为严格预热屏蔽边界，拦截预热期未满与显式零滞后引入的前视污染。
-3. **DAG 规范键（`canonical_key`）子表达式缓存**：
-   - `PanelTensorContext.eval_node()` 基于每个 AST 节点的 `canonical_key()` 在单次求值会话中缓存共享子表达式张量，自动消除多因子组合中公共子表达式（如共用的 `Ret($close, 1)`、`CSZScore(...)`）的重复矩阵计算。
-4. **RMT Marchenko-Pastur 谱去噪分配器与统一 `TradFiStrategyManifest`**：
-   - `SpectralManifoldAllocator`（`manifold_allocator.py`）对 `(W, N)` 收益窗口执行严格保迹（Trace-Preserving）的 **Marchenko-Pastur 随机矩阵特征值去噪**（将满足 $\lambda \le \lambda_+ = (1 + \sqrt{N/W_{\text{eff}}})^2$ 的噪声特征值压缩为其均值，配合凸正定收缩与对角降级兜底），结合 `turnover_penalty` 换手惩罚生成平滑目标权重；
-   - `TradFiStrategyManifest` 与 `PrismFlowKernel`（`strategy_manifest.py`，内置 `prismflow_qvm_momentum` 与 `prismflow_lowvol_efficiency`，并已注册进在线策略库 `prismflow_ast_rmt`）使用**同一份 Manifest 契约**同时驱动 `run_vectorized_backtest()`（含真实双边换手成本 `cost_bps` 与 Rank IC 统计）和 `evaluate_live_targets()` 在线调仓，实现研究与实盘“零代码翻译”闭环。
-5. **V2 符号因子遗传进化与 DSR 抗过拟合门禁（`symbolic_evolver.py`）**：
-   - 扩展 `DecayLinear(x, w)` 与横截面正交残差中性化 `CSNeutralize(x, g)` 算子；
-   - `SymbolicAlphaEvolver` 通过语法安全 AST 遗传算子（窗口扰动、同元算子替换、中性化交叉）在严格 Purged 训练/隔离/样本外切分下自动进化挖掘因子，结合 Bailey & López de Prado **Deflated Sharpe Ratio (`DSR`)** 惩罚多重挖掘偏差，并在看板「PrismFlow 因子进化」工作台（`POST /api/tradfi/kernel/evolve`）提供交互式挖掘与实时配权。
+### 3.2 Alpha-X 微结构执行与队列排位仿真（`quant_system/prism_core/`）
 
-### 3.2 `PrismPulse-Crypto` (`quant_system/prism_core/pulse_kernel/` vs. QuantDinger / OHLCV Frameworks)
-
-传统加密开源框架（如基于 CCXT + K 线轮询的 QuantDinger 或通用 OHLCV 回测器）存在三大致命缺陷：
-1. **限价单触价假成交幻觉（OHLCV Touch-Fill Illusion）**：仅凭 K 线 High/Low 穿越即判定限价单 100% 成交，忽略了盘口挂单队列排位（Queue Position）、撤单竞争与吃单冲击成本，导致高频/做市策略回测夏普虚高；
-2. **微结构毒性流盲区**：在清算级联或大单扫盘（Toxic Flow）发生时盲目挂 Maker 逆势接针，沦为知情交易者的逆向选择牺牲品；
-3. **重型异步依赖膨胀与时钟漂移**：强依赖重量级外部异步库或忽略交易所服务器时间偏移（导致 `-1021` / `10002` / `50102` 签名拒单）。
-
-**`PrismPulse-Crypto` (`quant_system/prism_core/pulse_kernel/` + `prism_core/`) 的五大技术突破**：
-1. **微结构订单簿失衡 + VPIN 毒性流 + Hawkes 清算级联护盾（`microstructure_book.py`）**：
-   - **`ContKukanovStoikovOFI`**：基于 L1 盘口切片（`OrderBookTopSnapshot`）严格按 Cont-Kukanov-Stoikov 规则计算价位变迁驱动的买/卖单边流增量与滚动 $z$-score（`ofi_zscore`）；
-   - **`RollingVPINTracker`**：按等成交额分桶（`bucket_notional_usd`，默认 `$50,000` × `20` 桶）实时追踪成交量同步知情交易概率 `vpin_toxicity` 与净买卖失衡 `signed_imbalance`；
-   - **`HawkesCascadeEstimator`**：连续时间指数衰变自激 Hawkes 强度估计器 $\lambda(t) = \mu + \sum \alpha e^{-\beta(t-t_i)}$，监测强平/大单脉冲级联密度；
-   - **`MicrostructureReflexShield`**：融合 OFI、VPIN、Hawkes 强度与实时点差动态输出 `MicrostructureDiagnostics`（区分 `TOXIC_CASCADE` / `TOXIC_FLOW` / `ILLIQUID_SPREAD` / `BULLISH_OFI` / `BEARISH_OFI` / `BALANCED`），触发 `shield_active` 时自动外扩 Maker 挂单安全偏移 `recommended_maker_offset_bps`。
-2. **队列排位感知撮合器 `QueueAwarePerpSimulator`（`queue_sim_engine.py`）**：
-   - 追踪每笔静息限价单（`RestingMakerOrder`）的 `queue_ahead_usd` 前排队列深度，仅当实际主动成交量穿过 `limit_price` 且优先消耗完前排队列（`_consume_queue_and_fill()`）后才按真实剩余流比例成交，并计入逆向选择滑点惩罚 `adverse_selection_bps`，彻底终结“触价即 100% 成交”的 OHLCV 假象；
-   - 内置分档维持保证金率阶梯 `get_tiered_mmr()` 逐仓强平价计算（`compute_tiered_isolated_liq_price()`）及扣除双边点差与 Maker 费率的资金费率套利净年化拆解（`estimate_funding_carry_apr()`）。
-3. **Alpha-X / Funding Carry 全天候动态风险预算编排器（`reflex_orchestrator.py`）**：
-   - `PrismPulseOrchestrator` 依据 `CryptoStrategyManifest` 结合实时 `MicrostructureDiagnostics`、15m Kaufman 效率比 `ker_15m`、年化资金费率 `annualized_funding_pct` 与当前回撤比例 `current_dd_pct`，动态输出 `PulseAllocationPlan`（在方向性动量仓位 `directional_budget_pct` 与 Delta 中性资金费率套利 `carry_budget_pct` 之间无缝切换，危机下自动切换 `PAUSE_SHIELD` / `CANCEL_MAKERS_ONLY`）。
-4. **零依赖纯 Python RFC 6455 TLS 1s WebSocket（`quant_system/prism_core/realtime/ws_stream.py`）**：
-   - 纯标准库 `socket` + `ssl` + `struct` 实现 RFC 6455 帧加掩码/解析、Ping/Pong 保活与时钟漂移校准，亚秒级刷新 Binance / Bybit / OKX `LiveMicroTick` 盘口与 15 秒主动成交 CVD。
-5. **Alpha-X 四体制凸性执行与合约模拟账本（`prism_core/alpha_x/` & `crypto_derivs/`）**：
-   - `route_regime_signal()` 划分 `SQUEEZE_BREAKOUT`、`LIQUIDATION_REVERSION`、`FUNDING_REVERSAL` 与 `CHOP_NO_TRADE`（震荡或点差超限强制空仓），联动 `ConvexityExecutionFSM` 与 `FuturesPaperBroker` 执行逐仓撮合。
-6. **V2 跨三所实时费率套利矩阵与 Almgren-Chriss 最优冲击拆单（`cross_exchange_arb.py` & `almgren_chriss_exec.py`）**：
-   - `CrossExchangeOmniArbEngine` 并发拉取 Binance / Bybit / OKX 实时资金费率与标记价，扣除双边手续费与点差摩擦后输出 Delta-Neutral 跨所配对净年化 `net_apr_pct` 与回本周期 `breakeven_hours`；
-   - `AlmgrenChrissExecutionPlanner` 结合盘口量加权 **Micro-Price** 与双曲正弦轨迹 $\sinh(\kappa(T-t_k))/\sinh(\kappa T)$ 最小化大单执行冲击，并通过看板「PrismPulse 跨三所套利与微结构拆单台」（`POST /api/crypto/kernel/arb-scan`）实时交互展示。
+1. **队列排位感知撮合器 `QueueAwarePerpSimulator`（`alpha_x/queue_sim.py`）**：
+   - 追踪每笔静息限价单（`RestingMakerOrder`）的 `queue_ahead_usd` 前排队列深度，仅当实际主动成交量穿过 `limit_price` 且消耗完前排队列后才按真实剩余流比例成交，并计入逆向选择滑点惩罚 `adverse_selection_bps`，彻底终结“触价即 100% 成交”的 OHLCV 假象；内置分档维持保证金率阶梯 `get_tiered_mmr()` 逐仓强平价计算。
+2. **纯数学本地微结构护盾（`alpha_x/crypto_runner.py::_LocalPulseShield`）**：
+   - 实时计算 VPIN 毒性桶失衡、Hawkes 脉冲强度与买卖点差扩展度，触发高毒流或宽点差时自动外扩 Maker 安全挂单偏移量。
+3. **零依赖纯 Python RFC 6455 TLS WebSocket（`realtime/ws_stream.py`）与统一合约适配器（`venues/perps/`）**：
+   - 纯标准库 `socket` + `ssl` + `struct` 实现 RFC 6455 帧加掩码/解析与时钟漂移校准，统一收敛 Binance / Bybit V5 / OKX V5 适配器。
+4. **Alpha-X 四体制凸性执行与合约模拟账本（`prism_core/alpha_x/` & `crypto_derivs/`）**：
+   - `route_regime_signal()` 划分 `SQUEEZE_BREAKOUT`、`LIQUIDATION_REVERSION`、`FUNDING_REVERSAL` 与 `CHOP_NO_TRADE`，联动 `ConvexityExecutionFSM` 与 `FuturesPaperBroker` 执行逐仓撮合。
 
 ---
 
-## 4. 10D Experimental Math Suite & 3-Core Self-Evolution 1.0（十维实验数学套件与三核自进化引擎 1.0）
+## 4. 只读风控叠加阀与杠杆爆仓审计
 
-位于 `quant_system/experimental/` 的实验数学引擎在严格因果约束（`as_of <= t`）下协同运行：
-
-### 4.1 十维实验数学流形模块（10D Experimental Mathematical Manifold）
-
-| 分组 | 模块文件 | 核心数学机制 | 量化风控/信号作用 |
-| --- | --- | --- | --- |
-| **Group A.1** | `rough_signature.py` | 粗糙路径三阶签名、Rough Hurst 估计 & 厄米特 Lévy-Area 复矩阵领滞网络 | 度量价格路径粗糙度与跨标的动态领先-滞后传导冲量 |
-| **Group A.2** | `wasserstein_manifold.py` | Sliced-Wasserstein-2 测地距离（$W_2$ 分布漂移） | 检测收益分布体制切换与尾部结构脆弱性 |
-| **Group A.3** | `hawkes_contagion.py` | 三核指数自激 Hawkes 过程（$\beta=(0.40, 0.12, 0.04)$，因果 MM/EM 拟合） | 实时估算内生传染分支比 $\eta(t) \in [0, 0.96]$ 与敏感度 $\chi(t)$，超阈值自动降仓 |
-| **Group A.4** | `tda_homology.py` | 拓扑数据分析 Vietoris-Rips $H_0 / H_1$ 持续同调（Persistence Diagram） | 识别高维资产相关网络拓扑撕裂与环状结构突变 |
-| **Group B.1** | `koopman_dmd.py` | 奇异值分解 Koopman 动力系统谱模态分解（DMD） | 提取线性化系统主模态特征值、增长率与振荡周期 |
-| **Group B.2** | `kalman_state_space.py` | 4 维 Joseph 形式 Student-$t$ 鲁棒卡尔曼状态空间滤波 | 抑制厚尾异常脉冲对趋势/速度/加速度状态估计的污染 |
-| **Group B.3** | `entropic_wdro.py` | Ledoit-Wolf 收缩相关矩阵 + 熵正则 Wasserstein 分布鲁棒镜面下降 | 在分布模糊球半径约束下求解最坏分布期望收益最优权重 |
-| **Lab 1.0 · 1** | `rmt_fisher_rao.py` | Marchenko-Pastur 随机矩阵特征值去噪 + SPD 黎曼 Fisher-Rao 测地距离 | 剥离采样噪声特征根并量化协方差流形跃迁距离 |
-| **Lab 1.0 · 2** | `dealer_gex_rnd.py` | OPRA 期权做市商净 Gamma 敞口（GEX）& Breeden-Litzenberger RND | 提取 Zero-Gamma 翻转价、Call/Put 磁吸墙及 30D 左尾崩盘隐含概率 $P_Q(S_T \le 0.90 S_0)$ |
-| **Lab 1.0 · 3** | `adversarial_ic_debate.py` | 红蓝对抗投委会（Bull Researcher vs Bear Short-Seller vs CRO） | 对数几率空间 Bayesian 融合 + Shannon 不一致熵 $H(q) \in [0,1]$ 动态定容或 `VETO` |
-
-> 此外，`black_swan_sandbox.py` 提供历史危机情景压力测试沙盒，`leverage_ruin_audit.py` 提供高杠杆爆仓概率蒙特卡洛审计，`overfitting_audit.py` 提供多重检验抗过拟合审计。
-
-### 4.2 三核自进化引擎（Group C: 3-Core Self-Evolving Engines）
-
-1. **`SE-SymEvo` (`quant_system/experimental/self_evolving_sym.py`)**：
-   - 基于符号遗传编程（GP）构建候选阿尔法基因表达式；
-   - 引入 **影子育苗隔离舱（Shadow Probationary Nursery）**：所有新变异基因先在隔离舱接受严格样本外检验，只有同时跨越最低样本外 $t$-stat 阈值（默认 $\ge 1.6$）与最少无重叠结算步数门槛后，方可晋升至活跃基因池，严防过拟合基因直接污染实盘决策。
-2. **`FACI-AdaHedge` (`quant_system/experimental/conformal_eah.py`)**：
-   - 结合 Purged-Embargo 交叉验证隔离与自适应学习率在线博弈（AdaHedge）及全自适应保形推理（FACI），为不同子模型专家动态分配对冲权重并提供有限样本覆盖率保障的误差区间下界（LCB）。
-3. **`CSEvo` (`quant_system/experimental/csevo_meta_ledger.py`)**：
-   - 维护**三轨反事实平行影子账本**（规则基线轨道 `Track A`、拓扑鲁棒 WDRO 轨道 `Track B`、十维流形符号自进化轨道 `Track C`），按真实扣除滑点、手续费与模拟利息后的净值序列进行贝叶斯后验赛马权重分配，确保进化方向永远以净履约现实为唯一裁判。
+只读纯数学风控阀门（`quant_system/strategy/lab_risk_overlay.py`）作为保护性叠加层接入 Pure-Math CTA（包含 RMT 体制漂移检查、流形危机预警读取、本地 OPRA GEX / SEC 8-K 个股折减以及级联急跌反挡车拦截），配合蒙特卡洛高杠杆爆仓审计（`quant_system/crypto_derivs/futures_risk_guard.py::run_leverage_ruin_audit`）。
 
 ---
 
@@ -285,11 +228,11 @@ flowchart TB
 
 1. **统一加密交易所底层协议栈（`quant_system/venues/crypto_protocol.py`）**：
    - 将 Binance（Spot / USD-M Omni / Prediction）、Bybit V5（Spot / Linear）与 OKX V5（Spot / Swap）三大加密渠道的 **HMAC-SHA256 签名构造**、**进程级服务器时钟偏移缓存与漂移自动校准重试**，以及 **多域名热备轮转（幂等 `GET` 自动故障转移，`POST/DELETE` 写操作严禁跨节点盲目重放防双倍下单）** 统一收敛至单一协议原语模块。
-2. **领域配置服务下沉与 CLI Mixin 解耦（`settings_service.py` + `cli_*.py`）**：
+2. **领域配置服务下沉与 CLI 子包拆解（`settings_service.py` + `quant_system/cli/`）**：
    - 领域层 `quant_system/settings_service.py` 独立承载配置快照构建、开发者参数覆写、双层 URL 安全校验与密钥脱敏持久化（零 CLI/Web UI 反向依赖，由 AST 架构测试硬性守卫）；
-   - 交互式操作台按职责拆分为轻量主入口 `cli_console.py`、只读遥测与体检 Mixin `cli_telemetry_cmds.py`，以及配置/风控交互 Mixin `cli_config_cmds.py`。
+   - 交互式操作台按职责拆分为轻量主入口 `cli/console.py`、只读遥测与体检 Mixin `cli/telemetry_cmds.py`、配置/风控交互 Mixin `cli/config_cmds.py` 与双语辅助 `cli/i18n.py`。
 3. **模块化 HTTP 路由与零构建外置前端（`quant_system/dashboard/`）**：
-   - 后端服务拆分为精简网关 `server.py`、状态聚合器 `status_builder.py`、双内核评测器 `kernel_handlers.py` 以及三大业务路由模块（`routes_security.py`、`routes_trading_settings.py`、`routes_prediction_lab.py`）；
-   - 前端坚持**零 npm 构建链、100% 离线可审计**原则，拆分为语义化骨架 `index.html`、双主题设计系统 `styles.css`、三语词典与本地化引擎 `i18n.js`、核心状态/安全金库运行时 `app_core.js` 及多域业务面板渲染器 `app_panels.js`，通过 `STATIC_ASSET_MAP` 严格白名单与 `Content-Security-Policy`（`connect-src 'self'` 加行情 WebSocket 白名单，如币安公开行情域）安全分发。
-4. **研究审计公共面板加载器与交互式算子复现（`research/archive_audits/_etf_market_common.py`, `examples/`）**：
-   - 统一封装带 `ensure_parquet_max <= 2024-12-31` 样本外防线的点时面板与月末调仓索引构建器；同时提供零密钥秒级验证脚本 `examples/quickstart_demo.py` 与预执行矢量图 Notebook `examples/PrismQuant_Math_and_PIT_Quickstart.ipynb`。
+   - 后端服务拆分为精简网关 `server.py`、状态聚合器 `status_builder.py`、风控中心 `risk_overview.py` 及业务路由模块（`routes_security.py`、`routes_trading_settings.py`、`routes_prediction_lab.py`、`routes_research_os.py`、`routes_agent_harness.py`、`routes_trading_terminal.py`）；
+   - 前端坚持**零 npm 构建链、100% 离线可审计**原则，拆分为语义化骨架 `index.html`、双主题设计系统 `styles.css`、8 语种词典 `i18n.js` + `locales/{de,es,fr,ja,ko}.json`、K 线画布 `kline_chart.js`、Lumen 研究台 `research_os.js`、独立交易终端 `trading_terminal.js`、6 层风控中心 `risk_center.js`、高级设置扩展 `settings_extras.js`、核心状态运行时 `app_core.js` 及多域面板渲染器 `app_panels.js`。
+4. **研究审计公共档案与零密钥即跑示例（`docs/research/falsification_ledger.json`, `examples/quickstart_demo.py`）**：
+   - 提供带 `ensure_parquet_max <= 2024-12-31`（`quant_system/data/pit_guard.py`）历史封口守卫的科学证伪台账，并附零密钥快速演示 `examples/quickstart_demo.py`。

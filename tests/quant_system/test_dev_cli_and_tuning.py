@@ -7,7 +7,7 @@ import threading
 import urllib.request
 from pathlib import Path
 
-from quant_system.cli_console import (
+from quant_system.cli.console import (
     QuantDeveloperConsole,
     run_cli_console,
 )
@@ -76,7 +76,7 @@ def test_developer_repl_commands_tuning_strategy_universe_and_dual_mode(tmp_path
     assert console.execute_line("help") == 0
     assert console.execute_line("status --json") == 0
     st_json = json.loads(lines[-1])
-    assert st_json["version"] == "v0.13.0"
+    assert st_json["version"] == "v0.20.0"
     assert st_json["status"]["equity"] == 10520.5
 
     assert console.execute_line("positions") == 0
@@ -229,7 +229,7 @@ def test_web_api_exposes_strategies_guides_and_persists_developer_overrides(tmp_
         assert len(strats["strategies"]) >= 11
 
         snap = json.loads(urllib.request.urlopen(base + "/api/settings").read().decode("utf-8"))
-        assert snap["version"] == "v0.13.0"
+        assert snap["version"] == "v0.20.0"
         assert "binance" in snap["venue_guides"]
         assert "deepseek" in snap["llm_guides"]
         assert "experimental_mode" in snap["param_specs"]
@@ -290,7 +290,7 @@ def test_xiaomi_squircle_logo_and_antigravity_fullpage_settings_ui():
         "pane-venue",
         "pane-llm",
         "pane-strategy",
-        "pane-manifold",
+        "pane-crypto-ops",
         "pane-risk",
         "pane-alerts",
         "pane-engine",
@@ -601,7 +601,7 @@ console.log('I18N_PROBE_OK', domKeys.length);
 def test_2026_models_settings_radii_and_guide_bottom_layout(tmp_path: Path):
     """验证 8 大 LLM 预设已升级为 2026-11 最新模型（零 2024 过时模型残留）、圆角统一且教程在凭证下方。"""
     import re
-    from quant_system.cli_console import build_settings_snapshot
+    from quant_system.cli.console import build_settings_snapshot
     from quant_system.llm.deepseek_client import MODEL_NAME
     from quant_system.runtime_config import LLM_PROVIDER_PRESETS
 
@@ -651,7 +651,7 @@ def test_2026_models_settings_radii_and_guide_bottom_layout(tmp_path: Path):
         for legacy in legacy_ids:
             assert legacy not in text, f"Legacy 2024 model '{legacy}' still present in {rel}"
 
-    # 3. 渠道与 AI 设置页：凭据输入与操作按钮在接入教程上方；渠道卡圆角统一为 12px；模型芯片容器存在
+    # 3. 渠道与 AI 设置页：凭据输入与操作按钮在接入教程上方；渠道卡在 Material You 下圆角 22px、Classic 下还原为 12px；模型芯片容器存在
     html = (root / "quant_system" / "dashboard" / "index.html").read_text(encoding="utf-8")
     css = (root / "quant_system" / "dashboard" / "styles.css").read_text(encoding="utf-8")
     m_venue = re.search(r'(?s)id="pane-venue".*?<!-- 3\. AI 模型网关 -->', html)
@@ -663,21 +663,23 @@ def test_2026_models_settings_radii_and_guide_bottom_layout(tmp_path: Path):
     assert llm_pane.index('id="cfgLlmModel"') < llm_pane.index('id="llmModelChips"') < llm_pane.index('id="btnSaveLlm"') < llm_pane.index('id="llmGuideContainer"')
 
     m_vcard = re.search(r"(?s)\.venue-card\s*\{[^}]+\}", css)
-    assert m_vcard and "border-radius: 12px;" in m_vcard.group(0)
+    m_vcard_classic = re.search(r'(?s)html\[data-ui-style="classic"\]\s+\.venue-card\s*\{[^}]+\}', css)
+    assert m_vcard and "border-radius: 22px;" in m_vcard.group(0)
+    assert m_vcard_classic and "border-radius: 12px;" in m_vcard_classic.group(0)
     assert "#settingsDrawer .cfg-input" in css and "border-radius: 9px;" in css
     assert ".model-chip" in css and "border-radius: 999px;" in css
 
 
 def test_logo_size_beginner_equity_curve_and_paper_launcher_v090():
-    """验证顶栏 Logo 放大、新手权益曲线全宽自适应且清理 .empty 残留、模拟盘启动脚本与版本号均为 v0.13.0。"""
+    """验证顶栏 Logo 放大、新手权益曲线全宽自适应且清理 .empty 残留、模拟盘启动脚本与版本号均为 v0.20.0。"""
     import re
     import quant_system
     from quant_system.engine.runner import format_startup_banner
 
     root = Path(__file__).resolve().parents[2]
 
-    # 1. quant_system.__version__ 与启动横幅统一为 v0.13.0
-    assert quant_system.__version__ == "0.13.0"
+    # 1. quant_system.__version__ 与启动横幅统一为 v0.20.0
+    assert quant_system.__version__ == "0.20.0"
     banner = format_startup_banner(
         mode="paper",
         venue="schwab",
@@ -689,7 +691,7 @@ def test_logo_size_beginner_equity_curve_and_paper_launcher_v090():
         llm_provider="deepseek",
         llm_model="deepseek-flash",
     )
-    assert "PrismQuant v0.13.0" in banner
+    assert "PrismQuant v0.20.0" in banner
     assert "deepseek / deepseek-flash" in banner
     assert "SCHWAB" in banner
 
@@ -712,7 +714,7 @@ def test_logo_size_beginner_equity_curve_and_paper_launcher_v090():
 
 def test_cli_english_default_trilingual_logo_new_commands_and_zero_cn_brand(tmp_path: Path):
     """全面验证：全仓库零中文副标、CLI 默认英文 + 三语热切换、TrueColor 半方块 Prism Logo 及 6 项开发者新指令。"""
-    from quant_system.cli_i18n import (
+    from quant_system.cli.i18n import (
         LLM_GUIDES_EN,
         VENUE_GUIDES_EN,
         render_prism_logo_markup,
@@ -797,7 +799,7 @@ def test_cli_english_default_trilingual_logo_new_commands_and_zero_cn_brand(tmp_
 
     # 启动头含 PrismQuant CLI 与 ASCII Logo，无中文泄露
     cli.render_startup_header()
-    assert any("PrismQuant CLI v0.13.0 [en]" in x for x in out)
+    assert any("PrismQuant CLI v0.20.0 [en]" in x for x in out)
     assert any("/_/" in x for x in out)
 
     # 模糊拼写纠错 + ? 快捷键
@@ -862,7 +864,7 @@ def test_pro_mode_rename_and_dedicated_developer_settings_pane(tmp_path: Path):
     from datetime import datetime, timezone
     from quant_system.broker.base import Quote
     from quant_system.broker.paper_broker import PaperBroker
-    from quant_system.cli_console import apply_settings_update, build_settings_snapshot
+    from quant_system.cli.console import apply_settings_update, build_settings_snapshot
     from quant_system.config import settings_for_strategy
     from quant_system.engine.journal import Journal
     from quant_system.engine.runner import TradingRunner

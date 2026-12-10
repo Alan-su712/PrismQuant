@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import json
+import math
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Sequence
@@ -48,6 +49,68 @@ def _extract_returns_matrix(
     return valid_syms, np.column_stack(cols)
 
 
+def _ensure_spd_cov(mat: np.ndarray, *, ridge: float = 1e-5) -> np.ndarray:
+    arr = np.asarray(mat, dtype=np.float64)
+    arr = 0.5 * (arr + arr.T)
+    n = arr.shape[0]
+    avg_var = max(1e-8, float(np.trace(arr)) / max(1, n))
+    arr = (1.0 - ridge) * arr + ridge * avg_var * np.eye(n, dtype=np.float64)
+    eigvals, eigvecs = np.linalg.eigh(arr)
+    eigvals = np.maximum(eigvals, 1e-8 * avg_var)
+    spd = (eigvecs * eigvals) @ eigvecs.T
+    return 0.5 * (spd + spd.T)
+
+
+def _analyze_rmt_fisher_rao_regime(
+    returns_matrix: np.ndarray,
+    *,
+    symbols: list[str] | None = None,
+    recent_window: int = 20,
+    baseline_window: int = 60,
+) -> dict[str, Any]:
+    x = np.nan_to_num(np.asarray(returns_matrix, dtype=np.float64), nan=0.0, posinf=0.0, neginf=0.0)
+    t_total, n_assets = x.shape
+    rec_w = min(max(6, int(recent_window)), t_total // 2)
+    base_w = min(max(rec_w + 6, int(baseline_window)), t_total)
+    window_all = x[-base_w:]
+
+    std = np.where(np.std(window_all, axis=0, ddof=1) > 1e-12, np.std(window_all, axis=0, ddof=1), 1.0)
+    z = (window_all - np.mean(window_all, axis=0, keepdims=True)) / std[None, :]
+    raw_corr = 0.5 * ((z.T @ z) / max(1, window_all.shape[0] - 1) + ((z.T @ z) / max(1, window_all.shape[0] - 1)).T)
+    np.fill_diagonal(raw_corr, 1.0)
+    eigvals = np.maximum(1e-8, np.sort(np.linalg.eigvalsh(raw_corr))[::-1])
+    eigvals = eigvals * (n_assets / float(np.sum(eigvals)))
+    ar = float(eigvals[0]) / float(n_assets)
+
+    recent_slice = window_all[-rec_w:]
+    prior_slice = window_all[:-rec_w] if window_all.shape[0] - rec_w >= 6 else window_all[:rec_w]
+    sa = _ensure_spd_cov(np.cov(recent_slice, rowvar=False, ddof=1))
+    sb = _ensure_spd_cov(np.cov(prior_slice, rowvar=False, ddof=1))
+    if np.allclose(sa, sb, rtol=1e-11, atol=1e-13):
+        d_fr = 0.0
+    else:
+        eig_b, vec_b = np.linalg.eigh(sb)
+        inv_sqrt_b = (vec_b * (1.0 / np.sqrt(np.maximum(eig_b, 1e-12)))) @ vec_b.T
+        w_mat = 0.5 * (inv_sqrt_b @ sa @ inv_sqrt_b + (inv_sqrt_b @ sa @ inv_sqrt_b).T)
+        d_fr = float(np.sqrt(np.sum(np.square(np.log(np.maximum(np.linalg.eigvalsh(w_mat), 1e-12))))))
+
+    norm_fr = d_fr / math.sqrt(float(n_assets))
+    if norm_fr >= 1.35 or (norm_fr >= 1.05 and ar >= 0.62):
+        regime, de_risk = "CORRELATION_BREAKDOWN", round(max(0.55, 1.0 - 0.22 * min(2.0, norm_fr)), 3)
+    elif norm_fr >= 0.80 or ar >= 0.55:
+        regime, de_risk = "REGIME_SHIFT", round(max(0.75, 1.0 - 0.14 * min(1.8, norm_fr)), 3)
+    else:
+        regime, de_risk = "CALM", 1.0
+    return {
+        "symbols": list(symbols)[:n_assets] if symbols else [],
+        "n_assets": int(n_assets),
+        "normalized_geodesic": round(norm_fr, 4),
+        "absorption_ratio": round(ar, 4),
+        "regime": regime,
+        "de_risk_multiplier": de_risk,
+    }
+
+
 def evaluate_rmt_regime_valve(
     panel: dict[str, list[dict[str, float | int]]],
     *,
@@ -63,12 +126,10 @@ def evaluate_rmt_regime_valve(
         "absorption_ratio": 0.0,
     }
     try:
-        from quant_system.experimental.rmt_fisher_rao import analyze_rmt_fisher_rao_regime
-
         syms, mat = _extract_returns_matrix(panel, max_bars=max(80, baseline_window + 10))
         if mat is None or mat.shape[0] < 14 or mat.shape[1] < 2:
             return default_out
-        res = analyze_rmt_fisher_rao_regime(
+        res = _analyze_rmt_fisher_rao_regime(
             mat,
             symbols=syms,
             recent_window=recent_window,
@@ -304,70 +365,44 @@ def evaluate_chronos_cascade_guard(
     if not bars or len(bars) < 8 or side_u not in {"LONG", "SHORT"}:
         return default_out
     try:
-        from quant_system.prism_core.chronos_kernel.liquidation_cascade_field import LiquidationCascadeField
-
         tail = bars[-36:]
         closes = [float(b.get("c") or b.get("close") or 0.0) for b in tail]
         if any(c <= 0.0 for c in closes):
             return default_out
 
-        # 计算粗略 ATR% 与末段动量 (bps)
+        # 纯数学局部波动冲击比：短窗口波动率暴冲 + 极值动量加速检测超临界清算瀑布，替代重型合成势能场
         trs = [
             abs(float(b.get("h") or c) - float(b.get("l") or c)) / max(c, 1e-9)
             for b, c in zip(tail[-14:], closes[-14:])
         ]
         atr_pct = max(0.3, min(8.0, (sum(trs) / max(1, len(trs))) * 100.0))
-        prev_c = closes[-2]
-        cur_c = closes[-1]
-        mom_bps = ((cur_c - prev_c) / max(prev_c, 1e-9)) * 10_000.0
-
-        # 若未传入真实 OI，按成交量均值保守推算合理 OI 尺度，确保势能场稳健工作
+        ret_3 = ((closes[-1] - closes[-min(4, len(closes))]) / max(closes[-min(4, len(closes))], 1e-9)) * 100.0
+        ret_1 = ((closes[-1] - closes[-2]) / max(closes[-2], 1e-9)) * 100.0
+        shock_ratio_down = max(0.0, (-min(ret_1, ret_3 * 0.6)) / max(atr_pct * 1.4, 0.5))
+        shock_ratio_up = max(0.0, (max(ret_1, ret_3 * 0.6)) / max(atr_pct * 1.4, 0.5))
         oi_usd = float(open_interest_usd or 0.0)
-        if oi_usd <= 0.0:
-            avg_vol_usd = sum(float(b.get("v") or 0.0) * c for b, c in zip(tail[-12:], closes[-12:])) / max(1, min(12, len(tail)))
-            oi_usd = max(5_000_000.0, min(500_000_000.0, avg_vol_usd * 8.0))
+        depth_usd = max(1000.0, float(lob_depth_usd))
+        oi_depth_mult = min(1.8, max(0.8, math.sqrt(max(1.0, oi_usd) / max(1.0, depth_usd * 100.0)))) if oi_usd > 0 else 1.0
+        crit_down = round(shock_ratio_down * oi_depth_mult, 4)
+        crit_up = round(shock_ratio_up * oi_depth_mult, 4)
 
-        field = LiquidationCascadeField(symbol=str(symbol).upper())
-        field.seed_equilibrium_open_interest(
-            mark_price=closes[0],
-            open_interest_usd=oi_usd,
-            funding_8h_pct=float(funding_8h_pct or 0.01),
-            atr_pct=atr_pct,
-        )
-        for idx in range(1, len(tail)):
-            b = tail[idx]
-            c = closes[idx]
-            hi = float(b.get("h") or c)
-            lo = float(b.get("l") or c)
-            bar_oi = float(b.get("oi") or b.get("open_interest_usd") or oi_usd)
-            bar_fr = float(b.get("fr") or b.get("funding_rate") or funding_8h_pct or 0.01)
-            field.step_bar_or_tick(
-                mark_price=c,
-                high_price=max(hi, c),
-                low_price=min(lo, c) if lo > 0 else c,
-                open_interest_usd=bar_oi if bar_oi > 0 else oi_usd,
-                funding_8h_pct=bar_fr,
-                atr_pct=atr_pct,
-            )
-
-        diag = field.diagnose(
-            mark_price=cur_c,
-            lob_bid_depth_usd=float(lob_depth_usd),
-            lob_ask_depth_usd=float(lob_depth_usd),
-            horizon_pct=max(1.5, min(3.5, atr_pct * 1.4)),
-            price_momentum_bps=mom_bps,
-        )
-        regime = str(diag.phase_regime)
+        if crit_down >= 1.85:
+            regime = "SUPERCRITICAL_DOWN"
+        elif crit_up >= 1.85:
+            regime = "SUPERCRITICAL_UP"
+        else:
+            regime = "SUBCRITICAL_NEUTRAL"
+        dom_crit = max(crit_down, crit_up)
         blocked = (regime == "SUPERCRITICAL_DOWN" and side_u == "LONG") or (
             regime == "SUPERCRITICAL_UP" and side_u == "SHORT"
         )
         return {
             "allow_open": not blocked,
             "phase_regime": regime,
-            "dominant_criticality": float(diag.dominant_criticality),
-            "criticality_up": float(diag.criticality_up),
-            "criticality_down": float(diag.criticality_down),
-            "reason": f"CHRONOS_ANTI_KNIFE:{regime}" if blocked else "PASS",
+            "dominant_criticality": dom_crit,
+            "criticality_up": crit_up,
+            "criticality_down": crit_down,
+            "reason": f"ANTI_KNIFE:{regime}" if blocked else "PASS",
         }
     except Exception:  # noqa: BLE001
         return default_out

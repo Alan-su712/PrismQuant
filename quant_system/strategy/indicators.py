@@ -5,8 +5,33 @@ from __future__ import annotations
 from datetime import date
 from typing import Sequence
 
+import numpy as np
+from scipy.stats import rankdata
+
 from quant_system.calendar import ET
 from quant_system.data.bars import Bar
+
+
+def rank_normalize_cs(raw: np.ndarray) -> np.ndarray:
+    """对二维矩阵每列独立截面分位秩缩放到 [-0.5, +0.5]；缺失填 0.0（截面中位数）。"""
+    out = np.zeros_like(raw, dtype=float)
+    for j in range(raw.shape[1]):
+        col = raw[:, j]
+        valid = np.isfinite(col)
+        n = int(valid.sum())
+        if n >= 2:
+            out[valid, j] = (rankdata(col[valid], method="average") - 0.5) / n - 0.5
+    return out
+
+
+def rank_normalize_1d(vals: np.ndarray) -> np.ndarray:
+    """对一维向量独立截面分位秩缩放到 [-0.5, +0.5]；缺失填 0.0。"""
+    out = np.zeros(len(vals), dtype=float)
+    valid = np.isfinite(vals)
+    n = int(valid.sum())
+    if n >= 2:
+        out[valid] = (rankdata(vals[valid], method="average") - 0.5) / n - 0.5
+    return out
 
 
 def ema(values: Sequence[float], period: int) -> list[float | None]:

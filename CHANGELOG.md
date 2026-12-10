@@ -5,6 +5,85 @@ All notable changes to **PrismQuant** are documented in this file.
 
 ---
 
+## [v0.20.0] — 2026-12-10（跨代际架构瘦身 · CTA 策略进化与自定义 `.py` 策略插件 · Android 16 Material You 全站重塑 · 3D 光学三棱镜零信任登录门户 · CLI Lumen OS 升级）
+
+> **Milestone Release Note**: `v0.20.0` represents a major generational leap from `v0.13.0` — slimming down an overgrown 180k-LOC codebase via A+B+C structural refactoring, evolving the CTA & custom strategy plugin architecture, rebuilding the entire web UI in Android 16 Material You (with Classic Aurora Glass toggle), introducing a zero-bypass local admin auth & 3D optical prism portal, and upgrading the interactive CLI console to Lumen OS parity.
+
+### English Highlights (v0.20.0)
+
+#### 1. Codebase Slimming & A+B+C Structural Refactoring
+- **180k-LOC Bloat Remediation**: Audited and refactored legacy monolithic scripts, eliminated duplicate wrappers and dead paths, tightened module boundaries, and enforced automated architectural governance (`scripts/check_module_contracts.py` — **198 controlled modules, 649 module-level edges, 0 violations**).
+- **Frontend Modularity**: Extracted `onboarding.js` and `settings_extras.js` cleanly into a deterministic 9-module static pipeline (`scripts/frontend_audit.py` — **1,044 DOM i18n keys, 0 undefined across all 8 languages**).
+
+#### 2. CTA Strategy Evolution & Open Custom `.py` Strategy Plugin Architecture
+- **Custom / Third-Party `.py` Strategy Plugins (`quant_system/strategy/custom_loader.py`, `routes_trading_settings.py`)**:
+  - Users can now import their own or third-party `.py` strategies directly without needing an AI Agent/MCP bridge — via **Settings → Strategies & Universe** (upload `.py`, paste code online, rescan `runtime/user_strategies/`, download ready-to-run template `custom_vol_momentum_demo.py`) or CLI (`strategy import <file.py>`, `strategy template`, `strategy reload`, `strategy remove <id>`).
+  - **Mandatory AST Dual Audit (Fail-Closed)**: Blocks unsafe system/network/IO imports & calls (`os`, `subprocess`, `socket`, `requests`, `eval`, `exec`, `open`, dunder sandbox escapes) AND statically rejects lookahead bias (`.shift(-k)`, `.bfill()`, `fillna(method='bfill')`) with exact line-number diagnostics. Imported plugins default to `paper_only`, normalize weights to `[0, 1]`, and remain guarded by all 6 hard risk layers.
+- **CTA Portfolio & Risk-Layer Evolution (`config_defaults.py`, `research_os.js`)**:
+  - Upgraded from blind grid-tuning to institutional portfolio/risk-layer controls: **Volatility Targeting** (inverse-vol weighting), **Cross-Asset Correlation Cluster Damping**, **Rebalance Stride & Turnover Buffer**, and **Custom Date Range Fast Backtest** (blazing-fast Stage A vs Stage B with 80/20 OOS holdout discipline).
+  - Added starter baseline CTA presets (`Conservative` / `Balanced` / `Aggressive`) in Settings & Onboarding for reproducible benchmarking and user-driven iteration.
+
+#### 3. Zero-Bypass Local Admin Auth, 3D Optical Prism Portal & 5-Step Onboarding
+- **Hardened Optional Local Admin Lock (`quant_system/dashboard/auth.py`, `sovereign_vault.py`)**:
+  - Salted `scrypt` password hashing, `HttpOnly` session cookies, 5-attempt lockout, and **Anti-Tamper Seal (`AUTH_TAMPER_LOCKED`)** — deleting `dashboard_auth.json` on disk can no longer bypass admin protection to steal stored broker keys.
+  - **Real Recovery Flows**: Online password reset via bound **Authenticator 6-digit TOTP** (`POST /api/auth/reset-totp`, with double-entry password confirmation) OR irreversible **Factory Reset** (`POST /api/auth/factory-reset` requiring `RESET-PRISMQUANT`, triggering `KILL`, zeroizing vault memory, and wiping all local broker/AI secrets & configs).
+  - Explicit password safety warnings across Web Settings, Onboarding Step 2, and CLI `auth enable`, strongly recommending immediate Authenticator setup while preserving user freedom to toggle MFA.
+- **60fps Interactive 3D Optical Prism Login Portal & 5-Step Onboarding (`onboarding.js`, `styles.css`)**:
+  - Full-screen split-screen Android 16 Material You portal featuring a zero-dependency pure-Canvas 3D translucent glass prism with chromatic dispersion beams, 3D orbital rings, depth particles, and damped mouse 3D parallax; time-of-day randomized greetings; built-in **Quant Beginner Handbook (`docs/QUANT_BEGINNER_GUIDE.md`)** and Zero-API Sandbox launch mode.
+
+#### 4. Android 16 Material You Full-Site Refactor & Dual UI Style Switcher
+- **Unified M3 Expressive Design System + Classic Style Switcher (`styles.css`, `app_core.js`)**: Rebuilt Settings, Risk Center, Overview, Research OS, and Mission Control under Material You expressive tokens (`22px–24px` surfaces, pill controls, rounded tables, zero visual voids), while preserving **Classic Aurora Glass** as a 1-click selectable UI style in Settings → General & Appearance.
+- **Zero-Gap Layouts**: Restored full **3×2 6-card symmetry** across all Risk Center domains (All / US Equities / Crypto) and expanded Research OS hero telemetry into a dense **2×6 12-KPI diagnostic matrix**.
+
+#### 5. CLI Console Lumen OS Upgrade & 10-Client AI Agent MCP Hub
+- **Lumen OS Interactive CLI (`quant_system/cli/console.py`, `telemetry_cmds.py`, `config_cmds.py`)**: Added/upgraded `risk [all|tradfi|crypto|tail]`, `cta [show|preset|set]`, `strategy [list|import|template|reload|remove]`, `agent [list|status|init]`, `book <SYM>`, `fast-backtest`, `auth [status|enable|disable|factory-reset]`, `academy [1-6|all]`, and 5-step `wizard` with Tab completion.
+- **Expanded Local MCP Clients**: Added native one-click MCP setup support for **WorkBuddy**, **Alibaba Qoder**, and **Kimi Code** (now **10 local AI coding clients**).
+
+#### 6. Key Bug Fixes
+- **Schwab US 23H Extended-Hours Quote Freeze**: Merged fresher `node["extended"]` quotes/timestamps in `trading_terminal/service.py`, resolving frozen NVDA quotes during overnight/pre-market sessions.
+- **Trading Terminal K-Line First-Frame Half-Width Flash**: Removed `280px` fallback lock in `trading_terminal.js`, added `_TT.active` + `ResizeObserver` guard, and added a session-scoped **1-Click Fast Live Order** switch (while keeping backend 4-layer safety gates intact).
+- **UI & Security Polish**: Fixed Chrome/Edge `:-webkit-autofill` gray box in Material You login fields, fixed `.sgroup-card` CSS margin collapse causing warning banners to hug the top border, fixed left hero headline line wrapping, fixed custom strategy frontend POST calls (`postJsonApi`), and verified zero CJK leakage & zero emoji contracts across all 8 languages.
+
+---
+
+### 中文更新摘要（v0.20.0）
+
+> **里程碑版本说明**：本次改动跨越架构瘦身、策略进化、自定义插件体系、全站 Material You 重塑、3D 光学三棱镜零信任认证与 CLI 升级六大维度，因此从 `v0.13.0` 正式跃迁至 **`v0.20.0`**（遵循 SemVer 严格递增规范）。
+
+#### 1. 18 万行代码臃肿治理与 A+B+C 全量重构瘦身
+- **全仓瘦身与模块契约门禁**：对历史 18 万行代码执行系统性 A+B+C 重构瘦身，剥离冗余胶水与历史死路径，强化分层边界与静态契约校验（`scripts/check_module_contracts.py`：**198 个受控模块、649 条模块依赖边、0 违规**）。
+- **前端模块化与 8 语种零泄漏**：拆分独立 `onboarding.js` 与 `settings_extras.js`，形成 9 模块确定性静态加载链路（`scripts/frontend_audit.py`：**1,044 个 DOM i18n 键、8 国语言全齐、0 未定义**）。
+
+#### 2. CTA 策略体系进化 & 自定义 / 第三方 `.py` 策略插件开放
+- **原生支持导入自定义 / 第三方 `.py` 策略（[custom_loader.py](quant_system/strategy/custom_loader.py)）**：
+  - 彻底告别“想加策略只能先接 AI Agent MCP”的局限：在 **设置 → 策略库与标的池** 中可直接 **上传 `.py` 文件、在线粘贴源码保存、下载开箱即跑的标准模板（`custom_vol_momentum_demo.py`）**，或直接把文件拖入 `runtime/user_strategies/` 后点「重新扫描目录」热加载；CLI 同步支持 `strategy import / template / reload / remove`。
+  - **导入前强制 AST 双重安检（Fail-Closed）**：严格拦截高危系统/网络/文件 I/O（`os`、`subprocess`、`socket`、`requests`、`eval`、`exec`、`open`、dunder 沙箱逃逸），并静态拦截 `.shift(-k)`、`.bfill()` 等未来函数（精确报错到行号）；导入后默认模拟盘准入、自动归一化权重，并全程受六层硬风控兜底。
+- **CTA 组合与风控层科学进化**：摒弃盲目网格过拟合，落地 **波动率目标倒数加权（Volatility Targeting）**、**跨品种相关性聚类降权**、**调仓步长与换手缓冲带**、**自定义日期极速回测（Stage A vs Stage B）** 及 3 档起手基线参考模板，供用户自由回测、盲测与迭代调教。
+
+#### 3. 3D 光学三棱镜零信任登录门户、防删文件篡改闭环与 5 步新手引导
+- **真安全零绕过管理员认证（`auth.py` + `sovereign_vault.py`）**：
+  - 采用 `scrypt` 随机盐哈希 + `HttpOnly` 会话 Cookie + 5 次失败锁定 + **防删文件篡改锁（`AUTH_TAMPER_LOCKED`）**——即使恶意删除本机 `dashboard_auth.json` 也绝无法绕过密码白嫖已托管的券商 API 密钥。
+  - **两条正规恢复通道**：① 通过已绑定的 **Authenticator 6 位动态码在线重置密码**（含新密码二次确认校验）；② 不可逆 **恢复出厂设置**（须输入 `RESET-PRISMQUANT`，自动触发 `KILL`、清零金库并彻底擦除所有密钥与配置）。
+  - 在设置、引导 Step 2 与 CLI `auth enable` 同步强化安全告知：保留用户自由开关 MFA 的选择权，同时强烈推荐设完密码后立即绑定身份验证器应用以防遗忘锁定。
+- **60fps 交互式 3D 光学三棱镜视觉舞台 & 新手科普体系**：
+  - 零外部依赖纯原生 Canvas 3D 渲染引擎（半透明立体玻璃三棱镜 + 5 束色散光谱 + 3D 倾斜星轨环 + 鼠标阻尼 3D 视差倾斜）+ 按时段随机问候语（彻底移除违和缩写）。
+  - 新增全屏 5 步新手引导向导（0 API 沙盒模式 vs 实盘接入）与内置《[新手量化知识科普手册](docs/QUANT_BEGINNER_GUIDE.md)》。
+
+#### 4. Android 16 Material You 全站重构 & 双 UI 风格自由切换
+- **Material You (M3 Expressive) 全站统一 + 经典风格回归**：全站升级安卓类原生 Material You 视觉规范（大圆角容器、胶囊控件、全站圆角表格、零大块留白），并在 **设置 → 通用与外观** 新增「界面设计风格」切换开关，支持一键在 **Android 16 Material You** 与 **经典流光玻璃（Classic Aurora Glass）** 间自由切换。
+- **零空洞对称重构**：修复加密/美股风控中心右下角缺口，实现全市场 **3×2 六层完整对称矩阵**；研究台顶部升级为 **2×6 12-KPI 深度诊断矩阵**。
+
+#### 5. CLI 操作台 Lumen OS 全面升级 & 10 端本地 AI Agent MCP
+- **CLI 操作台（`prismquant console`）**：全面对齐 Web 能力，新增/升级 `risk`、`cta`、`strategy [list|import|template|reload|remove]`、`agent`、`book`、`fast-backtest`、`auth`、`academy` 与 5 步 `wizard`。
+- **本地 MCP 接口扩容**：新增 **WorkBuddy**、**阿里 Qoder**、**Kimi Code** 原生配置支持，覆盖 10 大本地 AI 编程客户端。
+
+#### 6. 核心 Bug 修复清单
+- 修复美股独立下单面板在 23H 夜盘/盘前时段价格卡死不更新的 Bug（合并嘉信最新 `extended` 实时报价与时间戳）；
+- 修复独立交易终端 K 线板首次打开瞬时半宽闪屏的 Bug，并在实盘模式新增会话级「实盘 1 键快速下单」开关（后端 4 重硬门禁不变）；
+- 修复 Material You 登录框浏览器自动填充灰蓝丑框、设置卡片警告条顶部外边距塌陷贴边、左侧大标题「锻造」断字换行、忘记密码缺少确认密码框以及自定义策略前端 `postJsonApi` 调用问题。
+
+---
+
 ## [v0.13.0] — 2026-12-09（快速回测台 · 研投影跑实盘闭环 · 美股 12 板块 & 四维因子矩阵 · 前端拆包与 Web 传输现代化）
 
 ### English Highlights (v0.13.0)

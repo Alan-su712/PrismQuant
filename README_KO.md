@@ -293,7 +293,7 @@ LLM에게 실거래 `BUY/SELL` 주문을 맡기는 '가짜 AI 매매 봇'과는 
    - 비공개 또는 커뮤니티 확장을 독립 Python 패키지로 배포하려면 자체 `pyproject.toml`에 `[project.entry-points."prismquant.plugins"]`를 선언하십시오. `pip install`만으로 메인 커널에 자동 마운트됩니다.
 2. **코어 전략 레지스트리, 읽기 전용 리스크 오버레이 및 2단계 큐 시뮬레이션 직결**
    - **미국 주식 전략 확장**: [`quant_system/strategy/registry.py`](quant_system/strategy/registry.py)의 `StrategySpec` 계약에 따라 엄격한 인과 순수 함수 `target_fn(bars, held) -> dict[str, float]`를 등록하거나, [`quant_system/strategy/lab_risk_overlay.py`](quant_system/strategy/lab_risk_overlay.py)(RMT Fisher-Rao / 10D 다양체 / OPRA GEX & SEC 8-K / Chronos 연쇄 급락 방어)를 참고해 읽기 전용 수학적 리스크 밸브를 결합할 수 있습니다.
-   - **암호화폐 미시구조 및 중·고빈도 리서치**: [`cta_engine.py`](quant_system/research_os/cta_engine.py) × [`ConvexityExecutionFSM`](quant_system/prism_core/alpha_x/execution_fsm.py)에 직접 연결하고, [`queue_sim_engine.py`](quant_system/prism_core/pulse_kernel/queue_sim_engine.py)(엄격한 Price-Time Priority 호가 큐 매칭)와 [`two_stage_sim.py`](quant_system/research_os/two_stage_sim.py)로 지연 시간 주입 및 Maker 대기열 체결 스트레스 테스트를 수행할 수 있습니다.
+   - **암호화폐 미시구조 및 중·고빈도 리서치**: [`cta_engine.py`](quant_system/research_os/cta_engine.py) × [`ConvexityExecutionFSM`](quant_system/prism_core/alpha_x/execution_fsm.py)에 직접 연결하고, [`queue_sim.py`](quant_system/prism_core/alpha_x/queue_sim.py)(엄격한 Price-Time Priority 호가 큐 매칭)와 [`two_stage_sim.py`](quant_system/research_os/two_stage_sim.py)로 지연 시간 주입 및 Maker 대기열 체결 스트레스 테스트를 수행할 수 있습니다.
 3. **필수 엔지니어링 및 통계 회귀 CI 파이프라인 (로컬 & CI 원스톱 검증)**
    ```bash
    python scripts/check_module_contracts.py                               # 254개 모듈 AST 계층 계약 위반 0건 검증
@@ -321,7 +321,7 @@ GitHub에는 무료 일봉 데이터를 LLM에 넣고 역할극을 하는 '애�
 
 대부분의 퀀트 저장소는 실패한 실험을 지우고 보기 좋은 수익 곡선 하나만 골라 스타를 모읍니다. 우리는 반증 아카이브를 투명하게 공개합니다.
 
-- [`research/data_layer/guard.py`](research/data_layer/guard.py)는 DuckDB 로더 계층에서 조회 상한을 `<= 2024-12-31`로 물리 잠금하며, `2025+` 봉인 홀드아웃 데이터에 접근하려는 시도가 감지되는 즉시 오류를 발생시킵니다.
+- [`quant_system/data/pit_guard.py`](quant_system/data/pit_guard.py)는 DuckDB 로더 계층에서 조회 상한을 `<= 2024-12-31`로 물리 잠금하며, `2025+` 봉인 홀드아웃 데이터에 접근하려는 시도가 감지되는 즉시 오류를 발생시킵니다.
 - [`docs/research/STRATEGY_LIBRARY.md`](docs/research/STRATEGY_LIBRARY.md)와 기계 판독 원장 [`falsification_ledger.json`](docs/research/falsification_ledger.json)은 모멘텀, SEC PIT 펀더멘털, 엄격히 퍼징(Purged)된 인과 ML 9라운드, 176만 건의 Form 4 내부자 거래 공시, 6개 옵션 전략에 걸친 7,974줄의 사전 등록 실험을 보존합니다. 6단계 통계 게이트와 디플레이티드 샤프 비율(DSR) 페널티를 거친 결과, **35개 가설 중 0/35만이 생존(전부 반증)**했습니다.
 - 직접 녹화한 24 MB의 Polymarket L2 호가창과 659건의 실제 정산을 대조한 결과, 유행하던 'Binance 현물 vs 5분 예측 시장 차익거래'는 음(-)의 기대값을 가짐을 입증했습니다(Chainlink 60s TWAP 정산으로 인해 동적 수수료와 역선택을 차감하기 전에도 단일 시점 오판율이 `8.74%`에 달함). 이를 근거로 저속 이벤트 마켓메이킹과 옵션 곡면 프라이싱 중심으로 전면 재구축했습니다.
 
@@ -373,7 +373,7 @@ PrismQuant는 모든 엔지니어링 역량을 표준 API가 개방되고 `T+0` 
 
 ## 문서 안내
 
-- **핵심 가이드 (v0.13.0 · EN / ZH)**: [Asset Inventory (`docs/ASSET_INVENTORY.md`)](docs/ASSET_INVENTORY.md) · [Quick Start (`docs/QUICK_START.md`)](docs/QUICK_START.md) · [Data Specification (`docs/DATA_SPECIFICATION.md`)](docs/DATA_SPECIFICATION.md) · [Agent Integration (`docs/AGENT_INTEGRATION.md`)](docs/AGENT_INTEGRATION.md) · [Disclaimer (`docs/DISCLAIMER.md`)](docs/DISCLAIMER.md) · [Data Sources (`docs/DATA_SOURCES.md`)](docs/DATA_SOURCES.md)
+- **핵심 가이드 (v0.20.0 · EN / ZH)**: [Asset Inventory (`docs/ASSET_INVENTORY.md`)](docs/ASSET_INVENTORY.md) · [Quick Start (`docs/QUICK_START.md`)](docs/QUICK_START.md) · [Data Specification (`docs/DATA_SPECIFICATION.md`)](docs/DATA_SPECIFICATION.md) · [Agent Integration (`docs/AGENT_INTEGRATION.md`)](docs/AGENT_INTEGRATION.md) · [Disclaimer (`docs/DISCLAIMER.md`)](docs/DISCLAIMER.md) · [Data Sources (`docs/DATA_SOURCES.md`)](docs/DATA_SOURCES.md)
 
 - [아키텍처 백서 (`ARCHITECTURE.md`)](ARCHITECTURE.md) · [산업급 퀀트 청사진 (`docs/INDUSTRIAL_QUANT_BLUEPRINT.md`)](docs/INDUSTRIAL_QUANT_BLUEPRINT.md)
 - [보안 및 PrismVault (`SECURITY.md`)](SECURITY.md) · [플러그인 SDK (`docs/PLUGIN_SDK.md`)](docs/PLUGIN_SDK.md) · [플러그인 샌드박스 (`docs/SANDBOX.md`)](docs/SANDBOX.md) · [플러그인 권한 모델 (`docs/PLUGIN_SECURITY.md`)](docs/PLUGIN_SECURITY.md) · [모듈 계층 계약 (`docs/MODULE_CONTRACTS.md`)](docs/MODULE_CONTRACTS.md)

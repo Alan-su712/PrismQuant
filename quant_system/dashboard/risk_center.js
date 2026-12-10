@@ -68,21 +68,44 @@
 
   function _ringSvg(score, level) {
     const s = Math.max(0, Math.min(100, Number(score) || 0));
-    const r = 34;
+    const r = 36;
     const c = 2 * Math.PI * r;
     const offset = c * (1 - s / 100);
     const tone = level === 'critical' ? 'var(--loss)' : (level === 'warn' ? 'var(--warn)' : 'var(--gain)');
+    const glow = level === 'critical' ? 'var(--loss-bg)' : (level === 'warn' ? 'var(--warn-bg)' : 'var(--gain-bg)');
     return `
-      <div class="rc-ring-wrap" aria-label="${_esc(_L('生存安全评分', 'Survival Safety Score'))}: ${s}/100">
-        <svg class="rc-ring-svg" viewBox="0 0 84 84" width="84" height="84" aria-hidden="true">
-          <circle class="rc-ring-track" cx="42" cy="42" r="${r}" />
-          <circle class="rc-ring-fill" cx="42" cy="42" r="${r}" style="stroke:${tone};stroke-dasharray:${c.toFixed(2)};stroke-dashoffset:${offset.toFixed(2)};" />
+      <div class="rc-ring-wrap" style="--rc-ring-glow:${glow};" aria-label="${_esc(_L('生存安全评分', 'Survival Safety Score'))}: ${s}/100">
+        <svg class="rc-ring-svg" viewBox="0 0 88 88" width="88" height="88" aria-hidden="true">
+          <circle class="rc-ring-track" cx="44" cy="44" r="${r}" />
+          <circle class="rc-ring-fill" cx="44" cy="44" r="${r}" style="stroke:${tone};stroke-dasharray:${c.toFixed(2)};stroke-dashoffset:${offset.toFixed(2)};" />
         </svg>
         <div class="rc-ring-val">
           <span class="rc-ring-num">${s}</span>
           <span class="rc-ring-sub">/100</span>
         </div>
       </div>`;
+  }
+
+  function _layerIconSvg(layerKey) {
+    const map = {
+      l1: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/>',
+      l2: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/><circle cx="12" cy="16" r="1"/>',
+      l3: '<path d="M3 12h4l3-7 4 14 3-7h4"/>',
+      l4: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/><path d="M12 12 18 6"/>',
+      l5: '<path d="M12 3l1.8 4.2L18 9l-4.2 1.8L12 15l-1.8-4.2L6 9l4.2-1.8L12 3z"/><path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15z"/>',
+      l6: '<path d="M12 2L4 5v6.09c0 5.05 3.41 9.76 8 10.91 4.59-1.15 8-5.86 8-10.91V5l-8-3z"/><rect x="9" y="10" width="6" height="5" rx="1"/><path d="M10 10V8.5a2 2 0 1 1 4 0V10"/>',
+    };
+    return `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${map[layerKey] || map.l1}</svg>`;
+  }
+
+  function _evIconSvg(category) {
+    if (category === 'kill' || category === 'stop') {
+      return '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="7.86 2 16.14 2 22 7.86 22 16.14 16.14 22 7.86 22 2 16.14 2 7.86 7.86 2"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>';
+    }
+    if (category === 'security') {
+      return '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>';
+    }
+    return '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>';
   }
 
   function _renderMeter(label, valueTxt, limitTxt, pct) {
@@ -92,12 +115,20 @@
       <div class="rc-meter">
         <div class="rc-meter-head">
           <span class="rc-meter-label">${_esc(label)}</span>
-          <span class="rc-meter-val"><b>${_esc(valueTxt)}</b> <span class="muted">/ ${_esc(limitTxt)}</span></span>
+          <span class="rc-meter-val"><b class="tone-${tone}">${_esc(valueTxt)}</b> <span class="muted">/ ${_esc(limitTxt)}</span></span>
         </div>
         <div class="rc-meter-bar" role="progressbar" aria-valuenow="${p}" aria-valuemin="0" aria-valuemax="100">
           <span class="rc-meter-fill tone-${tone}" style="width:${p.toFixed(1)}%"></span>
         </div>
       </div>`;
+  }
+
+  function _renderListRows(items) {
+    return `<div class="rc-list-group">${items.map((it) => `
+      <div class="rc-list-row">
+        <span class="rc-list-k">${_esc(it.k)}</span>
+        <span class="rc-list-v${it.cls ? ' ' + it.cls : ''}"${it.attrs || ''}>${it.raw ? it.v : _esc(it.v)}</span>
+      </div>`).join('')}</div>`;
   }
 
   function _cleanVenueLabel(raw) {
@@ -188,11 +219,13 @@
             </div>
             <div class="rc-btn-row">
               ${isKill
-                ? `<button type="button" class="btn btn-primary rc-act-btn" data-rc-act="resume">${_esc(_L('解除 KILL 恢复运行', 'Resume Trading'))}</button>`
-                : `<button type="button" class="btn btn-kill-quiet rc-act-btn" data-rc-act="kill">${_esc(_L('紧急 KILL 停机', 'Emergency KILL'))}</button>`}
-              <button type="button" class="btn btn-ghost rc-act-btn" data-rc-act="settings-risk">${_esc(_L('完整风控参数', 'Full Risk Settings'))}</button>
-              <button type="button" class="btn btn-ghost rc-act-btn" data-rc-act="settings-vault">${_esc(_L('金库与权限审计', 'Vault & Audit'))}</button>
-              <button type="button" class="btn btn-ghost rc-act-btn" data-rc-act="refresh">${_esc(_RC.loading ? _L('刷新中…', 'Refreshing…') : _L('刷新', 'Refresh'))}</button>
+                ? `<button type="button" class="rc-m3-btn is-primary" data-rc-act="resume">${_esc(_L('解除 KILL 恢复运行', 'Resume Trading'))}</button>`
+                : `<button type="button" class="rc-m3-btn is-danger" data-rc-act="kill">${_esc(_L('紧急 KILL 停机', 'Emergency KILL'))}</button>`}
+              <div class="rc-m3-btn-group">
+                <button type="button" class="rc-m3-btn is-tonal" data-rc-act="settings-risk">${_esc(_L('风控参数', 'Risk Rules'))}</button>
+                <button type="button" class="rc-m3-btn is-tonal" data-rc-act="settings-vault">${_esc(_L('金库审计', 'Vault'))}</button>
+                <button type="button" class="rc-m3-btn is-tonal" data-rc-act="refresh">${_esc(_RC.loading ? _L('刷新中…', 'Syncing…') : _L('刷新', 'Refresh'))}</button>
+              </div>
             </div>
           </div>
         </div>
@@ -235,21 +268,29 @@
 
     // L1 事前硬风控闸门
     const l1Tok = l1.schwab_token_health || {};
-    let l1TokHtml = '';
+    const l1Rows = [
+      { k: _L('最大买卖点差', 'Max Spread'), v: `${l1.max_spread_bps} bps` },
+      { k: _L('报价新鲜度上限', 'Max Quote Age'), v: `${l1.max_quote_age_s} s` },
+      { k: _L('胖手指限价偏离', 'Fat-Finger Cap'), v: _fmtPct(l1.max_limit_deviation_pct, 2) },
+      { k: _L('美股交易时段', 'US Session Mode'), v: String(l1.us_session_mode || '23h').toUpperCase() },
+    ];
     if (showTradfi && l1Tok.configured) {
       let tokLabel = _L('正常', 'OK');
       let tokCls = '';
+      let tokAttrs = '';
       if (l1Tok.status === 'expired') {
         tokLabel = _L('已过期 · 点此重授权', 'Expired · Re-Auth');
-        tokCls = ' style="color:var(--loss);cursor:pointer;text-decoration:underline;" onclick="openSettingsDrawer(\'venue\')"';
+        tokCls = 'is-loss is-link';
+        tokAttrs = ' onclick="openSettingsDrawer(\'venue\')"';
       } else if (l1Tok.status === 'expiring_soon') {
         tokLabel = _L(`剩 ${l1Tok.hours_remaining}h · 去续签`, `${l1Tok.hours_remaining}h left · Renew`);
-        tokCls = ' style="color:var(--warn);cursor:pointer;text-decoration:underline;" onclick="openSettingsDrawer(\'venue\')"';
+        tokCls = 'is-warn is-link';
+        tokAttrs = ' onclick="openSettingsDrawer(\'venue\')"';
       } else if (typeof l1Tok.hours_remaining === 'number') {
         const daysLeft = (l1Tok.hours_remaining / 24).toFixed(1);
         tokLabel = _L(`剩 ${daysLeft} 天`, `${daysLeft}d left`);
       }
-      l1TokHtml = `<div class="rc-kv rc-kv-span2"><span>${_esc(_L('嘉信 OAuth 令牌', 'Schwab OAuth Token'))}</span><b${tokCls}>${_esc(tokLabel)}</b></div>`;
+      l1Rows.push({ k: _L('嘉信 OAuth 令牌', 'Schwab OAuth Token'), v: tokLabel, cls: tokCls, attrs: tokAttrs });
     }
     const l1Badge = l1.kill_switch
       ? `<span class="pill pill-loss">${_esc(_L('已急停', 'HALTED'))}</span>`
@@ -259,21 +300,26 @@
     const l1Html = `
       <article class="card rc-layer-card">
         <div class="rc-layer-head">
-          <div>
-            <span class="rc-layer-tag">L1</span>
-            <h3>${_esc(_L('事前硬风控闸门', 'Pre-Trade Hard Risk Gate'))}</h3>
+          <div class="rc-layer-id">
+            <span class="rc-layer-icon tone-brand">${_layerIconSvg('l1')}</span>
+            <div class="rc-layer-titles">
+              <span class="rc-layer-eyebrow">LAYER 01</span>
+              <h3>${_esc(_L('事前硬风控闸门', 'Pre-Trade Hard Risk Gate'))}</h3>
+            </div>
           </div>
           ${l1Badge}
         </div>
-        <div class="rc-kv-grid">
-          <div class="rc-kv"><span>${_esc(_L('盘中硬止损', 'Hard Stop-Loss'))}</span><b>${_fmtPct(l1.stop_loss_pct, 1)}</b></div>
-          <div class="rc-kv"><span>${_esc(_L('单日停机熔断', 'Daily Circuit'))}</span><b>${_fmtPct(l1.daily_loss_limit_pct, 1)}</b></div>
-          <div class="rc-kv"><span>${_esc(_L('最大买卖点差', 'Max Spread'))}</span><b>${_esc(l1.max_spread_bps)} bps</b></div>
-          <div class="rc-kv"><span>${_esc(_L('报价新鲜度上限', 'Max Quote Age'))}</span><b>${_esc(l1.max_quote_age_s)} s</b></div>
-          <div class="rc-kv"><span>${_esc(_L('胖手指限价偏离', 'Fat-Finger Cap'))}</span><b>${_fmtPct(l1.max_limit_deviation_pct, 2)}</b></div>
-          <div class="rc-kv"><span>${_esc(_L('美股交易时段', 'US Session Mode'))}</span><b>${_esc(String(l1.us_session_mode || '23h').toUpperCase())}</b></div>
-          ${l1TokHtml}
+        <div class="rc-stat-pair">
+          <div class="rc-stat-item">
+            <span class="rc-stat-lbl">${_esc(_L('盘中硬止损', 'Hard Stop-Loss'))}</span>
+            <strong class="rc-stat-val">${_fmtPct(l1.stop_loss_pct, 1)}</strong>
+          </div>
+          <div class="rc-stat-item">
+            <span class="rc-stat-lbl">${_esc(_L('单日停机熔断', 'Daily Circuit'))}</span>
+            <strong class="rc-stat-val">${_fmtPct(l1.daily_loss_limit_pct, 1)}</strong>
+          </div>
         </div>
+        ${_renderListRows(l1Rows)}
       </article>`;
 
     // L2 加密永续合约 7 道保命锁
@@ -281,73 +327,163 @@
     const l2Badge = isAgg
       ? `<span class="pill pill-warn">${_esc(_L('积极进取档', 'Aggressive'))}</span>`
       : `<span class="pill pill-info">${_esc(_L('标准稳健档', 'Standard'))}</span>`;
+    const l2LevTxt = l2.leverage_mode === 'auto'
+      ? `${_L('自动', 'Auto')} · ${_L('荐', 'Rec')} ${l2.recommended_leverage || 3}×`
+      : `${l2.current_leverage}× (${_L('荐', 'Rec')} ${l2.recommended_leverage || 3}×)`;
+    const l2Rows = [
+      { k: _L('极端资金费率锁 (8h)', 'Funding Cap (8h)'), v: _fmtPct(l2.extreme_funding_8h_pct || 0.15, 2) },
+      { k: _L('合约单日回撤锁', 'Perp Daily Stop'), v: _fmtPct(l2.max_daily_drawdown_pct || 5.0, 1) },
+      { k: _L('合约在途持仓', 'Open Perp Pos'), v: String(l2.open_futures_positions ?? 0) },
+      { k: _L('沙盒合约净值', 'Perp Sandbox Eq'), v: _fmtUsd(l2.futures_equity_usd) },
+    ];
+    const l2TradfiRows = [
+      { k: _L('盘前/盘后仓位系数', 'Extended Size Scale'), v: `${Number(l1.extended_position_scale ?? 0.75).toFixed(2)}×` },
+      { k: _L('23H 夜盘仓位系数', 'Overnight Size Scale'), v: `${Number(l1.overnight_position_scale ?? 0.50).toFixed(2)}×` },
+      { k: _L('夜盘点差熔断上限', 'Overnight Spread Cap'), v: `${Number(l1.overnight_max_spread_bps ?? 50)} bps` },
+      { k: _L('集合竞价缓冲护栏', 'Auction Buffer Guard'), v: _L('已启用 · 防跳空滑点', 'Enabled · Anti-Gap') },
+    ];
     const l2Html = showCrypto ? `
       <article class="card rc-layer-card">
         <div class="rc-layer-head">
-          <div>
-            <span class="rc-layer-tag">L2</span>
-            <h3>${_esc(_L('加密合约 7 道保命锁', 'Crypto Perps 7-Lock Guard'))}</h3>
+          <div class="rc-layer-id">
+            <span class="rc-layer-icon tone-warn">${_layerIconSvg('l2')}</span>
+            <div class="rc-layer-titles">
+              <span class="rc-layer-eyebrow">LAYER 02</span>
+              <h3>${_esc(_L('加密合约 7 道保命锁', 'Crypto Perps 7-Lock Guard'))}</h3>
+            </div>
           </div>
           ${l2Badge}
         </div>
-        <div class="rc-kv-grid">
-          <div class="rc-kv"><span>${_esc(_L('杠杆配置', 'Leverage'))}</span><b>${_esc(l2.leverage_mode === 'auto' ? _L('自动动态', 'Auto') : `${l2.current_leverage}×`)} (${_esc(_L('推荐', 'Rec'))} ${l2.recommended_leverage || 3}×)</b></div>
-          <div class="rc-kv"><span>${_esc(_L('强平/止损缓冲比', 'Liq/Stop Buffer'))}</span><b>≥ ${_esc(l2.min_liq_stop_buffer_ratio || 2.2)}×</b></div>
-          <div class="rc-kv"><span>${_esc(_L('极端资金费率锁', 'Funding Cap (8h)'))}</span><b>${_fmtPct(l2.extreme_funding_8h_pct || 0.15, 2)}</b></div>
-          <div class="rc-kv"><span>${_esc(_L('合约单日回撤锁', 'Perp Daily Stop'))}</span><b>${_fmtPct(l2.max_daily_drawdown_pct || 5.0, 1)}</b></div>
-          <div class="rc-kv"><span>${_esc(_L('合约在途持仓', 'Open Perp Pos'))}</span><b>${_esc(l2.open_futures_positions ?? 0)}</b></div>
-          <div class="rc-kv"><span>${_esc(_L('沙盒合约净值', 'Perp Sandbox Eq'))}</span><b>${_fmtUsd(l2.futures_equity_usd)}</b></div>
+        <div class="rc-stat-pair">
+          <div class="rc-stat-item">
+            <span class="rc-stat-lbl">${_esc(_L('杠杆策略', 'Leverage'))}</span>
+            <strong class="rc-stat-val is-sm">${_esc(l2LevTxt)}</strong>
+          </div>
+          <div class="rc-stat-item">
+            <span class="rc-stat-lbl">${_esc(_L('强平/止损缓冲比', 'Liq/Stop Buffer'))}</span>
+            <strong class="rc-stat-val">≥ ${_esc(l2.min_liq_stop_buffer_ratio || 2.2)}×</strong>
+          </div>
         </div>
-        ${l2.leverage_audit_summary ? `<div class="rc-layer-note">${_esc(_locBackend(l2.leverage_audit_summary))}</div>` : ''}
-      </article>` : '';
-
-    // L3 波动率与体制动态降仓
-    const panic = String(l3.panic_level || 'CALM').toUpperCase();
-    const l3Cls = panic === 'BACKWARDATION' ? 'pill-loss' : (panic === 'ELEVATED' ? 'pill-warn' : 'pill-gain');
-    const l3Txt = panic === 'BACKWARDATION'
-      ? _L('恐慌倒挂 · 自动降仓', 'Backwardation · Scaling Down')
-      : (panic === 'ELEVATED' ? _L('波动升温', 'Vol Elevated') : _L('期限结构平静', 'Term Structure Calm'));
-    const l3Html = showTradfi ? `
+        ${_renderListRows(l2Rows)}
+        ${l2.leverage_audit_summary ? `<div class="rc-layer-foot">${_esc(_locBackend(l2.leverage_audit_summary))}</div>` : ''}
+      </article>` : `
       <article class="card rc-layer-card">
         <div class="rc-layer-head">
-          <div>
-            <span class="rc-layer-tag">L3</span>
-            <h3>${_esc(_L('波动率与体制守门', 'Vol Term & Regime Gate'))}</h3>
+          <div class="rc-layer-id">
+            <span class="rc-layer-icon tone-info">${_layerIconSvg('l2')}</span>
+            <div class="rc-layer-titles">
+              <span class="rc-layer-eyebrow">LAYER 02</span>
+              <h3>${_esc(_L('美股 23H 扩展时段保护锁', 'US 23H Extended-Hours Guard'))}</h3>
+            </div>
+          </div>
+          <span class="pill pill-info">${_esc(_L('23H 盘前/夜盘护航', '23H Guarded'))}</span>
+        </div>
+        <div class="rc-stat-pair">
+          <div class="rc-stat-item">
+            <span class="rc-stat-lbl">${_esc(_L('盘前/盘后点差上限', 'Ext Spread Cap'))}</span>
+            <strong class="rc-stat-val">${Number(l1.extended_max_spread_bps ?? 35)} bps</strong>
+          </div>
+          <div class="rc-stat-item">
+            <span class="rc-stat-lbl">${_esc(_L('挂单超时自动撤改', 'Stale Cancel Cycles'))}</span>
+            <strong class="rc-stat-val">${Number(l1.stale_order_cancel_cycles ?? 2)} ${_esc(_L('轮', 'cyc'))}</strong>
+          </div>
+        </div>
+        ${_renderListRows(l2TradfiRows)}
+        <div class="rc-layer-foot">${_esc(_L('非核心常规时段自动收紧点差闸门与夜盘仓位系数，杜绝流动性枯竭插针成交。', 'Extended and overnight sessions automatically tighten spread caps and position sizing to prevent thin-book fills.'))}</div>
+      </article>`;
+
+    // L3 波动率与体制动态降仓（美股与加密全视角 3×2 完整展示，绝不留右下角空缺）
+    const isCryptoOnly = _RC.scope === 'crypto';
+    const panic = String(l3.panic_level || 'CALM').toUpperCase();
+    const l3Cls = panic === 'BACKWARDATION' ? 'pill-loss' : (panic === 'ELEVATED' ? 'pill-warn' : 'pill-gain');
+    const l3IconTone = panic === 'BACKWARDATION' ? 'tone-loss' : (panic === 'ELEVATED' ? 'tone-warn' : 'tone-gain');
+    const l3Txt = isCryptoOnly
+      ? (panic === 'BACKWARDATION'
+        ? _L('极端插针 · 降仓护航', 'Extreme Vol · Scaling Down')
+        : (panic === 'ELEVATED' ? _L('波动升温', 'Crypto Vol Elevated') : _L('加密体制平稳', 'Crypto Regime Calm')))
+      : (panic === 'BACKWARDATION'
+        ? _L('恐慌倒挂 · 自动降仓', 'Backwardation · Scaling Down')
+        : (panic === 'ELEVATED' ? _L('波动升温', 'Vol Elevated') : _L('期限结构平静', 'Term Structure Calm')));
+    const l3Rows = isCryptoOnly
+      ? [
+        { k: _L('加密市场体制 (HMM)', 'Crypto HMM Regime'), v: String(l3.regime_label || 'NORMAL') },
+        { k: _L('加密主执行策略', 'Crypto Strategy'), v: String(l3.crypto_strategy_mode || l3.strategy_mode || 'pure_math_cta') },
+        { k: _L('相关性聚类降权', 'Corr Cluster Damping'), v: _L('已启用 · 防同涨同跌', 'Active · Anti-Cluster') },
+        { k: _L('整点插针流动性避险', 'Hourly Spike Filter'), v: _L('Maker / 限价保护', 'Maker / Limit Guard') },
+      ]
+      : [
+        { k: _L('市场体制状态', 'Market Regime'), v: String(l3.regime_label || 'NORMAL') },
+        { k: _L('当前主策略', 'Active Strategy'), v: String(l3.strategy_mode || '--') },
+        { k: _L('期限结构档位', 'Term Structure'), v: panic },
+      ];
+    const l3Html = `
+      <article class="card rc-layer-card">
+        <div class="rc-layer-head">
+          <div class="rc-layer-id">
+            <span class="rc-layer-icon ${l3IconTone}">${_layerIconSvg('l3')}</span>
+            <div class="rc-layer-titles">
+              <span class="rc-layer-eyebrow">LAYER 03</span>
+              <h3>${_esc(isCryptoOnly ? _L('波动率、资金费率与体制守门', 'Crypto Vol, Carry & Regime Gate') : _L('波动率与体制守门', 'Vol Term & Regime Gate'))}</h3>
+            </div>
           </div>
           <span class="pill ${l3Cls}">${_esc(l3Txt)}</span>
         </div>
-        <div class="rc-kv-grid">
-          <div class="rc-kv"><span>${_esc(_L('仓位缩放乘数', 'Size Multiplier'))}</span><b>${Number(l3.size_multiplier ?? 1).toFixed(2)}×</b></div>
-          <div class="rc-kv"><span>${_esc(_L('VIX 期限比', 'VIX Term Ratio'))}</span><b>${l3.term_ratio != null ? Number(l3.term_ratio).toFixed(3) : '--'}</b></div>
-          <div class="rc-kv"><span>${_esc(_L('市场体制状态', 'Market Regime'))}</span><b>${_esc(l3.regime_label || 'NORMAL')}</b></div>
-          <div class="rc-kv"><span>${_esc(_L('当前主策略', 'Active Strategy'))}</span><b>${_esc(l3.strategy_mode || '--')}</b></div>
+        <div class="rc-stat-pair">
+          <div class="rc-stat-item">
+            <span class="rc-stat-lbl">${_esc(_L('仓位缩放乘数', 'Size Multiplier'))}</span>
+            <strong class="rc-stat-val">${Number(l3.size_multiplier ?? 1).toFixed(2)}×</strong>
+          </div>
+          <div class="rc-stat-item">
+            <span class="rc-stat-lbl">${_esc(isCryptoOnly ? _L('资金费率熔断阈值', 'Funding Carry Cap') : _L('VIX 期限比', 'VIX Term Ratio'))}</span>
+            <strong class="rc-stat-val">${isCryptoOnly ? _fmtPct(l2.extreme_funding_8h_pct || 0.15, 2) : (l3.term_ratio != null ? Number(l3.term_ratio).toFixed(3) : '--')}</strong>
+          </div>
         </div>
-        ${l3.regime_detail ? `<div class="rc-layer-note">${_esc(_locBackend(l3.regime_detail))}</div>` : ''}
-      </article>` : '';
+        ${_renderListRows(l3Rows)}
+        <div class="rc-layer-foot">${_esc(isCryptoOnly
+          ? _L('结合波动率目标倒数加权、跨币种相关性降权与资金费率极值过滤，动态压制高危行情敞口。', 'Combines Volatility Targeting, cross-coin correlation damping, and funding carry caps to suppress tail risk.')
+          : (l3.regime_detail ? _locBackend(l3.regime_detail) : _L('波动率与隐含期限结构平稳，维持基准仓位系数。', 'Volatility term structure calm; baseline sizing active.')))}</div>
+      </article>`;
 
     // L4 实盘持仓只读风控雷达 & 生存纪律
     const alertCnt = Number(l4.radar_alert_count || 0);
     const l4Cls = alertCnt > 0 ? 'pill-warn' : 'pill-gain';
+    const l4Rows = [
+      { k: _L('实盘只读净值', 'Live Read-Only Eq'), v: l4.radar_equity_usd != null ? _fmtUsd(l4.radar_equity_usd) : _L('未连实盘', 'Not Connected') },
+      { k: _L('实盘融资借款', 'Live Margin Debt'), v: _fmtUsd(l4.radar_margin_usd ?? 0) },
+      { k: _L('雷达告警状态', 'Radar Alerts'), v: alertCnt > 0 ? _L(`${alertCnt} 项待核查`, `${alertCnt} Active`) : _L('零异常', 'All Clear'), cls: alertCnt > 0 ? 'is-warn' : 'is-gain' },
+    ];
     const l4Html = `
       <article class="card rc-layer-card">
         <div class="rc-layer-head">
-          <div>
-            <span class="rc-layer-tag">L4</span>
-            <h3>${_esc(_L('实盘雷达与生存纪律', 'Live Radar & Survival Discipline'))}</h3>
+          <div class="rc-layer-id">
+            <span class="rc-layer-icon ${alertCnt > 0 ? 'tone-warn' : 'tone-gain'}">${_layerIconSvg('l4')}</span>
+            <div class="rc-layer-titles">
+              <span class="rc-layer-eyebrow">LAYER 04</span>
+              <h3>${_esc(_L('实盘雷达与生存纪律', 'Live Radar & Survival Discipline'))}</h3>
+            </div>
           </div>
           <span class="pill ${l4Cls}">${alertCnt > 0 ? _esc(`${alertCnt} ${_L('条预警', 'Alerts')}`) : _esc(_L('0 条红警', '0 Alerts'))}</span>
         </div>
-        <div class="rc-kv-grid">
-          <div class="rc-kv"><span>${_esc(_L('生存容错评分', 'Survival Score'))}</span><b>${_esc(l4.survival_score ?? 85)} / 100</b></div>
-          <div class="rc-kv"><span>${_esc(_L('有效分散度', 'Effective N'))}</span><b>${l4.effective_n != null ? Number(l4.effective_n).toFixed(2) : '--'}</b></div>
-          <div class="rc-kv"><span>${_esc(_L('实盘只读净值', 'Live Read-Only Eq'))}</span><b>${l4.radar_equity_usd != null ? _fmtUsd(l4.radar_equity_usd) : _L('未连实盘', 'Not Connected')}</b></div>
-          <div class="rc-kv"><span>${_esc(_L('实盘融资借款', 'Live Margin Debt'))}</span><b>${_fmtUsd(l4.radar_margin_usd ?? 0)}</b></div>
+        <div class="rc-stat-pair">
+          <div class="rc-stat-item">
+            <span class="rc-stat-lbl">${_esc(_L('生存容错评分', 'Survival Score'))}</span>
+            <strong class="rc-stat-val">${_esc(l4.survival_score ?? 85)}<small>/100</small></strong>
+          </div>
+          <div class="rc-stat-item">
+            <span class="rc-stat-lbl">${_esc(_L('有效分散度 N_eff', 'Effective N'))}</span>
+            <strong class="rc-stat-val">${l4.effective_n != null ? Number(l4.effective_n).toFixed(2) : '--'}</strong>
+          </div>
         </div>
-        ${l4.survival_headline ? `<div class="rc-layer-note">${_esc(_locBackend(l4.survival_headline))}</div>` : ''}
+        ${_renderListRows(l4Rows)}
+        <div class="rc-layer-foot">${_esc(l4.survival_headline ? _locBackend(l4.survival_headline) : _L('持续扫描集中度、相关性与单票回撤风险。', 'Continuously tracking concentration, correlation & tail risk.'))}</div>
       </article>`;
 
     // L5 AI 新闻风险红绿灯
     const counts = l5.counts || { green: 0, yellow: 0, red: 0 };
+    const cG = Number(counts.green || 0);
+    const cY = Number(counts.yellow || 0);
+    const cR = Number(counts.red || 0);
+    const cTot = Math.max(1, cG + cY + cR);
     const llmOff = !l5.enabled;
     const ollamaOffline = l5.enabled && l5.provider === 'ollama' && l5.reachable === false;
     const l5Badge = llmOff
@@ -357,25 +493,36 @@
         : (l5.configured
           ? `<span class="pill pill-gain">${_esc(`${l5.provider} · ${_L('已就绪', 'Ready')}`)}</span>`
           : `<span class="pill pill-loss">${_esc(`${l5.provider} · ${_L('未配置', 'Missing Key')}`)}</span>`));
+    const l5Rows = [
+      { k: _L('推理模型', 'Model'), v: String(l5.model || '--') },
+      { k: _L('本月 AI 预算消耗', 'Budget Used'), v: `$${Number(l5.spent_usd || 0).toFixed(3)} / $${Number(l5.cap_usd || 10).toFixed(0)}` },
+    ];
     const l5Html = `
       <article class="card rc-layer-card">
         <div class="rc-layer-head">
-          <div>
-            <span class="rc-layer-tag">L5</span>
-            <h3>${_esc(_L('AI 新闻风险红绿灯', 'AI News Risk Traffic-Light'))}</h3>
+          <div class="rc-layer-id">
+            <span class="rc-layer-icon tone-turbo">${_layerIconSvg('l5')}</span>
+            <div class="rc-layer-titles">
+              <span class="rc-layer-eyebrow">LAYER 05</span>
+              <h3>${_esc(_L('AI 新闻风险红绿灯', 'AI News Risk Traffic-Light'))}</h3>
+            </div>
           </div>
           ${l5Badge}
         </div>
-        <div class="rc-lights-summary">
-          <span class="pill pill-gain">${_esc(_L('绿灯放行', 'Green'))} <b>${counts.green || 0}</b></span>
-          <span class="pill pill-warn">${_esc(_L('黄灯减半', 'Yellow'))} <b>${counts.yellow || 0}</b></span>
-          <span class="pill pill-loss">${_esc(_L('红灯禁买', 'Red'))} <b>${counts.red || 0}</b></span>
+        <div class="rc-traffic-block">
+          <div class="rc-traffic-nums">
+            <div class="rc-traffic-col tone-gain"><span>${_esc(_L('绿灯放行', 'Green'))}</span><strong>${cG}</strong></div>
+            <div class="rc-traffic-col tone-warn"><span>${_esc(_L('黄灯减半', 'Yellow'))}</span><strong>${cY}</strong></div>
+            <div class="rc-traffic-col tone-loss"><span>${_esc(_L('红灯禁买', 'Red'))}</span><strong>${cR}</strong></div>
+          </div>
+          <div class="rc-traffic-bar" aria-hidden="true">
+            ${cG > 0 ? `<span class="seg-gain" style="width:${(cG / cTot * 100).toFixed(1)}%"></span>` : ''}
+            ${cY > 0 ? `<span class="seg-warn" style="width:${(cY / cTot * 100).toFixed(1)}%"></span>` : ''}
+            ${cR > 0 ? `<span class="seg-loss" style="width:${(cR / cTot * 100).toFixed(1)}%"></span>` : ''}
+          </div>
         </div>
-        <div class="rc-kv-grid">
-          <div class="rc-kv"><span>${_esc(_L('模型', 'Model'))}</span><b>${_esc(l5.model || '--')}</b></div>
-          <div class="rc-kv"><span>${_esc(_L('AI 预算消耗', 'Budget Used'))}</span><b>$${Number(l5.spent_usd || 0).toFixed(3)} / $${Number(l5.cap_usd || 10).toFixed(0)}</b></div>
-        </div>
-        <div class="rc-layer-note">${_esc(_L('AI 红灯仅拦截新开仓，永不阻断保护性卖出止损。', 'AI red lights only block new entries and never block protective exits.'))}</div>
+        ${_renderListRows(l5Rows)}
+        <div class="rc-layer-foot">${_esc(_L('AI 红灯仅拦截新开仓，永不阻断保护性卖出止损。', 'AI red lights only block new entries and never block protective exits.'))}</div>
       </article>`;
 
     // L6 金库与不可变实盘红线
@@ -388,21 +535,33 @@
           : `<span class="pill pill-gain">${_esc(_L('已解封就绪', 'Unsealed'))}</span>`));
     const pDays = Number(l6.paper_days || 0);
     const pMinDays = Number(imm.min_paper_days || 90);
+    const l6Rows = [
+      { k: _L('模拟验收进度', 'Paper Soak'), v: `${pDays} / ${pMinDays} ${_L('天', 'd')}` },
+      { k: _L('双因子 TOTP', '2FA TOTP'), v: l6.totp_enrolled ? _L('已启用', 'Enabled') : _L('未绑定', 'Not Set'), cls: l6.totp_enrolled ? 'is-gain' : '' },
+    ];
     const l6Html = `
       <article class="card rc-layer-card">
         <div class="rc-layer-head">
-          <div>
-            <span class="rc-layer-tag">L6</span>
-            <h3>${_esc(_L('金库与不可变实盘红线', 'Vault & Immutable Live Locks'))}</h3>
+          <div class="rc-layer-id">
+            <span class="rc-layer-icon tone-gain">${_layerIconSvg('l6')}</span>
+            <div class="rc-layer-titles">
+              <span class="rc-layer-eyebrow">LAYER 06</span>
+              <h3>${_esc(_L('金库与不可变实盘红线', 'Vault & Immutable Live Locks'))}</h3>
+            </div>
           </div>
           ${vaultBadge}
         </div>
-        <div class="rc-kv-grid">
-          <div class="rc-kv"><span>${_esc(_L('实盘试水硬上限', 'Live Pilot Cap'))}</span><b>≤ $${Number(imm.max_live_capital_usd || 100).toFixed(0)}</b></div>
-          <div class="rc-kv"><span>${_esc(_L('实盘融资红线', 'Live Margin'))}</span><b>${Number(imm.zero_margin_ratio || 1).toFixed(1)}× (${_esc(_L('零融资', 'Zero Margin'))})</b></div>
-          <div class="rc-kv"><span>${_esc(_L('模拟验收进度', 'Paper Soak'))}</span><b>${pDays} / ${pMinDays} ${_esc(_L('天', 'd'))}</b></div>
-          <div class="rc-kv"><span>${_esc(_L('双因子 TOTP', '2FA TOTP'))}</span><b>${l6.totp_enrolled ? _esc(_L('已启用', 'Enabled')) : _esc(_L('未绑定', 'Not Set'))}</b></div>
+        <div class="rc-stat-pair">
+          <div class="rc-stat-item">
+            <span class="rc-stat-lbl">${_esc(_L('实盘试水硬上限', 'Live Pilot Cap'))}</span>
+            <strong class="rc-stat-val">≤ $${Number(imm.max_live_capital_usd || 100).toFixed(0)}</strong>
+          </div>
+          <div class="rc-stat-item">
+            <span class="rc-stat-lbl">${_esc(_L('实盘融资红线', 'Live Margin'))}</span>
+            <strong class="rc-stat-val">${Number(imm.zero_margin_ratio || 1).toFixed(1)}× <small>${_esc(_L('零融资', 'Zero'))}</small></strong>
+          </div>
         </div>
+        ${_renderListRows(l6Rows)}
         <div class="rc-immutable-tag">${_esc(_L('不可变硬锁', 'IMMUTABLE'))} · ${_esc(_L('底层代码硬锁，前端与 AI 均无法绕过', 'Hard-coded invariant, non-bypassable by UI or AI'))}</div>
       </article>`;
 
@@ -510,29 +669,51 @@
             : _fmtTime(ev.latestTime);
           return `
             <div class="rc-ev-item tone-${meta.tone}">
-              <div class="rc-ev-head">
-                <span class="pill ${meta.cls}">${_esc(_L(meta.cn, meta.en))}</span>
-                ${ev.symbol ? `<b class="rc-ev-sym">${_esc(ev.symbol)}</b>` : ''}
-                ${ev.count > 1 ? `<span class="rc-ev-repeat">×${ev.count}</span>` : ''}
-                <span class="rc-ev-time">${_esc(timeLabel)}</span>
+              <span class="rc-ev-badge-icon tone-${meta.tone}">${_evIconSvg(ev.category)}</span>
+              <div class="rc-ev-body">
+                <div class="rc-ev-head">
+                  <span class="pill ${meta.cls}">${_esc(_L(meta.cn, meta.en))}</span>
+                  ${ev.symbol ? `<b class="rc-ev-sym">${_esc(ev.symbol)}</b>` : ''}
+                  ${ev.count > 1 ? `<span class="rc-ev-repeat">×${ev.count}</span>` : ''}
+                  <span class="rc-ev-time">${_esc(timeLabel)}</span>
+                </div>
+                <div class="rc-ev-msg">${_esc(ev.message)}</div>
               </div>
-              <div class="rc-ev-msg">${_esc(ev.message)}</div>
             </div>`;
         }).join('')
-      : `<div class="rc-safe-empty compact">
-           <div class="rc-safe-shield" aria-hidden="true">
-             <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-               <circle cx="12" cy="12" r="9"/>
+      : `<div class="rc-ev-clear-bar">
+           <span class="rc-ev-badge-icon tone-gain" aria-hidden="true">
+             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+               <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
                <path d="m9 12 2 2 4-4"/>
              </svg>
+           </span>
+           <div class="rc-ev-clear-copy">
+             <strong>${_esc(_L('风控事件流平静无异常', 'Audit Stream Clear'))}</strong>
+             <span>${_esc(_L('近期无匹配的风控拦截或告警事件，所有硬闸门正常守卫中。', 'No matching risk blocks or alerts recorded recently; all hard gates active.'))}</span>
            </div>
-           <div class="rc-safe-title">${_esc(_L('风控事件流平静无异常', 'Audit Stream Clear'))}</div>
-           <p class="rc-safe-desc">${_esc(_L('近期无匹配的风控拦截或告警事件，系统运行平稳。', 'No matching risk blocks or alerts recorded recently.'))}</p>
          </div>`;
 
     return `
-      <section class="rc-split-grid">
-        <div class="card rc-panel">
+      <section class="rc-stack">
+        <div class="card rc-panel rc-events-panel">
+          <div class="rc-panel-head">
+            <div class="rc-panel-head-copy">
+              <h3>${_esc(_L('风控拦截与审计事件流', 'Risk Intercept & Audit Stream'))}</h3>
+              <p class="rc-panel-sub">${_esc(_L('直接聚合本地运行日志中的拒单、止损、熔断与金库操作 · 高度随事件数自适应', 'Aggregated live blocks, stops, halts & vault events · Auto-sized with zero empty space'))}</p>
+            </div>
+            <div class="rc-chips">
+              ${evChip('all', _L('全部', 'All'))}
+              ${evChip('reject', _L('拒单拦截', 'Blocks'))}
+              ${evChip('stop', _L('止损熔断', 'Stops'))}
+              ${evChip('kill', _L('急停', 'KILL'))}
+              ${evChip('security', _L('安全', 'Security'))}
+            </div>
+          </div>
+          <div class="rc-ev-list">${evList}</div>
+        </div>
+
+        <div class="card rc-panel rc-exposure-panel">
           <div class="rc-panel-head">
             <div class="rc-panel-head-copy">
               <h3>${_esc(_L('单票敞口集中度 & AI 红绿灯矩阵', 'Exposure Concentration & AI Traffic-Light Matrix'))}</h3>
@@ -547,23 +728,6 @@
             </div>
           </div>
           ${expBodyHtml}
-        </div>
-
-        <div class="card rc-panel">
-          <div class="rc-panel-head">
-            <div class="rc-panel-head-copy">
-              <h3>${_esc(_L('风控拦截与审计事件流', 'Risk Intercept & Audit Stream'))}</h3>
-              <p class="rc-panel-sub">${_esc(_L('直接聚合本地运行日志中的拒单、止损、熔断与金库操作', 'Aggregated live blocks, stops, halts, and vault events from local journal'))}</p>
-            </div>
-            <div class="rc-chips">
-              ${evChip('all', _L('全部', 'All'))}
-              ${evChip('reject', _L('拒单拦截', 'Blocks'))}
-              ${evChip('stop', _L('止损熔断', 'Stops'))}
-              ${evChip('kill', _L('急停', 'KILL'))}
-              ${evChip('security', _L('安全', 'Security'))}
-            </div>
-          </div>
-          <div class="rc-ev-list">${evList}</div>
         </div>
       </section>`;
   }

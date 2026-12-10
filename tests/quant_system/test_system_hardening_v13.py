@@ -180,7 +180,7 @@ def test_dashboard_server_gzip_etag_version_hash_sse_and_shadow_api(tmp_path: Pa
         with urllib.request.urlopen(f"{base}/", timeout=5) as resp:
             html = resp.read().decode("utf-8")
             assert re.search(r'/static/styles\.css\?v=[0-9a-f]{8}', html)
-            assert re.search(r'/static/frontier_lab\.js\?v=[0-9a-f]{8}', html)
+            assert re.search(r'/static/risk_center\.js\?v=[0-9a-f]{8}', html)
             assert re.search(r'/static/settings_extras\.js\?v=[0-9a-f]{8}', html)
 
         # 2) Gzip 压缩 + ETag 304 协商
@@ -285,7 +285,7 @@ def test_frontend_architecture_and_license_hygiene_guards() -> None:
 
     # 3) app_panels.js 拆包体量护栏
     assert (DASHBOARD_DIR / "app_panels.js").stat().st_size < 520_000
-    assert (DASHBOARD_DIR / "frontier_lab.js").stat().st_size > 20_000
+    assert (DASHBOARD_DIR / "risk_center.js").stat().st_size > 20_000
     assert (DASHBOARD_DIR / "settings_extras.js").stat().st_size > 20_000
 
     # 4) Apache License 2.0 全栈协议统一（无 MIT License 误写残留）

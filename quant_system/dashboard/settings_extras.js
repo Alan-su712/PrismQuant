@@ -38,8 +38,8 @@ function renderAgentHubOverview(data) {
 
   const kpiAgents = document.getElementById('ahKpiAgents');
   const kpiAgentsSub = document.getElementById('ahKpiAgentsSub');
-  if (kpiAgents) kpiAgents.textContent = String(clients.length || 7);
-  if (kpiAgentsSub) kpiAgentsSub.textContent = loc(`本机已检出 ${detectedClients} 端 · STDIO MCP`, `${detectedClients} detected on PATH · MCP`);
+  if (kpiAgents) kpiAgents.textContent = String(clients.length || 10);
+  if (kpiAgentsSub) kpiAgentsSub.textContent = loc(`本机已检出 ${detectedClients} 端 · STDIO MCP`, `${detectedClients} detected locally · MCP`);
 
   const kpiTools = document.getElementById('ahKpiTools');
   const kpiToolsSub = document.getElementById('ahKpiToolsSub');
@@ -234,8 +234,9 @@ function renderAgentClientPreview() {
   const allowPw = !!document.getElementById('ahAllowPaperWrite')?.checked;
   const metaEl = document.getElementById('ahClientMeta');
   if (metaEl) {
-    const det = cur.detected_on_path ? loc('本机已探测到 CLI', 'Detected on PATH') : loc('手动复制或一键导出接入', 'Copy or export config');
-    metaEl.textContent = `${cur.label} (${cur.badge}) · ${cur.filename} · ${det}`;
+    const det = cur.detected_on_path ? loc('本机已探测到', 'Detected locally') : loc('手动复制或一键导出接入', 'Copy or export config');
+    const pathPart = cur.config_path_hint ? ` · ${loc('目标路径', 'Target')}: ${cur.config_path_hint}` : '';
+    metaEl.textContent = `${cur.label} (${cur.badge}) · ${cur.filename}${pathPart} · ${det}`;
   }
   const pre = document.getElementById('ahClientConfigPre');
   if (pre) pre.textContent = allowPw ? cur.config_paper_write : cur.config_readonly;
@@ -1214,4 +1215,213 @@ document.addEventListener('click', (ev) => {
     closeSettingsSearchDrop();
   }
 });
+
+/* ==================== 自定义 / 第三方 .py 策略插件管理 ==================== */
+function _customStratSetFb(ok, msg) {
+  const el = document.getElementById('customStratFeedback');
+  if (!el) return;
+  el.textContent = String(msg || '');
+  el.className = 'cfg-feedback ' + (msg ? (ok ? 'ok' : 'err') : '');
+  el.style.display = msg ? 'block' : 'none';
+}
+
+function renderCustomStrategiesList(payload) {
+  const box = document.getElementById('customStratListBox');
+  if (!box) return;
+  const loaded = Array.isArray(payload?.loaded) ? payload.loaded : [];
+  const rejected = Array.isArray(payload?.rejected) ? payload.rejected : [];
+  const dirPath = String(payload?.directory || 'runtime/user_strategies');
+
+  const parts = [];
+  if (!loaded.length && !rejected.length) {
+    parts.push(
+      `<div style="font-size:11.8px;color:var(--muted);padding:6px 2px;">${escapeHtml(loc(
+        `当前尚未导入第三方 .py 策略。可直接点击上方「上传 .py 策略」或将策略文件放入本机目录：${dirPath}`,
+        `No custom .py strategies imported yet. Upload a .py file above or place files in: ${dirPath}`
+      ))}</div>`
+    );
+  } else {
+    loaded.forEach((item) => {
+      const syms = Array.isArray(item.universe) ? item.universe.slice(0, 6).join(', ') : '';
+      parts.push(
+        `<div class="strat-card" style="padding:10px 14px;">` +
+        `<div style="min-width:0;flex:1;">` +
+        `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-weight:700;font-size:12.5px;color:var(--ink);">` +
+        `<span>${escapeHtml(item.name || item.id)}</span>` +
+        `<span class="pill pill-info">${escapeHtml(item.id)}</span>` +
+        `<span class="pill pill-gain">${escapeHtml(loc('AST 安检通过', 'AST Passed'))}</span>` +
+        `<span class="pill pill-mute">${escapeHtml(item.file || '')}</span>` +
+        `</div>` +
+        `<div style="font-size:11.5px;color:var(--ink-2);margin-top:3px;">${escapeHtml(item.summary || '')}</div>` +
+        `<div class="strat-meta">${escapeHtml(loc(
+          `默认标的：${syms || '动态'} · 最大槽位 ${item.max_positions || 3} · 单票上限 ${Math.round((item.max_position_pct || 0.4) * 100)}%`,
+          `Symbols: ${syms || 'Dynamic'} · Slots ${item.max_positions || 3} · Cap ${Math.round((item.max_position_pct || 0.4) * 100)}%`
+        ))}</div>` +
+        `</div>` +
+        `<div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">` +
+        `<button type="button" class="btn btn-primary" style="font-size:11.5px;padding:4px 10px;" onclick="activateStrategy('${escapeHtml(item.id)}')">${escapeHtml(loc('切换启用', 'Activate'))}</button>` +
+        `<button type="button" class="btn btn-danger" style="font-size:11.5px;padding:4px 10px;" onclick="deleteCustomStrategyUI('${escapeHtml(item.id)}')">${escapeHtml(loc('删除', 'Delete'))}</button>` +
+        `</div>` +
+        `</div>`
+      );
+    });
+    rejected.forEach((rej) => {
+      const vlist = Array.isArray(rej.violations) ? rej.violations : [];
+      const firstMsg = vlist[0] ? `L${vlist[0].line || 1}: ${vlist[0].message || vlist[0].code}` : loc('未通过 AST 校验', 'AST audit failed');
+      parts.push(
+        `<div class="strat-card" style="padding:10px 14px;border-color:var(--loss-bd);background:var(--loss-bg);">` +
+        `<div style="min-width:0;flex:1;">` +
+        `<div style="display:flex;align-items:center;gap:6px;font-weight:700;font-size:12px;color:var(--loss);">` +
+        `<span>${escapeHtml(rej.file || 'unknown.py')}</span>` +
+        `<span class="pill pill-loss">${escapeHtml(loc('AST 已拦截', 'AST Blocked'))}</span>` +
+        `</div>` +
+        `<div style="font-size:11.5px;color:var(--ink-2);margin-top:3px;">${escapeHtml(firstMsg)}</div>` +
+        `</div>` +
+        `</div>`
+      );
+    });
+  }
+  box.innerHTML = parts.join('');
+}
+
+async function loadCustomStrategiesUI() {
+  try {
+    const res = await fetch('/api/strategies/custom', { cache: 'no-store' });
+    const data = await readJsonSafe(res);
+    if (res.ok && data) {
+      renderCustomStrategiesList(data);
+    }
+  } catch (_) {}
+}
+
+function toggleCustomStrategyEditor(forceOpen) {
+  const wrap = document.getElementById('customStratEditorWrap');
+  if (!wrap) return;
+  const next = typeof forceOpen === 'boolean' ? forceOpen : (wrap.style.display === 'none' || !wrap.style.display);
+  wrap.style.display = next ? 'flex' : 'none';
+}
+
+async function downloadCustomStrategyTemplate() {
+  try {
+    const res = await fetch('/api/strategies/custom/template', { cache: 'no-store' });
+    const data = await readJsonSafe(res);
+    if (!res.ok || !data.code) throw new Error(data.error || ('HTTP ' + res.status));
+    const blob = new Blob([data.code], { type: 'text/x-python;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = data.filename || 'custom_vol_momentum_demo.py';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    _customStratSetFb(true, loc('已下载标准策略模板，可修改后直接上传导入。', 'Template downloaded. Customize and upload anytime.'));
+  } catch (err) {
+    _customStratSetFb(false, loc('下载模板失败：', 'Template download failed: ') + err);
+  }
+}
+
+async function fillCustomStrategyTemplate() {
+  try {
+    const res = await fetch('/api/strategies/custom/template', { cache: 'no-store' });
+    const data = await readJsonSafe(res);
+    if (!res.ok || !data.code) throw new Error(data.error || ('HTTP ' + res.status));
+    const fnEl = document.getElementById('customStratFilename');
+    const codeEl = document.getElementById('customStratCode');
+    if (fnEl) fnEl.value = data.filename || 'custom_vol_momentum_demo.py';
+    if (codeEl) codeEl.value = data.code;
+    toggleCustomStrategyEditor(true);
+    _customStratSetFb(true, loc('已填入示例模板源码，点击「AST 安检并导入」即可加载。', 'Template loaded into editor. Click "AST Audit & Import".'));
+  } catch (err) {
+    _customStratSetFb(false, loc('读取模板失败：', 'Failed to load template: ') + err);
+  }
+}
+
+async function _uploadCustomStrategyPayload(filename, code) {
+  _customStratSetFb(true, loc('正在执行 AST 安全沙箱与防未来函数安检…', 'Running AST sandbox & anti-lookahead audit...'));
+  try {
+    const { res, data } = await postJsonApi('/api/strategies/custom/upload', { filename, code });
+    if (!res.ok || !data.ok) {
+      const vlist = Array.isArray(data?.violations) ? data.violations : [];
+      const detail = vlist.slice(0, 3).map((v) => `L${v.line || 1}: ${v.message || v.code}`).join(' | ');
+      _customStratSetFb(false, (data?.error || loc('导入被拒绝', 'Import rejected')) + (detail ? ' — ' + detail : ''));
+      return false;
+    }
+    renderCustomStrategiesList(data.custom || {});
+    _customStratSetFb(
+      true,
+      loc(
+        `导入成功！策略「${data.strategy?.name || data.file}」已通过 AST 安检并热注册进策略库。`,
+        `Imported "${data.strategy?.name || data.file}". AST audit passed and hot-registered.`
+      )
+    );
+    if (typeof loadSettingsIntoDrawer === 'function') await loadSettingsIntoDrawer();
+    return true;
+  } catch (err) {
+    _customStratSetFb(false, loc('导入请求失败：', 'Upload request failed: ') + err);
+    return false;
+  }
+}
+
+function handleCustomStrategyFilePick(ev) {
+  const input = ev && ev.target;
+  const file = input && input.files && input.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = async () => {
+    const code = String(reader.result || '');
+    await _uploadCustomStrategyPayload(file.name, code);
+    if (input) input.value = '';
+  };
+  reader.onerror = () => {
+    _customStratSetFb(false, loc('读取本地 .py 文件失败。', 'Failed to read local .py file.'));
+  };
+  reader.readAsText(file, 'utf-8');
+}
+
+async function submitCustomStrategyCode() {
+  const filename = (document.getElementById('customStratFilename')?.value || 'my_custom_strategy.py').trim();
+  const code = document.getElementById('customStratCode')?.value || '';
+  if (!code.trim()) {
+    _customStratSetFb(false, loc('请先粘贴或填入策略 Python 代码。', 'Please paste or fill Python strategy code first.'));
+    return;
+  }
+  const ok = await _uploadCustomStrategyPayload(filename, code);
+  if (ok) toggleCustomStrategyEditor(false);
+}
+
+async function reloadCustomStrategiesUI() {
+  try {
+    const { res, data } = await postJsonApi('/api/strategies/custom/reload', {});
+    if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+    renderCustomStrategiesList(data);
+    _customStratSetFb(
+      true,
+      loc(
+        `目录扫描完成：已加载 ${data.loaded_count || 0} 个自定义策略，拦截 ${data.rejected_count || 0} 个异常文件。`,
+        `Rescan complete: ${data.loaded_count || 0} loaded, ${data.rejected_count || 0} blocked.`
+      )
+    );
+    if (typeof loadSettingsIntoDrawer === 'function') await loadSettingsIntoDrawer();
+  } catch (err) {
+    _customStratSetFb(false, loc('扫描失败：', 'Rescan failed: ') + err);
+  }
+}
+
+async function deleteCustomStrategyUI(strategyId) {
+  if (!strategyId) return;
+  try {
+    const { res, data } = await postJsonApi('/api/strategies/custom/delete', { strategy_id: strategyId });
+    if (!res.ok || !data.ok) throw new Error(data.error || ('HTTP ' + res.status));
+    renderCustomStrategiesList(data.custom || {});
+    _customStratSetFb(
+      true,
+      loc(`已卸载并删除自定义策略：${strategyId}`, `Removed custom strategy: ${strategyId}`)
+    );
+    if (typeof loadSettingsIntoDrawer === 'function') await loadSettingsIntoDrawer();
+  } catch (err) {
+    _customStratSetFb(false, loc('删除失败：', 'Delete failed: ') + err);
+  }
+}
+
 

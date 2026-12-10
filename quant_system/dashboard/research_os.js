@@ -31,6 +31,8 @@
     warehouse: null,
     csData: null,
     ctaData: null,
+    crossMarketData: null,
+    parityAuditData: null,
     llmAuditData: null,
     dispatcherStatus: null,
     dispatcherPollTimer: null,
@@ -43,6 +45,11 @@
     corrData: null,
     regimeData: null,
     simData: null,
+    simStartDate: '',
+    simEndDate: '',
+    simAvailRange: null,
+    simPresetDays: 'all',
+    simLastRttMs: 0,
     savedRuns: [],
     loading: {},
     vpChannels: {
@@ -1176,14 +1183,26 @@
 
     const kpiStrip = document.getElementById('rosFactorKpiStrip');
     const bareItems = [
-      { k: 'COMPASS SCORE', v: `${_fmtNum(comp.score, 1)}/100`, cls: Number(comp.score) >= 70 ? 'pos' : '' },
+      { k: _L('罗盘综合分', 'COMPASS SCORE'), v: `${_fmtNum(comp.score, 1)}/100`, cls: Number(comp.score) >= 70 ? 'pos' : '' },
       { k: 'RANKIC', v: (m.rank_ic >= 0 ? '+' : '') + _fmtNum(m.rank_ic, 4), cls: Math.abs(m.rank_ic) >= 0.03 ? 'pos' : '' },
       { k: 'RANKICIR', v: _fmtNum(m.rank_icir, 3), cls: Math.abs(m.rank_icir) >= 0.5 ? 'pos' : '' },
-      { k: 'NEFF T-STAT', v: _fmtNum(m.neff_t_stat, 2), cls: Math.abs(m.neff_t_stat) >= 1.6 ? 'pos' : '' },
-      { k: 'HIT MONO', v: _fmtNum(m.hit_rate_monotonicity, 3), cls: Math.abs(m.hit_rate_monotonicity) >= 0.7 ? 'pos' : '' },
-      { k: 'Q5-Q1 SPREAD', v: `${m.top_bottom_spread_bps >= 0 ? '+' : ''}${_fmtNum(m.top_bottom_spread_bps, 2)} bp`, cls: m.top_bottom_spread_bps > 0 ? 'pos' : 'neg' },
+      { k: _L('有效样本 t 值', 'NEFF T-STAT'), v: _fmtNum(m.neff_t_stat, 2), cls: Math.abs(m.neff_t_stat) >= 1.6 ? 'pos' : '' },
+      { k: _L('单调性', 'HIT MONO'), v: _fmtNum(m.hit_rate_monotonicity, 3), cls: Math.abs(m.hit_rate_monotonicity) >= 0.7 ? 'pos' : '' },
+      { k: _L('多空分层价差', 'Q5-Q1 SPREAD'), v: `${m.top_bottom_spread_bps >= 0 ? '+' : ''}${_fmtNum(m.top_bottom_spread_bps, 2)} bp`, cls: m.top_bottom_spread_bps > 0 ? 'pos' : 'neg' },
+      { k: _L('信号自相关', 'AUTOCORR'), v: _fmtNum(m.autocorrelation ?? m.signal_autocorr ?? 0, 3), cls: '' },
+      { k: _L('衰减半衰期', 'HALF-LIFE'), v: `${_fmtNum(m.half_life_bars ?? m.decay_half_life ?? 0, 1)} ${_L('根', 'bars')}`, cls: '' },
+      { k: _L('预测胜率', 'IC HIT RATE'), v: `${_fmtNum((m.ic_positive_rate ?? 0.5) * 100, 1)}%`, cls: (m.ic_positive_rate ?? 0) >= 0.52 ? 'pos' : '' },
+      { k: _L('换手磨损预估', 'EST TURNOVER'), v: `${_fmtNum(m.turnover_pct ?? 0, 1)}%`, cls: '' },
+      { k: _L('因子生命周期', 'LIFECYCLE'), v: String(comp.lifecycle_stage || comp.verdict || '--').toUpperCase(), cls: Number(comp.score) >= 60 ? 'pos' : '' },
+      { k: _L('审计推荐等级', 'VERDICT'), v: _L(comp.verdict_cn || String(comp.verdict || '--').toUpperCase(), String(comp.verdict || '--').toUpperCase()), cls: Number(comp.score) >= 65 ? 'pos' : 'neg' },
     ];
-    _renderHeroKpiStrip(bareItems);
+    _renderHeroKpiStrip(
+      bareItems,
+      _L(
+        `因子罗盘结论：${comp.summary_cn || comp.verdict_cn || '已完成 5 维统计体检与分层单调性验证，可直接切换「快速回测」执行 Stage A/B 双阶段真实磨损仿真。'}`,
+        `Compass Summary: ${comp.summary_en || comp.verdict || '5-axis factor audit completed. Switch to Fast Backtest for Stage A vs Stage B friction simulation.'}`
+      )
+    );
     if (kpiStrip) {
       kpiStrip.style.display = 'none';
     }
@@ -1946,12 +1965,63 @@
     }
   }
 
+  function _ensureSimDateRangeBar() {
+    const frictionGrid = document.getElementById('rosSimFrictionGrid');
+    if (!frictionGrid || !frictionGrid.parentNode) return;
+    let bar = document.getElementById('rosSimDateRangeBar');
+    if (!bar) {
+      bar = document.createElement('div');
+      bar.id = 'rosSimDateRangeBar';
+      bar.style.cssText = 'margin-top:10px;padding:10px 12px;border-radius:14px;background:var(--sub-bg);border:1px solid var(--border);display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;';
+      frictionGrid.parentNode.insertBefore(bar, frictionGrid);
+    }
+    const avail = _ROS.simAvailRange || {};
+    const minD = avail.min_date || '';
+    const maxD = avail.max_date || '';
+    const availTxt = avail.available && minD && maxD
+      ? _L(`本地仓可用: ${minD} ~ ${maxD} (${avail.total_bars || 0} 根)`, `Warehouse: ${minD} ~ ${maxD} (${avail.total_bars || 0} bars)`)
+      : _L('本地仓日期边界将在首次回测后自动识别', 'Available date bounds will sync on run');
+
+    const presets = [
+      { id: 'all', cn: '全部区间', en: 'All' },
+      { id: '30', cn: '近30天', en: '30D' },
+      { id: '90', cn: '近90天', en: '90D' },
+      { id: '180', cn: '近180天', en: '180D' },
+      { id: '365', cn: '近1年', en: '1Y' },
+    ];
+    const presetBtns = presets.map((p) => {
+      const act = _ROS.simPresetDays === p.id ? 'background:var(--brand);color:#fff;border-color:var(--brand);' : '';
+      return `<button type="button" class="btn btn-sm ros-btn-ghost" style="border-radius:999px;padding:3px 10px;font-size:11px;${act}" onclick="rosSetSimDatePreset('${p.id}')">${_esc(_L(p.cn, p.en))}</button>`;
+    }).join('');
+
+    bar.innerHTML =
+      `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">` +
+        `<span style="font-size:12px;font-weight:600;color:var(--ink-2);">${_esc(_L('回测日期区间', 'Date Range'))}</span>` +
+        presetBtns +
+      `</div>` +
+      `<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">` +
+        `<label style="display:inline-flex;align-items:center;gap:5px;font-size:11px;color:var(--muted);">` +
+          `<span>${_esc(_L('起始', 'Start'))}</span>` +
+          `<input id="rosSimStartDate" type="date" value="${_esc(_ROS.simStartDate || '')}" ${minD ? `min="${_esc(minD)}"` : ''} ${maxD ? `max="${_esc(maxD)}"` : ''} onchange="rosOnSimDateInput()" style="border-radius:10px;border:1px solid var(--border-strong);background:var(--input-bg);color:var(--ink);padding:4px 8px;font-size:12px;">` +
+        `</label>` +
+        `<label style="display:inline-flex;align-items:center;gap:5px;font-size:11px;color:var(--muted);">` +
+          `<span>${_esc(_L('结束', 'End'))}</span>` +
+          `<input id="rosSimEndDate" type="date" value="${_esc(_ROS.simEndDate || '')}" ${minD ? `min="${_esc(minD)}"` : ''} ${maxD ? `max="${_esc(maxD)}"` : ''} onchange="rosOnSimDateInput()" style="border-radius:10px;border:1px solid var(--border-strong);background:var(--input-bg);color:var(--ink);padding:4px 8px;font-size:12px;">` +
+        `</label>` +
+        `<span id="rosSimAvailDateHint" style="font-size:11px;color:var(--muted);">${_esc(availTxt)}</span>` +
+      `</div>`;
+  }
+
   /* ==================== 渲染器 5：Stage A Fast Backtest vs Stage B High-Fidelity Simulation ==================== */
   function renderRosSimulation(data) {
     const cardsEl = document.getElementById('rosSimCompareCards');
     const gapEl = document.getElementById('rosRealityGapBox');
     const wfEl = document.getElementById('rosSimWalkForwardBox');
     const splitEl = document.getElementById('rosSimRegimeTable');
+    if (data && data.data_meta && data.data_meta.available_range) {
+      _ROS.simAvailRange = data.data_meta.available_range;
+      _ensureSimDateRangeBar();
+    }
     if (!data || !data.ok) {
       if (cardsEl) cardsEl.innerHTML = `<div class="empty">${_esc((data && data.error) || _L('仿真运行失败', 'Simulation failed'))}</div>`;
       if (gapEl) gapEl.replaceChildren();
@@ -1965,23 +2035,45 @@
     const ms = sb.metrics || {};
     const diag = sb.execution_diagnostics || {};
     const gap = data.reality_gap || {};
+    const perf = data.perf || {};
+    const dr = data.date_range || {};
 
     _renderHeroKpiStrip([
-      { k: 'STAGE A FAST RET', v: `${mf.total_return_pct >= 0 ? '+' : ''}${_fmtNum(mf.total_return_pct, 2)}%`, cls: mf.total_return_pct >= 0 ? 'pos' : 'neg' },
-      { k: 'STAGE B HI-FI RET', v: `${ms.total_return_pct >= 0 ? '+' : ''}${_fmtNum(ms.total_return_pct, 2)}%`, cls: ms.total_return_pct >= 0 ? 'pos' : 'neg' },
-      { k: 'REALITY GAP', v: `${gap.return_gap_pct >= 0 ? '+' : ''}${_fmtNum(gap.return_gap_pct, 2)}%`, cls: gap.return_gap_pct >= -2 ? '' : 'neg' },
-      { k: 'STAGE B SHARPE', v: _fmtNum(ms.sharpe, 2), cls: ms.sharpe >= 0.8 ? 'pos' : '' },
-      { k: 'STAGE B MAXDD', v: `-${_fmtNum(ms.max_drawdown_pct, 2)}%`, cls: ms.max_drawdown_pct <= 20 ? '' : 'neg' },
-      { k: 'DSR CONFIDENCE', v: `${Math.round((ms.dsr_prob || 0) * 100)}%`, cls: (ms.dsr_prob || 0) >= 0.6 ? 'pos' : '' },
-    ]);
+      { k: _L('Stage A 快速收益', 'STAGE A FAST RET'), v: `${mf.total_return_pct >= 0 ? '+' : ''}${_fmtNum(mf.total_return_pct, 2)}%`, cls: mf.total_return_pct >= 0 ? 'pos' : 'neg' },
+      { k: _L('Stage B 高保真收益', 'STAGE B HI-FI RET'), v: `${ms.total_return_pct >= 0 ? '+' : ''}${_fmtNum(ms.total_return_pct, 2)}%`, cls: ms.total_return_pct >= 0 ? 'pos' : 'neg' },
+      { k: _L('现实落差 (Gap)', 'REALITY GAP'), v: `${gap.return_gap_pct >= 0 ? '+' : ''}${_fmtNum(gap.return_gap_pct, 2)}%`, cls: gap.return_gap_pct >= -2 ? '' : 'neg' },
+      { k: _L('Stage B 夏普', 'STAGE B SHARPE'), v: _fmtNum(ms.sharpe, 2), cls: ms.sharpe >= 0.8 ? 'pos' : (ms.sharpe < 0 ? 'neg' : '') },
+      { k: _L('Stage B 最大回撤', 'STAGE B MAXDD'), v: `-${_fmtNum(ms.max_drawdown_pct, 2)}%`, cls: ms.max_drawdown_pct <= 20 ? '' : 'neg' },
+      { k: _L('DSR 置信度', 'DSR CONFIDENCE'), v: `${Math.round((ms.dsr_prob || 0) * 100)}%`, cls: (ms.dsr_prob || 0) >= 0.6 ? 'pos' : '' },
+      { k: _L('成交胜率', 'WIN RATE'), v: `${_fmtNum(ms.win_rate_pct ?? diag.win_rate_pct ?? 0, 1)}%`, cls: (ms.win_rate_pct ?? 0) >= 50 ? 'pos' : '' },
+      { k: _L('盈亏比 / PF', 'PROFIT FACTOR'), v: _fmtNum(ms.profit_factor ?? diag.profit_factor ?? 0, 2), cls: (ms.profit_factor ?? 0) >= 1.2 ? 'pos' : '' },
+      { k: _L('总成交笔数', 'TRADES'), v: `${Number(ms.trade_count ?? diag.total_trades ?? 0)}`, cls: '' },
+      { k: _L('总摩擦成本', 'FRICTION COST'), v: `${_fmtNum(diag.total_cost_pct ?? gap.cost_drag_pct ?? 0, 2)}%`, cls: (diag.total_cost_pct ?? 0) > 3 ? 'neg' : '' },
+      { k: _L('回测耗时', 'COMPUTE TIME'), v: `${Number(perf.total_ms || data.compute_ms || 0).toFixed(1)} ms`, cls: 'pos' },
+      { k: _L('仿真准入门禁', 'GATE VERDICT'), v: sb.passed_gate ? _L('PASS · 可送影跑', 'PASS · PAPER READY') : _L('BLOCK · 需优化', 'BLOCK · REJECTED'), cls: sb.passed_gate ? 'pos' : 'neg' },
+    ], _L(
+      `双阶段回测诊断：${sb.gate_verdict_cn || (sb.passed_gate ? '已通过 1-Bar 延迟、队列成交与真实滑点/费率仿真门禁，可一键部署模拟盘影跑验毒。' : '未通过高保真摩擦门禁，建议拉长调仓周期或增加换手缓冲区以降低磨损。')}`,
+      `Two-Stage Backtest Verdict: ${sb.gate_verdict_en || (sb.passed_gate ? 'Passed 1-bar delay & friction gate; ready for shadow paper verification.' : 'Blocked by high-fidelity friction gate; reduce turnover or lengthen rebalance horizon.')}`
+    ));
 
     if (cardsEl) {
       const warnTxt = _L(fa.warning_cn || '', fa.warning_en || 'Fast vectorized screen ignores slippage, latency, queue fill, and funding carry.');
       const gateTxt = _L(sb.gate_verdict_cn || '', sb.gate_verdict_en || (sb.passed_gate ? 'Passed High-Fidelity Simulation gate' : 'Failed High-Fidelity Simulation gate'));
+      const srvMs = Number(perf.total_ms || data.compute_ms || 0);
+      const cacheCount = (perf.candle_cache_hit ? 1 : 0) + (perf.feature_cache_hit ? 1 : 0) + (perf.hmm_cache_hit ? 1 : 0);
+      const speedBadge = srvMs > 0
+        ? `<span class="pill pill-gain" style="font-size:11px;">⚡ ${srvMs.toFixed(1)}ms${cacheCount > 0 ? _L(` · ${cacheCount}级缓存命中`, ` · ${cacheCount}x Cache HIT`) : ''}</span>`
+        : '';
+      const rangeBadge = dr.start_date && dr.end_date
+        ? `<span class="pill pill-mute" style="font-size:11px;">${_esc(dr.start_date)} ~ ${_esc(dr.end_date)} (${_fmtNum(dr.span_days, 1)}${_L('天', 'd')})</span>`
+        : '';
+      const shortWarnBadge = dr.short_window_caution
+        ? `<span class="pill pill-warn" style="font-size:11px;">${_L('短窗警示(<14天·防挑拣过拟合)', 'Short Window (<14d · Anti-Cherry-Pick)')}</span>`
+        : '';
       cardsEl.innerHTML =
         `<div class="ros-stage-card is-fast">` +
         `<div class="ros-stage-head">` +
-        `<span class="ros-stage-pill warn">STAGE A · ${_esc(fa.badge || 'FAST SCREEN')}</span>` +
+        `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;"><span class="ros-stage-pill warn">STAGE A · ${_esc(fa.badge || 'FAST SCREEN')}</span>${speedBadge}${rangeBadge}${shortWarnBadge}</div>` +
         `<b class="${mf.total_return_pct >= 0 ? 'pos' : 'neg'}">${mf.total_return_pct >= 0 ? '+' : ''}${_fmtNum(mf.total_return_pct, 2)}%</b>` +
         `</div>` +
         `<div class="ros-stage-warn">${_esc(warnTxt)}</div>` +
@@ -2172,14 +2264,29 @@
       return;
     }
     const s = data.summary || {};
+    const topLeader = Array.isArray(data.latest_ranking) && data.latest_ranking.length
+      ? data.latest_ranking.slice(0, 3).map((x) => x.symbol).join(' · ')
+      : '--';
+    const oosGrade = Math.abs(Number(s.oos_t_stat || 0)) >= 2.0 && Number(s.oos_mean_ic || 0) > 0.02
+      ? _L('强显著 (A)', 'STRONG (A)')
+      : (Number(s.oos_mean_ic || 0) > 0 ? _L('观察区 (B)', 'WATCH (B)') : _L('盲测衰减 (C)', 'DECAY (C)'));
     _renderHeroKpiStrip([
       { k: _L('标的池深度', 'UNIVERSE'), v: `${data.universe_size} × ${data.aligned_bars}`, cls: '' },
       { k: _L('样本内 IC', 'IS RANKIC'), v: `${s.is_mean_ic >= 0 ? '+' : ''}${_fmtNum(s.is_mean_ic, 4)}`, cls: Math.abs(s.is_mean_ic) >= 0.02 ? 'pos' : '' },
       { k: _L('盲测 OOS IC', 'OOS RANKIC'), v: `${s.oos_mean_ic >= 0 ? '+' : ''}${_fmtNum(s.oos_mean_ic, 4)}`, cls: s.oos_mean_ic > 0 ? 'pos' : 'neg' },
-      { k: _L('盲测 t 值', 'OOS T-STAT'), v: `${_fmtNum(s.oos_t_stat, 2)}`, cls: Math.abs(s.oos_t_stat) >= 1.8 ? 'pos' : '' },
+      { k: _L('盲测 t 值', 'OOS T-STAT'), v: `${_fmtNum(s.oos_t_stat, 2)}`, cls: Math.abs(s.oos_t_stat) >= 1.8 ? 'pos' : (s.oos_t_stat < 0 ? 'neg' : '') },
       { k: _L('多空收益', 'Q5-Q1 RET'), v: `${s.ls_total_ret_pct >= 0 ? '+' : ''}${_fmtNum(s.ls_total_ret_pct, 2)}%`, cls: s.ls_total_ret_pct >= 0 ? 'pos' : 'neg' },
       { k: _L('CTA 净收益', 'CTA RETURN'), v: `${s.cta_top_total_ret_pct >= 0 ? '+' : ''}${_fmtNum(s.cta_top_total_ret_pct, 2)}%`, cls: s.cta_top_total_ret_pct >= 0 ? 'pos' : 'neg' },
-    ]);
+      { k: _L('样本内 ICIR', 'IS ICIR'), v: _fmtNum(s.is_icir, 2), cls: Math.abs(s.is_icir || 0) >= 0.3 ? 'pos' : '' },
+      { k: _L('盲测 OOS ICIR', 'OOS ICIR'), v: _fmtNum(s.oos_icir, 2), cls: (s.oos_icir || 0) > 0 ? 'pos' : 'neg' },
+      { k: _L('盲测 IC 胜率', 'OOS WIN RATE'), v: `${_fmtNum(s.oos_pos_rate_pct, 1)}%`, cls: (s.oos_pos_rate_pct || 0) >= 52 ? 'pos' : '' },
+      { k: _L('研发多空夏普', 'IS L/S SHARPE'), v: _fmtNum(s.ls_sharpe_is, 2), cls: (s.ls_sharpe_is || 0) > 0 ? 'pos' : 'neg' },
+      { k: _L('盲测多空夏普', 'OOS L/S SHARPE'), v: _fmtNum(s.ls_sharpe_oos, 2), cls: (s.ls_sharpe_oos || 0) > 0 ? 'pos' : 'neg' },
+      { k: _L('盲测体检评级', 'OOS GRADE'), v: oosGrade, cls: Number(s.oos_mean_ic || 0) > 0 ? 'pos' : 'neg' },
+    ], _L(
+      `当前截面领跑前三：${topLeader} · 80% 样本内研发 / 20% 严禁偷看盲测双轨隔离，建议优先将 OOS IC > 0 且 t 值稳健的因子送入快速回测验毒。`,
+      `Top-3 Cross-Sectional Leaders: ${topLeader} · Strict 80% IS / 20% blind OOS split. Prioritize factors with positive OOS IC and robust t-stat into Fast Backtest.`
+    ));
     if (sumEl) {
       const cells = [
         { k: _L('标的池 × 对齐深度', 'Universe × Aligned Bars'), v: `${data.universe_size} ${_L('标的', 'assets')} × ${data.aligned_bars} ${_L('根', 'bars')}`, cls: '' },
@@ -2473,9 +2580,38 @@
 
     if (allocEl) {
       const pos = data.latest_sim_allocation || [];
-      allocEl.innerHTML = pos.length
+      const riskL = data.portfolio_risk_layer || {};
+      const carryL = data.orthogonal_carry_attribution || {};
+      const execL = data.execution_optimization || {};
+      const posHtml = pos.length
         ? `<span class="ros-preset-lbl">${_L('最新模拟组合（仅研究快照）：', 'Latest Sim Allocation (Research Snapshot): ')}</span>` + pos.map((p) => `<span class="ros-alloc-chip ${p.side === 'LONG' ? 'long' : 'short'}">${p.side} ${_esc(p.symbol)} ${p.weight_pct}%</span>`).join('')
         : `<span class="ros-muted-line">${_L('当前信号未触发入场阈值，纯数学模拟组合保持空仓观望。', 'No active entry thresholds triggered — pure-math simulated portfolio remains flat.')}</span>`;
+
+      const oppLabel = data.market === 'crypto' ? _L('美股 TradFi', 'US TradFi') : _L('加密 Crypto', 'Crypto Perps');
+      const cm = _ROS.crossMarketData;
+      const cmBody = cm && cm.ok
+        ? `<div style="margin-top:8px;padding:8px 10px;border-radius:10px;background:var(--sub-bg);border:1px solid var(--border);font-size:12px;display:flex;flex-wrap:wrap;gap:10px;align-items:center;">` +
+          `<span class="pill ${cm.cross_market_passed ? 'pill-gain' : 'pill-loss'}">${cm.cross_market_passed ? _L('跨市场盲测通过', 'Cross-Market PASS') : _L('单市场过拟合枪毙', 'Overfit REJECT')}</span>` +
+          `<span>${_esc((cm.source_market || '').toUpperCase())} SR <b>${_fmtNum(cm.source_metrics && cm.source_metrics.full_sharpe, 2)}</b> → ${_esc((cm.target_market || '').toUpperCase())} SR <b>${_fmtNum(cm.target_metrics && cm.target_metrics.full_sharpe, 2)}</b> (MaxDD -${_fmtNum(cm.target_metrics && cm.target_metrics.max_drawdown_pct, 1)}%)</span>` +
+          `<span style="color:var(--muted);">SHA-256 #${_esc(cm.frozen_params_sha256 || '')}</span>` +
+          `</div>`
+        : '';
+
+      const pillarsHtml =
+        `<div class="ros-llm-grid" style="margin-top:10px;gap:8px;">` +
+          `<div class="ros-llm-sec"><b>${_L('组合聚类降权 (Pillar A)', 'Cluster Risk Budget')}</b>` +
+            `${_L(`独立押注 N_eff=${_fmtNum(riskL.avg_effective_n_bets, 2)} · 去拥挤降权 ${_fmtNum(riskL.avg_crowding_haircut_pct, 1)}% · 极端高波减仓 ${riskL.extreme_vol_triggers || 0} 次`, `N_eff=${_fmtNum(riskL.avg_effective_n_bets, 2)} · De-crowding -${_fmtNum(riskL.avg_crowding_haircut_pct, 1)}% · Tail de-lev ${riskL.extreme_vol_triggers || 0}x`)}</div>` +
+          `<div class="ros-llm-sec"><b>${_L('经济学正交 Carry 腿 (Pillar B)', 'Orthogonal Economic Carry')}</b>` +
+            `${_L(`源: ${carryL.carry_source || 'off'} · 与动量相关 r=${_fmtNum(carryL.momentum_vs_carry_corr, 2)} · 震荡供血 ${carryL.range_active_bars || 0} 根`, `Source: ${carryL.carry_source || 'off'} · Corr vs Mom r=${_fmtNum(carryL.momentum_vs_carry_corr, 2)} · Chop bars ${carryL.range_active_bars || 0}`)}</div>` +
+          `<div class="ros-llm-sec"><b>${_L('执行层确定性省磨损 (Pillar D)', 'Execution Layer Alpha')}</b>` +
+            `${_L(`Maker/TWAP 均省 ${_fmtNum(execL.avg_saved_per_turn_bps, 1)} bp/次 · 累计省 ${_fmtNum(execL.deterministic_saved_pct, 2)}% · 插针避险 ${execL.pin_windows_guarded || 0} 次`, `Maker/TWAP saves ${_fmtNum(execL.avg_saved_per_turn_bps, 1)} bp/turn · Total +${_fmtNum(execL.deterministic_saved_pct, 2)}% · Pin guards ${execL.pin_windows_guarded || 0}`)}</div>` +
+          `<div class="ros-llm-sec" style="display:flex;flex-direction:column;justify-content:space-between;gap:6px;">` +
+            `<b>${_L('跨市场零调参空间盲测 (Pillar C)', 'Cross-Market Blind Test')}</b>` +
+            `<button id="btnRosCrossMarketBlind" type="button" class="btn btn-sm ros-btn-subtle" onclick="rosRunCrossMarketBlindTest()">${_L(`冻结参数直投 ${oppLabel} 盲测`, `Freeze Params -> Blind Test ${oppLabel}`)}</button>` +
+          `</div>` +
+        `</div>${cmBody}`;
+
+      allocEl.innerHTML = posHtml + pillarsHtml;
     }
 
     if (regEl && Array.isArray(data.regime_breakdown)) {
@@ -2586,23 +2722,38 @@
     const modeTag = data.mode === 'llm'
       ? _L(`LLM 实测审稿 (${data.provider} / ${data.model})`, `LLM Audit (${data.provider} / ${data.model})`)
       : _L('内置量化规则审稿引擎（可配置 LLM 增强）', 'Built-in Quant Rule Auditor (LLM Optional)');
+    const rtItems = Array.isArray(r.red_team_interrogation) ? r.red_team_interrogation : [];
+    const rtHtml = rtItems.length
+      ? `<div class="ros-llm-sec" style="margin-top:8px;"><b>${_L('6. 五维冷酷红队审讯清单（反数据窥探 · 先验泄漏警戒 · 跨市场盲测 · 验毒对齐）', '6. 5-Point Red-Team Interrogation (Anti-Snooping · Prior Leakage · Blind Transfer · Parity)')}</b>` +
+        `<div style="display:flex;flex-direction:column;gap:6px;margin-top:6px;">` +
+        rtItems.map((it) => {
+          const st = String(it.status || 'WARN').toUpperCase();
+          const stCls = st === 'PASS' ? 'pill-gain' : (st === 'KILL' ? 'pill-loss' : 'pill-warn');
+          return `<div style="display:flex;gap:8px;align-items:flex-start;padding:7px 10px;border-radius:10px;background:var(--sub-bg);border:1px solid var(--border);font-size:12px;">` +
+            `<span class="pill ${stCls}" style="flex-shrink:0;">${_esc(st)}</span>` +
+            `<div><b>${_esc(_L(it.title_cn || it.id, it.title_en || it.title_cn || it.id))}</b><div style="color:var(--muted);margin-top:2px;">${_esc(_L(it.detail_cn || '', it.detail_en || it.detail_cn || ''))}</div></div>` +
+          `</div>`;
+        }).join('') +
+        `</div></div>`
+      : '';
+
     box.innerHTML =
       `<div class="ros-llm-head-row">` +
       `<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">` +
       `<span class="ros-verdict-pill ${gCls}">${_esc(r.grade)}</span>` +
-      `<b style="font-size:14px;color:var(--ink)">${_esc(r.headline)}</b>` +
+      `<b style="font-size:14px;color:var(--ink)">${_esc(_L(r.headline, r.headline_en || r.headline))}</b>` +
       `</div>` +
       `<span class="ros-data-badge">${_esc(modeTag)}</span>` +
       `</div>` +
       `<div class="ros-llm-grid">` +
       `<div class="ros-llm-sec"><b>${_L('1. 数据深度与裸 K 审查', '1. Data Depth & Richness Audit')}</b>${_esc(r.data_audit)}</div>` +
-      `<div class="ros-llm-sec"><b>${_L('2. 截面与动量统计边缘诊断', '2. Cross-Sectional & Momentum Edge Diagnosis')}</b>${_esc(r.edge_diagnosis)}</div>` +
+      `<div class="ros-llm-sec"><b>${_L('2. 截面动量 × 正交 Carry 诊断', '2. Momentum × Orthogonal Carry Edge')}</b>${_esc(r.edge_diagnosis)}</div>` +
       `<div class="ros-llm-sec"><b>${_L('3. 80/20 样本外衰退与损耗瓶颈', '3. 80/20 OOS Decay & Friction Bottleneck')}</b>${_esc(r.overfit_and_cost)}</div>` +
-      `<div class="ros-llm-sec"><b>${_L('4. HMM 市场体制适应性建议', '4. HMM Market Regime Adaptation')}</b>${_esc(r.regime_advice)}</div>` +
+      `<div class="ros-llm-sec"><b>${_L('4. HMM 市场体制适应性与震荡补血', '4. HMM Market Regime & Chop Carry')}</b>${_esc(r.regime_advice)}</div>` +
       `</div>` +
-      `<div class="ros-llm-sec"><b>${_L('5. 下一步可验证的纯数学改进假设（零喊单 · 仅科研）', '5. Next Testable Pure-Math Hypotheses (Research Only)')}</b>` +
-      `<ol class="ros-llm-hyps">${(r.next_math_hypotheses || []).map((h) => `<li>${_esc(h)}</li>`).join('')}</ol>` +
-      `</div>`;
+      `<div class="ros-llm-sec"><b>${_L('5. 机构级硬核改进假设（禁调参 · 仅风控/正交/盲测/执行）', '5. Institutional Hypotheses (No Curve-Fitting)')}</b>` +
+      `<ol class="ros-llm-hyps">${(_L(r.next_math_hypotheses, r.next_math_hypotheses_en || r.next_math_hypotheses) || []).map((h) => `<li>${_esc(h)}</li>`).join('')}</ol>` +
+      `</div>${rtHtml}`;
   }
 
   /* ==================== 全局公开交互函数（满足静态链接器检测） ==================== */
@@ -2621,6 +2772,7 @@
     if (!_ROS.initialized) {
       _ROS.initialized = true;
       _initPqSelects();
+      _ensureSimDateRangeBar();
       try {
         const resp = await fetch('/api/research/overview', { cache: 'no-store' });
         if (resp.status === 404) {
@@ -2823,6 +2975,9 @@
       const snap = {
         market: _ROS.market,
         interval: _ROS.interval,
+        cumulative_trials: (_ROS.dispatcherStatus && _ROS.dispatcherStatus.evolution && _ROS.dispatcherStatus.evolution.cumulative_trials) || (_ROS.ctaData && _ROS.ctaData.n_trials_dsr) || 12,
+        cross_market_blind: _ROS.crossMarketData || null,
+        parity_audit: _ROS.parityAuditData || (_ROS.shadowStatus && _ROS.shadowStatus.last_parity_audit) || null,
         data_richness: (_ROS.ctaData && _ROS.ctaData.data_meta && _ROS.ctaData.data_meta.richness)
           || (_ROS.csData && _ROS.csData.data_meta && _ROS.csData.data_meta.richness) || {},
         cross_sectional_summary: (_ROS.csData && _ROS.csData.summary) || {},
@@ -3118,7 +3273,35 @@
     if (btn) btn.setAttribute('aria-expanded', isHidden ? 'true' : 'false');
   };
 
+  window.rosOnSimDateInput = function rosOnSimDateInput() {
+    const sEl = document.getElementById('rosSimStartDate');
+    const eEl = document.getElementById('rosSimEndDate');
+    _ROS.simStartDate = sEl ? String(sEl.value || '').trim() : '';
+    _ROS.simEndDate = eEl ? String(eEl.value || '').trim() : '';
+    _ROS.simPresetDays = (_ROS.simStartDate || _ROS.simEndDate) ? 'custom' : 'all';
+    _ensureSimDateRangeBar();
+  };
+
+  window.rosSetSimDatePreset = function rosSetSimDatePreset(preset) {
+    _ROS.simPresetDays = String(preset || 'all');
+    if (_ROS.simPresetDays === 'all') {
+      _ROS.simStartDate = '';
+      _ROS.simEndDate = '';
+    } else {
+      const days = Math.max(1, Number(_ROS.simPresetDays) || 30);
+      const avail = _ROS.simAvailRange || {};
+      const endDt = avail.max_date ? new Date(avail.max_date + 'T00:00:00Z') : new Date();
+      const startDt = new Date(endDt.getTime() - days * 86400000);
+      const fmt = (d) => d.toISOString().slice(0, 10);
+      _ROS.simEndDate = fmt(endDt);
+      _ROS.simStartDate = avail.min_date && fmt(startDt) < avail.min_date ? avail.min_date : fmt(startDt);
+    }
+    _ensureSimDateRangeBar();
+    rosRunSimulation();
+  };
+
   window.rosRunSimulation = async function rosRunSimulation() {
+    _ensureSimDateRangeBar();
     const btn = document.getElementById('btnRosRunSim');
     const heroBtn = document.getElementById('btnRosHeroRun');
     if (btn) { btn.disabled = true; btn.classList.add('is-busy'); }
@@ -3126,9 +3309,14 @@
     if (typeof pqSetLoading === 'function' && !_ROS.simData) {
       pqSetLoading('rosCanvasStage', true, _L('正在运行两阶段快速回测与高保真实盘仿真…', 'Running Stage A fast backtest & Stage B simulation…'));
     }
+    const t0 = performance.now();
     try {
       const simInp = document.getElementById('rosSimFormula');
       if (simInp && simInp.value.trim()) _ROS.formula = simInp.value.trim();
+      const sEl = document.getElementById('rosSimStartDate');
+      const eEl = document.getElementById('rosSimEndDate');
+      if (sEl) _ROS.simStartDate = String(sEl.value || '').trim();
+      if (eEl) _ROS.simEndDate = String(eEl.value || '').trim();
       const num = (id, def) => {
         const el = document.getElementById(id);
         const v = el ? Number(el.value) : NaN;
@@ -3136,12 +3324,15 @@
       };
       const dir = Number(typeof pqSelectGetValue === 'function' ? pqSelectGetValue('pqRosSimDir') : 1) || 1;
       const allowShort = (typeof pqSelectGetValue === 'function' ? pqSelectGetValue('pqRosSimShort') : '1') !== '0';
+      const hasCustomDate = Boolean(_ROS.simStartDate || _ROS.simEndDate);
 
       const data = await _rosPost('/api/research/simulate', {
         market: _ROS.market,
         symbol: _ROS.symbol,
         interval: _ROS.interval,
-        limit: _ROS.limit,
+        limit: hasCustomDate ? Math.max(_ROS.limit || 1500, 12000) : _ROS.limit,
+        start_date: _ROS.simStartDate || null,
+        end_date: _ROS.simEndDate || null,
         formula: _ROS.formula,
         entry_z: num('rosSimEntryZ', 0.85),
         exit_z: num('rosSimExitZ', 0.15),
@@ -3155,6 +3346,7 @@
         high_vol_scale: num('rosSimHighVolScale', 0.35),
         max_dd_halt_pct: num('rosSimMaxDdHalt', 12.0),
       });
+      _ROS.simLastRttMs = Math.round(performance.now() - t0);
       _ROS.simData = data;
       _setStatusBanner(data.data_meta, data.ok ? '' : data.error);
       renderRosSimulation(data);
@@ -3174,8 +3366,8 @@
     footprint: { cn: 'Footprint', en: 'Footprint' },
     factor_tree: { cn: '因子树', en: 'Factor Tree' },
     regime: { cn: 'HMM 体制', en: 'HMM Regime' },
-    cta_opt: { cn: 'CTA 寻优', en: 'CTA Opt' },
-    llm_audit: { cn: 'AI 审稿', en: 'AI Audit' },
+    cta_opt: { cn: '风控×盲测', en: 'Risk×Blind' },
+    llm_audit: { cn: '红队审讯', en: 'Red-Team' },
   };
 
   function _renderRosAiDispatcher(st) {
@@ -3234,8 +3426,8 @@
       { id: 'footprint', label_cn: '3. 高频 Footprint', label_en: '3. Tick Footprint', status: 'pending', summary_cn: '1m/逐笔价值区偏移与扫止损检测', summary_en: 'Value Area migration & stop-sweep absorption scan' },
       { id: 'factor_tree', label_cn: '4. 因子树与去重', label_en: '4. Factor Tree & Dedup', status: 'pending', summary_cn: 'Embargo 树评估 + 自动剔除高相关冗余因子', summary_en: 'Embargo tree evaluation + collinearity pruning' },
       { id: 'regime', label_cn: '5. HMM 四体制', label_en: '5. HMM 4-State Regime', status: 'pending', summary_cn: '自动识别牛/熊/震荡/高波与推荐降杠杆', summary_en: 'Cluster Trend Up/Down/Range/High-Vol & scale risk' },
-      { id: 'cta_opt', label_cn: '6. CTA 风险桥寻优', label_en: '6. CTA Bridge Opt', status: 'pending', summary_cn: '80% 样本内寻参 + 20% 硬锁盲测验真', summary_en: '80% in-sample tuning + 20% hard-locked OOS verification' },
-      { id: 'llm_audit', label_cn: '7. AI 审稿与提案', label_en: '7. AI Audit & Proposal', status: 'pending', summary_cn: '汇总 6 步真实指标出具诊断书与待批提案', summary_en: 'Synthesize 6-stage stats into read-only audit & proposal' },
+      { id: 'cta_opt', label_cn: '6. 组合风控×跨市场盲测', label_en: '6. Cluster Risk × Cross-Market Blind', status: 'pending', summary_cn: '相关性聚类去拥挤 + 正交 Carry + 跨市场零调参盲测 + 累计 DSR', summary_en: 'Cluster de-crowding + orthogonal Carry + cross-market zero-retune blind gate' },
+      { id: 'llm_audit', label_cn: '7. 五维红队审讯', label_en: '7. 5-Point Red-Team Audit', status: 'pending', summary_cn: '反窥探/先验泄漏/跨市场/聚类/验毒五维冷酷审讯与提案', summary_en: '5-point red-team interrogation (anti-snooping, prior leakage, blind, parity)' },
     ];
 
     // 决定高亮哪一个节点显示完整单行详情（运行中自动追踪当前步；完成后支持用户点选）
@@ -3304,11 +3496,24 @@
         const hyps = hypsRaw.map((h, i) => _auditTextLocalized(h, hypsEn[i]));
         const headlineLoc = _auditTextLocalized(audit.headline || '', audit.headline_en || '');
         const leadHyp = hyps[0] || headlineLoc || _L('保持纯数学 80/20 盲测纪律，持续追踪摩擦损耗。', 'Maintain 80/20 OOS discipline and monitor friction drag.');
+        const rtItems = Array.isArray(audit.red_team_interrogation) ? audit.red_team_interrogation : [];
 
         const histHtml = hist.length
-          ? `<details class="ros-ai-hist"><summary>${_L(`查看审稿详情与历史巡航台账（${hist.length} 轮）`, `Audit Details & Cruise History (${hist.length} runs)`)}</summary>` +
+          ? `<details class="ros-ai-hist"><summary>${_L(`查看五维红队审讯与历史巡航台账（${hist.length} 轮）`, `5-Point Red-Team Details & Cruise History (${hist.length} runs)`)}</summary>` +
+            (rtItems.length
+              ? `<div style="display:flex;flex-direction:column;gap:6px;margin:8px 0;">` +
+                rtItems.map((it) => {
+                  const stTag = String(it.status || 'WARN').toUpperCase();
+                  const stCls = stTag === 'PASS' ? 'pill-gain' : (stTag === 'KILL' ? 'pill-loss' : 'pill-warn');
+                  return `<div style="display:flex;gap:8px;align-items:flex-start;padding:6px 10px;border-radius:10px;background:var(--card-bg);border:1px solid var(--border);font-size:11.5px;">` +
+                    `<span class="pill ${stCls}" style="flex-shrink:0;">${_esc(stTag)}</span>` +
+                    `<div><b>${_esc(_L(it.title_cn || it.id, it.title_en || it.title_cn || it.id))}</b><div style="color:var(--muted);margin-top:2px;">${_esc(_L(it.detail_cn || '', it.detail_en || it.detail_cn || ''))}</div></div>` +
+                  `</div>`;
+                }).join('') +
+                `</div>`
+              : '') +
             (hyps.length
-              ? `<div class="ros-ai-hyps-full">${hyps.map((h, i) => `<div><b>${_L(`建议 ${i + 1}：`, `Note ${i + 1}: `)}</b>${_esc(h)}</div>`).join('')}</div>`
+              ? `<div class="ros-ai-hyps-full">${hyps.map((h, i) => `<div><b>${_L(`硬核建议 ${i + 1}：`, `Hypothesis ${i + 1}: `)}</b>${_esc(h)}</div>`).join('')}</div>`
               : '') +
             `<table class="ros-split-table"><thead><tr><th>${_L('完成时间 (UTC)', 'Finished (UTC)')}</th><th>${_L('市场', 'Market')}</th><th>${_L('胜出数学配方', 'Winning Recipe')}</th><th>${_L('20% OOS 收益', '20% OOS Ret')}</th><th>${_L('20% Sharpe', '20% SR')}</th><th>${_L('总评', 'Grade')}</th><th>${_L('耗时', 'Elapsed')}</th></tr></thead><tbody>` +
             hist.map((h) => `<tr><td>${_esc(String(h.finished_utc || '').replace('T', ' '))}</td><td>${h.market === 'tradfi' ? _L('美股', 'US') : _L('加密', 'Crypto')}</td><td><b>${_esc(_recipeLabel(h.recipe_id, h.recipe_cn, h.recipe_en))}</b></td><td class="${h.oos_return_pct >= 0 ? 'pos' : 'neg'}">${h.oos_return_pct >= 0 ? '+' : ''}${_fmtNum(h.oos_return_pct, 2)}%</td><td>${_fmtNum(h.oos_sharpe, 2)}</td><td><b>${_esc(h.grade)}</b></td><td>${_fmtNum(h.elapsed_sec, 1)}s</td></tr>`).join('') +
@@ -3320,12 +3525,53 @@
         const rcpObj = cta.selected_recipe || {};
         const rcpName = _recipeLabel(rcpObj.id, rcpObj.label_cn, rcpObj.label_en);
 
+        const riskL = cta.portfolio_risk_layer || {};
+        const carryL = cta.orthogonal_carry_attribution || {};
+        const execL = cta.execution_optimization || {};
+        const evoObj = rep.evolution || {};
+        const cmObj = evoObj.cross_market_blind || {};
+        const trialsCnt = Number(evoObj.cumulative_trials || 0);
+        const cmPill = cmObj.status === 'evaluated'
+          ? `<span class="pill ${cmObj.cross_market_passed ? 'pill-gain' : 'pill-loss'}">${cmObj.cross_market_passed ? _L('跨市场盲测通过', 'Blind PASS') : _L('跨市场盲测枪毙', 'Blind KILL')}</span>`
+          : `<span class="pill pill-mute">${_L('待同步对侧仓盲测', 'Pending Opp. Warehouse')}</span>`;
+
+        const pillarsStripHtml =
+          `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:8px;margin-top:8px;">` +
+            `<div style="padding:8px 11px;border-radius:12px;background:var(--sub-bg);border:1px solid var(--border);font-size:11.5px;">` +
+              `<div style="color:var(--muted);margin-bottom:3px;">${_L('Pillar A · 组合聚类风控', 'Pillar A · Cluster Risk')}</div>` +
+              `<b>N_eff ${_fmtNum(riskL.avg_effective_n_bets, 2)}</b> · ${_L('抱团降权', 'Haircut')} -${_fmtNum(riskL.avg_crowding_haircut_pct, 1)}%` +
+            `</div>` +
+            `<div style="padding:8px 11px;border-radius:12px;background:var(--sub-bg);border:1px solid var(--border);font-size:11.5px;">` +
+              `<div style="color:var(--muted);margin-bottom:3px;">${_L('Pillar B · 经济学正交 Carry', 'Pillar B · Orthogonal Carry')}</div>` +
+              `<b>${_esc(carryL.carry_source || 'off')}</b> · r=${_fmtNum(carryL.momentum_vs_carry_corr, 2)} · ${_L(`震荡${carryL.range_active_bars || 0}根`, `Chop ${carryL.range_active_bars || 0}`)}` +
+            `</div>` +
+            `<div style="padding:8px 11px;border-radius:12px;background:var(--sub-bg);border:1px solid var(--border);font-size:11.5px;display:flex;flex-direction:column;gap:3px;">` +
+              `<div style="color:var(--muted);">${_L('Pillar C · 跨市场盲测 & 累计 DSR', 'Pillar C · Cross-Market & DSR')}</div>` +
+              `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">${cmPill}<span>${_L(`累计 ${trialsCnt} 试`, `${trialsCnt} trials`)}</span></div>` +
+            `</div>` +
+            `<div style="padding:8px 11px;border-radius:12px;background:var(--sub-bg);border:1px solid var(--border);font-size:11.5px;">` +
+              `<div style="color:var(--muted);margin-bottom:3px;">${_L('Pillar D · Maker/TWAP 省磨损', 'Pillar D · Execution Alpha')}</div>` +
+              `<b class="pos">+${_fmtNum(execL.avg_saved_per_turn_bps, 1)} bp/次</b> · ${_L(`防插针 ${execL.pin_windows_guarded || 0} 次`, `Pin guards ${execL.pin_windows_guarded || 0}`)}` +
+            `</div>` +
+          `</div>`;
+
+        const rtBadgesHtml = rtItems.length
+          ? `<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;">` +
+            rtItems.map((it) => {
+              const stTag = String(it.status || 'WARN').toUpperCase();
+              const stCls = stTag === 'PASS' ? 'pill-gain' : (stTag === 'KILL' ? 'pill-loss' : 'pill-warn');
+              const shortT = _L(it.title_cn || it.id, it.title_en || it.id).replace(/^\d+\.\s*/, '');
+              return `<span class="pill ${stCls}" style="font-size:11px;" title="${_esc(_L(it.detail_cn || '', it.detail_en || ''))}">${_esc(stTag)} · ${_esc(shortT)}</span>`;
+            }).join('') +
+            `</div>`
+          : '';
+
         repEl.innerHTML =
           `<div class="ros-ai-kpi-grid">` +
             `<div class="ros-ai-kpi">` +
               `<div class="ros-ai-kpi-lbl">${_L('截面领跑标的池', 'CS Leading Universe')} · ${_esc(mktLbl)}</div>` +
               `<div class="ros-ai-kpi-val">${_esc((cs.top_longs || []).join(' · ') || rep.anchor_symbol)}</div>` +
-              `<div class="ros-ai-kpi-sub">${_L('领跑因子：', 'Top Factor: ')}${_esc(leaderName)}</div>` +
+              `<div class="ros-ai-kpi-sub">${_L('领跑因子：', 'Top Factor: ')}${_esc(leaderName)} (IC ${_fmtNum(cs.leader && cs.leader.oos_ic, 3)})</div>` +
             `</div>` +
             `<div class="ros-ai-kpi">` +
               `<div class="ros-ai-kpi-lbl">${_L('高频 Footprint & HMM 体制', 'Footprint & HMM Regime')}</div>` +
@@ -3333,18 +3579,19 @@
               `<div class="ros-ai-kpi-sub">${_L('体制：', 'Regime: ')}<b style="color:${_esc(reg.color || 'var(--ink)')}">${_esc(regName)}</b> (${_fmtNum(reg.confidence_pct, 0)}%) · ${_L(`扫单 ${fp.stop_sweep_count || 0} 处`, `Sweeps ${fp.stop_sweep_count || 0}`)}</div>` +
             `</div>` +
             `<div class="ros-ai-kpi">` +
-              `<div class="ros-ai-kpi-lbl">${_L('寻优纯数学 CTA · 20% 硬锁盲测', 'Optimized Pure-Math CTA · 20% OOS')}</div>` +
+              `<div class="ros-ai-kpi-lbl">${_L('纯数学 CTA · 20% 硬锁盲测', 'Pure-Math CTA · 20% OOS')}</div>` +
               `<div class="ros-ai-kpi-val ${cta.oos_return_pct >= 0 ? 'pos' : 'neg'}">${cta.oos_return_pct >= 0 ? '+' : ''}${_fmtNum(cta.oos_return_pct, 2)}% <span>SR ${_fmtNum(cta.oos_sharpe, 2)}</span></div>` +
               `<div class="ros-ai-kpi-sub">${_L('配方：', 'Recipe: ')}${_esc(rcpName)} · MaxDD -${_fmtNum(cta.oos_max_dd_pct, 2)}%</div>` +
             `</div>` +
             `<div class="ros-ai-kpi">` +
-              `<div class="ros-ai-kpi-lbl">${_L('数学风险桥减震 · AI 总评', 'Risk Bridge Cushion · AI Grade')}</div>` +
+              `<div class="ros-ai-kpi-lbl">${_L('数学风险桥减震 · 红队总评', 'Risk Bridge Cushion · Red-Team')}</div>` +
               `<div class="ros-ai-kpi-val"><span class="pos">-${_fmtNum(cta.bridge_dd_reduction_pct, 2)}% DD</span> <span class="ros-verdict-pill ${gCls}">${_esc(audit.grade || 'CAUTION')}</span></div>` +
               `<div class="ros-ai-kpi-sub">${_L('降换手', 'Turnover')} -${_fmtNum(cta.bridge_turnover_reduction_pct, 1)}% · ${_esc(propTxt)}</div>` +
             `</div>` +
           `</div>` +
+          pillarsStripHtml +
           `<div class="ros-ai-foot-strip">` +
-            `<div class="ros-ai-foot-note"><b>${_L('AI 审稿官结论：', 'AI Reviewer Verdict: ')}</b>${_esc(headlineLoc)} — ${_esc(leadHyp)}</div>` +
+            `<div class="ros-ai-foot-note"><b>${_L('AI 红队审讯结论：', 'AI Red-Team Verdict: ')}</b>${_esc(headlineLoc)} — ${_esc(leadHyp)}${rtBadgesHtml}</div>` +
             histHtml +
           `</div>`;
       }
@@ -3476,8 +3723,14 @@
       : '';
     const promoStepTxt = `${promo.step_count || 0}/${promo.min_steps || 5}`;
     const promoPill = promo.ready
-      ? `<span class="pill pill-gain ros-shadow-promo-pill" title="${_esc(_L(promo.policy_note_cn, promo.policy_note_en))}">${_L('实盘候选已达标', 'Live Candidate Ready')}</span>`
-      : `<span class="pill pill-mute ros-shadow-promo-pill" title="${_esc(_L(promo.policy_note_cn, promo.policy_note_en))}">${_L(`实盘影跑进度 ${promoStepTxt}`, `Live Gate ${promoStepTxt}`)}</span>`;
+      ? `<span class="pill pill-gain ros-shadow-promo-pill" title="${_esc(_L(promo.policy_note_cn, promo.policy_note_en))}">${_L('验毒及格 · 实盘候选就绪', 'Parity Clean · Live Candidate Ready')}</span>`
+      : `<span class="pill pill-mute ros-shadow-promo-pill" title="${_esc(_L(promo.policy_note_cn, promo.policy_note_en))}">${_L(`验毒影跑进度 ${promoStepTxt}`, `Parity Gate ${promoStepTxt}`)}</span>`;
+
+    const parityObj = _ROS.parityAuditData || sh.last_parity_audit || null;
+    const parityChip = parityObj && parityObj.ok
+      ? `<span class="pill ${parityObj.verdict === 'VERIFIED_CLEAN' ? 'pill-gain' : (parityObj.verdict === 'POISON_DETECTED_BLOCK' ? 'pill-loss' : 'pill-warn')}" title="${_esc(_L(parityObj.summary_cn || '', parityObj.summary_en || ''))}">${_L(`验毒: ${parityObj.verdict} (${_fmtNum(parityObj.signal_agreement_pct, 1)}%)`, `Parity: ${parityObj.verdict} (${_fmtNum(parityObj.signal_agreement_pct, 1)}%)`)}</span>`
+      : '';
+    const savedExecBps = gap.avg_saved_friction_bps != null ? ` · ${_L('Maker/TWAP省', 'Maker Saved')} ${_fmtNum(gap.avg_saved_friction_bps, 1)}bp` : '';
 
     const candsHtml = cands.length
       ? `<div class="ros-shadow-cands">` +
@@ -3498,15 +3751,18 @@
           `<b class="ros-shadow-eq">$${_fmtNum(sh.equity_usd, 2)}</b>` +
           `<span class="ros-shadow-ret ${retCls}">${sh.forward_return_pct >= 0 ? '+' : ''}${_fmtNum(sh.forward_return_pct, 2)}%</span>` +
           `${promoPill}` +
+          `${parityChip}` +
           `<span class="ros-shadow-meta">` +
             `${_L('策略：', 'Strategy: ')}<b>${_esc(_L(rcp.label_cn || rcp.id, rcp.label_en || rcp.id || rcp.label_cn))}</b> (${_esc(rcp.market)})${_esc(zTag)} · ` +
-            `${_L('滑点实测', 'Slippage')} ${_fmtNum(gap.realized_slippage_bps, 1)}bp / ${_L('预期', 'Exp')} ${_fmtNum(gap.expected_slippage_bps, 1)}bp · ` +
+            `${_L('滑点实测', 'Slippage')} ${_fmtNum(gap.realized_slippage_bps, 1)}bp / ${_L('预期', 'Exp')} ${_fmtNum(gap.expected_slippage_bps, 1)}bp${savedExecBps} · ` +
+            `${_L('专职代码验毒查漏（非短样本调参）', 'Code Parity Audit Only')} · ` +
             `${_L('持仓：', 'Pos: ')}${_esc(posStr)} · ${_esc(genTag)}${gexTag ? ' · ' + _esc(gexTag) : ''}` +
           `</span>` +
         `</div>` +
         `<div class="ros-shadow-acts">` +
           `<button id="btnRosShadowDeploy" type="button" class="btn btn-sm ros-btn-ghost" onclick="rosDeployChampionToShadow()">${_L('更新冠军', 'Update Champ')}</button>` +
           `<button id="btnRosShadowStep" type="button" class="btn btn-sm ros-btn-subtle" onclick="rosStepShadowPaper()">${_L('推进一步', 'Step Forward')}</button>` +
+          `<button id="btnRosShadowParity" type="button" class="btn btn-sm ros-btn-subtle" onclick="rosRunShadowParityAudit()">${_L('回测对齐验毒', 'Parity Audit')}</button>` +
           `<button id="btnRosShadowPromote" type="button" class="btn btn-sm ros-btn-ghost" onclick="rosPromoteShadowCandidate()">${_L('导出实盘候选包', 'Export Live Pkg')}</button>` +
           `<button id="btnRosShadowToggle" type="button" class="btn btn-sm ros-btn-ghost" onclick="rosToggleShadowPaper()">${sh.active ? _L('暂停', 'Pause') : _L('恢复', 'Resume')}</button>` +
         `</div>` +
@@ -3660,6 +3916,75 @@
     if (res && res.ok) _renderRosShadowTrack(res);
   };
 
+  window.rosRunCrossMarketBlindTest = async function rosRunCrossMarketBlindTest() {
+    const btn = document.getElementById('btnRosCrossMarketBlind');
+    if (btn) { btn.disabled = true; btn.textContent = _L('跨市场盲测中…', 'Running Blind Test…'); }
+    try {
+      const num = (id, def) => {
+        const el = document.getElementById(id);
+        const v = el ? Number(el.value) : NaN;
+        return Number.isFinite(v) ? v : def;
+      };
+      const useMtf = (typeof pqSelectGetValue === 'function' ? pqSelectGetValue('pqRosCtaMtf') : '1') !== '0';
+      const recipe = {
+        w_csmom: num('rosCtaWCs', 0.35),
+        w_tsmom: num('rosCtaWTs', 0.35),
+        w_orderflow: num('rosCtaWOf', 0.20),
+        w_oi_fr: num('rosCtaWOi', 0.10),
+        w_carry: 0.15,
+        top_k: num('rosCtaTopK', 3),
+        rebalance_bars: num('rosCtaRebal', 6),
+        no_trade_band: num('rosCtaNoTradeBand', 0.04),
+        mtf_trend_filter: useMtf,
+        high_vol_scale: num('rosCtaHvScale', 0.35),
+        corr_cluster_threshold: 0.70,
+      };
+      const res = await _rosPost('/api/research/cta/cross-market', {
+        source_market: _ROS.market,
+        interval: _ROS.interval,
+        limit: Math.min(1500, _ROS.limit || 1500),
+        recipe,
+      }, 45000);
+      if (res && res.ok) {
+        _ROS.crossMarketData = res;
+        if (_ROS.ctaData) renderRosCta(_ROS.ctaData);
+        if (typeof showToast === 'function') {
+          showToast(res.cross_market_passed ? 'success' : 'warn', _L(res.verdict_cn || '', res.verdict_en || res.verdict_cn || ''));
+        }
+      } else {
+        _setStatusBanner(null, (res && res.error) || _L('跨市场盲测失败', 'Cross-market blind test failed'));
+      }
+    } catch (err) {
+      _setStatusBanner(null, _L('跨市场盲测请求异常: ', 'Cross-market blind error: ') + err);
+    } finally {
+      const b = document.getElementById('btnRosCrossMarketBlind');
+      if (b) b.disabled = false;
+    }
+  };
+
+  window.rosRunShadowParityAudit = async function rosRunShadowParityAudit() {
+    const btn = document.getElementById('btnRosShadowParity');
+    if (btn) { btn.disabled = true; btn.textContent = _L('验毒核验中…', 'Auditing…'); }
+    try {
+      const res = await _rosPost('/api/research/shadow/parity-audit', {}, 45000);
+      if (res && res.ok) {
+        _ROS.parityAuditData = res;
+        await rosRefreshShadowStatus();
+        if (typeof showToast === 'function') {
+          const kind = res.verdict === 'VERIFIED_CLEAN' ? 'success' : (res.verdict === 'POISON_DETECTED_BLOCK' ? 'error' : 'warn');
+          showToast(kind, _L(res.summary_cn || '', res.summary_en || res.summary_cn || ''));
+        }
+      } else if (res && res.error) {
+        _setStatusBanner(null, res.error);
+      }
+    } catch (err) {
+      _setStatusBanner(null, _L('模拟盘验毒请求异常: ', 'Parity audit error: ') + err);
+    } finally {
+      const b = document.getElementById('btnRosShadowParity');
+      if (b) { b.disabled = false; b.textContent = _L('回测对齐验毒', 'Parity Audit'); }
+    }
+  };
+
   window.rosMaintainWarehouse = async function rosMaintainWarehouse() {
     const btn = document.getElementById('btnRosMaintainWh');
     const pill = document.getElementById('rosWarehousePill');
@@ -3678,13 +4003,17 @@
     }
   };
 
-  function _renderHeroKpiStrip(items) {
+  function _renderHeroKpiStrip(items, footerText) {
     const el = document.getElementById('rosHeroKpiStrip');
     if (!el || !Array.isArray(items) || !items.length) return;
-    el.innerHTML = items
-      .slice(0, 6)
+    const gridHtml = items
+      .slice(0, 12)
       .map((it) => `<div class="ros-kpi-bare"><span class="ros-kpi-bare-k">${_esc(it.k)}</span><span class="ros-kpi-bare-v ${it.cls || ''}">${_esc(it.v)}</span></div>`)
       .join('');
+    const footHtml = footerText
+      ? `<div class="ros-kpi-foot-note">${_esc(footerText)}</div>`
+      : '';
+    el.innerHTML = `<div class="ros-kpi-grid-12">${gridHtml}</div>${footHtml}`;
   }
 
   window.rosToggleAiCollapse = function rosToggleAiCollapse() {
@@ -3717,7 +4046,10 @@
   };
 
   window.refreshResearchOsI18n = function refreshResearchOsI18n() {
-    if (_ROS.initialized) _initPqSelects();
+    if (_ROS.initialized) {
+      _initPqSelects();
+      _ensureSimDateRangeBar();
+    }
     _syncRosSideAndHero();
     if (_ROS.warehouse) renderRosWarehouseBadge(_ROS.warehouse);
     if (_ROS.overview) renderRosOverview();

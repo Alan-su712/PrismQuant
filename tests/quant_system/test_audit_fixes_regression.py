@@ -24,7 +24,7 @@ from quant_system.harness.plugin_sandbox import (
 )
 from quant_system.ops import go_live, init_supervisor as svc, soak
 from quant_system.prism_core.alpha_x import live_reconcile as lr
-from quant_system.prism_core.pulse_kernel.queue_sim_engine import QueueAwarePerpSimulator
+from quant_system.prism_core.alpha_x.queue_sim import QueueAwarePerpSimulator
 from quant_system.prism_core.realtime.binance_user_stream import BinanceUserDataStream
 from quant_system.prism_core.realtime.ws_private_exec import (
     OrderFillEvent,
@@ -786,7 +786,7 @@ def test_orderflow_causal_trade_count_and_nan_and_small_window_entropy() -> None
 
 
 # ---------------------------------------------------------------------------
-# 7. 队列撮合引擎 (queue_sim_engine.py)
+# 7. 队列撮合引擎 (queue_sim.py)
 # ---------------------------------------------------------------------------
 def test_queue_sim_price_time_priority_thread_safety_and_prune() -> None:
     sim = QueueAwarePerpSimulator(default_adverse_penalty_bps=2.0)

@@ -15,7 +15,7 @@ from quant_system.engine.journal import Journal
 from quant_system.engine.runner import TradingRunner
 from quant_system.llm.risk_filter import LLMRiskFilter
 from quant_system.strategy.alpha_stock_swing import AlphaParams, evaluate_market_regime
-from quant_system.tradfi_kernel.intraday_pulse_engine import (
+from quant_system.strategy.intraday_pulse import (
     PulseParams,
     TickRingBuffer,
     compute_pulse_snapshot,

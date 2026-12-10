@@ -67,6 +67,8 @@ TRADING_GET_PATHS: frozenset[str] = frozenset({
     "/api/state",
     "/api/settings",
     "/api/strategies",
+    "/api/strategies/custom",
+    "/api/strategies/custom/template",
     "/api/crypto/omni",
     "/api/crypto/attribution",
     "/api/crypto/ws-status",
@@ -78,6 +80,9 @@ TRADING_GET_PATHS: frozenset[str] = frozenset({
 
 TRADING_POST_PATHS: frozenset[str] = frozenset({
     "/api/settings",
+    "/api/strategies/custom/upload",
+    "/api/strategies/custom/reload",
+    "/api/strategies/custom/delete",
     "/api/test-llm",
     "/api/test-venue",
     "/api/test-webhook",
@@ -92,6 +97,18 @@ TRADING_POST_PATHS: frozenset[str] = frozenset({
     "/api/system/update/apply",
     "/api/system/github-webhook",
 })
+
+
+def _custom_strategies_dir_for_server(srv: Any) -> Path | None:
+    """单测隔离：若 server 指定了独立临时 runtime_config_path，则自定义策略目录落于其同级目录。"""
+    rcp = getattr(srv, "runtime_config_path", None)
+    if rcp is not None:
+        from quant_system.paths import RUNTIME
+
+        p = Path(rcp).resolve().parent
+        if p != RUNTIME.resolve():
+            return p / "user_strategies"
+    return None
 
 
 def handle_trading_get(handler: Any, srv: Any, path: str, qs: dict[str, list[str]]) -> bool:
@@ -148,7 +165,30 @@ def handle_trading_get(handler: Any, srv: Any, path: str, qs: dict[str, list[str
         return True
 
     if path == "/api/strategies":
+        from quant_system.strategy.registry import reload_user_strategies
+
+        reload_user_strategies(user_dir=_custom_strategies_dir_for_server(srv))
         handler._send_json({"strategies": build_strategy_catalog()}, 200)
+        return True
+
+    if path == "/api/strategies/custom":
+        from quant_system.strategy.registry import reload_user_strategies
+
+        snap = reload_user_strategies(user_dir=_custom_strategies_dir_for_server(srv))
+        handler._send_json({"ok": True, **snap, "strategies": build_strategy_catalog()}, 200)
+        return True
+
+    if path == "/api/strategies/custom/template":
+        from quant_system.strategy.registry import get_custom_strategy_template
+
+        handler._send_json(
+            {
+                "ok": True,
+                "filename": "custom_vol_momentum_demo.py",
+                "code": get_custom_strategy_template(),
+            },
+            200,
+        )
         return True
 
     if path == "/api/crypto/omni":
@@ -165,7 +205,7 @@ def handle_trading_get(handler: Any, srv: Any, path: str, qs: dict[str, list[str
                 build_attribution_report,
                 load_alpha_x_state,
             )
-            from quant_system.prism_core.exchanges.registry import get_exchange_profile
+            from quant_system.venues.perps.registry import get_exchange_profile
 
             from quant_system.runtime_config import is_crypto_venue
 
@@ -355,9 +395,7 @@ def handle_trading_get(handler: Any, srv: Any, path: str, qs: dict[str, list[str
     if path == "/api/crypto/chronos":
         try:
             from quant_system.paths import crypto_scan_path
-            from quant_system.prism_core.chronos_kernel import build_live_chronos_telemetry
             from quant_system.prism_core.realtime.ws_stream import get_realtime_feed
-
             from quant_system.runtime_config import is_crypto_venue
 
             rt_cfg = load_runtime_config(srv.runtime_config_path)
@@ -380,16 +418,25 @@ def handle_trading_get(handler: Any, srv: Any, path: str, qs: dict[str, list[str
                     )
                     if f_obj is not None:
                         ws_map[v_cand] = f_obj.all_snapshots()
-            payload = build_live_chronos_telemetry(
-                target_venue=vid,
-                scan_rows=scan_rows,
-                ws_ticks_by_venue=ws_map,
-                limit=8,
-            )
+            payload = {
+                "ok": True,
+                "target_venue": vid,
+                "symbols": [
+                    {
+                        "symbol": str(r.get("symbol") or ""),
+                        "mark_price": _safe_float(r.get("mark_price") or r.get("last_price")),
+                        "funding_rate_pct": _safe_float(r.get("funding_rate_pct")),
+                        "spread_bps": _safe_float((ws_map.get(vid) or {}).get(str(r.get("symbol") or ""), {}).get("spread_bps")),
+                    }
+                    for r in scan_rows[:8]
+                    if isinstance(r, dict)
+                ],
+                "ws_venues": sorted(ws_map.keys()),
+            }
             handler._send_json(payload, 200)
         except Exception as err:  # noqa: BLE001
             handler._send_json(
-                {"ok": False, "error": sanitize_text(f"Chronos 张量遥测异常：{type(err).__name__}: {err}")},
+                {"ok": False, "error": sanitize_text(f"实时行情遥测异常：{type(err).__name__}: {err}")},
                 500,
             )
         return True
@@ -1033,7 +1080,7 @@ def handle_trading_post(handler: Any, srv: Any, path: str, body: dict[str, Any])
 
     if path == "/api/crypto/leverage-audit":
         try:
-            from quant_system.experimental.leverage_ruin_audit import run_leverage_ruin_audit
+            from quant_system.crypto_derivs.futures_risk_guard import run_leverage_ruin_audit
             from quant_system.paths import crypto_leverage_audit_path
 
             from quant_system.runtime_config import is_crypto_venue
@@ -1150,6 +1197,41 @@ def handle_trading_post(handler: Any, srv: Any, path: str, body: dict[str, Any])
                 {"ok": False, "error": sanitize_text(f"更新前向静默观察期失败：{type(err).__name__}: {err}")},
                 500,
             )
+        return True
+
+    if path == "/api/strategies/custom/upload":
+        from quant_system.strategy.registry import save_user_strategy
+
+        filename = str(body.get("filename") or "custom_strategy.py").strip()
+        code = str(body.get("code") or "")
+        code_status, res = save_user_strategy(
+            filename,
+            code,
+            user_dir=_custom_strategies_dir_for_server(srv),
+        )
+        if code_status == 200:
+            res["strategies"] = build_strategy_catalog()
+        handler._send_json(res, code_status)
+        return True
+
+    if path == "/api/strategies/custom/reload":
+        from quant_system.strategy.registry import reload_user_strategies
+
+        snap = reload_user_strategies(user_dir=_custom_strategies_dir_for_server(srv))
+        handler._send_json({"ok": True, **snap, "strategies": build_strategy_catalog()}, 200)
+        return True
+
+    if path == "/api/strategies/custom/delete":
+        from quant_system.strategy.registry import delete_user_strategy
+
+        sid = str(body.get("strategy_id") or body.get("id") or "").strip()
+        code_status, res = delete_user_strategy(
+            sid,
+            user_dir=_custom_strategies_dir_for_server(srv),
+        )
+        if code_status == 200:
+            res["strategies"] = build_strategy_catalog()
+        handler._send_json(res, code_status)
         return True
 
     return False

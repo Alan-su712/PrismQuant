@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 
 import numpy as np
 
@@ -71,13 +70,6 @@ def test_online_from_bars():
     short = dict(bars)
     short["SOXX"] = bars["SOXX"][:40]
     assert compute_industry_weights_from_bars(short, []) == ({}, [])
-
-
-def test_audit_uses_guard_and_no_holdout():
-    src = Path("research/archive_audits/us_industry_momentum_audit.py").read_text(encoding="utf-8")
-    assert "ensure_parquet_max" in src
-    code = "\n".join(l for l in src.splitlines() if not l.strip().startswith("#"))
-    assert "holdout/" not in code.replace("绝不读取 holdout/", "").replace("没有打开 `holdout/`", "")
 
 
 def test_params_are_registered_values():

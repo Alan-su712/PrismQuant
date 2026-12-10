@@ -115,12 +115,26 @@ def _op_ts_ret(x: np.ndarray, d: int) -> np.ndarray:
 def _op_ts_mean(x: np.ndarray, w: int) -> np.ndarray:
     w = max(1, int(w))
     n = x.size
+    if n == 0:
+        return np.zeros(0, dtype=np.float64)
+    min_cnt = max(1, min(w, 2))
+    if w <= 256:
+        arr = np.asarray(x, dtype=np.float64)
+        padded = np.concatenate([np.full(w - 1, np.nan, dtype=np.float64), arr])
+        win = np.lib.stride_tricks.sliding_window_view(padded, w)
+        fin = np.isfinite(win)
+        cnt = np.sum(fin, axis=1)
+        safe = np.where(fin, win, 0.0)
+        out = np.full(n, np.nan, dtype=np.float64)
+        ok = cnt >= min_cnt
+        out[ok] = np.sum(safe[ok], axis=1) / cnt[ok]
+        return out
     out = np.full(n, np.nan, dtype=np.float64)
     for i in range(n):
         lo = max(0, i - w + 1)
         seg = x[lo : i + 1]
         fin = seg[np.isfinite(seg)]
-        if fin.size >= max(1, min(w, 2)):
+        if fin.size >= min_cnt:
             out[i] = float(np.mean(fin))
     return out
 
@@ -128,6 +142,19 @@ def _op_ts_mean(x: np.ndarray, w: int) -> np.ndarray:
 def _op_ts_sum(x: np.ndarray, w: int) -> np.ndarray:
     w = max(1, int(w))
     n = x.size
+    if n == 0:
+        return np.zeros(0, dtype=np.float64)
+    if w <= 256:
+        arr = np.asarray(x, dtype=np.float64)
+        padded = np.concatenate([np.full(w - 1, np.nan, dtype=np.float64), arr])
+        win = np.lib.stride_tricks.sliding_window_view(padded, w)
+        fin = np.isfinite(win)
+        cnt = np.sum(fin, axis=1)
+        safe = np.where(fin, win, 0.0)
+        out = np.full(n, np.nan, dtype=np.float64)
+        ok = cnt >= 1
+        out[ok] = np.sum(safe[ok], axis=1)
+        return out
     out = np.full(n, np.nan, dtype=np.float64)
     for i in range(n):
         lo = max(0, i - w + 1)
@@ -141,6 +168,21 @@ def _op_ts_sum(x: np.ndarray, w: int) -> np.ndarray:
 def _op_ts_std(x: np.ndarray, w: int) -> np.ndarray:
     w = max(2, int(w))
     n = x.size
+    if n == 0:
+        return np.zeros(0, dtype=np.float64)
+    if w <= 256:
+        arr = np.asarray(x, dtype=np.float64)
+        padded = np.concatenate([np.full(w - 1, np.nan, dtype=np.float64), arr])
+        win = np.lib.stride_tricks.sliding_window_view(padded, w)
+        fin = np.isfinite(win)
+        cnt = np.sum(fin, axis=1)
+        safe = np.where(fin, win, 0.0)
+        mu = np.divide(np.sum(safe, axis=1), np.maximum(cnt, 1), dtype=np.float64)
+        diff = np.where(fin, win - mu[:, None], 0.0)
+        out = np.full(n, np.nan, dtype=np.float64)
+        ok = cnt >= 2
+        out[ok] = np.sqrt(np.sum(diff[ok] * diff[ok], axis=1) / cnt[ok])
+        return out
     out = np.full(n, np.nan, dtype=np.float64)
     for i in range(n):
         lo = max(0, i - w + 1)

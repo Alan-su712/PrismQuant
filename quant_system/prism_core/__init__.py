@@ -2,12 +2,10 @@
 
 from __future__ import annotations
 
-from quant_system.prism_core.exchanges.base import (
+from quant_system.venues.perps import (
     ExchangeProfile,
     OmniExchangeAdapter,
     OrderBookImbalance,
-)
-from quant_system.prism_core.exchanges.registry import (
     get_exchange_profile,
     get_omni_adapter,
     list_exchange_profiles,

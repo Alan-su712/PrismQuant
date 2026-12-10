@@ -66,6 +66,21 @@ def _load_sec_form4_local_summary(symbols: Sequence[str]) -> dict[str, dict[str,
         return {}
 
 
+def _load_local_opra_gex(symbol: str, options_snapshots_dir: Path | None) -> dict[str, Any]:
+    """只读加载最近一日已落盘的 OPRA 期权快照 summary.json（无阻塞、零实验内核依赖）。"""
+    snap_root = Path(options_snapshots_dir) if options_snapshots_dir is not None else (ROOT / ".runtime" / "quant_system" / "options_snapshots")
+    if not snap_root.is_dir():
+        return {}
+    sym = str(symbol or "").strip().upper()
+    for day_dir in sorted(snap_root.iterdir(), reverse=True):
+        sj = day_dir / "summary.json"
+        if sj.is_file():
+            raw = safe_read_json(sj, default={})
+            if isinstance(raw, dict) and isinstance(raw.get(sym), dict):
+                return raw[sym]
+    return {}
+
+
 def compute_tradfi_alt_overlay(
     symbols: Sequence[str],
     *,
@@ -73,8 +88,6 @@ def compute_tradfi_alt_overlay(
     max_gex_symbols: int = 8,
 ) -> dict[str, Any]:
     """汇总美股 OPRA 期权做市商 GEX + SEC Form 4/8-K 另类信号，输出标准化截面增强分 alt_score ∈ [-1, 1]。"""
-    from quant_system.experimental.lab_service import run_lab_gex_request
-
     clean_syms = [str(s).strip().upper() for s in symbols if str(s).strip()]
     if not clean_syms:
         return {"ok": False, "error": "empty_symbols", "items": []}
@@ -85,10 +98,7 @@ def compute_tradfi_alt_overlay(
     items: list[dict[str, Any]] = []
     real_opra_cnt = 0
     for idx, sym in enumerate(clean_syms[: max(1, int(max_gex_symbols))]):
-        try:
-            gex = run_lab_gex_request(sym, options_snapshots_dir=options_snapshots_dir)
-        except Exception:
-            gex = {}
+        gex = _load_local_opra_gex(sym, options_snapshots_dir)
         spot = float(gex.get("spot") or 0.0)
         net_gex_m = float(gex.get("total_net_gex_m") or 0.0)
         flip = float(gex.get("zero_gamma_flip") or spot)

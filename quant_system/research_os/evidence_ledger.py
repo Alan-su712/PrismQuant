@@ -58,7 +58,28 @@ def bundled_trials_summary_path() -> Path:
     return Path(__file__).resolve().parent / "data" / "trials_summary.json"
 
 
+def run_archived_audit(mode: str, *, repo_root: Path | None = None) -> dict[str, Any]:
+    """Return the pre-registered archived falsification record for hypothesis H1–H35."""
+    target_id = str(mode or "").strip().upper()
+    if target_id and not target_id.startswith("H"):
+        target_id = f"H{target_id}"
+    payload = build_evidence_payload(repo_root=repo_root)
+    fals = payload.get("falsification") or {}
+    hyps = list(fals.get("hypotheses") or [])
+    matched = next((dict(h) for h in hyps if str(h.get("id") or "").upper() == target_id), None)
+    if matched is None:
+        return {"id": target_id or "H?", "archived": True, "verdict": "ARCHIVED_NOT_FOUND"}
+    matched["archived"] = True
+    matched["pass"] = str(matched.get("verdict") or "").upper() == "PASSED"
+    matched["ledger_source"] = fals.get("source", "docs/research/falsification_ledger.json")
+    return matched
+
+
+__all__ = ["build_evidence_payload", "run_archived_audit"]
+
+
 def _norm_cdf(x: float) -> float:
+
     return 0.5 * (1.0 + math.erf(x / math.sqrt(2.0)))
 
 
@@ -213,7 +234,7 @@ def _load_falsification_ledger(
     return {
         "available": True,
         "source": source_label,
-        "release": str(raw.get("release") or "v0.13.0"),
+        "release": str(raw.get("release") or "v0.20.0"),
         "evaluation_window": dict(raw.get("evaluation_window") or {}),
         "benchmarks": dict(raw.get("benchmarks_2010_2024") or {}),
         "summary": dict(raw.get("summary") or {}),
@@ -350,7 +371,7 @@ def _reproducibility_matrix() -> list[dict[str, str]]:
             "scope": "Public Offline (30s)",
             "reproducible_offline": "YES",
             "command": "python examples/quickstart_demo.py",
-            "boundary": "Deterministic synthetic series; verifies Vietoris-Rips H0/H1, Order-3 Rough Path, Sinkhorn WDRO, PitGate(lag>=1), DSR collapse, and queue-aware partial fills.",
+            "boundary": "Deterministic synthetic series; verifies Causal Gaussian HMM, DSR collapse, parameter plateau scoring, and queue-aware partial fills.",
         },
         {
             "category": "Lumen OS Demo Warehouse & CTA Backtest",
@@ -641,7 +662,7 @@ def render_evidence_svg_card(payload: dict[str, Any]) -> str:
   <!-- Footer Command Bar -->
   <rect x="44" y="594" width="1112" height="30" rx="8" fill="#111827" stroke="#1e293b"/>
   <text x="60" y="613" fill="#38bdf8" font-size="11.5" font-weight="600" font-family="ui-monospace,SFMono-Regular,Consolas,monospace">$ python examples/quickstart_demo.py &amp;&amp; pquant evidence --html evidence.html</text>
-  <text x="1140" y="613" text-anchor="end" fill="#94a3b8" font-size="11" font-family="system-ui,-apple-system,Segoe UI,sans-serif">No API keys required · Apache-2.0 · PrismQuant v{html.escape(str(payload.get("version", "0.13.0")))}</text>
+  <text x="1140" y="613" text-anchor="end" fill="#94a3b8" font-size="11" font-family="system-ui,-apple-system,Segoe UI,sans-serif">No API keys required · Apache-2.0 · PrismQuant v{html.escape(str(payload.get("version", "0.20.0")))}</text>
 </svg>
 '''
 
@@ -821,7 +842,7 @@ def render_evidence_html(payload: dict[str, Any]) -> str:
   <div class="wrap">
     <div class="topbar">
       <div>
-        <div class="brand-kicker">PrismQuant v{html.escape(str(payload.get("version", "0.13.0")))} · Lumen OS 1.0</div>
+        <div class="brand-kicker">PrismQuant v{html.escape(str(payload.get("version", "0.20.0")))} · Lumen OS 1.0</div>
         <h1>Evidence &amp; Falsification Ledger</h1>
         <p class="lead">{html.escape(str(hl.get("tagline", "")))}</p>
       </div>
@@ -894,7 +915,7 @@ def render_evidence_html(payload: dict[str, Any]) -> str:
       </div>
     </div>
 
-    <footer>PrismQuant v{html.escape(str(payload.get("version", "0.13.0")))} · Evidence-First Open-Source Quant Research OS · No profit promises · Zero external CDN dependencies</footer>
+    <footer>PrismQuant v{html.escape(str(payload.get("version", "0.20.0")))} · Evidence-First Open-Source Quant Research OS · No profit promises · Zero external CDN dependencies</footer>
   </div>
 
   <script>

@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import logging
+import math
 import time
-from dataclasses import replace
+from collections import deque
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Sequence
@@ -25,22 +27,200 @@ from quant_system.prism_core.alpha_x.execution_fsm import (
 )
 from quant_system.prism_core.alpha_x.feature_bus import fetch_symbol_features
 from quant_system.prism_core.alpha_x.regime_router import route_regime_signal
-from quant_system.prism_core.exchanges.base import OmniExchangeAdapter
-from quant_system.prism_core.exchanges.registry import get_omni_adapter
-from quant_system.prism_core.pulse_kernel import (
-    CryptoStrategyManifest,
-    MicrostructureReflexShield,
-    OrderBookTopSnapshot,
-    PrismPulseOrchestrator,
-)
+from quant_system.venues.perps.base import OmniExchangeAdapter
+from quant_system.venues.perps.registry import get_omni_adapter
 from quant_system.prism_core.realtime.ws_stream import get_realtime_feed, is_tick_fresh
 from quant_system.runtime_config import MICRO_CHALLENGE_UNIVERSE, load_runtime_config, resolve_param_group
 from quant_system.secrets_store import get_secret, get_vault_for_secrets_path
 from quant_system.security.api_scope_auditor import OrderVelocityBreaker
 from quant_system.security.audit_chain import TamperEvidentAuditChain
 
-_PULSE_SHIELDS: dict[str, MicrostructureReflexShield] = {}
-_PULSE_ORCHESTRATOR = PrismPulseOrchestrator()
+
+@dataclass(frozen=True)
+class _LocalBookSnap:
+    symbol: str
+    timestamp_ms: int
+    bid_px: float
+    bid_sz: float
+    ask_px: float
+    ask_sz: float
+    mark_px: float = 0.0
+
+    @property
+    def spread_bps(self) -> float:
+        mid = 0.5 * (self.bid_px + self.ask_px) if (self.bid_px > 0 and self.ask_px > 0) else self.mark_px
+        return ((self.ask_px - self.bid_px) / mid * 10_000.0) if (mid > 0 and self.ask_px >= self.bid_px) else 0.0
+
+
+@dataclass(frozen=True)
+class _LocalPulseDiag:
+    symbol: str
+    ofi_zscore: float
+    vpin_toxicity: float
+    hawkes_intensity: float
+    spread_bps: float
+    shield_active: bool
+    recommended_maker_offset_bps: float
+    regime_hint: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class _LocalPulsePlan:
+    symbol: str
+    directional_budget_pct: float
+    funding_carry_budget_pct: float
+    cash_reserve_pct: float
+    execution_tactic: str
+    maker_offset_bps: float
+    rationale: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+class _LocalPulseShield:
+    """轻量纯数学微结构护盾（VPIN 毒流 + Hawkes 级联 + 点差展宽保护）。"""
+
+    vpin_bucket_notional_usd: float = 50_000.0
+
+    def __init__(self) -> None:
+        self._sym: dict[str, dict[str, Any]] = {}
+
+    def _st(self, symbol: str) -> dict[str, Any]:
+        k = str(symbol or "").strip().upper()
+        if k not in self._sym:
+            self._sym[k] = {
+                "prev": None,
+                "ofi": deque(maxlen=30),
+                "ofi_z": 0.0,
+                "vpin": 0.0,
+                "buy_v": 0.0,
+                "sell_v": 0.0,
+                "hawkes": 0.25,
+                "spread_bps": 0.0,
+                "ts_ms": 0,
+            }
+        return self._sym[k]
+
+    def _decay(self, st: dict[str, Any], ts_ms: int) -> None:
+        if ts_ms > st["ts_ms"] > 0:
+            dt_s = min(600.0, (ts_ms - st["ts_ms"]) / 1000.0)
+            st["hawkes"] = 0.25 + (st["hawkes"] - 0.25) * math.exp(-0.35 * dt_s)
+        st["ts_ms"] = max(int(st["ts_ms"]), int(ts_ms))
+
+    def on_book_snapshot(self, snap: _LocalBookSnap) -> _LocalPulseDiag:
+        st = self._st(snap.symbol)
+        self._decay(st, snap.timestamp_ms)
+        prev = st["prev"]
+        if prev is not None:
+            db = snap.bid_sz if snap.bid_px > prev.bid_px else (-prev.bid_sz if snap.bid_px < prev.bid_px else snap.bid_sz - prev.bid_sz)
+            da = -prev.ask_sz if snap.ask_px > prev.ask_px else (snap.ask_sz if snap.ask_px < prev.ask_px else snap.ask_sz - prev.ask_sz)
+            ofi = db - da
+            st["ofi"].append(ofi)
+            if len(st["ofi"]) >= 3:
+                arr = list(st["ofi"])
+                mu = sum(arr) / len(arr)
+                var = sum((x - mu) ** 2 for x in arr) / len(arr)
+                st["ofi_z"] = max(-6.0, min(6.0, (ofi - mu) / max(1e-9, math.sqrt(var))))
+        prev_sp = float(st["spread_bps"])
+        cur_sp = snap.spread_bps
+        if cur_sp >= 15.0 and cur_sp > prev_sp * 1.25:
+            st["hawkes"] += min(2.0, max(0.25, cur_sp / 15.0)) * 0.95
+        st["spread_bps"] = cur_sp
+        st["prev"] = snap
+        return self.evaluate(snap.symbol)
+
+    def on_trade(self, symbol: str, ts_ms: int, price: float, size: float, *, side: str | None = None) -> _LocalPulseDiag:
+        st = self._st(symbol)
+        self._decay(st, ts_ms)
+        notional = max(0.0, float(price) * float(size))
+        if notional > 0.0:
+            if str(side or "").upper() == "SELL":
+                st["sell_v"] += notional
+            else:
+                st["buy_v"] += notional
+            tot = st["buy_v"] + st["sell_v"]
+            if tot >= self.vpin_bucket_notional_usd * 0.5:
+                st["vpin"] = max(st["vpin"] * 0.85, abs(st["buy_v"] - st["sell_v"]) / tot)
+            if tot >= self.vpin_bucket_notional_usd:
+                st["buy_v"] *= 0.25
+                st["sell_v"] *= 0.25
+            st["hawkes"] += max(0.05, min(3.0, notional / self.vpin_bucket_notional_usd)) * 0.95
+        return self.evaluate(symbol)
+
+    def on_window_flow(self, symbol: str, ts_ms: int, buy_usd: float, sell_usd: float) -> _LocalPulseDiag:
+        """在同一窗口内联合注入买卖成交流，避免拆分单边导致首笔 VPIN 虚高。"""
+        st = self._st(symbol)
+        self._decay(st, ts_ms)
+        b_u = max(0.0, float(buy_usd))
+        s_u = max(0.0, float(sell_usd))
+        notional = b_u + s_u
+        if notional > 0.0:
+            st["buy_v"] += b_u
+            st["sell_v"] += s_u
+            tot = st["buy_v"] + st["sell_v"]
+            if tot > 0.0:
+                st["vpin"] = max(st["vpin"] * 0.85, abs(st["buy_v"] - st["sell_v"]) / tot)
+            if tot >= self.vpin_bucket_notional_usd:
+                st["buy_v"] *= 0.25
+                st["sell_v"] *= 0.25
+            st["hawkes"] += max(0.05, min(3.0, notional / self.vpin_bucket_notional_usd)) * 0.95
+        return self.evaluate(symbol)
+
+    def evaluate(self, symbol: str, timestamp_ms: int | None = None) -> _LocalPulseDiag:
+        sym = str(symbol or "").strip().upper()
+        st = self._st(sym)
+        if timestamp_ms is not None:
+            self._decay(st, int(timestamp_ms))
+        vpin, hawkes, sp = float(st["vpin"]), float(st["hawkes"]), float(st["spread_bps"])
+        active = vpin >= 0.72 or hawkes >= 4.5 or sp >= 15.0
+        off = 1.5 + min(2.0, abs(float(st["ofi_z"])) * 0.35)
+        if active:
+            boost = 4.0 + 10.0 * max(0.0, vpin - 0.72) / 0.28 + 6.0 * max(0.0, hawkes - 4.5) / 4.5 + 5.0 * max(0.0, sp - 15.0) / 15.0
+            off = max(off, 1.5 + boost)
+        hint = "TOXIC_FLOW" if (vpin >= 0.72 or hawkes >= 4.5) else ("WIDE_SPREAD" if sp >= 15.0 else "NORMAL")
+        return _LocalPulseDiag(sym, round(float(st["ofi_z"]), 6), round(vpin, 6), round(hawkes, 6), round(sp, 4), active, round(min(25.0, off), 4), hint)
+
+
+class _LocalPulseOrchestrator:
+    def __init__(self, drawdown_throttle_pct: float = 6.0, max_drawdown_halt_pct: float = 12.0) -> None:
+        self.throttle_dd = float(drawdown_throttle_pct)
+        self.halt_dd = float(max_drawdown_halt_pct)
+        self.default_maker_offset_bps = 1.5
+
+    def allocate(self, diag: _LocalPulseDiag, *, ker_15m: float, annualized_funding_pct: float, current_dd_pct: float = 0.0) -> _LocalPulsePlan:
+        dd = max(0.0, float(current_dd_pct))
+        off = round(max(self.default_maker_offset_bps, float(diag.recommended_maker_offset_bps)), 4)
+        if dd >= self.halt_dd:
+            return _LocalPulsePlan(diag.symbol, 0.0, 0.0, 100.0, "WIDEN_QUOTES_SHIELD" if diag.shield_active else "DEFENSIVE_FLAT", off)
+        scale = 1.0 if dd <= self.throttle_dd else max(0.25, min(1.0, 1.0 - 0.6 * (dd - self.throttle_dd) / max(1e-6, self.halt_dd - self.throttle_dd)))
+        avail = 90.0 * scale
+        ker = max(0.0, min(1.0, float(ker_15m)))
+        f_abs = abs(float(annualized_funding_pct))
+        if diag.shield_active:
+            d_pct = min(10.0 * scale * (0.0 if diag.vpin_toxicity >= 0.85 else 0.5), avail * 0.25)
+            c_pct = min(15.0 * scale, max(0.0, avail - d_pct))
+            tactic = "WIDEN_QUOTES_SHIELD"
+        elif ker < 0.24 and f_abs >= 18.0:
+            d_pct, c_pct, tactic = 0.0, min(min(75.0, 60.0 + min(15.0, (f_abs - 18.0) * 0.5)) * scale, avail), "CARRY_HARVEST"
+        elif ker >= 0.30 and diag.vpin_toxicity <= 0.55:
+            d_pct = min(80.0 * scale, (55.0 + 25.0 * (ker - 0.30) / 0.70) * scale, avail)
+            c_pct = min(10.0 * scale, max(0.0, avail - d_pct)) if f_abs >= 18.0 else 0.0
+            tactic = "MAKER_POST_ONLY"
+        else:
+            d_pct = min(10.0 * scale if ker < 0.24 else 40.0 * scale * (0.6 if diag.vpin_toxicity > 0.55 else 1.0), avail)
+            c_pct = min(25.0 * scale, max(0.0, avail - d_pct)) if f_abs >= (10.0 if ker < 0.24 else 18.0) else 0.0
+            tactic = "MAKER_POST_ONLY"
+        d_pct = round(max(0.0, d_pct), 4)
+        c_pct = round(max(0.0, min(100.0 - d_pct, c_pct)), 4)
+        return _LocalPulsePlan(diag.symbol, d_pct, c_pct, round(max(0.0, 100.0 - d_pct - c_pct), 4), tactic, off)
+
+
+_PULSE_SHIELDS: dict[str, _LocalPulseShield] = {}
+_PULSE_ORCHESTRATOR = _LocalPulseOrchestrator()
 _ORDER_VELOCITY_BREAKER = OrderVelocityBreaker(audit_chain=TamperEvidentAuditChain())
 logger = logging.getLogger(__name__)
 
@@ -264,11 +444,11 @@ def _rollback_opened_position(
     fsm.save()
 
 
-def _get_pulse_shield(venue_id: str) -> MicrostructureReflexShield:
+def _get_pulse_shield(venue_id: str) -> _LocalPulseShield:
     """获取按交易所隔离的常驻微结构反射护盾单例。"""
     vid = str(venue_id or "binance").strip().lower()
     if vid not in _PULSE_SHIELDS:
-        _PULSE_SHIELDS[vid] = MicrostructureReflexShield()
+        _PULSE_SHIELDS[vid] = _LocalPulseShield()
     return _PULSE_SHIELDS[vid]
 
 
@@ -551,11 +731,9 @@ def run_alpha_x_cycle(
         and float(fsm.state.get("equity_usd") or 0.0) >= float(fsm.state.get("initial_capital_usd") or 10_000.0) * 0.50
     )
     pulse_dd_pct = round(eff_dd_stop * 0.85, 2) if is_recovery_probe else cur_dd_pct
-    pulse_orch = PrismPulseOrchestrator(
-        CryptoStrategyManifest(
-            drawdown_throttle_pct=round(min(8.0, eff_dd_stop * 0.40), 2),
-            max_drawdown_halt_pct=eff_dd_stop,
-        )
+    pulse_orch = _LocalPulseOrchestrator(
+        drawdown_throttle_pct=round(min(8.0, eff_dd_stop * 0.40), 2),
+        max_drawdown_halt_pct=eff_dd_stop,
     )
 
     for sym in target_syms:
@@ -598,10 +776,6 @@ def run_alpha_x_cycle(
                 l2_book = ex.orderbook_imbalance(sym, depth=20)
             except Exception:  # noqa: BLE001
                 l2_book = None
-            try:
-                oi_raw = ex.open_interest_change(sym, period="15m", limit=8)
-            except Exception:  # noqa: BLE001
-                oi_raw = {}
 
             bid_usd = max(0.0, float(getattr(l2_book, "bid_notional_top10", 0.0) or 0.0)) if l2_book is not None else 0.0
             ask_usd = max(0.0, float(getattr(l2_book, "ask_notional_top10", 0.0) or 0.0)) if l2_book is not None else 0.0
@@ -618,7 +792,7 @@ def run_alpha_x_cycle(
                 bid_sz = round(bid_usd / bid_px, 6) if bid_usd > 0.0 else 0.0
                 ask_sz = round(ask_usd / ask_px, 6) if ask_usd > 0.0 else 0.0
                 diag = shield.on_book_snapshot(
-                    OrderBookTopSnapshot(
+                    _LocalBookSnap(
                         symbol=sym,
                         timestamp_ms=ts_ms,
                         bid_px=bid_px,
@@ -631,7 +805,6 @@ def run_alpha_x_cycle(
             else:
                 diag = shield.evaluate(sym, timestamp_ms=ts_ms)
 
-            signed_trade_usd = 0.0
             buy_usd = 0.0
             sell_usd = 0.0
             if fresh_wt is not None:
@@ -644,11 +817,8 @@ def run_alpha_x_cycle(
                 buy_share = cvd_r / (1.0 + cvd_r)
                 buy_usd = est_15s_usd * buy_share
                 sell_usd = est_15s_usd * (1.0 - buy_share)
-            signed_trade_usd = buy_usd - sell_usd
-            if buy_usd > 0.0:
-                diag = shield.on_trade(sym, ts_ms + 1, mark_px, buy_usd / mark_px, side="BUY")
-            if sell_usd > 0.0:
-                diag = shield.on_trade(sym, ts_ms + 2, mark_px, sell_usd / mark_px, side="SELL")
+            if buy_usd > 0.0 or sell_usd > 0.0:
+                diag = shield.on_window_flow(sym, ts_ms + 1, buy_usd, sell_usd)
 
             plan = pulse_orch.allocate(
                 diag,
@@ -662,117 +832,6 @@ def run_alpha_x_cycle(
             max_hawkes_intensity = max(max_hawkes_intensity, float(diag.hawkes_intensity))
 
             sig = route_regime_signal(feat, risk_profile=prof)
-            try:
-                from quant_system.prism_core.chronos_kernel import (
-                    CrossVenueHawkesEngine,
-                    VenueQuoteSample,
-                )
-                from quant_system.prism_core.chronos_kernel.ablation_verifier import (
-                    _LIVE_CASCADE_POOL,
-                    _LIVE_HAWKES_POOL,
-                    _LIVE_OU_POOL,
-                    _LIVE_TENSOR_ROUTER,
-                )
-                from quant_system.prism_core.chronos_kernel.funding_stochastic_control import (
-                    JumpDiffusionOUFundingController,
-                )
-                from quant_system.prism_core.chronos_kernel.liquidation_cascade_field import (
-                    LiquidationCascadeField,
-                )
-
-                hawkes_snap = None
-                if has_real_book:
-                    hawkes_eng = _LIVE_HAWKES_POOL.setdefault(
-                        sym, CrossVenueHawkesEngine(sym, ("binance", "bybit", "okx"))
-                    )
-                    hawkes_eng.ingest_quote(
-                        VenueQuoteSample(
-                            venue=vid,
-                            timestamp_ms=float(ts_ms),
-                            bid=bid_px,
-                            ask=ask_px,
-                            bid_size_usd=bid_usd,
-                            ask_size_usd=ask_usd,
-                            signed_trade_usd=signed_trade_usd,
-                        )
-                    )
-                    if rt_cfg.crypto_ws_fast_mode and adapter is None:
-                        for peer_idx, peer_v in enumerate(("binance", "bybit", "okx")):
-                            if peer_v == vid:
-                                continue
-                            try:
-                                peer_feed = get_realtime_feed(peer_v, [sym], auto_start=False)
-                                peer_tk = peer_feed.all_snapshots().get(sym) if peer_feed is not None else None
-                                if isinstance(peer_tk, dict) and is_tick_fresh(peer_tk, max_age_ms=15_000):
-                                    p_bid = float(peer_tk.get("bid") or 0.0)
-                                    p_ask = float(peer_tk.get("ask") or 0.0)
-                                    if p_bid > 0.0 and p_ask >= p_bid:
-                                        p_signed = float(peer_tk.get("buy_vol_15s") or 0.0) - float(
-                                            peer_tk.get("sell_vol_15s") or 0.0
-                                        )
-                                        hawkes_eng.ingest_quote(
-                                            VenueQuoteSample(
-                                                venue=peer_v,
-                                                timestamp_ms=float(ts_ms) + (peer_idx + 1) * 2.0,
-                                                bid=p_bid,
-                                                ask=p_ask,
-                                                bid_size_usd=0.0,
-                                                ask_size_usd=0.0,
-                                                signed_trade_usd=p_signed,
-                                            )
-                                        )
-                            except Exception:  # noqa: BLE001
-                                pass
-                    hawkes_snap = hawkes_eng.evaluate(vid, maker_fee_bps=float(ex.profile.maker_fee_bps))
-
-                real_oi_usd = 0.0
-                if isinstance(oi_raw, dict):
-                    real_oi_usd = max(0.0, float(oi_raw.get("open_interest_usd") or 0.0))
-                    if real_oi_usd <= 0.0:
-                        oi_coins = max(0.0, float(oi_raw.get("open_interest") or 0.0))
-                        if oi_coins > 0.0 and mark_px > 0.0:
-                            real_oi_usd = oi_coins * mark_px
-
-                c_diag = None
-                if real_oi_usd > 0.0 and bid_usd > 0.0 and ask_usd > 0.0:
-                    c_field = _LIVE_CASCADE_POOL.setdefault(sym, LiquidationCascadeField(sym))
-                    c_field.step_bar_or_tick(
-                        mark_price=feat.mark_price,
-                        open_interest_usd=real_oi_usd,
-                        taker_cvd_ratio=feat.taker_cvd_ratio,
-                        funding_8h_pct=feat.funding_rate_pct,
-                        atr_pct=feat.atr_15m_pct,
-                    )
-                    c_diag = c_field.diagnose(
-                        mark_price=feat.mark_price,
-                        lob_bid_depth_usd=bid_usd,
-                        lob_ask_depth_usd=ask_usd,
-                        price_momentum_bps=feat.breakout_z_15m * 20.0,
-                    )
-
-                ou_ctrl = _LIVE_OU_POOL.setdefault(sym, JumpDiffusionOUFundingController(sym))
-                f_plan = ou_ctrl.solve_optimal_control(feat.funding_rate_pct)
-                t_dec = _LIVE_TENSOR_ROUTER.route(
-                    feat,
-                    hawkes_snap=hawkes_snap,
-                    cascade_diag=c_diag,
-                    funding_plan=f_plan,
-                    risk_profile=prof,
-                )
-                # 超临界雪崩反挡车保护：若强平势能场处于超临界踩踏态，拦截逆势飞刀单；若 v1 观望而 Chronos 高置信触发则接管
-                if (
-                    c_diag is not None
-                    and t_dec.supercritical_guard_blocked
-                    and (
-                        (c_diag.phase_regime == "SUPERCRITICAL_DOWN" and sig.action == "LONG")
-                        or (c_diag.phase_regime == "SUPERCRITICAL_UP" and sig.action == "SHORT")
-                    )
-                ):
-                    sig = t_dec.signal
-                elif sig.action == "HOLD" and t_dec.signal.action in {"LONG", "SHORT"} and t_dec.signal.conviction >= 74.0:
-                    sig = t_dec.signal
-            except Exception:  # noqa: BLE001
-                pass
             if sig.action in {"LONG", "SHORT"} and plan.maker_offset_bps > 3.0:
                 if sig.action == "LONG":
                     widened_px = round(sig.entry_price * (1.0 - plan.maker_offset_bps / 10_000.0), 6)
@@ -1068,7 +1127,7 @@ def run_alpha_x_cycle(
             "funding_carry_budget_pct": 0.0,
             "cash_reserve_pct": 100.0,
             "execution_tactic": "DEFENSIVE_FLAT",
-            "maker_offset_bps": pulse_orch.manifest.default_maker_offset_bps,
+            "maker_offset_bps": pulse_orch.default_maker_offset_bps,
             "rationale": "",
         }
 

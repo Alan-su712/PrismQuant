@@ -14,7 +14,7 @@ from sklearn.linear_model import Ridge
 
 from quant_system.calendar import ET
 from quant_system.data.bars import Bar
-from quant_system.strategy.pit_ml_features import rank_normalize_1d, rank_normalize_cs
+from quant_system.strategy.indicators import rank_normalize_1d, rank_normalize_cs
 from quant_system.strategy.us_industry_momentum import INDUSTRY_UNIVERSE
 
 ML_ETF_UNIVERSE: tuple[str, ...] = INDUSTRY_UNIVERSE + ("SPY", "QQQ", "IWM")

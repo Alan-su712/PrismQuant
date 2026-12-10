@@ -184,15 +184,3 @@ def test_synthetic_panel_never_promotes_champion(tmp_path: Path) -> None:
     assert "合成" in rep["evolution"]["verdict_cn"]
     assert rep["evolution"]["champion"] is None
     assert rep["ai_audit"]["proposal"] is None
-
-
-def test_chronos_ablation_marks_synthetic_market() -> None:
-    """PrismChronos 消融成绩单必须显式标注合成行情，禁止当作真实 OOS 对外宣传。"""
-    from quant_system.prism_core.chronos_kernel.ablation_verifier import run_chronos_ablation_suite
-
-    res = run_chronos_ablation_suite(seeds=(101,), n_bars=120, wal_events=2_000)
-    sim = res.get("simulation") or {}
-    assert sim.get("is_synthetic") is True
-    assert sim.get("market_model") == "deterministic_seeded_synthetic_market"
-    assert "120 根" in str(sim.get("note_zh") or "")
-    assert "不是真实历史样本外回测" in str(sim.get("note_zh") or "")

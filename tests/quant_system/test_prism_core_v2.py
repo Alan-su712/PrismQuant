@@ -20,9 +20,9 @@ from quant_system.prism_core.alpha_x.execution_fsm import (
 )
 from quant_system.prism_core.alpha_x.feature_bus import MultiTimeframeFeatures, extract_features_from_bars
 from quant_system.prism_core.alpha_x.regime_router import AlphaXSignal, route_regime_signal
-from quant_system.prism_core.exchanges.bybit_adapter import BybitOmniAdapter
-from quant_system.prism_core.exchanges.okx_adapter import OKXOmniAdapter, from_okx_swap_id, to_okx_swap_id
-from quant_system.prism_core.exchanges.registry import get_exchange_profile, list_exchange_profiles
+from quant_system.venues.perps.bybit_perp import BybitOmniAdapter
+from quant_system.venues.perps.okx_perp import OKXOmniAdapter, from_okx_swap_id, to_okx_swap_id
+from quant_system.venues.perps.registry import get_exchange_profile, list_exchange_profiles
 from quant_system.runtime_config import UserRuntimeConfig, save_runtime_config
 
 
@@ -976,11 +976,11 @@ def test_three_exchanges_protected_post_only_step_quantize_and_funding_settlemen
     """验证三所 stepSize/tickSize 规整、Post-Only (GTX/PostOnly/post_only) 保护单、8h 资金费结算与热切换。"""
     import json as _json
     from datetime import datetime, timedelta, timezone
-    from quant_system.crypto_derivs.binance_omni_client import BinanceFuturesClient
+    from quant_system.venues.perps.binance_perp import BinanceFuturesClient
     from quant_system.engine.runner import should_hot_reload_paper
     from quant_system.prism_core.alpha_x.execution_fsm import ConvexityExecutionFSM
     from quant_system.prism_core.alpha_x.regime_router import AlphaXSignal
-    from quant_system.prism_core.exchanges.base import format_step_value
+    from quant_system.venues.perps.base import format_step_value
 
     assert format_step_value(0.1299, 0.01, rounding="down") == "0.12"
     assert format_step_value(71.9284, 0.01, rounding="down") == "71.92"

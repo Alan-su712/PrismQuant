@@ -6,6 +6,7 @@ import json
 import secrets
 import shutil
 import sys
+from pathlib import Path
 from typing import Any
 
 from quant_system.agent_bridge.mcp_server import PrismQuantMCPServer
@@ -49,15 +50,92 @@ AGENT_HARNESS_POST_PATHS: frozenset[str] = frozenset({
     "/api/cloud/remote-kill",
 })
 
-_CLIENT_METADATA: dict[str, dict[str, str]] = {
-    "claude-code": {"label": "Claude Code", "binary": "claude", "badge": "Anthropic CLI"},
-    "cursor": {"label": "Cursor", "binary": "cursor", "badge": "AI IDE"},
-    "antigravity": {"label": "Antigravity", "binary": "agy", "badge": "Google DeepMind"},
-    "codex": {"label": "OpenAI Codex", "binary": "codex", "badge": "OpenAI CLI"},
-    "opencode": {"label": "OpenCode", "binary": "opencode", "badge": "Open CLI"},
-    "pi": {"label": "Pi Agent", "binary": "pi", "badge": "Minimal Agent"},
-    "deepseek-harness": {"label": "DeepSeek Harness", "binary": "deepseek", "badge": "Harness Runtime"},
+_CLIENT_METADATA: dict[str, dict[str, Any]] = {
+    "claude-code": {
+        "label": "Claude Code",
+        "binaries": ("claude",),
+        "home_dirs": (".claude",),
+        "badge": "Anthropic CLI",
+        "config_path_hint": "~/.claude.json · .mcp.json",
+    },
+    "cursor": {
+        "label": "Cursor",
+        "binaries": ("cursor",),
+        "home_dirs": (".cursor",),
+        "badge": "AI IDE",
+        "config_path_hint": "~/.cursor/mcp.json",
+    },
+    "antigravity": {
+        "label": "Antigravity",
+        "binaries": ("agy", "antigravity"),
+        "home_dirs": (".gemini/antigravity",),
+        "badge": "Google DeepMind",
+        "config_path_hint": "~/.gemini/antigravity/mcp_config.json",
+    },
+    "codex": {
+        "label": "OpenAI Codex",
+        "binaries": ("codex",),
+        "home_dirs": (".codex",),
+        "badge": "OpenAI CLI",
+        "config_path_hint": "~/.codex/config.toml",
+    },
+    "opencode": {
+        "label": "OpenCode",
+        "binaries": ("opencode",),
+        "home_dirs": (".config/opencode", ".opencode"),
+        "badge": "Open CLI",
+        "config_path_hint": "~/.config/opencode/opencode.json",
+    },
+    "pi": {
+        "label": "Pi Agent",
+        "binaries": ("pi",),
+        "home_dirs": (".pi",),
+        "badge": "Minimal Agent",
+        "config_path_hint": ".prismquant/agents/pi.mcp.json",
+    },
+    "deepseek-harness": {
+        "label": "DeepSeek Harness",
+        "binaries": ("deepseek",),
+        "home_dirs": (".deepseek",),
+        "badge": "Harness Runtime",
+        "config_path_hint": ".prismquant/agents/deepseek_harness.mcp.json",
+    },
+    "workbuddy": {
+        "label": "WorkBuddy",
+        "binaries": ("workbuddy", "codebuddy"),
+        "home_dirs": (".codebuddy", ".workbuddy"),
+        "badge": "Tencent AI",
+        "config_path_hint": "~/.codebuddy.json · ~/.codebuddy/.mcp.json",
+    },
+    "qoder": {
+        "label": "Qoder",
+        "binaries": ("qoder",),
+        "home_dirs": (".qoder",),
+        "badge": "Alibaba AI IDE",
+        "config_path_hint": "~/.qoder/settings.json · .mcp.json",
+    },
+    "kimi-code": {
+        "label": "Kimi Code",
+        "binaries": ("kimi", "kimi-code"),
+        "home_dirs": (".kimi-code", ".kimi"),
+        "badge": "Moonshot CLI",
+        "config_path_hint": "~/.kimi-code/mcp.json · .kimi-code/mcp.json",
+    },
 }
+
+
+def _detect_local_client(meta: dict[str, Any]) -> bool:
+    for binary in meta.get("binaries", ()):
+        if binary and shutil.which(str(binary)):
+            return True
+    try:
+        home = Path.home()
+    except RuntimeError:
+        return False
+    for rel in meta.get("home_dirs", ()):
+        if rel and (home / str(rel)).exists():
+            return True
+    return False
 
 _PLUGIN_KIND_DESCRIPTIONS: list[dict[str, str]] = [
     {"id": PluginKind.STRATEGY_OPERATOR.value, "zh": "策略 / 因子算子", "en": "Strategy / Factor Operator"},
@@ -108,15 +186,16 @@ def _build_agent_hub_overview(srv: Any) -> dict[str, Any]:
 
     clients_out: list[dict[str, Any]] = []
     for cid in SUPPORTED_CLIENTS:
-        meta = _CLIENT_METADATA.get(cid, {"label": cid, "binary": cid, "badge": "MCP"})
+        meta = _CLIENT_METADATA.get(cid, {"label": cid, "binaries": (cid,), "home_dirs": (), "badge": "MCP", "config_path_hint": ""})
         fname_ro, cfg_ro = build_client_config(cid, allow_paper_write=False, python_exe=sys.executable)
         fname_rw, cfg_rw = build_client_config(cid, allow_paper_write=True, python_exe=sys.executable)
         clients_out.append({
             "id": cid,
             "label": meta["label"],
             "badge": meta["badge"],
-            "detected_on_path": bool(shutil.which(meta["binary"])),
+            "detected_on_path": _detect_local_client(meta),
             "filename": fname_ro,
+            "config_path_hint": meta.get("config_path_hint", ""),
             "config_readonly": cfg_ro,
             "config_paper_write": cfg_rw,
             "filename_paper_write": fname_rw,

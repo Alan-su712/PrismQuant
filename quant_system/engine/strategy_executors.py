@@ -211,52 +211,9 @@ def execute_alpha_swing_intents(
         )
     )
     max_cfg_lev = max(1.0, float(getattr(s, "paper_max_gross_leverage", 1.0)))
-
-    # V4.5 实验数学流形 & 自进化基因舱（在线因果遥测、尾部传染顺风阻尼与 WDRO/CSEvo 权重；异常自动回退 V3）
-    exp_mode = str(getattr(params, "experimental_mode", "off"))
-    genome_path = runner.alpha_state_path.parent / "evolved_genome.json"
     exp_engine = None
     exp_last_di = -1
     exp_lcb_by_sym: dict[str, float] = {}
-    if exp_mode != "off":
-        try:
-            from quant_system.experimental.quantum_lab_pipeline import ExperimentalV45Engine
-
-            cache_key = (
-                today_et,
-                exp_mode,
-                str(genome_path),
-                round(float(vol_sig.vix), 2) if vol_sig.vix is not None else None,
-                round(float(vol_sig.term_ratio), 3) if vol_sig.term_ratio is not None else None,
-                tuple((sym, len(bars_map.get(sym) or [])) for sym in all_syms),
-            )
-            if runner._exp_engine is None or runner._exp_cache_key != cache_key:
-                eng = ExperimentalV45Engine(experimental_mode=exp_mode)
-                tel = eng.compute_live_telemetry(
-                    bars_map,
-                    bench_symbol=bench_sym,
-                    vix_level=vol_sig.vix,
-                    vix_term_ratio=vol_sig.term_ratio,
-                    state_path=genome_path,
-                )
-                runner._exp_engine = eng
-                runner._exp_cache_key = cache_key
-                runner._last_experimental_v45 = tel
-            exp_engine = runner._exp_engine
-            if exp_engine is not None and exp_engine.feature_bank is not None:
-                exp_last_di = int(exp_engine.feature_bank.get("T", 0)) - 1
-                if exp_last_di >= 0:
-                    target_gross_mult = float(
-                        exp_engine.modulate_leverage_multiplier(
-                            target_gross_mult,
-                            di=exp_last_di,
-                            reg_state=regime.state,
-                        )
-                    )
-        except Exception as exp_err:  # noqa: BLE001
-            logger.warning("V4.5 实验自进化引擎异常，已自动安全回退至 V3 规则：%s", exp_err)
-            exp_engine = None
-            exp_last_di = -1
 
     if allow_margin and target_gross_mult > max_cfg_lev:
         target_gross_mult = max_cfg_lev
@@ -1057,7 +1014,7 @@ def execute_intraday_pulse_intents(
     llm_fresh: bool = True,
 ) -> tuple[list[tuple[OrderIntent, bool]], list[tuple[float, OrderIntent]], dict[str, dict]]:
     """PrismPulse-US 美股 20 股秒级微观动量与 VWAP 脉冲短线执行器（1s~2s 高速闭环）。"""
-    from quant_system.tradfi_kernel.intraday_pulse_engine import (
+    from quant_system.strategy.intraday_pulse import (
         PulseParams,
         TickRingBuffer,
         compute_pulse_snapshot,

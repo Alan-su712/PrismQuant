@@ -1,9 +1,9 @@
-# PrismQuant v0.13.0 — Data Specification & PIT Boundaries
+# PrismQuant v0.20.0 — Data Specification & PIT Boundaries
 
 > [<- Back to README](../README.md) | **English** · [简体中文](DATA_SPECIFICATION_ZH.md)  
 > Related Docs: [Asset & Module Inventory](ASSET_INVENTORY.md) · [Quick Start Guide](QUICK_START.md) · [Historical Data-Layer Acceptance](research/DATA_LAYER_ACCEPTANCE.md) · [Execution Realism](EXECUTION_REALISM.md) · [Claims & Evidence Ledger](CLAIMS.md)
 
-This document specifies the local storage schemas, microstructure richness tiers, Point-in-Time (PIT) anti-lookahead guards, synthetic-data isolation red lines, WAL event indexing, and local-first privacy boundaries enforced in **PrismQuant v0.13.0**.
+This document specifies the local storage schemas, microstructure richness tiers, Point-in-Time (PIT) anti-lookahead guards, synthetic-data isolation red lines, WAL event indexing, and local-first privacy boundaries enforced in **PrismQuant v0.20.0**.
 
 ---
 
@@ -97,17 +97,16 @@ Primary key: `PRIMARY KEY (market, symbol, interval)`
 
 ## 4. Point-in-Time (PIT) Guards, Historical Cutoff & Anti-Lookahead Boundaries
 
-### 4.1 AST Compiler & Runtime `PitGate(lag >= 1)`
+### 4.1 Dynamic Universe PIT Retention & Overfitting Metrics
 
-In `quant_system/tradfi_kernel/ast_engine.py`:
+In `quant_system/strategy/dynamic_universe.py` and `quant_system/research_os/overfit_metrics.py`:
 
-- Formulas are parsed via Python's `ast` module with strict operator whitelisting (zero `eval()` / `exec()`).
-- `PitGate(expr, lag_bars=1)` enforces `lag_bars >= 1` at **both compile time** (`OperatorSpec.min_values = (1,)`) and **runtime** (`_op_pit_gate` raises `ValueError` for `lag < 1`), shifting signals strictly backward by `lag` bars and automatically propagating `required_lookback`.
-- Verified by `tests/quant_system/test_audit_credibility_fixes.py::test_pit_gate_rejects_zero_lag`.
+- Candidate selection and lookback ranking operate strictly on prefix-closed windows up to `t` with explicit held-position retention rules (`resolve_active_dynamic_universe`), preventing survivorship leakage.
+- Bailey & Lopez de Prado Deflated Sharpe Ratio (`compute_deflated_sharpe_ratio`) and neighborhood stability (`score_parameter_plateau`) penalize multi-trial selection bias across all backtests and Research OS runs.
 
 ### 4.2 Historical Sample Ceiling Guard (`<= 2024-12-31`) & Sealed `holdout/`
 
-In `research/data_layer/guard.py`:
+In `quant_system/data/pit_guard.py`:
 
 - Hard ceiling constant: `SAMPLE_END = date(2024, 12, 31)`.
 - **Fail-Closed Exception (`OutOfRange`)**: If any Parquet file (`ensure_parquet_max`, `ensure_glob_max`), CSV event table (`ensure_csv_dates`), price bundle (`ensure_price_dataset`), or SEC `companyfacts` JSON (`assert_payload_dates` checking both `end` and `filed`) contains a date strictly greater than `2024-12-31`, loaders **raise `OutOfRange` immediately**—they never silently drop post-ceiling rows and continue.

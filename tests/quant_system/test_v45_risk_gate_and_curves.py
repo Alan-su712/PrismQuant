@@ -20,7 +20,6 @@ from quant_system.engine.evolution_report import (
     compute_portfolio_risk_metrics,
     format_evolution_summary,
 )
-from quant_system.experimental.csevo_meta_ledger import CounterfactualShadowLedgerAllocator
 from quant_system.risk.gate import Approved, OrderIntent, Rejected, RiskState, check_order
 
 
@@ -200,38 +199,11 @@ def test_risk_metrics_hhi_calmar_sortino_and_nan_safety(tmp_path: Path) -> None:
         assert tok in txt
 
 
-def test_csevo_post_cost_history_sync_corrupted_load_and_parquet_spy_curves(tmp_path: Path) -> None:
-    csevo = CounterfactualShadowLedgerAllocator()
-    targets = {
-        "v3_anchor": {"NVDA": 0.5},
-        "v4_wdro": {"NVDA": 0.7},
-        "v45_sym_evo": {"NVDA": 1.1},
+def test_dashboard_post_cost_history_and_parquet_spy_curves(tmp_path: Path) -> None:
+    payload = {
+        "nav": {"v3_anchor": 1.005, "v4_wdro": 1.012, "v45_sym_evo": 1.018},
+        "nav_history": [{"step": 1, "v3_anchor": 1.005, "v4_wdro": 1.012, "v45_sym_evo": 1.018}],
     }
-    # step_shadow_ledgers marks returns then deducts 10bps turnover cost -> nav_history[-1] must match post-cost self.nav!
-    csevo.step_shadow_ledgers({}, targets)
-    assert len(csevo.nav_history) == 1
-    for p in csevo.policies:
-        assert csevo.nav_history[-1][p] == pytest.approx(csevo.nav[p], abs=1e-6)
-
-    csevo.step_shadow_ledgers({"NVDA": 0.02}, targets)
-    assert len(csevo.nav_history) == 2
-    for p in csevo.policies:
-        assert csevo.nav_history[-1][p] == pytest.approx(csevo.nav[p], abs=1e-6)
-
-    payload = csevo.to_dict()
-    restored = CounterfactualShadowLedgerAllocator.from_dict(payload)
-    assert restored.nav_history == csevo.nav_history
-
-    # Corrupted / legacy nav_history entries (None step, NaN nav, string value) must not crash from_dict
-    corrupted = dict(payload)
-    corrupted["nav_history"] = [
-        {"step": None, "v3_anchor": 1.01, "v4_wdro": float("nan"), "v45_sym_evo": "bad"},
-        "not_a_dict",
-    ]
-    restored_corrupt = CounterfactualShadowLedgerAllocator.from_dict(corrupted)
-    assert len(restored_corrupt.nav_history) == 1
-    assert restored_corrupt.nav_history[0]["v3_anchor"] == pytest.approx(1.01, abs=1e-6)
-    assert "v4_wdro" not in restored_corrupt.nav_history[0]
 
     # Build real SPY.parquet option snapshots matching schwab_chain.py production format
     opt_dir = tmp_path / "options_snapshots"

@@ -1,9 +1,8 @@
-"""高级衍生品定价（含股息与期限结构插值）、因果 GMM 隐状态识别与 LEAPS 扫描器单元测试。"""
+"""高级衍生品定价（含股息与期限结构插值）与 LEAPS 扫描器单元测试。"""
 
 from __future__ import annotations
 
 import numpy as np
-import pandas as pd
 
 from quant_system.options.pricing import (
     bs_call_delta,
@@ -13,10 +12,6 @@ from quant_system.options.pricing import (
     term_structure_iv,
 )
 from quant_system.options.schwab_chain import parse_schwab_chain, scan_leaps_calls
-from quant_system.options.vol_regime import (
-    VolOptionsMarket,
-    fit_predict_causal_gmm_regimes,
-)
 
 
 def test_dividend_bs_parity_and_call_delta_solver() -> None:
@@ -37,46 +32,6 @@ def test_dividend_bs_parity_and_call_delta_solver() -> None:
     assert 0.22 < iv60 < 0.30
     iv180 = term_structure_iv(0.30, 0.22, 180 / 365)
     assert 0.19 <= iv180 <= 0.22
-
-
-def test_causal_gmm_regime_has_zero_future_leakage() -> None:
-    rng = np.random.default_rng(123)
-    n = 420
-    dates = pd.bdate_range("2018-01-02", periods=n)
-
-    def make_vm(corrupt_after: int | None = None) -> VolOptionsMarket:
-        r_spy = rng.normal(0.0004, 0.01, size=n)
-        spy = 300.0 * np.cumprod(1.0 + r_spy)
-        vix = np.clip(18.0 + rng.normal(0, 4, size=n), 10.0, 50.0)
-        vix3m = vix + rng.normal(2.0, 1.5, size=n)
-        vvix = np.clip(95.0 + rng.normal(0, 10, size=n), 70.0, 140.0)
-        if corrupt_after is not None:
-            vix[corrupt_after:] = 85.0
-            vix3m[corrupt_after:] = 45.0
-            spy[corrupt_after:] *= 0.30
-        shy = 100.0 * np.exp(np.linspace(0, 0.02, n))
-        return VolOptionsMarket(
-            dates=dates, spy_close=spy, qqq_close=spy, spy_adj=spy, qqq_adj=spy,
-            shy_adj=shy, hyg_adj=shy, ief_adj=shy,
-            r_spy=r_spy, r_qqq=r_spy, r_shy=np.zeros(n),
-            vix=vix, vix3m=vix3m, vvix=vvix,
-            rf_daily_ann=np.full(n, 0.02), qqq_iv_mult=np.full(n, 1.20),
-            s0=250, end_idx=n - 1,
-        )
-
-    vm1 = make_vm(corrupt_after=None)
-    vm2 = make_vm(corrupt_after=350)
-    # Ensure identical prefix up to 350
-    vm2.spy_adj[:350] = vm1.spy_adj[:350]
-    vm2.r_spy[:350] = vm1.r_spy[:350]
-    vm2.vix[:350] = vm1.vix[:350]
-    vm2.vix3m[:350] = vm1.vix3m[:350]
-    vm2.vvix[:350] = vm1.vvix[:350]
-
-    l1, p1, _ = fit_predict_causal_gmm_regimes(vm1, seed=42)
-    l2, p2, _ = fit_predict_causal_gmm_regimes(vm2, seed=42)
-    assert np.array_equal(l1[250:350], l2[250:350])
-    assert np.allclose(p1[250:350], p2[250:350])
 
 
 def test_scan_leaps_calls_extracts_valid_80delta_candidate() -> None:

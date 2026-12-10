@@ -13,7 +13,8 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 def test_quickstart_demo_runs_cleanly(capsys) -> None:
     run_demo()
     out = capsys.readouterr().out
-    assert "LEADER_A" in out
+    assert "Gaussian HMM" in out
+    assert "ROBUST_PLATEAU" in out
     assert "UNRELIABLE_OVERFIT" in out
     assert "60.0%" in out
 
