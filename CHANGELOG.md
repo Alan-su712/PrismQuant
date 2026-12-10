@@ -5,6 +5,21 @@ All notable changes to **PrismQuant** are documented in this file.
 
 ---
 
+## [v0.20.1] — 2026-12-10 · `[Hotfix · 紧急热修复补丁]`（修复设置抽屉多个面板下拉框与输入框空白 Bug）
+
+> [!CAUTION]
+> **Critical Hotfix / 重要热修复补丁**：建议所有 `v0.20.0` 用户立即升级至 `v0.20.1`。
+
+### English Summary (v0.20.1)
+- **Fixed Blank Settings Drawer Panels (`onboarding.js`, `app_panels.js`)**: Fixed a `ReferenceError: snap is not defined` inside `populateCtaStrategyGuide(cfg)` that aborted `populateSettingsDrawer(snap)` mid-execution and left downstream `.pq-select` dropdowns and numeric inputs blank across **AI Model Gateway**, **Perps Risk & Alpha-X**, **Diagnostics & CLI**, and **Venues & K-Line Sources**.
+- **Fault-Isolated Settings Initialization**: Updated `populateCtaStrategyGuide(cfg, strategyCatalog)` to accept `strategyCatalog` explicitly, wrapped the call in `try/catch` isolation inside `populateSettingsDrawer`, and added a regression guard test (`test_onboarding_cta_guide_no_undefined_snap_reference`).
+
+### 中文更新摘要（v0.20.1）
+- **紧急修复设置抽屉多页面空白 Bug（`onboarding.js`、`app_panels.js`）**：修复 `populateCtaStrategyGuide(cfg)` 中误引用未定义变量 `snap.strategy_catalog` 触发 `ReferenceError`，导致 `populateSettingsDrawer(snap)` 中途异常中断、进而引发 **AI 模型网关、合约风控与 Alpha-X、诊断与终端、交易渠道 K 线源** 等多个设置页下拉选单和参数输入框全部空白的严重回归问题。
+- **防崩塌隔离与回归门禁**：改为显式传参 `populateCtaStrategyGuide(cfg, snap.strategy_catalog)` 并在 `populateSettingsDrawer` 中增加 `try/catch` 异常隔离护栏，同时补充自动化防回归单测。
+
+---
+
 ## [v0.20.0] — 2026-12-10 · `[Major Release · 重要更新]`（跨代际架构瘦身 · CTA 策略进化与自定义 `.py` 策略插件 · Android 16 Material You 全站重塑 · 3D 光学三棱镜零信任登录门户 · CLI Lumen OS 升级）
 
 > [!IMPORTANT]
