@@ -1,9 +1,9 @@
-# PrismQuant v0.20.0 — Quick Start Guide
+# PrismQuant v0.20.1 — Quick Start Guide
 
 > [<- Back to README](../README.md) | **English** · [简体中文](QUICK_START_ZH.md)  
 > Related Docs: [Asset & Module Inventory](ASSET_INVENTORY.md) · [Quant Beginner Handbook](QUANT_BEGINNER_GUIDE.md) · [Agent & MCP Integration](AGENT_INTEGRATION.md) · [Data Specification & PIT Boundaries](DATA_SPECIFICATION.md) · [Go-Live Runbook](GO_LIVE_RUNBOOK.md) · [Claims & Evidence Ledger](CLAIMS.md)
 
-Get **PrismQuant v0.20.0** (`prismquant-os`, Apache License 2.0) running locally in under 5 minutes with **zero exchange API keys, zero cloud accounts, and zero local LLM dependencies**.
+Get **PrismQuant v0.20.1** (`prismquant-os`, Apache License 2.0) running locally in under 5 minutes with **zero exchange API keys, zero cloud accounts, and zero local LLM dependencies**.
 
 ---
 
@@ -36,7 +36,7 @@ Verify the CLI installation (`pquant` and `prismquant` are aliases):
 
 ```bash
 pquant --version
-# Expected: pquant 0.20.0
+# Expected: pquant 0.20.1
 ```
 
 ---
@@ -92,7 +92,7 @@ pquant service stop
 
 ## 3. End-to-End Demo Loop: Research -> Shadow Paper -> Live Candidate
 
-PrismQuant v0.20.0 connects factor research, high-fidelity friction simulation, forward shadow paper tracking, and SHA-256 fingerprinted live-candidate staging into one auditable loop:
+PrismQuant v0.20.1 connects factor research, high-fidelity friction simulation, forward shadow paper tracking, and SHA-256 fingerprinted live-candidate staging into one auditable loop:
 
 ```text
 Research OS -> Factor Lab (4D Matrix) -> Fast Backtest (Stage A vs B)
@@ -246,7 +246,7 @@ $env:PRISMQUANT_PROXY_RULES = "api.schwabapi.com=direct;*.binance.com=proxy;*.ya
 
 ---
 
-## Custom / Third-Party `.py` Strategy Plugins (`v0.20.0`)
+## Custom / Third-Party `.py` Strategy Plugins (`v0.20.1`)
 
 You can import your own or third-party Python strategies directly—no AI Agent/MCP required:
 

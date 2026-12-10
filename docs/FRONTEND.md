@@ -9,15 +9,15 @@
 
 | 顺序 | 文件 | 职责 | 大致体量 |
 |---|---|---|---|
-| 1 | `i18n.js` | 8 语种字典 `I18N`、`t()`、`tFmt()`、`applyLanguageToDom()`、`setLanguage()` | ~307 KB |
+| 1 | `i18n.js` | 8 语种字典 `I18N`（1,044 键）、`t()`、`tFmt()`、`applyLanguageToDom()`、`setLanguage()` | ~335 KB |
 | 2 | `kline_chart.js` | 原生 Canvas K 线图渲染与交互 | ~61 KB |
-| 3 | `research_os.js` | 研究 OS 6 步工作台（截面/足迹/因子/快速回测/体制/CTA）与影跑晋升 | ~224 KB |
+| 3 | `research_os.js` | 研究 OS 6 步工作台（截面/足迹/因子/自定义日期快速回测/体制/CTA）与影跑晋升 | ~224 KB |
 | 4 | `trading_terminal.js` | 独立交易终端下单面板、1-Click 实盘快单、盘口与渠道切换 | ~97 KB |
 | 5 | `risk_center.js` | 独立一级风控中心（3×2 全对称六层纵深防御总控、敞口矩阵、拦截流与快捷调校） | ~47 KB |
 | 6 | `app_core.js` | 全局状态、SSE 增量同步、API 封装、顶栏、通知、双 UI 风格与语言切换 | ~163 KB |
-| 7 | `settings_extras.js` | Agent Hub、开发者参数中心、延迟测速、GitHub 更新与设置即时搜索 | ~58 KB |
-| 8 | `app_panels.js` | 其余核心业务面板渲染（设置抽屉主控、模拟盘/预测/多所衍生品/调度中心） | ~391 KB |
-| 9 | `onboarding.js` | 可选本地管理员登录锁屏、首次启动 5 步交互式引导向导、CTA 策略引导与量化科普手册入口 | ~22 KB |
+| 7 | `settings_extras.js` | Agent Hub、自定义 `.py` 策略插件管理、开发者参数中心、延迟测速、GitHub 更新与设置搜索 | ~68 KB |
+| 8 | `app_panels.js` | 其余核心业务面板渲染（设置抽屉主控、模拟盘/预测/多所衍生品/调度中心） | ~392 KB |
+| 9 | `onboarding.js` | 60fps 3D 光学三棱镜零信任登录门户、防篡改恢复、5 步引导向导、CTA 策略引导与科普手册 | ~44 KB |
 
 新增面板代码的落点：图表 → `kline_chart.js`；研究台 → `research_os.js`；交易终端 → `trading_terminal.js`；风控中心 → `risk_center.js`；开发者/更新/搜索扩展 → `settings_extras.js`；引导/管理员认证/CTA 向导 → `onboarding.js`；通用 UI/状态 → `app_core.js`。新增任何 JS 模块须同步更新 `server.py`、`scripts/frontend_audit.py`、`tests/quant_system/test_frontend_audit.py` 与 `tests/quant_system/test_frontend_static_linker.py`。
 

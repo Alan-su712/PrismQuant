@@ -1,9 +1,9 @@
-# PrismQuant v0.20.0 — Asset & Module Inventory
+# PrismQuant v0.20.1 — Asset & Module Inventory
 
 > [<- Back to README](../README.md) | **English** · [简体中文](ASSET_INVENTORY_ZH.md)  
 > Related Docs: [Quick Start Guide](QUICK_START.md) · [Quant Beginner Handbook](QUANT_BEGINNER_GUIDE.md) · [Agent & MCP Integration](AGENT_INTEGRATION.md) · [Data Specification & PIT Boundaries](DATA_SPECIFICATION.md) · [Architecture](../ARCHITECTURE.md) · [Claims & Evidence Ledger](CLAIMS.md)
 
-This inventory catalogs the verified software, frontend, CLI, execution-venue, security, and verification assets shipped in **PrismQuant v0.20.0**. Every count, path, command, and boundary below is grounded directly in the repository source and reproducible audit scripts.
+This inventory catalogs the verified software, frontend, CLI, execution-venue, security, and verification assets shipped in **PrismQuant v0.20.1**. Every count, path, command, and boundary below is grounded directly in the repository source and reproducible audit scripts.
 
 ---
 
@@ -11,7 +11,7 @@ This inventory catalogs the verified software, frontend, CLI, execution-venue, s
 
 | Attribute | Verified Value | Source of Truth |
 | --- | --- | --- |
-| **Version** | `0.20.0` | [`pyproject.toml`](../pyproject.toml) / `pquant --version` |
+| **Version** | `0.20.1` | [`pyproject.toml`](../pyproject.toml) / `pquant --version` |
 | **PyPI Distribution** | `prismquant-os` | [`pyproject.toml`](../pyproject.toml) |
 | **CLI Entry Points** | `pquant`, `prismquant` (`quant_system.__main__:main`) | [`pyproject.toml`](../pyproject.toml) |
 | **Runtime Requirement** | Python `>= 3.11` (CI verified on 3.11 & 3.12, Ubuntu & Windows) | [`pyproject.toml`](../pyproject.toml) |

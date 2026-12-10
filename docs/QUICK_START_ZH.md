@@ -1,9 +1,9 @@
-# PrismQuant v0.20.0 — 快速开始指南
+# PrismQuant v0.20.1 — 快速开始指南
 
 > [<- 返回首页](../README_ZH_CN.md) | [English](QUICK_START.md) · **简体中文**  
 > 关联文档：[资产与模块盘点](ASSET_INVENTORY_ZH.md) · [新手量化知识科普手册](QUANT_BEGINNER_GUIDE.md) · [AI Agent 与 MCP 接入指南](AGENT_INTEGRATION_ZH.md) · [数据说明与 PIT 边界](DATA_SPECIFICATION_ZH.md) · [实盘上线手册](GO_LIVE_RUNBOOK.md) · [声明与证据账本](CLAIMS_ZH.md)
 
-本指南帮助你在 **5 分钟内、零交易所 API 密钥、零云端账号、零本地大模型依赖** 完成 **PrismQuant v0.20.0**（PyPI 包名 `prismquant-os`，Apache License 2.0）的安装、演示启动与完整研投闭环体验。
+本指南帮助你在 **5 分钟内、零交易所 API 密钥、零云端账号、零本地大模型依赖** 完成 **PrismQuant v0.20.1**（PyPI 包名 `prismquant-os`，Apache License 2.0）的安装、演示启动与完整研投闭环体验。
 
 ---
 
@@ -36,7 +36,7 @@ pip install -e ".[dev]"
 
 ```bash
 pquant --version
-# 预期输出: pquant 0.20.0
+# 预期输出: pquant 0.20.1
 ```
 
 ---
@@ -92,7 +92,7 @@ pquant service stop
 
 ## 3. 完整演示闭环：研究台 -> 模拟盘前向影跑 -> 待审实盘候选包
 
-PrismQuant v0.20.0 将因子体检、高保真微结构仿真、模拟盘前向影跑与 SHA-256 指纹实盘候选打包打通为可审计的 5 步闭环：
+PrismQuant v0.20.1 将因子体检、高保真微结构仿真、模拟盘前向影跑与 SHA-256 指纹实盘候选打包打通为可审计的 5 步闭环：
 
 ```text
 研究台（Research OS） -> 因子研究（4 维诊断矩阵） -> 快速回测（Stage A vs Stage B）
@@ -246,7 +246,7 @@ $env:PRISMQUANT_PROXY_RULES = "api.schwabapi.com=direct;*.binance.com=proxy;*.ya
 
 ---
 
-## 自定义 / 第三方 `.py` 策略插件接入（`v0.20.0`）
+## 自定义 / 第三方 `.py` 策略插件接入（`v0.20.1`）
 
 无需借助 AI Agent MCP，即可直接导入你自己的或现成的第三方 Python 策略文件：
 

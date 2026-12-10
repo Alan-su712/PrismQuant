@@ -1,9 +1,9 @@
-# PrismQuant v0.20.0 — 数据说明与 PIT 防泄漏边界
+# PrismQuant v0.20.1 — 数据说明与 PIT 防泄漏边界
 
 > [<- 返回首页](../README_ZH_CN.md) | [English](DATA_SPECIFICATION.md) · **简体中文**  
 > 关联文档：[资产与模块盘点](ASSET_INVENTORY_ZH.md) · [快速开始指南](QUICK_START_ZH.md) · [历史数据层验收](research/DATA_LAYER_ACCEPTANCE.md) · [撮合真实性说明](EXECUTION_REALISM.md) · [声明与证据账本](CLAIMS_ZH.md)
 
-本文档完整说明 **PrismQuant v0.20.0** 的本地数据仓表结构、L0–L3 数据富度分级与近似口径披露、Point-in-Time（PIT）防未来函数守卫、合成演示数据隔离红线、SQLite WAL 事件索引与本地零遥测隐私边界。
+本文档完整说明 **PrismQuant v0.20.1** 的本地数据仓表结构、L0–L3 数据富度分级与近似口径披露、Point-in-Time（PIT）防未来函数守卫、合成演示数据隔离红线、SQLite WAL 事件索引与本地零遥测隐私边界。
 
 ---
 

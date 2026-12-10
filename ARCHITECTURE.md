@@ -2,19 +2,20 @@
 
 > **English** · [简体中文](ARCHITECTURE_ZH.md)
 >
-> **PrismQuant v0.11.0 · Lumen OS 1.0 · Dual-Domain Physical Isolation · Dual Self-Developed Kernels · 10D Experimental Mathematical Manifold · Counterfactual Self-Evolution**
+> **PrismQuant v0.20.1 · Lumen OS 1.0 · Dual-Domain Physical Isolation · Custom `.py` Strategy Plugins (AST Sandbox) · 6-Layer Risk Command Center · Zero-Bypass 3D Prism Auth · 10-Client Local MCP**
 
 ---
 
 ## 1. Executive Overview
 
-**PrismQuant (`v0.11.0`, powered by Lumen OS 1.0)** is a **local-first**, **evidence-first** quantitative research and execution operating system built around **Dual-Domain Physical Isolation**. It strictly decouples **Traditional Finance (TradFi: US equities, ETFs, OPRA options, SEC alternative data)**, **Cryptocurrency Derivatives (Crypto: 24/7 spot & USD-M perpetuals)**, and **Prediction Markets (Polymarket Route A)** across data ingestion, ledger state, math kernels, and fail-closed risk gates.
+**PrismQuant (`v0.20.1`, powered by Lumen OS 1.0)** is a **local-first**, **evidence-first** quantitative research and execution operating system built around **Dual-Domain Physical Isolation**. It strictly decouples **Traditional Finance (TradFi: US equities, ETFs, OPRA options, SEC alternative data)**, **Cryptocurrency Derivatives (Crypto: 24/7 spot & USD-M perpetuals)**, and **Prediction Markets (Polymarket Route A)** across data ingestion, ledger state, math kernels, and fail-closed risk gates.
 
 At the product layer, **Lumen OS 1.0** provides the unified research and control plane:
-- **Five-module Research Workbench** backed by a local DuckDB L2/L3 rich data warehouse, Point-in-Time (PIT) anti-lookahead guards, a zero-`eval` AST factor lab, a strictly causal 4-state HMM filter, and a hard-locked 80/20 out-of-sample (OOS) + multi-fold Walk-Forward evaluator;
-- **Pure-Math CTA × Alpha-X v3** deterministic portfolio construction and convexity execution engine;
+- **Six-step Research Workbench** backed by a local DuckDB L2/L3 rich data warehouse, Point-in-Time (PIT) anti-lookahead guards, a 2×6 12-KPI hero diagnostic matrix, a 4-dimensional causal AST factor lab, a strictly causal 4-state HMM filter, a custom-date accelerated two-stage Fast Backtest (`Stage A vs Stage B` with Reality Gap friction waterfall), and a Shadow-Paper-to-Live Candidate queue;
+- **Pure-Math CTA × Alpha-X v3 & Open Custom `.py` Strategy Plugins**: Deterministic portfolio construction (Volatility Targeting, cross-asset correlation cluster damping, turnover buffer) plus native support for user/third-party `.py` strategy plugins (`quant_system/strategy/custom_loader.py`) guarded by mandatory AST security & anti-lookahead audits;
+- **Standalone 3×2 6-Layer Risk Command Center** (`risk_overview.py`, `risk_center.js`) and **Independent Multi-Venue Trading Terminal** (Schwab 23H extended-hours quote merging + session-scoped 1-click fast live order behind 4 hard backend gates);
 - **Evidence & Falsification Ledger** (`/evidence` & `pquant evidence`), exposing all 35 pre-registered hypotheses (`0/35` survived), 7,977 logged research trials, Deflated Sharpe Ratio (DSR) decay, and pinned Ed25519 signing keys;
-- **8-language zero-reload Web UI & CLI**, **PrismVault** zero-trust local credential vault, isolated subprocess plugin sandbox (M2), and a native STDIO **MCP Server** (strictly read-only by default; LLMs never touch live order routing).
+- **Android 16 Material You + Classic Dual UI Styles**, **8-language zero-reload Web UI & Lumen OS CLI**, **zero-bypass local admin auth (`scrypt` + anti-tamper seal `AUTH_TAMPER_LOCKED` + 60fps 3D optical prism portal + 5-step onboarding)**, **PrismVault** zero-trust local credential vault, isolated subprocess plugin sandbox (M2), and a native STDIO **MCP Server** supporting **10 local AI coding clients** (strictly read-only by default; LLMs never touch live order routing).
 
 ---
 
@@ -217,5 +218,21 @@ Enforced in CI via AST structural contracts (`scripts/check_module_contracts.py`
 1. **Unified Crypto Protocol Primitive (`quant_system/venues/crypto_protocol.py`)**: Consolidates HMAC-SHA256 signing, process-level clock-drift calibration, and idempotent `GET` failover (strictly prohibiting blind cross-node replay on `POST`/`DELETE`) across Binance, Bybit V5, and OKX V5.
 2. **Domain Settings Service & CLI Subpackage (`settings_service.py`, `quant_system/cli/`)**: Keeps configuration snapshots, URL validation, and redacted persistence strictly independent of CLI/Web UI layers.
 3. **Modular Dashboard & Zero-Build Offline Frontend (`quant_system/dashboard/`)**:
-   - Backend split cleanly across `server.py`, `status_builder.py`, `risk_overview.py`, `routes_security.py`, `routes_trading_settings.py`, `routes_prediction_lab.py`, `routes_research_os.py`, `routes_agent_harness.py`, and `routes_trading_terminal.py`, plus the standalone read-only `/evidence` & `/api/evidence/ledger` endpoints.
-   - Frontend uses **zero npm build toolchain and zero third-party CDNs**: semantic `index.html`, dual-theme `styles.css`, 8-language `i18n.js` + `locales/{de,es,fr,ja,ko}.json`, `kline_chart.js`, `research_os.js`, `trading_terminal.js`, `risk_center.js`, `settings_extras.js`, `app_core.js`, and `app_panels.js`, served through strict `STATIC_ASSET_MAP` whitelisting and `Content-Security-Policy`.
+   - Backend split cleanly across `server.py`, `auth.py`, `status_builder.py`, `risk_overview.py`, `routes_security.py`, `routes_trading_settings.py`, `routes_prediction_lab.py`, `routes_research_os.py`, `routes_agent_harness.py`, and `routes_trading_terminal.py`, plus the standalone read-only `/evidence` & `/api/evidence/ledger` endpoints, pre-compressed `gzip` / `ETag` `304`, `?v=<mtime_hash>` cache busting, unified SSE (`/api/stream/events`), and SQLite WAL incremental audit indexing (`engine/event_index.py`).
+   - Frontend uses **zero npm build toolchain and zero third-party CDNs**: semantic `index.html`, dual-style (`Android 16 Material You` + `Classic Aurora Glass`) `styles.css`, 8-language `i18n.js` + `locales/{de,es,fr,ja,ko}.json` (**1,044 DOM i18n keys, 0 undefined**), `kline_chart.js`, `research_os.js`, `trading_terminal.js`, `risk_center.js`, `app_core.js`, `settings_extras.js`, `app_panels.js`, and `onboarding.js` (9 deterministic modules), served through strict `STATIC_ASSET_MAP` whitelisting and `Content-Security-Policy`.
+
+---
+
+## 8. `v0.12.0` – `v0.20.1` Generational Architecture Upgrades
+
+1. **A+B+C Codebase Slimming & Governance**: Audited and slimmed the legacy 180k-LOC repository by removing dead paths and redundant wrappers, tightening strict layer boundaries to **198 governed Python modules, 649 module-level edges, 0 contract violations** (`scripts/check_module_contracts.py`).
+2. **Open Custom / Third-Party `.py` Strategy Plugin Engine (`quant_system/strategy/custom_loader.py`)**:
+   - Users drop `.py` files into `runtime/user_strategies/`, upload/paste via Settings → Strategies & Universe, or run `strategy import <file.py>` in the CLI (`pquant console`).
+   - **Mandatory AST Dual Audit (Fail-Closed)**: Static AST verification blocks dangerous system/network/IO imports & builtins (`os`, `subprocess`, `socket`, `requests`, `eval`, `exec`, `open`, dunder sandbox escapes) and rejects lookahead patterns (`.shift(-k)`, `.bfill()`, `fillna(method='bfill')`) with line-level diagnostics. Outputs are normalized to `[0, 1]` and default to `paper_only` behind all 6 hard risk layers.
+3. **Zero-Bypass Local Admin Auth & 3D Optical Prism Portal (`dashboard/auth.py`, `onboarding.js`)**:
+   - Optional local login protection (`scrypt` salted hash + `HttpOnly` cookies + 5-attempt lockout) reinforced by `.pq_admin_seal.json` anti-tamper sealing (`AUTH_TAMPER_LOCKED` if `dashboard_auth.json` is deleted on disk).
+   - Recovery supports **Authenticator 6-digit TOTP online password reset** (`POST /api/auth/reset-totp`) or irreversible **Factory Reset** (`POST /api/auth/factory-reset` requiring `RESET-PRISMQUANT`, triggering `KILL` and zeroizing all local secrets/vaults/configs).
+   - Paired with a zero-dependency 60fps pure-Canvas 3D optical glass prism login & 5-step onboarding portal plus the built-in Quant Beginner Handbook (`docs/QUANT_BEGINNER_GUIDE.md`).
+4. **Lumen OS Interactive CLI & 10-Client Local MCP Hub**:
+   - `quant_system/cli/` upgraded with `risk`, `cta`, `strategy [list|import|template|reload|remove]`, `agent`, `book`, `fast-backtest`, `auth`, `academy`, and 5-step `wizard`.
+   - Native one-click MCP setup expanded to **10 local AI coding clients** (adding **WorkBuddy**, **Alibaba Qoder**, and **Kimi Code**).
