@@ -168,7 +168,7 @@ def test_attach_parallel_sidecars_bidirectional_and_clean_exit(monkeypatch: pyte
 def test_autopilot_crypto_jobs_stay_active_when_switched_to_schwab_or_ibkr(
     tradfi_venue: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """切回嘉信/盈透时，调度中心 3 项加密只读定时任务不得 skipped 停摆，且严禁写 Alpha-X 账本。"""
+    """切回嘉信/盈透时，调度中心加密只读定时任务不得 skipped 停摆，且严禁写 Alpha-X 账本。"""
     cfg_p = tmp_path / "user_config.json"
     save_runtime_config(UserRuntimeConfig(venue=tradfi_venue, crypto_scan_pool="crypto_major"), cfg_p)
 
@@ -177,14 +177,7 @@ def test_autopilot_crypto_jobs_stay_active_when_switched_to_schwab_or_ibkr(
         lambda **kwargs: {"rows": [{"symbol": "BTCUSDT"}, {"symbol": "ETHUSDT"}]},
     )
     monkeypatch.setattr(
-        "quant_system.dashboard.kernel_handlers.evaluate_crypto_arb_scan",
-        lambda body, default_allow_network=True: {
-            "ok": True,
-            "arb": {"opportunity_count": 4, "actionable_count": 1, "best_opportunity": {"symbol": "DOGEUSDT", "net_apr_pct": 9.1}},
-        },
-    )
-    monkeypatch.setattr(
-        "quant_system.experimental.leverage_ruin_audit.run_leverage_ruin_audit",
+        "quant_system.crypto_derivs.futures_risk_guard.run_leverage_ruin_audit",
         lambda **kwargs: {"ok": True, "symbol": "BTCUSDT"},
     )
     monkeypatch.setattr(
@@ -194,10 +187,9 @@ def test_autopilot_crypto_jobs_stay_active_when_switched_to_schwab_or_ibkr(
 
     orch = AutopilotOrchestrator(runtime_config_path=cfg_p, auto_register_defaults=False)
     r_omni = orch._job_crypto_omni_autopilot()
-    r_arb = orch._job_crypto_pulse_arb()
     r_lev = orch._job_crypto_lev_audit()
 
-    for res in (r_omni, r_arb, r_lev):
+    for res in (r_omni, r_lev):
         assert res.get("skipped") is not True
         assert res.get("ok") is True
 

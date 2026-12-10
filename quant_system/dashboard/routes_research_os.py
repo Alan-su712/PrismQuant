@@ -18,6 +18,7 @@ from quant_system.research_os.factor_lab import (
 )
 from quant_system.research_os.service import (
     get_research_overview,
+    run_cross_market_blind_service,
     run_cross_sectional_service,
     run_factor_correlation_service,
     run_factor_lab_service,
@@ -37,6 +38,7 @@ RESEARCH_OS_POST_PATHS: frozenset[str] = frozenset({
     "/api/research/shadow/deploy",
     "/api/research/shadow/deploy-factor",
     "/api/research/shadow/promote-candidate",
+    "/api/research/shadow/parity-audit",
     "/api/research/shadow/step",
     "/api/research/shadow/toggle",
     "/api/research/shadow/reset",
@@ -44,6 +46,7 @@ RESEARCH_OS_POST_PATHS: frozenset[str] = frozenset({
     "/api/research/warehouse/maintain",
     "/api/research/cross-sectional",
     "/api/research/cta/run",
+    "/api/research/cta/cross-market",
     "/api/research/llm/diagnose",
     "/api/research/footprint",
     "/api/research/features",
@@ -174,6 +177,11 @@ def handle_research_os_post(handler: Any, srv: Any, path: str, body: dict[str, A
             handler._send_json(res, 200 if res.get("ok") else 400)
             return True
 
+        if path == "/api/research/shadow/parity-audit":
+            res = _shadow_for(srv).audit_paper_backtest_parity()
+            handler._send_json(res, 200 if res.get("ok") else 400)
+            return True
+
         if path == "/api/research/shadow/step":
             res = _shadow_for(srv).step_forward_paper()
             handler._send_json(res, 200 if res.get("ok") else 400)
@@ -247,6 +255,8 @@ def handle_research_os_post(handler: Any, srv: Any, path: str, body: dict[str, A
                 w_tsmom=float(body.get("w_tsmom") if body.get("w_tsmom") is not None else 0.35),
                 w_orderflow=float(body.get("w_orderflow") if body.get("w_orderflow") is not None else 0.20),
                 w_oi_fr=float(body.get("w_oi_fr") if body.get("w_oi_fr") is not None else 0.10),
+                w_carry=float(body.get("w_carry") if body.get("w_carry") is not None else 0.15),
+                corr_cluster_threshold=float(body.get("corr_cluster_threshold") if body.get("corr_cluster_threshold") is not None else 0.70),
                 rebalance_bars=int(body.get("rebalance_bars") or 6),
                 no_trade_band=float(body.get("no_trade_band") or 0.0),
                 mtf_trend_filter=bool(body.get("mtf_trend_filter", False)),
@@ -257,6 +267,23 @@ def handle_research_os_post(handler: Any, srv: Any, path: str, body: dict[str, A
                 funding_annual_bps=float(body.get("funding_annual_bps") or 900.0),
                 max_dd_halt_pct=float(body.get("max_dd_halt_pct") or 15.0),
                 oos_ratio=float(body.get("oos_ratio") or 0.20),
+                warehouse_path=wh_path,
+            )
+            handler._send_json(res, 200 if res.get("ok") else 400)
+            return True
+
+        if path == "/api/research/cta/cross-market":
+            src_mkt = _clean_market(body.get("source_market") or body.get("market"))
+            tgt_raw = body.get("target_market")
+            tgt_mkt = _clean_market(tgt_raw) if tgt_raw else None
+            interval = _clean_interval(body.get("interval"))
+            recipe = body.get("recipe") if isinstance(body.get("recipe"), dict) else None
+            res = run_cross_market_blind_service(
+                source_market=src_mkt,
+                target_market=tgt_mkt,
+                interval=interval,
+                limit=int(body.get("limit") or 1500),
+                recipe=recipe,
                 warehouse_path=wh_path,
             )
             handler._send_json(res, 200 if res.get("ok") else 400)
@@ -423,6 +450,8 @@ def handle_research_os_post(handler: Any, srv: Any, path: str, body: dict[str, A
             interval = _clean_interval(body.get("interval"))
             venue = str(body.get("venue") or "").strip() or None
             formula = str(body.get("formula") or "ts_zscore(ts_ema(orderflow_imbalance, 6), 20)").strip()
+            start_date = body.get("start_date")
+            end_date = body.get("end_date")
             res = run_two_stage_simulation_service(
                 formula=formula,
                 market=market,
@@ -430,6 +459,8 @@ def handle_research_os_post(handler: Any, srv: Any, path: str, body: dict[str, A
                 interval=interval,
                 venue=venue,
                 limit=int(body.get("limit") or 1500),
+                start_date=start_date if start_date not in ("", None) else None,
+                end_date=end_date if end_date not in ("", None) else None,
                 entry_z=float(body.get("entry_z") or 0.85),
                 exit_z=float(body.get("exit_z") or 0.15),
                 allow_short=bool(body.get("allow_short", True)),

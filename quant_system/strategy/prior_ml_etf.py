@@ -20,7 +20,7 @@ from quant_system.strategy.ml_etf_allocator import (
     ML_ETF_UNIVERSE,
     build_etf_panel,
 )
-from quant_system.strategy.pit_ml_features import rank_normalize_1d
+from quant_system.strategy.indicators import rank_normalize_1d
 
 STYLE_BOX_UNIVERSE: tuple[str, ...] = ("IWF", "IWD", "IJK", "IJJ", "IJT", "IJS", "RSP", "DVY")
 PRIOR_ETF_UNIVERSE: tuple[str, ...] = ML_ETF_UNIVERSE + STYLE_BOX_UNIVERSE

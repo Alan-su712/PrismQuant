@@ -21,9 +21,17 @@ from typing import Any
 
 from quant_system.io_utils import atomic_write_json, safe_read_json
 from quant_system.paths import RUNTIME
-from quant_system.research_os.cross_sectional import CS_FACTOR_SPECS, run_cross_sectional_momentum_analysis
-from quant_system.research_os.cta_engine import run_pure_math_cta_pipeline
-from quant_system.research_os.data_warehouse import get_warehouse_status
+from quant_system.research_os.cross_sectional import run_cross_sectional_momentum_analysis
+from quant_system.research_os.cta_engine import (
+    run_cross_market_blind_validation,
+    run_pure_math_cta_pipeline,
+)
+from quant_system.research_os.data_warehouse import (
+    CRYPTO_RICH_UNIVERSE,
+    TRADFI_RICH_UNIVERSE,
+    get_warehouse_status,
+    load_rich_bars_many,
+)
 from quant_system.research_os.tradfi_alt_factors import compute_tradfi_alt_overlay
 from quant_system.research_os.factor_lab import (
     compute_factor_correlation_matrix,
@@ -54,18 +62,18 @@ STAGE_SPECS: tuple[tuple[str, str], ...] = (
     ("footprint", "3. 高频 Footprint"),
     ("factor_tree", "4. 因子树与去重"),
     ("regime", "5. HMM 四体制"),
-    ("cta_opt", "6. CTA 风险桥寻优"),
-    ("llm_audit", "7. AI 审稿与提案"),
+    ("cta_opt", "6. 组合风控×跨市场盲测"),
+    ("llm_audit", "7. 五维红队审讯"),
 )
 
 # 基础 4 套 + 受控配方寻优小网格（换手死区/MTF 滤波变体；严格在 80% 样本内比较，绝不偷看 20% 样本外 OOS；非强化学习）
 _CTA_RECIPES: tuple[dict[str, Any], ...] = (
-    {"id": "balanced", "label_cn": "均衡全维配方", "label_en": "Balanced Multi-Factor", "w_csmom": 0.35, "w_tsmom": 0.35, "w_orderflow": 0.20, "w_oi_fr": 0.10, "top_k": 3, "rebalance_bars": 6, "no_trade_band": 0.0, "mtf_trend_filter": False},
-    {"id": "momentum_lead", "label_cn": "截面×时序动量主导", "label_en": "CS × TSMOM Momentum Lead", "w_csmom": 0.45, "w_tsmom": 0.40, "w_orderflow": 0.10, "w_oi_fr": 0.05, "top_k": 3, "rebalance_bars": 6, "no_trade_band": 0.0, "mtf_trend_filter": False},
-    {"id": "orderflow_micro", "label_cn": "微观订单流主导", "label_en": "Micro Orderflow Lead", "w_csmom": 0.20, "w_tsmom": 0.25, "w_orderflow": 0.40, "w_oi_fr": 0.15, "top_k": 3, "rebalance_bars": 6, "no_trade_band": 0.0, "mtf_trend_filter": False},
-    {"id": "defensive_wide", "label_cn": "宽池分散防御型", "label_en": "Wide Defensive Diversification", "w_csmom": 0.30, "w_tsmom": 0.30, "w_orderflow": 0.25, "w_oi_fr": 0.15, "top_k": 4, "rebalance_bars": 8, "no_trade_band": 0.03, "mtf_trend_filter": False},
-    {"id": "low_friction_mtf_v1", "label_cn": "低换手死区×多周期滤波", "label_en": "Low-Friction Band × MTF Filter", "w_csmom": 0.35, "w_tsmom": 0.35, "w_orderflow": 0.20, "w_oi_fr": 0.10, "top_k": 3, "rebalance_bars": 12, "no_trade_band": 0.05, "mtf_trend_filter": True},
-    {"id": "low_friction_band8", "label_cn": "深度换手缓冲×动量共振", "label_en": "Deep Turnover Buffer × Momentum", "w_csmom": 0.40, "w_tsmom": 0.40, "w_orderflow": 0.15, "w_oi_fr": 0.05, "top_k": 4, "rebalance_bars": 14, "no_trade_band": 0.08, "mtf_trend_filter": True},
+    {"id": "balanced", "label_cn": "均衡全维配方", "label_en": "Balanced Multi-Factor", "w_csmom": 0.35, "w_tsmom": 0.35, "w_orderflow": 0.20, "w_oi_fr": 0.10, "w_carry": 0.15, "top_k": 3, "rebalance_bars": 6, "no_trade_band": 0.0, "mtf_trend_filter": False},
+    {"id": "momentum_lead", "label_cn": "截面×时序动量主导", "label_en": "CS × TSMOM Momentum Lead", "w_csmom": 0.45, "w_tsmom": 0.40, "w_orderflow": 0.10, "w_oi_fr": 0.05, "w_carry": 0.12, "top_k": 3, "rebalance_bars": 6, "no_trade_band": 0.0, "mtf_trend_filter": False},
+    {"id": "orderflow_micro", "label_cn": "微观订单流主导", "label_en": "Micro Orderflow Lead", "w_csmom": 0.20, "w_tsmom": 0.25, "w_orderflow": 0.40, "w_oi_fr": 0.15, "w_carry": 0.15, "top_k": 3, "rebalance_bars": 6, "no_trade_band": 0.0, "mtf_trend_filter": False},
+    {"id": "defensive_wide", "label_cn": "宽池分散防御型", "label_en": "Wide Defensive Diversification", "w_csmom": 0.30, "w_tsmom": 0.30, "w_orderflow": 0.25, "w_oi_fr": 0.15, "w_carry": 0.18, "top_k": 4, "rebalance_bars": 8, "no_trade_band": 0.03, "mtf_trend_filter": False},
+    {"id": "low_friction_mtf_v1", "label_cn": "低换手死区×多周期滤波", "label_en": "Low-Friction Band × MTF Filter", "w_csmom": 0.35, "w_tsmom": 0.35, "w_orderflow": 0.20, "w_oi_fr": 0.10, "w_carry": 0.15, "top_k": 3, "rebalance_bars": 12, "no_trade_band": 0.05, "mtf_trend_filter": True},
+    {"id": "low_friction_band8", "label_cn": "深度换手缓冲×动量共振", "label_en": "Deep Turnover Buffer × Momentum", "w_csmom": 0.40, "w_tsmom": 0.40, "w_orderflow": 0.15, "w_oi_fr": 0.05, "w_carry": 0.15, "top_k": 4, "rebalance_bars": 14, "no_trade_band": 0.08, "mtf_trend_filter": True},
 )
 
 
@@ -125,6 +133,7 @@ class ResearchCentralDispatcher:
             evo_raw = {}
         self._evolution: dict[str, Any] = {
             "generation": int(evo_raw.get("generation") or 0),
+            "cumulative_trials": int(evo_raw.get("cumulative_trials") or 0),
             "champions": dict(evo_raw.get("champions") or {}),
             "failed_fingerprints": list(evo_raw.get("failed_fingerprints") or [])[-80:],
             "promotions": list(evo_raw.get("promotions") or [])[-20:],
@@ -447,38 +456,54 @@ class ResearchCentralDispatcher:
         )
 
         # --------------------------------------------------------------
-        # Stage 2: 截面 × 动量 6 因子全自动赛马
+        # Stage 2: 截面 × 动量 6 因子单次全量赛马（直接复用 leaderboard 提速 ~6x，修复旧键名读 0 问题）
         # --------------------------------------------------------------
         s2_t0 = time.time()
-        self._set_stage("cross_sectional", "running", "并行赛马 6 大截面与动量因子 (80/20 盲测)…")
+        self._set_stage("cross_sectional", "running", "一次全量计算 6 大截面与动量因子 (80/20 盲测)…")
         best_cs: dict[str, Any] = {}
         cs_board: list[dict[str, Any]] = []
-        for spec in CS_FACTOR_SPECS:
-            try:
-                r = run_cross_sectional_momentum_analysis(panel, factor_id=spec["id"], forward_horizon=8, interval=interval)
-                if r.get("ok"):
-                    sm = r.get("summary") or {}
-                    entry = {
-                        "factor_id": spec["id"],
-                        "name_cn": spec["name_cn"],
-                        "oos_ic": float(sm.get("oos_ic_mean", 0.0)),
-                        "oos_t": float(sm.get("oos_ic_tstat", 0.0)),
-                        "is_ic": float(sm.get("is_ic_mean", 0.0)),
-                        "cs_cta_ret_pct": float(sm.get("cs_cta_total_ret_pct", 0.0)),
-                    }
-                    cs_board.append(entry)
-                    if not best_cs or abs(entry["oos_ic"]) > abs(float((best_cs.get("summary") or {}).get("oos_ic_mean", 0.0))):
-                        best_cs = r
-            except Exception:
-                continue
-        cs_board.sort(key=lambda x: abs(x["oos_ic"]), reverse=True)
+        try:
+            base_cs = run_cross_sectional_momentum_analysis(
+                panel,
+                factor_id="csmom_vol_adj",
+                forward_horizon=8,
+                interval=interval,
+            )
+            if base_cs.get("ok"):
+                best_cs = base_cs
+                base_sm = base_cs.get("summary") or {}
+                for row in base_cs.get("leaderboard") or []:
+                    cs_board.append({
+                        "factor_id": str(row.get("id") or "csmom_vol_adj"),
+                        "name_cn": str(row.get("name_cn") or row.get("id") or ""),
+                        "name_en": str(row.get("name_en") or row.get("id") or ""),
+                        "oos_ic": float(row.get("oos_mean_ic", 0.0)),
+                        "oos_icir": float(row.get("oos_icir", 0.0)),
+                        "oos_t": float(row.get("oos_t_stat", 0.0)),
+                        "is_ic": float(row.get("is_mean_ic", 0.0)),
+                        "cs_cta_ret_pct": float(base_sm.get("cta_top_total_ret_pct", 0.0)),
+                    })
+                cs_board.sort(key=lambda x: abs(x["oos_ic"]), reverse=True)
+                if cs_board and cs_board[0]["factor_id"] != "csmom_vol_adj":
+                    lead_res = run_cross_sectional_momentum_analysis(
+                        panel,
+                        factor_id=cs_board[0]["factor_id"],
+                        forward_horizon=8,
+                        interval=interval,
+                    )
+                    if lead_res.get("ok"):
+                        best_cs = lead_res
+                        lead_sm = lead_res.get("summary") or {}
+                        cs_board[0]["cs_cta_ret_pct"] = float(lead_sm.get("cta_top_total_ret_pct", 0.0))
+        except Exception:
+            pass
         cs_leader = cs_board[0] if cs_board else {"factor_id": "csmom_vol_adj", "name_cn": "波动率调节截面动量", "oos_ic": 0.0, "oos_t": 0.0}
         top_longs = [x["symbol"] for x in (best_cs.get("latest_ranking") or [])[:3]]
         s2_ms = int((time.time() - s2_t0) * 1000)
         self._set_stage(
             "cross_sectional",
             "done",
-            f"领跑：{cs_leader['name_cn']} (OOS IC {cs_leader['oos_ic']:+.4f}) · 强势 {', '.join(top_longs) or anchor_sym}",
+            f"领跑：{cs_leader['name_cn']} (OOS IC {cs_leader['oos_ic']:+.4f} · T={cs_leader.get('oos_t', 0.0):+.2f}) · 强势 {', '.join(top_longs) or anchor_sym}",
             s2_ms,
         )
 
@@ -600,6 +625,7 @@ class ResearchCentralDispatcher:
         with self._lock:
             failed_set = set(self._evolution.get("failed_fingerprints") or [])
             cur_champ = self._evolution.get("champions", {}).get(evo_key)
+            base_trials = int(self._evolution.get("cumulative_trials") or 0)
 
         # 生成本轮受控候选池：基础配方 + 换手死区/MTF 进化变体（自动跳过近期失败指纹，但始终保留至少 3 个基线）
         candidates: list[dict[str, Any]] = []
@@ -619,9 +645,11 @@ class ResearchCentralDispatcher:
         best_cta: dict[str, Any] = {}
         best_is_score = -1e9
         recipe_leaderboard: list[dict[str, Any]] = []
+        trials_this_round = 0
 
-        for rcp in candidates:
+        for idx_c, rcp in enumerate(candidates):
             try:
+                trials_this_round += 1
                 out = run_pure_math_cta_pipeline(
                     panel,
                     market=db_market,
@@ -630,12 +658,15 @@ class ResearchCentralDispatcher:
                     w_tsmom=float(rcp.get("w_tsmom", 0.35)),
                     w_orderflow=float(rcp.get("w_orderflow", 0.20)),
                     w_oi_fr=float(rcp.get("w_oi_fr", 0.10)),
+                    w_carry=float(rcp.get("w_carry", 0.15)),
                     top_k=int(rcp.get("top_k", 3)),
                     rebalance_bars=int(rcp.get("rebalance_bars", 6)),
                     no_trade_band=float(rcp.get("no_trade_band", 0.0)),
                     mtf_trend_filter=bool(rcp.get("mtf_trend_filter", False)),
                     allow_short=True,
                     high_vol_scale=rec_hv_scale,
+                    n_trials_dsr=max(12, base_trials + trials_this_round),
+                    fast_mode=True,
                 )
                 if not out.get("ok"):
                     continue
@@ -667,7 +698,36 @@ class ResearchCentralDispatcher:
         cta_audit = best_cta.get("oos_audit") or {}
         bridge = best_cta.get("three_tier_bridge") or {}
 
-        # 受控配方冠军裁决（仅 20% 硬锁 OOS 严苛胜出才晋级，否则记入失败指纹记忆库防重复试错）
+        # Pillar C: 若对侧市场本地 DuckDB 富数据仓已有真实多资产面板，立即做「一字不改」跨市场空间盲测！
+        opp_mkt = "crypto" if db_market == "tradfi" else "tradfi"
+        cross_market_blind: dict[str, Any] = {
+            "status": "pending_opposite_warehouse",
+            "source_market": db_market,
+            "opposite_market": opp_mkt,
+            "cross_market_passed": None,
+        }
+        try:
+            opp_syms = list(CRYPTO_RICH_UNIVERSE if opp_mkt == "crypto" else TRADFI_RICH_UNIVERSE)
+            opp_loaded = load_rich_bars_many(opp_mkt, opp_syms, interval=interval, limit=limit, db_path=self.warehouse_path)
+            opp_panel = {s: rows for s, rows in opp_loaded.items() if len(rows) >= 160}
+            if len(opp_panel) >= 3:
+                blind_out = run_cross_market_blind_validation(
+                    panel,
+                    opp_panel,
+                    source_market=db_market,
+                    target_market=opp_mkt,
+                    interval=interval,
+                    frozen_recipe=dict(best_recipe, high_vol_scale=rec_hv_scale),
+                )
+                if blind_out.get("ok"):
+                    cross_market_blind = {
+                        "status": "evaluated",
+                        **blind_out,
+                    }
+        except Exception:
+            pass
+
+        # 受控配方冠军裁决（叠加累计试验次数反窥探 + 跨市场空间盲测门禁）
         promoted = False
         evo_verdict = "保持现任冠军"
         cand_sr = float(cta_oos.get("sharpe", 0.0))
@@ -675,13 +735,26 @@ class ResearchCentralDispatcher:
         cand_ret = float(cta_oos.get("total_return_pct", 0.0))
         cand_dsr = float(cta_full.get("dsr_prob", 0.0))
         cand_fp = _recipe_fingerprint(best_recipe, primary_market, interval)
+        cumulative_trials_now = base_trials + max(1, trials_this_round)
 
         with self._lock:
             self._evolution["generation"] = int(self._evolution.get("generation", 0)) + 1
+            self._evolution["cumulative_trials"] = cumulative_trials_now
             gen_now = self._evolution["generation"]
-            if cur_champ is None:
+            blind_failed = (
+                cross_market_blind.get("status") == "evaluated"
+                and cross_market_blind.get("cross_market_passed") is False
+            )
+            if blind_failed:
+                promoted = False
+                fps = list(self._evolution.get("failed_fingerprints") or [])
+                if cand_fp not in fps:
+                    fps.append(cand_fp)
+                    self._evolution["failed_fingerprints"] = fps[-80:]
+                evo_verdict = f"跨市场空间盲测失败（{db_market.upper()}→{opp_mkt.upper()} 崩溃），疑似单市场过拟合，拒绝晋级"
+            elif cur_champ is None:
                 promoted = True
-                evo_verdict = f"确立初代基准 (Gen #{gen_now} · 受控配方小网格)"
+                evo_verdict = f"确立初代基准 (Gen #{gen_now} · 累计试验 {cumulative_trials_now} 次)"
             elif cand_sr > float(cur_champ.get("oos_sharpe", -9.0)) + 0.05 and cand_dd <= float(cur_champ.get("oos_max_dd_pct", 99.0)) + 1.5 and cand_dsr >= 0.40:
                 promoted = True
                 evo_verdict = f"新王晋级 (Gen #{gen_now} · OOS SR {cur_champ.get('oos_sharpe', 0):.2f} → {cand_sr:.2f})"
@@ -691,7 +764,7 @@ class ResearchCentralDispatcher:
                     if cand_fp not in fps:
                         fps.append(cand_fp)
                         self._evolution["failed_fingerprints"] = fps[-80:]
-                evo_verdict = f"未击败现任冠军 (已拦截 {skipped_failed} 个失败指纹)"
+                evo_verdict = f"未击败现任冠军 (已拦截 {skipped_failed} 个失败指纹 · 累计 DSR 试验 {cumulative_trials_now})"
 
             if promoted and synthetic_data:
                 promoted = False
@@ -701,6 +774,7 @@ class ResearchCentralDispatcher:
                     "market": primary_market,
                     "interval": interval,
                     "generation": gen_now,
+                    "cumulative_trials": cumulative_trials_now,
                     "promoted_utc": _utc_now_iso(),
                     "fingerprint": cand_fp,
                     "recipe": dict(best_recipe, high_vol_scale=rec_hv_scale),
@@ -708,6 +782,7 @@ class ResearchCentralDispatcher:
                     "oos_return_pct": round(cand_ret, 2),
                     "oos_max_dd_pct": round(cand_dd, 2),
                     "dsr_prob": round(cand_dsr, 3),
+                    "cross_market_passed": cross_market_blind.get("cross_market_passed"),
                 }
                 self._evolution.setdefault("champions", {})[evo_key] = champ_rec
                 promos = list(self._evolution.get("promotions") or [])
@@ -727,13 +802,15 @@ class ResearchCentralDispatcher:
         # Stage 7: AI 科研审稿官总评 + 过审方案生成待人工审批研究提案
         # --------------------------------------------------------------
         s7_t0 = time.time()
-        self._set_stage("llm_audit", "running", "AI 科研审稿官汇总 6 步真实数据出具总评与改进假设…")
+        self._set_stage("llm_audit", "running", "AI 科研审稿官汇总 6 步真实数据出具总评与红队审讯报告…")
         diag = run_llm_diagnose_service(
             {
                 "market": primary_market,
                 "interval": interval,
                 "data_richness": rich_info,
                 "data_synthetic": synthetic_data,
+                "cumulative_trials": cumulative_trials_now,
+                "cross_market_blind": cross_market_blind if cross_market_blind.get("status") == "evaluated" else None,
                 "cross_sectional_summary": (best_cs.get("summary") or {}),
                 "cta_summary": best_cta,
                 "factor_summary": (best_factor_eval.get("metrics") or {}),
@@ -848,14 +925,19 @@ class ResearchCentralDispatcher:
                 "bridge_dd_reduction_pct": float(bridge.get("dd_reduction_by_bridge_pct", 0.0)),
                 "bridge_turnover_reduction_pct": float(bridge.get("turnover_reduction_by_bridge_pct", 0.0)),
                 "band_skipped_trades": int(bridge.get("band_skipped_trades", 0)),
+                "portfolio_risk_layer": best_cta.get("portfolio_risk_layer") or {},
+                "orthogonal_carry_attribution": best_cta.get("orthogonal_carry_attribution") or {},
+                "execution_optimization": best_cta.get("execution_optimization") or {},
                 "latest_sim_allocation": (best_cta.get("latest_sim_allocation") or [])[:6],
             },
             "evolution": {
                 "generation": self._evolution.get("generation", 1),
+                "cumulative_trials": self._evolution.get("cumulative_trials", 0),
                 "promoted": promoted,
                 "verdict_cn": evo_verdict,
                 "skipped_failed_candidates": skipped_failed,
                 "failed_memory_size": len(self._evolution.get("failed_fingerprints") or []),
+                "cross_market_blind": cross_market_blind,
                 "champion": cur_champ,
             },
             "alt_factors": alt_overlay,
@@ -868,6 +950,7 @@ class ResearchCentralDispatcher:
                 "headline_en": llm_report.get("headline_en", ""),
                 "next_math_hypotheses": (llm_report.get("next_math_hypotheses") or [])[:4],
                 "next_math_hypotheses_en": (llm_report.get("next_math_hypotheses_en") or [])[:4],
+                "red_team_interrogation": llm_report.get("red_team_interrogation") or [],
                 "proposal": proposal_created,
             },
         }

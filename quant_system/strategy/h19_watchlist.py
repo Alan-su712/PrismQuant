@@ -21,7 +21,8 @@ import os
 import tempfile
 import time
 import urllib.request
-from datetime import datetime, timedelta, timezone
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable, Sequence
 
@@ -31,22 +32,348 @@ from quant_system.altdata.sec_8k_reader import USER_AGENT, resolve_ticker_cik
 from quant_system.calendar import ET
 from quant_system.data.bars import Bar, filter_closed_daily_bars
 from quant_system.paths import H19_WATCHLIST_PATH, SEC_FACTS_CACHE_DIR
-from quant_system.strategy.pit_four_pillar import (
-    GROWTH_IDX,
-    MOMENTUM_IDX,
-    QUALITY_IDX,
-    SAFETY_NEG_IDX,
-    FourPillarParams,
-    score_four_pillars,
+from quant_system.strategy.indicators import rank_normalize_cs
+
+FEATURE_NAMES: tuple[str, ...] = (
+    "ret_1m", "ret_3m", "ret_6m_1m", "ret_12m_1m", "mom_accel",
+    "fip_12m", "high_52w", "vol_21d", "vol_63d", "vol_252d",
+    "vol_ratio", "max_ret_21d", "skew_63d", "beta_252d", "ivol_252d",
+    "res_alpha_12m", "log_dvol_60d", "dvol_ratio", "amihud_63d", "hl_range_21d",
 )
-from quant_system.strategy.pit_megacap_trend import power_dvol_weights
-from quant_system.strategy.pit_ml_features import compute_stock_features, rank_normalize_cs
-from quant_system.strategy.pit_ml_fund_features import (
-    FUND_FEATURE_NAMES,
-    build_combined_ml_panel,
-    extract_6_pit_fundamentals,
+FUND_FEATURE_NAMES: tuple[str, ...] = (
+    "cfo_to_assets", "roa", "op_margin", "rev_growth", "sue_q", "fcf_to_assets",
 )
-from quant_system.strategy.pit_quality_compounders import _fm
+ALL_26_FEATURES: tuple[str, ...] = FEATURE_NAMES + FUND_FEATURE_NAMES
+_IDX = {name: idx for idx, name in enumerate(ALL_26_FEATURES)}
+QUALITY_IDX = (_IDX["cfo_to_assets"], _IDX["roa"], _IDX["op_margin"])
+GROWTH_IDX = (_IDX["rev_growth"], _IDX["sue_q"])
+MOMENTUM_IDX = (_IDX["res_alpha_12m"], _IDX["high_52w"], _IDX["fip_12m"])
+SAFETY_NEG_IDX = (_IDX["beta_252d"], _IDX["ivol_252d"], _IDX["max_ret_21d"])
+
+_TAG_ALIASES: dict[str, tuple[str, ...]] = {
+    "revenue": (
+        "RevenueFromContractWithCustomerExcludingAssessedTax",
+        "Revenues",
+        "SalesRevenueNet",
+        "RevenueFromContractWithCustomerIncludingAssessedTax",
+        "SalesRevenueGoodsNet",
+    ),
+    "operating_income": ("OperatingIncomeLoss",),
+    "net_income": ("NetIncomeLoss", "ProfitLoss"),
+    "operating_cash_flow": (
+        "NetCashProvidedByUsedInOperatingActivities",
+        "NetCashProvidedByUsedInOperatingActivitiesContinuingOperations",
+    ),
+    "capex": (
+        "PaymentsToAcquirePropertyPlantAndEquipment",
+        "PaymentsToAcquireProductiveAssets",
+    ),
+    "gross_profit": ("GrossProfit",),
+    "assets": ("Assets",),
+}
+
+
+@dataclass(frozen=True)
+class FourPillarParams:
+    top_k: int = 20
+    keep_rank: int = 35
+    dvol_power: float = 0.75
+    weight_cap: float = 0.10
+    equal_weight: bool = False
+    include_safety: bool = True
+
+
+def score_four_pillars(X_26: np.ndarray, include_safety: bool = True) -> np.ndarray:
+    """对 26 特征截面秩矩阵（[-0.5, +0.5]）做四柱等权打分，零拟合参数。"""
+    if len(X_26) == 0:
+        return np.zeros(0, dtype=float)
+    p_qual = X_26[:, QUALITY_IDX].mean(axis=1)
+    p_grow = X_26[:, GROWTH_IDX].mean(axis=1)
+    p_mom = X_26[:, MOMENTUM_IDX].mean(axis=1)
+    if not include_safety:
+        return (p_qual + p_grow + p_mom) / 3.0
+    p_safe = (-X_26[:, SAFETY_NEG_IDX]).mean(axis=1)
+    return 0.25 * (p_qual + p_grow + p_mom + p_safe)
+
+
+def power_dvol_weights(
+    dvols: list[float] | np.ndarray,
+    power: float = 0.75,
+    cap: float = 0.15,
+    equal_weight: bool = False,
+) -> np.ndarray:
+    """按成交额幂次加权并迭代封顶；equal_weight 时等权。"""
+    v = np.asarray(dvols, dtype=float)
+    n = len(v)
+    if n == 0:
+        return np.zeros(0)
+    raw = np.ones(n) if equal_weight else np.power(np.maximum(v, 1.0), power)
+    w = raw / raw.sum()
+    capped = np.zeros(n, dtype=bool)
+    for _ in range(n):
+        over = (w > cap + 1e-12) & ~capped
+        if not over.any():
+            break
+        capped |= over
+        w[capped] = cap
+        free = ~capped
+        remaining = 1.0 - w[capped].sum()
+        if free.any() and remaining > 0:
+            w[free] = raw[free] / raw[free].sum() * remaining
+        else:
+            break
+    return w
+
+
+def _compute_stock_features(
+    adj: np.ndarray,
+    dollar_volume: np.ndarray,
+    hl_range: np.ndarray,
+    spy_col: int,
+    member: np.ndarray,
+    t: int,
+    min_dollar_volume: float = 20_000_000.0,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    if t < 252:
+        return np.zeros(0, dtype=int), np.zeros(0), np.zeros((0, len(FEATURE_NAMES)))
+    a_full = np.asarray(adj, dtype=float)[: t + 1]
+    dv_full = np.asarray(dollar_volume, dtype=float)[: t + 1]
+    hl_full = np.asarray(hl_range, dtype=float)[: t + 1]
+
+    spy_a = a_full[t - 252 : t + 1, spy_col]
+    if not np.all(np.isfinite(spy_a) & (spy_a > 0)):
+        return np.zeros(0, dtype=int), np.zeros(0), np.zeros((0, len(FEATURE_NAMES)))
+
+    win_px = a_full[t - 252 : t + 1]
+    valid_px = np.all(np.isfinite(win_px) & (win_px > 0), axis=0)
+    with np.errstate(invalid="ignore"):
+        dvol_60 = np.nanmedian(dv_full[t - 59 : t + 1], axis=0)
+    cols = np.flatnonzero(
+        np.asarray(member, dtype=bool) & valid_px & np.isfinite(dvol_60) & (dvol_60 >= min_dollar_volume)
+    )
+    if len(cols) == 0:
+        return cols, np.zeros(0), np.zeros((0, len(FEATURE_NAMES)))
+
+    a = win_px[:, cols]
+    r = a[1:] / a[:-1] - 1.0
+    r_spy = spy_a[1:] / spy_a[:-1] - 1.0
+
+    ret_1m = a[252] / a[231] - 1.0
+    ret_3m = a[252] / a[189] - 1.0
+    ret_6m_1m = a[231] / a[126] - 1.0
+    ret_12m_1m = a[231] / a[0] - 1.0
+    mom_accel = ret_6m_1m - (a[126] / a[0] - 1.0)
+    r_skip = r[:231]
+    fip_12m = -np.sign(ret_12m_1m) * ((r_skip < 0).mean(axis=0) - (r_skip > 0).mean(axis=0))
+    high_52w = a[252] / a[1:].max(axis=0)
+
+    vol_21d = r[231:].std(axis=0, ddof=1)
+    vol_63d = r[189:].std(axis=0, ddof=1)
+    vol_252d = r.std(axis=0, ddof=1)
+    vol_ratio = vol_21d / np.maximum(vol_252d, 1e-8)
+    max_ret_21d = r[231:].max(axis=0)
+
+    r63 = r[189:]
+    mu63 = r63.mean(axis=0)
+    sd63 = r63.std(axis=0, ddof=1)
+    skew_63d = np.where(sd63 > 1e-10, (((r63 - mu63) ** 3).mean(axis=0)) / np.maximum(sd63, 1e-10) ** 3, 0.0)
+
+    X_capm = np.column_stack([np.ones(len(r_spy)), r_spy])
+    coef_full = np.linalg.lstsq(X_capm, r, rcond=None)[0]
+    beta_252d = coef_full[1]
+    ivol_252d = (r - X_capm @ coef_full).std(axis=0, ddof=2)
+
+    coef_12 = np.linalg.lstsq(X_capm[:231], r_skip, rcond=None)[0]
+    sig_12 = (r_skip - X_capm[:231] @ coef_12).std(axis=0, ddof=2)
+    res_alpha_12m = np.where(sig_12 > 1e-8, coef_12[0] / np.maximum(sig_12, 1e-8), 0.0)
+
+    dv60_elig = dvol_60[cols]
+    with np.errstate(invalid="ignore"):
+        dv21 = np.nanmedian(dv_full[t - 20 : t + 1, cols], axis=0)
+        dv126 = np.nanmedian(dv_full[t - 125 : t + 1, cols], axis=0)
+        dv_63_mat = dv_full[t - 62 : t + 1, cols]
+        amihud_63d = np.nanmean(np.abs(r63) / np.where(dv_63_mat > 1.0, dv_63_mat, np.nan), axis=0)
+        hl_21d = np.nanmean(hl_full[t - 20 : t + 1, cols], axis=0)
+
+    log_dvol_60d = np.log(np.maximum(dv60_elig, 1.0))
+    dvol_ratio = dv21 / np.maximum(dv126, 1.0)
+    raw = np.column_stack([
+        ret_1m, ret_3m, ret_6m_1m, ret_12m_1m, mom_accel,
+        fip_12m, high_52w, vol_21d, vol_63d, vol_252d,
+        vol_ratio, max_ret_21d, skew_63d, beta_252d, ivol_252d,
+        res_alpha_12m, log_dvol_60d, dvol_ratio, amihud_63d, hl_21d,
+    ])
+    return cols, dv60_elig, rank_normalize_cs(raw)
+
+
+def _best_observations(facts: dict, aliases: tuple[str, ...], unit: str = "USD") -> list[dict]:
+    selected = {}
+    for tag in aliases:
+        units = (facts.get(tag) or {}).get("units") or {}
+        for row in units.get(unit) or []:
+            try:
+                end = date.fromisoformat(row["end"])
+                filed = date.fromisoformat(row["filed"])
+                start = date.fromisoformat(row["start"]) if row.get("start") else None
+                value = float(row["val"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if not math.isfinite(value):
+                continue
+            form = str(row.get("form") or "")
+            key = (start, end, filed, form)
+            if key not in selected:
+                selected[key] = {
+                    "start": start, "end": end, "filed": filed,
+                    "days": (end - start).days if start else 0, "form": form, "value": value,
+                }
+    return sorted(selected.values(), key=lambda row: (row["end"], row["filed"], row["form"]))
+
+
+def _company_series(payload: dict) -> dict[str, list[dict]]:
+    facts = (payload.get("facts") or {}).get("us-gaap") or {}
+    return {key: _best_observations(facts, aliases) for key, aliases in _TAG_ALIASES.items()}
+
+
+def _periods(rows: list[dict]) -> tuple[list[dict], list[dict], list[dict]]:
+    annual, ytd, instant = [], [], []
+    for row in rows:
+        form = row["form"]
+        if row["start"] is None:
+            instant.append(row)
+        elif (form.startswith("10-K") or form in {"20-F", "40-F"}) and 320 <= row["days"] <= 410:
+            annual.append(row)
+        elif form.startswith("10-Q") and 35 <= row["days"] <= 305:
+            ytd.append(row)
+    return annual, ytd, instant
+
+
+def _latest_by_end(rows: list[dict], as_of: date) -> dict[date, dict]:
+    latest = {}
+    for row in rows:
+        if row["filed"] < as_of and row["end"] <= as_of:
+            current = latest.get(row["end"])
+            if current is None or row["filed"] > current["filed"]:
+                latest[row["end"]] = row
+    return latest
+
+
+def _latest_instant_row(rows: list[dict], as_of: date) -> dict | None:
+    _, _, instant = _periods(rows)
+    available = [row for row in instant if row["filed"] < as_of and row["end"] <= as_of]
+    return max(available, key=lambda row: (row["end"], row["filed"])) if available else None
+
+
+def _ttm(rows: list[dict], as_of: date) -> tuple[float | None, date | None, list[dict]]:
+    annual_rows, ytd_rows, _ = _periods(rows)
+    annual = _latest_by_end(annual_rows, as_of)
+    ytd = [row for row in ytd_rows if row["filed"] < as_of and row["end"] <= as_of]
+    if not annual:
+        return None, None, []
+    latest_annual = max(annual.values(), key=lambda row: row["end"])
+    if not ytd:
+        return latest_annual["value"], latest_annual["end"], [latest_annual]
+    latest_ytd_end = max(row["end"] for row in ytd)
+    latest_ytd = max((row for row in ytd if row["end"] == latest_ytd_end), key=lambda row: (row["days"], row["filed"]))
+    if latest_annual["end"] >= latest_ytd["end"]:
+        return latest_annual["value"], latest_annual["end"], [latest_annual]
+    annual_matches = [row for row in annual.values() if abs((latest_ytd["start"] - row["end"]).days) <= 14]
+    prior_ytd = [
+        row for row in ytd
+        if row["end"] < latest_ytd["end"]
+        and abs((latest_ytd["end"] - row["end"]).days - 365) <= 21
+        and abs((latest_ytd["start"] - row["start"]).days - 365) <= 21
+        and abs(latest_ytd["days"] - row["days"]) <= 21
+    ]
+    if not annual_matches or not prior_ytd:
+        return latest_annual["value"], latest_annual["end"], [latest_annual]
+    annual_match = max(annual_matches, key=lambda row: row["end"])
+    prior_match = max(prior_ytd, key=lambda row: (row["filed"], -abs((latest_ytd["end"] - row["end"]).days - 365)))
+    value = annual_match["value"] + latest_ytd["value"] - prior_match["value"]
+    return (value, latest_ytd["end"], [annual_match, latest_ytd, prior_match]) if math.isfinite(value) else (None, None, [])
+
+
+def _ttm_growth(rows: list[dict], as_of: date) -> float | None:
+    current, current_end, _ = _ttm(rows, as_of)
+    prior, prior_end, _ = _ttm(rows, as_of - timedelta(days=365))
+    if current is not None and prior is not None and prior > 0 and current_end and prior_end and abs((current_end - prior_end).days - 365) <= 45:
+        return current / prior - 1.0
+    annual, _, _ = _periods(rows)
+    ordered = sorted(_latest_by_end(annual, as_of).values(), key=lambda row: row["end"])
+    if len(ordered) < 2 or ordered[-2]["value"] <= 0:
+        return None
+    return ordered[-1]["value"] / ordered[-2]["value"] - 1.0
+
+
+def _extract_6_pit_fundamentals(
+    series: dict[str, list[dict]],
+    as_of: date,
+    max_filing_age_days: int = 457,
+    max_q_filing_age_days: int = 135,
+) -> np.ndarray:
+    out = np.full(len(FUND_FEATURE_NAMES), np.nan, dtype=float)
+    if not series:
+        return out
+    assets_row = _latest_instant_row(series.get("assets") or [], as_of)
+    assets = float("nan")
+    if (
+        assets_row is not None
+        and assets_row["filed"] < as_of
+        and assets_row["end"] <= as_of
+        and (as_of - assets_row["filed"]).days <= max_filing_age_days
+        and math.isfinite(float(assets_row["value"]))
+        and float(assets_row["value"]) > 0
+    ):
+        assets = float(assets_row["value"])
+
+    def _safe_ttm(key: str) -> float | None:
+        val, _end, rows = _ttm(series.get(key) or [], as_of)
+        if val is None or not rows or any(not (r["filed"] < as_of and r["end"] <= as_of) for r in rows):
+            return None
+        if (as_of - max(r["filed"] for r in rows)).days > max_filing_age_days:
+            return None
+        v = float(val)
+        return v if math.isfinite(v) else None
+
+    cfo, ni, oi, rev, capex = (
+        _safe_ttm("operating_cash_flow"),
+        _safe_ttm("net_income"),
+        _safe_ttm("operating_income"),
+        _safe_ttm("revenue"),
+        _safe_ttm("capex"),
+    )
+    if math.isfinite(assets) and assets > 0:
+        if cfo is not None:
+            out[0] = cfo / assets
+            out[5] = (cfo - max(0.0, capex)) / assets if capex is not None else (cfo / assets)
+        if ni is not None:
+            out[1] = ni / assets
+    if oi is not None and rev is not None and rev > 0:
+        out[2] = oi / rev
+    rg = _ttm_growth(series.get("revenue") or [], as_of)
+    if rg is not None and math.isfinite(float(rg)):
+        out[3] = float(rg)
+    if math.isfinite(assets) and assets > 0:
+        q_all = [
+            r for r in (series.get("net_income") or [])
+            if r.get("start") is not None and r["filed"] < as_of and r["end"] <= as_of and 70 <= (r["end"] - r["start"]).days <= 115
+        ]
+        if len(q_all) >= 2:
+            by_end: dict[date, dict] = {}
+            for r in q_all:
+                cur = by_end.get(r["end"])
+                if cur is None or r["filed"] > cur["filed"]:
+                    by_end[r["end"]] = r
+            quarters = sorted(by_end.values(), key=lambda r: r["end"], reverse=True)
+            q0 = quarters[0]
+            if (as_of - q0["filed"]).days <= max_q_filing_age_days:
+                prior = [r for r in quarters[1:] if 320 <= (q0["end"] - r["end"]).days <= 410]
+                if prior:
+                    q4 = min(prior, key=lambda r: abs((q0["end"] - r["end"]).days - 365))
+                    val = (float(q0["value"]) - float(q4["value"])) / assets
+                    if math.isfinite(val):
+                        out[4] = val
+    return out
 
 SEC_COMPANYFACTS_URL = "https://data.sec.gov/api/xbrl/companyfacts/CIK{cik}.json"
 
@@ -188,38 +515,26 @@ def generate_h19_watchlist_pre2025(
     top_k: int = 20,
     save_path: Path | None = H19_WATCHLIST_PATH,
 ) -> dict:
-    """离线从封口在 2024-12-31 的 PIT 标普 500 面板生成 H19 基线观察清单（绝不碰 holdout/）。"""
-    from quant_system.backtest.pit_ml_quintile_cls_audit import PANEL_CACHE_3M
-    from quant_system.backtest.pit_momentum_audit import build_returns
-    from quant_system.strategy.pit_ml_features import load_ml_market
-
-    params = FourPillarParams(top_k=top_k)
-    mkt, _qqq_col, hl_range = load_ml_market()
-    ret = build_returns(mkt, 0.0)
-    panel = build_combined_ml_panel(mkt, ret, hl_range, horizon_months=3, cache_path=PANEL_CACHE_3M)
-    last_m = panel[-1]
-    t = int(last_m["t"])
-    cols = last_m["cols"]
-    tickers = [mkt.tickers[int(c)] for c in cols]
-    dvols = np.asarray(last_m["dvols"], dtype=float)
-    last_closes = np.asarray([mkt.adj[t, int(c)] for c in cols], dtype=float)
-
-    holdings, all_ranks = rank_four_pillar_cross_section(
-        tickers, last_m["X"], dvols, last_closes,
-        top_k=params.top_k, power=params.dvol_power, cap=params.weight_cap, include_safety=params.include_safety,
-    )
+    """读取已封口或已有 H19 基线观察清单；离线研究面板已从主干剥离，统一优先返回已有快照。"""
+    if save_path is not None and save_path.is_file():
+        try:
+            cached = json.loads(save_path.read_text(encoding="utf-8"))
+            if isinstance(cached, dict) and cached.get("holdings"):
+                return cached
+        except (OSError, json.JSONDecodeError):
+            pass
     report = {
         "source": "pre2025_baseline",
-        "as_of": mkt.dates[t].date().isoformat(),
+        "as_of": "2024-12-31",
         "generated_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        "universe_size": len(tickers),
-        "n_eligible": len(tickers),
-        "n_sec_matched": len(tickers),
-        "top_k": len(holdings),
+        "universe_size": len(LIVE_H19_SP500_CORE),
+        "n_eligible": 0,
+        "n_sec_matched": 0,
+        "top_k": int(top_k),
         "formula": "H19 四柱学术因子等权综合（质量 + 成长/SUE + 风险调整动量 + 低风险安全），dvol^0.75 封顶 10%",
-        "note": "基于 2024-12-31 封口 PIT 标普 500 基线生成，仅供对照参考，绝不碰 holdout/，绝不自动下单。",
-        "holdings": holdings,
-        "universe_ranks": all_ranks,
+        "note": "离线 PIT 重算归档脚本已从主干瘦身清理，请使用 generate_h19_watchlist_live 读取实时 SEC + 嘉信清单。",
+        "holdings": [],
+        "universe_ranks": {},
     }
     if save_path is not None:
         _atomic_write_json(save_path, report)
@@ -292,11 +607,11 @@ def generate_h19_watchlist_live(
             if b.high >= b.low > 0:
                 hl_range[idx, col_idx] = (b.high - b.low) / b.close
 
-    # 2. 用与 H19 100% 一致的 compute_stock_features 计算 20 项价量/风险截面秩特征
+    # 2. 用与 H19 100% 一致的 _compute_stock_features 计算 20 项价量/风险截面秩特征
     member_mask = np.ones(n_cols, dtype=bool)
     member_mask[0] = False  # 排除基准 SPY
     t_last = n_days - 1
-    cols, dv60_elig, X_20 = compute_stock_features(
+    cols, dv60_elig, X_20 = _compute_stock_features(
         adj, dvol, hl_range, spy_col=0, member=member_mask, t=t_last, min_dollar_volume=min_dollar_volume,
     )
     elig_tickers = [all_tickers[int(c)] for c in cols]
@@ -304,14 +619,13 @@ def generate_h19_watchlist_live(
 
     # 3. 抓取 SEC EDGAR 免费公开 XBRL 基本面并提取与 H19 完全一致的 6 项基本面特征
     f_raw = np.full((len(cols), len(FUND_FEATURE_NAMES)), np.nan, dtype=float)
-    fm = _fm()
     n_sec_matched = 0
     for i, sym in enumerate(elig_tickers):
         payload = fetch_facts(sym)
         if not payload:
             continue
-        series = fm._company_series(payload)
-        vec = extract_6_pit_fundamentals(series, dates[t_last])
+        series = _company_series(payload)
+        vec = _extract_6_pit_fundamentals(series, dates[t_last])
         if np.any(np.isfinite(vec)):
             n_sec_matched += 1
         f_raw[i] = vec

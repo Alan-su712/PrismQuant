@@ -53,7 +53,11 @@ def test_audit_registry_covers_h1_to_h35_and_imports_cleanly():
     assert set(AUDIT_REGISTRY) == {f"h{i}" for i in range(1, 36)}
     for key, mod_path in AUDIT_REGISTRY.items():
         mod = importlib.import_module(mod_path)
-        assert callable(getattr(mod, "run_audit", None)), f"{key} missing run_audit"
+        fn = getattr(mod, "run_archived_audit", None) or getattr(mod, "run_audit", None)
+        assert callable(fn), f"{key} missing audit loader"
+        rec = fn(key) if getattr(mod, "run_archived_audit", None) else fn()
+        assert rec["id"] == key.upper()
+        assert rec["verdict"] == "REJECTED"
 
 
 def test_prismflow_ast_target_synthetic_daily_bars():

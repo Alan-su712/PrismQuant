@@ -2,7 +2,7 @@
 
 > [English](DATA_SOURCES.md) | **简体中文** | [返回中文主页](../README_ZH_CN.md)
 >
-> **适用版本**：PrismQuant `v0.13.0`（核心实现位于 `runtime_config.py`、`dashboard/kline_service.py`、`prism_core/realtime/mtm_service.py`、`broker/schwab_oauth.py`、`research_os/data_warehouse.py`、`venues/factory.py`）
+> **适用版本**：PrismQuant `v0.20.0`（核心实现位于 `runtime_config.py`、`dashboard/kline_service.py`、`prism_core/realtime/mtm_service.py`、`broker/schwab_oauth.py`、`research_os/data_warehouse.py`、`venues/factory.py`）
 
 ---
 
@@ -40,13 +40,13 @@ PrismQuant 的数据接入层遵循**“零密钥即刻研究、按需渐进接�
     - 标普 500 指数：`$SPX`（Yahoo 映射 `^GSPC`，ETF 代理 `SPY`）
     - 道琼斯工业指数：`$DJI`（Yahoo 映射 `^DJI`，ETF 代理 `DIA`）
   - **12 大行业板块 ETF**：`XLK`（科技）、`SMH`（半导体）、`XLF`（金融）、`XLV`（医疗保健）、`XLY`（可选消费）、`XLC`（通信服务）、`XLI`（工业）、`XLE`（能源）、`XLP`（必选消费）、`XLU`（公用事业）、`XLB`（原材料）、`XLRE`（房地产）。
-- **OPRA / 嘉信期权链与 Dealer GEX / RND**：
+- **OPRA / 嘉信期权链、隐含波动率与本地 GEX 缓存**：
   - 通过 `pquant collect-options --symbols SPY QQQ NVDA --strikes 24` 只读采集实时期权链快照，通过 `pquant scan-leaps` 扫描深度实值 LEAPS 替代合约；
-  - `quant_system/experimental/dealer_gex_rnd.py` 支持基于本地 OPRA Parquet 或嘉信期权链计算做市商 Gamma 敞口（Dealer GEX）与 Breeden-Litzenberger 风险中性密度（RND）。
+  - `quant_system/options/pricing.py` 与 `quant_system/research_os/tradfi_alt_factors.py` 提供基于 Black-Scholes 隐含波动率、概率锥与本机 OPRA GEX / SEC 缓存叠加的只读风险微结构特征。
 
 ### 2.2 IBKR / Alpaca / Tradier 接入定位与当前限制
 
-| 渠道 ID | 默认端点 | 鉴权与环境变量 | 定位与当前限制（v0.13.0） |
+| 渠道 ID | 默认端点 | 鉴权与环境变量 | 定位与当前限制（v0.20.0） |
 | :--- | :--- | :--- | :--- |
 | `ibkr` | `https://127.0.0.1:5000/v1/api` | 本地 Client Portal Gateway + 可选 `IBKR_ACCOUNT_ID`（默认 `ibkr_verify_ssl=False` 适配本机自签证书） | 盈透证券本地网关接入，适合已有 IBKR 账户的开发者；依赖本机保持 Gateway 登录态，不支持免密钥公共行情。 |
 | `alpaca` | `https://paper-api.alpaca.markets` | `ALPACA_API_KEY`、`ALPACA_API_SECRET` | 美股零佣金 REST API 券商适配器；当前版本为**客户端级接入**（适用于模拟与行情读取，尚未完成无人值守实盘加固）。 |
@@ -121,9 +121,9 @@ PrismQuant 内置纯标准库 TLS WebSocket 客户端，支持 Full-Jitter 指�
 
 ## 4. 11 家交易渠道汇总与实盘就绪等级表
 
-下表完整汇总 `VENUE_PRESETS`（`quant_system/runtime_config.py` 与 `quant_system/venues/factory.py`）内置的 **11 家渠道**（4 家美股 + 7 家加密）及 `v0.13.0` 实盘成熟度评级：
+下表完整汇总 `VENUE_PRESETS`（`quant_system/runtime_config.py` 与 `quant_system/venues/factory.py`）内置的 **11 家渠道**（4 家美股 + 7 家加密）及 `v0.20.0` 实盘成熟度评级：
 
-| 序号 | 渠道 ID | 市场赛道 | 默认基础端点 | 免密钥公共行情 | 所需凭据 / 环境变量 | 实盘就绪等级（`v0.13.0`） |
+| 序号 | 渠道 ID | 市场赛道 | 默认基础端点 | 免密钥公共行情 | 所需凭据 / 环境变量 | 实盘就绪等级（`v0.20.0`） |
 | :---: | :--- | :--- | :--- | :---: | :--- | :--- |
 | 1 | `schwab` | 美股 / 期权 | *(OAuth2 `api.schwabapi.com`)* | 否（自动回退 Yahoo） | `SCHWAB_CLIENT_ID`、`SCHWAB_CLIENT_SECRET` + OAuth2 | **A 级 — 美股首选可实盘通道**（官方 OAuth2 + 7 天健康监控 + 实盘门禁） |
 | 2 | `ibkr` | 美股 | `https://127.0.0.1:5000/v1/api` | 否（自动回退 Yahoo） | 本机 Client Portal Gateway + 可选 `IBKR_ACCOUNT_ID` | **B 级 — 本地网关通道**（需本机保持 IBKR Gateway 登录态） |

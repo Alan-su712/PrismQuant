@@ -2,7 +2,7 @@
 
 > [English](AGENT_INTEGRATION.md) | **简体中文** | [返回中文主页](../README_ZH_CN.md)
 >
-> **适用版本**：PrismQuant `v0.13.0`（核心实现位于 `quant_system/agent_bridge/`）
+> **适用版本**：PrismQuant `v0.20.0`（核心实现位于 `quant_system/agent_bridge/`）
 > **通信协议**：标准 Model Context Protocol（MCP）`2024-11-05` — 基于 `STDIO` 的 JSON-RPC 2.0（零重依赖纯标准库实现）
 
 ---
@@ -15,9 +15,11 @@ PrismQuant 原生内置标准 **STDIO MCP Server**（`quant_system/agent_bridge/
 
 ```text
 +-------------------------------+       STDIO (JSON-RPC 2.0)       +-----------------------------------+
-|  本地 AI 编程 / 运维 Agent     | <------------------------------> |  PrismQuantMCPServer (pquant mcp) |
+|  10 大本地 AI 编程 / 运维 Agent| <------------------------------> |  PrismQuantMCPServer (pquant mcp) |
 |  Claude Code / Cursor / Codex |                                  |  协议版本：2024-11-05               |
-|  OpenCode / Antigravity / ... |                                  +-----------------+-----------------+
+|  OpenCode / Antigravity / Pi  |                                  +-----------------+-----------------+
+|  DeepSeek / WorkBuddy /       |
+|  Qoder / Kimi Code            |
 +-------------------------------+                                                    |
                                            +-----------------------------------------+-----------------------------------------+
                                            |                                         |                                         |
@@ -68,11 +70,10 @@ pquant mcp --allow-paper-write --actor "agent:claude-code"
 | *(无参数)* | `tier0_readonly` | 允许全部 6 个 Tier-0 只读工具，以及 Tier-2 提案提交与急停刹车。任何 Tier-1 写入调用均被拒绝并返回 `PERMISSION_DENIED_TIER1`。 |
 | `--allow-paper-write` | `False` | 解锁 Tier-1 工具（`pq_update_param_override`、`pq_toggle_plugin` 以及插件注册的 Tier-1 扩展工具）。**不会**授予实盘下单或密钥读取权限。 |
 | `--actor <name>` | `agent:mcp` | 截断至 64 字符，写入每条 `AGENT_MCP_TOOL_CALL` 审计事件与每条 `TradeProposal` 记录。 |
-| `--legacy-mind` | `False` | 启用旧版 PrismMind 专用 MCP 桥接（`quant_system/prism_mind/mcp_bridge.py`）。 |
 
 ### 2.2 支持的 JSON-RPC 2.0 方法与只读 Resources
 
-`PrismQuantMCPServer` 通过标准 `stdin`/`stdout` 处理逐行 JSON-RPC 2.0 消息（`serverInfo = {"name": "prismquant-mcp", "version": "0.13.0"}`）：
+`PrismQuantMCPServer` 通过标准 `stdin`/`stdout` 处理逐行 JSON-RPC 2.0 消息（`serverInfo = {"name": "prismquant-mcp", "version": "0.20.0"}`）：
 
 - **支持的方法**：`initialize`、`notifications/initialized`、`ping`、`tools/list`、`tools/call`、`resources/list`、`resources/read`。
 - **内置 2 项只读 MCP Resources**：
@@ -116,21 +117,24 @@ Tier-2 采用严格的**非对称安全设计**：Agent 可以**提交待人工�
 
 ---
 
-## 4. 7 大 AI 客户端一键配置导出
+## 4. 10 大 AI 客户端一键配置导出
 
-`quant_system/agent_bridge/skill_exporter.py` 支持为当前主流的 **7 大 AI 编程/运行客户端**一键生成对应格式（JSON / TOML）的 MCP 配置文件，并自动附带通用技能指令文件 `SKILL.md`（`prismquant-co-pilot`）。
+`quant_system/agent_bridge/skill_exporter.py` 支持为当前主流的 **10 大 AI 编程/运行客户端**一键生成对应格式（JSON / TOML）的 MCP 配置文件，并自动附带通用技能指令文件 `SKILL.md`（`prismquant-co-pilot`）。
 
 ### 4.1 支持客户端与生成文件对照表
 
-| 客户端标识（`--client`） | 对应产品 | 自动生成配置文件 | 配置格式 |
-| :--- | :--- | :--- | :--- |
-| `claude-code` | Claude Code（Anthropic CLI） | `claude_code.mcp.json` | JSON（`mcpServers.prismquant`） |
-| `cursor` | Cursor（AI IDE） | `cursor.mcp.json` | JSON（`mcpServers.prismquant`） |
-| `antigravity` | Antigravity（Google DeepMind） | `antigravity.mcp.json` | JSON（`mcpServers.prismquant`） |
-| `opencode` | OpenCode CLI | `opencode.mcp.json` | JSON（`mcp.prismquant`，`type: "local"`） |
-| `codex` | OpenAI Codex CLI | `codex.mcp.toml` | TOML（`[mcp_servers.prismquant]`） |
-| `pi` | Pi Agent | `pi.mcp.json` | JSON（`servers[]`，`transport: "stdio"`，含显式 `safety_tier`） |
-| `deepseek-harness` | DeepSeek Harness | `deepseek_harness.mcp.json` | JSON（`servers[]`，`transport: "stdio"`，含显式 `safety_tier`） |
+| 客户端标识（`--client`） | 对应产品 | 自动生成配置文件 | 目标配置路径 | 配置格式 |
+| :--- | :--- | :--- | :--- | :--- |
+| `claude-code` | Claude Code（Anthropic CLI） | `claude_code.mcp.json` | `~/.claude.json` · `.mcp.json` | JSON（`mcpServers.prismquant`） |
+| `cursor` | Cursor（AI IDE） | `cursor.mcp.json` | `~/.cursor/mcp.json` | JSON（`mcpServers.prismquant`） |
+| `antigravity` | Antigravity（Google DeepMind） | `antigravity.mcp.json` | `~/.gemini/antigravity/mcp_config.json` | JSON（`mcpServers.prismquant`） |
+| `opencode` | OpenCode CLI | `opencode.mcp.json` | `~/.config/opencode/opencode.json` | JSON（`mcp.prismquant`，`type: "local"`） |
+| `codex` | OpenAI Codex CLI | `codex.mcp.toml` | `~/.codex/config.toml` | TOML（`[mcp_servers.prismquant]`） |
+| `pi` | Pi Agent | `pi.mcp.json` | `.prismquant/agents/pi.mcp.json` | JSON（`servers[]`，`transport: "stdio"`，含显式 `safety_tier`） |
+| `deepseek-harness` | DeepSeek Harness | `deepseek_harness.mcp.json` | `.prismquant/agents/deepseek_harness.mcp.json` | JSON（`servers[]`，`transport: "stdio"`，含显式 `safety_tier`） |
+| `workbuddy` | WorkBuddy（腾讯 AI） | `workbuddy.mcp.json` | `~/.codebuddy.json` · `~/.codebuddy/.mcp.json` | JSON（`mcpServers.prismquant`，`type: "stdio"`） |
+| `qoder` | Qoder（阿里 AI IDE） | `qoder.mcp.json` | `~/.qoder/settings.json` · `.mcp.json` | JSON（`mcpServers.prismquant`） |
+| `kimi-code` | Kimi Code（月之暗面 CLI） | `kimi_code.mcp.json` | `~/.kimi-code/mcp.json` · `.kimi-code/mcp.json` | JSON（`mcpServers.prismquant`） |
 
 每次导出都会同步写入通用 `SKILL.md`，向 Agent 注入三条核心铁律：禁止碰触 `holdout/`（`2025+`）与无视 0/35 证伪记录；重算任务前必须先调 `pq_hardware_telemetry` 尊重显存与 CPU 配额；真钱动作只能走 `pq_propose_live_action` 或 `pq_emergency_kill`。
 
@@ -139,7 +143,7 @@ Tier-2 采用严格的**非对称安全设计**：Agent 可以**提交待人工�
 默认输出目录为当前工作区下的 `.prismquant/agents/`，使用当前激活的 Python 解释器路径（`sys.executable`），并默认生成只读（`tier0_readonly`）配置：
 
 ```bash
-# 一次性导出全部 7 大客户端配置 + 通用 SKILL.md（默认只读模式）
+# 一次性导出全部 10 大客户端配置 + 通用 SKILL.md（默认只读模式）
 pquant agent init
 
 # 按需单独导出指定客户端
@@ -150,6 +154,9 @@ pquant agent init --client antigravity
 pquant agent init --client codex
 pquant agent init --client pi
 pquant agent init --client deepseek-harness
+pquant agent init --client workbuddy
+pquant agent init --client qoder
+pquant agent init --client kimi-code
 
 # 导出带 --allow-paper-write 权限的配置到自定义目录
 pquant agent init --client all --allow-paper-write --out-dir ./my-agent-pack
@@ -159,19 +166,36 @@ pquant agent init --client all --allow-paper-write --out-dir ./my-agent-pack
 
 启动本机看板（`pquant dashboard` 或 `pquant up`，默认 `http://127.0.0.1:8770`）后，进入 **「设置 → Agent Hub」**：
 
-- 自动检测本机 `PATH` 中已安装的客户端可执行程序（`claude`、`cursor`、`agy`、`codex`、`opencode`、`pi`、`deepseek`）；
-- 并排预览 **只读模式（`tier0_readonly`）** 与 **模拟盘写模式（`tier1_paper_write`）** 配置代码，点击即可通过 `POST /api/agent-hub/export-skill` 一键落盘；
+- 自动检测本机已安装的 10 大客户端（同时探测 `PATH` 可执行命令与本机配置目录，如 `~/.codebuddy`、`~/.qoder`、`~/.kimi-code`）；
+- 并排预览 **只读模式（`tier0_readonly`）** 与 **模拟盘写模式（`tier1_paper_write`）** 配置代码与目标配置路径提示，点击即可通过 `POST /api/agent-hub/export-skill` 一键落盘；
 - 内置 **工具试跑台**（`POST /api/agent-hub/invoke-tool`），后端硬编码限制**仅允许试跑 Tier-0 只读工具**（调用 Tier-1/2 返回 `403 WORKBENCH_READONLY_ONLY`）；
 - 提供 **实盘提案审批面板**（`POST /api/agent-hub/proposals/decide`）与最近 15 条 `agent_mcp_audit.jsonl` 审计日志实时查看。
 
 ### 4.4 生成配置文件示例
 
-**Claude Code / Cursor / Antigravity**（`claude_code.mcp.json`、`cursor.mcp.json`、`antigravity.mcp.json`）：
+**Claude Code / Cursor / Antigravity / Qoder / Kimi Code**（`claude_code.mcp.json`、`cursor.mcp.json`、`antigravity.mcp.json`、`qoder.mcp.json`、`kimi_code.mcp.json`）：
 
 ```json
 {
   "mcpServers": {
     "prismquant": {
+      "command": "/path/to/venv/bin/python",
+      "args": ["-m", "quant_system", "mcp"],
+      "env": {
+        "PYTHONUNBUFFERED": "1"
+      }
+    }
+  }
+}
+```
+
+**WorkBuddy（腾讯 AI）**（`workbuddy.mcp.json`，合并入 `~/.codebuddy.json` 或 `~/.codebuddy/.mcp.json`）：
+
+```json
+{
+  "mcpServers": {
+    "prismquant": {
+      "type": "stdio",
       "command": "/path/to/venv/bin/python",
       "args": ["-m", "quant_system", "mcp"],
       "env": {
@@ -255,7 +279,7 @@ args = ["-m", "quant_system", "mcp"]
 # 1. 验证 STDIO JSON-RPC 握手与工具清单
 printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}\n{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}\n' | pquant mcp
 
-# 2. 一键导出全部 7 客户端配置与 SKILL.md（只读模式）
+# 2. 一键导出全部 10 客户端配置与通用 SKILL.md（只读模式）
 pquant agent init --client all
 ```
 
@@ -263,6 +287,7 @@ pquant agent init --client all
 
 ## 相关文档
 
+- [快速开始指南 (`docs/QUICK_START_ZH.md`)](QUICK_START_ZH.md) · [新手量化知识科普手册 (`docs/QUANT_BEGINNER_GUIDE.md`)](QUANT_BEGINNER_GUIDE.md)
 - [安全架构与 PrismVault (`SECURITY.md`)](../SECURITY.md)
 - [插件开发手册 (`docs/PLUGIN_SDK.md`)](PLUGIN_SDK.md) | [插件沙箱 (`docs/SANDBOX.md`)](SANDBOX.md) | [插件权限模型 (`docs/PLUGIN_SECURITY.md`)](PLUGIN_SECURITY.md)
 - [宣称与证据对照表 (`docs/CLAIMS_ZH.md`)](CLAIMS_ZH.md)

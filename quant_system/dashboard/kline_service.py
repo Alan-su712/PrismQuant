@@ -863,7 +863,7 @@ def fetch_market_klines(
                 if adapter_override is not None:
                     ex = adapter_override
                 else:
-                    from quant_system.prism_core.exchanges.registry import get_omni_adapter
+                    from quant_system.venues.perps.registry import get_omni_adapter
 
                     ex = get_omni_adapter(eff_venue, secrets_path=secrets_path)
                 ex_iv = "1M" if (iv == "1mo" and eff_venue in {"binance", "bybit", "okx", "hyperliquid"}) else iv

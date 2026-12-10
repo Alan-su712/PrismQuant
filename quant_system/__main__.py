@@ -77,11 +77,24 @@ def cmd_smoke() -> int:
 
 
 def _print_audit(name: str, res: dict) -> int:
-    """只读打印登记回测的六条判定；不写报告、不写试验台账。"""
-    gates = res["gates"]
-    print(f"{name} 判定：{'六条全部通过' if gates['all_pass'] else '未通过'}（只读重算，未写入任何记录）")
-    for key in ("a", "b", "c", "d", "e", "f"):
-        print(f"({key}) {'通过' if gates[key]['pass'] else '未通过'}  {gates[key]['value']}")
+    """只读打印登记回测的六条判定或历史归档证伪结论；不写报告、不写试验台账。"""
+    gates = res.get("gates")
+    if isinstance(gates, dict):
+        print(f"{name} 判定：{'六条全部通过' if gates.get('all_pass') else '未通过'}（只读重算，未写入任何记录）")
+        for key in ("a", "b", "c", "d", "e", "f"):
+            print(f"({key}) {'通过' if gates[key]['pass'] else '未通过'}  {gates[key]['value']}")
+        return 0
+    verdict = str(res.get("verdict") or "ARCHIVED")
+    passed = int(res.get("gates_passed") or 0)
+    total = int(res.get("gates_total") or 6)
+    sharpe = res.get("sharpe_note") or res.get("sharpe") or "--"
+    cagr = res.get("cagr_note") or res.get("cagr_pct") or "--"
+    mdd = res.get("max_drawdown_pct")
+    mdd_txt = f"{mdd}%" if mdd is not None else "--"
+    print(
+        f"{name} 历史证伪档案 [{verdict}] · 门禁 {passed}/{total} · "
+        f"Sharpe {sharpe} · CAGR {cagr} · MDD {mdd_txt} · 账本: {res.get('ledger_source', 'falsification_ledger.json')}"
+    )
     return 0
 
 
@@ -207,238 +220,6 @@ def cmd_health() -> int:
 
     print("体检结论：" + ("可以启动模拟盘" if ok_all else "有失败项，请先处理"), flush=True)
     return 0 if ok_all else 1
-
-
-def cmd_kernel_bench(*, as_json: bool = False) -> int:
-    """一键实跑 PrismFlow-TradFi 与 PrismPulse-Crypto 双自研内核性能与指标基准。"""
-    import time
-    from datetime import datetime, timedelta, timezone
-
-    import numpy as np
-
-    from quant_system.dashboard.server import _sanitize_json_value
-    from quant_system.data.bars import Bar
-    from quant_system.prism_core.pulse_kernel import (
-        MicrostructureReflexShield,
-        OrderBookTopSnapshot,
-        PrismPulseOrchestrator,
-        QueueAwarePerpSimulator,
-        compute_tiered_isolated_liq_price,
-        estimate_funding_carry_apr,
-        summarize_fill_events,
-    )
-    from quant_system.tradfi_kernel import PrismFlowKernel
-
-    # 1. PrismFlow-TradFi 基准：固定种子生成持续分化 6 资产行情（无前视偏差），评测 AST + RMT 回测
-    t0 = time.perf_counter()
-    symbols = ("SPY", "QQQ", "IWM", "AAPL", "MSFT", "NVDA")
-    n_bars = 120
-    rng = np.random.default_rng(7)
-    base_ts = datetime(2024, 1, 2, 14, 30, tzinfo=timezone.utc)
-    # 领涨动量股 (NVDA, MSFT)、平稳股 (QQQ, SPY)、下跌高波股 (AAPL, IWM)
-    regime_specs = {
-        "NVDA": (0.0038, 0.015),
-        "MSFT": (0.0025, 0.013),
-        "QQQ": (0.0012, 0.011),
-        "SPY": (0.0005, 0.010),
-        "AAPL": (-0.0011, 0.018),
-        "IWM": (-0.0024, 0.024),
-    }
-    bars_by_sym: dict[str, list[Bar]] = {}
-    for idx, sym in enumerate(symbols):
-        drift, vol = regime_specs[sym]
-        eps = rng.standard_normal(n_bars)
-        bounce = np.zeros(n_bars, dtype=np.float64)
-        bounce[1:] = -0.25 * (vol * eps[:-1])
-        rets = drift + vol * eps + bounce
-        prices = 100.0 * np.cumprod(1.0 + rets)
-        sym_bars: list[Bar] = []
-        for t in range(n_bars):
-            close_px = float(prices[t])
-            open_px = float(prices[t - 1]) if t > 0 else close_px * 0.999
-            spread = abs(float(rng.normal(0.0, 0.004))) * close_px + 0.05
-            high_px = max(open_px, close_px) + spread
-            low_px = max(0.01, min(open_px, close_px) - spread)
-            vol_px = float(120_000.0 * (1.0 + 0.15 * idx + abs(rng.normal())))
-            sym_bars.append(
-                Bar(
-                    symbol=sym,
-                    timestamp=base_ts + timedelta(days=t),
-                    open=open_px,
-                    high=high_px,
-                    low=low_px,
-                    close=close_px,
-                    volume=vol_px,
-                )
-            )
-        bars_by_sym[sym] = sym_bars
-    tf_kernel = PrismFlowKernel()
-    bt_res = tf_kernel.run_vectorized_backtest(bars_by_sym, manifest="prismflow_qvm_momentum")
-    live_res = tf_kernel.evaluate_live_targets(bars_by_sym, manifest="prismflow_qvm_momentum")
-    tradfi_elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 3)
-
-    # 2. PrismPulse-Crypto 基准：OFI/VPIN/Hawkes 微结构护盾 + 队列感知撮合 + 动态路由
-    t1 = time.perf_counter()
-    shield = MicrostructureReflexShield(
-        vpin_bucket_notional_usd=10_000.0,
-        vpin_num_buckets=6,
-        hawkes_mu=0.2,
-        hawkes_alpha=0.8,
-        hawkes_beta=1.5,
-        vpin_threshold=0.72,
-        hawkes_threshold=2.2,
-    )
-    ts_base = 1_700_000_000_000
-    events_processed = 0
-    for idx in range(10):
-        px = 65_000.0 + (idx % 2) * 1.5
-        shield.on_book_snapshot(
-            OrderBookTopSnapshot("BTCUSDT", ts_base + idx * 250, px - 1.5, 5.0, px + 1.5, 5.0, px)
-        )
-        shield.on_trade(
-            "BTCUSDT",
-            ts_base + idx * 250 + 50,
-            px,
-            0.12,
-            side="BUY" if idx % 2 == 0 else "SELL",
-        )
-        events_processed += 2
-    steady_diag = shield.evaluate("BTCUSDT")
-
-    # 注入单边扫单冲击波验证护盾切换与 Maker 退让放大
-    for idx in range(8):
-        px = 65_010.0 + idx * 12.0
-        shield.on_book_snapshot(
-            OrderBookTopSnapshot("BTCUSDT", ts_base + 5000 + idx * 80, px - 4.0, 2.0, px + 4.0, 0.5, px)
-        )
-        shield.on_trade("BTCUSDT", ts_base + 5000 + idx * 80 + 20, px, 0.95, side="BUY")
-        events_processed += 2
-    shock_diag = shield.evaluate("BTCUSDT")
-
-    orch = PrismPulseOrchestrator()
-    steady_plan = orch.allocate(steady_diag, ker_15m=0.42, annualized_funding_pct=12.0)
-    shock_plan = orch.allocate(shock_diag, ker_15m=0.42, annualized_funding_pct=12.0)
-
-    sim = QueueAwarePerpSimulator()
-    order = sim.submit_maker_order(
-        symbol="BTCUSDT",
-        side="BUY",
-        limit_price=65_000.0,
-        order_notional_usd=5_000.0,
-        queue_ahead_usd=2_000.0,
-    )
-    fills = sim.on_trade_flow(
-        symbol="BTCUSDT",
-        trade_price=65_000.0,
-        trade_notional_usd=4_500.0,
-        taker_side="SELL",
-    )
-    net_carry_apr = estimate_funding_carry_apr(funding_rate_8h_pct=0.025, spread_bps=2.0)
-    tiered_liq = compute_tiered_isolated_liq_price(
-        entry_price=65_000.0, side="LONG", notional_usd=100_000.0, leverage=10.0
-    )
-    pulse_elapsed_ms = round((time.perf_counter() - t1) * 1000.0, 3)
-
-    report = _sanitize_json_value({
-        "ok": True,
-        "service": "PrismQuant",
-        "total_elapsed_ms": round(tradfi_elapsed_ms + pulse_elapsed_ms, 3),
-        "tradfi_kernel": {
-            "name": "PrismFlow-TradFi",
-            "manifest_id": "prismflow_qvm_momentum",
-            "elapsed_ms": tradfi_elapsed_ms,
-            "symbols_count": len(symbols),
-            "bars_per_symbol": 120,
-            "required_lookback": int(live_res["required_lookback"]),
-            "dag_cache_hits": int(bt_res["dag_cache_hits"]) + int(live_res["dag_cache_hits"]),
-            "cagr_pct": round(float(bt_res["cagr_pct"]), 4),
-            "sharpe": round(float(bt_res["sharpe"]), 4),
-            "max_drawdown_pct": round(float(bt_res["max_drawdown_pct"]), 4),
-            "mean_rank_ic": round(float(bt_res["mean_rank_ic"]), 4),
-            "final_equity": round(float(bt_res["final_equity"]), 2),
-            "latest_weights": live_res["target_weights"],
-        },
-        "pulse_kernel": {
-            "name": "PrismPulse-Crypto",
-            "elapsed_ms": pulse_elapsed_ms,
-            "events_processed": events_processed,
-            "steady_shield_active": steady_diag.shield_active,
-            "shock_shield_active": shock_diag.shield_active,
-            "ofi_zscore": round(shock_diag.ofi_zscore, 4),
-            "vpin_toxicity": round(shock_diag.vpin_toxicity, 4),
-            "hawkes_intensity": round(shock_diag.hawkes_intensity, 4),
-            "steady_plan": steady_plan.to_dict(),
-            "shock_plan": shock_plan.to_dict(),
-            "queue_fill_ratio": round(order.fill_ratio, 4),
-            "queue_fill_events": len(fills),
-            "queue_fill_metrics": summarize_fill_events(fills),
-            "funding_net_apr_pct": round(net_carry_apr, 4),
-            "tiered_liq_price_usd": round(tiered_liq, 2),
-        },
-    })
-
-    if as_json:
-        print(json.dumps(report, ensure_ascii=False, indent=2))
-    else:
-        tf = report["tradfi_kernel"]
-        ps = report["pulse_kernel"]
-        print("=== PrismQuant 双自研内核基准测试 (kernel-bench) ===")
-        print(
-            f"[PrismFlow-TradFi] 耗时 {tf['elapsed_ms']:.2f} ms | "
-            f"6 资产 × 120 Bars | DAG 缓存命中 {tf['dag_cache_hits']} | "
-            f"CAGR {tf['cagr_pct']:.2f}% | Sharpe {tf['sharpe']:.2f} | "
-            f"MaxDD {tf['max_drawdown_pct']:.2f}% | RankIC {tf['mean_rank_ic']:.4f}"
-        )
-        print(
-            f"[PrismPulse-Crypto] 耗时 {ps['elapsed_ms']:.2f} ms | "
-            f"处理 {ps['events_processed']} 帧盘口/成交 | "
-            f"护盾切换 {ps['steady_shield_active']} -> {ps['shock_shield_active']} | "
-            f"OFI_Z={ps['ofi_zscore']:.2f}, VPIN={ps['vpin_toxicity']:.3f}, Hawkes={ps['hawkes_intensity']:.2f} | "
-            f"队列成交率 {ps['queue_fill_ratio'] * 100:.1f}% | 资金费率净年化 {ps['funding_net_apr_pct']:.2f}%"
-        )
-        print(f"总基准耗时：{report['total_elapsed_ms']:.2f} ms")
-    return 0
-
-
-def cmd_chronos_bench(*, as_json: bool = False) -> int:
-    """运行 PrismChronos v1.0 二进制 WAL 内核吞吐、反狙击护盾消融与三代引擎样本外显著性验收。"""
-    from quant_system.prism_core.chronos_kernel import run_chronos_ablation_suite
-
-    rep = run_chronos_ablation_suite()
-    if as_json:
-        print(json.dumps(rep, ensure_ascii=False, indent=2))
-        return 0 if rep.get("all_gates_passed") else 1
-
-    wal = rep["kernel_wal_benchmark"]
-    shd = rep["hawkes_shield_ablation"]
-    prf = rep["statistical_proof"]
-    status_str = "ALL GATES PASSED" if rep.get("all_gates_passed") else "GATE FAILED"
-    print(f"=== PrismChronos v1.0 技术化验收报告 ({status_str} · {rep['elapsed_ms']:.1f} ms) ===")
-    print(
-        f"[1. 64B .pqwal 二进制内核] 写入 {wal['write_throughput_eps']:,.0f} eps | "
-        f"SIMD 校验 {wal['verify_throughput_eps']:,.0f} eps | "
-        f"较 JSON 省空间 {wal['space_saving_pct']:.1f}% | "
-        f"Bit-Exact 重放一致={wal['bit_exact_replay_match']} (SHA256:{wal['state_sha256'][:12]})"
-    )
-    print(
-        f"[2. 跨所 Hawkes 传递熵护盾] 识别主导所={shd['detected_leader_venue'].upper()} "
-        f"(信息份额 {shd['leader_information_share'] * 100:.1f}%) | "
-        f"毒流成交 {shd['naive_toxic_fills']} -> {shd['shielded_toxic_fills']} | "
-        f"逆向选择亏损缩减 {shd['adverse_selection_reduction_pct']:.2f}%"
-    )
-    print("[3. 合成行情消融对照 (确定性种子 5 Seeds × 420 Bars = 2,100 根, 含全额费率/点差/8h费率; 非真实历史 OOS)]")
-    for row in rep["ablation_comparison"]:
-        print(
-            f"  - {row['label_zh']:<44s} | 净收益 {row['mean_net_return_pct']:+6.2f}% | "
-            f"Sharpe {row['sharpe_ratio']:+6.2f} | Calmar {row['calmar_ratio']:+6.2f} | "
-            f"MaxDD {row['max_drawdown_pct']:5.2f}% | DSR {row['deflated_sharpe_ratio'] * 100:5.1f}%"
-        )
-    print(
-        f"[4. 统计显著性证明] Bootstrap p(vs TA)={prf['bootstrap_p_vs_baseline_ta']:.4f} | "
-        f"Bootstrap p(vs v1)={prf['bootstrap_p_vs_alpha_x_v1']:.4f} | "
-        f"回撤较传统 TA 缩减 {prf['drawdown_reduction_vs_ta_pct']:.1f}%"
-    )
-    return 0 if rep.get("all_gates_passed") else 1
 
 
 def _resolve_audit_chain(*, kill_path: Path | None = None, secrets_path: Path | None = None):
@@ -571,8 +352,8 @@ def main(argv: list[str] | None = None) -> int:
             import schwab.client  # noqa: F401
         except Exception:  # noqa: BLE001
             pass
-    parser = argparse.ArgumentParser(prog="pquant", description="PrismQuant v0.13.0 Developer Quant CLI")
-    parser.add_argument("--version", action="version", version="%(prog)s 0.13.0")
+    parser = argparse.ArgumentParser(prog="pquant", description="PrismQuant v0.20.0 Developer Quant CLI")
+    parser.add_argument("--version", action="version", version="%(prog)s 0.20.0")
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_console = sub.add_parser("console", help="Launch PrismQuant Developer Quant CLI (REPL / Live TUI / Trilingual)")
@@ -722,12 +503,6 @@ def main(argv: list[str] | None = None) -> int:
     p_cp.add_argument("--interval", type=int, default=30, help="扫描与盯市周期秒数（默认 30 秒）")
     p_cp.add_argument("--once", action="store_true", help="仅执行一个完整周期后退出")
 
-    p_kb = sub.add_parser("kernel-bench", help="一键实跑 PrismFlow-TradFi 与 PrismPulse-Crypto 双自研内核基准测试")
-    p_kb.add_argument("--json", action="store_true", help="输出结构化 JSON 基准报告")
-
-    p_cb = sub.add_parser("chronos-bench", help="一键实跑 PrismChronos 二进制内核吞吐与三引擎合成行情消融技术验收（非真实历史 OOS）")
-    p_cb.add_argument("--json", action="store_true", help="输出结构化 JSON 验收报告")
-
     p_vault = sub.add_parser("vault", help="管理零信任实盘安全金库（状态查看 / 立即封存清零 / 销毁重置）")
     p_vault.add_argument(
         "--action",
@@ -748,18 +523,9 @@ def main(argv: list[str] | None = None) -> int:
     p_mb.add_argument("--size", type=float, default=10.0, help="单笔挂单份数（默认 10）")
     p_mb.add_argument("--max-inv", type=float, default=30.0, help="最大单边库存份数（默认 30）")
 
-    p_mind = sub.add_parser("mind", help="运行 PrismMind 防幻觉 5-Agent 协作研投辩论（支持 $0 本地确定性推理或接入 LLM）")
-    p_mind.add_argument("subject", help="研投事件问题或资产标的（例如 'BTC 突破 100k' 或 'NVDA'）")
-    p_mind.add_argument("--domain", choices=["prediction", "equity", "crypto"], default="prediction")
-    p_mind.add_argument("--market-prob", type=float, default=0.50, help="当前市场隐含概率 (0.02..0.98)")
-    p_mind.add_argument("--prior-prob", type=float, default=None, help="可选本地量化先验概率")
-    p_mind.add_argument("--llm", action="store_true", help="启用已配置的云端/Ollama 大模型进行真多智能体辩论")
-    p_mind.add_argument("--news", action="store_true", help="同时抓取实时新闻并注入防幻觉证据包")
-
     p_mcp = sub.add_parser("mcp", help="启动 PrismQuant 标准 Model Context Protocol (MCP stdio JSON-RPC 2.0) 工具服务器")
     p_mcp.add_argument("--allow-paper-write", action="store_true", help="授权 Tier-1 参数热调与插件启停（默认仅 Tier-0 只读；Tier-2 实盘始终仅允许提案或急停）")
     p_mcp.add_argument("--actor", default="agent:mcp", help="写入 HMAC 审计链的 Agent 标识名")
-    p_mcp.add_argument("--legacy-mind", action="store_true", help="使用旧版 PrismMind 专用 MCP 桥接")
 
     p_comp = sub.add_parser("compute", help="软硬件协同加速与 CPU/GPU 显存节流阀体检/压测")
     p_comp.add_argument("action", choices=["status", "bench"], help="status=查看本机硬件配额与显存守卫 | bench=运行节流加速基准")
@@ -785,7 +551,19 @@ def main(argv: list[str] | None = None) -> int:
     p_agent.add_argument("action", choices=["init"], help="init=导出 MCP 配置与 SKILL.md")
     p_agent.add_argument(
         "--client",
-        choices=["all", "claude-code", "cursor", "opencode", "antigravity", "codex", "pi", "deepseek-harness"],
+        choices=[
+            "all",
+            "claude-code",
+            "cursor",
+            "opencode",
+            "antigravity",
+            "codex",
+            "pi",
+            "deepseek-harness",
+            "workbuddy",
+            "qoder",
+            "kimi-code",
+        ],
         default="all",
         help="目标 Agent 客户端（默认全部导出）",
     )
@@ -806,13 +584,8 @@ def main(argv: list[str] | None = None) -> int:
     p_doc.add_argument("--proxy", default="", help="显式代理 URL（默认自动读取系统/运行时配置）")
     p_doc.add_argument("--no-proxy", action="store_true", help="只测直连，不测代理")
     p_doc.add_argument("--host", action="append", default=[], help="自定义目标 host[:port]，可重复")
-    p_ap = sub.add_parser("autopilot", help="查看全站 13 项全自动调度中心作业清单与实时状态")
+    p_ap = sub.add_parser("autopilot", help="查看全站全自动调度中心作业清单与实时状态")
     p_ap.add_argument("--json", action="store_true", help="输出原始 JSON 状态")
-
-    p_hyp = sub.add_parser("hypotheses", help="查看或演进全站三市场（tradfi/crypto/prediction）零未来函数假设生命周期台账")
-    p_hyp.add_argument("--domain", choices=["all", "tradfi", "crypto", "prediction"], default="all", help="筛选市场域")
-    p_hyp.add_argument("--evolve", action="store_true", help="立即执行一轮隔离沙盒验证与衰减审计")
-    p_hyp.add_argument("--json", action="store_true", help="输出原始 JSON")
 
     p_ver = sub.add_parser("verify-release", help="校验发布清单的 Ed25519 签名与产物 SHA256（防供应链替换）")
     p_ver.add_argument("--manifest", required=True, help="release_manifest.json 路径")
@@ -857,7 +630,7 @@ def main(argv: list[str] | None = None) -> int:
     cmd = args.command
 
     if cmd == "console":
-        from quant_system.cli_console import run_cli_console
+        from quant_system.cli.console import run_cli_console
 
         return run_cli_console(
             simple_mode=bool(args.simple),
@@ -1062,9 +835,9 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(res, ensure_ascii=False, indent=2))
             return 0 if res.get("status") == "completed" else 1
         if args.mode in AUDIT_REGISTRY:
-            import importlib
+            from quant_system.research_os.evidence_ledger import run_archived_audit
 
-            return _print_audit(args.mode.upper(), importlib.import_module(AUDIT_REGISTRY[args.mode]).run_audit())
+            return _print_audit(args.mode.upper(), run_archived_audit(args.mode))
         from quant_system.backtest.runner import run_backtest
 
         res = run_backtest()
@@ -1297,10 +1070,6 @@ def main(argv: list[str] | None = None) -> int:
             interval_seconds=args.interval,
             once=bool(args.once),
         )
-    if cmd == "kernel-bench":
-        return cmd_kernel_bench(as_json=bool(args.json))
-    if cmd == "chronos-bench":
-        return cmd_chronos_bench(as_json=bool(args.json))
     if cmd == "vault":
         from quant_system.engine.runner import is_kill_switch_active
         from quant_system.secrets_store import (
@@ -1382,24 +1151,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0
-    if cmd == "mind":
-        from quant_system.prism_mind.agents import run_prism_mind_debate
-
-        res = run_prism_mind_debate(
-            subject=str(args.subject),
-            domain=str(args.domain),
-            market_prob=float(args.market_prob),
-            quant_prior_prob=args.prior_prob,
-            use_llm=bool(args.llm),
-            fetch_news=bool(args.news),
-        )
-        print(json.dumps(res, ensure_ascii=False, indent=2))
-        return 0
     if cmd == "mcp":
-        if bool(getattr(args, "legacy_mind", False)):
-            from quant_system.prism_mind.mcp_bridge import serve_mcp_stdio
-
-            return serve_mcp_stdio()
         from quant_system.agent_bridge import PrismQuantMCPServer
 
         srv = PrismQuantMCPServer(
@@ -1539,30 +1291,6 @@ def main(argv: list[str] | None = None) -> int:
         print(f"PrismQuant 全自动调度中心 · 注册作业 {st['job_count']} 项（已启用 {st['enabled_count']} 项）")
         for j in st["jobs"]:
             print(f"  - [{j['group']:10s}] {j['id']:28s} | 周期 {j['interval_sec']:4d}s | {j['label_cn']}")
-        return 0
-    if cmd == "hypotheses":
-        from quant_system.prism_mind.hypothesis_registry import HypothesisRegistry
-
-        reg = HypothesisRegistry()
-        if args.evolve:
-            res = reg.evolve_domain(domain=str(args.domain), allow_network=False, use_subprocess_sandbox=True)
-            snap = res["snapshot"]
-        else:
-            snap = reg.snapshot(domain=str(args.domain))
-        if args.json:
-            print(json.dumps(snap, ensure_ascii=False, indent=2))
-            return 0
-        cnt = snap.get("counts") or {}
-        print(
-            f"PrismQuant 跨市场假设演化台账 [{snap['domain']}] · 共 {snap['total']} 条 "
-            f"(晋升 {cnt.get('PROMOTED', 0)} · 孵化 {cnt.get('INCUBATING', 0)} · 淘汰 {cnt.get('DECAYED_RETIRED', 0)} · 违规 {cnt.get('AUDIT_FAILED', 0)})"
-        )
-        for h in snap.get("hypotheses") or []:
-            oos_r = h.get("latest_oos_return_pct")
-            dsr = h.get("latest_dsr_prob")
-            r_str = f"{oos_r:+.2f}%" if oos_r is not None else "--"
-            d_str = f"{dsr * 100:.0f}%" if dsr is not None else "--"
-            print(f"  - [{h['domain']:10s}] {h['status']:15s} | OOS {r_str:>8s} | DSR {d_str:>4s} | {h['title']}")
         return 0
     if cmd == "data":
         from quant_system.research_os import onboarding

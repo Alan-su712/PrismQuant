@@ -1,0 +1,413 @@
+"""PrismQuant CTA 组合聚类风控与确定性执行优化原语（Layer 2 纯数学模块）。
+
+涵盖机构级 CTA 四大支柱中的两大确定性模块（零历史行情调参、零过拟合风险）：
+1. 组合与风控层进化：
+   - 跨品种相关性聚类降权（Correlation Cluster De-Crowding）：防止同时重仓多只高相关
+     （|rho| >= threshold）的同涨同跌币种/股票，输出有效独立押注数 N_eff；
+   - 极端波动率与相关性危机坍缩动态去杠杆（Extreme-Vol & Correlation Crisis De-Leveraging）。
+2. 执行层进化：
+   - 整点插针/资金费率结算/美股竞价流动性枯竭时段规避器（保护性止损/熔断单 0 延迟直通）；
+   - 智能 Maker / Post-Only 限价偏移与大单 TWAP / VWAP 切片拆分器 + 确定性省磨损 bps 归因。
+"""
+
+from __future__ import annotations
+
+import math
+from collections import deque
+from datetime import datetime, timedelta, timezone
+from typing import Any, Sequence
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+import numpy as np
+
+
+def _to_utc_datetime(ts: datetime | int | float | None) -> datetime:
+    if ts is None:
+        return datetime.now(timezone.utc)
+    if isinstance(ts, datetime):
+        if ts.tzinfo is None:
+            return ts.replace(tzinfo=timezone.utc)
+        return ts.astimezone(timezone.utc)
+    raw = float(ts)
+    # 兼容秒级与毫秒级 Unix 时间戳
+    if abs(raw) > 1e11:
+        raw /= 1000.0
+    return datetime.fromtimestamp(raw, tz=timezone.utc)
+
+
+def _nth_weekday_of_month(year: int, month: int, weekday: int, n: int) -> int:
+    first = datetime(year, month, 1, tzinfo=timezone.utc)
+    delta = (weekday - first.weekday()) % 7
+    return 1 + delta + (n - 1) * 7
+
+
+def _to_eastern_datetime(dt_utc: datetime) -> datetime:
+    try:
+        return dt_utc.astimezone(ZoneInfo("America/New_York"))
+    except (ZoneInfoNotFoundError, KeyError):
+        # Windows 未安装 tzdata 时使用美东夏令时规则（3月第2个周日 07:00 UTC 至 11月第1个周日 06:00 UTC）
+        y = dt_utc.year
+        dst_start_day = _nth_weekday_of_month(y, 3, 6, 2)
+        dst_end_day = _nth_weekday_of_month(y, 11, 6, 1)
+        dst_start = datetime(y, 3, dst_start_day, 7, 0, tzinfo=timezone.utc)
+        dst_end = datetime(y, 11, dst_end_day, 6, 0, tzinfo=timezone.utc)
+        offset = timedelta(hours=-4 if dst_start <= dt_utc < dst_end else -5)
+        return dt_utc.astimezone(timezone(offset))
+
+
+def _safe_abs_corr_matrix(sub_ret: np.ndarray) -> np.ndarray:
+    """稳健计算零方差保护的相关系数矩阵，避免除零 RuntimeWarning。"""
+    w, m = sub_ret.shape
+    if m <= 1 or w < 4:
+        return np.eye(m, dtype=np.float64)
+    centered = sub_ret - np.mean(sub_ret, axis=0, keepdims=True)
+    stds = np.sqrt(np.mean(centered * centered, axis=0))
+    valid = stds > 1e-10
+    normed = np.zeros_like(centered, dtype=np.float64)
+    normed[:, valid] = centered[:, valid] / stds[valid]
+    corr = (normed.T @ normed) / float(max(w, 1))
+    corr = np.nan_to_num(corr, nan=0.0, posinf=0.0, neginf=0.0)
+    corr = np.clip(corr, -1.0, 1.0)
+    np.fill_diagonal(corr, 1.0)
+    return corr
+
+
+def compute_correlation_cluster_weights(
+    ret_window: np.ndarray,
+    raw_weights: np.ndarray,
+    *,
+    corr_threshold: float = 0.70,
+    max_cluster_gross: float = 0.60,
+) -> dict[str, Any]:
+    """跨品种相关性聚类降权（Correlation Cluster De-Crowding）。
+
+    核心逻辑：
+    1) 仅在活跃仓位 |w_i| > 1e-6 上基于近期因果收益率计算相关矩阵；
+    2) 以 |rho_{ij}| >= corr_threshold 建立无向图并划分连通相关性簇 C；
+    3) 簇大小 k >= 2 时，按簇有效独立自由度 k_eff = 1 + (k - 1)*(1 - mean_abs_rho_C)
+       计算降权乘数 sqrt(k_eff / k)，并对单簇总敞口施加 max_cluster_gross 上限，
+       防止看似分散持有 4~5 只标的实则同涨同跌叠满高倍同源 Beta。
+    """
+    w = np.asarray(raw_weights, dtype=np.float64).copy()
+    n = w.size
+    active_idx = [i for i in range(n) if abs(w[i]) > 1e-6]
+    m = len(active_idx)
+    if m == 0:
+        return {
+            "weights": np.zeros(n, dtype=np.float64),
+            "cluster_count": 0,
+            "max_cluster_size": 0,
+            "effective_n_bets": 0.0,
+            "mean_abs_corr": 0.0,
+            "crowding_haircut_pct": 0.0,
+            "clusters": [],
+        }
+
+    gross_before = float(np.sum(np.abs(w)))
+    if m == 1 or ret_window.ndim != 2 or ret_window.shape[0] < 12 or ret_window.shape[1] < n:
+        return {
+            "weights": w,
+            "cluster_count": m,
+            "max_cluster_size": 1,
+            "effective_n_bets": float(m),
+            "mean_abs_corr": 0.0,
+            "crowding_haircut_pct": 0.0,
+            "clusters": [[i] for i in active_idx],
+        }
+
+    sub_ret = np.nan_to_num(ret_window[:, active_idx], nan=0.0, posinf=0.0, neginf=0.0)
+    corr = _safe_abs_corr_matrix(sub_ret)
+    abs_corr = np.abs(corr)
+    thr = max(0.35, min(0.98, float(corr_threshold)))
+
+    # 连通分量划分相关性簇
+    visited = [False] * m
+    clusters_local: list[list[int]] = []
+    for start in range(m):
+        if visited[start]:
+            continue
+        comp: list[int] = []
+        q = deque([start])
+        visited[start] = True
+        while q:
+            u = q.popleft()
+            comp.append(u)
+            for v in range(m):
+                if not visited[v] and abs_corr[u, v] >= thr:
+                    visited[v] = True
+                    q.append(v)
+        clusters_local.append(sorted(comp))
+
+    # 簇内相关性去拥挤缩放
+    for comp in clusters_local:
+        k = len(comp)
+        if k <= 1:
+            continue
+        pair_vals = [abs_corr[comp[a], comp[b]] for a in range(k) for b in range(a + 1, k)]
+        mean_rho = float(sum(pair_vals) / max(len(pair_vals), 1))
+        k_eff = 1.0 + float(k - 1) * max(0.0, 1.0 - mean_rho)
+        de_crowd_scale = math.sqrt(k_eff / float(k))
+        for loc_i in comp:
+            w[active_idx[loc_i]] *= de_crowd_scale
+        # 簇总敞口预算上限（防止高相关大簇吞噬全部风险预算）
+        c_gross = sum(abs(float(w[active_idx[loc_i]])) for loc_i in comp)
+        cap = max(0.15, float(max_cluster_gross))
+        if c_gross > cap:
+            cap_scale = cap / c_gross
+            for loc_i in comp:
+                w[active_idx[loc_i]] *= cap_scale
+
+    abs_w_sub = np.abs(w[active_idx])
+    gross_after = float(np.sum(abs_w_sub))
+    denom = float(abs_w_sub @ abs_corr @ abs_w_sub)
+    n_eff = (gross_after * gross_after) / max(denom, 1e-12) if gross_after > 1e-9 else 0.0
+
+    off_diag = [abs_corr[a, b] for a in range(m) for b in range(a + 1, m)]
+    mean_pair_corr = float(sum(off_diag) / len(off_diag)) if off_diag else 0.0
+    haircut_pct = max(0.0, (1.0 - gross_after / max(gross_before, 1e-12)) * 100.0) if gross_before > 1e-9 else 0.0
+
+    return {
+        "weights": w,
+        "cluster_count": len(clusters_local),
+        "max_cluster_size": max((len(c) for c in clusters_local), default=0),
+        "effective_n_bets": round(min(float(m), n_eff), 2),
+        "mean_abs_corr": round(mean_pair_corr, 3),
+        "crowding_haircut_pct": round(haircut_pct, 2),
+        "clusters": [[active_idx[loc_i] for loc_i in comp] for comp in clusters_local],
+    }
+
+
+def compute_extreme_vol_deleverage_scale(
+    port_ann_vol: float,
+    target_vol_ann: float,
+    *,
+    short_long_vol_ratio: float = 1.0,
+    mean_abs_corr: float = 0.0,
+) -> dict[str, Any]:
+    """极端波动率爆发 & 全市场相关性坍缩危机态动态减仓乘数。"""
+    t_vol = max(0.05, float(target_vol_ann))
+    p_vol = max(0.0, float(port_ann_vol))
+    ratio = max(0.1, float(short_long_vol_ratio))
+    corr_avg = max(0.0, min(1.0, float(mean_abs_corr)))
+
+    scale = 1.0
+    tail_triggered = False
+    corr_crisis_triggered = False
+
+    if ratio >= 1.75:
+        tail_triggered = True
+        scale *= max(0.42, 1.0 - (ratio - 1.50) * 0.45)
+    elif p_vol >= t_vol * 2.1:
+        tail_triggered = True
+        scale *= max(0.45, (t_vol * 2.1) / max(p_vol, 1e-6))
+
+    if corr_avg >= 0.78:
+        corr_crisis_triggered = True
+        scale *= max(0.70, 1.0 - (corr_avg - 0.75) * 1.1)
+
+    return {
+        "tail_scale": round(max(0.32, min(1.0, scale)), 4),
+        "tail_triggered": tail_triggered,
+        "corr_crisis_triggered": corr_crisis_triggered,
+    }
+
+
+def evaluate_execution_timing_window(
+    ts: datetime | int | float | None,
+    *,
+    market: str = "crypto",
+    is_protective_exit: bool = False,
+    funding_window_minutes: int = 5,
+    top_of_hour_minutes: int = 2,
+) -> dict[str, Any]:
+    """整点流动性枯竭插针与资金费率结算时段护栏。
+
+    铁律：任何保护性止损、回撤熔断或强平减仓单（is_protective_exit=True）永远零延迟直通。
+    """
+    if is_protective_exit:
+        return {
+            "allow_immediate": True,
+            "window_state": "PROTECTIVE_BYPASS",
+            "action": "EXECUTE_IMMEDIATELY",
+            "maker_offset_mult": 1.0,
+            "reason_cn": "保护性平仓/止损零延迟直通，不受时段过滤限制",
+            "reason_en": "Protective exit/stop executes immediately without timing deferral",
+        }
+
+    dt_utc = _to_utc_datetime(ts)
+    mkt = str(market or "crypto").strip().lower()
+
+    if mkt == "crypto":
+        # 1) 永续资金费率结算插针窗口（UTC 00:00, 08:00, 16:00 ± N 分钟）
+        minute_of_day = dt_utc.hour * 60 + dt_utc.minute
+        funding_marks = (0, 480, 960, 1440)
+        min_dist = min(abs(minute_of_day - mk) for mk in funding_marks)
+        if min_dist <= max(1, int(funding_window_minutes)):
+            return {
+                "allow_immediate": False,
+                "window_state": "CRYPTO_FUNDING_PIN_WINDOW",
+                "action": "DEFER_OR_PASSIVE_MAKER",
+                "maker_offset_mult": 2.2,
+                "reason_cn": f"处于 UTC 资金费率结算插针高危窗（距整点 {min_dist} 分钟），避开主动吃单并加宽被动 Maker 挂单",
+                "reason_en": f"Inside UTC funding settlement pin window ({min_dist}m from 00/08/16 UTC); defer aggressive entry or widen passive Maker",
+            }
+        # 2) 每小时整点换手流动性真空与扫损插针窗口（:58–:02）
+        tow = max(1, int(top_of_hour_minutes))
+        if dt_utc.minute >= 60 - tow or dt_utc.minute < tow:
+            return {
+                "allow_immediate": False,
+                "window_state": "TOP_OF_HOUR_ILLIQUIDITY",
+                "action": "PASSIVE_MAKER_WIDENED",
+                "maker_offset_mult": 1.6,
+                "reason_cn": "处于整点流动性枯竭插针窗（:58–:02），切为加宽被动 Post-Only 挂单接针",
+                "reason_en": "Top-of-hour illiquidity window (:58-:02); switch to widened passive Post-Only limit",
+            }
+    else:
+        # TradFi 美股开盘前 5 分钟（09:30–09:35 ET）及收盘竞价前 5 分钟（15:55–16:00 ET）剧烈点差震荡窗
+        dt_et = _to_eastern_datetime(dt_utc)
+        if dt_et.weekday() < 5:
+            et_min = dt_et.hour * 60 + dt_et.minute
+            if (9 * 60 + 30 <= et_min <= 9 * 60 + 35) or (15 * 60 + 55 <= et_min <= 16 * 60):
+                return {
+                    "allow_immediate": False,
+                    "window_state": "TRADFI_AUCTION_VOL_WINDOW",
+                    "action": "PASSIVE_MAKER_WIDENED",
+                    "maker_offset_mult": 1.75,
+                    "reason_cn": "处于美股开收盘竞价剧震窗口，非紧急单切为加宽被动限价防止滑点穿刺",
+                    "reason_en": "Inside US open/close auction volatility window; route via widened passive limit",
+                }
+
+    return {
+        "allow_immediate": True,
+        "window_state": "NORMAL_LIQUIDITY",
+        "action": "MAKER_POST_ONLY",
+        "maker_offset_mult": 1.0,
+        "reason_cn": "盘口流动性正常，优先使用 Post-Only 被动限价降磨损",
+        "reason_en": "Normal liquidity window; prefer Post-Only passive Maker quotes",
+    }
+
+
+def plan_cta_execution_slices(
+    *,
+    symbol: str,
+    side: str,
+    order_notional_usd: float,
+    ref_price: float,
+    bid: float | None = None,
+    ask: float | None = None,
+    bar_dollar_volume: float = 0.0,
+    recent_vol_profile: Sequence[float] | None = None,
+    market: str = "crypto",
+    is_protective_exit: bool = False,
+    taker_fee_bps: float = 5.0,
+    maker_fee_bps: float = 2.0,
+    base_maker_offset_bps: float = 1.8,
+    max_participation_rate: float = 0.02,
+    ts: datetime | int | float | None = None,
+) -> dict[str, Any]:
+    """智能 Maker / Post-Only 限价 + TWAP / VWAP 大单拆分与确定性磨损节省计算器。"""
+    notional = max(0.0, float(order_notional_usd))
+    px = max(1e-9, float(ref_price))
+    side_u = "BUY" if str(side).strip().upper() in {"BUY", "LONG"} else "SELL"
+    timing = evaluate_execution_timing_window(ts, market=market, is_protective_exit=is_protective_exit)
+
+    eff_bid = float(bid) if (bid is not None and float(bid) > 0.0) else px * 0.9998
+    eff_ask = float(ask) if (ask is not None and float(ask) > 0.0) else px * 1.0002
+    if eff_ask < eff_bid:
+        eff_bid, eff_ask = eff_ask, eff_bid
+    mid = 0.5 * (eff_bid + eff_ask)
+    half_spread_bps = max(0.5, ((eff_ask - eff_bid) / max(mid, 1e-9)) * 0.5 * 1e4)
+
+    if is_protective_exit:
+        # 止损/熔断保护单不拆单、不延迟，优先保证第一时间成交离场
+        exec_px = round(eff_bid * 0.9995, 6) if side_u == "SELL" else round(eff_ask * 1.0005, 6)
+        return {
+            "symbol": str(symbol).upper(),
+            "side": side_u,
+            "order_mode": "PROTECTIVE_LIMIT_IOC",
+            "post_only": False,
+            "limit_price": exec_px,
+            "slice_count": 1,
+            "slices": [{"slice_idx": 1, "notional_usd": round(notional, 2), "weight": 1.0, "delay_sec": 0}],
+            "timing_guard": timing,
+            "expected_cost_bps": round(float(taker_fee_bps) + half_spread_bps, 2),
+            "taker_baseline_cost_bps": round(float(taker_fee_bps) + half_spread_bps, 2),
+            "saved_friction_bps": 0.0,
+        }
+
+    # 非紧急单：严格生成绝不立即吃单的 Post-Only Maker 被动挂单价
+    offset_mult = float(timing.get("maker_offset_mult") or 1.0)
+    eff_offset_bps = max(0.6, float(base_maker_offset_bps) * offset_mult)
+    tick_guard = max(1e-6, px * 1e-5)
+    if side_u == "BUY":
+        raw_lim = px * (1.0 - eff_offset_bps * 1e-4)
+        limit_price = round(min(eff_bid, eff_ask - tick_guard, raw_lim), 6)
+    else:
+        raw_lim = px * (1.0 + eff_offset_bps * 1e-4)
+        limit_price = round(max(eff_ask, eff_bid + tick_guard, raw_lim), 6)
+
+    # TWAP / VWAP 大单拆分逻辑（参与度上限约束）
+    bar_dv = max(0.0, float(bar_dollar_volume or 0.0))
+    max_slice_usd = max(250.0, bar_dv * float(max_participation_rate)) if bar_dv > 0.0 else 2500.0
+    k_slices = 1 if notional <= max_slice_usd else min(12, max(2, int(math.ceil(notional / max(max_slice_usd, 1.0)))))
+
+    profile_clean = [max(1e-6, float(v)) for v in (recent_vol_profile or []) if float(v) > 0.0]
+    if k_slices == 1:
+        order_mode = "MAKER_POST_ONLY"
+        slice_weights = [1.0]
+    elif len(profile_clean) >= k_slices:
+        order_mode = "VWAP_MAKER_SLICED"
+        tail_prof = profile_clean[-k_slices:]
+        tot_p = max(1e-9, sum(tail_prof))
+        slice_weights = [p / tot_p for p in tail_prof]
+    else:
+        order_mode = "TWAP_MAKER_SLICED"
+        slice_weights = [1.0 / float(k_slices)] * k_slices
+
+    slices: list[dict[str, Any]] = []
+    running = 0.0
+    for idx_s, w_s in enumerate(slice_weights):
+        if idx_s == len(slice_weights) - 1:
+            part_usd = round(max(0.0, notional - running), 2)
+        else:
+            part_usd = round(notional * w_s, 2)
+            running += part_usd
+        slices.append(
+            {
+                "slice_idx": idx_s + 1,
+                "notional_usd": part_usd,
+                "weight": round(w_s, 4),
+                "delay_sec": idx_s * (45 if str(market or "crypto").strip().lower() == "crypto" else 60),
+            }
+        )
+
+    # 确定性执行磨损节省估计（Taker 费率+跨点差+整单冲击 vs Maker 费率+部分点差回补+拆单 1/sqrt(K) 冲击）
+    part_ratio = (notional / max(bar_dv, notional, 5000.0)) if bar_dv > 0.0 else min(1.0, notional / 25_000.0)
+    full_impact_bps = 8.0 * math.sqrt(max(0.0, part_ratio))
+    sliced_impact_bps = full_impact_bps / math.sqrt(float(k_slices))
+    taker_cost_bps = max(0.0, float(taker_fee_bps)) + half_spread_bps + full_impact_bps
+    # 被动 Maker 仍保留一定未成交重挂概率折损，按半点差 0.4x 净回补计保守估计
+    maker_cost_bps = max(0.5, float(maker_fee_bps) - 0.40 * half_spread_bps + sliced_impact_bps)
+    saved_bps = max(0.5, taker_cost_bps - maker_cost_bps)
+
+    return {
+        "symbol": str(symbol).upper(),
+        "side": side_u,
+        "order_mode": order_mode,
+        "post_only": True,
+        "limit_price": limit_price,
+        "slice_count": k_slices,
+        "slices": slices,
+        "timing_guard": timing,
+        "expected_cost_bps": round(maker_cost_bps, 2),
+        "taker_baseline_cost_bps": round(taker_cost_bps, 2),
+        "saved_friction_bps": round(saved_bps, 2),
+    }
+
+
+__all__ = [
+    "compute_correlation_cluster_weights",
+    "compute_extreme_vol_deleverage_scale",
+    "evaluate_execution_timing_window",
+    "plan_cta_execution_slices",
+]

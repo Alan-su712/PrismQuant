@@ -17,7 +17,6 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from quant_system.dashboard.autopilot_orchestrator import AutopilotOrchestrator
 from quant_system.dashboard.server import create_server
 from quant_system.prediction.combinatorial_arb import fetch_raw_gamma_events, scan_complete_set_arbs
 from quant_system.prediction.crypto_short_pricer import auto_settle_expired_crypto_bets
@@ -299,8 +298,8 @@ def test_slow_lp_maker_filters_toxic_markets_and_enforces_causal_lag1_fills(tmp_
     assert r2["lp_rewards_accrued_usd"] > 0.0
 
 
-def test_prism_mind_auto_execution_and_route_a_http_endpoint(tmp_path: Path) -> None:
-    """PrismMind 0 幻觉高确信裁决须真实入账模拟盘，且 /api/prediction/route-a/status 返回四支柱汇总。"""
+def test_route_a_http_endpoint_returns_pillars(tmp_path: Path) -> None:
+    """/api/prediction/route-a/status 接口返回 Route A 模式与多支柱持仓汇总。"""
     cfg_p = tmp_path / "user_config.json"
     save_runtime_config(
         UserRuntimeConfig(
@@ -310,47 +309,7 @@ def test_prism_mind_auto_execution_and_route_a_http_endpoint(tmp_path: Path) -> 
         ),
         cfg_p,
     )
-    scan_p = tmp_path / "pred_scan.json"
-    ledger_p = tmp_path / "pred_ledger.json"
-    scan_p.write_text(
-        json.dumps(
-            {
-                "rows": [
-                    {
-                        "market_id": "macro_cpi_1",
-                        "question_zh": "美国 12 月核心 CPI 同比低于 2.8%？",
-                        "is_crypto_short": False,
-                        "market_prob_yes": 0.42,
-                        "calibrated_prob_yes": 0.68,
-                        "best_ask_yes": 0.43,
-                        "best_bid_yes": 0.41,
-                        "net_edge_pct": 18.0,
-                        "end_date": "2026-12-20T15:00:00+00:00",
-                        "book_source": "CLOB_L2",
-                    }
-                ]
-            },
-            ensure_ascii=False,
-        ),
-        encoding="utf-8",
-    )
-    orch = AutopilotOrchestrator(
-        runtime_config_path=cfg_p,
-        pred_scan_path=scan_p,
-        pred_ledger_path=ledger_p,
-        pred_deribit_path=tmp_path / "deribit.json",
-        pred_slow_lp_path=tmp_path / "slow_lp.json",
-        memory_path=tmp_path / "mem.jsonl",
-        kill_switch_path=tmp_path / "kill.flag",
-    )
-    res = orch._job_prism_mind_auto_debate()
-    assert res["ok"] is True
-    assert len(res["payload"]["auto_executed"]) == 1
-    lg_doc = json.loads(ledger_p.read_text(encoding="utf-8"))
-    assert len(lg_doc["positions"]) == 1
-    assert lg_doc["positions"][0]["strategy_pillar"] == "PRISM_MIND_AUTO"
 
-    # 验证 /api/prediction/route-a/status 路由可用
     srv = create_server(
         "127.0.0.1",
         0,

@@ -293,7 +293,7 @@ PrismQuant 開源的是經得起實盤考驗的 **「造船廠」**，而不是�
    - 如需作為獨立私有倉庫分發，在自有套件的 `pyproject.toml` 宣告 `[project.entry-points."prismquant.plugins"]`，執行 `pip install` 後主核心即可自動掛載。
 2. **直連核心策略註冊表、風控疊加層與兩階段佇列模擬**
    - **美股策略擴充**：在 [`quant_system/strategy/registry.py`](quant_system/strategy/registry.py) 按 `StrategySpec` 契約註冊嚴格因果純函式 `target_fn(bars, held) -> dict[str, float]`；或參照 [`quant_system/strategy/lab_risk_overlay.py`](quant_system/strategy/lab_risk_overlay.py)（RMT Fisher-Rao / 十維流形 / OPRA GEX & SEC 8-K / Chronos 雪崩反擋車）接入唯讀風控閥門；
-   - **加密微結構 & 中高頻研究**：直接對接 [`cta_engine.py`](quant_system/research_os/cta_engine.py) × [`ConvexityExecutionFSM`](quant_system/prism_core/alpha_x/execution_fsm.py)，並搭配 [`queue_sim_engine.py`](quant_system/prism_core/pulse_kernel/queue_sim_engine.py)（嚴格 Price-Time Priority 佇列撮合）與 [`two_stage_sim.py`](quant_system/research_os/two_stage_sim.py) 進行延遲注入與 Maker 排隊成交模擬。
+   - **加密微結構 & 中高頻研究**：直接對接 [`cta_engine.py`](quant_system/research_os/cta_engine.py) × [`ConvexityExecutionFSM`](quant_system/prism_core/alpha_x/execution_fsm.py)，並搭配 [`queue_sim.py`](quant_system/prism_core/alpha_x/queue_sim.py)（嚴格 Price-Time Priority 佇列撮合）與 [`two_stage_sim.py`](quant_system/research_os/two_stage_sim.py) 進行延遲注入與 Maker 排隊成交模擬。
 3. **強制工程與統計回歸門禁（本地 & CI 一條龍）**
    ```bash
    python scripts/check_module_contracts.py                               # 254 模組 AST 分層依賴 0 違規
@@ -321,7 +321,7 @@ GitHub 上充斥著替大語言模型套上華麗前端、捏造數個「分析�
 
 多數開源量化倉庫只挑一條漂亮的 45 度曲線放首頁。PrismQuant 選擇把失敗檔案完整公開在倉庫中：
 
-- [`research/data_layer/guard.py`](research/data_layer/guard.py) 在 DuckDB 讀取層物理鎖死樣本外紅線（`<= 2024-12-31`），任何企圖偷看 `2025+` 封存資料的腳本皆直接報錯熔斷。
+- [`quant_system/data/pit_guard.py`](quant_system/data/pit_guard.py) 在 DuckDB 讀取層物理鎖死樣本外紅線（`<= 2024-12-31`），任何企圖偷看 `2025+` 封存資料的腳本皆直接報錯熔斷。
 - [`docs/research/STRATEGY_LIBRARY.md`](docs/research/STRATEGY_LIBRARY.md) 與機讀帳本 [`falsification_ledger.json`](docs/research/falsification_ledger.json) 保存了 7,974 行預註冊實驗（橫跨動量、SEC PIT 基本面、9 輪嚴格 Purged ML、176 萬筆 Form 4 內部人交易與 6 輪選擇權策略）；過完 6 道統計門檻與縮水夏普（DSR）懲罰後，**35 個假設全數證偽（0/35 通過）**。
 - 在 Polymarket 實錄 24 MB 真實 L2 盤口並逐筆核對 659 場快盤結算後，我們證偽了網傳的「幣安現貨套利 5 分鐘預測盤」——底層以 Chainlink 60s TWAP 結算（單點誤判率 `8.74%`，計入動態費率與逆向選擇為負期望），隨即將系統全面重構為慢盤做市與選擇權曲面定價。
 
@@ -373,7 +373,7 @@ PrismQuant 能幫您省掉數月重複造輪子與踩工程深坑的彎路，但
 
 ## 文件索引
 
-- **核心閱讀指南 (v0.13.0)**：[資產盤點 (`ASSET_INVENTORY_ZH.md`)](docs/ASSET_INVENTORY_ZH.md) · [快速開始 (`QUICK_START_ZH.md`)](docs/QUICK_START_ZH.md) · [數據說明 (`DATA_SPECIFICATION_ZH.md`)](docs/DATA_SPECIFICATION_ZH.md) · [Agent 接入 (`AGENT_INTEGRATION_ZH.md`)](docs/AGENT_INTEGRATION_ZH.md) · [免責聲明 (`DISCLAIMER_ZH.md`)](docs/DISCLAIMER_ZH.md) · [數據源接入 (`DATA_SOURCES_ZH.md`)](docs/DATA_SOURCES_ZH.md)
+- **核心閱讀指南 (v0.20.0)**：[資產盤點 (`ASSET_INVENTORY_ZH.md`)](docs/ASSET_INVENTORY_ZH.md) · [快速開始 (`QUICK_START_ZH.md`)](docs/QUICK_START_ZH.md) · [數據說明 (`DATA_SPECIFICATION_ZH.md`)](docs/DATA_SPECIFICATION_ZH.md) · [Agent 接入 (`AGENT_INTEGRATION_ZH.md`)](docs/AGENT_INTEGRATION_ZH.md) · [免責聲明 (`DISCLAIMER_ZH.md`)](docs/DISCLAIMER_ZH.md) · [數據源接入 (`DATA_SOURCES_ZH.md`)](docs/DATA_SOURCES_ZH.md)
 
 - [系統架構白皮書 (`ARCHITECTURE.md`)](ARCHITECTURE.md) · [工業級量化藍圖 (`docs/INDUSTRIAL_QUANT_BLUEPRINT.md`)](docs/INDUSTRIAL_QUANT_BLUEPRINT.md)
 - [安全與 PrismVault (`SECURITY.md`)](SECURITY.md) · [外掛開發手冊 (`docs/PLUGIN_SDK.md`)](docs/PLUGIN_SDK.md) · [外掛沙盒 (`docs/SANDBOX.md`)](docs/SANDBOX.md) · [外掛權限模型 (`docs/PLUGIN_SECURITY.md`)](docs/PLUGIN_SECURITY.md) · [模組契約 (`docs/MODULE_CONTRACTS.md`)](docs/MODULE_CONTRACTS.md)

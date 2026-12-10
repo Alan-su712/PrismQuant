@@ -312,10 +312,7 @@ def test_backtest_synthetic_and_insufficient_skip(tmp_path: Path):
 
 
 def test_guard_failed_check_is_not_cached(tmp_path: Path):
-    import sys
-
-    sys.path.insert(0, str(ROOT / "research"))
-    from data_layer.guard import OutOfRange, ensure_csv_dates
+    from quant_system.data.pit_guard import OutOfRange, ensure_csv_dates
 
     bad_csv = tmp_path / "after_2024.csv"
     bad_csv.write_text("date,val\n2025-01-05,1\n", encoding="utf-8")

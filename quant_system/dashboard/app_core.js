@@ -123,8 +123,6 @@ let _lastSecurityStatus = null;
 let _mtmPollTimer = null;
 let _mtmInFlight = false;
 const _rtPrevNums = {};
-let _chronosCache = null;
-let _chronosLoading = false;
 
 function cnOf(sym) {
   const raw = _symbolNames[String(sym || '').trim().toUpperCase()] || '';
@@ -248,10 +246,39 @@ function initAuroraStyle() {
   applyAuroraStyle(saved, false);
 }
 
+const UI_STYLES = ['material', 'classic'];
+
+function applyUiStyle(style, persist = false) {
+  const s = UI_STYLES.includes(String(style || '')) ? String(style) : 'material';
+  document.documentElement.setAttribute('data-ui-style', s);
+  if (persist) {
+    try { localStorage.setItem('pq-ui-style', s); } catch (_) {}
+  }
+  if (typeof window.redrawResearchOsCharts === 'function') {
+    window.redrawResearchOsCharts();
+  }
+  try {
+    window.requestAnimationFrame(() => {
+      window.dispatchEvent(new Event('resize'));
+    });
+  } catch (_) {}
+}
+
+function initUiStyle() {
+  let saved = 'material';
+  try {
+    const raw = localStorage.getItem('pq-ui-style');
+    if (raw && UI_STYLES.includes(raw)) saved = raw;
+  } catch (_) {}
+  applyUiStyle(saved, false);
+}
+
 try {
   window.addEventListener('storage', (ev) => {
     if (ev && ev.key === 'pq-aurora-style' && ev.newValue) {
       applyAuroraStyle(ev.newValue, false);
+    } else if (ev && ev.key === 'pq-ui-style' && ev.newValue) {
+      applyUiStyle(ev.newValue, false);
     } else if (ev && ev.key === 'aiq-theme' && (ev.newValue === 'light' || ev.newValue === 'dark')) {
       applyTheme(ev.newValue, false);
     }
@@ -260,6 +287,7 @@ try {
 
 function initTheme() {
   initAuroraStyle();
+  initUiStyle();
   let saved = null;
   try { saved = localStorage.getItem('aiq-theme'); } catch (_) {}
   if (saved === 'light' || saved === 'dark') {
@@ -731,210 +759,9 @@ function renderOptionsSnapshots(opt) {
   pqSetHtml(box, html);
 }
 
-function renderExperimentalV45(exp) {
-  const metaEl = document.getElementById('v45Meta');
-  const box = document.getElementById('v45Box');
-  if (!metaEl || !box) return;
-  if (!exp || typeof exp !== 'object') {
-    metaEl.className = 'pill pill-mute';
-    metaEl.textContent = loc('待同步', 'Pending');
-    pqSetHtml(box, `<div class="empty">${t('empty_v45')}</div>`);
-    return;
-  }
-
-  const mode = String(exp.experimental_mode || 'csevo').toUpperCase();
-  const gen = Number(exp.generation ?? 0);
-  const culled = Number(exp.total_culled ?? 0);
-  const graduated = Number(exp.total_graduated ?? 0);
-  const topForms = Array.isArray(exp.top_formulas) ? exp.top_formulas : [];
-  const nursery = typeof exp.nursery_count === 'number'
-    ? exp.nursery_count
-    : Math.max(0, Number(exp.population_size ?? 12) - Number(exp.graduated_active_count ?? 0));
-  const topFormula = String(exp.top_formula || (topForms[0] && topForms[0].formula) || '');
-  const topIc = Number(exp.top_formula_ic ?? (topForms[0] ? topForms[0].ema_ic : 0) ?? 0);
-  const topTstat = topForms[0] && typeof topForms[0].oos_t_stat === 'number' ? topForms[0].oos_t_stat : null;
-  const topGrad = topForms[0] ? Boolean(topForms[0].is_graduated) : false;
-
-  metaEl.className = 'pill ' + (mode === 'OFF' ? 'pill-mute' : 'pill-turbo');
-  metaEl.textContent = `${mode} · ${loc(`第 ${gen} 代`, `Gen ${gen}`)}${exp.as_of_date ? ' · ' + exp.as_of_date : ''}`;
-
-  const cw = exp.csevo_weights || {};
-  let wV3 = Number(cw.v3_anchor ?? 0.18);
-  let wV4 = Number(cw.v4_wdro ?? 0.54);
-  let wV45 = Number(cw.v45_sym_evo ?? 0.28);
-  const wSum = (Number.isFinite(wV3) ? wV3 : 0) + (Number.isFinite(wV4) ? wV4 : 0) + (Number.isFinite(wV45) ? wV45 : 0);
-  if (wSum > 1e-9) {
-    wV3 = Math.max(0, wV3) / wSum;
-    wV4 = Math.max(0, wV4) / wSum;
-    wV45 = Math.max(0, wV45) / wSum;
-  } else {
-    wV3 = 0.18; wV4 = 0.54; wV45 = 0.28;
-  }
-
-  const ada = exp.adahedge_weights || {};
-  const adaKeys = Object.keys(ada);
-  const adaHtml = adaKeys.length > 0
-    ? `<div class="v45-experts"><span>${loc('FACI-AdaHedge 子模型权重：', 'FACI-AdaHedge Expert Weights: ')}</span>` + adaKeys.map(k => {
-        const val = Number(ada[k] || 0);
-        return `<span class="pill pill-mute">${escapeHtml(k)} ${(val * 100).toFixed(1)}%</span>`;
-      }).join('') + '</div>'
-    : '';
-
-  const eta = Number(exp.hawkes_eta ?? 0);
-  const sw2 = Number(exp.wasserstein_sw2 ?? 0);
-  const frag = Number(exp.wasserstein_fragility ?? 0);
-  const tdaH1 = Number(exp.tda_h1_loop ?? 0);
-  const tdaRatio = Number(exp.tda_instability_ratio ?? 1.0);
-  const koopRad = Number(exp.koopman_radius ?? 0);
-  const confAlpha = Number(exp.conformal_alpha ?? 0.15);
-  const confCov = Math.max(0, Math.min(1, 1.0 - (Number.isFinite(confAlpha) ? confAlpha : 0.15)));
-  const confQ = Number(exp.conformal_quantile ?? 0);
-  const lwDelta = Number(exp.lw_shrinkage_delta ?? 0.25);
-  const leadLag = exp.top_lead_lag_pair ? localizeBackendText(String(exp.top_lead_lag_pair)) : loc('待活跃截面', 'Pending Section');
-
-  const etaCls = eta > 0.72 ? 'loss' : (eta > 0.52 ? 'warn-c' : 'gain');
-  const etaTag = eta > 0.72 ? `<span class="pill pill-loss">${loc('高危', 'Critical')}</span>` : (eta > 0.52 ? `<span class="pill pill-warn">${loc('降仓阻尼', 'Damped')}</span>` : `<span class="pill pill-gain">${loc('平稳', 'Calm')}</span>`);
-  const sw2Cls = frag > 1.80 ? 'warn-c' : '';
-  const sw2Tag = frag > 1.80 ? `<span class="pill pill-warn">${loc('变盘预警', 'Regime Shift')}</span>` : `<span class="pill pill-gain">${loc('常态', 'Normal')}</span>`;
-  const tdaCls = tdaRatio > 1.45 ? 'warn-c' : '';
-  const tdaTag = tdaRatio > 1.45 ? `<span class="pill pill-warn">${loc('结构松动', 'Fragile')}</span>` : `<span class="pill pill-gain">${loc('稳固', 'Stable')}</span>`;
-  const koopCls = koopRad > 1.00 ? 'warn-c' : '';
-
-  const etaPct = Math.min(100, Math.max(4, (eta / 1.0) * 100));
-  const sw2Pct = Math.min(100, Math.max(4, (frag / 3.0) * 100));
-  const tdaPct = Math.min(100, Math.max(4, (tdaRatio / 2.2) * 100));
-  const koopPct = Math.min(100, Math.max(4, (koopRad / 1.3) * 100));
-  const confPct = Math.min(100, Math.max(4, confCov * 100));
-  const lwPct = Math.min(100, Math.max(4, lwDelta * 100));
-
-  const html = `
-    <div class="v45-top">
-      <div class="v45-panel">
-        <div class="v45-panel-head">
-          <span class="v45-panel-title">${loc('SE-SymEvo 符号基因演化舱', 'SE-SymEvo Symbolic Genome Lab')}</span>
-          <span class="pill pill-info">${loc(`第 ${escapeHtml(gen)} 代`, `Gen ${escapeHtml(gen)}`)}</span>
-        </div>
-        <div class="v45-plain-hint">${loc('AI 每日自动试算并筛选新选股公式：未通过样本外显著性检验（t≥1.6）前一律留在育苗舱观察，绝不盲目实盘加权。', 'Candidate alpha formulas stay strictly in the OOS nursery until passing significance (t>=1.6), preventing overfitting in live weights.')}</div>
-        <div class="v45-stats-row">
-          <span class="pill pill-warn">${loc(`育苗观察舱 (t≥1.6 锁)：${escapeHtml(nursery)}`, `Nursery (t>=1.6 Lock): ${escapeHtml(nursery)}`)}</span>
-          <span class="pill pill-gain">${loc(`已晋升：${escapeHtml(graduated)}`, `Promoted: ${escapeHtml(graduated)}`)}</span>
-          <span class="pill pill-mute">${loc(`已淘汰：${escapeHtml(culled)}`, `Culled: ${escapeHtml(culled)}`)}</span>
-        </div>
-        <div class="v45-formula-box">
-          <div class="v45-formula-meta">
-            <span>${loc('当前头号候选公式', 'Top Candidate Formula')} ${topGrad ? `<span class="pill pill-gain">${loc('已晋升', 'Promoted')}</span>` : `<span class="pill pill-warn">${loc('育苗观察', 'Nursery')}</span>`}</span>
-            <span>${loc('样本外 Rank IC', 'OOS Rank IC')} <b class="${pnlClass(topIc)}">${topIc >= 0 ? '+' : ''}${fmtNum(topIc, 4)}</b>${topTstat !== null ? ' · t=' + fmtNum(topTstat, 2) : ''}</span>
-          </div>
-          <code>${escapeHtml(topFormula || loc('(初始种子育苗积累样本外 5 日截面积分中…)', '(Initial seeds accumulating 5-day OOS cross-sectional rank IC...)'))}</code>
-        </div>
-      </div>
-
-      <div class="v45-panel">
-        <div class="v45-panel-head">
-          <span class="v45-panel-title">${loc('CSEvo 反事实平行影子账本权重条', 'CSEvo Counterfactual Shadow Weights')}</span>
-          <span class="pill pill-turbo">${loc('对数财富后验 Π(t)', 'Log-Wealth Posterior Π(t)')}</span>
-        </div>
-        <div class="v45-plain-hint">${loc('三套量化引擎平行赛马：实时扣除换手滑点与融资利息后，系统自动把仓位权重向更稳健的版本倾斜。', 'Three engines compete in parallel after simulated slippage and margin interest; posterior capital shifts toward the most robust regime track.')}</div>
-        <div class="csevo-bar" role="img" aria-label="CSEvo Parallel Weights">
-          <div class="csevo-seg csevo-seg-v3" style="width:${(wV3 * 100).toFixed(2)}%" title="${loc('轨道 A · 规则基线', 'Track A · Rule Baseline')} ${(wV3 * 100).toFixed(1)}%"></div>
-          <div class="csevo-seg csevo-seg-v4" style="width:${(wV4 * 100).toFixed(2)}%" title="${loc('轨道 B · 拓扑鲁棒 WDRO', 'Track B · WDRO Robust')} ${(wV4 * 100).toFixed(1)}%"></div>
-          <div class="csevo-seg csevo-seg-v45" style="width:${(wV45 * 100).toFixed(2)}%" title="${loc('轨道 C · 谱同调符号自进化', 'Track C · Spectral SymEvo')} ${(wV45 * 100).toFixed(1)}%"></div>
-        </div>
-        <div class="csevo-legend">
-          <div class="csevo-leg-item">
-            <span class="csevo-leg-lbl"><i class="swatch" style="background:var(--brand)"></i>${loc('轨道 A · 规则基线', 'Track A · Rule Baseline')}</span>
-            <span class="csevo-leg-val">${(wV3 * 100).toFixed(1)}%</span>
-          </div>
-          <div class="csevo-leg-item">
-            <span class="csevo-leg-lbl"><i class="swatch" style="background:var(--teal)"></i>${loc('轨道 B · 拓扑鲁棒 WDRO', 'Track B · WDRO Robust')}</span>
-            <span class="csevo-leg-val">${(wV4 * 100).toFixed(1)}%</span>
-          </div>
-          <div class="csevo-leg-item">
-            <span class="csevo-leg-lbl"><i class="swatch" style="background:var(--turbo)"></i>${loc('轨道 C · 谱同调符号自进化', 'Track C · Spectral SymEvo')}</span>
-            <span class="csevo-leg-val">${(wV45 * 100).toFixed(1)}%</span>
-          </div>
-        </div>
-        ${adaHtml}
-      </div>
-    </div>
-
-    <div class="v45-metrics m3-v45-bento">
-      <div class="v45-tile m3-bento-tile" title="${loc('Hawkes 传染临界度 η(t)：衡量市场暴跌引发连锁踩踏的风险，超过 0.52 自动收紧仓位', 'Hawkes branching criticality η(t): tightens exposure above 0.52')}">
-        <div class="v45-tile-top"><span class="plain">${loc('崩盘传染预警', 'Crash Contagion')}</span>${etaTag}</div>
-        <div class="v ${etaCls}">${fmtNum(eta, 3)}</div>
-        <div class="m3-mini-track"><i class="${eta > 0.52 ? 'tone-warn' : 'tone-gain'}" style="width:${etaPct.toFixed(1)}%"></i></div>
-        <div class="k">${loc('Hawkes 传染临界度 η(t)', 'Hawkes Criticality η(t)')}</div>
-        <div class="s">${eta > 0.52 ? loc('已触发降仓阻尼', 'Damping Active') : loc('低于 0.52 安全线', 'Below 0.52 Guardrail')}</div>
-      </div>
-      <div class="v45-tile m3-bento-tile" title="${loc('Sliced-Wasserstein SW₂：衡量行情分布是否发生剧烈风格切换或变盘', 'Sliced-Wasserstein SW2: tracks cross-asset regime shift distance')}">
-        <div class="v45-tile-top"><span class="plain">${loc('行情变盘雷达', 'Regime Shift')}</span>${sw2Tag}</div>
-        <div class="v ${sw2Cls}">${fmtNum(sw2, 3)}</div>
-        <div class="m3-mini-track"><i class="${frag > 1.80 ? 'tone-warn' : 'tone-info'}" style="width:${sw2Pct.toFixed(1)}%"></i></div>
-        <div class="k">Sliced-Wasserstein SW₂</div>
-        <div class="s">${loc('定向脆弱度', 'Fragility')} ${fmtNum(frag, 2)}</div>
-      </div>
-      <div class="v45-tile m3-bento-tile" title="${loc('TDA 持续同调环流 H₁：监测股票联动网络是否出现异常共振失稳', 'TDA Persistent Homology H1: detects correlation loop instability')}">
-        <div class="v45-tile-top"><span class="plain">${loc('市场结构体检', 'Topology Health')}</span>${tdaTag}</div>
-        <div class="v ${tdaCls}">${fmtNum(tdaH1, 3)}</div>
-        <div class="m3-mini-track"><i class="${tdaRatio > 1.45 ? 'tone-warn' : 'tone-gain'}" style="width:${tdaPct.toFixed(1)}%"></i></div>
-        <div class="k">${loc('TDA 持续同调环流 H₁', 'TDA H1 Persistence')}</div>
-        <div class="s">${loc('拓扑失稳比', 'Instability Ratio')} ${fmtNum(tdaRatio, 2)}×</div>
-      </div>
-      <div class="v45-tile m3-bento-tile" title="${loc('Koopman 谱半径 ρ(K)：评估当前多头趋势的持续性与是否过热', 'Koopman spectral radius ρ(K): gauges trend persistence vs overheating')}">
-        <div class="v45-tile-top"><span class="plain">${loc('趋势续航力度', 'Trend Persistence')}</span><span class="pill pill-mute">≤1.04</span></div>
-        <div class="v ${koopCls}">${fmtNum(koopRad, 3)}</div>
-        <div class="m3-mini-track"><i class="${koopRad > 1.00 ? 'tone-warn' : 'tone-info'}" style="width:${koopPct.toFixed(1)}%"></i></div>
-        <div class="k">${loc('Koopman 谱半径 ρ(K)', 'Koopman Radius ρ(K)')}</div>
-        <div class="s">${loc('持久模态截断阈值', 'Spectral Cutoff')}</div>
-      </div>
-      <div class="v45-tile m3-bento-tile" title="${loc('ACI 保形覆盖率：动态校准模型预测置信区间，确保黑天鹅期间不盲目满仓', 'ACI Conformal Coverage: adapts uncertainty interval during tail shocks')}">
-        <div class="v45-tile-top"><span class="plain">${loc('预测置信兜底', 'Conformal Floor')}</span><span class="pill pill-info">${loc('自适应', 'Adaptive')}</span></div>
-        <div class="v">${(confCov * 100).toFixed(1)}%</div>
-        <div class="m3-mini-track"><i class="tone-gain" style="width:${confPct.toFixed(1)}%"></i></div>
-        <div class="k">${loc('ACI 保形覆盖率 1-α(t)', 'ACI Coverage 1-α(t)')}</div>
-        <div class="s">α=${fmtNum(confAlpha, 3)} · q=${fmtNum(confQ, 3)}</div>
-      </div>
-      <div class="v45-tile m3-bento-tile" title="${loc('Ledoit-Wolf 收缩强度 δ*：自动过滤相关性噪音，防止持仓同涨同跌', 'Ledoit-Wolf shrinkage δ*: denoises correlation clustering')}">
-        <div class="v45-tile-top"><span class="plain">${loc('防抱团分散度', 'Dispersion')}</span><span class="pill pill-mute">${loc('去噪', 'Denoised')}</span></div>
-        <div class="v">${fmtNum(lwDelta, 3)}</div>
-        <div class="m3-mini-track"><i class="tone-info" style="width:${lwPct.toFixed(1)}%"></i></div>
-        <div class="k">${loc('Ledoit-Wolf 收缩强度 δ*', 'Ledoit-Wolf Shrinkage δ*')}</div>
-        <div class="s">${loc('相关矩阵谱条件压缩', 'Spectral Conditioning')}</div>
-      </div>
-      <div class="v45-tile m3-bento-tile m3-bento-wide" title="${loc('厄米特 Lévy 领涨→补涨对：捕捉板块龙头率先拉升后向二线标的的传导信号', 'Hermitian Lévy lead-lag pair detecting sector leader spillover')}">
-        <div class="v45-tile-top"><span class="plain">${loc('龙头传导信号', 'Lead-Lag Flow')}</span><span class="pill pill-turbo">${loc('领涨→补涨', 'Lead→Lag')}</span></div>
-        <div class="v code-v">${escapeHtml(leadLag)}</div>
-        <div class="m3-mini-track"><i class="tone-turbo" style="width:100%"></i></div>
-        <div class="k">${loc('厄米特 Lévy 领涨→补涨对', 'Hermitian Lévy Pair')}</div>
-        <div class="s">${loc('有向粗糙路径传导', 'Directed Rough Path')}</div>
-      </div>
-    </div>`;
-  pqSetHtml(box, html);
-}
-
-let _manifoldRefreshing = false;
-async function refreshManifoldGenomeNow() {
-  if (_manifoldRefreshing) return;
-  const btn = document.getElementById('btnRefreshManifold');
-  _manifoldRefreshing = true;
-  if (btn) {
-    btn.disabled = true;
-    btn.textContent = loc('刷新中…', 'Refreshing...');
-  }
-  try {
-    const { res, data } = await postJsonApi('/api/experimental/refresh', {});
-    if (res.ok && data && data.ok && data.experimental_v45) {
-      renderExperimentalV45(data.experimental_v45);
-      if (typeof refresh === 'function') refresh();
-    }
-  } catch (_) {
-  } finally {
-    _manifoldRefreshing = false;
-    if (btn) {
-      btn.disabled = false;
-      btn.textContent = t('btn_refresh_manifold');
-    }
-  }
+function toLocaleZh(str) {
+  if (_curLang === 'zh-TW') return toZhTW(String(str || ''));
+  return String(str || '');
 }
 
 let _lastEqSig = '';
@@ -2379,7 +2206,6 @@ function renderGlobalFooter(d) {
   if (typeof renderSurvivalDisciplineCard === 'function') {
     renderSurvivalDisciplineCard(d.survival_discipline || null);
   }
-  renderExperimentalV45(d.experimental_v45 || s.experimental_v45 || null);
   renderRiskRadar(d.risk_radar, d.system);
   renderH19Watchlist(d.h19_watchlist, d.risk_radar);
   renderOptionsSnapshots(d.options_snapshots);
@@ -2694,7 +2520,7 @@ function setUiMode(mode, persist = false) {
   try { localStorage.setItem('pq-ui-mode', m); } catch (_) {}
   if (m === 'beginner') {
     const activeTab = document.querySelector('#drawerTabs button.active');
-    if (activeTab && ['strategy', 'manifold', 'risk', 'alerts'].includes(activeTab.dataset.tab)) {
+    if (activeTab && ['strategy', 'risk', 'alerts'].includes(activeTab.dataset.tab)) {
       switchSettingsTab('general');
     }
   }

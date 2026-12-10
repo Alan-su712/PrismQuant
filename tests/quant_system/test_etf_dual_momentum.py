@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 
 import numpy as np
 
@@ -93,13 +92,6 @@ def test_compute_target_weights_from_bars_and_insufficient_data():
     short = dict(bars)
     short["SHY"] = bars["SHY"][:100]
     assert compute_target_weights_from_bars(short, []) == ({}, [])
-
-
-def test_audit_never_touches_holdout():
-    src = Path("research/archive_audits/etf_dual_momentum_audit.py").read_text(encoding="utf-8")
-    code = "\n".join(l for l in src.splitlines() if not l.strip().startswith("#"))
-    assert "holdout/" not in code.replace("绝不读取 holdout/", "").replace("没有打开 `holdout/`", "")
-    assert "ensure_parquet_max" in src
 
 
 def test_params_are_registered_values():

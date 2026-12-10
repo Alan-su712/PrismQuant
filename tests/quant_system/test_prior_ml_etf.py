@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 
 import numpy as np
 
@@ -9,7 +8,6 @@ from quant_system.data.bars import Bar
 from quant_system.strategy.ml_etf_allocator import build_etf_panel
 from quant_system.strategy.prior_ml_etf import (
     PRIOR_ETF_UNIVERSE,
-    PriorMlEtfParams,
     blend_prior_ml_scores,
     compute_prior_ml_etf_weights_from_bars,
     fit_residual_ridge,
@@ -50,12 +48,3 @@ def test_prior_ml_zero_lookahead_and_online():
     bars = {s: _bars(s, 300, 0.0001 * (i + 1), end) for i, s in enumerate(PRIOR_ETF_UNIVERSE)}
     w, ranked = compute_prior_ml_etf_weights_from_bars(bars, [])
     assert len(w) == 4 and abs(sum(w.values()) - 1.0) < 1e-9 and len(ranked) == len(PRIOR_ETF_UNIVERSE)
-
-
-def test_audit_uses_guard_and_no_holdout():
-    src = Path("research/archive_audits/prior_ml_etf_audit.py").read_text(encoding="utf-8")
-    assert "ensure_parquet_max" in src
-    code = "\n".join(l for l in src.splitlines() if not l.strip().startswith("#"))
-    assert "holdout/" not in code.replace("绝不读取 holdout/", "").replace("没有打开 `holdout/`", "")
-    p = PriorMlEtfParams()
-    assert len(PRIOR_ETF_UNIVERSE) == 31 and (p.top_k, p.keep_rank, p.ml_weight) == (4, 7, 0.35)

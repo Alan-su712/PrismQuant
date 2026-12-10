@@ -44,7 +44,6 @@ python examples/quickstart_demo.py
 | Backtest cache hit ~1ms (cold run ~1.0–1.5s) | `quant_system/backtest/cta_cache.py`; disable via `PRISMQUANT_BACKTEST_CACHE=0`; key hashes 9 source files + warehouse fingerprint | Invalidates whenever source or warehouse changes; programmatic API defaults to `use_cache=False` (CLI defaults on). |
 | 33 vectorized microstructure features / 3,000 bars ~15ms (~18× faster than rolling-window loop) | `quant_system/research_os/orderflow_features.py`; numerical parity max abs diff = `0.0` across all 33 fields | Depends on NumPy version; parity locked by unit tests. |
 | 4-state Baum-Welch HMM on 3,000 bars ~40ms (Numba) / ~0.5–1.0s (pure NumPy fallback) | `quant_system/research_os/hmm_regime.py::_get_numba_kernels()`; `tests/quant_system/test_hmm_accel.py` | Numba is optional (`pip install -e ".[accel-cpu]"`); automatic pure-NumPy fallback preserves identical states (`gamma <= 1e-7`). |
-| PrismChronos 64B WAL: ~3.8M write eps / ~12.7M verify eps | `pquant chronos-bench --json` (50k synthetic events) | Single-machine benchmark; hardware/OS dependent; not an exchange throughput SLA. |
 | DuckDB rich warehouse batch load (12 symbols × 3,000 bars) ~0.55–0.62s | `resolve_universe_panel` / `load_rich_bars_many` | Affected by OS page cache and warehouse size. |
 | Synthetic scalability (`--fast`): 24×400 ~0.5s; 120×1,200 ~16s; 200×1,500 ~40s; ~114MB Python peak allocation | `python scripts/scalability_bench.py --symbols 200 --bars 1500 --json`; `tests/quant_system/test_scalability_smoke.py` | Synthetic bars, single CPU, excludes disk/warehouse IO; scales approximately linearly with symbol count. |
 
@@ -54,13 +53,12 @@ python examples/quickstart_demo.py
 
 | Claim | Evidence | Boundary |
 | --- | --- | --- |
-| `PitGate(lag >= 1)` rejects `lag = 0` at both compile time and runtime | `quant_system/tradfi_kernel/ast_engine.py`; `tests/quant_system/test_audit_credibility_fixes.py::test_pit_gate_rejects_zero_lag` | Protects expressions evaluated through the AST engine; manual bypass scripts are outside scope. |
 | Hard 20% blind OOS split + minimum 20-day sample gate; insufficient sample blocks live promotion | `quant_system/research_os/cta_engine.py`; `tests/quant_system/test_cta_backtest_hardening.py` | Thresholds (20 days, DSR ≥ 0.55, Sharpe ≥ 0.5, MDD ≤ 18%) are engineering heuristics, not statistical theorems. |
 | Strictly causal HMM (fits only on `<= train_end`, forward-only filtering) | `hmm_regime.py::_forward_filter_causal`; future-perturbation invariance tests in `test_cta_backtest_hardening.py` | "Causal" means zero future information leakage—not that the regime model is guaranteed profitable. |
 | Walk-Forward operates strictly inside OOS; short-sample fallback is explicitly labeled | `cta_engine.py` `walk_forward` (`sample_region` / `note_cn`) | Fallback mode is not strict out-of-sample and is visibly tagged. |
-| Queue-aware fills: float-tolerant touch, aggressive-flow cap, zero-flow conservative hold | `pulse_kernel/queue_sim_engine.py`; `tests/quant_system/test_queue_realism.py`; [`docs/EXECUTION_REALISM.md`](EXECUTION_REALISM.md); `pquant kernel-bench --json` | Does not model full L3 book depth, cancel races, network latency, or lot sizes; **CTA backtests are not yet wired to this queue simulator**. |
+| Queue-aware fills: float-tolerant touch, aggressive-flow cap, zero-flow conservative hold | `quant_system/prism_core/alpha_x/queue_sim.py`; `tests/quant_system/test_queue_realism.py`; [`docs/EXECUTION_REALISM.md`](EXECUTION_REALISM.md) | Does not model full L3 book depth, cancel races, network latency, or lot sizes; **CTA backtests are not yet wired to this queue simulator**. |
 | Tamper-evident audit chain detects tail truncation, wipe, file deletion, and v1 downgrade | `tests/quant_system/test_audit_credibility_fixes.py::test_audit_chain_detects_*`; `.watermark.json` HMAC | Cannot stop a privileged OS user from wiping the entire runtime directory; users own offsite backups. |
-| Synthetic data never promotes champions or live proposals; Chronos stress tests are tagged synthetic | `research_os/ai_central_dispatcher.py`; `tests/quant_system/test_release_hardening_round5.py`; `simulation.is_synthetic` | Applies to the Research OS dispatcher/proposal pipeline; custom external scripts must enforce their own labels. |
+| Synthetic data never promotes champions or live proposals | `research_os/ai_central_dispatcher.py`; `tests/quant_system/test_release_hardening_round5.py` | Applies to the Research OS dispatcher/proposal pipeline; custom external scripts must enforce their own labels. |
 | US 5×23 extended-hours guardrails (`pre_market` / `after_hours` / `overnight`, `20:00–21:00 ET` maintenance halt, limit-only, spread caps 35/50 bps, 0.75×/0.50× entry scaling, auction buffer) & daily journal filtering | `quant_system/calendar.py`, `risk/gate.py`, `broker/paper_broker.py`, `broker/live_broker.py`, `engine/journal.py`; `tests/quant_system/test_us_23h_session.py`, `tests/quant_system/test_notifications_and_journal.py` | Library `Settings.us_session_mode` defaults to `"regular"`; Dashboard `UserRuntimeConfig.us_session_mode` defaults to `"23h"` (configurable to `regular`/`extended`/`23h`). Actual extended-hours fills depend on broker venue liquidity and overnight routing eligibility. |
 
 ---
@@ -108,7 +106,6 @@ python examples/quickstart_demo.py
 pquant evidence --json
 pquant data init --demo --market all && pquant data status --json
 pquant backtest --mode cta --market crypto --interval 1h --limit 500
-pquant chronos-bench --json
 pquant release-audit --json
 python scripts/frontend_audit.py
 pytest tests -q

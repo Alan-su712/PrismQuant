@@ -975,7 +975,7 @@ class CryptoRealtimeFeed:
 
     def _poll_omni_http_once(self) -> None:
         """为 Bitget / Gate.io / KuCoin / Hyperliquid 提供免密钥秒级公共行情流（复用统一 OmniExchangeAdapter）。"""
-        from quant_system.prism_core.exchanges.registry import get_omni_adapter
+        from quant_system.venues.perps.registry import get_omni_adapter
 
         adapter = get_omni_adapter(self.venue_id, timeout=6.0)
         t0 = time.monotonic()

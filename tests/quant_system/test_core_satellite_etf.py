@@ -1,14 +1,12 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 
 import numpy as np
 
 from quant_system.data.bars import Bar
 from quant_system.strategy.core_satellite_etf import (
     CORE_SATELLITE_UNIVERSE,
-    CoreSatelliteParams,
     compute_core_satellite_weights,
     compute_core_satellite_weights_from_bars,
 )
@@ -55,12 +53,3 @@ def test_online_from_bars():
     bars = {s: _bars(s, 300, 0.0001 * (i + 1), end) for i, s in enumerate(CORE_SATELLITE_UNIVERSE)}
     w, info = compute_core_satellite_weights_from_bars(bars, [])
     assert info["status"] == "ok" and abs(sum(w.values()) - 1.0) < 1e-9
-
-
-def test_audit_uses_guard_and_no_holdout():
-    src = Path("research/archive_audits/core_satellite_etf_audit.py").read_text(encoding="utf-8")
-    assert "ensure_parquet_max" in src
-    code = "\n".join(l for l in src.splitlines() if not l.strip().startswith("#"))
-    assert "holdout/" not in code.replace("绝不读取 holdout/", "").replace("没有打开 `holdout/`", "")
-    p = CoreSatelliteParams()
-    assert (p.core_weight, p.sat_top_k, p.sat_keep_rank, p.bear_equity_scale) == (0.60, 2, 4, 0.50)

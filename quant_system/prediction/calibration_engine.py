@@ -386,7 +386,7 @@ def run_crypto_5m_walkforward_backtest(
     now: datetime | None = None,
 ) -> dict[str, Any]:
     """严格零未来函数 5m Walk-Forward 回测：对比无偏 Parkinson-EWMA 重尾 3.1 vs 高斯 BSM vs 高速竞争做市商基准。"""
-    from quant_system.experimental.overfitting_audit import compute_deflated_sharpe_ratio
+    from quant_system.research_os.overfit_metrics import compute_deflated_sharpe_ratio
     from quant_system.prediction.superforecaster import (
         binary_fractional_kelly,
         polymarket_dynamic_taker_fee_prob,

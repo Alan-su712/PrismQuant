@@ -1167,32 +1167,83 @@ def _rich_rows_to_bars(rows) -> list[dict[str, Any]]:
     return out
 
 
+def get_symbol_date_range(
+    market: str,
+    symbol: str,
+    interval: str = "15m",
+    *,
+    db_path: Path = DEFAULT_WAREHOUSE_PATH,
+) -> dict[str, Any]:
+    """毫秒级查询本地 DuckDB 数据仓中指定标的的可用起止时间戳与日期边界。"""
+    if not db_path.is_file():
+        return {"available": False, "min_ts": None, "max_ts": None, "min_date": "", "max_date": "", "total_bars": 0}
+    mkt = "tradfi" if str(market).lower() in {"tradfi", "us_equity", "tradfi_50"} else "crypto"
+    sym = str(symbol).upper()
+    iv = str(interval).lower()
+    with warehouse_connection(db_path) as con:
+        row = con.execute(
+            """
+            SELECT MIN(ts), MAX(ts), COUNT(*)
+            FROM rich_bars
+            WHERE market=? AND symbol=? AND interval=?
+            """,
+            [mkt, sym, iv],
+        ).fetchone()
+    if not row or not row[2] or row[0] is None or row[1] is None:
+        return {"available": False, "min_ts": None, "max_ts": None, "min_date": "", "max_date": "", "total_bars": 0}
+    min_ts = int(row[0])
+    max_ts = int(row[1])
+    min_dt = datetime.fromtimestamp(min_ts, tz=timezone.utc).strftime("%Y-%m-%d")
+    max_dt = datetime.fromtimestamp(max_ts, tz=timezone.utc).strftime("%Y-%m-%d")
+    return {
+        "available": True,
+        "min_ts": min_ts,
+        "max_ts": max_ts,
+        "min_date": min_dt,
+        "max_date": max_dt,
+        "total_bars": int(row[2]),
+    }
+
+
 def load_rich_bars_from_warehouse(
     market: str,
     symbol: str,
     interval: str = "15m",
     *,
     limit: int = 3000,
+    start_ts: int | None = None,
+    end_ts: int | None = None,
     db_path: Path = DEFAULT_WAREHOUSE_PATH,
 ) -> list[dict[str, Any]]:
     if not db_path.is_file():
         return []
-    mkt = "tradfi" if str(market).lower() in {"tradfi", "us_equity"} else "crypto"
+    mkt = "tradfi" if str(market).lower() in {"tradfi", "us_equity", "tradfi_50"} else "crypto"
     sym = str(symbol).upper()
     iv = str(interval).lower()
+    clauses = ["market=?", "symbol=?", "interval=?"]
+    params: list[Any] = [mkt, sym, iv]
+    if start_ts is not None:
+        clauses.append("ts>=?")
+        params.append(int(start_ts))
+    if end_ts is not None:
+        clauses.append("ts<=?")
+        params.append(int(end_ts))
+    where_sql = " AND ".join(clauses)
+    lim = max(50, min(25000, int(limit)))
+    params.append(lim)
     with warehouse_connection(db_path) as con:
         rows = con.execute(
-            """
+            f"""
             SELECT ts, o, h, l, c, v, qv, trades, tbv, tbqv, oi, oi_usd, funding_rate, taker_ls_ratio, source
             FROM (
                 SELECT * FROM rich_bars
-                WHERE market=? AND symbol=? AND interval=?
+                WHERE {where_sql}
                 ORDER BY ts DESC
                 LIMIT ?
             ) sub
             ORDER BY ts ASC
             """,
-            [mkt, sym, iv, max(50, int(limit))],
+            params,
         ).fetchall()
 
     return _rich_rows_to_bars(rows)

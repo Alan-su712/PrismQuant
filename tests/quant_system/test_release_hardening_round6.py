@@ -32,7 +32,7 @@ def _candles(n: int = 40) -> list[dict[str, Any]]:
 def test_get_omni_adapter_rejects_unknown_venue() -> None:
     import pytest
 
-    from quant_system.prism_core.exchanges.registry import get_omni_adapter
+    from quant_system.venues.perps.registry import get_omni_adapter
 
     with pytest.raises(ValueError):
         get_omni_adapter("schwab")

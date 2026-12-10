@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 
 import numpy as np
 
@@ -90,13 +89,6 @@ def test_online_helper_and_insufficient_bars():
     short = dict(bars)
     short["AGG"] = bars["AGG"][:100]
     assert compute_baa_weights_from_bars(short) == ({}, "insufficient", {})
-
-
-def test_audit_uses_guard_and_never_touches_holdout():
-    src = Path("research/archive_audits/baa_canary_audit.py").read_text(encoding="utf-8")
-    assert "ensure_parquet_max" in src
-    code = "\n".join(l for l in src.splitlines() if not l.strip().startswith("#"))
-    assert "holdout/" not in code.replace("绝不读取 holdout/", "").replace("没有打开 `holdout/`", "")
 
 
 def test_params_are_paper_values():

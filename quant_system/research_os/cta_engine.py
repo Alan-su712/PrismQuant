@@ -12,12 +12,19 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 from typing import Any, Mapping, Sequence
 
 import numpy as np
 
 from quant_system.research_os.cross_sectional import _align_universe_panel, compute_cs_momentum_factors
+from quant_system.research_os.cta_execution import (
+    compute_correlation_cluster_weights,
+    compute_extreme_vol_deleverage_scale,
+    evaluate_execution_timing_window,
+)
 from quant_system.research_os.hmm_regime import _bars_per_year, decompose_strategy_by_regime, fit_hmm_regimes
 from quant_system.research_os.two_stage_sim import _deflated_sharpe_ratio, compute_calibrated_sharpe
 
@@ -204,6 +211,85 @@ def _precompute_alphax_tactical_overlays(
     return mult, maker_flag
 
 
+def _compute_orthogonal_carry_matrix(
+    syms: Sequence[str],
+    close: np.ndarray,
+    rv: np.ndarray,
+    fr_bps_mat: np.ndarray,
+    oi_z_mat: np.ndarray,
+    *,
+    market: str,
+    derivatives_active: bool,
+    allow_short: bool,
+) -> tuple[np.ndarray, str]:
+    """计算严格因果的经济学正交 Carry / 期限结构因子矩阵 (T, N)。
+
+    设计理念（与单一价格动量正交互补，在震荡市独立供血）：
+    - Crypto 永续合约：优先使用因果滚动资金费率均值 + OI 稳定性捕捉制度性对手盘付息溢价
+      （多头极度拥挤持续高正费率 -> 空头收租 Carry；空头深度付息 -> 多头收租 Carry）；
+      若缺乏衍生品字段则退化为短期 vs 中长期已实现波动率期限结构（升贴水 Carry 代理）。
+    - TradFi 美股：基于短期/长期实现波动率期限比（代理 VIX 升贴水结构）：
+      平静 Contango 期限偏好稳健正展期配置，恐慌 Backwardation 自动切往短债/黄金防御票息。
+    """
+    T, N = close.shape
+    carry = np.zeros((T, N), dtype=np.float64)
+    if T < 30 or N == 0:
+        return carry, "insufficient_bars"
+
+    # 因果滚动均值助手（严格仅使用 <= t 数据）
+    def _causal_ma(mat: np.ndarray, win: int) -> np.ndarray:
+        w = max(2, int(win))
+        csum = np.cumsum(mat, axis=0)
+        out = np.copy(mat)
+        for ti in range(1, min(w, T)):
+            out[ti] = csum[ti] / float(ti + 1)
+        if T > w:
+            out[w:] = (csum[w:] - csum[:-w]) / float(w)
+        return out
+
+    mkt = str(market or "crypto").strip().lower()
+    rv_short = _causal_ma(rv, 6)
+    rv_long = np.maximum(_causal_ma(rv, 36), 1e-6)
+    vol_term_ratio = rv_short / rv_long  # < 1.0 表示平静正向升水（Contango），> 1.15 表示恐慌倒挂
+
+    if mkt == "crypto" and derivatives_active:
+        fr_ma = _causal_ma(fr_bps_mat, 12)
+        oi_calm = (np.abs(oi_z_mat) <= 2.4).astype(np.float64)
+        raw_c = -np.tanh(fr_ma / 2.8) * oi_calm
+        raw_c = np.where(np.abs(fr_ma) >= 0.35, raw_c, 0.0)
+        if not allow_short:
+            raw_c = np.maximum(0.0, raw_c)
+        carry[:] = np.clip(raw_c, -1.0, 1.0)
+        carry[:25] = 0.0
+        return carry, "funding_rate_basis"
+
+    if mkt == "tradfi":
+        defensive_syms = {"SHY", "IEF", "TLT", "AGG", "LQD", "GLD", "BIL", "SGOV"}
+        is_def = np.array([str(s).upper() in defensive_syms for s in syms], dtype=bool)
+        mkt_term = np.mean(vol_term_ratio, axis=1, keepdims=True)
+        # Contango 期稳健低短波溢价；Backwardation (>1.15) 时防御资产正 Carry 拉高
+        contango_score = np.clip((1.02 - vol_term_ratio) * 2.2, -0.45, 0.85)
+        crisis_weight = np.clip((mkt_term - 1.08) / 0.20, 0.0, 1.0)
+        for j in range(N):
+            if is_def[j]:
+                carry[:, j] = 0.25 + 0.70 * crisis_weight[:, 0]
+            else:
+                # 非防御风险资产在波动倒挂时压缩正 Carry
+                carry[:, j] = contango_score[:, j] * (1.0 - 0.85 * crisis_weight[:, 0])
+        if not allow_short:
+            carry = np.maximum(0.0, carry)
+        carry[:25] = 0.0
+        return np.clip(carry, -1.0, 1.0), "vol_term_structure_carry"
+
+    # Crypto 无衍生品字段时退回因果波动率期限结构代理（以 1.0 稳态为中心带 ±0.08 死区，避免无衍生品时产生恒定空头偏置）
+    term_dev = 1.0 - vol_term_ratio
+    term_carry = np.where(np.abs(term_dev) >= 0.08, np.clip(term_dev * 2.0, -0.5, 0.75), 0.0)
+    if not allow_short:
+        term_carry = np.maximum(0.0, term_carry)
+    term_carry[:25] = 0.0
+    return term_carry, "vol_term_structure_proxy"
+
+
 def _solve_math_risk_bridge_weights(
     alpha_vec: np.ndarray,
     prev_w: np.ndarray,
@@ -214,17 +300,28 @@ def _solve_math_risk_bridge_weights(
     turnover_penalty: float = 0.85,
     shrinkage: float = 0.35,
     max_single_weight: float = 0.35,
-) -> np.ndarray:
+    corr_cluster_threshold: float = 0.70,
+    enable_cluster_decrowd: bool = True,
+    return_diagnostics: bool = False,
+) -> np.ndarray | tuple[np.ndarray, dict[str, Any]]:
     """数学风险与仓位优化桥（Portfolio Construction & Risk Bridge）：
 
-    求解带协方差去噪（Ledoit-Wolf 收缩）与 L2 换手惩罚的均值-方差闭式目标仓位：
+    求解带协方差去噪（Ledoit-Wolf 收缩）、L2 换手惩罚与跨品种相关性聚类降权的闭式目标仓位：
         max_w  alpha^T w - 0.5 * lambda * w^T Sigma_shrunk w - 0.5 * gamma * ||w - w_prev||^2
-    等价线性方程组：
-        (lambda * Sigma_shrunk + gamma * I) w = alpha + gamma * w_prev
+    后接相关性聚类去拥挤层（Correlation Cluster De-Crowding），防止多只高度同涨同跌资产叠满 Beta。
     """
     n = alpha_vec.size
     if n == 0:
-        return np.zeros(0, dtype=np.float64)
+        empty = np.zeros(0, dtype=np.float64)
+        if return_diagnostics:
+            return empty, {
+                "cluster_count": 0,
+                "max_cluster_size": 0,
+                "effective_n_bets": 0.0,
+                "mean_abs_corr": 0.0,
+                "crowding_haircut_pct": 0.0,
+            }
+        return empty
 
     # 1) 滚动收益率协方差矩阵 + Ledoit-Wolf 对角收缩去噪（防相关性飙升与病态求逆）
     cov_shrunk = _estimate_lw_cov(ret_window, n, shrinkage=shrinkage)
@@ -249,6 +346,27 @@ def _solve_math_risk_bridge_weights(
     gross = float(np.sum(np.abs(w)))
     if gross > 1.0:
         w /= gross
+
+    # 4) 跨品种相关性聚类降权（Pillar A：防止同时重仓多只同源高相关标的）
+    cluster_diag: dict[str, Any] = {
+        "cluster_count": int(np.sum(np.abs(w) > 1e-6)),
+        "max_cluster_size": 1 if np.any(np.abs(w) > 1e-6) else 0,
+        "effective_n_bets": float(np.sum(np.abs(w) > 1e-6)),
+        "mean_abs_corr": 0.0,
+        "crowding_haircut_pct": 0.0,
+    }
+    if enable_cluster_decrowd and n >= 2 and ret_window.shape[0] >= 12:
+        c_res = compute_correlation_cluster_weights(
+            ret_window,
+            w,
+            corr_threshold=corr_cluster_threshold,
+            max_cluster_gross=max(0.60, float(max_single_weight) * 1.65),
+        )
+        w = np.asarray(c_res["weights"], dtype=np.float64)
+        cluster_diag = c_res
+
+    if return_diagnostics:
+        return w, cluster_diag
     return w
 
 
@@ -338,6 +456,9 @@ def run_pure_math_cta_pipeline(
     w_tsmom: float = 0.35,
     w_orderflow: float = 0.20,
     w_oi_fr: float = 0.10,
+    w_carry: float = 0.15,
+    enable_orthogonal_carry: bool = True,
+    corr_cluster_threshold: float = 0.70,
     rebalance_bars: int = 6,
     no_trade_band: float = 0.0,
     mtf_trend_filter: bool = False,
@@ -346,11 +467,14 @@ def run_pure_math_cta_pipeline(
     max_gross_leverage: float | None = None,
     enable_alphax_tactical: bool = True,
     enable_pyramiding: bool = True,
+    maker_execution_mode: bool = True,
     taker_fee_bps: float = 5.0,
+    maker_fee_bps: float = 2.0,
     slippage_bps: float = 3.0,
     funding_annual_bps: float = 900.0,
     max_dd_halt_pct: float = 15.0,
     oos_ratio: float = 0.20,
+    n_trials_dsr: int | None = None,
     fast_mode: bool = False,
 ) -> dict[str, Any]:
     """运行纯数学多资产 CTA（含三级数学风险桥对比 + 截面选强×微观CTA择时联合 + BTC vs 非BTC对照组 + 80/20盲测）。"""
@@ -428,9 +552,38 @@ def run_pure_math_cta_pipeline(
     mtf_dir = np.ones((T, N), dtype=np.float64)
     if use_mtf:
         mtf_score, mtf_dir = _compute_multi_horizon_trend(close, rv, interval)
+
+    # 经济学正交 Carry / 期限结构矩阵（严格因果，在震荡市独立提供制度性溢价）
+    carry_mat, carry_source = _compute_orthogonal_carry_matrix(
+        syms,
+        close,
+        rv,
+        fr_bps_mat,
+        oi_z_mat,
+        market=market,
+        derivatives_active=derivatives_active,
+        allow_short=allow_short,
+    )
+    eff_w_carry = max(0.0, min(0.40, float(w_carry))) if enable_orthogonal_carry else 0.0
+    eff_cluster_thr = max(0.35, min(0.95, float(corr_cluster_threshold)))
+    eff_trials_dsr = max(12, int(n_trials_dsr)) if n_trials_dsr is not None else 12
+
     band_skipped_trades = 0
     funding_crowding_damped = 0
     pyramiding_adds = 0
+    cluster_eff_bets_samples: list[float] = []
+    cluster_haircut_samples: list[float] = []
+    extreme_vol_triggers = 0
+    corr_crisis_triggers = 0
+    carry_range_active_bars = 0
+    carry_contrib_cum = 0.0
+    cur_carry_proxy_w = np.zeros(N, dtype=np.float64)
+    mom_history_vecs: list[np.ndarray] = []
+    carry_history_vecs: list[np.ndarray] = []
+    pin_windows_guarded = 0
+    taker_baseline_cost_total = 0.0
+    actual_exec_cost_total = 0.0
+    rebal_turns_cum = 0.0
 
     # =========================================================================
     # 三级递进对照：
@@ -458,6 +611,7 @@ def run_pure_math_cta_pipeline(
     halted = False
 
     fee_rate = float(taker_fee_bps) * 1e-4
+    maker_rate = max(0.0, float(maker_fee_bps)) * 1e-4
     slip_rate = float(slippage_bps) * 1e-4
     fund_per_bar = (float(funding_annual_bps) * 1e-4) / max(bpy, 1.0)
     if market == "tradfi":
@@ -468,6 +622,12 @@ def run_pure_math_cta_pipeline(
     pyramided_flags = np.zeros(N, dtype=bool)
 
     for t in range(26, T):
+        # 归因统计：跟踪独立正交 Carry 腿损益
+        if eff_w_carry > 0.0 and np.any(np.abs(cur_carry_proxy_w) > 1e-8):
+            c_ret = float(np.sum(cur_carry_proxy_w * bar_ret[t]))
+            if market == "crypto" and fr_nonzero_ratio >= 0.05:
+                c_ret -= float(np.sum(cur_carry_proxy_w * (fr_bps_mat[t - 1] * 1e-4))) * (float(bar_sec) / 28800.0)
+            carry_contrib_cum += c_ret
         # 1) 结算上期持仓在当前 bar t 的损益（严格用期初权重 prev_w_hifi 结算，杜绝止损清零抹亏或同根加仓前视）
         g_raw = float(np.sum(cur_w_raw * bar_ret[t]))
         g_brg = float(np.sum(cur_w_bridge * bar_ret[t]))
@@ -533,6 +693,8 @@ def run_pure_math_cta_pipeline(
         t_raw = 0.0
         t_brg = 0.0
         t_hifi = stop_turnover
+        rebal_turn_bar = 0.0
+        pin_window_hit_bar = False
         maker_disc_ratio = 1.0
 
         if (t - 26) % rebal_step == 0:
@@ -608,9 +770,27 @@ def run_pure_math_cta_pipeline(
                                 raw_a *= 0.85  # 缩仓多头平仓防急反抽
                         alpha_eff[j] = raw_a
 
-                # 专业数学风险桥：Ledoit-Wolf 协方差收缩去噪 + 换手惩罚二次规划
+                # 与动量正交的 Carry / 期限结构腿融合（震荡市独立补位）
+                carry_l = carry_mat[t - lag]
+                if not allow_short:
+                    carry_l = np.maximum(0.0, carry_l)
+                if is_hifi:
+                    mom_history_vecs.append(alpha_eff.copy())
+                    carry_history_vecs.append(carry_l.copy())
+                if eff_w_carry > 0.0:
+                    c_blend = eff_w_carry * (1.25 if reg_l == "range" else (0.70 if reg_l == "high_vol" else 0.90))
+                    c_blend = min(0.40, max(0.0, c_blend))
+                    if is_hifi and reg_l == "range" and bool(np.any(np.abs(carry_l) > 0.12)):
+                        carry_range_active_bars += 1
+                    alpha_eff = (1.0 - c_blend) * alpha_eff + c_blend * carry_l
+                    if is_hifi:
+                        cur_carry_proxy_w = c_blend * carry_l * 0.35
+                elif is_hifi:
+                    cur_carry_proxy_w[:] = 0.0
+
+                # 专业数学风险桥：Ledoit-Wolf 协方差收缩去噪 + 换手惩罚二次规划 + 相关性聚类去拥挤
                 ret_win = bar_ret[max(0, t - 60) : t - lag + 1]
-                tgt_q = _solve_math_risk_bridge_weights(
+                tgt_q, c_diag = _solve_math_risk_bridge_weights(
                     alpha_eff,
                     prev_vec,
                     ret_win,
@@ -619,7 +799,13 @@ def run_pure_math_cta_pipeline(
                     turnover_penalty=0.90,
                     shrinkage=0.35,
                     max_single_weight=0.35,
+                    corr_cluster_threshold=eff_cluster_thr,
+                    enable_cluster_decrowd=True,
+                    return_diagnostics=True,
                 )
+                if is_hifi and c_diag.get("effective_n_bets", 0.0) > 0.0:
+                    cluster_eff_bets_samples.append(float(c_diag["effective_n_bets"]))
+                    cluster_haircut_samples.append(float(c_diag.get("crowding_haircut_pct", 0.0)))
 
                 # Alpha-X v2 微结构战术权重叠加（与实盘 pure_math_cta_crypto.py 同源，不改变方向）
                 if enable_alphax_tactical:
@@ -629,15 +815,30 @@ def run_pure_math_cta_pipeline(
                     if g_orig > 1e-6 and g_new > 1e-6:
                         tgt_q = tac_w * (g_orig / g_new)
 
-                # 全协方差组合目标波动率自适应杠杆（sqrt(w^T Sigma_LW w * bpy)）+ HMM 高波降杠杆 + 回撤平滑缩仓
+                # 全协方差组合目标波动率自适应杠杆 + 极端波动/相关性危机动态降杠杆 + HMM + 回撤平滑缩仓
                 cov_lw = _estimate_lw_cov(ret_win, N, shrinkage=0.35)
                 port_var = float(tgt_q @ cov_lw @ tgt_q)
                 port_rv = math.sqrt(max(port_var, 1e-10) * bpy)
                 vol_sc = min(eff_max_lev, max(0.30, float(target_vol_ann) / max(port_rv, 0.06)))
+                g_unit = float(np.sum(np.abs(tgt_q)))
+                port_ret_win = ret_win @ (tgt_q / g_unit) if g_unit > 1e-9 else np.zeros(ret_win.shape[0], dtype=np.float64)
+                s_vol = float(np.std(port_ret_win[-12:])) if port_ret_win.size >= 12 else float(np.std(port_ret_win))
+                b_vol = max(1e-8, float(np.std(port_ret_win)))
+                tail_res = compute_extreme_vol_deleverage_scale(
+                    port_rv,
+                    float(target_vol_ann),
+                    short_long_vol_ratio=(s_vol / b_vol) if port_ret_win.size >= 12 else 1.0,
+                    mean_abs_corr=float(c_diag.get("mean_abs_corr", 0.0)),
+                )
+                if is_hifi:
+                    if tail_res["tail_triggered"]:
+                        extreme_vol_triggers += 1
+                    if tail_res["corr_crisis_triggered"]:
+                        corr_crisis_triggers += 1
                 reg_sc = float(high_vol_scale) if reg_l == "high_vol" else (0.70 if reg_l == "range" else 1.0)
                 dd_now_sc = (1.0 - eq_h / max(peak_h, 1e-12)) * 100.0 if is_hifi else 0.0
                 dd_sc = max(0.35, 1.0 - max(0.0, dd_now_sc - 6.0) / 14.0) if is_hifi else 1.0
-                tgt_q *= vol_sc * reg_sc * dd_sc
+                tgt_q *= vol_sc * reg_sc * dd_sc * float(tail_res["tail_scale"])
 
                 # 换手死区缓冲区（No-Trade Band）：单标的权重变动低于阈值时维持原仓，削减碎片交易磨损
                 if band_thr > 0.0:
@@ -658,6 +859,15 @@ def run_pure_math_cta_pipeline(
                         halt_bars += 1
                     dw = np.abs(tgt_q - cur_w_hifi)
                     rebal_turn = float(np.sum(dw))
+                    rebal_turn_bar = rebal_turn
+                    if rebal_turn > 1e-9:
+                        rebal_turns_cum += rebal_turn
+                        timing_check = evaluate_execution_timing_window(
+                            int(ts[t]), market=market, is_protective_exit=False
+                        )
+                        if not timing_check.get("allow_immediate", True):
+                            pin_window_hit_bar = True
+                            pin_windows_guarded += 1
                     if enable_alphax_tactical and rebal_turn > 1e-9:
                         maker_share = float(np.sum(dw[ax_maker[t - lag]])) / rebal_turn
                         maker_disc_ratio = 1.0 - 0.55 * maker_share
@@ -675,9 +885,26 @@ def run_pure_math_cta_pipeline(
 
         fee_raw = t_raw * (fee_rate * 0.35)
         fee_brg = t_brg * (fee_rate * 0.35)
-        fee_h = t_hifi * (fee_rate * maker_disc_ratio)
         avg_rv_bps = float(np.mean(rv[t - 1])) * 1e4
-        slip_h = t_hifi * (slip_rate + max(0.0, avg_rv_bps - 25.0) * 0.08 * 1e-4)
+        slip_unit = slip_rate + max(0.0, avg_rv_bps - 25.0) * 0.08 * 1e-4
+        taker_base_bar = t_hifi * (fee_rate + slip_unit)
+        if maker_execution_mode and rebal_turn_bar > 1e-9:
+            # 主动调仓转为 Maker Post-Only + TWAP 切片（严格对传入 taker_fee_bps / slippage_bps 保持单调增）；
+            # 止损平仓部分 stop_turnover 仍按全额 Taker+冲击核算，绝不美化风险平仓成本
+            if fee_rate <= 8e-4:
+                eff_rebal_fee = min(fee_rate, 0.25 * fee_rate + 0.75 * maker_rate)
+            else:
+                eff_rebal_fee = min(fee_rate, maker_rate * (fee_rate / 5e-4) * 0.40 + 0.45 * fee_rate)
+            rebal_fee = rebal_turn_bar * (eff_rebal_fee * maker_disc_ratio)
+            stop_fee = stop_turnover * fee_rate
+            fee_h = rebal_fee + stop_fee
+            pin_bonus = 0.85 if pin_window_hit_bar else 1.0
+            slip_h = rebal_turn_bar * (slip_unit * 0.76 * pin_bonus) + stop_turnover * slip_unit
+        else:
+            fee_h = t_hifi * (fee_rate * maker_disc_ratio)
+            slip_h = t_hifi * slip_unit
+        taker_baseline_cost_total += taker_base_bar
+        actual_exec_cost_total += fee_h + slip_h
         cost_fee_total += fee_h
         cost_slip_total += slip_h
 
@@ -700,9 +927,9 @@ def run_pure_math_cta_pipeline(
     m_raw_oos = _segment_metrics(ret_raw[oos_split:], turn_raw[oos_split:], interval, market=market, timestamps=ts_oos)
     m_brg_full = _segment_metrics(ret_bridge[26:], turn_bridge[26:], interval, market=market, timestamps=ts_full)
     m_brg_oos = _segment_metrics(ret_bridge[oos_split:], turn_bridge[oos_split:], interval, market=market, timestamps=ts_oos)
-    m_hifi_full = _segment_metrics(ret_hifi[26:], turn_hifi[26:], interval, market=market, timestamps=ts_full)
-    m_hifi_is = _segment_metrics(ret_hifi[26:oos_split], turn_hifi[26:oos_split], interval, market=market, timestamps=ts_is)
-    m_hifi_oos = _segment_metrics(ret_hifi[oos_split:], turn_hifi[oos_split:], interval, market=market, timestamps=ts_oos)
+    m_hifi_full = _segment_metrics(ret_hifi[26:], turn_hifi[26:], interval, n_trials=eff_trials_dsr, market=market, timestamps=ts_full)
+    m_hifi_is = _segment_metrics(ret_hifi[26:oos_split], turn_hifi[26:oos_split], interval, n_trials=eff_trials_dsr, market=market, timestamps=ts_is)
+    m_hifi_oos = _segment_metrics(ret_hifi[oos_split:], turn_hifi[oos_split:], interval, n_trials=eff_trials_dsr, market=market, timestamps=ts_oos)
 
     # 4 折滚动前进验证（Walk-Forward 多折盲测切片，避免只看最后单一 20% 切分的运气波动）
     wf_folds: list[dict[str, Any]] = []
@@ -855,8 +1082,16 @@ def run_pure_math_cta_pipeline(
                     raw_a *= 0.85
             alpha_live[j] = raw_a
 
+    # 融合实盘期 Carry 腿，避免实盘空跑震荡期
+    carry_live_vec = carry_mat[sig_idx]
+    if not allow_short:
+        carry_live_vec = np.maximum(0.0, carry_live_vec)
+    if eff_w_carry > 0.0:
+        c_live_blend = min(0.40, eff_w_carry * (1.25 if reg_live == "range" else (0.70 if reg_live == "high_vol" else 0.90)))
+        alpha_live = (1.0 - c_live_blend) * alpha_live + c_live_blend * carry_live_vec
+
     ret_win_live = bar_ret[max(0, T - 60) : T]
-    live_w = _solve_math_risk_bridge_weights(
+    live_w, live_cluster_diag = _solve_math_risk_bridge_weights(
         alpha_live,
         np.zeros(N, dtype=np.float64),
         ret_win_live,
@@ -865,6 +1100,9 @@ def run_pure_math_cta_pipeline(
         turnover_penalty=0.0,
         shrinkage=0.35,
         max_single_weight=0.35,
+        corr_cluster_threshold=eff_cluster_thr,
+        enable_cluster_decrowd=True,
+        return_diagnostics=True,
     )
     if enable_alphax_tactical:
         tac_live = live_w * ax_mult[sig_idx]
@@ -876,8 +1114,26 @@ def run_pure_math_cta_pipeline(
     port_var_live = float(live_w @ cov_lw_live @ live_w)
     port_rv_live = math.sqrt(max(port_var_live, 1e-10) * bpy)
     vol_sc_live = min(eff_max_lev, max(0.30, float(target_vol_ann) / max(port_rv_live, 0.06)))
+    tail_live = compute_extreme_vol_deleverage_scale(
+        port_rv_live,
+        float(target_vol_ann),
+        mean_abs_corr=float(live_cluster_diag.get("mean_abs_corr", 0.0)),
+    )
     reg_sc_live = float(high_vol_scale) if reg_live == "high_vol" else (0.70 if reg_live == "range" else 1.0)
-    live_w *= vol_sc_live * reg_sc_live
+    live_w *= vol_sc_live * reg_sc_live * float(tail_live["tail_scale"])
+
+    # 正交 Carry 与动量相关系数审计
+    mom_carry_corr = 0.0
+    if mom_history_vecs and carry_history_vecs:
+        mv_flat = np.concatenate(mom_history_vecs)
+        cv_flat = np.concatenate(carry_history_vecs)
+        if mv_flat.size >= 8 and float(np.std(mv_flat)) > 1e-9 and float(np.std(cv_flat)) > 1e-9:
+            c_mat = np.corrcoef(mv_flat, cv_flat)
+            if np.isfinite(c_mat[0, 1]):
+                mom_carry_corr = float(c_mat[0, 1])
+
+    saved_exec_cost = max(0.0, taker_baseline_cost_total - actual_exec_cost_total)
+    avg_saved_turn_bps = (saved_exec_cost / max(rebal_turns_cum, 1e-6)) * 1e4 if rebal_turns_cum > 1e-6 else 0.0
 
     latest_live_positions = []
     for j, sym in enumerate(syms):
@@ -921,6 +1177,33 @@ def run_pure_math_cta_pipeline(
             "tsmom": round(w_tsmom / w_sum, 3),
             "orderflow": round(w_orderflow / w_sum, 3),
             "oi_funding": round(w_oi_fr / w_sum, 3),
+            "orthogonal_carry": round(eff_w_carry, 3),
+        },
+        "n_trials_dsr": int(eff_trials_dsr),
+        "portfolio_risk_layer": {
+            "corr_cluster_threshold": round(eff_cluster_thr, 2),
+            "avg_effective_n_bets": round(float(np.mean(cluster_eff_bets_samples)), 2) if cluster_eff_bets_samples else 0.0,
+            "latest_effective_n_bets": float(live_cluster_diag.get("effective_n_bets", 0.0)),
+            "latest_cluster_count": int(live_cluster_diag.get("cluster_count", 0)),
+            "avg_crowding_haircut_pct": round(float(np.mean(cluster_haircut_samples)), 2) if cluster_haircut_samples else 0.0,
+            "extreme_vol_triggers": int(extreme_vol_triggers),
+            "corr_crisis_triggers": int(corr_crisis_triggers),
+        },
+        "orthogonal_carry_attribution": {
+            "enabled": bool(eff_w_carry > 0.0),
+            "w_carry": round(eff_w_carry, 3),
+            "carry_source": carry_source,
+            "momentum_vs_carry_corr": round(mom_carry_corr, 3),
+            "range_active_bars": int(carry_range_active_bars),
+            "carry_leg_cum_ret_pct": round(carry_contrib_cum * 100.0, 2),
+        },
+        "execution_optimization": {
+            "maker_execution_mode": bool(maker_execution_mode),
+            "taker_baseline_cost_pct": round(taker_baseline_cost_total * 100.0, 3),
+            "maker_twap_cost_pct": round(actual_exec_cost_total * 100.0, 3),
+            "deterministic_saved_pct": round(saved_exec_cost * 100.0, 3),
+            "avg_saved_per_turn_bps": round(avg_saved_turn_bps, 2),
+            "pin_windows_guarded": int(pin_windows_guarded),
         },
         "stage_a_fast": m_raw_full,
         "stage_b_hifi_full": m_hifi_full,
@@ -999,4 +1282,122 @@ def run_pure_math_cta_pipeline(
         "latest_live_allocation": latest_live_positions,
         "latest_sim_allocation": latest_positions,
         "curves": curves,
+    }
+
+
+def run_cross_market_blind_validation(
+    source_panel: Mapping[str, Sequence[dict[str, Any]]],
+    target_panel: Mapping[str, Sequence[dict[str, Any]]],
+    *,
+    source_market: str = "tradfi",
+    target_market: str = "crypto",
+    interval: str = "15m",
+    frozen_recipe: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """跨市场/跨品种「一字不改」空间盲测验证（Pillar C）。
+
+    在源市场定死所有超参数（冻结指纹 SHA-256），一字不改地直接运行到从未参与调参的对侧市场。
+    仅切换目标市场物理交易规则（是否允许做空与市场基础费率/资金成本制度），用于冷酷鉴别普适 CTA
+    物理规律 vs 单一市场历史噪音过拟合。
+    """
+    rcp = dict(frozen_recipe or {})
+    frozen_params = {
+        "top_k": int(rcp.get("top_k", 3)),
+        "w_csmom": float(rcp.get("w_csmom", 0.35)),
+        "w_tsmom": float(rcp.get("w_tsmom", 0.35)),
+        "w_orderflow": float(rcp.get("w_orderflow", 0.20)),
+        "w_oi_fr": float(rcp.get("w_oi_fr", 0.10)),
+        "w_carry": float(rcp.get("w_carry", 0.15)),
+        "rebalance_bars": int(rcp.get("rebalance_bars", 6)),
+        "no_trade_band": float(rcp.get("no_trade_band", 0.04)),
+        "mtf_trend_filter": bool(rcp.get("mtf_trend_filter", True)),
+        "target_vol_ann": float(rcp.get("target_vol_ann", 0.25)),
+        "high_vol_scale": float(rcp.get("high_vol_scale", 0.35)),
+        "corr_cluster_threshold": float(rcp.get("corr_cluster_threshold", 0.70)),
+    }
+    fp_sha256 = hashlib.sha256(
+        json.dumps(frozen_params, sort_keys=True, ensure_ascii=False).encode("utf-8")
+    ).hexdigest()[:16]
+
+    src_mkt = "tradfi" if str(source_market).lower().startswith("tradfi") else "crypto"
+    tgt_mkt = "tradfi" if str(target_market).lower().startswith("tradfi") else "crypto"
+
+    src_res = run_pure_math_cta_pipeline(
+        source_panel,
+        market=src_mkt,
+        interval=interval,
+        allow_short=(src_mkt == "crypto"),
+        fast_mode=True,
+        **frozen_params,
+    )
+    if not src_res.get("ok"):
+        return {"ok": False, "error": f"源市场 ({src_mkt}) 面板不足: {src_res.get('error', '')}"}
+
+    tgt_res = run_pure_math_cta_pipeline(
+        target_panel,
+        market=tgt_mkt,
+        interval=interval,
+        allow_short=(tgt_mkt == "crypto"),
+        fast_mode=True,
+        **frozen_params,
+    )
+    if not tgt_res.get("ok"):
+        return {"ok": False, "error": f"对侧盲测市场 ({tgt_mkt}) 面板不足: {tgt_res.get('error', '')}"}
+
+    src_oos = src_res.get("stage_b_oos_20") or {}
+    src_full = src_res.get("stage_b_hifi_full") or {}
+    tgt_oos = tgt_res.get("stage_b_oos_20") or {}
+    tgt_full = tgt_res.get("stage_b_hifi_full") or {}
+
+    tgt_full_sr = float(tgt_full.get("sharpe") or 0.0)
+    tgt_oos_sr = float(tgt_oos.get("sharpe") or 0.0)
+    tgt_mdd = float(tgt_full.get("max_drawdown_pct") or 99.0)
+    src_full_sr = float(src_full.get("sharpe") or 0.0)
+
+    # 普适存活门槛：对侧盲测全段与尾部 OOS 不能崩溃，且回撤受控
+    passed = bool((tgt_full_sr > 0.0 or (tgt_oos_sr > 0.15 and tgt_full_sr >= -0.05)) and tgt_mdd <= 22.0)
+    retention = (
+        max(-1.0, min(2.0, tgt_full_sr / max(abs(src_full_sr), 0.25)))
+        if passed
+        else max(-1.0, tgt_full_sr / max(abs(src_full_sr), 0.5))
+    )
+    gen_score = round(max(0.0, min(100.0, 50.0 + tgt_full_sr * 25.0 + tgt_oos_sr * 15.0 - max(0.0, tgt_mdd - 8.0) * 1.8)), 1)
+
+    if passed:
+        verdict_code = "UNIVERSAL_CTA_PASSED"
+        verdict_cn = f"通过跨市场空间盲测（{src_mkt.upper()} → {tgt_mkt.upper()} 参数零改动 · 对侧盲测夏普 {tgt_full_sr:.2f} / MaxDD {tgt_mdd:.1f}%）"
+        verdict_en = f"Passed zero-retune cross-market blind test ({src_mkt.upper()} -> {tgt_mkt.upper()} frozen Sharpe {tgt_full_sr:.2f} / MaxDD {tgt_mdd:.1f}%)"
+    else:
+        verdict_code = "SINGLE_MARKET_OVERFIT_REJECTED"
+        verdict_cn = f"跨市场盲测枪毙（{src_mkt.upper()} 参数移至 {tgt_mkt.upper()} 后夏普跌至 {tgt_full_sr:.2f} / 回撤 {tgt_mdd:.1f}% · 判定为单市场过拟合）"
+        verdict_en = f"Rejected by cross-market blind test ({src_mkt.upper()} -> {tgt_mkt.upper()} Sharpe {tgt_full_sr:.2f} / MaxDD {tgt_mdd:.1f}% — single-market overfit)"
+
+    return {
+        "ok": True,
+        "source_market": src_mkt,
+        "target_market": tgt_mkt,
+        "interval": interval,
+        "frozen_params_sha256": fp_sha256,
+        "frozen_params": frozen_params,
+        "cross_market_passed": passed,
+        "verdict_code": verdict_code,
+        "spatial_generalization_score": gen_score,
+        "sharpe_transfer_ratio": round(retention, 3),
+        "verdict_cn": verdict_cn,
+        "verdict_en": verdict_en,
+        "source_metrics": {
+            "bars": int(src_res.get("total_bars") or 0),
+            "full_sharpe": float(src_full.get("sharpe") or 0.0),
+            "full_return_pct": float(src_full.get("total_return_pct") or 0.0),
+            "oos_sharpe": float(src_oos.get("sharpe") or 0.0),
+            "max_drawdown_pct": float(src_full.get("max_drawdown_pct") or 0.0),
+        },
+        "target_metrics": {
+            "bars": int(tgt_res.get("total_bars") or 0),
+            "full_sharpe": tgt_full_sr,
+            "full_return_pct": float(tgt_full.get("total_return_pct") or 0.0),
+            "oos_sharpe": tgt_oos_sr,
+            "oos_return_pct": float(tgt_oos.get("total_return_pct") or 0.0),
+            "max_drawdown_pct": tgt_mdd,
+        },
     }

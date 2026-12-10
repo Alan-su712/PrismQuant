@@ -1,9 +1,9 @@
-# PrismQuant v0.13.0 — 数据说明与 PIT 防泄漏边界
+# PrismQuant v0.20.0 — 数据说明与 PIT 防泄漏边界
 
 > [<- 返回首页](../README_ZH_CN.md) | [English](DATA_SPECIFICATION.md) · **简体中文**  
 > 关联文档：[资产与模块盘点](ASSET_INVENTORY_ZH.md) · [快速开始指南](QUICK_START_ZH.md) · [历史数据层验收](research/DATA_LAYER_ACCEPTANCE.md) · [撮合真实性说明](EXECUTION_REALISM.md) · [声明与证据账本](CLAIMS_ZH.md)
 
-本文档完整说明 **PrismQuant v0.13.0** 的本地数据仓表结构、L0–L3 数据富度分级与近似口径披露、Point-in-Time（PIT）防未来函数守卫、合成演示数据隔离红线、SQLite WAL 事件索引与本地零遥测隐私边界。
+本文档完整说明 **PrismQuant v0.20.0** 的本地数据仓表结构、L0–L3 数据富度分级与近似口径披露、Point-in-Time（PIT）防未来函数守卫、合成演示数据隔离红线、SQLite WAL 事件索引与本地零遥测隐私边界。
 
 ---
 
@@ -97,17 +97,16 @@ PrismQuant 所有运行与研究数据均严格留在本地磁盘，划分为三
 
 ## 4. Point-in-Time（PIT）守卫、历史样本封口与防泄漏红线
 
-### 4.1 AST 编译期与运行期双锁 `PitGate(lag >= 1)`
+### 4.1 动态股池无前视筛选与缩水夏普审计
 
-在 `quant_system/tradfi_kernel/ast_engine.py` 中：
+在 `quant_system/strategy/dynamic_universe.py` 与 `quant_system/research_os/overfit_metrics.py` 中：
 
-- 所有因子表达式通过 Python 标准库 `ast` 安全白名单解析（零 `eval()` / `exec()`）；
-- `PitGate(expr, lag_bars=1)` 在**编译期**（`OperatorSpec.min_values = (1,)`）与**运行期**（`_op_pit_gate` 对 `lag < 1` 直接抛出 `ValueError`）双重拒绝零滞后与前视引用，并自动向上递归推导 `required_lookback`；
-- 回归测试锁定于 `tests/quant_system/test_audit_credibility_fixes.py::test_pit_gate_rejects_zero_lag`。
+- 动态选池与截面排序严格基于截至 `t` 时刻的已收盘前缀序列执行，并内置持仓保留连续性规则（`resolve_active_dynamic_universe`），阻断幸存者偏差与前视泄漏；
+- 内置 Bailey & López de Prado 缩水夏普比率（`compute_deflated_sharpe_ratio`）与邻域参数高原稳健度（`score_parameter_plateau`），统一惩戒多重试错偏差。
 
 ### 4.2 `<= 2024-12-31` 历史样本封口守卫与封存 `holdout/`
 
-在 `research/data_layer/guard.py` 中：
+在 `quant_system/data/pit_guard.py` 中：
 
 - 硬编码样本上界常量：`SAMPLE_END = date(2024, 12, 31)`；
 - **Fail-Closed 越界异常（`OutOfRange`）**：凡 Parquet 文件（`ensure_parquet_max`、`ensure_glob_max`）、CSV 事件表（`ensure_csv_dates`）、价格数据集（`ensure_price_dataset`）或 SEC `companyfacts` 财报 JSON（`assert_payload_dates`，同时校验 `end` 与 `filed`）中出现晚于 `2024-12-31` 的日期，加载器**立即抛出 `OutOfRange` 中断执行**，严禁静默过滤截断后继续运行；

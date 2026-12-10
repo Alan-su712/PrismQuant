@@ -7,17 +7,14 @@
 from __future__ import annotations
 
 import io
-import sys
 import urllib.request
 from datetime import date
 from pathlib import Path
 
 import pandas as pd
 
-from quant_system.backtest.pit_momentum_audit import SAMPLE_END
+from quant_system.data.pit_guard import SAMPLE_END, ensure_parquet_max
 from quant_system.paths import ROOT
-
-sys.path.insert(0, str(ROOT / "research"))
 
 CBOE_DIR = ROOT / "data_clean" / "pre2025" / "cboe"
 CBOE_PARQUET = CBOE_DIR / "cboe_vol_pre2025.parquet"
@@ -66,8 +63,6 @@ def fetch_and_seal_cboe_pre2025(output_path: Path = CBOE_PARQUET, max_date: date
 
 def load_cboe_vol_pre2025(path: Path = CBOE_PARQUET) -> pd.DataFrame:
     """加载已封口的 CBOE 波动率数据（<= 2024-12-31），强校验日期上限。"""
-    from data_layer.guard import ensure_parquet_max
-
     if not path.exists():
         fetch_and_seal_cboe_pre2025(path)
     ensure_parquet_max(path, "date", SAMPLE_END)

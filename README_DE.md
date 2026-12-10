@@ -292,7 +292,7 @@ Entwickelt für Ingenieure, die deterministische Alpha-Engines, eigene Risiko-Ov
    - Verteilen Sie proprietäre oder Community-Erweiterungen als eigenständige Python-Pakete über `[project.entry-points."prismquant.plugins"]` in Ihrer eigenen `pyproject.toml`.
 2. **Core-Registries, Read-Only-Risiko-Overlays & Queue-Mikrostruktur-Simulation erweitern**
    - **US-Aktien**: Registrieren Sie rein kausale `target_fn(bars, held) -> dict[str, float]`-Strategien in [`quant_system/strategy/registry.py`](quant_system/strategy/registry.py) (`StrategySpec`) oder komponieren Sie schreibgeschützte mathematische Risikoventile nach dem Vorbild von [`quant_system/strategy/lab_risk_overlay.py`](quant_system/strategy/lab_risk_overlay.py) (RMT Fisher-Rao / 10D-Mannigfaltigkeit / OPRA GEX & SEC 8-K / Chronos Cascade Guard);
-   - **Krypto- & MFT-Research**: Binden Sie direkt an [`cta_engine.py`](quant_system/research_os/cta_engine.py) × [`ConvexityExecutionFSM`](quant_system/prism_core/alpha_x/execution_fsm.py) an und stresstesten Sie Latenzsensitivität sowie Maker-Queue-Fills über [`queue_sim_engine.py`](quant_system/prism_core/pulse_kernel/queue_sim_engine.py) (strikte Price-Time-Priority) + [`two_stage_sim.py`](quant_system/research_os/two_stage_sim.py).
+   - **Krypto- & MFT-Research**: Binden Sie direkt an [`cta_engine.py`](quant_system/research_os/cta_engine.py) × [`ConvexityExecutionFSM`](quant_system/prism_core/alpha_x/execution_fsm.py) an und stresstesten Sie Latenzsensitivität sowie Maker-Queue-Fills über [`queue_sim.py`](quant_system/prism_core/alpha_x/queue_sim.py) (strikte Price-Time-Priority) + [`two_stage_sim.py`](quant_system/research_os/two_stage_sim.py).
 3. **Verbindliche Engineering- & Statistik-CI-Pipeline**
    ```bash
    python scripts/check_module_contracts.py                               # 254-Module-AST-Schichtvertrag (0 Verstöße)
@@ -320,7 +320,7 @@ Einzelpersonen können HFT-Firmen bei Co-Location-FPGAs oder millionenteuren Sat
 
 Die meisten Quant-Repositories löschen gescheiterte Experimente und polieren eine einzelne Kurve für GitHub-Sterne. Wir veröffentlichen unser Falsifikationsarchiv ungeschminkt:
 
-- [`research/data_layer/guard.py`](research/data_layer/guard.py) verriegelt den DuckDB-Loader physisch auf `<= 2024-12-31`; jeder Zugriffsversuch auf versiegelte Holdout-Daten ab `2025+` wirft sofort einen Fehler.
+- [`quant_system/data/pit_guard.py`](quant_system/data/pit_guard.py) verriegelt den DuckDB-Loader physisch auf `<= 2024-12-31`; jeder Zugriffsversuch auf versiegelte Holdout-Daten ab `2025+` wirft sofort einen Fehler.
 - [`docs/research/STRATEGY_LIBRARY.md`](docs/research/STRATEGY_LIBRARY.md) und [`falsification_ledger.json`](docs/research/falsification_ledger.json) dokumentieren 7,974 Zeilen vorregistrierter Experimente über Momentum, SEC-PIT-Fundamentaldaten, 9 Runden strikt bereinigten kausalen ML, 1.76M Form-4-Meldungen und 6 Optionsstrategien. Nach 6 statistischen Prüfgates und Deflated-Sharpe-Ratio-(DSR)-Strafen überlebten **0/35 Strategien** (0 von 35).
 - Über 24 MB aufgezeichneter Polymarket-L2-Orderbücher und 659 reale Abrechnungen haben wir nachgewiesen, dass die virale „Binance-Spot-vs.-5-Minuten-Prognosemarkt-Arbitrage“ eine negative Gewinnerwartung hat (die 60s-Chainlink-TWAP-Abrechnung erzeugt bereits vor dynamischen Gebühren und Adverse Selection eine Einzelpunkt-Fehlbepreisungsrate von `8.74%`), und die Strategie auf Slow-Event-Market-Making sowie Options-Volatilitätsflächen umgestellt.
 
@@ -372,7 +372,7 @@ PrismQuant konzentriert 100 % seiner Entwicklungsarbeit auf globale Märkte mit 
 
 ## Dokumentation
 
-- **Kernhandbücher (v0.13.0 · EN / ZH)**: [Asset Inventory (`docs/ASSET_INVENTORY.md`)](docs/ASSET_INVENTORY.md) · [Quick Start (`docs/QUICK_START.md`)](docs/QUICK_START.md) · [Data Specification (`docs/DATA_SPECIFICATION.md`)](docs/DATA_SPECIFICATION.md) · [Agent Integration (`docs/AGENT_INTEGRATION.md`)](docs/AGENT_INTEGRATION.md) · [Disclaimer (`docs/DISCLAIMER.md`)](docs/DISCLAIMER.md) · [Data Sources (`docs/DATA_SOURCES.md`)](docs/DATA_SOURCES.md)
+- **Kernhandbücher (v0.20.0 · EN / ZH)**: [Asset Inventory (`docs/ASSET_INVENTORY.md`)](docs/ASSET_INVENTORY.md) · [Quick Start (`docs/QUICK_START.md`)](docs/QUICK_START.md) · [Data Specification (`docs/DATA_SPECIFICATION.md`)](docs/DATA_SPECIFICATION.md) · [Agent Integration (`docs/AGENT_INTEGRATION.md`)](docs/AGENT_INTEGRATION.md) · [Disclaimer (`docs/DISCLAIMER.md`)](docs/DISCLAIMER.md) · [Data Sources (`docs/DATA_SOURCES.md`)](docs/DATA_SOURCES.md)
 
 - [Architektur-Whitepaper (`ARCHITECTURE.md`)](ARCHITECTURE.md) · [Industrial Quant Blueprint (`docs/INDUSTRIAL_QUANT_BLUEPRINT.md`)](docs/INDUSTRIAL_QUANT_BLUEPRINT.md)
 - [Sicherheit & PrismVault (`SECURITY.md`)](SECURITY.md) · [Plugin-SDK (`docs/PLUGIN_SDK.md`)](docs/PLUGIN_SDK.md) · [Plugin-Sandbox (`docs/SANDBOX.md`)](docs/SANDBOX.md) · [Plugin-Berechtigungen (`docs/PLUGIN_SECURITY.md`)](docs/PLUGIN_SECURITY.md) · [Modul-Schichtverträge (`docs/MODULE_CONTRACTS.md`)](docs/MODULE_CONTRACTS.md)

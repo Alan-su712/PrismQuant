@@ -2,7 +2,7 @@
 
 > [English](DISCLAIMER.md) | **简体中文** | [返回中文主页](../README_ZH_CN.md)
 >
-> **适用范围**：PrismQuant `v0.13.0` 及其全部源代码、CLI 命令行工具、网页监控看板、插件框架、脚本与技术文档。
+> **适用范围**：PrismQuant `v0.20.0` 及其全部源代码、CLI 命令行工具、网页监控看板、插件框架、脚本与技术文档。
 > **开源协议**：[Apache License 2.0](../LICENSE)
 
 ---

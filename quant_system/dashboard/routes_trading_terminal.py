@@ -144,6 +144,7 @@ def handle_trading_terminal_post(handler: Any, srv: Any, path: str, body: dict[s
                 mode=str(body.get("mode", "paper")),
                 live_confirmed=bool(body.get("live_confirmed", False)),
                 confirm_symbol=str(body.get("confirm_symbol", "")),
+                fast_order=bool(body.get("fast_order", False)),
             )
             handler._send_json(res, st)
             return True

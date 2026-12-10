@@ -359,7 +359,7 @@ def _system_info(
         and any(k in masked_idx for k in venue_secret_keys)
     )
 
-    from quant_system.prism_core.exchanges.registry import get_exchange_profile, list_exchange_profiles
+    from quant_system.venues.perps.registry import get_exchange_profile, list_exchange_profiles
 
     ex_prof = get_exchange_profile(rt_cfg.venue)
     sess_info = dict(next_session_info(session_mode=getattr(rt_cfg, "us_session_mode", "23h")))
@@ -369,8 +369,8 @@ def _system_info(
 
     return {
         "brand_name": "PrismQuant",
-        "version": "0.13.0",
-        "version_display": "v0.13.0",
+        "version": "0.20.0",
+        "version_display": "v0.20.0",
         "ui_mode": rt_cfg.ui_mode,
         "language": rt_cfg.language,
         "dashboard_poll_seconds": rt_cfg.dashboard_poll_seconds,
@@ -450,12 +450,11 @@ def _genome_to_experimental_v45(raw: dict) -> dict | None:
     )
     top_forms = raw.get("top_formulas") if isinstance(raw.get("top_formulas"), list) else []
     if not top_forms and sym_raw and orgs:
-        try:
-            from quant_system.experimental.self_evolving_sym import SelfEvolvingSymbolicEngine
-
-            top_forms = SelfEvolvingSymbolicEngine.from_dict(sym_raw).top_formulas(k=3)
-        except Exception:  # noqa: BLE001
-            top_forms = []
+        top_forms = sorted(
+            [o for o in orgs if isinstance(o, dict)],
+            key=lambda o: float(o.get("ema_ic") or o.get("fitness") or 0.0),
+            reverse=True,
+        )[:3]
     top_formula = str(
         raw.get("top_formula")
         or (top_forms[0].get("formula") if top_forms and isinstance(top_forms[0], dict) else "")

@@ -205,8 +205,8 @@ def test_precision_micro_snipe_30x_40x_corridor_and_bybit_okx_parity(tmp_path: P
     from quant_system.prism_core.alpha_x.execution_fsm import ConvexityExecutionFSM
     from quant_system.prism_core.alpha_x.feature_bus import MultiTimeframeFeatures
     from quant_system.prism_core.alpha_x.regime_router import AlphaXSignal, route_regime_signal
-    from quant_system.prism_core.exchanges.bybit_adapter import BybitOmniAdapter
-    from quant_system.prism_core.exchanges.okx_adapter import OKXOmniAdapter
+    from quant_system.venues.perps.bybit_perp import BybitOmniAdapter
+    from quant_system.venues.perps.okx_perp import OKXOmniAdapter
 
     # 1) 体制 0 PRECISION_MICRO_SNIPE：极窄点差 + 低波动紧挤压 + 多周期强共振
     feat = MultiTimeframeFeatures(

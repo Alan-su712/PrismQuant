@@ -699,6 +699,45 @@ class TradingTerminalService:
                         quote_time_ms = q_num if q_num > 10_000_000_000 else q_num * 1000
                     except Exception:
                         pass
+
+                # 优先合并 Schwab extended 23H 盘前/盘后/夜盘实时盘口（修复夜盘时段 quote 停留在盘后 19:59 ET 冻结价的问题）
+                ext_node = node.get("extended") if isinstance(node.get("extended"), dict) else {}
+                has_ext_live = False
+                if ext_node:
+                    ext_bid = float(ext_node.get("bidPrice") or ext_node.get("bid") or 0.0)
+                    ext_ask = float(ext_node.get("askPrice") or ext_node.get("ask") or 0.0)
+                    ext_last = float(ext_node.get("lastPrice") or ext_node.get("mark") or 0.0)
+                    ext_qt_ms = 0
+                    raw_ext_qt = ext_node.get("quoteTime") or ext_node.get("tradeTime")
+                    if raw_ext_qt is not None:
+                        try:
+                            eq_num = int(float(raw_ext_qt))
+                            ext_qt_ms = eq_num if eq_num > 10_000_000_000 else eq_num * 1000
+                        except Exception:
+                            ext_qt_ms = 0
+                    has_ext_live = bool(ext_bid > 0 and ext_ask > 0) or ext_last > 0
+                    use_ext = has_ext_live and (
+                        (ext_qt_ms > 0 and ext_qt_ms > quote_time_ms)
+                        or (bid <= 0 or ask <= 0)
+                    )
+                    if use_ext:
+                        if ext_bid > 0:
+                            bid = ext_bid
+                        if ext_ask > 0:
+                            ask = ext_ask
+                        if ext_last > 0:
+                            last = ext_last
+                        elif bid > 0 and ask > 0:
+                            last = (bid + ask) * 0.5
+                        if float(ext_node.get("bidSize") or 0.0) > 0:
+                            bid_size = float(ext_node.get("bidSize") or 0.0)
+                        if float(ext_node.get("askSize") or 0.0) > 0:
+                            ask_size = float(ext_node.get("askSize") or 0.0)
+                        if float(ext_node.get("lastSize") or 0.0) > 0:
+                            last_size = float(ext_node.get("lastSize") or 0.0)
+                        if ext_qt_ms > 0:
+                            quote_time_ms = ext_qt_ms
+
                 day_stats = {
                     "open": float(q.get("openPrice") or 0.0),
                     "high": float(q.get("highPrice") or 0.0),
@@ -711,12 +750,6 @@ class TradingTerminalService:
                 if bid > 0 or ask > 0 or last > 0:
                     feed_source = "schwab_l1_live"
                     st_low = security_status.lower()
-                    ext_node = node.get("extended") if isinstance(node.get("extended"), dict) else {}
-                    has_ext_live = bool(
-                        ext_node
-                        and float(ext_node.get("bidPrice") or 0.0) > 0
-                        and float(ext_node.get("askPrice") or 0.0) > 0
-                    )
                     if "halt" in st_low or ("closed" in st_low and not has_ext_live):
                         market_session = "closed"
                     else:
@@ -854,6 +887,23 @@ class TradingTerminalService:
             )
 
         q_ms = int(quote_time_ms if quote_time_ms is not None else int(time.time() * 1000))
+        if (
+            feed_source != "offline_reference"
+            and last > 0
+            and (not recent_trades or q_ms > int(recent_trades[0].get("ts_ms") or 0) + 1000)
+        ):
+            ref_prev = float(recent_trades[0]["price"]) if recent_trades else regular_close
+            recent_trades.insert(
+                0,
+                {
+                    "price": round(last, dec),
+                    "amount": round(max(0.0, last_size), 2),
+                    "side": "buy" if last >= (ref_prev or last) else "sell",
+                    "time": _fmt_hhmmss(q_ms),
+                    "ts_ms": q_ms,
+                },
+            )
+            recent_trades = recent_trades[:16]
         reg_px = round(regular_close, dec) if regular_close > 0 else round(last, dec)
         return {
             "symbol": symbol,
@@ -1403,6 +1453,7 @@ class TradingTerminalService:
         mode: str = "paper",
         live_confirmed: bool = False,
         confirm_symbol: str = "",
+        fast_order: bool = False,
     ) -> tuple[int, dict[str, Any]]:
         m = _norm_market(market)
         sym = _norm_symbol(symbol, m)
@@ -1500,6 +1551,7 @@ class TradingTerminalService:
                             "qty": qty,
                             "price": ref_px,
                             "feed_source": feed_src,
+                            "fast_order": bool(fast_order),
                             "order_id": live_res.get("order_id", ""),
                         },
                     )

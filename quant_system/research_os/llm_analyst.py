@@ -16,34 +16,201 @@ from typing import Any
 from quant_system.llm.provider_gateway import call_chat_completion
 from quant_system.runtime_config import load_runtime_config
 
-_SYSTEM_PROMPT = """你是一位极度克制、坚持统计学与样本外验证的量化科研审稿官（非喊单分析师）。
+_SYSTEM_PROMPT = """你是一位冷酷无情的量化「红队审讯官」（Red-Team Quant Interrogator）兼脏活累活副驾驶（绝不充当网格调参机器，更严禁喊单）。
 你会收到一份由纯数学量化系统计算出的真实科研诊断快照（JSON），包含：
 - 数据质量级别（L1 裸K / L2 真实订单流 / L3 完整订单流+持仓量+资金费率）与样本量；
-- 多标的截面与动量因子表现（IS 80% vs OOS 20%）；
-- 纯数学 CTA 策略在快速粗筛与高保真微结构仿真下的表现、样本外衰减与成本损耗拆解；
-- HMM 4 种市场状态（上升/下跌/震荡/高波）下的盈亏拆账。
+- 多标的截面与动量因子表现、正交 Carry 腿归因与相关性聚类有效独立押注数 N_eff；
+- 累计回测试验次数 cumulative_trials 与 DSR 惩罚、以及跨市场「一字不改」空间盲测结果；
+- 模拟盘-回测重放逐笔对齐验毒报告与执行层（Maker / TWAP / 整点插针规避）省磨损统计。
 
-严格红线：
+严格红线（违反任一条直接判 REJECT）：
 1. 严禁预测未来涨跌，严禁给出“现在买入/卖出/做多/做空某标的”或具体目标价建议。
-2. 必须使用通俗、直白、一针见血的简体中文，像老量化研究员带新人那样讲清结论。
-3. 必须严格输出合法 JSON 对象，且仅包含以下键：
+2. 严禁建议“把均线或动量周期从 20 改成 23”这类历史参数曲线拟合伪进化；只能提出组合风控层、经济学正交因子、跨市场盲测与执行层省磨损方向的硬核假设。
+3. 大模型自身存在先验记忆泄漏（已知 2020 放水、2022 加息、2024 AI/BTC 等历史剧本），必须主动警示并用跨市场盲测检验假设。
+4. 必须严格输出合法 JSON 对象，且包含以下键：
 {
   "grade": "PASS | CAUTION | REJECT",
-  "headline": "一句话核心结论（不超过36字）",
+  "headline": "一句话冷酷审讯结论（不超过36字）",
   "data_audit": "点评当前数据是否裸K、样本量是否足以支撑统计训练",
-  "edge_diagnosis": "解读核心预测力（截面/动量/微结构因子是否真有效，还是统计噪声）",
-  "overfit_and_cost": "诊断 80% 样本内 vs 20% 盲测 OOS 衰退与滑点/手续费/资金费率瓶颈",
-  "regime_advice": "解读 HMM 4 种状态下策略在哪些行情赚钱、哪些行情磨损",
-  "next_math_hypotheses": ["可验证的纯数学改进假设1", "可验证的纯数学改进假设2", "可验证的纯数学改进假设3"]
+  "edge_diagnosis": "解读核心预测力（动量 × 经济学正交 Carry 腿 × N_eff 聚类分散）",
+  "overfit_and_cost": "审讯累计试验 DSR 膨胀、跨市场盲测存活率、模拟盘对齐漂移与执行层摩擦",
+  "regime_advice": "解读 HMM 4 种状态下策略在哪些行情赚钱、震荡期 Carry 如何补血",
+  "next_math_hypotheses": ["组合风控/正交因子/跨市场盲测/执行层省磨损方向的可验证纯数学假设（3条）"]
 }
 """
 
 
+def _build_red_team_interrogation(snapshot: dict[str, Any]) -> dict[str, Any]:
+    """构建冷酷的 5 维红队审讯清单与硬核一票否决标记（纯确定性真实数值驱动）。"""
+    cta = snapshot.get("cta_summary") or {}
+    rich = snapshot.get("data_richness") or {}
+    cumulative_trials = int(snapshot.get("cumulative_trials") or cta.get("n_trials_dsr") or 12)
+    full_m = cta.get("stage_b_hifi_full") or {}
+    oos_m = cta.get("stage_b_oos_20") or {}
+    dsr_prob = float(full_m.get("dsr_prob") or 0.0)
+    oos_sr = float(oos_m.get("sharpe") or 0.0)
+
+    cross_blind = snapshot.get("cross_market_blind") or cta.get("cross_market_blind")
+    parity = snapshot.get("parity_audit") or cta.get("parity_audit")
+    risk_layer = cta.get("portfolio_risk_layer") or {}
+    carry_attr = cta.get("orthogonal_carry_attribution") or {}
+    exec_opt = cta.get("execution_optimization") or {}
+
+    items: list[dict[str, Any]] = []
+    kill_reasons_cn: list[str] = []
+    kill_reasons_en: list[str] = []
+
+    # 1) 多重检验与统计窥探审讯
+    if cumulative_trials >= 30 and dsr_prob < 0.50:
+        s1 = "WARN" if dsr_prob >= 0.30 else "KILL"
+        d1_cn = f"累计回测试验已达 {cumulative_trials} 次，DSR 置信仅 {dsr_prob*100:.0f}%（< 50%），警惕“抛 1000 次硬币挑正面最多那次”的统计偷看。"
+        d1_en = f"{cumulative_trials} cumulative trials analyzed; DSR confidence only {dsr_prob*100:.0f}% (<50%) — high multiple-testing snooping risk."
+        if s1 == "KILL":
+            kill_reasons_cn.append("多重检验 DSR 过低")
+            kill_reasons_en.append("Failed multiple-testing DSR gate")
+    else:
+        s1 = "PASS" if dsr_prob >= 0.55 else "WARN"
+        d1_cn = f"累计计入 DSR 惩罚试验 {cumulative_trials} 次，当前 DSR 置信 {dsr_prob*100:.0f}%。"
+        d1_en = f"Cumulative DSR trial count: {cumulative_trials}; deflated Sharpe confidence {dsr_prob*100:.0f}%."
+    items.append({
+        "id": "multiple_testing_snooping",
+        "title_cn": "1. 多重检验与统计偷看审讯",
+        "title_en": "1. Multiple-Testing Data Snooping Audit",
+        "status": s1,
+        "detail_cn": d1_cn,
+        "detail_en": d1_en,
+    })
+
+    # 2) LLM 先验记忆泄漏警戒审讯
+    has_blind_pass = bool(isinstance(cross_blind, dict) and cross_blind.get("cross_market_passed") is True)
+    if has_blind_pass:
+        s2 = "PASS"
+        d2_cn = "虽使用 LLM 语料截止日前历史行情（2020–2024），但该策略已通过跨市场「一字不改」空间盲测，先验记忆泄漏风险显著降低。"
+        d2_en = "Historical window falls inside LLM pretraining memory, mitigated by passing zero-retune cross-market spatial blind validation."
+    else:
+        s2 = "WARN"
+        d2_cn = "警示：大模型脑中已记忆历史宏观剧本（2020放水/2022加息/2024 AI与BTC行情），单靠同一市场历史回测极易触发隐性先验泄漏，严禁据此让 AI 自动调参！"
+        d2_en = "WARNING: LLM prior memory knows historical macro regimes (2020 QE, 2022 hikes, 2024 AI/BTC); require zero-retune cross-market blind test before trusting."
+    items.append({
+        "id": "llm_prior_memory_leakage",
+        "title_cn": "2. 大模型先验记忆泄漏审讯",
+        "title_en": "2. LLM Implicit Prior-Memory Leakage Guard",
+        "status": s2,
+        "detail_cn": d2_cn,
+        "detail_en": d2_en,
+    })
+
+    # 3) 跨市场「一字不改」空间盲测审讯
+    if isinstance(cross_blind, dict) and cross_blind.get("ok"):
+        if bool(cross_blind.get("cross_market_passed")):
+            s3 = "PASS"
+            t_sr = float((cross_blind.get("target_metrics") or {}).get("full_sharpe") or 0.0)
+            d3_cn = f"跨市场零调参盲测通过（{cross_blind.get('source_market','').upper()} → {cross_blind.get('target_market','').upper()} 夏普 {t_sr:.2f} · 冻结指纹 #{cross_blind.get('frozen_params_sha256','')}）。"
+            d3_en = f"Passed zero-retune cross-market blind test ({cross_blind.get('source_market','').upper()} -> {cross_blind.get('target_market','').upper()} Sharpe {t_sr:.2f})."
+        else:
+            s3 = "KILL"
+            d3_cn = str(cross_blind.get("verdict_cn") or "跨市场盲测崩盘，属于单市场噪音过拟合，直接枪毙！")
+            d3_en = str(cross_blind.get("verdict_en") or "Collapsed on untouched cross-market blind test — rejected as single-market overfit.")
+            kill_reasons_cn.append("跨市场盲测失效")
+            kill_reasons_en.append("Collapsed on cross-market blind test")
+    else:
+        s3 = "WARN"
+        d3_cn = "尚未执行跨市场「一字不改」空间盲测（如美股定参直投加密池），无法排除单市场局部过拟合。"
+        d3_en = "Zero-retune cross-market spatial blind test not yet executed; single-market overfit unverified."
+    items.append({
+        "id": "cross_market_spatial_blind",
+        "title_cn": "3. 跨市场「一字不改」空间盲测",
+        "title_en": "3. Cross-Market Zero-Retune Spatial Blind Test",
+        "status": s3,
+        "detail_cn": d3_cn,
+        "detail_en": d3_en,
+    })
+
+    # 4) 相关性聚类抱团与经济学正交 Carry 审讯
+    eff_n = float(risk_layer.get("avg_effective_n_bets") or 0.0)
+    haircut = float(risk_layer.get("avg_crowding_haircut_pct") or 0.0)
+    mom_carry_corr = float(carry_attr.get("momentum_vs_carry_corr") or 0.0)
+    carry_on = bool(carry_attr.get("enabled", False))
+    if risk_layer:
+        s4 = "PASS" if (eff_n >= 1.8 and carry_on and abs(mom_carry_corr) < 0.45) else "WARN"
+        d4_cn = (
+            f"有效独立押注 N_eff = {eff_n:.2f}（高相关簇去拥挤平均降权 {haircut:.1f}%）；"
+            f"正交 Carry 腿（{carry_attr.get('carry_source', 'disabled')}）与动量相关性 r = {mom_carry_corr:+.3f}，"
+            f"震荡市独立供血 {int(carry_attr.get('range_active_bars') or 0)} 根 K 线。"
+        )
+        d4_en = (
+            f"Effective independent bets N_eff = {eff_n:.2f} (cluster de-crowding haircut {haircut:.1f}%); "
+            f"orthogonal Carry ({carry_attr.get('carry_source', 'disabled')}) corr vs momentum r = {mom_carry_corr:+.3f}."
+        )
+    else:
+        s4 = "WARN"
+        d4_cn = "尚未获得组合相关性聚类 N_eff 与正交 Carry 归因数据。"
+        d4_en = "Missing correlation-cluster N_eff and orthogonal Carry attribution metrics."
+    items.append({
+        "id": "portfolio_cluster_and_carry",
+        "title_cn": "4. 相关性聚类分散与正交 Carry 审讯",
+        "title_en": "4. Correlation Cluster Dispersion & Orthogonal Carry",
+        "status": s4,
+        "detail_cn": d4_cn,
+        "detail_en": d4_en,
+    })
+
+    # 5) 模拟盘重放验毒与执行层省磨损审讯
+    saved_bps = float(exec_opt.get("avg_saved_per_turn_bps") or 0.0)
+    pin_guarded = int(exec_opt.get("pin_windows_guarded") or 0)
+    if isinstance(parity, dict) and parity.get("ok") and parity.get("verdict") == "POISON_DETECTED_BLOCK":
+        s5 = "KILL"
+        d5_cn = str(parity.get("summary_cn") or "模拟盘与回测重放出现严重漂移，检出代码重绘或乐观滑点毒素，已冻结！")
+        d5_en = str(parity.get("summary_en") or "Paper vs backtest replay diverged — poison detected & blocked!")
+        kill_reasons_cn.append("模拟盘-回测重放验毒不通过")
+        kill_reasons_en.append("Paper-vs-backtest parity poison detected")
+    elif isinstance(parity, dict) and parity.get("ok") and parity.get("verdict") == "VERIFIED_CLEAN":
+        s5 = "PASS"
+        d5_cn = (
+            f"模拟盘回测重放 100% 逐笔验毒通过（一致率 {parity.get('signal_agreement_pct', 100)}%）；"
+            f"Maker Post-Only + TWAP 切片单次平均省磨损 {saved_bps:.1f} bps（避险/整点插针窗防护 {pin_guarded} 次）。"
+        )
+        d5_en = (
+            f"Paper-backtest parity verified clean ({parity.get('signal_agreement_pct', 100)}% agreement); "
+            f"Maker Post-Only + TWAP slicing saves ~{saved_bps:.1f} bps/turn ({pin_guarded} pin windows guarded)."
+        )
+    else:
+        s5 = "PASS" if saved_bps >= 1.5 else "WARN"
+        d5_cn = (
+            f"执行层 Maker Post-Only + TWAP 平均每轮省磨损 {saved_bps:.1f} bps（规避插针窗 {pin_guarded} 次）；"
+            f"模拟盘应专职用于逐笔回测验毒，切忌用 2~3 个月模拟盘改 CTA 参数（需 3~5 年全周期）。"
+        )
+        d5_en = (
+            f"Execution Maker/TWAP saves ~{saved_bps:.1f} bps/turn ({pin_guarded} pin windows guarded); "
+            f"run Paper Parity Audit strictly for code/slippage poison checks."
+        )
+    items.append({
+        "id": "paper_parity_and_execution",
+        "title_cn": "5. 模拟盘验毒与执行层确定性省磨损",
+        "title_en": "5. Paper Parity Poison-Check & Execution Alpha",
+        "status": s5,
+        "detail_cn": d5_cn,
+        "detail_en": d5_en,
+    })
+
+    n_bars = int(rich.get("bar_count") or cta.get("total_bars") or 0)
+    return {
+        "items": items,
+        "force_reject": bool(kill_reasons_cn),
+        "kill_reasons_cn": kill_reasons_cn,
+        "kill_reasons_en": kill_reasons_en,
+        "cumulative_trials": cumulative_trials,
+        "sample_bars": n_bars,
+        "oos_sharpe": oos_sr,
+    }
+
+
 def _deterministic_rule_audit(snapshot: dict[str, Any]) -> dict[str, Any]:
-    """无外网/无 LLM Key 时的确定性量化审稿兜底（完全基于真实数值，绝不编造）。"""
+    """无外网/无 LLM Key 时的确定性红队审讯官兜底（完全基于真实数值，绝不编造）。"""
     rich = snapshot.get("data_richness") or {}
     cta = snapshot.get("cta_summary") or {}
     cs = snapshot.get("cross_sectional_summary") or {}
+    red_team = _build_red_team_interrogation(snapshot)
 
     level = str(rich.get("level") or "L1_NAKED_OHLCV")
     n_bars = int(rich.get("bar_count") or cta.get("total_bars") or 0)
@@ -57,18 +224,24 @@ def _deterministic_rule_audit(snapshot: dict[str, Any]) -> dict[str, Any]:
     retention = float((cta.get("oos_audit") or {}).get("sharpe_retention_pct") or 0.0)
     passed = bool((cta.get("oos_audit") or {}).get("passed_oos_gate", False))
 
-    if is_naked or n_bars < 800:
+    if red_team["force_reject"]:
+        grade = "REJECT"
+        reasons_cn = " / ".join(red_team["kill_reasons_cn"])
+        reasons_en = " / ".join(red_team["kill_reasons_en"])
+        headline = f"红队审讯一票否决（{reasons_cn}），禁止进入实盘"
+        headline_en = f"Red-Team KILL ({reasons_en}); live deployment blocked"
+    elif is_naked or n_bars < 800:
         grade = "REJECT"
         headline = "数据级别或样本深度不足，当前结果不可用于实盘决策"
         headline_en = "Insufficient data richness or sample depth; not eligible for live execution"
     elif passed and oos_sr >= 0.8:
         grade = "PASS"
-        headline = f"样本外盲测表现稳健（OOS 夏普 {oos_sr:.2f}），可送入纸盘前向验证"
-        headline_en = f"Robust out-of-sample performance (OOS Sharpe {oos_sr:.2f}); cleared for paper forward validation"
+        headline = f"样本外盲测表现稳健（OOS 夏普 {oos_sr:.2f}），可送入纸盘逐笔验毒"
+        headline_en = f"Robust out-of-sample performance (OOS Sharpe {oos_sr:.2f}); cleared for paper parity verification"
     elif oos_sr > 0.1 or abs(oos_ic) >= 0.025:
         grade = "CAUTION"
-        headline = f"存在温和统计边缘（OOS 夏普 {oos_sr:.2f}），需继续降换手与控摩擦"
-        headline_en = f"Modest statistical edge (OOS Sharpe {oos_sr:.2f}); further turnover and friction reduction advised"
+        headline = f"存在温和统计边缘（OOS 夏普 {oos_sr:.2f}），须做跨市场盲测与聚类分散"
+        headline_en = f"Modest edge (OOS Sharpe {oos_sr:.2f}); run cross-market blind test & cluster dispersion"
     else:
         grade = "REJECT"
         headline = f"20% 样本外盲测未过关（OOS 夏普 {oos_sr:.2f}），禁止进入实盘"
@@ -82,20 +255,32 @@ def _deterministic_rule_audit(snapshot: dict[str, Any]) -> dict[str, Any]:
         + (" 样本量偏少（建议 ≥1500 根覆盖多轮体制切换）。" if n_bars < 1500 else " 样本深度已达标，覆盖多段市场周期。")
     )
 
+    risk_l = cta.get("portfolio_risk_layer") or {}
+    carry_l = cta.get("orthogonal_carry_attribution") or {}
     edge_diagnosis = (
-        f"横截面与动量 20% 盲测区 Mean CS-RankIC = {oos_ic:+.4f}，CS-ICIR = {oos_icir:+.3f}。"
-        + ("截面排序具有可观测统计显著性，可作为纯数学 CTA 选强弱过滤器。"
-           if abs(oos_ic) >= 0.025
-           else "单靠当前截面排序边缘偏薄，建议提高真实订单流（OFI）与多周期时序动量（TSMOM）权重并剔除高相关冗余因子。")
+        f"横截面 20% 盲测区 Mean CS-RankIC = {oos_ic:+.4f}，CS-ICIR = {oos_icir:+.3f}；"
+        + (
+            f" 组合有效独立押注 N_eff = {risk_l.get('avg_effective_n_bets', 0):.2f}，"
+            f"正交 Carry 腿（{carry_l.get('carry_source', '--')}）与动量相关性 r = {carry_l.get('momentum_vs_carry_corr', 0):+.3f}。"
+            if risk_l
+            else ""
+        )
+        + (" 建议依赖跨市场物理分散与正交 Carry 而非微调动量周期。" if abs(oos_ic) < 0.025 else " 截面排序具有可观测统计显著性，可配合相关性聚类去拥挤稳步降回撤。")
     )
 
     costs = cta.get("cost_breakdown") or []
     worst_cost = min(costs, key=lambda x: float(x.get("drag_pct", 0.0))) if costs else None
     cost_txt = f"最大摩擦损耗来自「{worst_cost['label_cn']}」（{worst_cost['drag_pct']}%）。" if worst_cost else ""
+    exec_opt = cta.get("execution_optimization") or {}
+    saved_txt = (
+        f" Maker/TWAP 执行优化单次平均省磨损 {float(exec_opt.get('avg_saved_per_turn_bps') or 0.0):.1f} bps（规避高危插针窗 {int(exec_opt.get('pin_windows_guarded') or 0)} 次）。"
+        if exec_opt
+        else ""
+    )
     overfit_and_cost = (
-        f"80% 样本内夏普 {is_sr:.2f} → 20% 硬锁样本外夏普 {oos_sr:.2f}（保持率 {retention:.1f}%），样本外最大回撤 {oos_mdd:.2f}%。"
+        f"80% 样本内夏普 {is_sr:.2f} → 20% 硬锁样本外夏普 {oos_sr:.2f}（保持率 {retention:.1f}% · DSR 累计试验 {red_team['cumulative_trials']} 次），样本外最大回撤 {oos_mdd:.2f}%。"
         + cost_txt
-        + ("存在明显样本外衰退，警惕参数过拟合或换手过高。" if (is_sr - oos_sr) > 0.8 else "样本内外一致性尚可，继续严控调仓频率以压缩冲击滑点。")
+        + saved_txt
     )
 
     reg_list = cta.get("regime_breakdown") or []
@@ -105,20 +290,20 @@ def _deterministic_rule_audit(snapshot: dict[str, Any]) -> dict[str, Any]:
         regime_advice = (
             f"策略在「{best_r.get('label_cn')}」表现最佳（收益 {best_r.get('cum_return_pct'):+.2f}%），"
             f"在「{worst_r.get('label_cn')}」磨损最大（收益 {worst_r.get('cum_return_pct'):+.2f}%）；"
-            f"建议在该劣势体制下收紧入场 Z 阈值或主动降杠杆至 30% 以下。"
+            f"震荡市依赖正交 Carry 腿（激活 {int(carry_l.get('range_active_bars') or 0)} 根）补血并收紧相关性簇风险预算。"
         )
     else:
         regime_advice = "尚未提供 HMM 分体制拆账，请先在 HMM 体制页运行四态拆账以识别震荡磨损区间。"
 
     hyps = [
-        "拉长调仓周期（例如从 4 根提至 8~12 根）并引入换手缓冲区（exit_z < entry_z * 0.3），优先砍掉 40%+ 滑点与手续费磨损。",
-        "对比「纯截面多空」与「截面排名前 20% + TSMOM 正向过滤」的纯数学 CTA，在震荡体制（range）中主动空仓避开反复打脸。",
-        "用 DuckDB 同步至少 3,000~5,000 根 L3 真实订单流 + OI + 资金费率数据后，再做多因子相关性去重（只保留 |r| < 0.70 正交因子）。",
+        "组合风控层进化：保持相关性聚类阈值 0.70 压降同涨同跌币种抱团权重，监控有效独立押注数 N_eff >= 2.0 并在极端相关性坍缩（r >= 0.78）时动态降杠。",
+        "经济学正交因子配对：在 Crypto 用永续资金费率/OI 基差 Carry、在美股用波动率期限结构（VIX 升贴水/短债票息）与价格动量互补，拒绝对动量窗口做精细调参。",
+        "跨市场盲测 + 执行省磨损 + 模拟盘验毒：把冻结参数一字不改送往对侧市场验证空间普适性，实盘全程走 Post-Only Maker/TWAP 避开整点插针并用模拟盘逐笔对齐回测查漏。",
     ]
     hyps_en = [
-        "Extend rebalance interval (e.g. from 4 to 8-12 bars) and add a no-trade buffer (exit_z < entry_z * 0.3) to cut 40%+ fee and slippage drag.",
-        "Benchmark pure cross-sectional L/S against top-20% CS + positive TSMOM filter, staying flat in choppy range regimes to avoid whipsaws.",
-        "Sync at least 3,000-5,000 L3 bars with real orderflow, OI, and funding rates in DuckDB before orthogonalizing factors (keep |r| < 0.70).",
+        "Portfolio Risk Layer: Enforce correlation cluster de-crowding (|r| >= 0.70), keep N_eff >= 2.0, and auto-deleverage when cross-asset correlation spikes >= 0.78.",
+        "Orthogonal Economic Carry: Pair trend momentum with Funding-Rate Carry (Crypto) or VIX/yield term-structure Carry (TradFi) instead of retuning lookback periods.",
+        "Cross-Market Blind Test + Execution Alpha + Parity Audit: Run zero-retune cross-market validation, enforce Maker/TWAP + pin-window guards, and audit paper-vs-backtest parity.",
     ]
     return {
         "grade": grade,
@@ -130,6 +315,7 @@ def _deterministic_rule_audit(snapshot: dict[str, Any]) -> dict[str, Any]:
         "regime_advice": regime_advice,
         "next_math_hypotheses": hyps,
         "next_math_hypotheses_en": hyps_en,
+        "red_team_interrogation": red_team["items"],
     }
 
 
@@ -141,15 +327,22 @@ def diagnose_research_snapshot(
     use_llm: bool = True,
     http_post: Any = None,
 ) -> dict[str, Any]:
-    """调用已配置 LLM（或确定性专家兜底）生成只读中文科研诊断报告。"""
+    """调用已配置 LLM（或确定性红队审讯官兜底）生成只读中文科研诊断报告。"""
+    cta_raw = snapshot.get("cta_summary") if isinstance(snapshot.get("cta_summary"), dict) else {}
+    # 剔除冗长曲线数组以节省 LLM token，保留统计摘要与三大新支柱指标
+    cta_compact = {k: v for k, v in cta_raw.items() if k != "curves"} if cta_raw else {}
     compact_payload = {
         "market": snapshot.get("market"),
         "interval": snapshot.get("interval"),
+        "cumulative_trials": snapshot.get("cumulative_trials"),
+        "cross_market_blind": snapshot.get("cross_market_blind"),
+        "parity_audit": snapshot.get("parity_audit"),
         "data_richness": snapshot.get("data_richness"),
         "cross_sectional_summary": snapshot.get("cross_sectional_summary"),
-        "cta_summary": snapshot.get("cta_summary"),
+        "cta_summary": cta_compact,
         "factor_summary": snapshot.get("factor_summary"),
     }
+    red_team = _build_red_team_interrogation(compact_payload)
 
     if use_llm:
         try:
@@ -157,11 +350,11 @@ def diagnose_research_snapshot(
             res = call_chat_completion(
                 messages=[
                     {"role": "system", "content": _SYSTEM_PROMPT},
-                    {"role": "user", "content": "请审稿并诊断以下量化科研真实统计快照：\n" + json.dumps(compact_payload, ensure_ascii=False)},
+                    {"role": "user", "content": "请以冷酷量化红队审讯官身份审阅以下科研统计快照：\n" + json.dumps(compact_payload, ensure_ascii=False)},
                 ],
                 cfg=cfg,
                 secrets_path=secrets_path,
-                max_tokens=900,
+                max_tokens=1000,
                 temperature=0.2,
                 http_post=http_post,
             )
@@ -170,20 +363,26 @@ def diagnose_research_snapshot(
                 hyps = parsed.get("next_math_hypotheses")
                 if not isinstance(hyps, list):
                     hyps = []
+                llm_grade = str(parsed.get("grade") or "CAUTION").upper()
+                if llm_grade not in {"PASS", "CAUTION", "REJECT"}:
+                    llm_grade = "CAUTION"
+                if red_team["force_reject"]:
+                    llm_grade = "REJECT"
                 return {
                     "ok": True,
                     "mode": "llm",
                     "provider": str(res.get("provider") or ""),
                     "model": str(res.get("model") or ""),
-                    "readonly_guard": "LLM 仅做只读科研复盘与风控提示，绝不生成买卖下单指令",
+                    "readonly_guard": "LLM 仅做只读红队审讯与脏活副驾驶，绝不微调参数、绝不替代数学下买卖单",
                     "report": {
-                        "grade": str(parsed.get("grade") or "CAUTION").upper(),
+                        "grade": llm_grade,
                         "headline": str(parsed.get("headline") or ""),
                         "data_audit": str(parsed.get("data_audit") or ""),
                         "edge_diagnosis": str(parsed.get("edge_diagnosis") or ""),
                         "overfit_and_cost": str(parsed.get("overfit_and_cost") or ""),
                         "regime_advice": str(parsed.get("regime_advice") or ""),
                         "next_math_hypotheses": [str(x) for x in hyps[:4] if str(x).strip()],
+                        "red_team_interrogation": red_team["items"],
                     },
                 }
         except Exception as err:  # noqa: BLE001
@@ -191,18 +390,18 @@ def diagnose_research_snapshot(
             return {
                 "ok": True,
                 "mode": "rule_fallback",
-                "provider": "deterministic_quant_auditor",
-                "model": "rule_engine_v2",
+                "provider": "deterministic_red_team_auditor",
+                "model": "red_team_engine_v3",
                 "llm_fallback_reason": f"{type(err).__name__}: {err}",
-                "readonly_guard": "LLM 仅做只读科研复盘与风控提示，绝不生成买卖下单指令",
+                "readonly_guard": "LLM 仅做只读红队审讯与脏活副驾驶，绝不微调参数、绝不替代数学下买卖单",
                 "report": fallback,
             }
 
     return {
         "ok": True,
         "mode": "rule_fallback",
-        "provider": "deterministic_quant_auditor",
-        "model": "rule_engine_v2",
-        "readonly_guard": "LLM 仅做只读科研复盘与风控提示，绝不生成买卖下单指令",
+        "provider": "deterministic_red_team_auditor",
+        "model": "red_team_engine_v3",
+        "readonly_guard": "LLM 仅做只读红队审讯与脏活副驾驶，绝不微调参数、绝不替代数学下买卖单",
         "report": _deterministic_rule_audit(compact_payload),
     }

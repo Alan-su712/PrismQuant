@@ -1,9 +1,9 @@
-# PrismQuant v0.13.0 — 快速开始指南
+# PrismQuant v0.20.0 — 快速开始指南
 
 > [<- 返回首页](../README_ZH_CN.md) | [English](QUICK_START.md) · **简体中文**  
-> 关联文档：[资产与模块盘点](ASSET_INVENTORY_ZH.md) · [数据说明与 PIT 边界](DATA_SPECIFICATION_ZH.md) · [实盘上线手册](GO_LIVE_RUNBOOK.md) · [声明与证据账本](CLAIMS_ZH.md)
+> 关联文档：[资产与模块盘点](ASSET_INVENTORY_ZH.md) · [新手量化知识科普手册](QUANT_BEGINNER_GUIDE.md) · [AI Agent 与 MCP 接入指南](AGENT_INTEGRATION_ZH.md) · [数据说明与 PIT 边界](DATA_SPECIFICATION_ZH.md) · [实盘上线手册](GO_LIVE_RUNBOOK.md) · [声明与证据账本](CLAIMS_ZH.md)
 
-本指南帮助你在 **5 分钟内、零交易所 API 密钥、零云端账号、零本地大模型依赖** 完成 **PrismQuant v0.13.0**（PyPI 包名 `prismquant-os`，Apache License 2.0）的安装、演示启动与完整研投闭环体验。
+本指南帮助你在 **5 分钟内、零交易所 API 密钥、零云端账号、零本地大模型依赖** 完成 **PrismQuant v0.20.0**（PyPI 包名 `prismquant-os`，Apache License 2.0）的安装、演示启动与完整研投闭环体验。
 
 ---
 
@@ -36,7 +36,7 @@ pip install -e ".[dev]"
 
 ```bash
 pquant --version
-# 预期输出: pquant 0.13.0
+# 预期输出: pquant 0.20.0
 ```
 
 ---
@@ -74,11 +74,17 @@ pquant service logs --name dashboard --tail 50
 pquant service stop
 ```
 
-### 第 3 步：打开核心本机页面
+### 第 3 步：打开本机主控台与 5 步交互式引导向导
 
 - **主控制台**：`http://127.0.0.1:8770/`
-  - 支持多标签页渠道严格隔离：可同时打开 `http://127.0.0.1:8770/?venue=schwab`（美股）与 `http://127.0.0.1:8770/?venue=binance`（加密），互不串态。
-  - 支持 8 语种（简体中文 / 繁體中文 / English / 日本語 / 한국어 / Deutsch / Français / Español）与浅/深色主题零刷新切换。
+  - **首次启动 5 步交互式引导向导**：全新工作区首次打开看板时自动唤起，按步骤完成初始化：
+    1. **启动模式选择**：在 **0 API 极速体验模式（Zero-API Sandbox）**（零密钥、公开行情 + 本地 DuckDB 演示仓 + `$10,000` 模拟盘）与 **券商与实盘 API 接入模式（Broker & Live API）**（接入嘉信/IBKR/币安/Bybit/OKX，默认仍在模拟盘直到人工解封 PrismVault）之间自由选择；
+    2. **可选本地管理员账户与登录锁**：本机 `localhost` 默认零摩擦免登录；也可一键设置管理员账号密码锁屏（加盐 `hashlib.scrypt` + `HttpOnly; SameSite=Strict` 会话 Cookie + 失败锁定 + 顶栏一键锁屏）；
+    3. **券商与 AI 网关配置**：按需接入交易渠道与可选只读 LLM 网关；
+    4. **创建首个 CTA 策略**：一键套用 **保守防御 / 均衡全天候 / 积极动量** CTA 预设（后续可在 **设置 → 策略库与标的池** 中通过可视化控件随时调节 `cta_profile`、`cta_lookback_days`、`cta_target_vol_pct`、`cta_rebalance_bars`、`cta_turnover_buffer`、`cta_corr_cluster_damping`）；
+    5. **新手量化知识科普手册**：内置 [`docs/QUANT_BEGINNER_GUIDE.md`](QUANT_BEGINNER_GUIDE.md)（也可随时在 **设置 → 手册与指南 → 新手量化知识科普手册** 中查阅），用通俗语言系统讲解截面 vs 时序分析、盘口/Footprint/OFI、因子 `RankIC`/`ICIR`/`t` 值/半衰期、CTA 策略与六层风控。
+  - **双 UI 设计风格零刷新切换**：在 **设置 → 常规与外观** 中可零刷新切换 **Android 16 Material You（M3 Expressive）**（默认）与 **Classic Aurora Glass（经典极光毛玻璃）**，通过 `localStorage` 跨标签页持久化；同时支持浅/深色主题与 8 语种（简体中文 / 繁體中文 / English / 日本語 / 한국어 / Deutsch / Français / Español）零刷新切换。
+  - **多标签页渠道隔离与独立交易终端**：可同时打开 `http://127.0.0.1:8770/?venue=schwab`（美股，内置 **Schwab 23H 盘前/盘后/夜盘扩展时段实时报价合并**，确保夜盘 NBBO、时间戳与尾根 1m K 线实时刷新）与 `http://127.0.0.1:8770/?venue=binance`（加密），互不串态。实盘通道另提供会话级 **一键极速实盘下单（1-Click Fast Live Order）** 可选开关（行内确认开启，跳过重复二步弹窗，但 4 道后端硬风控与单笔上限恒定生效，审计日志标注 `fast_order: true`）。
 - **交互式 0/35 证伪账本**：`http://127.0.0.1:8770/evidence`
   - 零外部 CDN 依赖，直观展示全部 35 项预登记学术假设（`0/35` 通过）、7,977 次历史试验与 Bailey–Lopez de Prado DSR 统计衰减曲线。
 
@@ -86,7 +92,7 @@ pquant service stop
 
 ## 3. 完整演示闭环：研究台 -> 模拟盘前向影跑 -> 待审实盘候选包
 
-PrismQuant v0.13.0 将因子体检、高保真微结构仿真、模拟盘前向影跑与 SHA-256 指纹实盘候选打包打通为可审计的 5 步闭环：
+PrismQuant v0.20.0 将因子体检、高保真微结构仿真、模拟盘前向影跑与 SHA-256 指纹实盘候选打包打通为可审计的 5 步闭环：
 
 ```text
 研究台（Research OS） -> 因子研究（4 维诊断矩阵） -> 快速回测（Stage A vs Stage B）
@@ -116,7 +122,7 @@ pquant data sync --market crypto --interval 15m --limit 3000
 
 ### 第 3 步：独立快速回测（Stage A vs Stage B）
 
-切换到第 4 步 **快速回测（`#rosPane-simulation`，`POST /api/research/simulate`）**，在同一硬锁 80% 样本内 / 20% 样本外切分上并排对比两阶段仿真：
+切换到第 4 步 **快速回测（`#rosPane-simulation`，`POST /api/research/simulate`）**，查看顶部 **2×6 12-KPI 研究台遥测带**、按需选择 **自定义起止日期范围**，并在同一硬锁 80% 样本内 / 20% 样本外切分上并排对比加速后的两阶段仿真：
 
 - **Stage A（Fast Backtest 向量化粗筛）**：理想成交、无队列延迟、低单边费率（`maker_fee_bps * 0.5`），用于快速初筛信号形态。
 - **Stage B（High-Fidelity Simulation 高保真仿真）**：施加严格 **1-bar 决策到撮合延迟**（`i-2` 信号决定 `i-1` 挂单并于 `i` 成交）、队列排位成交概率、市场冲击滑点、资金费率/借券持有成本、目标波动率缩放、**严格因果 4-State HMM**（`high_vol` 强制降杠杆）与最大回撤熔断护栏。
@@ -143,9 +149,9 @@ pquant data sync --market crypto --interval 15m --limit 3000
 
 ---
 
-## 4. 独立一级 6 层风控中心概览
+## 4. 独立一级 6 层风控中心概览（3×2 全对称布局）
 
-美股与加密双域顶栏均永久置顶 **风控中心（Risk Center）**（`GET /api/risk/overview`），提供 0–100 生存安全分仪表盘、红线进度条、持仓与 AI 红绿灯筛选表、实时拦截事件流，以及以下 6 层纵深防御总控：
+全市场（All Markets）、美股现货（US Equities）与加密合约（Crypto Perps）三大视图顶栏均永久置顶 **风控中心（Risk Center）**（`GET /api/risk/overview`），三域统一渲染完整的 **`3×2` 六层对称网格**（美股域含 **美股 23H 扩展时段守卫**，加密域含 **加密波动率、资金费率与体制守门**），并配备 0–100 生存安全分仪表盘、红线进度条与全宽无空白缝隙的持仓敞口矩阵及实时拦截审计流：
 
 | 层级 | 防线名称 | 核心守护范围 |
 | :---: | --- | --- |
@@ -182,6 +188,10 @@ python examples/quickstart_demo.py
 
 # 基于本地演示或真实数据仓运行纯数学 CTA 只读回测
 pquant backtest --mode cta --market crypto --interval 15m --limit 1000 --fast
+
+# 一键导出全部 10 大本地 AI Agent 客户端的 STDIO MCP 配置与通用 SKILL.md
+# （claude-code / cursor / opencode / antigravity / codex / pi / deepseek-harness / workbuddy / qoder / kimi-code）
+pquant agent init --client all
 
 # 逐域名自检直连/代理连通性
 pquant channel-doctor
@@ -233,3 +243,20 @@ $env:PRISMQUANT_PROXY_RULES = "api.schwabapi.com=direct;*.binance.com=proxy;*.ya
 ### 4. Windows 下 DuckDB 文件锁提示
 
 `quant_system/research_os/data_warehouse.py` 已内置跨进程文件锁（`.duckdb.lock`）与指数退避重试。如果本机同时用外部 DuckDB CLI 或数据库客户端独占打开了 `market_warehouse.duckdb`，请先关闭外部工具后再执行 `pquant data sync`。
+
+---
+
+## 自定义 / 第三方 `.py` 策略插件接入（`v0.20.0`）
+
+无需借助 AI Agent MCP，即可直接导入你自己的或现成的第三方 Python 策略文件：
+
+1. **Web 控制台**：打开 **设置 → 策略库与标的池 → 自定义 / 第三方策略接入 (`.py` 插件)**，可一键 **下载标准模板（`custom_vol_momentum_demo.py`）**、**上传 `.py` 文件**、**在线粘贴代码导入**，或直接把 `.py` 拖入本机 `runtime/user_strategies/` 目录后点「重新扫描目录」热加载。
+2. **CLI 操作台**：
+   ```bash
+   pquant console --lang zh-CN
+   # 操作台内执行：
+   strategy template ./my_strategy.py
+   strategy import ./my_strategy.py
+   strategy list
+   ```
+3. **强制 AST 双重安检**：导入前自动拦截危险系统/网络/文件 I/O 调用（`os`、`subprocess`、`socket`、`requests`、`eval`、`exec`、`open` 等）以及 `.shift(-k)` / `.bfill()` 等未来函数；通过后默认模拟盘准入，并全程受六层硬风控兜底。

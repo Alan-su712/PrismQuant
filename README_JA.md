@@ -293,7 +293,7 @@ LLM に実弾の `BUY/SELL` 注文を丸投げする「偽 AI 売買ボット」
    - 独自戦略やコミュニティ拡張を独立リポジトリとして配布したい場合、自社パッケージの `pyproject.toml` に `[project.entry-points."prismquant.plugins"]` を宣言すれば、`pip install` だけでカーネルに自動マウントされます。
 2. **コア戦略レジストリ、読み取り専用リスクオーバーレイ＆2 段階キュー約定シミュレーションへ直結**
    - **米国株式の拡張**：[`quant_system/strategy/registry.py`](quant_system/strategy/registry.py) の `StrategySpec` 契約に従い厳密に因果的な純粋関数 `target_fn(bars, held) -> dict[str, float]` を登録するか、[`quant_system/strategy/lab_risk_overlay.py`](quant_system/strategy/lab_risk_overlay.py)（RMT Fisher-Rao / 10D 多様体 / OPRA GEX & SEC 8-K / Chronos カスケード防御）に倣って読み取り専用の数理リスクバルブを組み込めます；
-   - **暗号資産マイクロストラクチャ＆中〜高頻度研究**：[`cta_engine.py`](quant_system/research_os/cta_engine.py) × [`ConvexityExecutionFSM`](quant_system/prism_core/alpha_x/execution_fsm.py) へ直接接続し、[`queue_sim_engine.py`](quant_system/prism_core/pulse_kernel/queue_sim_engine.py)（厳密な Price-Time Priority 板キュー約定）と [`two_stage_sim.py`](quant_system/research_os/two_stage_sim.py) でレイテンシ注入および Maker キュー約定のストレステストを実行できます。
+   - **暗号資産マイクロストラクチャ＆中〜高頻度研究**：[`cta_engine.py`](quant_system/research_os/cta_engine.py) × [`ConvexityExecutionFSM`](quant_system/prism_core/alpha_x/execution_fsm.py) へ直接接続し、[`queue_sim.py`](quant_system/prism_core/alpha_x/queue_sim.py)（厳密な Price-Time Priority 板キュー約定）と [`two_stage_sim.py`](quant_system/research_os/two_stage_sim.py) でレイテンシ注入および Maker キュー約定のストレステストを実行できます。
 3. **必須エンジニアリング＆統計回帰 CI パイプライン（ローカル＆CI 一貫検証）**
    ```bash
    python scripts/check_module_contracts.py                               # 254 モジュール AST 層契約の違反 0 件検証
@@ -321,7 +321,7 @@ GitHub には、無料の日足ローソク足を LLM に渡し、4 人のロー
 
 大半のクオンツ系リポジトリは失敗実験を削除し、スター稼ぎのために都合の良い 1 本の曲線だけを掲載します。私たちは反証アーカイブを包み隠さず公開しています。
 
-- [`research/data_layer/guard.py`](research/data_layer/guard.py) は DuckDB ローダー層で期間上限を `<= 2024-12-31` に物理ロックしており、`2025+` の封印ホールドアウトデータへ触れようとした瞬間にエラーで強制停止します。
+- [`quant_system/data/pit_guard.py`](quant_system/data/pit_guard.py) は DuckDB ローダー層で期間上限を `<= 2024-12-31` に物理ロックしており、`2025+` の封印ホールドアウトデータへ触れようとした瞬間にエラーで強制停止します。
 - [`docs/research/STRATEGY_LIBRARY.md`](docs/research/STRATEGY_LIBRARY.md) と機械可読台帳 [`falsification_ledger.json`](docs/research/falsification_ledger.json) には、モメンタム、SEC PIT ファンダメンタルズ、厳格にパージされた因果 ML 9 ラウンド、176 万件の Form 4 インサイダー取引届出、6 つのオプション戦略にわたる 7,974 行の事前登録実験を保存しています。6 段階の統計ゲートとデフレーテッド・シャープレシオ（DSR）ペナルティを経た結果、**35 の仮説のうち生存したのは 0/35（全件反証）** でした。
 - 実録した 24 MB の Polymarket L2 板情報と 659 件の実決済を突合した結果、話題になった「Binance 現物 vs 5 分予測市場アービトラージ」は期待値がマイナスであることを実証しました（Chainlink 60s TWAP 決済により動的フィーや逆選択を差し引く前でも単点誤判定率が `8.74%` 発生）。これを受け、低速イベント向けマーケットメイクとオプション曲面プライシングへ全面刷新しました。
 
@@ -373,7 +373,7 @@ PrismQuant はエンジニアリング資源の 100% を、標準 API が公開�
 
 ## ドキュメント一覧
 
-- **コアガイド (v0.13.0 · EN / ZH)**：[Asset Inventory (`docs/ASSET_INVENTORY.md`)](docs/ASSET_INVENTORY.md) · [Quick Start (`docs/QUICK_START.md`)](docs/QUICK_START.md) · [Data Specification (`docs/DATA_SPECIFICATION.md`)](docs/DATA_SPECIFICATION.md) · [Agent Integration (`docs/AGENT_INTEGRATION.md`)](docs/AGENT_INTEGRATION.md) · [Disclaimer (`docs/DISCLAIMER.md`)](docs/DISCLAIMER.md) · [Data Sources (`docs/DATA_SOURCES.md`)](docs/DATA_SOURCES.md)
+- **コアガイド (v0.20.0 · EN / ZH)**：[Asset Inventory (`docs/ASSET_INVENTORY.md`)](docs/ASSET_INVENTORY.md) · [Quick Start (`docs/QUICK_START.md`)](docs/QUICK_START.md) · [Data Specification (`docs/DATA_SPECIFICATION.md`)](docs/DATA_SPECIFICATION.md) · [Agent Integration (`docs/AGENT_INTEGRATION.md`)](docs/AGENT_INTEGRATION.md) · [Disclaimer (`docs/DISCLAIMER.md`)](docs/DISCLAIMER.md) · [Data Sources (`docs/DATA_SOURCES.md`)](docs/DATA_SOURCES.md)
 
 - [アーキテクチャ白書 (`ARCHITECTURE.md`)](ARCHITECTURE.md) · [産業グレード・クオンツ設計図 (`docs/INDUSTRIAL_QUANT_BLUEPRINT.md`)](docs/INDUSTRIAL_QUANT_BLUEPRINT.md)
 - [セキュリティ & PrismVault (`SECURITY.md`)](SECURITY.md) · [プラグイン SDK (`docs/PLUGIN_SDK.md`)](docs/PLUGIN_SDK.md) · [プラグインサンドボックス (`docs/SANDBOX.md`)](docs/SANDBOX.md) · [プラグイン権限モデル (`docs/PLUGIN_SECURITY.md`)](docs/PLUGIN_SECURITY.md) · [モジュール層契約 (`docs/MODULE_CONTRACTS.md`)](docs/MODULE_CONTRACTS.md)

@@ -130,6 +130,12 @@ def test_ai_dispatcher_self_evolution_and_shadow_http_endpoints(tmp_path: Path) 
     assert r1["evolution"]["promoted"] is True
     assert r1["evolution"]["champion"]["recipe"]["id"]
     assert r1["alt_factors"]["ok"] is True
+    assert isinstance(r1["cta_optimization"].get("portfolio_risk_layer"), dict)
+    assert isinstance(r1["cta_optimization"].get("orthogonal_carry_attribution"), dict)
+    assert isinstance(r1["cta_optimization"].get("execution_optimization"), dict)
+    assert len(r1["ai_audit"].get("red_team_interrogation", [])) == 5
+    assert r1["cross_sectional"]["leader"] is not None
+    assert "oos_ic" in r1["cross_sectional"]["leader"]
 
     # 第 2 轮同数据再跑不应盲目晋级，保持进化纪律
     r2 = disp.run_cycle_sync(market="tradfi", interval="15m", force_sync=False, use_llm=False, trigger="evo_g2")

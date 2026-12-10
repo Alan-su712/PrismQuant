@@ -2,29 +2,22 @@
 
 from __future__ import annotations
 
-import json
-import threading
-import urllib.request
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
-from quant_system.backtest.alpha_stock_swing_backtest import simulate_alpha_backtest
-from quant_system.experimental.overfitting_audit import (
+from quant_system.calendar import ET
+from quant_system.cli.console import QuantDeveloperConsole
+from quant_system.config import settings_for_strategy
+from quant_system.data.bars import Bar
+from quant_system.research_os.overfit_metrics import (
     compute_deflated_sharpe_ratio,
-    run_overfitting_audit,
     score_parameter_plateau,
 )
-from quant_system.calendar import ET
-from quant_system.cli_console import QuantDeveloperConsole
-from quant_system.dashboard.server import create_server
-from quant_system.data.bars import Bar
 from quant_system.runtime_config import (
     UserRuntimeConfig,
     apply_developer_overrides_to_settings,
     load_runtime_config,
 )
-from quant_system.config import settings_for_strategy
-from quant_system.strategy.alpha_stock_swing import ALPHA_BENCHMARK_SYMBOL, AlphaParams
 from quant_system.strategy.dynamic_universe import (
     rank_causal_dynamic_universe,
     resolve_active_dynamic_universe,
@@ -136,41 +129,6 @@ def test_deflated_sharpe_ratio_and_plateau_scoring_properties() -> None:
     assert plat["plateau_score"] > 85.0 and cliff["plateau_score"] < 40.0
 
 
-def test_monthly_rolling_universe_backtest_smooth_exit() -> None:
-    """验证回测引擎在 monthly_universe_by_ym 切换月份时无缝衔接与正常退出结算。"""
-    start_d = date(2023, 6, 1)
-    syms = (ALPHA_BENCHMARK_SYMBOL, "AAPL", "MSFT", "NVDA", "JPM")
-    bars_map = {
-        sym: _make_daily_series(
-            sym,
-            start_d,
-            240,
-            drift_before=0.0012 if sym != "NVDA" else 0.0022,
-        )
-        for sym in syms
-    }
-    first_date = bars_map[ALPHA_BENCHMARK_SYMBOL][100].timestamp.astimezone(ET).date()
-    all_yms = sorted({b.timestamp.astimezone(ET).date().strftime("%Y-%m") for b in bars_map[ALPHA_BENCHMARK_SYMBOL]})
-    sched = {
-        ym: (("AAPL", "NVDA") if i % 2 == 0 else ("MSFT", "JPM"))
-        for i, ym in enumerate(all_yms)
-    }
-    res = simulate_alpha_backtest(
-        bars_map,
-        params=AlphaParams(experimental_mode="off"),
-        universe=("AAPL", "NVDA"),
-        start_date=first_date,
-        cost_bps=10.0,
-        use_inv_vol=True,
-        use_vix_shield=False,
-        experimental_mode="off",
-        monthly_universe_by_ym=sched,
-    )
-    assert res["final_usd"] > 0.0
-    assert "daily_returns_summary" in res
-    assert res["daily_returns_summary"]["n_obs"] >= 100
-
-
 def test_apply_developer_overrides_dynamic_universe_behavior() -> None:
     """验证模拟盘启用动态选池且未设自定义池时自动生效，且实盘永远不受影响。"""
     rt_on = UserRuntimeConfig(
@@ -205,28 +163,16 @@ def test_apply_developer_overrides_dynamic_universe_behavior() -> None:
     assert l_live.allow_fractional is False
 
 
-def test_lab_overfit_fallback_api_and_cli_commands(tmp_path: Path) -> None:
-    """验证无 parquet 回退审计生成、/api/lab/overfit GET+POST、及 CLI `universe dynamic` 与 `lab overfit`。"""
+def test_universe_dynamic_cli_commands(tmp_path: Path) -> None:
+    """验证 CLI `universe dynamic` 开关切换与运行时持久化。"""
     cfg_p = tmp_path / "cfg.json"
     sec_p = tmp_path / "sec.json"
     kill_p = tmp_path / "KILL"
     st_p = tmp_path / "status.json"
     lg_p = tmp_path / "ledger.json"
-    st_p.write_text(json.dumps({"mode": "paper", "equity": 10000.0, "cash": 10000.0, "positions": {}}), encoding="utf-8")
-    lg_p.write_text(json.dumps({"initial_capital": 10000.0, "cash": 10000.0, "fills": []}), encoding="utf-8")
+    st_p.write_text('{"mode": "paper", "equity": 10000.0, "cash": 10000.0, "positions": {}}', encoding="utf-8")
+    lg_p.write_text('{"initial_capital": 10000.0, "cash": 10000.0, "fills": []}', encoding="utf-8")
 
-    # 直接验证 fallback 审计结构
-    rep_p = tmp_path / "overfit_rep.json"
-    rep = run_overfitting_audit(
-        parquet_path=tmp_path / "missing_prices.parquet",
-        report_path=rep_p,
-        save_report=True,
-    )
-    assert rep["ok"] is True and rep_p.is_file()
-    assert len(rep["parameter_plateaus"]) == 8
-    assert 0.0 <= rep["deflated_sharpe"]["dsr_prob"] <= 1.0
-
-    # CLI 命令链路验证
     out: list[str] = []
     cli = QuantDeveloperConsole(
         config_path=cfg_p,
@@ -242,37 +188,3 @@ def test_lab_overfit_fallback_api_and_cli_commands(tmp_path: Path) -> None:
     assert load_runtime_config(cfg_p).dynamic_universe_enabled is False
     assert cli.execute_line("universe dynamic on --json") == 0
     assert load_runtime_config(cfg_p).dynamic_universe_enabled is True
-    out.clear()
-    assert cli.execute_line("lab overfit --json") == 0
-    cli_ov = json.loads("\n".join(out))
-    assert cli_ov["ok"] is True and len(cli_ov["parameter_plateaus"]) == 8
-
-    # Web Server API 验证
-    srv = create_server(
-        "127.0.0.1",
-        0,
-        status_path=st_p,
-        paper_ledger_path=lg_p,
-        runtime_config_path=cfg_p,
-        secrets_path=sec_p,
-    )
-    t = threading.Thread(target=srv.serve_forever, daemon=True)
-    t.start()
-    base = f"http://127.0.0.1:{srv.server_port}"
-    try:
-        with urllib.request.urlopen(f"{base}/api/lab/overfit", timeout=5) as r:
-            ov_get = json.loads(r.read().decode("utf-8"))
-        assert ov_get["ok"] is True and "parameter_plateaus" in ov_get["overfit"]
-
-        req = urllib.request.Request(
-            f"{base}/api/lab/overfit",
-            data=json.dumps({"force_run": False}).encode("utf-8"),
-            headers={"Origin": base, "X-AIQ-Token": srv.csrf_token, "Content-Type": "application/json"},
-            method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=5) as r:
-            ov_post = json.loads(r.read().decode("utf-8"))
-        assert ov_post["ok"] is True and len(ov_post["overfit"]["parameter_plateaus"]) == 8
-    finally:
-        srv.shutdown()
-        srv.server_close()

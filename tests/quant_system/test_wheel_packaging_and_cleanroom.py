@@ -15,8 +15,7 @@ from pathlib import Path
 import pytest
 
 from quant_system.dashboard.server import create_server
-from quant_system.experimental import overfitting_audit
-from quant_system.experimental.lab_service import run_lab_overfit_request
+from quant_system.research_os.overfit_metrics import compute_deflated_sharpe_ratio, score_parameter_plateau
 from quant_system.strategy import dynamic_universe
 
 
@@ -108,8 +107,8 @@ def test_wheel_packaging_archive_integrity(tmp_path: Path, monkeypatch: pytest.M
             "quant_system/research_os/data/falsification_ledger.json",
             "quant_system/research_os/data/trials_summary.json",
             "quant_system/security/release_keys.json",
-            "quant_system/tradfi_kernel/ast_engine.py",
-            "quant_system/prism_core/pulse_kernel/microstructure_book.py",
+            "quant_system/prism_core/alpha_x/queue_sim.py",
+            "quant_system/research_os/overfit_metrics.py",
             "prismquant/__main__.py",
         )
         for member in required_members:
@@ -122,9 +121,8 @@ def test_wheel_packaging_archive_integrity(tmp_path: Path, monkeypatch: pytest.M
 
 
 def test_cleanroom_cold_start_http_sla(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Verify pure empty-dir cold start serves /api/status, /api/lab/overview, and POST /api/lab/overfit in <3.0s."""
+    """Verify pure empty-dir cold start serves /api/status, /api/risk/overview, and /api/research/overview in <3.0s."""
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(overfitting_audit, "OVERFITTING_AUDIT_PATH", tmp_path / "backtest" / "overfitting_audit_report.json")
     monkeypatch.setattr(dynamic_universe, "DYNAMIC_UNIVERSE_PATH", tmp_path / "dynamic_universe.json")
     monkeypatch.setattr(dynamic_universe, "BT_BAR_CACHE_DIR", tmp_path / "cache" / "bars")
 
@@ -160,77 +158,32 @@ def test_cleanroom_cold_start_http_sla(tmp_path: Path, monkeypatch: pytest.Monke
         assert "system" in status_payload
 
         t1 = time.perf_counter()
-        with urllib.request.urlopen(f"{base}/api/lab/overview", timeout=5) as resp:
-            dt_overview = time.perf_counter() - t1
+        with urllib.request.urlopen(f"{base}/api/risk/overview", timeout=5) as resp:
+            dt_risk = time.perf_counter() - t1
             assert resp.status == 200
-            overview_payload = json.loads(resp.read().decode("utf-8"))
-        assert dt_overview < 3.0, f"/api/lab/overview took {dt_overview:.3f}s (>= 3.0s)"
-        assert overview_payload.get("ok") is True
-        assert "overfit" in overview_payload
+            risk_payload = json.loads(resp.read().decode("utf-8"))
+        assert dt_risk < 3.0, f"/api/risk/overview took {dt_risk:.3f}s (>= 3.0s)"
+        assert "overall" in risk_payload and "meters" in risk_payload
 
-        req = urllib.request.Request(
-            f"{base}/api/lab/overfit",
-            data=json.dumps({"force_run": True}).encode("utf-8"),
-            headers={
-                "Origin": base,
-                "X-PrismQuant-Token": srv.csrf_token,
-                "Content-Type": "application/json",
-            },
-            method="POST",
-        )
         t2 = time.perf_counter()
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            dt_overfit = time.perf_counter() - t2
+        with urllib.request.urlopen(f"{base}/api/research/overview", timeout=5) as resp:
+            dt_research = time.perf_counter() - t2
             assert resp.status == 200
-            overfit_payload = json.loads(resp.read().decode("utf-8"))
-        assert dt_overfit < 3.0, f"POST /api/lab/overfit took {dt_overfit:.3f}s (>= 3.0s)"
-        assert overfit_payload.get("ok") is True
-        assert len(overfit_payload["overfit"]["parameter_plateaus"]) == 8
+            research_payload = json.loads(resp.read().decode("utf-8"))
+        assert dt_research < 3.0, f"/api/research/overview took {dt_research:.3f}s (>= 3.0s)"
+        assert research_payload.get("ok") is True
+        assert "preset_factors" in research_payload
     finally:
         srv.shutdown()
         srv.server_close()
 
 
-def test_run_lab_overfit_request_fast_cached_and_cold_start(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Verify run_lab_overfit_request(force_run=True) completes in <1.0s on both cold start and cached report."""
-    monkeypatch.setattr(dynamic_universe, "DYNAMIC_UNIVERSE_PATH", tmp_path / "dynamic_universe.json")
-    monkeypatch.setattr(dynamic_universe, "BT_BAR_CACHE_DIR", tmp_path / "cache" / "bars")
-    cfg_p = tmp_path / "runtime_config.json"
-    h19_p = tmp_path / "h19_watchlist.json"
-    missing_rep = tmp_path / "missing_overfit_report.json"
-
+def test_overfit_metrics_cold_start_speed() -> None:
+    """Verify overfit_metrics pure-math DSR and plateau scoring complete instantaneously on cold start."""
     t0 = time.perf_counter()
-    cold_res = run_lab_overfit_request(
-        force_run=True,
-        runtime_config_path=cfg_p,
-        report_path=missing_rep,
-        h19_watchlist_path=h19_p,
-    )
-    dt_cold = time.perf_counter() - t0
-    assert dt_cold < 1.0, f"Cold start run_lab_overfit_request(force_run=True) took {dt_cold:.3f}s"
-    assert cold_res["ok"] is True
-    assert cold_res["data_source"] == "synthetic_fallback_no_parquet"
-    assert len(cold_res["parameter_plateaus"]) == 8
-
-    # Cached report: modify plateau score intentionally and confirm fast recomputation refreshes it
-    cached_rep = tmp_path / "cached_overfit_report.json"
-    seed = dict(cold_res)
-    seed.pop("dynamic_universe", None)
-    seed["data_source"] = "pre2025_pit_parquet"
-    seed["parameter_plateaus"] = [
-        {**p, "plateau_score": -1.0} for p in seed["parameter_plateaus"]
-    ]
-    cached_rep.write_text(json.dumps(seed), encoding="utf-8")
-
-    t1 = time.perf_counter()
-    warm_res = run_lab_overfit_request(
-        force_run=True,
-        runtime_config_path=cfg_p,
-        report_path=cached_rep,
-        h19_watchlist_path=h19_p,
-    )
-    dt_warm = time.perf_counter() - t1
-    assert dt_warm < 1.0, f"Cached run_lab_overfit_request(force_run=True) took {dt_warm:.3f}s"
-    assert warm_res["ok"] is True
-    assert warm_res["data_source"] == "pre2025_pit_parquet"
-    assert all(p["plateau_score"] >= 0.0 for p in warm_res["parameter_plateaus"])
+    dsr = compute_deflated_sharpe_ratio(1.15, n_obs=1260, n_trials=36)
+    plateau = score_parameter_plateau([0.92, 0.94, 0.95, 0.93, 0.91])
+    dt = time.perf_counter() - t0
+    assert dt < 0.2
+    assert 0.0 <= dsr["dsr_prob"] <= 1.0
+    assert plateau["status"] == "ROBUST_PLATEAU"

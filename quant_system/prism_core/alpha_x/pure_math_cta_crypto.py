@@ -38,8 +38,13 @@ from quant_system.prism_core.alpha_x.execution_fsm import (
     load_alpha_x_state,
 )
 from quant_system.prism_core.alpha_x.regime_router import AlphaXSignal
-from quant_system.prism_core.exchanges.registry import get_exchange_profile
+from quant_system.venues.perps.registry import get_exchange_profile
 from quant_system.research_os.cta_engine import run_pure_math_cta_pipeline
+from quant_system.research_os.cta_execution import (
+    compute_correlation_cluster_weights,
+    compute_extreme_vol_deleverage_scale,
+    plan_cta_execution_slices,
+)
 from quant_system.research_os.data_warehouse import _enrich_crypto_derivatives_fields
 from quant_system.runtime_config import DEFAULT_CRYPTO_UNIVERSE, load_runtime_config
 
@@ -51,6 +56,8 @@ _DEFAULT_CTA_RECIPE: dict[str, Any] = {
     "w_tsmom": 0.35,
     "w_orderflow": 0.15,
     "w_oi_fr": 0.20,
+    "w_carry": 0.15,
+    "corr_cluster_threshold": 0.70,
     "top_k": 3,
     "rebalance_bars": 12,      # 每 12 根 1h 完整收盘柱（早晚各 1 次）调仓：6 个月实测把摩擦腰斩、夏普与 OOS 稳健翻倍
     "min_hold_hours": 12.0,    # 最小持仓粘性保护时长（未反手且未达止损前不因边缘排名抖动砍仓）
@@ -392,6 +399,15 @@ def compute_cta_vol_target_leverage(
     hmm_high_vol = vol_ratio >= 1.65 or sigma_p_ann >= 0.95
     hmm_scale = 0.55 if hmm_high_vol else (0.80 if vol_ratio >= 1.35 else 1.0)
 
+    # 相关性聚类有效独立押注数与相关性坍缩危机动态减仓
+    c_diag = compute_correlation_cluster_weights(mat, w_vec, corr_threshold=0.70, max_cluster_gross=0.75)
+    tail_res = compute_extreme_vol_deleverage_scale(
+        sigma_p_ann,
+        float(target_vol_ann),
+        short_long_vol_ratio=vol_ratio,
+        mean_abs_corr=float(c_diag.get("mean_abs_corr", 0.0)),
+    )
+
     # 线性回撤平滑缩仓（6% 开始降档，16% 降至 0.45x）
     dd = max(0.0, float(current_drawdown_pct or 0.0))
     if dd <= 6.0:
@@ -402,7 +418,7 @@ def compute_cta_vol_target_leverage(
         dd_scale = 1.0 - ((dd - 6.0) / 10.0) * 0.55
 
     l_raw = float(target_vol_ann) / max(sigma_p_ann, 0.12)
-    l_eff = max(float(min_leverage), min(float(max_leverage), l_raw * hmm_scale * dd_scale))
+    l_eff = max(float(min_leverage), min(float(max_leverage), l_raw * hmm_scale * dd_scale * float(tail_res["tail_scale"])))
 
     return {
         "gross_leverage": round(l_eff, 3),
@@ -412,6 +428,10 @@ def compute_cta_vol_target_leverage(
         "hmm_high_vol": bool(hmm_high_vol),
         "hmm_scale": round(hmm_scale, 2),
         "dd_scale": round(dd_scale, 2),
+        "effective_n_bets": float(c_diag.get("effective_n_bets", 0.0)),
+        "mean_abs_corr": float(c_diag.get("mean_abs_corr", 0.0)),
+        "tail_scale": float(tail_res["tail_scale"]),
+        "corr_crisis_triggered": bool(tail_res["corr_crisis_triggered"]),
     }
 
 
@@ -689,6 +709,8 @@ def run_crypto_pure_math_cta_cycle(
             w_tsmom=float(recipe["w_tsmom"]),
             w_orderflow=float(recipe["w_orderflow"]),
             w_oi_fr=float(recipe["w_oi_fr"]),
+            w_carry=float(recipe.get("w_carry", 0.15)),
+            corr_cluster_threshold=float(recipe.get("corr_cluster_threshold", 0.70)),
             rebalance_bars=int(recipe["rebalance_bars"]),
             no_trade_band=float(recipe["no_trade_band"]),
             mtf_trend_filter=bool(recipe["mtf_trend_filter"]),
@@ -745,7 +767,7 @@ def run_crypto_pure_math_cta_cycle(
                 }
                 signed_weights_for_vol[sym] = adj_wt if side == "LONG" else -adj_wt
 
-        # 将 CTA × Alpha-X 融合权重归一化为相对配置比例（Sum|w_i*| = 1.0），总敞口由目标波动率杠杆 gross_lev 唯一精准统筹，避免双重缩仓
+        # 归一化后叠加强相关性簇去拥挤缩放（保持总权重 <= 1.0，防止同涨同跌币种抱团满仓）
         tot_adj = sum(v["adj_weight_raw"] for v in raw_desired.values())
         if tot_adj > 1e-9:
             for info in raw_desired.values():
@@ -753,6 +775,41 @@ def run_crypto_pure_math_cta_cycle(
         else:
             for info in raw_desired.values():
                 info["norm_weight"] = 0.0
+
+        live_cluster_summary: dict[str, Any] = {"effective_n_bets": float(len(raw_desired)), "crowding_haircut_pct": 0.0}
+        if len(raw_desired) >= 2:
+            sel_syms = list(raw_desired.keys())
+            ret_lists: list[np.ndarray] = []
+            min_r_len = 999999
+            for s_k in sel_syms:
+                c_arr = np.array([float(b.get("c") or 0.0) for b in panel[s_k]], dtype=np.float64)
+                c_arr = c_arr[c_arr > 0.0]
+                if c_arr.size >= 16:
+                    r_arr = np.diff(np.log(c_arr))
+                    ret_lists.append(r_arr)
+                    min_r_len = min(min_r_len, r_arr.size)
+            if len(ret_lists) == len(sel_syms) and min_r_len >= 12:
+                w_l_vec = np.array(
+                    [raw_desired[s_k]["norm_weight"] * (1.0 if raw_desired[s_k]["side"] == "LONG" else -1.0) for s_k in sel_syms],
+                    dtype=np.float64,
+                )
+                r_mat = np.column_stack([r[-min(min_r_len, 120):] for r in ret_lists])
+                c_adj = compute_correlation_cluster_weights(
+                    r_mat,
+                    w_l_vec,
+                    corr_threshold=float(recipe.get("corr_cluster_threshold", 0.70)),
+                    max_cluster_gross=0.72,
+                )
+                adj_w_vec = np.asarray(c_adj["weights"], dtype=np.float64)
+                for i_s, s_k in enumerate(sel_syms):
+                    raw_desired[s_k]["norm_weight"] = abs(float(adj_w_vec[i_s]))
+                    signed_weights_for_vol[s_k] = float(adj_w_vec[i_s])
+                live_cluster_summary = {
+                    "effective_n_bets": float(c_adj.get("effective_n_bets", 0.0)),
+                    "mean_abs_corr": float(c_adj.get("mean_abs_corr", 0.0)),
+                    "crowding_haircut_pct": float(c_adj.get("crowding_haircut_pct", 0.0)),
+                    "cluster_count": int(c_adj.get("cluster_count", 0)),
+                }
 
         vol_lev_info = compute_cta_vol_target_leverage(
             panel,
@@ -815,8 +872,9 @@ def run_crypto_pure_math_cta_cycle(
                         }
                     )
 
-            # 按精确权重由高到低建仓：TargetNotional_i = Equity * w_i* * L_CTA
+            # 按精确权重由高到低建仓：TargetNotional_i = Equity * w_i* * L_CTA + 智能 Maker / TWAP 执行规划
             ranked_targets = sorted(raw_desired.items(), key=lambda kv: -kv[1]["norm_weight"])
+            exec_plans_meta: list[dict[str, Any]] = []
             for sym, info in ranked_targets:
                 mark_px = float(marks.get(sym) or 0.0)
                 if mark_px <= 0.0:
@@ -825,6 +883,8 @@ def run_crypto_pure_math_cta_cycle(
                 norm_w = float(info["norm_weight"])
                 ax_ov = info["alpha_x"]
                 target_notional = round(equity_now * norm_w * gross_lev, 2)
+                if target_notional < 10.0:
+                    continue
                 # 逐仓合约杠杆仅做保证金安全垫（2x~3x），把强平线推到 >30% 以外，与真实风险彻底解耦
                 iso_lev = 3 if (norm_w * gross_lev) > 0.65 else 2
 
@@ -832,15 +892,36 @@ def run_crypto_pure_math_cta_cycle(
                 stop_dist = max(0.012, min(0.045, atr_pct * 2.2))
                 expected_rr = float(ax_ov.get("expected_rr") or 2.4)
                 tp_dist = stop_dist * expected_rr
-                off_bps = float(ax_ov.get("maker_offset_bps") or 2.0) / 10_000.0
+                off_bps = max(1.5, float(ax_ov.get("maker_offset_bps") or 2.0))
+                sym_bars = panel.get(sym) or []
+                bar_dv = float(sym_bars[-1].get("qv") or (float(sym_bars[-1].get("v") or 0.0) * mark_px)) if sym_bars else 0.0
+                vol_prof = [float(b.get("v") or 0.0) for b in sym_bars[-8:]]
+                exec_plan = plan_cta_execution_slices(
+                    symbol=sym,
+                    side="BUY" if side == "LONG" else "SELL",
+                    order_notional_usd=target_notional,
+                    ref_price=mark_px,
+                    bar_dollar_volume=bar_dv,
+                    recent_vol_profile=vol_prof,
+                    market="crypto",
+                    is_protective_exit=False,
+                    base_maker_offset_bps=off_bps,
+                    ts=ref_now,
+                )
+                exec_plans_meta.append({
+                    "symbol": sym,
+                    "order_mode": exec_plan["order_mode"],
+                    "slice_count": exec_plan["slice_count"],
+                    "saved_friction_bps": exec_plan["saved_friction_bps"],
+                    "window_state": exec_plan["timing_guard"]["window_state"],
+                })
+                maker_px = float(exec_plan["limit_price"])
                 if side == "LONG":
                     stop_px = round(mark_px * (1.0 - stop_dist), 6)
                     tp_px = round(mark_px * (1.0 + tp_dist), 6)
-                    maker_px = round(mark_px * (1.0 - off_bps), 6)
                 else:
                     stop_px = round(mark_px * (1.0 + stop_dist), 6)
                     tp_px = round(mark_px * (1.0 - tp_dist), 6)
-                    maker_px = round(mark_px * (1.0 + off_bps), 6)
 
                 conviction = min(96.0, max(72.0, 68.0 + norm_w * 55.0))
                 sig = AlphaXSignal(
@@ -858,13 +939,14 @@ def run_crypto_pure_math_cta_cycle(
                     recommended_leverage=iso_lev,
                     rationale=(
                         f"纯数学CTA权重 {norm_w*100:.1f}% × 组合目标波动率杠杆 {gross_lev:.2f}x"
-                        f" (目标名义 ${target_notional:.0f}) | {ax_ov['note']}"
+                        f" (目标名义 ${target_notional:.0f} · {exec_plan['order_mode']} {exec_plan['slice_count']}片 省{exec_plan['saved_friction_bps']:.1f}bp) | {ax_ov['note']}"
                     ),
                 )
                 sig_dict = sig.to_dict()
                 sig_dict["target_weight_pct"] = round(norm_w * 100.0, 2)
                 sig_dict["target_notional_usd"] = target_notional
                 sig_dict["cta_gross_leverage"] = gross_lev
+                sig_dict["execution_plan"] = exec_plan
                 signals_out.append(sig_dict)
 
                 if sym in (fsm.state.get("positions") or {}):
@@ -934,6 +1016,9 @@ def run_crypto_pure_math_cta_cycle(
             "maker_only_entry": True,
             "live_funding_rates_pct": live_funding_rates_pct,
             "vol_targeting": vol_lev_info,
+            "cluster_risk_budget": live_cluster_summary,
+            "orthogonal_carry": cta_res.get("orthogonal_carry_attribution") or {},
+            "execution_guard": exec_plans_meta if not kill_active and not bool(fsm.state.get("dd_circuit_latched")) else [],
             "alpha_x_fusion": True,
         }
         fsm.save()

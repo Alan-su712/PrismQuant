@@ -98,9 +98,9 @@ def _load_html_and_script() -> tuple[str, str, str]:
         "/static/trading_terminal.js",
         "/static/risk_center.js",
         "/static/app_core.js",
-        "/static/frontier_lab.js",
         "/static/settings_extras.js",
         "/static/app_panels.js",
+        "/static/onboarding.js",
     ], f"Unexpected modular JS load order in index.html: {linked_js_srcs}"
 
     return html, "\n".join(css_chunks), "\n".join(js_chunks)
@@ -221,7 +221,7 @@ def test_manuals_api_schwab_oauth_prediction_live_and_manual_gate(tmp_path: Path
     """验证双手册 API、实盘强制阅读门禁、预测实盘开关、嘉信网页 OAuth 及 CLI 新指令。"""
     import json
     import urllib.error
-    from quant_system.cli_console import QuantDeveloperConsole
+    from quant_system.cli.console import QuantDeveloperConsole
     from quant_system.runtime_config import UserRuntimeConfig, save_runtime_config
 
     cfg_p = tmp_path / "user_config.json"

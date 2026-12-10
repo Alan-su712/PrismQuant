@@ -2,7 +2,7 @@
 
 > **English** | [简体中文](DATA_SOURCES_ZH.md) | [Back to README](../README.md)
 >
-> **Applies to**: PrismQuant `v0.13.0` (`runtime_config.py`, `dashboard/kline_service.py`, `prism_core/realtime/mtm_service.py`, `broker/schwab_oauth.py`, `research_os/data_warehouse.py`, `venues/factory.py`)
+> **Applies to**: PrismQuant `v0.20.0` (`runtime_config.py`, `dashboard/kline_service.py`, `prism_core/realtime/mtm_service.py`, `broker/schwab_oauth.py`, `research_os/data_warehouse.py`, `venues/factory.py`)
 
 ---
 
@@ -40,17 +40,17 @@ Three core engineering invariants govern every data feed:
     - S&P 500 Index: `$SPX` (Yahoo alias `^GSPC`, ETF proxy `SPY`)
     - Dow Jones Industrial: `$DJI` (Yahoo alias `^DJI`, ETF proxy `DIA`)
   - **12 Sector ETFs**: `XLK` (Technology), `SMH` (Semiconductors), `XLF` (Financials), `XLV` (Health Care), `XLY` (Cons. Discret.), `XLC` (Comm. Services), `XLI` (Industrials), `XLE` (Energy), `XLP` (Cons. Staples), `XLU` (Utilities), `XLB` (Materials), `XLRE` (Real Estate).
-- **OPRA / Schwab Options Chain, Dealer GEX & RND**:
+- **OPRA / Schwab Options Chain, IV & Local GEX Cache**:
   - Read-only real-time option chain collection via `pquant collect-options --symbols SPY QQQ NVDA --strikes 24` and deep-ITM LEAPS scanning via `pquant scan-leaps`.
-  - `quant_system/experimental/dealer_gex_rnd.py` computes Dealer Gamma Exposure (GEX) profiles and Breeden-Litzenberger Risk-Neutral Density (RND) from local OPRA Parquet snapshots or Schwab chains.
+  - `quant_system/options/pricing.py` and `quant_system/research_os/tradfi_alt_factors.py` expose Black-Scholes IV, probability-cone metrics, and local OPRA GEX / SEC cache overlays without heavy external dependencies.
 
 ### 2.2 IBKR, Alpaca & Tradier Positioning and Limits
 
 | Venue ID | Default Endpoint | Auth / Env Vars | Role & Current Scope |
 | :--- | :--- | :--- | :--- |
 | `ibkr` | `https://127.0.0.1:5000/v1/api` | Local Client Portal Gateway + optional `IBKR_ACCOUNT_ID` (`ibkr_verify_ssl=False` default for local self-signed cert) | Institutional-grade US equity/options routing via local IBKR Gateway. Requires active local Gateway session; no keyless public quotes. |
-| `alpaca` | `https://paper-api.alpaca.markets` | `ALPACA_API_KEY`, `ALPACA_API_SECRET` | Zero-commission REST US equity broker connector. **Client-level integration only** in v0.13.0 (paper/quotes/adapter ready; not yet hardened for unattended live production). |
-| `tradier` | `https://sandbox.tradier.com` | `TRADIER_ACCESS_TOKEN`, optional `TRADIER_ACCOUNT_ID` | Native REST US equity & options broker connector. **Client-level integration only** in v0.13.0. |
+| `alpaca` | `https://paper-api.alpaca.markets` | `ALPACA_API_KEY`, `ALPACA_API_SECRET` | Zero-commission REST US equity broker connector. **Client-level integration only** in v0.20.0 (paper/quotes/adapter ready; not yet hardened for unattended live production). |
+| `tradier` | `https://sandbox.tradier.com` | `TRADIER_ACCESS_TOKEN`, optional `TRADIER_ACCOUNT_ID` | Native REST US equity & options broker connector. **Client-level integration only** in v0.20.0. |
 
 ### 2.3 Zero-Key Fallback: Yahoo Finance + BVC Microstructure Approximation
 
@@ -121,9 +121,9 @@ Every point is strictly causally forward-filled (`funding_ts <= bar_t`, `oi_ts <
 
 ## 4. Complete 11-Venue Summary & Live Readiness Matrix
 
-All 11 configured venues in `VENUE_PRESETS` (`quant_system/runtime_config.py` and `quant_system/venues/factory.py`) and their honest production readiness as of `v0.13.0`:
+All 11 configured venues in `VENUE_PRESETS` (`quant_system/runtime_config.py` and `quant_system/venues/factory.py`) and their honest production readiness as of `v0.20.0`:
 
-| # | Venue ID | Market Track | Default Base URL | Keyless Public Quotes | Required Credentials / Env Vars | Live Readiness Level (`v0.13.0`) |
+| # | Venue ID | Market Track | Default Base URL | Keyless Public Quotes | Required Credentials / Env Vars | Live Readiness Level (`v0.20.0`) |
 | :---: | :--- | :--- | :--- | :---: | :--- | :--- |
 | 1 | `schwab` | US Equity & Options | *(OAuth2 `api.schwabapi.com`)* | No (falls back to Yahoo) | `SCHWAB_CLIENT_ID`, `SCHWAB_CLIENT_SECRET` + OAuth2 | **Tier A — Primary TradFi Live-Capable** (OAuth2 + 7d health watch + live gate) |
 | 2 | `ibkr` | US Equity | `https://127.0.0.1:5000/v1/api` | No (falls back to Yahoo) | Local Client Portal Gateway + optional `IBKR_ACCOUNT_ID` | **Tier B — Local Gateway Integration** (requires active IBKR Gateway) |

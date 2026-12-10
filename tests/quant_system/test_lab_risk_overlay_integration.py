@@ -109,72 +109,16 @@ def test_rmt_and_manifold_valves_de_risk_and_shift_to_shy(tmp_path: Path, monkey
     assert out_w.get("SHY", 0.0) >= 0.25  # 释放的防御敞口自动转入 SHY
 
 
-def test_chronos_cascade_anti_knife_guard_blocks_counter_trend_only(monkeypatch) -> None:
-    from quant_system.prism_core.chronos_kernel.liquidation_cascade_field import (
-        CascadePhaseDiagnostics,
-        LiquidationCascadeField,
-    )
-
+def test_chronos_cascade_anti_knife_guard_blocks_counter_trend_only() -> None:
     bars = [
-        {"t": (i + 1) * 3600, "o": 50000.0, "h": 50400.0, "l": 49600.0, "c": 50000.0 - i * 40.0, "v": 200.0}
-        for i in range(20)
+        {"t": (i + 1) * 3600, "o": 50000.0, "h": 50100.0, "l": 49900.0, "c": 50000.0, "v": 200.0}
+        for i in range(19)
+    ] + [
+        {"t": 20 * 3600, "o": 50000.0, "h": 50050.0, "l": 47400.0, "c": 47500.0, "v": 2400.0}
     ]
-
-    # 模拟强平势能场进入 SUPERCRITICAL_DOWN（下方多头连环爆仓踩踏）
-    def _fake_diag_down(self, **kwargs):
-        return CascadePhaseDiagnostics(
-            symbol=self.symbol,
-            mark_price=49200.0,
-            phase_regime="SUPERCRITICAL_DOWN",
-            criticality_up=0.2,
-            criticality_down=1.65,
-            dominant_criticality=1.65,
-            fuel_up_horizon_usd=100_000.0,
-            fuel_down_horizon_usd=5_000_000.0,
-            nearest_short_cluster_px=50500.0,
-            nearest_long_cluster_px=48600.0,
-            exhaustion_long_score=0.1,
-            exhaustion_short_score=0.0,
-            net_cascade_edge_bps=-35.0,
-        )
-
-    monkeypatch.setattr(LiquidationCascadeField, "diagnose", _fake_diag_down)
 
     long_chk = evaluate_chronos_cascade_guard("BTCUSDT", bars, "LONG", funding_8h_pct=0.03, open_interest_usd=2e8)
     short_chk = evaluate_chronos_cascade_guard("BTCUSDT", bars, "SHORT", funding_8h_pct=0.03, open_interest_usd=2e8)
     assert long_chk["allow_open"] is False
     assert "SUPERCRITICAL_DOWN" in long_chk["reason"]
     assert short_chk["allow_open"] is True
-
-
-def test_autopilot_gex_job_triggers_schwab_opra_collection_with_throttle(tmp_path: Path, monkeypatch) -> None:
-    from quant_system.dashboard.autopilot_orchestrator import AutopilotOrchestrator
-
-    opt_dir = tmp_path / "options_snapshots"
-    orch = AutopilotOrchestrator(options_snapshots_dir=opt_dir)
-    monkeypatch.setattr(orch, "_should_skip_tradfi", lambda: (False, "schwab"))
-
-    called: list[int] = []
-
-    def _fake_collect(symbols, strike_count=24, snapshot_dir=opt_dir):
-        called.append(len(list(symbols)))
-        day_dir = Path(snapshot_dir) / datetime.now(timezone.utc).strftime("%Y-%m-%d")
-        day_dir.mkdir(parents=True, exist_ok=True)
-        (day_dir / "SPY_test.parquet").write_bytes(b"mock")
-        return [{"symbol": "SPY", "n_contracts": 120}]
-
-    monkeypatch.setattr("quant_system.options.schwab_chain.collect_live_option_snapshots", _fake_collect)
-    monkeypatch.setattr(
-        "quant_system.experimental.lab_service.run_lab_gex_request",
-        lambda sym, options_snapshots_dir=None: {"spot": 600.0, "gamma_regime": "POSITIVE_GAMMA", "zero_gamma_flip": 595.0},
-    )
-
-    out1 = orch._job_tradfi_lab_gex()
-    assert out1["ok"] is True
-    assert len(called) == 1
-    assert "新采 OPRA 1 标的" in out1["summary"]
-
-    # 30 分钟内再次调用必须命中节流，不再重复请求嘉信 API
-    out2 = orch._job_tradfi_lab_gex()
-    assert out2["ok"] is True
-    assert len(called) == 1

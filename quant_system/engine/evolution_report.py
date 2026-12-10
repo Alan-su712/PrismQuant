@@ -174,14 +174,11 @@ def _summarize_genome_payload(raw: dict, source_path: Path) -> dict:
 
     top_formulas = tel.get("top_formulas") if isinstance(tel.get("top_formulas"), list) else raw.get("top_formulas")
     if not isinstance(top_formulas, list):
-        top_formulas = []
-        if sym_raw and orgs:
-            try:
-                from quant_system.experimental.self_evolving_sym import SelfEvolvingSymbolicEngine
-
-                top_formulas = SelfEvolvingSymbolicEngine.from_dict(sym_raw).top_formulas(k=3)
-            except Exception:  # noqa: BLE001
-                top_formulas = []
+        top_formulas = sorted(
+            [o for o in orgs if isinstance(o, dict)],
+            key=lambda o: float(o.get("ema_ic") or o.get("fitness") or 0.0),
+            reverse=True,
+        )[:3]
 
     top_formula = str(tel.get("top_formula") or raw.get("top_formula") or "")
     if not top_formula and top_formulas and isinstance(top_formulas[0], dict):

@@ -2,7 +2,7 @@
 
 > **English** | [简体中文](DISCLAIMER_ZH.md) | [Back to README](../README.md)
 >
-> **Effective for**: PrismQuant `v0.13.0` and all accompanying source code, CLI tools, Web Dashboard, plugins, scripts, and documentation.
+> **Effective for**: PrismQuant `v0.20.0` and all accompanying source code, CLI tools, Web Dashboard, plugins, scripts, and documentation.
 > **License**: [Apache License 2.0](../LICENSE)
 
 ---

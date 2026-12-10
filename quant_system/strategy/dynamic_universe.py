@@ -320,7 +320,7 @@ def build_pit_monthly_universe_schedule(
     """
     import duckdb
 
-    from research.data_layer.guard import ensure_parquet_max
+    from quant_system.data.pit_guard import ensure_parquet_max
 
     target = Path(parquet_path or PRE2025_PRICES_PATH)
     ensure_parquet_max(target, "date", date(2024, 12, 31))

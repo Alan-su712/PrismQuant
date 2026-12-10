@@ -32,6 +32,7 @@ LAYER_ORDER = {
     "trading_terminal": 4,
     "agent_bridge": 5,
     "dashboard": 6,
+    "cli": 6,
 }
 # 允许的显式倒流例外（必须写理由，禁止无说明放行）
 ALLOWED_REVERSE_EDGES: set[tuple[str, str]] = set()
