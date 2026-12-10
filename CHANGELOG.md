@@ -5,9 +5,10 @@ All notable changes to **PrismQuant** are documented in this file.
 
 ---
 
-## [v0.20.0] — 2026-12-10（跨代际架构瘦身 · CTA 策略进化与自定义 `.py` 策略插件 · Android 16 Material You 全站重塑 · 3D 光学三棱镜零信任登录门户 · CLI Lumen OS 升级）
+## [v0.20.0] — 2026-12-10 · `[Major Release · 重要更新]`（跨代际架构瘦身 · CTA 策略进化与自定义 `.py` 策略插件 · Android 16 Material You 全站重塑 · 3D 光学三棱镜零信任登录门户 · CLI Lumen OS 升级）
 
-> **Milestone Release Note**: `v0.20.0` represents a major generational leap from `v0.13.0` — slimming down an overgrown 180k-LOC codebase via A+B+C structural refactoring, evolving the CTA & custom strategy plugin architecture, rebuilding the entire web UI in Android 16 Material You (with Classic Aurora Glass toggle), introducing a zero-bypass local admin auth & 3D optical prism portal, and upgrading the interactive CLI console to Lumen OS parity.
+> [!IMPORTANT]
+> **Major Milestone Release / 重要里程碑大版本更新**：`v0.20.0` 是自 `v0.13.0` 以来的跨代际重要更新——完成了 18 万行代码 A+B+C 全量重构瘦身、全新开放支持自定义/第三方 `.py` 策略插件（强制 AST 安全沙箱 + 防未来函数扫描）、全站 Android 16 Material You 视觉重构（支持一键切回经典风格）、60fps 3D 光学三棱镜零信任登录门户与防篡改认证闭环，以及 CLI 操作台 Lumen OS 全面升级。强烈推荐所有用户升级至此版本。
 
 ### English Highlights (v0.20.0)
 
