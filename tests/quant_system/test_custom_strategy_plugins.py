@@ -8,8 +8,6 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-import pytest
-
 from quant_system.cli.console import QuantDeveloperConsole
 from quant_system.dashboard.server import create_server
 from quant_system.strategy.custom_loader import audit_custom_strategy_source
