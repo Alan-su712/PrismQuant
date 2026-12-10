@@ -373,7 +373,7 @@ PrismQuant はエンジニアリング資源の 100% を、標準 API が公開�
 
 ## ドキュメント一覧
 
-- **コアガイド (v0.20.0 · EN / ZH)**：[Asset Inventory (`docs/ASSET_INVENTORY.md`)](docs/ASSET_INVENTORY.md) · [Quick Start (`docs/QUICK_START.md`)](docs/QUICK_START.md) · [Data Specification (`docs/DATA_SPECIFICATION.md`)](docs/DATA_SPECIFICATION.md) · [Agent Integration (`docs/AGENT_INTEGRATION.md`)](docs/AGENT_INTEGRATION.md) · [Disclaimer (`docs/DISCLAIMER.md`)](docs/DISCLAIMER.md) · [Data Sources (`docs/DATA_SOURCES.md`)](docs/DATA_SOURCES.md)
+- **コアガイド (v0.20.1 · EN / ZH)**：[Asset Inventory (`docs/ASSET_INVENTORY.md`)](docs/ASSET_INVENTORY.md) · [Quick Start (`docs/QUICK_START.md`)](docs/QUICK_START.md) · [Data Specification (`docs/DATA_SPECIFICATION.md`)](docs/DATA_SPECIFICATION.md) · [Agent Integration (`docs/AGENT_INTEGRATION.md`)](docs/AGENT_INTEGRATION.md) · [Disclaimer (`docs/DISCLAIMER.md`)](docs/DISCLAIMER.md) · [Data Sources (`docs/DATA_SOURCES.md`)](docs/DATA_SOURCES.md)
 
 - [アーキテクチャ白書 (`ARCHITECTURE.md`)](ARCHITECTURE.md) · [産業グレード・クオンツ設計図 (`docs/INDUSTRIAL_QUANT_BLUEPRINT.md`)](docs/INDUSTRIAL_QUANT_BLUEPRINT.md)
 - [セキュリティ & PrismVault (`SECURITY.md`)](SECURITY.md) · [プラグイン SDK (`docs/PLUGIN_SDK.md`)](docs/PLUGIN_SDK.md) · [プラグインサンドボックス (`docs/SANDBOX.md`)](docs/SANDBOX.md) · [プラグイン権限モデル (`docs/PLUGIN_SECURITY.md`)](docs/PLUGIN_SECURITY.md) · [モジュール層契約 (`docs/MODULE_CONTRACTS.md`)](docs/MODULE_CONTRACTS.md)

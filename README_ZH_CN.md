@@ -55,17 +55,17 @@ python examples/quickstart_demo.py
 
 ---
 
-## 界面预览（Lumen OS · v0.20.0）
+## 界面预览（Lumen OS · v0.20.1）
 
-**PrismQuant v0.20.0** 零配置脱敏演示界面预览（合成模拟盘展示数据，**仅用于界面交互展示，不代表实盘或回测收益**；真实策略检验结果见下方 `0/35` 证伪账本）：
+**PrismQuant v0.20.1** 零配置脱敏演示界面预览（合成模拟盘展示数据，**仅用于界面交互展示，不代表实盘或回测收益**；真实策略检验结果见下方 `0/35` 证伪账本）：
 
 | 3D 光学三棱镜零信任登录门户（Android 16 Material You · EN） | 深色 Material You · 美股总览、三大指数与 12 板块热力条（EN） |
 | :---: | :---: |
-| <img src="docs/assets/preview_v020_login_3d_prism.png" alt="PrismQuant v0.20.0 3D 光学三棱镜零信任登录门户" width="100%" /> | <img src="docs/assets/preview_v020_overview_dark_en.png" alt="PrismQuant v0.20.0 深色 Material You 美股总览与 12 板块热力条" width="100%" /> |
+| <img src="docs/assets/preview_v020_login_3d_prism.png" alt="PrismQuant v0.20.1 3D 光学三棱镜零信任登录门户" width="100%" /> | <img src="docs/assets/preview_v020_overview_dark_en.png" alt="PrismQuant v0.20.1 深色 Material You 美股总览与 12 板块热力条" width="100%" /> |
 | **独立一级风控中心 · 3×2 全对称 6 层防御矩阵（Risk Center · EN）** | **研究台 · 12-KPI 诊断矩阵与自定义日期快速回测（Stage A vs Stage B · EN）** |
-| <img src="docs/assets/preview_v020_risk_center.png" alt="PrismQuant v0.20.0 独立一级风控中心" width="100%" /> | <img src="docs/assets/preview_v020_fast_backtest.png" alt="PrismQuant v0.20.0 两阶段快速回测与 12-KPI 矩阵" width="100%" /> |
+| <img src="docs/assets/preview_v020_risk_center.png" alt="PrismQuant v0.20.1 独立一级风控中心" width="100%" /> | <img src="docs/assets/preview_v020_fast_backtest.png" alt="PrismQuant v0.20.1 两阶段快速回测与 12-KPI 矩阵" width="100%" /> |
 | **设置中心 · 自定义 / 第三方 `.py` 策略插件（AST 沙箱 · EN）** | **5 步交互式新手引导向导 · 0 API 沙盒与 CTA 起步（EN）** |
-| <img src="docs/assets/preview_v020_custom_strategy_settings.png" alt="PrismQuant v0.20.0 自定义 Python 策略插件与 AST 沙箱" width="100%" /> | <img src="docs/assets/preview_v020_onboarding_wizard.png" alt="PrismQuant v0.20.0 5 步交互式新手引导向导" width="100%" /> |
+| <img src="docs/assets/preview_v020_custom_strategy_settings.png" alt="PrismQuant v0.20.1 自定义 Python 策略插件与 AST 沙箱" width="100%" /> | <img src="docs/assets/preview_v020_onboarding_wizard.png" alt="PrismQuant v0.20.1 5 步交互式新手引导向导" width="100%" /> |
 
 ---
 
@@ -414,13 +414,13 @@ PrismQuant 能帮你省掉数月重复造轮子与踩工程深坑的弯路，但
 
 - **可用于研究与模拟盘**：PIT 防前视加载器、H1–H35 证伪账本、**Lumen OS 1.0** 6 步量化研究流水线（含 2×6 12-KPI 诊断条、自定义日期极速 Stage A vs Stage B 回测、因子四维深度诊断矩阵与影跑实盘候选队列）+ DuckDB L2/L3 富数据仓（含 Bybit/OKX 免 451 真实 Funding/OI）、美股/加密双市场 **Pure-Math CTA × Alpha-X v3** 模拟盘 + **自定义 / 第三方 `.py` 策略插件体系（强制 AST 安全沙箱 + 防未来函数扫描）**、**8 语种** Web/CLI 终端与 **双 UI 设计风格（Android 16 Material You / 经典流光玻璃）**、60fps 3D 光学三棱镜零信任登录门户（防删文件篡改锁 + Authenticator 在线重置 / 恢复出厂设置）、5 步新手引导与《量化科普手册》、**3×2 全对称 6 层风控中心**、独立下单终端（美股 23H 夜盘实时合并 + 实盘 1 键快速下单）、PrismVault 零信任金库、原生 MCP Server + **10 端 AI 客户端**、SQLite WAL 审计事件索引与全仓 Pytest 回归门禁。
 - **实盘路由（实验阶段，默认关闭）**：所有实盘委托路径默认锁定为模拟盘。投入真金白银前请至少连续运行 **30–90 天**模拟盘前向浸泡（`pquant soak status`），核验真实滑点与回撤，并通过 `pquant go-live check` 全项门禁。
-- **v0.20.0 已知边界**：(1) 加密渠道中仅 Binance / Bybit / OKX 经过实盘对抗验证；Bitget 暂不支持远端校验提现权限故默认锁实盘；Gate.io / KuCoin 未实现交易所端止损默认禁实盘；Hyperliquid 为只读，Alpaca / Tradier 为客户端级接入。(2) Binance 私有用户数据流（只读对账，绝不发单）与定期交易所-本地仓位对账已实现且默认关闭（可在配置中开启）。(3) `deploy/cloud-executor/` 仅提供部署脚手架与签名控制面模板，未随包发布云端执行守护进程。(4) 无本地 DuckDB 真实数据时 Lumen OS 降级为合成演示数据，该模式下严禁晋级冠军配方或发出实盘提案。(5) 工作区 `.prismquant/plugins/` 下用户插件默认不自动执行，需显式设置 `PRISMQUANT_TRUST_USER_PLUGINS=1`；`runtime/user_strategies/` 下自定义 `.py` 策略须通过 AST 安全与防未来函数安检且默认 `paper_only`。
+- **v0.20.1 已知边界**：(1) 加密渠道中仅 Binance / Bybit / OKX 经过实盘对抗验证；Bitget 暂不支持远端校验提现权限故默认锁实盘；Gate.io / KuCoin 未实现交易所端止损默认禁实盘；Hyperliquid 为只读，Alpaca / Tradier 为客户端级接入。(2) Binance 私有用户数据流（只读对账，绝不发单）与定期交易所-本地仓位对账已实现且默认关闭（可在配置中开启）。(3) `deploy/cloud-executor/` 仅提供部署脚手架与签名控制面模板，未随包发布云端执行守护进程。(4) 无本地 DuckDB 真实数据时 Lumen OS 降级为合成演示数据，该模式下严禁晋级冠军配方或发出实盘提案。(5) 工作区 `.prismquant/plugins/` 下用户插件默认不自动执行，需显式设置 `PRISMQUANT_TRUST_USER_PLUGINS=1`；`runtime/user_strategies/` 下自定义 `.py` 策略须通过 AST 安全与防未来函数安检且默认 `paper_only`。
 
 ---
 
 ## 文档索引
 
-### 核心阅读文件（v0.20.0 · 中英双语）
+### 核心阅读文件（v0.20.1 · 中英双语）
 
 | # | 文档主题 | 中文版 | English | 内容摘要 |
 | :-: | :--- | :--- | :--- | :--- |

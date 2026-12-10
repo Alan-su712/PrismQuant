@@ -1,6 +1,6 @@
-# PrismQuant 命令行与操作使用手册 (User & CLI Manual)
+# PrismQuant `v0.20.1` 命令行与操作使用手册 (User & CLI Manual)
 
-> 本项目已全面采用标准跨平台命令行接口（CLI）与本地网页控制台，不再依赖 `.bat` 批处理脚本。  
+> 本项目已全面采用标准跨平台命令行接口（CLI `pquant console`）与本地网页控制台（Android 16 Material You / 经典双风格），不再依赖 `.bat` 批处理脚本；支持一键导入自定义 / 第三方 `.py` 策略（`strategy import <file.py>`，强制 AST 沙箱与防未来函数安检）。  
 > 所有命令均可在项目根目录下的 **PowerShell / CMD / Bash / Zsh** 直接执行。  
 > 若已激活虚拟环境（`.venv`），可直接输入 `prismquant <命令>` 或 `pquant <命令>`；未激活虚拟环境时，在 Windows 下使用 `.\.venv\Scripts\python.exe -m prismquant <命令>`（macOS/Linux 使用 `.venv/bin/python -m prismquant <命令>`）。
 

@@ -2,7 +2,7 @@
 
 > [English](AGENT_INTEGRATION.md) | **简体中文** | [返回中文主页](../README_ZH_CN.md)
 >
-> **适用版本**：PrismQuant `v0.20.0`（核心实现位于 `quant_system/agent_bridge/`）
+> **适用版本**：PrismQuant `v0.20.1`（核心实现位于 `quant_system/agent_bridge/`）
 > **通信协议**：标准 Model Context Protocol（MCP）`2024-11-05` — 基于 `STDIO` 的 JSON-RPC 2.0（零重依赖纯标准库实现）
 
 ---
@@ -73,7 +73,7 @@ pquant mcp --allow-paper-write --actor "agent:claude-code"
 
 ### 2.2 支持的 JSON-RPC 2.0 方法与只读 Resources
 
-`PrismQuantMCPServer` 通过标准 `stdin`/`stdout` 处理逐行 JSON-RPC 2.0 消息（`serverInfo = {"name": "prismquant-mcp", "version": "0.20.0"}`）：
+`PrismQuantMCPServer` 通过标准 `stdin`/`stdout` 处理逐行 JSON-RPC 2.0 消息（`serverInfo = {"name": "prismquant-mcp", "version": "0.20.1"}`）：
 
 - **支持的方法**：`initialize`、`notifications/initialized`、`ping`、`tools/list`、`tools/call`、`resources/list`、`resources/read`。
 - **内置 2 项只读 MCP Resources**：

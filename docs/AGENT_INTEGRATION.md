@@ -2,7 +2,7 @@
 
 > **English** | [简体中文](AGENT_INTEGRATION_ZH.md) | [Back to README](../README.md)
 >
-> **Applies to**: PrismQuant `v0.20.0` (`quant_system/agent_bridge/`)
+> **Applies to**: PrismQuant `v0.20.1` (`quant_system/agent_bridge/`)
 > **Protocol**: Standard Model Context Protocol (MCP) `2024-11-05` — JSON-RPC 2.0 over `STDIO` (zero heavy third-party MCP SDK dependencies)
 
 ---
@@ -73,7 +73,7 @@ pquant mcp --allow-paper-write --actor "agent:claude-code"
 
 ### 2.2 Supported JSON-RPC 2.0 Methods & Built-In MCP Resources
 
-`PrismQuantMCPServer` implements line-delimited JSON-RPC 2.0 over `stdin`/`stdout` with `serverInfo = {"name": "prismquant-mcp", "version": "0.20.0"}`:
+`PrismQuantMCPServer` implements line-delimited JSON-RPC 2.0 over `stdin`/`stdout` with `serverInfo = {"name": "prismquant-mcp", "version": "0.20.1"}`:
 
 - **Methods**: `initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`, `resources/list`, `resources/read`.
 - **Built-In Read-Only Resources**:

@@ -6,19 +6,29 @@ This roadmap describes the direction of PrismQuant (product surface: **Lumen OS*
 
 ## Status at a glance
 
-| Milestone | Theme | Status | Target window |
+| Milestone | Theme | Status | Window |
 | --- | --- | --- | --- |
 | [v0.10.0](#v0100--research-workbench-apache-20) | Research workbench, backtesting, reconciliation, data onboarding, signed releases | **Released** 2026-12-06 | Done |
-| [v0.11.0](#v0110--public-launch-and-safe-extensibility) | Public launch: PyPI, public repository, governance, plugin permissions, `pquant up`, go-live gate | **Staged on `master` (private)** — M1/M2/M3 landed; public launch blocked on PyPI trusted publishing + public-repository cutover | Q1 2027 |
-| [v0.12.0](#v0120--execution-realism-in-the-loop) | Execution-realism metrics in backtest reports, data onboarding v2, English docs | Planned | Q2 2027 |
-| [v1.0.0](#v100--isolation-and-live-adversarial-validation) | Process isolation, Binance private WebSocket write path, multi-venue live adversarial validation | Planned, criteria-gated | When the exit criteria pass; not before H2 2027 |
+| [v0.11.0 / v0.11.1](#v0110--public-launch-and-safe-extensibility) | Public launch: PyPI (`prismquant-os`), governance, plugin permissions, `pquant up`, go-live gate, extended-hours K-lines | **Released** 2026-12-08 | Done |
+| [v0.12.0 / v0.13.0](#v0120--execution-realism-in-the-loop) | Standalone 6-Layer Risk Center, Stage A/B Fast Backtest with Reality Gap waterfall, Shadow-to-Live candidate queue, 12-Sector heatmap, 4D Factor Matrix, gzip/ETag/SSE & SQLite WAL | **Released** 2026-12-09 | Done |
+| [v0.20.0 / v0.20.1](#v0200--v0201--generational-slimming-custom-py-plugins--zero-bypass-auth) | A+B+C 180k-LOC slimming (198 governed modules), Custom `.py` Strategy Plugins (AST sandbox + anti-lookahead), Android 16 Material You + Classic dual UI, 3D Prism zero-bypass admin auth & 5-step onboarding, Lumen OS CLI & 10-client MCP | **Released (Latest)** 2026-12-10 | Done |
+| [v1.0.0](#v100--isolation-and-live-adversarial-validation) | Process isolation, Binance private WebSocket write path, multi-venue live adversarial validation | Planned, criteria-gated | Criteria-gated |
 
 Status meanings:
 
-- **Released** — shipped, tagged, signed, and documented in [`CHANGELOG.md`](CHANGELOG.md).
+- **Released** — shipped, tagged, and documented in [`CHANGELOG.md`](CHANGELOG.md).
 - **In progress** — work has started and the exit criteria are being implemented.
 - **Planned** — accepted as direction, not started.
 - **Criteria-gated** — no date is meaningful until the exit criteria pass; the version number is reserved, not promised.
+
+## v0.20.0 – v0.20.1 — Generational slimming, custom `.py` plugins & zero-bypass auth
+
+**Released 2026-12-10 (Latest).** Delivered:
+- **A+B+C Structural Codebase Slimming**: Consolidated redundant layers to 198 contract-governed modules (`0 violations`) and 9 deterministic offline frontend JS modules (`1,044` i18n keys across 8 languages).
+- **Custom / Third-Party `.py` Strategy Plugins**: Native Web upload/paste/rescan + CLI `strategy import/template/reload/remove` backed by mandatory AST security sandbox & anti-lookahead static checks (`quant_system/strategy/custom_loader.py`).
+- **Zero-Bypass Local Admin Auth & 3D Prism Portal**: Salted `scrypt`, anti-tamper seal (`AUTH_TAMPER_LOCKED`), online Authenticator TOTP reset / Factory Reset, 60fps pure-Canvas 3D optical prism login & 5-step onboarding wizard, plus the Quant Beginner Handbook.
+- **Android 16 Material You + Classic Dual UI & Lumen OS CLI**: Full M3 Expressive redesign with 1-click Classic style toggle, 3×2 full-symmetry Risk Center, 12-KPI Research OS telemetry, Schwab 23H live quote merging, 1-click fast live order switch, and 10 local AI MCP clients (WorkBuddy, Qoder, Kimi Code added).
+- **`v0.20.1` Hotfix**: Fixed `populateCtaStrategyGuide` `ReferenceError` that left downstream Settings Drawer panels blank and added `try/catch` isolation + regression tests.
 
 ## v0.10.0 — Research workbench (Apache-2.0)
 

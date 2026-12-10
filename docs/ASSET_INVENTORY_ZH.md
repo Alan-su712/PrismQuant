@@ -1,9 +1,9 @@
-# PrismQuant v0.20.0 — 资产与模块盘点
+# PrismQuant v0.20.1 — 资产与模块盘点
 
 > [<- 返回首页](../README_ZH_CN.md) | [English](ASSET_INVENTORY.md) · **简体中文**  
 > 关联文档：[快速开始指南](QUICK_START_ZH.md) · [新手量化知识科普手册](QUANT_BEGINNER_GUIDE.md) · [AI Agent 与 MCP 接入指南](AGENT_INTEGRATION_ZH.md) · [数据说明与 PIT 边界](DATA_SPECIFICATION_ZH.md) · [系统架构](../ARCHITECTURE_ZH.md) · [声明与证据账本](CLAIMS_ZH.md)
 
-本文档系统盘点 **PrismQuant v0.20.0** 随仓库交付的后端模块、前端资产、命令行子命令、交易渠道客户端、安全底座与质量验收资产。所有数量、路径、命令与边界均直接核验自真实源码与只读审计脚本。
+本文档系统盘点 **PrismQuant v0.20.1** 随仓库交付的后端模块、前端资产、命令行子命令、交易渠道客户端、安全底座与质量验收资产。所有数量、路径、命令与边界均直接核验自真实源码与只读审计脚本。
 
 ---
 
@@ -11,7 +11,7 @@
 
 | 维度 | 真实核验值 | 核验来源 |
 | --- | --- | --- |
-| **当前版本** | `0.20.0` | [`pyproject.toml`](../pyproject.toml) / `pquant --version` |
+| **当前版本** | `0.20.1` | [`pyproject.toml`](../pyproject.toml) / `pquant --version` |
 | **PyPI 包名** | `prismquant-os` | [`pyproject.toml`](../pyproject.toml) |
 | **CLI 入口命令** | `pquant`、`prismquant`（入口 `quant_system.__main__:main`） | [`pyproject.toml`](../pyproject.toml) |
 | **运行环境要求** | Python `>= 3.11`（CI 覆盖 Ubuntu & Windows × Python 3.11 / 3.12） | [`pyproject.toml`](../pyproject.toml) |

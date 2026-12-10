@@ -1,9 +1,9 @@
-# PrismQuant v0.20.0 — Data Specification & PIT Boundaries
+# PrismQuant v0.20.1 — Data Specification & PIT Boundaries
 
 > [<- Back to README](../README.md) | **English** · [简体中文](DATA_SPECIFICATION_ZH.md)  
 > Related Docs: [Asset & Module Inventory](ASSET_INVENTORY.md) · [Quick Start Guide](QUICK_START.md) · [Historical Data-Layer Acceptance](research/DATA_LAYER_ACCEPTANCE.md) · [Execution Realism](EXECUTION_REALISM.md) · [Claims & Evidence Ledger](CLAIMS.md)
 
-This document specifies the local storage schemas, microstructure richness tiers, Point-in-Time (PIT) anti-lookahead guards, synthetic-data isolation red lines, WAL event indexing, and local-first privacy boundaries enforced in **PrismQuant v0.20.0**.
+This document specifies the local storage schemas, microstructure richness tiers, Point-in-Time (PIT) anti-lookahead guards, synthetic-data isolation red lines, WAL event indexing, and local-first privacy boundaries enforced in **PrismQuant v0.20.1**.
 
 ---
 

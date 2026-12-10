@@ -93,6 +93,15 @@ PrismQuant is built on a **Local-First, Zero-Cloud Telemetry** security model. A
 - **Keyed HMAC + Anti-Truncation Watermark (`TamperEvidentAuditChain`)**: Appends redacted security events under `FileLock` to `security_audit_chain.jsonl`, computing both a chained SHA-256 `entry_hash` from `GENESIS_PREV_HASH` and a host-keyed **`HMAC-SHA256` (`entry_hmac`)** (`schema_version: 2`), alongside a signed `.watermark.json` anchor. Modifying an entry, deleting the tail line, truncating/clearing the file, or rewriting the chain as unsigned v1 entries is detected by `verify_chain()`.
 - **Host Security Sentinel (`HostSecuritySentinel`)**: Runs `$0` local posture inspections (`POST /api/security/audit-verify`) covering workspace plaintext secret files, environment variable exposure, OpenSSL/TLS baseline (`>= TLSv1.2`), secret directory permissions, optional clock skew checks, and (when `check_tls: true` is passed) active `inspect_tls_endpoint` probes with X.509 validity windows and TOFU TLS certificate pinning (`tls_cert_pins.json`).
 
+### 4.5 Zero-Bypass Local Admin Auth & Anti-Tamper Seal (`dashboard/auth.py`)
+- **Salted `scrypt` + `HttpOnly` Sessions + Lockout**: Optional local admin authentication hashes passwords with per-account random salt `scrypt`, issues `HttpOnly` `SameSite=Strict` cookies, and enforces a 5-attempt lockout window.
+- **Anti-Tamper Seal (`AUTH_TAMPER_LOCKED`)**: Enabling admin auth writes a secondary tamper seal (`.pq_admin_seal.json`). Manually deleting `dashboard_auth.json` on disk cannot restore passwordless access — the server immediately enters `AUTH_TAMPER_LOCKED` and blocks all sensitive APIs.
+- **Cryptographic Recovery Only**: Forgotten passwords can only be recovered via (1) **bound Authenticator 6-digit TOTP reset** (`POST /api/auth/reset-totp`, validated even while the vault is sealed with replay protection), or (2) irreversible **Factory Reset** (`POST /api/auth/factory-reset` with `RESET-PRISMQUANT`, triggering `KILL`, zeroizing vault memory, and wiping all broker/AI secrets, tokens, and configs). Users remain free to toggle MFA, while the UI and CLI explicitly recommend binding an Authenticator app immediately after setting the admin password.
+
+### 4.6 Custom / Third-Party `.py` Strategy AST Sandbox (`strategy/custom_loader.py`)
+- **Mandatory Pre-Import AST Dual Audit (Fail-Closed)**: Every custom `.py` strategy uploaded or loaded from `runtime/user_strategies/` is parsed and verified before execution. Imports are restricted to a pure math/quant allowlist (`math`, `statistics`, `datetime`, `collections`, `itertools`, `functools`, `typing`, `dataclasses`, `decimal`, `numpy`, `pandas`, `scipy`); dangerous builtins (`eval`, `exec`, `compile`, `open`, `__import__`, `getattr`/`setattr`/`delattr`), dunder escape attributes (`__subclasses__`, `__globals__`, `__builtins__`, `__code__`, etc.), and lookahead calls (`.shift(-k)`, `.bfill()`, `fillna(method='bfill')`) are hard-blocked with line-number diagnostics.
+- **Runtime Containment**: Custom strategies execute with restricted builtins, fail-closed weight normalization (`[0, 1]`), default `paper_only` status, and full 6-layer hard risk gates.
+
 ---
 
 ## 5. Reporting a Vulnerability（漏洞报告规范）
@@ -111,6 +120,6 @@ If you discover a security vulnerability (credential leak, CSRF/Host bypass, ris
 
 | Version | Security Support |
 | --- | --- |
-| `0.11.0` (`master`) | Active |
-| `0.10.0` | Supported (signed release) |
-| `< 0.10.0` | Unsupported |
+| `0.20.x` (`master`) | Active |
+| `0.13.x` | Maintenance (security fixes) |
+| `< 0.13.0` | Unsupported |

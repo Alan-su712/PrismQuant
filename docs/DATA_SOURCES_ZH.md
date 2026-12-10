@@ -2,7 +2,7 @@
 
 > [English](DATA_SOURCES.md) | **简体中文** | [返回中文主页](../README_ZH_CN.md)
 >
-> **适用版本**：PrismQuant `v0.20.0`（核心实现位于 `runtime_config.py`、`dashboard/kline_service.py`、`prism_core/realtime/mtm_service.py`、`broker/schwab_oauth.py`、`research_os/data_warehouse.py`、`venues/factory.py`）
+> **适用版本**：PrismQuant `v0.20.1`（核心实现位于 `runtime_config.py`、`dashboard/kline_service.py`、`prism_core/realtime/mtm_service.py`、`broker/schwab_oauth.py`、`research_os/data_warehouse.py`、`venues/factory.py`）
 
 ---
 
@@ -46,7 +46,7 @@ PrismQuant 的数据接入层遵循**“零密钥即刻研究、按需渐进接�
 
 ### 2.2 IBKR / Alpaca / Tradier 接入定位与当前限制
 
-| 渠道 ID | 默认端点 | 鉴权与环境变量 | 定位与当前限制（v0.20.0） |
+| 渠道 ID | 默认端点 | 鉴权与环境变量 | 定位与当前限制（v0.20.1） |
 | :--- | :--- | :--- | :--- |
 | `ibkr` | `https://127.0.0.1:5000/v1/api` | 本地 Client Portal Gateway + 可选 `IBKR_ACCOUNT_ID`（默认 `ibkr_verify_ssl=False` 适配本机自签证书） | 盈透证券本地网关接入，适合已有 IBKR 账户的开发者；依赖本机保持 Gateway 登录态，不支持免密钥公共行情。 |
 | `alpaca` | `https://paper-api.alpaca.markets` | `ALPACA_API_KEY`、`ALPACA_API_SECRET` | 美股零佣金 REST API 券商适配器；当前版本为**客户端级接入**（适用于模拟与行情读取，尚未完成无人值守实盘加固）。 |
@@ -121,9 +121,9 @@ PrismQuant 内置纯标准库 TLS WebSocket 客户端，支持 Full-Jitter 指�
 
 ## 4. 11 家交易渠道汇总与实盘就绪等级表
 
-下表完整汇总 `VENUE_PRESETS`（`quant_system/runtime_config.py` 与 `quant_system/venues/factory.py`）内置的 **11 家渠道**（4 家美股 + 7 家加密）及 `v0.20.0` 实盘成熟度评级：
+下表完整汇总 `VENUE_PRESETS`（`quant_system/runtime_config.py` 与 `quant_system/venues/factory.py`）内置的 **11 家渠道**（4 家美股 + 7 家加密）及 `v0.20.1` 实盘成熟度评级：
 
-| 序号 | 渠道 ID | 市场赛道 | 默认基础端点 | 免密钥公共行情 | 所需凭据 / 环境变量 | 实盘就绪等级（`v0.20.0`） |
+| 序号 | 渠道 ID | 市场赛道 | 默认基础端点 | 免密钥公共行情 | 所需凭据 / 环境变量 | 实盘就绪等级（`v0.20.1`） |
 | :---: | :--- | :--- | :--- | :---: | :--- | :--- |
 | 1 | `schwab` | 美股 / 期权 | *(OAuth2 `api.schwabapi.com`)* | 否（自动回退 Yahoo） | `SCHWAB_CLIENT_ID`、`SCHWAB_CLIENT_SECRET` + OAuth2 | **A 级 — 美股首选可实盘通道**（官方 OAuth2 + 7 天健康监控 + 实盘门禁） |
 | 2 | `ibkr` | 美股 | `https://127.0.0.1:5000/v1/api` | 否（自动回退 Yahoo） | 本机 Client Portal Gateway + 可选 `IBKR_ACCOUNT_ID` | **B 级 — 本地网关通道**（需本机保持 IBKR Gateway 登录态） |
