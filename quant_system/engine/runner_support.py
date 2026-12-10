@@ -126,13 +126,13 @@ def format_startup_banner(
     llm_provider: str,
     llm_model: str,
 ) -> str:
-    """生成 PrismQuant v0.20.0 引擎启动摘要，便于终端一目了然核对生效配置。"""
+    """生成 PrismQuant v0.20.1 引擎启动摘要，便于终端一目了然核对生效配置。"""
     mode_cn = "实盘" if mode == "live" else "模拟盘"
     track_cn = "7×24 加密现货" if market_track == "crypto_spot" else "美股常规证券"
     llm_desc = f"{llm_provider} / {llm_model}" if llm_enabled else "已关闭 (纯量化规则)"
     return "\n".join([
         "------------------------------------------------------------",
-        f"  PrismQuant v0.20.0 · {mode_cn}引擎已就绪",
+        f"  PrismQuant v0.20.1 · {mode_cn}引擎已就绪",
         f"  渠道轨道 : {venue.upper()} ({track_cn})",
         f"  运行策略 : {strategy_mode} · 扫描周期 {int(loop_seconds)}s",
         f"  AI 网关  : {llm_desc}",

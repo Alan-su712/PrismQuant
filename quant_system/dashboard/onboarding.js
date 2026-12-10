@@ -898,7 +898,7 @@
 
   /* ==================== 3. 设置 → 策略库：CTA 策略参数与引导模板 ==================== */
 
-  window.populateCtaStrategyGuide = function populateCtaStrategyGuide(cfg) {
+  window.populateCtaStrategyGuide = function populateCtaStrategyGuide(cfg, strategyCatalog) {
     if (!cfg) return;
     const so = cfg.strategy_overrides || {};
     const prof = String(so.cta_profile || 'balanced');
@@ -920,7 +920,7 @@
         { value: 'core_index', label: _L('核心指数多周期趋势', 'Core Index Trend') },
         { value: 'broad_quant_50', label: _L('宽基 50 标的截面轮动', 'Broad 50 Cross-Sectional') },
       ];
-      const cat = Array.isArray(snap && snap.strategy_catalog) ? snap.strategy_catalog : [];
+      const cat = Array.isArray(strategyCatalog) ? strategyCatalog : [];
       cat.forEach((s) => {
         if (s && s.is_custom && !opts.some((o) => o.value === s.name)) {
           opts.push({ value: s.name, label: `[Custom] ${s.label_cn || s.name}` });

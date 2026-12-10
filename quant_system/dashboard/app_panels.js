@@ -184,7 +184,11 @@ function populateSettingsDrawer(snap, opts = {}) {
   if (cbCompact) cbCompact.checked = Boolean(cfg.compact_tables);
 
   if (typeof window.populateCtaStrategyGuide === 'function') {
-    window.populateCtaStrategyGuide(cfg);
+    try {
+      window.populateCtaStrategyGuide(cfg, snap.strategy_catalog);
+    } catch (e) {
+      console.error('[populateCtaStrategyGuide]', e);
+    }
   }
   if (typeof window.pqRefreshAdminAuthStatus === 'function') {
     window.pqRefreshAdminAuthStatus(false);

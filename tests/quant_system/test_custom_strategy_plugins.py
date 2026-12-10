@@ -177,3 +177,16 @@ def test_cli_strategy_import_and_remove(tmp_path: Path):
     rm_data = json.loads("\n".join(out_buf))
     assert rm_data["ok"] is True
     reload_user_strategies()
+
+
+def test_onboarding_cta_guide_no_undefined_snap_reference():
+    """防止 populateCtaStrategyGuide 引用未定义 snap 导致设置抽屉后续面板全部空白。"""
+    root = Path(__file__).resolve().parents[2]
+    ob_js = (root / "quant_system" / "dashboard" / "onboarding.js").read_text(encoding="utf-8")
+    panels_js = (root / "quant_system" / "dashboard" / "app_panels.js").read_text(encoding="utf-8")
+    start = ob_js.index("window.populateCtaStrategyGuide =")
+    end = ob_js.index("window.applyCtaGuidePreset =", start)
+    fn_body = ob_js[start:end]
+    assert "snap" not in fn_body, "populateCtaStrategyGuide must not reference undefined `snap`"
+    assert "populateCtaStrategyGuide(cfg, snap.strategy_catalog)" in panels_js
+
