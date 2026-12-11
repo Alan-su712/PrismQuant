@@ -193,18 +193,18 @@ Web 监控看板（`quant_system/dashboard/`）采用**零 npm 构建、零外�
 
 | 序号 | 渠道名称 | 市场域 | 源码路径 | 成熟度分级 | 实盘状态与硬性安全边界 |
 | :---: | --- | --- | --- | --- | --- |
-| 1 | **Charles Schwab（嘉信）** | 美股现货 / ETF / 期权 | `venues/schwab_venue.py`, `broker/schwab_client.py` | **核心 / 支持实盘** | 完整 OAuth2（7 天刷新令牌寿命监测）、L1 报价、期权链、美股 5x23 扩展时段路由、模拟与门禁实盘 |
-| 2 | **IBKR（盈透）** | 美股现货 / ETF | `venues/ibkr_client.py` | **核心 / 支持实盘** | 对接本地 Client Portal Gateway REST，支持模拟与门禁实盘 |
-| 3 | **Alpaca** | 美股现货 | `venues/alpaca_client.py` | **客户端级接入** | 默认指向 Paper URL（`DEFAULT_ALPACA_PAPER_URL`），仅客户端层接入 |
-| 4 | **Tradier** | 美股 / 期权 | `venues/tradier_client.py` | **客户端级接入** | 默认指向 Sandbox URL（`DEFAULT_TRADIER_SANDBOX_URL`），仅客户端层接入 |
-| 5 | **Binance（币安）** | 加密现货 + 永续 | `venues/binance_client.py`, `venues/perps/binance_perp.py` | **已实盘对抗加固** | 通过对抗故障验证；支持可选只读私有 `userDataStream` 与定期 REST 仓位对账（默认关闭） |
-| 6 | **Bybit** | 加密现货 + 永续 | `venues/bybit_client.py` | **已实盘对抗加固** | 通过对抗故障验证；支持 API Key/Secret 与 OAuth 凭据加载 |
-| 7 | **OKX** | 加密现货 + 永续 | `venues/okx_client.py` | **已实盘对抗加固** | 通过对抗故障验证；支持三元组签名及历史费率/OI 多所容灾切换 |
-| 8 | **Bitget** | 加密现货 + 永续 | `venues/bitget_client.py` | **禁止实盘解锁** | 支持只读/模拟；因暂不支持远端校验 API 提现权限，**默认硬禁止实盘解锁** |
-| 9 | **Gate.io** | 加密现货 + 永续 | `venues/gateio_client.py` | **仅模拟 / 禁无保护实盘** | 未实现交易所端保护止损前，**禁止实盘新开仓** |
-| 10 | **KuCoin（库币）** | 加密现货 + 永续 | `venues/kucoin_client.py` | **仅模拟 / 禁无保护实盘** | 未实现交易所端保护止损前，**禁止实盘新开仓** |
-| 11 | **Hyperliquid** | 链上永续 DEX | `venues/hyperliquid_client.py` | **只读接入** | 仅开放公开行情与只读状态查询，零实盘发单路径 |
-| +1 | **Polymarket CLOB（Route A）** | 链上预测市场 | `prediction/clob_live_executor.py`, `prediction/*`（15 模块） | **Route A 证伪重构** | 基于 659 场结算证伪快盘套利后重构，聚焦慢速事件盘 LP 做市、Deribit 期权曲面定价与全腿核验套利（需可选依赖 `eth-account`） |
+| 1 | **Charles Schwab（嘉信）** | 美股现货 / ETF / 期权 | `venues/schwab_venue.py`, `broker/schwab_client.py` | **Tier 1 · 作者实机实盘验证** | 已由作者真账号实测跑通；完整 OAuth2（7 天刷新令牌寿命监测）、L1 报价、期权链、美股 5x23 扩展时段路由、模拟与门禁实盘 |
+| 2 | **IBKR（盈透）** | 美股现货 / ETF | `venues/ibkr_client.py` | **Tier 2 · 实验级（仅过 Mock 与模拟）** | 已完成本地 Client Portal Gateway REST 接入与单测，**尚未经作者真人实盘资金验货** — 请务必先在模拟盘或极小额自测并欢迎提 Issue 共建验证 |
+| 3 | **Alpaca** | 美股现货 | `venues/alpaca_client.py` | **Tier 3 · 客户端级（默认 Paper）** | 默认指向 Paper URL（`DEFAULT_ALPACA_PAPER_URL`），仅客户端层接入 |
+| 4 | **Tradier** | 美股 / 期权 | `venues/tradier_client.py` | **Tier 3 · 客户端级（默认 Sandbox）** | 默认指向 Sandbox URL（`DEFAULT_TRADIER_SANDBOX_URL`），仅客户端层接入 |
+| 5 | **Binance（币安）** | 加密现货 + 永续 | `venues/binance_client.py`, `venues/perps/binance_perp.py` | **Tier 1 · 作者实机实盘验证** | 已由作者真账号实测并通过对抗故障验证；支持可选只读私有 `userDataStream` 与定期 REST 仓位对账（默认关闭） |
+| 6 | **Bybit** | 加密现货 + 永续 | `venues/bybit_client.py` | **Tier 1 · 作者实机实盘验证** | 已由作者真账号实测并通过对抗故障验证；支持 API Key/Secret 与 OAuth 凭据加载 |
+| 7 | **OKX** | 加密现货 + 永续 | `venues/okx_client.py` | **Tier 2 · 实验级（仅过 Mock 与模拟）** | 已实现三元组签名、历史费率/OI 多所容灾与对抗单测，**尚未经作者真人实盘资金验货** — 请先在模拟盘/极小额验证并反馈实盘差异 |
+| 8 | **Bitget** | 加密现货 + 永续 | `venues/bitget_client.py` | **Tier 3 · 底层硬禁止实盘解锁** | 支持只读/模拟；因暂不支持远端校验 API 提现权限，**默认硬禁止实盘解锁** |
+| 9 | **Gate.io** | 加密现货 + 永续 | `venues/gateio_client.py` | **Tier 3 · 仅模拟 / 禁无保护实盘** | 未实现交易所端保护止损前，**禁止实盘新开仓** |
+| 10 | **KuCoin（库币）** | 加密现货 + 永续 | `venues/kucoin_client.py` | **Tier 3 · 仅模拟 / 禁无保护实盘** | 未实现交易所端保护止损前，**禁止实盘新开仓** |
+| 11 | **Hyperliquid** | 链上永续 DEX | `venues/hyperliquid_client.py` | **Tier 3 · 纯只读接入** | 仅开放公开行情与只读状态查询，零实盘发单路径 |
+| +1 | **Polymarket CLOB（Route A）** | 链上预测市场 | `prediction/clob_live_executor.py`, `prediction/*`（15 模块） | **Tier 2 · 实验级（Route A 重构）** | 基于 659 场结算证伪快盘套利后重构；**实盘 CLOB 下单尚未经作者真金实盘验货**，请先用模拟盘或极小额测试（需可选依赖 `eth-account`） |
 
 > 所有渠道默认均运行在**模拟盘（Paper）**；任何实盘路径都必须依次通过 `KILL_SWITCH`、PrismVault 解封、单笔名义额上限、标的精确校验、人工确认短语与实时行情溯源校验（拒绝离线/合成/代理回退报价）。详见 [`docs/GO_LIVE_RUNBOOK.md`](GO_LIVE_RUNBOOK.md) 与 [`docs/LIVE_TRADING_MANUAL.md`](LIVE_TRADING_MANUAL.md)。
 
