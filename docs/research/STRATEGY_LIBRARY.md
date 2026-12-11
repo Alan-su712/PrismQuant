@@ -1,6 +1,10 @@
-# AI Quant 2.0 统一策略库总览（H1–H35）
+# PrismQuant 统一策略证伪库总览（H1–H35）
 
-统一代码注册表位于 `quant_system/strategy/registry.py`（含全部 9 个模拟盘模式与 `h1`–`h35` 只读回测索引），并配套嘉信实时期权链采集与 LEAPS 扫描（`quant_system/options/`）以及 SEC Form 4/8-K 免费另类数据管道（`quant_system/altdata/`）。所有研究均严格遵循：**先写登记并提交 → 冻结代码后只运行一次 → 零未来函数与严格标签清洗 → 绝不触碰 2025 年及以后 `holdout/`**。
+> **全量源码归档与快速复现**：
+> - **全部 35 套脱敏策略审计代码、PIT 因子与配置**已独立公开于只读归档仓 👉 [**`Alan-su712/PrismQuant-H1-H35-Archive`**](https://github.com/Alan-su712/PrismQuant-H1-H35-Archive)（不含任何私有原始行情/OPRA/SEC 数据）；
+> - **主仓 5 大典型死法 3 秒离线复现**：运行 `python examples/falsification_cases/run_5_failure_modes.py`（详见 [`examples/falsification_cases/README.md`](../../examples/falsification_cases/README.md)）。
+
+统一代码注册表位于 `quant_system/strategy/registry.py`（含全部模拟盘模式与 `h1`–`h35` 只读回测索引），并配套嘉信实时期权链采集与 LEAPS 扫描（`quant_system/options/`）以及 SEC Form 4/8-K 免费另类数据管道（`quant_system/altdata/`）。所有研究均严格遵循：**先写登记并提交 → 冻结代码后只运行一次 → 零未来函数与严格标签清洗 → 绝不触碰 2025 年及以后 `holdout/`**。
 
 当前 `trial_counter.txt = 7974`，第 8 批（H32–H35）预算剩余 **0**，研究再次收口。主评估基准（2010-01-01 至 2024-12-31，每边 5 bps、t+1 收盘执行）：
 - **SPY 买入持有**：年化 **13.80%**、夏普 **0.844**、最大回撤 **−33.70%**；
