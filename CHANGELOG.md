@@ -27,8 +27,11 @@ All notable changes to **PrismQuant** are documented in this file.
 
 ### English Highlights (v0.20.0)
 
-#### 1. Codebase Slimming & A+B+C Structural Refactoring
+#### 1. Codebase Slimming, Removals & A+B+C Structural Refactoring
 - **180k-LOC Bloat Remediation**: Audited and refactored legacy monolithic scripts, eliminated duplicate wrappers and dead paths, tightened module boundaries, and enforced automated architectural governance (`scripts/check_module_contracts.py` — **198 controlled modules, 649 module-level edges, 0 violations**).
+- **Removed — Legacy Frontier Lab & 10D Experimental Math Manifold (`quant_system/experimental/*`, `frontier_lab.js`, ~11k LOC)**:
+  - Permanently retired the US Equities "Frontier Lab" tab and 20 experimental high-dimensional math modules (TDA persistent homology, Wasserstein manifold, Koopman DMD, Rough Signature, Hawkes contagion, Quantum Lab Pipeline, symbolic self-evolver, etc.).
+  - **Why**: High-DOF speculative math in the trading decision layer increases out-of-sample fragility, opaqueness, and compute bloat without proven live alpha. All verifiable, causal research workflows now live cleanly inside the unified **Research Desk (Lumen OS 6-step pipeline)**, **6-Layer Risk Command Center**, and **Custom `.py` Strategy Plugins**.
 - **Frontend Modularity**: Extracted `onboarding.js` and `settings_extras.js` cleanly into a deterministic 9-module static pipeline (`scripts/frontend_audit.py` — **1,044 DOM i18n keys, 0 undefined across all 8 languages**).
 
 #### 2. CTA Strategy Evolution & Open Custom `.py` Strategy Plugin Architecture
@@ -66,8 +69,11 @@ All notable changes to **PrismQuant** are documented in this file.
 
 > **里程碑版本说明**：本次改动跨越架构瘦身、策略进化、自定义插件体系、全站 Material You 重塑、3D 光学三棱镜零信任认证与 CLI 升级六大维度，因此从 `v0.13.0` 正式跃迁至 **`v0.20.0`**（遵循 SemVer 严格递增规范）。
 
-#### 1. 18 万行代码臃肿治理与 A+B+C 全量重构瘦身
+#### 1. 18 万行代码臃肿治理、模块精简移除与 A+B+C 全量重构瘦身
 - **全仓瘦身与模块契约门禁**：对历史 18 万行代码执行系统性 A+B+C 重构瘦身，剥离冗余胶水与历史死路径，强化分层边界与静态契约校验（`scripts/check_module_contracts.py`：**198 个受控模块、649 条模块依赖边、0 违规**）。
+- **明确移除 — 美股「前沿实验室（Frontier Lab）」与十维实验数学流形模块（`quant_system/experimental/*`、`frontier_lab.js`，累计清理约 1.1 万行）**：
+  - 正式下线美股顶栏「前沿实验室」入口及其背后的 20 个高维实验数学模块（TDA 持续同调、Wasserstein 流形、Koopman DMD、Rough Signature、Hawkes 传染模型、Quantum Lab Pipeline、符号自进化等）。
+  - **取舍原因**：高自由度的炫技型学术模型直接介入交易决策层极易导致样本外脆弱、黑盒不可解释与维护膨胀，反而干扰真实交易纪律。所有可实证、严格因果的研究与风控能力已全面收拢至 **Lumen OS 6 步研究台**、**独立 3×2 六层风控中心** 与 **自定义 `.py` 策略插件体系**。
 - **前端模块化与 8 语种零泄漏**：拆分独立 `onboarding.js` 与 `settings_extras.js`，形成 9 模块确定性静态加载链路（`scripts/frontend_audit.py`：**1,044 个 DOM i18n 键、8 国语言全齐、0 未定义**）。
 
 #### 2. CTA 策略体系进化 & 自定义 / 第三方 `.py` 策略插件开放
