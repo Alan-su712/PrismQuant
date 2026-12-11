@@ -76,10 +76,10 @@ python examples/quickstart_demo.py
 | 能力 / 结论 | 公开离线可复现？ | 复现命令 / 证据位置 | 诚实边界说明 |
 | :--- | :---: | :--- | :--- |
 | **核心数学算子、PitGate、DSR 衰减与队列撮合** | **是（3 秒）** | `python examples/quickstart_demo.py` | 确定性合成数据，零密钥零网络 |
-| **0/35 证伪账本与 7,977 条试验审计** | **是（5 秒）** | `pquant evidence --json` / `GET /evidence` | 直接读取仓内跟踪的 `falsification_ledger.json` 与 `research/trials.csv` |
+| **0/35 证伪账本与 5 大典型死法复现** | **是（3–5 秒）** | `pquant evidence --json` / `python examples/falsification_cases/run_5_failure_modes.py` | 主仓内置 5 大典型死法离线复现（[`examples/falsification_cases/`](examples/falsification_cases/)）；全量 35 套脱敏策略源码与配置已独立归档于 [**`PrismQuant-H1-H35-Archive`**](https://github.com/Alan-su712/PrismQuant-H1-H35-Archive) |
 | **Lumen OS 演示仓与 CTA 回测** | **是（60 秒）** | `pquant data init --demo --market all && pquant backtest --mode cta` | 使用 `offline_deterministic_benchmark` 合成数据，严禁晋级实盘提案 |
 | **920+ 回归测试、模块契约与发布脱敏审计** | **是（CI 全绿）** | `pytest tests -q && pquant release-audit --json` | Ubuntu/Windows × Python 3.11/3.12 离线可复现 |
-| **H1–H35 历史全美股/期权原始数据重跑（2010–2024）** | **否（需私有数据仓）** | [`docs/research/STRATEGY_LIBRARY.md`](docs/research/STRATEGY_LIBRARY.md) | 原始 PIT 行情与 SEC/期权仓因版权与体积未随公开仓分发；所有汇总指标与淘汰证明均公开可核查 |
+| **H1–H35 历史全美股/期权策略源码与重跑（2010–2024）** | **源码全公开 / 原始数据私有** | [**`PrismQuant-H1-H35-Archive`**](https://github.com/Alan-su712/PrismQuant-H1-H35-Archive) · [`docs/research/STRATEGY_LIBRARY.md`](docs/research/STRATEGY_LIBRARY.md) | 全部 35 套脱敏策略代码、PIT 因子与配置已公开于独立归档仓；原始 PIT 行情与 SEC/期权仓因版权与体积未随公开仓分发 |
 
 ---
 
@@ -438,7 +438,7 @@ PrismQuant 能帮你省掉数月重复造轮子与踩工程深坑的弯路，但
 - [安全与 PrismVault (`SECURITY.md`)](SECURITY.md) · [插件开发手册 (`docs/PLUGIN_SDK.md`)](docs/PLUGIN_SDK.md) · [插件沙箱 (`docs/SANDBOX.md`)](docs/SANDBOX.md) · [插件权限模型 (`docs/PLUGIN_SECURITY.md`)](docs/PLUGIN_SECURITY.md) · [模块契约 (`docs/MODULE_CONTRACTS.md`)](docs/MODULE_CONTRACTS.md)
 - [声明与证据 (`docs/CLAIMS_ZH.md` · 中文)](docs/CLAIMS_ZH.md) · [Claims Ledger (`docs/CLAIMS.md` · English)](docs/CLAIMS.md) · [执行保真模型 (`docs/EXECUTION_REALISM.md`)](docs/EXECUTION_REALISM.md) · [发布签名 (`docs/RELEASE_SIGNING.md`)](docs/RELEASE_SIGNING.md) · [实盘上线手册 (`docs/GO_LIVE_RUNBOOK.md`)](docs/GO_LIVE_RUNBOOK.md)
 - [新手从零教程 (`docs/BEGINNER_TUTORIAL.md`)](docs/BEGINNER_TUTORIAL.md) · [实盘交易手册 (`docs/LIVE_TRADING_MANUAL.md`)](docs/LIVE_TRADING_MANUAL.md) · [命令行速查集 (`docs/commands/COMMANDS_ZH_CN.txt`)](docs/commands/COMMANDS_ZH_CN.txt) · [用户手册 (`docs/USER_MANUAL.md`)](docs/USER_MANUAL.md)
-- [H1–H35 证伪档案 (`docs/research/STRATEGY_LIBRARY.md`)](docs/research/STRATEGY_LIBRARY.md) · [机读账本 (`falsification_ledger.json`)](docs/research/falsification_ledger.json)
+- [H1–H35 全量脱敏策略源码归档仓 (`PrismQuant-H1-H35-Archive`)](https://github.com/Alan-su712/PrismQuant-H1-H35-Archive) · [5 大典型死法离线复现 (`examples/falsification_cases/`)](examples/falsification_cases/README.md) · [H1–H35 证伪总览 (`docs/research/STRATEGY_LIBRARY.md`)](docs/research/STRATEGY_LIBRARY.md) · [机读账本 (`falsification_ledger.json`)](docs/research/falsification_ledger.json)
 - [参与贡献 (`CONTRIBUTING.md`)](CONTRIBUTING.md) · [Apache-2.0 许可证 (`LICENSE`)](LICENSE)
 
 ---
