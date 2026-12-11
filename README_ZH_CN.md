@@ -24,8 +24,9 @@ A [PRISM Studio](https://github.com/prismquant-studio) project · 基于 **Lumen
 [![Supply Chain: Ed25519 Signed](https://img.shields.io/badge/发布签名-Ed25519%20可验签-10B981.svg)](docs/RELEASE_SIGNING.md)
 [![i18n: 8 Languages Web & CLI](https://img.shields.io/badge/i18n-8%20语种%20(Web%20%26%20CLI)-6366F1.svg)](docs/BEGINNER_TUTORIAL.md)
 [![AI Agents: MCP + 10 Clients](https://img.shields.io/badge/AI%20Agents-MCP%20%C2%B7%2010%20Clients-7C3AED.svg)](docs/AGENT_INTEGRATION_ZH.md)
+[![H1-H35 源码归档: 35 套策略全公开](https://img.shields.io/badge/H1--H35%20%E6%BA%90%E7%A0%81%E5%BD%92%E6%A1%A3-35%20%E5%A5%97%E7%AD%96%E7%95%A5%E5%85%A8%E5%85%AC%E5%BC%80-F59E0B.svg)](https://github.com/Alan-su712/PrismQuant-H1-H35-Archive)
 
-[60 秒零密钥证据链](#60-秒零密钥证据链) · [可复现性边界](#公开版与私有仓可复现性边界矩阵) · [系统架构](#系统架构) · [核心能力](#核心能力) · [快速开始](#快速开始) · [宣称与证据账本](docs/CLAIMS_ZH.md) · [文档索引](#文档索引)
+[60 秒零密钥证据链](#60-秒零密钥证据链) · [H1–H35 全量源码归档](https://github.com/Alan-su712/PrismQuant-H1-H35-Archive) · [可复现性边界](#公开版与私有仓可复现性边界矩阵) · [系统架构](#系统架构) · [核心能力](#核心能力) · [快速开始](#快速开始) · [宣称与证据账本](docs/CLAIMS_ZH.md) · [文档索引](#文档索引)
 
 <p>
   <a href="docs/CLAIMS_ZH.md">
@@ -34,6 +35,11 @@ A [PRISM Studio](https://github.com/prismquant-studio) project · 基于 **Lumen
 </p>
 
 </div>
+
+> [!TIP]
+> **想核查 `0/35` 证伪账本背后的全部 `H1`–`H35` 策略源码与配置？**  
+> - **全量 35 套脱敏策略审计源码、17 个 PIT 因子实现、配置与 70 份预注册/证伪报告（0 私有数据）**：已完整发布在独立只读归档仓 👉 [**`Alan-su712/PrismQuant-H1-H35-Archive`**](https://github.com/Alan-su712/PrismQuant-H1-H35-Archive)  
+> - **5 大典型量化死法 3 秒零数据离线复现**：直接运行 `python examples/falsification_cases/run_5_failure_modes.py`（详见 [`examples/falsification_cases/`](examples/falsification_cases/README.md)）
 
 ---
 
@@ -431,6 +437,7 @@ PrismQuant 能帮你省掉数月重复造轮子与踩工程深坑的弯路，但
 | 5 | **免责声明** | [`docs/DISCLAIMER_ZH.md`](docs/DISCLAIMER_ZH.md) | [`docs/DISCLAIMER.md`](docs/DISCLAIMER.md) | Apache-2.0 免担保、非投资建议、各市场/杠杆/预言机风险与操作者合规边界 |
 | 6 | **数据源接入** | [`docs/DATA_SOURCES_ZH.md`](docs/DATA_SOURCES_ZH.md) | [`docs/DATA_SOURCES.md`](docs/DATA_SOURCES.md) | Schwab OAuth2（7 天预警与 5×23）、Yahoo、IBKR、Binance/Bybit/OKX、Polymarket、Deribit 与 SEC 8-K |
 | 7 | **量化新手科普手册** | [`docs/QUANT_BEGINNER_GUIDE.md`](docs/QUANT_BEGINNER_GUIDE.md) | [`docs/BEGINNER_TUTORIAL_EN.md`](docs/BEGINNER_TUTORIAL_EN.md) | 从零看懂截面/时序、盘口与订单流、因子 IC/ICIR、CTA 风控与自定义策略编写 |
+| 8 | **H1–H35 全量策略源码归档** | [**`PrismQuant-H1-H35-Archive`**](https://github.com/Alan-su712/PrismQuant-H1-H35-Archive) | [`examples/falsification_cases/`](examples/falsification_cases/README.md) | 全部 35 套脱敏策略审计源码、17 个 PIT 因子与 70 份报告独立归档仓（0 私有数据）+ 主仓 5 大死法 3 秒复现 |
 
 ### 架构、治理与操作手册
 

@@ -24,8 +24,9 @@ A [PRISM Studio](https://github.com/prismquant-studio) project · Powered by **L
 [![Supply Chain: Ed25519 Signed](https://img.shields.io/badge/Releases-Ed25519%20Signed-10B981.svg)](docs/RELEASE_SIGNING.md)
 [![i18n: 8 Languages Web & CLI](https://img.shields.io/badge/i18n-8%20Languages%20(Web%20%26%20CLI)-6366F1.svg)](docs/BEGINNER_TUTORIAL_EN.md)
 [![AI Agents: MCP + 10 Clients](https://img.shields.io/badge/AI%20Agents-MCP%20%C2%B7%2010%20Clients-7C3AED.svg)](docs/AGENT_INTEGRATION.md)
+[![H1-H35 Archive: 35 Sanitized Strategies](https://img.shields.io/badge/H1--H35%20Archive-35%20Strategies%20Open-F59E0B.svg)](https://github.com/Alan-su712/PrismQuant-H1-H35-Archive)
 
-[60s Zero-Key Evidence](#60-second-zero-key-evidence-chain) · [Reproducibility Matrix](#public-vs-private-reproducibility-matrix) · [Architecture](#system-architecture) · [Core Capabilities](#core-capabilities) · [Quick Start](#quick-start) · [Claims Ledger](docs/CLAIMS.md) · [Documentation](#documentation)
+[60s Zero-Key Evidence](#60-second-zero-key-evidence-chain) · [H1–H35 Source Archive](https://github.com/Alan-su712/PrismQuant-H1-H35-Archive) · [Reproducibility Matrix](#public-vs-private-reproducibility-matrix) · [Architecture](#system-architecture) · [Core Capabilities](#core-capabilities) · [Quick Start](#quick-start) · [Claims Ledger](docs/CLAIMS.md) · [Documentation](#documentation)
 
 <p>
   <a href="docs/CLAIMS.md">
@@ -34,6 +35,11 @@ A [PRISM Studio](https://github.com/prismquant-studio) project · Powered by **L
 </p>
 
 </div>
+
+> [!TIP]
+> **Looking for the full `H1`–`H35` strategy source code behind our `0/35` Falsification Ledger?**  
+> - **All 35 Sanitized Strategy & Audit Scripts, 17 PIT Factors, Configs & 70 Reports (Zero Private Data)**: published in our dedicated read-only archive repo 👉 [**`Alan-su712/PrismQuant-H1-H35-Archive`**](https://github.com/Alan-su712/PrismQuant-H1-H35-Archive)  
+> - **5 Typical Failure Modes (3-Second Zero-Data Local Demo)**: run `python examples/falsification_cases/run_5_failure_modes.py` (see [`examples/falsification_cases/`](examples/falsification_cases/README.md))
 
 ---
 
@@ -445,6 +451,7 @@ PrismQuant focuses 100% of its engineering effort on open-API, `T+0`, two-sided 
 | 5 | **Disclaimer** | [`docs/DISCLAIMER.md`](docs/DISCLAIMER.md) | [`docs/DISCLAIMER_ZH.md`](docs/DISCLAIMER_ZH.md) | Apache-2.0 AS-IS notice, non-advice policy, multi-market/oracle/leverage risks & compliance boundaries |
 | 6 | **Data Sources** | [`docs/DATA_SOURCES.md`](docs/DATA_SOURCES.md) | [`docs/DATA_SOURCES_ZH.md`](docs/DATA_SOURCES_ZH.md) | Schwab OAuth2 (7-day token alerts & 5x23), Yahoo, IBKR, Binance/Bybit/OKX, Polymarket, Deribit & SEC 8-K |
 | 7 | **Quant Beginner Handbook** | [`docs/BEGINNER_TUTORIAL_EN.md`](docs/BEGINNER_TUTORIAL_EN.md) | [`docs/QUANT_BEGINNER_GUIDE.md`](docs/QUANT_BEGINNER_GUIDE.md) | Beginner-friendly guide to CS vs TS analysis, orderbook/Footprint/OFI, factor IC/ICIR, CTA & 6-layer risk (embedded in Settings → Manuals) |
+| 8 | **H1–H35 Source Code Archive** | [**`PrismQuant-H1-H35-Archive`**](https://github.com/Alan-su712/PrismQuant-H1-H35-Archive) | [`examples/falsification_cases/`](examples/falsification_cases/README.md) | All 35 sanitized H1–H35 strategy/audit scripts, 17 PIT factors & 70 reports in dedicated archive repo (zero private data) + 5 local 3s demos |
 
 ### Architecture, Governance & Manuals
 
