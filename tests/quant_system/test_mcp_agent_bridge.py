@@ -116,10 +116,10 @@ def test_mcp_stdio_roundtrip_tiers_audit_chain_and_human_in_the_loop(tmp_path: P
     assert int(verify["entries_checked"]) >= 6
 
 
-def test_export_agent_configs_supports_all_10_major_clients(tmp_path: Path) -> None:
+def test_export_agent_configs_supports_all_11_major_clients(tmp_path: Path) -> None:
     res = export_agent_configs(client="all", output_dir=tmp_path, allow_paper_write=True)
     assert res["ok"] is True
-    assert len(SUPPORTED_CLIENTS) == 10
+    assert len(SUPPORTED_CLIENTS) == 13
     assert set(res["clients"]) == set(SUPPORTED_CLIENTS)
     assert (tmp_path / "SKILL.md").exists()
     assert (tmp_path / "codex.mcp.toml").exists()
@@ -130,9 +130,12 @@ def test_export_agent_configs_supports_all_10_major_clients(tmp_path: Path) -> N
         "antigravity.mcp.json",
         "pi.mcp.json",
         "deepseek_harness.mcp.json",
+        "openclaw.mcp.json",
+        "hermes.mcp.json",
         "workbuddy.mcp.json",
         "qoder.mcp.json",
         "kimi_code.mcp.json",
+        "zcode.mcp.json",
     ):
         parsed = json.loads((tmp_path / name).read_text(encoding="utf-8"))
         assert isinstance(parsed, dict)
@@ -143,3 +146,6 @@ def test_export_agent_configs_supports_all_10_major_clients(tmp_path: Path) -> N
         cfg = json.loads((tmp_path / extra).read_text(encoding="utf-8"))
         assert "prismquant" in cfg["mcpServers"]
         assert "--allow-paper-write" in cfg["mcpServers"]["prismquant"]["args"]
+    zc = json.loads((tmp_path / "zcode.mcp.json").read_text(encoding="utf-8"))
+    assert zc["mcp"]["servers"]["prismquant"]["type"] == "stdio"
+    assert "--allow-paper-write" in zc["mcp"]["servers"]["prismquant"]["args"]

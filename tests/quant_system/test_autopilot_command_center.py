@@ -23,8 +23,8 @@ def test_autopilot_registers_all_core_jobs_and_domain_isolation(tmp_path: Path) 
     )
     st = orch.get_status()
     assert st["ok"] is True
-    assert st["job_count"] == 16
-    assert st["enabled_count"] == 16
+    assert st["job_count"] == 20
+    assert st["enabled_count"] == 20
     assert st["global_paused"] is False
 
     ids = {j["id"] for j in st["jobs"]}
@@ -36,6 +36,9 @@ def test_autopilot_registers_all_core_jobs_and_domain_isolation(tmp_path: Path) 
     expected_crypto = {
         "crypto_omni_autopilot",
         "crypto_lev_audit",
+        "crypto_pit_snapshot",
+        "crypto_paper_drift_audit",
+        "crypto_carry_shadow",
     }
     expected_pred = {
         "prism_make_ws_sync",
@@ -44,6 +47,7 @@ def test_autopilot_registers_all_core_jobs_and_domain_isolation(tmp_path: Path) 
         "pred_arb_radar",
         "pred_deribit_surface",
         "pred_slow_lp_maker",
+        "pred_tail_carry",
         "pred_calibration_lab",
         "pred_clob_preview",
     }
@@ -61,11 +65,11 @@ def test_autopilot_registers_all_core_jobs_and_domain_isolation(tmp_path: Path) 
     assert all(j["domain"] == "tradfi" for j in st_tf["jobs"])
 
     st_cr = orch.get_status(domain="crypto")
-    assert st_cr["job_count"] == 2
+    assert st_cr["job_count"] == 5
     assert {j["id"] for j in st_cr["jobs"]} == expected_crypto
 
     st_pr = orch.get_status(domain="prediction")
-    assert st_pr["job_count"] == 8
+    assert st_pr["job_count"] == 9
     assert {j["id"] for j in st_pr["jobs"]} == expected_pred
 
     # 分区独立暂停/恢复：暂停美股绝不影响加密与预测市场
@@ -119,7 +123,7 @@ def test_autopilot_http_routes_and_cli_json(tmp_path: Path, capsys) -> None:
         with urllib.request.urlopen(f"{base}/api/autopilot/center", timeout=5) as resp:
             center = json.loads(resp.read().decode("utf-8"))
         assert center["ok"] is True
-        assert center["job_count"] == 16
+        assert center["job_count"] == 20
         assert "dual_ws" in center
         assert {"tradfi", "crypto", "prediction"}.issubset(set((center.get("domains") or {}).keys()))
 
@@ -156,7 +160,7 @@ def test_autopilot_http_routes_and_cli_json(tmp_path: Path, capsys) -> None:
         assert code == 200 and res["ok"] is True and res["domain_paused"] is False
 
         code, res = _post({"action": "run_domain_now", "domain": "crypto"})
-        assert code == 200 and res["ok"] is True and res["queued_count"] == 2
+        assert code == 200 and res["ok"] is True and res["queued_count"] == 5
 
         code, res = _post({"action": "pause_job", "job_id": "tradfi_risk_radar", "domain": "tradfi"})
         assert code == 200 and res["ok"] is True and res["enabled"] is False
@@ -178,4 +182,4 @@ def test_autopilot_http_routes_and_cli_json(tmp_path: Path, capsys) -> None:
     assert rc == 0
     out = json.loads(capsys.readouterr().out)
     assert out["ok"] is True
-    assert out["job_count"] == 16
+    assert out["job_count"] == 20

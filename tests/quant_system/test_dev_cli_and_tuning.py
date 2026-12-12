@@ -76,7 +76,7 @@ def test_developer_repl_commands_tuning_strategy_universe_and_dual_mode(tmp_path
     assert console.execute_line("help") == 0
     assert console.execute_line("status --json") == 0
     st_json = json.loads(lines[-1])
-    assert st_json["version"] == "v0.20.1"
+    assert st_json["version"] == "v0.30.0"
     assert st_json["status"]["equity"] == 10520.5
 
     assert console.execute_line("positions") == 0
@@ -87,9 +87,9 @@ def test_developer_repl_commands_tuning_strategy_universe_and_dual_mode(tmp_path
     assert console.execute_line("strategy info alpha_stock_swing") == 0
     assert console.execute_line("strategy use alpha_stock_swing") == 0
 
-    # 21 项开发者参数热调与非法范围拦截
+    # 开发者参数热调与非法范围拦截（已剔除实验流形参数 experimental_mode）
     assert console.execute_line("params show") == 0
-    assert console.execute_line("params set experimental_mode wdro") == 0
+    assert console.execute_line("params set calm_bull_vix_max 24") == 0
     assert console.execute_line("params set calm_bull_leverage 1.25") == 0
     assert console.execute_line("params set llm_temperature 0.35") == 0
     assert console.execute_line("params set max_positions 5") == 0
@@ -97,7 +97,7 @@ def test_developer_repl_commands_tuning_strategy_universe_and_dual_mode(tmp_path
 
     cfg = load_runtime_config(cfg_p)
     assert cfg.strategy_mode == "alpha_stock_swing"
-    assert cfg.strategy_overrides["experimental_mode"] == "wdro"
+    assert cfg.strategy_overrides["calm_bull_vix_max"] == 24.0
     assert cfg.strategy_overrides["calm_bull_leverage"] == 1.25
     assert cfg.llm_temperature == 0.35
     assert cfg.risk_overrides["max_positions"] == 5
@@ -146,7 +146,7 @@ def test_developer_overrides_propagate_to_paper_but_never_relax_live_hard_gates(
         strategy_mode="alpha_stock_swing",
         us_custom_universe=("NVDA", "AVGO", "TSM"),
         strategy_overrides={
-            "experimental_mode": "wdro",
+            "calm_bull_vix_max": 24.0,
             "calm_bull_leverage": 1.20,
             "hard_stop_min_pct": 0.05,
         },
@@ -168,7 +168,8 @@ def test_developer_overrides_propagate_to_paper_but_never_relax_live_hard_gates(
     assert p_eff.llm_refresh_minutes == 15
 
     alpha_paper = build_alpha_params(p_eff.max_positions, rt_cfg.strategy_overrides, mode="paper")
-    assert alpha_paper.experimental_mode == "wdro"
+    assert alpha_paper.experimental_mode == "off"
+    assert alpha_paper.calm_bull_vix_max == 24.0
     assert alpha_paper.calm_bull_leverage == 1.20
     assert alpha_paper.hard_stop_min_pct == 0.05
 
@@ -229,10 +230,11 @@ def test_web_api_exposes_strategies_guides_and_persists_developer_overrides(tmp_
         assert len(strats["strategies"]) >= 11
 
         snap = json.loads(urllib.request.urlopen(base + "/api/settings").read().decode("utf-8"))
-        assert snap["version"] == "v0.20.1"
+        assert snap["version"] == "v0.30.0"
         assert "binance" in snap["venue_guides"]
         assert "deepseek" in snap["llm_guides"]
-        assert "experimental_mode" in snap["param_specs"]
+        assert "experimental_mode" not in snap["param_specs"]
+        assert "calm_bull_vix_max" in snap["param_specs"]
 
         req = urllib.request.Request(
             base + "/api/settings",
@@ -240,7 +242,7 @@ def test_web_api_exposes_strategies_guides_and_persists_developer_overrides(tmp_
                 "config": {
                     "ui_mode": "beginner",
                     "llm_temperature": 0.25,
-                    "strategy_overrides": {"experimental_mode": "sym_evo"},
+                    "strategy_overrides": {"score_power": 2.4},
                     "risk_overrides": {"loop_seconds": 45},
                 }
             }).encode("utf-8"),
@@ -251,7 +253,7 @@ def test_web_api_exposes_strategies_guides_and_persists_developer_overrides(tmp_
         assert saved["ok"] is True
         assert saved["settings"]["config"]["ui_mode"] == "beginner"
         assert saved["settings"]["config"]["llm_temperature"] == 0.25
-        assert saved["settings"]["config"]["strategy_overrides"]["experimental_mode"] == "sym_evo"
+        assert saved["settings"]["config"]["strategy_overrides"]["score_power"] == 2.4
         assert saved["settings"]["config"]["risk_overrides"]["loop_seconds"] == 45
     finally:
         srv.shutdown()
@@ -671,15 +673,15 @@ def test_2026_models_settings_radii_and_guide_bottom_layout(tmp_path: Path):
 
 
 def test_logo_size_beginner_equity_curve_and_paper_launcher_v090():
-    """验证顶栏 Logo 放大、新手权益曲线全宽自适应且清理 .empty 残留、模拟盘启动脚本与版本号均为 v0.20.1。"""
+    """验证顶栏 Logo 放大、新手权益曲线全宽自适应且清理 .empty 残留、模拟盘启动脚本与版本号均为 v0.30.0。"""
     import re
     import quant_system
     from quant_system.engine.runner import format_startup_banner
 
     root = Path(__file__).resolve().parents[2]
 
-    # 1. quant_system.__version__ 与启动横幅统一为 v0.20.1
-    assert quant_system.__version__ == "0.20.1"
+    # 1. quant_system.__version__ 与启动横幅统一为 v0.30.0
+    assert quant_system.__version__ == "0.30.0"
     banner = format_startup_banner(
         mode="paper",
         venue="schwab",
@@ -691,7 +693,7 @@ def test_logo_size_beginner_equity_curve_and_paper_launcher_v090():
         llm_provider="deepseek",
         llm_model="deepseek-flash",
     )
-    assert "PrismQuant v0.20.1" in banner
+    assert "PrismQuant v0.30.0" in banner
     assert "deepseek / deepseek-flash" in banner
     assert "SCHWAB" in banner
 
@@ -799,7 +801,7 @@ def test_cli_english_default_trilingual_logo_new_commands_and_zero_cn_brand(tmp_
 
     # 启动头含 PrismQuant CLI 与 ASCII Logo，无中文泄露
     cli.render_startup_header()
-    assert any("PrismQuant CLI v0.20.1 [en]" in x for x in out)
+    assert any("PrismQuant CLI v0.30.0 [en]" in x for x in out)
     assert any("/_/" in x for x in out)
 
     # 模糊拼写纠错 + ? 快捷键

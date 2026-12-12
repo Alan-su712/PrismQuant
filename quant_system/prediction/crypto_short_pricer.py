@@ -1036,6 +1036,28 @@ def auto_settle_expired_crypto_bets(
                 "pnl_usd": res.get("pnl_usd", 0.0),
             })
 
+    def _resolve_rec_outcome(mid: str, rec_obj: dict[str, Any], *, force_short: bool = False) -> bool | None:
+        end_dt_loc = _parse_utc_iso(rec_obj.get("end_date"))
+        if not mid or end_dt_loc is None:
+            return None
+        elapsed = (ref_now - end_dt_loc).total_seconds()
+        if elapsed < 12.0:
+            return None
+        out: bool | None = None
+        v_loc = str(rec_obj.get("venue") or "polymarket").strip().lower()
+        if v_loc in {"", "polymarket"} and (client is not None or transport is None):
+            out = _resolve_official_gamma(mid)
+        if out is None and (force_short or rec_obj.get("is_crypto_short")):
+            start_dt_loc = _parse_utc_iso(rec_obj.get("event_start_utc"))
+            sym_loc = str(rec_obj.get("underlying_symbol") or "").strip().upper()
+            if start_dt_loc is not None and sym_loc and (transport is not None or elapsed >= 180.0):
+                resolved_loc = _resolve_crypto_window_outcome(
+                    sym_loc, start_dt_loc, end_dt_loc, transport=transport, cache=outcome_cache
+                )
+                if resolved_loc is not None:
+                    _, _, out = resolved_loc
+        return out
+
     # 第二阶段：为已到期的盘中提前平仓单回填真实到期 Brier 分（优先官方 Gamma 裁决）
     if hasattr(ledger, "backfill_early_exit_brier"):
         raw_settled = list((ledger.state or {}).get("settled") or [])
@@ -1043,35 +1065,12 @@ def auto_settle_expired_crypto_bets(
         for rec in raw_settled:
             if backfilled >= 25:
                 break
-            if not isinstance(rec, dict):
-                continue
-            if str(rec.get("settlement_type") or "") != "EARLY_EXIT":
+            if not isinstance(rec, dict) or str(rec.get("settlement_type") or "") != "EARLY_EXIT":
                 continue
             if rec.get("model_brier") is not None and rec.get("market_brier") is not None:
                 continue
             mid = str(rec.get("market_id") or "").strip()
-            end_dt = _parse_utc_iso(rec.get("end_date"))
-            if not mid or end_dt is None:
-                continue
-            elapsed_after_end = (ref_now - end_dt).total_seconds()
-            if elapsed_after_end < 12.0:
-                continue
-
-            outcome_up_won = None
-            venue = str(rec.get("venue") or "polymarket").strip().lower()
-            if venue in {"", "polymarket"} and (client is not None or transport is None):
-                outcome_up_won = _resolve_official_gamma(mid)
-
-            if outcome_up_won is None and rec.get("is_crypto_short"):
-                start_dt = _parse_utc_iso(rec.get("event_start_utc"))
-                sym = str(rec.get("underlying_symbol") or "").strip().upper()
-                if start_dt is not None and sym and (transport is not None or elapsed_after_end >= 180.0):
-                    resolved = _resolve_crypto_window_outcome(
-                        sym, start_dt, end_dt, transport=transport, cache=outcome_cache
-                    )
-                    if resolved is not None:
-                        _, _, outcome_up_won = resolved
-
+            outcome_up_won = _resolve_rec_outcome(mid, rec)
             if outcome_up_won is None:
                 continue
             bf = ledger.backfill_early_exit_brier(
@@ -1082,5 +1081,26 @@ def auto_settle_expired_crypto_bets(
             )
             if bf.get("ok"):
                 backfilled += 1
+
+    # 第三阶段：结算已到期的 5m/15m 零资金影子对照组记录（独立追踪对照 Brier，不触碰资金）
+    if hasattr(ledger, "settle_shadow_observation"):
+        shadow_open = list((ledger.state or {}).get("shadow_5m_open") or [])
+        sh_done = 0
+        for s_rec in shadow_open:
+            if sh_done >= 30:
+                break
+            if not isinstance(s_rec, dict):
+                continue
+            mid = str(s_rec.get("market_id") or "").strip()
+            outcome_up_won = _resolve_rec_outcome(mid, s_rec, force_short=True)
+            if outcome_up_won is None:
+                continue
+            sh_res = ledger.settle_shadow_observation(
+                market_id=mid,
+                outcome_yes_won=outcome_up_won,
+                now=ref_now,
+            )
+            if sh_res.get("ok"):
+                sh_done += 1
 
     return settled

@@ -58,22 +58,23 @@ def test_cli_cta_presets_and_param_tuning(tmp_path: Path) -> None:
     assert cur["cta_lookback_days"] == 35
 
 
-def test_cli_agent_10_clients_list_and_export(tmp_path: Path, monkeypatch) -> None:
+def test_cli_agent_11_clients_list_and_export(tmp_path: Path, monkeypatch) -> None:
     con, out = _make_console(tmp_path)
     assert con.execute_line("agent list --json") == 0
     data = json.loads("\n".join(out))
     assert data["ok"] is True
-    assert data["count"] == 10
+    assert data["count"] == 13
     ids = {c["id"] for c in data["clients"]}
-    assert {"workbuddy", "qoder", "kimi-code", "claude-code", "cursor"}.issubset(ids)
+    assert {"openclaw", "hermes", "workbuddy", "qoder", "kimi-code", "zcode", "claude-code", "cursor"}.issubset(ids)
 
     monkeypatch.chdir(tmp_path)
     out.clear()
-    assert con.execute_line("agent init workbuddy --json") == 0
+    assert con.execute_line("agent init zcode --json") == 0
     exp = json.loads("\n".join(out))
     assert exp["ok"] is True
-    assert exp["clients"] == ["workbuddy"]
+    assert exp["clients"] == ["zcode"]
     assert any(p.endswith("SKILL.md") for p in exp["files"])
+    assert any(p.endswith("zcode.mcp.json") for p in exp["files"])
 
 
 def test_cli_auth_lifecycle_enable_status_disable(tmp_path: Path) -> None:
@@ -147,3 +148,103 @@ def test_cli_book_command_reads_trading_terminal_service(tmp_path: Path, monkeyp
     bk = json.loads("\n".join(out))
     assert bk["feed_source"] == "schwab_l1_live"
     assert bk["last_price"] == 133.27
+
+
+def test_cli_perp_phase_0_to_2_drift_carry_pit_offline(tmp_path: Path) -> None:
+    con, out = _make_console(tmp_path)
+
+    assert con.execute_line("perp drift --refresh --json") == 0
+    drift = json.loads("\n".join(out))
+    assert drift["ok"] is True
+    assert "drift_detected" in drift
+    assert "frozen_strategy_version" in drift
+
+    out.clear()
+    assert con.execute_line("perp carry --json") == 0
+    carry = json.loads("\n".join(out))
+    assert carry["shadow_only"] is True
+    assert "cash_usd" in carry
+
+    out.clear()
+    assert con.execute_line("perp pit --json") == 0
+    pit = json.loads("\n".join(out))
+    assert pit["ok"] is True
+    assert pit["delisted_tracked_count"] >= 1
+    assert "1000PEPEUSDT" in pit["contract_multipliers"]
+
+    # 同时验证非 JSON 表格渲染路径无格式化异常
+    out.clear()
+    assert con.execute_line("perp pit") == 0
+    assert any("1000PEPEUSDT:1000x" in ln for ln in out)
+    out.clear()
+    assert con.execute_line("perp drift") == 0
+    out.clear()
+    assert con.execute_line("perp carry") == 0
+
+
+def test_cli_predict_gates_and_arb_offline(tmp_path: Path, monkeypatch) -> None:
+    con, out = _make_console(tmp_path)
+
+    assert con.execute_line("predict gates --json") == 0
+    gate = json.loads("\n".join(out))
+    assert gate["total_checks"] == 5
+    assert isinstance(gate["checks"], list) and len(gate["checks"]) == 5
+
+    fake_arb = {
+        "ok": True,
+        "events_scanned": 12,
+        "executable_count": 1,
+        "opportunities": [
+            {
+                "arb_type": "complete_set",
+                "title": "Sample Election Complete Set",
+                "guaranteed_roi_pct": 2.4,
+                "net_apy_pct": 18.5,
+                "executable": True,
+            }
+        ],
+    }
+    monkeypatch.setattr("quant_system.prediction.combinatorial_arb.load_combinatorial_arb_scan", lambda: fake_arb)
+    out.clear()
+    assert con.execute_line("predict arb --json") == 0
+    arb = json.loads("\n".join(out))
+    assert arb["ok"] is True
+    assert arb["executable_count"] == 1
+
+
+def test_cli_scheduler_and_survival_commands_offline(tmp_path: Path) -> None:
+    con, out = _make_console(tmp_path)
+
+    assert con.execute_line("scheduler status --json") == 0
+    st = json.loads("\n".join(out))
+    assert st["state"] in {"SLEEPING", "TRIAGING", "FUNNEL_RUNNING", "TRIPPED"}
+    assert st["allow_idle_polling"] is False
+
+    out.clear()
+    assert con.execute_line("scheduler tick --dry-run --json") == 0
+    tk = json.loads("\n".join(out))
+    assert tk["ok"] is True
+
+    out.clear()
+    assert con.execute_line("survival observe 14 --json") == 0
+    sv_on = json.loads("\n".join(out))
+    assert sv_on["ok"] is True
+    assert sv_on["survival_discipline"]["observation_window"]["active"] is True
+
+    out.clear()
+    assert con.execute_line("survival clear --json") == 0
+    sv_off = json.loads("\n".join(out))
+    assert sv_off["ok"] is True
+    assert sv_off["survival_discipline"]["observation_window"]["active"] is False
+
+
+def test_cli_purged_legacy_frontier_and_10mcp_wording() -> None:
+    root = Path(__file__).resolve().parents[2]
+    i18n_src = (root / "quant_system" / "cli" / "i18n.py").read_text(encoding="utf-8")
+    console_src = (root / "quant_system" / "cli" / "console.py").read_text(encoding="utf-8")
+    assert "10D Manifold" not in i18n_src
+    assert "SE-SymEvo" not in i18n_src
+    assert "10-MCP" not in console_src
+    assert "MCP 10 Clients" not in console_src
+    assert "10 端 Agent" not in console_src
+

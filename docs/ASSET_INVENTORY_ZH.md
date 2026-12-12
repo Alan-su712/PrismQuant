@@ -1,9 +1,9 @@
-# PrismQuant v0.20.1 — 资产与模块盘点
+# PrismQuant v0.30.0 — 资产与模块盘点
 
 > [<- 返回首页](../README_ZH_CN.md) | [English](ASSET_INVENTORY.md) · **简体中文**  
 > 关联文档：[快速开始指南](QUICK_START_ZH.md) · [新手量化知识科普手册](QUANT_BEGINNER_GUIDE.md) · [AI Agent 与 MCP 接入指南](AGENT_INTEGRATION_ZH.md) · [数据说明与 PIT 边界](DATA_SPECIFICATION_ZH.md) · [系统架构](../ARCHITECTURE_ZH.md) · [声明与证据账本](CLAIMS_ZH.md)
 
-本文档系统盘点 **PrismQuant v0.20.1** 随仓库交付的后端模块、前端资产、命令行子命令、交易渠道客户端、安全底座与质量验收资产。所有数量、路径、命令与边界均直接核验自真实源码与只读审计脚本。
+本文档系统盘点 **PrismQuant v0.30.0** 随仓库交付的后端模块、前端资产、命令行子命令、交易渠道客户端、安全底座与质量验收资产。所有数量、路径、命令与边界均直接核验自真实源码与只读审计脚本。
 
 ---
 
@@ -11,7 +11,7 @@
 
 | 维度 | 真实核验值 | 核验来源 |
 | --- | --- | --- |
-| **当前版本** | `0.20.1` | [`pyproject.toml`](../pyproject.toml) / `pquant --version` |
+| **当前版本** | `0.30.0` | [`pyproject.toml`](../pyproject.toml) / `pquant --version` |
 | **PyPI 包名** | `prismquant-os` | [`pyproject.toml`](../pyproject.toml) |
 | **CLI 入口命令** | `pquant`、`prismquant`（入口 `quant_system.__main__:main`） | [`pyproject.toml`](../pyproject.toml) |
 | **运行环境要求** | Python `>= 3.11`（CI 覆盖 Ubuntu & Windows × Python 3.11 / 3.12） | [`pyproject.toml`](../pyproject.toml) |
@@ -41,7 +41,7 @@ PrismQuant 通过 [`scripts/check_module_contracts.py`](../scripts/check_module_
 
 | 子包（`quant_system/`） | 模块数（`.py`） | 分层 / 领域 | 代表文件与核心职责 |
 | --- | ---: | --- | --- |
-| `agent_bridge` | 4 | L5 · 代理层 | `mcp_server.py`, `proposal_queue.py`, `skill_exporter.py` — MCP stdio JSON-RPC 2.0 服务、Tier-0/1/2 权限分级、10 大本地 AI Agent 配置导出 |
+| `agent_bridge` | 4 | L5 · 代理层 | `mcp_server.py`, `proposal_queue.py`, `skill_exporter.py` — MCP stdio JSON-RPC 2.0 服务、Tier-0/1/2 权限分级、11 大本地 AI Agent 配置导出 |
 | `altdata` | 2 | 另类数据 | `sec_8k_reader.py` — SEC EDGAR 8-K 重大公告只读抓取 |
 | `backtest` | 3 | L3 · 组合层 | `runner.py`, `cta_cache.py` — 纯数学 CTA 回测引擎、源码+数据仓指纹缓存 |
 | `broker` | 6 | L1 · 底座层 | `base.py`, `paper_broker.py`, `live_broker.py`, `schwab_client.py`, `schwab_oauth.py` — 模拟/实盘经纪商抽象、嘉信 OAuth2 7 天令牌健康监控 |
@@ -175,7 +175,7 @@ Web 监控看板（`quant_system/dashboard/`）采用**零 npm 构建、零外�
 | 子命令 | 核心职责 |
 | --- | --- |
 | `mcp` | 启动标准 Model Context Protocol（MCP stdio JSON-RPC 2.0）工具服务器（默认 Tier-0 只读；`--allow-paper-write` 开启 Tier-1；Tier-2 实盘恒定仅限提案或急停） |
-| `agent` | 一键导出全部 **10** 大本地 AI Agent 客户端（Claude Code / Cursor / OpenCode / Antigravity / OpenAI Codex / Pi Agent / DeepSeek Harness / WorkBuddy `workbuddy` / 阿里 Qoder `qoder` / Kimi Code `kimi-code`）的 MCP 配置与通用 `SKILL.md`（`pquant agent init --client all`） |
+| `agent` | 一键导出全部 **11** 大本地 AI Agent 客户端（Claude Code / Cursor / OpenCode / Antigravity / OpenAI Codex / Pi Agent / DeepSeek Harness / WorkBuddy `workbuddy` / 阿里 Qoder `qoder` / Kimi Code `kimi-code` / Z Code Agents `zcode`）的 MCP 配置与通用 `SKILL.md`（`pquant agent init --client all`） |
 | `plugin` | Microkernel Harness 插件管理（`list` / `enable` / `disable` / `scaffold` / `audit` / `sandbox`） |
 
 ### 4.6 供应链验签与发布前脱敏审计（2 条）

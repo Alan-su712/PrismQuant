@@ -1,0 +1,1 @@
+trial_id,batch_id,trigger_event,hypothesis_id,parent_trial_id,mutation_depth,max_stage_reached,status,kill_reason_code,effective_n_weight,sharpe_raw,dsr_score,token_cost,timestamp_utc,code_fingerprint

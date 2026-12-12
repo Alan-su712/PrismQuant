@@ -81,6 +81,41 @@ PRESET_FACTORS: list[dict[str, str]] = [
         "formula": "-ts_zscore(ret_5 * (1.0 + abs(amihud_illiq)), 20)",
         "category": "microstructure",
     },
+    {
+        "id": "volume_recency_5",
+        "name_cn": "成交量近期度 (sig_0522 泛化)",
+        "name_en": "Volume Temporal Recency (5-bar)",
+        "formula": "ts_recency(volume, 5) - 2.0",
+        "category": "recency",
+    },
+    {
+        "id": "price_recency_5",
+        "name_cn": "价格波动近期度 (sig_0525 泛化)",
+        "name_en": "Price Move Recency (5-bar)",
+        "formula": "ts_recency(abs(ret_1), 5) - 2.0",
+        "category": "recency",
+    },
+    {
+        "id": "recency_ignition",
+        "name_cn": "量价近期度共振启动 (Ignition)",
+        "name_en": "Vol-Price Recency Ignition",
+        "formula": "ts_zscore(sign(ret_5) * (ts_recency(volume, 5) - 2.0) * (ts_recency(abs(ret_1), 5) - 1.5), 24)",
+        "category": "recency",
+    },
+    {
+        "id": "recency_absorption",
+        "name_cn": "量近价不近筹码吸收背离",
+        "name_en": "Recency Absorption Divergence",
+        "formula": "ts_zscore(-sign(ret_5) * ((ts_recency(volume, 5) - 2.0) - (ts_recency(abs(ret_1), 5) - 2.0)), 24)",
+        "category": "recency",
+    },
+    {
+        "id": "recency_weighted_trend",
+        "name_cn": "近期度加权真趋势动量 (CTA)",
+        "name_en": "Recency-Weighted True Trend (CTA)",
+        "formula": "clip((ts_ret(close, 16) / (rv_14 + 0.0005)) * (0.5 + 0.25 * ts_recency(volume, 8)), -4.0, 4.0)",
+        "category": "momentum",
+    },
 ]
 
 
@@ -368,6 +403,44 @@ def _op_kaufman_er(x: np.ndarray, w: int = 10) -> np.ndarray:
     return out
 
 
+def _op_ts_recency(x: np.ndarray, w: int = 5) -> np.ndarray:
+    """严格因果时间近期度/重心算子（当 w=5, x=volume 时与 sig_0522=(V1+V2+V3+V4)/V5 逐位等价）。"""
+    w = max(2, min(120, int(w)))
+    n = x.size
+    out = np.full(n, np.nan, dtype=np.float64)
+    if n < w:
+        return out
+    ax = np.abs(np.asarray(x, dtype=np.float64))
+    weights = np.arange(w, dtype=np.float64)  # 最早 bar 权重 0，最新 bar 权重 w-1
+    for i in range(w - 1, n):
+        seg = ax[i - w + 1 : i + 1]
+        if not np.all(np.isfinite(seg)):
+            continue
+        denom = float(np.sum(seg))
+        if denom > 1e-12:
+            out[i] = float(np.dot(seg, weights) / denom)
+    return out
+
+
+def _op_ts_concentration(x: np.ndarray, w: int = 5) -> np.ndarray:
+    """严格因果时间集中度 HHI 算子（对应 sig_0524），值域 [1/w, 1]。"""
+    w = max(2, min(120, int(w)))
+    n = x.size
+    out = np.full(n, np.nan, dtype=np.float64)
+    if n < w:
+        return out
+    ax = np.abs(np.asarray(x, dtype=np.float64))
+    for i in range(w - 1, n):
+        seg = ax[i - w + 1 : i + 1]
+        if not np.all(np.isfinite(seg)):
+            continue
+        denom = float(np.sum(seg))
+        if denom > 1e-12:
+            shares = seg / denom
+            out[i] = float(np.sum(shares * shares))
+    return out
+
+
 _SAFE_OPS: dict[str, Callable[..., np.ndarray]] = {
     "delay": lambda a, d: _op_delay(a, int(d)),
     "ref": lambda a, d: _op_delay(a, int(d)),
@@ -390,6 +463,10 @@ _SAFE_OPS: dict[str, Callable[..., np.ndarray]] = {
     "ts_corr": lambda a, b, w: _op_ts_corr(a, b, int(w)),
     "ts_slope": lambda a, w: _op_ts_slope(a, int(w)),
     "ts_skew": lambda a, w: _op_ts_skew(a, int(w)),
+    "ts_recency": lambda a, w=5: _op_ts_recency(a, int(w)),
+    "recency": lambda a, w=5: _op_ts_recency(a, int(w)),
+    "ts_concentration": lambda a, w=5: _op_ts_concentration(a, int(w)),
+    "hhi": lambda a, w=5: _op_ts_concentration(a, int(w)),
     "s_log1p": lambda a: _op_s_log1p(a),
     "log1p": lambda a: np.log1p(np.maximum(a, 0.0)),
     "log": lambda a: np.log(np.maximum(a, 1e-12)),
@@ -701,6 +778,148 @@ def _compute_factor_correlation_profile(
     }
 
 
+def _compute_distribution_audit(f_val: np.ndarray) -> dict[str, Any]:
+    """单因子入库前分布体检三件套：24 柱直方图与分位统计 + 跨期 PSI 漂移 + 多滞后自相关半衰期曲线。"""
+    arr = np.asarray(f_val, dtype=np.float64)
+    arr = arr[np.isfinite(arr)]
+    n = int(arr.size)
+    if n < 20:
+        return {
+            "histogram": {"edges": [], "counts": []},
+            "stats": {
+                "count": n, "mean": 0.0, "std": 0.0, "skewness": 0.0, "excess_kurtosis": 0.0,
+                "p01": 0.0, "p05": 0.0, "p25": 0.0, "p50": 0.0, "p75": 0.0, "p95": 0.0, "p99": 0.0,
+            },
+            "psi": {"psi_median": 0.0, "psi_max": 0.0, "series": [], "status": "insufficient", "label_cn": "样本不足", "label_en": "Insufficient"},
+            "persistence": {"lags": [], "acf": [], "half_life_bars": 0.0, "cadence_cn": "样本不足", "cadence_en": "Insufficient"},
+        }
+
+    mean_v = float(np.mean(arr))
+    std_v = float(np.std(arr))
+    if std_v > 1e-12:
+        z = (arr - mean_v) / std_v
+        skew_v = float(np.mean(z ** 3))
+        kurt_v = float(np.mean(z ** 4) - 3.0)
+    else:
+        skew_v = 0.0
+        kurt_v = 0.0
+
+    qs = np.percentile(arr, [1, 5, 25, 50, 75, 95, 99])
+    lo_clip, hi_clip = float(qs[0]), float(qs[6])
+    if hi_clip <= lo_clip + 1e-12:
+        lo_clip = float(np.min(arr))
+        hi_clip = float(np.max(arr))
+    if hi_clip <= lo_clip + 1e-12:
+        lo_clip -= 0.5
+        hi_clip += 0.5
+    clipped = np.clip(arr, lo_clip, hi_clip)
+    counts, edges = np.histogram(clipped, bins=24, range=(lo_clip, hi_clip))
+
+    # 跨期分布漂移 PSI（以首 20% 切片为基准，比较后续 4 个滚动切片的 10 等频分箱漂移）
+    n_blocks = 5 if n >= 100 else 3
+    block_size = n // n_blocks
+    psi_series: list[dict[str, Any]] = []
+    if block_size >= 15:
+        base_seg = arr[:block_size]
+        q_edges = np.unique(np.percentile(base_seg, np.linspace(0, 100, 11)))
+        if q_edges.size >= 3:
+            q_edges[0] = -np.inf
+            q_edges[-1] = np.inf
+            base_cnt, _ = np.histogram(base_seg, bins=q_edges)
+            base_p = np.maximum(base_cnt / max(1.0, float(base_seg.size)), 1e-4)
+            base_p = base_p / float(np.sum(base_p))
+            for b_idx in range(1, n_blocks):
+                cur_seg = arr[b_idx * block_size : (b_idx + 1) * block_size if b_idx < n_blocks - 1 else n]
+                cur_cnt, _ = np.histogram(cur_seg, bins=q_edges)
+                cur_p = np.maximum(cur_cnt / max(1.0, float(cur_seg.size)), 1e-4)
+                cur_p = cur_p / float(np.sum(cur_p))
+                psi_val = float(np.sum((cur_p - base_p) * np.log(cur_p / base_p)))
+                psi_series.append({"segment": f"S{b_idx + 1}", "psi": round(max(0.0, psi_val), 4)})
+
+    psi_vals = [x["psi"] for x in psi_series]
+    psi_med = round(float(np.median(psi_vals)), 4) if psi_vals else 0.0
+    psi_max = round(float(np.max(psi_vals)), 4) if psi_vals else 0.0
+    if psi_med < 0.10:
+        psi_status, psi_cn, psi_en = "stable", "分布极稳健 (PSI < 0.10)", "Very Stable (PSI < 0.10)"
+    elif psi_med < 0.25:
+        psi_status, psi_cn, psi_en = "moderate_drift", "轻度漂移 (0.10–0.25)", "Mild Drift (0.10–0.25)"
+    else:
+        psi_status, psi_cn, psi_en = "severe_drift", "严重漂移 · 建议剔除 (PSI ≥ 0.25)", "Severe Drift · Prune (PSI ≥ 0.25)"
+
+    # 多滞后自相关持续性与 0.5 半衰期曲线
+    candidate_lags = [1, 2, 3, 5, 10, 20, 40]
+    lags_out: list[int] = []
+    acf_out: list[float] = []
+    for lg in candidate_lags:
+        if n > lg + 15:
+            lags_out.append(lg)
+            acf_out.append(round(_pearson(arr[:-lg], arr[lg:]), 4))
+
+    half_life = 0.0
+    if lags_out:
+        prev_l, prev_a = 0.0, 1.0
+        found = False
+        for lg, ac in zip(lags_out, acf_out):
+            if ac <= 0.5:
+                denom = max(1e-6, prev_a - ac)
+                half_life = prev_l + (prev_a - 0.5) / denom * (lg - prev_l)
+                found = True
+                break
+            prev_l, prev_a = float(lg), float(ac)
+        if not found:
+            half_life = float(lags_out[-1])
+    half_life = round(max(0.0, half_life), 2)
+
+    if half_life <= 2.0:
+        cad_cn = f"半衰期 {half_life:.1f} 根（超短信号 · 仅适合高频门控/交互，忌中低频单用）"
+        cad_en = f"Half-life {half_life:.1f} bars (Ultra-short · Use as gate/interaction only)"
+    elif half_life <= 8.0:
+        cad_cn = f"半衰期 {half_life:.1f} 根（短波段 · 推荐调仓步长 {max(2, int(round(half_life)))}–{max(4, int(round(half_life * 1.5)))} 根）"
+        cad_en = f"Half-life {half_life:.1f} bars (Short-swing · Rec rebalance {max(2, int(round(half_life)))}–{max(4, int(round(half_life * 1.5)))} bars)"
+    else:
+        cad_cn = f"半衰期 {half_life:.1f} 根（稳健持续 · 非常适合中低频 CTA 低换手调仓）"
+        cad_en = f"Half-life {half_life:.1f} bars (Persistent · Ideal for low-turnover CTA)"
+
+    return {
+        "histogram": {
+            "edges": [round(float(e), 4) for e in edges.tolist()],
+            "counts": [int(c) for c in counts.tolist()],
+        },
+        "stats": {
+            "count": n,
+            "mean": round(mean_v, 5),
+            "std": round(std_v, 5),
+            "skewness": round(skew_v, 4),
+            "excess_kurtosis": round(kurt_v, 4),
+            "p01": round(float(qs[0]), 5),
+            "p05": round(float(qs[1]), 5),
+            "p25": round(float(qs[2]), 5),
+            "p50": round(float(qs[3]), 5),
+            "p75": round(float(qs[4]), 5),
+            "p95": round(float(qs[5]), 5),
+            "p99": round(float(qs[6]), 5),
+        },
+        "psi": {
+            "psi_median": psi_med,
+            "psi_max": psi_max,
+            "series": psi_series,
+            "status": psi_status,
+            "label_cn": psi_cn,
+            "label_en": psi_en,
+        },
+        "persistence": {
+            "lags": lags_out,
+            "acf": acf_out,
+            "half_life_bars": half_life,
+            "cadence_cn": cad_cn,
+            "cadence_en": cad_en,
+        },
+    }
+
+
+compute_distribution_audit = _compute_distribution_audit
+
+
 def _compute_factor_recommendation(
     compass_score: float,
     neff_t_stat: float,
@@ -997,6 +1216,7 @@ def evaluate_factor_expression(
         raw_factor=raw_factor,
         fields=fields,
     )
+    distribution_audit = _compute_distribution_audit(f_val)
     recommendation = _compute_factor_recommendation(
         compass_score=compass_score,
         neff_t_stat=neff_t_stat,
@@ -1027,8 +1247,10 @@ def evaluate_factor_expression(
             "hit_rate_monotonicity": round(hit_mono_corr, 3),
             "q5_q1_hit_spread_pct": round(hit_spread_pct, 1),
             "top_bottom_spread_bps": round(spread_bps, 2),
+            "psi_median": distribution_audit["psi"]["psi_median"],
+            "half_life_bars": distribution_audit["persistence"]["half_life_bars"],
             "benchmark_standard": "time_series_strict",
-            "benchmark_note_cn": "时序因子 IC 与自相关天生高于截面因子：须结合自相关修正独立 t 值 (Neff t ≥ 1.6) 与 Q1→Q5 上涨概率递增联合判断。",
+            "benchmark_note_cn": "时序因子 IC 与自相关天生高于截面因子：须结合自相关修正独立 t 值 (Neff t ≥ 1.6)、跨期 PSI 漂移 (< 0.15) 与半衰期联合判断。",
         },
         "compass": {
             "score": compass_score,
@@ -1039,6 +1261,7 @@ def evaluate_factor_expression(
         "risk_layer": risk_layer,
         "lifecycle": lifecycle,
         "correlation_profile": correlation_profile,
+        "distribution_audit": distribution_audit,
         "recommendation": recommendation,
         "rolling_ic": rolling_series,
         "quantiles": quantile_bars,

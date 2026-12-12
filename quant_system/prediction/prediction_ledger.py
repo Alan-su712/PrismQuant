@@ -128,10 +128,61 @@ def check_correlated_exposure_cap(
     }
 
 
+DIRECTIONAL_PILLARS: frozenset[str] = frozenset({
+    "DERIBIT_SURFACE",
+    "PRISM_MIND_AUTO",
+    "LEGACY_5M",
+    "LEGACY_DIRECTIONAL",
+    "MANUAL_EVENT",
+})
+NON_DIRECTIONAL_PILLARS: frozenset[str] = frozenset({
+    "COMBO_ARB",
+    "TAIL_CARRY",
+    "SLOW_LP_MAKER",
+})
+
+
+def infer_record_pillar(rec: dict[str, Any] | None) -> str:
+    """统一推导预测模拟记录的归属支柱；保证历史无标签记录无损回填且非方向性记录与 Brier 分母隔离。"""
+    if not isinstance(rec, dict):
+        return "LEGACY_DIRECTIONAL"
+    raw = str(rec.get("strategy_pillar") or "").strip().upper()
+    if raw and raw != "LEGACY_UNKNOWN":
+        if raw == "MANUAL":
+            return "MANUAL_EVENT"
+        return raw
+    if bool(rec.get("is_crypto_short")):
+        return "LEGACY_5M"
+    if rec.get("payoff_type") or rec.get("deribit_iv_pct") is not None:
+        return "DERIBIT_SURFACE"
+    em = str(rec.get("entry_mode") or "").strip().upper()
+    if em in DIRECTIONAL_PILLARS or em in NON_DIRECTIONAL_PILLARS:
+        return em
+    if em == "MANUAL":
+        return "MANUAL_EVENT"
+    return "LEGACY_DIRECTIONAL"
+
+
+def backfill_ledger_pillars(state: dict[str, Any] | None) -> dict[str, Any]:
+    """就地为 positions / settled 补齐缺失的 strategy_pillar 字段。"""
+    if not isinstance(state, dict):
+        return {}
+    for bucket_k in ("positions", "settled"):
+        rows = state.get(bucket_k)
+        if not isinstance(rows, list):
+            continue
+        for item in rows:
+            if isinstance(item, dict):
+                cur_p = str(item.get("strategy_pillar") or "").strip().upper()
+                if (not cur_p) or cur_p == "LEGACY_UNKNOWN":
+                    item["strategy_pillar"] = infer_record_pillar(item)
+    return state
+
+
 def _default_pred_ledger(initial_capital: float = 1000.0, now_iso: str = "") -> dict[str, Any]:
     cap = round(max(50.0, float(initial_capital)), 2)
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "venue": "polymarket_paper",
         "initial_capital_usd": cap,
         "cash_usd": cap,
@@ -141,9 +192,14 @@ def _default_pred_ledger(initial_capital: float = 1000.0, now_iso: str = "") -> 
         "brier_score": None,
         "market_baseline_brier": None,
         "resolved_count": 0,
+        "brier_resolved_count": 0,
         "win_count": 0,
         "positions": [],
         "settled": [],
+        "arb_baskets": [],
+        "settled_arb_baskets": [],
+        "shadow_5m_open": [],
+        "shadow_5m_settled": [],
         "updated_utc": now_iso,
     }
 
@@ -156,7 +212,7 @@ def load_prediction_paper_ledger(
     target = Path(path or PREDICTION_PAPER_LEDGER_PATH)
     raw = safe_read_json(target, default=None, backup_corrupt=True)
     if isinstance(raw, dict) and "cash_usd" in raw:
-        return raw
+        return backfill_ledger_pillars(raw)
     return _default_pred_ledger(initial_capital=initial_capital)
 
 
@@ -173,6 +229,7 @@ class PredictionPaperLedger:
         self.state = load_prediction_paper_ledger(self.path, initial_capital=initial_capital)
 
     def _recompute(self) -> None:
+        backfill_ledger_pillars(self.state)
         positions = self.state.get("positions") or []
         pos_val = 0.0
         cost_val = 0.0
@@ -193,7 +250,20 @@ class PredictionPaperLedger:
         settled = self.state.get("settled") or []
         settled_baskets = self.state.get("settled_arb_baskets") or []
         self.state["directional_realized_pnl_usd"] = round(
-            sum(float(s.get("pnl_usd") or 0.0) for s in settled), 2
+            sum(
+                float(s.get("pnl_usd") or 0.0)
+                for s in settled
+                if infer_record_pillar(s) in DIRECTIONAL_PILLARS
+            ),
+            2,
+        )
+        self.state["tail_carry_realized_pnl_usd"] = round(
+            sum(
+                float(s.get("pnl_usd") or 0.0)
+                for s in settled
+                if infer_record_pillar(s) == "TAIL_CARRY"
+            ),
+            2,
         )
         self.state["arb_realized_pnl_usd"] = round(
             sum(float(b.get("pnl_usd") or 0.0) for b in settled_baskets), 2
@@ -201,13 +271,18 @@ class PredictionPaperLedger:
         if settled:
             brier_rows = [
                 s for s in settled
-                if s.get("model_brier") is not None and s.get("market_brier") is not None
+                if infer_record_pillar(s) in DIRECTIONAL_PILLARS
+                and s.get("model_brier") is not None
+                and s.get("market_brier") is not None
             ]
             if brier_rows:
                 brier_model = sum(float(s["model_brier"]) for s in brier_rows) / len(brier_rows)
                 brier_mkt = sum(float(s["market_brier"]) for s in brier_rows) / len(brier_rows)
                 self.state["brier_score"] = round(brier_model, 4)
                 self.state["market_baseline_brier"] = round(brier_mkt, 4)
+            else:
+                self.state["brier_score"] = None
+                self.state["market_baseline_brier"] = None
             self.state["brier_resolved_count"] = len(brier_rows)
             self.state["early_exit_count"] = sum(
                 1 for s in settled if str(s.get("settlement_type") or "") == "EARLY_EXIT"
@@ -357,9 +432,17 @@ class PredictionPaperLedger:
                     "vrp_ratio",
                     "resolution_source",
                     "expiry_days",
+                    "shadow_hedge",
+                    "rule_risk_tier",
+                    "net_apy_pct",
+                    "excess_apy_pct",
+                    "settlement_basis_risk",
+                    "dispute_haircut_prob",
                 ):
                     if mk_k in extra_meta and extra_meta[mk_k] is not None:
                         rec[mk_k] = extra_meta[mk_k]
+            if not str(rec.get("strategy_pillar") or "").strip():
+                rec["strategy_pillar"] = infer_record_pillar(rec)
             positions.append(rec)
             self.state["updated_utc"] = ts
             self.save()
@@ -735,3 +818,228 @@ class PredictionPaperLedger:
             self.state["updated_utc"] = ts
             self.save()
             return {"ok": True, "pnl_usd": pnl, "model_brier": model_brier, "market_brier": mkt_brier}
+
+    def record_shadow_observation(
+        self,
+        *,
+        market_id: str,
+        question: str,
+        side: str,
+        entry_prob: float,
+        calibrated_prob_side: float,
+        mid_market_prob_side: float | None = None,
+        extra_meta: dict[str, Any] | None = None,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        """零资金影子对照组记账：仅记录模型 vs 市场概率对照，不占用现金池与敞口。"""
+        s = str(side or "").strip().upper()
+        if s in {"BET_YES", "YES"}:
+            s = "YES"
+        elif s in {"BET_NO", "NO"}:
+            s = "NO"
+        else:
+            return {"ok": False, "reason": f"非法影子方向: {side}"}
+
+        prob = max(0.02, min(0.98, float(entry_prob)))
+        cal_p = max(0.01, min(0.99, float(calibrated_prob_side)))
+        mid_p = max(0.01, min(0.99, float(mid_market_prob_side if mid_market_prob_side is not None else prob)))
+        ref_now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+        ts = ref_now.isoformat(timespec="seconds")
+
+        with FileLock(self.path.with_suffix(".lock")):
+            self.state = load_prediction_paper_ledger(self.path)
+            s_open = self.state.setdefault("shadow_5m_open", [])
+            if any(str(x.get("market_id") or "") == str(market_id) for x in s_open):
+                return {"ok": False, "reason": "SHADOW_ALREADY_RECORDED"}
+            rec: dict[str, Any] = {
+                "market_id": str(market_id),
+                "question": str(question)[:160],
+                "side": s,
+                "entry_prob": round(prob, 4),
+                "mid_market_prob_side": round(mid_p, 4),
+                "calibrated_prob_side": round(cal_p, 4),
+                "strategy_pillar": "SHADOW_5M",
+                "opened_utc": ts,
+            }
+            if isinstance(extra_meta, dict):
+                for mk_k in ("underlying_symbol", "end_date", "event_start_utc", "outcome_yes", "outcome_no", "short_interval_sec", "book_source"):
+                    if mk_k in extra_meta and extra_meta[mk_k] is not None:
+                        rec[mk_k] = extra_meta[mk_k]
+            s_open.append(rec)
+            self.state["updated_utc"] = ts
+            self.save()
+            return {"ok": True, "shadow": rec}
+
+    def settle_shadow_observation(
+        self,
+        *,
+        market_id: str,
+        outcome_yes_won: bool,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        """按官方结果结算影子对照组并计算校准对照 Brier（不影响 cash_usd / realized_pnl_usd）。"""
+        ref_now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+        ts = ref_now.isoformat(timespec="seconds")
+        with FileLock(self.path.with_suffix(".lock")):
+            self.state = load_prediction_paper_ledger(self.path)
+            s_open = self.state.setdefault("shadow_5m_open", [])
+            idx = next((i for i, x in enumerate(s_open) if str(x.get("market_id") or "") == str(market_id)), None)
+            if idx is None:
+                return {"ok": False, "reason": "SHADOW_NOT_FOUND"}
+            pos = s_open.pop(idx)
+            side = str(pos.get("side") or "YES").upper()
+            side_won = (side == "YES" and outcome_yes_won) or (side == "NO" and not outcome_yes_won)
+            y = 1.0 if side_won else 0.0
+            p_m = float(pos.get("calibrated_prob_side") or 0.5)
+            p_mkt = float(pos.get("mid_market_prob_side") or pos.get("entry_prob") or 0.5)
+            closed = {
+                **pos,
+                "outcome_won": side_won,
+                "model_brier": round((p_m - y) ** 2, 4),
+                "market_brier": round((p_mkt - y) ** 2, 4),
+                "settled_utc": ts,
+            }
+            s_settled = self.state.setdefault("shadow_5m_settled", [])
+            s_settled.append(closed)
+            if len(s_settled) > 300:
+                self.state["shadow_5m_settled"] = s_settled[-300:]
+            self.state["updated_utc"] = ts
+            self.save()
+            return {"ok": True, "shadow_settled": closed}
+
+
+def summarize_ledger_by_pillar(
+    state: dict[str, Any] | None,
+    *,
+    risk_free_apy_pct: float = 4.5,
+    slow_lp_state: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """按五大支柱物理隔离输出分账统计，确保套利/尾盘债息与方向性 Brier 互不污染。"""
+    st = backfill_ledger_pillars(dict(state or {}))
+    positions = [p for p in (st.get("positions") or []) if isinstance(p, dict)]
+    settled = [s for s in (st.get("settled") or []) if isinstance(s, dict)]
+    open_arbs = [b for b in (st.get("arb_baskets") or []) if isinstance(b, dict) and str(b.get("status") or "OPEN") == "OPEN"]
+    settled_arbs = [b for b in (st.get("settled_arb_baskets") or []) if isinstance(b, dict)]
+    shadow_open = [x for x in (st.get("shadow_5m_open") or []) if isinstance(x, dict)]
+    shadow_settled = [x for x in (st.get("shadow_5m_settled") or []) if isinstance(x, dict)]
+
+    # 1. A 组合逻辑套利
+    arb_realized = round(sum(float(b.get("pnl_usd") or 0.0) for b in settled_arbs), 2)
+    arb_fulfill_hits = sum(1 for b in settled_arbs if float(b.get("pnl_usd") or 0.0) > 0)
+    arb_fulfill_rate = round((arb_fulfill_hits / len(settled_arbs)) * 100.0, 1) if settled_arbs else None
+    arb_open_stake = round(sum(float(b.get("cost_usd") or 0.0) for b in open_arbs), 2)
+
+    # 2. B Deribit 期权曲面（影子对冲）
+    der_open = [p for p in positions if infer_record_pillar(p) == "DERIBIT_SURFACE"]
+    der_set = [s for s in settled if infer_record_pillar(s) == "DERIBIT_SURFACE"]
+    der_pnl = round(sum(float(s.get("pnl_usd") or 0.0) for s in der_set), 2)
+    der_brier_rows = [s for s in der_set if s.get("model_brier") is not None and s.get("market_brier") is not None]
+    der_brier = round(sum(float(s["model_brier"]) for s in der_brier_rows) / len(der_brier_rows), 4) if der_brier_rows else None
+
+    # 3. C 尾盘债息搬砖
+    tc_open = [p for p in positions if infer_record_pillar(p) == "TAIL_CARRY"]
+    tc_set = [s for s in settled if infer_record_pillar(s) == "TAIL_CARRY"]
+    tc_pnl = round(sum(float(s.get("pnl_usd") or 0.0) for s in tc_set), 2)
+    tc_apys = [float(x["net_apy_pct"]) for x in (tc_open + tc_set) if x.get("net_apy_pct") is not None]
+    tc_avg_apy = round(sum(tc_apys) / len(tc_apys), 2) if tc_apys else None
+
+    # 4. D 慢盘 LP 做市 + Markout 毒流
+    lp = dict(slow_lp_state or {})
+    lp_pos = lp.get("positions") or {}
+    lp_mk = lp.get("markout_summary") or {}
+    lp_open_cnt = len(lp_pos) if isinstance(lp_pos, dict) else 0
+    if lp.get("total_pnl_usd") is not None:
+        lp_pnl = round(float(lp.get("total_pnl_usd") or 0.0), 2)
+    else:
+        lp_pnl = round(
+            float(lp.get("pure_spread_pnl_usd") if lp.get("pure_spread_pnl_usd") is not None else (lp.get("realized_pnl_usd") or 0.0))
+            + float(lp.get("lp_rewards_accrued_usd") if lp.get("lp_rewards_accrued_usd") is not None else (lp.get("total_rewards_usd") or 0.0)),
+            2,
+        )
+
+    # 5. E 5m/15m 影子对照组（合并历史 LEGACY_5M 与零资金 SHADOW_5M）
+    leg_open = [p for p in positions if infer_record_pillar(p) == "LEGACY_5M"]
+    leg_set = [s for s in settled if infer_record_pillar(s) == "LEGACY_5M"]
+    leg_pnl = round(sum(float(s.get("pnl_usd") or 0.0) for s in leg_set), 2)
+    sh_brier_rows = [s for s in (shadow_settled + leg_set) if s.get("model_brier") is not None and s.get("market_brier") is not None]
+    sh_brier_m = round(sum(float(s["model_brier"]) for s in sh_brier_rows) / len(sh_brier_rows), 4) if sh_brier_rows else None
+    sh_brier_mkt = round(sum(float(s["market_brier"]) for s in sh_brier_rows) / len(sh_brier_rows), 4) if sh_brier_rows else None
+
+    return {
+        "risk_free_apy_pct": round(float(risk_free_apy_pct), 2),
+        "pillars": [
+            {
+                "id": "COMBO_ARB",
+                "title_cn": "A · 组合逻辑约束套利",
+                "title_en": "A · Combinatorial Arb",
+                "role": "PURE_MATH_ARB",
+                "open_count": len(open_arbs),
+                "settled_count": len(settled_arbs),
+                "open_stake_usd": arb_open_stake,
+                "realized_pnl_usd": arb_realized,
+                "metric_label_cn": "保底兑现率",
+                "metric_value": f"{arb_fulfill_rate:.1f}%" if arb_fulfill_rate is not None else "--",
+                "gate_status": "READY" if len(settled_arbs) >= 5 and (arb_fulfill_rate or 0) >= 95.0 else "TRACKING",
+            },
+            {
+                "id": "DERIBIT_SURFACE",
+                "title_cn": "B · Deribit 期权影子对冲",
+                "title_en": "B · Deribit Shadow Hedge",
+                "role": "CROSS_MARKET_IV",
+                "open_count": len(der_open),
+                "settled_count": len(der_set),
+                "open_stake_usd": round(sum(float(p.get("stake_usd") or 0.0) for p in der_open), 2),
+                "realized_pnl_usd": der_pnl,
+                "metric_label_cn": "方向 Brier / 基差",
+                "metric_value": f"{der_brier:.4f}" if der_brier is not None else "--",
+                "gate_status": "TRACKING" if len(der_brier_rows) < 20 else ("PASS" if (der_brier or 1.0) < 0.21 else "REVIEW"),
+            },
+            {
+                "id": "TAIL_CARRY",
+                "title_cn": "C · 尾盘客观源债息",
+                "title_en": "C · Tail Bond Carry",
+                "role": "LIQUIDITY_CARRY",
+                "open_count": len(tc_open),
+                "settled_count": len(tc_set),
+                "open_stake_usd": round(sum(float(p.get("stake_usd") or 0.0) for p in tc_open), 2),
+                "realized_pnl_usd": tc_pnl,
+                "metric_label_cn": f"扣争议净年化 vs RF {float(risk_free_apy_pct):.1f}%",
+                "metric_value": f"{tc_avg_apy:.1f}%" if tc_avg_apy is not None else "--",
+                "gate_status": "PASS" if (tc_avg_apy or 0.0) >= float(risk_free_apy_pct) + 2.5 else "TRACKING",
+            },
+            {
+                "id": "SLOW_LP_MAKER",
+                "title_cn": "D · 慢盘 LP 做市 (Markout)",
+                "title_en": "D · Slow LP Maker (Markout)",
+                "role": "MARKET_MAKING",
+                "open_count": lp_open_cnt,
+                "settled_count": int(lp.get("total_fills") or 0),
+                "open_stake_usd": round(float(lp.get("inventory_notional_usd") or 0.0), 2),
+                "realized_pnl_usd": lp_pnl,
+                "metric_label_cn": "5m 毒流 Markout / 拉黑",
+                "metric_value": (
+                    f"{float(lp_mk['avg_5m_cents']):+.2f}c · {int(lp_mk.get('blacklisted_count') or 0)} 盘拉黑"
+                    if lp_mk.get("avg_5m_cents") is not None
+                    else f"-- · {int(lp_mk.get('blacklisted_count') or 0)} 盘拉黑"
+                ),
+                "gate_status": "TOXIC_ALERT" if int(lp_mk.get("blacklisted_count") or 0) > 0 and float(lp_mk.get("avg_5m_cents") or 0.0) < -1.0 else "TRACKING",
+            },
+            {
+                "id": "SHADOW_5M",
+                "title_cn": "E · 5m/15m 影子对照组",
+                "title_en": "E · 5m/15m Shadow Control",
+                "role": "RESEARCH_CONTROL",
+                "open_count": len(shadow_open) + len(leg_open),
+                "settled_count": len(shadow_settled) + len(leg_set),
+                "open_stake_usd": round(sum(float(p.get("stake_usd") or 0.0) for p in leg_open), 2),
+                "realized_pnl_usd": leg_pnl,
+                "metric_label_cn": "模型 vs 市场 Brier",
+                "metric_value": (
+                    f"{sh_brier_m:.4f} vs {sh_brier_mkt:.4f}"
+                    if (sh_brier_m is not None and sh_brier_mkt is not None)
+                    else "--"
+                ),
+                "gate_status": "SHADOW_ONLY" if not leg_open else "LEGACY_ACTIVE",
+            },
+        ],
+    }

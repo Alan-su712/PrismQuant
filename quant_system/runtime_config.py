@@ -191,6 +191,7 @@ class UserRuntimeConfig:
     language: str = "en"  # Web UI default English: en | zh-CN | zh-TW | ja | ko | de | fr | es
     cli_language: str = "en"  # Developer CLI default English: en | zh-CN | zh-TW | ja | ko | de | fr | es
     theme_pref: str = "light"  # "light" | "dark" | "system"
+    chart_engine: str = "lightweight"  # "lightweight" | "tv_advanced_byol" | "canvas"
     dashboard_poll_seconds: int = 5
     display_timezone: str = "Asia/Shanghai"  # "Asia/Shanghai" | "America/New_York" | "UTC"
     compact_tables: bool = False
@@ -306,6 +307,8 @@ class UserRuntimeConfig:
     prediction_strategy_profile: str = "sniper_85"  # "sniper_85" | "balanced"
     prediction_alpha_mode: str = "route_a_multi_alpha"  # "route_a_multi_alpha" | "legacy_5m_twap"
     prediction_allow_mid_sl: bool = False
+    prediction_risk_free_rate_pct: float = 4.5
+    prediction_short_shadow_only: bool = True
     prediction_live_provider: str = "polymarket"  # "polymarket" | "binance_prediction"
     prediction_live_enabled: bool = False
     live_manual_acknowledged_at: str = ""
@@ -343,6 +346,9 @@ class UserRuntimeConfig:
 
         tpref = str(self.theme_pref or "light").strip().lower()
         self.theme_pref = tpref if tpref in {"light", "dark", "system"} else "light"
+
+        ceng = str(self.chart_engine or "lightweight").strip().lower()
+        self.chart_engine = ceng if ceng in {"lightweight", "tv_advanced_byol", "canvas"} else "lightweight"
 
         poll = finite_float(self.dashboard_poll_seconds, default=5)
         self.dashboard_poll_seconds = int(round(min(60, max(2, poll if poll is not None else 5))))
@@ -505,7 +511,8 @@ class UserRuntimeConfig:
         # 默认逐仓保证金，避免全仓交叉传染
         self.futures_margin_mode = "ISOLATED"
         f_lev = finite_float(self.futures_leverage, default=3)
-        max_lev = 125 if self.futures_allow_high_leverage_sandbox else 20
+        # 砍除 40x+ 极危杠杆（强平距 <=2.05%，本地链路物理上来不及风控）：硬上限统一封在 30x
+        max_lev = 30 if self.futures_allow_high_leverage_sandbox else 20
         self.futures_leverage = int(round(min(max_lev, max(1, f_lev if f_lev is not None else 3))))
 
         f_risk = finite_float(self.futures_max_risk_per_trade_pct, default=1.5)
@@ -594,6 +601,9 @@ class UserRuntimeConfig:
             p_alpha if p_alpha in {"route_a_multi_alpha", "legacy_5m_twap"} else "route_a_multi_alpha"
         )
         self.prediction_allow_mid_sl = bool(self.prediction_allow_mid_sl)
+        p_rf = finite_float(self.prediction_risk_free_rate_pct, default=4.5)
+        self.prediction_risk_free_rate_pct = round(min(20.0, max(0.0, p_rf if p_rf is not None else 4.5)), 2)
+        self.prediction_short_shadow_only = bool(self.prediction_short_shadow_only)
         p_prov = str(self.prediction_live_provider or "polymarket").strip().lower()
         self.prediction_live_provider = p_prov if p_prov in {"polymarket", "binance_prediction"} else "polymarket"
         self.prediction_live_enabled = bool(self.prediction_live_enabled)
@@ -655,6 +665,7 @@ class UserRuntimeConfig:
             "language": self.language,
             "cli_language": self.cli_language,
             "theme_pref": self.theme_pref,
+            "chart_engine": self.chart_engine,
             "dashboard_poll_seconds": self.dashboard_poll_seconds,
             "display_timezone": self.display_timezone,
             "compact_tables": self.compact_tables,
@@ -757,6 +768,8 @@ class UserRuntimeConfig:
             "prediction_strategy_profile": self.prediction_strategy_profile,
             "prediction_alpha_mode": self.prediction_alpha_mode,
             "prediction_allow_mid_sl": self.prediction_allow_mid_sl,
+            "prediction_risk_free_rate_pct": self.prediction_risk_free_rate_pct,
+            "prediction_short_shadow_only": self.prediction_short_shadow_only,
             "prediction_live_provider": self.prediction_live_provider,
             "prediction_live_enabled": self.prediction_live_enabled,
             "live_manual_acknowledged_at": self.live_manual_acknowledged_at,
@@ -805,6 +818,7 @@ class UserRuntimeConfig:
             language=str(raw.get("language", "en") or "en"),
             cli_language=str(raw.get("cli_language", "en") or "en"),
             theme_pref=str(raw.get("theme_pref", "light") or "light"),
+            chart_engine=str(raw.get("chart_engine", "lightweight") or "lightweight"),
             dashboard_poll_seconds=raw.get("dashboard_poll_seconds", 5),
             display_timezone=str(raw.get("display_timezone", "Asia/Shanghai") or "Asia/Shanghai"),
             compact_tables=_b(raw.get("compact_tables"), False),
@@ -907,6 +921,8 @@ class UserRuntimeConfig:
             prediction_strategy_profile=str(raw.get("prediction_strategy_profile", "sniper_85") or "sniper_85"),
             prediction_alpha_mode=str(raw.get("prediction_alpha_mode", "route_a_multi_alpha") or "route_a_multi_alpha"),
             prediction_allow_mid_sl=_b(raw.get("prediction_allow_mid_sl"), False),
+            prediction_risk_free_rate_pct=raw.get("prediction_risk_free_rate_pct", 4.5),
+            prediction_short_shadow_only=_b(raw.get("prediction_short_shadow_only"), True),
             prediction_live_provider=str(raw.get("prediction_live_provider", "polymarket") or "polymarket"),
             prediction_live_enabled=_b(raw.get("prediction_live_enabled"), False),
             live_manual_acknowledged_at=str(raw.get("live_manual_acknowledged_at", "") or ""),
@@ -1034,7 +1050,6 @@ def build_alpha_params(
     clean = _sanitize_override_dict(overrides or {}, "strategy") if mode == "paper" else {}
     kwargs: dict[str, Any] = {"max_positions": max(1, int(max_positions))}
     allowed_fields = {
-        "experimental_mode",
         "calm_bull_leverage",
         "calm_bull_vix_max",
         "vix_backwardation_th",

@@ -2,15 +2,15 @@
 
 > **English** · [简体中文](ARCHITECTURE_ZH.md)
 >
-> **PrismQuant v0.20.1 · Lumen OS 1.0 · Dual-Domain Physical Isolation · Custom `.py` Strategy Plugins (AST Sandbox) · 6-Layer Risk Command Center · Zero-Bypass 3D Prism Auth · 10-Client Local MCP**
+> **PrismQuant v0.30.0 · Lumen OS 1.5 · Dual-Domain Physical Isolation · Custom `.py` Strategy Plugins (AST Sandbox) · 6-Layer Risk Command Center · Zero-Bypass 3D Prism Auth · 10-Client Local MCP**
 
 ---
 
 ## 1. Executive Overview
 
-**PrismQuant (`v0.20.1`, powered by Lumen OS 1.0)** is a **local-first**, **evidence-first** quantitative research and execution operating system built around **Dual-Domain Physical Isolation**. It strictly decouples **Traditional Finance (TradFi: US equities, ETFs, OPRA options, SEC alternative data)**, **Cryptocurrency Derivatives (Crypto: 24/7 spot & USD-M perpetuals)**, and **Prediction Markets (Polymarket Route A)** across data ingestion, ledger state, math kernels, and fail-closed risk gates.
+**PrismQuant (`v0.30.0`, powered by Lumen OS 1.5)** is a **local-first**, **evidence-first** quantitative research and execution operating system built around **Dual-Domain Physical Isolation**. It strictly decouples **Traditional Finance (TradFi: US equities, ETFs, OPRA options, SEC alternative data)**, **Cryptocurrency Derivatives (Crypto: 24/7 spot & USD-M perpetuals)**, and **Prediction Markets (Polymarket Route A)** across data ingestion, ledger state, math kernels, and fail-closed risk gates.
 
-At the product layer, **Lumen OS 1.0** provides the unified research and control plane:
+At the product layer, **Lumen OS 1.5** provides the unified research and control plane:
 - **Six-step Research Workbench** backed by a local DuckDB L2/L3 rich data warehouse, Point-in-Time (PIT) anti-lookahead guards, a 2×6 12-KPI hero diagnostic matrix, a 4-dimensional causal AST factor lab, a strictly causal 4-state HMM filter, a custom-date accelerated two-stage Fast Backtest (`Stage A vs Stage B` with Reality Gap friction waterfall), and a Shadow-Paper-to-Live Candidate queue;
 - **Pure-Math CTA × Alpha-X v3 & Open Custom `.py` Strategy Plugins**: Deterministic portfolio construction (Volatility Targeting, cross-asset correlation cluster damping, turnover buffer) plus native support for user/third-party `.py` strategy plugins (`quant_system/strategy/custom_loader.py`) guarded by mandatory AST security & anti-lookahead audits;
 - **Standalone 3×2 6-Layer Risk Command Center** (`risk_overview.py`, `risk_center.js`) and **Independent Multi-Venue Trading Terminal** (Schwab 23H extended-hours quote merging + session-scoped 1-click fast live order behind 4 hard backend gates);
@@ -223,7 +223,7 @@ Enforced in CI via AST structural contracts (`scripts/check_module_contracts.py`
 
 ---
 
-## 8. `v0.12.0` – `v0.20.1` Generational Architecture Upgrades
+## 8. `v0.12.0` – `v0.30.0` Generational Architecture Upgrades
 
 1. **A+B+C Codebase Slimming & Governance**: Audited and slimmed the legacy 180k-LOC repository by removing dead paths and redundant wrappers, tightening strict layer boundaries to **198 governed Python modules, 649 module-level edges, 0 contract violations** (`scripts/check_module_contracts.py`).
 2. **Open Custom / Third-Party `.py` Strategy Plugin Engine (`quant_system/strategy/custom_loader.py`)**:
@@ -233,6 +233,14 @@ Enforced in CI via AST structural contracts (`scripts/check_module_contracts.py`
    - Optional local login protection (`scrypt` salted hash + `HttpOnly` cookies + 5-attempt lockout) reinforced by `.pq_admin_seal.json` anti-tamper sealing (`AUTH_TAMPER_LOCKED` if `dashboard_auth.json` is deleted on disk).
    - Recovery supports **Authenticator 6-digit TOTP online password reset** (`POST /api/auth/reset-totp`) or irreversible **Factory Reset** (`POST /api/auth/factory-reset` requiring `RESET-PRISMQUANT`, triggering `KILL` and zeroizing all local secrets/vaults/configs).
    - Paired with a zero-dependency 60fps pure-Canvas 3D optical glass prism login & 5-step onboarding portal plus the built-in Quant Beginner Handbook (`docs/QUANT_BEGINNER_GUIDE.md`).
-4. **Lumen OS Interactive CLI & 10-Client Local MCP Hub**:
-   - `quant_system/cli/` upgraded with `risk`, `cta`, `strategy [list|import|template|reload|remove]`, `agent`, `book`, `fast-backtest`, `auth`, `academy`, and 5-step `wizard`.
-   - Native one-click MCP setup expanded to **10 local AI coding clients** (adding **WorkBuddy**, **Alibaba Qoder**, and **Kimi Code**).
+4. **Lumen OS 1.5 — Irregular Dynamic Unfair LLM Scheduling (`EDFS: Event-Driven Falsification Scheduler`)**:
+   - Implemented in `quant_system/research_os/edfs/` + `configs/scheduler_policy.yaml` (`SLEEPING → TRIAGING → FUNNEL_RUNNING → TRIPPED`), strictly disabling static-history idle polling (`allow_idle_polling: false`).
+   - Reverse-biased 4-stage early-stop funnel: `L0` AST/parameter gate & `L1` `1.5×`-fee fast screen run at **0 LLM tokens**; **85% of frontier LLM compute** is concentrated solely on Top 5% survivors for delisted-inclusive PIT recomputation, `2×` slippage shock, cross-market blind testing, and global DSR gating.
+   - Enforces append-only unbiased effective-`N` accounting (`L0=0.0`, `L1+=1.0`, adaptive mutation `1.5×` penalty), 4 hard circuit breakers (`50` daily L1+ cap, `max_mutation_depth=2`, `5M` token cap, `3` consecutive errors), and `2025+` holdout air-gap isolation (`HoldoutAirGapError`).
+5. **Crypto Alpha-X Phase 0–2, Prediction 3-Pillar & Project Razor Performance Layer**:
+   - Crypto Alpha-X adds frozen CTA versioning (`alpha_x_cta_v3_frozen_202612`), per-symbol real funding intervals (`1h/2h/4h/8h`), Paper-vs-Backtest drift audit (`paper_drift_audit.py`), delisted-inclusive PIT archive & split multipliers (`crypto_pit_universe.py`), zero-order Spot-Perp Carry shadow ledger (`carry_shadow_ledger.py`), permanent removal of `40×` leverage (`<=30×` cap + `>=5×` risk confirmation modal), and TradingView Lightweight Charts K-line rendering.
+   - Prediction Markets adopt a 3-pillar mathematical stack: combinatorial/monotonicity arbitrage (`combinatorial_arb.py`), Deribit volatility surface implied probability alignment (`deribit_options_pricer.py`), and CLOB 5-layer live gates with paired Brier statistical significance (`clob_live_executor.py`).
+   - **Project Razor** delivers HTTP/1.1 Keep-Alive, pre-compressed `_load_index_html_cached` (**`1.70 ms` warm HTML, 16.6× speedup**), `immutable` fingerprinted assets, cross-second `/api/status` `304`, `@lru_cache` NYSE holidays, file-mtime journal caches, `document.hidden` tab throttling, hidden-domain DOM pruning, and 0ms/10ms Stale-While-Revalidate crypto pool switching.
+6. **Lumen OS 1.5 Interactive CLI & 13-Client Local MCP Hub**:
+   - `quant_system/cli/` and top-level `pquant` achieve full parity with `perp [scan|alpha-x|drift|carry|pit|audit]`, `predict [scan|arb|deribit|gates|ledger]`, `scheduler [status|tick|reset]`, `survival [status|observe|clear]`, `risk`, `cta`, `strategy`, `agent`, `book`, `fast-backtest`, `auth`, `academy`, and 5-step `wizard`.
+   - Native one-click MCP setup expanded to **13 local LLM clients** (adding **ZCode**, **Hermes**, and **OpenClaw**).

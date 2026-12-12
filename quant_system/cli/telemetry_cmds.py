@@ -91,8 +91,8 @@ class TelemetryCommandsMixin:
                 f"账户权益    : Equity=${float(eq):,.2f} · Cash=${float(cash):,.2f} · 持仓={pos_cnt} · 挂单={ord_cnt}",
             ),
             self._t(
-                f"AI Gateway     : {llm_state} · {cfg['llm_provider']} ({cfg['llm_model'] or 'default'}) · T={cfg['llm_temperature']} · MaxTok={cfg['llm_max_tokens']}",
-                f"AI 网关     : {llm_state} · {cfg['llm_provider']} ({cfg['llm_model'] or 'default'}) · T={cfg['llm_temperature']} · MaxTok={cfg['llm_max_tokens']}",
+                f"LLM Gateway    : {llm_state} · {cfg['llm_provider']} ({cfg['llm_model'] or 'default'}) · T={cfg['llm_temperature']} · MaxTok={cfg['llm_max_tokens']}",
+                f"LLM大模型网关 : {llm_state} · {cfg['llm_provider']} ({cfg['llm_model'] or 'default'}) · T={cfg['llm_temperature']} · MaxTok={cfg['llm_max_tokens']}",
             ),
             self._t(
                 f"3M Validation  : Cal {prog['calendar_days']}/{prog['min_calendar_days']}d · Trad {prog['trading_days']}/{prog['min_trading_days']}d",
@@ -709,6 +709,7 @@ class TelemetryCommandsMixin:
             return 0
         if sub in ("alpha-x", "alphax"):
             from quant_system.prism_core.alpha_x.crypto_runner import run_alpha_x_cycle
+            from quant_system.prism_core.alpha_x.pure_math_cta_crypto import CTA_FROZEN_VERSION
 
             res = run_alpha_x_cycle(
                 venue_id=active_venue,
@@ -723,12 +724,108 @@ class TelemetryCommandsMixin:
                 return 0
             st = res.get("state") or {}
             attr = res.get("attribution") or {}
+            cta_meta = st.get("cta_meta") if isinstance(st.get("cta_meta"), dict) else {}
+            ver = str(cta_meta.get("frozen_strategy_version") or CTA_FROZEN_VERSION)
+            fund_net = float(st.get("total_funding_pnl_usd") or 0.0)
             self.out(
                 self._t(
-                    f"[{active_venue.upper()}] Alpha-X Equity: ${float(st.get('equity_usd') or 0):,.2f} | Open: {len(st.get('positions') or {})} | Closed: {attr.get('closed_trades_count', 0)} | WinRate: {attr.get('win_rate_pct', 0)}%",
-                    f"[{active_venue.upper()}] Alpha-X 净值：${float(st.get('equity_usd') or 0):,.2f} ｜ 持仓：{len(st.get('positions') or {})} ｜ 闭环：{attr.get('closed_trades_count', 0)} ｜ 胜率：{attr.get('win_rate_pct', 0)}%",
+                    f"[{active_venue.upper()}] Alpha-X ({ver}) Equity: ${float(st.get('equity_usd') or 0):,.2f} | Open: {len(st.get('positions') or {})} | Closed: {attr.get('closed_trades_count', 0)} | WinRate: {attr.get('win_rate_pct', 0)}% | Funding: ${fund_net:+.2f} | LevCap<=30x (CTA<=3x)",
+                    f"[{active_venue.upper()}] Alpha-X ({ver}) 净值：${float(st.get('equity_usd') or 0):,.2f} ｜ 持仓：{len(st.get('positions') or {})} ｜ 闭环：{attr.get('closed_trades_count', 0)} ｜ 胜率：{attr.get('win_rate_pct', 0)}% ｜ 累计资金费：${fund_net:+.2f} ｜ 杠杆硬顶<=30x（CTA<=3x）",
                 ),
                 style="cyan",
+            )
+            return 0
+        if sub == "drift":
+            from quant_system.prism_core.alpha_x.paper_drift_audit import (
+                audit_alpha_x_paper_drift,
+                load_alpha_x_paper_drift,
+            )
+
+            refresh = "--refresh" in args
+            days = 7
+            if "--days" in args:
+                idx = args.index("--days")
+                if idx + 1 < len(args) and args[idx + 1].isdigit():
+                    days = max(1, min(90, int(args[idx + 1])))
+            rep = {} if refresh else load_alpha_x_paper_drift()
+            if not rep or not rep.get("ok"):
+                rep = audit_alpha_x_paper_drift(venue=active_venue, lookback_days=days, persist=False)
+            if as_json:
+                self.out(json.dumps(rep, ensure_ascii=False, indent=2, default=str))
+                return 0
+            rows = [
+                [self._t("Frozen Strategy", "冻结策略版本"), str(rep.get("frozen_strategy_version") or "alpha_x_cta_v3_frozen_202612")],
+                [self._t("Closed Trades (Win / Total)", "闭环笔数（窗口 / 总计）"), f"{int(rep.get('window_closed_trades') or 0)} / {int(rep.get('total_closed_trades') or 0)}"],
+                [self._t("Fee Actual / Expected", "手续费（实测 / 理论）"), f"${float(rep.get('actual_fee_usd') or 0):.4f} / ${float(rep.get('expected_fee_usd') or 0):.4f} ({float(rep.get('fee_drift_pct') or 0):+.2f}%)"],
+                [self._t("Funding Actual / Expected", "资金费（实测 / 理论）"), f"${float(rep.get('actual_funding_usd') or 0):.4f} / ${float(rep.get('expected_funding_usd') or 0):.4f} ({float(rep.get('funding_drift_pct') or 0):+.2f}%)"],
+                [self._t("Slippage Mult / Mismatch", "滑点倍率 / 信号错位率"), f"{float(rep.get('slippage_multiplier') or 0):.3f}x · {float(rep.get('signal_mismatch_ratio') or 0) * 100:.1f}%"],
+                [self._t("Drift Verdict / EDFS P0", "漂移判定 / EDFS P0"), ("DRIFT DETECTED" if rep.get("drift_detected") else "ALIGNED") + (f" ({', '.join(rep.get('drift_reasons') or [])})" if rep.get("drift_reasons") else "")],
+            ]
+            self.out_table(
+                self._t(f"Alpha-X Paper-vs-Backtest Drift Audit ({active_venue.upper()})", f"Alpha-X 模拟盘 vs 回测漂移审计 ({active_venue.upper()})"),
+                [self._t("Item", "审计项"), self._t("Status", "实测结果")],
+                rows,
+            )
+            return 0
+        if sub == "carry":
+            from quant_system.prism_core.alpha_x.carry_shadow_ledger import load_carry_shadow_state
+
+            st = load_carry_shadow_state(initial_capital_usd=cfg.crypto_paper_capital_usd)
+            if as_json:
+                self.out(json.dumps(st, ensure_ascii=False, indent=2, default=str))
+                return 0
+            positions = st.get("positions") if isinstance(st.get("positions"), dict) else {}
+            rows = [
+                [self._t("Mode", "运行模式"), self._t("Zero-Order Shadow Ledger (Read-Only)", "零下单现期套息影子账本")],
+                [self._t("Shadow Cash / Equity", "影子现金 / 权益"), f"${float(st.get('cash_usd') or 0):,.2f} / ${float(st.get('equity_usd') or st.get('cash_usd') or 0):,.2f}"],
+                [self._t("Active / Closed Legs", "活跃套息腿 / 已平仓"), f"{len(positions)} / {len(st.get('closed_positions') or [])}"],
+                [self._t("Net Funding Earned", "累计资金费率净息"), f"${float(st.get('total_funding_earned_usd') or 0):+.4f}"],
+                [self._t("Total Fees / Max Basis DD", "累计摩擦 / 最大基差回撤"), f"${float(st.get('total_fee_usd') or 0):.4f} · ${float(st.get('max_basis_drawdown_usd') or 0):.4f}"],
+            ]
+            self.out_table(
+                self._t("Spot-Perp Carry Shadow Ledger", "现期资金费率套息影子账本（零实盘下单）"),
+                [self._t("Metric", "指标"), self._t("Value", "当前值")],
+                rows,
+            )
+            return 0
+        if sub == "pit":
+            from quant_system.research_os.crypto_pit_universe import (
+                CRYPTO_CONTRACT_MULTIPLIER_TABLE,
+                CRYPTO_DELISTED_ARCHIVE_REGISTRY,
+                build_pit_active_windows,
+                load_pit_contract_snapshots,
+            )
+
+            snaps = load_pit_contract_snapshots()
+            windows = build_pit_active_windows(snaps, include_delisted_registry=True)
+            delisted_cnt = sum(1 for _s, (_ob, dl) in windows.items() if dl is not None)
+            payload = {
+                "ok": True,
+                "snapshot_records": len(snaps),
+                "pit_symbols_total": len(windows),
+                "delisted_tracked_count": delisted_cnt,
+                "delisted_registry_symbols": sorted(CRYPTO_DELISTED_ARCHIVE_REGISTRY.keys()),
+                "contract_multipliers": dict(CRYPTO_CONTRACT_MULTIPLIER_TABLE),
+            }
+            if as_json:
+                self.out(json.dumps(payload, ensure_ascii=False, indent=2))
+                return 0
+            rows = [
+                [self._t("PIT Snapshot Records", "时点快照记录数"), str(payload["snapshot_records"])],
+                [self._t("PIT Universe Symbols", "PIT 活跃窗口覆盖标的"), str(payload["pit_symbols_total"])],
+                [self._t("Delisted Contracts Tracked", "已退市合约归档跟踪"), f"{delisted_cnt} ({', '.join(payload['delisted_registry_symbols'][:6])})"],
+                [
+                    self._t("Split/Multiplier Rules", "拆合/计价乘数校正"),
+                    ", ".join(
+                        f"{k}:{float(v['multiplier'] if isinstance(v, dict) else v):g}x"
+                        for k, v in list(CRYPTO_CONTRACT_MULTIPLIER_TABLE.items())[:6]
+                    ),
+                ],
+            ]
+            self.out_table(
+                self._t("Crypto PIT Universe & Delisted Archive", "加密永续 PIT 退市合约归档与乘数校正直视"),
+                [self._t("Item", "项目"), self._t("Detail", "状态")],
+                rows,
             )
             return 0
         if sub == "audit":
@@ -776,11 +873,11 @@ class TelemetryCommandsMixin:
                 style="cyan",
             )
             return 0
-        self.out(self._t("Usage: perp scan [crypto_major|tradfi_perps|binance_alpha] | perp alpha-x | perp paper | perp audit", "用法：perp scan | perp alpha-x | perp paper | perp audit"), style="yellow")
+        self.out(self._t("Usage: perp scan [crypto_major|tradfi_perps|binance_alpha] | perp alpha-x | perp drift [--refresh] | perp carry | perp pit | perp paper | perp audit", "用法：perp scan | perp alpha-x | perp drift [--refresh] | perp carry | perp pit | perp paper | perp audit"), style="yellow")
         return 1
 
     def _cmd_predict(self, args: list[str], as_json: bool) -> int:
-        """Polymarket prediction market blind-prior superforecaster scanner & ledger."""
+        """Polymarket prediction market 3-pillar scanner (arb / deribit / gates / scan / ledger)."""
         sub = args[0].strip().lower() if args else "scan"
         cfg = _rt_cfg.load_runtime_config(self.config_path)
         if sub == "scan":
@@ -811,6 +908,104 @@ class TelemetryCommandsMixin:
                 rows,
             )
             return 0
+        if sub == "arb":
+            from quant_system.prediction.combinatorial_arb import (
+                load_combinatorial_arb_scan,
+                scan_combinatorial_arbitrage,
+            )
+
+            refresh = "--refresh" in args
+            doc = None if refresh else load_combinatorial_arb_scan()
+            if doc is None:
+                doc = scan_combinatorial_arbitrage(secrets_path=self.secrets_path)
+            if as_json:
+                self.out(json.dumps(doc, ensure_ascii=False, indent=2, default=str))
+                return 0
+            opps = list(doc.get("opportunities") or [])
+            rows = [
+                [
+                    str(o.get("arb_type") or o.get("kind") or "-"),
+                    str(o.get("title") or o.get("question") or "-")[:42],
+                    f"{float(o.get('guaranteed_roi_pct') or 0):+.2f}%",
+                    f"{float(o.get('net_apy_pct') or 0):+.1f}%",
+                    "EXEC" if o.get("executable") else "WATCH",
+                ]
+                for o in opps[:10]
+            ] or [["-", self._t("No combinatorial arb violation detected", "当前暂无可执行组合/逻辑倒挂套利"), "-", "-", "-"]]
+            self.out_table(
+                self._t(
+                    f"Prediction Pillar 1 · Combinatorial Arb (events={doc.get('events_scanned', 0)} · exec={doc.get('executable_count', 0)})",
+                    f"预测市场支柱 1 · 组合与逻辑约束套利（扫描={doc.get('events_scanned', 0)} · 可执行={doc.get('executable_count', 0)}）",
+                ),
+                ["Type", "Event", "ROI%", "NetAPY%", "Status"],
+                rows,
+            )
+            return 0
+        if sub == "deribit":
+            from quant_system.paths import PREDICTION_DERIBIT_SCAN_PATH
+            from quant_system.prediction.deribit_options_pricer import scan_deribit_crypto_strike_opportunities
+
+            refresh = "--refresh" in args
+            doc = None
+            if not refresh and PREDICTION_DERIBIT_SCAN_PATH.is_file():
+                try:
+                    doc = json.loads(PREDICTION_DERIBIT_SCAN_PATH.read_text(encoding="utf-8"))
+                except Exception:  # noqa: BLE001
+                    doc = None
+            if not isinstance(doc, dict) or not doc.get("ok"):
+                doc = scan_deribit_crypto_strike_opportunities(secrets_path=self.secrets_path)
+            if as_json:
+                self.out(json.dumps(doc, ensure_ascii=False, indent=2, default=str))
+                return 0
+            rows = [
+                [
+                    str(r.get("question") or "-")[:40],
+                    f"{float(r.get('market_prob_yes') or 0)*100:.1f}%",
+                    f"{float(r.get('calibrated_prob_yes') or 0)*100:.1f}%",
+                    f"{float(r.get('net_edge_pct') or 0):+.1f}%",
+                    f"{float(r.get('net_apy_pct') or 0):+.1f}%",
+                    str(r.get("action") or "PASS"),
+                ]
+                for r in (doc.get("rows") or [])[:10]
+            ] or [["-", "-", "-", "-", "-", self._t("No matched contracts", "暂无匹配期权合约")]]
+            self.out_table(
+                self._t(
+                    f"Prediction Pillar 2 · Deribit Surface Alignment (matched={doc.get('matched_count', 0)} · actionable={doc.get('actionable_count', 0)})",
+                    f"预测市场支柱 2 · Deribit 期权隐含概率对齐（匹配={doc.get('matched_count', 0)} · 可操作={doc.get('actionable_count', 0)}）",
+                ),
+                ["Contract", "Mkt%", "Opt%", "Edge%", "NetAPY%", "Action"],
+                rows,
+            )
+            return 0
+        if sub in ("gates", "gate"):
+            from quant_system.prediction.clob_live_executor import evaluate_prediction_live_gate
+
+            gate = evaluate_prediction_live_gate(
+                cfg=cfg,
+                runtime_config_path=self.config_path,
+                secrets_path=self.secrets_path,
+            )
+            if as_json:
+                self.out(json.dumps(gate, ensure_ascii=False, indent=2, default=str))
+                return 0
+            rows = [
+                [
+                    str(c.get("title") or c.get("id") or "-"),
+                    "PASS" if c.get("passed") else "BLOCK",
+                    str(c.get("current") or "-"),
+                    str(c.get("required") or "-"),
+                ]
+                for c in (gate.get("checks") or [])
+            ]
+            self.out_table(
+                self._t(
+                    f"CLOB 5-Layer Live Gate ({gate.get('passed_count', 0)}/{gate.get('total_checks', 5)} · provider={gate.get('provider')})",
+                    f"CLOB 实盘 5 重安全门禁（已通过 {gate.get('passed_count', 0)}/{gate.get('total_checks', 5)} · 渠道={gate.get('provider')}）",
+                ),
+                [self._t("Gate", "门禁项"), self._t("State", "状态"), self._t("Current", "当前值"), self._t("Required", "达标要求")],
+                rows,
+            )
+            return 0
         if sub == "ledger":
             from quant_system.prediction.prediction_ledger import load_prediction_paper_ledger
 
@@ -820,7 +1015,7 @@ class TelemetryCommandsMixin:
                 f"预测模拟盘净值：${float(lg.get('equity_usd') or 0):,.2f} ｜ Brier 校准分：{lg.get('brier_score')} ｜ 活跃押注：{len(lg.get('positions') or [])}",
             ))
             return 0
-        self.out(self._t("Usage: predict scan [--llm] | predict ledger", "用法：predict scan [--llm] | predict ledger"), style="yellow")
+        self.out(self._t("Usage: predict scan [--llm] | predict arb [--refresh] | predict deribit [--refresh] | predict gates | predict ledger", "用法：predict scan [--llm] | predict arb [--refresh] | predict deribit [--refresh] | predict gates | predict ledger"), style="yellow")
         return 1
 
     def _cmd_watchlist(self, args: list[str], as_json: bool) -> int:
@@ -1002,6 +1197,116 @@ class TelemetryCommandsMixin:
         self.out_table(
             self._t(f"Two-Stage Fast Backtest · {sym}", f"两阶段快速回测对比 · {sym}"),
             [self._t("Metric", "评估项"), self._t("Result", "结果")],
+            rows,
+        )
+        return 0
+
+    def _cmd_scheduler(self, args: list[str], as_json: bool) -> int:
+        """Inspect or drive the EDFS (Event-Driven Falsification Scheduler) directly inside CLI."""
+        from quant_system.research_os.edfs import create_default_edfs_scheduler
+
+        action = args[0].strip().lower() if args else "status"
+        sched = create_default_edfs_scheduler()
+        if action == "status":
+            st = sched.get_status()
+            if as_json:
+                self.out(json.dumps(st, ensure_ascii=False, indent=2, default=str))
+                return 0
+            rows = [
+                [self._t("State / Mode", "门神状态 / 模式"), f"{st['state']} · {st['mode']} (idle_polling={st['allow_idle_polling']})"],
+                [self._t("Daily L1+ Quota", "今日 L1+ 试验配额"), f"{st['daily_l1_trials']} / {st['max_daily_l1_trials']}"],
+                [self._t("Daily Token Budget", "今日 Token 硬预算"), f"{st['daily_tokens']:,} / {st['max_daily_tokens']:,}"],
+                [self._t("Cumulative Effective N", "累计多重检验分母 N"), f"{float(st['cumulative_effective_n']):.2f}"],
+            ]
+            self.out_table(
+                self._t("EDFS Event-Driven Falsification Scheduler", "EDFS 事件驱动漏斗证伪调度器"),
+                [self._t("Item", "项目"), self._t("Value", "当前状态")],
+                rows,
+            )
+            return 0
+        if action == "tick":
+            dry_run = ("--dry-run" in args) or ("--live" not in args)
+            out = sched.tick(dry_run=dry_run)
+            if as_json:
+                self.out(json.dumps(out, ensure_ascii=False, indent=2, default=str))
+                return 0 if out.get("ok") else 1
+            self.out(
+                self._t(
+                    f"EDFS tick -> action={out.get('action')} · state={out.get('state')} · records={len(out.get('records') or [])} (dry_run={dry_run})",
+                    f"EDFS 单步执行 -> action={out.get('action')} · state={out.get('state')} · 写入记录={len(out.get('records') or [])}（dry_run={dry_run}）",
+                ),
+                style="cyan",
+            )
+            return 0 if out.get("ok") else 1
+        if action == "reset":
+            note = " ".join(a for a in args[1:] if a != "--note").strip()
+            if not note:
+                self.out(self._t("Usage: scheduler reset <operator_note>", "用法：scheduler reset <人工审计备注>"), style="yellow")
+                return 1
+            sched.reset_breaker(operator_note=note)
+            if as_json:
+                self.out(json.dumps({"ok": True, "state": sched.state.value, "note": note}, ensure_ascii=False))
+                return 0
+            self.out(self._t(f"✓ EDFS breaker reset -> state={sched.state.value}", f"✓ EDFS 熔断已人工复位 -> state={sched.state.value}"), style="green")
+            return 0
+        self.out(self._t("Usage: scheduler status | scheduler tick [--dry-run] | scheduler reset <note>", "用法：scheduler status | scheduler tick [--dry-run] | scheduler reset <备注>"), style="yellow")
+        return 1
+
+    def _cmd_survival(self, args: list[str], as_json: bool) -> int:
+        """Inspect Survival-First margin of safety or manage forward observation window."""
+        from datetime import datetime, timezone
+
+        from quant_system.runtime_config import update_runtime_config_atomic
+        from quant_system.survival_discipline import compute_survival_discipline_report
+
+        sub = args[0].strip().lower() if args else "status"
+        if sub in ("observe", "start"):
+            days = 14
+            if len(args) >= 2 and args[1].isdigit():
+                days = max(1, min(90, int(args[1])))
+            now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+            def _start_obs(c):
+                c.observation_started_utc = now_iso
+                c.observation_window_days = days
+                c.observation_note = f"前向静默观察 {days} 天 · 管住手让样本外时间验证"
+                c.__post_init__()
+
+            cfg = update_runtime_config_atomic(_start_obs, self.config_path)
+        elif sub in ("clear", "stop"):
+            def _clear_obs(c):
+                c.observation_started_utc = ""
+                c.observation_note = ""
+                c.__post_init__()
+
+            cfg = update_runtime_config_atomic(_clear_obs, self.config_path)
+        else:
+            cfg = _rt_cfg.load_runtime_config(self.config_path)
+
+        _st_p, lg_p, _ld_p, _gen = self._runtime_paths(cfg)
+        tradfi_lg: dict[str, Any] = {}
+        if lg_p.is_file():
+            try:
+                raw_lg = json.loads(lg_p.read_text(encoding="utf-8"))
+                if isinstance(raw_lg, dict):
+                    tradfi_lg = raw_lg
+            except Exception:  # noqa: BLE001
+                tradfi_lg = {}
+        rep = compute_survival_discipline_report(cfg=cfg, tradfi_ledger=tradfi_lg)
+        if as_json:
+            self.out(json.dumps({"ok": True, "survival_discipline": rep}, ensure_ascii=False, indent=2, default=str))
+            return 0
+        bb = rep.get("barbell") or {}
+        obs = rep.get("observation_window") or {}
+        rows = [
+            [self._t("Room-for-Error Score", "生存容错评分"), f"{rep.get('room_for_error_score', 0)} / 100 · {rep.get('survival_grade', 'BALANCED')}"],
+            [self._t("Core / Satellite Barbell", "压舱石 / 卫星杠铃"), f"Core {bb.get('core_share_pct', 100)}% · Satellite {bb.get('satellite_share_pct', 0)}%"],
+            [self._t("Observation Window", "前向静默观察期"), str(obs.get("status_cn") or obs.get("status") or ("ACTIVE" if obs.get("active") else "OFF"))],
+            [self._t("Discipline Headline", "纪律诊断结论"), self._t(str(rep.get("headline_en") or ""), str(rep.get("headline_cn") or ""))],
+        ]
+        self.out_table(
+            self._t("Survival-First Margin of Safety & Discipline", "生存优先 · 容错边际与反手痒纪律"),
+            [self._t("Item", "维度"), self._t("Status", "当前状态")],
             rows,
         )
         return 0

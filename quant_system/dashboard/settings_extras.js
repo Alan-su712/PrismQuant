@@ -108,7 +108,7 @@ function renderAgentHubOverview(data) {
   const propBox = document.getElementById('ahProposalsBox');
   if (propBox) {
     if (!props.length) {
-      pqSetHtml(propBox, `<div class="empty">${escapeHtml(loc('暂无 Agent 提交的待审批交易提案。', 'No pending trade proposals submitted by AI Agents yet.'))}</div>`);
+      pqSetHtml(propBox, `<div class="empty">${escapeHtml(loc('暂无 Agent 提交的待审批交易提案。', 'No pending trade proposals submitted by LLM Agents yet.'))}</div>`);
     } else {
       pqSetHtml(propBox, props.map(p => {
         const st = String(p.status || '').toUpperCase();
@@ -253,6 +253,16 @@ async function copyAgentClientConfig() {
   }
 }
 
+async function _unwrapPostJson(url, payload, timeoutMs) {
+  const out = await postJsonApi(url, payload, timeoutMs);
+  const res = out && out.res;
+  const data = (out && out.data && typeof out.data === 'object') ? out.data : {};
+  if ((res && !res.ok) || data.ok === false) {
+    throw new Error(data.error || data.message || (res ? `HTTP ${res.status}` : 'Request failed'));
+  }
+  return data;
+}
+
 async function exportSelectedAgentConfig() {
   await exportAgentSkillPack(_selectedAgentClientId || 'all');
 }
@@ -260,10 +270,10 @@ async function exportSelectedAgentConfig() {
 async function exportAgentSkillPack(clientId) {
   const allowPw = !!document.getElementById('ahAllowPaperWrite')?.checked;
   try {
-    const res = await postJsonApi('/api/agent-hub/export-skill', { client: clientId, allow_paper_write: allowPw });
+    const data = await _unwrapPostJson('/api/agent-hub/export-skill', { client: clientId, allow_paper_write: allowPw });
     setFeedback('ahExportFeedback', true, loc(
-      `已导出 ${(res.files || []).length} 个配置文件与 SKILL.md 至：${res.output_dir || '.prismquant/agents'}`,
-      `Exported ${(res.files || []).length} config files & SKILL.md to: ${res.output_dir || '.prismquant/agents'}`
+      `已导出 ${(data.files || []).length} 个配置文件与 SKILL.md 至：${data.output_dir || '.prismquant/agents'}`,
+      `Exported ${(data.files || []).length} config files & SKILL.md to: ${data.output_dir || '.prismquant/agents'}`
     ));
   } catch (err) {
     setFeedback('ahExportFeedback', false, loc('导出失败：', 'Export failed: ') + err.message);
@@ -293,8 +303,8 @@ async function invokeAgentWorkbenchTool() {
   }
   if (outEl) { outEl.style.display = 'block'; outEl.textContent = loc('正在运行 MCP 工具…', 'Running MCP tool…'); }
   try {
-    const res = await postJsonApi('/api/agent-hub/invoke-tool', { tool, arguments: parsedArgs });
-    if (outEl) outEl.textContent = JSON.stringify(res.result, null, 2);
+    const data = await _unwrapPostJson('/api/agent-hub/invoke-tool', { tool, arguments: parsedArgs });
+    if (outEl) outEl.textContent = JSON.stringify(data.result, null, 2);
     loadAgentHubOverview(true);
   } catch (err) {
     if (outEl) outEl.textContent = 'Error: ' + err.message;
@@ -303,7 +313,7 @@ async function invokeAgentWorkbenchTool() {
 
 async function decideAgentProposal(proposalId, approve) {
   try {
-    await postJsonApi('/api/agent-hub/proposals/decide', {
+    await _unwrapPostJson('/api/agent-hub/proposals/decide', {
       proposal_id: proposalId,
       approve: !!approve,
       note: approve ? 'Approved in Web Dashboard' : 'Rejected in Web Dashboard',
@@ -316,7 +326,7 @@ async function decideAgentProposal(proposalId, approve) {
 
 async function toggleHarnessPlugin(pluginId, enabled) {
   try {
-    await postJsonApi('/api/harness/plugins/toggle', { plugin_id: pluginId, enabled: !!enabled });
+    await _unwrapPostJson('/api/harness/plugins/toggle', { plugin_id: pluginId, enabled: !!enabled });
     loadAgentHubOverview(true);
   } catch (err) {
     setFeedback('ahScaffFeedback', false, loc('切换插件状态失败：', 'Toggle plugin failed: ') + err.message);
@@ -325,9 +335,9 @@ async function toggleHarnessPlugin(pluginId, enabled) {
 
 async function rescanHarnessPlugins() {
   try {
-    const res = await postJsonApi('/api/harness/plugins/rescan', {});
-    _agentHubCache = res;
-    renderAgentHubOverview(res);
+    const data = await _unwrapPostJson('/api/harness/plugins/rescan', {});
+    _agentHubCache = data;
+    renderAgentHubOverview(data);
     setFeedback('ahScaffFeedback', true, loc('已完成热重载扫描，所有 plugins/ 插件已同步生效。', 'Hot-rescan complete; plugins/ synced.'));
   } catch (err) {
     setFeedback('ahScaffFeedback', false, loc('热重载失败：', 'Hot-rescan failed: ') + err.message);
@@ -343,18 +353,18 @@ async function createHarnessPluginScaffold() {
     return;
   }
   try {
-    const res = await postJsonApi('/api/harness/plugins/scaffold', { name, kind, description });
-    if (res.overview) {
-      _agentHubCache = res.overview;
-      renderAgentHubOverview(res.overview);
+    const data = await _unwrapPostJson('/api/harness/plugins/scaffold', { name, kind, description });
+    if (data.overview) {
+      _agentHubCache = data.overview;
+      renderAgentHubOverview(data.overview);
     }
     const nameEl = document.getElementById('ahScaffName');
     const descEl = document.getElementById('ahScaffDesc');
     if (nameEl) nameEl.value = '';
     if (descEl) descEl.value = '';
     setFeedback('ahScaffFeedback', true, loc(
-      `已生成新开发者插件包并热加载：${res.created_dir}`,
-      `Scaffolded & hot-loaded plugin package: ${res.created_dir}`
+      `已生成新开发者插件包并热加载：${data.created_dir}`,
+      `Scaffolded & hot-loaded plugin package: ${data.created_dir}`
     ));
   } catch (err) {
     setFeedback('ahScaffFeedback', false, loc('生成插件失败：', 'Scaffold failed: ') + err.message);
@@ -363,30 +373,84 @@ async function createHarnessPluginScaffold() {
 
 async function runHardwareComputeBenchmark() {
   const el = document.getElementById('ahBenchOutput');
-  if (el) el.textContent = loc('正在运行受限硬件算力基准测试…', 'Running throttled CPU/GPU benchmark…');
+  const btn = document.getElementById('btnRunHwBench');
+  const origTxt = btn ? btn.textContent : '';
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = loc('压测执行中…', 'Benchmarking…');
+  }
+  const t0 = performance.now();
+  if (el) {
+    pqSetHtml(el, `<div class="hw-bench-loading"><span class="dot live"></span><span>${escapeHtml(loc('正在受限算力配额下实跑 3 项量化压测（8,192 路径蒙特卡洛 · 256×16 距离矩阵 · 252×64 RMT 谱去噪）…', 'Running 3 throttled quant benchmarks (Monte Carlo 8192x128 · Pairwise 256x16 · RMT 252x64)…'))}</span></div>`);
+  }
   try {
-    const res = await postJsonApi('/api/compute/benchmark', {});
-    const b = res.benchmark || {};
+    const data = await _unwrapPostJson('/api/compute/benchmark', {}, 30000);
+    const bench = data.benchmark || {};
+    const hw = bench.hardware || {};
+    const bm = bench.benchmarks || {};
+    const mc = bm.monte_carlo_8192x128 || {};
+    const pw = bm.pairwise_distance_256x16 || {};
+    const rmt = bm.rmt_cov_denoise_252x64 || {};
+    const totalMs = Number(mc.elapsed_ms || 0) + Number(pw.elapsed_ms || 0) + Number(rmt.elapsed_ms || 0);
+    const wallMs = Math.round(performance.now() - t0);
+    const vramFree = hw.vram_free_mb != null ? `${Math.round(Number(hw.vram_free_mb))} MB` : '--';
+    const vramTot = hw.vram_total_mb != null ? `${Math.round(Number(hw.vram_total_mb))} MB` : '--';
+    const cards = [
+      {
+        k: loc('3 项核心算子总耗时', 'Total Compute Time'),
+        v: `${totalMs.toFixed(1)} ms`,
+        s: `${loc('端到端响应', 'Wall RTT')} ${wallMs} ms · ${loc('路由', 'Route')} ${rmt.routing_reason || mc.routing_reason || 'cpu_throttled'}`,
+        tone: 'gain',
+      },
+      {
+        k: loc('蒙特卡洛 8,192×128', 'Monte Carlo 8192×128'),
+        v: `${Number(mc.elapsed_ms || 0).toFixed(1)} ms`,
+        s: `${loc('后端', 'Backend')} ${mc.backend_used || 'numpy'} · P05/P95 ${Number(mc.terminal_p05 || 0).toFixed(2)}~${Number(mc.terminal_p95 || 0).toFixed(2)}`,
+        tone: 'info',
+      },
+      {
+        k: loc('RMT 谱去噪 252×64', 'RMT Denoise 252×64'),
+        v: `${Number(rmt.elapsed_ms || 0).toFixed(1)} ms`,
+        s: `${loc('后端', 'Backend')} ${rmt.backend_used || 'numba'} · ${loc('两两距离', 'Pairwise')} ${Number(pw.elapsed_ms || 0).toFixed(1)} ms`,
+        tone: 'info',
+      },
+      {
+        k: loc('受限硬件配额审计', 'Throttled Quota Audit'),
+        v: `${hw.allowed_cpu_threads || '-'} / ${hw.cpu_logical_cores || '-'} ${loc('线程', 'Threads')}`,
+        s: `${loc('可用显存', 'Free VRAM')} ${vramFree} / ${vramTot} · ${loc('冷却', 'Cooldown')} ${hw.batch_cooldown_ms ?? 15}ms`,
+        tone: 'gain',
+      },
+    ];
     if (el) {
-      el.textContent = loc(
-        `压测完成：总耗时 ${b.total_ms || '-'} ms · 后端 ${b.backend || '-'} · 线程 ${b.allowed_threads || '-'}`,
-        `Benchmark done: ${b.total_ms || '-'} ms · backend=${b.backend || '-'} · threads=${b.allowed_threads || '-'}`
-      );
+      pqSetHtml(el, `<div class="hw-bench-grid">${cards.map(c => `
+        <div class="hw-bench-tile tone-${c.tone}">
+          <div class="hw-bench-k">${escapeHtml(c.k)}</div>
+          <div class="hw-bench-v">${escapeHtml(c.v)}</div>
+          <div class="hw-bench-s">${escapeHtml(c.s)}</div>
+        </div>
+      `).join('')}</div>`);
     }
   } catch (err) {
-    if (el) el.textContent = 'Error: ' + err.message;
+    if (el) {
+      pqSetHtml(el, `<div class="hw-bench-err">${escapeHtml(loc('硬件压测执行失败：', 'Hardware benchmark failed: ') + err.message)}</div>`);
+    }
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = origTxt || loc('实跑受限硬件压测', 'Run Throttled Benchmark');
+    }
   }
 }
 
 /* ===== 零教条 56 项全参数开发者控制中心 ===== */
 let _devParamActiveGroup = 'strategy';
 const _DEV_PARAM_GROUPS = [
-  { id: 'strategy', zh: '策略与流形', en: 'Strategy & Manifold', field: 'strategy_overrides' },
+  { id: 'strategy', zh: '策略与 CTA', en: 'Strategy & CTA', field: 'strategy_overrides' },
   { id: 'risk', zh: '风控与槽位', en: 'Risk & Slots', field: 'risk_overrides' },
   { id: 'alpha_x', zh: 'Alpha-X 合约', en: 'Alpha-X Perps', field: 'alpha_x_overrides' },
   { id: 'hardware', zh: 'CPU/GPU 硬件', en: 'CPU/GPU Compute', field: 'hardware_overrides' },
   { id: 'network', zh: 'WS 心跳网络', en: 'WS & Network', field: 'network_overrides' },
-  { id: 'llm', zh: 'AI / LLM', en: 'AI / LLM', field: null },
+  { id: 'llm', zh: 'LLM大模型', en: 'LLM', field: null },
   { id: 'all', zh: '全部', en: 'All', field: null },
 ];
 
@@ -586,9 +650,9 @@ async function saveDevParamWorkbench() {
     return;
   }
   try {
-    const res = await postJsonApi('/api/settings', { config: patch });
-    if (res && res.settings) populateSettingsDrawer(res.settings);
-    const warns = (res && res.settings && res.settings.param_soft_warnings) || [];
+    const data = await _unwrapPostJson('/api/settings', { config: patch });
+    if (data && data.settings) populateSettingsDrawer(data.settings);
+    const warns = (data && data.settings && data.settings.param_soft_warnings) || [];
     setFeedback('devParamFeedback', true, warns.length
       ? loc(`已保存（含 ${warns.length} 条软警告提醒，已按你的设定放行）。`, `Saved (${warns.length} soft advisories active).`)
       : loc('已保存并即时生效。', 'Saved and applied immediately.'));
@@ -600,8 +664,8 @@ async function saveDevParamWorkbench() {
 async function resetDevParamGroup() {
   const grp = _devParamActiveGroup || 'strategy';
   try {
-    const res = await postJsonApi('/api/settings', { reset_param_group: grp, config: {} });
-    if (res && res.settings) populateSettingsDrawer(res.settings);
+    const data = await _unwrapPostJson('/api/settings', { reset_param_group: grp, config: {} });
+    if (data && data.settings) populateSettingsDrawer(data.settings);
     setFeedback('devParamFeedback', true, loc(`已将分组 [${grp}] 恢复为系统默认值。`, `Reset [${grp}] parameters to defaults.`));
   } catch (err) {
     setFeedback('devParamFeedback', false, loc('重置失败：', 'Reset failed: ') + err.message);
@@ -648,8 +712,8 @@ async function runCloudNetBench() {
     pqSetHtml(box, `<div class="empty">${escapeHtml(loc('正在并发探测 5 大市场 TCP + TLS 真实往返延迟（约 3–6 秒）…', 'Measuring real TCP + TLS RTT across 5 venues (~3–6s)…'))}</div>`);
   }
   try {
-    const res = await postJsonApi('/api/cloud/net-bench', { samples: 2 });
-    const venues = res.venues || {};
+    const data = await _unwrapPostJson('/api/cloud/net-bench', { samples: 2 });
+    const venues = data.venues || {};
     const names = {
       binance: 'Binance Futures',
       bybit: 'Bybit V5',
@@ -702,7 +766,7 @@ async function saveCloudExecutorConfig(generateSecret = false) {
   const secretEl = document.getElementById('cfgCloudSecret');
   const secret = String(secretEl?.value || '').trim();
   try {
-    const res = await postJsonApi('/api/cloud/config', {
+    const data = await _unwrapPostJson('/api/cloud/config', {
       enabled,
       url,
       region,
@@ -710,12 +774,12 @@ async function saveCloudExecutorConfig(generateSecret = false) {
       generate_secret: Boolean(generateSecret),
     });
     if (secretEl) secretEl.value = '';
-    if (res.settings) populateSettingsDrawer(res.settings);
+    if (data.settings) populateSettingsDrawer(data.settings);
     const wrap = document.getElementById('cldDeploySnippetWrap');
     const pre = document.getElementById('cldDeploySnippetPre');
-    if (res.deploy_snippet && wrap && pre) {
+    if (data.deploy_snippet && wrap && pre) {
       wrap.style.display = 'block';
-      pre.textContent = res.deploy_snippet;
+      pre.textContent = data.deploy_snippet;
       setFeedback('cldFeedback', true, loc('已生成 256-bit 加密共享密钥并写入本机金库，请复制下方云端部署命令。', 'Generated & encrypted 256-bit HMAC secret. Copy the deploy snippet below.'));
     } else {
       setFeedback('cldFeedback', true, loc('云端执行节点配置已保存。', 'Cloud executor configuration saved.'));
@@ -747,10 +811,10 @@ async function invokeCloudControl(action) {
   const url = String(document.getElementById('cfgCloudUrl')?.value || '').trim();
   setFeedback('cldFeedback', true, loc(`正在向云端节点发送 HMAC 签名 [${action}]…`, `Sending HMAC-signed [${action}] to cloud node…`));
   try {
-    const res = await postJsonApi(`/api/cloud/${action}`, { url });
+    const data = await _unwrapPostJson(`/api/cloud/${action}`, { url });
     setFeedback('cldFeedback', true, loc(
-      `云端指令 [${action}] 执行成功 · RTT ${res.rtt_ms ?? '-'} ms · HTTP ${res.status_code ?? 200}`,
-      `Cloud [${action}] succeeded · RTT ${res.rtt_ms ?? '-'} ms · HTTP ${res.status_code ?? 200}`
+      `云端指令 [${action}] 执行成功 · RTT ${data.rtt_ms ?? '-'} ms · HTTP ${data.status_code ?? 200}`,
+      `Cloud [${action}] succeeded · RTT ${data.rtt_ms ?? '-'} ms · HTTP ${data.status_code ?? 200}`
     ));
   } catch (err) {
     setFeedback('cldFeedback', false, loc(`云端 [${action}] 失败：`, `Cloud [${action}] failed: `) + err.message);

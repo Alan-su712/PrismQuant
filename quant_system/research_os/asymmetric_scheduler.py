@@ -1,0 +1,1013 @@
+"""PrismQuant Lumen OS 2.0 — 不公平（非均匀择优）AI 中央自进化调度引擎。
+
+核心设计原则（严格守住 4 条防过拟合与资金安全铁律）：
+1. 仅使用前 80% 样本内数据 + 跨期 PSI 漂移 + 相关性正交度做不公平打分与淘汰，严禁偷看最后 20% OOS 盲测段；
+2. 拒绝暴力 RSI 网格调参：每轮受控孵化 <= 3 条具备明确经济学直觉的全新正交 AST 因子，计入全局 DSR 试验预算；
+3. 4 梯队不公平配额：Elite (60–75% 权重) / Challenger (20–30% 探索) / Probation (<=10% 观察, 0% 策略权重) / Pruned (0% 淘汰)；
+4. 自动输出面向非量化专业用户的「大白话 24h AI 托管战报」，永不越权触碰实盘下单键。
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import threading
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Mapping, Sequence
+
+import numpy as np
+
+from quant_system.paths import RUNTIME
+from quant_system.research_os.factor_lab import (
+    PRESET_FACTORS,
+    compile_and_eval_factor,
+    compute_distribution_audit,
+    evaluate_factor_expression,
+)
+from quant_system.research_os.orderflow_features import extract_microstructure_features
+
+DEFAULT_ASYMMETRIC_LEDGER_PATH = RUNTIME / "research_os" / "asymmetric_evolution_ledger.json"
+
+# 受控经济学假设孵化模板池（严格避开单一 RSI 调参，聚焦时空近期度、集中度、微观流动性、Carry 正交维度）
+_ECONOMIC_INCUBATION_BLUEPRINTS: tuple[dict[str, str], ...] = (
+    {
+        "id": "inc_conc_trend_confirm",
+        "name_cn": "时间集中度 × 趋势效率共振",
+        "name_en": "Time-Concentration × Trend Efficiency",
+        "formula": "ts_zscore(ts_ret(close, 10) * (1.0 - ts_concentration(volume, 6)) * kaufman_er, 24)",
+        "rationale_cn": "过滤单根插针脉冲假突破，偏好成交均匀持续推进的真实趋势。",
+        "rationale_en": "Filters single-bar spike fakeouts and favors steady, uniform-volume trend progression.",
+    },
+    {
+        "id": "inc_recency_ofi_synergy",
+        "name_cn": "成交量近期度 × 订单流净失衡加速",
+        "name_en": "Volume-Recency × OFI Acceleration",
+        "formula": "ts_zscore(ts_ema(orderflow_imbalance, 4) * (ts_recency(volume, 5) - 1.8), 24)",
+        "rationale_cn": "仅在资金重心向近期加速涌入时放大主动买卖失衡，退潮期自动静音。",
+        "rationale_en": "Amplifies order-flow imbalance only while volume recency is accelerating into the present.",
+    },
+    {
+        "id": "inc_carry_recency_squeeze",
+        "name_cn": "资金费率拥挤 × 量能退潮反向挤压",
+        "name_en": "Funding Crowding × Volume Fade Contrarian",
+        "formula": "ts_zscore(-funding_pressure * (2.2 - ts_recency(volume, 6)), 24)",
+        "rationale_cn": "捕捉多空费率极端拥挤但追高成交已经退潮后的反向踩踏收益。",
+        "rationale_en": "Captures contrarian unwind when funding is crowded while fresh buying volume is fading.",
+    },
+    {
+        "id": "inc_oi_recency_breakout",
+        "name_cn": "持仓增量 × 价格近期度突破",
+        "name_en": "OI Surge × Price-Recency Breakout",
+        "formula": "ts_zscore(oi_change_z * sign(ret_5) * (ts_recency(abs(ret_1), 6) - 2.0), 24)",
+        "rationale_cn": "识别新增持仓（新钱入场）与近期价格加速共振的真突破行情。",
+        "rationale_en": "Identifies genuine breakouts backed by fresh open-interest inflow and recent price acceleration.",
+    },
+    {
+        "id": "inc_entropy_recency_ignition",
+        "name_cn": "低熵压缩 × 量价近期度点火",
+        "name_en": "Low-Entropy Compression × Recency Ignition",
+        "formula": "ts_zscore(-ts_zscore(np_entropy, 20) * sign(ret_5) * (ts_recency(volume, 5) - 2.0), 24)",
+        "rationale_cn": "先识别低香农熵横盘蓄势，再等待量能重心前移点火瞬间介入。",
+        "rationale_en": "Detects low-entropy consolidation followed by a forward shift in volume recency ignition.",
+    },
+    {
+        "id": "inc_vol_comp_recency_trend",
+        "name_cn": "帕金森波动压缩 × 近期度加权动量",
+        "name_en": "Parkinson Vol Compression × Recency Trend",
+        "formula": "clip((ts_ret(close, 20) / (parkinson_vol + 0.0005)) * (0.4 + 0.2 * ts_recency(volume, 8)), -4.0, 4.0)",
+        "rationale_cn": "结合高低价帕金森波动率标准化长周期趋势，并用 8 根量能重心过滤衰竭趋势。",
+        "rationale_en": "Normalizes trend via Parkinson range volatility while pruning fading trends via 8-bar recency.",
+    },
+)
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _safe_spearman(a: np.ndarray, b: np.ndarray) -> float:
+    mask = np.isfinite(a) & np.isfinite(b)
+    if int(np.sum(mask)) < 20:
+        return 0.0
+    xa = a[mask]
+    xb = b[mask]
+    ra = np.argsort(np.argsort(xa)).astype(np.float64)
+    rb = np.argsort(np.argsort(xb)).astype(np.float64)
+    ra -= float(np.mean(ra))
+    rb -= float(np.mean(rb))
+    denom = float(np.sqrt(np.sum(ra * ra) * np.sum(rb * rb)))
+    return float(np.sum(ra * rb) / denom) if denom > 1e-12 else 0.0
+
+
+def _classify_regime_slot(fid: str, formula: str, category: str = "") -> str:
+    """确定性划分因子的经济学体制槽位：trend（趋势顺风）/ defensive（震荡与防守吸收）/ universal（全天候）。"""
+    sig = f"{fid} {formula} {category}".lower()
+    defensive_kw = (
+        "absorption", "reversal", "carry", "funding", "vwap", "squeeze",
+        "contrarian", "concentration", "entropy", "rsi", "illiq", "amihud", "fade",
+    )
+    trend_kw = (
+        "trend", "momentum", "ignition", "breakout", "kaufman", "orderflow",
+        "ofi", "oi_change", "oi_recency", "ts_ret", "ret_20", "ret_12",
+    )
+    is_def = any(k in sig for k in defensive_kw)
+    is_tr = any(k in sig for k in trend_kw)
+    if is_def and not is_tr:
+        return "defensive"
+    if is_tr and not is_def:
+        return "trend"
+    if "absorption" in sig or "funding" in sig or "reversal" in sig:
+        return "defensive"
+    if "trend" in sig or "momentum" in sig or "ignition" in sig:
+        return "trend"
+    return "universal"
+
+
+def _bar_last_ts(bars: Sequence[dict[str, Any]]) -> int:
+    if not bars:
+        return 0
+    last = bars[-1]
+    for k in ("ts", "timestamp", "open_time", "t", "time"):
+        v = last.get(k)
+        if v is not None:
+            try:
+                return int(float(v))
+            except Exception:
+                continue
+    return len(bars)
+
+
+def _compute_dynamic_budgets(
+    tiers: Mapping[str, list[dict[str, Any]]],
+    elite_confidence: float,
+    current_regime: str,
+) -> tuple[float, float, float, float, str]:
+    """受控动态不公平配额与 CTA 注入权重计算（带硬上下限，绝不强行重仓矮子）。
+
+    返回: (elite_budget, chal_budget, prob_budget, recommended_elite_blend, mode_tag)
+    """
+    conf = max(0.0, min(1.0, float(elite_confidence)))
+    has_e = bool(tiers.get("elite"))
+    has_c = bool(tiers.get("challenger"))
+    has_p = bool(tiers.get("probation"))
+
+    if not has_e:
+        return 0.0, (70.0 if has_c else 0.0), (30.0 if has_p else 0.0), 0.0, "no_elite_defensive"
+
+    # 弱信号探索倒灌模式：当精英池平均统计置信度 < 0.22，自动收缩 Elite 算力至 25%–35%，把算力倒灌给 Challenger 拓荒，并把 CTA 注入权重收缩为 0%！
+    if conf < 0.22:
+        mode_tag = "exploration_boost"
+        elite_b = 30.0 if has_c else (60.0 if has_p else 100.0)
+        chal_b = 55.0 if has_c else 0.0
+        prob_b = max(0.0, 100.0 - elite_b - chal_b) if has_p else 0.0
+        if not has_p and has_c:
+            elite_b, chal_b = 35.0, 65.0
+        blend_w = 0.0 if conf < 0.18 else round(0.06 * ((conf - 0.18) / 0.04), 3)
+    else:
+        mode_tag = "high_conviction" if conf >= 0.55 else "balanced_dynamic"
+        # 受控线性映射到 [48%, 74%]
+        raw_elite = 48.0 + (conf - 0.22) / 0.78 * 26.0
+        raw_elite = max(45.0, min(75.0, raw_elite))
+        if has_c and has_p:
+            elite_b = round(raw_elite, 1)
+            rem = 100.0 - elite_b
+            chal_b = round(rem * 0.72, 1)
+            prob_b = round(max(0.0, 100.0 - elite_b - chal_b), 1)
+        elif has_c:
+            elite_b = round(min(78.0, raw_elite + 4.0), 1)
+            chal_b = round(100.0 - elite_b, 1)
+            prob_b = 0.0
+        elif has_p:
+            elite_b = round(min(85.0, raw_elite + 10.0), 1)
+            chal_b = 0.0
+            prob_b = round(100.0 - elite_b, 1)
+        else:
+            elite_b, chal_b, prob_b = 100.0, 0.0, 0.0
+
+        # CTA 动态注入比例 [0.08, 0.35]，高波体制下额外 ×0.75 防守收缩
+        blend_w = 0.08 + ((conf - 0.22) / 0.78) * 0.27
+        if current_regime == "high_vol":
+            blend_w *= 0.75
+        blend_w = round(max(0.0, min(0.35, blend_w)), 3)
+
+    return elite_b, chal_b, prob_b, blend_w, mode_tag
+
+
+class AsymmetricFactorScheduler:
+    """不公平（非均匀择优）因子与策略自进化调度器。"""
+
+    def __init__(self, ledger_path: Path | None = None) -> None:
+        self.ledger_path = Path(ledger_path) if ledger_path is not None else DEFAULT_ASYMMETRIC_LEDGER_PATH
+        self._lock = threading.RLock()
+        self._state: dict[str, Any] = self._load_ledger()
+
+    def _default_ledger(self) -> dict[str, Any]:
+        return {
+            "version": 2,
+            "generation": 0,
+            "updated_utc": "",
+            "pool": {},
+            "manual_overrides": {},
+            "incubated_history": [],
+            "last_data_meta": {},
+            "last_dispatch": {},
+        }
+
+    def _load_ledger(self) -> dict[str, Any]:
+        if not self.ledger_path.exists():
+            return self._default_ledger()
+        try:
+            raw = json.loads(self.ledger_path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                base = self._default_ledger()
+                base.update(raw)
+                return base
+        except Exception:
+            pass
+        return self._default_ledger()
+
+    def _save_ledger(self) -> None:
+        try:
+            self.ledger_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.ledger_path.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(self._state, ensure_ascii=False, indent=2), encoding="utf-8")
+            tmp.replace(self.ledger_path)
+        except Exception:
+            pass
+
+    def get_snapshot(self) -> dict[str, Any]:
+        with self._lock:
+            overrides = dict(self._state.get("manual_overrides") or {})
+            pool_vals = [
+                {**dict(v), "manual_override": overrides.get(str(v.get("id") or ""))}
+                for v in (self._state.get("pool") or {}).values()
+            ]
+            tier_order = {"elite": 0, "challenger": 1, "probation": 2, "pruned": 3}
+            pool_vals.sort(key=lambda x: (tier_order.get(str(x.get("tier")), 9), -float(x.get("priority_score", -9.0))))
+            last_disp = dict(self._state.get("last_dispatch") or {})
+            return {
+                "ok": True,
+                "generation": int(self._state.get("generation", 0)),
+                "updated_utc": str(self._state.get("updated_utc") or ""),
+                "budget_allocation": dict(last_disp.get("budget_allocation") or {}),
+                "counts": dict(last_disp.get("counts") or {}),
+                "dynamic_telemetry": dict(last_disp.get("dynamic_telemetry") or {}),
+                "factors": pool_vals,
+                "manual_overrides": overrides,
+                "incubated_history": list(self._state.get("incubated_history") or [])[-12:],
+                "last_dispatch": last_disp,
+            }
+
+    def apply_manual_action(self, factor_id: str, action: str) -> tuple[int, dict[str, Any]]:
+        """用户一键手动干预：prune(强制剔除) / revive(复活重测) / pin_elite(置顶精英) / clear(恢复自动)。"""
+        fid = str(factor_id or "").strip()
+        act = str(action or "").strip().lower()
+        if not fid:
+            return 400, {"ok": False, "error": "缺少 factor_id"}
+        if act not in {"prune", "revive", "pin_elite", "clear"}:
+            return 400, {"ok": False, "error": f"不支持的操作: {act}"}
+
+        with self._lock:
+            overrides = dict(self._state.get("manual_overrides") or {})
+            pool = dict(self._state.get("pool") or {})
+            if act == "prune":
+                overrides[fid] = "pruned"
+                if fid in pool:
+                    pool[fid]["tier"] = "pruned"
+                    pool[fid]["budget_share_pct"] = 0.0
+                    pool[fid]["strategy_weight_pct"] = 0.0
+                    pool[fid]["reason_cn"] = "人工一键封杀剔除（0% 算力与权重）"
+                    pool[fid]["reason_en"] = "Manually pruned by operator (0% budget & weight)"
+            elif act == "pin_elite":
+                overrides[fid] = "elite"
+                if fid in pool:
+                    pool[fid]["tier"] = "elite"
+                    pool[fid]["reason_cn"] = "人工置顶为 Elite 精英核心"
+                    pool[fid]["reason_en"] = "Manually pinned to Elite tier"
+            elif act in {"revive", "clear"}:
+                overrides.pop(fid, None)
+                if fid in pool and pool[fid].get("tier") == "pruned":
+                    pool[fid]["tier"] = "challenger"
+                    pool[fid]["consecutive_bad_rounds"] = 0
+                    pool[fid]["reason_cn"] = "已复活进入 Challenger 挑战池，下轮重新体检"
+                    pool[fid]["reason_en"] = "Revived to Challenger tier for next-cycle audit"
+
+            self._state["manual_overrides"] = overrides
+            self._state["pool"] = pool
+            # 同步重算 4 梯队人数与不公平配额，保证人工点击后顶部进度条与统计胶囊即时更新
+            tiers_map: dict[str, list[dict[str, Any]]] = {"elite": [], "challenger": [], "probation": [], "pruned": []}
+            for item in pool.values():
+                t_key = str(item.get("tier") or "probation")
+                tiers_map.setdefault(t_key, []).append(item)
+            e_b = 65.0 if tiers_map["challenger"] else (85.0 if tiers_map["probation"] else (100.0 if tiers_map["elite"] else 0.0))
+            c_b = 25.0 if tiers_map["challenger"] else 0.0
+            p_b = max(0.0, 100.0 - e_b - c_b) if tiers_map["probation"] else 0.0
+            if not tiers_map["probation"] and tiers_map["challenger"] and tiers_map["elite"]:
+                e_b, c_b = 70.0, 30.0
+            for t_name, grp, tot, is_el in (
+                ("elite", tiers_map["elite"], e_b, True),
+                ("challenger", tiers_map["challenger"], c_b, False),
+                ("probation", tiers_map["probation"], p_b, False),
+            ):
+                if grp and tot > 0:
+                    ws = [max(0.15, float(g.get("priority_score", 0.0)) + 1.0) for g in grp]
+                    sw = sum(ws) or 1.0
+                    for g, w in zip(grp, ws):
+                        g["budget_share_pct"] = round(tot * (w / sw), 1)
+                        g["strategy_weight_pct"] = round(100.0 * (w / sw), 1) if is_el else 0.0
+                else:
+                    for g in grp:
+                        g["budget_share_pct"] = 0.0
+                        g["strategy_weight_pct"] = 0.0
+            for g in tiers_map["pruned"]:
+                g["budget_share_pct"] = 0.0
+                g["strategy_weight_pct"] = 0.0
+            last_disp = dict(self._state.get("last_dispatch") or {})
+            last_disp["counts"] = {k: len(v) for k, v in tiers_map.items()}
+            last_disp["budget_allocation"] = {
+                "elite_pct": round(sum(float(x.get("budget_share_pct", 0.0)) for x in tiers_map["elite"]), 1),
+                "challenger_pct": round(sum(float(x.get("budget_share_pct", 0.0)) for x in tiers_map["challenger"]), 1),
+                "probation_pct": round(sum(float(x.get("budget_share_pct", 0.0)) for x in tiers_map["probation"]), 1),
+                "pruned_pct": 0.0,
+            }
+            self._state["last_dispatch"] = last_disp
+            self._state["updated_utc"] = _utc_now_iso()
+            self._save_ledger()
+            return 200, {"ok": True, "factor_id": fid, "action": act, "snapshot": self.get_snapshot()}
+
+    def run_asymmetric_cycle(
+        self,
+        anchor_bars: Sequence[dict[str, Any]],
+        *,
+        saved_factors: Sequence[dict[str, Any]] | None = None,
+        extra_candidate_blueprints: Sequence[dict[str, str]] | None = None,
+        forward_horizon: int = 4,
+        interval: str = "15m",
+        allow_incubation: bool = True,
+        max_incubate: int = 2,
+        current_regime: str = "range",
+        panel: Mapping[str, Sequence[dict[str, Any]]] | None = None,
+        force_step: bool = False,
+        discount_gamma: float = 0.90,
+    ) -> dict[str, Any]:
+        """动态不公平调度 2.0（Bounded Dynamic）：体制分槽保底 + 置信度收缩 + 数据增量防空转 + 折扣 UCB + 多标的联合体检。"""
+        n_total = len(anchor_bars)
+        if n_total < 80:
+            return {
+                "ok": False,
+                "error": f"不公平调度至少需要 80 根 K 线，当前仅 {n_total} 根",
+                "elite_factors": [],
+                "tiers": {"elite": [], "challenger": [], "probation": [], "pruned": []},
+            }
+
+        reg_key = str(current_regime or "range").strip().lower()
+        if reg_key not in {"trend_up", "trend_down", "range", "high_vol"}:
+            reg_key = "range"
+        gamma = max(0.75, min(0.98, float(discount_gamma)))
+
+        # 铁律 1：严格切分前 80% 样本内用于打分/淘汰/孵化，绝对禁止触碰最后 20% OOS 盲测集！
+        split_idx = max(65, int(n_total * 0.80))
+        is_bars = list(anchor_bars[:split_idx])
+        extracted_is = extract_microstructure_features(is_bars)
+        fields_is = extracted_is["fields"]
+        last_ts_now = _bar_last_ts(is_bars)
+
+        # P1：准备多标的池样本内切片（最多 6 只高覆盖标的，均严守前 80% 样本内隔离）
+        panel_is_slices: list[tuple[str, list[dict[str, Any]]]] = []
+        if panel and isinstance(panel, Mapping):
+            for sym_k, s_bars in panel.items():
+                if not s_bars or len(s_bars) < 80:
+                    continue
+                s_split = max(65, int(len(s_bars) * 0.80))
+                panel_is_slices.append((str(sym_k), list(s_bars[:s_split])))
+                if len(panel_is_slices) >= 6:
+                    break
+        panel_assets_checked = max(1, len(panel_is_slices))
+
+        with self._lock:
+            gen_prev = int(self._state.get("generation", 0))
+            prev_pool: dict[str, dict[str, Any]] = dict(self._state.get("pool") or {})
+            overrides: dict[str, str] = dict(self._state.get("manual_overrides") or {})
+            prev_meta: dict[str, Any] = dict(self._state.get("last_data_meta") or {})
+
+        # P0-3：数据增量门控（防止 24h 空转把同一段历史反复嚼烂、导致 UCB 过早僵化）
+        prev_ts = int(prev_meta.get("last_is_ts") or 0)
+        prev_len = int(prev_meta.get("is_len") or 0)
+        prev_reg = str(prev_meta.get("regime") or "")
+        bar_delta = abs(split_idx - prev_len)
+        ts_moved = (last_ts_now != prev_ts)
+        regime_shifted = bool(prev_reg and prev_reg != reg_key)
+        if gen_prev == 0:
+            should_advance = True
+            data_delta_status = "init"
+        elif force_step:
+            should_advance = True
+            data_delta_status = "forced"
+        elif regime_shifted:
+            should_advance = True
+            data_delta_status = "regime_shift"
+        elif ts_moved and (bar_delta >= 4 or (prev_ts > 0 and last_ts_now > prev_ts)):
+            should_advance = True
+            data_delta_status = "advanced"
+        else:
+            should_advance = False
+            data_delta_status = "stale_window"
+
+        gen_now = (gen_prev + 1) if should_advance else gen_prev
+        allow_inc_effective = bool(allow_incubation and should_advance)
+
+        # 1. 汇集候选因子字典（预设 + 已保存 + 历史存活孵化因子）
+        cand_map: dict[str, dict[str, Any]] = {}
+        for p in PRESET_FACTORS:
+            fid = str(p["id"])
+            cand_map[fid] = {
+                "id": fid,
+                "name_cn": str(p["name_cn"]),
+                "name_en": str(p["name_en"]),
+                "formula": str(p["formula"]),
+                "category": str(p.get("category") or "general"),
+                "origin": "preset",
+                "regime_slot": _classify_regime_slot(fid, str(p["formula"]), str(p.get("category") or "")),
+            }
+        for fid, rec in prev_pool.items():
+            if fid not in cand_map and rec.get("formula"):
+                cand_map[fid] = {
+                    "id": fid,
+                    "name_cn": str(rec.get("name_cn") or fid),
+                    "name_en": str(rec.get("name_en") or fid),
+                    "formula": str(rec["formula"]),
+                    "category": str(rec.get("category") or "incubated"),
+                    "origin": str(rec.get("origin") or "ai_incubated"),
+                    "regime_slot": str(rec.get("regime_slot") or _classify_regime_slot(fid, str(rec["formula"]), str(rec.get("category") or ""))),
+                }
+        for sf in (saved_factors or []):
+            formula = str(sf.get("formula") or "").strip()
+            if not formula:
+                continue
+            if any(c["formula"] == formula for c in cand_map.values()):
+                continue
+            sid = f"saved_{str(sf.get('id') or len(cand_map))[:16]}"
+            cand_map[sid] = {
+                "id": sid,
+                "name_cn": str(sf.get("name") or formula[:24]),
+                "name_en": str(sf.get("name") or formula[:24]),
+                "formula": formula,
+                "category": "user_saved",
+                "origin": "user_saved",
+                "regime_slot": _classify_regime_slot(sid, formula, "user_saved"),
+            }
+
+        # 2. 对所有非手动封杀因子做 80% 样本内多标的联合体检（ICIR + Neff t + PSI + 半衰期 + 跨标的同向一致率）
+        evaluated: list[dict[str, Any]] = []
+        raw_series_map: dict[str, np.ndarray] = {}
+
+        for fid, meta in cand_map.items():
+            prev_rec = prev_pool.get(fid) or {}
+            prev_visits = int(prev_rec.get("visits", 0))
+            prev_eff_visits = float(prev_rec.get("eff_visits", float(prev_visits)))
+            prev_ema_eff = prev_rec.get("ema_eff")
+            prev_bad = int(prev_rec.get("consecutive_bad_rounds", 0))
+            forced = overrides.get(fid)
+
+            # 若上一轮已自动淘汰且未被人工复活，不公平调度直接跳过节省算力（体制跳变或每 6 代允许抽检 1 次防误杀）
+            skip_pruned = (
+                forced == "pruned"
+                or (
+                    prev_rec.get("tier") == "pruned"
+                    and forced != "elite"
+                    and (not regime_shifted)
+                    and (gen_now % 6 != 0)
+                )
+            )
+            if skip_pruned:
+                evaluated.append({
+                    **meta,
+                    "visits": prev_visits,
+                    "eff_visits": round(prev_eff_visits * (gamma if should_advance else 1.0), 3),
+                    "ema_eff": float(prev_ema_eff) if prev_ema_eff is not None else float(prev_rec.get("is_eff", -0.1)),
+                    "consecutive_bad_rounds": prev_bad,
+                    "is_rank_ic": float(prev_rec.get("is_rank_ic", 0.0)),
+                    "is_rank_icir": float(prev_rec.get("is_rank_icir", 0.0)),
+                    "neff_t_stat": float(prev_rec.get("neff_t_stat", 0.0)),
+                    "is_eff": float(prev_rec.get("is_eff", -0.1)),
+                    "psi_median": float(prev_rec.get("psi_median", 0.0)),
+                    "half_life_bars": float(prev_rec.get("half_life_bars", 0.0)),
+                    "panel_sign_consistency": float(prev_rec.get("panel_sign_consistency", 1.0)),
+                    "panel_assets_checked": int(prev_rec.get("panel_assets_checked", 1)),
+                    "dormant_protected": False,
+                    "max_corr_to_elite": float(prev_rec.get("max_corr_to_elite", 0.0)),
+                    "priority_score": -9.0,
+                    "tier": "pruned",
+                    "skipped_saved_compute": True,
+                    "direction": str(prev_rec.get("direction") or "positive"),
+                    "reason_cn": str(prev_rec.get("reason_cn") or "已被不公平调度移入冷宫（0% 算力跳过）"),
+                    "reason_en": str(prev_rec.get("reason_en") or "Pruned from compute pool (0% budget skipped)"),
+                })
+                continue
+
+            ev = evaluate_factor_expression(is_bars, meta["formula"], forward_horizon=forward_horizon, interval=interval)
+            if not ev.get("ok"):
+                evaluated.append({
+                    **meta,
+                    "visits": prev_visits + (1 if should_advance else 0),
+                    "eff_visits": round(prev_eff_visits * gamma + (1.0 if should_advance else 0.0), 3),
+                    "ema_eff": -0.5,
+                    "consecutive_bad_rounds": prev_bad + (1 if should_advance else 0),
+                    "is_rank_ic": 0.0,
+                    "is_rank_icir": 0.0,
+                    "neff_t_stat": 0.0,
+                    "is_eff": -0.5,
+                    "psi_median": 1.0,
+                    "half_life_bars": 0.0,
+                    "panel_sign_consistency": 0.5,
+                    "panel_assets_checked": 1,
+                    "dormant_protected": False,
+                    "max_corr_to_elite": 0.0,
+                    "priority_score": -5.0,
+                    "tier": "pruned",
+                    "skipped_saved_compute": False,
+                    "direction": "positive",
+                    "reason_cn": f"编译或样本检验失败：{ev.get('error', '')}",
+                    "reason_en": f"Evaluation failed: {ev.get('error', '')}",
+                })
+                continue
+
+            try:
+                raw_series_map[fid] = compile_and_eval_factor(meta["formula"], fields_is)
+            except Exception:
+                pass
+
+            m = ev.get("metrics") or {}
+            dist = ev.get("distribution_audit") or {}
+            psi_med = float((dist.get("psi") or {}).get("psi_median", 0.0))
+            hl = float((dist.get("persistence") or {}).get("half_life_bars", 0.0))
+            ric = float(m.get("rank_ic", 0.0))
+            ricir = float(m.get("rank_icir", 0.0))
+            neff_t = float(m.get("neff_t_stat", 0.0))
+            spread_bps = float(m.get("top_bottom_spread_bps", 0.0))
+
+            # P1：多标的池横截面聚合体检（消除单币偶然性偏差）
+            panel_sign_consistency = 1.0
+            checked_cnt = 1
+            eff_ricir = abs(ricir)
+            eff_neff = abs(neff_t)
+            if len(panel_is_slices) >= 2:
+                ic_vals: list[float] = []
+                icir_vals: list[float] = []
+                neff_vals: list[float] = []
+                for _sym, s_is_bars in panel_is_slices:
+                    ev_s = evaluate_factor_expression(s_is_bars, meta["formula"], forward_horizon=forward_horizon, interval=interval)
+                    if ev_s.get("ok"):
+                        ms = ev_s.get("metrics") or {}
+                        ic_vals.append(float(ms.get("rank_ic", 0.0)))
+                        icir_vals.append(float(ms.get("rank_icir", 0.0)))
+                        neff_vals.append(abs(float(ms.get("neff_t_stat", 0.0))))
+                if len(ic_vals) >= 2:
+                    checked_cnt = len(ic_vals)
+                    pos_n = sum(1 for v in ic_vals if v >= 0.0)
+                    neg_n = len(ic_vals) - pos_n
+                    panel_sign_consistency = round(max(pos_n, neg_n) / len(ic_vals), 3)
+                    med_icir = float(np.median([abs(v) for v in icir_vals]))
+                    med_neff = float(np.median(neff_vals))
+                    eff_ricir = 0.65 * med_icir + 0.35 * abs(ricir)
+                    eff_neff = 0.65 * med_neff + 0.35 * abs(neff_t)
+                    ricir = round(float(np.median(icir_vals)), 3)
+                    ric = round(float(np.median(ic_vals)), 4)
+
+            # 扣摩擦 + 跨标的同向一致率惩罚
+            churn_pen = 0.25 if hl < 1.3 else (0.08 if hl < 2.2 else 0.0)
+            panel_pen = 0.22 if (checked_cnt >= 3 and panel_sign_consistency < 0.58) else 0.0
+            is_eff = (
+                0.55 * min(2.0, eff_ricir)
+                + 0.30 * min(2.5, eff_neff / 2.0)
+                + 0.15 * max(-0.5, min(1.0, spread_bps / 25.0))
+                - churn_pen
+                - panel_pen
+            )
+            # 非平稳折扣遗忘（Discounted EMA Efficiency & Effective Visits）
+            eff_visits_now = (gamma * prev_eff_visits + 1.0) if should_advance else max(1.0, prev_eff_visits)
+            ema_eff_now = is_eff if prev_ema_eff is None else (0.65 * is_eff + 0.35 * float(prev_ema_eff))
+            visits_now = prev_visits + (1 if should_advance else 0)
+
+            is_bad_signal = (abs(ricir) < 0.12 and eff_neff < 0.9) or psi_med >= 0.25
+            bad_now = (prev_bad + (1 if should_advance else 0)) if is_bad_signal else 0
+            evaluated.append({
+                **meta,
+                "visits": visits_now,
+                "eff_visits": round(eff_visits_now, 3),
+                "ema_eff": round(ema_eff_now, 4),
+                "consecutive_bad_rounds": bad_now,
+                "is_rank_ic": round(ric, 4),
+                "is_rank_icir": round(ricir, 3),
+                "neff_t_stat": round(eff_neff, 2),
+                "is_eff": round(is_eff, 4),
+                "psi_median": round(psi_med, 4),
+                "half_life_bars": round(hl, 2),
+                "panel_sign_consistency": panel_sign_consistency,
+                "panel_assets_checked": checked_cnt,
+                "dormant_protected": False,
+                "max_corr_to_elite": 0.0,
+                "priority_score": 0.0,
+                "tier": "challenger",
+                "skipped_saved_compute": False,
+                "direction": str(ev.get("direction") or "positive"),
+                "reason_cn": "",
+                "reason_en": "",
+            })
+
+        # P0-1：体制条件保底（非活跃体制槽中 PSI < 0.20 的 Top 2 因子豁免永久淘汰，防止牛市误杀震荡救命因子）
+        active_items = [x for x in evaluated if not x.get("skipped_saved_compute") and x.get("tier") != "pruned"]
+        is_trend_regime = reg_key in {"trend_up", "trend_down"}
+        inactive_slot = "defensive" if is_trend_regime else "trend"
+        dormant_pool = [
+            x for x in active_items
+            if x.get("regime_slot") == inactive_slot and float(x.get("psi_median", 1.0)) < 0.20
+        ]
+        dormant_pool.sort(key=lambda x: float(x.get("ema_eff", 0.0)) - float(x.get("psi_median", 0.0)), reverse=True)
+        protected_ids = {x["id"] for x in dormant_pool[:2]}
+        for x in active_items:
+            if x["id"] in protected_ids:
+                x["dormant_protected"] = True
+
+        # 3. 体制顺风加权 + 折扣 UCB1 + 贪心正交排序
+        total_eff_visits = sum(float(x.get("eff_visits", 1.0)) for x in active_items) + 2.0
+
+        def _regime_bonus(slot: str) -> float:
+            if is_trend_regime:
+                return 0.18 if slot == "trend" else 0.0
+            if slot == "defensive":
+                return 0.25
+            if slot == "trend":
+                return -0.08
+            return 0.05
+
+        active_items.sort(
+            key=lambda x: (
+                1 if overrides.get(x["id"]) == "elite" else 0,
+                float(x["ema_eff"])
+                + _regime_bonus(str(x.get("regime_slot") or "universal"))
+                - 1.5 * float(x["psi_median"])
+                + 0.35 * math.sqrt(math.log(total_eff_visits) / (float(x.get("eff_visits", 1.0)) + 1.0)),
+            ),
+            reverse=True,
+        )
+
+        elite_ids: list[str] = []
+        pruned_this_round: list[str] = []
+        for item in active_items:
+            fid = item["id"]
+            forced = overrides.get(fid)
+            slot = str(item.get("regime_slot") or "universal")
+            max_corr = 0.0
+            s_cur = raw_series_map.get(fid)
+            if s_cur is not None and elite_ids:
+                for eid in elite_ids:
+                    s_e = raw_series_map.get(eid)
+                    if s_e is not None:
+                        c = abs(_safe_spearman(s_cur, s_e))
+                        if c > max_corr:
+                            max_corr = c
+            item["max_corr_to_elite"] = round(max_corr, 3)
+
+            ucb_bonus = 0.35 * math.sqrt(math.log(total_eff_visits) / (float(item.get("eff_visits", 1.0)) + 1.0))
+            reg_b = _regime_bonus(slot)
+            prio = float(item["ema_eff"]) + reg_b - 1.5 * float(item["psi_median"]) - 0.8 * max_corr + ucb_bonus
+            item["priority_score"] = round(prio, 4)
+
+            if forced == "elite":
+                item["tier"] = "elite"
+                item["reason_cn"] = "人工置顶 Elite 精英（享受核心权重倾斜）"
+                item["reason_en"] = "Operator-pinned Elite factor"
+                elite_ids.append(fid)
+            elif item["psi_median"] >= 0.25:
+                item["tier"] = "pruned"
+                item["reason_cn"] = f"跨期分布严重漂移 (PSI {item['psi_median']:.3f} ≥ 0.25)，自动剔除"
+                item["reason_en"] = f"Severe distribution drift (PSI {item['psi_median']:.3f} >= 0.25), pruned"
+                pruned_this_round.append(fid)
+            elif max_corr >= 0.72 and len(elite_ids) >= 1:
+                item["tier"] = "pruned"
+                item["reason_cn"] = f"与精英因子高度共线冗余 (|ρ|={max_corr:.2f} ≥ 0.72)，剥夺算力"
+                item["reason_en"] = f"Redundant with Elite factor (|r|={max_corr:.2f} >= 0.72), pruned"
+                pruned_this_round.append(fid)
+            elif item["consecutive_bad_rounds"] >= 2 and item["is_eff"] <= 0.12 and not item.get("dormant_protected"):
+                item["tier"] = "pruned"
+                item["reason_cn"] = f"连续 {item['consecutive_bad_rounds']} 轮扣费效率低迷 ({item['is_eff']:+.2f})，淘汰出局"
+                item["reason_en"] = f"Weak net efficiency for {item['consecutive_bad_rounds']} cycles, pruned"
+                pruned_this_round.append(fid)
+            elif len(elite_ids) < 3 and item["psi_median"] < 0.18 and float(item["ema_eff"]) >= 0.16 and max_corr < 0.62:
+                item["tier"] = "elite"
+                cons_txt = f" · 跨标的同向 {int(round(item['panel_sign_consistency'] * 100))}%" if item["panel_assets_checked"] >= 2 else ""
+                item["reason_cn"] = f"体制匹配正交优胜 (效率 {item['ema_eff']:+.2f} · PSI {item['psi_median']:.3f}{cons_txt})"
+                item["reason_en"] = f"Regime-aligned orthogonal Elite (Eff {item['ema_eff']:+.2f}, PSI {item['psi_median']:.3f})"
+                elite_ids.append(fid)
+            elif item.get("dormant_protected"):
+                item["tier"] = "challenger"
+                slot_cn = "防守/吸收槽" if slot == "defensive" else "趋势槽"
+                item["reason_cn"] = f"体制保底豁免（{slot_cn}储备，防周期切换误杀，切市即激活）"
+                item["reason_en"] = f"Regime Vault protected ({slot} reserve against regime-shift whipsaw)"
+            elif item["psi_median"] < 0.22 and float(item["ema_eff"]) >= 0.05:
+                item["tier"] = "challenger"
+                item["reason_cn"] = f"进入挑战者队列参与折扣 UCB 探索 (优先级 {prio:+.2f})"
+                item["reason_en"] = f"Challenger tier with discounted UCB exploration (score {prio:+.2f})"
+            else:
+                item["tier"] = "probation"
+                item["reason_cn"] = "信号偏弱或轻漂移，降入冷宫观察 (0% 策略权重)"
+                item["reason_en"] = "Weak or mild-drift signal demoted to Probation (0% strategy weight)"
+
+        # 兜底：若极端行情下没有任何因子达到 Elite 硬线，保留最高分 1 条低漂移因子作基准精英（动态置信度会自动把 CTA 注入权重收缩至 0%）
+        if not elite_ids and active_items:
+            best_fallback = max(
+                [x for x in active_items if x["psi_median"] < 0.25] or active_items,
+                key=lambda x: x["priority_score"],
+            )
+            best_fallback["tier"] = "elite"
+            best_fallback["reason_cn"] = "当前市场弱信号阶段相对最优基线精英（动态权重已自动收缩保护）"
+            best_fallback["reason_en"] = "Relative best baseline Elite in weak regime (blend dynamically shrunk)"
+            elite_ids.append(best_fallback["id"])
+
+        # 4. 受控 AI 新因子孵化（仅在数据窗口推进时执行，防止同一段历史反复咀嚼过拟合）
+        newly_incubated: list[dict[str, Any]] = []
+        if allow_inc_effective and max_incubate > 0:
+            existing_formulas = {str(x["formula"]).strip() for x in evaluated}
+            blueprints = list(extra_candidate_blueprints or []) + list(_ECONOMIC_INCUBATION_BLUEPRINTS)
+            for bp in blueprints:
+                if len(newly_incubated) >= max_incubate:
+                    break
+                formula = str(bp.get("formula") or "").strip()
+                if not formula or formula in existing_formulas:
+                    continue
+                try:
+                    raw_new = compile_and_eval_factor(formula, fields_is)
+                except Exception:
+                    continue
+                dist_new = compute_distribution_audit(raw_new)
+                psi_new = float((dist_new.get("psi") or {}).get("psi_median", 1.0))
+                if psi_new >= 0.22:
+                    continue
+                max_c_new = 0.0
+                for eid in elite_ids:
+                    se = raw_series_map.get(eid)
+                    if se is not None:
+                        max_c_new = max(max_c_new, abs(_safe_spearman(raw_new, se)))
+                if max_c_new >= 0.72:
+                    continue
+
+                ev_new = evaluate_factor_expression(is_bars, formula, forward_horizon=forward_horizon, interval=interval)
+                if not ev_new.get("ok"):
+                    continue
+                mn = ev_new.get("metrics") or {}
+                hl_new = float((dist_new.get("persistence") or {}).get("half_life_bars", 0.0))
+                eff_new = round(0.55 * min(2.0, abs(float(mn.get("rank_icir", 0.0)))) + 0.30 * min(2.5, abs(float(mn.get("neff_t_stat", 0.0))) / 2.0), 4)
+                fid_new = str(bp.get("id") or f"inc_gen{gen_now}_{len(newly_incubated) + 1}")
+                if any(x["id"] == fid_new for x in evaluated):
+                    fid_new = f"{fid_new}_g{gen_now}"
+                rec_new = {
+                    "id": fid_new,
+                    "name_cn": str(bp.get("name_cn") or fid_new),
+                    "name_en": str(bp.get("name_en") or fid_new),
+                    "formula": formula,
+                    "category": "ai_incubated",
+                    "origin": "ai_incubated",
+                    "regime_slot": _classify_regime_slot(fid_new, formula, "ai_incubated"),
+                    "visits": 1,
+                    "eff_visits": 1.0,
+                    "ema_eff": eff_new,
+                    "consecutive_bad_rounds": 0,
+                    "is_rank_ic": round(float(mn.get("rank_ic", 0.0)), 4),
+                    "is_rank_icir": round(float(mn.get("rank_icir", 0.0)), 3),
+                    "neff_t_stat": round(float(mn.get("neff_t_stat", 0.0)), 2),
+                    "is_eff": eff_new,
+                    "psi_median": round(psi_new, 4),
+                    "half_life_bars": round(hl_new, 2),
+                    "panel_sign_consistency": 1.0,
+                    "panel_assets_checked": 1,
+                    "dormant_protected": False,
+                    "max_corr_to_elite": round(max_c_new, 3),
+                    "priority_score": round(eff_new - 1.5 * psi_new - 0.8 * max_c_new + 0.35, 4),
+                    "tier": "challenger",
+                    "skipped_saved_compute": False,
+                    "direction": str(ev_new.get("direction") or "positive"),
+                    "rationale_cn": str(bp.get("rationale_cn") or "AI 经济学假设正交孵化"),
+                    "rationale_en": str(bp.get("rationale_en") or "AI-incubated orthogonal economic hypothesis"),
+                    "reason_cn": f"本轮 AI 新孵化过审 (PSI {psi_new:.3f} · 正交 |ρ|={max_c_new:.2f})，入列挑战者",
+                    "reason_en": f"Newly AI-incubated (PSI {psi_new:.3f}, |r|={max_c_new:.2f}) -> Challenger",
+                }
+                evaluated.append(rec_new)
+                newly_incubated.append(rec_new)
+                existing_formulas.add(formula)
+
+        # 5. P0-2：置信度驱动的受控动态不公平配额与 CTA 注入权重收缩（告别写死 65/25/10 与 28%）
+        tiers: dict[str, list[dict[str, Any]]] = {"elite": [], "challenger": [], "probation": [], "pruned": []}
+        for item in evaluated:
+            tiers[str(item.get("tier") or "probation")].append(item)
+
+        if tiers["elite"]:
+            t_scores = [min(1.0, abs(float(e.get("neff_t_stat", 0.0))) / 2.2) for e in tiers["elite"]]
+            psi_stab = [max(0.0, 1.0 - float(e.get("psi_median", 0.0)) / 0.25) for e in tiers["elite"]]
+            cons_vals = [float(e.get("panel_sign_consistency", 1.0)) for e in tiers["elite"]]
+            eff_pos = [max(0.0, min(1.0, float(e.get("ema_eff", 0.0)) / 0.65)) for e in tiers["elite"]]
+            elite_confidence = round(
+                float(np.mean(t_scores)) * 0.40
+                + float(np.mean(eff_pos)) * 0.35
+                + float(np.mean(psi_stab)) * 0.15
+                + max(0.0, (float(np.mean(cons_vals)) - 0.5) * 2.0) * 0.10,
+                3,
+            )
+            elite_confidence = max(0.0, min(1.0, elite_confidence))
+        else:
+            elite_confidence = 0.0
+
+        elite_budget, chal_budget, prob_budget, rec_blend_w, alloc_mode = _compute_dynamic_budgets(
+            tiers, elite_confidence, reg_key
+        )
+
+        def _assign_group_budget(group: list[dict[str, Any]], total_pct: float, is_strategy_eligible: bool) -> None:
+            if not group or total_pct <= 0.0:
+                for g in group:
+                    g["budget_share_pct"] = 0.0
+                    g["strategy_weight_pct"] = 0.0
+                return
+            weights = [max(0.15, float(g.get("priority_score", 0.0)) + 1.0) for g in group]
+            s_w = sum(weights) or 1.0
+            for g, w in zip(group, weights):
+                g["budget_share_pct"] = round(total_pct * (w / s_w), 1)
+                g["strategy_weight_pct"] = round(100.0 * (w / s_w), 1) if is_strategy_eligible else 0.0
+
+        _assign_group_budget(tiers["elite"], elite_budget, is_strategy_eligible=True)
+        _assign_group_budget(tiers["challenger"], chal_budget, is_strategy_eligible=False)
+        _assign_group_budget(tiers["probation"], prob_budget, is_strategy_eligible=False)
+        for g in tiers["pruned"]:
+            g["budget_share_pct"] = 0.0
+            g["strategy_weight_pct"] = 0.0
+
+        tier_order = {"elite": 0, "challenger": 1, "probation": 2, "pruned": 3}
+        evaluated.sort(key=lambda x: (tier_order.get(str(x.get("tier")), 9), -float(x.get("priority_score", -9.0))))
+
+        elite_payload = [
+            {
+                "id": e["id"],
+                "name_cn": e["name_cn"],
+                "formula": e["formula"],
+                "weight": round(float(e["strategy_weight_pct"]) / 100.0, 4),
+                "sign": 1.0 if e.get("direction", "positive") == "positive" else -1.0,
+                "psi_median": e["psi_median"],
+                "half_life_bars": e["half_life_bars"],
+                "regime_slot": e.get("regime_slot", "universal"),
+            }
+            for e in tiers["elite"]
+        ]
+
+        dynamic_telemetry = {
+            "version": "2.0-bounded-dynamic",
+            "active_regime": reg_key,
+            "active_slot": "trend" if is_trend_regime else "defensive",
+            "protected_slot": inactive_slot,
+            "dormant_protected_count": len(protected_ids),
+            "elite_confidence": elite_confidence,
+            "recommended_elite_blend": rec_blend_w,
+            "allocation_mode": alloc_mode,
+            "data_delta_status": data_delta_status,
+            "discount_gamma": gamma,
+            "panel_assets_checked": panel_assets_checked,
+        }
+
+        summary_out = {
+            "ok": True,
+            "generation": gen_now,
+            "updated_utc": _utc_now_iso(),
+            "budget_allocation": {
+                "elite_pct": round(sum(x["budget_share_pct"] for x in tiers["elite"]), 1),
+                "challenger_pct": round(sum(x["budget_share_pct"] for x in tiers["challenger"]), 1),
+                "probation_pct": round(sum(x["budget_share_pct"] for x in tiers["probation"]), 1),
+                "pruned_pct": 0.0,
+            },
+            "counts": {k: len(v) for k, v in tiers.items()},
+            "dynamic_telemetry": dynamic_telemetry,
+            "pruned_this_round": pruned_this_round,
+            "newly_incubated": [
+                {"id": x["id"], "name_cn": x["name_cn"], "name_en": x["name_en"], "formula": x["formula"], "psi_median": x["psi_median"], "rationale_cn": x.get("rationale_cn", "")}
+                for x in newly_incubated
+            ],
+            "elite_factors": elite_payload,
+            "factors": evaluated,
+        }
+
+        with self._lock:
+            self._state["generation"] = gen_now
+            self._state["updated_utc"] = summary_out["updated_utc"]
+            self._state["pool"] = {x["id"]: x for x in evaluated}
+            self._state["last_data_meta"] = {
+                "last_is_ts": last_ts_now,
+                "is_len": split_idx,
+                "regime": reg_key,
+            }
+            hist = list(self._state.get("incubated_history") or [])
+            for ni in summary_out["newly_incubated"]:
+                hist.append({"gen": gen_now, "utc": summary_out["updated_utc"], **ni})
+            self._state["incubated_history"] = hist[-24:]
+            self._state["last_dispatch"] = {
+                "generation": gen_now,
+                "budget_allocation": summary_out["budget_allocation"],
+                "counts": summary_out["counts"],
+                "dynamic_telemetry": dynamic_telemetry,
+                "pruned_this_round": pruned_this_round,
+                "newly_incubated_count": len(newly_incubated),
+            }
+            self._save_ledger()
+
+        return summary_out
+
+
+def build_plain_language_brief(
+    *,
+    market: str,
+    regime_label_cn: str,
+    regime_key: str,
+    rec_hv_scale: float,
+    top_longs: Sequence[str],
+    asymmetric: dict[str, Any],
+    cta_recipe_cn: str,
+    cta_oos_sharpe: float,
+    cta_oos_ret_pct: float,
+    passed_oos_gate: bool,
+    synthetic_data: bool,
+    shadow_synced: bool = False,
+) -> dict[str, Any]:
+    """把复杂的截面、PSI、半衰期与盲测结果翻译成「看不懂截面分析也能一眼读懂」的大白话 24h 托管战报。"""
+    counts = asymmetric.get("counts") or {}
+    alloc = asymmetric.get("budget_allocation") or {}
+    elites = asymmetric.get("elite_factors") or []
+    newly = asymmetric.get("newly_incubated") or []
+    tel = asymmetric.get("dynamic_telemetry") or {}
+    pruned_cnt = int(counts.get("pruned", 0))
+    elite_names_cn = "、".join(str(e.get("name_cn") or e.get("id")) for e in elites[:3]) or "基础动量"
+    elite_names_en = ", ".join(str(e.get("id")) for e in elites[:3]) or "baseline momentum"
+    leaders_txt = "、".join(list(top_longs)[:3]) if top_longs else ("BTCUSDT" if market == "crypto" else "SPY")
+    blend_pct = int(round(float(tel.get("recommended_elite_blend", 0.28)) * 100))
+    conf_pct = int(round(float(tel.get("elite_confidence", 0.5)) * 100))
+    prot_cnt = int(tel.get("dormant_protected_count", 0))
+    panel_n = int(tel.get("panel_assets_checked", 1))
+    delta_st = str(tel.get("data_delta_status") or "advanced")
+
+    if regime_key == "high_vol":
+        mkt_cn = f"当前市场处于「{regime_label_cn}」高风险阶段，行情剧烈波动，AI 已自动收紧防守降杠至 {rec_hv_scale:.2f}×，防止追高爆损。"
+        mkt_en = f"Market is in '{regime_key}' high-volatility stress; AI tightened defensive scaling to {rec_hv_scale:.2f}x to prevent whipsaw."
+    elif regime_key == "trend_up":
+        mkt_cn = f"当前市场处于「{regime_label_cn}」顺风期，截面最强的领跑标的为 {leaders_txt}，AI 允许正常趋势跟踪仓位。"
+        mkt_en = f"Market is in a constructive '{regime_key}' regime led by {leaders_txt}; trend allocation is active."
+    else:
+        mkt_cn = f"当前市场处于「{regime_label_cn}」阶段（强势观察标的：{leaders_txt}），AI 采取高换手过滤与防守倍率 {rec_hv_scale:.2f}×。"
+        mkt_en = f"Market is in '{regime_key}' regime (leaders: {leaders_txt}); turnover filtering and {rec_hv_scale:.2f}x guard active."
+
+    blend_note_cn = (
+        "由于当前全池信噪比偏弱，动态引擎已将 CTA 精英注入收缩至 0%（宁缺毋滥）并把算力倒灌给探索池"
+        if blend_pct == 0
+        else f"精英置信度 {conf_pct}%，动态向 CTA 注入 {blend_pct}% 精英权重"
+    )
+    blend_note_en = (
+        "weak pool SNR triggered 0% CTA elite blend (shrinkage guard) and shifted compute into exploration"
+        if blend_pct == 0
+        else f"elite confidence {conf_pct}%, dynamically blending {blend_pct}% into CTA"
+    )
+    prot_cn = f"；同时为 {prot_cnt} 条异体制防守/趋势槽因子开启防误杀保底" if prot_cnt > 0 else ""
+    prot_en = f"; {prot_cnt} off-regime reserve factor(s) protected from whipsaw pruning" if prot_cnt > 0 else ""
+    asym_cn = (
+        f"动态不公平调度（{panel_n} 标的联合体检）淘汰 {pruned_cnt} 个劣质/冗余因子（0% 算力），"
+        f"将 {alloc.get('elite_pct', 65):.0f}% 算力倾斜给 {len(elites)} 位正交精英（{elite_names_cn}），"
+        f"{blend_note_cn}{prot_cn}。"
+    )
+    asym_en = (
+        f"Dynamic asymmetric scheduler ({panel_n}-asset panel audit) pruned {pruned_cnt} weak/redundant factors (0% budget), "
+        f"tilted {alloc.get('elite_pct', 65):.0f}% budget to {len(elites)} Elite factors ({elite_names_en}); "
+        f"{blend_note_en}{prot_en}."
+    )
+
+    if delta_st == "stale_window":
+        inc_cn = "防空转门控生效：距上轮新增真实 K 线不足 4 根且市场体制未变，AI 自动冻结代数与孵化，避免重复咀嚼同一段历史导致过拟合。"
+        inc_en = "Data-delta guard active: <4 new bars and unchanged regime; generation & incubation paused to prevent adaptive data-reuse overfitting."
+    elif newly:
+        inc_names = "、".join(str(x.get("name_cn") or x.get("id")) for x in newly[:2])
+        inc_cn = f"本轮 AI 围绕时空近期度/集中度/Carry 逻辑新孵化了 {len(newly)} 条正交因子（{inc_names}），已通过零未来函数与 PSI 安检并进入挑战池。"
+        inc_en = f"AI incubated {len(newly)} new orthogonal factor(s) passing zero-lookahead & PSI checks into Challenger tier."
+    else:
+        inc_cn = "本轮候选因子池覆盖充分，AI 保持对现有挑战者队列的折扣 UCB 80/20 盲测优胜劣汰，杜绝盲目刷参数。"
+        inc_en = "Factor pool is well-covered; AI continues disciplined discounted-UCB 80/20 testing without blind grid-searching."
+
+    if synthetic_data:
+        cust_cn = "当前为合成演示数据，AI 仅做逻辑演练（严禁晋级冠军或影响模拟/实盘）；同步真实 DuckDB 数据后即可开启 24h 真实自进化。"
+        cust_en = "Running on synthetic demo data (promotion locked). Sync real DuckDB data to enable live-grade 24h shadow evolution."
+    elif passed_oos_gate:
+        sync_tag_cn = "并已自动热同步至模拟盘影跑继续前向验毒" if shadow_synced else "已具备推送模拟盘影跑资格"
+        cust_cn = f"优胜策略「{cta_recipe_cn}」通过 20% 样本外盲测（OOS 收益 {cta_oos_ret_pct:+.2f}% · 夏普 {cta_oos_sharpe:.2f}），{sync_tag_cn}；实盘仍严格保持人工审批锁。"
+        cust_en = f"Winner '{cta_recipe_cn}' cleared 20% OOS gate (Ret {cta_oos_ret_pct:+.2f}%, Sharpe {cta_oos_sharpe:.2f}); live execution stays human-gated."
+    else:
+        cust_cn = f"最优方案「{cta_recipe_cn}」尚未全部通过 20% 盲测硬线（OOS 夏普 {cta_oos_sharpe:.2f}），AI 已拦截晋级并继续在后台 24h 进化筛选，不拿本金冒险。"
+        cust_en = f"Top candidate '{cta_recipe_cn}' did not clear 20% OOS gate (Sharpe {cta_oos_sharpe:.2f}); AI blocked promotion and continues 24h search."
+
+    return {
+        "headline_cn": f"AI 24h 托管结论：淘汰 {pruned_cnt} 劣质因子 · 权重倾斜 {elite_names_cn}",
+        "headline_en": f"AI 24h Custody: Pruned {pruned_cnt} weak factors · Concentrated into {elite_names_en}",
+        "bullets_cn": [mkt_cn, asym_cn, inc_cn, cust_cn],
+        "bullets_en": [mkt_en, asym_en, inc_en, cust_en],
+    }

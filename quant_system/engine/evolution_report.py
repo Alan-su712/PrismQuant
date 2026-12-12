@@ -219,7 +219,7 @@ def _summarize_genome_payload(raw: dict, source_path: Path) -> dict:
     return {
         "initialized": True,
         "source_path": str(source_path),
-        "experimental_mode": str(tel.get("experimental_mode") or raw.get("experimental_mode") or "csevo"),
+        "experimental_mode": str(tel.get("experimental_mode") or raw.get("experimental_mode") or "off"),
         "as_of_date": tel.get("as_of_date") or raw.get("last_processed_date"),
         "generation": generation,
         "total_culled": total_culled,
@@ -257,7 +257,7 @@ def _load_self_evolving_genome(ledger_path: Path, genome_path: Path | None = Non
     return {
         "initialized": False,
         "source_path": None,
-        "experimental_mode": "csevo",
+        "experimental_mode": "off",
         "as_of_date": None,
         "generation": 0,
         "total_culled": 0,

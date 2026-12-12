@@ -138,10 +138,10 @@ def cmd_health() -> int:
         line(good, f"渠道 [{v_meta['label']}]：{vres.get('message')}")
         ok_all &= good
 
-    # 2. AI 模型网关检查（0 Token 费用）
+    # 2. LLM大模型网关检查（0 Token 费用）
     p_meta = LLM_PROVIDER_PRESETS.get(rt_cfg.llm_provider, LLM_PROVIDER_PRESETS["deepseek"])
     if not rt_cfg.llm_enabled:
-        line(True, "AI 模型网关：已在操作台中设为关闭（纯量化规则模式运行）")
+        line(True, "LLM大模型网关：已在操作台中设为关闭（纯量化规则模式运行）")
     elif rt_cfg.llm_provider == "deepseek":
         key = api_key()
         if not key:
@@ -160,13 +160,13 @@ def cmd_health() -> int:
                 line(False, f"DeepSeek 连接失败：{type(error).__name__}")
                 ok_all = False
     elif not p_meta.get("requires_key", True):
-        line(True, f"AI 模型网关 [{p_meta['label']}]：免密钥本地模式（模型 {rt_cfg.resolved_llm_model()}）")
+        line(True, f"LLM大模型网关 [{p_meta['label']}]：免密钥本地模式（模型 {rt_cfg.resolved_llm_model()}）")
     else:
         sec_info = get_secret_masked(str(p_meta.get("secret_name") or ""), env_var=str(p_meta.get("env_var") or "") or None)
         good_llm = bool(sec_info.get("configured"))
         line(
             good_llm,
-            f"AI 模型网关 [{p_meta['label']}]："
+            f"LLM大模型网关 [{p_meta['label']}]："
             + (f"密钥已就绪 ({sec_info.get('masked')}) · 模型 {rt_cfg.resolved_llm_model()}" if good_llm else "尚未配置 API Key"),
         )
         ok_all &= good_llm
@@ -352,8 +352,8 @@ def main(argv: list[str] | None = None) -> int:
             import schwab.client  # noqa: F401
         except Exception:  # noqa: BLE001
             pass
-    parser = argparse.ArgumentParser(prog="pquant", description="PrismQuant v0.20.1 Developer Quant CLI")
-    parser.add_argument("--version", action="version", version="%(prog)s 0.20.1")
+    parser = argparse.ArgumentParser(prog="pquant", description="PrismQuant v0.30.0 Developer Quant CLI")
+    parser.add_argument("--version", action="version", version="%(prog)s 0.30.0")
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_console = sub.add_parser("console", help="Launch PrismQuant Developer Quant CLI (REPL / Live TUI / Trilingual)")
@@ -417,6 +417,13 @@ def main(argv: list[str] | None = None) -> int:
     p_svc.add_argument("--tail", type=int, default=60, help="logs 动作显示末尾行数（默认 60）")
     p_svc.add_argument("--force", action="store_true", help="stop 时强制结束（Windows taskkill /F）")
     p_svc.add_argument("--json", action="store_true", help="以 JSON 输出")
+
+    p_sched = sub.add_parser("scheduler", help="EDFS 事件驱动漏斗证伪调度器（status / tick / reset）")
+    p_sched.add_argument("action", choices=("status", "tick", "reset"), help="status=查看状态与熔断配额, tick=单步驱动, reset=人工备注解除熔断")
+    p_sched.add_argument("--policy", default=None, help="自定义 scheduler_policy.yaml 路径")
+    p_sched.add_argument("--dry-run", action="store_true", help="tick 时仅定级不执行漏斗")
+    p_sched.add_argument("--note", default="", help="reset 解熔断时必填的人工审计备注")
+    p_sched.add_argument("--json", action="store_true", help="以 JSON 输出")
 
     p_soak = sub.add_parser("soak", help="纸交易 soak 证据收集与评估（实盘上线门禁）")
     p_soak.add_argument("action", choices=("collect", "status"), help="collect=记录当日证据, status=评估累计证据")
@@ -503,6 +510,24 @@ def main(argv: list[str] | None = None) -> int:
     p_cp.add_argument("--interval", type=int, default=30, help="扫描与盯市周期秒数（默认 30 秒）")
     p_cp.add_argument("--once", action="store_true", help="仅执行一个完整周期后退出")
 
+    p_perp = sub.add_parser("perp", help="加密衍生品 Alpha-X 工具（scan / alpha-x / drift / carry / pit / audit）")
+    p_perp.add_argument("action", choices=["scan", "alpha-x", "drift", "carry", "pit", "audit"], help="子命令：scan / alpha-x / drift / carry / pit / audit")
+    p_perp.add_argument("--pool", default="", help="scan 子池（crypto_major / tradfi_perps / binance_alpha）")
+    p_perp.add_argument("--symbol", default="BTCUSDT", help="audit 目标合约（默认 BTCUSDT）")
+    p_perp.add_argument("--refresh", action="store_true", help="drift 强制重算而非读本地缓存")
+    p_perp.add_argument("--json", action="store_true", help="输出原始 JSON")
+
+    p_pred = sub.add_parser("predict", help="预测市场三支柱工具（scan / arb / deribit / gates / ledger）")
+    p_pred.add_argument("action", choices=["scan", "arb", "deribit", "gates", "ledger"], help="子命令：scan / arb / deribit / gates / ledger")
+    p_pred.add_argument("--refresh", action="store_true", help="arb / deribit 强制实时扫描而非读本地缓存")
+    p_pred.add_argument("--llm", action="store_true", help="scan 启用 LLM大模型辅助校准")
+    p_pred.add_argument("--json", action="store_true", help="输出原始 JSON")
+
+    p_surv = sub.add_parser("survival", help="生存优先 · 容错边际评分与前向静默观察期管理")
+    p_surv.add_argument("action", nargs="?", choices=["status", "observe", "clear"], default="status", help="status=查看容错评分 | observe=开启静默观察期 | clear=清除")
+    p_surv.add_argument("--days", type=int, default=14, help="observe 静默观察天数（1-90，默认 14）")
+    p_surv.add_argument("--json", action="store_true", help="输出原始 JSON")
+
     p_vault = sub.add_parser("vault", help="管理零信任实盘安全金库（状态查看 / 立即封存清零 / 销毁重置）")
     p_vault.add_argument(
         "--action",
@@ -547,19 +572,22 @@ def main(argv: list[str] | None = None) -> int:
     p_plug.add_argument("--payload", default="{}", help="sandbox: 方法入参 JSON（对象）")
     p_plug.add_argument("--timeout", type=float, default=5.0, help="sandbox: 单次调用超时秒数")
 
-    p_agent = sub.add_parser("agent", help="一键导出主流 AI Coding Agent 的 MCP 配置与通用 SKILL.md")
+    p_agent = sub.add_parser("agent", help="一键导出 13 款主流 LLM大模型 Agent 的 MCP 配置与通用 SKILL.md")
     p_agent.add_argument("action", choices=["init"], help="init=导出 MCP 配置与 SKILL.md")
     p_agent.add_argument(
         "--client",
         choices=[
             "all",
+            "antigravity",
             "claude-code",
             "cursor",
-            "opencode",
-            "antigravity",
             "codex",
+            "opencode",
+            "openclaw",
+            "hermes",
             "pi",
             "deepseek-harness",
+            "zcode",
             "workbuddy",
             "qoder",
             "kimi-code",
@@ -1410,6 +1438,67 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print(f"❌ 发布清单校验失败：{res.get('reason')} {res.get('error') or ''}".strip())
         return 0 if res.get("ok") else 2
+    if cmd == "scheduler":
+        from quant_system.research_os.edfs import create_default_edfs_scheduler
+
+        sched = create_default_edfs_scheduler(policy_path=args.policy)
+        if args.action == "status":
+            st = sched.get_status()
+            if args.json:
+                print(json.dumps(st, ensure_ascii=False, indent=2))
+            else:
+                print(
+                    f"EDFS [{st['state']}] · mode={st['mode']} · idle_polling={st['allow_idle_polling']} "
+                    f"· L1 today={st['daily_l1_trials']}/{st['max_daily_l1_trials']} "
+                    f"· tokens={st['daily_tokens']}/{st['max_daily_tokens']} "
+                    f"· cumulative_effective_N={st['cumulative_effective_n']:.2f}"
+                )
+            return 0
+        if args.action == "tick":
+            out = sched.tick(dry_run=bool(args.dry_run))
+            if args.json:
+                print(json.dumps(out, ensure_ascii=False, indent=2, default=str))
+            else:
+                print(f"EDFS tick -> action={out.get('action')} · state={out.get('state')} · records={len(out.get('records') or [])}")
+            return 0 if out.get("ok") else 2
+        if args.action == "reset":
+            note = str(args.note or "").strip()
+            if not note:
+                print("reset 需要通过 --note 提供非空人工审计备注")
+                return 2
+            sched.reset_breaker(operator_note=note)
+            print(f"EDFS breaker reset -> state={sched.state.value} (note={note})")
+            return 0
+    if cmd == "perp":
+        from quant_system.cli.console import QuantDeveloperConsole
+
+        cli_c = QuantDeveloperConsole(use_rich=False)
+        p_args = [args.action]
+        if args.action == "scan" and args.pool:
+            p_args.append(args.pool)
+        elif args.action == "audit" and args.symbol:
+            p_args.append(args.symbol)
+        if args.refresh:
+            p_args.append("--refresh")
+        return cli_c._cmd_perp(p_args, bool(args.json))
+    if cmd == "predict":
+        from quant_system.cli.console import QuantDeveloperConsole
+
+        cli_c = QuantDeveloperConsole(use_rich=False)
+        p_args = [args.action]
+        if args.refresh:
+            p_args.append("--refresh")
+        if args.llm:
+            p_args.append("--llm")
+        return cli_c._cmd_predict(p_args, bool(args.json))
+    if cmd == "survival":
+        from quant_system.cli.console import QuantDeveloperConsole
+
+        cli_c = QuantDeveloperConsole(use_rich=False)
+        s_args = [args.action]
+        if args.action == "observe":
+            s_args.append(str(args.days))
+        return cli_c._cmd_survival(s_args, bool(args.json))
     return 2
 
 

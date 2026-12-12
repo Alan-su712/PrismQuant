@@ -1,13 +1,13 @@
-"""实验室硬核纯数学风控叠加层（将全仓前沿数学成果以严格因果、零过拟合方式嫁接回 Pure-Math CTA 主引擎）。
+"""纯数学风控叠加层（将只读统计与微结构风控阀以严格因果、零过拟合方式嫁接回 Pure-Math CTA 主引擎）。
 
 设计红线：
 1. 只做「只读风控降仓 / 防踩踏拦截 / 个股黑天鹅折扣」，绝不篡改 CTA 的核心多空选股方向；
 2. 全链路严格因果、零外网阻塞、容错降级（任何依赖数据缺失或过期均安全回退为 1.0x 放行）；
-3. 四大护城河阀门：
-   - Valve 1（美股 + 加密共享）：RMT 随机矩阵 Marchenko-Pastur 去噪 × SPD Fisher-Rao 测地距离体制漂移阀；
-   - Valve 2（美股专属）：十维数学流形危机预警阀（直连 evolved_genome.json 的 Hawkes η / Wasserstein / TDA H1 / Koopman 遥测）；
+3. 四大风控阀门：
+   - Valve 1（美股 + 加密共享）：RMT 随机矩阵 Marchenko-Pastur 去噪 × 协方差体制漂移阀；
+   - Valve 2（美股专属）：可选遥测危机预警阀（若存在本地遥测文件则只读校验，缺失时安全回退 1.0x）；
    - Valve 3（美股专属）：OPRA 期权做市商 Gamma Exposure (GEX) 负伽马防御 + SEC 8-K 重大公告个股折扣；
-   - Valve 4（加密专属）：PrismChronos 贝叶斯强平级联势能场「超临界雪崩反挡车拦截」。
+   - Valve 4（加密专属）：PrismChronos 强平级联势能场「超临界雪崩反挡车拦截」。
 """
 
 from __future__ import annotations
@@ -154,7 +154,7 @@ def evaluate_manifold_crisis_valve(
     max_age_days: int = 10,
     now: datetime | None = None,
 ) -> dict[str, Any]:
-    """Valve 2（美股专属）：读取十维数学流形每日收盘演进遥测（Hawkes / Wasserstein / TDA / Koopman）。"""
+    """Valve 2（美股专属）：可选只读收盘危机遥测阀（缺失或过期时安全回退 1.0x）。"""
     default_out = {
         "active": False,
         "de_risk_multiplier": 1.0,
@@ -286,7 +286,7 @@ def apply_tradfi_lab_risk_overlay(
     options_snapshots_dir: Path | None = None,
     now: datetime | None = None,
 ) -> tuple[dict[str, float], dict[str, Any]]:
-    """合成美股三大纯数学风控阀（RMT × 十维流形 × OPRA GEX/8-K），并将减仓敞口转入 SHY 防御。"""
+    """合成美股三大纯数学风控阀（RMT × 可选收盘遥测 × OPRA GEX/8-K），并将减仓敞口转入 SHY 防御。"""
     if not raw_weights:
         return {"SHY": 1.0}, {"combined_multiplier": 0.0}
 

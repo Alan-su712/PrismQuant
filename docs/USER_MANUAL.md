@@ -1,4 +1,4 @@
-# PrismQuant `v0.20.1` 命令行与操作使用手册 (User & CLI Manual)
+# PrismQuant `v0.30.0` 命令行与操作使用手册 (User & CLI Manual)
 
 > 本项目已全面采用标准跨平台命令行接口（CLI `pquant console`）与本地网页控制台（Android 16 Material You / 经典双风格），不再依赖 `.bat` 批处理脚本；支持一键导入自定义 / 第三方 `.py` 策略（`strategy import <file.py>`，强制 AST 沙箱与防未来函数安检）。  
 > 所有命令均可在项目根目录下的 **PowerShell / CMD / Bash / Zsh** 直接执行。  
@@ -121,13 +121,13 @@ prismquant health
 
 ## 七、本地 AI Agent 与 10 客户端 STDIO MCP 集成
 
-PrismQuant 内置标准 STDIO MCP Server，支持一键为全部 **10 大本地 AI 客户端**（`claude-code`、`cursor`、`opencode`、`antigravity`、`codex`、`pi`、`deepseek-harness`、`workbuddy`、`qoder`、`kimi-code`）导出 MCP 配置文件与通用 `SKILL.md`（详见 [`docs/AGENT_INTEGRATION_ZH.md`](AGENT_INTEGRATION_ZH.md)）：
+PrismQuant 内置标准 STDIO MCP Server，支持一键为全部 **11 大本地 AI 客户端**（`claude-code`、`cursor`、`opencode`、`antigravity`、`codex`、`pi`、`deepseek-harness`、`workbuddy`、`qoder`、`kimi-code`、`zcode`）导出 MCP 配置文件与通用 `SKILL.md`（详见 [`docs/AGENT_INTEGRATION_ZH.md`](AGENT_INTEGRATION_ZH.md)）：
 
 | 功能 | 标准 CLI 命令 | 说明 |
 | :--- | :--- | :--- |
 | **启动只读 STDIO MCP Server（默认）** | `prismquant mcp` | 默认 Tier-0 严格只读，零实盘发单权限 |
 | **启动含模拟盘调参的 MCP Server** | `prismquant mcp --allow-paper-write` | 解锁 Tier-1 非实盘参数热调与插件启停（实盘仍仅限提案或急停） |
-| **一键导出全部 10 客户端配置 + `SKILL.md`** | `prismquant agent init --client all` | 输出至 `.prismquant/agents/`（含 WorkBuddy / 阿里 Qoder / Kimi Code 等 10 家） |
+| **一键导出全部 11 客户端配置 + `SKILL.md`** | `prismquant agent init --client all` | 输出至 `.prismquant/agents/`（含 WorkBuddy / 阿里 Qoder / Kimi Code / Z Code Agents 等 11 家） |
 | **导出单个指定客户端配置** | `prismquant agent init --client workbuddy` | `--client` 可选 `claude-code`、`cursor`、`opencode`、`antigravity`、`codex`、`pi`、`deepseek-harness`、`workbuddy`、`qoder`、`kimi-code` |
 
 ---

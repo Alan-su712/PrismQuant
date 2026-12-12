@@ -147,8 +147,8 @@ def _read_json(path: Path) -> dict | None:
         return None
 
 
-def _read_json_cached(path: Path) -> dict | None:
-    """按 (mtime_ns, size) 线程安全缓存大 JSON 文件读取，避免 5 秒轮询重复解析与 Windows 写锁竞争。"""
+def _read_json_cached_ro(path: Path) -> dict | None:
+    """只读零拷贝 JSON 缓存（按 mtime_ns + size 失效），免除状态聚合路径上的重复 deepcopy 开销。"""
     try:
         st = path.stat()
     except OSError:
@@ -158,14 +158,20 @@ def _read_json_cached(path: Path) -> dict | None:
     with _CACHE_LOCK:
         cached = _JSON_FILE_CACHE.get(path)
         if cached is not None and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
-            return deepcopy(cached[2])
+            return cached[2]
     data = _read_json(path)
     if data is not None:
         with _CACHE_LOCK:
             if len(_JSON_FILE_CACHE) > 32:
                 _JSON_FILE_CACHE.clear()
-            _JSON_FILE_CACHE[path] = (st.st_mtime_ns, st.st_size, deepcopy(data))
+            _JSON_FILE_CACHE[path] = (st.st_mtime_ns, st.st_size, data)
     return data
+
+
+def _read_json_cached(path: Path) -> dict | None:
+    """按 (mtime_ns, size) 线程安全缓存大 JSON 文件读取，避免 5 秒轮询重复解析与 Windows 写锁竞争。"""
+    ro = _read_json_cached_ro(path)
+    return deepcopy(ro) if ro is not None else None
 
 
 def _latest_options_summary(options_dir: Path) -> dict | None:
@@ -184,7 +190,7 @@ def _latest_options_summary(options_dir: Path) -> dict | None:
     with _CACHE_LOCK:
         cached = _OPTIONS_SUMMARY_CACHE.get(sig)
         if cached is not None:
-            return deepcopy(cached)
+            return {**cached, "symbols": [dict(r) for r in (cached.get("symbols") or [])]}
 
     import pandas as pd
     from quant_system.options.schwab_chain import summarize_surface
@@ -369,8 +375,8 @@ def _system_info(
 
     return {
         "brand_name": "PrismQuant",
-        "version": "0.20.1",
-        "version_display": "v0.20.1",
+        "version": "0.30.0",
+        "version_display": "v0.30.0",
         "ui_mode": rt_cfg.ui_mode,
         "language": rt_cfg.language,
         "dashboard_poll_seconds": rt_cfg.dashboard_poll_seconds,
@@ -799,8 +805,9 @@ def build_status_payload(
     )
 
     journal = Journal(eff_logs_dir)
-    status_data = _read_json(eff_status_path)
-    paper_ledger = _read_json(eff_paper_ledger_path)
+    _raw_st = _read_json_cached_ro(eff_status_path)
+    status_data = dict(_raw_st) if isinstance(_raw_st, dict) else None
+    paper_ledger = _read_json_cached_ro(eff_paper_ledger_path)
 
     # 严格域防污过滤：传统金融域 (schwab/ibkr) 绝不向前端透出任何加密交易对 (USDT/USDC/BUSD)
     if rt_cfg.active_domain == "tradfi" and isinstance(status_data, dict):
@@ -908,7 +915,7 @@ def build_status_payload(
         if risk_radar_path is not None
         else radar_path_for_venue(rt_cfg.venue)
     )
-    raw_radar = _read_json(eff_radar_path)
+    raw_radar = _read_json_cached_ro(eff_radar_path)
     if risk_radar_path is None and isinstance(raw_radar, dict):
         r_venue = str(raw_radar.get("venue") or "schwab").strip().lower()
         if r_venue != rt_cfg.venue:
@@ -970,14 +977,14 @@ def build_status_payload(
         "system": sys_info,
         "status": status_data,
         "paper_ledger": paper_ledger,
-        "live_ledger": _read_json(eff_live_ledger_path),
-        "paper_validation": _read_json(Path(validation_path or PAPER_VALIDATION_PATH)),
+        "live_ledger": _read_json_cached_ro(eff_live_ledger_path),
+        "paper_validation": _read_json_cached_ro(Path(validation_path or PAPER_VALIDATION_PATH)),
         "kill_switch": is_kill_switch_active(kill_switch_path or KILL_SWITCH_PATH),
         "events": merged_events,
         "risk_radar": raw_radar,
-        "h19_watchlist": _read_json(Path(h19_watchlist_path or H19_WATCHLIST_PATH)),
+        "h19_watchlist": _read_json_cached_ro(Path(h19_watchlist_path or H19_WATCHLIST_PATH)),
         "options_snapshots": _latest_options_summary(eff_options_dir),
-        "evolution_report": _read_json(Path(evolution_report_path or EVOLUTION_REPORT_PATH)),
+        "evolution_report": _read_json_cached_ro(Path(evolution_report_path or EVOLUTION_REPORT_PATH)),
         "calm_bull_turbo": calm_bull_turbo,
         "experimental_v45": experimental_v45,
         "curves": curves,

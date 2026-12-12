@@ -376,6 +376,7 @@ class ConvexityExecutionFSM:
         asset_class: str = "CRYPTO_PERP",
         max_tradfi_slots: int | None = None,
         maker_entry: bool | None = None,
+        funding_interval_sec: int = 28_800,
         now: datetime | None = None,
     ) -> dict[str, Any]:
         """校验 7 道风控与 MIN_NOTIONAL，采用 Maker 限价省费开仓。"""
@@ -624,7 +625,9 @@ class ConvexityExecutionFSM:
             "unrealized_pnl_usd": 0.0,
             "roe_pct": 0.0,
             "opened_utc": ts,
-            "last_funding_slot": int(ref_now.timestamp()) // 28_800,
+            "funding_interval_sec": int(funding_interval_sec) if int(funding_interval_sec or 0) in {3600, 7200, 14400, 28800} else 28_800,
+            "last_funding_slot": int(ref_now.timestamp()) // (int(funding_interval_sec) if int(funding_interval_sec or 0) in {3600, 7200, 14400, 28800} else 28_800),
+            "last_funding_ts": int(ref_now.timestamp()),
             "entry_fee_mode": "MAKER" if use_maker_in else "TAKER",
             "rationale": sig.rationale,
         }
@@ -639,12 +642,13 @@ class ConvexityExecutionFSM:
         atr_pcts: dict[str, float] | None = None,
         *,
         funding_rates_pct: dict[str, float] | None = None,
+        funding_intervals_sec: dict[str, int] | None = None,
         now: datetime | None = None,
     ) -> list[dict[str, Any]]:
-        """状态机演进：8h 资金费结算 -> 强平 -> 服务端止损 -> 1.2R 提保本 -> 2.2R 减仓 40% + ATR 追踪。"""
+        """状态机演进：按真实周期(1h/4h/8h)资金费结算 -> 强平 -> 服务端止损 -> 1.2R 提保本 -> 2.2R 减仓 40% + ATR 追踪。"""
         ref_now = now or datetime.now(timezone.utc)
         ts = ref_now.astimezone(timezone.utc).isoformat(timespec="seconds")
-        cur_funding_slot = int(ref_now.timestamp()) // 28_800
+        now_epoch = int(ref_now.timestamp())
         events: list[dict[str, Any]] = []
         positions = self.state.get("positions") or {}
 
@@ -655,37 +659,55 @@ class ConvexityExecutionFSM:
                 continue
             side = str(pos["side"]).upper()
 
-            # 0) 永续合约每 8 小时 (00:00 / 08:00 / 16:00 UTC) 幂等资金费率结算
+            # 0) 永续合约按各标的真实结算周期 (1h/2h/4h/8h，默认 8h) 幂等资金费率结算
+            raw_iv = (funding_intervals_sec or {}).get(sym) or pos.get("funding_interval_sec") or 28_800
+            iv_sec = int(raw_iv) if int(raw_iv) in {3600, 7200, 14400, 28800} else 28_800
+            old_iv = int(pos.get("funding_interval_sec") or 28_800)
+            if old_iv not in {3600, 7200, 14400, 28800}:
+                old_iv = 28_800
+            cur_funding_slot = now_epoch // iv_sec
             prev_slot = pos.get("last_funding_slot")
             if prev_slot is None:
+                pos["funding_interval_sec"] = iv_sec
                 pos["last_funding_slot"] = cur_funding_slot
-            elif cur_funding_slot > int(prev_slot):
-                if funding_rates_pct and sym in funding_rates_pct:
-                    slots_passed = min(3, cur_funding_slot - int(prev_slot))
-                    pos["last_funding_slot"] = cur_funding_slot
-                    rate_dec = float(funding_rates_pct.get(sym) or 0.0) / 100.0
-                    if abs(rate_dec) > 1e-9:
-                        cur_notional = float(pos["quantity"]) * px
-                        f_cash = (
-                            (-cur_notional * rate_dec * slots_passed)
-                            if side == "LONG"
-                            else (cur_notional * rate_dec * slots_passed)
-                        )
-                        self.state["wallet_balance_usd"] = round(
-                            max(0.0, float(self.state["wallet_balance_usd"]) + f_cash), 4
-                        )
-                        self.state["funding_net_usd"] = round(
-                            float(self.state.get("funding_net_usd") or 0.0) + f_cash, 4
-                        )
-                        self.state["realized_pnl_usd"] = round(
-                            float(self.state.get("realized_pnl_usd") or 0.0) + f_cash, 4
-                        )
-                        events.append({
-                            "event": "FUNDING_SETTLED",
-                            "symbol": sym,
-                            "funding_usd": round(f_cash, 4),
-                            "slots": slots_passed,
-                        })
+                pos["last_funding_ts"] = now_epoch
+            else:
+                if iv_sec != old_iv:
+                    anchor_ts = int(pos.get("last_funding_ts") or (int(prev_slot) * old_iv))
+                    prev_slot = anchor_ts // iv_sec
+                    pos["funding_interval_sec"] = iv_sec
+                    pos["last_funding_slot"] = prev_slot
+                if cur_funding_slot > int(prev_slot):
+                    if funding_rates_pct and sym in funding_rates_pct:
+                        max_slots = max(3, min(12, int(28_800 // iv_sec) * 3))
+                        slots_passed = min(max_slots, cur_funding_slot - int(prev_slot))
+                        pos["funding_interval_sec"] = iv_sec
+                        pos["last_funding_slot"] = cur_funding_slot
+                        pos["last_funding_ts"] = cur_funding_slot * iv_sec
+                        rate_dec = float(funding_rates_pct.get(sym) or 0.0) / 100.0
+                        if abs(rate_dec) > 1e-9:
+                            cur_notional = float(pos["quantity"]) * px
+                            f_cash = (
+                                (-cur_notional * rate_dec * slots_passed)
+                                if side == "LONG"
+                                else (cur_notional * rate_dec * slots_passed)
+                            )
+                            self.state["wallet_balance_usd"] = round(
+                                max(0.0, float(self.state["wallet_balance_usd"]) + f_cash), 4
+                            )
+                            self.state["funding_net_usd"] = round(
+                                float(self.state.get("funding_net_usd") or 0.0) + f_cash, 4
+                            )
+                            self.state["realized_pnl_usd"] = round(
+                                float(self.state.get("realized_pnl_usd") or 0.0) + f_cash, 4
+                            )
+                            events.append({
+                                "event": "FUNDING_SETTLED",
+                                "symbol": sym,
+                                "funding_usd": round(f_cash, 4),
+                                "slots": slots_passed,
+                                "funding_interval_sec": iv_sec,
+                            })
 
             entry = float(pos["entry_price"])
             r_unit = max(1e-9, float(pos["r_unit_price"]))

@@ -480,7 +480,7 @@ class ConfigAndControlCommandsMixin:
                     st = ks.get("masked") or self._t("Missing", "未配置")
                 rows.append([mark + pid, pm["default_model"] or self._t("Custom", "自定义"), st, llm_label(pid, pm["label"], self.lang)])
             self.out_table(
-                self._t("8 AI Model Gateway Presets (2026-11 Official Models)", "八大 AI 模型网关预设（2026-11 官方模型）"),
+                self._t("8 LLM Gateway Presets (2026-11 Official Models)", "八大 LLM大模型网关预设（2026-11 官方模型）"),
                 [self._t("Provider", "厂商 ID"), self._t("Default Model", "默认模型"), self._t("Key Status", "密钥状态"), self._t("Name", "名称")],
                 rows,
             )
@@ -496,8 +496,8 @@ class ConfigAndControlCommandsMixin:
             rec_hint = f" · 2026: {', '.join(rec[:3])}" if rec else ""
             self.out(
                 self._t(
-                    f"✓ AI gateway switched to `{pid}`{rec_hint}. Run `guide {pid}` or `llm model` to pick a model.",
-                    f"✓ AI 模型网关已切换为 `{pid}`{rec_hint}。输入 `guide {pid}` 看教程或 `llm model` 选模型。",
+                    f"✓ LLM gateway switched to `{pid}`{rec_hint}. Run `guide {pid}` or `llm model` to pick a model.",
+                    f"✓ LLM大模型网关已切换为 `{pid}`{rec_hint}。输入 `guide {pid}` 看教程或 `llm model` 选模型。",
                 ),
                 style="green",
             )
@@ -531,8 +531,8 @@ class ConfigAndControlCommandsMixin:
             apply_settings_update({"config": {"llm_enabled": sub == "on"}}, config_path=self.config_path, secrets_path=self.secrets_path)
             self.out(
                 self._t(
-                    f"✓ AI risk-light filter {'ENABLED' if sub == 'on' else 'DISABLED (pure quant rules, $0 token spend)'}.",
-                    f"✓ AI 风险灯已{'启用' if sub == 'on' else '关闭（纯量化规则零费用运行）'}。",
+                    f"✓ LLM risk-light filter {'ENABLED' if sub == 'on' else 'DISABLED (pure quant rules, $0 token spend)'}.",
+                    f"✓ LLM大模型风险灯已{'启用' if sub == 'on' else '关闭（纯量化规则零费用运行）'}。",
                 ),
                 style="green",
             )
@@ -1154,7 +1154,7 @@ class ConfigAndControlCommandsMixin:
         return 0
 
     def _cmd_agent(self, args: list[str], as_json: bool) -> int:
-        """Inspect and export all 10 local AI Agent STDIO MCP client configs + SKILL.md."""
+        """Inspect and export all 13 local LLM Agent STDIO MCP client configs + SKILL.md."""
         from quant_system.agent_bridge.skill_exporter import SUPPORTED_CLIENTS, build_client_config, export_agent_configs
         from quant_system.dashboard.routes_agent_harness import _CLIENT_METADATA, _detect_local_client
 
@@ -1178,7 +1178,7 @@ class ConfigAndControlCommandsMixin:
             self.out(
                 self._t(
                     f"✓ Exported {len(res['clients'])} MCP client config(s) + SKILL.md to {res['output_dir']}",
-                    f"✓ 已导出 {len(res['clients'])} 款本地 AI Agent MCP 配置与 SKILL.md 至 {res['output_dir']}",
+                    f"✓ 已导出 {len(res['clients'])} 款本地 LLM大模型 Agent MCP 配置与 SKILL.md 至 {res['output_dir']}",
                 ),
                 style="green",
             )
@@ -1208,14 +1208,14 @@ class ConfigAndControlCommandsMixin:
             for it in items
         ]
         self.out_table(
-            self._t(f"Local AI Agent STDIO MCP Hub ({len(items)} Clients)", f"本地 AI Agent STDIO MCP 共驾中心（共 {len(items)} 端）"),
+            self._t(f"Local LLM Agent STDIO MCP Hub ({len(items)} Clients)", f"本地 LLM大模型 Agent STDIO MCP 共驾中心（共 {len(items)} 端）"),
             ["Client ID", self._t("Name", "客户端名称"), self._t("Config File", "配置文件"), self._t("Status", "状态")],
             rows,
         )
         self.out(
             self._t(
-                "Tip: `agent init all` (export all 10 clients + SKILL.md) | `agent init workbuddy|qoder|kimi-code`",
-                "提示：`agent init all`（一键导出全部 10 端配置与 SKILL.md）| `agent init workbuddy|qoder|kimi-code`",
+                "Tip: `agent init all` (export all 13 clients + SKILL.md) | `agent init openclaw|hermes|zcode|workbuddy|qoder|kimi-code`",
+                "提示：`agent init all`（一键导出全部 13 端配置与 SKILL.md）| `agent init openclaw|hermes|zcode|workbuddy|qoder|kimi-code`",
             ),
             style="bright_black",
         )
@@ -1452,10 +1452,10 @@ class ConfigAndControlCommandsMixin:
 
         if target in {"all", "llm"}:
             providers = list(LLM_PROVIDER_PRESETS.keys())
-            self.out(self._t("\n--- Setup Wizard 4/5: AI Model Gateway ---", "\n--- 引导 4/5：配置 AI 模型网关 ---"))
+            self.out(self._t("\n--- Setup Wizard 4/5: LLM Model Gateway ---", "\n--- 引导 4/5：配置 LLM大模型网关 ---"))
             for idx, pid in enumerate(providers, 1):
                 self.out(f"  [{idx}] {pid} — {llm_label(pid, LLM_PROVIDER_PRESETS[pid]['label'], self.lang)}")
-            raw_p = self.input_fn(self._t(f"Select AI provider [1-{len(providers)}, Enter to skip]: ", f"选择 AI 厂商编号 [1-{len(providers)}，回车跳过]：")).strip()
+            raw_p = self.input_fn(self._t(f"Select LLM provider [1-{len(providers)}, Enter to skip]: ", f"选择 LLM大模型厂商编号 [1-{len(providers)}，回车跳过]：")).strip()
             if raw_p.isdigit() and 1 <= int(raw_p) <= len(providers):
                 pid = providers[int(raw_p) - 1]
                 self._cmd_guide([pid], False)
@@ -1473,7 +1473,7 @@ class ConfigAndControlCommandsMixin:
                     config_path=self.config_path,
                     secrets_path=self.secrets_path,
                 )
-                self.out(self._t(f"✓ AI gateway saved as {pid} ({model}).", f"✓ AI 网关已保存为 {pid} ({model})。"), style="green")
+                self.out(self._t(f"✓ LLM gateway saved as {pid} ({model}).", f"✓ LLM大模型网关已保存为 {pid} ({model})。"), style="green")
 
         if target in {"all", "cta"}:
             self.out(self._t("\n--- Setup Wizard 5/5: First CTA Strategy & Quant Handbook ---", "\n--- 引导 5/5：创建首个 CTA 趋势策略 ---"))
@@ -1503,13 +1503,13 @@ class ConfigAndControlCommandsMixin:
             ),
             [
                 f"{self._t('Active Venue', '当前激活渠道')} : {venue_label(cfg.venue, VENUE_PRESETS[cfg.venue]['label'], self.lang)}",
-                f"{self._t('AI Gateway', '当前 AI 网关')} : {llm_label(cfg.llm_provider, LLM_PROVIDER_PRESETS[cfg.llm_provider]['label'], self.lang)} ({cfg.resolved_llm_model()})",
+                f"{self._t('LLM Gateway', '当前 LLM大模型网关')} : {llm_label(cfg.llm_provider, LLM_PROVIDER_PRESETS[cfg.llm_provider]['label'], self.lang)} ({cfg.resolved_llm_model()})",
                 f"{self._t('Strategy', '当前运行策略')}     : {cfg.strategy_mode} · {self._t('Kill', '急停')}={self._t('ACTIVE', '已激活') if kill_on else self._t('OK', '正常')}",
                 "------------------------------------------------------",
                 self._t("  [1] Broker / Spot Crypto Setup Wizard & Guide", "  [1] 券商 / 加密交易所接入引导与配置（含教程）"),
-                self._t("  [2] AI Model Gateway Setup (DeepSeek V4.1 / GPT-6 / Claude 5.5 / Ollama)", "  [2] AI 模型网关配置（DeepSeek V4.1 / GPT-6 / Claude 5.5 / Ollama）"),
+                self._t("  [2] LLM Model Gateway Setup (DeepSeek V4.1 / GPT-6 / Claude 5.5 / Ollama)", "  [2] LLM大模型网关配置（DeepSeek V4.1 / GPT-6 / Claude 5.5 / Ollama）"),
                 self._t("  [3] Inspect Live Account, Positions & Preflight Doctor", "  [3] 查看实时账户、持仓与零费用自检"),
-                self._t("  [4] Test Venue & AI Connectivity ($0 Read-Only)", "  [4] 测试当前渠道与 AI 连通性（$0 只读）"),
+                self._t("  [4] Test Venue & LLM Connectivity ($0 Read-Only)", "  [4] 测试当前渠道与 LLM大模型连通性（$0 只读）"),
                 self._t("  [5] Toggle Emergency Kill-Switch (KILL_SWITCH)", "  [5] 切换紧急停止开关（KILL_SWITCH）"),
                 self._t("  [lang] Switch Language (en / zh-CN / zh-TW)", "  [lang] 切换界面语言（en / zh-CN / zh-TW）"),
                 self._t("  [pro] Switch to Pro Mode", "  [pro] 切换到【专业模式】"),

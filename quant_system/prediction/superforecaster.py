@@ -237,6 +237,81 @@ def _llm_superforecast_blind(
         return None
 
 
+def audit_market_clause_with_llm(
+    market: dict[str, Any],
+    *,
+    use_llm: bool = False,
+    runtime_config_path: Path | None = None,
+    secrets_path: Path | None = None,
+) -> dict[str, Any]:
+    """合约条款与预言机规则风险审核器（LLM 仅审自然语言条款歧义与争议隐患，严禁干预方向概率）。"""
+    from quant_system.prediction.risk_gates import audit_rule_and_oracle_risk
+
+    base = audit_rule_and_oracle_risk(market)
+    base_tier = str(base.get("tier") or "LOW").strip().upper()
+    base_reasons = list(base.get("reasons") or [])
+    result: dict[str, Any] = {
+        **base,
+        "risk_tier": base_tier,
+        "ambiguity_flags": list(base_reasons),
+        "audit_source": "DETERMINISTIC_RULES",
+        "llm_note": "",
+    }
+    if not use_llm:
+        return result
+    try:
+        from quant_system.llm.provider_gateway import call_chat_completion, resolve_llm_runtime
+
+        rt = load_runtime_config(runtime_config_path)
+        if not rt.llm_enabled:
+            return result
+        resolved = resolve_llm_runtime(cfg=rt, secrets_path=secrets_path)
+        if not resolved.get("ready"):
+            return result
+
+        prompt = (
+            "你是预测市场合规与预言机条款风控官。请只审查下方事件合约条款是否存在"
+            "【主观裁决措辞、单一新闻媒体依赖、未明确截止时间戳、盘前/盘中口径混淆或社区争议】风险。\n"
+            "严禁预测涨跌或输出任何赔率数字！\n"
+            f"问题：{str(market.get('question') or '')[:200]}\n"
+            f"预言机来源：{str(market.get('resolutionSource') or market.get('resolution_source') or '')[:120]}\n"
+            f"规则描述：{str(market.get('description') or market.get('rules') or '')[:500]}\n"
+            "严格只输出一行 JSON：\n"
+            '{"clause_risk": "LOW|MEDIUM|HIGH", "ambiguity_flags": ["短标签"], "note": "<=40字风险说明"}'
+        )
+        res = call_chat_completion(
+            messages=[{"role": "user", "content": prompt}],
+            cfg=rt,
+            secrets_path=secrets_path,
+            max_tokens=220,
+            temperature=0.05,
+        )
+        txt = str(res.get("content") or "").strip()
+        if "{" in txt and "}" in txt:
+            txt = txt[txt.find("{") : txt.rfind("}") + 1]
+        data = json.loads(txt)
+        if isinstance(data, dict):
+            llm_tier = str(data.get("clause_risk") or "LOW").strip().upper()
+            tier_rank = {"LOW": 0, "MEDIUM": 1, "HIGH": 2, "BLOCKED": 3}
+            cur_rank = tier_rank.get(str(result.get("tier") or result.get("risk_tier") or "LOW").upper(), 0)
+            new_rank = tier_rank.get(llm_tier, 0)
+            if new_rank > cur_rank:
+                result["tier"] = llm_tier
+                result["risk_tier"] = llm_tier
+                if llm_tier in {"HIGH", "BLOCKED"}:
+                    result["passed"] = False
+                    result["dispute_haircut_prob"] = max(float(result.get("dispute_haircut_prob") or 0.0), 0.12)
+            extra_flags = [str(f)[:32] for f in (data.get("ambiguity_flags") or []) if str(f).strip()]
+            merged_flags = list(dict.fromkeys(list(result.get("reasons") or []) + extra_flags))
+            result["reasons"] = merged_flags
+            result["ambiguity_flags"] = merged_flags
+            result["llm_note"] = str(data.get("note") or "")[:120]
+            result["audit_source"] = "LLM_CLAUSE_AUDITOR"
+    except Exception:  # noqa: BLE001
+        pass
+    return result
+
+
 def polymarket_dynamic_taker_fee_prob(price_prob: float) -> float:
     """Polymarket 5m/15m 加密快盘动态 Taker 费率模型：50/50 附近最高 (~0.50%)，高确定性区间显著降低。"""
     p = max(0.01, min(0.99, float(price_prob)))
@@ -535,10 +610,12 @@ def evaluate_prediction_market(
             btc_lead_z=btc_z_lead,
         )
 
-    llm_res = (
-        _llm_superforecast_blind(market, runtime_config_path=runtime_config_path, secrets_path=secrets_path)
-        if (use_llm and short_priced is None)
-        else None
+    # LLM 仅承担自然语言条款与预言机歧义审核，方向性概率彻底收归数学定价与客观贝叶斯先验
+    clause_audit = audit_market_clause_with_llm(
+        market,
+        use_llm=bool(use_llm and short_priced is None),
+        runtime_config_path=runtime_config_path,
+        secrets_path=secrets_path,
     )
     if short_priced is not None:
         from quant_system.prediction.crypto_short_pricer import apply_online_bayesian_calibration
@@ -595,15 +672,6 @@ def evaluate_prediction_market(
             "calibration_pool_weight": round(float(online_pool_weight), 2),
             "cross_breadth": cross_breadth or {},
         }
-    elif llm_res is not None:
-        blind_p0 = llm_res["blind_prior"]
-        raw_p = llm_res["calibrated_prob_yes"]
-        calibrated_yes = round(max(0.02, min(0.98, 0.75 * raw_p + 0.25 * m_yes)), 4)
-        pro_case = llm_res["pro_case"] or "LLM 正方支持事件落地"
-        con_case = llm_res["con_case"] or "LLM 反方警示时间窗口阻力"
-        question_zh = llm_res["question_zh"] or fallback_q_zh
-        summary_zh = llm_res["summary_zh"] or fallback_sum_zh
-        model_src = llm_res["source"]
     else:
         blind_p0, prior_note = _deterministic_blind_prior(market)
         question_zh = fallback_q_zh
@@ -619,7 +687,7 @@ def evaluate_prediction_market(
         calibrated_yes = round(max(0.02, min(0.98, w_prior * blind_p0 + (1.0 - w_prior) * m_yes + longshot_correction)), 4)
         pro_case = prior_note
         con_case = f"市场隐含概率 {m_yes*100:.1f}% · 价差摩擦 {spread*100:.1f}%"
-        model_src = "BAYES_QUANT_FALLBACK"
+        model_src = "BAYES_QUANT_ONLY"
 
     calibrated_no = round(1.0 - calibrated_yes, 4)
 
@@ -719,6 +787,14 @@ def evaluate_prediction_market(
             action = "PASS"
             kelly_w = 0.0
 
+    # 条款与预言机硬拦截：存在 HIGH/BLOCKED 争议风险或模糊裁决表述时强制禁止下单
+    audit_tier = str(clause_audit.get("tier") or clause_audit.get("risk_tier") or "LOW").upper()
+    if (not bool(clause_audit.get("passed", True))) or audit_tier in {"HIGH", "BLOCKED"}:
+        action = "PASS"
+        kelly_w = 0.0
+        flags_s = ",".join(str(x) for x in (clause_audit.get("reasons") or clause_audit.get("ambiguity_flags") or [])[:3])
+        con_case = f"[条款风控拦截 {audit_tier}] {flags_s or '预言机裁决风险'}"
+
     suggested_stake_usd = round(max(0.0, float(bankroll_usd)) * kelly_w, 2)
     return {
         **market,
@@ -751,6 +827,8 @@ def evaluate_prediction_market(
         "jury_verdict": jury_verdict,
         "pro_case": pro_case,
         "con_case": con_case,
+        "rule_risk_tier": str(clause_audit.get("tier") or clause_audit.get("risk_tier") or "LOW"),
+        "clause_audit": clause_audit,
         "model_source": model_src,
     }
 

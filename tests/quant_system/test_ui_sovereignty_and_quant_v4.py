@@ -39,7 +39,7 @@ def test_dashboard_zero_emoji_and_fixed_scroll_ledger() -> None:
 
 
 def test_open_source_sovereignty_custom_caps_and_kelly() -> None:
-    """解除家长式硬上限：用户可自由配置单笔下注、凯利比例、资金上限与交易所合规杠杆。"""
+    """用户可自由配置单笔下注、凯利比例与资金上限，逐仓高倍杠杆硬顶安全收紧至 30x。"""
     cfg = UserRuntimeConfig.from_dict({
         "live_tradfi_capital_cap_usd": 250_000.0,
         "futures_live_capital_cap_usd": 120_000.0,
@@ -51,7 +51,7 @@ def test_open_source_sovereignty_custom_caps_and_kelly() -> None:
     })
     assert cfg.live_tradfi_capital_cap_usd == 250_000.0
     assert cfg.futures_live_capital_cap_usd == 120_000.0
-    assert cfg.futures_leverage == 75
+    assert cfg.futures_leverage == 30
     assert cfg.futures_max_risk_per_trade_pct == 8.0
     assert cfg.prediction_max_stake_usd == 500.0
     assert cfg.prediction_kelly_fraction == 0.85

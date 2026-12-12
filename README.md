@@ -4,17 +4,17 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/banner_dark.svg" />
     <source media="(prefers-color-scheme: light)" srcset="docs/assets/banner_light.svg" />
-    <img src="docs/assets/banner_light.svg" width="100%" alt="PrismQuant · Lumen OS 1.0" />
+    <img src="docs/assets/banner_light.svg" width="100%" alt="PrismQuant · Lumen OS 1.5" />
   </picture>
 </p>
 
-# PrismQuant · Lumen OS 1.0
+# PrismQuant · Lumen OS 1.5
 
 ### Evidence-First, Local-First Quantitative Research & Execution OS
 
 **An open-source quant OS that publishes its own `0/35` failed hypotheses, `7,977` logged research trials, and Ed25519-signed falsification evidence.**
 
-A [PRISM Studio](https://github.com/prismquant-studio) project · Powered by **Lumen OS 1.0** · Zero cloud custody · Zero API keys required to verify
+A [PRISM Studio](https://github.com/prismquant-studio) project · Powered by **Lumen OS 1.5** · Zero cloud custody · Zero API keys required to verify
 
 **English** · [简体中文](README_ZH_CN.md) · [繁體中文](README_ZH_TW.md) · [日本語](README_JA.md) · [한국어](README_KO.md) · [Deutsch](README_DE.md) · [Français](README_FR.md) · [Español](README_ES.md)
 
@@ -23,7 +23,7 @@ A [PRISM Studio](https://github.com/prismquant-studio) project · Powered by **L
 [![Falsification Ledger: 0/35 Passed](https://img.shields.io/badge/Falsification%20Ledger-0%2F35%20Survived-E11D48.svg)](docs/CLAIMS.md)
 [![Supply Chain: Ed25519 Signed](https://img.shields.io/badge/Releases-Ed25519%20Signed-10B981.svg)](docs/RELEASE_SIGNING.md)
 [![i18n: 8 Languages Web & CLI](https://img.shields.io/badge/i18n-8%20Languages%20(Web%20%26%20CLI)-6366F1.svg)](docs/BEGINNER_TUTORIAL_EN.md)
-[![AI Agents: MCP + 10 Clients](https://img.shields.io/badge/AI%20Agents-MCP%20%C2%B7%2010%20Clients-7C3AED.svg)](docs/AGENT_INTEGRATION.md)
+[![LLM Agents: MCP + 13 Clients](https://img.shields.io/badge/LLM%20Agents-MCP%20%C2%B7%2013%20Clients-7C3AED.svg)](docs/AGENT_INTEGRATION.md)
 [![H1-H35 Archive: 35 Sanitized Strategies](https://img.shields.io/badge/H1--H35%20Archive-35%20Strategies%20Open-F59E0B.svg)](https://github.com/Alan-su712/PrismQuant-H1-H35-Archive)
 
 [60s Zero-Key Evidence](#60-second-zero-key-evidence-chain) · [H1–H35 Source Archive](https://github.com/Alan-su712/PrismQuant-H1-H35-Archive) · [Reproducibility Matrix](#public-vs-private-reproducibility-matrix) · [Architecture](#system-architecture) · [Core Capabilities](#core-capabilities) · [Quick Start](#quick-start) · [Claims Ledger](docs/CLAIMS.md) · [Documentation](#documentation)
@@ -64,7 +64,7 @@ pip install prismquant-os
 # 2. Export the interactive 0/35 Evidence & Falsification Ledger + seed local offline demo warehouse
 pquant evidence --html evidence.html
 pquant data init --demo --market all && pquant dashboard --port 8770
-# Open http://127.0.0.1:8770/ (Lumen OS 1.0) and http://127.0.0.1:8770/evidence (0/35 Ledger)
+# Open http://127.0.0.1:8770/ (Lumen OS 1.5) and http://127.0.0.1:8770/evidence (0/35 Ledger)
 
 # 3. Optional (from cloned source): verify math operators, PitGate(lag>=1), DSR collapse (99.5% -> 10.5%) & queue fills (~3s)
 python examples/quickstart_demo.py
@@ -72,17 +72,17 @@ python examples/quickstart_demo.py
 
 ---
 
-## Interface Preview (Lumen OS · v0.20.1)
+## Interface Preview (Lumen OS · v0.30.0)
 
-Sanitized showcase screenshots of **PrismQuant v0.20.1** (zero-config paper-mode demonstration fixtures for visual layout preview only — **not live trading returns**; see the `0/35` falsification ledger below):
+Sanitized showcase screenshots of **PrismQuant v0.30.0** (zero-config paper-mode demonstration fixtures for visual layout preview only — **not live trading returns**; see the `0/35` falsification ledger below):
 
 | 3D Optical Prism Zero-Trust Login Portal (Material You · EN) | Dark Material You · US Equities Overview, Indices & 12-Sector Heatmap (EN) |
 | :---: | :---: |
-| <img src="docs/assets/preview_v020_login_3d_prism.png" alt="PrismQuant v0.20.1 3D Optical Prism Zero-Trust Login Portal" width="100%" /> | <img src="docs/assets/preview_v020_overview_dark_en.png" alt="PrismQuant v0.20.1 Material You US Equities Overview with 12-Sector Heatmap" width="100%" /> |
+| <img src="docs/assets/preview_v020_login_3d_prism.png" alt="PrismQuant v0.30.0 3D Optical Prism Zero-Trust Login Portal" width="100%" /> | <img src="docs/assets/preview_v020_overview_dark_en.png" alt="PrismQuant v0.30.0 Material You US Equities Overview with 12-Sector Heatmap" width="100%" /> |
 | **Standalone 3×2 Full-Symmetry 6-Layer Risk Command Center (`Risk Center` · EN)** | **Research Desk · 12-KPI Matrix & Custom-Date Fast Backtest (`Stage A vs Stage B` · EN)** |
-| <img src="docs/assets/preview_v020_risk_center.png" alt="PrismQuant v0.20.1 Standalone 6-Layer Risk Center" width="100%" /> | <img src="docs/assets/preview_v020_fast_backtest.png" alt="PrismQuant v0.20.1 Two-Stage Fast Backtest and 12-KPI Strip" width="100%" /> |
+| <img src="docs/assets/preview_v020_risk_center.png" alt="PrismQuant v0.30.0 Standalone 6-Layer Risk Center" width="100%" /> | <img src="docs/assets/preview_v020_fast_backtest.png" alt="PrismQuant v0.30.0 Two-Stage Fast Backtest and 12-KPI Strip" width="100%" /> |
 | **Settings · Custom / Third-Party `.py` Strategy Plugins (AST Sandbox · EN)** | **5-Step Interactive Onboarding Wizard · Zero-API Sandbox & CTA Setup (EN)** |
-| <img src="docs/assets/preview_v020_custom_strategy_settings.png" alt="PrismQuant v0.20.1 Custom Python Strategy Plugins with AST Sandbox" width="100%" /> | <img src="docs/assets/preview_v020_onboarding_wizard.png" alt="PrismQuant v0.20.1 5-Step Interactive Onboarding Wizard" width="100%" /> |
+| <img src="docs/assets/preview_v020_custom_strategy_settings.png" alt="PrismQuant v0.30.0 Custom Python Strategy Plugins with AST Sandbox" width="100%" /> | <img src="docs/assets/preview_v020_onboarding_wizard.png" alt="PrismQuant v0.30.0 5-Step Interactive Onboarding Wizard" width="100%" /> |
 
 ---
 
@@ -98,7 +98,7 @@ We explicitly separate what any reader can reproduce offline right now from hist
 | **920+ Regression Suite, Module Contracts & Release Audit** | **YES (CI)** | `pytest tests -q && pquant release-audit --json` | Hermetic cross-platform CI (Ubuntu/Windows × Python 3.11/3.12) |
 | **H1–H35 Historical US Equity & Options Re-Runs (2010–2024)** | **Code: Public / Raw Data: Private** | [**`PrismQuant-H1-H35-Archive`**](https://github.com/Alan-su712/PrismQuant-H1-H35-Archive) · [`docs/research/STRATEGY_LIBRARY.md`](docs/research/STRATEGY_LIBRARY.md) | All 35 strategy/audit scripts & configs are open in the dedicated archive repo; raw PIT price/SEC/options datasets are excluded due to license & size |
 
-> **What We Do NOT Claim**: No guaranteed returns or investment advice; backtests do not predict live PnL; v0.20.1 is **research & paper ready** (live trading stays disabled by default behind multi-layer safety gates); demo data is synthetic and never promoted to live proposals.
+> **What We Do NOT Claim**: No guaranteed returns or investment advice; backtests do not predict live PnL; v0.30.0 is **research & paper ready** (live trading stays disabled by default behind multi-layer safety gates); demo data is synthetic and never promoted to live proposals.
 
 ---
 
@@ -112,10 +112,10 @@ It unifies the five pillars of systematic trading inside one cohesive local engi
 | :--- | :--- |
 | **Markets** | US Equities & ETFs (Schwab / IBKR / Alpaca / Tradier), 24/7 Crypto Perpetuals (Binance / Bybit / OKX / etc.), On-Chain Prediction Markets (Polymarket Route A) |
 | **Decision × Execution** | **Pure-Math CTA × Alpha-X v3** (`1h/4h/1d` soft multi-horizon trend + cross-sectional momentum + Bybit/OKX real Funding/OI + Ledoit-Wolf QP + Volatility Targeting) × **`ConvexityExecutionFSM`** (Maker 0.02% entry + server ATR stops + post-breakeven `+1.80R` winner pyramiding + trailing profit lock) |
-| **Research OS** | **Lumen OS 1.0**: local DuckDB L2/L3 warehouse, 2×6 12-KPI telemetry strip, Point-in-Time anti-lookahead guard, safe AST factor lab, tick Footprint, strictly causal 4-State HMM, hard-locked 80/20 OOS, custom date range & accelerated two-stage Fast Backtest (`Stage A vs Stage B`), and multi-fold Walk-Forward |
+| **Research OS** | **Lumen OS 1.5**: local DuckDB L2/L3 warehouse, 2×6 12-KPI telemetry strip, Point-in-Time anti-lookahead guard, safe AST factor lab, tick Footprint, strictly causal 4-State HMM, hard-locked 80/20 OOS, custom date range & accelerated two-stage Fast Backtest (`Stage A vs Stage B`), and multi-fold Walk-Forward |
 | **8-Language UI & CLI** | Instant zero-reload switching across **8 languages** (ZH-CN, ZH-TW, EN, JA, KO, DE, FR, ES) in both Web & CLI, **Dual UI Design Style Switcher** (**Android 16 Material You · M3 Expressive** default ↔ **Classic Aurora Glass**, persisted across tabs), first-run **5-Step Interactive Onboarding Wizard** (Zero-API Sandbox vs. Broker & Live API), embedded Quant Beginner Handbook, and per-tab venue isolation |
 | **Security & Ops** | **PrismVault** (scrypt + AES-256-GCM + TOTP + HMAC audit chain), **Optional Local Admin Account & Login Lock** (zero-login default on localhost; one-click scrypt + `HttpOnly` session cookie + brute-force lockout), **3×2 Full-Symmetry 6-Layer Risk Command Center**, isolated subprocess plugin sandbox, global `KILL_SWITCH`, M1 multi-service supervisor, M3 30-day paper soak & go-live readiness gate |
-| **AI Co-Piloting** | Native **STDIO MCP Server** (one-click setup for **10 local AI clients** including Claude Code, Cursor, Codex, OpenCode, Antigravity, Pi, DeepSeek Harness, WorkBuddy, Alibaba Qoder & Kimi Code) + read-only AI research dispatcher; **LLMs have zero access to live order routing** |
+| **AI Co-Piloting** | Native **STDIO MCP Server** (one-click setup for **11 local AI clients** including Claude Code, Cursor, Codex, OpenCode, Antigravity, Pi, DeepSeek Harness, WorkBuddy, Alibaba Qoder, Kimi Code & Z Code Agents) + EDFS event-driven AI research dispatcher; **LLMs have zero access to live order routing** |
 
 ---
 
@@ -157,9 +157,9 @@ flowchart TB
     end
 
     subgraph L5["5. Interactive Surfaces & Read-Only AI Co-Piloting"]
-        WEB["Web Dashboard :8770 · Lumen OS 1.0<br/>M3 Expressive / Aurora Glass · 5-Step Onboarding · Optional Admin Lock · 6-Layer Risk Center"]
+        WEB["Web Dashboard :8770 · Lumen OS 1.5<br/>M3 Expressive / Aurora Glass · 5-Step Onboarding · Optional Admin Lock · 6-Layer Risk Center"]
         TERM["Independent Trading Terminal<br/>Schwab 23H Extended Quotes · L2/L1 Book · 1-Click Fast Live + 4-Layer Hard Gate"]
-        MCP["Native STDIO MCP Server + Read-Only AI Research Dispatcher<br/>10 Local AI Clients · Zero Order-Routing Privilege"]
+        MCP["Native STDIO MCP Server + EDFS AI Research Dispatcher<br/>11 Local AI Clients · Zero Order-Routing Privilege"]
         WEB & TERM <--> FSM
         MCP -. Read-Only Audit / Research / Ops .-> L2
     end
@@ -175,26 +175,28 @@ flowchart TB
 
 ## Core Capabilities
 
-### 1. Lumen OS: Five Research Labs Built Beyond "Naked OHLCV"
+### 1. Lumen OS 1.5: Irregular Dynamic Unfair LLM Scheduling (`EDFS`) & Five Research Labs
+- **Flagship Innovation — Irregular Dynamic Unfair LLM Scheduling (`EDFS: Event-Driven Falsification Scheduler`)**: Eliminates wasteful 24/7 polling on static history and adaptive-tuning overfitting via **Zero Idle Polling** (`PAPER_DRIFT / DATA_INGESTED / REGIME_SHIFT / ALPHA_DECAY / MANUAL_HYPOTHESIS` event state machine) + **Reverse-Biased 4-Stage Unfair Funnel** (L0/L1 kill 85–90% of weak ideas at **0 LLM tokens**, directing **85% of frontier LLM compute** strictly toward delisted-inclusive PIT / `2×` slippage / cross-market red-team torture on the Top 5% survivors) + **Append-Only Unbiased Denominator Ledger** (`L0=0.0`, `L1+=1.0`, adaptive mutation `1.5×` penalty) + **4 Hard Circuit Breakers & `2025+` Holdout Air-Gap Lock** (`pquant scheduler status|tick|reset`).
+- **Project Razor (`剃刀计划`) Performance Architecture**: Warm `GET /` latency cut **16.6× (`28.3ms → 1.70ms`)**, HTTP/1.1 `Keep-Alive`, 1-year `immutable` caching on fingerprinted static assets, cross-second `304 Not Modified` (0 bytes) on `/api/status`, `document.hidden` tab throttling, hidden-domain DOM pruning, and **0ms memory / ~10ms disk-snapshot** crypto pool switching with frosted-glass loading veils.
 - **Overview — Cross-Sectional & Momentum Race**: Evaluates 6 core factors (`CSMOM`, `TSMOM`, `OFI-Mom`, `OI-FR`, `Resid-Mom`, `Micro-Pulse`) across a hard-locked **80% In-Sample / 20% Out-of-Sample** split with 5-quintile equity curves and rolling RankIC.
 - **Features — Live Tick Footprint & Leak-Free Screening**: Aggregates real taker flow and price duration to measure `VAL / POC / VAH` value-area migration and stop-sweep absorption; enforces `TimeSeriesSplit + Embargo + Fold-Only Standardization` for OOS permutation importance and PDPs.
 - **Factor Lab — Safe AST Formula Sandbox**: Zero-`eval` AST evaluator producing a **0–100 Result Compass**, 8 core metrics (including autocorrelation-adjusted `Neff t-stat`), a multi-factor collinearity matrix (`|r| ≥ 0.70`), and persistent `Saved Runs`.
 - **Regime — Strictly Causal 4-State HMM**: Fits parameters inside the training window only and runs pure forward filtering $P(S_t \mid X_{1:t})$ across **Trend Up / Trend Down / Range / High Vol** with transition matrices and regime-conditional PnL attribution.
-- **Strategy — 3-Tier Risk Bridge, Accelerated Fast Backtest & CTA Strategy Guide**: Decomposes returns across `Tier 1 Raw Signal → Tier 2 Ledoit-Wolf + QP + HMM Risk Bridge → Tier 3 Net PnL after fees, impact slippage, and directional funding carry` with a **2×6 12-KPI Research OS telemetry strip**, **custom date range** & accelerated two-stage Fast Backtest (`Stage A vs Stage B`), multi-fold Walk-Forward, one-click promotion to an isolated **Forward Shadow Paper Track**, and built-in **Settings → Strategy Library CTA Strategy Guide** (Conservative / Balanced / Aggressive presets with visual `cta_profile`, `cta_lookback_days`, `cta_target_vol_pct`, `cta_rebalance_bars`, `cta_turnover_buffer`, and `cta_corr_cluster_damping` controls).
+- **Strategy — 3-Tier Risk Bridge, Accelerated Fast Backtest & CTA Strategy Guide**: Decomposes returns across `Tier 1 Raw Signal → Tier 2 Ledoit-Wolf + QP + HMM Risk Bridge → Tier 3 Net PnL after fees, impact slippage, and directional funding carry` with a **2×6 12-KPI Research OS telemetry strip**, **custom date range** & accelerated two-stage Fast Backtest (`Stage A vs Stage B`), multi-fold Walk-Forward, one-click promotion to an isolated **Forward Shadow Paper Track**, and built-in **Settings → Strategy Library CTA Strategy Guide**.
 
 ### 2. Multi-Market Engines, Risk Command Center & Independent Trading Terminal
 - **Isolated Multi-Tab Web Terminal (`http://127.0.0.1:8770/`)**: Zero-reload **8-language switching** across both Web UI and CLI (简体中文 / 繁體中文 / English / 日本語 / 한국어 / Deutsch / Français / Español), **Dual UI Design Style Switcher** in `Settings → General & Appearance` (**Android 16 Material You · M3 Expressive** default ↔ **Classic Aurora Glass**, persisted in `localStorage` across tabs), light/dark themes, first-run **5-Step Interactive Onboarding Wizard** (Launch Mode: **Zero-API Sandbox** vs. **Broker & Live API** → Optional Admin Account → Broker/AI Gateway → First CTA Strategy → Quant Beginner Handbook), embedded [`docs/QUANT_BEGINNER_GUIDE.md`](docs/QUANT_BEGINNER_GUIDE.md) in `Settings → Manuals`, and strict per-tab venue isolation (`?venue=schwab` side-by-side with `?venue=binance`).
 - **6-Layer Risk Command Center (`3×2` Full Symmetry)**: All 3 scopes (**All Markets**, **US Equities**, **Crypto Perps**) render a complete `3×2` 6-layer grid—including the **US 23H Extended-Hours Guard** in TradFi scope and **Crypto Vol, Carry & Regime Gate** in Crypto scope—paired with a full-width, zero-gap Exposure Matrix and live Interception Audit Stream.
-- **US Equities (TradFi)**: Schwab / IBKR / Alpaca / Tradier connectivity with **5×23 extended-hours session guardrails** (`pre_market` / `regular` / `after_hours` / `overnight`, hard-blocked `20:00–21:00 ET` maintenance window, limit-only enforcement, auction-buffer pause, independent spread caps, and `0.75×/0.50×` thin-liquidity entry scaling with unscaled protective exits), default `pure_math_cta` (zero hard LLM dependency, defensive `SHY` leg exempt from single-stock 2% cap), plus `broad_quant_50`, `intraday_pulse`, and Frontier Lab (10D math manifold, `SE-SymEvo`, 2008 Lehman stress sandbox).
-- **24/7 Crypto Derivatives (Crypto Omni)**: Geo-resilient `binance.vision` spot/orderflow ingestion + Bybit V5 / OKX V5 real Funding Rate & Open Interest failover; default **`low_friction_mtf_1h_v3_derivs`** (`1h/4h/1d` soft multi-horizon CTA, 12h low-friction rebalance throttling, choppy-market gate-out, Maker `0.02%` entry pricing, and post-breakeven `+1.80R` risk-free winner pyramiding); cross-symbol guarded K-line chart with locked toolbar layout, backed by the `PrismChronos` 64B fixed-record HLC WAL kernel (~3.8M write eps / ~12.7M verify eps on our dev box, reproducible via `pquant chronos-bench`).
-- **Independent Trading Terminal**: Multi-timeframe interactive charts (SMA/EMA/BOLL/VWAP/MACD/RSI), instant symbol search, live Binance public WS L2 depth10 + aggTrade stream, **Schwab 23H overnight/extended-hours live quote merging** (real-time NBBO, timestamps, and trailing 1m candle updates across pre-market, after-hours, and overnight sessions), an optional session-scoped **1-Click Fast Live Order** switch (inline confirmation to enable; skips repeated 2-step modals while keeping all 4 backend hard safety gates & single-order caps enforced, audited with `fast_order: true`), and a 4-layer live safety gate (`KILL_SWITCH` + `PrismVault` + single-order cap + exact-ticker confirmation).
-- **Prediction Markets (Route A)**: Rebuilt after empirically falsifying 5-minute Binance-vs-Polymarket arbitrage across 659 live markets; focuses on Deribit options surface pricing, zero-fee slow-event LP market making, and verified multi-leg arbitrage.
+- **US Equities (TradFi)**: Schwab / IBKR / Alpaca / Tradier connectivity with **5×23 extended-hours session guardrails** (`pre_market` / `regular` / `after_hours` / `overnight`, hard-blocked `20:00–21:00 ET` maintenance window, limit-only enforcement, auction-buffer pause, independent spread caps, and `0.75×/0.50×` thin-liquidity entry scaling with unscaled protective exits), default `pure_math_cta` (zero hard LLM dependency, defensive `SHY` leg exempt from single-stock 2% cap), plus `broad_quant_50`, `intraday_pulse`, and `alpha_stock_swing` (strictly causal pure-math baseline).
+- **24/7 Crypto Derivatives (Crypto Omni · Alpha-X Phase 0–2)**: Geo-resilient `binance.vision` ingestion + Bybit V5 / OKX V5 real Funding/OI failover; upgraded **TradingView Lightweight Charts** K-line engine; frozen paper CTA (`alpha_x_cta_v3_frozen_202612`, hard `<=3×` CTA cap), real per-symbol funding intervals (`1h/2h/4h/8h`), **Paper-vs-Backtest Drift Audit (`pquant perp drift`, auto-firing EDFS P0)**, **delisted-inclusive PIT archive & split multipliers (`pquant perp pit`)**, **zero-order Spot-Perp Carry shadow ledger (`pquant perp carry`)**, permanent removal of `40×` leverage (global cap `<=30×`, mandatory 8-language risk modal for fixed `>=5×`), and full Crypto Review & Logs parity with US Equities.
+- **Independent Trading Terminal**: Multi-timeframe interactive charts (SMA/EMA/BOLL/VWAP/MACD/RSI), instant symbol search, live Binance public WS L2 depth10 + aggTrade stream, **Schwab 23H overnight/extended-hours live quote merging**, optional session-scoped **1-Click Fast Live Order** switch, and a 4-layer live safety gate (`KILL_SWITCH` + `PrismVault` + single-order cap + exact-ticker confirmation).
+- **Prediction Markets (3-Pillar Mathematical Overhaul)**: Built around **Pillar 1 Combinatorial & Logical Constraint Arbitrage (`pquant predict arb`)**, **Pillar 2 Deribit Options Surface Implied Probability Alignment (`pquant predict deribit`)**, and **Pillar 3 CLOB 5-Layer Live Gate + Paired Brier Statistical Significance (`pquant predict gates`)**, with a Material You partitioned UI.
 
-### 3. Zero-Trust Security, Subprocess Sandbox & AI Agent Co-Piloting
+### 3. Zero-Trust Security, Subprocess Sandbox & 13-Client LLM Agent Co-Piloting
 - **PrismVault**: Local scrypt + AES-256-GCM encrypted secrets, TOTP 2FA, tamper-evident HMAC audit chain, timed auto-seal or permanent local unseal, and instant RAM key zeroization.
 - **Optional Local Admin Account & Login Lock**: Zero-friction no-login default on `localhost`, or one-click optional admin username/password lock screen (`quant_system/dashboard/auth.py`, `/api/auth/{status,setup,login,logout}`) using salted `hashlib.scrypt`, `HttpOnly; SameSite=Strict` session cookies, brute-force lockout, and a topbar quick lock button.
 - **Isolated Subprocess Plugin Sandbox (M2)**: CPython audit hooks blocking undeclared filesystem/network/subprocess access (including `os.open` write flags and symlink escapes) under least-privilege `plugin.json` manifests.
-- **Native STDIO MCP Server + 10 Local AI Clients**: `pquant agent init --client all` configures **Claude Code, Cursor, OpenCode, Antigravity, OpenAI Codex, Pi Agent, DeepSeek Harness, WorkBuddy, Alibaba Qoder, and Kimi Code** in one command (Tier-0 read-only by default).
+- **Native STDIO MCP Server + 13 Local LLM Clients**: `pquant agent init --client all` configures **Claude Code, Cursor, OpenCode, Antigravity, OpenAI Codex, OpenClaw, Hermes, Pi Agent, DeepSeek Harness, ZCode, WorkBuddy, Alibaba Qoder, and Kimi Code** in one command (Tier-0 read-only by default).
 
 ---
 
@@ -279,7 +281,7 @@ docker compose --profile paper up -d
 pquant vault --action status         # Inspect PrismVault seal status & HMAC audit chain
 pquant vault --action seal           # Seal vault, zero RAM keys & force paper mode
 pquant kill && pquant resume         # Engage / release global KILL_SWITCH
-pquant agent init --client all       # Export MCP configs & SKILL.md for all 10 local AI clients
+pquant agent init --client all       # Export MCP configs & SKILL.md for all 11 local AI clients
 pquant plugin audit                  # Audit plugin permission manifests
 pquant plugin sandbox --path plugins/example_volatility_guard --method health
 pquant channel-doctor                # Per-channel direct/proxy connectivity probe (--json)
@@ -306,7 +308,7 @@ Instead of letting an LLM hallucinate live `BUY/SELL` orders, PrismQuant flips t
 
 1. **Wire Your Local AI Coding Agent (Zero Live Order Privilege)**:
    ```bash
-   # Export native STDIO MCP config + SKILL.md for all 10 local AI clients (Claude Code, Cursor, OpenCode, Antigravity, Codex, Pi, DeepSeek Harness, WorkBuddy, Qoder & Kimi Code)
+   # Export native STDIO MCP config + SKILL.md for all 11 local AI clients (Claude Code, Cursor, OpenCode, Antigravity, Codex, Pi, DeepSeek Harness, WorkBuddy, Qoder & Kimi Code)
    pquant agent init --client all
    ```
 2. **Scaffold a Zero-Invasion Strategy or Risk Plugin** (never fork or hack core engine files):
@@ -316,7 +318,7 @@ Instead of letting an LLM hallucinate live `BUY/SELL` orders, PrismQuant flips t
    ```
 3. **Copy-Paste This Co-Piloting Prompt to Your Local AI Agent**:
    > *"Read `docs/PLUGIN_SDK.md`, `quant_system/research_os/cta_engine.py`, and `plugins/example_volatility_guard/`. Under `.prismquant/plugins/my_cta_alpha/`, implement a strictly causal, zero-lookahead multi-horizon momentum + funding-rate CTA operator, add pytest unit tests, run `pquant backtest` and `pquant plugin sandbox`, and report out-of-sample Sharpe, max drawdown, turnover drag, and overfitting diagnostics."*
-   - Tip: You can also screen raw ideas in seconds inside **Lumen OS 1.0 → Factor Lab** using zero-`eval` AST formulas (0–100 compass + collinearity matrix) before wrapping winners into a plugin.
+   - Tip: You can also screen raw ideas in seconds inside **Lumen OS 1.5 → Factor Lab** using zero-`eval` AST formulas (0–100 compass + collinearity matrix) before wrapping winners into a plugin.
 4. **Run the Three Shipyard Quality Gates**:
    ```bash
    pquant backtest --mode cta --market crypto --interval 1h --limit 2000   # Blind 80/20 OOS + realistic friction
@@ -432,15 +434,15 @@ PrismQuant focuses 100% of its engineering effort on open-API, `T+0`, two-sided 
 
 ## Honest Maturity Disclosure
 
-- **Ready for Research & Paper Trading**: PIT anti-lookahead loader, H1–H35 falsification ledger, **Lumen OS 1.0** 6-step research workbench (including 2×6 12-KPI telemetry strip, custom date range & accelerated Stage A vs Stage B Fast Backtest, 4D Factor Diagnostics, and Shadow-to-Live Candidate Queue) + DuckDB L2/L3 warehouse (with geo-resilient Bybit/OKX Funding & OI), dual-market **Pure-Math CTA × Alpha-X v3** paper engines + **Custom / Third-Party `.py` Strategy Plugins (AST security sandbox + anti-lookahead audit)** + CTA starter baseline templates, **8-language** Web/CLI terminals with **Dual UI Design Styles (Android 16 Material You / Classic Aurora Glass)**, 3D optical prism login portal with **anti-tamper seal (`AUTH_TAMPER_LOCKED`) & Authenticator TOTP reset / Factory Reset**, 5-step onboarding wizard, **3×2 full-symmetry 6-Layer Risk Command Center**, Independent Trading Terminal (with Schwab 23H extended-hours live quote merging & 1-Click Fast Live Order), PrismVault zero-trust vault, subprocess plugin sandbox, native MCP Server + **10-client** skill packs (including WorkBuddy, Alibaba Qoder & Kimi Code), Lumen OS interactive CLI (`risk/cta/strategy/agent/book/fast-backtest/auth/academy/wizard`), SQLite WAL audit event indexing, and automated Pytest regression suites.
+- **Ready for Research & Paper Trading**: PIT anti-lookahead loader, H1–H35 falsification ledger, **Lumen OS 1.5** 6-step research workbench (including 2×6 12-KPI telemetry strip, custom date range & accelerated Stage A vs Stage B Fast Backtest, 4D Factor Diagnostics, and Shadow-to-Live Candidate Queue) + DuckDB L2/L3 warehouse (with geo-resilient Bybit/OKX Funding & OI), dual-market **Pure-Math CTA × Alpha-X v3** paper engines + **Custom / Third-Party `.py` Strategy Plugins (AST security sandbox + anti-lookahead audit)** + CTA starter baseline templates, **8-language** Web/CLI terminals with **Dual UI Design Styles (Android 16 Material You / Classic Aurora Glass)**, 3D optical prism login portal with **anti-tamper seal (`AUTH_TAMPER_LOCKED`) & Authenticator TOTP reset / Factory Reset**, 5-step onboarding wizard, **3×2 full-symmetry 6-Layer Risk Command Center**, Independent Trading Terminal (with Schwab 23H extended-hours live quote merging & 1-Click Fast Live Order), PrismVault zero-trust vault, subprocess plugin sandbox, native MCP Server + **10-client** skill packs (including WorkBuddy, Alibaba Qoder & Kimi Code), Lumen OS interactive CLI (`risk/cta/strategy/agent/book/fast-backtest/auth/academy/wizard`), SQLite WAL audit event indexing, and automated Pytest regression suites.
 - **Live Execution Paths (Experimental, Off by Default)**: All live order routing stays disabled by default. Run paper forward-testing continuously for **30–90 days** (`pquant soak status`), inspect realized slippage and drawdowns, and pass `pquant go-live check` before risking real capital.
-- **Known Boundaries & Honest Venue Verification Tiers (v0.20.1)**: (1) **Tier 1 (Maintainer Live-Verified)**: **Charles Schwab**, **Binance**, and **Bybit** have been directly verified by the maintainer on real accounts. **Tier 2 (Experimental · Mock/Paper Tested Only)**: **OKX**, **IBKR**, and **Polymarket CLOB live routing** implement the official protocols and pass adversarial unit tests, but have **not yet been verified by the maintainer with real live funds** — please validate in paper/tiny size first and report any field/precision differences via GitHub Issues. **Tier 3 (Code-Locked Paper/Read-Only)**: Bitget live unlock stays blocked because withdrawal permissions cannot be verified remotely; Gate.io / KuCoin live entries stay disabled without exchange-side stops; Hyperliquid is read-only; Alpaca / Tradier default to Paper/Sandbox client-level only. (2) Binance read-only private user-data WS and periodic exchange-vs-local position reconciliation are implemented and off by default (never place orders). (3) `deploy/cloud-executor/` ships deployment templates and signed control-plane scaffolding only; no cloud daemon is shipped. (4) Without real DuckDB warehouse data, Lumen OS falls back to synthetic demo data where champion promotion and live proposals are disabled. (5) Workspace plugins under `.prismquant/plugins/` never auto-execute unless `PRISMQUANT_TRUST_USER_PLUGINS=1` is explicitly set; custom `.py` strategies in `runtime/user_strategies/` must pass mandatory AST security & anti-lookahead checks and default to `paper_only`.
+- **Known Boundaries & Honest Venue Verification Tiers (v0.30.0)**: (1) **Tier 1 (Maintainer Live-Verified)**: **Charles Schwab**, **Binance**, and **Bybit** have been directly verified by the maintainer on real accounts. **Tier 2 (Experimental · Mock/Paper Tested Only)**: **OKX**, **IBKR**, and **Polymarket CLOB live routing** implement the official protocols and pass adversarial unit tests, but have **not yet been verified by the maintainer with real live funds** — please validate in paper/tiny size first and report any field/precision differences via GitHub Issues. **Tier 3 (Code-Locked Paper/Read-Only)**: Bitget live unlock stays blocked because withdrawal permissions cannot be verified remotely; Gate.io / KuCoin live entries stay disabled without exchange-side stops; Hyperliquid is read-only; Alpaca / Tradier default to Paper/Sandbox client-level only. (2) Binance read-only private user-data WS and periodic exchange-vs-local position reconciliation are implemented and off by default (never place orders). (3) `deploy/cloud-executor/` ships deployment templates and signed control-plane scaffolding only; no cloud daemon is shipped. (4) Without real DuckDB warehouse data, Lumen OS falls back to synthetic demo data where champion promotion and live proposals are disabled. (5) Workspace plugins under `.prismquant/plugins/` never auto-execute unless `PRISMQUANT_TRUST_USER_PLUGINS=1` is explicitly set; custom `.py` strategies in `runtime/user_strategies/` must pass mandatory AST security & anti-lookahead checks and default to `paper_only`.
 
 ---
 
 ## Documentation
 
-### Core Reading Guides (v0.20.1 · Bilingual EN / ZH-CN)
+### Core Reading Guides (v0.30.0 · Bilingual EN / ZH-CN)
 
 | # | Guide | English | 中文版 | Summary |
 | :-: | :--- | :--- | :--- | :--- |

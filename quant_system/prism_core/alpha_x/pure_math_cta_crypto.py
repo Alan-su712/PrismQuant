@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import threading
@@ -47,6 +48,9 @@ from quant_system.research_os.cta_execution import (
 )
 from quant_system.research_os.data_warehouse import _enrich_crypto_derivatives_fields
 from quant_system.runtime_config import DEFAULT_CRYPTO_UNIVERSE, load_runtime_config
+
+CTA_FROZEN_VERSION = "alpha_x_cta_v3_frozen_202612"
+CTA_HARD_LEVERAGE_CAP = 3
 
 _DEFAULT_CTA_RECIPE: dict[str, Any] = {
     "id": "low_friction_mtf_1h_v3_derivs",
@@ -80,6 +84,13 @@ _INTERVAL_SECONDS = {
     "4h": 14400,
     "1d": 86400,
 }
+
+
+def compute_cta_frozen_param_hash(recipe: Mapping[str, Any] | None = None) -> str:
+    """计算冻结 CTA 策略配方的确定性指纹（用于 paper 证据期间防参数漂移审计）。"""
+    src = dict(recipe or _DEFAULT_CTA_RECIPE)
+    canonical = json.dumps(src, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:12]
 
 
 def _bars_per_year_for(interval: str) -> float:
@@ -605,6 +616,7 @@ def run_crypto_pure_math_cta_cycle(
         marks = _fetch_binance_vision_mids(list(panel.keys()))
     atr_pcts: dict[str, float] = {}
     fresh_funding_rates_pct: dict[str, float] = {}
+    fresh_funding_intervals_sec: dict[str, int] = {}
     fresh_deriv_sources: set[str] = set()
     latest_closed_ts = 0
     for sym, bars in panel.items():
@@ -617,10 +629,14 @@ def run_crypto_pure_math_cta_cycle(
             fr_val = float(last_bar.get("funding_rate") or 0.0)
             if abs(fr_val) > 1e-9:
                 fresh_funding_rates_pct[sym] = round(fr_val * 100.0, 5)
+            raw_iv = int(last_bar.get("funding_interval_sec") or 0)
+            if raw_iv in {3600, 7200, 14400, 28800}:
+                fresh_funding_intervals_sec[sym] = raw_iv
             ds = str(last_bar.get("derivs_source") or "").strip()
             if ds and ds != "none":
                 fresh_deriv_sources.add(ds)
 
+    frozen_param_hash = compute_cta_frozen_param_hash(recipe)
     atr_pcts_100 = {k: round(v * 100.0, 4) for k, v in atr_pcts.items()}
 
     # 外部行情拉取完毕后，再拿跨进程状态锁加载磁盘最新状态 → 演进 → 调仓 → 原子落盘
@@ -645,13 +661,19 @@ def run_crypto_pure_math_cta_cycle(
         last_rebal_ts = int(prev_meta.get("last_rebalance_bar_ts") or 0)
         live_funding_rates_pct: dict[str, float] = dict(prev_meta.get("live_funding_rates_pct") or {})
         live_funding_rates_pct.update(fresh_funding_rates_pct)
+        live_funding_intervals_sec: dict[str, int] = {
+            str(k): int(v) for k, v in (prev_meta.get("live_funding_intervals_sec") or {}).items()
+            if int(v or 0) in {3600, 7200, 14400, 28800}
+        }
+        live_funding_intervals_sec.update(fresh_funding_intervals_sec)
         deriv_sources_seen: set[str] = (set(prev_meta.get("derivs_sources") or []) - {"none"}) | fresh_deriv_sources
 
-        # 1) Alpha-X FSM 持仓实时盯市与 8h 真实资金费结算 / 服务端止损 / 保本 / 1.80R 赢家安全加仓 / ATR 移动止盈巡检
+        # 1) Alpha-X FSM 持仓实时盯市与按实际结算周期(1h/4h/8h)真实资金费结算 / 服务端止损 / 保本 / 1.80R 赢家安全加仓 / ATR 移动止盈巡检
         step_events = fsm.update_positions(
             marks,
             atr_pcts_100,
             funding_rates_pct=live_funding_rates_pct or None,
+            funding_intervals_sec=live_funding_intervals_sec or None,
             now=ref_now,
         )
         equity_now = max(100.0, float(fsm.state.get("equity_usd") or cap))
@@ -675,8 +697,12 @@ def run_crypto_pure_math_cta_cycle(
             next_in_min = max(0.0, (rebal_cooldown_sec - (latest_closed_ts - last_rebal_ts)) / 60.0)
             cur_meta = dict(prev_meta)
             cur_meta["recipe_id"] = recipe["id"]
+            cur_meta["frozen_strategy_version"] = CTA_FROZEN_VERSION
+            cur_meta["frozen_param_hash"] = frozen_param_hash
+            cur_meta["cta_hard_leverage_cap"] = CTA_HARD_LEVERAGE_CAP
             cur_meta["rebalance_bars"] = int(recipe["rebalance_bars"])
             cur_meta["live_funding_rates_pct"] = live_funding_rates_pct
+            cur_meta["live_funding_intervals_sec"] = live_funding_intervals_sec
             cur_meta["updated_utc"] = now_iso
             cur_meta["rebalance_skipped_cooldown"] = True
             cur_meta["next_rebalance_in_min"] = round(next_in_min, 1)
@@ -885,8 +911,8 @@ def run_crypto_pure_math_cta_cycle(
                 target_notional = round(equity_now * norm_w * gross_lev, 2)
                 if target_notional < 10.0:
                     continue
-                # 逐仓合约杠杆仅做保证金安全垫（2x~3x），把强平线推到 >30% 以外，与真实风险彻底解耦
-                iso_lev = 3 if (norm_w * gross_lev) > 0.65 else 2
+                # 逐仓合约杠杆仅做保证金安全垫（硬上限 <=3x），把强平线推到 >30% 以外，与真实风险彻底解耦
+                iso_lev = min(CTA_HARD_LEVERAGE_CAP, 3 if (norm_w * gross_lev) > 0.65 else 2)
 
                 atr_pct = float(atr_pcts.get(sym) or 0.012)
                 stop_dist = max(0.012, min(0.045, atr_pct * 2.2))
@@ -953,10 +979,12 @@ def run_crypto_pure_math_cta_cycle(
                     continue
                 pos = fsm.try_open_from_signal(
                     sig,
-                    leverage_override=iso_lev,
+                    leverage_override=min(CTA_HARD_LEVERAGE_CAP, int(iso_lev)),
                     max_risk_pct=3.5,
                     target_notional_usd=target_notional,
+                    allow_high_leverage_sandbox=False,
                     maker_entry=(off_bps > 0.0),
+                    funding_interval_sec=int(live_funding_intervals_sec.get(sym) or 28_800),
                     now=ref_now,
                 )
                 if isinstance(pos, dict) and pos.get("ok") and isinstance(pos.get("position"), dict):
@@ -993,6 +1021,9 @@ def run_crypto_pure_math_cta_cycle(
         fsm.state["last_atr_pcts"] = {k: round(v * 100.0, 3) for k, v in atr_pcts.items()}
         fsm.state["cta_meta"] = {
             "recipe_id": recipe["id"],
+            "frozen_strategy_version": CTA_FROZEN_VERSION,
+            "frozen_param_hash": frozen_param_hash,
+            "cta_hard_leverage_cap": CTA_HARD_LEVERAGE_CAP,
             "interval": interval,
             "rebalance_bars": int(recipe["rebalance_bars"]),
             "last_rebalance_bar_ts": latest_closed_ts,
@@ -1015,6 +1046,7 @@ def run_crypto_pure_math_cta_cycle(
             "pyramiding_enabled": bool(recipe.get("enable_pyramiding", True)),
             "maker_only_entry": True,
             "live_funding_rates_pct": live_funding_rates_pct,
+            "live_funding_intervals_sec": live_funding_intervals_sec,
             "vol_targeting": vol_lev_info,
             "cluster_risk_budget": live_cluster_summary,
             "orthogonal_carry": cta_res.get("orthogonal_carry_attribution") or {},

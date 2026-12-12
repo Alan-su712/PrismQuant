@@ -581,6 +581,7 @@ class PredictionAutoRunner:
         clob_health = scan_res.get("clob_health") or {"status": "UNKNOWN", "ok": False, "clob_l2_count": 0, "message": ""}
 
         entries_now: list[dict[str, Any]] = []
+        shadow_entries_now: list[dict[str, Any]] = []
         skipped_no_clob = 0
         skipped_beta_cluster = 0
         min_edge = float(rt_cfg.prediction_auto_min_edge_pct)
@@ -735,6 +736,7 @@ class PredictionAutoRunner:
                         "clob_token_id": r.get("clob_token_yes" if side_s == "YES" else "clob_token_no"),
                         "book_source": r.get("book_source"),
                         "entry_slippage_bps": r.get("entry_slippage_bps"),
+                        "strategy_pillar": "LEGACY_5M",
                         "entry_mode": "AUTO_PILOT",
                     },
                     now=ref_now,
@@ -755,6 +757,69 @@ class PredictionAutoRunner:
                         "net_edge_pct": float(r.get("net_edge_pct") or 0.0),
                         "book_source": str(r.get("book_source") or "GAMMA_FALLBACK"),
                         "beta_scale": beta_cluster_mult,
+                    })
+        elif (not allow_5m_taker) and bool(getattr(rt_cfg, "prediction_short_shadow_only", True)):
+            # 支柱 E：5m/15m 降级为零资金影子对照组（仅记录模型 vs 市场概率对照 Brier，不花费模拟盘现金）
+            shadow_seen_ids = {
+                str(x.get("market_id") or "")
+                for x in ((ledger.state.get("shadow_5m_open") or []) + (ledger.state.get("shadow_5m_settled") or []))
+                if isinstance(x, dict)
+            }
+            for r in ranked_rows:
+                if len(shadow_entries_now) >= 3:
+                    break
+                mid = str(r.get("market_id") or "")
+                if not mid or mid in blocked_ids or mid in shadow_seen_ids:
+                    continue
+                if not r.get("is_crypto_short") or not r.get("window_started", True):
+                    continue
+                sec_rem = int(r.get("seconds_to_expiry") or 0)
+                iv_sec = max(300, int(r.get("short_interval_sec") or 300))
+                max_entry_sec = min(iv_sec - 15, 840)
+                if not (40 <= sec_rem <= max_entry_sec):
+                    continue
+                act = str(r.get("action") or "PASS")
+                if act not in {"BET_YES", "BET_NO"}:
+                    continue
+                if require_clob and str(r.get("book_source") or "") != "CLOB_L2":
+                    skipped_no_clob += 1
+                    continue
+                entry_p = float(r.get("entry_price_prob") or 0.5)
+                side_s = "YES" if act == "BET_YES" else "NO"
+                cal_side = float(r.get("calibrated_prob_yes") or 0.5) if side_s == "YES" else float(r.get("calibrated_prob_no") or 0.5)
+                mid_side = (
+                    float(r.get("market_prob_yes") or entry_p)
+                    if side_s == "YES"
+                    else float(r.get("market_prob_no") or entry_p)
+                )
+                sym = str(r.get("underlying_symbol") or "").upper()
+                sh_res = ledger.record_shadow_observation(
+                    market_id=mid,
+                    question=str(r.get("question_zh") or r.get("question") or mid),
+                    side=side_s,
+                    entry_prob=entry_p,
+                    calibrated_prob_side=cal_side,
+                    mid_market_prob_side=mid_side,
+                    extra_meta={
+                        "underlying_symbol": sym,
+                        "end_date": r.get("end_date"),
+                        "event_start_utc": r.get("event_start_utc"),
+                        "outcome_yes": r.get("outcome_yes"),
+                        "outcome_no": r.get("outcome_no"),
+                        "short_interval_sec": iv_sec,
+                        "book_source": r.get("book_source"),
+                    },
+                    now=ref_now,
+                )
+                if sh_res.get("ok"):
+                    shadow_seen_ids.add(mid)
+                    shadow_entries_now.append({
+                        "market_id": mid,
+                        "symbol": sym,
+                        "side": side_s,
+                        "entry_prob": entry_p,
+                        "calibrated_prob_side": cal_side,
+                        "net_edge_pct": float(r.get("net_edge_pct") or 0.0),
                     })
 
         # 5) 汇总日志与持久化状态
@@ -831,8 +896,11 @@ class PredictionAutoRunner:
                     f"Polymarket CLOB L2 暂不可达 · 真度铁闸已暂停自动开仓（已拦 {skipped_no_clob} 笔滞后 Gamma 快照 · 持仓 {len(ledger.state.get('positions') or [])}/{max_open}）"
                 )
             elif not allow_5m_taker:
+                sh_cnt = len(ledger.state.get("shadow_5m_open") or [])
+                sh_add = len(shadow_entries_now)
+                sh_note = f" · 影子对照+{sh_add}(待结{sh_cnt})" if (sh_add > 0 or sh_cnt > 0) else ""
                 self._status["last_summary"] = (
-                    f"Route A 多支柱模式运行中（已停用 5m 负期望盲扫 · 仅盯市/官方结算/L2 观测）· "
+                    f"Route A 多支柱模式运行中（5m 零资金影子对照{sh_note}）· "
                     f"持仓 {len(ledger.state.get('positions') or [])}/{max_open} · CLOB: {scan_res.get('clob_l2_count', 0)}"
                 )
             else:
@@ -855,6 +923,7 @@ class PredictionAutoRunner:
             "brier_guard": brier_guard,
             "streak_guard": streak_guard,
             "entries": entries_now,
+            "shadow_entries": shadow_entries_now,
             "early_exits": early_exits_now,
             "settled": settled_now,
             "daily_pnl_usd": daily_pnl,

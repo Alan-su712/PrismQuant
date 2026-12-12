@@ -279,7 +279,7 @@ def register_builtin_plugins(registry: HarnessRegistry) -> None:
             name="Universal AI Agent MCP Bridge",
             version="0.11.0",
             kind=PluginKind.AGENT_CHANNEL,
-            description="Standard JSON-RPC 2.0 MCP server for Claude Code, Cursor, Codex, OpenCode, Antigravity, Pi, DeepSeek Harness, WorkBuddy, Qoder & Kimi Code",
+            description="Standard JSON-RPC 2.0 MCP server for Antigravity, Claude Code, Cursor, Codex, OpenCode, OpenClaw, Hermes, Pi, DeepSeek Harness, ZCode, WorkBuddy, Qoder & Kimi Code",
             permissions=("agent:tier0_read", "agent:tier1_paper_optin", "agent:tier2_proposal_only"),
             builtin=True,
         ),

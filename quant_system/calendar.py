@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime, time, timedelta, timezone
+from functools import lru_cache
 from zoneinfo import ZoneInfo
 
 ET = ZoneInfo("America/New_York")
@@ -58,8 +59,9 @@ def _last_weekday(year: int, month: int, weekday: int) -> date:
     return last - timedelta(days=(last.weekday() - weekday) % 7)
 
 
-def nyse_holidays(year: int) -> set[date]:
-    """返回指定年份涉及的 NYSE 法定休市日（遵循 NYSE Rule 7.2：周六元旦绝不在周五 12/31 补休）。"""
+@lru_cache(maxsize=64)
+def _nyse_holidays_cached(year: int) -> frozenset[date]:
+    """按年份缓存不可变 NYSE 休市日集合，消除高并发校验中的重复日历推算。"""
     holidays = {
         _nth_weekday(year, 1, 0, 3),    # 马丁·路德·金纪念日
         _nth_weekday(year, 2, 0, 3),    # 总统日
@@ -77,12 +79,17 @@ def nyse_holidays(year: int) -> set[date]:
         holidays.add(nyd)
     if year >= 2022:
         holidays.add(_observed(date(year, 6, 19)))  # 六月节
-    return holidays
+    return frozenset(holidays)
+
+
+def nyse_holidays(year: int) -> set[date]:
+    """返回指定年份涉及的 NYSE 法定休市日（遵循 NYSE Rule 7.2：周六元旦绝不在周五 12/31 补休）。"""
+    return set(_nyse_holidays_cached(year))
 
 
 def is_trading_day(day: date) -> bool:
     """判断是否为美股常规开市日（排除周末与 NYSE 节假日）。"""
-    return day.weekday() < 5 and day not in nyse_holidays(day.year)
+    return day.weekday() < 5 and day not in _nyse_holidays_cached(day.year)
 
 
 def is_early_close_day(day: date) -> bool:

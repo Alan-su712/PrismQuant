@@ -29,7 +29,7 @@ from quant_system.runtime_config import (
 from quant_system.secrets_store import delete_secret, get_secret_masked, set_secret
 from quant_system.strategy.registry import STRATEGY_REGISTRY, strategy_choices
 
-VERSION_DISPLAY = "v0.20.1"
+VERSION_DISPLAY = "v0.30.0"
 
 OFFICIAL_LLM_HOSTS: dict[str, frozenset[str]] = {
     "deepseek": frozenset({"api.deepseek.com"}),
@@ -425,6 +425,7 @@ def apply_settings_update(
         "language",
         "cli_language",
         "theme_pref",
+        "chart_engine",
         "dashboard_poll_seconds",
         "display_timezone",
         "compact_tables",
@@ -515,6 +516,8 @@ def apply_settings_update(
         "prediction_max_stake_usd",
         "prediction_early_tp_prob",
         "prediction_daily_loss_cap_pct",
+        "prediction_risk_free_rate_pct",
+        "prediction_short_shadow_only",
         "prediction_live_provider",
         "github_update_enabled",
         "github_update_notify",

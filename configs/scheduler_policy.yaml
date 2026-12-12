@@ -1,0 +1,72 @@
+# PrismQuant EDFS (Event-Driven Falsification Scheduler) Policy
+# 核心铁律：无新信息不唤醒 · 算力反向倾斜处决假货 · 全量无偏记账 · 四道硬熔断与双轨气隙锁
+
+scheduler:
+  mode: "event_driven_funnel"
+  allow_idle_polling: false
+  state_path: "runtime/research_os/edfs_state.json"
+
+triggers:
+  paper_drift:
+    priority: 0
+    slippage_multiplier_threshold: 1.5
+    cooldown_hours: 6
+  data_ingested:
+    priority: 1
+    require_integrity_check: true
+    cooldown_hours: 1
+  regime_shift:
+    priority: 1
+    vol_zscore_threshold: 2.0
+    corr_threshold: 0.75
+    cooldown_hours: 24
+  alpha_decay:
+    priority: 2
+    consecutive_windows: 3
+    cooldown_hours: 72
+  manual_hypothesis:
+    priority: 2
+    cooldown_hours: 0
+
+funnel_quotas:
+  L0_static_gate:
+    allow_llm: false
+    max_free_params: 4
+    timeout_sec: 2
+  L1_fast_screen:
+    allow_llm: false
+    fee_multiplier: 1.5
+    min_trades: 30
+    timeout_sec: 10
+  L2_robustness_triage:
+    allow_llm: true
+    model_tier: "fast"
+    token_share_pct: 15
+    param_perturbation_pct: 20
+  L3_redteam_torture:
+    allow_llm: true
+    model_tier: "frontier"
+    token_share_pct: 85
+    slippage_multiplier: 2.0
+    require_cross_market_blind_test: true
+
+accounting:
+  ledger_path: "research/edfs_trials.csv"
+  legacy_trials_path: "research/trials.csv"
+  append_only: true
+  weight_l0_killed: 0.0
+  weight_l1_plus: 1.0
+  adaptive_mutation_penalty: 1.5
+
+circuit_breakers:
+  max_daily_l1_trials: 50
+  max_mutation_depth: 2
+  max_daily_tokens: 5000000
+  max_consecutive_errors: 3
+  holdout_seal_after_date: "2025-01-01"
+  holdout_accessible_by_scheduler: false
+  rolling_holdout_days: 30
+  forbidden_holdout_path_markers:
+    - "holdout"
+    - "2025_sealed"
+    - "sealed_oos"

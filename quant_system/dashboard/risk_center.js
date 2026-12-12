@@ -495,7 +495,7 @@
           : `<span class="pill pill-loss">${_esc(`${l5.provider} · ${_L('未配置', 'Missing Key')}`)}</span>`));
     const l5Rows = [
       { k: _L('推理模型', 'Model'), v: String(l5.model || '--') },
-      { k: _L('本月 AI 预算消耗', 'Budget Used'), v: `$${Number(l5.spent_usd || 0).toFixed(3)} / $${Number(l5.cap_usd || 10).toFixed(0)}` },
+      { k: _L('本月 LLM大模型预算消耗', 'LLM Budget Used'), v: `$${Number(l5.spent_usd || 0).toFixed(3)} / $${Number(l5.cap_usd || 10).toFixed(0)}` },
     ];
     const l5Html = `
       <article class="card rc-layer-card">
@@ -504,7 +504,7 @@
             <span class="rc-layer-icon tone-turbo">${_layerIconSvg('l5')}</span>
             <div class="rc-layer-titles">
               <span class="rc-layer-eyebrow">LAYER 05</span>
-              <h3>${_esc(_L('AI 新闻风险红绿灯', 'AI News Risk Traffic-Light'))}</h3>
+              <h3>${_esc(_L('LLM大模型新闻风险红绿灯', 'LLM News Risk Traffic-Light'))}</h3>
             </div>
           </div>
           ${l5Badge}
@@ -522,7 +522,7 @@
           </div>
         </div>
         ${_renderListRows(l5Rows)}
-        <div class="rc-layer-foot">${_esc(_L('AI 红灯仅拦截新开仓，永不阻断保护性卖出止损。', 'AI red lights only block new entries and never block protective exits.'))}</div>
+        <div class="rc-layer-foot">${_esc(_L('LLM大模型红灯仅拦截新开仓，永不阻断保护性卖出止损。', 'LLM red lights only block new entries and never block protective exits.'))}</div>
       </article>`;
 
     // L6 金库与不可变实盘红线
@@ -562,7 +562,7 @@
           </div>
         </div>
         ${_renderListRows(l6Rows)}
-        <div class="rc-immutable-tag">${_esc(_L('不可变硬锁', 'IMMUTABLE'))} · ${_esc(_L('底层代码硬锁，前端与 AI 均无法绕过', 'Hard-coded invariant, non-bypassable by UI or AI'))}</div>
+        <div class="rc-immutable-tag">${_esc(_L('不可变硬锁', 'IMMUTABLE'))} · ${_esc(_L('底层代码硬锁，前端与 LLM大模型均无法绕过', 'Hard-coded invariant, non-bypassable by UI or LLM'))}</div>
       </article>`;
 
     return `<section class="rc-layers-grid">${l1Html}${l2Html}${l3Html}${l4Html}${l5Html}${l6Html}</section>`;
@@ -615,7 +615,7 @@
               <tr>
                 <th>${_esc(_L('标的 / 来源', 'Symbol / Src'))}</th>
                 <th>${_esc(_L('仓位占比', 'Weight'))}</th>
-                <th>${_esc(_L('AI 灯', 'AI Light'))}</th>
+                <th>${_esc(_L('LLM大模型灯', 'LLM Light'))}</th>
                 <th>${_esc(_L('风控说明', 'Risk Note'))}</th>
               </tr>
             </thead>
@@ -635,7 +635,7 @@
           <div class="rc-safe-title">${_esc(hasReset
             ? _L('当前筛选条件下暂无匹配标的', 'No symbols match the selected filter')
             : _L('零越界持仓 · 敞口处于完全安全区间', 'Zero Concentration Breaches · Portfolio Clear'))}</div>
-          <p class="rc-safe-desc">${_esc(_L('当前筛选条件下暂无持仓敞口或 AI 风险灯记录。', 'No exposures or AI risk lights match the current filter.'))}</p>
+          <p class="rc-safe-desc">${_esc(_L('当前筛选条件下暂无持仓敞口或 LLM大模型风险灯记录。', 'No exposures or LLM risk lights match the current filter.'))}</p>
           <div class="rc-safe-pills">
             <span class="pill pill-gain">${_esc(_L('0 越界持仓', '0 Breaches'))}</span>
             <span class="pill pill-info">${_esc(_L('单票上限', 'Single-name cap'))} ≤ ${maxLimit.toFixed(0)}%</span>
@@ -716,7 +716,7 @@
         <div class="card rc-panel rc-exposure-panel">
           <div class="rc-panel-head">
             <div class="rc-panel-head-copy">
-              <h3>${_esc(_L('单票敞口集中度 & AI 红绿灯矩阵', 'Exposure Concentration & AI Traffic-Light Matrix'))}</h3>
+              <h3>${_esc(_L('单票敞口集中度 & LLM大模型红绿灯矩阵', 'Exposure Concentration & LLM Traffic-Light Matrix'))}</h3>
               <p class="rc-panel-sub">${_esc(_L('单票上限', 'Single-name cap'))} ${maxLimit.toFixed(0)}% · ${_esc(_L('超限标的高亮预警', 'Breaches highlighted'))}</p>
             </div>
             <div class="rc-chips">

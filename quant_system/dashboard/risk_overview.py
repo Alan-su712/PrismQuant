@@ -398,8 +398,8 @@ def build_risk_center_payload(
             headline_cn = "嘉信 OAuth2 令牌即将到期或已失效 · 请尽快完成一键重授权以保持行情连通"
             headline_en = "Schwab OAuth2 token expiring or expired · Re-authorize to maintain live feeds"
         else:
-            headline_cn = "风控处于警戒降仓态 · 请重点核查集中度、波动率倒挂或 AI 红灯"
-            headline_en = "Risk defense elevated · Review concentration, volatility inversion, or AI red lights"
+            headline_cn = "风控处于警戒降仓态 · 请重点核查集中度、波动率倒挂或 LLM大模型红灯"
+            headline_en = "Risk defense elevated · Review concentration, volatility inversion, or LLM red lights"
     else:
         overall_level = "ok"
         headline_cn = "六层纵深风控全链路正常护航 · 所有硬红线均在安全边际内"

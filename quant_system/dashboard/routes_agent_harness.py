@@ -51,6 +51,13 @@ AGENT_HARNESS_POST_PATHS: frozenset[str] = frozenset({
 })
 
 _CLIENT_METADATA: dict[str, dict[str, Any]] = {
+    "antigravity": {
+        "label": "Antigravity",
+        "binaries": ("agy", "antigravity"),
+        "home_dirs": (".gemini/antigravity",),
+        "badge": "Google DeepMind",
+        "config_path_hint": "~/.gemini/antigravity/mcp_config.json",
+    },
     "claude-code": {
         "label": "Claude Code",
         "binaries": ("claude",),
@@ -64,13 +71,6 @@ _CLIENT_METADATA: dict[str, dict[str, Any]] = {
         "home_dirs": (".cursor",),
         "badge": "AI IDE",
         "config_path_hint": "~/.cursor/mcp.json",
-    },
-    "antigravity": {
-        "label": "Antigravity",
-        "binaries": ("agy", "antigravity"),
-        "home_dirs": (".gemini/antigravity",),
-        "badge": "Google DeepMind",
-        "config_path_hint": "~/.gemini/antigravity/mcp_config.json",
     },
     "codex": {
         "label": "OpenAI Codex",
@@ -86,6 +86,20 @@ _CLIENT_METADATA: dict[str, dict[str, Any]] = {
         "badge": "Open CLI",
         "config_path_hint": "~/.config/opencode/opencode.json",
     },
+    "openclaw": {
+        "label": "OpenClaw",
+        "binaries": ("openclaw", "claw"),
+        "home_dirs": (".openclaw", ".config/openclaw"),
+        "badge": "Autonomous Agent",
+        "config_path_hint": "~/.openclaw/openclaw.json · .openclaw/mcp.json",
+    },
+    "hermes": {
+        "label": "Hermes",
+        "binaries": ("hermes", "hermes-agent"),
+        "home_dirs": (".hermes", ".config/hermes"),
+        "badge": "Nous Agent",
+        "config_path_hint": "~/.hermes/mcp.json · ~/.hermes/config.yaml",
+    },
     "pi": {
         "label": "Pi Agent",
         "binaries": ("pi",),
@@ -99,6 +113,13 @@ _CLIENT_METADATA: dict[str, dict[str, Any]] = {
         "home_dirs": (".deepseek",),
         "badge": "Harness Runtime",
         "config_path_hint": ".prismquant/agents/deepseek_harness.mcp.json",
+    },
+    "zcode": {
+        "label": "ZCode",
+        "binaries": ("zcode", "z-code"),
+        "home_dirs": (".zcode", ".zcode/cli"),
+        "badge": "Z.ai Agentic IDE",
+        "config_path_hint": "~/.zcode/cli/config.json · .zcode/config.json",
     },
     "workbuddy": {
         "label": "WorkBuddy",

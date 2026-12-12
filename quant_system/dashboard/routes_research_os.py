@@ -35,6 +35,7 @@ from quant_system.research_os.service import (
 RESEARCH_OS_POST_PATHS: frozenset[str] = frozenset({
     "/api/research/dispatcher/run-now",
     "/api/research/dispatcher/config",
+    "/api/research/dispatcher/factor-action",
     "/api/research/shadow/deploy",
     "/api/research/shadow/deploy-factor",
     "/api/research/shadow/promote-candidate",
@@ -112,6 +113,9 @@ def handle_research_os_get(handler: Any, srv: Any, path: str, qs: dict[str, list
     if path == "/api/research/dispatcher/status":
         handler._send_json(_dispatcher_for(srv).get_status())
         return True
+    if path == "/api/research/dispatcher/asymmetric":
+        handler._send_json(_dispatcher_for(srv).get_asymmetric_snapshot())
+        return True
     if path == "/api/research/shadow/status":
         handler._send_json(_shadow_for(srv).get_status())
         return True
@@ -157,6 +161,14 @@ def handle_research_os_post(handler: Any, srv: Any, path: str, body: dict[str, A
             disp = _dispatcher_for(srv)
             cfg = disp.update_config(body)
             handler._send_json({"ok": True, "config": cfg, "status": disp.get_status()}, 200)
+            return True
+
+        if path == "/api/research/dispatcher/factor-action":
+            disp = _dispatcher_for(srv)
+            fid = str(body.get("factor_id") or "").strip()
+            act = str(body.get("action") or "").strip().lower()
+            code, res = disp.apply_asymmetric_factor_action(fid, act)
+            handler._send_json(res, code)
             return True
 
         if path == "/api/research/shadow/deploy":

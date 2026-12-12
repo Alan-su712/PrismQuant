@@ -48,6 +48,11 @@ let _symbolNames = Object.assign({}, DEFAULT_SYMBOL_NAMES);
 let _h19Mode = 'top20';
 let _eventFilter = 'all';
 let _refreshInFlight = false;
+let _lastStatusEtag = '';
+let _lastStatusUrl = '';
+let _lastVisibleRefreshAt = 0;
+let _usDomRenderDirty = false;
+let _insideRenderDashboard = false;
 let _settingsSnap = null;
 let _selectedVenue = 'schwab';
 const _KNOWN_VENUES = ['schwab', 'ibkr', 'alpaca', 'tradier', 'binance', 'bybit', 'okx', 'bitget', 'gateio', 'kucoin', 'hyperliquid'];
@@ -153,6 +158,13 @@ function pqSetHtml(el, html) {
 
   const selfTop = el.scrollTop || 0;
   const selfLeft = el.scrollLeft || 0;
+  if (el.childElementCount === 0) {
+    el.innerHTML = next;
+    el.__pqLastHtml = next;
+    if (selfTop > 0) el.scrollTop = selfTop;
+    if (selfLeft > 0) el.scrollLeft = selfLeft;
+    return true;
+  }
   const winX = window.scrollX || 0;
   const winY = window.scrollY || 0;
   const scrollSnap = [];
@@ -1265,8 +1277,8 @@ function formatEventDetail(ev) {
     const statusTxt = d.fresh ? loc('已刷新', 'refreshed') : loc('沿用缓存', 'cached');
     const errTxt = d.error ? loc(` · 提示：${localizeBackendText(d.error)}`, ` · Note: ${localizeBackendText(d.error)}`) : '';
     return loc(
-      `AI 风险灯${statusTxt}：绿灯 ${c.green ?? 0} · 黄灯 ${c.yellow ?? 0} · 红灯 ${c.red ?? 0}${errTxt}`,
-      `AI light ${statusTxt}: Green ${c.green ?? 0} · Yellow ${c.yellow ?? 0} · Red ${c.red ?? 0}${errTxt}`
+      `LLM大模型风险灯${statusTxt}：绿灯 ${c.green ?? 0} · 黄灯 ${c.yellow ?? 0} · 红灯 ${c.red ?? 0}${errTxt}`,
+      `LLM light ${statusTxt}: Green ${c.green ?? 0} · Yellow ${c.yellow ?? 0} · Red ${c.red ?? 0}${errTxt}`
     );
   }
   if (kind === 'order' || kind === 'fill') {
@@ -1374,8 +1386,29 @@ function renderEvents(rawEvents) {
   pqSetHtml(box, html);
 }
 
+function pqFlushDeferredUsRender() {
+  if (_insideRenderDashboard) {
+    _usDomRenderDirty = false;
+    return;
+  }
+  if (_usDomRenderDirty && _lastData) {
+    _usDomRenderDirty = false;
+    renderDashboard(_lastData);
+  }
+}
+window.pqFlushDeferredUsRender = pqFlushDeferredUsRender;
+
 function renderDashboard(d) {
   if (!d) return;
+  _insideRenderDashboard = true;
+  try {
+    _renderDashboardInner(d);
+  } finally {
+    _insideRenderDashboard = false;
+  }
+}
+
+function _renderDashboardInner(d) {
   _symbolNames = Object.assign({}, DEFAULT_SYMBOL_NAMES, d.symbol_names || {});
   const s = d.status || {};
   const sys = d.system || {};
@@ -1598,8 +1631,8 @@ function renderDashboard(d) {
       ? `<span class="pill pill-warn">${escapeHtml(llmProv)} · ${loc('未启动', 'Offline')}</span>`
       : (llmOk ? `<span class="pill pill-gain">${escapeHtml(llmProv)} · ${loc('已就绪', 'Ready')}</span>` : `<span class="pill pill-loss">${escapeHtml(llmProv)} · ${loc('未配置', 'Missing Key')}</span>`));
   const llmGatewayTitle = llmOffline
-    ? loc('本机 Ollama 服务未运行（127.0.0.1:11434）· 点击切换云端 API 或关闭 LLM', 'Local Ollama service is offline (127.0.0.1:11434) · Click to switch cloud API or disable LLM')
-    : loc('点击配置第三方大模型 API', 'Configure AI gateway & API keys');
+    ? loc('本机 Ollama 服务未运行（127.0.0.1:11434）· 点击切换云端 API 或关闭 LLM大模型', 'Local Ollama service is offline (127.0.0.1:11434) · Click to switch cloud API or disable LLM')
+    : loc('点击配置第三方 LLM大模型 API', 'Configure LLM gateway & API keys');
   const llmErrText = String(llmErr || '').trim();
   const isRedundantOllamaOfflineErr = llmOffline && /ollama.*(网络连接失败|本地服务未启动|network connection failed|local service offline)/i.test(llmErrText);
   const llmErrBadge = (llmEnabled && llmErrText && !isRedundantOllamaOfflineErr)
@@ -1638,8 +1671,8 @@ function renderDashboard(d) {
     <div class="sys-group">
       <span class="sys-item sys-link" onclick="openSettingsDrawer('venue')" title="${escapeHtml(loc('点击切换当前标签页渠道或配置密钥', 'Switch venue for this tab or configure credentials'))}">${loc('渠道', 'Venue')} <b>${escapeHtml(venueShort)}</b> <span class="pill ${venueOk ? 'pill-gain' : 'pill-loss'}">${venueStateTxt}</span></span>
       ${schwabTokTag}
-      <span class="sys-item sys-link" onclick="openSettingsDrawer('llm')" title="${escapeHtml(llmGatewayTitle)}">${loc('AI 网关', 'AI Gateway')} ${llmPillHtml}</span>
-      <span class="sys-item sys-link" onclick="openSettingsDrawer('llm')" title="${escapeHtml(loc('点击配置第三方大模型 API 与费用上限', 'Configure AI gateway & budget cap'))}">${loc('AI 预算', 'AI Budget')} <b>${escapeHtml(spent)}</b> / ${escapeHtml(cap)} ${llmErrBadge}</span>
+      <span class="sys-item sys-link" onclick="openSettingsDrawer('llm')" title="${escapeHtml(llmGatewayTitle)}">${loc('LLM大模型网关', 'LLM Gateway')} ${llmPillHtml}</span>
+      <span class="sys-item sys-link" onclick="openSettingsDrawer('llm')" title="${escapeHtml(loc('点击配置第三方 LLM大模型 API 与费用上限', 'Configure LLM gateway & budget cap'))}">${loc('LLM大模型预算', 'LLM Budget')} <b>${escapeHtml(spent)}</b> / ${escapeHtml(cap)} ${llmErrBadge}</span>
       ${isCryptoDomain ? cryptoProfileTag : `${volPill}${turboSysPill}${mlPill}`}
     </div>
     <div class="sys-group">
@@ -1670,6 +1703,21 @@ function renderDashboard(d) {
   if (sys && sys.security_vault) {
     renderSecurityVaultPane({ vault: sys.security_vault });
   }
+  if (typeof renderSurvivalDisciplineCard === 'function') {
+    renderSurvivalDisciplineCard(d.survival_discipline || null);
+  }
+
+  const usHiddenNow = isCryptoDomain || document.documentElement.dataset.immersive === '1';
+  if (usHiddenNow) {
+    _usDomRenderDirty = true;
+    renderGlobalFooter(d);
+    ingestDashboardEventsForNotif(d);
+    if (typeof window.refreshRiskCenter === 'function') {
+      window.refreshRiskCenter(false);
+    }
+    return;
+  }
+  _usDomRenderDirty = false;
 
   const ledger = d.paper_ledger || {};
   const initCap = typeof ledger.initial_capital === 'number' ? ledger.initial_capital : 10000;
@@ -2122,7 +2170,7 @@ function renderGlobalFooter(d) {
 
   document.getElementById('sigCountMeta').textContent = syms.length ? loc(`共 ${syms.length} 只标的`, `${syms.length} symbols`) : t('pill_eval');
   if (syms.length === 0) {
-    pqSetHtml(document.getElementById('signalsBox'), `<div class="empty">${loc('暂无 AI 风险灯与策略信号', 'No AI lights or strategy signals yet')}</div>`);
+    pqSetHtml(document.getElementById('signalsBox'), `<div class="empty">${loc('暂无 LLM大模型风险灯与策略信号', 'No LLM lights or strategy signals yet')}</div>`);
   } else {
     const cnts = { all: syms.length, green: 0, yellow: 0, red: 0, held: 0 };
     syms.forEach((sym) => {
@@ -2203,9 +2251,6 @@ function renderGlobalFooter(d) {
   renderUsIndicesStrip(d);
   renderGlobalFooter(d);
   renderCurves(d.curves || null);
-  if (typeof renderSurvivalDisciplineCard === 'function') {
-    renderSurvivalDisciplineCard(d.survival_discipline || null);
-  }
   renderRiskRadar(d.risk_radar, d.system);
   renderH19Watchlist(d.h19_watchlist, d.risk_radar);
   renderOptionsSnapshots(d.options_snapshots);
@@ -2225,12 +2270,30 @@ function pqDismissBootLoader() {
 }
 window.pqDismissBootLoader = pqDismissBootLoader;
 
+function pqTriggerViewEnter(el) {
+  if (!el || el.style.display === 'none') return;
+  el.classList.remove('pq-view-enter');
+  void el.offsetWidth;
+  el.classList.add('pq-view-enter');
+  clearTimeout(el._pqViewEnterTimer);
+  el._pqViewEnterTimer = setTimeout(() => {
+    el.classList.remove('pq-view-enter');
+  }, 340);
+}
+window.pqTriggerViewEnter = pqTriggerViewEnter;
+
 function pqSetLoading(target, on, label) {
   const host = typeof target === 'string' ? document.getElementById(target) : target;
   if (!host) return;
   let ov = host.querySelector(':scope > .pq-loading-overlay');
   if (!on) {
-    if (ov) ov.remove();
+    if (ov) {
+      ov.classList.add('is-leaving');
+      clearTimeout(ov._pqRmTimer);
+      ov._pqRmTimer = setTimeout(() => {
+        if (ov && ov.classList.contains('is-leaving')) ov.remove();
+      }, 190);
+    }
     return;
   }
   host.classList.add('pq-load-host');
@@ -2238,27 +2301,49 @@ function pqSetLoading(target, on, label) {
   if (!ov) {
     ov = document.createElement('div');
     ov.className = 'pq-loading-overlay' + (host.offsetHeight > 680 ? ' is-tall' : '');
-    ov.innerHTML = '<div class="pq-loading-box"><div class="pq-spinner" aria-hidden="true"></div><div class="pq-loading-text"></div></div>';
+    ov.innerHTML = '<div class="pq-loading-box">'
+      + '<div class="pq-prism-spinner" aria-hidden="true"><span class="pq-ps-outer"></span><span class="pq-ps-inner"></span><span class="pq-ps-core"></span></div>'
+      + '<div class="pq-loading-text"></div>'
+      + '</div>';
     host.appendChild(ov);
   } else {
+    clearTimeout(ov._pqRmTimer);
+    ov.classList.remove('is-leaving');
     ov.classList.toggle('is-tall', host.offsetHeight > 680);
   }
   const tEl = ov.querySelector('.pq-loading-text');
   if (tEl) tEl.textContent = txt;
 }
 window.pqSetLoading = pqSetLoading;
-setTimeout(pqDismissBootLoader, 2200);
+setTimeout(pqDismissBootLoader, 1200);
 
-async function refresh() {
+async function refresh(force = false) {
+  if (!force && typeof document !== 'undefined' && document.hidden) return;
   if (_refreshInFlight) return;
   _refreshInFlight = true;
   try {
     const statusUrl = _tabPinnedVenue
       ? `/api/status?venue=${encodeURIComponent(_tabPinnedVenue)}`
       : '/api/status';
-    const res = await fetch(statusUrl, { cache: 'no-store' });
+    const reqHeaders = (!force && _lastStatusEtag && _lastStatusUrl === statusUrl)
+      ? { 'If-None-Match': _lastStatusEtag }
+      : {};
+    const res = await fetch(statusUrl, { cache: 'no-store', headers: reqHeaders });
+    if (res.status === 304) {
+      const dtHdr = res.headers.get('Date');
+      if (dtHdr && typeof updateTopbarSyncTime === 'function') {
+        const dt = new Date(dtHdr);
+        if (!Number.isNaN(dt.getTime())) {
+          updateTopbarSyncTime(dt.toISOString(), Boolean(_lastData && _lastData.status && _lastData.status.safe_paused));
+        }
+      }
+      pqDismissBootLoader();
+      return;
+    }
     const d = await readJsonSafe(res);
     if (!res.ok) throw new Error(d.error || ('HTTP ' + res.status));
+    _lastStatusEtag = res.headers.get('ETag') || '';
+    _lastStatusUrl = statusUrl;
     _lastData = d;
     renderDashboard(d);
     pqDismissBootLoader();
@@ -2268,6 +2353,17 @@ async function refresh() {
   } finally {
     _refreshInFlight = false;
   }
+}
+if (typeof document !== 'undefined' && document.addEventListener) {
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) {
+      const nowMs = Date.now();
+      if (nowMs - _lastVisibleRefreshAt >= 800) {
+        _lastVisibleRefreshAt = nowMs;
+        refresh(true);
+      }
+    }
+  });
 }
 
 async function refreshCsrfToken() {

@@ -16,7 +16,7 @@ from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 from quant_system.dashboard.routes_prediction_lab import (
     PREDICTION_LAB_POST_PATHS,
@@ -111,10 +111,13 @@ STATIC_ASSET_MAP: dict[str, tuple[Path, str]] = {
     "/static/trading_terminal.js": (DASHBOARD_DIR / "trading_terminal.js", "js"),
     "/static/risk_center.js": (DASHBOARD_DIR / "risk_center.js", "js"),
     "/static/app_core.js": (DASHBOARD_DIR / "app_core.js", "js"),
-    "/static/frontier_lab.js": (DASHBOARD_DIR / "frontier_lab.js", "js"),
     "/static/settings_extras.js": (DASHBOARD_DIR / "settings_extras.js", "js"),
     "/static/app_panels.js": (DASHBOARD_DIR / "app_panels.js", "js"),
     "/static/onboarding.js": (DASHBOARD_DIR / "onboarding.js", "js"),
+    "/static/vendor/lightweight-charts.standalone.production.js": (
+        DASHBOARD_DIR / "vendor" / "lightweight-charts.standalone.production.js",
+        "js",
+    ),
     "/static/locales/ja.json": (DASHBOARD_DIR / "locales" / "ja.json", "json"),
     "/static/locales/ko.json": (DASHBOARD_DIR / "locales" / "ko.json", "json"),
     "/static/locales/de.json": (DASHBOARD_DIR / "locales" / "de.json", "json"),
@@ -125,6 +128,7 @@ STATIC_ASSET_MAP: dict[str, tuple[Path, str]] = {
 _STATIC_CACHE_LOCK = threading.RLock()
 # key: asset_path_str -> (mtime_ns, size, etag, raw_bytes, gz_bytes)
 _STATIC_CACHE: dict[str, tuple[int, int, str, bytes, bytes]] = {}
+_INDEX_HTML_CACHE: dict[tuple, tuple[bytes, bytes]] = {}
 _ASSET_TAG_RE = re.compile(r'((?:href|src)=["\'])(/static/[A-Za-z0-9_./-]+\.(?:css|js))(["\'])')
 
 
@@ -162,12 +166,140 @@ def _inject_asset_version_hashes(html: str) -> str:
             return m.group(0)
     return _ASSET_TAG_RE.sub(_repl, html)
 
+
+def _load_index_html_cached(csrf_token: str) -> tuple[bytes, bytes]:
+    """按 index.html + 全部静态资产签名 + CSRF Token 缓存首页 HTML 原文与 gzip 预压缩体。"""
+    st = HTML_PATH.stat()
+    asset_sig_list: list[tuple[str, int, int]] = []
+    for route, (fp, _) in STATIC_ASSET_MAP.items():
+        try:
+            fst = fp.stat()
+            asset_sig_list.append((route, fst.st_mtime_ns, fst.st_size))
+        except OSError:
+            continue
+    cache_key = (st.st_mtime_ns, st.st_size, tuple(asset_sig_list), csrf_token)
+    with _STATIC_CACHE_LOCK:
+        cached = _INDEX_HTML_CACHE.get(cache_key)
+        if cached is not None:
+            return cached
+    html = (
+        HTML_PATH.read_text(encoding="utf-8")
+        .replace("__CSRF_TOKEN__", csrf_token)
+        .replace("__AIQ_CSRF_TOKEN__", csrf_token)
+    )
+    html = _inject_asset_version_hashes(html)
+    raw = html.encode("utf-8")
+    gz = gzip.compress(raw, compresslevel=5) if len(raw) >= 512 else b""
+    with _STATIC_CACHE_LOCK:
+        _INDEX_HTML_CACHE.clear()
+        _INDEX_HTML_CACHE[cache_key] = (raw, gz)
+    return raw, gz
+
 CSP_POLICY = (
     "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
     "img-src 'self' data: blob:; font-src 'self' data:; "
     "connect-src 'self' wss://*.binance.com wss://data-stream.binance.vision wss://*.binance.vision wss://*.bybit.com wss://*.okx.com; "
     "frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
 )
+LIGHTWEIGHT_CHARTS_VERSION = "5.4.0"
+_TV_ADVANCED_CSP = (
+    "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:; "
+    "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
+    "font-src 'self' data:; worker-src 'self' blob:; "
+    "frame-ancestors 'self'; base-uri 'self'; form-action 'self'"
+)
+_TV_ADVANCED_MIME: dict[str, str] = {
+    ".js": "application/javascript; charset=utf-8",
+    ".mjs": "application/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".html": "text/html; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+    ".woff": "font/woff",
+    ".woff2": "font/woff2",
+    ".ttf": "font/ttf",
+    ".json": "application/json; charset=utf-8",
+    ".map": "application/json; charset=utf-8",
+}
+
+
+def _tv_advanced_byol_root(srv: Any) -> Path:
+    """定位 BYOL TradingView Advanced Charts 本机目录（位于 .gitignore 忽略的 .runtime/ 下）。"""
+    rcp = getattr(srv, "runtime_config_path", None)
+    if rcp is not None:
+        base = Path(rcp).resolve().parent
+        if base != RUNTIME.resolve():
+            return base / "tradingview_advanced"
+    return RUNTIME / "tradingview_advanced"
+
+
+def _inspect_tv_advanced_byol(srv: Any) -> dict[str, Any]:
+    """只读探测本地 TradingView Lightweight Charts 内置状态与 BYOL Advanced Charts 授权库安装态。"""
+    vendor_lc = DASHBOARD_DIR / "vendor" / "lightweight-charts.standalone.production.js"
+    byol_root = _tv_advanced_byol_root(srv)
+    lib_dir = byol_root / "charting_library"
+    candidates = [
+        ("charting_library/charting_library.standalone.js", lib_dir / "charting_library.standalone.js"),
+        ("charting_library/charting_library.js", lib_dir / "charting_library.js"),
+    ]
+    entry_rel = ""
+    for rel, fp in candidates:
+        if fp.is_file():
+            entry_rel = rel
+            break
+    file_count = 0
+    if lib_dir.is_dir():
+        try:
+            file_count = sum(1 for p in lib_dir.rglob("*") if p.is_file())
+        except OSError:
+            file_count = 0
+    cfg_engine = "lightweight"
+    try:
+        cfg_engine = load_runtime_config(getattr(srv, "runtime_config_path", None)).chart_engine
+    except Exception:
+        cfg_engine = "lightweight"
+    byol_installed = bool(entry_rel)
+    effective_engine = cfg_engine
+    if effective_engine == "tv_advanced_byol" and not byol_installed:
+        effective_engine = "lightweight"
+    return {
+        "ok": True,
+        "lightweight_version": LIGHTWEIGHT_CHARTS_VERSION,
+        "lightweight_ready": vendor_lc.is_file(),
+        "lightweight_license": "Apache-2.0",
+        "byol_installed": byol_installed,
+        "byol_entry": f"/tv-advanced/{entry_rel}" if entry_rel else "",
+        "byol_library_path": "/tv-advanced/charting_library/",
+        "byol_dir": str(lib_dir),
+        "byol_file_count": file_count,
+        "configured_engine": cfg_engine,
+        "effective_engine": effective_engine,
+    }
+
+
+def _resolve_tv_advanced_asset(byol_root: Path, url_path: str) -> tuple[Path | None, str, int]:
+    """安全解析 /tv-advanced/<relpath>，先 URL 解码再严格防路径穿越与非法文件扩展名访问。"""
+    raw_rel = url_path.removeprefix("/tv-advanced/")
+    rel = unquote(raw_rel).lstrip("/")
+    if not rel or ".." in rel.split("/") or "\\" in rel or "\x00" in rel or ":" in rel:
+        return None, "", 403
+    try:
+        root_resolved = byol_root.resolve()
+        target = (root_resolved / rel).resolve()
+        target.relative_to(root_resolved)
+    except Exception:
+        return None, "", 403
+    ext = target.suffix.lower()
+    mime = _TV_ADVANCED_MIME.get(ext)
+    if not mime:
+        return None, "", 403
+    if not target.is_file():
+        return None, "", 404
+    return target, mime, 200
 
 AUTH_POST_PATHS: frozenset[str] = frozenset({
     "/api/auth/setup",
@@ -236,6 +368,7 @@ class DashboardServer(ThreadingHTTPServer):
     """带独立 CSRF Token、Host/CSP 防护、可选访问令牌与路径隔离的看板服务器。"""
 
     allow_reuse_address = os.name != "nt"
+    daemon_threads = True
 
     def __init__(
         self,
@@ -369,6 +502,30 @@ class DashboardServer(ThreadingHTTPServer):
         return radar_path_for_venue(cur_cfg.venue)
 
 
+def _strip_volatile_clock_for_etag(safe_payload: Any) -> Any:
+    """算弱 ETag 时剥离每秒跳动的纯墙钟字段（响应原文仍完整保留），确保实质无变化时跨秒仍命中 304。"""
+    if not isinstance(safe_payload, dict):
+        return safe_payload
+    changed = False
+    out = dict(safe_payload)
+    sys_blk = out.get("system")
+    if isinstance(sys_blk, dict) and isinstance(sys_blk.get("session_info"), dict):
+        sys_copy = dict(sys_blk)
+        si_copy = dict(sys_blk["session_info"])
+        si_copy.pop("now_et", None)
+        si_copy.pop("now_bj", None)
+        sys_copy["session_info"] = si_copy
+        out["system"] = sys_copy
+        changed = True
+    sd_blk = out.get("survival_discipline")
+    if isinstance(sd_blk, dict) and "as_of_utc" in sd_blk:
+        sd_copy = dict(sd_blk)
+        sd_copy.pop("as_of_utc", None)
+        out["survival_discipline"] = sd_copy
+        changed = True
+    return out if changed else safe_payload
+
+
 class _Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     timeout = 15
@@ -376,12 +533,12 @@ class _Handler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args) -> None:  # noqa: A002
         return
 
-    def _send_security_headers(self) -> None:
+    def _send_security_headers(self, *, sameorigin_frame: bool = False) -> None:
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("X-Frame-Options", "SAMEORIGIN" if sameorigin_frame else "DENY")
         self.send_header("Referrer-Policy", "same-origin")
         self.send_header("Cross-Origin-Resource-Policy", "same-origin")
-        self.send_header("Content-Security-Policy", CSP_POLICY)
+        self.send_header("Content-Security-Policy", _TV_ADVANCED_CSP if sameorigin_frame else CSP_POLICY)
         cookie_val = getattr(self, "_pending_auth_cookie", "")
         if cookie_val:
             self.send_header(
@@ -405,18 +562,31 @@ class _Handler(BaseHTTPRequestHandler):
         cache_control: str = "no-store",
         etag: str = "",
         precompressed_gz: bytes | None = None,
+        sameorigin_frame: bool = False,
     ) -> None:
+        hdrs = getattr(self, "headers", None)
+        req_ver = str(getattr(self, "request_version", "") or "")
+        conn_hdr = str((hdrs.get("Connection") if hdrs is not None else "") or "").strip().lower()
+        keep_alive = bool(hdrs is not None and req_ver.startswith("HTTP/1.1") and "close" not in conn_hdr)
         try:
             if etag and status == 200:
-                hdrs = getattr(self, "headers", None)
                 inm = str((hdrs.get("If-None-Match") if hdrs is not None else None) or "").strip()
                 bare_etag = etag.removeprefix("W/")
                 if inm and (inm == etag or inm == bare_etag or etag in {p.strip() for p in inm.split(",")}):
                     self.send_response(304)
                     self.send_header("ETag", etag)
                     self.send_header("Cache-Control", cache_control)
-                    self._send_security_headers()
-                    self.send_header("Connection", "close")
+                    if sameorigin_frame:
+                        self._send_security_headers(sameorigin_frame=True)
+                    else:
+                        self._send_security_headers()
+                    if keep_alive:
+                        self.send_header("Connection", "keep-alive")
+                        self.send_header("Keep-Alive", "timeout=15, max=100")
+                        self.close_connection = False
+                    else:
+                        self.send_header("Connection", "close")
+                        self.close_connection = True
                     self.end_headers()
                     return
 
@@ -439,23 +609,47 @@ class _Handler(BaseHTTPRequestHandler):
             if pending_admin_cookie:
                 self.send_header("Set-Cookie", pending_admin_cookie)
                 self._pending_admin_cookie = None
-            self._send_security_headers()
-            self.send_header("Connection", "close")
+            if sameorigin_frame:
+                self._send_security_headers(sameorigin_frame=True)
+            else:
+                self._send_security_headers()
+            if keep_alive:
+                self.send_header("Connection", "keep-alive")
+                self.send_header("Keep-Alive", "timeout=15, max=100")
+                self.close_connection = False
+            else:
+                self.send_header("Connection", "close")
+                self.close_connection = True
             self.end_headers()
             self.wfile.write(body)
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
-            pass
-        finally:
             self.close_connection = True
 
-    def _send_json(self, payload: dict, status: int = 200) -> None:
+    def _send_json(
+        self,
+        payload: dict,
+        status: int = 200,
+        *,
+        enable_etag: bool = False,
+        ignore_clock_in_etag: bool = False,
+    ) -> None:
         safe_payload = _sanitize_json_value(payload)
         body = json.dumps(safe_payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
+        if enable_etag and status == 200:
+            hash_bytes = (
+                json.dumps(_strip_volatile_clock_for_etag(safe_payload), ensure_ascii=False, allow_nan=False).encode("utf-8")
+                if ignore_clock_in_etag
+                else body
+            )
+            etag = f'W/"{hashlib.sha1(hash_bytes).hexdigest()[:16]}"'
+        else:
+            etag = ""
         self._send_payload_bytes(
             body,
             content_type="application/json; charset=utf-8",
             status=status,
             cache_control="no-store",
+            etag=etag,
         )
 
     def _send_html(self, html: str) -> None:
@@ -539,7 +733,7 @@ class _Handler(BaseHTTPRequestHandler):
                     tok_health = {"configured": False, "status": "unconfigured", "needs_reauth": False}
                 status_mtime = 0
                 try:
-                    if srv.status_path.is_file():
+                    if srv.status_path is not None and srv.status_path.is_file():
                         status_mtime = int(srv.status_path.stat().st_mtime_ns // 1_000_000)
                 except OSError:
                     status_mtime = 0
@@ -665,13 +859,14 @@ class _Handler(BaseHTTPRequestHandler):
 
         path = parsed_url.path
         if path in {"/", "/index.html"}:
-            html = (
-                HTML_PATH.read_text(encoding="utf-8")
-                .replace("__CSRF_TOKEN__", srv.csrf_token)
-                .replace("__AIQ_CSRF_TOKEN__", srv.csrf_token)
+            raw_html, gz_html = _load_index_html_cached(srv.csrf_token)
+            self._send_payload_bytes(
+                raw_html,
+                content_type="text/html; charset=utf-8",
+                status=200,
+                cache_control="no-store",
+                precompressed_gz=gz_html,
             )
-            html = _inject_asset_version_hashes(html)
-            self._send_html(html)
             return
         admin_tok = extract_session_cookie(self.headers.get("Cookie"))
         if path == "/api/auth/status":
@@ -700,6 +895,39 @@ class _Handler(BaseHTTPRequestHandler):
                 401,
             )
             return
+        if path == "/api/chart/tv-advanced/status":
+            self._send_json(_inspect_tv_advanced_byol(srv), 200)
+            return
+        if path.startswith("/tv-advanced/"):
+            if srv.auth_manager.is_enabled() and not srv.auth_manager.is_authenticated(admin_tok):
+                self._send_json(
+                    {
+                        "ok": False,
+                        "code": "ADMIN_AUTH_REQUIRED",
+                        "error": "本地管理员登录保护已启用，请先登录管理员账户",
+                    },
+                    401,
+                )
+                return
+            target, mime, status_code = _resolve_tv_advanced_asset(_tv_advanced_byol_root(srv), path)
+            if target is None:
+                self._send_json({"ok": False, "error": "TradingView 专业版静态资产不可访问或不存在"}, status_code)
+                return
+            try:
+                etag, raw_bytes, gz_bytes = _load_static_asset_cached(target)
+            except OSError:
+                self._send_json({"ok": False, "error": "TradingView 专业版静态资产读取失败"}, 404)
+                return
+            self._send_payload_bytes(
+                raw_bytes,
+                content_type=mime,
+                status=200,
+                cache_control="no-cache",
+                etag=etag,
+                precompressed_gz=gz_bytes,
+                sameorigin_frame=True,
+            )
+            return
         if path == "/api/stream/events":
             self._handle_sse_stream(srv, qs)
             return
@@ -708,8 +936,8 @@ class _Handler(BaseHTTPRequestHandler):
             asset_path, asset_kind = static_entry
             if asset_path.is_file():
                 etag, raw_bytes, gz_bytes = _load_static_asset_cached(asset_path)
-                # 带版本哈希 ?v= 的资产采用 no-cache + ETag 304 秒级校验；裸路径保持 no-store 兼容旧契约
-                cc = "no-cache" if qs.get("v") else "no-store"
+                # 带内容指纹 ?v= 的资产采用 immutable 强缓存（改文件自动换哈希，零多余往返）；裸路径保持 no-store 兼容旧契约
+                cc = "public, max-age=31536000, immutable" if qs.get("v") else "no-store"
                 if asset_kind == "css":
                     self._send_css(raw_bytes, etag=etag, gz=gz_bytes, cache_control=cc)
                 elif asset_kind == "json":
@@ -1010,7 +1238,7 @@ def serve(
         return 1
     display_host = DEFAULT_HOST if host == "0.0.0.0" else host
     url = f"http://{display_host}:{server.server_port}/"
-    print(f"PrismQuant v0.20.1 看板与操作台已启动：{url} (bind={host})", flush=True)
+    print(f"PrismQuant v0.30.0 看板与操作台已启动：{url} (bind={host})", flush=True)
     try:
         from quant_system.broker import schwab_oauth
 

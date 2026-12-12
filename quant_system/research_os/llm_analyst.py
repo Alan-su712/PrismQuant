@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 from typing import Any
 
@@ -319,6 +320,60 @@ def _deterministic_rule_audit(snapshot: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _compact_snapshot_for_llm(snapshot: dict[str, Any]) -> dict[str, Any]:
+    """将冗长 CTA/截面快照压缩为 <1.8KB 高密度统计摘要，避免本地 9B 模型 prefill 卡顿。"""
+    cta = snapshot.get("cta_summary") if isinstance(snapshot.get("cta_summary"), dict) else {}
+    rich = snapshot.get("data_richness") if isinstance(snapshot.get("data_richness"), dict) else {}
+    cs = snapshot.get("cross_sectional_summary") if isinstance(snapshot.get("cross_sectional_summary"), dict) else {}
+    fac = snapshot.get("factor_summary") if isinstance(snapshot.get("factor_summary"), dict) else {}
+    cross = snapshot.get("cross_market_blind") or cta.get("cross_market_blind")
+    parity = snapshot.get("parity_audit") or cta.get("parity_audit")
+
+    def _pick(d: Any, keys: tuple[str, ...]) -> dict[str, Any]:
+        if not isinstance(d, dict):
+            return {}
+        return {k: d[k] for k in keys if k in d and d[k] is not None}
+
+    regime_brief = [
+        {
+            "regime": r.get("label_cn") or r.get("regime"),
+            "bars": r.get("bars"),
+            "ret_pct": r.get("cum_return_pct"),
+            "sharpe": r.get("sharpe"),
+            "mdd_pct": r.get("max_drawdown_pct"),
+        }
+        for r in (cta.get("regime_breakdown") or [])[:4]
+        if isinstance(r, dict)
+    ]
+    cost_brief = [
+        {"name": c.get("label_cn") or c.get("id"), "drag_pct": c.get("drag_pct")}
+        for c in (cta.get("cost_breakdown") or [])[:4]
+        if isinstance(c, dict)
+    ]
+    return {
+        "market": snapshot.get("market"),
+        "interval": snapshot.get("interval"),
+        "cumulative_trials": snapshot.get("cumulative_trials") or cta.get("n_trials_dsr") or 12,
+        "data_richness": _pick(rich, ("level", "bar_count", "is_naked_k", "symbols_count")),
+        "cross_sectional": _pick(cs, ("oos_mean_ic", "oos_icir", "ls_sharpe_is", "ls_sharpe_oos")),
+        "factor": _pick(fac, ("oos_ic", "oos_icir", "neff_tstat", "score")),
+        "cta": {
+            "total_bars": cta.get("total_bars"),
+            "in_sample_80": _pick(cta.get("stage_b_in_sample_80"), ("cum_return_pct", "sharpe", "max_drawdown_pct", "win_rate_pct", "turnover_x")),
+            "oos_20": _pick(cta.get("stage_b_oos_20"), ("cum_return_pct", "sharpe", "max_drawdown_pct", "win_rate_pct", "dsr_prob")),
+            "full": _pick(cta.get("stage_b_hifi_full"), ("cum_return_pct", "sharpe", "max_drawdown_pct", "dsr_prob")),
+            "oos_audit": _pick(cta.get("oos_audit"), ("passed_oos_gate", "sharpe_retention_pct")),
+            "risk_layer": _pick(cta.get("portfolio_risk_layer"), ("avg_effective_n_bets", "avg_crowding_haircut_pct", "extreme_vol_cut_bars")),
+            "carry": _pick(cta.get("orthogonal_carry_attribution"), ("enabled", "carry_source", "momentum_vs_carry_corr", "range_active_bars")),
+            "execution": _pick(cta.get("execution_optimization"), ("avg_saved_per_turn_bps", "total_saved_pct", "pin_windows_guarded")),
+            "costs": cost_brief,
+            "regimes": regime_brief,
+        },
+        "cross_market_blind": _pick(cross, ("ok", "cross_market_passed", "source_market", "target_market", "verdict_cn")) if isinstance(cross, dict) else None,
+        "parity_audit": _pick(parity, ("ok", "verdict", "signal_agreement_pct")) if isinstance(parity, dict) else None,
+    }
+
+
 def diagnose_research_snapshot(
     snapshot: dict[str, Any],
     *,
@@ -326,12 +381,13 @@ def diagnose_research_snapshot(
     secrets_path: Path | None = None,
     use_llm: bool = True,
     http_post: Any = None,
+    llm_timeout_seconds: float | None = None,
 ) -> dict[str, Any]:
     """调用已配置 LLM（或确定性红队审讯官兜底）生成只读中文科研诊断报告。"""
+    t0 = time.perf_counter()
     cta_raw = snapshot.get("cta_summary") if isinstance(snapshot.get("cta_summary"), dict) else {}
-    # 剔除冗长曲线数组以节省 LLM token，保留统计摘要与三大新支柱指标
     cta_compact = {k: v for k, v in cta_raw.items() if k != "curves"} if cta_raw else {}
-    compact_payload = {
+    full_payload = {
         "market": snapshot.get("market"),
         "interval": snapshot.get("interval"),
         "cumulative_trials": snapshot.get("cumulative_trials"),
@@ -342,20 +398,27 @@ def diagnose_research_snapshot(
         "cta_summary": cta_compact,
         "factor_summary": snapshot.get("factor_summary"),
     }
-    red_team = _build_red_team_interrogation(compact_payload)
+    red_team = _build_red_team_interrogation(full_payload)
+    llm_brief = _compact_snapshot_for_llm(full_payload)
 
     if use_llm:
         try:
             cfg = load_runtime_config(runtime_config_path) if runtime_config_path else load_runtime_config()
+            eff_timeout = (
+                float(llm_timeout_seconds)
+                if llm_timeout_seconds is not None and float(llm_timeout_seconds) > 0
+                else min(float(getattr(cfg, "llm_timeout_seconds", 25.0) or 25.0), 25.0)
+            )
             res = call_chat_completion(
                 messages=[
                     {"role": "system", "content": _SYSTEM_PROMPT},
-                    {"role": "user", "content": "请以冷酷量化红队审讯官身份审阅以下科研统计快照：\n" + json.dumps(compact_payload, ensure_ascii=False)},
+                    {"role": "user", "content": "请以冷酷量化红队审讯官身份审阅以下精简科研统计摘要（JSON）：\n" + json.dumps(llm_brief, ensure_ascii=False)},
                 ],
                 cfg=cfg,
                 secrets_path=secrets_path,
-                max_tokens=1000,
+                max_tokens=680,
                 temperature=0.2,
+                timeout_seconds=eff_timeout,
                 http_post=http_post,
             )
             parsed = res.get("parsed")
@@ -373,6 +436,7 @@ def diagnose_research_snapshot(
                     "mode": "llm",
                     "provider": str(res.get("provider") or ""),
                     "model": str(res.get("model") or ""),
+                    "elapsed_ms": int(round((time.perf_counter() - t0) * 1000)),
                     "readonly_guard": "LLM 仅做只读红队审讯与脏活副驾驶，绝不微调参数、绝不替代数学下买卖单",
                     "report": {
                         "grade": llm_grade,
@@ -386,12 +450,13 @@ def diagnose_research_snapshot(
                     },
                 }
         except Exception as err:  # noqa: BLE001
-            fallback = _deterministic_rule_audit(compact_payload)
+            fallback = _deterministic_rule_audit(full_payload)
             return {
                 "ok": True,
                 "mode": "rule_fallback",
                 "provider": "deterministic_red_team_auditor",
                 "model": "red_team_engine_v3",
+                "elapsed_ms": int(round((time.perf_counter() - t0) * 1000)),
                 "llm_fallback_reason": f"{type(err).__name__}: {err}",
                 "readonly_guard": "LLM 仅做只读红队审讯与脏活副驾驶，绝不微调参数、绝不替代数学下买卖单",
                 "report": fallback,
@@ -402,6 +467,7 @@ def diagnose_research_snapshot(
         "mode": "rule_fallback",
         "provider": "deterministic_red_team_auditor",
         "model": "red_team_engine_v3",
+        "elapsed_ms": int(round((time.perf_counter() - t0) * 1000)),
         "readonly_guard": "LLM 仅做只读红队审讯与脏活副驾驶，绝不微调参数、绝不替代数学下买卖单",
-        "report": _deterministic_rule_audit(compact_payload),
+        "report": _deterministic_rule_audit(full_payload),
     }

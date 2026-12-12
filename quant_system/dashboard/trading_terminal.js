@@ -1023,9 +1023,13 @@
   /* ==================== 三联专业图表渲染（PRICE + VOLUME + INDICATORS） ==================== */
 
   function _clearAllCanvases() {
+    _ttDestroyTvLwc();
+    _ttDestroyTvAdv();
+    _ttSetExtraPanesVisible(true);
     ['ttPriceCanvas', 'ttVolCanvas', 'ttIndCanvas'].forEach((id) => {
       const cv = document.getElementById(id);
       if (!cv) return;
+      cv.style.display = 'block';
       cv.style.width = '100%';
       cv.style.height = '100%';
       const ctx = cv.getContext('2d');
@@ -1136,9 +1140,354 @@
     ctx.restore();
   }
 
+  /* ==================== TradingView 三 Pane 联动引擎（Lightweight Charts v5 + BYOL 专业版） ==================== */
+  const _TT_TV = {
+    chart: null,
+    host: null,
+    advHost: null,
+    advWidget: null,
+    advFeed: null,
+    advKey: '',
+    advPendingKey: '',
+    series: {},
+    priceLines: [],
+    subKey: '',
+    lastViewKey: '',
+    idxMap: new Map(),
+    cache: null,
+  };
+
+  function _ttSetExtraPanesVisible(show) {
+    const vCv = document.getElementById('ttVolCanvas');
+    const iCv = document.getElementById('ttIndCanvas');
+    const pHost = document.querySelector('.tt-canvas-host-price');
+    if (vCv && vCv.closest('.tt-pane-block')) vCv.closest('.tt-pane-block').style.display = show ? '' : 'none';
+    if (iCv && iCv.closest('.tt-pane-block')) iCv.closest('.tt-pane-block').style.display = show ? '' : 'none';
+    if (pHost) pHost.classList.toggle('tt-tv-unified', !show);
+  }
+
+  function _ttDestroyTvLwc() {
+    if (_TT_TV.chart) {
+      try { _TT_TV.chart.remove(); } catch (_e) {}
+      _TT_TV.chart = null;
+    }
+    _TT_TV.series = {};
+    _TT_TV.priceLines = [];
+    _TT_TV.subKey = '';
+    _TT_TV.lastViewKey = '';
+    if (_TT_TV.host) _TT_TV.host.style.display = 'none';
+  }
+
+  function _ttDestroyTvAdv() {
+    if (_TT_TV.advWidget) {
+      try { _TT_TV.advWidget.remove(); } catch (_e) {}
+      _TT_TV.advWidget = null;
+    }
+    _TT_TV.advFeed = null;
+    _TT_TV.advKey = '';
+    if (_TT_TV.advHost) {
+      _TT_TV.advHost.innerHTML = '';
+      _TT_TV.advHost.style.display = 'none';
+    }
+  }
+
+  function _ttEnsureTvHosts() {
+    const pHost = document.querySelector('.tt-canvas-host-price');
+    const pCv = document.getElementById('ttPriceCanvas');
+    if (!pHost || !pCv) return false;
+    if (!_TT_TV.host) {
+      const d = document.createElement('div');
+      d.className = 'tv-lwc-host tt-tv-lwc-host';
+      d.style.display = 'none';
+      d.addEventListener('dblclick', () => {
+        if (_TT_TV.chart && _TT.candles.length && window.pqChartEngine && window.pqChartEngine.fitOptimalRange) {
+          window.pqChartEngine.fitOptimalRange(_TT_TV.chart, _TT_TV.host, _TT.candles.length);
+        }
+      });
+      pHost.insertBefore(d, pCv);
+      _TT_TV.host = d;
+    }
+    if (!_TT_TV.advHost) {
+      const d2 = document.createElement('div');
+      d2.className = 'tv-adv-host tt-tv-adv-host';
+      d2.id = 'ttTvAdvHost';
+      d2.style.display = 'none';
+      pHost.insertBefore(d2, pCv);
+      _TT_TV.advHost = d2;
+    }
+    return true;
+  }
+
+  function _ttUpdateHudFromIdx(idx) {
+    const hudEl = document.getElementById('ttPriceHud');
+    const candles = _TT.candles;
+    if (!hudEl || !candles || !candles.length) return;
+    const safeIdx = Math.max(0, Math.min(candles.length - 1, idx));
+    const curC = candles[safeIdx];
+    const dec = (_TT.book && _TT.book.price_decimals != null) ? _TT.book.price_decimals : 2;
+    const c = _TT_TV.cache || {};
+    const s20 = c.sma20 ? c.sma20[safeIdx] : null;
+    const e50 = c.ema50 ? c.ema50[safeIdx] : null;
+    const md = c.macd && c.macd.dif ? c.macd.dif[safeIdx] : null;
+    hudEl.innerHTML =
+      `<span class="tt-hud-time">${_fmtTimeShort(curC.t)}</span>` +
+      `<span>O <b>${_fmtPx(curC.o, dec)}</b></span>` +
+      `<span>H <b>${_fmtPx(curC.h, dec)}</b></span>` +
+      `<span>L <b>${_fmtPx(curC.l, dec)}</b></span>` +
+      `<span class="${curC.c >= curC.o ? 'is-gain' : 'is-loss'}">C <b>${_fmtPx(curC.c, dec)}</b></span>` +
+      (_TT.indicators.sma20 && s20 != null ? `<span class="tt-hud-sma">SMA20 ${_fmtPx(s20, dec)}</span>` : '') +
+      (_TT.indicators.ema50 && e50 != null ? `<span class="tt-hud-ema">EMA50 ${_fmtPx(e50, dec)}</span>` : '') +
+      (md != null ? `<span class="tt-hud-macd">MACD ${md.toFixed(2)}</span>` : '');
+  }
+
+  function _ttRenderLwc(candles) {
+    const eng = window.pqChartEngine;
+    const LC = window.LightweightCharts;
+    if (!eng || !LC || typeof LC.createChart !== 'function' || !_ttEnsureTvHosts()) return false;
+    const pCv = document.getElementById('ttPriceCanvas');
+    if (pCv) pCv.style.display = 'none';
+    _ttDestroyTvAdv();
+    _ttSetExtraPanesVisible(false);
+    _TT_TV.host.style.display = 'block';
+
+    const isLight = _isLight();
+    const baseOpt = eng.lwcLayoutOptions(isLight);
+    const subMode = _TT.subIndicator || 'macd';
+    const viewKey = `${_TT.market}|${_TT.symbol}|${_TT.interval}`;
+    let savedLogicalRange = null;
+    if (_TT_TV.chart && _TT_TV.subKey !== subMode) {
+      try { savedLogicalRange = _TT_TV.chart.timeScale().getVisibleLogicalRange(); } catch (_e) {}
+      _ttDestroyTvLwc();
+      _TT_TV.host.style.display = 'block';
+    } else if (_TT_TV.chart && _TT_TV.lastViewKey === viewKey) {
+      try { savedLogicalRange = _TT_TV.chart.timeScale().getVisibleLogicalRange(); } catch (_e) {}
+    }
+    if (!_TT_TV.chart) {
+      _TT_TV.chart = LC.createChart(_TT_TV.host, {
+        ...baseOpt,
+        autoSize: true,
+        handleScroll: { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false },
+        handleScale: { axisPressedMouseMove: true, mouseWheel: true, pinch: true },
+      });
+      _TT_TV.series.candles = _TT_TV.chart.addSeries(LC.CandlestickSeries, {
+        upColor: isLight ? '#059669' : '#10b981',
+        downColor: isLight ? '#e11d48' : '#f43f5e',
+        borderUpColor: isLight ? '#059669' : '#10b981',
+        borderDownColor: isLight ? '#e11d48' : '#f43f5e',
+        wickUpColor: isLight ? '#059669' : '#10b981',
+        wickDownColor: isLight ? '#e11d48' : '#f43f5e',
+      }, 0);
+      _TT_TV.series.sma20 = _TT_TV.chart.addSeries(LC.LineSeries, { color: '#f59e0b', lineWidth: 1.5, priceLineVisible: false, lastValueVisible: false }, 0);
+      _TT_TV.series.ema50 = _TT_TV.chart.addSeries(LC.LineSeries, { color: '#38bdf8', lineWidth: 1.5, priceLineVisible: false, lastValueVisible: false }, 0);
+      _TT_TV.series.bollUp = _TT_TV.chart.addSeries(LC.LineSeries, { color: 'rgba(129,140,248,0.8)', lineWidth: 1, lineStyle: 2, priceLineVisible: false, lastValueVisible: false }, 0);
+      _TT_TV.series.bollLo = _TT_TV.chart.addSeries(LC.LineSeries, { color: 'rgba(129,140,248,0.8)', lineWidth: 1, lineStyle: 2, priceLineVisible: false, lastValueVisible: false }, 0);
+      _TT_TV.series.vwap = _TT_TV.chart.addSeries(LC.LineSeries, { color: '#f472b6', lineWidth: 1.5, lineStyle: 1, priceLineVisible: false, lastValueVisible: false }, 0);
+      _TT_TV.series.vol = _TT_TV.chart.addSeries(LC.HistogramSeries, { priceFormat: { type: 'volume' }, priceLineVisible: false, lastValueVisible: false }, 1);
+      if (subMode === 'rsi') {
+        _TT_TV.series.rsi = _TT_TV.chart.addSeries(LC.LineSeries, { color: '#a855f7', lineWidth: 1.5, priceLineVisible: false, lastValueVisible: false }, 2);
+        _TT_TV.series.rsi.createPriceLine({ price: 70, color: 'rgba(244,63,94,0.45)', lineWidth: 1, lineStyle: 2, axisLabelVisible: false });
+        _TT_TV.series.rsi.createPriceLine({ price: 30, color: 'rgba(16,185,129,0.45)', lineWidth: 1, lineStyle: 2, axisLabelVisible: false });
+      } else {
+        _TT_TV.series.macdHist = _TT_TV.chart.addSeries(LC.HistogramSeries, { priceLineVisible: false, lastValueVisible: false }, 2);
+        _TT_TV.series.macdDif = _TT_TV.chart.addSeries(LC.LineSeries, { color: '#38bdf8', lineWidth: 1.35, priceLineVisible: false, lastValueVisible: false }, 2);
+        _TT_TV.series.macdDea = _TT_TV.chart.addSeries(LC.LineSeries, { color: '#f59e0b', lineWidth: 1.35, priceLineVisible: false, lastValueVisible: false }, 2);
+      }
+      try {
+        const panes = _TT_TV.chart.panes();
+        if (panes && panes[1] && typeof panes[1].setStretchFactor === 'function') panes[1].setStretchFactor(0.22);
+        if (panes && panes[2] && typeof panes[2].setStretchFactor === 'function') panes[2].setStretchFactor(0.24);
+      } catch (_e) {}
+      _TT_TV.subKey = subMode;
+      _TT_TV.theme = isLight;
+      _TT_TV.chart.subscribeCrosshairMove((param) => {
+        if (!param || param.time == null) {
+          _ttUpdateHudFromIdx(_TT.candles.length - 1);
+          return;
+        }
+        const orig = _TT_TV.idxMap.get(Number(param.time));
+        _ttUpdateHudFromIdx(orig != null ? orig : (_TT.candles.length - 1));
+      });
+    } else if (_TT_TV.theme !== isLight) {
+      _TT_TV.theme = isLight;
+      _TT_TV.chart.applyOptions(eng.lwcThemeOptions ? eng.lwcThemeOptions(isLight) : { layout: baseOpt.layout, grid: baseOpt.grid });
+      if (_TT_TV.series.candles) {
+        _TT_TV.series.candles.applyOptions({
+          upColor: isLight ? '#059669' : '#10b981',
+          downColor: isLight ? '#e11d48' : '#f43f5e',
+          borderUpColor: isLight ? '#059669' : '#10b981',
+          borderDownColor: isLight ? '#e11d48' : '#f43f5e',
+          wickUpColor: isLight ? '#059669' : '#10b981',
+          wickDownColor: isLight ? '#e11d48' : '#f43f5e',
+        });
+      }
+    }
+
+    const indApi = window.PrismKlineIndicators || {};
+    const closes = candles.map((c) => Number(c.c));
+    const sma20 = indApi.calcSMA ? indApi.calcSMA(closes, 20) : [];
+    const ema50 = indApi.calcEMA ? indApi.calcEMA(closes, 50) : [];
+    const boll = indApi.calcBOLL ? indApi.calcBOLL(closes, 20, 2) : { upper: [], lower: [] };
+    const vwap = indApi.calcVWAP ? indApi.calcVWAP(candles) : [];
+    const macd = indApi.calcMACD ? indApi.calcMACD(closes, 12, 26, 9) : { dif: [], dea: [], hist: [] };
+    const rsi = indApi.calcRSI ? indApi.calcRSI(closes, 14) : [];
+    _TT_TV.cache = { sma20, ema50, macd };
+
+    const { bars, idxMap } = eng.dedupSortedBars(candles);
+    if (!bars.length) return false;
+    _TT_TV.idxMap = idxMap;
+    const mapL = (arr) => {
+      const out = [];
+      for (const b of bars) {
+        const v = arr[b.origIdx];
+        if (v != null && Number.isFinite(Number(v))) out.push({ time: b.time, value: Number(v) });
+      }
+      return out;
+    };
+    _TT_TV.series.candles.setData(bars.map((b) => ({ time: b.time, open: b.open, high: b.high, low: b.low, close: b.close })));
+    _TT_TV.series.sma20.setData(_TT.indicators.sma20 ? mapL(sma20) : []);
+    _TT_TV.series.ema50.setData(_TT.indicators.ema50 ? mapL(ema50) : []);
+    _TT_TV.series.bollUp.setData(_TT.indicators.boll ? mapL(boll.upper) : []);
+    _TT_TV.series.bollLo.setData(_TT.indicators.boll ? mapL(boll.lower) : []);
+    _TT_TV.series.vwap.setData(_TT.indicators.vwap ? mapL(vwap) : []);
+    _TT_TV.series.vol.setData(bars.map((b) => ({
+      time: b.time,
+      value: b.volume,
+      color: b.close >= b.open ? 'rgba(16,185,129,0.44)' : 'rgba(244,63,94,0.44)',
+    })));
+    if (subMode === 'rsi' && _TT_TV.series.rsi) {
+      _TT_TV.series.rsi.setData(mapL(rsi));
+    } else if (_TT_TV.series.macdHist) {
+      _TT_TV.series.macdDif.setData(mapL(macd.dif));
+      _TT_TV.series.macdDea.setData(mapL(macd.dea));
+      _TT_TV.series.macdHist.setData(bars.map((b) => {
+        const v = macd.hist[b.origIdx];
+        return v != null && Number.isFinite(v) ? { time: b.time, value: v, color: v >= 0 ? 'rgba(16,185,129,0.58)' : 'rgba(244,63,94,0.58)' } : null;
+      }).filter(Boolean));
+    }
+    for (const pl of _TT_TV.priceLines) {
+      try { _TT_TV.series.candles.removePriceLine(pl); } catch (_e) {}
+    }
+    _TT_TV.priceLines = [];
+    if (_TT.account && Number(_TT.account.position_qty) > 0 && Number(_TT.account.position_avg_price) > 0) {
+      _TT_TV.priceLines.push(_TT_TV.series.candles.createPriceLine({
+        price: Number(_TT.account.position_avg_price),
+        color: '#38bdf8',
+        lineWidth: 1.3,
+        lineStyle: 2,
+        axisLabelVisible: true,
+        title: 'AVG',
+      }));
+    }
+    if (_TT.account && Array.isArray(_TT.account.open_orders)) {
+      _TT.account.open_orders
+        .filter((o) => o && o.symbol === _TT.symbol && Number(o.limit_price) > 0)
+        .slice(0, 4)
+        .forEach((o) => {
+          const oc = o.side === 'BUY' ? (isLight ? '#059669' : '#10b981') : (isLight ? '#e11d48' : '#f43f5e');
+          _TT_TV.priceLines.push(_TT_TV.series.candles.createPriceLine({
+            price: Number(o.limit_price),
+            color: oc,
+            lineWidth: 1.1,
+            lineStyle: 3,
+            axisLabelVisible: true,
+            title: String(o.side || 'LMT'),
+          }));
+        });
+    }
+    if (savedLogicalRange && bars.length) {
+      try { _TT_TV.chart.timeScale().setVisibleLogicalRange(savedLogicalRange); } catch (_e) {}
+      _TT_TV.lastViewKey = viewKey;
+    } else if (_TT_TV.lastViewKey !== viewKey && bars.length) {
+      _TT_TV.lastViewKey = viewKey;
+      if (eng.fitOptimalRange) eng.fitOptimalRange(_TT_TV.chart, _TT_TV.host, bars.length);
+      else _TT_TV.chart.timeScale().setVisibleLogicalRange({ from: Math.max(0, bars.length - Math.min(bars.length, 90)), to: bars.length + 3 });
+    }
+    _ttUpdateHudFromIdx(candles.length - 1);
+    return true;
+  }
+
+  async function _ttRenderAdvByol() {
+    const eng = window.pqChartEngine;
+    if (!eng || !_ttEnsureTvHosts()) return false;
+    const isLight = _isLight();
+    const lang = (typeof currentLang === 'function' && String(currentLang()).startsWith('zh')) ? 'zh' : 'en';
+    const venue = _TT.venue || (_TT.market === 'crypto' ? 'binance' : 'schwab');
+    const key = `${_TT.market}|${venue}|${_TT.symbol}|${_TT.interval}|${isLight ? 'L' : 'D'}|${lang}`;
+    if (_TT_TV.advWidget && _TT_TV.advKey === key) {
+      if (_TT_TV.advFeed && _TT.candles.length) {
+        const lc = _TT.candles[_TT.candles.length - 1];
+        _TT_TV.advFeed._pushLive(_TT.symbol, lc.c, lc.t);
+      }
+      return true;
+    }
+    if (_TT_TV.advPendingKey === key) return true;
+    _TT_TV.advPendingKey = key;
+    const st = await eng.fetchByolStatus(false);
+    if (!st || !st.byol_installed || !st.byol_entry) {
+      if (_TT_TV.advPendingKey === key) _TT_TV.advPendingKey = '';
+      return false;
+    }
+    const TV = await eng.ensureAdvancedScript(st.byol_entry);
+    if (!TV || typeof TV.widget !== 'function') {
+      if (_TT_TV.advPendingKey === key) _TT_TV.advPendingKey = '';
+      return false;
+    }
+    if (!_TT.active || eng.getEffectiveEngine() !== 'tv_advanced_byol' || _TT_TV.advPendingKey !== key) return false;
+    const pCv = document.getElementById('ttPriceCanvas');
+    if (pCv) pCv.style.display = 'none';
+    _ttDestroyTvLwc();
+    _ttSetExtraPanesVisible(false);
+    _ttDestroyTvAdv();
+    _TT_TV.advHost.style.display = 'block';
+    const refPrice = _TT.candles.length ? Number(_TT.candles[_TT.candles.length - 1].c) : 0;
+    const feed = eng.createTvDatafeed({ market: _TT.market, venue, symbol: _TT.symbol, interval: _TT.interval, refPrice });
+    _TT_TV.advFeed = feed;
+    _TT_TV.advKey = key;
+    try {
+      _TT_TV.advWidget = new TV.widget({
+        container: _TT_TV.advHost.id,
+        symbol: _TT.symbol || 'BTCUSDT',
+        interval: feed.resolutionOf(_TT.interval),
+        datafeed: feed,
+        library_path: st.byol_library_path || '/tv-advanced/charting_library/',
+        locale: lang,
+        theme: isLight ? 'Light' : 'Dark',
+        autosize: true,
+        disabled_features: ['use_localstorage_for_settings', 'header_symbol_search'],
+      });
+      _TT_TV.advPendingKey = '';
+      return true;
+    } catch (_e) {
+      _TT_TV.advPendingKey = '';
+      _ttDestroyTvAdv();
+      return false;
+    }
+  }
+
   function _renderAllCharts() {
     const candles = _TT.candles;
     const hudEl = document.getElementById('ttPriceHud');
+    const eng = window.pqChartEngine;
+    const mode = eng ? eng.getEffectiveEngine() : 'canvas';
+    if (candles && candles.length >= 2 && mode === 'tv_advanced_byol') {
+      _ttRenderAdvByol().then((ok) => {
+        if (!ok && !_ttRenderLwc(candles)) _renderAllChartsCanvas(candles, hudEl);
+      });
+      return;
+    }
+    if (candles && candles.length >= 2 && mode === 'lightweight') {
+      if (_ttRenderLwc(candles)) return;
+      if (eng) eng.ensureLightweight().then((lc) => { if (lc && _TT.active && _TT.candles.length >= 2) _renderAllCharts(); });
+    }
+    _ttDestroyTvLwc();
+    _ttDestroyTvAdv();
+    _ttSetExtraPanesVisible(true);
+    const pCv = document.getElementById('ttPriceCanvas');
+    if (pCv) pCv.style.display = 'block';
+    _renderAllChartsCanvas(candles, hudEl);
+  }
+
+  function _renderAllChartsCanvas(candles, hudEl) {
     const pPrep = _prepCanvas('ttPriceCanvas', 280);
     const vPrep = _prepCanvas('ttVolCanvas', 108);
     const iPrep = _prepCanvas('ttIndCanvas', 108);
@@ -2014,6 +2363,11 @@
           if (_TT.active) _scheduleChartRender();
         });
         obs.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-ui-style'] });
+      }
+      if (window.pqChartEngine && typeof window.pqChartEngine.onChange === 'function') {
+        window.pqChartEngine.onChange(() => {
+          if (_TT.active && _TT.candles.length) _scheduleChartRender();
+        });
       }
     }
     _syncSymbolSelect();
