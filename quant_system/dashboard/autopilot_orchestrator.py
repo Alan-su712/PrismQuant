@@ -30,6 +30,7 @@ from quant_system.paths import (
     PREDICTION_PAPER_LEDGER_PATH,
     PREDICTION_SCAN_PATH,
     PREDICTION_SLOW_LP_STATE_PATH,
+    PREDICTION_TAIL_CARRY_SCAN_PATH,
     RUNTIME,
 )
 from quant_system.runtime_config import load_runtime_config
@@ -102,6 +103,7 @@ class AutopilotOrchestrator:
         pred_cal_path: Path | None = None,
         pred_deribit_path: Path | None = None,
         pred_slow_lp_path: Path | None = None,
+        pred_tail_carry_path: Path | None = None,
         memory_path: Path | None = None,
         hypothesis_registry_path: Path | None = None,
         superforecaster_arena_path: Path | None = None,
@@ -121,6 +123,7 @@ class AutopilotOrchestrator:
         self.pred_cal_path = Path(pred_cal_path) if pred_cal_path else PREDICTION_CALIBRATION_REPORT_PATH
         self.pred_deribit_path = Path(pred_deribit_path) if pred_deribit_path else PREDICTION_DERIBIT_SCAN_PATH
         self.pred_slow_lp_path = Path(pred_slow_lp_path) if pred_slow_lp_path else PREDICTION_SLOW_LP_STATE_PATH
+        self.pred_tail_carry_path = Path(pred_tail_carry_path) if pred_tail_carry_path else PREDICTION_TAIL_CARRY_SCAN_PATH
         self.memory_path = Path(memory_path) if memory_path else None
         self.hypothesis_registry_path = Path(hypothesis_registry_path) if hypothesis_registry_path else None
         self.superforecaster_arena_path = Path(superforecaster_arena_path) if superforecaster_arena_path else None
@@ -293,6 +296,16 @@ class AutopilotOrchestrator:
             fn=self._job_pred_slow_lp_maker,
             group="prediction",
         )
+        # 1d) Route A 支柱三：尾盘高确定性债息搬砖（客观结算源 + 无风险年化超额校验，每 120s 巡检）
+        self.register_job(
+            job_id="pred_tail_carry",
+            label_cn="尾盘债息搬砖雷达",
+            label_en="Tail Bond Carry Radar",
+            interval_sec=120.0,
+            initial_delay_sec=12.0,
+            fn=self._job_pred_tail_carry,
+            group="prediction",
+        )
         # 2) 5m Walk-Forward 概率校准实验室（启动 14s 首跑，此后每 15 分钟自动重算）
         self.register_job(
             job_id="pred_calibration_lab",
@@ -331,6 +344,36 @@ class AutopilotOrchestrator:
             interval_sec=600.0,
             initial_delay_sec=38.0,
             fn=self._job_crypto_lev_audit,
+            group="crypto",
+        )
+        # 5b) Phase 1 G2：加密交易所合约列表每日 PIT 快照（$0 只读追加，永不覆盖）
+        self.register_job(
+            job_id="crypto_pit_snapshot",
+            label_cn="合约宇宙 PIT 每日快照",
+            label_en="Crypto PIT Universe Snapshot",
+            interval_sec=86400.0,
+            initial_delay_sec=45.0,
+            fn=self._job_crypto_pit_snapshot,
+            group="crypto",
+        )
+        # 5c) Phase 0 G5：Alpha-X 模拟盘 vs 回测偏差审计（$0 只读，触发 EDFS PAPER_DRIFT）
+        self.register_job(
+            job_id="crypto_paper_drift_audit",
+            label_cn="模拟盘偏差与成本对账",
+            label_en="Paper-vs-Backtest Drift Audit",
+            interval_sec=21600.0,
+            initial_delay_sec=35.0,
+            fn=self._job_crypto_paper_drift_audit,
+            group="crypto",
+        )
+        # 5d) Phase 2：期现套息（Carry）零下单影子账本（独立状态文件，不碰 Alpha-X 账本）
+        self.register_job(
+            job_id="crypto_carry_shadow",
+            label_cn="期现套息零下单影子账本",
+            label_en="Spot-Perp Carry Shadow Ledger",
+            interval_sec=900.0,
+            initial_delay_sec=25.0,
+            fn=self._job_crypto_carry_shadow,
             group="crypto",
         )
         # 6) 传统金融 · 美股核心主区自动化作业（3 项，严格归属 tradfi 分区）
@@ -501,6 +544,7 @@ class AutopilotOrchestrator:
             save_path=self.pred_arb_path,
             persist=True,
             secrets_path=self.secrets_path,
+            risk_free_apy_pct=float(getattr(rt_cfg, "prediction_risk_free_rate_pct", 4.5) or 4.5),
         )
         ops = list(res.get("opportunities") or [])
         exec_ops = [
@@ -585,6 +629,7 @@ class AutopilotOrchestrator:
             fetch_clob_depth=True,
             save_path=self.pred_deribit_path,
             persist=True,
+            risk_free_apy_pct=float(getattr(rt_cfg, "prediction_risk_free_rate_pct", 4.5) or 4.5),
         )
         if not scan_res.get("ok"):
             return {
@@ -660,6 +705,61 @@ class AutopilotOrchestrator:
                 f"LP奖励 ${float(res.get('lp_rewards_accrued_usd') or 0):+.4f}"
             ),
             "payload": res,
+        }
+
+    def _job_pred_tail_carry(self) -> dict[str, Any]:
+        from quant_system.engine.runner import is_kill_switch_active
+        from quant_system.prediction.prediction_ledger import PredictionPaperLedger
+        from quant_system.prediction.tail_carry import (
+            execute_tail_carry_paper_entries,
+            scan_tail_carry_opportunities,
+        )
+
+        rt_cfg = load_runtime_config(self.runtime_config_path)
+        rf_pct = float(getattr(rt_cfg, "prediction_risk_free_rate_pct", 4.5) or 4.5)
+        scan_res = scan_tail_carry_opportunities(
+            bankroll_usd=rt_cfg.prediction_paper_capital_usd,
+            risk_free_apy_pct=rf_pct,
+            safety_margin_pct=2.5,
+            fetch_clob_depth=True,
+            require_clob_l2=bool(rt_cfg.prediction_require_clob_l2),
+            save_path=self.pred_tail_carry_path,
+            persist=True,
+        )
+        placed: list[dict[str, Any]] = []
+        alpha_mode = str(getattr(rt_cfg, "prediction_alpha_mode", "route_a_multi_alpha") or "route_a_multi_alpha").lower()
+        kill_active = is_kill_switch_active(self.kill_switch_path) if self.kill_switch_path else is_kill_switch_active()
+        if alpha_mode == "route_a_multi_alpha" and bool(rt_cfg.prediction_auto_enabled) and (not kill_active):
+            ledger = PredictionPaperLedger(
+                ledger_path=self.pred_ledger_path,
+                initial_capital=rt_cfg.prediction_paper_capital_usd,
+            )
+            init_cap = max(50.0, float(ledger.state.get("initial_capital_usd") or rt_cfg.prediction_paper_capital_usd or 1000.0))
+            today_prefix = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+            today_realized = sum(
+                float(s.get("pnl_usd") or 0.0)
+                for s in (ledger.state.get("settled") or [])
+                if str(s.get("settled_utc") or "").startswith(today_prefix)
+            )
+            max_loss_usd = init_cap * (float(rt_cfg.prediction_daily_loss_cap_pct) / 100.0)
+            daily_halted = bool((today_realized + float(ledger.state.get("unrealized_pnl_usd") or 0.0)) <= -max_loss_usd)
+            if not daily_halted:
+                stake_cap = min(float(rt_cfg.prediction_max_stake_usd), max(2.0, round(init_cap * 0.02, 2)))
+                placed = execute_tail_carry_paper_entries(
+                    scan_res,
+                    ledger,
+                    max_tail_open=3,
+                    max_single_stake_usd=stake_cap,
+                    require_clob_l2=bool(rt_cfg.prediction_require_clob_l2),
+                )
+        exec_tag = f" · 建仓 {len(placed)}" if placed else ""
+        return {
+            "ok": bool(scan_res.get("ok")),
+            "summary": (
+                f"尾盘债息扫描 {scan_res.get('scanned_count', 0)} 场 · 过三门 {scan_res.get('qualified_count', 0)} · "
+                f"可执行 {scan_res.get('executable_count', 0)} (RF>{rf_pct:.1f}%){exec_tag}"
+            ),
+            "payload": {**scan_res, "auto_placed": placed},
         }
 
     def _job_pred_calibration_lab(self) -> dict[str, Any]:
@@ -778,6 +878,103 @@ class AutopilotOrchestrator:
             "ok": True,
             "summary": f"{vid.upper()} BTCUSDT 杠杆压力测试矩阵已自动刷新",
             "payload": res if isinstance(res, dict) else {},
+        }
+
+    def _job_crypto_pit_snapshot(self) -> dict[str, Any]:
+        vid, _ = self._resolve_crypto_autopilot_venue()
+        from quant_system.research_os.crypto_pit_universe import snapshot_exchange_contracts
+
+        snap = snapshot_exchange_contracts(venue=vid)
+        n_active = int(snap.get("trading_count") or 0)
+        return {
+            "ok": bool(snap.get("ok", True)),
+            "summary": f"{vid.upper()} PIT 合约快照已追加（在线 {n_active} 个永续合约）",
+            "payload": {
+                "venue": vid,
+                "trading_count": n_active,
+                "snapshot_date_utc": snap.get("snapshot_date_utc"),
+            },
+        }
+
+    def _job_crypto_paper_drift_audit(self) -> dict[str, Any]:
+        vid, _ = self._resolve_crypto_autopilot_venue()
+        from quant_system.prism_core.alpha_x.paper_drift_audit import audit_alpha_x_paper_drift
+
+        report = audit_alpha_x_paper_drift(venue=vid, persist=True)
+        drifted = bool(report.get("drift_detected"))
+        n_tr = int(report.get("total_closed_trades") or 0)
+        reasons = report.get("drift_reasons") or []
+        return {
+            "ok": True,
+            "summary": (
+                f"{vid.upper()} 纸面对账发现漂移（{', '.join(str(r) for r in reasons[:2])}）"
+                if drifted
+                else f"{vid.upper()} 纸面对账正常（累计 {n_tr} 笔闭环，成本在容差内）"
+            ),
+            "payload": report if isinstance(report, dict) else {},
+        }
+
+    def _job_crypto_carry_shadow(self) -> dict[str, Any]:
+        vid, _ = self._resolve_crypto_autopilot_venue()
+        from quant_system.paths import crypto_alpha_state_path
+        from quant_system.prism_core.alpha_x.carry_shadow_ledger import step_carry_shadow_ledger
+        from quant_system.prism_core.alpha_x.execution_fsm import load_alpha_x_state
+
+        ax_state = load_alpha_x_state(vid, state_path=crypto_alpha_state_path(vid))
+        cta_meta = ax_state.get("cta_meta") if isinstance(ax_state, dict) else {}
+        if not isinstance(cta_meta, dict):
+            cta_meta = {}
+        fr_pct_map = cta_meta.get("live_funding_rates_pct") or {}
+        iv_map = cta_meta.get("live_funding_intervals_sec") or {}
+        pos_map = ax_state.get("positions") if isinstance(ax_state, dict) else {}
+        sig_list = ax_state.get("last_signals") if isinstance(ax_state, dict) else []
+
+        px_map: dict[str, float] = {}
+        if isinstance(pos_map, dict):
+            for sym, p in pos_map.items():
+                if isinstance(p, dict):
+                    mp = float(p.get("mark_price") or p.get("entry_price") or 0.0)
+                    if mp > 0.0:
+                        px_map[str(sym).upper()] = mp
+        if isinstance(sig_list, list):
+            for s in sig_list:
+                if isinstance(s, dict):
+                    sym = str(s.get("symbol") or "").upper()
+                    ep = float(s.get("entry_price") or 0.0)
+                    if sym and ep > 0.0 and sym not in px_map:
+                        px_map[sym] = ep
+
+        snaps: dict[str, dict[str, float | int]] = {}
+        if isinstance(fr_pct_map, dict):
+            for sym_raw, fr_pct in fr_pct_map.items():
+                sym = str(sym_raw).upper()
+                px = float(px_map.get(sym) or 0.0)
+                if px <= 0.0:
+                    continue
+                try:
+                    fr_dec = float(fr_pct) / 100.0
+                except (TypeError, ValueError):
+                    continue
+                iv_sec = int(iv_map.get(sym) or 28_800) if isinstance(iv_map, dict) else 28_800
+                snaps[sym] = {
+                    "spot_price": px,
+                    "perp_price": px,
+                    "mark_price": px,
+                    "funding_rate": fr_dec,
+                    "funding_interval_sec": iv_sec,
+                }
+        if not snaps:
+            return {"skipped": True, "summary": f"{vid.upper()} 暂无期现套息资金费快照"}
+
+        res = step_carry_shadow_ledger(market_snapshots=snaps, persist=True)
+        st = res.get("state") or {}
+        return {
+            "ok": True,
+            "summary": (
+                f"{vid.upper()} 期现套息影子净值 ${float(st.get('equity_usd') or 10000.0):,.2f} · "
+                f"在手 {len(st.get('positions') or {})} 对 · 累计收息 ${float(st.get('funding_earned_usd') or 0.0):.2f}"
+            ),
+            "payload": res,
         }
 
     def _should_skip_tradfi(self, *, require_tradfi_venue: bool = False) -> tuple[bool, Any]:

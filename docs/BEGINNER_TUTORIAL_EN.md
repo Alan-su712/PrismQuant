@@ -1,6 +1,6 @@
-# PrismQuant · Lumen OS 1.0 Beginner's Guide
+# PrismQuant · Lumen OS 1.5 Beginner's Guide
 
-> **Welcome to PrismQuant (powered by Lumen OS 1.0)**: A local-first, open-source quantitative research and trading operating system running entirely on your own machine—supporting **US Equities (Charles Schwab / IBKR)**, **24/7 Crypto Perpetual Futures (Binance / Bybit / OKX)**, and **Polymarket Prediction Markets**.  
+> **Welcome to PrismQuant (powered by Lumen OS 1.5)**: A local-first, open-source quantitative research and trading operating system running entirely on your own machine—supporting **US Equities (Charles Schwab / IBKR)**, **24/7 Crypto Perpetual Futures (Binance / Bybit / OKX)**, and **Polymarket Prediction Markets**.  
 > Every venue starts safely locked in **Paper Mode** (zero real funds touched). Both the Web Dashboard and CLI support **instant 8-language switching** (ZH-CN, ZH-TW, EN, JA, KO, DE, FR, ES) and run 100% locally with `$0` LLM API cost required.
 
 ---
@@ -44,12 +44,12 @@ Open isolated workspaces side by side in separate browser tabs without cross-tal
 - **US Equities**: `http://127.0.0.1:8770/?venue=schwab`
 - **Binance Crypto**: `http://127.0.0.1:8770/?venue=binance`
 
-### 3. Tour of the Floating Top Bar (Lumen OS 1.0)
+### 3. Tour of the Floating Top Bar (Lumen OS 1.5)
 - **Left Brand & Heartbeat**: `PrismQuant · Lumen OS` live sync indicator and clock.
 - **Center 5 Workspaces**:
   1. **Markets & Trade**: Equity telemetry, cross-symbol guarded interactive K-line chart, positions/fills, and engine controls;
   2. **Quant & Risk**: Strategy catalog, risk gates, cross-venue funding arbitrage radar, and Autonomous Mission Control;
-  3. **Research Lab (Lumen OS 1.0)**: Five quantitative research labs (Overview / Features / Factor Lab / Regime HMM / Strategy 80-20 OOS);
+  3. **Research Lab (Lumen OS 1.5)**: Five quantitative research labs (Overview / Features / Factor Lab / Regime HMM / Strategy 80-20 OOS);
   4. **Trading Terminal**: Standalone 3-column manual terminal (K-line + Order Ticket + L2/L1 Order Book & Trades);
   5. **Prediction**: Polymarket live markets, Net Edge calibration, and Brier Score ledger.
 - **Right Utility Cluster**:
@@ -61,7 +61,7 @@ Open isolated workspaces side by side in separate browser tabs without cross-tal
 
 ---
 
-## Step 3: Using Each Market, Trading Terminal & Lumen OS 1.0
+## Step 3: Using Each Market, Trading Terminal & Lumen OS 1.5
 
 ### A. US Equities (Charles Schwab / IBKR)
 1. **Select Venue**: Open **Settings → Venues & Guides** and select **Charles Schwab** or **IBKR**;
@@ -77,7 +77,7 @@ Open isolated workspaces side by side in separate browser tabs without cross-tal
 - Click **Trading Terminal** in the top bar for instant full-market symbol search (scoped automatically to your active venue), interactive charts, L2 depth10 / L1 quotes, and simulated or live order tickets;
 - Locked to **Paper Mode** by default; switching to **Live** requires passing the 4-layer safety gate (`KILL_SWITCH` + `PrismVault` + single-order cap + manual ticker confirmation).
 
-### D. Lumen OS 1.0 Research Workbench
+### D. Lumen OS 1.5 Research Workbench
 - Seed data via `pquant data init --demo --market all` (offline demo) or `pquant data sync --market crypto --interval 1h --limit 2000` (real 1h bars + Bybit/OKX Funding & OI);
 - Walk through all 5 labs: 6-factor race (`Overview`) → real tick Footprint & leak-free feature screening (`Features`) → safe AST formula sandbox (`Factor Lab`) → strictly causal 4-State HMM (`Regime`) → hard-locked 80/20 OOS & Walk-Forward (`Strategy`).
 
@@ -120,4 +120,4 @@ Skip Vault setup while exploring Paper Mode. Before moving to live capital:
 - **Q5: How do I cleanly reset paper capital back to `$10,000`?**  
   Run `pquant reset-paper` (archives old ledgers automatically). Prediction Market paper balance resets via its top-right **Reset** button.
 - **Q6: Where do I find system version, repository URL, and legal notices?**  
-  Open **Settings → About System** at the bottom of the settings sidebar for PrismQuant × Lumen OS 1.0 details, GitHub links, copyright, and risk disclosures.
+  Open **Settings → About System** at the bottom of the settings sidebar for PrismQuant × Lumen OS 1.5 details, GitHub links, copyright, and risk disclosures.

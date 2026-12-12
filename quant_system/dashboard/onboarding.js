@@ -336,7 +336,119 @@
     }
   }
 
-  /* ==================== 0.5 按时段随机动态问候语 ==================== */
+  /* ==================== 0.5 按时段随机动态问候语 & 解锁页随机量化格言库 ==================== */
+  const _AUTH_HERO_QUOTES = [
+    {
+      badge: ['LLM大模型驱动的机构级量化基础设施', 'LLM-Driven Institutional Quant Infrastructure'],
+      title: ['把不确定的市场波动，\n锻造成可验证的交易纪律。', 'Forge Market Uncertainty\nInto Verifiable Discipline.'],
+      desc: ['一个本机工作台，统一 DuckDB 富数据仓、防泄漏因子研究、两阶段高保真回测、六层纵深风控与受控实盘。', 'One local workstation unifying DuckDB warehousing, leak-proof factor research, two-stage hi-fi backtesting, six-layer risk defense, and controlled execution.'],
+    },
+    {
+      badge: ['科学证伪优先 · 拒绝过度拟合幻觉', 'Falsification First · Zero Overfit Illusion'],
+      title: ['先证伪，再相信：\n让数据而非情绪掌管仓位。', 'Falsify Before You Trust:\nLet Evidence Govern Every Position.'],
+      desc: ['所有新假设先过静态 PIT 门禁与 1.5× 摩擦成本粗筛，再接受 DSR 多重检验与红队压力拷问，不把噪音当 Alpha。', 'Every hypothesis faces static PIT gates, 1.5x friction screening, DSR multiple-testing penalties, and red-team stress tests before touching capital.'],
+    },
+    {
+      badge: ['跨市场概率定价 · 数学边界优先', 'Cross-Market Probability · Math Over Guesswork'],
+      title: ['不预测明天涨跌，\n只收割被验证的概率偏差。', 'Never Guess Tomorrow:\nHarvest Verified Probability Edge.'],
+      desc: ['无论美股截面、永续资金费率还是事件合约盘口，只用统计显著性与实盘对账说话，远离拍脑袋押方向。', 'Across US equities, perpetual funding curves, and event orderbooks, rely on statistical significance and live reconciliation—never hunches.'],
+    },
+    {
+      badge: ['成本第一性原理 · 滑点与费率真实扣减', 'Friction First Principles · Real Fee & Funding Accounting'],
+      title: ['敬畏滑点、费率与回撤，\n活下来才有复利的资格。', 'Respect Fees, Slippage & Drawdown:\nSurvival Earns Compounding.'],
+      desc: ['真实按 1h/4h/8h 周期核算永续资金费、VIP0 手续费与盘口深度冲击，每条回测曲线都经得起逐笔模拟盘对账。', 'Honest 1h/4h/8h funding settlement, VIP0 maker/taker fees, and L2 orderbook impact ensure every backtest survives paper reconciliation.'],
+    },
+    {
+      badge: ['样本外物理气隙 · 严防未来函数', 'Holdout Air-Gap · Zero Look-Ahead Leakage'],
+      title: ['宁可错过十次噪音行情，\n绝不把真金白银交给过拟合。', 'Better Miss Ten Noisy Swings\nThan Fund One Overfit Curve.'],
+      desc: ['2025+ 留出集物理隔离、PIT 含下架合约时点宇宙与不可篡改试验总账，从工程底层封死幸存者偏差与偷看未来。', 'Air-gapped holdouts, point-in-time delisted contract archives, and append-only trial ledgers shut the door on survivorship and peeking bias.'],
+    },
+    {
+      badge: ['事件驱动漏斗调度 · 算力反向倾斜', 'Event-Driven Falsification · Asymmetric Compute'],
+      title: ['把算力留给最残酷的压测，\n把确定性留给冷静的数学边界。', 'Spend Compute on Red-Team Torture,\nNot Blind Parameter Tuning.'],
+      desc: ['90% 弱假设在零 Token 阶段秒杀早停，将深度审查算力集中于跨市场盲测与极端波动冲击，拒绝盲目调参炼丹。', 'Kill 90% of weak ideas at zero LLM cost and focus frontier analysis on cross-market blind tests and tail-risk stress scenarios.'],
+    },
+    {
+      badge: ['本地主权安全金库 · 零云端托管', 'Local Sovereign Vault · Zero Cloud Custody'],
+      title: ['密钥不出本机，决策不靠盲猜：\n属于个人的机构级量化底座。', 'Keys Stay Local, Decisions Stay Rigorous:\nInstitutional Quant for Individuals.'],
+      desc: ['本地 AES-GCM 硬件级金库封装、MFA 动态口令解锁与紧急一键 KILL 熔断，所有数据与策略资产完全掌握在你手中。', 'Encrypted local vault, TOTP MFA unlocking, and instant KILL-switch protection keep every key, dataset, and strategy under your sole control.'],
+    },
+    {
+      badge: ['逐仓硬杠杆封顶 · 七道合约保命锁', 'Isolated Hard Caps · Seven-Layer Risk Guard'],
+      title: ['市场永远在换挡，\n唯有纪律与止损线恒定不变。', 'Regimes Shift Without Warning;\nDiscipline and Stops Stay Constant.'],
+      desc: ['HMM 体制识别动态降杠、标记价服务端止损与强平缓冲硬约束，极端插针来临时先保住本金再谈进攻。', 'Causal HMM regime scaling, mark-price server stops, and strict liquidation buffers protect principal first when extreme wicks strike.'],
+    },
+    {
+      badge: ['可审计可复现 · 拒绝黑箱魔术', 'Auditable & Reproducible · No Black-Box Magic'],
+      title: ['没有未来函数，没有幸存者幻觉：\n每条曲线都经得起逐笔对账。', 'No Look-Ahead, No Survivorship:\nEvery Curve Stands Trade-by-Trade Audit.'],
+      desc: ['模拟盘与同期回测自动偏差核验，手续费、滑点与信号偏移超阈即刻触发 P0 警报，绝不拿纸面幻觉骗自己。', 'Automated paper-vs-backtest drift auditing triggers immediate P0 alerts when fees, slippage, or signals diverge beyond tolerance.'],
+    },
+    {
+      badge: ['长期主义量化工程 · 证据驱动进化', 'Long-Horizon Quant Engineering · Evidence-Driven'],
+      title: ['用工程消灭侥幸，\n用时间沉淀经得起证伪的 Alpha。', 'Eliminate Luck With Engineering;\nLet Time Compound Verified Alpha.'],
+      desc: ['策略冻结攒足真实样本，挑战者独立影子账本并行赛马，用配对显著性检验决定晋级与淘汰。', 'Freeze incumbents to gather clean samples, race challengers on isolated shadow ledgers, and promote only on paired statistical proof.'],
+    },
+  ];
+  let _curAuthHeroQuoteIdx = -1;
+
+  function _pickNextAuthQuoteIdx(excludeIdx) {
+    const n = _AUTH_HERO_QUOTES.length;
+    if (n <= 1) return 0;
+    let last = typeof excludeIdx === 'number' ? excludeIdx : -1;
+    if (last < 0) {
+      try {
+        const saved = Number(sessionStorage.getItem('pq-auth-quote-idx'));
+        if (Number.isInteger(saved) && saved >= 0 && saved < n) last = saved;
+      } catch (_) {}
+    }
+    let idx = Math.floor(Math.random() * n);
+    if (idx === last) idx = (idx + 1 + Math.floor(Math.random() * (n - 1))) % n;
+    try { sessionStorage.setItem('pq-auth-quote-idx', String(idx)); } catch (_) {}
+    return idx;
+  }
+
+  function _applyAuthHeroQuote(idx, animated) {
+    const q = _AUTH_HERO_QUOTES[idx] || _AUTH_HERO_QUOTES[0];
+    _curAuthHeroQuoteIdx = idx;
+    const copyEl = document.getElementById('pqAuthHeroCopy');
+    const badgeEl = document.getElementById('pqAuthHeroBadgeText');
+    const titleEl = document.getElementById('pqAuthHeroTagline');
+    const descEl = document.getElementById('pqAuthHeroDesc');
+    const nextLbl = document.getElementById('pqHeroNextQuoteLbl');
+    if (nextLbl) nextLbl.textContent = _L('换一句', 'Another');
+
+    const writeText = () => {
+      if (badgeEl) badgeEl.textContent = _L(q.badge[0], q.badge[1]);
+      if (titleEl) titleEl.textContent = _L(q.title[0], q.title[1]);
+      if (descEl) descEl.textContent = _L(q.desc[0], q.desc[1]);
+    };
+
+    if (animated && copyEl) {
+      copyEl.classList.remove('is-quote-in');
+      copyEl.classList.add('is-quote-out');
+      setTimeout(() => {
+        writeText();
+        copyEl.classList.remove('is-quote-out');
+        void copyEl.offsetWidth;
+        copyEl.classList.add('is-quote-in');
+      }, 150);
+    } else {
+      writeText();
+    }
+  }
+
+  window.pqCycleAuthHeroQuote = function pqCycleAuthHeroQuote(animated) {
+    const btn = document.getElementById('btnPqHeroNextQuote');
+    if (btn && animated) {
+      btn.classList.remove('is-spinning');
+      void btn.offsetWidth;
+      btn.classList.add('is-spinning');
+      setTimeout(() => btn.classList.remove('is-spinning'), 460);
+    }
+    const nextIdx = _pickNextAuthQuoteIdx(_curAuthHeroQuoteIdx);
+    _applyAuthHeroQuote(nextIdx, Boolean(animated));
+  };
+
   function _pickRandomAuthGreeting() {
     const hr = new Date().getHours();
     let pool = [];
@@ -405,7 +517,17 @@
     if (overlay) {
       const shouldShow = enabled && !authed;
       const wasOpen = overlay.classList.contains('open');
-      overlay.classList.toggle('open', shouldShow);
+      if (shouldShow) {
+        overlay.classList.remove('is-leaving');
+        overlay.classList.add('open');
+      } else if (wasOpen) {
+        overlay.classList.add('is-leaving');
+        setTimeout(() => {
+          overlay.classList.remove('open', 'is-leaving');
+        }, 260);
+      } else {
+        overlay.classList.remove('open', 'is-leaving');
+      }
       const tamperBanner = document.getElementById('pqAuthTamperBanner');
       if (tamperBanner) tamperBanner.style.display = (st && st.tamper_locked) ? 'flex' : 'none';
       if (shouldShow) {
@@ -422,6 +544,7 @@
         if (!wasOpen) {
           const greetEl = document.getElementById('pqAuthGreetingTitle');
           if (greetEl) greetEl.textContent = _pickRandomAuthGreeting();
+          _applyAuthHeroQuote(_pickNextAuthQuoteIdx(-1), false);
         }
         if (st && st.tamper_locked) {
           window.pqSwitchAuthTab('recovery');
@@ -481,9 +604,9 @@
       desc: ['采用 scrypt 随机盐哈希与 HttpOnly 会话 Cookie，本机单人可保持免登，远程或多人访问一键加锁。', 'Salted scrypt password hashing with HttpOnly sessions. Keep localhost frictionless or enable lock anytime.'],
     },
     3: {
-      eyebrow: ['STEP 3 OF 5 · 渠道与 AI 生态', 'STEP 3 OF 5 · VENUES & AI HUB'],
-      title: ['贯通 5 大交易渠道与 10 端本地 AI Agent。', 'Unified across 5 venues and 10 local AI Agents.'],
-      desc: ['美股 23H 夜盘实时 L1 NBBO、加密 7×24 毫秒 WebSocket、以及标准 JSON-RPC 2.0 STDIO MCP 桥接。', 'US 23H overnight L1 NBBO, 24/7 crypto WebSocket streams, and native STDIO MCP for 10 AI clients.'],
+      eyebrow: ['STEP 3 OF 5 · 渠道与 LLM大模型生态', 'STEP 3 OF 5 · VENUES & LLM HUB'],
+      title: ['贯通 5 大交易渠道与 11 端本地 LLM大模型 Agent。', 'Unified across 5 venues and 11 local LLM Agents.'],
+      desc: ['美股 23H 夜盘实时 L1 NBBO、加密 7×24 毫秒 WebSocket、以及标准 JSON-RPC 2.0 STDIO MCP 桥接（含 Z Code Agents）。', 'US 23H overnight L1 NBBO, 24/7 crypto WebSocket streams, and native STDIO MCP for 11 LLM clients incl. Z Code Agents.'],
     },
     4: {
       eyebrow: ['STEP 4 OF 5 · 首个 CTA 策略', 'STEP 4 OF 5 · FIRST CTA STRATEGY'],
@@ -522,6 +645,11 @@
     const next = order[(order.indexOf(cur) + 1) % order.length];
     if (typeof setLanguage === 'function') setLanguage(next, true);
     _syncPortalBadges();
+    if (_curAuthHeroQuoteIdx >= 0) _applyAuthHeroQuote(_curAuthHeroQuoteIdx, false);
+    const greetEl = document.getElementById('pqAuthGreetingTitle');
+    if (greetEl && document.getElementById('pqAuthLockOverlay')?.classList.contains('open')) {
+      greetEl.textContent = _pickRandomAuthGreeting();
+    }
     _renderOnboardingStep();
   };
 

@@ -21,6 +21,10 @@ from typing import Any
 
 from quant_system.io_utils import atomic_write_json, safe_read_json
 from quant_system.paths import RUNTIME
+from quant_system.research_os.asymmetric_scheduler import (
+    AsymmetricFactorScheduler,
+    build_plain_language_brief,
+)
 from quant_system.research_os.cross_sectional import run_cross_sectional_momentum_analysis
 from quant_system.research_os.cta_engine import (
     run_cross_market_blind_validation,
@@ -60,27 +64,30 @@ STAGE_SPECS: tuple[tuple[str, str], ...] = (
     ("warehouse", "1. 富数据仓自检"),
     ("cross_sectional", "2. 截面动量赛马"),
     ("footprint", "3. 高频 Footprint"),
-    ("factor_tree", "4. 因子树与去重"),
+    ("factor_tree", "4. 不公平因子进化"),
     ("regime", "5. HMM 四体制"),
-    ("cta_opt", "6. 组合风控×跨市场盲测"),
-    ("llm_audit", "7. 五维红队审讯"),
+    ("cta_opt", "6. 精英注入×跨市场盲测"),
+    ("llm_audit", "7. 红队审讯×24h托管"),
 )
 
-# 基础 4 套 + 受控配方寻优小网格（换手死区/MTF 滤波变体；严格在 80% 样本内比较，绝不偷看 20% 样本外 OOS；非强化学习）
+# 基础 4 套 + 受控配方寻优小网格（含时空近期度门控与不公平精英因子动态注入变体；严守 80% 样本内选参 → 20% 硬锁 OOS）
 _CTA_RECIPES: tuple[dict[str, Any], ...] = (
-    {"id": "balanced", "label_cn": "均衡全维配方", "label_en": "Balanced Multi-Factor", "w_csmom": 0.35, "w_tsmom": 0.35, "w_orderflow": 0.20, "w_oi_fr": 0.10, "w_carry": 0.15, "top_k": 3, "rebalance_bars": 6, "no_trade_band": 0.0, "mtf_trend_filter": False},
-    {"id": "momentum_lead", "label_cn": "截面×时序动量主导", "label_en": "CS × TSMOM Momentum Lead", "w_csmom": 0.45, "w_tsmom": 0.40, "w_orderflow": 0.10, "w_oi_fr": 0.05, "w_carry": 0.12, "top_k": 3, "rebalance_bars": 6, "no_trade_band": 0.0, "mtf_trend_filter": False},
-    {"id": "orderflow_micro", "label_cn": "微观订单流主导", "label_en": "Micro Orderflow Lead", "w_csmom": 0.20, "w_tsmom": 0.25, "w_orderflow": 0.40, "w_oi_fr": 0.15, "w_carry": 0.15, "top_k": 3, "rebalance_bars": 6, "no_trade_band": 0.0, "mtf_trend_filter": False},
-    {"id": "defensive_wide", "label_cn": "宽池分散防御型", "label_en": "Wide Defensive Diversification", "w_csmom": 0.30, "w_tsmom": 0.30, "w_orderflow": 0.25, "w_oi_fr": 0.15, "w_carry": 0.18, "top_k": 4, "rebalance_bars": 8, "no_trade_band": 0.03, "mtf_trend_filter": False},
-    {"id": "low_friction_mtf_v1", "label_cn": "低换手死区×多周期滤波", "label_en": "Low-Friction Band × MTF Filter", "w_csmom": 0.35, "w_tsmom": 0.35, "w_orderflow": 0.20, "w_oi_fr": 0.10, "w_carry": 0.15, "top_k": 3, "rebalance_bars": 12, "no_trade_band": 0.05, "mtf_trend_filter": True},
-    {"id": "low_friction_band8", "label_cn": "深度换手缓冲×动量共振", "label_en": "Deep Turnover Buffer × Momentum", "w_csmom": 0.40, "w_tsmom": 0.40, "w_orderflow": 0.15, "w_oi_fr": 0.05, "w_carry": 0.15, "top_k": 4, "rebalance_bars": 14, "no_trade_band": 0.08, "mtf_trend_filter": True},
+    {"id": "balanced", "label_cn": "均衡全维配方", "label_en": "Balanced Multi-Factor", "w_csmom": 0.35, "w_tsmom": 0.35, "w_orderflow": 0.20, "w_oi_fr": 0.10, "w_carry": 0.15, "top_k": 3, "rebalance_bars": 6, "no_trade_band": 0.0, "mtf_trend_filter": False, "recency_gate": False, "use_elite_factors": False},
+    {"id": "momentum_lead", "label_cn": "截面×时序动量主导", "label_en": "CS × TSMOM Momentum Lead", "w_csmom": 0.45, "w_tsmom": 0.40, "w_orderflow": 0.10, "w_oi_fr": 0.05, "w_carry": 0.12, "top_k": 3, "rebalance_bars": 6, "no_trade_band": 0.0, "mtf_trend_filter": False, "recency_gate": False, "use_elite_factors": False},
+    {"id": "orderflow_micro", "label_cn": "微观订单流主导", "label_en": "Micro Orderflow Lead", "w_csmom": 0.20, "w_tsmom": 0.25, "w_orderflow": 0.40, "w_oi_fr": 0.15, "w_carry": 0.15, "top_k": 3, "rebalance_bars": 6, "no_trade_band": 0.0, "mtf_trend_filter": False, "recency_gate": False, "use_elite_factors": False},
+    {"id": "defensive_wide", "label_cn": "宽池分散防御型", "label_en": "Wide Defensive Diversification", "w_csmom": 0.30, "w_tsmom": 0.30, "w_orderflow": 0.25, "w_oi_fr": 0.15, "w_carry": 0.18, "top_k": 4, "rebalance_bars": 8, "no_trade_band": 0.03, "mtf_trend_filter": False, "recency_gate": False, "use_elite_factors": False},
+    {"id": "low_friction_mtf_v1", "label_cn": "低换手死区×多周期滤波", "label_en": "Low-Friction Band × MTF Filter", "w_csmom": 0.35, "w_tsmom": 0.35, "w_orderflow": 0.20, "w_oi_fr": 0.10, "w_carry": 0.15, "top_k": 3, "rebalance_bars": 12, "no_trade_band": 0.05, "mtf_trend_filter": True, "recency_gate": False, "use_elite_factors": False},
+    {"id": "low_friction_band8", "label_cn": "深度换手缓冲×动量共振", "label_en": "Deep Turnover Buffer × Momentum", "w_csmom": 0.40, "w_tsmom": 0.40, "w_orderflow": 0.15, "w_oi_fr": 0.05, "w_carry": 0.15, "top_k": 4, "rebalance_bars": 14, "no_trade_band": 0.08, "mtf_trend_filter": True, "recency_gate": False, "use_elite_factors": False},
+    {"id": "recency_elite_v1", "label_cn": "不公平精英因子×近期度门控", "label_en": "Asymmetric Elite × Recency Gate", "w_csmom": 0.35, "w_tsmom": 0.35, "w_orderflow": 0.20, "w_oi_fr": 0.10, "w_carry": 0.15, "top_k": 3, "rebalance_bars": 10, "no_trade_band": 0.04, "mtf_trend_filter": True, "recency_gate": True, "use_elite_factors": True},
+    {"id": "recency_defensive_v2", "label_cn": "近期度防退潮×深度缓冲", "label_en": "Recency Anti-Fade × Deep Buffer", "w_csmom": 0.30, "w_tsmom": 0.35, "w_orderflow": 0.20, "w_oi_fr": 0.15, "w_carry": 0.18, "top_k": 4, "rebalance_bars": 14, "no_trade_band": 0.07, "mtf_trend_filter": True, "recency_gate": True, "use_elite_factors": True},
 )
 
 
 def _recipe_fingerprint(rcp: dict[str, Any], market: str, interval: str) -> str:
     return (
         f"{market}|{interval}|{rcp.get('id')}|r{rcp.get('rebalance_bars', 6)}|"
-        f"b{round(float(rcp.get('no_trade_band', 0.0)), 3)}|m{int(bool(rcp.get('mtf_trend_filter', False)))}"
+        f"b{round(float(rcp.get('no_trade_band', 0.0)), 3)}|m{int(bool(rcp.get('mtf_trend_filter', False)))}|"
+        f"rg{int(bool(rcp.get('recency_gate', False)))}|ef{int(bool(rcp.get('use_elite_factors', False)))}"
     )
 
 
@@ -118,6 +125,9 @@ class ResearchCentralDispatcher:
         self.config_path = self.base_dir / "ai_dispatcher_config.json"
         self.state_path = self.base_dir / "ai_dispatcher_state.json"
         self.evolution_path = self.base_dir / "ai_evolution_ledger.json"
+        self.asymmetric_scheduler = AsymmetricFactorScheduler(
+            ledger_path=self.base_dir / "asymmetric_evolution_ledger.json"
+        )
 
         self._lock = threading.RLock()
         self._stop_evt = threading.Event()
@@ -157,6 +167,8 @@ class ResearchCentralDispatcher:
             "auto_sync_if_stale": True,
             "use_llm": True,
             "auto_propose_if_pass": True,
+            "allow_factor_incubation": True,
+            "auto_shadow_sync": False,
         }
 
     def _load_config(self) -> dict[str, Any]:
@@ -195,6 +207,10 @@ class ResearchCentralDispatcher:
                 cfg["use_llm"] = bool(patch["use_llm"])
             if "auto_propose_if_pass" in patch:
                 cfg["auto_propose_if_pass"] = bool(patch["auto_propose_if_pass"])
+            if "allow_factor_incubation" in patch:
+                cfg["allow_factor_incubation"] = bool(patch["allow_factor_incubation"])
+            if "auto_shadow_sync" in patch:
+                cfg["auto_shadow_sync"] = bool(patch["auto_shadow_sync"])
             self._config = cfg
             if cfg["auto_enabled"]:
                 self._next_auto_ts = time.time() + cfg["cycle_minutes"] * 60.0
@@ -252,6 +268,13 @@ class ResearchCentralDispatcher:
     # 状态快照（供前端实时 1.5s 轮询）
     # ------------------------------------------------------------------
     def get_status(self) -> dict[str, Any]:
+        edfs_status: dict[str, Any] = {}
+        try:
+            from quant_system.research_os.edfs import create_default_edfs_scheduler
+
+            edfs_status = create_default_edfs_scheduler().get_status()
+        except Exception:
+            edfs_status = {}
         with self._lock:
             cfg = dict(self._config)
             active = dict(self._active_run) if self._active_run else None
@@ -266,8 +289,16 @@ class ResearchCentralDispatcher:
                 "active_run": active,
                 "latest_report": latest,
                 "evolution": dict(self._evolution),
+                "asymmetric": self.asymmetric_scheduler.get_snapshot(),
+                "edfs": edfs_status,
                 "history": list(reversed(hist)),
             }
+
+    def get_asymmetric_snapshot(self) -> dict[str, Any]:
+        return self.asymmetric_scheduler.get_snapshot()
+
+    def apply_asymmetric_factor_action(self, factor_id: str, action: str) -> tuple[int, dict[str, Any]]:
+        return self.asymmetric_scheduler.apply_manual_action(factor_id, action)
 
     # ------------------------------------------------------------------
     # 异步触发 & 同步执行 7 阶段全自动闭环
@@ -328,7 +359,7 @@ class ResearchCentralDispatcher:
     ) -> dict[str, Any]:
         with self._lock:
             if self._running and self._active_run is not None:
-                return {"ok": False, "error": "AI 中央调度台正在执行中，请稍候完成当前轮次"}
+                return {"ok": False, "error": "LLM大模型中央调度台正在执行中，请稍候完成当前轮次"}
             run_id = f"ros-auto-{uuid.uuid4().hex[:8]}"
             mkt_mode = market or str(self._config.get("market_mode", "tradfi"))
             iv = interval or str(self._config.get("interval", "15m"))
@@ -536,13 +567,39 @@ class ResearchCentralDispatcher:
             self._set_stage("footprint", "warn", f"{anchor_sym} Footprint 降级跳过", s3_ms)
 
         # --------------------------------------------------------------
-        # Stage 4: 候选因子库防泄漏树评估 + 自动去重 + 高分因子入库
+        # Stage 4: 不公平（非均匀择优）因子自进化调度 + 树评估去重 + 受控孵化新因子
         # --------------------------------------------------------------
+        # Stage 4: 动态不公平 4 梯队因子进化 2.0（体制分槽防误杀 + 置信度收缩 + 多标的联合体检 + AI 受控孵化）
+        # --------------------------------------------------------------
+        # 提前静默计算 HMM 四体制供 Stage 4 体制分槽保底使用，Stage 5 直接复用零重复耗时
+        s5_pre_t0 = time.time()
+        hmm_res = fit_hmm_regimes(anchor_bars, interval=interval)
+        cur_regime = str(hmm_res.get("current_regime") or "range")
+        reg_meta = REGIME_META.get(cur_regime, REGIME_META["range"])
+        rec_hv_scale = 0.25 if cur_regime == "high_vol" else (0.35 if cur_regime == "trend_down" else 0.45)
+        s5_pre_ms = int((time.time() - s5_pre_t0) * 1000)
+
         s4_t0 = time.time()
-        self._set_stage("factor_tree", "running", "防泄漏树评估候选因子库并执行相关性自动去重…")
+        self._set_stage("factor_tree", "running", "执行动态不公平 4 梯队因子进化（体制保底/多标的联合体检/置信度收缩）…")
+        saved_existing = list_saved_factor_runs(self.saved_runs_path)
+        allow_inc = bool(self._config.get("allow_factor_incubation", True))
+        asymmetric_res = self.asymmetric_scheduler.run_asymmetric_cycle(
+            anchor_bars,
+            saved_factors=saved_existing,
+            forward_horizon=4,
+            interval=interval,
+            allow_incubation=allow_inc,
+            max_incubate=2,
+            current_regime=cur_regime,
+            panel=panel,
+        )
+        elite_factors = list(asymmetric_res.get("elite_factors") or [])
+        dyn_tel = asymmetric_res.get("dynamic_telemetry") or {}
+        dyn_blend_w = float(dyn_tel.get("recommended_elite_blend", 0.28))
         tree_res = evaluate_factor_library_with_tree(anchor_bars, forward_horizon=4, n_splits=4)
         ranking = tree_res.get("ranking") or [] if tree_res.get("ok") else []
-        top_formulas = [r["formula"] for r in ranking[:5]]
+        top_formulas = [e["formula"] for e in elite_factors] + [r["formula"] for r in ranking[:4] if r["formula"] not in {e["formula"] for e in elite_factors}]
+        top_formulas = top_formulas[:6]
         kept_formulas: list[str] = []
         pruned_pairs: int = 0
         if len(top_formulas) >= 2:
@@ -583,28 +640,23 @@ class ResearchCentralDispatcher:
                         auto_saved_count = 1
 
         s4_ms = int((time.time() - s4_t0) * 1000)
+        asym_counts = asymmetric_res.get("counts") or {}
+        asym_alloc = asymmetric_res.get("budget_allocation") or {}
         self._set_stage(
             "factor_tree",
             "done",
-            f"树组合 OOS IC {tree_res.get('tree_combo_oos_rank_ic', 0):+.4f} · 去重 {pruned_pairs} 对 · 留存 {len(kept_formulas)} 条正交因子",
+            f"动态不公平 2.0：精英 {asym_counts.get('elite', 0)} 条({asym_alloc.get('elite_pct', 0):.0f}%算力 · CTA注入 {int(round(dyn_blend_w * 100))}%) · 体制保底 {dyn_tel.get('dormant_protected_count', 0)} · 淘汰 {asym_counts.get('pruned', 0)}",
             s4_ms,
         )
 
         # --------------------------------------------------------------
-        # Stage 5: HMM 四体制状态诊断与动态风险预算
+        # Stage 5: HMM 四体制状态诊断与动态风险预算（复用预计算结果）
         # --------------------------------------------------------------
-        s5_t0 = time.time()
-        self._set_stage("regime", "running", f"拟合 {anchor_sym} 4-State Gaussian HMM 体制…")
-        hmm_res = fit_hmm_regimes(anchor_bars, interval=interval)
-        cur_regime = str(hmm_res.get("current_regime") or "range")
-        reg_meta = REGIME_META.get(cur_regime, REGIME_META["range"])
-        rec_hv_scale = 0.25 if cur_regime == "high_vol" else (0.35 if cur_regime == "trend_down" else 0.45)
-        s5_ms = int((time.time() - s5_t0) * 1000)
         self._set_stage(
             "regime",
             "done",
             f"当前体制：{reg_meta['label_cn']} (置信 {round(float(hmm_res.get('current_confidence', 0.5)) * 100)}%) · 推荐高波降杠 {rec_hv_scale}",
-            s5_ms,
+            max(1, s5_pre_ms),
         )
 
         # --------------------------------------------------------------
@@ -663,6 +715,9 @@ class ResearchCentralDispatcher:
                     rebalance_bars=int(rcp.get("rebalance_bars", 6)),
                     no_trade_band=float(rcp.get("no_trade_band", 0.0)),
                     mtf_trend_filter=bool(rcp.get("mtf_trend_filter", False)),
+                    recency_gate=bool(rcp.get("recency_gate", False)),
+                    elite_factor_formulas=elite_factors if bool(rcp.get("use_elite_factors", False)) else None,
+                    elite_blend_weight=dyn_blend_w,
                     allow_short=True,
                     high_vol_scale=rec_hv_scale,
                     n_trials_dsr=max(12, base_trials + trials_this_round),
@@ -802,7 +857,7 @@ class ResearchCentralDispatcher:
         # Stage 7: AI 科研审稿官总评 + 过审方案生成待人工审批研究提案
         # --------------------------------------------------------------
         s7_t0 = time.time()
-        self._set_stage("llm_audit", "running", "AI 科研审稿官汇总 6 步真实数据出具总评与红队审讯报告…")
+        self._set_stage("llm_audit", "running", "LLM大模型科研审稿官汇总 6 步真实数据出具总评与红队审讯报告…")
         diag = run_llm_diagnose_service(
             {
                 "market": primary_market,
@@ -846,6 +901,38 @@ class ResearchCentralDispatcher:
                     )
                 except Exception:
                     proposal_created = None
+
+        # 可选：若开启「过审自动影跑同步」且非合成数据且通过 OOS 盲测门禁，自动热同步到模拟盘影跑（绝不碰实盘）
+        shadow_synced = False
+        if bool(self._config.get("auto_shadow_sync", False)) and (not synthetic_data) and bool(cta_audit.get("passed_oos_gate")):
+            try:
+                from quant_system.research_os.shadow_paper_bridge import get_shadow_paper_bridge
+
+                sb = get_shadow_paper_bridge(base_dir=self.base_dir, warehouse_path=self.warehouse_path)
+                deploy_res = sb.deploy_recipe({
+                    "market": primary_market,
+                    "interval": interval,
+                    "recipe": dict(best_recipe, high_vol_scale=rec_hv_scale),
+                    "source": "ai_asymmetric_autopilot",
+                })
+                shadow_synced = bool(deploy_res.get("ok"))
+            except Exception:
+                shadow_synced = False
+
+        plain_brief = build_plain_language_brief(
+            market=primary_market,
+            regime_label_cn=reg_meta["label_cn"],
+            regime_key=cur_regime,
+            rec_hv_scale=rec_hv_scale,
+            top_longs=top_longs,
+            asymmetric=asymmetric_res,
+            cta_recipe_cn=best_recipe["label_cn"],
+            cta_oos_sharpe=float(cta_oos.get("sharpe", 0.0)),
+            cta_oos_ret_pct=float(cta_oos.get("total_return_pct", 0.0)),
+            passed_oos_gate=bool(cta_audit.get("passed_oos_gate")),
+            synthetic_data=synthetic_data,
+            shadow_synced=shadow_synced,
+        )
 
         s7_ms = int((time.time() - s7_t0) * 1000)
         self._set_stage(
@@ -941,6 +1028,8 @@ class ResearchCentralDispatcher:
                 "champion": cur_champ,
             },
             "alt_factors": alt_overlay,
+            "asymmetric_dispatch": asymmetric_res,
+            "plain_brief": plain_brief,
             "ai_audit": {
                 "mode": diag.get("mode", "rules"),
                 "provider": diag.get("provider", ""),

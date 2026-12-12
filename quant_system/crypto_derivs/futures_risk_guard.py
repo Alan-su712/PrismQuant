@@ -455,7 +455,6 @@ def _simulate_leverage_tier(
         "RECOMMENDED_CORE" if lev <= 3
         else "CONTROLLED_SWING" if lev <= 10
         else "ADAPTIVE_TIGHT_STOP_ZONE" if lev <= 30
-        else "SANDBOX_MAX_CAP" if lev <= 40
         else "MATHEMATICAL_RUIN_BLOCKED"
     )
     return {
@@ -466,7 +465,7 @@ def _simulate_leverage_tier(
         "median_final_equity": round(med, 1),
         "median_return_pct": round(med - 100.0, 1),
         "avg_max_drawdown_pct": round(sum(dds) / len(dds), 1),
-        "allowed_in_prismquant": lev <= 40,
+        "allowed_in_prismquant": lev <= 30,
         "verdict": verdict,
     }
 
@@ -499,8 +498,8 @@ def run_leverage_ruin_audit(
         "data_source": "custom_returns" if returns_override is not None else "baseline_stress_distribution",
         "recommended_leverage": 3,
         "adaptive_max_leverage": 30,
-        "hard_max_leverage": 40,
-        "blocked_tiers": [50, 100],
+        "hard_max_leverage": 30,
+        "blocked_tiers": [40, 50, 100],
         "naked_100x_benchmark": naked_100x,
         "tiers": tiers,
         "key_takeaway": (

@@ -373,7 +373,7 @@ STRATEGY_REGISTRY: dict[str, StrategySpec] = {
     ),
     "alpha_stock_swing": StrategySpec(
         name="alpha_stock_swing",
-        label_cn="高弹性美股 20 股波段择时 1.0（十维实验流形·SE-SymEvo符号自进化·CSEvo三轨赛马·1.35×顺风）",
+        label_cn="美股 20 股高弹性波段策略（纯数学因果 · 动量择时与风控）",
         universe=ALPHA_STOCK_UNIVERSE,
         max_positions=3,
         max_position_pct=0.58,

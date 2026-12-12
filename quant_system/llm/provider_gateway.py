@@ -438,6 +438,7 @@ def call_chat_completion(
     secrets_path: Path | None = None,
     max_tokens: int | None = None,
     temperature: float | None = None,
+    timeout_seconds: float | None = None,
     http_post: Callable[[str, dict[str, str], bytes, float], dict] | None = None,
 ) -> dict[str, object]:
     """统一受预算硬上限锁保护的结构化 Chat Completion 调用入口。"""
@@ -445,6 +446,8 @@ def call_chat_completion(
     client = UnifiedLLMClient(runtime_cfg, secrets_path=secrets_path, http_post=http_post)
     if temperature is not None:
         client.temperature = max(0.0, min(2.0, float(temperature)))
+    if timeout_seconds is not None and float(timeout_seconds) > 0:
+        client.request_timeout = float(timeout_seconds)
     sys_msg = "Reply with valid JSON object only."
     user_parts: list[str] = []
     for m in messages or []:

@@ -83,6 +83,8 @@ def _sanitize_obj(value):
 
 _DAILY_JOURNAL_RE = re.compile(r"^\d{4}-\d{2}-\d{2}\.jsonl$")
 _DEFAULT_TRADE_EVENT_TYPES = frozenset({"fill", "order", "risk_reject", "error", "crash", "rebalance"})
+_JOURNAL_CACHE_LOCK = threading.Lock()
+_JOURNAL_READ_CACHE: dict[tuple, list[dict]] = {}
 
 
 class Journal:
@@ -119,10 +121,28 @@ class Journal:
             if _DAILY_JOURNAL_RE.match(p.name)
         )
 
+    @staticmethod
+    def _files_signature(scan_files: list[Path]) -> tuple | None:
+        sigs: list[tuple[str, int, int]] = []
+        for p in scan_files:
+            try:
+                st = p.stat()
+                sigs.append((str(p), st.st_mtime_ns, st.st_size))
+            except OSError:
+                return None
+        return tuple(sigs)
+
     def recent_events(self, limit: int = 50) -> list[dict]:
         files = self._daily_journal_files()
-        if not files:
+        if not files or limit <= 0:
             return []
+        file_sig = self._files_signature(files[-10:])
+        cache_key = ("all", str(self.logs_dir), int(limit), file_sig)
+        if file_sig is not None:
+            with _JOURNAL_CACHE_LOCK:
+                cached = _JOURNAL_READ_CACHE.get(cache_key)
+                if cached is not None:
+                    return [dict(item) for item in cached]
         rows: list[dict] = []
         for path in reversed(files):
             try:
@@ -137,8 +157,20 @@ class Journal:
                 except json.JSONDecodeError:
                     continue
                 if len(rows) >= limit:
-                    return list(reversed(rows))
-        return list(reversed(rows))
+                    res = list(reversed(rows))
+                    if file_sig is not None:
+                        with _JOURNAL_CACHE_LOCK:
+                            if len(_JOURNAL_READ_CACHE) > 32:
+                                _JOURNAL_READ_CACHE.clear()
+                            _JOURNAL_READ_CACHE[cache_key] = [dict(item) for item in res]
+                    return res
+        res = list(reversed(rows))
+        if file_sig is not None:
+            with _JOURNAL_CACHE_LOCK:
+                if len(_JOURNAL_READ_CACHE) > 32:
+                    _JOURNAL_READ_CACHE.clear()
+                _JOURNAL_READ_CACHE[cache_key] = [dict(item) for item in res]
+        return res
 
     def recent_trade_events(
         self,
@@ -152,8 +184,16 @@ class Journal:
         if not files or limit <= 0:
             return []
         allowed = frozenset(event_types) if event_types is not None else _DEFAULT_TRADE_EVENT_TYPES
+        scan_files = files[-max(1, int(max_days)):]
+        file_sig = self._files_signature(scan_files)
+        cache_key = ("trade", str(self.logs_dir), int(limit), int(max_days), allowed, file_sig)
+        if file_sig is not None:
+            with _JOURNAL_CACHE_LOCK:
+                cached = _JOURNAL_READ_CACHE.get(cache_key)
+                if cached is not None:
+                    return [dict(item) for item in cached]
         rows: list[dict] = []
-        for path in reversed(files[-max(1, int(max_days)):]):
+        for path in reversed(scan_files):
             try:
                 lines = path.read_text(encoding="utf-8").splitlines()
             except OSError:
@@ -168,5 +208,17 @@ class Journal:
                 if isinstance(item, dict) and str(item.get("event") or "") in allowed:
                     rows.append(item)
                     if len(rows) >= limit:
-                        return list(reversed(rows))
-        return list(reversed(rows))
+                        res = list(reversed(rows))
+                        if file_sig is not None:
+                            with _JOURNAL_CACHE_LOCK:
+                                if len(_JOURNAL_READ_CACHE) > 32:
+                                    _JOURNAL_READ_CACHE.clear()
+                                _JOURNAL_READ_CACHE[cache_key] = [dict(item) for item in res]
+                        return res
+        res = list(reversed(rows))
+        if file_sig is not None:
+            with _JOURNAL_CACHE_LOCK:
+                if len(_JOURNAL_READ_CACHE) > 32:
+                    _JOURNAL_READ_CACHE.clear()
+                _JOURNAL_READ_CACHE[cache_key] = [dict(item) for item in res]
+        return res

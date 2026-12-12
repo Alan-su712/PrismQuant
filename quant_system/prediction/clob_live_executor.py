@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
+import random
 import secrets
 import time
 from datetime import datetime, timezone
@@ -21,9 +23,16 @@ from pathlib import Path
 from typing import Any
 
 from quant_system.engine.runner import is_kill_switch_active
+from quant_system.paths import PREDICTION_SLOW_LP_STATE_PATH
 from quant_system.prediction.auto_runner import load_prediction_auto_status
 from quant_system.prediction.polymarket_client import PREDICTION_LIVE_SINGLE_ORDER_CAP_USD
-from quant_system.prediction.prediction_ledger import load_prediction_paper_ledger
+from quant_system.prediction.prediction_ledger import (
+    DIRECTIONAL_PILLARS,
+    infer_record_pillar,
+    load_prediction_paper_ledger,
+    summarize_ledger_by_pillar,
+)
+from quant_system.prediction.slow_lp_maker import load_slow_lp_state
 from quant_system.runtime_config import UserRuntimeConfig, load_runtime_config
 from quant_system.secrets_store import get_secret, get_vault_for_secrets_path
 
@@ -33,6 +42,92 @@ POLYMARKET_NEG_RISK_EXCHANGE = "0xC5d563A36AE78145C45a50134d48A1215220f80a"
 ZERO_ADDRESS = "0x0000000000000000000000000000000000000000"
 LIVE_REQUIRED_BRIER_SAMPLES = 100
 USDC_DECIMALS = 1_000_000
+
+
+def compute_paired_skill_significance(
+    rows: list[dict[str, Any]],
+    *,
+    n_boot: int = 400,
+    seed: int = 42,
+) -> dict[str, Any]:
+    """对方向性支柱结算样本执行逐笔配对 Bootstrap 显著性检验（阻止噪声碰巧赢 Brier 穿透门禁）。"""
+    dir_rows = [
+        r for r in (rows or [])
+        if isinstance(r, dict)
+        and infer_record_pillar(r) in DIRECTIONAL_PILLARS
+        and r.get("model_brier") is not None
+        and r.get("market_brier") is not None
+    ]
+    n = len(dir_rows)
+    if n == 0:
+        return {
+            "n": 0,
+            "mean_diff": None,
+            "ll_mean_diff": None,
+            "ci95_low": None,
+            "ci95_high": None,
+            "p_value": 1.0,
+            "significant_outperform": False,
+            "required_n_est": 250,
+            "model_brier_mean": None,
+            "market_brier_mean": None,
+        }
+
+    diffs = [float(r["model_brier"]) - float(r["market_brier"]) for r in dir_rows]
+    b_m = sum(float(r["model_brier"]) for r in dir_rows) / n
+    b_mkt = sum(float(r["market_brier"]) for r in dir_rows) / n
+    mean_d = sum(diffs) / n
+    var_d = sum((d - mean_d) ** 2 for d in diffs) / max(1, n - 1) if n > 1 else 0.0
+    std_d = math.sqrt(max(0.0, var_d))
+
+    # 若含真实概率与结局则一并计算配对 Log-Loss 差作为参考
+    ll_diffs: list[float] = []
+    for r in dir_rows:
+        if r.get("outcome_won") is None or r.get("calibrated_prob_side") is None:
+            continue
+        p_m = max(0.01, min(0.99, float(r["calibrated_prob_side"])))
+        p_k = max(0.01, min(0.99, float(r.get("mid_market_prob_side") or r.get("entry_prob") or 0.5)))
+        y = 1.0 if bool(r["outcome_won"]) else 0.0
+        ll_m = -(y * math.log(p_m) + (1.0 - y) * math.log(1.0 - p_m))
+        ll_k = -(y * math.log(p_k) + (1.0 - y) * math.log(1.0 - p_k))
+        ll_diffs.append(ll_m - ll_k)
+    ll_mean_diff = round(sum(ll_diffs) / len(ll_diffs), 4) if ll_diffs else None
+
+    if std_d < 1e-12:
+        ci_low = mean_d
+        ci_high = mean_d
+        p_val = 0.0 if mean_d < 0.0 else 1.0
+    else:
+        rng = random.Random(seed)
+        boots: list[float] = []
+        iters = max(50, int(n_boot))
+        for _ in range(iters):
+            s = sum(diffs[rng.randrange(n)] for _ in range(n)) / n
+            boots.append(s)
+        boots.sort()
+        lo_idx = max(0, min(iters - 1, int(0.025 * iters)))
+        hi_idx = max(0, min(iters - 1, int(0.975 * iters)))
+        ci_low = boots[lo_idx]
+        ci_high = boots[hi_idx]
+        p_val = sum(1 for x in boots if x >= 0.0) / float(iters)
+
+    significant = bool(n >= 10 and ci_high < 0.0)
+    std_eff = std_d if (n >= 5 and std_d > 1e-6) else 0.18
+    delta_eff = max(abs(mean_d), 0.005)
+    required_n_est = int(max(30, min(50_000, math.ceil(6.18 * (std_eff ** 2) / (delta_eff ** 2)))))
+
+    return {
+        "n": n,
+        "mean_diff": round(mean_d, 4),
+        "ll_mean_diff": ll_mean_diff,
+        "ci95_low": round(ci_low, 4),
+        "ci95_high": round(ci_high, 4),
+        "p_value": round(p_val, 4),
+        "significant_outperform": significant,
+        "required_n_est": required_n_est,
+        "model_brier_mean": round(b_m, 4),
+        "market_brier_mean": round(b_mkt, 4),
+    }
 
 
 def compute_maker_post_only_price(
@@ -195,19 +290,21 @@ def evaluate_prediction_live_gate(
     auto = auto_status if auto_status is not None else load_prediction_auto_status(path=status_path, cfg=rt_cfg)
 
     settled = list(lg.get("settled") or [])
-    brier_rows = [s for s in settled if s.get("model_brier") is not None and s.get("market_brier") is not None]
-    n_brier = len(brier_rows)
-    brier_m = lg.get("brier_score")
-    brier_mkt = lg.get("market_baseline_brier")
+    sig = compute_paired_skill_significance(settled)
+    n_brier = int(sig["n"])
+    brier_m = sig["model_brier_mean"] if sig["model_brier_mean"] is not None else lg.get("brier_score")
+    brier_mkt = sig["market_brier_mean"] if sig["market_brier_mean"] is not None else lg.get("market_baseline_brier")
     realized = float(lg.get("realized_pnl_usd") or 0.0)
+    rf_pct = float(getattr(rt_cfg, "prediction_risk_free_rate_pct", 4.5) or 4.5)
+    slow_lp_st = load_slow_lp_state(PREDICTION_SLOW_LP_STATE_PATH)
+    pillar_breakdown = summarize_ledger_by_pillar(
+        lg,
+        risk_free_apy_pct=rf_pct,
+        slow_lp_state=slow_lp_st,
+    )
 
     c1_pass = n_brier >= LIVE_REQUIRED_BRIER_SAMPLES
-    c2_pass = bool(
-        isinstance(brier_m, (int, float))
-        and isinstance(brier_mkt, (int, float))
-        and float(brier_m) < float(brier_mkt)
-        and realized > 0.0
-    )
+    c2_pass = bool(sig["significant_outperform"] and realized > 0.0)
 
     # 双档安全核查：已启用 MFA 金库要求解封态；未启用金库时允许本机硬件加密（DPAPI）直连
     vault = get_vault_for_secrets_path(secrets_path)
@@ -264,22 +361,30 @@ def evaluate_prediction_live_gate(
             "title": "模拟盘到期校准样本参考",
             "advisory": True,
             "passed": c1_pass,
-            "current": f"{n_brier} / {LIVE_REQUIRED_BRIER_SAMPLES} 笔",
-            "required": f"建议 >= {LIVE_REQUIRED_BRIER_SAMPLES} 笔",
-            "detail": "量化参考指标：建议积累足够到期样本验证统计显著性，开启实盘由用户自主决定",
+            "current": (
+                f"{n_brier} / {LIVE_REQUIRED_BRIER_SAMPLES} 笔 (方向样本 · 功效≈{sig['required_n_est']})"
+            ),
+            "required": f"建议 >= {LIVE_REQUIRED_BRIER_SAMPLES} 笔（功效估算 {sig['required_n_est']} 笔）",
+            "detail": (
+                f"仅统计方向性支柱（套利/尾盘债息已物理隔离）；按当前 Brier 差波动，达到 95% 显著性约需 {sig['required_n_est']} 笔"
+            ),
         },
         {
             "id": "brier_outperform",
-            "title": "模型 Brier 与模拟盈亏参考",
+            "title": "配对显著性与模拟盈亏参考",
             "advisory": True,
             "passed": c2_pass,
             "current": (
-                f"Brier {float(brier_m):.4f} vs 市场 {float(brier_mkt):.4f} · 盈亏 ${realized:+.2f}"
-                if (isinstance(brier_m, (int, float)) and isinstance(brier_mkt, (int, float)))
+                f"Brier {float(brier_m):.4f} vs 市场 {float(brier_mkt):.4f} (CI上界 {sig['ci95_high']:+.4f}) · ${realized:+.2f}"
+                if (isinstance(brier_m, (int, float)) and isinstance(brier_mkt, (int, float)) and sig["ci95_high"] is not None)
                 else f"待结算 · 盈亏 ${realized:+.2f}"
             ),
-            "required": "建议 Brier 优于市场且盈利",
-            "detail": "量化参考指标：展示当前模型相对 Polymarket 市场共识的校准表现",
+            "required": "CI95 上界 < 0 (显著优于市场) 且盈利",
+            "detail": (
+                f"配对 Bootstrap p={sig['p_value']:.3f}，95% CI [{sig['ci95_low']:+.4f}, {sig['ci95_high']:+.4f}]（上界<0才算显著优胜）"
+                if sig["ci95_low"] is not None and sig["ci95_high"] is not None
+                else "量化参考指标：等待足够方向性到期样本完成配对检验"
+            ),
         },
         {
             "id": "vault_mfa_key",
@@ -333,6 +438,8 @@ def evaluate_prediction_live_gate(
         "total_checks": len(checks),
         "progress_pct": round(min(100.0, (n_brier / LIVE_REQUIRED_BRIER_SAMPLES) * 100.0), 1),
         "single_order_cap_usd": user_cap,
+        "significance": sig,
+        "pillar_breakdown": pillar_breakdown,
         "checks": checks,
         "summary": (
             "全部量化参考与安全项均已就绪"

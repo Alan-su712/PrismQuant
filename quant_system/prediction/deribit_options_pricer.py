@@ -32,6 +32,10 @@ from quant_system.prediction.polymarket_client import (
     _parse_json_list,
     simulate_clob_fill,
 )
+from quant_system.prediction.risk_gates import (
+    audit_rule_and_oracle_risk,
+    evaluate_risk_free_hurdle,
+)
 from quant_system.prediction.superforecaster import binary_fractional_kelly
 from quant_system.venues.base import TransportFn, decode_transport_result, make_json_transport, to_float
 
@@ -301,14 +305,100 @@ def estimate_causal_realized_vol_7d(
         return None
 
 
+def _normalize_deribit_surface(surface: dict[str, Any] | None) -> dict[str, Any]:
+    """统一规整 Deribit 期权曲面（兼容标准 expiries 列表或测试/外部扁平 points 列表，补齐缺失元字段）。"""
+    if not isinstance(surface, dict):
+        return {"spot_price": 0.0, "atm_iv": 0.55, "options_count": 0, "expiries": []}
+
+    spot_fb = float(surface.get("spot_price") or surface.get("forward_price") or 0.0)
+    fwd_fb = float(surface.get("forward_price") or spot_fb or 0.0)
+    raw_exps = surface.get("expiries")
+    exps_out: list[dict[str, Any]] = []
+
+    if isinstance(raw_exps, list) and raw_exps:
+        for exp in raw_exps:
+            if not isinstance(exp, dict):
+                continue
+            t_yr = max(1e-4, float(exp.get("t_yr") or 0.04))
+            fwd_e = float(exp.get("forward_price") or fwd_fb)
+            by_k: dict[float, list[float]] = {}
+            for pt in exp.get("points") or []:
+                if isinstance(pt, dict):
+                    k_v = pt.get("strike")
+                    iv_v = pt.get("iv")
+                elif isinstance(pt, (list, tuple)) and len(pt) >= 2:
+                    k_v, iv_v = pt[0], pt[1]
+                else:
+                    continue
+                if k_v is None or iv_v is None:
+                    continue
+                kf, ivf = float(k_v), float(iv_v)
+                if kf > 0.0 and ivf > 0.0:
+                    by_k.setdefault(kf, []).append(ivf)
+            pts_sorted = sorted((k, sum(vs) / len(vs)) for k, vs in by_k.items())
+            if pts_sorted:
+                exps_out.append({
+                    **exp,
+                    "t_yr": t_yr,
+                    "forward_price": fwd_e,
+                    "points": pts_sorted,
+                })
+        exps_out.sort(key=lambda e: float(e["t_yr"]))
+    elif isinstance(surface.get("points"), list) and surface["points"]:
+        buckets: dict[float, dict[float, list[float]]] = {}
+        for pt in surface["points"]:
+            if isinstance(pt, dict):
+                k_v = pt.get("strike")
+                iv_v = pt.get("iv")
+                t_v = max(1e-4, float(pt.get("t_yr") or surface.get("t_yr") or 0.04))
+            elif isinstance(pt, (list, tuple)) and len(pt) >= 2:
+                k_v, iv_v = pt[0], pt[1]
+                t_v = max(1e-4, float(surface.get("t_yr") or 0.04))
+            else:
+                continue
+            if k_v is None or iv_v is None:
+                continue
+            kf, ivf = float(k_v), float(iv_v)
+            if kf > 0.0 and ivf > 0.0:
+                buckets.setdefault(round(t_v, 6), {}).setdefault(kf, []).append(ivf)
+        for t_yr, by_k in sorted(buckets.items(), key=lambda kv: kv[0]):
+            pts_sorted = sorted((k, sum(vs) / len(vs)) for k, vs in by_k.items())
+            if pts_sorted:
+                exps_out.append({
+                    "t_yr": float(t_yr),
+                    "forward_price": fwd_fb,
+                    "points": pts_sorted,
+                })
+
+    total_pts = sum(len(e.get("points") or []) for e in exps_out)
+    atm_iv = surface.get("atm_iv")
+    if atm_iv is None:
+        if exps_out and fwd_fb > 0.0:
+            ref_e = min(exps_out, key=lambda e: abs(float(e["t_yr"]) - 7.0 / 365.0))
+            atm_pt = min(ref_e["points"], key=lambda kv: abs(kv[0] - float(ref_e.get("forward_price") or fwd_fb)))
+            atm_iv = float(atm_pt[1])
+        else:
+            atm_iv = 0.55
+
+    return {
+        **surface,
+        "spot_price": spot_fb,
+        "forward_price": fwd_fb,
+        "atm_iv": float(atm_iv),
+        "options_count": int(surface.get("options_count") if surface.get("options_count") is not None else total_pts),
+        "expiries": exps_out,
+    }
+
+
 def interpolate_surface_iv_and_forward(
     surface: dict[str, Any],
     strike: float,
     target_t_yr: float,
 ) -> tuple[float | None, float]:
     """在 (K, T) 曲面做无套利总方差 (sigma^2 * T) 期限插值与行权价微笑线性插值。"""
-    exps = list(surface.get("expiries") or [])
-    spot_fb = float(surface.get("spot_price") or 0.0)
+    norm_surf = _normalize_deribit_surface(surface)
+    exps = list(norm_surf.get("expiries") or [])
+    spot_fb = float(norm_surf.get("spot_price") or 0.0)
     if not exps or strike <= 0.0 or target_t_yr <= 0.0:
         return None, spot_fb
 
@@ -411,6 +501,83 @@ def price_crypto_strike_from_surface(
     }
 
 
+def build_deribit_shadow_hedge(
+    *,
+    surface: dict[str, Any],
+    strike_usd: float,
+    side: str,
+    payoff_type: str,
+    target_t_yr: float,
+    entry_prob: float,
+    stake_usd: float,
+    resolution_source: str = "",
+) -> dict[str, Any]:
+    """构建仅记账的 Deribit 垂直价差 & 超级复制影子对冲，量化基差风险与净锁定边际（绝不向 Deribit 发单）。"""
+    norm_surf = _normalize_deribit_surface(surface)
+    ccy = str(norm_surf.get("currency") or "BTC").strip().upper()
+    default_step = 1000.0 if ccy == "BTC" else 50.0
+    exps = list(norm_surf.get("expiries") or [])
+    k_lo_near = strike_usd - default_step
+    k_hi_near = strike_usd + default_step
+    if exps:
+        ref_exp = min(exps, key=lambda e: abs(float(e.get("t_yr") or 0.0) - max(1e-4, float(target_t_yr))))
+        pts_k = sorted({float(k) for k, _ in (ref_exp.get("points") or [])})
+        below_ks = [k for k in pts_k if k < strike_usd]
+        above_ks = [k for k in pts_k if k > strike_usd]
+        if below_ks:
+            k_lo_near = below_ks[-1]
+        if above_ks:
+            k_hi_near = above_ks[0]
+
+    def _call_px(k_val: float) -> tuple[float, float]:
+        iv_q, fwd = interpolate_surface_iv_and_forward(norm_surf, max(1.0, k_val), max(1e-4, float(target_t_yr)))
+        c_val = _black76_call_undiscounted(max(1.0, fwd), max(1.0, k_val), max(0.10, float(iv_q or 0.55)), max(1e-4, float(target_t_yr)))
+        return c_val, max(1.0, fwd)
+
+    c_lo, fwd_px = _call_px(k_lo_near)
+    c_mid, _ = _call_px(strike_usd)
+    c_hi, _ = _call_px(k_hi_near)
+
+    tight_width = max(1.0, k_hi_near - k_lo_near)
+    tight_prob = max(0.01, min(0.99, (c_lo - c_hi) / tight_width))
+    super_width = max(1.0, k_hi_near - strike_usd)
+    super_prob = max(0.01, min(0.99, (c_mid - c_hi) / super_width))
+    pt = str(payoff_type or "EURO_ABOVE").strip().upper()
+    side_u = str(side or "YES").strip().upper()
+    if pt == "EURO_BELOW":
+        tight_prob = round(1.0 - tight_prob, 4)
+        super_prob = round(1.0 - max(0.01, min(0.99, (c_lo - c_mid) / max(1.0, strike_usd - k_lo_near))), 4)
+
+    poly_side_prob = float(entry_prob)
+    hedge_prob_for_side = tight_prob if ((side_u == "YES") == (pt != "EURO_BELOW")) else (1.0 - tight_prob)
+    super_prob_for_side = super_prob if ((side_u == "YES") == (pt != "EURO_BELOW")) else (1.0 - super_prob)
+    super_rep_edge_pct = round((super_prob_for_side - poly_side_prob) * 100.0, 2)
+    pin_zone_width = round(abs(k_hi_near - k_lo_near), 2)
+    basis_risk = "HIGH_TOUCH_BARRIER" if pt.startswith("TOUCH") else "MEDIUM_TWAP_VS_SPOT"
+
+    return {
+        "shadow_only": True,
+        "tight_spread": {
+            "k_low": round(k_lo_near, 2),
+            "k_high": round(k_hi_near, 2),
+            "implied_prob": round(hedge_prob_for_side, 4),
+            "lock_edge_pct": round((hedge_prob_for_side - poly_side_prob) * 100.0, 2),
+            "pin_zone_width_usd": pin_zone_width,
+        },
+        "super_replication": {
+            "k_anchor": round(strike_usd, 2),
+            "k_cap": round(k_hi_near if pt != "EURO_BELOW" else k_lo_near, 2),
+            "implied_prob": round(super_prob_for_side, 4),
+            "net_edge_pct": super_rep_edge_pct,
+            "pinned_zero_loss": bool(not pt.startswith("TOUCH")),
+        },
+        "settlement_basis_risk": basis_risk,
+        "quanto_note": f"Deribit {ccy} 币本位 08:00 UTC 30m TWAP vs Polymarket ({resolution_source or 'Chainlink/Gamma'})",
+        "forward_price": round(fwd_px, 2),
+        "poly_notional_usd": round(float(stake_usd), 2),
+    }
+
+
 def scan_deribit_crypto_strike_opportunities(
     *,
     bankroll_usd: float = 1000.0,
@@ -427,6 +594,7 @@ def scan_deribit_crypto_strike_opportunities(
     clob_books_override: dict[str, dict[str, Any]] | None = None,
     save_path: Path | None = PREDICTION_DERIBIT_SCAN_PATH,
     persist: bool = True,
+    risk_free_apy_pct: float = 4.5,
     now: datetime | None = None,
 ) -> dict[str, Any]:
     """扫描 Polymarket 加密价格门槛盘并基于 Deribit 期权曲面做 Breeden-Litzenberger + 因果 VRP 定价。"""
@@ -445,6 +613,7 @@ def scan_deribit_crypto_strike_opportunities(
         if not surf:
             errors.append(f"Deribit {ccy} 期权曲面暂不可用")
             continue
+        surf = _normalize_deribit_surface(surf)
         surfaces[ccy] = surf
         rv_7d = estimate_causal_realized_vol_7d(ccy, transport=kline_transport, now=ref_now)
         atm_iv = float(surf.get("atm_iv") or 0.55)
@@ -626,6 +795,30 @@ def scan_deribit_crypto_strike_opportunities(
             else 0.0
         )
         stake_usd = round(max(0.0, float(bankroll_usd)) * kelly_w, 2)
+        side_dir = "NO" if action == "BET_NO" else "YES"
+        rule_audit = audit_rule_and_oracle_risk(mk)
+        exp_profit_unit = max(0.0, (chosen_cal - entry_p - chosen_fee))
+        hurdle = evaluate_risk_free_hurdle(
+            net_profit_usd=exp_profit_unit,
+            capital_locked_usd=entry_p,
+            holding_days=float(rem_days),
+            risk_free_apy_pct=float(risk_free_apy_pct),
+            safety_margin_pct=2.0,
+        )
+        if action != "PASS" and ((not rule_audit.get("passed", True)) or (not hurdle.get("passed", True))):
+            action = "PASS"
+            kelly_w = 0.0
+            stake_usd = 0.0
+        shadow_hedge = build_deribit_shadow_hedge(
+            surface=surfaces[ccy],
+            strike_usd=sem["strike_usd"],
+            side=side_dir,
+            payoff_type=sem["payoff_type"],
+            target_t_yr=rem_days / 365.0,
+            entry_prob=entry_p,
+            stake_usd=stake_usd,
+            resolution_source=str(mk.get("resolutionSource") or mk.get("resolution_source") or ""),
+        )
 
         rows.append({
             "market_id": mid,
@@ -656,6 +849,11 @@ def scan_deribit_crypto_strike_opportunities(
             "liquidity_usd": round(to_float(mk.get("liquidityNum", mk.get("liquidity")), 0.0), 2),
             "clob_token_yes": tok_y,
             "clob_token_no": tok_n,
+            "rule_risk_tier": rule_audit["tier"],
+            "net_apy_pct": hurdle["net_apy_pct"],
+            "excess_apy_pct": hurdle["excess_apy_pct"],
+            "shadow_hedge": shadow_hedge,
+            "settlement_basis_risk": shadow_hedge["settlement_basis_risk"],
         })
 
     rows.sort(key=lambda r: (0 if r["action"] != "PASS" else 1, -float(r["net_edge_pct"]), float(r["expiry_days"])))
@@ -666,11 +864,11 @@ def scan_deribit_crypto_strike_opportunities(
         "generated_utc": ref_now.isoformat(timespec="seconds"),
         "surfaces": {
             ccy: {
-                "spot_price": s["spot_price"],
-                "atm_iv_pct": round(float(s["atm_iv"]) * 100.0, 2),
+                "spot_price": float(s.get("spot_price") or 0.0),
+                "atm_iv_pct": round(float(s.get("atm_iv") or 0.55) * 100.0, 2),
                 "vrp_ratio": vrp_ratios.get(ccy, 0.90),
-                "options_count": s["options_count"],
-                "expiries_count": len(s["expiries"]),
+                "options_count": int(s.get("options_count") or 0),
+                "expiries_count": len(s.get("expiries") or []),
             }
             for ccy, s in surfaces.items()
         },
@@ -798,6 +996,11 @@ def execute_deribit_surface_paper_entries(
                 "book_source": r.get("book_source"),
                 "entry_slippage_bps": r.get("entry_slippage_bps"),
                 "resolution_source": "POLYMARKET_GAMMA_OFFICIAL",
+                "shadow_hedge": r.get("shadow_hedge"),
+                "rule_risk_tier": r.get("rule_risk_tier"),
+                "net_apy_pct": r.get("net_apy_pct"),
+                "excess_apy_pct": r.get("excess_apy_pct"),
+                "settlement_basis_risk": r.get("settlement_basis_risk"),
             },
             now=ref_now,
         )

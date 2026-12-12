@@ -5,6 +5,112 @@ All notable changes to **PrismQuant** are documented in this file.
 
 ---
 
+## [v0.30.0] — 2026-12-13 · `[Major Release · 重要里程碑更新]` · **Lumen OS 1.5 (Codename: Razor / 剃刀)**
+
+> [!IMPORTANT]
+> **Flagship Milestone Release / 跨代际重要更新**：`PrismQuant v0.30.0 · Lumen OS 1.5 (Razor)` 标志着项目从“单机多域工具”正式跃迁为**事件驱动证伪型量化操作系统**——首发我们最引以为傲的 **LLM大模型不规则动态不公平调度机制（EDFS）**，同步完成 **Crypto Alpha-X Phase 0–2 机构级升级**、**预测市场三支柱数学套利重构**、**Project Razor 剃刀计划（首页热路径提速 16.6×）**、**TradingView 专业 K 线内核**、**Android 16 Material You Expressive 全站动效体系**，以及 **13 端本地 LLM大模型 Agent MCP Hub & CLI 全面拉齐**。强烈推荐所有用户升级。
+
+### English Highlights (v0.30.0 · Lumen OS 1.5)
+
+#### 1. Signature Core — Irregular Dynamic Unfair LLM Scheduling (`EDFS: Event-Driven Falsification Scheduler`)
+Replacing naive 24/7 static-history polling ("token-burning overfitting factories") with an institutional **event-driven, reverse-biased falsification pipeline** (`quant_system/research_os/edfs/*`, `configs/scheduler_policy.yaml`):
+- **Rule 1 · Zero Idle Polling (Irregular Event-Driven State Machine)**: Strictly governed by `SLEEPING → TRIAGING → FUNNEL_RUNNING → TRIPPED`. The scheduler stays dormant with **0 trials / 0 LLM tokens** on static history and wakes only upon 5 quantified triggers (`P0 PAPER_DRIFT` preemptive hijack, `P1 DATA_INGESTED`, `P1 REGIME_SHIFT`, `P2 ALPHA_DECAY`, `P2 MANUAL_HYPOTHESIS`) with per-event cooldown debouncing.
+- **Rule 2 · Reverse-Biased 4-Stage Unfair Funnel (Kill Junk at 0 Tokens, Torture Survivors)**: Instead of giving winners extra compute to over-tune parameters, compute is unfairly inverted to ruthlessly falsify survivors:
+  | Stage | Compute / Token Quota | Execution Engine | Early-Stop Kill Line |
+  |---|---|---|---|
+  | **L0 · Static Gate** | `0 LLM Tokens` · Pure CPU (`<2s`) | `PitGate` AST lookahead scan + `<= 4` free-parameter ceiling | Any violation → `KILLED_L0` |
+  | **L1 · Fast Screen** | `0 LLM Tokens` · DuckDB/NumPy (`<10s`) | Single-market fast screen with mandatory `1.5×` fee stress & min trade count | Eliminates ~85% friction-negative ideas → `KILLED_L1` |
+  | **L2 · Robustness Triage** | `15% Token Share` · Fast LLM tier | `±20%` neighborhood perturbation + economic logic consistency check | Needle-peak parameter islands / contradictions → `KILLED_L2` |
+  | **L3 · Red-Team Torture** | `85% Token Share` · Frontier LLM tier | **Top 5% survivors only**: delisted-inclusive PIT full recompute, `2×` slippage shock, cross-market blind test & global DSR gate | Any gate breach → `KILLED_L3`; full pass → `CANDIDATE_PAPER` |
+- **Rule 3 · Unbiased Append-Only Denominator Ledger**: Every killed L1+ branch is recorded in an append-only ledger (`L0=0.0`, `L1+=1.0`, adaptive mutation depth `>=1` penalized by `1.5×`) so global DSR `N` never hides survivorship bias.
+- **4 Hard Circuit Breakers & `2025+` Holdout Air-Gap Lock**: Hard caps on daily L1+ trials (`50/day`), family mutation depth (`max_mutation_depth=2`, auto-`FROZEN` thereafter), daily token budget (`5M/day`), consecutive errors (`3`), and strict `HoldoutAirGapError` blocking `2025-01-01+` holdout data inside automated scheduling.
+- **Dynamic Asymmetric Factor Evolution 2.0 & Terminology Clarity**: Upgraded the Research OS central console with live EDFS telemetry + 4-tier asymmetric compute allocation (`Elite / Challenger / Cold / Purged`), and unified ambiguous "AI" UI/CLI labels across the platform to **LLM**.
+
+#### 2. Crypto Alpha-X Engine Phase 0–2 & High-Leverage Risk Hardening
+- **Phase 0 · Discipline & Real Friction (`execution_fsm.py`, `pure_math_cta_crypto.py`, `paper_drift_audit.py`)**: Froze live paper CTA parameters (`CTA_FROZEN_VERSION = "alpha_x_cta_v3_frozen_202612"`), added per-symbol real funding settlement intervals (`1h / 2h / 4h / 8h`), locked CTA hard leverage ceiling to `<= 3×`, and added automated **Paper-vs-Backtest Drift Audits** that fire `P0 PAPER_DRIFT` into EDFS when slippage exceeds `1.5×` or friction diverges.
+- **Phase 1 · Anti-Survivorship PIT Archive (`crypto_pit_universe.py`, `data_warehouse.py`, `cta_engine.py`)**: Daily append-only contract universe snapshots (`1,977` records, `662` symbols, `142` tracked delisted contracts including `LUNAUSDT` / `FTTUSDT`), `data.binance.vision` delisted kline/funding backfill, paginated historical funding alignment, and split/multiplier normalization (`1000PEPEUSDT:1000×`, etc.).
+- **Phase 2 · Zero-Order Spot-Perp Carry Shadow Ledger & Offline EDFS CTA Experiments (`carry_shadow_ledger.py`, `crypto_cta_experiments.py`)**: Tracks funding-rate carry net APY after VIP0 fees and `1.5×` capital lock without ever sending live orders.
+- **40× Extreme Leverage Removed & `>= 5×` Risk Modal (`futures_risk_guard.py`, `runtime_config.py`, `app_panels.js`)**: Permanently removed the `40×` option, capped hard leverage at `<= 30×` (`<= 20×` when sandbox is off), fixed a bug where `Adaptive (auto)` silently re-enabled high-leverage sandbox, and added an 8-language Material You confirmation modal computing exact liquidation distance & `2.2×` buffered stop distance for any fixed leverage `>= 5×`.
+
+#### 3. Prediction Market 3-Pillar Mathematical Overhaul
+- **Pillar 1 · Combinatorial & Logical Constraint Arbitrage (`combinatorial_arb.py`)**: Scans NegRisk complete-set Dutch Books (`Σ Ask < $1`) and strike/time monotonicity inversions with full-leg CLOB depth verification.
+- **Pillar 2 · Deribit Options Implied Probability Alignment (`deribit_options_pricer.py`)**: Maps Polymarket BTC/ETH threshold markets to Deribit volatility surfaces via Breeden-Litzenberger / barrier formulas, computing super-replication shadow hedges, settlement basis risk, and risk-free-hurdle net APY.
+- **Pillar 3 · CLOB 5-Layer Live Gate & Paired Brier Significance (`clob_live_executor.py`, `prediction_ledger.py`)**: Enforces 5-gate readiness, directional sample progress (`N/100`), paired Brier `CI95` statistical power checks, correlated exposure caps, and 5-minute shadow control group isolation. Rebuilt the Prediction UI under Material You partitioned cards.
+
+#### 4. Lumen OS 1.5 — Project Razor (`剃刀计划`) Full-Stack Performance Benchmarks
+| Measured Metric | Before (v0.20.1) | After (v0.30.0 · Lumen OS 1.5) | Gain |
+|---|---|---|---|
+| `GET /` Warm HTML (Gzip) | `28.3 ms` (`Connection: close`) | **`1.70 ms`** (`HTTP/1.1 keep-alive` reused) | **16.6× faster** |
+| Fingerprinted `/static/*?v=<hash>` | `no-cache` round-trip every reload | **`public, max-age=31536000, immutable`** | **0 HTTP round-trips** |
+| Unchanged `/api/status` Polling | ~150 KB re-sent + full DOM redraw | **`304 Not Modified` (0 bytes)** across seconds | **Zero payload & redraw** |
+| Warm `build_status_payload()` | `17.3 ms` | **`10.45 ms`** avg (`10.14 ms` min) | **~40% faster** |
+| Crypto Matrix Pool Switch (`TradFi / Alpha`) | 5–15s blocking REST scan, no loader | **0ms memory / ~10ms disk snapshot** + frosted veil | **Up to 500× faster** |
+
+- Backend optimizations: Pre-compressed `_load_index_html_cached`, HTTP/1.1 Keep-Alive (`daemon_threads=True`), volatile clock stripping for cross-second ETag stability, `@lru_cache` NYSE holiday `frozenset`, `(path, mtime_ns, size)` journal read cache, and zero-copy read-only JSON cache in `status_builder.py`.
+- Frontend optimizations: `<link rel="preload">` + `defer` non-blocking script pipeline, `document.hidden` background tab throttling, hidden-domain DOM render pruning (`pqFlushDeferredUsRender`), CSS `content-visibility` isolation, and 3-tier Stale-While-Revalidate crypto pool switching.
+
+#### 5. Lumen OS 1.5 Design, TradingView K-Line & M3 Expressive Motion
+- **TradingView Lightweight Charts Engine (`kline_chart.js`)**: Replaced legacy canvas charts with an adapted institutional K-line engine featuring responsive price-axis precision, indicator overlays, and fixed historical drag-back snap bugs.
+- **Material You Expressive Motion & Polish (`styles.css`, `onboarding.js`, `research_os.js`)**: Rebuilt Settings UX & input contrast, added Crypto Review & Logs parity with US Equities, added 10 randomized bilingual quant slogans on the 3D Unlock Portal, added damped spring open/close + staggered reveal animations for the Research OS LLM Dispatcher drawer, and respected `prefers-reduced-motion`.
+
+#### 6. 13-Client Local MCP Hub & Complete CLI Parity
+- **13 Local Agent Clients (`skill_exporter.py`, `routes_agent_harness.py`)**: Added native one-click MCP setup for **ZCode**, **Hermes**, and **OpenClaw** (now **13 local clients**).
+- **CLI Full Alignment (`__main__.py`, `quant_system/cli/*`)**: Added top-level & REPL commands `perp drift|carry|pit`, `predict arb|deribit|gates`, `scheduler status|tick|reset` (EDFS), and `survival [status|observe|clear]`, and purged remaining legacy Frontier Lab / `10-MCP` strings.
+
+#### 7. Critical Bug Fixes
+- Fixed Encryption/Crypto domain hiding the shared top **Survival-First** card renderer (preventing stuck `-- / 100` loading state).
+- Fixed clicking `Adaptive (auto)` leverage silently re-enabling `futures_allow_high_leverage_sandbox`.
+- Fixed K-line chart snapping back to the latest candle while dragging through historical bars.
+- Fixed Settings numeric input contrast, hardware stress button non-responsiveness, Prediction market blank refresh race, and untagged static CJK text in `index.html`.
+
+---
+
+### 中文更新摘要（v0.30.0 · Lumen OS 1.5 · 代号「剃刀」）
+
+> **里程碑版本说明**：`v0.30.0 · Lumen OS 1.5` 是一次从量化内核到交互速度的全面换代——正式确立 **「LLM大模型不规则动态不公平调度（EDFS）」** 作为科研中枢，同步完成加密货币、预测市场、K 线引擎、性能剃刀计划与 CLI/MCP 13 端生态的全栈拉齐。
+
+#### 1. 核心王牌：Lumen OS 1.5 · LLM大模型不规则动态不公平调度机制（EDFS）
+彻底告别传统 24 小时死板轮询（对着静态历史数据空转烧 Token、甚至“偏心调参赢家”演变成涡轮增压过拟合制造机），在 [quant_system/research_os/edfs/](quant_system/research_os/edfs/) 与 [configs/scheduler_policy.yaml](configs/scheduler_policy.yaml) 中落地机构级 **事件驱动漏斗证伪调度器（EDFS）**：
+- **铁律一 · 无新信息不唤醒（不规则事件驱动状态机）**：严格运行 `SLEEPING → TRIAGING → FUNNEL_RUNNING → TRIPPED` 四态机；数仓无新数据且市场未换挡时老实休眠（0 试验、0 Token）；仅由 5 类量化阈值事件唤醒（`P0 PAPER_DRIFT` 最高优抢占、`P1 DATA_INGESTED`、`P1 REGIME_SHIFT`、`P2 ALPHA_DECAY`、`P2 MANUAL_HYPOTHESIS`），内置按类型冷却防抖。
+- **铁律二 · 算力反向倾斜四级早停漏斗（动态不公平处决假货）**：不把算力倾斜给赢家去继续调参，而是 **90% 劣质假设在 0 Token 阶段当场秒杀，把 85% 旗舰模型算力全部砸在 Top 5% 幸存者的红队酷刑上**：
+  * **L0 静态物理门禁**（`0 LLM Token`，纯 CPU `<2s`）：`PitGate` AST 未来函数扫描 + 自由参数硬上限 `<= 4`；
+  * **L1 极速粗糙筛选**（`0 LLM Token`，DuckDB/NumPy `<10s`）：强制叠加 `1.5×` 手续费压力与最小交易笔数校验，淘汰 ~85% 覆盖不了摩擦的假设；
+  * **L2 参数稳健性与逻辑质询**（`15% Token` 轻量模型）：参数邻域 `±20%` 扰动检测针尖孤岛 + 代码与经济学假设一致性核查；
+  * **L3 重型红队酷刑**（`85% Token` 旗舰模型）：仅放行 Top 5%，执行含退市股 PIT 全量重算、`2×` 滑点冲击、跨市场盲测与全局 DSR 门禁，全过方入 `CANDIDATE_PAPER` 等候人工审批。
+- **铁律三 · Append-Only 无偏记账与四道硬熔断**：早停死掉的 L1+ 分支全部强制计入有效试验分母（`L0=0.0`、`L1+=1.0`、自适应变异乘以 `1.5×` 惩罚系数），从根源堵死幸存者偏差；焊死每日 L1+ 次数上限（`50/天`）、同族变异代数上限（`max_mutation_depth=2` 超限永久 `FROZEN`）、每日 Token 硬预算（`500 万`）、连续 3 次报错熔断，以及 **`2025-01-01+` 样本外留出集物理气隙锁（`HoldoutAirGapError`）**。
+- **全站正名**：将系统前后端与 CLI 中泛化的「AI」字样统一规范为 **「LLM大模型」**，研究台同步升级「动态不公平择优因子进化 2.0」与 EDFS 实时门神遥测。
+
+#### 2. 加密货币 Alpha-X 引擎 Phase 0–2 升级 & 40× 极端杠杆彻底移除
+- **Phase 0（纪律冻结与真实摩擦）**：冻结线上模拟盘 CTA 参数版本（`alpha_x_cta_v3_frozen_202612`）、补齐逐币真实资金费率结算周期（`1h / 2h / 4h / 8h`）、焊死 CTA 趋势硬杠杆 `<= 3×`，上线 **模拟盘 vs 同日回测漂移审计（`paper_drift_audit.py`）**，滑点超 `1.5×` 或成本偏差超容忍带自动触发 EDFS `P0 PAPER_DRIFT` 验毒。
+- **Phase 1（反幸存者偏差 PIT 归档）**：上线每日只追加合约快照（本机已归档 `1,977` 条、`662` 个标的、跟踪 `142` 个已下架合约含 `LUNAUSDT` / `FTTUSDT`）、`data.binance.vision` 历史退市归档回补、分页真实资金费率回补与 `1000PEPEUSDT:1000×` 等拆合乘数校正。
+- **Phase 2（零下单现期套息影子账本 & 离线 EDFS 实验）**：上线 `carry_shadow_ledger.py`（扣除 VIP0 摩擦与 `1.5×` 资本占用后的套息净年化追踪，绝不实盘下单）与受 `2025+` 气隙锁保护的加密 CTA 离线实验模块。
+- **40× 砍除与 `>= 5×` 风险弹窗**：永久移除 40× 极端杠杆，全局封顶 `<= 30×`（未开高倍沙箱 `<= 20×`）；修复点击「自适应」误开高倍沙箱的隐患；任何 `>= 5×` 固定杠杆设置均强制弹出 8 国语言 Material You 风险确认弹窗，实时演算精确强平距离与 `2.2×` 缓冲止损上限。
+
+#### 3. 预测市场三支柱数学体系重构
+- 从“猜事件方向”彻底升级为 **组合/逻辑约束套利（互斥完备集 + 单调性倒挂）+ Deribit 期权隐含概率对齐（超级复制对冲、结算基差风险与无风险利率净年化门槛）+ CLOB 5 重实盘安全门禁（100 笔定向样本、配对 Brier `CI95` 统计效力与 5m 影子对照组隔离）**，并按 Android 16 Material You 深度重构预测市场分区界面。
+
+#### 4. Lumen OS 1.5 性能「剃刀计划（Project Razor）」实测成果
+- 首页 `GET /` 热路径耗时从 `28.3 ms` 压降至 **`1.70 ms`（提速 16.6×）**，启用 HTTP/1.1 `Keep-Alive` 连接复用与预压缩内存缓存；
+- 指纹静态资源 `/static/*?v=<hash>` 启用 `immutable` 一年强缓存（二次刷新 0 HTTP 往返），裸路径保持 `no-store` 防脏读；
+- `/api/status` 算 ETag 时剥离秒级墙钟字段，实现跨秒稳健 **`304 Not Modified`（0 bytes、零解析、零 DOM 重绘）**；
+- `build_status_payload()` 通过 `@lru_cache` 交易日历、日志文件 `(path, mtime_ns, size)` 缓存与只读零拷贝 JSON 缓存，热耗时从 `17.3 ms` 降至 **`10.45 ms`（提速 ~40%）**；
+- 前端 `<link rel="preload">` + `defer` 并行无阻塞加载、`document.hidden` 后台标签零空转、隐藏域 DOM 剪枝、`content-visibility` 布局隔离；衍生品三大资产池切换升级为 **0ms 内存瞬切 / ~10ms 读盘秒切 + 毛玻璃双环加载遮罩**。
+
+#### 5. Lumen OS 1.5 视觉重塑、TradingView 专业 K 线与物理动效体系
+- 全面接入深度魔改适配的 **TradingView Lightweight Charts 专业 K 线内核**（修复历史回拖弹回、价格轴对齐与缩放毛刺）；
+- 补全加密域「复盘与日志」完整对齐美股、重排设置中心逻辑与高对比度控件、解锁门户新增 10 句中英双语量化格言随机轮换；
+- 打造全站 **M3 Expressive 物理动效体系**：研究台「LLM大模型调度台」双向弹簧弹出/阻尼收起与子模块错峰入场、毛玻璃加载遮罩、触感按压回弹，完整支持 `prefers-reduced-motion` 无障碍降级。
+
+#### 6. 13 端本地 LLM大模型 Agent MCP Hub & CLI 全面拉齐
+- MCP Studio 新增 **ZCode**、**Hermes**、**OpenClaw** 原生一键接入（累计 **13 端**）；
+- 顶层命令行与 `pquant console` 交互台全面补齐 `perp drift / carry / pit`、`predict arb / deribit / gates`、`scheduler status / tick / reset`、`survival [status | observe | clear]`，并彻底清除 CLI 中残留的旧前沿实验室与 `10 端` 字样。
+
+#### 7. 关键 Bug 修复
+- 修复加密域「生存优先 · 容错边际」全局顶部条因隐藏域 DOM 剪枝被跳过而长期卡在 `-- / 100` 加载态且展开空白的问题；
+- 修复衍生品矩阵切池等待过久且无加载提示的问题、修复 K 线历史回拖自动跳回最新柱的问题、修复设置页数值输入框对比度不足与硬件压测按钮无响应问题、修复解锁页静态中文未标 `data-i18n` 问题。
+
+---
+
 ## [v0.20.1] — 2026-12-10 · `[Hotfix · 紧急热修复补丁]`（修复设置抽屉多个面板下拉框与输入框空白 Bug）
 
 > [!CAUTION]

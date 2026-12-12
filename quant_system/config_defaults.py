@@ -367,15 +367,7 @@ DEVELOPER_PARAM_SPECS: dict[str, dict[str, Any]] = {
         "label": "AI 累计预算硬上限 (USD)",
         "desc": "原子账本累计消耗触顶即拒绝发起新调用",
     },
-    # 实验数学流形与 Alpha 策略参数（仅模拟盘 paper 生效）
-    "experimental_mode": {
-        "group": "strategy",
-        "type": "choice",
-        "choices": ("csevo", "wdro", "sym_evo", "off"),
-        "default": "csevo",
-        "label": "实验数学流形模式 1.0",
-        "desc": "csevo=三轨反事实自进化 | wdro=拓扑鲁棒凸优化 | sym_evo=纯符号遗传 | off=纯规则基线",
-    },
+    # 纯数学 CTA 与美股波段策略参数（仅模拟盘 paper 生效）
     "calm_bull_leverage": {
         "group": "strategy",
         "type": "float",

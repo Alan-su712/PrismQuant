@@ -1,13 +1,15 @@
-/* PrismQuant Dashboard — Settings Studio, Frontier Lab 1.0, Kernels, PrismVault Security, Prediction & Boot */
+/* PrismQuant Dashboard — Settings Studio, Pure-Math CTA Hub, PrismVault Security, Prediction & Boot */
 function switchSettingsTab(tab) {
   pqSelectCloseAll();
   const effTab = tab === 'updates' ? 'about' : tab;
   document.querySelectorAll('#drawerTabs .snav-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === effTab));
-  ['general', 'venue', 'llm', 'strategy', 'risk', 'crypto-ops', 'alerts', 'engine', 'agent-hub', 'developer', 'security-vault', 'manuals', 'about'].forEach(tId => {
+  ['overview', 'general', 'venue', 'llm', 'strategy', 'risk', 'crypto-ops', 'prediction', 'alerts', 'engine', 'agent-hub', 'developer', 'security-vault', 'manuals', 'about'].forEach(tId => {
     const p = document.getElementById('pane-' + tId);
     if (p) p.classList.toggle('active', tId === effTab);
   });
-  if (effTab === 'security-vault') {
+  if (effTab === 'overview') {
+    renderSettingsOverviewHub(_settingsSnap);
+  } else if (effTab === 'security-vault') {
     renderSecurityVaultPane(_lastSecurityStatus || (_lastData && _lastData.system) || {});
     loadSecurityVaultStatus();
   } else if (effTab === 'manuals') {
@@ -19,6 +21,121 @@ function switchSettingsTab(tab) {
   } else if (effTab === 'strategy') {
     if (typeof loadCustomStrategiesUI === 'function') loadCustomStrategiesUI();
   }
+}
+
+function renderSettingsOverviewHub(snap) {
+  const box = document.getElementById('settingsOverviewHub');
+  if (!box) return;
+  const s = snap || _settingsSnap || {};
+  const cfg = s.config || {};
+  const sys = (_lastData && _lastData.system) || {};
+  const sec = _lastSecurityStatus || sys || {};
+
+  const vaultEnrolled = Boolean(sec.vault_enrolled);
+  const vaultSealed = Boolean(sec.vault_sealed);
+  const adminLock = Boolean((s.admin_auth && s.admin_auth.enabled) || sys.admin_auth_enabled);
+  const secTone = vaultEnrolled ? (vaultSealed ? 'warn' : 'gain') : 'mute';
+  const secBadge = vaultEnrolled
+    ? (vaultSealed ? loc('金库封印保护', 'Vault Sealed') : loc('金库已解封', 'Vault Unsealed'))
+    : loc('金库待设', 'Vault Unset');
+
+  const venueName = String(cfg.venue || sys.venue || 'schwab').toUpperCase();
+  const llmOn = cfg.llm_enabled !== false;
+  const llmProv = String(cfg.llm_provider || 'ollama');
+  const llmCap = Number(cfg.llm_cost_cap_usd ?? 15);
+  const whOn = Boolean(cfg.webhook_enabled);
+
+  const usStrat = String(cfg.strategy_mode || 'pure_math_cta');
+  const ro = cfg.risk_overrides || {};
+  const usSlots = Number(ro.max_positions ?? 3);
+  const cyLev = Number(cfg.futures_leverage ?? 3);
+  const cyProf = cfg.crypto_risk_profile === 'micro_challenge' ? loc('积极进取', 'Aggressive') : loc('标准稳健', 'Standard');
+  const predEdge = Number(cfg.prediction_min_edge_pct ?? 6);
+  const predAuto = Boolean(cfg.prediction_auto_enabled);
+
+  const paramCount = s.param_specs ? Object.keys(s.param_specs).length : 69;
+  const verStr = String(s.version || 'v0.30.0');
+
+  const cards = [
+    {
+      step: '01',
+      title: loc('安全与访问防线', 'Security & Access'),
+      badge: secBadge,
+      tone: secTone,
+      rows: [
+        { k: loc('管理员登录锁', 'Admin Login Lock'), v: adminLock ? loc('已开启 scrypt 保护', 'Enabled (scrypt)') : loc('本机免登直入', 'Localhost Direct') },
+        { k: loc('界面风格 / 视图', 'UI Style / Mode'), v: `${(typeof _curUiStyle !== 'undefined' && _curUiStyle === 'classic') ? loc('经典极光', 'Classic') : 'Android 16 M3'} · ${cfg.ui_mode === 'beginner' ? loc('新手', 'Beginner') : loc('专业', 'Pro')}` },
+      ],
+      links: [
+        { tab: 'security-vault', label: loc('安全金库与 MFA', 'Vault & MFA'), primary: true },
+        { tab: 'general', label: loc('通用与外观', 'General & UI') },
+      ],
+    },
+    {
+      step: '02',
+      title: loc('外部渠道与 LLM大模型通道', 'Venues & LLM Gateways'),
+      badge: llmOn ? `${llmProv} · $${llmCap}` : loc('纯数学 $0', 'Pure Math $0'),
+      tone: llmOn ? 'gain' : 'info',
+      rows: [
+        { k: loc('当前交易渠道', 'Active Venue'), v: `${venueName} (${cfg.active_domain === 'crypto' ? loc('加密综合域', 'Crypto') : loc('美股传统金融', 'US Equities')})` },
+        { k: loc('LLM大模型与告警', 'LLM & Alerts'), v: `${llmOn ? llmProv : loc('已关闭', 'Off')} · Webhook ${whOn ? loc('已开启', 'ON') : loc('未开启', 'OFF')}` },
+      ],
+      links: [
+        { tab: 'venue', label: loc('交易渠道与凭据', 'Venues & Keys'), primary: true },
+        { tab: 'llm', label: loc('LLM大模型网关', 'LLM Gateway') },
+        { tab: 'alerts', label: loc('通知告警', 'Webhooks') },
+      ],
+    },
+    {
+      step: '03',
+      title: loc('三大市场策略与风控矩阵', '3-Market Strategy & Risk'),
+      badge: loc('美股 · 加密 · 预测', 'US · Crypto · Pred'),
+      tone: 'info',
+      rows: [
+        { k: loc('美股 / 加密核心', 'US / Crypto Core'), v: `${usStrat} (${usSlots}${loc('槽', ' slots')}) · Alpha-X ${cyLev}× (${cyProf})` },
+        { k: loc('预测市场 (Route A)', 'Prediction (Route A)'), v: `Edge >= ${predEdge}% · ${predAuto ? loc('7×24 巡航已开', '24/7 Cruise ON') : loc('手动/待命', 'Standby')}` },
+      ],
+      links: [
+        { tab: 'strategy', label: loc('美股策略', 'US Strategy') },
+        { tab: 'risk', label: loc('美股风控', 'US Risk') },
+        { tab: 'crypto-ops', label: loc('加密合约', 'Crypto Alpha-X') },
+        { tab: 'prediction', label: loc('预测市场', 'Prediction'), primary: true },
+      ],
+    },
+    {
+      step: '04',
+      title: loc('Agent 共驾、算力与运维', 'Agents, Compute & Ops'),
+      badge: verStr,
+      tone: 'gain',
+      rows: [
+        { k: loc('本地 MCP 生态', 'Local MCP Hub'), v: loc('支持 13 大本地 Agent（含 OpenClaw / Hermes / ZCode）与热插拔插件', '13 local Agents (incl. OpenClaw / Hermes / ZCode) & hot plugins') },
+        { k: loc('高级参数与算力', 'Params & Compute'), v: loc(`全参数工作台 ${paramCount} 项 · 受限 CPU/GPU 实时压测`, `${paramCount} tunable params · Throttled CPU/GPU bench`) },
+      ],
+      links: [
+        { tab: 'agent-hub', label: loc('Agent 与硬件压测', 'Agents & Bench'), primary: true },
+        { tab: 'developer', label: loc('全参数工作台', 'All Params') },
+        { tab: 'about', label: loc('关于与更新', 'About') },
+      ],
+    },
+  ];
+
+  pqSetHtml(box, cards.map(c => `
+    <article class="set-hub-card">
+      <div class="set-hub-card-top">
+        <div class="set-hub-title-wrap">
+          <span class="set-hub-step">${c.step}</span>
+          <h3>${escapeHtml(c.title)}</h3>
+        </div>
+        <span class="pill pill-${c.tone}">${escapeHtml(c.badge)}</span>
+      </div>
+      <div class="set-hub-rows">
+        ${c.rows.map(r => `<div class="set-hub-row"><span>${escapeHtml(r.k)}</span><b>${escapeHtml(r.v)}</b></div>`).join('')}
+      </div>
+      <div class="set-hub-links">
+        ${c.links.map(l => `<button type="button" class="btn btn-sm ${l.primary ? 'btn-primary' : ''}" onclick="switchSettingsTab('${l.tab}')">${escapeHtml(l.label)}</button>`).join('')}
+      </div>
+    </article>
+  `).join(''));
 }
 
 function toggleAboutUpdateConfig() {
@@ -47,7 +164,7 @@ function copyAboutRepoUrl() {
   }
 }
 
-async function openSettingsDrawer(tab = 'general') {
+async function openSettingsDrawer(tab = 'overview') {
   switchSettingsTab(tab);
   if (tab === 'security-vault') {
     renderSecurityVaultPane(_lastSecurityStatus || (_lastData && _lastData.system) || {});
@@ -84,6 +201,7 @@ document.addEventListener('keydown', (ev) => {
     else if (document.getElementById('autopilotModalBackdrop')?.classList.contains('open')) closeAutopilotModal();
     else if (document.querySelector('.pq-select.open')) pqSelectCloseAll();
     else if (document.getElementById('liveManualBackdrop')?.classList.contains('open')) closeLiveManualModal();
+    else if (document.getElementById('levRiskConfirmBackdrop')?.classList.contains('open')) closeLeverageRiskModal();
     else if (document.getElementById('killConfirmModalBackdrop')?.classList.contains('open')) closeKillConfirmModal();
     else if (document.getElementById('killResumeModalBackdrop')?.classList.contains('open')) closeKillResumeModal();
     else if (document.getElementById('liveArmBackdrop')?.classList.contains('open')) closeLiveArmModal();
@@ -163,6 +281,19 @@ function populateSettingsDrawer(snap, opts = {}) {
     { value: 'material', label: loc('Android 类原生 (Material You)', 'Android Native (Material You)'), sub: loc('柔底分层 · 全胶囊控件', 'M3 Expressive · Tonal') },
     { value: 'classic', label: loc('经典极光玻璃 (Classic Glass)', 'Classic Aurora Glass'), sub: loc('上一版本 · 玻璃描边风', 'Previous · Glass Border') },
   ], savedUiStyle, (v) => { applyUiStyle(v, true); });
+
+  const savedChartEngine = cfg.chart_engine || (window.pqChartEngine ? window.pqChartEngine.getPref() : 'lightweight') || 'lightweight';
+  if (window.pqChartEngine) window.pqChartEngine.setPref(savedChartEngine, false);
+  pqSelectInit('pqChartEngine', [
+    { value: 'lightweight', label: loc('TradingView Lightweight v5（默认）', 'TradingView Lightweight v5 (Default)'), sub: loc('Apache-2.0 离线内置 · 60fps 多 Pane', 'Apache-2.0 Bundled · 60fps Multi-Pane') },
+    { value: 'tv_advanced_byol', label: loc('TradingView Advanced（BYOL 专业版）', 'TradingView Advanced (BYOL Pro)'), sub: loc('需自备授权库至 .runtime/tradingview_advanced/', 'Bring Your Own Library in .runtime/') },
+    { value: 'canvas', label: loc('PrismQuant 经典 Canvas', 'PrismQuant Classic Canvas'), sub: loc('轻量原生 2D 绘制引擎', 'Lightweight Native 2D Canvas') },
+  ], savedChartEngine, async (v) => {
+    if (window.pqChartEngine) window.pqChartEngine.setPref(v, true);
+    await saveGeneralSettings();
+    refreshTvAdvancedByolStatus(true);
+  });
+  refreshTvAdvancedByolStatus(false);
 
   pqSelectInit('pqPoll', [
     { value: '2', label: loc('2 秒（高频盯盘）', '2s (High-Frequency)') },
@@ -246,6 +377,7 @@ function populateSettingsDrawer(snap, opts = {}) {
   renderStrategyCatalog(snap);
   if (typeof renderDevParamWorkbench === 'function') renderDevParamWorkbench(snap);
   if (typeof renderCloudExecutorSettings === 'function') renderCloudExecutorSettings(snap);
+  if (typeof renderSettingsOverviewHub === 'function') renderSettingsOverviewHub(snap);
 
   // 加密综合平台与 Alpha-X 独立配置页回填
   if (document.getElementById('pqCryptoRiskProfile')) {
@@ -262,8 +394,51 @@ function populateSettingsDrawer(snap, opts = {}) {
     if (wsCb) wsCb.checked = cfg.crypto_ws_fast_mode !== false;
     document.getElementById('cfgCryptoBeR').value = Number(cfg.crypto_breakeven_r ?? 1.65);
     document.getElementById('cfgCryptoTrailAtr').value = Number(cfg.crypto_trailing_atr_mult ?? 1.8);
-    document.getElementById('cfgPredMinEdge').value = Number(cfg.prediction_min_edge_pct ?? 6);
-    document.getElementById('cfgPredKelly').value = Number(cfg.prediction_kelly_fraction ?? 0.25);
+  }
+
+  // 预测市场独立配置页（Polymarket Route A / Binance Prediction）全量回填
+  if (document.getElementById('pane-prediction')) {
+    if (document.getElementById('pqPredLiveProvider')) {
+      pqSelectInit('pqPredLiveProvider', [
+        { value: 'polymarket', label: loc('Polymarket CLOB（链上实盘 L2 深度）', 'Polymarket CLOB (On-Chain L2)') },
+        { value: 'binance_prediction', label: loc('Binance 预测事件通道', 'Binance Prediction Events') },
+      ], cfg.prediction_live_provider || 'polymarket');
+    }
+    if (document.getElementById('pqPredAlphaMode')) {
+      pqSelectInit('pqPredAlphaMode', [
+        { value: 'route_a_multi_alpha', label: loc('Route A 多支柱事件（期权曲面 + 宏观 LP）', 'Route A Multi-Alpha (Options + Macro LP)') },
+        { value: 'legacy_5m_twap', label: loc('Legacy 5m/15m 短周期观测', 'Legacy 5m/15m Short-Term') },
+      ], cfg.prediction_alpha_mode || 'route_a_multi_alpha');
+    }
+    if (document.getElementById('pqPredStrategyProfile')) {
+      pqSelectInit('pqPredStrategyProfile', [
+        { value: 'sniper_85', label: loc('狙击精选档 (sniper_85 · 高胜率严苛赔率过滤)', 'Sniper 85 (Strict Corridor & High Win-Rate)') },
+        { value: 'balanced', label: loc('均衡分散档 (balanced · 宽口径覆盖事件)', 'Balanced (Broader Event Dispersion)') },
+      ], cfg.prediction_strategy_profile || 'sniper_85');
+    }
+    if (document.getElementById('pqPredHorizon')) {
+      pqSelectInit('pqPredHorizon', [
+        { value: 'near_60d', label: loc('近 60 天活跃事件', 'Active Events (<=60d)') },
+        { value: 'all', label: loc('全部事件市场', 'All Event Markets') },
+        { value: 'crypto_5m15m', label: loc('加密短周期观测', 'Crypto Short-Term') },
+      ], cfg.prediction_horizon || 'near_60d');
+    }
+    const _setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
+    const _setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = Boolean(v); };
+    _setVal('cfgPredPaperCap', Number(cfg.prediction_paper_capital_usd ?? 1000));
+    _setVal('cfgPredMinEdge', Number(cfg.prediction_min_edge_pct ?? 6));
+    _setVal('cfgPredKelly', Number(cfg.prediction_kelly_fraction ?? 0.25));
+    _setVal('cfgPredMaxStake', Number(cfg.prediction_max_stake_usd ?? 50));
+    _setChk('cfgPredAutoEnabled', cfg.prediction_auto_enabled === true);
+    _setVal('cfgPredAutoInterval', Number(cfg.prediction_auto_interval_sec ?? 1));
+    _setVal('cfgPredAutoMinEdge', Number(cfg.prediction_auto_min_edge_pct ?? 5));
+    _setVal('cfgPredAutoMaxOpen', Number(cfg.prediction_auto_max_open ?? 4));
+    _setVal('cfgPredDailyLossCap', Number(cfg.prediction_daily_loss_cap_pct ?? 15));
+    _setVal('cfgPredEarlyTpProb', Number(cfg.prediction_early_tp_prob ?? 0.95));
+    _setChk('cfgPredRequireClob', cfg.prediction_require_clob_l2 !== false);
+    _setChk('cfgPredAllowMidSl', cfg.prediction_allow_mid_sl === true);
+    _setVal('cfgPredRfRate', Number(cfg.prediction_risk_free_rate_pct ?? 4.5));
+    _setChk('cfgPredShortShadow', cfg.prediction_short_shadow_only !== false);
   }
 
   const ro = cfg.risk_overrides || {};
@@ -404,10 +579,42 @@ function populateSettingsDrawer(snap, opts = {}) {
   }
 }
 
+async function refreshTvAdvancedByolStatus(force) {
+  const box = document.getElementById('tvByolStatusBox');
+  if (!box) return;
+  const eng = window.pqChartEngine;
+  if (!eng || typeof eng.fetchByolStatus !== 'function') return;
+  try {
+    const st = await eng.fetchByolStatus(Boolean(force));
+    const lcBadge = st.lightweight_ready
+      ? `<span class="pill pill-gain">Lightweight v${escapeHtml(st.lightweight_version || '5.4.0')} · Apache-2.0</span>`
+      : `<span class="pill pill-warn">Lightweight Missing</span>`;
+    const byolBadge = st.byol_installed
+      ? `<span class="pill pill-gain">${escapeHtml(loc('BYOL 专业版已就绪', 'BYOL Pro Ready'))} (${Number(st.byol_file_count || 0)} files)</span>`
+      : `<span class="pill pill-muted">${escapeHtml(loc('BYOL 未放置（自动走 Lightweight v5）', 'BYOL Not Installed (Using Lightweight v5)'))}</span>`;
+    const dirTxt = escapeHtml(st.byol_dir || '.runtime/tradingview_advanced/charting_library');
+    const hintTxt = st.byol_installed
+      ? loc('已识别本机官方 charting_library，切换上方引擎为「TradingView Advanced (BYOL)」即可由 PrismQuant 本地实时数据流驱动专业版画线与指标。',
+        'Local official charting_library detected. Select "TradingView Advanced (BYOL)" above to drive it with PrismQuant live datafeed.')
+      : loc('为遵守开源协议，仓库不含闭源商业库。若您持有官方 TradingView Advanced Charts 授权，请将 charting_library/ 解压至下方 .gitignore 忽略目录后点击重新检测：',
+        'To respect licensing, closed-source libraries are excluded. If licensed for TradingView Advanced Charts, place charting_library/ in the .gitignore-excluded directory below and re-check:');
+    box.innerHTML =
+      `<div class="tv-byol-badges">${lcBadge}${byolBadge}</div>` +
+      `<div class="tv-byol-desc">${escapeHtml(hintTxt)}</div>` +
+      `<code class="tv-byol-path">${dirTxt}</code>`;
+    if (force && st.byol_installed && eng.getPref() === 'tv_advanced_byol') {
+      eng.setPref('tv_advanced_byol', true);
+    }
+  } catch (err) {
+    box.textContent = loc('检测失败：', 'Check failed: ') + err;
+  }
+}
+
 async function saveGeneralSettings() {
   const pollVal = Number(pqSelectGetValue('pqPoll', '5'));
   const compact = Boolean(document.getElementById('cfgCompactTables')?.checked);
   const tzVal = pqSelectGetValue('pqTz', 'Asia/Shanghai');
+  const chartEngine = pqSelectGetValue('pqChartEngine', (window.pqChartEngine ? window.pqChartEngine.getPref() : 'lightweight'));
   _curTz = tzVal;
   try { localStorage.setItem('pq-tz', tzVal); } catch (_) {}
   document.documentElement.setAttribute('data-compact', compact ? '1' : '0');
@@ -417,6 +624,7 @@ async function saveGeneralSettings() {
       config: {
         language: pqSelectGetValue('pqLang', _curLang),
         theme_pref: pqSelectGetValue('pqTheme', 'light'),
+        chart_engine: chartEngine,
         dashboard_poll_seconds: pollVal,
         display_timezone: tzVal,
         compact_tables: compact,
@@ -831,7 +1039,7 @@ async function saveLlmSettings() {
     const { res, data } = await postJsonApi('/api/settings', payload);
     if (!res.ok || !data.ok) throw new Error(data.error || loc('保存失败', 'Save failed'));
     populateSettingsDrawer(data.settings);
-    setFeedback('llmFeedback', true, loc('AI 模型网关与超参已保存（密钥已安全加密落盘）。', 'AI gateway & inference settings saved cleanly (key DPAPI-encrypted).'));
+    setFeedback('llmFeedback', true, loc('LLM大模型网关与超参已保存（密钥已安全加密落盘）。', 'LLM gateway & inference settings saved cleanly (key DPAPI-encrypted).'));
     await refresh();
   } catch (err) {
     setFeedback('llmFeedback', false, loc('保存失败：', 'Save failed: ') + err.message);
@@ -1473,22 +1681,19 @@ async function testKlineSourceSetting(scope) {
   }
 }
 
-async function saveCryptoOpsSettings() {
-  const levVal = Math.max(1, Math.min(125, Math.round(Number(document.getElementById('cfgFuturesLev').value || 3))));
+async function _commitSaveCryptoOpsSettings(levVal) {
   const payload = {
     config: {
       crypto_risk_profile: pqSelectGetValue('pqCryptoRiskProfile', 'standard'),
       crypto_paper_capital_usd: Number(document.getElementById('cfgCryptoPaperCap').value || 10000),
       futures_live_capital_cap_usd: Number(document.getElementById('cfgFuturesLiveCap').value || 100),
       futures_leverage: levVal,
-      futures_allow_high_leverage_sandbox: levVal > 10,
+      futures_allow_high_leverage_sandbox: levVal > 20,
       futures_max_risk_per_trade_pct: Number(document.getElementById('cfgFuturesRiskPct').value || 1.5),
       crypto_maker_only_entry: Boolean(document.getElementById('cfgCryptoMakerOnly').checked),
       crypto_ws_fast_mode: Boolean(document.getElementById('cfgCryptoWsFast')?.checked ?? true),
       crypto_breakeven_r: Number(document.getElementById('cfgCryptoBeR').value || 1.65),
       crypto_trailing_atr_mult: Number(document.getElementById('cfgCryptoTrailAtr').value || 1.8),
-      prediction_min_edge_pct: Number(document.getElementById('cfgPredMinEdge').value || 6),
-      prediction_kelly_fraction: Number(document.getElementById('cfgPredKelly').value || 0.25),
     },
   };
   try {
@@ -1501,6 +1706,98 @@ async function saveCryptoOpsSettings() {
     if (_activeDomain === 'crypto') await loadCryptoOmni();
   } catch (err) {
     setFeedback('cryptoOpsFeedback', false, loc('保存失败：', 'Save failed: ') + err.message);
+  }
+}
+
+async function saveCryptoOpsSettings() {
+  const inp = document.getElementById('cfgFuturesLev');
+  const prevLev = Number(_curFuturesLev || 3);
+  const levVal = Math.max(1, Math.min(30, Math.round(Number(inp?.value || 3))));
+  if (inp) inp.value = String(levVal);
+  if (levVal >= 5 && levVal !== prevLev) {
+    openLeverageRiskModal(
+      levVal,
+      () => _commitSaveCryptoOpsSettings(levVal),
+      () => {
+        if (inp) inp.value = String(prevLev);
+      }
+    );
+    return;
+  }
+  await _commitSaveCryptoOpsSettings(levVal);
+}
+
+async function savePredictionSettings() {
+  const _num = (id, fb) => { const el = document.getElementById(id); return el ? Number(el.value || fb) : fb; };
+  const _chk = (id, fb) => { const el = document.getElementById(id); return el ? Boolean(el.checked) : fb; };
+  const payload = {
+    config: {
+      prediction_live_provider: pqSelectGetValue('pqPredLiveProvider', 'polymarket'),
+      prediction_alpha_mode: pqSelectGetValue('pqPredAlphaMode', 'route_a_multi_alpha'),
+      prediction_strategy_profile: pqSelectGetValue('pqPredStrategyProfile', 'sniper_85'),
+      prediction_horizon: pqSelectGetValue('pqPredHorizon', 'near_60d'),
+      prediction_paper_capital_usd: _num('cfgPredPaperCap', 1000),
+      prediction_min_edge_pct: _num('cfgPredMinEdge', 6),
+      prediction_kelly_fraction: _num('cfgPredKelly', 0.25),
+      prediction_max_stake_usd: _num('cfgPredMaxStake', 50),
+      prediction_auto_enabled: _chk('cfgPredAutoEnabled', false),
+      prediction_auto_interval_sec: Math.max(1, Math.min(300, Math.round(_num('cfgPredAutoInterval', 1)))),
+      prediction_auto_min_edge_pct: _num('cfgPredAutoMinEdge', 5),
+      prediction_auto_max_open: Math.max(1, Math.min(50, Math.round(_num('cfgPredAutoMaxOpen', 4)))),
+      prediction_daily_loss_cap_pct: _num('cfgPredDailyLossCap', 15),
+      prediction_early_tp_prob: _num('cfgPredEarlyTpProb', 0.95),
+      prediction_require_clob_l2: _chk('cfgPredRequireClob', true),
+      prediction_allow_mid_sl: _chk('cfgPredAllowMidSl', false),
+      prediction_risk_free_rate_pct: Math.max(0, Math.min(20, _num('cfgPredRfRate', 4.5))),
+      prediction_short_shadow_only: _chk('cfgPredShortShadow', true),
+    },
+  };
+  try {
+    const { res, data } = await postJsonApi('/api/settings', payload);
+    if (!res.ok || !data.ok) throw new Error(data.error || loc('保存失败', 'Save failed'));
+    populateSettingsDrawer(data.settings);
+    setFeedback('predCfgFeedback', true, loc('预测市场策略与风控参数已保存并实时生效。', 'Prediction market strategy & risk settings saved.'));
+    if (_activeDomain === 'crypto' && _curCryptoSubTab === 'prediction') {
+      loadPredictionOverview();
+    }
+  } catch (err) {
+    setFeedback('predCfgFeedback', false, loc('保存失败：', 'Save failed: ') + err.message);
+  }
+}
+
+async function resetPredictionSettingsDefaults() {
+  const payload = {
+    config: {
+      prediction_live_provider: 'polymarket',
+      prediction_alpha_mode: 'route_a_multi_alpha',
+      prediction_strategy_profile: 'sniper_85',
+      prediction_horizon: 'near_60d',
+      prediction_paper_capital_usd: 1000,
+      prediction_min_edge_pct: 6.0,
+      prediction_kelly_fraction: 0.25,
+      prediction_max_stake_usd: 50.0,
+      prediction_auto_enabled: false,
+      prediction_auto_interval_sec: 1,
+      prediction_auto_min_edge_pct: 5.0,
+      prediction_auto_max_open: 4,
+      prediction_daily_loss_cap_pct: 15.0,
+      prediction_early_tp_prob: 0.95,
+      prediction_require_clob_l2: true,
+      prediction_allow_mid_sl: false,
+      prediction_risk_free_rate_pct: 4.5,
+      prediction_short_shadow_only: true,
+    },
+  };
+  try {
+    const { res, data } = await postJsonApi('/api/settings', payload);
+    if (!res.ok || !data.ok) throw new Error(data.error || loc('恢复默认失败', 'Reset failed'));
+    populateSettingsDrawer(data.settings);
+    setFeedback('predCfgFeedback', true, loc('预测市场全部参数已恢复为推荐安全默认值。', 'Prediction market settings restored to safe defaults.'));
+    if (_activeDomain === 'crypto' && _curCryptoSubTab === 'prediction') {
+      loadPredictionOverview();
+    }
+  } catch (err) {
+    setFeedback('predCfgFeedback', false, loc('恢复默认失败：', 'Reset failed: ') + err.message);
   }
 }
 
@@ -1791,6 +2088,11 @@ function switchTradfiView(view, persist) {
   if (tradeView) tradeView.style.display = isTrading ? 'block' : 'none';
   if (riskView) riskView.style.display = isRisk ? 'block' : 'none';
   if (survivalCard) survivalCard.style.display = isImmersive ? 'none' : '';
+  if (typeof pqTriggerViewEnter === 'function') {
+    const enterTarget = isRos ? rosView : (isTrading ? tradeView : (isRisk ? riskView : usTop));
+    pqTriggerViewEnter(enterTarget);
+    if (!isImmersive && usBot) pqTriggerViewEnter(usBot);
+  }
   if (!isTrading && typeof window.pauseTradingTerminal === 'function') {
     window.pauseTradingTerminal();
   }
@@ -1824,6 +2126,9 @@ function switchTradfiView(view, persist) {
   if (typeof renderGlobalFooter === 'function' && _lastData) {
     renderGlobalFooter(_lastData);
   }
+  if (!isImmersive && typeof window.pqFlushDeferredUsRender === 'function') {
+    window.pqFlushDeferredUsRender();
+  }
 }
 
 function applyDomainAndSubTabDom(forceFetch) {
@@ -1836,6 +2141,7 @@ function applyDomainAndSubTabDom(forceFetch) {
   const usBot = document.getElementById('partitionUsBottom');
   const cyView = document.getElementById('partitionCryptoView');
   const prView = document.getElementById('partitionPredictionView');
+  const cyLogsView = document.getElementById('partitionCryptoLogsView');
   const rosView = document.getElementById('partitionResearchOsView');
   const tradeView = document.getElementById('partitionTradingView');
   const riskView = document.getElementById('partitionRiskCenterView');
@@ -1862,6 +2168,7 @@ function applyDomainAndSubTabDom(forceFetch) {
     if (usBot) usBot.style.display = isImmTf ? 'none' : 'block';
     if (cyView) cyView.style.display = 'none';
     if (prView) prView.style.display = 'none';
+    if (cyLogsView) cyLogsView.style.display = 'none';
     if (rosView) rosView.style.display = isRosTf ? 'block' : 'none';
     if (tradeView) tradeView.style.display = isTradeTf ? 'block' : 'none';
     if (riskView) riskView.style.display = isRiskTf ? 'block' : 'none';
@@ -1885,6 +2192,9 @@ function applyDomainAndSubTabDom(forceFetch) {
       window.initTradingTerminal({ market: 'tradfi', forceMarket: true, venue: _activeVenueId });
     } else if (isRosTf && typeof window.initResearchOs === 'function') {
       window.initResearchOs({ market: 'tradfi' });
+    }
+    if (!isImmTf && typeof window.pqFlushDeferredUsRender === 'function') {
+      window.pqFlushDeferredUsRender();
     }
     return;
   }
@@ -1911,10 +2221,10 @@ function applyDomainAndSubTabDom(forceFetch) {
   if (!_subTabUserPinned && _curCryptoSubTab === 'derivatives') {
     try {
       const savedCv = sessionStorage.getItem('pq-crypto-view') || localStorage.getItem('pq-crypto-view');
-      if (savedCv === 'crypto_lab' || savedCv === 'risk_center' || savedCv === 'research_os' || savedCv === 'trading') _curCryptoSubTab = savedCv;
+      if (['crypto_lab', 'risk_center', 'research_os', 'trading', 'crypto_logs'].includes(savedCv)) _curCryptoSubTab = savedCv;
     } catch (_) {}
   }
-  const sub = ['prediction', 'crypto_lab', 'risk_center', 'research_os', 'trading', 'derivatives'].includes(_curCryptoSubTab) ? _curCryptoSubTab : 'derivatives';
+  const sub = ['prediction', 'crypto_lab', 'risk_center', 'research_os', 'trading', 'derivatives', 'crypto_logs'].includes(_curCryptoSubTab) ? _curCryptoSubTab : 'derivatives';
   _curCryptoSubTab = sub;
 
   if (!supTradfi && _curCryptoPool === 'tradfi_perps') _curCryptoPool = 'crypto_major';
@@ -1929,16 +2239,22 @@ function applyDomainAndSubTabDom(forceFetch) {
   const isRos = sub === 'research_os';
   const isTrading = sub === 'trading';
   const isRisk = sub === 'risk_center';
+  const isCyLogs = sub === 'crypto_logs';
   const isImm = isRos || isTrading || isRisk;
   document.documentElement.dataset.subtab = sub;
   document.documentElement.dataset.immersive = isImm ? '1' : '0';
-  if (cyView) cyView.style.display = (isPred || isImm) ? 'none' : 'block';
+  if (cyView) cyView.style.display = (isPred || isImm || isCyLogs) ? 'none' : 'block';
   if (prView) prView.style.display = isPred ? 'block' : 'none';
+  if (cyLogsView) cyLogsView.style.display = isCyLogs ? 'block' : 'none';
   if (rosView) rosView.style.display = isRos ? 'block' : 'none';
   if (tradeView) tradeView.style.display = isTrading ? 'block' : 'none';
   if (riskView) riskView.style.display = isRisk ? 'block' : 'none';
-  if (radarWrap) radarWrap.style.display = (isPred || isImm) ? 'none' : 'block';
-  if (survivalCard) survivalCard.style.display = (isPred || isImm) ? 'none' : '';
+  if (radarWrap) radarWrap.style.display = (isPred || isImm || isCyLogs) ? 'none' : 'block';
+  if (survivalCard) survivalCard.style.display = (isPred || isImm || isCyLogs) ? 'none' : '';
+  if (typeof pqTriggerViewEnter === 'function') {
+    const cTarget = isPred ? prView : (isCyLogs ? cyLogsView : (isRos ? rosView : (isTrading ? tradeView : (isRisk ? riskView : cyView))));
+    pqTriggerViewEnter(cTarget);
+  }
   if (!isTrading && typeof window.pauseTradingTerminal === 'function') {
     window.pauseTradingTerminal();
   }
@@ -1954,6 +2270,8 @@ function applyDomainAndSubTabDom(forceFetch) {
   const needPred = isPred && (forceFetch || !_predictionCache);
   if (needOmni) loadCryptoOmni();
   if (needPred) loadPredictionOverview();
+  if (isPred) switchPredSection(_curPredSection || 'markets');
+  if (isCyLogs) refreshCryptoLogsView();
   if (sub === 'derivatives' && typeof window.syncKlineContextFromDashboard === 'function') {
     const cPos = (_cryptoOmniCache && _cryptoOmniCache.alpha_x && _cryptoOmniCache.alpha_x.positions)
       ? Object.keys(_cryptoOmniCache.alpha_x.positions)
@@ -1976,7 +2294,7 @@ function applyDomainAndSubTabDom(forceFetch) {
 
 async function switchCryptoSubTab(subTab, persist) {
   _subTabUserPinned = true;
-  const clean = ['prediction', 'crypto_lab', 'risk_center', 'research_os', 'trading', 'derivatives'].includes(subTab) ? subTab : 'derivatives';
+  const clean = ['prediction', 'crypto_lab', 'risk_center', 'research_os', 'trading', 'derivatives', 'crypto_logs'].includes(subTab) ? subTab : 'derivatives';
   _curCryptoSubTab = clean;
   try { sessionStorage.setItem('pq-crypto-view', clean); } catch (_) {}
   try { localStorage.setItem('pq-crypto-view', clean); } catch (_) {}
@@ -1984,7 +2302,7 @@ async function switchCryptoSubTab(subTab, persist) {
   if (persist && typeof window.scrollTo === 'function') {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
-  if (persist && clean !== 'research_os' && clean !== 'trading' && clean !== 'risk_center') {
+  if (persist && !['research_os', 'trading', 'risk_center', 'crypto_logs'].includes(clean)) {
     try {
       await postJsonApi('/api/settings', {
         config: {
@@ -2003,7 +2321,7 @@ document.addEventListener('keydown', (ev) => {
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (ev.target && ev.target.isContentEditable)) return;
   if (document.querySelector('.drawer-backdrop.open, .modal-backdrop.open, #autopilotModalBackdrop.open')) return;
   if (_activeDomain === 'crypto') {
-    const mapC = { '1': 'derivatives', '2': 'crypto_lab', '3': 'risk_center', '4': 'research_os', '5': 'trading', '6': 'prediction' };
+    const mapC = { '1': 'derivatives', '2': 'crypto_lab', '3': 'risk_center', '4': 'research_os', '5': 'trading', '6': 'prediction', '7': 'crypto_logs' };
     if (mapC[ev.key]) switchCryptoSubTab(mapC[ev.key], true);
   } else {
     const mapT = { '1': 'overview', '2': 'signals', '3': 'risk_center', '4': 'research_os', '5': 'trading', '6': 'logs' };
@@ -2054,23 +2372,66 @@ async function setCryptoTradeScope(scope) {
   } catch (_e) {}
 }
 
-async function setFuturesLeverage(lev) {
-  _levUserPinned = true;
-  if (String(lev) === 'auto') {
-    _curFuturesLevMode = 'auto';
-    syncFuturesLevButtons();
-    try {
-      await postJsonApi('/api/settings', {
-        config: {
-          crypto_leverage_mode: 'auto',
-          futures_allow_high_leverage_sandbox: true,
-        },
-      });
-      loadCryptoOmni();
-    } catch (_e) {}
-    return;
+let _pendingHighLevConfirm = null;
+let _pendingHighLevCancel = null;
+
+function openLeverageRiskModal(lev, onConfirm, onCancel) {
+  const clamped = Math.max(5, Math.min(30, Math.round(Number(lev) || 5)));
+  _pendingHighLevConfirm = typeof onConfirm === 'function' ? onConfirm : null;
+  _pendingHighLevCancel = typeof onCancel === 'function' ? onCancel : null;
+  const liqMajor = Math.max(0.2, ((1.0 / clamped) - 0.004 - 0.0005) * 100.0);
+  const liqAlt = Math.max(0.2, ((1.0 / clamped) - 0.005 - 0.0005) * 100.0);
+  const maxStopAlt = liqAlt / 2.2;
+  const severityBadge = clamped >= 20
+    ? loc('极危档位', 'EXTREME RISK')
+    : (clamped >= 10 ? loc('高危档位', 'HIGH RISK') : loc('警戒档位', 'ELEVATED RISK'));
+
+  const titleEl = document.getElementById('levRiskModalTitle');
+  if (titleEl) {
+    titleEl.textContent = loc(
+      `确认启用 ${clamped}× 固定逐仓杠杆（${severityBadge}）`,
+      `Confirm Fixed ${clamped}x Isolated Leverage (${severityBadge})`
+    );
   }
-  const clamped = Math.max(1, Math.min(125, Math.round(Number(lev) || 3)));
+  const sumEl = document.getElementById('levRiskMathSummary');
+  if (sumEl) {
+    sumEl.innerHTML = loc(
+      `<div>• <b>目标固定倍率</b>：<span style="color:var(--loss);font-weight:700;">${clamped}× 逐仓 ISOLATED</span></div>` +
+      `<div>• <b>理论强平距离</b>：BTC/ETH 约 <b>${liqMajor.toFixed(2)}%</b> · 山寨/标准约 <b>${liqAlt.toFixed(2)}%</b></div>` +
+      `<div>• <b>满足 2.2× 强平缓冲的最大止损距</b>：仅 <b>${maxStopAlt.toFixed(2)}%</b>（超过将触发风控自动降杠或面临插针强平）</div>`,
+      `<div>• <b>Target Fixed Leverage</b>: <span style="color:var(--loss);font-weight:700;">${clamped}x ISOLATED</span></div>` +
+      `<div>• <b>Est. Liquidation Distance</b>: BTC/ETH ~<b>${liqMajor.toFixed(2)}%</b> · Standard/Alt ~<b>${liqAlt.toFixed(2)}%</b></div>` +
+      `<div>• <b>Max Stop Distance for 2.2x Buffer</b>: <b>${maxStopAlt.toFixed(2)}%</b> (wider stops risk forced deleverage or wick liquidation)</div>`
+    );
+  }
+  const bd = document.getElementById('levRiskConfirmBackdrop');
+  if (bd) {
+    bd.classList.add('open');
+    const cancelBtn = document.getElementById('btnCancelHighLev');
+    if (cancelBtn) setTimeout(() => cancelBtn.focus(), 30);
+  }
+}
+
+function closeLeverageRiskModal() {
+  const bd = document.getElementById('levRiskConfirmBackdrop');
+  if (bd) bd.classList.remove('open');
+  const cancelCb = _pendingHighLevCancel;
+  _pendingHighLevConfirm = null;
+  _pendingHighLevCancel = null;
+  if (typeof cancelCb === 'function') cancelCb();
+}
+
+async function confirmHighLeverageAction() {
+  const bd = document.getElementById('levRiskConfirmBackdrop');
+  if (bd) bd.classList.remove('open');
+  const confirmCb = _pendingHighLevConfirm;
+  _pendingHighLevConfirm = null;
+  _pendingHighLevCancel = null;
+  if (typeof confirmCb === 'function') await confirmCb();
+}
+
+async function _applyFixedFuturesLeverage(clamped) {
+  _levUserPinned = true;
   _curFuturesLevMode = 'fixed';
   _curFuturesLev = clamped;
   syncFuturesLevButtons();
@@ -2085,43 +2446,237 @@ async function setFuturesLeverage(lev) {
   } catch (_e) {}
 }
 
-function switchCryptoPool(pool) {
-  _poolUserPinned = true;
-  _curCryptoPool = pool;
-  syncCryptoPoolButtons();
-  scanCryptoOmni(false);
+async function setFuturesLeverage(lev) {
+  if (String(lev) === 'auto') {
+    _levUserPinned = true;
+    _curFuturesLevMode = 'auto';
+    syncFuturesLevButtons();
+    try {
+      await postJsonApi('/api/settings', {
+        config: {
+          crypto_leverage_mode: 'auto',
+          futures_allow_high_leverage_sandbox: false,
+        },
+      });
+      loadCryptoOmni();
+    } catch (_e) {}
+    return;
+  }
+  const clamped = Math.max(1, Math.min(30, Math.round(Number(lev) || 3)));
+  if (clamped >= 5) {
+    openLeverageRiskModal(
+      clamped,
+      () => _applyFixedFuturesLeverage(clamped),
+      () => syncFuturesLevButtons()
+    );
+    return;
+  }
+  await _applyFixedFuturesLeverage(clamped);
 }
 
-async function loadCryptoOmni() {
+const _cryptoOmniPoolCache = {};
+let _cryptoPoolSwitchSeq = 0;
+let _lastRenderedCryptoPoolKey = '';
+const _CRYPTO_SCAN_STALE_MS = 180 * 1000;
+
+function _cryptoPoolCacheKey(venue, pool) {
+  return `${String(venue || _activeVenueId || 'binance').toLowerCase()}:${String(pool || _curCryptoPool || 'crypto_major').toLowerCase()}`;
+}
+
+function _cryptoPoolDisplayName(pool) {
+  const p = String(pool || 'crypto_major').toLowerCase();
+  if (p === 'tradfi_perps') return loc('传统资产映射永续', 'TradFi Mapped Perps');
+  if (p === 'binance_alpha') return loc('链上 Alpha 观察池', 'On-Chain Alpha Watchlist');
+  return loc('永续主流合约', 'Major Perpetuals');
+}
+
+function _isCryptoScanStale(scan) {
+  if (!scan || !Array.isArray(scan.rows) || scan.rows.length === 0) return true;
+  if (scan.supported === false) return false;
+  const ts = Date.parse(String(scan.generated_utc || ''));
+  if (!Number.isFinite(ts)) return true;
+  return (Date.now() - ts) > _CRYPTO_SCAN_STALE_MS;
+}
+
+function _setCryptoPoolTabLoading(pool, isLoading) {
+  document.querySelectorAll('#cryptoPoolTabs button').forEach(btn => {
+    const match = Boolean(isLoading) && btn.dataset.pool === pool;
+    btn.classList.toggle('is-loading', match);
+    btn.setAttribute('aria-busy', match ? 'true' : 'false');
+  });
+}
+
+function _showCryptoMatrixLoading(pool, titleText, subText) {
+  const scanBox = document.getElementById('cryptoScanBox');
+  if (!scanBox) return;
+  const label = titleText || loc(`正在切换至 ${_cryptoPoolDisplayName(pool)}…`, `Switching to ${_cryptoPoolDisplayName(pool)}...`);
+  const sub = subText || loc('正在读取衍生品微观结构快照与评分矩阵', 'Loading derivatives microstructure snapshot & scoring matrix');
+  const existingTable = scanBox.querySelector('.table-box');
+  if (existingTable) {
+    let veil = scanBox.querySelector('.pq-matrix-loading-veil');
+    if (!veil) {
+      veil = document.createElement('div');
+      veil.className = 'pq-matrix-loading-veil';
+      veil.setAttribute('role', 'status');
+      veil.setAttribute('aria-live', 'polite');
+      scanBox.appendChild(veil);
+    }
+    veil.innerHTML = `
+      <div class="pq-matrix-loading-pill">
+        <span class="pq-prism-spinner" aria-hidden="true">
+          <span class="pq-ps-outer"></span>
+          <span class="pq-ps-inner"></span>
+          <span class="pq-ps-core"></span>
+        </span>
+        <div class="pq-matrix-loading-copy">
+          <div class="pq-matrix-loading-title">${escapeHtml(label)}</div>
+          <div class="pq-matrix-loading-sub">${escapeHtml(sub)}</div>
+        </div>
+      </div>`;
+    scanBox.classList.add('is-loading-veil');
+  } else if (typeof pqSetLoading === 'function') {
+    pqSetLoading(scanBox, label, sub);
+    scanBox.classList.remove('empty');
+  } else {
+    scanBox.innerHTML = `<div class="empty">${escapeHtml(label)}</div>`;
+  }
+}
+
+function _clearCryptoMatrixLoading() {
+  const scanBox = document.getElementById('cryptoScanBox');
+  if (!scanBox) return;
+  scanBox.classList.remove('is-loading-veil');
+  const veil = scanBox.querySelector('.pq-matrix-loading-veil');
+  if (veil) veil.remove();
+}
+
+async function switchCryptoPool(pool) {
+  const cleanPool = String(pool || 'crypto_major').trim().toLowerCase();
+  const venue = String(_activeVenueId || 'binance').trim().toLowerCase();
+  const key = _cryptoPoolCacheKey(venue, cleanPool);
+  const seq = ++_cryptoPoolSwitchSeq;
+
+  _poolUserPinned = true;
+  _curCryptoPool = cleanPool;
+  syncCryptoPoolButtons();
+  _setCryptoPoolTabLoading(cleanPool, true);
+
+  const meta = document.getElementById('cryptoScanMeta');
+  const poolLabel = _cryptoPoolDisplayName(cleanPool);
+
+  // 第 1 级：命中客户端内存缓存则 0ms 瞬切渲染，不加阻塞遮罩
+  const memCached = _cryptoOmniPoolCache[key];
+  if (memCached && memCached.ok) {
+    _cryptoOmniCache = memCached;
+    renderCryptoOmni(memCached);
+  } else {
+    _showCryptoMatrixLoading(
+      cleanPool,
+      loc(`正在切换至 ${poolLabel}…`, `Switching to ${poolLabel}...`),
+      loc('优先秒读本机已落盘快照，无需等待全网轮询', 'Loading local disk snapshot first for instant switch')
+    );
+    if (meta) meta.textContent = loc(`正在加载 ${poolLabel} 矩阵快照…`, `Loading ${poolLabel} matrix snapshot...`);
+  }
+
+  // 第 2 级：~10ms 极速读取本机最新落盘快照（/api/crypto/omni）
+  const snap = await loadCryptoOmni({ venue, pool: cleanPool, seq });
+  if (seq !== _cryptoPoolSwitchSeq) return;
+
+  const scan = snap && snap.scan ? snap.scan : null;
+  const hasRows = Boolean(scan && (scan.supported === false || (Array.isArray(scan.rows) && scan.rows.length > 0)));
+
+  if (hasRows) {
+    _clearCryptoMatrixLoading();
+    if (_isCryptoScanStale(scan)) {
+      // 快照已秒出但略旧：不遮挡表格，仅在标签与状态条轻提示并后台静默保鲜
+      if (meta) {
+        meta.textContent = loc(
+          `${_activeExchangeLabel()} · ${poolLabel} · 正在后台静默同步最新报价…`,
+          `${_activeExchangeLabel()} · ${poolLabel} · Syncing latest quotes in background...`
+        );
+      }
+      await scanCryptoOmni(false, { pool: cleanPool, venue, seq, silent: true });
+    } else {
+      _setCryptoPoolTabLoading(cleanPool, false);
+    }
+    return;
+  }
+
+  // 第 3 级：首次访问该池尚无本地落盘快照，保持清晰加载提示执行实时扫描
+  _showCryptoMatrixLoading(
+    cleanPool,
+    loc(`正在拉取 ${poolLabel} 实时行情矩阵…`, `Fetching live ${poolLabel} matrix...`),
+    loc('首次切换需从交易所接口采集资金费率、持仓量与微观结构指标', 'First load collects funding, OI & microstructure from exchange API')
+  );
+  await scanCryptoOmni(false, { pool: cleanPool, venue, seq, silent: false });
+}
+
+async function loadCryptoOmni(opts) {
+  const o = opts && typeof opts === 'object' ? opts : {};
+  const targetVenue = String(o.venue || _activeVenueId || '').trim().toLowerCase();
+  const targetPool = String(o.pool || _curCryptoPool || 'crypto_major').trim().toLowerCase();
+  const reqSeq = typeof o.seq === 'number' ? o.seq : null;
   try {
     const qs = new URLSearchParams();
-    if (_activeVenueId) qs.set('venue', _activeVenueId);
-    if (_curCryptoPool) qs.set('pool', _curCryptoPool);
+    if (targetVenue) qs.set('venue', targetVenue);
+    if (targetPool) qs.set('pool', targetPool);
     const res = await fetch('/api/crypto/omni?' + qs.toString(), { cache: 'no-store' });
     const d = await readJsonSafe(res);
     if (res.ok && d && d.ok) {
+      const respVenue = String(d.venue || targetVenue || _activeVenueId || 'binance').toLowerCase();
+      const respPool = String((d.scan && d.scan.pool_mode) || targetPool || 'crypto_major').toLowerCase();
+      _cryptoOmniPoolCache[_cryptoPoolCacheKey(respVenue, respPool)] = d;
+      // 防竞态：若用户在请求飞行期间已切换去别的池子或交易所，仅写缓存不覆盖当前视图
+      if (reqSeq !== null && reqSeq !== _cryptoPoolSwitchSeq) return d;
+      if (targetPool !== String(_curCryptoPool || 'crypto_major').toLowerCase()) return d;
+      if (targetVenue && _activeVenueId && targetVenue !== String(_activeVenueId).toLowerCase()) return d;
       _cryptoOmniCache = d;
       if (d.exchange_profile) _activeExchangeProfile = d.exchange_profile;
       renderCryptoOmni(d);
+      return d;
     }
   } catch (_e) {}
+  return null;
 }
 
-async function scanCryptoOmni(useLlm) {
+async function scanCryptoOmni(useLlm, opts) {
+  const o = opts && typeof opts === 'object' ? opts : {};
+  const targetVenue = String(o.venue || _activeVenueId || '').trim().toLowerCase();
+  const targetPool = String(o.pool || _curCryptoPool || 'crypto_major').trim().toLowerCase();
+  const reqSeq = typeof o.seq === 'number' ? o.seq : _cryptoPoolSwitchSeq;
+  const silent = Boolean(o.silent);
   const meta = document.getElementById('cryptoScanMeta');
   const exName = _activeExchangeLabel();
-  if (meta) meta.textContent = loc(`正在从 ${exName} 衍生品接口抓取行情矩阵…`, `Fetching live ${exName} derivatives matrix...`);
+  const poolLabel = _cryptoPoolDisplayName(targetPool);
+
+  _setCryptoPoolTabLoading(targetPool, true);
+  if (!silent) {
+    _showCryptoMatrixLoading(
+      targetPool,
+      loc(`正在刷新 ${poolLabel} 实时行情矩阵…`, `Refreshing live ${poolLabel} matrix...`),
+      loc(`正在连接 ${exName} 衍生品接口采集最新费率、持仓量与 CVD`, `Fetching latest funding, OI & CVD from ${exName}`)
+    );
+    if (meta) meta.textContent = loc(`正在从 ${exName} 衍生品接口抓取 ${poolLabel} 矩阵…`, `Fetching live ${exName} ${poolLabel} matrix...`);
+  }
   try {
     const { res, data: d } = await postJsonApi('/api/crypto/scan', {
-      venue: _activeVenueId || undefined,
-      pool_mode: _curCryptoPool,
+      venue: targetVenue || undefined,
+      pool_mode: targetPool,
       use_llm: Boolean(useLlm),
       limit: 12,
     });
     if (!res.ok || !d.ok) throw new Error(d.error || 'Scan failed');
-    await loadCryptoOmni();
+    await loadCryptoOmni({ venue: targetVenue, pool: targetPool, seq: reqSeq });
   } catch (err) {
-    if (meta) meta.textContent = loc('扫描失败：', 'Scan failed: ') + err.message;
+    if (reqSeq === _cryptoPoolSwitchSeq && targetPool === String(_curCryptoPool || '').toLowerCase()) {
+      _clearCryptoMatrixLoading();
+      if (meta) meta.textContent = loc('扫描失败：', 'Scan failed: ') + err.message;
+    }
+  } finally {
+    if (reqSeq === _cryptoPoolSwitchSeq && targetPool === String(_curCryptoPool || '').toLowerCase()) {
+      _clearCryptoMatrixLoading();
+      _setCryptoPoolTabLoading(targetPool, false);
+    }
   }
 }
 
@@ -2242,10 +2797,19 @@ function renderCryptoOmni(d) {
   // 风控约束矩阵（单行紧凑机构级表述，杜绝折行）
   const lockStrip = document.getElementById('cryptoLockStrip');
   if (lockStrip) {
+    const ctaCap = Number((ax && ax.cta_meta && ax.cta_meta.cta_hard_leverage_cap) || d.cta_hard_leverage_cap || 3);
+    const sandboxOn = Boolean(cfg.futures_allow_high_leverage_sandbox);
+    const levPillText = !sandboxOn
+      ? (levMode === 'auto'
+        ? loc(`Auto ≤${Math.min(autoLevCap, ctaCap)}× · CTA硬顶 ${ctaCap}×`, `Auto ≤${Math.min(autoLevCap, ctaCap)}x · CTA ${ctaCap}x Cap`)
+        : loc(`固定 ${Math.min(lev, ctaCap)}× · CTA硬顶 ${ctaCap}×`, `Fixed ${Math.min(lev, ctaCap)}x · CTA ${ctaCap}x Cap`))
+      : (levMode === 'auto'
+        ? loc(`Auto ≤${autoLevCap}x · 沙盒30x`, `Auto ≤${autoLevCap}x · Sandbox 30x`)
+        : loc(`固定 ${lev}x · 沙盒30x`, `Fixed ${lev}x · Sandbox 30x`));
     const items = [
       `<span class="pill pill-turbo">${scopeLabel}</span>`,
       `<span class="pill pill-gain">${loc('逐仓 ISOLATED', 'ISOLATED')}</span>`,
-      `<span class="pill pill-info">${levMode === 'auto' ? loc(`Auto ≤${autoLevCap}x · 硬顶40x`, `Auto ≤${autoLevCap}x · 40x Cap`) : loc(`固定 ${lev}x · 硬顶40x`, `Fixed ${lev}x · 40x Cap`)}</span>`,
+      `<span class="pill pill-info">${levPillText}</span>`,
       `<span class="pill pill-gain">${loc('标记价硬止损', 'Mark-Price Stop')}</span>`,
       `<span class="pill pill-info">${loc(`单笔风险 ≤${maxRisk}%`, `Risk ≤${maxRisk}%`)}</span>`,
       `<span class="pill ${makerOn ? 'pill-gain' : 'pill-mute'}">${makerOn ? loc('Maker 0.02%', 'Maker 0.02%') : loc('Taker 0.05%', 'Taker 0.05%')}</span>`,
@@ -2352,6 +2916,9 @@ function renderCryptoOmni(d) {
   // 行情评分矩阵（支持交易所能力差异提示）
   const scanBox = document.getElementById('cryptoScanBox');
   const meta = document.getElementById('cryptoScanMeta');
+  const renderedPoolKey = `${String(d.venue || _activeVenueId || 'binance').toLowerCase()}:${String((scan && scan.pool_mode) || _curCryptoPool || 'crypto_major').toLowerCase()}`;
+  const poolChanged = renderedPoolKey !== _lastRenderedCryptoPoolKey;
+  _clearCryptoMatrixLoading();
   if (scan && scan.supported === false) {
     if (meta) meta.textContent = `${exName} · ${scan.pool_mode}`;
     pqSetHtml(scanBox, `<div class="empty">${escapeHtml(localizeBackendText(scan.notice || loc('当前交易所不支持此资产子池。', 'Selected pool is not supported on this exchange.')))}</div>`);
@@ -2422,6 +2989,12 @@ function renderCryptoOmni(d) {
   } else {
     pqSetHtml(scanBox, `<div class="empty">${t('empty_crypto_scan')}</div>`);
     scanBox.classList.add('empty');
+  }
+  _lastRenderedCryptoPoolKey = renderedPoolKey;
+  if (poolChanged && scanBox) {
+    scanBox.classList.remove('is-matrix-enter');
+    void scanBox.offsetWidth;
+    scanBox.classList.add('is-matrix-enter');
   }
 
   // Alpha-X 持仓与 MFE/MAE 归因
@@ -3985,6 +4558,7 @@ function _formatPredClockText(clk) {
 function _ensurePredTimers() {
   if (!_predTickTimer) {
     _predTickTimer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       const pane = document.getElementById('partitionPredictionView');
       if (!pane || pane.style.display === 'none') return;
       const nowMs = Date.now();
@@ -4007,6 +4581,7 @@ function _ensurePredTimers() {
   }
   if (!_predPollTimer) {
     _predPollTimer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       const pane = document.getElementById('partitionPredictionView');
       if (!pane || pane.style.display === 'none') return;
       const st = _predictionCache && _predictionCache.auto_status;
@@ -4078,6 +4653,7 @@ function _stopAutopilotModalTimers() {
 function _startAutopilotModalTimers() {
   _stopAutopilotModalTimers();
   _autopilotModalTickTimer = setInterval(() => {
+    if (typeof document !== 'undefined' && document.hidden) return;
     const bd = document.getElementById('autopilotModalBackdrop');
     if (!bd || !bd.classList.contains('open')) { _stopAutopilotModalTimers(); return; }
     const c = _autopilotCenterState.data;
@@ -4097,6 +4673,7 @@ function _startAutopilotModalTimers() {
     });
   }, 1000);
   _autopilotModalSyncTimer = setInterval(() => {
+    if (typeof document !== 'undefined' && document.hidden) return;
     const bd = document.getElementById('autopilotModalBackdrop');
     if (!bd || !bd.classList.contains('open')) { _stopAutopilotModalTimers(); return; }
     loadAutopilotCenter(_autopilotCenterState.domain || _getCurrentAutopilotDomain());
@@ -4121,7 +4698,7 @@ function _autopilotDomainMeta(dom) {
       tag: 'US EQUITIES · MISSION CONTROL',
       iconSvg: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 20h18"/><path d="M5 16l4-5 4 3 6-8"/><circle cx="19" cy="6" r="1.5" fill="currentColor"/></svg>',
       title: loc('传统金融 · 美股自动化调度中心', 'TradFi · US Equities Autopilot Center'),
-      sub: loc('独立调度美股核心主区（3 引擎）与 V5 前沿实验室（8 引擎）全自动闭环 · 与加密/预测严格分区隔离', 'Domain-isolated 7x24 orchestration for US Equities Core (3) & V5 Frontier Lab (8)'),
+      sub: loc('独立调度美股纯数学 CTA 核心主区与 LLM大模型科研调度中枢全自动闭环 · 与加密/预测严格分区隔离', 'Domain-isolated orchestration for US Equities Pure-Math CTA & LLM Research Dispatcher'),
       llmLabel: loc('红蓝投委会允许后台调大模型', 'Auto-LLM for IC Debate'),
       pauseBtn: loc('暂停美股调度', 'Pause TradFi'),
       resumeBtn: loc('恢复美股调度', 'Resume TradFi'),
@@ -4658,6 +5235,355 @@ function togglePredMacroDetail(marketId) {
   else _predExpandedIds.add(id);
   const tr = document.getElementById('pred-det-' + id);
   if (tr) tr.style.display = _predExpandedIds.has(id) ? '' : 'none';
+}
+
+let _curPredSection = 'markets';
+try {
+  const _savedPs = sessionStorage.getItem('pq-pred-section');
+  if (['markets', 'ledger', 'engine', 'livegate'].includes(_savedPs)) _curPredSection = _savedPs;
+} catch (_) {}
+
+function switchPredSection(sec) {
+  const allowed = ['markets', 'ledger', 'engine', 'livegate'];
+  const clean = allowed.includes(sec) ? sec : 'markets';
+  _curPredSection = clean;
+  try { sessionStorage.setItem('pq-pred-section', clean); } catch (_) {}
+  document.querySelectorAll('#predWorkspaceTabs button[data-pred-sec]').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.predSec === clean);
+  });
+  document.querySelectorAll('#partitionPredictionView [data-pred-pane]').forEach(pane => {
+    pane.classList.toggle('active', pane.dataset.predPane === clean);
+  });
+  if (clean === 'livegate' && _predictionCache) {
+    _renderPredLiveGateSummary(_predictionCache);
+  }
+}
+
+function _renderPredLiveGateSummary(d) {
+  const box = document.getElementById('predLiveGateSummaryBox');
+  if (!box) return;
+  const cfg = (d && d.config) || {};
+  const lg = (d && d.ledger) || {};
+  const gate = (d && d.live_gate) || {};
+  const sig = gate.significance || {};
+  const resolved = Number(sig.n ?? lg.brier_resolved_count ?? lg.resolved_count ?? 0);
+  const brier = lg.brier_score != null ? Number(lg.brier_score).toFixed(4) : '--';
+  const mktBrier = lg.market_baseline_brier != null ? Number(lg.market_baseline_brier).toFixed(4) : '--';
+  const ciHighTxt = sig.ci95_high != null ? Number(sig.ci95_high).toFixed(4) : '--';
+  const reqNTxt = sig.required_n_est != null ? `≈ ${Number(sig.required_n_est)}` : '--';
+  const liveOn = Boolean(cfg.prediction_live_enabled);
+  const rfRate = Number(cfg.prediction_risk_free_rate_pct ?? 4.5);
+  const shadowOn = cfg.prediction_short_shadow_only !== false;
+  const tiles = [
+    {
+      k: loc('执行轨道模式', 'Execution Track'),
+      v: liveOn ? loc('实盘已开启', 'LIVE ARMED') : loc('模拟盘隔离保护', 'Paper Isolated'),
+      s: `${loc('活跃渠道', 'Provider')}: ${String(cfg.prediction_live_provider || 'polymarket')}`,
+      cls: liveOn ? 'tone-warn' : 'tone-gain',
+    },
+    {
+      k: loc('方向性样本与配对检验', 'Directional OOS & Significance'),
+      v: `${resolved} / 100 · CI95↑ ${ciHighTxt}`,
+      s: `${loc('模型 vs 市场 Brier', 'Model vs Mkt')}: ${brier} vs ${mktBrier} · ${loc('80% 效力需', '80% Power N')}: ${reqNTxt}`,
+      cls: (resolved >= 100 && Boolean(sig.significant_outperform)) ? 'tone-gain' : 'tone-info',
+    },
+    {
+      k: loc('定价与仓位红线', 'Edge & Kelly Caps'),
+      v: `Edge >= ${Number(cfg.prediction_min_edge_pct ?? 6).toFixed(1)}% · ${Number(cfg.prediction_kelly_fraction ?? 0.25).toFixed(2)}×`,
+      s: `${loc('单笔上限', 'Max Stake')} $${Number(cfg.prediction_max_stake_usd ?? 50).toFixed(0)} · ${loc('最大并发', 'Max Open')} ${Number(cfg.prediction_auto_max_open ?? 4)}`,
+      cls: 'tone-info',
+    },
+    {
+      k: loc('三道铁闸与对照组隔离', 'Risk Hurdle & 5m Control'),
+      v: `RF >= ${rfRate.toFixed(1)}% · ${shadowOn ? loc('5m 影子对照', '5m Shadow Only') : loc('5m 实仓', '5m Funded')}`,
+      s: `${cfg.prediction_require_clob_l2 !== false ? loc('强校验 CLOB L2', 'CLOB L2 Strict') : loc('宽容盘口', 'Relaxed')} · -${Number(cfg.prediction_daily_loss_cap_pct ?? 15).toFixed(0)}%`,
+      cls: 'tone-gain',
+    },
+  ];
+  pqSetHtml(box, tiles.map(t => `
+    <div class="pred-m3-gate-tile ${t.cls}">
+      <div class="pred-m3-gate-k">${escapeHtml(t.k)}</div>
+      <div class="pred-m3-gate-v">${escapeHtml(t.v)}</div>
+      <div class="pred-m3-gate-s">${escapeHtml(t.s)}</div>
+    </div>
+  `).join(''));
+  _renderPredPillarScorecard(d);
+}
+
+function _renderPredPillarScorecard(d) {
+  const host = document.getElementById('predPillarScorecardBox');
+  if (!host) return;
+  const gate = (d && d.live_gate) || {};
+  const bd = gate.pillar_breakdown || (d && d.pillar_breakdown) || {};
+  const sig = gate.significance || {};
+  const pillarList = Array.isArray(bd.pillars) ? bd.pillars : [];
+  const ciStr = sig.ci95_low != null && sig.ci95_high != null
+    ? `[${Number(sig.ci95_low).toFixed(4)}, ${Number(sig.ci95_high).toFixed(4)}]`
+    : '--';
+  const reqN = sig.required_n_est != null ? Number(sig.required_n_est) : '--';
+  const roleLabel = (role) => {
+    const map = {
+      PURE_MATH_ARB: loc('纯数学无方向 (已踢出Brier)', 'Pure Math Arb (Excl. Brier)'),
+      CROSS_MARKET_IV: loc('方向性期权曲面', 'Directional IV Surface'),
+      LIQUIDITY_CARRY: loc('非方向性 (LOW 预言机)', 'Non-Dir (LOW Oracle)'),
+      MARKET_MAKING: loc('非方向性做市 (已隔离)', 'Non-Dir LP (Isolated)'),
+      RESEARCH_CONTROL: loc('零资金影子对照组', 'Zero-Cash Shadow Control'),
+    };
+    return map[String(role || '')] || String(role || '--');
+  };
+  const bodyRows = pillarList.map(p => {
+    const pnl = Number(p.realized_pnl_usd || 0);
+    const pnlCls = pnl > 0 ? 'gain' : (pnl < 0 ? 'loss' : '');
+    const titleTxt = loc(p.title_cn || p.id, p.title_en || p.id);
+    const statusStr = String(p.gate_status || 'TRACKING');
+    const stCls = (statusStr === 'PASS' || statusStr === 'READY') ? 'pill-gain' : (statusStr === 'TOXIC_ALERT' ? 'pill-loss' : 'pill-mute');
+    return `<tr>
+      <td><b>${escapeHtml(titleTxt)}</b></td>
+      <td><span class="pill pill-mute">${escapeHtml(roleLabel(p.role))}</span></td>
+      <td>${Number(p.open_count || 0)} / ${Number(p.settled_count || 0)}</td>
+      <td class="${pnlCls}">${pnl >= 0 ? '+' : ''}$${pnl.toFixed(2)}</td>
+      <td>${escapeHtml(String(localizeBackendText(p.metric_label_cn || '')))}: <b>${escapeHtml(String(localizeBackendText(p.metric_value || '--')))}</b> <span class="pill ${stCls}" style="margin-left:6px;font-size:10px;">${escapeHtml(statusStr)}</span></td>
+    </tr>`;
+  }).join('');
+
+  pqSetHtml(host, `
+    <div class="pred-pillar-wrap">
+      <div class="pred-pillar-sig-bar">
+        <span>${escapeHtml(loc('配对 Bootstrap Brier 差值 95% 区间 (Model - Market < 0 为显著更优):', 'Paired Bootstrap Brier Diff 95% CI (< 0 = Significant Skill):'))} <b>${escapeHtml(ciStr)}</b></span>
+        <span>${escapeHtml(loc('按当前方差推算 80% 效力所需样本:', 'Est. Samples for 80% Power:'))} <b>${escapeHtml(String(reqN))}</b></span>
+      </div>
+      <div class="pred-pillar-table-box">
+        <table class="pred-pillar-table">
+          <thead>
+            <tr>
+              <th>${escapeHtml(loc('策略支柱', 'Pillar'))}</th>
+              <th>${escapeHtml(loc('口径隔离属性', 'Calibration Isolation'))}</th>
+              <th>${escapeHtml(loc('在手 / 已结', 'Open / Settled'))}</th>
+              <th>${escapeHtml(loc('已实现盈亏', 'Realized PnL'))}</th>
+              <th>${escapeHtml(loc('核心统计与风控指标', 'Key Risk & Stat Metric'))}</th>
+            </tr>
+          </thead>
+          <tbody>${bodyRows}</tbody>
+        </table>
+      </div>
+    </div>
+  `);
+}
+
+let _curCryptoEventFilter = 'all';
+
+function setCryptoEventFilter(flt) {
+  _curCryptoEventFilter = ['all', 'trade', 'llm', 'warn'].includes(flt) ? flt : 'all';
+  document.querySelectorAll('#cryptoEventTabs button[data-cfilter]').forEach(b => {
+    b.classList.toggle('active', b.dataset.cfilter === _curCryptoEventFilter);
+  });
+  renderCryptoLogsFromCache();
+}
+
+async function refreshCryptoLogsView() {
+  try {
+    if (typeof refreshDashboard === 'function') await refreshDashboard(true);
+    if (!_cryptoOmniCache) await loadCryptoOmni();
+  } catch (_) {}
+  renderCryptoLogsFromCache();
+}
+
+function renderCryptoLogsFromCache() {
+  const evoMetaEl = document.getElementById('cryptoEvoMeta');
+  const evoBox = document.getElementById('cryptoEvoBox');
+  const boxEl = document.getElementById('cryptoLogsEventsBox');
+  if (!evoBox || !boxEl) return;
+
+  const omni = _cryptoOmniCache || {};
+  const ax = omni.alpha_x || {};
+  const acct = ax.account || {};
+  const closed = Array.isArray(ax.closed_trades) ? ax.closed_trades : [];
+  const openPosMap = (ax.positions && typeof ax.positions === 'object') ? ax.positions : {};
+  const openPosList = Object.entries(openPosMap).map(([sym, p]) => Object.assign({ symbol: sym }, p || {}));
+  const posCount = openPosList.length;
+  const wins = closed.filter(tr => Number(tr.realized_pnl_usd ?? tr.pnl_usd ?? 0) > 0);
+  const losses = closed.filter(tr => Number(tr.realized_pnl_usd ?? tr.pnl_usd ?? 0) < 0);
+  const winRate = closed.length ? (wins.length / closed.length) * 100 : 0;
+  const grossWin = wins.reduce((acc, tr) => acc + Number(tr.realized_pnl_usd ?? tr.pnl_usd ?? 0), 0);
+  const grossLoss = Math.abs(losses.reduce((acc, tr) => acc + Number(tr.realized_pnl_usd ?? tr.pnl_usd ?? 0), 0));
+  const pf = grossLoss > 0 ? (grossWin / grossLoss) : (grossWin > 0 ? 9.99 : 0);
+  const realized = closed.reduce((acc, tr) => acc + Number(tr.realized_pnl_usd ?? tr.pnl_usd ?? 0), 0);
+  const eq = Number(acct.equity_usd ?? acct.equity ?? omni.equity_usd ?? 10000);
+  const initCap = Number(acct.initial_capital_usd ?? 10000);
+  const maxLossTr = closed.reduce((mn, tr) => Math.min(mn, Number(tr.realized_pnl_usd ?? tr.pnl_usd ?? 0)), 0);
+  const maxDdPct = initCap > 0 ? (Math.min(0, realized, maxLossTr) / initCap) * 100 : 0;
+  const avgPnl = closed.length ? (realized / closed.length) : 0;
+
+  // 1) 卡片一：完全复用美股 .risk-strip + .held-strip + .table-box + .card-foot 结构
+  if (evoMetaEl) {
+    evoMetaEl.className = 'pill ' + (closed.length === 0 ? 'pill-mute' : (pf >= 1.3 ? 'pill-gain' : 'pill-warn'));
+    evoMetaEl.textContent = closed.length > 0
+      ? loc(`${posCount} 持仓 · ${closed.length} 笔闭环 · 胜率 ${winRate.toFixed(1)}% · PF ${pf.toFixed(2)}`, `${posCount} open · ${closed.length} closed · Win ${winRate.toFixed(1)}% · PF ${pf.toFixed(2)}`)
+      : loc(`${posCount} 持仓 · 0 笔闭环`, `${posCount} open · 0 closed`);
+  }
+
+  const ctaMeta = (ax.cta_meta && typeof ax.cta_meta === 'object') ? ax.cta_meta : {};
+  const ctaHardCap = Number(ctaMeta.cta_hard_leverage_cap || omni.cta_hard_leverage_cap || 3);
+  const actualLevs = openPosList
+    .map(p => Number(p.leverage || 0))
+    .filter(v => Number.isFinite(v) && v > 0);
+  if (actualLevs.length === 0 && closed.length > 0) {
+    const recentClosedLev = Number(closed[closed.length - 1].leverage || 0);
+    if (Number.isFinite(recentClosedLev) && recentClosedLev > 0) actualLevs.push(recentClosedLev);
+  }
+  const actualLevLabel = actualLevs.length > 0
+    ? (() => {
+      const mn = Math.min(...actualLevs);
+      const mx = Math.max(...actualLevs);
+      return mn === mx
+        ? loc(`实测 ${mx}× CTA · 硬顶 ${ctaHardCap}×`, `Actual ${mx}x CTA · Cap ${ctaHardCap}x`)
+        : loc(`实测 ${mn}–${mx}× CTA · 硬顶 ${ctaHardCap}×`, `Actual ${mn}-${mx}x CTA · Cap ${ctaHardCap}x`);
+    })()
+    : loc(`CTA 硬顶 ${ctaHardCap}× 永续`, `CTA Cap ${ctaHardCap}x Perp`);
+
+  let evoHtml = `
+    <div class="risk-strip">
+      <div class="risk-cell"><span class="rk">${loc('资金池净值', 'Pool Equity')}</span><span class="rv">$${eq.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span><span class="rs">${escapeHtml(String(omni.venue || _activeVenueId || 'binance').toUpperCase())}</span></div>
+      <div class="risk-cell"><span class="rk">${loc('闭环胜率', 'Win Rate')}</span><span class="rv ${winRate >= 50 ? 'gain' : ''}">${closed.length ? `${winRate.toFixed(1)}%` : '--'}</span><span class="rs">${loc(`${wins.length} 胜 / ${losses.length} 负`, `${wins.length}W / ${losses.length}L`)}</span></div>
+      <div class="risk-cell"><span class="rk">${loc('盈亏比 PF', 'Profit Factor')}</span><span class="rv ${pf >= 1.2 ? 'gain' : (pf > 0 ? 'warn-c' : '')}">${closed.length ? pf.toFixed(2) : '--'}</span><span class="rs">${loc('毛利 / 毛损', 'Gross Win / Loss')}</span></div>
+      <div class="risk-cell"><span class="rk">${loc('累计净盈亏', 'Realized PnL')}</span><span class="rv ${realized > 0 ? 'gain' : (realized < 0 ? 'loss' : '')}">${realized >= 0 ? '+' : ''}$${realized.toFixed(2)}</span><span class="rs">${loc(`单笔均值 $${avgPnl.toFixed(2)}`, `Avg $${avgPnl.toFixed(2)}/tr`)}</span></div>
+      <div class="risk-cell"><span class="rk">${loc('最大回撤参考', 'Drawdown Ref')}</span><span class="rv ${maxDdPct < -0.01 ? 'loss' : ''}">${maxDdPct.toFixed(2)}%</span><span class="rs">${loc(`单笔最大亏 $${maxLossTr.toFixed(2)}`, `Worst $${maxLossTr.toFixed(2)}`)}</span></div>
+      <div class="risk-cell"><span class="rk">${loc('活跃持仓 / 实际杠杆', 'Open / Actual Lev')}</span><span class="rv">${posCount} ${loc('笔', 'pos')}</span><span class="rs">${actualLevLabel}</span></div>
+    </div>`;
+
+  if (closed.length > 0) {
+    const byReason = {};
+    for (const tr of closed) {
+      const k = String(tr.exit_reason || tr.reason || 'CLOSE');
+      const cur = byReason[k] || { trades: 0, wins: 0, pnl: 0 };
+      const p = Number(tr.realized_pnl_usd ?? tr.pnl_usd ?? 0);
+      cur.trades += 1;
+      if (p > 0) cur.wins += 1;
+      cur.pnl += p;
+      byReason[k] = cur;
+    }
+    evoHtml += `<div class="table-box"><table>
+      <thead><tr><th>${loc('维度', 'Dimension')}</th><th>${loc('出场类型', 'Exit Type')}</th><th class="num">${loc('笔数', 'Trades')}</th><th class="num">${loc('胜率', 'Win%')}</th><th class="num">${loc('单笔均盈亏', 'Avg PnL')}</th><th class="num">${loc('净盈亏', 'Net PnL')}</th></tr></thead><tbody>`;
+    for (const [rsn, st] of Object.entries(byReason)) {
+      const wrR = st.trades ? (st.wins / st.trades) * 100 : 0;
+      const avgR = st.trades ? st.pnl / st.trades : 0;
+      evoHtml += `<tr>
+        <td><span class="pill pill-mute">Alpha-X</span></td>
+        <td style="font-weight:600">${escapeHtml(localizeBackendText(rsn))}</td>
+        <td class="num">${st.trades}</td>
+        <td class="num">${wrR.toFixed(1)}%</td>
+        <td class="num ${avgR >= 0 ? 'gain' : 'loss'}">${avgR >= 0 ? '+' : ''}$${avgR.toFixed(2)}</td>
+        <td class="num ${st.pnl >= 0 ? 'gain' : 'loss'}" style="font-weight:600">${st.pnl >= 0 ? '+' : ''}$${st.pnl.toFixed(2)}</td>
+      </tr>`;
+    }
+    evoHtml += '</tbody></table></div>';
+  }
+  const frozenVer = String(ctaMeta.frozen_strategy_version || '');
+  const drift = (omni.paper_drift && typeof omni.paper_drift === 'object') ? omni.paper_drift : null;
+  const driftNote = drift
+    ? (drift.drift_detected
+      ? loc(` · 纸面对账预警: ${(drift.drift_reasons || []).join('; ')}`, ` · Drift Alert: ${(drift.drift_reasons || []).join('; ')}`)
+      : loc(' · 纸面成本对账正常', ' · Paper drift OK'))
+    : '';
+  const verNote = frozenVer ? ` [${frozenVer}]` : '';
+  evoHtml += `<div class="card-foot">
+    <div>• ${escapeHtml((closed.length > 0 ? loc(`已完成 ${closed.length} 笔 Alpha-X 合约闭环统计（当前在手 ${posCount} 笔）`, `Tracked ${closed.length} closed Alpha-X trades (${posCount} open)`) : loc('当前加密模拟盘尚无已平仓完整交易记录（开仓并平仓后将自动生成胜率与盈亏归因）', 'No closed crypto trades yet; attribution generates automatically after fills close')) + verNote + driftNote)}</div>
+    <div style="color:var(--ink)">→ ${escapeHtml(loc('绝不盘中无监督乱改参：累计足够样本后统一在研究台做样本外验证与迭代。', 'Never auto-tune intraday; validate changes out-of-sample in Research OS.'))}</div>
+  </div>`;
+  evoBox.classList.remove('empty');
+  pqSetHtml(evoBox, evoHtml);
+
+  // 2) 卡片二：1:1 复用美股 renderEvents 的 .m3-timeline-list.events-flow 与 .m3-timeline-card 结构
+  const rawEvs = [];
+  const dashEvs = (_lastData && Array.isArray(_lastData.events)) ? _lastData.events.toReversed() : [];
+  for (const ev of dashEvs) {
+    if (!ev || typeof ev !== 'object') continue;
+    rawEvs.push({
+      event: String(ev.event || ev.kind || ev.type || 'event'),
+      severity: String(ev.severity || ''),
+      time: String(ev.time || ev.ts_utc || ev.ts || ''),
+      data: ev.data !== undefined ? ev.data : (ev.details !== undefined ? ev.details : ev),
+      summaryOverride: '',
+    });
+  }
+  for (const tr of closed.toReversed()) {
+    if (!tr || typeof tr !== 'object') continue;
+    const sym = String(tr.symbol || '').toUpperCase();
+    const dir = String(tr.side || tr.direction || '').toUpperCase();
+    const pnl = Number(tr.realized_pnl_usd ?? tr.pnl_usd ?? 0);
+    const ep = Number(tr.entry_price || 0);
+    const xp = Number(tr.exit_price || 0);
+    const rsn = String(tr.exit_reason || tr.reason || 'CLOSE');
+    rawEvs.push({
+      event: 'fill',
+      severity: pnl < 0 ? 'WARNING' : 'INFO',
+      time: String(tr.closed_at || tr.exit_time || tr.ts || ''),
+      data: tr,
+      summaryOverride: `Alpha-X ${sym} ${dir} · ${loc('开', 'In')} $${ep.toFixed(ep >= 10 ? 2 : 4)} → ${loc('平', 'Out')} $${xp.toFixed(xp >= 10 ? 2 : 4)} · ${pnl >= 0 ? '+' : ''}$${pnl.toFixed(2)} (${rsn})`,
+    });
+  }
+  rawEvs.sort((a, b) => String(b.time || '').localeCompare(String(a.time || '')));
+
+  const filtered = rawEvs.filter(ev => {
+    const e = String(ev.event || '');
+    const sev = String(ev.severity || '').toUpperCase();
+    if (_curCryptoEventFilter === 'trade') return ['order', 'fill', 'signal', 'rebalance'].includes(e);
+    if (_curCryptoEventFilter === 'llm') return e === 'llm' || e.includes('llm');
+    if (_curCryptoEventFilter === 'warn') return ['risk_reject', 'error', 'crash'].includes(e) || sev === 'WARNING' || sev === 'CRITICAL' || e.includes('KILL');
+    return true;
+  });
+
+  if (!filtered.length) {
+    boxEl.classList.remove('empty');
+    pqSetHtml(boxEl, `<div class="empty">${t('empty_events')}</div>`);
+    return;
+  }
+
+  const evNameMap = isNonZhLang() ? EVENT_NAMES_EN : EVENT_NAMES;
+  const grouped = [];
+  for (const ev of filtered) {
+    const eName = ev.event;
+    const summary = ev.summaryOverride || (typeof formatEventDetail === 'function' ? formatEventDetail(ev) : JSON.stringify(ev.data || {}));
+    const prev = grouped[grouped.length - 1];
+    if (prev && (eName === 'loop' || eName === 'venue_reload') && prev.eName === eName && prev.summary === summary) {
+      prev.repeat += 1;
+      prev.oldestTime = ev.time || prev.oldestTime;
+      continue;
+    }
+    grouped.push({ ev, eName, summary, repeat: 1, oldestTime: ev.time });
+  }
+
+  let html = '<div class="m3-timeline-list events-flow">';
+  for (const g of grouped.slice(0, 50)) {
+    const ev = g.ev;
+    const eName = g.eName;
+    const sev = String(ev.severity || '').toUpperCase();
+    const isLoss = ['error', 'crash', 'risk_reject'].includes(eName) || sev === 'CRITICAL' || eName.includes('KILL');
+    const isWarn = sev === 'WARNING' || eName === 'llm';
+    const isGain = ['fill', 'rebalance'].includes(eName);
+    const cls = isLoss ? 'pill-loss' : (isWarn ? 'pill-warn' : (isGain ? 'pill-gain' : 'pill-info'));
+    const tone = isLoss ? 'loss' : (isWarn ? 'warn' : (isGain ? 'gain' : 'info'));
+    const rawJson = JSON.stringify(ev.data || {});
+    const evTime = ev.time || '';
+    const bjFull = fmtBjTime(evTime);
+    const evLabelRaw = evNameMap[eName] || (eName === 'venue_reload' ? loc('渠道切换', 'Venue Switch') : eName);
+    const evLabel = _curLang === 'zh-TW' ? toZhTW(evLabelRaw) : evLabelRaw;
+    const repeatChip = g.repeat > 1
+      ? `<span class="pill pill-mute m3-tl-repeat" title="${escapeHtml(loc(`连续折叠 ${g.repeat} 条相同记录，最早 ${fmtBjTime(g.oldestTime)}`, `Grouped ${g.repeat} identical events since ${fmtBjTime(g.oldestTime)}`))}">×${g.repeat}</span>`
+      : '';
+    html += `<article class="m3-timeline-card tone-${tone}" title="${escapeHtml(rawJson)}">
+      <div class="m3-tl-left">
+        <span class="m3-tl-dot" aria-hidden="true"></span>
+        <span class="pill ${cls}" title="${escapeHtml(eName)}">${escapeHtml(evLabel)}</span>
+        ${repeatChip}
+      </div>
+      <div class="m3-tl-msg">${escapeHtml(g.summary)}</div>
+      <div class="m3-tl-time" title="${escapeHtml(bjFull + loc(' | 原始：', ' | Raw: ') + evTime)}">${escapeHtml(fmtEventTime(evTime))}</div>
+    </article>`;
+  }
+  html += '</div>';
+  boxEl.classList.remove('empty');
+  pqSetHtml(boxEl, html);
 }
 
 function setPredictionHorizon(hor) {
@@ -5210,7 +6136,7 @@ function _renderCryptoArenaCards(rows) {
       <div class="pred-duel-box">
         <div class="pred-duel-labels">
           <span>${loc('市场看涨', 'Market UP')} <b>${mktUp.toFixed(1)}%</b></span>
-          <span title="${escapeHtml(quantTip)}">${loc('AI 预测看涨', 'AI Forecast')} <b style="color:${aiColor}">${calUp.toFixed(1)}%</b></span>
+          <span title="${escapeHtml(quantTip)}">${loc('LLM大模型预测看涨', 'LLM Forecast')} <b style="color:${aiColor}">${calUp.toFixed(1)}%</b></span>
         </div>
         <div class="pred-duel-track" title="${escapeHtml(quantTip)}">
           <div class="pred-duel-mkt" style="width:${Math.max(4, Math.min(96, mktUp)).toFixed(1)}%"></div>
@@ -5771,13 +6697,18 @@ function _renderPredictionArbRadar(d) {
 function _renderRouteAPanel(d) {
   const ra = _routeAState.data || {};
   const cfg = (d && d.config) || {};
+  const lg = (d && d.ledger) || {};
   const alphaMode = String(ra.alpha_mode || cfg.prediction_alpha_mode || 'route_a_multi_alpha');
   const isRouteA = alphaMode === 'route_a_multi_alpha';
+  const rfPct = Number(ra.prediction_risk_free_rate_pct ?? cfg.prediction_risk_free_rate_pct ?? 4.5);
   const der = ra.deribit_surface || {};
   const derRows = Array.isArray(der.rows) ? der.rows : [];
   const derSurfs = der.surfaces || {};
-  const slp = ra.slow_lp || {};
+  const tc = ra.tail_carry || (d && d.tail_carry_scan) || {};
+  const tcRows = Array.isArray(tc.rows) ? tc.rows : [];
+  const slp = ra.slow_lp || (d && d.slow_lp_state) || {};
   const slpQuotes = Array.isArray(slp.active_quotes) ? slp.active_quotes : [];
+  const slpMk = slp.markout_summary || {};
   const arb = ra.combinatorial_arb || {};
   const pPos = ra.pillar_positions || {};
   const running = _routeAState.runningJob || '';
@@ -5785,22 +6716,26 @@ function _renderRouteAPanel(d) {
   const btcSurf = derSurfs.BTC || {};
   const ethSurf = derSurfs.ETH || {};
   const derPos = pPos.DERIBIT_SURFACE || { open: 0, stake_usd: 0 };
+  const tcPos = pPos.TAIL_CARRY || { open: 0, stake_usd: 0 };
   const arbPos = pPos.ARB_COMPLETE_SET || { open: 0, stake_usd: 0 };
   const lpPure = Number(slp.pure_spread_pnl_usd || 0);
   const lpRew = Number(slp.lp_rewards_accrued_usd || 0);
   const lpTot = Number(slp.total_pnl_usd || (lpPure + lpRew));
+  const shOpen = Array.isArray(lg.shadow_5m_open) ? lg.shadow_5m_open.length : 0;
+  const shSettled = Array.isArray(lg.shadow_5m_settled) ? lg.shadow_5m_settled.length : 0;
 
   let html = `<div class="pred-lab-wrap">
     <div class="pred-lab-toolbar">
       <div class="pred-lab-controls" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
         <div class="seg" role="group" aria-label="Alpha Mode">
-          <button type="button" class="${isRouteA ? 'active' : ''}" onclick="switchPredictionAlphaMode('route_a_multi_alpha')">${loc('Route A 多支柱真 Alpha（推荐）', 'Route A Multi-Alpha (Rec)')}</button>
+          <button type="button" class="${isRouteA ? 'active' : ''}" onclick="switchPredictionAlphaMode('route_a_multi_alpha')">${loc('Route A 五大支柱（推荐）', 'Route A 5-Pillar (Rec)')}</button>
           <button type="button" class="${!isRouteA ? 'active' : ''}" onclick="switchPredictionAlphaMode('legacy_5m_twap')">${loc('5m 亚式 TWAP 观测', '5m Asian TWAP')}</button>
         </div>
-        <span class="pill ${isRouteA ? 'pill-gain' : 'pill-mute'}"><span class="apple-dot ${isRouteA ? 'ok' : 'warn'}" style="display:inline-block;margin-right:5px;"></span>${isRouteA ? loc('已停用负期望 5m 盲扫 · 官方 Gamma 真结算', '5m Blind Taker Off · Official Gamma Settlement') : loc('5m 亚式 60s TWAP 模式', '5m Asian 60s TWAP Mode')}</span>
+        <span class="pill ${isRouteA ? 'pill-gain' : 'pill-mute'}"><span class="apple-dot ${isRouteA ? 'ok' : 'warn'}" style="display:inline-block;margin-right:5px;"></span>${isRouteA ? loc(`三道风控闸门 · RF >= ${rfPct.toFixed(1)}% · 5m 零资金影子对照`, `3 Risk Gates · RF >= ${rfPct.toFixed(1)}% · 5m Shadow Control`) : loc('5m 亚式 60s TWAP 模式', '5m Asian 60s TWAP Mode')}</span>
       </div>
       <div style="display:flex;gap:6px;flex-wrap:wrap;">
-        <button type="button" class="btn btn-ghost" ${running ? 'disabled' : ''} onclick="triggerRouteAJob('pred_deribit_surface')">${running === 'pred_deribit_surface' ? loc('刷新中…', 'Refreshing...') : loc('刷新 Deribit 曲面', 'Refresh Deribit')}</button>
+        <button type="button" class="btn btn-ghost" ${running ? 'disabled' : ''} onclick="triggerRouteAJob('pred_deribit_surface')">${running === 'pred_deribit_surface' ? loc('刷新中…', 'Refreshing...') : loc('刷新 Deribit', 'Refresh Deribit')}</button>
+        <button type="button" class="btn btn-ghost" ${running ? 'disabled' : ''} onclick="triggerRouteAJob('pred_tail_carry')">${running === 'pred_tail_carry' ? loc('扫描中…', 'Scanning...') : loc('刷新尾盘债息', 'Refresh Tail Carry')}</button>
         <button type="button" class="btn btn-ghost" ${running ? 'disabled' : ''} onclick="triggerRouteAJob('pred_slow_lp_maker')">${running === 'pred_slow_lp_maker' ? loc('撮合中…', 'Stepping...') : loc('刷新慢盘 LP', 'Refresh Slow LP')}</button>
         <button type="button" class="btn btn-ghost" onclick="setPredLedgerTab('autopilot')">${loc('调度中心', 'Autopilot')}</button>
       </div>
@@ -5808,35 +6743,51 @@ function _renderRouteAPanel(d) {
 
     <div class="apple-gate-list" style="margin:10px 0;">
       <div class="apple-gate-row">
+        <span class="apple-dot ok"></span>
+        <div class="apple-gate-main">
+          <span class="apple-gate-title">${loc('支柱 A · 组合逻辑套利（完备集 + 单调性 · 逐腿条款审计 + All-or-None 原子深度）', 'Pillar A · Combinatorial Arb (Complete-Set + Monotonicity · Atomic Depth & Rule Audit)')}</span>
+          <span class="apple-gate-tag">${loc('已扫事件', 'Scanned')} ${arb.events_scanned || 0} · CLOB ${arb.clob_books_loaded || 0} · ${loc('已剔除出方向性 Brier', 'Excluded from Dir Brier')}</span>
+        </div>
+        <span class="apple-gate-val">${loc('真套利', 'True Arbs')} ${arb.executable_count || 0} · ${loc('在仓', 'open')} ${arbPos.open} ($${Number(arbPos.stake_usd || 0).toFixed(0)})</span>
+      </div>
+      <div class="apple-gate-row">
         <span class="apple-dot ${derRows.length > 0 ? 'ok' : 'warn'}"></span>
         <div class="apple-gate-main">
-          <span class="apple-gate-title">${loc('支柱一 · Deribit 期权曲面定价（Breeden-Litzenberger + 单触及反射 + 因果 VRP）', 'Pillar 1 · Deribit Option Surface (Breeden-Litzenberger + Reflection + Causal VRP)')}</span>
+          <span class="apple-gate-title">${loc('支柱 B · Deribit 期权曲面 + 影子对冲（Breeden-Litzenberger · 超级复制与基差预警）', 'Pillar B · Deribit Surface + Shadow Hedge (Super-Replication & Basis Risk)')}</span>
           <span class="apple-gate-tag">BTC IV ${btcSurf.atm_iv_pct ?? '--'}% (VRP ${btcSurf.vrp_ratio ?? '--'}) · ETH IV ${ethSurf.atm_iv_pct ?? '--'}% (VRP ${ethSurf.vrp_ratio ?? '--'})</span>
         </div>
         <span class="apple-gate-val">${der.matched_count || derRows.length} ${loc('场匹配', 'matched')} · ${der.actionable_count || 0} ${loc('可执行', 'actionable')} · ${loc('在仓', 'open')} ${derPos.open} ($${Number(derPos.stake_usd || 0).toFixed(0)})</span>
       </div>
       <div class="apple-gate-row">
+        <span class="apple-dot ${tcRows.length > 0 ? 'ok' : 'warn'}"></span>
+        <div class="apple-gate-main">
+          <span class="apple-gate-title">${loc(`支柱 C · 尾盘客观源债息搬砖（仅 LOW 客观预言机 · 扣争议净年化 > RF ${rfPct.toFixed(1)}% + 2.5% · 单事件 <=2%）`, `Pillar C · Tail Bond Carry (LOW Oracle Only · Net APY > RF ${rfPct.toFixed(1)}% + 2.5% · <=2% Cap)`)}</span>
+          <span class="apple-gate-tag">${loc('扫描', 'Scanned')} ${tc.scanned_count || 0} · ${loc('条款拦截', 'Rule Blocked')} ${tc.rejected_rule_risk || 0} · ${loc('年化不足拦截', 'RF Blocked')} ${tc.rejected_rf_hurdle || 0}</span>
+        </div>
+        <span class="apple-gate-val">${tc.executable_count || 0} ${loc('可执行', 'exec')} · ${loc('在仓', 'open')} ${tcPos.open} ($${Number(tcPos.stake_usd || 0).toFixed(0)})</span>
+      </div>
+      <div class="apple-gate-row">
         <span class="apple-dot ${slpQuotes.length > 0 ? 'ok' : 'warn'}"></span>
         <div class="apple-gate-main">
-          <span class="apple-gate-title">${loc('支柱二 · 慢速事件盘官方 Liquidity Rewards 双边做市（0% 费率 · lag>=1 因果撮合）', 'Pillar 2 · Slow-Event Official LP Market Maker (0% Fee · Causal lag>=1)')}</span>
-          <span class="apple-gate-tag">${loc('纯点差', 'Spread')} $${lpPure.toFixed(2)} · ${loc('官方 LP 奖励', 'LP Rewards')} $${lpRew.toFixed(4)} · ${loc('累计成交', 'Fills')} ${slp.total_fills || 0}</span>
+          <span class="apple-gate-title">${loc('支柱 D · 慢盘官方 LP 双边做市 + 5m 毒流 Markout 自动拉黑（0% Maker 费 · lag>=1）', 'Pillar D · Slow LP Maker + 5m Toxic Markout Auto-Blacklist (0% Fee)')}</span>
+          <span class="apple-gate-tag">${loc('点差', 'Spread')} $${lpPure.toFixed(2)} · LP $${lpRew.toFixed(4)} · 5m Markout ${slpMk.avg_5m_cents != null ? `${Number(slpMk.avg_5m_cents) >= 0 ? '+' : ''}${Number(slpMk.avg_5m_cents).toFixed(2)}¢` : '--'} · ${loc('拉黑', 'BL')} ${slpMk.blacklisted_count || 0}</span>
         </div>
         <span class="apple-gate-val ${lpTot >= 0 ? 'gain' : 'loss'}">${slpQuotes.length} ${loc('盘挂单', 'active')} · $${lpTot >= 0 ? '+' : ''}${lpTot.toFixed(2)}</span>
       </div>
       <div class="apple-gate-row">
         <span class="apple-dot ok"></span>
         <div class="apple-gate-main">
-          <span class="apple-gate-title">${loc('支柱三 · 完备集与单调性真套利（/events/{id} 100% 全腿核验 · 期限 <= 14 天）', 'Pillar 3 · Verified Complete-Set & Monotonicity Arb (Full Legs · <= 14d)')}</span>
-          <span class="apple-gate-tag">${loc('已扫事件', 'Scanned')} ${arb.events_scanned || 0} · CLOB ${arb.clob_books_loaded || 0}</span>
+          <span class="apple-gate-title">${loc('支柱 E · 5m/15m 加密短线零资金影子对照组（仅记录模型 vs 市场 Brier，不耗模拟资金）', 'Pillar E · 5m/15m Zero-Cash Shadow Control (Brier Benchmark Only)')}</span>
+          <span class="apple-gate-tag">${loc('LLM 权限已收敛为条款风控审计，不再覆写方向概率', 'LLM restricted to clause auditing; zero directional override')}</span>
         </div>
-        <span class="apple-gate-val">${loc('短期真套利', 'Short True Arbs')} ${arb.executable_count || 0} · ${loc('在仓', 'open')} ${arbPos.open} ($${Number(arbPos.stake_usd || 0).toFixed(0)})</span>
+        <span class="apple-gate-val">${loc('影子待结', 'Open')} ${shOpen} · ${loc('已结', 'Settled')} ${shSettled}</span>
       </div>
     </div>`;
 
-  // 支柱一表格：Deribit 期权曲面 vs Polymarket CLOB（固定高度滚动）
+  // 支柱 B 表格：Deribit 期权曲面 + 影子对冲与条款风险
   html += `<div style="margin-top:12px;">
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
-      <strong style="font-size:13px;">${loc('Deribit 期权曲面定价矩阵（加密日盘 / 周盘 / 月盘）', 'Deribit Option Surface Pricing Matrix (Daily / Weekly / Monthly)')}</strong>
+      <strong style="font-size:13px;">${loc('支柱 B · Deribit 期权曲面与影子对冲矩阵（超级复制边际 / 基差风险 / 条款审计）', 'Pillar B · Deribit Surface & Shadow Hedge Matrix')}</strong>
       <span class="sec-sub">${der.generated_utc ? escapeHtml(der.generated_utc) : loc('后台每 90s 自动刷新', 'Auto-refreshes every 90s')}</span>
     </div>`;
   if (derRows.length === 0) {
@@ -5845,34 +6796,69 @@ function _renderRouteAPanel(d) {
     html += `<div class="table-box pred-ledger-scroll"><table class="pred-macro-table"><thead><tr>
       <th>${loc('标的 / 结构 / 合约', 'Asset / Payoff / Market')}</th>
       <th class="num">${loc('期限', 'Expiry')}</th>
-      <th class="num">${loc('Deribit IV(P)', 'IV(P)')}</th>
-      <th class="num">${loc('Deribit 概率', 'Deribit P')}</th>
-      <th class="num">${loc('盘口概率', 'CLOB Mid')}</th>
-      <th class="num">${loc('扣费净 Edge', 'Net Edge')}</th>
-      <th>${loc('信号', 'Signal')}</th>
+      <th class="num">${loc('Deribit vs 盘口', 'Deribit vs CLOB')}</th>
+      <th class="num">${loc('净 Edge / 净年化', 'Edge / Net APY')}</th>
+      <th>${loc('影子对冲 / 基差风险', 'Shadow Hedge / Basis')}</th>
+      <th>${loc('条款 / 信号', 'Rule / Signal')}</th>
     </tr></thead><tbody>`;
     for (const r of derRows.slice(0, 24)) {
       const act = String(r.action || 'PASS');
       const edgeNum = Number(r.net_edge_pct || 0);
       const pillCls = act === 'BET_YES' ? 'pill-gain' : (act === 'BET_NO' ? 'pill-loss' : 'pill-mute');
+      const sh = r.shadow_hedge || {};
+      const sr = sh.super_replication || {};
+      const srEdge = sr.net_edge_pct != null ? `${Number(sr.net_edge_pct) >= 0 ? '+' : ''}${Number(sr.net_edge_pct).toFixed(1)}%` : '--';
+      const basisTag = String(r.settlement_basis_risk || sh.settlement_basis_risk || 'TWAP_VS_SPOT').replace(/_/g, ' ');
+      const ruleTier = String(r.rule_risk_tier || 'LOW');
+      const ruleCls = ruleTier === 'LOW' ? 'pill-gain' : (ruleTier === 'MEDIUM' ? 'pill-info' : 'pill-loss');
       html += `<tr>
-        <td title="${escapeHtml(r.question || '')}"><b>${escapeHtml(r.asset || '')}</b> <span class="pill pill-mute" style="font-size:10px;">${escapeHtml(r.payoff_type || '')}</span> $${Number(r.strike_usd || 0).toLocaleString()} <div class="sec-sub">${escapeHtml(String(r.question || '').slice(0, 56))}</div></td>
+        <td title="${escapeHtml(r.question || '')}"><b>${escapeHtml(r.asset || '')}</b> <span class="pill pill-mute" style="font-size:10px;">${escapeHtml(r.payoff_type || '')}</span> $${Number(r.strike_usd || 0).toLocaleString()} <div class="sec-sub">${escapeHtml(String(r.question || '').slice(0, 52))}</div></td>
         <td class="num">${Number(r.expiry_days || 0).toFixed(1)}d</td>
-        <td class="num">${Number(r.deribit_iv_p_pct || 0).toFixed(1)}%</td>
-        <td class="num">${(Number(r.deribit_prob_yes || 0.5) * 100).toFixed(1)}%</td>
-        <td class="num">${(Number(r.market_prob_yes || 0.5) * 100).toFixed(1)}¢</td>
-        <td class="num ${edgeNum >= 4 ? 'gain' : (edgeNum < 0 ? 'loss' : '')}">${edgeNum >= 0 ? '+' : ''}${edgeNum.toFixed(2)}%</td>
-        <td><span class="pill ${pillCls}" style="font-size:11px;">${escapeHtml(act)}</span></td>
+        <td class="num">${(Number(r.deribit_prob_yes || 0.5) * 100).toFixed(1)}% / ${(Number(r.market_prob_yes || 0.5) * 100).toFixed(1)}¢</td>
+        <td class="num"><span class="${edgeNum >= 4 ? 'gain' : (edgeNum < 0 ? 'loss' : '')}">${edgeNum >= 0 ? '+' : ''}${edgeNum.toFixed(2)}%</span> <div class="sec-sub">${r.net_apy_pct != null ? `${Number(r.net_apy_pct).toFixed(0)}% APY` : '--'}</div></td>
+        <td><span class="mono" style="font-size:11.5px;">${loc('超复', 'Super')} ${srEdge}</span> <div class="sec-sub">${escapeHtml(basisTag)}</div></td>
+        <td><span class="pill ${ruleCls}" style="font-size:10px;margin-right:4px;">${escapeHtml(ruleTier)}</span><span class="pill ${pillCls}" style="font-size:10.5px;">${escapeHtml(act)}</span></td>
       </tr>`;
     }
     html += `</tbody></table></div>`;
   }
   html += `</div>`;
 
-  // 支柱二表格：慢速事件盘官方 LP 双边做市（固定高度滚动）
+  // 支柱 C 表格：尾盘客观源债息搬砖矩阵
   html += `<div style="margin-top:14px;">
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
-      <strong style="font-size:13px;">${loc('慢速事件盘官方 LP 双边挂单矩阵（0% Maker 费率 · 远离 HFT 毒流）', 'Slow-Event Official LP Two-Sided Quotes (0% Maker Fee)')}</strong>
+      <strong style="font-size:13px;">${loc('支柱 C · 尾盘客观预言机债息扫描矩阵（仅放行 LOW 级条款 · 跑赢无风险年化）', 'Pillar C · Tail Bond Carry Matrix (LOW Objective Oracles Only)')}</strong>
+      <span class="sec-sub">${tc.generated_utc ? escapeHtml(tc.generated_utc) : loc('后台每 120s 自动巡检', 'Auto-scans every 120s')}</span>
+    </div>`;
+  if (tcRows.length === 0) {
+    html += `<div class="empty" style="padding:16px;">${loc('当前暂无同时满足 LOW 客观预言机、CLOB 深度与超额年化门槛的尾盘债息机会（可点右上角「刷新尾盘债息」立即巡检）。', 'No tail carry opportunities currently clear LOW oracle, CLOB depth, and RF+margin hurdles.')}</div>`;
+  } else {
+    html += `<div class="table-box pred-ledger-scroll"><table class="pred-macro-table"><thead><tr>
+      <th>${loc('事件与客观结算源', 'Event & Objective Oracle')}</th>
+      <th>${loc('方向', 'Side')}</th>
+      <th class="num">${loc('买价 / 剩余', 'Ask / Days')}</th>
+      <th class="num">${loc('扣争议净年化', 'Net APY')}</th>
+      <th class="num">${loc('超额年化 (vs RF)', 'Excess APY')}</th>
+      <th class="num">${loc('建议额 (<=2%)', 'Cap Stake')}</th>
+    </tr></thead><tbody>`;
+    for (const r of tcRows.slice(0, 16)) {
+      html += `<tr>
+        <td title="${escapeHtml(r.question || '')}">${escapeHtml(String(r.question || '').slice(0, 56))} <div class="sec-sub">${escapeHtml(r.resolution_source || 'OBJECTIVE')} · <span class="pill pill-gain" style="font-size:9.5px;">${escapeHtml(r.rule_risk_tier || 'LOW')}</span></div></td>
+        <td><span class="pill ${r.side === 'YES' ? 'pill-gain' : 'pill-info'}" style="font-size:10.5px;">${escapeHtml(r.side || 'YES')}</span></td>
+        <td class="num">${(Number(r.entry_price_prob || 0) * 100).toFixed(1)}¢ · ${Number(r.expiry_days || 0).toFixed(1)}d</td>
+        <td class="num gain"><b>${Number(r.net_apy_pct || 0).toFixed(1)}%</b></td>
+        <td class="num gain">+${Number(r.excess_apy_pct || 0).toFixed(1)}%</td>
+        <td class="num">$${Number(r.suggested_stake_usd || 0).toFixed(0)}</td>
+      </tr>`;
+    }
+    html += `</tbody></table></div>`;
+  }
+  html += `</div>`;
+
+  // 支柱 D 表格：慢速事件盘官方 LP 双边做市 + 5m 毒流 Markout 状态
+  html += `<div style="margin-top:14px;">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+      <strong style="font-size:13px;">${loc('支柱 D · 慢速事件盘官方 LP 双边挂单与 5m 毒流监控（0% Maker 费率）', 'Pillar D · Slow-Event Official LP Quotes & 5m Toxic Markout Guard')}</strong>
       <span class="sec-sub">${slp.updated_utc ? `${loc('周期', 'Cycle')} #${slp.cycles || 0} · ${escapeHtml(slp.updated_utc)}` : loc('后台每 60s 自动撮合', 'Auto-steps every 60s')}</span>
     </div>`;
   if (slpQuotes.length === 0) {
@@ -5883,19 +6869,23 @@ function _renderRouteAPanel(d) {
       <th class="num">${loc('流动性 / 日奖池', 'Liq / Daily Pool')}</th>
       <th class="num">${loc('盘口买一 / 卖一', 'Mkt Bid / Ask')}</th>
       <th class="num">${loc('LP 买单 / 卖单', 'LP Bid / Ask')}</th>
-      <th class="num">${loc('二次方得分', 'LP Score')}</th>
-      <th class="num">${loc('净库存', 'Inv')}</th>
+      <th class="num">${loc('得分 / 库存', 'Score / Inv')}</th>
+      <th>${loc('毒流风控状态', 'Toxicity Guard')}</th>
     </tr></thead><tbody>`;
     for (const q of slpQuotes) {
       const bStr = q.bid_price != null ? `${(q.bid_price * 100).toFixed(1)}¢` : '--';
       const aStr = q.ask_price != null ? `${(q.ask_price * 100).toFixed(1)}¢` : '--';
+      const rsn = String(q.reason || 'QUOTING');
+      const rsnCls = rsn.includes('BLACKLIST') ? 'pill-loss' : (rsn.includes('COOLDOWN') ? 'pill-warn' : 'pill-gain');
+      const rsnTxt = rsn === 'TOXIC_MARKOUT_BLACKLIST' ? loc('毒流拉黑停牌', 'Toxic Blacklisted')
+        : (rsn === 'TOXIC_JUMP_COOLDOWN' ? loc('跳价冷静期', 'Jump Cooldown') : loc('正常双边挂单', 'Active Quote'));
       html += `<tr>
-        <td title="${escapeHtml(q.question || '')}">${escapeHtml(String(q.question || '').slice(0, 58))} <span class="sec-sub">(${Number(q.expiry_days || 0).toFixed(0)}d)</span></td>
+        <td title="${escapeHtml(q.question || '')}">${escapeHtml(String(q.question || '').slice(0, 56))} <span class="sec-sub">(${Number(q.expiry_days || 0).toFixed(0)}d)</span></td>
         <td class="num">$${Math.round(Number(q.liquidity_usd || 0) / 1000)}k / $${Number(q.rewards_daily_usd || 0).toFixed(0)}</td>
         <td class="num">${(Number(q.market_bid || 0) * 100).toFixed(1)}¢ / ${(Number(q.market_ask || 0) * 100).toFixed(1)}¢</td>
         <td class="num"><span class="gain">${bStr}</span> / <span class="loss">${aStr}</span></td>
-        <td class="num">${(Number(q.lp_score_norm || 0) * 100).toFixed(0)}%</td>
-        <td class="num">${Number(q.inventory_shares || 0).toFixed(1)}</td>
+        <td class="num">${(Number(q.lp_score_norm || 0) * 100).toFixed(0)}% · ${Number(q.inventory_shares || 0).toFixed(1)}</td>
+        <td><span class="pill ${rsnCls}" style="font-size:10.5px;">${escapeHtml(rsnTxt)}</span></td>
       </tr>`;
     }
     html += `</tbody></table></div>`;
@@ -6043,7 +7033,7 @@ function _renderAutopilotTopologySvg(dom, jobs, pausedDom) {
       { y: 136, id: 'tradfi_h19_watchlist', t: loc('H19 观察清单', 'H19 Watchlist'), s: loc('基本面 + 动量', 'Fund + Mom') },
     ];
     const rightGroups = [
-      { y: 36, ids: ['research_os_central_cycle'], t: loc('AI 中央科研调度', 'Research OS AI'), s: loc('7 阶段巡航', '7-Step Pipeline') },
+      { y: 36, ids: ['research_os_central_cycle'], t: loc('LLM大模型中央调度', 'Research OS LLM'), s: loc('7 阶段巡航', '7-Step Pipeline') },
       { y: 114, ids: ['research_os_shadow_paper', 'research_os_warehouse_maintain'], t: loc('影盘与富数据仓', 'Shadow & DuckDB'), s: loc('前向跟踪 · 维护', 'Forward · Maint') },
     ];
     let paths = '';
@@ -6395,13 +7385,18 @@ function _renderAutopilotCenterPanel() {
 function _renderPredictionLiveGatePanel(d) {
   const gate = d.live_gate || { live_unlocked: false, passed_count: 0, total_checks: 5, checks: [], summary: '' };
   const checks = Array.isArray(gate.checks) ? gate.checks : [];
+  const sig = gate.significance || {};
   const pv = _predClobPreview || d.clob_preview || null;
   const apPillGate = _renderAutopilotPill(d.autopilot_status, 'pred_clob_preview');
+  const sigBadge = sig.ci95_high != null
+    ? `<span class="pill ${sig.significant_outperform ? 'pill-gain' : 'pill-info'}" style="font-size:11px;">CI95↑ ${Number(sig.ci95_high).toFixed(4)} · ${loc('需样本', 'Req N')} ≈ ${sig.required_n_est ?? '--'}</span>`
+    : '';
 
   let html = `<div class="pred-lab-wrap">
     <div class="pred-lab-toolbar">
       <div class="pred-lab-controls">
         <span class="pill ${gate.live_unlocked ? 'pill-gain' : 'pill-warn'}" style="font-size:11.5px;">${escapeHtml(localizeBackendText(gate.summary || loc('5 重实盘安全门禁检查中', '5-Layer Live Gate')))}</span>
+        ${sigBadge}
         ${apPillGate}
       </div>
       <button type="button" class="btn btn-primary" id="btnPreviewClobEip712" onclick="previewPredClobOrder()">
@@ -6579,7 +7574,32 @@ function _renderRouteAEventCards(ra, filterMode, queryStr) {
     </div>`;
   }).join('');
 
-  return `${hdrStrip}<div class="pred-event-grid">${cards}</div>`;
+  // 防空洞原则：双列网格若为奇数项，末位自动补齐一张「期权曲面与赔率走廊速览卡」，杜绝右下角大空白
+  let fillerCard = '';
+  if (filtered.length % 2 === 1) {
+    const actCount = filtered.filter(r => r.action === 'BET_YES' || r.action === 'BET_NO').length;
+    const topEdge = filtered.reduce((mx, r) => Math.max(mx, Number(r.net_edge_pct || 0)), 0);
+    fillerCard = `<div class="pred-event-card pred-m3-summary-filler">
+      <div class="pred-event-top">
+        <div class="pred-event-brand">
+          <span class="pred-event-sym">${escapeHtml(loc('池子健康度与赔率纪律速览', 'Pool Discipline & Surface Summary'))}</span>
+        </div>
+        <span class="pill pill-info">Route A</span>
+      </div>
+      <div class="pred-m3-filler-grid">
+        <div class="pred-m3-filler-cell"><span>${escapeHtml(loc('BTC / ETH ATM 隐波', 'BTC / ETH ATM IV'))}</span><b>${escapeHtml(btcIv)} / ${escapeHtml(ethIv)}</b></div>
+        <div class="pred-m3-filler-cell"><span>${escapeHtml(loc('当前有效 Edge / 峰值', 'Actionable / Max Edge'))}</span><b class="${topEdge > 0 ? 'gain' : ''}">${actCount} ${escapeHtml(loc('场', 'mkts'))} · +${topEdge.toFixed(2)}%</b></div>
+        <div class="pred-m3-filler-cell"><span>${escapeHtml(loc('强制赔率保护走廊', 'Odds Guard Corridor'))}</span><b>[12¢, 72¢]</b></div>
+        <div class="pred-m3-filler-cell"><span>${escapeHtml(loc('执行层滑点口径', 'Execution Book'))}</span><b>CLOB L2</b></div>
+      </div>
+      <div class="pred-event-actions">
+        <button type="button" class="btn btn-sm" style="flex:1;" onclick="openSettingsDrawer('prediction')">${escapeHtml(loc('打开预测策略与风控设置', 'Open Prediction Settings'))}</button>
+        <button type="button" class="btn btn-sm btn-primary" style="flex:1;" onclick="switchPredSection('ledger')">${escapeHtml(loc('查看预测账本与持仓 →', 'View Ledger & Positions →'))}</button>
+      </div>
+    </div>`;
+  }
+
+  return `${hdrStrip}<div class="pred-event-grid">${cards}${fillerCard}</div>`;
 }
 
 function renderPredictionOverview(d) {
@@ -6807,9 +7827,10 @@ function renderPredictionOverview(d) {
     box.classList.remove('empty');
   }
 
-  // 4) 底部纯粹 3 签账本 + 独立量化引擎工作台
+  // 4) 底部纯粹 3 签账本 + 独立量化引擎工作台 + 实盘门禁体检卡
   renderPredictionLedgerPanel(d);
   renderPredictionEnginePanel(d);
+  _renderPredLiveGateSummary(d);
 }
 
 function _flashRtChange(el, key, newVal) {
@@ -7164,6 +8185,13 @@ function toggleSurvivalCard() {
     localStorage.setItem('pq-survival-collapsed', next ? '1' : '0');
   } catch (_) {}
   _syncSurvivalCollapseUi();
+  if (!next) {
+    const body = document.getElementById('survivalDisciplineBody');
+    const rep = _survivalLastData || (typeof _lastData !== 'undefined' && _lastData && _lastData.survival_discipline) || null;
+    if (body && !body.innerHTML.trim() && rep) {
+      renderSurvivalDisciplineCard(rep);
+    }
+  }
 }
 
 async function setSurvivalObservation(action, days = 14) {

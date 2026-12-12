@@ -110,6 +110,8 @@ def handle_prediction_lab_get(handler: Any, srv: Any, path: str, qs: dict[str, l
             from quant_system.prediction.clob_live_executor import evaluate_prediction_live_gate
             from quant_system.prediction.combinatorial_arb import load_combinatorial_arb_scan
             from quant_system.prediction.prediction_ledger import load_prediction_paper_ledger
+            from quant_system.prediction.slow_lp_maker import load_slow_lp_state
+            from quant_system.prediction.tail_carry import load_tail_carry_scan
             from quant_system.secrets_store import get_secret_masked
 
             rt_cfg = load_runtime_config(srv.runtime_config_path)
@@ -173,6 +175,8 @@ def handle_prediction_lab_get(handler: Any, srv: Any, path: str, qs: dict[str, l
                 kill_switch_path=srv.kill_switch_path,
             )
             cached_preview = orch.get_cached_payload("pred_clob_preview")
+            tail_carry_doc = orch.get_cached_payload("pred_tail_carry") or load_tail_carry_scan()
+            slow_lp_doc = orch.get_cached_payload("pred_slow_lp_maker") or load_slow_lp_state()
             autopilot_st = orch.get_status()
             handler._send_json(
                 {
@@ -193,6 +197,8 @@ def handle_prediction_lab_get(handler: Any, srv: Any, path: str, qs: dict[str, l
                         "prediction_strategy_profile": rt_cfg.prediction_strategy_profile,
                         "prediction_alpha_mode": rt_cfg.prediction_alpha_mode,
                         "prediction_allow_mid_sl": rt_cfg.prediction_allow_mid_sl,
+                        "prediction_risk_free_rate_pct": rt_cfg.prediction_risk_free_rate_pct,
+                        "prediction_short_shadow_only": rt_cfg.prediction_short_shadow_only,
                         "prediction_live_enabled": rt_cfg.prediction_live_enabled,
                         "prediction_live_provider": active_pred_prov,
                         "live_manual_acknowledged_at": rt_cfg.live_manual_acknowledged_at,
@@ -203,6 +209,9 @@ def handle_prediction_lab_get(handler: Any, srv: Any, path: str, qs: dict[str, l
                     "brier_guard": brier_guard,
                     "calibration_report": cal_report,
                     "arb_scan": arb_scan,
+                    "tail_carry_scan": tail_carry_doc,
+                    "slow_lp_state": slow_lp_doc,
+                    "pillar_breakdown": live_gate.get("pillar_breakdown") or {},
                     "live_gate": live_gate,
                     "live_gates": {
                         "polymarket": live_gate_polymarket,
@@ -213,6 +222,7 @@ def handle_prediction_lab_get(handler: Any, srv: Any, path: str, qs: dict[str, l
                     "autopilot_status": autopilot_st,
                 },
                 200,
+                enable_etag=True,
             )
         except Exception as err:  # noqa: BLE001
             handler._send_json(
@@ -228,9 +238,14 @@ def handle_prediction_lab_get(handler: Any, srv: Any, path: str, qs: dict[str, l
                 PREDICTION_ARB_SCAN_PATH,
                 PREDICTION_DERIBIT_SCAN_PATH,
                 PREDICTION_SLOW_LP_STATE_PATH,
+                PREDICTION_TAIL_CARRY_SCAN_PATH,
             )
-            from quant_system.prediction.prediction_ledger import load_prediction_paper_ledger
+            from quant_system.prediction.prediction_ledger import (
+                load_prediction_paper_ledger,
+                summarize_ledger_by_pillar,
+            )
             from quant_system.prediction.slow_lp_maker import load_slow_lp_state
+            from quant_system.prediction.tail_carry import load_tail_carry_scan
 
             rt_cfg = load_runtime_config(srv.runtime_config_path)
             orch = get_autopilot_orchestrator(
@@ -240,15 +255,23 @@ def handle_prediction_lab_get(handler: Any, srv: Any, path: str, qs: dict[str, l
             )
             deribit_doc = orch.get_cached_payload("pred_deribit_surface") or _read_json(PREDICTION_DERIBIT_SCAN_PATH) or {}
             slow_lp_doc = orch.get_cached_payload("pred_slow_lp_maker") or load_slow_lp_state(PREDICTION_SLOW_LP_STATE_PATH)
+            tail_carry_doc = orch.get_cached_payload("pred_tail_carry") or load_tail_carry_scan(PREDICTION_TAIL_CARRY_SCAN_PATH)
             mind_doc: dict[str, Any] = {}
             arb_doc = orch.get_cached_payload("pred_arb_radar") or _read_json(PREDICTION_ARB_SCAN_PATH) or {}
             ledger_st = load_prediction_paper_ledger(
                 _resolved_pred_ledger_override(),
                 initial_capital=rt_cfg.prediction_paper_capital_usd,
             )
+            rf_apy = float(getattr(rt_cfg, "prediction_risk_free_rate_pct", 4.5) or 4.5)
+            pillar_breakdown = summarize_ledger_by_pillar(
+                ledger_st,
+                risk_free_apy_pct=rf_apy,
+                slow_lp_state=slow_lp_doc,
+            )
 
             pillar_counts: dict[str, dict[str, Any]] = {
                 "DERIBIT_SURFACE": {"open": 0, "stake_usd": 0.0},
+                "TAIL_CARRY": {"open": 0, "stake_usd": 0.0},
                 "PRISM_MIND_AUTO": {"open": 0, "stake_usd": 0.0},
                 "LEGACY_5M": {"open": 0, "stake_usd": 0.0},
                 "MANUAL": {"open": 0, "stake_usd": 0.0},
@@ -280,8 +303,11 @@ def handle_prediction_lab_get(handler: Any, srv: Any, path: str, qs: dict[str, l
                     "ok": True,
                     "alpha_mode": rt_cfg.prediction_alpha_mode,
                     "allow_mid_sl": rt_cfg.prediction_allow_mid_sl,
+                    "prediction_risk_free_rate_pct": rf_apy,
+                    "prediction_short_shadow_only": bool(getattr(rt_cfg, "prediction_short_shadow_only", True)),
                     "auto_enabled": rt_cfg.prediction_auto_enabled,
                     "deribit_surface": deribit_doc,
+                    "tail_carry": tail_carry_doc,
                     "slow_lp": slow_lp_doc,
                     "prism_mind": mind_doc,
                     "combinatorial_arb": {
@@ -295,6 +321,7 @@ def handle_prediction_lab_get(handler: Any, srv: Any, path: str, qs: dict[str, l
                         "opportunities": list(arb_doc.get("opportunities") or [])[:10],
                     },
                     "pillar_positions": pillar_counts,
+                    "pillar_breakdown": pillar_breakdown,
                 },
                 200,
             )

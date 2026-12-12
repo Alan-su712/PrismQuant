@@ -1423,8 +1423,8 @@ html[data-compact="1"] table th {
 
 .settings-drawer {
   position: relative;
-  width: min(1220px, 92vw);
-  height: min(840px, 89vh);
+  width: min(1460px, 96vw);
+  height: min(920px, 94vh);
   background: var(--m3-set-stage);
   border: 1px solid var(--border);
   border-radius: 28px;
@@ -1692,9 +1692,14 @@ html[data-compact="1"] table th {
 .sstage-body {
   flex: 1;
   overflow-y: auto;
-  padding: 32px 40px 48px;
+  padding: 36px 56px 56px;
 }
-.drawer-pane { display: none; max-width: 880px; }
+.drawer-pane {
+  display: none;
+  width: 100%;
+  max-width: 1040px;
+  margin: 0 auto;
+}
 .drawer-pane.active { display: block; }
 .sstage-title {
   margin: 0 0 6px;
@@ -6689,13 +6694,41 @@ html[data-subtab="prediction"] #industrialQuantCard {
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
 }
 
-/* 沉浸式画布容器与画布内左上角 TradingView 级 HUD */
+/* 沉浸式画布容器：顶部独立 Android 16 HUD 仪表栏 + 下方纯净全宽 K 线舞台（物理隔绝叠字与轴线裁切） */
 .kline-canvas-wrap {
   position: relative;
   width: 100%;
-  height: 468px;
+  height: 526px;
+  display: flex;
+  flex-direction: column;
   overflow: hidden;
-  background: var(--card-bg);
+  background: #0e1624;
+  border-radius: 0 0 22px 22px;
+}
+html[data-theme="light"] .kline-canvas-wrap {
+  background: #f8fafc;
+}
+.kline-hud-bar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 46px;
+  padding: 8px 16px;
+  background: rgba(18, 28, 44, 0.88);
+  border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+}
+html[data-theme="light"] .kline-hud-bar {
+  background: rgba(241, 245, 249, 0.92);
+  border-bottom-color: rgba(15, 23, 42, 0.08);
+}
+.kline-stage-box {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  overflow: hidden;
 }
 .kline-canvas {
   display: block;
@@ -6706,22 +6739,22 @@ html[data-subtab="prediction"] #industrialQuantCard {
 }
 .kline-jump-latest {
   position: absolute;
-  right: 88px;
-  bottom: 36px;
-  z-index: 5;
+  right: 92px;
+  bottom: 38px;
+  z-index: 6;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 30px;
-  height: 30px;
+  width: 32px;
+  height: 32px;
   border-radius: 999px;
   border: 1px solid var(--border-strong);
-  background: var(--header-bg);
+  background: rgba(15, 23, 42, 0.82);
   color: var(--ink);
   font-size: 13px;
   font-weight: 700;
   cursor: pointer;
-  backdrop-filter: blur(8px);
+  backdrop-filter: blur(10px);
   box-shadow: var(--shadow-card);
   transition: transform 0.14s ease, border-color 0.14s ease, color 0.14s ease;
 }
@@ -6731,18 +6764,16 @@ html[data-subtab="prediction"] #industrialQuantCard {
   color: var(--brand);
 }
 .kline-float-hud {
-  position: absolute;
-  top: 10px;
-  left: 14px;
-  right: 84px;
-  z-index: 4;
+  position: static;
+  flex: 1 1 auto;
+  min-width: 0;
   pointer-events: none;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 2px;
   font-family: var(--font-code);
-  font-size: 11px;
-  line-height: 1.45;
+  font-size: 11.2px;
+  line-height: 1.42;
   font-variant-numeric: tabular-nums;
 }
 .kline-hud-line {
@@ -6769,82 +6800,118 @@ html[data-subtab="prediction"] #industrialQuantCard {
 .kline-down { color: var(--loss); }
 
 .kline-pos-float {
-  position: absolute;
-  top: 10px;
-  right: 82px;
-  z-index: 5;
+  position: static;
+  flex-shrink: 0;
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  padding: 4px 10px;
-  border-radius: 8px;
-  background: var(--header-bg);
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: var(--m3-set-field);
   border: 1px solid var(--border-strong);
-  backdrop-filter: blur(10px);
   font-family: var(--font-num);
-  font-size: 11px;
+  font-size: 11.5px;
   font-weight: 600;
   color: var(--ink);
   pointer-events: none;
 }
 
-/* 加载中与错误时的精致玻璃态居中覆盖层 */
+/* 加载中与错误时的 Android 16 × Liquid Glass 全画布毛玻璃遮罩窗 */
 .kline-state-overlay {
   position: absolute;
   inset: 0;
-  z-index: 6;
+  z-index: 12;
   display: flex;
   align-items: center;
   justify-content: center;
-  background: var(--header-bg);
-  backdrop-filter: blur(6px);
+  background: rgba(9, 15, 27, 0.44);
+  backdrop-filter: blur(16px) saturate(155%);
+  -webkit-backdrop-filter: blur(16px) saturate(155%);
+  animation: klineGlassIn 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+html[data-theme="light"] .kline-state-overlay {
+  background: rgba(241, 245, 249, 0.54);
+}
+@keyframes klineGlassIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 .kline-state-box {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 10px;
-  max-width: 360px;
-  padding: 20px 26px;
-  border-radius: 14px;
-  background: var(--card-bg);
-  border: 1px solid var(--border-strong);
-  box-shadow: var(--shadow-card);
+  gap: 12px;
+  min-width: 260px;
+  max-width: 380px;
+  padding: 24px 32px;
+  border-radius: 26px;
+  background: rgba(20, 30, 48, 0.76);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  backdrop-filter: blur(22px) saturate(160%);
+  -webkit-backdrop-filter: blur(22px) saturate(160%);
+  box-shadow: 0 20px 56px rgba(2, 6, 23, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.10);
   text-align: center;
 }
+html[data-theme="light"] .kline-state-box {
+  background: rgba(255, 255, 255, 0.84);
+  border-color: rgba(15, 23, 42, 0.10);
+  box-shadow: 0 18px 46px rgba(15, 23, 42, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.96);
+}
 .kline-state-title {
-  font-size: 13px;
+  font-size: 13.5px;
   font-weight: 700;
+  letter-spacing: -0.01em;
   color: var(--ink);
 }
 .kline-state-desc {
-  font-size: 11.5px;
+  font-size: 11.8px;
   color: var(--muted);
   line-height: 1.5;
   word-break: break-word;
 }
 .kline-retry-btn {
-  padding: 5px 14px;
-  border-radius: 8px;
-  border: 1px solid var(--brand-bd);
-  background: var(--brand-bg);
-  color: var(--brand);
-  font-size: 12px;
-  font-weight: 700;
-  cursor: pointer;
-  transition: background-color 0.14s var(--ease-out-expo), border-color 0.14s var(--ease-out-expo), color 0.14s var(--ease-out-expo);
-}
-.kline-retry-btn:hover {
+  padding: 7px 18px;
+  border-radius: 999px;
+  border: none;
   background: var(--brand);
   color: #ffffff;
+  font-size: 12.2px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: opacity 0.14s ease, transform 0.14s ease;
+}
+.kline-retry-btn:hover {
+  opacity: 0.92;
+  transform: translateY(-1px);
+}
+.kline-spinner-wrap {
+  position: relative;
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
 }
 .kline-spinner {
-  width: 22px;
-  height: 22px;
+  width: 38px;
+  height: 38px;
   border-radius: 999px;
-  border: 2.5px solid var(--border-strong);
+  border: 2.5px solid rgba(148, 163, 184, 0.20);
   border-top-color: var(--brand);
-  animation: klineSpin 0.75s linear infinite;
+  border-right-color: var(--teal);
+  animation: klineSpin 0.8s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+}
+.kline-spinner-core {
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  background: var(--brand-bg);
+  border: 2px solid var(--brand);
+  animation: klinePulse 1.4s ease-in-out infinite;
+}
+@keyframes klinePulse {
+  0%, 100% { transform: scale(0.85); opacity: 0.65; }
+  50% { transform: scale(1.12); opacity: 1; }
 }
 
 html .kline-fullscreen-active {
@@ -6860,6 +6927,13 @@ html .kline-fullscreen-active {
 html .kline-fullscreen-active .kline-canvas-wrap {
   flex: 1 1 auto;
   height: auto;
+  min-height: 480px;
+  display: flex;
+  flex-direction: column;
+}
+html .kline-fullscreen-active .kline-canvas-wrap .tv-lwc-host,
+html .kline-fullscreen-active .kline-canvas-wrap .tv-adv-host {
+  flex: 1 1 auto;
   min-height: 480px;
 }
 body.kline-fs-lock {
@@ -6949,34 +7023,52 @@ body.kline-fs-lock {
 .ah-client-tabs {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
-  margin-bottom: 12px;
+  gap: 8px;
+  margin-bottom: 14px;
 }
 .ah-client-chip {
-  height: 34px;
-  padding: 0 14px;
+  height: 36px;
+  padding: 0 15px;
   border-radius: 999px;
-  border: none;
-  background: var(--m3-set-field);
-  color: var(--ink-2);
+  border: 1.5px solid rgba(148, 163, 184, 0.24);
+  background: rgba(15, 23, 42, 0.62);
+  color: #cbd5e1;
   font-family: var(--font-ui);
-  font-size: 12px;
+  font-size: 12.2px;
   font-weight: 600;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  transition: background-color 0.14s var(--ease-out-expo), color 0.14s var(--ease-out-expo);
+  gap: 7px;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
 }
 .ah-client-chip:hover {
-  background: var(--m3-set-card-hover);
-  color: var(--ink);
+  background: rgba(30, 41, 59, 0.92);
+  border-color: rgba(148, 163, 184, 0.48);
+  color: #f8fafc;
 }
 .ah-client-chip.active {
-  background: var(--brand-bg);
-  color: var(--brand);
+  background: rgba(56, 189, 248, 0.22);
+  border-color: #38bdf8;
+  color: #f8fafc;
   font-weight: 700;
-  box-shadow: none;
+  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.18);
+}
+html[data-theme="light"] .ah-client-chip {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.16);
+  color: #334155;
+}
+html[data-theme="light"] .ah-client-chip:hover {
+  background: #f1f5f9;
+  border-color: rgba(15, 23, 42, 0.32);
+  color: #0f172a;
+}
+html[data-theme="light"] .ah-client-chip.active {
+  background: #0071e3;
+  border-color: #0071e3;
+  color: #ffffff;
+  box-shadow: 0 3px 10px rgba(0, 113, 227, 0.24);
 }
 .ah-dot-live {
   width: 6px;
@@ -7003,12 +7095,45 @@ body.kline-fs-lock {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 9px 14px;
-  background: var(--m3-set-field);
-  border-bottom: none;
-  font-size: 11.5px;
-  color: var(--muted);
+  gap: 10px;
+  padding: 10px 14px;
+  background: rgba(30, 41, 59, 0.72);
+  border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+  font-size: 11.8px;
+  color: #cbd5e1;
+}
+html[data-theme="light"] .ah-code-bar {
+  background: #eef2f7;
+  border-bottom-color: rgba(15, 23, 42, 0.10);
+  color: #334155;
+}
+#settingsDrawer .ah-code-bar .btn,
+#settingsDrawer .ah-plugin-card .btn.btn-ghost {
+  height: 30px;
+  padding: 0 13px;
+  border-radius: 999px;
+  background: #0f172a;
+  border: 1.5px solid rgba(148, 163, 184, 0.36);
+  color: #f1f5f9;
+  font-weight: 600;
+}
+#settingsDrawer .ah-code-bar .btn:hover,
+#settingsDrawer .ah-plugin-card .btn.btn-ghost:hover {
+  background: rgba(56, 189, 248, 0.18);
+  border-color: #38bdf8;
+  color: #ffffff;
+}
+html[data-theme="light"] #settingsDrawer .ah-code-bar .btn,
+html[data-theme="light"] #settingsDrawer .ah-plugin-card .btn.btn-ghost {
+  background: #ffffff;
+  border: 1.5px solid rgba(15, 23, 42, 0.22);
+  color: #0f172a;
+}
+html[data-theme="light"] #settingsDrawer .ah-code-bar .btn:hover,
+html[data-theme="light"] #settingsDrawer .ah-plugin-card .btn.btn-ghost:hover {
+  background: #e0f2fe;
+  border-color: #0071e3;
+  color: #005bb5;
 }
 .ah-code-pre {
   margin: 0;
@@ -7059,21 +7184,56 @@ body.kline-fs-lock {
   gap: 8px;
 }
 .ah-plugin-card {
-  padding: 13px 16px;
-  border-radius: 18px;
-  border: none;
-  background: var(--m3-set-field);
+  padding: 15px 18px;
+  border-radius: 20px;
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  background: var(--m3-set-card);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  transition: background-color 0.14s ease;
+  gap: 14px;
+  transition: background-color 0.14s ease, border-color 0.14s ease;
 }
 .ah-plugin-card:hover {
   background: var(--m3-set-card-hover);
+  border-color: rgba(148, 163, 184, 0.30);
 }
 .ah-plugin-card.is-external {
-  background: var(--m3-set-field);
+  background: var(--m3-set-card);
+  border-color: rgba(56, 189, 248, 0.26);
+}
+#settingsDrawer .ah-plugin-card .pill-mute {
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  color: #cbd5e1;
+}
+#settingsDrawer .ah-plugin-card .pill-good {
+  background: rgba(16, 185, 129, 0.18);
+  border: 1px solid rgba(52, 211, 153, 0.44);
+  color: #34d399;
+}
+#settingsDrawer .ah-plugin-card .pill-info {
+  background: rgba(56, 189, 248, 0.18);
+  border: 1px solid rgba(56, 189, 248, 0.44);
+  color: #7dd3fc;
+}
+html[data-theme="light"] #settingsDrawer .ah-plugin-card {
+  border-color: rgba(15, 23, 42, 0.10);
+}
+html[data-theme="light"] #settingsDrawer .ah-plugin-card .pill-mute {
+  background: #e2e8f0;
+  border-color: rgba(15, 23, 42, 0.14);
+  color: #334155;
+}
+html[data-theme="light"] #settingsDrawer .ah-plugin-card .pill-good {
+  background: rgba(16, 185, 129, 0.14);
+  border-color: rgba(5, 150, 105, 0.34);
+  color: #047857;
+}
+html[data-theme="light"] #settingsDrawer .ah-plugin-card .pill-info {
+  background: rgba(0, 113, 227, 0.12);
+  border-color: rgba(0, 113, 227, 0.32);
+  color: #005bb5;
 }
 .ah-scaffold-box {
   margin-top: 12px;
@@ -16430,4 +16590,3139 @@ html[data-theme="dark"] .pq-m3-seg button.active {
   .ob-academy-grid {
     grid-template-columns: 1fr;
   }
+}
+
+/* ==================== Lumen OS 2.0: 纯血统 Android 16 Material You (M3 Expressive) 调度台 & 分布体检 ==================== */
+#rosAiDispatcherCard.ros-ai-drawer {
+  padding: 20px 22px;
+  border-radius: 28px;
+  border: none;
+  background: var(--m3-set-stage);
+  box-shadow: 0 12px 34px rgba(15, 23, 42, 0.22);
+}
+html[data-theme="light"] #rosAiDispatcherCard.ros-ai-drawer {
+  box-shadow: 0 8px 26px rgba(15, 23, 42, 0.08);
+}
+#rosAiDispatcherCard .ros-ai-compact-bar {
+  padding: 2px 4px 14px;
+  border-bottom: none;
+}
+#rosAiDispatcherCard .ros-ai-rail-wrap {
+  padding: 14px 16px;
+  border-radius: 24px;
+  border: none;
+  background: var(--m3-set-card);
+  margin-top: 12px;
+}
+#rosAiDispatcherCard .ros-ai-report-box {
+  margin-top: 12px;
+  padding: 16px 18px;
+  border-radius: 24px;
+  border: none;
+  background: var(--m3-set-card);
+}
+
+/* Android 16 3 格拼接分组控制条（无外框细线，靠 4px 微缝与 Tonal Surface 阶梯区分） */
+.ros-m3-ctrl-group {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.55fr);
+  gap: 4px;
+}
+.ros-m3-ctrl-tile {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 13px 18px;
+  background: var(--m3-set-card);
+  border: none;
+  border-radius: 8px;
+  cursor: pointer;
+  user-select: none;
+  transition: background-color 0.16s ease;
+}
+.ros-m3-ctrl-tile:first-child {
+  border-radius: 22px 8px 8px 22px;
+}
+.ros-m3-ctrl-tile:last-child {
+  border-radius: 8px 22px 22px 8px;
+}
+.ros-m3-ctrl-tile:hover {
+  background: var(--m3-set-card-hover);
+}
+.ros-m3-ctrl-tile input {
+  position: absolute;
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+.ros-m3-ctrl-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.ros-m3-ctrl-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  letter-spacing: -0.01em;
+}
+
+/* 正宗 Android 16 Material 3 Switch (48×28px · 选中满色 + 放大白圆点内嵌对勾) */
+.ros-m3-switch-track {
+  position: relative;
+  width: 48px;
+  height: 28px;
+  border-radius: 999px;
+  background: var(--m3-set-field);
+  border: 2px solid var(--border-strong);
+  transition: background-color 0.2s ease, border-color 0.2s ease;
+  flex-shrink: 0;
+}
+.ros-m3-switch-track::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 5px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--muted);
+  transform: translateY(-50%);
+  transition: transform 0.2s cubic-bezier(0.2, 0.9, 0.3, 1.15), width 0.18s ease, height 0.18s ease, background-color 0.18s ease;
+}
+.ros-m3-ctrl-tile input:checked + .ros-m3-switch-track {
+  background: var(--brand);
+  border-color: var(--brand);
+}
+.ros-m3-ctrl-tile input:checked + .ros-m3-switch-track::after {
+  width: 20px;
+  height: 20px;
+  left: 2px;
+  background: #ffffff;
+  transform: translate(20px, -50%);
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.24);
+}
+.ros-m3-ctrl-tile input:checked + .ros-m3-switch-track::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 29px;
+  width: 8px;
+  height: 5px;
+  border-left: 2px solid var(--brand);
+  border-bottom: 2px solid var(--brand);
+  transform: translateY(-62%) rotate(-45deg);
+  z-index: 2;
+}
+
+/* 高对比度实盘审批锁 & EDFS 门神盾牌瓦片（彻底解决深色暗绿看不清字） */
+.ros-m3-guard-tile {
+  justify-content: flex-start;
+  cursor: default;
+  background: rgba(16, 185, 129, 0.13);
+}
+.ros-m3-guard-tile:hover {
+  background: rgba(16, 185, 129, 0.17);
+}
+html[data-theme="light"] .ros-m3-guard-tile {
+  background: rgba(16, 185, 129, 0.12);
+}
+.ros-m3-guard-ico {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  background: rgba(16, 185, 129, 0.22);
+  color: #6ee7b7;
+}
+html[data-theme="light"] .ros-m3-guard-ico {
+  background: rgba(16, 185, 129, 0.18);
+  color: #047857;
+}
+.ros-m3-guard-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #a7f3d0;
+}
+html[data-theme="light"] .ros-m3-guard-title {
+  color: #065f46;
+}
+.ros-m3-edfs-sub {
+  font-family: var(--font-num);
+  font-size: 11px;
+  font-weight: 600;
+  color: rgba(209, 250, 229, 0.84);
+}
+html[data-theme="light"] .ros-m3-edfs-sub {
+  color: #047857;
+}
+.ros-m3-edfs-sub.is-tripped {
+  color: #fca5a5;
+}
+html[data-theme="light"] .ros-m3-edfs-sub.is-tripped {
+  color: #b91c1c;
+}
+
+/* 24h 大白话托管战报：无硬边框 24px Tonal 容器 + Android 16 2×2 紧拼圆角分组卡片 */
+.ros-plain-brief-box {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 18px 20px;
+  margin-top: 12px;
+  border-radius: 24px;
+  background: var(--m3-set-card);
+  border: none;
+}
+.ros-plain-brief-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.ros-plain-brief-title {
+  font-size: 14.5px;
+  font-weight: 700;
+  color: var(--ink);
+  letter-spacing: -0.015em;
+}
+.ros-plain-brief-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+}
+.ros-plain-brief-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 8px;
+  background: var(--m3-set-field);
+  border: none;
+  font-size: 12.4px;
+  line-height: 1.55;
+  color: var(--ink-2);
+}
+.ros-plain-brief-item:nth-child(1) { border-radius: 18px 8px 8px 8px; }
+.ros-plain-brief-item:nth-child(2) { border-radius: 8px 18px 8px 8px; }
+.ros-plain-brief-item:nth-child(3) { border-radius: 8px 8px 8px 18px; }
+.ros-plain-brief-item:nth-child(4) { border-radius: 8px 8px 18px 8px; }
+.ros-plain-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--brand-bg);
+  color: var(--brand);
+  font-size: 11.5px;
+  font-weight: 700;
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+/* 动态不公平择优因子进化 2.0：无边框 M3 Expressive 容器 + 5 格大数字瓦片 + 分段圆头进度条 */
+.ros-asym-box {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 18px 20px;
+  margin-top: 12px;
+  border-radius: 24px;
+  background: var(--m3-set-card);
+  border: none;
+}
+.ros-asym-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.ros-asym-title {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--ink);
+  letter-spacing: -0.015em;
+}
+.ros-asym-desc {
+  font-size: 12px;
+  color: var(--muted);
+  margin-top: 3px;
+}
+.ros-asym-badges {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+/* Android 16 Expressive Metric Tiles（无框 4px 微缝拼接） */
+.ros-m3-metric-tiles {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 4px;
+}
+.ros-m3-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 11px 14px;
+  background: var(--m3-set-field);
+  border: none;
+  border-radius: 8px;
+}
+.ros-m3-tile:first-child { border-radius: 18px 8px 8px 18px; }
+.ros-m3-tile:last-child { border-radius: 8px 18px 18px 8px; }
+.ros-m3-tile-k {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  color: var(--muted);
+}
+.ros-m3-tile-v {
+  font-family: var(--font-num);
+  font-variant-numeric: tabular-nums;
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--ink);
+}
+.ros-m3-tile-v.is-gain { color: var(--gain); }
+.ros-m3-tile-v.is-warn { color: var(--warn); }
+.ros-m3-tile-s {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+/* Android 16 标志性 Segmented Linear Progress Indicator（独立圆头分段 + 4px 间距） */
+.ros-asym-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  height: 12px;
+  border-radius: 999px;
+  background: transparent;
+}
+.ros-asym-seg {
+  height: 100%;
+  border-radius: 999px;
+  min-width: 10px;
+  transition: flex 0.28s ease;
+}
+.ros-asym-seg-elite {
+  background: #34d399;
+}
+.ros-asym-seg-challenger {
+  background: #60a5fa;
+}
+.ros-asym-seg-probation {
+  background: #fbbf24;
+}
+html[data-theme="light"] .ros-asym-seg-elite { background: #10b981; }
+html[data-theme="light"] .ros-asym-seg-challenger { background: #2563eb; }
+html[data-theme="light"] .ros-asym-seg-probation { background: #f59e0b; }
+
+.ros-asym-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  border-radius: 20px;
+  border: none;
+  background: var(--m3-set-field);
+  padding: 4px 6px;
+}
+.ros-asym-table {
+  width: 100%;
+  table-layout: auto;
+  font-size: 12.2px;
+}
+.ros-asym-table th {
+  white-space: nowrap;
+  background: transparent;
+  padding: 10px 12px;
+  font-size: 11px;
+  color: var(--muted);
+  border-bottom: 1px solid var(--divider);
+}
+.ros-asym-table td {
+  padding: 11px 12px;
+  overflow: visible;
+  text-overflow: clip;
+  vertical-align: middle;
+  border-bottom: 1px solid var(--divider);
+}
+.ros-asym-name-cell {
+  min-width: 170px;
+  white-space: normal;
+}
+.ros-asym-tier-cell {
+  white-space: nowrap;
+}
+.ros-asym-sub {
+  font-size: 11px;
+  color: var(--muted);
+  margin-top: 2px;
+}
+.ros-asym-reason {
+  min-width: 200px;
+  max-width: 300px;
+  text-align: left;
+  font-size: 11.8px;
+  color: var(--muted);
+  line-height: 1.45;
+  white-space: normal;
+}
+.ros-asym-acts {
+  white-space: nowrap;
+}
+.ros-asym-acts-flex {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  flex-wrap: nowrap;
+}
+/* M3 Filled Tonal Pill Buttons（无硬边框，靠柔和 Tonal 底色与高对比文字区分） */
+.ros-asym-act-btn {
+  display: inline-flex;
+  align-items: center;
+  padding: 6px 13px;
+  border-radius: 999px;
+  border: none;
+  background: var(--m3-tonal-surface);
+  color: var(--ink);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.16s ease, transform 0.12s ease;
+}
+.ros-asym-act-btn:hover {
+  background: var(--m3-tonal-hover);
+  transform: translateY(-1px);
+}
+.ros-asym-act-btn.is-elite {
+  background: var(--gain-bg);
+  color: var(--gain);
+}
+.ros-asym-act-btn.is-prune {
+  background: var(--loss-bg);
+  color: var(--loss);
+}
+.ros-asym-act-btn.is-revive {
+  background: var(--brand-bg);
+  color: var(--brand);
+}
+.ros-asym-row-pruned td {
+  opacity: 0.62;
+}
+
+/* 单因子入库前分布体检三件套（同步升级为无框 M3 Tonal 分层） */
+.ros-dist-stats-bar {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(108px, 1fr));
+  gap: 4px;
+  margin-bottom: 14px;
+}
+.ros-dist-stat-pill {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 10px 13px;
+  border-radius: 10px;
+  background: var(--m3-set-field);
+  border: none;
+}
+.ros-dist-stat-pill:first-child { border-radius: 18px 10px 10px 18px; }
+.ros-dist-stat-pill:last-child { border-radius: 10px 18px 18px 10px; }
+.ros-dist-stat-pill span {
+  font-size: 10.5px;
+  color: var(--muted);
+  font-weight: 600;
+}
+.ros-dist-stat-pill b {
+  font-family: var(--font-num);
+  font-variant-numeric: tabular-nums;
+  font-size: 14px;
+  color: var(--ink);
+}
+.ros-dist-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  gap: 12px;
+  align-items: stretch;
+}
+.ros-dist-side {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.ros-dist-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px 18px;
+  border-radius: 22px;
+  background: var(--m3-set-field);
+  border: none;
+}
+.ros-dist-card-hd {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink);
+}
+.ros-h-160 {
+  height: 160px;
+}
+.ros-dist-psi-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.ros-psi-head-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+.ros-psi-k {
+  display: block;
+  font-size: 10.5px;
+  color: var(--muted);
+}
+.ros-psi-big {
+  font-family: var(--font-num);
+  font-size: 22px;
+  font-weight: 700;
+  color: var(--ink);
+}
+.ros-psi-big.pos { color: var(--gain); }
+.ros-psi-big.neg { color: var(--loss); }
+.ros-psi-sub {
+  font-family: var(--font-num);
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink-2);
+}
+.ros-psi-segs {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ros-psi-seg-row {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr) 52px;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+}
+.ros-psi-seg-lbl {
+  color: var(--muted);
+  font-weight: 600;
+}
+.ros-psi-seg-track {
+  height: 8px;
+  border-radius: 999px;
+  background: var(--m3-set-card);
+  overflow: hidden;
+}
+.ros-psi-seg-fill {
+  height: 100%;
+  border-radius: 999px;
+}
+.ros-psi-seg-fill.is-good { background: var(--gain); }
+.ros-psi-seg-fill.is-warn { background: var(--warn); }
+.ros-psi-seg-fill.is-bad { background: var(--loss); }
+.ros-psi-seg-val {
+  text-align: right;
+  font-family: var(--font-num);
+  color: var(--ink-2);
+}
+.ros-dist-cadence {
+  font-size: 11.8px;
+  color: var(--muted);
+  line-height: 1.45;
+}
+
+@media (max-width: 1100px) {
+  .ros-m3-ctrl-group {
+    grid-template-columns: 1fr;
+  }
+  .ros-m3-ctrl-tile:first-child { border-radius: 20px 20px 8px 8px; }
+  .ros-m3-ctrl-tile:last-child { border-radius: 8px 8px 20px 20px; }
+  .ros-m3-metric-tiles {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .ros-m3-tile:first-child,
+  .ros-m3-tile:last-child {
+    border-radius: 14px;
+  }
+}
+@media (max-width: 980px) {
+  .ros-plain-brief-list,
+  .ros-dist-grid {
+    grid-template-columns: 1fr;
+  }
+  .ros-plain-brief-item:nth-child(n) {
+    border-radius: 14px;
+  }
+}
+
+/* ==================== 市场体制页 (#rosPane-regime) 纯血统 Android 16 Material You 大装修 ==================== */
+#rosPane-regime .ros-section-card {
+  border-radius: 28px;
+  border: none;
+  background: var(--m3-set-card);
+  padding: 22px 24px;
+}
+#rosPane-regime .ros-two-col {
+  align-items: stretch;
+  gap: 16px;
+}
+#rosPane-regime .ros-canvas-wrap {
+  margin-top: 14px;
+  border-radius: 22px;
+  border: none;
+  overflow: hidden;
+  background: var(--m3-set-field);
+}
+#rosPane-regime .ros-regime-cards {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 6px;
+}
+.ros-m3-rc-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 18px;
+  border-radius: 12px;
+  border: none;
+  background: var(--m3-set-field);
+  transition: background-color 0.16s ease, transform 0.14s ease;
+}
+.ros-m3-rc-card:first-child { border-radius: 22px 12px 12px 22px; }
+.ros-m3-rc-card:last-child { border-radius: 12px 22px 22px 12px; }
+.ros-m3-rc-card:hover {
+  background: var(--m3-tonal-surface);
+}
+.ros-m3-rc-card.is-current {
+  background: rgba(59, 130, 246, 0.14);
+}
+html[data-theme="light"] .ros-m3-rc-card.is-current {
+  background: rgba(0, 113, 227, 0.10);
+}
+.ros-m3-rc-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.ros-m3-rc-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.ros-m3-rc-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.ros-m3-rc-name {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--ink);
+  letter-spacing: -0.015em;
+}
+.ros-m3-now-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--brand);
+  color: #ffffff;
+  font-family: var(--font-num);
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.ros-m3-rc-share {
+  font-family: var(--font-num);
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--ink-2);
+}
+.ros-m3-rc-bar-track {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--m3-set-card);
+  overflow: hidden;
+}
+.ros-m3-rc-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+}
+.ros-m3-rc-metrics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 12px;
+}
+.ros-m3-rc-kv {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.ros-m3-rc-kv span {
+  font-size: 11px;
+  color: var(--muted);
+}
+.ros-m3-rc-kv b {
+  font-family: var(--font-num);
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink);
+}
+.ros-m3-rc-kv b.pos { color: var(--gain); }
+.ros-m3-rc-kv b.neg { color: var(--loss); }
+
+/* 左下：Android 16 现代圆角热力方块矩阵（零荧光蓝直角表） */
+.ros-m3-heatmap {
+  display: grid;
+  gap: 6px;
+  margin-top: 6px;
+  align-items: center;
+}
+.ros-m3-hm-corner {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  padding: 6px 8px;
+}
+.ros-m3-hm-col-hd,
+.ros-m3-hm-row-hd {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-2);
+  padding: 6px 8px;
+  white-space: nowrap;
+}
+.ros-m3-hm-col-hd {
+  justify-content: center;
+}
+.ros-m3-hm-cell {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 46px;
+  border-radius: 14px;
+  font-family: var(--font-num);
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+  font-weight: 700;
+  transition: transform 0.14s ease, filter 0.14s ease;
+}
+.ros-m3-hm-cell:hover {
+  transform: scale(1.03);
+}
+.ros-m3-hm-cell.is-min {
+  background: var(--m3-set-field);
+  color: var(--muted);
+}
+.ros-m3-hm-cell.is-low {
+  background: rgba(96, 165, 250, 0.13);
+  color: var(--ink);
+}
+.ros-m3-hm-cell.is-mid {
+  background: rgba(59, 130, 246, 0.28);
+  color: var(--ink);
+}
+.ros-m3-hm-cell.is-hi {
+  background: rgba(59, 130, 246, 0.42);
+  color: #eff6ff;
+}
+html[data-theme="light"] .ros-m3-hm-cell.is-hi {
+  background: #dbeafe;
+  color: #1e3a8a;
+}
+html[data-theme="light"] .ros-m3-hm-cell.is-mid {
+  background: #e8f1fe;
+  color: #1d4ed8;
+}
+
+/* 右下：Android 16 分组圆角行卡策略盈亏拆账 */
+.ros-m3-split-cap {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  margin-bottom: 10px;
+}
+.ros-m3-split-hd {
+  display: grid;
+  grid-template-columns: minmax(126px, 1.4fr) repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  padding: 0 14px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  text-align: right;
+}
+.ros-m3-split-hd span:first-child {
+  text-align: left;
+}
+.ros-m3-split-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.ros-m3-split-row {
+  display: grid;
+  grid-template-columns: minmax(126px, 1.4fr) repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  align-items: center;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--m3-set-field);
+}
+.ros-m3-split-row:first-child { border-radius: 18px 18px 10px 10px; }
+.ros-m3-split-row:last-child { border-radius: 10px 10px 18px 18px; }
+.ros-m3-split-reg {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.ros-m3-split-reg b {
+  display: block;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink);
+}
+.ros-m3-split-reg small {
+  display: block;
+  font-size: 10.5px;
+  color: var(--muted);
+  margin-top: 1px;
+}
+.ros-m3-split-num {
+  text-align: right;
+  font-family: var(--font-num);
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink);
+}
+.ros-m3-split-num.pos { color: var(--gain); }
+.ros-m3-split-num.neg { color: var(--loss); }
+.ros-m3-split-wr {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+}
+.ros-m3-split-wr b {
+  font-family: var(--font-num);
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--ink);
+}
+.ros-m3-wr-track {
+  width: 56px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--m3-set-card);
+  overflow: hidden;
+}
+.ros-m3-wr-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--brand);
+}
+
+@media (max-width: 1100px) {
+  #rosPane-regime .ros-regime-cards {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .ros-m3-rc-card:first-child,
+  .ros-m3-rc-card:last-child {
+    border-radius: 16px;
+  }
+}
+
+/* ==================== 零空洞信息填充 & 零省略号截断加固 (Android 16 Material You) ==================== */
+/* 图 1：体制转移矩阵底部 3 格粘性与变盘结论条 */
+.ros-m3-hm-insights,
+.ros-m3-cta-foot {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  margin-top: 12px;
+}
+.ros-m3-hm-ins {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--m3-set-field);
+}
+.ros-m3-hm-ins:first-child { border-radius: 16px 10px 10px 16px; }
+.ros-m3-hm-ins:last-child { border-radius: 10px 16px 16px 10px; }
+.ros-m3-hm-ins span {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.ros-m3-hm-ins b {
+  font-family: var(--font-num);
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink);
+}
+.ros-m3-hm-ins b.pos { color: var(--gain); }
+.ros-m3-hm-ins b.neg { color: var(--loss); }
+
+/* 图 2：策略与 CTA 左右双对照表彻底零省略号截断 + 修复说明文字首字贴边 + 等高对齐 */
+#rosPane-cta .ros-two-col {
+  align-items: stretch;
+}
+#rosPane-cta .ros-two-col > .card {
+  display: flex;
+  flex-direction: column;
+}
+.ros-m3-cta-note {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted);
+  padding: 0 2px;
+  margin-bottom: 12px;
+}
+.ros-m3-cta-tbl-wrap {
+  width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  border-radius: 20px;
+  background: var(--m3-set-field);
+  padding: 0;
+  flex: 1;
+}
+.ros-m3-cta-tbl {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  border-radius: 20px;
+  overflow: hidden;
+  table-layout: auto;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.ros-m3-cta-tbl thead th {
+  background: var(--m3-tonal-surface);
+}
+.ros-m3-cta-tbl thead tr:first-child th:first-child {
+  border-top-left-radius: 20px;
+  padding-left: 16px;
+}
+.ros-m3-cta-tbl thead tr:first-child th:last-child {
+  border-top-right-radius: 20px;
+  padding-right: 16px;
+}
+.ros-m3-cta-tbl tbody tr:last-child td:first-child {
+  border-bottom-left-radius: 20px;
+}
+.ros-m3-cta-tbl tbody tr:last-child td:last-child {
+  border-bottom-right-radius: 20px;
+}
+.ros-m3-cta-tbl tbody td:first-child {
+  padding-left: 16px;
+}
+.ros-m3-cta-tbl tbody td:last-child {
+  padding-right: 16px;
+}
+.ros-m3-cta-tbl tbody tr:nth-child(even) td {
+  background: rgba(15, 23, 42, 0.14);
+}
+html[data-theme="light"] .ros-m3-cta-tbl tbody tr:nth-child(even) td {
+  background: rgba(15, 23, 42, 0.03);
+}
+.ros-m3-cta-tbl th {
+  white-space: nowrap;
+  text-align: right;
+  padding: 9px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  border-bottom: 1px solid var(--divider);
+  overflow: visible;
+  text-overflow: clip;
+}
+.ros-m3-cta-tbl th:first-child {
+  text-align: left;
+}
+.ros-m3-cta-tbl td {
+  padding: 10px 8px;
+  text-align: right;
+  font-family: var(--font-num);
+  font-weight: 600;
+  color: var(--ink-2);
+  border-bottom: 1px solid var(--divider);
+  white-space: nowrap;
+  overflow: visible;
+  text-overflow: clip;
+}
+.ros-m3-cta-tbl tbody tr:last-child td {
+  border-bottom: none;
+}
+.ros-m3-cta-tbl td.pos { color: var(--gain); }
+.ros-m3-cta-tbl td.neg { color: var(--loss); }
+.ros-m3-cta-tbl td.ros-m3-cta-name {
+  text-align: left;
+  font-family: var(--font-ui);
+  white-space: normal;
+  min-width: 128px;
+  line-height: 1.35;
+}
+.ros-m3-cta-tbl td.ros-m3-cta-name b {
+  display: block;
+  font-size: 12.2px;
+  color: var(--ink);
+}
+.ros-m3-cta-tbl td.ros-m3-cta-name small {
+  display: block;
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--muted);
+  margin-top: 1px;
+}
+
+/* 图 3：直方图卡片底部塞满完整分位阶梯 + 形态与尺度诊断双卡（与右侧双卡 100% 齐平零空白） */
+.ros-dist-hist-card {
+  justify-content: space-between;
+}
+.ros-dist-hist-footer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 6px;
+}
+.ros-dist-qstrip {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 4px;
+}
+.ros-dist-qcell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--m3-set-card);
+}
+.ros-dist-qcell:first-child { border-radius: 14px 10px 10px 14px; }
+.ros-dist-qcell:last-child { border-radius: 10px 14px 14px 10px; }
+.ros-dist-qcell span {
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.ros-dist-qcell b {
+  font-family: var(--font-num);
+  font-variant-numeric: tabular-nums;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--ink);
+}
+.ros-dist-diag-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+.ros-dist-diag-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 14px;
+  border-radius: 16px;
+  background: var(--m3-set-card);
+}
+.ros-dist-diag-k {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--muted);
+}
+.ros-dist-diag-v {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink);
+}
+.ros-dist-diag-v.pos { color: var(--gain); }
+.ros-dist-diag-v.neg { color: var(--loss); }
+.ros-dist-diag-s {
+  font-size: 11.5px;
+  line-height: 1.48;
+  color: var(--muted);
+}
+
+@media (max-width: 980px) {
+  .ros-m3-hm-insights,
+  .ros-m3-cta-foot,
+  .ros-dist-diag-row {
+    grid-template-columns: 1fr;
+  }
+  .ros-dist-qstrip {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+/* ==================== 全站根治：严禁圆角削字 & 严禁表格文字/表头省略截断 ==================== */
+/* 1) 已经采用纯血统 M3 内层圆角卡片/表格的容器，剥离外层多余 .ros-table-wrap 灰底与圆角裁切 */
+html:not([data-ui-style="classic"]) #rosRegimeTransBox.ros-table-wrap,
+html:not([data-ui-style="classic"]) #rosRegimeSplitTable.ros-table-wrap,
+html:not([data-ui-style="classic"]) #rosThreeTierBox.ros-table-wrap,
+html:not([data-ui-style="classic"]) #rosBtcBenchBox.ros-table-wrap,
+html:not([data-ui-style="classic"]) #rosCtaRegimeTable.ros-table-wrap,
+#rosRegimeTransBox.ros-table-wrap,
+#rosRegimeSplitTable.ros-table-wrap,
+#rosThreeTierBox.ros-table-wrap,
+#rosBtcBenchBox.ros-table-wrap,
+#rosCtaRegimeTable.ros-table-wrap {
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  overflow: visible;
+  content-visibility: visible;
+  padding: 0;
+}
+
+/* 2) 其余全站 .ros-table-wrap / .ros-corr-wrap / .table-box 取消纵向裁切与 paint-clip 削字，确保内嵌文字远离圆角弧线 */
+.ros-table-wrap,
+.ros-corr-wrap {
+  overflow-x: auto;
+  overflow-y: visible;
+  content-visibility: visible;
+}
+.ros-table-wrap > .ros-sub-caption,
+.ros-table-wrap > .ros-muted-line,
+.ros-table-wrap > .ros-m3-split-cap,
+.ros-table-wrap > .ros-m3-cta-note,
+.ros-table-wrap > .empty,
+.ros-corr-wrap > .empty {
+  padding: 12px 16px 8px;
+  margin-bottom: 0;
+}
+#rosRegimeSplitTable > .ros-m3-split-cap,
+#rosThreeTierBox > .ros-m3-cta-note,
+#rosBtcBenchBox > .ros-m3-cta-note {
+  padding: 0 2px;
+  margin-bottom: 10px;
+}
+
+/* 3) 全站研究台及看板所有表格彻底禁止表头/单元格强截断省略号，首列自然换行、数值列完整展示 */
+.ros-table-wrap table,
+.ros-corr-wrap table,
+.ros-split-table,
+.ros-table,
+.ros-trans-table {
+  table-layout: auto;
+  width: 100%;
+}
+.ros-table-wrap th,
+.ros-table-wrap td,
+.ros-split-table th,
+.ros-split-table td,
+.ros-table th,
+.ros-table td {
+  overflow: visible;
+  text-overflow: clip;
+  line-height: 1.45;
+}
+.ros-table-wrap th:first-child,
+.ros-table-wrap td:first-child,
+.ros-split-table th:first-child,
+.ros-split-table td:first-child,
+.ros-table th:first-child,
+.ros-table td:first-child {
+  padding-left: 14px;
+  white-space: normal;
+}
+.ros-table-wrap th:last-child,
+.ros-table-wrap td:last-child,
+.ros-split-table th:last-child,
+.ros-split-table td:last-child,
+.ros-table th:last-child,
+.ros-table td:last-child {
+  padding-right: 14px;
+}
+.ros-table-wrap th,
+.ros-split-table th,
+.ros-table th {
+  white-space: nowrap;
+}
+.ros-corr-label {
+  max-width: 240px;
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  line-height: 1.35;
+}
+.table-box th,
+.table-box td,
+.table-vscroll th,
+.table-vscroll td,
+.rc-table-wrap th,
+.rc-table-wrap td {
+  overflow: visible;
+  text-overflow: clip;
+  line-height: 1.45;
+}
+.table-box th:first-child,
+.table-box td:first-child,
+.table-vscroll th:first-child,
+.table-vscroll td:first-child {
+  padding-left: 14px;
+}
+.table-box th:last-child,
+.table-box td:last-child,
+.table-vscroll th:last-child,
+.table-vscroll td:last-child {
+  padding-right: 14px;
+}
+
+/* ==================== Volume Profile 卡片区 (#rosVpCard) 呼吸间距与 Android 16 精装 ==================== */
+#rosVpCard .ros-vp-hover-strip {
+  margin-top: 16px;
+  padding: 14px 18px;
+  border-radius: 18px;
+  background: var(--m3-set-field);
+  border: none;
+  gap: 16px;
+}
+#rosVpCard #rosVpSummary.ros-mini-stats-grid {
+  margin-top: 14px;
+  gap: 10px;
+}
+#rosVpCard .ros-mini-stat {
+  padding: 13px 16px;
+  border-radius: 18px;
+  background: var(--m3-set-field);
+  border: none;
+  gap: 5px;
+}
+#rosVpCard .ros-mini-stat span {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+}
+#rosVpCard .ros-mini-stat b {
+  font-family: var(--font-num);
+  font-variant-numeric: tabular-nums;
+  font-size: 15px;
+  font-weight: 700;
+}
+#rosVpCard .ros-mini-stat b.pos { color: var(--gain); }
+#rosVpCard .ros-mini-stat b.neg { color: var(--loss); }
+
+#rosVpCard #rosVpClusters.ros-cluster-box {
+  margin-top: 14px;
+  padding: 15px 18px;
+  border-radius: 20px;
+  background: var(--m3-set-field);
+  border: none;
+}
+.ros-cluster-layout {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  flex-wrap: wrap;
+}
+.ros-cluster-main {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  flex: 1 1 360px;
+}
+#rosVpCard .ros-cluster-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--warn);
+  margin-bottom: 0;
+}
+#rosVpCard .ros-cluster-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+#rosVpCard .ros-cluster-tag {
+  font-family: var(--font-num);
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: var(--warn-bg);
+  color: var(--warn);
+  border: none;
+}
+.ros-cluster-meta {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(145px, 1fr));
+  gap: 6px;
+  flex-shrink: 0;
+}
+.ros-cluster-kpi {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 10px 14px;
+  border-radius: 14px;
+  background: var(--m3-set-card);
+}
+.ros-cluster-kpi span {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.ros-cluster-kpi b {
+  font-family: var(--font-num);
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink);
+}
+@media (max-width: 900px) {
+  .ros-cluster-meta {
+    width: 100%;
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
+/* CTA 体制分账表底部 2×2 诊断瓦片（消除右卡底部空白，与左卡完美齐平） */
+.ros-cta-reg-insights {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 12px;
+}
+.ros-cta-reg-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: var(--m3-set-field);
+}
+.ros-cta-reg-tile:nth-child(1) { border-radius: 18px 10px 10px 10px; }
+.ros-cta-reg-tile:nth-child(2) { border-radius: 10px 18px 10px 10px; }
+.ros-cta-reg-tile:nth-child(3) { border-radius: 10px 10px 10px 18px; }
+.ros-cta-reg-tile:nth-child(4) { border-radius: 10px 10px 18px 10px; }
+.ros-cta-reg-tile span {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.ros-cta-reg-tile b {
+  font-family: var(--font-num);
+  font-variant-numeric: tabular-nums;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--ink);
+}
+.ros-cta-reg-tile b.pos { color: var(--gain); }
+.ros-cta-reg-tile b.neg { color: var(--loss); }
+.ros-cta-reg-tile small {
+  font-size: 11px;
+  color: var(--muted);
+}
+.ros-cta-reg-adv {
+  font-size: 11.5px;
+  line-height: 1.48;
+  color: var(--ink-2);
+}
+@media (max-width: 900px) {
+  .ros-cta-reg-insights {
+    grid-template-columns: 1fr;
+  }
+  .ros-cta-reg-tile:nth-child(n) {
+    border-radius: 14px;
+  }
+}
+
+/* ==================== 两阶段快速回测台 (#rosPane-simulation) 纯血统 Android 16 Material You 重构 ==================== */
+.ros-sim-studio-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 22px 24px;
+  border-radius: 28px;
+  border: none;
+  background: var(--m3-set-stage);
+}
+.ros-sim-m3-block {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 18px 20px;
+  border-radius: 24px;
+  border: none;
+  background: var(--m3-set-card);
+}
+.ros-sim-step-hd {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.ros-sim-step-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.ros-sim-step-num {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  background: var(--brand-bg);
+  color: var(--brand);
+  font-family: var(--font-num);
+  font-size: 13px;
+  font-weight: 700;
+}
+.ros-sim-step-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--ink);
+  letter-spacing: -0.015em;
+}
+.ros-sim-step-sub {
+  font-size: 12px;
+  color: var(--muted);
+  margin-top: 2px;
+}
+
+/* 分类筛选胶囊组（Android 16 Filter Chips） */
+.ros-sim-cat-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 999px;
+  background: var(--m3-set-field);
+  flex-wrap: wrap;
+}
+.ros-sim-cat-pill {
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.16s ease, color 0.16s ease;
+}
+.ros-sim-cat-pill:hover {
+  color: var(--ink);
+}
+.ros-sim-cat-pill.is-active {
+  background: var(--brand);
+  color: #ffffff;
+}
+
+/* 清晰大白话因子选择卡片网格（彻底告别密密麻麻英文前缀灰药丸） */
+.ros-sim-preset-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(215px, 1fr));
+  gap: 8px;
+}
+.ros-sim-preset-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 12px 14px;
+  border-radius: 18px;
+  border: none;
+  background: var(--m3-set-field);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.16s ease, transform 0.12s ease;
+}
+.ros-sim-preset-card:hover {
+  background: var(--m3-tonal-surface);
+  transform: translateY(-1px);
+}
+.ros-sim-preset-card.is-selected {
+  background: rgba(59, 130, 246, 0.18);
+}
+html[data-theme="light"] .ros-sim-preset-card.is-selected {
+  background: rgba(0, 113, 227, 0.12);
+}
+.ros-sim-pc-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.ros-sim-pc-cat {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.ros-sim-pc-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.ros-sim-pc-check {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--brand);
+  color: #ffffff;
+  font-size: 10.5px;
+  font-weight: 700;
+}
+.ros-sim-pc-name {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink);
+  line-height: 1.3;
+}
+.ros-sim-pc-desc {
+  font-size: 11px;
+  color: var(--muted);
+  line-height: 1.4;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+/* 公式编辑与方向行 */
+.ros-sim-formula-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.ros-sim-formula-wrap {
+  flex: 1 1 380px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 14px 6px 10px;
+  border-radius: 999px;
+  background: var(--m3-set-field);
+  border: none;
+}
+.ros-sim-formula-tag {
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--m3-set-card);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.ros-sim-formula-inp {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--font-code);
+  font-size: 12.5px;
+  outline: none;
+}
+
+/* Step 2: Android 16 三格紧拼大白话交易规则卡片 */
+.ros-sim-m3-rules {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+}
+.ros-sim-rule-tile {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px;
+  border-radius: 10px;
+  background: var(--m3-set-field);
+  border: none;
+  cursor: pointer;
+}
+.ros-sim-rule-tile:first-child { border-radius: 20px 10px 10px 20px; }
+.ros-sim-rule-tile:last-child { border-radius: 10px 20px 20px 10px; }
+.ros-sim-rule-txt {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.ros-sim-rule-txt b {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink);
+}
+.ros-sim-rule-txt small {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--muted);
+}
+.ros-sim-rule-inp {
+  width: 78px;
+  height: 40px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: none;
+  background: var(--m3-set-card);
+  color: var(--ink);
+  font-family: var(--font-num);
+  font-variant-numeric: tabular-nums;
+  font-size: 14px;
+  font-weight: 700;
+  text-align: center;
+  flex-shrink: 0;
+  outline: none;
+}
+.ros-sim-rule-inp:focus {
+  box-shadow: 0 0 0 2px var(--brand);
+}
+
+/* Step 3: 回测时间窗口分段条（无硬边框，纯 M3 Segmented Group + Tonal Date Pills） */
+.ros-sim-date-block {
+  padding: 15px 20px;
+}
+.ros-sim-date-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.ros-sim-date-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.ros-sim-seg-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 4px;
+  border-radius: 999px;
+  background: var(--m3-set-field);
+}
+.ros-sim-seg-btn {
+  padding: 6px 13px;
+  border-radius: 999px;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.16s ease, color 0.16s ease;
+}
+.ros-sim-seg-btn:hover {
+  color: var(--ink);
+}
+.ros-sim-seg-btn.is-active {
+  background: var(--brand);
+  color: #ffffff;
+}
+.ros-sim-date-inputs {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ros-sim-date-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: var(--m3-set-field);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.ros-sim-date-pill input {
+  border: none;
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--font-num);
+  font-size: 12px;
+  font-weight: 600;
+  outline: none;
+}
+
+/* 微结构摩擦参数展开区同步无框 M3 化 */
+.ros-sim-studio-card .ros-sim-friction-wrap {
+  padding: 16px 18px;
+  border-radius: 22px;
+  background: var(--m3-set-card);
+  border: none;
+}
+.ros-sim-studio-card .ros-sim-field {
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: var(--m3-set-field);
+  border: none;
+}
+.ros-sim-studio-card .ros-sim-field input {
+  border: none;
+  border-radius: 999px;
+  background: var(--m3-set-card);
+  padding: 6px 12px;
+  margin-top: 4px;
+}
+
+/* 因子实验室同步升级中文色点胶囊 */
+.ros-preset-pill .ros-preset-cat {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  background: transparent;
+  padding: 0;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+@media (max-width: 1080px) {
+  .ros-sim-m3-rules {
+    grid-template-columns: 1fr;
+  }
+  .ros-sim-rule-tile:first-child { border-radius: 18px 18px 10px 10px; }
+  .ros-sim-rule-tile:last-child { border-radius: 10px 10px 18px 18px; }
+}
+
+/* ==================== Android 16 Material Symbols 单色扁平图标 & 巡航绿灯高亮 ==================== */
+.ros-flat-ico {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  vertical-align: -2px;
+  margin-right: 4px;
+}
+.ros-flat-ico svg {
+  width: 14px;
+  height: 14px;
+  display: block;
+}
+.pill .ros-flat-ico {
+  width: 13px;
+  height: 13px;
+  margin-right: 3px;
+  vertical-align: -2px;
+}
+.pill .ros-flat-ico svg {
+  width: 13px;
+  height: 13px;
+}
+
+html[data-ui-style="material"] #rosAiDispatcherCard .ros-btn-auto,
+#rosAiDispatcherCard .ros-btn-auto {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+.ros-cruise-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--muted);
+  opacity: 0.65;
+  flex-shrink: 0;
+  transition: background-color 0.2s ease, box-shadow 0.2s ease, opacity 0.2s ease;
+}
+html[data-ui-style="material"] #rosAiDispatcherCard .ros-btn-auto.is-active-auto,
+#rosAiDispatcherCard .ros-btn-auto.is-active-auto {
+  background: rgba(34, 197, 94, 0.16);
+  color: #4ade80;
+  border: none;
+  font-weight: 600;
+}
+html[data-theme="light"][data-ui-style="material"] #rosAiDispatcherCard .ros-btn-auto.is-active-auto,
+html[data-theme="light"] #rosAiDispatcherCard .ros-btn-auto.is-active-auto {
+  background: rgba(22, 163, 74, 0.14);
+  color: #15803d;
+}
+#rosAiDispatcherCard .ros-btn-auto.is-active-auto .ros-cruise-dot {
+  background: #22c55e;
+  opacity: 1;
+  box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.28);
+}
+html[data-theme="light"] #rosAiDispatcherCard .ros-btn-auto.is-active-auto .ros-cruise-dot {
+  background: #16a34a;
+  box-shadow: 0 0 0 3px rgba(22, 163, 74, 0.22);
+}
+
+/* ==================== 全站胶囊分段选框同心全圆角根治 (消灭外圆内方) ==================== */
+html[data-ui-style="material"] .seg,
+html[data-ui-style="material"] #partitionPredictionView .seg,
+html[data-ui-style="material"] #partitionCryptoLogsView .seg,
+html[data-ui-style="material"] .tt-seg-inline,
+html[data-ui-style="material"] .tt-seg-2 {
+  border-radius: 999px;
+  padding: 4px;
+  gap: 3px;
+  border: none;
+  background: var(--m3-set-field);
+}
+html[data-ui-style="material"] .seg button,
+html[data-ui-style="material"] #partitionPredictionView .seg button,
+html[data-ui-style="material"] #partitionCryptoLogsView .seg button,
+html[data-ui-style="material"] .tt-seg-inline button,
+html[data-ui-style="material"] .tt-seg-2 button {
+  border-radius: 999px;
+  padding: 6px 14px;
+  border: none;
+  transition: background-color 0.16s ease, color 0.16s ease;
+}
+html[data-ui-style="material"] .seg button.active,
+html[data-ui-style="material"] #partitionPredictionView .seg button.active,
+html[data-ui-style="material"] #partitionCryptoLogsView .seg button.active,
+html[data-ui-style="material"] .tt-seg-inline button.active,
+html[data-ui-style="material"] .tt-seg-2 button.active {
+  border-radius: 999px;
+  background: var(--m3-set-card-hover);
+  color: var(--ink);
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.18);
+}
+html[data-theme="light"][data-ui-style="material"] .seg button.active,
+html[data-theme="light"][data-ui-style="material"] #partitionPredictionView .seg button.active,
+html[data-theme="light"][data-ui-style="material"] #partitionCryptoLogsView .seg button.active,
+html[data-theme="light"][data-ui-style="material"] .tt-seg-inline button.active,
+html[data-theme="light"][data-ui-style="material"] .tt-seg-2 button.active {
+  background: #ffffff;
+  color: var(--ink);
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.08);
+}
+
+/* ==================== 预测市场 & 加密复盘日志：Android 16 Material You 四分区工作台 ==================== */
+.pred-m3-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.pred-m3-top-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.pred-m3-top-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+#partitionPredictionView .pred-m3-top-right .pill,
+#partitionPredictionView .pred-m3-top-right .ros-status-chip {
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 999px;
+  border: none;
+  font-size: 12.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+}
+#partitionPredictionView .pred-auto-pill {
+  height: 36px;
+  padding: 0 5px 0 14px;
+  gap: 9px;
+  border-radius: 999px;
+  border: none;
+  background: var(--m3-set-card);
+  color: var(--ink-2);
+  font-size: 12.5px;
+  font-weight: 600;
+  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.14);
+}
+#partitionPredictionView .pred-auto-pill.running {
+  border: none;
+  background: rgba(34, 197, 94, 0.15);
+  color: #4ade80;
+}
+html[data-theme="light"] #partitionPredictionView .pred-auto-pill.running {
+  background: rgba(22, 163, 74, 0.13);
+  color: #15803d;
+}
+#partitionPredictionView .pred-auto-pill.halted {
+  border: none;
+  background: rgba(239, 68, 68, 0.16);
+  color: #f87171;
+}
+#partitionPredictionView .pred-auto-btn {
+  height: 26px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: none;
+  background: rgba(255, 255, 255, 0.10);
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 600;
+}
+#partitionPredictionView .pred-auto-pill.running .pred-auto-btn {
+  border: none;
+  background: rgba(34, 197, 94, 0.22);
+  color: #86efac;
+}
+#partitionPredictionView .pred-auto-pill.running .pred-auto-btn:hover {
+  background: rgba(34, 197, 94, 0.34);
+  color: #dcfce7;
+}
+html[data-theme="light"] #partitionPredictionView .pred-auto-pill.running .pred-auto-btn {
+  background: rgba(22, 163, 74, 0.16);
+  color: #166534;
+}
+
+.pred-m3-kpi-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+.pred-m3-kpi-tile {
+  padding: 20px 22px;
+  background: var(--m3-set-stage);
+  border: none;
+  border-radius: 26px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 132px;
+  box-shadow: 0 6px 22px rgba(15, 23, 42, 0.16);
+  transition: background-color 0.18s ease, transform 0.18s ease;
+}
+.pred-m3-kpi-tile:hover {
+  background: var(--m3-set-card-hover);
+}
+html[data-theme="light"] .pred-m3-kpi-tile {
+  background: var(--m3-set-stage);
+  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.06);
+}
+.pred-m3-kpi-tile .kpi-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--muted);
+}
+.pred-m3-kpi-tile .kpi-top .pill {
+  border-radius: 999px;
+  padding: 3px 10px;
+  font-size: 11.5px;
+  border: none;
+}
+.pred-m3-kpi-tile .kpi-num {
+  font-size: 27px;
+  font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.pred-m3-kpi-tile .kpi-foot {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+.pred-m3-kpi-tile .pred-gate-track {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--m3-set-field);
+  overflow: hidden;
+  margin: 2px 0;
+}
+.pred-m3-kpi-tile .pred-gate-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: #34d399;
+}
+.pred-m3-pane {
+  display: none;
+  flex-direction: column;
+  gap: 14px;
+}
+.pred-m3-pane.active {
+  display: flex;
+}
+.pred-m3-card,
+.pred-m3-toolbar-card {
+  padding: 20px 22px;
+  border-radius: 26px;
+  border: none;
+  background: var(--m3-set-stage);
+}
+.pred-m3-card .table-box,
+.pred-m3-card .pred-table-wrap,
+.pred-m3-card table {
+  border-radius: 18px;
+  overflow: hidden;
+}
+#partitionPredictionView .pred-event-card {
+  border-radius: 22px;
+  border: none;
+  background: var(--m3-set-card);
+  padding: 16px 18px;
+}
+#partitionPredictionView .pred-event-card.is-actionable {
+  background: var(--m3-set-card-hover);
+  box-shadow: inset 0 0 0 1px var(--gain-bd);
+}
+#partitionPredictionView .pred-bet-btn {
+  border-radius: 999px;
+}
+#partitionPredictionView .pred-search-input {
+  border-radius: 999px;
+  border: none;
+  background: var(--m3-set-field);
+}
+.pred-m3-summary-filler {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 14px;
+}
+.pred-m3-filler-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.pred-m3-filler-cell {
+  padding: 11px 14px;
+  border-radius: 16px;
+  background: var(--m3-set-field);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.pred-m3-filler-cell span {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.pred-m3-filler-cell b {
+  font-size: 14px;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.pred-m3-gate-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.pred-m3-gate-tile {
+  padding: 16px 20px;
+  border-radius: 20px;
+  background: var(--sub-bg);
+  border: 1px solid var(--border-strong);
+  border-left: 4px solid var(--brand);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  transition: background-color 0.18s ease, border-color 0.18s ease;
+}
+.pred-m3-gate-tile.tone-gain {
+  border-left-color: var(--gain);
+}
+.pred-m3-gate-tile.tone-info {
+  border-left-color: var(--brand);
+}
+.pred-m3-gate-tile.tone-warn {
+  border-left-color: var(--warn);
+}
+.pred-m3-gate-k {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-2);
+  letter-spacing: 0.01em;
+}
+.pred-m3-gate-v {
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.3;
+}
+.pred-m3-gate-s {
+  font-size: 12.5px;
+  color: var(--muted);
+  line-height: 1.45;
+}
+.pred-pillar-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.pred-pillar-sig-bar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px 18px;
+  padding: 13px 18px;
+  border-radius: 16px;
+  background: var(--sub-bg);
+  border: 1px solid var(--border-strong);
+  font-size: 12.5px;
+  color: var(--ink-2);
+}
+.pred-pillar-sig-bar b {
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.pred-pillar-table-box {
+  border-radius: 18px;
+  overflow: hidden;
+  border: 1px solid var(--border-strong);
+  background: var(--sub-bg);
+}
+.pred-pillar-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+.pred-pillar-table th {
+  text-align: left;
+  padding: 11px 15px;
+  background: var(--th-bg);
+  color: var(--ink-2);
+  font-weight: 600;
+  font-size: 11.5px;
+}
+.pred-pillar-table td {
+  padding: 12px 15px;
+  border-top: 1px solid var(--divider);
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.pred-pillar-table tbody tr:hover {
+  background: var(--row-hover);
+}
+.pred-m3-empty-card {
+  padding: 26px 20px;
+  border-radius: 20px;
+  background: var(--m3-set-card);
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.pred-m3-empty-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.pred-m3-empty-sub {
+  font-size: 12.5px;
+  color: var(--muted);
+}
+@media (max-width: 1080px) {
+  .pred-m3-kpi-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .pred-m3-kpi-tile,
+  .pred-m3-kpi-tile:first-child,
+  .pred-m3-kpi-tile:last-child {
+    border-radius: 18px;
+  }
+  .pred-m3-gate-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* ==================== 设置中心大换血：高对比度输入框根治 + 设置总览 Hub + 关联跳链 + 硬件压测卡 ==================== */
+#settingsDrawer .devp-row {
+  background: var(--m3-set-card);
+  border: none;
+  border-radius: 20px;
+  padding: 14px 18px;
+  gap: 16px;
+}
+#settingsDrawer .devp-ctrl {
+  min-width: 152px;
+  flex-shrink: 0;
+}
+#settingsDrawer .srow-input,
+#settingsDrawer .cfg-input,
+#settingsDrawer .cfg-select,
+#settingsDrawer .ah-input,
+#settingsDrawer .ah-select,
+#settingsDrawer input.devp-field {
+  height: 40px;
+  padding: 0 14px;
+  border-radius: 14px;
+  background: #0b111d;
+  border: 1.5px solid rgba(148, 163, 184, 0.34);
+  color: #f8fafc;
+  font-size: 13.5px;
+  font-weight: 600;
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.32);
+  transition: border-color 0.16s ease, background-color 0.16s ease, box-shadow 0.16s ease;
+}
+#settingsDrawer .srow-input:hover,
+#settingsDrawer .cfg-input:hover,
+#settingsDrawer .ah-input:hover,
+#settingsDrawer input.devp-field:hover {
+  border-color: rgba(125, 211, 252, 0.58);
+  background: #0f1726;
+}
+#settingsDrawer .srow-input:focus,
+#settingsDrawer .cfg-input:focus,
+#settingsDrawer .ah-input:focus,
+#settingsDrawer input.devp-field:focus {
+  border-color: var(--brand);
+  background: #0d1627;
+  box-shadow: 0 0 0 3px var(--brand-bg);
+}
+html[data-theme="light"] #settingsDrawer .srow-input,
+html[data-theme="light"] #settingsDrawer .cfg-input,
+html[data-theme="light"] #settingsDrawer .cfg-select,
+html[data-theme="light"] #settingsDrawer .ah-input,
+html[data-theme="light"] #settingsDrawer .ah-select,
+html[data-theme="light"] #settingsDrawer input.devp-field {
+  background: #ffffff;
+  border: 1.5px solid rgba(15, 23, 42, 0.22);
+  color: #0f172a;
+  box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.05);
+}
+html[data-theme="light"] #settingsDrawer .srow-input:hover,
+html[data-theme="light"] #settingsDrawer .cfg-input:hover,
+html[data-theme="light"] #settingsDrawer .ah-input:hover,
+html[data-theme="light"] #settingsDrawer input.devp-field:hover {
+  border-color: rgba(0, 113, 227, 0.52);
+  background: #f8fbff;
+}
+#settingsDrawer .ah-textarea,
+#settingsDrawer .dev-json-editor {
+  background: #0b111d;
+  border: 1.5px solid rgba(148, 163, 184, 0.30);
+  color: #e2e8f0;
+}
+html[data-theme="light"] #settingsDrawer .ah-textarea,
+html[data-theme="light"] #settingsDrawer .dev-json-editor {
+  background: #ffffff;
+  border: 1.5px solid rgba(15, 23, 42, 0.20);
+  color: #0f172a;
+}
+
+/* 设置总览 Hub（大页面首屏 2x2 四阶段配置健康地图） */
+.set-hub-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-bottom: 22px;
+}
+.set-hub-head > div:first-child {
+  flex: 1;
+  min-width: 320px;
+}
+.set-hub-head .sstage-sub {
+  margin-bottom: 0;
+}
+.set-hub-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+.set-hub-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+.set-hub-card {
+  padding: 20px 22px;
+  border-radius: 24px;
+  background: var(--m3-set-card);
+  border: none;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 14px;
+  box-shadow: 0 4px 18px rgba(15, 23, 42, 0.12);
+}
+html[data-theme="light"] .set-hub-card {
+  box-shadow: 0 3px 14px rgba(15, 23, 42, 0.05);
+}
+.set-hub-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.set-hub-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.set-hub-step {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  background: var(--brand-bg);
+  color: var(--brand);
+  font-size: 12px;
+  font-weight: 700;
+  font-family: var(--font-num);
+  flex-shrink: 0;
+}
+.set-hub-card-top h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--ink);
+}
+.set-hub-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.set-hub-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border-radius: 14px;
+  background: var(--m3-set-field);
+  font-size: 12.5px;
+}
+.set-hub-row span {
+  color: var(--muted);
+  flex-shrink: 0;
+}
+.set-hub-row b {
+  color: var(--ink);
+  font-weight: 600;
+  text-align: right;
+  word-break: break-word;
+}
+.set-hub-links {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* 跨设置关联跳链条 */
+.m3-related-bar {
+  margin-top: 20px;
+  padding: 14px 18px;
+  border-radius: 20px;
+  background: var(--m3-set-card);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.m3-related-lbl {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--muted);
+  margin-right: 4px;
+}
+.m3-related-chip {
+  height: 32px;
+  padding: 0 14px;
+  border-radius: 999px;
+  border: none;
+  background: var(--m3-set-field);
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+.m3-related-chip:hover {
+  background: var(--brand-bg);
+  color: var(--brand);
+}
+
+/* 硬件压测 4 格实测指标卡 */
+.hw-bench-loading {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  border-radius: 14px;
+  background: var(--m3-set-field);
+  color: var(--ink);
+  font-size: 12.5px;
+  margin-top: 6px;
+}
+.hw-bench-err {
+  padding: 10px 14px;
+  border-radius: 14px;
+  background: var(--loss-bg);
+  color: var(--loss);
+  font-size: 12.5px;
+  margin-top: 6px;
+}
+.hw-bench-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 10px;
+}
+.hw-bench-tile {
+  padding: 13px 16px;
+  border-radius: 18px;
+  background: var(--m3-set-field);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.hw-bench-k {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.hw-bench-v {
+  font-size: 17px;
+  font-weight: 700;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.hw-bench-tile.tone-gain .hw-bench-v {
+  color: var(--gain);
+}
+.hw-bench-s {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+@media (max-width: 980px) {
+  .set-hub-grid,
+  .hw-bench-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* ==================== TradingView 双内核容器（Lightweight v5 + BYOL 专业版）与量化图浮层 ==================== */
+.tv-lwc-host,
+.tv-adv-host {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-height: 360px;
+  border-radius: 16px;
+  overflow: hidden;
+}
+/* 彻底隔离全局 table/th/td 样式，防止污染 Lightweight Charts 内部 table 布局导致左侧空块与右轴/底轴裁切 */
+.tv-lwc-host table {
+  width: auto;
+  table-layout: auto;
+  border-collapse: separate;
+  border-spacing: 0;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+}
+.tv-lwc-host tbody tr,
+.tv-lwc-host tbody tr:nth-child(even),
+.tv-lwc-host tbody tr:hover {
+  background: transparent;
+}
+.tv-lwc-host th,
+.tv-lwc-host td,
+.tv-lwc-host tbody tr:last-child td {
+  padding: 0;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  overflow: visible;
+  text-overflow: clip;
+  vertical-align: top;
+}
+.kline-stage-box .tv-lwc-host,
+.kline-stage-box .tv-adv-host {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  border-radius: 0;
+}
+.tv-sub-badge {
+  position: absolute;
+  left: 12px;
+  bottom: 116px;
+  z-index: 4;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  color: #94a3b8;
+  font-family: var(--font-code);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  pointer-events: none;
+  backdrop-filter: blur(8px);
+}
+html[data-theme="light"] .tv-sub-badge {
+  background: rgba(255, 255, 255, 0.86);
+  border-color: rgba(15, 23, 42, 0.10);
+  color: #475569;
+}
+.tt-canvas-host-price.tt-tv-unified {
+  height: 556px;
+  min-height: 520px;
+}
+.tt-tv-lwc-host,
+.tt-tv-adv-host {
+  height: 100%;
+  min-height: 520px;
+}
+.ros-regime-lwc-host {
+  height: 100%;
+  min-height: 290px;
+  border-radius: 16px;
+}
+.ros-regime-lwc-hud {
+  position: absolute;
+  top: 8px;
+  left: 12px;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.78);
+  color: #e2e8f0;
+  font-size: 11.5px;
+  pointer-events: none;
+  backdrop-filter: blur(8px);
+}
+html[data-theme="light"] .ros-regime-lwc-hud {
+  background: rgba(255, 255, 255, 0.88);
+  color: #0f172a;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.08);
+}
+.ros-chart-tip {
+  position: absolute;
+  z-index: 12;
+  pointer-events: none;
+  padding: 8px 11px;
+  border-radius: 12px;
+  background: rgba(15, 23, 42, 0.92);
+  color: #e2e8f0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  box-shadow: 0 8px 22px rgba(2, 6, 23, 0.36);
+  white-space: nowrap;
+}
+html[data-theme="light"] .ros-chart-tip {
+  background: rgba(255, 255, 255, 0.96);
+  color: #0f172a;
+  border: 1px solid rgba(15, 23, 42, 0.12);
+  box-shadow: 0 8px 22px rgba(15, 23, 42, 0.12);
+}
+.ros-chart-tip .ros-tip-h {
+  font-weight: 700;
+  margin-bottom: 2px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.ros-chart-tip .ros-tip-oos {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(59, 130, 246, 0.22);
+  color: #60a5fa;
+  font-size: 10px;
+}
+.tv-byol-status-box {
+  margin-top: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.tv-byol-badges {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.tv-byol-desc {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+.tv-byol-path {
+  display: inline-block;
+  padding: 5px 10px;
+  border-radius: 10px;
+  background: var(--m3-set-field);
+  color: var(--ink);
+  font-family: var(--font-code);
+  font-size: 11.5px;
+  word-break: break-all;
+  user-select: all;
+}
+
+/* ============================================================================
+   Lumen OS · Material You M3 Expressive Motion System
+   ============================================================================ */
+:root {
+  --ease-m3-spring: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-m3-decel: cubic-bezier(0.05, 0.7, 0.1, 1);
+  --ease-m3-press: cubic-bezier(0.2, 0, 0, 1);
+}
+
+@keyframes pqViewEnter {
+  0% {
+    opacity: 0;
+    transform: translateY(10px) scale(0.994);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes pqHeroItemIn {
+  0% {
+    opacity: 0;
+    transform: translateY(16px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes pqQuoteSwapIn {
+  0% {
+    opacity: 0;
+    transform: translateY(10px);
+    filter: blur(2px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+    filter: blur(0);
+  }
+}
+
+@keyframes pqHeroBadgeSheen {
+  0%, 72% { transform: translateX(-140%) skewX(-22deg); opacity: 0; }
+  80% { opacity: 0.45; }
+  100% { transform: translateX(260%) skewX(-22deg); opacity: 0; }
+}
+
+@keyframes pqLiveDotHalo {
+  0% { box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.48); }
+  70% { box-shadow: 0 0 0 7px rgba(34, 197, 94, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(34, 197, 94, 0); }
+}
+
+@keyframes pqPrismRingCw {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes pqPrismRingCcw {
+  to { transform: rotate(-360deg); }
+}
+
+@keyframes pqPrismCorePulse {
+  0%, 100% { transform: scale(0.86); opacity: 0.72; }
+  50% { transform: scale(1.16); opacity: 1; }
+}
+
+@keyframes pqPaneSlideIn {
+  0% {
+    opacity: 0;
+    transform: translateX(8px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+/* 1) 主视图、子页签与设置页签弹簧切页 */
+.pq-view-enter {
+  animation: pqViewEnter 0.28s var(--ease-m3-spring) both;
+}
+
+.settings-pane.active {
+  animation: pqPaneSlideIn 0.24s var(--ease-m3-spring) both;
+}
+
+.pq-auth-pane.active {
+  animation: pqViewEnter 0.24s var(--ease-m3-spring) both;
+}
+
+/* 2) 解锁门户：分层级联入场、流光顶标、格言切换动效与平滑解锁淡出 */
+.pq-split-portal.pq-auth-overlay {
+  transition: opacity 0.26s var(--ease-m3-spring), transform 0.26s var(--ease-m3-spring);
+}
+
+.pq-split-portal.pq-auth-overlay.is-leaving {
+  opacity: 0;
+  transform: scale(1.018);
+  pointer-events: none;
+}
+
+.pq-split-portal.pq-auth-overlay.open .pq-hero-badge {
+  position: relative;
+  overflow: hidden;
+  animation: pqHeroItemIn 0.42s var(--ease-m3-spring) 0.04s both;
+}
+
+.pq-split-portal.pq-auth-overlay.open .pq-hero-badge::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 48%;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.28), transparent);
+  pointer-events: none;
+  animation: pqHeroBadgeSheen 5.2s ease-in-out infinite;
+}
+
+.pq-split-portal.pq-auth-overlay.open .pq-hero-title {
+  animation: pqHeroItemIn 0.48s var(--ease-m3-spring) 0.10s both;
+  white-space: pre-line;
+}
+
+.pq-split-portal.pq-auth-overlay.open .pq-hero-desc {
+  animation: pqHeroItemIn 0.50s var(--ease-m3-spring) 0.17s both;
+}
+
+.pq-split-portal.pq-auth-overlay.open .pq-hero-chips {
+  animation: pqHeroItemIn 0.50s var(--ease-m3-spring) 0.24s both;
+}
+
+.pq-split-portal.pq-auth-overlay.open .pq-stage-center {
+  animation: pqHeroItemIn 0.48s var(--ease-m3-spring) 0.12s both;
+}
+
+#pqAuthHeroCopy {
+  transition: opacity 0.16s ease, transform 0.16s ease;
+}
+
+#pqAuthHeroCopy.is-quote-out {
+  opacity: 0;
+  transform: translateY(-6px);
+}
+
+#pqAuthHeroCopy.is-quote-in {
+  animation: pqQuoteSwapIn 0.32s var(--ease-m3-spring) both;
+}
+
+.pq-hero-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.pq-hero-quote-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  background: rgba(15, 23, 42, 0.36);
+  color: rgba(226, 232, 240, 0.84);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  pointer-events: auto;
+  backdrop-filter: blur(8px);
+  transition: transform 0.18s var(--ease-m3-spring), background-color 0.18s ease, border-color 0.18s ease, color 0.18s ease;
+}
+
+.pq-hero-quote-btn:hover {
+  background: rgba(56, 189, 248, 0.16);
+  border-color: rgba(56, 189, 248, 0.42);
+  color: #f8fafc;
+  transform: translateY(-1px);
+}
+
+.pq-hero-quote-btn:active {
+  transform: scale(0.95);
+}
+
+.pq-hero-quote-btn.is-spinning svg {
+  animation: pqPrismRingCw 0.44s var(--ease-m3-spring);
+}
+
+/* 3) 全站卡片柔和浮起触感 + 控件干脆按压回弹 */
+.card,
+.kpi,
+.risk-cell,
+.m3-timeline-card,
+.sgroup-card {
+  transition: transform 0.22s var(--ease-m3-spring), box-shadow 0.22s var(--ease-m3-spring), border-color 0.22s ease, background-color 0.2s ease;
+}
+
+.kpi:hover,
+.risk-cell:hover,
+.m3-timeline-card:hover {
+  transform: translateY(-2px);
+  border-color: var(--brand-bd);
+}
+
+.btn,
+.omni-lev-btn,
+.snav-btn,
+.m3-tab,
+.pq-portal-chip-btn,
+.m3-related-chip,
+.nav-seg button {
+  transition: transform 0.16s var(--ease-m3-spring), background-color 0.18s ease, border-color 0.18s ease, color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.btn:active,
+.omni-lev-btn:active,
+.snav-btn:active,
+.m3-tab:active,
+.pq-portal-chip-btn:active,
+.m3-related-chip:active,
+.nav-seg button:active {
+  transform: scale(0.965);
+}
+
+/* 4) 实时连接绿点细腻呼吸光晕 */
+.dot.ok,
+.dot.live {
+  animation: pqLiveDotHalo 2.4s ease-out infinite;
+}
+
+/* 5) 双环棱镜呼吸加载器 + 毛玻璃平滑淡出 */
+.pq-loading-overlay {
+  transition: opacity 0.18s ease;
+}
+
+.pq-loading-overlay.is-leaving {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.pq-loading-box {
+  animation: pqViewEnter 0.24s var(--ease-m3-spring) both;
+}
+
+.pq-prism-spinner {
+  position: relative;
+  width: 30px;
+  height: 30px;
+  flex-shrink: 0;
+}
+
+.pq-prism-spinner .pq-ps-outer,
+.pq-prism-spinner .pq-ps-inner {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  border: 2px solid transparent;
+}
+
+.pq-prism-spinner .pq-ps-outer {
+  border-top-color: var(--brand);
+  border-right-color: rgba(56, 189, 248, 0.35);
+  animation: pqPrismRingCw 0.95s linear infinite;
+}
+
+.pq-prism-spinner .pq-ps-inner {
+  inset: 5px;
+  border-bottom-color: var(--teal);
+  border-left-color: rgba(124, 58, 237, 0.42);
+  animation: pqPrismRingCcw 1.35s linear infinite;
+}
+
+.pq-prism-spinner .pq-ps-core {
+  position: absolute;
+  inset: 11px;
+  border-radius: 50%;
+  background: var(--brand);
+  box-shadow: 0 0 10px rgba(56, 189, 248, 0.55);
+  animation: pqPrismCorePulse 1.6s ease-in-out infinite;
+}
+
+/* 6) 弹窗与下拉菜单弹簧曲线升级 */
+.live-modal {
+  transition: transform 0.26s var(--ease-m3-spring), opacity 0.22s ease;
+}
+
+.pq-select.open .pq-select-menu {
+  animation: pqViewEnter 0.18s var(--ease-m3-spring) both;
+}
+
+/* 6.5) 研究台 LLM大模型中央调度台：Material You Expressive 弹簧弹出 / 阻尼收起动效 */
+@keyframes rosAiDrawerChildIn {
+  from {
+    opacity: 0;
+    transform: translateY(-8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+#btnRosAiCollapseToggle {
+  transition:
+    transform 0.20s var(--ease-m3-spring),
+    border-color 0.20s ease,
+    background-color 0.20s ease,
+    box-shadow 0.24s ease,
+    color 0.20s ease;
+}
+
+#btnRosAiCollapseToggle:active {
+  transform: scale(0.95);
+}
+
+#btnRosAiCollapseToggle.active {
+  border-color: var(--brand-bd);
+  background: var(--brand-bg);
+  color: var(--ink);
+  box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.12), 0 6px 18px rgba(15, 23, 42, 0.18);
+}
+
+html[data-theme="light"] #btnRosAiCollapseToggle.active {
+  box-shadow: 0 0 0 3px rgba(0, 113, 227, 0.12), 0 4px 12px rgba(0, 113, 227, 0.10);
+}
+
+#rosAiDispatcherCard.ros-ai-drawer {
+  transform-origin: top right;
+}
+
+#rosAiDispatcherCard.ros-ai-drawer.is-animating {
+  overflow: hidden;
+  will-change: height, opacity, transform;
+  transition:
+    height 0.38s cubic-bezier(0.22, 1, 0.36, 1),
+    padding-top 0.36s cubic-bezier(0.22, 1, 0.36, 1),
+    padding-bottom 0.36s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.28s ease-out,
+    transform 0.38s var(--ease-m3-spring),
+    box-shadow 0.34s ease;
+}
+
+#rosAiDispatcherCard.ros-ai-drawer.is-animating.is-closing {
+  transition:
+    height 0.25s cubic-bezier(0.4, 0, 0.2, 1),
+    padding-top 0.24s cubic-bezier(0.4, 0, 0.2, 1),
+    padding-bottom 0.24s cubic-bezier(0.4, 0, 0.2, 1),
+    opacity 0.19s ease-in,
+    transform 0.24s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+#rosAiDispatcherCard.ros-ai-drawer.is-entering .ros-ai-compact-bar {
+  animation: rosAiDrawerChildIn 0.28s var(--ease-m3-spring) 0.03s both;
+}
+
+#rosAiDispatcherCard.ros-ai-drawer.is-entering .ros-m3-ctrl-group {
+  animation: rosAiDrawerChildIn 0.32s var(--ease-m3-spring) 0.07s both;
+}
+
+#rosAiDispatcherCard.ros-ai-drawer.is-entering .ros-ai-rail-wrap {
+  animation: rosAiDrawerChildIn 0.34s var(--ease-m3-spring) 0.11s both;
+}
+
+#rosAiDispatcherCard.ros-ai-drawer.is-entering .ros-plain-brief-box,
+#rosAiDispatcherCard.ros-ai-drawer.is-entering .ros-asym-box,
+#rosAiDispatcherCard.ros-ai-drawer.is-entering .ros-ai-report-box,
+#rosAiDispatcherCard.ros-ai-drawer.is-entering .ros-shadow-bar {
+  animation: rosAiDrawerChildIn 0.36s var(--ease-m3-spring) 0.15s both;
+}
+
+/* 6.6) 加密衍生品矩阵：资产池切换毛玻璃加载遮罩、标签同步微呼吸与新池淡入 */
+@keyframes pqMatrixFadeIn {
+  from {
+    opacity: 0.42;
+    transform: translateY(5px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes pqPoolChipPulse {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.62;
+  }
+}
+
+#cryptoScanBox {
+  position: relative;
+  min-height: 112px;
+}
+
+#cryptoScanBox.is-matrix-enter > .table-box {
+  animation: pqMatrixFadeIn 0.24s var(--ease-m3-spring) both;
+}
+
+.pq-matrix-loading-veil {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  border-radius: 18px;
+  background: rgba(11, 18, 32, 0.56);
+  backdrop-filter: blur(8px) saturate(1.15);
+  -webkit-backdrop-filter: blur(8px) saturate(1.15);
+  animation: pqViewEnter 0.18s ease-out both;
+}
+
+html[data-theme="light"] .pq-matrix-loading-veil {
+  background: rgba(244, 246, 250, 0.68);
+}
+
+.pq-matrix-loading-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 18px;
+  border-radius: 20px;
+  background: rgba(18, 28, 46, 0.90);
+  border: 1px solid rgba(56, 189, 248, 0.26);
+  box-shadow: 0 12px 32px rgba(2, 6, 23, 0.36);
+  max-width: 92%;
+}
+
+html[data-theme="light"] .pq-matrix-loading-pill {
+  background: rgba(255, 255, 255, 0.94);
+  border: 1px solid rgba(0, 113, 227, 0.22);
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.12);
+}
+
+.pq-matrix-loading-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.pq-matrix-loading-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  line-height: 1.3;
+}
+
+.pq-matrix-loading-sub {
+  font-size: 11.5px;
+  color: var(--muted);
+  line-height: 1.35;
+}
+
+#cryptoPoolTabs button.is-loading {
+  position: relative;
+  padding-right: 26px;
+}
+
+#cryptoPoolTabs button.is-loading::after {
+  content: "";
+  position: absolute;
+  right: 10px;
+  top: 50%;
+  width: 10px;
+  height: 10px;
+  margin-top: -5px;
+  border-radius: 50%;
+  border: 1.8px solid currentColor;
+  border-right-color: transparent;
+  animation: pqPrismRingCw 0.78s linear infinite, pqPoolChipPulse 1.4s ease-in-out infinite;
+}
+
+/* 7) 无障碍降级：尊重操作系统减弱动态效果偏好 */
+@media (prefers-reduced-motion: reduce) {
+  .pq-view-enter,
+  .settings-pane.active,
+  .pq-auth-pane.active,
+  .pq-split-portal.pq-auth-overlay.open .pq-hero-badge,
+  .pq-split-portal.pq-auth-overlay.open .pq-hero-badge::after,
+  .pq-split-portal.pq-auth-overlay.open .pq-hero-title,
+  .pq-split-portal.pq-auth-overlay.open .pq-hero-desc,
+  .pq-split-portal.pq-auth-overlay.open .pq-hero-chips,
+  .pq-split-portal.pq-auth-overlay.open .pq-stage-center,
+  #pqAuthHeroCopy.is-quote-in,
+  .dot.ok,
+  .dot.live,
+  .pq-loading-box,
+  .pq-select.open .pq-select-menu,
+  #cryptoScanBox.is-matrix-enter > .table-box,
+  .pq-matrix-loading-veil,
+  #cryptoPoolTabs button.is-loading::after,
+  #rosAiDispatcherCard.ros-ai-drawer.is-entering .ros-ai-compact-bar,
+  #rosAiDispatcherCard.ros-ai-drawer.is-entering .ros-m3-ctrl-group,
+  #rosAiDispatcherCard.ros-ai-drawer.is-entering .ros-ai-rail-wrap,
+  #rosAiDispatcherCard.ros-ai-drawer.is-entering .ros-plain-brief-box,
+  #rosAiDispatcherCard.ros-ai-drawer.is-entering .ros-asym-box,
+  #rosAiDispatcherCard.ros-ai-drawer.is-entering .ros-ai-report-box,
+  #rosAiDispatcherCard.ros-ai-drawer.is-entering .ros-shadow-bar {
+    animation: none;
+  }
+  .kpi:hover,
+  .risk-cell:hover,
+  .m3-timeline-card:hover,
+  .btn:active,
+  .omni-lev-btn:active,
+  #btnRosAiCollapseToggle:active {
+    transform: none;
+  }
+}
+
+/* Project Razor: Viewport Layout & Paint Isolation */
+.settings-pane:not(.active) {
+  content-visibility: hidden;
+}
+
+.m3-timeline-card,
+.m3-signal-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 64px;
 }

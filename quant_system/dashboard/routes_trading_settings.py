@@ -147,7 +147,7 @@ def handle_trading_get(handler: Any, srv: Any, path: str, qs: dict[str, list[str
                 auto_start_feeds=bg_feeds,
                 venue_override=req_venue,
             )
-            handler._send_json(payload, 200)
+            handler._send_json(payload, 200, enable_etag=True, ignore_clock_in_etag=True)
         except Exception as err:  # noqa: BLE001
             handler._send_json({"error": sanitize_text(f"读取状态异常：{type(err).__name__}: {err}")}, 500)
         return True
@@ -281,6 +281,16 @@ def handle_trading_get(handler: Any, srv: Any, path: str, qs: dict[str, list[str
 
             pulse_arb_cached = None
             autopilot_st = None
+            paper_drift_data = None
+            carry_shadow_data = None
+            try:
+                from quant_system.prism_core.alpha_x.carry_shadow_ledger import load_carry_shadow_state
+                from quant_system.prism_core.alpha_x.paper_drift_audit import load_alpha_x_paper_drift
+
+                paper_drift_data = load_alpha_x_paper_drift()
+                carry_shadow_data = load_carry_shadow_state()
+            except Exception:  # noqa: BLE001
+                pass
             try:
                 from quant_system.dashboard.autopilot_orchestrator import get_autopilot_orchestrator
 
@@ -328,11 +338,15 @@ def handle_trading_get(handler: Any, srv: Any, path: str, qs: dict[str, list[str
                     "alpha_x": ax_state,
                     "attribution": ax_attr,
                     "leverage_audit": audit_data,
+                    "paper_drift": paper_drift_data,
+                    "carry_shadow": carry_shadow_data,
+                    "cta_hard_leverage_cap": 3,
                     "pulse_arb": pulse_arb_cached,
                     "autopilot_status": autopilot_st,
                     "ws_realtime": {"status": ws_status, "ticks": ws_ticks, "mtm": mtm_summary},
                 },
                 200,
+                enable_etag=True,
             )
         except Exception as err:  # noqa: BLE001
             handler._send_json(

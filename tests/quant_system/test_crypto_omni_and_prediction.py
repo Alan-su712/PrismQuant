@@ -40,7 +40,7 @@ def test_runtime_config_three_partitions_and_hard_leverage_clamps(tmp_path: Path
     assert c1.futures_margin_mode == "ISOLATED"
     assert c1.futures_leverage == 20  # 未开高倍沙盒默认保护上限 20x
 
-    # 开启高倍沙盒后由用户自主配置（仅遵守交易所 125x 合规上限，不再家长式锁死本金与凯利）
+    # 开启高倍沙盒后硬上限已收紧至 30x（永久移除 40x+ 物理来不及风控的极危倍率）
     c2 = UserRuntimeConfig.from_dict({
         "venue": "binance",
         "workspace_partition": "prediction",
@@ -50,7 +50,7 @@ def test_runtime_config_three_partitions_and_hard_leverage_clamps(tmp_path: Path
         "prediction_kelly_fraction": 1.0,
     })
     assert c2.workspace_partition == "prediction"
-    assert c2.futures_leverage == 125
+    assert c2.futures_leverage == 30
     assert c2.futures_live_capital_cap_usd == 5.0
     assert c2.prediction_kelly_fraction == 1.0
 
@@ -321,10 +321,10 @@ def test_dashboard_http_routes_and_cli_partition_commands(tmp_path: Path) -> Non
         )
         with urllib.request.urlopen(req, timeout=5) as resp:
             aud = json.loads(resp.read().decode("utf-8"))
-        assert aud["ok"] is True and aud["audit"]["hard_max_leverage"] == 40
+        assert aud["ok"] is True and aud["audit"]["hard_max_leverage"] == 30
         tiers_map = {t["leverage"]: t for t in aud["audit"]["tiers"]}
         assert tiers_map[30]["allowed_in_prismquant"] is True
-        assert tiers_map[40]["allowed_in_prismquant"] is True
+        assert tiers_map[40]["allowed_in_prismquant"] is False
         assert tiers_map[50]["allowed_in_prismquant"] is False
     finally:
         srv.shutdown()

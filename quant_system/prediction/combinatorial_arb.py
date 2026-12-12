@@ -27,6 +27,11 @@ from quant_system.prediction.polymarket_client import (
     _parse_json_list,
     simulate_clob_fill,
 )
+from quant_system.prediction.risk_gates import (
+    audit_basket_rule_and_oracle_risk,
+    evaluate_risk_free_hurdle,
+    simulate_atomic_basket_fill,
+)
 from quant_system.venues.base import decode_transport_result, to_float
 
 _STRIKE_ABOVE_RE = re.compile(
@@ -177,6 +182,28 @@ def _normalize_raw_event_submarkets(ev: dict[str, Any]) -> list[dict[str, Any]]:
             "volume_usd": round(to_float(mk.get("volumeNum", mk.get("volume")), 0.0), 2),
             "clob_token_yes": clob_ids[0] if len(clob_ids) >= 1 else "",
             "clob_token_no": clob_ids[1] if len(clob_ids) >= 2 else "",
+            "resolution_source": str(
+                mk.get("resolutionSource")
+                or mk.get("resolution_source")
+                or ev.get("resolutionSource")
+                or ev.get("resolution_source")
+                or ""
+            ).strip(),
+            "rules": str(
+                mk.get("description")
+                or mk.get("rules")
+                or ev.get("description")
+                or ev.get("rules")
+                or ""
+            ).strip(),
+            "disputed": bool(mk.get("disputed") or ev.get("disputed")),
+            "umaResolutionStatus": str(
+                mk.get("umaResolutionStatus")
+                or mk.get("uma_resolution_status")
+                or ev.get("umaResolutionStatus")
+                or ev.get("uma_resolution_status")
+                or ""
+            ).strip(),
         })
     return out
 
@@ -298,6 +325,7 @@ def scan_complete_set_arbs(
     target_stake_usd: float = 100.0,
     fee_bps: float = 40.0,
     require_clob_all_legs: bool = False,
+    risk_free_apy_pct: float = 4.5,
 ) -> list[dict[str, Any]]:
     """扫描多候选互斥完备集（Complete-Set / Dutch Book）的 Long YES 与 Short NO 无风险套利。"""
     books = clob_books or {}
@@ -373,11 +401,36 @@ def scan_complete_set_arbs(
                 else ("含 Other 兜底选项，请核对结算互斥条款" if has_other else "非 NegRisk 标记多候选盘，执行前需核对选项是否严格互斥穷尽")
             )
             all_clob_yes = clob_legs_yes == n_legs
+            ev_rule_meta = {
+                "question": ev_title,
+                "rules": str(ev.get("description") or ev.get("rules") or ""),
+                "resolution_source": str(ev.get("resolutionSource") or ev.get("resolution_source") or ""),
+                "disputed": bool(ev.get("disputed")),
+                "umaResolutionStatus": str(ev.get("umaResolutionStatus") or ev.get("uma_resolution_status") or ""),
+            }
+            rule_audit_yes = audit_basket_rule_and_oracle_risk(subs, event_meta=ev_rule_meta)
+            est_units_yes = min(max(10.0, float(target_stake_usd) / max(0.05, sum_yes_ask)), max(1.0, cap_usd_yes / max(0.05, sum_yes_ask)))
+            atomic_yes = simulate_atomic_basket_fill(
+                yes_legs,
+                bundle_units=est_units_yes,
+                require_clob_l2=bool(require_clob_all_legs),
+            )
+            hold_days_yes = max(1.0, float(max_days_exp)) if max_days_exp is not None else 7.0
+            hurdle_yes = evaluate_risk_free_hurdle(
+                net_profit_usd=net_profit_unit_yes,
+                capital_locked_usd=sum_yes_ask,
+                holding_days=hold_days_yes,
+                risk_free_apy_pct=risk_free_apy_pct,
+                safety_margin_pct=1.5,
+            )
             exec_yes = bool(
                 net_profit_unit_yes > 0.003
                 and is_neg_risk
                 and cap_usd_yes >= 20.0
                 and ((not require_clob_all_legs) or all_clob_yes)
+                and rule_audit_yes.get("passed", False)
+                and atomic_yes.get("passed", True)
+                and hurdle_yes.get("passed", True)
             )
             results.append({
                 "arb_id": f"cs_yes_{ev_id}",
@@ -395,6 +448,11 @@ def scan_complete_set_arbs(
                 "guaranteed_payout_per_unit": 1.0,
                 "gross_gap_pct": round(gross_edge_yes * 100.0, 2),
                 "guaranteed_roi_pct": round(roi_yes_pct, 2),
+                "net_apy_pct": hurdle_yes["net_apy_pct"],
+                "excess_apy_pct": hurdle_yes["excess_apy_pct"],
+                "rule_risk_tier": rule_audit_yes["tier"],
+                "rule_risk_ok": bool(rule_audit_yes.get("passed", False)),
+                "atomic_fill_ok": bool(atomic_yes["passed"]),
                 "executable": exec_yes,
                 "capacity_usd": cap_usd_yes,
                 "risk_note": risk_note if all_clob_yes else f"{risk_note}（缺全腿 CLOB 实盘深度，仅 Gamma 参考）",
@@ -427,10 +485,28 @@ def scan_complete_set_arbs(
             if net_profit_unit_no > 0.002:
                 cap_usd_no = round(max(0.0, min_no_cap * sum_no_ask), 2) if min_no_cap < 1e11 else 0.0
                 all_clob_no = clob_legs_no == n_legs
+                rule_audit_no = audit_basket_rule_and_oracle_risk(subs, event_meta=ev_rule_meta)
+                est_units_no = min(max(10.0, float(target_stake_usd) / max(0.1, sum_no_ask)), max(1.0, cap_usd_no / max(0.1, sum_no_ask)))
+                atomic_no = simulate_atomic_basket_fill(
+                    no_legs,
+                    bundle_units=est_units_no,
+                    require_clob_l2=bool(require_clob_all_legs),
+                )
+                hold_days_no = max(1.0, float(max_days_exp)) if max_days_exp is not None else 7.0
+                hurdle_no = evaluate_risk_free_hurdle(
+                    net_profit_usd=net_profit_unit_no,
+                    capital_locked_usd=sum_no_ask,
+                    holding_days=hold_days_no,
+                    risk_free_apy_pct=risk_free_apy_pct,
+                    safety_margin_pct=1.5,
+                )
                 exec_no = bool(
                     net_profit_unit_no > 0.003
                     and cap_usd_no >= 20.0
                     and ((not require_clob_all_legs) or all_clob_no)
+                    and rule_audit_no.get("passed", False)
+                    and atomic_no.get("passed", True)
+                    and hurdle_no.get("passed", True)
                 )
                 results.append({
                     "arb_id": f"cs_no_{ev_id}",
@@ -448,6 +524,11 @@ def scan_complete_set_arbs(
                     "guaranteed_payout_per_unit": payout_no,
                     "gross_gap_pct": round(((payout_no - sum_no_ask) / max(0.1, sum_no_ask)) * 100.0, 2),
                     "guaranteed_roi_pct": round(roi_no_pct, 2),
+                    "net_apy_pct": hurdle_no["net_apy_pct"],
+                    "excess_apy_pct": hurdle_no["excess_apy_pct"],
+                    "rule_risk_tier": rule_audit_no["tier"],
+                    "rule_risk_ok": bool(rule_audit_no.get("passed", False)),
+                    "atomic_fill_ok": bool(atomic_no["passed"]),
                     "executable": exec_no,
                     "capacity_usd": cap_usd_no,
                     "risk_note": (
@@ -469,6 +550,7 @@ def scan_monotonicity_arbs(
     target_stake_usd: float = 100.0,
     fee_bps: float = 40.0,
     require_clob_all_legs: bool = False,
+    risk_free_apy_pct: float = 4.5,
 ) -> list[dict[str, Any]]:
     """扫描跨行权价（Strike）与跨期限（Calendar）单调性逻辑包含倒挂（A => B 但 P(A) > P(B)）。"""
     books = clob_books or {}
@@ -545,10 +627,55 @@ def scan_monotonicity_arbs(
             clob_cnt = int(q_no_a["book_source"] == "CLOB_L2") + int(q_yes_b["book_source"] == "CLOB_L2")
             cap_usd_mono = round(max(0.0, cap_units * cost_unit), 2)
             all_clob_mono = clob_cnt == 2
+            legs_mono = [
+                {"market_id": m_a["market_id"], "label": f"NO · {m_a['question'][:75]}", "side": "NO", "end_date": m_a["end_date"], **q_no_a},
+                {"market_id": m_b["market_id"], "label": f"YES · {m_b['question'][:75]}", "side": "YES", "end_date": m_b["end_date"], **q_yes_b},
+            ]
+            rule_mono = audit_basket_rule_and_oracle_risk([m_a, m_b])
+            src_mismatch = bool(rule_mono.get("source_mismatch"))
+            rule_ok_mono = bool(rule_mono.get("passed", False))
+
+            est_units_mono = min(max(10.0, float(target_stake_usd) / max(0.05, cost_unit)), max(1.0, cap_usd_mono / max(0.05, cost_unit)))
+            atomic_mono = simulate_atomic_basket_fill(
+                legs_mono,
+                bundle_units=est_units_mono,
+                require_clob_l2=bool(require_clob_all_legs),
+            )
+            now_utc = datetime.now(timezone.utc)
+            hold_days_mono = 7.0
+            for ed_cand in (m_b.get("end_date"), m_a.get("end_date")):
+                ed_txt = str(ed_cand or "").strip()
+                if ed_txt:
+                    try:
+                        dt_e = datetime.fromisoformat(ed_txt.replace("Z", "+00:00"))
+                        if dt_e.tzinfo is None:
+                            dt_e = dt_e.replace(tzinfo=timezone.utc)
+                        hold_days_mono = max(hold_days_mono, max(1.0, (dt_e - now_utc).total_seconds() / 86400.0))
+                    except ValueError:
+                        pass
+            hurdle_mono = evaluate_risk_free_hurdle(
+                net_profit_usd=net_profit_unit,
+                capital_locked_usd=cost_unit,
+                holding_days=hold_days_mono,
+                risk_free_apy_pct=risk_free_apy_pct,
+                safety_margin_pct=1.5,
+            )
             exec_mono = bool(
                 net_profit_unit > 0.003
                 and cap_usd_mono >= 20.0
                 and ((not require_clob_all_legs) or all_clob_mono)
+                and rule_ok_mono
+                and atomic_mono.get("passed", True)
+                and hurdle_mono.get("passed", True)
+            )
+            risk_note_mono = (
+                "两盘结算源不一致，禁止单调套利"
+                if src_mismatch
+                else (
+                    "逻辑蕴含 A ⇒ B：最低保底兑付 $1.00，落入中间区间双赢兑付 $2.00（需核对两盘结算源一致）"
+                    if all_clob_mono
+                    else "逻辑蕴含 A ⇒ B（缺双腿 CLOB 实盘深度，仅 Gamma 参考）"
+                )
             )
             arbs.append({
                 "arb_id": f"mono_{m_a['market_id']}_{m_b['market_id']}",
@@ -565,17 +692,15 @@ def scan_monotonicity_arbs(
                 "bonus_payout_per_unit": 2.0,
                 "gross_gap_pct": round((1.0 - cost_unit) * 100.0, 2),
                 "guaranteed_roi_pct": round(roi_pct, 2),
+                "net_apy_pct": hurdle_mono["net_apy_pct"],
+                "excess_apy_pct": hurdle_mono["excess_apy_pct"],
+                "rule_risk_tier": rule_mono["tier"],
+                "rule_risk_ok": rule_ok_mono,
+                "atomic_fill_ok": bool(atomic_mono["passed"]),
                 "executable": exec_mono,
                 "capacity_usd": cap_usd_mono,
-                "risk_note": (
-                    "逻辑蕴含 A ⇒ B：最低保底兑付 $1.00，落入中间区间双赢兑付 $2.00（需核对两盘结算源一致）"
-                    if all_clob_mono
-                    else "逻辑蕴含 A ⇒ B（缺双腿 CLOB 实盘深度，仅 Gamma 参考）"
-                ),
-                "legs": [
-                    {"market_id": m_a["market_id"], "label": f"NO · {m_a['question'][:75]}", "side": "NO", "end_date": m_a["end_date"], **q_no_a},
-                    {"market_id": m_b["market_id"], "label": f"YES · {m_b['question'][:75]}", "side": "YES", "end_date": m_b["end_date"], **q_yes_b},
-                ],
+                "risk_note": risk_note_mono,
+                "legs": legs_mono,
             })
 
     arbs.sort(key=lambda x: (0 if x["executable"] else 1, -float(x["guaranteed_roi_pct"])))
@@ -595,6 +720,7 @@ def scan_combinatorial_arbitrage(
     save_path: Path | None = None,
     persist: bool = True,
     secrets_path: Path | None = None,
+    risk_free_apy_pct: float = 4.5,
     now: datetime | None = None,
 ) -> dict[str, Any]:
     """一站式扫描 Polymarket 全站完备集 Dutch Book 与逻辑包含倒挂套利机会（严格全腿 CLOB 深度核验）。"""
@@ -646,6 +772,7 @@ def scan_combinatorial_arbitrage(
         target_stake_usd=target_stake_usd,
         fee_bps=fee_bps,
         require_clob_all_legs=eff_req_clob,
+        risk_free_apy_pct=risk_free_apy_pct,
     )
     mono_arbs = scan_monotonicity_arbs(
         events,
@@ -653,6 +780,7 @@ def scan_combinatorial_arbitrage(
         target_stake_usd=target_stake_usd,
         fee_bps=fee_bps,
         require_clob_all_legs=eff_req_clob,
+        risk_free_apy_pct=risk_free_apy_pct,
     )
     combined = mono_arbs + cs_arbs
     combined.sort(key=lambda x: (0 if x["executable"] else 1, -float(x["guaranteed_roi_pct"]), -int(x["clob_leg_count"])))

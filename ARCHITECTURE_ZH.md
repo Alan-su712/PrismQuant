@@ -2,16 +2,16 @@
 
 > [English](ARCHITECTURE.md) · **简体中文**
 >
-> **PrismQuant v0.20.1 · Lumen OS 1.0 · Dual-Domain Physical Isolation · Custom `.py` Strategy Plugins (AST Sandbox) · 6-Layer Risk Command Center · Zero-Bypass 3D Prism Auth · 10-Client Local MCP**  
-> **PrismQuant v0.20.1 · Lumen OS 1.0 · 双顶级域物理隔离 · 自定义 `.py` 策略插件（AST 安全沙箱） · 六层纵深风控中心 · 零绕过 3D 光学三棱镜认证 · 10 端本地 AI MCP**
+> **PrismQuant v0.30.0 · Lumen OS 1.5 · Dual-Domain Physical Isolation · Custom `.py` Strategy Plugins (AST Sandbox) · 6-Layer Risk Command Center · Zero-Bypass 3D Prism Auth · 10-Client Local MCP**  
+> **PrismQuant v0.30.0 · Lumen OS 1.5 · 双顶级域物理隔离 · 自定义 `.py` 策略插件（AST 安全沙箱） · 六层纵深风控中心 · 零绕过 3D 光学三棱镜认证 · 10 端本地 AI MCP**
 
 ---
 
 ## 1. Executive Overview（架构总览）
 
-**PrismQuant（当前版本 `v0.20.1` · 搭载 Lumen OS 1.0 工作台）**采用**本地优先（Local-First）**与**双顶级域物理隔离（Dual-Domain Physical Isolation）**架构，将 **传统金融（TradFi：美股、ETF、OPRA 期权、SEC 另类数据）** 与 **加密货币（Crypto：现货、U 本位永续合约、7×24 全天候微结构执行）** 以及 **预测市场（Prediction：Polymarket）** 在数据路径、账本状态、自研内核与风控闸门层面彻底解耦。
+**PrismQuant（当前版本 `v0.30.0` · 搭载 Lumen OS 1.5 工作台）**采用**本地优先（Local-First）**与**双顶级域物理隔离（Dual-Domain Physical Isolation）**架构，将 **传统金融（TradFi：美股、ETF、OPRA 期权、SEC 另类数据）** 与 **加密货币（Crypto：现货、U 本位永续合约、7×24 全天候微结构执行）** 以及 **预测市场（Prediction：Polymarket）** 在数据路径、账本状态、自研内核与风控闸门层面彻底解耦。
 
-在软件栈层面，**Lumen OS 1.0** 是 PrismQuant `v0.20.1` 的统一研究与控制操作面，涵盖 6 步研究工作台（本地 DuckDB L2/L3 富微观数据仓、2×6 12-KPI 诊断条、Point-in-Time 防未来泄漏闸门、四维因果 AST 因子工坊、严格因果 4-State HMM、自定义日期两阶段极速回测 `Stage A vs Stage B` 及影跑实盘候选闭环）、Pure-Math CTA × Alpha-X v3 主执行链 + **自定义 / 第三方 `.py` 策略插件体系**、独立 **3×2 六层风控中心**、**Android 16 Material You + 经典双 UI 风格**、8 语种零刷新 Web/CLI 控制台、**零绕过本地管理员认证（防删文件篡改锁 + 60fps 3D 光学三棱镜门户 + 5 步新手引导）**、PrismVault 零信任密钥金库，以及对接 **10 大本地 AI 编程客户端** 的原生 STDIO MCP 接口。
+在软件栈层面，**Lumen OS 1.5** 是 PrismQuant `v0.30.0` 的统一研究与控制操作面，涵盖 6 步研究工作台（本地 DuckDB L2/L3 富微观数据仓、2×6 12-KPI 诊断条、Point-in-Time 防未来泄漏闸门、四维因果 AST 因子工坊、严格因果 4-State HMM、自定义日期两阶段极速回测 `Stage A vs Stage B` 及影跑实盘候选闭环）、Pure-Math CTA × Alpha-X v3 主执行链 + **自定义 / 第三方 `.py` 策略插件体系**、独立 **3×2 六层风控中心**、**Android 16 Material You + 经典双 UI 风格**、8 语种零刷新 Web/CLI 控制台、**零绕过本地管理员认证（防删文件篡改锁 + 60fps 3D 光学三棱镜门户 + 5 步新手引导）**、PrismVault 零信任密钥金库，以及对接 **10 大本地 AI 编程客户端** 的原生 STDIO MCP 接口。
 
 ---
 
@@ -239,7 +239,7 @@ flowchart TB
 
 ---
 
-## 8. `v0.12.0` – `v0.20.1` 跨代际架构升级全景
+## 8. `v0.12.0` – `v0.30.0` 跨代际架构升级全景
 
 1. **18 万行代码 A+B+C 全量瘦身与模块契约治理**：系统性清理冗余胶水与过时路径，将受控架构收敛至 **198 个受控模块、649 条模块级依赖边、0 层级违规**（由 `scripts/check_module_contracts.py` 与 CI 强守卫）。
 2. **自定义 / 第三方 `.py` 策略插件体系（`quant_system/strategy/custom_loader.py`）**：
@@ -249,6 +249,14 @@ flowchart TB
    - 可选开启本地管理员锁屏（`scrypt` 随机盐哈希 + `HttpOnly` 会话 Cookie + 5 次失败锁定），并辅以 `.pq_admin_seal.json` **防删文件篡改锁（`AUTH_TAMPER_LOCKED`）**——手工删掉 `dashboard_auth.json` 也绝无法绕过密码白嫖已存券商密钥；
    - 忘记密码提供两条正规通道：① 绑定 **Authenticator 6 位动态码在线重置**（含二次密码确认）；② 不可逆 **恢复出厂设置**（输入 `RESET-PRISMQUANT` 触发 `KILL` 并彻底清零金库、密文密钥与配置）；
    - 配备零外部依赖 60fps 纯 Canvas **3D 光学三棱镜登录与 5 步引导舞台**及内置《[新手量化知识科普手册](docs/QUANT_BEGINNER_GUIDE.md)》。
-4. **CLI 操作台 Lumen OS 升级与 10 端本地 AI Agent MCP**：
-   - `prismquant console` 补齐 `risk`、`cta`、`strategy [list|import|template|reload|remove]`、`agent`、`book`、`fast-backtest`、`auth`、`academy` 与 5 步 `wizard`；
-   - 本地 MCP 一键配置扩容至 **10 大 AI 客户端**（新增 **WorkBuddy**、**阿里 Qoder**、**Kimi Code**）。
+4. **Lumen OS 1.5 核心王牌 · LLM大模型不规则动态不公平调度机制（EDFS）**：
+   - 核心实现位于 `quant_system/research_os/edfs/` 与 `configs/scheduler_policy.yaml`，采用 `SLEEPING → TRIAGING → FUNNEL_RUNNING → TRIPPED` 事件驱动四态机，硬锁禁止静态历史空转（`allow_idle_polling: false`）；
+   - 四级算力反向倾斜早停漏斗：`L0` 静态 AST/参数门禁与 `L1` `1.5×` 手续费粗筛 **0 LLM Token 秒杀 85–90% 劣质假设**，将 **85% 旗舰模型算力** 全部砸在 Top 5% 幸存者的含退市股 PIT 全量重算、`2×` 滑点冲击、跨市场盲测与全局 DSR 门禁上；
+   - 配套 Append-Only 无偏有效分母记账（`L0=0.0`、`L1+=1.0`、自适应变异惩罚 `1.5×`）、四道硬熔断（日 L1+ 上限 `50`、变异深度 `max_mutation_depth=2`、日 Token 上限 `500 万`、连续 3 次报错熔断）与 **`2025+` 留出集物理气隙锁（`HoldoutAirGapError`）**。
+5. **Crypto Alpha-X Phase 0–2、预测市场三支柱与 Project Razor 剃刀性能层**：
+   - 加密 Alpha-X 补齐 CTA 冻结版本（`alpha_x_cta_v3_frozen_202612`）、逐币真实资金费率周期（1h/2h/4h/8h）、模拟盘 vs 回测漂移审计（`paper_drift_audit.py`，自动触发 EDFS P0）、含退市合约 PIT 归档与拆合乘数（`crypto_pit_universe.py`）、零下单现期套息影子账本（`carry_shadow_ledger.py`）、永久移除 `40×` 极端杠杆（全局封顶 `<=30×`，`>=5×` 强制 8 语种强平风险弹窗），并全面接入 TradingView Lightweight Charts 专业 K 线引擎；
+   - 预测市场重构为三支柱数学架构：组合/逻辑约束套利（`combinatorial_arb.py`）、Deribit 期权隐含概率对齐与超级复制评估（`deribit_options_pricer.py`）、CLOB 5 重实盘安全门禁与配对 Brier 统计效力检验（`clob_live_executor.py`）；
+   - **Project Razor（剃刀计划）** 全栈提速：HTTP/1.1 Keep-Alive + 预压缩首页缓存（`GET /` 热路径 **`28.3ms → 1.70ms`，16.6× 提速**）、指纹资源 `immutable` 强缓存、`/api/status` 跨秒 `304` 零重绘、`build_status_payload()` 提速 ~40%、后台标签零空转、隐藏域 DOM 剪枝与衍生品三大池 0ms/10ms 秒切 + 毛玻璃加载遮罩。
+6. **Lumen OS 1.5 CLI 全面拉齐与 13 端本地 LLM大模型 Agent MCP Hub**：
+   - 顶层 `pquant` 与交互台 `pquant console` 全面补齐 `perp [scan|alpha-x|drift|carry|pit|audit]`、`predict [scan|arb|deribit|gates|ledger]`、`scheduler [status|tick|reset]`、`survival [status|observe|clear]`、`risk`、`cta`、`strategy`、`agent`、`book`、`fast-backtest`、`auth`、`academy` 与 5 步 `wizard`；
+   - 本地 MCP 一键配置扩容至 **13 大 LLM大模型客户端**（新增 **ZCode**、**Hermes**、**OpenClaw**）。

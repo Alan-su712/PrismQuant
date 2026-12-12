@@ -239,7 +239,7 @@ class QuantDeveloperConsole(TelemetryCommandsMixin, ConfigAndControlCommandsMixi
         llm_line = (
             f"{cfg['llm_provider']} · {resolved_model} · T={cfg['llm_temperature']}"
             if cfg["llm_enabled"]
-            else self._t("AI Filter OFF (Rules Only)", "AI 过滤已关闭（纯规则）")
+            else self._t("LLM Filter OFF (Rules Only)", "LLM大模型过滤已关闭（纯规则）")
         )
         ws_path = str(Path.cwd()).replace("\\", "/")
         kill_on = bool(data["kill_switch"])
@@ -268,7 +268,7 @@ class QuantDeveloperConsole(TelemetryCommandsMixin, ConfigAndControlCommandsMixi
             info_rows = [
                 f"[bold #60a5fa]PrismQuant · Lumen OS CLI[/]  [bold #cbd5e1]{VERSION_DISPLAY}[/]  [dim]· {self.lang}[/]",
                 f"[#e2e8f0]{cfg['venue'].upper()}[/] [dim]({track_lbl}) ·[/] [#cbd5e1]{cfg['strategy_mode']}[/] [dim]· CTA:{cta_prof}[/]",
-                f"[#cbd5e1]{llm_line}[/] [dim]· MCP 10 Clients[/]",
+                f"[#cbd5e1]{llm_line}[/] [dim]· MCP 13 Clients[/]",
                 f"[dim]{ws_path}[/]",
                 f"[{eq_color}]${eq:,.2f}[/] [dim]({ret_pct:+.2f}%) · Paper {prog['calendar_days']}/{prog['min_calendar_days']}d ·[/] {arm_badge} [dim]·[/] {auth_tag}",
                 f"[dim]{self._t('Mode', '模式')}: {self.ui_mode} · {self._t('Overrides', '覆盖')}: {len(cfg.get('strategy_overrides') or {}) + len(cfg.get('risk_overrides') or {})}[/]",
@@ -288,7 +288,7 @@ class QuantDeveloperConsole(TelemetryCommandsMixin, ConfigAndControlCommandsMixi
                 self.print_fn(ln)
             self.print_fn(f"PrismQuant CLI {VERSION_DISPLAY} [{self.lang}]")
             self.print_fn(f"Venue: {cfg['venue'].upper()} ({track_lbl}) | Strategy: {cfg['strategy_mode']}")
-            self.print_fn(f"AI: {llm_line} | Equity: ${eq:,.2f} ({ret_pct:+.2f}%)")
+            self.print_fn(f"LLM: {llm_line} | Equity: ${eq:,.2f} ({ret_pct:+.2f}%)")
             self.print_fn(f"Workspace: {ws_path}")
 
         if kill_on:
@@ -300,14 +300,14 @@ class QuantDeveloperConsole(TelemetryCommandsMixin, ConfigAndControlCommandsMixi
         elif cfg["llm_enabled"] and not llm_key_ok:
             sec_k = llm_meta.get("secret_name") or f"{cfg['llm_provider']}_api_key"
             self.out_callout(
-                self._t("API Key Not Configured", "AI 模型密钥未配置"),
+                self._t("API Key Not Configured", "LLM大模型密钥未配置"),
                 [self._t(f"Active provider `{cfg['llm_provider']}` has no stored key. Run `guide {cfg['llm_provider']}` or `secret set {sec_k}`.", f"当前厂商 `{cfg['llm_provider']}` 尚未录入密钥，请输入 `guide {cfg['llm_provider']}` 或 `secret set {sec_k}`。")],
                 accent="#f59e0b",
             )
         else:
             self.out_callout(
                 self._t("Lumen OS Developer Quant Cockpit Ready", "Lumen OS 开发者量化终端已就绪"),
-                [self._t("`risk` 6-layer guard · `cta` presets · `book NVDA` live 23H · `fast-backtest` · `agent` 10-MCP · `academy` handbook · `wizard` 5-step setup", "`risk` 六层风控 · `cta` 策略配方 · `book NVDA` 23H 盘口 · `fast-backtest` 快速回测 · `agent` 10 端 MCP · `academy` 科普手册 · `wizard` 5 步引导")],
+                [self._t("`risk` 6-layer guard · `cta` presets · `scheduler` EDFS · `survival` · `perp drift|carry|pit` · `predict arb|deribit|gates` · `agent` 13-MCP", "`risk` 六层风控 · `cta` 策略配方 · `scheduler` EDFS 门神 · `survival` 生存纪律 · `perp drift|carry|pit` · `predict arb|deribit|gates` · `agent` 13 端 MCP")],
                 accent="#60a5fa",
             )
 
@@ -374,6 +374,9 @@ class QuantDeveloperConsole(TelemetryCommandsMixin, ConfigAndControlCommandsMixi
             "backtest": self._cmd_backtest,
             "fast-backtest": self._cmd_fast_backtest,
             "fb": self._cmd_fast_backtest,
+            "scheduler": self._cmd_scheduler,
+            "edfs": self._cmd_scheduler,
+            "survival": self._cmd_survival,
             "validate": self._cmd_validate,
             "evolve": self._cmd_evolve,
             "health": self._cmd_health,
@@ -468,10 +471,10 @@ class QuantDeveloperConsole(TelemetryCommandsMixin, ConfigAndControlCommandsMixi
         rows = [
             [self._t("Monitor & Control", "监控与进程"), "status [--json] | doctor [--json] | watch [sec] | ps | start paper|dashboard | stop [name] | open | logs [N] [--type T]"],
             [self._t("Market & Risk Center", "盘口与六层风控"), "book <SYM> [tradfi|crypto] | quote <SYM...> | positions | orders | fills [N] | signals | risk [all|tradfi|crypto|tail] | radar [--refresh]"],
-            [self._t("Omni Partitions", "三域分区分控"), "partition [us_equity|crypto_omni|prediction] | perp scan|paper|audit | predict scan|bet | watchlist [N]"],
+            [self._t("Omni Partitions", "三域分区分控"), "partition [us_equity|crypto_omni|prediction] | perp scan|alpha-x|drift|carry|pit|audit | predict scan|arb|deribit|gates|ledger | watchlist [N]"],
             [self._t("CTA & Strategy Tuning", "CTA 策略与调参"), "cta [show|preset conservative|balanced|aggressive|set <k> <v>] | strategy list|info|use | params show|diff|set|reset | universe"],
-            [self._t("Research & Fast Sim", "快速回测与安全"), "fast-backtest [SYM] [FORMULA] | backtest | validate | evolve | kill | resume"],
-            [self._t("Venues, AI & 10-MCP", "渠道与 10 端 Agent"), "venue list|use|test|guide | schwab auth|status | llm list|use|model|test | agent list|init <client|all>"],
+            [self._t("Research & EDFS Guard", "研究、EDFS 与生存纪律"), "scheduler status|tick|reset | survival [observe <d>|clear] | fast-backtest [SYM] | backtest | validate | evolve | kill | resume"],
+            [self._t("Venues, LLM & 13-MCP", "渠道、LLM大模型与 13 端 Agent"), "venue list|use|test|guide | schwab auth|status | llm list|use|model|test | agent list|init <client|all>"],
             [self._t("Auth, Vault & Setup", "账户、金库与向导"), "auth status|enable|disable | secret list|set|del | wizard [mode|auth|venue|llm|cta] | config show|reset"],
             [self._t("Academy & Session", "科普手册与会话"), "academy [1-6|all] | tutorial | commands | live-manual | lang en|zh-CN|zh-TW|ja|ko|de|fr|es | mode pro|beginner | ? | banner | exit"],
         ]
@@ -580,7 +583,7 @@ class QuantDeveloperConsole(TelemetryCommandsMixin, ConfigAndControlCommandsMixi
             "universe": {"list": None, "add": None, "rm": None, "reset": None, "dynamic": {"on": None, "off": None, "status": None, "refresh": None}},
             "venue": {"list": None, "use": venue_map, "test": venue_map, "guide": venue_map},
             "llm": {"list": None, "use": llm_map, "model": model_map, "models": None, "temp": None, "on": None, "off": None, "test": None, "guide": llm_map},
-            "agent": {"list": {"--json": None}, "status": {"--json": None}, "init": {"all": None, "claude-code": None, "cursor": None, "opencode": None, "antigravity": None, "codex": None, "pi": None, "deepseek-harness": None, "workbuddy": None, "qoder": None, "kimi-code": None}},
+            "agent": {"list": {"--json": None}, "status": {"--json": None}, "init": {"all": None, "antigravity": None, "claude-code": None, "cursor": None, "codex": None, "opencode": None, "openclaw": None, "hermes": None, "pi": None, "deepseek-harness": None, "zcode": None, "workbuddy": None, "qoder": None, "kimi-code": None}},
             "auth": {"status": {"--json": None}, "enable": None, "disable": None, "factory-reset": None},
             "secret": {"list": None, "set": sec_map, "del": sec_map},
             "guide": {**venue_map, **llm_map},
@@ -592,6 +595,10 @@ class QuantDeveloperConsole(TelemetryCommandsMixin, ConfigAndControlCommandsMixi
             "ps": None, "open": None,
             "backtest": {k: None for k in list(AUDIT_REGISTRY.keys())[:15]},
             "fast-backtest": {"SPY": None, "NVDA": None, "QQQ": None, "BTCUSDT": None, "--json": None},
+            "perp": {"scan": {"crypto_major": None, "tradfi_perps": None, "binance_alpha": None}, "alpha-x": None, "drift": {"--refresh": None}, "carry": None, "pit": None, "audit": None, "paper": None},
+            "predict": {"scan": {"--llm": None}, "arb": {"--refresh": None}, "deribit": {"--refresh": None}, "gates": None, "ledger": None},
+            "scheduler": {"status": {"--json": None}, "tick": {"--dry-run": None}, "reset": None},
+            "survival": {"status": {"--json": None}, "observe": {"14": None, "30": None}, "clear": None},
             "validate": {"--json": None},
             "evolve": {"--json": None},
             "health": None,

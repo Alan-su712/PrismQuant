@@ -1,9 +1,9 @@
-# PrismQuant v0.20.1 — Asset & Module Inventory
+# PrismQuant v0.30.0 — Asset & Module Inventory
 
 > [<- Back to README](../README.md) | **English** · [简体中文](ASSET_INVENTORY_ZH.md)  
 > Related Docs: [Quick Start Guide](QUICK_START.md) · [Quant Beginner Handbook](QUANT_BEGINNER_GUIDE.md) · [Agent & MCP Integration](AGENT_INTEGRATION.md) · [Data Specification & PIT Boundaries](DATA_SPECIFICATION.md) · [Architecture](../ARCHITECTURE.md) · [Claims & Evidence Ledger](CLAIMS.md)
 
-This inventory catalogs the verified software, frontend, CLI, execution-venue, security, and verification assets shipped in **PrismQuant v0.20.1**. Every count, path, command, and boundary below is grounded directly in the repository source and reproducible audit scripts.
+This inventory catalogs the verified software, frontend, CLI, execution-venue, security, and verification assets shipped in **PrismQuant v0.30.0**. Every count, path, command, and boundary below is grounded directly in the repository source and reproducible audit scripts.
 
 ---
 
@@ -11,7 +11,7 @@ This inventory catalogs the verified software, frontend, CLI, execution-venue, s
 
 | Attribute | Verified Value | Source of Truth |
 | --- | --- | --- |
-| **Version** | `0.20.1` | [`pyproject.toml`](../pyproject.toml) / `pquant --version` |
+| **Version** | `0.30.0` | [`pyproject.toml`](../pyproject.toml) / `pquant --version` |
 | **PyPI Distribution** | `prismquant-os` | [`pyproject.toml`](../pyproject.toml) |
 | **CLI Entry Points** | `pquant`, `prismquant` (`quant_system.__main__:main`) | [`pyproject.toml`](../pyproject.toml) |
 | **Runtime Requirement** | Python `>= 3.11` (CI verified on 3.11 & 3.12, Ubuntu & Windows) | [`pyproject.toml`](../pyproject.toml) |
@@ -175,7 +175,7 @@ All 38 top-level subcommands registered in `quant_system/__main__.py` (invocable
 | Command | Purpose |
 | --- | --- |
 | `mcp` | Start Model Context Protocol (MCP stdio JSON-RPC 2.0) server (Tier-0 read-only by default; `--allow-paper-write` for Tier-1; Tier-2 live always proposal/kill-only) |
-| `agent` | Export MCP configs and universal `SKILL.md` for all **10** local AI clients: Claude Code, Cursor, OpenCode, Antigravity, OpenAI Codex, Pi Agent, DeepSeek Harness, WorkBuddy (`workbuddy`), Alibaba Qoder (`qoder`), and Kimi Code (`kimi-code`) (`pquant agent init --client all`) |
+| `agent` | Export MCP configs and universal `SKILL.md` for all **11** local AI clients: Claude Code, Cursor, OpenCode, Antigravity, OpenAI Codex, Pi Agent, DeepSeek Harness, WorkBuddy (`workbuddy`), Alibaba Qoder (`qoder`), and Kimi Code (`kimi-code`) (`pquant agent init --client all`) |
 | `plugin` | Microkernel Harness management (`list`, `enable`, `disable`, `scaffold`, `audit`, `sandbox`) |
 
 ### 4.6 Supply-Chain Verification & Release Sanitization (2)

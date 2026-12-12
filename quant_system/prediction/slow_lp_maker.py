@@ -63,7 +63,54 @@ def _extract_daily_lp_reward_usd(mk: dict[str, Any]) -> float:
                 )
                 if rate > 0.0:
                     total += rate
+    if total <= 0.0:
+        top_rate = to_float(
+            mk.get("rewardsDailyRate", mk.get("rewards_daily_rate", mk.get("rewardsAmount"))),
+            0.0,
+        )
+        if top_rate > 0.0:
+            total = top_rate
     return round(total, 2)
+
+
+def _extract_best_bid_ask(
+    bk: Any,
+    *,
+    fallback_bid: float = 0.0,
+    fallback_ask: float = 0.0,
+) -> tuple[float, float]:
+    """统一提取 CLOB 盘口最优买/卖一价（兼容 best_bid/best_ask 顶层字段及 L2 bids/asks 档位列表）。"""
+    if not isinstance(bk, dict):
+        return float(fallback_bid), float(fallback_ask)
+
+    cur_bid = to_float(bk.get("best_bid"), 0.0)
+    cur_ask = to_float(bk.get("best_ask"), 0.0)
+    if cur_bid <= 0.0:
+        bids = bk.get("bids") or []
+        valid_bids = []
+        for lv in bids:
+            px = to_float(lv.get("price") if isinstance(lv, dict) else (lv[0] if isinstance(lv, (list, tuple)) and lv else 0.0), 0.0)
+            sz = to_float(lv.get("size") if isinstance(lv, dict) else (lv[1] if isinstance(lv, (list, tuple)) and len(lv) > 1 else 1.0), 1.0)
+            if 0.005 <= px <= 0.995 and sz > 0.0:
+                valid_bids.append(px)
+        if valid_bids:
+            cur_bid = max(valid_bids)
+    if cur_ask <= 0.0:
+        asks = bk.get("asks") or []
+        valid_asks = []
+        for lv in asks:
+            px = to_float(lv.get("price") if isinstance(lv, dict) else (lv[0] if isinstance(lv, (list, tuple)) and lv else 0.0), 0.0)
+            sz = to_float(lv.get("size") if isinstance(lv, dict) else (lv[1] if isinstance(lv, (list, tuple)) and len(lv) > 1 else 1.0), 1.0)
+            if 0.005 <= px <= 0.995 and sz > 0.0:
+                valid_asks.append(px)
+        if valid_asks:
+            cur_ask = min(valid_asks)
+
+    if cur_bid <= 0.0:
+        cur_bid = float(fallback_bid)
+    if cur_ask <= 0.0:
+        cur_ask = float(fallback_ask)
+    return cur_bid, cur_ask
 
 
 def is_slow_low_toxicity_market(
@@ -283,7 +330,6 @@ def step_slow_lp_paper_engine(
         })
 
     candidates.sort(key=lambda x: (-float(x["yield_density"]), -float(x["liquidity_usd"])))
-    selected = candidates[: max(1, int(max_markets))]
 
     sp.parent.mkdir(parents=True, exist_ok=True)
     lock_ctx = FileLock(sp.with_suffix(".lock")) if persist else None
@@ -292,9 +338,19 @@ def step_slow_lp_paper_engine(
     try:
         state = load_slow_lp_state(sp)
         positions: dict[str, dict[str, Any]] = dict(state.get("positions") or {})
+        cap_n = max(1, int(max_markets))
+        healthy_cands = [
+            c for c in candidates
+            if not bool((positions.get(c["market_id"]) or {}).get("toxic_blacklisted"))
+        ]
+        blacklisted_cands = [
+            c for c in candidates
+            if bool((positions.get(c["market_id"]) or {}).get("toxic_blacklisted"))
+        ]
+        selected = healthy_cands[:cap_n]
 
-        # 把已有持仓/挂单的市场一并纳入 CLOB 盘口拉取，确保库存实时盯市与撮合
-        tok_map: dict[str, str] = {c["market_id"]: c["clob_token_yes"] for c in selected}
+        # 把已有持仓/挂单及高优候选纳入 CLOB 盘口拉取，确保库存实时盯市与撮合
+        tok_map: dict[str, str] = {c["market_id"]: c["clob_token_yes"] for c in (selected + blacklisted_cands[:cap_n])}
         for mid_k, p_rec in positions.items():
             t_y = str(p_rec.get("clob_token_yes") or "")
             if t_y and mid_k not in tok_map:
@@ -312,20 +368,65 @@ def step_slow_lp_paper_engine(
 
         fills_now: list[dict[str, Any]] = []
         rewards_delta = 0.0
+        markout_1m_all: list[float] = []
+        markout_5m_all: list[float] = []
+        markout_1h_all: list[float] = []
 
         # 2) 严格因果撮合 (lag >= 1)：仅检查上一轮静置挂单是否被本轮真实 CLOB 盘口穿透
+        def _collect_existing_markouts(mk_list: list[Any]) -> None:
+            for mo in mk_list:
+                if not isinstance(mo, dict):
+                    continue
+                if mo.get("markout_1m_cents") is not None:
+                    markout_1m_all.append(float(mo["markout_1m_cents"]))
+                if mo.get("markout_5m_cents") is not None:
+                    markout_5m_all.append(float(mo["markout_5m_cents"]))
+                if mo.get("markout_1h_cents") is not None:
+                    markout_1h_all.append(float(mo["markout_1h_cents"]))
+
         for mid_k, p_rec in positions.items():
             tok_y = str(p_rec.get("clob_token_yes") or "")
             bk = clob_books.get(tok_y) if tok_y else None
+            pending_mk = list(p_rec.get("pending_markouts") or [])
             if not isinstance(bk, dict):
+                _collect_existing_markouts(pending_mk)
                 continue
-            cur_bid = to_float(bk.get("best_bid"), 0.0)
-            cur_ask = to_float(bk.get("best_ask"), 0.0)
+            cur_bid, cur_ask = _extract_best_bid_ask(bk)
             if not (0.01 <= cur_bid < cur_ask <= 0.99):
+                _collect_existing_markouts(pending_mk)
                 continue
             cur_mid = 0.5 * (cur_bid + cur_ask)
+
+            # 2a) 回填已有成交的 1m / 5m / 1h 方向性 Markout（单位 cents，负值代表被知情毒流逆向收割）
+            for mo in pending_mk:
+                if not isinstance(mo, dict):
+                    continue
+                fdt = _parse_iso_utc(mo.get("fill_utc"))
+                if fdt is None:
+                    continue
+                age_s = (ref_now - fdt).total_seconds()
+                sgn = 1.0 if "BUY" in str(mo.get("side") or "").upper() else -1.0
+                fpx = float(mo.get("fill_price") or cur_mid)
+                diff_c = round(sgn * (cur_mid - fpx) * 100.0, 2)
+                if not mo.get("done_1m") and age_s >= 55.0:
+                    mo["markout_1m_cents"] = diff_c
+                    mo["done_1m"] = True
+                if not mo.get("done_5m") and age_s >= 290.0:
+                    mo["markout_5m_cents"] = diff_c
+                    mo["done_5m"] = True
+                if not mo.get("done_1h") and age_s >= 3500.0:
+                    mo["markout_1h_cents"] = diff_c
+                    mo["done_1h"] = True
+            _collect_existing_markouts(pending_mk)
+            m5_vals = [float(x["markout_5m_cents"]) for x in pending_mk if isinstance(x, dict) and x.get("markout_5m_cents") is not None]
+            p_rec["markout_5m_samples"] = len(m5_vals)
+            p_rec["avg_markout_5m_cents"] = round(sum(m5_vals) / len(m5_vals), 2) if m5_vals else None
+            if len(m5_vals) >= 3 and (sum(m5_vals) / len(m5_vals)) <= -1.5:
+                p_rec["toxic_blacklisted"] = True
+            p_rec["pending_markouts"] = pending_mk[-60:]
+
             prev_mid = to_float(p_rec.get("last_mid"), cur_mid)
-            if abs(cur_mid - prev_mid) >= 0.025:
+            if (not bool(p_rec.get("toxic_blacklisted"))) and abs(cur_mid - prev_mid) >= 0.025:
                 # 突发信息流跳价熔断（>=2.5¢）：进入冷静期暂停新挂单，避免被连续逆向扫盘
                 cd_sec = max(120.0, dt_sec * 1.5)
                 p_rec["toxic_cooldown_until"] = (ref_now + timedelta(seconds=cd_sec)).isoformat(timespec="seconds")
@@ -363,6 +464,15 @@ def step_slow_lp_paper_engine(
                     "shares": round(q_shares, 2),
                     "notional_usd": vol,
                 })
+                pending_mk.append({
+                    "fill_utc": ts_iso,
+                    "side": "BUY_MAKER",
+                    "fill_price": fill_px,
+                    "shares": round(q_shares, 2),
+                    "done_1m": False,
+                    "done_5m": False,
+                    "done_1h": False,
+                })
 
             # 卖单被动成交：本轮买一 >= 上轮挂单卖价
             if (
@@ -388,7 +498,17 @@ def step_slow_lp_paper_engine(
                     "shares": round(q_shares, 2),
                     "notional_usd": vol,
                 })
+                pending_mk.append({
+                    "fill_utc": ts_iso,
+                    "side": "SELL_MAKER",
+                    "fill_price": fill_px,
+                    "shares": round(q_shares, 2),
+                    "done_1m": False,
+                    "done_5m": False,
+                    "done_1h": False,
+                })
 
+            p_rec["pending_markouts"] = pending_mk[-60:]
             p_rec["shares"] = round(inv, 4)
             p_rec["cash_usd"] = round(cash, 4)
 
@@ -414,11 +534,14 @@ def step_slow_lp_paper_engine(
             if mid_k not in selected_ids:
                 p_rec["resting_quote"] = None
 
-        for c in selected:
+        for c in selected + blacklisted_cands[:cap_n]:
             mid_id = c["market_id"]
             bk = clob_books.get(c["clob_token_yes"])
-            m_bid = to_float(bk.get("best_bid"), c["fallback_bid"]) if isinstance(bk, dict) else c["fallback_bid"]
-            m_ask = to_float(bk.get("best_ask"), c["fallback_ask"]) if isinstance(bk, dict) else c["fallback_ask"]
+            m_bid, m_ask = _extract_best_bid_ask(
+                bk,
+                fallback_bid=c["fallback_bid"],
+                fallback_ask=c["fallback_ask"],
+            )
             if not (0.05 <= m_bid < m_ask <= 0.95):
                 continue
             mid_px = 0.5 * (m_bid + m_ask)
@@ -447,7 +570,10 @@ def step_slow_lp_paper_engine(
             p_rec["liquidity_usd"] = c["liquidity_usd"]
 
             cd_until = _parse_iso_utc(p_rec.get("toxic_cooldown_until"))
-            if cd_until is not None and ref_now < cd_until:
+            if cd_until is not None and ref_now >= cd_until:
+                p_rec.pop("toxic_cooldown_until", None)
+                cd_until = None
+            if bool(p_rec.get("toxic_blacklisted")) or (cd_until is not None and ref_now < cd_until):
                 p_rec["resting_quote"] = None
                 active_quotes.append({
                     "market_id": mid_id,
@@ -465,7 +591,7 @@ def step_slow_lp_paper_engine(
                     "ask_price": None,
                     "mid_price": round(mid_px, 4),
                     "lp_score_norm": 0.0,
-                    "reason": "TOXIC_JUMP_COOLDOWN",
+                    "reason": "TOXIC_MARKOUT_BLACKLIST" if bool(p_rec.get("toxic_blacklisted")) else "TOXIC_JUMP_COOLDOWN",
                 })
                 continue
 
@@ -497,7 +623,23 @@ def step_slow_lp_paper_engine(
                 **q,
             })
 
-        # 4) 汇总全盘纯点差盈亏（含库存盯市）与保守 LP 奖励
+        # 4) 清理已过期且空仓非黑名单的僵尸记录，并汇总全盘纯点差盈亏与保守 LP 奖励
+        stale_keys: list[str] = []
+        for mid_k, p_rec in positions.items():
+            if mid_k in selected_ids or bool(p_rec.get("toxic_blacklisted")):
+                continue
+            if abs(float(p_rec.get("shares") or 0.0)) >= 1e-6:
+                continue
+            has_open_mk = any(
+                isinstance(mo, dict) and not (mo.get("done_5m") and mo.get("done_1h"))
+                for mo in (p_rec.get("pending_markouts") or [])
+            )
+            ed = _parse_iso_utc(p_rec.get("end_date"))
+            if (ed is not None and ref_now > ed) and (not has_open_mk):
+                stale_keys.append(mid_k)
+        for sk in stale_keys:
+            positions.pop(sk, None)
+
         pure_pnl = 0.0
         for p_rec in positions.values():
             pure_pnl += float(p_rec.get("cash_usd") or 0.0) + float(p_rec.get("shares") or 0.0) * float(p_rec.get("last_mid") or 0.5)
@@ -506,6 +648,21 @@ def step_slow_lp_paper_engine(
         state["updated_utc"] = ts_iso
         state["pure_spread_pnl_usd"] = round(pure_pnl, 4)
         state["lp_rewards_accrued_usd"] = round(float(state.get("lp_rewards_accrued_usd") or 0.0) + rewards_delta, 6)
+        blacklisted_cnt = sum(1 for pr in positions.values() if isinstance(pr, dict) and bool(pr.get("toxic_blacklisted")))
+        markout_summary = {
+            "samples_1m": len(markout_1m_all),
+            "avg_1m_cents": round(sum(markout_1m_all) / len(markout_1m_all), 2) if markout_1m_all else None,
+            "samples_5m": len(markout_5m_all),
+            "avg_5m_cents": round(sum(markout_5m_all) / len(markout_5m_all), 2) if markout_5m_all else None,
+            "samples_1h": len(markout_1h_all),
+            "avg_1h_cents": round(sum(markout_1h_all) / len(markout_1h_all), 2) if markout_1h_all else None,
+            "blacklisted_count": blacklisted_cnt,
+        }
+        state["markout_summary"] = markout_summary
+        state["inventory_notional_usd"] = round(
+            sum(abs(float(pr.get("shares") or 0.0)) * float(pr.get("last_mid") or 0.5) for pr in positions.values()),
+            2,
+        )
         state["total_pnl_usd"] = round(state["pure_spread_pnl_usd"] + state["lp_rewards_accrued_usd"], 4)
         state["active_quotes"] = active_quotes
         state["positions"] = positions
@@ -529,6 +686,7 @@ def step_slow_lp_paper_engine(
             "pure_spread_pnl_usd": state["pure_spread_pnl_usd"],
             "lp_rewards_accrued_usd": state["lp_rewards_accrued_usd"],
             "total_pnl_usd": state["total_pnl_usd"],
+            "markout_summary": markout_summary,
             "active_quotes": active_quotes,
             "recent_fills": state.get("recent_fills") or [],
         }

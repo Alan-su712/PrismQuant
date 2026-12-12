@@ -306,6 +306,70 @@ def _to_okx_swap_inst_id(symbol: str) -> str:
     return f"{s}-USDT-SWAP"
 
 
+def infer_funding_interval_sec(funding_pts: Sequence[tuple[int, float]]) -> int:
+    """从相邻资金费结算时间戳自动推断合约真实结算周期（支持 1h/2h/4h/8h，默认 8h=28800s）。"""
+    if not funding_pts or len(funding_pts) < 2:
+        return 28_800
+    allowed = (3600, 7200, 14400, 28800)
+    votes: dict[int, int] = {}
+    recent = funding_pts[-32:]
+    for i in range(1, len(recent)):
+        dt = int(recent[i][0]) - int(recent[i - 1][0])
+        if dt <= 0:
+            continue
+        nearest = min(allowed, key=lambda c: abs(dt - c))
+        if abs(dt - nearest) <= 600:
+            votes[nearest] = votes.get(nearest, 0) + 1
+    if not votes:
+        return 28_800
+    return max(votes.items(), key=lambda kv: (kv[1], kv[0]))[0]
+
+
+def _fetch_binance_funding_history(
+    symbol: str,
+    *,
+    start_ts: int,
+    end_ts: int,
+    max_pages: int = 12,
+    http_get_json: Callable[[str, float], Any] | None = None,
+) -> list[tuple[int, float]]:
+    """按时间戳向前翻页拉取 Binance USD-M 永续真实历史资金费率（突破单次 1000 条限制）。"""
+    getter = http_get_json or _http_get_json
+    sym = str(symbol or "").strip().upper()
+    pts_map: dict[int, float] = {}
+    cursor_end_ms = max(0, int(end_ts)) * 1000 if end_ts > 0 else 0
+    for _ in range(max(1, int(max_pages))):
+        params: dict[str, Any] = {"symbol": sym, "limit": 1000}
+        if cursor_end_ms > 0:
+            params["endTime"] = cursor_end_ms
+        if start_ts > 0:
+            params["startTime"] = int(start_ts) * 1000
+        url = f"https://fapi.binance.com/fapi/v1/fundingRate?{urllib.parse.urlencode(params)}"
+        try:
+            rows = getter(url, 6.0)
+        except Exception:
+            break
+        if not isinstance(rows, list) or not rows:
+            break
+        earliest_ms: int | None = None
+        for r in rows:
+            try:
+                ts_ms = int(float(r.get("fundingTime", 0)))
+                fr = float(r.get("fundingRate", 0.0))
+            except (TypeError, ValueError):
+                continue
+            if ts_ms > 0:
+                pts_map[ts_ms // 1000] = fr
+                if earliest_ms is None or ts_ms < earliest_ms:
+                    earliest_ms = ts_ms
+        if earliest_ms is None or len(rows) < 1000:
+            break
+        if start_ts > 0 and (earliest_ms // 1000) <= start_ts:
+            break
+        cursor_end_ms = earliest_ms - 1
+    return sorted(pts_map.items(), key=lambda x: x[0])
+
+
 def _fetch_bybit_funding_history(
     symbol: str,
     *,
@@ -561,28 +625,20 @@ def _enrich_crypto_derivatives_fields(
     start_ts = int(bars[0].get("t") or 0)
     end_ts = int(bars[-1].get("t") or 0)
     span_hours = max(1.0, (end_ts - start_ts) / 3600.0)
-    need_fr_pages = max(1, min(6, int(math.ceil((span_hours / 8.0 + 16.0) / 200.0))))
+    need_fr_pages = max(1, min(24, int(math.ceil((span_hours / 4.0 + 16.0) / 200.0))))
+    need_fr_pages_okx = max(1, min(36, int(math.ceil((span_hours / 4.0 + 16.0) / 100.0))))
     need_oi_pages = max(1, min(26, int(math.ceil((len(bars) + 24) / 200.0))))
 
     deriv_sources: list[str] = []
 
-    # 1) 历史资金费率（每 8 小时一条）：Binance fapi -> Bybit V5 -> OKX V5
+    # 1) 历史资金费率（支持 1h/4h/8h 真实周期 + 跨年翻页回溯）：Binance fapi -> Bybit V5 -> OKX V5
     funding_pts: list[tuple[int, float]] = []
     if prefer_fapi:
-        try:
-            url = f"https://fapi.binance.com/fapi/v1/fundingRate?{urllib.parse.urlencode({'symbol': sym, 'limit': 1000})}"
-            rows = getter(url, 6.0)
-            if isinstance(rows, list):
-                for r in rows:
-                    ts = int(float(r.get("fundingTime", 0)) / 1000.0)
-                    fr = float(r.get("fundingRate", 0.0))
-                    if ts > 0:
-                        funding_pts.append((ts, fr))
-                funding_pts.sort(key=lambda x: x[0])
-                if funding_pts:
-                    deriv_sources.append("binance_fapi")
-        except Exception:
-            pass
+        funding_pts = _fetch_binance_funding_history(
+            sym, start_ts=start_ts, end_ts=end_ts, max_pages=max(1, min(12, need_fr_pages)), http_get_json=getter
+        )
+        if funding_pts:
+            deriv_sources.append("binance_fapi")
     if not funding_pts:
         funding_pts = _fetch_bybit_funding_history(
             sym, start_ts=start_ts, end_ts=end_ts, max_pages=need_fr_pages, http_get_json=getter
@@ -591,10 +647,11 @@ def _enrich_crypto_derivatives_fields(
             deriv_sources.append("bybit_v5")
     if not funding_pts:
         funding_pts = _fetch_okx_funding_history(
-            sym, start_ts=start_ts, max_pages=need_fr_pages, http_get_json=getter
+            sym, start_ts=start_ts, max_pages=need_fr_pages_okx, http_get_json=getter
         )
         if funding_pts:
             deriv_sources.append("okx_v5")
+    inferred_iv_sec = infer_funding_interval_sec(funding_pts)
 
     # 2) 历史持仓量 OI：Binance fapi -> Bybit V5 -> OKX V5
     oi_pts: list[tuple[int, float, float]] = []
@@ -662,6 +719,7 @@ def _enrich_crypto_derivatives_fields(
             cur_ls = ls_pts[ls_i][1]
             ls_i += 1
         b["funding_rate"] = cur_fr
+        b["funding_interval_sec"] = inferred_iv_sec
         b["oi"] = cur_oi
         b["oi_usd"] = cur_oi_usd if cur_oi_usd > 0.0 else (cur_oi * float(b.get("c") or 0.0))
         b["taker_ls_ratio"] = cur_ls

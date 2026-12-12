@@ -2,7 +2,7 @@
 
 > [English](AGENT_INTEGRATION.md) | **简体中文** | [返回中文主页](../README_ZH_CN.md)
 >
-> **适用版本**：PrismQuant `v0.20.1`（核心实现位于 `quant_system/agent_bridge/`）
+> **适用版本**：PrismQuant `v0.30.0`（核心实现位于 `quant_system/agent_bridge/`）
 > **通信协议**：标准 Model Context Protocol（MCP）`2024-11-05` — 基于 `STDIO` 的 JSON-RPC 2.0（零重依赖纯标准库实现）
 
 ---
@@ -15,11 +15,12 @@ PrismQuant 原生内置标准 **STDIO MCP Server**（`quant_system/agent_bridge/
 
 ```text
 +-------------------------------+       STDIO (JSON-RPC 2.0)       +-----------------------------------+
-|  10 大本地 AI 编程 / 运维 Agent| <------------------------------> |  PrismQuantMCPServer (pquant mcp) |
+|  13 大本地 LLM大模型 Agent     | <------------------------------> |  PrismQuantMCPServer (pquant mcp) |
 |  Claude Code / Cursor / Codex |                                  |  协议版本：2024-11-05               |
 |  OpenCode / Antigravity / Pi  |                                  +-----------------+-----------------+
-|  DeepSeek / WorkBuddy /       |
-|  Qoder / Kimi Code            |
+|  OpenClaw / Hermes / DeepSeek |
+|  ZCode / WorkBuddy / Qoder /  |
+|  Kimi Code                    |
 +-------------------------------+                                                    |
                                            +-----------------------------------------+-----------------------------------------+
                                            |                                         |                                         |
@@ -73,7 +74,7 @@ pquant mcp --allow-paper-write --actor "agent:claude-code"
 
 ### 2.2 支持的 JSON-RPC 2.0 方法与只读 Resources
 
-`PrismQuantMCPServer` 通过标准 `stdin`/`stdout` 处理逐行 JSON-RPC 2.0 消息（`serverInfo = {"name": "prismquant-mcp", "version": "0.20.1"}`）：
+`PrismQuantMCPServer` 通过标准 `stdin`/`stdout` 处理逐行 JSON-RPC 2.0 消息（`serverInfo = {"name": "prismquant-mcp", "version": "0.30.0"}`）：
 
 - **支持的方法**：`initialize`、`notifications/initialized`、`ping`、`tools/list`、`tools/call`、`resources/list`、`resources/read`。
 - **内置 2 项只读 MCP Resources**：
@@ -117,9 +118,9 @@ Tier-2 采用严格的**非对称安全设计**：Agent 可以**提交待人工�
 
 ---
 
-## 4. 10 大 AI 客户端一键配置导出
+## 4. 11 大 AI 客户端一键配置导出
 
-`quant_system/agent_bridge/skill_exporter.py` 支持为当前主流的 **10 大 AI 编程/运行客户端**一键生成对应格式（JSON / TOML）的 MCP 配置文件，并自动附带通用技能指令文件 `SKILL.md`（`prismquant-co-pilot`）。
+`quant_system/agent_bridge/skill_exporter.py` 支持为当前主流的 **11 大 AI 编程/运行客户端**一键生成对应格式（JSON / TOML）的 MCP 配置文件，并自动附带通用技能指令文件 `SKILL.md`（`prismquant-co-pilot`）。
 
 ### 4.1 支持客户端与生成文件对照表
 
@@ -135,6 +136,7 @@ Tier-2 采用严格的**非对称安全设计**：Agent 可以**提交待人工�
 | `workbuddy` | WorkBuddy（腾讯 AI） | `workbuddy.mcp.json` | `~/.codebuddy.json` · `~/.codebuddy/.mcp.json` | JSON（`mcpServers.prismquant`，`type: "stdio"`） |
 | `qoder` | Qoder（阿里 AI IDE） | `qoder.mcp.json` | `~/.qoder/settings.json` · `.mcp.json` | JSON（`mcpServers.prismquant`） |
 | `kimi-code` | Kimi Code（月之暗面 CLI） | `kimi_code.mcp.json` | `~/.kimi-code/mcp.json` · `.kimi-code/mcp.json` | JSON（`mcpServers.prismquant`） |
+| `zcode` | Z Code Agents（Z.ai Agentic IDE） | `zcode.mcp.json` | `~/.zcode/cli/config.json` · `.zcode/config.json` | JSON（`mcp.servers.prismquant`，`type: "stdio"`） |
 
 每次导出都会同步写入通用 `SKILL.md`，向 Agent 注入三条核心铁律：禁止碰触 `holdout/`（`2025+`）与无视 0/35 证伪记录；重算任务前必须先调 `pq_hardware_telemetry` 尊重显存与 CPU 配额；真钱动作只能走 `pq_propose_live_action` 或 `pq_emergency_kill`。
 
@@ -143,7 +145,7 @@ Tier-2 采用严格的**非对称安全设计**：Agent 可以**提交待人工�
 默认输出目录为当前工作区下的 `.prismquant/agents/`，使用当前激活的 Python 解释器路径（`sys.executable`），并默认生成只读（`tier0_readonly`）配置：
 
 ```bash
-# 一次性导出全部 10 大客户端配置 + 通用 SKILL.md（默认只读模式）
+# 一次性导出全部 11 大客户端配置 + 通用 SKILL.md（默认只读模式）
 pquant agent init
 
 # 按需单独导出指定客户端
@@ -157,6 +159,7 @@ pquant agent init --client deepseek-harness
 pquant agent init --client workbuddy
 pquant agent init --client qoder
 pquant agent init --client kimi-code
+pquant agent init --client zcode
 
 # 导出带 --allow-paper-write 权限的配置到自定义目录
 pquant agent init --client all --allow-paper-write --out-dir ./my-agent-pack
@@ -166,7 +169,7 @@ pquant agent init --client all --allow-paper-write --out-dir ./my-agent-pack
 
 启动本机看板（`pquant dashboard` 或 `pquant up`，默认 `http://127.0.0.1:8770`）后，进入 **「设置 → Agent Hub」**：
 
-- 自动检测本机已安装的 10 大客户端（同时探测 `PATH` 可执行命令与本机配置目录，如 `~/.codebuddy`、`~/.qoder`、`~/.kimi-code`）；
+- 自动检测本机已安装的 11 大客户端（同时探测 `PATH` 可执行命令与本机配置目录，如 `~/.codebuddy`、`~/.qoder`、`~/.kimi-code`、`~/.zcode`）；
 - 并排预览 **只读模式（`tier0_readonly`）** 与 **模拟盘写模式（`tier1_paper_write`）** 配置代码与目标配置路径提示，点击即可通过 `POST /api/agent-hub/export-skill` 一键落盘；
 - 内置 **工具试跑台**（`POST /api/agent-hub/invoke-tool`），后端硬编码限制**仅允许试跑 Tier-0 只读工具**（调用 Tier-1/2 返回 `403 WORKBENCH_READONLY_ONLY`）；
 - 提供 **实盘提案审批面板**（`POST /api/agent-hub/proposals/decide`）与最近 15 条 `agent_mcp_audit.jsonl` 审计日志实时查看。

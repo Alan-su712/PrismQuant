@@ -11,7 +11,8 @@ This roadmap describes the direction of PrismQuant (product surface: **Lumen OS*
 | [v0.10.0](#v0100--research-workbench-apache-20) | Research workbench, backtesting, reconciliation, data onboarding, signed releases | **Released** 2026-12-06 | Done |
 | [v0.11.0 / v0.11.1](#v0110--public-launch-and-safe-extensibility) | Public launch: PyPI (`prismquant-os`), governance, plugin permissions, `pquant up`, go-live gate, extended-hours K-lines | **Released** 2026-12-08 | Done |
 | [v0.12.0 / v0.13.0](#v0120--execution-realism-in-the-loop) | Standalone 6-Layer Risk Center, Stage A/B Fast Backtest with Reality Gap waterfall, Shadow-to-Live candidate queue, 12-Sector heatmap, 4D Factor Matrix, gzip/ETag/SSE & SQLite WAL | **Released** 2026-12-09 | Done |
-| [v0.20.0 / v0.20.1](#v0200--v0201--generational-slimming-custom-py-plugins--zero-bypass-auth) | A+B+C 180k-LOC slimming (198 governed modules), Custom `.py` Strategy Plugins (AST sandbox + anti-lookahead), Android 16 Material You + Classic dual UI, 3D Prism zero-bypass admin auth & 5-step onboarding, Lumen OS CLI & 10-client MCP | **Released (Latest)** 2026-12-10 | Done |
+| [v0.20.0 / v0.20.1](#v0200--v0201--generational-slimming-custom-py-plugins--zero-bypass-auth) | A+B+C 180k-LOC slimming (198 governed modules), Custom `.py` Strategy Plugins (AST sandbox + anti-lookahead), Android 16 Material You + Classic dual UI, 3D Prism zero-bypass admin auth & 5-step onboarding, Lumen OS CLI & 10-client MCP | **Released** 2026-12-10 | Done |
+| [v0.30.0 (Lumen OS 1.5)](#v0300--lumen-os-15-razor--edfs-irregular-unfair-llm-scheduling-alpha-x-phase-02--project-razor) | **Lumen OS 1.5 (Razor)**: Irregular Dynamic Unfair LLM Scheduling (`EDFS`), Crypto Alpha-X Phase 0–2 (PIT delisted archive, drift audit, carry shadow ledger, 40× removal & `>=5×` risk modal), Prediction 3-Pillar overhaul, Project Razor (`16.6×` warm HTML speedup), TradingView K-line, M3 Expressive motion & 13-client MCP + CLI parity | **Released (Latest)** 2026-12-13 | Done |
 | [v1.0.0](#v100--isolation-and-live-adversarial-validation) | Process isolation, Binance private WebSocket write path, multi-venue live adversarial validation | Planned, criteria-gated | Criteria-gated |
 
 Status meanings:
@@ -21,9 +22,17 @@ Status meanings:
 - **Planned** — accepted as direction, not started.
 - **Criteria-gated** — no date is meaningful until the exit criteria pass; the version number is reserved, not promised.
 
+## v0.30.0 — Lumen OS 1.5 (Razor): EDFS Irregular Unfair LLM Scheduling, Alpha-X Phase 0–2 & Project Razor
+
+**Released 2026-12-13 (Latest).** Delivered:
+- **Irregular Dynamic Unfair LLM Scheduling (`EDFS`)**: Replaced 24/7 static-history polling with an event-driven 4-state machine (`SLEEPING / TRIAGING / FUNNEL_RUNNING / TRIPPED`), a reverse-biased 4-stage early-stop funnel (0 LLM tokens on L0/L1; 85% frontier budget focused on red-team falsification of Top 5% survivors), append-only effective-`N` ledger (`1.5×` adaptive mutation penalty), 4 hard circuit breakers, and `2025+` holdout air-gap lock (`HoldoutAirGapError`).
+- **Crypto Alpha-X Phase 0–2 & Leverage Hardening**: Frozen CTA parameters (`alpha_x_cta_v3_frozen_202612`), per-symbol real funding intervals (`1h/2h/4h/8h`), Paper-vs-Backtest drift audit (`pquant perp drift`), delisted-inclusive PIT archive & multiplier table (`pquant perp pit`), zero-order Spot-Perp Carry shadow ledger (`pquant perp carry`), permanent removal of `40×` leverage (global cap `<= 30×`), and 8-language `>= 5×` fixed-leverage risk modal.
+- **Prediction Market 3-Pillar Overhaul**: Combinatorial & logical constraint arb (`pquant predict arb`), Deribit options implied probability alignment (`pquant predict deribit`), and CLOB 5-layer live gate + paired Brier significance (`pquant predict gates`) under a Material You partitioned UI.
+- **Project Razor (`剃刀计划`) & M3 Expressive Motion**: Warm `GET /` sped up **16.6×** (`28.3ms → 1.70ms`), HTTP/1.1 Keep-Alive, `immutable` fingerprinted assets, cross-second `/api/status` `304`, TradingView Lightweight Charts engine, damped spring LLM Dispatcher drawer animation, 0ms/10ms crypto pool switching with frosted veil, and 13-client MCP (`ZCode`, `Hermes`, `OpenClaw`) + full CLI parity (`perp`, `predict`, `scheduler`, `survival`).
+
 ## v0.20.0 – v0.20.1 — Generational slimming, custom `.py` plugins & zero-bypass auth
 
-**Released 2026-12-10 (Latest).** Delivered:
+**Released 2026-12-10.** Delivered:
 - **A+B+C Structural Codebase Slimming**: Consolidated redundant layers to 198 contract-governed modules (`0 violations`) and 9 deterministic offline frontend JS modules (`1,044` i18n keys across 8 languages).
 - **Custom / Third-Party `.py` Strategy Plugins**: Native Web upload/paste/rescan + CLI `strategy import/template/reload/remove` backed by mandatory AST security sandbox & anti-lookahead static checks (`quant_system/strategy/custom_loader.py`).
 - **Zero-Bypass Local Admin Auth & 3D Prism Portal**: Salted `scrypt`, anti-tamper seal (`AUTH_TAMPER_LOCKED`), online Authenticator TOTP reset / Factory Reset, 60fps pure-Canvas 3D optical prism login & 5-step onboarding wizard, plus the Quant Beginner Handbook.
