@@ -15,6 +15,9 @@
 
   const _ROS_STEPS = ['cross_sectional', 'features', 'factor', 'simulation', 'regime', 'cta'];
 
+  function _isCryptoMkt(m) { return m === 'crypto' || m === 'crypto_broad'; }
+  function _isTradfiMkt(m) { return m === 'tradfi' || m === 'tradfi_50'; }
+
   const _ROS = {
     initialized: false,
     step: 'cross_sectional', // cross_sectional | features | factor | simulation | regime | cta
@@ -294,7 +297,7 @@
     const rich = dataMeta && dataMeta.richness;
     if (richBadge && rich) {
       const shortLvl = rich.level === 'L3_FULL_MICROSTRUCTURE'
-        ? (_ROS.market === 'tradfi' ? _L('L3 美股富微结构', 'L3 US Microstructure') : _L('L3 完整订单流+衍生品', 'L3 Full Orderflow+Derivs'))
+        ? (_isTradfiMkt(_ROS.market) ? _L('L3 美股富微结构', 'L3 US Microstructure') : _L('L3 完整订单流+衍生品', 'L3 Full Orderflow+Derivs'))
         : (rich.level === 'L2_REAL_ORDERFLOW' ? _L('L2 真实订单流', 'L2 Real Orderflow') : _L('L1 裸 K', 'L1 OHLCV'));
       richBadge.innerHTML = `<i class="ros-chip-dot"></i><span>${_esc(shortLvl)} · ${rich.bar_count || 0}${_L('根', 'b')}/${rich.span_days || 0}${_L('天', 'd')}</span>`;
       richBadge.title = _L(rich.label_cn || rich.level, shortLvl);
@@ -303,7 +306,7 @@
     }
     if (nakedWarn) {
       if (rich && rich.warning_cn) {
-        const isTradfi = _ROS.market === 'tradfi';
+        const isTradfi = _isTradfiMkt(_ROS.market);
         const btnTxt = isTradfi
           ? _L('一键同步美股高频 BVC + VIX/美债富数据仓', 'Sync US BVC + VIX/Rates Rich Warehouse')
           : _L('一键同步 3,000 根非裸K富数据仓', 'Sync 3,000-Bar Rich Orderflow Warehouse');
@@ -346,7 +349,7 @@
 
   function _getRosSymbolList() {
     const raw = (_ROS.overview && _ROS.overview.default_symbols && _ROS.overview.default_symbols[_ROS.market])
-      || (_ROS.market === 'crypto'
+      || (_isCryptoMkt(_ROS.market)
         ? ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT', 'DOGEUSDT', 'AVAXUSDT', 'LINKUSDT', 'SUIUSDT', 'ADAUSDT']
         : ['SPY', 'QQQ', 'NVDA', 'AAPL', 'MSFT', 'TSLA', 'AMZN', 'META', 'GOOGL', 'AMD', 'AVGO', 'GLD']);
     const list = [];
@@ -430,9 +433,10 @@
       { value: 'tradfi', label: _L('传统美股 12龙头快池', 'US Equities 12 Fast') },
       { value: 'tradfi_50', label: _L('传统美股 50股机构宽池 (L3)', 'US Equities 50 Broad') },
       { value: 'crypto', label: _L('加密货币 12币富订单流池', 'Crypto 12-Coin Rich') },
+      { value: 'crypto_broad', label: _L('加密货币 36合约宽基池 (容量红利)', 'Crypto 36-Perp Broad (Capacity)') },
     ], _ROS.market, (val) => {
-      _ROS.market = (val === 'tradfi' || val === 'tradfi_50') ? val : 'crypto';
-      _ROS.symbol = _ROS.market === 'crypto' ? 'BTCUSDT' : 'SPY';
+      _ROS.market = (val === 'tradfi' || val === 'tradfi_50' || val === 'crypto_broad') ? val : 'crypto';
+      _ROS.symbol = _isCryptoMkt(_ROS.market) ? 'BTCUSDT' : 'SPY';
       _syncControls();
       rosRunActiveStep();
     });
@@ -523,6 +527,7 @@
       { value: 'tradfi', label: _L('调度：美股 12龙头', 'Auto: US 12') },
       { value: 'tradfi_50', label: _L('调度：美股 50宽池', 'Auto: US 50 Broad') },
       { value: 'crypto', label: _L('调度：加密 12币池', 'Auto: Crypto 12') },
+      { value: 'crypto_broad', label: _L('调度：加密 36宽池', 'Auto: Crypto 36 Broad') },
       { value: 'both', label: _L('调度：美股+加密', 'Auto: US + Crypto') },
     ], 'tradfi', (val) => {
       rosUpdateAiDispatcherConfig({ market_mode: val || 'tradfi' });
@@ -740,7 +745,8 @@
     const symEl = document.getElementById('rosSideSymVal');
     const freqEl = document.getElementById('rosSideFreqVal');
     const mktMap = {
-      crypto: _L('加密合约与现货', 'Crypto Perps / Spot'),
+      crypto: _L('加密合约与现货 (12币)', 'Crypto 12-Coin Rich'),
+      crypto_broad: _L('加密 36合约宽基池', 'Crypto 36-Perp Broad'),
       tradfi: _L('美股 12 龙头池', 'US Equities (12)'),
       tradfi_50: _L('美股 50 机构宽池', 'US Equities (50)'),
     };
@@ -3003,11 +3009,16 @@
     }
 
     if (lbEl && Array.isArray(data.leaderboard)) {
-      let html = `<table class="ros-split-table"><thead><tr><th>${_L('因子名称', 'Factor')}</th><th>${_L('80% IC', '80% IS IC')}</th><th>${_L('20% 盲测 IC', '20% OOS IC')}</th><th>${_L('盲测 ICIR', 'OOS ICIR')}</th><th>${_L('盲测 t值', 'OOS t-stat')}</th></tr></thead><tbody>`;
+      let html = `<table class="ros-split-table"><thead><tr><th>${_L('因子名称', 'Factor')}</th><th>${_L('80% 样本内定向', 'IS Direction')}</th><th>${_L('80% IC', '80% IS IC')}</th><th>${_L('20% 盲测 IC', '20% OOS IC')}</th><th>${_L('盲测 ICIR', 'OOS ICIR')}</th><th>${_L('盲测 t值', 'OOS t-stat')}</th></tr></thead><tbody>`;
       data.leaderboard.forEach((r) => {
         const act = r.id === data.factor_id ? ' active' : '';
+        const isRev = r.direction === 'reversal' || Number(r.direction_sign) < 0;
+        const dirTag = isRev
+          ? `<span class="pill pill-warn">${_esc(_L('短线反转', 'Reversal'))}</span>`
+          : `<span class="pill pill-info">${_esc(_L('正向动量', 'Momentum'))}</span>`;
         html += `<tr class="ros-lb-row${act}" onclick="rosSelectCsFactor('${_esc(r.id)}')">` +
           `<td style="text-align:left"><b>${_esc(_csFactorLabel(r.id, r.name_cn))}</b></td>` +
+          `<td>${dirTag}</td>` +
           `<td>${r.is_mean_ic >= 0 ? '+' : ''}${_fmtNum(r.is_mean_ic, 4)}</td>` +
           `<td class="${r.oos_mean_ic >= 0 ? 'pos' : 'neg'}">${r.oos_mean_ic >= 0 ? '+' : ''}${_fmtNum(r.oos_mean_ic, 4)}</td>` +
           `<td class="${r.oos_icir >= 0 ? 'pos' : 'neg'}">${_fmtNum(r.oos_icir, 3)}</td>` +
@@ -3861,7 +3872,7 @@
   };
 
   window.rosSelectSymbol = function rosSelectSymbol(sym) {
-    _ROS.symbol = String(sym || '').trim().toUpperCase() || (_ROS.market === 'crypto' ? 'BTCUSDT' : 'SPY');
+    _ROS.symbol = String(sym || '').trim().toUpperCase() || (_isCryptoMkt(_ROS.market) ? 'BTCUSDT' : 'SPY');
     _syncControls();
     rosRunActiveStep();
   };

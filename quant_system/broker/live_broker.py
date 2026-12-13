@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 
 from quant_system.broker.base import (
     BrokerError,
@@ -18,6 +19,17 @@ from quant_system.broker.schwab_client import TERMINAL_ORDER_STATUSES, SchwabCli
 from quant_system.calendar import ET
 from quant_system.io_utils import FileLock, atomic_write_json, ensure_utc
 from quant_system.paths import LIVE_LEDGER_PATH
+
+
+def _accepts_kwarg(fn: Any, name: str) -> bool:
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False
+    for p in sig.parameters.values():
+        if p.name == name or p.kind == inspect.Parameter.VAR_KEYWORD:
+            return True
+    return False
 
 
 class LiveBroker(LedgerBookkeepingMixin):
@@ -260,24 +272,19 @@ class LiveBroker(LedgerBookkeepingMixin):
             if clean_price >= 1.0:
                 clean_price = round(clean_price, 2)
 
-        if session_phase and getattr(self._client, "market_track", "") != "crypto_spot":
-            try:
-                order_id = self._client.place_limit(
-                    self._account_hash,
-                    norm_sym,
-                    norm_side,
-                    clean_qty,
-                    clean_price,
-                    session_phase=session_phase,
-                )
-            except TypeError:
-                order_id = self._client.place_limit(
-                    self._account_hash,
-                    norm_sym,
-                    norm_side,
-                    clean_qty,
-                    clean_price,
-                )
+        if (
+            session_phase
+            and getattr(self._client, "market_track", "") != "crypto_spot"
+            and _accepts_kwarg(self._client.place_limit, "session_phase")
+        ):
+            order_id = self._client.place_limit(
+                self._account_hash,
+                norm_sym,
+                norm_side,
+                clean_qty,
+                clean_price,
+                session_phase=session_phase,
+            )
         else:
             order_id = self._client.place_limit(
                 self._account_hash,

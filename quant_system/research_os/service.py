@@ -20,7 +20,13 @@ from quant_system.research_os.cta_engine import (
     run_cross_market_blind_validation,
     run_pure_math_cta_pipeline,
 )
+from quant_system.research_os.crypto_pit_universe import (
+    adjust_bars_for_contract_splits,
+    build_pit_active_windows,
+    load_pit_contract_snapshots,
+)
 from quant_system.research_os.data_warehouse import (
+    CRYPTO_BROAD_36_UNIVERSE,
     CRYPTO_RICH_UNIVERSE,
     DEFAULT_WAREHOUSE_PATH,
     TRADFI_BROAD_50_UNIVERSE,
@@ -475,8 +481,13 @@ def resolve_universe_panel(
     """加载多标的富数据面板（供截面 + 动量双引擎和纯数学 CTA 策略使用）。"""
     raw_mkt = str(market or "crypto").strip().lower()
     is_broad50 = raw_mkt in {"tradfi_50", "us_equity_50", "broad_50"}
+    is_crypto_broad = raw_mkt in {"crypto_broad", "crypto_36", "crypto_50"}
     mkt = "tradfi" if (is_broad50 or raw_mkt in {"tradfi", "us_equity"}) else "crypto"
-    default_pool = CRYPTO_RICH_UNIVERSE if mkt == "crypto" else (TRADFI_BROAD_50_UNIVERSE if is_broad50 else TRADFI_RICH_UNIVERSE)
+    default_pool = (
+        (CRYPTO_BROAD_36_UNIVERSE if is_crypto_broad else CRYPTO_RICH_UNIVERSE)
+        if mkt == "crypto"
+        else (TRADFI_BROAD_50_UNIVERSE if is_broad50 else TRADFI_RICH_UNIVERSE)
+    )
     sym_list = [str(s).strip().upper() for s in (symbols or default_pool) if str(s).strip()]
 
     if panel_override is not None and len(panel_override) >= 4:
@@ -498,6 +509,8 @@ def resolve_universe_panel(
     for sym in sym_list:
         bars = batch.get(sym) or []
         if len(bars) >= 120:
+            if mkt == "crypto" and sym.startswith("1000"):
+                bars = adjust_bars_for_contract_splits(bars, symbol=sym, normalize_to_unit_spot=True)
             panel[sym] = bars
 
     if len(panel) >= 4:
@@ -568,7 +581,9 @@ def get_research_overview(
         "regime_meta": REGIME_META,
         "default_symbols": {
             "crypto": list(CRYPTO_RICH_UNIVERSE),
+            "crypto_broad": list(CRYPTO_BROAD_36_UNIVERSE),
             "tradfi": list(TRADFI_RICH_UNIVERSE),
+            "tradfi_50": list(TRADFI_BROAD_50_UNIVERSE),
         },
         "warehouse": get_warehouse_status(db_path=warehouse_path),
         "saved_runs": list_saved_factor_runs(saved_runs_path),
@@ -620,6 +635,7 @@ def run_cross_sectional_service(
         factor_id=factor_id,
         forward_horizon=forward_horizon,
         interval=interval,
+        market=market,
         oos_ratio=oos_ratio,
         fee_bps_one_way=fee_bps_one_way,
     )
@@ -665,9 +681,18 @@ def run_pure_math_cta_service(
         warehouse_path=warehouse_path,
         panel_override=panel_override,
     )
+    eff_mkt = "tradfi" if str(market).lower().startswith("tradfi") else "crypto"
+    pit_wins = None
+    if eff_mkt == "crypto":
+        try:
+            pit_wins = build_pit_active_windows(
+                load_pit_contract_snapshots(), include_delisted_registry=True
+            )
+        except Exception:
+            pit_wins = None
     res = run_pure_math_cta_pipeline(
         panel,
-        market="tradfi" if str(market).lower().startswith("tradfi") else "crypto",
+        market=eff_mkt,
         interval=interval,
         top_k=top_k,
         allow_short=allow_short,
@@ -689,6 +714,7 @@ def run_pure_math_cta_service(
         max_dd_halt_pct=max_dd_halt_pct,
         oos_ratio=oos_ratio,
         n_trials_dsr=n_trials_dsr,
+        pit_active_windows=pit_wins,
         fast_mode=fast_mode,
     )
     res["data_meta"] = data_meta

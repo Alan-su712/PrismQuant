@@ -80,6 +80,8 @@ def _clean_market(raw: Any) -> str:
     m = str(raw or "crypto").strip().lower()
     if m in {"tradfi_50", "us_equity_50", "broad_50"}:
         return "tradfi_50"
+    if m in {"crypto_broad", "crypto_36", "crypto_50"}:
+        return "crypto_broad"
     return "tradfi" if m in {"tradfi", "us_equity", "equity", "stock"} else "crypto"
 
 
@@ -145,7 +147,7 @@ def handle_research_os_post(handler: Any, srv: Any, path: str, body: dict[str, A
         if path == "/api/research/dispatcher/run-now":
             disp = _dispatcher_for(srv)
             raw_mkt = str(body.get("market") or body.get("market_mode") or "").strip().lower()
-            mkt_arg = raw_mkt if raw_mkt in {"tradfi", "tradfi_50", "crypto", "both"} else None
+            mkt_arg = raw_mkt if raw_mkt in {"tradfi", "tradfi_50", "crypto", "crypto_broad", "both"} else None
             iv_arg = _clean_interval(body.get("interval")) if body.get("interval") else None
             res = disp.run_now_async(
                 market=mkt_arg,
@@ -244,7 +246,7 @@ def handle_research_os_post(handler: Any, srv: Any, path: str, body: dict[str, A
                 interval=interval,
                 limit=int(body.get("limit") or 2000),
                 factor_id=str(body.get("factor_id") or "csmom_vol_adj"),
-                forward_horizon=int(body.get("forward_horizon") or 8),
+                forward_horizon=max(4, min(48, int(body.get("forward_horizon") or 8))),
                 oos_ratio=float(body.get("oos_ratio") or 0.20),
                 fee_bps_one_way=float(body.get("fee_bps_one_way") or 4.0),
                 warehouse_path=wh_path,

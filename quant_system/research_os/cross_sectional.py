@@ -170,7 +170,7 @@ def _align_universe_panel(panel_by_sym: Mapping[str, Sequence[dict[str, Any]]]) 
     field_names = [
         "close", "volume", "quote_vol", "ret_1", "ret_5", "ret_20", "rv_14",
         "orderflow_imbalance", "buy_ratio", "trade_count_z", "np_entropy",
-        "buy_notional_duration", "oi_change_z", "funding_pressure", "taker_ls_z", "kaufman_er",
+        "buy_notional_duration", "oi", "oi_change_z", "funding_pressure", "taker_ls_z", "kaufman_er",
     ]
     for fn in field_names:
         feat_tensors[fn] = np.full((T, N), np.nan, dtype=np.float64)
@@ -236,14 +236,22 @@ def _ema_2d(mat: np.ndarray, span: int) -> np.ndarray:
     return out
 
 
-def compute_cs_momentum_factors(panel: dict[str, Any]) -> dict[str, np.ndarray]:
-    """在 (T × N) 富数据面板上计算 6 大核心截面与动量因子张量（严格因果，零前视）。"""
+_TRADFI_ETF_SET: frozenset[str] = frozenset({
+    "SPY", "QQQ", "IWM", "DIA", "TLT", "IEF", "SHY", "AGG", "BND", "LQD", "HYG",
+    "GLD", "SLV", "IAU", "USO", "UNG", "VNQ", "EEM", "EFA", "FXI", "SOXX", "SMH",
+    "ARKK", "XLK", "XLF", "XLE", "XLV", "XLI", "XLP", "XLY", "XLU", "XLB", "XLRE", "XLC",
+})
+
+
+def compute_cs_momentum_factors(panel: dict[str, Any], *, oos_split: int | None = None) -> dict[str, np.ndarray]:
+    """在 (T × N) 富数据面板上计算 6 大核心截面与动量因子张量（严格因果，零前视，含 OI IS/OOS 一致性门控）。"""
     ten = panel["tensors"]
     close = ten["close"]
     ret_1 = np.nan_to_num(ten["ret_1"], nan=0.0)
     rv = np.maximum(np.nan_to_num(ten["rv_14"], nan=0.002), 0.0008)
     ofi = np.nan_to_num(ten["orderflow_imbalance"], nan=0.0)
     buy_dur = np.nan_to_num(ten["buy_notional_duration"], nan=0.0)
+    oi_raw = np.nan_to_num(ten.get("oi", np.zeros_like(close)), nan=0.0)
     oi_z = np.nan_to_num(ten["oi_change_z"], nan=0.0)
     fr_bps = np.nan_to_num(ten["funding_pressure"], nan=0.0)
     trd_z = np.nan_to_num(ten["trade_count_z"], nan=0.0)
@@ -270,14 +278,20 @@ def compute_cs_momentum_factors(panel: dict[str, Any]) -> dict[str, np.ndarray]:
     ofi_ema = _ema_2d(ofi, 8)
     of_mom_raw = 0.55 * cs_zscore(ofi_ema) + 0.25 * cs_zscore(_ema_2d(buy_dur, 6)) + 0.20 * cs_zscore(r8 / (rv * math.sqrt(8.0)))
 
-    # 4) 持仓量增仓 + 费率未过热动量（过热正费率做拥挤惩罚）
+    # 4) 持仓量增仓 + 费率未过热动量（若 80% 样本内真实 OI 覆盖 <25%，退化为全段一致的资金费率动量以防 OOS 特征漂移）
+    T, N = close.shape
+    eff_split = max(1, min(T, int(oos_split) if oos_split is not None else int(T * 0.80)))
+    is_oi_cov = float(np.mean(oi_raw[:eff_split] > 1e-9))
     fr_penalty = np.maximum(0.0, fr_bps - 2.5) * 0.25
-    oi_fr_raw = cs_zscore(0.50 * _ema_2d(oi_z, 6) + 0.50 * np.nan_to_num(r24 / (rv * math.sqrt(24.0)), nan=0.0) - fr_penalty)
+    mom_norm = np.nan_to_num(r24 / (rv * math.sqrt(24.0)), nan=0.0)
+    if is_oi_cov >= 0.25:
+        oi_fr_raw = cs_zscore(0.50 * _ema_2d(oi_z, 6) + 0.50 * mom_norm - fr_penalty)
+    else:
+        oi_fr_raw = cs_zscore(mom_norm - fr_penalty)
 
     # 5) 剔除等权大盘 Beta 后的残差动量
     mkt_ret = np.mean(ret_1, axis=1, keepdims=True)  # (T, 1)
     resid_ret = ret_1 - mkt_ret
-    T, N = close.shape
     resid_cum = np.full((T, N), np.nan, dtype=np.float64)
     for t in range(24, T):
         seg = resid_ret[t - 23 : t + 1]
@@ -304,6 +318,7 @@ def run_cross_sectional_momentum_analysis(
     factor_id: str = "csmom_vol_adj",
     forward_horizon: int = 8,
     interval: str = "15m",
+    market: str = "crypto",
     oos_ratio: float = 0.20,
     fee_bps_one_way: float = 4.0,
 ) -> dict[str, Any]:
@@ -318,7 +333,13 @@ def run_cross_sectional_momentum_analysis(
     syms = panel["symbols"]
     close = panel["tensors"]["close"]
     h = max(1, min(48, int(forward_horizon)))
-    bpy = _bars_per_year(interval)
+    is_tradfi = str(market or "crypto").strip().lower().startswith(("tradfi", "us", "stock", "equity"))
+    bpy = _bars_per_year(interval, market=market)
+    horizon_warning = (
+        "forward_horizon < 4 换手极高，仅供微结构自相关诊断，不可直接交易"
+        if h < 4
+        else None
+    )
 
     if T < 100 + h:
         return {"ok": False, "error": f"多标的对齐后仅 {T} 根，至少需要 {100 + h} 根"}
@@ -327,9 +348,31 @@ def run_cross_sectional_momentum_analysis(
     fwd_ret = np.full((T, N), np.nan, dtype=np.float64)
     fwd_ret[:-h] = (close[h:] - close[:-h]) / np.maximum(close[:-h], 1e-12)
 
-    all_factors = compute_cs_momentum_factors(panel)
-    target_fid = factor_id if factor_id in all_factors else "csmom_vol_adj"
     oos_split = int(T * (1.0 - max(0.10, min(0.35, float(oos_ratio)))))
+    all_factors = compute_cs_momentum_factors(panel, oos_split=oos_split)
+    oi_mat_raw = np.nan_to_num(panel["tensors"].get("oi", np.zeros((T, N), dtype=np.float64)), nan=0.0)
+    is_oi_cov_pct = round(float(np.mean(oi_mat_raw[:max(1, oos_split)] > 1e-9)) * 100.0, 1)
+    oi_covariate_shift_guarded = bool((not is_tradfi) and is_oi_cov_pct < 25.0)
+
+    # 美股资产分层去均值（ETF 与个股组内各自中性化，消除债券/大盘指数与个股混排偏移）
+    etf_mask = np.array([str(s).upper() in _TRADFI_ETF_SET for s in syms], dtype=bool)
+    eq_mask = ~etf_mask
+    asset_group_neutralized = False
+    if is_tradfi and int(np.sum(etf_mask)) >= 2 and int(np.sum(eq_mask)) >= 3:
+        asset_group_neutralized = True
+        for fid, fraw in list(all_factors.items()):
+            f_adj = np.copy(fraw)
+            for t in range(T):
+                for grp_mask in (etf_mask, eq_mask):
+                    vals = f_adj[t, grp_mask]
+                    fin = np.isfinite(vals)
+                    if int(np.sum(fin)) >= 2:
+                        vals_c = np.copy(vals)
+                        vals_c[fin] = vals_c[fin] - float(np.mean(vals_c[fin]))
+                        f_adj[t, grp_mask] = vals_c
+            all_factors[fid] = f_adj
+
+    target_fid = factor_id if factor_id in all_factors else "csmom_vol_adj"
 
     def _score_factor(fmat: np.ndarray, start_t: int, end_t: int) -> dict[str, Any]:
         ics: list[float] = []
@@ -345,7 +388,20 @@ def run_cross_sectional_momentum_analysis(
         mu = float(np.mean(arr))
         sd = float(np.std(arr))
         icir = mu / max(sd, 1e-6)
-        t_stat = mu / max(sd / math.sqrt(arr.size), 1e-6)
+        if h > 1 and arr.size >= 6:
+            u = arr - mu
+            gamma0 = float(np.dot(u, u)) / arr.size
+            nw_var = gamma0
+            max_lag = min(h - 1, arr.size // 3)
+            for lag in range(1, max_lag + 1):
+                w_k = 1.0 - lag / (max_lag + 1.0)
+                gamma_k = float(np.dot(u[lag:], u[:-lag])) / arr.size
+                nw_var += 2.0 * w_k * gamma_k
+            eff_var = max(nw_var, 0.5 * gamma0, 1e-12)
+            se = math.sqrt(eff_var / arr.size)
+            t_stat = mu / max(se, 1e-6)
+        else:
+            t_stat = mu / max(sd / math.sqrt(arr.size), 1e-6)
         pos_rate = float(np.mean(arr > 0) * 100.0)
         return {
             "mean_ic": round(mu, 4),
@@ -356,40 +412,85 @@ def run_cross_sectional_momentum_analysis(
             "ts": ic_ts,
         }
 
-    # 1) 6 大截面/动量因子横向赛马榜（同时披露 80% 样本内 vs 20% 盲测 OOS）
+    # 1) 6 大截面/动量因子横向赛马榜（严格仅依 80% 样本内符号定向与排序，绝不偷看 20% OOS）
+    def _infer_is_direction(is_stats: dict[str, Any]) -> tuple[int, str]:
+        if float(is_stats.get("mean_ic", 0.0)) <= -0.008 and float(is_stats.get("t_stat", 0.0)) <= -1.0:
+            return -1, "reversal"
+        return 1, "momentum"
+
+    def _orient_stats(stats: dict[str, Any], sign: int) -> dict[str, Any]:
+        if sign >= 0:
+            return dict(stats)
+        return {
+            "mean_ic": round(-float(stats["mean_ic"]), 4),
+            "icir": round(-float(stats["icir"]), 3),
+            "t_stat": round(-float(stats["t_stat"]), 2),
+            "pos_rate": round(100.0 - float(stats["pos_rate"]), 1),
+            "ics": [-float(x) for x in (stats.get("ics") or [])],
+            "ts": list(stats.get("ts") or []),
+        }
+
     leaderboard: list[dict[str, Any]] = []
+    direction_by_fid: dict[str, tuple[int, str]] = {}
     for spec in CS_FACTOR_SPECS:
         fid = spec["id"]
         fm = all_factors[fid]
-        is_s = _score_factor(fm, 24, oos_split)
-        oos_s = _score_factor(fm, oos_split, T)
+        raw_is = _score_factor(fm, 24, oos_split)
+        raw_oos = _score_factor(fm, oos_split, T)
+        sign, dir_label = _infer_is_direction(raw_is)
+        direction_by_fid[fid] = (sign, dir_label)
+        is_s = _orient_stats(raw_is, sign)
+        oos_s = _orient_stats(raw_oos, sign)
+        applicable = not (is_tradfi and fid == "oi_funding_momentum")
         leaderboard.append({
             "id": fid,
             "name_cn": spec["name_cn"],
             "name_en": spec["name_en"],
             "family": spec["family"],
             "desc_cn": spec["desc_cn"],
+            "applicable": applicable,
+            "direction": dir_label,
+            "direction_sign": sign,
+            "raw_is_mean_ic": raw_is["mean_ic"],
+            "raw_oos_mean_ic": raw_oos["mean_ic"],
             "is_mean_ic": is_s["mean_ic"],
             "is_icir": is_s["icir"],
+            "is_t_stat": is_s["t_stat"],
+            "is_pos_rate_pct": is_s["pos_rate"],
             "oos_mean_ic": oos_s["mean_ic"],
             "oos_icir": oos_s["icir"],
             "oos_t_stat": oos_s["t_stat"],
             "oos_pos_rate_pct": oos_s["pos_rate"],
         })
-    leaderboard.sort(key=lambda r: abs(r["oos_icir"]), reverse=True)
+    leaderboard.sort(key=lambda r: (bool(r.get("applicable", True)), r["is_icir"], r["is_t_stat"]), reverse=True)
 
-    # 2) 针对当前选定因子计算 5 档截面分组净值（每 h 期调仓，扣双边手续费）与多空对冲净值
-    fmat = all_factors[target_fid]
+    # 2) 针对当前选定因子（按 80% 样本内已锁定的方向定向）计算按实际换手计费的 5 档与多空/CTA 毛净值与净净值
+    target_sign, target_direction = direction_by_fid.get(target_fid, (1, "momentum"))
+    fmat = all_factors[target_fid] * float(target_sign)
     q_cnt = min(5, max(3, N // 2))
     rebal_indices = list(range(24, T - h, h))
     q_eq = np.ones((len(rebal_indices) + 1, q_cnt), dtype=np.float64)
+    q_gross_eq = np.ones((len(rebal_indices) + 1, q_cnt), dtype=np.float64)
     ls_eq = np.ones(len(rebal_indices) + 1, dtype=np.float64)
+    ls_gross_eq = np.ones(len(rebal_indices) + 1, dtype=np.float64)
     cta_top_eq = np.ones(len(rebal_indices) + 1, dtype=np.float64)
+    cta_top_gross_eq = np.ones(len(rebal_indices) + 1, dtype=np.float64)
+    bench_eq = np.ones(len(rebal_indices) + 1, dtype=np.float64)
     curve_ts = [int(ts[24])]
     curve_is_oos = [False]
     ls_rets_is: list[float] = []
     ls_rets_oos: list[float] = []
-    fee_rt = float(fee_bps_one_way) * 2.0 * 1e-4
+    ls_turnovers: list[float] = []
+    cta_turnovers: list[float] = []
+    fee_one_way = max(0.0, float(fee_bps_one_way)) * 1e-4
+    short_borrow_per_step = (
+        (0.5 * 0.015 / max(1.0, bpy / max(1, h)))
+        if (is_tradfi and fee_one_way > 0.0)
+        else 0.0
+    )
+    prev_q_w = np.zeros((q_cnt, N), dtype=np.float64)
+    prev_ls_w = np.zeros(N, dtype=np.float64)
+    prev_cta_w = np.zeros(N, dtype=np.float64)
 
     tsmom_mat = all_factors["tsmom_multi"]
     for step_i, t in enumerate(rebal_indices):
@@ -399,31 +500,66 @@ def run_cross_sectional_momentum_analysis(
         idx_valid = np.where(m)[0]
         if idx_valid.size < q_cnt:
             q_eq[step_i + 1] = q_eq[step_i]
+            q_gross_eq[step_i + 1] = q_gross_eq[step_i]
             ls_eq[step_i + 1] = ls_eq[step_i]
+            ls_gross_eq[step_i + 1] = ls_gross_eq[step_i]
             cta_top_eq[step_i + 1] = cta_top_eq[step_i]
+            cta_top_gross_eq[step_i + 1] = cta_top_gross_eq[step_i]
+            bench_eq[step_i + 1] = bench_eq[step_i]
             curve_ts.append(int(ts[min(T - 1, t + h)]))
             curve_is_oos.append(t >= oos_split)
             continue
+
+        bench_eq[step_i + 1] = bench_eq[step_i] * max(1e-6, 1.0 + float(np.mean(ret_row[idx_valid])))
 
         order = idx_valid[np.argsort(row[idx_valid])]
         chunks = np.array_split(order, q_cnt)
         q_rets = [float(np.mean(ret_row[ch])) for ch in chunks]
         for q in range(q_cnt):
-            q_eq[step_i + 1, q] = q_eq[step_i, q] * max(0.05, 1.0 + q_rets[q] - fee_rt * 0.5)
+            ch = chunks[q]
+            w_q = np.zeros(N, dtype=np.float64)
+            if ch.size > 0:
+                w_q[ch] = 1.0 / float(ch.size)
+            turn_q = float(np.sum(np.abs(w_q - prev_q_w[q])))
+            prev_q_w[q] = w_q
+            q_g = q_rets[q]
+            q_n = q_g - turn_q * fee_one_way
+            q_gross_eq[step_i + 1, q] = q_gross_eq[step_i, q] * max(1e-6, 1.0 + q_g)
+            q_eq[step_i + 1, q] = q_eq[step_i, q] * max(1e-6, 1.0 + q_n)
 
-        # 市场中性多空（做多 Top Q5 + 做空 Bottom Q1，半仓对冲）
-        ls_r = 0.5 * (q_rets[-1] - q_rets[0]) - fee_rt
-        ls_eq[step_i + 1] = ls_eq[step_i] * max(0.05, 1.0 + ls_r)
+        # 市场中性多空（做多 Top Q5 + 做空 Bottom Q1，半仓对冲；严格按实际双腿权重变动计费）
+        w_ls = np.zeros(N, dtype=np.float64)
+        top_ch = chunks[-1]
+        bot_ch = chunks[0]
+        if top_ch.size > 0:
+            w_ls[top_ch] += 0.5 / float(top_ch.size)
+        if bot_ch.size > 0:
+            w_ls[bot_ch] -= 0.5 / float(bot_ch.size)
+        turn_ls = float(np.sum(np.abs(w_ls - prev_ls_w)))
+        prev_ls_w = w_ls
+        ls_turnovers.append(turn_ls)
+        ls_g = 0.5 * (q_rets[-1] - q_rets[0])
+        ls_r = ls_g - turn_ls * fee_one_way - short_borrow_per_step
+        ls_gross_eq[step_i + 1] = ls_gross_eq[step_i] * max(1e-6, 1.0 + ls_g)
+        ls_eq[step_i + 1] = ls_eq[step_i] * max(1e-6, 1.0 + ls_r)
 
         # 个人小资金更适合的「截面优选 Top + TSMOM 趋势过滤」纯多头 CTA
         top_syms = chunks[-1]
         ts_scores = np.nan_to_num(tsmom_mat[t, top_syms], nan=0.0)
         long_mask = ts_scores > 0.05
+        w_cta = np.zeros(N, dtype=np.float64)
         if np.any(long_mask):
-            cta_r = float(np.mean(ret_row[top_syms[long_mask]])) - fee_rt * 0.6
+            sel = top_syms[long_mask]
+            w_cta[sel] = 1.0 / float(sel.size)
+            cta_g = float(np.mean(ret_row[sel]))
         else:
-            cta_r = 0.0
-        cta_top_eq[step_i + 1] = cta_top_eq[step_i] * max(0.05, 1.0 + cta_r)
+            cta_g = 0.0
+        turn_cta = float(np.sum(np.abs(w_cta - prev_cta_w)))
+        prev_cta_w = w_cta
+        cta_turnovers.append(turn_cta)
+        cta_r = cta_g - turn_cta * fee_one_way
+        cta_top_gross_eq[step_i + 1] = cta_top_gross_eq[step_i] * max(1e-6, 1.0 + cta_g)
+        cta_top_eq[step_i + 1] = cta_top_eq[step_i] * max(1e-6, 1.0 + cta_r)
 
         if t < oos_split:
             ls_rets_is.append(ls_r)
@@ -493,27 +629,50 @@ def run_cross_sectional_momentum_analysis(
 
     return {
         "ok": True,
+        "market": market,
         "factor_id": target_fid,
+        "direction": target_direction,
+        "direction_sign": target_sign,
         "interval": interval,
         "forward_horizon": h,
+        "horizon_warning": horizon_warning,
         "universe_size": N,
         "symbols": syms,
         "aligned_bars": T,
         "oos_split_idx": oos_split,
         "oos_ratio": oos_ratio,
-        "capital_guidance_cn": "提示：纯多空市场中性截面策略需要较高分散度与资金门槛；小资金个人推荐用「截面排名前 20% 选强 + 时序动量 (TSMOM) 择时」的纯数学 CTA 组合。",
+        "capital_guidance_cn": (
+            "提示：该因子在 80% 样本内呈现显著短线反转特性，已自动按样本内方向反向定向（绝不偷看 20% 盲测 OOS）；小资金个人推荐「截面优选 Top + TSMOM 趋势过滤」纯数学 CTA 组合。"
+            if target_direction == "reversal"
+            else "提示：纯多空市场中性截面策略需要较高分散度与资金门槛；小资金个人推荐用「截面排名前 20% 选强 + 时序动量 (TSMOM) 择时」的纯数学 CTA 组合。"
+        ),
         "summary": {
+            "direction": target_direction,
+            "direction_sign": target_sign,
+            "short_leg_executable": not is_tradfi,
+            "etf_count": int(np.sum(etf_mask)) if is_tradfi else 0,
+            "equity_count": int(np.sum(eq_mask)) if is_tradfi else 0,
+            "asset_group_neutralized": asset_group_neutralized,
+            "is_oi_coverage_pct": is_oi_cov_pct,
+            "oi_covariate_shift_guarded": oi_covariate_shift_guarded,
+            "long_only_top_excess_ret_pct": round((float(q_eq[-1, -1]) - float(bench_eq[-1])) * 100.0, 2),
             "is_mean_ic": full_is["mean_ic"],
             "is_icir": full_is["icir"],
+            "is_t_stat": full_is["t_stat"],
             "oos_mean_ic": full_oos["mean_ic"],
             "oos_icir": full_oos["icir"],
             "oos_t_stat": full_oos["t_stat"],
             "oos_pos_rate_pct": full_oos["pos_rate"],
             "ls_total_ret_pct": round((float(ls_eq[-1]) - 1.0) * 100.0, 2),
+            "ls_gross_total_ret_pct": round((float(ls_gross_eq[-1]) - 1.0) * 100.0, 2),
             "cta_top_total_ret_pct": round((float(cta_top_eq[-1]) - 1.0) * 100.0, 2),
+            "cta_top_gross_total_ret_pct": round((float(cta_top_gross_eq[-1]) - 1.0) * 100.0, 2),
+            "ls_avg_turnover": round(float(np.mean(ls_turnovers)), 4) if ls_turnovers else 0.0,
+            "cta_top_avg_turnover": round(float(np.mean(cta_turnovers)), 4) if cta_turnovers else 0.0,
             "ls_sharpe_is": _sharpe(ls_rets_is),
             "ls_sharpe_oos": _sharpe(ls_rets_oos),
             "q_final_returns_pct": [round((float(q_eq[-1, q]) - 1.0) * 100.0, 2) for q in range(q_cnt)],
+            "q_gross_final_returns_pct": [round((float(q_gross_eq[-1, q]) - 1.0) * 100.0, 2) for q in range(q_cnt)],
         },
         "leaderboard": leaderboard,
         "latest_ranking": latest_ranking,

@@ -127,3 +127,88 @@ def test_ai_central_dispatcher_http_endpoints(tmp_path: Path) -> None:
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_cross_sectional_in_sample_orientation_and_same_domain_blind_gate(tmp_path: Path) -> None:
+    import numpy as np
+
+    from quant_system.research_os.ai_central_dispatcher import ResearchCentralDispatcher
+    from quant_system.research_os.cross_sectional import run_cross_sectional_momentum_analysis
+    from quant_system.research_os.cta_engine import run_cross_market_blind_validation
+    from quant_system.research_os.data_warehouse import generate_correlated_universe_benchmark
+
+    # 1) 调度台默认低摩擦主场周期为 1h
+    disp = ResearchCentralDispatcher(
+        base_dir=tmp_path / "ros",
+        warehouse_path=tmp_path / "wh.duckdb",
+        proposals_path=tmp_path / "prop.json",
+    )
+    assert disp.get_status()["config"]["interval"] == "1h"
+
+    # 2) 构造强均值回归（反转）多标的序列，验证样本内 80% 自动识别为 reversal 且 OOS 定向为正（无泄漏）
+    rng = np.random.default_rng(7)
+    n_bars = 240
+    t0 = 1730000000
+    rev_panel: dict[str, list[dict]] = {}
+    for idx, sym in enumerate(["AAA", "BBB", "CCC", "DDD", "EEE", "FFF", "GGG", "HHH"]):
+        px = 100.0 + idx * 5.0
+        state = 0.0
+        rows = []
+        for t in range(n_bars):
+            # 强一阶负自相关：前期涨得多下期回吐
+            shock = float(rng.normal(0.0, 0.015))
+            ret = -0.55 * state + shock
+            state = ret
+            o = px
+            c = max(5.0, o * (1.0 + ret))
+            h = max(o, c) * 1.003
+            l = min(o, c) * 0.997
+            v = 10_000.0 * (1.0 + abs(ret) * 40.0)
+            tbv = v * (0.72 if c >= o else 0.28)
+            rows.append({
+                "t": t0 + t * 900,
+                "o": o,
+                "h": h,
+                "l": l,
+                "c": c,
+                "v": v,
+                "qv": v * c,
+                "n": 120,
+                "tbv": tbv,
+                "tbqv": tbv * c,
+                "oi": 18.0,
+                "oi_usd": 1000.0,
+                "funding_rate": 0.0001,
+                "taker_ls_ratio": 1.0,
+            })
+            px = c
+        rev_panel[sym] = rows
+
+    cs = run_cross_sectional_momentum_analysis(rev_panel, factor_id="orderflow_momentum", interval="15m", forward_horizon=1)
+    assert cs["ok"] is True
+    lb_by_id = {r["id"]: r for r in cs["leaderboard"]}
+    assert "direction" in lb_by_id["orderflow_momentum"]
+    assert "raw_is_mean_ic" in lb_by_id["orderflow_momentum"]
+    # 强负自相关下样本内原始 IC 应为负，自动识别为 reversal 且定向后 OOS IC 转正
+    assert lb_by_id["orderflow_momentum"]["raw_is_mean_ic"] < 0.0
+    assert lb_by_id["orderflow_momentum"]["direction"] == "reversal"
+    assert lb_by_id["orderflow_momentum"]["direction_sign"] == -1
+    assert lb_by_id["orderflow_momentum"]["oos_mean_ic"] > 0.0
+
+    # 3) 校验同域跨池盲测 (is_hard_gate=True) vs 跨资产参考 (is_hard_gate=False)
+    p1 = generate_correlated_universe_benchmark(symbols=["S1", "S2", "S3", "S4", "S5", "S6"], interval="1h", count=260)
+    p2 = generate_correlated_universe_benchmark(symbols=["T1", "T2", "T3", "T4", "T5", "T6"], interval="1h", count=260)
+    same_res = run_cross_market_blind_validation(
+        p1, p2, source_market="tradfi", target_market="tradfi", interval="1h", validation_scope="same_domain_out_of_pool"
+    )
+    assert same_res["ok"] is True
+    assert same_res["validation_scope"] == "same_domain_out_of_pool"
+    assert same_res["is_hard_gate"] is True
+
+    ref_res = run_cross_market_blind_validation(
+        p1, p2, source_market="tradfi", target_market="crypto", interval="1h", validation_scope="cross_asset_reference"
+    )
+    assert ref_res["ok"] is True
+    assert ref_res["validation_scope"] == "cross_asset_reference"
+    assert ref_res["is_hard_gate"] is False
+

@@ -4,7 +4,7 @@
 
 ---
 
-## 1. Core Pre-Live Principles & Hard Safety Gates (v0.30.1)
+## 1. Core Pre-Live Principles & Hard Safety Gates (v0.30.2)
 
 1. **Soak First, Pass Gates, Then Scale Gradually (M3 Go-Live Gate)**:
    - Every venue and strategy defaults to **Paper Mode**—the system never silently routes live orders.
