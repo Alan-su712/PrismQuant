@@ -1280,66 +1280,165 @@ document.addEventListener('click', (ev) => {
   }
 });
 
-/* ==================== 自定义 / 第三方 .py 策略插件管理 ==================== */
+/* ==================== 自定义 / 第三方 .py 策略插件管理（工作台 + 6 关毛玻璃进度弹窗 + 源码查看器） ==================== */
+let _csLastPayload = null;
+let _csAuditTimer = null;
+let _csAuditRunning = false;
+let _csAuditLastUpload = { filename: '', code: '' };
+let _csViewerState = { data: null, tab: 'source' };
+
+const _CS_DEFAULT_STEPS = [
+  { key: 'size_syntax', title_cn: '1. 文件体积与 Python 语法解析', title_en: '1. File Size & Python Syntax Parse' },
+  { key: 'import_whitelist', title_cn: '2. 纯数学库导入白名单校验', title_en: '2. Pure-Math Import Whitelist' },
+  { key: 'sandbox_escape', title_cn: '3. 沙箱逃逸与危险内置调用拦截', title_en: '3. Sandbox Escape & Dangerous Builtins' },
+  { key: 'anti_lookahead', title_cn: '4. 防未来函数静态验毒（PIT 门禁）', title_en: '4. Anti-Lookahead Static PitGate' },
+  { key: 'entry_contract', title_cn: '5. 入口函数与 STRATEGY_META 契约', title_en: '5. Entrypoint & STRATEGY_META Contract' },
+  { key: 'sandbox_load', title_cn: '6. 隔离沙箱试加载与策略库热注册', title_en: '6. Isolated Sandbox Load & Hot Register' },
+];
+
 function _customStratSetFb(ok, msg) {
   const el = document.getElementById('customStratFeedback');
   if (!el) return;
   el.textContent = String(msg || '');
-  el.className = 'cfg-feedback ' + (msg ? (ok ? 'ok' : 'err') : '');
-  el.style.display = msg ? 'block' : 'none';
+  el.className = 'cfg-feedback' + (msg ? (ok ? ' ok' : ' err') : '');
+  el.style.display = '';
+}
+
+function _getActiveStrategyId() {
+  return String(
+    (typeof _lastSettingsSnap !== 'undefined' && _lastSettingsSnap?.config?.strategy_mode) ||
+    (typeof _lastData !== 'undefined' && (_lastData?.config?.strategy_mode || _lastData?.strategy_mode)) ||
+    ''
+  ).trim();
+}
+
+function _syncCustomStrategyStaticLabels() {
+  const dropT = document.getElementById('customStratDropTitle');
+  const dropS = document.getElementById('customStratDropSub');
+  const clrBtn = document.getElementById('btnCustomStratClear');
+  if (dropT) dropT.textContent = loc('点击或直接拖拽 .py 策略文件到此处，立即启动 6 关 AST 安检', 'Drop a .py strategy file here or click to run 6-gate AST audit');
+  if (dropS) dropS.textContent = loc('实时毛玻璃百分比进度窗 · 防未来函数 PitGate · 默认模拟盘隔离准入', 'Live frosted-glass progress modal · Anti-lookahead PitGate · Sandboxed Paper Entry');
+  if (clrBtn) clrBtn.textContent = loc('清空代码', 'Clear');
+  updateCustomStrategyEditorStats();
+}
+
+function updateCustomStrategyEditorStats() {
+  const codeEl = document.getElementById('customStratCode');
+  const metaEl = document.getElementById('customStratEditorMeta');
+  if (!codeEl || !metaEl) return;
+  const txt = String(codeEl.value || '');
+  const lines = txt ? txt.split(/\r?\n/).length : 0;
+  let bytes = txt.length;
+  try {
+    if (typeof Blob !== 'undefined') {
+      const sz = Number(new Blob([txt]).size);
+      if (Number.isFinite(sz)) bytes = sz;
+    }
+  } catch (_) {}
+  metaEl.textContent = loc(
+    `${lines} 行 · ${bytes.toLocaleString()} 字节 · 6 关 AST 安全沙箱护航`,
+    `${lines} lines · ${bytes.toLocaleString()} bytes · 6-Gate AST Sandbox`
+  );
+}
+
+function clearCustomStrategyEditor() {
+  const codeEl = document.getElementById('customStratCode');
+  if (codeEl) {
+    codeEl.value = '';
+    codeEl.focus();
+  }
+  updateCustomStrategyEditorStats();
+}
+
+function _copyTextSilent(text, okMsg) {
+  const s = String(text || '');
+  if (!s) return;
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(s).then(() => {
+      if (okMsg) _customStratSetFb(true, okMsg);
+    }).catch(() => {});
+  }
 }
 
 function renderCustomStrategiesList(payload) {
+  _csLastPayload = payload || {};
+  _syncCustomStrategyStaticLabels();
   const box = document.getElementById('customStratListBox');
+  const sumBar = document.getElementById('customStratSummaryBar');
   if (!box) return;
   const loaded = Array.isArray(payload?.loaded) ? payload.loaded : [];
   const rejected = Array.isArray(payload?.rejected) ? payload.rejected : [];
   const dirPath = String(payload?.directory || 'runtime/user_strategies');
+  const activeId = _getActiveStrategyId();
+
+  if (sumBar) {
+    sumBar.innerHTML =
+      `<div class="pq-cs-summary-pills">` +
+      `<span class="pill pill-gain">${escapeHtml(loc(`已热注册 ${loaded.length} 个`, `${loaded.length} Loaded`))}</span>` +
+      (rejected.length ? `<span class="pill pill-loss">${escapeHtml(loc(`安检拦截 ${rejected.length} 个`, `${rejected.length} Blocked`))}</span>` : '') +
+      `</div>` +
+      `<button type="button" class="pq-cs-dir-chip" title="${escapeHtml(loc('点击复制本机策略目录路径', 'Click to copy strategy folder path'))}" onclick="_copyTextSilent('${escapeHtml(dirPath.replace(/\\/g, '\\\\'))}', '${escapeHtml(loc('已复制策略目录路径', 'Copied directory path'))}')">` +
+      `<span>${escapeHtml(dirPath)}</span>` +
+      `</button>`;
+  }
 
   const parts = [];
   if (!loaded.length && !rejected.length) {
     parts.push(
-      `<div style="font-size:11.8px;color:var(--muted);padding:6px 2px;">${escapeHtml(loc(
-        `当前尚未导入第三方 .py 策略。可直接点击上方「上传 .py 策略」或将策略文件放入本机目录：${dirPath}`,
-        `No custom .py strategies imported yet. Upload a .py file above or place files in: ${dirPath}`
+      `<div class="pq-cs-empty">${escapeHtml(loc(
+        `当前尚未导入自定义 / 第三方 .py 策略。你可以直接将 .py 文件拖入上方虚线框、点击「上传 .py 策略」或点「在线粘贴代码」编写并实时安检。`,
+        `No custom .py strategies imported yet. Drag a .py file into the dropzone above, upload a file, or paste code online to run the 6-gate AST audit.`
       ))}</div>`
     );
   } else {
     loaded.forEach((item) => {
+      const sid = String(item.id || '');
+      const isRunning = activeId && activeId === sid;
       const syms = Array.isArray(item.universe) ? item.universe.slice(0, 6).join(', ') : '';
+      const safeId = escapeHtml(sid).replace(/'/g, '&#39;');
       parts.push(
-        `<div class="strat-card" style="padding:10px 14px;">` +
-        `<div style="min-width:0;flex:1;">` +
-        `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-weight:700;font-size:12.5px;color:var(--ink);">` +
-        `<span>${escapeHtml(item.name || item.id)}</span>` +
-        `<span class="pill pill-info">${escapeHtml(item.id)}</span>` +
-        `<span class="pill pill-gain">${escapeHtml(loc('AST 安检通过', 'AST Passed'))}</span>` +
+        `<div class="pq-cs-card${isRunning ? ' is-active' : ''}">` +
+        `<div class="pq-cs-card-main">` +
+        `<div class="pq-cs-card-title">` +
+        `<span>${escapeHtml(item.name || sid)}</span>` +
+        `<span class="pill pill-info">${escapeHtml(sid)}</span>` +
+        (isRunning
+          ? `<span class="pill pill-gain">${escapeHtml(loc('当前运行中', 'Active'))}</span>`
+          : `<span class="pill pill-gain">${escapeHtml(loc('AST 6/6 通过', 'AST 6/6 Passed'))}</span>`) +
         `<span class="pill pill-mute">${escapeHtml(item.file || '')}</span>` +
         `</div>` +
-        `<div style="font-size:11.5px;color:var(--ink-2);margin-top:3px;">${escapeHtml(item.summary || '')}</div>` +
-        `<div class="strat-meta">${escapeHtml(loc(
+        `<div class="pq-cs-card-desc">${escapeHtml(item.summary || loc('已通过 6 关 AST 沙箱与防未来函数安检，默认受模拟盘与 6 层风控保护。', 'Passed 6-gate AST sandbox & anti-lookahead audit under paper + 6-layer risk guard.'))}</div>` +
+        `<div class="pq-cs-card-meta">${escapeHtml(loc(
           `默认标的：${syms || '动态'} · 最大槽位 ${item.max_positions || 3} · 单票上限 ${Math.round((item.max_position_pct || 0.4) * 100)}%`,
-          `Symbols: ${syms || 'Dynamic'} · Slots ${item.max_positions || 3} · Cap ${Math.round((item.max_position_pct || 0.4) * 100)}%`
+          `Universe: ${syms || 'Dynamic'} · Slots ${item.max_positions || 3} · Cap ${Math.round((item.max_position_pct || 0.4) * 100)}%`
         ))}</div>` +
         `</div>` +
-        `<div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">` +
-        `<button type="button" class="btn btn-primary" style="font-size:11.5px;padding:4px 10px;" onclick="activateStrategy('${escapeHtml(item.id)}')">${escapeHtml(loc('切换启用', 'Activate'))}</button>` +
-        `<button type="button" class="btn btn-danger" style="font-size:11.5px;padding:4px 10px;" onclick="deleteCustomStrategyUI('${escapeHtml(item.id)}')">${escapeHtml(loc('删除', 'Delete'))}</button>` +
+        `<div class="pq-cs-card-ops">` +
+        `<button type="button" class="btn pq-cs-btn-sm" onclick="openCustomStrategyViewer('${safeId}')">${escapeHtml(loc('查看源码 & 体检', 'Inspect'))}</button>` +
+        `<button type="button" class="btn btn-ghost pq-cs-btn-sm" onclick="editCustomStrategyInWorkbench('${safeId}')">${escapeHtml(loc('编辑代码', 'Edit'))}</button>` +
+        `<button type="button" class="btn ${isRunning ? '' : 'btn-primary'} pq-cs-btn-sm" onclick="activateStrategy('${safeId}')"${isRunning ? ' disabled' : ''}>${escapeHtml(isRunning ? loc('运行中', 'Running') : loc('切换启用', 'Activate'))}</button>` +
+        `<button type="button" class="btn btn-danger pq-cs-btn-sm" onclick="deleteCustomStrategyUI('${safeId}')">${escapeHtml(loc('删除', 'Delete'))}</button>` +
         `</div>` +
         `</div>`
       );
     });
     rejected.forEach((rej) => {
+      const fname = String(rej.file || 'unknown.py');
+      const safeFile = escapeHtml(fname).replace(/'/g, '&#39;');
       const vlist = Array.isArray(rej.violations) ? rej.violations : [];
       const firstMsg = vlist[0] ? `L${vlist[0].line || 1}: ${vlist[0].message || vlist[0].code}` : loc('未通过 AST 校验', 'AST audit failed');
       parts.push(
-        `<div class="strat-card" style="padding:10px 14px;border-color:var(--loss-bd);background:var(--loss-bg);">` +
-        `<div style="min-width:0;flex:1;">` +
-        `<div style="display:flex;align-items:center;gap:6px;font-weight:700;font-size:12px;color:var(--loss);">` +
-        `<span>${escapeHtml(rej.file || 'unknown.py')}</span>` +
-        `<span class="pill pill-loss">${escapeHtml(loc('AST 已拦截', 'AST Blocked'))}</span>` +
+        `<div class="pq-cs-card is-rejected">` +
+        `<div class="pq-cs-card-main">` +
+        `<div class="pq-cs-card-title" style="color:var(--loss);">` +
+        `<span>${escapeHtml(fname)}</span>` +
+        `<span class="pill pill-loss">${escapeHtml(loc(`AST 已拦截 (${vlist.length || 1} 项违规)`, `Blocked (${vlist.length || 1})`))}</span>` +
         `</div>` +
-        `<div style="font-size:11.5px;color:var(--ink-2);margin-top:3px;">${escapeHtml(firstMsg)}</div>` +
+        `<div class="pq-cs-card-desc">${escapeHtml(firstMsg)}</div>` +
+        `</div>` +
+        `<div class="pq-cs-card-ops">` +
+        `<button type="button" class="btn pq-cs-btn-sm" onclick="openCustomStrategyViewer('${safeFile}')">${escapeHtml(loc('查看违规与源码', 'Inspect Error'))}</button>` +
+        `<button type="button" class="btn btn-primary pq-cs-btn-sm" onclick="editCustomStrategyInWorkbench('${safeFile}')">${escapeHtml(loc('载入修复', 'Fix in Editor'))}</button>` +
         `</div>` +
         `</div>`
       );
@@ -1349,6 +1448,7 @@ function renderCustomStrategiesList(payload) {
 }
 
 async function loadCustomStrategiesUI() {
+  _syncCustomStrategyStaticLabels();
   try {
     const res = await fetch('/api/strategies/custom', { cache: 'no-store' });
     const data = await readJsonSafe(res);
@@ -1363,6 +1463,12 @@ function toggleCustomStrategyEditor(forceOpen) {
   if (!wrap) return;
   const next = typeof forceOpen === 'boolean' ? forceOpen : (wrap.style.display === 'none' || !wrap.style.display);
   wrap.style.display = next ? 'flex' : 'none';
+  _syncCustomStrategyStaticLabels();
+  if (next) {
+    setTimeout(() => {
+      document.getElementById('customStratCode')?.focus();
+    }, 60);
+  }
 }
 
 async function downloadCustomStrategyTemplate() {
@@ -1379,7 +1485,7 @@ async function downloadCustomStrategyTemplate() {
     a.click();
     a.remove();
     URL.revokeObjectURL(url);
-    _customStratSetFb(true, loc('已下载标准策略模板，可修改后直接上传导入。', 'Template downloaded. Customize and upload anytime.'));
+    _customStratSetFb(true, loc('已下载标准策略模板，可修改后直接拖拽或上传导入。', 'Template downloaded. Customize and drop/upload anytime.'));
   } catch (err) {
     _customStratSetFb(false, loc('下载模板失败：', 'Template download failed: ') + err);
   }
@@ -1395,33 +1501,249 @@ async function fillCustomStrategyTemplate() {
     if (fnEl) fnEl.value = data.filename || 'custom_vol_momentum_demo.py';
     if (codeEl) codeEl.value = data.code;
     toggleCustomStrategyEditor(true);
-    _customStratSetFb(true, loc('已填入示例模板源码，点击「AST 安检并导入」即可加载。', 'Template loaded into editor. Click "AST Audit & Import".'));
+    updateCustomStrategyEditorStats();
+    _customStratSetFb(true, loc('已填入示例模板源码，点击「AST 安检并导入」即可启动 6 关安检弹窗。', 'Template loaded into editor. Click "AST Audit & Import" to run 6-gate audit.'));
   } catch (err) {
     _customStratSetFb(false, loc('读取模板失败：', 'Failed to load template: ') + err);
   }
 }
 
+/* ---------- 6 关毛玻璃安检进度 & 结果弹窗 ---------- */
+function _renderAuditSteps(stepStates) {
+  const listEl = document.getElementById('csAuditStepsList');
+  if (!listEl) return;
+  listEl.innerHTML = stepStates.map((st, idx) => {
+    const status = st.status || 'pending';
+    const cls = status === 'passed' ? 'is-passed' : (status === 'failed' ? 'is-failed' : (status === 'running' ? 'is-running' : ''));
+    const dot = status === 'passed' ? '✓' : (status === 'failed' ? '✕' : (status === 'running' ? '●' : String(idx + 1)));
+    const title = loc(st.title_cn || st.key, st.title_en || st.key);
+    const detail = st.detail || (
+      status === 'running'
+        ? loc('正在深度扫描 AST 语法树与安全规则…', 'Scanning AST syntax tree & security rules...')
+        : (status === 'skipped' ? loc('因前序关卡拦截已跳过', 'Skipped due to previous gate failure') : loc('排队等待中', 'Pending'))
+    );
+    return (
+      `<div class="pq-cs-step ${cls}">` +
+      `<div class="pq-cs-step-dot">${dot}</div>` +
+      `<div class="pq-cs-step-body">` +
+      `<div class="pq-cs-step-title">${escapeHtml(title)}</div>` +
+      `<div class="pq-cs-step-detail">${escapeHtml(detail)}</div>` +
+      `</div>` +
+      `</div>`
+    );
+  }).join('');
+}
+
+function _setAuditProgressUI(pct, mode, stateLabel, titleText) {
+  const p = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)));
+  const pctEl = document.getElementById('csAuditPct');
+  const stEl = document.getElementById('csAuditStateBadge');
+  const fillEl = document.getElementById('csAuditProgressFill');
+  const titleEl = document.getElementById('csAuditTitle');
+  const clsMode = mode === 'pass' ? 'is-pass' : (mode === 'fail' ? 'is-fail' : '');
+  if (pctEl) {
+    pctEl.textContent = `${p}%`;
+    pctEl.className = `pq-cs-pct-num ${clsMode}`;
+  }
+  if (stEl) {
+    stEl.textContent = stateLabel;
+    stEl.className = `pq-cs-pct-state ${clsMode}`;
+  }
+  if (fillEl) {
+    fillEl.style.width = `${p}%`;
+    fillEl.className = `pq-cs-progress-fill ${clsMode}`;
+  }
+  if (titleEl && titleText) titleEl.textContent = titleText;
+}
+
+function openCustomStrategyAuditModal(filename) {
+  if (_csAuditTimer) {
+    clearInterval(_csAuditTimer);
+    _csAuditTimer = null;
+  }
+  _csAuditRunning = true;
+  const bd = document.getElementById('customStratAuditModalBackdrop');
+  const kicker = document.getElementById('csAuditKicker');
+  const fileEl = document.getElementById('csAuditFileLabel');
+  const resBox = document.getElementById('csAuditResultBox');
+  const foot = document.getElementById('csAuditFooter');
+  if (kicker) kicker.textContent = loc('AST 安全沙箱 · 6 关实时安检流水线', 'AST SANDBOX · 6-GATE LIVE AUDIT PIPELINE');
+  if (fileEl) fileEl.textContent = filename || 'custom_strategy.py';
+  if (resBox) {
+    resBox.style.display = 'none';
+    resBox.innerHTML = '';
+    resBox.className = 'pq-cs-result-box';
+  }
+  if (foot) {
+    foot.innerHTML = `<span style="font-size:12px;color:var(--muted);">${escapeHtml(loc('正在沙箱中隔离执行安全与防未来函数校验，请稍候…', 'Executing isolated AST & anti-lookahead checks...'))}</span>`;
+  }
+  const initSteps = _CS_DEFAULT_STEPS.map((s, i) => ({
+    ...s,
+    status: i === 0 ? 'running' : 'pending',
+    detail: i === 0 ? loc('正在校验文件体积与 Python 语法树…', 'Checking file size & Python AST...') : loc('等待上一关完成', 'Waiting for previous gate'),
+  }));
+  _renderAuditSteps(initSteps);
+  _setAuditProgressUI(12, 'run', loc('安检中', 'AUDITING'), loc('正在执行 6 关安全沙箱与防未来函数安检', 'Running 6-Gate AST & PitGate Audit'));
+  if (bd) bd.classList.add('open');
+
+  let stageIdx = 0;
+  const pctMarks = [16, 34, 52, 68, 82, 93];
+  _csAuditTimer = setInterval(() => {
+    if (!_csAuditRunning) return;
+    if (stageIdx < _CS_DEFAULT_STEPS.length - 1) {
+      stageIdx += 1;
+      const curSteps = _CS_DEFAULT_STEPS.map((s, i) => ({
+        ...s,
+        status: i < stageIdx ? 'passed' : (i === stageIdx ? 'running' : 'pending'),
+        detail: i < stageIdx ? loc('静态预检完成，待后端复核', 'Pre-check complete, awaiting backend confirmation') : (i === stageIdx ? loc('正在深度检验中…', 'Inspecting...') : loc('排队等待中', 'Pending')),
+      }));
+      _renderAuditSteps(curSteps);
+      _setAuditProgressUI(pctMarks[stageIdx], 'run', loc('安检中', 'AUDITING'));
+    }
+  }, 150);
+}
+
+function closeCustomStrategyAuditModal() {
+  if (_csAuditRunning) return;
+  if (_csAuditTimer) {
+    clearInterval(_csAuditTimer);
+    _csAuditTimer = null;
+  }
+  document.getElementById('customStratAuditModalBackdrop')?.classList.remove('open');
+}
+
+function _finishCustomStrategyAuditModal(ok, payload, fallbackErr) {
+  _csAuditRunning = false;
+  if (_csAuditTimer) {
+    clearInterval(_csAuditTimer);
+    _csAuditTimer = null;
+  }
+  const report = payload?.audit_report || null;
+  const serverChecks = Array.isArray(report?.checks) && report.checks.length ? report.checks : null;
+  const finalSteps = serverChecks
+    ? serverChecks.map((c, idx) => ({
+        key: c.key || `step_${idx}`,
+        title_cn: `${idx + 1}. ${c.title_cn || c.key}`,
+        title_en: `${idx + 1}. ${c.title_en || c.key}`,
+        status: c.status || (ok ? 'passed' : 'failed'),
+        detail: c.detail || '',
+      }))
+    : _CS_DEFAULT_STEPS.map((s, idx) => ({
+        ...s,
+        status: ok ? 'passed' : (idx === 0 ? 'failed' : 'skipped'),
+        detail: ok ? loc('已通过安检', 'Passed') : (idx === 0 ? (fallbackErr || loc('请求异常', 'Request failed')) : loc('已跳过', 'Skipped')),
+      }));
+  _renderAuditSteps(finalSteps);
+
+  const passedCnt = finalSteps.filter((s) => s.status === 'passed').length;
+  const totalCnt = Math.max(1, finalSteps.length);
+  const finalPct = ok ? 100 : Math.max(15, Math.round((passedCnt / totalCnt) * 100));
+  const elapsedMs = report?.elapsed_ms ? `${report.elapsed_ms} ms` : '';
+
+  const resBox = document.getElementById('csAuditResultBox');
+  const foot = document.getElementById('csAuditFooter');
+
+  if (ok) {
+    const st = payload?.strategy || {};
+    const sid = String(st.id || '');
+    const safeId = escapeHtml(sid).replace(/'/g, '&#39;');
+    const syms = Array.isArray(st.universe) ? st.universe.slice(0, 6).join(', ') : loc('动态', 'Dynamic');
+    _setAuditProgressUI(
+      100,
+      'pass',
+      loc(`6/6 通过${elapsedMs ? ' · ' + elapsedMs : ''}`, `6/6 PASSED${elapsedMs ? ' · ' + elapsedMs : ''}`),
+      loc(`导入成功：${st.name || payload?.file || ''}`, `Imported: ${st.name || payload?.file || ''}`)
+    );
+    if (resBox) {
+      resBox.className = 'pq-cs-result-box is-pass';
+      resBox.style.display = 'block';
+      resBox.innerHTML =
+        `<div style="font-weight:700;color:var(--gain);">${escapeHtml(loc('✓ 策略已通过全部 6 关 AST 沙箱与防未来函数安检，并已热注册至策略库（默认模拟盘准入）。', '✓ Passed all 6 AST & anti-lookahead gates and hot-registered (paper-first by default).'))}</div>` +
+        `<div class="pq-cs-result-grid">` +
+        `<div class="pq-cs-result-kv"><div class="pq-cs-result-k">${escapeHtml(loc('策略 ID', 'Strategy ID'))}</div><div class="pq-cs-result-v">${escapeHtml(sid || '--')}</div></div>` +
+        `<div class="pq-cs-result-kv"><div class="pq-cs-result-k">${escapeHtml(loc('源文件', 'Source File'))}</div><div class="pq-cs-result-v">${escapeHtml(payload?.file || st.file || '--')}</div></div>` +
+        `<div class="pq-cs-result-kv"><div class="pq-cs-result-k">${escapeHtml(loc('标的池', 'Universe'))}</div><div class="pq-cs-result-v">${escapeHtml(syms)}</div></div>` +
+        `<div class="pq-cs-result-kv"><div class="pq-cs-result-k">${escapeHtml(loc('槽位 / 单票上限', 'Slots / Cap'))}</div><div class="pq-cs-result-v">${escapeHtml(`${st.max_positions || 3} · ${Math.round((st.max_position_pct || 0.4) * 100)}%`)}</div></div>` +
+        `</div>`;
+    }
+    if (foot) {
+      foot.innerHTML =
+        `<button type="button" class="btn" onclick="closeCustomStrategyAuditModal(); openCustomStrategyViewer('${safeId}')">${escapeHtml(loc('查看源码与体检报告', 'Inspect Source & Report'))}</button>` +
+        `<button type="button" class="btn btn-primary" onclick="closeCustomStrategyAuditModal(); activateStrategy('${safeId}')">${escapeHtml(loc('立即切换模拟盘启用', 'Activate in Paper Now'))}</button>` +
+        `<button type="button" class="btn btn-ghost" onclick="closeCustomStrategyAuditModal()">${escapeHtml(loc('完成', 'Done'))}</button>`;
+    }
+  } else {
+    const vlist = Array.isArray(payload?.violations) ? payload.violations : [];
+    const errHead = payload?.error || fallbackErr || loc('策略未通过安全与防未来函数安检，已拒绝写入。', 'Strategy blocked by AST sandbox & PitGate.');
+    _setAuditProgressUI(
+      finalPct,
+      'fail',
+      loc(`已拦截 (${passedCnt}/${totalCnt})`, `BLOCKED (${passedCnt}/${totalCnt})`),
+      loc('安全门禁已拦截本次策略导入', 'Import Blocked by AST Safety Gate')
+    );
+    if (resBox) {
+      resBox.className = 'pq-cs-result-box is-fail';
+      resBox.style.display = 'block';
+      const vioHtml = vlist.length
+        ? `<ul class="pq-cs-vio-list">` +
+          vlist.map((v) =>
+            `<li class="pq-cs-vio-item"><span class="pq-cs-vio-line">L${escapeHtml(String(v.line || 1))} · ${escapeHtml(String(v.code || 'ERR'))}</span><span>${escapeHtml(String(v.message || ''))}</span></li>`
+          ).join('') +
+          `</ul>`
+        : '';
+      resBox.innerHTML =
+        `<div style="font-weight:700;color:var(--loss);">✕ ${escapeHtml(errHead)}</div>` +
+        vioHtml;
+    }
+    if (foot) {
+      foot.innerHTML =
+        `<button type="button" class="btn btn-primary" onclick="reopenFailedStrategyInEditor()">${escapeHtml(loc('载入编辑器修复代码', 'Open in Editor to Fix'))}</button>` +
+        `<button type="button" class="btn" onclick="closeCustomStrategyAuditModal()">${escapeHtml(loc('关闭', 'Close'))}</button>`;
+    }
+  }
+}
+
+function reopenFailedStrategyInEditor() {
+  closeCustomStrategyAuditModal();
+  const fnEl = document.getElementById('customStratFilename');
+  const codeEl = document.getElementById('customStratCode');
+  if (fnEl && _csAuditLastUpload.filename) fnEl.value = _csAuditLastUpload.filename;
+  if (codeEl && _csAuditLastUpload.code) codeEl.value = _csAuditLastUpload.code;
+  toggleCustomStrategyEditor(true);
+  updateCustomStrategyEditorStats();
+}
+
 async function _uploadCustomStrategyPayload(filename, code) {
-  _customStratSetFb(true, loc('正在执行 AST 安全沙箱与防未来函数安检…', 'Running AST sandbox & anti-lookahead audit...'));
+  const cleanFile = String(filename || 'my_custom_strategy.py').trim() || 'my_custom_strategy.py';
+  _csAuditLastUpload = { filename: cleanFile, code: String(code || '') };
+  openCustomStrategyAuditModal(cleanFile);
+  _customStratSetFb(true, loc('正在执行 6 关 AST 安全沙箱与防未来函数安检…', 'Running 6-gate AST sandbox & anti-lookahead audit...'));
+  const tStart = performance.now();
   try {
-    const { res, data } = await postJsonApi('/api/strategies/custom/upload', { filename, code });
-    if (!res.ok || !data.ok) {
+    const { res, data } = await postJsonApi('/api/strategies/custom/upload', { filename: cleanFile, code });
+    // 保证至少 420ms 可视化步骤反馈，避免进度窗一闪而过
+    const waitMs = Math.max(0, 420 - (performance.now() - tStart));
+    if (waitMs > 0) await new Promise((r) => setTimeout(r, waitMs));
+    if (!res.ok || !data?.ok) {
       const vlist = Array.isArray(data?.violations) ? data.violations : [];
       const detail = vlist.slice(0, 3).map((v) => `L${v.line || 1}: ${v.message || v.code}`).join(' | ');
+      _finishCustomStrategyAuditModal(false, data, detail);
       _customStratSetFb(false, (data?.error || loc('导入被拒绝', 'Import rejected')) + (detail ? ' — ' + detail : ''));
       return false;
     }
     renderCustomStrategiesList(data.custom || {});
+    _finishCustomStrategyAuditModal(true, data, '');
     _customStratSetFb(
       true,
       loc(
-        `导入成功！策略「${data.strategy?.name || data.file}」已通过 AST 安检并热注册进策略库。`,
-        `Imported "${data.strategy?.name || data.file}". AST audit passed and hot-registered.`
+        `导入成功！策略「${data.strategy?.name || data.file}」已通过 6 关 AST 安检并热注册进策略库。`,
+        `Imported "${data.strategy?.name || data.file}". Passed all 6 AST gates and hot-registered.`
       )
     );
     if (typeof loadSettingsIntoDrawer === 'function') await loadSettingsIntoDrawer();
     return true;
   } catch (err) {
+    _finishCustomStrategyAuditModal(false, null, String(err));
     _customStratSetFb(false, loc('导入请求失败：', 'Upload request failed: ') + err);
     return false;
   }
@@ -1431,14 +1753,78 @@ function handleCustomStrategyFilePick(ev) {
   const input = ev && ev.target;
   const file = input && input.files && input.files[0];
   if (!file) return;
+  _ingestCustomStrategyFileObject(file, () => {
+    if (input) input.value = '';
+  });
+}
+
+function _normalizeDroppedStrategyFilename(rawName) {
+  let n = String(rawName || '').trim();
+  if (!n) return 'custom_strategy.py';
+  if (/\.py\.txt$/i.test(n)) {
+    n = n.slice(0, -4);
+  } else if (/\.pyw$/i.test(n)) {
+    n = n.slice(0, -1);
+  } else if (!/\.py$/i.test(n)) {
+    n = n.replace(/\.txt$/i, '') + '.py';
+  }
+  return n;
+}
+
+function _ingestCustomStrategyFileObject(file, onDone) {
+  if (!file) return;
+  const rawName = String(file.name || '').trim();
+  const lower = rawName.toLowerCase();
+  const forbiddenBinRe = /\.(png|jpe?g|gif|webp|bmp|ico|svg|pdf|zip|rar|7z|tar|gz|exe|dll|so|dylib|pyd|whl|mp3|mp4|mov|avi|xlsx?|docx?|pptx?|db|duckdb|sqlite)$/i;
+  if (forbiddenBinRe.test(lower)) {
+    _customStratSetFb(
+      false,
+      loc(
+        `不支持导入二进制文件「${rawName}」，请拖入 .py Python 策略源码文件。`,
+        `Binary file "${rawName}" is not supported. Please drop a .py Python strategy file.`
+      )
+    );
+    if (typeof onDone === 'function') onDone();
+    return;
+  }
+  if (Number(file.size || 0) > 512 * 1024) {
+    _customStratSetFb(
+      false,
+      loc(
+        `文件「${rawName || 'unknown'}」体积过大（${Math.round(file.size / 1024)} KB > 256 KB 上限），无法导入。`,
+        `File "${rawName || 'unknown'}" is too large (${Math.round(file.size / 1024)} KB > 256 KB limit).`
+      )
+    );
+    if (typeof onDone === 'function') onDone();
+    return;
+  }
+  const cleanName = _normalizeDroppedStrategyFilename(rawName);
   const reader = new FileReader();
   reader.onload = async () => {
     const code = String(reader.result || '');
-    await _uploadCustomStrategyPayload(file.name, code);
-    if (input) input.value = '';
+    if (code.includes('\u0000')) {
+      _customStratSetFb(
+        false,
+        loc(
+          `文件「${rawName || cleanName}」包含二进制数据，不是有效的 Python (.py) 文本源码。`,
+          `File "${rawName || cleanName}" appears to be binary rather than Python (.py) source text.`
+        )
+      );
+      if (typeof onDone === 'function') onDone();
+      return;
+    }
+    await _uploadCustomStrategyPayload(cleanName, code);
+    if (typeof onDone === 'function') onDone();
   };
   reader.onerror = () => {
-    _customStratSetFb(false, loc('读取本地 .py 文件失败。', 'Failed to read local .py file.'));
+    _customStratSetFb(
+      false,
+      loc(
+        `读取本地文件「${rawName || cleanName}」失败（请确认拖入的是文件而非文件夹）。`,
+        `Failed to read local file "${rawName || cleanName}" (ensure it is a file, not a folder).`
+      )
+    );
+    if (typeof onDone === 'function') onDone();
   };
   reader.readAsText(file, 'utf-8');
 }
@@ -1452,6 +1838,190 @@ async function submitCustomStrategyCode() {
   }
   const ok = await _uploadCustomStrategyPayload(filename, code);
   if (ok) toggleCustomStrategyEditor(false);
+}
+
+/* ---------- 策略源码 & 6 关体检详情查看弹窗 ---------- */
+function closeCustomStrategyViewerModal() {
+  document.getElementById('customStratViewerModalBackdrop')?.classList.remove('open');
+}
+
+function switchCustomStrategyViewerTab(tab) {
+  _csViewerState.tab = tab === 'audit' ? 'audit' : 'source';
+  document.querySelectorAll('#csViewerTabs .pq-cs-vtab').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.vtab === _csViewerState.tab);
+  });
+  _renderCustomStrategyViewerBody();
+}
+
+function _renderCustomStrategyViewerBody() {
+  const bodyEl = document.getElementById('csViewerBody');
+  const d = _csViewerState.data;
+  if (!bodyEl || !d) return;
+  const report = d.audit_report || {};
+  const checks = Array.isArray(report.checks) ? report.checks : [];
+  const errLines = new Set();
+  checks.forEach((c) => {
+    (c.violations || []).forEach((v) => {
+      if (v && v.line) errLines.add(Number(v.line));
+    });
+  });
+
+  if (_csViewerState.tab === 'source') {
+    const codeStr = String(d.code || '');
+    const lines = codeStr.split(/\r?\n/);
+    const rowsHtml = lines.map((line, i) => {
+      const ln = i + 1;
+      const isErr = errLines.has(ln);
+      return `<tr class="pq-cs-code-row${isErr ? ' is-err' : ''}"><td class="pq-cs-code-ln">${ln}</td><td class="pq-cs-code-line">${escapeHtml(line)}</td></tr>`;
+    }).join('');
+    bodyEl.innerHTML =
+      `<div class="pq-cs-code-toolbar">` +
+      `<span>${escapeHtml(d.file || '')} · ${lines.length} ${escapeHtml(loc('行', 'lines'))} · ${Number(report.byte_size || 0).toLocaleString()} B · SHA256 ${escapeHtml(String(report.sha256 || '').slice(0, 12))}</span>` +
+      `<div style="display:flex;gap:6px;">` +
+      `<button type="button" class="btn pq-cs-btn-sm" onclick="copyCustomStrategyViewerCode()">${escapeHtml(loc('复制源码', 'Copy'))}</button>` +
+      `<button type="button" class="btn pq-cs-btn-sm" onclick="downloadCustomStrategyViewerCode()">${escapeHtml(loc('下载 .py', 'Download'))}</button>` +
+      `</div>` +
+      `</div>` +
+      `<div class="pq-cs-code-pre"><table class="pq-cs-code-table"><tbody>${rowsHtml}</tbody></table></div>`;
+    return;
+  }
+
+  const st = d.strategy || null;
+  const syms = st && Array.isArray(st.universe) ? st.universe.join(', ') : loc('动态', 'Dynamic');
+  const metaHtml = st
+    ? `<div class="pq-cs-result-grid" style="margin-bottom:14px;">` +
+      `<div class="pq-cs-result-kv"><div class="pq-cs-result-k">${escapeHtml(loc('策略 ID', 'Strategy ID'))}</div><div class="pq-cs-result-v">${escapeHtml(st.id || '--')}</div></div>` +
+      `<div class="pq-cs-result-kv"><div class="pq-cs-result-k">${escapeHtml(loc('最大槽位 / 单票上限', 'Slots / Max Cap'))}</div><div class="pq-cs-result-v">${escapeHtml(`${st.max_positions || 3} · ${Math.round((st.max_position_pct || 0.4) * 100)}%`)}</div></div>` +
+      `<div class="pq-cs-result-kv"><div class="pq-cs-result-k">${escapeHtml(loc('导入纯数学模块', 'Whitelisted Imports'))}</div><div class="pq-cs-result-v">${escapeHtml((report.imports_used || []).join(', ') || loc('无外部依赖', 'None'))}</div></div>` +
+      `<div class="pq-cs-result-kv"><div class="pq-cs-result-k">${escapeHtml(loc('默认标的池', 'Default Universe'))}</div><div class="pq-cs-result-v">${escapeHtml(syms)}</div></div>` +
+      `</div>`
+    : '';
+  const checksHtml = checks.map((c, idx) => {
+    const status = c.status || 'pending';
+    const cls = status === 'passed' ? 'is-passed' : (status === 'failed' ? 'is-failed' : '');
+    const dot = status === 'passed' ? '✓' : (status === 'failed' ? '✕' : String(idx + 1));
+    const vios = Array.isArray(c.violations) && c.violations.length
+      ? `<ul class="pq-cs-vio-list">` +
+        c.violations.map((v) =>
+          `<li class="pq-cs-vio-item"><span class="pq-cs-vio-line">L${escapeHtml(String(v.line || 1))} · ${escapeHtml(String(v.code || 'ERR'))}</span><span>${escapeHtml(String(v.message || ''))}</span></li>`
+        ).join('') + `</ul>`
+      : '';
+    return (
+      `<div class="pq-cs-step ${cls}" style="margin-bottom:8px;">` +
+      `<div class="pq-cs-step-dot">${dot}</div>` +
+      `<div class="pq-cs-step-body">` +
+      `<div class="pq-cs-step-title">${escapeHtml(`${idx + 1}. ${loc(c.title_cn || c.key, c.title_en || c.key)}`)}</div>` +
+      `<div class="pq-cs-step-detail">${escapeHtml(c.detail || '')}</div>` +
+      vios +
+      `</div>` +
+      `</div>`
+    );
+  }).join('');
+  bodyEl.innerHTML = metaHtml + checksHtml;
+}
+
+function copyCustomStrategyViewerCode() {
+  const code = _csViewerState.data?.code || '';
+  if (!code) return;
+  _copyTextSilent(code, loc('已复制策略完整源码到剪贴板。', 'Copied strategy source code to clipboard.'));
+}
+
+function downloadCustomStrategyViewerCode() {
+  const d = _csViewerState.data;
+  if (!d || !d.code) return;
+  const blob = new Blob([d.code], { type: 'text/x-python;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = d.file || 'custom_strategy.py';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+async function openCustomStrategyViewer(identifier, initialTab) {
+  if (!identifier) return;
+  const bd = document.getElementById('customStratViewerModalBackdrop');
+  const titleEl = document.getElementById('csViewerTitle');
+  const metaEl = document.getElementById('csViewerMetaLine');
+  const badgesEl = document.getElementById('csViewerBadges');
+  const bodyEl = document.getElementById('csViewerBody');
+  const footEl = document.getElementById('csViewerFooter');
+  const tabSrcBtn = document.getElementById('csViewerTabSourceBtn');
+  const tabAudBtn = document.getElementById('csViewerTabAuditBtn');
+  if (tabSrcBtn) tabSrcBtn.textContent = loc('源码预览', 'Source Code');
+  if (tabAudBtn) tabAudBtn.textContent = loc('6 关 AST 体检与风控参数', '6-Gate AST Audit & Risk');
+  if (titleEl) titleEl.textContent = loc('正在加载策略源码与体检报告…', 'Loading strategy source & audit...');
+  if (metaEl) metaEl.textContent = identifier;
+  if (badgesEl) badgesEl.innerHTML = '';
+  if (bodyEl) bodyEl.innerHTML = `<div class="pq-cs-empty">${escapeHtml(loc('正在从本机策略目录安全读取源码并生成实时 6 关体检明细…', 'Reading local strategy file & building 6-gate audit...'))}</div>`;
+  if (footEl) footEl.innerHTML = '';
+  if (bd) bd.classList.add('open');
+
+  try {
+    const res = await fetch('/api/strategies/custom/source?id=' + encodeURIComponent(identifier), { cache: 'no-store' });
+    const data = await readJsonSafe(res);
+    if (!res.ok || !data?.ok) {
+      throw new Error(data?.error || ('HTTP ' + res.status));
+    }
+    _csViewerState = { data, tab: initialTab === 'audit' ? 'audit' : 'source' };
+    const st = data.strategy || null;
+    const sid = st ? String(st.id || '') : '';
+    const isRunning = sid && _getActiveStrategyId() === sid;
+    const rep = data.audit_report || {};
+    if (titleEl) titleEl.textContent = st?.name || data.file || identifier;
+    if (metaEl) metaEl.textContent = `${data.path || data.file || ''} · ${loc('更新于', 'Updated')} ${data.updated_utc || '--'}`;
+    if (badgesEl) {
+      const statusPill = data.status === 'loaded'
+        ? (isRunning
+          ? `<span class="pill pill-gain">${escapeHtml(loc('当前运行中', 'Active Now'))}</span>`
+          : `<span class="pill pill-gain">${escapeHtml(loc(`AST ${rep.passed_count || 6}/${rep.total_count || 6} 通过`, `AST ${rep.passed_count || 6}/${rep.total_count || 6} Passed`))}</span>`)
+        : `<span class="pill pill-loss">${escapeHtml(loc('AST 安检未通过', 'AST Audit Failed'))}</span>`;
+      badgesEl.innerHTML =
+        statusPill +
+        (sid ? `<span class="pill pill-info">${escapeHtml(sid)}</span>` : '') +
+        `<span class="pill pill-mute">${escapeHtml(data.file || '')}</span>`;
+    }
+    switchCustomStrategyViewerTab(_csViewerState.tab);
+
+    if (footEl) {
+      const safeIdent = escapeHtml(sid || data.file || identifier).replace(/'/g, '&#39;');
+      const safeSid = escapeHtml(sid).replace(/'/g, '&#39;');
+      footEl.innerHTML =
+        `<button type="button" class="btn" onclick="closeCustomStrategyViewerModal(); editCustomStrategyInWorkbench('${safeIdent}')">${escapeHtml(loc('载入编辑器修改并重检', 'Edit & Re-Audit'))}</button>` +
+        (sid && !isRunning
+          ? `<button type="button" class="btn btn-primary" onclick="closeCustomStrategyViewerModal(); activateStrategy('${safeSid}')">${escapeHtml(loc('切换模拟盘启用', 'Activate in Paper'))}</button>`
+          : '') +
+        (sid
+          ? `<button type="button" class="btn btn-danger" onclick="closeCustomStrategyViewerModal(); deleteCustomStrategyUI('${safeSid}')">${escapeHtml(loc('删除策略', 'Delete'))}</button>`
+          : '') +
+        `<button type="button" class="btn btn-ghost" onclick="closeCustomStrategyViewerModal()">${escapeHtml(loc('关闭', 'Close'))}</button>`;
+    }
+  } catch (err) {
+    if (titleEl) titleEl.textContent = loc('加载策略失败', 'Failed to load strategy');
+    if (bodyEl) bodyEl.innerHTML = `<div class="pq-cs-result-box is-fail" style="display:block;margin:0;">${escapeHtml(String(err))}</div>`;
+    if (footEl) footEl.innerHTML = `<button type="button" class="btn" onclick="closeCustomStrategyViewerModal()">${escapeHtml(loc('关闭', 'Close'))}</button>`;
+  }
+}
+
+async function editCustomStrategyInWorkbench(identifier) {
+  if (!identifier) return;
+  try {
+    const res = await fetch('/api/strategies/custom/source?id=' + encodeURIComponent(identifier), { cache: 'no-store' });
+    const data = await readJsonSafe(res);
+    if (!res.ok || !data?.ok) throw new Error(data?.error || ('HTTP ' + res.status));
+    const fnEl = document.getElementById('customStratFilename');
+    const codeEl = document.getElementById('customStratCode');
+    if (fnEl) fnEl.value = data.file || 'my_custom_strategy.py';
+    if (codeEl) codeEl.value = data.code || '';
+    toggleCustomStrategyEditor(true);
+    updateCustomStrategyEditorStats();
+    document.getElementById('customStratEditorWrap')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    _customStratSetFb(true, loc(`已将「${data.file}」载入编辑器，修改后点击「AST 安检并导入」即可覆盖并重新安检。`, `Loaded "${data.file}" into editor. Click "AST Audit & Import" to re-audit & overwrite.`));
+  } catch (err) {
+    _customStratSetFb(false, loc('载入策略代码失败：', 'Failed to load strategy code: ') + err);
+  }
 }
 
 async function reloadCustomStrategiesUI() {
@@ -1474,6 +2044,10 @@ async function reloadCustomStrategiesUI() {
 
 async function deleteCustomStrategyUI(strategyId) {
   if (!strategyId) return;
+  const okConfirm = window.confirm(
+    loc(`确认永久删除并热卸载自定义策略「${strategyId}」吗？内置策略不受影响。`, `Permanently delete and unload custom strategy "${strategyId}"? Built-in strategies are untouched.`)
+  );
+  if (!okConfirm) return;
   try {
     const { res, data } = await postJsonApi('/api/strategies/custom/delete', { strategy_id: strategyId });
     if (!res.ok || !data.ok) throw new Error(data.error || ('HTTP ' + res.status));
@@ -1487,5 +2061,204 @@ async function deleteCustomStrategyUI(strategyId) {
     _customStratSetFb(false, loc('删除失败：', 'Delete failed: ') + err);
   }
 }
+
+// 初始化拖拽上传与编辑器 Tab 缩进体验
+(function _bindCustomStrategyWorkbenchEvents() {
+  const bind = () => {
+    const dz = document.getElementById('customStratDropzone');
+    if (dz && !dz.dataset.pqBound) {
+      dz.dataset.pqBound = '1';
+      dz.addEventListener('dragenter', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        dz.classList.add('is-dragover');
+      });
+      dz.addEventListener('dragover', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+        dz.classList.add('is-dragover');
+      });
+      dz.addEventListener('dragleave', (e) => {
+        if (!dz.contains(e.relatedTarget)) dz.classList.remove('is-dragover');
+      });
+      dz.addEventListener('drop', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        dz.classList.remove('is-dragover');
+        const dt = e.dataTransfer;
+        let files = [];
+        if (dt && dt.files && dt.files.length) {
+          files = Array.from(dt.files);
+        } else if (dt && dt.items && dt.items.length) {
+          for (const it of Array.from(dt.items)) {
+            if (it && it.kind === 'file') {
+              const f = it.getAsFile();
+              if (f) files.push(f);
+            }
+          }
+        }
+        const picked = files.find((f) => /\.py(\.txt)?$/i.test(String(f.name || '').trim())) || files[0];
+        if (picked) {
+          _ingestCustomStrategyFileObject(picked);
+        } else {
+          _customStratSetFb(false, loc('未从拖放内容中识别到文件，请点击「上传 .py 策略」选择本地文件。', 'No file detected from drop. Click "Upload .py Strategy" to pick a local file.'));
+        }
+      });
+      dz.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          document.getElementById('customStratFileInput')?.click();
+        }
+      });
+    }
+    const ta = document.getElementById('customStratCode');
+    if (ta && !ta.dataset.pqBound) {
+      ta.dataset.pqBound = '1';
+      ta.addEventListener('keydown', (e) => {
+        if (e.key === 'Tab') {
+          e.preventDefault();
+          const s = ta.selectionStart;
+          const end = ta.selectionEnd;
+          ta.value = ta.value.slice(0, s) + '    ' + ta.value.slice(end);
+          ta.selectionStart = ta.selectionEnd = s + 4;
+          updateCustomStrategyEditorStats();
+        }
+      });
+    }
+    _syncCustomStrategyStaticLabels();
+  };
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', bind);
+  else bind();
+})();
+
+/* ==================== 设置中心：研究台自动进化与影跑同步（双向实时联动） ==================== */
+function _setAutoEvoFb(ok, msg) {
+  const el = document.getElementById('setAutoEvoFeedback');
+  if (!el) return;
+  el.textContent = String(msg || '');
+  el.className = 'cfg-feedback' + (msg ? (ok ? ' ok' : ' err') : '');
+  el.style.display = '';
+}
+
+function _localizeResearchAutoEvoCard() {
+  const setTxt = (id, cn, en) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = loc(cn, en);
+  };
+  setTxt('setAutoEvoGroupTitle', '研究台自动进化与影跑同步', 'Research OS Auto-Evolution & Shadow Paper Sync');
+  setTxt('setAutoEvoHeadTitle', '事件驱动因子与 CTA 配方自动进化（EDFS 门神护航）', 'Event-Driven Factor & CTA Recipe Evolution (EDFS Guarded)');
+  setTxt('btnSetOpenResearchEvo', '前往研究台查看进化战报 →', 'Open Research Dispatcher →');
+  setTxt('setAutoEvoEnableLbl', '开启研究台自动策略 / 因子进化巡航', 'Enable Automated Research Evolution Cruise');
+  setTxt(
+    'setAutoEvoEnableDesc',
+    '按事件驱动与不公平算力漏斗自动评估因子并优选 CTA 配方；无新 K 线或无体制换挡时 EDFS 门神自动休眠防过拟合与防空转烧额度。',
+    'Event-driven EDFS funnel scheduler that evolves factors and selects CTA recipes; auto-sleeps on static data to prevent overfitting and token waste.'
+  );
+  setTxt('setAutoEvoIncubLbl', '允许 LLM 大模型自动孵化新因子', 'Allow LLM Automatic Factor Incubation');
+  setTxt(
+    'setAutoEvoIncubDesc',
+    '在 Stage 4 不公平择优中自动生成新候选因子表达式，强制经过 PitGate 防未来函数门禁与跨标的联合体检后方可晋级。',
+    'Generates new causal candidate factor expressions in Stage 4 asymmetric selection, strictly gated by PitGate and cross-symbol validation.'
+  );
+  setTxt('setAutoEvoShadowLbl', '过审配方自动同步至模拟盘影跑', 'Auto-Sync Approved Recipes to Shadow Paper');
+  setTxt(
+    'setAutoEvoShadowDesc',
+    '仅当新配方扛过 20% 硬锁 OOS 盲测与红队审讯时，自动更新隔离模拟盘（pure_math_cta）影跑权重；绝不绕过人工改动实盘下单。',
+    'Syncs OOS-verified pure-math CTA weights into the isolated shadow paper ledger only; never bypasses manual approval for live trading.'
+  );
+}
+
+function _renderResearchAutoEvoSettingsCard(st) {
+  _localizeResearchAutoEvoCard();
+  const cfg = (st && st.config) || {};
+  const edfs = (st && st.edfs) || {};
+  const asym = (st && st.asymmetric_evolution) || {};
+
+  const chkAuto = document.getElementById('cfgResearchAutoEnabled');
+  const chkInc = document.getElementById('cfgResearchAutoIncubation');
+  const chkSh = document.getElementById('cfgResearchAutoShadow');
+  if (chkAuto) chkAuto.checked = Boolean(cfg.auto_enabled);
+  if (chkInc) chkInc.checked = Boolean(cfg.allow_factor_incubation);
+  if (chkSh) chkSh.checked = Boolean(cfg.auto_shadow_sync);
+
+  const badge = document.getElementById('setAutoEvoStatusBadge');
+  const meta = document.getElementById('setAutoEvoHeadMeta');
+  const autoOn = Boolean(cfg.auto_enabled);
+  const edfsState = String(edfs.state || 'SLEEPING').toUpperCase();
+  const gen = Number(asym.generation || 0);
+  const dailyL1 = Number(edfs.daily_l1_count || 0);
+  const maxL1 = Number(edfs.max_daily_l1_trials || 50);
+  const cumN = Number(edfs.cumulative_effective_n || 0);
+
+  if (badge) {
+    badge.textContent = autoOn
+      ? loc(`巡航已开 · Gen #${gen}`, `CRUISE ON · Gen #${gen}`)
+      : loc(`巡航已停 · EDFS ${edfsState}`, `CRUISE OFF · EDFS ${edfsState}`);
+  }
+  if (meta) {
+    meta.textContent = loc(
+      `EDFS 门神 ${edfsState} · 今日 L1 试验 ${dailyL1}/${maxL1} · 累计分母 N=${cumN.toFixed(1)} · 当前进化代 Gen #${gen} · 仅作用于模拟盘影跑`,
+      `EDFS Gate ${edfsState} · Daily L1 ${dailyL1}/${maxL1} · Cumulative N=${cumN.toFixed(1)} · Gen #${gen} · Paper/Shadow Only`
+    );
+  }
+}
+
+async function loadResearchAutoEvolveSettingsUI() {
+  _localizeResearchAutoEvoCard();
+  try {
+    const res = await fetch('/api/research/dispatcher/status', { cache: 'no-store' });
+    const data = await readJsonSafe(res);
+    if (res.ok && data) {
+      _renderResearchAutoEvoSettingsCard(data);
+    }
+  } catch (_) {}
+}
+
+async function toggleResearchAutoEvoSetting(field, enabled) {
+  const patch = {};
+  patch[field] = Boolean(enabled);
+  try {
+    const { res, data } = await postJsonApi('/api/research/dispatcher/config', patch);
+    if (!res.ok || !data?.ok) {
+      throw new Error(data?.error || ('HTTP ' + res.status));
+    }
+    if (data.status) {
+      _renderResearchAutoEvoSettingsCard(data.status);
+    }
+    if (typeof rosRefreshAiDispatcherStatus === 'function') {
+      rosRefreshAiDispatcherStatus();
+    }
+    const labelMap = {
+      auto_enabled: loc('研究台自动进化巡航', 'Research Auto-Evolution Cruise'),
+      allow_factor_incubation: loc('LLM 大模型自动孵化新因子', 'LLM Auto Factor Incubation'),
+      auto_shadow_sync: loc('过审配方自动同步模拟盘影跑', 'Auto-Sync Approved Recipes to Shadow Paper'),
+    };
+    _setAutoEvoFb(
+      true,
+      loc(
+        `已${enabled ? '开启' : '关闭'}「${labelMap[field] || field}」，并与研究台中央调度台实时同步。`,
+        `${enabled ? 'Enabled' : 'Disabled'} "${labelMap[field] || field}" and synced with Research OS Dispatcher.`
+      )
+    );
+  } catch (err) {
+    _setAutoEvoFb(false, loc('同步研究台进化设置失败：', 'Failed to sync Research OS setting: ') + err);
+    await loadResearchAutoEvolveSettingsUI();
+  }
+}
+
+function openResearchDispatcherFromSettings() {
+  if (typeof closeSettingsDrawer === 'function') closeSettingsDrawer();
+  if (typeof switchDomainTab === 'function') {
+    switchDomainTab('research');
+  } else {
+    document.querySelector('[data-domain="research"]')?.click();
+  }
+  setTimeout(() => {
+    if (typeof rosSetAiDrawerOpen === 'function') rosSetAiDrawerOpen(true);
+  }, 180);
+}
+
+
 
 

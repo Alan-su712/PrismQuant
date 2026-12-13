@@ -406,6 +406,8 @@ class UserRuntimeConfig:
                 self.venue = "schwab"
 
         strat = str(self.strategy_mode or "core_index").strip()
+        if strat == "prismflow_ast_rmt":
+            strat = "pure_math_cta"
         self.strategy_mode = strat[:64] if strat else "core_index"
 
         from quant_system.calendar import normalize_us_session_mode

@@ -7,7 +7,7 @@
   <script>try{var _t=localStorage.getItem('aiq-theme');var _m=(_t==='light'||_t==='dark')?_t:'dark';document.documentElement.setAttribute('data-theme',_m);var _u=localStorage.getItem('pq-ui-style');document.documentElement.setAttribute('data-ui-style',(_u==='classic'||_u==='material')?_u:'material');var _mc=document.querySelector('meta[name="color-scheme"]');if(_mc)_mc.setAttribute('content',_m);}catch(_){}</script>
   <meta name="aiq-csrf" content="__AIQ_CSRF_TOKEN__">
   <link rel="icon" type="image/svg+xml" href="/logo.svg">
-  <title>PrismQuant v0.30.0</title>
+  <title>PrismQuant v0.30.1</title>
   <link rel="preload" href="/static/styles.css" as="style">
   <link rel="preload" href="/static/i18n.js" as="script">
   <link rel="preload" href="/static/app_core.js" as="script">
@@ -227,7 +227,7 @@
         </div>
         <div class="quick-guide-item">
           <b data-i18n="qg_4_t">4. 遇险急停（右上红色 KILL）</b>
-          <span data-i18n="qg_4_d">随时点击 KILL 瞬间禁止一切自动开仓并自动切回模拟盘；策略库里可一键解锁全部 11 套策略。</span>
+          <span data-i18n="qg_4_d">随时点击 KILL 瞬间禁止一切自动开仓并自动切回模拟盘；策略库里可一键解锁全部已注册策略。</span>
         </div>
       </div>
     </div>
@@ -1907,7 +1907,7 @@
       </div>
       <div class="m3-footer-legal">
         <div class="m3-footer-copy">
-          <strong id="ftBrandCopy">© 2026 PrismQuant (Lumen OS v0.30.0)</strong> · <span data-i18n="ft_copyright_txt">开源多市场量化研究与执行终端（Apache License 2.0 · 零遥测纯本地架构）</span>
+          <strong id="ftBrandCopy">© 2026 PrismQuant (Lumen OS v0.30.1)</strong> · <span data-i18n="ft_copyright_txt">开源多市场量化研究与执行终端（Apache License 2.0 · 零遥测纯本地架构）</span>
         </div>
         <p class="m3-footer-disclaimer" data-i18n="ft_legal_disclaimer">法律与风险声明：本软件仅供量化算法研究、历史数据回测与模拟盘演练使用，不构成任何证券投资建议、经纪招揽或财务承诺。金融证券、期权、加密货币衍生品及预测市场交易具有高波动与本金亏损风险；历史回测与样本外检验不代表未来收益，使用者须独立承担全部交易决策与合规责任。</p>
       </div>
@@ -2529,7 +2529,7 @@
           <!-- 4. 策略库与标的池 -->
           <div id="pane-strategy" class="drawer-pane">
             <h2 class="sstage-title" data-i18n="strat_title">策略库与标的池</h2>
-            <p class="sstage-sub" data-i18n="strat_sub">浏览全部 11 套已登记策略的研究编号与实盘门禁状态，并自定义模拟盘观察标的池。</p>
+            <p class="sstage-sub" data-i18n="strat_sub">浏览全部已登记策略的研究编号与实盘门禁状态，并自定义模拟盘观察标的池。</p>
 
             <div class="sgroup-title">
               <span data-i18n="strat_uni_group">自定义标的池与大盘基准</span>
@@ -2633,41 +2633,110 @@
             </div>
             <div id="ctaGuideFeedback" class="cfg-feedback" style="margin-bottom:16px;"></div>
 
+            <!-- 研究台自动策略/因子进化与影跑同步（与研究台 LLM 调度台双向实时联动） -->
+            <div class="sgroup-title">
+              <span id="setAutoEvoGroupTitle">Research OS Auto-Evolution &amp; Shadow Paper Sync</span>
+              <span class="ver-tag" id="setAutoEvoStatusBadge">EDFS · SYNCING</span>
+            </div>
+            <div class="sgroup-card" style="margin-bottom:18px;">
+              <div class="srow" style="flex-wrap:wrap;gap:12px;">
+                <div class="srow-left" style="min-width:260px;">
+                  <div class="srow-label" id="setAutoEvoHeadTitle">Event-Driven Factor &amp; CTA Recipe Evolution</div>
+                  <div class="srow-desc" id="setAutoEvoHeadMeta">EDFS Gate: -- · Generation: -- · Strictly Paper-Only (Never touches live orders)</div>
+                </div>
+                <div class="srow-right" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <button type="button" class="btn pq-cs-btn-tonal" id="btnSetOpenResearchEvo" onclick="openResearchDispatcherFromSettings()">Open Research Dispatcher &rarr;</button>
+                </div>
+              </div>
+              <div class="srow">
+                <div class="srow-left">
+                  <div class="srow-label" id="setAutoEvoEnableLbl">Enable Automated Research Evolution Cruise</div>
+                  <div class="srow-desc" id="setAutoEvoEnableDesc">Event-driven EDFS funnel scheduler. Freezes automatically on static data to prevent overfitting and token waste.</div>
+                </div>
+                <div class="srow-right">
+                  <label class="pq-switch"><input type="checkbox" id="cfgResearchAutoEnabled" onchange="toggleResearchAutoEvoSetting('auto_enabled', this.checked)"><span class="pq-slider"></span></label>
+                </div>
+              </div>
+              <div class="srow">
+                <div class="srow-left">
+                  <div class="srow-label" id="setAutoEvoIncubLbl">Allow LLM Automatic Factor Incubation</div>
+                  <div class="srow-desc" id="setAutoEvoIncubDesc">Generates new causal candidate factors inside Stage 4 asymmetric selection and audits them through PitGate &amp; DSR.</div>
+                </div>
+                <div class="srow-right">
+                  <label class="pq-switch"><input type="checkbox" id="cfgResearchAutoIncubation" onchange="toggleResearchAutoEvoSetting('allow_factor_incubation', this.checked)"><span class="pq-slider"></span></label>
+                </div>
+              </div>
+              <div class="srow">
+                <div class="srow-left">
+                  <div class="srow-label" id="setAutoEvoShadowLbl">Auto-Sync Approved Recipes to Shadow Paper</div>
+                  <div class="srow-desc" id="setAutoEvoShadowDesc">Syncs OOS-approved pure-math CTA weights to the isolated shadow paper ledger only. Live accounts always require manual approval.</div>
+                </div>
+                <div class="srow-right">
+                  <label class="pq-switch"><input type="checkbox" id="cfgResearchAutoShadow" onchange="toggleResearchAutoEvoSetting('auto_shadow_sync', this.checked)"><span class="pq-slider"></span></label>
+                </div>
+              </div>
+              <div id="setAutoEvoFeedback" class="cfg-feedback" style="margin:0 16px 12px;"></div>
+            </div>
+
             <!-- 自定义 / 第三方 .py 策略插件接入 -->
             <div class="sgroup-title">
               <span data-i18n="custom_strat_group">自定义 / 第三方策略接入 (.py 插件)</span>
               <span class="ver-tag" data-i18n="custom_strat_badge">AST 沙箱 + 防未来函数</span>
             </div>
-            <div class="sgroup-card" style="margin-bottom:18px;">
-              <div class="srow" style="flex-wrap:wrap;gap:12px;">
-                <div class="srow-left" style="min-width:260px;">
+            <div class="sgroup-card pq-cs-shell" style="margin-bottom:18px;">
+              <div class="pq-cs-header">
+                <div class="pq-cs-header-copy">
                   <div class="srow-label" data-i18n="custom_strat_title">导入你自己的或第三方量化策略文件 (.py)</div>
                   <div class="srow-desc" data-i18n="custom_strat_desc">支持直接上传 .py 文件、在线粘贴代码保存，或放入本机 runtime/user_strategies/ 目录后点击扫描热加载。导入前强制执行 AST 安全沙箱与防未来函数安检，默认模拟盘准入并全程受六层硬风控兜底。</div>
                 </div>
-                <div class="srow-right" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <div class="pq-cs-actions">
                   <input type="file" id="customStratFileInput" accept=".py" style="display:none;" onchange="handleCustomStrategyFilePick(event)">
                   <button type="button" class="btn btn-primary" data-i18n="btn_custom_strat_upload" onclick="document.getElementById('customStratFileInput')?.click()">上传 .py 策略</button>
+                  <button type="button" class="btn pq-cs-btn-tonal" id="btnCustomStratEditorToggle" data-i18n="btn_custom_strat_editor" onclick="toggleCustomStrategyEditor()">在线粘贴代码</button>
                   <button type="button" class="btn" data-i18n="btn_custom_strat_template" onclick="downloadCustomStrategyTemplate()">下载标准模板</button>
                   <button type="button" class="btn" data-i18n="btn_custom_strat_reload" onclick="reloadCustomStrategiesUI()">重新扫描目录</button>
-                  <button type="button" class="btn btn-ghost" data-i18n="btn_custom_strat_editor" onclick="toggleCustomStrategyEditor()">在线粘贴代码</button>
                 </div>
               </div>
-              <div id="customStratEditorWrap" class="srow-stack" style="display:none;gap:10px;">
-                <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-                  <label style="flex:1;min-width:220px;display:flex;flex-direction:column;gap:4px;">
-                    <span class="srow-desc" data-i18n="custom_strat_fname_lbl">策略文件名（仅限英文/数字/下划线，自动补全 .py）</span>
-                    <input type="text" id="customStratFilename" class="cfg-input" data-i18n-placeholder="ph_custom_strat_fname" placeholder="如 my_cta_strategy.py" value="my_custom_strategy.py">
-                  </label>
-                  <button type="button" class="btn btn-ghost" style="align-self:flex-end;height:34px;" data-i18n="btn_custom_strat_fill_tpl" onclick="fillCustomStrategyTemplate()">填入示例模板</button>
+
+              <!-- 大圆角拖拽上传交互带 -->
+              <div id="customStratDropzone" class="pq-cs-dropzone" role="button" tabindex="0" onclick="document.getElementById('customStratFileInput')?.click()">
+                <div class="pq-cs-drop-ico" aria-hidden="true">
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
                 </div>
-                <textarea id="customStratCode" class="cfg-input" rows="10" spellcheck="false" style="font-family:var(--font-code);font-size:12px;line-height:1.5;resize:vertical;" data-i18n-placeholder="ph_custom_strat_code" placeholder="粘贴包含 STRATEGY_META 与 compute_target_weights(bars, held) 的 Python 策略源码..."></textarea>
-                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                  <button type="button" class="btn btn-primary" data-i18n="btn_custom_strat_save" onclick="submitCustomStrategyCode()">AST 安检并导入</button>
-                  <button type="button" class="btn" data-i18n="btn_custom_strat_cancel" onclick="toggleCustomStrategyEditor(false)">收起编辑器</button>
+                <div class="pq-cs-drop-text">
+                  <div id="customStratDropTitle" class="pq-cs-drop-title">Drop a .py strategy file here or click to upload &amp; run 6-stage AST audit</div>
+                  <div id="customStratDropSub" class="pq-cs-drop-sub">Real-time progress modal · Anti-lookahead PitGate · Sandboxed Paper Entry</div>
+                </div>
+                <span class="pq-cs-drop-chip">.PY &le; 256 KB</span>
+              </div>
+
+              <!-- 垂直大圆角在线代码工作台 -->
+              <div id="customStratEditorWrap" class="pq-cs-editor" style="display:none;">
+                <div class="pq-cs-editor-head">
+                  <div class="pq-cs-fname-group">
+                    <span class="pq-cs-fname-lbl" data-i18n="custom_strat_fname_lbl">策略文件名（仅限英文/数字/下划线，自动补全 .py）</span>
+                    <input type="text" id="customStratFilename" class="pq-cs-fname-input" data-i18n-placeholder="ph_custom_strat_fname" placeholder="如 my_cta_strategy.py" value="my_custom_strategy.py">
+                  </div>
+                  <div class="pq-cs-editor-tools">
+                    <button type="button" class="btn pq-cs-btn-sm" data-i18n="btn_custom_strat_fill_tpl" onclick="fillCustomStrategyTemplate()">填入示例模板</button>
+                    <button type="button" class="btn btn-ghost pq-cs-btn-sm" id="btnCustomStratClear" onclick="clearCustomStrategyEditor()">Clear</button>
+                  </div>
+                </div>
+                <div class="pq-cs-code-wrap">
+                  <textarea id="customStratCode" class="pq-cs-code-input" rows="13" spellcheck="false" data-i18n-placeholder="ph_custom_strat_code" placeholder="粘贴包含 STRATEGY_META 与 compute_target_weights(bars, held) 的 Python 策略源码..." oninput="updateCustomStrategyEditorStats()"></textarea>
+                </div>
+                <div class="pq-cs-editor-foot">
+                  <div id="customStratEditorMeta" class="pq-cs-editor-meta">0 lines · 0 bytes · AST 6-Gate Sandbox</div>
+                  <div class="pq-cs-editor-btns">
+                    <button type="button" class="btn" data-i18n="btn_custom_strat_cancel" onclick="toggleCustomStrategyEditor(false)">收起编辑器</button>
+                    <button type="button" class="btn btn-primary" data-i18n="btn_custom_strat_save" onclick="submitCustomStrategyCode()">AST 安检并导入</button>
+                  </div>
                 </div>
               </div>
-              <div id="customStratFeedback" class="cfg-feedback" style="margin:0 16px 8px;"></div>
-              <div id="customStratListBox" style="padding:0 16px 14px;display:flex;flex-direction:column;gap:8px;"></div>
+
+              <div id="customStratFeedback" class="cfg-feedback" style="margin:0 18px 8px;"></div>
+              <div id="customStratSummaryBar" class="pq-cs-summary-bar"></div>
+              <div id="customStratListBox" class="pq-cs-list"></div>
             </div>
 
             <div class="sgroup-title"><span data-i18n="strat_catalog_group">注册策略库 (内置 + 自定义)</span></div>
@@ -3652,7 +3721,7 @@
 
               <div class="about-brand-line">
                 <span class="about-brand-name">PrismQuant</span>
-                <span class="about-ver-pill">v0.30.0</span>
+                <span class="about-ver-pill">v0.30.1</span>
               </div>
               <div class="about-lumen-pill">
                 <span class="about-lumen-dot"></span>
@@ -4087,7 +4156,7 @@
       </div>
       <label class="cfg-check" style="margin-bottom:8px;display:flex;align-items:center;gap:6px;font-size:12px;">
         <input type="checkbox" id="liveModalUnlockAll">
-        <span data-i18n="live_modal_unlock_all">同时解锁策略库全部 11 套策略允许接入实盘</span>
+        <span data-i18n="live_modal_unlock_all">同时解锁策略库全部已注册策略允许接入实盘</span>
       </label>
       <label class="cfg-check" style="margin-bottom:10px;display:flex;align-items:center;gap:6px;font-size:12px;">
         <input type="checkbox" id="liveModalAckRisk">
@@ -4629,6 +4698,49 @@
         </div>
       </div>
     </main>
+  </div>
+
+  <!-- 自定义 .py 策略 6 关 AST 安检毛玻璃进度与结果弹窗 -->
+  <div id="customStratAuditModalBackdrop" class="pq-cs-modal-backdrop" onclick="if (event.target === this) closeCustomStrategyAuditModal()">
+    <div class="pq-cs-modal pq-cs-audit-modal" role="dialog" aria-modal="true" aria-labelledby="csAuditTitle">
+      <div class="pq-cs-modal-head">
+        <div class="pq-cs-modal-head-left">
+          <div class="pq-cs-modal-kicker" id="csAuditKicker">AST SANDBOX PIPELINE</div>
+          <h3 class="pq-cs-modal-title" id="csAuditTitle">Auditing Strategy...</h3>
+          <div class="pq-cs-modal-sub" id="csAuditFileLabel">strategy.py</div>
+        </div>
+        <div class="pq-cs-pct-box">
+          <span class="pq-cs-pct-num" id="csAuditPct">0%</span>
+          <span class="pq-cs-pct-state" id="csAuditStateBadge">RUNNING</span>
+        </div>
+      </div>
+      <div class="pq-cs-progress-track">
+        <div class="pq-cs-progress-fill" id="csAuditProgressFill" style="width:0%;"></div>
+      </div>
+      <div id="csAuditStepsList" class="pq-cs-steps"></div>
+      <div id="csAuditResultBox" class="pq-cs-result-box" style="display:none;"></div>
+      <div id="csAuditFooter" class="pq-cs-modal-foot"></div>
+    </div>
+  </div>
+
+  <!-- 自定义 .py 策略源码与安检详情查看弹窗 -->
+  <div id="customStratViewerModalBackdrop" class="pq-cs-modal-backdrop" onclick="if (event.target === this) closeCustomStrategyViewerModal()">
+    <div class="pq-cs-modal pq-cs-viewer-modal" role="dialog" aria-modal="true" aria-labelledby="csViewerTitle">
+      <div class="pq-cs-modal-head">
+        <div class="pq-cs-modal-head-left">
+          <div class="pq-cs-viewer-badges" id="csViewerBadges"></div>
+          <h3 class="pq-cs-modal-title" id="csViewerTitle">Strategy Inspector</h3>
+          <div class="pq-cs-modal-sub" id="csViewerMetaLine">--</div>
+        </div>
+        <button type="button" class="pq-cs-close-btn" onclick="closeCustomStrategyViewerModal()" aria-label="Close">&times;</button>
+      </div>
+      <div class="pq-cs-viewer-tabs" id="csViewerTabs">
+        <button type="button" class="pq-cs-vtab active" data-vtab="source" onclick="switchCustomStrategyViewerTab('source')" id="csViewerTabSourceBtn">Source Code</button>
+        <button type="button" class="pq-cs-vtab" data-vtab="audit" onclick="switchCustomStrategyViewerTab('audit')" id="csViewerTabAuditBtn">AST Audit &amp; Risk</button>
+      </div>
+      <div id="csViewerBody" class="pq-cs-viewer-body"></div>
+      <div id="csViewerFooter" class="pq-cs-modal-foot"></div>
+    </div>
   </div>
 
   <script>window.__PQ_BOOTSTRAP_CSRF__ = "__CSRF_TOKEN__";</script>

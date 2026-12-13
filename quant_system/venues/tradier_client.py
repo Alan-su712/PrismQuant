@@ -194,26 +194,35 @@ class TradierClient:
         out.sort(key=lambda b: b.timestamp)
         return out
 
-    def minute_bars(
+    def intraday_bars(
         self,
         symbol: str,
         start: datetime | None = None,
         end: datetime | None = None,
+        *,
+        frequency_minutes: int = 5,
+        need_extended_hours: bool = True,
     ) -> list[Bar]:
+        """拉取 Tradier 官方盘中历史 K 线（原生支持 1 / 5 / 15 分钟，30/60 分钟使用 15 分钟子柱供上层聚合）。"""
+        freq_map = {1: "1min", 5: "5min", 10: "5min", 15: "15min", 30: "15min", 60: "15min"}
+        freq = int(frequency_minutes)
+        if freq not in freq_map:
+            raise BrokerError("invalid_interval", f"Tradier 不支持的分钟周期: {frequency_minutes}")
         sym = str(symbol or "").strip().upper()
         if not sym:
             return []
         end_dt = ensure_utc(end) if end is not None else datetime.now(timezone.utc)
-        start_dt = ensure_utc(start) if start is not None else end_dt - timedelta(days=5)
+        default_days = 5 if freq == 1 else (30 if freq <= 10 else 60)
+        start_dt = ensure_utc(start) if start is not None else end_dt - timedelta(days=default_days)
         payload = self._request(
             "GET",
             "/v1/markets/timesales",
             params={
                 "symbol": sym,
-                "interval": "1min",
+                "interval": freq_map[freq],
                 "start": start_dt.strftime("%Y-%m-%d %H:%M"),
                 "end": end_dt.strftime("%Y-%m-%d %H:%M"),
-                "session_filter": "all",
+                "session_filter": "all" if need_extended_hours else "open",
             },
         )
         series = payload.get("series") if isinstance(payload, dict) else {}
@@ -231,6 +240,16 @@ class TradierClient:
             out.append(Bar(symbol=sym, timestamp=ts, open=o, high=h, low=lo, close=c, volume=v))
         out.sort(key=lambda b: b.timestamp)
         return out
+
+    def minute_bars(
+        self,
+        symbol: str,
+        start: datetime | None = None,
+        end: datetime | None = None,
+    ) -> list[Bar]:
+        end_dt = ensure_utc(end) if end is not None else datetime.now(timezone.utc)
+        start_dt = ensure_utc(start) if start is not None else end_dt - timedelta(days=5)
+        return self.intraday_bars(symbol, start_dt, end_dt, frequency_minutes=1, need_extended_hours=True)
 
     def account_snapshot(self, account_id: str | None = None) -> tuple[str, float, dict[str, Position]]:
         aid = self._resolve_account_id(account_id)

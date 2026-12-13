@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import ast
 import builtins
+import hashlib
 import math
 import re
 import threading
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
@@ -132,36 +134,172 @@ def _is_negative_number(node: ast.AST) -> bool:
     return False
 
 
+def _build_static_checks(
+    violations: list[dict[str, Any]],
+    *,
+    syntax_ok: bool,
+    size_ok: bool,
+    has_entry_fn: bool,
+    imports_used: list[str],
+    line_count: int,
+    byte_size: int,
+) -> list[dict[str, Any]]:
+    """根据静态 AST 扫描结果生成结构化 5 关体检明细。"""
+    def _by_codes(codes: set[str]) -> list[dict[str, Any]]:
+        return [v for v in violations if str(v.get("code") or "") in codes]
+
+    c1_errs = _by_codes({"EMPTY", "TOO_LARGE", "SYNTAX_ERROR"})
+    c2_errs = _by_codes({"FORBIDDEN_IMPORT", "RELATIVE_IMPORT"})
+    c3_errs = _by_codes({"FORBIDDEN_ATTR", "FORBIDDEN_CALL"})
+    c4_errs = _by_codes({"LOOKAHEAD_BFILL", "LOOKAHEAD_SHIFT"})
+    c5_errs = _by_codes({"MISSING_ENTRY"})
+
+    return [
+        {
+            "key": "size_syntax",
+            "title_cn": "文件体积与 Python 语法解析",
+            "title_en": "File Size & Python Syntax Parse",
+            "status": "passed" if (syntax_ok and size_ok and not c1_errs) else "failed",
+            "detail": (
+                f"{line_count} 行 · {byte_size} 字节 · AST 语法树完整"
+                if (syntax_ok and size_ok and not c1_errs)
+                else (c1_errs[0]["message"] if c1_errs else "语法或体积检查未通过")
+            ),
+            "violations": c1_errs,
+        },
+        {
+            "key": "import_whitelist",
+            "title_cn": "纯数学库导入白名单校验",
+            "title_en": "Pure-Math Import Whitelist",
+            "status": (
+                "skipped"
+                if not (syntax_ok and size_ok)
+                else ("passed" if not c2_errs else "failed")
+            ),
+            "detail": (
+                (f"已验证 {len(imports_used)} 个受信任模块（{', '.join(imports_used[:5])}）" if imports_used else "无外部导入，零依赖污染")
+                if (syntax_ok and size_ok and not c2_errs)
+                else (c2_errs[0]["message"] if c2_errs else "因前序语法失败跳过")
+            ),
+            "violations": c2_errs,
+        },
+        {
+            "key": "sandbox_escape",
+            "title_cn": "沙箱逃逸与危险内置调用拦截",
+            "title_en": "Sandbox Escape & Dangerous Builtins",
+            "status": (
+                "skipped"
+                if not (syntax_ok and size_ok)
+                else ("passed" if not c3_errs else "failed")
+            ),
+            "detail": (
+                "未发现 eval/exec/open/网络/系统调用或 dunder 逃逸"
+                if (syntax_ok and size_ok and not c3_errs)
+                else (c3_errs[0]["message"] if c3_errs else "因前序语法失败跳过")
+            ),
+            "violations": c3_errs,
+        },
+        {
+            "key": "anti_lookahead",
+            "title_cn": "防未来函数静态验毒（PIT 门禁）",
+            "title_en": "Anti-Lookahead Static PitGate",
+            "status": (
+                "skipped"
+                if not (syntax_ok and size_ok)
+                else ("passed" if not c4_errs else "failed")
+            ),
+            "detail": (
+                "未检测到 shift(-k) / bfill / backfill 等未来函数泄漏"
+                if (syntax_ok and size_ok and not c4_errs)
+                else (c4_errs[0]["message"] if c4_errs else "因前序语法失败跳过")
+            ),
+            "violations": c4_errs,
+        },
+        {
+            "key": "entry_contract",
+            "title_cn": "入口函数与 STRATEGY_META 契约",
+            "title_en": "Entrypoint & STRATEGY_META Contract",
+            "status": (
+                "skipped"
+                if not (syntax_ok and size_ok)
+                else ("passed" if (has_entry_fn and not c5_errs) else "failed")
+            ),
+            "detail": (
+                "已识别 compute_target_weights / target_weights 标准入口"
+                if (syntax_ok and size_ok and has_entry_fn and not c5_errs)
+                else (c5_errs[0]["message"] if c5_errs else "因前序语法失败跳过")
+            ),
+            "violations": c5_errs,
+        },
+    ]
+
+
 def audit_custom_strategy_source(source: str) -> dict[str, Any]:
     """对自定义 `.py` 策略源码执行 AST 安全沙箱 + 防未来函数静态安检。"""
     violations: list[dict[str, Any]] = []
-    if not isinstance(source, str) or not source.strip():
-        return {"ok": False, "violations": [{"line": 1, "code": "EMPTY", "message": "策略源码为空"}]}
+    raw_text = source if isinstance(source, str) else ""
+    raw_bytes = raw_text.encode("utf-8", errors="replace")
+    byte_size = len(raw_bytes)
+    line_count = len(raw_text.splitlines()) if raw_text else 0
+    sha256 = hashlib.sha256(raw_bytes).hexdigest()
 
-    raw_bytes = source.encode("utf-8", errors="replace")
-    if len(raw_bytes) > MAX_CUSTOM_STRATEGY_BYTES:
+    if not raw_text.strip():
+        violations = [{"line": 1, "code": "EMPTY", "message": "策略源码为空"}]
         return {
             "ok": False,
-            "violations": [{
-                "line": 1,
-                "code": "TOO_LARGE",
-                "message": f"策略文件体积超出上限（{len(raw_bytes)} > {MAX_CUSTOM_STRATEGY_BYTES} 字节）",
-            }],
+            "violations": violations,
+            "checks": _build_static_checks(
+                violations, syntax_ok=False, size_ok=False, has_entry_fn=False,
+                imports_used=[], line_count=line_count, byte_size=byte_size,
+            ),
+            "line_count": line_count,
+            "byte_size": byte_size,
+            "sha256": sha256,
+            "imports_used": [],
+        }
+
+    if byte_size > MAX_CUSTOM_STRATEGY_BYTES:
+        violations = [{
+            "line": 1,
+            "code": "TOO_LARGE",
+            "message": f"策略文件体积超出上限（{byte_size} > {MAX_CUSTOM_STRATEGY_BYTES} 字节）",
+        }]
+        return {
+            "ok": False,
+            "violations": violations,
+            "checks": _build_static_checks(
+                violations, syntax_ok=False, size_ok=False, has_entry_fn=False,
+                imports_used=[], line_count=line_count, byte_size=byte_size,
+            ),
+            "line_count": line_count,
+            "byte_size": byte_size,
+            "sha256": sha256,
+            "imports_used": [],
         }
 
     try:
-        tree = ast.parse(source)
+        tree = ast.parse(raw_text)
     except SyntaxError as exc:
+        violations = [{
+            "line": int(exc.lineno or 1),
+            "code": "SYNTAX_ERROR",
+            "message": f"Python 语法错误：{exc.msg}",
+        }]
         return {
             "ok": False,
-            "violations": [{
-                "line": int(exc.lineno or 1),
-                "code": "SYNTAX_ERROR",
-                "message": f"Python 语法错误：{exc.msg}",
-            }],
+            "violations": violations,
+            "checks": _build_static_checks(
+                violations, syntax_ok=False, size_ok=True, has_entry_fn=False,
+                imports_used=[], line_count=line_count, byte_size=byte_size,
+            ),
+            "line_count": line_count,
+            "byte_size": byte_size,
+            "sha256": sha256,
+            "imports_used": [],
         }
 
     has_entry_fn = False
+    imports_used_set: set[str] = set()
     for node in tree.body:
         if isinstance(node, ast.FunctionDef) and node.name in {"compute_target_weights", "target_weights"}:
             has_entry_fn = True
@@ -177,6 +315,8 @@ def audit_custom_strategy_source(source: str) -> dict[str, Any]:
                         "code": "FORBIDDEN_IMPORT",
                         "message": f"禁止导入未授权模块 `{alias.name}`（仅允许纯数学/量化库：{', '.join(sorted(ALLOWED_IMPORTS))}）",
                     })
+                else:
+                    imports_used_set.add(root)
         elif isinstance(node, ast.ImportFrom):
             if node.level and node.level > 0:
                 violations.append({
@@ -192,6 +332,8 @@ def audit_custom_strategy_source(source: str) -> dict[str, Any]:
                         "code": "FORBIDDEN_IMPORT",
                         "message": f"禁止从 `{node.module}` 导入（仅允许纯数学/量化库）",
                     })
+                else:
+                    imports_used_set.add(root)
 
         # 2. 禁止 dunder 沙箱逃逸属性访问
         elif isinstance(node, ast.Attribute):
@@ -249,7 +391,24 @@ def audit_custom_strategy_source(source: str) -> dict[str, Any]:
             "message": "缺少入口函数：请定义 `def compute_target_weights(bars: dict, held: list[str]) -> dict[str, float]:`",
         })
 
-    return {"ok": len(violations) == 0, "violations": violations}
+    imports_used = sorted(imports_used_set)
+    return {
+        "ok": len(violations) == 0,
+        "violations": violations,
+        "checks": _build_static_checks(
+            violations,
+            syntax_ok=True,
+            size_ok=True,
+            has_entry_fn=has_entry_fn,
+            imports_used=imports_used,
+            line_count=line_count,
+            byte_size=byte_size,
+        ),
+        "line_count": line_count,
+        "byte_size": byte_size,
+        "sha256": sha256,
+        "imports_used": imports_used,
+    }
 
 
 def _safe_restricted_import(
@@ -464,6 +623,37 @@ def reload_custom_strategies(
         }
 
 
+def _build_full_audit_report(
+    audit: dict[str, Any],
+    *,
+    sandbox_status: str,
+    sandbox_detail: str,
+    sandbox_violations: list[dict[str, Any]] | None = None,
+    elapsed_ms: int = 0,
+) -> dict[str, Any]:
+    """组合 5 关静态 AST 检查 + 第 6 关沙箱试加载热注册完整体检报告。"""
+    checks = list(audit.get("checks") or [])
+    checks.append({
+        "key": "sandbox_load",
+        "title_cn": "隔离沙箱试加载与策略库热注册",
+        "title_en": "Isolated Sandbox Load & Hot Register",
+        "status": sandbox_status,
+        "detail": sandbox_detail,
+        "violations": list(sandbox_violations or []),
+    })
+    passed_count = sum(1 for c in checks if c.get("status") == "passed")
+    return {
+        "checks": checks,
+        "passed_count": passed_count,
+        "total_count": len(checks),
+        "line_count": int(audit.get("line_count") or 0),
+        "byte_size": int(audit.get("byte_size") or 0),
+        "sha256": str(audit.get("sha256") or ""),
+        "imports_used": list(audit.get("imports_used") or []),
+        "elapsed_ms": max(1, int(elapsed_ms)),
+    }
+
+
 def save_custom_strategy(
     filename: str,
     code: str,
@@ -471,22 +661,30 @@ def save_custom_strategy(
     *,
     user_dir: Path | None = None,
 ) -> tuple[int, dict[str, Any]]:
-    """AST 审校通过后写入 `runtime/user_strategies/` 并热重载。"""
+    """AST 审校通过后写入 `runtime/user_strategies/` 并热重载，返回完整 6 关安检报告。"""
+    t0 = time.perf_counter()
     clean_name = sanitize_strategy_filename(filename)
     audit = audit_custom_strategy_source(code)
     if not audit["ok"]:
+        elapsed_ms = int((time.perf_counter() - t0) * 1000)
         return 400, {
             "ok": False,
             "file": clean_name,
             "error": "自定义策略未通过 AST 安全与防未来函数安检，已拒绝导入。",
             "violations": audit["violations"],
+            "audit_report": _build_full_audit_report(
+                audit,
+                sandbox_status="skipped",
+                sandbox_detail="静态安检未通过，已阻断沙箱执行",
+                elapsed_ms=elapsed_ms,
+            ),
         }
 
     target_dir = Path(user_dir) if user_dir is not None else default_user_strategies_dir()
     target_dir.mkdir(parents=True, exist_ok=True)
     dest = target_dir / clean_name
 
-    # 先在临时副本或内存中试跑加载，确保模块顶层不会抛运行期异常
+    # 先在临时副本中试跑加载，确保模块顶层不会抛运行期异常
     with _LOCK:
         tmp = dest.with_suffix(".py.tmp")
         tmp.write_text(code, encoding="utf-8")
@@ -495,28 +693,138 @@ def save_custom_strategy(
             spec, meta_ok, meta_err = _load_one_custom_file(tmp, builtin_ids=builtin_ids)
             if spec is None or meta_ok is None:
                 tmp.unlink(missing_ok=True)
+                elapsed_ms = int((time.perf_counter() - t0) * 1000)
+                err_vs = (meta_err or {}).get("violations") or []
+                err_msg = err_vs[0].get("message") if err_vs else "沙箱初始化失败"
                 return 400, {
                     "ok": False,
                     "file": clean_name,
                     "error": "自定义策略初始化校验失败，请修正后重试。",
-                    "violations": (meta_err or {}).get("violations") or [],
+                    "violations": err_vs,
+                    "audit_report": _build_full_audit_report(
+                        audit,
+                        sandbox_status="failed",
+                        sandbox_detail=str(err_msg),
+                        sandbox_violations=err_vs,
+                        elapsed_ms=elapsed_ms,
+                    ),
                 }
             tmp.replace(dest)
         except Exception as exc:
             tmp.unlink(missing_ok=True)
+            elapsed_ms = int((time.perf_counter() - t0) * 1000)
             return 400, {
                 "ok": False,
                 "file": clean_name,
                 "error": f"保存策略失败：{exc}",
                 "violations": [],
+                "audit_report": _build_full_audit_report(
+                    audit,
+                    sandbox_status="failed",
+                    sandbox_detail=f"保存策略异常：{exc}",
+                    elapsed_ms=elapsed_ms,
+                ),
             }
 
         snap = reload_custom_strategies(registry_dict, user_dir=target_dir)
+        elapsed_ms = int((time.perf_counter() - t0) * 1000)
         return 200, {
             "ok": True,
             "file": clean_name,
             "strategy": meta_ok,
             "custom": snap,
+            "audit_report": _build_full_audit_report(
+                audit,
+                sandbox_status="passed",
+                sandbox_detail=f"已在受限沙箱初始化成功并热注册为 `{meta_ok.get('id')}`（默认模拟盘准入）",
+                elapsed_ms=elapsed_ms,
+            ),
+        }
+
+
+def read_custom_strategy_source(
+    identifier: str,
+    registry_dict: dict[str, Any],
+    *,
+    user_dir: Path | None = None,
+) -> tuple[int, dict[str, Any]]:
+    """安全读取指定自定义 `.py` 策略（含已加载或被拦截文件）源码、元数据与实时 6 关体检报告。"""
+    raw_id = str(identifier or "").strip()
+    if not raw_id:
+        return 400, {"ok": False, "error": "缺少策略 ID 或文件名参数"}
+
+    target_dir = (Path(user_dir) if user_dir is not None else default_user_strategies_dir()).resolve()
+    with _LOCK:
+        matched_meta: dict[str, Any] | None = None
+        matched_rejected: dict[str, Any] | None = None
+        fname = ""
+
+        spec = registry_dict.get(raw_id)
+        if spec is not None and getattr(spec, "is_custom", False):
+            fname = str(getattr(spec, "source_file", "") or "")
+            for item in _LAST_LOADED_META:
+                if item.get("id") == raw_id or (fname and item.get("file") == fname):
+                    matched_meta = dict(item)
+                    break
+        else:
+            for item in _LAST_LOADED_META:
+                if item.get("id") == raw_id or item.get("file") == raw_id:
+                    matched_meta = dict(item)
+                    fname = str(item.get("file") or "")
+                    break
+            if not fname:
+                for rej in _LAST_REJECTED_META:
+                    if rej.get("file") == raw_id:
+                        matched_rejected = dict(rej)
+                        fname = str(rej.get("file") or "")
+                        break
+            if not fname:
+                if "/" in raw_id or "\\" in raw_id or ".." in raw_id:
+                    return 400, {"ok": False, "error": "非法策略文件路径"}
+                fname = sanitize_strategy_filename(raw_id)
+
+        if not fname or "/" in fname or "\\" in fname or ".." in fname:
+            return 400, {"ok": False, "error": "非法策略文件名"}
+        candidate = (target_dir / Path(fname).name).resolve()
+        if candidate.parent != target_dir or not candidate.is_file():
+            return 404, {"ok": False, "error": f"未找到自定义策略文件：{raw_id}"}
+
+        try:
+            code = candidate.read_text(encoding="utf-8", errors="replace")
+            st = candidate.stat()
+        except Exception as exc:
+            return 500, {"ok": False, "error": f"读取策略源码失败：{exc}"}
+
+        audit = audit_custom_strategy_source(code)
+        if matched_meta is not None:
+            sandbox_status = "passed"
+            sandbox_detail = f"已热注册到策略库（ID: {matched_meta.get('id')}），默认受模拟盘与 6 层硬风控约束"
+            sandbox_vs: list[dict[str, Any]] = []
+        elif matched_rejected is not None:
+            sandbox_vs = list(matched_rejected.get("violations") or [])
+            sandbox_status = "failed"
+            sandbox_detail = sandbox_vs[0].get("message") if sandbox_vs else "策略加载阶段未通过校验"
+        else:
+            sandbox_status = "passed" if audit["ok"] else "skipped"
+            sandbox_detail = "静态安检通过，可点击重新扫描目录热加载" if audit["ok"] else "静态安检未通过"
+            sandbox_vs = []
+
+        return 200, {
+            "ok": True,
+            "file": candidate.name,
+            "path": str(candidate),
+            "code": code,
+            "status": "loaded" if matched_meta is not None else ("rejected" if matched_rejected is not None else ("ready" if audit["ok"] else "rejected")),
+            "strategy": matched_meta,
+            "rejected": matched_rejected,
+            "updated_utc": datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).isoformat(timespec="seconds"),
+            "audit_report": _build_full_audit_report(
+                audit,
+                sandbox_status=sandbox_status,
+                sandbox_detail=sandbox_detail,
+                sandbox_violations=sandbox_vs,
+                elapsed_ms=1,
+            ),
         }
 
 

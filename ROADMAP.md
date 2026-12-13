@@ -12,7 +12,7 @@ This roadmap describes the direction of PrismQuant (product surface: **Lumen OS*
 | [v0.11.0 / v0.11.1](#v0110--public-launch-and-safe-extensibility) | Public launch: PyPI (`prismquant-os`), governance, plugin permissions, `pquant up`, go-live gate, extended-hours K-lines | **Released** 2026-12-08 | Done |
 | [v0.12.0 / v0.13.0](#v0120--execution-realism-in-the-loop) | Standalone 6-Layer Risk Center, Stage A/B Fast Backtest with Reality Gap waterfall, Shadow-to-Live candidate queue, 12-Sector heatmap, 4D Factor Matrix, gzip/ETag/SSE & SQLite WAL | **Released** 2026-12-09 | Done |
 | [v0.20.0 / v0.20.1](#v0200--v0201--generational-slimming-custom-py-plugins--zero-bypass-auth) | A+B+C 180k-LOC slimming (198 governed modules), Custom `.py` Strategy Plugins (AST sandbox + anti-lookahead), Android 16 Material You + Classic dual UI, 3D Prism zero-bypass admin auth & 5-step onboarding, Lumen OS CLI & 10-client MCP | **Released** 2026-12-10 | Done |
-| [v0.30.0 (Lumen OS 1.5)](#v0300--lumen-os-15-razor--edfs-irregular-unfair-llm-scheduling-alpha-x-phase-02--project-razor) | **Lumen OS 1.5 (Razor)**: Irregular Dynamic Unfair LLM Scheduling (`EDFS`), Crypto Alpha-X Phase 0–2 (PIT delisted archive, drift audit, carry shadow ledger, 40× removal & `>=5×` risk modal), Prediction 3-Pillar overhaul, Project Razor (`16.6×` warm HTML speedup), TradingView K-line, M3 Expressive motion & 13-client MCP + CLI parity | **Released (Latest)** 2026-12-13 | Done |
+| [v0.30.1 (Lumen OS 1.5)](#v0300--lumen-os-15-razor--edfs-irregular-unfair-llm-scheduling-alpha-x-phase-02--project-razor) | **Lumen OS 1.5 (Razor)**: Irregular Dynamic Unfair LLM Scheduling (`EDFS`), Crypto Alpha-X Phase 0–2 (PIT delisted archive, drift audit, carry shadow ledger, 40× removal & `>=5×` risk modal), Prediction 3-Pillar overhaul, Project Razor (`16.6×` warm HTML speedup), TradingView K-line, M3 Expressive motion & 13-client MCP + CLI parity | **Released (Latest)** 2026-12-13 | Done |
 | [v1.0.0](#v100--isolation-and-live-adversarial-validation) | Process isolation, Binance private WebSocket write path, multi-venue live adversarial validation | Planned, criteria-gated | Criteria-gated |
 
 Status meanings:
@@ -22,7 +22,7 @@ Status meanings:
 - **Planned** — accepted as direction, not started.
 - **Criteria-gated** — no date is meaningful until the exit criteria pass; the version number is reserved, not promised.
 
-## v0.30.0 — Lumen OS 1.5 (Razor): EDFS Irregular Unfair LLM Scheduling, Alpha-X Phase 0–2 & Project Razor
+## v0.30.1 — Lumen OS 1.5 (Razor): EDFS Irregular Unfair LLM Scheduling, Alpha-X Phase 0–2 & Project Razor
 
 **Released 2026-12-13 (Latest).** Delivered:
 - **Irregular Dynamic Unfair LLM Scheduling (`EDFS`)**: Replaced 24/7 static-history polling with an event-driven 4-state machine (`SLEEPING / TRIAGING / FUNNEL_RUNNING / TRIPPED`), a reverse-biased 4-stage early-stop funnel (0 LLM tokens on L0/L1; 85% frontier budget focused on red-team falsification of Top 5% survivors), append-only effective-`N` ledger (`1.5×` adaptive mutation penalty), 4 hard circuit breakers, and `2025+` holdout air-gap lock (`HoldoutAirGapError`).

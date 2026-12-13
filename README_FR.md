@@ -35,7 +35,7 @@
 </div>
 
 > [!IMPORTANT]
-> **Nouveautés v0.30.0 · Lumen OS 1.5 (Razor)** : **Ordonnancement LLM irrégulier, dynamique et asymétrique (EDFS : automate événementiel + entonnoir inversé à 4 étages + verrouillage air-gap 2025+)**, Crypto Alpha-X Phase 0–2 (archive PIT incluant les délistages, audit de dérive, suppression du 40× & alerte >=5×), marchés prédictifs à 3 piliers, **Project Razor (accélération 16,6× du HTML chaud)**, graphiques TradingView et **13 clients MCP locaux + parité CLI complète** (voir [CHANGELOG.md](CHANGELOG.md)).
+> **Nouveautés v0.30.1 · Lumen OS 1.5 (Razor)** : **Ordonnancement LLM irrégulier, dynamique et asymétrique (EDFS : automate événementiel + entonnoir inversé à 4 étages + verrouillage air-gap 2025+)**, Crypto Alpha-X Phase 0–2 (archive PIT incluant les délistages, audit de dérive, suppression du 40× & alerte >=5×), marchés prédictifs à 3 piliers, **Project Razor (accélération 16,6× du HTML chaud)**, graphiques TradingView et **13 clients MCP locaux + parité CLI complète** (voir [CHANGELOG.md](CHANGELOG.md)).
 
 ---
 
@@ -375,7 +375,7 @@ PrismQuant concentre 100 % de son effort d'ingénierie sur des marchés mondiaux
 
 ## Documentation
 
-- **Guides essentiels (v0.30.0 · EN / ZH)** : [Asset Inventory (`docs/ASSET_INVENTORY.md`)](docs/ASSET_INVENTORY.md) · [Quick Start (`docs/QUICK_START.md`)](docs/QUICK_START.md) · [Data Specification (`docs/DATA_SPECIFICATION.md`)](docs/DATA_SPECIFICATION.md) · [Agent Integration (`docs/AGENT_INTEGRATION.md`)](docs/AGENT_INTEGRATION.md) · [Disclaimer (`docs/DISCLAIMER.md`)](docs/DISCLAIMER.md) · [Data Sources (`docs/DATA_SOURCES.md`)](docs/DATA_SOURCES.md)
+- **Guides essentiels (v0.30.1 · EN / ZH)** : [Asset Inventory (`docs/ASSET_INVENTORY.md`)](docs/ASSET_INVENTORY.md) · [Quick Start (`docs/QUICK_START.md`)](docs/QUICK_START.md) · [Data Specification (`docs/DATA_SPECIFICATION.md`)](docs/DATA_SPECIFICATION.md) · [Agent Integration (`docs/AGENT_INTEGRATION.md`)](docs/AGENT_INTEGRATION.md) · [Disclaimer (`docs/DISCLAIMER.md`)](docs/DISCLAIMER.md) · [Data Sources (`docs/DATA_SOURCES.md`)](docs/DATA_SOURCES.md)
 
 - [Livre blanc d'architecture (`ARCHITECTURE.md`)](ARCHITECTURE.md) · [Plan directeur quantitatif industriel (`docs/INDUSTRIAL_QUANT_BLUEPRINT.md`)](docs/INDUSTRIAL_QUANT_BLUEPRINT.md)
 - [Sécurité & PrismVault (`SECURITY.md`)](SECURITY.md) · [SDK de plugins (`docs/PLUGIN_SDK.md`)](docs/PLUGIN_SDK.md) · [Sandbox de plugins (`docs/SANDBOX.md`)](docs/SANDBOX.md) · [Permissions des plugins (`docs/PLUGIN_SECURITY.md`)](docs/PLUGIN_SECURITY.md) · [Contrats de couches modulaires (`docs/MODULE_CONTRACTS.md`)](docs/MODULE_CONTRACTS.md)

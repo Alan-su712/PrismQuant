@@ -26,10 +26,6 @@ from quant_system.strategy.us_vol_managed_core import H7_UNIVERSE, compute_vol_c
 
 CORE_INDEX_UNIVERSE: tuple[str, ...] = ("SPY", "QQQ")
 
-PRISMFLOW_AST_UNIVERSE: tuple[str, ...] = (
-    "SPY", "QQQ", "IWM", "TLT", "GLD", "AAPL", "MSFT", "NVDA", "AMZN", "GOOGL", "META", "SHY",
-)
-
 # 美股纯数学 CTA 12 龙头高流动池 + SHY 现金防御垫
 PURE_MATH_CTA_UNIVERSE: tuple[str, ...] = (
     "SPY", "QQQ", "NVDA", "AAPL", "MSFT", "AMZN", "META", "GOOGL", "AVGO", "TSLA", "AMD", "GLD", "SHY",
@@ -118,22 +114,6 @@ def _prior_ml_etf_target(bars: dict, held: list[str]) -> dict[str, float]:
 def _causal_leader_target(bars: dict, held: list[str]) -> dict[str, float]:
     weights, _info = compute_causal_leader_weights_from_bars(bars, held)
     return weights
-
-
-def _prismflow_ast_target(bars: dict, held: list[str]) -> dict[str, float]:
-    """由统一 Pure-Math CTA 引擎生成多因子目标组合权重，历史不足或异常时安全回退。"""
-    non_empty = {sym: seq for sym, seq in (bars or {}).items() if seq}
-    if not non_empty:
-        return {}
-    max_len = max(len(seq) for seq in non_empty.values())
-    if max_len < 16:
-        return {}
-    try:
-        weights = _pure_math_cta_target(non_empty, held)
-    except Exception:  # noqa: BLE001
-        return {"SHY": 1.0}
-    clean = {str(sym): float(w) for sym, w in weights.items() if float(w) > 1e-6}
-    return clean if clean else {"SHY": 1.0}
 
 
 def _cap_and_normalize_weights(raw: dict[str, float], *, max_weight: float = 0.03) -> dict[str, float]:
@@ -386,21 +366,6 @@ STRATEGY_REGISTRY: dict[str, StrategySpec] = {
         target_fn=None,
         asset_kind="single_stock",
     ),
-    "prismflow_ast_rmt": StrategySpec(
-        name="prismflow_ast_rmt",
-        label_cn="PrismFlow 张量 AST 与 RMT 谱去噪多因子（自研内核）",
-        universe=PRISMFLOW_AST_UNIVERSE,
-        max_positions=5,
-        max_position_pct=0.35,
-        defensive_symbol="SHY",
-        intraday_stop_loss_pct=0.08,
-        history_days=260,
-        validated=False,
-        research_id="prismflow-v1",
-        paper_only=True,
-        target_fn=_prismflow_ast_target,
-        asset_kind="single_stock",
-    ),
     "causal_leader_80_20": StrategySpec(
         name="causal_leader_80_20",
         label_cn="因果龙头 80/20 SPY/QQQ+SHY（前向模拟观察）",
@@ -543,6 +508,7 @@ def strategy_choices() -> list[str]:
 from quant_system.strategy.custom_loader import (  # noqa: E402
     bind_strategy_spec_factory,
     delete_custom_strategy as _delete_custom_strategy,
+    read_custom_strategy_source as _read_custom_strategy_source,
     reload_custom_strategies as _reload_custom_strategies,
     render_custom_strategy_template,
     save_custom_strategy as _save_custom_strategy,
@@ -564,6 +530,11 @@ def save_user_strategy(filename: str, code: str, user_dir=None) -> tuple[int, di
 def delete_user_strategy(strategy_id: str, user_dir=None) -> tuple[int, dict]:
     """安全删除指定自定义策略并从注册表热卸载。"""
     return _delete_custom_strategy(strategy_id, STRATEGY_REGISTRY, user_dir=user_dir)
+
+
+def read_user_strategy_source(identifier: str, user_dir=None) -> tuple[int, dict]:
+    """安全读取指定自定义 `.py` 策略源码、元数据与 6 关安检报告。"""
+    return _read_custom_strategy_source(identifier, STRATEGY_REGISTRY, user_dir=user_dir)
 
 
 def get_custom_strategy_template() -> str:

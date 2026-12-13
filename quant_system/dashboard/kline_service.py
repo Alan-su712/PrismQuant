@@ -988,16 +988,37 @@ def fetch_market_klines(
                         lookback = max(760, int(lim * 1.6))
                     bars_eq = eq_cli.daily_bars(sym, days=lookback)
                 else:
-                    lookback_days = 3 if iv == "1m" else (6 if iv == "5m" else 10)
-                    try:
-                        bars_eq = eq_cli.minute_bars(
-                            sym,
-                            now_utc - timedelta(days=lookback_days),
-                            now_utc,
-                            need_extended_hours=use_ext_hours,
-                        )
-                    except TypeError:
-                        bars_eq = eq_cli.minute_bars(sym, now_utc - timedelta(days=lookback_days), now_utc)
+                    if iv in {"5m", "15m", "30m", "1h", "4h"} and hasattr(eq_cli, "intraday_bars"):
+                        freq_min = 5 if iv == "5m" else (15 if iv == "15m" else 30)
+                        lookback_days = 45 if iv == "5m" else (90 if iv == "15m" else 240)
+                        try:
+                            bars_eq = eq_cli.intraday_bars(
+                                sym,
+                                now_utc - timedelta(days=lookback_days),
+                                now_utc,
+                                frequency_minutes=freq_min,
+                                need_extended_hours=use_ext_hours,
+                            )
+                        except TypeError:
+                            bars_eq = eq_cli.intraday_bars(
+                                sym,
+                                now_utc - timedelta(days=lookback_days),
+                                now_utc,
+                                frequency_minutes=freq_min,
+                            )
+                        except Exception:
+                            bars_eq = []
+                    if not bars_eq:
+                        lookback_days = 3 if iv == "1m" else (6 if iv == "5m" else 10)
+                        try:
+                            bars_eq = eq_cli.minute_bars(
+                                sym,
+                                now_utc - timedelta(days=lookback_days),
+                                now_utc,
+                                need_extended_hours=use_ext_hours,
+                            )
+                        except TypeError:
+                            bars_eq = eq_cli.minute_bars(sym, now_utc - timedelta(days=lookback_days), now_utc)
                 if bars_eq:
                     candles = resample_bars(bars_eq, iv)[-lim:]
                     source = f"{eff_venue}_broker_live"

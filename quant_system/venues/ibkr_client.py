@@ -259,13 +259,19 @@ class IBKRClient:
         bar: str,
         start: datetime | None,
         end: datetime | None,
+        outside_rth: bool = False,
     ) -> list[Bar]:
         sym = str(symbol or "").strip().upper()
         conid = self.resolve_conid(sym)
         payload = self._request(
             "GET",
             "/iserver/marketdata/history",
-            params={"conid": conid, "period": period, "bar": bar, "outsideRth": "false"},
+            params={
+                "conid": conid,
+                "period": period,
+                "bar": bar,
+                "outsideRth": "true" if outside_rth else "false",
+            },
         )
         if not isinstance(payload, dict):
             return []
@@ -304,19 +310,68 @@ class IBKRClient:
         ref_end = ensure_utc(end) if end is not None else ensure_utc(self._clock())
         ref_start = ensure_utc(start) if start is not None else (ref_end - timedelta(days=max(30, int(days))))
         span_days = max(30, int((ref_end - ref_start).days) + 5)
-        period = "2y" if span_days > 365 else f"{span_days}d"
+        if span_days > 1825:
+            period = "10y"
+        elif span_days > 730:
+            period = "5y"
+        elif span_days > 365:
+            period = "2y"
+        else:
+            period = f"{span_days}d"
         return self._history_bars(symbol, period=period, bar="1d", start=ref_start, end=ref_end)
+
+    def intraday_bars(
+        self,
+        symbol: str,
+        start: datetime | None = None,
+        end: datetime | None = None,
+        *,
+        frequency_minutes: int = 5,
+        need_extended_hours: bool = False,
+    ) -> list[Bar]:
+        """拉取 IBKR 官方盘中历史 K 线（支持 1 / 5 / 10 / 15 / 30 / 60 分钟周期）。"""
+        freq_map = {1: "1min", 5: "5min", 10: "10min", 15: "15min", 30: "30min", 60: "1h"}
+        freq = int(frequency_minutes)
+        if freq not in freq_map:
+            raise BrokerError("invalid_interval", f"IBKR 不支持的分钟周期: {frequency_minutes}")
+        ref_end = ensure_utc(end) if end is not None else ensure_utc(self._clock())
+        default_days = 7 if freq == 1 else (90 if freq <= 10 else 270)
+        ref_start = ensure_utc(start) if start is not None else (ref_end - timedelta(days=default_days))
+        span_days = max(1, int((ref_end - ref_start).days) + 1)
+        if freq == 1:
+            period = f"{min(7, span_days)}d"
+        elif span_days <= 30:
+            period = f"{span_days}d"
+        elif span_days <= 120:
+            period = f"{max(1, min(4, (span_days + 29) // 30))}m"
+        else:
+            period = "1y"
+        return self._history_bars(
+            symbol,
+            period=period,
+            bar=freq_map[freq],
+            start=ref_start,
+            end=ref_end,
+            outside_rth=need_extended_hours,
+        )
 
     def minute_bars(
         self,
         symbol: str,
         start: datetime | None = None,
         end: datetime | None = None,
+        *,
+        need_extended_hours: bool = False,
     ) -> list[Bar]:
         ref_end = ensure_utc(end) if end is not None else ensure_utc(self._clock())
         ref_start = ensure_utc(start) if start is not None else (ref_end - timedelta(hours=6))
-        span_days = max(1, min(7, int((ref_end - ref_start).days) + 1))
-        return self._history_bars(symbol, period=f"{span_days}d", bar="1min", start=ref_start, end=ref_end)
+        return self.intraday_bars(
+            symbol,
+            ref_start,
+            ref_end,
+            frequency_minutes=1,
+            need_extended_hours=need_extended_hours,
+        )
 
     def _resolve_account_id(self, account_id: str | None = None) -> str:
         if account_id and str(account_id).strip():

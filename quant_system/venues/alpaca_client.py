@@ -169,6 +169,7 @@ class AlpacaClient:
         end: datetime,
         *,
         limit: int = 1000,
+        max_pages: int = 4,
     ) -> list[Bar]:
         sym = str(symbol or "").strip().upper()
         if not sym:
@@ -177,7 +178,7 @@ class AlpacaClient:
         end_iso = ensure_utc(end).strftime("%Y-%m-%dT%H:%M:%SZ")
         bars_out: list[Bar] = []
         page_token: str | None = None
-        for _ in range(4):
+        for _ in range(max(1, min(12, int(max_pages)))):
             params: dict[str, Any] = {
                 "timeframe": timeframe,
                 "start": start_iso,
@@ -226,6 +227,33 @@ class AlpacaClient:
         end_dt = ensure_utc(end) if end is not None else datetime.now(timezone.utc)
         start_dt = ensure_utc(start) if start is not None else end_dt - timedelta(days=max(10, int(days)))
         return self._fetch_bars(symbol, "1Day", start_dt, end_dt, limit=max(400, int(days) + 30))
+
+    def intraday_bars(
+        self,
+        symbol: str,
+        start: datetime | None = None,
+        end: datetime | None = None,
+        *,
+        frequency_minutes: int = 5,
+        need_extended_hours: bool = False,
+    ) -> list[Bar]:
+        """拉取 Alpaca 官方盘中历史 K 线（支持 1 / 5 / 10 / 15 / 30 / 60 分钟周期）。"""
+        del need_extended_hours
+        freq_map = {1: "1Min", 5: "5Min", 10: "10Min", 15: "15Min", 30: "30Min", 60: "1Hour"}
+        freq = int(frequency_minutes)
+        if freq not in freq_map:
+            raise BrokerError("invalid_interval", f"Alpaca 不支持的分钟周期: {frequency_minutes}")
+        end_dt = ensure_utc(end) if end is not None else datetime.now(timezone.utc)
+        default_days = 10 if freq == 1 else (120 if freq <= 10 else 270)
+        start_dt = ensure_utc(start) if start is not None else end_dt - timedelta(days=default_days)
+        return self._fetch_bars(
+            symbol,
+            freq_map[freq],
+            start_dt,
+            end_dt,
+            limit=10000,
+            max_pages=6,
+        )
 
     def minute_bars(
         self,

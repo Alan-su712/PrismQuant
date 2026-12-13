@@ -69,6 +69,7 @@ TRADING_GET_PATHS: frozenset[str] = frozenset({
     "/api/strategies",
     "/api/strategies/custom",
     "/api/strategies/custom/template",
+    "/api/strategies/custom/source",
     "/api/crypto/omni",
     "/api/crypto/attribution",
     "/api/crypto/ws-status",
@@ -189,6 +190,16 @@ def handle_trading_get(handler: Any, srv: Any, path: str, qs: dict[str, list[str
             },
             200,
         )
+        return True
+
+    if path == "/api/strategies/custom/source":
+        from quant_system.strategy.registry import read_user_strategy_source, reload_user_strategies
+
+        u_dir = _custom_strategies_dir_for_server(srv)
+        reload_user_strategies(user_dir=u_dir)
+        ident = str((qs.get("id") or qs.get("file") or [""])[0] or "").strip()
+        code_status, res = read_user_strategy_source(ident, user_dir=u_dir)
+        handler._send_json(res, code_status)
         return True
 
     if path == "/api/crypto/omni":
