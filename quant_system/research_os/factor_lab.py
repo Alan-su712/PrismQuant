@@ -1013,6 +1013,8 @@ def evaluate_factor_expression(
     rolling_window: int = 40,
     quantiles: int = 5,
     interval: str = "15m",
+    include_hmm: bool = True,
+    include_correlation_profile: bool = True,
 ) -> dict[str, Any]:
     """完整评估单条因子公式，输出 Result Compass、Rolling IC、5 分位单调性、三图联动诊断序列与分体制 IC。"""
     n = len(candles)
@@ -1161,21 +1163,25 @@ def evaluate_factor_expression(
         {"key": "tail_robust", "label_cn": "抗极值性", "label_en": "Tail Robust", "score": round(score_tail, 1)},
     ]
 
-    # 对齐 HMM 体制并计算分体制 RankIC
-    hmm_res = fit_hmm_regimes(candles, interval=interval)
-    regimes = hmm_res.get("regimes") or ["range"] * n
-    regime_ic_breakdown: list[dict[str, Any]] = []
-    for reg_key in ("trend_up", "trend_down", "range", "high_vol"):
-        sub_mask = valid_mask & np.array([regimes[i] == reg_key for i in range(n)], dtype=bool)
-        cnt_r = int(np.sum(sub_mask))
-        ric_r = _spearman(raw_factor[sub_mask], fwd_ret[sub_mask]) if cnt_r >= 8 else 0.0
-        ic_r = _pearson(raw_factor[sub_mask], fwd_ret[sub_mask]) if cnt_r >= 8 else 0.0
-        regime_ic_breakdown.append({
-            "regime": reg_key,
-            "count": cnt_r,
-            "ic": round(ic_r, 4),
-            "rank_ic": round(ric_r, 4),
-        })
+    # 对齐 HMM 体制并计算分体制 RankIC（调度器批量筛选模式可跳过重复 HMM 拟合）
+    if include_hmm:
+        hmm_res = fit_hmm_regimes(candles, interval=interval)
+        regimes = hmm_res.get("regimes") or ["range"] * n
+        regime_ic_breakdown: list[dict[str, Any]] = []
+        for reg_key in ("trend_up", "trend_down", "range", "high_vol"):
+            sub_mask = valid_mask & np.array([regimes[i] == reg_key for i in range(n)], dtype=bool)
+            cnt_r = int(np.sum(sub_mask))
+            ric_r = _spearman(raw_factor[sub_mask], fwd_ret[sub_mask]) if cnt_r >= 8 else 0.0
+            ic_r = _pearson(raw_factor[sub_mask], fwd_ret[sub_mask]) if cnt_r >= 8 else 0.0
+            regime_ic_breakdown.append({
+                "regime": reg_key,
+                "count": cnt_r,
+                "ic": round(ic_r, 4),
+                "rank_ic": round(ric_r, 4),
+            })
+    else:
+        regimes = ["range"] * n
+        regime_ic_breakdown = []
 
     # 因果滚动标准化因子值，用于三图联动诊断（抽样上限 320 点保持响应轻快）
     f_z = _op_ts_zscore(raw_factor, 24)
@@ -1211,11 +1217,20 @@ def evaluate_factor_expression(
         compass_score=compass_score,
         rolling_series=rolling_series,
     )
-    correlation_profile = _compute_factor_correlation_profile(
-        formula=formula,
-        raw_factor=raw_factor,
-        fields=fields,
-    )
+    if include_correlation_profile:
+        correlation_profile = _compute_factor_correlation_profile(
+            formula=formula,
+            raw_factor=raw_factor,
+            fields=fields,
+        )
+    else:
+        correlation_profile = {
+            "max_abs_corr": 0.0,
+            "orthogonality_score": 100.0,
+            "is_redundant": False,
+            "most_similar": None,
+            "peers": [],
+        }
     distribution_audit = _compute_distribution_audit(f_val)
     recommendation = _compute_factor_recommendation(
         compass_score=compass_score,

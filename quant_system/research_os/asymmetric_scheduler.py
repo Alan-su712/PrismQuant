@@ -506,7 +506,14 @@ class AsymmetricFactorScheduler:
                 })
                 continue
 
-            ev = evaluate_factor_expression(is_bars, meta["formula"], forward_horizon=forward_horizon, interval=interval)
+            ev = evaluate_factor_expression(
+                is_bars,
+                meta["formula"],
+                forward_horizon=forward_horizon,
+                interval=interval,
+                include_hmm=False,
+                include_correlation_profile=False,
+            )
             if not ev.get("ok"):
                 evaluated.append({
                     **meta,
@@ -557,7 +564,19 @@ class AsymmetricFactorScheduler:
                 icir_vals: list[float] = []
                 neff_vals: list[float] = []
                 for _sym, s_is_bars in panel_is_slices:
-                    ev_s = evaluate_factor_expression(s_is_bars, meta["formula"], forward_horizon=forward_horizon, interval=interval)
+                    if len(s_is_bars) == len(is_bars) and s_is_bars[0] == is_bars[0] and s_is_bars[-1] == is_bars[-1]:
+                        ic_vals.append(ric)
+                        icir_vals.append(ricir)
+                        neff_vals.append(abs(neff_t))
+                        continue
+                    ev_s = evaluate_factor_expression(
+                        s_is_bars,
+                        meta["formula"],
+                        forward_horizon=forward_horizon,
+                        interval=interval,
+                        include_hmm=False,
+                        include_correlation_profile=False,
+                    )
                     if ev_s.get("ok"):
                         ms = ev_s.get("metrics") or {}
                         ic_vals.append(float(ms.get("rank_ic", 0.0)))
@@ -753,7 +772,14 @@ class AsymmetricFactorScheduler:
                 if max_c_new >= 0.72:
                     continue
 
-                ev_new = evaluate_factor_expression(is_bars, formula, forward_horizon=forward_horizon, interval=interval)
+                ev_new = evaluate_factor_expression(
+                    is_bars,
+                    formula,
+                    forward_horizon=forward_horizon,
+                    interval=interval,
+                    include_hmm=False,
+                    include_correlation_profile=False,
+                )
                 if not ev_new.get("ok"):
                     continue
                 mn = ev_new.get("metrics") or {}
