@@ -195,7 +195,7 @@ def test_dashboard_server_gzip_etag_version_hash_sse_and_shadow_api(tmp_path: Pa
             gz_body = r1.read()
             assert r1.status == 200
             assert r1.getheader("Content-Encoding") == "gzip"
-            assert r1.getheader("Cache-Control") == "no-cache"
+            assert r1.getheader("Cache-Control") == "public, max-age=31536000, immutable"
             etag = r1.getheader("ETag") or ""
             assert etag.startswith('W/"')
             plain = gzip.decompress(gz_body)

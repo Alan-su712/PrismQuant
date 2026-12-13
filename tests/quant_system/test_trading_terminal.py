@@ -141,6 +141,7 @@ def test_trading_terminal_http_routes_end_to_end(tmp_path: Path) -> None:
         status_path=tmp_path / "status.json",
         paper_ledger_path=tmp_path / "paper_ledger.json",
         live_ledger_path=tmp_path / "live_ledger.json",
+        runtime_config_path=tmp_path / "user_config.json",
     )
     # 注入离线可控 HTTP，避免依赖外网
     svc = TradingTerminalService(
@@ -269,6 +270,7 @@ def test_terminal_full_market_search_and_multi_tab_venue_isolation(tmp_path: Pat
         status_path=tmp_path / "status.json",
         paper_ledger_path=tmp_path / "paper_ledger.json",
         live_ledger_path=tmp_path / "live_ledger.json",
+        runtime_config_path=tmp_path / "user_config.json",
     )
     setattr(srv, "_trading_terminal_service", svc)
     thread = threading.Thread(target=srv.serve_forever, daemon=True)
