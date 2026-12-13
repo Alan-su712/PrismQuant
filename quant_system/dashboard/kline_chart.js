@@ -581,7 +581,7 @@
     lwcLayoutOptions(isLight) {
       return {
         layout: {
-          background: { type: 'solid', color: isLight ? '#f8fafc' : '#0e1624' },
+          background: { type: 'solid', color: 'transparent' },
           textColor: isLight ? '#475569' : '#94a3b8',
           fontFamily: '"JetBrains Mono", "SFMono-Regular", Consolas, monospace',
           fontSize: 11,
@@ -621,7 +621,7 @@
     lwcThemeOptions(isLight) {
       return {
         layout: {
-          background: { type: 'solid', color: isLight ? '#f8fafc' : '#0e1624' },
+          background: { type: 'solid', color: 'transparent' },
           textColor: isLight ? '#475569' : '#94a3b8',
           panes: {
             separatorColor: isLight ? 'rgba(15,23,42,0.09)' : 'rgba(148,163,184,0.14)',

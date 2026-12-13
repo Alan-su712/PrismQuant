@@ -35,7 +35,7 @@
 </div>
 
 > [!IMPORTANT]
-> **v0.30.0 · Lumen OS 1.5 (Razor) 주요 업데이트**: **LLM 불규칙·동적·불공정 스케줄링 메커니즘(EDFS: 이벤트 기반 상태 머신 + 4단계 역경사 조기 중단 퍼널 + 2025+ 에어갭 잠금)**, Crypto Alpha-X Phase 0–2(상장폐지 PIT 아카이브 / 드리프트 감사 / 40× 제거 및 >=5× 리스크 모달), 예측시장 3대 기둥, **Project Razor(홈페이지 핫패스 16.6× 가속)**, TradingView K-라인 및 **13개 로컬 MCP·CLI 완전 동기화**([CHANGELOG.md](CHANGELOG.md) 참조).
+> **v0.30.1 · Lumen OS 1.5 (Razor) 주요 업데이트**: **LLM 불규칙·동적·불공정 스케줄링 메커니즘(EDFS: 이벤트 기반 상태 머신 + 4단계 역경사 조기 중단 퍼널 + 2025+ 에어갭 잠금)**, Crypto Alpha-X Phase 0–2(상장폐지 PIT 아카이브 / 드리프트 감사 / 40× 제거 및 >=5× 리스크 모달), 예측시장 3대 기둥, **Project Razor(홈페이지 핫패스 16.6× 가속)**, TradingView K-라인 및 **13개 로컬 MCP·CLI 완전 동기화**([CHANGELOG.md](CHANGELOG.md) 참조).
 
 ---
 
@@ -376,7 +376,7 @@ PrismQuant는 모든 엔지니어링 역량을 표준 API가 개방되고 `T+0` 
 
 ## 문서 안내
 
-- **핵심 가이드 (v0.30.0 · EN / ZH)**: [Asset Inventory (`docs/ASSET_INVENTORY.md`)](docs/ASSET_INVENTORY.md) · [Quick Start (`docs/QUICK_START.md`)](docs/QUICK_START.md) · [Data Specification (`docs/DATA_SPECIFICATION.md`)](docs/DATA_SPECIFICATION.md) · [Agent Integration (`docs/AGENT_INTEGRATION.md`)](docs/AGENT_INTEGRATION.md) · [Disclaimer (`docs/DISCLAIMER.md`)](docs/DISCLAIMER.md) · [Data Sources (`docs/DATA_SOURCES.md`)](docs/DATA_SOURCES.md)
+- **핵심 가이드 (v0.30.1 · EN / ZH)**: [Asset Inventory (`docs/ASSET_INVENTORY.md`)](docs/ASSET_INVENTORY.md) · [Quick Start (`docs/QUICK_START.md`)](docs/QUICK_START.md) · [Data Specification (`docs/DATA_SPECIFICATION.md`)](docs/DATA_SPECIFICATION.md) · [Agent Integration (`docs/AGENT_INTEGRATION.md`)](docs/AGENT_INTEGRATION.md) · [Disclaimer (`docs/DISCLAIMER.md`)](docs/DISCLAIMER.md) · [Data Sources (`docs/DATA_SOURCES.md`)](docs/DATA_SOURCES.md)
 
 - [아키텍처 백서 (`ARCHITECTURE.md`)](ARCHITECTURE.md) · [산업급 퀀트 청사진 (`docs/INDUSTRIAL_QUANT_BLUEPRINT.md`)](docs/INDUSTRIAL_QUANT_BLUEPRINT.md)
 - [보안 및 PrismVault (`SECURITY.md`)](SECURITY.md) · [플러그인 SDK (`docs/PLUGIN_SDK.md`)](docs/PLUGIN_SDK.md) · [플러그인 샌드박스 (`docs/SANDBOX.md`)](docs/SANDBOX.md) · [플러그인 권한 모델 (`docs/PLUGIN_SECURITY.md`)](docs/PLUGIN_SECURITY.md) · [모듈 계층 계약 (`docs/MODULE_CONTRACTS.md`)](docs/MODULE_CONTRACTS.md)

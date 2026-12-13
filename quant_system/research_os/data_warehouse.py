@@ -276,6 +276,28 @@ def _fetch_binance_rich_klines_paginated(
     return [], "unavailable"
 
 
+_BYBIT_KLINE_INTERVAL_MAP: dict[str, str] = {
+    "1m": "1",
+    "5m": "5",
+    "15m": "15",
+    "30m": "30",
+    "1h": "60",
+    "2h": "120",
+    "4h": "240",
+    "1d": "D",
+}
+
+_OKX_KLINE_BAR_MAP: dict[str, str] = {
+    "1m": "1m",
+    "5m": "5m",
+    "15m": "15m",
+    "30m": "30m",
+    "1h": "1H",
+    "2h": "2H",
+    "4h": "4H",
+    "1d": "1D",
+}
+
 _BYBIT_OI_INTERVAL_MAP: dict[str, str] = {
     "5m": "5min",
     "15m": "15min",
@@ -295,6 +317,305 @@ _OKX_OI_PERIOD_MAP: dict[str, str] = {
     "4h": "4H",
     "1d": "1D",
 }
+
+_CRYPTO_PLATFORM_VENUES: tuple[str, ...] = (
+    "binance",
+    "bybit",
+    "okx",
+    "bitget",
+    "gateio",
+    "kucoin",
+    "hyperliquid",
+)
+
+_TRADFI_PLATFORM_VENUES: tuple[str, ...] = ("schwab", "ibkr", "alpaca", "tradier")
+
+
+def _resolve_active_crypto_venue(preferred_venue: str | None = None) -> str:
+    """解析用户当前激活的加密交易平台（支持 Binance/Bybit/OKX/Bitget/Gate.io/KuCoin/Hyperliquid）。"""
+    if preferred_venue:
+        v = str(preferred_venue).strip().lower()
+        if v in _CRYPTO_PLATFORM_VENUES:
+            return v
+    try:
+        from quant_system.runtime_config import load_runtime_config
+
+        rt = load_runtime_config()
+        v = str(rt.venue or "").strip().lower()
+        if v in _CRYPTO_PLATFORM_VENUES:
+            return v
+    except Exception:
+        pass
+    return "binance"
+
+
+def _resolve_active_tradfi_venue(preferred_venue: str | None = None) -> str:
+    """解析用户当前激活的美股券商平台（支持 Schwab/IBKR/Alpaca/Tradier）。"""
+    if preferred_venue:
+        v = str(preferred_venue).strip().lower()
+        if v in _TRADFI_PLATFORM_VENUES:
+            return v
+    try:
+        from quant_system.runtime_config import load_runtime_config
+
+        rt = load_runtime_config()
+        v = str(rt.venue or "").strip().lower()
+        if v in _TRADFI_PLATFORM_VENUES:
+            return v
+    except Exception:
+        pass
+    return "schwab"
+
+
+def _apply_bvc_to_ohlcv_bars(bars: list[dict[str, Any]], *, source: str) -> list[dict[str, Any]]:
+    """对缺乏原生 takerBuyVol 的交易所官方永续 K 线应用 Bulk Volume Classification 估算主动买卖流。"""
+    if not bars:
+        return []
+    classified = _bvc_classify_subbars(bars)
+    out: list[dict[str, Any]] = []
+    for b in classified:
+        c = float(b["c"])
+        v = max(0.0, float(b["v"]))
+        qv = max(0.0, float(b.get("qv") or (v * c)))
+        tbv = max(0.0, min(v, float(b.get("tbv") or (v * 0.5))))
+        ratio = (tbv / v) if v > 0.0 else 0.5
+        tbqv = qv * ratio
+        est_trades = int(b.get("n") or 0)
+        if est_trades <= 0:
+            est_trades = max(1, int(round(qv / 2500.0))) if qv > 0.0 else 1
+        out.append({
+            "t": int(b["t"]),
+            "o": float(b["o"]),
+            "h": float(b["h"]),
+            "l": float(b["l"]),
+            "c": c,
+            "v": v,
+            "qv": qv,
+            "n": est_trades,
+            "tbv": tbv,
+            "tbqv": tbqv,
+            "oi": 0.0,
+            "oi_usd": 0.0,
+            "funding_rate": 0.0,
+            "taker_ls_ratio": 1.0,
+            "source": source,
+        })
+    return out
+
+
+def _fetch_bybit_rich_klines_paginated(
+    symbol: str,
+    interval: str = "15m",
+    target_bars: int = 3000,
+    *,
+    http_get_json: Callable[[str, float], Any] | None = None,
+) -> tuple[list[dict[str, Any]], str]:
+    """直连 Bybit V5 官方永续分页 K 线（category=linear），结合 BVC 构造富微结构柱。"""
+    getter = http_get_json or _http_get_json
+    sym = symbol.upper()
+    by_iv = _BYBIT_KLINE_INTERVAL_MAP.get(interval, "15")
+    lim_total = max(500, min(10000, int(target_bars)))
+    step_ms = _INTERVAL_SEC.get(interval, 900) * 1000
+    collected: dict[int, dict[str, Any]] = {}
+    end_ms: int | None = None
+    pages = int(math.ceil(lim_total / 1000.0)) + 1
+
+    for _ in range(min(pages, 12)):
+        params: dict[str, Any] = {
+            "category": "linear",
+            "symbol": sym,
+            "interval": by_iv,
+            "limit": 1000,
+        }
+        if end_ms is not None:
+            params["end"] = end_ms
+        url = f"https://api.bybit.com/v5/market/kline?{urllib.parse.urlencode(params)}"
+        try:
+            payload = getter(url, 6.0)
+        except Exception:
+            break
+        if not isinstance(payload, dict) or int(payload.get("retCode", -1)) != 0:
+            break
+        rows = ((payload.get("result") or {}).get("list")) or []
+        if not isinstance(rows, list) or not rows:
+            break
+        earliest_ms: int | None = None
+        for row in rows:
+            if not isinstance(row, list) or len(row) < 6:
+                continue
+            try:
+                open_ms = int(float(row[0]))
+                ts = open_ms // 1000
+                o, h, l, c, v = float(row[1]), float(row[2]), float(row[3]), float(row[4]), float(row[5])
+                qv = float(row[6]) if len(row) >= 7 else (v * c)
+            except (TypeError, ValueError):
+                continue
+            if c <= 0 or ts <= 0:
+                continue
+            if earliest_ms is None or open_ms < earliest_ms:
+                earliest_ms = open_ms
+            collected[ts] = {
+                "t": ts,
+                "o": o,
+                "h": max(h, o, c),
+                "l": min(l, o, c),
+                "c": c,
+                "v": max(0.0, v),
+                "qv": max(0.0, qv),
+            }
+        if len(collected) >= lim_total or earliest_ms is None or len(rows) < 200:
+            break
+        end_ms = earliest_ms - step_ms
+        time.sleep(0.04)
+
+    if not collected:
+        return [], "unavailable"
+    ordered = [collected[k] for k in sorted(collected.keys())][-lim_total:]
+    return _apply_bvc_to_ohlcv_bars(ordered, source="bybit_v5_rich"), "bybit_v5_rich"
+
+
+def _fetch_okx_rich_klines_paginated(
+    symbol: str,
+    interval: str = "15m",
+    target_bars: int = 3000,
+    *,
+    http_get_json: Callable[[str, float], Any] | None = None,
+) -> tuple[list[dict[str, Any]], str]:
+    """直连 OKX V5 官方永续分页 K 线（BTC-USDT-SWAP），结合 BVC 构造富微结构柱。"""
+    getter = http_get_json or _http_get_json
+    inst_id = _to_okx_swap_inst_id(symbol)
+    bar_str = _OKX_KLINE_BAR_MAP.get(interval, "15m")
+    lim_total = max(500, min(10000, int(target_bars)))
+    collected: dict[int, dict[str, Any]] = {}
+    after_ms: int | None = None
+    pages = int(math.ceil(lim_total / 300.0)) + 1
+
+    for page_idx in range(min(pages, 16)):
+        endpoint = (
+            "https://www.okx.com/api/v5/market/candles"
+            if page_idx == 0
+            else "https://www.okx.com/api/v5/market/history-candles"
+        )
+        params: dict[str, Any] = {"instId": inst_id, "bar": bar_str, "limit": 300}
+        if after_ms is not None:
+            params["after"] = str(after_ms)
+        url = f"{endpoint}?{urllib.parse.urlencode(params)}"
+        try:
+            payload = getter(url, 6.0)
+        except Exception:
+            break
+        if not isinstance(payload, dict) or str(payload.get("code", "")) != "0":
+            break
+        rows = payload.get("data") or []
+        if not isinstance(rows, list) or not rows:
+            break
+        earliest_ms: int | None = None
+        for row in rows:
+            if not isinstance(row, list) or len(row) < 6:
+                continue
+            try:
+                open_ms = int(float(row[0]))
+                ts = open_ms // 1000
+                o, h, l, c = float(row[1]), float(row[2]), float(row[3]), float(row[4])
+                v = float(row[6]) if len(row) >= 7 and float(row[6]) > 0 else float(row[5])
+                qv = float(row[7]) if len(row) >= 8 and float(row[7]) > 0 else (v * c)
+            except (TypeError, ValueError):
+                continue
+            if c <= 0 or ts <= 0:
+                continue
+            if earliest_ms is None or open_ms < earliest_ms:
+                earliest_ms = open_ms
+            collected[ts] = {
+                "t": ts,
+                "o": o,
+                "h": max(h, o, c),
+                "l": min(l, o, c),
+                "c": c,
+                "v": max(0.0, v),
+                "qv": max(0.0, qv),
+            }
+        if len(collected) >= lim_total or earliest_ms is None or len(rows) < 50:
+            break
+        after_ms = earliest_ms
+        time.sleep(0.04)
+
+    if not collected:
+        return [], "unavailable"
+    ordered = [collected[k] for k in sorted(collected.keys())][-lim_total:]
+    return _apply_bvc_to_ohlcv_bars(ordered, source="okx_v5_rich"), "okx_v5_rich"
+
+
+def _fetch_crypto_omni_adapter_klines(
+    venue: str,
+    symbol: str,
+    interval: str = "15m",
+    target_bars: int = 1000,
+) -> tuple[list[dict[str, Any]], str]:
+    """为 Bitget / Gate.io / KuCoin / Hyperliquid 等已接入永续所直连本平台官方适配器拉取 K 线。"""
+    try:
+        from quant_system.venues.perps.registry import get_omni_adapter
+
+        ex = get_omni_adapter(venue)
+        raw = ex.klines(symbol.upper(), interval=interval, limit=min(1000, max(200, int(target_bars))), closed_only=True)
+        dicts = _bars_to_warehouse_dicts(raw)
+        if not dicts:
+            return [], "unavailable"
+        src = f"{venue}_perp_rich"
+        return _apply_bvc_to_ohlcv_bars(dicts, source=src), src
+    except Exception:
+        return [], "unavailable"
+
+
+def _fetch_crypto_platform_rich_klines(
+    symbol: str,
+    interval: str = "15m",
+    target_bars: int = 3000,
+    *,
+    preferred_venue: str | None = None,
+    http_get_json: Callable[[str, float], Any] | None = None,
+    prefer_fapi: bool = True,
+) -> tuple[list[dict[str, Any]], str]:
+    """加密研究台平台优先路由：按用户当前激活交易所优先拉取官方永续 K 线，受限时按官方容灾链切换。"""
+    venue = _resolve_active_crypto_venue(preferred_venue)
+    if venue == "bybit":
+        order = ["bybit", "binance", "okx"]
+    elif venue == "okx":
+        order = ["okx", "bybit", "binance"]
+    elif venue in {"bitget", "gateio", "kucoin", "hyperliquid"}:
+        order = [venue, "binance", "bybit", "okx"]
+    else:
+        order = ["binance", "bybit", "okx"]
+
+    for v in order:
+        if v == "binance":
+            bars, src = _fetch_binance_rich_klines_paginated(
+                symbol,
+                interval=interval,
+                target_bars=target_bars,
+                http_get_json=http_get_json,
+                prefer_fapi=prefer_fapi,
+            )
+        elif v == "bybit":
+            bars, src = _fetch_bybit_rich_klines_paginated(
+                symbol,
+                interval=interval,
+                target_bars=target_bars,
+                http_get_json=http_get_json,
+            )
+        elif v == "okx":
+            bars, src = _fetch_okx_rich_klines_paginated(
+                symbol,
+                interval=interval,
+                target_bars=target_bars,
+                http_get_json=http_get_json,
+            )
+        elif http_get_json is None:
+            bars, src = _fetch_crypto_omni_adapter_klines(v, symbol, interval=interval, target_bars=target_bars)
+        else:
+            bars, src = [], "unavailable"
+        if bars:
+            return bars, src
+    return [], "unavailable"
 
 
 def _to_okx_swap_inst_id(symbol: str) -> str:
@@ -553,43 +874,89 @@ def _fetch_okx_oi_history(
 def fetch_crypto_live_derivatives_snapshot(
     symbols: Sequence[str],
     *,
+    preferred_venue: str | None = None,
     http_get_json: Callable[[str, float], Any] | None = None,
 ) -> dict[str, dict[str, Any]]:
-    """并发拉取免 451 实时永续资金费率与持仓量快照（Bybit V5 优先，OKX V5 自动兜底）。"""
+    """并发拉取实时永续资金费率与持仓量快照（按当前活跃加密所优先，其余官方所自动容灾）。"""
     getter = http_get_json or _http_get_json
     syms = [str(s).strip().upper() for s in symbols if str(s).strip()]
+    venue = _resolve_active_crypto_venue(preferred_venue)
+    if venue == "okx":
+        order = ("okx", "bybit", "binance")
+    elif venue == "binance":
+        order = ("binance", "bybit", "okx")
+    else:
+        order = ("bybit", "okx", "binance")
 
     def _one(sym: str) -> tuple[str, dict[str, Any]]:
-        try:
-            url = f"https://api.bybit.com/v5/market/tickers?{urllib.parse.urlencode({'category': 'linear', 'symbol': sym})}"
-            payload = getter(url, 4.0)
-            if isinstance(payload, dict) and int(payload.get("retCode", -1)) == 0:
-                rows = ((payload.get("result") or {}).get("list")) or []
-                if rows:
-                    r0 = rows[0]
-                    return sym, {
-                        "funding_rate": float(r0.get("fundingRate") or 0.0),
-                        "oi": float(r0.get("openInterest") or 0.0),
-                        "oi_usd": float(r0.get("openInterestValue") or 0.0),
-                        "source": "bybit_v5",
-                    }
-        except Exception:
-            pass
-        try:
-            inst_id = _to_okx_swap_inst_id(sym)
-            url = f"https://www.okx.com/api/v5/public/funding-rate?{urllib.parse.urlencode({'instId': inst_id})}"
-            payload = getter(url, 4.0)
-            if isinstance(payload, dict) and str(payload.get("code", "")) == "0":
-                rows = payload.get("data") or []
-                if rows:
-                    return sym, {
-                        "funding_rate": float(rows[0].get("fundingRate") or 0.0),
-                        "oi": 0.0,
-                        "oi_usd": 0.0,
-                        "source": "okx_v5",
-                    }
-        except Exception:
-            pass
+        for src_v in order:
+            if src_v == "binance":
+                try:
+                    u_fr = f"https://fapi.binance.com/fapi/v1/premiumIndex?{urllib.parse.urlencode({'symbol': sym})}"
+                    p_fr = getter(u_fr, 3.5)
+                    if isinstance(p_fr, dict) and p_fr.get("lastFundingRate") is not None:
+                        fr = float(p_fr.get("lastFundingRate") or 0.0)
+                        mark = float(p_fr.get("markPrice") or 0.0)
+                        oi_val = 0.0
+                        try:
+                            u_oi = f"https://fapi.binance.com/fapi/v1/openInterest?{urllib.parse.urlencode({'symbol': sym})}"
+                            p_oi = getter(u_oi, 3.5)
+                            if isinstance(p_oi, dict):
+                                oi_val = float(p_oi.get("openInterest") or 0.0)
+                        except Exception:
+                            pass
+                        return sym, {
+                            "funding_rate": fr,
+                            "oi": oi_val,
+                            "oi_usd": oi_val * mark if mark > 0 else 0.0,
+                            "source": "binance_fapi",
+                        }
+                except Exception:
+                    pass
+            elif src_v == "bybit":
+                try:
+                    url = f"https://api.bybit.com/v5/market/tickers?{urllib.parse.urlencode({'category': 'linear', 'symbol': sym})}"
+                    payload = getter(url, 4.0)
+                    if isinstance(payload, dict) and int(payload.get("retCode", -1)) == 0:
+                        rows = ((payload.get("result") or {}).get("list")) or []
+                        if rows:
+                            r0 = rows[0]
+                            return sym, {
+                                "funding_rate": float(r0.get("fundingRate") or 0.0),
+                                "oi": float(r0.get("openInterest") or 0.0),
+                                "oi_usd": float(r0.get("openInterestValue") or 0.0),
+                                "source": "bybit_v5",
+                            }
+                except Exception:
+                    pass
+            elif src_v == "okx":
+                try:
+                    inst_id = _to_okx_swap_inst_id(sym)
+                    url = f"https://www.okx.com/api/v5/public/funding-rate?{urllib.parse.urlencode({'instId': inst_id})}"
+                    payload = getter(url, 4.0)
+                    if isinstance(payload, dict) and str(payload.get("code", "")) == "0":
+                        rows = payload.get("data") or []
+                        if rows:
+                            oi_val = 0.0
+                            oi_usd = 0.0
+                            try:
+                                u_oi = f"https://www.okx.com/api/v5/public/open-interest?{urllib.parse.urlencode({'instType': 'SWAP', 'instId': inst_id})}"
+                                p_oi = getter(u_oi, 3.5)
+                                if isinstance(p_oi, dict) and str(p_oi.get("code", "")) == "0":
+                                    oi_rows = p_oi.get("data") or []
+                                    if oi_rows:
+                                        oi_val = float(oi_rows[0].get("oiCcy") or oi_rows[0].get("oi") or 0.0)
+                                        oi_usd = float(oi_rows[0].get("oiUsd") or 0.0)
+                            except Exception:
+                                pass
+                            return sym, {
+                                "funding_rate": float(rows[0].get("fundingRate") or 0.0),
+                                "oi": oi_val,
+                                "oi_usd": oi_usd,
+                                "source": "okx_v5",
+                            }
+                except Exception:
+                    pass
         return sym, {"funding_rate": 0.0, "oi": 0.0, "oi_usd": 0.0, "source": "unavailable"}
 
     out: dict[str, dict[str, Any]] = {}
@@ -610,12 +977,13 @@ def _enrich_crypto_derivatives_fields(
     interval: str,
     bars: list[dict[str, Any]],
     *,
+    preferred_venue: str | None = None,
     http_get_json: Callable[[str, float], Any] | None = None,
     prefer_fapi: bool = True,
 ) -> list[dict[str, Any]]:
     """为 Crypto K 线严格因果前向对齐真实历史持仓量（OI）、资金费率（Funding Rate）与多空比。
 
-    多源免 451 容灾链：Binance fapi（若可达） → Bybit V5 公开永续 → OKX V5 公开永续。
+    按当前激活加密平台优先（Binance fapi / Bybit V5 / OKX V5），主所不可达时自动跨所官方容灾。
     """
     if not bars:
         return bars
@@ -629,62 +997,85 @@ def _enrich_crypto_derivatives_fields(
     need_fr_pages_okx = max(1, min(36, int(math.ceil((span_hours / 4.0 + 16.0) / 100.0))))
     need_oi_pages = max(1, min(26, int(math.ceil((len(bars) + 24) / 200.0))))
 
+    venue = _resolve_active_crypto_venue(preferred_venue)
+    if venue == "bybit":
+        deriv_order = ("bybit", "binance", "okx")
+    elif venue == "okx":
+        deriv_order = ("okx", "bybit", "binance")
+    else:
+        deriv_order = ("binance", "bybit", "okx")
+
     deriv_sources: list[str] = []
 
-    # 1) 历史资金费率（支持 1h/4h/8h 真实周期 + 跨年翻页回溯）：Binance fapi -> Bybit V5 -> OKX V5
+    # 1) 历史资金费率（按当前活跃平台优先）
     funding_pts: list[tuple[int, float]] = []
-    if prefer_fapi:
-        funding_pts = _fetch_binance_funding_history(
-            sym, start_ts=start_ts, end_ts=end_ts, max_pages=max(1, min(12, need_fr_pages)), http_get_json=getter
-        )
-        if funding_pts:
-            deriv_sources.append("binance_fapi")
-    if not funding_pts:
-        funding_pts = _fetch_bybit_funding_history(
-            sym, start_ts=start_ts, end_ts=end_ts, max_pages=need_fr_pages, http_get_json=getter
-        )
-        if funding_pts:
-            deriv_sources.append("bybit_v5")
-    if not funding_pts:
-        funding_pts = _fetch_okx_funding_history(
-            sym, start_ts=start_ts, max_pages=need_fr_pages_okx, http_get_json=getter
-        )
-        if funding_pts:
-            deriv_sources.append("okx_v5")
+    for dv in deriv_order:
+        if dv == "binance":
+            if not prefer_fapi:
+                continue
+            funding_pts = _fetch_binance_funding_history(
+                sym, start_ts=start_ts, end_ts=end_ts, max_pages=max(1, min(12, need_fr_pages)), http_get_json=getter
+            )
+            if funding_pts:
+                deriv_sources.append("binance_fapi")
+                break
+        elif dv == "bybit":
+            funding_pts = _fetch_bybit_funding_history(
+                sym, start_ts=start_ts, end_ts=end_ts, max_pages=need_fr_pages, http_get_json=getter
+            )
+            if funding_pts:
+                deriv_sources.append("bybit_v5")
+                break
+        elif dv == "okx":
+            funding_pts = _fetch_okx_funding_history(
+                sym, start_ts=start_ts, max_pages=need_fr_pages_okx, http_get_json=getter
+            )
+            if funding_pts:
+                deriv_sources.append("okx_v5")
+                break
     inferred_iv_sec = infer_funding_interval_sec(funding_pts)
 
-    # 2) 历史持仓量 OI：Binance fapi -> Bybit V5 -> OKX V5
+    # 2) 历史持仓量 OI（按当前活跃平台优先）
     oi_pts: list[tuple[int, float, float]] = []
-    if prefer_fapi:
-        try:
-            url = f"https://fapi.binance.com/futures/data/openInterestHist?{urllib.parse.urlencode({'symbol': sym, 'period': period, 'limit': 500})}"
-            rows = getter(url, 6.0)
-            if isinstance(rows, list):
-                for r in rows:
-                    ts = int(float(r.get("timestamp", 0)) / 1000.0)
-                    oi = float(r.get("sumOpenInterest", 0.0))
-                    oi_usd = float(r.get("sumOpenInterestValue", 0.0))
-                    if ts > 0 and oi > 0:
-                        oi_pts.append((ts, oi, oi_usd))
-                oi_pts.sort(key=lambda x: x[0])
-                if oi_pts and "binance_fapi" not in deriv_sources:
-                    deriv_sources.append("binance_fapi")
-        except Exception:
-            pass
-    if not oi_pts:
-        oi_pts = _fetch_bybit_oi_history(
-            sym, period, start_ts=start_ts, max_pages=need_oi_pages, http_get_json=getter
-        )
-        if oi_pts and "bybit_v5" not in deriv_sources:
-            deriv_sources.append("bybit_v5")
-    if not oi_pts:
-        oi_pts = _fetch_okx_oi_history(sym, period, http_get_json=getter)
-        if oi_pts and "okx_v5" not in deriv_sources:
-            deriv_sources.append("okx_v5")
+    for dv in deriv_order:
+        if dv == "binance":
+            if not prefer_fapi:
+                continue
+            try:
+                url = f"https://fapi.binance.com/futures/data/openInterestHist?{urllib.parse.urlencode({'symbol': sym, 'period': period, 'limit': 500})}"
+                rows = getter(url, 6.0)
+                if isinstance(rows, list):
+                    for r in rows:
+                        ts = int(float(r.get("timestamp", 0)) / 1000.0)
+                        oi = float(r.get("sumOpenInterest", 0.0))
+                        oi_usd = float(r.get("sumOpenInterestValue", 0.0))
+                        if ts > 0 and oi > 0:
+                            oi_pts.append((ts, oi, oi_usd))
+                    oi_pts.sort(key=lambda x: x[0])
+                    if oi_pts:
+                        if "binance_fapi" not in deriv_sources:
+                            deriv_sources.append("binance_fapi")
+                        break
+            except Exception:
+                pass
+        elif dv == "bybit":
+            oi_pts = _fetch_bybit_oi_history(
+                sym, period, start_ts=start_ts, max_pages=need_oi_pages, http_get_json=getter
+            )
+            if oi_pts:
+                if "bybit_v5" not in deriv_sources:
+                    deriv_sources.append("bybit_v5")
+                break
+        elif dv == "okx":
+            oi_pts = _fetch_okx_oi_history(sym, period, http_get_json=getter)
+            if oi_pts:
+                if "okx_v5" not in deriv_sources:
+                    deriv_sources.append("okx_v5")
+                break
 
-    # 3) 主动买卖多空比（仅 fapi 可达时拉取，否则维持中性 1.0）
+    # 3) 主动买卖多空比（仅活跃源为 Binance 且 fapi 可达时拉取，避免选 Bybit/OKX 时跨所误打 Binance）
     ls_pts: list[tuple[int, float]] = []
-    if prefer_fapi:
+    if venue == "binance" and prefer_fapi:
         try:
             url = f"https://fapi.binance.com/futures/data/takerlongshortRatio?{urllib.parse.urlencode({'symbol': sym, 'period': period, 'limit': 500})}"
             rows = getter(url, 6.0)
@@ -847,17 +1238,269 @@ def _aggregate_bvc_subbars(
     return out
 
 
+_SCHWAB_CLIENT_LOCK = threading.Lock()
+_SCHWAB_CLIENT_CACHE: Any | None = None
+_SCHWAB_UNAVAILABLE_UNTIL: float = 0.0
+_TRADFI_BROKER_LOCK = threading.Lock()
+_TRADFI_BROKER_CACHE: dict[str, Any] = {}
+_TRADFI_BROKER_UNAVAILABLE_UNTIL: dict[str, float] = {}
+
+
+def _bars_to_warehouse_dicts(raw_bars: Sequence[Any]) -> list[dict[str, Any]]:
+    """将券商适配器返回的 Bar 对象统一转为研究仓 dict 列表（兼容 timestamp 与历史 ts 属性）。"""
+    out: list[dict[str, Any]] = []
+    for b in raw_bars or []:
+        raw_t = getattr(b, "timestamp", None)
+        if raw_t is None:
+            raw_t = getattr(b, "ts", None)
+        if raw_t is None:
+            continue
+        ts = int(raw_t.timestamp()) if hasattr(raw_t, "timestamp") else int(raw_t)
+        c = float(getattr(b, "close", 0.0) or 0.0)
+        if c <= 0:
+            continue
+        out.append({
+            "t": ts,
+            "o": float(getattr(b, "open", c) or c),
+            "h": float(getattr(b, "high", c) or c),
+            "l": float(getattr(b, "low", c) or c),
+            "c": c,
+            "v": max(0.0, float(getattr(b, "volume", 0.0) or 0.0)),
+        })
+    out.sort(key=lambda x: x["t"])
+    return out
+
+
+def _get_cached_schwab_client() -> Any | None:
+    """获取进程级复用的嘉信客户端；未配置/令牌失效时短冷却避免 12 线程重复试错。"""
+    global _SCHWAB_CLIENT_CACHE, _SCHWAB_UNAVAILABLE_UNTIL
+    now_m = time.monotonic()
+    with _SCHWAB_CLIENT_LOCK:
+        if _SCHWAB_CLIENT_CACHE is not None:
+            return _SCHWAB_CLIENT_CACHE
+        if now_m < _SCHWAB_UNAVAILABLE_UNTIL:
+            return None
+        try:
+            from quant_system.broker.schwab_client import SchwabClient
+
+            sc = SchwabClient()
+            _SCHWAB_CLIENT_CACHE = sc
+            return sc
+        except Exception:
+            _SCHWAB_UNAVAILABLE_UNTIL = now_m + 30.0
+            return None
+
+
+def _try_fetch_schwab_bars(
+    symbol: str,
+    *,
+    frequency_minutes: int = 5,
+    days: int = 60,
+    schwab_client: Any | None = None,
+) -> list[dict[str, Any]]:
+    """使用嘉信官方历史接口拉取 1/5/10/15/30m 分钟级 K 线（未配置或异常时安全返回空）。"""
+    sc = schwab_client if schwab_client is not None else _get_cached_schwab_client()
+    if sc is None:
+        return []
+    try:
+        from datetime import timedelta
+
+        end = datetime.now(timezone.utc)
+        start = end - timedelta(days=max(1, int(days)))
+        if int(frequency_minutes) == 1:
+            raw_bars = sc.minute_bars(symbol.upper(), start, end)
+        elif hasattr(sc, "intraday_bars"):
+            raw_bars = sc.intraday_bars(symbol.upper(), start, end, frequency_minutes=int(frequency_minutes))
+        else:
+            return []
+        return _bars_to_warehouse_dicts(raw_bars)
+    except Exception:
+        return []
+
+
+def _try_fetch_schwab_daily_bars(
+    symbol: str,
+    *,
+    days: int = 3650,
+    schwab_client: Any | None = None,
+) -> list[dict[str, Any]]:
+    """使用嘉信官方日线接口拉取多年日线历史。"""
+    sc = schwab_client if schwab_client is not None else _get_cached_schwab_client()
+    if sc is None:
+        return []
+    try:
+        from datetime import timedelta
+
+        end = datetime.now(timezone.utc)
+        start = end - timedelta(days=max(30, int(days)))
+        raw_bars = sc.daily_bars(symbol.upper(), start, end)
+        return _bars_to_warehouse_dicts(raw_bars)
+    except Exception:
+        return []
+
+
+def _try_fetch_schwab_1m_bars(
+    symbol: str,
+    days: int = 10,
+    *,
+    schwab_client: Any | None = None,
+) -> list[dict[str, Any]]:
+    """尝试使用本机已认证的嘉信 Schwab 实时接口拉取 1m 高频 K 线（修复 Bar.timestamp 读取）。"""
+    return _try_fetch_schwab_bars(symbol, frequency_minutes=1, days=days, schwab_client=schwab_client)
+
+
+def _get_cached_tradfi_broker_client(venue: str) -> Any | None:
+    """获取进程级复用的美股券商客户端（Schwab / IBKR / Alpaca / Tradier），不可用时短冷却避免重复试错。"""
+    v = str(venue or "").strip().lower()
+    if v == "schwab":
+        return _get_cached_schwab_client()
+    if v not in {"ibkr", "alpaca", "tradier"}:
+        return None
+    now_m = time.monotonic()
+    with _TRADFI_BROKER_LOCK:
+        cached = _TRADFI_BROKER_CACHE.get(v)
+        if cached is not None:
+            return cached
+        if now_m < float(_TRADFI_BROKER_UNAVAILABLE_UNTIL.get(v, 0.0)):
+            return None
+        try:
+            cli: Any = None
+            if v == "ibkr":
+                from quant_system.venues.ibkr_client import IBKRClient
+
+                cli = IBKRClient()
+            elif v == "alpaca":
+                from quant_system.venues.alpaca_client import AlpacaClient
+
+                cli = AlpacaClient()
+            elif v == "tradier":
+                from quant_system.venues.tradier_client import TradierClient
+
+                cli = TradierClient()
+            if cli is not None:
+                _TRADFI_BROKER_CACHE[v] = cli
+                return cli
+        except Exception:
+            _TRADFI_BROKER_UNAVAILABLE_UNTIL[v] = now_m + 30.0
+            return None
+    return None
+
+
+def _try_fetch_tradfi_broker_bars(
+    venue: str,
+    symbol: str,
+    *,
+    frequency_minutes: int = 5,
+    days: int = 60,
+    broker_client: Any | None = None,
+) -> list[dict[str, Any]]:
+    """统一通过指定美股券商（Schwab / IBKR / Alpaca / Tradier）拉取盘中分钟级官方 K 线。"""
+    cli = broker_client if broker_client is not None else _get_cached_tradfi_broker_client(venue)
+    if cli is None:
+        return []
+    try:
+        from datetime import timedelta
+
+        end = datetime.now(timezone.utc)
+        start = end - timedelta(days=max(1, int(days)))
+        if int(frequency_minutes) == 1:
+            raw_bars = cli.minute_bars(symbol.upper(), start, end)
+        elif hasattr(cli, "intraday_bars"):
+            raw_bars = cli.intraday_bars(symbol.upper(), start, end, frequency_minutes=int(frequency_minutes))
+        else:
+            return []
+        return _bars_to_warehouse_dicts(raw_bars)
+    except Exception:
+        return []
+
+
+def _try_fetch_tradfi_broker_daily_bars(
+    venue: str,
+    symbol: str,
+    *,
+    days: int = 3650,
+    broker_client: Any | None = None,
+) -> list[dict[str, Any]]:
+    """统一通过指定美股券商（Schwab / IBKR / Alpaca / Tradier）拉取官方日线历史。"""
+    cli = broker_client if broker_client is not None else _get_cached_tradfi_broker_client(venue)
+    if cli is None:
+        return []
+    try:
+        from datetime import timedelta
+
+        end = datetime.now(timezone.utc)
+        start = end - timedelta(days=max(30, int(days)))
+        raw_bars = cli.daily_bars(symbol.upper(), start, end)
+        return _bars_to_warehouse_dicts(raw_bars)
+    except Exception:
+        return []
+
+
+def _try_fetch_active_tradfi_1m_bars(
+    symbol: str,
+    days: int = 7,
+    *,
+    preferred_venue: str | None = None,
+    broker_client: Any | None = None,
+) -> tuple[list[dict[str, Any]], str]:
+    """按用户当前活跃美股券商优先拉取 1m 高频官方 K 线（供 Footprint 逐笔微结构复用）。"""
+    active = _resolve_active_tradfi_venue(preferred_venue)
+    order = [active] + [v for v in ("schwab",) if v != active]
+    for idx, v in enumerate(order):
+        cli = broker_client if (broker_client is not None and idx == 0) else None
+        bars = _try_fetch_tradfi_broker_bars(v, symbol, frequency_minutes=1, days=days, broker_client=cli)
+        if bars:
+            return bars, f"{v}_1m_bvc"
+    return [], ""
+
+
+def _try_fetch_alt_tradfi_broker_bars(
+    symbol: str,
+    interval: str = "15m",
+) -> tuple[list[dict[str, Any]], str]:
+    """当用户活跃美股渠道为 Alpaca / Tradier / IBKR 时，优先调用对应券商官方历史 K 线。"""
+    venue = _resolve_active_tradfi_venue()
+    if venue not in {"alpaca", "tradier", "ibkr"}:
+        return [], ""
+    if interval == "1d":
+        bars = _try_fetch_tradfi_broker_daily_bars(venue, symbol, days=3650)
+        return bars, (f"{venue}_1d_bvc" if bars else "")
+    freq = 30 if interval == "1h" else 5
+    days = 270 if interval == "1h" else 120
+    bars = _try_fetch_tradfi_broker_bars(venue, symbol, frequency_minutes=freq, days=days)
+    if bars:
+        return bars, f"{venue}_{freq}m_bvc"
+    bars_1m = _try_fetch_tradfi_broker_bars(venue, symbol, frequency_minutes=1, days=10)
+    return bars_1m, (f"{venue}_1m_bvc" if bars_1m else "")
+
+
 def _fetch_tradfi_macro_context(
     interval: str = "15m",
     *,
     http_get_json: Callable[[str, float], Any] | None = None,
+    schwab_client: Any | None = None,
 ) -> tuple[list[tuple[int, float]], list[tuple[int, float]]]:
-    """拉取美股跨资产隐含波动率 ^VIX 与 10 年期美债收益率 ^TNX 历史序列（12 只美股共享复用）。"""
+    """拉取美股隐含波动率 VIX 与 10Y 美债收益率 TNX（优先嘉信官方 $VIX/$TNX，缺失时兜底 Yahoo）。"""
+    vix_bars: list[dict[str, Any]] = []
+    tnx_bars: list[dict[str, Any]] = []
+    if http_get_json is None or schwab_client is not None:
+        if interval in {"5m", "15m"}:
+            vix_bars = _try_fetch_schwab_bars("$VIX", frequency_minutes=15, days=60, schwab_client=schwab_client)
+            tnx_bars = _try_fetch_schwab_bars("$TNX", frequency_minutes=15, days=60, schwab_client=schwab_client)
+        elif interval == "1h":
+            vix_bars = _try_fetch_schwab_bars("$VIX", frequency_minutes=30, days=270, schwab_client=schwab_client)
+            tnx_bars = _try_fetch_schwab_bars("$TNX", frequency_minutes=30, days=270, schwab_client=schwab_client)
+        else:
+            vix_bars = _try_fetch_schwab_daily_bars("$VIX", days=3650, schwab_client=schwab_client)
+            tnx_bars = _try_fetch_schwab_daily_bars("$TNX", days=3650, schwab_client=schwab_client)
+
     range_map = {"5m": "60d", "15m": "60d", "1h": "730d", "1d": "10y"}
     y_iv = "60m" if interval == "1h" else ("1d" if interval in {"4h", "1d"} else interval)
     rng = range_map.get(interval, "60d")
-    vix_bars = _fetch_yahoo_raw_bars("^VIX", y_iv, rng, http_get_json=http_get_json)
-    tnx_bars = _fetch_yahoo_raw_bars("^TNX", y_iv, rng, http_get_json=http_get_json)
+    if not vix_bars:
+        vix_bars = _fetch_yahoo_raw_bars("^VIX", y_iv, rng, http_get_json=http_get_json)
+    if not tnx_bars:
+        tnx_bars = _fetch_yahoo_raw_bars("^TNX", y_iv, rng, http_get_json=http_get_json)
     vix_pts = [(int(b["t"]), float(b["c"])) for b in vix_bars if float(b["c"]) > 0]
     tnx_pts = [(int(b["t"]), float(b["c"])) for b in tnx_bars if float(b["c"]) > 0]
     return vix_pts, tnx_pts
@@ -868,7 +1511,7 @@ def _enrich_tradfi_macro_fields(
     vix_pts: Sequence[tuple[int, float]],
     tnx_pts: Sequence[tuple[int, float]],
 ) -> list[dict[str, Any]]:
-    """将真实 ^VIX 隐含波动率与 ^TNX 美债收益率严格因果前向对齐至每根美股 K 线。"""
+    """将真实 VIX 隐含波动率与 TNX 美债收益率严格因果前向对齐至每根美股 K 线。"""
     if not bars:
         return bars
     vi, ti = 0, 0
@@ -891,33 +1534,6 @@ def _enrich_tradfi_macro_fields(
     return bars
 
 
-def _try_fetch_schwab_1m_bars(symbol: str, days: int = 10) -> list[dict[str, Any]]:
-    """尝试使用本机已认证的嘉信 Schwab 实时接口拉取 1m 高频 K 线（未配置或异常时静默返回空）。"""
-    try:
-        from datetime import timedelta
-        from quant_system.broker.schwab_client import SchwabClient
-
-        sc = SchwabClient()
-        end = datetime.now(timezone.utc)
-        raw_bars = sc.minute_bars(symbol.upper(), end - timedelta(days=days), end)
-        out: list[dict[str, Any]] = []
-        for b in raw_bars:
-            ts = int(b.ts.timestamp()) if hasattr(b.ts, "timestamp") else int(b.ts)
-            if float(b.close) <= 0:
-                continue
-            out.append({
-                "t": ts,
-                "o": float(b.open),
-                "h": float(b.high),
-                "l": float(b.low),
-                "c": float(b.close),
-                "v": max(0.0, float(b.volume)),
-            })
-        return out
-    except Exception:
-        return []
-
-
 def _fetch_tradfi_deep_bars(
     symbol: str,
     interval: str = "15m",
@@ -926,66 +1542,133 @@ def _fetch_tradfi_deep_bars(
     vix_pts: Sequence[tuple[int, float]] | None = None,
     tnx_pts: Sequence[tuple[int, float]] | None = None,
     use_schwab_1m: bool = True,
+    preferred_venue: str | None = None,
+    broker_client: Any | None = None,
     http_get_json: Callable[[str, float], Any] | None = None,
+    schwab_client: Any | None = None,
 ) -> tuple[list[dict[str, Any]], str]:
-    """拉取美股非裸 K 富微结构历史：高频子柱 BVC 主动买卖流（优先拼接嘉信 1m + Yahoo 5m）+ 因果对齐 ^VIX / ^TNX。"""
+    """拉取美股非裸 K 富微结构历史：按当前活跃美股券商优先（Schwab / IBKR / Alpaca / Tradier），未授权时兜底 Yahoo。"""
     sym = symbol.upper()
     bars: list[dict[str, Any]] = []
     src = "yahoo_bvc_rich"
+    allow_live_broker = (http_get_json is None) or (schwab_client is not None) or (broker_client is not None)
 
-    if interval == "15m":
-        # 用 5m/60d (~4,600 根子柱) 做完整 60 天 BVC 聚合，并用嘉信 1m 高频覆盖近 10 天提升微观精度
-        sub_5m = _fetch_yahoo_raw_bars(sym, "5m", "60d", http_get_json=http_get_json)
-        bars_5m = _aggregate_bvc_subbars(sub_5m, "15m", source="yahoo_5m_bvc") if sub_5m else []
-        schwab_1m = _try_fetch_schwab_1m_bars(sym, days=10) if use_schwab_1m else []
-        if schwab_1m:
-            bars_1m = _aggregate_bvc_subbars(schwab_1m, "15m", source="schwab_1m_bvc")
-            merged = {int(b["t"]): b for b in bars_5m}
-            for b in bars_1m:
-                merged[int(b["t"])] = b
-            bars = [merged[k] for k in sorted(merged.keys())]
-            src = "schwab_1m_yahoo_5m_bvc"
-        else:
-            bars = bars_5m
-            src = "yahoo_5m_bvc"
-    elif interval == "5m":
-        raw_5m = _fetch_yahoo_raw_bars(sym, "5m", "60d", http_get_json=http_get_json)
-        bars_5m = _aggregate_bvc_subbars(raw_5m, "5m", source="yahoo_5m_bvc") if raw_5m else []
-        schwab_1m = _try_fetch_schwab_1m_bars(sym, days=10) if use_schwab_1m else []
-        if schwab_1m:
-            bars_1m = _aggregate_bvc_subbars(schwab_1m, "5m", source="schwab_1m_bvc")
-            merged = {int(b["t"]): b for b in bars_5m}
-            for b in bars_1m:
-                merged[int(b["t"])] = b
-            bars = [merged[k] for k in sorted(merged.keys())]
-            src = "schwab_1m_yahoo_5m_bvc"
-        else:
-            bars = bars_5m
-            src = "yahoo_5m_bvc"
-    elif interval == "1h":
-        raw_1h = _fetch_yahoo_raw_bars(sym, "60m", "730d", http_get_json=http_get_json)
-        bars_1h = _aggregate_bvc_subbars(raw_1h, "1h", source="yahoo_1h_bvc") if raw_1h else []
-        sub_15m = _fetch_yahoo_raw_bars(sym, "15m", "60d", http_get_json=http_get_json)
-        if sub_15m:
-            bars_sub = _aggregate_bvc_subbars(sub_15m, "1h", source="yahoo_15m_bvc")
-            merged = {int(b["t"]): b for b in bars_1h}
-            for b in bars_sub:
-                merged[int(b["t"])] = b
-            bars = [merged[k] for k in sorted(merged.keys())]
-            src = "yahoo_15m_1h_bvc"
-        else:
-            bars = bars_1h
-            src = "yahoo_1h_bvc"
+    # 构建美股券商尝试顺序：显式注入优先；否则以当前激活美股券商排第一，Schwab 作次级官方备选
+    if broker_client is not None:
+        primary_venue = _resolve_active_tradfi_venue(preferred_venue)
+        venue_chain: list[tuple[str, Any | None]] = [(primary_venue, broker_client)]
+    elif schwab_client is not None and not preferred_venue:
+        venue_chain = [("schwab", schwab_client)]
     else:
-        raw_1d = _fetch_yahoo_raw_bars(sym, "1d", "10y", http_get_json=http_get_json)
-        bars = _aggregate_bvc_subbars(raw_1d, "1d", source="yahoo_1d_bvc") if raw_1d else []
-        src = "yahoo_1d_bvc"
+        primary_venue = _resolve_active_tradfi_venue(preferred_venue)
+        venue_chain = [(primary_venue, schwab_client if primary_venue == "schwab" else None)]
+        if primary_venue != "schwab" and http_get_json is None:
+            venue_chain.append(("schwab", schwab_client))
+
+    if interval in {"15m", "5m"}:
+        # 1) 全美股券商官方优先：优先 5m (120d) + 1m (10d) -> 100% 纯券商 BVC
+        fallback_1m_bars: list[dict[str, Any]] = []
+        fallback_1m_venue = ""
+        if allow_live_broker:
+            for v_name, v_cli in venue_chain:
+                v_5m = _try_fetch_tradfi_broker_bars(v_name, sym, frequency_minutes=5, days=120, broker_client=v_cli)
+                v_1m = (
+                    _try_fetch_tradfi_broker_bars(v_name, sym, frequency_minutes=1, days=10, broker_client=v_cli)
+                    if use_schwab_1m
+                    else []
+                )
+                if v_5m:
+                    bars_5m = _aggregate_bvc_subbars(v_5m, interval, source=f"{v_name}_5m_bvc")
+                    if v_1m:
+                        bars_1m = _aggregate_bvc_subbars(v_1m, interval, source=f"{v_name}_1m_bvc")
+                        merged = {int(b["t"]): b for b in bars_5m}
+                        for b in bars_1m:
+                            merged[int(b["t"])] = b
+                        bars = [merged[k] for k in sorted(merged.keys())]
+                        src = f"{v_name}_1m_5m_bvc"
+                    else:
+                        bars = bars_5m
+                        src = f"{v_name}_5m_bvc"
+                    break
+                if v_1m and not fallback_1m_bars:
+                    fallback_1m_bars = v_1m
+                    fallback_1m_venue = v_name
+
+        # 2) 所有券商均无 5m 时，才用 Yahoo 5m 兜底（若券商拿到了 1m 则近端覆盖）
+        if not bars:
+            sub_5m = _fetch_yahoo_raw_bars(sym, "5m", "60d", http_get_json=http_get_json)
+            bars_5m = _aggregate_bvc_subbars(sub_5m, interval, source="yahoo_5m_bvc") if sub_5m else []
+            if fallback_1m_bars:
+                bars_1m = _aggregate_bvc_subbars(fallback_1m_bars, interval, source=f"{fallback_1m_venue}_1m_bvc")
+                merged = {int(b["t"]): b for b in bars_5m}
+                for b in bars_1m:
+                    merged[int(b["t"])] = b
+                bars = [merged[k] for k in sorted(merged.keys())]
+                src = f"{fallback_1m_venue}_1m_yahoo_5m_bvc" if bars_5m else f"{fallback_1m_venue}_1m_bvc"
+            else:
+                bars = bars_5m
+                src = "yahoo_5m_bvc"
+    elif interval == "1h":
+        # 1) 全美股券商官方优先：优先 30m (270d) + 15m (60d) -> 100% 纯券商 1h BVC
+        if allow_live_broker:
+            for v_name, v_cli in venue_chain:
+                v_30m = _try_fetch_tradfi_broker_bars(v_name, sym, frequency_minutes=30, days=270, broker_client=v_cli)
+                v_15m = _try_fetch_tradfi_broker_bars(v_name, sym, frequency_minutes=15, days=60, broker_client=v_cli)
+                if v_30m:
+                    bars_30m = _aggregate_bvc_subbars(v_30m, "1h", source=f"{v_name}_30m_bvc")
+                    if v_15m:
+                        bars_15m = _aggregate_bvc_subbars(v_15m, "1h", source=f"{v_name}_15m_bvc")
+                        merged = {int(b["t"]): b for b in bars_30m}
+                        for b in bars_15m:
+                            merged[int(b["t"])] = b
+                        bars = [merged[k] for k in sorted(merged.keys())]
+                        src = f"{v_name}_15m_30m_bvc"
+                    else:
+                        bars = bars_30m
+                        src = f"{v_name}_30m_bvc"
+                    break
+                if v_15m:
+                    bars = _aggregate_bvc_subbars(v_15m, "1h", source=f"{v_name}_15m_bvc")
+                    src = f"{v_name}_15m_bvc"
+                    break
+
+        if not bars:
+            raw_1h = _fetch_yahoo_raw_bars(sym, "60m", "730d", http_get_json=http_get_json)
+            bars_1h = _aggregate_bvc_subbars(raw_1h, "1h", source="yahoo_1h_bvc") if raw_1h else []
+            sub_15m = _fetch_yahoo_raw_bars(sym, "15m", "60d", http_get_json=http_get_json)
+            if sub_15m:
+                bars_sub = _aggregate_bvc_subbars(sub_15m, "1h", source="yahoo_15m_bvc")
+                merged = {int(b["t"]): b for b in bars_1h}
+                for b in bars_sub:
+                    merged[int(b["t"])] = b
+                bars = [merged[k] for k in sorted(merged.keys())]
+                src = "yahoo_15m_1h_bvc"
+            else:
+                bars = bars_1h
+                src = "yahoo_1h_bvc"
+    else:
+        # 1d 日线：按活跃券商优先拉多年官方日线，最后 Yahoo 兜底
+        if allow_live_broker:
+            for v_name, v_cli in venue_chain:
+                v_1d = _try_fetch_tradfi_broker_daily_bars(v_name, sym, days=3650, broker_client=v_cli)
+                if v_1d:
+                    bars = _aggregate_bvc_subbars(v_1d, "1d", source=f"{v_name}_1d_bvc")
+                    src = f"{v_name}_1d_bvc"
+                    break
+        if not bars:
+            raw_1d = _fetch_yahoo_raw_bars(sym, "1d", "10y", http_get_json=http_get_json)
+            bars = _aggregate_bvc_subbars(raw_1d, "1d", source="yahoo_1d_bvc") if raw_1d else []
+            src = "yahoo_1d_bvc"
 
     if not bars:
         return [], "unavailable"
 
     if vix_pts is None and tnx_pts is None:
-        vix_pts, tnx_pts = _fetch_tradfi_macro_context(interval=interval, http_get_json=http_get_json)
+        vix_pts, tnx_pts = _fetch_tradfi_macro_context(
+            interval=interval,
+            http_get_json=http_get_json,
+            schwab_client=schwab_client,
+        )
     bars = _enrich_tradfi_macro_fields(bars, vix_pts or [], tnx_pts or [])
     for b in bars:
         b["source"] = src
@@ -1016,8 +1699,8 @@ def assess_data_richness(
         }
 
     src_sample = str(bars[-1].get("source") or "").lower()
-    is_tradfi = (str(market).lower() in {"tradfi", "us_equity"}) if market else (
-        "yahoo" in src_sample or "schwab" in src_sample
+    is_tradfi = (str(market).lower() in {"tradfi", "us_equity"}) if market else any(
+        tag in src_sample for tag in ("yahoo", "schwab", "ibkr", "alpaca", "tradier")
     )
 
     t_first = int(bars[0].get("t") or 0)
@@ -1411,10 +2094,11 @@ def sync_rich_universe_to_warehouse(
     interval: str = "15m",
     target_bars: int = 3000,
     include_derivatives: bool = True,
+    preferred_venue: str | None = None,
     db_path: Path = DEFAULT_WAREHOUSE_PATH,
     http_get_json: Callable[[str, float], Any] | None = None,
 ) -> dict[str, Any]:
-    """并发分页拉取多标的深度富数据集（3,000~10,000 根真实订单流/OI/资金费率）并写入本机 DuckDB 仓。"""
+    """并发分页拉取多标的深度富数据集（按当前活跃交易平台/券商官方接口优先）并写入本机 DuckDB 仓。"""
     raw_mkt = str(market or "crypto").strip().lower()
     is_broad50 = raw_mkt in {"tradfi_50", "us_equity_50", "broad_50"}
     mkt = "tradfi" if (is_broad50 or raw_mkt in {"tradfi", "us_equity"}) else "crypto"
@@ -1423,26 +2107,34 @@ def sync_rich_universe_to_warehouse(
     sym_list = [str(s).strip().upper() for s in (symbols or default_pool) if str(s).strip()]
     lim = max(500, min(10000, int(target_bars)))
 
+    active_crypto_venue = _resolve_active_crypto_venue(preferred_venue) if mkt == "crypto" else ""
+    active_tradfi_venue = _resolve_active_tradfi_venue(preferred_venue) if mkt == "tradfi" else ""
     fapi_ok = _probe_binance_fapi_reachable(http_get_json) if mkt == "crypto" else False
     tradfi_vix: list[tuple[int, float]] = []
     tradfi_tnx: list[tuple[int, float]] = []
     if mkt == "tradfi" and include_derivatives:
         tradfi_vix, tradfi_tnx = _fetch_tradfi_macro_context(interval=iv, http_get_json=http_get_json)
 
-    schwab_core_set = set(TRADFI_RICH_UNIVERSE[:6]) if is_broad50 else set(sym_list)
+    schwab_core_set = set(TRADFI_RICH_UNIVERSE[:12]) if is_broad50 else set(sym_list)
 
     def _fetch_one(sym: str) -> tuple[str, list[dict[str, Any]], str]:
         if mkt == "crypto":
-            bars, src = _fetch_binance_rich_klines_paginated(
+            bars, src = _fetch_crypto_platform_rich_klines(
                 sym,
                 interval=iv,
                 target_bars=lim,
+                preferred_venue=active_crypto_venue,
                 http_get_json=http_get_json,
                 prefer_fapi=fapi_ok,
             )
             if bars and include_derivatives:
                 bars = _enrich_crypto_derivatives_fields(
-                    sym, iv, bars, http_get_json=http_get_json, prefer_fapi=fapi_ok
+                    sym,
+                    iv,
+                    bars,
+                    preferred_venue=active_crypto_venue,
+                    http_get_json=http_get_json,
+                    prefer_fapi=fapi_ok,
                 )
         else:
             bars, src = _fetch_tradfi_deep_bars(
@@ -1452,13 +2144,14 @@ def sync_rich_universe_to_warehouse(
                 vix_pts=tradfi_vix,
                 tnx_pts=tradfi_tnx,
                 use_schwab_1m=(sym in schwab_core_set),
+                preferred_venue=active_tradfi_venue,
                 http_get_json=http_get_json,
             )
         return sym, bars, src
 
     # 1) 多线程纯并发拉取行情（不碰 DuckDB，彻底避免 Windows 多线程文件锁冲突）
     fetched_list: list[tuple[str, list[dict[str, Any]], str]] = []
-    with concurrent.futures.ThreadPoolExecutor(max_workers=min(8 if is_broad50 else 6, max(1, len(sym_list)))) as pool:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(6 if is_broad50 else 4, max(1, len(sym_list)))) as pool:
         futs = [pool.submit(_fetch_one, s) for s in sym_list]
         for f in futs:
             try:
@@ -1499,6 +2192,21 @@ def sync_rich_universe_to_warehouse(
         with warehouse_connection(db_path) as con:
             con.execute("BEGIN TRANSACTION")
             try:
+                # 拿到纯官方券商/平台数据时，清理同标的旧回退镜像/yahoo 残留避免混源污染
+                if mkt == "tradfi":
+                    for sym, eff_src, _rich, _min_t, _max_t in valid_meta:
+                        if eff_src.startswith(("schwab_", "alpaca_", "tradier_", "ibkr_")) and "yahoo" not in eff_src:
+                            con.execute(
+                                "DELETE FROM rich_bars WHERE market=? AND symbol=? AND interval=? AND source LIKE 'yahoo_%'",
+                                [mkt, sym, iv],
+                            )
+                elif mkt == "crypto":
+                    for sym, eff_src, _rich, _min_t, _max_t in valid_meta:
+                        if eff_src in {"binance_fapi_rich", "bybit_v5_rich", "okx_v5_rich"} or eff_src.endswith("_perp_rich"):
+                            con.execute(
+                                "DELETE FROM rich_bars WHERE market=? AND symbol=? AND interval=? AND source = 'binance_vision_rich'",
+                                [mkt, sym, iv],
+                            )
                 _bulk_upsert_rich_rows(con, all_rows)
                 for sym, eff_src, rich, min_t_fb, max_t_fb in valid_meta:
                     cnt_row = con.execute(

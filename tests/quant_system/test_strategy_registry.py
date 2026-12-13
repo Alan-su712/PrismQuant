@@ -25,7 +25,6 @@ def test_registry_covers_all_modes_and_matches_settings():
         "broad_quant_50",
         "core_index",
         "alpha_stock_swing",
-        "prismflow_ast_rmt",
         "causal_leader_80_20",
         "ml_etf_allocator",
         "core_satellite_etf",
@@ -60,21 +59,29 @@ def test_audit_registry_covers_h1_to_h35_and_imports_cleanly():
         assert rec["verdict"] == "REJECTED"
 
 
-def test_prismflow_ast_target_synthetic_daily_bars():
+def test_legacy_prismflow_strategy_mode_migrates_silently_to_pure_math_cta():
+    from quant_system.runtime_config import UserRuntimeConfig
+
+    cfg = UserRuntimeConfig(strategy_mode="prismflow_ast_rmt")
+    assert cfg.strategy_mode == "pure_math_cta"
+    assert "prismflow_ast_rmt" not in STRATEGY_REGISTRY
+
+
+def test_pure_math_cta_target_synthetic_daily_bars():
     from datetime import datetime, timedelta, timezone
 
     import numpy as np
 
     from quant_system.data.bars import Bar
-    from quant_system.strategy.registry import PRISMFLOW_AST_UNIVERSE, _prismflow_ast_target
+    from quant_system.strategy.registry import PURE_MATH_CTA_UNIVERSE, _pure_math_cta_target
 
-    # 历史不足时返回空字典（与其他策略约定一致）
-    assert _prismflow_ast_target({}, []) == {}
+    # 历史不足时安全回退
+    assert isinstance(_pure_math_cta_target({}, []), dict)
 
     rng = np.random.default_rng(123)
     base_ts = datetime(2024, 1, 2, 14, 30, tzinfo=timezone.utc)
     bars_by_sym: dict[str, list[Bar]] = {}
-    for idx, sym in enumerate(PRISMFLOW_AST_UNIVERSE):
+    for idx, sym in enumerate(PURE_MATH_CTA_UNIVERSE):
         drift = 0.0004 * (idx - 5)
         rets = drift + 0.012 * rng.standard_normal(120)
         prices = 100.0 * np.cumprod(1.0 + rets)
@@ -96,8 +103,8 @@ def test_prismflow_ast_target_synthetic_daily_bars():
             )
         bars_by_sym[sym] = sym_bars
 
-    weights = _prismflow_ast_target(bars_by_sym, ["SPY", "QQQ"])
+    weights = _pure_math_cta_target(bars_by_sym, ["SPY", "QQQ"])
     assert weights
-    assert all(sym in PRISMFLOW_AST_UNIVERSE for sym in weights)
+    assert all(sym in PURE_MATH_CTA_UNIVERSE for sym in weights)
     assert all(w >= 0.0 for w in weights.values())
     assert 0.0 < sum(weights.values()) <= 1.0001

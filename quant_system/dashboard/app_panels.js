@@ -19,6 +19,7 @@ function switchSettingsTab(tab) {
   } else if (effTab === 'about') {
     refreshGithubUpdateStatus();
   } else if (effTab === 'strategy') {
+    if (typeof loadResearchAutoEvolveSettingsUI === 'function') loadResearchAutoEvolveSettingsUI();
     if (typeof loadCustomStrategiesUI === 'function') loadCustomStrategiesUI();
   }
 }
@@ -54,7 +55,7 @@ function renderSettingsOverviewHub(snap) {
   const predAuto = Boolean(cfg.prediction_auto_enabled);
 
   const paramCount = s.param_specs ? Object.keys(s.param_specs).length : 69;
-  const verStr = String(s.version || 'v0.30.0');
+  const verStr = String(s.version || 'v0.30.1');
 
   const cards = [
     {
@@ -198,6 +199,8 @@ document.addEventListener('keydown', (ev) => {
       return;
     }
     if (typeof closeNotifPopover === 'function' && document.getElementById('notifPopover')?.classList.contains('open')) closeNotifPopover();
+    else if (document.getElementById('customStratViewerModalBackdrop')?.classList.contains('open')) closeCustomStrategyViewerModal();
+    else if (document.getElementById('customStratAuditModalBackdrop')?.classList.contains('open')) closeCustomStrategyAuditModal();
     else if (document.getElementById('autopilotModalBackdrop')?.classList.contains('open')) closeAutopilotModal();
     else if (document.querySelector('.pq-select.open')) pqSelectCloseAll();
     else if (document.getElementById('liveManualBackdrop')?.classList.contains('open')) closeLiveManualModal();
@@ -714,7 +717,16 @@ function renderStrategyCatalog(snap) {
   const badge = document.getElementById('activeStratBadge');
   if (badge) badge.textContent = loc('当前激活：', 'Active: ') + active;
   const list = snap.strategy_catalog || [];
-  box.innerHTML = list.map(s => {
+
+  const primaryIds = new Set(['pure_math_cta', 'intraday_pulse', 'core_index', 'broad_quant_50', 'alpha_stock_swing']);
+  const primaryList = [];
+  const archiveList = [];
+  list.forEach((s) => {
+    if (s.is_custom || primaryIds.has(String(s.name || ''))) primaryList.push(s);
+    else archiveList.push(s);
+  });
+
+  const renderCard = (s) => {
     const isAct = s.name === active;
     let gatePill = `<span class="pill pill-gain">${loc('允许实盘', 'Live-Eligible')}</span>`;
     if (s.paper_only) {
@@ -747,7 +759,21 @@ function renderStrategyCatalog(snap) {
       </div>
       <button type="button" class="btn ${isAct ? 'btn-primary' : ''}" style="flex-shrink:0;font-size:11.5px;padding:4px 10px" onclick="activateStrategy('${escapeHtml(s.name)}')">${isAct ? loc('已启用', 'Active') : loc('切换启用', 'Activate')}</button>
     </div>`;
-  }).join('');
+  };
+
+  let html = primaryList.map(renderCard).join('');
+  if (archiveList.length) {
+    const archiveOpen = archiveList.some((s) => s.name === active);
+    const sumTitle = loc(
+      `展开公开学术复现与历史未验收基线（${archiveList.length} 套 · 仅模拟对照）`,
+      `Show Public Academic & Unvalidated Baseline Strategies (${archiveList.length} · Paper Reference)`
+    );
+    html += `<details class="sgroup-card" style="margin-top:10px;padding:10px 14px;"${archiveOpen ? ' open' : ''}>` +
+      `<summary style="cursor:pointer;font-size:12.2px;font-weight:650;color:var(--muted);user-select:none;">${escapeHtml(sumTitle)}</summary>` +
+      `<div style="display:flex;flex-direction:column;gap:8px;margin-top:10px;">${archiveList.map(renderCard).join('')}</div>` +
+      `</details>`;
+  }
+  box.innerHTML = html;
 }
 
 function applyQuickSlotPreset(slots, pctInt) {
@@ -3126,7 +3152,7 @@ function renderExecCommandBar(sys) {
     pill.className = 'pill pill-loss';
     pill.textContent = loc('实盘自动下单 · 已激活', 'LIVE AUTO-TRADE · ARMED');
     desc.textContent = loc(
-      `真实资金模式 (${String(sys.venue || '').toUpperCase()}) · 硬上限 $${capUsd.toFixed(0)} · 策略解锁=${sys.live_unlock_all_strategies ? '全部11套' : '默认'} · 随时点 KILL 急停`,
+      `真实资金模式 (${String(sys.venue || '').toUpperCase()}) · 硬上限 $${capUsd.toFixed(0)} · 策略解锁=${sys.live_unlock_all_strategies ? '全部已注册' : '默认'} · 随时点 KILL 急停`,
       `Real funds (${String(sys.venue || '').toUpperCase()}) · Cap $${capUsd.toFixed(0)} · Click KILL anytime to halt`
     );
     btnLive.className = 'btn btn-primary';
@@ -3176,7 +3202,7 @@ async function toggleUnlockAllStrategies() {
       'strategyFeedback',
       true,
       checked
-        ? loc('已解锁全部 11 套策略允许接入实盘通道（仍受资金硬上限与硬止损保护）。', 'Unlocked all 11 strategies for live execution (still guarded by capital caps & hard stops).')
+        ? loc('已解锁全部已注册策略允许接入实盘通道（仍受资金硬上限与硬止损保护）。', 'Unlocked all registered strategies for live execution (still guarded by capital caps & hard stops).')
         : loc('已恢复默认策略实盘分级保护。', 'Restored default strategy live-gate protection.')
     );
     await refresh();

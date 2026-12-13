@@ -118,19 +118,38 @@ def test_custom_strategy_http_api_roundtrip(tmp_path: Path):
         assert st == 200 and tpl_res["ok"] is True
         tpl_code = tpl_res["code"]
 
-        # 拒绝恶意代码
+        # 拒绝恶意代码（并验证返回 6 关结构化安检报告）
         st_bad, bad_res = _post("/api/strategies/custom/upload", {"filename": "evil.py", "code": "import os\ndef compute_target_weights(b, h): return {}"})
         assert st_bad == 400 and bad_res["ok"] is False
+        bad_rep = bad_res.get("audit_report") or {}
+        assert bad_rep.get("total_count") == 6
+        bad_by_key = {c["key"]: c["status"] for c in (bad_rep.get("checks") or [])}
+        assert bad_by_key.get("import_whitelist") == "failed"
+        assert bad_by_key.get("sandbox_load") == "skipped"
 
-        # 上传合法策略
+        # 上传合法策略（并验证 6/6 安检报告）
         st_up, up_res = _post("/api/strategies/custom/upload", {"filename": "api_alpha.py", "code": tpl_code})
         assert st_up == 200 and up_res["ok"] is True
+        up_rep = up_res.get("audit_report") or {}
+        assert up_rep.get("passed_count") == 6 and up_rep.get("total_count") == 6
+        assert up_rep.get("line_count", 0) > 10 and len(up_rep.get("sha256", "")) == 64
         sid = up_res["strategy"]["id"]
 
         # 列表可见
         st_list, list_res = _get("/api/strategies/custom")
         assert st_list == 200
         assert any(item["id"] == sid for item in list_res["loaded"])
+
+        # 查看已上传策略源码与 6 关体检详情 + 路径穿越拦截
+        st_src, src_res = _get(f"/api/strategies/custom/source?id={sid}")
+        assert st_src == 200 and src_res["ok"] is True
+        assert "compute_target_weights" in src_res["code"]
+        assert src_res["audit_report"]["passed_count"] == 6
+        try:
+            _get("/api/strategies/custom/source?id=../../secret.py")
+            assert False, "expected HTTP 400 for path traversal"
+        except urllib.error.HTTPError as exc:
+            assert exc.code == 400
 
         # 重载
         st_rel, rel_res = _post("/api/strategies/custom/reload", {})

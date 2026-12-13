@@ -2,16 +2,16 @@
 
 > [English](ARCHITECTURE.md) · **简体中文**
 >
-> **PrismQuant v0.30.0 · Lumen OS 1.5 · Dual-Domain Physical Isolation · Custom `.py` Strategy Plugins (AST Sandbox) · 6-Layer Risk Command Center · Zero-Bypass 3D Prism Auth · 10-Client Local MCP**  
-> **PrismQuant v0.30.0 · Lumen OS 1.5 · 双顶级域物理隔离 · 自定义 `.py` 策略插件（AST 安全沙箱） · 六层纵深风控中心 · 零绕过 3D 光学三棱镜认证 · 10 端本地 AI MCP**
+> **PrismQuant v0.30.1 · Lumen OS 1.5 · Dual-Domain Physical Isolation · Custom `.py` Strategy Plugins (AST Sandbox) · 6-Layer Risk Command Center · Zero-Bypass 3D Prism Auth · 10-Client Local MCP**  
+> **PrismQuant v0.30.1 · Lumen OS 1.5 · 双顶级域物理隔离 · 自定义 `.py` 策略插件（AST 安全沙箱） · 六层纵深风控中心 · 零绕过 3D 光学三棱镜认证 · 10 端本地 AI MCP**
 
 ---
 
 ## 1. Executive Overview（架构总览）
 
-**PrismQuant（当前版本 `v0.30.0` · 搭载 Lumen OS 1.5 工作台）**采用**本地优先（Local-First）**与**双顶级域物理隔离（Dual-Domain Physical Isolation）**架构，将 **传统金融（TradFi：美股、ETF、OPRA 期权、SEC 另类数据）** 与 **加密货币（Crypto：现货、U 本位永续合约、7×24 全天候微结构执行）** 以及 **预测市场（Prediction：Polymarket）** 在数据路径、账本状态、自研内核与风控闸门层面彻底解耦。
+**PrismQuant（当前版本 `v0.30.1` · 搭载 Lumen OS 1.5 工作台）**采用**本地优先（Local-First）**与**双顶级域物理隔离（Dual-Domain Physical Isolation）**架构，将 **传统金融（TradFi：美股、ETF、OPRA 期权、SEC 另类数据）** 与 **加密货币（Crypto：现货、U 本位永续合约、7×24 全天候微结构执行）** 以及 **预测市场（Prediction：Polymarket）** 在数据路径、账本状态、自研内核与风控闸门层面彻底解耦。
 
-在软件栈层面，**Lumen OS 1.5** 是 PrismQuant `v0.30.0` 的统一研究与控制操作面，涵盖 6 步研究工作台（本地 DuckDB L2/L3 富微观数据仓、2×6 12-KPI 诊断条、Point-in-Time 防未来泄漏闸门、四维因果 AST 因子工坊、严格因果 4-State HMM、自定义日期两阶段极速回测 `Stage A vs Stage B` 及影跑实盘候选闭环）、Pure-Math CTA × Alpha-X v3 主执行链 + **自定义 / 第三方 `.py` 策略插件体系**、独立 **3×2 六层风控中心**、**Android 16 Material You + 经典双 UI 风格**、8 语种零刷新 Web/CLI 控制台、**零绕过本地管理员认证（防删文件篡改锁 + 60fps 3D 光学三棱镜门户 + 5 步新手引导）**、PrismVault 零信任密钥金库，以及对接 **10 大本地 AI 编程客户端** 的原生 STDIO MCP 接口。
+在软件栈层面，**Lumen OS 1.5** 是 PrismQuant `v0.30.1` 的统一研究与控制操作面，涵盖 6 步研究工作台（本地 DuckDB L2/L3 富微观数据仓、2×6 12-KPI 诊断条、Point-in-Time 防未来泄漏闸门、四维因果 AST 因子工坊、严格因果 4-State HMM、自定义日期两阶段极速回测 `Stage A vs Stage B` 及影跑实盘候选闭环）、Pure-Math CTA × Alpha-X v3 主执行链 + **自定义 / 第三方 `.py` 策略插件体系**、独立 **3×2 六层风控中心**、**Android 16 Material You + 经典双 UI 风格**、8 语种零刷新 Web/CLI 控制台、**零绕过本地管理员认证（防删文件篡改锁 + 60fps 3D 光学三棱镜门户 + 5 步新手引导）**、PrismVault 零信任密钥金库，以及对接 **10 大本地 AI 编程客户端** 的原生 STDIO MCP 接口。
 
 ---
 
@@ -84,13 +84,13 @@ flowchart TB
 +---------------------------------------------------+   +---------------------------------------------------+
 |          DOMAIN A: TradFi (US Equities/Opt)       |   |          DOMAIN B: Crypto (7x24 Spot/Perps)       |
 |---------------------------------------------------|   |---------------------------------------------------|
-| Kernel: PrismFlow-TradFi (tradfi_kernel/)         |   | Kernel: PrismPulse-Crypto (prism_core/pulse_kernel|
-|  - Zero-dep (T,N) Tensor AST + DAG Subexpr Cache  |   |  - ContKukanovStoikovOFI + RollingVPINTracker     |
-|  - Causal Operator Set + PitGate(lag>=1) Guard    |   |  - HawkesCascadeEstimator + ReflexShield          |
-|  - Auto-inferred required_lookback                |   |  - QueueAwarePerpSimulator (Queue Position Fill)  |
-|  - SpectralManifoldAllocator (RMT MP Denoiser)    |   |  - PrismPulseOrchestrator (Alpha-X / Carry Budget)|
-|  - Unified TradFiStrategyManifest + PrismFlowKernel|  |  - Zero-Dep Pure-Python RFC 6455 TLS 1s WebSocket |
-|  - Backed by research/pit_factors/ & options/     |   |  - ConvexityExecutionFSM + FuturesPaperBroker     |
+| 引擎: Pure-Math CTA & Research OS (research_os/)    |   | 内核: PrismPulse-Crypto (prism_core/pulse_kernel) |
+|  - DuckDB 富微观数据仓 + 券商官方优先接入           |   |  - ContKukanovStoikovOFI + RollingVPINTracker     |
+|  - 严格因果 PitGate(lag>=1) + EDFS 证伪调度门神      |   |  - HawkesCascadeEstimator + ReflexShield          |
+|  - 截面选强 × 时序动量 × 协方差收缩 QP 权重优化       |   |  - QueueAwarePerpSimulator (队列排队高保真撮合)    |
+|  - HMM 体制滤网 + 波动率目标加权 + 6 层硬风控         |   |  - PrismPulseOrchestrator (Alpha-X / Carry 预算)  |
+|  - 自定义 .py 插件 6 关 AST 安全沙箱热注册           |   |  - 零依赖纯 Python RFC 6455 TLS 1s WebSocket       |
+|  - 配套 research/pit_factors/ 与 options/ 链路      |   |  - ConvexityExecutionFSM + FuturesPaperBroker     |
 |---------------------------------------------------|   |---------------------------------------------------|
 | Risk Guard: quant_system/risk/gate.py             |   | Risk Guard: FuturesRiskGuard (7 Hard Locks)       |
 | Live Gate : 90d/60td + <=$100 + Interactive Phrase|   |  ISOLATED | 3x/10x-125x | STOP_MARKET | 2.2x Liq  |
@@ -239,7 +239,7 @@ flowchart TB
 
 ---
 
-## 8. `v0.12.0` – `v0.30.0` 跨代际架构升级全景
+## 8. `v0.12.0` – `v0.30.1` 跨代际架构升级全景
 
 1. **18 万行代码 A+B+C 全量瘦身与模块契约治理**：系统性清理冗余胶水与过时路径，将受控架构收敛至 **198 个受控模块、649 条模块级依赖边、0 层级违规**（由 `scripts/check_module_contracts.py` 与 CI 强守卫）。
 2. **自定义 / 第三方 `.py` 策略插件体系（`quant_system/strategy/custom_loader.py`）**：

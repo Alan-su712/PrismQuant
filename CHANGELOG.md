@@ -5,6 +5,42 @@ All notable changes to **PrismQuant** are documented in this file.
 
 ---
 
+## [v0.30.1] — 2026-12-13 · `[Hotfix & Experience Upgrade · 重要体验与数据源升级]` · **Lumen OS 1.5**
+
+> [!NOTE]
+> **Platform-First Data Sources + Custom `.py` Strategy Studio + Liquid Glass K-Line / 全平台官方源 + 自定义 `.py` 策略工作台 + 毛玻璃 K 线与设置中心联动升级**：修复美股研究台静默降级至免费 Yahoo 源的字段 Bug，全面升级美股 4 券商与加密 7 平台官方数据源优先架构，重构自定义 `.py` 策略 6 关 AST 安检毛玻璃进度弹窗与源码查看器，新增设置中心研究台自动进化三开关联动，并清理策略库遗留空壳与过时文案。
+
+### English Highlights (v0.30.1)
+1. **All-Platform Official Data First (Broker-First & Exchange-First)**
+   - Fixed the silent `Bar.ts` → `Bar.timestamp` bug in `data_warehouse.py` that caused US equity research syncs to drop Schwab 1m bars and fall back to free Yahoo feeds.
+   - Added unified `intraday_bars(1/5/10/15/30/60m)` across all 4 US brokers (**Schwab / IBKR / Alpaca / Tradier**) plus `5y/10y` daily depth for IBKR; US Research OS (`5m / 15m / 1h / 1d` + `$VIX / $TNX`), Footprint, and K-Line charts now route to the active configured broker first (with Yahoo strictly as fallback) and automatically purge stale `yahoo_*` rows in DuckDB.
+   - Upgraded Crypto Research OS & Footprint (`Binance / Bybit / OKX` + extended perp venues) to route K-lines, Funding, Open Interest, and recent trades to the active configured exchange first (`binance_fapi_rich` / `bybit_v5_rich` / `okx_v5_rich`), automatically purging stale `binance_vision_rich` mirror rows on pure primary-exchange sync.
+2. **Custom `.py` Strategy Studio, 6-Gate Glass Progress Modal & Source Inspector**
+   - Rebuilt the custom `.py` plugin workspace into a vertical Material You editor with drag-and-drop upload (tolerant of Windows `.py.txt` / `.pyw` extensions & `dataTransfer.items`), live line/byte telemetry, and Tab indentation.
+   - Added structured 6-gate AST audit reporting (`size_syntax`, `import_whitelist`, `sandbox_escape`, `anti_lookahead`, `entry_contract`, `sandbox_load`) with a frosted-glass `0% → 100%` live progress & verdict modal (exact violation line numbers + one-click open-in-editor fix).
+   - Added read-only `GET /api/strategies/custom/source` (with path-traversal protection) and an in-app **Source & Audit Inspector Modal** (line-numbered code preview with violation highlighting, copy/download `.py`, edit & re-audit, activate/delete).
+   - Fixed `.cfg-feedback` inline `display: block` override that caused the status dot to render as a vertical bar overlapping the first character.
+3. **Liquid Glass K-Line Stage, Strategy Catalog Cleanup & Settings Auto-Evolution Sync**
+   - Replaced the opaque `#0e1624` K-Line card/canvas backdrop with transparent Lightweight Charts over a translucent frosted-glass aurora stage (`backdrop-filter: blur(22px~28px)`).
+   - Retired the legacy lab shell `prismflow_ast_rmt` (with silent auto-migration to `pure_math_cta` in `UserRuntimeConfig`), organized the catalog into **5 Core Strategies + Custom Plugins** with a collapsible drawer for the 9 unvalidated academic baselines, and eliminated all 45 outdated `"11 strategies"` strings across 8 languages + CLI labels.
+   - Added a **Research OS Auto-Evolution & Shadow Paper Sync** control card directly inside **Settings → Strategies & Universe**, synced two-way with `/api/research/dispatcher/config` (`auto_enabled`, `allow_factor_incubation`, `auto_shadow_sync`).
+
+### 中文核心更新亮点 (v0.30.1)
+1. **全平台官方数据源优先（美股 4 券商 + 加密主力/扩展所）**
+   - 根治 `data_warehouse.py` 中 `b.ts → b.timestamp` 静默吞错导致美股研究台被迫降级为 `yahoo_5m_bvc` 的隐患；
+   - 为 **Schwab / IBKR / Alpaca / Tradier** 全面补齐多周期 `intraday_bars(1/5/10/15/30/60m)`，美股研究台全周期（`5m / 15m / 1h / 1d` + `$VIX / $TNX`）、Footprint 与看板 K 线全面按当前活跃券商优先，纯券商入库后自动清零旧 `yahoo_*` 混源脏行；
+   - 加密研究台与 Footprint 升级为按当前活跃交易所优先（**Binance fapi / Bybit V5 / OKX V5** + 扩展永续所），K 线、资金费率、持仓量与逐笔成交均直连所选平台官方接口，避免切到 Bybit/OKX 仍跨所拉取，并自动清理旧免费镜像行。
+2. **自定义 `.py` 策略工作台重构 + 6 关 AST 毛玻璃进度弹窗 + 源码查看器**
+   - 彻底修复在线代码编辑器横排挤压问题，升级为垂直大圆角代码工作台 + 虚线拖拽上传带（兼容 Windows 隐藏扩展名 `.py.txt` / `.pyw` 与 `dataTransfer.items`）；
+   - 新增 **6 关 AST 安检毛玻璃进度与结果弹窗**（`0% → 100%` 动态进度条 + 逐关打勾 + 通过摘要卡/违规精确行号定位 + 一键载入编辑器修复）；
+   - 新增后端 `GET /api/strategies/custom/source`（带防路径穿越校验）与前端 **源码与体检详情查看弹窗**（带行号源码预览、违规行高亮、一键复制/下载、在线编辑重检、运行态高亮）；同步修复提示框首字竖条重叠 Bug。
+3. **K 线液态毛玻璃重构、策略库清爽分层与设置页自动进化三开关联动**
+   - 去除 K 线卡片与画布不透明死黑底板，TradingView 画布切为透明叠加通透液态毛玻璃极光底；
+   - 摘除遗留实验室空壳 `prismflow_ast_rmt`（老配置静默迁移至 `pure_math_cta` 零报错），策略库改为 **默认展示 5 套主力策略 + 自定义 `.py` 策略**、9 套公开学术/未验收基线收进一键折叠区，全仓清零 8 国语言 45 处过时“11 套策略”文案并补齐 CLI 英文映射；
+   - 在 **设置 → 策略库与标的池** 新增 **「研究台自动进化与影跑同步」** 双向联动卡片，实时显示 EDFS 门神状态与进化代数 `Gen #N`，统一掌控巡航、LLM 自动孵化新因子与过审自动影跑同步三项开关。
+
+---
+
 ## [v0.30.0] — 2026-12-13 · `[Major Release · 重要里程碑更新]` · **Lumen OS 1.5 (Codename: Razor / 剃刀)**
 
 > [!IMPORTANT]

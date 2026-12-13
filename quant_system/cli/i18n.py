@@ -595,9 +595,11 @@ LLM_LABELS_EN: dict[str, str] = {
 }
 
 STRATEGY_LABELS_EN: dict[str, str] = {
+    "pure_math_cta": "Pure-Math CTA Momentum & Risk Engine (Cross-Sectional × Time-Series × QP × HMM)",
+    "intraday_pulse": "PrismPulse-US 20-Stock 1s Micro-Momentum & VWAP Pulse Engine",
     "core_index": "Core Index SPY/QQQ 50/50",
-    "alpha_stock_swing": "US 20-Stock Swing V4.5 (Pure-Math Multi-Factor · 1.35x)",
-    "prismflow_ast_rmt": "PrismFlow Tensor-AST & RMT Spectral Multi-Factor",
+    "broad_quant_50": "Broad Quant 50-Stock Multi-Factor (~2%/stock · 3% Hard Cap · RMT)",
+    "alpha_stock_swing": "US 20-Stock Swing Engine (Pure-Math Causal Momentum & Risk)",
     "causal_leader_80_20": "Causal Leader 80/20 SPY/QQQ+SHY (Paper Observation)",
     "ml_etf_allocator": "ML ETF Meta-Allocator (Unvalidated)",
     "core_satellite_etf": "Core-Satellite Regime ETF (Unvalidated)",

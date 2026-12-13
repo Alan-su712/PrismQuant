@@ -28,7 +28,9 @@ from quant_system.research_os.data_warehouse import (
     DEFAULT_WAREHOUSE_PATH,
     _bvc_classify_subbars,
     _fetch_yahoo_raw_bars,
-    _try_fetch_schwab_1m_bars,
+    _resolve_active_crypto_venue,
+    _to_okx_swap_inst_id,
+    _try_fetch_active_tradfi_1m_bars,
     warehouse_connection,
 )
 
@@ -67,12 +69,23 @@ def fetch_tradfi_intraday_bvc_ticks(
     symbol: str = "SPY",
     *,
     limit: int = 3000,
+    preferred_venue: str | None = None,
+    broker_client: Any | None = None,
     http_get_json: Callable[[str, float], Any] | None = None,
 ) -> tuple[list[dict[str, Any]], str]:
-    """拉取美股高频 1m 实盘流（优先嘉信 Schwab 1m，回退 Yahoo 1m），按 BVC 拆分为每分钟主动买/卖微结构流以构造美股 Footprint。"""
+    """拉取美股高频 1m 实盘流（按活跃美股券商 Schwab/IBKR/Alpaca/Tradier 优先，回退 Yahoo 1m），按 BVC 构造美股 Footprint。"""
     sym = str(symbol or "SPY").strip().upper()
-    bars_1m = _try_fetch_schwab_1m_bars(sym, days=7) if http_get_json is None else []
-    src = "schwab_1m_bvc"
+    allow_broker = (http_get_json is None) or (broker_client is not None)
+    bars_1m, src = (
+        _try_fetch_active_tradfi_1m_bars(
+            sym,
+            days=7,
+            preferred_venue=preferred_venue,
+            broker_client=broker_client,
+        )
+        if allow_broker
+        else ([], "")
+    )
     if len(bars_1m) < 40:
         bars_1m = _fetch_yahoo_raw_bars(sym, "1m", "7d", http_get_json=http_get_json)
         src = "yahoo_1m_bvc"
@@ -112,27 +125,145 @@ def fetch_tradfi_intraday_bvc_ticks(
     return ticks[-max(120, int(limit)):], src
 
 
+def _fetch_bybit_recent_trades(
+    symbol: str,
+    *,
+    limit: int = 1000,
+    http_get_json: Callable[[str, float], Any] | None = None,
+) -> tuple[list[dict[str, Any]], str]:
+    """拉取 Bybit V5 永续官方逐笔成交（category=linear）。"""
+    getter = http_get_json or _http_get_json
+    lim = max(100, min(1000, int(limit)))
+    url = f"https://api.bybit.com/v5/market/recent-trade?{urllib.parse.urlencode({'category': 'linear', 'symbol': symbol.upper(), 'limit': lim})}"
+    try:
+        payload = getter(url, 5.0)
+    except Exception:
+        return [], "unavailable"
+    if not isinstance(payload, dict) or int(payload.get("retCode", -1)) != 0:
+        return [], "unavailable"
+    rows = ((payload.get("result") or {}).get("list")) or []
+    out: list[dict[str, Any]] = []
+    for idx, r in enumerate(rows):
+        if not isinstance(r, dict):
+            continue
+        try:
+            px = float(r.get("price") or 0.0)
+            qty = float(r.get("size") or 0.0)
+            ts_ms = int(float(r.get("time") or 0))
+            side = str(r.get("side") or "").strip().lower()
+            is_bm = side == "sell"
+            exec_id = str(r.get("execId") or "")
+            aid = int(exec_id) if exec_id.isdigit() else (ts_ms * 1000 + (idx % 1000))
+        except (TypeError, ValueError):
+            continue
+        if px <= 0 or qty <= 0 or ts_ms <= 0:
+            continue
+        out.append({
+            "agg_id": aid,
+            "ts_ms": ts_ms,
+            "price": px,
+            "qty": qty,
+            "quote_qty": px * qty,
+            "is_buyer_maker": is_bm,
+        })
+    out.sort(key=lambda x: (x["ts_ms"], x["agg_id"]))
+    return (out, "bybit_v5_trades") if out else ([], "unavailable")
+
+
+def _fetch_okx_recent_trades(
+    symbol: str,
+    *,
+    limit: int = 500,
+    http_get_json: Callable[[str, float], Any] | None = None,
+) -> tuple[list[dict[str, Any]], str]:
+    """拉取 OKX V5 永续官方逐笔成交（BTC-USDT-SWAP）。"""
+    getter = http_get_json or _http_get_json
+    inst_id = _to_okx_swap_inst_id(symbol)
+    lim = max(100, min(500, int(limit)))
+    url = f"https://www.okx.com/api/v5/market/trades?{urllib.parse.urlencode({'instId': inst_id, 'limit': lim})}"
+    try:
+        payload = getter(url, 5.0)
+    except Exception:
+        return [], "unavailable"
+    if not isinstance(payload, dict) or str(payload.get("code", "")) != "0":
+        return [], "unavailable"
+    rows = payload.get("data") or []
+    out: list[dict[str, Any]] = []
+    for idx, r in enumerate(rows):
+        if not isinstance(r, dict):
+            continue
+        try:
+            px = float(r.get("px") or 0.0)
+            qty = float(r.get("sz") or 0.0)
+            ts_ms = int(float(r.get("ts") or 0))
+            side = str(r.get("side") or "").strip().lower()
+            is_bm = side == "sell"
+            tid = str(r.get("tradeId") or "")
+            aid = int(tid) if tid.isdigit() else (ts_ms * 1000 + (idx % 1000))
+        except (TypeError, ValueError):
+            continue
+        if px <= 0 or qty <= 0 or ts_ms <= 0:
+            continue
+        out.append({
+            "agg_id": aid,
+            "ts_ms": ts_ms,
+            "price": px,
+            "qty": qty,
+            "quote_qty": px * qty,
+            "is_buyer_maker": is_bm,
+        })
+    out.sort(key=lambda x: (x["ts_ms"], x["agg_id"]))
+    return (out, "okx_v5_trades") if out else ([], "unavailable")
+
+
 def fetch_real_agg_trades(
     symbol: str = "BTCUSDT",
     *,
     limit: int = 3000,
+    preferred_venue: str | None = None,
+    broker_client: Any | None = None,
     http_get_json: Callable[[str, float], Any] | None = None,
 ) -> tuple[list[dict[str, Any]], str]:
-    """拉取真实逐笔/高频微结构流：Crypto 拉币安 aggTrades；美股自动拉嘉信 1m / Yahoo 1m 高频 BVC 流。"""
+    """拉取真实逐笔/高频微结构流：Crypto 按活跃平台优先（Binance fapi / Bybit V5 / OKX V5）；美股按活跃券商 1m 优先。"""
     getter = http_get_json or _http_get_json
     sym = str(symbol or "BTCUSDT").strip().upper()
     if not sym.endswith("USDT"):
-        return fetch_tradfi_intraday_bvc_ticks(sym, limit=limit, http_get_json=http_get_json)
+        return fetch_tradfi_intraday_bvc_ticks(
+            sym,
+            limit=limit,
+            preferred_venue=preferred_venue,
+            broker_client=broker_client,
+            http_get_json=http_get_json,
+        )
 
     target = max(500, min(8000, int(limit)))
-    endpoints = [
-        ("binance_vision_aggTrades", "https://data-api.binance.vision/api/v3/aggTrades"),
-        ("binance_fapi_aggTrades", "https://fapi.binance.com/fapi/v1/aggTrades"),
-    ]
+    venue = _resolve_active_crypto_venue(preferred_venue)
+    if venue == "bybit":
+        platform_order = ("bybit", "binance_fapi", "okx", "binance_vision")
+    elif venue == "okx":
+        platform_order = ("okx", "bybit", "binance_fapi", "binance_vision")
+    else:
+        platform_order = ("binance_fapi", "bybit", "okx", "binance_vision")
 
-    for src_name, base_url in endpoints:
+    binance_urls = {
+        "binance_fapi": ("binance_fapi_aggTrades", "https://fapi.binance.com/fapi/v1/aggTrades"),
+        "binance_vision": ("binance_vision_aggTrades", "https://data-api.binance.vision/api/v3/aggTrades"),
+    }
+
+    for channel in platform_order:
+        if channel == "bybit":
+            trades, src = _fetch_bybit_recent_trades(sym, limit=min(1000, target), http_get_json=getter)
+            if trades:
+                return trades, src
+            continue
+        if channel == "okx":
+            trades, src = _fetch_okx_recent_trades(sym, limit=min(500, target), http_get_json=getter)
+            if trades:
+                return trades, src
+            continue
+
+        src_name, base_url = binance_urls[channel]
         by_id: dict[int, dict[str, Any]] = {}
-        # 先拉最新 1,000 笔拿到最新 agg_id，再按 fromId 向前翻页补齐
         try:
             first_rows = getter(f"{base_url}?{urllib.parse.urlencode({'symbol': sym, 'limit': 1000})}", 4.0)
         except Exception:

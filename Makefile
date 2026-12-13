@@ -11,7 +11,7 @@ help:
 	@echo "  make dashboard  Start local web dashboard at http://127.0.0.1:8770/"
 	@echo "  make paper      Run paper trading loop"
 	@echo "  make crypto     Run 7x24 Crypto Alpha-X paper evolution daemon"
-	@echo "  make bench      Run dual-kernel benchmark (PrismFlow + PrismPulse)"
+	@echo "  make bench      Run research & strategy benchmark suite"
 	@echo "  make health     Run read-only system health check"
 	@echo "  make test       Run pytest test suite"
 	@echo "  make docker-up  Start containerized dashboard via Docker Compose"

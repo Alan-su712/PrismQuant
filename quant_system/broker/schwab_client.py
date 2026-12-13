@@ -243,25 +243,39 @@ class SchwabClient:
             )
         return out
 
-    def minute_bars(
+    _INTRADAY_FREQ_METHODS: dict[int, str] = {
+        1: "get_price_history_every_minute",
+        5: "get_price_history_every_five_minutes",
+        10: "get_price_history_every_ten_minutes",
+        15: "get_price_history_every_fifteen_minutes",
+        30: "get_price_history_every_thirty_minutes",
+    }
+
+    def intraday_bars(
         self,
         symbol: str,
         start: datetime,
         end: datetime,
         *,
+        frequency_minutes: int = 5,
         need_extended_hours: bool = False,
     ) -> list[Bar]:
+        """读取嘉信官方指定分钟周期（1/5/10/15/30m）历史 K 线。"""
         sym = symbol.strip().upper()
+        freq = int(frequency_minutes)
+        method = self._INTRADAY_FREQ_METHODS.get(freq)
+        if not method:
+            raise BrokerError("invalid_interval", f"不支持的嘉信分钟周期: {freq}m（仅支持 1/5/10/15/30）")
         resp = self._call_client(
-            f"读取 {sym} 分钟线",
-            "get_price_history_every_minute",
+            f"读取 {sym} {freq}m 线",
+            method,
             sym,
             start_datetime=start,
             end_datetime=end,
             need_extended_hours_data=bool(need_extended_hours),
             idempotent=True,
         )
-        payload = self._json(resp, f"读取 {sym} 分钟线")
+        payload = self._json(resp, f"读取 {sym} {freq}m 线")
         if not isinstance(payload, dict):
             return []
         candles = payload.get("candles") or []
@@ -280,6 +294,22 @@ class SchwabClient:
             bars.append(Bar(symbol=sym, timestamp=ts, open=o, high=h, low=l, close=c, volume=v))
         bars.sort(key=lambda b: b.timestamp)
         return bars
+
+    def minute_bars(
+        self,
+        symbol: str,
+        start: datetime,
+        end: datetime,
+        *,
+        need_extended_hours: bool = False,
+    ) -> list[Bar]:
+        return self.intraday_bars(
+            symbol,
+            start,
+            end,
+            frequency_minutes=1,
+            need_extended_hours=need_extended_hours,
+        )
 
     def daily_bars(
         self,
