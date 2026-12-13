@@ -72,17 +72,17 @@ python examples/quickstart_demo.py
 
 ---
 
-## Interface Preview (Lumen OS · v0.30.2)
+## Interface Preview (Lumen OS · v0.31.0)
 
-Sanitized showcase screenshots of **PrismQuant v0.30.2** (zero-config paper-mode demonstration fixtures for visual layout preview only — **not live trading returns**; see the `0/35` falsification ledger below):
+Sanitized showcase screenshots of **PrismQuant v0.31.0** (zero-config paper-mode demonstration fixtures for visual layout preview only — **not live trading returns**; see the `0/35` falsification ledger below):
 
 | 3D Optical Prism Zero-Trust Login Portal (Material You · EN) | Dark Material You · US Equities Overview, Indices & 12-Sector Heatmap (EN) |
 | :---: | :---: |
-| <img src="docs/assets/preview_v020_login_3d_prism.png" alt="PrismQuant v0.30.2 3D Optical Prism Zero-Trust Login Portal" width="100%" /> | <img src="docs/assets/preview_v020_overview_dark_en.png" alt="PrismQuant v0.30.2 Material You US Equities Overview with 12-Sector Heatmap" width="100%" /> |
+| <img src="docs/assets/preview_v020_login_3d_prism.png" alt="PrismQuant v0.31.0 3D Optical Prism Zero-Trust Login Portal" width="100%" /> | <img src="docs/assets/preview_v020_overview_dark_en.png" alt="PrismQuant v0.31.0 Material You US Equities Overview with 12-Sector Heatmap" width="100%" /> |
 | **Standalone 3×2 Full-Symmetry 6-Layer Risk Command Center (`Risk Center` · EN)** | **Research Desk · 12-KPI Matrix & Custom-Date Fast Backtest (`Stage A vs Stage B` · EN)** |
-| <img src="docs/assets/preview_v020_risk_center.png" alt="PrismQuant v0.30.2 Standalone 6-Layer Risk Center" width="100%" /> | <img src="docs/assets/preview_v020_fast_backtest.png" alt="PrismQuant v0.30.2 Two-Stage Fast Backtest and 12-KPI Strip" width="100%" /> |
+| <img src="docs/assets/preview_v020_risk_center.png" alt="PrismQuant v0.31.0 Standalone 6-Layer Risk Center" width="100%" /> | <img src="docs/assets/preview_v020_fast_backtest.png" alt="PrismQuant v0.31.0 Two-Stage Fast Backtest and 12-KPI Strip" width="100%" /> |
 | **Settings · Custom / Third-Party `.py` Strategy Plugins (AST Sandbox · EN)** | **5-Step Interactive Onboarding Wizard · Zero-API Sandbox & CTA Setup (EN)** |
-| <img src="docs/assets/preview_v020_custom_strategy_settings.png" alt="PrismQuant v0.30.2 Custom Python Strategy Plugins with AST Sandbox" width="100%" /> | <img src="docs/assets/preview_v020_onboarding_wizard.png" alt="PrismQuant v0.30.2 5-Step Interactive Onboarding Wizard" width="100%" /> |
+| <img src="docs/assets/preview_v020_custom_strategy_settings.png" alt="PrismQuant v0.31.0 Custom Python Strategy Plugins with AST Sandbox" width="100%" /> | <img src="docs/assets/preview_v020_onboarding_wizard.png" alt="PrismQuant v0.31.0 5-Step Interactive Onboarding Wizard" width="100%" /> |
 
 ---
 
@@ -98,7 +98,7 @@ We explicitly separate what any reader can reproduce offline right now from hist
 | **920+ Regression Suite, Module Contracts & Release Audit** | **YES (CI)** | `pytest tests -q && pquant release-audit --json` | Hermetic cross-platform CI (Ubuntu/Windows × Python 3.11/3.12) |
 | **H1–H35 Historical US Equity & Options Re-Runs (2010–2024)** | **Code: Public / Raw Data: Private** | [**`PrismQuant-H1-H35-Archive`**](https://github.com/Alan-su712/PrismQuant-H1-H35-Archive) · [`docs/research/STRATEGY_LIBRARY.md`](docs/research/STRATEGY_LIBRARY.md) | All 35 strategy/audit scripts & configs are open in the dedicated archive repo; raw PIT price/SEC/options datasets are excluded due to license & size |
 
-> **What We Do NOT Claim**: No guaranteed returns or investment advice; backtests do not predict live PnL; v0.30.2 is **research & paper ready** (live trading stays disabled by default behind multi-layer safety gates); demo data is synthetic and never promoted to live proposals.
+> **What We Do NOT Claim**: No guaranteed returns or investment advice; backtests do not predict live PnL; v0.31.0 is **research & paper ready** (live trading stays disabled by default behind multi-layer safety gates); demo data is synthetic and never promoted to live proposals.
 
 ---
 
@@ -436,13 +436,13 @@ PrismQuant focuses 100% of its engineering effort on open-API, `T+0`, two-sided 
 
 - **Ready for Research & Paper Trading**: PIT anti-lookahead loader, H1–H35 falsification ledger, **Lumen OS 1.5** 6-step research workbench (including 2×6 12-KPI telemetry strip, custom date range & accelerated Stage A vs Stage B Fast Backtest, 4D Factor Diagnostics, and Shadow-to-Live Candidate Queue) + DuckDB L2/L3 warehouse (with geo-resilient Bybit/OKX Funding & OI), dual-market **Pure-Math CTA × Alpha-X v3** paper engines + **Custom / Third-Party `.py` Strategy Plugins (AST security sandbox + anti-lookahead audit)** + CTA starter baseline templates, **8-language** Web/CLI terminals with **Dual UI Design Styles (Android 16 Material You / Classic Aurora Glass)**, 3D optical prism login portal with **anti-tamper seal (`AUTH_TAMPER_LOCKED`) & Authenticator TOTP reset / Factory Reset**, 5-step onboarding wizard, **3×2 full-symmetry 6-Layer Risk Command Center**, Independent Trading Terminal (with Schwab 23H extended-hours live quote merging & 1-Click Fast Live Order), PrismVault zero-trust vault, subprocess plugin sandbox, native MCP Server + **10-client** skill packs (including WorkBuddy, Alibaba Qoder & Kimi Code), Lumen OS interactive CLI (`risk/cta/strategy/agent/book/fast-backtest/auth/academy/wizard`), SQLite WAL audit event indexing, and automated Pytest regression suites.
 - **Live Execution Paths (Experimental, Off by Default)**: All live order routing stays disabled by default. Run paper forward-testing continuously for **30–90 days** (`pquant soak status`), inspect realized slippage and drawdowns, and pass `pquant go-live check` before risking real capital.
-- **Known Boundaries & Honest Venue Verification Tiers (v0.30.2)**: (1) **Tier 1 (Maintainer Live-Verified)**: **Charles Schwab**, **Binance**, and **Bybit** have been directly verified by the maintainer on real accounts. **Tier 2 (Experimental · Mock/Paper Tested Only)**: **OKX**, **IBKR**, and **Polymarket CLOB live routing** implement the official protocols and pass adversarial unit tests, but have **not yet been verified by the maintainer with real live funds** — please validate in paper/tiny size first and report any field/precision differences via GitHub Issues. **Tier 3 (Code-Locked Paper/Read-Only)**: Bitget live unlock stays blocked because withdrawal permissions cannot be verified remotely; Gate.io / KuCoin live entries stay disabled without exchange-side stops; Hyperliquid is read-only; Alpaca / Tradier default to Paper/Sandbox client-level only. (2) Binance read-only private user-data WS and periodic exchange-vs-local position reconciliation are implemented and off by default (never place orders). (3) `deploy/cloud-executor/` ships deployment templates and signed control-plane scaffolding only; no cloud daemon is shipped. (4) Without real DuckDB warehouse data, Lumen OS falls back to synthetic demo data where champion promotion and live proposals are disabled. (5) Workspace plugins under `.prismquant/plugins/` never auto-execute unless `PRISMQUANT_TRUST_USER_PLUGINS=1` is explicitly set; custom `.py` strategies in `runtime/user_strategies/` must pass mandatory AST security & anti-lookahead checks and default to `paper_only`.
+- **Known Boundaries & Honest Venue Verification Tiers (v0.31.0)**: (1) **Tier 1 (Maintainer Live-Verified)**: **Charles Schwab**, **Binance**, and **Bybit** have been directly verified by the maintainer on real accounts. **Tier 2 (Experimental · Mock/Paper Tested Only)**: **OKX**, **IBKR**, and **Polymarket CLOB live routing** implement the official protocols and pass adversarial unit tests, but have **not yet been verified by the maintainer with real live funds** — please validate in paper/tiny size first and report any field/precision differences via GitHub Issues. **Tier 3 (Code-Locked Paper/Read-Only)**: Bitget live unlock stays blocked because withdrawal permissions cannot be verified remotely; Gate.io / KuCoin live entries stay disabled without exchange-side stops; Hyperliquid is read-only; Alpaca / Tradier default to Paper/Sandbox client-level only. (2) Binance read-only private user-data WS and periodic exchange-vs-local position reconciliation are implemented and off by default (never place orders). (3) `deploy/cloud-executor/` ships deployment templates and signed control-plane scaffolding only; no cloud daemon is shipped. (4) Without real DuckDB warehouse data, Lumen OS falls back to synthetic demo data where champion promotion and live proposals are disabled. (5) Workspace plugins under `.prismquant/plugins/` never auto-execute unless `PRISMQUANT_TRUST_USER_PLUGINS=1` is explicitly set; custom `.py` strategies in `runtime/user_strategies/` must pass mandatory AST security & anti-lookahead checks and default to `paper_only`.
 
 ---
 
 ## Documentation
 
-### Core Reading Guides (v0.30.2 · Bilingual EN / ZH-CN)
+### Core Reading Guides (v0.31.0 · Bilingual EN / ZH-CN)
 
 | # | Guide | English | 中文版 | Summary |
 | :-: | :--- | :--- | :--- | :--- |

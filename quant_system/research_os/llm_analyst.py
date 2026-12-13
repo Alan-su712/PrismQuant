@@ -37,9 +37,246 @@ _SYSTEM_PROMPT = """你是一位冷酷无情的量化「红队审讯官」（Red
   "edge_diagnosis": "解读核心预测力（动量 × 经济学正交 Carry 腿 × N_eff 聚类分散）",
   "overfit_and_cost": "审讯累计试验 DSR 膨胀、跨市场盲测存活率、模拟盘对齐漂移与执行层摩擦",
   "regime_advice": "解读 HMM 4 种状态下策略在哪些行情赚钱、震荡期 Carry 如何补血",
-  "next_math_hypotheses": ["组合风控/正交因子/跨市场盲测/执行层省磨损方向的可验证纯数学假设（3条）"]
+  "next_math_hypotheses": ["组合风控/正交因子/跨市场盲测/执行层省磨损方向的可验证纯数学假设（3条）"],
+  "next_experiment_directive": {
+    "label_cn": "下一轮受控挑战者实验名（≤18字）",
+    "rationale_cn": "为何构造该受控组合实验（聚焦降换手/正交Carry/防插针，绝非历史曲线拟合）",
+    "rebalance_mode": "gp_dynamic | qp_static",
+    "trend_response_mode": "man_ahl_bell | tanh",
+    "rebalance_bars": 8,
+    "no_trade_band": 0.04,
+    "mtf_trend_filter": true,
+    "use_elite_factors": true,
+    "w_csmom": 0.35,
+    "w_tsmom": 0.35,
+    "w_orderflow": 0.15,
+    "w_oi_fr": 0.05,
+    "w_carry": 0.18
+  }
 }
 """
+
+_FACTOR_MINING_SYSTEM_PROMPT = """你是一位机构级量化 Alpha 因子研发科学家（只输出严格合法 JSON，绝不输出 Markdown 解释）。
+你的任务是：基于当前市场、周期、HMM 体制和历史已淘汰因子的缺陷，提出 2~3 条具有清晰经济学逻辑（非过拟合）、与现有精英因子低相关的新候选 AST 公式，供下游纯数学 PSI 漂移 + 相关性去重 + 80% 样本内验毒引擎冷酷检验。
+
+严格允许使用的 AST 白名单算子：
+- 时序算子：ts_zscore(x, w), ts_ema(x, w), ts_mean(x, w), ts_std(x, w), ts_ret(x, w), ts_delta(x, w), ts_rank(x, w), ts_recency(x, w)
+- 数学算子：s_log1p(x), clip(x, lo, hi), winsorize(x, k), abs(x) 以及 + - * /
+严格允许使用的特征字段（禁止编造字段名）：
+- close, volume, rv_14, ret_1, vwap_dist, kaufman_er, rsi, orderflow_imbalance, buy_ratio, trade_count, amihud_illiq, np_entropy, funding_pressure, oi_change_z
+（注：美股 tradfi 市场严禁使用 funding_pressure 与 oi_change_z）
+
+必须严格返回合法 JSON 对象：
+{
+  "candidates": [
+    {
+      "id": "llm_alpha_short_slug",
+      "name_cn": "简短中文因子名（≤14字）",
+      "name_en": "Short English Factor Name",
+      "formula": "合法单行 AST 表达式",
+      "rationale_cn": "一句话经济学逻辑（≤32字）",
+      "rationale_en": "One-sentence economic rationale"
+    }
+  ]
+}
+"""
+
+
+def sanitize_llm_experiment_directive(raw: Any) -> dict[str, Any] | None:
+    """对 LLM 输出的下一轮受控实验指令执行硬边界白名单钳制，防止越界参数污染调度器。"""
+    if not isinstance(raw, dict):
+        return None
+    label_cn = str(raw.get("label_cn") or "").strip()[:28]
+    rationale_cn = str(raw.get("rationale_cn") or "").strip()[:120]
+    rebal_mode = str(raw.get("rebalance_mode") or "gp_dynamic").strip().lower()
+    if rebal_mode not in {"qp_static", "gp_dynamic"}:
+        rebal_mode = "gp_dynamic"
+    trend_mode = str(raw.get("trend_response_mode") or "man_ahl_bell").strip().lower()
+    if trend_mode not in {"tanh", "man_ahl_bell"}:
+        trend_mode = "man_ahl_bell"
+
+    def _clamp_f(val: Any, lo: float, hi: float, default: float) -> float:
+        try:
+            f = float(val)
+        except Exception:
+            return default
+        if f != f:  # NaN
+            return default
+        return round(max(lo, min(hi, f)), 4)
+
+    def _clamp_i(val: Any, lo: int, hi: int, default: int) -> int:
+        try:
+            iv = int(round(float(val)))
+        except Exception:
+            return default
+        return max(lo, min(hi, iv))
+
+    w_cs = _clamp_f(raw.get("w_csmom"), 0.05, 0.60, 0.35)
+    w_ts = _clamp_f(raw.get("w_tsmom"), 0.05, 0.60, 0.35)
+    w_of = _clamp_f(raw.get("w_orderflow"), 0.0, 0.45, 0.15)
+    w_oi = _clamp_f(raw.get("w_oi_fr"), 0.0, 0.25, 0.05)
+    w_sum = max(1e-6, w_cs + w_ts + w_of + w_oi)
+    w_cs = round(w_cs / w_sum, 3)
+    w_ts = round(w_ts / w_sum, 3)
+    w_of = round(w_of / w_sum, 3)
+    w_oi = round(max(0.0, 1.0 - w_cs - w_ts - w_of), 3)
+
+    return {
+        "id": f"llm_exp_{hashlib.sha256(json.dumps(raw, sort_keys=True, ensure_ascii=False).encode('utf-8')).hexdigest()[:6]}",
+        "label_cn": label_cn or "LLM 自主受控挑战配方",
+        "label_en": str(raw.get("label_en") or "LLM Directed Experiment").strip()[:36],
+        "rationale_cn": rationale_cn or "由 LLM 审稿官基于上一轮真实归因自动构造的受控挑战实验",
+        "rebalance_mode": rebal_mode,
+        "trend_response_mode": trend_mode,
+        "rebalance_bars": _clamp_i(raw.get("rebalance_bars"), 4, 24, 8),
+        "no_trade_band": _clamp_f(raw.get("no_trade_band"), 0.0, 0.10, 0.04),
+        "top_k": _clamp_i(raw.get("top_k"), 2, 6, 3),
+        "mtf_trend_filter": bool(raw.get("mtf_trend_filter", True)),
+        "recency_gate": bool(raw.get("recency_gate", False)),
+        "use_elite_factors": bool(raw.get("use_elite_factors", True)),
+        "w_csmom": w_cs,
+        "w_tsmom": w_ts,
+        "w_orderflow": w_of,
+        "w_oi_fr": w_oi,
+        "w_carry": _clamp_f(raw.get("w_carry"), 0.0, 0.30, 0.15),
+        "origin": "llm_directed",
+    }
+
+
+def propose_llm_factor_blueprints(
+    *,
+    market: str,
+    interval: str,
+    current_regime: str,
+    existing_formulas: list[str] | None = None,
+    pruned_summary: list[dict[str, Any]] | None = None,
+    max_candidates: int = 3,
+    runtime_config_path: Path | None = None,
+    secrets_path: Path | None = None,
+    use_llm: bool = True,
+    http_post: Any = None,
+    llm_timeout_seconds: float | None = None,
+) -> dict[str, Any]:
+    """真正调用已配置 LLM 提出 2~3 条新 AST 因子蓝图，并立即执行 AST 安全白名单与数值健壮性预检。"""
+    if not use_llm:
+        return {"ok": False, "mode": "disabled", "blueprints": [], "rejected": 0}
+
+    import numpy as np
+
+    from quant_system.research_os.factor_lab import compile_and_eval_factor
+
+    t0 = time.perf_counter()
+    try:
+        cfg = load_runtime_config(runtime_config_path) if runtime_config_path else load_runtime_config()
+        eff_timeout = (
+            float(llm_timeout_seconds)
+            if llm_timeout_seconds is not None and float(llm_timeout_seconds) > 0
+            else min(float(getattr(cfg, "llm_timeout_seconds", 18.0) or 18.0), 18.0)
+        )
+        is_tradfi = str(market or "").lower().startswith("tradfi")
+        ctx_payload = {
+            "market": market,
+            "interval": interval,
+            "current_hmm_regime": current_regime,
+            "forbid_crypto_deriv_fields": is_tradfi,
+            "existing_formulas": [str(f) for f in (existing_formulas or [])[:12]],
+            "recent_pruned_or_weak": (pruned_summary or [])[:6],
+            "target_count": max(1, min(4, int(max_candidates))),
+        }
+        user_prompt = "请基于以下研究上下文生成新的经济学假设 AST 因子公式（JSON）：\n" + json.dumps(ctx_payload, ensure_ascii=False)
+        res = call_chat_completion(
+            messages=[
+                {"role": "system", "content": _FACTOR_MINING_SYSTEM_PROMPT},
+                {"role": "user", "content": user_prompt},
+            ],
+            cfg=cfg,
+            secrets_path=secrets_path,
+            max_tokens=560,
+            temperature=0.45,
+            timeout_seconds=eff_timeout,
+            http_post=http_post,
+        )
+        parsed = res.get("parsed")
+        raw_cands = parsed.get("candidates") if isinstance(parsed, dict) else (parsed if isinstance(parsed, list) else [])
+        if not isinstance(raw_cands, list):
+            raw_cands = []
+
+        # 构造轻量 48-bar 确定性探针验证 AST 语法合法、无非法算子、输出有限数值
+        rng = np.random.default_rng(2026)
+        n_probe = 48
+        px = 100.0 * np.exp(np.cumsum(rng.normal(0.0, 0.01, size=n_probe)))
+        probe_fields: dict[str, np.ndarray] = {
+            "close": px,
+            "volume": rng.uniform(500.0, 5000.0, size=n_probe),
+            "rv_14": rng.uniform(0.005, 0.025, size=n_probe),
+            "ret_1": np.diff(px, prepend=px[0]) / np.maximum(px, 1e-6),
+            "vwap_dist": rng.normal(0.0, 0.01, size=n_probe),
+            "kaufman_er": rng.uniform(0.1, 0.9, size=n_probe),
+            "rsi": rng.uniform(25.0, 75.0, size=n_probe),
+            "orderflow_imbalance": rng.normal(0.0, 0.3, size=n_probe),
+            "buy_ratio": rng.uniform(0.35, 0.65, size=n_probe),
+            "trade_count": rng.uniform(50.0, 800.0, size=n_probe),
+            "amihud_illiq": rng.uniform(0.01, 0.5, size=n_probe),
+            "np_entropy": rng.uniform(0.2, 1.5, size=n_probe),
+            "funding_pressure": np.zeros(n_probe) if is_tradfi else rng.normal(0.0, 1.0, size=n_probe),
+            "oi_change_z": np.zeros(n_probe) if is_tradfi else rng.normal(0.0, 1.0, size=n_probe),
+        }
+
+        existing_set = {str(x).strip() for x in (existing_formulas or [])}
+        accepted: list[dict[str, Any]] = []
+        rejected = 0
+        for idx, item in enumerate(raw_cands):
+            if len(accepted) >= max(1, min(4, int(max_candidates))):
+                break
+            if not isinstance(item, dict):
+                rejected += 1
+                continue
+            formula = str(item.get("formula") or "").strip()
+            if not formula or len(formula) > 180 or formula in existing_set:
+                rejected += 1
+                continue
+            if is_tradfi and ("funding_pressure" in formula or "oi_change_z" in formula):
+                rejected += 1
+                continue
+            try:
+                vals = compile_and_eval_factor(formula, probe_fields)
+                if vals.size != n_probe or not bool(np.any(np.isfinite(vals))) or float(np.nanstd(vals)) <= 1e-12:
+                    rejected += 1
+                    continue
+            except Exception:  # noqa: BLE001
+                rejected += 1
+                continue
+
+            existing_set.add(formula)
+            slug = hashlib.sha256(formula.encode("utf-8")).hexdigest()[:6]
+            accepted.append({
+                "id": f"llm_gen_{slug}",
+                "name_cn": str(item.get("name_cn") or f"LLM假设因子#{idx + 1}").strip()[:24],
+                "name_en": str(item.get("name_en") or f"LLM Alpha #{idx + 1}").strip()[:36],
+                "formula": formula,
+                "rationale_cn": str(item.get("rationale_cn") or "LLM 基于体制与历史失败教训现造的 AST 候选假设").strip()[:100],
+                "rationale_en": str(item.get("rationale_en") or "LLM-synthesized AST alpha hypothesis").strip()[:120],
+                "origin": "llm_generated",
+            })
+
+        return {
+            "ok": bool(accepted),
+            "mode": "llm",
+            "provider": str(res.get("provider") or ""),
+            "model": str(res.get("model") or ""),
+            "elapsed_ms": int(round((time.perf_counter() - t0) * 1000)),
+            "blueprints": accepted,
+            "rejected": rejected,
+        }
+    except Exception as err:  # noqa: BLE001
+        return {
+            "ok": False,
+            "mode": "fallback_static",
+            "reason": f"{type(err).__name__}: {err}",
+            "elapsed_ms": int(round((time.perf_counter() - t0) * 1000)),
+            "blueprints": [],
+            "rejected": 0,
+        }
 
 
 def _build_red_team_interrogation(snapshot: dict[str, Any]) -> dict[str, Any]:
@@ -451,13 +688,14 @@ def diagnose_research_snapshot(
                     "prompt_sha256": prompt_sha256,
                     "response_sha256": response_sha256,
                 }
+                next_directive = sanitize_llm_experiment_directive(parsed.get("next_experiment_directive"))
                 return {
                     "ok": True,
                     "mode": "llm",
                     "provider": str(res.get("provider") or ""),
                     "model": str(res.get("model") or ""),
                     "elapsed_ms": int(round((time.perf_counter() - t0) * 1000)),
-                    "readonly_guard": "LLM 仅做只读红队审讯与脏活副驾驶，绝不微调参数、绝不替代数学下买卖单",
+                    "readonly_guard": "LLM 仅做只读红队审讯与受控科研假设副驾驶，绝不替代数学下买卖单",
                     "audit_governance": gov,
                     "report": {
                         "grade": final_grade,
@@ -467,6 +705,7 @@ def diagnose_research_snapshot(
                         "overfit_and_cost": str(parsed.get("overfit_and_cost") or ""),
                         "regime_advice": str(parsed.get("regime_advice") or ""),
                         "next_math_hypotheses": [str(x) for x in hyps[:4] if str(x).strip()],
+                        "next_experiment_directive": next_directive,
                         "red_team_interrogation": red_team["items"],
                         "audit_governance": gov,
                     },

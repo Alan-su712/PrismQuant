@@ -281,6 +281,8 @@ def handle_research_os_post(handler: Any, srv: Any, path: str, body: dict[str, A
                 funding_annual_bps=float(body.get("funding_annual_bps") or 900.0),
                 max_dd_halt_pct=float(body.get("max_dd_halt_pct") or 15.0),
                 oos_ratio=float(body.get("oos_ratio") or 0.20),
+                rebalance_mode=str(body.get("rebalance_mode") or "qp_static"),
+                trend_response_mode=str(body.get("trend_response_mode") or "tanh"),
                 warehouse_path=wh_path,
             )
             handler._send_json(res, 200 if res.get("ok") else 400)

@@ -20,15 +20,17 @@
 
   const _ROS = {
     initialized: false,
+    userSelectedMarket: false,
+    lastInitDomain: '',
     step: 'cross_sectional', // cross_sectional | features | factor | simulation | regime | cta
     market: 'crypto',
     symbol: 'BTCUSDT',
-    interval: '15m',
-    limit: 1500,
-    formula: 'ts_zscore(ts_ema(orderflow_imbalance, 6), 20)',
-    forwardHorizon: 4,
-    rollingWindow: 40,
-    csFactorId: 'csmom_vol_adj',
+    interval: '1h',
+    limit: 6000,
+    formula: 'clip(ts_ret(close, 12) / (rv_14 + 0.0005), -4.0, 4.0)',
+    forwardHorizon: 8,
+    rollingWindow: 48,
+    csFactorId: 'residual_momentum',
     csHorizon: 8,
     overview: null,
     warehouse: null,
@@ -436,6 +438,7 @@
       { value: 'crypto_broad', label: _L('加密货币 36合约宽基池 (容量红利)', 'Crypto 36-Perp Broad (Capacity)') },
     ], _ROS.market, (val) => {
       _ROS.market = (val === 'tradfi' || val === 'tradfi_50' || val === 'crypto_broad') ? val : 'crypto';
+      _ROS.userSelectedMarket = true;
       _ROS.symbol = _isCryptoMkt(_ROS.market) ? 'BTCUSDT' : 'SPY';
       _syncControls();
       rosRunActiveStep();
@@ -446,21 +449,21 @@
     pqSelectInit('pqRosInterval', [
       { value: '5m', label: '5m' },
       { value: '15m', label: '15m' },
-      { value: '1h', label: '1h' },
+      { value: '1h', label: _L('1h (中低频推荐)', '1h (Mid-Low Freq Rec)') },
       { value: '4h', label: '4h' },
       { value: '1d', label: '1D' },
     ], _ROS.interval, (val) => {
-      _ROS.interval = val || '15m';
+      _ROS.interval = val || '1h';
       rosRunActiveStep();
     });
 
     pqSelectInit('pqRosLimit', [
       { value: '500', label: _L('500 根 (快速预览)', '500 Bars (Quick)') },
-      { value: '1500', label: _L('1,500 根 (推荐训练)', '1,500 Bars (Rec)') },
+      { value: '1500', label: _L('1,500 根 (短期观察)', '1,500 Bars (Short)') },
       { value: '3000', label: _L('3,000 根 (深度跨周)', '3,000 Bars (Deep)') },
-      { value: '6000', label: _L('6,000 根 (跨月全量)', '6,000 Bars (Full)') },
+      { value: '6000', label: _L('6,000 根 (全量推荐)', '6,000 Bars (Full Rec)') },
     ], String(_ROS.limit), (val) => {
-      _ROS.limit = Number(val) || 1500;
+      _ROS.limit = Number(val) || 6000;
       rosRunActiveStep();
     });
 
@@ -2689,6 +2692,10 @@
       return `<button type="button" class="ros-sim-seg-btn${act}" onclick="rosSetSimDatePreset('${p.id}')">${_esc(_L(p.cn, p.en))}</button>`;
     }).join('');
 
+    const calSvg = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="4"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>';
+    const sTxt = _ROS.simStartDate || _L('仓内最早', 'Earliest');
+    const eTxt = _ROS.simEndDate || _L('仓内最新', 'Latest');
+
     bar.innerHTML =
       `<div class="ros-sim-date-row">` +
         `<div class="ros-sim-date-left">` +
@@ -2700,16 +2707,255 @@
         `</div>` +
         `<div class="ros-sim-seg-group">${presetBtns}</div>` +
         `<div class="ros-sim-date-inputs">` +
-          `<label class="ros-sim-date-pill">` +
-            `<span>${_esc(_L('起', 'From'))}</span>` +
-            `<input id="rosSimStartDate" type="date" value="${_esc(_ROS.simStartDate || '')}" ${minD ? `min="${_esc(minD)}"` : ''} ${maxD ? `max="${_esc(maxD)}"` : ''} onchange="rosOnSimDateInput()">` +
-          `</label>` +
-          `<label class="ros-sim-date-pill">` +
-            `<span>${_esc(_L('止', 'To'))}</span>` +
-            `<input id="rosSimEndDate" type="date" value="${_esc(_ROS.simEndDate || '')}" ${minD ? `min="${_esc(minD)}"` : ''} ${maxD ? `max="${_esc(maxD)}"` : ''} onchange="rosOnSimDateInput()">` +
-          `</label>` +
+          `<input id="rosSimStartDate" type="hidden" value="${_esc(_ROS.simStartDate || '')}">` +
+          `<input id="rosSimEndDate" type="hidden" value="${_esc(_ROS.simEndDate || '')}">` +
+          `<button type="button" id="btnRosSimStartDate" class="ros-sim-date-pill ros-sim-date-btn${_ROS.simStartDate ? ' has-val' : ''}" onclick="rosOpenSimDatePicker('start', this)">` +
+            `<span class="ros-dp-lbl">${_esc(_L('起', 'From'))}</span>` +
+            `<b class="ros-dp-val">${_esc(sTxt)}</b>` +
+            `<span class="ros-dp-ico">${calSvg}</span>` +
+          `</button>` +
+          `<button type="button" id="btnRosSimEndDate" class="ros-sim-date-pill ros-sim-date-btn${_ROS.simEndDate ? ' has-val' : ''}" onclick="rosOpenSimDatePicker('end', this)">` +
+            `<span class="ros-dp-lbl">${_esc(_L('止', 'To'))}</span>` +
+            `<b class="ros-dp-val">${_esc(eTxt)}</b>` +
+            `<span class="ros-dp-ico">${calSvg}</span>` +
+          `</button>` +
         `</div>` +
       `</div>`;
+  }
+
+  /* ==================== 自研液态毛玻璃大圆角日期选择器 (零原生 input[type=date]) ==================== */
+  const _DP = {
+    open: false,
+    field: 'start', // 'start' | 'end'
+    anchor: null,
+    viewYear: 2026,
+    viewMonth: 11, // 0..11
+    mode: 'day', // 'day' | 'year'
+    el: null,
+  };
+
+  function _dpFmtYmd(y, m0, d) {
+    return `${y}-${String(m0 + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+  }
+
+  function _dpParseYmd(str) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(str || '').trim());
+    if (!m) return null;
+    return { y: Number(m[1]), m0: Number(m[2]) - 1, d: Number(m[3]) };
+  }
+
+  function _dpEnsureEl() {
+    if (_DP.el && document.body.contains(_DP.el)) return _DP.el;
+    const pop = document.createElement('div');
+    pop.id = 'pqRosDatePickerPop';
+    pop.className = 'pq-dp-pop';
+    pop.setAttribute('role', 'dialog');
+    pop.setAttribute('aria-label', _L('选择日期', 'Select Date'));
+    pop.addEventListener('mousedown', (ev) => ev.stopPropagation());
+    document.body.appendChild(pop);
+    _DP.el = pop;
+    return pop;
+  }
+
+  function _dpPosition() {
+    if (!_DP.el || !_DP.anchor) return;
+    const rect = _DP.anchor.getBoundingClientRect();
+    const popW = 304;
+    const popH = 352;
+    let left = rect.left + (rect.width - popW) / 2;
+    if (left + popW > window.innerWidth - 12) left = window.innerWidth - popW - 12;
+    if (left < 12) left = 12;
+    let top = rect.bottom + 10;
+    if (top + popH > window.innerHeight - 12 && rect.top - popH - 10 > 12) {
+      top = rect.top - popH - 10;
+    }
+    _DP.el.style.left = `${Math.round(left)}px`;
+    _DP.el.style.top = `${Math.round(top)}px`;
+  }
+
+  function _dpRender() {
+    if (!_DP.open) return;
+    const pop = _dpEnsureEl();
+    const avail = _ROS.simAvailRange || {};
+    const minD = String(avail.min_date || '');
+    const maxD = String(avail.max_date || '');
+    const startD = String(_ROS.simStartDate || '');
+    const endD = String(_ROS.simEndDate || '');
+    const activeVal = _DP.field === 'start' ? startD : endD;
+    const y = _DP.viewYear;
+    const m0 = _DP.viewMonth;
+    const monthTitle = _L(`${y}年 ${m0 + 1}月`, `${y} · ${['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][m0]}`);
+    const fieldBadge = _DP.field === 'start' ? _L('选择开始日期', 'Start Date') : _L('选择结束日期', 'End Date');
+
+    let bodyHtml = '';
+    if (_DP.mode === 'year') {
+      const minY = minD ? Number(minD.slice(0, 4)) : y - 5;
+      const maxY = maxD ? Number(maxD.slice(0, 4)) : y + 1;
+      const y0 = Math.min(minY, y - 4);
+      const y1 = Math.max(maxY, y + 1);
+      const yrs = [];
+      for (let yy = y1; yy >= y0; yy--) {
+        const isSel = yy === y;
+        const outOfRange = (minD && yy < Number(minD.slice(0, 4))) || (maxD && yy > Number(maxD.slice(0, 4)));
+        yrs.push(
+          `<button type="button" class="pq-dp-yr${isSel ? ' is-sel' : ''}${outOfRange ? ' is-out' : ''}" onclick="rosDpPickYear(${yy})">${yy}</button>`
+        );
+      }
+      const mos = [];
+      for (let mm = 0; mm < 12; mm++) {
+        mos.push(
+          `<button type="button" class="pq-dp-mo${mm === m0 ? ' is-sel' : ''}" onclick="rosDpPickMonth(${mm})">${_L(`${mm + 1}月`, ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][mm])}</button>`
+        );
+      }
+      bodyHtml =
+        `<div class="pq-dp-ym-sec"><div class="pq-dp-ym-lbl">${_esc(_L('选择年份', 'Year'))}</div><div class="pq-dp-yr-grid">${yrs.join('')}</div></div>` +
+        `<div class="pq-dp-ym-sec"><div class="pq-dp-ym-lbl">${_esc(_L('选择月份', 'Month'))}</div><div class="pq-dp-mo-grid">${mos.join('')}</div></div>`;
+    } else {
+      const wdays = _L('一,二,三,四,五,六,日', 'Mo,Tu,We,Th,Fr,Sa,Su').split(',');
+      const firstDow = (new Date(Date.UTC(y, m0, 1)).getUTCDay() + 6) % 7; // 0=Mon..6=Sun
+      const daysInCur = new Date(Date.UTC(y, m0 + 1, 0)).getUTCDate();
+      const daysInPrev = new Date(Date.UTC(y, m0, 0)).getUTCDate();
+      const cells = [];
+      for (let i = firstDow - 1; i >= 0; i--) {
+        const dNum = daysInPrev - i;
+        cells.push(`<span class="pq-dp-day is-other">${dNum}</span>`);
+      }
+      for (let d = 1; d <= daysInCur; d++) {
+        const ymd = _dpFmtYmd(y, m0, d);
+        const disabled = Boolean((minD && ymd < minD) || (maxD && ymd > maxD));
+        const isStart = Boolean(startD && ymd === startD);
+        const isEnd = Boolean(endD && ymd === endD);
+        const isCur = Boolean(activeVal && ymd === activeVal);
+        const inRange = Boolean(startD && endD && ymd > startD && ymd < endD);
+        const cls = [
+          'pq-dp-day',
+          disabled ? 'is-disabled' : '',
+          (isStart || isEnd || isCur) ? 'is-selected' : '',
+          inRange ? 'is-inrange' : '',
+        ].filter(Boolean).join(' ');
+        cells.push(
+          disabled
+            ? `<span class="${cls}">${d}</span>`
+            : `<button type="button" class="${cls}" onclick="rosDpSelectDay('${ymd}')">${d}</button>`
+        );
+      }
+      const rem = (7 - (cells.length % 7)) % 7;
+      for (let k = 1; k <= rem; k++) {
+        cells.push(`<span class="pq-dp-day is-other">${k}</span>`);
+      }
+      bodyHtml =
+        `<div class="pq-dp-wdays">${wdays.map((w) => `<span>${_esc(w)}</span>`).join('')}</div>` +
+        `<div class="pq-dp-grid">${cells.join('')}</div>`;
+    }
+
+    pop.innerHTML =
+      `<div class="pq-dp-top">` +
+        `<span class="pq-dp-badge">${_esc(fieldBadge)}</span>` +
+        (minD && maxD ? `<span class="pq-dp-avail">${_esc(minD)} ~ ${maxD}</span>` : '') +
+      `</div>` +
+      `<div class="pq-dp-nav">` +
+        `<button type="button" class="pq-dp-nav-btn" title="${_esc(_L('上一年', 'Prev Year'))}" onclick="rosDpShiftMonth(-12)">«</button>` +
+        `<button type="button" class="pq-dp-nav-btn" title="${_esc(_L('上一月', 'Prev Month'))}" onclick="rosDpShiftMonth(-1)">‹</button>` +
+        `<button type="button" class="pq-dp-title-btn" onclick="rosDpToggleYearMode()">${_esc(monthTitle)} <span class="pq-dp-caret">${_DP.mode === 'year' ? '▴' : '▾'}</span></button>` +
+        `<button type="button" class="pq-dp-nav-btn" title="${_esc(_L('下一月', 'Next Month'))}" onclick="rosDpShiftMonth(1)">›</button>` +
+        `<button type="button" class="pq-dp-nav-btn" title="${_esc(_L('下一年', 'Next Year'))}" onclick="rosDpShiftMonth(12)">»</button>` +
+      `</div>` +
+      bodyHtml +
+      `<div class="pq-dp-foot">` +
+        (minD ? `<button type="button" class="pq-dp-quick" onclick="rosDpSelectDay('${_esc(minD)}')">${_esc(_L('仓内最早', 'Earliest'))}</button>` : '') +
+        (maxD ? `<button type="button" class="pq-dp-quick" onclick="rosDpSelectDay('${_esc(maxD)}')">${_esc(_L('仓内最新', 'Latest'))}</button>` : '') +
+        `<button type="button" class="pq-dp-quick is-clear" onclick="rosDpClearField()">${_esc(_L('清空', 'Clear'))}</button>` +
+      `</div>`;
+    _dpPosition();
+  }
+
+  window.rosOpenSimDatePicker = function rosOpenSimDatePicker(field, anchorEl) {
+    if (_DP.open && _DP.field === field) {
+      window.rosCloseSimDatePicker();
+      return;
+    }
+    _DP.open = true;
+    _DP.field = field === 'end' ? 'end' : 'start';
+    _DP.anchor = anchorEl || document.getElementById(field === 'end' ? 'btnRosSimEndDate' : 'btnRosSimStartDate');
+    _DP.mode = 'day';
+    const avail = _ROS.simAvailRange || {};
+    const seedStr = (_DP.field === 'start' ? _ROS.simStartDate : _ROS.simEndDate)
+      || (_DP.field === 'start' ? avail.min_date : avail.max_date)
+      || new Date().toISOString().slice(0, 10);
+    const parsed = _dpParseYmd(seedStr);
+    if (parsed) {
+      _DP.viewYear = parsed.y;
+      _DP.viewMonth = parsed.m0;
+    }
+    const pop = _dpEnsureEl();
+    pop.classList.add('is-open');
+    _dpRender();
+  };
+
+  window.rosCloseSimDatePicker = function rosCloseSimDatePicker() {
+    _DP.open = false;
+    if (_DP.el) _DP.el.classList.remove('is-open');
+  };
+
+  window.rosDpShiftMonth = function rosDpShiftMonth(delta) {
+    const dt = new Date(Date.UTC(_DP.viewYear, _DP.viewMonth + Number(delta || 0), 1));
+    _DP.viewYear = dt.getUTCFullYear();
+    _DP.viewMonth = dt.getUTCMonth();
+    _dpRender();
+  };
+
+  window.rosDpToggleYearMode = function rosDpToggleYearMode() {
+    _DP.mode = _DP.mode === 'year' ? 'day' : 'year';
+    _dpRender();
+  };
+
+  window.rosDpPickYear = function rosDpPickYear(yy) {
+    _DP.viewYear = Number(yy);
+    _dpRender();
+  };
+
+  window.rosDpPickMonth = function rosDpPickMonth(mm) {
+    _DP.viewMonth = Number(mm);
+    _DP.mode = 'day';
+    _dpRender();
+  };
+
+  window.rosDpSelectDay = function rosDpSelectDay(ymd) {
+    if (_DP.field === 'start') {
+      _ROS.simStartDate = ymd;
+      if (_ROS.simEndDate && _ROS.simEndDate < ymd) _ROS.simEndDate = ymd;
+    } else {
+      _ROS.simEndDate = ymd;
+      if (_ROS.simStartDate && _ROS.simStartDate > ymd) _ROS.simStartDate = ymd;
+    }
+    _ROS.simPresetDays = (_ROS.simStartDate || _ROS.simEndDate) ? 'custom' : 'all';
+    window.rosCloseSimDatePicker();
+    _ensureSimDateRangeBar();
+    rosRunSimulation();
+  };
+
+  window.rosDpClearField = function rosDpClearField() {
+    if (_DP.field === 'start') _ROS.simStartDate = '';
+    else _ROS.simEndDate = '';
+    _ROS.simPresetDays = (_ROS.simStartDate || _ROS.simEndDate) ? 'custom' : 'all';
+    window.rosCloseSimDatePicker();
+    _ensureSimDateRangeBar();
+    rosRunSimulation();
+  };
+
+  if (typeof document !== 'undefined') {
+    document.addEventListener('mousedown', (ev) => {
+      if (!_DP.open) return;
+      const t = ev.target;
+      if (t && (_DP.el && _DP.el.contains(t))) return;
+      if (t && t.closest && t.closest('.ros-sim-date-btn')) return;
+      window.rosCloseSimDatePicker();
+    });
+    document.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Escape' && _DP.open) window.rosCloseSimDatePicker();
+    });
+    window.addEventListener('resize', () => { if (_DP.open) _dpPosition(); });
+    window.addEventListener('scroll', () => { if (_DP.open) _dpPosition(); }, true);
   }
 
   /* ==================== 渲染器 5：Stage A Fast Backtest vs Stage B High-Fidelity Simulation ==================== */
@@ -2989,16 +3235,37 @@
       `Top-3 Cross-Sectional Leaders: ${topLeader} · Strict 80% IS / 20% blind OOS split. Prioritize factors with positive OOS IC and robust t-stat into Fast Backtest.`
     ));
     if (sumEl) {
+      const gp = s.gp_comparison || null;
+      const grossTxt = s.ls_gross_total_ret_pct != null
+        ? ` (${_L('毛', 'Gross')} ${s.ls_gross_total_ret_pct >= 0 ? '+' : ''}${_fmtNum(s.ls_gross_total_ret_pct, 2)}%)`
+        : '';
       const cells = [
         { k: _L('标的池 × 对齐深度', 'Universe × Aligned Bars'), v: `${data.universe_size} ${_L('标的', 'assets')} × ${data.aligned_bars} ${_L('根', 'bars')}`, cls: '' },
         { k: _L('80% 样本内 CS-RankIC', '80% IS CS-RankIC'), v: `${s.is_mean_ic >= 0 ? '+' : ''}${_fmtNum(s.is_mean_ic, 4)} (IR ${_fmtNum(s.is_icir, 2)})`, cls: Math.abs(s.is_mean_ic) >= 0.025 ? 'pos' : '' },
         { k: _L('20% 盲测 OOS CS-RankIC', '20% OOS CS-RankIC'), v: `${s.oos_mean_ic >= 0 ? '+' : ''}${_fmtNum(s.oos_mean_ic, 4)} (IR ${_fmtNum(s.oos_icir, 2)})`, cls: Math.abs(s.oos_mean_ic) >= 0.025 ? 'pos' : 'neg' },
-        { k: _L('盲测 t-stat / 胜率', 'OOS t-stat / Win Rate'), v: `t=${_fmtNum(s.oos_t_stat, 2)} · ${_fmtNum(s.oos_pos_rate_pct, 1)}%`, cls: Math.abs(s.oos_t_stat) >= 1.8 ? 'pos' : '' },
-        { k: _L('市场中性多空 (Q5-Q1)', 'Market-Neutral L/S (Q5-Q1)'), v: `${s.ls_total_ret_pct >= 0 ? '+' : ''}${_fmtNum(s.ls_total_ret_pct, 2)}%`, cls: s.ls_total_ret_pct >= 0 ? 'pos' : 'neg' },
+        { k: _L('盲测 t-stat (HAC) / 胜率', 'OOS t-stat (HAC) / Win'), v: `t=${_fmtNum(s.oos_t_stat, 2)} · ${_fmtNum(s.oos_pos_rate_pct, 1)}%`, cls: Math.abs(s.oos_t_stat) >= 1.8 ? 'pos' : '' },
+        { k: _L('市场中性多空 净/毛收益', 'L/S Net / Gross Ret'), v: `${s.ls_total_ret_pct >= 0 ? '+' : ''}${_fmtNum(s.ls_total_ret_pct, 2)}%${grossTxt}`, cls: s.ls_total_ret_pct >= 0 ? 'pos' : 'neg' },
+        { k: _L('纯多头 Top 超额 / 均换手', 'Long-Only Excess / Turn'), v: `${Number(s.long_only_top_excess_ret_pct || 0) >= 0 ? '+' : ''}${_fmtNum(s.long_only_top_excess_ret_pct || 0, 2)}% · ${_fmtNum((s.ls_avg_turnover || 0) * 100, 1)}%`, cls: Number(s.long_only_top_excess_ret_pct || 0) >= 0 ? 'pos' : 'neg' },
         { k: _L('截面选强+TSMOM CTA', 'CS Top + TSMOM CTA'), v: `${s.cta_top_total_ret_pct >= 0 ? '+' : ''}${_fmtNum(s.cta_top_total_ret_pct, 2)}%`, cls: s.cta_top_total_ret_pct >= 0 ? 'pos' : 'neg' },
-        { k: _L('多空夏普 (80% 研发)', 'L/S Sharpe (80% IS)'), v: _fmtNum(s.ls_sharpe_is, 2), cls: s.ls_sharpe_is > 0 ? 'pos' : 'neg' },
-        { k: _L('多空夏普 (20% 盲测)', 'L/S Sharpe (20% OOS)'), v: _fmtNum(s.ls_sharpe_oos, 2), cls: s.ls_sharpe_oos > 0 ? 'pos' : 'neg' },
+        { k: _L('多空夏普 (IS / OOS)', 'L/S Sharpe (IS / OOS)'), v: `${_fmtNum(s.ls_sharpe_is, 2)} / ${_fmtNum(s.ls_sharpe_oos, 2)}`, cls: s.ls_sharpe_oos > 0 ? 'pos' : 'neg' },
       ];
+      if (gp) {
+        cells.push({
+          k: _L('GP-2013 动态降换手对照', 'GP-2013 Dynamic Rebal'),
+          v: `${_L('换手', 'Turn')} -${_fmtNum(gp.turnover_reduction_pct, 1)}% · ${_L('净增', 'Net')} ${gp.net_ret_delta_pct >= 0 ? '+' : ''}${_fmtNum(gp.net_ret_delta_pct, 2)}% (α=${_fmtNum(gp.gp_alpha, 2)})`,
+          cls: gp.net_ret_delta_pct >= 0 ? 'pos' : '',
+        });
+      }
+      if (s.oi_covariate_shift_guarded || s.asset_group_neutralized) {
+        const flags = [];
+        if (s.oi_covariate_shift_guarded) flags.push(_L(`OI 漂移护盾(IS ${_fmtNum(s.is_oi_coverage_pct, 0)}%)`, `OI Shift Guard`));
+        if (s.asset_group_neutralized) flags.push(_L('ETF/个股分层中性', 'ETF/Eq Neutral'));
+        cells.push({
+          k: _L('样本内防偏置护栏', 'IS Integrity Guards'),
+          v: flags.join(' · '),
+          cls: 'pos',
+        });
+      }
       sumEl.innerHTML = cells.map((c) => `<div class="ros-metric-cell"><span>${_esc(c.k)}</span><b class="${c.cls}">${_esc(c.v)}</b></div>`).join('');
     }
     if (hintEl) {
@@ -3595,16 +3862,48 @@
 
   /* ==================== 全局公开交互函数（满足静态链接器检测） ==================== */
   window.initResearchOs = async function initResearchOs(context) {
+    const reqDomain = (context && context.market)
+      ? (_isTradfiMkt(context.market) ? 'tradfi' : 'crypto')
+      : '';
+    const domainChanged = Boolean(reqDomain && _ROS.lastInitDomain && reqDomain !== _ROS.lastInitDomain);
+    let stateMutated = false;
+
     if (context && context.market) {
-      const nextMkt = context.market === 'tradfi' ? 'tradfi' : 'crypto';
-      _ROS.market = nextMkt;
-      if (!context.symbol) {
-        if (nextMkt === 'tradfi' && /USDT$/i.test(_ROS.symbol)) _ROS.symbol = 'SPY';
-        else if (nextMkt === 'crypto' && !/USDT$/i.test(_ROS.symbol)) _ROS.symbol = 'BTCUSDT';
+      const explicitPool = context.market === 'tradfi_50' || context.market === 'crypto_broad';
+      const sameFamily = (reqDomain === 'tradfi' && _isTradfiMkt(_ROS.market))
+        || (reqDomain === 'crypto' && _isCryptoMkt(_ROS.market));
+      // 严禁被全局 3s 状态轮询的 initResearchOs({market:'tradfi'}) 把用户刚切的 tradfi_50 / crypto_broad 弹回 12 标的池！
+      if (!_ROS.initialized || explicitPool || domainChanged || (!sameFamily && !_ROS.userSelectedMarket)) {
+        const nextMkt = explicitPool
+          ? context.market
+          : (reqDomain === 'tradfi'
+            ? (_ROS.market === 'tradfi_50' ? 'tradfi_50' : 'tradfi')
+            : (_ROS.market === 'crypto_broad' ? 'crypto_broad' : 'crypto'));
+        if (_ROS.market !== nextMkt) {
+          _ROS.market = nextMkt;
+          stateMutated = true;
+        }
+        if (domainChanged) _ROS.userSelectedMarket = false;
+        if (!context.symbol) {
+          if (_isTradfiMkt(_ROS.market) && /USDT$/i.test(_ROS.symbol)) _ROS.symbol = 'SPY';
+          else if (_isCryptoMkt(_ROS.market) && !/USDT$/i.test(_ROS.symbol)) _ROS.symbol = 'BTCUSDT';
+        }
       }
+      _ROS.lastInitDomain = reqDomain;
     }
-    if (context && context.symbol) _ROS.symbol = String(context.symbol).toUpperCase();
-    if (context && context.interval) _ROS.interval = String(context.interval);
+    if (context && context.symbol) {
+      const nextSym = String(context.symbol).toUpperCase();
+      if (_ROS.symbol !== nextSym) { _ROS.symbol = nextSym; stateMutated = true; }
+    }
+    if (context && context.interval) {
+      const nextIv = String(context.interval);
+      if (_ROS.interval !== nextIv) { _ROS.interval = nextIv; stateMutated = true; }
+    }
+
+    // 已经初始化且无实际上下文变化（典型场景：全局 3s 状态轮询重入）→ 静默返回，绝不打断用户当前研究台状态
+    if (_ROS.initialized && !stateMutated) {
+      return;
+    }
 
     if (!_ROS.initialized) {
       _ROS.initialized = true;
@@ -3683,9 +3982,13 @@
     const btn = document.getElementById('btnRosSyncWh');
     const warnBtn = document.getElementById('btnRosNakedSync');
     const pill = document.getElementById('rosWarehousePill');
-    const mktLabel = targetMkt === 'crypto'
-      ? _L('加密 12 币真实订单流', 'Crypto 12-Coin Orderflow')
-      : _L('美股 12 龙头高频 BVC + VIX/美债', 'US 12-Leader BVC + VIX/Rates');
+    const mktLabel = targetMkt === 'crypto_broad'
+      ? _L('加密 36 合约宽基池 (容量红利)', 'Crypto 36-Perp Broad Pool')
+      : (targetMkt === 'crypto'
+        ? _L('加密 12 币真实订单流', 'Crypto 12-Coin Orderflow')
+        : (targetMkt === 'tradfi_50'
+          ? _L('美股 50 股机构宽池 (L3)', 'US 50-Stock Institutional Pool')
+          : _L('美股 12 龙头高频 BVC + VIX/美债', 'US 12-Leader BVC + VIX/Rates')));
     if (btn) { btn.disabled = true; btn.textContent = _L('同步中…', 'Syncing…'); }
     if (warnBtn) { warnBtn.disabled = true; warnBtn.textContent = _L(`正在同步 ${mktLabel}…`, `Syncing ${mktLabel}…`); }
     if (pill) { pill.className = 'ros-meta-text is-warn'; pill.textContent = _L(`正在并发同步 ${mktLabel}…`, `Syncing ${mktLabel}…`); }
@@ -3789,6 +4092,8 @@
         mtf_trend_filter: useMtf,
         allow_short: allowShort,
         high_vol_scale: num('rosCtaHvScale', 0.35),
+        rebalance_mode: 'gp_dynamic',
+        trend_response_mode: 'man_ahl_bell',
       });
       _ROS.ctaData = data;
       _setStatusBanner(data.data_meta, data.ok ? '' : data.error);
@@ -4524,7 +4829,15 @@
         const fp = rep.footprint || {};
         const reg = rep.regime || {};
         const gCls = audit.grade === 'PASS' ? 'is-strong' : (audit.grade === 'CAUTION' ? 'is-weak' : 'is-noise');
-        const mktLbl = rep.market === 'tradfi' ? _L('美股 12 龙头', 'US 12 Leaders') : _L('加密 12 币池', 'Crypto 12 Pool');
+        const mktLbl = rep.market === 'tradfi_50'
+          ? _L('美股 50 宽池', 'US 50 Broad')
+          : (rep.market === 'tradfi'
+            ? _L('美股 12 龙头', 'US 12 Leaders')
+            : (rep.market === 'crypto_broad' ? _L('加密 36 合约宽池', 'Crypto 36 Broad') : _L('加密 12 币池', 'Crypto 12 Pool')));
+        const whObj = rep.warehouse || {};
+        const intAudit = whObj.data_integrity_audit || {};
+        const govObj = audit.audit_governance || {};
+        const stageWarns = Array.isArray(rep.stage_warnings) ? rep.stage_warnings : [];
         const propTxt = audit.proposal
           ? _L(`已推提案 ${audit.proposal.proposal_id} (${audit.proposal.symbol})`, `Proposal ${audit.proposal.proposal_id} (${audit.proposal.symbol})`)
           : _L('未触及实盘门禁 · 保持观察', 'Live gate untouched · Observing');
@@ -4596,8 +4909,24 @@
             `</div>` +
           `</div>`;
 
-        const rtBadgesHtml = rtItems.length
+        const govBadges = [];
+        if (whObj.data_snapshot_id) {
+          const splitSus = Array.isArray(intAudit.unadjusted_split_suspects) ? intAudit.unadjusted_split_suspects.length : 0;
+          const intCls = splitSus > 0 ? 'pill-loss' : 'pill-gain';
+          const intTxt = splitSus > 0
+            ? _L(`数据体检：疑似未复权拆股 ${splitSus} 处`, `Data Audit: ${splitSus} Split Suspects`)
+            : _L(`数据仓纯净 · 快照 ${whObj.data_snapshot_id}`, `Data Clean · Snap ${whObj.data_snapshot_id}`);
+          govBadges.push(`<span class="pill ${intCls}" style="font-size:11px;">${_esc(intTxt)}</span>`);
+        }
+        if (govObj.downgraded_by_rule) {
+          govBadges.push(`<span class="pill pill-loss" style="font-size:11px;">${_esc(_L(`规则单调降级锁：${govObj.llm_raw_grade || 'PASS'} → ${govObj.final_grade || audit.grade}`, `Rule Downgrade Lock: ${govObj.llm_raw_grade || 'PASS'} → ${govObj.final_grade || audit.grade}`))}</span>`);
+        }
+        if (stageWarns.length > 0) {
+          govBadges.push(`<span class="pill pill-warn" style="font-size:11px;" title="${_esc(stageWarns.map((w) => `${w.stage}: ${w.message}`).join(' | '))}">${_esc(_L(`阶段告警 ${stageWarns.length} 条`, `${stageWarns.length} Stage Warnings`))}</span>`);
+        }
+        const rtBadgesHtml = (rtItems.length || govBadges.length)
           ? `<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;">` +
+            govBadges.join('') +
             rtItems.map((it) => {
               const stTag = String(it.status || 'WARN').toUpperCase();
               const stCls = stTag === 'PASS' ? 'pill-gain' : (stTag === 'KILL' ? 'pill-loss' : 'pill-warn');

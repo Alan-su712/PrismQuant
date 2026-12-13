@@ -5,6 +5,47 @@ All notable changes to **PrismQuant** are documented in this file.
 
 ---
 
+## [v0.31.0] — 2026-12-13 · `[Top-Journal Quant Kernels & Autonomous LLM Research Loop · 顶刊数学内核 × 真·LLM 自主科研双闭环]` · **Lumen OS 1.5**
+
+> [!NOTE]
+> **Gârleanu & Pedersen (2013) Dynamic Rebalancing + Man AHL (2015) Bell-Curve Response + True Dual-Loop LLM Research + Critical Simulator & UX Fixes / 两大顶级量化论文闭式数学内核落地 + 真·LLM 自主造因子与跨轮受控实验双闭环 + 快速回测永死锁/巨鲸滑点核弹 Bug 根治 + 自研液态毛玻璃日期选择器**：将 *Journal of Finance* 动态降换手最优调仓与 Man AHL 非单调防过热响应函数写入核心引擎；打通 Stage 4 真·LLM 现场生成 AST 候选因子与 Stage 7 实验单反哺下一轮 Stage 6 赛马闭环；彻底根治快速回测 `-12%` 永久死锁、1.5 亿美元巨鲸冲击误算、50 股机构宽池 3 秒弹回与美股 `1h` 假深度告警，并上线自研 22px 液态毛玻璃大圆角日期选择器与影子盘反向衰减哨兵。
+
+### English Highlights (v0.31.0)
+1. **Top-Journal Closed-Form Quant Kernels (M1 & M2)**
+   - **Gârleanu & Pedersen (2013, *Journal of Finance*) Dynamic Optimal Rebalancing** (`gp_rebalancer.py`, `cross_sectional.py`, `cta_engine.py`): Implemented strict 80% IS-only AR(1) factor decay estimation (`estimate_is_ar1_decay`), closed-form optimal trading rate $\alpha = \frac{-1+\sqrt{1+4\kappa}}{2\kappa}$, aim-portfolio decay discounting $w^{\text{aim}} = \frac{1}{1+\phi/a}$, and smooth partial rebalancing (`rebalance_mode="gp_dynamic"`), plus paired same-window `gp_comparison` A/B telemetry.
+   - **Man AHL (Baz et al., 2015) Bell-Curve Anti-Overheat Response** (`cta_engine.py`): Added non-monotonic response $u(z) = z e^{-z^2/4}/0.89$ peaking at $|z|=\sqrt{2}$ and actively de-risking overextended blow-off regimes (`trend_response_mode="man_ahl_bell"`), paired with strictly causal double volatility normalization.
+   - **Real Local Warehouse Verification**: On 182-day Binance 1h perpetuals (4,380 bars), `gp_dynamic` lifted full-period CTA net return from `-4.05%` to `+3.44%`, boosted 20% OOS Sharpe to `+2.99`, cut MaxDD to `4.04%`, and reduced turnover by `56.9%`. On 10-year 54-stock US Schwab daily bars (`tradfi_50 1d`), `GP-2013 + Man AHL` delivered `+42.81%` (`Sharpe +1.04`, `MaxDD 5.52%`).
+2. **True Autonomous Dual-Loop LLM Research Engine**
+   - **Loop ① — Stage 4 Live LLM AST Factor Mining** (`llm_analyst.py`, `ai_central_dispatcher.py`): Added `propose_llm_factor_blueprints()` feeding market, HMM regime, and pruned-factor failure context to the configured LLM to synthesize novel AST factor formulas, enforced by a 48-bar AST sandbox probe (blocking code injection, illegal operators, and crypto derivative fields on US equities) before entering pure-math PSI / correlation / 80% IS falsification.
+   - **Loop ② — Stage 7 → Next-Round Stage 6 Directed Experiments**: Added `sanitize_llm_experiment_directive()` hard-bounds clamping so structured LLM experiment directives queue into `pending_llm_experiment` and compete fairly in the next round's Stage 6 80/20 race under uniform DSR trial accounting. Promoted `gp2013_dynamic_cta` and `gp2013_man_ahl_cta` into `_CTA_RECIPES`.
+3. **Critical Backtest Engine & Research Workbench Fixes**
+   - **Fixed Two-Stage Simulator `-12%` Permanent Deadlock & Whale-Impact Bug** (`two_stage_sim.py`): Replaced the permanent drawdown halt lock with a realistic cooldown-and-reset recovery mechanism; capped simulated retail order notional (`$5k–$25k`) and daily chase slippage, and exposed `total_cost_pct` / `cost_drag_pct` summary telemetry (eliminating the `0.00%` friction display bug).
+   - **Fixed `tradfi_50` / `crypto_broad` 3-Second Snap-Back Bug** (`research_os.js`): Protected user-selected broad pools against 3-second global polling re-entry (`initResearchOs`) and eliminated redundant tab re-runs.
+   - **Fixed Market-Calendar Warehouse Depth Thresholds** (`data_warehouse.py`): Calibrated recommended bar counts by `(market, interval)` (`tradfi: 1h=900, 4h=360, 1d=250`; `crypto: 1h=1500, 4h=500, 1d=300`) so 259-day US 1h datasets no longer trigger false 1,500-bar warnings.
+4. **Liquid Glass Custom Date Picker, Telemetry Surfacing & P2 Hardening (M3 & M4)**
+   - **Custom Material You × Liquid Glass Date Picker** (`research_os.js`, `styles.css`): Replaced native `<input type="date">` with a self-authored 22px frosted-glass calendar popover featuring year/month matrix jump, range highlighting, out-of-warehouse date disabling, and one-click Earliest / Latest / Clear pills.
+   - **Mid-Low Frequency Defaults & Institutional Telemetry**: Upgraded Research OS defaults to `1h · 6,000 bars · residual_momentum · Sharpe-Mom` with `GP-2013 + Man AHL` enabled on CTA; surfaced Gross/Net returns, turnover, GP-2013 delta, OI/ETF guards, `data_snapshot_id` integrity badge, LLM rule-downgrade lock, and `stage_warnings`.
+   - **Shadow Paper Live Alpha Decay Sentinel & DuckDB Resilience** (`shadow_paper_bridge.py`, `data_warehouse.py`, `ai_central_dispatcher.py`): Added `evaluate_live_alpha_decay()` (`DECAY_DEMOTE` auto-blocking live promotion on `>2×` slippage drift, `>8%` drawdown, or sustained negative alpha), modularized `_run_stage1_warehouse`, added `_connect()` retry backoff, and added 9 property/safety tests in `test_paper_quant_kernels.py`.
+
+### 中文核心更新亮点 (v0.31.0)
+1. **两大世界顶刊闭式量化数学内核落地（M1 & M2）**
+   - **Gârleanu & Pedersen (2013, *Journal of Finance*) 动态降换手调仓器**（`gp_rebalancer.py`、`cross_sectional.py`、`cta_engine.py`）：实现严格 80% 样本内 AR(1) 衰减率估计（零 OOS 偷看）、闭式最优交易速率 $\alpha$、多期瞄准点衰减折扣 $w^{\text{aim}}$ 与平滑部分调仓（`rebalance_mode="gp_dynamic"`），并在横截面引擎同步输出同窗配对 `gp_comparison` A/B 对比。
+   - **Man AHL (2015) 钟形防过热响应函数 + 双重因果波动率归一化**（`cta_engine.py`）：实现非单调响应函数 $u(z) = z e^{-z^2/4}/0.89$（$|z|=\sqrt{2}$ 达峰、极端插针过热区主动减仓，`trend_response_mode="man_ahl_bell"`）。
+   - **本机真实数据实测验证**：加密 `1h` 4,380 根纯币安永续 CTA 经 `GP-2013` 后全段净收益由 `-4.05%` 扭亏至 **`+3.44%`**、20% 盲测 OOS 夏普跃升至 **`+2.99`**、MaxDD 压至 **`4.04%`**、换手直降 **56.9%**；10 年 54 股美股纯嘉信宽池（`tradfi_50 1d`）`GP-2013 + Man AHL` 达 **`+42.81%` · 夏普 `+1.04` · MaxDD `5.52%`**。
+2. **真·LLM 大模型调度台「双自主科研闭环」**
+   - **闭环 ① · Stage 4 真·LLM 现场造 AST 候选因子**（`llm_analyst.py`、`ai_central_dispatcher.py`）：新增 `propose_llm_factor_blueprints()`，结合当前市场、HMM 体制与淘汰因子死因现场生成新 AST 公式，经 48-bar 安全探针拦截代码注入/非法算子/美股禁用衍生品字段后送入纯数学 PSI + 相关性去重 + 80% IS 验毒机冷酷筛选。
+   - **闭环 ② · Stage 7 审稿建议反哺下一轮 Stage 6 公平赛马**：新增 `sanitize_llm_experiment_directive()` 硬边界钳制，自动排队至下一轮 `pending_llm_experiment` 参与公平 80/20 赛马与统一 DSR 试错计数，并将 `gp2013_dynamic_cta` 与 `gp2013_man_ahl_cta` 置顶加入原生进化池。
+3. **关键引擎与研究台核弹 Bug 根治**
+   - **修复两阶段快速回测 `-12%` 永久死锁与 1.5 亿美元巨鲸滑点误算**（`two_stage_sim.py`）：改用机构级冷却期重启机制、按真实中小资金单笔规模（`$5k–$25k`）与日线追价封顶核算冲击滑点，并补齐 `total_cost_pct` / `cost_drag_pct` 汇总显示（消灭 `总摩擦成本 0.00%` 显示错位）。
+   - **修复美股 50 股机构宽池 / 加密 36 合约池 3 秒弹回 12 标的池恶性 Bug**（`research_os.js`）：保护同域宽池免被全局 3 秒轮询重入覆盖并消除冗余重跑闪烁。
+   - **修复美股 `1h` 假深度告警**（`data_warehouse.py`）：按市场交易日历与周期分级设定推荐门槛（美股 `1h=900 / 4h=360 / 1d=250`）。
+4. **自研液态毛玻璃大圆角日期选择器、机构级遥测透出与 P2 稳健性加固（M3 & M4）**
+   - **彻底干掉原生直角 `<input type="date">`**（`research_os.js`、`styles.css`）：上线自研 22px 液态毛玻璃日期选择器（年/月胶囊矩阵秒切、区间高亮、仓外日期置灰禁选、一键「仓内最早 / 仓内最新 / 清空」）。
+   - **中低频默认体验与全指标透出**：默认开屏升级为 `1h · 6,000 根 · 残差动量 · 波动率调节动量`，CTA 默认启用 `GP-2013 + Man AHL`；透出毛/净双口径、纯多头超额、GP 降换手对比、OI/ETF 护栏、数据仓纯净度指纹、LLM 规则降级红章与 `stage_warnings`。
+   - **影子盘反向 Alpha 衰减哨兵与底座加固**（`shadow_paper_bridge.py`、`data_warehouse.py`、`ai_central_dispatcher.py`）：新增 `evaluate_live_alpha_decay()`（滑点超 2× / 回撤 > 8% / 持续负收益触发 `DECAY_DEMOTE` 冻结升实盘），抽离 `_run_stage1_warehouse`，补齐 DuckDB `_connect()` 8 次退避重连，并新增 9 项顶刊与闭环测试（`test_paper_quant_kernels.py`）。
+
+---
+
 ## [v0.30.2] — 2026-12-13 · `[Institutional Quant Hardening · 机构级量化数学与风控加固]` · **Lumen OS 1.5**
 
 > [!NOTE]

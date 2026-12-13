@@ -2,13 +2,13 @@
 
 > **English** · [简体中文](ARCHITECTURE_ZH.md)
 >
-> **PrismQuant v0.30.2 · Lumen OS 1.5 · Dual-Domain Physical Isolation · Custom `.py` Strategy Plugins (AST Sandbox) · 6-Layer Risk Command Center · Zero-Bypass 3D Prism Auth · 10-Client Local MCP**
+> **PrismQuant v0.31.0 · Lumen OS 1.5 · Dual-Domain Physical Isolation · Custom `.py` Strategy Plugins (AST Sandbox) · 6-Layer Risk Command Center · Zero-Bypass 3D Prism Auth · 10-Client Local MCP**
 
 ---
 
 ## 1. Executive Overview
 
-**PrismQuant (`v0.30.2`, powered by Lumen OS 1.5)** is a **local-first**, **evidence-first** quantitative research and execution operating system built around **Dual-Domain Physical Isolation**. It strictly decouples **Traditional Finance (TradFi: US equities, ETFs, OPRA options, SEC alternative data)**, **Cryptocurrency Derivatives (Crypto: 24/7 spot & USD-M perpetuals)**, and **Prediction Markets (Polymarket Route A)** across data ingestion, ledger state, math kernels, and fail-closed risk gates.
+**PrismQuant (`v0.31.0`, powered by Lumen OS 1.5)** is a **local-first**, **evidence-first** quantitative research and execution operating system built around **Dual-Domain Physical Isolation**. It strictly decouples **Traditional Finance (TradFi: US equities, ETFs, OPRA options, SEC alternative data)**, **Cryptocurrency Derivatives (Crypto: 24/7 spot & USD-M perpetuals)**, and **Prediction Markets (Polymarket Route A)** across data ingestion, ledger state, math kernels, and fail-closed risk gates.
 
 At the product layer, **Lumen OS 1.5** provides the unified research and control plane:
 - **Six-step Research Workbench** backed by a local DuckDB L2/L3 rich data warehouse, Point-in-Time (PIT) anti-lookahead guards, a 2×6 12-KPI hero diagnostic matrix, a 4-dimensional causal AST factor lab, a strictly causal 4-state HMM filter, a custom-date accelerated two-stage Fast Backtest (`Stage A vs Stage B` with Reality Gap friction waterfall), and a Shadow-Paper-to-Live Candidate queue;
@@ -223,7 +223,7 @@ Enforced in CI via AST structural contracts (`scripts/check_module_contracts.py`
 
 ---
 
-## 8. `v0.12.0` – `v0.30.2` Generational Architecture Upgrades
+## 8. `v0.12.0` – `v0.31.0` Generational Architecture Upgrades
 
 1. **A+B+C Codebase Slimming & Governance**: Audited and slimmed the legacy 180k-LOC repository by removing dead paths and redundant wrappers, tightening strict layer boundaries to **198 governed Python modules, 649 module-level edges, 0 contract violations** (`scripts/check_module_contracts.py`).
 2. **Open Custom / Third-Party `.py` Strategy Plugin Engine (`quant_system/strategy/custom_loader.py`)**:

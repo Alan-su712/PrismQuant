@@ -298,6 +298,42 @@ class ShadowPaperBridge:
         fallback_px = {sym: float(bars[-1]["c"])}
         return target_weights, fallback_px, round(z_now, 3), None
 
+    def evaluate_live_alpha_decay(
+        self,
+        *,
+        max_dd_pct: float,
+        ret_pct: float,
+        realized_slip: float,
+    ) -> dict[str, Any]:
+        """反向衰减哨兵（Live Alpha Decay Monitor）：检测滑点失真/回撤/持续负收益，触发 DECAY_DEMOTE 冻结升实盘。"""
+        step_count = int(self._state.get("step_count", 0))
+        exp_bench = self._state.get("expected_benchmarks") or {}
+        exp_slip = max(1.0, float(exp_bench.get("expected_slippage_bps", 3.0)))
+        has_slip = bool(self._state.get("slippage_samples_bps"))
+        slip_2x_limit = max(6.0, exp_slip * 2.0)
+
+        reasons_cn: list[str] = []
+        reasons_en: list[str] = []
+        if has_slip and realized_slip > slip_2x_limit:
+            reasons_cn.append(f"真实滑点 {realized_slip:.1f}bp 超过回测假设 2× 上限 ({slip_2x_limit:.1f}bp)")
+            reasons_en.append(f"Realized slippage {realized_slip:.1f}bp exceeds 2x backtest assumption ({slip_2x_limit:.1f}bp)")
+        if max_dd_pct > 8.0:
+            reasons_cn.append(f"影跑最大回撤 {max_dd_pct:.2f}% 击穿 8.0% 警戒线")
+            reasons_en.append(f"Shadow max drawdown {max_dd_pct:.2f}% breached 8.0% hard cap")
+        if step_count >= 8 and ret_pct < -4.0:
+            reasons_cn.append(f"连续 {step_count} 步前向累计收益 {ret_pct:+.2f}% < -4.0%，触发 Alpha 衰减降级")
+            reasons_en.append(f"Sustained negative forward return {ret_pct:+.2f}% (< -4.0%) over {step_count} steps")
+
+        decay_alert = bool(reasons_cn)
+        return {
+            "decay_alert": decay_alert,
+            "action": "DECAY_DEMOTE" if decay_alert else "OK",
+            "slippage_2x_limit_bps": round(slip_2x_limit, 2),
+            "realized_slippage_bps": round(realized_slip, 2),
+            "reasons_cn": reasons_cn,
+            "reasons_en": reasons_en,
+        }
+
     def _evaluate_live_promotion_readiness(self, *, equity: float, ret_pct: float, realized_slip: float) -> dict[str, Any]:
         """评估当前影跑策略是否满足代码验毒对齐、滑点一致性与硬回撤红线（禁止将短期影跑当作多周期策略进化证据）。"""
         recipe = self._state.get("recipe")
@@ -318,6 +354,11 @@ class ShadowPaperBridge:
         slip_drift = max(0.0, realized_slip - exp_slip) if self._state.get("slippage_samples_bps") else 0.0
         last_parity = self._state.get("last_parity_audit") if isinstance(self._state.get("last_parity_audit"), dict) else None
         parity_verdict = str((last_parity or {}).get("verdict") or "UNAUDITED")
+        alpha_decay = self.evaluate_live_alpha_decay(
+            max_dd_pct=max_dd_pct,
+            ret_pct=ret_pct,
+            realized_slip=realized_slip,
+        )
 
         min_steps = 5
         max_dd_limit = 8.0
@@ -328,6 +369,7 @@ class ShadowPaperBridge:
             "drawdown_ok": max_dd_pct <= max_dd_limit,
             "slippage_ok": slip_drift <= max_slip_drift,
             "parity_clean": parity_verdict != "POISON_DETECTED_BLOCK",
+            "decay_clean": not bool(alpha_decay["decay_alert"]),
         }
         ready = all(checks.values())
         return {
@@ -340,6 +382,7 @@ class ShadowPaperBridge:
             "max_slippage_drift_bps": max_slip_drift,
             "parity_verdict": parity_verdict,
             "forward_return_pct": round(ret_pct, 2),
+            "alpha_decay": alpha_decay,
             "checks": checks,
             "paper_role_note_cn": "模拟盘专职「代码验毒与滑点逐笔对齐核验」，CTA 统计验证需跨越完整牛熊震荡周期（3~5年），绝不凭短期模拟样本盲目改参",
             "paper_role_note_en": "Paper track serves for backtest parity poison-check & slippage audit (never retune CTA on short paper runs)",
@@ -363,6 +406,9 @@ class ShadowPaperBridge:
                 checks = promo.get("checks") or {}
                 if not checks.get("parity_clean", True):
                     err_msg = f"模拟盘与回测重放逐笔验毒未通过（{promo.get('parity_verdict')}，存在信号漂移或滑点失真风险），已拦截实盘候选包导出"
+                elif not checks.get("decay_clean", True):
+                    d_reasons = "；".join(((promo.get("alpha_decay") or {}).get("reasons_cn") or []))
+                    err_msg = f"触发反向 Alpha 衰减降级哨兵（DECAY_DEMOTE）：{d_reasons}，已冻结实盘晋级"
                 else:
                     err_msg = f"前向影跑尚未达标（当前步数 {promo.get('step_count', 0)}/{promo.get('min_steps', 5)}，回撤 {promo.get('max_drawdown_pct', 0)}%），请继续影跑核验或使用预览导出"
                 return {

@@ -473,6 +473,8 @@ def run_cross_sectional_momentum_analysis(
     q_gross_eq = np.ones((len(rebal_indices) + 1, q_cnt), dtype=np.float64)
     ls_eq = np.ones(len(rebal_indices) + 1, dtype=np.float64)
     ls_gross_eq = np.ones(len(rebal_indices) + 1, dtype=np.float64)
+    gp_ls_eq = np.ones(len(rebal_indices) + 1, dtype=np.float64)
+    gp_ls_gross_eq = np.ones(len(rebal_indices) + 1, dtype=np.float64)
     cta_top_eq = np.ones(len(rebal_indices) + 1, dtype=np.float64)
     cta_top_gross_eq = np.ones(len(rebal_indices) + 1, dtype=np.float64)
     bench_eq = np.ones(len(rebal_indices) + 1, dtype=np.float64)
@@ -480,7 +482,10 @@ def run_cross_sectional_momentum_analysis(
     curve_is_oos = [False]
     ls_rets_is: list[float] = []
     ls_rets_oos: list[float] = []
+    gp_ls_rets_is: list[float] = []
+    gp_ls_rets_oos: list[float] = []
     ls_turnovers: list[float] = []
+    gp_ls_turnovers: list[float] = []
     cta_turnovers: list[float] = []
     fee_one_way = max(0.0, float(fee_bps_one_way)) * 1e-4
     short_borrow_per_step = (
@@ -490,7 +495,20 @@ def run_cross_sectional_momentum_analysis(
     )
     prev_q_w = np.zeros((q_cnt, N), dtype=np.float64)
     prev_ls_w = np.zeros(N, dtype=np.float64)
+    prev_gp_ls_w = np.zeros(N, dtype=np.float64)
     prev_cta_w = np.zeros(N, dtype=np.float64)
+
+    # Gârleanu & Pedersen (2013) 样本内衰减率估计 + 最优部分调仓对照参数（零 OOS 泄漏）
+    from quant_system.research_os.gp_rebalancer import build_gp_schedule_params, step_gp_weights
+
+    gp_params = build_gp_schedule_params(
+        fmat,
+        oos_split,
+        fee_bps_one_way=fee_bps_one_way,
+        step=h,
+    )
+    gp_alpha = float(gp_params["alpha"])
+    gp_aim_disc = float(gp_params["aim_discount"])
 
     tsmom_mat = all_factors["tsmom_multi"]
     for step_i, t in enumerate(rebal_indices):
@@ -503,6 +521,8 @@ def run_cross_sectional_momentum_analysis(
             q_gross_eq[step_i + 1] = q_gross_eq[step_i]
             ls_eq[step_i + 1] = ls_eq[step_i]
             ls_gross_eq[step_i + 1] = ls_gross_eq[step_i]
+            gp_ls_eq[step_i + 1] = gp_ls_eq[step_i]
+            gp_ls_gross_eq[step_i + 1] = gp_ls_gross_eq[step_i]
             cta_top_eq[step_i + 1] = cta_top_eq[step_i]
             cta_top_gross_eq[step_i + 1] = cta_top_gross_eq[step_i]
             bench_eq[step_i + 1] = bench_eq[step_i]
@@ -543,6 +563,24 @@ def run_cross_sectional_momentum_analysis(
         ls_gross_eq[step_i + 1] = ls_gross_eq[step_i] * max(1e-6, 1.0 + ls_g)
         ls_eq[step_i + 1] = ls_eq[step_i] * max(1e-6, 1.0 + ls_r)
 
+        # 同窗配对 Gârleanu & Pedersen (2013) 动态平滑调仓多空对照（部分向衰减瞄准点平滑移动）
+        w_gp_ls = step_gp_weights(
+            prev_gp_ls_w,
+            w_ls,
+            alpha=gp_alpha,
+            aim_discount=gp_aim_disc,
+            max_gross=1.0,
+        )
+        turn_gp_ls = float(np.sum(np.abs(w_gp_ls - prev_gp_ls_w)))
+        prev_gp_ls_w = w_gp_ls
+        gp_ls_turnovers.append(turn_gp_ls)
+        ret_clean = np.nan_to_num(ret_row, nan=0.0)
+        gp_ls_g = float(np.dot(w_gp_ls, ret_clean))
+        gp_short_scale = float(np.sum(np.maximum(0.0, -w_gp_ls))) / 0.5
+        gp_ls_r = gp_ls_g - turn_gp_ls * fee_one_way - short_borrow_per_step * gp_short_scale
+        gp_ls_gross_eq[step_i + 1] = gp_ls_gross_eq[step_i] * max(1e-6, 1.0 + gp_ls_g)
+        gp_ls_eq[step_i + 1] = gp_ls_eq[step_i] * max(1e-6, 1.0 + gp_ls_r)
+
         # 个人小资金更适合的「截面优选 Top + TSMOM 趋势过滤」纯多头 CTA
         top_syms = chunks[-1]
         ts_scores = np.nan_to_num(tsmom_mat[t, top_syms], nan=0.0)
@@ -563,8 +601,10 @@ def run_cross_sectional_momentum_analysis(
 
         if t < oos_split:
             ls_rets_is.append(ls_r)
+            gp_ls_rets_is.append(gp_ls_r)
         else:
             ls_rets_oos.append(ls_r)
+            gp_ls_rets_oos.append(gp_ls_r)
 
         curve_ts.append(int(ts[min(T - 1, t + h)]))
         curve_is_oos.append(t >= oos_split)
@@ -595,6 +635,7 @@ def run_cross_sectional_momentum_analysis(
             "q_mid": round(float(q_eq[i, q_cnt // 2]), 5),
             "q_top": round(float(q_eq[i, -1]), 5),
             "ls_eq": round(float(ls_eq[i]), 5),
+            "gp_ls_eq": round(float(gp_ls_eq[i]), 5),
             "cta_top_eq": round(float(cta_top_eq[i]), 5),
         })
 
@@ -671,6 +712,30 @@ def run_cross_sectional_momentum_analysis(
             "cta_top_avg_turnover": round(float(np.mean(cta_turnovers)), 4) if cta_turnovers else 0.0,
             "ls_sharpe_is": _sharpe(ls_rets_is),
             "ls_sharpe_oos": _sharpe(ls_rets_oos),
+            "gp_comparison": {
+                "is_ar1_rho": gp_params["is_rho_1"],
+                "is_ar1_phi": gp_params["is_phi"],
+                "half_life_bars": gp_params["half_life_bars"],
+                "gp_kappa": gp_params["kappa"],
+                "gp_alpha": gp_params["alpha"],
+                "gp_aim_discount": gp_params["aim_discount"],
+                "gp_gross_total_ret_pct": round((float(gp_ls_gross_eq[-1]) - 1.0) * 100.0, 2),
+                "gp_net_total_ret_pct": round((float(gp_ls_eq[-1]) - 1.0) * 100.0, 2),
+                "gp_sharpe_is": _sharpe(gp_ls_rets_is),
+                "gp_sharpe_oos": _sharpe(gp_ls_rets_oos),
+                "gp_avg_turnover": round(float(np.mean(gp_ls_turnovers)), 4) if gp_ls_turnovers else 0.0,
+                "turnover_reduction_pct": round(
+                    (
+                        (float(np.mean(ls_turnovers)) - float(np.mean(gp_ls_turnovers)))
+                        / max(float(np.mean(ls_turnovers)), 1e-9)
+                    )
+                    * 100.0,
+                    1,
+                )
+                if (ls_turnovers and gp_ls_turnovers)
+                else 0.0,
+                "net_ret_delta_pct": round((float(gp_ls_eq[-1]) - float(ls_eq[-1])) * 100.0, 2),
+            },
             "q_final_returns_pct": [round((float(q_eq[-1, q]) - 1.0) * 100.0, 2) for q in range(q_cnt)],
             "q_gross_final_returns_pct": [round((float(q_gross_eq[-1, q]) - 1.0) * 100.0, 2) for q in range(q_cnt)],
         },

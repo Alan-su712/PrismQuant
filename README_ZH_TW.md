@@ -35,7 +35,7 @@
 </div>
 
 > [!IMPORTANT]
-> **v0.30.2 · Lumen OS 1.5（代號 Razor）重點更新**：首發 **LLM大模型不規則動態不公平調度機制（EDFS：事件驅動狀態機 + 四級算力反向傾斜早停漏斗 + 2025+ 物理氣隙鎖）**、Crypto Alpha-X Phase 0–2（退市 PIT 歸檔 / 漂移審計 / 套息影子帳本 / 移除 40× 並加 >=5× 風險彈窗）、預測市場三支柱重構、**Project Razor 剃刀效能提速（首頁熱路徑 16.6×）**、TradingView 專業 K 線，以及 **13 端本地 MCP 與 CLI 全面拉齊**（詳見 [CHANGELOG.md](CHANGELOG.md)）。
+> **v0.31.0 · Lumen OS 1.5（代號 Razor）重點更新**：首發 **LLM大模型不規則動態不公平調度機制（EDFS：事件驅動狀態機 + 四級算力反向傾斜早停漏斗 + 2025+ 物理氣隙鎖）**、Crypto Alpha-X Phase 0–2（退市 PIT 歸檔 / 漂移審計 / 套息影子帳本 / 移除 40× 並加 >=5× 風險彈窗）、預測市場三支柱重構、**Project Razor 剃刀效能提速（首頁熱路徑 16.6×）**、TradingView 專業 K 線，以及 **13 端本地 MCP 與 CLI 全面拉齊**（詳見 [CHANGELOG.md](CHANGELOG.md)）。
 
 ---
 
@@ -376,7 +376,7 @@ PrismQuant 能幫您省掉數月重複造輪子與踩工程深坑的彎路，但
 
 ## 文件索引
 
-- **核心閱讀指南 (v0.30.2)**：[資產盤點 (`ASSET_INVENTORY_ZH.md`)](docs/ASSET_INVENTORY_ZH.md) · [快速開始 (`QUICK_START_ZH.md`)](docs/QUICK_START_ZH.md) · [數據說明 (`DATA_SPECIFICATION_ZH.md`)](docs/DATA_SPECIFICATION_ZH.md) · [Agent 接入 (`AGENT_INTEGRATION_ZH.md`)](docs/AGENT_INTEGRATION_ZH.md) · [免責聲明 (`DISCLAIMER_ZH.md`)](docs/DISCLAIMER_ZH.md) · [數據源接入 (`DATA_SOURCES_ZH.md`)](docs/DATA_SOURCES_ZH.md)
+- **核心閱讀指南 (v0.31.0)**：[資產盤點 (`ASSET_INVENTORY_ZH.md`)](docs/ASSET_INVENTORY_ZH.md) · [快速開始 (`QUICK_START_ZH.md`)](docs/QUICK_START_ZH.md) · [數據說明 (`DATA_SPECIFICATION_ZH.md`)](docs/DATA_SPECIFICATION_ZH.md) · [Agent 接入 (`AGENT_INTEGRATION_ZH.md`)](docs/AGENT_INTEGRATION_ZH.md) · [免責聲明 (`DISCLAIMER_ZH.md`)](docs/DISCLAIMER_ZH.md) · [數據源接入 (`DATA_SOURCES_ZH.md`)](docs/DATA_SOURCES_ZH.md)
 
 - [系統架構白皮書 (`ARCHITECTURE.md`)](ARCHITECTURE.md) · [工業級量化藍圖 (`docs/INDUSTRIAL_QUANT_BLUEPRINT.md`)](docs/INDUSTRIAL_QUANT_BLUEPRINT.md)
 - [安全與 PrismVault (`SECURITY.md`)](SECURITY.md) · [外掛開發手冊 (`docs/PLUGIN_SDK.md`)](docs/PLUGIN_SDK.md) · [外掛沙盒 (`docs/SANDBOX.md`)](docs/SANDBOX.md) · [外掛權限模型 (`docs/PLUGIN_SECURITY.md`)](docs/PLUGIN_SECURITY.md) · [模組契約 (`docs/MODULE_CONTRACTS.md`)](docs/MODULE_CONTRACTS.md)
