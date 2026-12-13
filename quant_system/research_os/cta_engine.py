@@ -29,6 +29,17 @@ from quant_system.research_os.hmm_regime import _bars_per_year, decompose_strate
 from quant_system.research_os.two_stage_sim import _deflated_sharpe_ratio, compute_calibrated_sharpe
 
 
+def _min_required_oos_days(interval: str) -> float:
+    iv = str(interval or "15m").strip().lower()
+    if iv in {"1m", "5m", "15m", "30m"}:
+        return 20.0
+    if iv in {"1h", "2h"}:
+        return 25.0
+    if iv == "4h":
+        return 35.0
+    return 60.0
+
+
 def _segment_metrics(
     rets: np.ndarray,
     turnover_arr: np.ndarray,
@@ -538,10 +549,11 @@ def run_pure_math_cta_pipeline(
         return {"ok": False, "error": f"纯数学 CTA 策略回测至少需要 140 根对齐 K 线，当前仅 {T} 根"}
 
     oos_split = int(T * (1.0 - max(0.10, min(0.35, float(oos_ratio)))))
-    factors = compute_cs_momentum_factors(panel)
+    factors = compute_cs_momentum_factors(panel, oos_split=oos_split)
 
-    # 归一化四因子纯数学合成信号
-    w_sum = max(1e-6, abs(w_csmom) + abs(w_tsmom) + abs(w_orderflow) + abs(w_oi_fr))
+    # 归一化四因子纯数学合成信号（美股/TradFi 屏蔽伪 OI-FR 合成字段，避免常数 VIX 代理污染横截面排序）
+    eff_w_oi_fr = 0.0 if str(market or "crypto").lower().startswith(("tradfi", "us", "stock", "equity")) else float(w_oi_fr)
+    w_sum = max(1e-6, abs(w_csmom) + abs(w_tsmom) + abs(w_orderflow) + abs(eff_w_oi_fr))
     cs_part = np.nan_to_num(factors["csmom_vol_adj"], nan=0.0)
     ts_part = np.nan_to_num(factors["tsmom_multi"], nan=0.0)
     of_part = np.nan_to_num(factors["orderflow_momentum"], nan=0.0)
@@ -550,7 +562,7 @@ def run_pure_math_cta_pipeline(
         (w_csmom / w_sum) * cs_part
         + (w_tsmom / w_sum) * ts_part
         + (w_orderflow / w_sum) * of_part
-        + (w_oi_fr / w_sum) * oi_part
+        + (eff_w_oi_fr / w_sum) * oi_part
     )
 
     # 可选：融合不公平 AI 调度台选出的 Tier S 精英正交因子（受控动态注入权重 [0.0, 0.35] + 严格因果滚动标准化）
@@ -1005,8 +1017,8 @@ def run_pure_math_cta_pipeline(
             rebal_fee = rebal_turn_bar * (eff_rebal_fee * maker_disc_ratio)
             stop_fee = stop_turnover * fee_rate
             fee_h = rebal_fee + stop_fee
-            pin_bonus = 0.85 if pin_window_hit_bar else 1.0
-            slip_h = rebal_turn_bar * (slip_unit * 0.76 * pin_bonus) + stop_turnover * slip_unit
+            pin_penalty = 1.12 if pin_window_hit_bar else 1.0
+            slip_h = rebal_turn_bar * (slip_unit * 0.88 * pin_penalty) + stop_turnover * slip_unit
         else:
             fee_h = t_hifi * (fee_rate * maker_disc_ratio)
             slip_h = t_hifi * slip_unit
@@ -1104,8 +1116,8 @@ def run_pure_math_cta_pipeline(
     is_sr = m_hifi_is["sharpe"]
     oos_sr = m_hifi_oos["sharpe"]
     oos_retention_pct = round(max(-100.0, min(200.0, (oos_sr / is_sr) * 100.0)), 1) if is_sr > 0.3 else (100.0 if oos_sr >= is_sr else 0.0)
-    # OOS 闸门必须先验样本量：15m 级 20% 切片若只有几天，夏普再高也只是噪声（校准夏普会顶到上限）。
-    min_oos_days = 20.0
+    # OOS 闸门必须先验样本量，并随周期参数化（15m>=20天 / 1h>=25天 / 4h>=35天 / 1d>=60天）
+    min_oos_days = _min_required_oos_days(interval)
     oos_days = float(m_hifi_oos.get("sample_days") or 0.0)
     oos_sample_sufficient = bool(oos_days >= min_oos_days and not bool(m_hifi_oos.get("short_window_warning")))
     passed_oos_gate = bool(
@@ -1405,6 +1417,7 @@ def run_cross_market_blind_validation(
     target_market: str = "crypto",
     interval: str = "15m",
     frozen_recipe: Mapping[str, Any] | None = None,
+    validation_scope: str = "auto",
 ) -> dict[str, Any]:
     """跨市场/跨品种「一字不改」空间盲测验证（Pillar C）。
 
@@ -1433,6 +1446,16 @@ def run_cross_market_blind_validation(
 
     src_mkt = "tradfi" if str(source_market).lower().startswith("tradfi") else "crypto"
     tgt_mkt = "tradfi" if str(target_market).lower().startswith("tradfi") else "crypto"
+    if validation_scope == "same_domain_out_of_pool" or (validation_scope == "auto" and src_mkt == tgt_mkt):
+        eff_scope = "same_domain_out_of_pool"
+        is_hard_gate = True
+    elif validation_scope == "cross_asset_reference":
+        eff_scope = "cross_asset_reference"
+        is_hard_gate = False
+    else:
+        eff_scope = "cross_market_universal"
+        is_hard_gate = True
+    is_same_domain = eff_scope == "same_domain_out_of_pool"
 
     src_res = run_pure_math_cta_pipeline(
         source_panel,
@@ -1476,18 +1499,33 @@ def run_cross_market_blind_validation(
     gen_score = round(max(0.0, min(100.0, 50.0 + tgt_full_sr * 25.0 + tgt_oos_sr * 15.0 - max(0.0, tgt_mdd - 8.0) * 1.8)), 1)
 
     if passed:
-        verdict_code = "UNIVERSAL_CTA_PASSED"
-        verdict_cn = f"通过跨市场空间盲测（{src_mkt.upper()} → {tgt_mkt.upper()} 参数零改动 · 对侧盲测夏普 {tgt_full_sr:.2f} / MaxDD {tgt_mdd:.1f}%）"
-        verdict_en = f"Passed zero-retune cross-market blind test ({src_mkt.upper()} -> {tgt_mkt.upper()} frozen Sharpe {tgt_full_sr:.2f} / MaxDD {tgt_mdd:.1f}%)"
+        verdict_code = "SAME_DOMAIN_POOL_PASSED" if is_same_domain else "UNIVERSAL_CTA_PASSED"
+        if is_same_domain:
+            verdict_cn = f"通过同域跨池空间盲测（{src_mkt.upper()} 独立未见过标的池参数零改动 · 盲测夏普 {tgt_full_sr:.2f} / MaxDD {tgt_mdd:.1f}%）"
+            verdict_en = f"Passed same-domain out-of-pool blind test ({src_mkt.upper()} unseen symbols frozen Sharpe {tgt_full_sr:.2f} / MaxDD {tgt_mdd:.1f}%)"
+        else:
+            verdict_cn = f"通过跨市场空间盲测（{src_mkt.upper()} → {tgt_mkt.upper()} 参数零改动 · 对侧盲测夏普 {tgt_full_sr:.2f} / MaxDD {tgt_mdd:.1f}%）"
+            verdict_en = f"Passed zero-retune cross-market blind test ({src_mkt.upper()} -> {tgt_mkt.upper()} frozen Sharpe {tgt_full_sr:.2f} / MaxDD {tgt_mdd:.1f}%)"
     else:
-        verdict_code = "SINGLE_MARKET_OVERFIT_REJECTED"
-        verdict_cn = f"跨市场盲测枪毙（{src_mkt.upper()} 参数移至 {tgt_mkt.upper()} 后夏普跌至 {tgt_full_sr:.2f} / 回撤 {tgt_mdd:.1f}% · 判定为单市场过拟合）"
-        verdict_en = f"Rejected by cross-market blind test ({src_mkt.upper()} -> {tgt_mkt.upper()} Sharpe {tgt_full_sr:.2f} / MaxDD {tgt_mdd:.1f}% — single-market overfit)"
+        if eff_scope == "same_domain_out_of_pool":
+            verdict_code = "SAME_DOMAIN_OVERFIT_REJECTED"
+            verdict_cn = f"同域跨池盲测枪毙（{src_mkt.upper()} 参数移至独立未见过标的池后夏普跌至 {tgt_full_sr:.2f} / 回撤 {tgt_mdd:.1f}% · 判定为局部标的过拟合）"
+            verdict_en = f"Rejected by same-domain out-of-pool blind test ({src_mkt.upper()} unseen symbols Sharpe {tgt_full_sr:.2f} / MaxDD {tgt_mdd:.1f}%)"
+        elif eff_scope == "cross_market_universal":
+            verdict_code = "SINGLE_MARKET_OVERFIT_REJECTED"
+            verdict_cn = f"跨市场盲测枪毙（{src_mkt.upper()} 参数移至 {tgt_mkt.upper()} 后夏普跌至 {tgt_full_sr:.2f} / 回撤 {tgt_mdd:.1f}% · 判定为过拟合）"
+            verdict_en = f"Rejected by zero-retune cross-market blind test ({src_mkt.upper()} -> {tgt_mkt.upper()} Sharpe {tgt_full_sr:.2f} / MaxDD {tgt_mdd:.1f}%)"
+        else:
+            verdict_code = "CROSS_ASSET_DIAGNOSTIC_DIVERGENCE"
+            verdict_cn = f"跨资产普适性诊断偏离（{src_mkt.upper()} → {tgt_mkt.upper()} 资产制度不同，对侧夏普 {tgt_full_sr:.2f} / 回撤 {tgt_mdd:.1f}%，仅作诊断参考不误杀同域方案）"
+            verdict_en = f"Cross-asset diagnostic divergence ({src_mkt.upper()} -> {tgt_mkt.upper()} Sharpe {tgt_full_sr:.2f} / MaxDD {tgt_mdd:.1f}% — reference only)"
 
     return {
         "ok": True,
         "source_market": src_mkt,
         "target_market": tgt_mkt,
+        "validation_scope": eff_scope,
+        "is_hard_gate": is_hard_gate,
         "interval": interval,
         "frozen_params_sha256": fp_sha256,
         "frozen_params": frozen_params,

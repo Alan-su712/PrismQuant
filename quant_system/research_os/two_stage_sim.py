@@ -19,25 +19,32 @@ import numpy as np
 from quant_system.research_os.factor_lab import compile_and_eval_factor
 from quant_system.research_os.hmm_regime import _bars_per_year, decompose_strategy_by_regime, fit_hmm_regimes
 from quant_system.research_os.orderflow_features import extract_microstructure_features
+from quant_system.research_os.overfit_metrics import compute_deflated_sharpe_ratio
 
 
 def _norm_cdf(x: float) -> float:
     return 0.5 * (1.0 + math.erf(x / math.sqrt(2.0)))
 
 
-def _deflated_sharpe_ratio(sharpe: float, n_obs: int, n_trials: int = 12) -> float:
-    """简化 Bailey & López de Prado Deflated Sharpe Ratio (DSR) 置信概率 [0, 1]。"""
+def _deflated_sharpe_ratio(
+    sharpe: float,
+    n_obs: int,
+    n_trials: int = 12,
+    *,
+    skewness: float = 0.0,
+    kurtosis: float = 3.0,
+) -> float:
+    """统一复用 overfit_metrics 的 Bailey & López de Prado (2014) DSR 计算（严格去日频年化 + 偏峰修正）。"""
     if n_obs < 15 or not math.isfinite(sharpe):
         return 0.0
-    euler_gamma = 0.5772156649
-    sr_std = math.sqrt(max(1e-9, (1.0 + 0.5 * sharpe * sharpe) / max(1, n_obs - 1)))
-    if n_trials <= 1:
-        sr_star = 0.0
-    else:
-        z1 = math.sqrt(2.0 * math.log(max(2, n_trials)))
-        sr_star = sr_std * ((1.0 - euler_gamma) * z1 + euler_gamma * math.sqrt(2.0 * math.log(max(2, n_trials)) + 1.0))
-    z_stat = (sharpe - sr_star) / max(sr_std, 1e-6)
-    return round(float(_norm_cdf(z_stat)), 4)
+    res = compute_deflated_sharpe_ratio(
+        float(sharpe),
+        n_obs=int(n_obs),
+        n_trials=max(1, int(n_trials)),
+        skewness=float(skewness),
+        kurtosis=float(kurtosis),
+    )
+    return round(float(res.get("dsr_prob") or 0.0), 4)
 
 
 def compute_calibrated_sharpe(
@@ -54,7 +61,7 @@ def compute_calibrated_sharpe(
     """
     rets = np.nan_to_num(np.asarray(bar_returns, dtype=np.float64), nan=0.0, posinf=0.0, neginf=0.0)
     n = rets.size
-    bpy = _bars_per_year(interval)
+    bpy = _bars_per_year(interval, market=market)
     if n < 2:
         return 0.0, 0.0, 0.0, True
 
@@ -191,7 +198,7 @@ def _compute_perf_stats(
 ) -> dict[str, Any]:
     rets = np.nan_to_num(bar_returns, nan=0.0, posinf=0.0, neginf=0.0)
     n = rets.size
-    bpy = _bars_per_year(interval)
+    bpy = _bars_per_year(interval, market=market)
     eq = np.cumprod(1.0 + np.clip(rets, -0.95, 5.0))
     total_ret = float((eq[-1] - 1.0) * 100.0) if n > 0 else 0.0
     years = max(n / max(bpy, 1.0), 1e-4)
@@ -237,7 +244,7 @@ def _compute_perf_stats(
         "profit_factor": round(min(99.0, profit_factor), 2),
         "trade_count": trades,
         "total_turnover": round(turnover, 2),
-        "dsr_prob": _deflated_sharpe_ratio(sharpe, max(10, int(round(sample_days * 4.0))), n_trials=n_trials),
+        "dsr_prob": _deflated_sharpe_ratio(sharpe, max(1, int(round(sample_days))), n_trials=n_trials),
         "equity_curve": eq,
     }
 

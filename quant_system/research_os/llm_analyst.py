@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import time
 from pathlib import Path
@@ -400,6 +401,11 @@ def diagnose_research_snapshot(
     }
     red_team = _build_red_team_interrogation(full_payload)
     llm_brief = _compact_snapshot_for_llm(full_payload)
+    rule_report = _deterministic_rule_audit(full_payload)
+    rule_grade = str(rule_report.get("grade") or "CAUTION").upper()
+    grade_order = {"REJECT": 0, "CAUTION": 1, "PASS": 2}
+    if rule_grade not in grade_order:
+        rule_grade = "CAUTION"
 
     if use_llm:
         try:
@@ -409,10 +415,12 @@ def diagnose_research_snapshot(
                 if llm_timeout_seconds is not None and float(llm_timeout_seconds) > 0
                 else min(float(getattr(cfg, "llm_timeout_seconds", 25.0) or 25.0), 25.0)
             )
+            user_prompt = "请以冷酷量化红队审讯官身份审阅以下精简科研统计摘要（JSON）：\n" + json.dumps(llm_brief, ensure_ascii=False)
+            prompt_sha256 = hashlib.sha256((_SYSTEM_PROMPT + "\n" + user_prompt).encode("utf-8")).hexdigest()[:16]
             res = call_chat_completion(
                 messages=[
                     {"role": "system", "content": _SYSTEM_PROMPT},
-                    {"role": "user", "content": "请以冷酷量化红队审讯官身份审阅以下精简科研统计摘要（JSON）：\n" + json.dumps(llm_brief, ensure_ascii=False)},
+                    {"role": "user", "content": user_prompt},
                 ],
                 cfg=cfg,
                 secrets_path=secrets_path,
@@ -421,16 +429,28 @@ def diagnose_research_snapshot(
                 timeout_seconds=eff_timeout,
                 http_post=http_post,
             )
+            raw_content = res.get("content") or res.get("raw") or json.dumps(res.get("parsed") or {}, ensure_ascii=False, sort_keys=True)
+            response_sha256 = hashlib.sha256(str(raw_content).encode("utf-8")).hexdigest()[:16]
             parsed = res.get("parsed")
             if isinstance(parsed, dict) and parsed.get("headline"):
                 hyps = parsed.get("next_math_hypotheses")
                 if not isinstance(hyps, list):
                     hyps = []
-                llm_grade = str(parsed.get("grade") or "CAUTION").upper()
-                if llm_grade not in {"PASS", "CAUTION", "REJECT"}:
-                    llm_grade = "CAUTION"
+                raw_llm_grade = str(parsed.get("grade") or "CAUTION").upper()
+                if raw_llm_grade not in grade_order:
+                    raw_llm_grade = "CAUTION"
+                final_grade = min((rule_grade, raw_llm_grade), key=lambda g: grade_order[g])
                 if red_team["force_reject"]:
-                    llm_grade = "REJECT"
+                    final_grade = "REJECT"
+                gov = {
+                    "rule_grade": rule_grade,
+                    "llm_raw_grade": raw_llm_grade,
+                    "final_grade": final_grade,
+                    "downgraded_by_rule": grade_order[final_grade] < grade_order[raw_llm_grade],
+                    "model_id": str(res.get("model") or ""),
+                    "prompt_sha256": prompt_sha256,
+                    "response_sha256": response_sha256,
+                }
                 return {
                     "ok": True,
                     "mode": "llm",
@@ -438,8 +458,9 @@ def diagnose_research_snapshot(
                     "model": str(res.get("model") or ""),
                     "elapsed_ms": int(round((time.perf_counter() - t0) * 1000)),
                     "readonly_guard": "LLM 仅做只读红队审讯与脏活副驾驶，绝不微调参数、绝不替代数学下买卖单",
+                    "audit_governance": gov,
                     "report": {
-                        "grade": llm_grade,
+                        "grade": final_grade,
                         "headline": str(parsed.get("headline") or ""),
                         "data_audit": str(parsed.get("data_audit") or ""),
                         "edge_diagnosis": str(parsed.get("edge_diagnosis") or ""),
@@ -447,10 +468,20 @@ def diagnose_research_snapshot(
                         "regime_advice": str(parsed.get("regime_advice") or ""),
                         "next_math_hypotheses": [str(x) for x in hyps[:4] if str(x).strip()],
                         "red_team_interrogation": red_team["items"],
+                        "audit_governance": gov,
                     },
                 }
         except Exception as err:  # noqa: BLE001
-            fallback = _deterministic_rule_audit(full_payload)
+            gov_fb = {
+                "rule_grade": rule_grade,
+                "llm_raw_grade": None,
+                "final_grade": rule_grade,
+                "downgraded_by_rule": False,
+                "model_id": "red_team_engine_v3",
+                "prompt_sha256": None,
+                "response_sha256": None,
+            }
+            fallback = dict(rule_report, audit_governance=gov_fb)
             return {
                 "ok": True,
                 "mode": "rule_fallback",
@@ -459,9 +490,19 @@ def diagnose_research_snapshot(
                 "elapsed_ms": int(round((time.perf_counter() - t0) * 1000)),
                 "llm_fallback_reason": f"{type(err).__name__}: {err}",
                 "readonly_guard": "LLM 仅做只读红队审讯与脏活副驾驶，绝不微调参数、绝不替代数学下买卖单",
+                "audit_governance": gov_fb,
                 "report": fallback,
             }
 
+    gov_rule = {
+        "rule_grade": rule_grade,
+        "llm_raw_grade": None,
+        "final_grade": rule_grade,
+        "downgraded_by_rule": False,
+        "model_id": "red_team_engine_v3",
+        "prompt_sha256": None,
+        "response_sha256": None,
+    }
     return {
         "ok": True,
         "mode": "rule_fallback",
@@ -469,5 +510,6 @@ def diagnose_research_snapshot(
         "model": "red_team_engine_v3",
         "elapsed_ms": int(round((time.perf_counter() - t0) * 1000)),
         "readonly_guard": "LLM 仅做只读红队审讯与脏活副驾驶，绝不微调参数、绝不替代数学下买卖单",
-        "report": _deterministic_rule_audit(full_payload),
+        "audit_governance": gov_rule,
+        "report": dict(rule_report, audit_governance=gov_rule),
     }

@@ -127,7 +127,7 @@ def test_tradfi_deep_bars_prefers_schwab_with_zero_yahoo_calls() -> None:
     )
     assert src_15m == "schwab_1m_5m_bvc"
     assert len(bars_15m) >= 30
-    assert all(b["source"] == "schwab_1m_5m_bvc" for b in bars_15m)
+    assert all(b["source"] in {"schwab_1m_bvc", "schwab_5m_bvc", "schwab_1m_5m_bvc"} for b in bars_15m)
     assert any(float(b.get("oi") or 0.0) > 0 for b in bars_15m)  # $VIX 宏观对齐
     assert any(float(b.get("funding_rate") or 0.0) > 0 for b in bars_15m)  # $TNX 宏观对齐
 
@@ -181,12 +181,17 @@ def test_sync_rich_warehouse_purges_stale_yahoo_rows_when_schwab_succeeds(
 
     con = duckdb.connect(str(db_path), read_only=True)
     try:
-        sources = con.execute(
-            "SELECT DISTINCT source FROM rich_bars WHERE market='tradfi' AND symbol='SPY' AND interval='15m'"
-        ).fetchall()
+        sources = {
+            row[0]
+            for row in con.execute(
+                "SELECT DISTINCT source FROM rich_bars WHERE market='tradfi' AND symbol='SPY' AND interval='15m'"
+            ).fetchall()
+        }
     finally:
         con.close()
-    assert sources == [("schwab_1m_5m_bvc",)]
+    assert sources
+    assert sources.issubset({"schwab_1m_bvc", "schwab_5m_bvc", "schwab_1m_5m_bvc"})
+    assert not any(str(s).startswith("yahoo_") for s in sources)
 
 
 def test_ibkr_alpaca_tradier_intraday_bars_route_all_intervals() -> None:

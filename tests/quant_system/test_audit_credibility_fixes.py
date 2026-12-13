@@ -29,14 +29,14 @@ from quant_system.venues.base import BrokerError
 
 
 def test_version_unity_across_pyproject_and_packages() -> None:
-    """P0-5: pyproject.toml、quant_system、prismquant 与显示版本号必须严格统一为 0.30.1。"""
+    """P0-5: pyproject.toml、quant_system、prismquant 与显示版本号必须严格统一为 0.30.2。"""
     root = Path(__file__).resolve().parents[2]
     pyproject = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
-    assert pyproject["project"]["version"] == "0.30.1"
-    assert quant_system.__version__ == "0.30.1"
-    assert prismquant.__version__ == "0.30.1"
-    assert prismquant.__version_display__ == "v0.30.1"
-    assert VERSION_DISPLAY == "v0.30.1"
+    assert pyproject["project"]["version"] == "0.30.2"
+    assert quant_system.__version__ == "0.30.2"
+    assert prismquant.__version__ == "0.30.2"
+    assert prismquant.__version_display__ == "v0.30.2"
+    assert VERSION_DISPLAY == "v0.30.2"
 
 
 def test_audit_chain_detects_tail_truncation_clear_delete_and_v1_downgrade(tmp_path: Path) -> None:

@@ -1,5 +1,5 @@
-"""PrismQuant v0.30.1 — 本地优先的多市场量化研究与风控终端（TradFi / Crypto / Prediction + PrismMind）。"""
+"""PrismQuant v0.30.2 — 本地优先的多市场量化研究与风控终端（TradFi / Crypto / Prediction + PrismMind）。"""
 
 from __future__ import annotations
 
-__version__ = "0.30.1"
+__version__ = "0.30.2"

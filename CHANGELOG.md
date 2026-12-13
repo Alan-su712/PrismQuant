@@ -5,6 +5,43 @@ All notable changes to **PrismQuant** are documented in this file.
 
 ---
 
+## [v0.30.2] — 2026-12-13 · `[Institutional Quant Hardening · 机构级量化数学与风控加固]` · **Lumen OS 1.5**
+
+> [!NOTE]
+> **Institutional Research Methodology + Crypto Sector Parity + Fail-Closed Execution Safety / 高盛标准研究方法论重构 + 加密板块全链路对等升级 + 实盘执行安全加固**：彻底根治横截面回测固定扣费失真、样本外方向偷看、美股/加密年化日历错配、重叠预测窗口伪显著与 DSR 自由度膨胀等量化硬伤；落地 LLM 规则单调降级锁、DuckDB 公司行为与混源自动净化、加密 36 合约宽基容量池与 OI 协变量漂移护盾，以及美股/加密双边幂等预写下单与秒级 `KILL_SWITCH` 撤开仓保护。
+
+### English Highlights (v0.30.2)
+1. **Institutional Research Methodology & Anti-Leakage Hardening (P0)**
+   - **True Turnover-Proportional Cost & Gross/Net Dual Reporting** (`cross_sectional.py`): Replaced fixed per-rebalance fee deduction with actual portfolio weight-turnover cost (`Σ|w_t - w_{t-1}| × fee_one_way` + TradFi short-borrow diagnostic drag), exposing both gross and net returns, average turnover, and executable `long_only_top_excess_ret_pct`.
+   - **Zero OOS Leakage (80% IS-Only Factor Direction & Leader Selection)** (`cross_sectional.py`, `ai_central_dispatcher.py`): Factor orientation (`momentum` vs `reversal`) and Stage 2 leaderboard ranking are locked strictly to the first 80% in-sample window; un-simulated rows report `None` rather than copying baseline returns.
+   - **Market-Calendar Sharpe Annualization & Newey-West HAC** (`hmm_regime.py`, `cross_sectional.py`): Corrected US equity annualization to regular trading hours (`252 × 6.5h`: `15m=6552, 1h=1638, 1d=252`) while preserving `365 × 24h` for Crypto; applied Bartlett-kernel Newey-West HAC standard errors for overlapping `h > 1` forward horizons.
+   - **Unified Bailey & López de Prado (2014) DSR & Paired Champion Gate** (`two_stage_sim.py`, `ai_central_dispatcher.py`, `cta_engine.py`): Unified DSR computation via `overfit_metrics.py`, eliminated `sample_days × 4.0` inflation and order-dependent trial counts, enforced paired same-window incumbent comparison with `data_snapshot_id` fingerprinting, interval-parameterized OOS minimum days (`15m=20d, 1h=25d, 4h=35d, 1d=60d`), and corrected pin-window slippage direction (`1.12×` adverse penalty).
+2. **Governance Lock, Data Integrity & Crypto Sector Full Parity (P1)**
+   - **Monotonic LLM Governance Lock** (`llm_analyst.py`): Enforced `final_grade = min(rule_grade, llm_raw_grade)` so LLM commentary can never upgrade a rule-engine `CAUTION`/`REJECT` to `PASS`, with full `prompt_sha256` / `response_sha256` / `model_id` audit metadata.
+   - **Crypto 36-Perp Capacity Pool, PIT & OI Covariate-Shift Guard** (`data_warehouse.py`, `service.py`, `cross_sectional.py`, `research_os.js`): Added `CRYPTO_BROAD_36_UNIVERSE` (`crypto_broad`) end-to-end across backend, dispatcher (`Core 12 → Unseen 24` same-domain out-of-pool blind gate), and UI; wired `crypto_pit_universe` delisting windows & `1000*` contract-multiplier adjustment into CTA pipelines; added IS/OOS OI coverage shift protection (`oi_covariate_shift_guarded`) and TradFi ETF-vs-Equity group neutralization.
+   - **DuckDB Corporate Actions & Mixed-Source Auto-Purger** (`data_warehouse.py`): Added `corporate_actions` table, `audit_panel_data_integrity()` (distinguishing unadjusted integer-ratio splits from high-volume earnings gaps), per-bar multi-granularity `source` preservation, and automatic stale spot/Yahoo mixed-source purging in `maintain_warehouse()`.
+3. **Fail-Closed Execution Safety Parity (TradFi & Crypto)**
+   - **Idempotent Order Submission & Write-Ahead Intent** (`live_broker.py`, `runner.py`, `crypto_runner.py`): Eliminated `except TypeError` double-submit retry risks via `inspect.signature` probing; added write-ahead `order_intent` / `CRYPTO_LIVE_ORDER_INTENT` logging before order dispatch.
+   - **`≤ 1s` `KILL_SWITCH` Open-Entry Cancellation**: Both US (`cancel_open_buy_orders_on_kill`) and Crypto (`cancel_crypto_open_entries_on_kill`) runners immediately cancel unfilled open entry orders within `≤ 1s` upon `KILL_SWITCH` while strictly preserving protective `SELL` / `reduceOnly=True` exits.
+   - **Property & Safety Test Suite**: Added 10 institutional property & safety tests in `tests/quant_system/test_goldman_quant_hardening.py`.
+
+### 中文核心更新亮点 (v0.30.2)
+1. **机构级研究方法论与防泄漏硬核加固（P0）**
+   - **真实换手率扣费与毛/净双口径核算**（`cross_sectional.py`）：将横截面固定逐期扣费替换为真实组合权重换手成本 `Σ|w_t - w_{t-1}| × 单边费率`（含美股空头借券诊断成本），同步输出毛收益、净收益、平均换手率与可直接实盘落地的纯多头超额收益 `long_only_top_excess_ret_pct`。
+   - **80% 纯样本内定向与领跑因子筛选（零 OOS 偷看）**（`cross_sectional.py`、`ai_central_dispatcher.py`）：因子方向（正向动量 vs 短线反转）与 Stage 2 榜单排序严格锁定前 80% 样本内；未执行回测的行诚实记为 `None` 不再复用基线收益；前端新增「80% 样本内定向」徽标列。
+   - **市场真实交易日历年化与 Newey-West HAC 修正**（`hmm_regime.py`、`cross_sectional.py`）：美股夏普严格按常规盘 `252 × 6.5h`（`15m=6552, 1h=1638, 1d=252`）年化，加密维持 `365 × 24h`；重叠持有期 `h > 1` 自动启用 Bartlett 核 Newey-West HAC 修正 `t_stat` 消灭伪显著。
+   - **统一 Bailey & López de Prado (2014) DSR 与同窗配对晋级**（`two_stage_sim.py`、`ai_central_dispatcher.py`、`cta_engine.py`）：统一收口至 `overfit_metrics.py`，移除 `sample_days × 4.0` 自由度膨胀与候选顺序依赖，启用全轮统一试错次数、同窗配对冠军对比与 `data_snapshot_id` 数据指纹；CTA OOS 最小天数门禁按周期参数化（`15m=20天, 1h=25天, 4h=35天, 1d=60天`）并修正窄窗口滑点惩罚方向。
+2. **治理红线锁、数据仓体检与加密板块全链路对等升级（P1）**
+   - **LLM 规则单调降级锁**（`llm_analyst.py`）：强制执行 `final_grade = min(rule_grade, llm_raw_grade)`，大模型永远无法把规则引擎判定的 `CAUTION`/`REJECT` 抬升为 `PASS`，并留存 `prompt_sha256` / `response_sha256` / `model_id` 全链路审计元数据。
+   - **加密 36 合约容量红利池、退市 PIT 与 OI 协变量漂移护盾**（`data_warehouse.py`、`service.py`、`cross_sectional.py`、`research_os.js`）：前后端全链路接入 `CRYPTO_BROAD_36_UNIVERSE`（`crypto_broad`）及 `Core 12 → Unseen 24` 同域未见币种盲测；将 `crypto_pit_universe` 退市窗口与 `1000PEPE` 等合约倍数复权直接接线进 CTA 管线；新增 IS/OOS 持仓量覆盖率漂移门控（`oi_covariate_shift_guarded`）与美股 ETF/个股分组中性化。
+   - **DuckDB 公司行为表与混源脏数据自动净化**（`data_warehouse.py`）：新增 `corporate_actions` 表与 `audit_panel_data_integrity()`（自动区分未复权整倍拆股与高换手财报跳空），修复多粒度拼接时单根 `source` 覆盖问题，并在 `maintain_warehouse()` 中自动清除残存现货/Yahoo 混源脏行。
+3. **美股与加密双边执行安全对等加固**
+   - **幂等防重下单与预写意图账本**（`live_broker.py`、`runner.py`、`crypto_runner.py`）：用 `inspect.signature` 取代危险的 `except TypeError` 双次重试提交；美股与加密下单前均先写入不可篡改预写意图（`order_intent` / `CRYPTO_LIVE_ORDER_INTENT`）。
+   - **`≤ 1s` `KILL_SWITCH` 撤开仓保护**：美股与加密守护进程休眠环每秒巡检 KILL 信号，触发后 `≤ 1s` 撤消所有未成交开仓挂单，同时严格保留 `SELL` / `reduceOnly=True` 保护性止损/止盈单。
+   - 新增 10 项机构级性质与安全边界单测（`tests/quant_system/test_goldman_quant_hardening.py`）。
+
+---
+
 ## [v0.30.1] — 2026-12-13 · `[Hotfix & Experience Upgrade · 重要体验与数据源升级]` · **Lumen OS 1.5**
 
 > [!NOTE]

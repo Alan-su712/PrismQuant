@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import contextlib
+import inspect
 import json
 import logging
 import math
 import tempfile
 import threading
 import time
+import uuid
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -110,6 +112,17 @@ def disable_kill_switch(path: Path | None = None) -> bool:
     if target.exists():
         target.unlink()
         return True
+    return False
+
+
+def _callable_accepts_kwarg(fn: Any, name: str) -> bool:
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False
+    for p in sig.parameters.values():
+        if p.name == name or p.kind == inspect.Parameter.VAR_KEYWORD:
+            return True
     return False
 
 
@@ -241,6 +254,32 @@ class TradingRunner:
                     except BrokerError as cancel_err:
                         logger.warning("撤销超时未成交买单 %s 失败：%s", order.order_id, cancel_err)
 
+    def cancel_open_buy_orders_on_kill(self, now: datetime | None = None) -> int:
+        """KILL Switch 激活时立即撤销全部未成交风险扩张买单（保留保护性减仓 SELL 挂单）。"""
+        eff_now = now or self._clock()
+        cancelled = 0
+        for order in list(self.broker.open_orders()):
+            if str(order.side).upper() != "BUY":
+                continue
+            try:
+                self.broker.cancel(order.order_id)
+                cancelled += 1
+                self.journal.record(
+                    "order_cancel",
+                    {
+                        "mode": self.mode,
+                        "order_id": order.order_id,
+                        "symbol": order.symbol,
+                        "side": "BUY",
+                        "limit_price": order.limit_price,
+                        "reason": "kill_switch_activated",
+                    },
+                    now=eff_now,
+                )
+            except BrokerError as cancel_err:
+                logger.warning("KILL Switch 撤销买单 %s 失败：%s", order.order_id, cancel_err)
+        return cancelled
+
     def _execute_urgent_hard_stops(
         self,
         now: datetime,
@@ -306,6 +345,11 @@ class TradingRunner:
     def run_cycle(self, *, force_active: bool = False) -> dict:
         now = self._clock()
         kill_active = is_kill_switch_active(self.kill_switch_path)
+        if kill_active:
+            try:
+                self.cancel_open_buy_orders_on_kill(now)
+            except Exception as err:  # noqa: BLE001
+                logger.warning("KILL Switch 初检撤买单异常：%s", err)
         is_crypto_uni = any(is_crypto_symbol(x) for x in self.settings.universe)
         sess_mode = normalize_us_session_mode(getattr(self.settings, "us_session_mode", "regular"), default="regular")
         session_phase = "crypto_24_7" if is_crypto_uni else us_session_phase(now)
@@ -882,22 +926,33 @@ class TradingRunner:
                 now=now,
             )
             return
-        if decision.session_phase and decision.session_phase not in {"regular", "crypto_24_7"}:
-            try:
-                order_id = self.broker.submit_limit(
-                    decision.symbol,
-                    decision.side,
-                    decision.quantity,
-                    decision.limit_price,
-                    session_phase=decision.session_phase,
-                )
-            except TypeError:
-                order_id = self.broker.submit_limit(
-                    decision.symbol,
-                    decision.side,
-                    decision.quantity,
-                    decision.limit_price,
-                )
+        client_intent_id = f"pq-{int(now.timestamp() * 1000)}-{decision.symbol}-{decision.side}-{uuid.uuid4().hex[:6]}"
+        self.journal.record(
+            "order_intent",
+            {
+                "mode": self.mode,
+                "client_intent_id": client_intent_id,
+                "symbol": decision.symbol,
+                "side": decision.side,
+                "quantity": decision.quantity,
+                "limit_price": decision.limit_price,
+                "session_phase": decision.session_phase,
+                "reason": intent.reason,
+            },
+            now=now,
+        )
+        if (
+            decision.session_phase
+            and decision.session_phase not in {"regular", "crypto_24_7"}
+            and _callable_accepts_kwarg(self.broker.submit_limit, "session_phase")
+        ):
+            order_id = self.broker.submit_limit(
+                decision.symbol,
+                decision.side,
+                decision.quantity,
+                decision.limit_price,
+                session_phase=decision.session_phase,
+            )
         else:
             order_id = self.broker.submit_limit(
                 decision.symbol,
@@ -937,6 +992,7 @@ class TradingRunner:
             "order",
             {
                 "mode": self.mode,
+                "client_intent_id": client_intent_id,
                 "order_id": order_id,
                 "symbol": decision.symbol,
                 "side": decision.side,
@@ -1545,6 +1601,12 @@ def run(
                     sleep_total = max(1, int(cfg.loop_seconds))
                     for _sec_i in range(sleep_total):
                         time.sleep(1.0)
+                        if (not status.get("kill_switch")) and is_kill_switch_active(runner.kill_switch_path):
+                            try:
+                                runner.cancel_open_buy_orders_on_kill()
+                            except Exception:  # noqa: BLE001
+                                pass
+                            break
                         if (
                             mode == "paper"
                             and not fake_data

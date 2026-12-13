@@ -48,8 +48,24 @@ REGIME_META: dict[str, dict[str, str]] = {
 }
 
 
-def _bars_per_year(interval: str) -> float:
+def _bars_per_year(interval: str, market: str = "crypto") -> float:
     iv = str(interval or "15m").strip().lower()
+    mkt = str(market or "crypto").strip().lower()
+    if mkt.startswith(("tradfi", "us", "stock", "equity")):
+        # 美股常规交易日历：252 交易日 × 6.5 小时 = 1638 小时/年（每日 26 根 15m）
+        tradfi_mapping = {
+            "1m": 252.0 * 390.0,
+            "5m": 252.0 * 78.0,
+            "15m": 252.0 * 26.0,
+            "30m": 252.0 * 13.0,
+            "1h": 252.0 * 6.5,
+            "2h": 252.0 * 3.25,
+            "4h": 252.0 * 1.625,
+            "1d": 252.0,
+            "1w": 52.0,
+            "1mo": 12.0,
+        }
+        return float(tradfi_mapping.get(iv, 252.0 * 26.0))
     mapping = {
         "1m": 365.0 * 24.0 * 60.0,
         "5m": 365.0 * 24.0 * 12.0,

@@ -21,7 +21,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Iterator, Sequence
+from typing import Any, Callable, Iterator, Mapping, Sequence
 
 import duckdb
 import numpy as np
@@ -73,6 +73,14 @@ CRYPTO_RICH_UNIVERSE: tuple[str, ...] = (
     "SUIUSDT",
     "LTCUSDT",
     "ARBUSDT",
+)
+
+CRYPTO_BROAD_36_UNIVERSE: tuple[str, ...] = (
+    *CRYPTO_RICH_UNIVERSE,
+    "NEARUSDT", "APTUSDT", "INJUSDT", "OPUSDT", "FILUSDT", "ATOMUSDT",
+    "TRXUSDT", "TONUSDT", "BCHUSDT", "DOTUSDT", "UNIUSDT", "ETCUSDT",
+    "AAVEUSDT", "RENDERUSDT", "FETUSDT", "TIAUSDT", "SEIUSDT", "WLDUSDT",
+    "JUPUSDT", "PENDLEUSDT", "ENAUSDT", "HBARUSDT", "XLMUSDT", "1000PEPEUSDT",
 )
 
 TRADFI_RICH_UNIVERSE: tuple[str, ...] = (
@@ -151,6 +159,20 @@ CREATE TABLE IF NOT EXISTS warehouse_sync_log (
     source VARCHAR NOT NULL,
     synced_utc VARCHAR NOT NULL,
     PRIMARY KEY (market, symbol, interval)
+);
+CREATE TABLE IF NOT EXISTS corporate_actions (
+    market VARCHAR NOT NULL,
+    symbol VARCHAR NOT NULL,
+    effective_ts BIGINT NOT NULL,
+    action_type VARCHAR NOT NULL,
+    split_ratio DOUBLE DEFAULT 1.0,
+    prev_close DOUBLE DEFAULT 0.0,
+    open_price DOUBLE DEFAULT 0.0,
+    volume_ratio DOUBLE DEFAULT 1.0,
+    auto_detected BOOLEAN DEFAULT TRUE,
+    note VARCHAR DEFAULT '',
+    detected_utc VARCHAR DEFAULT '',
+    PRIMARY KEY (market, symbol, effective_ts)
 );
 """
 
@@ -1671,7 +1693,8 @@ def _fetch_tradfi_deep_bars(
         )
     bars = _enrich_tradfi_macro_fields(bars, vix_pts or [], tnx_pts or [])
     for b in bars:
-        b["source"] = src
+        if not b.get("source"):
+            b["source"] = src
     return bars[-target_bars:], src
 
 
@@ -1828,6 +1851,9 @@ def upsert_rich_bars(
     sym = str(symbol).upper()
     iv = str(interval).lower()
     src = source or str(bars[-1].get("source") or "warehouse")
+    preserve_bar_source = (not source) or any(
+        tag in str(source) for tag in ("_1m_5m_", "_15m_30m_", "_1m_yahoo_5m_", "_15m_1h_")
+    )
 
     rows = [
         (
@@ -1848,7 +1874,7 @@ def upsert_rich_bars(
             float(b.get("oi_usd") or 0.0),
             float(b.get("funding_rate") or 0.0),
             float(b.get("taker_ls_ratio") or 1.0),
-            src,
+            str(b.get("source") or src) if preserve_bar_source else src,
         )
         for b in bars
     ]
@@ -2101,9 +2127,14 @@ def sync_rich_universe_to_warehouse(
     """并发分页拉取多标的深度富数据集（按当前活跃交易平台/券商官方接口优先）并写入本机 DuckDB 仓。"""
     raw_mkt = str(market or "crypto").strip().lower()
     is_broad50 = raw_mkt in {"tradfi_50", "us_equity_50", "broad_50"}
+    is_crypto_broad = raw_mkt in {"crypto_broad", "crypto_36", "crypto_50"}
     mkt = "tradfi" if (is_broad50 or raw_mkt in {"tradfi", "us_equity"}) else "crypto"
     iv = str(interval or ("15m" if mkt == "crypto" else "1d")).lower()
-    default_pool = CRYPTO_RICH_UNIVERSE if mkt == "crypto" else (TRADFI_BROAD_50_UNIVERSE if is_broad50 else TRADFI_RICH_UNIVERSE)
+    default_pool = (
+        (CRYPTO_BROAD_36_UNIVERSE if is_crypto_broad else CRYPTO_RICH_UNIVERSE)
+        if mkt == "crypto"
+        else (TRADFI_BROAD_50_UNIVERSE if is_broad50 else TRADFI_RICH_UNIVERSE)
+    )
     sym_list = [str(s).strip().upper() for s in (symbols or default_pool) if str(s).strip()]
     lim = max(500, min(10000, int(target_bars)))
 
@@ -2151,7 +2182,7 @@ def sync_rich_universe_to_warehouse(
 
     # 1) 多线程纯并发拉取行情（不碰 DuckDB，彻底避免 Windows 多线程文件锁冲突）
     fetched_list: list[tuple[str, list[dict[str, Any]], str]] = []
-    with concurrent.futures.ThreadPoolExecutor(max_workers=min(6 if is_broad50 else 4, max(1, len(sym_list)))) as pool:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(6 if (is_broad50 or is_crypto_broad) else 4, max(1, len(sym_list)))) as pool:
         futs = [pool.submit(_fetch_one, s) for s in sym_list]
         for f in futs:
             try:
@@ -2171,6 +2202,7 @@ def sync_rich_universe_to_warehouse(
             continue
         rich = assess_data_richness(bars, interval=iv, market=mkt)
         eff_src = src or str(bars[-1].get("source") or "warehouse")
+        preserve_bar_src = any(tag in str(eff_src) for tag in ("_1m_5m_", "_15m_30m_", "_1m_yahoo_5m_", "_15m_1h_"))
         valid_meta.append((sym, eff_src, rich, int(bars[0]["t"]), int(bars[-1]["t"])))
         for b in bars:
             all_rows.append((
@@ -2184,7 +2216,7 @@ def sync_rich_universe_to_warehouse(
                 float(b.get("oi_usd") or 0.0),
                 float(b.get("funding_rate") or 0.0),
                 float(b.get("taker_ls_ratio") or 1.0),
-                eff_src,
+                str(b.get("source") or eff_src) if preserve_bar_src else eff_src,
             ))
 
     if all_rows:
@@ -2339,20 +2371,175 @@ def split_in_out_sample(bars: Sequence[dict[str, Any]], *, oos_ratio: float = 0.
     return list(bars[:split_idx]), list(bars[split_idx:])
 
 
+_SPLIT_RATIOS: tuple[float, ...] = (
+    0.05, 0.1, 0.125, 0.2, 0.25, 1.0 / 3.0, 0.5, 2.0, 3.0, 4.0, 5.0, 8.0, 10.0, 20.0,
+)
+
+
+def audit_panel_data_integrity(
+    panel: Mapping[str, Sequence[dict[str, Any]]],
+    *,
+    market: str = "crypto",
+    interval: str = "1h",
+    oos_ratio: float = 0.20,
+    db_path: Path | None = None,
+) -> dict[str, Any]:
+    """扫描多标的面板的未复权拆并股嫌疑、事件/财报爆量跳空与 80%/20% IS/OOS 源拼接漂移。"""
+    mkt = "tradfi" if str(market or "crypto").lower().startswith(("tradfi", "us", "stock", "equity")) else "crypto"
+    all_sources: set[str] = set()
+    mixed_syms: list[dict[str, Any]] = []
+    split_suspects: list[dict[str, Any]] = []
+    event_gaps: list[dict[str, Any]] = []
+    is_oi_covs: list[float] = []
+    oos_oi_covs: list[float] = []
+    smd_vals: list[float] = []
+    r_oos = max(0.10, min(0.35, float(oos_ratio)))
+
+    for sym, bars in (panel or {}).items():
+        if not bars or len(bars) < 20:
+            continue
+        sym_u = str(sym).upper()
+        sym_srcs = {str(b.get("source") or "").strip() for b in bars if str(b.get("source") or "").strip()}
+        all_sources.update(sym_srcs)
+        if len(sym_srcs) > 1:
+            mixed_syms.append({"symbol": sym_u, "sources": sorted(sym_srcs)})
+
+        split_idx = max(1, min(len(bars) - 1, int(len(bars) * (1.0 - r_oos))))
+        oi_flags = [1.0 if float(b.get("oi") or 0.0) > 1e-9 else 0.0 for b in bars]
+        is_oi_covs.append(float(np.mean(oi_flags[:split_idx])) * 100.0)
+        oos_oi_covs.append(float(np.mean(oi_flags[split_idx:])) * 100.0)
+
+        buy_ratios = [
+            float(b.get("tbv") or 0.0) / float(b.get("v"))
+            for b in bars
+            if float(b.get("v") or 0.0) > 1e-9
+        ]
+        if len(buy_ratios) >= 40:
+            b_sp = max(10, int(len(buy_ratios) * (1.0 - r_oos)))
+            is_seg = np.array(buy_ratios[:b_sp], dtype=np.float64)
+            oos_seg = np.array(buy_ratios[b_sp:], dtype=np.float64)
+            pooled_sd = math.sqrt(max(1e-9, 0.5 * (float(np.var(is_seg)) + float(np.var(oos_seg)))))
+            smd_vals.append(abs(float(np.mean(oos_seg)) - float(np.mean(is_seg))) / pooled_sd)
+
+        vols = [float(b.get("v") or 0.0) for b in bars]
+        for i in range(1, len(bars)):
+            prev_c = float(bars[i - 1].get("c") or 0.0)
+            cur_o = float(bars[i].get("o") or 0.0)
+            if prev_c <= 1e-12 or cur_o <= 1e-12:
+                continue
+            r_open = cur_o / prev_c
+            if abs(r_open - 1.0) < 0.25:
+                continue
+            base_vols = [v for v in vols[max(0, i - 20) : i] if v > 0.0]
+            avg_v = float(np.mean(base_vols)) if base_vols else 0.0
+            vol_mult = (vols[i] / avg_v) if avg_v > 1e-9 else 1.0
+            rel_err = min(abs(r_open - sr) / sr for sr in _SPLIT_RATIOS)
+            rec = {
+                "symbol": sym_u,
+                "ts": int(bars[i].get("t") or 0),
+                "prev_close": round(prev_c, 6),
+                "open_price": round(cur_o, 6),
+                "jump_pct": round((r_open - 1.0) * 100.0, 2),
+                "open_ratio": round(r_open, 4),
+                "nearest_split_rel_err": round(rel_err, 4),
+                "volume_ratio": round(vol_mult, 2),
+                "source": str(bars[i].get("source") or ""),
+            }
+            if rel_err <= 0.035 and abs(r_open - 1.0) >= 0.45 and vol_mult < 2.2:
+                rec["action_type"] = "UNADJUSTED_SPLIT_SUSPECT"
+                split_suspects.append(rec)
+            else:
+                rec["action_type"] = "EARNINGS_OR_EVENT_GAP"
+                event_gaps.append(rec)
+
+    if split_suspects and db_path is not None and db_path.is_file():
+        now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        try:
+            with warehouse_connection(db_path) as con:
+                for sp in split_suspects:
+                    con.execute(
+                        """
+                        INSERT OR REPLACE INTO corporate_actions (
+                            market, symbol, effective_ts, action_type, split_ratio,
+                            prev_close, open_price, volume_ratio, auto_detected, note, detected_utc
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        [
+                            mkt, sp["symbol"], sp["ts"], "UNADJUSTED_SPLIT_SUSPECT",
+                            sp["open_ratio"], sp["prev_close"], sp["open_price"],
+                            sp["volume_ratio"], True, f"auto_audit:{interval}", now_iso,
+                        ],
+                    )
+        except Exception:
+            pass
+
+    is_oi_cov = float(np.mean(is_oi_covs)) if is_oi_covs else 0.0
+    oos_oi_cov = float(np.mean(oos_oi_covs)) if oos_oi_covs else 0.0
+    max_smd = float(max(smd_vals)) if smd_vals else 0.0
+    return {
+        "ok": True,
+        "market": mkt,
+        "interval": interval,
+        "distinct_sources": sorted(all_sources),
+        "mixed_source_symbols": mixed_syms,
+        "unadjusted_split_suspects": split_suspects,
+        "event_or_earnings_gaps": event_gaps[:12],
+        "is_oi_coverage_pct": round(is_oi_cov, 1),
+        "oos_oi_coverage_pct": round(oos_oi_cov, 1),
+        "orderflow_is_oos_smd": round(max_smd, 3),
+        "oi_covariate_shift_detected": abs(oos_oi_cov - is_oi_cov) >= 35.0,
+        "orderflow_stitch_drift_detected": max_smd >= 0.65,
+    }
+
+
 def maintain_warehouse(
     *,
     db_path: Path = DEFAULT_WAREHOUSE_PATH,
     max_agg_age_days: int = 7,
 ) -> dict[str, Any]:
-    """长期 7×24 挂机自愈维护：清理过期逐笔 agg_trades 缓存并执行 DuckDB CHECKPOINT 压缩空间。"""
+    """长期 7×24 挂机自愈维护：净化混源残留、清理过期逐笔 agg_trades 缓存并执行 DuckDB CHECKPOINT 压缩空间。"""
     if not db_path.is_file():
-        return {"ok": True, "skipped": True, "reason": "warehouse_not_initialized", "size_before_mb": 0.0, "size_after_mb": 0.0}
+        return {"ok": True, "skipped": True, "reason": "warehouse_not_initialized", "size_before_mb": 0.0, "size_after_mb": 0.0, "purged_mixed_source_bars": 0}
 
     size_before = round(db_path.stat().st_size / (1024 * 1024), 2)
     cutoff_ms = int((time.time() - max(1, int(max_agg_age_days)) * 86400.0) * 1000.0)
     deleted_ticks = 0
+    purged_mixed = 0
 
     with warehouse_connection(db_path) as con:
+        try:
+            c_before = int(con.execute("SELECT COUNT(*) FROM rich_bars").fetchone()[0])
+            con.execute(
+                """
+                DELETE FROM rich_bars
+                WHERE market = 'crypto' AND source = 'binance_vision_rich'
+                  AND EXISTS (
+                      SELECT 1 FROM rich_bars r2
+                      WHERE r2.market = 'crypto'
+                        AND r2.symbol = rich_bars.symbol
+                        AND r2.interval = rich_bars.interval
+                        AND (r2.source IN ('binance_fapi_rich', 'bybit_v5_rich', 'okx_v5_rich') OR r2.source LIKE '%_perp_rich')
+                  )
+                """
+            )
+            con.execute(
+                """
+                DELETE FROM rich_bars
+                WHERE market = 'tradfi' AND source LIKE 'yahoo_%'
+                  AND EXISTS (
+                      SELECT 1 FROM rich_bars r2
+                      WHERE r2.market = 'tradfi'
+                        AND r2.symbol = rich_bars.symbol
+                        AND r2.interval = rich_bars.interval
+                        AND (r2.source LIKE 'schwab_%' OR r2.source LIKE 'ibkr_%' OR r2.source LIKE 'alpaca_%' OR r2.source LIKE 'tradier_%')
+                        AND r2.source NOT LIKE '%yahoo%'
+                  )
+                """
+            )
+            c_after = int(con.execute("SELECT COUNT(*) FROM rich_bars").fetchone()[0])
+            purged_mixed = max(0, c_before - c_after)
+        except Exception:
+            purged_mixed = 0
         try:
             has_agg = con.execute(
                 "SELECT COUNT(*) FROM information_schema.tables WHERE table_name = 'agg_trades'"
@@ -2375,6 +2562,7 @@ def maintain_warehouse(
         "ok": True,
         "db_path": str(db_path),
         "total_bars": total_bars,
+        "purged_mixed_source_bars": purged_mixed,
         "deleted_expired_ticks": deleted_ticks,
         "size_before_mb": size_before,
         "size_after_mb": size_after,

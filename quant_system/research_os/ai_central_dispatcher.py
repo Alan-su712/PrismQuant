@@ -12,6 +12,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import threading
 import time
 import uuid
@@ -26,13 +28,20 @@ from quant_system.research_os.asymmetric_scheduler import (
     build_plain_language_brief,
 )
 from quant_system.research_os.cross_sectional import run_cross_sectional_momentum_analysis
+from quant_system.research_os.crypto_pit_universe import (
+    build_pit_active_windows,
+    load_pit_contract_snapshots,
+)
 from quant_system.research_os.cta_engine import (
     run_cross_market_blind_validation,
     run_pure_math_cta_pipeline,
 )
 from quant_system.research_os.data_warehouse import (
+    CRYPTO_BROAD_36_UNIVERSE,
     CRYPTO_RICH_UNIVERSE,
+    TRADFI_BROAD_50_UNIVERSE,
     TRADFI_RICH_UNIVERSE,
+    audit_panel_data_integrity,
     get_warehouse_status,
     load_rich_bars_many,
 )
@@ -161,7 +170,7 @@ class ResearchCentralDispatcher:
         return {
             "auto_enabled": False,
             "market_mode": "tradfi",  # tradfi | crypto | both
-            "interval": "15m",
+            "interval": "1h",
             "limit": 1500,
             "cycle_minutes": 60,
             "auto_sync_if_stale": True,
@@ -169,6 +178,7 @@ class ResearchCentralDispatcher:
             "auto_propose_if_pass": True,
             "allow_factor_incubation": True,
             "auto_shadow_sync": False,
+            "cross_asset_hard_gate": True,
         }
 
     def _load_config(self) -> dict[str, Any]:
@@ -187,10 +197,10 @@ class ResearchCentralDispatcher:
                 cfg["auto_enabled"] = bool(patch["auto_enabled"])
             if "market_mode" in patch:
                 mm = str(patch["market_mode"] or "tradfi").strip().lower()
-                cfg["market_mode"] = mm if mm in {"tradfi", "tradfi_50", "crypto", "both"} else "tradfi"
+                cfg["market_mode"] = mm if mm in {"tradfi", "tradfi_50", "crypto", "crypto_broad", "both"} else "tradfi"
             if "interval" in patch:
-                iv = str(patch["interval"] or "15m").strip().lower()
-                cfg["interval"] = iv if iv in {"5m", "15m", "1h", "4h", "1d"} else "15m"
+                iv = str(patch["interval"] or "1h").strip().lower()
+                cfg["interval"] = iv if iv in {"5m", "15m", "1h", "4h", "1d"} else "1h"
             if "limit" in patch:
                 try:
                     cfg["limit"] = max(500, min(5000, int(patch["limit"])))
@@ -211,6 +221,8 @@ class ResearchCentralDispatcher:
                 cfg["allow_factor_incubation"] = bool(patch["allow_factor_incubation"])
             if "auto_shadow_sync" in patch:
                 cfg["auto_shadow_sync"] = bool(patch["auto_shadow_sync"])
+            if "cross_asset_hard_gate" in patch:
+                cfg["cross_asset_hard_gate"] = bool(patch["cross_asset_hard_gate"])
             self._config = cfg
             if cfg["auto_enabled"]:
                 self._next_auto_ts = time.time() + cfg["cycle_minutes"] * 60.0
@@ -422,9 +434,13 @@ class ResearchCentralDispatcher:
         auto_sync = bool(self._config.get("auto_sync_if_stale", True))
         auto_propose = bool(self._config.get("auto_propose_if_pass", True))
 
-        # 若选择 both，主跑 tradfi 并顺手做 crypto 增量巡检；支持 tradfi_50 美股 50 股机构宽池
-        primary_market = "crypto" if market_mode == "crypto" else ("tradfi_50" if market_mode == "tradfi_50" else "tradfi")
-        db_market = "crypto" if primary_market == "crypto" else "tradfi"
+        # 若选择 both，主跑 tradfi 并顺手做 crypto 增量巡检；支持 tradfi_50 (50股) 与 crypto_broad (36币) 机构宽池
+        primary_market = (
+            "crypto_broad"
+            if market_mode == "crypto_broad"
+            else ("crypto" if market_mode == "crypto" else ("tradfi_50" if market_mode == "tradfi_50" else "tradfi"))
+        )
+        db_market = "crypto" if primary_market in {"crypto", "crypto_broad"} else "tradfi"
         anchor_sym = "BTCUSDT" if db_market == "crypto" else "SPY"
 
         # --------------------------------------------------------------
@@ -436,7 +452,7 @@ class ResearchCentralDispatcher:
         wh_status = get_warehouse_status(market=db_market, interval=interval, db_path=self.warehouse_path)
         ds_list = wh_status.get("datasets") or []
         l2_plus_cnt = sum(1 for d in ds_list if str(d.get("richness_level") or "") in {"L2_REAL_ORDERFLOW", "L3_FULL_MICROSTRUCTURE"})
-        min_needed = 20 if primary_market == "tradfi_50" else 4
+        min_needed = 20 if primary_market == "tradfi_50" else (16 if primary_market == "crypto_broad" else 4)
         need_sync = force_sync or (auto_sync and l2_plus_cnt < min_needed)
 
         if need_sync:
@@ -466,6 +482,22 @@ class ResearchCentralDispatcher:
             limit=limit,
             warehouse_path=self.warehouse_path,
         )
+        snap_desc = {
+            "market": db_market,
+            "interval": interval,
+            "symbols": [
+                (
+                    sym,
+                    len(rows),
+                    int(rows[0].get("t") or 0) if rows else 0,
+                    int(rows[-1].get("t") or 0) if rows else 0,
+                )
+                for sym, rows in sorted(panel.items())
+            ],
+        }
+        data_snapshot_id = hashlib.sha256(
+            json.dumps(snap_desc, sort_keys=True, ensure_ascii=False).encode("utf-8")
+        ).hexdigest()[:16]
         rich_info = panel_meta.get("richness") or {}
         anchor_bars, anchor_meta = resolve_research_candles(
             market=primary_market,
@@ -477,6 +509,12 @@ class ResearchCentralDispatcher:
         )
         s1_ms = int((time.time() - s1_t0) * 1000)
         synthetic_data = bool(panel_meta.get("is_synthetic_fallback"))
+        integrity_audit = audit_panel_data_integrity(
+            panel,
+            market=db_market,
+            interval=interval,
+            db_path=(self.warehouse_path if (not synthetic_data and isinstance(self.warehouse_path, Path)) else None),
+        )
         self._set_stage(
             "warehouse",
             "done",
@@ -487,56 +525,77 @@ class ResearchCentralDispatcher:
         )
 
         # --------------------------------------------------------------
-        # Stage 2: 截面 × 动量 6 因子单次全量赛马（直接复用 leaderboard 提速 ~6x，修复旧键名读 0 问题）
+        # Stage 2: 截面 × 动量 6 因子单次全量赛马（严格按 80% 样本内排序选领跑，绝不偷看 OOS）
         # --------------------------------------------------------------
         s2_t0 = time.time()
-        self._set_stage("cross_sectional", "running", "一次全量计算 6 大截面与动量因子 (80/20 盲测)…")
+        self._set_stage("cross_sectional", "running", "一次全量计算 6 大截面与动量因子 (严格 80% 样本内定向与选优)…")
         best_cs: dict[str, Any] = {}
         cs_board: list[dict[str, Any]] = []
+        cs_error: str | None = None
         try:
             base_cs = run_cross_sectional_momentum_analysis(
                 panel,
                 factor_id="csmom_vol_adj",
                 forward_horizon=8,
                 interval=interval,
+                market=db_market,
             )
             if base_cs.get("ok"):
                 best_cs = base_cs
                 base_sm = base_cs.get("summary") or {}
                 for row in base_cs.get("leaderboard") or []:
+                    fid_row = str(row.get("id") or "csmom_vol_adj")
                     cs_board.append({
-                        "factor_id": str(row.get("id") or "csmom_vol_adj"),
-                        "name_cn": str(row.get("name_cn") or row.get("id") or ""),
-                        "name_en": str(row.get("name_en") or row.get("id") or ""),
+                        "factor_id": fid_row,
+                        "name_cn": str(row.get("name_cn") or fid_row),
+                        "name_en": str(row.get("name_en") or fid_row),
+                        "applicable": bool(row.get("applicable", True)),
+                        "direction": str(row.get("direction") or "momentum"),
+                        "is_ic": float(row.get("is_mean_ic", 0.0)),
+                        "is_icir": float(row.get("is_icir", 0.0)),
+                        "is_t": float(row.get("is_t_stat", 0.0)),
                         "oos_ic": float(row.get("oos_mean_ic", 0.0)),
                         "oos_icir": float(row.get("oos_icir", 0.0)),
                         "oos_t": float(row.get("oos_t_stat", 0.0)),
-                        "is_ic": float(row.get("is_mean_ic", 0.0)),
-                        "cs_cta_ret_pct": float(base_sm.get("cta_top_total_ret_pct", 0.0)),
+                        "cs_cta_ret_pct": float(base_sm.get("cta_top_total_ret_pct", 0.0)) if fid_row == "csmom_vol_adj" else None,
                     })
-                cs_board.sort(key=lambda x: abs(x["oos_ic"]), reverse=True)
+                cs_board.sort(
+                    key=lambda x: (bool(x.get("applicable", True)), float(x.get("is_icir", 0.0)), float(x.get("is_ic", 0.0))),
+                    reverse=True,
+                )
                 if cs_board and cs_board[0]["factor_id"] != "csmom_vol_adj":
                     lead_res = run_cross_sectional_momentum_analysis(
                         panel,
                         factor_id=cs_board[0]["factor_id"],
                         forward_horizon=8,
                         interval=interval,
+                        market=db_market,
                     )
                     if lead_res.get("ok"):
                         best_cs = lead_res
                         lead_sm = lead_res.get("summary") or {}
                         cs_board[0]["cs_cta_ret_pct"] = float(lead_sm.get("cta_top_total_ret_pct", 0.0))
-        except Exception:
-            pass
-        cs_leader = cs_board[0] if cs_board else {"factor_id": "csmom_vol_adj", "name_cn": "波动率调节截面动量", "oos_ic": 0.0, "oos_t": 0.0}
+            else:
+                cs_error = str(base_cs.get("error") or "cross_sectional_not_ok")
+        except Exception as err:
+            cs_error = f"{type(err).__name__}: {err}"
+        cs_leader = cs_board[0] if cs_board else {"factor_id": "csmom_vol_adj", "name_cn": "波动率调节截面动量", "is_ic": 0.0, "oos_ic": 0.0, "oos_t": 0.0}
         top_longs = [x["symbol"] for x in (best_cs.get("latest_ranking") or [])[:3]]
         s2_ms = int((time.time() - s2_t0) * 1000)
-        self._set_stage(
-            "cross_sectional",
-            "done",
-            f"领跑：{cs_leader['name_cn']} (OOS IC {cs_leader['oos_ic']:+.4f} · T={cs_leader.get('oos_t', 0.0):+.2f}) · 强势 {', '.join(top_longs) or anchor_sym}",
-            s2_ms,
-        )
+        if cs_error and not cs_board:
+            self._set_stage(
+                "cross_sectional",
+                "error",
+                f"截面分析异常：{cs_error}",
+                s2_ms,
+            )
+        else:
+            self._set_stage(
+                "cross_sectional",
+                "done",
+                f"领跑：{cs_leader['name_cn']} (IS IC {cs_leader.get('is_ic', 0):+.4f} → OOS IC {cs_leader['oos_ic']:+.4f} · T={cs_leader.get('oos_t', 0.0):+.2f}) · 强势 {', '.join(top_longs) or anchor_sym}",
+                s2_ms,
+            )
 
         # --------------------------------------------------------------
         # Stage 3: 高频 Footprint & 价值区偏移扫雷
@@ -697,7 +756,19 @@ class ResearchCentralDispatcher:
         best_cta: dict[str, Any] = {}
         best_is_score = -1e9
         recipe_leaderboard: list[dict[str, Any]] = []
+        round_trials = len(candidates) + 6  # 统一计入 Stage 2 评估的 6 个截面因子与本轮全部候选配方
+        uniform_n_trials_dsr = max(12, base_trials + round_trials)
+        incumbent_id = str(((cur_champ or {}).get("recipe") or {}).get("id") or "")
+        incumbent_same_win: dict[str, float] | None = None
         trials_this_round = 0
+        crypto_pit_wins = None
+        if db_market == "crypto":
+            try:
+                crypto_pit_wins = build_pit_active_windows(
+                    load_pit_contract_snapshots(), include_delisted_registry=True
+                )
+            except Exception:
+                crypto_pit_wins = None
 
         for idx_c, rcp in enumerate(candidates):
             try:
@@ -718,15 +789,21 @@ class ResearchCentralDispatcher:
                     recency_gate=bool(rcp.get("recency_gate", False)),
                     elite_factor_formulas=elite_factors if bool(rcp.get("use_elite_factors", False)) else None,
                     elite_blend_weight=dyn_blend_w,
-                    allow_short=True,
+                    allow_short=(db_market == "crypto"),
                     high_vol_scale=rec_hv_scale,
-                    n_trials_dsr=max(12, base_trials + trials_this_round),
+                    n_trials_dsr=uniform_n_trials_dsr,
+                    pit_active_windows=crypto_pit_wins,
                     fast_mode=True,
                 )
                 if not out.get("ok"):
                     continue
                 is_m = out.get("stage_b_in_sample_80") or {}
                 oos_m = out.get("stage_b_oos_20") or {}
+                if incumbent_id and rcp.get("id") == incumbent_id:
+                    incumbent_same_win = {
+                        "oos_sharpe": float(oos_m.get("sharpe", -9.0)),
+                        "oos_max_dd_pct": float(oos_m.get("max_drawdown_pct", 99.0)),
+                    }
                 # 严格只按 80% 样本内风险调整收益选优（绝不拿 20% OOS 选参防过拟合！）
                 is_obj = float(is_m.get("sharpe", -5.0)) - 0.08 * float(is_m.get("max_drawdown_pct", 0.0))
                 recipe_leaderboard.append({
@@ -735,6 +812,7 @@ class ResearchCentralDispatcher:
                     "rebalance_bars": int(rcp.get("rebalance_bars", 6)),
                     "no_trade_band": float(rcp.get("no_trade_band", 0.0)),
                     "mtf_trend_filter": bool(rcp.get("mtf_trend_filter", False)),
+                    "n_trials_dsr": uniform_n_trials_dsr,
                     "is_sharpe": float(is_m.get("sharpe", 0.0)),
                     "is_ret_pct": float(is_m.get("total_return_pct", 0.0)),
                     "oos_sharpe": float(oos_m.get("sharpe", 0.0)),
@@ -753,36 +831,74 @@ class ResearchCentralDispatcher:
         cta_audit = best_cta.get("oos_audit") or {}
         bridge = best_cta.get("three_tier_bridge") or {}
 
-        # Pillar C: 若对侧市场本地 DuckDB 富数据仓已有真实多资产面板，立即做「一字不改」跨市场空间盲测！
+        # Pillar C: 优先执行「同域跨池」独立未见过标的池空间盲测（硬门禁）；若仓内无独立扩展池，则降级为对侧跨资产诊断参考（不误杀同域合格方案）
         opp_mkt = "crypto" if db_market == "tradfi" else "tradfi"
         cross_market_blind: dict[str, Any] = {
-            "status": "pending_opposite_warehouse",
+            "status": "pending_blind_pool",
             "source_market": db_market,
             "opposite_market": opp_mkt,
+            "validation_scope": "same_domain_out_of_pool",
+            "is_hard_gate": False,
             "cross_market_passed": None,
         }
         try:
-            opp_syms = list(CRYPTO_RICH_UNIVERSE if opp_mkt == "crypto" else TRADFI_RICH_UNIVERSE)
-            opp_loaded = load_rich_bars_many(opp_mkt, opp_syms, interval=interval, limit=limit, db_path=self.warehouse_path)
-            opp_panel = {s: rows for s, rows in opp_loaded.items() if len(rows) >= 160}
-            if len(opp_panel) >= 3:
+            src_syms = {str(s).upper() for s in panel.keys()}
+            same_domain_candidates = (
+                [s for s in TRADFI_BROAD_50_UNIVERSE if s.upper() not in src_syms]
+                if db_market == "tradfi"
+                else [s for s in CRYPTO_BROAD_36_UNIVERSE if s.upper() not in src_syms]
+            )
+            same_domain_panel: dict[str, list[dict[str, Any]]] = {}
+            if same_domain_candidates:
+                sd_loaded = load_rich_bars_many(
+                    db_market,
+                    same_domain_candidates,
+                    interval=interval,
+                    limit=limit,
+                    db_path=self.warehouse_path,
+                )
+                same_domain_panel = {s: rows for s, rows in sd_loaded.items() if len(rows) >= 160}
+
+            min_same_domain = 6 if db_market == "tradfi" else 4
+            if len(same_domain_panel) >= min_same_domain:
                 blind_out = run_cross_market_blind_validation(
                     panel,
-                    opp_panel,
+                    same_domain_panel,
                     source_market=db_market,
-                    target_market=opp_mkt,
+                    target_market=db_market,
                     interval=interval,
                     frozen_recipe=dict(best_recipe, high_vol_scale=rec_hv_scale),
+                    validation_scope="same_domain_out_of_pool",
                 )
                 if blind_out.get("ok"):
                     cross_market_blind = {
                         "status": "evaluated",
                         **blind_out,
                     }
-        except Exception:
-            pass
+            else:
+                opp_syms = list(CRYPTO_RICH_UNIVERSE if opp_mkt == "crypto" else TRADFI_RICH_UNIVERSE)
+                opp_loaded = load_rich_bars_many(opp_mkt, opp_syms, interval=interval, limit=limit, db_path=self.warehouse_path)
+                opp_panel = {s: rows for s, rows in opp_loaded.items() if len(rows) >= 160}
+                if len(opp_panel) >= 3:
+                    scope_mode = "auto" if bool(self._config.get("cross_asset_hard_gate", True)) else "cross_asset_reference"
+                    blind_out = run_cross_market_blind_validation(
+                        panel,
+                        opp_panel,
+                        source_market=db_market,
+                        target_market=opp_mkt,
+                        interval=interval,
+                        frozen_recipe=dict(best_recipe, high_vol_scale=rec_hv_scale),
+                        validation_scope=scope_mode,
+                    )
+                    if blind_out.get("ok"):
+                        cross_market_blind = {
+                            "status": "evaluated",
+                            **blind_out,
+                        }
+        except Exception as err:
+            cross_market_blind["error"] = f"{type(err).__name__}: {err}"
 
-        # 受控配方冠军裁决（叠加累计试验次数反窥探 + 跨市场空间盲测门禁）
+        # 受控配方冠军裁决（叠加全流程统一试验台账反窥探 + 同窗成对比较 + 空间盲测门禁）
         promoted = False
         evo_verdict = "保持现任冠军"
         cand_sr = float(cta_oos.get("sharpe", 0.0))
@@ -790,7 +906,7 @@ class ResearchCentralDispatcher:
         cand_ret = float(cta_oos.get("total_return_pct", 0.0))
         cand_dsr = float(cta_full.get("dsr_prob", 0.0))
         cand_fp = _recipe_fingerprint(best_recipe, primary_market, interval)
-        cumulative_trials_now = base_trials + max(1, trials_this_round)
+        cumulative_trials_now = base_trials + round_trials
 
         with self._lock:
             self._evolution["generation"] = int(self._evolution.get("generation", 0)) + 1
@@ -798,6 +914,7 @@ class ResearchCentralDispatcher:
             gen_now = self._evolution["generation"]
             blind_failed = (
                 cross_market_blind.get("status") == "evaluated"
+                and bool(cross_market_blind.get("is_hard_gate", False))
                 and cross_market_blind.get("cross_market_passed") is False
             )
             if blind_failed:
@@ -806,20 +923,35 @@ class ResearchCentralDispatcher:
                 if cand_fp not in fps:
                     fps.append(cand_fp)
                     self._evolution["failed_fingerprints"] = fps[-80:]
-                evo_verdict = f"跨市场空间盲测失败（{db_market.upper()}→{opp_mkt.upper()} 崩溃），疑似单市场过拟合，拒绝晋级"
+                if cross_market_blind.get("validation_scope") == "same_domain_out_of_pool":
+                    evo_verdict = f"同域跨池空间盲测失败（{db_market.upper()} 独立标的池崩溃），疑似局部过拟合，拒绝晋级"
+                else:
+                    evo_verdict = f"跨市场空间盲测失败（{db_market.upper()}→{opp_mkt.upper()} 崩溃），疑似单市场过拟合，拒绝晋级"
             elif cur_champ is None:
                 promoted = True
                 evo_verdict = f"确立初代基准 (Gen #{gen_now} · 累计试验 {cumulative_trials_now} 次)"
-            elif cand_sr > float(cur_champ.get("oos_sharpe", -9.0)) + 0.05 and cand_dd <= float(cur_champ.get("oos_max_dd_pct", 99.0)) + 1.5 and cand_dsr >= 0.40:
-                promoted = True
-                evo_verdict = f"新王晋级 (Gen #{gen_now} · OOS SR {cur_champ.get('oos_sharpe', 0):.2f} → {cand_sr:.2f})"
             else:
-                if cand_fp != (cur_champ.get("fingerprint") if cur_champ else "") and cand_sr < 0.0:
-                    fps = list(self._evolution.get("failed_fingerprints") or [])
-                    if cand_fp not in fps:
-                        fps.append(cand_fp)
-                        self._evolution["failed_fingerprints"] = fps[-80:]
-                evo_verdict = f"未击败现任冠军 (已拦截 {skipped_failed} 个失败指纹 · 累计 DSR 试验 {cumulative_trials_now})"
+                ref_sr = (
+                    incumbent_same_win["oos_sharpe"]
+                    if incumbent_same_win is not None
+                    else float(cur_champ.get("oos_sharpe", -9.0))
+                )
+                ref_dd = (
+                    incumbent_same_win["oos_max_dd_pct"]
+                    if incumbent_same_win is not None
+                    else float(cur_champ.get("oos_max_dd_pct", 99.0))
+                )
+                same_recipe = bool(incumbent_id and best_recipe.get("id") == incumbent_id)
+                if (not same_recipe) and cand_sr > ref_sr + 0.05 and cand_dd <= ref_dd + 1.5 and cand_dsr >= 0.40:
+                    promoted = True
+                    evo_verdict = f"新王晋级 (Gen #{gen_now} · 同窗 OOS SR {ref_sr:.2f} → {cand_sr:.2f})"
+                else:
+                    if cand_fp != (cur_champ.get("fingerprint") if cur_champ else "") and cand_sr < 0.0:
+                        fps = list(self._evolution.get("failed_fingerprints") or [])
+                        if cand_fp not in fps:
+                            fps.append(cand_fp)
+                            self._evolution["failed_fingerprints"] = fps[-80:]
+                    evo_verdict = f"未击败现任冠军 (已拦截 {skipped_failed} 个失败指纹 · 累计 DSR 试验 {cumulative_trials_now})"
 
             if promoted and synthetic_data:
                 promoted = False
@@ -830,6 +962,7 @@ class ResearchCentralDispatcher:
                     "interval": interval,
                     "generation": gen_now,
                     "cumulative_trials": cumulative_trials_now,
+                    "data_snapshot_id": data_snapshot_id,
                     "promoted_utc": _utc_now_iso(),
                     "fingerprint": cand_fp,
                     "recipe": dict(best_recipe, high_vol_scale=rec_hv_scale),
@@ -960,6 +1093,7 @@ class ResearchCentralDispatcher:
             "market_mode": market_mode,
             "interval": interval,
             "anchor_symbol": anchor_sym,
+            "data_snapshot_id": data_snapshot_id,
             "started_utc": self._active_run["started_utc"] if self._active_run else finished_iso,
             "finished_utc": finished_iso,
             "elapsed_sec": total_sec,
@@ -968,6 +1102,8 @@ class ResearchCentralDispatcher:
                 "richness_level": rich_info.get("level", "L1_NAKED_OHLCV"),
                 "richness_label_cn": rich_info.get("label_cn", ""),
                 "source": str(panel_meta.get("source") or ""),
+                "data_snapshot_id": data_snapshot_id,
+                "data_integrity_audit": integrity_audit,
                 "synthetic": synthetic_data,
                 "universe_size": len(panel),
                 "bar_count": rich_info.get("bar_count", len(anchor_bars)),
@@ -977,6 +1113,7 @@ class ResearchCentralDispatcher:
                 "leader": cs_leader,
                 "top_longs": top_longs,
                 "board": cs_board[:4],
+                **({"error": cs_error} if cs_error else {}),
             },
             "footprint": {
                 "ok": bool(fp_res.get("ok")),

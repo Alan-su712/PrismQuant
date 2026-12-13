@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import math
 import time
+import uuid
 from collections import deque
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
@@ -444,6 +445,53 @@ def _rollback_opened_position(
     fsm.save()
 
 
+def cancel_crypto_open_entries_on_kill(ex: Any, *, venue: str = "binance") -> dict[str, Any]:
+    """KILL Switch 激活时立即撤销全部未成交开仓挂单（严格保留 reduceOnly 保护性止损/止盈单）。"""
+    open_list: list[Any] = []
+    try:
+        if hasattr(ex, "open_orders"):
+            open_list = list(ex.open_orders() or [])
+        elif hasattr(ex, "list_open_orders"):
+            open_list = list(ex.list_open_orders() or [])
+    except Exception:  # noqa: BLE001
+        return {"venue": venue, "cancelled_count": 0, "cancelled_orders": [], "preserved_reduce_only": 0}
+
+    cancelled: list[dict[str, str]] = []
+    preserved = 0
+    for ord_item in open_list:
+        if isinstance(ord_item, dict):
+            reduce_only = bool(ord_item.get("reduceOnly") or ord_item.get("reduce_only"))
+            sym = str(ord_item.get("symbol") or "").strip().upper()
+            oid = str(ord_item.get("orderId") or ord_item.get("order_id") or ord_item.get("id") or "").strip()
+        else:
+            reduce_only = bool(getattr(ord_item, "reduceOnly", False) or getattr(ord_item, "reduce_only", False))
+            sym = str(getattr(ord_item, "symbol", "") or "").strip().upper()
+            oid = str(getattr(ord_item, "orderId", None) or getattr(ord_item, "order_id", None) or getattr(ord_item, "id", "") or "").strip()
+        if reduce_only:
+            preserved += 1
+            continue
+        if not oid:
+            continue
+        try:
+            cancel_venue_fn = getattr(ex, "cancel_order", None)
+            cancel_simple_fn = getattr(ex, "cancel", None)
+            if callable(cancel_venue_fn) and sym:
+                cancel_venue_fn(sym, oid)
+            elif callable(cancel_simple_fn):
+                cancel_simple_fn(oid)
+            else:
+                continue
+            cancelled.append({"symbol": sym, "order_id": oid})
+        except Exception:  # noqa: BLE001
+            continue
+    return {
+        "venue": venue,
+        "cancelled_count": len(cancelled),
+        "cancelled_orders": cancelled,
+        "preserved_reduce_only": preserved,
+    }
+
+
 def _get_pulse_shield(venue_id: str) -> _LocalPulseShield:
     """获取按交易所隔离的常驻微结构反射护盾单例。"""
     vid = str(venue_id or "binance").strip().lower()
@@ -599,6 +647,10 @@ def run_alpha_x_cycle(
 
     live_executions: list[dict[str, Any]] = []
     live_errors: list[str] = []
+    if kill_active and allow_live_execution and ex.has_credentials():
+        kill_cancel_res = cancel_crypto_open_entries_on_kill(ex, venue=vid)
+        if kill_cancel_res["cancelled_count"] > 0:
+            live_executions.append({"action": "KILL_CANCEL_OPEN_ENTRIES", **kill_cancel_res})
     if vault_sealed_blocked and str(rt_cfg.execution_mode).lower() == "live" and bool(rt_cfg.live_auto_trade_enabled):
         live_errors.append("安全金库处于加密封存态，已阻断实盘自动下单")
 
@@ -1005,6 +1057,20 @@ def run_alpha_x_cycle(
                         live_armed = False
                     continue
 
+                client_intent_id = f"ax-{vid}-{int(ref_now.timestamp() * 1000)}-{pos['symbol']}-{pos['side']}-{uuid.uuid4().hex[:6]}"
+                _ORDER_VELOCITY_BREAKER.audit_chain.record(
+                    "CRYPTO_LIVE_ORDER_INTENT",
+                    "INFO",
+                    {
+                        "client_intent_id": client_intent_id,
+                        "venue": vid,
+                        "symbol": str(pos["symbol"]),
+                        "side": str(pos["side"]),
+                        "quantity": float(pos["quantity"]),
+                        "entry_price": float(pos["entry_price"]),
+                        "leverage": int(pos["leverage"]),
+                    },
+                )
                 try:
                     ord_ack = ex.place_maker_protected_entry(
                         symbol=str(pos["symbol"]),
@@ -1016,7 +1082,12 @@ def run_alpha_x_cycle(
                         take_profit_price=float(pos["take_profit_price"]) if float(pos.get("take_profit_price") or 0) > 0 else None,
                     )
                     pos["live_order_synced"] = True
-                    live_executions.append({"action": "OPEN_PROTECTED", "symbol": pos["symbol"], "ack": ord_ack})
+                    live_executions.append({
+                        "action": "OPEN_PROTECTED",
+                        "client_intent_id": client_intent_id,
+                        "symbol": pos["symbol"],
+                        "ack": ord_ack,
+                    })
                 except Exception as l_err:  # noqa: BLE001
                     # 超时/异常安全对账：回滚本地状态前先核查交易所是否已实际成交裸仓，若有则立即紧急全平！
                     sym_check = str(pos["symbol"]).strip().upper()
@@ -1234,8 +1305,17 @@ def run_crypto_paper_daemon(
                     print(f"[Alpha-X 周期异常] {type(err).__name__}: {err}", flush=True)
                 if once:
                     return 0
+                kill_cancelled_this_wait = False
                 for sec_i in range(max(10, int(interval_seconds))):
                     time.sleep(1.0)
+                    if allow_live_execution and (not kill_cancelled_this_wait) and KILL_SWITCH_PATH.exists():
+                        try:
+                            ex_k = get_omni_adapter(vid, timeout=float(rt_cfg.api_timeout_seconds))
+                            if ex_k.has_credentials():
+                                cancel_crypto_open_entries_on_kill(ex_k, venue=vid)
+                        except Exception:  # noqa: BLE001
+                            pass
+                        kill_cancelled_this_wait = True
                     if pinned_venue is None and (sec_i + 1) % 3 == 0:
                         try:
                             latest_cfg = load_runtime_config()
