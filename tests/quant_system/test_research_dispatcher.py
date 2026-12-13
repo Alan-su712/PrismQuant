@@ -12,6 +12,10 @@ from pathlib import Path
 from quant_system.dashboard.server import create_server
 from quant_system.research_os.ai_central_dispatcher import ResearchCentralDispatcher
 from quant_system.research_os.data_warehouse import generate_correlated_universe_benchmark, upsert_rich_bars
+from quant_system.research_os.footprint_engine import (
+    generate_deterministic_tick_benchmark,
+    upsert_agg_trades_to_warehouse,
+)
 
 
 def _seed_tmp_warehouse(db_path: Path, market: str = "tradfi") -> None:
@@ -19,6 +23,13 @@ def _seed_tmp_warehouse(db_path: Path, market: str = "tradfi") -> None:
     panel = generate_correlated_universe_benchmark(syms, interval="15m", count=420)
     for sym, bars in panel.items():
         upsert_rich_bars(market, sym, "15m", bars, db_path=db_path, source="schwab_1m_yahoo_5m_bvc" if market == "tradfi" else "binance_vision_rich")
+    anchor = syms[0]
+    upsert_agg_trades_to_warehouse(
+        anchor,
+        generate_deterministic_tick_benchmark(anchor, count=600),
+        source="test_seed",
+        db_path=db_path,
+    )
 
 
 def test_ai_central_dispatcher_7_stage_cycle_and_config_persistence(tmp_path: Path) -> None:
@@ -99,16 +110,19 @@ def test_ai_central_dispatcher_http_endpoints(tmp_path: Path) -> None:
         st, run_res = _post("/api/research/dispatcher/run-now", {"market": "tradfi", "interval": "15m", "force_sync": False, "use_llm": False})
         assert st == 200 and run_res["ok"] is True and run_res["run_id"]
 
-        # 轮询等待异步 7 步完成
+        # 轮询等待异步 7 步完成（兼容无 numba 的 2-vCPU CI 容器）
         done_rep = None
-        for _ in range(50):
+        last_cur: dict = {}
+        deadline = time.monotonic() + 75.0
+        while time.monotonic() < deadline:
             st, cur = _get("/api/research/dispatcher/status")
             assert st == 200 and cur["ok"] is True
+            last_cur = cur
             if not cur["running"] and cur.get("latest_report"):
                 done_rep = cur["latest_report"]
                 break
-            time.sleep(0.3)
-        assert done_rep is not None
+            time.sleep(0.25)
+        assert done_rep is not None, f"dispatcher timed out: running={last_cur.get('running')} stage={last_cur.get('current_stage')}"
         assert done_rep["ok"] is True and len(done_rep["stages"]) == 7
     finally:
         srv.shutdown()
