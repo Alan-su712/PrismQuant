@@ -18309,6 +18309,250 @@ html[data-theme="light"] .ros-sim-preset-card.is-selected {
   font-weight: 600;
   outline: none;
 }
+.ros-sim-date-btn {
+  border: 1px solid var(--border);
+  cursor: pointer;
+  padding: 7px 13px;
+  transition: background 180ms ease, border-color 180ms ease, transform 160ms ease;
+}
+.ros-sim-date-btn:hover {
+  border-color: var(--brand-bd);
+  background: var(--row-hover);
+  transform: translateY(-1px);
+}
+.ros-sim-date-btn .ros-dp-lbl {
+  color: var(--muted);
+  font-size: 11px;
+}
+.ros-sim-date-btn .ros-dp-val {
+  color: var(--ink);
+  font-family: var(--font-num);
+  font-size: 12.5px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+}
+.ros-sim-date-btn .ros-dp-ico {
+  display: inline-flex;
+  align-items: center;
+  color: var(--brand);
+  opacity: 0.9;
+}
+
+/* 自研 Material You × Liquid Glass 大圆角日期选择器 */
+.pq-dp-pop {
+  position: fixed;
+  z-index: 9990;
+  width: 304px;
+  padding: 14px;
+  border-radius: 22px;
+  background: var(--card-bg);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 22px 54px rgba(2, 8, 23, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(26px) saturate(165%);
+  -webkit-backdrop-filter: blur(26px) saturate(165%);
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(6px) scale(0.96);
+  transition: opacity 180ms cubic-bezier(0.22, 1, 0.36, 1), transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.pq-dp-pop.is-open {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateY(0) scale(1);
+}
+.pq-dp-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.pq-dp-badge {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--brand-bg);
+  color: var(--brand);
+}
+.pq-dp-avail {
+  font-family: var(--font-num);
+  font-size: 10.5px;
+  color: var(--muted);
+}
+.pq-dp-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  margin-bottom: 10px;
+}
+.pq-dp-nav-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+  border: none;
+  background: var(--m3-set-field);
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 150ms ease, transform 140ms ease;
+}
+.pq-dp-nav-btn:hover {
+  background: var(--brand-bg);
+  color: var(--brand);
+  transform: scale(1.06);
+}
+.pq-dp-title-btn {
+  flex: 1;
+  height: 30px;
+  border-radius: 999px;
+  border: none;
+  background: var(--m3-set-field);
+  color: var(--ink);
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 150ms ease;
+}
+.pq-dp-title-btn:hover {
+  background: var(--brand-bg);
+  color: var(--brand);
+}
+.pq-dp-caret {
+  font-size: 10px;
+  margin-left: 3px;
+  opacity: 0.75;
+}
+.pq-dp-wdays {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  text-align: center;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  margin-bottom: 6px;
+}
+.pq-dp-grid {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 3px;
+}
+.pq-dp-day {
+  height: 34px;
+  border-radius: 12px;
+  border: none;
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--font-num);
+  font-size: 12px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease, transform 120ms ease;
+}
+button.pq-dp-day:hover {
+  background: var(--brand-bg);
+  color: var(--brand);
+  transform: scale(1.06);
+}
+.pq-dp-day.is-other {
+  color: var(--muted);
+  opacity: 0.25;
+  cursor: default;
+}
+.pq-dp-day.is-disabled {
+  color: var(--muted);
+  opacity: 0.28;
+  cursor: not-allowed;
+  text-decoration: line-through;
+}
+.pq-dp-day.is-inrange {
+  background: var(--brand-bg);
+  color: var(--brand);
+}
+.pq-dp-day.is-selected {
+  background: var(--glacier-bg);
+  color: var(--glacier-ink);
+  font-weight: 700;
+  box-shadow: 0 4px 12px rgba(0, 113, 227, 0.28);
+}
+.pq-dp-ym-sec {
+  margin-bottom: 10px;
+}
+.pq-dp-ym-lbl {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  margin-bottom: 6px;
+}
+.pq-dp-yr-grid,
+.pq-dp-mo-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 5px;
+}
+.pq-dp-yr,
+.pq-dp-mo {
+  height: 30px;
+  border-radius: 999px;
+  border: none;
+  background: var(--m3-set-field);
+  color: var(--ink);
+  font-family: var(--font-num);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease;
+}
+.pq-dp-yr:hover,
+.pq-dp-mo:hover {
+  background: var(--brand-bg);
+  color: var(--brand);
+}
+.pq-dp-yr.is-out {
+  opacity: 0.42;
+}
+.pq-dp-yr.is-sel,
+.pq-dp-mo.is-sel {
+  background: var(--glacier-bg);
+  color: var(--glacier-ink);
+}
+.pq-dp-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--divider);
+}
+.pq-dp-quick {
+  flex: 1;
+  height: 30px;
+  border-radius: 999px;
+  border: none;
+  background: var(--m3-set-field);
+  color: var(--ink-2);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 150ms ease, color 150ms ease;
+}
+.pq-dp-quick:hover {
+  background: var(--brand-bg);
+  color: var(--brand);
+}
+.pq-dp-quick.is-clear:hover {
+  background: var(--loss-bg);
+  color: var(--loss);
+}
 
 /* 微结构摩擦参数展开区同步无框 M3 化 */
 .ros-sim-studio-card .ros-sim-friction-wrap {

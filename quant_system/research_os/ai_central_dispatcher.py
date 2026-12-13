@@ -81,6 +81,8 @@ STAGE_SPECS: tuple[tuple[str, str], ...] = (
 
 # 基础 4 套 + 受控配方寻优小网格（含时空近期度门控与不公平精英因子动态注入变体；严守 80% 样本内选参 → 20% 硬锁 OOS）
 _CTA_RECIPES: tuple[dict[str, Any], ...] = (
+    {"id": "gp2013_dynamic_cta", "label_cn": "Gârleanu-Pedersen 动态降换手 CTA", "label_en": "GP-2013 Dynamic Rebal CTA", "w_csmom": 0.35, "w_tsmom": 0.35, "w_orderflow": 0.20, "w_oi_fr": 0.10, "w_carry": 0.15, "top_k": 3, "rebalance_bars": 6, "no_trade_band": 0.0, "mtf_trend_filter": True, "recency_gate": False, "use_elite_factors": False, "rebalance_mode": "gp_dynamic", "trend_response_mode": "tanh"},
+    {"id": "gp2013_man_ahl_cta", "label_cn": "GP-2013 × Man AHL 钟形防过热 CTA", "label_en": "GP-2013 × Man AHL Bell CTA", "w_csmom": 0.35, "w_tsmom": 0.35, "w_orderflow": 0.20, "w_oi_fr": 0.10, "w_carry": 0.15, "top_k": 3, "rebalance_bars": 6, "no_trade_band": 0.0, "mtf_trend_filter": True, "recency_gate": False, "use_elite_factors": False, "rebalance_mode": "gp_dynamic", "trend_response_mode": "man_ahl_bell"},
     {"id": "balanced", "label_cn": "均衡全维配方", "label_en": "Balanced Multi-Factor", "w_csmom": 0.35, "w_tsmom": 0.35, "w_orderflow": 0.20, "w_oi_fr": 0.10, "w_carry": 0.15, "top_k": 3, "rebalance_bars": 6, "no_trade_band": 0.0, "mtf_trend_filter": False, "recency_gate": False, "use_elite_factors": False},
     {"id": "momentum_lead", "label_cn": "截面×时序动量主导", "label_en": "CS × TSMOM Momentum Lead", "w_csmom": 0.45, "w_tsmom": 0.40, "w_orderflow": 0.10, "w_oi_fr": 0.05, "w_carry": 0.12, "top_k": 3, "rebalance_bars": 6, "no_trade_band": 0.0, "mtf_trend_filter": False, "recency_gate": False, "use_elite_factors": False},
     {"id": "orderflow_micro", "label_cn": "微观订单流主导", "label_en": "Micro Orderflow Lead", "w_csmom": 0.20, "w_tsmom": 0.25, "w_orderflow": 0.40, "w_oi_fr": 0.15, "w_carry": 0.15, "top_k": 3, "rebalance_bars": 6, "no_trade_band": 0.0, "mtf_trend_filter": False, "recency_gate": False, "use_elite_factors": False},
@@ -96,7 +98,8 @@ def _recipe_fingerprint(rcp: dict[str, Any], market: str, interval: str) -> str:
     return (
         f"{market}|{interval}|{rcp.get('id')}|r{rcp.get('rebalance_bars', 6)}|"
         f"b{round(float(rcp.get('no_trade_band', 0.0)), 3)}|m{int(bool(rcp.get('mtf_trend_filter', False)))}|"
-        f"rg{int(bool(rcp.get('recency_gate', False)))}|ef{int(bool(rcp.get('use_elite_factors', False)))}"
+        f"rg{int(bool(rcp.get('recency_gate', False)))}|ef{int(bool(rcp.get('use_elite_factors', False)))}|"
+        f"rb{rcp.get('rebalance_mode', 'qp_static')}|tr{rcp.get('trend_response_mode', 'tanh')}"
     )
 
 
@@ -156,6 +159,8 @@ class ResearchCentralDispatcher:
             "champions": dict(evo_raw.get("champions") or {}),
             "failed_fingerprints": list(evo_raw.get("failed_fingerprints") or [])[-80:],
             "promotions": list(evo_raw.get("promotions") or [])[-20:],
+            "pending_llm_experiment": dict(evo_raw.get("pending_llm_experiment") or {}) or None,
+            "llm_experiments_tested": int(evo_raw.get("llm_experiments_tested") or 0),
         }
         self._running: bool = False
         self._active_run: dict[str, Any] | None = None
@@ -169,9 +174,9 @@ class ResearchCentralDispatcher:
     def _default_config(self) -> dict[str, Any]:
         return {
             "auto_enabled": False,
-            "market_mode": "tradfi",  # tradfi | crypto | both
+            "market_mode": "tradfi",  # tradfi | crypto | both | tradfi_50 | crypto_broad
             "interval": "1h",
-            "limit": 1500,
+            "limit": 4500,
             "cycle_minutes": 60,
             "auto_sync_if_stale": True,
             "use_llm": True,
@@ -419,39 +424,60 @@ class ResearchCentralDispatcher:
                         st["elapsed_ms"] = elapsed_ms
                     break
 
-    def _execute_cycle_internal(
+    @staticmethod
+    def _build_panel_snapshot_id(db_market: str, interval: str, panel: dict[str, list[dict[str, Any]]]) -> str:
+        """基于完整对齐面板构造可复现 16 位 SHA-256 数据快照指纹。"""
+        snap_desc = {
+            "market": db_market,
+            "interval": interval,
+            "symbols": [
+                (
+                    sym,
+                    len(rows),
+                    int(rows[0].get("t") or 0) if rows else 0,
+                    int(rows[-1].get("t") or 0) if rows else 0,
+                )
+                for sym, rows in sorted(panel.items())
+            ],
+        }
+        return hashlib.sha256(
+            json.dumps(snap_desc, sort_keys=True, ensure_ascii=False).encode("utf-8")
+        ).hexdigest()[:16]
+
+    @staticmethod
+    def _record_stage_warning(
+        warnings_sink: list[dict[str, str]],
+        stage: str,
+        err: Exception | str,
+    ) -> None:
+        """统一收集结构化阶段告警（替代静默 except pass），供前端与审计日志观测。"""
+        warnings_sink.append({
+            "stage": str(stage),
+            "message": str(err)[:240],
+        })
+
+    def _run_stage1_warehouse(
         self,
         *,
-        run_id: str,
         market_mode: str,
+        primary_market: str,
+        db_market: str,
+        anchor_sym: str,
         interval: str,
+        limit: int,
         force_sync: bool,
-        use_llm: bool,
-        trigger: str,
+        auto_sync: bool,
+        stage_warnings: list[dict[str, str]],
     ) -> dict[str, Any]:
-        t_start = time.time()
-        limit = int(self._config.get("limit", 1500))
-        auto_sync = bool(self._config.get("auto_sync_if_stale", True))
-        auto_propose = bool(self._config.get("auto_propose_if_pass", True))
-
-        # 若选择 both，主跑 tradfi 并顺手做 crypto 增量巡检；支持 tradfi_50 (50股) 与 crypto_broad (36币) 机构宽池
-        primary_market = (
-            "crypto_broad"
-            if market_mode == "crypto_broad"
-            else ("crypto" if market_mode == "crypto" else ("tradfi_50" if market_mode == "tradfi_50" else "tradfi"))
-        )
-        db_market = "crypto" if primary_market in {"crypto", "crypto_broad"} else "tradfi"
-        anchor_sym = "BTCUSDT" if db_market == "crypto" else "SPY"
-
-        # --------------------------------------------------------------
-        # Stage 1: 富数据仓自检与按需补仓
-        # --------------------------------------------------------------
+        """Stage 1: 富数据仓自检、按需补仓、快照指纹与数据完整性体检。"""
         s1_t0 = time.time()
         self._set_stage("warehouse", "running", f"巡检 {primary_market.upper()} DuckDB 富数据仓…")
         synced_flag = False
         wh_status = get_warehouse_status(market=db_market, interval=interval, db_path=self.warehouse_path)
         ds_list = wh_status.get("datasets") or []
-        l2_plus_cnt = sum(1 for d in ds_list if str(d.get("richness_level") or "") in {"L2_REAL_ORDERFLOW", "L3_FULL_MICROSTRUCTURE"})
+        l2_plus_cnt = sum(
+            1 for d in ds_list if str(d.get("richness_level") or "") in {"L2_REAL_ORDERFLOW", "L3_FULL_MICROSTRUCTURE"}
+        )
         min_needed = 20 if primary_market == "tradfi_50" else (16 if primary_market == "crypto_broad" else 4)
         need_sync = force_sync or (auto_sync and l2_plus_cnt < min_needed)
 
@@ -473,8 +499,9 @@ class ResearchCentralDispatcher:
                         include_derivatives=True,
                         warehouse_path=self.warehouse_path,
                     )
-            except Exception:
+            except Exception as exc:  # noqa: BLE001
                 synced_flag = False
+                self._record_stage_warning(stage_warnings, "warehouse_sync", exc)
 
         panel, panel_meta = resolve_universe_panel(
             market=primary_market,
@@ -482,22 +509,7 @@ class ResearchCentralDispatcher:
             limit=limit,
             warehouse_path=self.warehouse_path,
         )
-        snap_desc = {
-            "market": db_market,
-            "interval": interval,
-            "symbols": [
-                (
-                    sym,
-                    len(rows),
-                    int(rows[0].get("t") or 0) if rows else 0,
-                    int(rows[-1].get("t") or 0) if rows else 0,
-                )
-                for sym, rows in sorted(panel.items())
-            ],
-        }
-        data_snapshot_id = hashlib.sha256(
-            json.dumps(snap_desc, sort_keys=True, ensure_ascii=False).encode("utf-8")
-        ).hexdigest()[:16]
+        data_snapshot_id = self._build_panel_snapshot_id(db_market, interval, panel)
         rich_info = panel_meta.get("richness") or {}
         anchor_bars, anchor_meta = resolve_research_candles(
             market=primary_market,
@@ -515,6 +527,67 @@ class ResearchCentralDispatcher:
             interval=interval,
             db_path=(self.warehouse_path if (not synthetic_data and isinstance(self.warehouse_path, Path)) else None),
         )
+        return {
+            "synced_flag": synced_flag,
+            "panel": panel,
+            "panel_meta": panel_meta,
+            "data_snapshot_id": data_snapshot_id,
+            "rich_info": rich_info,
+            "anchor_bars": anchor_bars,
+            "anchor_meta": anchor_meta,
+            "s1_ms": s1_ms,
+            "synthetic_data": synthetic_data,
+            "integrity_audit": integrity_audit,
+        }
+
+    def _execute_cycle_internal(
+        self,
+        *,
+        run_id: str,
+        market_mode: str,
+        interval: str,
+        force_sync: bool,
+        use_llm: bool,
+        trigger: str,
+    ) -> dict[str, Any]:
+        t_start = time.time()
+        stage_warnings: list[dict[str, str]] = []
+        limit = int(self._config.get("limit", 1500))
+        auto_sync = bool(self._config.get("auto_sync_if_stale", True))
+        auto_propose = bool(self._config.get("auto_propose_if_pass", True))
+
+        # 若选择 both，主跑 tradfi 并顺手做 crypto 增量巡检；支持 tradfi_50 (50股) 与 crypto_broad (36币) 机构宽池
+        primary_market = (
+            "crypto_broad"
+            if market_mode == "crypto_broad"
+            else ("crypto" if market_mode == "crypto" else ("tradfi_50" if market_mode == "tradfi_50" else "tradfi"))
+        )
+        db_market = "crypto" if primary_market in {"crypto", "crypto_broad"} else "tradfi"
+        anchor_sym = "BTCUSDT" if db_market == "crypto" else "SPY"
+
+        # --------------------------------------------------------------
+        # Stage 1: 富数据仓自检与按需补仓（独立阶段方法）
+        # --------------------------------------------------------------
+        s1 = self._run_stage1_warehouse(
+            market_mode=market_mode,
+            primary_market=primary_market,
+            db_market=db_market,
+            anchor_sym=anchor_sym,
+            interval=interval,
+            limit=limit,
+            force_sync=force_sync,
+            auto_sync=auto_sync,
+            stage_warnings=stage_warnings,
+        )
+        synced_flag = s1["synced_flag"]
+        panel = s1["panel"]
+        panel_meta = s1["panel_meta"]
+        data_snapshot_id = s1["data_snapshot_id"]
+        rich_info = s1["rich_info"]
+        anchor_bars = s1["anchor_bars"]
+        s1_ms = s1["s1_ms"]
+        synthetic_data = s1["synthetic_data"]
+        integrity_audit = s1["integrity_audit"]
         self._set_stage(
             "warehouse",
             "done",
@@ -639,9 +712,46 @@ class ResearchCentralDispatcher:
         s5_pre_ms = int((time.time() - s5_pre_t0) * 1000)
 
         s4_t0 = time.time()
-        self._set_stage("factor_tree", "running", "执行动态不公平 4 梯队因子进化（体制保底/多标的联合体检/置信度收缩）…")
+        self._set_stage("factor_tree", "running", "执行动态不公平 4 梯队因子进化（含 LLM 现场造 AST 候选公式 → 纯数学冷酷验毒）…")
         saved_existing = list_saved_factor_runs(self.saved_runs_path)
         allow_inc = bool(self._config.get("allow_factor_incubation", True))
+
+        # 闭环 ①：真正调用 LLM 结合当前 HMM 体制与历史淘汰教训现造 AST 候选因子，再送入纯数学 PSI + 相关性 + 80% IS 验毒机
+        llm_mining_res: dict[str, Any] = {"ok": False, "mode": "skipped", "blueprints": [], "rejected": 0}
+        extra_llm_blueprints: list[dict[str, Any]] = []
+        if use_llm and allow_inc and not synthetic_data:
+            try:
+                from quant_system.research_os.llm_analyst import propose_llm_factor_blueprints
+
+                prev_asym = self.asymmetric_scheduler.get_status()
+                prev_factors = list(prev_asym.get("factors") or [])
+                existing_fmls = [str(x.get("formula") or "") for x in prev_factors if x.get("formula")]
+                pruned_ctx = [
+                    {
+                        "id": x.get("id"),
+                        "tier": x.get("tier"),
+                        "is_rank_ic": x.get("is_rank_ic"),
+                        "psi": x.get("psi_median"),
+                        "reason": x.get("reason_cn"),
+                    }
+                    for x in prev_factors
+                    if str(x.get("tier") or "") in {"pruned", "probation"}
+                ]
+                llm_mining_res = propose_llm_factor_blueprints(
+                    market=primary_market,
+                    interval=interval,
+                    current_regime=cur_regime,
+                    existing_formulas=existing_fmls,
+                    pruned_summary=pruned_ctx,
+                    max_candidates=3,
+                    runtime_config_path=self.runtime_config_path,
+                    secrets_path=self.secrets_path,
+                    use_llm=use_llm,
+                )
+                extra_llm_blueprints = list(llm_mining_res.get("blueprints") or [])
+            except Exception as exc:  # noqa: BLE001
+                self._record_stage_warning(stage_warnings, "llm_factor_mining", exc)
+
         asymmetric_res = self.asymmetric_scheduler.run_asymmetric_cycle(
             anchor_bars,
             saved_factors=saved_existing,
@@ -649,9 +759,16 @@ class ResearchCentralDispatcher:
             interval=interval,
             allow_incubation=allow_inc,
             max_incubate=2,
+            extra_candidate_blueprints=extra_llm_blueprints or None,
             current_regime=cur_regime,
             panel=panel,
         )
+        asymmetric_res["llm_factor_mining"] = {
+            "mode": llm_mining_res.get("mode", "skipped"),
+            "model": llm_mining_res.get("model", ""),
+            "proposed_count": len(extra_llm_blueprints),
+            "rejected_syntax_count": int(llm_mining_res.get("rejected", 0)),
+        }
         elite_factors = list(asymmetric_res.get("elite_factors") or [])
         dyn_tel = asymmetric_res.get("dynamic_telemetry") or {}
         dyn_blend_w = float(dyn_tel.get("recommended_elite_blend", 0.28))
@@ -704,7 +821,9 @@ class ResearchCentralDispatcher:
         self._set_stage(
             "factor_tree",
             "done",
-            f"动态不公平 2.0：精英 {asym_counts.get('elite', 0)} 条({asym_alloc.get('elite_pct', 0):.0f}%算力 · CTA注入 {int(round(dyn_blend_w * 100))}%) · 体制保底 {dyn_tel.get('dormant_protected_count', 0)} · 淘汰 {asym_counts.get('pruned', 0)}",
+            f"动态不公平 2.0：精英 {asym_counts.get('elite', 0)} 条({asym_alloc.get('elite_pct', 0):.0f}%算力 · CTA注入 {int(round(dyn_blend_w * 100))}%) · "
+            + (f"LLM现造 {len(extra_llm_blueprints)} 条送审 · " if extra_llm_blueprints else "")
+            + f"体制保底 {dyn_tel.get('dormant_protected_count', 0)} · 淘汰 {asym_counts.get('pruned', 0)}",
             s4_ms,
         )
 
@@ -752,6 +871,19 @@ class ResearchCentralDispatcher:
             if not any(c.get("id") == champ_rcp.get("id") for c in candidates):
                 candidates.insert(0, champ_rcp)
 
+        # 闭环 ②：将上一轮 Stage 7 LLM 审稿官提出的受控实验单自动投入本轮 Stage 6 公平验毒赛马
+        llm_dir_tested: dict[str, Any] | None = None
+        with self._lock:
+            pending_llm_exp = self._evolution.get("pending_llm_experiment")
+        if isinstance(pending_llm_exp, dict) and pending_llm_exp.get("id"):
+            llm_cand = dict(pending_llm_exp)
+            if not any(c.get("id") == llm_cand.get("id") for c in candidates):
+                candidates.insert(0, llm_cand)
+                llm_dir_tested = llm_cand
+                with self._lock:
+                    self._evolution["llm_experiments_tested"] = int(self._evolution.get("llm_experiments_tested") or 0) + 1
+                    self._evolution["pending_llm_experiment"] = None
+
         best_recipe = candidates[0]
         best_cta: dict[str, Any] = {}
         best_is_score = -1e9
@@ -793,6 +925,8 @@ class ResearchCentralDispatcher:
                     high_vol_scale=rec_hv_scale,
                     n_trials_dsr=uniform_n_trials_dsr,
                     pit_active_windows=crypto_pit_wins,
+                    rebalance_mode=str(rcp.get("rebalance_mode", "qp_static")),
+                    trend_response_mode=str(rcp.get("trend_response_mode", "tanh")),
                     fast_mode=True,
                 )
                 if not out.get("ok"):
@@ -1010,6 +1144,12 @@ class ResearchCentralDispatcher:
         llm_report = diag.get("report") or {}
         grade = str(llm_report.get("grade") or "CAUTION")
 
+        # 闭环 ② 回写：若 LLM 审稿官输出了合法受控实验指令，自动排队至下一轮 Stage 6 参与公平 80/20 赛马
+        next_llm_directive = llm_report.get("next_experiment_directive")
+        if isinstance(next_llm_directive, dict) and next_llm_directive.get("id"):
+            with self._lock:
+                self._evolution["pending_llm_experiment"] = dict(next_llm_directive)
+
         # 严守铁律：仅当通过 20% 盲测门禁且 AI 审稿 PASS 时，推一条待人工审批的研究提案（绝不自动实盘下单）
         proposal_created: dict[str, Any] | None = None
         if auto_propose and not synthetic_data and bool(cta_audit.get("passed_oos_gate")) and grade == "PASS":
@@ -1163,10 +1303,13 @@ class ResearchCentralDispatcher:
                 "failed_memory_size": len(self._evolution.get("failed_fingerprints") or []),
                 "cross_market_blind": cross_market_blind,
                 "champion": cur_champ,
+                "llm_directive_tested_this_round": llm_dir_tested,
+                "llm_experiments_tested_total": int(self._evolution.get("llm_experiments_tested") or 0),
             },
             "alt_factors": alt_overlay,
             "asymmetric_dispatch": asymmetric_res,
             "plain_brief": plain_brief,
+            "stage_warnings": stage_warnings,
             "ai_audit": {
                 "mode": diag.get("mode", "rules"),
                 "provider": diag.get("provider", ""),
@@ -1176,7 +1319,9 @@ class ResearchCentralDispatcher:
                 "headline_en": llm_report.get("headline_en", ""),
                 "next_math_hypotheses": (llm_report.get("next_math_hypotheses") or [])[:4],
                 "next_math_hypotheses_en": (llm_report.get("next_math_hypotheses_en") or [])[:4],
+                "next_experiment_directive": next_llm_directive if isinstance(next_llm_directive, dict) else None,
                 "red_team_interrogation": llm_report.get("red_team_interrogation") or [],
+                "audit_governance": llm_report.get("audit_governance") or {},
                 "proposal": proposal_created,
             },
         }

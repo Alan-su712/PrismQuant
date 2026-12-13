@@ -179,7 +179,17 @@ CREATE TABLE IF NOT EXISTS corporate_actions (
 
 def _connect(db_path: Path = DEFAULT_WAREHOUSE_PATH) -> duckdb.DuckDBPyConnection:
     db_path.parent.mkdir(parents=True, exist_ok=True)
-    con = duckdb.connect(str(db_path))
+    last_err: Exception | None = None
+    con: duckdb.DuckDBPyConnection | None = None
+    for attempt in range(8):
+        try:
+            con = duckdb.connect(str(db_path))
+            break
+        except Exception as err:  # noqa: BLE001
+            last_err = err
+            time.sleep(0.10 * (attempt + 1))
+    if con is None:
+        raise last_err or RuntimeError(f"无法打开 DuckDB 文件: {db_path}")
     con.execute(_CREATE_SCHEMA_SQL)
     return con
 
@@ -1740,7 +1750,23 @@ def assess_data_richness(
     has_oi = oi_cov >= 0.10
     has_fr = fr_cov >= 0.10
 
-    min_bars_req = 1200 if (is_tradfi and interval == "15m") else (1500 if interval in {"5m", "15m", "1h"} else 500)
+    iv_low = str(interval or "15m").strip().lower()
+    if is_tradfi:
+        min_bars_req = {
+            "5m": 1200,
+            "15m": 1200,
+            "1h": 900,
+            "4h": 360,
+            "1d": 250,
+        }.get(iv_low, 900)
+    else:
+        min_bars_req = {
+            "5m": 1500,
+            "15m": 1500,
+            "1h": 1500,
+            "4h": 500,
+            "1d": 300,
+        }.get(iv_low, 500)
     sample_ok = n >= min_bars_req
 
     if has_of and has_tr and (has_oi or has_fr):

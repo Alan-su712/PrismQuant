@@ -112,12 +112,46 @@ def _interval_seconds(interval: str) -> int:
     }.get(iv, 3600)
 
 
+def man_ahl_bell_response(z: np.ndarray, *, scale: float = 0.89) -> np.ndarray:
+    """Man AHL (Baz et al., 2015) 非单调钟形响应函数 u(z) = z * exp(-z^2 / 4) / scale。
+
+    在 |z| = sqrt(2) ≈ 1.414 处达到极值，当趋势过热 (|z| > 2.5) 时响应值主动回落减仓，
+    抑制极端暴拉/暴跌插针后的动量崩溃回撤。
+    """
+    z_arr = np.asarray(z, dtype=np.float64)
+    z_clip = np.clip(np.nan_to_num(z_arr, nan=0.0, posinf=6.0, neginf=-6.0), -6.0, 6.0)
+    denom = max(1e-6, float(scale))
+    return (z_clip * np.exp(-0.25 * (z_clip ** 2))) / denom
+
+
+def _causal_expanding_rolling_std(mat: np.ndarray, window: int = 120) -> np.ndarray:
+    """严格因果滚动标准差（t 时刻仅使用 [max(0, t-window+1), t]，零未来泄漏）。"""
+    t_len, n_cols = mat.shape
+    w = max(8, int(window))
+    out = np.ones((t_len, n_cols), dtype=np.float64)
+    for ti in range(t_len):
+        s0 = max(0, ti - w + 1)
+        seg = mat[s0 : ti + 1]
+        if seg.shape[0] < 4:
+            out[ti] = 1.0
+        else:
+            sd = np.std(seg, axis=0)
+            out[ti] = np.where(sd > 1e-6, sd, 1.0)
+    return out
+
+
 def _compute_multi_horizon_trend(
     close: np.ndarray,
     rv: np.ndarray,
     interval: str,
+    *,
+    response_mode: str = "tanh",
 ) -> tuple[np.ndarray, np.ndarray]:
     """严格因果多周期趋势合成（1h 快趋势 + 4h 主波段 + 1d 宏观牛熊滤网，零前视）。
+
+    支持两种响应映射：
+    - "tanh": 默认平滑单调饱和（100% 向后兼容）
+    - "man_ahl_bell": Man AHL (2015) 双重波动率归一化 + 钟形防过热响应函数 z*exp(-z^2/4)/0.89
 
     返回:
     - mtf_score: (T, N) 归一化多周期共识趋势分 [-1, 1]
@@ -130,6 +164,7 @@ def _compute_multi_horizon_trend(
     sec = _interval_seconds(interval)
     s4h = max(1, int(round(14400.0 / max(60, sec))))
     s1d = max(1, int(round(86400.0 / max(60, sec))))
+    mode = str(response_mode or "tanh").strip().lower()
 
     def _ema_causal(mat: np.ndarray, span: int) -> np.ndarray:
         a = 2.0 / (max(2, int(span)) + 1.0)
@@ -138,19 +173,28 @@ def _compute_multi_horizon_trend(
             out[ti] = a * mat[ti] + (1.0 - a) * out[ti - 1]
         return out
 
+    def _map_response(raw_diff: np.ndarray, long_span: int) -> np.ndarray:
+        vol_norm = raw_diff / np.maximum(close * rv * math.sqrt(float(long_span)), 1e-9)
+        if mode == "man_ahl_bell":
+            # Man AHL (2015) Step 2 + Step 3：双重因果波动率归一化 + 钟形过热回落响应
+            roll_w = max(32, min(252, T // 3))
+            z_double = vol_norm / _causal_expanding_rolling_std(vol_norm, window=roll_w)
+            return np.clip(man_ahl_bell_response(z_double), -1.0, 1.0)
+        return np.tanh(vol_norm)
+
     # 1) 快周期（1h 尺度）：8 vs 24 EMA
     s_fast_short = max(4, min(24, int(round(8.0 * max(1.0, 3600.0 / max(300, sec))))))
     s_fast_long = max(s_fast_short * 2, min(72, s_fast_short * 3))
     ema_f1 = _ema_causal(close, s_fast_short)
     ema_f2 = _ema_causal(close, s_fast_long)
-    fast_sig = np.tanh((ema_f1 - ema_f2) / np.maximum(close * rv * math.sqrt(float(s_fast_long)), 1e-9))
+    fast_sig = _map_response(ema_f1 - ema_f2, s_fast_long)
 
     # 2) 中周期（4h 主波段尺度）：6*4h vs 18*4h
     s_med_short = max(8, min(96, 6 * s4h))
     s_med_long = max(s_med_short * 2, min(240, 18 * s4h))
     ema_m1 = _ema_causal(close, s_med_short)
     ema_m2 = _ema_causal(close, s_med_long)
-    med_sig = np.tanh((ema_m1 - ema_m2) / np.maximum(close * rv * math.sqrt(float(s_med_long)), 1e-9))
+    med_sig = _map_response(ema_m1 - ema_m2, s_med_long)
 
     # 3) 慢周期（1d 大趋势底色滤网）：5*1d vs 20*1d（在较短面板下自适应防冷启动全平）
     max_slow = max(24, min(480, T // 2))
@@ -158,7 +202,7 @@ def _compute_multi_horizon_trend(
     s_slow_long = max(s_slow_short * 2, min(max_slow, 20 * s1d))
     ema_s1 = _ema_causal(close, s_slow_short)
     ema_s2 = _ema_causal(close, s_slow_long)
-    slow_sig = np.tanh((ema_s1 - ema_s2) / np.maximum(close * rv * math.sqrt(float(s_slow_long)), 1e-9))
+    slow_sig = _map_response(ema_s1 - ema_s2, s_slow_long)
 
     mtf_score = np.clip(0.25 * fast_sig + 0.45 * med_sig + 0.30 * slow_sig, -1.0, 1.0)
     macro_blend = 0.55 * med_sig + 0.45 * slow_sig
@@ -314,6 +358,8 @@ def _solve_math_risk_bridge_weights(
     corr_cluster_threshold: float = 0.70,
     enable_cluster_decrowd: bool = True,
     return_diagnostics: bool = False,
+    gp_alpha: float | None = None,
+    gp_aim_discount: float = 1.0,
 ) -> np.ndarray | tuple[np.ndarray, dict[str, Any]]:
     """数学风险与仓位优化桥（Portfolio Construction & Risk Bridge）：
 
@@ -341,13 +387,35 @@ def _solve_math_risk_bridge_weights(
     avg_var = max(float(np.mean(np.diag(cov_shrunk))), 1e-6)
     sigma_norm = cov_shrunk / avg_var
 
-    # 2) 求解闭式二次规划最优权重
-    A_mat = float(risk_aversion) * sigma_norm + float(turnover_penalty) * np.eye(n, dtype=np.float64)
-    rhs = alpha_vec + float(turnover_penalty) * prev_w
-    try:
-        w = np.linalg.solve(A_mat, rhs)
-    except np.linalg.LinAlgError:
-        w = alpha_vec / max(risk_aversion + turnover_penalty, 1.0)
+    # 2) 求解闭式二次规划最优权重（可选 Gârleanu-Pedersen 2013 动态平滑部分调仓）
+    if gp_alpha is not None:
+        from quant_system.research_os.gp_rebalancer import step_gp_weights
+
+        try:
+            w_markowitz = np.linalg.solve(float(risk_aversion) * sigma_norm + 1e-4 * np.eye(n, dtype=np.float64), alpha_vec)
+        except np.linalg.LinAlgError:
+            w_markowitz = alpha_vec / max(float(risk_aversion), 1.0)
+        if not allow_short:
+            w_markowitz = np.maximum(0.0, w_markowitz)
+        w_markowitz = np.clip(w_markowitz, -max_single_weight, max_single_weight)
+        gross_m = float(np.sum(np.abs(w_markowitz)))
+        if gross_m > 1.0:
+            w_markowitz /= gross_m
+        w = step_gp_weights(
+            prev_w,
+            w_markowitz,
+            alpha=float(gp_alpha),
+            aim_discount=float(gp_aim_discount),
+            max_gross=1.0,
+            max_single_weight=max_single_weight,
+        )
+    else:
+        A_mat = float(risk_aversion) * sigma_norm + float(turnover_penalty) * np.eye(n, dtype=np.float64)
+        rhs = alpha_vec + float(turnover_penalty) * prev_w
+        try:
+            w = np.linalg.solve(A_mat, rhs)
+        except np.linalg.LinAlgError:
+            w = alpha_vec / max(risk_aversion + turnover_penalty, 1.0)
 
     if not allow_short:
         w = np.maximum(0.0, w)
@@ -493,6 +561,8 @@ def run_pure_math_cta_pipeline(
     funding_intervals_sec: Mapping[str, int] | None = None,
     pit_active_windows: Mapping[str, tuple[int, int | None]] | None = None,
     funding_oi_filter_mode: str = "default",
+    rebalance_mode: str = "qp_static",
+    trend_response_mode: str = "tanh",
 ) -> dict[str, Any]:
     """运行纯数学多资产 CTA（含三级数学风险桥对比 + 截面选强×微观CTA择时联合 + BTC vs 非BTC对照组 + 80/20盲测）。"""
     panel = _align_universe_panel(panel_by_sym)
@@ -654,11 +724,45 @@ def run_pure_math_cta_pipeline(
     band_thr = max(0.0, min(0.25, float(no_trade_band)))
     use_mtf = bool(mtf_trend_filter)
 
-    # 严格因果多周期趋势合成（1h 快 + 4h 主波段 + 1d 宏观牛熊滤网）
+    # 严格因果多周期趋势合成（1h 快 + 4h 主波段 + 1d 宏观牛熊滤网；支持 Man AHL 2015 钟形防过热映射）
+    eff_trend_resp = str(trend_response_mode or "tanh").strip().lower()
+    if eff_trend_resp not in {"tanh", "man_ahl_bell"}:
+        eff_trend_resp = "tanh"
+    eff_rebal_mode = str(rebalance_mode or "qp_static").strip().lower()
+    if eff_rebal_mode not in {"qp_static", "gp_dynamic"}:
+        eff_rebal_mode = "qp_static"
+
     mtf_score = np.zeros((T, N), dtype=np.float64)
     mtf_dir = np.ones((T, N), dtype=np.float64)
-    if use_mtf:
-        mtf_score, mtf_dir = _compute_multi_horizon_trend(close, rv, interval)
+    overheat_damped_bar_pct = 0.0
+    if use_mtf or eff_trend_resp == "man_ahl_bell":
+        mtf_score, mtf_dir = _compute_multi_horizon_trend(
+            close,
+            rv,
+            interval,
+            response_mode=eff_trend_resp,
+        )
+        if eff_trend_resp == "man_ahl_bell":
+            # 同步将 composite 温和融合 Man AHL 钟形响应，防止极端暴拉/暴跌追高踩踏
+            raw_z_abs = np.abs(composite)
+            overheat_damped_bar_pct = round(float(np.mean(raw_z_abs > 2.2)) * 100.0, 2)
+            composite = np.clip(0.65 * man_ahl_bell_response(composite) + 0.35 * mtf_score, -2.5, 2.5)
+
+    gp_cta_params: dict[str, Any] = {}
+    cta_gp_alpha: float | None = None
+    cta_gp_aim_disc = 1.0
+    if eff_rebal_mode == "gp_dynamic":
+        from quant_system.research_os.gp_rebalancer import build_gp_schedule_params
+
+        eff_fee_bps = float(maker_fee_bps if maker_execution_mode else taker_fee_bps) + float(slippage_bps)
+        gp_cta_params = build_gp_schedule_params(
+            composite,
+            oos_split,
+            fee_bps_one_way=eff_fee_bps,
+            step=rebal_step,
+        )
+        cta_gp_alpha = float(gp_cta_params["alpha"])
+        cta_gp_aim_disc = float(gp_cta_params["aim_discount"])
 
     # 经济学正交 Carry / 期限结构矩阵（严格因果，在震荡市独立提供制度性溢价）
     carry_mat, carry_source = _compute_orthogonal_carry_matrix(
@@ -917,6 +1021,8 @@ def run_pure_math_cta_pipeline(
                     corr_cluster_threshold=eff_cluster_thr,
                     enable_cluster_decrowd=True,
                     return_diagnostics=True,
+                    gp_alpha=cta_gp_alpha,
+                    gp_aim_discount=cta_gp_aim_disc,
                 )
                 if is_hifi and c_diag.get("effective_n_bets", 0.0) > 0.0:
                     cluster_eff_bets_samples.append(float(c_diag["effective_n_bets"]))
@@ -1328,6 +1434,12 @@ def run_pure_math_cta_pipeline(
             "deterministic_saved_pct": round(saved_exec_cost * 100.0, 3),
             "avg_saved_per_turn_bps": round(avg_saved_turn_bps, 2),
             "pin_windows_guarded": int(pin_windows_guarded),
+        },
+        "paper_kernels": {
+            "rebalance_mode": eff_rebal_mode,
+            "gp_params": gp_cta_params,
+            "trend_response_mode": eff_trend_resp,
+            "overheat_damped_bar_pct": overheat_damped_bar_pct,
         },
         "stage_a_fast": m_raw_full,
         "stage_b_hifi_full": m_hifi_full,

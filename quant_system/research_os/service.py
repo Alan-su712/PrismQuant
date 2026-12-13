@@ -671,6 +671,8 @@ def run_pure_math_cta_service(
     n_trials_dsr: int | None = None,
     warehouse_path: Path = DEFAULT_WAREHOUSE_PATH,
     panel_override: Mapping[str, Sequence[dict[str, Any]]] | None = None,
+    rebalance_mode: str = "qp_static",
+    trend_response_mode: str = "tanh",
     fast_mode: bool = False,
 ) -> dict[str, Any]:
     panel, data_meta = resolve_universe_panel(
@@ -715,6 +717,8 @@ def run_pure_math_cta_service(
         oos_ratio=oos_ratio,
         n_trials_dsr=n_trials_dsr,
         pit_active_windows=pit_wins,
+        rebalance_mode=rebalance_mode,
+        trend_response_mode=trend_response_mode,
         fast_mode=fast_mode,
     )
     res["data_meta"] = data_meta

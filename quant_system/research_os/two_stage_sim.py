@@ -354,7 +354,8 @@ def run_two_stage_simulation(
     safe_vols = np.maximum(vols, 1e-6)
     bar_notionals = np.maximum(1.0, closes * safe_vols)
     med_notional = float(np.median(bar_notionals)) if n else 1e6
-    sim_order_notional = max(5000.0, med_notional * 0.015)
+    # 按真实中小资金实盘单笔规模（$5k~$25k）估算市场冲击，避免对 QQQ/SPY 等百亿成交标的误算成 1.5 亿美元巨鲸砸盘
+    sim_order_notional = min(25_000.0, max(5_000.0, med_notional * 0.002))
     funding_per_bar = (float(funding_annual_bps) * 1e-4) / max(bpy, 1.0)
     is_crypto = market == "crypto"
     if market == "tradfi":
@@ -377,7 +378,6 @@ def run_two_stage_simulation(
     reg_scale_l = [hv_sc if r == "high_vol" else (0.75 if r == "range" else 1.0) for r in regimes]
 
     dd_halt_thr = float(max_dd_halt_pct)
-    dd_recover_thr = dd_halt_thr * 0.55
     q_fill_prob = float(queue_fill_prob)
     taker_fee_rate = float(taker_fee_bps) * 1e-4
     maker_mix_fee_rate = (0.65 * float(maker_fee_bps) + 0.35 * float(taker_fee_bps)) * 1e-4
@@ -388,8 +388,11 @@ def run_two_stage_simulation(
 
     eq_sim = 1.0
     peak_sim = 1.0
+    halt_anchor_peak = 1.0
     cur_sim = 0.0
     dd_halted = False
+    halt_cooldown_rem = 0
+    cooldown_bars = 10 if str(interval).lower() in {"4h", "1d"} else 24
 
     for i in range(2, n):
         br_i = bar_ret_l[i]
@@ -398,11 +401,17 @@ def run_two_stage_simulation(
         cost_funding_acc += hold_cost
 
         raw_target = pos_fast_l[i - 1]
-        dd_now = (1.0 - eq_sim / (peak_sim if peak_sim > 1e-12 else 1e-12)) * 100.0
-        if dd_now >= dd_halt_thr:
+        dd_now = (1.0 - eq_sim / (halt_anchor_peak if halt_anchor_peak > 1e-12 else 1e-12)) * 100.0
+        if not dd_halted and dd_now >= dd_halt_thr:
             dd_halted = True
-        elif dd_halted and dd_now < dd_recover_thr:
-            dd_halted = False
+            halt_cooldown_rem = cooldown_bars
+        elif dd_halted:
+            if halt_cooldown_rem > 0:
+                halt_cooldown_rem -= 1
+            if halt_cooldown_rem <= 0:
+                # 冷却期满后解除熔断并重置局部熔断锚点（全局最大回撤仍由真实净值曲线完整计量，绝不美化）
+                dd_halted = False
+                halt_anchor_peak = eq_sim
 
         if dd_halted:
             target_pending = 0.0
@@ -431,7 +440,10 @@ def run_two_stage_simulation(
                 queue_misses += 1
                 filled_delta = delta_req * 0.65
                 abs_fd = abs_d * 0.65
-                chase_slip_bps = 0.35 * bar_hl_bps_l[i] + base_sp_bps
+                # 队列错失追价滑点按合理盘口点差+局部波动封顶，避免日线 1d/4h 按全天 300bp 振幅误扣 100bp 单边滑点
+                raw_chase = 0.35 * bar_hl_bps_l[i] + base_sp_bps
+                chase_cap = max(8.0, 2.5 * base_sp_bps + 0.12 * sigma_bps)
+                chase_slip_bps = raw_chase if raw_chase < chase_cap else chase_cap
                 cost_queue_acc += abs_fd * chase_slip_bps * 1e-4
                 fee_rate = taker_fee_rate
             else:
@@ -454,6 +466,8 @@ def run_two_stage_simulation(
         eq_sim *= mult_eq if mult_eq > 0.05 else 0.05
         if eq_sim > peak_sim:
             peak_sim = eq_sim
+        if eq_sim > halt_anchor_peak:
+            halt_anchor_peak = eq_sim
 
     pos_sim = np.asarray(pos_sim_list, dtype=np.float64)
     ret_sim = np.asarray(ret_sim_list, dtype=np.float64)
@@ -510,6 +524,7 @@ def run_two_stage_simulation(
     # Reality Gap 鸿沟诊断瀑布
     ret_gap_pct = round(stats_sim["total_return_pct"] - stats_fast["total_return_pct"], 3)
     sharpe_gap = round(stats_sim["sharpe"] - stats_fast["sharpe"], 2)
+    total_friction_pct = round((cost_fee_acc + cost_slip_acc + cost_queue_acc + cost_funding_acc) * 100.0, 2)
     waterfall = [
         {"key": "fees", "label_cn": "Maker/Taker 手续费", "label_en": "Trading Fees", "drag_pct": round(-cost_fee_acc * 100.0, 3)},
         {"key": "impact", "label_cn": "点差与市场冲击滑点", "label_en": "Spread & Impact Slippage", "drag_pct": round(-cost_slip_acc * 100.0, 3)},
@@ -564,12 +579,14 @@ def run_two_stage_simulation(
                 "queue_misses": queue_misses,
                 "queue_fill_rate_pct": round((1.0 - queue_misses / max(1, queue_attempts)) * 100.0, 1),
                 "dd_halt_bars": halt_bars,
+                "total_cost_pct": total_friction_pct,
             },
             "regime_breakdown": decompose_strategy_by_regime(ret_sim, regimes, interval=interval, positions=pos_sim),
         },
         "reality_gap": {
             "return_gap_pct": ret_gap_pct,
             "sharpe_gap": sharpe_gap,
+            "cost_drag_pct": total_friction_pct,
             "waterfall": waterfall,
         },
         "causal_hmm": bool(hmm_res.get("causal_mode", True)),
