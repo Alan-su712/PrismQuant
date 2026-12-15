@@ -100,39 +100,41 @@ flowchart TB
 
 ### 2.2 ASCII Tri-Domain Isolation Blueprint
 
+> 为避免浏览器等宽字体回退中文字体（宽度约 `1.65×` 非严格 `2×`）导致右边框错位，下方 ASCII 蓝图采用纯 ASCII 等宽字符以确保跨平台像素级对齐；完整中文拓扑见上方 §2.1 Mermaid 图。
+
 ```text
 +-----------------------------------------------------------------------------------------------------------+
-|                            PrismQuant / Lumen OS 1.5 控制平面 (127.0.0.1:8770)                            |
-|     [42 条 CLI / REPL] <-> [Web 看板 | 6 层风控 | /evidence 401] <-> [PrismVault] <-> [13 端只读 MCP]     |
+|                         PrismQuant / Lumen OS 1.5 Control Plane (127.0.0.1:8770)                          |
+|     [42 CLI / REPL] <-> [Web | 6-Layer Risk | /evidence 401] <-> [PrismVault] <-> [13 Read-Only MCP]      |
 +-----------------------------------------------------------------------------------------------------------+
                                                       |
                           +---------------------------+---------------------------+
                           |                                                       |
                           v                                                       v
 +---------------------------------------------------+   +---------------------------------------------------+
-|     DOMAIN A: TradFi (美股现货 / 期权 / SEC)      |   |     DOMAIN B: Crypto (7x24 现货 / U 本位永续)     |
+|  DOMAIN A: TradFi (US Equities / Options / SEC)   |   |    DOMAIN B: Crypto (7x24 Spot / USD-M Perps)     |
 |---------------------------------------------------|   |---------------------------------------------------|
-| 引擎: Pure-Math CTA & Research OS (research_os/)  |   | 内核: Alpha-X 微结构执行核 (prism_core/alpha_x/)  |
-|  - 4 大美股券商官方优先接入 (Yahoo 仅回退)        |   |  - 主力交易所优先接入 (Binance 451 自动降级 OKX)  |
-|  - 严格因果 pit_guard + EDFS 进程级气隙沙箱       |   |  - 纯数学本地 VPIN / Hawkes 护盾与盘口失衡        |
-|  - GP-2013 闭式动态调仓 + Man AHL 2015 钟形响应   |   |  - QueueAwarePerpSimulator (队列排位高保真撮合)   |
-|  - 严格因果 HMM + 市值漂移换手 + 破产即停防线     |   |  - 确定性 client_order_id 预写 + 基线增量回滚     |
-|  - 5 套主力策略 + 自定义 .py 6 关 AST 安全沙箱    |   |  - 零依赖 RFC 6455 TLS WS + ConvexityExecutionFSM |
+| Engine: Pure-Math CTA & Research OS (research_os/)|   | Kernel: Alpha-X Core (prism_core/alpha_x/)        |
+|  - 4 US Brokers Platform-First (Yahoo Fallback)   |   |  - Exchange-First Feed (Binance 451 -> OKX)       |
+|  - Causal pit_guard + EDFS Process Air-Gap Sandbox|   |  - Local Pure-Math VPIN / Hawkes ReflexShield     |
+|  - GP-2013 Closed-Form + Man AHL 2015 Bell Curve  |   |  - QueueAwarePerpSimulator (Queue-Position Fill)  |
+|  - Causal HMM + MTM Drift Turnover + Solvency Halt|   |  - Deterministic client_order_id + Baseline Delta |
+|  - 5 Core Strategies + Custom .py 6-Gate AST      |   |  - Zero-Dep RFC 6455 TLS WS + ConvexityFSM        |
 |---------------------------------------------------|   |---------------------------------------------------|
-| Risk Guard: risk/gate.py + LiveBroker fsync WAL   |   | Risk Guard: FuturesRiskGuard (7 道保命硬锁)       |
-| Live Gate : 90d/60td | <=$100 | <=1s 独立急停     |   | Hard Cap  : ISOLATED | 3x 推荐 | 全局硬顶 <=30x   |
-| Venues    : Schwab | IBKR | Alpaca | Tradier      |   | Venues    : Binance | Bybit | OKX + 4 家扩展永续  |
+| Risk Guard: risk/gate.py + LiveBroker fsync WAL   |   | Risk Guard: FuturesRiskGuard (7 Hard Locks)       |
+| Live Gate : 90d/60td | <=$100 | <=1s Kill Monitor |   | Hard Cap  : ISOLATED | 3x Rec | Global Cap <=30x  |
+| Venues    : Schwab | IBKR | Alpaca | Tradier      |   | Venues    : Binance | Bybit | OKX + 4 Alt Perps   |
 | Storage   : .runtime/quant_system/tradfi/<venue>/ |   | Storage   : .runtime/quant_system/crypto/<venue>/ |
 +---------------------------------------------------+   +---------------------------------------------------+
                           ^                                                       ^
                           +---------------------------+---------------------------+
                                                       |
 +-----------------------------------------------------------------------------------------------------------+
-|                 DOMAIN C: Prediction (Polymarket Route A) + Lumen OS 科研与 EDFS 沙箱底座                 |
+|               DOMAIN C: Prediction (Polymarket Route A) + Lumen OS Research & EDFS Sandbox                |
 |-----------------------------------------------------------------------------------------------------------|
-| [Prediction ] Polymarket L2 + Deribit 曲面 | 组合套利 / 概率对齐 | 5 层门禁 -> .runtime/.../prediction/   |
-| [Research OS] DuckDB 富数据仓 | GP-2013 & Man AHL 2015 | 四维因子 | Stage A/B | 因果 HMM                  |
-| [EDFS / 安全] permanent_ctx + AppContainer/POSIX 零 pickle 沙箱 | 跨频率 DSR/HAC | RMT/GEX 叠加阀         |
+| [Prediction ] Polymarket L2 + Deribit Surface | Comb Arb / Calib | 5-Gate -> .runtime/.../prediction/     |
+| [Research OS] DuckDB Warehouse | GP-2013 & Man AHL 2015 | 4D Factor Lab | Stage A/B | Causal HMM          |
+| [EDFS / Safe] permanent_ctx + AppContainer/POSIX Zero-Pickle Sandbox | DSR/HAC | RMT/GEX Overlays         |
 +-----------------------------------------------------------------------------------------------------------+
 ```
 
