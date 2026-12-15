@@ -51,19 +51,25 @@ def _make_synthetic_panel(n_syms: int = 8, t_bars: int = 240, seed: int = 42) ->
 
 
 def test_gp_trading_rate_and_aim_discount_monotonicity() -> None:
-    """验证 Gârleanu-Pedersen 闭式性质：成本越高 α 越小，快因子折扣显著低于慢因子。"""
+    """验证 Gârleanu-Pedersen 闭式性质（P0-1/P1-1 修正后）：
+    - a^2 + a = κ, α = 1/(1+a), κ=0 -> (α=1, a=0)（原测试中 c_zero=1e9 为已移除的旧错误哨兵）
+    - 瞄准点折扣 w_aim = 1/(1 + φ*a)，成本越高 α 越小，快因子折扣显著低于慢因子。
+    """
     a_zero, c_zero = compute_gp_trading_rate(0.0)
     a_low, c_low = compute_gp_trading_rate(1.0)
     a_high, c_high = compute_gp_trading_rate(10.0)
     assert a_zero == 1.0
+    assert c_zero == 0.0
     assert 0.0 < a_high < a_low < a_zero
-    assert c_zero > c_high > c_low > 0.0
+    assert 0.0 == c_zero < c_low < c_high
 
-    # 慢因子 (phi=0.05) 应比快因子 (phi=0.80) 获得更高的瞄准点保留权重
+    # 慢因子 (phi=0.05) 应比快因子 (phi=0.80) 获得更高的瞄准点保留权重，且精确匹配 1/(1 + φ*a)
     disc_slow = compute_aim_decay_discount(0.05, c_low)
     disc_fast = compute_aim_decay_discount(0.80, c_low)
-    assert disc_slow > disc_fast
-    assert 0.25 <= disc_fast < disc_slow <= 1.0
+    assert abs(disc_slow - 1.0 / (1.0 + 0.05 * c_low)) < 1e-12
+    assert abs(disc_fast - 1.0 / (1.0 + 0.80 * c_low)) < 1e-12
+    assert 0.0 < disc_fast < disc_slow <= 1.0
+    assert compute_aim_decay_discount(0.5, c_zero) == 1.0
 
 
 def test_gp_is_ar1_decay_zero_oos_leakage() -> None:
@@ -97,10 +103,13 @@ def test_gp_cross_sectional_strictly_reduces_turnover() -> None:
     )
     assert res["ok"] is True
     gp = res["summary"]["gp_comparison"]
+    assert gp["comparison_basis"] == "aim_discount_parity_static"
     assert gp["gp_alpha"] < 1.0
+    assert gp["gp_avg_turnover"] < gp["parity_ref_avg_turnover"]
     assert gp["gp_avg_turnover"] < res["summary"]["ls_avg_turnover"]
     assert gp["turnover_reduction_pct"] > 20.0
     assert "gp_ls_eq" in res["curves"][0]
+    assert "gp_ref_eq" in res["curves"][0]
 
     # 校验单步平滑权重性质
     w0 = np.array([0.5, -0.5, 0.0])
@@ -150,6 +159,9 @@ def test_cta_pipeline_supports_gp_dynamic_and_man_ahl_bell() -> None:
     pk = res_paper["paper_kernels"]
     assert pk["rebalance_mode"] == "gp_dynamic"
     assert pk["trend_response_mode"] == "man_ahl_bell"
+    assert pk["live_gp_applied"] is True
+    assert pk["live_prev_weights_source"] == "sim_hifi_last_state"
+    assert res_paper["latest_live_allocation"] != res_base["latest_live_allocation"]
     assert 0.0 < pk["gp_params"]["alpha"] < 1.0
     gp_sched = build_gp_schedule_params(np.ones((40, 3)), 30, fee_bps_one_way=5.0)
     assert gp_sched["kappa"] > 0.0

@@ -29,6 +29,7 @@ _CRYPTO_INTERVALS: dict[str, int] = {
     "1m": 60,
     "5m": 300,
     "15m": 900,
+    "30m": 1800,
     "1h": 3600,
     "4h": 14400,
     "1d": 86400,
@@ -40,7 +41,9 @@ _TRADFI_INTERVALS: dict[str, int] = {
     "1m": 60,
     "5m": 300,
     "15m": 900,
+    "30m": 1800,
     "1h": 3600,
+    "4h": 14400,
     "1d": 86400,
     "1w": 604800,
     "1mo": 2592000,
@@ -50,6 +53,7 @@ _YAHOO_RANGE_BY_INTERVAL: dict[str, tuple[str, str]] = {
     "1m": ("1m", "7d"),
     "5m": ("5m", "1mo"),
     "15m": ("15m", "1mo"),
+    "30m": ("30m", "1mo"),
     "1h": ("60m", "2y"),
     "4h": ("60m", "2y"),
     "1d": ("1d", "5y"),
@@ -216,7 +220,7 @@ def _fetch_twelvedata_candles(
     """Twelve Data 官方 /time_series K 线适配器。"""
     if not api_key:
         raise ValueError("Twelve Data 需要配置 API Key（可在设置页安全录入）")
-    iv_map = {"1m": "1min", "5m": "5min", "15m": "15min", "1h": "1h", "4h": "4h", "1d": "1day", "1w": "1week", "1mo": "1month"}
+    iv_map = {"1m": "1min", "5m": "5min", "15m": "15min", "30m": "30min", "1h": "1h", "4h": "4h", "1d": "1day", "1w": "1week", "1mo": "1month"}
     td_iv = iv_map.get(interval, "15min")
     qs = urllib.parse.urlencode({"symbol": symbol.upper(), "interval": td_iv, "outputsize": limit, "apikey": api_key})
     url = f"https://api.twelvedata.com/time_series?{qs}"
@@ -243,6 +247,7 @@ def _fetch_polygon_candles(
         "1m": (1, "minute", 7),
         "5m": (5, "minute", 30),
         "15m": (15, "minute", 60),
+        "30m": (30, "minute", 120),
         "1h": (1, "hour", 365),
         "4h": (4, "hour", 730),
         "1d": (1, "day", 1825),
@@ -395,7 +400,7 @@ _MAX_CACHE_ENTRIES = 160
 def _cache_ttl_sec(interval: str) -> float:
     if interval in {"1m", "5m"}:
         return 8.0
-    if interval in {"15m", "1h"}:
+    if interval in {"15m", "30m", "1h"}:
         return 20.0
     return 60.0
 
@@ -560,6 +565,20 @@ def _fetch_yahoo_chart_candles(
             "c": round(c, 6),
             "v": round(max(0.0, v), 4),
         })
+    if interval == "4h" and out:
+        y_bars = [
+            Bar(
+                symbol=symbol.upper(),
+                timestamp=datetime.fromtimestamp(x["t"], tz=timezone.utc),
+                open=x["o"],
+                high=x["h"],
+                low=x["l"],
+                close=x["c"],
+                volume=x["v"],
+            )
+            for x in out
+        ]
+        return resample_bars(y_bars, "4h")[-limit:]
     return out[-limit:]
 
 
@@ -894,23 +913,7 @@ def fetch_market_klines(
             mapped_sym = _TRADFI_PERP_YAHOO_ALIAS.get(sym, sym[:-4])
             if mapped_sym and _VALID_SYMBOL_RE.match(mapped_sym.replace("=", "")):
                 try:
-                    raw_y = _fetch_yahoo_chart_candles(mapped_sym, iv, lim, http_get=yahoo_http_get)
-                    if iv == "4h" and raw_y:
-                        y_bars = [
-                            Bar(
-                                symbol=sym,
-                                timestamp=datetime.fromtimestamp(x["t"], tz=timezone.utc),
-                                open=x["o"],
-                                high=x["h"],
-                                low=x["l"],
-                                close=x["c"],
-                                volume=x["v"],
-                            )
-                            for x in raw_y
-                        ]
-                        candles = resample_bars(y_bars, "4h")[-lim:]
-                    else:
-                        candles = raw_y
+                    candles = _fetch_yahoo_chart_candles(mapped_sym, iv, lim, http_get=yahoo_http_get)
                     if candles:
                         source = "tradfi_perp_mirror"
                         fetch_error = ""
@@ -1025,7 +1028,7 @@ def fetch_market_klines(
                     fetch_error = ""
                     # 当分钟/小时周期回看深度受券商 10 日接口窗口限制时，在 auto+允许回退模式下用 Yahoo 更早历史前拼接补长
                     if (
-                        iv in {"5m", "15m", "1h"}
+                        iv in {"5m", "15m", "30m", "1h"}
                         and allow_fallback
                         and pref_source == "auto"
                         and equity_client_override is None
@@ -1086,7 +1089,7 @@ def fetch_market_klines(
         try:
             from quant_system.research_os.service import compute_kline_regime_overlay
 
-            overlays["hmm_regime"] = compute_kline_regime_overlay(candles, interval=iv)
+            overlays["hmm_regime"] = compute_kline_regime_overlay(candles, interval=iv, market=mkt)
         except Exception:  # noqa: BLE001
             overlays["hmm_regime"] = {"ok": False, "segments": [], "regimes": []}
 

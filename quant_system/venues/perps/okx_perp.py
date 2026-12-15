@@ -28,11 +28,16 @@ from quant_system.venues.crypto_protocol import (
     unwrap_okx_v5_payload,
 )
 from quant_system.venues.perps.base import (
+    PERP_TERMINAL_ORDER_STATUSES,
     BaseOmniPerpAdapter,
     ExchangeProfile,
     OrderBookImbalance,
     compute_orderbook_imbalance,
     format_step_value,
+    is_order_not_found_error,
+    normalize_open_order_record,
+    normalize_perp_client_order_id,
+    parse_bool_flag,
     unconfigured_account_summary,
 )
 
@@ -342,20 +347,33 @@ class OKXOmniAdapter(BaseOmniPerpAdapter):
                 acc_avail = sum(to_float(d.get("availEq", d.get("availBal")), 0.0) for d in details if isinstance(d, dict))
                 if acc_avail > 0.0 or tot_eq == 0.0:
                     avail_eq = acc_avail
+            non_empty_rows = [
+                p
+                for p in (pos_rows if isinstance(pos_rows, list) else [])
+                if isinstance(p, dict) and abs(to_float(p.get("pos"), 0.0)) > 1e-9
+            ]
+            if any(from_okx_swap_id(str(p.get("instId") or "")) not in self._meta_cache for p in non_empty_rows):
+                try:
+                    self.exchange_info()
+                except Exception:  # noqa: BLE001
+                    pass
             active_pos: list[dict[str, Any]] = []
-            for p in (pos_rows if isinstance(pos_rows, list) else []):
-                if not isinstance(p, dict):
-                    continue
+            for p in non_empty_rows:
                 pos_sz = to_float(p.get("pos"), 0.0)
-                if abs(pos_sz) <= 1e-9:
-                    continue
+                sym = from_okx_swap_id(str(p.get("instId") or ""))
+                meta = self._meta_cache.get(sym) or {}
+                ct_val = to_float(meta.get("ct_val"), to_float(p.get("ctVal"), 1.0))
+                if ct_val <= 0.0:
+                    ct_val = 1.0
+                coin_qty = abs(pos_sz) * ct_val
                 mark = to_float(p.get("markPx"), to_float(p.get("avgPx"), 0.0))
                 liq = to_float(p.get("liqPx"), 0.0)
                 buf = (abs(mark - liq) / mark * 100.0) if (mark > 0 and liq > 0) else 100.0
                 active_pos.append({
-                    "symbol": from_okx_swap_id(str(p.get("instId") or "")),
+                    "symbol": sym,
                     "side": "LONG" if pos_sz > 0 else "SHORT",
-                    "quantity": abs(pos_sz),
+                    "quantity": coin_qty,
+                    "contracts": abs(pos_sz),
                     "entry_price": round(to_float(p.get("avgPx"), 0.0), 6),
                     "mark_price": round(mark, 6),
                     "liquidation_price": round(liq, 6),
@@ -436,7 +454,11 @@ class OKXOmniAdapter(BaseOmniPerpAdapter):
             algo_ord["tpTriggerPx"] = format_step_value(take_profit_price, tick_sz, rounding="nearest")
             algo_ord["tpOrdPx"] = "-1"
             algo_ord["tpTriggerPxType"] = "mark"
-        cl_ord_id = str(client_order_id or generate_client_order_id("PQOKF"))
+        cl_ord_id = (
+            normalize_perp_client_order_id(str(client_order_id), max_len=32, alnum_only=True)
+            if client_order_id
+            else generate_client_order_id("PQOKF")
+        )
         res = self._signed_post(
             "/api/v5/trade/order",
             {
@@ -457,18 +479,153 @@ class OKXOmniAdapter(BaseOmniPerpAdapter):
             raise BrokerError("rejected", f"非法 OKX SWAP 减仓方向: {side}")
         if not math.isfinite(float(quantity)) or float(quantity) <= 0.0:
             raise BrokerError("rejected", "OKX 减仓数量必须为有限正数 (> 0)")
+        if sym not in self._meta_cache and not self._has_custom_transport:
+            try:
+                self.exchange_info()
+            except Exception:  # noqa: BLE001
+                pass
         meta = self._meta_cache.get(sym) or {}
         ct_val = max(1e-9, float(meta.get("ct_val") or 1.0))
         lot_sz = max(1e-9, float(meta.get("step_size") or 1.0))
         sz_str = format_step_value(float(quantity) / ct_val, lot_sz, rounding="down")
         if to_float(sz_str, 0.0) <= 0.0:
             raise BrokerError("rejected", f"{inst_id} 换算减仓张数为 0")
-        cl_ord_id = str(client_order_id or generate_client_order_id("PQR"))
+        cl_ord_id = (
+            normalize_perp_client_order_id(str(client_order_id), prefix="PQR", max_len=32, alnum_only=True)
+            if client_order_id
+            else generate_client_order_id("PQR")
+        )
         res = self._signed_post(
             "/api/v5/trade/order",
             {"instId": inst_id, "tdMode": "isolated", "side": close_side, "ordType": "market", "sz": sz_str, "reduceOnly": True, "clOrdId": cl_ord_id},
         )
         return {"symbol": sym, "inst_id": inst_id, "side": close_side.upper(), "contracts": sz_str, "client_order_id": cl_ord_id, "order": res}
+
+    def list_open_orders(self, symbol: str | None = None) -> list[dict[str, Any]]:
+        """实时查询 OKX V5 SWAP 挂单（不走缓存），准确识别 reduceOnly 保护单。"""
+        params: dict[str, Any] = {"instType": "SWAP"}
+        if symbol:
+            params["instId"] = to_okx_swap_id(symbol)
+        rows = self._signed_get("/api/v5/trade/orders-pending", params)
+        if not isinstance(rows, list):
+            raise BrokerError("other", "OKX /api/v5/trade/orders-pending 返回结构异常")
+        out: list[dict[str, Any]] = []
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            out.append(
+                normalize_open_order_record(
+                    venue="okx",
+                    symbol=from_okx_swap_id(str(row.get("instId") or "")),
+                    order_id=row.get("ordId"),
+                    client_order_id=row.get("clOrdId"),
+                    side=row.get("side"),
+                    order_type=row.get("ordType") or "LIMIT",
+                    status=row.get("state") or "LIVE",
+                    reduce_only=parse_bool_flag(row.get("reduceOnly")),
+                    close_position=False,
+                    quantity=row.get("sz"),
+                    filled_quantity=row.get("accFillSz"),
+                    price=row.get("px"),
+                    raw=row,
+                )
+            )
+        return out
+
+    def cancel_open_entry_order(
+        self,
+        symbol: str,
+        *,
+        order_id: str | None = None,
+        client_order_id: str | None = None,
+    ) -> dict[str, Any]:
+        """精确撤销 OKX SWAP 单笔开仓挂单。"""
+        inst_id = to_okx_swap_id(symbol)
+        body: dict[str, Any] = {"instId": inst_id}
+        if order_id:
+            body["ordId"] = str(order_id).strip()
+        elif client_order_id:
+            body["clOrdId"] = normalize_perp_client_order_id(str(client_order_id), max_len=32, alnum_only=True)
+        else:
+            raise BrokerError("rejected", "OKX 撤单必须提供 order_id 或 client_order_id")
+        try:
+            res = self._signed_post("/api/v5/trade/cancel-order", body)
+            first = res[0] if isinstance(res, list) and res and isinstance(res[0], dict) else {}
+            return {
+                "ok": True,
+                "already_gone": False,
+                "symbol": from_okx_swap_id(inst_id),
+                "order_id": str(first.get("ordId") or order_id or ""),
+                "client_order_id": str(first.get("clOrdId") or client_order_id or ""),
+                "raw": res,
+            }
+        except BrokerError as err:
+            if is_order_not_found_error(err):
+                return {
+                    "ok": True,
+                    "already_gone": True,
+                    "symbol": from_okx_swap_id(inst_id),
+                    "order_id": str(order_id or ""),
+                    "client_order_id": str(client_order_id or ""),
+                    "raw": {"note": str(err)},
+                }
+            raise
+
+    def get_entry_order_status(
+        self,
+        symbol: str,
+        *,
+        order_id: str | None = None,
+        client_order_id: str | None = None,
+    ) -> dict[str, Any]:
+        """按 ordId 或 clOrdId 实时查询 OKX SWAP 单笔委托状态。"""
+        inst_id = to_okx_swap_id(symbol)
+        params: dict[str, Any] = {"instId": inst_id}
+        if order_id:
+            params["ordId"] = str(order_id).strip()
+        elif client_order_id:
+            params["clOrdId"] = normalize_perp_client_order_id(str(client_order_id), max_len=32, alnum_only=True)
+        else:
+            raise BrokerError("rejected", "OKX 查单必须提供 order_id 或 client_order_id")
+        try:
+            rows = self._signed_get("/api/v5/trade/order", params)
+        except BrokerError as err:
+            if is_order_not_found_error(err):
+                return {
+                    "found": False,
+                    "status": "NOT_FOUND",
+                    "terminal": False,
+                    "filled_quantity": 0.0,
+                    "order_id": str(order_id or ""),
+                    "client_order_id": str(client_order_id or ""),
+                    "reduce_only": False,
+                    "raw": {"note": str(err)},
+                }
+            raise
+        row = rows[0] if isinstance(rows, list) and rows and isinstance(rows[0], dict) else None
+        if row is None:
+            return {
+                "found": False,
+                "status": "NOT_FOUND",
+                "terminal": False,
+                "filled_quantity": 0.0,
+                "order_id": str(order_id or ""),
+                "client_order_id": str(client_order_id or ""),
+                "reduce_only": False,
+                "raw": rows,
+            }
+        raw_st = str(row.get("state") or "UNKNOWN").strip().upper()
+        st = {"CANCELED": "CANCELED", "FILLED": "FILLED", "LIVE": "OPEN", "PARTIALLY_FILLED": "PARTIALLY_FILLED"}.get(raw_st, raw_st)
+        return {
+            "found": True,
+            "status": st,
+            "terminal": st in PERP_TERMINAL_ORDER_STATUSES,
+            "filled_quantity": abs(to_float(row.get("accFillSz"), 0.0)),
+            "order_id": str(row.get("ordId") or order_id or ""),
+            "client_order_id": str(row.get("clOrdId") or client_order_id or ""),
+            "reduce_only": parse_bool_flag(row.get("reduceOnly")),
+            "raw": row,
+        }
 
     def flatten_position(self, symbol: str) -> dict[str, Any]:
         inst_id = to_okx_swap_id(symbol)

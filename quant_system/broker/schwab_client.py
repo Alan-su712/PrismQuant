@@ -8,7 +8,7 @@ import re
 import threading
 import time
 from datetime import datetime, timedelta, timezone
-from typing import Callable
+from typing import Any, Callable
 
 from quant_system.broker.base import BrokerError, OpenOrder, Position, Quote
 from quant_system.data.bars import Bar
@@ -49,7 +49,7 @@ def _to_utc_datetime(raw, fallback: datetime | None = None) -> datetime:
             return parsed.astimezone(timezone.utc) if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
         except ValueError:
             pass
-    return fallback or datetime.now(timezone.utc)
+    return fallback if fallback is not None else datetime.now(timezone.utc)
 
 
 class RateLimiter:
@@ -454,6 +454,89 @@ class SchwabClient:
             )
         return orders
 
+    def find_recent_matching_order(
+        self,
+        account_hash: str,
+        *,
+        symbol: str,
+        side: str,
+        qty: float,
+        limit_price: float,
+        since: datetime | None = None,
+        now: datetime | None = None,
+        exclude_order_ids: set[str] | tuple[str, ...] | list[str] | None = None,
+    ) -> dict[str, Any] | None:
+        """只读回查嘉信近期订单（含活跃与已成交终态），用于无原生 clientOrderId 时的超时/重启对账补偿。"""
+        now_ref = (now or self._clock()).astimezone(timezone.utc)
+        norm_sym = str(symbol or "").strip().upper()
+        norm_side = str(side or "").strip().upper()
+        clean_qty = round(float(qty), 4)
+        clean_price = round(float(limit_price), 4) if float(limit_price) < 1.0 else round(float(limit_price), 2)
+        px_tol = 1e-4 if clean_price < 1.0 else 1e-2
+        excluded = {str(x).strip() for x in (exclude_order_ids or ()) if str(x).strip()}
+        window_start = (
+            (since.astimezone(timezone.utc) - timedelta(seconds=60))
+            if since is not None
+            else (now_ref - timedelta(minutes=15))
+        )
+        r_list = self._call_client(
+            "回查近期订单",
+            "get_orders_for_account",
+            account_hash,
+            from_entered_datetime=window_start,
+            to_entered_datetime=now_ref + timedelta(minutes=5),
+            idempotent=True,
+        )
+        raw_rows = self._json(r_list, "回查近期订单")
+        if not isinstance(raw_rows, list):
+            return None
+        epoch_min = datetime.min.replace(tzinfo=timezone.utc)
+        matches: list[tuple[datetime, dict[str, Any]]] = []
+        for row in raw_rows:
+            if not isinstance(row, dict):
+                continue
+            oid = str(row.get("orderId") or "").strip()
+            if not oid or oid in excluded:
+                continue
+            legs = row.get("orderLegCollection") or []
+            leg = legs[0] if (legs and isinstance(legs[0], dict)) else {}
+            inst = leg.get("instrument") if isinstance(leg.get("instrument"), dict) else {}
+            sym_r = str((inst or {}).get("symbol") or "").strip().upper()
+            side_r = str(leg.get("instruction") or "").strip().upper()
+            qty_r = _to_float(row.get("quantity", leg.get("quantity")))
+            px_r = _to_float(row.get("price"))
+            # 缺少或无效 enteredTime 绝不赋 now_ref（否则会排在真实新单之前或绕过 since 过滤）
+            created = _to_utc_datetime(row.get("enteredTime"), fallback=epoch_min)
+            if since is not None and created < (since.astimezone(timezone.utc) - timedelta(seconds=30)):
+                continue
+            if (
+                sym_r == norm_sym
+                and side_r == norm_side
+                and abs(qty_r - clean_qty) <= 1e-4
+                and abs(px_r - clean_price) <= px_tol
+            ):
+                matches.append(
+                    (
+                        created,
+                        {
+                            "order_id": oid,
+                            "symbol": sym_r,
+                            "side": side_r,
+                            "quantity": qty_r,
+                            "filled_quantity": _to_float(row.get("filledQuantity")),
+                            "limit_price": px_r,
+                            "status": str(row.get("status") or "UNKNOWN").upper(),
+                            "created_at": created.isoformat(),
+                        },
+                    )
+                )
+        if not matches:
+            return None
+        matches.sort(key=lambda pair: pair[0], reverse=True)
+        return matches[0][1]
+
+    supports_native_client_order_id = False
+
     def place_limit(
         self,
         account_hash: str,
@@ -463,7 +546,11 @@ class SchwabClient:
         limit_price: float,
         *,
         session_phase: str | None = None,
+        client_order_id: str | None = None,
     ) -> str:
+        # 注：Charles Schwab Equity API 不支持原生 clientOrderId；不向 order_spec 注入伪造字段，
+        # 幂等保护由 LiveBroker 预写意图 + find_recent_matching_order 只读查单对账实现。
+        _ = client_order_id
         norm_side = side.strip().upper()
         if norm_side not in {"BUY", "SELL"}:
             raise BrokerError("rejected", f"不支持的委托方向：{side}")

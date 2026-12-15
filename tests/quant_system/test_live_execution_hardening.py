@@ -182,15 +182,48 @@ class _ConfigurablePerpAdapter:
             raise self._entry_exc
         return {"orderId": "live-entry-1", **kwargs}
 
+    def list_open_orders(self, symbol: str | None = None) -> list[dict[str, Any]]:
+        return []
+
+    def cancel_open_entry_order(
+        self,
+        symbol: str,
+        *,
+        order_id: str | None = None,
+        client_order_id: str | None = None,
+    ) -> dict[str, Any]:
+        return {
+            "symbol": symbol,
+            "order_id": str(order_id or ""),
+            "client_order_id": str(client_order_id or ""),
+            "status": "CANCELED",
+        }
+
+    def get_entry_order_status(
+        self,
+        symbol: str,
+        *,
+        order_id: str | None = None,
+        client_order_id: str | None = None,
+    ) -> dict[str, Any]:
+        return {
+            "found": False,
+            "terminal": True,
+            "symbol": symbol,
+            "order_id": str(order_id or ""),
+            "client_order_id": str(client_order_id or ""),
+            "status": "NOT_FOUND",
+        }
+
     def flatten_position(self, symbol: str) -> dict[str, Any]:
         self.flatten_calls.append(symbol)
         if isinstance(self._acct_payload, dict):
             self._acct_payload = {**self._acct_payload, "positions": []}
         return {"symbol": symbol, "closed_orders": [{"status": "FILLED"}]}
 
-    def reduce_position(self, symbol: str, side: str, quantity: float) -> dict[str, Any]:
+    def reduce_position(self, symbol: str, side: str, quantity: float, *, client_order_id: str | None = None) -> dict[str, Any]:
         self.reduce_calls.append((symbol, side, round(float(quantity), 6)))
-        return {"symbol": symbol, "side": side, "quantity": quantity, "status": "FILLED"}
+        return {"symbol": symbol, "side": side, "quantity": quantity, "status": "FILLED", "client_order_id": client_order_id}
 
 
 def _write_rt_cfg(path: Path, **overrides: Any) -> Path:
@@ -547,7 +580,7 @@ def test_fix4_idempotent_client_order_ids_all_venues_and_timeout_emergency_flatt
     assert all(b["clOrdId"].startswith("PQ") and b["clOrdId"].isalnum() for b in ok_swap_bodies)
     assert ok_swap_bodies[1]["reduceOnly"] is True
 
-    # 8) 超时孤儿仓安全对账：place_maker_protected_entry 抛 TimeoutError 且交易所已有成交 -> 立即紧急 flatten_position！
+    # 8) 超时后查单查无此单/NOT_FOUND 不是终态证据：绝不全局 flatten，保留未决与本地仓，等后续正证据。
     cfg_p = _write_rt_cfg(tmp_path / "rt.json")
     ad_timeout_orphan = _ConfigurablePerpAdapter(
         entry_exc=TimeoutError("read timed out after POST"),
@@ -565,9 +598,11 @@ def test_fix4_idempotent_client_order_ids_all_venues_and_timeout_emergency_flatt
         attribution_path=tmp_path / "to_attr.json",
         now=datetime(2026, 11, 29, 13, 0, tzinfo=timezone.utc),
     )
-    assert ad_timeout_orphan.flatten_calls == ["SOLUSDT"]
-    assert any(e.get("event") == "EMERGENCY_FLATTEN_ON_TIMEOUT" for e in res_to["step_events"])
-    assert res_to["state"]["positions"] == {}
+    assert ad_timeout_orphan.flatten_calls == []
+    assert ad_timeout_orphan.reduce_calls == []
+    assert not any(e.get("event") == "EMERGENCY_FLATTEN_ON_TIMEOUT" for e in res_to["step_events"])
+    assert res_to["state"]["pending_live_intents"]["SOLUSDT"]["status"] == "UNKNOWN"
+    assert "SOLUSDT" in res_to["state"]["positions"]
 
 
 def test_fix5_spot_cost_basis_lot_tick_quantization_and_schwab_sub_dollar(tmp_path: Path) -> None:
@@ -850,3 +885,1147 @@ def test_fix6_runner_live_lock_unified_crypto_lock_isolated_sell_errors_and_bybi
     uta_res2 = by_uta2.ensure_isolated_and_leverage("SOLUSDT", 5)
     assert "account_mode_switch_rejected" in uta_res2["uta_fallback"]
     assert callable(binance_hmac_sha256) and callable(bybit_v5_hmac_sha256)
+
+
+# =============================================================================
+# P0 / P1 Live Execution Safety Regression Suite (FIX-1 ~ FIX-5)
+# =============================================================================
+
+
+def test_fix1_real_omni_perp_adapters_kill_switch_cancel_and_daemon_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """FIX-1: 全部 7 个真实 omni perp 适配器离线 fake-transport 急停只撤开仓单不撤 reduceOnly；Hyperliquid 显式 fail-closed；daemon 持续重试且用实际 kill path。"""
+    from quant_system.prism_core.alpha_x.crypto_runner import (
+        cancel_crypto_open_entries_on_kill,
+        run_crypto_paper_daemon,
+    )
+    from quant_system.venues.perps.alt_perps import (
+        BitgetOmniAdapter,
+        GateIOOmniAdapter,
+        HyperliquidOmniAdapter,
+        KuCoinOmniAdapter,
+    )
+
+    # 1) BinanceOmniAdapter: 只撤非 reduceOnly 单笔 DELETE /fapi/v1/order，绝不调 /fapi/v1/allOpenOrders
+    bn_orders = [
+        {"symbol": "BTCUSDT", "orderId": 1001, "clientOrderId": "AXBN1", "side": "BUY", "type": "LIMIT", "status": "NEW", "reduceOnly": False, "price": "60000", "origQty": "0.01", "executedQty": "0"},
+        {"symbol": "BTCUSDT", "orderId": 1002, "clientOrderId": "PQSL1", "side": "SELL", "type": "STOP_MARKET", "status": "NEW", "reduceOnly": True, "stopPrice": "58000", "origQty": "0.01", "executedQty": "0"},
+    ]
+    bn_calls: list[tuple[str, str]] = []
+
+    def _bn_tr(method: str, url: str, _h: dict, _b: bytes | None, _t: float) -> Any:
+        p = urllib.parse.urlparse(url)
+        bn_calls.append((method, p.path))
+        if method == "DELETE" and p.path == "/fapi/v1/allOpenOrders":
+            raise AssertionError("禁止调用 allOpenOrders 全撤接口误伤 reduceOnly 保护单！")
+        if method == "GET" and p.path == "/fapi/v1/openOrders":
+            return list(bn_orders)
+        if method == "DELETE" and p.path == "/fapi/v1/order":
+            qs = urllib.parse.parse_qs(p.query)
+            oid = str((qs.get("orderId") or [""])[0])
+            bn_orders[:] = [o for o in bn_orders if str(o["orderId"]) != oid]
+            return {"symbol": "BTCUSDT", "orderId": int(oid), "status": "CANCELED"}
+        return {}
+
+    bn_ad = BinanceOmniAdapter(api_key="k", api_secret="s", transport=_bn_tr)
+    res_bn = cancel_crypto_open_entries_on_kill(bn_ad, venue="binance")
+    assert res_bn["ok"] is True and res_bn["completed"] is True
+    assert res_bn["cancelled_count"] == 1 and res_bn["preserved_reduce_only"] == 1
+    assert [o["orderId"] for o in bn_orders] == [1002]
+    assert not any(p == "/fapi/v1/allOpenOrders" for _, p in bn_calls)
+
+    # 2) BybitOmniAdapter: 只撤非 reduceOnly POST /v5/order/cancel，绝不调 cancel-all
+    by_orders = [
+        {"symbol": "ETHUSDT", "orderId": "BY1", "orderLinkId": "AXBY1", "side": "Buy", "orderType": "Limit", "orderStatus": "New", "reduceOnly": False, "price": "3000", "qty": "0.2", "cumExecQty": "0"},
+        {"symbol": "ETHUSDT", "orderId": "BY2", "orderLinkId": "PQSL2", "side": "Sell", "orderType": "Market", "orderStatus": "Untriggered", "reduceOnly": True, "price": "2900", "qty": "0.2", "cumExecQty": "0"},
+    ]
+
+    def _by_tr(method: str, url: str, _h: dict, body: bytes | None, _t: float) -> Any:
+        p = urllib.parse.urlparse(url)
+        if "cancel-all" in p.path:
+            raise AssertionError("Bybit 禁止调 cancel-all 误伤保护单！")
+        if method == "GET" and p.path == "/v5/order/realtime":
+            return {"retCode": 0, "retMsg": "OK", "result": {"list": list(by_orders)}}
+        if method == "POST" and p.path == "/v5/order/cancel":
+            payload = json.loads((body or b"{}").decode("utf-8"))
+            oid = str(payload.get("orderId") or "")
+            by_orders[:] = [o for o in by_orders if o["orderId"] != oid]
+            return {"retCode": 0, "retMsg": "OK", "result": {"orderId": oid}}
+        return {"retCode": 0, "retMsg": "OK", "result": {}}
+
+    by_ad = BybitOmniAdapter(api_key="k", api_secret="s", transport=_by_tr)
+    res_by = cancel_crypto_open_entries_on_kill(by_ad, venue="bybit")
+    assert res_by["ok"] is True and res_by["completed"] is True
+    assert res_by["cancelled_count"] == 1 and res_by["preserved_reduce_only"] == 1
+    assert [o["orderId"] for o in by_orders] == ["BY2"]
+
+    # 3) OKXOmniAdapter
+    ok_orders = [
+        {"instId": "SOL-USDT-SWAP", "ordId": "OK1", "clOrdId": "AXOK1", "side": "buy", "ordType": "post_only", "state": "live", "reduceOnly": "false", "px": "150", "sz": "1", "accFillSz": "0"},
+        {"instId": "SOL-USDT-SWAP", "ordId": "OK2", "clOrdId": "PQSLOK", "side": "sell", "ordType": "conditional", "state": "live", "reduceOnly": "true", "px": "145", "sz": "1", "accFillSz": "0"},
+    ]
+
+    def _ok_tr(method: str, url: str, _h: dict, body: bytes | None, _t: float) -> Any:
+        p = urllib.parse.urlparse(url)
+        if method == "GET" and p.path == "/api/v5/trade/orders-pending":
+            return {"code": "0", "msg": "", "data": list(ok_orders)}
+        if method == "POST" and p.path == "/api/v5/trade/cancel-order":
+            payload = json.loads((body or b"{}").decode("utf-8"))
+            oid = str(payload.get("ordId") or "")
+            ok_orders[:] = [o for o in ok_orders if o["ordId"] != oid]
+            return {"code": "0", "msg": "", "data": [{"ordId": oid, "sCode": "0", "sMsg": ""}]}
+        return {"code": "0", "msg": "", "data": []}
+
+    ok_ad = OKXOmniAdapter(api_key="k", api_secret="s", passphrase="p", transport=_ok_tr)
+    res_ok = cancel_crypto_open_entries_on_kill(ok_ad, venue="okx")
+    assert res_ok["ok"] is True and res_ok["completed"] is True
+    assert res_ok["cancelled_count"] == 1 and res_ok["preserved_reduce_only"] == 1
+    assert [o["ordId"] for o in ok_orders] == ["OK2"]
+
+    # 4) BitgetOmniAdapter
+    bg_orders = [
+        {"symbol": "BTCUSDT", "orderId": "BG1", "clientOid": "AXBG1", "side": "buy", "tradeSide": "open", "orderType": "limit", "status": "live", "reduceOnly": "NO", "price": "60000", "size": "0.01", "baseVolume": "0"},
+        {"symbol": "BTCUSDT", "orderId": "BG2", "clientOid": "PQSLBG", "side": "sell", "tradeSide": "close", "orderType": "limit", "status": "live", "reduceOnly": "YES", "price": "58000", "size": "0.01", "baseVolume": "0"},
+    ]
+
+    def _bg_tr(method: str, url: str, _h: dict, body: bytes | None, _t: float) -> Any:
+        p = urllib.parse.urlparse(url)
+        if method == "GET" and p.path == "/api/v2/mix/order/orders-pending":
+            return {"code": "00000", "msg": "success", "data": {"entrustedList": list(bg_orders)}}
+        if method == "POST" and p.path == "/api/v2/mix/order/cancel-order":
+            payload = json.loads((body or b"{}").decode("utf-8"))
+            oid = str(payload.get("orderId") or "")
+            bg_orders[:] = [o for o in bg_orders if o["orderId"] != oid]
+            return {"code": "00000", "msg": "success", "data": {"orderId": oid}}
+        return {"code": "00000", "msg": "success", "data": {}}
+
+    bg_ad = BitgetOmniAdapter(api_key="k", api_secret="s", passphrase="p", transport=_bg_tr)
+    res_bg = cancel_crypto_open_entries_on_kill(bg_ad, venue="bitget")
+    assert res_bg["ok"] is True and res_bg["completed"] is True
+    assert res_bg["cancelled_count"] == 1 and res_bg["preserved_reduce_only"] == 1
+    assert [o["orderId"] for o in bg_orders] == ["BG2"]
+
+    # 5) GateIOOmniAdapter
+    gt_orders = [
+        {"id": 9001, "contract": "BTC_USDT", "text": "t-AXGT1", "size": 5, "left": 5, "price": "60000", "status": "open", "is_reduce_only": False, "is_close": False},
+        {"id": 9002, "contract": "BTC_USDT", "text": "t-PQSLGT", "size": -5, "left": -5, "price": "58000", "status": "open", "is_reduce_only": True, "is_close": True},
+    ]
+
+    def _gt_tr(method: str, url: str, _h: dict, _b: bytes | None, _t: float) -> Any:
+        p = urllib.parse.urlparse(url)
+        if method == "GET" and p.path == "/api/v4/futures/usdt/orders":
+            return list(gt_orders)
+        if method == "DELETE" and p.path.startswith("/api/v4/futures/usdt/orders/"):
+            oid = p.path.rsplit("/", 1)[-1]
+            gt_orders[:] = [o for o in gt_orders if str(o["id"]) != oid]
+            return {"id": int(oid), "status": "finished", "finish_as": "cancelled"}
+        return {}
+
+    gt_ad = GateIOOmniAdapter(api_key="k", api_secret="s", transport=_gt_tr)
+    res_gt = cancel_crypto_open_entries_on_kill(gt_ad, venue="gateio")
+    assert res_gt["ok"] is True and res_gt["completed"] is True
+    assert res_gt["cancelled_count"] == 1 and res_gt["preserved_reduce_only"] == 1
+    assert [o["id"] for o in gt_orders] == [9002]
+
+    # 6) KuCoinOmniAdapter
+    kc_orders = [
+        {"id": "KC1", "symbol": "XBTUSDTM", "clientOid": "AXKC1", "side": "buy", "type": "limit", "status": "active", "reduceOnly": False, "closeOrder": False, "price": "60000", "size": 1, "dealSize": 0},
+        {"id": "KC2", "symbol": "XBTUSDTM", "clientOid": "PQSLKC", "side": "sell", "type": "limit", "status": "active", "reduceOnly": True, "closeOrder": True, "price": "58000", "size": 1, "dealSize": 0},
+    ]
+
+    def _kc_tr(method: str, url: str, _h: dict, _b: bytes | None, _t: float) -> Any:
+        p = urllib.parse.urlparse(url)
+        if method == "GET" and p.path == "/api/v1/orders":
+            return {"code": "200000", "data": {"items": list(kc_orders)}}
+        if method == "DELETE" and p.path.startswith("/api/v1/orders/"):
+            oid = p.path.rsplit("/", 1)[-1]
+            kc_orders[:] = [o for o in kc_orders if o["id"] != oid]
+            return {"code": "200000", "data": {"cancelledOrderIds": [oid]}}
+        return {"code": "200000", "data": {}}
+
+    kc_ad = KuCoinOmniAdapter(api_key="k", api_secret="s", passphrase="p", transport=_kc_tr)
+    res_kc = cancel_crypto_open_entries_on_kill(kc_ad, venue="kucoin")
+    assert res_kc["ok"] is True and res_kc["completed"] is True
+    assert res_kc["cancelled_count"] == 1 and res_kc["preserved_reduce_only"] == 1
+    assert [o["id"] for o in kc_orders] == ["KC2"]
+
+    # 7) HyperliquidOmniAdapter: 无可靠撤单签名链路 -> 显式 fail-closed，绝不静默返回 0/成功，且禁止实盘开仓
+    def _hl_tr(method: str, url: str, _h: dict, body: bytes | None, _t: float) -> Any:
+        req = json.loads((body or b"{}").decode("utf-8"))
+        if req.get("type") == "frontendOpenOrders":
+            return [{"coin": "BTC", "oid": 77, "side": "B", "reduceOnly": False, "limitPx": "60000", "sz": "0.01"}]
+        if req.get("type") == "metaAndAssetCtxs":
+            return [{"universe": [{"name": "BTC"}]}, [{"markPx": "60000", "funding": "0.0001", "dayNtlVlm": "1000000000"}]]
+        return {}
+
+    hl_ad = HyperliquidOmniAdapter(wallet_address="0x" + "1" * 40, transport=_hl_tr)
+    res_hl = cancel_crypto_open_entries_on_kill(hl_ad, venue="hyperliquid")
+    assert res_hl["ok"] is False and res_hl["completed"] is False and res_hl["unsupported"] is True
+    assert res_hl["errors"]
+
+    cfg_hl = _write_rt_cfg(tmp_path / "rt_hl.json", venue="hyperliquid")
+    res_hl_cycle = crypto_runner.run_alpha_x_cycle(
+        venue_id="hyperliquid",
+        symbols=["BTCUSDT"],
+        allow_live_execution=True,
+        runtime_config_path=cfg_hl,
+        secrets_path=tmp_path / "sec_hl.json",
+        kill_switch_path=tmp_path / "KS_HL",
+        adapter=hl_ad,
+        state_path=tmp_path / "hl_state.json",
+        attribution_path=tmp_path / "hl_attr.json",
+        now=datetime(2026, 11, 29, 12, 0, tzinfo=timezone.utc),
+    )
+    assert res_hl_cycle["execution_mode"] == "paper"
+    assert any("禁止实盘开仓" in e for e in res_hl_cycle["live_errors"])
+
+    # 8) run_crypto_paper_daemon 使用实际 kill_switch_path 并在首次撤单报错/返回 0 时持续重试直到成功清空
+    custom_ks = tmp_path / "CUSTOM_KILL_SWITCH"
+    custom_ks.write_text("kill now\n", encoding="utf-8")
+    retry_orders = [
+        {"symbol": "BTCUSDT", "orderId": 2001, "clientOrderId": "AXRT1", "side": "BUY", "type": "LIMIT", "status": "NEW", "reduceOnly": False, "price": "60000", "origQty": "0.01", "executedQty": "0"},
+        {"symbol": "BTCUSDT", "orderId": 2002, "clientOrderId": "PQSLRT", "side": "SELL", "type": "STOP_MARKET", "status": "NEW", "reduceOnly": True, "stopPrice": "58000", "origQty": "0.01", "executedQty": "0"},
+    ]
+    cancel_attempts = {"n": 0}
+
+    def _retry_bn_tr(method: str, url: str, _h: dict, _b: bytes | None, _t: float) -> Any:
+        p = urllib.parse.urlparse(url)
+        if method == "GET" and p.path == "/fapi/v1/openOrders":
+            return list(retry_orders)
+        if method == "DELETE" and p.path == "/fapi/v1/order":
+            cancel_attempts["n"] += 1
+            if cancel_attempts["n"] <= 3:
+                # 模拟第 1 轮全部尝试均瞬断失败 -> 绝不能把 kill_cancelled_this_wait 置 True！
+                raise BrokerError("network", "transient cancel timeout")
+            qs = urllib.parse.parse_qs(p.query)
+            oid = str((qs.get("orderId") or [""])[0])
+            retry_orders[:] = [o for o in retry_orders if str(o["orderId"]) != oid]
+            return {"symbol": "BTCUSDT", "orderId": int(oid), "status": "CANCELED"}
+        return {}
+
+    retry_ad = BinanceOmniAdapter(api_key="k", api_secret="s", transport=_retry_bn_tr)
+    sleep_ticks = {"n": 0}
+
+    def _fast_sleep(_s: float) -> None:
+        sleep_ticks["n"] += 1
+        if sleep_ticks["n"] >= 6:
+            raise KeyboardInterrupt()
+
+    monkeypatch.setattr(crypto_runner.time, "sleep", _fast_sleep)
+    monkeypatch.setattr(
+        crypto_runner,
+        "run_alpha_x_cycle",
+        lambda **_kw: {
+            "state": {"updated_utc": "2026-11-29T12:00:00+00:00", "equity_usd": 100.0, "positions": {}},
+            "attribution": {"total_return_pct": 0.0, "closed_trades_count": 0, "win_rate_pct": 0.0, "fees_paid_usd": 0.0},
+        },
+    )
+    monkeypatch.setattr(
+        crypto_runner,
+        "crypto_paper_lock_path",
+        lambda _v: tmp_path / "daemon.lock",
+    )
+    cfg_daemon = _write_rt_cfg(tmp_path / "rt_daemon.json", crypto_ws_fast_mode=False)
+    rc = run_crypto_paper_daemon(
+        venue_id="binance",
+        interval_seconds=10,
+        once=False,
+        allow_live_execution=True,
+        kill_switch_path=custom_ks,
+        runtime_config_path=cfg_daemon,
+        adapter=retry_ad,
+    )
+    assert rc == 0
+    # 必须经历首次失败后继续重试，最终成功撤销 2001 且完整保留 reduceOnly 2002
+    assert cancel_attempts["n"] >= 4
+    assert [o["orderId"] for o in retry_orders] == [2002]
+
+
+def test_fix2_crypto_timeout_orphan_limit_reconcile_and_no_all_open_orders(tmp_path: Path) -> None:
+    """FIX-2: 下单前持久化意图并透传确定性 client_order_id；响应超时未成交 LIMIT(positions=0) 按单号查单撤单确认终态才回滚；查单不确定阻断下轮重开；保护单失败绝不调 allOpenOrders。"""
+    # 1) Binance 保护单失败回滚分支：绝不调用 /fapi/v1/allOpenOrders，保护账户上已有其他 reduceOnly 单
+    existing_sl = {"symbol": "SOLUSDT", "orderId": 999, "clientOrderId": "PQSL_OTHER", "side": "SELL", "type": "STOP_MARKET", "status": "NEW", "reduceOnly": True}
+    open_book: list[dict[str, Any]] = [existing_sl]
+    bn_paths: list[tuple[str, str]] = []
+    seen_entry_cids: list[str] = []
+
+    def _stop_fail_tr(method: str, url: str, _h: dict, _b: bytes | None, _t: float) -> Any:
+        p = urllib.parse.urlparse(url)
+        qs = urllib.parse.parse_qs(p.query)
+        bn_paths.append((method, p.path))
+        if method == "DELETE" and p.path == "/fapi/v1/allOpenOrders":
+            raise AssertionError("保护单失败回滚绝不能调用 /fapi/v1/allOpenOrders！")
+        if method == "POST" and p.path == "/fapi/v1/order":
+            otype = (qs.get("type") or [""])[0]
+            if otype == "LIMIT":
+                cid = (qs.get("newClientOrderId") or [""])[0]
+                seen_entry_cids.append(cid)
+                open_book.append({"symbol": "SOLUSDT", "orderId": 5001, "clientOrderId": cid, "side": "BUY", "type": "LIMIT", "status": "NEW", "reduceOnly": False, "executedQty": "0"})
+                return {"orderId": 5001, "clientOrderId": cid, "status": "NEW", "executedQty": "0"}
+            if otype == "STOP_MARKET":
+                raise BrokerError("rejected", "simulated STOP_MARKET reject")
+        if method == "DELETE" and p.path == "/fapi/v1/order":
+            oid = (qs.get("orderId") or [""])[0]
+            open_book[:] = [o for o in open_book if str(o["orderId"]) != oid]
+            return {"orderId": 5001, "status": "CANCELED", "executedQty": "0"}
+        if method == "GET" and p.path == "/fapi/v2/positionRisk":
+            return [{"symbol": "SOLUSDT", "positionAmt": "0"}]
+        return {"code": 200, "msg": "OK"}
+
+    bn_ad = BinanceOmniAdapter(api_key="k", api_secret="s", transport=_stop_fail_tr)
+    with pytest.raises(BrokerError):
+        bn_ad.place_maker_protected_entry(
+            symbol="SOLUSDT",
+            side="LONG",
+            quantity=1.0,
+            leverage=5,
+            limit_price=150.0,
+            stop_price=145.0,
+            client_order_id="AXFIXEDCID001",
+        )
+    assert seen_entry_cids == ["AXFIXEDCID001"]
+    assert not any(path == "/fapi/v1/allOpenOrders" for _, path in bn_paths)
+    assert [o["orderId"] for o in open_book] == [999]
+
+    # 2) 开仓响应超时但交易所已受理未成交 LIMIT (positions=[]): 必须按 client_order_id 查单+精准撤开仓单+确认终态后才回滚
+    class _TimeoutOrphanLimitAdapter(_ConfigurablePerpAdapter):
+        def __init__(self, *, uncertain_query: bool = False) -> None:
+            super().__init__()
+            self.uncertain_query = uncertain_query
+            self.remote_orders: list[dict[str, Any]] = [
+                {"symbol": "SOLUSDT", "order_id": "SL900", "client_order_id": "PQSL900", "side": "SELL", "type": "STOP_MARKET", "status": "NEW", "reduce_only": True, "reduceOnly": True},
+            ]
+            self.status_queries: list[str] = []
+            self.cancelled_ids: list[str] = []
+            self.persisted_before_send: bool = False
+            self.state_file_ref: Path | None = None
+
+        def place_maker_protected_entry(self, **kwargs: Any) -> dict[str, Any]:
+            self.entry_calls.append(kwargs)
+            cid = str(kwargs.get("client_order_id") or "")
+            assert cid, "必须向适配器传入确定性 client_order_id"
+            if self.state_file_ref and self.state_file_ref.is_file():
+                disk_st = json.loads(self.state_file_ref.read_text(encoding="utf-8"))
+                pend = (disk_st.get("pending_live_intents") or {}).get("SOLUSDT") or {}
+                self.persisted_before_send = (pend.get("status") == "SUBMITTING" and pend.get("client_order_id") == cid)
+            # 模拟交易所已受理 LIMIT 单（未成交 -> positions 仍为空），但响应超时！
+            self.remote_orders.append({
+                "symbol": "SOLUSDT",
+                "order_id": "LIM7001",
+                "client_order_id": cid,
+                "side": "BUY",
+                "type": "LIMIT",
+                "status": "NEW",
+                "reduce_only": False,
+                "reduceOnly": False,
+            })
+            raise TimeoutError("simulated read timeout after exchange accepted LIMIT")
+
+        def get_entry_order_status(self, symbol: str, *, order_id: str | None = None, client_order_id: str | None = None) -> dict[str, Any]:
+            self.status_queries.append(str(client_order_id or order_id or ""))
+            if self.uncertain_query:
+                raise BrokerError("network", "order status endpoint unreachable")
+            for o in self.remote_orders:
+                if (client_order_id and o["client_order_id"] == client_order_id) or (order_id and o["order_id"] == order_id):
+                    return {**o, "found": True, "terminal": o["status"] in {"FILLED", "CANCELED", "EXPIRED", "REJECTED"}}
+            return {"found": False, "terminal": True, "symbol": symbol, "order_id": str(order_id or ""), "client_order_id": str(client_order_id or ""), "status": "CANCELED"}
+
+        def list_open_orders(self, symbol: str | None = None) -> list[dict[str, Any]]:
+            if self.uncertain_query:
+                raise BrokerError("network", "open orders unreachable")
+            return list(self.remote_orders)
+
+        def cancel_open_entry_order(self, symbol: str, *, order_id: str | None = None, client_order_id: str | None = None) -> dict[str, Any]:
+            self.cancelled_ids.append(str(order_id or client_order_id or ""))
+            self.remote_orders[:] = [
+                o for o in self.remote_orders
+                if not ((order_id and o["order_id"] == order_id) or (client_order_id and o["client_order_id"] == client_order_id))
+            ]
+            return {"symbol": symbol, "order_id": str(order_id or ""), "client_order_id": str(client_order_id or ""), "status": "CANCELED"}
+
+    cfg_p = _write_rt_cfg(tmp_path / "rt_fix2.json")
+    st_p = tmp_path / "fix2_state.json"
+    ad_ok = _TimeoutOrphanLimitAdapter(uncertain_query=False)
+    ad_ok.state_file_ref = st_p
+    res1 = crypto_runner.run_alpha_x_cycle(
+        venue_id="binance",
+        symbols=["SOLUSDT"],
+        allow_live_execution=True,
+        runtime_config_path=cfg_p,
+        secrets_path=tmp_path / "sec.json",
+        kill_switch_path=tmp_path / "KS",
+        adapter=ad_ok,
+        state_path=st_p,
+        attribution_path=tmp_path / "fix2_attr.json",
+        now=datetime(2026, 11, 29, 14, 0, tzinfo=timezone.utc),
+    )
+    assert ad_ok.persisted_before_send is True
+    assert len(ad_ok.status_queries) >= 2  # 查单 + 撤后复查终态
+    assert "LIM7001" in ad_ok.cancelled_ids
+    # 孤儿 LIMIT 已被精准撤销，原有 reduceOnly 保护单 SL900 完整保留，本地状态已干净回滚
+    assert [o["order_id"] for o in ad_ok.remote_orders] == ["SL900"]
+    assert "SOLUSDT" not in res1["state"]["positions"]
+    assert not res1["state"].get("pending_live_intents")
+
+    # 3) 查单不确定时：保留本地未决状态并阻断下一轮重复开仓！
+    st_unc = tmp_path / "fix2_uncertain_state.json"
+    ad_unc = _TimeoutOrphanLimitAdapter(uncertain_query=True)
+    ad_unc.state_file_ref = st_unc
+    res_u1 = crypto_runner.run_alpha_x_cycle(
+        venue_id="binance",
+        symbols=["SOLUSDT"],
+        allow_live_execution=True,
+        runtime_config_path=cfg_p,
+        secrets_path=tmp_path / "sec.json",
+        kill_switch_path=tmp_path / "KS",
+        adapter=ad_unc,
+        state_path=st_unc,
+        attribution_path=tmp_path / "fix2_unc_attr.json",
+        now=datetime(2026, 11, 29, 14, 5, tzinfo=timezone.utc),
+    )
+    assert len(ad_unc.entry_calls) == 1
+    assert res_u1["state"]["pending_live_intents"]["SOLUSDT"]["status"] == "UNKNOWN"
+    assert "SOLUSDT" in res_u1["state"]["positions"]
+
+    # 下一轮查单仍不确定：绝对禁止再发第二笔开仓单！
+    res_u2 = crypto_runner.run_alpha_x_cycle(
+        venue_id="binance",
+        symbols=["SOLUSDT"],
+        allow_live_execution=True,
+        runtime_config_path=cfg_p,
+        secrets_path=tmp_path / "sec.json",
+        kill_switch_path=tmp_path / "KS",
+        adapter=ad_unc,
+        state_path=st_unc,
+        attribution_path=tmp_path / "fix2_unc_attr.json",
+        now=datetime(2026, 11, 29, 14, 10, tzinfo=timezone.utc),
+    )
+    assert len(ad_unc.entry_calls) == 1  # 严禁重复开仓！
+    assert res_u2["state"]["pending_live_intents"]["SOLUSDT"]["status"] == "UNKNOWN"
+
+
+def test_fix3_live_broker_sync_never_settles_working_or_unknown_after_15s(tmp_path: Path) -> None:
+    """FIX-3: LiveBroker.sync 超过 15s（如 120s）后 WORKING 或查单异常挂单绝不得被结算删除，且持续阻断同标的二次 BUY。"""
+    from quant_system.broker.live_broker import LiveBroker
+    from quant_system.config import Settings
+    from quant_system.risk.gate import OrderIntent, Rejected, RiskState, check_order
+
+    now_ref = [datetime(2026, 11, 20, 15, 0, tzinfo=timezone.utc)]
+
+    class _LeakyOpenOrdersClient:
+        market_track = "us_equity"
+
+        def __init__(self) -> None:
+            self.status: tuple[str, float] | Exception = ("WORKING", 0.0)
+            self.place_calls = 0
+
+        def account_snapshot(self, _h: str | None = None) -> tuple[str, float, dict[str, Position]]:
+            return "H1", 20_000.0, {}
+
+        def open_orders(self, _h: str, now: Any = None) -> list[OpenOrder]:
+            # 故意漏掉挂单（模拟缓存/接口漏单）
+            return []
+
+        def get_order_status(self, _h: str, _oid: str) -> tuple[str, float]:
+            if isinstance(self.status, Exception):
+                raise self.status
+            return self.status
+
+        def place_limit(self, _h: str, _sym: str, _side: str, _qty: float, _px: float, **_kw: Any) -> str:
+            self.place_calls += 1
+            return f"OID-{self.place_calls}"
+
+    cli = _LeakyOpenOrdersClient()
+    lb = LiveBroker(cli, ledger_path=tmp_path / "live_fix3.json", clock=lambda: now_ref[0])
+    lb.sync()
+    oid1 = lb.submit_limit("SPY", "BUY", 5.0, 500.0)
+    assert oid1 == "OID-1" and cli.place_calls == 1
+
+    # 1) 推进 120s（远超原 15s 漏洞阈值），状态仍为 WORKING：必须保留 pending 且阻断同标的二次 BUY
+    now_ref[0] += timedelta(seconds=120)
+    lb.sync()
+    assert oid1 in lb._ledger["pending_orders"]  # noqa: SLF001
+    assert "SPY" in lb.blocked_symbols()
+    assert any(o.order_id == oid1 and o.symbol == "SPY" and o.side == "BUY" for o in lb.open_orders())
+
+    # check_order 与 LiveBroker.submit_limit 均必须拒绝第二张 BUY
+    r_state = RiskState(
+        now=now_ref[0],
+        kill_switch_active=False,
+        cash=lb.cash(),
+        positions=lb.positions(),
+        open_orders=lb.open_orders(),
+        orders_today=lb.orders_today(),
+        daily_pnl=0.0,
+        llm_fresh=True,
+        llm_lights={"SPY": "green"},
+    )
+    dec = check_order(
+        OrderIntent(symbol="SPY", side="BUY", quote=Quote("SPY", 499.9, 500.1, 500.0, now_ref[0]), desired_notional=1000.0, reason="dup"),
+        r_state,
+        Settings(mode="live", universe=("SPY",)),
+    )
+    assert isinstance(dec, Rejected)
+    with pytest.raises(BrokerError) as exc_blk:
+        lb.submit_limit("SPY", "BUY", 5.0, 500.0)
+    assert exc_blk.value.category == "blocked"
+    assert cli.place_calls == 1
+
+    # 2) get_order_status 抛网络异常，再推进 120s：仍必须保留 pending 并持续阻断
+    cli.status = BrokerError("network", "get_order timeout")
+    now_ref[0] += timedelta(seconds=120)
+    lb.sync()
+    assert oid1 in lb._ledger["pending_orders"]  # noqa: SLF001
+    assert "SPY" in lb.blocked_symbols()
+
+    # 3) 仅当明确返回终态 CANCELED 才允许结算并清除 pending
+    cli.status = ("CANCELED", 0.0)
+    now_ref[0] += timedelta(seconds=10)
+    lb.sync()
+    assert oid1 not in lb._ledger["pending_orders"]  # noqa: SLF001
+    assert "SPY" not in lb.blocked_symbols()
+
+
+def test_fix4_us_kill_switch_during_blocking_run_cycle_cancels_within_1s_and_blocks_buy(tmp_path: Path) -> None:
+    """FIX-4: KILL 在阻塞中的 run_cycle 期间创建 -> 不依赖 run_cycle 返回在 <=1s 内刷新真实挂单并撤 BUY、保留 SELL，且最终责任层禁止发出新 BUY。"""
+    import threading
+    import time
+
+    from quant_system.broker.live_broker import LiveBroker
+    from quant_system.config import Settings
+    from quant_system.engine.journal import Journal
+    from quant_system.engine.runner import TradingRunner, enable_kill_switch
+
+    now_et = datetime(2026, 11, 20, 15, 30, tzinfo=timezone.utc)
+    buy_cancelled_ev = threading.Event()
+    refresh_entered_ev = threading.Event()
+    release_refresh_ev = threading.Event()
+
+    class _ThreadSafeFakeSchwab:
+        market_track = "us_equity"
+
+        def __init__(self) -> None:
+            self._lock = threading.Lock()
+            self.orders: list[OpenOrder] = [
+                OpenOrder("BUY-STALE-1", "QQQ", "BUY", 2.0, 0.0, 99.5, "WORKING", now_et),
+                OpenOrder("SELL-PROT-1", "AAPL", "SELL", 5.0, 0.0, 100.2, "WORKING", now_et),
+            ]
+            self.positions: dict[str, Position] = {"AAPL": Position("AAPL", 5.0, 100.0, 500.0)}
+            self.cancelled: list[str] = []
+            self.placed: list[tuple[str, str]] = []
+            self.open_orders_calls = 0
+
+        def account_snapshot(self, _h: str | None = None) -> tuple[str, float, dict[str, Position]]:
+            with self._lock:
+                return "H1", 20_000.0, dict(self.positions)
+
+        def open_orders(self, _h: str, now: Any = None) -> list[OpenOrder]:
+            with self._lock:
+                self.open_orders_calls += 1
+                return list(self.orders)
+
+        def get_order_status(self, _h: str, oid: str) -> tuple[str, float]:
+            with self._lock:
+                if any(o.order_id == oid for o in self.orders):
+                    return "WORKING", 0.0
+                return "CANCELED", 0.0
+
+        def cancel(self, _h: str, oid: str) -> None:
+            with self._lock:
+                self.cancelled.append(oid)
+                self.orders = [o for o in self.orders if o.order_id != oid]
+                if oid == "BUY-STALE-1":
+                    buy_cancelled_ev.set()
+
+        def place_limit(self, _h: str, sym: str, side: str, _qty: float, _px: float, **_kw: Any) -> str:
+            with self._lock:
+                self.placed.append((sym, side))
+                return f"LIVE-{len(self.placed)}"
+
+    class _BlockingRiskFilter(LLMRiskFilter):
+        def needs_refresh(self, _now: datetime) -> bool:
+            return True
+
+        def refresh(self, _symbols: Any, _now: datetime, **_kw: Any) -> dict[str, Any]:
+            refresh_entered_ev.set()
+            release_refresh_ev.wait(timeout=4.0)
+            return {}
+
+        def is_fresh(self, _now: datetime) -> bool:
+            return True
+
+        def lights(self) -> dict[str, str]:
+            return {"SPY": "green", "QQQ": "green", "AAPL": "green"}
+
+    class _BullMarket:
+        def quotes(self, syms: list[str]) -> dict[str, Quote]:
+            return {s: Quote(s, 99.99, 100.01, 100.0, now_et) for s in syms}
+
+        def daily_bars(self, sym: str, days: int = 300) -> list[Bar]:
+            return _make_breakout_bars(sym, n=120, start=80.0, step=0.2, minutes=1440)
+
+    cli = _ThreadSafeFakeSchwab()
+    lb = LiveBroker(cli, ledger_path=tmp_path / "live_fix4.json", clock=lambda: now_et)
+    # 故意让本地缓存滞后：不提前把 BUY-STALE-1 同步进 _open_orders，验证撤单前强制刷新真实 open_orders
+    ks_path = tmp_path / "KILL_SWITCH"
+    cfg = Settings(mode="live", universe=("SPY", "AAPL"), strategy_mode="core_index")
+    runner = TradingRunner(
+        mode="live",
+        broker=lb,
+        market_client=_BullMarket(),
+        risk_filter=_BlockingRiskFilter(None, settings=cfg, enabled=False),
+        settings=cfg,
+        journal=Journal(tmp_path / "jlogs"),
+        status_path=tmp_path / "status.json",
+        kill_switch_path=ks_path,
+        swing_state_path=tmp_path / "swing.json",
+        alpha_state_path=tmp_path / "alpha.json",
+        clock=lambda: now_et,
+    )
+
+    cycle_done = threading.Event()
+    cycle_out: dict[str, Any] = {}
+
+    def _run() -> None:
+        try:
+            cycle_out["status"] = runner.run_cycle(force_active=True)
+        finally:
+            cycle_done.set()
+
+    th = threading.Thread(target=_run, daemon=True)
+    th.start()
+    assert refresh_entered_ev.wait(timeout=3.0), "run_cycle 应进入阻塞的 LLM refresh"
+
+    # 在 run_cycle 仍处于阻塞态时创建 KILL_SWITCH！
+    t0 = time.monotonic()
+    enable_kill_switch("mid_cycle_emergency", path=ks_path)
+    assert buy_cancelled_ev.wait(timeout=1.0), "KILL_SWITCH 创建后必须在 <=1s 内触发撤销 BUY（不依赖 run_cycle 返回）"
+    elapsed = time.monotonic() - t0
+    assert elapsed <= 1.0
+    assert not cycle_done.is_set(), "撤单应在 run_cycle 返回前就已完成"
+    assert cli.cancelled == ["BUY-STALE-1"]
+    assert any(o.order_id == "SELL-PROT-1" for o in cli.orders), "保护性 SELL 挂单必须完好保留！"
+
+    # 放行阻塞的 run_cycle：最终责任层重读 KILL_SWITCH 后绝不得发出新 BUY！
+    release_refresh_ev.set()
+    th.join(timeout=5.0)
+    assert cycle_done.is_set()
+    assert cycle_out["status"]["consecutive_errors"] == 0
+    assert all(side != "BUY" for _sym, side in cli.placed)
+    assert cycle_out["status"]["kill_switch"] is True
+
+    # 额外直测最终责任层：即使调用 _execute_intent 时传入旧的 kill_switch_active=False 的 RiskState，仍必须重读磁盘 KILL_SWITCH 拦截 BUY
+    from quant_system.risk.gate import OrderIntent, RiskState
+
+    stale_state = RiskState(
+        now=now_et,
+        kill_switch_active=False,
+        cash=20_000.0,
+        positions=lb.positions(),
+        open_orders=[],
+        orders_today=0,
+        daily_pnl=0.0,
+        llm_fresh=True,
+        llm_lights={"SPY": "green"},
+    )
+    runner._execute_intent(  # noqa: SLF001
+        OrderIntent("SPY", "BUY", Quote("SPY", 99.99, 100.01, 100.0, now_et), desired_notional=500.0, reason="stale_state_buy"),
+        stale_state,
+        now_et,
+        stopped_out=False,
+    )
+    assert all(side != "BUY" for _sym, side in cli.placed)
+
+
+def test_fix5_us_live_broker_prewrite_intent_unknown_save_error_restart_and_native_cids(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """FIX-5: 提交前 fsync 预写意图；超时且查单短时看不到保持 UNKNOWN 阻断不重放 POST；_save OSError 立即内存封停；重启 fail-closed 恢复；原生 client_order_id 真实进入请求。"""
+    import quant_system.broker.live_broker as live_broker_mod
+    from quant_system.broker.live_broker import LiveBroker
+    from quant_system.broker.schwab_client import RateLimiter, SchwabClient
+    from quant_system.venues.alpaca_client import AlpacaClient
+    from quant_system.venues.bitget_client import BitgetSpotClient
+    from quant_system.venues.gateio_client import GateIOSpotClient
+    from quant_system.venues.ibkr_client import IBKRClient
+    from quant_system.venues.kucoin_client import KuCoinSpotClient
+    from quant_system.venues.tradier_client import TradierClient
+
+    class _FastLimiter(RateLimiter):
+        def acquire(self) -> None:
+            return
+
+    class _Resp:
+        def __init__(self, status_code: int, payload: Any = None, headers: dict[str, str] | None = None) -> None:
+            self.status_code = status_code
+            self._payload = payload
+            self.headers = headers or {}
+
+        def json(self) -> Any:
+            return self._payload
+
+    now_ref = [datetime(2026, 11, 20, 15, 0, tzinfo=timezone.utc)]
+    ledger_p = tmp_path / "schwab_fix5.json"
+
+    class _TimeoutThenVisibleRawSchwab:
+        def __init__(self) -> None:
+            self.place_calls = 0
+            self.placed_specs: list[dict[str, Any]] = []
+            self.prewritten_submitting_seen = False
+            self.visible_order: dict[str, Any] | None = None
+            self.order_visible = False
+
+        def get_account_numbers(self) -> _Resp:
+            return _Resp(200, [{"accountNumber": "1234", "hashValue": "HASH5"}])
+
+        def get_account(self, _h: str, *, fields: Any = None) -> _Resp:
+            return _Resp(200, {"securitiesAccount": {"currentBalances": {"cashAvailableForTrading": 10_000.0}, "positions": []}})
+
+        def get_orders_for_account(self, _h: str, **_kw: Any) -> _Resp:
+            if self.order_visible and self.visible_order is not None:
+                return _Resp(200, [self.visible_order])
+            return _Resp(200, [])
+
+        def get_order(self, oid: str, _h: str) -> _Resp:
+            return _Resp(200, {"orderId": oid, "status": "WORKING", "filledQuantity": 0.0})
+
+        def place_order(self, _h: str, order_spec: dict[str, Any]) -> _Resp:
+            self.place_calls += 1
+            self.placed_specs.append(order_spec)
+            # 1) 验证 SchwabClient 绝不捏造 clientOrderId
+            assert "clientOrderId" not in order_spec
+            # 2) 验证 POST 发出前磁盘已 fsync 持久化 SUBMITTING 意图
+            disk = json.loads(ledger_p.read_text(encoding="utf-8"))
+            intents = disk.get("pending_intents") or {}
+            self.prewritten_submitting_seen = any(
+                rec.get("status") == "SUBMITTING" and rec.get("symbol") == "SPY"
+                for rec in intents.values()
+            )
+            # 交易所实际受理了订单，但响应超时且短时查单看不到！
+            self.visible_order = {
+                "orderId": "990011",
+                "status": "WORKING",
+                "quantity": 2.0,
+                "filledQuantity": 0.0,
+                "price": 500.0,
+                "enteredTime": now_ref[0].isoformat(),
+                "orderLegCollection": [{"instruction": "BUY", "quantity": 2.0, "instrument": {"symbol": "SPY"}}],
+            }
+            raise TimeoutError("simulated read timeout after Schwab accepted POST")
+
+    raw = _TimeoutThenVisibleRawSchwab()
+    sc = SchwabClient(client_factory=lambda: raw, rate_limiter=_FastLimiter(), sleep_fn=lambda _s: None, clock=lambda: now_ref[0])
+    assert sc.supports_native_client_order_id is False
+    lb = LiveBroker(sc, ledger_path=ledger_p, clock=lambda: now_ref[0])
+    lb.sync()
+
+    # 1) 响应超时且查单短时看不到 -> 不重放 POST，意图标记 UNKNOWN 并阻断同标的再次下单
+    with pytest.raises(BrokerError) as exc_net:
+        lb.submit_limit("SPY", "BUY", 2.0, 500.0, client_intent_id="PQ-DET-INTENT-1")
+    assert exc_net.value.category == "network"
+    assert raw.place_calls == 1
+    assert raw.prewritten_submitting_seen is True
+    assert lb._ledger["pending_intents"]["PQ-DET-INTENT-1"]["status"] == "UNKNOWN"  # noqa: SLF001
+
+    with pytest.raises(BrokerError) as exc_dup:
+        lb.submit_limit("SPY", "BUY", 2.0, 500.0, client_intent_id="PQ-DET-INTENT-2")
+    assert exc_dup.value.category == "blocked"
+    assert raw.place_calls == 1
+
+    # 2) 模拟进程重启遇到未决 UNKNOWN 意图：启动必须 fail-closed；查单仍看不到则持续阻断；查单可见后只读接管不重复 POST
+    lb_restart = LiveBroker(sc, ledger_path=ledger_p, clock=lambda: now_ref[0])
+    assert lb_restart.is_blocked() is True
+    with pytest.raises(BrokerError) as exc_rst_blk:
+        lb_restart.submit_limit("AAPL", "BUY", 1.0, 200.0)
+    assert exc_rst_blk.value.category == "blocked"
+    assert raw.place_calls == 1
+
+    # 交易所订单索引追上变得可见 -> sync 通过只读 find_recent_matching_order 纳管到 pending_orders 且绝不重放 POST
+    raw.order_visible = True
+    lb_restart.sync()
+    assert lb_restart.is_blocked() is False
+    assert "990011" in lb_restart._ledger["pending_orders"]  # noqa: SLF001
+    assert not lb_restart._ledger["pending_intents"]  # noqa: SLF001
+    assert raw.place_calls == 1
+
+    # 3) 收到 order_id 后 _save 抛 OSError -> 必须立即在内存置 blocked=True，且后续全部交易停机
+    ledger_err = tmp_path / "save_err.json"
+
+    class _OkOnceClient:
+        market_track = "us_equity"
+
+        def __init__(self) -> None:
+            self.place_calls = 0
+
+        def account_snapshot(self, _h: str | None = None) -> tuple[str, float, dict[str, Position]]:
+            return "H2", 10_000.0, {}
+
+        def open_orders(self, _h: str, now: Any = None) -> list[OpenOrder]:
+            return []
+
+        def place_limit(self, _h: str, _s: str, _side: str, _q: float, _p: float, **_kw: Any) -> str:
+            self.place_calls += 1
+            return "ORD-AFTER-SAVE-FAIL"
+
+    ok_cli = _OkOnceClient()
+    lb_err = LiveBroker(ok_cli, ledger_path=ledger_err, clock=lambda: now_ref[0])
+    lb_err.sync()
+
+    real_atomic_write = live_broker_mod.atomic_write_json
+    write_counter = {"n": 0}
+
+    def _fail_on_post_order_save(path: Path, data: Any) -> None:
+        write_counter["n"] += 1
+        # 第 1 次写入是 sync()，第 2 次是预写 SUBMITTING，第 3 次是收到 order_id 后落盘 pending_orders -> 抛 OSError！
+        if path == ledger_err and write_counter["n"] == 3:
+            raise OSError("simulated ENOSPC on post-order ledger save")
+        real_atomic_write(path, data)
+
+    monkeypatch.setattr(live_broker_mod, "atomic_write_json", _fail_on_post_order_save)
+    with pytest.raises(BrokerError) as exc_save:
+        lb_err.submit_limit("MSFT", "BUY", 1.0, 400.0, client_intent_id="PQ-SAVE-ERR-1")
+    assert exc_save.value.category == "blocked"
+    assert lb_err.is_blocked() is True
+    # 若第 4 次补写成功，磁盘也已持久化阻断态
+    persisted_err = json.loads(ledger_err.read_text(encoding="utf-8"))
+    assert persisted_err["blocked"] is True
+    with pytest.raises(BrokerError):
+        lb_err.submit_limit("MSFT", "BUY", 1.0, 400.0)
+    assert ok_cli.place_calls == 1
+    monkeypatch.setattr(live_broker_mod, "atomic_write_json", real_atomic_write)
+
+    # 4) 验证原生支持 client_order_id 的各场馆真实将该值写入 HTTP 请求体（含经由 LiveBroker 透传）
+    alp_bodies: list[dict[str, Any]] = []
+
+    def _alp_tr(method: str, url: str, _h: dict, body: bytes | None, _t: float) -> Any:
+        p = urllib.parse.urlparse(url)
+        if p.path == "/v2/account":
+            return {"id": "ALP1", "cash": "10000"}
+        if p.path == "/v2/positions":
+            return []
+        if method == "GET" and p.path == "/v2/orders":
+            return []
+        if method == "POST" and p.path == "/v2/orders":
+            alp_bodies.append(json.loads((body or b"{}").decode("utf-8")))
+            return {"id": "alp-ord-1", "status": "new"}
+        if method == "GET" and p.path.startswith("/v2/orders/"):
+            return {"id": "alp-ord-1", "status": "new", "filled_qty": "0"}
+        return {}
+
+    alp = AlpacaClient(api_key="k", api_secret="s", transport=_alp_tr)
+    lb_alp = LiveBroker(alp, ledger_path=tmp_path / "alp_live.json", clock=lambda: now_ref[0])  # type: ignore[arg-type]
+    lb_alp.submit_limit("NVDA", "BUY", 1.0, 120.0, client_intent_id="PQ-ALP-DET-77")
+    assert alp_bodies[0]["client_order_id"] == "PQ-ALP-DET-77"
+
+    ib_bodies: list[dict[str, Any]] = []
+
+    def _ib_tr(method: str, url: str, _h: dict, body: bytes | None, _t: float) -> Any:
+        p = urllib.parse.urlparse(url)
+        if "/trsrv/stocks" in p.path:
+            return {"AAPL": [{"contracts": [{"conid": 265598, "isUS": True}]}]}
+        if method == "POST" and "/orders" in p.path:
+            ib_bodies.append(json.loads((body or b"{}").decode("utf-8")))
+            return [{"order_id": "ib-1"}]
+        return {}
+
+    ib = IBKRClient(account_id="U12345", transport=_ib_tr)
+    assert ib.place_limit("U12345", "AAPL", "BUY", 1.0, 200.0, client_order_id="PQ-IBKR-DET-88") == "ib-1"
+    assert ib_bodies[0]["orders"][0]["cOID"] == "PQ-IBKR-DET-88"
+
+    tr_forms: list[dict[str, list[str]]] = []
+
+    def _tr_tr(method: str, _url: str, _h: dict, body: bytes | None, _t: float) -> Any:
+        if method == "POST" and body:
+            tr_forms.append(urllib.parse.parse_qs(body.decode("utf-8")))
+            return {"order": {"id": "tr-1"}}
+        return {}
+
+    tr_cli = TradierClient(access_token="tok", account_id="T1", transport=_tr_tr)
+    assert tr_cli.place_limit("T1", "SPY", "BUY", 1.0, 500.0, client_order_id="PQ-TRADIER-99") == "tr-1"
+    assert tr_forms[0]["tag"][0] == "PQ-TRADIER-99"
+
+    bg_bodies: list[dict[str, Any]] = []
+
+    def _bg_spot_tr(_m: str, _u: str, _h: dict, body: bytes | None, _t: float) -> Any:
+        if body:
+            bg_bodies.append(json.loads(body.decode("utf-8")))
+        return {"code": "00000", "data": {"orderId": "bg-s-1"}}
+
+    bgs = BitgetSpotClient(api_key="k", api_secret="s", passphrase="p", transport=_bg_spot_tr)
+    assert bgs.place_limit("BTCUSDT", "BUY", 0.01, 60000.0, client_order_id="PQBGSPOT1") == "bg-s-1"
+    assert bg_bodies[0]["clientOid"] == "PQBGSPOT1"
+
+    gt_bodies: list[dict[str, Any]] = []
+
+    def _gt_spot_tr(_m: str, _u: str, _h: dict, body: bytes | None, _t: float) -> Any:
+        if body:
+            gt_bodies.append(json.loads(body.decode("utf-8")))
+        return {"id": "gt-s-1"}
+
+    gts = GateIOSpotClient(api_key="k", api_secret="s", transport=_gt_spot_tr)
+    assert gts.place_limit("BTCUSDT", "BUY", 0.01, 60000.0, client_order_id="PQGTSPOT1") == "gt-s-1"
+    assert gt_bodies[0]["text"] == "t-PQGTSPOT1"
+
+    kc_bodies: list[dict[str, Any]] = []
+
+    def _kc_spot_tr(_m: str, _u: str, _h: dict, body: bytes | None, _t: float) -> Any:
+        if body:
+            kc_bodies.append(json.loads(body.decode("utf-8")))
+        return {"code": "200000", "data": {"orderId": "kc-s-1"}}
+
+    kcs = KuCoinSpotClient(api_key="k", api_secret="s", passphrase="p", transport=_kc_spot_tr)
+    assert kcs.place_limit("BTCUSDT", "BUY", 0.01, 60000.0, client_order_id="PQKCSPOT1") == "kc-s-1"
+    assert kc_bodies[0]["clientOid"] == "PQKCSPOT1"
+
+
+def test_p1_7_reconcile_stale_open_orders_skips_intent_placeholders(tmp_path: Path) -> None:
+    """P1-7: _reconcile_stale_open_orders 必须跳过 INTENT: 占位单，绝不将其传给 broker.cancel。"""
+    from quant_system.config import Settings
+
+    now_t = datetime(2026, 11, 20, 15, 30, tzinfo=timezone.utc)
+    old_t = now_t - timedelta(minutes=15)
+
+    class _StubBroker:
+        def __init__(self) -> None:
+            self.cancelled: list[str] = []
+
+        def open_orders(self) -> list[OpenOrder]:
+            return [
+                OpenOrder("INTENT:PQ-BUY-1", "SPY", "BUY", 2.0, 0.0, 500.0, "UNKNOWN", old_t),
+                OpenOrder("INTENT:PQ-SELL-1", "AAPL", "SELL", 5.0, 0.0, 260.0, "UNKNOWN", old_t),
+                OpenOrder("REAL-STALE-BUY", "QQQ", "BUY", 1.0, 0.0, 480.0, "WORKING", old_t),
+            ]
+
+        def cancel(self, order_id: str) -> None:
+            self.cancelled.append(order_id)
+
+    class _StubMarket:
+        pass
+
+    broker = _StubBroker()
+    runner = TradingRunner(
+        mode="live",
+        broker=broker,
+        market_client=_StubMarket(),
+        settings=Settings(mode="live", universe=("SPY", "QQQ", "AAPL")),
+        journal=Journal(tmp_path / "logs_p1_7"),
+        status_path=tmp_path / "status.json",
+        kill_switch_path=tmp_path / "KS",
+        clock=lambda: now_t,
+    )
+    quotes = {
+        "SPY": Quote("SPY", 499.9, 500.1, 500.0, now_t),
+        "AAPL": Quote("AAPL", 200.0, 200.2, 200.1, now_t),
+        "QQQ": Quote("QQQ", 480.0, 480.2, 480.1, now_t),
+    }
+    runner._reconcile_stale_open_orders(now_t, quotes)  # noqa: SLF001
+    assert broker.cancelled == ["REAL-STALE-BUY"]
+
+
+def test_p1_14_kill_monitor_loop_backs_off_and_avoids_blocked_delete_storm(tmp_path: Path) -> None:
+    """P1-14: _kill_monitor_loop 清空 BUY 后保留 _kill_cancel_verified=True 并退避 >=2.0s；LiveBroker.is_blocked() 下本地残留 pending BUY 绝不触发无限 DELETE 风暴。"""
+    from quant_system.config import Settings
+    from quant_system.engine.runner import enable_kill_switch
+
+    now_t = datetime(2026, 11, 20, 15, 30, tzinfo=timezone.utc)
+    ks_path = tmp_path / "KILL_SWITCH"
+    enable_kill_switch("test_backoff", path=ks_path)
+
+    class _BlockedVenueClient:
+        market_track = "us_equity"
+
+        def __init__(self) -> None:
+            self.venue_orders: list[OpenOrder] = [
+                OpenOrder("BUY-STUCK-1", "SPY", "BUY", 2.0, 0.0, 500.0, "WORKING", now_t),
+                OpenOrder("SELL-PROT-1", "AAPL", "SELL", 5.0, 0.0, 200.0, "WORKING", now_t),
+            ]
+            self.cancelled: list[str] = []
+            self.refresh_calls = 0
+
+        def account_snapshot(self, _h: str | None = None) -> tuple[str, float, dict[str, Position]]:
+            return "H1", 20_000.0, {"AAPL": Position("AAPL", 5.0, 200.0, 1000.0)}
+
+        def open_orders(self, _h: str, now: Any = None) -> list[OpenOrder]:
+            self.refresh_calls += 1
+            return list(self.venue_orders)
+
+        def get_order_status(self, _h: str, _oid: str) -> tuple[str, float]:
+            return "CANCELED", 0.0
+
+        def cancel(self, _h: str, oid: str) -> None:
+            self.cancelled.append(oid)
+            self.venue_orders = [o for o in self.venue_orders if o.order_id != oid]
+
+    cli = _BlockedVenueClient()
+    lb = LiveBroker(cli, ledger_path=tmp_path / "blocked_kill.json", clock=lambda: now_t)
+    lb.sync()
+    # 模拟 LiveBroker 处于 blocked 状态且本地 pending_orders 残留 BUY-STUCK-1
+    lb._ledger["pending_orders"]["BUY-STUCK-1"] = {  # noqa: SLF001
+        "symbol": "SPY",
+        "side": "BUY",
+        "quantity": 2.0,
+        "limit_price": 500.0,
+        "submitted_at": now_t.isoformat(),
+    }
+    lb._ledger["blocked"] = True  # noqa: SLF001
+    lb._ledger["blocked_reason"] = "simulated mismatch"  # noqa: SLF001
+    lb._save()  # noqa: SLF001
+
+    runner = TradingRunner(
+        mode="live",
+        broker=lb,
+        market_client=object(),
+        settings=Settings(mode="live", universe=("SPY", "AAPL")),
+        journal=Journal(tmp_path / "logs_p1_14"),
+        status_path=tmp_path / "status.json",
+        kill_switch_path=ks_path,
+        clock=lambda: now_t,
+    )
+
+    waits: list[float] = []
+
+    class _FakeStopEvent:
+        def wait(self, timeout: float | None = None) -> bool:
+            waits.append(float(timeout or 0.0))
+            # 允许循环体执行 3 轮后干净退出
+            return len(waits) > 3
+
+    runner._kill_monitor_stop = _FakeStopEvent()  # type: ignore[assignment]  # noqa: SLF001
+    runner._kill_monitor_loop(0.15)  # noqa: SLF001
+
+    assert runner._kill_cancel_verified is True  # noqa: SLF001
+    # 即使 LiveBroker.is_blocked() 保留了本地 pending_orders["BUY-STUCK-1"]，3 轮监控中也只发 1 次 DELETE！
+    assert cli.cancelled == ["BUY-STUCK-1"]
+    assert [o.order_id for o in cli.venue_orders] == ["SELL-PROT-1"]
+    # 第 1 次初始等待 0.15s，确认清空后后续等待必须退避至 >= 2.0s
+    assert waits[0] == pytest.approx(0.15)
+    assert all(w >= 2.0 for w in waits[1:])
+
+
+def test_p1_10_terminal_service_live_order_uses_live_broker_and_validates_inputs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """P1-10: TradingTerminalService 手动美股实盘单必须经 LiveBroker 落共享实盘账本，且非法 limit_price/amount 干净返回 400。"""
+    from quant_system.trading_terminal.service import TradingTerminalService
+
+    now_t = datetime(2026, 11, 20, 15, 30, tzinfo=timezone.utc)
+    shared_ledger = tmp_path / "shared_live_ledger.json"
+
+    class _FakePermanentVault:
+        def status(self) -> dict[str, Any]:
+            return {"enrolled": True, "sealed": False, "never_expire": True}
+
+    class _SharedSchwabClient:
+        market_track = "us_equity"
+
+        def __init__(self) -> None:
+            self.positions: dict[str, Position] = {}
+            self.open: list[OpenOrder] = []
+            self.status: dict[str, tuple[str, float]] = {}
+            self.placed: list[tuple[str, str, float, float]] = []
+
+        def account_snapshot(self, _h: str | None = None) -> tuple[str, float, dict[str, Position]]:
+            return "H-TERM", 10_000.0, dict(self.positions)
+
+        def open_orders(self, _h: str, now: Any = None) -> list[OpenOrder]:
+            return list(self.open)
+
+        def get_order_status(self, _h: str, oid: str) -> tuple[str, float]:
+            return self.status.get(oid, ("FILLED", 1.0))
+
+        def place_limit(self, _h: str, sym: str, side: str, qty: float, px: float, **_kw: Any) -> str:
+            self.placed.append((sym, side, qty, px))
+            oid = f"TERM-LIVE-{len(self.placed)}"
+            self.positions[sym] = Position(sym, qty, px, qty * px)
+            self.status[oid] = ("FILLED", qty)
+            return oid
+
+    shared_cli = _SharedSchwabClient()
+    # 自动交易进程先初始化共享实盘账本（初始空仓）
+    auto_broker_init = LiveBroker(shared_cli, ledger_path=shared_ledger, clock=lambda: now_t)
+    auto_broker_init.sync()
+
+    rt_cfg_path = tmp_path / "rt_cfg.json"
+    atomic_write_json(rt_cfg_path, {"live_capital_usd": 500.0, "live_tradfi_capital_cap_usd": 500.0})
+
+    svc = TradingTerminalService(
+        runtime_dir=tmp_path / "terminal",
+        kill_switch_path=tmp_path / "NO_KILL_SWITCH",
+        runtime_config_path=rt_cfg_path,
+        security_vault=_FakePermanentVault(),
+        live_ledger_path=shared_ledger,
+        live_broker_factory=lambda lp: LiveBroker(shared_cli, ledger_path=lp, clock=lambda: now_t),
+    )
+    sample_raw = {
+        "quote": {
+            "bidPrice": 133.60,
+            "bidSize": 200,
+            "askPrice": 133.63,
+            "askSize": 100,
+            "lastPrice": 133.62,
+            "closePrice": 133.00,
+            "quoteTime": int(now_t.timestamp() * 1000),
+            "securityStatus": "Normal",
+        },
+        "reference": {"exchangeName": "NASDAQ"},
+    }
+    monkeypatch.setattr(svc, "_fetch_schwab_raw_quote", lambda _sym: sample_raw)
+    monkeypatch.setattr(
+        "quant_system.trading_terminal.service.fetch_market_klines",
+        lambda **_kw: {"ok": True, "candles": []},
+    )
+
+    # 1) 非法 limit_price / amount 必须返回结构化 400（绝不抛异常成 500）
+    for bad_lp in ("not-a-number", float("nan"), float("inf"), -10.0, 0.0, True):
+        st_bad, res_bad = svc.submit_order(
+            market="tradfi",
+            symbol="NVDA",
+            side="BUY",
+            order_type="LIMIT",
+            size_mode="asset",
+            amount=1.0,
+            limit_price=bad_lp,  # type: ignore[arg-type]
+            mode="paper",
+        )
+        assert st_bad == 400 and res_bad["ok"] is False
+
+    for bad_amt in ("abc", float("nan"), float("inf"), -1.0, 0.0, True):
+        st_amt, res_amt = svc.submit_order(
+            market="tradfi",
+            symbol="NVDA",
+            side="BUY",
+            order_type="LIMIT",
+            size_mode="asset",
+            amount=bad_amt,  # type: ignore[arg-type]
+            limit_price=133.63,
+            mode="paper",
+        )
+        assert st_amt == 400 and res_amt["ok"] is False
+
+    # 2) 手动美股实盘委托必须走 LiveBroker 并更新共享实盘账本，后续自动交易 sync() 绝不误触发 _block()
+    st_ok, res_ok = svc.submit_order(
+        market="tradfi",
+        symbol="NVDA",
+        side="BUY",
+        order_type="LIMIT",
+        size_mode="asset",
+        amount=1.0,
+        limit_price=133.63,
+        mode="live",
+        live_confirmed=True,
+        confirm_symbol="NVDA",
+    )
+    assert st_ok == 200 and res_ok["ok"] is True
+    assert res_ok["result"]["order_id"] == "TERM-LIVE-1"
+    assert shared_cli.placed == [("NVDA", "BUY", 1.0, 133.63)]
+
+    persisted = json.loads(shared_ledger.read_text(encoding="utf-8"))
+    assert persisted["positions"]["NVDA"] == pytest.approx(1.0)
+    assert persisted["blocked"] is False
+
+    # 自动交易进程重新加载共享账本并 sync()：持仓完全一致，绝不 _block()！
+    auto_broker_after = LiveBroker(shared_cli, ledger_path=shared_ledger, clock=lambda: now_t)
+    auto_broker_after.sync()
+    assert auto_broker_after.is_blocked() is False
+    assert auto_broker_after.positions()["NVDA"].quantity == pytest.approx(1.0)

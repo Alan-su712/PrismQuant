@@ -624,12 +624,14 @@ class ResearchCentralDispatcher:
                         "name_en": str(row.get("name_en") or fid_row),
                         "applicable": bool(row.get("applicable", True)),
                         "direction": str(row.get("direction") or "momentum"),
-                        "is_ic": float(row.get("is_mean_ic", 0.0)),
-                        "is_icir": float(row.get("is_icir", 0.0)),
-                        "is_t": float(row.get("is_t_stat", 0.0)),
-                        "oos_ic": float(row.get("oos_mean_ic", 0.0)),
-                        "oos_icir": float(row.get("oos_icir", 0.0)),
-                        "oos_t": float(row.get("oos_t_stat", 0.0)),
+                        "is_ic": float(row.get("is_mean_ic") or 0.0),
+                        "is_icir": float(row.get("is_icir") or 0.0),
+                        "is_t": float(row["is_t_stat"]) if row.get("is_t_stat") is not None else 0.0,
+                        "is_t_valid": bool(row.get("is_t_stat_valid", True)),
+                        "oos_ic": float(row.get("oos_mean_ic") or 0.0),
+                        "oos_icir": float(row.get("oos_icir") or 0.0),
+                        "oos_t": float(row["oos_t_stat"]) if row.get("oos_t_stat") is not None else 0.0,
+                        "oos_t_valid": bool(row.get("oos_t_stat_valid", True)),
                         "cs_cta_ret_pct": float(base_sm.get("cta_top_total_ret_pct", 0.0)) if fid_row == "csmom_vol_adj" else None,
                     })
                 cs_board.sort(
@@ -705,7 +707,7 @@ class ResearchCentralDispatcher:
         # --------------------------------------------------------------
         # 提前静默计算 HMM 四体制供 Stage 4 体制分槽保底使用，Stage 5 直接复用零重复耗时
         s5_pre_t0 = time.time()
-        hmm_res = fit_hmm_regimes(anchor_bars, interval=interval)
+        hmm_res = fit_hmm_regimes(anchor_bars, interval=interval, market=db_market)
         cur_regime = str(hmm_res.get("current_regime") or "range")
         reg_meta = REGIME_META.get(cur_regime, REGIME_META["range"])
         rec_hv_scale = 0.25 if cur_regime == "high_vol" else (0.35 if cur_regime == "trend_down" else 0.45)

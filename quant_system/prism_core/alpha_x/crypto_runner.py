@@ -2,17 +2,19 @@
 
 from __future__ import annotations
 
+import hashlib
+import inspect
 import logging
 import math
+import threading
 import time
-import uuid
 from collections import deque
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Sequence
 
-from quant_system.crypto_derivs.futures_risk_guard import CryptoLiveGate
+from quant_system.crypto_derivs.futures_risk_guard import HARD_MAX_LEVERAGE, CryptoLiveGate
 from quant_system.paths import (
     KILL_SWITCH_PATH,
     PAPER_LOCK_PATH,
@@ -28,7 +30,14 @@ from quant_system.prism_core.alpha_x.execution_fsm import (
 )
 from quant_system.prism_core.alpha_x.feature_bus import fetch_symbol_features
 from quant_system.prism_core.alpha_x.regime_router import route_regime_signal
-from quant_system.venues.perps.base import OmniExchangeAdapter
+from quant_system.venues.perps.base import (
+    PERP_TERMINAL_ORDER_STATUSES,
+    OmniExchangeAdapter,
+    adapter_supports_live_entry_cancel,
+    is_order_not_found_error,
+    is_protective_order_record,
+    normalize_perp_client_order_id,
+)
 from quant_system.venues.perps.registry import get_omni_adapter
 from quant_system.prism_core.realtime.ws_stream import get_realtime_feed, is_tick_fresh
 from quant_system.runtime_config import MICRO_CHALLENGE_UNIVERSE, load_runtime_config, resolve_param_group
@@ -311,15 +320,14 @@ def step_ws_fast_positions(
     vault_sealed = bool(vault_st.get("enrolled") and vault_st.get("sealed"))
 
     ex: OmniExchangeAdapter | None = adapter
-    fast_live_armed = False
-    if (
+    fast_live_requested = (
         bool(allow_live_execution)
-        and (not kill_active)
-        and (not vault_sealed)
         and str(cur_rt.execution_mode).lower() == "live"
         and bool(cur_rt.live_auto_trade_enabled)
         and (not bool(cur_rt.dry_run_orders))
-    ):
+    )
+    fast_live_armed = False
+    if fast_live_requested and (not kill_active) and (not vault_sealed):
         ex = ex or get_omni_adapter(vid, secrets_path=secrets_path, timeout=float(cur_rt.api_timeout_seconds))
         if ex.has_credentials():
             gate = CryptoLiveGate.check(
@@ -345,9 +353,13 @@ def step_ws_fast_positions(
     )
     eff_prof = str(risk_profile or cur_rt.crypto_risk_profile or "standard")
     ax_p = resolve_param_group(cur_rt, "alpha_x")
-    eff_state_path = state_path or crypto_alpha_state_path(vid, mode="live" if fast_live_armed else "paper")
+    eff_state_path = state_path or crypto_alpha_state_path(
+        vid, mode="live" if (fast_live_armed or fast_live_requested) else "paper"
+    )
     is_cta_mode = str(getattr(cur_rt, "crypto_strategy_mode", "") or "").strip().lower() == "pure_math_cta"
 
+    if fast_live_requested and not fast_live_armed:
+        return {"events": [], "live_executions": [], "live_errors": [], "live_armed": False}
     if ws_feed is None:
         return {"events": [], "live_executions": [], "live_errors": [], "live_armed": fast_live_armed}
     snaps = ws_feed.all_snapshots()
@@ -439,57 +451,679 @@ def _rollback_opened_position(
     """实盘委托被风控拦截或拒单时回滚本地虚拟仓位，保持账本一致。"""
     fsm.state.get("positions", {}).pop(symbol, None)
     fee_rate_in = MAKER_FEE_RATE if rt_cfg.crypto_maker_only_entry else TAKER_FEE_RATE
-    refund_fee = float(pos.get("notional_usd") or 0.0) * fee_rate_in
+    raw_fee = pos.get("entry_fee_usd")
+    refund_fee = float(raw_fee) if raw_fee is not None else float(pos.get("notional_usd") or 0.0) * fee_rate_in
     fsm.state["wallet_balance_usd"] = round(float(fsm.state.get("wallet_balance_usd") or 0.0) + refund_fee, 4)
+    fsm.state["realized_pnl_usd"] = round(float(fsm.state.get("realized_pnl_usd") or 0.0) + refund_fee, 4)
     fsm.state["fees_paid_usd"] = round(max(0.0, float(fsm.state.get("fees_paid_usd") or 0.0) - refund_fee), 4)
     fsm.save()
 
 
-def cancel_crypto_open_entries_on_kill(ex: Any, *, venue: str = "binance") -> dict[str, Any]:
-    """KILL Switch 激活时立即撤销全部未成交开仓挂单（严格保留 reduceOnly 保护性止损/止盈单）。"""
-    open_list: list[Any] = []
+def _callable_accepts_kwarg(fn: Any, name: str) -> bool:
     try:
-        if hasattr(ex, "open_orders"):
-            open_list = list(ex.open_orders() or [])
-        elif hasattr(ex, "list_open_orders"):
-            open_list = list(ex.list_open_orders() or [])
-    except Exception:  # noqa: BLE001
-        return {"venue": venue, "cancelled_count": 0, "cancelled_orders": [], "preserved_reduce_only": 0}
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False
+    for p in sig.parameters.values():
+        if p.kind == inspect.Parameter.VAR_KEYWORD:
+            return True
+        if p.name == name and p.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY):
+            return True
+    return False
+
+
+def _deterministic_crypto_client_order_id(
+    *,
+    venue: str,
+    symbol: str,
+    side: str,
+    ref_now: datetime,
+    quantity: float,
+    limit_price: float,
+) -> str:
+    """生成跨全部 7 个永续场馆均合法（纯字母数字 <=28 字符）的确定性客户端订单号。"""
+    v_tag = "".join(ch for ch in str(venue or "bn").upper() if ch.isalnum())[:2] or "BN"
+    raw = (
+        f"{venue.lower()}|{symbol.upper()}|{side.upper()}|"
+        f"{int(ref_now.timestamp())}|{round(float(quantity), 8)}|{round(float(limit_price), 8)}"
+    )
+    digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:10].upper()
+    ts_part = str(int(ref_now.timestamp()))[-8:]
+    return normalize_perp_client_order_id(
+        f"AX{v_tag}{ts_part}{digest}",
+        prefix="AX",
+        max_len=28,
+        alnum_only=True,
+    )
+
+
+def _extract_order_fields(ord_item: Any) -> dict[str, Any]:
+    if isinstance(ord_item, dict):
+        sym = str(ord_item.get("symbol") or ord_item.get("instId") or ord_item.get("contract") or "").strip().upper()
+        oid = str(ord_item.get("order_id") or ord_item.get("orderId") or ord_item.get("ordId") or ord_item.get("id") or "").strip()
+        cid = str(
+            ord_item.get("client_order_id")
+            or ord_item.get("clientOrderId")
+            or ord_item.get("orderLinkId")
+            or ord_item.get("clOrdId")
+            or ord_item.get("clientOid")
+            or ord_item.get("text")
+            or ""
+        ).strip()
+        status = str(ord_item.get("status") or ord_item.get("state") or "NEW").strip().upper()
+    else:
+        sym = str(getattr(ord_item, "symbol", "") or "").strip().upper()
+        oid = str(
+            getattr(ord_item, "order_id", None)
+            or getattr(ord_item, "orderId", None)
+            or getattr(ord_item, "id", "")
+            or ""
+        ).strip()
+        cid = str(
+            getattr(ord_item, "client_order_id", None)
+            or getattr(ord_item, "clientOrderId", None)
+            or getattr(ord_item, "orderLinkId", None)
+            or getattr(ord_item, "clOrdId", None)
+            or getattr(ord_item, "clientOid", "")
+            or ""
+        ).strip()
+        status = str(getattr(ord_item, "status", "NEW") or "NEW").strip().upper()
+    return {
+        "symbol": sym,
+        "order_id": oid,
+        "client_order_id": cid,
+        "status": status,
+        "protective": is_protective_order_record(ord_item),
+        "raw": ord_item,
+    }
+
+
+def _norm_order_symbol(symbol: str) -> str:
+    """将各永续场馆合约符号规范化为统一大写标识，用于精确等值匹配（避免 PEPEUSDT 误匹配 1000PEPEUSDT）。"""
+    s = str(symbol or "").strip().upper()
+    if not s:
+        return ""
+    for suffix in ("_UMCBL", "-SWAP", "_SWAP", "-PERP", "_PERP"):
+        if s.endswith(suffix):
+            s = s[: -len(suffix)]
+            break
+    s = s.replace("/", "").replace("-", "").replace("_", "")
+    if s.endswith("USDTM"):
+        s = s[:-1]
+    if s.startswith("XBT") and s[3:] in {"USDT", "USD", "USDC"}:
+        s = "BTC" + s[3:]
+    return s
+
+
+def _fetch_live_open_orders(ex: Any, symbol: str | None = None) -> tuple[bool, list[dict[str, Any]], str]:
+    """实时拉取交易所当前开放挂单（绝不依赖过期缓存，不支持或异常时显式 fail-closed）。"""
+    list_fn = getattr(ex, "list_open_orders", None)
+    open_fn = getattr(ex, "open_orders", None)
+    fn = list_fn if callable(list_fn) else (open_fn if callable(open_fn) else None)
+    if fn is None:
+        return False, [], "adapter_missing_list_open_orders"
+    try:
+        if symbol is not None and _callable_accepts_kwarg(fn, "symbol"):
+            raw_list = fn(symbol=symbol)
+        elif symbol is not None:
+            try:
+                raw_list = fn(symbol)
+            except TypeError:
+                raw_list = fn()
+        else:
+            raw_list = fn()
+        if raw_list is None:
+            return False, [], "open_orders_returned_none"
+        items = [_extract_order_fields(x) for x in list(raw_list)]
+        if symbol:
+            target_norm = _norm_order_symbol(symbol)
+            items = [
+                x
+                for x in items
+                if (not x["symbol"]) or _norm_order_symbol(x["symbol"]) == target_norm
+            ]
+        return True, items, ""
+    except Exception as err:  # noqa: BLE001
+        return False, [], f"{type(err).__name__}: {err}"
+
+
+def _cancel_single_crypto_entry_order(
+    ex: Any,
+    *,
+    symbol: str,
+    order_id: str | None = None,
+    client_order_id: str | None = None,
+) -> tuple[bool, str, dict[str, Any] | None]:
+    """精确单笔撤销非保护性开仓单（绝不调用全撤接口，保护 reduceOnly 止损/止盈单）。"""
+    oid = str(order_id or "").strip() or None
+    cid = str(client_order_id or "").strip() or None
+    if not oid and not cid:
+        return False, "missing_order_id_and_client_order_id", None
+
+    cancel_entry_fn = getattr(ex, "cancel_open_entry_order", None)
+    cancel_venue_fn = getattr(ex, "cancel_order", None)
+    cancel_simple_fn = getattr(ex, "cancel", None)
+    try:
+        if callable(cancel_entry_fn):
+            res = cancel_entry_fn(symbol, order_id=oid, client_order_id=cid)
+            return True, "", res if isinstance(res, dict) else {"raw": res}
+        if callable(cancel_venue_fn) and symbol and oid:
+            res = cancel_venue_fn(symbol, oid)
+            return True, "", res if isinstance(res, dict) else {"raw": res}
+        if callable(cancel_simple_fn) and oid:
+            res = cancel_simple_fn(oid)
+            return True, "", res if isinstance(res, dict) else {"raw": res}
+        return False, "adapter_missing_cancel_open_entry_order", None
+    except Exception as err:  # noqa: BLE001
+        if is_order_not_found_error(err):
+            return True, "", {"status": "NOT_FOUND", "already_gone": True}
+        return False, f"{type(err).__name__}: {err}", None
+
+
+def cancel_crypto_open_entries_on_kill(
+    ex: Any,
+    *,
+    venue: str = "binance",
+    max_verify_attempts: int = 3,
+) -> dict[str, Any]:
+    """KILL Switch 激活时实时查询并撤销全部未成交开仓挂单，撤后复查确认消失；严格保留 reduceOnly 保护单且绝不静默成功。"""
+    supported, unsup_reason = adapter_supports_live_entry_cancel(ex)
+    if not supported:
+        return {
+            "venue": venue,
+            "ok": False,
+            "completed": False,
+            "unsupported": True,
+            "cancelled_count": 0,
+            "cancelled_orders": [],
+            "preserved_reduce_only": 0,
+            "remaining_entry_orders": [],
+            "errors": [unsup_reason],
+        }
 
     cancelled: list[dict[str, str]] = []
+    cancelled_keys: set[tuple[str, str, str]] = set()
+    errors: list[str] = []
     preserved = 0
-    for ord_item in open_list:
-        if isinstance(ord_item, dict):
-            reduce_only = bool(ord_item.get("reduceOnly") or ord_item.get("reduce_only"))
-            sym = str(ord_item.get("symbol") or "").strip().upper()
-            oid = str(ord_item.get("orderId") or ord_item.get("order_id") or ord_item.get("id") or "").strip()
-        else:
-            reduce_only = bool(getattr(ord_item, "reduceOnly", False) or getattr(ord_item, "reduce_only", False))
-            sym = str(getattr(ord_item, "symbol", "") or "").strip().upper()
-            oid = str(getattr(ord_item, "orderId", None) or getattr(ord_item, "order_id", None) or getattr(ord_item, "id", "") or "").strip()
-        if reduce_only:
-            preserved += 1
+    remaining_entries: list[dict[str, str]] = []
+    completed = False
+    attempts = max(1, int(max_verify_attempts))
+
+    for _attempt in range(attempts):
+        ok_list, open_items, list_err = _fetch_live_open_orders(ex)
+        if not ok_list:
+            errors.append(f"list_open_orders: {list_err}")
+            completed = False
             continue
-        if not oid:
-            continue
-        try:
-            cancel_venue_fn = getattr(ex, "cancel_order", None)
-            cancel_simple_fn = getattr(ex, "cancel", None)
-            if callable(cancel_venue_fn) and sym:
-                cancel_venue_fn(sym, oid)
-            elif callable(cancel_simple_fn):
-                cancel_simple_fn(oid)
-            else:
+
+        preserved = 0
+        entry_targets: list[dict[str, Any]] = []
+        for item in open_items:
+            if item["protective"]:
+                preserved += 1
                 continue
-            cancelled.append({"symbol": sym, "order_id": oid})
-        except Exception:  # noqa: BLE001
+            if item["status"] in PERP_TERMINAL_ORDER_STATUSES:
+                continue
+            entry_targets.append(item)
+
+        if not entry_targets:
+            remaining_entries = []
+            completed = True
+            break
+
+        attempt_had_error = False
+        attempted_new_cancel = False
+        for target in entry_targets:
+            sym = target["symbol"]
+            oid = target["order_id"]
+            cid = target["client_order_id"]
+            if not oid and not cid:
+                attempt_had_error = True
+                errors.append(f"open_entry_missing_id:{sym or 'UNKNOWN'}")
+                continue
+            key = (sym, oid, cid)
+            if key in cancelled_keys:
+                continue
+            attempted_new_cancel = True
+            ok_c, c_err, _c_res = _cancel_single_crypto_entry_order(
+                ex,
+                symbol=sym,
+                order_id=oid or None,
+                client_order_id=cid or None,
+            )
+            if ok_c:
+                cancelled_keys.add(key)
+                cancelled.append({"symbol": sym, "order_id": oid, "client_order_id": cid})
+            else:
+                attempt_had_error = True
+                errors.append(f"cancel {sym}/{oid or cid}: {c_err}")
+
+        # 撤单后必须立即重新实时查询确认开仓单已全部消失（绝不盲信单次撤单返回）
+        ok_verify, verify_items, verify_err = _fetch_live_open_orders(ex)
+        if not ok_verify:
+            errors.append(f"verify_open_orders: {verify_err}")
+            completed = False
             continue
+        preserved = sum(1 for item in verify_items if item["protective"])
+        remaining_entries = [
+            {
+                "symbol": item["symbol"],
+                "order_id": item["order_id"],
+                "client_order_id": item["client_order_id"],
+            }
+            for item in verify_items
+            if (not item["protective"]) and item["status"] not in PERP_TERMINAL_ORDER_STATUSES
+        ]
+        if not remaining_entries and not attempt_had_error:
+            completed = True
+            break
+        completed = False
+        # 若本轮所有待撤单均已收到撤单响应但复查列表仍未立即清空（如撮合延迟），结束本次调用并标记 completed=False 由外层持续重试
+        if (not attempt_had_error) and (not attempted_new_cancel or all((r["symbol"], r["order_id"], r["client_order_id"]) in cancelled_keys for r in remaining_entries)):
+            break
+
     return {
         "venue": venue,
+        "ok": bool(completed and not remaining_entries),
+        "completed": bool(completed and not remaining_entries),
+        "unsupported": False,
         "cancelled_count": len(cancelled),
         "cancelled_orders": cancelled,
         "preserved_reduce_only": preserved,
+        "remaining_entry_orders": remaining_entries,
+        "errors": errors,
     }
+
+
+def _crypto_position_sides(account: dict[str, Any], symbol: str) -> dict[str, float]:
+    """按方向汇总指定标的真实仓位（OKX 单位为张/合约，其余为币）。异常行必须报错而非当空仓。"""
+    out: dict[str, float] = {"LONG": 0.0, "SHORT": 0.0}
+    target = str(symbol or "").strip().upper()
+    rows = account.get("positions")
+    if rows is None:
+        rows = []
+    if not isinstance(rows, list):
+        raise ValueError("account positions 不是列表")
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError("account positions 包含非对象记录")
+        if str(row.get("symbol") or "").strip().upper() != target:
+            continue
+        raw_qty: Any = None
+        used_signed_amt = False
+        for key in ("quantity", "qty", "size", "positionAmt"):
+            if row.get(key) is not None:
+                raw_qty = row[key]
+                used_signed_amt = key == "positionAmt"
+                break
+        if raw_qty is None:
+            raise ValueError("同标的仓位缺 quantity/qty/size/positionAmt")
+        qty = float(raw_qty)
+        if not math.isfinite(qty) or ((not used_signed_amt) and qty < -1e-9):
+            raise ValueError("同标的仓位数量非法")
+        amt_signed = qty if used_signed_amt else None
+        qty = abs(qty)
+        side = str(row.get("side") or "").strip().upper()
+        if side in {"LONG", "BUY"}:
+            bucket = "LONG"
+        elif side in {"SHORT", "SELL"}:
+            bucket = "SHORT"
+        else:
+            signed = row.get("signed_qty") if row.get("signed_qty") is not None else amt_signed
+            if signed is None:
+                raise ValueError("同标的仓位缺可判定的方向")
+            sv = float(signed)
+            if not math.isfinite(sv):
+                raise ValueError("同标的仓位 signed_qty 非法")
+            if sv > 0:
+                bucket = "LONG"
+            elif sv < 0:
+                bucket = "SHORT"
+            else:
+                continue
+        out[bucket] += qty
+    return out
+
+
+def _crypto_record_filled_qty(record: Any, *, status: str = "", fallback_qty: float = 0.0) -> float:
+    """提取正成交量证据；FILLED 且交易所未单列成交量时用订单数量作全成交回退。"""
+    if not isinstance(record, dict):
+        return 0.0
+    for key in ("filled_quantity", "executed_qty", "executedQty", "executed_quantity", "cumExecQty", "accFillSz", "fill_qty", "qty_executed"):
+        raw = record.get(key)
+        if raw is None:
+            continue
+        try:
+            val = float(raw)
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(val) and val > 0.0:
+            return val
+    if str(status or "").strip().upper() == "FILLED":
+        for key in ("quantity", "origQty", "qty", "size"):
+            raw = record.get(key)
+            try:
+                val = float(raw) if raw is not None else 0.0
+            except (TypeError, ValueError):
+                val = 0.0
+            if math.isfinite(val) and val > 0.0:
+                return val
+        try:
+            val = float(fallback_qty or 0.0)
+        except (TypeError, ValueError):
+            return 0.0
+        return val if math.isfinite(val) and val > 0.0 else 0.0
+    return 0.0
+
+
+def _reconcile_crypto_pending_intent(
+    ex: Any,
+    fsm: ConvexityExecutionFSM,
+    symbol: str,
+    intent: dict[str, Any],
+    *,
+    rt_cfg: Any,
+    live_executions: list[dict[str, Any]],
+    live_errors: list[str],
+    step_events: list[dict[str, Any]],
+    source_error: str = "",
+) -> bool:
+    """按确定性 client_order_id 严格对账未决开仓意图。
+
+    缺失/查无此单不是终态证明；只撤本意图的挂单，绝不全局全撤或整标的清仓。
+    有可归因增仓时只减本次成交量，复核仓位已回到发单前基线后才允许清理意图。
+    """
+    sym_check = str(symbol or intent.get("symbol") or "").strip().upper()
+    cid = str(intent.get("client_order_id") or "").strip()
+    pos_map = fsm.state.setdefault("positions", {})
+    pending_map = fsm.state.setdefault("pending_live_intents", {})
+    pos = pos_map.get(sym_check)
+    tol = 1e-7
+
+    def _keep_pending(reason_msg: str) -> bool:
+        intent["status"] = "UNKNOWN"
+        intent["last_reconcile_error"] = reason_msg
+        intent["updated_utc"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        pending_map[sym_check] = intent
+        if isinstance(pos, dict):
+            pos["unprotected_warning"] = True
+            pos["pending_reconcile"] = True
+        live_errors.append(f"reconcile_blocked {sym_check}: {reason_msg}")
+        step_events.append({
+            "event": "PENDING_ENTRY_INTENT_BLOCKED",
+            "level": "WARNING",
+            "symbol": sym_check,
+            "client_order_id": cid,
+            "reason": reason_msg,
+        })
+        fsm.save()
+        return False
+
+    def _clear_pending() -> bool:
+        pending_map.pop(sym_check, None)
+        if isinstance(pos, dict):
+            _rollback_opened_position(fsm, sym_check, pos, rt_cfg)
+        else:
+            fsm.save()
+        return True
+
+    if not cid:
+        return _keep_pending("未决意图缺 client_order_id，无法证明原单终态")
+    status_fn = getattr(ex, "get_entry_order_status", None)
+    if not callable(status_fn):
+        return _keep_pending("适配器无 get_entry_order_status，缺订单终态正证据，禁止回滚")
+
+    # 1) 只采信 found=True 且状态为已知终态的正证据；查无此单/NOT_FOUND 必须保持未决。
+    #    同时覆盖 Binance -5022 post-only 重试派生的确定性 _R1 cid。
+    retry_cid = f"{cid[:33]}_R1"
+    active_cid = str(intent.get("retry_client_order_id") or cid).strip() or cid
+    found_order_id = str(intent.get("order_id") or "").strip()
+    try:
+        st_res = status_fn(sym_check, order_id=found_order_id or None, client_order_id=active_cid)
+    except Exception as st_err:  # noqa: BLE001
+        return _keep_pending(f"按 client_order_id={active_cid} 查单失败: {type(st_err).__name__}: {st_err}")
+    if not isinstance(st_res, dict):
+        return _keep_pending(f"get_entry_order_status 返回格式异常: {type(st_res).__name__}")
+    if st_res.get("found") is not True and (not found_order_id) and retry_cid != active_cid:
+        try:
+            retry_st = status_fn(sym_check, order_id=None, client_order_id=retry_cid)
+        except Exception:  # noqa: BLE001
+            retry_st = None
+        if isinstance(retry_st, dict) and retry_st.get("found") is True:
+            st_res = retry_st
+            active_cid = retry_cid
+            intent["retry_client_order_id"] = retry_cid
+    actual_oid = str(st_res.get("order_id") or "").strip()
+    if actual_oid:
+        found_order_id = actual_oid
+        intent["order_id"] = found_order_id
+    st_found = st_res.get("found") is True
+    st_upper = str(st_res.get("status") or "UNKNOWN").strip().upper()
+    st_terminal = bool(st_found and st_upper in PERP_TERMINAL_ORDER_STATUSES)
+    order_found_open = bool(st_found and not st_terminal)
+    try:
+        filled_evidence = max(0.0, float(intent.get("confirmed_filled_qty") or 0.0))
+    except (TypeError, ValueError):
+        filled_evidence = 0.0
+    if st_found:
+        filled_evidence = max(filled_evidence, _crypto_record_filled_qty(
+            st_res, status=st_upper, fallback_qty=float(intent.get("quantity") or 0.0),
+        ))
+    intent["confirmed_filled_qty"] = filled_evidence
+
+    # 2) 实时开放挂单只用于定位本意图订单：确定性 cid 及其 Binance post-only 重试派生 cid。
+    ok_open, open_items, open_err = _fetch_live_open_orders(ex, symbol=sym_check)
+    if not ok_open:
+        return _keep_pending(f"实时查询 {sym_check} 开放挂单失败: {open_err}")
+    owned_cids = {cid.upper(), retry_cid.upper(), f"{cid}_R1".upper()}
+
+    def _is_owned(item: dict[str, Any]) -> bool:
+        icid = str(item.get("client_order_id") or "").strip().upper()
+        if icid and icid in owned_cids:
+            return True
+        return bool(found_order_id and str(item.get("order_id") or "").strip() == found_order_id)
+
+    owned_open = [
+        item for item in open_items
+        if _is_owned(item) and item["status"] not in PERP_TERMINAL_ORDER_STATUSES
+    ]
+    if any(item["protective"] for item in owned_open):
+        return _keep_pending("本意图订单带 reduceOnly 保护标志，无法确认是否为开仓单，保留未决")
+
+    # 3) 仅精确单撤本意图挂单并逐笔复核；无关手工单/其它策略单不触碰。
+    targets: list[tuple[str, str]] = []
+    for item in owned_open:
+        oid_t = str(item.get("order_id") or "").strip()
+        cid_t = str(item.get("client_order_id") or "").strip()
+        if not oid_t and not cid_t:
+            return _keep_pending("本意图开放挂单缺 order_id/client_order_id，无法精确撤单")
+        if not any((oid_t and oid_t == a) or (cid_t and cid_t == b) for a, b in targets):
+            targets.append((oid_t, cid_t))
+    if order_found_open and not any(
+        (found_order_id and found_order_id == a) or (active_cid and active_cid == b) for a, b in targets
+    ):
+        targets.append((found_order_id, active_cid))
+
+    terminal_proven = st_terminal
+    for t_oid, t_cid in targets:
+        if not t_oid and not t_cid:
+            return _keep_pending("待撤本意图订单缺标识")
+        ok_c, c_err, c_res = _cancel_single_crypto_entry_order(
+            ex, symbol=sym_check, order_id=t_oid or None, client_order_id=t_cid or None,
+        )
+        if not ok_c:
+            return _keep_pending(f"撤销本意图挂单 {t_oid or t_cid} 失败: {c_err}")
+        ack = c_res if isinstance(c_res, dict) else {}
+        ack_status = str(ack.get("status") or "").strip().upper()
+        ack_terminal = ack_status in PERP_TERMINAL_ORDER_STATUSES
+        if ack_status:
+            filled_evidence = max(filled_evidence, _crypto_record_filled_qty(
+                ack, status=ack_status, fallback_qty=float(intent.get("quantity") or 0.0),
+            ))
+        live_executions.append({
+            "action": "CANCEL_ORPHAN_ENTRY",
+            "symbol": sym_check,
+            "order_id": t_oid,
+            "client_order_id": t_cid or cid,
+            "ack": c_res,
+        })
+        # 撤后必须再查实际受撤订单（含 _R1 重试 cid），不以开放列表为空替代终态证明。
+        try:
+            v_st = status_fn(sym_check, order_id=t_oid or None, client_order_id=t_cid or None)
+        except Exception as vst_err:  # noqa: BLE001
+            if not ack_terminal:
+                return _keep_pending(f"撤单后复核订单终态失败: {type(vst_err).__name__}: {vst_err}")
+            live_errors.append(f"撤单终态回执已确认，但复查查单异常 {sym_check}/{t_oid or t_cid}: {type(vst_err).__name__}: {vst_err}")
+        else:
+            if not isinstance(v_st, dict):
+                if not ack_terminal:
+                    return _keep_pending("撤单后查单返回格式异常")
+            else:
+                v_found = v_st.get("found") is True
+                v_upper = str(v_st.get("status") or "UNKNOWN").strip().upper()
+                v_terminal = bool(v_found and v_upper in PERP_TERMINAL_ORDER_STATUSES)
+                if v_found:
+                    filled_evidence = max(filled_evidence, _crypto_record_filled_qty(
+                        v_st, status=v_upper, fallback_qty=float(intent.get("quantity") or 0.0),
+                    ))
+                    if not v_terminal:
+                        return _keep_pending(f"撤单后本意图订单 {t_oid or t_cid} 仍非终态 {v_upper}")
+                elif not ack_terminal:
+                    return _keep_pending(f"撤单回执未证明终态且复查查无此单 {t_oid or t_cid}")
+
+    if targets:
+        ok_open2, open_items2, open_err2 = _fetch_live_open_orders(ex, symbol=sym_check)
+        if not ok_open2:
+            return _keep_pending(f"撤单后复核开放挂单失败: {open_err2}")
+        owned_lingering = [
+            x for x in open_items2
+            if _is_owned(x) and x["status"] not in PERP_TERMINAL_ORDER_STATUSES
+        ]
+        if owned_lingering:
+            return _keep_pending(f"撤单后本意图仍有 {len(owned_lingering)} 笔未终态挂单")
+        terminal_proven = True
+    intent["confirmed_filled_qty"] = filled_evidence
+    if not terminal_proven:
+        return _keep_pending(f"订单 {cid} 尚无正终态证据 (found={st_found}, status={st_upper})，禁止回滚")
+
+    # 4) 仓位按发单前基线做增量归因。绝不 flatten_position（会全撤保护单/误平无关仓位）。
+    try:
+        chk_acct = ex.account_summary()
+        if not isinstance(chk_acct, dict):
+            return _keep_pending("account_summary 返回格式异常，无法核对真实持仓")
+        acct_st = str(chk_acct.get("status") or "ready").lower()
+        if acct_st not in {"ready", "ok"}:
+            return _keep_pending(f"account_summary 状态异常 ({acct_st})，无法确认持仓")
+        cur_sides = _crypto_position_sides(chk_acct, sym_check)
+    except Exception as chk_err:  # noqa: BLE001
+        return _keep_pending(f"account_summary 持仓核查异常: {type(chk_err).__name__}: {chk_err}")
+
+    baseline_known = intent.get("baseline_position_known") is True
+    if not baseline_known:
+        # 兼容旧意图：无法区分新增仓与原有仓，有仓即保持未决交人工；无仓且已证终态才清理。
+        if cur_sides["LONG"] > tol or cur_sides["SHORT"] > tol:
+            return _keep_pending("旧未决意图无发单前仓位基线，同标的已有持仓无法归因，禁止整平")
+        return _clear_pending()
+    try:
+        base_long = float(intent.get("baseline_position_long") or 0.0)
+        base_short = float(intent.get("baseline_position_short") or 0.0)
+    except (TypeError, ValueError):
+        return _keep_pending("未决意图的仓位基线损坏，无法归因")
+    if not (math.isfinite(base_long) and math.isfinite(base_short)) or base_long < 0.0 or base_short < 0.0:
+        return _keep_pending("未决意图的仓位基线非法，无法归因")
+
+    def _same_as_baseline(sides: dict[str, float]) -> bool:
+        return abs(sides["LONG"] - base_long) <= tol and abs(sides["SHORT"] - base_short) <= tol
+
+    if _same_as_baseline(cur_sides):
+        return _clear_pending()
+
+    side_u = str(intent.get("side") or "").strip().upper()
+    if side_u in {"BUY", "LONG"}:
+        intent_dir, opposite_dir = "LONG", "SHORT"
+    elif side_u in {"SELL", "SHORT"}:
+        intent_dir, opposite_dir = "SHORT", "LONG"
+    else:
+        return _keep_pending(f"未决意图方向非法 ({side_u})，无法归因仓位变化")
+    delta_dir = cur_sides[intent_dir] - (base_long if intent_dir == "LONG" else base_short)
+    delta_opp = cur_sides[opposite_dir] - (base_short if intent_dir == "LONG" else base_long)
+    if delta_opp > tol or delta_dir < -tol:
+        return _keep_pending(
+            f"同标的仓位相对发单前基线的变化不可归因为本意图 (dir_delta={delta_dir:.10g}, opp_delta={delta_opp:.10g})"
+        )
+    if delta_dir <= tol:
+        return _keep_pending("同标的仓位相对基线有偏差但非本意图方向的增量，禁止清理或平仓")
+    if filled_evidence <= tol:
+        return _keep_pending(f"检测到疑似本意图增仓 {delta_dir:.10g} 但无成交数量正证据，保留未决")
+    close_qty = min(delta_dir, filled_evidence)
+    if str(intent.get("venue") or "").strip().lower() == "okx":
+        try:
+            meta = (getattr(ex, "_meta_cache", {}) or {}).get(sym_check) or {}
+            ct_val = float(meta.get("ct_val") or 0.0)
+        except (TypeError, ValueError, AttributeError):
+            ct_val = 0.0
+        if not math.isfinite(ct_val) or ct_val <= 0.0:
+            return _keep_pending("OKX 合约面值 ct_val 不可用，无法把归因张数换算为币数减仓")
+        acct_has_base_qty = any(
+            isinstance(r, dict)
+            and str(r.get("symbol") or "").strip().upper() == sym_check
+            and r.get("contracts") is not None
+            for r in (chk_acct.get("positions") or [])
+        )
+        if acct_has_base_qty:
+            # OKX account_summary 已将 quantity 换算为基础币数量，仅把张数型成交证据换算为币数。
+            filled_is_contracts = _crypto_record_filled_qty(st_res, status="", fallback_qty=0.0) > 0.0
+            filled_base = (filled_evidence * ct_val) if filled_is_contracts else filled_evidence
+            close_qty = min(delta_dir, filled_base)
+        else:
+            close_qty = close_qty * ct_val
+    reduce_fn = getattr(ex, "reduce_position", None)
+    if not callable(reduce_fn):
+        return _keep_pending("适配器无 reduce_position，无法只减本意图归因增量，保留未决禁止整平")
+    reduce_attempt = int(intent.get("reduce_attempt") or 0) + 1
+    intent["reduce_attempt"] = reduce_attempt
+    ts_nonce = int(time.time() * 1000) % 100_000
+    close_cid = normalize_perp_client_order_id(
+        f"AXR{cid[:12]}A{reduce_attempt}T{ts_nonce}",
+        prefix="AXR",
+        max_len=28,
+        alnum_only=True,
+    )
+    try:
+        reduce_ack = reduce_fn(sym_check, intent_dir, close_qty, client_order_id=close_cid)
+    except Exception as red_err:  # noqa: BLE001
+        return _keep_pending(f"归因减仓 reduce_position({close_qty}) 失败: {type(red_err).__name__}: {red_err}")
+    live_executions.append({
+        "action": "REDUCE_ATTRIBUTABLE_ORPHAN",
+        "symbol": sym_check,
+        "side": intent_dir,
+        "quantity": close_qty,
+        "client_order_id": close_cid,
+        "source_error": source_error,
+        "ack": reduce_ack,
+    })
+    step_events.append({
+        "event": "ATTRIBUTABLE_ORPHAN_REDUCE_SUBMITTED",
+        "level": "WARNING",
+        "symbol": sym_check,
+        "reason": source_error or "pending_intent_reconcile",
+        "quantity": close_qty,
+    })
+    # 5) 减仓回执不是完成证明：重读真实仓位回到基线才清理意图并回滚本地虚拟仓。
+    try:
+        chk2 = ex.account_summary()
+        if not isinstance(chk2, dict):
+            return _keep_pending("归因减仓后 account_summary 返回格式异常，保留未决待复核")
+        st2 = str(chk2.get("status") or "ready").lower()
+        if st2 not in {"ready", "ok"}:
+            return _keep_pending(f"归因减仓后 account_summary 状态异常 ({st2})，保留未决待复核")
+        cur2 = _crypto_position_sides(chk2, sym_check)
+    except Exception as post_err:  # noqa: BLE001
+        return _keep_pending(f"归因减仓后复核仓位异常: {type(post_err).__name__}: {post_err}")
+    if not _same_as_baseline(cur2):
+        return _keep_pending("归因减仓已提交但重读仓位尚未回到发单前基线，保留未决直至复核")
+    return _clear_pending()
+
 
 
 def _get_pulse_shield(venue_id: str) -> _LocalPulseShield:
@@ -509,7 +1143,7 @@ def compute_adaptive_isolated_leverage(
     allow_high_leverage_sandbox: bool = False,
     is_tradfi_perp: bool = False,
 ) -> int:
-    """全自动波动率与置信度自适应逐仓杠杆引擎（自适应上限 30x · 全局硬顶 40x，并由 FSM 2.2x 强平安全垫兜底）。"""
+    """全自动波动率与置信度自适应逐仓杠杆引擎（自适应上限 30x · 全局硬顶 30x，并由 FSM 2.2x 强平安全垫兜底）。"""
     prof = str(risk_profile or "standard").strip().lower()
     is_agg = prof in {"micro_challenge", "aggressive"}
     cap = (30 if allow_high_leverage_sandbox else 10) if is_agg else (10 if allow_high_leverage_sandbox else 5)
@@ -647,20 +1281,29 @@ def run_alpha_x_cycle(
 
     live_executions: list[dict[str, Any]] = []
     live_errors: list[str] = []
+    kill_cancel_incomplete = False
+    kill_cancel_res: dict[str, Any] | None = None
     if kill_active and allow_live_execution and ex.has_credentials():
         kill_cancel_res = cancel_crypto_open_entries_on_kill(ex, venue=vid)
         if kill_cancel_res["cancelled_count"] > 0:
             live_executions.append({"action": "KILL_CANCEL_OPEN_ENTRIES", **kill_cancel_res})
+        if not kill_cancel_res.get("completed"):
+            kill_cancel_incomplete = True
+            err_detail = "; ".join(str(e) for e in (kill_cancel_res.get("errors") or [])) or "remaining_open_entries"
+            live_errors.append(f"KILL_SWITCH 撤开仓单未确认完成 ({vid}): {err_detail}")
     if vault_sealed_blocked and str(rt_cfg.execution_mode).lower() == "live" and bool(rt_cfg.live_auto_trade_enabled):
         live_errors.append("安全金库处于加密封存态，已阻断实盘自动下单")
 
-    live_armed = (
+    live_requested = (
         bool(allow_live_execution)
-        and (not kill_active)
-        and (not vault_sealed_blocked)
         and str(rt_cfg.execution_mode).lower() == "live"
         and bool(rt_cfg.live_auto_trade_enabled)
         and (not bool(rt_cfg.dry_run_orders))
+    )
+    live_armed = (
+        live_requested
+        and (not kill_active)
+        and (not vault_sealed_blocked)
         and ex.has_credentials()
     )
 
@@ -685,6 +1328,14 @@ def run_alpha_x_cycle(
             live_errors.append(gate_msg)
 
     if live_armed:
+        can_cancel_entries, cancel_unsup_reason = adapter_supports_live_entry_cancel(ex)
+        if not can_cancel_entries:
+            live_armed = False
+            unsup_msg = f"场馆 {vid} 禁止实盘开仓（无法可靠查询/撤销普通开仓单）: {cancel_unsup_reason}"
+            logger.warning(unsup_msg)
+            live_errors.append(unsup_msg)
+
+    if live_armed:
         try:
             acct = ex.account_summary()
             acct_status = str(acct.get("status") or "ready").lower() if isinstance(acct, dict) else "invalid"
@@ -705,7 +1356,67 @@ def run_alpha_x_cycle(
             live_errors.append(fail_msg)
 
     ax_p = resolve_param_group(rt_cfg, "alpha_x")
-    eff_state_path = state_path or crypto_alpha_state_path(vid, mode="live" if live_armed else "paper")
+    eff_state_path = state_path or crypto_alpha_state_path(
+        vid, mode="live" if (live_armed or live_requested) else "paper"
+    )
+    with alpha_x_state_lock(eff_state_path):
+        return _run_alpha_x_cycle_locked(
+            rt_cfg=rt_cfg,
+            ax_p=ax_p,
+            vid=vid,
+            prof=prof,
+            cap=cap,
+            ex=ex,
+            ref_now=ref_now,
+            eff_kill_path=eff_kill_path,
+            kill_active=kill_active,
+            vault=vault,
+            live_requested=live_requested,
+            live_armed=live_armed,
+            effective_live_cap=effective_live_cap,
+            live_executions=live_executions,
+            live_errors=live_errors,
+            kill_cancel_incomplete=kill_cancel_incomplete,
+            kill_cancel_res=kill_cancel_res,
+            eff_state_path=eff_state_path,
+            attribution_path=attribution_path,
+            symbols=symbols,
+            trade_scope=trade_scope,
+            leverage_override=leverage_override,
+            leverage_mode=leverage_mode,
+            adapter=adapter,
+            secrets_path=secrets_path,
+        )
+
+
+def _run_alpha_x_cycle_locked(
+    *,
+    rt_cfg: Any,
+    ax_p: dict[str, Any],
+    vid: str,
+    prof: str,
+    cap: float,
+    ex: Any,
+    ref_now: datetime,
+    eff_kill_path: Path,
+    kill_active: bool,
+    vault: Any,
+    live_requested: bool,
+    live_armed: bool,
+    effective_live_cap: float | None,
+    live_executions: list[dict[str, Any]],
+    live_errors: list[str],
+    kill_cancel_incomplete: bool,
+    kill_cancel_res: dict[str, Any] | None,
+    eff_state_path: Path,
+    attribution_path: Path | None,
+    symbols: Sequence[str] | None,
+    trade_scope: str | None,
+    leverage_override: int | None,
+    leverage_mode: str | None,
+    adapter: OmniExchangeAdapter | None,
+    secrets_path: Path | None,
+) -> dict[str, Any]:
     fsm = ConvexityExecutionFSM(
         vid,
         state_path=eff_state_path,
@@ -920,8 +1631,43 @@ def run_alpha_x_cycle(
         except Exception:  # noqa: BLE001
             continue
 
-    # 先执行已有持仓的 8h 资金费结算/强平/止损/1.2R保本/2.2R追踪更新
-    step_events = fsm.update_positions(marks, atr_pcts, funding_rates_pct=funding_rates_pct, now=ref_now)
+    # 先对所有遗留的未决开仓意图做对账（必须在 fsm.update_positions 之前，避免占位仓位误触发 CLOSED/PARTIAL_TP）。
+    step_events: list[dict[str, Any]] = []
+    pending_at_start = fsm.state.setdefault("pending_live_intents", {})
+    if live_armed:
+        for p_sym in list(pending_at_start.keys()):
+            p_intent = pending_at_start.get(p_sym)
+            if isinstance(p_intent, dict):
+                _reconcile_crypto_pending_intent(
+                    ex,
+                    fsm,
+                    p_sym,
+                    p_intent,
+                    rt_cfg=rt_cfg,
+                    live_executions=live_executions,
+                    live_errors=live_errors,
+                    step_events=step_events,
+                    source_error="cycle_start_pending_reconcile",
+                )
+    else:
+        pos_map_start = fsm.state.get("positions") or {}
+        for p_sym in pending_at_start.keys():
+            p_pos = pos_map_start.get(p_sym)
+            if isinstance(p_pos, dict):
+                p_pos["pending_reconcile"] = True
+
+    # 再执行已有持仓的 8h 资金费结算/强平/止损/1.2R保本/2.2R追踪更新（pending_reconcile 占位仓位会被 FSM 自动跳过）
+    step_events.extend(
+        fsm.update_positions(marks, atr_pcts, funding_rates_pct=funding_rates_pct, now=ref_now)
+    )
+    if kill_cancel_incomplete and isinstance(kill_cancel_res, dict):
+        step_events.append({
+            "event": "KILL_CANCEL_INCOMPLETE",
+            "level": "WARNING",
+            "venue": vid,
+            "errors": kill_cancel_res.get("errors") or [],
+            "remaining_entry_orders": kill_cancel_res.get("remaining_entry_orders") or [],
+        })
     fsm.state["last_atr_pcts"] = {k: round(v, 4) for k, v in atr_pcts.items()}
 
     if live_armed:
@@ -950,15 +1696,19 @@ def run_alpha_x_cycle(
 
     candidates.sort(key=lambda x: (-x[0].conviction, -x[0].expected_rr))
     opened: list[dict[str, Any]] = []
-    if not kill_active:
-        cur_eq_for_risk = float(fsm.state.get("equity_usd") or cap or 10_000.0)
+    allow_new_opens = (not kill_active) and ((not live_requested) or live_armed)
+    if allow_new_opens:
+        raw_eq_risk = fsm.state.get("equity_usd")
+        cur_eq_for_risk = max(0.0, float(raw_eq_risk)) if raw_eq_risk is not None else float(cap or 10_000.0)
+        if effective_live_cap is not None:
+            cur_eq_for_risk = min(cur_eq_for_risk, float(effective_live_cap))
         if prof == "micro_challenge":
             # 仅 <$500 极小本金保留 4.5% 单笔冲刺风险；大本金自动阶梯收敛防单笔止损失血过大
             max_risk = 4.5 if cur_eq_for_risk < 500.0 else (3.0 if cur_eq_for_risk < 1000.0 else 2.2)
         else:
             max_risk = min(2.5, max(0.5, float(rt_cfg.futures_max_risk_per_trade_pct or 1.5)))
         for sig, min_not in candidates:
-            if kill_active:
+            if kill_active or (live_requested and not live_armed):
                 break
             if choppy_market_guard and sig.regime == "SQUEEZE_BREAKOUT" and float(sig.conviction) < chop_min_conv:
                 continue
@@ -978,6 +1728,23 @@ def run_alpha_x_cycle(
             else:
                 eff_req_lev = int(rt_cfg.futures_leverage)
 
+            # 实盘开仓前先对账该标的可能残留的未决意图（超时/断连/崩溃恢复）：未确认终态前绝对禁止重复开仓！
+            pending_intents = fsm.state.setdefault("pending_live_intents", {})
+            if live_armed and sig.symbol in pending_intents:
+                resolved_prev = _reconcile_crypto_pending_intent(
+                    ex,
+                    fsm,
+                    sig.symbol,
+                    pending_intents[sig.symbol],
+                    rt_cfg=rt_cfg,
+                    live_executions=live_executions,
+                    live_errors=live_errors,
+                    step_events=step_events,
+                    source_error="pre_open_reconcile",
+                )
+                if not resolved_prev:
+                    continue
+
             res = fsm.try_open_from_signal(
                 sig,
                 leverage_override=eff_req_lev,
@@ -994,6 +1761,13 @@ def run_alpha_x_cycle(
             pos["asset_class"] = asset_cls
             pos["leverage_mode"] = "fixed" if (leverage_override is not None or eff_lev_mode == "fixed") else "auto"
             if live_armed:
+                if eff_kill_path.exists():
+                    _rollback_opened_position(fsm, sig.symbol, pos, rt_cfg)
+                    kill_active = True
+                    live_armed = False
+                    live_errors.append(f"open {sig.symbol}: 检测到 KILL_SWITCH 激活，已阻断实盘开仓")
+                    continue
+
                 cur_vst = vault.status()
                 if cur_vst.get("enrolled") and cur_vst.get("sealed"):
                     _rollback_opened_position(fsm, sig.symbol, pos, rt_cfg)
@@ -1001,25 +1775,51 @@ def run_alpha_x_cycle(
                     live_armed = False
                     continue
 
-                # 接入七道合约风控锁（FuturesRiskGuard）：强平缓冲 >=2.2x、5% 单日回撤熔断、极端资金费率拦截
-                init_eq = max(1.0, float(fsm.state.get("initial_capital_usd") or 100.0))
-                peak_eq = max(init_eq, float(fsm.state.get("peak_equity_usd") or init_eq))
-                cur_eq = float(fsm.state.get("equity_usd") or init_eq)
+                # 接入七道合约风控锁（FuturesRiskGuard）：作为下单杠杆与数量的唯一最终权威
+                raw_eq_val = fsm.state.get("equity_usd")
+                raw_cur_eq = max(0.0, float(raw_eq_val)) if raw_eq_val is not None else max(0.0, float(cap))
+                raw_init_val = fsm.state.get("initial_capital_usd")
+                raw_peak_val = fsm.state.get("peak_equity_usd")
+                peak_candidates = [raw_cur_eq]
+                if raw_init_val is not None and float(raw_init_val) > 0.0:
+                    peak_candidates.append(float(raw_init_val))
+                if raw_peak_val is not None and float(raw_peak_val) > 0.0:
+                    peak_candidates.append(float(raw_peak_val))
+                raw_peak_eq = max(peak_candidates)
+                raw_dd_frac = max(0.0, (raw_peak_eq - raw_cur_eq) / raw_peak_eq) if raw_peak_eq > 1e-9 else 0.0
+
+                cur_eq = raw_cur_eq
                 cur_avail = max(
                     0.0,
                     float(fsm.state.get("available_balance_usd") or 0.0)
                     + float(pos.get("isolated_margin_usd") or 0.0),
+                )
+                if effective_live_cap is not None:
+                    other_used = sum(
+                        float(p.get("isolated_margin_usd") or 0.0)
+                        for s, p in (fsm.state.get("positions") or {}).items()
+                        if s != str(pos["symbol"]) and isinstance(p, dict)
+                    )
+                    cur_eq = min(cur_eq, float(effective_live_cap))
+                    cur_avail = min(cur_avail, max(0.0, float(effective_live_cap) - other_used))
+                guard_daily_pnl_usd = -cur_eq * raw_dd_frac
+
+                # 若原始请求杠杆本身突破硬红线 (<1 或 >30x)，原样传给 guard 显式拦截；否则按 FSM 经回撤保护后的拟执行杠杆评估
+                guard_req_lev = (
+                    int(eff_req_lev)
+                    if (int(eff_req_lev) < 1 or int(eff_req_lev) > HARD_MAX_LEVERAGE)
+                    else int(pos["leverage"])
                 )
                 guard_chk = fsm.guard.evaluate_entry(
                     symbol=str(pos["symbol"]),
                     side=str(pos["side"]),
                     entry_price=float(pos["entry_price"]),
                     stop_price=float(pos["initial_stop_price"]),
-                    requested_leverage=int(pos["leverage"]),
+                    requested_leverage=guard_req_lev,
                     margin_mode="ISOLATED",
                     equity_usd=cur_eq,
                     available_balance_usd=cur_avail,
-                    daily_pnl_usd=min(0.0, cur_eq - peak_eq),
+                    daily_pnl_usd=guard_daily_pnl_usd,
                     funding_rate_pct=float(funding_rates_pct.get(str(pos["symbol"]), 0.0)),
                     max_risk_per_trade_pct=max_risk,
                     allow_high_leverage_sandbox=bool(rt_cfg.futures_allow_high_leverage_sandbox),
@@ -1031,6 +1831,48 @@ def run_alpha_x_cycle(
                 if not guard_chk.approved:
                     _rollback_opened_position(fsm, sig.symbol, pos, rt_cfg)
                     live_errors.append(f"risk_guard {sig.symbol}: {guard_chk.reason}")
+                    continue
+
+                # FIX-6: guard 批准结果是唯一权威；若 FSM 杠杆超过 guard 有效杠杆，或数量超过 guard 核准数量，
+                # 必须按不高于 guard 的有效杠杆与数量重算对齐 FSM 仓位与保证金，失败则拒绝回滚
+                if int(guard_chk.effective_leverage) > HARD_MAX_LEVERAGE or int(guard_chk.effective_leverage) < 1:
+                    _rollback_opened_position(fsm, sig.symbol, pos, rt_cfg)
+                    live_errors.append(
+                        f"risk_guard {sig.symbol}: 非法 effective_leverage={guard_chk.effective_leverage}x"
+                    )
+                    continue
+                if (
+                    int(pos["leverage"]) > int(guard_chk.effective_leverage)
+                    or float(pos["quantity"]) > float(guard_chk.quantity) + 1e-6
+                ):
+                    target_lev = min(int(pos["leverage"]), int(guard_chk.effective_leverage))
+                    rec_guard = fsm.reconcile_position_to_guard(
+                        sig.symbol,
+                        effective_leverage=target_lev,
+                        guard_quantity=float(guard_chk.quantity),
+                        guard_liquidation_price=(
+                            float(guard_chk.liquidation_price)
+                            if target_lev == int(guard_chk.effective_leverage)
+                            else None
+                        ),
+                        min_notional_usd=min_not,
+                    )
+                    if not rec_guard.get("ok"):
+                        _rollback_opened_position(fsm, sig.symbol, pos, rt_cfg)
+                        live_errors.append(
+                            f"risk_guard_reconcile {sig.symbol}: {rec_guard.get('reason')}"
+                        )
+                        continue
+                    pos = rec_guard["position"]
+                if (
+                    int(pos["leverage"]) > int(guard_chk.effective_leverage)
+                    or int(pos["leverage"]) > HARD_MAX_LEVERAGE
+                    or float(pos["quantity"]) > float(guard_chk.quantity) + 1e-5
+                ):
+                    _rollback_opened_position(fsm, sig.symbol, pos, rt_cfg)
+                    live_errors.append(
+                        f"risk_guard_invariant {sig.symbol}: FSM ({pos['leverage']}x, qty={pos['quantity']}) 超出 guard ({guard_chk.effective_leverage}x, qty={guard_chk.quantity})"
+                    )
                     continue
 
                 _ORDER_VELOCITY_BREAKER.kill_switch_path = eff_kill_path
@@ -1057,7 +1899,59 @@ def run_alpha_x_cycle(
                         live_armed = False
                     continue
 
-                client_intent_id = f"ax-{vid}-{int(ref_now.timestamp() * 1000)}-{pos['symbol']}-{pos['side']}-{uuid.uuid4().hex[:6]}"
+                if eff_kill_path.exists():
+                    _rollback_opened_position(fsm, sig.symbol, pos, rt_cfg)
+                    kill_active = True
+                    live_armed = False
+                    live_errors.append(f"open {sig.symbol}: 下单前复查 KILL_SWITCH 已激活，已阻断发单")
+                    continue
+
+                # 发单瞬间取真仓基线用于超时归因：只可减本次归因增量，不碰既有仓。
+                try:
+                    base_acct = ex.account_summary()
+                    base_st = str(base_acct.get("status") or "ready").lower() if isinstance(base_acct, dict) else "invalid"
+                    if not isinstance(base_acct, dict) or base_st not in {"ready", "ok"}:
+                        raise RuntimeError(f"account_summary status={base_st}")
+                    base_sides = _crypto_position_sides(base_acct, str(pos["symbol"]))
+                except Exception as base_err:  # noqa: BLE001
+                    _rollback_opened_position(fsm, sig.symbol, pos, rt_cfg)
+                    live_errors.append(f"open {sig.symbol}: 发单前真实仓位基线获取失败，禁止实盘下单: {type(base_err).__name__}: {base_err}")
+                    continue
+                if eff_kill_path.exists():
+                    _rollback_opened_position(fsm, sig.symbol, pos, rt_cfg)
+                    kill_active = True
+                    live_armed = False
+                    live_errors.append(f"open {sig.symbol}: 获取仓位基线后检测到 KILL_SWITCH 激活，已阻断发单")
+                    continue
+                client_intent_id = _deterministic_crypto_client_order_id(
+                    venue=vid,
+                    symbol=str(pos["symbol"]),
+                    side=str(pos["side"]),
+                    ref_now=ref_now,
+                    quantity=float(pos["quantity"]),
+                    limit_price=float(pos["entry_price"]),
+                )
+                # FIX-2: 下单前 fsync 持久化订单意图，再将确定性 client_order_id 传入适配器
+                intent_rec: dict[str, Any] = {
+                    "client_order_id": client_intent_id,
+                    "venue": vid,
+                    "symbol": str(pos["symbol"]),
+                    "side": str(pos["side"]),
+                    "quantity": float(pos["quantity"]),
+                    "entry_price": float(pos["entry_price"]),
+                    "stop_price": float(pos["initial_stop_price"]),
+                    "leverage": int(pos["leverage"]),
+                    "baseline_position_known": True,
+                    "baseline_position_long": float(base_sides["LONG"]),
+                    "baseline_position_short": float(base_sides["SHORT"]),
+                    "status": "SUBMITTING",
+                    "created_utc": ref_now.isoformat(timespec="seconds"),
+                }
+                pending_intents[str(pos["symbol"]).upper()] = intent_rec
+                pos["client_order_id"] = client_intent_id
+                pos["pending_reconcile"] = True
+                fsm.save()
+
                 _ORDER_VELOCITY_BREAKER.audit_chain.record(
                     "CRYPTO_LIVE_ORDER_INTENT",
                     "INFO",
@@ -1072,16 +1966,25 @@ def run_alpha_x_cycle(
                     },
                 )
                 try:
-                    ord_ack = ex.place_maker_protected_entry(
-                        symbol=str(pos["symbol"]),
-                        side=str(pos["side"]),
-                        quantity=float(pos["quantity"]),
-                        leverage=int(pos["leverage"]),
-                        limit_price=float(pos["entry_price"]),
-                        stop_price=float(pos["initial_stop_price"]),
-                        take_profit_price=float(pos["take_profit_price"]) if float(pos.get("take_profit_price") or 0) > 0 else None,
-                    )
+                    place_kwargs: dict[str, Any] = {
+                        "symbol": str(pos["symbol"]),
+                        "side": str(pos["side"]),
+                        "quantity": float(pos["quantity"]),
+                        "leverage": int(pos["leverage"]),
+                        "limit_price": float(pos["entry_price"]),
+                        "stop_price": float(pos["initial_stop_price"]),
+                        "take_profit_price": float(pos["take_profit_price"]) if float(pos.get("take_profit_price") or 0) > 0 else None,
+                    }
+                    if _callable_accepts_kwarg(ex.place_maker_protected_entry, "client_order_id"):
+                        place_kwargs["client_order_id"] = client_intent_id
+                    ord_ack = ex.place_maker_protected_entry(**place_kwargs)
+                    pending_intents.pop(str(pos["symbol"]).upper(), None)
+                    pos.pop("pending_reconcile", None)
+                    pos.pop("unprotected_warning", None)
                     pos["live_order_synced"] = True
+                    if isinstance(ord_ack, dict) and ord_ack.get("client_order_id"):
+                        pos["client_order_id"] = str(ord_ack["client_order_id"])
+                    fsm.save()
                     live_executions.append({
                         "action": "OPEN_PROTECTED",
                         "client_intent_id": client_intent_id,
@@ -1089,58 +1992,31 @@ def run_alpha_x_cycle(
                         "ack": ord_ack,
                     })
                 except Exception as l_err:  # noqa: BLE001
-                    # 超时/异常安全对账：回滚本地状态前先核查交易所是否已实际成交裸仓，若有则立即紧急全平！
+                    # FIX-2: 超时/断连/异常回滚前，必须按 client_order_id 查单 + 实时查开放挂单 + 精准撤非保护单确认终态 + 核查持仓；
+                    # 若任何环节不确定，保持本地未决意图阻断该标的继续开仓，绝不盲目回滚！
                     sym_check = str(pos["symbol"]).strip().upper()
-                    orphan_opened = False
-                    try:
-                        chk_acct = ex.account_summary()
-                        if isinstance(chk_acct, dict):
-                            for rpos in chk_acct.get("positions") or []:
-                                if not isinstance(rpos, dict):
-                                    continue
-                                r_sym = str(rpos.get("symbol") or "").strip().upper()
-                                r_qty = abs(float(rpos.get("quantity") or rpos.get("size") or 0.0))
-                                if r_sym == sym_check and r_qty > 1e-9:
-                                    orphan_opened = True
-                                    break
-                    except Exception as chk_err:  # noqa: BLE001
-                        live_errors.append(f"reconcile {sym_check}: {type(chk_err).__name__}: {chk_err}")
+                    err_txt = f"{type(l_err).__name__}: {l_err}"
+                    intent_rec["status"] = "UNKNOWN"
+                    intent_rec["last_error"] = err_txt
+                    pending_intents[sym_check] = intent_rec
+                    fsm.save()
 
-                    if orphan_opened:
-                        warn_txt = (
-                            f"open {sym_check} 报异常但检测到交易所已产生真实持仓，立即触发紧急全平保护: "
-                            f"{type(l_err).__name__}: {l_err}"
-                        )
-                        logger.warning(warn_txt)
-                        live_errors.append(warn_txt)
-                        try:
-                            emg_ack = ex.flatten_position(sym_check)
-                            live_executions.append({"action": "EMERGENCY_FLATTEN", "symbol": sym_check, "ack": emg_ack})
-                            step_events.append({
-                                "event": "EMERGENCY_FLATTEN_ON_TIMEOUT",
-                                "level": "WARNING",
-                                "symbol": sym_check,
-                                "reason": f"{type(l_err).__name__}: {l_err}",
-                            })
-                            _rollback_opened_position(fsm, sig.symbol, pos, rt_cfg)
-                        except Exception as emg_err:  # noqa: BLE001
-                            crit_txt = f"emergency_flatten {sym_check} 失败，保留本地持仓以便持续追踪: {type(emg_err).__name__}: {emg_err}"
-                            logger.error(crit_txt)
-                            live_errors.append(crit_txt)
-                            step_events.append({
-                                "event": "ORPHAN_POSITION_WARNING",
-                                "level": "WARNING",
-                                "symbol": sym_check,
-                                "reason": crit_txt,
-                            })
-                            pos["unprotected_warning"] = True
-                            fsm.save()
-                            opened.append(pos)
-                        continue
-
-                    # 确认交易所无残留成交仓位后安全回滚本地虚拟仓位
-                    _rollback_opened_position(fsm, sig.symbol, pos, rt_cfg)
-                    live_errors.append(f"open {sig.symbol}: {type(l_err).__name__}: {l_err}")
+                    resolved_safe = _reconcile_crypto_pending_intent(
+                        ex,
+                        fsm,
+                        sym_check,
+                        intent_rec,
+                        rt_cfg=rt_cfg,
+                        live_executions=live_executions,
+                        live_errors=live_errors,
+                        step_events=step_events,
+                        source_error=err_txt,
+                    )
+                    live_errors.append(f"open {sig.symbol}: {err_txt}")
+                    if not resolved_safe:
+                        # 保持本地持仓与未决意图以持续追踪并阻断下一轮重复开仓
+                        if sym_check in (fsm.state.get("positions") or {}):
+                            opened.append(fsm.state["positions"][sym_check])
                     continue
             opened.append(pos)
 
@@ -1233,6 +2109,102 @@ def run_alpha_x_cycle(
     }
 
 
+class _CryptoKillMonitor:
+    """独立于交易周期轮询 KILL_SWITCH，在周期阻塞/等待期间也持续撤销未成交的开仓挂单。"""
+
+    def __init__(
+        self,
+        exchange: Any,
+        *,
+        venue: str,
+        kill_switch_path: Path,
+        allow_live_execution: bool,
+        poll_seconds: float = 0.1,
+        rescan_seconds: float = 0.25,
+    ) -> None:
+        self._exchange = exchange
+        self._venue = str(venue)
+        self._kill_switch_path = Path(kill_switch_path)
+        self._allow_live_execution = bool(allow_live_execution)
+        self._poll_seconds = max(0.02, float(poll_seconds))
+        self._rescan_seconds = max(0.0, float(rescan_seconds))
+        self._stop_event = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._last_warn_at = 0.0
+
+    def start(self) -> bool:
+        if not self._allow_live_execution or self._exchange is None:
+            return False
+        try:
+            if not self._exchange.has_credentials():
+                return False
+        except Exception:  # noqa: BLE001
+            return False
+        if self._thread is not None and self._thread.is_alive():
+            return True
+        self._stop_event.clear()
+        self._thread = threading.Thread(
+            target=self._run,
+            name=f"alpha-x-kill-monitor-{self._venue}",
+            daemon=True,
+        )
+        self._thread.start()
+        return True
+
+    def stop(self, timeout: float = 2.0) -> None:
+        self._stop_event.set()
+        thread = self._thread
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=max(0.0, float(timeout)))
+        self._thread = None
+
+    def _run(self) -> None:
+        last_scan = 0.0
+        while not self._stop_event.is_set():
+            try:
+                kill_active = self._kill_switch_path.exists()
+            except OSError as err:  # noqa: BLE001
+                logger.warning("[Alpha-X KILL_SWITCH] 无法读取急停文件 (%s): %s", self._venue, err)
+                self._stop_event.wait(self._poll_seconds)
+                continue
+            if not kill_active:
+                last_scan = 0.0
+                self._stop_event.wait(self._poll_seconds)
+                continue
+            now = time.monotonic()
+            if last_scan and (now - last_scan) < self._rescan_seconds:
+                self._stop_event.wait(self._poll_seconds)
+                continue
+            last_scan = now
+            try:
+                res = cancel_crypto_open_entries_on_kill(
+                    self._exchange,
+                    venue=self._venue,
+                    max_verify_attempts=4,
+                )
+            except Exception as err:  # noqa: BLE001
+                logger.warning("[Alpha-X KILL_SWITCH] 后台急停撤单异常 (%s): %s", self._venue, err)
+                continue
+            clean = (
+                bool(res.get("ok"))
+                and bool(res.get("completed"))
+                and not res.get("remaining_entry_orders")
+                and not res.get("errors")
+                and not res.get("unsupported")
+            )
+            if not clean:
+                now = time.monotonic()
+                if (now - self._last_warn_at) >= 5.0:
+                    self._last_warn_at = now
+                    logger.warning(
+                        "[Alpha-X KILL_SWITCH] 后台撤开仓单未完成，将继续重试 (%s): %s",
+                        self._venue,
+                        res.get("errors") or res.get("remaining_entry_orders"),
+                    )
+            # 即使本轮确认已清空也继续扫描：KILL 前已有在途 POST 仍可能在下一毫秒才挂到盘口。
+            self._stop_event.wait(self._poll_seconds)
+
+
 def run_crypto_paper_daemon(
     *,
     venue_id: str | None = None,
@@ -1241,17 +2213,21 @@ def run_crypto_paper_daemon(
     interval_seconds: int = 30,
     once: bool = False,
     allow_live_execution: bool = False,
+    kill_switch_path: Path | None = None,
+    runtime_config_path: Path | None = None,
+    adapter: OmniExchangeAdapter | None = None,
 ) -> int:
     """7×24 独立运行加密 Alpha-X 连续模拟进化引擎（支持网页切换交易所自动热重载与 1s WS 快通道）。"""
     from quant_system.engine.runner import _acquire_single_instance_lock, _release_single_instance_lock
 
+    eff_kill_path = Path(kill_switch_path or KILL_SWITCH_PATH)
     pinned_venue = str(venue_id).strip().lower() if venue_id else None
     pinned_capital = float(capital_usd) if capital_usd is not None else None
     pinned_profile = str(risk_profile).strip().lower() if risk_profile else None
     while True:
         from quant_system.runtime_config import is_crypto_venue
 
-        rt_cfg = load_runtime_config()
+        rt_cfg = load_runtime_config(runtime_config_path)
         vid = pinned_venue or str(rt_cfg.venue if rt_cfg.active_domain == "crypto" else "binance").strip().lower()
         if not is_crypto_venue(vid):
             vid = "binance"
@@ -1278,6 +2254,21 @@ def run_crypto_paper_daemon(
                 ws_feed = None
 
         reload_venue = False
+        # 独立后台急停监视线程覆盖“周期执行中 + 等待期”，不再等同步周期返回后才检查 KILL。
+        kill_monitor = None
+        if allow_live_execution:
+            try:
+                monitor_ex = adapter or get_omni_adapter(vid, timeout=float(rt_cfg.api_timeout_seconds))
+                candidate = _CryptoKillMonitor(
+                    monitor_ex,
+                    venue=vid,
+                    kill_switch_path=eff_kill_path,
+                    allow_live_execution=allow_live_execution,
+                )
+                if candidate.start():
+                    kill_monitor = candidate
+            except Exception as merr:  # noqa: BLE001
+                logger.warning("[Alpha-X KILL_SWITCH] 后台急停监听启动失败 (%s): %s", vid, merr)
         try:
             while True:
                 try:
@@ -1286,6 +2277,9 @@ def run_crypto_paper_daemon(
                         capital_usd=eff_cap,
                         risk_profile=eff_prof,
                         allow_live_execution=allow_live_execution,
+                        runtime_config_path=runtime_config_path,
+                        kill_switch_path=eff_kill_path,
+                        adapter=adapter,
                     )
                     st = res["state"]
                     att = res["attribution"]
@@ -1305,20 +2299,11 @@ def run_crypto_paper_daemon(
                     print(f"[Alpha-X 周期异常] {type(err).__name__}: {err}", flush=True)
                 if once:
                     return 0
-                kill_cancelled_this_wait = False
                 for sec_i in range(max(10, int(interval_seconds))):
                     time.sleep(1.0)
-                    if allow_live_execution and (not kill_cancelled_this_wait) and KILL_SWITCH_PATH.exists():
-                        try:
-                            ex_k = get_omni_adapter(vid, timeout=float(rt_cfg.api_timeout_seconds))
-                            if ex_k.has_credentials():
-                                cancel_crypto_open_entries_on_kill(ex_k, venue=vid)
-                        except Exception:  # noqa: BLE001
-                            pass
-                        kill_cancelled_this_wait = True
                     if pinned_venue is None and (sec_i + 1) % 3 == 0:
                         try:
-                            latest_cfg = load_runtime_config()
+                            latest_cfg = load_runtime_config(runtime_config_path)
                             latest_v = str(latest_cfg.venue if latest_cfg.active_domain == "crypto" else vid).strip().lower()
                             if is_crypto_venue(latest_v) and latest_v != vid:
                                 print(f"[Alpha-X 热切换] 检测到交易所切换 ({vid} -> {latest_v})，正在切换秒级流与账本…", flush=True)
@@ -1335,6 +2320,9 @@ def run_crypto_paper_daemon(
                             allow_live_execution=allow_live_execution,
                             capital_usd=eff_cap,
                             risk_profile=eff_prof,
+                            runtime_config_path=runtime_config_path,
+                            kill_switch_path=eff_kill_path,
+                            adapter=adapter,
                         )
                         if fast_res["events"]:
                             print(f"[WS 1s 快通道触发] {fast_res['events']}", flush=True)
@@ -1342,7 +2330,12 @@ def run_crypto_paper_daemon(
                         pass
                 if reload_venue:
                     break
+        except KeyboardInterrupt:
+            print("Alpha-X 加密模拟引擎已安全停止。", flush=True)
+            return 0
         finally:
+            if kill_monitor is not None:
+                kill_monitor.stop()
             # 热切换保留单例健康长连接供后台伴生/再次切回复用，避免断连竞态
             _release_single_instance_lock(lock_fh)
         if not reload_venue:

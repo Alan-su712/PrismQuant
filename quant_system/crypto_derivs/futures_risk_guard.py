@@ -1,4 +1,4 @@
-"""U 本位杠杆合约七道保命风控锁（逐仓优先、默认推荐 3x / 沙盒 10x / 高倍沙盒遵守交易所 1x–125x 合规上限、强平距离 >= 2.2x 止损与单日回撤熔断）。"""
+"""U 本位杠杆合约七道保命风控锁（逐仓优先、默认推荐 3x / 常规沙盒 10x / 硬上限 30x、TradFi 常规 10x 与非正常时段 3x、强平距离 >= 2.2x 止损与单日回撤熔断）。"""
 
 from __future__ import annotations
 
@@ -17,8 +17,9 @@ from quant_system.paths import FUTURES_PAPER_LEDGER_PATH, KILL_SWITCH_PATH
 
 DEFAULT_RECOMMENDED_LEVERAGE = 3
 SANDBOX_DEFAULT_MAX_LEVERAGE = 10
-ALTCOIN_SANDBOX_MAX_LEVERAGE = 50
-MAX_ALLOWED_LEVERAGE = 125
+HARD_MAX_LEVERAGE = 30
+ALTCOIN_SANDBOX_MAX_LEVERAGE = HARD_MAX_LEVERAGE
+MAX_ALLOWED_LEVERAGE = HARD_MAX_LEVERAGE
 TIER1_ULTRA_LIQUID = frozenset({"BTCUSDT", "ETHUSDT"})
 HIGH_LEVERAGE_ELIGIBLE = frozenset({"BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT", "DOGEUSDT"})
 TRADFI_PERP_SYMBOLS = frozenset({
@@ -210,23 +211,24 @@ class FuturesRiskGuard:
             triggered.append("ISOLATED_MARGIN_LOCK")
             return _reject(f"风控锁拦截：严禁全仓模式 ({mm})，实盘与模拟合约必须强制使用逐仓 ISOLATED")
 
-        # Lock 2: Exchange-compliant Leverage Ceiling (1..125x, default sandbox 10x; 2.2x liq buffer still auto-steps down)
+        # Lock 2: Hard Leverage Ceiling (1..30x absolute redline regardless of sandbox flag; lower caps for non-sandbox/TradFi/off-hours)
         req_lev = int(requested_leverage)
-        if req_lev < 1 or req_lev > MAX_ALLOWED_LEVERAGE:
+        if req_lev < 1 or req_lev > HARD_MAX_LEVERAGE:
+            triggered.append("HARD_MAX_LEVERAGE_30X")
             triggered.append("EXCHANGE_LEVERAGE_CEILING")
             return _reject(
-                f"请求杠杆 {req_lev}x 超出交易所支持范围（1x–{MAX_ALLOWED_LEVERAGE}x）。"
+                f"请求杠杆 {req_lev}x 超出 PrismQuant 硬上限（1x–{HARD_MAX_LEVERAGE}x，无论是否开启高倍沙盒均严禁突破 30x 红线）。"
             )
 
         tradfi_flag = bool(is_tradfi_perp) if is_tradfi_perp is not None else (sym in TRADFI_PERP_SYMBOLS)
         eff_cap = SANDBOX_DEFAULT_MAX_LEVERAGE
         if allow_high_leverage_sandbox and not tradfi_flag:
-            eff_cap = MAX_ALLOWED_LEVERAGE if sym in HIGH_LEVERAGE_ELIGIBLE else ALTCOIN_SANDBOX_MAX_LEVERAGE
+            eff_cap = HARD_MAX_LEVERAGE if sym in HIGH_LEVERAGE_ELIGIBLE else ALTCOIN_SANDBOX_MAX_LEVERAGE
         if tradfi_flag and not is_regular_session(ref_now):
             eff_cap = min(eff_cap, 3)
             triggered.append("TRADFI_OFFHOURS_3X_CAP")
 
-        eff_lev = min(req_lev, eff_cap)
+        eff_lev = min(req_lev, eff_cap, HARD_MAX_LEVERAGE)
 
         # Lock 3: Mandatory Valid Stop-Loss Price (for server STOP_MARKET placement)
         entry = float(entry_price or 0.0)
@@ -369,11 +371,11 @@ class CryptoLiveGate:
             reasons.append(f"实盘保证金模式必须锁定为 ISOLATED 逐仓（当前：{margin_mode}）")
 
         max_lev = min(
-            MAX_ALLOWED_LEVERAGE,
-            MAX_ALLOWED_LEVERAGE if allow_high_leverage_sandbox else SANDBOX_DEFAULT_MAX_LEVERAGE,
+            HARD_MAX_LEVERAGE,
+            HARD_MAX_LEVERAGE if allow_high_leverage_sandbox else SANDBOX_DEFAULT_MAX_LEVERAGE,
         )
-        if int(requested_leverage) > max_lev or int(requested_leverage) < 1:
-            reasons.append(f"实盘杠杆 {requested_leverage}x 超出当前允许上限 {max_lev}x")
+        if int(requested_leverage) > max_lev or int(requested_leverage) > HARD_MAX_LEVERAGE or int(requested_leverage) < 1:
+            reasons.append(f"实盘杠杆 {requested_leverage}x 超出当前允许上限 {max_lev}x（绝对硬上限 {HARD_MAX_LEVERAGE}x）")
 
         if float(live_capital_cap_usd) <= 0.0:
             reasons.append("加密实盘本金上限锁必须大于 $0")

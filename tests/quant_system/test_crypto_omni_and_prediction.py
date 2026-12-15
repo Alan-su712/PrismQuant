@@ -118,7 +118,7 @@ def test_futures_risk_guard_seven_locks_and_bidirectional_paper_broker(tmp_path:
     ks_p = tmp_path / "KILL"
     weekend_t = datetime(2026, 11, 28, 12, 0, tzinfo=timezone.utc)  # Saturday UTC
 
-    # 1. 超过交易所 125x 档位必拦，未开高倍沙盒的 100x 自动平滑降至安全档位 10x
+    # 1. 超过 30x 硬红线（含 100x/150x）无论是否开高倍沙盒必拦；未开高倍沙盒的 30x 自动平滑降至安全档位 10x
     r150 = guard.evaluate_entry(
         symbol="BTCUSDT", side="LONG", entry_price=60000.0, stop_price=58500.0,
         requested_leverage=150, equity_usd=10000.0, available_balance_usd=10000.0,
@@ -131,7 +131,14 @@ def test_futures_risk_guard_seven_locks_and_bidirectional_paper_broker(tmp_path:
         requested_leverage=100, equity_usd=10000.0, available_balance_usd=10000.0,
         kill_switch_path=ks_p, now=weekend_t,
     )
-    assert r100.approved is True and r100.effective_leverage == 10
+    assert r100.approved is False and "HARD_MAX_LEVERAGE_30X" in r100.triggered_locks
+
+    r30_non_sandbox = guard.evaluate_entry(
+        symbol="BTCUSDT", side="LONG", entry_price=60000.0, stop_price=58500.0,
+        requested_leverage=30, equity_usd=10000.0, available_balance_usd=10000.0,
+        kill_switch_path=ks_p, now=weekend_t,
+    )
+    assert r30_non_sandbox.approved is True and r30_non_sandbox.effective_leverage == 10
 
     # 2. 严禁全仓 CROSS
     rcross = guard.evaluate_entry(

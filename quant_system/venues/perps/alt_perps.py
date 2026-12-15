@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import urllib.parse
 import uuid
 from datetime import datetime, timezone
@@ -25,11 +26,16 @@ from quant_system.venues.gateio_client import DEFAULT_GATEIO_BASE_URL, gateio_si
 from quant_system.venues.hyperliquid_client import DEFAULT_HYPERLIQUID_BASE_URL, HyperliquidClient
 from quant_system.venues.kucoin_client import DEFAULT_KUCOIN_FUTURES_URL, _unwrap_kucoin, kucoin_sign
 from quant_system.venues.perps.base import (
+    PERP_TERMINAL_ORDER_STATUSES,
     BaseOmniPerpAdapter,
     ExchangeProfile,
     OrderBookImbalance,
     compute_orderbook_imbalance,
     format_step_value,
+    is_order_not_found_error,
+    normalize_open_order_record,
+    normalize_perp_client_order_id,
+    parse_bool_flag,
     quantize_step,
     unconfigured_account_summary,
 )
@@ -258,6 +264,7 @@ class BitgetOmniAdapter(BaseOmniPerpAdapter):
                     "symbol": from_venue_symbol(str(p.get("symbol") or ""), "bitget"),
                     "side": "LONG" if str(p.get("holdSide") or "").lower() == "long" else "SHORT",
                     "qty": abs(qty),
+                    "quantity": abs(qty),
                     "entry_price": to_float(p.get("openPriceAvg"), 0.0),
                     "mark_price": to_float(p.get("markPrice"), 0.0),
                     "unrealized_pnl_usd": round(to_float(p.get("unrealizedPL"), 0.0), 4),
@@ -274,34 +281,268 @@ class BitgetOmniAdapter(BaseOmniPerpAdapter):
             return {"status": "error", "configured": True, "error": str(exc), "positions": []}
 
     def place_maker_protected_entry(
-        self, *, symbol: str, side: str, quantity: float, leverage: int, limit_price: float, stop_price: float, take_profit_price: float | None = None,
+        self,
+        *,
+        symbol: str,
+        side: str,
+        quantity: float,
+        leverage: int,
+        limit_price: float,
+        stop_price: float,
+        take_profit_price: float | None = None,
+        client_order_id: str | None = None,
     ) -> dict[str, Any]:
         sym = from_venue_symbol(symbol, "bitget")
         v_sym = to_venue_symbol(sym, "bitget")
-        if not self._meta_cache:
+        clean_side = {"BUY": "buy", "LONG": "buy", "SELL": "sell", "SHORT": "sell"}.get(
+            str(side or "").strip().upper(), ""
+        )
+        if not clean_side:
+            raise BrokerError("rejected", f"非法 Bitget 合约方向: {side}")
+        if not (
+            math.isfinite(float(quantity))
+            and math.isfinite(float(limit_price))
+            and math.isfinite(float(stop_price))
+        ):
+            raise BrokerError("rejected", "Bitget 开仓数量、限价与止损价必须为有限实数")
+        if float(quantity) <= 0.0 or float(limit_price) <= 0.0 or float(stop_price) <= 0.0:
+            raise BrokerError("rejected", "Bitget 开仓数量、限价与服务端止损价必须严格 > 0")
+        lev = int(leverage)
+        if lev < 1 or lev > 125:
+            raise BrokerError("rejected", f"无效 Bitget 杠杆倍数 {lev}x，需位于 [1x, 125x]")
+
+        if sym not in self._meta_cache and not self._has_custom_transport:
             try:
                 self.exchange_info()
             except Exception:  # noqa: BLE001
                 pass
         meta = self._meta_cache.get(sym, {})
-        q_str = format_step_value(quantity, meta.get("step_size", 0.001), rounding="down")
-        p_str = format_step_value(limit_price, meta.get("tick_size", 0.01), rounding="nearest")
-        sl_str = format_step_value(stop_price, meta.get("tick_size", 0.01), rounding="nearest")
-        if quantize_step(float(q_str), meta.get("step_size", 0.001)) <= 0:
+        step_sz = float(meta.get("step_size") or 0.001)
+        tick_sz = float(meta.get("tick_size") or 0.01)
+        q_str = format_step_value(quantity, step_sz, rounding="down")
+        p_str = format_step_value(limit_price, tick_sz, rounding="down" if clean_side == "buy" else "up")
+        sl_str = format_step_value(stop_price, tick_sz, rounding="nearest")
+        if quantize_step(to_float(q_str, 0.0), step_sz) <= 0:
             raise BrokerError("rejected", f"Bitget 下单数量过小: {quantity}")
-        clean_side = "buy" if str(side).upper() in {"BUY", "LONG"} else "sell"
-        try:
-            self._signed_request("POST", "/api/v2/mix/account/set-leverage", body={"symbol": v_sym, "productType": "USDT-FUTURES", "marginCoin": "USDT", "leverage": str(max(1, min(20, int(leverage))))})
-        except BrokerError:
-            pass
+
+        self._signed_request(
+            "POST",
+            "/api/v2/mix/account/set-margin-mode",
+            body={
+                "symbol": v_sym,
+                "productType": "USDT-FUTURES",
+                "marginCoin": "USDT",
+                "marginMode": "isolated",
+            },
+        )
+        self._signed_request(
+            "POST",
+            "/api/v2/mix/account/set-leverage",
+            body={
+                "symbol": v_sym,
+                "productType": "USDT-FUTURES",
+                "marginCoin": "USDT",
+                "leverage": str(lev),
+            },
+        )
+        cid = normalize_perp_client_order_id(
+            str(client_order_id or f"PQBG{uuid.uuid4().hex[:16]}"), max_len=32, alnum_only=False
+        )
         body: dict[str, Any] = {
-            "symbol": v_sym, "productType": "USDT-FUTURES", "marginMode": "isolated", "marginCoin": "USDT",
-            "size": q_str, "price": p_str, "side": clean_side, "orderType": "limit", "force": "post_only", "presetStopLossPrice": sl_str,
+            "symbol": v_sym,
+            "productType": "USDT-FUTURES",
+            "marginMode": "isolated",
+            "marginCoin": "USDT",
+            "size": q_str,
+            "price": p_str,
+            "side": clean_side,
+            "orderType": "limit",
+            "force": "post_only",
+            "presetStopLossPrice": sl_str,
+            "clientOid": cid,
         }
-        if take_profit_price and take_profit_price > 0:
-            body["presetStopSurplusPrice"] = format_step_value(take_profit_price, meta.get("tick_size", 0.01), rounding="nearest")
+        if take_profit_price is not None and math.isfinite(float(take_profit_price)) and float(take_profit_price) > 0.0:
+            body["presetStopSurplusPrice"] = format_step_value(take_profit_price, tick_sz, rounding="nearest")
         res = self._signed_request("POST", "/api/v2/mix/order/place-order", body=body)
-        return {"ok": True, "venue": "bitget", "symbol": sym, "order_id": str((res or {}).get("orderId") or ""), "raw": res}
+        return {
+            "ok": True,
+            "venue": "bitget",
+            "symbol": sym,
+            "side": clean_side.upper(),
+            "margin_mode": "ISOLATED",
+            "leverage": lev,
+            "client_order_id": cid,
+            "order_id": str((res or {}).get("orderId") or "") if isinstance(res, dict) else "",
+            "raw": res,
+        }
+
+    def reduce_position(
+        self,
+        symbol: str,
+        side: str,
+        quantity: float,
+        *,
+        client_order_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Bitget Mix V2 市价只减仓（reduceOnly=YES）。"""
+        sym = from_venue_symbol(symbol, "bitget")
+        v_sym = to_venue_symbol(sym, "bitget")
+        close_side = {"LONG": "sell", "SELL": "sell", "SHORT": "buy", "BUY": "buy"}.get(
+            str(side or "").strip().upper(), ""
+        )
+        if not close_side:
+            raise BrokerError("rejected", f"非法 Bitget 减仓方向: {side}")
+        if not math.isfinite(float(quantity)) or float(quantity) <= 0.0:
+            raise BrokerError("rejected", "Bitget 减仓数量必须为有限正数 (> 0)")
+        if sym not in self._meta_cache and not self._has_custom_transport:
+            try:
+                self.exchange_info()
+            except Exception:  # noqa: BLE001
+                pass
+        step_sz = float((self._meta_cache.get(sym) or {}).get("step_size") or 0.001)
+        q_str = format_step_value(quantity, step_sz, rounding="down")
+        if to_float(q_str, 0.0) <= 0.0:
+            raise BrokerError("rejected", f"{sym} Bitget 规整后减仓数量为 0")
+        cid = normalize_perp_client_order_id(
+            str(client_order_id or f"PQR{uuid.uuid4().hex[:16]}"), prefix="PQR", max_len=32, alnum_only=False
+        )
+        res = self._signed_request(
+            "POST",
+            "/api/v2/mix/order/place-order",
+            body={
+                "symbol": v_sym,
+                "productType": "USDT-FUTURES",
+                "marginMode": "isolated",
+                "marginCoin": "USDT",
+                "size": q_str,
+                "side": close_side,
+                "orderType": "market",
+                "reduceOnly": "YES",
+                "clientOid": cid,
+            },
+        )
+        return {
+            "ok": True,
+            "venue": "bitget",
+            "symbol": sym,
+            "side": close_side.upper(),
+            "quantity": q_str,
+            "client_order_id": cid,
+            "order_id": str((res or {}).get("orderId") or "") if isinstance(res, dict) else "",
+            "order": res,
+        }
+
+    def list_open_orders(self, symbol: str | None = None) -> list[dict[str, Any]]:
+        """实时查询 Bitget Mix V2 USDT-FUTURES 开放挂单，严格识别 reduceOnly/tradeSide=close 保护单。"""
+        params: dict[str, Any] = {"productType": "USDT-FUTURES"}
+        if symbol:
+            params["symbol"] = to_venue_symbol(from_venue_symbol(symbol, "bitget"), "bitget")
+        data = self._signed_request("GET", "/api/v2/mix/order/orders-pending", params=params)
+        if isinstance(data, dict):
+            if "entrustedList" in data:
+                raw_rows = data.get("entrustedList")
+                rows = [] if raw_rows is None else raw_rows
+            else:
+                rows = None
+        elif isinstance(data, list):
+            rows = data
+        else:
+            rows = None
+        if not isinstance(rows, list):
+            raise BrokerError("other", "Bitget /api/v2/mix/order/orders-pending 返回结构异常")
+        out: list[dict[str, Any]] = []
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            trade_side = str(row.get("tradeSide") or "").strip().lower()
+            is_prot = parse_bool_flag(row.get("reduceOnly")) or ("close" in trade_side)
+            out.append(
+                normalize_open_order_record(
+                    venue="bitget",
+                    symbol=from_venue_symbol(str(row.get("symbol") or ""), "bitget"),
+                    order_id=row.get("orderId"),
+                    client_order_id=row.get("clientOid"),
+                    side=row.get("side"),
+                    order_type=row.get("orderType") or "LIMIT",
+                    status=row.get("state") or "LIVE",
+                    reduce_only=is_prot,
+                    close_position=("close" in trade_side),
+                    quantity=row.get("size"),
+                    filled_quantity=row.get("baseVolume"),
+                    price=row.get("price"),
+                    raw=row,
+                )
+            )
+        return out
+
+    def cancel_open_entry_order(
+        self,
+        symbol: str,
+        *,
+        order_id: str | None = None,
+        client_order_id: str | None = None,
+    ) -> dict[str, Any]:
+        """精确撤销 Bitget Mix V2 单笔开仓挂单（不调用全撤）。"""
+        sym = from_venue_symbol(symbol, "bitget")
+        body: dict[str, Any] = {"productType": "USDT-FUTURES", "marginCoin": "USDT", "symbol": to_venue_symbol(sym, "bitget")}
+        if order_id:
+            body["orderId"] = str(order_id).strip()
+        elif client_order_id:
+            body["clientOid"] = normalize_perp_client_order_id(str(client_order_id), max_len=32)
+        else:
+            raise BrokerError("rejected", "Bitget 撤单必须提供 order_id 或 client_order_id")
+        try:
+            res = self._signed_request("POST", "/api/v2/mix/order/cancel-order", body=body)
+            return {
+                "ok": True,
+                "already_gone": False,
+                "symbol": sym,
+                "order_id": str((res or {}).get("orderId") or order_id or "") if isinstance(res, dict) else str(order_id or ""),
+                "client_order_id": str((res or {}).get("clientOid") or client_order_id or "") if isinstance(res, dict) else str(client_order_id or ""),
+                "raw": res,
+            }
+        except BrokerError as err:
+            if is_order_not_found_error(err):
+                return {"ok": True, "already_gone": True, "symbol": sym, "order_id": str(order_id or ""), "client_order_id": str(client_order_id or ""), "raw": {"note": str(err)}}
+            raise
+
+    def get_entry_order_status(
+        self,
+        symbol: str,
+        *,
+        order_id: str | None = None,
+        client_order_id: str | None = None,
+    ) -> dict[str, Any]:
+        """按 orderId 或 clientOid 实时查询 Bitget Mix V2 单笔委托状态。"""
+        sym = from_venue_symbol(symbol, "bitget")
+        params: dict[str, Any] = {"productType": "USDT-FUTURES", "symbol": to_venue_symbol(sym, "bitget")}
+        if order_id:
+            params["orderId"] = str(order_id).strip()
+        elif client_order_id:
+            params["clientOid"] = normalize_perp_client_order_id(str(client_order_id), max_len=32)
+        else:
+            raise BrokerError("rejected", "Bitget 查单必须提供 order_id 或 client_order_id")
+        try:
+            res = self._signed_request("GET", "/api/v2/mix/order/detail", params=params)
+        except BrokerError as err:
+            if is_order_not_found_error(err):
+                return {"found": False, "status": "NOT_FOUND", "terminal": False, "filled_quantity": 0.0, "order_id": str(order_id or ""), "client_order_id": str(client_order_id or ""), "reduce_only": False, "raw": {"note": str(err)}}
+            raise
+        if not isinstance(res, dict):
+            return {"found": False, "status": "NOT_FOUND", "terminal": False, "filled_quantity": 0.0, "order_id": str(order_id or ""), "client_order_id": str(client_order_id or ""), "reduce_only": False, "raw": res}
+        raw_st = str(res.get("state") or "UNKNOWN").strip().upper()
+        st = {"FILLED": "FILLED", "CANCELED": "CANCELED", "CANCELLED": "CANCELED", "LIVE": "OPEN", "PARTIALLY_FILLED": "PARTIALLY_FILLED"}.get(raw_st, raw_st)
+        trade_side = str(res.get("tradeSide") or "").strip().lower()
+        return {
+            "found": True,
+            "status": st,
+            "terminal": st in PERP_TERMINAL_ORDER_STATUSES,
+            "filled_quantity": abs(to_float(res.get("baseVolume"), 0.0)),
+            "order_id": str(res.get("orderId") or order_id or ""),
+            "client_order_id": str(res.get("clientOid") or client_order_id or ""),
+            "reduce_only": parse_bool_flag(res.get("reduceOnly")) or ("close" in trade_side),
+            "raw": res,
+        }
 
     def flatten_position(self, symbol: str) -> dict[str, Any]:
         sym = from_venue_symbol(symbol, "bitget")
@@ -525,7 +766,9 @@ class GateIOOmniAdapter(BaseOmniPerpAdapter):
                     continue
                 positions.append({
                     "symbol": from_venue_symbol(str(p.get("contract") or ""), "gateio"),
-                    "side": "LONG" if sz > 0 else "SHORT", "qty": abs(sz),
+                    "side": "LONG" if sz > 0 else "SHORT",
+                    "qty": abs(sz),
+                    "quantity": abs(sz),
                     "entry_price": to_float(p.get("entry_price"), 0.0), "mark_price": to_float(p.get("mark_price"), 0.0),
                     "unrealized_pnl_usd": round(to_float(p.get("unrealised_pnl"), 0.0), 4), "leverage": int(to_float(p.get("leverage"), 1)),
                 })
@@ -539,12 +782,126 @@ class GateIOOmniAdapter(BaseOmniPerpAdapter):
             return {"status": "error", "configured": True, "error": str(exc), "positions": []}
 
     def place_maker_protected_entry(
-        self, *, symbol: str, side: str, quantity: float, leverage: int, limit_price: float, stop_price: float, take_profit_price: float | None = None,
+        self,
+        *,
+        symbol: str,
+        side: str,
+        quantity: float,
+        leverage: int,
+        limit_price: float,
+        stop_price: float,
+        take_profit_price: float | None = None,
+        client_order_id: str | None = None,
     ) -> dict[str, Any]:
+        del symbol, side, quantity, leverage, limit_price, stop_price, take_profit_price, client_order_id
         raise BrokerError(
             "rejected",
             "gateio 实盘建仓暂不可用：尚未实现交易所侧止损单（避免无保护裸仓），请改用 paper 或 binance/bybit/okx",
         )
+
+    def list_open_orders(self, symbol: str | None = None) -> list[dict[str, Any]]:
+        """实时查询 Gate.io Futures USDT v4 开放挂单，严格识别 is_reduce_only/is_close 保护单。"""
+        params: dict[str, Any] = {"status": "open"}
+        if symbol:
+            params["contract"] = to_venue_symbol(from_venue_symbol(symbol, "gateio"), "gateio")
+        rows = self._signed_request("GET", "/api/v4/futures/usdt/orders", params=params)
+        if not isinstance(rows, list):
+            raise BrokerError("other", "Gate.io /api/v4/futures/usdt/orders 返回结构异常")
+        out: list[dict[str, Any]] = []
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            sz = to_float(row.get("size"), 0.0)
+            left = to_float(row.get("left"), sz)
+            out.append(
+                normalize_open_order_record(
+                    venue="gateio",
+                    symbol=from_venue_symbol(str(row.get("contract") or ""), "gateio"),
+                    order_id=row.get("id"),
+                    client_order_id=row.get("text"),
+                    side="BUY" if sz >= 0 else "SELL",
+                    order_type="LIMIT",
+                    status=row.get("status") or "OPEN",
+                    reduce_only=parse_bool_flag(row.get("is_reduce_only")),
+                    close_position=parse_bool_flag(row.get("is_close")),
+                    quantity=abs(sz),
+                    filled_quantity=max(0.0, abs(sz) - abs(left)),
+                    price=row.get("price"),
+                    raw=row,
+                )
+            )
+        return out
+
+    def cancel_open_entry_order(
+        self,
+        symbol: str,
+        *,
+        order_id: str | None = None,
+        client_order_id: str | None = None,
+    ) -> dict[str, Any]:
+        """精确撤销 Gate.io Futures 单笔开仓单（支持 order_id 或 t- 客户端单号，绝不全撤）。"""
+        sym = from_venue_symbol(symbol, "gateio")
+        ref = str(order_id or "").strip()
+        if not ref and client_order_id:
+            ref = normalize_perp_client_order_id(str(client_order_id), max_len=28, required_prefix="t-")
+        if not ref:
+            raise BrokerError("rejected", "Gate.io 撤单必须提供 order_id 或 client_order_id")
+        try:
+            res = self._signed_request("DELETE", f"/api/v4/futures/usdt/orders/{urllib.parse.quote(ref, safe='')}")
+            return {
+                "ok": True,
+                "already_gone": False,
+                "symbol": sym,
+                "order_id": str((res or {}).get("id") or order_id or "") if isinstance(res, dict) else str(order_id or ""),
+                "client_order_id": str((res or {}).get("text") or client_order_id or "") if isinstance(res, dict) else str(client_order_id or ""),
+                "raw": res,
+            }
+        except BrokerError as err:
+            if is_order_not_found_error(err):
+                return {"ok": True, "already_gone": True, "symbol": sym, "order_id": str(order_id or ""), "client_order_id": str(client_order_id or ""), "raw": {"note": str(err)}}
+            raise
+
+    def get_entry_order_status(
+        self,
+        symbol: str,
+        *,
+        order_id: str | None = None,
+        client_order_id: str | None = None,
+    ) -> dict[str, Any]:
+        """按 order_id 或 t- 客户端单号实时查询 Gate.io Futures 单笔订单状态。"""
+        del symbol
+        ref = str(order_id or "").strip()
+        if not ref and client_order_id:
+            ref = normalize_perp_client_order_id(str(client_order_id), max_len=28, required_prefix="t-")
+        if not ref:
+            raise BrokerError("rejected", "Gate.io 查单必须提供 order_id 或 client_order_id")
+        try:
+            res = self._signed_request("GET", f"/api/v4/futures/usdt/orders/{urllib.parse.quote(ref, safe='')}")
+        except BrokerError as err:
+            if is_order_not_found_error(err):
+                return {"found": False, "status": "NOT_FOUND", "terminal": False, "filled_quantity": 0.0, "order_id": str(order_id or ""), "client_order_id": str(client_order_id or ""), "reduce_only": False, "raw": {"note": str(err)}}
+            raise
+        if not isinstance(res, dict):
+            return {"found": False, "status": "NOT_FOUND", "terminal": False, "filled_quantity": 0.0, "order_id": str(order_id or ""), "client_order_id": str(client_order_id or ""), "reduce_only": False, "raw": res}
+        st_raw = str(res.get("status") or "UNKNOWN").strip().upper()
+        finish_as = str(res.get("finish_as") or "").strip().upper()
+        sz = abs(to_float(res.get("size"), 0.0))
+        left = abs(to_float(res.get("left"), sz))
+        filled = max(0.0, sz - left)
+        if st_raw == "FINISHED":
+            st = "FILLED" if (finish_as == "FILLED" or filled > 0.0) else "CANCELED"
+        else:
+            st = st_raw
+        return {
+            "found": True,
+            "status": st,
+            "terminal": st in PERP_TERMINAL_ORDER_STATUSES,
+            "filled_quantity": filled,
+            "order_id": str(res.get("id") or order_id or ""),
+            "client_order_id": str(res.get("text") or client_order_id or ""),
+            "reduce_only": parse_bool_flag(res.get("is_reduce_only")) or parse_bool_flag(res.get("is_close")),
+            "raw": res,
+        }
 
     def flatten_position(self, symbol: str) -> dict[str, Any]:
         sym = from_venue_symbol(symbol, "gateio")
@@ -785,7 +1142,9 @@ class KuCoinOmniAdapter(BaseOmniPerpAdapter):
                     continue
                 positions.append({
                     "symbol": from_kucoin_futures_symbol(str(p.get("symbol") or "")),
-                    "side": "LONG" if qty > 0 else "SHORT", "qty": abs(qty),
+                    "side": "LONG" if qty > 0 else "SHORT",
+                    "qty": abs(qty),
+                    "quantity": abs(qty),
                     "entry_price": to_float(p.get("avgEntryPrice"), 0.0), "mark_price": to_float(p.get("markPrice"), 0.0),
                     "unrealized_pnl_usd": round(to_float(p.get("unrealisedPnl"), 0.0), 4), "leverage": int(to_float(p.get("realLeverage"), 1)),
                 })
@@ -799,12 +1158,131 @@ class KuCoinOmniAdapter(BaseOmniPerpAdapter):
             return {"status": "error", "configured": True, "error": str(exc), "positions": []}
 
     def place_maker_protected_entry(
-        self, *, symbol: str, side: str, quantity: float, leverage: int, limit_price: float, stop_price: float, take_profit_price: float | None = None,
+        self,
+        *,
+        symbol: str,
+        side: str,
+        quantity: float,
+        leverage: int,
+        limit_price: float,
+        stop_price: float,
+        take_profit_price: float | None = None,
+        client_order_id: str | None = None,
     ) -> dict[str, Any]:
+        del symbol, side, quantity, leverage, limit_price, stop_price, take_profit_price, client_order_id
         raise BrokerError(
             "rejected",
             "kucoin 实盘建仓暂不可用：尚未实现交易所侧止损单（避免无保护裸仓），请改用 paper 或 binance/bybit/okx",
         )
+
+    def list_open_orders(self, symbol: str | None = None) -> list[dict[str, Any]]:
+        """实时查询 KuCoin Futures 开放挂单，严格识别 reduceOnly/closeOrder/stop 保护单。"""
+        params: dict[str, Any] = {"status": "active"}
+        if symbol:
+            params["symbol"] = to_kucoin_futures_symbol(symbol)
+        data = self._signed_request("GET", "/api/v1/orders", params=params)
+        rows = data.get("items") if isinstance(data, dict) else (data if isinstance(data, list) else None)
+        if not isinstance(rows, list):
+            raise BrokerError("other", "KuCoin /api/v1/orders 返回结构异常")
+        out: list[dict[str, Any]] = []
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            stop_tag = str(row.get("stop") or "").strip()
+            otype = f"STOP_{stop_tag.upper()}" if stop_tag else str(row.get("type") or "LIMIT")
+            out.append(
+                normalize_open_order_record(
+                    venue="kucoin",
+                    symbol=from_kucoin_futures_symbol(str(row.get("symbol") or "")),
+                    order_id=row.get("id"),
+                    client_order_id=row.get("clientOid"),
+                    side=row.get("side"),
+                    order_type=otype,
+                    status="OPEN" if parse_bool_flag(row.get("isActive", True)) else "DONE",
+                    reduce_only=parse_bool_flag(row.get("reduceOnly")),
+                    close_position=parse_bool_flag(row.get("closeOrder")),
+                    quantity=row.get("size"),
+                    filled_quantity=row.get("dealSize"),
+                    price=row.get("price") or row.get("stopPrice"),
+                    raw=row,
+                )
+            )
+        return out
+
+    def cancel_open_entry_order(
+        self,
+        symbol: str,
+        *,
+        order_id: str | None = None,
+        client_order_id: str | None = None,
+    ) -> dict[str, Any]:
+        """精确撤销 KuCoin Futures 单笔开仓挂单（支持 clientOid 先查后撤，绝不全撤）。"""
+        sym = from_kucoin_futures_symbol(symbol)
+        oid = str(order_id or "").strip()
+        if not oid and client_order_id:
+            st = self.get_entry_order_status(sym, client_order_id=client_order_id)
+            if not st.get("found"):
+                return {"ok": True, "already_gone": True, "symbol": sym, "order_id": "", "client_order_id": str(client_order_id), "raw": st.get("raw")}
+            oid = str(st.get("order_id") or "").strip()
+        if not oid:
+            raise BrokerError("rejected", "KuCoin 撤单必须提供 order_id 或可查到的 client_order_id")
+        try:
+            res = self._signed_request("DELETE", f"/api/v1/orders/{urllib.parse.quote(oid, safe='')}")
+            return {"ok": True, "already_gone": False, "symbol": sym, "order_id": oid, "client_order_id": str(client_order_id or ""), "raw": res}
+        except BrokerError as err:
+            if is_order_not_found_error(err):
+                return {"ok": True, "already_gone": True, "symbol": sym, "order_id": oid, "client_order_id": str(client_order_id or ""), "raw": {"note": str(err)}}
+            raise
+
+    def get_entry_order_status(
+        self,
+        symbol: str,
+        *,
+        order_id: str | None = None,
+        client_order_id: str | None = None,
+    ) -> dict[str, Any]:
+        """按 orderId 或 clientOid 实时查询 KuCoin Futures 单笔委托状态。"""
+        del symbol
+        try:
+            if order_id:
+                res = self._signed_request("GET", f"/api/v1/orders/{urllib.parse.quote(str(order_id).strip(), safe='')}")
+            elif client_order_id:
+                cid = normalize_perp_client_order_id(str(client_order_id), max_len=36)
+                res = self._signed_request("GET", "/api/v1/orders/byClientOid", params={"clientOid": cid})
+            else:
+                raise BrokerError("rejected", "KuCoin 查单必须提供 order_id 或 client_order_id")
+        except BrokerError as err:
+            if is_order_not_found_error(err):
+                return {"found": False, "status": "NOT_FOUND", "terminal": False, "filled_quantity": 0.0, "order_id": str(order_id or ""), "client_order_id": str(client_order_id or ""), "reduce_only": False, "raw": {"note": str(err)}}
+            raise
+        if not isinstance(res, dict):
+            return {"found": False, "status": "NOT_FOUND", "terminal": False, "filled_quantity": 0.0, "order_id": str(order_id or ""), "client_order_id": str(client_order_id or ""), "reduce_only": False, "raw": res}
+        is_active = parse_bool_flag(res.get("isActive", False))
+        cancel_exist = parse_bool_flag(res.get("cancelExist", False))
+        deal_sz = abs(to_float(res.get("dealSize"), 0.0))
+        raw_st = str(res.get("status") or "").strip().upper()
+        if is_active:
+            st = "PARTIALLY_FILLED" if deal_sz > 0 else "OPEN"
+        elif cancel_exist or raw_st in {"CANCELED", "CANCELLED"}:
+            st = "CANCELED"
+        elif raw_st in {"REJECTED", "EXPIRED"}:
+            st = raw_st
+        elif deal_sz > 0:
+            st = "FILLED"
+        elif raw_st in {"DONE", "CLOSED", "FINISHED"}:
+            st = "REJECTED"
+        else:
+            st = raw_st or "REJECTED"
+        return {
+            "found": True,
+            "status": st,
+            "terminal": st in PERP_TERMINAL_ORDER_STATUSES,
+            "filled_quantity": deal_sz,
+            "order_id": str(res.get("id") or order_id or ""),
+            "client_order_id": str(res.get("clientOid") or client_order_id or ""),
+            "reduce_only": parse_bool_flag(res.get("reduceOnly")) or parse_bool_flag(res.get("closeOrder")),
+            "raw": res,
+        }
 
     def flatten_position(self, symbol: str) -> dict[str, Any]:
         sym = from_kucoin_futures_symbol(symbol)
@@ -1001,7 +1479,9 @@ class HyperliquidOmniAdapter(BaseOmniPerpAdapter):
                 lev_obj = p.get("leverage") if isinstance(p.get("leverage"), dict) else {}
                 positions.append({
                     "symbol": from_venue_symbol(str(p.get("coin") or ""), "hyperliquid"),
-                    "side": "LONG" if szi > 0 else "SHORT", "qty": abs(szi),
+                    "side": "LONG" if szi > 0 else "SHORT",
+                    "qty": abs(szi),
+                    "quantity": abs(szi),
                     "entry_price": to_float(p.get("entryPx"), 0.0),
                     "mark_price": abs(to_float(p.get("positionValue"), 0.0) / szi) if abs(szi) > 1e-12 else 0.0,
                     "unrealized_pnl_usd": round(unr, 4), "leverage": int(to_float(lev_obj.get("value"), 1)),
@@ -1016,10 +1496,102 @@ class HyperliquidOmniAdapter(BaseOmniPerpAdapter):
         except BrokerError as exc:
             return {"status": "error", "configured": True, "error": str(exc), "positions": []}
 
-    def place_maker_protected_entry(
-        self, *, symbol: str, side: str, quantity: float, leverage: int, limit_price: float, stop_price: float, take_profit_price: float | None = None,
+    supports_live_entry_cancel = False
+    live_entry_cancel_unsupported_reason = "Hyperliquid 链上撤单需 EIP-712 Agent Wallet 签名支持，无法自动撤单，已禁止该场馆实盘开仓"
+
+    def list_open_orders(self, symbol: str | None = None) -> list[dict[str, Any]]:
+        """通过 frontendOpenOrders 实时查询 Hyperliquid 开放挂单并准确区分 reduceOnly / isTrigger 保护单。"""
+        if not self._client.has_wallet_address():
+            raise BrokerError("auth", "未配置 Hyperliquid 0x 钱包地址，无法查询链上开放挂单")
+        target = from_venue_symbol(symbol, "hyperliquid") if symbol else ""
+        rows = self._client.info_post({"type": "frontendOpenOrders", "user": self._client.wallet_address})
+        if not isinstance(rows, list):
+            raise BrokerError("other", "Hyperliquid frontendOpenOrders 返回结构异常")
+        out: list[dict[str, Any]] = []
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            sym = from_venue_symbol(str(row.get("coin") or ""), "hyperliquid")
+            if target and sym != target:
+                continue
+            has_ro_field = "reduceOnly" in row or "isPositionTpsl" in row
+            is_prot = parse_bool_flag(row.get("reduceOnly")) or parse_bool_flag(row.get("isPositionTpsl"))
+            side = "BUY" if str(row.get("side") or "").upper() in {"B", "BUY"} else "SELL"
+            out.append(
+                normalize_open_order_record(
+                    venue="hyperliquid",
+                    symbol=sym,
+                    order_id=row.get("oid"),
+                    client_order_id=row.get("cloid") or "",
+                    side=side,
+                    order_type=row.get("orderType") or ("TRIGGER" if parse_bool_flag(row.get("isTrigger")) else "LIMIT"),
+                    status="OPEN",
+                    reduce_only=is_prot,
+                    close_position=parse_bool_flag(row.get("isPositionTpsl")),
+                    quantity=row.get("sz") or row.get("origSz"),
+                    filled_quantity=0.0,
+                    price=row.get("limitPx") or row.get("triggerPx"),
+                    reduce_only_unknown=(not has_ro_field),
+                    raw=row,
+                )
+            )
+        return out
+
+    def cancel_open_entry_order(
+        self,
+        symbol: str,
+        *,
+        order_id: str | None = None,
+        client_order_id: str | None = None,
     ) -> dict[str, Any]:
-        del symbol, side, quantity, leverage, limit_price, stop_price, take_profit_price
+        """Hyperliquid 暂无 EIP-712 链上签名撤单能力：显式 fail-closed 报错，绝不静默返回成功或 0。"""
+        del symbol, order_id, client_order_id
+        raise BrokerError("unsupported", self.live_entry_cancel_unsupported_reason)
+
+    def get_entry_order_status(
+        self,
+        symbol: str,
+        *,
+        order_id: str | None = None,
+        client_order_id: str | None = None,
+    ) -> dict[str, Any]:
+        """通过只读 orderStatus 端点查询 Hyperliquid 链上委托状态。"""
+        del symbol
+        if not self._client.has_wallet_address():
+            raise BrokerError("auth", "未配置 Hyperliquid 0x 钱包地址")
+        oid_ref: Any = int(order_id) if (order_id and str(order_id).isdigit()) else (client_order_id or order_id)
+        if not oid_ref:
+            raise BrokerError("rejected", "Hyperliquid 查单必须提供 order_id 或 client_order_id")
+        res = self._client.info_post({"type": "orderStatus", "user": self._client.wallet_address, "oid": oid_ref})
+        if not isinstance(res, dict) or str(res.get("status") or "").lower() == "unknownoid":
+            return {"found": False, "status": "NOT_FOUND", "terminal": False, "filled_quantity": 0.0, "order_id": str(order_id or ""), "client_order_id": str(client_order_id or ""), "reduce_only": False, "raw": res}
+        ord_wrap = res.get("order") if isinstance(res.get("order"), dict) else {}
+        st_raw = str(ord_wrap.get("status") or res.get("status") or "UNKNOWN").strip().upper()
+        inner = ord_wrap.get("order") if isinstance(ord_wrap.get("order"), dict) else {}
+        return {
+            "found": True,
+            "status": st_raw,
+            "terminal": st_raw in PERP_TERMINAL_ORDER_STATUSES,
+            "filled_quantity": 0.0,
+            "order_id": str(inner.get("oid") or order_id or ""),
+            "client_order_id": str(inner.get("cloid") or client_order_id or ""),
+            "reduce_only": parse_bool_flag(inner.get("reduceOnly")),
+            "raw": res,
+        }
+
+    def place_maker_protected_entry(
+        self,
+        *,
+        symbol: str,
+        side: str,
+        quantity: float,
+        leverage: int,
+        limit_price: float,
+        stop_price: float,
+        take_profit_price: float | None = None,
+        client_order_id: str | None = None,
+    ) -> dict[str, Any]:
+        del symbol, side, quantity, leverage, limit_price, stop_price, take_profit_price, client_order_id
         raise BrokerError("rejected", "Hyperliquid 链上实盘下单需 EIP-712 Agent Wallet 签名支持（当前支持免密钥 7x24 模拟盘与链上只读审计）")
 
     def flatten_position(self, symbol: str) -> dict[str, Any]:

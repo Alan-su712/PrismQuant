@@ -7,7 +7,14 @@ from quant_system.research_os.edfs.adapters import (
     PrismQuantL3Adapter,
     create_default_edfs_scheduler,
 )
-from quant_system.research_os.edfs.breakers import CircuitBreakers
+from quant_system.research_os.edfs.breakers import (
+    CircuitBreakers,
+    VerifiedDataEvidence,
+    VerifiedDataset,
+    open_verified_dataset,
+    verify_data_path_for_air_gap,
+    verify_panel_for_air_gap,
+)
 from quant_system.research_os.edfs.funnel import (
     FalsificationFunnel,
     L0StaticGateRunner,
@@ -24,17 +31,23 @@ from quant_system.research_os.edfs.ledger import (
 from quant_system.research_os.edfs.models import (
     AirGapMode,
     CircuitBreakerTrippedError,
+    DuplicateTrialIdError,
     FunnelStage,
     HoldoutAirGapError,
     HypothesisTask,
     PolicyValidationError,
+    SandboxEvaluatorSpec,
+    SandboxProtocolError,
+    SandboxRuntimeError,
     SchedulerState,
     StageResult,
     TrialRecord,
     TrialStatus,
     TriggerEvent,
     TriggerEventType,
+    air_gap_execution_guard,
     canonical_code_fingerprint,
+    get_active_verified_dataset,
 )
 from quant_system.research_os.edfs.policy import (
     DEFAULT_POLICY_PATH,
@@ -42,15 +55,18 @@ from quant_system.research_os.edfs.policy import (
     load_edfs_policy,
     parse_policy_dict,
 )
+from quant_system.research_os.edfs.sandbox import AppContainerTrialSession
 from quant_system.research_os.edfs.scheduler import EDFSScheduler
 from quant_system.research_os.edfs.triggers import EventTriggerQueue
 
 __all__ = [
     "AirGapMode",
+    "AppContainerTrialSession",
     "AppendOnlyTrialLedger",
     "CircuitBreakerTrippedError",
     "CircuitBreakers",
     "DEFAULT_POLICY_PATH",
+    "DuplicateTrialIdError",
     "EDFSPolicy",
     "EDFSScheduler",
     "EventTriggerQueue",
@@ -68,6 +84,9 @@ __all__ = [
     "PrismQuantL1Adapter",
     "PrismQuantL2Adapter",
     "PrismQuantL3Adapter",
+    "SandboxEvaluatorSpec",
+    "SandboxProtocolError",
+    "SandboxRuntimeError",
     "SchedulerState",
     "StageResult",
     "TrialLedgerStore",
@@ -75,9 +94,16 @@ __all__ = [
     "TrialStatus",
     "TriggerEvent",
     "TriggerEventType",
+    "VerifiedDataEvidence",
+    "VerifiedDataset",
+    "air_gap_execution_guard",
     "canonical_code_fingerprint",
     "compute_effective_n_weight",
     "create_default_edfs_scheduler",
+    "get_active_verified_dataset",
     "load_edfs_policy",
+    "open_verified_dataset",
     "parse_policy_dict",
+    "verify_data_path_for_air_gap",
+    "verify_panel_for_air_gap",
 ]

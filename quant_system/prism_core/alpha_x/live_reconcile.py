@@ -119,15 +119,12 @@ def exchange_positions_map(account_summary: Mapping[str, Any] | None) -> dict[st
         if not isinstance(row, Mapping):
             continue
         sym = str(row.get("symbol") or "").strip().upper()
-        qty = abs(
-            _as_float(
-                row.get("quantity")
-                if row.get("quantity") is not None
-                else row.get("size")
-                if row.get("size") is not None
-                else row.get("positionAmt")
-            )
-        )
+        raw_qty: Any = None
+        for key in ("quantity", "qty", "size", "positionAmt"):
+            if row.get(key) is not None:
+                raw_qty = row.get(key)
+                break
+        qty = abs(_as_float(raw_qty))
         if not sym or qty <= 1e-12:
             continue
         side = str(row.get("side") or "").strip().upper()
@@ -169,7 +166,11 @@ def maybe_reconcile_live_positions(
     _LAST_RUN[venue_key] = now_ts
 
     local = local_positions_map(local_positions)
-    rest_positions_valid = isinstance(account_summary, Mapping) and isinstance(
+    rest_status_ok = (
+        isinstance(account_summary, Mapping)
+        and str(account_summary.get("status") or "ready").strip().lower() in {"ready", "ok"}
+    )
+    rest_positions_valid = rest_status_ok and isinstance(
         account_summary.get("positions"), (list, tuple)
     )
     exchange = exchange_positions_map(account_summary) if rest_positions_valid else {}
@@ -223,9 +224,14 @@ def maybe_reconcile_live_positions(
                 except Exception:  # noqa: BLE001
                     private_ws_fresh = False
 
-    # REST account_summary 异常降级缺失 "positions" 键且无有效私有 WS 基线时，
+    # REST account_summary 异常降级（非 ready/ok 状态或缺失 "positions" 键）且无有效私有 WS 基线时，
     # 显式返回降级跳过结果，绝不误判空仓触发 KILL_SWITCH。
     if not rest_positions_valid and not private_ws_fresh:
+        skip_reason = (
+            "rest_account_summary_unhealthy_status"
+            if (isinstance(account_summary, Mapping) and not rest_status_ok)
+            else "rest_account_summary_missing_positions"
+        )
         return {
             "in_sync": True,
             "critical_drifts": 0,
@@ -238,7 +244,7 @@ def maybe_reconcile_live_positions(
             "private_ws_fresh": False,
             "degraded": True,
             "skipped": True,
-            "skip_reason": "rest_account_summary_missing_positions",
+            "skip_reason": skip_reason,
         }
 
     # 只有调用方显式给出 KILL_SWITCH 路径时才允许落盘熔断，避免单元测试/误用污染

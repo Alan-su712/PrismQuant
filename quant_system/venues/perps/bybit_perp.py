@@ -31,11 +31,16 @@ from quant_system.venues.crypto_protocol import (
     unwrap_bybit_v5_payload,
 )
 from quant_system.venues.perps.base import (
+    PERP_TERMINAL_ORDER_STATUSES,
     BaseOmniPerpAdapter,
     ExchangeProfile,
     OrderBookImbalance,
     compute_orderbook_imbalance,
     format_step_value,
+    is_order_not_found_error,
+    normalize_open_order_record,
+    normalize_perp_client_order_id,
+    parse_bool_flag,
     unconfigured_account_summary,
 )
 
@@ -493,7 +498,11 @@ class BybitOmniAdapter(BaseOmniPerpAdapter):
         if to_float(qty_str, 0.0) <= 0.0:
             raise BrokerError("rejected", f"{sym} 规整后下单数量为 0（低于 Bybit qtyStep）")
 
-        order_link_id = str(client_order_id or generate_client_order_id("PQBYF"))
+        order_link_id = (
+            normalize_perp_client_order_id(str(client_order_id), max_len=36, alnum_only=False)
+            if client_order_id
+            else generate_client_order_id("PQBYF")
+        )
         order_body: dict[str, Any] = {
             "category": "linear",
             "symbol": sym,
@@ -531,17 +540,167 @@ class BybitOmniAdapter(BaseOmniPerpAdapter):
             raise BrokerError("rejected", f"非法 Bybit 减仓方向: {side}")
         if not math.isfinite(float(quantity)) or float(quantity) <= 0.0:
             raise BrokerError("rejected", "Bybit 减仓数量必须为有限正数 (> 0)")
+        if sym not in self._meta_cache and not self._has_custom_transport:
+            try:
+                self.exchange_info()
+            except Exception:  # noqa: BLE001
+                pass
         step_sz = float((self._meta_cache.get(sym) or {}).get("step_size") or 0.001)
         qty_str = format_step_value(quantity, step_sz, rounding="down")
         if to_float(qty_str, 0.0) <= 0.0:
             raise BrokerError("rejected", f"{sym} 规整后减仓数量为 0")
-        order_link_id = str(client_order_id or generate_client_order_id("PQR"))
+        order_link_id = (
+            normalize_perp_client_order_id(str(client_order_id), prefix="PQR", max_len=36, alnum_only=False)
+            if client_order_id
+            else generate_client_order_id("PQR")
+        )
         res = self._signed_request(
             "POST",
             "/v5/order/create",
             {"category": "linear", "symbol": sym, "side": close_side, "orderType": "Market", "qty": qty_str, "reduceOnly": True, "positionIdx": 0, "orderLinkId": order_link_id},
         )
         return {"symbol": sym, "side": close_side.upper(), "quantity": qty_str, "client_order_id": order_link_id, "order": res}
+
+    def list_open_orders(self, symbol: str | None = None) -> list[dict[str, Any]]:
+        """实时查询 Bybit V5 Linear 开放挂单（分页穷尽，否则 fail-closed）。"""
+        params: dict[str, Any] = {"category": "linear", "openOnly": 0, "limit": 50}
+        if symbol:
+            params["symbol"] = _norm_bybit_symbol(symbol)
+        else:
+            params["settleCoin"] = "USDT"
+        # Bybit 默认/最大每页仅 50 条，且不返回总数。只读第一页会在
+        # 挂单超过 50 时让 KILL 把仍有开仓单的账户误判为已清干净。
+        rows: list[Any] = []
+        cursor = ""
+        seen_cursors: set[str] = set()
+        for _page in range(100):
+            page_params = dict(params)
+            if cursor:
+                page_params["cursor"] = cursor
+            res = self._signed_request("GET", "/v5/order/realtime", page_params)
+            page_rows = res.get("list") if isinstance(res, dict) else None
+            if not isinstance(page_rows, list):
+                raise BrokerError("other", "Bybit /v5/order/realtime 返回结构异常")
+            rows.extend(page_rows)
+            next_cursor = str(res.get("nextPageCursor") or "").strip()
+            if not next_cursor:
+                break
+            if next_cursor in seen_cursors or next_cursor == cursor:
+                raise BrokerError("transient", "Bybit openOrders 分页游标重复，禁止当成清空")
+            if _page == 99:
+                raise BrokerError("transient", "Bybit openOrders 分页超过安全上限，结果不完整")
+            seen_cursors.add(cursor)
+            cursor = next_cursor
+        out: list[dict[str, Any]] = []
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            # stopOrderType 是止损/条件属性，不是 orderType。用它覆盖
+            # orderType 会把普通开仓条件单伪装成 STOP/TP 保护单。
+            otype = str(row.get("orderType") or "LIMIT")
+            out.append(
+                normalize_open_order_record(
+                    venue="bybit",
+                    symbol=str(row.get("symbol") or ""),
+                    order_id=row.get("orderId"),
+                    client_order_id=row.get("orderLinkId"),
+                    side=row.get("side"),
+                    order_type=otype,
+                    status=row.get("orderStatus") or "NEW",
+                    reduce_only=parse_bool_flag(row.get("reduceOnly")),
+                    close_position=parse_bool_flag(row.get("closeOnTrigger")),
+                    quantity=row.get("qty"),
+                    filled_quantity=row.get("cumExecQty"),
+                    price=row.get("price") or row.get("triggerPrice"),
+                    raw=row,
+                )
+            )
+        return out
+
+    def cancel_open_entry_order(
+        self,
+        symbol: str,
+        *,
+        order_id: str | None = None,
+        client_order_id: str | None = None,
+    ) -> dict[str, Any]:
+        """精确撤销 Bybit 单笔开仓单（绝不调用 /v5/order/cancel-all）。"""
+        sym = _norm_bybit_symbol(symbol)
+        body: dict[str, Any] = {"category": "linear", "symbol": sym}
+        if order_id:
+            body["orderId"] = str(order_id).strip()
+        elif client_order_id:
+            body["orderLinkId"] = normalize_perp_client_order_id(str(client_order_id), max_len=36)
+        else:
+            raise BrokerError("rejected", "Bybit 撤单必须提供 order_id 或 client_order_id")
+        try:
+            res = self._signed_request("POST", "/v5/order/cancel", body)
+            return {
+                "ok": True,
+                "already_gone": False,
+                "symbol": sym,
+                "order_id": str((res or {}).get("orderId") or order_id or "") if isinstance(res, dict) else str(order_id or ""),
+                "client_order_id": str((res or {}).get("orderLinkId") or client_order_id or "") if isinstance(res, dict) else str(client_order_id or ""),
+                "raw": res,
+            }
+        except BrokerError as err:
+            if is_order_not_found_error(err):
+                return {
+                    "ok": True,
+                    "already_gone": True,
+                    "symbol": sym,
+                    "order_id": str(order_id or ""),
+                    "client_order_id": str(client_order_id or ""),
+                    "raw": {"note": str(err)},
+                }
+            raise
+
+    def get_entry_order_status(
+        self,
+        symbol: str,
+        *,
+        order_id: str | None = None,
+        client_order_id: str | None = None,
+    ) -> dict[str, Any]:
+        """按 orderId 或 orderLinkId 实时查询 Bybit Linear 订单（realtime -> history）。"""
+        sym = _norm_bybit_symbol(symbol)
+        params: dict[str, Any] = {"category": "linear", "symbol": sym}
+        if order_id:
+            params["orderId"] = str(order_id).strip()
+        elif client_order_id:
+            params["orderLinkId"] = normalize_perp_client_order_id(str(client_order_id), max_len=36)
+        else:
+            raise BrokerError("rejected", "Bybit 查单必须提供 order_id 或 client_order_id")
+
+        row: dict[str, Any] | None = None
+        for ep in ("/v5/order/realtime", "/v5/order/history"):
+            res = self._signed_request("GET", ep, params)
+            rows = res.get("list") if isinstance(res, dict) else None
+            if isinstance(rows, list) and rows and isinstance(rows[0], dict):
+                row = rows[0]
+                break
+        if row is None:
+            return {
+                "found": False,
+                "status": "NOT_FOUND",
+                "terminal": False,
+                "filled_quantity": 0.0,
+                "order_id": str(order_id or ""),
+                "client_order_id": str(client_order_id or ""),
+                "reduce_only": False,
+                "raw": None,
+            }
+        st = str(row.get("orderStatus") or "UNKNOWN").strip().upper()
+        return {
+            "found": True,
+            "status": st,
+            "terminal": st in PERP_TERMINAL_ORDER_STATUSES,
+            "filled_quantity": abs(to_float(row.get("cumExecQty"), 0.0)),
+            "order_id": str(row.get("orderId") or order_id or ""),
+            "client_order_id": str(row.get("orderLinkId") or client_order_id or ""),
+            "reduce_only": parse_bool_flag(row.get("reduceOnly")) or parse_bool_flag(row.get("closeOnTrigger")),
+            "raw": row,
+        }
 
     def flatten_position(self, symbol: str) -> dict[str, Any]:
         sym = _norm_bybit_symbol(symbol)

@@ -22,6 +22,7 @@ class SchwabVenue:
 
     venue_id = "schwab"
     market_track = "us_equity"
+    supports_native_client_order_id = False
     capabilities = VenueCapabilities(
         venue_id="schwab",
         market_track="us_equity",
@@ -88,11 +89,38 @@ class SchwabVenue:
 
     def place_limit(self, *args: Any, **kwargs: Any) -> str:
         session_phase = kwargs.pop("session_phase", None)
+        client_order_id = kwargs.pop("client_order_id", None)
         acct_id, symbol, side, qty, limit_price = unpack_place_limit_args(*args, **kwargs)
         acct = self._resolve_account_hash(acct_id)
         if session_phase:
-            return self._client.place_limit(acct, symbol, side, qty, limit_price, session_phase=session_phase)
-        return self._client.place_limit(acct, symbol, side, qty, limit_price)
+            return self._client.place_limit(
+                acct, symbol, side, qty, limit_price, session_phase=session_phase, client_order_id=client_order_id
+            )
+        return self._client.place_limit(acct, symbol, side, qty, limit_price, client_order_id=client_order_id)
+
+    def find_recent_matching_order(
+        self,
+        account_id: str | None = None,
+        *,
+        symbol: str,
+        side: str,
+        qty: float,
+        limit_price: float,
+        since: datetime | None = None,
+        now: datetime | None = None,
+        exclude_order_ids: set[str] | tuple[str, ...] | list[str] | None = None,
+    ) -> dict[str, Any] | None:
+        acct = self._resolve_account_hash(account_id)
+        return self._client.find_recent_matching_order(
+            acct,
+            symbol=symbol,
+            side=side,
+            qty=qty,
+            limit_price=limit_price,
+            since=since,
+            now=now,
+            exclude_order_ids=exclude_order_ids,
+        )
 
     def cancel(self, *args: Any, **kwargs: Any) -> None:
         acct_id, order_id, _sym = unpack_order_ref_args(*args, **kwargs)

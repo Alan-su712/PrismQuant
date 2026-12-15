@@ -8,13 +8,16 @@ holdout/ are never opened by default loaders.
 from __future__ import annotations
 
 import csv
-from datetime import date
+import glob as glob_mod
+import hashlib
+from datetime import date, datetime
 from pathlib import Path
+from typing import Any
 
 from quant_system.paths import ROOT
 
 SAMPLE_END = date(2024, 12, 31)
-_CHECKED: set[tuple[str, str, str]] = set()
+_CHECKED: set[tuple] = set()
 
 
 class OutOfRange(Exception):
@@ -29,18 +32,44 @@ def reject_holdout(path: Path) -> None:
         raise OutOfRange(f"loader cannot open holdout: {resolved}")
 
 
+def _normalize_date(value: Any) -> date:
+    """将 datetime / pd.Timestamp / date / 带 .date() 方法的对象统一归一化为 datetime.date。"""
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    if hasattr(value, "date") and callable(value.date):
+        return value.date()
+    return value
+
+
 def require_on_or_before(observed, max_date: date | None = None, label: str = "input") -> None:
     if observed is None:
         return
-    if hasattr(observed, "date") and not isinstance(observed, date):
-        observed = observed.date()
-    limit = SAMPLE_END if max_date is None else max_date
-    if observed > limit:
-        raise OutOfRange(f"{label} contains {observed.isoformat()} after {limit.isoformat()}")
+    obs_date = _normalize_date(observed)
+    limit = SAMPLE_END if max_date is None else _normalize_date(max_date)
+    if obs_date > limit:
+        raise OutOfRange(f"{label} contains {obs_date.isoformat()} after {limit.isoformat()}")
 
 
 def _limit(max_date: date | None) -> date:
-    return SAMPLE_END if max_date is None else max_date
+    return SAMPLE_END if max_date is None else _normalize_date(max_date)
+
+
+def _file_identity(path: Path) -> tuple[int, int, int, str] | None:
+    """获取文件实时全量身份指纹（mtime_ns + size + ino + 全文流式 SHA-256），防中间覆写与 mtime 伪造绕过。"""
+    try:
+        st = path.stat()
+        h = hashlib.sha256()
+        with path.open("rb") as fh:
+            while True:
+                chunk = fh.read(65536)
+                if not chunk:
+                    break
+                h.update(chunk)
+        return (int(st.st_mtime_ns), int(st.st_size), int(getattr(st, "st_ino", 0)), h.hexdigest()[:24])
+    except OSError:
+        return None
 
 
 def ensure_parquet_max(path: Path, column: str = "date", max_date: date | None = None) -> None:
@@ -48,9 +77,11 @@ def ensure_parquet_max(path: Path, column: str = "date", max_date: date | None =
     import duckdb
 
     limit = _limit(max_date)
-    reject_holdout(path)
-    key = (str(Path(path).resolve()), limit.isoformat(), column)
-    if key in _CHECKED:
+    resolved = Path(path).resolve()
+    reject_holdout(resolved)
+    ident = _file_identity(resolved)
+    key = ("parquet", str(resolved), limit.isoformat(), column, ident) if ident is not None else None
+    if key is not None and key in _CHECKED:
         return
     connection = duckdb.connect()
     try:
@@ -61,7 +92,8 @@ def ensure_parquet_max(path: Path, column: str = "date", max_date: date | None =
     finally:
         connection.close()
     require_on_or_before(observed, limit, f"{Path(path).name}.{column}")
-    _CHECKED.add(key)
+    if key is not None:
+        _CHECKED.add(key)
 
 
 def ensure_glob_max(glob: str, column: str = "date", max_date: date | None = None) -> None:
@@ -71,8 +103,20 @@ def ensure_glob_max(glob: str, column: str = "date", max_date: date | None = Non
     limit = _limit(max_date)
     if "holdout" in glob.replace("\\", "/").lower():
         raise OutOfRange(f"loader cannot open holdout: {glob}")
-    key = (glob, limit.isoformat(), column)
-    if key in _CHECKED:
+
+    matched_paths = sorted(Path(p).resolve() for p in glob_mod.glob(glob, recursive=True))
+    file_sigs: list[tuple[str, tuple[int, int, int, str]]] = []
+    cacheable = bool(matched_paths)
+    for mp in matched_paths:
+        reject_holdout(mp)
+        ident = _file_identity(mp)
+        if ident is None:
+            cacheable = False
+        else:
+            file_sigs.append((str(mp), ident))
+
+    key = ("glob", glob, limit.isoformat(), column, tuple(file_sigs)) if cacheable else None
+    if key is not None and key in _CHECKED:
         return
     connection = duckdb.connect()
     try:
@@ -83,16 +127,19 @@ def ensure_glob_max(glob: str, column: str = "date", max_date: date | None = Non
     finally:
         connection.close()
     require_on_or_before(observed, limit, f"{glob}.{column}")
-    _CHECKED.add(key)
+    if key is not None:
+        _CHECKED.add(key)
 
 
 def ensure_csv_dates(path: Path, columns: tuple[str, ...], max_date: date | None = None) -> None:
     """Raise when a named CSV column contains a date past the ceiling."""
     limit = _limit(max_date)
-    reject_holdout(path)
+    resolved = Path(path).resolve()
+    reject_holdout(resolved)
     label = ",".join(columns)
-    key = (str(Path(path).resolve()), limit.isoformat(), label)
-    if key in _CHECKED:
+    ident = _file_identity(resolved)
+    key = ("csv", str(resolved), limit.isoformat(), label, ident) if ident is not None else None
+    if key is not None and key in _CHECKED:
         return
     latest = None
     with Path(path).open(encoding="utf-8", newline="") as handle:
@@ -108,7 +155,8 @@ def ensure_csv_dates(path: Path, columns: tuple[str, ...], max_date: date | None
                 if latest is None or day > latest:
                     latest = day
     require_on_or_before(latest, limit, Path(path).name)
-    _CHECKED.add(key)
+    if key is not None:
+        _CHECKED.add(key)
 
 
 def assert_payload_dates(payload: dict, max_date: date | None = None) -> None:

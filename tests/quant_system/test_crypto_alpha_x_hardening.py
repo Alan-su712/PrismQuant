@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -666,4 +667,1202 @@ def test_alpha_x_two_stage_breakeven_3h_cooldown_and_strict_attribution(tmp_path
     assert "均衡" not in notes_joined
     assert "盈亏比偏低" in notes_joined
     assert "回撤偏大" in notes_joined
+
+
+def test_fix6_unified_leverage_gate_30x_redline_and_tradfi_guard_authority(tmp_path: Path) -> None:
+    """FIX-6: 30x 硬上限无论 sandbox=True/False 必拦；guard 批准结果是唯一权威，固定 30x TradFi(正常<=10x/非正常<=3x)实际杠杆与 FSM 仓位/数量/保证金严格一致；Adaptive 上限不受破坏。"""
+    from quant_system.crypto_derivs.futures_risk_guard import CryptoLiveGate, FuturesRiskGuard
+    from quant_system.prism_core.alpha_x import crypto_runner
+    from quant_system.prism_core.alpha_x.crypto_runner import compute_adaptive_isolated_leverage
+    from quant_system.venues.perps.base import ExchangeProfile, OrderBookImbalance
+
+    guard = FuturesRiskGuard()
+    ks_p = tmp_path / "KS_FIX6"
+    regular_et = datetime(2026, 12, 2, 16, 0, tzinfo=timezone.utc)  # Wed 11:00 ET (美股正常时段)
+    offhours_et = datetime(2026, 12, 5, 12, 0, tzinfo=timezone.utc)  # Sat 07:00 ET (美股非正常时段)
+
+    # 1) sandbox=True 下 requested_leverage = 31 / 50 / 125 对 BTCUSDT 和 DOGEUSDT 全部拒绝！
+    for sym in ("BTCUSDT", "DOGEUSDT"):
+        for bad_lev in (31, 50, 125):
+            chk = guard.evaluate_entry(
+                symbol=sym,
+                side="LONG",
+                entry_price=100.0,
+                stop_price=99.4,
+                requested_leverage=bad_lev,
+                margin_mode="ISOLATED",
+                equity_usd=10_000.0,
+                available_balance_usd=10_000.0,
+                allow_high_leverage_sandbox=True,
+                kill_switch_path=ks_p,
+                now=regular_et,
+            )
+            assert chk.approved is False, f"{sym} {bad_lev}x 必须被拒绝"
+            assert "HARD_MAX_LEVERAGE_30X" in chk.triggered_locks
+
+            gate = CryptoLiveGate.check(
+                kill_switch_path=ks_p,
+                requested_capital_usd=50.0,
+                live_capital_cap_usd=100.0,
+                requested_leverage=bad_lev,
+                allow_high_leverage_sandbox=True,
+                margin_mode="ISOLATED",
+                min_paper_trades=0,
+            )
+            assert gate["passed"] is False
+            assert gate["max_allowed_leverage"] == 30
+
+    # 合法 30x 在 sandbox=True 下仍可评估（且受 2.2x 强平安全垫约束），非 sandbox 下自动降档 <=10x
+    chk_30_sb = guard.evaluate_entry(
+        symbol="BTCUSDT",
+        side="LONG",
+        entry_price=100_000.0,
+        stop_price=99_200.0,
+        requested_leverage=30,
+        margin_mode="ISOLATED",
+        equity_usd=10_000.0,
+        available_balance_usd=10_000.0,
+        allow_high_leverage_sandbox=True,
+        kill_switch_path=ks_p,
+        now=regular_et,
+    )
+    assert chk_30_sb.approved is True and chk_30_sb.effective_leverage <= 30
+
+    # 2) 固定模式 30x TradFi (NVDAUSDT): 正常时段实际杠杆 <=10x，非正常时段 <=3x，且 FSM 仓位/数量/保证金与实际下发完全一致
+    class _TradFiLiveAdapter:
+        def __init__(self) -> None:
+            self._b15 = _make_bars("NVDAUSDT", n=64, start=140.0, step=0.35, minutes=15, spike=True)
+            self._b1h = _make_bars("NVDAUSDT", n=64, start=130.0, step=0.6, minutes=60)
+            self._b4h = _make_bars("NVDAUSDT", n=48, start=120.0, step=1.0, minutes=240)
+            self.mark = float(self._b15[-1].close)
+            self.profile = ExchangeProfile(
+                venue_id="binance", display_name="Binance", display_name_zh="币安", domain="crypto",
+                perp_api_label="FAPI", supports_perpetuals=True, supports_tradfi_perps=True,
+                supports_options=True, supports_alpha_pool=True, supports_funding_arb=True,
+                maker_fee_bps=2.0, taker_fee_bps=5.0,
+            )
+            self.entry_calls: list[dict[str, Any]] = []
+
+        def has_credentials(self) -> bool:
+            return True
+
+        def exchange_info(self) -> dict[str, Any]:
+            return {"symbols": {"NVDAUSDT": {"min_notional": 5.0, "underlying_type": "EQUITY"}}}
+
+        def premium_index(self, symbol: str | None = None) -> dict[str, Any]:
+            return {"NVDAUSDT": {"mark_price": self.mark, "last_funding_pct": 0.01, "annualized_funding_pct": 10.95}}
+
+        def ticker_24hr(self, symbol: str | None = None) -> dict[str, Any]:
+            return {"NVDAUSDT": {"last_price": self.mark, "quote_volume_usd": 500_000_000.0}}
+
+        def open_interest_change(self, symbol: str, *, period: str = "15m", limit: int = 8) -> dict[str, Any]:
+            return {"oi_change_pct": 1.8, "open_interest_usd": 30_000_000.0}
+
+        def taker_long_short_ratio(self, symbol: str, *, period: str = "15m", limit: int = 4) -> dict[str, Any]:
+            return {"window_ratio": 1.25}
+
+        def orderbook_imbalance(self, symbol: str, *, depth: int = 20) -> OrderBookImbalance:
+            return OrderBookImbalance("NVDAUSDT", self.mark - 0.02, self.mark + 0.02, 2.0, 200_000.0, 110_000.0, 0.25)
+
+        def klines(self, symbol: str, *, interval: str = "1h", limit: int = 120, closed_only: bool = True) -> list[Any]:
+            return (self._b15 if interval == "15m" else self._b1h if interval == "1h" else self._b4h)[-limit:]
+
+        def options_iv_summary(self, underlying: str = "BTCUSDT") -> None:
+            return None
+
+        def alpha_hot_tokens(self, limit: int = 15) -> list[dict[str, Any]]:
+            return []
+
+        def account_summary(self) -> dict[str, Any]:
+            return {"status": "ready", "configured": True, "wallet_balance_usd": 5_000.0, "margin_balance_usd": 5_000.0, "available_balance_usd": 5_000.0, "positions": []}
+
+        def list_open_orders(self, symbol: str | None = None) -> list[dict[str, Any]]:
+            return []
+
+        def cancel_open_entry_order(self, symbol: str, *, order_id: str | None = None, client_order_id: str | None = None) -> dict[str, Any]:
+            return {"symbol": symbol, "order_id": str(order_id or ""), "status": "CANCELED"}
+
+        def get_entry_order_status(self, symbol: str, *, order_id: str | None = None, client_order_id: str | None = None) -> dict[str, Any]:
+            return {"found": False, "terminal": True, "status": "NOT_FOUND"}
+
+        def place_maker_protected_entry(self, **kwargs: Any) -> dict[str, Any]:
+            self.entry_calls.append(kwargs)
+            return {"orderId": "tf-1", **kwargs}
+
+        def flatten_position(self, symbol: str) -> dict[str, Any]:
+            return {"symbol": symbol, "closed": []}
+
+    def _make_bars(sym: str, *, n: int, start: float, step: float, minutes: int, spike: bool = False) -> list[Any]:
+        from quant_system.data.bars import Bar
+        t0 = datetime(2026, 12, 1, 0, 0, tzinfo=timezone.utc)
+        out = []
+        px = start
+        for i in range(n):
+            o = px
+            c = px + step * (1.2 if i % 4 else -0.25)
+            out.append(Bar(symbol=sym, timestamp=t0 + timedelta(minutes=i * minutes), open=round(o, 4), high=round(max(o, c) + step * 0.4, 4), low=round(min(o, c) - step * 0.2, 4), close=round(c, 4), volume=1500.0))
+            px = c
+        if spike and out:
+            p = out[-1]
+            out[-1] = Bar(symbol=sym, timestamp=p.timestamp, open=p.open, high=round(p.close + 2.5, 4), low=round(p.close - 0.1, 4), close=round(p.close + 2.2, 4), volume=5000.0)
+        return out
+
+    cfg_tf = tmp_path / "rt_tf.json"
+    save_runtime_config(
+        UserRuntimeConfig(
+            venue="binance",
+            execution_mode="live",
+            live_auto_trade_enabled=True,
+            dry_run_orders=False,
+            crypto_exec_mode="usdm_futures",
+            crypto_strategy_mode="alpha_x",
+            crypto_trade_scope="tradfi_perps",
+            crypto_leverage_mode="fixed",
+            futures_leverage=30,
+            futures_allow_high_leverage_sandbox=True,
+            futures_live_capital_cap_usd=2_000.0,
+            crypto_paper_capital_usd=2_000.0,
+            crypto_ws_fast_mode=False,
+        ),
+        cfg_tf,
+    )
+
+    # 2a) 美股正常交易时段：固定请求 30x NVDAUSDT -> 实际下发与 FSM 均 <= 10x 且保证金/名义额完全一致
+    ad_reg = _TradFiLiveAdapter()
+    res_reg = crypto_runner.run_alpha_x_cycle(
+        venue_id="binance",
+        symbols=["NVDAUSDT"],
+        trade_scope="tradfi_perps",
+        leverage_mode="fixed",
+        leverage_override=30,
+        allow_live_execution=True,
+        runtime_config_path=cfg_tf,
+        secrets_path=tmp_path / "sec_tf.json",
+        kill_switch_path=ks_p,
+        adapter=ad_reg,
+        state_path=tmp_path / "tf_reg_state.json",
+        attribution_path=tmp_path / "tf_reg_attr.json",
+        now=regular_et,
+    )
+    assert res_reg["execution_mode"] == "live"
+    assert len(ad_reg.entry_calls) == 1
+    sent_reg = ad_reg.entry_calls[0]
+    fsm_pos_reg = res_reg["state"]["positions"]["NVDAUSDT"]
+    assert 1 <= int(sent_reg["leverage"]) <= 10
+    assert int(sent_reg["leverage"]) == int(fsm_pos_reg["leverage"])
+    assert abs(float(sent_reg["quantity"]) - float(fsm_pos_reg["quantity"])) <= 1e-6
+    assert abs(float(fsm_pos_reg["isolated_margin_usd"]) - float(fsm_pos_reg["notional_usd"]) / int(fsm_pos_reg["leverage"])) <= 0.05
+
+    # 2b) 美股非正常交易时段（周末）：固定请求 30x NVDAUSDT -> 实际下发与 FSM 均 <= 3x 且一致
+    ad_off = _TradFiLiveAdapter()
+    res_off = crypto_runner.run_alpha_x_cycle(
+        venue_id="binance",
+        symbols=["NVDAUSDT"],
+        trade_scope="tradfi_perps",
+        leverage_mode="fixed",
+        leverage_override=30,
+        allow_live_execution=True,
+        runtime_config_path=cfg_tf,
+        secrets_path=tmp_path / "sec_tf.json",
+        kill_switch_path=ks_p,
+        adapter=ad_off,
+        state_path=tmp_path / "tf_off_state.json",
+        attribution_path=tmp_path / "tf_off_attr.json",
+        now=offhours_et,
+    )
+    assert res_off["execution_mode"] == "live"
+    assert len(ad_off.entry_calls) == 1
+    sent_off = ad_off.entry_calls[0]
+    fsm_pos_off = res_off["state"]["positions"]["NVDAUSDT"]
+    assert 1 <= int(sent_off["leverage"]) <= 3
+    assert int(sent_off["leverage"]) == int(fsm_pos_off["leverage"])
+    assert abs(float(sent_off["quantity"]) - float(fsm_pos_off["quantity"])) <= 1e-6
+    assert abs(float(fsm_pos_off["isolated_margin_usd"]) - float(fsm_pos_off["notional_usd"]) / int(fsm_pos_off["leverage"])) <= 0.05
+
+    # 3) 验证 reconcile_position_to_guard 契约：guard_quantity=0 拒绝、杠杆只降不升、leverage_override=0 拒绝
+    fsm_edge = ConvexityExecutionFSM("binance", state_path=tmp_path / "edge_fsm.json", initial_capital_usd=10_000.0)
+    r_zero_lev = fsm_edge.try_open_from_signal(
+        _make_signal("BTCUSDT", "LONG", entry=60_000.0, stop=59_000.0, tp=63_000.0, leverage=5),
+        leverage_override=0,
+        now=regular_et,
+    )
+    assert r_zero_lev["ok"] is False
+    r_open = fsm_edge.try_open_from_signal(
+        _make_signal("BTCUSDT", "LONG", entry=60_000.0, stop=59_000.0, tp=63_000.0, leverage=6),
+        leverage_override=6,
+        now=regular_et,
+    )
+    assert r_open["ok"] is True
+    assert fsm_edge.reconcile_position_to_guard("BTCUSDT", effective_leverage=6, guard_quantity=0.0)["ok"] is False
+    rec_no_raise = fsm_edge.reconcile_position_to_guard("BTCUSDT", effective_leverage=10, guard_quantity=0.5)
+    assert rec_no_raise["ok"] is True
+    assert rec_no_raise["position"]["leverage"] == 6  # 绝不反抬杠杆
+
+    # 4) 验证 Falsy-Zero (equity_usd=0.0) 不绕过风控、脏峰值 (<initial_capital_usd) 仍触发 5% 熔断，以及 FSM 与 guard 杠杆/数量冲突时 guard 为唯一权威
+    st_zero = tmp_path / "zero_eq.json"
+    st_zero.write_text(
+        json.dumps(
+            {
+                "schema_version": 2,
+                "venue": "binance",
+                "initial_capital_usd": 100.0,
+                "wallet_balance_usd": 0.0,
+                "available_balance_usd": 0.0,
+                "equity_usd": 0.0,
+                "peak_equity_usd": 100.0,
+                "positions": {},
+                "closed_trades": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    ad_zero = _TradFiLiveAdapter()
+    res_zero = crypto_runner.run_alpha_x_cycle(
+        venue_id="binance",
+        symbols=["NVDAUSDT"],
+        trade_scope="tradfi_perps",
+        leverage_mode="fixed",
+        leverage_override=10,
+        allow_live_execution=True,
+        runtime_config_path=cfg_tf,
+        secrets_path=tmp_path / "sec_tf.json",
+        kill_switch_path=ks_p,
+        adapter=ad_zero,
+        state_path=st_zero,
+        attribution_path=tmp_path / "zero_attr.json",
+        now=regular_et,
+    )
+    assert ad_zero.entry_calls == []
+    assert res_zero["opened"] == []
+
+    # 5) Adaptive 模式正常上限不受破坏
+    assert 20 <= compute_adaptive_isolated_leverage(base_recommended=15, atr_15m_pct=0.25, conviction=90.0, risk_profile="micro_challenge", allow_high_leverage_sandbox=True, is_tradfi_perp=False) <= 30
+    assert compute_adaptive_isolated_leverage(base_recommended=10, atr_15m_pct=0.25, conviction=90.0, risk_profile="standard", allow_high_leverage_sandbox=False, is_tradfi_perp=False) <= 5
+    assert compute_adaptive_isolated_leverage(base_recommended=15, atr_15m_pct=0.35, conviction=88.0, risk_profile="micro_challenge", allow_high_leverage_sandbox=True, is_tradfi_perp=True) <= 10
+
+
+def test_p0_5_binance_protected_entry_safe_rollback_preserves_existing_and_opposite_positions() -> None:
+    """P0-5: Binance STOP_MARKET 失败回滚必须按基线增量且上限 <= qty_f，绝不误平既有 2.0 BTC 或对反向仓发 -2022，且 NOT_FOUND 必 fail-closed。"""
+    import urllib.parse
+
+    from quant_system.broker.base import BrokerError
+    from quant_system.venues.perps.binance_perp import BinanceFuturesClient
+
+    # 场景 1: 已有 +2.0 BTC 多仓，新下 0.1 BTC LIMIT 未成交且 STOP_MARKET 失败 -> 绝不发 MARKET 平仓单
+    s1_market_orders: list[dict[str, list[str]]] = []
+
+    def _tr_existing_unfilled(method: str, url: str, _h: dict, _b: bytes | None, _t: float) -> Any:
+        p = urllib.parse.urlparse(url)
+        qs = urllib.parse.parse_qs(p.query)
+        if p.path in ("/fapi/v1/marginType", "/fapi/v1/leverage"):
+            return {"code": 200, "msg": "ok"}
+        if method == "GET" and p.path == "/fapi/v2/positionRisk":
+            return [{"symbol": "BTCUSDT", "positionAmt": "2.000"}]
+        if method == "POST" and p.path == "/fapi/v1/order":
+            otype = (qs.get("type") or [""])[0]
+            if otype == "STOP_MARKET":
+                raise BrokerError("rejected", "-2021 stop failed")
+            if otype == "MARKET":
+                s1_market_orders.append(qs)
+            return {"orderId": 1001, "status": "NEW", "executedQty": "0.000"}
+        if method == "DELETE" and p.path == "/fapi/v1/order":
+            return {"orderId": 1001, "status": "CANCELED", "executedQty": "0.000"}
+        return {}
+
+    cli1 = BinanceFuturesClient(api_key="k", api_secret="s", transport=_tr_existing_unfilled)
+    cli1._meta_cache["BTCUSDT"] = {"step_size": 0.001, "tick_size": 0.1}
+    with pytest.raises(BrokerError) as err1:
+        cli1.place_protected_entry(
+            symbol="BTCUSDT",
+            side="BUY",
+            quantity=0.1,
+            leverage=5,
+            stop_price=58000.0,
+            limit_price=60000.0,
+            order_type="LIMIT",
+            post_only=True,
+        )
+    assert err1.value.category == "rejected"
+    assert s1_market_orders == []
+
+    # 场景 2: 已有 +2.0 BTC 多仓，新下 0.1 BTC LIMIT 部分成交 0.04（positionAmt 2.0 -> 2.04）-> 仅回滚 0.04，保护原 2.0 BTC
+    s2_market_orders: list[dict[str, list[str]]] = []
+    s2_risk_reads = {"n": 0}
+
+    def _tr_existing_partial(method: str, url: str, _h: dict, _b: bytes | None, _t: float) -> Any:
+        p = urllib.parse.urlparse(url)
+        qs = urllib.parse.parse_qs(p.query)
+        if p.path in ("/fapi/v1/marginType", "/fapi/v1/leverage"):
+            return {"code": 200, "msg": "ok"}
+        if method == "GET" and p.path == "/fapi/v2/positionRisk":
+            s2_risk_reads["n"] += 1
+            amt = "2.000" if s2_risk_reads["n"] == 1 else "2.040"
+            return [{"symbol": "BTCUSDT", "positionAmt": amt}]
+        if method == "POST" and p.path == "/fapi/v1/order":
+            otype = (qs.get("type") or [""])[0]
+            if otype == "STOP_MARKET":
+                raise BrokerError("rejected", "-2021 stop failed")
+            if otype == "MARKET":
+                s2_market_orders.append(qs)
+            return {"orderId": 1002, "status": "PARTIALLY_FILLED", "executedQty": "0.040"}
+        if method == "DELETE" and p.path == "/fapi/v1/order":
+            return {"orderId": 1002, "status": "CANCELED", "filled_quantity": 0.04}
+        return {}
+
+    cli2 = BinanceFuturesClient(api_key="k", api_secret="s", transport=_tr_existing_partial)
+    cli2._meta_cache["BTCUSDT"] = {"step_size": 0.001, "tick_size": 0.1}
+    with pytest.raises(BrokerError) as err2:
+        cli2.place_protected_entry(
+            symbol="BTCUSDT",
+            side="BUY",
+            quantity=0.1,
+            leverage=5,
+            stop_price=58000.0,
+            limit_price=60000.0,
+            order_type="LIMIT",
+            post_only=True,
+        )
+    assert err2.value.category == "rejected"
+    assert len(s2_market_orders) == 1
+    assert float(s2_market_orders[0]["quantity"][0]) == pytest.approx(0.04)
+    assert s2_market_orders[0]["side"][0] == "SELL"
+
+    # 场景 3: 已有 -2.0 BTC 反向空仓，新下 0.1 BTC BUY LIMIT 未成交且 STOP_MARKET 失败 -> 绝不发 SELL reduceOnly 触发 -2022
+    s3_market_orders: list[dict[str, list[str]]] = []
+
+    def _tr_opposite_pos(method: str, url: str, _h: dict, _b: bytes | None, _t: float) -> Any:
+        p = urllib.parse.urlparse(url)
+        qs = urllib.parse.parse_qs(p.query)
+        if p.path in ("/fapi/v1/marginType", "/fapi/v1/leverage"):
+            return {"code": 200, "msg": "ok"}
+        if method == "GET" and p.path == "/fapi/v2/positionRisk":
+            return [{"symbol": "BTCUSDT", "positionAmt": "-2.000"}]
+        if method == "POST" and p.path == "/fapi/v1/order":
+            otype = (qs.get("type") or [""])[0]
+            if otype == "STOP_MARKET":
+                raise BrokerError("rejected", "-2021 stop failed")
+            if otype == "MARKET":
+                s3_market_orders.append(qs)
+                raise BrokerError("rejected", "-2022 ReduceOnly Order is rejected")
+            return {"orderId": 1003, "status": "NEW", "executedQty": "0.000"}
+        if method == "DELETE" and p.path == "/fapi/v1/order":
+            return {"orderId": 1003, "status": "CANCELED", "executedQty": "0.000"}
+        return {}
+
+    cli3 = BinanceFuturesClient(api_key="k", api_secret="s", transport=_tr_opposite_pos)
+    cli3._meta_cache["BTCUSDT"] = {"step_size": 0.001, "tick_size": 0.1}
+    with pytest.raises(BrokerError) as err3:
+        cli3.place_protected_entry(
+            symbol="BTCUSDT",
+            side="BUY",
+            quantity=0.1,
+            leverage=5,
+            stop_price=58000.0,
+            limit_price=60000.0,
+            order_type="LIMIT",
+            post_only=True,
+        )
+    assert err3.value.category == "rejected"
+    assert s3_market_orders == []
+
+    # 场景 4: 撤单失败后查单返回 NOT_FOUND (found=False) -> 绝不视为 cancel_confirmed=True，必抛 fatal
+    def _tr_cancel_fail_not_found(method: str, url: str, _h: dict, _b: bytes | None, _t: float) -> Any:
+        p = urllib.parse.urlparse(url)
+        qs = urllib.parse.parse_qs(p.query)
+        if p.path in ("/fapi/v1/marginType", "/fapi/v1/leverage"):
+            return {"code": 200, "msg": "ok"}
+        if method == "GET" and p.path == "/fapi/v2/positionRisk":
+            return [{"symbol": "BTCUSDT", "positionAmt": "0.000"}]
+        if method == "POST" and p.path == "/fapi/v1/order":
+            if (qs.get("type") or [""])[0] == "STOP_MARKET":
+                raise BrokerError("rejected", "-2021 stop failed")
+            return {"orderId": 1004, "status": "NEW", "executedQty": "0.000"}
+        if method == "DELETE" and p.path == "/fapi/v1/order":
+            raise BrokerError("network", "DELETE timed out")
+        if method == "GET" and p.path == "/fapi/v1/order":
+            raise BrokerError("rejected", "Binance Futures 错误 (-2013): Order does not exist.")
+        return {}
+
+    cli4 = BinanceFuturesClient(api_key="k", api_secret="s", transport=_tr_cancel_fail_not_found)
+    cli4._meta_cache["BTCUSDT"] = {"step_size": 0.001, "tick_size": 0.1}
+    with pytest.raises(BrokerError) as err4:
+        cli4.place_protected_entry(
+            symbol="BTCUSDT",
+            side="BUY",
+            quantity=0.1,
+            leverage=5,
+            stop_price=58000.0,
+            limit_price=60000.0,
+            order_type="LIMIT",
+            post_only=True,
+        )
+    assert err4.value.category == "fatal"
+
+    # 场景 5: 杠杆超限报错文案不再自相矛盾（无 "严禁 50x/100x"）
+    with pytest.raises(BrokerError) as err_lev:
+        cli4.ensure_isolated_and_leverage("BTCUSDT", 150)
+    assert "125x" in str(err_lev.value)
+    assert "严禁 50x/100x" not in str(err_lev.value)
+
+
+def test_p0_6_pending_reconcile_positions_skipped_and_reconciled_before_update(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """P0-6: pending_reconcile=True 占位仓位在 update_positions 中绝不产生 CLOSED/PARTIAL_TP；run_alpha_x_cycle 先对账再盯市。"""
+    from quant_system.prism_core.alpha_x import crypto_runner
+
+    st_path = tmp_path / "p06_fsm.json"
+    fsm = ConvexityExecutionFSM(venue_id="binance", state_path=st_path, initial_capital_usd=10_000.0)
+    t0 = datetime(2026, 12, 5, 10, 0, tzinfo=timezone.utc)
+    res_open = fsm.try_open_from_signal(
+        _make_signal("ETHUSDT", "LONG", entry=2000.0, stop=1960.0, tp=2120.0, leverage=5),
+        leverage_override=5,
+        now=t0,
+    )
+    assert res_open["ok"] is True
+    fsm.state["positions"]["ETHUSDT"]["pending_reconcile"] = True
+    fsm.save()
+
+    # 价格跌穿强平价/止损价或暴涨超过 3R 都不得触发平仓或部分止盈
+    evs_crash = fsm.update_positions({"ETHUSDT": 1000.0}, now=t0 + timedelta(minutes=1))
+    evs_moon = fsm.update_positions({"ETHUSDT": 3000.0}, now=t0 + timedelta(minutes=2))
+    assert evs_crash == []
+    assert evs_moon == []
+    assert "ETHUSDT" in fsm.state["positions"]
+    assert fsm.state["closed_trades"] == []
+
+    # 验证 run_alpha_x_cycle 中周期初 pending_live_intents 对账在 fsm.update_positions 之前执行
+    call_order: list[str] = []
+    orig_reconcile = crypto_runner._reconcile_crypto_pending_intent
+    orig_update = ConvexityExecutionFSM.update_positions
+
+    def _spy_reconcile(*args: Any, **kwargs: Any) -> bool:
+        call_order.append("reconcile")
+        return orig_reconcile(*args, **kwargs)
+
+    def _spy_update(self: Any, *args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        call_order.append("update_positions")
+        return orig_update(self, *args, **kwargs)
+
+    monkeypatch.setattr(crypto_runner, "_reconcile_crypto_pending_intent", _spy_reconcile)
+    monkeypatch.setattr(ConvexityExecutionFSM, "update_positions", _spy_update)
+
+    cycle_state = tmp_path / "p06_cycle_state.json"
+    fsm_pre = ConvexityExecutionFSM(venue_id="binance", state_path=cycle_state, initial_capital_usd=500.0)
+    fsm_pre.state["positions"]["BTCUSDT"] = {
+        "symbol": "BTCUSDT",
+        "side": "LONG",
+        "entry_price": 70000.0,
+        "mark_price": 70000.0,
+        "quantity": 0.01,
+        "isolated_margin_usd": 140.0,
+        "initial_stop_price": 69000.0,
+        "server_stop_price": 69000.0,
+        "take_profit_price": 73000.0,
+        "liquidation_price": 60000.0,
+        "r_unit_price": 1000.0,
+        "pending_reconcile": True,
+    }
+    fsm_pre.state["pending_live_intents"]["BTCUSDT"] = {
+        "symbol": "BTCUSDT",
+        "client_order_id": "AXBNPENDING1",
+        "status": "UNKNOWN",
+        "side": "LONG",
+        "venue": "binance",
+        "quantity": 0.01,
+        "baseline_position_known": True,
+        "baseline_position_long": 0.0,
+        "baseline_position_short": 0.0,
+    }
+    fsm_pre.save()
+
+    class _PendingCycleAdapter(_FakeOmniAdapter):
+        def __init__(self) -> None:
+            super().__init__()
+            self.flatten_calls: list[str] = []
+
+        def has_credentials(self) -> bool:
+            return True
+
+        def account_summary(self) -> dict[str, Any]:
+            return {"status": "ready", "margin_balance_usd": 500.0, "wallet_balance_usd": 500.0, "positions": []}
+
+        def list_open_orders(self, symbol: str | None = None) -> list[dict[str, Any]]:
+            return []
+
+        def cancel_open_entry_order(self, symbol: str, **kw: Any) -> dict[str, Any]:
+            return {"status": "NOT_FOUND", "already_gone": True}
+
+        def get_entry_order_status(self, symbol: str, **kw: Any) -> dict[str, Any]:
+            return {"found": False, "terminal": False, "status": "NOT_FOUND"}
+
+        def flatten_position(self, symbol: str) -> dict[str, Any]:
+            self.flatten_calls.append(symbol)
+            return {"symbol": symbol}
+
+    cfg_p = tmp_path / "p06_cfg.json"
+    save_runtime_config(
+        UserRuntimeConfig(
+            venue="binance",
+            execution_mode="live",
+            live_auto_trade_enabled=True,
+            dry_run_orders=False,
+            crypto_exec_mode="usdm_futures",
+            crypto_strategy_mode="alpha_x",
+            futures_leverage=5,
+            futures_live_capital_cap_usd=500.0,
+            crypto_ws_fast_mode=False,
+        ),
+        cfg_p,
+    )
+    ad = _PendingCycleAdapter()
+    run_alpha_x_cycle(
+        venue_id="binance",
+        symbols=["BTCUSDT"],
+        allow_live_execution=True,
+        runtime_config_path=cfg_p,
+        secrets_path=tmp_path / "p06_sec.json",
+        kill_switch_path=tmp_path / "p06_ks",
+        adapter=ad,
+        state_path=cycle_state,
+        attribution_path=tmp_path / "p06_attr.json",
+        now=t0,
+    )
+    assert call_order[:2] == ["reconcile", "update_positions"]
+    assert ad.flatten_calls == []
+
+
+def test_p1_11_base_terminal_statuses_and_strict_order_not_found_matching() -> None:
+    """P1-11: PERP_TERMINAL_ORDER_STATUSES 含 PARTIALLYFILLEDCANCELED/MMP_CANCELED；is_order_not_found_error 不误匹配时间戳或单号。"""
+    from quant_system.venues.perps.base import (
+        PERP_TERMINAL_ORDER_STATUSES,
+        is_order_not_found_error,
+    )
+
+    assert "PARTIALLYFILLEDCANCELED" in PERP_TERMINAL_ORDER_STATUSES
+    assert "MMP_CANCELED" in PERP_TERMINAL_ORDER_STATUSES
+
+    for positive in (
+        "Binance Futures 错误 (-2011): Unknown order sent.",
+        "Binance Futures 错误 (-2013): Order does not exist.",
+        "Bybit V5 错误 (110001): order not exists",
+        "OKX V5 错误 (51400): Cancellation failed",
+        "OKX 子单拒单 (51603): Order does not exist",
+        "Bitget Mix V2 API 错误 (43001): not exist",
+        '{"code":"40768","msg":"fail"}',
+        "51401: cancelled",
+    ):
+        assert is_order_not_found_error(positive) is True, f"should match: {positive}"
+
+    for false_positive in (
+        "network timeout on orderId=51400",
+        "timestamp=1765140012345 connection reset",
+        "price=51400.5 rejected by risk",
+        "GP-2013 portfolio timeout",
+        "clientOrderId=AX43001 gateway 502",
+        "order 110001 read timed out",
+    ):
+        assert is_order_not_found_error(false_positive) is False, f"must NOT match: {false_positive}"
+
+
+def test_p1_12_cid_continuity_r1_reconcile_unique_close_cid_exact_symbol_and_lazy_reduce() -> None:
+    """P1-12: Binance -5022 <=36 _R1 确定性重试、对账查 _R1 + 唯一归因 close_cid、精确 symbol 过滤与三所 reduce_position 懒加载。"""
+    import urllib.parse
+    from types import SimpleNamespace
+
+    from quant_system.broker.base import BrokerError
+    from quant_system.prism_core.alpha_x.crypto_runner import (
+        _crypto_position_sides,
+        _fetch_live_open_orders,
+        _reconcile_crypto_pending_intent,
+    )
+    from quant_system.venues.perps.binance_perp import BinanceFuturesClient
+    from quant_system.venues.perps.bybit_perp import BybitOmniAdapter
+    from quant_system.venues.perps.okx_perp import OKXOmniAdapter
+
+    # 1) Binance -5022 重试 cid 严格 <= 36 且以 _R1 结尾
+    sent_cids: list[str] = []
+
+    def _bn_5022_tr(method: str, url: str, _h: dict, _b: bytes | None, _t: float) -> Any:
+        p = urllib.parse.urlparse(url)
+        qs = urllib.parse.parse_qs(p.query)
+        if p.path in ("/fapi/v1/marginType", "/fapi/v1/leverage"):
+            return {"code": 200}
+        if method == "GET" and p.path == "/fapi/v2/positionRisk":
+            return [{"symbol": "BTCUSDT", "positionAmt": "0"}]
+        if method == "POST" and p.path == "/fapi/v1/order":
+            otype = (qs.get("type") or [""])[0]
+            if otype == "LIMIT":
+                cid_now = (qs.get("newClientOrderId") or [""])[0]
+                sent_cids.append(cid_now)
+                if len(sent_cids) == 1:
+                    raise BrokerError("rejected", "-5022 Due to the order could not be executed as maker, the Post Only order will be rejected.")
+                return {"orderId": 77, "status": "NEW"}
+            return {"orderId": 78, "status": "NEW"}
+        return {}
+
+    bn = BinanceFuturesClient(api_key="k", api_secret="s", transport=_bn_5022_tr)
+    bn._meta_cache["BTCUSDT"] = {"step_size": 0.001, "tick_size": 0.1}
+    long_cid = "A" * 36
+    ack = bn.place_protected_entry(
+        symbol="BTCUSDT",
+        side="BUY",
+        quantity=0.01,
+        leverage=5,
+        stop_price=58000.0,
+        limit_price=60000.0,
+        order_type="LIMIT",
+        post_only=True,
+        client_order_id=long_cid,
+    )
+    assert len(sent_cids) == 2
+    assert sent_cids[1] == f"{long_cid[:33]}_R1"
+    assert len(sent_cids[1]) == 36
+    assert ack["client_order_id"] == sent_cids[1]
+
+    # 2) _fetch_live_open_orders 精确匹配 PEPEUSDT，绝不把 1000PEPEUSDT 混入
+    class _FakeOpenEx:
+        def list_open_orders(self, symbol: str | None = None) -> list[dict[str, Any]]:
+            return [
+                {"symbol": "PEPEUSDT", "order_id": "1", "client_order_id": "C1", "status": "NEW"},
+                {"symbol": "1000PEPEUSDT", "order_id": "2", "client_order_id": "C2", "status": "NEW"},
+                {"symbol": "PEPE-USDT-SWAP", "order_id": "3", "client_order_id": "C3", "status": "NEW"},
+            ]
+
+    ok_o, items_o, _ = _fetch_live_open_orders(_FakeOpenEx(), symbol="PEPEUSDT")
+    assert ok_o is True
+    assert [x["order_id"] for x in items_o] == ["1", "3"]
+
+    # 3) _crypto_position_sides 支持 quantity / qty / size / positionAmt
+    assert _crypto_position_sides({"positions": [{"symbol": "SOLUSDT", "qty": 2.5, "side": "LONG"}]}, "SOLUSDT") == {
+        "LONG": 2.5,
+        "SHORT": 0.0,
+    }
+    assert _crypto_position_sides({"positions": [{"symbol": "SOLUSDT", "positionAmt": "-3.5"}]}, "SOLUSDT") == {
+        "LONG": 0.0,
+        "SHORT": 3.5,
+    }
+
+    # 4) _reconcile_crypto_pending_intent 检查 _R1 重试 cid，且二次归因减仓生成唯一规范化 close_cid
+    class _MiniFSM:
+        def __init__(self) -> None:
+            self.state: dict[str, Any] = {"positions": {}, "pending_live_intents": {}, "wallet_balance_usd": 100.0}
+
+        def save(self) -> None:
+            pass
+
+    reduce_cids: list[str] = []
+    pos_state = {"qty": 1.0}
+
+    class _R1ReconcileAdapter:
+        def get_entry_order_status(self, symbol: str, **kw: Any) -> dict[str, Any]:
+            cid_q = kw.get("client_order_id") or ""
+            if cid_q.endswith("_R1"):
+                return {"found": True, "order_id": "R1-OID", "client_order_id": cid_q, "status": "FILLED", "filled_quantity": 1.0}
+            return {"found": False, "terminal": False, "status": "NOT_FOUND"}
+
+        def list_open_orders(self, symbol: str | None = None) -> list[dict[str, Any]]:
+            return []
+
+        def account_summary(self) -> dict[str, Any]:
+            return {"status": "ready", "positions": [{"symbol": "SOLUSDT", "side": "LONG", "qty": pos_state["qty"]}]}
+
+        def reduce_position(self, symbol: str, side: str, quantity: float, *, client_order_id: str | None = None) -> dict[str, Any]:
+            reduce_cids.append(str(client_order_id or ""))
+            # 第 1 次只减一半，第 2 次减完
+            pos_state["qty"] = 0.5 if len(reduce_cids) == 1 else 0.0
+            return {"ok": True}
+
+    fsm_r1 = _MiniFSM()
+    intent_r1 = {
+        "symbol": "SOLUSDT",
+        "client_order_id": "AXBN123456789012345678901234",
+        "status": "UNKNOWN",
+        "side": "LONG",
+        "venue": "binance",
+        "quantity": 1.0,
+        "baseline_position_known": True,
+        "baseline_position_long": 0.0,
+        "baseline_position_short": 0.0,
+    }
+    fsm_r1.state["pending_live_intents"]["SOLUSDT"] = intent_r1
+    ad_r1 = _R1ReconcileAdapter()
+    ok1 = _reconcile_crypto_pending_intent(
+        ad_r1, fsm_r1, "SOLUSDT", intent_r1, rt_cfg=SimpleNamespace(), live_executions=[], live_errors=[], step_events=[]
+    )
+    assert ok1 is False  # 第 1 次减仓后还剩 0.5，继续保留未决
+    ok2 = _reconcile_crypto_pending_intent(
+        ad_r1, fsm_r1, "SOLUSDT", intent_r1, rt_cfg=SimpleNamespace(), live_executions=[], live_errors=[], step_events=[]
+    )
+    assert ok2 is True
+    assert len(reduce_cids) == 2
+    assert reduce_cids[0] != reduce_cids[1]
+    assert all(c.isalnum() and len(c) <= 28 for c in reduce_cids)
+
+    # 5) Binance / Bybit / OKX reduce_position 规范化非法/超长 client_order_id，并在非 custom_transport 下懒加载 exchange_info
+    bn_red_qs: list[dict[str, list[str]]] = []
+
+    def _bn_red_tr(method: str, url: str, _h: dict, _b: bytes | None, _t: float) -> Any:
+        p = urllib.parse.urlparse(url)
+        if p.path == "/fapi/v1/exchangeInfo":
+            return {"symbols": [{"symbol": "SOLUSDT", "status": "TRADING", "filters": [{"filterType": "LOT_SIZE", "stepSize": "0.1"}]}]}
+        if p.path == "/fapi/v1/order":
+            bn_red_qs.append(urllib.parse.parse_qs(p.query))
+            return {"orderId": 1}
+        return {}
+
+    bn2 = BinanceFuturesClient(api_key="k", api_secret="s", transport=_bn_red_tr)
+    bn2._has_custom_transport = False
+    bn2.reduce_position("SOLUSDT", "LONG", 0.57, client_order_id="bad cid!@" + "x" * 40)
+    assert bn_red_qs[0]["quantity"][0] == "0.5"
+    assert len(bn_red_qs[0]["newClientOrderId"][0]) <= 36
+
+    by_bodies: list[dict[str, Any]] = []
+
+    def _by_red_tr(method: str, url: str, _h: dict, body: bytes | None, _t: float) -> Any:
+        p = urllib.parse.urlparse(url)
+        if p.path == "/v5/market/instruments-info":
+            return {"retCode": 0, "result": {"list": [{"symbol": "SOLUSDT", "status": "Trading", "lotSizeFilter": {"qtyStep": "0.1"}}]}}
+        if body:
+            by_bodies.append(json.loads(body.decode("utf-8")))
+        return {"retCode": 0, "result": {"orderId": "by1"}}
+
+    by2 = BybitOmniAdapter(api_key="k", api_secret="s", transport=_by_red_tr)
+    by2._has_custom_transport = False
+    by2.reduce_position("SOLUSDT", "LONG", 0.57, client_order_id="bad cid!@" + "y" * 40)
+    assert by_bodies[0]["qty"] == "0.5"
+    assert len(by_bodies[0]["orderLinkId"]) <= 36
+
+    ok_bodies: list[dict[str, Any]] = []
+
+    def _ok_red_tr(method: str, url: str, _h: dict, body: bytes | None, _t: float) -> Any:
+        p = urllib.parse.urlparse(url)
+        if p.path == "/api/v5/public/instruments":
+            return {"code": "0", "data": [{"instId": "BTC-USDT-SWAP", "state": "live", "ctVal": "0.01", "lotSz": "1"}]}
+        if body:
+            ok_bodies.append(json.loads(body.decode("utf-8")))
+        return {"code": "0", "data": [{"ordId": "ok1", "sCode": "0"}]}
+
+    ok2 = OKXOmniAdapter(api_key="k", api_secret="s", passphrase="p", transport=_ok_red_tr)
+    ok2._has_custom_transport = False
+    ok2.reduce_position("BTCUSDT", "LONG", 0.035, client_order_id="bad-cid!@" + "z" * 40)
+    assert ok_bodies[0]["sz"] == "3"
+    assert ok_bodies[0]["clOrdId"].isalnum() and len(ok_bodies[0]["clOrdId"]) <= 32
+
+
+def test_p1_12_alt_perps_bitget_kucoin_gateio_hyperliquid_hardening() -> None:
+    """P1-12: Bitget entrustedList=None / set-margin-mode / 不吞 set-leverage / reduce_position；4 所 NOT_FOUND terminal=False；KuCoin & HL 标志修复。"""
+    import urllib.parse
+
+    from quant_system.broker.base import BrokerError
+    from quant_system.venues.perps.alt_perps import (
+        BitgetOmniAdapter,
+        GateIOOmniAdapter,
+        HyperliquidOmniAdapter,
+        KuCoinOmniAdapter,
+    )
+
+    # 1) Bitget: entrustedList=None -> []; set-margin-mode + set-leverage 不吞错 + 严格参数校验 + reduce_position
+    bg_calls: list[tuple[str, dict[str, Any]]] = []
+    fail_leverage = {"on": False}
+
+    def _bg_tr(method: str, url: str, _h: dict, body: bytes | None, _t: float) -> dict[str, Any]:
+        p = urllib.parse.urlparse(url).path
+        payload = json.loads(body.decode("utf-8")) if body else {}
+        bg_calls.append((p, payload))
+        if p == "/api/v2/mix/order/orders-pending":
+            return {"code": "00000", "data": {"entrustedList": None, "endId": None}}
+        if p == "/api/v2/mix/account/set-leverage" and fail_leverage["on"]:
+            return {"code": "40001", "msg": "leverage rejected"}
+        if p == "/api/v2/mix/order/detail":
+            return {"code": "43001", "msg": "order not exist"}
+        return {"code": "00000", "data": {"orderId": "bg-ord-1"}}
+
+    bg = BitgetOmniAdapter(api_key="k", api_secret="s", passphrase="p", transport=_bg_tr)
+    bg._meta_cache["BTCUSDT"] = {"step_size": 0.001, "tick_size": 0.1}
+    assert bg.list_open_orders("BTCUSDT") == []
+
+    # 严格校验 side & stop_price > 0
+    with pytest.raises(BrokerError):
+        bg.place_maker_protected_entry(
+            symbol="BTCUSDT", side="HOLD", quantity=0.01, leverage=5, limit_price=60000.0, stop_price=58000.0
+        )
+    with pytest.raises(BrokerError):
+        bg.place_maker_protected_entry(
+            symbol="BTCUSDT", side="LONG", quantity=0.01, leverage=5, limit_price=60000.0, stop_price=0.0
+        )
+
+    # set-leverage 失败绝不静默吞错
+    fail_leverage["on"] = True
+    with pytest.raises(BrokerError):
+        bg.place_maker_protected_entry(
+            symbol="BTCUSDT", side="LONG", quantity=0.01, leverage=5, limit_price=60000.0, stop_price=58000.0
+        )
+    assert any(p == "/api/v2/mix/account/set-margin-mode" and pl.get("marginMode") == "isolated" for p, pl in bg_calls)
+
+    # 正常开仓 + reduce_position
+    fail_leverage["on"] = False
+    bg_calls.clear()
+    bg.place_maker_protected_entry(
+        symbol="BTCUSDT", side="LONG", quantity=0.01, leverage=5, limit_price=60000.0, stop_price=58000.0
+    )
+    assert [p for p, _ in bg_calls] == [
+        "/api/v2/mix/account/set-margin-mode",
+        "/api/v2/mix/account/set-leverage",
+        "/api/v2/mix/order/place-order",
+    ]
+    red_res = bg.reduce_position("BTCUSDT", "LONG", 0.005, client_order_id="BGRED1")
+    assert red_res["side"] == "SELL" and red_res["quantity"] == "0.005"
+    assert bg_calls[-1][1]["reduceOnly"] == "YES" and bg_calls[-1][1]["orderType"] == "market"
+
+    # NOT_FOUND -> found=False, terminal=False
+    bg_nf = bg.get_entry_order_status("BTCUSDT", order_id="missing")
+    assert bg_nf["found"] is False and bg_nf["terminal"] is False
+
+    # 2) Gate.io NOT_FOUND -> found=False, terminal=False
+    def _gt_nf_tr(_m: str, _u: str, _h: dict, _b: bytes | None, _t: float) -> Any:
+        raise BrokerError("rejected", "Gate.io HTTP 404 ORDER_NOT_FOUND")
+
+    gt = GateIOOmniAdapter(api_key="k", api_secret="s", transport=_gt_nf_tr)
+    gt_nf = gt.get_entry_order_status("BTCUSDT", order_id="999")
+    assert gt_nf["found"] is False and gt_nf["terminal"] is False
+
+    # 3) KuCoin: NOT_FOUND terminal=False; parse_bool_flag("false"); 拒单(dealSize=0)绝不报 FILLED; stop 开仓单不标 reduce_only=True
+    def _kc_tr(method: str, url: str, _h: dict, _b: bytes | None, _t: float) -> Any:
+        p = urllib.parse.urlparse(url).path
+        if p == "/api/v1/orders":
+            return {
+                "code": "200000",
+                "data": {
+                    "items": [
+                        {"id": "K1", "symbol": "XBTUSDTM", "side": "buy", "type": "limit", "isActive": "false", "reduceOnly": False}
+                    ]
+                },
+            }
+        if p.endswith("/nf"):
+            raise BrokerError("rejected", "KuCoin order_not_found")
+        if p.endswith("/rej"):
+            return {
+                "code": "200000",
+                "data": {
+                    "id": "rej",
+                    "isActive": "false",
+                    "cancelExist": "false",
+                    "dealSize": 0,
+                    "status": "done",
+                    "stop": "down",
+                    "reduceOnly": False,
+                    "closeOrder": False,
+                },
+            }
+        return {"code": "200000", "data": {}}
+
+    kc = KuCoinOmniAdapter(api_key="k", api_secret="s", passphrase="p", transport=_kc_tr)
+    kc_open = kc.list_open_orders("BTCUSDT")
+    assert kc_open[0]["status"] == "DONE"
+    kc_nf = kc.get_entry_order_status("BTCUSDT", order_id="nf")
+    assert kc_nf["found"] is False and kc_nf["terminal"] is False
+    kc_rej = kc.get_entry_order_status("BTCUSDT", order_id="rej")
+    assert kc_rej["status"] == "REJECTED"
+    assert kc_rej["terminal"] is True
+    assert kc_rej["reduce_only"] is False
+
+    # 4) Hyperliquid: isTrigger=True + reduceOnly=False 不误标 reduce_only=True; unknownOid -> found=False, terminal=False
+    def _hl_tr(_m: str, _u: str, _h: dict, body: bytes | None, _t: float) -> Any:
+        req = json.loads((body or b"{}").decode("utf-8"))
+        if req.get("type") == "frontendOpenOrders":
+            return [
+                {"coin": "BTC", "oid": 101, "side": "B", "isTrigger": True, "reduceOnly": False, "isPositionTpsl": False, "sz": "0.1", "triggerPx": "61000"},
+                {"coin": "BTC", "oid": 102, "side": "A", "isTrigger": True, "reduceOnly": True, "isPositionTpsl": True, "sz": "0.1", "triggerPx": "58000"},
+            ]
+        return {"status": "unknownOid"}
+
+    hl = HyperliquidOmniAdapter(wallet_address="0x" + "b" * 40, transport=_hl_tr)
+    hl_orders = hl.list_open_orders("BTCUSDT")
+    assert hl_orders[0]["reduce_only"] is False
+    assert hl_orders[1]["reduce_only"] is True
+    hl_nf = hl.get_entry_order_status("BTCUSDT", order_id="12345")
+    assert hl_nf["found"] is False and hl_nf["terminal"] is False
+
+
+def test_p1_13_live_degrade_ledger_isolation_fail_closed_lock_and_daemon_forwarding(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """P1-13: 实盘降级绝不写 paper 账本且阻断新开仓；状态锁超时必抛 TimeoutError；daemon 透传 kill_switch/runtime_config/adapter。"""
+    import threading
+
+    from quant_system.prism_core.alpha_x import crypto_runner
+    from quant_system.prism_core.alpha_x.execution_fsm import alpha_x_state_lock
+
+    # 1) 锁超时 Fail-Closed（另一个线程持锁时必须抛 TimeoutError，绝不无锁放行）
+    lock_target = tmp_path / "lock_test.json"
+    held = threading.Event()
+    release = threading.Event()
+
+    def _holder() -> None:
+        with alpha_x_state_lock(lock_target, timeout_s=2.0):
+            held.set()
+            release.wait(timeout=3.0)
+
+    th = threading.Thread(target=_holder, daemon=True)
+    th.start()
+    try:
+        assert held.wait(timeout=2.0)
+        with pytest.raises(TimeoutError):
+            with alpha_x_state_lock(lock_target, timeout_s=0.1, poll_s=0.01):
+                pass
+    finally:
+        release.set()
+        th.join(timeout=3.0)
+
+    # 2) allow_live_execution=True + live 配置降级（KILL_SWITCH 或 account_summary 失败）-> 绝不写 paper 状态且 opened==[]
+    paper_p = tmp_path / "binance_paper_state.json"
+    live_p = tmp_path / "binance_live_state.json"
+    monkeypatch.setattr(
+        crypto_runner,
+        "crypto_alpha_state_path",
+        lambda venue, mode="paper": live_p if mode == "live" else paper_p,
+    )
+    monkeypatch.setattr(
+        crypto_runner,
+        "crypto_attribution_path",
+        lambda venue: tmp_path / f"{venue}_attr.json",
+    )
+    cfg_p = tmp_path / "p13_cfg.json"
+    save_runtime_config(
+        UserRuntimeConfig(
+            venue="binance",
+            execution_mode="live",
+            live_auto_trade_enabled=True,
+            dry_run_orders=False,
+            crypto_exec_mode="usdm_futures",
+            crypto_strategy_mode="alpha_x",
+            futures_leverage=5,
+            futures_live_capital_cap_usd=500.0,
+            crypto_ws_fast_mode=False,
+        ),
+        cfg_p,
+    )
+
+    class _ErrAcctAdapter(_FakeOmniAdapter):
+        def has_credentials(self) -> bool:
+            return True
+
+        def account_summary(self) -> dict[str, Any]:
+            return {"status": "error", "message": "upstream 503", "positions": []}
+
+        def list_open_orders(self, symbol: str | None = None) -> list[dict[str, Any]]:
+            return []
+
+        def cancel_open_entry_order(self, symbol: str, **kw: Any) -> dict[str, Any]:
+            return {"status": "CANCELED"}
+
+    lock_seen: list[Path] = []
+    orig_lock = crypto_runner.alpha_x_state_lock
+
+    def _spy_lock(path: Path | str, **kw: Any) -> Any:
+        lock_seen.append(Path(path))
+        return orig_lock(path, **kw)
+
+    monkeypatch.setattr(crypto_runner, "alpha_x_state_lock", _spy_lock)
+    res_deg = crypto_runner.run_alpha_x_cycle(
+        venue_id="binance",
+        symbols=["BTCUSDT"],
+        allow_live_execution=True,
+        runtime_config_path=cfg_p,
+        secrets_path=tmp_path / "p13_sec.json",
+        kill_switch_path=tmp_path / "p13_ks",
+        adapter=_ErrAcctAdapter(),
+    )
+    assert res_deg["opened"] == []
+    assert not paper_p.exists()
+    assert live_p.exists()
+    assert lock_seen == [live_p]
+
+    # step_ws_fast_positions 在 live 降级时也绝不写 paper 状态
+    ks_p = tmp_path / "p13_ks"
+    ks_p.write_text("kill\n", encoding="utf-8")
+
+    class _FakeFeed:
+        def all_snapshots(self) -> dict[str, Any]:
+            return {"BTCUSDT": {"mark_price": 70000.0, "timestamp_ms": int(datetime.now(timezone.utc).timestamp() * 1000)}}
+
+        def status(self) -> dict[str, Any]:
+            return {"avg_latency_ms": 12.0}
+
+    ws_deg = crypto_runner.step_ws_fast_positions(
+        "binance",
+        _FakeFeed(),
+        allow_live_execution=True,
+        runtime_config_path=cfg_p,
+        secrets_path=tmp_path / "p13_sec.json",
+        kill_switch_path=ks_p,
+        adapter=_ErrAcctAdapter(),
+    )
+    assert ws_deg["live_armed"] is False
+    assert ws_deg["events"] == []
+    assert not paper_p.exists()
+
+    # 3) run_crypto_paper_daemon 透传 kill_switch_path / runtime_config_path / adapter 给 step_ws_fast_positions
+    forwarded_ws: list[dict[str, Any]] = []
+    sentinel_adapter = _ErrAcctAdapter()
+
+    cfg_ws = tmp_path / "p13_daemon_cfg.json"
+    save_runtime_config(
+        UserRuntimeConfig(
+            venue="binance",
+            execution_mode="paper",
+            crypto_ws_fast_mode=True,
+        ),
+        cfg_ws,
+    )
+
+    monkeypatch.setattr("quant_system.engine.runner._acquire_single_instance_lock", lambda _p: object())
+    monkeypatch.setattr("quant_system.engine.runner._release_single_instance_lock", lambda _fh: None)
+    monkeypatch.setattr(crypto_runner, "get_realtime_feed", lambda *a, **kw: _FakeFeed())
+    monkeypatch.setattr(
+        crypto_runner,
+        "run_alpha_x_cycle",
+        lambda **kw: {
+            "state": {"updated_utc": "2026-12-05T00:00:00Z", "equity_usd": 1000.0, "positions": {}},
+            "attribution": {"total_return_pct": 0.0, "closed_trades_count": 0, "win_rate_pct": 0.0, "fees_paid_usd": 0.0},
+        },
+    )
+    sleep_calls = {"n": 0}
+
+    def _fake_sleep(_s: float) -> None:
+        sleep_calls["n"] += 1
+        if sleep_calls["n"] >= 2:
+            raise KeyboardInterrupt()
+
+    def _spy_ws(vid: str, feed: Any, **kw: Any) -> dict[str, Any]:
+        forwarded_ws.append({"vid": vid, **kw})
+        return {"events": [], "live_executions": [], "live_errors": [], "live_armed": False}
+
+    monkeypatch.setattr(crypto_runner.time, "sleep", _fake_sleep)
+    monkeypatch.setattr(crypto_runner, "step_ws_fast_positions", _spy_ws)
+
+    rc = crypto_runner.run_crypto_paper_daemon(
+        venue_id="binance",
+        interval_seconds=10,
+        once=False,
+        allow_live_execution=False,
+        kill_switch_path=ks_p,
+        runtime_config_path=cfg_ws,
+        adapter=sentinel_adapter,
+    )
+    assert rc == 0
+    assert len(forwarded_ws) == 1
+    assert forwarded_ws[0]["kill_switch_path"] == ks_p
+    assert forwarded_ws[0]["runtime_config_path"] == cfg_ws
+    assert forwarded_ws[0]["adapter"] is sentinel_adapter
+
+
+def test_p1_omni_scanner_451_vision_fallback_ssl_urlencode_and_skips_oclient(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """omni_scanner 451 回退 data-api.binance.vision 时须 URL 编码 symbol、启用加固 SSL 且清空 oclient 跳过 3 次期权超时。"""
+    import urllib.request as _ureq
+
+    from quant_system.crypto_derivs import omni_scanner
+    from quant_system.security.host_sentinel import HostSecuritySentinel
+    from quant_system.venues.perps import registry as perps_registry
+
+    opt_calls: list[str] = []
+
+    class _RestrictedBinance:
+        profile = ExchangeProfile(
+            venue_id="binance",
+            display_name="Binance",
+            display_name_zh="币安",
+            domain="crypto",
+            perp_api_label="FAPI",
+            supports_perpetuals=True,
+            supports_tradfi_perps=True,
+            supports_options=True,
+            supports_alpha_pool=True,
+            supports_funding_arb=True,
+            maker_fee_bps=2.0,
+            taker_fee_bps=5.0,
+        )
+
+        def exchange_info(self) -> dict[str, Any]:
+            raise RuntimeError("Binance HTTP 451 restricted location")
+
+        def options_iv_summary(self, underlying: str = "BTCUSDT") -> dict[str, Any]:
+            opt_calls.append(underlying)
+            raise AssertionError("451 vision fallback 必须清空 oclient，绝不再调 options_iv_summary")
+
+    class _FailFallback:
+        def exchange_info(self) -> dict[str, Any]:
+            raise RuntimeError("fallback unavailable")
+
+    def _fake_get_adapter(venue: str, **_kw: Any) -> Any:
+        if venue == "binance":
+            return _RestrictedBinance()
+        return _FailFallback()
+
+    monkeypatch.setattr(perps_registry, "get_omni_adapter", _fake_get_adapter)
+
+    sentinel_ctx = object()
+    ssl_calls = {"n": 0}
+
+    def _fake_ssl_ctx(*, verify_cert: bool = True) -> Any:
+        assert verify_cert is True
+        ssl_calls["n"] += 1
+        return sentinel_ctx
+
+    monkeypatch.setattr(HostSecuritySentinel, "create_hardened_ssl_context", staticmethod(_fake_ssl_ctx))
+
+    requested_urls: list[str] = []
+    seen_contexts: list[Any] = []
+
+    class _FakeResp:
+        def __init__(self, payload: Any) -> None:
+            self._data = json.dumps(payload).encode("utf-8")
+
+        def read(self, _n: int = -1) -> bytes:
+            return self._data
+
+        def __enter__(self) -> _FakeResp:
+            return self
+
+        def __exit__(self, *args: Any) -> None:
+            return None
+
+    def _fake_urlopen(req: Any, timeout: float = 10.0, context: Any = None) -> _FakeResp:
+        requested_urls.append(str(req.full_url))
+        seen_contexts.append(context)
+        if "/api/v3/ticker/24hr" in req.full_url:
+            return _FakeResp([{"symbol": "BTC&INJ=1USDT", "lastPrice": "70000", "priceChangePercent": "2.0", "quoteVolume": "1000000"}])
+        return _FakeResp([[1700000000000 + i * 3600000, "69000", "70500", "68800", "70000", "100"] for i in range(20)])
+
+    monkeypatch.setattr(_ureq, "urlopen", _fake_urlopen)
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(
+        omni_scanner,
+        "load_runtime_config",
+        lambda _p=None: SimpleNamespace(
+            venue="binance",
+            api_timeout_seconds=5.0,
+            crypto_universe=("BTC&INJ=1USDT",),
+            tradfi_perp_universe=(),
+        ),
+    )
+
+    res = omni_scanner.scan_crypto_omni_matrix(
+        venue="binance",
+        pool_mode="crypto_major",
+        use_llm=False,
+        limit=4,
+        save_path=tmp_path / "vision_scan.json",
+    )
+    assert res["effective_feed_venue"] == "binance_vision"
+    assert ssl_calls["n"] == 1
+    assert all(ctx is sentinel_ctx for ctx in seen_contexts)
+    assert any("symbol=BTC%26INJ%3D1USDT" in u for u in requested_urls)
+    assert opt_calls == []
+
+
 

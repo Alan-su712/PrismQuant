@@ -28,11 +28,16 @@ from quant_system.venues.crypto_protocol import (
     unwrap_binance_payload,
 )
 from quant_system.venues.perps.base import (
+    PERP_TERMINAL_ORDER_STATUSES,
     BaseOmniPerpAdapter,
     ExchangeProfile,
     OrderBookImbalance,
     compute_orderbook_imbalance,
     format_step_value,
+    is_order_not_found_error,
+    normalize_open_order_record,
+    normalize_perp_client_order_id,
+    parse_bool_flag,
     unconfigured_account_summary,
 )
 
@@ -447,7 +452,7 @@ class BinanceFuturesClient(BaseOmniPerpAdapter):
         if lev < 1 or lev > MAX_HARD_LEVERAGE:
             raise BrokerError(
                 "rejected",
-                f"风控硬锁拦截：请求杠杆 {lev}x 超出系统安全红线 [1x, {MAX_HARD_LEVERAGE}x]（严禁 50x/100x）。",
+                f"风控硬锁拦截：请求杠杆 {lev}x 超出 Binance 合约允许范围 [1x, {MAX_HARD_LEVERAGE}x]。",
             )
         try:
             self._signed_request("POST", "/fapi/v1/marginType", {"symbol": sym, "marginType": "ISOLATED"})
@@ -502,7 +507,24 @@ class BinanceFuturesClient(BaseOmniPerpAdapter):
         if to_float(qty_str, 0.0) <= 0.0:
             raise BrokerError("rejected", f"{sym} 规整后下单数量为 0（低于最小合约步进 stepSize）")
 
-        entry_cid = str(client_order_id or generate_client_order_id("PQBF"))
+        entry_cid = normalize_perp_client_order_id(
+            client_order_id, prefix="PQBF", max_len=36, alnum_only=False
+        )
+        # 下单前尝试捕获同标的有符号仓位基线，确保 STOP_MARKET 失败回滚时仅回滚本次同向增量，绝不误平既有仓位或触发反向 -2022。
+        baseline_signed_amt: float | None = None
+        try:
+            pre_risks = self._signed_request("GET", "/fapi/v2/positionRisk", {"symbol": sym})
+            if isinstance(pre_risks, list):
+                base_sum = 0.0
+                for r in pre_risks:
+                    if isinstance(r, dict):
+                        r_sym = str(r.get("symbol") or sym).strip().upper()
+                        if r_sym == sym:
+                            base_sum += _safe_float(r.get("positionAmt"), 0.0)
+                baseline_signed_amt = base_sum
+        except Exception:  # noqa: BLE001
+            baseline_signed_amt = None
+
         entry_params: dict[str, Any] = {
             "symbol": sym,
             "side": s_upper,
@@ -528,11 +550,13 @@ class BinanceFuturesClient(BaseOmniPerpAdapter):
                 nudge_tick = tick_sz if tick_sz > 0 else max(1e-6, float(limit_price) * 0.0002)
                 adj_px = float(limit_price) - 2.0 * nudge_tick if s_upper == "BUY" else float(limit_price) + 2.0 * nudge_tick
                 entry_params["price"] = format_step_value(adj_px, tick_sz, rounding=px_round) if tick_sz > 0 else _fmt_decimal(adj_px, 6)
-                entry_params["newClientOrderId"] = generate_client_order_id("PQBF")
+                entry_params["newClientOrderId"] = f"{entry_cid[:33]}_R1"
                 entry_res = self._signed_request("POST", "/fapi/v1/order", entry_params)
             else:
                 raise
+        active_cid = str(entry_params["newClientOrderId"])
         close_side = "SELL" if s_upper == "BUY" else "BUY"
+        entry_sign = 1.0 if s_upper == "BUY" else -1.0
 
         try:
             stop_res = self._signed_request(
@@ -554,48 +578,126 @@ class BinanceFuturesClient(BaseOmniPerpAdapter):
             try:
                 if otype == "LIMIT":
                     oid = (entry_res or {}).get("orderId") if isinstance(entry_res, dict) else None
+                    cancel_res: dict[str, Any] = {}
+                    cancel_confirmed = False
                     try:
-                        if oid is not None:
-                            self._signed_request("DELETE", "/fapi/v1/order", {"symbol": sym, "orderId": oid})
+                        cancel_res = self.cancel_open_entry_order(
+                            sym,
+                            order_id=str(oid) if oid is not None else None,
+                            client_order_id=active_cid,
+                        )
+                        cancel_confirmed = True
+                    except Exception as c_err:  # noqa: BLE001
+                        # 绝不调用 /fapi/v1/allOpenOrders 兜底（会误撤该标的已有保护性 reduceOnly 止损/止盈单）。
+                        # 改为按本次单号精确查询终态；仅当 found=True 且明确终态时才认定撤单完成（NOT_FOUND 必须 fail-closed）。
+                        st_chk = self.get_entry_order_status(
+                            sym,
+                            order_id=str(oid) if oid is not None else None,
+                            client_order_id=active_cid,
+                        )
+                        if st_chk.get("found") is True and bool(st_chk.get("terminal")):
+                            cancel_res = st_chk
+                            cancel_confirmed = True
                         else:
-                            self._signed_request("DELETE", "/fapi/v1/allOpenOrders", {"symbol": sym})
-                    except Exception:  # noqa: BLE001
-                        self._signed_request("DELETE", "/fapi/v1/allOpenOrders", {"symbol": sym})
-                    filled_qty = _safe_float((entry_res or {}).get("executedQty") if isinstance(entry_res, dict) else 0.0, 0.0)
+                            raise BrokerError(
+                                "fatal",
+                                f"单笔撤销开仓单失败且订单仍未终态（已禁止 allOpenOrders 以保护 reduceOnly 止损单）: {c_err}",
+                            ) from c_err
+                    if not cancel_confirmed:
+                        raise BrokerError("fatal", f"无法确认开仓单 {active_cid} 已撤销")
+
+                    filled_qty = max(
+                        _safe_float((entry_res or {}).get("executedQty") if isinstance(entry_res, dict) else 0.0, 0.0),
+                        _safe_float((entry_res or {}).get("filled_quantity") if isinstance(entry_res, dict) else 0.0, 0.0),
+                        _safe_float((cancel_res or {}).get("filled_quantity") if isinstance(cancel_res, dict) else 0.0, 0.0),
+                        _safe_float((cancel_res or {}).get("executed_qty") if isinstance(cancel_res, dict) else 0.0, 0.0),
+                        _safe_float((cancel_res or {}).get("executedQty") if isinstance(cancel_res, dict) else 0.0, 0.0),
+                    )
+                    cancel_st_up = str((cancel_res or {}).get("status") or "").strip().upper()
+                    cancel_explicit_unfilled = (
+                        cancel_st_up in {"CANCELED", "CANCELLED", "EXPIRED", "REJECTED"}
+                        and not bool((cancel_res or {}).get("already_gone"))
+                        and filled_qty <= 1e-9
+                    )
+                    pos_checked = False
+                    cur_signed_amt = 0.0
+                    same_side_avail = 0.0
                     try:
                         risks = self._signed_request("GET", "/fapi/v2/positionRisk", {"symbol": sym})
                         if isinstance(risks, list):
+                            pos_checked = True
                             for r in risks:
                                 if isinstance(r, dict):
-                                    amt = abs(_safe_float(r.get("positionAmt"), 0.0))
-                                    if amt > 1e-9:
-                                        filled_qty = amt
-                                        break
+                                    r_sym = str(r.get("symbol") or sym).strip().upper()
+                                    if r_sym == sym:
+                                        cur_signed_amt += _safe_float(r.get("positionAmt"), 0.0)
+                            same_side_avail = max(0.0, cur_signed_amt * entry_sign)
+                            if baseline_signed_amt is not None:
+                                same_side_delta = max(0.0, (cur_signed_amt - baseline_signed_amt) * entry_sign)
+                                if same_side_delta > 1e-9:
+                                    filled_qty = max(filled_qty, same_side_delta)
+                            elif (not cancel_explicit_unfilled) and same_side_avail > 1e-9:
+                                filled_qty = max(filled_qty, min(qty_f, same_side_avail))
                     except Exception:  # noqa: BLE001
-                        pass
-                    if filled_qty > 1e-9:
-                        rb_qty = format_step_value(filled_qty, step_sz, rounding="down") if step_sz > 0 else _fmt_decimal(filled_qty, 6)
+                        pos_checked = False
+
+                    rollback_qty = min(qty_f, filled_qty)
+                    if pos_checked:
+                        rollback_qty = min(rollback_qty, same_side_avail)
+
+                    if rollback_qty > 1e-9:
+                        rb_qty = format_step_value(rollback_qty, step_sz, rounding="down") if step_sz > 0 else _fmt_decimal(rollback_qty, 6)
+                        if to_float(rb_qty, 0.0) > 0.0:
+                            rollback_res = self._signed_request(
+                                "POST",
+                                "/fapi/v1/order",
+                                {
+                                    "symbol": sym, "side": close_side, "type": "MARKET",
+                                    "quantity": rb_qty, "reduceOnly": "true",
+                                    "newClientOrderId": generate_client_order_id("PQRB"),
+                                },
+                            )
+                        else:
+                            rollback_res = {"status": "CANCELED_UNFILLED_ENTRY", "cancel": cancel_res}
+                    elif (not pos_checked) and cancel_st_up not in {"CANCELED", "CANCELLED", "EXPIRED", "REJECTED"}:
+                        raise BrokerError(
+                            "fatal",
+                            f"止损失败回滚期间无法确认 {sym} 是否存在已成交仓位，禁止假定无成交",
+                        )
+                    else:
+                        rollback_res = {"status": "CANCELED_UNFILLED_ENTRY", "cancel": cancel_res}
+                else:
+                    market_rb_qty = qty_f
+                    if baseline_signed_amt is not None:
+                        try:
+                            risks = self._signed_request("GET", "/fapi/v2/positionRisk", {"symbol": sym})
+                            if isinstance(risks, list):
+                                cur_signed_amt = sum(
+                                    _safe_float(r.get("positionAmt"), 0.0)
+                                    for r in risks
+                                    if isinstance(r, dict) and str(r.get("symbol") or sym).strip().upper() == sym
+                                )
+                                same_side_avail = max(0.0, cur_signed_amt * entry_sign)
+                                same_side_delta = max(0.0, (cur_signed_amt - baseline_signed_amt) * entry_sign)
+                                market_rb_qty = min(qty_f, same_side_avail)
+                                if same_side_delta > 1e-9:
+                                    market_rb_qty = min(market_rb_qty, same_side_delta)
+                        except Exception:  # noqa: BLE001
+                            market_rb_qty = qty_f
+                    if market_rb_qty > 1e-9:
+                        m_rb_str = format_step_value(market_rb_qty, step_sz, rounding="down") if step_sz > 0 else _fmt_decimal(market_rb_qty, 6)
                         rollback_res = self._signed_request(
                             "POST",
                             "/fapi/v1/order",
                             {
                                 "symbol": sym, "side": close_side, "type": "MARKET",
-                                "quantity": rb_qty, "reduceOnly": "true",
+                                "quantity": m_rb_str if to_float(m_rb_str, 0.0) > 0.0 else qty_str,
+                                "reduceOnly": "true",
                                 "newClientOrderId": generate_client_order_id("PQRB"),
                             },
                         )
                     else:
-                        rollback_res = {"status": "CANCELED_UNFILLED_ENTRY"}
-                else:
-                    rollback_res = self._signed_request(
-                        "POST",
-                        "/fapi/v1/order",
-                        {
-                            "symbol": sym, "side": close_side, "type": "MARKET",
-                            "quantity": qty_str, "reduceOnly": "true",
-                            "newClientOrderId": generate_client_order_id("PQRB"),
-                        },
-                    )
+                        rollback_res = {"status": "NO_SAME_SIDE_POSITION_TO_ROLLBACK"}
             except Exception as rb_err:  # noqa: BLE001
                 raise BrokerError(
                     "fatal",
@@ -649,17 +751,155 @@ class BinanceFuturesClient(BaseOmniPerpAdapter):
         qty_f = _safe_float(quantity, -1.0)
         if qty_f <= 0.0:
             raise BrokerError("rejected", "减仓数量必须大于 0")
+        if sym not in self._meta_cache and not self._has_custom_transport:
+            try:
+                self.exchange_info()
+            except Exception:  # noqa: BLE001
+                pass
         step_sz = float((self._meta_cache.get(sym) or {}).get("step_size") or 0.0)
         qty_str = format_step_value(qty_f, step_sz, rounding="down") if step_sz > 0 else _fmt_decimal(qty_f, 6)
         if to_float(qty_str, 0.0) <= 0.0:
             raise BrokerError("rejected", f"{sym} 规整后减仓数量为 0")
-        cid = str(client_order_id or generate_client_order_id("PQR"))
+        cid = (
+            normalize_perp_client_order_id(str(client_order_id), prefix="PQR", max_len=36, alnum_only=False)
+            if client_order_id
+            else generate_client_order_id("PQR")
+        )
         res = self._signed_request(
             "POST",
             "/fapi/v1/order",
             {"symbol": sym, "side": close_side, "type": "MARKET", "quantity": qty_str, "reduceOnly": "true", "newClientOrderId": cid},
         )
         return {"symbol": sym, "side": close_side, "quantity": qty_str, "client_order_id": cid, "order": res}
+
+    def list_open_orders(self, symbol: str | None = None) -> list[dict[str, Any]]:
+        """实时查询 Binance USD-M 当前活跃挂单（绝不使用缓存），保留 reduceOnly 标记。"""
+        params: dict[str, Any] = {}
+        if symbol:
+            params["symbol"] = _norm_fapi_symbol(symbol)
+        raw = self._signed_request("GET", "/fapi/v1/openOrders", params)
+        if not isinstance(raw, list):
+            raise BrokerError("transient", f"Binance openOrders 返回格式异常: {type(raw).__name__}")
+        out: list[dict[str, Any]] = []
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            out.append(
+                normalize_open_order_record(
+                    venue="binance",
+                    raw=item,
+                    order_id=item.get("orderId"),
+                    client_order_id=item.get("clientOrderId"),
+                    symbol=_norm_fapi_symbol(str(item.get("symbol") or symbol or "")),
+                    side=item.get("side"),
+                    order_type=item.get("type") or item.get("origType"),
+                    status=item.get("status") or "NEW",
+                    reduce_only=parse_bool_flag(item.get("reduceOnly")),
+                    close_position=parse_bool_flag(item.get("closePosition")),
+                    price=_safe_float(item.get("price"), 0.0),
+                    quantity=_safe_float(item.get("origQty"), 0.0),
+                    filled_quantity=_safe_float(item.get("executedQty"), 0.0),
+                )
+            )
+        return out
+
+    def cancel_open_entry_order(
+        self,
+        symbol: str,
+        *,
+        order_id: str | None = None,
+        client_order_id: str | None = None,
+    ) -> dict[str, Any]:
+        """仅按单笔 orderId/origClientOrderId 撤销开仓挂单，绝不调用 allOpenOrders。"""
+        sym = _norm_fapi_symbol(symbol)
+        params: dict[str, Any] = {"symbol": sym}
+        norm_cid = ""
+        if order_id is not None and str(order_id).strip():
+            params["orderId"] = str(order_id).strip()
+        elif client_order_id is not None and str(client_order_id).strip():
+            norm_cid = normalize_perp_client_order_id(
+                str(client_order_id), prefix="PQBF", max_len=36, alnum_only=False
+            )
+            params["origClientOrderId"] = norm_cid
+        else:
+            raise BrokerError("rejected", "Binance 精确撤单必须提供 order_id 或 client_order_id")
+        try:
+            res = self._signed_request("DELETE", "/fapi/v1/order", params)
+        except BrokerError as err:
+            if is_order_not_found_error(err):
+                return {
+                    "symbol": sym,
+                    "order_id": str(order_id or ""),
+                    "client_order_id": norm_cid or str(client_order_id or ""),
+                    "status": "NOT_FOUND",
+                    "already_gone": True,
+                }
+            raise
+        return {
+            "symbol": sym,
+            "order_id": str((res or {}).get("orderId") or order_id or "") if isinstance(res, dict) else str(order_id or ""),
+            "client_order_id": str((res or {}).get("clientOrderId") or norm_cid or client_order_id or "") if isinstance(res, dict) else (norm_cid or str(client_order_id or "")),
+            "status": str((res or {}).get("status") or "CANCELED").upper() if isinstance(res, dict) else "CANCELED",
+            "executed_qty": _safe_float((res or {}).get("executedQty") if isinstance(res, dict) else 0.0, 0.0),
+            "raw": res,
+        }
+
+    def get_entry_order_status(
+        self,
+        symbol: str,
+        *,
+        order_id: str | None = None,
+        client_order_id: str | None = None,
+    ) -> dict[str, Any]:
+        """按 orderId 或 origClientOrderId 精确查询 Binance 订单状态（用于超时/断连孤儿单对账）。"""
+        sym = _norm_fapi_symbol(symbol)
+        params: dict[str, Any] = {"symbol": sym}
+        norm_cid = ""
+        if order_id is not None and str(order_id).strip():
+            params["orderId"] = str(order_id).strip()
+        elif client_order_id is not None and str(client_order_id).strip():
+            norm_cid = normalize_perp_client_order_id(
+                str(client_order_id), prefix="PQBF", max_len=36, alnum_only=False
+            )
+            params["origClientOrderId"] = norm_cid
+        else:
+            raise BrokerError("rejected", "Binance 查单必须提供 order_id 或 client_order_id")
+        try:
+            item = self._signed_request("GET", "/fapi/v1/order", params)
+        except BrokerError as err:
+            if is_order_not_found_error(err):
+                return {
+                    "found": False,
+                    # -2013 / Unknown order 也可能只是 order 索引尚未可见。
+                    # 缺失不是撤单/终结的正证据，必须保持未决，禁止回滚意图。
+                    "terminal": False,
+                    "symbol": sym,
+                    "order_id": str(order_id or ""),
+                    "client_order_id": norm_cid or str(client_order_id or ""),
+                    "status": "NOT_FOUND",
+                    "executed_qty": 0.0,
+                }
+            raise
+        if not isinstance(item, dict):
+            raise BrokerError("transient", f"Binance 查单返回格式异常: {type(item).__name__}")
+        rec = normalize_open_order_record(
+            venue="binance",
+            raw=item,
+            order_id=item.get("orderId"),
+            client_order_id=item.get("clientOrderId"),
+            symbol=_norm_fapi_symbol(str(item.get("symbol") or sym)),
+            side=item.get("side"),
+            order_type=item.get("type") or item.get("origType"),
+            status=item.get("status") or "UNKNOWN",
+            reduce_only=parse_bool_flag(item.get("reduceOnly")),
+            close_position=parse_bool_flag(item.get("closePosition")),
+            price=_safe_float(item.get("price"), 0.0),
+            quantity=_safe_float(item.get("origQty"), 0.0),
+            filled_quantity=_safe_float(item.get("executedQty"), 0.0),
+        )
+        rec["found"] = True
+        rec["terminal"] = str(rec.get("status") or "").upper() in PERP_TERMINAL_ORDER_STATUSES
+        return rec
 
     def flatten_position(self, symbol: str) -> dict[str, Any]:
         sym = _norm_fapi_symbol(symbol)
@@ -918,6 +1158,31 @@ class BinanceOmniAdapter:
     ) -> dict[str, Any]:
         return self.futures.reduce_position(
             symbol, side, quantity, client_order_id=client_order_id or generate_client_order_id("PQR")
+        )
+
+    def list_open_orders(self, symbol: str | None = None) -> list[dict[str, Any]]:
+        return self.futures.list_open_orders(symbol)
+
+    def cancel_open_entry_order(
+        self,
+        symbol: str,
+        *,
+        order_id: str | None = None,
+        client_order_id: str | None = None,
+    ) -> dict[str, Any]:
+        return self.futures.cancel_open_entry_order(
+            symbol, order_id=order_id, client_order_id=client_order_id
+        )
+
+    def get_entry_order_status(
+        self,
+        symbol: str,
+        *,
+        order_id: str | None = None,
+        client_order_id: str | None = None,
+    ) -> dict[str, Any]:
+        return self.futures.get_entry_order_status(
+            symbol, order_id=order_id, client_order_id=client_order_id
         )
 
     def flatten_position(self, symbol: str) -> dict[str, Any]:

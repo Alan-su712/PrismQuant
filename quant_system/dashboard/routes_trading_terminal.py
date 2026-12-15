@@ -72,6 +72,30 @@ def handle_trading_terminal_get(handler: Any, srv: Any, path: str, qs: dict[str,
             handler._send_json({"ok": False, "error": sanitize_text(f"标的搜索失败: {err}"), "items": []}, 500)
         return True
 
+    if path == "/api/terminal/klines":
+        try:
+            svc = _service_for(srv)
+            market = _qs_first(qs, "market", "crypto")
+            symbol = _qs_first(qs, "symbol", "NVDA" if market == "tradfi" else "BTCUSDT")
+            interval = _qs_first(qs, "interval", "1h")
+            limit_raw = _qs_first(qs, "limit", "240")
+            force = _qs_first(qs, "force", "0").lower() in {"1", "true", "yes"}
+            try:
+                limit = int(limit_raw)
+            except ValueError:
+                limit = 240
+            klines_payload = svc.get_klines(
+                market=market,
+                symbol=symbol,
+                interval=interval,
+                limit=limit,
+                force=force,
+            )
+            handler._send_json({"ok": bool(klines_payload.get("ok", True)), "klines": klines_payload}, 200)
+        except Exception as err:  # noqa: BLE001
+            handler._send_json({"ok": False, "error": sanitize_text(f"加载 K 线失败: {err}")}, 500)
+        return True
+
     if path == "/api/terminal/snapshot":
         try:
             svc = _service_for(srv)

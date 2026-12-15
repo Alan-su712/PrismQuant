@@ -25,7 +25,13 @@ from quant_system.research_os.cta_execution import (
     compute_extreme_vol_deleverage_scale,
     evaluate_execution_timing_window,
 )
-from quant_system.research_os.hmm_regime import _bars_per_year, decompose_strategy_by_regime, fit_hmm_regimes
+from quant_system.research_os.hmm_regime import (
+    _bars_per_year,
+    annual_trading_days,
+    canonicalize_market,
+    decompose_strategy_by_regime,
+    fit_hmm_regimes,
+)
 from quant_system.research_os.two_stage_sim import _deflated_sharpe_ratio, compute_calibrated_sharpe
 
 
@@ -82,8 +88,14 @@ def _segment_metrics(
         "max_drawdown_pct": round(mdd, 2),
         "win_rate_pct": round(win, 1),
         "turnover": round(float(np.sum(turnover_arr)), 2),
-        # 日频校准夏普的独立观测数≈样本天数；旧实现乘 4 虚增样本量，DSR 置信度被系统性高估。
-        "dsr_prob": _deflated_sharpe_ratio(sharpe, max(1, int(round(sample_days))), n_trials=n_trials),
+        # 日频校准夏普的独立观测数≈样本天数；同步透传规范化市场口径与年化天数（P1-5）。
+        "dsr_prob": _deflated_sharpe_ratio(
+            sharpe,
+            max(1, int(round(sample_days))),
+            n_trials=n_trials,
+            market=canonicalize_market(market),
+            periods_per_year=annual_trading_days(market),
+        ),
     }
 
 
@@ -124,8 +136,8 @@ def man_ahl_bell_response(z: np.ndarray, *, scale: float = 0.89) -> np.ndarray:
     return (z_clip * np.exp(-0.25 * (z_clip ** 2))) / denom
 
 
-def _causal_expanding_rolling_std(mat: np.ndarray, window: int = 120) -> np.ndarray:
-    """严格因果滚动标准差（t 时刻仅使用 [max(0, t-window+1), t]，零未来泄漏）。"""
+def _causal_expanding_rolling_std(mat: np.ndarray, window: int = 252) -> np.ndarray:
+    """严格因果滚动标准差（t 时刻仅使用 [max(0, t-window+1), t] 的有限历史，不依赖全样本长度 T）。"""
     t_len, n_cols = mat.shape
     w = max(8, int(window))
     out = np.ones((t_len, n_cols), dtype=np.float64)
@@ -134,9 +146,19 @@ def _causal_expanding_rolling_std(mat: np.ndarray, window: int = 120) -> np.ndar
         seg = mat[s0 : ti + 1]
         if seg.shape[0] < 4:
             out[ti] = 1.0
-        else:
+            continue
+        if np.all(np.isfinite(seg)):
             sd = np.std(seg, axis=0)
             out[ti] = np.where(sd > 1e-6, sd, 1.0)
+        else:
+            for j in range(n_cols):
+                col = seg[:, j]
+                fin = col[np.isfinite(col)]
+                if fin.size >= 4:
+                    sd_j = float(np.std(fin))
+                    out[ti, j] = sd_j if sd_j > 1e-6 else 1.0
+                else:
+                    out[ti, j] = 1.0
     return out
 
 
@@ -147,7 +169,7 @@ def _compute_multi_horizon_trend(
     *,
     response_mode: str = "tanh",
 ) -> tuple[np.ndarray, np.ndarray]:
-    """严格因果多周期趋势合成（1h 快趋势 + 4h 主波段 + 1d 宏观牛熊滤网，零前视）。
+    """严格因果多周期趋势合成（1h 快趋势 + 4h 主波段 + 1d 宏观牛熊滤网，零前视、不依赖全样本长度 T）。
 
     支持两种响应映射：
     - "tanh": 默认平滑单调饱和（100% 向后兼容）
@@ -165,22 +187,38 @@ def _compute_multi_horizon_trend(
     s4h = max(1, int(round(14400.0 / max(60, sec))))
     s1d = max(1, int(round(86400.0 / max(60, sec))))
     mode = str(response_mode or "tanh").strip().lower()
+    valid_px = np.isfinite(close) & (close > 0.0)
 
     def _ema_causal(mat: np.ndarray, span: int) -> np.ndarray:
         a = 2.0 / (max(2, int(span)) + 1.0)
-        out = np.copy(mat)
-        for ti in range(1, T):
-            out[ti] = a * mat[ti] + (1.0 - a) * out[ti - 1]
+        if np.all(np.isfinite(mat)):
+            out = np.copy(mat)
+            for ti in range(1, T):
+                out[ti] = a * mat[ti] + (1.0 - a) * out[ti - 1]
+            return out
+        out = np.full((T, N), np.nan, dtype=np.float64)
+        for j in range(N):
+            prev = math.nan
+            for ti in range(T):
+                v = float(mat[ti, j])
+                if not math.isfinite(v):
+                    if math.isfinite(prev):
+                        out[ti, j] = prev
+                    continue
+                prev = v if not math.isfinite(prev) else (a * v + (1.0 - a) * prev)
+                out[ti, j] = prev
         return out
 
     def _map_response(raw_diff: np.ndarray, long_span: int) -> np.ndarray:
-        vol_norm = raw_diff / np.maximum(close * rv * math.sqrt(float(long_span)), 1e-9)
+        denom = np.where(valid_px, np.maximum(close * rv * math.sqrt(float(long_span)), 1e-9), np.nan)
+        vol_norm = np.where(valid_px & np.isfinite(raw_diff), raw_diff / denom, np.nan)
         if mode == "man_ahl_bell":
-            # Man AHL (2015) Step 2 + Step 3：双重因果波动率归一化 + 钟形过热回落响应
-            roll_w = max(32, min(252, T // 3))
+            # Man AHL (2015) Step 2 + Step 3：固定 252 期因果扩张/滚动波动率归一化（严禁读取全样本长度 T）
+            roll_w = 252
             z_double = vol_norm / _causal_expanding_rolling_std(vol_norm, window=roll_w)
-            return np.clip(man_ahl_bell_response(z_double), -1.0, 1.0)
-        return np.tanh(vol_norm)
+            mapped = np.clip(man_ahl_bell_response(z_double), -1.0, 1.0)
+            return np.where(valid_px, mapped, 0.0)
+        return np.where(valid_px & np.isfinite(vol_norm), np.tanh(np.nan_to_num(vol_norm, nan=0.0)), 0.0)
 
     # 1) 快周期（1h 尺度）：8 vs 24 EMA
     s_fast_short = max(4, min(24, int(round(8.0 * max(1.0, 3600.0 / max(300, sec))))))
@@ -196,8 +234,8 @@ def _compute_multi_horizon_trend(
     ema_m2 = _ema_causal(close, s_med_long)
     med_sig = _map_response(ema_m1 - ema_m2, s_med_long)
 
-    # 3) 慢周期（1d 大趋势底色滤网）：5*1d vs 20*1d（在较短面板下自适应防冷启动全平）
-    max_slow = max(24, min(480, T // 2))
+    # 3) 慢周期（1d 大趋势底色滤网）：5*1d vs 20*1d，仅由 bar 周期与固定上限决定，严禁依赖全样本长度 T
+    max_slow = 480
     s_slow_short = max(12, min(max_slow // 2, 5 * s1d))
     s_slow_long = max(s_slow_short * 2, min(max_slow, 20 * s1d))
     ema_s1 = _ema_causal(close, s_slow_short)
@@ -225,6 +263,38 @@ def _precompute_alphax_tactical_overlays(
     mult = np.ones((T, N), dtype=np.float64)
     maker_flag = np.zeros((T, N), dtype=bool)
     if T < 24 or N == 0:
+        return mult, maker_flag
+
+    # 对含未上市 NaN 或非正价格的面板按列切片独立因果计算，上市后缺口严格因果前向填充（ffill），绝不回填首日价格
+    if not np.all(np.isfinite(close) & (close > 0.0)):
+        for j in range(N):
+            fin_idx = np.where(np.isfinite(close[:, j]) & (close[:, j] > 0.0))[0]
+            if fin_idx.size < 24:
+                continue
+            s0 = int(fin_idx[0])
+            c_col = np.array(close[s0:, j], dtype=np.float64, copy=True)
+            valid_c = np.isfinite(c_col) & (c_col > 0.0)
+            if not np.all(valid_c):
+                last_c = float(c_col[0])
+                for ti in range(c_col.size):
+                    if valid_c[ti]:
+                        last_c = float(c_col[ti])
+                    else:
+                        c_col[ti] = last_c
+            c_sub = c_col.reshape(-1, 1)
+            rv_col = np.array(rv[s0:, j], dtype=np.float64, copy=True)
+            valid_rv = np.isfinite(rv_col) & (rv_col > 0.0)
+            if not np.all(valid_rv):
+                last_rv = float(rv_col[0]) if valid_rv[0] else 0.003
+                for ti in range(rv_col.size):
+                    if valid_rv[ti]:
+                        last_rv = float(rv_col[ti])
+                    else:
+                        rv_col[ti] = last_rv
+            rv_sub = rv_col.reshape(-1, 1)
+            m_sub, mk_sub = _precompute_alphax_tactical_overlays(c_sub, rv_sub)
+            mult[s0:, j] = m_sub[:, 0]
+            maker_flag[s0:, j] = mk_sub[:, 0]
         return mult, maker_flag
 
     # 1) 向量化 Kaufman 趋势效率比 KER (window = 16，与实盘 evaluate_alpha_x_microstructure_overlay 100% 对齐)
@@ -266,6 +336,78 @@ def _precompute_alphax_tactical_overlays(
     return mult, maker_flag
 
 
+_VALID_FUNDING_INTERVALS_SEC: frozenset[int] = frozenset({3600, 7200, 14400, 28800})
+
+
+def _compute_causal_derivatives_state(
+    fr_bps_mat: np.ndarray,
+    oi_z_mat: np.ndarray,
+    listed_mask: np.ndarray | None = None,
+    *,
+    threshold: float = 0.05,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """严格因果扩张衍生品覆盖率与门控（第 k 行仅使用 [0..k] 已上市历史，严禁读取全样本 T）。
+
+    返回: (deriv_cov_causal, fr_cov_causal, deriv_active_causal, fr_active_causal)，均为 shape (T,)。
+    """
+    T, N = fr_bps_mat.shape
+    if T == 0 or N == 0:
+        z_f = np.zeros(T, dtype=np.float64)
+        z_b = np.zeros(T, dtype=bool)
+        return z_f, z_f, z_b, z_b
+    mask = np.asarray(listed_mask, dtype=bool) if listed_mask is not None else np.ones((T, N), dtype=bool)
+    fr_valid = mask & np.isfinite(fr_bps_mat) & (np.abs(fr_bps_mat) > 1e-6)
+    oi_valid = mask & np.isfinite(oi_z_mat) & (np.abs(oi_z_mat) > 1e-6)
+    deriv_valid = fr_valid | oi_valid
+    listed_cum = np.cumsum(np.sum(mask, axis=1), dtype=np.float64)
+    denom = np.maximum(listed_cum, 1.0)
+    deriv_cov = np.cumsum(np.sum(deriv_valid, axis=1), dtype=np.float64) / denom
+    fr_cov = np.cumsum(np.sum(fr_valid, axis=1), dtype=np.float64) / denom
+    return deriv_cov, fr_cov, (deriv_cov >= threshold), (fr_cov >= threshold)
+
+
+def _build_causal_funding_interval_matrix(
+    panel_by_sym: Mapping[str, Sequence[dict[str, Any]]],
+    syms: Sequence[str],
+    ts: np.ndarray,
+    funding_intervals_sec: Mapping[str, int] | None = None,
+    *,
+    default_sec: int = 28_800,
+) -> tuple[np.ndarray, dict[str, int]]:
+    """构造逐 bar 严格因果的资金费结算周期矩阵 (T, N)：仅使用截至当前时间戳已知的元数据前向填充，绝不读取末 bar 回填历史。"""
+    T = int(ts.shape[0])
+    N = len(syms)
+    fr_iv_mat = np.full((T, N), float(default_sec), dtype=np.float64)
+    funding_iv_map: dict[str, int] = {}
+
+    for j, sym in enumerate(syms):
+        if funding_intervals_sec and sym in funding_intervals_sec:
+            iv_cand = int(funding_intervals_sec[sym] or 0)
+            eff_iv = iv_cand if iv_cand in _VALID_FUNDING_INTERVALS_SEC else default_sec
+            fr_iv_mat[:, j] = float(eff_iv)
+            funding_iv_map[sym] = eff_iv
+            continue
+
+        raw_sym_bars = sorted(
+            (panel_by_sym.get(sym) or []),
+            key=lambda b: int(b.get("t") or 0),
+        )
+        cur_iv = default_sec
+        r_idx = 0
+        n_raw = len(raw_sym_bars)
+        for i_t in range(T):
+            cur_ts = int(ts[i_t])
+            while r_idx < n_raw and int(raw_sym_bars[r_idx].get("t") or 0) <= cur_ts:
+                iv_cand = int(raw_sym_bars[r_idx].get("funding_interval_sec") or 0)
+                if iv_cand in _VALID_FUNDING_INTERVALS_SEC:
+                    cur_iv = iv_cand
+                r_idx += 1
+            fr_iv_mat[i_t, j] = float(cur_iv)
+        funding_iv_map[sym] = int(fr_iv_mat[-1, j]) if T > 0 else default_sec
+
+    return fr_iv_mat, funding_iv_map
+
+
 def _compute_orthogonal_carry_matrix(
     syms: Sequence[str],
     close: np.ndarray,
@@ -274,75 +416,125 @@ def _compute_orthogonal_carry_matrix(
     oi_z_mat: np.ndarray,
     *,
     market: str,
-    derivatives_active: bool,
+    derivatives_active: bool | np.ndarray,
     allow_short: bool,
-) -> tuple[np.ndarray, str]:
+    listed_mask: np.ndarray | None = None,
+    return_source_series: bool = False,
+) -> tuple[np.ndarray, str] | tuple[np.ndarray, str, list[str]]:
     """计算严格因果的经济学正交 Carry / 期限结构因子矩阵 (T, N)。
 
     设计理念（与单一价格动量正交互补，在震荡市独立供血）：
-    - Crypto 永续合约：优先使用因果滚动资金费率均值 + OI 稳定性捕捉制度性对手盘付息溢价
-      （多头极度拥挤持续高正费率 -> 空头收租 Carry；空头深度付息 -> 多头收租 Carry）；
-      若缺乏衍生品字段则退化为短期 vs 中长期已实现波动率期限结构（升贴水 Carry 代理）。
-    - TradFi 美股：基于短期/长期实现波动率期限比（代理 VIX 升贴水结构）：
-      平静 Contango 期限偏好稳健正展期配置，恐慌 Backwardation 自动切往短债/黄金防御票息。
+    - Crypto 永续合约：逐时点依据严格因果 derivatives_active[t] 切换：
+      有效时用因果滚动资金费率均值 + OI 稳定性捕捉对手盘付息溢价（funding_rate_basis）；
+      未激活时使用短期 vs 中长期已实现波动率期限结构代理（vol_term_structure_proxy），绝不读取未来 bar 覆盖早期历史。
+    - TradFi 美股：基于短期/长期实现波动率期限比（仅对当日已上市标的求市场均值）。
     """
     T, N = close.shape
     carry = np.zeros((T, N), dtype=np.float64)
     if T < 30 or N == 0:
+        src_series = ["insufficient_bars"] * T
+        if return_source_series:
+            return carry, "insufficient_bars", src_series
         return carry, "insufficient_bars"
 
-    # 因果滚动均值助手（严格仅使用 <= t 数据）
+    mask = np.asarray(listed_mask, dtype=bool) if listed_mask is not None else np.isfinite(close)
+
+    # 因果滚动均值助手（严格仅使用 <= t 的已上市数据）
     def _causal_ma(mat: np.ndarray, win: int) -> np.ndarray:
         w = max(2, int(win))
-        csum = np.cumsum(mat, axis=0)
-        out = np.copy(mat)
-        for ti in range(1, min(w, T)):
-            out[ti] = csum[ti] / float(ti + 1)
-        if T > w:
-            out[w:] = (csum[w:] - csum[:-w]) / float(w)
+        if np.all(mask) and np.all(np.isfinite(mat)):
+            csum = np.cumsum(mat, axis=0)
+            out = np.copy(mat)
+            for ti in range(1, min(w, T)):
+                out[ti] = csum[ti] / float(ti + 1)
+            if T > w:
+                out[w:] = (csum[w:] - csum[:-w]) / float(w)
+            return out
+        out = np.zeros((T, N), dtype=np.float64)
+        for j in range(N):
+            buf: list[float] = []
+            run_s = 0.0
+            for ti in range(T):
+                if not bool(mask[ti, j]):
+                    continue
+                v = float(mat[ti, j])
+                if not math.isfinite(v):
+                    v = 0.0
+                buf.append(v)
+                run_s += v
+                if len(buf) > w:
+                    run_s -= buf.pop(0)
+                out[ti, j] = run_s / float(len(buf))
         return out
 
-    mkt = str(market or "crypto").strip().lower()
+    mkt = canonicalize_market(market)
     rv_short = _causal_ma(rv, 6)
     rv_long = np.maximum(_causal_ma(rv, 36), 1e-6)
-    vol_term_ratio = rv_short / rv_long  # < 1.0 表示平静正向升水（Contango），> 1.15 表示恐慌倒挂
-
-    if mkt == "crypto" and derivatives_active:
-        fr_ma = _causal_ma(fr_bps_mat, 12)
-        oi_calm = (np.abs(oi_z_mat) <= 2.4).astype(np.float64)
-        raw_c = -np.tanh(fr_ma / 2.8) * oi_calm
-        raw_c = np.where(np.abs(fr_ma) >= 0.35, raw_c, 0.0)
-        if not allow_short:
-            raw_c = np.maximum(0.0, raw_c)
-        carry[:] = np.clip(raw_c, -1.0, 1.0)
-        carry[:25] = 0.0
-        return carry, "funding_rate_basis"
+    vol_term_ratio = np.where(mask, rv_short / rv_long, 1.0)
 
     if mkt == "tradfi":
         defensive_syms = {"SHY", "IEF", "TLT", "AGG", "LQD", "GLD", "BIL", "SGOV"}
         is_def = np.array([str(s).upper() in defensive_syms for s in syms], dtype=bool)
-        mkt_term = np.mean(vol_term_ratio, axis=1, keepdims=True)
-        # Contango 期稳健低短波溢价；Backwardation (>1.15) 时防御资产正 Carry 拉高
+        mkt_term = np.ones((T, 1), dtype=np.float64)
+        for ti in range(T):
+            m_row = mask[ti]
+            if np.any(m_row):
+                mkt_term[ti, 0] = float(np.mean(vol_term_ratio[ti, m_row]))
         contango_score = np.clip((1.02 - vol_term_ratio) * 2.2, -0.45, 0.85)
         crisis_weight = np.clip((mkt_term - 1.08) / 0.20, 0.0, 1.0)
         for j in range(N):
             if is_def[j]:
                 carry[:, j] = 0.25 + 0.70 * crisis_weight[:, 0]
             else:
-                # 非防御风险资产在波动倒挂时压缩正 Carry
                 carry[:, j] = contango_score[:, j] * (1.0 - 0.85 * crisis_weight[:, 0])
         if not allow_short:
             carry = np.maximum(0.0, carry)
+        carry = np.where(mask, np.clip(carry, -1.0, 1.0), 0.0)
         carry[:25] = 0.0
-        return np.clip(carry, -1.0, 1.0), "vol_term_structure_carry"
+        src_series = ["vol_term_structure_carry"] * T
+        if return_source_series:
+            return carry, "vol_term_structure_carry", src_series
+        return carry, "vol_term_structure_carry"
 
-    # Crypto 无衍生品字段时退回因果波动率期限结构代理（以 1.0 稳态为中心带 ±0.08 死区，避免无衍生品时产生恒定空头偏置）
-    term_dev = 1.0 - vol_term_ratio
-    term_carry = np.where(np.abs(term_dev) >= 0.08, np.clip(term_dev * 2.0, -0.5, 0.75), 0.0)
+    # Crypto 两条因果分支：资金费率基差 Carry vs 波动率期限结构代理 Carry
+    fr_ma = _causal_ma(fr_bps_mat, 12)
+    oi_calm = (np.abs(oi_z_mat) <= 2.4).astype(np.float64)
+    carry_fr = -np.tanh(fr_ma / 2.8) * oi_calm
+    carry_fr = np.where(np.abs(fr_ma) >= 0.35, carry_fr, 0.0)
     if not allow_short:
-        term_carry = np.maximum(0.0, term_carry)
-    term_carry[:25] = 0.0
-    return term_carry, "vol_term_structure_proxy"
+        carry_fr = np.maximum(0.0, carry_fr)
+    carry_fr = np.where(mask, np.clip(carry_fr, -1.0, 1.0), 0.0)
+    carry_fr[:25] = 0.0
+
+    term_dev = 1.0 - vol_term_ratio
+    carry_vol = np.where(np.abs(term_dev) >= 0.08, np.clip(term_dev * 2.0, -0.5, 0.75), 0.0)
+    if not allow_short:
+        carry_vol = np.maximum(0.0, carry_vol)
+    carry_vol = np.where(mask, carry_vol, 0.0)
+    carry_vol[:25] = 0.0
+
+    if isinstance(derivatives_active, np.ndarray):
+        deriv_arr = np.asarray(derivatives_active, dtype=bool).reshape(-1)
+        if deriv_arr.size < T:
+            deriv_arr = np.pad(deriv_arr, (0, T - deriv_arr.size), mode="edge")
+        deriv_arr = deriv_arr[:T]
+        carry = np.where(deriv_arr[:, None], carry_fr, carry_vol)
+        src_series = ["funding_rate_basis" if bool(flag) else "vol_term_structure_proxy" for flag in deriv_arr]
+        latest_src = src_series[-1]
+        if return_source_series:
+            return carry, latest_src, src_series
+        return carry, latest_src
+
+    if bool(derivatives_active):
+        src_series = ["funding_rate_basis"] * T
+        if return_source_series:
+            return carry_fr, "funding_rate_basis", src_series
+        return carry_fr, "funding_rate_basis"
+
+    src_series = ["vol_term_structure_proxy"] * T
+    if return_source_series:
+        return carry_vol, "vol_term_structure_proxy", src_series
+    return carry_vol, "vol_term_structure_proxy"
 
 
 def _solve_math_risk_bridge_weights(
@@ -478,11 +670,12 @@ def _run_subset_cta_eval(
     cur_w = np.zeros(m, dtype=np.float64)
     rets = np.zeros(T, dtype=np.float64)
     turns = np.zeros(T, dtype=np.float64)
-    bpy = _bars_per_year(interval)
+    canon_mkt = canonicalize_market(market)
+    bpy = _bars_per_year(interval, market=canon_mkt)
 
     for t in range(26, T):
         gross = float(np.sum(cur_w * bar_ret[t, idx]))
-        hold_c = float(np.sum(np.abs(cur_w))) * fund_per_bar if market == "crypto" else float(np.sum(np.maximum(0.0, -cur_w))) * fund_per_bar
+        hold_c = float(np.sum(np.abs(cur_w))) * fund_per_bar if canon_mkt == "crypto" else float(np.sum(np.maximum(0.0, -cur_w))) * fund_per_bar
         th = 0.0
         if (t - 26) % rebal_step == 0:
             sc = composite[t - 2, idx]
@@ -517,11 +710,46 @@ def _run_subset_cta_eval(
     return {
         "ok": True,
         "asset_count": m,
-        "full": _segment_metrics(rets[26:], turns[26:], interval, market=market, timestamps=ts_full),
-        "in_sample_80": _segment_metrics(rets[26:oos_split], turns[26:oos_split], interval, market=market, timestamps=ts_is),
-        "oos_20": _segment_metrics(rets[oos_split:], turns[oos_split:], interval, market=market, timestamps=ts_oos),
+        "full": _segment_metrics(rets[26:], turns[26:], interval, market=canon_mkt, timestamps=ts_full),
+        "in_sample_80": _segment_metrics(rets[26:oos_split], turns[26:oos_split], interval, market=canon_mkt, timestamps=ts_is),
+        "oos_20": _segment_metrics(rets[oos_split:], turns[oos_split:], interval, market=canon_mkt, timestamps=ts_oos),
         "equity": np.cumprod(1.0 + np.clip(rets, -0.9, 5.0)),
     }
+
+
+def _resolve_live_prev_weights(
+    syms: Sequence[str],
+    sim_last_weights: np.ndarray,
+    live_prev_weights: Mapping[str, float] | Sequence[float] | None,
+    rebalance_mode: str,
+) -> tuple[np.ndarray, str]:
+    """解析实时目标求解器使用的上一期持仓向量 prev_w 及来源标记。
+
+    规则：
+    - 若调用方显式传入 live_prev_weights（按标的符号映射或与 syms 等长的序列），优先采用；
+    - 否则当 rebalance_mode == "gp_dynamic" 时，采用与回测一致的上一期仿真持仓 sim_last_weights（绝不默默置零）；
+    - 当 rebalance_mode == "qp_static" 且未传 live_prev_weights 时，维持零初值静态单期求解（向后兼容）。
+    """
+    n = len(syms)
+    if live_prev_weights is not None:
+        vec = np.zeros(n, dtype=np.float64)
+        if isinstance(live_prev_weights, Mapping):
+            for j, sym in enumerate(syms):
+                raw_v = live_prev_weights.get(sym, 0.0)
+                try:
+                    fv = float(raw_v)
+                except (TypeError, ValueError):
+                    fv = 0.0
+                vec[j] = fv if math.isfinite(fv) else 0.0
+        else:
+            arr = np.asarray(live_prev_weights, dtype=np.float64).reshape(-1)
+            if arr.size != n:
+                raise ValueError(f"live_prev_weights 长度 ({arr.size}) 与标的数 ({n}) 不一致")
+            vec = np.where(np.isfinite(arr), arr, 0.0)
+        return vec, "caller_supplied"
+    if str(rebalance_mode or "qp_static").strip().lower() == "gp_dynamic":
+        return np.array(sim_last_weights, dtype=np.float64, copy=True), "sim_hifi_last_state"
+    return np.zeros(n, dtype=np.float64), "zero_static_default"
 
 
 def run_pure_math_cta_pipeline(
@@ -563,6 +791,7 @@ def run_pure_math_cta_pipeline(
     funding_oi_filter_mode: str = "default",
     rebalance_mode: str = "qp_static",
     trend_response_mode: str = "tanh",
+    live_prev_weights: Mapping[str, float] | Sequence[float] | None = None,
 ) -> dict[str, Any]:
     """运行纯数学多资产 CTA（含三级数学风险桥对比 + 截面选强×微观CTA择时联合 + BTC vs 非BTC对照组 + 80/20盲测）。"""
     panel = _align_universe_panel(panel_by_sym)
@@ -574,32 +803,35 @@ def run_pure_math_cta_pipeline(
     ts = panel["ts"]
     syms = panel["symbols"]
     close = panel["tensors"]["close"]
+    listed_mask = (
+        np.asarray(panel.get("listed_mask"), dtype=bool)
+        if panel.get("listed_mask") is not None
+        else (np.isfinite(close) & (close > 0.0))
+    )
     rv = np.maximum(np.nan_to_num(panel["tensors"]["rv_14"], nan=0.003), 0.0008)
-    ofi_mat = np.nan_to_num(panel["tensors"]["orderflow_imbalance"], nan=0.0)
-    fr_bps_mat = np.nan_to_num(panel["tensors"]["funding_pressure"], nan=0.0)
-    oi_z_mat = np.nan_to_num(panel["tensors"]["oi_change_z"], nan=0.0)
-    deriv_nonzero_ratio = float(np.mean((np.abs(fr_bps_mat) > 1e-6) | (np.abs(oi_z_mat) > 1e-6)))
-    fr_nonzero_ratio = float(np.mean(np.abs(fr_bps_mat) > 1e-6))
-    derivatives_active = bool(deriv_nonzero_ratio >= 0.05)
-    bpy = _bars_per_year(interval)
+    ofi_mat = np.where(listed_mask, np.nan_to_num(panel["tensors"]["orderflow_imbalance"], nan=0.0), 0.0)
+    fr_bps_mat = np.where(listed_mask, np.nan_to_num(panel["tensors"]["funding_pressure"], nan=0.0), 0.0)
+    oi_z_mat = np.where(listed_mask, np.nan_to_num(panel["tensors"]["oi_change_z"], nan=0.0), 0.0)
+    # 严格逐时点扩张因果衍生品覆盖率与门控（绝不读取全样本 T 影响早期回测分支）
+    deriv_cov_causal, fr_cov_causal, deriv_active_causal, fr_active_causal = _compute_causal_derivatives_state(
+        fr_bps_mat,
+        oi_z_mat,
+        listed_mask,
+        threshold=0.05,
+    )
+    canon_mkt = canonicalize_market(market)
+    bpy = _bars_per_year(interval, market=canon_mkt)
     bar_sec = _interval_seconds(interval)
 
-    # 逐标的真实资金费结算周期向量（1h/2h/4h/8h，默认 8h=28800s，消除写死 8h 低估 4h/1h 资金费）
-    fr_iv_vec = np.full(N, 28800.0, dtype=np.float64)
-    funding_iv_map: dict[str, int] = {}
-    for j, sym in enumerate(syms):
-        iv_cand = 0
-        if funding_intervals_sec and sym in funding_intervals_sec:
-            iv_cand = int(funding_intervals_sec[sym] or 0)
-        else:
-            raw_sym_bars = panel_by_sym.get(sym) or []
-            if raw_sym_bars:
-                iv_cand = int(raw_sym_bars[-1].get("funding_interval_sec") or 0)
-        eff_iv = iv_cand if iv_cand in {3600, 7200, 14400, 28800} else 28_800
-        fr_iv_vec[j] = float(eff_iv)
-        funding_iv_map[sym] = eff_iv
+    # 逐 bar 严格因果资金费结算周期矩阵 (T, N)（1h/2h/4h/8h，仅用当前及历史已知元数据前向填充，绝不读末 bar 回填历史）
+    fr_iv_mat, funding_iv_map = _build_causal_funding_interval_matrix(
+        panel_by_sym,
+        syms,
+        ts,
+        funding_intervals_sec=funding_intervals_sec,
+    )
 
-    # 时点(PIT)活跃合约掩码：某天仅能看到当天已上线且未下架的合约，杜绝回测幸存者偏差
+    # 时点(PIT)活跃合约掩码并与 listed_mask 合并：未上市或已下架合约绝不参与选池与交易
     pit_mask: np.ndarray | None = None
     if pit_active_windows:
         pit_mask = np.ones((T, N), dtype=bool)
@@ -613,6 +845,7 @@ def run_pure_math_cta_pipeline(
                 pit_mask[:, j] &= ts >= onboard_ts
             if delist_ts is not None and delist_ts > 0:
                 pit_mask[:, j] &= ts <= delist_ts
+    eff_active_mask = (pit_mask & listed_mask) if pit_mask is not None else listed_mask
     fo_filter_mode = str(funding_oi_filter_mode or "default").strip().lower()
 
     if T < 140:
@@ -622,7 +855,7 @@ def run_pure_math_cta_pipeline(
     factors = compute_cs_momentum_factors(panel, oos_split=oos_split)
 
     # 归一化四因子纯数学合成信号（美股/TradFi 屏蔽伪 OI-FR 合成字段，避免常数 VIX 代理污染横截面排序）
-    eff_w_oi_fr = 0.0 if str(market or "crypto").lower().startswith(("tradfi", "us", "stock", "equity")) else float(w_oi_fr)
+    eff_w_oi_fr = 0.0 if canon_mkt == "tradfi" else float(w_oi_fr)
     w_sum = max(1e-6, abs(w_csmom) + abs(w_tsmom) + abs(w_orderflow) + abs(eff_w_oi_fr))
     cs_part = np.nan_to_num(factors["csmom_vol_adj"], nan=0.0)
     ts_part = np.nan_to_num(factors["tsmom_multi"], nan=0.0)
@@ -692,25 +925,37 @@ def run_pure_math_cta_pipeline(
             gate_mat[:, j] = np.clip(0.55 + 0.16 * rec8, 0.55, 1.20)
         composite = composite * gate_mat
 
+    composite = np.where(listed_mask, composite, 0.0)
     composite[:25] = 0.0
 
-    anchor_sym = "BTCUSDT" if "BTCUSDT" in syms else ("SPY" if "SPY" in syms else syms[0])
-    anchor_idx = syms.index(anchor_sym)
+    # 锚定标的严格仅依样本内 [:oos_split] 上市覆盖率选择，禁止任何 >= oos_split 数据进入选择（零 OOS 泄漏）
+    preferred_anchor = "BTCUSDT" if "BTCUSDT" in syms else ("SPY" if "SPY" in syms else syms[0])
+    pref_idx = syms.index(preferred_anchor)
+    is_listed_mask = listed_mask[:oos_split]
+    if bool(np.all(is_listed_mask[:, pref_idx])):
+        anchor_sym = preferred_anchor
+        anchor_idx = pref_idx
+    else:
+        cov_counts = [int(np.sum(is_listed_mask[:, j])) for j in range(N)]
+        anchor_idx = int(np.argmax(cov_counts))
+        anchor_sym = syms[anchor_idx]
     # 严格零前视因果 HMM：只在 80% 样本内拟合参数，对全段与 20% 盲测区执行纯前向滤波 P(S_t | X_{1:t})
     hmm_res = fit_hmm_regimes(
         panel["aligned_bars"][anchor_sym],
         interval=interval,
+        market=canon_mkt,
         train_end=oos_split,
         causal_only=True,
     )
     regimes = hmm_res.get("regimes") or ["range"] * T
 
     bar_ret = np.zeros((T, N), dtype=np.float64)
-    bar_ret[1:] = (close[1:] - close[:-1]) / np.maximum(close[:-1], 1e-12)
+    valid_step = listed_mask[1:] & listed_mask[:-1] & np.isfinite(close[1:]) & np.isfinite(close[:-1]) & (close[:-1] > 1e-12)
+    bar_ret[1:] = np.where(valid_step, (close[1:] - close[:-1]) / np.where(valid_step, close[:-1], 1.0), 0.0)
     eff_max_lev = (
         float(max_gross_leverage)
         if max_gross_leverage is not None
-        else (1.80 if str(market).lower() == "crypto" else 1.00)
+        else (1.80 if canon_mkt == "crypto" else 1.00)
     )
     ax_mult, ax_maker = (
         _precompute_alphax_tactical_overlays(close, rv)
@@ -719,7 +964,6 @@ def run_pure_math_cta_pipeline(
     )
     ax_stops_triggered = 0
 
-    k_slots = max(1, min(N // 2 if allow_short else N, int(top_k)))
     rebal_step = max(1, min(48, int(rebalance_bars)))
     band_thr = max(0.0, min(0.25, float(no_trade_band)))
     use_mtf = bool(mtf_trend_filter)
@@ -745,8 +989,9 @@ def run_pure_math_cta_pipeline(
         if eff_trend_resp == "man_ahl_bell":
             # 同步将 composite 温和融合 Man AHL 钟形响应，防止极端暴拉/暴跌追高踩踏
             raw_z_abs = np.abs(composite)
-            overheat_damped_bar_pct = round(float(np.mean(raw_z_abs > 2.2)) * 100.0, 2)
-            composite = np.clip(0.65 * man_ahl_bell_response(composite) + 0.35 * mtf_score, -2.5, 2.5)
+            listed_cnt_all = max(1, int(np.sum(listed_mask)))
+            overheat_damped_bar_pct = round(float(np.sum(listed_mask & (raw_z_abs > 2.2))) / float(listed_cnt_all) * 100.0, 2)
+            composite = np.where(listed_mask, np.clip(0.65 * man_ahl_bell_response(composite) + 0.35 * mtf_score, -2.5, 2.5), 0.0)
 
     gp_cta_params: dict[str, Any] = {}
     cta_gp_alpha: float | None = None
@@ -755,8 +1000,9 @@ def run_pure_math_cta_pipeline(
         from quant_system.research_os.gp_rebalancer import build_gp_schedule_params
 
         eff_fee_bps = float(maker_fee_bps if maker_execution_mode else taker_fee_bps) + float(slippage_bps)
+        composite_for_gp = np.where(listed_mask, composite, np.nan)
         gp_cta_params = build_gp_schedule_params(
-            composite,
+            composite_for_gp,
             oos_split,
             fee_bps_one_way=eff_fee_bps,
             step=rebal_step,
@@ -764,16 +1010,18 @@ def run_pure_math_cta_pipeline(
         cta_gp_alpha = float(gp_cta_params["alpha"])
         cta_gp_aim_disc = float(gp_cta_params["aim_discount"])
 
-    # 经济学正交 Carry / 期限结构矩阵（严格因果，在震荡市独立提供制度性溢价）
-    carry_mat, carry_source = _compute_orthogonal_carry_matrix(
+    # 经济学正交 Carry / 期限结构矩阵（严格逐时点因果，使用 deriv_active_causal，绝不以全样本覆盖率回溯切换）
+    carry_mat, carry_source, carry_source_series = _compute_orthogonal_carry_matrix(
         syms,
         close,
         rv,
         fr_bps_mat,
         oi_z_mat,
-        market=market,
-        derivatives_active=derivatives_active,
+        market=canon_mkt,
+        derivatives_active=deriv_active_causal,
         allow_short=allow_short,
+        listed_mask=listed_mask,
+        return_source_series=True,
     )
     eff_w_carry = max(0.0, min(0.40, float(w_carry))) if enable_orthogonal_carry else 0.0
     eff_cluster_thr = max(0.35, min(0.95, float(corr_cluster_threshold)))
@@ -820,12 +1068,17 @@ def run_pure_math_cta_pipeline(
     eq_h = 1.0
     peak_h = 1.0
     halted = False
+    halt_cooldown_base = 10 if str(interval).lower() in {"4h", "1d"} else 24
+    halt_cooldown_rem = 0
+    in_recovery_mode = False
+    reentry_peak_eq = 1.0
+    halt_reentry_count = 0
 
     fee_rate = float(taker_fee_bps) * 1e-4
     maker_rate = max(0.0, float(maker_fee_bps)) * 1e-4
     slip_rate = float(slippage_bps) * 1e-4
     fund_per_bar = (float(funding_annual_bps) * 1e-4) / max(bpy, 1.0)
-    if market == "tradfi":
+    if canon_mkt == "tradfi":
         fund_per_bar *= 0.3
 
     entry_pnl_acc = np.zeros(N, dtype=np.float64)
@@ -833,11 +1086,15 @@ def run_pure_math_cta_pipeline(
     pyramided_flags = np.zeros(N, dtype=bool)
 
     for t in range(26, T):
-        # 归因统计：跟踪独立正交 Carry 腿损益
+        if halted and halt_cooldown_rem > 0:
+            halt_cooldown_rem -= 1
+        # 归因统计：跟踪独立正交 Carry 腿损益（严格仅使用截至 t-1 已知的因果资金费开关与结算周期）
+        fr_on_prev = bool(fr_active_causal[t - 1])
+        fr_iv_prev = fr_iv_mat[t - 1]
         if eff_w_carry > 0.0 and np.any(np.abs(cur_carry_proxy_w) > 1e-8):
             c_ret = float(np.sum(cur_carry_proxy_w * bar_ret[t]))
-            if market == "crypto" and fr_nonzero_ratio >= 0.05:
-                c_ret -= float(np.sum(cur_carry_proxy_w * (fr_bps_mat[t - 1] * 1e-4) * (float(bar_sec) / fr_iv_vec)))
+            if canon_mkt == "crypto" and fr_on_prev:
+                c_ret -= float(np.sum(cur_carry_proxy_w * (fr_bps_mat[t - 1] * 1e-4) * (float(bar_sec) / fr_iv_prev)))
             carry_contrib_cum += c_ret
         # 1) 结算上期持仓在当前 bar t 的损益（严格用期初权重 prev_w_hifi 结算，杜绝止损清零抹亏或同根加仓前视）
         g_raw = float(np.sum(cur_w_raw * bar_ret[t]))
@@ -893,12 +1150,12 @@ def run_pure_math_cta_pipeline(
                     pyramided_flags[j] = False
                     ax_stops_triggered += 1
         g_hifi = float(np.sum(prev_w_hifi * hifi_bar_ret_vec))
-        if market == "crypto" and fr_nonzero_ratio >= 0.05:
-            # 真实方向性资金费率结算（正费率：多头付、空头收 Carry；按各合约真实结算周期 bar_sec / fr_iv_vec 精确分摊）
+        if canon_mkt == "crypto" and fr_on_prev:
+            # 真实方向性资金费率结算（正费率：多头付、空头收 Carry；按截至 t-1 已知的逐 bar 因果结算周期精确分摊）
             fr_dec_vec = fr_bps_mat[t - 1] * 1e-4
-            hold_c = float(np.sum(prev_w_hifi * fr_dec_vec * (float(bar_sec) / fr_iv_vec)))
+            hold_c = float(np.sum(prev_w_hifi * fr_dec_vec * (float(bar_sec) / fr_iv_prev)))
         else:
-            hold_c = float(np.sum(np.abs(prev_w_hifi))) * fund_per_bar if market == "crypto" else float(np.sum(np.maximum(0.0, -prev_w_hifi))) * fund_per_bar
+            hold_c = float(np.sum(np.abs(prev_w_hifi))) * fund_per_bar if canon_mkt == "crypto" else float(np.sum(np.maximum(0.0, -prev_w_hifi))) * fund_per_bar
         cost_fund_total += hold_c
 
         t_raw = 0.0
@@ -909,12 +1166,14 @@ def run_pure_math_cta_pipeline(
         maker_disc_ratio = 1.0
 
         if (t - 26) % rebal_step == 0:
-            # --- Tier 1: 业余裸信号等权满仓（无协方差、无换手惩罚、无 HMM） ---
+            # --- Tier 1: 业余裸信号等权满仓（仅从 t-1 已上市活跃标的中选择） ---
             sc_1 = composite[t - 1]
-            ord_1 = np.argsort(sc_1)
+            act_1 = [j for j in range(N) if bool(eff_active_mask[t - 1, j])]
+            k_slots_1 = max(1, min((len(act_1) // 2) if allow_short else len(act_1), int(top_k))) if act_1 else 1
+            ord_1 = sorted(act_1, key=lambda idx: float(sc_1[idx]))
             tgt_1 = np.zeros(N, dtype=np.float64)
-            longs_1 = [j for j in ord_1[-k_slots:] if sc_1[j] > 0.20]
-            shorts_1 = [j for j in ord_1[:k_slots] if allow_short and sc_1[j] < -0.20]
+            longs_1 = [j for j in ord_1[-k_slots_1:] if sc_1[j] > 0.20]
+            shorts_1 = [j for j in ord_1[:k_slots_1] if allow_short and sc_1[j] < -0.20]
             if longs_1:
                 tgt_1[longs_1] = (0.55 if shorts_1 else 1.0) / len(longs_1)
             if shorts_1:
@@ -926,35 +1185,42 @@ def run_pure_math_cta_pipeline(
             # Tier 2 用 t-1（理想无延迟），Tier 3 用 t-2（严格 1-bar 延迟）
             for is_hifi in (False, True):
                 lag = 2 if is_hifi else 1
-                sc_l = composite[t - lag]
-                ofi_l = ofi_mat[t - lag]
-                reg_l = regimes[t - lag]
+                sig_t = t - lag
+                sc_l = composite[sig_t]
+                ofi_l = ofi_mat[sig_t]
+                reg_l = regimes[sig_t]
                 prev_vec = cur_w_hifi if is_hifi else cur_w_bridge
+                deriv_on_sig = bool(deriv_active_causal[sig_t])
 
-                # L1 截面选强弱候选池（严格遵守时点 PIT 活跃合约掩码）
-                pit_row = pit_mask[t - lag] if pit_mask is not None else None
-                active_indices = [j for j in range(N) if pit_row is None or bool(pit_row[j])]
+                # L1 截面选强弱候选池（严格遵守时点 PIT + listed_mask 活跃合约掩码）
+                active_row = eff_active_mask[sig_t]
+                active_indices = [j for j in range(N) if bool(active_row[j])]
+                k_slots_l = (
+                    max(1, min((len(active_indices) // 2) if allow_short else len(active_indices), int(top_k)))
+                    if active_indices
+                    else 1
+                )
                 ord_l = sorted(active_indices, key=lambda idx: float(sc_l[idx]))
-                cand_long = set(ord_l[-max(k_slots + 1, 2):]) if ord_l else set()
-                cand_short = set(ord_l[:max(k_slots + 1, 2)]) if (allow_short and ord_l) else set()
+                cand_long = set(ord_l[-max(k_slots_l + 1, 2):]) if ord_l else set()
+                cand_short = set(ord_l[:max(k_slots_l + 1, 2)]) if (allow_short and ord_l) else set()
 
                 # L2 微观结构 CTA 择时 + 多周期(1h/4h/1d)共识 + 正交资金费率拥挤度 & OI 增仓确认
                 thr = 0.35 if reg_l == "range" else 0.20
                 alpha_eff = np.zeros(N, dtype=np.float64)
-                fr_l = fr_bps_mat[t - lag]
-                oi_l = oi_z_mat[t - lag]
+                fr_l = fr_bps_mat[sig_t]
+                oi_l = oi_z_mat[sig_t]
                 for j in active_indices:
                     if j in cand_long and sc_l[j] > thr and ofi_l[j] > -0.18:
-                        if fo_filter_mode == "breakout_moderate_oi_cool_fr" and derivatives_active:
+                        if fo_filter_mode == "breakout_moderate_oi_cool_fr" and deriv_on_sig:
                             if fr_l[j] >= 4.0 or oi_l[j] < -0.25 or oi_l[j] > 2.5:
                                 continue
                         raw_a = sc_l[j] * (1.0 + 0.25 * max(0.0, ofi_l[j]))
                         if use_mtf:
-                            if mtf_dir[t - lag, j] < 0:
+                            if mtf_dir[sig_t, j] < 0:
                                 raw_a *= 0.75
                             else:
-                                raw_a *= 1.0 + 0.18 * max(0.0, float(mtf_score[t - lag, j]))
-                        if derivatives_active:
+                                raw_a *= 1.0 + 0.18 * max(0.0, float(mtf_score[sig_t, j]))
+                        if deriv_on_sig:
                             if fr_l[j] >= 5.0:
                                 raw_a *= 0.55  # 多头极度拥挤防接盘
                                 if is_hifi:
@@ -967,16 +1233,16 @@ def run_pure_math_cta_pipeline(
                                 raw_a *= 0.85  # 缩仓反抽降温
                         alpha_eff[j] = raw_a
                     elif j in cand_short and sc_l[j] < -thr and ofi_l[j] < 0.18:
-                        if fo_filter_mode == "breakout_moderate_oi_cool_fr" and derivatives_active:
+                        if fo_filter_mode == "breakout_moderate_oi_cool_fr" and deriv_on_sig:
                             if fr_l[j] <= -4.0 or oi_l[j] < -0.25 or oi_l[j] > 2.5:
                                 continue
                         raw_a = sc_l[j] * (1.0 + 0.25 * max(0.0, -ofi_l[j]))
                         if use_mtf:
-                            if mtf_dir[t - lag, j] > 0:
+                            if mtf_dir[sig_t, j] > 0:
                                 raw_a *= 0.75
                             else:
-                                raw_a *= 1.0 + 0.18 * max(0.0, float(-mtf_score[t - lag, j]))
-                        if derivatives_active:
+                                raw_a *= 1.0 + 0.18 * max(0.0, float(-mtf_score[sig_t, j]))
+                        if deriv_on_sig:
                             if fr_l[j] <= -5.0:
                                 raw_a *= 0.55  # 空头极度拥挤防轧空
                                 if is_hifi:
@@ -989,8 +1255,8 @@ def run_pure_math_cta_pipeline(
                                 raw_a *= 0.85  # 缩仓多头平仓防急反抽
                         alpha_eff[j] = raw_a
 
-                # 与动量正交的 Carry / 期限结构腿融合（震荡市独立补位）
-                carry_l = carry_mat[t - lag]
+                # 与动量正交的 Carry / 期限结构腿融合（震荡市独立补位，未上市标的置零）
+                carry_l = np.where(active_row, carry_mat[sig_t], 0.0)
                 if not allow_short:
                     carry_l = np.maximum(0.0, carry_l)
                 if is_hifi:
@@ -1007,42 +1273,61 @@ def run_pure_math_cta_pipeline(
                 elif is_hifi:
                     cur_carry_proxy_w[:] = 0.0
 
-                # 专业数学风险桥：Ledoit-Wolf 协方差收缩去噪 + 换手惩罚二次规划 + 相关性聚类去拥挤
-                ret_win = bar_ret[max(0, t - 60) : t - lag + 1]
-                tgt_q, c_diag = _solve_math_risk_bridge_weights(
-                    alpha_eff,
-                    prev_vec,
-                    ret_win,
-                    allow_short=allow_short,
-                    risk_aversion=4.5,
-                    turnover_penalty=0.90,
-                    shrinkage=0.35,
-                    max_single_weight=0.35,
-                    corr_cluster_threshold=eff_cluster_thr,
-                    enable_cluster_decrowd=True,
-                    return_diagnostics=True,
-                    gp_alpha=cta_gp_alpha,
-                    gp_aim_discount=cta_gp_aim_disc,
-                )
+                # 专业数学风险桥：仅在当前已上市活跃子空间求解 Ledoit-Wolf 协方差收缩 + QP/GP + 相关性聚类去拥挤
+                ret_win_full = bar_ret[max(0, t - 60) : sig_t + 1]
+                tgt_q = np.zeros(N, dtype=np.float64)
+                c_diag: dict[str, Any] = {
+                    "cluster_count": 0,
+                    "max_cluster_size": 0,
+                    "effective_n_bets": 0.0,
+                    "mean_abs_corr": 0.0,
+                    "crowding_haircut_pct": 0.0,
+                }
+                if active_indices:
+                    act_arr = np.array(active_indices, dtype=np.int64)
+                    ret_win_act = ret_win_full[:, act_arr]
+                    tgt_act, c_diag = _solve_math_risk_bridge_weights(
+                        alpha_eff[act_arr],
+                        prev_vec[act_arr],
+                        ret_win_act,
+                        allow_short=allow_short,
+                        risk_aversion=4.5,
+                        turnover_penalty=0.90,
+                        shrinkage=0.35,
+                        max_single_weight=0.35,
+                        corr_cluster_threshold=eff_cluster_thr,
+                        enable_cluster_decrowd=True,
+                        return_diagnostics=True,
+                        gp_alpha=cta_gp_alpha,
+                        gp_aim_discount=cta_gp_aim_disc,
+                    )
+                    tgt_q[act_arr] = tgt_act
                 if is_hifi and c_diag.get("effective_n_bets", 0.0) > 0.0:
                     cluster_eff_bets_samples.append(float(c_diag["effective_n_bets"]))
                     cluster_haircut_samples.append(float(c_diag.get("crowding_haircut_pct", 0.0)))
 
                 # Alpha-X v2 微结构战术权重叠加（与实盘 pure_math_cta_crypto.py 同源，不改变方向）
                 if enable_alphax_tactical:
-                    tac_w = tgt_q * ax_mult[t - lag]
+                    tac_w = tgt_q * ax_mult[sig_t]
                     g_orig = float(np.sum(np.abs(tgt_q)))
                     g_new = float(np.sum(np.abs(tac_w)))
                     if g_orig > 1e-6 and g_new > 1e-6:
                         tgt_q = tac_w * (g_orig / g_new)
 
-                # 全协方差组合目标波动率自适应杠杆 + 极端波动/相关性危机动态降杠杆 + HMM + 回撤平滑缩仓
-                cov_lw = _estimate_lw_cov(ret_win, N, shrinkage=0.35)
-                port_var = float(tgt_q @ cov_lw @ tgt_q)
+                # 全协方差组合目标波动率自适应杠杆（仅在活跃子空间计算，绝不受未上市标的干扰）
+                if active_indices:
+                    act_arr = np.array(active_indices, dtype=np.int64)
+                    ret_win_act = ret_win_full[:, act_arr]
+                    tgt_act_v = tgt_q[act_arr]
+                    cov_lw = _estimate_lw_cov(ret_win_act, act_arr.size, shrinkage=0.35)
+                    port_var = float(tgt_act_v @ cov_lw @ tgt_act_v)
+                    g_unit = float(np.sum(np.abs(tgt_act_v)))
+                    port_ret_win = ret_win_act @ (tgt_act_v / g_unit) if g_unit > 1e-9 else np.zeros(ret_win_act.shape[0], dtype=np.float64)
+                else:
+                    port_var = 0.0
+                    port_ret_win = np.zeros(ret_win_full.shape[0], dtype=np.float64)
                 port_rv = math.sqrt(max(port_var, 1e-10) * bpy)
                 vol_sc = min(eff_max_lev, max(0.30, float(target_vol_ann) / max(port_rv, 0.06)))
-                g_unit = float(np.sum(np.abs(tgt_q)))
-                port_ret_win = ret_win @ (tgt_q / g_unit) if g_unit > 1e-9 else np.zeros(ret_win.shape[0], dtype=np.float64)
                 s_vol = float(np.std(port_ret_win[-12:])) if port_ret_win.size >= 12 else float(np.std(port_ret_win))
                 b_vol = max(1e-8, float(np.std(port_ret_win)))
                 tail_res = compute_extreme_vol_deleverage_scale(
@@ -1060,14 +1345,13 @@ def run_pure_math_cta_pipeline(
                 dd_now_sc = (1.0 - eq_h / max(peak_h, 1e-12)) * 100.0 if is_hifi else 0.0
                 dd_sc = max(0.35, 1.0 - max(0.0, dd_now_sc - 6.0) / 14.0) if is_hifi else 1.0
                 tgt_q *= vol_sc * reg_sc * dd_sc * float(tail_res["tail_scale"])
-                if pit_row is not None:
-                    for j in range(N):
-                        if not bool(pit_row[j]):
-                            tgt_q[j] = 0.0
+                tgt_q = np.where(active_row, tgt_q, 0.0)
 
                 # 换手死区缓冲区（No-Trade Band）：单标的权重变动低于阈值时维持原仓，削减碎片交易磨损
                 if band_thr > 0.0:
                     for j in range(N):
+                        if not bool(active_row[j]):
+                            continue
                         if abs(tgt_q[j] - prev_vec[j]) < band_thr:
                             tgt_q[j] = prev_vec[j]
                             if is_hifi:
@@ -1075,26 +1359,45 @@ def run_pure_math_cta_pipeline(
 
                 if is_hifi:
                     dd_now = (1.0 - eq_h / max(peak_h, 1e-12)) * 100.0
-                    if dd_now >= float(max_dd_halt_pct):
+                    if halted:
+                        if halt_cooldown_rem <= 0:
+                            # 冷却期满后进入保守半仓恢复态（绝不重置历史高水位 peak_h）
+                            halted = False
+                            in_recovery_mode = True
+                            reentry_peak_eq = eq_h
+                            halt_reentry_count += 1
+                    elif in_recovery_mode:
+                        if eq_h > reentry_peak_eq:
+                            reentry_peak_eq = eq_h
+                        if dd_now < float(max_dd_halt_pct) * 0.55:
+                            in_recovery_mode = False
+                        else:
+                            reentry_dd = (1.0 - eq_h / max(reentry_peak_eq, 1e-12)) * 100.0
+                            if reentry_dd >= float(max_dd_halt_pct) * 0.50:
+                                halted = True
+                                halt_cooldown_rem = halt_cooldown_base * min(4, 1 << min(2, halt_reentry_count))
+                    elif dd_now >= float(max_dd_halt_pct):
                         halted = True
-                    elif halted and dd_now < float(max_dd_halt_pct) * 0.55:
-                        halted = False
+                        halt_cooldown_rem = halt_cooldown_base
+
                     if halted:
                         tgt_q[:] = 0.0
                         halt_bars += 1
+                    elif in_recovery_mode:
+                        tgt_q *= 0.50
                     dw = np.abs(tgt_q - cur_w_hifi)
                     rebal_turn = float(np.sum(dw))
                     rebal_turn_bar = rebal_turn
                     if rebal_turn > 1e-9:
                         rebal_turns_cum += rebal_turn
                         timing_check = evaluate_execution_timing_window(
-                            int(ts[t]), market=market, is_protective_exit=False
+                            int(ts[t]), market=canon_mkt, is_protective_exit=False
                         )
                         if not timing_check.get("allow_immediate", True):
                             pin_window_hit_bar = True
                             pin_windows_guarded += 1
                     if enable_alphax_tactical and rebal_turn > 1e-9:
-                        maker_share = float(np.sum(dw[ax_maker[t - lag]])) / rebal_turn
+                        maker_share = float(np.sum(dw[ax_maker[sig_t]])) / rebal_turn
                         maker_disc_ratio = 1.0 - 0.55 * maker_share
                     # 方向翻转或新开仓时重置该标的累计入场盈亏与加仓标记
                     for j in range(N):
@@ -1110,7 +1413,8 @@ def run_pure_math_cta_pipeline(
 
         fee_raw = t_raw * (fee_rate * 0.35)
         fee_brg = t_brg * (fee_rate * 0.35)
-        avg_rv_bps = float(np.mean(rv[t - 1])) * 1e4
+        rv_listed_prev = rv[t - 1][listed_mask[t - 1]]
+        avg_rv_bps = float(np.mean(rv_listed_prev)) * 1e4 if rv_listed_prev.size > 0 else 30.0
         slip_unit = slip_rate + max(0.0, avg_rv_bps - 25.0) * 0.08 * 1e-4
         taker_base_bar = t_hifi * (fee_rate + slip_unit)
         if maker_execution_mode and rebal_turn_bar > 1e-9:
@@ -1148,13 +1452,13 @@ def run_pure_math_cta_pipeline(
     ts_full = ts[26:]
     ts_is = ts[26:oos_split]
     ts_oos = ts[oos_split:]
-    m_raw_full = _segment_metrics(ret_raw[26:], turn_raw[26:], interval, market=market, timestamps=ts_full)
-    m_raw_oos = _segment_metrics(ret_raw[oos_split:], turn_raw[oos_split:], interval, market=market, timestamps=ts_oos)
-    m_brg_full = _segment_metrics(ret_bridge[26:], turn_bridge[26:], interval, market=market, timestamps=ts_full)
-    m_brg_oos = _segment_metrics(ret_bridge[oos_split:], turn_bridge[oos_split:], interval, market=market, timestamps=ts_oos)
-    m_hifi_full = _segment_metrics(ret_hifi[26:], turn_hifi[26:], interval, n_trials=eff_trials_dsr, market=market, timestamps=ts_full)
-    m_hifi_is = _segment_metrics(ret_hifi[26:oos_split], turn_hifi[26:oos_split], interval, n_trials=eff_trials_dsr, market=market, timestamps=ts_is)
-    m_hifi_oos = _segment_metrics(ret_hifi[oos_split:], turn_hifi[oos_split:], interval, n_trials=eff_trials_dsr, market=market, timestamps=ts_oos)
+    m_raw_full = _segment_metrics(ret_raw[26:], turn_raw[26:], interval, market=canon_mkt, timestamps=ts_full)
+    m_raw_oos = _segment_metrics(ret_raw[oos_split:], turn_raw[oos_split:], interval, market=canon_mkt, timestamps=ts_oos)
+    m_brg_full = _segment_metrics(ret_bridge[26:], turn_bridge[26:], interval, market=canon_mkt, timestamps=ts_full)
+    m_brg_oos = _segment_metrics(ret_bridge[oos_split:], turn_bridge[oos_split:], interval, market=canon_mkt, timestamps=ts_oos)
+    m_hifi_full = _segment_metrics(ret_hifi[26:], turn_hifi[26:], interval, n_trials=eff_trials_dsr, market=canon_mkt, timestamps=ts_full)
+    m_hifi_is = _segment_metrics(ret_hifi[26:oos_split], turn_hifi[26:oos_split], interval, n_trials=eff_trials_dsr, market=canon_mkt, timestamps=ts_is)
+    m_hifi_oos = _segment_metrics(ret_hifi[oos_split:], turn_hifi[oos_split:], interval, n_trials=eff_trials_dsr, market=canon_mkt, timestamps=ts_oos)
 
     # 4 折滚动前进验证（Walk-Forward 多折盲测切片，避免只看最后单一 20% 切分的运气波动）
     wf_folds: list[dict[str, Any]] = []
@@ -1169,7 +1473,7 @@ def run_pure_math_cta_pipeline(
         s1 = T if fi == n_wf - 1 else min(T, s0 + wf_span)
         if s1 - s0 < 16:
             continue
-        fm = _segment_metrics(ret_hifi[s0:s1], turn_hifi[s0:s1], interval, market=market, timestamps=ts[s0:s1])
+        fm = _segment_metrics(ret_hifi[s0:s1], turn_hifi[s0:s1], interval, market=canon_mkt, timestamps=ts[s0:s1])
         wf_folds.append({
             "fold": fi + 1,
             "bars": int(s1 - s0),
@@ -1206,14 +1510,14 @@ def run_pure_math_cta_pipeline(
     else:
         btc_solo = _run_subset_cta_eval(
             [anchor_idx], bar_ret, composite, ofi_mat, rv, regimes,
-            oos_split=oos_split, interval=interval, market=market,
+            oos_split=oos_split, interval=interval, market=canon_mkt,
             allow_short=allow_short, rebal_step=rebal_step, high_vol_scale=high_vol_scale,
             fee_rate=fee_rate, slip_rate=slip_rate, fund_per_bar=fund_per_bar,
             timestamps=ts, max_gross_leverage=eff_max_lev,
         )
         non_btc_multi = _run_subset_cta_eval(
             non_anchor_indices, bar_ret, composite, ofi_mat, rv, regimes,
-            oos_split=oos_split, interval=interval, market=market,
+            oos_split=oos_split, interval=interval, market=canon_mkt,
             allow_short=allow_short, rebal_step=rebal_step, high_vol_scale=high_vol_scale,
             fee_rate=fee_rate, slip_rate=slip_rate, fund_per_bar=fund_per_bar,
             timestamps=ts, max_gross_leverage=eff_max_lev,
@@ -1245,6 +1549,10 @@ def run_pure_math_cta_pipeline(
             "fast_eq": round(float(eq_raw[i]), 5),
             "bridge_eq": round(float(eq_brg[i]), 5),
             "hifi_eq": round(float(eq_hifi[i]), 5),
+            "hifi_ret": float(ret_hifi[i]),
+            "hifi_turn": float(turn_hifi[i]),
+            "derivatives_active": bool(deriv_active_causal[i]),
+            "carry_source": carry_source_series[i],
             "regime": regimes[i],
         })
 
@@ -1259,19 +1567,27 @@ def run_pure_math_cta_pipeline(
             })
     latest_positions.sort(key=lambda x: x["weight_pct"], reverse=True)
 
-    # 实时当期目标仓位（直接基于最新完整收盘 bar T-1 求解，不受历史 rebal_step 相位滞后或中途回撤熔断污染）
+    # 实时当期目标仓位（直接基于最新完整收盘 bar T-1 求解，仅使用截至最新可得 bar 的信息）
     sig_idx = T - 1
     sc_live = composite[sig_idx]
     ofi_live = ofi_mat[sig_idx]
     reg_live = regimes[sig_idx]
     fr_live = fr_bps_mat[sig_idx]
     oi_live = oi_z_mat[sig_idx]
-    ord_live = np.argsort(sc_live)
-    cand_long_live = set(ord_live[-max(k_slots + 1, 2):])
-    cand_short_live = set(ord_live[:max(k_slots + 1, 2)]) if allow_short else set()
+    deriv_live_on = bool(deriv_active_causal[sig_idx])
+    live_active_row = eff_active_mask[sig_idx]
+    live_active_indices = [j for j in range(N) if bool(live_active_row[j])]
+    k_slots_live = (
+        max(1, min((len(live_active_indices) // 2) if allow_short else len(live_active_indices), int(top_k)))
+        if live_active_indices
+        else 1
+    )
+    ord_live = sorted(live_active_indices, key=lambda idx: float(sc_live[idx]))
+    cand_long_live = set(ord_live[-max(k_slots_live + 1, 2):]) if ord_live else set()
+    cand_short_live = set(ord_live[:max(k_slots_live + 1, 2)]) if (allow_short and ord_live) else set()
     thr_live = 0.35 if reg_live == "range" else 0.20
     alpha_live = np.zeros(N, dtype=np.float64)
-    for j in range(N):
+    for j in live_active_indices:
         if j in cand_long_live and sc_live[j] > thr_live and ofi_live[j] > -0.18:
             raw_a = sc_live[j] * (1.0 + 0.25 * max(0.0, ofi_live[j]))
             if use_mtf:
@@ -1279,7 +1595,7 @@ def run_pure_math_cta_pipeline(
                     raw_a *= 0.75
                 else:
                     raw_a *= 1.0 + 0.18 * max(0.0, float(mtf_score[sig_idx, j]))
-            if derivatives_active:
+            if deriv_live_on:
                 if fr_live[j] >= 5.0:
                     raw_a *= 0.55
                 elif fr_live[j] <= -2.0:
@@ -1296,7 +1612,7 @@ def run_pure_math_cta_pipeline(
                     raw_a *= 0.75
                 else:
                     raw_a *= 1.0 + 0.18 * max(0.0, float(-mtf_score[sig_idx, j]))
-            if derivatives_active:
+            if deriv_live_on:
                 if fr_live[j] <= -5.0:
                     raw_a *= 0.55
                 elif fr_live[j] >= 2.0:
@@ -1308,35 +1624,63 @@ def run_pure_math_cta_pipeline(
             alpha_live[j] = raw_a
 
     # 融合实盘期 Carry 腿，避免实盘空跑震荡期
-    carry_live_vec = carry_mat[sig_idx]
+    carry_live_vec = np.where(live_active_row, carry_mat[sig_idx], 0.0)
     if not allow_short:
         carry_live_vec = np.maximum(0.0, carry_live_vec)
     if eff_w_carry > 0.0:
         c_live_blend = min(0.40, eff_w_carry * (1.25 if reg_live == "range" else (0.70 if reg_live == "high_vol" else 0.90)))
         alpha_live = (1.0 - c_live_blend) * alpha_live + c_live_blend * carry_live_vec
 
-    ret_win_live = bar_ret[max(0, T - 60) : T]
-    live_w, live_cluster_diag = _solve_math_risk_bridge_weights(
-        alpha_live,
-        np.zeros(N, dtype=np.float64),
-        ret_win_live,
-        allow_short=allow_short,
-        risk_aversion=4.5,
-        turnover_penalty=0.0,
-        shrinkage=0.35,
-        max_single_weight=0.35,
-        corr_cluster_threshold=eff_cluster_thr,
-        enable_cluster_decrowd=True,
-        return_diagnostics=True,
+    ret_win_live_full = bar_ret[max(0, T - 60) : T]
+    live_prev_vec, live_prev_source = _resolve_live_prev_weights(
+        syms, cur_w_hifi, live_prev_weights, eff_rebal_mode
     )
+    live_prev_vec = np.where(live_active_row, live_prev_vec, 0.0)
+    eff_live_turnover_penalty = (
+        0.90 if (eff_rebal_mode == "gp_dynamic" or live_prev_weights is not None) else 0.0
+    )
+    live_w = np.zeros(N, dtype=np.float64)
+    live_w_bridge = np.zeros(N, dtype=np.float64)
+    live_cluster_diag: dict[str, Any] = {
+        "cluster_count": 0,
+        "max_cluster_size": 0,
+        "effective_n_bets": 0.0,
+        "mean_abs_corr": 0.0,
+        "crowding_haircut_pct": 0.0,
+    }
+    if live_active_indices:
+        live_act_arr = np.array(live_active_indices, dtype=np.int64)
+        ret_win_live_act = ret_win_live_full[:, live_act_arr]
+        live_w_act, live_cluster_diag = _solve_math_risk_bridge_weights(
+            alpha_live[live_act_arr],
+            live_prev_vec[live_act_arr],
+            ret_win_live_act,
+            allow_short=allow_short,
+            risk_aversion=4.5,
+            turnover_penalty=eff_live_turnover_penalty,
+            shrinkage=0.35,
+            max_single_weight=0.35,
+            corr_cluster_threshold=eff_cluster_thr,
+            enable_cluster_decrowd=True,
+            return_diagnostics=True,
+            gp_alpha=cta_gp_alpha,
+            gp_aim_discount=cta_gp_aim_disc,
+        )
+        live_w[live_act_arr] = live_w_act
+        live_w_bridge[live_act_arr] = live_w_act
     if enable_alphax_tactical:
         tac_live = live_w * ax_mult[sig_idx]
         g_orig_l = float(np.sum(np.abs(live_w)))
         g_new_l = float(np.sum(np.abs(tac_live)))
         if g_orig_l > 1e-6 and g_new_l > 1e-6:
             live_w = tac_live * (g_orig_l / g_new_l)
-    cov_lw_live = _estimate_lw_cov(ret_win_live, N, shrinkage=0.35)
-    port_var_live = float(live_w @ cov_lw_live @ live_w)
+    if live_active_indices:
+        live_act_arr = np.array(live_active_indices, dtype=np.int64)
+        cov_lw_live = _estimate_lw_cov(ret_win_live_full[:, live_act_arr], live_act_arr.size, shrinkage=0.35)
+        lw_act = live_w[live_act_arr]
+        port_var_live = float(lw_act @ cov_lw_live @ lw_act)
+    else:
+        port_var_live = 0.0
     port_rv_live = math.sqrt(max(port_var_live, 1e-10) * bpy)
     vol_sc_live = min(eff_max_lev, max(0.30, float(target_vol_ann) / max(port_rv_live, 0.06)))
     tail_live = compute_extreme_vol_deleverage_scale(
@@ -1346,8 +1690,10 @@ def run_pure_math_cta_pipeline(
     )
     reg_sc_live = float(high_vol_scale) if reg_live == "high_vol" else (0.70 if reg_live == "range" else 1.0)
     live_w *= vol_sc_live * reg_sc_live * float(tail_live["tail_scale"])
-    if pit_mask is not None:
-        live_w = np.where(pit_mask[sig_idx], live_w, 0.0)
+    live_gross_after = float(np.sum(np.abs(live_w)))
+    if eff_max_lev > 0.0 and live_gross_after > eff_max_lev:
+        live_w *= eff_max_lev / live_gross_after
+    live_w = np.where(live_active_row, live_w, 0.0)
 
     # 正交 Carry 与动量相关系数审计
     mom_carry_corr = 0.0
@@ -1383,18 +1729,21 @@ def run_pure_math_cta_pipeline(
         "alphax_tactical_enabled": bool(enable_alphax_tactical),
         "alphax_stops_triggered": int(ax_stops_triggered),
         "multi_horizon_enabled": bool(use_mtf),
-        "derivatives_active": bool(derivatives_active),
+        "derivatives_active": bool(deriv_active_causal[-1]),
         "funding_intervals_sec": funding_iv_map,
         "pit_mask_applied": bool(pit_mask is not None),
         "funding_oi_filter_mode": fo_filter_mode,
-        "derivatives_coverage_pct": round(deriv_nonzero_ratio * 100.0, 1),
+        "derivatives_coverage_pct": round(float(deriv_cov_causal[-1]) * 100.0, 1),
         "funding_crowding_damped_count": int(funding_crowding_damped),
         "pyramiding_enabled": bool(enable_alphax_tactical and enable_pyramiding),
         "pyramiding_adds_count": int(pyramiding_adds),
         "max_gross_leverage": round(eff_max_lev, 2),
         "walk_forward": walk_forward,
         "market": market,
+        "canonical_market": canon_mkt,
         "interval": interval,
+        "bars_per_year": float(bpy),
+        "oos_bar_returns": [float(x) for x in ret_hifi[oos_split:]],
         "anchor_symbol": anchor_sym,
         "universe_size": N,
         "symbols": syms,
@@ -1406,7 +1755,7 @@ def run_pure_math_cta_pipeline(
             "csmom": round(w_csmom / w_sum, 3),
             "tsmom": round(w_tsmom / w_sum, 3),
             "orderflow": round(w_orderflow / w_sum, 3),
-            "oi_funding": round(w_oi_fr / w_sum, 3),
+            "oi_funding": round(eff_w_oi_fr / w_sum, 3),
             "orthogonal_carry": round(eff_w_carry, 3),
         },
         "n_trials_dsr": int(eff_trials_dsr),
@@ -1440,6 +1789,23 @@ def run_pure_math_cta_pipeline(
             "gp_params": gp_cta_params,
             "trend_response_mode": eff_trend_resp,
             "overheat_damped_bar_pct": overheat_damped_bar_pct,
+            "live_gp_applied": bool(eff_rebal_mode == "gp_dynamic" and cta_gp_alpha is not None),
+            "live_prev_weights_source": live_prev_source,
+            "live_prev_weights": {
+                syms[j]: round(float(live_prev_vec[j]), 6)
+                for j in range(N)
+                if abs(live_prev_vec[j]) > 1e-9
+            },
+            "live_bridge_weights": {
+                syms[j]: round(float(live_w_bridge[j]), 6)
+                for j in range(N)
+                if abs(live_w_bridge[j]) > 1e-9
+            },
+            "live_target_weights": {
+                syms[j]: round(float(live_w[j]), 6)
+                for j in range(N)
+                if abs(live_w[j]) > 1e-9
+            },
         },
         "stage_a_fast": m_raw_full,
         "stage_b_hifi_full": m_hifi_full,
@@ -1514,7 +1880,7 @@ def run_pure_math_cta_pipeline(
             {"key": "slippage", "label_cn": "点差与波动冲击滑点", "drag_pct": round(-cost_slip_total * 100.0, 2)},
             {"key": "funding", "label_cn": "资金费率 / 借券持有成本", "drag_pct": round(-cost_fund_total * 100.0, 2)},
         ],
-        "regime_breakdown": decompose_strategy_by_regime(ret_hifi[26:], regimes[26:], interval=interval),
+        "regime_breakdown": decompose_strategy_by_regime(ret_hifi[26:], regimes[26:], interval=interval, market=canon_mkt),
         "latest_live_allocation": latest_live_positions,
         "latest_sim_allocation": latest_positions,
         "curves": curves,
@@ -1556,8 +1922,8 @@ def run_cross_market_blind_validation(
         json.dumps(frozen_params, sort_keys=True, ensure_ascii=False).encode("utf-8")
     ).hexdigest()[:16]
 
-    src_mkt = "tradfi" if str(source_market).lower().startswith("tradfi") else "crypto"
-    tgt_mkt = "tradfi" if str(target_market).lower().startswith("tradfi") else "crypto"
+    src_mkt = canonicalize_market(source_market)
+    tgt_mkt = canonicalize_market(target_market)
     if validation_scope == "same_domain_out_of_pool" or (validation_scope == "auto" and src_mkt == tgt_mkt):
         eff_scope = "same_domain_out_of_pool"
         is_hard_gate = True

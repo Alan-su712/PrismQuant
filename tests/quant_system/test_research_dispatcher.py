@@ -145,26 +145,31 @@ def test_cross_sectional_in_sample_orientation_and_same_domain_blind_gate(tmp_pa
     )
     assert disp.get_status()["config"]["interval"] == "1h"
 
-    # 2) 构造强均值回归（反转）多标的序列，验证样本内 80% 自动识别为 reversal 且 OOS 定向为正（无泄漏）
+    # 2) 构造真实可执行的多期均值回归（Ornstein-Uhlenbeck 反转）多标的序列：
+    #    修复 P0-3 消除同收盘前视后，t-1 信号在 close[t] 成交赚取 [t, t+h] 收益（最小滞后 2 bar）；
+    #    原测试用一阶 AR(1) (-0.55) 仅在 lag=1 为负而 lag=2 为正 (+0.3025)，依赖旧同收盘前视假设。
+    #    改用跨期价格均值回归过程，验证无前视执行下样本内 80% 仍能正确识别为 reversal 且 OOS 定向转正。
     rng = np.random.default_rng(7)
     n_bars = 240
     t0 = 1730000000
     rev_panel: dict[str, list[dict]] = {}
     for idx, sym in enumerate(["AAA", "BBB", "CCC", "DDD", "EEE", "FFF", "GGG", "HHH"]):
-        px = 100.0 + idx * 5.0
-        state = 0.0
+        anchor = 100.0 + idx * 5.0
+        px = anchor
         rows = []
         for t in range(n_bars):
-            # 强一阶负自相关：前期涨得多下期回吐
-            shock = float(rng.normal(0.0, 0.015))
-            ret = -0.55 * state + shock
-            state = ret
+            # 多期均值回归：价格高于锚点越多，未来连续多期越倾向回落，且买压与短期偏离同向
+            dev = (px - anchor) / anchor
+            shock = float(rng.normal(0.0, 0.014))
+            ret = float(np.clip(-0.22 * dev + shock, -0.06, 0.06))
             o = px
             c = max(5.0, o * (1.0 + ret))
             h = max(o, c) * 1.003
             l = min(o, c) * 0.997
             v = 10_000.0 * (1.0 + abs(ret) * 40.0)
-            tbv = v * (0.72 if c >= o else 0.28)
+            # 追高散户买盘在价格偏高时拥挤，随后多期均值回归回吐
+            buy_p = float(np.clip(0.50 + 3.0 * ((c - anchor) / anchor), 0.15, 0.85))
+            tbv = v * buy_p
             rows.append({
                 "t": t0 + t * 900,
                 "o": o,
@@ -184,7 +189,7 @@ def test_cross_sectional_in_sample_orientation_and_same_domain_blind_gate(tmp_pa
             px = c
         rev_panel[sym] = rows
 
-    cs = run_cross_sectional_momentum_analysis(rev_panel, factor_id="orderflow_momentum", interval="15m", forward_horizon=1)
+    cs = run_cross_sectional_momentum_analysis(rev_panel, factor_id="orderflow_momentum", interval="15m", forward_horizon=2)
     assert cs["ok"] is True
     lb_by_id = {r["id"]: r for r in cs["leaderboard"]}
     assert "direction" in lb_by_id["orderflow_momentum"]

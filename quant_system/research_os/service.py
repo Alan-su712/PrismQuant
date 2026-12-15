@@ -48,7 +48,12 @@ from quant_system.research_os.factor_lab import (
     list_saved_factor_runs,
 )
 from quant_system.research_os.footprint_engine import run_footprint_analysis_service
-from quant_system.research_os.hmm_regime import REGIME_META, decompose_strategy_by_regime, fit_hmm_regimes
+from quant_system.research_os.hmm_regime import (
+    REGIME_META,
+    canonicalize_market,
+    decompose_strategy_by_regime,
+    fit_hmm_regimes,
+)
 from quant_system.research_os.llm_analyst import diagnose_research_snapshot
 from quant_system.research_os.orderflow_features import (
     FEATURE_CATALOG,
@@ -128,24 +133,35 @@ def _hmm_cache_key(
     candles: Sequence[Mapping[str, Any]],
     interval: str,
     *,
+    market: str = "crypto",
     train_end: int | None = None,
     causal_only: bool = False,
 ) -> tuple[Any, ...]:
-    return (str(interval), len(candles), train_end, bool(causal_only), _candles_fingerprint(candles))
+    return (
+        str(interval),
+        canonicalize_market(market),
+        len(candles),
+        train_end,
+        bool(causal_only),
+        _candles_fingerprint(candles),
+    )
 
 
 def _fit_hmm_cached_with_status(
     candles: Sequence[Mapping[str, Any]],
     *,
     interval: str = "15m",
+    market: str = "crypto",
     **kwargs: Any,
 ) -> tuple[dict[str, Any], bool]:
-    """带 TTL 缓存与命中状态标记的 HMM 拟合包装（K 线首中尾/长度/因果切分变化即失效）。"""
+    """带 TTL 缓存与命中状态标记的 HMM 拟合包装（K 线首中尾/长度/市场/因果切分变化即失效）。"""
     if len(candles) < 28:
         return {"ok": False}, False
+    canon_mkt = canonicalize_market(market)
     key = _hmm_cache_key(
         candles,
         interval,
+        market=canon_mkt,
         train_end=kwargs.get("train_end"),
         causal_only=bool(kwargs.get("causal_only", False)),
     )
@@ -154,7 +170,7 @@ def _fit_hmm_cached_with_status(
         hit = _HMM_CACHE.get(key)
         if hit is not None and (now - hit[0]) <= _HMM_CACHE_TTL_S:
             return hit[1], True
-    res = fit_hmm_regimes(candles, interval=interval, **kwargs)
+    res = fit_hmm_regimes(candles, interval=interval, market=canon_mkt, **kwargs)
     if res.get("ok"):
         with _HMM_CACHE_LOCK:
             _HMM_CACHE[key] = (now, res)
@@ -543,10 +559,14 @@ def resolve_universe_panel(
     }
 
 
-def compute_kline_regime_overlay(candles: Sequence[dict[str, Any]], interval: str = "15m") -> dict[str, Any]:
+def compute_kline_regime_overlay(
+    candles: Sequence[dict[str, Any]],
+    interval: str = "15m",
+    market: str = "crypto",
+) -> dict[str, Any]:
     if len(candles) < 28:
         return {"ok": False, "current_regime": "range", "segments": [], "regimes": []}
-    hmm = _fit_hmm_cached(candles, interval=interval, n_iter=18, smooth_min_run=3)
+    hmm = _fit_hmm_cached(candles, interval=interval, market=market, n_iter=18, smooth_min_run=3)
     if not hmm.get("ok"):
         return {"ok": False, "current_regime": "range", "segments": [], "regimes": []}
     probs = [
@@ -969,7 +989,7 @@ def run_regime_analysis_service(
         warehouse_path=warehouse_path,
     )
     # 用副本避免把 data_meta/candles 等请求级字段写进缓存
-    hmm = copy.deepcopy(_fit_hmm_cached(candles, interval=interval))
+    hmm = copy.deepcopy(_fit_hmm_cached(candles, interval=interval, market=market))
     if not hmm.get("ok"):
         hmm["data_meta"] = data_meta
         return hmm
@@ -977,7 +997,7 @@ def run_regime_analysis_service(
     closes = np.array([max(float(c.get("c") or 0.0), 1e-12) for c in candles], dtype=np.float64)
     bh_ret = np.zeros(len(candles), dtype=np.float64)
     bh_ret[1:] = (closes[1:] - closes[:-1]) / closes[:-1]
-    bh_breakdown = decompose_strategy_by_regime(bh_ret, hmm["regimes"], interval=interval)
+    bh_breakdown = decompose_strategy_by_regime(bh_ret, hmm["regimes"], interval=interval, market=market)
 
     strategy_breakdown: list[dict[str, Any]] = []
     if formula:
@@ -1066,6 +1086,7 @@ def run_two_stage_simulation_service(
     hmm_res, hmm_hit = _fit_hmm_cached_with_status(
         candles,
         interval=interval,
+        market=market,
         train_end=oos_split,
         causal_only=True,
     )

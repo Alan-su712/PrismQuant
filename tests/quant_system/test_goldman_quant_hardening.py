@@ -580,3 +580,64 @@ def test_crypto_runner_kill_switch_cancels_open_entries_preserves_reduce_only_an
     chain.record("CRYPTO_LIVE_ORDER_INTENT", "INFO", {"client_intent_id": "ax-test-1", "symbol": "BTCUSDT", "side": "LONG"})
     assert chain.verify_chain()["valid"] is True
 
+
+def test_fix4_kill_cancel_refreshes_stale_open_orders_and_retries_until_verified(tmp_path: Path) -> None:
+    """FIX-4: 撤单前必须刷新真实 open_orders（不依赖过期缓存），失败重试直至核对 BUY 清空，且绝不撤 SELL。"""
+    from quant_system.broker.base import BrokerError, OpenOrder, Position
+    from quant_system.broker.live_broker import LiveBroker
+
+    now = datetime(2026, 6, 15, 14, 0, tzinfo=timezone.utc)
+
+    class _FlakyCancelSchwab:
+        market_track = "us_equity"
+
+        def __init__(self) -> None:
+            self.orders: list[OpenOrder] = [
+                OpenOrder("BUY-NEW-1", "SPY", "BUY", 2.0, 0.0, 500.0, "WORKING", now),
+                OpenOrder("SELL-KEEP-1", "AAPL", "SELL", 3.0, 0.0, 210.0, "WORKING", now),
+            ]
+            self.cancel_attempts = 0
+            self.cancelled_ids: list[str] = []
+
+        def account_snapshot(self, _h: str | None = None) -> tuple[str, float, dict[str, Position]]:
+            return "H-STALE", 10_000.0, {"AAPL": Position("AAPL", 3.0, 200.0, 600.0)}
+
+        def open_orders(self, _h: str, now: Any = None) -> list[OpenOrder]:
+            return list(self.orders)
+
+        def get_order_status(self, _h: str, oid: str) -> tuple[str, float]:
+            return ("WORKING", 0.0) if any(o.order_id == oid for o in self.orders) else ("CANCELED", 0.0)
+
+        def cancel(self, _h: str, oid: str) -> None:
+            self.cancel_attempts += 1
+            if self.cancel_attempts == 1:
+                raise BrokerError("network", "first cancel attempt timed out")
+            self.cancelled_ids.append(oid)
+            self.orders = [o for o in self.orders if o.order_id != oid]
+
+    cli = _FlakyCancelSchwab()
+    lb = LiveBroker(cli, ledger_path=tmp_path / "stale_kill.json", clock=lambda: now)
+    # 故意保持 lb._open_orders 为空（未 sync，模拟过期缓存）
+    assert lb.open_orders() == []
+
+    class _MinMarket:
+        def quotes(self, syms: list[str]) -> dict[str, Quote]:
+            return {s: Quote(s, 99.9, 100.1, 100.0, now) for s in syms}
+
+    runner = TradingRunner(
+        mode="live",
+        broker=lb,
+        market_client=_MinMarket(),
+        settings=Settings(mode="live", universe=("SPY", "AAPL"), strategy_mode="core_index"),
+        journal=Journal(tmp_path / "logs_stale"),
+        status_path=tmp_path / "status_stale.json",
+        kill_switch_path=tmp_path / "KILL_STALE",
+        clock=lambda: now,
+    )
+    cancelled_cnt = runner.cancel_open_buy_orders_on_kill(now, max_attempts=3)
+    assert cancelled_cnt == 1
+    assert cli.cancel_attempts == 2
+    assert cli.cancelled_ids == ["BUY-NEW-1"]
+    assert [o.order_id for o in cli.orders] == ["SELL-KEEP-1"]
+
+

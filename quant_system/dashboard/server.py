@@ -880,10 +880,10 @@ class _Handler(BaseHTTPRequestHandler):
                 totp_on = bool(srv.security_vault.status().get("enrolled"))
             except Exception:
                 totp_on = False
-            self._send_json(
-                srv.auth_manager.status(admin_tok, is_fresh_workspace=is_fresh, totp_enrolled=totp_on),
-                200,
-            )
+            st_payload = srv.auth_manager.status(admin_tok, is_fresh_workspace=is_fresh, totp_enrolled=totp_on)
+            if isinstance(st_payload, dict):
+                st_payload["csrf_token"] = srv.csrf_token
+            self._send_json(st_payload, 200)
             return
         if path.startswith("/api/") and srv.auth_manager.is_enabled() and not srv.auth_manager.is_authenticated(admin_tok):
             self._send_json(
@@ -954,6 +954,16 @@ class _Handler(BaseHTTPRequestHandler):
                 self._send_json({"error": "未找到图标资源"}, 404)
             return
         if path in {"/evidence", "/evidence/"}:
+            if srv.auth_manager.is_enabled() and not srv.auth_manager.is_authenticated(admin_tok):
+                self._send_json(
+                    {
+                        "ok": False,
+                        "code": "ADMIN_AUTH_REQUIRED",
+                        "error": "本地管理员登录保护已启用，请先登录管理员账户",
+                    },
+                    401,
+                )
+                return
             from quant_system.research_os.evidence_ledger import build_evidence_payload, render_evidence_html
 
             self._send_html(render_evidence_html(build_evidence_payload()))
@@ -1238,7 +1248,7 @@ def serve(
         return 1
     display_host = DEFAULT_HOST if host == "0.0.0.0" else host
     url = f"http://{display_host}:{server.server_port}/"
-    print(f"PrismQuant v0.31.0 看板与操作台已启动：{url} (bind={host})", flush=True)
+    print(f"PrismQuant v0.31.5 看板与操作台已启动：{url} (bind={host})", flush=True)
     try:
         from quant_system.broker import schwab_oauth
 
