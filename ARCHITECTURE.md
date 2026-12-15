@@ -26,91 +26,119 @@ At the product layer, **Lumen OS 1.5** provides the unified research and control
 
 ```mermaid
 flowchart TB
-    subgraph UI["Control Plane & Security Boundary (127.0.0.1:8770)"]
-        CLI["pquant CLI & 8-Language REPL<br/>(quant_system/__main__.py, quant_system/cli/)"]
-        DASH["Modular DashboardServer + Lumen OS Web Console + /evidence<br/>Host/Origin/CSRF/CSP Guard<br/>(dashboard/server.py + status_builder + routes_*)"]
-        VAULT["Cross-Platform Secret Vault & PrismVault<br/>Windows DPAPI (AQS1) · POSIX AES-256-GCM (PQS2 / PQV2)<br/>(secrets_store.py, security/sovereign_vault.py)"]
-    end
-
-    subgraph RESEARCH["Lumen OS Quantitative Research, EDFS & Gate Core (quant_system/research_os/)"]
-        RO_PIPE["DuckDB Warehouse · GP-2013 & Man AHL 2015 Kernels<br/>4D Factor Lab · Stage A/B Sim · Strictly Causal 4-State HMM"]
-        RO_STAT["EDFS Air-Gap Sandbox (permanent_ctx + AppContainer/POSIX)<br/>overfit_metrics.py (Freq-Invariant DSR & Newey-West HAC)<br/>0/35 Evidence Ledger (evidence_ledger.py)"]
-        RO_AI["Read-Only AI Gateway & Monotonic Lock (quant_system/llm/)<br/>News Risk Traffic-Light (Green/Yellow/Red)"]
-    end
-
-    subgraph DOMAINS["Dual-Domain Physical Isolation & Execution Engines"]
+    subgraph UI["Control Plane & Zero-Trust Boundary (127.0.0.1:8770)"]
         direction LR
-        subgraph TRADFI["Domain 1: TradFi (US Equities / Options / SEC)"]
-            T_KERN["Pure-Math CTA × 5 Core Strategies + Custom .py 6-Gate AST<br/>quant_system/research_os/cta_engine.py · gp_rebalancer.py<br/>quant_system/strategy/ (custom_loader · registry · dynamic_universe)"]
-            T_DATA["Platform-First Data & PIT Layer:<br/>4 US Brokers First (Yahoo Fallback) · data/pit_guard.py (<=2024-12-31)<br/>quant_system/backtest/ · options/ · altdata/"]
-            T_RISK["TradFi Gate & LiveBroker Safety:<br/>risk/gate.py · LiveBroker fsync WAL & _mutation_seq<br/>check_live_gate (90d/60td, <=$100, 1.0x) · <=1s Kill Monitor"]
-            T_VENUE["Venues: Charles Schwab OAuth · IBKR · Alpaca · Tradier"]
+        CLI["pquant CLI (42 Commands)<br/>8-Language Interactive REPL"]:::ctrl
+        DASH["Lumen OS 1.5 Web Console<br/>3x2 6-Layer Risk · /evidence 401"]:::ctrl
+        VAULT["PrismVault Secret Vault<br/>DPAPI · AES-256-GCM · TOTP"]:::guard
+        MCP["Native STDIO MCP Server<br/>13 Local AI Clients · Zero Order Privilege"]:::ctrl
+    end
+
+    subgraph RESEARCH["Lumen OS Research & EDFS Air-Gap Sandbox (quant_system/research_os/)"]
+        direction LR
+        RO_DATA["DuckDB Rich Warehouse<br/>pit_guard.py · corporate_actions"]:::data
+        RO_KERN["Top-Journal Math Kernels<br/>GP-2013 · Man AHL · Causal HMM"]:::research
+        RO_EDFS["EDFS Process Air-Gap Sandbox<br/>permanent_ctx · AppContainer/POSIX<br/>Zero-Pickle JSON · DSR & HAC"]:::guard
+        RO_AI["Read-Only AI & Monotonic Lock<br/>Dual-Loop Research · News Traffic-Light"]:::research
+    end
+
+    subgraph DOMAINS["Tri-Domain Physical Isolation & Deterministic Execution"]
+        direction LR
+        subgraph TRADFI["Domain 1: TradFi (US Equities / Options)"]
+            direction TB
+            T_DATA["4 US Brokers First (Yahoo Fallback)<br/>backtest/ · options/ · altdata/"]:::data
+            T_KERN["Pure-Math CTA × 5 Core Strategies<br/>Custom .py 6-Gate AST Sandbox"]:::exec
+            T_RISK["risk/gate.py + LiveBroker WAL<br/>_mutation_seq · <=1s Kill Monitor"]:::guard
+            T_VENUE["Schwab · IBKR · Alpaca · Tradier"]:::store
             T_DATA --> T_KERN --> T_RISK --> T_VENUE
         end
 
-        subgraph CRYPTO["Domain 2: Crypto (7x24 Spot / USD-M Perps)"]
-            C_KERN["Alpha-X Microstructure & Queue Core (quant_system/prism_core/alpha_x/)<br/>crypto_runner.py (Local VPIN/Hawkes Shield) · regime_router.py<br/>queue_sim.py: QueueAwarePerpSimulator & Tiered MMR<br/>pure_math_cta_crypto.py · live_reconcile.py"]
-            C_CORE["Realtime & 7 Unified Perp Adapters (prism_core/ & venues/perps/)<br/>RFC 6455 TLS WS (ws_stream.py) · OmniExchangeAdapter (451->OKX)<br/>ConvexityExecutionFSM · FuturesPaperBroker"]
-            C_RISK["7-Lock Perpetual Risk Guard:<br/>FuturesRiskGuard (futures_risk_guard.py)<br/>ISOLATED · 3x Rec / <=10x TradFi / <=30x Hard Global Cap · STOP_MARKET · 2.2x Liq Buffer"]
-            C_VENUE["Venues: Binance · Bybit V5 · OKX V5 · Bitget · GateIO · KuCoin · Hyperliquid"]
+        subgraph CRYPTO["Domain 2: Crypto (7x24 Perps)"]
+            direction TB
+            C_CORE["Exchange-First (451->OKX)<br/>RFC 6455 TLS WS · 7 Perp Adapters"]:::data
+            C_KERN["Alpha-X ConvexityExecutionFSM<br/>VPIN/Hawkes · QueueSimulator"]:::crypto
+            C_RISK["FuturesRiskGuard (7 Hard Locks)<br/>ISOLATED · <=30x · Deterministic CID"]:::guard
+            C_VENUE["Binance · Bybit · OKX + 4 Alt Perps"]:::store
             C_CORE --> C_KERN --> C_RISK --> C_VENUE
+        end
+
+        subgraph PRED["Domain 3: Prediction (Events)"]
+            direction TB
+            P_DATA["Polymarket CLOB L2 Books<br/>Deribit Implied Vol Surface"]:::data
+            P_KERN["Combinatorial Arb · Calibration<br/>Route A Slow-Book LP"]:::pred
+            P_RISK["5-Layer CLOB Live Gate<br/>Paired Brier Significance"]:::guard
+            P_VENUE["Polymarket CLOB (Route A)"]:::store
+            P_DATA --> P_KERN --> P_RISK --> P_VENUE
         end
     end
 
     subgraph RUNTIME["Physical Runtime Ledger Isolation (.runtime/quant_system/)"]
-        RT_T[".runtime/quant_system/tradfi/<venue>/"]
-        RT_C[".runtime/quant_system/crypto/<venue>/"]
-        RT_P[".runtime/quant_system/prediction/ (Polymarket)"]
-        KS[".runtime/quant_system/KILL_SWITCH"]
+        direction LR
+        RT_T[("tradfi/<venue>/")]:::store
+        RT_C[("crypto/<venue>/")]:::store
+        RT_P[("prediction/")]:::store
+        KS{{"KILL_SWITCH<br/>Cancel Entries · Preserve reduceOnly/SELL"}}:::guard
     end
 
-    CLI --> DOMAINS
-    DASH --> DOMAINS
-    VAULT --> DOMAINS
-    RESEARCH --> T_KERN
-    RESEARCH --> C_CORE
+    UI --> DOMAINS
+    MCP -.->|"Read-Only Audit / Research / Ops"| RESEARCH
+    RO_DATA --> RO_KERN --> RO_EDFS
+    RO_AI -.-> RO_EDFS
+    RESEARCH -->|"80/20 Audited Recipes"| T_KERN
+    RESEARCH -->|"80/20 Audited Recipes"| C_KERN
     TRADFI --> RT_T
     CRYPTO --> RT_C
-    KS -.->|"Fail-Closed Circuit Breaker (Entry Cancel, Preserve reduceOnly/SELL)"| T_RISK
-    KS -.->|"Fail-Closed Circuit Breaker (Entry Cancel, Preserve reduceOnly/SELL)"| C_RISK
+    PRED --> RT_P
+    KS -.->|"Fail-Closed <=1s"| T_RISK
+    KS -.->|"Fail-Closed <=1s"| C_RISK
+    KS -.->|"Fail-Closed"| P_RISK
+
+    classDef ctrl fill:#1e3a5f,stroke:#60a5fa,stroke-width:1.5px,color:#f8fafc
+    classDef data fill:#134e4a,stroke:#2dd4bf,stroke-width:1.5px,color:#f8fafc
+    classDef research fill:#1e3a4c,stroke:#38bdf8,stroke-width:1.5px,color:#f8fafc
+    classDef exec fill:#3b2f63,stroke:#a78bfa,stroke-width:1.5px,color:#f8fafc
+    classDef crypto fill:#432818,stroke:#fb923c,stroke-width:1.5px,color:#f8fafc
+    classDef pred fill:#1f3b2c,stroke:#4ade80,stroke-width:1.5px,color:#f8fafc
+    classDef guard fill:#5c1d24,stroke:#f87171,stroke-width:1.5px,color:#f8fafc
+    classDef store fill:#1f2937,stroke:#94a3b8,stroke-width:1.5px,color:#f8fafc
 ```
 
-### 2.2 ASCII Dual-Track Isolation Blueprint
+### 2.2 ASCII Tri-Domain Isolation Blueprint
 
 ```text
-+---------------------------------------------------------------------------------------------------+
-|                     PrismQuant · Lumen OS Control Plane (Loopback 127.0.0.1:8770)                 |
-| [pquant CLI / REPL] <-> [DashboardServer: Host/Origin/CSRF/CSP] <-> [PrismVault: AQS1 / PQS2/PQV2]|
-+-------------------------------------------------+-------------------------------------------------+
-                                                  |
-          +---------------------------------------+---------------------------------------+
-          |                                                                               |
-          v                                                                               v
++-----------------------------------------------------------------------------------------------------------+
+|                         PrismQuant / Lumen OS 1.5 Control Plane (127.0.0.1:8770)                          |
+|     [42 CLI / REPL] <-> [Web | 6-Layer Risk | /evidence 401] <-> [PrismVault] <-> [13 Read-Only MCP]      |
++-----------------------------------------------------------------------------------------------------------+
+                                                      |
+                          +---------------------------+---------------------------+
+                          |                                                       |
+                          v                                                       v
 +---------------------------------------------------+   +---------------------------------------------------+
-|          DOMAIN A: TradFi (US Equities/Opt)       |   |          DOMAIN B: Crypto (7x24 Spot/Perps)       |
+|  DOMAIN A: TradFi (US Equities / Options / SEC)   |   |    DOMAIN B: Crypto (7x24 Spot / USD-M Perps)     |
 |---------------------------------------------------|   |---------------------------------------------------|
-| Engine: Pure-Math CTA & Research OS (research_os/)  |   | Kernel: PrismPulse-Crypto (prism_core/alpha_x/)   |
-|  - DuckDB Rich Microstructure & 4-Broker-First Feed |   |  - Local VPIN / Hawkes ReflexShield & OFI         |
-|  - Causal PitGate(lag>=1) & EDFS Air-Gap Sandbox    |   |  - Exchange-First Feed (Binance 451 -> OKX)       |
-|  - GP-2013 Dynamic Rebalancer + Man AHL 2015 Bell   |   |  - QueueAwarePerpSimulator (Queue Position Fill)  |
-|  - Strictly Causal HMM + MTM Drift & Solvency Guard |   |  - Deterministic client_order_id + Baseline Delta |
-|  - 5 Core Strategies + Custom .py 6-Gate AST Studio |   |  - Zero-Dep Pure-Python RFC 6455 TLS 1s WebSocket |
-|  - Backed by research/ & options/ & altdata/        |   |  - ConvexityExecutionFSM + FuturesPaperBroker     |
+| Engine: Pure-Math CTA & Research OS (research_os/)|   | Kernel: Alpha-X Core (prism_core/alpha_x/)        |
+|  - 4 US Brokers Platform-First (Yahoo Fallback)   |   |  - Exchange-First Feed (Binance 451 -> OKX)       |
+|  - Causal pit_guard + EDFS Process Air-Gap Sandbox|   |  - Local Pure-Math VPIN / Hawkes ReflexShield     |
+|  - GP-2013 Closed-Form + Man AHL 2015 Bell Curve  |   |  - QueueAwarePerpSimulator (Queue-Position Fill)  |
+|  - Causal HMM + MTM Drift Turnover + Solvency Halt|   |  - Deterministic client_order_id + Baseline Delta |
+|  - 5 Core Strategies + Custom .py 6-Gate AST      |   |  - Zero-Dep RFC 6455 TLS WS + ConvexityFSM        |
 |---------------------------------------------------|   |---------------------------------------------------|
 | Risk Guard: risk/gate.py + LiveBroker fsync WAL   |   | Risk Guard: FuturesRiskGuard (7 Hard Locks)       |
-| Live Gate : 90d/60td + <=$100 + <=1s Kill Monitor |   |  ISOLATED | 3x Rec / <=30x Hard Cap | STOP_MARKET |
+| Live Gate : 90d/60td | <=$100 | <=1s Kill Monitor |   | Hard Cap  : ISOLATED | 3x Rec | Global Cap <=30x  |
 | Venues    : Schwab | IBKR | Alpaca | Tradier      |   | Venues    : Binance | Bybit | OKX + 4 Alt Perps   |
 | Storage   : .runtime/quant_system/tradfi/<venue>/ |   | Storage   : .runtime/quant_system/crypto/<venue>/ |
 +---------------------------------------------------+   +---------------------------------------------------+
-          ^                                                                               ^
-          +---------------------------------------+---------------------------------------+
-                                                  |
-+---------------------------------------------------------------------------------------------------+
-|                  Lumen OS Research Workbench, EDFS Sandbox & Overfit Metrics (research_os/)       |
-|  [Research OS] DuckDB Rich Warehouse · GP-2013 & Man AHL 2015 · 4D Factor Lab · Two-Stage Sim     |
-|                Causal 4-State HMM · EDFS AppContainer/POSIX Zero-Pickle Sandbox · DSR / HAC       |
-|  [Overlays]    Pure-Math RMT Drift, Local OPRA GEX & SEC 8-K, Cascade Guard (lab_risk_overlay.py) |
-+---------------------------------------------------------------------------------------------------+
+                          ^                                                       ^
+                          +---------------------------+---------------------------+
+                                                      |
++-----------------------------------------------------------------------------------------------------------+
+|               DOMAIN C: Prediction (Polymarket Route A) + Lumen OS Research & EDFS Sandbox                |
+|-----------------------------------------------------------------------------------------------------------|
+| [Prediction ] Polymarket L2 + Deribit Surface | Comb Arb / Calib | 5-Gate -> .runtime/.../prediction/     |
+| [Research OS] DuckDB Warehouse | GP-2013 & Man AHL 2015 | 4D Factor Lab | Stage A/B | Causal HMM          |
+| [EDFS / Safe] permanent_ctx + AppContainer/POSIX Zero-Pickle Sandbox | DSR/HAC | RMT/GEX Overlays         |
++-----------------------------------------------------------------------------------------------------------+
 ```
 
 ---

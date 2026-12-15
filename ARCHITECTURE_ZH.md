@@ -21,91 +21,119 @@
 
 ```mermaid
 flowchart TB
-    subgraph UI["Control Plane & Security Boundary (127.0.0.1:8770)"]
-        CLI["pquant CLI & 8-Language REPL<br/>(quant_system/__main__.py, quant_system/cli/)"]
-        DASH["Modular DashboardServer + Lumen OS Console<br/>Host/Origin/CSRF/CSP Guard<br/>(dashboard/server.py + status_builder + routes_*)"]
-        VAULT["Cross-Platform Secret Vault & PrismVault<br/>Windows DPAPI (AQS1) · POSIX AES-256-GCM (PQS2 / PQV2)<br/>(secrets_store.py, security/sovereign_vault.py)"]
-    end
-
-    subgraph RESEARCH["Lumen OS 科研工作台、EDFS 气隙沙箱与防过拟合底座 (quant_system/research_os/)"]
-        RO_PIPE["DuckDB 富数据仓 · GP-2013 & Man AHL 2015 顶刊内核<br/>四维因子实验室 · Stage A/B 快速回测 · 严格因果 HMM"]
-        RO_STAT["EDFS 气隙沙箱 (permanent_ctx + AppContainer/POSIX)<br/>overfit_metrics.py (跨频率 DSR & Newey-West HAC)<br/>0/35 证伪台账 (evidence_ledger.py)"]
-        RO_AI["只读 AI 风控网关与单调降级锁 (quant_system/llm/)<br/>新闻红黄绿三色风险门控"]
-    end
-
-    subgraph DOMAINS["Dual-Domain Physical Isolation & Execution Engines（双顶级域物理隔离）"]
+    subgraph UI["控制平面与零信任边界 (127.0.0.1:8770)"]
         direction LR
-        subgraph TRADFI["Domain 1: TradFi (US Equities / Options / SEC)"]
-            T_KERN["Pure-Math CTA × 5 套主力策略 + 自定义 .py 6 关 AST<br/>quant_system/research_os/cta_engine.py · gp_rebalancer.py<br/>quant_system/strategy/ (custom_loader · registry · dynamic_universe)"]
-            T_DATA["官方券商优先数据与 PIT 守卫层：<br/>4 大美股券商优先 (Yahoo 仅回退) · data/pit_guard.py (<=2024-12-31)<br/>quant_system/backtest/ · options/ · altdata/"]
-            T_RISK["TradFi Gate & LiveBroker 安全防线:<br/>risk/gate.py · LiveBroker fsync 预写与 _mutation_seq<br/>check_live_gate (90d/60td, <=$100, 1.0x) · <=1s 急停监控"]
-            T_VENUE["Venues: Charles Schwab OAuth · IBKR Gateway · Alpaca · Tradier"]
+        CLI["pquant CLI (42 子命令)<br/>8 语种交互 REPL"]:::ctrl
+        DASH["Lumen OS 1.5 Web 看板<br/>3x2 六层风控 · /evidence 401"]:::ctrl
+        VAULT["PrismVault 密钥金库<br/>DPAPI · AES-256-GCM · TOTP"]:::guard
+        MCP["原生 STDIO MCP Server<br/>13 端本地 AI · 零下单权"]:::ctrl
+    end
+
+    subgraph RESEARCH["Lumen OS 科研工作台与 EDFS 气隙沙箱 (quant_system/research_os/)"]
+        direction LR
+        RO_DATA["DuckDB 富数据仓<br/>pit_guard.py · corporate_actions"]:::data
+        RO_KERN["顶刊数学与回测内核<br/>GP-2013 · Man AHL · 因果 HMM"]:::research
+        RO_EDFS["EDFS 进程级气隙沙箱<br/>permanent_ctx · AppContainer/POSIX<br/>零 Pickle JSON · 跨频率 DSR/HAC"]:::guard
+        RO_AI["只读 AI 调度与单调降级锁<br/>双循环科研 · 新闻三色门控"]:::research
+    end
+
+    subgraph DOMAINS["三域物理隔离与确定性执行内核"]
+        direction LR
+        subgraph TRADFI["Domain 1: TradFi (美股 / 期权)"]
+            direction TB
+            T_DATA["4 大美股券商优先 (Yahoo 兜底)<br/>backtest/ · options/ · altdata/"]:::data
+            T_KERN["Pure-Math CTA × 5 主力策略<br/>自定义 .py 6 关 AST 沙箱"]:::exec
+            T_RISK["risk/gate.py + LiveBroker WAL<br/>_mutation_seq · <=1s 独立急停"]:::guard
+            T_VENUE["Schwab · IBKR · Alpaca · Tradier"]:::store
             T_DATA --> T_KERN --> T_RISK --> T_VENUE
         end
 
-        subgraph CRYPTO["Domain 2: Crypto (7x24 Spot / USD-M Perps)"]
-            C_KERN["Alpha-X 微结构与队列仿真引擎 (quant_system/prism_core/alpha_x/)<br/>crypto_runner.py (纯数学 VPIN/Hawkes 护盾) · regime_router.py<br/>queue_sim.py: QueueAwarePerpSimulator & 阶梯 MMR<br/>pure_math_cta_crypto.py · live_reconcile.py"]
-            C_CORE["Realtime & 7 家统一永续适配器 (prism_core/ & venues/perps/)<br/>RFC 6455 TLS WS (ws_stream.py) · OmniExchangeAdapter (451->OKX)<br/>ConvexityExecutionFSM · FuturesPaperBroker"]
-            C_RISK["7-Lock Perpetual Risk Guard:<br/>FuturesRiskGuard (futures_risk_guard.py)<br/>ISOLATED · 3x 推荐 / TradFi <=10x / 全局硬封顶 <=30x · STOP_MARKET · 2.2x Liq Buffer"]
-            C_VENUE["Venues: Binance · Bybit V5 · OKX V5 · Bitget · GateIO · KuCoin · Hyperliquid"]
+        subgraph CRYPTO["Domain 2: Crypto (7x24 永续)"]
+            direction TB
+            C_CORE["主力所优先 (451->OKX)<br/>RFC 6455 TLS WS · 7 永续适配器"]:::data
+            C_KERN["Alpha-X ConvexityExecutionFSM<br/>VPIN/Hawkes · QueueSimulator"]:::crypto
+            C_RISK["FuturesRiskGuard (7 道硬锁)<br/>ISOLATED · <=30x · 确定性 CID"]:::guard
+            C_VENUE["Binance · Bybit · OKX + 4 扩展所"]:::store
             C_CORE --> C_KERN --> C_RISK --> C_VENUE
+        end
+
+        subgraph PRED["Domain 3: Prediction (事件市场)"]
+            direction TB
+            P_DATA["Polymarket CLOB L2 盘口<br/>Deribit 期权隐含概率曲面"]:::data
+            P_KERN["组合逻辑套利 · 概率对齐<br/>Route A 慢盘 LP 做市"]:::pred
+            P_RISK["5 层 CLOB 实盘门禁<br/>配对 Brier 显著性检验"]:::guard
+            P_VENUE["Polymarket CLOB (Route A)"]:::store
+            P_DATA --> P_KERN --> P_RISK --> P_VENUE
         end
     end
 
-    subgraph RUNTIME["Physical Runtime Ledger Isolation (.runtime/quant_system/)"]
-        RT_T[".runtime/quant_system/tradfi/<venue>/"]
-        RT_C[".runtime/quant_system/crypto/<venue>/"]
-        RT_P[".runtime/quant_system/prediction/ (Polymarket)"]
-        KS[".runtime/quant_system/KILL_SWITCH"]
+    subgraph RUNTIME["物理账本分轨存储与全局熔断 (.runtime/quant_system/)"]
+        direction LR
+        RT_T[("tradfi/<venue>/")]:::store
+        RT_C[("crypto/<venue>/")]:::store
+        RT_P[("prediction/")]:::store
+        KS{{"KILL_SWITCH<br/>撤开仓 · 严守 reduceOnly/SELL"}}:::guard
     end
 
-    CLI --> DOMAINS
-    DASH --> DOMAINS
-    VAULT --> DOMAINS
-    RESEARCH --> T_KERN
-    RESEARCH --> C_CORE
+    UI --> DOMAINS
+    MCP -.->|"只读审稿 / 巡检 / 科研"| RESEARCH
+    RO_DATA --> RO_KERN --> RO_EDFS
+    RO_AI -.-> RO_EDFS
+    RESEARCH -->|"80/20 审验通过配方"| T_KERN
+    RESEARCH -->|"80/20 审验通过配方"| C_KERN
     TRADFI --> RT_T
     CRYPTO --> RT_C
-    KS -.->|"Fail-Closed 熔断（撤开仓单，严守 reduceOnly / SELL）"| T_RISK
-    KS -.->|"Fail-Closed 熔断（撤开仓单，严守 reduceOnly / SELL）"| C_RISK
+    PRED --> RT_P
+    KS -.->|"Fail-Closed <=1s"| T_RISK
+    KS -.->|"Fail-Closed <=1s"| C_RISK
+    KS -.->|"Fail-Closed"| P_RISK
+
+    classDef ctrl fill:#1e3a5f,stroke:#60a5fa,stroke-width:1.5px,color:#f8fafc
+    classDef data fill:#134e4a,stroke:#2dd4bf,stroke-width:1.5px,color:#f8fafc
+    classDef research fill:#1e3a4c,stroke:#38bdf8,stroke-width:1.5px,color:#f8fafc
+    classDef exec fill:#3b2f63,stroke:#a78bfa,stroke-width:1.5px,color:#f8fafc
+    classDef crypto fill:#432818,stroke:#fb923c,stroke-width:1.5px,color:#f8fafc
+    classDef pred fill:#1f3b2c,stroke:#4ade80,stroke-width:1.5px,color:#f8fafc
+    classDef guard fill:#5c1d24,stroke:#f87171,stroke-width:1.5px,color:#f8fafc
+    classDef store fill:#1f2937,stroke:#94a3b8,stroke-width:1.5px,color:#f8fafc
 ```
 
-### 2.2 ASCII Dual-Track Isolation Blueprint
+### 2.2 ASCII Tri-Domain Isolation Blueprint
 
 ```text
-+---------------------------------------------------------------------------------------------------+
-|                        PrismQuant Control Plane (Loopback 127.0.0.1:8770)                         |
-| [pquant CLI / REPL] <-> [DashboardServer: Host/Origin/CSRF/CSP] <-> [PrismVault: AQS1 / PQS2/PQV2]|
-+-------------------------------------------------+-------------------------------------------------+
-                                                  |
-          +---------------------------------------+---------------------------------------+
-          |                                                                               |
-          v                                                                               v
++-----------------------------------------------------------------------------------------------------------+
+|                            PrismQuant / Lumen OS 1.5 控制平面 (127.0.0.1:8770)                            |
+|     [42 条 CLI / REPL] <-> [Web 看板 | 6 层风控 | /evidence 401] <-> [PrismVault] <-> [13 端只读 MCP]     |
++-----------------------------------------------------------------------------------------------------------+
+                                                      |
+                          +---------------------------+---------------------------+
+                          |                                                       |
+                          v                                                       v
 +---------------------------------------------------+   +---------------------------------------------------+
-|          DOMAIN A: TradFi (US Equities/Opt)       |   |          DOMAIN B: Crypto (7x24 Spot/Perps)       |
+|     DOMAIN A: TradFi (美股现货 / 期权 / SEC)      |   |     DOMAIN B: Crypto (7x24 现货 / U 本位永续)     |
 |---------------------------------------------------|   |---------------------------------------------------|
-| 引擎: Pure-Math CTA & Research OS (research_os/)  |   | 内核: Alpha-X 微结构执行核 (prism_core/alpha_x/)   |
-|  - DuckDB 富微观数据仓 + 4 大美股券商官方优先接入  |   |  - 纯数学本地 VPIN / Hawkes 护盾与盘口失衡        |
-|  - 严格因果 PitGate + EDFS 进程级气隙沙箱          |   |  - 主力交易所优先接入（Binance 451 自动降级 OKX）  |
-|  - GP-2013 闭式动态调仓 × Man AHL 2015 钟形响应   |   |  - QueueAwarePerpSimulator (队列排队高保真撮合)   |
-|  - 严格因果 HMM + 市值漂移换手 + 破产即停防线      |   |  - 确定性 client_order_id 预写 + 基线增量回滚     |
-|  - 5 套主力策略 + 自定义 .py 6 关 AST 安全沙箱     |   |  - 零依赖纯 Python RFC 6455 TLS 1s WebSocket      |
-|  - 配套 research/ 与 options/ & altdata/ 链路     |   |  - ConvexityExecutionFSM + FuturesPaperBroker     |
+| 引擎: Pure-Math CTA & Research OS (research_os/)  |   | 内核: Alpha-X 微结构执行核 (prism_core/alpha_x/)  |
+|  - 4 大美股券商官方优先接入 (Yahoo 仅回退)        |   |  - 主力交易所优先接入 (Binance 451 自动降级 OKX)  |
+|  - 严格因果 pit_guard + EDFS 进程级气隙沙箱       |   |  - 纯数学本地 VPIN / Hawkes 护盾与盘口失衡        |
+|  - GP-2013 闭式动态调仓 + Man AHL 2015 钟形响应   |   |  - QueueAwarePerpSimulator (队列排位高保真撮合)   |
+|  - 严格因果 HMM + 市值漂移换手 + 破产即停防线     |   |  - 确定性 client_order_id 预写 + 基线增量回滚     |
+|  - 5 套主力策略 + 自定义 .py 6 关 AST 安全沙箱    |   |  - 零依赖 RFC 6455 TLS WS + ConvexityExecutionFSM |
 |---------------------------------------------------|   |---------------------------------------------------|
-| Risk Guard: risk/gate.py + LiveBroker fsync WAL   |   | Risk Guard: FuturesRiskGuard (7 Hard Locks)       |
-| Live Gate : 90d/60td + <=$100 + <=1s 急停监控     |   |  ISOLATED | 3x 推荐 / 全局硬封顶 <=30x | STOP_MKT |
+| Risk Guard: risk/gate.py + LiveBroker fsync WAL   |   | Risk Guard: FuturesRiskGuard (7 道保命硬锁)       |
+| Live Gate : 90d/60td | <=$100 | <=1s 独立急停     |   | Hard Cap  : ISOLATED | 3x 推荐 | 全局硬顶 <=30x   |
 | Venues    : Schwab | IBKR | Alpaca | Tradier      |   | Venues    : Binance | Bybit | OKX + 4 家扩展永续  |
 | Storage   : .runtime/quant_system/tradfi/<venue>/ |   | Storage   : .runtime/quant_system/crypto/<venue>/ |
 +---------------------------------------------------+   +---------------------------------------------------+
-          ^                                                                               ^
-          +---------------------------------------+---------------------------------------+
-                                                  |
-+---------------------------------------------------------------------------------------------------+
-|               Lumen OS 科研工作台、EDFS 沙箱与防过拟合底座 (research_os/)                          |
-|  [Research OS] DuckDB 富数据仓 · GP-2013 & Man AHL 2015 · 四维因子诊断 · Stage A/B 快速回测        |
-|                严格因果 HMM · EDFS AppContainer/POSIX 零 pickle 沙箱 · 跨频率 DSR & HAC 校验       |
-|  [只读叠加层]   纯数学 RMT 漂移、本地 OPRA GEX / SEC 8-K 与反挡车阈值保护 (lab_risk_overlay.py)     |
-+---------------------------------------------------------------------------------------------------+
+                          ^                                                       ^
+                          +---------------------------+---------------------------+
+                                                      |
++-----------------------------------------------------------------------------------------------------------+
+|                 DOMAIN C: Prediction (Polymarket Route A) + Lumen OS 科研与 EDFS 沙箱底座                 |
+|-----------------------------------------------------------------------------------------------------------|
+| [Prediction ] Polymarket L2 + Deribit 曲面 | 组合套利 / 概率对齐 | 5 层门禁 -> .runtime/.../prediction/   |
+| [Research OS] DuckDB 富数据仓 | GP-2013 & Man AHL 2015 | 四维因子 | Stage A/B | 因果 HMM                  |
+| [EDFS / 安全] permanent_ctx + AppContainer/POSIX 零 pickle 沙箱 | 跨频率 DSR/HAC | RMT/GEX 叠加阀         |
++-----------------------------------------------------------------------------------------------------------+
 ```
 
 ---

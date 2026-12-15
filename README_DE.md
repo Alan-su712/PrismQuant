@@ -62,44 +62,64 @@ PrismQuant erzwingt eine strikte Schichttrennung zwischen Datenaufnahme, Forschu
 
 ```mermaid
 flowchart TB
-    subgraph L1["1. Plattformorientierte Marktdaten-Ingestion & DuckDB L2/L3-Warehouse (PIT-verriegelt)"]
-        D1["US-Aktien (Plattform-First)<br/>Schwab / IBKR / Alpaca / Tradier (Yahoo Fallback)"]
-        D2["Krypto-Spot & Perpetuals (Plattform-First)<br/>Binance / Bybit / OKX (HTTP 451 -> OKX; Vision Fallback)"]
-        D3["On-Chain & Volatilität<br/>Polymarket L2-Orderbücher · Deribit Options-Volatilitätsfläche"]
-        W[("DuckDB L2/L3 Lokales Warehouse<br/>+ research/data_layer/guard.py PIT-Hartsperre")]
-        D1 & D2 & D3 --> W
+    subgraph L1["1. Plattformorientierte Datenaufnahme & DuckDB-Warehouse (PIT-gesperrt)"]
+        direction LR
+        D1["US-Aktien (Platform-First)<br/>Schwab · IBKR · Alpaca · Tradier<br/>Yahoo nur als Fallback"]:::data
+        D2["Krypto-Spot & Perps (Platform-First)<br/>Binance · Bybit · OKX<br/>HTTP 451 -> OKX · Vision Fallback"]:::data
+        D3["Prognosemärkte & Volatilität<br/>Polymarket L2 CLOB<br/>Deribit Optionsfläche"]:::data
+        W[("DuckDB L2/L3 Lokales Warehouse<br/>pit_guard.py · corporate_actions")]:::store
+        D1 --> W
+        D2 --> W
+        D3 --> W
     end
 
-    subgraph L2["2. Lumen OS Quantitative Research Workbench (80/20 Blind-OOS)"]
-        R1["Overview · 6-Faktor-Querschnittsrennen"]
-        R2["Features · Tick-Footprint & leckfreies Baum-Screening"]
-        R3["Factor Lab · Sicheres AST-Formellabor & Kollinearitätsmatrix"]
-        R4["Regime · Strikt kausaler 4-State-HMM-Filter"]
-        R5["Strategy · 3-Stufen-Risikobrücke & Walk-Forward"]
-        W --> R1 & R2 & R3 & R4 & R5
+    subgraph L2["2. Lumen OS 1.5 Research Workbench & EDFS Air-Gap (80/20 Blind-OOS)"]
+        direction LR
+        R1["Querschnitt & Footprint<br/>6-Faktor-Rennen · Tick-Footprint"]:::research
+        R2["4D Factor Lab & Kausales HMM<br/>AST-Sandbox · 4-State-Filter"]:::research
+        R3["Top-Journal-Mathematik<br/>GP-2013 · Man AHL · Stage A/B"]:::research
+        R4["EDFS OS-Evaluator-Sandbox<br/>permanent_ctx · AppContainer/POSIX<br/>Null-Pickle JSON · DSR & HAC"]:::guard
     end
 
-    subgraph L3["3. Deterministischer Entscheidungs- & Konvexitäts-Ausführungskern"]
-        CTA["Pure-Math CTA Kern<br/>1h/4h/1d Multi-Horizon · Ledoit-Wolf QP · Volatilitäts-Targeting"]
-        FSM["Alpha-X ConvexityExecutionFSM<br/>Maker Post-Only · ATR-Hartstopp · Breakeven · Gewinner-Pyramiding"]
-        CHRONOS["PrismChronos 64B Fixed-Record HLC-WAL-Kernel"]
-        R5 -->|Auditierte Rezepte| CTA --> FSM --> CHRONOS
+    subgraph L3["3. Drei-Domänen Deterministische Entscheidung & Live-Ausführung"]
+        direction LR
+        CTA["TradFi Pure-Math CTA<br/>5 Kernstrategien + .py 6-Gate AST<br/>LiveBroker fsync WAL · _mutation_seq"]:::exec
+        FSM["Krypto Alpha-X FSM (7 Perp-Börsen)<br/>VPIN/Hawkes · Deterministische CID<br/>ISOLATED · Globales Limit <=30x"]:::crypto
+        PRED["Prognosemärkte Route A<br/>Kombinatorik-Arb · Kalibrierung<br/>5-Stufen CLOB Live-Gate"]:::pred
     end
 
-    subgraph L4["4. Zero-Trust-Sicherheit, Sandbox & Betriebsüberwachung"]
-        VAULT["PrismVault Zero-Trust-Tresor<br/>scrypt + AES-256-GCM + TOTP"]
-        SANDBOX["M2 Plugin-Sandbox (Kooperative Audit-Hooks + plugin.json)<br/>+ EDFS-OS-Evaluator-Sandbox (AppContainer/Job-Object & POSIX · Null Pickle · JSON-IPC)"]
-        OPS["M1 InitSupervisor · M3 Soak/Go-Live-Gate · Globaler KILL_SWITCH (<=1s)"]
-        VAULT & SANDBOX & OPS -. Harte Sicherheits-Gates .-> FSM
+    subgraph L4["4. Zero-Trust-Sicherheit, 6-Layer-Risikozentrum & Betrieb"]
+        direction LR
+        VAULT["PrismVault & Admin-Sperre<br/>DPAPI/AES-256-GCM · TOTP<br/>/evidence 401 Authentifizierung"]:::guard
+        SANDBOX["M2 Plugin-Sandbox & Risikozentrum<br/>Kooperative Audit-Hooks + plugin.json<br/>Eigenständiges 3x2 Risikozentrum"]:::guard
+        OPS["M1 Supervisor · M3 Go-Live<br/>Globaler KILL_SWITCH (<=1s)<br/>Entries stornieren · reduceOnly/SELL erhalten"]:::guard
     end
 
     subgraph L5["5. Interaktive Oberflächen & schreibgeschütztes KI-Co-Piloting"]
-        WEB["Web-Dashboard :8770 · Lumen OS 1.5<br/>Isolierte Multi-Tab-Workspaces · 8-Sprachen-UI · Material You / Aurora"]
-        TERM["Unabhängiges Trading-Terminal<br/>Symbol-isolierte K-Line · L2/L1-Orderbuch · 4-Stufen-Live-Gate"]
-        MCP["Nativer STDIO-MCP-Server + EDFS-Research-Dispatcher<br/>13 lokale KI-Clients · Null Order-Routing-Rechte"]
-        WEB & TERM <--> FSM
-        MCP -. Read-Only-Audit / Research / Ops .-> L2
+        direction LR
+        WEB["Web-Konsole :8770 & 42 CLI<br/>8 Sprachen · M3 / Aurora<br/>Liquid-Glass K-Line & Datumsauswahl"]:::ctrl
+        TERM["Unabhängiges Trading-Terminal<br/>Schwab 23H · L2/L1-Orderbuch<br/>4-Stufen-Gate -> LiveBroker"]:::ctrl
+        MCP["STDIO MCP + EDFS Dispatcher<br/>13 lokale KI-Clients<br/>Null Order-Routing-Rechte"]:::ctrl
     end
+
+    W --> R1
+    W --> R2
+    W --> R3
+    R1 & R2 & R3 --> R4
+    R4 -->|"80/20 Auditierte Rezepte"| CTA
+    R4 -->|"80/20 Auditierte Rezepte"| FSM
+    L4 -.->|"Fail-Closed Sicherheits-Gates"| L3
+    WEB & TERM <--> L3
+    MCP -.->|"Read-Only Audit / Research / Ops"| L2
+
+    classDef ctrl fill:#1e3a5f,stroke:#60a5fa,stroke-width:1.5px,color:#f8fafc
+    classDef data fill:#134e4a,stroke:#2dd4bf,stroke-width:1.5px,color:#f8fafc
+    classDef research fill:#1e3a4c,stroke:#38bdf8,stroke-width:1.5px,color:#f8fafc
+    classDef exec fill:#3b2f63,stroke:#a78bfa,stroke-width:1.5px,color:#f8fafc
+    classDef crypto fill:#432818,stroke:#fb923c,stroke-width:1.5px,color:#f8fafc
+    classDef pred fill:#1f3b2c,stroke:#4ade80,stroke-width:1.5px,color:#f8fafc
+    classDef guard fill:#5c1d24,stroke:#f87171,stroke-width:1.5px,color:#f8fafc
+    classDef store fill:#1f2937,stroke:#94a3b8,stroke-width:1.5px,color:#f8fafc
 ```
 
 **Vier unverhandelbare Trennungsgrenzen:**
