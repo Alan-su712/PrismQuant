@@ -600,6 +600,15 @@ def build_footprint_and_va_migration(
         idx = min(k_bars - 1, max(0, int((int(tr["ts_ms"]) - t_start) / bar_ms)))
         bar_buckets[idx].append(tr)
 
+    # 高频脉冲/极短窗口兜底：当 600+ 笔逐笔集中在极短 1~2 秒脉冲导致等时间桶大量空洞（非空桶过少）时，
+    # 自动切换为等笔数 Trade Bars，保证足迹柱列完整连续且不丢失高频微结构信息。
+    non_empty_time_buckets = sum(1 for b in bar_buckets if b)
+    if non_empty_time_buckets < max(6, k_bars // 2) and n >= k_bars:
+        bar_buckets = [[] for _ in range(k_bars)]
+        for pos, tr in enumerate(ordered):
+            idx = min(k_bars - 1, (pos * k_bars) // n)
+            bar_buckets[idx].append(tr)
+
     footprint_bars: list[dict[str, Any]] = []
     stop_sweeps: list[dict[str, Any]] = []
     cum_delta = 0.0
