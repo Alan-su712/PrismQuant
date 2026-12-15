@@ -264,3 +264,25 @@ def test_factor_lab_4d_diagnostics_and_clean_copy() -> None:
     for p in PRESET_FACTORS:
         assert "阿瑞" not in str(p.get("name_cn", ""))
 
+
+def test_footprint_bursty_trades_fallback_to_trade_bars() -> None:
+    """回归：当 600 笔高频成交挤在 2 秒内 3~4 个时间戳脉冲时，自动切换等笔数 Trade Bars，避免足迹柱塌缩为 <6 根。"""
+    burst_ts = [1_797_369_729_000, 1_797_369_730_400, 1_797_369_730_900, 1_797_369_731_000]
+    trades = []
+    for i in range(600):
+        ts_ms = burst_ts[0] if i < 150 else (burst_ts[1] if i < 300 else (burst_ts[2] if i < 450 else burst_ts[3]))
+        px = 45230.0 + (i % 15) * 0.5
+        trades.append({
+            "agg_id": i + 1,
+            "ts_ms": ts_ms,
+            "price": px,
+            "qty": 0.25,
+            "quote_qty": px * 0.25,
+            "is_buyer_maker": bool(i % 2),
+        })
+    res = build_footprint_and_va_migration(trades, num_bars=12, price_levels=16)
+    assert res["ok"] is True
+    assert len(res["footprint_bars"]) == 12
+    assert sum(int(b["trade_count"]) for b in res["footprint_bars"]) == 600
+
+
