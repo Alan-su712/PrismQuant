@@ -36,7 +36,7 @@ PrismQuant 所有运行与研究数据均严格留在本地磁盘，划分为三
 | --- | --- | --- | --- |
 | `market` | `VARCHAR NOT NULL` | — | 市场命名空间（`crypto` / `tradfi`） |
 | `symbol` | `VARCHAR NOT NULL` | — | 大写标的代码（如 `BTCUSDT`、`SPY`） |
-| `interval` | `VARCHAR NOT NULL` | — | K 线周期（`1m`、`5m`、`15m`、`1h`、`4h`、`1d`） |
+| `interval` | `VARCHAR NOT NULL` | — | K 线周期（`1m`、`5m`、`15m`、`30m`、`1h`、`4h`、`1d`；美股 `4h` 支持基于 Yahoo `60m` 重采样） |
 | `ts` | `BIGINT NOT NULL` | — | K 线起始 UTC Unix 秒级时间戳 |
 | `o` | `DOUBLE NOT NULL` | — | 开盘价（Open） |
 | `h` | `DOUBLE NOT NULL` | — | 最高价（High） |
@@ -69,6 +69,29 @@ PrismQuant 所有运行与研究数据均严格留在本地磁盘，划分为三
 | `source` | `VARCHAR NOT NULL` | 入库时记录的真实来源标签 |
 | `synced_utc` | `VARCHAR NOT NULL` | 最近一次同步的 ISO-8601 UTC 时间戳 |
 
+### 表 3：`corporate_actions`（v0.31.5）
+
+主键：`PRIMARY KEY (market, symbol, effective_ts)`
+
+| 字段 | DuckDB 类型 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `market` | `VARCHAR NOT NULL` | — | 市场命名空间（`tradfi` / `crypto`） |
+| `symbol` | `VARCHAR NOT NULL` | — | 大写标的代码 |
+| `effective_ts` | `BIGINT NOT NULL` | — | 生效 UTC Unix 秒级时间戳 |
+| `action_type` | `VARCHAR NOT NULL` | — | 公司行动类型（如拆股 / 并股） |
+| `split_ratio` | `DOUBLE` | `1.0` | 检测或登记的拆并股比例 |
+| `prev_close` | `DOUBLE` | `0.0` | 生效前一根 K 线收盘价 |
+| `open_price` | `DOUBLE` | `0.0` | 生效时开盘价 |
+| `volume_ratio` | `DOUBLE` | `1.0` | 跨边界成交量比值 |
+| `auto_detected` | `BOOLEAN` | `TRUE` | 是否为入库阶段自动检测 |
+| `note` | `VARCHAR` | `''` | 审计备注 |
+| `detected_utc` | `VARCHAR` | `''` | 检测时间（ISO-8601 UTC） |
+
+### 平台官方优先与混源自动清理器（Mixed-Source Purger · v0.31.5）
+
+- **美股市场**：日内与日线均优先拉取 4 大官方券商（`Schwab` / `IBKR` / `Alpaca` / `Tradier`）数据，Yahoo Finance 仅作兜底；当向同一 `(market, symbol, interval)` 切片写入官方券商数据时，混源清理器自动清除旧 `yahoo_*` 记录，防止复权口径混杂。
+- **加密市场**：优先拉取主交易所官方接口（`Binance fapi` / `Bybit V5` / `OKX V5`），切换回官方主源时自动清除旧 `binance_vision_rich` 记录；`omni_scanner` 遇 Binance HTTP `451` 时自动通过 TLS 加固路径回退至 OKX。
+
 ---
 
 ## 3. L0–L3 数据富度分级与透明近似披露
@@ -97,18 +120,20 @@ PrismQuant 所有运行与研究数据均严格留在本地磁盘，划分为三
 
 ## 4. Point-in-Time（PIT）守卫、历史样本封口与防泄漏红线
 
-### 4.1 动态股池无前视筛选与缩水夏普审计
+### 4.1 动态股池无前视筛选、缩水夏普审计与组合研究内核（v0.31.5）
 
-在 `quant_system/strategy/dynamic_universe.py` 与 `quant_system/research_os/overfit_metrics.py` 中：
+在 `quant_system/strategy/dynamic_universe.py`、`quant_system/research_os/overfit_metrics.py` 与 `quant_system/research_os/cta_engine.py` 中：
 
 - 动态选池与截面排序严格基于截至 `t` 时刻的已收盘前缀序列执行，并内置持仓保留连续性规则（`resolve_active_dynamic_universe`），阻断幸存者偏差与前视泄漏；
-- 内置 Bailey & López de Prado 缩水夏普比率（`compute_deflated_sharpe_ratio`）与邻域参数高原稳健度（`score_parameter_plateau`），统一惩戒多重试错偏差。
+- Bailey & López de Prado 缩水夏普比率（`compute_deflated_sharpe_ratio`）对观测夏普与试验离散度统一按 `sqrt(eff_ppy)` 执行频率归一化，结合 **Newey-West HAC** 自相关稳健标准误与邻域参数高原稳健度（`score_parameter_plateau`），统一惩戒多重试错偏差；
+- `cta_engine.py` 内置 **GP-2013 精确闭式动态调仓**（`w_aim = 1 / (1 + phi * a)`）、**Man AHL (2015)** 钟形防过热趋势响应、**盯市漂移换手核算（mark-to-market drift turnover）** 与 **破产熔断停机（bankruptcy halt）**。
 
 ### 4.2 `<= 2024-12-31` 历史样本封口守卫与封存 `holdout/`
 
 在 `quant_system/data/pit_guard.py` 中：
 
 - 硬编码样本上界常量：`SAMPLE_END = date(2024, 12, 31)`；
+- **统一日期归一化与防篡改缓存失效（v0.31.5）**：`_normalize_date()` 在封口比对前将 `datetime`、`pd.Timestamp`、`date` 及带 `.date()` 方法的对象统一归一化为 `datetime.date`；`_file_identity()` 以 `(mtime_ns, size, ino, 全文流式 SHA-256)` 构成单文件与递归 glob 缓存键，防止运行中途覆写文件或伪造 `mtime` 绕过历史封口校验；
 - **Fail-Closed 越界异常（`OutOfRange`）**：凡 Parquet 文件（`ensure_parquet_max`、`ensure_glob_max`）、CSV 事件表（`ensure_csv_dates`）、价格数据集（`ensure_price_dataset`）或 SEC `companyfacts` 财报 JSON（`assert_payload_dates`，同时校验 `end` 与 `filed`）中出现晚于 `2024-12-31` 的日期，加载器**立即抛出 `OutOfRange` 中断执行**，严禁静默过滤截断后继续运行；
 - **封存样本隔离**：`reject_holdout(path)` 默认拒绝任何位于 `holdout/` 目录下的路径，防止研究迭代误碰 2025+ 封存样本；
 - **公开与私密历史数据边界**：原始历史 PIT 美股与期权数据仓（`data_clean/pre2025/`）因第三方数据再分发授权限制未纳入公开仓库；35 项预登记假设的完整证伪账本（`0/35` 通过）、7,977 条试验日志（`research/trials.csv`）及逐年字段可用率验收表（[`docs/research/DATA_LAYER_ACCEPTANCE.md`](research/DATA_LAYER_ACCEPTANCE.md)）均全面开源可核查。
@@ -116,7 +141,7 @@ PrismQuant 所有运行与研究数据均严格留在本地磁盘，划分为三
 ### 4.3 硬锁 80% 样本内 / 20% 样本外盲测与严格因果 HMM
 
 - **80% / 20% 时间硬切分**：`split_in_out_sample(bars, oos_ratio=0.20)`（`data_warehouse.py`）、`run_two_stage_simulation()`（`two_stage_sim.py`）与 `cta_engine.py` 硬性锁定前 80% 为样本内研发训练区，后 20% 为样本外盲测区（OOS）。
-- **严格因果 4-State HMM**：`fit_hmm_regimes(..., train_end=oos_split, causal_only=True)`（`hmm_regime.py`）仅在 `<= train_end` 上执行 Baum-Welch 参数拟合，全序列体制推断采用严格前向滤波 `_forward_filter_causal`，仅基于当前及历史观测计算 $P(S_t \mid X_{1:t})$，彻底杜绝后向平滑或全序列 Viterbi 解码引入的未来函数泄漏。未来扰动不变性已由 `tests/quant_system/test_cta_backtest_hardening.py` 回归锁定。
+- **严格因果 4-State HMM**：`fit_hmm_regimes(..., train_end=oos_split, causal_only=True)`（`hmm_regime.py`）执行**市场日历对齐（market-calendar alignment）** 与 **仅基于样本内（IS-only）的体制锚点选择**，仅在 `<= train_end` 上执行 Baum-Welch 参数拟合，全序列体制推断采用严格前向滤波 `_forward_filter_causal`，仅基于当前及历史观测计算 $P(S_t \mid X_{1:t})$，彻底杜绝后向平滑或全序列 Viterbi 解码引入的未来函数泄漏。未来扰动不变性已由 `tests/quant_system/test_cta_backtest_hardening.py` 回归锁定。
 
 ---
 

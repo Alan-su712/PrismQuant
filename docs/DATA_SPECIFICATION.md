@@ -36,7 +36,7 @@ Primary key: `PRIMARY KEY (market, symbol, interval, ts)`
 | --- | --- | --- | --- |
 | `market` | `VARCHAR NOT NULL` | — | Market namespace (`crypto`, `tradfi`) |
 | `symbol` | `VARCHAR NOT NULL` | — | Uppercase instrument symbol (`BTCUSDT`, `SPY`, etc.) |
-| `interval` | `VARCHAR NOT NULL` | — | Bar timeframe (`1m`, `5m`, `15m`, `1h`, `4h`, `1d`) |
+| `interval` | `VARCHAR NOT NULL` | — | Bar timeframe (`1m`, `5m`, `15m`, `30m`, `1h`, `4h`, `1d`; TradFi `4h` supports Yahoo `60m` resampling) |
 | `ts` | `BIGINT NOT NULL` | — | Bar start Unix epoch timestamp in seconds (UTC) |
 | `o` | `DOUBLE NOT NULL` | — | Open price |
 | `h` | `DOUBLE NOT NULL` | — | High price |
@@ -69,6 +69,29 @@ Primary key: `PRIMARY KEY (market, symbol, interval)`
 | `source` | `VARCHAR NOT NULL` | Data provenance tag recorded at sync time |
 | `synced_utc` | `VARCHAR NOT NULL` | ISO-8601 UTC timestamp of last upsert |
 
+### Table 3: `corporate_actions` (v0.31.5)
+
+Primary key: `PRIMARY KEY (market, symbol, effective_ts)`
+
+| Column | DuckDB Type | Default | Description |
+| --- | --- | --- | --- |
+| `market` | `VARCHAR NOT NULL` | — | Market namespace (`tradfi`, `crypto`) |
+| `symbol` | `VARCHAR NOT NULL` | — | Uppercase instrument symbol |
+| `effective_ts` | `BIGINT NOT NULL` | — | Effective Unix epoch timestamp in seconds (UTC) |
+| `action_type` | `VARCHAR NOT NULL` | — | Corporate action type (e.g., split / reverse-split) |
+| `split_ratio` | `DOUBLE` | `1.0` | Detected or recorded split ratio |
+| `prev_close` | `DOUBLE` | `0.0` | Prior bar close before effective timestamp |
+| `open_price` | `DOUBLE` | `0.0` | Opening price at effective timestamp |
+| `volume_ratio` | `DOUBLE` | `1.0` | Observed volume ratio across boundary |
+| `auto_detected` | `BOOLEAN` | `TRUE` | Whether flagged automatically during ingestion |
+| `note` | `VARCHAR` | `''` | Audit note |
+| `detected_utc` | `VARCHAR` | `''` | ISO-8601 UTC detection timestamp |
+
+### Platform-First Official Provenance & Mixed-Source Purger (v0.31.5)
+
+- **US Equities**: Official broker feeds (`Schwab` / `IBKR` / `Alpaca` / `Tradier`) are prioritized for both intraday and daily bars, with Yahoo Finance strictly as fallback. When official broker bars are written for a `(market, symbol, interval)` slice, the mixed-source purger automatically removes stale `yahoo_*` rows so adjusted/unadjusted feeds never mix.
+- **Crypto**: Primary exchange feeds (`Binance fapi` / `Bybit V5` / `OKX V5`) take priority over public mirrors; switching to official primary feeds automatically purges stale `binance_vision_rich` rows. `omni_scanner` automatically fails over from Binance HTTP `451` to OKX over a TLS-hardened path.
+
 ---
 
 ## 3. Data Richness Tiers (L0–L3) & Market Approximation Disclosure
@@ -97,18 +120,20 @@ Primary key: `PRIMARY KEY (market, symbol, interval)`
 
 ## 4. Point-in-Time (PIT) Guards, Historical Cutoff & Anti-Lookahead Boundaries
 
-### 4.1 Dynamic Universe PIT Retention & Overfitting Metrics
+### 4.1 Dynamic Universe PIT Retention, Overfitting Metrics & Portfolio Math (v0.31.5)
 
-In `quant_system/strategy/dynamic_universe.py` and `quant_system/research_os/overfit_metrics.py`:
+In `quant_system/strategy/dynamic_universe.py`, `quant_system/research_os/overfit_metrics.py`, and `quant_system/research_os/cta_engine.py`:
 
 - Candidate selection and lookback ranking operate strictly on prefix-closed windows up to `t` with explicit held-position retention rules (`resolve_active_dynamic_universe`), preventing survivorship leakage.
-- Bailey & Lopez de Prado Deflated Sharpe Ratio (`compute_deflated_sharpe_ratio`) and neighborhood stability (`score_parameter_plateau`) penalize multi-trial selection bias across all backtests and Research OS runs.
+- Bailey & Lopez de Prado Deflated Sharpe Ratio (`compute_deflated_sharpe_ratio`) normalizes both observed Sharpe and trial dispersion strictly by `sqrt(eff_ppy)` for consistent frequency scaling, paired with **Newey-West HAC** autocorrelation-robust standard errors and neighborhood stability (`score_parameter_plateau`) across all backtests and Research OS runs.
+- `cta_engine.py` implements **GP-2013 exact closed-form dynamic rebalancing** (`w_aim = 1 / (1 + phi * a)`), **Man AHL (2015)** bell-curve trend response, **mark-to-market drift turnover** accounting, and **bankruptcy halt** protection.
 
 ### 4.2 Historical Sample Ceiling Guard (`<= 2024-12-31`) & Sealed `holdout/`
 
 In `quant_system/data/pit_guard.py`:
 
 - Hard ceiling constant: `SAMPLE_END = date(2024, 12, 31)`.
+- **Uniform Date Normalization & Anti-Tamper Cache Invalidation (v0.31.5)**: `_normalize_date()` normalizes `datetime`, `pd.Timestamp`, `date`, and `.date()`-bearing objects uniformly before ceiling comparisons; `_file_identity()` keys the validation cache on `(mtime_ns, size, ino, streaming SHA-256)` for both single files and recursive globs so mid-run overwrites or forged mtimes immediately invalidate cached approvals.
 - **Fail-Closed Exception (`OutOfRange`)**: If any Parquet file (`ensure_parquet_max`, `ensure_glob_max`), CSV event table (`ensure_csv_dates`), price bundle (`ensure_price_dataset`), or SEC `companyfacts` JSON (`assert_payload_dates` checking both `end` and `filed`) contains a date strictly greater than `2024-12-31`, loaders **raise `OutOfRange` immediately**—they never silently drop post-ceiling rows and continue.
 - **Sealed Holdout Isolation**: `reject_holdout(path)` refuses any path inside `holdout/` by default so out-of-sample 2025+ data cannot be touched inadvertently during research iteration.
 - **Public vs. Private Historical Boundary**: Raw historical PIT US equities/options archives (`data_clean/pre2025/`) are excluded from the public repository due to third-party redistribution licenses; all 35 pre-registered hypotheses (`0/35` survived), 7,977 trial logs (`research/trials.csv`), and full field-level coverage audits ([`docs/research/DATA_LAYER_ACCEPTANCE.md`](research/DATA_LAYER_ACCEPTANCE.md)) are published openly.
@@ -116,7 +141,7 @@ In `quant_system/data/pit_guard.py`:
 ### 4.3 Hard-Locked 80% IS / 20% OOS Split & Strictly Causal HMM
 
 - **80% / 20% Temporal Split**: `split_in_out_sample(bars, oos_ratio=0.20)` (`data_warehouse.py`), `run_two_stage_simulation()` (`two_stage_sim.py`), and `cta_engine.py` hard-lock the leading 80% of bars for in-sample fitting and reserve the trailing 20% strictly for blind out-of-sample (OOS) evaluation.
-- **Strictly Causal 4-State HMM**: `fit_hmm_regimes(..., train_end=oos_split, causal_only=True)` (`hmm_regime.py`) fits Baum-Welch parameters exclusively on observations `<= train_end`, then infers state posteriors across the series using forward-only filtering `_forward_filter_causal`, computing $P(S_t \mid X_{1:t})$ without backward smoothing or full-sequence Viterbi decoding. Future-perturbation invariance is regression-tested in `tests/quant_system/test_cta_backtest_hardening.py`.
+- **Strictly Causal 4-State HMM**: `fit_hmm_regimes(..., train_end=oos_split, causal_only=True)` (`hmm_regime.py`) enforces **market-calendar alignment** and **in-sample-only (IS-only) regime anchor selection**, fits Baum-Welch parameters exclusively on observations `<= train_end`, then infers state posteriors across the series using forward-only filtering `_forward_filter_causal`, computing $P(S_t \mid X_{1:t})$ without backward smoothing or full-sequence Viterbi decoding. Future-perturbation invariance is regression-tested in `tests/quant_system/test_cta_backtest_hardening.py`.
 
 ---
 

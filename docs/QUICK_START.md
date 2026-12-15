@@ -86,7 +86,7 @@ pquant service stop
   - **Dual UI Design Style Switcher**: Open **Settings → General & Appearance** to switch zero-reload between **Android 16 Material You (M3 Expressive)** (default) and **Classic Aurora Glass**, persisted in `localStorage` across tabs alongside light/dark themes and 8 UI languages (`EN`, `ZH-CN`, `ZH-TW`, `JA`, `KO`, `DE`, `FR`, `ES`).
   - **Per-Tab Venue Isolation**: Open `http://127.0.0.1:8770/?venue=schwab` (US Equities, with **Schwab 23H extended-hours live quote merging** across pre-market/after-hours/overnight) side-by-side with `http://127.0.0.1:8770/?venue=binance` (Crypto). In the **Independent Trading Terminal**, live channels also offer an opt-in session-scoped **1-Click Fast Live Order** switch (inline confirmation to enable; skips repeated 2-step modals while keeping all 4 backend hard safety gates & single-order caps enforced, audited with `fast_order: true`).
 - **Interactive 0/35 Evidence & Falsification Ledger**: `http://127.0.0.1:8770/evidence`
-  - Zero external CDN dependencies; inspects all 35 pre-registered hypotheses (`0/35` survived), 7,977 logged trials, and Bailey–Lopez de Prado DSR decay.
+  - Zero external CDN dependencies; inspects all 35 pre-registered hypotheses (`0/35` survived), 7,977 logged trials, and Bailey–Lopez de Prado DSR decay. When optional local admin login lock is enabled, `/evidence` is protected by local admin authentication (returns HTTP `401` when unauthenticated).
 
 ---
 
@@ -156,7 +156,7 @@ Pinned permanently in the top navigation bar across **All Markets**, **US Equiti
 | Layer | Name | Core Protection Scope |
 | :---: | --- | --- |
 | **L1** | **Pre-Trade Hard Risk Gate** | Fail-closed order check (`quant_system/risk/gate.py`): intraday hard stop-loss, daily loss circuit breaker, max spread (`bps`), quote staleness cap (`s`), fat-finger limit deviation cap, US 5x23 session guardrails, and Schwab 7-day OAuth token renewal alerts |
-| **L2** | **Crypto Perps 7-Lock Guard** | Dynamic/capped leverage, liquidation-to-stop buffer (`>= 2.2x`), extreme 8h funding rate cap, perpetual daily drawdown lock, and active futures sandbox telemetry |
+| **L2** | **Crypto Perps 7-Lock Guard** | Dynamic/capped leverage (global hard ceiling `<= 30x`; fixed leverage `>= 5x` requires explicit high-risk confirmation modal), liquidation-to-stop buffer (`>= 2.2x`), extreme 8h funding rate cap, perpetual daily drawdown lock, and active futures sandbox telemetry |
 | **L3** | **Vol Term & Regime Gate** | VIX term structure backwardation detection and automatic position size multiplier scaling (`size_multiplier`) |
 | **L4** | **Live Radar & Survival Discipline** | Read-only live portfolio concentration radar, 0–100 survival score, `Effective N` diversification metric, and margin debt tracking (zero order writes) |
 | **L5** | **AI News Risk Traffic-Light** | Green (allow) / Yellow (halve size) / Red (block new entries) news gate with configurable USD budget cap. **Hard invariant: Red lights only block new entries and never block protective stop-loss exits.** |
@@ -164,11 +164,14 @@ Pinned permanently in the top navigation bar across **All Markets**, **US Equiti
 
 ---
 
-## 5. Essential CLI Cheat Sheet
+## 5. Essential CLI Cheat Sheet (`42` Top-Level Commands)
+
+Run `pquant --help` to inspect all **42** top-level CLI commands (`pquant` and `prismquant` are equivalent aliases). Core everyday commands:
 
 ```bash
 # Inspect concise system health & paper/vault summary
 pquant status
+pquant vault status
 
 # Launch interactive Developer Quant CLI (supports 8 languages & beginner mode)
 pquant console
@@ -178,6 +181,18 @@ pquant console -c "status"
 # Emergency stop & authenticated resume
 pquant kill
 pquant resume
+
+# EDFS Event-Driven Falsification Scheduler (status / tick / reset)
+pquant scheduler status
+
+# Crypto Perps Alpha-X, Prediction Markets & Survival Discipline
+pquant perp scan
+pquant predict scan
+pquant survival status
+
+# Paper soak evidence & Go-Live readiness gate
+pquant soak status
+pquant go-live check
 
 # Generate / export the 0/35 Evidence & Falsification Ledger
 pquant evidence --json
@@ -189,11 +204,13 @@ python examples/quickstart_demo.py
 # Run pure-math CTA backtest against the initialized demo or synced warehouse
 pquant backtest --mode cta --market crypto --interval 15m --limit 1000 --fast
 
-# Export STDIO MCP configs & universal SKILL.md for all 11 local AI clients
-# (claude-code, cursor, opencode, antigravity, codex, pi, deepseek-harness, workbuddy, qoder, kimi-code)
+# Export STDIO MCP configs & universal SKILL.md for all 13 local AI clients
+# (antigravity, claude-code, cursor, codex, opencode, openclaw, hermes,
+#  pi, deepseek-harness, zcode, workbuddy, qoder, kimi-code)
 pquant agent init --client all
 
-# Diagnose direct vs. proxy connectivity per exchange/broker domain
+# Inspect Microkernel Harness plugins & diagnose per-domain connectivity
+pquant plugin list
 pquant channel-doctor
 ```
 
@@ -246,11 +263,11 @@ $env:PRISMQUANT_PROXY_RULES = "api.schwabapi.com=direct;*.binance.com=proxy;*.ya
 
 ---
 
-## Custom / Third-Party `.py` Strategy Plugins (`v0.31.5`)
+## 5 Core Strategies + Custom `.py` 6-Gate AST Sandbox Plugins (`v0.31.5`)
 
-You can import your own or third-party Python strategies directly—no AI Agent/MCP required:
+PrismQuant ships **5 Core Built-in Strategies** (`pure_math_cta`, `broad_quant_50`, `intraday_pulse`, `core_index`, `alpha_stock_swing`), keeps 9 academic/unvalidated baselines tucked inside a collapsible drawer (`prismflow_ast_rmt` is retired), and lets you import your own or third-party `.py` strategies directly—no AI Agent/MCP required:
 
-1. **Web Dashboard**: Open **Settings → Strategies & Universe → Custom / Third-Party Strategy Plugins (`.py`)** to download the starter template (`custom_vol_momentum_demo.py`), upload a `.py` file, paste code online, or drop files into `runtime/user_strategies/` and click **Rescan Folder**.
+1. **Web Dashboard**: Open **Settings → Strategies & Universe → Custom / Third-Party Strategy Plugins (`.py`)** to download the starter template (`custom_vol_momentum_demo.py`), upload a `.py` file, paste code online, inspect approved source via the built-in **read-only source inspector**, or drop files into `runtime/user_strategies/` and click **Rescan Folder**.
 2. **CLI Console**:
    ```bash
    pquant console
@@ -259,4 +276,4 @@ You can import your own or third-party Python strategies directly—no AI Agent/
    strategy import ./my_strategy.py
    strategy list
    ```
-3. **Mandatory AST Dual Audit**: Every imported file is statically verified against unsafe system/network/IO calls (`os`, `subprocess`, `socket`, `requests`, `eval`, `exec`, `open`) and lookahead bias (`.shift(-k)`, `.bfill()`). Approved plugins start `paper_only` and remain guarded by all 6 hard risk layers.
+3. **Mandatory 6-Gate AST Sandbox Audit**: Every imported `.py` plugin runs through a 6-gate static & sandbox check with a frosted-glass `0% -> 100%` real-time audit modal blocking unsafe system/network/IO calls (`os`, `subprocess`, `socket`, `requests`, `eval`, `exec`, `open`) and lookahead bias (`.shift(-k)`, `.bfill()`). Approved plugins start `paper_only` and remain guarded by all 6 hard risk layers.

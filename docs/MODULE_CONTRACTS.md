@@ -1,7 +1,8 @@
-# 内核模块契约（Kernel Module Contracts）
+# 内核模块契约（Kernel Module Contracts · v0.31.5）
 
 > 目的：把“不要架构倒流 / 不要未知模块引用 / 入口不可 import”从口头约定变成 **CI 可执行的门禁**。
 > 检查器：`scripts/check_module_contracts.py`；CI 步骤：`python scripts/check_module_contracts.py`。
+> **v0.31.5 实测基线**：**216 个受控 Python 模块**（25 个子包 + 15 个顶层模块）、**725 条模块级依赖边**、**0 违规**。
 > 只检查**模块级 import**：函数内 `import` 视为“可选依赖 / 懒加载”的合法写法（例如重量级 numba/可选 SDK、避免循环依赖的运行时桥接）。
 
 ## 分层与允许方向
@@ -13,7 +14,7 @@
 | L3 组合层 | `backtest` | L1–L2 |
 | L4 交互层 | `harness`、`trading_terminal` | L1–L3、同层 |
 | L5 代理层 | `agent_bridge` | L1–L4 |
-| L6 终端层 | `dashboard` | 全部（终端可以调用一切只读能力） |
+| L6 终端层 | `dashboard`、`cli` | 全部（终端与 CLI 可以调用一切能力） |
 
 - 方向：**只能由高层 import 低层**；反向（L1→L6 等）在 CI 中失败。
 - 例外必须显式登记在 `ALLOWED_REVERSE_EDGES` 并写明理由；原则是改为函数内懒加载。
@@ -23,7 +24,7 @@
 ## 为什么这样切
 
 1. **可替换性**：`dashboard` 可以整体换成 Web/Vue，而 `research_os`/`backtest` 不感知。
-2. **可测试性**：低层不依赖终端，才能无 HTTP 地跑内核测试（当前 821 个测试中 700+ 如此）。
+2. **可测试性**：低层不依赖终端，才能无 HTTP 地跑内核测试（当前 942 项自动化测试 / 142 个测试文件中绝大部分如此）。
 3. **安全边界**：`security`/`venues` 不 import 高层，避免 UI 代码把凭据/网络语义带进安全原语。
 4. **发布解耦**：未来把 dashboard 拆成独立仓库时，CI 契约可直接迁移。
 

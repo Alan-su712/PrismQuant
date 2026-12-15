@@ -28,12 +28,13 @@ python -c "from quant_system.security.release_manifest import generate_keypair; 
 {
   "schema_version": 1,
   "keys": [
-    {"key_id": "prismquant-release-1", "public_key_b64": "<32 字节 base64>"}
+    {"key_id": "pq-release-2026-6c048009b556", "public_key_b64": "<32 字节 base64>"}
   ]
 }
 ```
 
-默认文件里 `keys` 为空，此时 `verify-release` 会以 `no_pinned_key_for_key_id`
+当前仓库的 `quant_system/security/release_keys.json` 已内置固定公钥 `pq-release-2026-6c048009b556`。
+若传入未登记的 `key_id` 或配置中 `keys` 为空，`verify-release` 会以 `no_pinned_key_for_key_id`
 拒绝——"没有信任锚"永远不等于"校验通过"。
 
 ## 2. 发布时签名（维护者）
@@ -41,11 +42,11 @@ python -c "from quant_system.security.release_manifest import generate_keypair; 
 ```bash
 python -m build --wheel
 python scripts/sign_release_manifest.py \
-  --version 0.11.0 \
+  --version 0.31.5 \
   --git-sha "$(git rev-parse HEAD)" \
-  --key-id prismquant-release-1 \
+  --key-id pq-release-2026-6c048009b556 \
   --private-key ~/offline/pq-release-seed.hex \
-  --artifact prismquant-0.11.0-py3-none-any.whl \
+  --artifact prismquant_os-0.31.5-py3-none-any.whl \
   --artifacts-dir dist \
   --out-manifest dist/release_manifest.json \
   --out-signature dist/release_manifest.sig

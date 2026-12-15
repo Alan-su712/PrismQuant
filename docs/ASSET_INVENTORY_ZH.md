@@ -11,20 +11,20 @@
 
 | 维度 | 真实核验值 | 核验来源 |
 | --- | --- | --- |
-| **当前版本** | `0.31.5` | [`pyproject.toml`](../pyproject.toml) / `pquant --version` |
+| **当前版本** | `0.31.5`（`Lumen OS 1.5`，2026-12-16） | [`pyproject.toml`](../pyproject.toml) / `pquant --version` |
 | **PyPI 包名** | `prismquant-os` | [`pyproject.toml`](../pyproject.toml) |
 | **CLI 入口命令** | `pquant`、`prismquant`（入口 `quant_system.__main__:main`） | [`pyproject.toml`](../pyproject.toml) |
 | **运行环境要求** | Python `>= 3.11`（CI 覆盖 Ubuntu & Windows × Python 3.11 / 3.12） | [`pyproject.toml`](../pyproject.toml) |
 | **开源协议** | **Apache License 2.0** | [`LICENSE`](../LICENSE) |
-| **后端 Python 子包** | `quant_system/` 下 **25** 个子包 / **197** 个受控模块（647 条模块级依赖边，**0** 违规） | `python scripts/check_module_contracts.py` |
-| **前端 JS 模块** | **9** 个零构建有序加载 JS（总计 `1,370,347 B`）+ **5** 个外语语言包（**8** 语种，**880** 个 DOM i18n 键，**0** 缺失） | `python scripts/frontend_audit.py` |
-| **CLI 子命令** | **38** 条顶层子命令（按 6 大功能域分组，含 10 客户端 MCP 一键导出 `pquant agent init`） | `quant_system/__main__.py` |
-| **券商/交易所客户端** | `venues/` 下 **11** 家美股/加密客户端（含统一 `venues/perps/`）+ **Polymarket CLOB Route A**（`prediction/`） | `quant_system/venues/factory.py`, `quant_system/runtime_config.py` |
-| **自动化回归测试** | **698** 项默认离线回归测试（分布于 `118` 个测试文件；仓库全量 Python 共 `125,422` 行） | `pytest tests --collect-only -q` |
+| **后端 Python 模块** | `quant_system/` 下 **25** 个子包 + **15** 个根模块（**216** 个受控模块，**725** 条模块级依赖边，**0** 违规） | `python scripts/check_module_contracts.py` |
+| **前端 JS 与页面资产** | **9** 个零构建有序加载 JS（总计 `1,712,375 B`，约 `1.63 MiB`，`30,702` 行）+ `index.html`（`376 KB` / `4,757` 行）+ `styles.css`（`499 KB` / `20,677` 行）+ **5** 个外语语言包（**8** 语种，**1,124** 个 DOM i18n 键，**0** 未定义） | `python scripts/frontend_audit.py` |
+| **CLI 子命令** | **42** 条顶层子命令（按 6 大功能域分组，含 **13** 客户端 MCP 一键导出 `pquant agent init`） | `quant_system/__main__.py` |
+| **券商/交易所客户端** | `venues/` 下 **11** 家美股/加密客户端 + `venues/perps/`（7 家永续适配器）+ **Polymarket CLOB Route A**（`prediction/`，17 模块） | `quant_system/venues/factory.py`, `quant_system/runtime_config.py` |
+| **自动化回归测试** | **942** 项离线自动化测试（分布于 **142** 个测试文件；仓库全量 `371` 个 Python 文件，共 `169,101` 行） | `pytest tests --collect-only -q` |
 
 ---
 
-## 2. 后端资产：25 个 Python 子包与 197 个受控模块
+## 2. 后端资产：25 个 Python 子包 + 15 个根模块（216 个受控模块）
 
 PrismQuant 通过 [`scripts/check_module_contracts.py`](../scripts/check_module_contracts.py) 在 CI 中强制执行 6 层单向模块依赖契约（详见 [`docs/MODULE_CONTRACTS.md`](MODULE_CONTRACTS.md)）：
 
@@ -37,36 +37,37 @@ PrismQuant 通过 [`scripts/check_module_contracts.py`](../scripts/check_module_
 
 任何模块禁止 import `quant_system.__main__`；低层反向引用高层模块将在 CI 中直接失败（仅允许有明确理由的登记例外或函数内懒加载）。
 
-### 25 个子包完整清单
+### 25 个子包 + 根模块完整清单
 
 | 子包（`quant_system/`） | 模块数（`.py`） | 分层 / 领域 | 代表文件与核心职责 |
 | --- | ---: | --- | --- |
-| `agent_bridge` | 4 | L5 · 代理层 | `mcp_server.py`, `proposal_queue.py`, `skill_exporter.py` — MCP stdio JSON-RPC 2.0 服务、Tier-0/1/2 权限分级、11 大本地 AI Agent 配置导出 |
+| `agent_bridge` | 4 | L5 · 代理层 | `mcp_server.py`, `proposal_queue.py`, `skill_exporter.py` — MCP stdio JSON-RPC 2.0 服务、Tier-0/1/2 权限分级、**13 大本地 AI Agent** 配置与 `SKILL.md` 导出 |
 | `altdata` | 2 | 另类数据 | `sec_8k_reader.py` — SEC EDGAR 8-K 重大公告只读抓取 |
 | `backtest` | 3 | L3 · 组合层 | `runner.py`, `cta_cache.py` — 纯数学 CTA 回测引擎、源码+数据仓指纹缓存 |
-| `broker` | 6 | L1 · 底座层 | `base.py`, `paper_broker.py`, `live_broker.py`, `schwab_client.py`, `schwab_oauth.py` — 模拟/实盘经纪商抽象、嘉信 OAuth2 7 天令牌健康监控 |
-| `cli` | 5 | CLI 交互层 | `console.py`, `config_cmds.py`, `telemetry_cmds.py`, `i18n.py` — 开发者交互式定量 REPL / 实时 TUI Mixin 与本地化 |
+| `broker` | 6 | L1 · 底座层 | `base.py`, `paper_broker.py`, `live_broker.py`, `schwab_client.py`, `schwab_oauth.py` — 模拟/实盘经纪商抽象、`fsync` 预写订单意图、单调 `_mutation_seq` 并发保护、`confirmed_filled` 结算、嘉信 OAuth2 7 天令牌健康监控 |
+| `cli` | 5 | CLI 交互层 | `console.py`, `config_cmds.py`, `telemetry_cmds.py`, `i18n.py` — 开发者交互式定量 REPL / 实时 TUI Mixin 与 8 语种本地化 |
 | `cloud` | 3 | 网络 / 运维 | `net_bench.py`, `remote_sync.py` — 交易所 WebSocket TCP/TLS RTT 测速与机房选址建议 |
 | `compute` | 3 | 硬件加速 | `accel_ops.py`, `budget_governor.py` — 可选 CPU（Numba）/ GPU（CuPy）加速与内存/算力节流阀 |
-| `crypto_derivs` | 4 | L1 · 底座层 | `futures_paper_broker.py`, `futures_risk_guard.py`, `omni_scanner.py` — 7x24 加密永续合约沙盒账本、7 道保命锁与蒙特卡洛杠杆爆仓审计 |
-| `dashboard` | 13 | L6 · 终端层 | `server.py`, `auth.py`, `risk_overview.py`, `kline_service.py`, `routes_research_os.py`, `routes_prediction_lab.py`, `routes_agent_harness.py`, `autopilot_orchestrator.py` — 本地 HTTP/SSE 服务、可选本地管理员认证（`/api/auth/*`）与引导向导（`/api/onboarding/complete`）、3×2 六层风控中心、1s 盯市、研究台与 16 项调度中心路由 |
-| `data` | 4 | L1 · 底座层 | `bars.py`, `market_data.py`, `pit_guard.py` — 统一 OHLCV `Bar` / `Quote` 结构、多源行情拉取与 `<= 2024-12-31` 点时守卫 |
-| `engine` | 8 | 运行时引擎 | `runner.py`, `runner_support.py`, `strategy_executors.py`, `journal.py`, `event_index.py`, `paper_validation.py`, `evolution_report.py` — 主循环调度、并行伴生、每日 JSONL 日志、SQLite WAL 索引、90 天模拟盘验收 |
+| `crypto_derivs` | 4 | L1 · 底座层 | `futures_paper_broker.py`, `futures_risk_guard.py`, `omni_scanner.py` — 7x24 加密永续合约沙盒账本、7 道保命锁（全局硬上限 `<= 30x`）、Binance HTTP 451 自动降级 OKX 与蒙特卡洛杠杆爆仓审计 |
+| `dashboard` | 13 | L6 · 终端层 | `server.py`, `auth.py`, `risk_overview.py`, `kline_service.py`, `routes_research_os.py`, `routes_prediction_lab.py`, `routes_agent_harness.py`, `routes_trading_terminal.py`, `autopilot_orchestrator.py` — 本地 HTTP/SSE 服务、零绕过本地管理员认证（`/api/auth/*`、`/evidence` `401` 保护）与引导向导、3×2 六层风控中心、美股 `4h`/`30m` K 线、研究台与 16 项调度中心路由 |
+| `data` | 4 | L1 · 底座层 | `bars.py`, `market_data.py`, `pit_guard.py` — 统一 OHLCV `Bar` / `Quote` 结构、平台官方源优先拉取与 `<= 2024-12-31` 点时守卫 |
+| `engine` | 8 | 运行时引擎 | `runner.py`, `runner_support.py`, `strategy_executors.py`, `journal.py`, `event_index.py`, `paper_validation.py`, `evolution_report.py` — 主循环调度、独立 `<= 1s` 急停监控退避线程、并行伴生、每日 JSONL 日志、SQLite WAL 索引、90 天模拟盘验收 |
 | `harness` | 6 | L4 · 交互层 | `protocols.py`, `registry.py`, `loader.py`, `plugin_sandbox.py`, `sandbox_worker.py` — 微内核插件注册表、权限审计与子进程隔离沙箱 |
 | `llm` | 5 | AI 网关 | `provider_gateway.py`, `deepseek_client.py`, `news.py`, `risk_filter.py` — 可选云端/Ollama 大模型路由、实时新闻抓取、AI 风险红绿灯（含断连快失败回退） |
 | `net` | 3 | L2 · 能力层 | `proxy_router.py`, `channel_doctor.py` — 域名级直连/代理分流路由与渠道连通性自检 |
 | `ops` | 5 | L2 · 能力层 | `init_supervisor.py`, `supervisor.py`, `soak.py`, `go_live.py` — 进程守护（`pquant up` / `service`）、模拟盘 soak 证据采集与实盘上线门禁 |
 | `options` | 6 | 期权与波动率 | `schwab_chain.py`, `pricing.py`, `cboe_vol.py`, `live_vol_signal.py`, `paper_options.py` — 期权链快照、IV 曲面、VIX 期限结构与限定风险价差模拟 |
-| `prediction` | 15 | 预测市场 | `clob_live_executor.py`, `auto_runner.py`, `calibration_engine.py`, `combinatorial_arb.py`, `crypto_short_pricer.py`, `binance_prediction_client.py` — Polymarket CLOB Route A 慢盘 LP 做市、Deribit 期权曲面定价与概率校准 |
-| `prism_core` | 15 | L2 · 执行内核 | `alpha_x/`（`crypto_runner.py`, `execution_fsm.py`, `feature_bus.py`, `live_reconcile.py`, `pure_math_cta_crypto.py`, `queue_sim.py`, `regime_router.py`）、`realtime/`（`ws_stream.py`, `mtm_service.py`, `reconciler.py`） — 加密凸性执行、队列撮合与 RFC 6455 WS |
-| `research_os` | 18 | L2 · 研究台 | `data_warehouse.py`, `onboarding.py`, `ai_central_dispatcher.py`, `orderflow_features.py`, `footprint_engine.py`, `factor_lab.py`, `two_stage_sim.py`, `hmm_regime.py`, `cross_sectional.py`, `cta_engine.py`, `shadow_paper_bridge.py`, `evidence_ledger.py`, `overfit_metrics.py`, `service.py` — DuckDB 富数据仓、AI 研究中央调度器、33 维特征、四维因子实验室、自定义区间与加速两阶段 Stage A/B 回测、因果 HMM、DSR/高原校验与 0/35 证伪账本 |
-| `risk` | 2 | 风控闸门 | `gate.py` — 事前 Fail-Closed 硬风控（止损、单日熔断、点差/报价新鲜度/胖手指拦截、美股 5x23 时段缩放） |
+| `prediction` | 17 | 预测市场 | `clob_live_executor.py`, `auto_runner.py`, `calibration_engine.py`, `combinatorial_arb.py`, `deribit_options_pricer.py`, `crypto_short_pricer.py`, `binance_prediction_client.py` — Polymarket CLOB Route A 三支柱架构（组合套利、Deribit 期权曲面隐含概率对齐、5 重实盘安全门禁与配对 Brier 检验） |
+| `prism_core` | 17 | L2 · 执行内核 | `alpha_x/`（`crypto_runner.py`, `execution_fsm.py`, `feature_bus.py`, `live_reconcile.py`, `pure_math_cta_crypto.py`, `queue_sim.py`, `regime_router.py`, `paper_drift_audit.py`, `crypto_pit_universe.py`, `carry_shadow_ledger.py`）、`realtime/`（`ws_stream.py`, `mtm_service.py`, `reconciler.py`） — 加密凸性执行、确定性 `client_order_id` 与基线增量回滚、队列撮合与 RFC 6455 WS |
+| `research_os` | 32 | L2 · 研究台 | `data_warehouse.py`, `gp_rebalancer.py`, `asymmetric_scheduler.py`, `crypto_cta_experiments.py`, `ai_central_dispatcher.py`, `llm_analyst.py`, `factor_lab.py`, `two_stage_sim.py`, `hmm_regime.py`, `cross_sectional.py`, `cta_engine.py`, `shadow_paper_bridge.py`, `evidence_ledger.py`, `overfit_metrics.py`, `service.py`，及 `edfs/`（9 文件，含 `models.py` 进程级 `permanent_ctx` 气隙锁与 `sandbox.py` AppContainer/POSIX 零 `pickle` 沙箱） — DuckDB 富数据仓、GP-2013 & Man AHL 2015 顶刊数学核、EDFS 调度器与内核级隔离沙箱、双闭环自主 LLM 科研、严格因果 HMM、跨频率 DSR/HAC 与 0/35 证伪账本 |
+| `risk` | 2 | 风控闸门 | `gate.py` — 事前 Fail-Closed 硬风控（止损、单日熔断、点差/报价新鲜度/胖手指拦截、保护性 `SELL` 豁免、美股 5x23 时段缩放） |
 | `security` | 8 | L1 · 安全底座 | `sovereign_vault.py`, `audit_chain.py`, `totp_qr.py`, `api_scope_auditor.py`, `host_sentinel.py`, `release_manifest.py`, `release_audit.py` — PrismVault 加密金库、HMAC 审计链、TOTP、API 权限审计、Ed25519 发布签名与脱敏审计 |
-| `strategy` | 18 | 策略库 | `registry.py`, `baa_canary.py`, `core_satellite_etf.py`, `causal_leader_80_20.py`, `alpha_stock_swing.py`, `intraday_pulse.py`, `lab_risk_overlay.py`, `dynamic_universe.py` — 策略注册表、美股/ETF 组合策略、1s 日内脉冲与 4 道只读纯数学风控阀门 |
+| `strategy` | 19 | 策略库 | `registry.py`, `custom_loader.py`（6 关 AST 安全沙箱）, `baa_canary.py`, `core_satellite_etf.py`, `causal_leader_80_20.py`, `alpha_stock_swing.py`, `intraday_pulse.py`, `lab_risk_overlay.py`, `dynamic_universe.py` — **5 套主力策略 + 自定义 `.py` 插件**（退役 `prismflow_ast_rmt`）、1s 日内脉冲与 4 道只读纯数学风控阀门 |
 | `tools` | 2 | 工具模块 | `connect_schwab.py` — 嘉信 OAuth2 交互式授权工具 |
-| `trading_terminal` | 2 | L4 · 交易终端 | `service.py` — 独立交易终端下单服务、Schwab 23H 扩展时段实时报价合并、会话级一键极速实盘下单（`fast_order: true` 审计 + 4 层硬门禁）、实时盘口/报价聚合与渠道隔离 |
-| `venues` | 22 | L1 · 交易通道 | `base.py`, `factory.py`, `crypto_protocol.py`, `schwab_venue.py`, `ibkr_client.py`, `alpaca_client.py`, `tradier_client.py`, `binance_client.py`, `bybit_client.py`, `okx_client.py`, `perps/{binance_perp,bybit_perp,okx_perp,alt_perps,registry}.py` — 统一券商/交易所工厂与收敛后的多所永续适配器 |
-| **合计** | **197** | **25 个子包** | 经 `scripts/check_module_contracts.py` 实测通过（`197 modules · 647 module-level edges · 0 violations`） |
+| `trading_terminal` | 2 | L4 · 交易终端 | `service.py` — 经 `LiveBroker` 统一共享 `live_ledger.json` 的独立交易终端下单服务、Schwab 23H 扩展时段实时报价合并、会话级一键极速实盘下单（`fast_order: true` 审计 + 4 层硬门禁）与渠道隔离 |
+| `venues` | 22 | L1 · 交易通道 | `base.py`, `factory.py`, `crypto_protocol.py`, `schwab_venue.py`, `ibkr_client.py`, `alpaca_client.py`, `tradier_client.py`, `binance_client.py`, `bybit_client.py`, `okx_client.py`, `perps/{base,binance_perp,bybit_perp,okx_perp,alt_perps,registry}.py` — 统一券商/交易所工厂与 7 家永续适配器（`KILL_SWITCH` 撤开仓保 `reduceOnly`、OKX `ct_val` 换算） |
+| `(root)` | 15 | 根包模块 | `__init__.py`, `__main__.py`, `paths.py`, `runtime_config.py`, `secrets_store.py`, `settings_service.py` 等位于 `quant_system/` 顶层的共享运行时与配置模块 |
+| **合计** | **216** | **25 子包 + 15 根模块** | 经 `scripts/check_module_contracts.py` 实测通过（`216 modules · 725 module-level edges · 0 violations`） |
 
 ### 协同顶层目录与内置科普手册资产
 
@@ -86,38 +87,38 @@ Web 监控看板（`quant_system/dashboard/`）采用**零 npm 构建、零外�
 
 ### 9 个 JS 模块的固定加载顺序
 
-`index.html`（`305 KB`）与 `styles.css`（`388 KB`）按以下严格依赖顺序加载 9 个 JS 模块：
+`index.html`（`376 KB`，`385,368 B`，`4,757` 行）与 `styles.css`（`499 KB`，`510,881 B`，`20,677` 行）按以下严格依赖顺序加载 9 个 JS 模块：
 
 | 加载顺序 | 文件（`quant_system/dashboard/`) | 体积 | 行数 | 核心职责 |
 | :---: | --- | ---: | ---: | --- |
-| 1 | `i18n.js` | 300 KB（`307,488 B`） | 3,586 | 8 语种本地化核心字典（`zh-CN` / `zh-TW` / `en` / `ja` / `ko` / `de` / `fr` / `es`）、`t()`、`tFmt()` 与 DOM 绑定器 |
-| 2 | `kline_chart.js` | 60 KB（`61,083 B`） | 1,510 | 原生 Canvas K 线图渲染、指标叠加与十字光标交互 |
-| 3 | `research_os.js` | 219 KB（`224,194 B`） | 4,119 | Lumen OS 研究台 6 步流水线、2×6 12-KPI 遥测带、自定义日期区间与加速两阶段 Stage A/B 快速回测、4 维因子诊断、HMM 体制、CTA 与影跑晋升 |
-| 4 | `trading_terminal.js` | 94 KB（`96,678 B`） | 2,414 | 独立交易终端下单面板、会话级一键极速实盘下单开关、实时盘口/报价流、Schwab 23H 扩展时段实时行情、单调报价时间戳防跳变与渠道切换 |
-| 5 | `risk_center.js` | 46 KB（`47,216 B`） | 910 | 独立一级 3×2 全对称 6 层风控中心（全市场 / 美股现货 / 加密合约三域齐备）、0–100 生存仪表盘、全宽敞口矩阵与实时拦截审计流 |
-| 6 | `app_core.js` | 159 KB（`162,976 B`） | 3,130 | 全局状态、SSE 增量同步、API 封装、顶栏与一键锁屏、毛玻璃通知中心、双 UI 设计风格切换（`material` M3 Expressive ↔ `classic` Aurora Glass）、双主题与语言切换 |
-| 7 | `settings_extras.js` | 56 KB（`57,621 B`） | 1,219 | 10 客户端 Agent Hub、56 项开发者参数中心、交易所延迟测速、GitHub 更新与设置即时搜索 |
-| 8 | `app_panels.js` | 382 KB（`391,459 B`） | 7,272 | 核心业务面板（总览、设置抽屉、CTA 策略库指南与核心参数面板、内置新手量化知识科普手册、美股/加密模拟盘、预测市场、16 项全自动调度中心） |
-| 9 | `onboarding.js` | 21 KB（`21,632 B`） | 490 | 首次启动 5 步交互式引导向导（0 API 沙盒 vs 券商实盘接入、可选管理员账户、券商/AI 网关、首个 CTA 策略、新手量化科普手册）与本地登录锁屏 |
-| **合计** | **9 个模块化 JS** | **1,370,347 B（约 1.31 MiB）** | **24,650** | `frontend_audit.py` 实测：**880** 个 DOM i18n 键、**0** 未定义、**0** 预算告警 |
+| 1 | `i18n.js` | 349 KB（`357,016 B`） | 4,085 | 8 语种本地化核心字典（`zh-CN` / `zh-TW` / `en` / `ja` / `ko` / `de` / `fr` / `es`）、`t()`、`tFmt()` 与 DOM 绑定器 |
+| 2 | `kline_chart.js` | 97 KB（`99,340 B`） | 2,315 | 液态毛玻璃舞台上的 TradingView Lightweight Charts 与原生 Canvas K 线图渲染、指标叠加与十字光标交互 |
+| 3 | `research_os.js` | 299 KB（`306,141 B`） | 5,670 | Lumen OS 6 步流水线、EDFS 调度门神控制台、GP-2013 & Man AHL 遥测、液态毛玻璃日期选择器、Stage A/B 快速回测、4 维因子诊断、HMM 体制、CTA 与影跑晋升 |
+| 4 | `trading_terminal.js` | 111 KB（`113,433 B`） | 2,768 | 独立交易终端下单面板、会话级一键极速实盘下单开关、实时盘口/报价流、Schwab 23H 扩展时段实时行情、单调报价时间戳防跳变与渠道切换 |
+| 5 | `risk_center.js` | 46 KB（`47,289 B`） | 910 | 独立一级 3×2 全对称 6 层风控中心（全市场 / 美股现货 / 加密合约三域齐备）、0–100 生存仪表盘、全宽敞口矩阵与实时拦截审计流 |
+| 6 | `app_core.js` | 162 KB（`166,024 B`） | 3,226 | 全局状态、SSE 增量同步、API 封装、顶栏与一键锁屏、毛玻璃通知中心、双 UI 设计风格切换（`material` M3 Expressive ↔ `classic` Aurora Glass）、双主题与语言切换 |
+| 7 | `settings_extras.js` | 107 KB（`109,388 B`） | 2,265 | 13 客户端 Agent Hub、自定义 `.py` 6 关 AST 策略工作台与源码查看器、56 项开发者参数中心、交易所延迟测速、GitHub 更新与设置即时搜索 |
+| 8 | `app_panels.js` | 450 KB（`461,162 B`） | 8,335 | 核心业务面板（总览、设置抽屉、5 套主力策略 + 自定义插件指南、内置新手量化科普手册、美股/加密模拟盘、预测市场三支柱、16 项全自动调度中心） |
+| 9 | `onboarding.js` | 51 KB（`52,582 B`） | 1,128 | 60fps 纯 Canvas 3D 光学三棱镜登录门户、首次启动 5 步交互式引导向导、TOTP 在线重置与恢复出厂设置 |
+| **合计** | **9 个模块化 JS** | **1,712,375 B（约 1.63 MiB）** | **30,702** | `frontend_audit.py` 实测：**1,124** 个 DOM i18n 键、**0** 未定义 |
 
 ### 8 语种资源包、认证路由与现代 Web 传输能力
 
 - **8 语种与双 UI 设计风格零刷新切换**：`zh-CN` 与 `en` 内置在 `i18n.js`（`zh-TW` 通过 `toZhTW()` 实时转换），配合 `quant_system/dashboard/locales/` 下 5 个结构对齐的 JSON 语言包（`de.json`、`es.json`、`fr.json`、`ja.json`、`ko.json`）。**设置 → 常规与外观** 支持在 **Android 16 Material You（M3 Expressive）**（默认）与 **Classic Aurora Glass** 之间零刷新切换并通过 `localStorage` 跨标签页持久化。
-- **可选本地管理员认证与引导路由**：`GET /api/auth/status`、`POST /api/auth/setup`、`POST /api/auth/login`、`POST /api/auth/logout` 及 `POST /api/onboarding/complete` 驱动本机默认免登录/一键开启的登录锁屏（`quant_system/dashboard/auth.py`）与 5 步首次引导向导状态。
+- **零绕过本地管理员认证与引导路由**：`GET /api/auth/status`、`POST /api/auth/setup`、`POST /api/auth/login`、`POST /api/auth/logout`、`POST /api/auth/reset-totp`、`POST /api/auth/factory-reset` 及 `POST /api/onboarding/complete` 驱动本机默认免登录/一键开启的防篡改登录锁屏（`quant_system/dashboard/auth.py` 含 `.pq_admin_seal.json` `AUTH_TAMPER_LOCKED` 保护）与 5 步首次引导向导状态。
 - **自动 `?v=<hash>` 防缓存**：`server.py` 在输出 `index.html` 时按文件 `(mtime_ns, size)` 自动为 `/static/*.css` 与 `/static/*.js` 追加版本哈希，修改即刷新生效，无需强刷缓存。
-- **内存预压缩 `gzip` 与 `ETag` 304 协商**：`>= 512 B` 的静态资源在内存按 level 5 预压缩一次（平均约 `3.7x` 传输体积缩减），并结合弱 `ETag`（`W/"<digest>"`）返回 `304 Not Modified`。
+- **内存预压缩 `gzip` 与 `ETag` 304 协商**：`>= 512 B` 的静态资源在内存按 level 5 预压缩一次（平均约 `3.7x` 传输体积缩减），结合弱 `ETag`（`W/"<digest>"`）返回 `304 Not Modified`，配合热路径首页缓存（`1.70 ms`）。
 - **统一 SSE 事件流**：`GET /api/stream/events` 通过 Server-Sent Events 低开销推送引擎心跳、风控告警计数、嘉信令牌健康态与盯市更新戳。
-- **独立证伪账本路由**：`GET /evidence` 直接输出零 CDN 依赖的交互式 `0/35` 证伪账本（JSON 接口为 `GET /api/evidence/ledger`）。
+- **受管理员鉴权保护的证伪账本路由**：`GET /evidence` 输出零 CDN 依赖的交互式 `0/35` 证伪账本（JSON 接口为 `GET /api/evidence/ledger`）；开启本地管理员认证后，未登录访问 `/evidence` 与 `/evidence/` 统一返回 `401 ADMIN_AUTH_REQUIRED`。
 - **浏览器纵深防护**：严格 CSP 锁定 `connect-src` 仅允许 `'self'` 与白名单交易所公共 WebSocket；写接口强制校验 `Host` / `Origin` 与进程级 CSRF 令牌。
 
 ---
 
-## 4. 命令行资产（38 条 CLI 子命令）
+## 4. 命令行资产（42 条 CLI 子命令）
 
-`quant_system/__main__.py` 共注册 **38** 条顶层子命令（均可通过 `pquant <cmd>` 或 `prismquant <cmd>` 调用）：
+`quant_system/__main__.py` 共注册 **42** 条顶层子命令（均可通过 `pquant <cmd>` 或 `prismquant <cmd>` 调用）：
 
-### 4.1 启动、本地服务与交互终端（6 条）
+### 4.1 启动、本地服务与交互终端（7 条）
 
 | 子命令 | 核心职责 |
 | --- | --- |
@@ -127,14 +128,17 @@ Web 监控看板（`quant_system/dashboard/`）采用**零 npm 构建、零外�
 | `console` | 启动开发者交互式定量 REPL / 实时 TUI（支持 `--simple`、`--lang`、`-c/--exec`） |
 | `status` | 查看当前系统状态摘要 |
 | `autopilot` | 查看全站 16 项全自动调度中心作业清单与实时状态（`--json`） |
+| `scheduler` | 查看并控制 EDFS 事件驱动证伪调度器（`status` / `tick` / `reset`，`--json`） |
 
-### 4.2 模拟盘、验收与实盘执行（8 条）
+### 4.2 模拟盘、衍生品、预测市场与实盘执行（10 条）
 
 | 子命令 | 核心职责 |
 | --- | --- |
 | `paper` | 运行分钟级实时行情模拟盘（美股或 7x24 加密现货；支持 `--once`、`--fake-data`、`--capital`、`--strategy`、`--venue`） |
 | `reset-paper` | 归档旧模拟盘账本与日志，用新虚拟本金（默认 `$10,000`）干净重启 |
 | `crypto-paper` | 启动 PrismCore Alpha-X 7x24 加密永续合约独立模拟进化引擎（`--venue`、`--capital`、`--profile`、`--interval`、`--once`） |
+| `perp` | 加密永续合约全链路工具集（`scan`、`alpha-x`、`drift`、`carry`、`pit`、`audit`） |
+| `predict` | Polymarket 预测市场三支柱命令行（`scan`、`arb`、`deribit`、`gates`、`ledger`） |
 | `paper-options` | 运行限定风险期权模拟盘检查（零融资、绝不实盘下单） |
 | `validate-paper` | 校验是否满足 3 个月（90 日历天 / 60 交易日）模拟盘验收标准 |
 | `soak` | 模拟盘每日 soak 证据采集与累计评估（`collect` / `status`、`--min-days`、`--json`） |
@@ -155,13 +159,14 @@ Web 监控看板（`quant_system/dashboard/`）采用**零 npm 构建、零外�
 | `scan-8k` | 只读扫描 SEC EDGAR 最新 8-K 重大公告（可选 `--deepseek` 生成风险评估） |
 | `make-bench` | 基于本地真实 CLOB L2 快照运行 PrismMake 零未来函数 Logit A-S 因果做市回测 |
 
-### 4.4 风控、金库、连通性与算力诊断（10 条）
+### 4.4 风控、金库、连通性与算力诊断（11 条）
 
 | 子命令 | 核心职责 |
 | --- | --- |
 | `kill` | 立即激活紧急停止开关（`KILL_SWITCH`），阻断全部发单 |
 | `resume` | 解除紧急停止开关（金库紧急锁定时必须提供 TOTP + 主密码或 `.pqkey`） |
 | `vault` | 管理零信任实盘安全金库（`--action status|seal|wipe`） |
+| `survival` | 查看与管理运行期生存态势及回撤熔断状态（`status` / `observe` / `clear`） |
 | `risk-radar` | 只读实盘持仓风控雷达（零下单、零账号落盘、实时波动率曲面与去集中度情景） |
 | `connect` | 重新发起嘉信 Schwab OAuth2 浏览器授权 |
 | `smoke` | 只读查询一次 SPY 报价检查券商令牌有效性 |
@@ -175,7 +180,7 @@ Web 监控看板（`quant_system/dashboard/`）采用**零 npm 构建、零外�
 | 子命令 | 核心职责 |
 | --- | --- |
 | `mcp` | 启动标准 Model Context Protocol（MCP stdio JSON-RPC 2.0）工具服务器（默认 Tier-0 只读；`--allow-paper-write` 开启 Tier-1；Tier-2 实盘恒定仅限提案或急停） |
-| `agent` | 一键导出全部 **11** 大本地 AI Agent 客户端（Claude Code / Cursor / OpenCode / Antigravity / OpenAI Codex / Pi Agent / DeepSeek Harness / WorkBuddy `workbuddy` / 阿里 Qoder `qoder` / Kimi Code `kimi-code` / Z Code Agents `zcode`）的 MCP 配置与通用 `SKILL.md`（`pquant agent init --client all`） |
+| `agent` | 一键导出全部 **13** 大本地 AI Agent 客户端（`antigravity`、`claude-code`、`cursor`、`codex`、`opencode`、`openclaw`、`hermes`、`pi`、`deepseek-harness`、`zcode`、`workbuddy`、`qoder`、`kimi-code`）的 MCP 配置与通用 `SKILL.md`（`pquant agent init --client all`） |
 | `plugin` | Microkernel Harness 插件管理（`list` / `enable` / `disable` / `scaffold` / `audit` / `sandbox`） |
 
 ### 4.6 供应链验签与发布前脱敏审计（2 条）
@@ -197,14 +202,14 @@ Web 监控看板（`quant_system/dashboard/`）采用**零 npm 构建、零外�
 | 2 | **IBKR（盈透）** | 美股现货 / ETF | `venues/ibkr_client.py` | **Tier 2 · 实验级（仅过 Mock 与模拟）** | 已完成本地 Client Portal Gateway REST 接入与单测，**尚未经作者真人实盘资金验货** — 请务必先在模拟盘或极小额自测并欢迎提 Issue 共建验证 |
 | 3 | **Alpaca** | 美股现货 | `venues/alpaca_client.py` | **Tier 3 · 客户端级（默认 Paper）** | 默认指向 Paper URL（`DEFAULT_ALPACA_PAPER_URL`），仅客户端层接入 |
 | 4 | **Tradier** | 美股 / 期权 | `venues/tradier_client.py` | **Tier 3 · 客户端级（默认 Sandbox）** | 默认指向 Sandbox URL（`DEFAULT_TRADIER_SANDBOX_URL`），仅客户端层接入 |
-| 5 | **Binance（币安）** | 加密现货 + 永续 | `venues/binance_client.py`, `venues/perps/binance_perp.py` | **Tier 1 · 作者实机实盘验证** | 已由作者真账号实测并通过对抗故障验证；支持可选只读私有 `userDataStream` 与定期 REST 仓位对账（默认关闭） |
-| 6 | **Bybit** | 加密现货 + 永续 | `venues/bybit_client.py` | **Tier 1 · 作者实机实盘验证** | 已由作者真账号实测并通过对抗故障验证；支持 API Key/Secret 与 OAuth 凭据加载 |
-| 7 | **OKX** | 加密现货 + 永续 | `venues/okx_client.py` | **Tier 2 · 实验级（仅过 Mock 与模拟）** | 已实现三元组签名、历史费率/OI 多所容灾与对抗单测，**尚未经作者真人实盘资金验货** — 请先在模拟盘/极小额验证并反馈实盘差异 |
-| 8 | **Bitget** | 加密现货 + 永续 | `venues/bitget_client.py` | **Tier 3 · 底层硬禁止实盘解锁** | 支持只读/模拟；因暂不支持远端校验 API 提现权限，**默认硬禁止实盘解锁** |
-| 9 | **Gate.io** | 加密现货 + 永续 | `venues/gateio_client.py` | **Tier 3 · 仅模拟 / 禁无保护实盘** | 未实现交易所端保护止损前，**禁止实盘新开仓** |
-| 10 | **KuCoin（库币）** | 加密现货 + 永续 | `venues/kucoin_client.py` | **Tier 3 · 仅模拟 / 禁无保护实盘** | 未实现交易所端保护止损前，**禁止实盘新开仓** |
-| 11 | **Hyperliquid** | 链上永续 DEX | `venues/hyperliquid_client.py` | **Tier 3 · 纯只读接入** | 仅开放公开行情与只读状态查询，零实盘发单路径 |
-| +1 | **Polymarket CLOB（Route A）** | 链上预测市场 | `prediction/clob_live_executor.py`, `prediction/*`（15 模块） | **Tier 2 · 实验级（Route A 重构）** | 基于 659 场结算证伪快盘套利后重构；**实盘 CLOB 下单尚未经作者真金实盘验货**，请先用模拟盘或极小额测试（需可选依赖 `eth-account`） |
+| 5 | **Binance（币安）** | 加密现货 + 永续 | `venues/binance_client.py`, `venues/perps/binance_perp.py` | **Tier 1 · 作者实机实盘验证** | 已由作者真账号实测并通过对抗故障验证（`KILL_SWITCH` 撤开仓保 `reduceOnly`、开仓基线增量止损回滚、扫描器 HTTP 451 自动降级 OKX）；支持可选只读私有 `userDataStream` 与定期 REST 仓位对账（默认关闭） |
+| 6 | **Bybit** | 加密现货 + 永续 | `venues/bybit_client.py`, `venues/perps/bybit_perp.py` | **Tier 1 · 作者实机实盘验证** | 已由作者真账号实测并通过对抗故障验证（全量分页查单、`KILL_SWITCH` 撤开仓保 `reduceOnly`）；支持 API Key/Secret 与 OAuth 凭据加载 |
+| 7 | **OKX** | 加密现货 + 永续 | `venues/okx_client.py`, `venues/perps/okx_perp.py` | **Tier 2 · 实验级（仅过 Mock 与模拟）** | 已实现三元组签名、`ct_val` 合约张数折算标的币数、历史费率/OI 多所容灾与对抗单测，**尚未经作者真人实盘资金验货** — 请先在模拟盘/极小额验证并反馈实盘差异 |
+| 8 | **Bitget** | 加密现货 + 永续 | `venues/bitget_client.py`, `venues/perps/alt_perps.py` | **Tier 3 · 底层硬禁止实盘解锁** | 支持只读/模拟（已补齐 `reduce_position` 与逐仓锁定）；因暂不支持远端校验 API 提现权限，**默认硬禁止实盘解锁** |
+| 9 | **Gate.io** | 加密现货 + 永续 | `venues/gateio_client.py`, `venues/perps/alt_perps.py` | **Tier 3 · 仅模拟 / 禁无保护实盘** | 未实现交易所端保护止损前，**禁止实盘新开仓** |
+| 10 | **KuCoin（库币）** | 加密现货 + 永续 | `venues/kucoin_client.py`, `venues/perps/alt_perps.py` | **Tier 3 · 仅模拟 / 禁无保护实盘** | 未实现交易所端保护止损前，**禁止实盘新开仓** |
+| 11 | **Hyperliquid** | 链上永续 DEX | `venues/hyperliquid_client.py`, `venues/perps/alt_perps.py` | **Tier 3 · 纯只读接入** | 仅开放公开行情与只读状态查询，零实盘发单路径 |
+| +1 | **Polymarket CLOB（Route A）** | 链上预测市场 | `prediction/clob_live_executor.py`, `prediction/*`（17 模块） | **Tier 2 · 实验级（Route A 重构）** | 基于 659 场结算证伪快盘套利后重构为三支柱架构（组合套利、Deribit 期权对齐、5 重实盘门禁）；**实盘 CLOB 下单尚未经作者真金实盘验货**，请先用模拟盘或极小额测试（需可选依赖 `eth-account`） |
 
 > 所有渠道默认均运行在**模拟盘（Paper）**；任何实盘路径都必须依次通过 `KILL_SWITCH`、PrismVault 解封、单笔名义额上限、标的精确校验、人工确认短语与实时行情溯源校验（拒绝离线/合成/代理回退报价）。详见 [`docs/GO_LIVE_RUNBOOK.md`](GO_LIVE_RUNBOOK.md) 与 [`docs/LIVE_TRADING_MANUAL.md`](LIVE_TRADING_MANUAL.md)。
 
@@ -215,9 +220,10 @@ Web 监控看板（`quant_system/dashboard/`）采用**零 npm 构建、零外�
 | 安全 / 质量资产 | 源码落点 | 核心技术规格与诚实边界 |
 | --- | --- | --- |
 | **PrismVault 零信任安全金库** | `quant_system/security/sovereign_vault.py`, `totp_qr.py` | 密钥派生：`scrypt(N=16384, r=8, p=1)`；密文认证：`AES-256-GCM` + AAD 绑定（外层封装 Windows DPAPI / POSIX `PBKDF2-HMAC-SHA256`）；RFC 6238 TOTP 防重放集合 + 阶梯防暴破锁定（`3->15s`、`4->60s`、`5->900s`、`>=6->3600s`）；封存时立即内存清零（`seal_and_zeroize`）。属本地威胁模型，不防御同 OS 用户的 root 级失陷。 |
-| **可选本地管理员认证与登录锁** | `quant_system/dashboard/auth.py`（`/api/auth/{status,setup,login,logout}`） | 本机 `localhost` 默认零摩擦免登录；可选一键开启本地管理员账密锁屏，采用加盐 `hashlib.scrypt` 派生存储、`HttpOnly; SameSite=Strict` 会话 Cookie（`pq_admin_session`，24 小时滑动 TTL）、连续 5 次失败锁定 60 秒防暴力破解，并配备顶栏一键锁屏按钮。 |
+| **零绕过本地管理员认证与 `/evidence` 保护** | `quant_system/dashboard/auth.py`, `dashboard/server.py` | 本机 `localhost` 默认零摩擦免登录；可选开启本地管理员账密锁屏，采用加盐 `hashlib.scrypt`、`HttpOnly; SameSite=Strict` 会话 Cookie（`pq_admin_session`，24 小时滑动 TTL）、5 次失败锁定、`.pq_admin_seal.json` 防删篡改锁（`AUTH_TAMPER_LOCKED`）、TOTP 在线重置 / `RESET-PRISMQUANT` 恢复出厂设置，并在开启认证时对 `/evidence` 强制执行 `401 ADMIN_AUTH_REQUIRED` 拦截。 |
 | **HMAC 防篡改审计链** | `quant_system/security/audit_chain.py` | 追加式 SHA-256 哈希链 + 逐条 HMAC 认证 + `.watermark.json` 头部水印；可检测篡改、尾部截断、文件删除、清空与 v1 降级攻击。 |
-| **KILL_SWITCH 与不可变实盘红线** | `quant_system/risk/gate.py`, `dashboard/risk_overview.py` | Fail-Closed 紧急停机开关（`pquant kill` / 前端按钮 / 对账严重漂移自动触发）；底层代码硬锁实盘试水上限 `<= $100`、`1.0x` 零融资与模拟盘验收期，UI 与 AI 均不可绕过。 |
-| **子进程隔离插件沙箱（M2）** | `quant_system/harness/plugin_sandbox.py`, `sandbox_worker.py` | 外部插件运行于独立子进程，采用行分隔 JSON IPC；强制以 `plugin.json` 权限声明为上界（`KNOWN_PLUGIN_PERMISSIONS` 白名单），子进程内挂载 `sys.addaudithook` 拦截未授权的 `fs:write` / `network` / `process` / `ctypes`，单次调用超时直接强杀 worker。`.prismquant/plugins/` 下用户插件默认绝不自动执行（需 `PRISMQUANT_TRUST_USER_PLUGINS=1`）。诚实边界：属合作式 Python 审计钩子，非 OS 容器沙箱；Windows 缺少 `RLIMIT_AS`。详见 [`docs/SANDBOX.md`](SANDBOX.md) 与 [`docs/PLUGIN_SECURITY.md`](PLUGIN_SECURITY.md)。 |
+| **KILL_SWITCH、`LiveBroker` 预写与 `<= 30x` 硬红线** | `quant_system/risk/gate.py`, `broker/live_broker.py`, `crypto_derivs/futures_risk_guard.py`, `dashboard/risk_overview.py` | Fail-Closed 紧急停机开关（`pquant kill` / 前端按钮 / 对账严重漂移）；美股 `LiveBroker` `fsync` 预写意图、单调 `_mutation_seq` 并发保护、`confirmed_filled` 结算、保护性 `SELL` 豁免与独立 `<= 1s` 急停退避监控；加密 7 所 `KILL_SWITCH` 撤开仓保 `reduceOnly` 与全局硬杠杆天花板 **`<= 30x`**（TradFi `<= 10x` / 盘外 `<= 3x`，`>= 5x` 8 语种风险弹窗）。 |
+| **EDFS 进程级气隙与 OS 级隔离沙箱** | `quant_system/research_os/edfs/models.py`, `edfs/sandbox.py` | 不可清除的进程级 `permanent_ctx` 气隙围栏（阻断子线程绕过 `_audit_hook` / `_guarded_duckdb_connect`）+ Windows **AppContainer + Job Object**（`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`）与 POSIX **隔离进程组**（`start_new_session` / `os.killpg`）严格零 `pickle` JSON IPC 沙箱，经 **69** 项 EDFS 专项测试验证。 |
+| **子进程插件沙箱（M2）与自定义 `.py` 6 关 AST** | `quant_system/harness/plugin_sandbox.py`, `sandbox_worker.py`, `strategy/custom_loader.py` | 外部插件运行于独立子进程，采用行分隔 JSON IPC 与 `plugin.json` 权限上界（`KNOWN_PLUGIN_PERMISSIONS`），挂载 `sys.addaudithook` 并支持超时强杀；自定义 `.py` 策略导入前强制通过 6 关静态 AST 安检。`.prismquant/plugins/` 下用户插件默认绝不自动执行（需 `PRISMQUANT_TRUST_USER_PLUGINS=1`）。详见 [`docs/SANDBOX.md`](SANDBOX.md) 与 [`docs/PLUGIN_SECURITY.md`](PLUGIN_SECURITY.md)。 |
 | **Ed25519 发布签名清单** | `quant_system/security/release_manifest.py`, `release_keys.json` | 纯 Python 实现 RFC 8032 Ed25519 验签 + 规范化 JSON + 产物 SHA-256 校验（`pquant verify-release`）；内置受信任公钥锚，无锚时默认 Fail-Closed 拒绝；私钥离线保存。详见 [`docs/RELEASE_SIGNING.md`](RELEASE_SIGNING.md)。 |
-| **自动化测试与 CI 质量门禁** | `tests/`（`118` 个测试文件）、`scripts/` | 离线隔离 Pytest 回归测试套件；配合 `ruff`、`check_module_contracts.py`（`197` 模块、`647` 条边、`0` 违规）、`frontend_audit.py`（`9` 个 JS、`880` 键、`0` 缺失）、`pquant release-audit` 与 `examples/quickstart_demo.py`。 |
+| **自动化测试与 CI 质量门禁** | `tests/`（`142` 个测试文件，`942` 项测试）、`scripts/` | 离线隔离 Pytest 回归测试套件（**942** 项测试 / **142** 个测试文件；仓库全量 **371** 个 Python 文件 / **169,101** 行）；配合 `ruff`、`check_module_contracts.py`（**216** 模块、**725** 条边、**0** 违规）、`frontend_audit.py`（**9** 个 JS、**1,124** 键、**0** 未定义）、`pquant release-audit` 与 `examples/quickstart_demo.py`。 |

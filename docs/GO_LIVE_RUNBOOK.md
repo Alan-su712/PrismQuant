@@ -1,6 +1,6 @@
-# Go-Live Runbook（实盘上线操作手册）
+# Go-Live Runbook（实盘上线操作手册 · v0.31.5）
 
-本手册描述 **PrismQuant / Lumen OS** 从纸交易（paper）切换到实盘的完整流程、每日运维动作与回滚方式。目标：任何一次实盘切换都可审计、可复现、可回滚。
+本手册描述 **PrismQuant / Lumen OS 1.5（`v0.31.5`）** 从纸交易（paper）切换到实盘的完整流程、每日运维动作与回滚方式。目标：任何一次实盘切换都可审计、可复现、可回滚。
 
 > 默认态度：**paper 是默认模式，实盘是显式动作**。任何一步不满足就停下，不要"先跑了再说"。
 
@@ -28,6 +28,7 @@
 |---|---|---|
 | `futures_live_capital_cap_usd` | ≤ 100 | 单账户实盘资金上限 |
 | `crypto_live_max_dd_stop_pct` | ≤ 20 | 触发熔断的累计回撤 |
+| 全局加密永续硬杠杆上限 | **≤ 30x**（常规 ≤ 20x） | 即使开启 `allow_high_leverage_sandbox=True` 仍永久封顶 30x；TradFi ≤ 10x、盘外 ≤ 3x；`>= 5x` 强制弹窗确认 |
 | `crypto_reconcile_enabled` | true | 周期持仓对账（默认关闭，实盘前必须开启） |
 | `crypto_reconcile_interval_seconds` | ≤ 60 | 对账间隔 |
 | `crypto_reconcile_kill_on_critical` | true | 对账发现严重漂移时触发 kill-switch |
@@ -87,8 +88,9 @@ pquant service status
 
 | 事件 | 动作 |
 |---|---|
-| kill-switch 触发 | 立即停止新开仓（系统自动），人工核对交易所仓位 vs 本地账本，清理 KILL 文件前必须确认已平仓 |
-| 对账严重漂移（GHOST/ORPHAN） | 停止实盘、导出对账报告、人工在交易所平仓并修正本地账本 |
+| kill-switch 触发 | 系统经独立 `<= 1s` 急停监控器与最终发单层复核立即停止新开仓，对加密开仓挂单重试撤单直至终态并**严格保留 `reduceOnly` 保护止损单**；人工核对交易所仓位 vs 本地账本，清理 KILL 文件前必须确认已平仓 |
+| 对账严重漂移（GHOST/ORPHAN）或接口不健康 | `live_reconcile` 在不健康状态下安全降级（含 `pending_reconcile` 占位隔离、`alpha_x_state_lock` 锁超时 fail-closed，且绝不将 `NOT_FOUND` 当作未成交终态证明）；停止实盘、导出对账报告、人工在交易所平仓并修正本地账本 |
+| 账本写入故障（美股 `LiveBroker._save()` `OSError`） | 系统立即触发内存 + 磁盘双锁定阻止新发单（保护性 `SELL` 平仓豁免 `BUY` 引发的标的锁定）；修复磁盘权限/空间并核对预写意图账本后再恢复 |
 | 渠道连续失败（401/451） | 关闭实盘，回退 paper；检查密钥权限/代理节点 |
 | 异常回撤 | 系统按 `crypto_live_max_dd_stop_pct` 熔断；人工复核后按 §1.4 重新走门禁 |
 
@@ -102,7 +104,7 @@ pquant up --port 8770
 
 ## 5. 证据与审计
 
-- 发布产物签名：`pquant verify-release --manifest dist/RELEASE_MANIFEST.json --signature dist/RELEASE_MANIFEST.sig --artifacts-dir dist`
+- 发布产物签名：`pquant verify-release --manifest dist/release_manifest.json --signature dist/release_manifest.sig --artifacts-dir dist`
 - 上线证据：`go_live_evidence/*.json`（配置 SHA256 + 检查项）
 - soak 证据：`soak/*.json`（逐日可复核）
 - 审计链：`.runtime/quant_system/security_audit_chain.jsonl`（HMAC 水线，支持 `audit verify`）

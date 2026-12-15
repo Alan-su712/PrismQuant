@@ -2,8 +2,8 @@
 
 > [English](ARCHITECTURE.md) · **简体中文**
 >
-> **PrismQuant v0.31.5 · Lumen OS 1.5 · Dual-Domain Physical Isolation · Custom `.py` Strategy Plugins (AST Sandbox) · 6-Layer Risk Command Center · Zero-Bypass 3D Prism Auth · 10-Client Local MCP**  
-> **PrismQuant v0.31.5 · Lumen OS 1.5 · 双顶级域物理隔离 · 自定义 `.py` 策略插件（AST 安全沙箱） · 六层纵深风控中心 · 零绕过 3D 光学三棱镜认证 · 10 端本地 AI MCP**
+> **PrismQuant v0.31.5 · Lumen OS 1.5 · Dual-Domain Physical Isolation · EDFS AppContainer/POSIX Air-Gap Sandbox · GP-2013 & Man AHL 2015 Kernels · Custom `.py` 6-Gate AST Plugins · 6-Layer Risk Command Center · Zero-Bypass 3D Prism Auth · 13-Client Local MCP**  
+> **PrismQuant v0.31.5 · Lumen OS 1.5 · 双顶级域物理隔离 · EDFS AppContainer/POSIX 气隙沙箱 · GP-2013 与 Man AHL 2015 顶刊内核 · 自定义 `.py` 6 关 AST 插件 · 六层纵深风控中心 · 零绕过 3D 光学三棱镜认证 · 13 端本地 AI MCP**
 
 ---
 
@@ -11,7 +11,7 @@
 
 **PrismQuant（当前版本 `v0.31.5` · 搭载 Lumen OS 1.5 工作台）**采用**本地优先（Local-First）**与**双顶级域物理隔离（Dual-Domain Physical Isolation）**架构，将 **传统金融（TradFi：美股、ETF、OPRA 期权、SEC 另类数据）** 与 **加密货币（Crypto：现货、U 本位永续合约、7×24 全天候微结构执行）** 以及 **预测市场（Prediction：Polymarket）** 在数据路径、账本状态、自研内核与风控闸门层面彻底解耦。
 
-在软件栈层面，**Lumen OS 1.5** 是 PrismQuant `v0.31.5` 的统一研究与控制操作面，涵盖 6 步研究工作台（本地 DuckDB L2/L3 富微观数据仓、2×6 12-KPI 诊断条、Point-in-Time 防未来泄漏闸门、四维因果 AST 因子工坊、严格因果 4-State HMM、自定义日期两阶段极速回测 `Stage A vs Stage B` 及影跑实盘候选闭环）、Pure-Math CTA × Alpha-X v3 主执行链 + **自定义 / 第三方 `.py` 策略插件体系**、独立 **3×2 六层风控中心**、**Android 16 Material You + 经典双 UI 风格**、8 语种零刷新 Web/CLI 控制台、**零绕过本地管理员认证（防删文件篡改锁 + 60fps 3D 光学三棱镜门户 + 5 步新手引导）**、PrismVault 零信任密钥金库，以及对接 **10 大本地 AI 编程客户端** 的原生 STDIO MCP 接口。
+在软件栈层面，**Lumen OS 1.5** 是 PrismQuant `v0.31.5` 的统一研究与控制操作面，涵盖全平台官方数据源优先（美股 4 大券商 Schwab / IBKR / Alpaca / Tradier 与加密主力所优先，Yahoo / `binance.vision` 仅作回退，Binance HTTP 451 自动安全降级 OKX）、6 步研究工作台（本地 DuckDB L2/L3 富微观数据仓、2×6 12-KPI 诊断条、Point-in-Time 防未来泄漏闸门、四维因果 AST 因子工坊、严格因果 4-State HMM、自定义日期两阶段极速回测 `Stage A vs Stage B` 及影跑实盘候选闭环）、**Gârleanu & Pedersen (2013) 精确闭式动态调仓 ($w_{\text{aim}} = 1/(1+\phi a)$) + Man AHL (2015) 钟形防过热内核**、**5 套主力策略 + 自定义 `.py` 6 关 AST 安全沙箱插件**（退役 `prismflow_ast_rmt`）、**EDFS 进程级气隙围栏（`permanent_ctx`）+ Windows AppContainer/Job Object 与 POSIX 隔离进程组零 `pickle` 沙箱**、全局硬杠杆红线 `<= 30x`、独立 **3×2 六层风控中心**、受本地管理员 `401` 认证保护的 `/evidence` 证伪账本、**Android 16 Material You + 经典双 UI 风格**、8 语种零刷新 Web（`1,124` 个 DOM i18n 键）/ 42 子命令 CLI 控制台、**零绕过本地管理员认证（防删文件篡改锁 + 60fps 3D 光学三棱镜门户 + 5 步新手引导）**、PrismVault 零信任密钥金库，以及对接 **13 大本地 AI 编程客户端** 的原生 STDIO MCP 接口。
 
 ---
 
@@ -27,27 +27,27 @@ flowchart TB
         VAULT["Cross-Platform Secret Vault & PrismVault<br/>Windows DPAPI (AQS1) · POSIX AES-256-GCM (PQS2 / PQV2)<br/>(secrets_store.py, security/sovereign_vault.py)"]
     end
 
-    subgraph RESEARCH["Lumen OS 科研工作台与防过拟合底座 (quant_system/research_os/)"]
-        RO_PIPE["DuckDB 富数据仓 · 33 维微结构特征<br/>四维因子实验室 · Stage A/B 快速回测 · 严格因果 HMM"]
-        RO_STAT["防过拟合与科学证伪账本<br/>overfit_metrics.py (DSR & 高原评估)<br/>0/35 证伪台账 (evidence_ledger.py)"]
-        RO_AI["只读 AI 风控网关 (quant_system/llm/)<br/>新闻红黄绿三色风险门控"]
+    subgraph RESEARCH["Lumen OS 科研工作台、EDFS 气隙沙箱与防过拟合底座 (quant_system/research_os/)"]
+        RO_PIPE["DuckDB 富数据仓 · GP-2013 & Man AHL 2015 顶刊内核<br/>四维因子实验室 · Stage A/B 快速回测 · 严格因果 HMM"]
+        RO_STAT["EDFS 气隙沙箱 (permanent_ctx + AppContainer/POSIX)<br/>overfit_metrics.py (跨频率 DSR & Newey-West HAC)<br/>0/35 证伪台账 (evidence_ledger.py)"]
+        RO_AI["只读 AI 风控网关与单调降级锁 (quant_system/llm/)<br/>新闻红黄绿三色风险门控"]
     end
 
     subgraph DOMAINS["Dual-Domain Physical Isolation & Execution Engines（双顶级域物理隔离）"]
         direction LR
         subgraph TRADFI["Domain 1: TradFi (US Equities / Options / SEC)"]
-            T_KERN["Pure-Math CTA × 美股策略引擎<br/>quant_system/research_os/cta_engine.py<br/>quant_system/strategy/ (intraday_pulse · registry · dynamic_universe)"]
-            T_DATA["研究与点时守卫层：<br/>quant_system/data/pit_guard.py (<=2024-12-31)<br/>quant_system/backtest/ · options/ · altdata/"]
-            T_RISK["TradFi Gate & Live Lock:<br/>quant_system/risk/gate.py (check_order)<br/>check_live_gate (90d/60td, <=$100, 1.0x)"]
+            T_KERN["Pure-Math CTA × 5 套主力策略 + 自定义 .py 6 关 AST<br/>quant_system/research_os/cta_engine.py · gp_rebalancer.py<br/>quant_system/strategy/ (custom_loader · registry · dynamic_universe)"]
+            T_DATA["官方券商优先数据与 PIT 守卫层：<br/>4 大美股券商优先 (Yahoo 仅回退) · data/pit_guard.py (<=2024-12-31)<br/>quant_system/backtest/ · options/ · altdata/"]
+            T_RISK["TradFi Gate & LiveBroker 安全防线:<br/>risk/gate.py · LiveBroker fsync 预写与 _mutation_seq<br/>check_live_gate (90d/60td, <=$100, 1.0x) · <=1s 急停监控"]
             T_VENUE["Venues: Charles Schwab OAuth · IBKR Gateway · Alpaca · Tradier"]
             T_DATA --> T_KERN --> T_RISK --> T_VENUE
         end
 
         subgraph CRYPTO["Domain 2: Crypto (7x24 Spot / USD-M Perps)"]
             C_KERN["Alpha-X 微结构与队列仿真引擎 (quant_system/prism_core/alpha_x/)<br/>crypto_runner.py (纯数学 VPIN/Hawkes 护盾) · regime_router.py<br/>queue_sim.py: QueueAwarePerpSimulator & 阶梯 MMR<br/>pure_math_cta_crypto.py · live_reconcile.py"]
-            C_CORE["Realtime & 统一合约适配器 (prism_core/ & venues/perps/)<br/>RFC 6455 TLS WS (ws_stream.py) · OmniExchangeAdapter<br/>ConvexityExecutionFSM · FuturesPaperBroker"]
-            C_RISK["7-Lock Perpetual Risk Guard:<br/>FuturesRiskGuard (futures_risk_guard.py)<br/>ISOLATED · 3x/10x Sandbox (Opt-in <=125x) · STOP_MARKET · 2.2x Liq Buffer"]
-            C_VENUE["Venues: Binance · Bybit V5 · OKX V5 · Perp Registry"]
+            C_CORE["Realtime & 7 家统一永续适配器 (prism_core/ & venues/perps/)<br/>RFC 6455 TLS WS (ws_stream.py) · OmniExchangeAdapter (451->OKX)<br/>ConvexityExecutionFSM · FuturesPaperBroker"]
+            C_RISK["7-Lock Perpetual Risk Guard:<br/>FuturesRiskGuard (futures_risk_guard.py)<br/>ISOLATED · 3x 推荐 / TradFi <=10x / 全局硬封顶 <=30x · STOP_MARKET · 2.2x Liq Buffer"]
+            C_VENUE["Venues: Binance · Bybit V5 · OKX V5 · Bitget · GateIO · KuCoin · Hyperliquid"]
             C_CORE --> C_KERN --> C_RISK --> C_VENUE
         end
     end
@@ -62,12 +62,12 @@ flowchart TB
     CLI --> DOMAINS
     DASH --> DOMAINS
     VAULT --> DOMAINS
-    MATH --> T_KERN
-    MATH --> C_CORE
+    RESEARCH --> T_KERN
+    RESEARCH --> C_CORE
     TRADFI --> RT_T
     CRYPTO --> RT_C
-    KS -.->|"Fail-Closed Circuit Breaker"| T_RISK
-    KS -.->|"Fail-Closed Circuit Breaker"| C_RISK
+    KS -.->|"Fail-Closed 熔断（撤开仓单，严守 reduceOnly / SELL）"| T_RISK
+    KS -.->|"Fail-Closed 熔断（撤开仓单，严守 reduceOnly / SELL）"| C_RISK
 ```
 
 ### 2.2 ASCII Dual-Track Isolation Blueprint
@@ -75,7 +75,7 @@ flowchart TB
 ```text
 +---------------------------------------------------------------------------------------------------+
 |                        PrismQuant Control Plane (Loopback 127.0.0.1:8770)                         |
-| [pquant CLI / REPL] <-> [DashboardServer: Host/Origin/CSRF] <-> [Secrets: DPAPI AQS1 / POSIX PQS1]|
+| [pquant CLI / REPL] <-> [DashboardServer: Host/Origin/CSRF/CSP] <-> [PrismVault: AQS1 / PQS2/PQV2]|
 +-------------------------------------------------+-------------------------------------------------+
                                                   |
           +---------------------------------------+---------------------------------------+
@@ -84,27 +84,27 @@ flowchart TB
 +---------------------------------------------------+   +---------------------------------------------------+
 |          DOMAIN A: TradFi (US Equities/Opt)       |   |          DOMAIN B: Crypto (7x24 Spot/Perps)       |
 |---------------------------------------------------|   |---------------------------------------------------|
-| 引擎: Pure-Math CTA & Research OS (research_os/)    |   | 内核: PrismPulse-Crypto (prism_core/pulse_kernel) |
-|  - DuckDB 富微观数据仓 + 券商官方优先接入           |   |  - ContKukanovStoikovOFI + RollingVPINTracker     |
-|  - 严格因果 PitGate(lag>=1) + EDFS 证伪调度门神      |   |  - HawkesCascadeEstimator + ReflexShield          |
-|  - 截面选强 × 时序动量 × 协方差收缩 QP 权重优化       |   |  - QueueAwarePerpSimulator (队列排队高保真撮合)    |
-|  - HMM 体制滤网 + 波动率目标加权 + 6 层硬风控         |   |  - PrismPulseOrchestrator (Alpha-X / Carry 预算)  |
-|  - 自定义 .py 插件 6 关 AST 安全沙箱热注册           |   |  - 零依赖纯 Python RFC 6455 TLS 1s WebSocket       |
-|  - 配套 research/pit_factors/ 与 options/ 链路      |   |  - ConvexityExecutionFSM + FuturesPaperBroker     |
+| 引擎: Pure-Math CTA & Research OS (research_os/)  |   | 内核: Alpha-X 微结构执行核 (prism_core/alpha_x/)   |
+|  - DuckDB 富微观数据仓 + 4 大美股券商官方优先接入  |   |  - 纯数学本地 VPIN / Hawkes 护盾与盘口失衡        |
+|  - 严格因果 PitGate + EDFS 进程级气隙沙箱          |   |  - 主力交易所优先接入（Binance 451 自动降级 OKX）  |
+|  - GP-2013 闭式动态调仓 × Man AHL 2015 钟形响应   |   |  - QueueAwarePerpSimulator (队列排队高保真撮合)   |
+|  - 严格因果 HMM + 市值漂移换手 + 破产即停防线      |   |  - 确定性 client_order_id 预写 + 基线增量回滚     |
+|  - 5 套主力策略 + 自定义 .py 6 关 AST 安全沙箱     |   |  - 零依赖纯 Python RFC 6455 TLS 1s WebSocket      |
+|  - 配套 research/ 与 options/ & altdata/ 链路     |   |  - ConvexityExecutionFSM + FuturesPaperBroker     |
 |---------------------------------------------------|   |---------------------------------------------------|
-| Risk Guard: quant_system/risk/gate.py             |   | Risk Guard: FuturesRiskGuard (7 Hard Locks)       |
-| Live Gate : 90d/60td + <=$100 + Interactive Phrase|   |  ISOLATED | 3x/10x-125x | STOP_MARKET | 2.2x Liq  |
-| Venues    : Charles Schwab | IBKR Client Portal   |   | Venues    : Binance | Bybit V5 | OKX V5           |
+| Risk Guard: risk/gate.py + LiveBroker fsync WAL   |   | Risk Guard: FuturesRiskGuard (7 Hard Locks)       |
+| Live Gate : 90d/60td + <=$100 + <=1s 急停监控     |   |  ISOLATED | 3x 推荐 / 全局硬封顶 <=30x | STOP_MKT |
+| Venues    : Schwab | IBKR | Alpaca | Tradier      |   | Venues    : Binance | Bybit | OKX + 4 家扩展永续  |
 | Storage   : .runtime/quant_system/tradfi/<venue>/ |   | Storage   : .runtime/quant_system/crypto/<venue>/ |
 +---------------------------------------------------+   +---------------------------------------------------+
           ^                                                                               ^
           +---------------------------------------+---------------------------------------+
                                                   |
 +---------------------------------------------------------------------------------------------------+
-|             Lumen OS 科研工作台与防过拟合底座 (research_os/)                                       |
-|  [Research OS] DuckDB 富数据仓 · 33 维微结构特征 · 四维因子诊断 · Stage A/B 快速回测                |
-|                严格因果 HMM · Pure-Math CTA · 影跑直通实盘桥 · DSR/高原校验 (overfit_metrics)       |
-|  [只读叠加层]   纯数学 RMT 漂移、本地 OPRA GEX / SEC 8-K 与反挡车阈值保护 (lab_risk_overlay.py)      |
+|               Lumen OS 科研工作台、EDFS 沙箱与防过拟合底座 (research_os/)                          |
+|  [Research OS] DuckDB 富数据仓 · GP-2013 & Man AHL 2015 · 四维因子诊断 · Stage A/B 快速回测        |
+|                严格因果 HMM · EDFS AppContainer/POSIX 零 pickle 沙箱 · 跨频率 DSR & HAC 校验       |
+|  [只读叠加层]   纯数学 RMT 漂移、本地 OPRA GEX / SEC 8-K 与反挡车阈值保护 (lab_risk_overlay.py)     |
 +---------------------------------------------------------------------------------------------------+
 ```
 
@@ -112,25 +112,28 @@ flowchart TB
 
 ## 3. 核心科研、微观执行与队列仿真支柱
 
-### 3.1 Pure-Math CTA、PIT 封口守卫与防过拟合统计（`quant_system/research_os/` & `data/pit_guard.py`）
+### 3.1 顶刊数学内核、PIT 封口守卫与防过拟合统计（`quant_system/research_os/` & `data/pit_guard.py`）
 
-1. **严格点时样本封口守卫（`quant_system/data/pit_guard.py`）**：
-   - 将历史 DuckDB/Parquet/CSV 加载物理锁定在 `<= 2024-12-31` 上限内，并严禁打开 `holdout/` 封存目录，越界直接 Fail-Closed 抛出 `OutOfRange`。
-2. **80% IS / 20% OOS 硬切分与严格因果 HMM（`research_os/hmm_regime.py`）**：
-   - 强制 80% 样本内训练、20% 样本外盲测，全序列体制标签严格采用前向滤波 $P(S_t \mid X_{1:t})$，彻底隔离后向平滑与 Viterbi 未来泄露。
-3. **缩水夏普比率 DSR 与参数高原稳健度（`research_os/overfit_metrics.py`）**：
-   - 结合 Bailey & López de Prado 缩水夏普比率（`compute_deflated_sharpe_ratio`）与邻域参数高原评分（`score_parameter_plateau`）惩罚多重试错偏差。
+1. **严格点时样本封口守卫与平台官方源优先（`quant_system/data/pit_guard.py`, `data_warehouse.py`）**：
+   - 将历史 DuckDB/Parquet/CSV 加载物理锁定在 `<= 2024-12-31` 上限内（比较前先标准化 `datetime`/`pd.Timestamp` 并随文件/glob 变化自动失效缓存），严禁打开 `holdout/` 封存目录，越界直接 Fail-Closed 抛出 `OutOfRange`。
+   - 研究数据同步全面遵循**平台官方源优先**：美股优先走当前活跃券商（**Schwab / IBKR / Alpaca / Tradier**），加密优先走活跃交易所（**Binance / Bybit / OKX**），Yahoo / `binance.vision` 仅作降级回退并自动净化旧混源行。
+2. **Gârleanu & Pedersen (2013) 精确闭式动态调仓与 Man AHL (2015) 钟形防过热（`gp_rebalancer.py`, `cross_sectional.py`, `cta_engine.py`）**：
+   - 落地严格 80% 样本内 AR(1) 衰减估计与精确 Eq.(22) 瞄准点折扣 $w_{\text{aim}} = 1/(1+\phi a)$，实现 $\kappa \in [0, 10^{308}]$ 全域稳定 Riccati 求解、同目标敞口 `gp_comparison` 基准对比，并将闭式 `step_gp_weights` 递推直接接入实盘 `latest_live_allocation`。
+   - 配合非单调 **Man AHL (2015)** 钟形响应函数 $u(z) = z e^{-z^2/4}/0.89$（$|z|=\sqrt{2}$ 达峰、过热插针区主动减仓）与严格因果双重波动率归一化。
+3. **严格因果 HMM 与 6 轮红队量化数学加固（`hmm_regime.py`, `overfit_metrics.py`, `two_stage_sim.py`）**：
+   - 强制 80% 样本内训练、20% 样本外盲测，全序列体制标签严格采用前向滤波 $P(S_t \mid X_{1:t})$（anchor 仅按样本内 `[:oos_split]` 选择并校验来源指纹，彻底隔离后向平滑与 Viterbi 未来泄露）。
+   - 经历 6 轮机构级量化红队加固：跨频率一致的缩水夏普比率 DSR（`sigma_sr_d = sr_std_ann / sqrt(eff_ppy)`）、Bartlett 核 **Newey-West HAC** 标准误（暴露 `is_t_valid`/`oos_t_valid`）、`[-20%, ..., +20%]` 邻域参数高原稳健度、逐期市值漂移权重换手与终期/强平费率核算，以及破产即停防线（杜绝 `1e-6` 净值地板杠杆爆炸）。
 
-### 3.2 Alpha-X 微结构执行与队列排位仿真（`quant_system/prism_core/`）
+### 3.2 Alpha-X 微结构执行、队列仿真与 7 所实盘安全对等（`quant_system/prism_core/` & `venues/perps/`）
 
 1. **队列排位感知撮合器 `QueueAwarePerpSimulator`（`alpha_x/queue_sim.py`）**：
-   - 追踪每笔静息限价单（`RestingMakerOrder`）的 `queue_ahead_usd` 前排队列深度，仅当实际主动成交量穿过 `limit_price` 且消耗完前排队列后才按真实剩余流比例成交，并计入逆向选择滑点惩罚 `adverse_selection_bps`，彻底终结“触价即 100% 成交”的 OHLCV 假象；内置分档维持保证金率阶梯 `get_tiered_mmr()` 逐仓强平价计算。
+   - 追踪每笔静息限价单（`RestingMakerOrder`）的 `queue_ahead_usd` 前排队列深度，仅当实际主动成交量穿过 `limit_price` 且消耗完前排队列后才按真实剩余流比例成交，并计入逆向选择滑点惩罚 `adverse_selection_bps`，内置分档维持保证金率阶梯 `get_tiered_mmr()` 逐仓强平价计算。*(诚实边界见 [`docs/EXECUTION_REALISM.md`](docs/EXECUTION_REALISM.md) 与 [`docs/CLAIMS.md`](docs/CLAIMS.md)。)*
 2. **纯数学本地微结构护盾（`alpha_x/crypto_runner.py::_LocalPulseShield`）**：
    - 实时计算 VPIN 毒性桶失衡、Hawkes 脉冲强度与买卖点差扩展度，触发高毒流或宽点差时自动外扩 Maker 安全挂单偏移量。
-3. **零依赖纯 Python RFC 6455 TLS WebSocket（`realtime/ws_stream.py`）与统一合约适配器（`venues/perps/`）**：
-   - 纯标准库 `socket` + `ssl` + `struct` 实现 RFC 6455 帧加掩码/解析与时钟漂移校准，统一收敛 Binance / Bybit V5 / OKX V5 适配器。
-4. **Alpha-X 四体制凸性执行与合约模拟账本（`prism_core/alpha_x/` & `crypto_derivs/`）**：
-   - `route_regime_signal()` 划分 `SQUEEZE_BREAKOUT`、`LIQUIDATION_REVERSION`、`FUNDING_REVERSAL` 与 `CHOP_NO_TRADE`，联动 `ConvexityExecutionFSM` 与 `FuturesPaperBroker` 执行逐仓撮合。
+3. **零依赖纯 Python RFC 6455 TLS WebSocket（`realtime/ws_stream.py`）与 7 家统一永续适配器（`venues/perps/`）**：
+   - 纯标准库 `socket` + `ssl` + `struct` 实现 RFC 6455 帧加掩码/解析与时钟漂移校准，统一收敛 **Binance、Bybit V5、OKX V5、Bitget、GateIO、KuCoin、Hyperliquid** 7 家永续适配器；`omni_scanner.py` 支持 Binance HTTP 451 地域限流自动安全降级 OKX。
+4. **实盘执行安全双边对等（`alpha_x/crypto_runner.py`, `execution_fsm.py`, `live_reconcile.py`）**：
+   - 全 7 家永续适配器落实 `KILL_SWITCH` 真实开仓挂单撤消并严守 `reduceOnly` 保护止损单；全链路确定性 `client_order_id` 预写意图 + 超时查单对账（`NOT_FOUND` 永不视作终态证明）；Binance 止损失败回滚按开仓前持仓基线增量钳制；OKX 合约张数按 `ct_val` 换算标的币数；状态锁超时 Fail-Closed，降级周期绝不污染 `paper` 账本。
 
 ---
 
@@ -181,14 +184,15 @@ flowchart TB
    - 校验当前激活渠道（Schwab / IBKR / Binance / Bybit / OKX）真实 API 凭据已就绪并通过 `audit_exchange_api_permissions()` 提币权限红灯审计；
    - 自动钳制实盘资金硬上限（TradFi `[$50, $100,000]`，Crypto `[$20, $50,000]`）。
 
-### 5.3 现货硬风控闸门与合约 7 道保命风控锁
+### 5.3 现货硬风控闸门、`LiveBroker` 安全防线与合约 7 道保命风控锁
 
-- **现货/证券硬风控闸门（`quant_system/risk/gate.py::check_order`）**：
-  严格实行 **Fail-Closed**：检查 `KILL_SWITCH`、美东常规交易时段（09:30–16:00）、同向未成交冲突、买卖盘报价有效性与鲜度（`max_quote_age_s`）、买卖点差（`max_spread_bps`）、`last` 与 `mid` 脏价冲突检查（仅限 `BUY`，**`SELL` 平仓永不被滞后成交价或 LLM 红灯阻拦**）、单日下单次数与单日亏损熔断、持仓数上限、LLM 风险灯（红灯禁买、黄灯减半）以及限价偏离度校验。
+- **现货/证券硬风控闸门与 `LiveBroker` 实盘加固（`quant_system/risk/gate.py`, `broker/live_broker.py`, `engine/runner.py`）**：
+  - 严格实行 **Fail-Closed**：在最终提交层重读 `KILL_SWITCH`，检查美东常规交易时段（09:30–16:00）、同向未成交冲突、买卖盘报价有效性与鲜度（`max_quote_age_s`）、买卖点差（`max_spread_bps`）、`last` 与 `mid` 脏价冲突检查（仅限 `BUY`，**`SELL` 保护性平仓永不被滞后成交价、LLM 红灯或 `BUY` 引发的标的封禁阻拦**）、单日下单次数与单日亏损熔断、持仓数上限、LLM 风险灯（红灯禁买、黄灯减半）以及限价偏离度校验。
+  - 下单前执行 `fsync` 预写订单意图（`PREPARED`/`SUBMITTING`/`UNKNOWN`）并向 Alpaca/IBKR/Tradier/Bitget/GateIO/KuCoin 透传原生 `client_order_id`（Schwab 采用本地预写 + 查单对账）；`LiveBroker.sync()` 配备单调 `_mutation_seq` 与 `_inflight_intent_ids` 并发世代保护，严格按确认成交量（`confirmed_filled`）结算；`TradingRunner` 运行独立 `<= 1s` 急停监控退避线程，在触发急停后立即撤消未成交开仓买单并防止 HTTP 429 轰炸。
 - **加密 U 本位永续合约 7 道硬风控锁（`quant_system/crypto_derivs/futures_risk_guard.py::FuturesRiskGuard`）**：
   1. **Lock 0 — 全局熔断与日内回撤锁**：`KILL_SWITCH` 激活、权益 `<= $5` 或当日回撤 `>= 5.0%` 立即拒单；
   2. **Lock 1 — 优先逐仓锁 (`ISOLATED`)**：默认要求逐仓模式（Bybit UTA 账户模式不支持逐仓切换时如实回报 `UTA_ACCOUNT_MARGIN` 并阻断未授权跨仓误报）；
-  3. **Lock 2 — 分级杠杆天花板**：默认推荐 `3x`、沙盒默认上限 `10x`（美股盘外时段 `TRADFI_PERP_SYMBOLS` 锁定 `<= 3x`），仅在用户显式开启高倍沙盒开关后方允许遵守交易所 `1x–125x` 合规上限，且仍受 Lock 4 强平安全距强约束；
+  3. **Lock 2 — 全局硬杠杆天花板（`<= 30x`）**：默认推荐 `3x`，TradFi 永续合约上限 `<= 10x`（美股盘外时段锁定 `<= 3x`）；**全系统全局硬杠杆红线严格封顶 `<= 30x`**（在 `evaluate_entry` 与 `CryptoLiveGate.check` 双重强制封死，任何 `> 30x` 极端杠杆即使在 `allow_high_leverage_sandbox=True` 下亦永久阻断），固定杠杆 `>= 5x` 强制触发 8 语种强平风险确认弹窗，且全程受 Lock 4 强平安全距自动降杠杆约束；
   4. **Lock 3 — 服务端硬止损锁 (`STOP_MARKET`)**：禁止任何无有效止损价或止损距 `< 0.35%` 的裸奔开仓；
   5. **Lock 4 — 强平安全距自动降杠杆 (`>= 2.2x`)**：精确计算含 `0.5%` 维持保证金率与单边手续费的逐仓强平价，若 `强平距 / 止损距 < 2.2`，自动逐级降低有效杠杆直至满足或拒单；
   6. **Lock 5 — 极端资金费率失血熔断**：非套保单边持仓在 `8h` 资金费率超过 `±0.15%`（约 164% APR）时禁止顺拥挤方向追单；
@@ -224,7 +228,7 @@ flowchart TB
 
 ## 7. Clean Modular Engineering & Zero-Build Frontend Architecture（清洁分层与模块化工程架构）
 
-为保障长周期开源协作的可维护性与无分层倒置（Zero Layer Inversion），核心服务、协议层与本地 Web 操作台采用严格的职责切分与 AST 架构测试守卫：
+为保障长周期开源协作的可维护性与无分层倒置（Zero Layer Inversion），核心服务、协议层与本地 Web 操作台采用严格的职责切分，并由 AST 架构契约守卫（`scripts/check_module_contracts.py`：**216** 个受控模块、**25** 个子包 + **15** 个根模块、**725** 条模块级依赖边、**0** 违规）、只读前端审计（`scripts/frontend_audit.py`）与 **942** 项离线自动化回归测试（`142` 个测试文件，仓库全量 `371` 个 Python 文件 / `169,101` 行）共同护航：
 
 1. **统一加密交易所底层协议栈（`quant_system/venues/crypto_protocol.py`）**：
    - 将 Binance（Spot / USD-M Omni / Prediction）、Bybit V5（Spot / Linear）与 OKX V5（Spot / Swap）三大加密渠道的 **HMAC-SHA256 签名构造**、**进程级服务器时钟偏移缓存与漂移自动校准重试**，以及 **多域名热备轮转（幂等 `GET` 自动故障转移，`POST/DELETE` 写操作严禁跨节点盲目重放防双倍下单）** 统一收敛至单一协议原语模块。
@@ -232,31 +236,31 @@ flowchart TB
    - 领域层 `quant_system/settings_service.py` 独立承载配置快照构建、开发者参数覆写、双层 URL 安全校验与密钥脱敏持久化（零 CLI/Web UI 反向依赖，由 AST 架构测试硬性守卫）；
    - 交互式操作台按职责拆分为轻量主入口 `cli/console.py`、只读遥测与体检 Mixin `cli/telemetry_cmds.py`、配置/风控交互 Mixin `cli/config_cmds.py` 与双语辅助 `cli/i18n.py`。
 3. **模块化 HTTP 路由与零构建外置前端（`quant_system/dashboard/`）**：
-   - 后端服务拆分为精简网关 `server.py`、本地零绕过认证 `auth.py`、状态聚合器 `status_builder.py`、风控中心 `risk_overview.py` 及业务路由模块（`routes_security.py`、`routes_trading_settings.py`、`routes_prediction_lab.py`、`routes_research_os.py`、`routes_agent_harness.py`、`routes_trading_terminal.py`），并搭载内存预压缩 `gzip` / `ETag` `304`、`?v=<hash>` 自动防缓存、统一 SSE 事件流（`/api/stream/events`）与 SQLite WAL 增量审计索引（`engine/event_index.py`）；
-   - 前端坚持**零 npm 构建链、100% 离线可审计**原则，支持 **Android 16 Material You** 与 **经典流光玻璃** 双设计风格一键切换，拆分为语义化骨架 `index.html`、`styles.css`、8 语种词典 `i18n.js` + `locales/{de,es,fr,ja,ko}.json`（**1,044 个 DOM 键、0 未定义**）、`kline_chart.js`、`research_os.js`、`trading_terminal.js`、`risk_center.js`、`app_core.js`、`settings_extras.js`、`app_panels.js` 与 `onboarding.js`（9 模块确定性静态管线）。
-4. **研究审计公共档案与零密钥即跑示例（`docs/research/falsification_ledger.json`, `examples/quickstart_demo.py`）**：
-   - 提供带 `ensure_parquet_max <= 2024-12-31`（`quant_system/data/pit_guard.py`）历史封口守卫的科学证伪台账，并附零密钥快速演示 `examples/quickstart_demo.py`。
+   - 后端服务拆分为精简网关 `server.py`、本地零绕过认证 `auth.py`、状态聚合器 `status_builder.py`、风控中心 `risk_overview.py` 及业务路由模块（`routes_security.py`、`routes_trading_settings.py`、`routes_prediction_lab.py`、`routes_research_os.py`、`routes_agent_harness.py`、`routes_trading_terminal.py`），并搭载内存预压缩 `gzip` / `ETag` `304`、`?v=<hash>` 自动防缓存、受本地管理员 `401 ADMIN_AUTH_REQUIRED` 保护的 `/evidence` 证伪账本、统一 SSE 事件流（`/api/stream/events`）与 SQLite WAL 增量审计索引（`engine/event_index.py`）；
+   - 前端坚持**零 npm 构建链、100% 离线可审计**原则，支持 **Android 16 Material You** 与 **经典流光玻璃** 双设计风格一键切换，拆分为语义化骨架 `index.html`（`376 KB` / `4,757` 行）、`styles.css`（`499 KB` / `20,677` 行）、8 语种词典 `i18n.js` + `locales/{de,es,fr,ja,ko}.json`（**1,124 个 DOM 键、0 未定义**）、`kline_chart.js`、`research_os.js`、`trading_terminal.js`、`risk_center.js`、`app_core.js`、`settings_extras.js`、`app_panels.js` 与 `onboarding.js`（**9 模块确定性静态管线，总计 `1,712,375 B` / `30,702` 行**）。
+4. **研究审计公共档案与零密钥即跑示例（`docs/CLAIMS_ZH.md`, `examples/quickstart_demo.py`）**：
+   - 提供带 `<= 2024-12-31`（`quant_system/data/pit_guard.py`）历史封口守卫的科学证伪台账与研究边界说明，并附零密钥快速演示 `examples/quickstart_demo.py`。
 
 ---
 
 ## 8. `v0.12.0` – `v0.31.5` 跨代际架构升级全景
 
-1. **18 万行代码 A+B+C 全量瘦身与模块契约治理**：系统性清理冗余胶水与过时路径，将受控架构收敛至 **198 个受控模块、649 条模块级依赖边、0 层级违规**（由 `scripts/check_module_contracts.py` 与 CI 强守卫）。
-2. **自定义 / 第三方 `.py` 策略插件体系（`quant_system/strategy/custom_loader.py`）**：
-   - 无需先接 AI Agent MCP，用户可直接通过 **设置 → 策略库与标的池**（上传 `.py` / 在线粘贴代码 / 扫描 `runtime/user_strategies/` 目录 / 下载标准模板 `custom_vol_momentum_demo.py`）或 CLI `strategy import <file.py>` 热加载自己的与第三方量化策略；
-   - **强制 AST 双重安检（Fail-Closed）**：导入前静态拦截危险系统/网络/IO 模块及内置调用（`os`、`subprocess`、`socket`、`requests`、`eval`、`exec`、`open` 及 dunder 沙箱逃逸），并拦截 `.shift(-k)` / `.bfill()` 等未来函数（精确报错至行号）；权重输出自动清洗归一化至 `[0, 1]`，默认模拟盘准入且全程受六层硬风控兜底。
-3. **零绕过本地管理员认证、3D 光学三棱镜门户与 5 步新手引导（`dashboard/auth.py`, `onboarding.js`）**：
-   - 可选开启本地管理员锁屏（`scrypt` 随机盐哈希 + `HttpOnly` 会话 Cookie + 5 次失败锁定），并辅以 `.pq_admin_seal.json` **防删文件篡改锁（`AUTH_TAMPER_LOCKED`）**——手工删掉 `dashboard_auth.json` 也绝无法绕过密码白嫖已存券商密钥；
-   - 忘记密码提供两条正规通道：① 绑定 **Authenticator 6 位动态码在线重置**（含二次密码确认）；② 不可逆 **恢复出厂设置**（输入 `RESET-PRISMQUANT` 触发 `KILL` 并彻底清零金库、密文密钥与配置）；
-   - 配备零外部依赖 60fps 纯 Canvas **3D 光学三棱镜登录与 5 步引导舞台**及内置《[新手量化知识科普手册](docs/QUANT_BEGINNER_GUIDE.md)》。
-4. **Lumen OS 1.5 核心王牌 · LLM大模型不规则动态不公平调度机制（EDFS）**：
-   - 核心实现位于 `quant_system/research_os/edfs/` 与 `configs/scheduler_policy.yaml`，采用 `SLEEPING → TRIAGING → FUNNEL_RUNNING → TRIPPED` 事件驱动四态机，硬锁禁止静态历史空转（`allow_idle_polling: false`）；
-   - 四级算力反向倾斜早停漏斗：`L0` 静态 AST/参数门禁与 `L1` `1.5×` 手续费粗筛 **0 LLM Token 秒杀 85–90% 劣质假设**，将 **85% 旗舰模型算力** 全部砸在 Top 5% 幸存者的含退市股 PIT 全量重算、`2×` 滑点冲击、跨市场盲测与全局 DSR 门禁上；
-   - 配套 Append-Only 无偏有效分母记账（`L0=0.0`、`L1+=1.0`、自适应变异惩罚 `1.5×`）、四道硬熔断（日 L1+ 上限 `50`、变异深度 `max_mutation_depth=2`、日 Token 上限 `500 万`、连续 3 次报错熔断）与 **`2025+` 留出集物理气隙锁（`HoldoutAirGapError`）**。
-5. **Crypto Alpha-X Phase 0–2、预测市场三支柱与 Project Razor 剃刀性能层**：
-   - 加密 Alpha-X 补齐 CTA 冻结版本（`alpha_x_cta_v3_frozen_202612`）、逐币真实资金费率周期（1h/2h/4h/8h）、模拟盘 vs 回测漂移审计（`paper_drift_audit.py`，自动触发 EDFS P0）、含退市合约 PIT 归档与拆合乘数（`crypto_pit_universe.py`）、零下单现期套息影子账本（`carry_shadow_ledger.py`）、永久移除 `40×` 极端杠杆（全局封顶 `<=30×`，`>=5×` 强制 8 语种强平风险弹窗），并全面接入 TradingView Lightweight Charts 专业 K 线引擎；
-   - 预测市场重构为三支柱数学架构：组合/逻辑约束套利（`combinatorial_arb.py`）、Deribit 期权隐含概率对齐与超级复制评估（`deribit_options_pricer.py`）、CLOB 5 重实盘安全门禁与配对 Brier 统计效力检验（`clob_live_executor.py`）；
-   - **Project Razor（剃刀计划）** 全栈提速：HTTP/1.1 Keep-Alive + 预压缩首页缓存（`GET /` 热路径 **`28.3ms → 1.70ms`，16.6× 提速**）、指纹资源 `immutable` 强缓存、`/api/status` 跨秒 `304` 零重绘、`build_status_payload()` 提速 ~40%、后台标签零空转、隐藏域 DOM 剪枝与衍生品三大池 0ms/10ms 秒切 + 毛玻璃加载遮罩。
-6. **Lumen OS 1.5 CLI 全面拉齐与 13 端本地 LLM大模型 Agent MCP Hub**：
-   - 顶层 `pquant` 与交互台 `pquant console` 全面补齐 `perp [scan|alpha-x|drift|carry|pit|audit]`、`predict [scan|arb|deribit|gates|ledger]`、`scheduler [status|tick|reset]`、`survival [status|observe|clear]`、`risk`、`cta`、`strategy`、`agent`、`book`、`fast-backtest`、`auth`、`academy` 与 5 步 `wizard`；
-   - 本地 MCP 一键配置扩容至 **13 大 LLM大模型客户端**（新增 **ZCode**、**Hermes**、**OpenClaw**）。
+1. **全仓契约治理、零绕过认证与测试基线（`v0.20.0 – v0.31.5`）**：
+   - 通过 `scripts/check_module_contracts.py` 将全仓严格收敛至 **216 个受控 Python 模块**（**25** 个子包 + **15** 个根模块、**725** 条模块级依赖边、**0** 层级违规），配套 **942** 项离线自动化回归测试（`142` 个测试文件，`371` 个 Python 文件 / `169,101` 行）。
+   - 落地可选本地管理员认证（`dashboard/auth.py`：`scrypt` 随机盐哈希 + `HttpOnly` Cookie + 5 次失败锁定 + `.pq_admin_seal.json` 防删文件篡改锁 `AUTH_TAMPER_LOCKED` + TOTP 在线重置 / `RESET-PRISMQUANT` 恢复出厂设置），配 60fps 纯 Canvas **3D 光学三棱镜门户**、5 步新手引导与内置《[新手量化知识科普手册](docs/QUANT_BEGINNER_GUIDE.md)》。
+2. **`v0.30.0` — Lumen OS 1.5 (Razor)：EDFS 不规则调度、Alpha-X Phase 0–2、预测市场三支柱与 13 端 MCP**：
+   - **EDFS（事件驱动证伪调度器）**（`quant_system/research_os/edfs/` + `configs/scheduler_policy.yaml`）：采用 `SLEEPING → TRIAGING → FUNNEL_RUNNING → TRIPPED` 四态机，硬锁禁止静态历史空转（`allow_idle_polling: false`）；四级反向算力倾斜漏斗（`L0`/`L1` 0 LLM Token 秒杀劣质假设，**85% 旗舰模型算力**聚焦 Top 5% 幸存者含退市 PIT 重算、`2×` 滑点冲击、跨市场盲测与全局 DSR 门禁）；Append-Only 无偏有效分母记账（`L0=0.0`、`L1+=1.0`、自适应变异 `1.5×` 惩罚）、四道硬熔断与 `2025+` 留出集气隙锁（`HoldoutAirGapError`）。
+   - **Crypto Alpha-X Phase 0–2 与预测市场三支柱**：冻结 CTA 版本（`alpha_x_cta_v3_frozen_202612`）、逐币真实资金费率周期、模拟盘 vs 回测漂移审计（`paper_drift_audit.py`）、含退市合约 PIT 归档与拆合乘数（`crypto_pit_universe.py`）、零下单现期套息影子账本（`carry_shadow_ledger.py`）、永久封顶 `<= 30x` 全局硬杠杆与 `>= 5x` 8 语种强平风险弹窗、TradingView Lightweight Charts K 线引擎，以及预测市场三支柱（`combinatorial_arb.py`、`deribit_options_pricer.py`、`clob_live_executor.py`）。
+   - **Project Razor 性能层、42 子命令 CLI 与 13 端 MCP Hub**：HTTP/1.1 Keep-Alive + 预压缩首页缓存（`1.70 ms` 热路径，**16.6× 提速**）、指纹资源 `immutable`、`/api/status` 跨秒 `304`、隐藏域 DOM 剪枝、衍生品池 0ms/10ms 秒切；顶层 `pquant` 扩容至 **42** 条子命令（新增 `perp`、`predict`、`scheduler`、`survival`），本地 MCP 一键配置扩容至 **13** 大本地 AI 客户端（`antigravity`、`claude-code`、`cursor`、`codex`、`opencode`、`openclaw`、`hermes`、`pi`、`deepseek-harness`、`zcode`、`workbuddy`、`qoder`、`kimi-code`）。
+3. **`v0.30.1` — 全平台官方数据源优先与自定义 `.py` 6 关 AST 策略工作台**：
+   - 美股 4 券商（Schwab / IBKR / Alpaca / Tradier）与加密主力交易所全面升级为官方数据源优先（Yahoo / `binance.vision` 仅作降级回退，自动清除 DuckDB 混源脏行）。
+   - 策略目录清爽收敛为 **5 套主力策略 + 自定义 `.py` 插件**（退役历史空壳 `prismflow_ast_rmt` 并自动静默迁移至 `pure_math_cta`）；`quant_system/strategy/custom_loader.py` 升级为结构化 **6 关 AST 安全沙箱**（`size_syntax`、`import_whitelist`、`sandbox_escape`、`anti_lookahead`、`entry_contract`、`sandbox_load`），配毛玻璃进度判决弹窗与只读源码查看器（`GET /api/strategies/custom/source`）。
+4. **`v0.30.2` — 机构级量化方法论与数据完整性加固**：
+   - 横截面回测全面改为真实权重换手扣费（`Σ|w_t - w_{t-1}| × 单边费率`）与毛/净双口径输出；因子方向与 Stage 2 排序严格锁定 80% 样本内；美股年化对齐 `252 × 6.5h` 交易日历；上线 Bartlett 核 Newey-West HAC 标准误、统一 DSR 与同窗配对晋级、LLM 规则单调降级锁（`final_grade = min(rule_grade, llm_raw_grade)`）、`CRYPTO_BROAD_36_UNIVERSE`（`Core 12 → Unseen 24` 同域盲测）与 DuckDB `corporate_actions` 公司行为/混源净化。
+5. **`v0.31.0` — 顶刊闭式数学内核与真·LLM 自主科研双闭环**：
+   - 落地 **Gârleanu & Pedersen (2013)** 闭式动态最优调仓（`gp_rebalancer.py`，`rebalance_mode="gp_dynamic"`）与 **Man AHL (2015)** 钟形防过热响应函数（`trend_response_mode="man_ahl_bell"`）。
+   - 打通双闭环自主科研：**闭环 ①** Stage 4 现场 LLM 生成 AST 候选因子并经 48-bar 沙箱探针校验（`propose_llm_factor_blueprints`），**闭环 ②** Stage 7 审稿实验单反哺下一轮 Stage 6 公平赛马与统一 DSR 计数（`sanitize_llm_experiment_directive`），配套影子盘反向 Alpha 衰减哨兵（`evaluate_live_alpha_decay`）与自研液态毛玻璃日期选择器。
+6. **`v0.31.5` — 机构级红队实盘安全、跨平台 EDFS 气隙沙箱与 6 轮量化数学加固**：
+   - **美股/加密双边实盘安全对等**：加密 7 家永续适配器落实 `KILL_SWITCH` 真实撤开仓单并严守 `reduceOnly` 保护单；确定性 `client_order_id` 预写意图 + 超时查单对账；Binance 开仓前持仓基线增量回滚；OKX `ct_val` 合约换算；全局绝对硬杠杆红线 `<= 30x`（即使 `sandbox=True` 亦不得突破）；Binance HTTP 451 自动降级 OKX；美股 `LiveBroker` `fsync` 预写意图、单调 `_mutation_seq` 并发保护、`confirmed_filled` 严格结算、保护性 `SELL` 豁免、独立 `<= 1s` 急停监控退避线程与交易终端 `LiveBroker` 账本统一。
+   - **EDFS 进程级气隙与 OS 级隔离沙箱（`edfs/models.py`, `edfs/sandbox.py`）**：不可清除进程级 `permanent_ctx` 阻断子线程绕过；Windows **AppContainer + Job Object**（`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`）与 POSIX **隔离进程组**（`start_new_session` / `os.killpg`）零 `pickle` 严格 JSON IPC 沙箱，通过 **69** 项 EDFS 专项测试。
+   - **6 轮机构级量化数学重构与 Dashboard 鉴权**：精确 GP-2013 $w_{\text{aim}} = 1/(1+\phi a)$ 全域稳定 Riccati 求解与实盘 `latest_live_allocation` 同构递推；跨频率一致 DSR（`sqrt(eff_ppy)`）；无截断 Newey-West HAC；逐期市值漂移换手与破产即停防线；严格因果 HMM 与 PIT 标准化；`/evidence` 本地管理员 `401` 保护；美股真实 `4h` 重采样与 `30m` K 线支持。

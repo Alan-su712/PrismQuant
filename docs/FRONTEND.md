@@ -1,25 +1,30 @@
-# 前端可维护性说明（Dashboard）
+# 前端可维护性说明（Dashboard · Lumen OS 1.5 / `v0.31.5`）
 
 > 适用目录：`quant_system/dashboard/`。本文件是开发者本地约定，不是宣传材料。
 > 只读审计：`python scripts/frontend_audit.py`（CI 也会跑，体积/翻译键超出预算会失败）。
+> 当前基线（`v0.31.5`，2026-12-16 实测）：9 个零构建外链 JS 共 **`1,712,375 B`**（**`30,702`** 行），`index.html` 约 **376 KB**，`styles.css` 约 **499 KB**，8 语种共 **`1,124`** 个 DOM 绑定 i18n 键（字典定义 1,327 键，**0 未定义**）。
 
 ## 1. 文件职责与加载顺序
 
-`index.html` 以固定顺序加载 9 个 JS 文件（顺序有依赖，勿随意调整）：
+`index.html` 以固定顺序加载 9 个零构建 JS 文件（顺序有依赖，勿随意调整）：
 
-| 顺序 | 文件 | 职责 | 大致体量 |
+| 顺序 | 文件 | 职责 | 实测体量（`frontend_audit.py`） |
 |---|---|---|---|
-| 1 | `i18n.js` | 8 语种字典 `I18N`（1,044 键）、`t()`、`tFmt()`、`applyLanguageToDom()`、`setLanguage()` | ~335 KB |
-| 2 | `kline_chart.js` | 原生 Canvas K 线图渲染与交互 | ~61 KB |
-| 3 | `research_os.js` | 研究 OS 6 步工作台（截面/足迹/因子/自定义日期快速回测/体制/CTA）与影跑晋升 | ~224 KB |
-| 4 | `trading_terminal.js` | 独立交易终端下单面板、1-Click 实盘快单、盘口与渠道切换 | ~97 KB |
-| 5 | `risk_center.js` | 独立一级风控中心（3×2 全对称六层纵深防御总控、敞口矩阵、拦截流与快捷调校） | ~47 KB |
-| 6 | `app_core.js` | 全局状态、SSE 增量同步、API 封装、顶栏、通知、双 UI 风格与语言切换 | ~163 KB |
-| 7 | `settings_extras.js` | Agent Hub、自定义 `.py` 策略插件管理、开发者参数中心、延迟测速、GitHub 更新与设置搜索 | ~68 KB |
-| 8 | `app_panels.js` | 其余核心业务面板渲染（设置抽屉主控、模拟盘/预测/多所衍生品/调度中心） | ~392 KB |
-| 9 | `onboarding.js` | 60fps 3D 光学三棱镜零信任登录门户、防篡改恢复、5 步引导向导、CTA 策略引导与科普手册 | ~44 KB |
+| 1 | `i18n.js` | 8 语种字典 `I18N`（`1,124` 个 DOM 绑定键，0 未定义）、`t()`、`tFmt()`、`applyLanguageToDom()`、`setLanguage()` | `357,016 B`（`4,085` 行） |
+| 2 | `kline_chart.js` | TradingView Lightweight Charts 液态玻璃 K 线主舞台、交互叠加与多周期切换 | `99,340 B`（`2,315` 行） |
+| 3 | `research_os.js` | 研究 OS 6 步工作台（截面/足迹/因子/快速回测/体制/CTA）、自定义 22px 液态玻璃日期选择器、阻尼弹簧 LLM 调度抽屉与影跑晋升 | `306,141 B`（`5,670` 行） |
+| 4 | `trading_terminal.js` | 独立交易终端下单面板（`GET /api/terminal/klines`）、1-Click 实盘快单、盘口与渠道切换 | `113,433 B`（`2,768` 行） |
+| 5 | `risk_center.js` | 独立一级风控中心（3×2 全对称六层纵深防御总控、敞口矩阵、拦截流、`<= 30x` 杠杆红线与 `>= 5x` 固定杠杆确认弹窗） | `47,289 B`（`910` 行） |
+| 6 | `app_core.js` | 全局状态、SSE 增量同步、API 封装、顶栏、通知、Android 16 M3 Expressive 物理动效 / Classic Aurora Glass 双 UI 风格与语言切换 | `166,024 B`（`3,226` 行） |
+| 7 | `settings_extras.js` | 13 客户端 Agent Hub、自定义 `.py` 6 门禁 AST 沙箱插件工作台（含毛玻璃 `0%->100%` 审计弹窗与只读源码检查器）、开发者参数中心、延迟测速与设置搜索 | `109,388 B`（`2,265` 行） |
+| 8 | `app_panels.js` | 其余核心业务面板渲染（设置抽屉主控、5 核心策略目录与 9 基线折叠抽屉、模拟盘/预测/多所衍生品/调度中心） | `461,162 B`（`8,335` 行） |
+| 9 | `onboarding.js` | 60fps 3D 光学三棱镜零信任登录门户、可选本地管理员锁屏（同步保护 `/evidence` 认证，未登录返回 `401`）、防篡改恢复、5 步引导向导与科普手册 | `52,582 B`（`1,128` 行） |
 
-新增面板代码的落点：图表 → `kline_chart.js`；研究台 → `research_os.js`；交易终端 → `trading_terminal.js`；风控中心 → `risk_center.js`；开发者/更新/搜索扩展 → `settings_extras.js`；引导/管理员认证/CTA 向导 → `onboarding.js`；通用 UI/状态 → `app_core.js`。新增任何 JS 模块须同步更新 `server.py`、`scripts/frontend_audit.py`、`tests/quant_system/test_frontend_audit.py` 与 `tests/quant_system/test_frontend_static_linker.py`。
+> **关键端到端接口与鉴权约定**：
+> - `GET /api/terminal/klines`：独立交易终端与 TradingView 液态玻璃 K 线主舞台的统一行情端点。
+> - `GET /evidence`：0/35 科学证伪账本零 CDN 静态页；当启用可选本地管理员登录锁时，后端强制校验管理员会话 Cookie，未认证请求返回 HTTP `401`。
+
+新增面板代码的落点：图表 → `kline_chart.js`；研究台 → `research_os.js`；交易终端 → `trading_terminal.js`；风控中心 → `risk_center.js`；开发者/自定义 `.py` 插件/Agent Hub/搜索扩展 → `settings_extras.js`；引导/管理员认证/CTA 向导 → `onboarding.js`；通用 UI/状态/M3 Expressive 动效 → `app_core.js`。新增任何 JS 模块须同步更新 `server.py`、`scripts/frontend_audit.py`、`tests/quant_system/test_frontend_audit.py` 与 `tests/quant_system/test_frontend_static_linker.py`。
 
 ## 2. 硬性约定（都有测试兜底）
 
@@ -32,13 +37,13 @@
    （`test_frontend_static_linker.py` 会静态解析校验）。
 4. **JS 启动必须兼容测试沙箱**：不要使用 `window.setTimeout` / `window.fetch` 等只在真实浏览器挂载的成员；
    直接用全局 `setTimeout` / `fetch`。Node 测试沙箱没有这些 `window` 成员。
-5. **体积预算**：单文件建议 ≤ 600 KB、硬上限 700 KB；dashboard JS 总量建议 ≤ 1.45 MB、硬上限 1.6 MB。
-   预算由 `scripts/frontend_audit.py` 在 CI 检查。
+5. **体积预算**：单文件建议 `<= 520,000 B`（~520 KB）、硬上限 `650,000 B`（~650 KB）；dashboard JS 总量建议 `<= 1,550,000 B`（~1.55 MB）、硬上限 `1,750,000 B`（~1.75 MB）。
+   预算由 `scripts/frontend_audit.py` 在 CI 检查（当前总量 `1,712,375 B` 位于 warn 区间、低于硬上限，新增代码应优先复用或瘦身）。
 6. 提交前至少跑：`pytest tests/quant_system/test_frontend_static_linker.py tests/quant_system/test_dev_cli_and_tuning.py tests/quant_system/test_live_security_e2e.py tests/quant_system/test_ui_sovereignty_and_quant_v4.py -q`。
 
 ## 3. 为什么暂不拆分 `app_panels.js`
 
-`app_panels.js` 约 10,650 行 / 595 KB，确实偏大，但安全拆分需要真正的 JS AST（esprima/acorn/esbuild）
+`app_panels.js` 经多轮模块外迁后已从历史峰值 595 KB 收敛至当前的 `8,335` 行 / `461,162 B`，但体量仍偏大。进一步安全拆分需要真正的 JS AST（esprima/acorn/esbuild）
 来保证函数边界的正确性；本机曾尝试在离线/代理环境下安装 `esprima` 失败，手写词法扫描器在模板字符串、
 正则字面量与中文注释上会切错代码块，直接搬移有引入运行时错误的风险（`test_live_security_e2e` 的 Node
 启动测试会暴露大部分问题，但仍有静默回归的空间）。因此当前策略是：

@@ -12,9 +12,9 @@ PrismQuant 的数据接入层遵循**“零密钥即刻研究、按需渐进接�
 
 所有数据源共享三条工程铁律：
 
-1. **严格因果对齐（零未来函数）**：衍生品字段（资金费率、持仓量 OI）、宏观因子（`^VIX`、`^TNX`）与 SEC 公告均严格按时间戳 `<= bar_t` 前向填充，绝不拿未来数据覆盖历史 K 线。
-2. **只读盯市隔离**：1 秒级实时盯市引擎（`CryptoRealtimeFeed` 与 `TradFiRealtimeFeed`）仅在内存中执行只读估值叠加，绝不抢写交易引擎账本锁。
-3. **多级容灾降级**：遇到地域 HTTP `451` 拦截或未配置券商密钥时，K 线与富数据仓同步自动按已验证的免密钥只读链路无缝回退（受 `kline_fallback_enabled = True` 控制）。
+1. **平台官方源优先与混源自动清理（v0.31.5）**：具备官方券商或主交易所通道时优先拉取官方原生数据——美股 4 大券商（`Schwab` / `IBKR` / `Alpaca` / `Tradier`）的日内与日线均优先采用官方源（Yahoo 仅作兜底，并在写入官方数据时自动清理旧 `yahoo_*` 记录）；加密市场优先采用主交易所官方接口（`Binance fapi` / `Bybit V5` / `OKX V5`），回填官方源时自动清理旧 `binance_vision_rich` 记录，杜绝混源污染。
+2. **严格因果对齐（零未来函数）**：衍生品字段（资金费率、持仓量 OI）、宏观因子（`^VIX`、`^TNX`）与 SEC 公告均严格按时间戳 `<= bar_t` 前向填充，绝不拿未来数据覆盖历史 K 线。
+3. **只读盯市隔离与多级容灾降级**：1 秒级实时盯市引擎（`CryptoRealtimeFeed` 与 `TradFiRealtimeFeed`）仅在内存中执行只读估值叠加，绝不抢写交易引擎账本锁；遇到地域 HTTP `451` 拦截或未配置券商密钥时，K 线、`omni_scanner`（Binance HTTP `451` 自动经 TLS 加固通道无缝回退至 OKX）与富数据仓同步自动按已验证的只读链路容灾切换（受 `kline_fallback_enabled = True` 控制）。
 
 ---
 
@@ -54,10 +54,10 @@ PrismQuant 的数据接入层遵循**“零密钥即刻研究、按需渐进接�
 
 ### 2.3 免密钥兜底源：Yahoo Finance 与研究台 BVC/CLV 近似
 
-当尚未授权嘉信/盈透（或显式选择 `tradfi_kline_source = "yahoo"`）时，系统自动无缝回退至 Yahoo Finance 公开接口：
+当尚未授权美股券商（或显式选择 `tradfi_kline_source = "yahoo"`）时，系统自动无缝回退至 Yahoo Finance 公开接口；一旦配置 `Schwab` / `IBKR` / `Alpaca` / `Tradier` 官方源，日内与日线均优先采用官方券商数据并自动清理同切片旧 `yahoo_*` 记录：
 
 - **双主机容错轮询**：在 `query1.finance.yahoo.com` 与 `query2.finance.yahoo.com` 的 `/v8/finance/chart/{symbol}` 间自动轮询重试。
-- **盘前/盘后估算与全周期 K 线**：在非 `regular` 模式下自动附带 `includePrePost=true`，拉取 `1m`/`5m`/`15m`/`1h`/`1d`/`1w`/`1mo` 历史 K 线；`TradFiRealtimeFeed` 采用 16 标的滚动分片并发拉取（`public_us_live`），确保 48–200 只大关注池不会饥饿。
+- **盘前/盘后估算与全周期 K 线（含 `30m` 与 `4h` 重采样）**：在非 `regular` 模式下自动附带 `includePrePost=true`，支持 `1m`/`5m`/`15m`/`30m`/`1h`/`1d`/`1w`/`1mo` 历史 K 线，并基于 Yahoo `60m` 确定性重采样生成美股 **`4h`** K 线；`TradFiRealtimeFeed` 采用 16 标的滚动分片并发拉取（`public_us_live`），确保 48–200 只大关注池不会饥饿。
 - **Lumen OS 富数据仓 BVC/CLV 微结构近似（`data_warehouse.py`）**：因免费美股 OHLCV 不包含逐笔主动买卖方向，研究台对高频子柱自动应用严格因果的 **López de Prado Bulk Volume Classification（BVC）** 算法（基于过去 20 根子柱的因果滚动波动尺度 + 正态分布 CDF 拆分为主动买/卖量 `tbv`/`tbqv`/`taker_ls_ratio`，缺省辅以 CLV 近似），并因果前向对齐 `^VIX` 与 `^TNX` 宏观指标。
 
 ### 2.4 可选第三方高配 K 线源（`tradfi_kline_source`）
@@ -66,7 +66,7 @@ PrismQuant 的数据接入层遵循**“零密钥即刻研究、按需渐进接�
 
 `auto` | `schwab` | `ibkr` | `alpaca` | `tradier` | `yahoo` | `twelvedata` | `polygon` | `custom`
 
-- 支持的美股 K 线周期：`1m`、`5m`、`15m`、`1h`、`1d`、`1w`、`1mo`。
+- 支持的美股 K 线周期：`1m`、`5m`、`15m`、**`30m`**、`1h`、**`4h`**（含 Yahoo `60m -> 4h` 重采样）、`1d`、`1w`、`1mo`。
 - 接入 `twelvedata`、`polygon` 或需鉴权的 `custom` 端点时，在加密凭据库保存 `kline_tradfi_api_key` 或设置环境变量 `PRISMQUANT_TRADFI_KLINE_KEY`。
 
 ### 2.5 另类公开数据：SEC EDGAR（免密钥、严格遵守 Fair Access Policy）
@@ -81,9 +81,10 @@ PrismQuant 的数据接入层遵循**“零密钥即刻研究、按需渐进接�
 
 ## 3. 加密货币现货与永续数据源（7×24 Crypto）
 
-### 3.1 Binance Vision 免 451 公共行情镜像（`data-api.binance.vision`）
+### 3.1 主交易所官方优先与免 451 容灾（`Binance fapi` / `Bybit V5` / `OKX V5` / `data-api.binance.vision`）
 
-- 币安官方全球免地域封锁只读公共镜像（`https://data-api.binance.vision/api/v3/klines` 与 `/api/v3/aggTrades`），用于稳定绕开部分节点访问 `fapi.binance.com` / `api.binance.com` 时的 HTTP `451` 拦截。
+- **主交易所官方优先（v0.31.5）**：DuckDB 富数据仓同步在可达时优先采用主交易所官方接口（`Binance fapi` / `Bybit V5` / `OKX V5`），切换回官方源时自动清理旧 `binance_vision_rich` 混源记录。
+- **免 451 自动容灾**：遇到地域 HTTP `451` 拦截 `fapi.binance.com` / `api.binance.com` 时，`omni_scanner` 自动通过 TLS 加固通道无缝回退至 **OKX**，公共看板与只读回退亦可切至币安官方全球只读镜像（`https://data-api.binance.vision/api/v3/klines` 与 `/api/v3/aggTrades`）。
 - 直接提供 **12 字段完整订单流 K 线**（包含成交额 `qv`、成交笔数 `n`、主动买量 `tbv` 与主动买额 `tbqv`）及带真实主动买卖标志（`is_buyer_maker`）的逐笔 `aggTrades`，驱动 Lumen OS 订单流足迹（Footprint）与价值区偏移分析。
 - **使用边界**：`data-api.binance.vision` 仅作只读公共行情与容灾回退，**绝不承载交易下单或私有账户流**。
 
@@ -113,8 +114,8 @@ PrismQuant 内置纯标准库 TLS WebSocket 客户端，支持 Full-Jitter 指�
 
 `auto` | `binance_futures` | `binance_vision` | `bybit` | `okx` | `bitget` | `gateio` | `kucoin` | `hyperliquid` | `custom`
 
-- 支持的加密 K 线周期：`1m`、`5m`、`15m`、`1h`、`4h`、`1d`、`1w`、`1mo`。
-- 在 `auto` 模式下，原所永续接口失败时自动回退至 `data-api.binance.vision`；针对传统资产映射永续合约（如 `XAUUSDT` -> `GC=F`、`XAGUSDT` -> `SI=F` 等），还会进一步映射至 Yahoo Finance 对应标的（`tradfi_perp_mirror`）。
+- 支持的加密 K 线周期：`1m`、`5m`、`15m`、**`30m`**、`1h`、`4h`、`1d`、`1w`、`1mo`。
+- 在 `auto` 模式下，原所永续接口失败时自动回退至 `data-api.binance.vision`（`omni_scanner` 遇 Binance HTTP `451` 自动经 TLS 加固通道回退至 OKX）；针对传统资产映射永续合约（如 `XAUUSDT` -> `GC=F`、`XAGUSDT` -> `SI=F` 等），还会进一步映射至 Yahoo Finance 对应标的（`tradfi_perp_mirror`）。
 - 自定义加密 K 线密钥存储键为 `kline_crypto_api_key`，对应环境变量 `PRISMQUANT_CRYPTO_KLINE_KEY`。
 
 ---
@@ -132,9 +133,9 @@ PrismQuant 内置纯标准库 TLS WebSocket 客户端，支持 Full-Jitter 指�
 | 5 | `binance` | 加密现货 / U 本位永续 | `https://api.binance.com`（`fapi` / `data-api.binance.vision`） | 是 | `BINANCE_API_KEY`、`BINANCE_API_SECRET` | **A 级 — 实盘对抗已验证**（支持远端 API 提现权限红灯审计 + 服务端止损） |
 | 6 | `bybit` | 加密现货 / 线性永续 | `https://api.bybit.com` | 是 | `BYBIT_API_KEY`、`BYBIT_API_SECRET`（或 OAuth） | **A 级 — 实盘对抗已验证**（支持远端 API 提现权限红灯审计 + 服务端止损） |
 | 7 | `okx` | 加密现货 / USDT 永续 | `https://www.okx.com` | 是 | `OKX_API_KEY`、`OKX_API_SECRET`、`OKX_API_PASSPHRASE` | **A 级 — 实盘对抗已验证**（支持远端 API 提现权限红灯审计 + 服务端止损） |
-| 8 | `bitget` | 加密现货 / U 本位永续 | `https://api.bitget.com` | 是 | `BITGET_API_KEY`、`BITGET_API_SECRET`、`BITGET_API_PASSPHRASE` | **C 级 — 仅行情与模拟（默认锁实盘）**（暂不支持远端校验提现权限故硬锁实盘解锁） |
-| 9 | `gateio` | 加密现货 / USDT 永续 | `https://api.gateio.ws` | 是 | `GATEIO_API_KEY`、`GATEIO_API_SECRET`（v4） | **C 级 — 仅行情与模拟（默认禁实盘）**（尚未实现交易所端止损单） |
-| 10 | `kucoin` | 加密现货 / 合约 | `https://api.kucoin.com` | 是 | `KUCOIN_API_KEY`、`KUCOIN_API_SECRET`、`KUCOIN_API_PASSPHRASE` | **C 级 — 仅行情与模拟（默认禁实盘）**（尚未实现交易所端止损单） |
+| 8 | `bitget` | 加密现货 / U 本位永续 | `https://api.bitget.com` | 是 | `BITGET_API_KEY`、`BITGET_API_SECRET`、`BITGET_API_PASSPHRASE` | **C 级 — 仅行情与模拟（默认锁实盘）**（v0.31.5 已补齐原生 `client_order_id`、`reduce_position()` 与逐仓隔离，但暂不支持远端校验提现权限故默认锁实盘解锁） |
+| 9 | `gateio` | 加密现货 / USDT 永续 | `https://api.gateio.ws` | 是 | `GATEIO_API_KEY`、`GATEIO_API_SECRET`（v4） | **C 级 — 仅行情与模拟（默认禁实盘）**（v0.31.5 已补齐原生 `client_order_id` 与挂单/急停撤单，尚未实现交易所端止损单） |
+| 10 | `kucoin` | 加密现货 / 合约 | `https://api.kucoin.com` | 是 | `KUCOIN_API_KEY`、`KUCOIN_API_SECRET`、`KUCOIN_API_PASSPHRASE` | **C 级 — 仅行情与模拟（默认禁实盘）**（v0.31.5 已补齐原生 `client_order_id` 与挂单/急停撤单，尚未实现交易所端止损单） |
 | 11 | `hyperliquid` | 链上永续 DEX | `https://api.hyperliquid.xyz` | 是 | 可选 `HYPERLIQUID_WALLET_ADDRESS`、`HYPERLIQUID_PRIVATE_KEY` | **D 级 — 只读与模拟**（零地域封锁 DEX 行情与查账，未开启实盘路由） |
 
 > **安全提示**：所有渠道实盘委托默认全部关闭（`execution_mode = "paper"`）。可随时运行 `pquant health` 或在看板 **「设置 → 测试连接」** 执行 `$0` 零下单连通体检。
@@ -207,10 +208,10 @@ PrismQuant 内置纯标准库 TLS WebSocket 客户端，支持 Full-Jitter 指�
 
 ### 6.4 DuckDB 富数据仓一键同步（`pquant data`）
 
-Lumen OS 研究台与 Pure-Math CTA 回测均基于本地 **DuckDB 富数据仓**（`quant_system/research_os/data_warehouse.py`）：
+Lumen OS 研究台与 Pure-Math CTA 回测均基于本地 **DuckDB 富数据仓**（`quant_system/research_os/data_warehouse.py`）；`v0.31.5` 内置 `rich_bars`、`warehouse_sync_log` 与 **`corporate_actions`** 三张表及 **混源自动清理器（mixed-source purger）**（接入官方券商时自动清理旧 `yahoo_*`，接入主交易所永续时自动清理旧 `binance_vision_rich`，详见 [`DATA_SPECIFICATION_ZH.md`](DATA_SPECIFICATION_ZH.md)）：
 
 ```bash
-# 一键同步真实公开行情（Crypto 自动合并 Binance Vision + Bybit/OKX Funding & OI；TradFi 自动合并 Schwab/Yahoo + BVC + VIX/TNX）
+# 一键同步真实公开行情（Crypto 优先主交易所 Binance fapi / Bybit V5 / OKX V5 + Funding & OI；TradFi 优先官方券商、Yahoo 兜底 + BVC + VIX/TNX）
 pquant data sync --market crypto --interval 15m --limit 1000
 pquant data sync --market tradfi --interval 15m --limit 1000
 pquant data sync --market all --interval 15m --limit 1500

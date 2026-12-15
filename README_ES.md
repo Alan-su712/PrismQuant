@@ -18,7 +18,7 @@
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-2563EB.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg?logo=python&logoColor=white)](pyproject.toml)
-[![Lumen OS 1.5: Pure-Math CTA × Alpha-X v3](https://img.shields.io/badge/Lumen%20OS%201.0-Pure--Math%20CTA%20%C3%97%20Alpha--X%20v3-0A9EDC.svg)](ARCHITECTURE.md)
+[![Lumen OS 1.5: Pure-Math CTA × Alpha-X v3](https://img.shields.io/badge/Lumen%20OS%201.5-Pure--Math%20CTA%20%C3%97%20Alpha--X%20v3-0A9EDC.svg)](ARCHITECTURE.md)
 [![i18n: 8 Languages Web & CLI](https://img.shields.io/badge/i18n-8%20Languages%20(Web%20%26%20CLI)-6366F1.svg)](docs/BEGINNER_TUTORIAL_EN.md)
 [![LLM Agents: MCP + 13 Clients](https://img.shields.io/badge/LLM%20Agents-MCP%20%C2%B7%2013%20Clients-7C3AED.svg)](ARCHITECTURE.md)
 [![Local-First: PrismVault](https://img.shields.io/badge/Local--First-PrismVault-10B981.svg)](SECURITY.md)
@@ -35,7 +35,7 @@
 </div>
 
 > [!IMPORTANT]
-> **Novedades de v0.31.5 · Lumen OS 1.5 (Razor)**: **Planificación LLM irregular, dinámica y asimétrica (EDFS: máquina de estados por eventos + embudo inverso de 4 niveles + bloqueo air-gap 2025+)**, Crypto Alpha-X Fase 0–2 (archivo PIT con contratos retirados, auditoría de deriva, eliminación de 40× y aviso >=5×), mercados de predicción de 3 pilares, **Project Razor (aceleración 16,6× en HTML caliente)**, gráficos TradingView y **13 clientes MCP locales + paridad total de CLI** (ver [CHANGELOG.md](CHANGELOG.md)).
+> **Novedades de v0.31.5 · Lumen OS 1.5 (PyPI `prismquant-os`)**: **Planificación LLM irregular, dinámica y asimétrica (EDFS + guarda air-gap a nivel de proceso 2025+ + investigación autónoma Dual-Loop)**, **núcleos cuantitativos de revistas de primer nivel** (rebalanceo dinámico exacto cerrado de Gârleanu & Pedersen 2013 + curva campana Man AHL 2015), **5 estrategias núcleo y plugins `.py` personalizados con sandbox AST de 6 puertas**, datos oficiales platform-first (respaldo automático de Binance HTTP 451 a OKX), **endurecimiento de seguridad en ejecución real v0.31.5** (`KILL_SWITCH` en 7 plataformas cripto preservando stops `reduceOnly`, `client_order_id` determinista con write-ahead + reconciliación, tope global estricto `<= 30x` bloqueando `40x`/`125x`, `LiveBroker` EE. UU. con fsync write-ahead y monitor de corte `<= 1s`, protección de `/evidence` con autenticación local), sandbox de evaluador EDFS a nivel de SO (`edfs/sandbox.py`: Windows AppContainer/Job Object y POSIX, cero `pickle`, JSON IPC estricto), y **216 módulos Python gobernados (25 subpaquetes, 725 aristas, 0 violaciones), 9 módulos JS zero-build (1.124 claves DOM i18n), 42 subcomandos CLI, 13 clientes MCP locales y 942 pruebas automatizadas (142 archivos)** (ver [CHANGELOG.md](CHANGELOG.md)).
 
 ---
 
@@ -47,12 +47,12 @@ Unifica los cinco pilares del trading sistemático dentro de una sola pila de in
 
 | Pilar | Qué ofrece PrismQuant |
 | :--- | :--- |
-| **Mercados** | Acciones y ETFs de EE. UU. (Schwab / IBKR / Alpaca / Tradier), perpetuos cripto 24/7 (Binance / Bybit / OKX, etc.), mercados de predicción on-chain (Polymarket Route A) |
-| **Decisión × Ejecución** | **Pure-Math CTA × Alpha-X v3** (tendencia suave multi-horizonte `1h/4h/1d` + momentum de corte transversal + Funding/OI reales de Bybit/OKX + QP de Ledoit-Wolf + objetivo de volatilidad) × **`ConvexityExecutionFSM`** (entrada Maker 0.02% + stops ATR en servidor + piramidación de ganadoras a `+1.80R` tras breakeven + bloqueo dinámico de beneficios) |
-| **SO de investigación** | **Lumen OS 1.5**: almacén local DuckDB L2/L3, guarda Point-in-Time anti-lookahead, laboratorio seguro de factores AST, Footprint por tick, HMM de 4 estados estrictamente causal, partición 80/20 OOS bloqueada y Walk-Forward multi-pliegue |
-| **UI y CLI en 8 idiomas** | Cambio instantáneo sin recarga entre **8 idiomas** (ZH-CN, ZH-TW, EN, JA, KO, DE, FR, ES) tanto en Web como en CLI, temas blanco nacarado y aurora profunda con flujo luminoso bicapa, Centro de Notificaciones en cristal esmerilado real y aislamiento de mercados por pestaña |
-| **Seguridad y Operaciones** | **PrismVault** (scrypt + AES-256-GCM + TOTP + cadena de auditoría HMAC), sandbox de plugins en subproceso aislado, `KILL_SWITCH` global, supervisor multiservicio M1, rodaje en papel de 30 días M3 y compuerta de paso a producción |
-| **Copilotaje con IA** | **Servidor MCP STDIO** nativo (configuración en un clic para 7 clientes de IA incluidos Claude Code, Cursor, Codex) + revisor IA de solo lectura; **los LLM tienen acceso cero al enrutamiento de órdenes reales** |
+| **Mercados** | Acciones y ETFs de EE. UU. platform-first (Schwab / IBKR / Alpaca / Tradier; Yahoo solo respaldo), perpetuos cripto 24/7 (Binance / Bybit / OKX / Bitget / Gate.io / KuCoin / Hyperliquid; respaldo automático Binance HTTP 451 a OKX), mercados de predicción on-chain (Polymarket Route A) |
+| **Decisión × Ejecución** | **Pure-Math CTA × Alpha-X v3** (tendencia suave multi-horizonte `1h/4h/1d` + momentum de corte transversal + rebalanceo dinámico cerrado de **Gârleanu & Pedersen (2013)** + curva de respuesta **Man AHL (2015)** + Funding/OI reales Bybit/OKX + QP Ledoit-Wolf + objetivo de volatilidad) × **`ConvexityExecutionFSM`** (entrada Maker 0.02% + stops ATR en servidor + piramidación a `+1.80R` tras breakeven + bloqueo dinámico de beneficios) + **5 estrategias núcleo** y plugins `.py` con sandbox AST de 6 puertas (9 líneas base académicas plegadas) |
+| **SO de investigación** | **Lumen OS 1.5**: almacén local DuckDB L2/L3, **EDFS** + **investigación LLM autónoma Dual-Loop** + guarda air-gap a nivel de proceso, guarda Point-in-Time anti-lookahead, laboratorio seguro de factores AST, Footprint por tick, HMM de 4 estados estrictamente causal, partición 80/20 OOS bloqueada y Walk-Forward multi-pliegue |
+| **UI y CLI en 8 idiomas** | **9 módulos JS zero-build (1.712.375 B)** con cambio instantáneo sin recarga entre **8 idiomas (1.124 claves DOM i18n)** en Web y **42 subcomandos CLI**, temas duales Material You / Aurora Glass, asistente inicial de 5 pasos y aislamiento de mercados por pestaña |
+| **Seguridad y Operaciones** | **PrismVault** (scrypt + AES-256-GCM + TOTP + cadena HMAC), bloqueo opcional de administrador local (protege también `/evidence`), sandbox de plugins en subproceso M2 (`plugin_sandbox.py`, audit hooks cooperativos) + **sandbox de evaluador EDFS a nivel de SO (`edfs/sandbox.py`: Windows AppContainer/Job Object y POSIX, cero `pickle`, JSON IPC estricto)**, `KILL_SWITCH` global (7 exchanges cripto cancelan aperturas preservando stops `reduceOnly`), tope global `<= 30x` (`40x`/`125x` bloqueados incluso en sandbox; TradFi `<= 10x`/fuera de horario `<= 3x`), `LiveBroker` EE. UU. con fsync write-ahead y monitor `<= 1s`, supervisor M1 y compuerta M3 |
+| **Copilotaje con IA** | **Servidor MCP STDIO** nativo (configuración en un clic para **13 clientes IA locales**: `antigravity`, `claude-code`, `cursor`, `codex`, `opencode`, `openclaw`, `hermes`, `pi`, `deepseek-harness`, `zcode`, `workbuddy`, `qoder`, `kimi-code`) + despachador EDFS; **los LLM tienen acceso cero al enrutamiento de órdenes reales** |
 
 ---
 
@@ -62,9 +62,9 @@ PrismQuant impone un aislamiento estricto entre capas para la ingesta de datos, 
 
 ```mermaid
 flowchart TB
-    subgraph L1["1. Ingesta de mercado & Almacén enriquecido DuckDB L2/L3 (Bloqueo PIT)"]
-        D1["Acciones de EE. UU.<br/>Schwab / Yahoo BVC / VIX / OPRA GEX"]
-        D2["Cripto Spot & Perpetuos<br/>Binance Vision (sin 451) · Funding & OI reales Bybit/OKX"]
+    subgraph L1["1. Ingesta platform-first & Almacén enriquecido DuckDB L2/L3 (Bloqueo PIT)"]
+        D1["Acciones de EE. UU. (Platform-First)<br/>Schwab / IBKR / Alpaca / Tradier (Yahoo respaldo)"]
+        D2["Cripto Spot & Perpetuos (Platform-First)<br/>Binance / Bybit / OKX (HTTP 451 -> OKX; Vision respaldo)"]
         D3["On-Chain & Volatilidad<br/>Libros L2 Polymarket · Superficie de opciones Deribit"]
         W[("Almacén local DuckDB L2/L3<br/>+ Bloqueo PIT estricto research/data_layer/guard.py")]
         D1 & D2 & D3 --> W
@@ -88,15 +88,15 @@ flowchart TB
 
     subgraph L4["4. Seguridad Zero-Trust, Sandbox y supervisión operativa"]
         VAULT["Bóveda Zero-Trust PrismVault<br/>scrypt + AES-256-GCM + TOTP"]
-        SANDBOX["Sandbox de plugins en subproceso aislado<br/>Audit Hooks + Manifiesto de mínimo privilegio"]
-        OPS["M1 InitSupervisor · M3 Soak/Go-Live Gate · KILL_SWITCH global"]
+        SANDBOX["Sandbox Plugins M2 (Audit Hooks cooperativos + plugin.json)<br/>+ Sandbox OS EDFS (AppContainer/Job Object & POSIX · Cero Pickle · JSON IPC)"]
+        OPS["M1 InitSupervisor · M3 Soak/Go-Live Gate · KILL_SWITCH global (<=1s)"]
         VAULT & SANDBOX & OPS -. Compuertas de seguridad estrictas .-> FSM
     end
 
     subgraph L5["5. Superficies interactivas & Copilotaje IA de solo lectura"]
-        WEB["Panel Web :8770 · Lumen OS 1.5<br/>Pestañas aisladas por mercado · UI en 8 idiomas · Cristal Aurora"]
+        WEB["Panel Web :8770 · Lumen OS 1.5<br/>Pestañas aisladas · UI en 8 idiomas · Material You / Aurora"]
         TERM["Terminal de trading independiente<br/>Velas aisladas por símbolo · Libro L2/L1 · Compuerta real de 4 capas"]
-        MCP["Servidor MCP STDIO nativo + Revisor IA solo lectura<br/>7 clientes IA · Cero privilegios de enrutamiento de órdenes"]
+        MCP["Servidor MCP STDIO nativo + Despachador EDFS<br/>13 clientes IA locales · Cero privilegios de órdenes reales"]
         WEB & TERM <--> FSM
         MCP -. Auditoría / Investigación / Ops solo lectura .-> L2
     end
@@ -121,15 +121,16 @@ flowchart TB
 
 ### 2. Motores multimercado y Terminal de trading independiente
 - **Terminal Web multipestaña aislado (`http://127.0.0.1:8770/`)**: cambio instantáneo sin recarga entre **8 idiomas** en interfaz Web y CLI (简体中文 / 繁體中文 / English / 日本語 / 한국어 / Deutsch / Français / Español), temas duales blanco nacarado y aurora profunda con flujo luminoso animado bicapa, Centro de Notificaciones en cristal esmerilado real, vista óptica insignia «About System» y aislamiento estricto por pestaña según mercado (`?venue=schwab` en paralelo con `?venue=binance`).
-- **Acciones de EE. UU. (TradFi)**: conectividad con Schwab / IBKR / Alpaca / Tradier, estrategia predeterminada `pure_math_cta` (cero dependencia obligatoria de LLM, pata defensiva `SHY` exenta del límite del 2 % por valor individual), además de `broad_quant_50`, `intraday_pulse` y `alpha_stock_swing` (línea base puramente matemática y estrictamente causal).
-- **Derivados cripto 24/7 (Crypto Omni)**: ingesta spot/orderflow `binance.vision` resistente a bloqueos geográficos + respaldo Bybit V5 / OKX V5 para tasas de funding y Open Interest reales; estrategia predeterminada **`low_friction_mtf_1h_v3_derivs`** (CTA suave multi-horizonte `1h/4h/1d`, limitación de rebalanceo de 12h de baja fricción, filtro para mercados laterales, precios de entrada Maker de `0.02%` y piramidación libre de riesgo de posiciones ganadoras a `+1.80R` tras breakeven); gráfico de velas con aislamiento anti-mezcla entre símbolos y barra de herramientas fija, respaldado por el núcleo WAL HLC de registros fijos 64B `PrismChronos` (~3.8M escrituras/s / ~12.7M verificaciones/s en nuestro equipo de desarrollo, reproducible con `pquant chronos-bench`).
+- **Acciones de EE. UU. (TradFi · Platform-First y endurecimiento de LiveBroker)**: datos oficiales platform-first en 4 brókeres de EE. UU. (Schwab / IBKR / Alpaca / Tradier; Yahoo solo respaldo), **barandillas de sesión extendida 5×23**, endurecimiento v0.31.5 de `LiveBroker` (intenciones write-ahead con fsync, protección de generación de concurrencia, liquidación tras ejecución confirmada, exención de `SELL` protectora, monitor independiente de corte `<= 1s`, tope TradFi `<= 10×`/fuera de horario `<= 3×`), más **5 estrategias núcleo** (`pure_math_cta`, `broad_quant_50`, `intraday_pulse`, `alpha_stock_swing`, etc.) y plugins `.py` personalizados en sandbox AST de 6 puertas (9 líneas base académicas plegadas).
+- **Derivados cripto 24/7 (Crypto Omni · endurecimiento real v0.31.5)**: ingesta oficial platform-first (Binance / Bybit V5 / OKX V5 primarios con **respaldo automático Binance HTTP 451 a OKX**, `binance.vision` solo respaldo); rebalanceo dinámico cerrado **Gârleanu & Pedersen (2013)** + curva campana **Man AHL (2015)**; gráficos TradingView Lightweight Charts; endurecimiento real v0.31.5 en 7 plataformas cripto (`KILL_SWITCH` cancela órdenes de apertura preservando stops `reduceOnly`, `client_order_id` determinista con write-ahead + reconciliación de timeouts, tope global estricto `<= 30×` bloqueando `40×`/`125×` incluso en sandbox), respaldado por el núcleo WAL HLC `PrismChronos` de registros fijos 64B.
 - **Terminal de trading independiente**: gráficos interactivos multi-temporalidad (SMA/EMA/BOLL/VWAP/MACD/RSI), búsqueda instantánea de símbolos, flujo WebSocket público Binance L2 `depth10` + `aggTrade`, cotizaciones proxy L1 de acciones de EE. UU. con `feed_source` explícito, y compuerta de seguridad real de 4 capas (`KILL_SWITCH` + `PrismVault` + tope por orden + confirmación exacta del ticker).
 - **Mercados de predicción (Route A)**: rediseñado tras falsar empíricamente el arbitraje de 5 minutos Binance-vs-Polymarket en 659 mercados reales; centrado en valoración por superficie de opciones Deribit, creación de mercado LP sin comisiones en eventos lentos y arbitraje multipata verificado.
 
 ### 3. Seguridad Zero-Trust, Sandbox en subproceso y Copilotaje con agentes IA
-- **PrismVault**: cifrado local con scrypt + AES-256-GCM para credenciales, 2FA TOTP, cadena de auditoría HMAC a prueba de manipulación, sellado automático temporizado o desbloqueo local permanente, y borrado inmediato a cero de claves en RAM.
-- **Sandbox de plugins en subproceso aislado (M2)**: hooks de auditoría de CPython que bloquean accesos no declarados al sistema de archivos, red o subprocesos (incluidos los indicadores de escritura de `os.open` y escapes por enlaces simbólicos) bajo manifiestos `plugin.json` de mínimo privilegio.
-- **Servidor MCP STDIO nativo + 7 clientes IA**: `pquant agent init --client all` configura Claude Code, Cursor, Codex, Antigravity, OpenCode, Pi y DeepSeek Harness con un solo comando (Tier-0 solo lectura por defecto).
+- **PrismVault y bloqueo local opcional de administrador**: cifrado local con scrypt + AES-256-GCM para credenciales, 2FA TOTP, cadena de auditoría HMAC a prueba de manipulación, sellado automático temporizado o desbloqueo local permanente, y borrado inmediato a cero de claves en RAM; cuando se habilita la autenticación local de administrador, `/evidence` también queda protegido.
+- **Sandbox de plugins en subproceso aislado (M2 · `plugin_sandbox.py`)**: aislamiento en subproceso + hooks cooperativos `sys.addaudithook` de CPython bajo manifiestos `plugin.json` de mínimo privilegio (explícitamente no es un sandbox a nivel de SO; ver [`docs/SANDBOX.md`](docs/SANDBOX.md)).
+- **Sandbox de evaluador EDFS a nivel de SO (`quant_system/research_os/edfs/sandbox.py`)**: ejecución aislada en Windows AppContainer / Job Object y grupos de procesos POSIX multiplataforma (cero `pickle`, JSON IPC estricto) para aislar evaluadores de investigación EDFS no confiables.
+- **Servidor MCP STDIO nativo + 13 clientes IA locales**: `pquant agent init --client all` configura los **13 clientes IA** (`antigravity`, `claude-code`, `cursor`, `codex`, `opencode`, `openclaw`, `hermes`, `pi`, `deepseek-harness`, `zcode`, `workbuddy`, `qoder`, `kimi-code`) con un solo comando (Tier-0 solo lectura por defecto).
 
 ---
 
@@ -151,15 +152,8 @@ python examples/quickstart_demo.py
 ### 🚀 Instalación local en 5 minutos (Python ≥ 3.11)
 
 ```bash
-git clone https://github.com/Alan-su712/PrismQuant.git
-cd PrismQuant
-
-python -m venv .venv
-# Windows PowerShell: .\.venv\Scripts\Activate.ps1
-# Linux / macOS:      source .venv/bin/activate
-pip install --upgrade pip && pip install -e .
-# Aceleración CPU opcional (núcleos HMM en Numba; backtest de 3k barras 9.7s -> 1.6s)
-# pip install -e ".[accel-cpu]"
+# Instalar desde PyPI (o desde fuente: git clone https://github.com/Alan-su712/PrismQuant.git && pip install -e .)
+pip install prismquant-os
 
 # 1. Inicializar almacén local DuckDB (demo sin conexión o velas reales 1h + Funding & OI Bybit/OKX)
 pquant data init --demo --market all
@@ -214,7 +208,7 @@ docker compose --profile paper up -d
 pquant vault --action status         # Inspeccionar estado de sellado PrismVault y cadena HMAC
 pquant vault --action seal           # Sellar bóveda, borrar claves en RAM y forzar modo paper
 pquant kill && pquant resume         # Activar / liberar el KILL_SWITCH global
-pquant agent init --client all       # Exportar configuraciones MCP y SKILL.md para 7 clientes IA
+pquant agent init --client all       # Exportar configuraciones MCP y SKILL.md para los 13 clientes IA locales
 pquant plugin audit                  # Auditar manifiestos de permisos de plugins
 pquant plugin sandbox --path plugins/example_volatility_guard --method health
 pquant channel-doctor                # Sonda de conectividad directa/proxy por canal (--json)
@@ -241,7 +235,7 @@ En lugar de dejar que un LLM alucine órdenes `BUY/SELL` en real, PrismQuant inv
 
 1. **Conecta tu agente local de programación con IA (cero privilegios de órdenes reales)**:
    ```bash
-   # Exporta la configuración MCP STDIO nativa + SKILL.md para Claude Code, Cursor, Codex, Antigravity, OpenCode, Pi y DeepSeek Harness
+   # Exporta la configuración MCP STDIO nativa + SKILL.md para los 13 clientes IA locales (Claude Code, Cursor, Codex, Antigravity, OpenCode, OpenClaw, Hermes, Pi, DeepSeek Harness, ZCode, WorkBuddy, Qoder y Kimi Code)
    pquant agent init --client all
    ```
 2. **Genera la plantilla de un plugin de estrategia o riesgo sin invasión** (sin hacer fork ni parchear los archivos del motor central):
@@ -298,9 +292,9 @@ Diseñada para ingenieros que desarrollan motores de alfa deterministas, capas d
    - **Investigación Crypto y MFT**: conéctate directamente a [`cta_engine.py`](quant_system/research_os/cta_engine.py) × [`ConvexityExecutionFSM`](quant_system/prism_core/alpha_x/execution_fsm.py), y somete a prueba de estrés la sensibilidad a la latencia y las ejecuciones en cola Maker mediante [`queue_sim.py`](quant_system/prism_core/alpha_x/queue_sim.py) (estricta prioridad Precio-Tiempo) + [`two_stage_sim.py`](quant_system/research_os/two_stage_sim.py).
 3. **Pipeline CI obligatorio de ingeniería y validación estadística**
    ```bash
-   python scripts/check_module_contracts.py                               # Contrato de capas AST de 254 módulos (0 violaciones)
+   python scripts/check_module_contracts.py                               # Contrato de capas AST de 216 módulos (25 subpaquetes, 725 aristas, 0 violaciones)
    ruff check --select F,E9 quant_system prismquant tests examples        # Cero defectos estáticos críticos
-   pytest -q -m "not slow" tests/quant_system/                            # Guardia completa de regresión (910+ pruebas)
+   pytest -q -m "not slow" tests/quant_system/                            # 942 pruebas automatizadas (142 archivos de prueba)
    pquant plugin audit && pquant release-audit                            # Verificación de mínimo privilegio + antifugas
    ```
 
@@ -367,9 +361,9 @@ PrismQuant concentra el 100 % de su esfuerzo de ingeniería en mercados globales
 
 ## Declaración honesta de madurez
 
-- **Listo para investigación y paper trading**: cargador PIT anti-lookahead, registro de falsación H1–H35, entorno de 5 módulos **Lumen OS 1.5** + almacén DuckDB L2/L3 (con Funding & OI resilientes de Bybit/OKX), motores paper de doble mercado **Pure-Math CTA × Alpha-X v3**, terminales Web/CLI **en 8 idiomas** y terminal de trading independiente, bóveda Zero-Trust PrismVault, sandbox de plugins en subproceso, servidor MCP nativo + paquetes de habilidades para 7 clientes, supervisor M1 / compuerta de rodaje M3 y paso a real, y 910+ pruebas de regresión Pytest.
-- **Rutas de ejecución en real (Experimentales, desactivadas por defecto)**: todo enrutamiento de órdenes reales permanece deshabilitado por defecto. Ejecuta pruebas prospectivas en paper trading de forma continua durante **30–90 días** (`pquant soak status`), revisa el slippage realizado y los drawdowns, y supera `pquant go-live check` antes de arriesgar capital real.
-- **Límites conocidos (v0.11.0)**: (1) Entre las plataformas cripto, solo Binance / Bybit / OKX han sido endurecidas frente a escenarios adversos en real; el desbloqueo real de Bitget sigue bloqueado al no poderse verificar remotamente los permisos de retiro; las entradas reales en Gate.io / KuCoin siguen deshabilitadas sin stops en el exchange; Hyperliquid es solo lectura; Alpaca / Tradier están solo a nivel de cliente. (2) El flujo WS privado de Binance user-data en solo lectura y la reconciliación periódica de posiciones exchange-vs-local están implementados y desactivados por defecto (nunca envían órdenes). (3) `deploy/cloud-executor/` incluye únicamente plantillas de despliegue y andamiaje firmado del plano de control; no se distribuye ningún demonio en la nube. (4) Sin datos reales en el almacén DuckDB, Lumen OS recurre a datos sintéticos de demostración donde la promoción de campeones y las propuestas en real permanecen deshabilitadas. (5) Los plugins del espacio de trabajo en `.prismquant/plugins/` nunca se ejecutan automáticamente salvo que `PRISMQUANT_TRUST_USER_PLUGINS=1` se configure explícitamente.
+- **Listo para investigación y paper trading**: cargador PIT anti-lookahead + guarda air-gap a nivel de proceso, registro de falsación H1–H35 (`0/35` superaron las puertas), entorno **Lumen OS 1.5** (**EDFS** + investigación LLM autónoma Dual-Loop, núcleos Gârleanu & Pedersen 2013 + Man AHL 2015) + almacén DuckDB L2/L3 (datos oficiales platform-first en 4 brókeres EE. UU. y exchanges cripto principales; Binance HTTP 451 con respaldo automático a OKX), motores paper de doble mercado **Pure-Math CTA × Alpha-X v3** + **5 estrategias núcleo** + plugins `.py` personalizados con sandbox AST de 6 puertas (9 líneas base académicas plegadas), **9 módulos JS zero-build (1.712.375 B)** con **8 idiomas (1.124 claves DOM i18n)** en Web y **42 subcomandos CLI**, bóveda Zero-Trust PrismVault, sandbox de plugins en subproceso M2 (`plugin_sandbox.py`) + sandbox de evaluador EDFS a nivel de SO (`edfs/sandbox.py`: Windows AppContainer/Job Object y POSIX, cero `pickle`, JSON IPC estricto), servidor MCP nativo + **13 clientes IA locales**, supervisor M1 / compuerta M3, **216 módulos Python gobernados (25 subpaquetes, 725 aristas, 0 violaciones)** y **942 pruebas automatizadas (142 archivos)**.
+- **Rutas de ejecución en real (Experimentales, desactivadas por defecto)**: todo enrutamiento de órdenes reales permanece deshabilitado por defecto tras el endurecimiento de seguridad v0.31.5 (`KILL_SWITCH` real en 7 plataformas cripto cancelando aperturas y preservando stops `reduceOnly`; `client_order_id` determinista con write-ahead + reconciliación de timeouts; tope global estricto `<= 30x` bloqueando `40x`/`125x` incluso en sandbox; TradFi `<= 10x`/fuera de horario `<= 3x`; `LiveBroker` EE. UU. con intenciones fsync write-ahead, protección de generación de concurrencia, liquidación tras ejecución confirmada, exención de `SELL` protectora y monitor independiente de corte `<= 1s`). Ejecuta pruebas prospectivas en paper trading de forma continua durante **30–90 días** (`pquant soak status`), revisa el slippage realizado y los drawdowns, y supera `pquant go-live check` antes de arriesgar capital real.
+- **Límites conocidos y niveles honestos de verificación por plataforma (v0.31.5)**: (1) **Nivel 1 (Verificado en real por el mantenedor)**: **Charles Schwab**, **Binance** y **Bybit** han sido verificados directamente por el mantenedor en cuentas reales. **Nivel 2 (Experimental · Solo probado en Mock/Paper)**: **OKX**, **IBKR** y el **enrutamiento real de Polymarket CLOB** implementan los protocolos oficiales y superan pruebas unitarias adversarias, pero **aún no han sido verificados por el mantenedor con fondos reales**; valida primero en paper o con importe mínimo y reporta cualquier diferencia de campos o precisión mediante GitHub Issues. **Nivel 3 (Bloqueado en código a Paper/Solo lectura)**: el desbloqueo real de Bitget sigue bloqueado al no poderse verificar remotamente los permisos de retiro; las entradas reales en Gate.io / KuCoin siguen deshabilitadas sin stops en el exchange; Hyperliquid es solo lectura; Alpaca / Tradier quedan por defecto en modo Paper/Sandbox a nivel de cliente. (2) El flujo WS privado de Binance user-data en solo lectura y la reconciliación periódica de posiciones exchange-vs-local están implementados y desactivados por defecto (nunca envían órdenes). (3) `deploy/cloud-executor/` incluye únicamente plantillas de despliegue y andamiaje firmado del plano de control; no se distribuye ningún demonio en la nube. (4) Sin datos reales en el almacén DuckDB, Lumen OS recurre a datos sintéticos de demostración donde la promoción de campeones y las propuestas en real permanecen deshabilitadas. (5) Los plugins del espacio de trabajo en `.prismquant/plugins/` nunca se ejecutan automáticamente salvo que `PRISMQUANT_TRUST_USER_PLUGINS=1` se configure explícitamente; las estrategias `.py` personalizadas en `runtime/user_strategies/` deben pasar la auditoría obligatoria AST de 6 puertas y anti-lookahead y arrancan en `paper_only`; con autenticación local de administrador habilitada, `/evidence` también queda protegido.
 
 ---
 

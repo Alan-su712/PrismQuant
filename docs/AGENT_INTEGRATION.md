@@ -118,25 +118,27 @@ Tier-2 tools enforce asymmetric safety: agents can **propose** an action for hum
 
 ---
 
-## 4. One-Click Export for 11 Major AI Clients
+## 4. One-Click Export for 13 Major AI Clients
 
-`quant_system/agent_bridge/skill_exporter.py` generates ready-to-use client configurations and a universal `SKILL.md` (`prismquant-co-pilot`) for **11 supported AI clients**.
+`quant_system/agent_bridge/skill_exporter.py` generates ready-to-use client configurations and a universal `SKILL.md` (`prismquant-co-pilot`) for **13 supported AI clients**.
 
 ### 4.1 Supported Clients & Generated Artifacts
 
 | Client ID | Target Tool | Generated Config File | Target Config Path | Format |
 | :--- | :--- | :--- | :--- | :--- |
+| `antigravity` | Antigravity (Google DeepMind) | `antigravity.mcp.json` | `~/.gemini/antigravity/mcp_config.json` | JSON (`mcpServers.prismquant`) |
 | `claude-code` | Claude Code (Anthropic CLI) | `claude_code.mcp.json` | `~/.claude.json` · `.mcp.json` | JSON (`mcpServers.prismquant`) |
 | `cursor` | Cursor (AI IDE) | `cursor.mcp.json` | `~/.cursor/mcp.json` | JSON (`mcpServers.prismquant`) |
-| `antigravity` | Antigravity (Google DeepMind) | `antigravity.mcp.json` | `~/.gemini/antigravity/mcp_config.json` | JSON (`mcpServers.prismquant`) |
-| `opencode` | OpenCode CLI | `opencode.mcp.json` | `~/.config/opencode/opencode.json` | JSON (`mcp.prismquant`, `type: "local"`) |
 | `codex` | OpenAI Codex CLI | `codex.mcp.toml` | `~/.codex/config.toml` | TOML (`[mcp_servers.prismquant]`) |
+| `opencode` | OpenCode CLI | `opencode.mcp.json` | `~/.config/opencode/opencode.json` | JSON (`mcp.prismquant`, `type: "local"`) |
+| `openclaw` | OpenClaw | `openclaw.mcp.json` | `~/.openclaw/openclaw.json` · `.openclaw/mcp.json` | JSON (`mcpServers.prismquant`) |
+| `hermes` | Hermes | `hermes.mcp.json` | `~/.hermes/mcp.json` · `~/.hermes/config.yaml` | JSON (`mcpServers.prismquant`) |
 | `pi` | Pi Agent | `pi.mcp.json` | `.prismquant/agents/pi.mcp.json` | JSON (`servers[]`, `transport: "stdio"`, explicit `safety_tier`) |
 | `deepseek-harness` | DeepSeek Harness | `deepseek_harness.mcp.json` | `.prismquant/agents/deepseek_harness.mcp.json` | JSON (`servers[]`, `transport: "stdio"`, explicit `safety_tier`) |
+| `zcode` | ZCode (Z.ai Agentic IDE) | `zcode.mcp.json` | `~/.zcode/cli/config.json` · `.zcode/config.json` | JSON (`mcp.servers.prismquant`, `type: "stdio"`) |
 | `workbuddy` | WorkBuddy (Tencent AI) | `workbuddy.mcp.json` | `~/.codebuddy.json` · `~/.codebuddy/.mcp.json` | JSON (`mcpServers.prismquant`, `type: "stdio"`) |
 | `qoder` | Qoder (Alibaba AI IDE) | `qoder.mcp.json` | `~/.qoder/settings.json` · `.mcp.json` | JSON (`mcpServers.prismquant`) |
 | `kimi-code` | Kimi Code (Moonshot CLI) | `kimi_code.mcp.json` | `~/.kimi-code/mcp.json` · `.kimi-code/mcp.json` | JSON (`mcpServers.prismquant`) |
-| `zcode` | Z Code Agents (Z.ai Agentic IDE) | `zcode.mcp.json` | `~/.zcode/cli/config.json` · `.zcode/config.json` | JSON (`mcp.servers.prismquant`, `type: "stdio"`) |
 
 Every export also writes `SKILL.md` containing the `prismquant-co-pilot` guardrails (zero look-ahead / `holdout/` embargo, hardware budget checks before heavy sweeps, and Human-in-the-Loop capital discipline).
 
@@ -145,21 +147,23 @@ Every export also writes `SKILL.md` containing the `prismquant-co-pilot` guardra
 By default, configurations are exported into `.prismquant/agents/` in strict Tier-0 read-only mode using the active Python interpreter path (`sys.executable`):
 
 ```bash
-# Export configs for all 11 clients + universal SKILL.md (Tier-0 read-only default)
+# Export configs for all 13 clients + universal SKILL.md (Tier-0 read-only default)
 pquant agent init
 
 # Export only a specific client
+pquant agent init --client antigravity
 pquant agent init --client claude-code
 pquant agent init --client cursor
-pquant agent init --client opencode
-pquant agent init --client antigravity
 pquant agent init --client codex
+pquant agent init --client opencode
+pquant agent init --client openclaw
+pquant agent init --client hermes
 pquant agent init --client pi
 pquant agent init --client deepseek-harness
+pquant agent init --client zcode
 pquant agent init --client workbuddy
 pquant agent init --client qoder
 pquant agent init --client kimi-code
-pquant agent init --client zcode
 
 # Export with Tier-1 --allow-paper-write enabled into a custom directory
 pquant agent init --client all --allow-paper-write --out-dir ./my-agent-pack
@@ -169,14 +173,14 @@ pquant agent init --client all --allow-paper-write --out-dir ./my-agent-pack
 
 When running `pquant dashboard` (or `pquant up`) at `http://127.0.0.1:8770`, open **Settings -> Agent Hub**:
 
-- Automatically detects which of the 11 local AI clients are installed (by checking CLI binaries on `PATH` and standard home config directories such as `~/.codebuddy`, `~/.qoder`, `~/.kimi-code`, `~/.zcode`).
+- Automatically detects which of the 13 local AI clients are installed (by checking CLI binaries on `PATH` and standard home config directories such as `~/.openclaw`, `~/.hermes`, `~/.codebuddy`, `~/.qoder`, `~/.kimi-code`, `~/.zcode`).
 - Previews both **Read-Only (`tier0_readonly`)** and **Paper-Write (`tier1_paper_write`)** config snippets side by side with target config path hints and exports them via `POST /api/agent-hub/export-skill`.
 - Provides a built-in **Tier-0 Workbench** (`POST /api/agent-hub/invoke-tool`) that strictly refuses any tool with `tier > 0` (`403 WORKBENCH_READONLY_ONLY`).
 - Displays the **Proposal Queue** for human approval/rejection (`POST /api/agent-hub/proposals/decide`) and the 15 most recent entries from `logs/agent_mcp_audit.jsonl`.
 
 ### 4.4 Sample Generated Config Snippets
 
-**Claude Code / Cursor / Antigravity / Qoder / Kimi Code** (`claude_code.mcp.json`, `cursor.mcp.json`, `antigravity.mcp.json`, `qoder.mcp.json`, `kimi_code.mcp.json`):
+**Antigravity / Claude Code / Cursor / OpenClaw / Hermes / Qoder / Kimi Code** (`antigravity.mcp.json`, `claude_code.mcp.json`, `cursor.mcp.json`, `openclaw.mcp.json`, `hermes.mcp.json`, `qoder.mcp.json`, `kimi_code.mcp.json`):
 
 ```json
 {
@@ -186,6 +190,25 @@ When running `pquant dashboard` (or `pquant up`) at `http://127.0.0.1:8770`, ope
       "args": ["-m", "quant_system", "mcp"],
       "env": {
         "PYTHONUNBUFFERED": "1"
+      }
+    }
+  }
+}
+```
+
+**ZCode (Z.ai Agentic IDE)** (`zcode.mcp.json`, place into `~/.zcode/cli/config.json` or `.zcode/config.json`):
+
+```json
+{
+  "mcp": {
+    "servers": {
+      "prismquant": {
+        "type": "stdio",
+        "command": "/path/to/venv/bin/python",
+        "args": ["-m", "quant_system", "mcp"],
+        "env": {
+          "PYTHONUNBUFFERED": "1"
+        }
       }
     }
   }
@@ -293,7 +316,7 @@ Verify your local MCP server handshake and tool catalog directly from a terminal
 # 1. Verify JSON-RPC initialize & tools/list over STDIO
 printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}\n{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}\n' | pquant mcp
 
-# 2. Export all 10 client configs + universal SKILL.md (read-only)
+# 2. Export all 13 client configs + universal SKILL.md (read-only)
 pquant agent init --client all
 ```
 

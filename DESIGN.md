@@ -164,14 +164,14 @@ components:
     padding: "{spacing.xs}"
 ---
 
-# PrismQuant · Lumen OS Design System
+# PrismQuant · Lumen OS 1.5 Design System
 
 ## Overview
 
-**Lumen OS** is the local-first quantitative research and multi-venue execution surface of **PrismQuant**. Its visual language combines institutional precision with calm, frosted-surface legibility across two first-class themes (Deep Obsidian Dark and Daylight Mist Light).
+**Lumen OS 1.5** (`v0.31.5`) is the local-first quantitative research and multi-venue execution surface of **PrismQuant**. Its visual language combines institutional precision with calm, frosted-surface legibility across two first-class themes (Deep Obsidian Dark and Daylight Mist Light) and two zero-reload UI design styles (**Android 16 Material You M3 Expressive** by default, switchable to **Classic Aurora Glass**).
 
 - **Tone**: Analytical, calm, verifiable, and dense without clutter. Every pixel prioritizes live prices, risk boundaries, kill-switch readiness, and falsification evidence over decorative marketing chrome.
-- **Immediacy**: As an operational terminal, Lumen OS opens directly into live telemetry, market canvases, and execution controls rather than a marketing hero banner.
+- **Immediacy**: As an operational terminal, Lumen OS 1.5 opens directly into live telemetry, market canvases, and execution controls rather than a marketing hero banner.
 
 ## Colors
 
@@ -212,10 +212,11 @@ Lumen OS enforces a disciplined **two-family system** (UI Sans + Technical Mono)
 
 ## Components
 
-- **Primary Buttons**: High-contrast pill buttons (`button-primary` / `button-primary-dark`) with minimum 36px height and explicit property transitions (`background-color`, `border-color`, `color`, `transform`, `box-shadow` at `150ms–200ms cubic-bezier(0.22, 1, 0.36, 1)`).
-- **Cards & Sub-Panels**: Single-level surface separation without deeply nested bordered card-in-card cages.
+- **Primary Buttons & M3 Expressive Motion**: High-contrast pill buttons (`button-primary` / `button-primary-dark`) with minimum 36px height and explicit property transitions (`background-color`, `border-color`, `color`, `transform`, `box-shadow` at `150ms–200ms cubic-bezier(0.22, 1, 0.36, 1)`), complemented by damped-spring physics on the Research OS LLM Dispatcher drawer.
+- **Liquid-Glass Market Surfaces**: TradingView Lightweight Charts liquid-glass K-line stage (`kline_chart.js` / `GET /api/terminal/klines`), custom 22px liquid-glass Research OS date picker, and frosted-glass `0% -> 100%` 6-gate AST audit modal with read-only source inspector for custom `.py` strategy plugins.
+- **Cards & Sub-Panels**: Single-level surface separation without deeply nested bordered card-in-card cages (including the `3x2` full-symmetry 6-Layer Risk Command Center).
 - **Accessible Controls**: All interactive controls expose consistent `:focus-visible` outlines (`2px solid` with `2px` offset) and keyboard reachability including a top skip-to-main-content link.
-- **Live Safety Gates**: Destructive and live-trading actions (`KILL`, Live Unlock, Order Confirmation) use explicit multi-step confirmations and never rely on color alone to convey state.
+- **Live Safety Gates**: Destructive and live-trading actions (`KILL`, Live Unlock, Order Confirmation, `>= 5x` fixed-leverage risk modal within the global `<= 30x` leverage ceiling) use explicit multi-step confirmations and never rely on color alone to convey state.
 
 ## Do's and Don'ts
 

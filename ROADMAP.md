@@ -11,9 +11,12 @@ This roadmap describes the direction of PrismQuant (product surface: **Lumen OS*
 | [v0.10.0](#v0100--research-workbench-apache-20) | Research workbench, backtesting, reconciliation, data onboarding, signed releases | **Released** 2026-12-06 | Done |
 | [v0.11.0 / v0.11.1](#v0110--public-launch-and-safe-extensibility) | Public launch: PyPI (`prismquant-os`), governance, plugin permissions, `pquant up`, go-live gate, extended-hours K-lines | **Released** 2026-12-08 | Done |
 | [v0.12.0 / v0.13.0](#v0120--execution-realism-in-the-loop) | Standalone 6-Layer Risk Center, Stage A/B Fast Backtest with Reality Gap waterfall, Shadow-to-Live candidate queue, 12-Sector heatmap, 4D Factor Matrix, gzip/ETag/SSE & SQLite WAL | **Released** 2026-12-09 | Done |
-| [v0.20.0 / v0.20.1](#v0200--v0201--generational-slimming-custom-py-plugins--zero-bypass-auth) | A+B+C 180k-LOC slimming (198 governed modules), Custom `.py` Strategy Plugins (AST sandbox + anti-lookahead), Android 16 Material You + Classic dual UI, 3D Prism zero-bypass admin auth & 5-step onboarding, Lumen OS CLI & 10-client MCP | **Released** 2026-12-10 | Done |
-| [v0.31.5 (Lumen OS 1.5)](#v0300--lumen-os-15-razor--edfs-irregular-unfair-llm-scheduling-alpha-x-phase-02--project-razor) | **Lumen OS 1.5 (Razor)**: Irregular Dynamic Unfair LLM Scheduling (`EDFS`), Crypto Alpha-X Phase 0–2 (PIT delisted archive, drift audit, carry shadow ledger, 40× removal & `>=5×` risk modal), Prediction 3-Pillar overhaul, Project Razor (`16.6×` warm HTML speedup), TradingView K-line, M3 Expressive motion & 13-client MCP + CLI parity | **Released (Latest)** 2026-12-13 | Done |
-| [v1.0.0](#v100--isolation-and-live-adversarial-validation) | Process isolation, Binance private WebSocket write path, multi-venue live adversarial validation | Planned, criteria-gated | Criteria-gated |
+| [v0.20.0 / v0.20.1](#v0200--v0201--generational-slimming-custom-py-plugins--zero-bypass-auth) | A+B+C codebase slimming, Custom `.py` Strategy Plugins (AST sandbox + anti-lookahead), Android 16 Material You + Classic dual UI, 3D Prism zero-bypass admin auth & 5-step onboarding, Lumen OS CLI & MCP | **Released** 2026-12-10 | Done |
+| [v0.30.0](#v0300--lumen-os-15-razor-edfs-alpha-x-phase-02-prediction-3-pillar--project-razor) | **Lumen OS 1.5 (Razor)**: EDFS irregular unfair LLM scheduling, Crypto Alpha-X Phase 0–2 (PIT archive, drift audit, carry shadow ledger, hard `<= 30x` cap & `>= 5x` risk modal), Prediction 3-Pillar, Project Razor (`16.6×` warm HTML speedup), 42-command CLI & 13-client MCP | **Released** 2026-12-13 | Done |
+| [v0.30.1 – v0.30.2](#v0301--v0302--platform-first-official-data-custom-py-6-gate-studio--institutional-quant-hardening) | Platform-first official data (US 4 brokers + Crypto primary exchanges), 5 Core Strategies + Custom `.py` 6-gate AST Studio (`prismflow_ast_rmt` retired), turnover-proportional cost, 80% IS lock, Newey-West HAC, monotonic LLM governance lock & Crypto 36-perp broad pool | **Released** 2026-12-13 | Done |
+| [v0.31.0](#v0310--top-journal-math-kernels--dual-loop-autonomous-llm-research) | Gârleanu & Pedersen (2013) dynamic rebalancing, Man AHL (2015) bell-curve response, Stage 4 LLM AST factor mining + Stage 7→6 experiment loop, Liquid Glass date picker & Shadow Paper alpha-decay sentinel | **Released** 2026-12-13 | Done |
+| [v0.31.5](#v0315--institutional-red-team-live-safety-edfs-appcontainerposix-sandbox--6-round-quant-math-hardening) | Institutional red-team hardening: 7-venue crypto & US `LiveBroker` live safety parity, `<= 30x` hard global leverage gate, EDFS process-wide `permanent_ctx` + Windows AppContainer/Job Object & POSIX zero-pickle sandbox (69 tests), 6-round quant math hardening, `/evidence` admin `401` auth (216 governed modules / 725 edges / 942 tests) | **Released (Latest)** 2026-12-16 | Done |
+| [v1.0.0](#v100--isolation-and-live-adversarial-validation) | Runtime-revocable plugin capabilities, Binance private WebSocket write path, 30-day multi-venue live adversarial validation & SemVer API freeze | Planned, criteria-gated | Criteria-gated |
 
 Status meanings:
 
@@ -22,13 +25,33 @@ Status meanings:
 - **Planned** — accepted as direction, not started.
 - **Criteria-gated** — no date is meaningful until the exit criteria pass; the version number is reserved, not promised.
 
-## v0.31.5 — Lumen OS 1.5 (Razor): EDFS Irregular Unfair LLM Scheduling, Alpha-X Phase 0–2 & Project Razor
+## v0.31.5 — Institutional Red-Team Live Safety, EDFS AppContainer/POSIX Sandbox & 6-Round Quant Math Hardening
 
-**Released 2026-12-13 (Latest).** Delivered:
+**Released 2026-12-16 (Latest).** Delivered (`216` governed Python modules across `25` subpackages + `15` root modules, `725` module-level edges, `0` violations; `942` automated offline tests across `142` test files; `1,124` DOM i18n keys across `8` languages):
+- **Live Execution Safety Parity (Crypto 7 Perp Venues & US Equities)**: Real `KILL_SWITCH` open-entry cancellation preserving `reduceOnly` stops across all 7 perpetual adapters (**Binance, Bybit, OKX, Bitget, GateIO, KuCoin, Hyperliquid**); deterministic `client_order_id` write-ahead intents + timeout order verification (`NOT_FOUND` never treated as terminal proof); Binance pre-entry position baseline-delta rollback; OKX `ct_val` conversion; **hard global leverage ceiling `<= 30x`** enforced across both `evaluate_entry` and `CryptoLiveGate.check` (even under `sandbox=True`; TradFi `<= 10x` / off-hours `<= 3x`); Binance HTTP 451 automatic OKX fallback; US `LiveBroker` `fsync` write-ahead intents, monotonic `_mutation_seq` concurrency guard, `confirmed_filled` settlement, protective `SELL` exemption, independent `<= 1s` kill-monitor backoff, and unified manual terminal `LiveBroker` ledger routing.
+- **EDFS Process-Wide Air-Gap & Cross-Platform OS Isolation (`edfs/models.py`, `edfs/sandbox.py`)**: Irreversible process-wide `permanent_ctx` blocking child-thread bypass of `_audit_hook` / `_guarded_duckdb_connect`; Windows **AppContainer + Job Object** (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) and POSIX **isolated process-group** (`start_new_session` / `os.killpg`) zero-pickle JSON IPC sandbox, verified by **69** EDFS regression tests.
+- **6-Round Institutional Quant Math Hardening & Dashboard Auth**: Exact Gârleanu & Pedersen (2013) $w_{\text{aim}} = 1/(1+\phi a)$ with overflow-free Riccati solving and live `latest_live_allocation` recursion parity; frequency-invariant DSR (`sqrt(eff_ppy)`); uncapped Newey-West HAC; mark-to-market drifted weight turnover & bankruptcy halt; strictly causal HMM & PIT normalization; `/evidence` local admin `401 ADMIN_AUTH_REQUIRED` protection; and true TradFi `4h` resampling + `30m` K-line support.
+
+## v0.31.0 — Top-Journal Math Kernels & Dual-Loop Autonomous LLM Research
+
+**Released 2026-12-13.** Delivered:
+- **Top-Journal Closed-Form Quant Kernels**: **Gârleanu & Pedersen (2013)** dynamic optimal rebalancing (`gp_rebalancer.py`, `rebalance_mode="gp_dynamic"`, 80% IS-only AR(1) decay estimation, paired `gp_comparison` A/B telemetry) and **Man AHL (2015)** bell-curve anti-overheat response $u(z) = z e^{-z^2/4}/0.89$ (`trend_response_mode="man_ahl_bell"`).
+- **Dual-Loop Autonomous LLM Research**: Stage 4 live LLM AST factor mining behind a 48-bar sandbox probe (`propose_llm_factor_blueprints`) + Stage 7 → next-round Stage 6 directed experiments under uniform DSR accounting (`sanitize_llm_experiment_directive`).
+- **Simulator, UX & Shadow Paper Upgrades**: Replaced the `-12%` permanent drawdown deadlock with cooldown recovery, fixed broad-pool 3-second polling snap-back and market-calendar depth thresholds, shipped a custom 22px Liquid Glass date picker, and added `evaluate_live_alpha_decay()` (`DECAY_DEMOTE`) on the Shadow Paper bridge.
+
+## v0.30.1 – v0.30.2 — Platform-First Official Data, Custom `.py` 6-Gate Studio & Institutional Quant Hardening
+
+**Released 2026-12-13.** Delivered:
+- **`v0.30.1` Platform-First Official Data & Custom `.py` 6-Gate AST Studio**: Routed US Research OS, Footprint, and K-line feeds to configured **US 4 brokers (Schwab / IBKR / Alpaca / Tradier)** first and Crypto feeds to primary exchanges first (Yahoo / `binance.vision` strictly fallback with automatic mixed-source DuckDB purging); organized the strategy catalog into **5 Core Strategies + Custom `.py` Plugins** (retiring legacy `prismflow_ast_rmt`); rebuilt `custom_loader.py` with structured 6-gate AST verification (`size_syntax`, `import_whitelist`, `sandbox_escape`, `anti_lookahead`, `entry_contract`, `sandbox_load`) and read-only source inspection (`GET /api/strategies/custom/source`).
+- **`v0.30.2` Institutional Quant Math & Data Integrity Hardening**: Turnover-proportional rebalancing cost (`Σ|w_t - w_{t-1}| × fee_one_way`) with Gross/Net dual reporting; 80% IS-only factor orientation & Stage 2 rankings; US regular-session Sharpe annualization (`252 × 6.5h`) & Bartlett-kernel Newey-West HAC; unified Bailey & López de Prado DSR + paired champion comparison; monotonic LLM governance lock (`final_grade = min(rule_grade, llm_raw_grade)`); `CRYPTO_BROAD_36_UNIVERSE` (`Core 12 → Unseen 24` blind gate); DuckDB `corporate_actions` table & mixed-source auto-purging; and initial write-ahead intent + `<= 1s` kill-cancel parity.
+
+## v0.30.0 — Lumen OS 1.5 (Razor): EDFS, Alpha-X Phase 0–2, Prediction 3-Pillar & Project Razor
+
+**Released 2026-12-13.** Delivered:
 - **Irregular Dynamic Unfair LLM Scheduling (`EDFS`)**: Replaced 24/7 static-history polling with an event-driven 4-state machine (`SLEEPING / TRIAGING / FUNNEL_RUNNING / TRIPPED`), a reverse-biased 4-stage early-stop funnel (0 LLM tokens on L0/L1; 85% frontier budget focused on red-team falsification of Top 5% survivors), append-only effective-`N` ledger (`1.5×` adaptive mutation penalty), 4 hard circuit breakers, and `2025+` holdout air-gap lock (`HoldoutAirGapError`).
-- **Crypto Alpha-X Phase 0–2 & Leverage Hardening**: Frozen CTA parameters (`alpha_x_cta_v3_frozen_202612`), per-symbol real funding intervals (`1h/2h/4h/8h`), Paper-vs-Backtest drift audit (`pquant perp drift`), delisted-inclusive PIT archive & multiplier table (`pquant perp pit`), zero-order Spot-Perp Carry shadow ledger (`pquant perp carry`), permanent removal of `40×` leverage (global cap `<= 30×`), and 8-language `>= 5×` fixed-leverage risk modal.
+- **Crypto Alpha-X Phase 0–2 & Leverage Hardening**: Frozen CTA parameters (`alpha_x_cta_v3_frozen_202612`), per-symbol real funding intervals (`1h/2h/4h/8h`), Paper-vs-Backtest drift audit (`pquant perp drift`), delisted-inclusive PIT archive & multiplier table (`pquant perp pit`), zero-order Spot-Perp Carry shadow ledger (`pquant perp carry`), permanent removal of high-leverage presets above `30x` (enforcing global cap `<= 30x`), and 8-language `>= 5x` fixed-leverage risk modal.
 - **Prediction Market 3-Pillar Overhaul**: Combinatorial & logical constraint arb (`pquant predict arb`), Deribit options implied probability alignment (`pquant predict deribit`), and CLOB 5-layer live gate + paired Brier significance (`pquant predict gates`) under a Material You partitioned UI.
-- **Project Razor (`剃刀计划`) & M3 Expressive Motion**: Warm `GET /` sped up **16.6×** (`28.3ms → 1.70ms`), HTTP/1.1 Keep-Alive, `immutable` fingerprinted assets, cross-second `/api/status` `304`, TradingView Lightweight Charts engine, damped spring LLM Dispatcher drawer animation, 0ms/10ms crypto pool switching with frosted veil, and 13-client MCP (`ZCode`, `Hermes`, `OpenClaw`) + full CLI parity (`perp`, `predict`, `scheduler`, `survival`).
+- **Project Razor (`剃刀计划`) & 13-Client MCP + 42-Subcommand CLI Parity**: Warm `GET /` sped up **16.6×** (`28.3ms → 1.70ms`), HTTP/1.1 Keep-Alive, `immutable` fingerprinted assets, cross-second `/api/status` `304`, TradingView Lightweight Charts engine, damped spring LLM Dispatcher drawer animation, 0ms/10ms crypto pool switching with frosted veil, **13-client** MCP (`ZCode`, `Hermes`, `OpenClaw` added), and **42-subcommand** CLI parity (`perp`, `predict`, `scheduler`, `survival`).
 
 ## v0.20.0 – v0.20.1 — Generational slimming, custom `.py` plugins & zero-bypass auth
 
@@ -61,67 +84,59 @@ Delivered:
 
 ## v0.11.0 — Public launch and safe extensibility
 
-Opening a project that has so far shipped signed source releases to early users, so that strangers can install it from a package index, inspect the full history, extend it, and verify what they run.
+**Released 2026-12-08 (package `prismquant-os`).** Opened PrismQuant for public PyPI installation (`pip install prismquant-os`), inspectable Apache-2.0 history, safe plugin extensibility, and signed release verification.
 
-**Status:** staged on the private `master` branch. The init-style supervision path (`pquant up` + `pquant service`), the plugin sandbox with a permission manifest (`pquant plugin sandbox|audit`), and the go-live gate (`pquant go-live check` + `pquant soak`) are implemented and covered by hermetic tests. Remaining launch blockers are external: PyPI trusted publisher configuration, the public-repository cutover, and a real publish rehearsal with the maintainer signing seed.
+Delivered:
 
-Scope:
-
-- **PyPI** — `pip install prismquant-os`, signed wheels and sdist, Python 3.11 and 3.12.
-- **Public repository** — full history made public under Apache-2.0, with a secret-scanned history and a clean default branch.
+- **PyPI (`prismquant-os`)** — signed wheels and sdist verified on Python 3.11 and 3.12 (Linux & Windows).
+- **Public repository** — Apache-2.0 release with secret-scanned history, `pquant release-audit`, and Ed25519 verification (`pquant verify-release`).
 - **Governance** — [`MAINTAINERS.md`](MAINTAINERS.md), [`GOVERNANCE.md`](GOVERNANCE.md), [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md), [`CITATION.cff`](CITATION.cff), [`ROADMAP.md`](ROADMAP.md), [`TRADEMARK.md`](TRADEMARK.md) published and linked from the README.
-- **Plugin permission model** — third-party extensions declare the capabilities they need (filesystem, network, exchange credentials, process execution); the host prompts once per grant, records grants in the audit chain, and denies everything not declared.
-- **`pquant up` init process** — one command starts the local supervision path (API, worker, dashboard) with health checks, a consistent data directory, and a clean shutdown.
+- **Plugin permission model & M2 subprocess sandbox** — declared capability manifests (`plugin.json`), audit-chain recording, `sys.addaudithook` enforcement (`pquant plugin sandbox|audit`), and explicit deny-by-default boundaries.
+- **`pquant up` & `pquant service` supervision + go-live gates** — single-command local stack supervision with health checks, clean shutdown, daily paper soak (`pquant soak`), and `pquant go-live` readiness verification.
 
-**Exit criteria (verifiable):**
+**Exit criteria (met at `v0.11.0` / `v0.11.1`):**
 
-1. A clean Python 3.11 and 3.12 environment on Linux and Windows installs `prismquant==0.11.0` from PyPI; `pquant --version` prints `0.11.0`.
-2. The 60-second demo (`pquant data init --demo`, `pquant backtest --mode cta`) succeeds from that clean install with no keys and no network market data.
-3. The public repository's default branch contains no private data, keys, or personal paths: a documented secret scan over full history is clean.
-4. All six governance files are merged, internally consistent, and reachable from the README in at most two clicks; CI has a link checker for them.
-5. The plugin permission model has: a documented manifest schema, a permission prompt with an explicit deny path, audit-chain entries for grant and revoke, and automated tests proving an undeclared capability is refused.
-6. `pquant up` starts the stack from a fresh data directory, passes its health checks, and shuts down cleanly; an end-to-end smoke test runs in CI.
-7. Discussion spaces, issue templates, and a triage policy are live, and the launch checks in [`docs/LAUNCH_PLAYBOOK.md`](docs/LAUNCH_PLAYBOOK.md) are complete.
+1. Clean Python 3.11 and 3.12 environments on Linux and Windows install `prismquant-os` from PyPI and print the release version via `pquant --version`.
+2. The 60-second demo (`pquant data init --demo`, `pquant backtest --mode cta`) succeeds from a clean install with no keys and no network market data.
+3. Default branch passes `pquant release-audit` with zero private data, keys, or personal paths.
+4. All six governance files are merged, internally consistent, and reachable from the README.
+5. The plugin permission model enforces declared capabilities, records audit-chain entries, and refuses undeclared capabilities in automated tests.
+6. `pquant up` starts the stack from a fresh data directory, passes health checks, and shuts down cleanly under automated tests.
+7. Issue templates, triage guidelines, and [`docs/LAUNCH_PLAYBOOK.md`](docs/LAUNCH_PLAYBOOK.md) launch checks are live.
 
 ## v0.12.0 — Execution realism in the loop
 
-The current CTA backtest is honest about being a fast research path; execution-realism modeling exists in the codebase but is not yet part of the standard report. This milestone makes the report tell the truth about fills and costs by default.
+**Released 2026-12-09 (followed by `v0.13.0` and hardened through `v0.31.5`).** Brought Stage A vs Stage B friction/Reality Gap waterfalls, standalone 6-Layer Risk Command Center, Shadow-to-Live candidate promotion, queue-position simulation (`QueueAwarePerpSimulator`), and bilingual documentation parity into the standard workflow (with honest execution-realism boundaries maintained in [`docs/EXECUTION_REALISM.md`](docs/EXECUTION_REALISM.md) and [`docs/CLAIMS.md`](docs/CLAIMS.md)).
 
-Scope:
+Scope delivered & ongoing boundaries:
 
-- **Execution-realism metrics in backtest reports** — fill rate, queue-position assumptions, latency assumptions, slippage decomposition, rejection/replace counts, and their sensitivity ranges appear in the standard run output and export, not in a side experiment.
-- **Data onboarding v2** — versioned dataset manifests, checksums, resumable and offline-verifiable imports, schema migration for existing local stores, and clear provenance for every dataset used by a run.
-- **English documentation** — the English README and docs reach parity for installation, first run, backtest semantics, claim boundaries, and extension authoring; Chinese docs remain maintained, not frozen.
-
-**Exit criteria (verifiable):**
-
-1. Every CTA backtest report contains an execution-realism section with the metrics above, a schema version, and the assumptions used; a golden report test fails if the section disappears.
-2. The report states explicitly, in plain language, when a metric is modeled rather than observed, and links the method note.
-3. `docs/CLAIMS.md` is updated so any claim that depends on the new metrics has evidence and a boundary, and any claim the metrics contradict is narrowed or removed.
-4. Data onboarding v2 can import a dataset from a checksum-pinned manifest, resume an interrupted import, and reject a corrupted or modified payload with a non-zero exit code and a clear error.
-5. A fresh machine with only the published package can complete onboarding and the demo using the documented commands.
-6. English docs pass a link check with zero broken internal links, and a documented parity table maps each English page to its Chinese counterpart.
-7. The test baseline is updated with the new report, onboarding, and documentation checks, and CI enforces them.
+- **Execution-realism diagnostics** — Stage A vs Stage B Reality Gap friction waterfall, turnover-proportional fees, mark-to-market drifted turnover, terminal/liquidation fee accounting, and queue-position perpetual simulation (CTA equity backtests explicitly document modeled vs. tick-observed boundaries).
+- **Data onboarding & integrity** — `pquant data init|sync|status`, platform-first official broker/exchange routing, `data_snapshot_id` fingerprinting, DuckDB `corporate_actions` auditing, and mixed-source auto-purging.
+- **Bilingual & multilingual documentation** — English and Chinese documentation maintained in parity alongside 8-language Web UI / CLI localization (`1,124` DOM i18n keys).
 
 ## v1.0.0 — Isolation and live adversarial validation
 
 The 1.0 line is about not trusting plugins, strategy code, or a single exchange with the machine or the money. It is a safety milestone, not a feature milestone.
 
-Scope:
+**Progress shipped as of `v0.31.5`:**
+- **EDFS & Strategy Process Isolation (Shipped in `v0.30.1` / `v0.31.5`)**: Process-wide unremovable `permanent_ctx` air-gap guard, Windows **AppContainer + Job Object** (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) and POSIX **isolated process-group** zero-pickle JSON IPC sandbox (`edfs/sandbox.py`, 69 EDFS tests), M2 subprocess plugin sandbox (`plugin_sandbox.py`), and 6-gate static AST audit for custom `.py` strategies (`custom_loader.py`).
+- **REST Live Execution Hardening (Shipped in `v0.31.5`)**: US `LiveBroker` `fsync` write-ahead intents, monotonic `_mutation_seq` concurrency protection, `confirmed_filled` settlement, independent `<= 1s` kill-monitor backoff, and 7-venue crypto `KILL_SWITCH` open-entry cancellation preserving `reduceOnly` + deterministic `client_order_id` reconciliation + hard `<= 30x` leverage ceiling.
 
-- **Plugin and strategy process isolation** — untrusted extensions run in a separate process with a declared capability set, OS-level resource limits, a hard kill switch, crash containment, and no ambient credential access.
-- **Binance private WebSocket write path** — user-data stream handling (listen-key lifecycle, reconnect, gap recovery) plus signed order placement, cancellation, and reconciliation, with idempotency keys and a documented failure matrix.
-- **Multi-venue live adversarial validation** — the execution path exercised against more than one venue under deliberately hostile conditions (latency, partial fills, rejects, disconnects, rate limits), with reconciliation evidence and an incident log.
+**Remaining scope & exit criteria for `v1.0.0` (criteria-gated):**
+
+- **Unified runtime-revocable plugin capability isolation** — extending OS-level container/Job-Object confinement and live (no-restart) capability revocation across all third-party microkernel plugins.
+- **Binance private WebSocket write path** — full user-data stream lifecycle (listen-key renewal, reconnect, gap recovery) plus signed WebSocket order placement, cancellation, and reconciliation with idempotency keys and a documented failure matrix.
+- **Multi-venue live adversarial validation** — continuous live runs exercised against at least two venues under real hostile conditions (latency, partial fills, rejects, disconnects, rate limits), with reconciliation evidence and a published redacted incident log.
 
 **Exit criteria (verifiable):**
 
-1. A hostile-plugin test suite runs extensions that attempt undeclared filesystem, network, credential, and process access, and every attempt is blocked, logged, and attributable in the audit chain.
-2. Killing or crashing an isolated plugin or strategy process leaves the host alive, marks the attempt failed, and produces a diagnosable artifact; no partial state is left that a later run silently trusts.
-3. Capability grants are revocable at runtime, and revocation takes effect without restarting the host.
-4. The Binance private WebSocket path survives: forced disconnect, missed messages, listen-key expiry, rate-limit responses, duplicate submits, and cancel/replace races — each covered by an automated test or a documented adversarial run with evidence.
-5. A continuous live run of at least 30 days on at least two venues reconciles orders, fills, fees, and balances within documented tolerances; every material deviation is logged and explained.
-6. There are no unresolved P0 incidents from the validation period, and the incident log is published in redacted form.
-7. The public API and plugin interfaces are frozen; from 1.0.0 onward, backward-incompatible changes follow strict SemVer as defined in [`GOVERNANCE.md`](GOVERNANCE.md) §4.
+1. *(Partially met via EDFS `sandbox.py` + M2 `plugin_sandbox.py`)* A unified hostile-plugin test suite proves undeclared filesystem, network, credential, and process access is blocked at OS/process boundaries, logged, and attributable in the audit chain.
+2. *(Met for EDFS sandbox; remaining for all plugin hooks)* Killing or crashing an isolated plugin or strategy process leaves the host alive, marks the attempt failed, and leaves no partial state silently trusted by later runs.
+3. *(Remaining)* Capability grants for microkernel plugins are revocable at runtime without restarting the host.
+4. *(Remaining)* The Binance private WebSocket write path survives forced disconnect, missed messages, listen-key expiry, rate-limit responses, duplicate submits, and cancel/replace races — each covered by an automated test or documented adversarial run with evidence.
+5. *(Remaining)* A continuous live run of at least 30 days on at least two venues reconciles orders, fills, fees, and balances within documented tolerances; every material deviation is logged and explained.
+6. *(Remaining)* Zero unresolved P0 incidents from the validation period, with the incident log published in redacted form.
+7. *(Remaining)* Public API and plugin interfaces are frozen; from `1.0.0` onward, backward-incompatible changes follow strict SemVer as defined in [`GOVERNANCE.md`](GOVERNANCE.md) §6.2.
 
 ## How work is chosen
 

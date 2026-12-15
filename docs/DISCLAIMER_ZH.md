@@ -18,7 +18,7 @@ PrismQuant 依据 **[Apache License, Version 2.0](../LICENSE)** 开源发布。�
 
 PrismQuant 在公开仓库与私人实盘核心资产之间划定永久红线（详见 [README_ZH_CN.md](../README_ZH_CN.md) 与 [CLAIMS_ZH.md](CLAIMS_ZH.md)）：
 
-- **公开仓库包含内容**：完整的本地优先工程底座、Lumen OS 研究台、DuckDB 富数据仓框架、通用纯数学骨架（Pure-Math CTA、Alpha-X、微观结构/RMT/HMM 算子）、独立下单终端、`PrismVault` / `SovereignVault` 安全金库、子进程插件沙箱、原生 STDIO MCP Server 与防前视验证工具链。
+- **公开仓库包含内容**：完整的本地优先工程底座、Lumen OS 1.5 研究台、DuckDB 富数据仓框架、EDFS 事件驱动证伪调度器（含进程级 Air-Gap 与 Windows AppContainer / POSIX 隔离沙箱）、5 大核心策略 + 自定义 `.py` 6 门禁 AST 沙箱插件工作台、通用纯数学骨架（Pure-Math CTA、GP-2013 / Man AHL 2015 研究内核、Alpha-X、微观结构/RMT/HMM 算子）、独立下单终端、`PrismVault` / `SovereignVault` 安全金库、子进程插件沙箱、13 客户端原生 STDIO MCP Server 与防前视验证工具链。
 - **公开仓库绝不分发的内容**：私人实盘的**模型指纹（Private Model Fingerprints）**、个人**历史训练记录与权重检查点（Training Records & Weight Checkpoints）**、受版权/分发协议限制的机构历史数据集（`data_clean/pre2025/`），以及可直接盈利的**线上实盘策略参数指纹**。本仓库中不存在任何“开箱即印钞”的实盘参数包。
 
 ---
@@ -32,7 +32,7 @@ PrismQuant 的源代码、看板界面、命令行输出、AI Agent 提示词、
 3. **证券经纪、交易代理、投资顾问或资金托管服务**——PrismQuant 仅运行于使用者自行控制的本地设备上；
 4. **任何盈利承诺、正期望保证、保本承诺或最大回撤兜底**。
 
-PrismQuant 内置的所有风控机制（包括 `KILL_SWITCH`、六层纵深硬风控、`FuturesRiskGuard` 及 `SovereignVault`）均属于**尽力而为的工程安全护栏**，绝不能等同于免于市场亏损的金融保险。
+PrismQuant 内置的所有风控与隔离机制（包括 `KILL_SWITCH`、六层纵深硬风控、全局 `<= 30x` 杠杆硬天花板、`FuturesRiskGuard`、`SovereignVault`、自定义 `.py` 6 门禁 AST 安检及 EDFS Air-Gap / AppContainer 沙箱）均属于**尽力而为的工程安全护栏**，绝不能等同于免于市场亏损、配置失误或宿主系统被攻陷的金融保险。
 
 ---
 
@@ -46,7 +46,7 @@ PrismQuant 内置的所有风控机制（包括 `KILL_SWITCH`、六层纵深硬�
 
 ### 3.2 加密货币永续合约：杠杆放大、资金费率倒挂与强平风险
 
-- **高杠杆放大本金归零速度**：杠杆机制会成倍放大不利波动；在开启高杠杆沙盒或极端行情下，逐仓或全仓保证金可能在数秒内被击穿。
+- **杠杆放大本金归零速度**：杠杆机制会成倍放大不利波动；即便 PrismQuant 强制实施全局 `<= 30x` 永续杠杆硬上限（且固定杠杆 `>= 5x` 须经高风险确认弹窗），在极端行情下逐仓或全仓保证金仍可能在数秒内被击穿。
 - **资金费率（Funding Rate）失血与突变**：永续合约通常每 8 小时结算一次资金费率，在单边逼空或拥挤行情下费率可能剧烈飙升，即便方向判断正确也可能因持续扣费导致净收益转负。
 - **强平引擎、极端插针与 ADL**：极端插针、标记价格与指数价格短暂脱锚、交易所流动性瞬间抽离、自动减仓（ADL）以及统一账户保证金模式差异（如 Bybit UTA 回退），均可能导致仓位在客户端风控或服务端 `STOP_MARKET` 成交前被交易所强平。
 
