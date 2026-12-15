@@ -18,7 +18,7 @@ PrismQuant is released under the **[Apache License, Version 2.0](../LICENSE)**. 
 
 PrismQuant draws a strict, permanent line between infrastructure and private trading edges (see [README.md](../README.md) and [CLAIMS.md](CLAIMS.md)):
 
-- **Included in the Public Repository**: The local-first engineering stack, Lumen OS research workbench, DuckDB warehouse framework, generic mathematical skeletons (Pure-Math CTA, Alpha-X, microstructure/RMT/HMM operators), Independent Trading Terminal, `PrismVault` / `SovereignVault`, subprocess plugin sandbox, STDIO MCP Server, and anti-lookahead verification tooling.
+- **Included in the Public Repository**: The local-first engineering stack, Lumen OS 1.5 research workbench, DuckDB warehouse framework, EDFS (Event-Driven Falsification Scheduler) with process-wide air-gap & Windows AppContainer / POSIX sandbox, 5 Core Built-in Strategies + Custom `.py` 6-gate AST sandbox plugins, generic mathematical skeletons (Pure-Math CTA, GP-2013 / Man AHL 2015 research kernels, Alpha-X, microstructure/RMT/HMM operators), Independent Trading Terminal, `PrismVault` / `SovereignVault`, subprocess plugin sandbox, 13-client STDIO MCP Server, and anti-lookahead verification tooling.
 - **Never Distributed in the Public Repository**: Private live **model fingerprints**, personal **training records and weight checkpoints**, proprietary institutional datasets (`data_clean/pre2025/`), or ready-to-profit **live production strategy parameter fingerprints**. No file in this repository should be treated as a turnkey profit-generating trading system.
 
 ---
@@ -32,7 +32,7 @@ Nothing in PrismQuant's codebase, Web UI, CLI outputs, AI Agent prompts, LLM ris
 3. **Brokerage, dealer, advisory, or custodial services**—PrismQuant is purely local client-side software executed on hardware you control;
 4. **Any promise or guarantee of future returns, positive expectancy, capital preservation, or drawdown limits**.
 
-All risk controls built into PrismQuant (including `KILL_SWITCH`, the 6-Layer Hard Risk Control, `FuturesRiskGuard`, and `SovereignVault`) are **best-effort engineering safeguards**, never infallible insurance against financial loss.
+All risk controls and isolation mechanisms built into PrismQuant (including `KILL_SWITCH`, the 6-Layer Hard Risk Control, the global `<= 30x` leverage ceiling, `FuturesRiskGuard`, `SovereignVault`, the custom `.py` 6-gate AST audit, and the EDFS air-gap / AppContainer sandbox) are **best-effort engineering safeguards**, never infallible insurance against financial loss, user misconfiguration, or host OS compromise.
 
 ---
 
@@ -46,7 +46,7 @@ All risk controls built into PrismQuant (including `KILL_SWITCH`, the 6-Layer Ha
 
 ### 3.2 Cryptocurrency Perpetual Futures: Leverage, Funding Rates & Forced Liquidation
 
-- **Amplified Loss via Leverage**: Even conservative leverage magnifies adverse moves; high-leverage sandbox configurations can wipe out isolated or cross margin within seconds.
+- **Amplified Loss via Leverage**: Even conservative leverage magnifies adverse moves; although PrismQuant enforces a global perpetual leverage hard ceiling of `<= 30x` (with mandatory confirmation at `>= 5x`), leveraged positions can still wipe out isolated or cross margin within seconds during extreme volatility.
 - **Funding Rate Bleed & Regime Flips**: Perpetual swap funding rates (typically settled every 8 hours) can spike sharply during directional squeezes, eroding carry or reversing expected P&L even when spot direction is correct.
 - **Liquidation Engines, Wicks & ADL**: Flash wicks, mark-price vs. index-price divergence, thinning liquidity across exchanges, Auto-Deleveraging (ADL), and exchange margin-mode differences (such as unified trading account margin behavior) can trigger liquidations before client-side or conditional `STOP_MARKET` orders fill cleanly.
 

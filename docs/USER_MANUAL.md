@@ -1,8 +1,8 @@
 # PrismQuant `v0.31.5` 命令行与操作使用手册 (User & CLI Manual)
 
-> 本项目已全面采用标准跨平台命令行接口（CLI `pquant console`）与本地网页控制台（Android 16 Material You / 经典双风格），不再依赖 `.bat` 批处理脚本；支持一键导入自定义 / 第三方 `.py` 策略（`strategy import <file.py>`，强制 AST 沙箱与防未来函数安检）。  
-> 所有命令均可在项目根目录下的 **PowerShell / CMD / Bash / Zsh** 直接执行。  
-> 若已激活虚拟环境（`.venv`），可直接输入 `prismquant <命令>` 或 `pquant <命令>`；未激活虚拟环境时，在 Windows 下使用 `.\.venv\Scripts\python.exe -m prismquant <命令>`（macOS/Linux 使用 `.venv/bin/python -m prismquant <命令>`）。
+> 本项目（PyPI 包名 **`prismquant-os`**，当前 `v0.31.5` · `Lumen OS 1.5`）已全面采用标准跨平台命令行接口（共 **42** 个顶层 CLI 命令，入口别名 `pquant` / `prismquant`，内置 `pquant console` 交互操作台）与本地网页控制台（Android 16 Material You M3 Expressive / 经典极光玻璃双风格），不再依赖 `.bat` 批处理脚本；支持 **5 大核心内置策略 + 自定义 `.py` 6 门禁 AST 沙箱插件工作台**（`strategy import <file.py>`）。  
+> 安装方式：`pip install prismquant-os`（或源码开发安装 `pip install -e ".[dev]"`）。所有命令均可在项目根目录下的 **PowerShell / CMD / Bash / Zsh** 直接执行。  
+> 若已激活虚拟环境（`.venv`），可直接输入 `pquant <命令>` 或 `prismquant <命令>`；未激活虚拟环境时，在 Windows 下使用 `.\.venv\Scripts\python.exe -m prismquant <命令>`（macOS/Linux 使用 `.venv/bin/python -m prismquant <命令>`）。
 
 ---
 
@@ -55,6 +55,15 @@ prismquant health
 | **模型复盘与进化诊断报告** | `prismquant evolve-report` | 输出模拟盘实测绩效、MFE/MAE 归因与基因进化摘要 |
 | **检验模拟盘 90 天验收进度** | `prismquant validate-paper` | 检查是否达到 90 日历天 / 60 交易日模拟盘标准 |
 | **离线只读历史回测** | `prismquant backtest --mode h35` | 纯离线点时回测，绝不碰实盘账户与 `holdout/` |
+| **EDFS 事件驱动漏斗证伪调度器** | `prismquant scheduler status` | 查看/步进/重置 EDFS 证伪漏斗调度器（支持 `status` / `tick` / `reset`，追加记录至 `edfs_trials.csv`） |
+| **加密衍生品 Alpha-X 工具集** | `prismquant perp scan` | 支持 `scan` / `alpha-x` / `drift` / `carry` / `pit` / `audit` 加密永续只读分析与巡检 |
+| **预测市场三支柱工具集** | `prismquant predict scan` | 支持 `scan` / `arb` / `deribit` / `gates` / `ledger` 预测市场净优势与账本查询 |
+| **生存纪律与容错边际评分** | `prismquant survival status` | 管理 0–100 生存容错评分与前向静默观察期门禁 |
+| **本地数据仓初始化与同步** | `prismquant data init --demo --market all` | 初始化零密钥演示仓或执行 `data sync` / `data status` 管理本地 DuckDB 富数据仓 |
+| **生成 / 导出 0/35 证伪账本** | `prismquant evidence --json` | 导出 0/35 科学证伪账本（JSON / 交互 HTML / 矢量 SVG 卡片） |
+| **纸交易浸泡证据与上线门禁** | `prismquant soak status` / `go-live check` | 收集/评估每日模拟浸泡证据并执行实盘上线阻断项核验 |
+| **金库状态与插件权限审计** | `prismquant vault status` / `plugin audit` | 检查零信任金库状态（支持立即封存）或审查微内核插件清单与子进程沙箱权限 |
+| **托管守护服务与连通自检** | `prismquant service status` / `channel-doctor` | 查看/停止 `pquant up` 托管服务，并逐域名比对直连与代理可达性 |
 
 ### 每日定时采集期权链（替代原定时脚本）
 
@@ -86,7 +95,7 @@ prismquant health
 
 ## 五、交互式 CLI 操作台（`prismquant console`）常用内置指令
 
-进入 `prismquant console` 后可直接键入以下命令（支持 Tab 自动补全与 `en / zh-CN / zh-TW` 三语切换）：
+进入 `prismquant console` 后可直接键入以下命令（支持 Tab 自动补全与 **8 语种实时切换**：`zh-CN / zh-TW / en / ja / ko / de / fr / es`）：
 
 - `commands` / `manual`：在终端内直接查看完整命令速查手册
 - `live-manual`：在终端内查阅《PrismQuant 实盘交易手册》核心铁律与风险清单
@@ -94,6 +103,7 @@ prismquant health
 - `status` / `doctor` / `watch`：查看实时状态、执行 `$0` 体检或打开全屏 Live TUI 仪表盘
 - `partition [us_equity|crypto_omni|prediction]`：在美股、加密永续、预测市场三大域之间切换
 - `perp scan|paper|audit` & `predict scan|bet`：直接操作加密永续引擎与预测市场
+- `strategy template|import|list`：导出标准 `.py` 策略模板、执行 6 门禁 AST 沙箱导入安检并查看策略目录
 - `live arm` / `live disarm`：开启（须先确认已读实盘交易手册 + MFA）或关闭实盘模式
 - `kill` / `resume`：应急急停与强认证恢复
 
@@ -107,28 +117,31 @@ prismquant health
 2. **双 UI 设计风格零刷新切换（Dual UI Style Switcher）**：
    - 在 **设置 → 常规与外观** 中可一键零刷新切换 **Android 16 Material You（M3 Expressive）**（默认）与 **Classic Aurora Glass（经典极光毛玻璃）**，选择自动通过 `localStorage` 跨标签页持久化。
 3. **可选本地管理员账户与登录锁屏（Optional Local Admin Auth）**：
-   - 本机 `localhost` 默认**免登录零摩擦直进**；如需防止他人操作本机终端，可在引导向导或设置中一键开启管理员账户锁屏（`/api/auth/{status,setup,login,logout}`，加盐 `hashlib.scrypt` + `HttpOnly; SameSite=Strict` 会话 Cookie + 连续 5 次错误锁定 60 秒），并支持点击顶栏锁屏按钮随时锁定会话。
+   - 本机 `localhost` 默认**免登录零摩擦直进**；如需防止他人操作本机终端，可在引导向导或设置中一键开启管理员账户锁屏（`/api/auth/{status,setup,login,logout}`，加盐 `hashlib.scrypt` + `HttpOnly; SameSite=Strict` 会话 Cookie + 连续 5 次错误锁定 60 秒），并支持点击顶栏锁屏按钮随时锁定会话。开启管理员认证后，`/evidence` 证伪账本页面亦同步受鉴权保护（未认证访问返回 `401`）。
 4. **独立交易终端增强（Independent Trading Terminal）**：
+   - **TradingView 液态玻璃 K 线主舞台**：行情图表采用 TradingView Lightweight Charts 液态玻璃主舞台（`GET /api/terminal/klines`），支持多周期无缝切换与高频盘口叠加。
    - **会话级一键极速实盘下单（1-Click Fast Live Order）**：实盘通道提供可选开关（须通过行内二次确认方可开启，仅限当前浏览器会话有效）；开启后跳过重复的二步确认弹窗，但**全部 4 道后端硬风控门禁与单笔金额上限仍然严格强制执行**，且每笔极速实盘委托在审计日志中显式标注 `fast_order: true`。
    - **Schwab 23H 盘前/盘后/夜盘实时报价**：`TradingTerminalService` 在美股扩展时段优先合并 Schwab `extended` 实时盘口，保障夜盘 NBBO、时间戳与尾根 1m K 线持续实时刷新。
-5. **6 层风控指挥中心（3×2 全对称布局）**：
+5. **6 层风控指挥中心（3×2 全对称布局 & 杠杆硬天花板）**：
    - 全部 3 个范围（**全市场 All Markets**、**美股现货 US Equities**、**加密合约 Crypto Perps**）均渲染完整的 **3×2 六层网格**（美股域含 **US 23H Extended-Hours Guard**，加密域含 **Crypto Vol, Carry & Regime Gate**），下方衔接全宽无空白缝隙的持仓敞口矩阵与实时拦截审计流。
-6. **设置 → 策略库 CTA 策略指南与研究台加速**：
-   - 内置 **保守防御 / 均衡全天候 / 积极动量** 三套 CTA 预设及可视化参数控件：`cta_profile`、`cta_lookback_days`、`cta_target_vol_pct`、`cta_rebalance_bars`、`cta_turnover_buffer`、`cta_corr_cluster_damping`。
-   - 研究台配备 **2×6 12-KPI 遥测带**、**自定义起止日期范围** 与加速版两阶段快速回测（Stage A vs Stage B）。
+   - **加密永续全局杠杆硬上限 `<= 30x`**：全局杠杆严格封顶 `30x`（原 `40x` 档位已永久移除），固定杠杆设定 `>= 5x` 时强制弹出高杠杆风险确认弹窗。
+6. **5 大核心策略 + 自定义 `.py` 6 门禁 AST 沙箱工作台与研究台增强**：
+   - 策略目录聚焦 **5 大核心内置策略**（`pure_math_cta`、`broad_quant_50`、`intraday_pulse`、`core_index`、`alpha_stock_swing`），9 个学术/未验证基线收纳于可折叠抽屉（`prismflow_ast_rmt` 已正式退役）。内置 **保守防御 / 均衡全天候 / 积极动量** 三套 CTA 预设及可视化参数控件：`cta_profile`、`cta_lookback_days`、`cta_target_vol_pct`、`cta_rebalance_bars`、`cta_turnover_buffer`、`cta_corr_cluster_damping`。
+   - **自定义 `.py` 6 门禁 AST 沙箱插件**：支持上传/粘贴/目录热加载 `.py` 策略，配备毛玻璃 `0% -> 100%` 实时审计弹窗与只读源码检查器，通过后以 `paper_only` 准入并受 6 层硬风控保护。
+   - 研究台配备 **2×6 12-KPI 遥测带**、**自定义 22px 液态玻璃日期选择器**、**阻尼弹簧 LLM 调度抽屉** 与加速版两阶段快速回测（Stage A vs Stage B）。
 
 ---
 
-## 七、本地 AI Agent 与 10 客户端 STDIO MCP 集成
+## 七、本地 AI Agent 与 13 客户端 STDIO MCP 集成
 
-PrismQuant 内置标准 STDIO MCP Server，支持一键为全部 **11 大本地 AI 客户端**（`claude-code`、`cursor`、`opencode`、`antigravity`、`codex`、`pi`、`deepseek-harness`、`workbuddy`、`qoder`、`kimi-code`、`zcode`）导出 MCP 配置文件与通用 `SKILL.md`（详见 [`docs/AGENT_INTEGRATION_ZH.md`](AGENT_INTEGRATION_ZH.md)）：
+PrismQuant 内置标准 STDIO MCP Server，支持一键为全部 **13 大本地 AI 客户端**（`antigravity`、`claude-code`、`cursor`、`codex`、`opencode`、`openclaw`、`hermes`、`pi`、`deepseek-harness`、`zcode`、`workbuddy`、`qoder`、`kimi-code`）导出 MCP 配置文件与通用 `SKILL.md`（详见 [`docs/AGENT_INTEGRATION_ZH.md`](AGENT_INTEGRATION_ZH.md)）：
 
 | 功能 | 标准 CLI 命令 | 说明 |
 | :--- | :--- | :--- |
 | **启动只读 STDIO MCP Server（默认）** | `prismquant mcp` | 默认 Tier-0 严格只读，零实盘发单权限 |
 | **启动含模拟盘调参的 MCP Server** | `prismquant mcp --allow-paper-write` | 解锁 Tier-1 非实盘参数热调与插件启停（实盘仍仅限提案或急停） |
-| **一键导出全部 11 客户端配置 + `SKILL.md`** | `prismquant agent init --client all` | 输出至 `.prismquant/agents/`（含 WorkBuddy / 阿里 Qoder / Kimi Code / Z Code Agents 等 11 家） |
-| **导出单个指定客户端配置** | `prismquant agent init --client workbuddy` | `--client` 可选 `claude-code`、`cursor`、`opencode`、`antigravity`、`codex`、`pi`、`deepseek-harness`、`workbuddy`、`qoder`、`kimi-code` |
+| **一键导出全部 13 客户端配置 + `SKILL.md`** | `prismquant agent init --client all` | 输出至 `.prismquant/agents/`（含 Antigravity / Claude Code / Cursor / Codex / OpenCode / OpenClaw / Hermes / Pi / DeepSeek Harness / ZCode / WorkBuddy / Qoder / Kimi Code 全部 13 家） |
+| **导出单个指定客户端配置** | `prismquant agent init --client workbuddy` | `--client` 可选全部 13 端：`antigravity`、`claude-code`、`cursor`、`codex`、`opencode`、`openclaw`、`hermes`、`pi`、`deepseek-harness`、`zcode`、`workbuddy`、`qoder`、`kimi-code` |
 
 ---
 

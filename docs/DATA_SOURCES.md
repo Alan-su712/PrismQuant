@@ -12,9 +12,9 @@ PrismQuant is engineered so that researchers can run Lumen OS, multi-timeframe c
 
 Three core engineering invariants govern every data feed:
 
-1. **Strict Causal Alignment (Zero Look-Ahead)**: Historical derivatives fields (Funding Rate, Open Interest), macro indicators (`^VIX`, `^TNX`), and SEC filings are strictly forward-filled from timestamps `<= bar_t`. Future timestamps never overwrite past bars.
-2. **Read-Only MTM Isolation**: Real-time 1-second mark-to-market feeds (`CryptoRealtimeFeed` and `TradFiRealtimeFeed`) compute valuation snapshots strictly in read-only memory and never contend for trading engine ledger locks.
-3. **Graceful Geo-Resilient Fallback**: When regional HTTP `451` blocks or missing broker keys occur, charting and warehouse sync automatically fail over along verified read-only fallback chains (configurable via `kline_fallback_enabled = True`).
+1. **Platform-First Official Provenance & Mixed-Source Purging**: When official broker or primary exchange credentials/endpoints are available, PrismQuant strictly prioritizes native official feeds—US 4 brokers (`Schwab` / `IBKR` / `Alpaca` / `Tradier`) first for both intraday and daily bars (Yahoo Finance strictly as fallback, automatically purging stale `yahoo_*` rows), and primary Crypto exchanges (`Binance fapi` / `Bybit V5` / `OKX V5`) first (automatically purging stale `binance_vision_rich` rows) to prevent mixed-source drift.
+2. **Strict Causal Alignment (Zero Look-Ahead)**: Historical derivatives fields (Funding Rate, Open Interest), macro indicators (`^VIX`, `^TNX`), and SEC filings are strictly forward-filled from timestamps `<= bar_t`. Future timestamps never overwrite past bars.
+3. **Read-Only MTM Isolation & Geo-Resilient Fallback**: Real-time 1-second mark-to-market feeds (`CryptoRealtimeFeed` and `TradFiRealtimeFeed`) compute valuation snapshots strictly in read-only memory and never contend for trading engine ledger locks. When regional HTTP `451` blocks or missing broker keys occur, charting, `omni_scanner` (automatic TLS-hardened failover from Binance HTTP `451` to OKX), and warehouse sync automatically fail over along verified read-only fallback chains (`kline_fallback_enabled = True`).
 
 ---
 
@@ -54,10 +54,10 @@ Three core engineering invariants govern every data feed:
 
 ### 2.3 Zero-Key Fallback: Yahoo Finance + BVC Microstructure Approximation
 
-When no TradFi broker key is configured (or when `tradfi_kline_source = "yahoo"` / fallback triggers):
+When no TradFi broker key is configured (or when `tradfi_kline_source = "yahoo"` / fallback triggers—while any configured `Schwab` / `IBKR` / `Alpaca` / `Tradier` official intraday & daily feed takes priority and auto-purges stale `yahoo_*` slices):
 
 - **Dual-Host Fault Tolerance**: Rotates across `query1.finance.yahoo.com` and `query2.finance.yahoo.com` (`/v8/finance/chart/{symbol}`).
-- **Extended-Hours Coverage**: Automatically passes `includePrePost=true` for intraday bars (`1m`, `5m`, `15m`, `1h`) whenever `us_session_mode != "regular"`. `TradFiRealtimeFeed` polls symbols in rolling batches of 16 (`public_us_live`) so large watchlists (48–200 symbols) never starve.
+- **Extended-Hours Coverage & `30m`/`4h` Support**: Automatically passes `includePrePost=true` for intraday bars (`1m`, `5m`, `15m`, `30m`, `1h`) whenever `us_session_mode != "regular"`, and deterministically resamples Yahoo `60m` bars into **`4h`** TradFi candles. `TradFiRealtimeFeed` polls symbols in rolling batches of 16 (`public_us_live`) so large watchlists (48–200 symbols) never starve.
 - **Lumen OS BVC / CLV Order-Flow Enrichment (`data_warehouse.py`)**: Because free equity OHLCV feeds omit raw trade aggressor flags, PrismQuant's warehouse applies causal **Lopez de Prado Bulk Volume Classification (BVC)** over high-frequency sub-bars (rolling 20-bar causal volatility scale, Normal CDF buy-probability split clamped to `[0.06, 0.94]`, plus CLV fallback where needed) to populate `tbv`, `tbqv`, and `taker_ls_ratio`, while causally aligning `^VIX` and `^TNX` macro series.
 
 ### 2.4 Commercial & Custom TradFi K-Line Sources (`tradfi_kline_source`)
@@ -66,7 +66,7 @@ When no TradFi broker key is configured (or when `tradfi_kline_source = "yahoo"`
 
 `auto` | `schwab` | `ibkr` | `alpaca` | `tradier` | `yahoo` | `twelvedata` | `polygon` | `custom`
 
-- Supported TradFi intervals: `1m`, `5m`, `15m`, `1h`, `1d`, `1w`, `1mo`.
+- Supported TradFi intervals: `1m`, `5m`, `15m`, **`30m`**, `1h`, **`4h`** (including Yahoo `60m -> 4h` resampling), `1d`, `1w`, `1mo`.
 - For `twelvedata`, `polygon`, or authenticated `custom` endpoints, store your API key in the encrypted secret store under `kline_tradfi_api_key` or export `PRISMQUANT_TRADFI_KLINE_KEY`.
 
 ### 2.5 Alternative Public Data: SEC EDGAR (Zero-Key, Fair Access Compliant)
@@ -81,9 +81,10 @@ When no TradFi broker key is configured (or when `tradfi_kline_source = "yahoo"`
 
 ## 3. Cryptocurrency Spot & Perpetual Feeds (24/7)
 
-### 3.1 Binance Vision Geo-Resilient Public Mirror (`data-api.binance.vision`)
+### 3.1 Primary Exchanges First & Geo-Resilient Mirrors (`Binance fapi` / `Bybit V5` / `OKX V5` / `data-api.binance.vision`)
 
-- Official Binance global read-only market data mirror (`https://data-api.binance.vision/api/v3/klines` and `/api/v3/aggTrades`), designed to bypass HTTP `451` regional restrictions on `fapi.binance.com` / `api.binance.com`.
+- **Primary Exchanges First (v0.31.5)**: Warehouse sync prioritizes primary perpetual exchanges (`Binance fapi`, `Bybit V5`, `OKX V5`) whenever reachable and automatically purges legacy `binance_vision_rich` mixed-source rows upon switching back to primary official feeds.
+- **Geo-Resilient Failover**: When regional HTTP `451` restrictions block `fapi.binance.com` / `api.binance.com`, `omni_scanner` automatically fails over to **OKX** over a TLS-hardened path, while public charting and read-only fallback can leverage Binance's global mirror (`https://data-api.binance.vision/api/v3/klines` and `/api/v3/aggTrades`).
 - Returns full **12-field rich order-flow candles** (`t`, `o`, `h`, `l`, `c`, `v`, quote volume `qv`, trade count `n`, taker buy base volume `tbv`, taker buy quote volume `tbqv`) and tick-level `aggTrades` (with true `is_buyer_maker` aggressor flags for Lumen OS Footprint & Value Area Migration).
 - **Boundary**: `data-api.binance.vision` is **strictly read-only public market data**; it never handles order execution or private account streams.
 
@@ -113,8 +114,8 @@ Every point is strictly causally forward-filled (`funding_ts <= bar_t`, `oi_ts <
 
 `auto` | `binance_futures` | `binance_vision` | `bybit` | `okx` | `bitget` | `gateio` | `kucoin` | `hyperliquid` | `custom`
 
-- Supported crypto intervals: `1m`, `5m`, `15m`, `1h`, `4h`, `1d`, `1w`, `1mo`.
-- In `auto` mode, if the primary venue futures adapter fails (e.g., HTTP `451`), `kline_service.py` automatically falls back to `data-api.binance.vision`; for TradFi-mapped crypto perpetual symbols (such as `XAUUSDT` -> `GC=F`, `XAGUSDT` -> `SI=F`, or tokenized stock tickers), it further falls back to Yahoo Finance (`tradfi_perp_mirror`).
+- Supported crypto intervals: `1m`, `5m`, `15m`, **`30m`**, `1h`, `4h`, `1d`, `1w`, `1mo`.
+- In `auto` mode, if the primary venue futures adapter fails (e.g., HTTP `451`), `kline_service.py` automatically falls back to `data-api.binance.vision` (and `omni_scanner` fails over to OKX via TLS-hardened fallback); for TradFi-mapped crypto perpetual symbols (such as `XAUUSDT` -> `GC=F`, `XAGUSDT` -> `SI=F`, or tokenized stock tickers), it further falls back to Yahoo Finance (`tradfi_perp_mirror`).
 - Custom crypto K-line API keys use secret key `kline_crypto_api_key` or environment variable `PRISMQUANT_CRYPTO_KLINE_KEY`.
 
 ---
@@ -132,9 +133,9 @@ All 11 configured venues in `VENUE_PRESETS` (`quant_system/runtime_config.py` an
 | 5 | `binance` | Crypto Spot & USDT-M Perp | `https://api.binance.com` (`fapi` / `data-api.binance.vision`) | Yes | `BINANCE_API_KEY`, `BINANCE_API_SECRET` | **Tier A — Live-Hardened** (adversarially tested + remote API withdrawal-scope audit + server-side stops) |
 | 6 | `bybit` | Crypto Spot & Linear Perp | `https://api.bybit.com` | Yes | `BYBIT_API_KEY`, `BYBIT_API_SECRET` (or OAuth) | **Tier A — Live-Hardened** (adversarially tested + remote API withdrawal-scope audit + server-side stops) |
 | 7 | `okx` | Crypto Spot & USDT-SWAP | `https://www.okx.com` | Yes | `OKX_API_KEY`, `OKX_API_SECRET`, `OKX_API_PASSPHRASE` | **Tier A — Live-Hardened** (adversarially tested + remote API withdrawal-scope audit + server-side stops) |
-| 8 | `bitget` | Crypto Spot & USDT-M Perp | `https://api.bitget.com` | Yes | `BITGET_API_KEY`, `BITGET_API_SECRET`, `BITGET_API_PASSPHRASE` | **Tier C — Paper / Quotes Only (Live Blocked)** (remote withdrawal-scope audit unavailable, so live unlock stays locked by default) |
-| 9 | `gateio` | Crypto Spot & USDT Perp | `https://api.gateio.ws` | Yes | `GATEIO_API_KEY`, `GATEIO_API_SECRET` (v4) | **Tier C — Paper / Quotes Only (Live Disabled)** (exchange-side stop orders not yet wired) |
-| 10 | `kucoin` | Crypto Spot & Futures | `https://api.kucoin.com` | Yes | `KUCOIN_API_KEY`, `KUCOIN_API_SECRET`, `KUCOIN_API_PASSPHRASE` | **Tier C — Paper / Quotes Only (Live Disabled)** (exchange-side stop orders not yet wired) |
+| 8 | `bitget` | Crypto Spot & USDT-M Perp | `https://api.bitget.com` | Yes | `BITGET_API_KEY`, `BITGET_API_SECRET`, `BITGET_API_PASSPHRASE` | **Tier C — Paper / Quotes Only (Live Blocked)** (v0.31.5 adds native `client_order_id`, `reduce_position()` & isolated margin, but remote withdrawal-scope audit is unavailable so live unlock stays locked by default) |
+| 9 | `gateio` | Crypto Spot & USDT Perp | `https://api.gateio.ws` | Yes | `GATEIO_API_KEY`, `GATEIO_API_SECRET` (v4) | **Tier C — Paper / Quotes Only (Live Disabled)** (v0.31.5 adds native `client_order_id` & open-order/kill cancel parity; exchange-side stop orders not yet wired) |
+| 10 | `kucoin` | Crypto Spot & Futures | `https://api.kucoin.com` | Yes | `KUCOIN_API_KEY`, `KUCOIN_API_SECRET`, `KUCOIN_API_PASSPHRASE` | **Tier C — Paper / Quotes Only (Live Disabled)** (v0.31.5 adds native `client_order_id` & open-order/kill cancel parity; exchange-side stop orders not yet wired) |
 | 11 | `hyperliquid` | On-Chain Perp DEX | `https://api.hyperliquid.xyz` | Yes | Optional `HYPERLIQUID_WALLET_ADDRESS`, `HYPERLIQUID_PRIVATE_KEY` | **Tier D — Read-Only & Paper** (geo-block-free DEX quotes/account inspection; live execution not armed) |
 
 > **Remember**: All live order execution across every venue is **disabled by default** (`execution_mode = "paper"`). Test any venue with `$0` zero-order read-only probing via `pquant health` or **Settings -> Test Connection**.
@@ -207,10 +208,10 @@ Set `tradfi_kline_source = "custom"` or `crypto_kline_source = "custom"` along w
 
 ### 6.4 One-Click DuckDB Rich Data Warehouse Sync (`pquant data`)
 
-Lumen OS and Pure-Math CTA backtests read from a local **DuckDB rich data warehouse** (`quant_system/research_os/data_warehouse.py`):
+Lumen OS and Pure-Math CTA backtests read from a local **DuckDB rich data warehouse** (`quant_system/research_os/data_warehouse.py`), which in `v0.31.5` maintains `rich_bars`, `warehouse_sync_log`, and **`corporate_actions`** tables alongside an automatic **mixed-source purger** (purging stale `yahoo_*` rows on official broker sync and stale `binance_vision_rich` rows on primary exchange sync; see [`DATA_SPECIFICATION.md`](DATA_SPECIFICATION.md)):
 
 ```bash
-# Sync real public market bars (Crypto: Binance Vision + Bybit/OKX Funding & OI; TradFi: Schwab/Yahoo + BVC + VIX/TNX)
+# Sync real public market bars (Crypto: primary Binance fapi / Bybit V5 / OKX V5 + Funding & OI; TradFi: official broker first, Yahoo fallback + BVC + VIX/TNX)
 pquant data sync --market crypto --interval 15m --limit 1000
 pquant data sync --market tradfi --interval 15m --limit 1000
 pquant data sync --market all --interval 15m --limit 1500

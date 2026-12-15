@@ -86,7 +86,7 @@ pquant service stop
   - **双 UI 设计风格零刷新切换**：在 **设置 → 常规与外观** 中可零刷新切换 **Android 16 Material You（M3 Expressive）**（默认）与 **Classic Aurora Glass（经典极光毛玻璃）**，通过 `localStorage` 跨标签页持久化；同时支持浅/深色主题与 8 语种（简体中文 / 繁體中文 / English / 日本語 / 한국어 / Deutsch / Français / Español）零刷新切换。
   - **多标签页渠道隔离与独立交易终端**：可同时打开 `http://127.0.0.1:8770/?venue=schwab`（美股，内置 **Schwab 23H 盘前/盘后/夜盘扩展时段实时报价合并**，确保夜盘 NBBO、时间戳与尾根 1m K 线实时刷新）与 `http://127.0.0.1:8770/?venue=binance`（加密），互不串态。实盘通道另提供会话级 **一键极速实盘下单（1-Click Fast Live Order）** 可选开关（行内确认开启，跳过重复二步弹窗，但 4 道后端硬风控与单笔上限恒定生效，审计日志标注 `fast_order: true`）。
 - **交互式 0/35 证伪账本**：`http://127.0.0.1:8770/evidence`
-  - 零外部 CDN 依赖，直观展示全部 35 项预登记学术假设（`0/35` 通过）、7,977 次历史试验与 Bailey–Lopez de Prado DSR 统计衰减曲线。
+  - 零外部 CDN 依赖，直观展示全部 35 项预登记学术假设（`0/35` 通过）、7,977 次历史试验与 Bailey–Lopez de Prado DSR 统计衰减曲线。当启用可选本地管理员登录锁时，`/evidence` 同样受管理员鉴权保护（未认证返回 HTTP `401`）。
 
 ---
 
@@ -156,7 +156,7 @@ pquant data sync --market crypto --interval 15m --limit 3000
 | 层级 | 防线名称 | 核心守护范围 |
 | :---: | --- | --- |
 | **L1** | **事前硬风控闸门** | Fail-Closed 发单前校验（`quant_system/risk/gate.py`）：盘中硬止损、单日停机熔断、最大买卖点差（`bps`）、报价新鲜度上限（`s`）、胖手指限价偏离、美股 5x23 扩展时段护栏，以及嘉信 Schwab 7 天 OAuth 令牌过期预警 |
-| **L2** | **加密合约 7 道保命锁** | 动态/受控杠杆上限、强平/止损缓冲比（`>= 2.2x`）、极端 8h 资金费率锁、合约单日回撤锁与永续沙盒实时状态 |
+| **L2** | **加密合约 7 道保命锁** | 动态/受控杠杆上限（全局杠杆硬天花板 `<= 30x`；固定杠杆 `>= 5x` 触发高风险二次确认弹窗）、强平/止损缓冲比（`>= 2.2x`）、极端 8h 资金费率锁、合约单日回撤锁与永续沙盒实时状态 |
 | **L3** | **波动率与体制守门** | 监测 VIX 期限结构倒挂（Backwardation）并自动应用仓位缩放乘数（`size_multiplier`） |
 | **L4** | **实盘雷达与生存纪律** | 只读实盘持仓集中度雷达、0–100 生存容错评分、有效分散度 `Effective N` 与融资借款监测（零下单写路径） |
 | **L5** | **AI 新闻风险红绿灯** | 绿灯放行 / 黄灯减半 / 红灯禁买，并设 AI 预算上限。**硬原则：AI 红灯仅拦截新开仓，永不阻断保护性卖出止损。** |
@@ -164,11 +164,14 @@ pquant data sync --market crypto --interval 15m --limit 3000
 
 ---
 
-## 5. 常用命令行速查
+## 5. 常用命令行速查（共 `42` 个顶层 CLI 命令）
+
+执行 `pquant --help` 可查看全部 **42** 个顶层 CLI 命令（`pquant` 与 `prismquant` 等效）。高频常用命令如下：
 
 ```bash
 # 查看当前系统、模拟盘与金库状态摘要
 pquant status
+pquant vault status
 
 # 启动开发者交互式定量终端（支持 8 语种与新手引导模式）
 pquant console
@@ -178,6 +181,18 @@ pquant console -c "status"
 # 紧急停机开关与鉴权恢复
 pquant kill
 pquant resume
+
+# EDFS 事件驱动漏斗证伪调度器（status / tick / reset）
+pquant scheduler status
+
+# 加密永续 Alpha-X、预测市场与生存纪律工具
+pquant perp scan
+pquant predict scan
+pquant survival status
+
+# 纸交易浸泡证据与实盘上线门禁检查
+pquant soak status
+pquant go-live check
 
 # 生成或导出 0/35 证伪账本（JSON / 独立 HTML / 矢量 SVG 卡片）
 pquant evidence --json
@@ -189,11 +204,13 @@ python examples/quickstart_demo.py
 # 基于本地演示或真实数据仓运行纯数学 CTA 只读回测
 pquant backtest --mode cta --market crypto --interval 15m --limit 1000 --fast
 
-# 一键导出全部 11 大本地 AI Agent 客户端的 STDIO MCP 配置与通用 SKILL.md
-# （claude-code / cursor / opencode / antigravity / codex / pi / deepseek-harness / workbuddy / qoder / kimi-code）
+# 一键导出全部 13 大本地 AI Agent 客户端的 STDIO MCP 配置与通用 SKILL.md
+# （antigravity / claude-code / cursor / codex / opencode / openclaw / hermes /
+#  pi / deepseek-harness / zcode / workbuddy / qoder / kimi-code）
 pquant agent init --client all
 
-# 逐域名自检直连/代理连通性
+# 插件目录检查与逐域名直连/代理连通性自检
+pquant plugin list
 pquant channel-doctor
 ```
 
@@ -246,11 +263,11 @@ $env:PRISMQUANT_PROXY_RULES = "api.schwabapi.com=direct;*.binance.com=proxy;*.ya
 
 ---
 
-## 自定义 / 第三方 `.py` 策略插件接入（`v0.31.5`）
+## 5 大核心策略 + 自定义 `.py` 6 门禁 AST 沙箱插件工作台（`v0.31.5`）
 
-无需借助 AI Agent MCP，即可直接导入你自己的或现成的第三方 Python 策略文件：
+PrismQuant 当前内置 **5 大核心策略**（`pure_math_cta`、`broad_quant_50`、`intraday_pulse`、`core_index`、`alpha_stock_swing`），其余 9 项学术/未验证基线收纳于可折叠抽屉（`prismflow_ast_rmt` 已退役）；同时无需借助 AI Agent MCP，即可直接导入你自己的或第三方 `.py` 策略插件：
 
-1. **Web 控制台**：打开 **设置 → 策略库与标的池 → 自定义 / 第三方策略接入 (`.py` 插件)**，可一键 **下载标准模板（`custom_vol_momentum_demo.py`）**、**上传 `.py` 文件**、**在线粘贴代码导入**，或直接把 `.py` 拖入本机 `runtime/user_strategies/` 目录后点「重新扫描目录」热加载。
+1. **Web 控制台**：打开 **设置 → 策略库与标的池 → 自定义 / 第三方策略接入 (`.py` 插件)**，可一键 **下载标准模板（`custom_vol_momentum_demo.py`）**、**上传 `.py` 文件**、**在线粘贴代码导入**、通过内置 **只读源码检查器** 审阅已导入代码，或直接把 `.py` 拖入本机 `runtime/user_strategies/` 目录后点「重新扫描目录」热加载。
 2. **CLI 操作台**：
    ```bash
    pquant console --lang zh-CN
@@ -259,4 +276,4 @@ $env:PRISMQUANT_PROXY_RULES = "api.schwabapi.com=direct;*.binance.com=proxy;*.ya
    strategy import ./my_strategy.py
    strategy list
    ```
-3. **强制 AST 双重安检**：导入前自动拦截危险系统/网络/文件 I/O 调用（`os`、`subprocess`、`socket`、`requests`、`eval`、`exec`、`open` 等）以及 `.shift(-k)` / `.bfill()` 等未来函数；通过后默认模拟盘准入，并全程受六层硬风控兜底。
+3. **强制 6 门禁 AST 沙箱安检**：每个导入文件都会经过 6 道静态安全与因果校验（配备毛玻璃 `0% -> 100%` 实时进度审计弹窗），自动拦截危险系统/网络/文件 I/O 调用（`os`、`subprocess`、`socket`、`requests`、`eval`、`exec`、`open` 等）以及 `.shift(-k)` / `.bfill()` 等未来函数；通过后默认 `paper_only` 模拟盘准入，并全程受六层硬风控兜底。

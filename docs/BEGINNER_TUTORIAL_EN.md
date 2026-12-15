@@ -1,7 +1,7 @@
-# PrismQuant · Lumen OS 1.5 Beginner's Guide
+# PrismQuant `v0.31.5` · Lumen OS 1.5 Beginner's Guide
 
-> **Welcome to PrismQuant (powered by Lumen OS 1.5)**: A local-first, open-source quantitative research and trading operating system running entirely on your own machine—supporting **US Equities (Charles Schwab / IBKR)**, **24/7 Crypto Perpetual Futures (Binance / Bybit / OKX)**, and **Polymarket Prediction Markets**.  
-> Every venue starts safely locked in **Paper Mode** (zero real funds touched). Both the Web Dashboard and CLI support **instant 8-language switching** (ZH-CN, ZH-TW, EN, JA, KO, DE, FR, ES) and run 100% locally with `$0` LLM API cost required.
+> **Welcome to PrismQuant `v0.31.5` (PyPI `prismquant-os`, powered by Lumen OS 1.5)**: A local-first, open-source quantitative research and trading operating system running entirely on your own machine—supporting **US Equities (Charles Schwab / IBKR)**, **24/7 Crypto Perpetual Futures (Binance / Bybit / OKX)**, and **Polymarket Prediction Markets**.  
+> Every venue starts safely locked in **Paper Mode** (zero real funds touched). Both the Web Dashboard (default Android 16 Material You M3 Expressive, switchable zero-reload to Classic Aurora Glass) and CLI support **instant 8-language switching** (ZH-CN, ZH-TW, EN, JA, KO, DE, FR, ES) and run 100% locally with `$0` LLM API cost required.
 
 ---
 
@@ -11,7 +11,15 @@
 - **Python 3.11 or 3.12** (check `Add python.exe to PATH` on Windows)
 - **Git** (optional, for cloning/updating source)
 
-### 2. Create Virtual Environment & Install
+### 2. Install via PyPI or Editable Source Environment
+
+Option A (PyPI quick install):
+```powershell
+pip install prismquant-os
+pquant --version   # Expected: pquant 0.31.5
+```
+
+Option B (editable source install):
 ```powershell
 cd <path-to-PrismQuant>
 python -m venv .venv
@@ -46,17 +54,17 @@ Open isolated workspaces side by side in separate browser tabs without cross-tal
 
 ### 3. Tour of the Floating Top Bar (Lumen OS 1.5)
 - **Left Brand & Heartbeat**: `PrismQuant · Lumen OS` live sync indicator and clock.
-- **Center 5 Workspaces**:
-  1. **Markets & Trade**: Equity telemetry, cross-symbol guarded interactive K-line chart, positions/fills, and engine controls;
-  2. **Quant & Risk**: Strategy catalog, risk gates, cross-venue funding arbitrage radar, and Autonomous Mission Control;
-  3. **Research Lab (Lumen OS 1.5)**: Five quantitative research labs (Overview / Features / Factor Lab / Regime HMM / Strategy 80-20 OOS);
-  4. **Trading Terminal**: Standalone 3-column manual terminal (K-line + Order Ticket + L2/L1 Order Book & Trades);
+- **Center Workspaces & Standalone Risk Command Center**:
+  1. **Markets & Trade**: Equity telemetry, TradingView Lightweight Charts liquid-glass K-line stage, positions/fills, and engine controls;
+  2. **Risk Center (`3×2` 6-Layer Defense)**: Full-symmetry L1–L6 Risk Command Center across All Markets / US Equities / Crypto Perps (with global perpetual leverage hard ceiling `<= 30x` and mandatory risk modal at `>= 5x`), Exposure Matrix, and live Interception Audit Stream;
+  3. **Research OS (Lumen OS 1.5)**: 6-step quantitative research workbench (Overview / Features / Factor Lab / Fast Backtest / Regime HMM / CTA), custom 22px liquid-glass date picker, and damped-spring LLM Dispatcher drawer;
+  4. **Trading Terminal**: Standalone 3-column manual terminal (K-line `GET /api/terminal/klines` + Order Ticket + L2/L1 Order Book & Trades, with opt-in session-scoped 1-Click Fast Live Order);
   5. **Prediction**: Polymarket live markets, Net Edge calibration, and Brier Score ledger.
 - **Right Utility Cluster**:
   - **Vault Pill**: Shows `PrismVault` state (Uninitialized / Sealed / Unsealed);
-  - **Theme Toggle**: Pearl-white animated aurora ↔ Deep-aurora dark theme;
+  - **Theme Toggle & Optional Local Admin Lock**: Pearl-white ↔ Deep-aurora dark theme; when optional local admin auth is enabled, `/evidence` is also protected (returns HTTP `401` when unauthenticated);
   - **KILL / Resume**: Red `KILL` triggers millisecond emergency freeze & paper fallback;
-  - **Settings (Gear Icon)**: Manage 8-language UI, venues, AI gateways, risk gates, PrismVault, manuals, and the flagship **About System** pane;
+  - **Settings (Gear Icon)**: Manage 8-language UI, M3 Expressive / Aurora Glass style switch, 5 Core Strategies + Custom `.py` 6-gate AST sandbox plugins (9 academic/unvalidated baselines in collapsible drawer; `prismflow_ast_rmt` retired), venues, AI gateways, risk gates, PrismVault, manuals, and the flagship **About System** pane;
   - **Notification Bell**: True frosted-glass Notification Center with category filters (`All / Trade / Risk / System`) and Do-Not-Disturb toggle.
 
 ---
@@ -66,7 +74,7 @@ Open isolated workspaces side by side in separate browser tabs without cross-tal
 ### A. US Equities (Charles Schwab / IBKR)
 1. **Select Venue**: Open **Settings → Venues & Guides** and select **Charles Schwab** or **IBKR**;
 2. **Schwab 7-Day OAuth**: Enter App Key / Secret → open login URL → paste back the redirected `https://127.0.0.1/?code=...` URL (or run `pquant connect` and verify via `pquant smoke`);
-3. **Default Pure-Math CTA**: Runs `pure_math_cta` out of the box (Ledoit-Wolf + QP + Volatility Targeting, zero hard local-LLM dependency; defensive `SHY` leg exempt from single-stock 2% cap). Switch to `broad_quant_50` or `intraday_pulse` anytime in **Strategies & Universe**.
+3. **Default Pure-Math CTA & 5 Core Strategies**: Runs `pure_math_cta` out of the box (Ledoit-Wolf + QP + Volatility Targeting, zero hard local-LLM dependency; defensive `SHY` leg exempt from single-stock 2% cap). Switch among the **5 Core Built-in Strategies** (`pure_math_cta`, `broad_quant_50`, `intraday_pulse`, `core_index`, `alpha_stock_swing`) anytime in **Settings → Strategies & Universe**, or import custom `.py` plugins through the **6-Gate AST Sandbox Studio** (frosted-glass `0% -> 100%` audit modal + read-only source inspector).
 
 ### B. 24/7 Crypto Perpetuals (Binance / Bybit / OKX)
 1. **Zero-Key Paper Trading**: Runs 24/7 without API keys using geo-resilient `binance.vision` K-lines + Bybit V5 / OKX V5 real Funding Rate & Open Interest failover;
@@ -93,7 +101,7 @@ Open isolated workspaces side by side in separate browser tabs without cross-tal
    - **CLI Console**: Run `pquant console --lang en` (supports `zh-CN/zh-TW/en/ja/ko/de/fr/es`), or type `lang ja` / `lang de` live inside the REPL.
 2. **Optional Read-Only AI Co-Pilot (`$0` Ready)**:
    - Core CTA & execution are 100% local math—no AI key is needed to trade or backtest;
-   - Optionally connect local **Ollama ($0)** or **DeepSeek / OpenAI / Gemini / OpenRouter** under **Settings → AI Models**, or run `pquant agent init --client all` to wire Claude Code, Cursor, Codex, and 4 more AI coding agents via native STDIO MCP.
+   - Optionally connect local **Ollama ($0)** or **DeepSeek / OpenAI / Gemini / OpenRouter** under **Settings → AI Models**, or run `pquant agent init --client all` to wire all **13 local AI clients** (`antigravity`, `claude-code`, `cursor`, `codex`, `opencode`, `openclaw`, `hermes`, `pi`, `deepseek-harness`, `zcode`, `workbuddy`, `qoder`, `kimi-code`) via native STDIO MCP.
 
 ---
 
@@ -110,7 +118,7 @@ Skip Vault setup while exploring Paper Mode. Before moving to live capital:
 ## Step 6: Frequently Asked Questions (FAQ)
 
 - **Q1: `pquant up` is not recognized in PowerShell?**  
-  Run `.\.venv\Scripts\python.exe -m pip install --no-deps -e .`, add `.venv\Scripts` to your user `Path`, and reopen PowerShell—or call `.\.venv\Scripts\prismquant.exe up --all-markets` directly.
+  Run `.\.venv\Scripts\python.exe -m pip install --no-deps -e .`, add `.venv\Scripts` to your user `Path`, and reopen PowerShell—or call `.\.venv\Scripts\python.exe -m prismquant up --all-markets` directly.
 - **Q2: How do I auto-start the dashboard & dual-market engines on Windows login?**  
   Register the `PrismQuant-AutoStart` scheduled task pointing to `scripts\autostart_up.ps1` (copy-paste template in `docs/commands/COMMANDS_EN.txt`, Section 1.3).
 - **Q3: Why does the engine stay flat instead of trading every few minutes?**  

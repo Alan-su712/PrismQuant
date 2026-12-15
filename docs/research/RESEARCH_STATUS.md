@@ -1,5 +1,16 @@
 # 研究状态
 
+> **`v0.31.5` 当前研究状态说明（2026-12-16）**：
+> - **历史预登记证伪账本完全不可篡改**：下方 2026-11-10 至 2026-11-22 的 H1–H35 完整登记与拒收记录保持原貌，结论仍为 **0/35 通过**（`trial_counter.txt = 7974`，`2025+` `holdout/` 严格封存），无任何夸大或事后修饰。
+> - **`v0.31.5` 新增科研引擎与安全隔离**：
+>   - **EDFS（Event-Driven Falsification Scheduler）**：采用追加式防篡改试验账本 `edfs_trials.csv`（`pquant scheduler status|tick|reset`），并在评估层强制实施**进程级永久 Air-Gap + Windows AppContainer / POSIX 隔离沙箱**（阻断子线程越界与 DuckDB 外部文件读取）；
+>   - **前沿研究内核**：新增 **GP-2013**（Garleanu–Pedersen 2013 精确闭式动态再平衡）与 **Man AHL 2015**（钟形趋势响应）数学内核，并配合 Dual-Loop 自主 LLM 科研调度；
+>   - **策略目录收敛与沙箱**：线上策略目录收敛为 **5 大核心内置策略**（`pure_math_cta`、`broad_quant_50`、`intraday_pulse`、`core_index`、`alpha_stock_swing`）+ **自定义 `.py` 6 门禁 AST 沙箱插件**（9 项学术/未验证基线收于折叠抽屉，`prismflow_ast_rmt` 已正式退役）。
+
+---
+
+## 历史预登记研究日志（H1–H35，0/35 通过，完整留痕）
+
 日期：2026-11-10。
 
 V47 未通过，结论仍是不进入模拟盘。ETF 趋势过滤未通过。当前没有一个已通过登记和自查的策略。

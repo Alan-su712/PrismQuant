@@ -2,7 +2,7 @@
 
 > **English** · [简体中文](ARCHITECTURE_ZH.md)
 >
-> **PrismQuant v0.31.5 · Lumen OS 1.5 · Dual-Domain Physical Isolation · Custom `.py` Strategy Plugins (AST Sandbox) · 6-Layer Risk Command Center · Zero-Bypass 3D Prism Auth · 10-Client Local MCP**
+> **PrismQuant v0.31.5 · Lumen OS 1.5 · Dual-Domain Physical Isolation · EDFS AppContainer/POSIX Air-Gap Sandbox · GP-2013 & Man AHL 2015 Kernels · Custom `.py` 6-Gate AST Plugins · 6-Layer Risk Command Center · Zero-Bypass 3D Prism Auth · 13-Client Local MCP**
 
 ---
 
@@ -11,11 +11,12 @@
 **PrismQuant (`v0.31.5`, powered by Lumen OS 1.5)** is a **local-first**, **evidence-first** quantitative research and execution operating system built around **Dual-Domain Physical Isolation**. It strictly decouples **Traditional Finance (TradFi: US equities, ETFs, OPRA options, SEC alternative data)**, **Cryptocurrency Derivatives (Crypto: 24/7 spot & USD-M perpetuals)**, and **Prediction Markets (Polymarket Route A)** across data ingestion, ledger state, math kernels, and fail-closed risk gates.
 
 At the product layer, **Lumen OS 1.5** provides the unified research and control plane:
-- **Six-step Research Workbench** backed by a local DuckDB L2/L3 rich data warehouse, Point-in-Time (PIT) anti-lookahead guards, a 2×6 12-KPI hero diagnostic matrix, a 4-dimensional causal AST factor lab, a strictly causal 4-state HMM filter, a custom-date accelerated two-stage Fast Backtest (`Stage A vs Stage B` with Reality Gap friction waterfall), and a Shadow-Paper-to-Live Candidate queue;
-- **Pure-Math CTA × Alpha-X v3 & Open Custom `.py` Strategy Plugins**: Deterministic portfolio construction (Volatility Targeting, cross-asset correlation cluster damping, turnover buffer) plus native support for user/third-party `.py` strategy plugins (`quant_system/strategy/custom_loader.py`) guarded by mandatory AST security & anti-lookahead audits;
-- **Standalone 3×2 6-Layer Risk Command Center** (`risk_overview.py`, `risk_center.js`) and **Independent Multi-Venue Trading Terminal** (Schwab 23H extended-hours quote merging + session-scoped 1-click fast live order behind 4 hard backend gates);
-- **Evidence & Falsification Ledger** (`/evidence` & `pquant evidence`), exposing all 35 pre-registered hypotheses (`0/35` survived), 7,977 logged research trials, Deflated Sharpe Ratio (DSR) decay, and pinned Ed25519 signing keys;
-- **Android 16 Material You + Classic Dual UI Styles**, **8-language zero-reload Web UI & Lumen OS CLI**, **zero-bypass local admin auth (`scrypt` + anti-tamper seal `AUTH_TAMPER_LOCKED` + 60fps 3D optical prism portal + 5-step onboarding)**, **PrismVault** zero-trust local credential vault, isolated subprocess plugin sandbox (M2), and a native STDIO **MCP Server** supporting **10 local AI coding clients** (strictly read-only by default; LLMs never touch live order routing).
+- **Six-step Research Workbench** backed by platform-first official data sources (US 4 brokers: Schwab / IBKR / Alpaca / Tradier + Crypto primary exchanges, with Yahoo / `binance.vision` strictly as fallback and Binance HTTP 451 auto-failover to OKX), a local DuckDB L2/L3 rich data warehouse, Point-in-Time (PIT) anti-lookahead guards, a 2×6 12-KPI hero diagnostic matrix, a 4-dimensional causal AST factor lab, a strictly causal 4-state HMM filter, a custom-date accelerated two-stage Fast Backtest (`Stage A vs Stage B` with Reality Gap friction waterfall), and a Shadow-Paper-to-Live Candidate queue;
+- **Top-Journal Math Kernels, 5 Core Strategies & Custom `.py` 6-Gate AST Plugins**: Deterministic portfolio construction powered by **Gârleanu & Pedersen (2013)** exact closed-form dynamic rebalancing ($w_{\text{aim}} = 1/(1+\phi a)$) and **Man AHL (2015)** bell-curve anti-overheat response, organized into **5 Core Strategies + Custom `.py` Plugins** (`quant_system/strategy/custom_loader.py`, retiring legacy `prismflow_ast_rmt`) guarded by a mandatory 6-gate AST security & anti-lookahead sandbox;
+- **EDFS Air-Gap & Cross-Platform Isolated Subprocess Sandbox (`quant_system/research_os/edfs/`)**: Event-Driven Falsification Scheduler protected by a process-wide unremovable `permanent_ctx` air-gap guard (blocking child-thread bypass) and OS-level Windows AppContainer + Job Object / POSIX isolated process-group execution (`edfs/sandbox.py`, strict zero-pickle JSON IPC, 69 EDFS tests);
+- **Standalone 3×2 6-Layer Risk Command Center** (`risk_overview.py`, `risk_center.js`), **Independent Multi-Venue Trading Terminal** (Schwab 23H extended-hours quote merging + unified `LiveBroker` ledger + session-scoped 1-click fast live order behind 4 hard backend gates), and hard global leverage ceiling **`<= 30x`** (TradFi perps `<= 10x` / off-hours `<= 3x`, `>= 5x` 8-language risk modal);
+- **Evidence & Falsification Ledger** (`/evidence` protected by local admin `401` auth when enabled & `pquant evidence`), exposing all 35 pre-registered hypotheses (`0/35` survived), 7,977 logged research trials, Deflated Sharpe Ratio (DSR) decay, and pinned Ed25519 signing keys;
+- **Android 16 Material You + Classic Dual UI Styles**, **8-language zero-reload Web UI (1,124 DOM i18n keys) & 42-subcommand Lumen OS CLI**, **zero-bypass local admin auth (`scrypt` + anti-tamper seal `AUTH_TAMPER_LOCKED` + 60fps 3D optical prism portal + 5-step onboarding)**, **PrismVault** zero-trust local credential vault, isolated subprocess plugin sandbox (M2), and a native STDIO **MCP Server** supporting **13 local AI coding clients** (strictly read-only by default; LLMs never touch live order routing).
 
 ---
 
@@ -31,27 +32,27 @@ flowchart TB
         VAULT["Cross-Platform Secret Vault & PrismVault<br/>Windows DPAPI (AQS1) · POSIX AES-256-GCM (PQS2 / PQV2)<br/>(secrets_store.py, security/sovereign_vault.py)"]
     end
 
-    subgraph RESEARCH["Lumen OS Quantitative Research & Gate Core (quant_system/research_os/)"]
-        RO_PIPE["DuckDB Warehouse · 33 Microstructure Features<br/>4D Factor Lab · Stage A/B Sim · Causal 4-State HMM"]
-        RO_STAT["Anti-Overfitting & Ledger<br/>overfit_metrics.py (DSR & Plateau)<br/>0/35 Evidence Ledger (evidence_ledger.py)"]
-        RO_AI["Read-Only AI Gateway (quant_system/llm/)<br/>News Risk Traffic-Light (Green/Yellow/Red)"]
+    subgraph RESEARCH["Lumen OS Quantitative Research, EDFS & Gate Core (quant_system/research_os/)"]
+        RO_PIPE["DuckDB Warehouse · GP-2013 & Man AHL 2015 Kernels<br/>4D Factor Lab · Stage A/B Sim · Strictly Causal 4-State HMM"]
+        RO_STAT["EDFS Air-Gap Sandbox (permanent_ctx + AppContainer/POSIX)<br/>overfit_metrics.py (Freq-Invariant DSR & Newey-West HAC)<br/>0/35 Evidence Ledger (evidence_ledger.py)"]
+        RO_AI["Read-Only AI Gateway & Monotonic Lock (quant_system/llm/)<br/>News Risk Traffic-Light (Green/Yellow/Red)"]
     end
 
     subgraph DOMAINS["Dual-Domain Physical Isolation & Execution Engines"]
         direction LR
         subgraph TRADFI["Domain 1: TradFi (US Equities / Options / SEC)"]
-            T_KERN["Pure-Math CTA × TradFi Strategy Engine<br/>quant_system/research_os/cta_engine.py<br/>quant_system/strategy/ (intraday_pulse · registry · dynamic_universe)"]
-            T_DATA["Research & PIT Layer:<br/>quant_system/data/pit_guard.py (<=2024-12-31)<br/>quant_system/backtest/ · options/ · altdata/"]
-            T_RISK["TradFi Gate & Live Lock:<br/>quant_system/risk/gate.py (check_order)<br/>check_live_gate (90d/60td, <=$100, 1.0x)"]
+            T_KERN["Pure-Math CTA × 5 Core Strategies + Custom .py 6-Gate AST<br/>quant_system/research_os/cta_engine.py · gp_rebalancer.py<br/>quant_system/strategy/ (custom_loader · registry · dynamic_universe)"]
+            T_DATA["Platform-First Data & PIT Layer:<br/>4 US Brokers First (Yahoo Fallback) · data/pit_guard.py (<=2024-12-31)<br/>quant_system/backtest/ · options/ · altdata/"]
+            T_RISK["TradFi Gate & LiveBroker Safety:<br/>risk/gate.py · LiveBroker fsync WAL & _mutation_seq<br/>check_live_gate (90d/60td, <=$100, 1.0x) · <=1s Kill Monitor"]
             T_VENUE["Venues: Charles Schwab OAuth · IBKR · Alpaca · Tradier"]
             T_DATA --> T_KERN --> T_RISK --> T_VENUE
         end
 
         subgraph CRYPTO["Domain 2: Crypto (7x24 Spot / USD-M Perps)"]
             C_KERN["Alpha-X Microstructure & Queue Core (quant_system/prism_core/alpha_x/)<br/>crypto_runner.py (Local VPIN/Hawkes Shield) · regime_router.py<br/>queue_sim.py: QueueAwarePerpSimulator & Tiered MMR<br/>pure_math_cta_crypto.py · live_reconcile.py"]
-            C_CORE["Realtime & Unified Perps (quant_system/prism_core/ & venues/perps/)<br/>RFC 6455 TLS WS (ws_stream.py) · OmniExchangeAdapter<br/>ConvexityExecutionFSM · FuturesPaperBroker"]
-            C_RISK["7-Lock Perpetual Risk Guard:<br/>FuturesRiskGuard (futures_risk_guard.py)<br/>ISOLATED · 3x/10x Sandbox (Opt-in <=125x) · STOP_MARKET · 2.2x Liq Buffer"]
-            C_VENUE["Venues: Binance · Bybit V5 · OKX V5 · Perp Registry"]
+            C_CORE["Realtime & 7 Unified Perp Adapters (prism_core/ & venues/perps/)<br/>RFC 6455 TLS WS (ws_stream.py) · OmniExchangeAdapter (451->OKX)<br/>ConvexityExecutionFSM · FuturesPaperBroker"]
+            C_RISK["7-Lock Perpetual Risk Guard:<br/>FuturesRiskGuard (futures_risk_guard.py)<br/>ISOLATED · 3x Rec / <=10x TradFi / <=30x Hard Global Cap · STOP_MARKET · 2.2x Liq Buffer"]
+            C_VENUE["Venues: Binance · Bybit V5 · OKX V5 · Bitget · GateIO · KuCoin · Hyperliquid"]
             C_CORE --> C_KERN --> C_RISK --> C_VENUE
         end
     end
@@ -66,12 +67,12 @@ flowchart TB
     CLI --> DOMAINS
     DASH --> DOMAINS
     VAULT --> DOMAINS
-    MATH --> T_KERN
-    MATH --> C_CORE
+    RESEARCH --> T_KERN
+    RESEARCH --> C_CORE
     TRADFI --> RT_T
     CRYPTO --> RT_C
-    KS -.->|"Fail-Closed Circuit Breaker"| T_RISK
-    KS -.->|"Fail-Closed Circuit Breaker"| C_RISK
+    KS -.->|"Fail-Closed Circuit Breaker (Entry Cancel, Preserve reduceOnly/SELL)"| T_RISK
+    KS -.->|"Fail-Closed Circuit Breaker (Entry Cancel, Preserve reduceOnly/SELL)"| C_RISK
 ```
 
 ### 2.2 ASCII Dual-Track Isolation Blueprint
@@ -88,27 +89,27 @@ flowchart TB
 +---------------------------------------------------+   +---------------------------------------------------+
 |          DOMAIN A: TradFi (US Equities/Opt)       |   |          DOMAIN B: Crypto (7x24 Spot/Perps)       |
 |---------------------------------------------------|   |---------------------------------------------------|
-| Engine: Pure-Math CTA & Research OS (research_os/)  |   | Kernel: PrismPulse-Crypto (prism_core/pulse_kernel|
-|  - DuckDB Rich Microstructure & Broker-First Feed   |   |  - ContKukanovStoikovOFI + RollingVPINTracker     |
-|  - Causal PitGate(lag>=1) & EDFS Funnel Scheduler   |   |  - HawkesCascadeEstimator + ReflexShield          |
-|  - Cross-Sectional + Time-Series CTA + Shrunk QP    |   |  - QueueAwarePerpSimulator (Queue Position Fill)  |
-|  - HMM Regime Guard + Hard Stop & Vol-Target Cap    |   |  - PrismPulseOrchestrator (Alpha-X / Carry Budget)|
-|  - Custom .py AST Sandbox Plugins (6-Gate Audit)    |   |  - Zero-Dep Pure-Python RFC 6455 TLS 1s WebSocket |
-|  - Backed by research/pit_factors/ & options/       |   |  - ConvexityExecutionFSM + FuturesPaperBroker     |
+| Engine: Pure-Math CTA & Research OS (research_os/)  |   | Kernel: PrismPulse-Crypto (prism_core/alpha_x/)   |
+|  - DuckDB Rich Microstructure & 4-Broker-First Feed |   |  - Local VPIN / Hawkes ReflexShield & OFI         |
+|  - Causal PitGate(lag>=1) & EDFS Air-Gap Sandbox    |   |  - Exchange-First Feed (Binance 451 -> OKX)       |
+|  - GP-2013 Dynamic Rebalancer + Man AHL 2015 Bell   |   |  - QueueAwarePerpSimulator (Queue Position Fill)  |
+|  - Strictly Causal HMM + MTM Drift & Solvency Guard |   |  - Deterministic client_order_id + Baseline Delta |
+|  - 5 Core Strategies + Custom .py 6-Gate AST Studio |   |  - Zero-Dep Pure-Python RFC 6455 TLS 1s WebSocket |
+|  - Backed by research/ & options/ & altdata/        |   |  - ConvexityExecutionFSM + FuturesPaperBroker     |
 |---------------------------------------------------|   |---------------------------------------------------|
-| Risk Guard: quant_system/risk/gate.py             |   | Risk Guard: FuturesRiskGuard (7 Hard Locks)       |
-| Live Gate : 90d/60td + <=$100 + Interactive Phrase|   |  ISOLATED | 3x/10x-125x | STOP_MARKET | 2.2x Liq  |
-| Venues    : Schwab | IBKR | Alpaca | Tradier      |   | Venues    : Binance | Bybit V5 | OKX V5           |
+| Risk Guard: risk/gate.py + LiveBroker fsync WAL   |   | Risk Guard: FuturesRiskGuard (7 Hard Locks)       |
+| Live Gate : 90d/60td + <=$100 + <=1s Kill Monitor |   |  ISOLATED | 3x Rec / <=30x Hard Cap | STOP_MARKET |
+| Venues    : Schwab | IBKR | Alpaca | Tradier      |   | Venues    : Binance | Bybit | OKX + 4 Alt Perps   |
 | Storage   : .runtime/quant_system/tradfi/<venue>/ |   | Storage   : .runtime/quant_system/crypto/<venue>/ |
 +---------------------------------------------------+   +---------------------------------------------------+
           ^                                                                               ^
           +---------------------------------------+---------------------------------------+
                                                   |
 +---------------------------------------------------------------------------------------------------+
-|                      Lumen OS Research Workbench & Overfit Metrics (research_os/)                              |
-|  [Research OS] DuckDB Rich Warehouse · 33 Microstructure Features · 4D Factor Lab · Two-Stage Sim    |
-|                Causal 4-State HMM · Pure-Math CTA · Shadow Bridge · DSR & Plateau (overfit_metrics) |
-|  [Overlays]    Pure-Math RMT Drift, Local OPRA GEX & SEC 8-K, Cascade Guard (lab_risk_overlay.py)    |
+|                  Lumen OS Research Workbench, EDFS Sandbox & Overfit Metrics (research_os/)       |
+|  [Research OS] DuckDB Rich Warehouse · GP-2013 & Man AHL 2015 · 4D Factor Lab · Two-Stage Sim     |
+|                Causal 4-State HMM · EDFS AppContainer/POSIX Zero-Pickle Sandbox · DSR / HAC       |
+|  [Overlays]    Pure-Math RMT Drift, Local OPRA GEX & SEC 8-K, Cascade Guard (lab_risk_overlay.py) |
 +---------------------------------------------------------------------------------------------------+
 ```
 
@@ -116,25 +117,28 @@ flowchart TB
 
 ## 3. Deep-Dive: Core Research, Execution & Queue Simulation Pillars
 
-### 3.1 Pure-Math CTA, PIT Guards & Overfit Metrics (`quant_system/research_os/` & `data/pit_guard.py`)
+### 3.1 Top-Journal Math Kernels, PIT Guards & Overfit Metrics (`quant_system/research_os/` & `data/pit_guard.py`)
 
 1. **Strictly Causal Point-in-Time Guardrails (`quant_system/data/pit_guard.py`)**:
-   - Physically locks historical DuckDB/Parquet/CSV loaders at `<= 2024-12-31` and blocks any access under sealed `holdout/`, throwing `OutOfRange` fail-closed.
-2. **80% IS / 20% OOS Split & Causal 4-State HMM (`research_os/hmm_regime.py`)**:
-   - Hard-splits 80% in-sample / 20% out-of-sample data with forward-only causal HMM filtering $P(S_t \mid X_{1:t})$ (zero Viterbi backward leakage).
-3. **Deflated Sharpe Ratio & Parameter Plateau (`research_os/overfit_metrics.py`)**:
-   - Penalizes multi-trial testing bias (`compute_deflated_sharpe_ratio`) and measures neighborhood robustness across `[-20%, ..., +20%]` parameter slices (`score_parameter_plateau`).
+   - Physically locks historical DuckDB/Parquet/CSV loaders at `<= 2024-12-31` (normalizing `datetime`/`pd.Timestamp` before date comparisons, with cache invalidation on file/glob changes) and blocks any access under sealed `holdout/`, throwing `OutOfRange` fail-closed.
+   - Research syncs route **platform-first** to configured US brokers (**Schwab / IBKR / Alpaca / Tradier**) or primary crypto exchanges (**Binance / Bybit / OKX**), using Yahoo Finance or `binance.vision` strictly as fallback and automatically purging stale mixed-source rows.
+2. **Gârleanu & Pedersen (2013) & Man AHL (2015) Closed-Form Kernels (`gp_rebalancer.py`, `cross_sectional.py`, `cta_engine.py`)**:
+   - Implements exact closed-form dynamic optimal rebalancing ($w_{\text{aim}} = 1/(1+\phi a)$) with numerically stable Riccati solving across $\kappa \in [0, 10^{308}]$, strict 80% IS-only AR(1) decay estimation, equal-exposure `gp_comparison` parity benchmarks, and live `step_gp_weights` recursion wired directly into `latest_live_allocation`.
+   - Pairs dynamic rebalancing with the non-monotonic **Man AHL (2015)** bell-curve response $u(z) = z e^{-z^2/4}/0.89$ peaking at $|z|=\sqrt{2}$ to actively de-risk overheated blow-off regimes.
+3. **80% IS / 20% OOS Split, Strictly Causal 4-State HMM & Institutional Math Hardening (`hmm_regime.py`, `overfit_metrics.py`, `two_stage_sim.py`)**:
+   - Hard-splits 80% in-sample / 20% out-of-sample data with forward-only causal HMM filtering $P(S_t \mid X_{1:t})$ (zero Viterbi backward leakage; anchor selection strictly restricted to `[:oos_split]` with provenance verification).
+   - Hardened across 6 institutional red-team rounds: frequency-invariant Deflated Sharpe Ratio (`sigma_sr_d = sr_std_ann / sqrt(eff_ppy)`), Bartlett-kernel **Newey-West HAC** standard errors (exposing `is_t_valid`/`oos_t_valid`), parameter plateau scoring (`[-20%, ..., +20%]`), mark-to-market drifted weight turnover accounting, terminal/forced-liquidation fee modeling, and bankruptcy halt guards preventing `1e-6` equity-floor leverage explosions.
 
-### 3.2 Alpha-X Microstructure & Queue-Aware Execution (`quant_system/prism_core/`)
+### 3.2 Alpha-X Microstructure, Queue Simulation & 7-Venue Live Parity (`quant_system/prism_core/` & `venues/perps/`)
 
 1. **Queue-Position-Aware Simulator (`alpha_x/queue_sim.py`)**:
    - Tracks `queue_ahead_usd` per `RestingMakerOrder`; passive fills only occur after aggressive volume crosses `limit_price` and drains queue ahead, applying explicit `adverse_selection_bps` penalties alongside tiered isolated liquidation pricing (`compute_tiered_isolated_liq_price`). *(Honest boundary: documented in [`docs/EXECUTION_REALISM.md`](docs/EXECUTION_REALISM.md) and [`docs/CLAIMS.md`](docs/CLAIMS.md); CTA backtests are not yet wired to tick-level queue fills.)*
 2. **Pure-Math Microstructure Reflex Shield (`alpha_x/crypto_runner.py`)**:
    - Computes rolling VPIN toxicity bucket imbalance, Hawkes cascade intensity, and spread widening safety offsets in-process (`_LocalPulseShield`), automatically widening Maker limit offsets during toxic flow or wide spreads.
-3. **Zero-Dependency RFC 6455 TLS WebSocket (`realtime/ws_stream.py`) & Unified Perps (`venues/perps/`)**:
-   - Pure Python stdlib (`socket` + `ssl` + `struct`) framing, Ping/Pong keepalive, and server clock calibration across Binance / Bybit V5 / OKX V5 adapters unified under `quant_system/venues/perps/`.
-4. **Alpha-X v3 Multi-Horizon Convexity Execution (`prism_core/alpha_x/`)**:
-   - Default `low_friction_mtf_1h_v3_derivs` (`1h/4h/1d` soft multi-horizon synthesis, geo-resilient `binance.vision` + Bybit/OKX real Funding & OI failover, 12h rebalance throttling, Maker `0.02%` entry pricing, server ATR hard stops, and `+1.80R` post-breakeven winner pyramiding).
+3. **Zero-Dependency RFC 6455 TLS WebSocket (`realtime/ws_stream.py`) & 7 Unified Perp Adapters (`venues/perps/`)**:
+   - Pure Python stdlib (`socket` + `ssl` + `struct`) framing, Ping/Pong keepalive, and server clock calibration across 7 unified perpetual adapters (**Binance, Bybit V5, OKX V5, Bitget, GateIO, KuCoin, Hyperliquid**) under `quant_system/venues/perps/`, with hardened TLS + automatic OKX fallback on Binance HTTP 451 geo-blocks (`omni_scanner.py`).
+4. **Live Execution Safety Parity (`alpha_x/crypto_runner.py`, `execution_fsm.py`, `live_reconcile.py`)**:
+   - Real `KILL_SWITCH` open-entry cancellation across all 7 perp venues while strictly preserving `reduceOnly` protective stops; deterministic `client_order_id` write-ahead intents + timeout order verification (`NOT_FOUND` is never treated as terminal proof); Binance pre-entry position baseline-delta rollback capping; OKX `ct_val` contract-to-base-coin conversion; fail-closed state lock timeouts; and isolated degraded live cycles that never pollute paper ledgers.
 
 ---
 
@@ -176,13 +180,15 @@ All runtime state is isolated under `.runtime/quant_system/` (excluded by `.giti
 3. **Web Live Dual-Confirmation (`POST /api/execution-mode`)**:
    - Enforces inactive `KILL_SWITCH`, TOTP step-up MFA (when vault is enabled), explicit risk acknowledgment + manual confirmation phrase (`CONFIRM LIVE`), verified exchange API credentials, `audit_exchange_api_permissions()` withdrawal-scope check, and clamped capital ceilings.
 
-### 5.3 Spot Gate & 7-Lock Perpetual Risk Guard
+### 5.3 Spot Gate, `LiveBroker` Safety & 7-Lock Perpetual Risk Guard
 
-- **Spot / Equities Fail-Closed Gate (`quant_system/risk/gate.py::check_order`)**: Checks `KILL_SWITCH`, market session rules, conflicting open orders, quote freshness & spread limits, dirty-price divergence (only on `BUY` — protective `SELL` exits are never blocked by stale last prints or LLM red flags), daily order/loss limits, max positions, and limit-price deviation.
+- **Spot / Equities Fail-Closed Gate & `LiveBroker` Hardening (`quant_system/risk/gate.py`, `broker/live_broker.py`, `engine/runner.py`)**:
+  - Checks `KILL_SWITCH` (re-verified at the final pre-submit layer), market session rules, conflicting open orders, quote freshness & spread limits, dirty-price divergence (only on `BUY` — protective `SELL` exits are never blocked by stale last prints, LLM red flags, or `BUY`-induced symbol blocks), daily order/loss limits, max positions, and limit-price deviation.
+  - Persists `fsync` write-ahead order intents (`PREPARED`/`SUBMITTING`/`UNKNOWN`) with native `client_order_id` propagation across Alpaca, IBKR, Tradier, Bitget, GateIO, and KuCoin (local write-ahead + reconciliation for Schwab), protects `LiveBroker.sync()` with monotonic `_mutation_seq` and `_inflight_intent_ids` concurrency guards, settles strictly on `confirmed_filled` quantity, and runs an independent `<= 1s` kill-monitor thread with post-clean backoff to cancel open `BUY` entries without triggering HTTP 429 storms.
 - **USD-M Perpetual 7-Lock Guard (`quant_system/crypto_derivs/futures_risk_guard.py::FuturesRiskGuard`)**:
   1. **Lock 0 — Global Halt & Daily Drawdown**: Rejects if `KILL_SWITCH` is active, equity `<= $5`, or intraday drawdown `>= 5.0%`.
   2. **Lock 1 — Isolated Margin (`ISOLATED`)**: Defaults to isolated margin and flags non-isolated account modes explicitly.
-  3. **Lock 2 — Tiered Leverage Ceiling**: Recommended `3x`, default sandbox cap `10x` (`<= 3x` on off-hours TradFi perps); higher exchange-compliant leverage (`<= 125x`) requires explicit opt-in and remains bounded by Lock 4.
+  3. **Lock 2 — Hard Global Leverage Ceiling (`<= 30x`)**: Recommended `3x`, TradFi perps capped at `<= 10x` (`<= 3x` off-hours); **hard global leverage ceiling strictly `<= 30x`** enforced across both `evaluate_entry` and `CryptoLiveGate.check` (any leverage `> 30x` is permanently blocked even under `allow_high_leverage_sandbox=True`), paired with a mandatory 8-language liquidation-risk confirmation modal for fixed leverage `>= 5x` and Lock 4 auto-deleverage.
   4. **Lock 3 — Mandatory Server Hard Stop (`STOP_MARKET`)**: Blocks naked entries lacking a valid stop loss (`>= 0.35%` distance).
   5. **Lock 4 — Liquidation Buffer Auto-Deleverage (`>= 2.2x`)**: Iteratively reduces effective leverage until `liquidation_distance / stop_distance >= 2.2` or rejects.
   6. **Lock 5 — Extreme Funding Bleed Breaker**: Blocks crowded directional entries when 8h funding exceeds `±0.15%`.
@@ -213,34 +219,34 @@ Built under `quant_system/security/`:
 
 ## 7. Clean Modular Engineering & Zero-Build Frontend Architecture
 
-Enforced in CI via AST structural contracts (`scripts/check_module_contracts.py` — 0 layer-inversion violations) and read-only frontend audits (`scripts/frontend_audit.py`):
+Enforced in CI via AST structural contracts (`scripts/check_module_contracts.py` — **216** governed modules across **25** subpackages + **15** root modules, **725** module-level edges, **0** violations), read-only frontend audits (`scripts/frontend_audit.py`), and **942** automated offline tests across **142** test files (`371` Python files, `169,101` lines repo-wide):
 
 1. **Unified Crypto Protocol Primitive (`quant_system/venues/crypto_protocol.py`)**: Consolidates HMAC-SHA256 signing, process-level clock-drift calibration, and idempotent `GET` failover (strictly prohibiting blind cross-node replay on `POST`/`DELETE`) across Binance, Bybit V5, and OKX V5.
 2. **Domain Settings Service & CLI Subpackage (`settings_service.py`, `quant_system/cli/`)**: Keeps configuration snapshots, URL validation, and redacted persistence strictly independent of CLI/Web UI layers.
 3. **Modular Dashboard & Zero-Build Offline Frontend (`quant_system/dashboard/`)**:
-   - Backend split cleanly across `server.py`, `auth.py`, `status_builder.py`, `risk_overview.py`, `routes_security.py`, `routes_trading_settings.py`, `routes_prediction_lab.py`, `routes_research_os.py`, `routes_agent_harness.py`, and `routes_trading_terminal.py`, plus the standalone read-only `/evidence` & `/api/evidence/ledger` endpoints, pre-compressed `gzip` / `ETag` `304`, `?v=<mtime_hash>` cache busting, unified SSE (`/api/stream/events`), and SQLite WAL incremental audit indexing (`engine/event_index.py`).
-   - Frontend uses **zero npm build toolchain and zero third-party CDNs**: semantic `index.html`, dual-style (`Android 16 Material You` + `Classic Aurora Glass`) `styles.css`, 8-language `i18n.js` + `locales/{de,es,fr,ja,ko}.json` (**1,044 DOM i18n keys, 0 undefined**), `kline_chart.js`, `research_os.js`, `trading_terminal.js`, `risk_center.js`, `app_core.js`, `settings_extras.js`, `app_panels.js`, and `onboarding.js` (9 deterministic modules), served through strict `STATIC_ASSET_MAP` whitelisting and `Content-Security-Policy`.
+   - Backend split cleanly across `server.py`, `auth.py`, `status_builder.py`, `risk_overview.py`, `routes_security.py`, `routes_trading_settings.py`, `routes_prediction_lab.py`, `routes_research_os.py`, `routes_agent_harness.py`, and `routes_trading_terminal.py`, plus the standalone `/evidence` & `/api/evidence/ledger` endpoints (protected by local admin `401 ADMIN_AUTH_REQUIRED` auth when admin auth is enabled), pre-compressed `gzip` / `ETag` `304`, `?v=<mtime_hash>` cache busting, unified SSE (`/api/stream/events`), and SQLite WAL incremental audit indexing (`engine/event_index.py`).
+   - Frontend uses **zero npm build toolchain and zero third-party CDNs**: semantic `index.html` (`376 KB` / `4,757` lines), dual-style (`Android 16 Material You` + `Classic Aurora Glass`) `styles.css` (`499 KB` / `20,677` lines), 8-language `i18n.js` + `locales/{de,es,fr,ja,ko}.json` (**1,124 DOM i18n keys, 0 undefined**), `kline_chart.js`, `research_os.js`, `trading_terminal.js`, `risk_center.js`, `app_core.js`, `settings_extras.js`, `app_panels.js`, and `onboarding.js` (**9 deterministic modules totaling `1,712,375 B` / `30,702` lines**), served through strict `STATIC_ASSET_MAP` whitelisting and `Content-Security-Policy`.
 
 ---
 
 ## 8. `v0.12.0` – `v0.31.5` Generational Architecture Upgrades
 
-1. **A+B+C Codebase Slimming & Governance**: Audited and slimmed the legacy 180k-LOC repository by removing dead paths and redundant wrappers, tightening strict layer boundaries to **198 governed Python modules, 649 module-level edges, 0 contract violations** (`scripts/check_module_contracts.py`).
-2. **Open Custom / Third-Party `.py` Strategy Plugin Engine (`quant_system/strategy/custom_loader.py`)**:
-   - Users drop `.py` files into `runtime/user_strategies/`, upload/paste via Settings → Strategies & Universe, or run `strategy import <file.py>` in the CLI (`pquant console`).
-   - **Mandatory AST Dual Audit (Fail-Closed)**: Static AST verification blocks dangerous system/network/IO imports & builtins (`os`, `subprocess`, `socket`, `requests`, `eval`, `exec`, `open`, dunder sandbox escapes) and rejects lookahead patterns (`.shift(-k)`, `.bfill()`, `fillna(method='bfill')`) with line-level diagnostics. Outputs are normalized to `[0, 1]` and default to `paper_only` behind all 6 hard risk layers.
-3. **Zero-Bypass Local Admin Auth & 3D Optical Prism Portal (`dashboard/auth.py`, `onboarding.js`)**:
-   - Optional local login protection (`scrypt` salted hash + `HttpOnly` cookies + 5-attempt lockout) reinforced by `.pq_admin_seal.json` anti-tamper sealing (`AUTH_TAMPER_LOCKED` if `dashboard_auth.json` is deleted on disk).
-   - Recovery supports **Authenticator 6-digit TOTP online password reset** (`POST /api/auth/reset-totp`) or irreversible **Factory Reset** (`POST /api/auth/factory-reset` requiring `RESET-PRISMQUANT`, triggering `KILL` and zeroizing all local secrets/vaults/configs).
-   - Paired with a zero-dependency 60fps pure-Canvas 3D optical glass prism login & 5-step onboarding portal plus the built-in Quant Beginner Handbook (`docs/QUANT_BEGINNER_GUIDE.md`).
-4. **Lumen OS 1.5 — Irregular Dynamic Unfair LLM Scheduling (`EDFS: Event-Driven Falsification Scheduler`)**:
-   - Implemented in `quant_system/research_os/edfs/` + `configs/scheduler_policy.yaml` (`SLEEPING → TRIAGING → FUNNEL_RUNNING → TRIPPED`), strictly disabling static-history idle polling (`allow_idle_polling: false`).
-   - Reverse-biased 4-stage early-stop funnel: `L0` AST/parameter gate & `L1` `1.5×`-fee fast screen run at **0 LLM tokens**; **85% of frontier LLM compute** is concentrated solely on Top 5% survivors for delisted-inclusive PIT recomputation, `2×` slippage shock, cross-market blind testing, and global DSR gating.
-   - Enforces append-only unbiased effective-`N` accounting (`L0=0.0`, `L1+=1.0`, adaptive mutation `1.5×` penalty), 4 hard circuit breakers (`50` daily L1+ cap, `max_mutation_depth=2`, `5M` token cap, `3` consecutive errors), and `2025+` holdout air-gap isolation (`HoldoutAirGapError`).
-5. **Crypto Alpha-X Phase 0–2, Prediction 3-Pillar & Project Razor Performance Layer**:
-   - Crypto Alpha-X adds frozen CTA versioning (`alpha_x_cta_v3_frozen_202612`), per-symbol real funding intervals (`1h/2h/4h/8h`), Paper-vs-Backtest drift audit (`paper_drift_audit.py`), delisted-inclusive PIT archive & split multipliers (`crypto_pit_universe.py`), zero-order Spot-Perp Carry shadow ledger (`carry_shadow_ledger.py`), permanent removal of `40×` leverage (`<=30×` cap + `>=5×` risk confirmation modal), and TradingView Lightweight Charts K-line rendering.
-   - Prediction Markets adopt a 3-pillar mathematical stack: combinatorial/monotonicity arbitrage (`combinatorial_arb.py`), Deribit volatility surface implied probability alignment (`deribit_options_pricer.py`), and CLOB 5-layer live gates with paired Brier statistical significance (`clob_live_executor.py`).
-   - **Project Razor** delivers HTTP/1.1 Keep-Alive, pre-compressed `_load_index_html_cached` (**`1.70 ms` warm HTML, 16.6× speedup**), `immutable` fingerprinted assets, cross-second `/api/status` `304`, `@lru_cache` NYSE holidays, file-mtime journal caches, `document.hidden` tab throttling, hidden-domain DOM pruning, and 0ms/10ms Stale-While-Revalidate crypto pool switching.
-6. **Lumen OS 1.5 Interactive CLI & 13-Client Local MCP Hub**:
-   - `quant_system/cli/` and top-level `pquant` achieve full parity with `perp [scan|alpha-x|drift|carry|pit|audit]`, `predict [scan|arb|deribit|gates|ledger]`, `scheduler [status|tick|reset]`, `survival [status|observe|clear]`, `risk`, `cta`, `strategy`, `agent`, `book`, `fast-backtest`, `auth`, `academy`, and 5-step `wizard`.
-   - Native one-click MCP setup expanded to **13 local LLM clients** (adding **ZCode**, **Hermes**, and **OpenClaw**).
+1. **Structural Slimming, Contract Governance & Test Baseline (`v0.20.0 – v0.31.5`)**:
+   - Enforced strict unidirectional layer contracts across **216 governed Python modules** (**25** subpackages + **15** root modules, **725** module-level edges, **0** violations via `scripts/check_module_contracts.py`) backed by **942** automated offline tests across **142** test files (`371` Python files, `169,101` lines repo-wide).
+   - Zero-bypass local admin authentication (`dashboard/auth.py`: salted `scrypt` + `HttpOnly` cookies + 5-attempt lockout + `.pq_admin_seal.json` `AUTH_TAMPER_LOCKED` anti-tamper seal + TOTP reset / `RESET-PRISMQUANT` factory reset) paired with a 60fps pure-Canvas 3D optical prism portal, 5-step onboarding wizard, and the built-in [`docs/QUANT_BEGINNER_GUIDE.md`](docs/QUANT_BEGINNER_GUIDE.md).
+2. **`v0.30.0` — Lumen OS 1.5 (Razor): EDFS, Crypto Alpha-X Phase 0–2, Prediction 3-Pillar & 13-Client MCP**:
+   - **EDFS (Event-Driven Falsification Scheduler)** (`quant_system/research_os/edfs/` + `configs/scheduler_policy.yaml`): Replaced 24/7 static-history idle polling (`allow_idle_polling: false`) with a 4-state event-driven machine (`SLEEPING → TRIAGING → FUNNEL_RUNNING → TRIPPED`), reverse-biased 4-stage early-stop funnel (`0` LLM tokens on L0/L1; `85%` frontier LLM compute focused on red-team falsification of Top 5% survivors), append-only effective-`N` accounting (`L0=0.0`, `L1+=1.0`, adaptive mutation `1.5×` penalty), 4 hard circuit breakers (`50` daily L1+ cap, `max_mutation_depth=2`, `5M` token cap, `3` consecutive errors), and `2025+` holdout air-gap isolation (`HoldoutAirGapError`).
+   - **Crypto Alpha-X Phase 0–2 & Prediction 3-Pillar**: Frozen CTA versioning (`alpha_x_cta_v3_frozen_202612`), per-symbol real funding intervals (`1h/2h/4h/8h`), Paper-vs-Backtest drift audit (`paper_drift_audit.py`), delisted-inclusive PIT archive & multipliers (`crypto_pit_universe.py`), zero-order Spot-Perp Carry shadow ledger (`carry_shadow_ledger.py`), permanent hard leverage cap `<= 30x` + 8-language `>= 5x` risk modal, TradingView Lightweight Charts K-line rendering, and Prediction 3-Pillar overhaul (`combinatorial_arb.py`, `deribit_options_pricer.py`, `clob_live_executor.py`).
+   - **Project Razor, 42-Subcommand CLI & 13-Client MCP Hub**: HTTP/1.1 Keep-Alive, pre-compressed `_load_index_html_cached` (`1.70 ms` warm HTML, `16.6×` speedup), `immutable` fingerprinted assets, cross-second `/api/status` `304`, hidden-domain DOM pruning, 0ms/10ms Stale-While-Revalidate crypto pool switching, full **42**-subcommand CLI parity (`perp`, `predict`, `scheduler`, `survival`, etc.), and native one-click MCP setup across **13 local AI clients** (`antigravity`, `claude-code`, `cursor`, `codex`, `opencode`, `openclaw`, `hermes`, `pi`, `deepseek-harness`, `zcode`, `workbuddy`, `qoder`, `kimi-code`).
+3. **`v0.30.1` — Platform-First Official Data & Custom `.py` 6-Gate AST Strategy Studio**:
+   - Upgraded US Research OS, Footprint, and K-line feeds to route to configured **US 4 brokers (Schwab / IBKR / Alpaca / Tradier)** first and Crypto feeds to primary exchanges first (Yahoo / `binance.vision` strictly fallback, auto-purging mixed-source DuckDB rows).
+   - Organized the catalog into **5 Core Strategies + Custom `.py` Plugins** (retiring legacy `prismflow_ast_rmt` with automatic migration to `pure_math_cta`) and upgraded `quant_system/strategy/custom_loader.py` into a structured **6-gate AST sandbox** (`size_syntax`, `import_whitelist`, `sandbox_escape`, `anti_lookahead`, `entry_contract`, `sandbox_load`) with frosted-glass live progress verdicts and read-only source inspection (`GET /api/strategies/custom/source`).
+4. **`v0.30.2` — Institutional Quant Math & Data Integrity Hardening**:
+   - Replaced fixed per-rebalance fees with actual turnover-proportional cost (`Σ|w_t - w_{t-1}| × fee_one_way`) and Gross/Net dual reporting; locked factor direction and Stage 2 rankings strictly to 80% IS; aligned US equity annualization to `252 × 6.5h` regular sessions; added Bartlett-kernel Newey-West HAC standard errors, unified DSR + paired champion comparison, monotonic LLM governance lock (`final_grade = min(rule_grade, llm_raw_grade)`), `CRYPTO_BROAD_36_UNIVERSE` (`Core 12 → Unseen 24` blind test), and DuckDB `corporate_actions` + mixed-source auto-purging.
+5. **`v0.31.0` — Top-Journal Closed-Form Math Kernels & Dual-Loop Autonomous LLM Research**:
+   - Shipped **Gârleanu & Pedersen (2013)** closed-form dynamic optimal rebalancing (`gp_rebalancer.py`, `rebalance_mode="gp_dynamic"`) and **Man AHL (2015)** bell-curve anti-overheat response (`trend_response_mode="man_ahl_bell"`).
+   - Connected the dual autonomous LLM research loops: **Loop ①** Stage 4 live LLM AST factor generation behind a 48-bar sandbox probe (`propose_llm_factor_blueprints`), and **Loop ②** Stage 7 → next-round Stage 6 directed experiments under uniform DSR accounting (`sanitize_llm_experiment_directive`), paired with `evaluate_live_alpha_decay()` shadow-paper demotion and a custom frosted-glass date picker.
+6. **`v0.31.5` — Institutional Red-Team Live Safety, Cross-Platform EDFS Sandbox & 6-Round Quant Math Hardening**:
+   - **Live Execution Safety Parity**: Real `KILL_SWITCH` open-entry cancellation preserving `reduceOnly` across all 7 crypto perp adapters; deterministic `client_order_id` write-ahead intents + timeout reconciliation; Binance baseline-delta stop-failure rollback; OKX `ct_val` conversion; absolute `<= 30x` global leverage hard ceiling enforced even under `sandbox=True`; Binance HTTP 451 automatic OKX fallback; US `LiveBroker` `fsync` write-ahead intents, monotonic `_mutation_seq` concurrency guard, `confirmed_filled` settlement, protective `SELL` exemption, independent `<= 1s` kill-monitor backoff, and unified manual terminal `LiveBroker` routing.
+   - **EDFS Process-Wide Air-Gap & OS-Level Sandbox (`edfs/models.py`, `edfs/sandbox.py`)**: Irreversible process-wide `permanent_ctx` blocking child-thread bypass; Windows **AppContainer + Job Object** (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) and POSIX **isolated process-group** (`start_new_session` / `os.killpg`) subprocess sandbox using strict zero-pickle JSON IPC, verified by **69** EDFS regression tests.
+   - **6-Round Institutional Quant Math Hardening & Dashboard Auth**: Exact GP-2013 $w_{\text{aim}} = 1/(1+\phi a)$ with overflow-free Riccati solving and live `latest_live_allocation` recursion parity; frequency-invariant DSR (`sqrt(eff_ppy)`); uncapped Newey-West HAC; mark-to-market drifted turnover & bankruptcy halt; strictly causal HMM & PIT normalization; `/evidence` local admin `401` protection; and true TradFi `4h` resampling + `30m` K-line support.
