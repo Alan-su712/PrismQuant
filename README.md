@@ -125,44 +125,64 @@ PrismQuant enforces strict layer isolation between data, research, deterministic
 
 ```mermaid
 flowchart TB
-    subgraph L1["1. Platform-First Market Ingestion & DuckDB L2/L3 Rich Warehouse (PIT-Locked)"]
-        D1["US Equities (Platform-First)<br/>Schwab / IBKR / Alpaca / Tradier (Yahoo fallback)"]
-        D2["Crypto Spot & Perps (Platform-First)<br/>Binance / Bybit / OKX (HTTP 451 -> OKX; Vision fallback)"]
-        D3["On-Chain & Volatility<br/>Polymarket L2 Orderbooks · Deribit Options Surface"]
-        W[("DuckDB L2/L3 Local Warehouse<br/>+ research/data_layer/guard.py PIT Hard Lock")]
-        D1 & D2 & D3 --> W
+    subgraph L1["1. Platform-First Data Ingestion & DuckDB Rich Warehouse (PIT-Locked)"]
+        direction LR
+        D1["US Equities (Platform-First)<br/>Schwab · IBKR · Alpaca · Tradier<br/>Yahoo Fallback Only"]:::data
+        D2["Crypto Spot & Perps (Platform-First)<br/>Binance · Bybit · OKX<br/>HTTP 451 -> OKX · Vision Fallback"]:::data
+        D3["Prediction & Volatility<br/>Polymarket L2 CLOB<br/>Deribit Options Surface"]:::data
+        W[("DuckDB L2/L3 Local Warehouse<br/>pit_guard.py · corporate_actions")]:::store
+        D1 --> W
+        D2 --> W
+        D3 --> W
     end
 
-    subgraph L2["2. Lumen OS Quantitative Research Workbench (80/20 Blind OOS)"]
-        R1["Overview · 6-Factor Cross-Sectional Race"]
-        R2["Features · Tick Footprint & Leak-Free Tree Screening"]
-        R3["Factor Lab · Safe AST Formula Lab & Collinearity Matrix"]
-        R4["Regime · Strictly Causal 4-State HMM Filter"]
-        R5["Strategy · 3-Tier Risk Bridge Attribution & Walk-Forward"]
-        W --> R1 & R2 & R3 & R4 & R5
+    subgraph L2["2. Lumen OS 1.5 Research Workbench & EDFS Air-Gap Sandbox (80/20 Blind OOS)"]
+        direction LR
+        R1["Cross-Sectional & Footprint<br/>6-Factor Race · Tick Footprint"]:::research
+        R2["4D Factor Lab & Causal HMM<br/>AST Sandbox · 4-State Filter"]:::research
+        R3["Top-Journal Math Kernels<br/>GP-2013 · Man AHL 2015 · Stage A/B"]:::research
+        R4["EDFS OS-Level Evaluator Sandbox<br/>permanent_ctx · AppContainer/POSIX<br/>Zero-Pickle JSON · DSR & HAC"]:::guard
     end
 
-    subgraph L3["3. Deterministic Decision & Convexity Execution Core"]
-        CTA["Pure-Math CTA Brain<br/>1h/4h/1d Multi-Horizon · Ledoit-Wolf QP · Vol Targeting"]
-        FSM["Alpha-X ConvexityExecutionFSM<br/>Maker Post-Only · ATR Hard Stop · Breakeven · Winner Pyramiding"]
-        CHRONOS["PrismChronos 64B Fixed-Record HLC WAL Kernel"]
-        R5 -->|Audited Recipes| CTA --> FSM --> CHRONOS
+    subgraph L3["3. Tri-Domain Deterministic Decision & Live Execution Core"]
+        direction LR
+        CTA["TradFi Pure-Math CTA<br/>5 Core + Custom .py 6-Gate AST<br/>LiveBroker fsync WAL · _mutation_seq"]:::exec
+        FSM["Crypto Alpha-X FSM (7 Perp Venues)<br/>VPIN/Hawkes · Deterministic CID<br/>ISOLATED · Global Hard Cap <=30x"]:::crypto
+        PRED["Prediction Market Route A<br/>Combinatorial Arb · Implied Prob<br/>5-Layer CLOB Live Gate"]:::pred
     end
 
-    subgraph L4["4. Zero-Trust Security, Sandbox & Operations Supervision"]
-        VAULT["PrismVault Zero-Trust Vault<br/>scrypt + AES-256-GCM + TOTP"]
-        SANDBOX["M2 Plugin Sandbox (Cooperative Audit Hooks + plugin.json)<br/>+ EDFS OS Sandbox (AppContainer/Job Object & POSIX · Zero Pickle · JSON IPC)"]
-        OPS["M1 InitSupervisor · M3 Soak/Go-Live Gate · Global KILL_SWITCH (<=1s)"]
-        VAULT & SANDBOX & OPS -. Hard Safety Gates .-> FSM
+    subgraph L4["4. Zero-Trust Security, 6-Layer Risk Center & Operations"]
+        direction LR
+        VAULT["PrismVault & Local Admin Auth<br/>DPAPI/AES-256-GCM · TOTP<br/>/evidence 401 Protection"]:::guard
+        SANDBOX["M2 Plugin Sandbox & Risk Center<br/>Cooperative Audit Hooks + plugin.json<br/>Standalone 3x2 6-Layer Risk Center"]:::guard
+        OPS["M1 InitSupervisor · M3 Soak/Go-Live<br/>Global KILL_SWITCH (<=1s)<br/>Cancel Entries · Preserve reduceOnly/SELL"]:::guard
     end
 
     subgraph L5["5. Interactive Surfaces & Read-Only AI Co-Piloting"]
-        WEB["Web Dashboard :8770 · Lumen OS 1.5<br/>M3 Expressive / Aurora Glass · 5-Step Onboarding · Optional Admin Lock · 6-Layer Risk Center"]
-        TERM["Independent Trading Terminal<br/>Schwab 23H Extended Quotes · L2/L1 Book · 1-Click Fast Live + 4-Layer Hard Gate"]
-        MCP["Native STDIO MCP Server + EDFS AI Research Dispatcher<br/>13 Local AI Clients · Zero Order-Routing Privilege"]
-        WEB & TERM <--> FSM
-        MCP -. Read-Only Audit / Research / Ops .-> L2
+        direction LR
+        WEB["Web Console :8770 & 42 CLI<br/>8-Language UI · M3 / Aurora<br/>Liquid-Glass K-Line & Date Picker"]:::ctrl
+        TERM["Independent Trading Terminal<br/>Schwab 23H · L2/L1 Book<br/>4-Layer Hard Gate -> LiveBroker"]:::ctrl
+        MCP["Native STDIO MCP + EDFS Dispatcher<br/>13 Local AI Clients<br/>Zero Order-Routing Privilege"]:::ctrl
     end
+
+    W --> R1
+    W --> R2
+    W --> R3
+    R1 & R2 & R3 --> R4
+    R4 -->|"80/20 Audited Recipes"| CTA
+    R4 -->|"80/20 Audited Recipes"| FSM
+    L4 -.->|"Fail-Closed Hard Gates"| L3
+    WEB & TERM <--> L3
+    MCP -.->|"Read-Only Audit / Research / Ops"| L2
+
+    classDef ctrl fill:#1e3a5f,stroke:#60a5fa,stroke-width:1.5px,color:#f8fafc
+    classDef data fill:#134e4a,stroke:#2dd4bf,stroke-width:1.5px,color:#f8fafc
+    classDef research fill:#1e3a4c,stroke:#38bdf8,stroke-width:1.5px,color:#f8fafc
+    classDef exec fill:#3b2f63,stroke:#a78bfa,stroke-width:1.5px,color:#f8fafc
+    classDef crypto fill:#432818,stroke:#fb923c,stroke-width:1.5px,color:#f8fafc
+    classDef pred fill:#1f3b2c,stroke:#4ade80,stroke-width:1.5px,color:#f8fafc
+    classDef guard fill:#5c1d24,stroke:#f87171,stroke-width:1.5px,color:#f8fafc
+    classDef store fill:#1f2937,stroke:#94a3b8,stroke-width:1.5px,color:#f8fafc
 ```
 
 **Four non-negotiable separation boundaries:**

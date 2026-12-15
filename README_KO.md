@@ -62,44 +62,64 @@ PrismQuant는 데이터, 리서치, 결정론적 수학 체결, 제로 트러스
 
 ```mermaid
 flowchart TB
-    subgraph L1["1. 플랫폼 우선 데이터 수집 & DuckDB L2/L3 웨어하우스 (PIT 하드락)"]
-        D1["미국 주식 (Platform-First)<br/>Schwab / IBKR / Alpaca / Tradier (Yahoo 폴백)"]
-        D2["암호화폐 현물·선물 (Platform-First)<br/>Binance / Bybit / OKX (HTTP 451 -> OKX; Vision 폴백)"]
-        D3["온체인 & 변동성<br/>Polymarket L2 호가창 · Deribit 옵션 곡면"]
-        W[("DuckDB L2/L3 로컬 웨어하우스<br/>+ research/data_layer/guard.py PIT 하드락")]
-        D1 & D2 & D3 --> W
+    subgraph L1["1. 플랫폼 우선 데이터 수집 & DuckDB 웨어하우스 (PIT 락)"]
+        direction LR
+        D1["미국 주식 (Platform-First)<br/>Schwab · IBKR · Alpaca · Tradier<br/>Yahoo 폴백 전용"]:::data
+        D2["암호화폐 현물·선물 (Platform-First)<br/>Binance · Bybit · OKX<br/>HTTP 451 -> OKX · Vision 폴백"]:::data
+        D3["예측 시장 & 변동성<br/>Polymarket L2 CLOB<br/>Deribit 옵션 곡면"]:::data
+        W[("DuckDB L2/L3 로컬 창고<br/>pit_guard.py · corporate_actions")]:::store
+        D1 --> W
+        D2 --> W
+        D3 --> W
     end
 
-    subgraph L2["2. Lumen OS 퀀트 리서치 워크벤치 (80/20 블라인드 OOS)"]
-        R1["Overview · 6팩터 횡단면 모멘텀 비교"]
-        R2["Features · 실시간 틱 Footprint & 누수 방지 트리 선별"]
-        R3["Factor Lab · 안전한 AST 수식 랩 & 다중공선성 행렬"]
-        R4["Regime · 엄격 인과 4-State HMM 필터"]
-        R5["Strategy · 3단계 리스크 브리지 귀속 분석 & Walk-Forward"]
-        W --> R1 & R2 & R3 & R4 & R5
+    subgraph L2["2. Lumen OS 1.5 리서치 워크벤치 & EDFS 에어갭 (80/20 OOS)"]
+        direction LR
+        R1["횡단면 & Footprint<br/>6팩터 비교 · 실시간 틱"]:::research
+        R2["4D 팩터 & 인과 HMM<br/>AST 샌드박스 · 4상태 필터"]:::research
+        R3["최상위 논문 수리 커널<br/>GP-2013 · Man AHL · Stage A/B"]:::research
+        R4["EDFS OS 평가기 샌드박스<br/>permanent_ctx · AppContainer/POSIX<br/>Pickle 제로 JSON · DSR/HAC"]:::guard
     end
 
-    subgraph L3["3. 결정론적 의사결정 & 컨벡시티 체결 코어"]
-        CTA["Pure-Math CTA 브레인<br/>1h/4h/1d 다중 시계열 · Ledoit-Wolf QP · 변동성 타게팅"]
-        FSM["Alpha-X ConvexityExecutionFSM<br/>Maker Post-Only · ATR 하드 스톱 · 본절 보호 · 수익 피라미딩"]
-        CHRONOS["PrismChronos 64B 고정 레코드 HLC WAL 커널"]
-        R5 -->|검증 완료 레시피| CTA --> FSM --> CHRONOS
+    subgraph L3["3. 3도메인 결정론적 의사결정 & 실거래 체결 코어"]
+        direction LR
+        CTA["미국주식 Pure-Math CTA<br/>5대 핵심 전략 + .py 6관문 AST<br/>LiveBroker fsync WAL · _mutation_seq"]:::exec
+        FSM["암호화폐 Alpha-X FSM (7개 무기한)<br/>VPIN/Hawkes · 결정론적 CID<br/>ISOLATED · 전역 상한 <=30x"]:::crypto
+        PRED["예측 시장 Route A<br/>조합 차익거래 · 확률 보정<br/>5계층 CLOB 실거래 게이트"]:::pred
     end
 
-    subgraph L4["4. 제로 트러스트 보안, 샌드박스 및 운영 감독"]
-        VAULT["PrismVault 제로 트러스트 금고<br/>scrypt + AES-256-GCM + TOTP"]
-        SANDBOX["M2 플러그인 샌드박스 (협력형 감사 훅 + plugin.json)<br/>+ EDFS OS 평가기 샌드박스 (AppContainer/Job Object & POSIX · Pickle 제로 · JSON IPC)"]
-        OPS["M1 InitSupervisor · M3 소크/실거래 게이트 · 전역 KILL_SWITCH (<=1s)"]
-        VAULT & SANDBOX & OPS -. 하드 안전 게이트 .-> FSM
+    subgraph L4["4. 제로 트러스트 보안, 6계층 리스크 센터 & 운영 감독"]
+        direction LR
+        VAULT["PrismVault & 관리자 잠금<br/>DPAPI/AES-256-GCM · TOTP<br/>/evidence 401 인증 보호"]:::guard
+        SANDBOX["M2 플러그인 & 6계층 리스크<br/>협력형 감사 훅 + plugin.json<br/>독립 3x2 6계층 리스크 센터"]:::guard
+        OPS["M1 Supervisor · M3 Go-Live<br/>전역 KILL_SWITCH (<=1s)<br/>신규 취소 · reduceOnly/SELL 유지"]:::guard
     end
 
     subgraph L5["5. 인터랙티브 인터페이스 & 읽기 전용 AI 협업"]
-        WEB["Web 대시보드 :8770 · Lumen OS 1.5<br/>멀티탭 거래소 격리 · 8개 국어 전환 · Material You / Aurora"]
-        TERM["독립 트레이딩 터미널<br/>종목 혼선 방지 인터랙티브 차트 · L2/L1 호가창 · 4중 실거래 안전 게이트"]
-        MCP["네이티브 STDIO MCP Server + EDFS 리서치 디스패처<br/>13개 로컬 AI 클라이언트 · 주문 라우팅 권한 제로"]
-        WEB & TERM <--> FSM
-        MCP -. 읽기 전용 감사 / 리서치 / 운영 .-> L2
+        direction LR
+        WEB["Web 콘솔 :8770 & 42 CLI<br/>8개 국어 · M3 / Aurora<br/>글래스 K-Line & 날짜 선택기"]:::ctrl
+        TERM["독립 트레이딩 터미널<br/>Schwab 23H · L2/L1 호가창<br/>4중 게이트 -> LiveBroker 원장"]:::ctrl
+        MCP["STDIO MCP + EDFS 디스패처<br/>13개 로컬 AI 클라이언트<br/>실거래 주문 권한 제로"]:::ctrl
     end
+
+    W --> R1
+    W --> R2
+    W --> R3
+    R1 & R2 & R3 --> R4
+    R4 -->|"80/20 검증 레시피"| CTA
+    R4 -->|"80/20 검증 레시피"| FSM
+    L4 -.->|"Fail-Closed 하드 게이트"| L3
+    WEB & TERM <--> L3
+    MCP -.->|"읽기 전용 감사 / 리서치 / 운영"| L2
+
+    classDef ctrl fill:#1e3a5f,stroke:#60a5fa,stroke-width:1.5px,color:#f8fafc
+    classDef data fill:#134e4a,stroke:#2dd4bf,stroke-width:1.5px,color:#f8fafc
+    classDef research fill:#1e3a4c,stroke:#38bdf8,stroke-width:1.5px,color:#f8fafc
+    classDef exec fill:#3b2f63,stroke:#a78bfa,stroke-width:1.5px,color:#f8fafc
+    classDef crypto fill:#432818,stroke:#fb923c,stroke-width:1.5px,color:#f8fafc
+    classDef pred fill:#1f3b2c,stroke:#4ade80,stroke-width:1.5px,color:#f8fafc
+    classDef guard fill:#5c1d24,stroke:#f87171,stroke-width:1.5px,color:#f8fafc
+    classDef store fill:#1f2937,stroke:#94a3b8,stroke-width:1.5px,color:#f8fafc
 ```
 
 **결코 타협하지 않는 4가지 역할 분리 경계:**

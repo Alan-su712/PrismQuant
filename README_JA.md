@@ -62,44 +62,64 @@ PrismQuant は、データ層、研究層、決定論的な数理執行層、ゼ
 
 ```mermaid
 flowchart TB
-    subgraph L1["1. プラットフォーム優先データ取込 & DuckDB L2/L3 ウェアハウス (PIT ハードロック)"]
-        D1["米国株式 (Platform-First)<br/>Schwab / IBKR / Alpaca / Tradier (Yahoo フォールバック)"]
-        D2["暗号資産 現物・先物 (Platform-First)<br/>Binance / Bybit / OKX (HTTP 451 -> OKX; Vision フォールバック)"]
-        D3["オンチェーン & ボラティリティ<br/>Polymarket L2 板情報 · Deribit オプション曲面"]
-        W[("DuckDB L2/L3 ローカルウェアハウス<br/>+ research/data_layer/guard.py PIT ハードロック")]
-        D1 & D2 & D3 --> W
+    subgraph L1["1. プラットフォーム優先データ取込 & DuckDB ウェアハウス (PIT ロック)"]
+        direction LR
+        D1["米国株式 (Platform-First)<br/>Schwab · IBKR · Alpaca · Tradier<br/>Yahoo フォールバック専用"]:::data
+        D2["暗号資産 (Platform-First)<br/>Binance · Bybit · OKX<br/>HTTP 451 -> OKX · Vision 予備"]:::data
+        D3["予測市場 & ボラティリティ<br/>Polymarket L2 CLOB<br/>Deribit オプション曲面"]:::data
+        W[("DuckDB L2/L3 ローカル倉庫<br/>pit_guard.py · corporate_actions")]:::store
+        D1 --> W
+        D2 --> W
+        D3 --> W
     end
 
-    subgraph L2["2. Lumen OS クオンツ研究ワークベンチ (80/20 ブラインド OOS)"]
-        R1["Overview · 6ファクター クロスセクション比較"]
-        R2["Features · 実ティック Footprint & リーク防止ツリー選別"]
-        R3["Factor Lab · 安全な AST 数式ラボ & 多重共線性行列"]
-        R4["Regime · 厳格因果 4-State HMM フィルター"]
-        R5["Strategy · 3層リスクブリッジ帰属分析 & Walk-Forward"]
-        W --> R1 & R2 & R3 & R4 & R5
+    subgraph L2["2. Lumen OS 1.5 研究ワークベンチ & EDFS エアギャップ (80/20 OOS)"]
+        direction LR
+        R1["クロスセクション & Footprint<br/>6ファクター比較 · 実ティック"]:::research
+        R2["4D ファクター & 因果 HMM<br/>AST サンドボックス · 4状態フィルタ"]:::research
+        R3["トップ論文数理カーネル<br/>GP-2013 · Man AHL · Stage A/B"]:::research
+        R4["EDFS OS 評価サンドボックス<br/>permanent_ctx · AppContainer/POSIX<br/>Pickle ゼロ JSON · DSR/HAC"]:::guard
     end
 
-    subgraph L3["3. 決定論的意思決定 & コンベクシティ執行コア"]
-        CTA["Pure-Math CTA ブレイン<br/>1h/4h/1d マルチホライズン · Ledoit-Wolf QP · Vol ターゲティング"]
-        FSM["Alpha-X ConvexityExecutionFSM<br/>Maker Post-Only · ATR ハードストップ · 建値ロック · 勝者ピラミッディング"]
-        CHRONOS["PrismChronos 64B 固定長レコード HLC WAL カーネル"]
-        R5 -->|審査済みレシピ| CTA --> FSM --> CHRONOS
+    subgraph L3["3. 3ドメイン決定論的意思決定 & 実弾執行コア"]
+        direction LR
+        CTA["米国株 Pure-Math CTA<br/>5主力戦略 + .py 6関門 AST<br/>LiveBroker fsync WAL · _mutation_seq"]:::exec
+        FSM["暗号資産 Alpha-X FSM (7永続所)<br/>VPIN/Hawkes · 決定論的 CID<br/>ISOLATED · 上限 <=30x"]:::crypto
+        PRED["予測市場 Route A<br/>組合せ裁定 · 確率較正<br/>5層 CLOB 実弾ゲート"]:::pred
     end
 
-    subgraph L4["4. ゼロトラストセキュリティ・サンドボックス・運用監督"]
-        VAULT["PrismVault ゼロトラスト金庫<br/>scrypt + AES-256-GCM + TOTP"]
-        SANDBOX["M2 プラグインサンドボックス (協調監査フック + plugin.json)<br/>+ EDFS OS 評価サンドボックス (AppContainer/Job Object & POSIX · Pickle ゼロ · JSON IPC)"]
-        OPS["M1 InitSupervisor · M3 ソーク/本番ゲート · グローバル KILL_SWITCH (<=1s)"]
-        VAULT & SANDBOX & OPS -. ハード安全ゲート .-> FSM
+    subgraph L4["4. ゼロトラスト・セキュリティ、6層リスク管理 & 運用監督"]
+        direction LR
+        VAULT["PrismVault & 管理者ロック<br/>DPAPI/AES-256-GCM · TOTP<br/>/evidence 401 認証保護"]:::guard
+        SANDBOX["M2 プラグイン & 6層リスク<br/>協調監査フック + plugin.json<br/>独立 3x2 6層リスクセンター"]:::guard
+        OPS["M1 Supervisor · M3 Go-Live<br/>グローバル KILL_SWITCH (<=1s)<br/>新規取消 · reduceOnly/SELL 保持"]:::guard
     end
 
-    subgraph L5["5. インタラクティブ画面 & 読み取り専用 AI 協調インターフェース"]
-        WEB["Web ダッシュボード :8770 · Lumen OS 1.5<br/>マルチタブ市場分離 · 8言語切替 · Material You / Aurora"]
-        TERM["独立系トレーディング端末<br/>銘柄混線防止対話型チャート · L2/L1 板情報 · 4層実弾安全ゲート"]
-        MCP["ネイティブ STDIO MCP Server + EDFS リサーチディスパッチャ<br/>13 ローカル AI クライアント · 発注ルーティング権限ゼロ"]
-        WEB & TERM <--> FSM
-        MCP -. 読み取り専用の監査 / 研究 / 運用 .-> L2
+    subgraph L5["5. 対話型サーフェス & 読み取り専用 AI 協調"]
+        direction LR
+        WEB["Web コンソール :8770 & 42 CLI<br/>8言語切替 · M3 / Aurora<br/>グラス Kライン & 日付ピッカー"]:::ctrl
+        TERM["独立トレーディング端末<br/>Schwab 23H · L2/L1 板情報<br/>4層ゲート -> LiveBroker 台帳"]:::ctrl
+        MCP["STDIO MCP + EDFS 制御台<br/>13 ローカル AI クライアント<br/>実弾発注権限ゼロ"]:::ctrl
     end
+
+    W --> R1
+    W --> R2
+    W --> R3
+    R1 & R2 & R3 --> R4
+    R4 -->|"80/20 審査済みレシピ"| CTA
+    R4 -->|"80/20 審査済みレシピ"| FSM
+    L4 -.->|"Fail-Closed ハードゲート"| L3
+    WEB & TERM <--> L3
+    MCP -.->|"読取専用 監査 / 研究 / 運用"| L2
+
+    classDef ctrl fill:#1e3a5f,stroke:#60a5fa,stroke-width:1.5px,color:#f8fafc
+    classDef data fill:#134e4a,stroke:#2dd4bf,stroke-width:1.5px,color:#f8fafc
+    classDef research fill:#1e3a4c,stroke:#38bdf8,stroke-width:1.5px,color:#f8fafc
+    classDef exec fill:#3b2f63,stroke:#a78bfa,stroke-width:1.5px,color:#f8fafc
+    classDef crypto fill:#432818,stroke:#fb923c,stroke-width:1.5px,color:#f8fafc
+    classDef pred fill:#1f3b2c,stroke:#4ade80,stroke-width:1.5px,color:#f8fafc
+    classDef guard fill:#5c1d24,stroke:#f87171,stroke-width:1.5px,color:#f8fafc
+    classDef store fill:#1f2937,stroke:#94a3b8,stroke-width:1.5px,color:#f8fafc
 ```
 
 **決して譲らない 4 つの責務分離境界：**

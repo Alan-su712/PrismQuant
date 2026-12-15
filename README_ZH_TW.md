@@ -62,44 +62,64 @@ PrismQuant 採用嚴格分層的本地優先架構，各層之間以確定性契
 
 ```mermaid
 flowchart TB
-    subgraph L1["1. 平台優先資料接入與 DuckDB L2/L3 富資料倉（防前視硬鎖）"]
-        D1["美股行情（平台優先）<br/>Schwab / IBKR / Alpaca / Tradier（Yahoo 兜底）"]
-        D2["加密現貨與衍生品（平台優先）<br/>Binance / Bybit / OKX（451 自動降級 OKX · Vision 兜底）"]
-        D3["鏈上與波動率<br/>Polymarket L2 盤口 · Deribit 選擇權曲面"]
-        W[("DuckDB L2/L3 本地富資料倉<br/>+ research/data_layer/guard.py PIT 紅線")]
-        D1 & D2 & D3 --> W
+    subgraph L1["1. 平台優先資料接入與 DuckDB 富資料倉（PIT 硬鎖）"]
+        direction LR
+        D1["美股行情（平台優先）<br/>Schwab · IBKR · Alpaca · Tradier<br/>Yahoo 僅作兜底回退"]:::data
+        D2["加密現貨與永續（平台優先）<br/>Binance · Bybit · OKX<br/>HTTP 451 -> OKX · Vision 兜底"]:::data
+        D3["預測市場與波動率<br/>Polymarket L2 CLOB<br/>Deribit 選擇權曲面"]:::data
+        W[("DuckDB L2/L3 本地富資料倉<br/>pit_guard.py · corporate_actions")]:::store
+        D1 --> W
+        D2 --> W
+        D3 --> W
     end
 
-    subgraph L2["2. Lumen OS 量化研究台（80/20 硬鎖盲測）"]
-        R1["Overview · 6 因子橫截面動量賽馬"]
-        R2["Features · 逐筆 Footprint & 防洩漏樹篩選"]
-        R3["Factor Lab · AST 沙盒公式驗台 & 去重矩陣"]
-        R4["Regime · 4-State 嚴格因果 HMM 體制辨識"]
-        R5["Strategy · 三級風控橋歸因 & 多折 Walk-Forward"]
-        W --> R1 & R2 & R3 & R4 & R5
+    subgraph L2["2. Lumen OS 1.5 研究台與 EDFS 氣隙沙盒（80/20 硬鎖盲測）"]
+        direction LR
+        R1["橫截面與足跡實驗室<br/>6 因子賽馬 · 逐筆 Footprint"]:::research
+        R2["四維因子與因果 HMM<br/>AST 公式沙盒 · 4-State 濾波"]:::research
+        R3["頂刊數學與快速回測<br/>GP-2013 · Man AHL · Stage A/B"]:::research
+        R4["EDFS OS 級評估器沙盒<br/>permanent_ctx · AppContainer/POSIX<br/>零 Pickle JSON · 跨頻率 DSR/HAC"]:::guard
     end
 
-    subgraph L3["3. 確定性決策與凸性執行雙核"]
-        CTA["Pure-Math CTA 戰略大腦<br/>1h/4h/1d 多週期 · Ledoit-Wolf QP · 目標波動率槓桿"]
-        FSM["Alpha-X ConvexityExecutionFSM<br/>Maker Post-Only · ATR 硬止損 · 保本 · 贏家加碼 · 移動止盈"]
-        CHRONOS["PrismChronos 64B HLC WAL 確定性核心"]
-        R5 -->|審驗通過配方| CTA --> FSM --> CHRONOS
+    subgraph L3["3. 三域確定性決策與實盤執行核心"]
+        direction LR
+        CTA["美股 Pure-Math CTA<br/>5 主力策略 + 自訂 .py 6 關 AST<br/>LiveBroker fsync WAL · _mutation_seq"]:::exec
+        FSM["加密 Alpha-X FSM（7 家永續）<br/>VPIN/Hawkes · 確定性 CID<br/>ISOLATED · 全域硬頂 <=30x"]:::crypto
+        PRED["預測市場 Route A<br/>組合邏輯套利 · 隱含機率對齊<br/>5 層 CLOB 實盤門禁"]:::pred
     end
 
-    subgraph L4["4. 零信任安全、沙盒與維運監督層"]
-        VAULT["PrismVault 零信任金庫<br/>scrypt + AES-256-GCM + TOTP"]
-        SANDBOX["M2 外掛沙盒（協作式稽核鉤子 + plugin.json）<br/>+ EDFS OS 級評估器沙盒（AppContainer/Job Object & POSIX · 零 Pickle · JSON IPC）"]
-        OPS["M1 InitSupervisor · M3 Soak/Go-Live 門禁 · 全域 KILL_SWITCH (<=1s)"]
-        VAULT & SANDBOX & OPS -. 硬門禁守護 .-> FSM
+    subgraph L4["4. 零信任安全、六層風控與維運監督層"]
+        direction LR
+        VAULT["PrismVault 與管理員鎖<br/>DPAPI/AES-256-GCM · TOTP<br/>/evidence 401 鑑權保護"]:::guard
+        SANDBOX["M2 外掛沙盒與六層風控<br/>協作式稽核鉤子 + plugin.json<br/>獨立 3x2 六層風控中心"]:::guard
+        OPS["M1 守護行程 · M3 Soak/上線門禁<br/>全域 KILL_SWITCH (<=1s)<br/>撤開倉單 · 嚴守 reduceOnly/SELL"]:::guard
     end
 
     subgraph L5["5. 互動終端與唯讀 AI 協作介面"]
-        WEB["Web 監控看板 :8770 · Lumen OS 1.5<br/>多分頁渠道隔離 · 8 語種即時切換 · Material You / Aurora"]
-        TERM["獨立下單終端<br/>防串台互動 K 線 · L2/L1 盤口 · 四重實盤安全門"]
-        MCP["原生 STDIO MCP Server + EDFS 研究調度台<br/>13 大本地 AI 用戶端 · 嚴禁觸碰實盤下單"]
-        WEB & TERM <--> FSM
-        MCP -. 唯讀審稿 / 巡檢 / 科研 .-> L2
+        direction LR
+        WEB["Web 看板 :8770 與 42 條 CLI<br/>8 語種零重新整理 · M3 / Aurora<br/>液態毛玻璃 K 線與日期選擇器"]:::ctrl
+        TERM["獨立下單終端<br/>Schwab 23H · L2/L1 盤口<br/>四重硬門禁 -> LiveBroker 帳本"]:::ctrl
+        MCP["原生 STDIO MCP + EDFS 調度台<br/>13 大本地 AI 用戶端<br/>嚴禁觸碰實盤下單權限"]:::ctrl
     end
+
+    W --> R1
+    W --> R2
+    W --> R3
+    R1 & R2 & R3 --> R4
+    R4 -->|"80/20 審驗通過配方"| CTA
+    R4 -->|"80/20 審驗通過配方"| FSM
+    L4 -.->|"Fail-Closed 硬門禁守護"| L3
+    WEB & TERM <--> L3
+    MCP -.->|"唯讀審稿 / 巡檢 / 科研"| L2
+
+    classDef ctrl fill:#1e3a5f,stroke:#60a5fa,stroke-width:1.5px,color:#f8fafc
+    classDef data fill:#134e4a,stroke:#2dd4bf,stroke-width:1.5px,color:#f8fafc
+    classDef research fill:#1e3a4c,stroke:#38bdf8,stroke-width:1.5px,color:#f8fafc
+    classDef exec fill:#3b2f63,stroke:#a78bfa,stroke-width:1.5px,color:#f8fafc
+    classDef crypto fill:#432818,stroke:#fb923c,stroke-width:1.5px,color:#f8fafc
+    classDef pred fill:#1f3b2c,stroke:#4ade80,stroke-width:1.5px,color:#f8fafc
+    classDef guard fill:#5c1d24,stroke:#f87171,stroke-width:1.5px,color:#f8fafc
+    classDef store fill:#1f2937,stroke:#94a3b8,stroke-width:1.5px,color:#f8fafc
 ```
 
 **四條不可越界的職責分工：**
