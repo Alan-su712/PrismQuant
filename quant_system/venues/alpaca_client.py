@@ -320,8 +320,11 @@ class AlpacaClient:
             )
         return out
 
+    supports_native_client_order_id = True
+
     def place_limit(self, *args: Any, **kwargs: Any) -> str:
         session_phase = str(kwargs.pop("session_phase", "") or "").strip().lower()
+        client_order_id = kwargs.pop("client_order_id", None)
         _acct, sym, side, qty, limit_price = unpack_place_limit_args(*args, **kwargs)
         clean_sym = str(sym or "").strip().upper()
         clean_side = str(side or "").strip().lower()
@@ -337,12 +340,35 @@ class AlpacaClient:
             "time_in_force": "day",
             "limit_price": f"{limit_price:.2f}",
         }
+        if client_order_id is not None and str(client_order_id).strip():
+            body["client_order_id"] = str(client_order_id).strip()[:48]
         if session_phase in {"pre_market", "after_hours", "overnight", "extended"}:
             body["extended_hours"] = True
         res = self._request("POST", "/v2/orders", body=body)
         if not isinstance(res, dict) or not res.get("id"):
             raise BrokerError("rejected", f"Alpaca 下单未返回订单编号: {res}")
         return str(res["id"])
+
+    def get_order_by_client_id(self, client_order_id: str) -> dict[str, Any] | None:
+        cid = str(client_order_id or "").strip()[:48]
+        if not cid:
+            return None
+        try:
+            res = self._request("GET", "/v2/orders:by_client_order_id", params={"client_order_id": cid})
+        except BrokerError as err:
+            if err.category == "rejected" and ("404" in str(err) or "not found" in str(err).lower()):
+                return None
+            raise
+        if not isinstance(res, dict) or not res.get("id"):
+            return None
+        return {
+            "order_id": str(res["id"]),
+            "client_order_id": str(res.get("client_order_id") or cid),
+            "symbol": str(res.get("symbol") or "").strip().upper(),
+            "side": str(res.get("side") or "").strip().upper(),
+            "status": _normalize_alpaca_status(res.get("status")),
+            "filled_quantity": to_float(res.get("filled_qty"), 0.0),
+        }
 
     def cancel(self, *args: Any, **kwargs: Any) -> None:
         _acct, order_id, _sym = unpack_order_ref_args(*args, **kwargs)

@@ -6,6 +6,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from decimal import Decimal, ROUND_DOWN, ROUND_HALF_UP, ROUND_UP
 import math
+import re
 from typing import Any, Callable, Protocol, Sequence
 
 from quant_system.data.bars import Bar
@@ -136,9 +137,223 @@ class OmniExchangeAdapter(Protocol):
         limit_price: float,
         stop_price: float,
         take_profit_price: float | None = None,
+        client_order_id: str | None = None,
+    ) -> dict[str, Any]: ...
+
+    def list_open_orders(self, symbol: str | None = None) -> list[dict[str, Any]]: ...
+
+    def cancel_open_entry_order(
+        self,
+        symbol: str,
+        *,
+        order_id: str | None = None,
+        client_order_id: str | None = None,
+    ) -> dict[str, Any]: ...
+
+    def get_entry_order_status(
+        self,
+        symbol: str,
+        *,
+        order_id: str | None = None,
+        client_order_id: str | None = None,
     ) -> dict[str, Any]: ...
 
     def flatten_position(self, symbol: str) -> dict[str, Any]: ...
+
+
+PERP_TERMINAL_ORDER_STATUSES: frozenset[str] = frozenset({
+    "FILLED",
+    "CANCELED",
+    "CANCELLED",
+    "PARTIALLYFILLEDCANCELED",
+    "MMP_CANCELED",
+    "REJECTED",
+    "EXPIRED",
+    "EXPIRED_IN_MATCH",
+    "DEACTIVATED",
+    "CLOSED",
+    "FINISHED",
+    "DONE",
+})
+
+_PROTECTIVE_ORDER_TYPES: frozenset[str] = frozenset({
+    "STOP",
+    "STOP_MARKET",
+    "STOP_LOSS",
+    "STOP_LOSS_LIMIT",
+    "TAKE_PROFIT",
+    "TAKE_PROFIT_MARKET",
+    "TAKE_PROFIT_LIMIT",
+    "TRAILING_STOP_MARKET",
+    "TRAILING_STOP",
+    "TRIGGER",
+    "TP_SL",
+    "TPSL",
+    "CONDITIONAL",
+})
+
+
+def parse_bool_flag(val: Any) -> bool:
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, (int, float)):
+        return bool(val)
+    return str(val or "").strip().lower() in {"true", "1", "yes", "y", "on"}
+
+
+def normalize_perp_client_order_id(
+    raw: str | None,
+    *,
+    max_len: int = 32,
+    alnum_only: bool = False,
+    prefix: str = "",
+    required_prefix: str = "",
+) -> str:
+    """将客户端意图 ID 确定性规整为满足交易所字符集与长度限制的 client_order_id（绝不擅自篡改非空调用方单号，除非协议强制 required_prefix）。"""
+    import hashlib
+    import re
+
+    from quant_system.io_utils import generate_client_order_id
+
+    src = str(raw or "").strip()
+    if not src:
+        src = generate_client_order_id(prefix or "PQ")
+    if alnum_only:
+        cleaned = re.sub(r"[^A-Za-z0-9]", "", src)
+    else:
+        cleaned = re.sub(r"[^A-Za-z0-9_-]", "", src)
+    if required_prefix and not cleaned.startswith(required_prefix):
+        cleaned = f"{required_prefix}{cleaned}"
+    lim = max(8, int(max_len))
+    if len(cleaned) > lim:
+        digest = hashlib.sha256(src.encode("utf-8")).hexdigest()[:8]
+        keep = max(4, lim - len(digest))
+        cleaned = f"{cleaned[:keep]}{digest}"
+    if not cleaned:
+        digest = hashlib.sha256(src.encode("utf-8")).hexdigest()[:12]
+        cleaned = f"{required_prefix or prefix or 'PQ'}{digest}"[:lim]
+    return cleaned
+
+
+def is_protective_order_record(ord_item: Any) -> bool:
+    """只有权威的只减仓/全平仓标志才证明是保护单。
+
+    STOP/TAKE_PROFIT/trigger 类型本身也可以是开仓条件单（例如 Bybit 的
+    stopOrderType=Stop、Binance 双向持仓的 STOP_MARKET），不能据此免撤。
+    """
+    if isinstance(ord_item, dict):
+        if any(
+            parse_bool_flag(ord_item.get(k))
+            for k in (
+                "reduceOnly",
+                "reduce_only",
+                "is_reduce_only",
+                "closePosition",
+                "close_position",
+                "closeOrder",
+                "is_close",
+            )
+        ):
+            return True
+        trade_side = str(ord_item.get("tradeSide") or ord_item.get("trade_side") or "").strip().lower()
+        if "close" in trade_side:
+            return True
+        return False
+
+    for attr in ("reduceOnly", "reduce_only", "closePosition", "close_position", "closeOrder", "is_close"):
+        if parse_bool_flag(getattr(ord_item, attr, False)):
+            return True
+    return False
+
+
+_ORDER_NOT_FOUND_TEXT_MARKERS: tuple[str, ...] = (
+    "unknown order",
+    "order does not exist",
+    "order not found",
+    "order not exists or too late",
+    "order_not_found",
+    "not_found",
+    "order already cancelled",
+    "order already canceled",
+    "already filled",
+)
+_ORDER_NOT_FOUND_NEG_CODE_RE = re.compile(r"(?<![0-9a-z_])-(?:2011|2013)(?![0-9a-z_.])")
+_ORDER_NOT_FOUND_POS_CODE_RE = re.compile(
+    r"(?:^|(?:code|retcode|scode|errcode|error|错误|拒单)\s*['\"]?\s*[:=\(\[]?\s*['\"]?|\(|\[)"
+    r"(?:110001|51400|51401|51603|43001|40768)"
+    r"(?=['\"\)\]\s:,;]|$)"
+)
+
+
+def is_order_not_found_error(err: Exception | str) -> bool:
+    """判断异常是否明确表示订单已不存在/已成交/已撤（可安全视作终态或已消失）。"""
+    msg = str(err or "").lower()
+    if any(m in msg for m in _ORDER_NOT_FOUND_TEXT_MARKERS):
+        return True
+    if _ORDER_NOT_FOUND_NEG_CODE_RE.search(msg):
+        return True
+    return bool(_ORDER_NOT_FOUND_POS_CODE_RE.search(msg))
+
+
+def normalize_open_order_record(
+    *,
+    venue: str,
+    symbol: str,
+    order_id: Any,
+    client_order_id: Any = "",
+    side: Any = "",
+    order_type: Any = "LIMIT",
+    status: Any = "OPEN",
+    reduce_only: bool = False,
+    close_position: bool = False,
+    quantity: Any = 0.0,
+    filled_quantity: Any = 0.0,
+    price: Any = 0.0,
+    reduce_only_unknown: bool = False,
+    raw: Any = None,
+) -> dict[str, Any]:
+    """标准化各交易所实时开放挂单记录，供 KILL Switch 与开仓对账统一消费。"""
+    st_up = str(status or "OPEN").strip().upper()
+    ot_up = str(order_type or "LIMIT").strip().upper()
+    # 不可把触发类型/未知标记写成 reduceOnly：那会让开仓条件单在急停与
+    # 超时对账时被永久当成“保护单”而免撤。这里只透传明确的只减仓证据。
+    prot = bool(reduce_only or close_position)
+    return {
+        "venue": str(venue or "").strip().lower(),
+        "symbol": str(symbol or "").strip().upper(),
+        "order_id": str(order_id or "").strip(),
+        "client_order_id": str(client_order_id or "").strip(),
+        "side": str(side or "").strip().upper(),
+        "order_type": ot_up,
+        "status": st_up,
+        "reduce_only": prot,
+        "reduceOnly": prot,
+        "close_position": bool(close_position),
+        "reduce_only_unknown": bool(reduce_only_unknown),
+        "quantity": abs(to_float(quantity, 0.0)),
+        "filled_quantity": abs(to_float(filled_quantity, 0.0)),
+        "price": to_float(price, 0.0),
+        "raw": raw,
+    }
+
+
+def adapter_supports_live_entry_cancel(ex: Any) -> tuple[bool, str]:
+    """检查适配器是否具备真实实时查开放单与单笔撤开仓单能力（不可靠则 fail-closed 禁止实盘）。"""
+    if getattr(ex, "supports_live_entry_cancel", True) is False:
+        reason = str(
+            getattr(ex, "live_entry_cancel_unsupported_reason", "")
+            or f"场馆 {getattr(getattr(ex, 'profile', None), 'venue_id', type(ex).__name__)} 暂不支持可靠单笔查单/撤开仓单"
+        )
+        return False, reason
+    has_list = callable(getattr(ex, "list_open_orders", None)) or callable(getattr(ex, "open_orders", None))
+    has_cancel = (
+        callable(getattr(ex, "cancel_open_entry_order", None))
+        or callable(getattr(ex, "cancel", None))
+        or callable(getattr(ex, "cancel_order", None))
+    )
+    if not has_list or not has_cancel:
+        return False, "适配器缺少实时查询挂单或单笔撤开仓单接口（fail-closed）"
+    return True, ""
 
 
 def build_hardened_transport(venue_label: str, transport: TransportFn | None = None) -> tuple[Any, TransportFn]:

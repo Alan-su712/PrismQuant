@@ -180,6 +180,22 @@ def test_dashboard_http_optional_admin_auth_guard(tmp_path: Path) -> None:
         req_authed = urllib.request.Request(f"{base}/api/settings", headers={"Cookie": cookie_pair})
         with urllib.request.urlopen(req_authed, timeout=5) as r:
             assert r.status == 200
+
+        # 5. /evidence 与 /evidence/ 必须同样受本地管理员认证保护，禁止匿名泄漏证据账本 HTML
+        for ev_path in ("/evidence", "/evidence/"):
+            try:
+                urllib.request.urlopen(f"{base}{ev_path}", timeout=5)
+                raise AssertionError(f"Expected 401 for {ev_path} when admin auth is enabled without cookie")
+            except urllib.error.HTTPError as err:
+                assert err.code == 401
+                body = json.loads(err.read())
+                assert body["code"] == "ADMIN_AUTH_REQUIRED"
+
+            req_ev_authed = urllib.request.Request(f"{base}{ev_path}", headers={"Cookie": cookie_pair})
+            with urllib.request.urlopen(req_ev_authed, timeout=5) as r:
+                assert r.status == 200
+                html_text = r.read().decode("utf-8", errors="replace")
+                assert "<html" in html_text.lower() or "<!doctype html" in html_text.lower()
     finally:
         srv.shutdown()
         srv.server_close()

@@ -504,8 +504,11 @@ class IBKRClient:
             )
         return orders
 
+    supports_native_client_order_id = True
+
     def place_limit(self, *args: Any, **kwargs: Any) -> str:
         session_phase = str(kwargs.pop("session_phase", "") or "").strip().lower()
+        client_order_id = kwargs.pop("client_order_id", None)
         acct_id, symbol, side, qty, limit_price = unpack_place_limit_args(*args, **kwargs)
         norm_sym = str(symbol or "").strip().upper()
         norm_side = str(side or "").strip().upper()
@@ -524,21 +527,20 @@ class IBKRClient:
         safe_acct = urllib.parse.quote(acct, safe="")
         conid = self.resolve_conid(norm_sym)
         outside_rth = session_phase in {"pre_market", "after_hours", "overnight", "extended"}
-        order_body = {
-            "orders": [
-                {
-                    "acctId": acct,
-                    "conid": conid,
-                    "secType": f"{conid}:STK",
-                    "orderType": "LMT",
-                    "side": norm_side,
-                    "quantity": clean_qty,
-                    "price": clean_price,
-                    "tif": "DAY",
-                    "outsideRTH": outside_rth,
-                }
-            ]
+        order_payload: dict[str, Any] = {
+            "acctId": acct,
+            "conid": conid,
+            "secType": f"{conid}:STK",
+            "orderType": "LMT",
+            "side": norm_side,
+            "quantity": clean_qty,
+            "price": clean_price,
+            "tif": "DAY",
+            "outsideRTH": outside_rth,
         }
+        if client_order_id is not None and str(client_order_id).strip():
+            order_payload["cOID"] = str(client_order_id).strip()[:48]
+        order_body = {"orders": [order_payload]}
         resp = self._request("POST", f"/iserver/account/{safe_acct}/orders", json_body=order_body)
 
         # 处理 IBKR 下单前提示确认流 (/iserver/reply/{id})：严禁自动确认融资借贷/卖空/现金不足风险拦截！

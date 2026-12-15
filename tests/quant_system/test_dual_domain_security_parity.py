@@ -424,7 +424,7 @@ def test_tradfi_runner_live_vault_seal_and_velocity_breaker(tmp_path: Path, monk
     assert chain.verify_chain()["valid"] is True
     assert any(e["event"] == "RUNAWAY_ORDER_LOOP" and e["severity"] == "CRITICAL" for e in chain.recent_entries())
 
-    # 3. 验证 paper 模式在金库封存下依然不受影响
+    # 3. 验证 KILL_SWITCH 激活时即使传入过期 state 仍拦截 BUY；解除急停后，paper 模式在金库封存下不受影响
     paper_broker = _MockLiveBroker()
     paper_runner = TradingRunner(
         mode="paper",
@@ -438,8 +438,11 @@ def test_tradfi_runner_live_vault_seal_and_velocity_breaker(tmp_path: Path, monk
         clock=lambda: now_dt,
     )
     paper_runner._execute_intent(intent, state, now_dt, stopped_out=False)  # noqa: SLF001
-    assert len(paper_broker.submitted) == 1
+    assert len(paper_broker.submitted) == 0
     disable_kill_switch(ks_path)
+    assert vault.status(now=virtual_now[0])["sealed"] is True
+    paper_runner._execute_intent(intent, state, now_dt, stopped_out=False)  # noqa: SLF001
+    assert len(paper_broker.submitted) == 1
 
 
 def test_transport_layer_hardened_tlsv12_parity(monkeypatch) -> None:

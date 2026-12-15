@@ -220,12 +220,15 @@ class GateIOSpotClient:
                     )
         return out
 
+    supports_native_client_order_id = True
+
     def place_limit(self, *args: Any, **kwargs: Any) -> str:
+        client_order_id = kwargs.pop("client_order_id", None) or kwargs.pop("text", None)
         _acct, sym, side, qty, limit_price = unpack_place_limit_args(*args, **kwargs)
         clean_side = str(side or "").strip().lower()
         if clean_side not in {"buy", "sell"}:
             raise BrokerError("rejected", f"Gate.io 不支持的下单方向: {side}")
-        body = {
+        body: dict[str, Any] = {
             "currency_pair": to_venue_symbol(sym, "gateio"),
             "type": "limit",
             "account": "spot",
@@ -234,6 +237,10 @@ class GateIOSpotClient:
             "price": f"{limit_price:.6f}".rstrip("0").rstrip("."),
             "time_in_force": "gtc",
         }
+        if client_order_id is not None and str(client_order_id).strip():
+            raw_cid = "".join(ch for ch in str(client_order_id).strip() if ch.isalnum() or ch in {"-", "_", "."})
+            if raw_cid:
+                body["text"] = raw_cid[:28] if raw_cid.startswith("t-") else f"t-{raw_cid[:26]}"
         res = self._signed_request("POST", "/api/v4/spot/orders", body=body)
         oid = str(res.get("id") or "") if isinstance(res, dict) else ""
         if not oid:

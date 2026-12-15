@@ -66,14 +66,14 @@ class EDFSScheduler:
 
     def enqueue_event(self, event: TriggerEvent) -> tuple[bool, str]:
         accepted, reason = self.trigger_queue.push(event)
-        self.breakers.persist_state(self.trigger_queue.export_state())
+        self.breakers.persist_trigger_state(self.trigger_queue.export_state())
         return accepted, reason
 
     def reset_breaker(self, *, operator_note: str) -> None:
         with self._lock:
             self.breakers.reset_breaker(operator_note=operator_note)
             self._state = SchedulerState.SLEEPING
-            self.breakers.persist_state(self.trigger_queue.export_state())
+            self.breakers.persist_trigger_state(self.trigger_queue.export_state())
 
     def tick(self, *, now_utc: datetime | None = None, dry_run: bool = False) -> dict[str, Any]:
         """单步状态机驱动：无事件停在 SLEEPING，有事件走 TRIAGING -> FUNNEL_RUNNING -> SLEEPING。"""
@@ -127,7 +127,7 @@ class EDFSScheduler:
                 if bool(ev.payload.get("auto_resume_after_audit", False)):
                     self.trigger_queue.resume_exploration()
                 self._state = SchedulerState.SLEEPING
-                self.breakers.persist_state(self.trigger_queue.export_state())
+                self.breakers.persist_trigger_state(self.trigger_queue.export_state())
                 return {
                     "ok": True,
                     "action": "paper_drift_audited",
@@ -146,7 +146,7 @@ class EDFSScheduler:
 
             if not tasks:
                 self._state = SchedulerState.SLEEPING
-                self.breakers.persist_state(self.trigger_queue.export_state())
+                self.breakers.persist_trigger_state(self.trigger_queue.export_state())
                 return {
                     "ok": True,
                     "action": "triaged_no_tasks",
@@ -162,11 +162,11 @@ class EDFSScheduler:
                     rec = self.funnel.execute(task, now_utc=now)
                     records.append(rec)
             except CircuitBreakerTrippedError as exc:
-                self._state = SchedulerState.TRIPPED
-                self.breakers.persist_state(self.trigger_queue.export_state())
+                self._state = SchedulerState.TRIPPED if self.breakers.is_tripped else SchedulerState.SLEEPING
+                self.breakers.persist_trigger_state(self.trigger_queue.export_state())
                 return {
                     "ok": False,
-                    "action": "tripped",
+                    "action": "tripped" if self.breakers.is_tripped else "rejected_frozen",
                     "state": self._state.value,
                     "reason": str(exc),
                     "event": self._last_event,
@@ -174,11 +174,11 @@ class EDFSScheduler:
                 }
             except Exception:
                 self._state = SchedulerState.TRIPPED if self.breakers.is_tripped else SchedulerState.SLEEPING
-                self.breakers.persist_state(self.trigger_queue.export_state())
+                self.breakers.persist_trigger_state(self.trigger_queue.export_state())
                 raise
 
             self._state = SchedulerState.TRIPPED if self.breakers.is_tripped else SchedulerState.SLEEPING
-            self.breakers.persist_state(self.trigger_queue.export_state())
+            self.breakers.persist_trigger_state(self.trigger_queue.export_state())
             return {
                 "ok": True,
                 "action": "funnel_completed",

@@ -9,8 +9,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import math
-from typing import Any, Sequence
+from typing import Any, Mapping, Sequence
 
 import numpy as np
 
@@ -48,10 +49,72 @@ REGIME_META: dict[str, dict[str, str]] = {
 }
 
 
+_TRADFI_MARKET_PREFIXES: tuple[str, ...] = (
+    "tradfi",
+    "us",
+    "stock",
+    "equity",
+    "equities",
+    "schwab",
+    "ibkr",
+    "alpaca",
+    "tradier",
+    "broad_50",
+)
+
+
+def canonicalize_market(market: str | None) -> str:
+    """将所有市场别名（tradfi / tradfi_50 / us / us_equity / stock / equity / crypto / crypto_broad 等）统一归一为 'tradfi' 或 'crypto'。"""
+    mkt = str(market or "crypto").strip().lower()
+    if mkt.startswith(_TRADFI_MARKET_PREFIXES):
+        return "tradfi"
+    return "crypto"
+
+
+def annual_trading_days(market: str | None) -> float:
+    """返回规范化市场对应的年化日历天数（tradfi=252.0，crypto=365.0）。"""
+    return 252.0 if canonicalize_market(market) == "tradfi" else 365.0
+
+
+def compute_candles_fingerprint(candles: Sequence[Mapping[str, Any]]) -> str:
+    """计算 K 线序列的确定性 SHA-256 指纹（覆盖全部 bar 的 t/o/h/l/c），用于预计算 HMM 因果来源校验。"""
+    h = hashlib.sha256()
+    n = len(candles)
+    h.update(f"n={n}|".encode("ascii"))
+    for bar in candles:
+        t_val = int(float(bar.get("t") or 0))
+        o_val = _safe_pos_price(bar.get("o"), 0.0)
+        h_val = _safe_pos_price(bar.get("h"), 0.0)
+        l_val = _safe_pos_price(bar.get("l"), 0.0)
+        c_val = _safe_pos_price(bar.get("c"), 0.0)
+        h.update(f"{t_val},{o_val:.8g},{h_val:.8g},{l_val:.8g},{c_val:.8g};".encode("ascii"))
+    return h.hexdigest()[:24]
+
+
+def compute_regimes_fingerprint(
+    regimes: Sequence[str],
+    *,
+    candles_fingerprint: str,
+    market: str,
+    interval: str,
+    train_end_idx: int,
+    causal_mode: bool,
+) -> str:
+    """将状态序列与因果拟合元数据（market/interval/train_end/causal_mode/candles_fp）绑定为不可伪造摘要。"""
+    h = hashlib.sha256()
+    header = (
+        f"m={canonicalize_market(market)}|iv={str(interval or '').strip().lower()}|"
+        f"te={int(train_end_idx)}|c={int(bool(causal_mode))}|cfp={candles_fingerprint}|n={len(regimes)}|"
+    )
+    h.update(header.encode("ascii"))
+    h.update(",".join(str(r) for r in regimes).encode("ascii"))
+    return h.hexdigest()[:24]
+
+
 def _bars_per_year(interval: str, market: str = "crypto") -> float:
     iv = str(interval or "15m").strip().lower()
-    mkt = str(market or "crypto").strip().lower()
-    if mkt.startswith(("tradfi", "us", "stock", "equity")):
+    canon_mkt = canonicalize_market(market)
+    if canon_mkt == "tradfi":
         # 美股常规交易日历：252 交易日 × 6.5 小时 = 1638 小时/年（每日 26 根 15m）
         tradfi_mapping = {
             "1m": 252.0 * 390.0,
@@ -66,17 +129,20 @@ def _bars_per_year(interval: str, market: str = "crypto") -> float:
             "1mo": 12.0,
         }
         return float(tradfi_mapping.get(iv, 252.0 * 26.0))
+    # 加密 7×24 全年 365 日历（1d=365.0，1w=365/7 与 365 日历严格一致）
     mapping = {
         "1m": 365.0 * 24.0 * 60.0,
         "5m": 365.0 * 24.0 * 12.0,
         "15m": 365.0 * 24.0 * 4.0,
+        "30m": 365.0 * 24.0 * 2.0,
         "1h": 365.0 * 24.0,
+        "2h": 365.0 * 12.0,
         "4h": 365.0 * 6.0,
-        "1d": 252.0,
-        "1w": 52.0,
+        "1d": 365.0,
+        "1w": 365.0 / 7.0,
         "1mo": 12.0,
     }
-    return float(mapping.get(iv, 252.0 * 26.0))
+    return float(mapping.get(iv, 365.0 * 24.0 * 4.0))
 
 
 def _logsumexp_1d(arr: np.ndarray) -> float:
@@ -583,6 +649,7 @@ def fit_hmm_regimes(
     candles: Sequence[dict[str, Any]],
     *,
     interval: str = "15m",
+    market: str = "crypto",
     n_iter: int = 24,
     smooth_min_run: int = 3,
     train_end: int | None = None,
@@ -594,6 +661,7 @@ def fit_hmm_regimes(
     - 观测标准化、Baum-Welch 参数学习与语义状态映射严格仅使用 [:fit_end] 样本内数据；
     - 全段体制标签使用纯因果前向滤波 P(S_t | X_{1:t})，禁用 Viterbi 回溯与双向平滑，实现 0 前视泄漏。
     """
+    canon_mkt = canonicalize_market(market)
     n = len(candles)
     if n < 24:
         labels = ["range"] * n
@@ -601,6 +669,8 @@ def fit_hmm_regimes(
             "ok": False,
             "error": f"HMM 体制识别至少需要 24 根 K 线，当前仅 {n} 根",
             "count": n,
+            "market": canon_mkt,
+            "interval": str(interval or "15m").strip().lower(),
             "current_regime": "range",
             "current_prob": 1.0,
             "regimes": labels,
@@ -677,8 +747,8 @@ def fit_hmm_regimes(
         })
         i = j
 
-    # 各体制统计画像
-    bpy = _bars_per_year(interval)
+    # 各体制统计画像（严格按规范化市场口径年化）
+    bpy = _bars_per_year(interval, market=canon_mkt)
     regime_stats: list[dict[str, Any]] = []
     for reg in REGIME_LABELS:
         idxs = [t for t, r in enumerate(labels) if r == reg]
@@ -717,12 +787,26 @@ def fit_hmm_regimes(
 
     cur_reg = labels[-1]
     cur_prob = float(posteriors[-1][cur_reg]) if posteriors else 0.0
+    norm_iv = str(interval or "15m").strip().lower()
+    candles_fp = compute_candles_fingerprint(candles)
+    prov_hash = compute_regimes_fingerprint(
+        labels,
+        candles_fingerprint=candles_fp,
+        market=canon_mkt,
+        interval=norm_iv,
+        train_end_idx=fit_end,
+        causal_mode=use_causal,
+    )
     return {
         "ok": True,
         "count": n,
-        "interval": interval,
+        "market": canon_mkt,
+        "interval": norm_iv,
+        "bars_per_year": bpy,
         "causal_mode": use_causal,
         "train_end_idx": fit_end,
+        "candles_fingerprint": candles_fp,
+        "provenance_hash": prov_hash,
         "log_likelihood": round(log_likelihood, 2),
         "current_regime": cur_reg,
         "current_regime_cn": REGIME_META[cur_reg]["label_cn"],
@@ -745,16 +829,39 @@ def decompose_strategy_by_regime(
     regimes: Sequence[str],
     *,
     interval: str = "15m",
+    market: str = "crypto",
     positions: Sequence[float] | np.ndarray | None = None,
+    timestamps: Sequence[int] | np.ndarray | None = None,
 ) -> list[dict[str, Any]]:
-    """按 4 种 HMM 市场体制独立拆账策略/因子的累计收益、夏普、最大回撤、胜率与活跃占比。"""
+    """按 4 种 HMM 市场体制独立拆账策略/因子的累计收益、夏普、最大回撤、胜率与活跃占比。
+
+    年化口径（修复 P1-4 / Round-2 问题 4）：
+    - 优先在提供有效 `timestamps` 且周期 <= 1d 时按真实交易日/自然日聚合日收益，再乘 `sqrt(ann_days)`；
+    - 无时间戳时，仅当 `bpy / ann_days` 为精确大于 1 的整数（如 crypto 15m/1h/4h、tradfi 15m/30m）
+      才按精确整数分块聚合；对 `tradfi 1h (6.5)`、`tradfi 4h (1.625)` 等非整数每交易日 bar 数以及日频/低频，
+      直接按 bar 级 `sqrt(bpy)` 计算并施加 Lo(2002) 修正与短样本收缩，绝不用 `round(bars_per_day)` 伪造自然日。
+    """
     rets = np.asarray(bar_returns, dtype=np.float64)
     n = min(rets.size, len(regimes))
     if n == 0:
         return []
     rets = np.nan_to_num(rets[:n], nan=0.0, posinf=0.0, neginf=0.0)
     pos = np.asarray(positions[:n], dtype=np.float64) if positions is not None else None
-    bpy = _bars_per_year(interval)
+    ts_sec: np.ndarray | None = None
+    if timestamps is not None and len(timestamps) >= n:
+        ts_arr = np.asarray(timestamps[:n], dtype=np.int64)
+        if ts_arr.size > 0 and int(np.max(ts_arr)) > 10_000_000_000:
+            ts_arr = ts_arr // 1000
+        if ts_arr.size > 0 and int(np.max(ts_arr)) > 86400:
+            ts_sec = ts_arr
+
+    canon_mkt = canonicalize_market(market)
+    bpy = _bars_per_year(interval, market=canon_mkt)
+    ann_days = annual_trading_days(canon_mkt)
+    exact_bpd = bpy / max(ann_days, 1.0)
+    is_exact_int_bpd = exact_bpd >= 1.0 and abs(exact_bpd - round(exact_bpd)) < 1e-6
+    int_bpd = int(round(exact_bpd)) if is_exact_int_bpd else 0
+    reported_bpd: int | float = int_bpd if is_exact_int_bpd else round(exact_bpd, 4)
 
     out: list[dict[str, Any]] = []
     for reg in REGIME_LABELS:
@@ -767,6 +874,9 @@ def decompose_strategy_by_regime(
                 "label_cn": REGIME_META[reg]["label_cn"],
                 "label_en": REGIME_META[reg]["label_en"],
                 "color": REGIME_META[reg]["color"],
+                "market": canon_mkt,
+                "bars_per_day": reported_bpd,
+                "annual_days": ann_days,
                 "bars": 0,
                 "active_bars": 0,
                 "cum_return_pct": 0.0,
@@ -783,30 +893,63 @@ def decompose_strategy_by_regime(
         dd = (eq / np.maximum(peak, 1e-12)) - 1.0
         max_dd = float(abs(np.min(dd)) * 100.0) if dd.size else 0.0
 
-        std = float(np.std(sub))
         mean_r = float(np.mean(sub))
-        # 日频等效聚合 + Lo(2002) 一阶自相关修正，防止短周期高频 bar 收益乘 sqrt(35040) 顶格 ±15 失真
-        bars_per_day = max(1, int(round(bpy / 365.0)))
-        if cnt >= bars_per_day * 3 and bars_per_day > 1:
-            n_days = cnt // bars_per_day
-            trimmed = sub[: n_days * bars_per_day].reshape(n_days, bars_per_day)
-            daily_r = np.prod(1.0 + np.clip(trimmed, -0.5, 2.0), axis=1) - 1.0
-            d_sd = float(np.std(daily_r))
+        std_bar = float(np.std(sub, ddof=1)) if cnt > 1 else 0.0
+        # 频率校正后的该体制年化等价 bar 数：bpy * (cnt / n)，避免稀疏体制被固定 sqrt(bpy) 虚增
+        eff_bpy = bpy * (float(cnt) / float(n))
+        total_sample_days = float(n) / max(exact_bpd, 1e-6)
+        eff_days = (
+            min(float(cnt), total_sample_days)
+            if exact_bpd >= 1.0 - 1e-6
+            else (float(cnt) / max(exact_bpd, 1e-6))
+        )
+
+        daily_r: np.ndarray | None = None
+        if ts_sec is not None and exact_bpd >= 1.0 - 1e-6:
+            sub_ts = ts_sec[mask]
+            day_ids = sub_ts // 86400
+            uniq_days, inv_idx = np.unique(day_ids, return_inverse=True)
+            if uniq_days.size >= 3:
+                clipped = np.clip(sub, -0.85, 3.0)
+                d_list = np.empty(uniq_days.size, dtype=np.float64)
+                for di in range(uniq_days.size):
+                    d_list[di] = float(np.prod(1.0 + clipped[inv_idx == di]) - 1.0)
+                daily_r = d_list
+        elif is_exact_int_bpd and int_bpd > 1 and n >= int_bpd * 3:
+            # 仅当 regime 掩码连续覆盖完整交易日（无跨日碎片拼接）时，才允许按整日块聚合成日收益
+            total_full_days = n // int_bpd
+            mask_blocks = mask[: total_full_days * int_bpd].reshape(total_full_days, int_bpd)
+            full_day_flags = np.all(mask_blocks, axis=1)
+            n_full_days = int(np.sum(full_day_flags))
+            if n_full_days >= 3 and (bool(np.all(mask)) or (n_full_days * int_bpd == cnt)):
+                ret_blocks = rets[: total_full_days * int_bpd].reshape(total_full_days, int_bpd)
+                daily_r = np.prod(1.0 + np.clip(ret_blocks[full_day_flags], -0.85, 3.0), axis=1) - 1.0
+
+        if daily_r is not None and daily_r.size >= 3:
+            n_days = float(daily_r.size)
+            d_sd = float(np.std(daily_r, ddof=1)) if daily_r.size > 1 else 0.0
             d_mu = float(np.mean(daily_r))
             if d_sd > 1e-12:
-                rho1 = float(np.corrcoef(daily_r[:-1], daily_r[1:])[0, 1]) if n_days >= 4 else 0.0
+                rho1 = float(np.corrcoef(daily_r[:-1], daily_r[1:])[0, 1]) if daily_r.size >= 5 else 0.0
                 if not math.isfinite(rho1):
                     rho1 = 0.0
-                lo_adj = math.sqrt(max(0.5, 1.0 + 2.0 * max(-0.2, min(0.6, rho1))))
+                lo_adj = math.sqrt(max(0.5, 1.0 + 2.0 * max(-0.25, min(0.65, rho1))))
                 shrink = math.sqrt(min(1.0, n_days / 14.0))
-                sharpe = float(((d_mu / d_sd) * math.sqrt(365.0) / lo_adj) * shrink)
+                sharpe = float(((d_mu / d_sd) * math.sqrt(ann_days) / lo_adj) * shrink)
             else:
                 sharpe = 0.0
-        elif std > 1e-12 and cnt >= 4:
-            # 超短片段：施加小样本阻尼避免虚高 ±15
-            eff_days = max(0.5, cnt / max(bpy / 365.0, 1.0))
+        elif std_bar > 1e-12 and cnt >= 3 and eff_days >= 3.0:
+            # 无时间戳稀疏体制 / 非整数 bars_per_day / 日频及低频：按实际出现频率 sqrt(bpy * cnt / n) 年化
+            rho1 = float(np.corrcoef(sub[:-1], sub[1:])[0, 1]) if cnt >= 5 else 0.0
+            if not math.isfinite(rho1):
+                rho1 = 0.0
+            lo_adj = math.sqrt(max(0.5, 1.0 + 2.0 * max(-0.25, min(0.65, rho1))))
             shrink = math.sqrt(min(1.0, eff_days / 14.0))
-            sharpe = float(((mean_r / std) * math.sqrt(min(bpy, 252.0 * 6.5))) * shrink * 0.5)
+            sharpe = float(((mean_r / std_bar) * math.sqrt(max(eff_bpy, 1e-6)) / lo_adj) * shrink)
+        elif std_bar > 1e-12 and cnt >= 4:
+            # 真正不足 3 天的超短片段：按频率校正后的 eff_bpy 施加小样本阻尼避免虚高
+            shrink = math.sqrt(min(1.0, max(0.25, eff_days) / 14.0))
+            sharpe = float(((mean_r / std_bar) * math.sqrt(max(eff_bpy, 1e-6))) * shrink * 0.5)
         else:
             sharpe = 0.0
 
@@ -826,6 +969,9 @@ def decompose_strategy_by_regime(
             "label_cn": REGIME_META[reg]["label_cn"],
             "label_en": REGIME_META[reg]["label_en"],
             "color": REGIME_META[reg]["color"],
+            "market": canon_mkt,
+            "bars_per_day": reported_bpd,
+            "annual_days": ann_days,
             "bars": cnt,
             "active_bars": active_bars,
             "cum_return_pct": round(cum_ret, 3),

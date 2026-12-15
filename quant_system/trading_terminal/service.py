@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import json
 import math
 import threading
@@ -18,7 +19,7 @@ from quant_system.broker.base import BrokerError, Quote
 from quant_system.broker.paper_broker import PaperBroker
 from quant_system.data.market_data import fetch_market_klines
 from quant_system.engine.journal import sanitize_text
-from quant_system.paths import KILL_SWITCH_PATH, RUNTIME
+from quant_system.paths import KILL_SWITCH_PATH, LIVE_LEDGER_PATH, RUNTIME
 from quant_system.runtime_config import load_runtime_config
 from quant_system.secrets_store import default_vault_path, get_vault_for_path
 from quant_system.security import TamperEvidentAuditChain
@@ -227,7 +228,15 @@ class _CryptoPaperLedger:
             raise BrokerError("rejected", f"不支持的交易方向: {side}")
         if norm_type not in {"LIMIT", "MARKET"}:
             raise BrokerError("rejected", f"不支持的订单类型: {order_type}")
-        qty = round(float(quantity), 6)
+        if isinstance(quantity, bool):
+            raise BrokerError("rejected", "下单数量格式无效")
+        try:
+            raw_qty = float(quantity)
+        except (TypeError, ValueError):
+            raise BrokerError("rejected", "下单数量格式无效") from None
+        if not math.isfinite(raw_qty) or raw_qty <= 0:
+            raise BrokerError("rejected", "下单数量必须大于 0")
+        qty = round(raw_qty, 6)
         if qty <= 0:
             raise BrokerError("rejected", "下单数量必须大于 0")
 
@@ -247,7 +256,15 @@ class _CryptoPaperLedger:
                     order_id=f"TP-{uuid.uuid4().hex[:10].upper()}",
                 )
 
-            lpx = round(float(limit_price), _price_decimals(max(limit_price, quote.mid), "crypto"))
+            if isinstance(limit_price, bool):
+                raise BrokerError("rejected", "限价价格格式无效")
+            try:
+                raw_lpx = float(limit_price)
+            except (TypeError, ValueError):
+                raise BrokerError("rejected", "限价价格格式无效") from None
+            if not math.isfinite(raw_lpx) or raw_lpx <= 0:
+                raise BrokerError("rejected", "限价价格必须大于 0")
+            lpx = round(raw_lpx, _price_decimals(max(raw_lpx, quote.mid), "crypto"))
             if lpx <= 0:
                 raise BrokerError("rejected", "限价价格必须大于 0")
 
@@ -490,6 +507,8 @@ class TradingTerminalService:
         secrets_path: Path | None = None,
         security_vault: Any = None,
         http_get: HttpGetFn | None = None,
+        live_ledger_path: Path | None = None,
+        live_broker_factory: Callable[[Path], Any] | None = None,
     ) -> None:
         self._runtime_dir = runtime_dir or (RUNTIME / "trading_terminal")
         self._kill_switch_path = kill_switch_path or KILL_SWITCH_PATH
@@ -497,8 +516,11 @@ class TradingTerminalService:
         self._secrets_path = secrets_path
         self._security_vault = security_vault
         self._http_get = http_get or _http_get_bytes
+        self._live_ledger_path = Path(live_ledger_path) if live_ledger_path is not None else LIVE_LEDGER_PATH
+        self._live_broker_factory = live_broker_factory
         self._lock = threading.RLock()
         self._book_cache: dict[tuple[str, str], tuple[float, dict[str, Any]]] = {}
+        self._kline_cache: dict[tuple[str, str, str, int], tuple[float, dict[str, Any]]] = {}
         self._crypto_universe_cache: tuple[float, list[str]] | None = None
         self._tradfi_search_cache: dict[str, tuple[float, list[dict[str, Any]]]] = {}
 
@@ -1385,6 +1407,48 @@ class TradingTerminalService:
 
     # ---------- 对外统一快照与指令 ----------
 
+    def get_klines(
+        self,
+        *,
+        market: str = "crypto",
+        symbol: str = "BTCUSDT",
+        interval: str = "1m",
+        limit: int = 240,
+        force: bool = False,
+    ) -> dict[str, Any]:
+        """独立高速 K 线接口（带 8 秒内存缓存，切周期时无需重拉盘口/逐笔/账户）。"""
+        m = _norm_market(market)
+        sym = _norm_symbol(symbol, m)
+        clean_iv = str(interval or "1m").strip().lower()
+        if clean_iv not in {"1m", "5m", "15m", "30m", "1h", "4h", "1d"}:
+            clean_iv = "1m"
+        clean_limit = max(60, min(int(limit), 360))
+        cache_key = (m, sym, clean_iv, clean_limit)
+        now = time.monotonic()
+        if not force:
+            with self._lock:
+                hit = self._kline_cache.get(cache_key)
+                if hit is not None and (now - hit[0]) < 8.0:
+                    return dict(hit[1])
+        try:
+            payload = fetch_market_klines(
+                market=m,
+                symbol=sym,
+                interval=clean_iv,
+                limit=clean_limit,
+                runtime_config_path=self._runtime_config_path,
+                secrets_path=self._secrets_path,
+                bypass_cache=force,
+            )
+        except Exception as err:  # noqa: BLE001
+            payload = {"ok": False, "error": sanitize_text(str(err)), "candles": []}
+        if payload.get("ok") and payload.get("candles"):
+            with self._lock:
+                if len(self._kline_cache) > 96:
+                    self._kline_cache.clear()
+                self._kline_cache[cache_key] = (time.monotonic(), dict(payload))
+        return payload
+
     def get_snapshot(
         self,
         *,
@@ -1401,20 +1465,19 @@ class TradingTerminalService:
         if clean_iv not in {"1m", "5m", "15m", "30m", "1h", "4h", "1d"}:
             clean_iv = "1m"
 
-        book = self.get_book_and_trades(m, sym)
-        mark_px = float(book.get("mid_price", 0.0))
-
-        # 拉取 K 线（复用成熟的多源 kline_service）
-        klines_payload: dict[str, Any] = {}
-        try:
-            klines_payload = fetch_market_klines(
+        # 并行拉取实时盘口与 K 线，避免串行等待叠加延迟
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            f_book = pool.submit(self.get_book_and_trades, m, sym)
+            f_klines = pool.submit(
+                self.get_klines,
                 market=m,
                 symbol=sym,
                 interval=clean_iv,
-                limit=max(60, min(int(limit), 360)),
+                limit=limit,
             )
-        except Exception as err:  # noqa: BLE001
-            klines_payload = {"ok": False, "error": sanitize_text(str(err)), "candles": []}
+            book = f_book.result()
+            klines_payload = f_klines.result()
+        mark_px = float(book.get("mid_price", 0.0))
 
         account = (
             self._crypto_paper.snapshot(sym, mark_px)
@@ -1463,27 +1526,41 @@ class TradingTerminalService:
         norm_size_mode = str(size_mode or "asset").strip().lower()
 
         if norm_side not in {"BUY", "SELL"}:
-            return 400, {"ok": False, "error": f"无效的交易方向: {side}"}
+            return 400, {"ok": False, "code": "INVALID_SIDE", "error": f"无效的交易方向: {side}"}
         if norm_type not in {"LIMIT", "MARKET"}:
-            return 400, {"ok": False, "error": f"无效的订单类型: {order_type}"}
+            return 400, {"ok": False, "code": "INVALID_ORDER_TYPE", "error": f"无效的订单类型: {order_type}"}
+        if isinstance(amount, bool):
+            return 400, {"ok": False, "code": "INVALID_QUANTITY", "error": "下单数量/金额格式无效"}
         try:
             raw_amt = float(amount)
         except (TypeError, ValueError):
-            return 400, {"ok": False, "error": "下单数量/金额格式无效"}
+            return 400, {"ok": False, "code": "INVALID_QUANTITY", "error": "下单数量/金额格式无效"}
         if not math.isfinite(raw_amt) or raw_amt <= 0:
-            return 400, {"ok": False, "error": "下单数量/金额必须大于 0"}
+            return 400, {"ok": False, "code": "INVALID_QUANTITY", "error": "下单数量/金额必须大于 0"}
+
+        parsed_limit_price: float | None = None
+        if limit_price is not None and not (isinstance(limit_price, str) and not limit_price.strip()):
+            if isinstance(limit_price, bool):
+                return 400, {"ok": False, "code": "INVALID_LIMIT_PRICE", "error": "限价价格格式无效"}
+            try:
+                lp_val = float(limit_price)
+            except (TypeError, ValueError):
+                return 400, {"ok": False, "code": "INVALID_LIMIT_PRICE", "error": "限价价格格式无效"}
+            if not math.isfinite(lp_val) or lp_val <= 0:
+                return 400, {"ok": False, "code": "INVALID_LIMIT_PRICE", "error": "限价价格必须为大于 0 的有限数值"}
+            parsed_limit_price = lp_val
 
         book = self.get_book_and_trades(m, sym, force=True)
         quote = self._quote_from_book(book)
         ref_px = (
-            float(limit_price)
-            if (norm_type == "LIMIT" and limit_price is not None and float(limit_price) > 0)
+            parsed_limit_price
+            if (norm_type == "LIMIT" and parsed_limit_price is not None)
             else (quote.ask if norm_side == "BUY" else quote.bid)
         )
-        if ref_px <= 0:
+        if not math.isfinite(ref_px) or ref_px <= 0:
             ref_px = quote.mid
-        if ref_px <= 0:
-            return 400, {"ok": False, "error": "无法获取有效参考价格"}
+        if not math.isfinite(ref_px) or ref_px <= 0:
+            return 400, {"ok": False, "code": "INVALID_REFERENCE_PRICE", "error": "无法获取有效参考价格"}
 
         if norm_size_mode in {"usd", "usdt", "notional"}:
             qty = raw_amt / ref_px
@@ -1493,8 +1570,8 @@ class TradingTerminalService:
             notional_usd = qty * ref_px
 
         qty = round(qty, 6 if m == "crypto" else 4)
-        if qty <= 0:
-            return 400, {"ok": False, "error": "换算后的委托数量过小"}
+        if not math.isfinite(qty) or qty <= 0:
+            return 400, {"ok": False, "code": "INVALID_QUANTITY", "error": "换算后的委托数量过小"}
 
         if clean_mode == "live":
             # 行情来源硬门禁：实盘委托绝不能以离线参考价/降级兜底/第三方代理报价定价。
@@ -1616,12 +1693,22 @@ class TradingTerminalService:
         limit_price: float,
     ) -> dict[str, Any]:
         if market == "tradfi":
+            from quant_system.broker.live_broker import LiveBroker
             from quant_system.broker.schwab_client import SchwabClient
 
-            sc = SchwabClient()
-            acct_hash = sc.single_account_hash()
-            oid = sc.place_limit(acct_hash, symbol, side, qty, round(limit_price, 2))
-            return {"order_id": oid, "venue": "schwab", "status": "SUBMITTED"}
+            ledger_path = self._live_ledger_path
+            if self._live_broker_factory is not None:
+                broker = self._live_broker_factory(ledger_path)
+            else:
+                broker = LiveBroker(SchwabClient(), ledger_path=ledger_path)
+            exec_price = round(limit_price, 4) if limit_price < 1.0 else round(limit_price, 2)
+            oid = broker.submit_limit(symbol, side, qty, exec_price)
+            return {
+                "order_id": oid,
+                "venue": "schwab",
+                "status": "SUBMITTED",
+                "ledger_path": str(ledger_path),
+            }
         raise RuntimeError("加密现货实盘终端通道尚未绑定独立实盘密钥，请使用模拟盘或前往加密合约面板执行")
 
     def cancel_order(self, *, market: str, symbol: str, order_id: str, mode: str = "paper") -> tuple[int, dict[str, Any]]:
@@ -1710,13 +1797,15 @@ def default_terminal_service(
     kill_switch_path: Path | None = None,
     runtime_config_path: Path | None = None,
     secrets_path: Path | None = None,
+    live_ledger_path: Path | None = None,
 ) -> TradingTerminalService:
-    if any(p is not None for p in (runtime_dir, kill_switch_path, runtime_config_path, secrets_path)):
+    if any(p is not None for p in (runtime_dir, kill_switch_path, runtime_config_path, secrets_path, live_ledger_path)):
         return TradingTerminalService(
             runtime_dir=runtime_dir,
             kill_switch_path=kill_switch_path,
             runtime_config_path=runtime_config_path,
             secrets_path=secrets_path,
+            live_ledger_path=live_ledger_path,
         )
     global _DEFAULT_SERVICE
     with _SERVICE_LOCK:

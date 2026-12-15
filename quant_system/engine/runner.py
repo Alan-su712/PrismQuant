@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import inspect
 import json
 import logging
@@ -10,7 +11,6 @@ import math
 import tempfile
 import threading
 import time
-import uuid
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -202,6 +202,14 @@ class TradingRunner:
         self._last_experimental_v45: dict = {}
         self._exp_engine = None
         self._exp_cache_key: tuple | None = None
+        # FIX-4: 线程安全 broker 锁与独立于 run_cycle 返回的秒级急停监控线程
+        self._broker_lock = threading.RLock()
+        self._kill_monitor_lock = threading.Lock()
+        self._kill_monitor_stop = threading.Event()
+        self._kill_monitor_thread: threading.Thread | None = None
+        self._kill_cancel_verified = False
+        self._kill_cancelled_order_ids: set[str] = set()
+        self._last_kill_venue_order_ids: set[str] | None = None
 
     def _cache_quotes(self, quotes: dict[str, Quote]) -> None:
         for sym, q in (quotes or {}).items():
@@ -213,6 +221,8 @@ class TradingRunner:
         stale_buy_max_age_s = max(180.0, float(self.settings.loop_seconds) * 3.0)
         now_utc = ensure_utc(now)
         for order in list(self.broker.open_orders()):
+            if str(getattr(order, "order_id", "")).startswith("INTENT:"):
+                continue
             o_side = str(order.side).upper()
             q = quotes.get(order.symbol)
             if o_side == "SELL" and q is not None and q.bid > 0 and order.limit_price > q.bid * 1.003:
@@ -254,31 +264,176 @@ class TradingRunner:
                     except BrokerError as cancel_err:
                         logger.warning("撤销超时未成交买单 %s 失败：%s", order.order_id, cancel_err)
 
-    def cancel_open_buy_orders_on_kill(self, now: datetime | None = None) -> int:
-        """KILL Switch 激活时立即撤销全部未成交风险扩张买单（保留保护性减仓 SELL 挂单）。"""
-        eff_now = now or self._clock()
-        cancelled = 0
-        for order in list(self.broker.open_orders()):
-            if str(order.side).upper() != "BUY":
-                continue
+    def _fetch_real_open_orders_for_kill(self) -> tuple[bool, list[Any]]:
+        """急停核对用实时开放挂单 + 本地未决挂单/意图占位；本地未知 BUY 绝不能被当成“已清空”。"""
+        refresh_fn = getattr(self.broker, "refresh_open_orders", None)
+        if callable(refresh_fn):
             try:
-                self.broker.cancel(order.order_id)
-                cancelled += 1
-                self.journal.record(
-                    "order_cancel",
-                    {
-                        "mode": self.mode,
-                        "order_id": order.order_id,
-                        "symbol": order.symbol,
-                        "side": "BUY",
-                        "limit_price": order.limit_price,
-                        "reason": "kill_switch_activated",
-                    },
-                    now=eff_now,
-                )
-            except BrokerError as cancel_err:
-                logger.warning("KILL Switch 撤销买单 %s 失败：%s", order.order_id, cancel_err)
-        return cancelled
+                raw_orders = list(refresh_fn() or [])
+                self._last_kill_venue_order_ids = {str(getattr(o, "order_id", "")) for o in raw_orders}
+                # LiveBroker.open_orders 会在刷新后的真实挂单上合并尚未确认终态的 pending_orders
+                # 与 pending_intents 占位（INTENT:<cid>）；急停核对必须看到这些本地记录，
+                # 否则接口短暂漏单会把仍可能成交的 BUY 误判为已撤销。
+                views = list(self.broker.open_orders() or [])
+                seen: set[str] = set()
+                combined: list[Any] = []
+                for order in [*raw_orders, *views]:
+                    oid = str(getattr(order, "order_id", ""))
+                    if oid in seen:
+                        continue
+                    seen.add(oid)
+                    combined.append(order)
+                return True, combined
+            except Exception as err:  # noqa: BLE001
+                self._last_kill_venue_order_ids = None
+                logger.warning("KILL Switch 刷新真实开放挂单失败：%s", err)
+                return False, []
+        self._last_kill_venue_order_ids = None
+        try:
+            raw_orders = list(self.broker.open_orders() or [])
+            return True, raw_orders
+        except Exception as err:  # noqa: BLE001
+            logger.warning("KILL Switch 读取开放挂单失败：%s", err)
+            return False, []
+
+    def cancel_open_buy_orders_on_kill(
+        self,
+        now: datetime | None = None,
+        *,
+        max_attempts: int = 3,
+    ) -> int:
+        """KILL Switch 激活时刷新真实挂单并立即撤销全部未成交 BUY（绝不撤保护性 SELL），撤后核对且失败自动重试。"""
+        eff_now = now or self._clock()
+        cancelled_ids: set[str] = set()
+        session_cancelled = getattr(self, "_kill_cancelled_order_ids", None)
+        if not isinstance(session_cancelled, set):
+            session_cancelled = set()
+            self._kill_cancelled_order_ids = session_cancelled
+
+        def _is_settled_local_only(oid: str) -> bool:
+            if oid not in session_cancelled:
+                return False
+            venue_ids = getattr(self, "_last_kill_venue_order_ids", None)
+            return venue_ids is not None and oid not in venue_ids
+
+        verified_clean = False
+        attempts = max(1, int(max_attempts))
+        # 不持有 broker 全局锁跨越刷新、撤单、重试与复查的网络调用：保护性 SELL 仍需同一通道，
+        # 若这里持锁数秒，止损/止盈会排队甚至被 KILL 撤单饿死。撤单/递单竞争由持续急停扫描收敛。
+        for _attempt in range(attempts):
+            ok_fetch, real_orders = self._fetch_real_open_orders_for_kill()
+            if not ok_fetch:
+                verified_clean = False
+                continue
+            buy_orders = [o for o in real_orders if str(getattr(o, "side", "")).upper() == "BUY"]
+            actionable = [
+                o
+                for o in buy_orders
+                if not str(getattr(o, "order_id", "")).startswith("INTENT:")
+                and not _is_settled_local_only(str(getattr(o, "order_id", "")))
+            ]
+            unresolved_intent_buys = [o for o in buy_orders if str(getattr(o, "order_id", "")).startswith("INTENT:")]
+            if not actionable:
+                # 本地未决意图可能已送达交易所且只短暂漏出挂单列表；没有真实单号可撤时
+                # 绝不能把“当前列表未见 BUY”判为已清空，保持未确认并让监控继续复查。
+                verified_clean = not unresolved_intent_buys
+                break
+
+            had_cancel_err = False
+            for order in actionable:
+                oid_str = str(getattr(order, "order_id", ""))
+                try:
+                    self.broker.cancel(order.order_id)
+                    session_cancelled.add(oid_str)
+                    if oid_str not in cancelled_ids:
+                        cancelled_ids.add(oid_str)
+                        self.journal.record(
+                            "order_cancel",
+                            {
+                                "mode": self.mode,
+                                "order_id": order.order_id,
+                                "symbol": order.symbol,
+                                "side": "BUY",
+                                "limit_price": order.limit_price,
+                                "reason": "kill_switch_activated",
+                            },
+                            now=eff_now,
+                        )
+                except Exception as cancel_err:  # noqa: BLE001
+                    had_cancel_err = True
+                    logger.warning("KILL Switch 撤销买单 %s 失败（将重试）：%s", order.order_id, cancel_err)
+
+            # 撤单后立即重新刷新并合并本地 pending_orders/INTENT 占位核对 BUY 是否清空。
+            ok_verify, verify_orders = self._fetch_real_open_orders_for_kill()
+            if not ok_verify:
+                verified_clean = False
+                continue
+            remaining_buys = [o for o in verify_orders if str(getattr(o, "side", "")).upper() == "BUY"]
+            remaining_real = [
+                o
+                for o in remaining_buys
+                if not str(getattr(o, "order_id", "")).startswith("INTENT:")
+                and not _is_settled_local_only(str(getattr(o, "order_id", "")))
+            ]
+            remaining_unresolved = [o for o in remaining_buys if str(getattr(o, "order_id", "")).startswith("INTENT:")]
+            if not remaining_real and not remaining_unresolved and not had_cancel_err:
+                verified_clean = True
+                break
+            verified_clean = False
+            if remaining_unresolved and not remaining_real and not had_cancel_err:
+                # 等待下一轮监控重新查单，而不是在同一轮空转或误判清空。
+                break
+
+        self._kill_cancel_verified = verified_clean
+        return len(cancelled_ids)
+
+    def _kill_monitor_loop(self, poll_interval_s: float) -> None:
+        base_interval = max(0.05, min(0.5, float(poll_interval_s)))
+        verified_backoff = max(2.0, base_interval * 10.0)
+        wait_s = base_interval
+        while not self._kill_monitor_stop.wait(wait_s):
+            try:
+                if not is_kill_switch_active(self.kill_switch_path):
+                    self._kill_cancel_verified = False
+                    session_cancelled = getattr(self, "_kill_cancelled_order_ids", None)
+                    if isinstance(session_cancelled, set):
+                        session_cancelled.clear()
+                    wait_s = base_interval
+                    continue
+                # KILL 持续激活时定期复查防迟到在途挂单；一旦核对清空后退避至 2.0s，
+                # 绝不覆盖 _kill_cancel_verified 或以 0.15s 频率轰炸券商限流。
+                self.cancel_open_buy_orders_on_kill(max_attempts=2)
+                wait_s = verified_backoff if self._kill_cancel_verified else base_interval
+            except Exception as err:  # noqa: BLE001
+                self._kill_cancel_verified = False
+                wait_s = base_interval
+                logger.warning("KILL Switch 独立监控线程异常（将继续重试）：%s", err)
+
+    def start_kill_switch_monitor(self, *, poll_interval_s: float = 0.15) -> bool:
+        """启动独立于 run_cycle 返回的亚秒级急停监控线程，确保 KILL 创建后 <=1s 内刷新并撤开仓 BUY。"""
+        with self._kill_monitor_lock:
+            if self._kill_monitor_thread is not None and self._kill_monitor_thread.is_alive():
+                return False
+            self._kill_monitor_stop.clear()
+            self._kill_cancel_verified = False
+            self._kill_cancelled_order_ids.clear()
+            t = threading.Thread(
+                target=self._kill_monitor_loop,
+                args=(poll_interval_s,),
+                name="pq-kill-switch-monitor",
+                daemon=True,
+            )
+            self._kill_monitor_thread = t
+            t.start()
+            return True
+
+    def stop_kill_switch_monitor(self) -> None:
+        with self._kill_monitor_lock:
+            t = self._kill_monitor_thread
+            self._kill_monitor_stop.set()
+            self._kill_monitor_thread = None
+        if t is not None and t.is_alive() and t is not threading.current_thread():
+            t.join(timeout=1.5)
 
     def _execute_urgent_hard_stops(
         self,
@@ -343,6 +498,14 @@ class TradingRunner:
         return urgent_signals
 
     def run_cycle(self, *, force_active: bool = False) -> dict:
+        started_local_monitor = self.start_kill_switch_monitor()
+        try:
+            return self._run_cycle_inner(force_active=force_active)
+        finally:
+            if started_local_monitor:
+                self.stop_kill_switch_monitor()
+
+    def _run_cycle_inner(self, *, force_active: bool = False) -> dict:
         now = self._clock()
         kill_active = is_kill_switch_active(self.kill_switch_path)
         if kill_active:
@@ -648,9 +811,23 @@ class TradingRunner:
                 risk_state = self._refresh_risk_state(now, kill_active, llm_fresh, llm_lights, quotes=quotes)
 
             # 再执行入场：信号强度高者优先，并按最新可用现金/模拟购买力钳制金额
-            if not self.safe_paused:
+            # FIX-4: 入场前实时重读 KILL_SWITCH（防止耗时 LLM/行情刷新期间创建急停后仍放行 BUY）
+            kill_active = is_kill_switch_active(self.kill_switch_path)
+            if kill_active:
+                try:
+                    self.cancel_open_buy_orders_on_kill(now)
+                except Exception as err:  # noqa: BLE001
+                    logger.warning("KILL Switch 入场前撤买单异常：%s", err)
+            if not self.safe_paused and not kill_active:
                 entry_intents.sort(key=lambda item: (-item[0], item[1].symbol))
                 for _strength, intent in entry_intents:
+                    if is_kill_switch_active(self.kill_switch_path):
+                        kill_active = True
+                        try:
+                            self.cancel_open_buy_orders_on_kill(now)
+                        except Exception as err:  # noqa: BLE001
+                            logger.warning("KILL Switch 入场循环撤买单异常：%s", err)
+                        break
                     if (
                         self.mode == "paper"
                         and self.settings.mode == "paper"
@@ -671,8 +848,10 @@ class TradingRunner:
                             desired_notional=math.floor(clamped * 100 + 1e-9) / 100,
                         )
                     self._execute_intent(intent, risk_state, now, stopped_out=False)
+                    kill_active = is_kill_switch_active(self.kill_switch_path)
                     risk_state = self._refresh_risk_state(now, kill_active, llm_fresh, llm_lights, quotes=quotes)
 
+            kill_active = is_kill_switch_active(self.kill_switch_path)
             self.consecutive_errors = 0
             self.safe_paused = False
             self._last_error = cycle_exit_error
@@ -705,6 +884,7 @@ class TradingRunner:
                 now=now,
             )
 
+        kill_active = is_kill_switch_active(self.kill_switch_path)
         return self._write_status(
             now,
             quotes,
@@ -860,7 +1040,10 @@ class TradingRunner:
         *,
         stopped_out: bool,
     ) -> None:
-        decision = check_order(intent, state, self.settings)
+        # FIX-4: 在进入风控闸门前就以实时 KILL_SWITCH 文件为准（绝不仅信早先构造的 RiskState）
+        live_kill = is_kill_switch_active(self.kill_switch_path)
+        eff_state = replace(state, kill_switch_active=True) if (live_kill and not state.kill_switch_active) else state
+        decision = check_order(intent, eff_state, self.settings)
         if isinstance(decision, Rejected):
             self._last_risk_reject = {
                 "time": now.isoformat(),
@@ -926,7 +1109,12 @@ class TradingRunner:
                 now=now,
             )
             return
-        client_intent_id = f"pq-{int(now.timestamp() * 1000)}-{decision.symbol}-{decision.side}-{uuid.uuid4().hex[:6]}"
+        intent_hash = hashlib.sha256(
+            f"{self.mode}|{decision.symbol}|{decision.side}|{decision.quantity:.6f}|{decision.limit_price:.4f}|{now.isoformat()}".encode(
+                "utf-8"
+            )
+        ).hexdigest()[:10]
+        client_intent_id = f"pq-{int(now.timestamp())}-{decision.symbol}-{decision.side}-{intent_hash}"
         self.journal.record(
             "order_intent",
             {
@@ -941,25 +1129,39 @@ class TradingRunner:
             },
             now=now,
         )
+        submit_kwargs: dict[str, Any] = {}
         if (
             decision.session_phase
             and decision.session_phase not in {"regular", "crypto_24_7"}
             and _callable_accepts_kwarg(self.broker.submit_limit, "session_phase")
         ):
-            order_id = self.broker.submit_limit(
-                decision.symbol,
-                decision.side,
-                decision.quantity,
-                decision.limit_price,
-                session_phase=decision.session_phase,
+            submit_kwargs["session_phase"] = decision.session_phase
+        if _callable_accepts_kwarg(self.broker.submit_limit, "client_intent_id"):
+            submit_kwargs["client_intent_id"] = client_intent_id
+
+        # FIX-4: 递交前在真正边界重读 KILL_SWITCH；不在网络 POST 期间持有 broker 全局锁，
+        # 否则保护性 SELL 与急停撤销会排在锁后超过 1 秒。KILL 与本次递交之间的 TOCTOU
+        # 由持续扫盘的急停监控在受理后再次撤销兜底，不再用锁阻塞成交保护单。
+        if str(decision.side).upper() == "BUY" and is_kill_switch_active(self.kill_switch_path):
+            self._last_risk_reject = {
+                "time": now.isoformat(),
+                "symbol": decision.symbol,
+                "side": decision.side,
+                "reason": "KILL_SWITCH 已激活（最终提交前复核拦截 BUY）",
+            }
+            self.journal.record(
+                "risk_reject",
+                {"symbol": decision.symbol, "side": decision.side, "reason": "kill_switch_pre_submit"},
+                now=now,
             )
-        else:
-            order_id = self.broker.submit_limit(
-                decision.symbol,
-                decision.side,
-                decision.quantity,
-                decision.limit_price,
-            )
+            return
+        order_id = self.broker.submit_limit(
+            decision.symbol,
+            decision.side,
+            decision.quantity,
+            decision.limit_price,
+            **submit_kwargs,
+        )
         if str(decision.side).upper() == "BUY":
             self._last_risk_reject = None
         if str(decision.side).upper() == "SELL" and self.settings.strategy_mode == "intraday_pulse":
@@ -1591,6 +1793,7 @@ def run(
                     ),
                     flush=True,
                 )
+            runner.start_kill_switch_monitor(poll_interval_s=0.15)
             try:
                 last_reload_check = time.monotonic()
                 while True:
@@ -1687,6 +1890,8 @@ def run(
                 )
                 print(f"程序异常退出：{type(error).__name__}，已写入崩溃日志。", flush=True)
                 return 1
+            finally:
+                runner.stop_kill_switch_monitor()
 
         if not reload_requested:
             return 0

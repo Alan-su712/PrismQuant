@@ -55,7 +55,7 @@ function renderSettingsOverviewHub(snap) {
   const predAuto = Boolean(cfg.prediction_auto_enabled);
 
   const paramCount = s.param_specs ? Object.keys(s.param_specs).length : 69;
-  const verStr = String(s.version || 'v0.31.0');
+  const verStr = String(s.version || 'v0.31.5');
 
   const cards = [
     {

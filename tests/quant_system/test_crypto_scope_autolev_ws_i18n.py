@@ -238,7 +238,7 @@ def test_precision_micro_snipe_30x_40x_corridor_and_bybit_okx_parity(tmp_path: P
     assert 0.48 <= sig.stop_dist_pct <= 0.82
     assert sig.recommended_leverage >= 18
 
-    # 2) FSM 40x 高倍紧致止损走廊：即便输入宽止损 2.0%，也自动收窄至安全走廊并保持 40x 杠杆 + 单笔净值风险 <= 1.5%
+    # 2) FSM 30x 高倍紧致止损走廊（40x 已被 30x 硬上限拒绝）：即便输入宽止损 2.0%，也自动收窄至安全走廊并保持 30x 杠杆 + 单笔净值风险 <= 1.5%
     wide_sig = AlphaXSignal(
         symbol="BTCUSDT",
         venue_id="binance",
@@ -251,24 +251,31 @@ def test_precision_micro_snipe_30x_40x_corridor_and_bybit_okx_parity(tmp_path: P
         stop_price=98_000.0,  # 2.0% 宽止损
         take_profit_price=106_000.0,
         stop_dist_pct=2.0,
-        recommended_leverage=40,
+        recommended_leverage=30,
         rationale="wide stop corridor test",
     )
     fsm = ConvexityExecutionFSM(
         venue_id="binance",
-        state_path=tmp_path / "ax_40x.json",
+        state_path=tmp_path / "ax_30x.json",
         initial_capital_usd=10_000.0,
         breakeven_r=1.2,
     )
-    opened = fsm.try_open_from_signal(
+    rejected_40 = fsm.try_open_from_signal(
         wide_sig,
         leverage_override=40,
         max_risk_pct=1.5,
         allow_high_leverage_sandbox=True,
     )
+    assert rejected_40["ok"] is False
+    opened = fsm.try_open_from_signal(
+        wide_sig,
+        leverage_override=30,
+        max_risk_pct=1.5,
+        allow_high_leverage_sandbox=True,
+    )
     assert opened["ok"] is True
     pos = opened["position"]
-    assert pos["leverage"] == 40
+    assert pos["leverage"] == 30
     entry = float(pos["entry_price"])
     stop = float(pos["server_stop_price"])
     liq = float(pos["liquidation_price"])

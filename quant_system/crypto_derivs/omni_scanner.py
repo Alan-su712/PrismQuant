@@ -375,10 +375,104 @@ def scan_crypto_omni_matrix(
             atomic_write_json(target_save, out)
         return out
 
-    # 读取当前交易所全量元数据 + 资金费率 + 24h 行情
-    ex_info = fclient.exchange_info()
-    prem_map = fclient.premium_index()
-    tik_map = fclient.ticker_24hr()
+    # 读取当前交易所全量元数据 + 资金费率 + 24h 行情（若 Binance fapi 返回 HTTP 451 地域限制，自动切至免 451 公共永续镜像）
+    fallback_notice = ""
+    effective_feed_venue = eff_venue
+    try:
+        ex_info = fclient.exchange_info()
+        prem_map = fclient.premium_index()
+        tik_map = fclient.ticker_24hr()
+    except Exception as primary_err:  # noqa: BLE001
+        err_low = str(primary_err).lower()
+        is_geo_451 = ("451" in err_low) or ("restricted location" in err_low) or ("eligibility" in err_low)
+        if not (is_geo_451 and eff_venue == "binance" and adapter is None and futures_client is None):
+            raise
+        recovered = False
+        last_fb_err: Exception | None = None
+        for fb_venue in ("okx", "bybit"):
+            try:
+                fb_adapter = get_omni_adapter(fb_venue, secrets_path=secrets_path, timeout=float(rt_cfg.api_timeout_seconds))
+                ex_info = fb_adapter.exchange_info()
+                prem_map = fb_adapter.premium_index()
+                tik_map = fb_adapter.ticker_24hr()
+                fclient = fb_adapter
+                oclient = fb_adapter if getattr(fb_adapter.profile, "supports_options", False) else None
+                effective_feed_venue = fb_venue
+                fallback_notice = f"Binance fapi 地区受限 (HTTP 451)，已自动切换至 {fb_adapter.profile.display_name} 免限制公共永续通道完成扫描"
+                recovered = True
+                break
+            except Exception as fb_err:  # noqa: BLE001
+                last_fb_err = fb_err
+        if not recovered:
+            # 最终只读兜底：币安官方全球免 451 镜像 data-api.binance.vision
+            import urllib.parse as _uparse
+            import urllib.request as _ureq
+
+            from quant_system.security.host_sentinel import HostSecuritySentinel
+
+            _vision_ssl_ctx = HostSecuritySentinel.create_hardened_ssl_context(verify_cert=True)
+
+            def _vision_json(path: str) -> Any:
+                req = _ureq.Request(
+                    f"https://data-api.binance.vision{path}",
+                    headers={"User-Agent": "PrismQuant-Scanner/1.0", "Accept": "application/json"},
+                )
+                with _ureq.urlopen(req, timeout=float(rt_cfg.api_timeout_seconds), context=_vision_ssl_ctx) as resp:
+                    return json.loads(resp.read(4 * 1024 * 1024).decode("utf-8"))
+
+            try:
+                raw_t = _vision_json("/api/v3/ticker/24hr")
+                tik_map = {}
+                prem_map = {}
+                active_syms: dict[str, Any] = {}
+                for item in (raw_t if isinstance(raw_t, list) else []):
+                    s = str(item.get("symbol") or "").upper()
+                    if not s.endswith("USDT"):
+                        continue
+                    lp = float(item.get("lastPrice") or 0.0)
+                    if lp <= 0:
+                        continue
+                    tik_map[s] = {
+                        "last_price": lp,
+                        "price_change_pct": float(item.get("priceChangePercent") or 0.0),
+                        "quote_volume_usd": float(item.get("quoteVolume") or 0.0),
+                    }
+                    prem_map[s] = {
+                        "mark_price": lp,
+                        "basis_bps": 0.0,
+                        "last_funding_pct": 0.0,
+                        "annualized_funding_pct": 0.0,
+                    }
+                    active_syms[s] = {"underlying_type": "COIN"}
+                ex_info = {"symbols": active_syms, "counts_by_type": {"COIN": len(active_syms)}}
+
+                class _VisionFallbackClient:
+                    def open_interest_change(self, symbol: str, period: str = "15m", limit: int = 8) -> dict[str, Any]:
+                        return {"oi_change_pct": 0.0}
+
+                    def taker_long_short_ratio(self, symbol: str, period: str = "15m", limit: int = 4) -> dict[str, Any]:
+                        return {"window_ratio": 1.0}
+
+                    def klines(self, symbol: str, interval: str = "1h", limit: int = 72, closed_only: bool = True) -> list[Any]:
+                        from types import SimpleNamespace
+
+                        qs = _uparse.urlencode({"symbol": str(symbol), "interval": str(interval), "limit": int(limit)})
+                        arr = _vision_json(f"/api/v3/klines?{qs}")
+                        rows_k = arr[:-1] if (closed_only and isinstance(arr, list) and len(arr) > 1) else (arr if isinstance(arr, list) else [])
+                        return [
+                            SimpleNamespace(
+                                open=float(k[1]), high=float(k[2]), low=float(k[3]), close=float(k[4]), volume=float(k[5])
+                            )
+                            for k in rows_k
+                            if isinstance(k, list) and len(k) >= 6
+                        ]
+
+                fclient = _VisionFallbackClient()
+                oclient = None
+                effective_feed_venue = "binance_vision"
+                fallback_notice = "Binance fapi 地区受限 (HTTP 451)，已自动切换至 data-api.binance.vision 全球公共行情镜像完成扫描"
+            except Exception:  # noqa: BLE001
+                raise (last_fb_err or primary_err) from primary_err
     active_meta = ex_info.get("symbols") or {}
 
     if mode == "tradfi_perps":
@@ -405,7 +499,11 @@ def scan_crypto_omni_matrix(
                 break
 
     opt_cache: dict[str, dict[str, Any]] = {}
-    if profile.supports_options and any(s in _OPTION_UNDERLYINGS for s in wanted):
+    if (
+        oclient is not None
+        and getattr(getattr(oclient, "profile", profile), "supports_options", False)
+        and any(s in _OPTION_UNDERLYINGS for s in wanted)
+    ):
         for u in ("BTCUSDT", "ETHUSDT", "XAUUSDT"):
             if u in wanted or u == "BTCUSDT":
                 try:
@@ -484,6 +582,8 @@ def scan_crypto_omni_matrix(
         "generated_utc": ref_now.astimezone(timezone.utc).isoformat(timespec="seconds"),
         "pool_mode": mode,
         "venue": eff_venue,
+        "effective_feed_venue": effective_feed_venue,
+        "fallback_notice": fallback_notice,
         "venue_display_name": profile.display_name,
         "exchange_profile": profile.to_dict(),
         "supported": True,

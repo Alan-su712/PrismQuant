@@ -6,12 +6,13 @@ Reference:
     The Journal of Finance, 68(6), 2309-2340.
 
 核心闭式解（无量纲风险厌恶归一化 γ = 1，成本/风险比 κ = λ / γ）：
-    1) 最优交易速率（Partial Trading Rate）:
-        a = (-1 + sqrt(1 + 4 * κ)) / 2
-        α = a / κ = (-1 + sqrt(1 + 4 * κ)) / (2 * κ) ∈ (0, 1]
-    2) 多期瞄准点衰减折扣（Aim Portfolio Decay Discount）:
-        w_aim(φ) = 1 / (1 + φ / a)
-       快信号（φ 大）自动降权，慢信号（φ 小）保留权重。
+    1) 最优交易速率（Partial Trading Rate，Riccati 方程 a^2 + a = κ）:
+        a = 2κ / (sqrt(1 + 4κ) + 1)   (0 <= κ < 1)
+        a = sqrt(κ + 0.25) - 0.5      (κ >= 1)
+        α = 1 / (1 + a) ∈ (0, 1]      (满足 ακ = a)
+    2) 多期瞄准点衰减折扣（Aim Portfolio Decay Discount, Eq. 22）:
+        w_aim(φ) = 1 / (1 + φ * a)
+       快信号（φ 大）或高成本（a 大）自动降权，κ→0（a→0）或 φ=0 时自然趋于 1。
     3) 最优持仓更新:
         x_t = (1 - α) * x_{t-1} + α * (w_aim * Markowitz_t)
 """
@@ -108,32 +109,40 @@ def derive_kappa_from_fee_bps(
 
 
 def compute_gp_trading_rate(cost_risk_ratio: float) -> tuple[float, float]:
-    """返回 Gârleanu-Pedersen 闭式解 (alpha, a_coeff)。
+    """返回 Gârleanu-Pedersen 闭式解 (alpha, a_coeff)（全定义域数值稳定、无溢出/无截断）。
 
     参数:
         cost_risk_ratio: 无量纲成本风险比 κ = λ / γ >= 0。
     返回:
-        alpha: 每期向瞄准点迈进的比例 ∈ (0, 1]（κ 越大，α 越小，换手越低）。
-        a_coeff: 稳态贴现系数 a = (-1 + sqrt(1 + 4κ)) / 2（用于瞄准点衰减折扣）。
+        alpha: 每期向瞄准点迈进的比例 α = 1 / (1 + a) ∈ (0, 1]（κ 越大，α 越小，换手越低）。
+        a_coeff: 稳态 Riccati 系数，满足 a^2 + a = κ 与 ακ = a（κ=0 时 a=0, α=1）。
     """
     kappa = max(0.0, float(cost_risk_ratio))
-    if kappa <= 1e-9:
-        return 1.0, 1e9
-    a_coeff = 0.5 * (-1.0 + math.sqrt(1.0 + 4.0 * kappa))
-    alpha = max(0.05, min(1.0, a_coeff / kappa))
+    if not math.isfinite(kappa):
+        return 0.0, math.inf
+    if kappa == 0.0:
+        return 1.0, 0.0
+    if kappa < 1.0:
+        a_coeff = (2.0 * kappa) / (math.sqrt(1.0 + 4.0 * kappa) + 1.0)
+    else:
+        a_coeff = math.sqrt(kappa + 0.25) - 0.5
+    alpha = 1.0 / (1.0 + a_coeff)
     return float(alpha), float(a_coeff)
 
 
-def compute_aim_decay_discount(phi: float, a_coeff: float, *, floor: float = 0.25) -> float:
-    """计算多期瞄准点权重折扣 w_aim = 1 / (1 + φ / a)。
+def compute_aim_decay_discount(phi: float, a_coeff: float) -> float:
+    """计算 Gârleanu & Pedersen (2013) Eq.(22) 多期瞄准点权重折扣 w_aim = 1 / (1 + φ * a)（γ=1）。
 
-    快因子（φ 大）自动降权，慢因子（φ 小）接近 1.0；保留下界 floor 防极端信号彻底归零。
+    快因子（φ 大）或高成本（a 大）自动降权；κ→0（a→0）或 φ=0 时自然趋于 1.0。
     """
     phi_pos = max(0.0, float(phi))
-    if a_coeff >= 1e8:
+    a_pos = max(0.0, float(a_coeff))
+    if phi_pos == 0.0 or a_pos == 0.0:
         return 1.0
-    raw = 1.0 / (1.0 + phi_pos / max(1e-9, float(a_coeff)))
-    return float(max(floor, min(1.0, raw)))
+    prod = phi_pos * a_pos
+    if not math.isfinite(prod):
+        return 0.0
+    return float(1.0 / (1.0 + prod))
 
 
 def step_gp_weights(
@@ -184,11 +193,17 @@ def build_gp_schedule_params(
     )
     alpha, a_coeff = compute_gp_trading_rate(kappa)
     aim_discount = compute_aim_decay_discount(decay["phi"], a_coeff)
+
+    def _fmt_num(val: float) -> float:
+        if val == 0.0 or not math.isfinite(val):
+            return float(val)
+        return round(val, 6) if abs(val) >= 1e-5 else float(val)
+
     return {
-        "kappa": round(kappa, 4),
-        "alpha": round(alpha, 4),
-        "a_coeff": round(a_coeff, 4),
-        "aim_discount": round(aim_discount, 4),
+        "kappa": _fmt_num(kappa),
+        "alpha": _fmt_num(alpha),
+        "a_coeff": _fmt_num(a_coeff),
+        "aim_discount": _fmt_num(aim_discount),
         "is_rho_1": decay["rho_1"],
         "is_phi": decay["phi"],
         "half_life_steps": decay["half_life_steps"],

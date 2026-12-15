@@ -343,9 +343,11 @@ def handle_prediction_lab_post(handler: Any, srv: Any, path: str, body: dict[str
             rt_cfg = load_runtime_config(srv.runtime_config_path)
             use_llm = bool(body.get("use_llm", False))
             limit = max(1, min(60, int(_safe_float(body.get("limit"), 24.0) or 24)))
-            horizon = str(body.get("horizon") or rt_cfg.prediction_horizon or "crypto_5m15m").strip().lower()
+            horizon = str(body.get("horizon") or rt_cfg.prediction_horizon or "near_60d").strip().lower()
+            if horizon == "route_a_events":
+                horizon = "near_60d"
             if horizon not in {"crypto_5m15m", "binance", "near_60d", "all"}:
-                horizon = "crypto_5m15m"
+                horizon = "near_60d"
             query = str(body.get("query") or "").strip()[:80]
             if horizon != rt_cfg.prediction_horizon:
                 def _pred_horizon_mut(cfg: UserRuntimeConfig) -> None:

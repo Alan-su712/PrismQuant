@@ -665,3 +665,200 @@ def test_tradfi_intraday_klines_enable_extended_hours_by_session_mode(tmp_path: 
     assert out_y["ok"] is True
     assert yahoo_urls and "includePrePost=true" in yahoo_urls[0]
 
+
+def test_tradfi_4h_yahoo_primary_and_fallback_resample_to_4h_spacing(tmp_path: Path) -> None:
+    """美股 4h 走 Yahoo（无论主选 yahoo 还是券商异常回退 yahoo）均须将 60m 聚合为真实 14400s 4h K 线。"""
+    cfg_p = tmp_path / "user_config.json"
+    save_runtime_config(UserRuntimeConfig(venue="schwab"), cfg_p)
+
+    # 2026-12-01 00:00:00 UTC 对齐 14400s 边界，共 48 根 1h -> 精确聚合为 12 根 4h
+    base_ts = int(datetime(2026, 12, 1, 0, 0, tzinfo=timezone.utc).timestamp())
+    yahoo_60m = {
+        "chart": {
+            "result": [
+                {
+                    "timestamp": [base_ts + i * 3600 for i in range(48)],
+                    "indicators": {
+                        "quote": [
+                            {
+                                "open": [200.0 + i * 0.5 for i in range(48)],
+                                "high": [201.0 + i * 0.5 for i in range(48)],
+                                "low": [199.5 + i * 0.5 for i in range(48)],
+                                "close": [200.4 + i * 0.5 for i in range(48)],
+                                "volume": [1000.0] * 48,
+                            }
+                        ]
+                    },
+                }
+            ]
+        }
+    }
+    raw_bytes = json.dumps(yahoo_60m).encode("utf-8")
+
+    # 1) 主源直选 yahoo
+    out_primary = fetch_market_klines(
+        market="tradfi",
+        symbol="AAPL",
+        interval="4h",
+        limit=30,
+        runtime_config_path=cfg_p,
+        source_override="yahoo",
+        yahoo_http_get=lambda url, timeout: raw_bytes,
+        bypass_cache=True,
+    )
+    assert out_primary["ok"] is True
+    assert out_primary["interval"] == "4h"
+    assert out_primary["source"] == "yahoo_chart_fallback"
+    c1 = out_primary["candles"]
+    assert len(c1) == 12
+    assert all(c1[i + 1]["t"] - c1[i]["t"] == 14400 for i in range(len(c1) - 1))
+    assert c1[0]["v"] == pytest.approx(4000.0, abs=1e-2)
+
+    # 2) 券商异常触发 Yahoo 热回退
+    class _BrokenEquityClient:
+        def intraday_bars(self, *args: Any, **kwargs: Any) -> list[Bar]:
+            raise RuntimeError("schwab unavailable")
+
+        def minute_bars(self, *args: Any, **kwargs: Any) -> list[Bar]:
+            raise RuntimeError("schwab unavailable")
+
+    out_fallback = fetch_market_klines(
+        market="tradfi",
+        symbol="AAPL",
+        interval="4h",
+        limit=30,
+        runtime_config_path=cfg_p,
+        source_override="auto",
+        equity_client_override=_BrokenEquityClient(),
+        yahoo_http_get=lambda url, timeout: raw_bytes,
+        bypass_cache=True,
+    )
+    assert out_fallback["ok"] is True
+    assert out_fallback["interval"] == "4h"
+    assert out_fallback["source"] == "yahoo_chart_fallback"
+    c2 = out_fallback["candles"]
+    assert len(c2) == 12
+    assert all(c2[i + 1]["t"] - c2[i]["t"] == 14400 for i in range(len(c2) - 1))
+
+
+def test_30m_interval_supported_without_silent_downgrade(tmp_path: Path) -> None:
+    """加密与美股的 30m 周期均须原生保留 interval='30m'，不得静默降级为 15m 或 1d。"""
+    cfg_p = tmp_path / "user_config.json"
+    save_runtime_config(UserRuntimeConfig(venue="binance"), cfg_p)
+
+    seen_crypto_iv: list[str] = []
+
+    class _FakeCryptoAdapter:
+        def klines(self, symbol: str, *, interval: str = "15m", limit: int = 180, closed_only: bool = False) -> list[Bar]:
+            seen_crypto_iv.append(interval)
+            return _make_bars(symbol, count=36, step_minutes=30, base_px=65000.0)
+
+    out_c = fetch_market_klines(
+        market="crypto",
+        symbol="BTCUSDT",
+        interval="30m",
+        limit=36,
+        runtime_config_path=cfg_p,
+        adapter_override=_FakeCryptoAdapter(),
+        bypass_cache=True,
+    )
+    assert out_c["ok"] is True
+    assert out_c["interval"] == "30m"
+    assert seen_crypto_iv == ["30m"]
+
+    seen_yahoo_urls: list[str] = []
+    base_ts = int(datetime(2026, 12, 1, 14, 30, tzinfo=timezone.utc).timestamp())
+
+    def _fake_yahoo_30m(url: str, timeout: float) -> bytes:
+        seen_yahoo_urls.append(url)
+        return json.dumps({
+            "chart": {
+                "result": [{
+                    "timestamp": [base_ts + i * 1800 for i in range(32)],
+                    "indicators": {
+                        "quote": [{
+                            "open": [500.0 + i * 0.2 for i in range(32)],
+                            "high": [501.0 + i * 0.2 for i in range(32)],
+                            "low": [499.0 + i * 0.2 for i in range(32)],
+                            "close": [500.5 + i * 0.2 for i in range(32)],
+                            "volume": [2000.0] * 32,
+                        }]
+                    },
+                }]
+            }
+        }).encode("utf-8")
+
+    out_t = fetch_market_klines(
+        market="tradfi",
+        symbol="SPY",
+        interval="30m",
+        limit=32,
+        runtime_config_path=cfg_p,
+        source_override="yahoo",
+        yahoo_http_get=_fake_yahoo_30m,
+        bypass_cache=True,
+    )
+    assert out_t["ok"] is True
+    assert out_t["interval"] == "30m"
+    assert seen_yahoo_urls and "interval=30m" in seen_yahoo_urls[0]
+
+    bars_15m = _make_bars("SPY", count=20, step_minutes=15, base_px=500.0)
+    c_30m = resample_bars(bars_15m, "30m")
+    assert len(c_30m) == 10
+    assert all(c_30m[i + 1]["t"] - c_30m[i]["t"] == 1800 for i in range(len(c_30m) - 1))
+
+
+def test_kline_hmm_overlay_passes_real_market_calendar(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """fetch_market_klines 与 compute_kline_regime_overlay 须将真实 market ('tradfi'/'crypto') 透传给 HMM 拟合引擎。"""
+    import quant_system.research_os.service as ros_service
+
+    cfg_p = tmp_path / "user_config.json"
+    save_runtime_config(UserRuntimeConfig(venue="schwab"), cfg_p)
+
+    recorded_markets: list[tuple[str, str]] = []
+    orig_fit = ros_service.fit_hmm_regimes
+
+    def _spy_fit(candles: Any, *, interval: str = "15m", market: str = "crypto", **kwargs: Any) -> dict[str, Any]:
+        recorded_markets.append((interval, market))
+        return orig_fit(candles, interval=interval, market=market, **kwargs)
+
+    monkeypatch.setattr(ros_service, "fit_hmm_regimes", _spy_fit)
+
+    base_ts = int(datetime(2026, 12, 1, 14, 30, tzinfo=timezone.utc).timestamp())
+    yahoo_35 = json.dumps({
+        "chart": {
+            "result": [{
+                "timestamp": [base_ts + i * 900 for i in range(36)],
+                "indicators": {
+                    "quote": [{
+                        "open": [120.0 + (i % 5) * 0.4 + i * 0.1 for i in range(36)],
+                        "high": [121.0 + (i % 5) * 0.4 + i * 0.1 for i in range(36)],
+                        "low": [119.0 + (i % 5) * 0.4 + i * 0.1 for i in range(36)],
+                        "close": [120.5 + (i % 5) * 0.4 + i * 0.1 for i in range(36)],
+                        "volume": [10000.0 + i * 50 for i in range(36)],
+                    }]
+                },
+            }]
+        }
+    }).encode("utf-8")
+
+    out_tradfi = fetch_market_klines(
+        market="tradfi",
+        symbol="NVDA",
+        interval="15m",
+        limit=36,
+        runtime_config_path=cfg_p,
+        source_override="yahoo",
+        yahoo_http_get=lambda url, timeout: yahoo_35,
+        bypass_cache=True,
+    )
+    assert out_tradfi["ok"] is True
+    assert out_tradfi["overlays"]["hmm_regime"]["ok"] is True
+    assert ("15m", "tradfi") in recorded_markets
+
+    # 同一批蜡烛以 crypto 市场调用时，须独立使用 crypto 365 日历拟合而非命中 tradfi 缓存
+    ov_crypto = ros_service.compute_kline_regime_overlay(out_tradfi["candles"], interval="15m", market="crypto")
+    assert ov_crypto["ok"] is True
+    assert ("15m", "crypto") in recorded_markets
+
+

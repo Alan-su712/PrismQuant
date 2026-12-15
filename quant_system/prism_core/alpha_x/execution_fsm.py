@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import os
 import threading
 import time
@@ -11,8 +12,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
+from quant_system.calendar import is_regular_session
 from quant_system.crypto_derivs.futures_risk_guard import (
+    HARD_MAX_LEVERAGE,
     MAX_ALLOWED_LEVERAGE,
+    SANDBOX_DEFAULT_MAX_LEVERAGE,
+    TRADFI_PERP_SYMBOLS,
     FuturesRiskGuard,
     estimate_isolated_liquidation_price,
 )
@@ -67,7 +72,11 @@ def alpha_x_state_lock(
         return
 
     t_lock = _get_state_thread_rlock(key)
-    with t_lock:
+    wait_s = max(0.05, float(timeout_s))
+    deadline = time.monotonic() + wait_s
+    if not t_lock.acquire(timeout=wait_s):
+        raise TimeoutError(f"获取 alpha_x 状态线程锁超时 ({wait_s:.2f}s): {lock_file}")
+    try:
         fh = lock_file.open("a+b")
         locked = False
         try:
@@ -77,7 +86,6 @@ def alpha_x_state_lock(
                 fh.flush()
             fh.seek(0)
 
-            deadline = time.monotonic() + max(0.05, float(timeout_s))
             if os.name == "nt":
                 import msvcrt
 
@@ -89,8 +97,9 @@ def alpha_x_state_lock(
                         break
                     except OSError:
                         if time.monotonic() >= deadline:
-                            logger.warning("获取 alpha_x 状态锁超时 (%.1fs)，降级放行：%s", timeout_s, lock_file)
-                            break
+                            raise TimeoutError(
+                                f"获取 alpha_x 状态文件锁超时 ({wait_s:.2f}s): {lock_file}"
+                            ) from None
                         time.sleep(poll_s)
             else:
                 import fcntl
@@ -102,8 +111,9 @@ def alpha_x_state_lock(
                         break
                     except OSError:
                         if time.monotonic() >= deadline:
-                            logger.warning("获取 alpha_x 状态锁超时 (%.1fs)，降级放行：%s", timeout_s, lock_file)
-                            break
+                            raise TimeoutError(
+                                f"获取 alpha_x 状态文件锁超时 ({wait_s:.2f}s): {lock_file}"
+                            ) from None
                         time.sleep(poll_s)
 
             depths[key] = 1
@@ -126,6 +136,8 @@ def alpha_x_state_lock(
                 except OSError:
                     pass
             fh.close()
+    finally:
+        t_lock.release()
 
 
 def _default_alpha_state(
@@ -158,6 +170,7 @@ def _default_alpha_state(
         "started_utc": now_iso,
         "updated_utc": now_iso,
         "positions": {},
+        "pending_live_intents": {},
         "closed_trades": [],
         "equity_curve": [{"t": now_iso, "equity": cap}] if now_iso else [],
         "last_signals": [],
@@ -482,8 +495,21 @@ class ConvexityExecutionFSM:
                     "reason": f"传统资产映射配额已满 ({cur_tf_cnt}/{int(max_tradfi_slots)})，保留其余槽位给加密主流合约",
                 }
 
-        req_lev = int(leverage_override or sig.recommended_leverage)
-        req_lev = max(1, min(MAX_ALLOWED_LEVERAGE if allow_high_leverage_sandbox else 10, req_lev))
+        raw_req_lev = int(leverage_override if leverage_override is not None else sig.recommended_leverage)
+        if raw_req_lev < 1 or raw_req_lev > HARD_MAX_LEVERAGE:
+            return {
+                "ok": False,
+                "reason": f"请求杠杆 {raw_req_lev}x 超出 PrismQuant 硬上限 {HARD_MAX_LEVERAGE}x",
+            }
+        is_tradfi = norm_asset_cls == "TRADFI_PERP" or str(sig.symbol or "").upper() in TRADFI_PERP_SYMBOLS
+        lev_cap = (
+            min(HARD_MAX_LEVERAGE, MAX_ALLOWED_LEVERAGE)
+            if (allow_high_leverage_sandbox and not is_tradfi)
+            else SANDBOX_DEFAULT_MAX_LEVERAGE
+        )
+        if is_tradfi and not is_regular_session(ref_now):
+            lev_cap = min(lev_cap, 3)
+        req_lev = max(1, min(lev_cap, raw_req_lev))
 
         entry = float(sig.maker_limit_price if self.maker_only_entry else sig.entry_price)
         stop = float(sig.stop_price)
@@ -522,7 +548,7 @@ class ConvexityExecutionFSM:
         )
         liq_dist_pct = abs(entry - liq_px) / entry * 100.0
 
-        # 高倍杠杆 (>=25x，含 30x/40x) 自动启用紧致微结构止损走廊：
+        # 高倍杠杆 (>=25x，上限 30x) 自动启用紧致微结构止损走廊：
         # 收敛止损宽至 <= liq_dist / 2.25（下限 0.42%）并按恒定单笔净值风险反推张数，避免先爆仓或被强行降回低倍
         if eff_lev >= 25:
             max_corridor_stop_pct = max(0.42, liq_dist_pct / 2.25)
@@ -636,6 +662,116 @@ class ConvexityExecutionFSM:
         self.save()
         return {"ok": True, "position": positions[sig.symbol]}
 
+    def reconcile_position_to_guard(
+        self,
+        symbol: str,
+        *,
+        effective_leverage: int,
+        guard_quantity: float | None = None,
+        guard_liquidation_price: float | None = None,
+        min_notional_usd: float = 5.0,
+    ) -> dict[str, Any]:
+        """以 FuturesRiskGuard 批准结果为唯一权威，原子性校准 FSM 仓位的杠杆、数量、名义额、保证金、强平价与入场费。"""
+        positions = self.state.get("positions") or {}
+        pos = positions.get(symbol)
+        if not isinstance(pos, dict):
+            return {"ok": False, "reason": f"{symbol} 不在 FSM 持仓中，无法对齐风控参数"}
+
+        eff_lev = int(effective_leverage)
+        if eff_lev < 1 or eff_lev > HARD_MAX_LEVERAGE:
+            return {"ok": False, "reason": f"风控有效杠杆 {eff_lev}x 非法（必须位于 1x–{HARD_MAX_LEVERAGE}x）"}
+        old_lev = int(pos.get("leverage") or 0)
+        # 风控对齐只能更保守（绝不把 FSM 回撤保护已主动降下的杠杆反向抬高）
+        lev_clamped_below_guard = False
+        if old_lev > 0 and eff_lev > old_lev:
+            eff_lev = old_lev
+            lev_clamped_below_guard = True
+
+        entry = float(pos.get("entry_price") or 0.0)
+        stop = float(pos.get("server_stop_price") or pos.get("initial_stop_price") or 0.0)
+        side = str(pos.get("side") or "LONG").upper()
+        old_qty = float(pos.get("quantity") or 0.0)
+        old_margin = float(pos.get("isolated_margin_usd") or 0.0)
+        old_fee = float(pos.get("entry_fee_usd") or 0.0)
+        fee_mode = str(pos.get("entry_fee_mode") or "MAKER").upper()
+        fee_rate_in = MAKER_FEE_RATE if fee_mode == "MAKER" else TAKER_FEE_RATE
+
+        if entry <= 0.0 or stop <= 0.0:
+            return {"ok": False, "reason": f"{symbol} 开仓价/止损价无效"}
+
+        # 风控对齐只能更保守（绝不放大超过 FSM 原仓位或 guard 核准上限；且 guard_quantity <= 0 必须 fail-closed 拒绝）
+        target_qty = old_qty
+        if guard_quantity is not None:
+            gq = float(guard_quantity)
+            if (not math.isfinite(gq)) or gq <= 0.0:
+                return {"ok": False, "reason": f"{symbol} 风控核准数量非法 ({guard_quantity})"}
+            target_qty = min(old_qty, gq) if old_qty > 0.0 else gq
+
+        clean_qty = round(float(target_qty), 6)
+        if clean_qty <= 0.0:
+            return {"ok": False, "reason": f"{symbol} 风控对齐后数量为 0"}
+
+        notional = clean_qty * entry
+        if notional < max(5.0, float(min_notional_usd)):
+            return {"ok": False, "reason": f"{symbol} 风控对齐后名义额 ${notional:.2f} 低于最小门槛"}
+
+        new_margin = notional / eff_lev
+        # 校验调整后的保证金不超过账户可用余额与单仓 45% 安全垫（保持与 try_open_from_signal 完全一致的资金纪律）
+        self._recompute()
+        wallet = float(self.state.get("wallet_balance_usd") or 0.0)
+        other_margin = sum(
+            float(p.get("isolated_margin_usd") or 0.0)
+            for s, p in positions.items()
+            if s != symbol and isinstance(p, dict)
+        )
+        max_avail_margin = max(0.0, wallet + old_fee - other_margin)
+        if self.capital_cap_usd is not None:
+            max_avail_margin = min(max_avail_margin, max(0.0, float(self.capital_cap_usd) - other_margin))
+        max_pos_margin = max_avail_margin * 0.45
+        if new_margin > max_pos_margin + 1e-6:
+            scaled_notional = max_pos_margin * eff_lev
+            clean_qty = round(scaled_notional / entry, 6)
+            notional = clean_qty * entry
+            new_margin = notional / eff_lev
+            if clean_qty <= 0.0 or notional < max(5.0, float(min_notional_usd)):
+                return {
+                    "ok": False,
+                    "reason": f"{symbol} 按 {eff_lev}x 有效杠杆重新定容后可用保证金不足 (${max_avail_margin:.2f})",
+                }
+
+        liq_px = estimate_isolated_liquidation_price(
+            entry_price=entry,
+            side=side,
+            leverage=eff_lev,
+            symbol=symbol,
+        )
+        if (not lev_clamped_below_guard) and guard_liquidation_price is not None and float(guard_liquidation_price) > 0.0:
+            liq_px = round(float(guard_liquidation_price), 6)
+        stop_dist_pct = abs(entry - stop) / entry * 100.0
+        liq_dist_pct = abs(entry - liq_px) / entry * 100.0
+        if (liq_dist_pct / max(1e-6, stop_dist_pct)) < 2.2:
+            return {
+                "ok": False,
+                "reason": f"{symbol} 对齐至 {eff_lev}x 后强平距 ({liq_dist_pct:.2f}%) 不足止损距 ({stop_dist_pct:.2f}%) 的 2.2 倍",
+            }
+
+        new_fee = notional * fee_rate_in
+        fee_delta = new_fee - old_fee
+        self.state["wallet_balance_usd"] = round(max(0.0, wallet - fee_delta), 4)
+        self.state["realized_pnl_usd"] = round(float(self.state.get("realized_pnl_usd") or 0.0) - fee_delta, 4)
+        self.state["fees_paid_usd"] = round(max(0.0, float(self.state.get("fees_paid_usd") or 0.0) + fee_delta), 4)
+
+        pos["leverage"] = eff_lev
+        pos["quantity"] = clean_qty
+        pos["initial_quantity"] = clean_qty
+        pos["notional_usd"] = round(notional, 2)
+        pos["isolated_margin_usd"] = round(new_margin, 4)
+        pos["liquidation_price"] = round(liq_px, 6)
+        pos["entry_fee_usd"] = round(new_fee, 4)
+        self._recompute()
+        self.save()
+        return {"ok": True, "position": pos, "old_margin_usd": old_margin}
+
     def update_positions(
         self,
         marks: dict[str, float],
@@ -654,6 +790,8 @@ class ConvexityExecutionFSM:
 
         for sym in list(positions.keys()):
             pos = positions[sym]
+            if isinstance(pos, dict) and bool(pos.get("pending_reconcile")):
+                continue
             px = float(marks.get(sym) or pos.get("mark_price") or 0.0)
             if px <= 0.0:
                 continue

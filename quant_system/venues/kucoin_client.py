@@ -234,13 +234,17 @@ class KuCoinSpotClient:
             )
         return out
 
+    supports_native_client_order_id = True
+
     def place_limit(self, *args: Any, **kwargs: Any) -> str:
+        client_order_id = kwargs.pop("client_order_id", None) or kwargs.pop("clientOid", None)
         _acct, sym, side, qty, limit_price = unpack_place_limit_args(*args, **kwargs)
         clean_side = str(side or "").strip().lower()
         if clean_side not in {"buy", "sell"}:
             raise BrokerError("rejected", f"KuCoin 不支持的下单方向: {side}")
+        cid = str(client_order_id).strip()[:40] if (client_order_id is not None and str(client_order_id).strip()) else f"pq-{uuid.uuid4().hex[:16]}"
         body = {
-            "clientOid": f"pq-{uuid.uuid4().hex[:16]}",
+            "clientOid": cid,
             "side": clean_side,
             "symbol": to_venue_symbol(sym, "kucoin"),
             "type": "limit",

@@ -303,8 +303,11 @@ class TradierClient:
             )
         return out
 
+    supports_native_client_order_id = True
+
     def place_limit(self, *args: Any, **kwargs: Any) -> str:
         session_phase = str(kwargs.pop("session_phase", "") or "").strip().lower()
+        client_order_id = kwargs.pop("client_order_id", None)
         acct, sym, side, qty, limit_price = unpack_place_limit_args(*args, **kwargs)
         aid = self._resolve_account_id(acct)
         clean_sym = str(sym or "").strip().upper()
@@ -315,18 +318,23 @@ class TradierClient:
         if int_qty <= 0 or limit_price <= 0:
             raise BrokerError("rejected", "Tradier 股票下单仅支持正整数股数且限价必须大于 0")
         duration = "pre" if session_phase == "pre_market" else ("post" if session_phase in {"after_hours", "overnight"} else "day")
+        form_data: dict[str, Any] = {
+            "class": "equity",
+            "symbol": clean_sym,
+            "side": clean_side,
+            "quantity": int_qty,
+            "type": "limit",
+            "duration": duration,
+            "price": f"{limit_price:.2f}",
+        }
+        if client_order_id is not None and str(client_order_id).strip():
+            safe_tag = "".join(ch if (ch.isalnum() or ch == "-") else "-" for ch in str(client_order_id).strip())
+            if safe_tag:
+                form_data["tag"] = safe_tag[:255]
         res = self._request(
             "POST",
             f"/v1/accounts/{urllib.parse.quote(aid, safe='')}/orders",
-            form_data={
-                "class": "equity",
-                "symbol": clean_sym,
-                "side": clean_side,
-                "quantity": int_qty,
-                "type": "limit",
-                "duration": duration,
-                "price": f"{limit_price:.2f}",
-            },
+            form_data=form_data,
         )
         ord_obj = res.get("order") if isinstance(res, dict) else {}
         oid = str(ord_obj.get("id") or "") if isinstance(ord_obj, dict) else ""
