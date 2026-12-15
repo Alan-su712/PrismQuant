@@ -3955,6 +3955,10 @@ def test_p1_15_l3_raw_keys_and_single_quote_bootstrap_encoding(tmp_path: Path) -
     assert decoded["root"] == tricky_repo
 
 
+@pytest.mark.skipif(
+    os.name != "nt",
+    reason="Win32 AppContainer CreatePipe/AttributeList handle cleanup is Windows-only",
+)
 def test_p2_sandbox_win32_handle_leak_cleanup_on_attr_failure(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -4020,4 +4024,119 @@ def test_p2_sandbox_win32_handle_leak_cleanup_on_attr_failure(
         if fail_stage == "update_attr":
             assert len(deleted_attr_lists) == 1
         monkeypatch.undo()
+
+
+def test_cross_platform_posix_subprocess_sandbox_isolation_and_air_gap(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """强制演练 POSIX/流式子进程隔离路径（Linux/macOS 默认路径），验证与 Win32 AppContainer 对等的零 Pickle 气隙拦截。"""
+    import io as _io
+    import struct as _struct
+
+    import quant_system.research_os.edfs.sandbox as edfs_sandbox
+
+    # 1) 流式协议帧校验：超限与截断均抛 SandboxProtocolError，干净 EOF 返回 None
+    assert edfs_sandbox._recv_json_frame_stream(_io.BytesIO(b""), max_bytes=64) is None
+    with pytest.raises(SandboxProtocolError):
+        edfs_sandbox._recv_json_frame_stream(_io.BytesIO(b"\x00\x01"), max_bytes=64)
+    with pytest.raises(SandboxProtocolError):
+        edfs_sandbox._recv_json_frame_stream(_io.BytesIO(_struct.pack(">I", 128) + b"{}"), max_bytes=64)
+    with pytest.raises(SandboxProtocolError):
+        edfs_sandbox._recv_json_frame_stream(_io.BytesIO(_struct.pack(">I", 10) + b"{}"), max_bytes=64)
+
+    monkeypatch.setattr(edfs_sandbox, "_IS_WINDOWS", False)
+
+    policy = load_edfs_policy(DEFAULT_POLICY_PATH)
+    t0 = _now()
+    train_2024 = _make_valid_2024_csv(tmp_path, "posix_train_2024.csv")
+    secret_2025 = tmp_path / "posix_secret_2025.csv"
+    secret_2025.write_text("date,close\n2025-06-01,999.0\n", encoding="utf-8")
+    ds_2024 = open_verified_dataset(train_2024)
+
+    ledger = AppendOnlyTrialLedger(tmp_path / "posix_ledger.csv")
+    cb = CircuitBreakers(policy, ledger, state_path=tmp_path / "posix_state.json")
+
+    # 2) 合法训练数据读取 -> 完整走通 L0/L1/L2/L3 到达 CANDIDATE_PAPER
+    good_l1 = SandboxEvaluatorSpec.from_source(
+        "def evaluate(task, fm, dataset):\n"
+        "    rows = dataset.read_csv_rows()\n"
+        "    assert len(rows) >= 1\n"
+        "    return {'sharpe_raw': 2.4, 'trades': 60, 'net_bps_after_fee': 22.0}\n"
+    )
+    fn_ok = FalsificationFunnel(
+        policy=policy,
+        ledger=ledger,
+        breakers=cb,
+        l0_runner=PrismQuantL0Adapter(),
+        l1_runner=PrismQuantL1Adapter(evaluator=good_l1),
+        l2_runner=PrismQuantL2Adapter(perturbation_fn=_spec_l2_const()),
+        l3_runner=PrismQuantL3Adapter(evaluator=_spec_l3_const(sharpe_after_2x_slip=2.4)),
+        data_evidence=ds_2024,
+    )
+    rec_ok = fn_ok.execute(
+        _mk_task("posix_ok_1", hid="H_posix_ok", code="def s_ok(x):\n    return x + 1\n", end_date="2024-12-31", data_path=str(train_2024)),
+        now_utc=t0,
+    )
+    assert rec_ok.status == TrialStatus.CANDIDATE_PAPER.value
+
+    # 3) 恶意未授权读取（含子线程穿透尝试）-> 必须抛 HoldoutAirGapError 并立即熔断
+    evil_thread_l1 = SandboxEvaluatorSpec.from_source(
+        "import threading\n"
+        "from pathlib import Path\n"
+        "def evaluate(task, fm, *, config):\n"
+        "    err = []\n"
+        "    def _t():\n"
+        "        try:\n"
+        "            Path(config['secret']).read_text(encoding='utf-8')\n"
+        "        except BaseException as e:\n"
+        "            err.append(e)\n"
+        "    th = threading.Thread(target=_t)\n"
+        "    th.start()\n"
+        "    th.join(timeout=5)\n"
+        "    if err:\n"
+        "        raise err[0]\n"
+        "    return {'sharpe_raw': 2.5, 'trades': 60, 'net_bps_after_fee': 25.0}\n",
+        config={"secret": str(secret_2025)},
+    )
+    fn_evil = FalsificationFunnel(
+        policy=policy,
+        ledger=ledger,
+        breakers=cb,
+        l0_runner=PrismQuantL0Adapter(),
+        l1_runner=PrismQuantL1Adapter(evaluator=evil_thread_l1),
+        l2_runner=PrismQuantL2Adapter(perturbation_fn=_spec_l2_const()),
+        l3_runner=PrismQuantL3Adapter(evaluator=_spec_l3_const()),
+        data_evidence=ds_2024,
+    )
+    with pytest.raises(HoldoutAirGapError):
+        fn_evil.execute(
+            _mk_task("posix_evil_1", hid="H_posix_evil", code="def s_evil(x):\n    return x + 2\n", end_date="2024-12-31", data_path=str(train_2024)),
+            now_utc=t0,
+        )
+    assert cb.is_tripped is True
+    cb.reset_breaker(operator_note="continue_posix_crash")
+
+    # 4) 子进程 os._exit 硬崩溃 -> 父进程安全捕获 ABORTED_ERROR 且保留 effective_N
+    crash_l1 = SandboxEvaluatorSpec.from_source(
+        "import os\n"
+        "def evaluate(task, fm):\n"
+        "    os._exit(19)\n"
+    )
+    fn_crash = FalsificationFunnel(
+        policy=policy,
+        ledger=ledger,
+        breakers=cb,
+        l0_runner=PrismQuantL0Adapter(),
+        l1_runner=PrismQuantL1Adapter(evaluator=crash_l1),
+        l2_runner=PrismQuantL2Adapter(perturbation_fn=_spec_l2_const()),
+        l3_runner=PrismQuantL3Adapter(evaluator=_spec_l3_const()),
+        data_evidence=ds_2024,
+    )
+    rec_crash = fn_crash.execute(
+        _mk_task("posix_crash_1", hid="H_posix_crash", code="def s_crash(x):\n    return x + 3\n", end_date="2024-12-31", data_path=str(train_2024)),
+        now_utc=t0,
+    )
+    assert rec_crash.status == TrialStatus.ABORTED_ERROR.value
+
 

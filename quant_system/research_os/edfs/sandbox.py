@@ -28,6 +28,7 @@ import os
 import re
 import secrets
 import shutil
+import signal
 import struct
 import subprocess
 import sys
@@ -36,6 +37,8 @@ import threading
 from datetime import date
 from pathlib import Path
 from typing import Any
+
+_IS_WINDOWS = os.name == "nt"
 
 from quant_system.paths import ROOT
 from quant_system.research_os.edfs.adapters import (
@@ -486,6 +489,51 @@ def _recv_json_frame_win32(kernel32: Any, handle: wt.HANDLE, *, max_bytes: int) 
     if length == 0 or length > max_bytes:
         raise SandboxProtocolError(f"IPC 帧头声明长度非法: {length} 字节 (允许 1..{max_bytes})")
     body = _read_exact_win32(kernel32, handle, length)
+    if len(body) < length:
+        raise SandboxProtocolError(f"IPC 帧体截断 (声明 {length} 字节，实收 {len(body)} 字节)")
+    return decode_strict_json_frame(body, max_bytes=max_bytes), length
+
+
+def _write_all_stream(stream: Any, data: bytes) -> None:
+    mv = memoryview(data)
+    sent = 0
+    total = len(data)
+    while sent < total:
+        written = stream.write(mv[sent : sent + 65536])
+        if written is None or written <= 0:
+            raise OSError("向隔离沙箱子进程管道写入失败 (short/zero write)")
+        sent += int(written)
+    stream.flush()
+
+
+def _read_exact_stream(stream: Any, n: int) -> bytes:
+    buf = bytearray()
+    while len(buf) < n:
+        want = min(65536, n - len(buf))
+        chunk = stream.read(want)
+        if not chunk:
+            break
+        buf.extend(chunk)
+    return bytes(buf)
+
+
+def _send_json_frame_stream(stream: Any, obj: dict[str, Any], *, max_bytes: int) -> None:
+    payload = _encode_strict_json_frame(obj, max_bytes=max_bytes)
+    _write_all_stream(stream, struct.pack(">I", len(payload)))
+    _write_all_stream(stream, payload)
+
+
+def _recv_json_frame_stream(stream: Any, *, max_bytes: int) -> tuple[dict[str, Any], int] | None:
+    """POSIX/流式严格 JSON 帧读取；与 Win32 版本保持完全一致的协议边界。"""
+    hdr = _read_exact_stream(stream, 4)
+    if len(hdr) == 0:
+        return None
+    if len(hdr) < 4:
+        raise SandboxProtocolError(f"IPC 帧头不完整 (仅收到 {len(hdr)} 字节)")
+    (length,) = struct.unpack(">I", hdr)
+    if length == 0 or length > max_bytes:
+        raise SandboxProtocolError(f"IPC 帧头声明长度非法: {length} 字节 (允许 1..{max_bytes})")
+    body = _read_exact_stream(stream, length)
     if len(body) < length:
         raise SandboxProtocolError(f"IPC 帧体截断 (声明 {length} 字节，实收 {len(body)} 字节)")
     return decode_strict_json_frame(body, max_bytes=max_bytes), length
@@ -1057,11 +1105,12 @@ def _build_stage_args_payload(
 
 
 class AppContainerTrialSession:
-    """单次试验专属的 Windows AppContainer 隔离执行会话（全链路严格 JSON，零 pickle）。"""
+    """单次试验专属的隔离执行会话（Windows 使用 AppContainer+Job Object，POSIX 使用独立进程组隔离；全链路严格 JSON，零 pickle）。"""
 
     def __init__(self, bound_dataset: VerifiedDataset, *, timeout_s: float = 60.0) -> None:
         self._bound_dataset = bound_dataset
         self._timeout_s = max(1.0, float(timeout_s))
+        self._use_win32 = bool(_IS_WINDOWS)
         self._snap_dir: Path | None = None
         self._snapshot_map: dict[Path, Path] = {}
         self._sid_ptr: ctypes.c_void_p | None = None
@@ -1072,6 +1121,7 @@ class AppContainerTrialSession:
         self._h_stdin_w: wt.HANDLE | None = None
         self._h_stdout_r: wt.HANDLE | None = None
         self._h_stderr_r: wt.HANDLE | None = None
+        self._posix_proc: subprocess.Popen[bytes] | None = None
         self._stderr_buf = bytearray()
         self._stderr_truncated = False
         self._stderr_thread: threading.Thread | None = None
@@ -1079,21 +1129,43 @@ class AppContainerTrialSession:
         self._closed = False
         self._start()
 
+    @staticmethod
+    def _kill_posix_tree(proc: subprocess.Popen[bytes] | None) -> None:
+        if proc is None:
+            return
+        try:
+            if hasattr(os, "killpg") and os.name != "nt":
+                os.killpg(proc.pid, signal.SIGKILL)
+            else:
+                proc.kill()
+        except ProcessLookupError:
+            pass
+        except Exception:  # noqa: BLE001
+            try:
+                proc.kill()
+            except Exception:  # noqa: BLE001
+                pass
+
     def _terminate_on_timeout(self) -> None:
-        """超时看门狗：仅持锁终止 Job 进程树与子进程（绝不在定时器线程 CloseHandle），OS 断管自动解除主线程阻塞。"""
+        """超时看门狗：仅持锁终止 Job/进程组进程树与子进程（绝不在定时器线程 CloseHandle），OS 断管自动解除主线程阻塞。"""
         with self._proc_lock:
             self._timed_out = True
-            h_job = self._h_job
-            h_proc = self._h_process
-            if not self._closed and (h_job is not None or h_proc is not None):
-                try:
-                    _, _, kernel32 = _win32_libs()
-                    if h_job is not None:
-                        kernel32.TerminateJobObject(h_job, 1)
-                    if h_proc is not None:
-                        kernel32.TerminateProcess(h_proc, 1)
-                except Exception:  # noqa: BLE001
-                    pass
+            if self._closed:
+                return
+            if self._use_win32:
+                h_job = self._h_job
+                h_proc = self._h_process
+                if h_job is not None or h_proc is not None:
+                    try:
+                        _, _, kernel32 = _win32_libs()
+                        if h_job is not None:
+                            kernel32.TerminateJobObject(h_job, 1)
+                        if h_proc is not None:
+                            kernel32.TerminateProcess(h_proc, 1)
+                    except Exception:  # noqa: BLE001
+                        pass
+            else:
+                self._kill_posix_tree(self._posix_proc)
 
     def _prepare_snapshot(self, sid_str: str) -> dict[str, Any]:
         snap_dir = Path(tempfile.mkdtemp(prefix="edfs_snap_")).resolve()
@@ -1106,9 +1178,15 @@ class AppContainerTrialSession:
                 orig_r = Path(orig).resolve()
                 dst = (snap_dir / f"{idx:03d}_{orig_r.name}").resolve()
                 shutil.copyfile(orig_r, dst)
+                if not self._use_win32:
+                    try:
+                        os.chmod(dst, 0o444)
+                    except OSError:
+                        pass
                 smap[orig_r] = dst
             self._snapshot_map = smap
-            _grant_appcontainer_readonly_dir(snap_dir, sid_str)
+            if self._use_win32:
+                _grant_appcontainer_readonly_dir(snap_dir, sid_str)
             return {
                 "source_kind": "file",
                 "max_utc_date": ds.max_utc_date.isoformat(),
@@ -1120,7 +1198,8 @@ class AppContainerTrialSession:
             }
 
         if ds.source_kind == "panel":
-            _grant_appcontainer_readonly_dir(snap_dir, sid_str)
+            if self._use_win32:
+                _grant_appcontainer_readonly_dir(snap_dir, sid_str)
             raw_panel = ds.get_panel()
             panel_copy = validate_strict_panel_structure(raw_panel, clone_for_json=True)
             return {
@@ -1136,6 +1215,98 @@ class AppContainerTrialSession:
         raise HoldoutAirGapError(f"不支持的数据句柄类型: {ds.source_kind!r}")
 
     def _start(self) -> None:
+        if self._use_win32:
+            self._start_win32()
+        else:
+            self._start_posix()
+
+    def _start_posix(self) -> None:
+        timer: threading.Timer | None = None
+        try:
+            ds_spec = self._prepare_snapshot("")
+            assert self._snap_dir is not None
+            repo_root_str = str(ROOT.resolve())
+            no_rt_str = str((self._snap_dir / "_no_runtime").resolve())
+            bootstrap, _ = _build_appcontainer_bootstrap_cmd(
+                sys.executable,
+                repo_root=repo_root_str,
+                no_runtime_dir=no_rt_str,
+            )
+            child_env = dict(os.environ)
+            child_env["PRISMQUANT_RUNTIME_DIR"] = no_rt_str
+            child_env["NUMBA_DISABLE_JIT"] = "1"
+            child_env["PYTHONDONTWRITEBYTECODE"] = "1"
+
+            popen_kwargs: dict[str, Any] = {
+                "stdin": subprocess.PIPE,
+                "stdout": subprocess.PIPE,
+                "stderr": subprocess.PIPE,
+                "bufsize": 0,
+                "cwd": str(self._snap_dir),
+                "env": child_env,
+                "close_fds": True,
+            }
+            if os.name != "nt":
+                popen_kwargs["start_new_session"] = True
+            else:
+                popen_kwargs["creationflags"] = _CREATE_NO_WINDOW
+
+            proc = subprocess.Popen(
+                [sys.executable, "-I", "-B", "-c", bootstrap],
+                **popen_kwargs,
+            )
+            with self._proc_lock:
+                self._posix_proc = proc
+
+            def _drain_stderr_posix() -> None:
+                err_stream = proc.stderr
+                if err_stream is None:
+                    return
+                while True:
+                    try:
+                        chunk = err_stream.read(4096)
+                    except Exception:  # noqa: BLE001
+                        break
+                    if not chunk:
+                        break
+                    remaining = MAX_STDERR_CAPTURE_BYTES - len(self._stderr_buf)
+                    if remaining > 0:
+                        self._stderr_buf.extend(chunk[:remaining])
+                        if len(chunk) > remaining:
+                            self._stderr_truncated = True
+                    else:
+                        self._stderr_truncated = True
+
+            self._stderr_thread = threading.Thread(target=_drain_stderr_posix, daemon=True)
+            self._stderr_thread.start()
+
+            timer = threading.Timer(self._timeout_s, self._terminate_on_timeout)
+            timer.daemon = True
+            timer.start()
+
+            init_msg = {
+                "protocol_version": _PROTOCOL_VERSION,
+                "cmd": "init",
+                "dataset_spec": ds_spec,
+            }
+            assert proc.stdin is not None and proc.stdout is not None
+            _send_json_frame_stream(proc.stdin, init_msg, max_bytes=MAX_INIT_FRAME_BYTES)
+            ready_res = _recv_json_frame_stream(proc.stdout, max_bytes=MAX_READY_FRAME_BYTES)
+            timer.cancel()
+            if self._timed_out:
+                raise HoldoutAirGapError(f"隔离沙箱进程握手超时 ({self._timeout_s:.1f}s)")
+            if ready_res is None:
+                stderr_txt = self._collect_stderr()
+                raise HoldoutAirGapError(f"隔离沙箱进程初始化异常中止: {stderr_txt[:1500]}")
+            ready_msg, _ = ready_res
+            _validate_ready_frame(ready_msg)
+        except BaseException:
+            if timer is not None:
+                timer.cancel()
+            self.close()
+            raise
+
+    def _start_win32(self) -> None:
         _, advapi32, kernel32 = _win32_libs()
         sid_ptr, sid_str = _acquire_appcontainer_sid()
         self._sid_ptr = sid_ptr
@@ -1405,8 +1576,14 @@ class AppContainerTrialSession:
                 )
             raise HoldoutAirGapError("缺少有效的 SandboxEvaluatorSpec")
 
-        if self._closed or self._h_stdin_w is None or self._h_stdout_r is None:
+        if self._closed:
             raise HoldoutAirGapError("AppContainer 隔离会话已关闭")
+        if self._use_win32:
+            if self._h_stdin_w is None or self._h_stdout_r is None:
+                raise HoldoutAirGapError("AppContainer 隔离会话已关闭")
+        else:
+            if self._posix_proc is None or self._posix_proc.stdin is None or self._posix_proc.stdout is None:
+                raise HoldoutAirGapError("隔离沙箱会话已关闭")
 
         # 父进程零魔术方法纯 JSON 打包（绝不接触任何用户对象/闭包/pickle）
         task_wire = serialize_hypothesis_task_strict(task)
@@ -1424,13 +1601,18 @@ class AppContainerTrialSession:
             "stage_args": stage_args_wire,
         }
 
-        _, _, kernel32 = _win32_libs()
+        kernel32 = _win32_libs()[2] if self._use_win32 else None
         timer = threading.Timer(self._timeout_s, self._terminate_on_timeout)
         timer.daemon = True
         timer.start()
         try:
-            _send_json_frame_win32(kernel32, self._h_stdin_w, req_msg, max_bytes=MAX_REQ_FRAME_BYTES)
-            recv_res = _recv_json_frame_win32(kernel32, self._h_stdout_r, max_bytes=MAX_RESP_FRAME_BYTES)
+            if self._use_win32:
+                _send_json_frame_win32(kernel32, self._h_stdin_w, req_msg, max_bytes=MAX_REQ_FRAME_BYTES)
+                recv_res = _recv_json_frame_win32(kernel32, self._h_stdout_r, max_bytes=MAX_RESP_FRAME_BYTES)
+            else:
+                assert self._posix_proc is not None and self._posix_proc.stdin is not None and self._posix_proc.stdout is not None
+                _send_json_frame_stream(self._posix_proc.stdin, req_msg, max_bytes=MAX_REQ_FRAME_BYTES)
+                recv_res = _recv_json_frame_stream(self._posix_proc.stdout, max_bytes=MAX_RESP_FRAME_BYTES)
         except SandboxProtocolError:
             timer.cancel()
             self.close()
@@ -1463,15 +1645,23 @@ class AppContainerTrialSession:
             )
 
         if recv_res is None:
-            exit_code = wt.DWORD(0)
-            if self._h_process is not None:
-                kernel32.WaitForSingleObject(self._h_process, 2000)
-                kernel32.GetExitCodeProcess(self._h_process, ctypes.byref(exit_code))
+            exit_code_val: int | None = 0
+            if self._use_win32:
+                exit_code = wt.DWORD(0)
+                if self._h_process is not None:
+                    kernel32.WaitForSingleObject(self._h_process, 2000)
+                    kernel32.GetExitCodeProcess(self._h_process, ctypes.byref(exit_code))
+                exit_code_val = exit_code.value
+            elif self._posix_proc is not None:
+                try:
+                    exit_code_val = self._posix_proc.wait(timeout=2.0)
+                except subprocess.TimeoutExpired:
+                    exit_code_val = self._posix_proc.poll()
             stderr_txt = self._collect_stderr()
             self.close()
             raise SandboxRuntimeError(
                 "SandboxProcessCrashed",
-                f"AppContainer 隔离进程异常退出 (exit_code={exit_code.value}): {stderr_txt[:240]}",
+                f"AppContainer 隔离进程异常退出 (exit_code={exit_code_val}): {stderr_txt[:240]}",
                 token_cost=0,
             )
 
@@ -1532,18 +1722,85 @@ class AppContainerTrialSession:
                 return
             self._closed = True
             timed_out = self._timed_out
+            use_win32 = self._use_win32
             h_stdin_w = self._h_stdin_w
             h_process = self._h_process
             h_thread = self._h_thread
             h_job = self._h_job
             h_stdout_r = self._h_stdout_r
             h_stderr_r = self._h_stderr_r
+            posix_proc = self._posix_proc
             self._h_stdin_w = None
             self._h_process = None
             self._h_thread = None
             self._h_job = None
             self._h_stdout_r = None
             self._h_stderr_r = None
+            self._posix_proc = None
+
+        if not use_win32:
+            try:
+                if posix_proc is not None:
+                    if posix_proc.stdin is not None:
+                        if not timed_out and posix_proc.poll() is None:
+                            close_watchdog = threading.Timer(0.5, self._kill_posix_tree, args=(posix_proc,))
+                            close_watchdog.daemon = True
+                            close_watchdog.start()
+                            try:
+                                _send_json_frame_stream(
+                                    posix_proc.stdin,
+                                    {"protocol_version": _PROTOCOL_VERSION, "cmd": "shutdown"},
+                                    max_bytes=MAX_READY_FRAME_BYTES,
+                                )
+                            except Exception:  # noqa: BLE001
+                                pass
+                            finally:
+                                close_watchdog.cancel()
+                        try:
+                            posix_proc.stdin.close()
+                        except Exception:  # noqa: BLE001
+                            pass
+
+                    try:
+                        posix_proc.wait(timeout=1.5)
+                    except subprocess.TimeoutExpired:
+                        self._kill_posix_tree(posix_proc)
+                        try:
+                            posix_proc.wait(timeout=1.0)
+                        except subprocess.TimeoutExpired:
+                            pass
+
+                    if posix_proc.stdout is not None:
+                        try:
+                            posix_proc.stdout.close()
+                        except Exception:  # noqa: BLE001
+                            pass
+                    if self._stderr_thread is not None and self._stderr_thread.is_alive():
+                        self._stderr_thread.join(timeout=1.5)
+                    if posix_proc.stderr is not None and (
+                        self._stderr_thread is None or not self._stderr_thread.is_alive()
+                    ):
+                        try:
+                            posix_proc.stderr.close()
+                        except Exception:  # noqa: BLE001
+                            pass
+            finally:
+                if self._snap_dir is not None:
+                    try:
+                        for f in self._snap_dir.rglob("*"):
+                            try:
+                                os.chmod(f, 0o600 if f.is_file() else 0o700)
+                            except OSError:
+                                pass
+                        os.chmod(self._snap_dir, 0o700)
+                    except OSError:
+                        pass
+                    try:
+                        shutil.rmtree(self._snap_dir, ignore_errors=True)
+                    except OSError:
+                        pass
+                    self._snap_dir = None
+            return
 
         _, advapi32, kernel32 = _win32_libs()
         try:
