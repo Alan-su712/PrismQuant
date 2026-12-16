@@ -262,6 +262,42 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Checkout release tag (for CHANGELOG release notes)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref_name }}
+
+      - name: Extract release notes from CHANGELOG.md
+        id: changelog
+        env:
+          RELEASE_TAG_REF: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import pathlib
+          import re
+
+          tag = os.environ["RELEASE_TAG_REF"].strip()
+          ver = tag.lstrip("v")
+          text = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8").replace("\r\n", "\n")
+          pat = re.compile(
+              rf"(^## \[(?:v)?{re.escape(ver)}\][^\n]*\n.*?)(?=\n---\n+\s*## \[|\n## \[|\Z)",
+              re.M | re.S,
+          )
+          m = pat.search(text)
+          out_path = pathlib.Path(os.environ["RUNNER_TEMP"]) / "release_notes.md"
+          if m:
+              body = m.group(1).strip() + "\n"
+              out_path.write_text(body, encoding="utf-8")
+              print(f"Extracted {len(body)} chars of release notes for {tag}")
+              with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+                  fh.write(f"notes_path={out_path}\n")
+          else:
+              print(f"::warning::No matching section for {tag} found in CHANGELOG.md; falling back to auto-generated notes")
+              with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+                  fh.write("notes_path=\n")
+          PY
+
       - name: Download signed release artifacts
         uses: actions/download-artifact@v4
         with:
@@ -272,8 +308,9 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.event.inputs.tag || github.ref_name }}
-          name: PrismQuant ${{ github.event.inputs.tag || github.ref_name }}${{ needs.build-sign.outputs.is_prerelease == 'true' && ' (Preview)' || '' }}
+          name: PrismQuant ${{ github.event.inputs.tag || github.ref_name }} · Lumen OS 1.5${{ needs.build-sign.outputs.is_prerelease == 'true' && ' (Preview)' || '' }}
           prerelease: ${{ needs.build-sign.outputs.is_prerelease == 'true' }}
+          body_path: ${{ steps.changelog.outputs.notes_path }}
           generate_release_notes: true
           fail_on_unmatched_files: true
           files: |
