@@ -1,9 +1,9 @@
-# PrismQuant v0.32.0 — 数据说明与 PIT 防泄漏边界
+# PrismQuant v0.33.0 — 数据说明与 PIT 防泄漏边界
 
 > [<- 返回首页](../README_ZH_CN.md) | [English](DATA_SPECIFICATION.md) · **简体中文**  
 > 关联文档：[资产与模块盘点](ASSET_INVENTORY_ZH.md) · [快速开始指南](QUICK_START_ZH.md) · [历史数据层验收](research/DATA_LAYER_ACCEPTANCE.md) · [撮合真实性说明](EXECUTION_REALISM.md) · [声明与证据账本](CLAIMS_ZH.md)
 
-本文档完整说明 **PrismQuant v0.32.0** 的本地数据仓表结构、L0–L3 数据富度分级与近似口径披露、Point-in-Time（PIT）防未来函数守卫、合成演示数据隔离红线、SQLite WAL 事件索引与本地零遥测隐私边界。
+本文档完整说明 **PrismQuant v0.33.0** 的本地数据仓表结构、L0–L3 数据富度分级与近似口径披露、Point-in-Time（PIT）防未来函数守卫、合成演示数据隔离红线、SQLite WAL 事件索引与本地零遥测隐私边界。
 
 ---
 
@@ -69,7 +69,7 @@ PrismQuant 所有运行与研究数据均严格留在本地磁盘，划分为三
 | `source` | `VARCHAR NOT NULL` | 入库时记录的真实来源标签 |
 | `synced_utc` | `VARCHAR NOT NULL` | 最近一次同步的 ISO-8601 UTC 时间戳 |
 
-### 表 3：`corporate_actions`（v0.32.0）
+### 表 3：`corporate_actions`（v0.33.0）
 
 主键：`PRIMARY KEY (market, symbol, effective_ts)`
 
@@ -87,7 +87,7 @@ PrismQuant 所有运行与研究数据均严格留在本地磁盘，划分为三
 | `note` | `VARCHAR` | `''` | 审计备注 |
 | `detected_utc` | `VARCHAR` | `''` | 检测时间（ISO-8601 UTC） |
 
-### 平台官方优先与混源自动清理器（Mixed-Source Purger · v0.32.0）
+### 平台官方优先与混源自动清理器（Mixed-Source Purger · v0.33.0）
 
 - **美股市场**：日内与日线均优先拉取 4 大官方券商（`Schwab` / `IBKR` / `Alpaca` / `Tradier`）数据，Yahoo Finance 仅作兜底；当向同一 `(market, symbol, interval)` 切片写入官方券商数据时，混源清理器自动清除旧 `yahoo_*` 记录，防止复权口径混杂。
 - **加密市场**：优先拉取主交易所官方接口（`Binance fapi` / `Bybit V5` / `OKX V5`），切换回官方主源时自动清除旧 `binance_vision_rich` 记录；`omni_scanner` 遇 Binance HTTP `451` 时自动通过 TLS 加固路径回退至 OKX。
@@ -120,7 +120,7 @@ PrismQuant 所有运行与研究数据均严格留在本地磁盘，划分为三
 
 ## 4. Point-in-Time（PIT）守卫、历史样本封口与防泄漏红线
 
-### 4.1 动态股池无前视筛选、缩水夏普审计与组合研究内核（v0.32.0）
+### 4.1 动态股池无前视筛选、缩水夏普审计与组合研究内核（v0.33.0）
 
 在 `quant_system/strategy/dynamic_universe.py`、`quant_system/research_os/overfit_metrics.py` 与 `quant_system/research_os/cta_engine.py` 中：
 
@@ -133,7 +133,7 @@ PrismQuant 所有运行与研究数据均严格留在本地磁盘，划分为三
 在 `quant_system/data/pit_guard.py` 中：
 
 - 硬编码样本上界常量：`SAMPLE_END = date(2024, 12, 31)`；
-- **统一日期归一化与防篡改缓存失效（v0.32.0）**：`_normalize_date()` 在封口比对前将 `datetime`、`pd.Timestamp`、`date` 及带 `.date()` 方法的对象统一归一化为 `datetime.date`；`_file_identity()` 以 `(mtime_ns, size, ino, 全文流式 SHA-256)` 构成单文件与递归 glob 缓存键，防止运行中途覆写文件或伪造 `mtime` 绕过历史封口校验；
+- **统一日期归一化与防篡改缓存失效（v0.33.0）**：`_normalize_date()` 在封口比对前将 `datetime`、`pd.Timestamp`、`date` 及带 `.date()` 方法的对象统一归一化为 `datetime.date`；`_file_identity()` 以 `(mtime_ns, size, ino, 全文流式 SHA-256)` 构成单文件与递归 glob 缓存键，防止运行中途覆写文件或伪造 `mtime` 绕过历史封口校验；
 - **Fail-Closed 越界异常（`OutOfRange`）**：凡 Parquet 文件（`ensure_parquet_max`、`ensure_glob_max`）、CSV 事件表（`ensure_csv_dates`）、价格数据集（`ensure_price_dataset`）或 SEC `companyfacts` 财报 JSON（`assert_payload_dates`，同时校验 `end` 与 `filed`）中出现晚于 `2024-12-31` 的日期，加载器**立即抛出 `OutOfRange` 中断执行**，严禁静默过滤截断后继续运行；
 - **封存样本隔离**：`reject_holdout(path)` 默认拒绝任何位于 `holdout/` 目录下的路径，防止研究迭代误碰 2025+ 封存样本；
 - **公开与私密历史数据边界**：原始历史 PIT 美股与期权数据仓（`data_clean/pre2025/`）因第三方数据再分发授权限制未纳入公开仓库；35 项预登记假设的完整证伪账本（`0/35` 通过）、7,977 条试验日志（`research/trials.csv`）及逐年字段可用率验收表（[`docs/research/DATA_LAYER_ACCEPTANCE.md`](research/DATA_LAYER_ACCEPTANCE.md)）均全面开源可核查。

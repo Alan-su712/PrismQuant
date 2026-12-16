@@ -42,11 +42,11 @@ python -c "from quant_system.security.release_manifest import generate_keypair; 
 ```bash
 python -m build --wheel
 python scripts/sign_release_manifest.py \
-  --version 0.32.0 \
+  --version 0.33.0 \
   --git-sha "$(git rev-parse HEAD)" \
   --key-id pq-release-2026-6c048009b556 \
   --private-key ~/offline/pq-release-seed.hex \
-  --artifact prismquant_os-0.32.0-py3-none-any.whl \
+  --artifact prismquant_os-0.33.0-py3-none-any.whl \
   --artifacts-dir dist \
   --out-manifest dist/release_manifest.json \
   --out-signature dist/release_manifest.sig

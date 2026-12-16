@@ -537,10 +537,10 @@ def test_p1_4_canonical_market_consistency_aliases_funding_vol_scale_and_regime(
     expected_tradfi_fund = (900.0 * 1e-4 / 6552.0) * 0.35
     assert sim_tradfi["funding_per_bar"] == pytest.approx(expected_tradfi_fund, rel=1e-12)
 
-    # 对比 tradfi、us_equity、tradfi_50 端到端两阶段模拟结果完全一致
-    r_tradfi = run_two_stage_simulation(candles, interval="15m", market="tradfi")
-    r_useq = run_two_stage_simulation(candles, interval="15m", market="us_equity")
-    r_t50 = run_two_stage_simulation(candles, interval="15m", market="tradfi_50")
+    # 对比 tradfi、us_equity、tradfi_50 在显式融资费率下端到端两阶段模拟结果完全一致，且 0.35 折扣只应用一次
+    r_tradfi = run_two_stage_simulation(candles, interval="15m", market="tradfi", funding_annual_bps=900.0)
+    r_useq = run_two_stage_simulation(candles, interval="15m", market="us_equity", funding_annual_bps=900.0)
+    r_t50 = run_two_stage_simulation(candles, interval="15m", market="tradfi_50", funding_annual_bps=900.0)
     r_crypto = run_two_stage_simulation(candles, interval="15m", market="crypto")
 
     for r_alias in (r_useq, r_t50):
@@ -548,6 +548,9 @@ def test_p1_4_canonical_market_consistency_aliases_funding_vol_scale_and_regime(
         assert r_alias["stage_b_simulation"]["execution_diagnostics"]["funding_per_bar"] == pytest.approx(expected_tradfi_fund, rel=1e-12)
         assert r_alias["stage_b_simulation"]["metrics"] == r_tradfi["stage_b_simulation"]["metrics"]
         assert r_alias["stage_b_simulation"]["regime_breakdown"] == r_tradfi["stage_b_simulation"]["regime_breakdown"]
+    # 默认不传 funding_annual_bps 时，美股现货无永续资金费率（0.0）
+    r_tradfi_default = run_two_stage_simulation(candles, interval="15m", market="tradfi")
+    assert r_tradfi_default["stage_b_simulation"]["execution_diagnostics"]["funding_per_bar"] == pytest.approx(0.0)
     assert r_crypto["bars_per_year"] == pytest.approx(35040.0)
     assert r_crypto["stage_b_simulation"]["execution_diagnostics"]["funding_per_bar"] == pytest.approx(900.0 * 1e-4 / 35040.0, rel=1e-12)
 

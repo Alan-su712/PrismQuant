@@ -18,7 +18,7 @@ import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
@@ -83,6 +83,36 @@ def _infer_domain_from_group(group: str) -> str:
     if g in {"prediction", "prism_make"} or g.startswith("pred"):
         return "prediction"
     return "general"
+
+
+def _nth_weekday_of_month(year: int, month: int, weekday: int, n: int) -> int:
+    first = datetime(year, month, 1, tzinfo=timezone.utc)
+    delta = (weekday - first.weekday()) % 7
+    return 1 + delta + (n - 1) * 7
+
+
+def _to_us_eastern(dt_utc: datetime) -> datetime:
+    """将 UTC 时间转换为美东时间 America/New_York（缺 tzdata 时降级至官方夏令时规则）。"""
+    if dt_utc.tzinfo is None:
+        dt_utc = dt_utc.replace(tzinfo=timezone.utc)
+    try:
+        from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+        return dt_utc.astimezone(ZoneInfo("America/New_York"))
+    except (ImportError, ZoneInfoNotFoundError, KeyError):
+        y = dt_utc.year
+        dst_start = datetime(y, 3, _nth_weekday_of_month(y, 3, 6, 2), 7, 0, tzinfo=timezone.utc)
+        dst_end = datetime(y, 11, _nth_weekday_of_month(y, 11, 6, 1), 6, 0, tzinfo=timezone.utc)
+        offset = timedelta(hours=-4 if dst_start <= dt_utc < dst_end else -5)
+        return dt_utc.astimezone(timezone(offset))
+
+
+def _is_us_equity_opra_window(dt_et: datetime) -> bool:
+    """美股交易日常规时段：周一至周五 美东 09:45–16:20（闭区间）。"""
+    if dt_et.weekday() >= 5:
+        return False
+    mins = dt_et.hour * 60 + dt_et.minute
+    return (9 * 60 + 45) <= mins <= (16 * 60 + 20)
 
 
 class AutopilotOrchestrator:
@@ -379,7 +409,7 @@ class AutopilotOrchestrator:
             fn=self._job_crypto_carry_shadow,
             group="crypto",
         )
-        # 6) 传统金融 · 美股核心主区自动化作业（3 项，严格归属 tradfi 分区）
+        # 6) 传统金融 · 美股核心主区自动化作业（4 项，严格归属 tradfi 分区）
         self.register_job(
             job_id="tradfi_risk_radar",
             label_cn="嘉信实盘持仓风控雷达 & 期权曲面",
@@ -397,6 +427,16 @@ class AutopilotOrchestrator:
             interval_sec=900.0,
             initial_delay_sec=16.0,
             fn=self._job_tradfi_dynamic_universe,
+            group="tradfi_core",
+            domain="tradfi",
+        )
+        self.register_job(
+            job_id="tradfi_opra_options_sync",
+            label_cn="嘉信 OPRA 期权曲面每日同步",
+            label_en="Schwab OPRA Vol & GEX Daily Sync",
+            interval_sec=3600.0,
+            initial_delay_sec=22.0,
+            fn=self._job_tradfi_opra_options_sync,
             group="tradfi_core",
             domain="tradfi",
         )
@@ -1227,6 +1267,183 @@ class AutopilotOrchestrator:
             "ok": True,
             "summary": f"动态宇宙已重扫 · 有效标的 {len(eff)} 只 · Top3: {', '.join(eff[:3]) or '-'} ({src})",
             "payload": dyn if isinstance(dyn, dict) else {"effective_universe": eff},
+        }
+
+    def _current_utc_now(self) -> datetime:
+        return datetime.now(timezone.utc)
+
+    def _job_tradfi_opra_options_sync(self) -> dict[str, Any]:
+        """嘉信只读 OPRA 期权曲面离线历史回灌 + 美股交易时段每日增量同步 + EDFS 数据落盘通知。"""
+        from quant_system.options.schwab_chain import (
+            backfill_options_snapshots_to_warehouse,
+            collect_live_option_snapshots,
+        )
+        from quant_system.paths import OPTIONS_SNAPSHOTS_DIR
+
+        snap_dir = Path(self.options_snapshots_dir) if self.options_snapshots_dir else OPTIONS_SNAPSHOTS_DIR
+        now_utc = self._current_utc_now()
+        if now_utc.tzinfo is None:
+            now_utc = now_utc.replace(tzinfo=timezone.utc)
+        now_et = _to_us_eastern(now_utc)
+        day_str = now_utc.strftime("%Y-%m-%d")
+
+        # 回灌前先记录当日 summary.json 既有修改时间，避免离线补建 summary.json 误触发 3h 去重
+        today_summary_path = snap_dir / day_str / "summary.json"
+        pre_backfill_mtime: float | None = None
+        if today_summary_path.is_file():
+            try:
+                pre_backfill_mtime = float(today_summary_path.stat().st_mtime)
+            except OSError:
+                pre_backfill_mtime = None
+
+        backfill_res: dict[str, Any] = {
+            "ok": False,
+            "days_scanned": 0,
+            "days_backfilled": 0,
+            "rows_upserted": 0,
+            "latest_date": None,
+        }
+        try:
+            bf = backfill_options_snapshots_to_warehouse(snapshot_dir=snap_dir)
+            if isinstance(bf, dict):
+                backfill_res = bf
+        except Exception as err:  # noqa: BLE001
+            backfill_res = {
+                "ok": False,
+                "days_scanned": 0,
+                "days_backfilled": 0,
+                "rows_upserted": 0,
+                "latest_date": None,
+                "error": sanitize_text(str(err))[:100],
+            }
+
+        bf_tag = (
+            f"离线回灌 {int(backfill_res.get('days_backfilled') or 0)} 日/"
+            f"{int(backfill_res.get('rows_upserted') or 0)} 条"
+        )
+        manual = self._is_manual_trigger()
+
+        # 仅在美股交易日常规时段（美东周一至周五 09:45-16:20）自动采集实时快照，手动触发允许绕过
+        if (not manual) and (not _is_us_equity_opra_window(now_et)):
+            return {
+                "skipped": True,
+                "summary": f"非美股常规交易时段 (ET {now_et.strftime('%a %H:%M')})，跳过实时采集 · {bf_tag}",
+                "payload": {
+                    "reason": "outside_us_rth",
+                    "et_time": now_et.isoformat(timespec="seconds"),
+                    "backfill": backfill_res,
+                },
+            }
+
+        # 防重复拉取：当日 summary.json 已存在且距今 < 3 小时且非手动触发时优雅跳过
+        if (not manual) and pre_backfill_mtime is not None:
+            age_real = time.time() - pre_backfill_mtime
+            age_ref = now_utc.timestamp() - pre_backfill_mtime
+            recent_ages = [a for a in (age_real, age_ref) if 0.0 <= a < 10_800.0]
+            if recent_ages:
+                age_sec = min(recent_ages)
+                return {
+                    "skipped": True,
+                    "summary": (
+                        f"当日 ({day_str}) OPRA 曲面快照已于 {int(age_sec // 60)} 分钟前更新 (<3h 去重) · {bf_tag}"
+                    ),
+                    "payload": {
+                        "reason": "recent_snapshot_exists",
+                        "as_of_date": day_str,
+                        "age_sec": round(age_sec, 1),
+                        "backfill": backfill_res,
+                    },
+                }
+
+        try:
+            recs = collect_live_option_snapshots(snapshot_dir=snap_dir, persist_warehouse=True)
+        except Exception as err:  # noqa: BLE001
+            # 未配置/未授权嘉信凭证时按 _job_tradfi_risk_radar 同款风格优雅跳过，不刷红警
+            msg = sanitize_text(str(err))[:100]
+            err_sig = f"{type(err).__name__} {msg}".lower()
+            if isinstance(err, (FileNotFoundError, PermissionError)) or any(
+                k in err_sig
+                for k in (
+                    "token",
+                    "auth",
+                    "oauth",
+                    "schwab",
+                    "secret",
+                    "key",
+                    "credential",
+                    "授权",
+                    "凭证",
+                    "未配置",
+                    "未登录",
+                )
+            ):
+                return {
+                    "skipped": True,
+                    "summary": f"嘉信未就绪或待重新授权：{msg} · {bf_tag}",
+                    "payload": {
+                        "reason": "schwab_auth_unavailable",
+                        "backfill": backfill_res,
+                    },
+                }
+            raise
+
+        valid_recs = [
+            r
+            for r in (recs or [])
+            if isinstance(r, dict)
+            and not r.get("error")
+            and str(r.get("symbol") or "").strip()
+            and str(r.get("data_source") or "") != "unavailable"
+        ]
+        symbols_count = len(valid_recs)
+        as_of_date = (
+            str(valid_recs[0].get("as_of_date") or "").strip()[:10]
+            if valid_recs
+            else day_str
+        ) or day_str
+        symbols = [str(r.get("symbol")).strip().upper() for r in valid_recs]
+
+        edfs_enqueued = False
+        edfs_note = ""
+        if symbols_count >= 1 and self.edfs_scheduler is not None and hasattr(self.edfs_scheduler, "enqueue_event"):
+            try:
+                from quant_system.research_os.edfs.models import TriggerEvent, TriggerEventType
+
+                ev = TriggerEvent(
+                    event_id=f"opra_sync_{as_of_date}_{symbols_count}",
+                    event_type=TriggerEventType.DATA_INGESTED,
+                    priority=1,
+                    timestamp_utc=now_utc,
+                    payload={
+                        "source": "schwab_opra_options_sync",
+                        "as_of_date": as_of_date,
+                        "symbols_count": symbols_count,
+                        "symbols": symbols,
+                    },
+                )
+                res_q = self.edfs_scheduler.enqueue_event(ev)
+                if isinstance(res_q, tuple) and len(res_q) >= 1:
+                    edfs_enqueued = bool(res_q[0])
+                    edfs_note = str(res_q[1]) if len(res_q) >= 2 else ""
+                else:
+                    edfs_enqueued = True
+            except Exception as err:  # noqa: BLE001
+                edfs_note = sanitize_text(str(err))[:80]
+
+        return {
+            "ok": True,
+            "summary": (
+                f"嘉信 OPRA 曲面已同步 {symbols_count} 标的 ({as_of_date}) · {bf_tag}"
+                + (" · 已推送 EDFS" if edfs_enqueued else "")
+            ),
+            "payload": {
+                "as_of_date": as_of_date,
+                "symbols_count": symbols_count,
+                "symbols": symbols,
+                "backfill": backfill_res,
+                "edfs_enqueued": edfs_enqueued,
+                "edfs_note": edfs_note,
+            },
         }
 
     def _job_tradfi_h19_watchlist(self) -> dict[str, Any]:

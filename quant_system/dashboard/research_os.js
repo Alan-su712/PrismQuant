@@ -55,6 +55,11 @@
     simAvailRange: null,
     simPresetDays: 'all',
     simLastRttMs: 0,
+    simFeeUserEdited: false,
+    simFeeMarketBucket: '',
+    simFeeListenersBound: false,
+    hypothesesData: null,
+    hypothesesAuditData: null,
     savedRuns: [],
     loading: {},
     vpChannels: {
@@ -405,6 +410,51 @@
       .join('');
   }
 
+  function _getSimMarketFrictionDefaults(market) {
+    if (_isTradfiMkt(market)) {
+      return { bucket: 'tradfi', taker: 0.5, maker: 0.2, spread: 1.5, funding: 0 };
+    }
+    return { bucket: 'crypto', taker: 5.0, maker: 2.0, spread: 2.0, funding: 900 };
+  }
+
+  function _bindSimFrictionListeners() {
+    if (_ROS.simFeeListenersBound) return;
+    const ids = ['rosSimTakerBps', 'rosSimMakerBps', 'rosSimSpreadBps', 'rosSimFundingBps'];
+    let boundAny = false;
+    ids.forEach((id) => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      boundAny = true;
+      el.addEventListener('input', () => {
+        _ROS.simFeeUserEdited = true;
+      });
+    });
+    if (boundAny) _ROS.simFeeListenersBound = true;
+  }
+
+  function _syncSimFrictionInputs(market, forceSwitch) {
+    _bindSimFrictionListeners();
+    const preset = _getSimMarketFrictionDefaults(market || _ROS.market);
+    const bucketChanged = _ROS.simFeeMarketBucket !== preset.bucket;
+    if (!forceSwitch && _ROS.simFeeUserEdited) return;
+    if (forceSwitch && bucketChanged) {
+      _ROS.simFeeUserEdited = false;
+    }
+    if (!forceSwitch && !bucketChanged && _ROS.simFeeMarketBucket) return;
+
+    const map = [
+      ['rosSimTakerBps', String(preset.taker)],
+      ['rosSimMakerBps', String(preset.maker)],
+      ['rosSimSpreadBps', String(preset.spread)],
+      ['rosSimFundingBps', String(preset.funding)],
+    ];
+    map.forEach(([id, val]) => {
+      const el = document.getElementById(id);
+      if (el) el.value = val;
+    });
+    _ROS.simFeeMarketBucket = preset.bucket;
+  }
+
   function _syncControls() {
     const symInp = document.getElementById('rosSymbolInput');
     if (symInp && symInp.value !== _ROS.symbol) symInp.value = _ROS.symbol;
@@ -444,6 +494,7 @@
       _ROS.market = (val === 'tradfi' || val === 'tradfi_50' || val === 'crypto_broad') ? val : 'crypto';
       _ROS.userSelectedMarket = true;
       _ROS.symbol = _isCryptoMkt(_ROS.market) ? 'BTCUSDT' : 'SPY';
+      _syncSimFrictionInputs(_ROS.market, true);
       _syncControls();
       rosRunActiveStep();
     });
@@ -3953,9 +4004,11 @@
       }
       renderRosOverview();
     }
+    _syncSimFrictionInputs(_ROS.market, stateMutated);
     _syncControls();
     rosRefreshAiDispatcherStatus();
     rosRefreshShadowStatus();
+    rosRefreshHypotheses();
     rosRunActiveStep();
   };
 
@@ -3972,6 +4025,7 @@
     _ROS.symbol = sym;
     _ROS.interval = iv;
     _ROS.step = 'cross_sectional';
+    _syncSimFrictionInputs(market, true);
     if (market === 'crypto' && typeof switchCryptoSubTab === 'function') {
       switchCryptoSubTab('research_os', true);
     } else if (typeof switchTradfiView === 'function') {
@@ -4529,6 +4583,12 @@
         const v = el ? Number(el.value) : NaN;
         return Number.isFinite(v) ? v : def;
       };
+      const optNum = (id) => {
+        const el = document.getElementById(id);
+        if (!el || String(el.value == null ? '' : el.value).trim() === '') return null;
+        const v = Number(el.value);
+        return Number.isFinite(v) ? v : null;
+      };
       const dir = Number(typeof pqSelectGetValue === 'function' ? pqSelectGetValue('pqRosSimDir') : 1) || 1;
       const allowShort = (typeof pqSelectGetValue === 'function' ? pqSelectGetValue('pqRosSimShort') : '1') !== '0';
       const hasCustomDate = Boolean(_ROS.simStartDate || _ROS.simEndDate);
@@ -4545,11 +4605,11 @@
         exit_z: num('rosSimExitZ', 0.25),
         signal_direction: dir,
         allow_short: allowShort,
-        taker_fee_bps: num('rosSimTakerBps', 5.0),
-        maker_fee_bps: num('rosSimMakerBps', 2.0),
-        base_spread_bps: num('rosSimSpreadBps', 2.0),
+        taker_fee_bps: optNum('rosSimTakerBps'),
+        maker_fee_bps: optNum('rosSimMakerBps'),
+        base_spread_bps: optNum('rosSimSpreadBps'),
         queue_fill_prob: num('rosSimQueueFill', 0.80),
-        funding_annual_bps: num('rosSimFundingBps', 900),
+        funding_annual_bps: optNum('rosSimFundingBps'),
         high_vol_scale: num('rosSimHighVolScale', 0.35),
         max_dd_halt_pct: num('rosSimMaxDdHalt', 20.0),
       });
@@ -5617,6 +5677,147 @@
     }
   };
 
+  /* ==================== 高盛 QIS 预注册经济学假说就绪卡 ==================== */
+  function _ensureHypRegistryBox() {
+    let box = document.getElementById('rosHypRegistryBox');
+    if (box) return box;
+    const anchor = document.getElementById('rosShadowTrackBox');
+    if (!anchor || !anchor.parentElement) return null;
+    box = document.createElement('div');
+    box.id = 'rosHypRegistryBox';
+    box.className = 'ros-hyp-registry-box';
+    box.style.cssText = 'margin-top:10px;padding:10px 12px;border-radius:10px;border:1px solid rgba(148,163,184,0.2);background:rgba(15,23,42,0.18);';
+    anchor.parentElement.insertBefore(box, anchor.nextSibling);
+    return box;
+  }
+
+  function _renderRosHypothesisRegistry(snap, audit) {
+    const box = _ensureHypRegistryBox();
+    if (!box || !snap || !snap.ok) return;
+    const items = Array.isArray(snap.hypotheses) ? snap.hypotheses : [];
+    const opra = snap.opra_progress || {};
+    const sum = snap.summary || {};
+    const auditMap = {};
+    if (audit && audit.ok && Array.isArray(audit.results)) {
+      audit.results.forEach((r) => { auditMap[r.hypothesis_id] = r; });
+    }
+    const opraBadge = `OPRA ${opra.opra_days || 0}/${opra.target_days || 60}d (${_fmtNum(opra.progress_pct || 0, 1)}%)`;
+    const auditSum = audit && audit.ok && audit.summary
+      ? ` · ${_L('证伪审计', 'Audit')}: ${audit.summary.survived || 0} ${_L('存活', 'Survived')} / ${audit.summary.falsified || 0} ${_L('证伪', 'Falsified')} / ${audit.summary.data_building || 0} ${_L('沉淀中', 'Building')}`
+      : '';
+    const fx = 'display:flex;align-items:center;', jb = fx + 'justify-content:space-between;gap:8px;';
+    const bCss = 'font-size:10px;padding:1px 4px;border-radius:4px;border:1px solid ';
+    const barCss = `${jb}flex-wrap:wrap;padding:4px 8px;margin-bottom:5px;border-radius:6px;font-size:11px;border:1px solid `;
+    const mp = audit?.ok && audit.multi_pod_portfolio?.ok ? audit.multi_pod_portfolio : null;
+    let mpBar = '';
+    if (mp) {
+      const ms = mp.summary || {}, pids = mp.pod_ids || [], po = mp.cscv_pbo || {};
+      const pp = po.ok === false ? null : (po.pbo_pct ?? (po.pbo != null ? po.pbo * 100 : null));
+      mpBar = `<div id="rosHypMultiPodBar" style="${barCss}#38bdf844;" title="${_esc(pids.join(', '))}"><b>Multi-Pod</b><span>Pods ${_esc(pids.length || ms.n_pods || 0)} · ${_esc(_L('分散增益 DR', 'DR'))} ${_esc(_fmtNum(ms.diversification_ratio ?? mp.diversification_ratio, 2))}x · ${_esc(_L('联合 OOS SR', 'OOS SR'))} ${_esc(_fmtNum(ms.oos_sharpe ?? mp.oos_sharpe, 2))} · ${_esc(_L('联合 PBO', 'PBO'))} ${_esc(pp != null ? _fmtNum(pp, 1) + '%' : '--')}</span></div>`;
+    }
+    const bp = _ROS._bp;
+    let bpBar = '';
+    if (bp) {
+      const bt = _L('正交双核母组合蓝图 (Paper-Only)', 'Orthogonal Dual-Pod Blueprint (Paper-Only)');
+      if (bp.ok) {
+        const sp = bp.selected_pod_ids || [], ov = bp.overlap_only_audit || {}, d = ov.dsr || {};
+        const dp = d.dsr_pct ?? (d.dsr_prob != null ? d.dsr_prob * 100 : null);
+        const cm = bp.pod_correlation_matrix || {}, cw = bp.current_causal_pod_weights || {};
+        const r = sp.length > 1 ? cm[sp[0]]?.[sp[1]] : null;
+        const tag = (s) => String(s).split('_').slice(0, 2).join('_');
+        const wt = sp.map((s) => `${tag(s)} ${_fmtNum((cw[s] || 0) * 100, 0)}%`).join('/');
+        bpBar = `<div id="rosHypBlueprintBar" style="${barCss}#10b98155;background:#10b98112;" title="${_esc(sp.join(', '))}"><b>${_esc(bt)}</b><span>${_esc(sp.map(tag).join('+'))} · ${_esc(_L('剔共线', 'Drop'))} ${_esc((bp.dropped_collinear_pods || []).length)} · ${_esc(ov.overlap_days || 0)}d · OOS SR ${_esc(_fmtNum(ov.oos_sharpe, 2))} · DSR ${_esc(dp != null ? _fmtNum(dp, 1) + '%' : '--')} · DR ${_esc(_fmtNum(bp.diversification_ratio, 2))}x · r=${_esc(r != null ? _fmtNum(r, 2) : '--')} · ${_esc(_L('配比', 'Wt'))} ${_esc(wt || '--')}</span></div>`;
+      } else {
+        bpBar = `<div id="rosHypBlueprintBar" style="${barCss}#f59e0b55;"><b>${_esc(bt)}</b><span style="color:#fbbf24;">${_esc(bp.error || '--')}</span></div>`;
+      }
+    }
+    const rowsHtml = items.map((h) => {
+      const rd = h.readiness || {}, ar = auditMap[h.hypothesis_id] || null;
+      const verdict = ar ? ar.verdict : (rd.ready ? 'READY' : 'DATA_BUILDING');
+      const vCls = verdict === 'SURVIVED' || verdict === 'READY' ? 'pill-gain' : (verdict === 'FALSIFIED' ? 'pill-loss' : 'pill-warn');
+      const progTxt = rd.opra_required
+        ? `OPRA ${rd.opra_days || 0}/${rd.opra_target_days || 60}d (${_fmtNum(rd.opra_progress_pct || 0, 1)}%)`
+        : (h.market_track === 'prediction' ? _L('在线 Brier 校准轨道', 'Online Brier Gate') : `${rd.qualified_symbols || 0}/${rd.min_symbols_required || 0} syms · ${rd.max_bars || 0} bars`);
+      const lin = h.institution_lineage || ar?.institution_lineage || '';
+      const linTag = lin ? `<span style="${bCss}#94a3b847;opacity:.78;margin:0 4px;">${_esc(lin)}</span>` : '';
+      const tags = [];
+      if ((ar?.execution_fee_mode || h.execution_fee_mode) === 'maker_mixed') tags.push('Maker-Mix');
+      if ((h.strategy_preset || ar?.strategy_preset || h.formula_or_factor) === 'bridgewater_antonacci_allweather') tags.push('All-Weather');
+      const rb = ar?.rebalance_bars ?? h.rebalance_bars;
+      if (h.evaluation_mode === 'institutional_portfolio' && rb != null) tags.push(`rebal=${rb}`);
+      const tagHtml = tags.map((t) => `<span style="${bCss}#38bdf855;margin-right:3px;">${_esc(t)}</span>`).join('');
+      const m = ar?.metrics || null;
+      let metricTxt = '';
+      if (m && (h.evaluation_mode === 'institutional_portfolio' || m.pbo_pct != null || m.dsr_pct != null)) {
+        const p = [];
+        if (m.oos_sharpe != null) p.push(`SR ${_fmtNum(m.oos_sharpe, 2)}`);
+        if (m.pbo_pct != null) p.push(`PBO ${_fmtNum(m.pbo_pct, 1)}%`);
+        if (m.dsr_pct != null) p.push(`DSR ${_fmtNum(m.dsr_pct, 1)}%`);
+        if (m.stress_2x_oos_net_return_pct != null) p.push(`2x ${_fmtNum(m.stress_2x_oos_net_return_pct, 1)}%`);
+        if (m.hrp_avg_effective_n != null) p.push(`HRP N=${_fmtNum(m.hrp_avg_effective_n, 1)}`);
+        if (m.avg_safe_haven_weight != null) p.push(`SH ${_fmtNum(m.avg_safe_haven_weight * 100, 0)}%`);
+        if (p.length) metricTxt = ` · ${p.join(' · ')}`;
+      } else if (m && m.oos_rank_ic != null) {
+        metricTxt = ` · IC ${_fmtNum(m.oos_rank_ic, 3)} · t=${m.oos_t_stat != null ? _fmtNum(m.oos_t_stat, 2) : '--'} · SR ${_fmtNum(m.oos_sharpe, 2)}`;
+      }
+      const ps = _ROS._hp?.[h.hypothesis_id];
+      const pTxt = ps?.b ? '…' : (ps?.ok ? _L('已提交', 'Queued') : _L('提交影跑观察 (Paper-Only)', 'Shadow (Paper-Only)'));
+      const pBtn = ar?.verdict === 'SURVIVED' ? `<button type="button" class="btn btn-sm ros-btn-subtle" style="font-size:10px;padding:1px 6px;" data-hid="${_esc(h.hypothesis_id)}"${ps?.b ? ' disabled' : ''} onclick="rosPromoteHypothesisShadow(this.dataset.hid)">${_esc(pTxt)}</button>` : '';
+      const pMsg = ps?.m ? `<div style="font-size:10px;color:${ps.ok ? '#34d399' : '#f87171'};">${_esc(ps.m)}</div>` : '';
+      const tip = _esc(ar?.reason || _L(rd.gap_reason || h.economic_mechanism, rd.gap_reason_en || h.economic_mechanism));
+      return `<div style="border-top:1px solid #94a3b820;padding:4px 0;" title="${tip}"><div style="${jb}font-size:12px;"><div style="min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"><b style="font-family:var(--mono,monospace);font-size:11px;">${_esc(h.hypothesis_id)}</b>${linTag}${tagHtml}<span>${_esc(_L(h.title_cn, h.title_en))}</span></div><div style="${fx}gap:6px;flex-shrink:0;"><span style="opacity:.78;font-size:11px;">${_esc(h.market_track)}/${_esc(h.interval)} · ${h.free_params}p · ${_esc(progTxt)}${_esc(metricTxt)}</span>${pBtn}<span class="pill ${vCls}" style="font-size:10px;padding:1px 7px;">${_esc(verdict)}</span></div></div>${pMsg}</div>`;
+    }).join('');
+
+    const bpB = `<button id="btnRosBlueprintLoad" type="button" class="btn btn-sm ros-btn-subtle"${_ROS._bpBusy ? ' disabled' : ''} onclick="rosLoadMultiPodBlueprint()">${_esc(_ROS._bpBusy ? '…' : _L('正交双核蓝图', 'Dual-Pod Blueprint'))}</button>`;
+    box.innerHTML = `<div style="${jb}margin-bottom:6px;flex-wrap:wrap;"><div style="${fx}gap:8px;flex-wrap:wrap;"><span class="ros-shadow-kicker">${_L('多机构量化预注册假说库', 'Multi-Fund Hypothesis Registry')}</span><span style="font-size:11px;opacity:.82;">${sum.ready || 0}/${sum.total || items.length} ${_L('数据就绪', 'Ready')} · ${_esc(opraBadge)}${_esc(auditSum)}</span></div><div style="${fx}gap:6px;">${bpB}<button id="btnRosHypAuditRun" type="button" class="btn btn-sm ros-btn-subtle" onclick="rosRunHypothesisAudit()">${_L('运行离线证伪审计', 'Run Falsification Audit')}</button></div></div>${bpBar}${mpBar}<div>${rowsHtml}</div>`;
+  }
+
+  window.rosLoadMultiPodBlueprint = async function rosLoadMultiPodBlueprint(mc) {
+    _ROS._bpBusy = 1;
+    const draw = () => _ROS.hypothesesData && _renderRosHypothesisRegistry(_ROS.hypothesesData, _ROS.hypothesesAuditData);
+    draw();
+    try {
+      const r = await fetch('/api/research/multi-pod/blueprint' + (mc != null ? `?max_corr=${encodeURIComponent(mc)}` : ''), { cache: 'no-store' });
+      _ROS._bp = await r.json();
+    } catch (e) { _ROS._bp = { ok: false, error: String(e?.message || 'Failed') }; } finally { _ROS._bpBusy = 0; if (_ROS.hypothesesData) draw(); else await rosRefreshHypotheses(); }
+  };
+
+  window.rosRefreshHypotheses = async function rosRefreshHypotheses() {
+    try {
+      const resp = await fetch('/api/research/hypotheses', { cache: 'no-store' });
+      if (!resp.ok) return;
+      const snap = await resp.json();
+      if (snap && snap.ok) { _ROS.hypothesesData = snap; _renderRosHypothesisRegistry(snap, _ROS.hypothesesAuditData); }
+    } catch (_) {}
+  };
+
+  window.rosRunHypothesisAudit = async function rosRunHypothesisAudit(hypothesisId) {
+    const btn = document.getElementById('btnRosHypAuditRun');
+    if (btn) { btn.disabled = true; btn.textContent = _L('证伪审计中…', 'Auditing…'); }
+    try {
+      const res = await _rosPost('/api/research/hypotheses/run', hypothesisId ? { hypothesis_id: String(hypothesisId), include_multi_pod: false } : { include_multi_pod: true }, 120000);
+      if (res && res.ok) {
+        _ROS.hypothesesAuditData = res; _ROS._hp = {};
+        if (_ROS.hypothesesData) _renderRosHypothesisRegistry(_ROS.hypothesesData, res);
+        else await rosRefreshHypotheses();
+      }
+    } catch (_) {
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = _L('运行离线证伪审计', 'Run Falsification Audit'); }
+    }
+  };
+
+  window.rosPromoteHypothesisShadow = async function rosPromoteHypothesisShadow(hid) {
+    const id = String(hid || '').trim(), hp = (_ROS._hp = _ROS._hp || {});
+    const draw = () => _ROS.hypothesesData && _renderRosHypothesisRegistry(_ROS.hypothesesData, _ROS.hypothesesAuditData);
+    if (!id) return;
+    hp[id] = { b: 1, ok: 0, m: '' }; draw();
+    try {
+      const r = await _rosPost('/api/research/hypotheses/promote', { hypothesis_id: id }, 120000);
+      hp[id] = r?.ok ? { b: 0, ok: 1, m: `Paper-Only (${r.proposal?.required_paper_days || 90}d)` } : { b: 0, ok: 0, m: String(r?.reason || r?.error || 'Rejected') };
+    } catch (e) { hp[id] = { b: 0, ok: 0, m: String(e?.message || 'Failed') }; } finally { draw(); }
+  };
+
   window.refreshResearchOsI18n = function refreshResearchOsI18n() {
     if (_ROS.initialized) {
       _initPqSelects();
@@ -5627,6 +5828,7 @@
     if (_ROS.overview) renderRosOverview();
     if (_ROS.dispatcherStatus) _renderRosAiDispatcher(_ROS.dispatcherStatus);
     if (_ROS.shadowStatus) _renderRosShadowTrack(_ROS.shadowStatus);
+    if (_ROS.hypothesesData) _renderRosHypothesisRegistry(_ROS.hypothesesData, _ROS.hypothesesAuditData);
     if (_ROS.csData) {
       if (_ROS.step === 'cross_sectional') {
         _setStatusBanner(_ROS.csData.data_meta, _ROS.csData.ok ? '' : _ROS.csData.error);

@@ -5,6 +5,51 @@ All notable changes to **PrismQuant** are documented in this file.
 
 ---
 
+## [v0.33.0] — 2026-12-16 · `[Multi-Fund Institutional Quant Core: CSCV/PBO, HRP, Causal Orthogonalization, Meta-Labeling, All-Weather Dual-Mom & Multi-Pod Risk Parity · 集六大顶级私募量化内核 × 共同重叠期正交母组合 × 全天候避风港模拟盘实装]` · **Lumen OS 1.5**
+
+> [!NOTE]
+> **Multi-Fund Institutional Quant Research Suite (AQR / Man AHL / Winton / López de Prado / Two Sigma / WorldQuant / Bridgewater / Goldman QIS / Crypto Desk) + Automated Schwab OPRA Sync + Domain-Decoupled Friction & Scheduler + Zero-Trust Survivor Governance + `pquant up --all-markets` Supervisor Fix / 集六大顶级对冲基金中低频量化核心武器于一体 + 嘉信 OPRA 期权曲面自动日更回灌 + 美股/加密战场解耦与真实摩擦口径 + 10 大预注册假说库与零信任幸存者晋级桥 + 双市场守护进程防抢锁修复**：落地零逆矩阵 HRP 层次风险平价、带边界 Purge+Embargo 的 CSCV/PBO 回测过拟合概率、逐期因果截面正交化、严格因果 Meta-Labeling、Bridgewater×Antonacci 全天候避风港同源模拟盘策略及严格共同重叠期 Choueifaty-Coignard `DR >= 1.0` 正交双核母组合蓝图，新增 12 套离线对抗/零前视回归测试全部通过。
+
+### English Highlights (v0.33.0)
+1. **Multi-Fund Institutional Quant Math Core (`research_os/institutional_math.py`)**
+   - **CSCV / PBO & CPCV (`compute_cscv_pbo_and_cpcv`)**: Full Bailey, Borwein, López de Prado & Zhu (2017) Combinatorial Symmetric Cross-Validation across all $\binom{S}{S/2}$ splits with strict boundary `purge_bars + embargo_bars` exclusion, mid-rank tie logits, OLS degradation slope, and transparent flat-plateau diagnostics (`variant_sharpe_spread`, `cpcv_all_paths_positive`, `plateau_flatness_note`) without altering the core PBO formula.
+   - **Hierarchical Risk Parity (`compute_hrp_weights`)**: López de Prado (2016) zero-inversion HRP with adaptive $N/T$ diagonal shrinkage, suspended/zero-variance asset protection, Ward/Single hierarchical clustering, quasi-diagonalization, and exact box-constrained simplex projection.
+   - **Two Sigma / WorldQuant Causal Cross-Sectional Orthogonalization (`causal_cross_sectional_orthogonalize`)**: Per-bar independent cross-sectional OLS residualization with zero cross-time leakage (reducing empirical 54-stock factor correlation from `0.2687` to `0.0000`).
+   - **López de Prado Causal Meta-Labeling (`fit_predict_causal_meta_sizer`)**: Strictly causal secondary bet-sizing (`s <= t - horizon_bars - embargo_bars`, in-train standardization only, `bet_size ∈ [0.15, 1.0]`, never flipping primary direction).
+2. **Institutional Portfolio Engine, All-Weather Safe-Haven & Overlap-Exact Multi-Pod Allocator (`research_os/institutional_portfolio_engine.py`, `research_os/multi_pod_service.py`)**
+   - **4 Institutional Low-Parameter Presets (`free_params <= 4`)**: `aqr_man_hrp_vol_trend` (long-only multi-speed bell-curve trend × HRP × Moreira-Muir vol targeting × GP-2013), `twosigma_ortho_multi_alpha`, `lopez_meta_crypto_carry_trend`, and `bridgewater_antonacci_allweather` (automatic causal parking of idle risk budget into `SHY / IEF / TLT / GLD` safe havens under `<= 1.0` gross cap), all verified by future-mutation golden zero-lookahead tests (`max abs diff == 0.0`).
+   - **Realistic Execution Fee Modes & 4-Gate Stress Testing**: Added `resolve_execution_fee_bps()` supporting `"taker"` (`1.5 / 5.0 bps`) and `"maker_mixed"` (`0.655 / 3.05 bps`, Post-Only + 35% chase parity) with mandatory `2.0×` friction stress testing (`6.10 bps` crypto), pure-OOS DSR, and 9-variant CSCV/PBO.
+   - **Orthogonal Dual-Pod Blueprint & Choueifaty-Coignard `DR >= 1.0`**: Fixed multi-pod diversification ratio to compute exact PSD sample covariance over the common active overlap (`DR >= 1.0` guaranteed), added independent `overlap_only_audit` eliminating cross-market start-date skew, added `select_orthogonal_pods(max_corr=0.55)` collinear pruning, and exposed `GET /api/research/multi-pod/blueprint` (`paper_only=True`, `live_unlock_allowed=False`).
+3. **Pre-Registered 10-Hypothesis Registry, EDFS Accounting & Zero-Trust Survivor Promotion (`configs/hypothesis_registry.yaml`, `research_os/hypothesis_registry.py`, `dashboard/{routes_research_os.py,research_os.js}`)**
+   - Established a schema-enforced 10-hypothesis institutional registry (5 Goldman Sachs QIS + 5 multi-fund hypotheses across TradFi, Crypto 1h/4h, OPRA, and Prediction, all requiring explicit economic mechanism, counterparty, kill criteria, and `1 <= free_params <= 4`) with honest cumulative `n_trials_audit` accounting, idempotent `record_audit_to_edfs_ledger()`, and zero-trust server-recomputed Fail-Closed `POST /api/research/hypotheses/promote` (only verified `SURVIVED` entries can emit `paper_only=True`, `required_paper_days=90` shadow proposals).
+   - Upgraded `research_os.js` with market-adaptive default fees, institutional lineage badges, `Maker-Mix` / `All-Weather` tags, Multi-Pod dispersion strip, and orthogonal dual-pod blueprint card (keeping total JS under `1,750,000 B` with `0` undefined i18n keys).
+4. **Live-Paper Strategy Parity, Automated OPRA Sync, Domain-Decoupled Research & Supervisor Hardening**
+   - **US Equities Live-Paper Strategy (`strategy/registry.py`, `engine/strategy_executors.py`, `risk/gate.py`)**: Registered pure-math `allweather_hrp_dual_mom` powered directly by `compute_live_allweather_hrp_target_weights()` (100% identical math between backtest and paper trading, `llm_required=False`, `SHY/IEF/TLT/GLD` safe-haven parking, preserving `KILL_SWITCH`, protective `SELL`, and 90-day live gates).
+   - **Automated Schwab OPRA Daily Sync & Historical Backfill (`options/schwab_chain.py`, `dashboard/autopilot_orchestrator.py`)**: Added PIT-safe `backfill_options_snapshots_to_warehouse()` and registered `tradfi_opra_options_sync` (ET RTH collection, 3h dedup, graceful no-token skip, automatic EDFS `DATA_INGESTED` trigger).
+   - **Domain-Decoupled Research & Market-Adaptive Friction (`ai_central_dispatcher.py`, `two_stage_sim.py`, `service.py`)**: Decoupled `market_mode="both"` to run `tradfi_50 × 1d` and `crypto_broad × 1h` with domain-filtered slow recipes; added `resolve_market_friction_defaults()` (US zero-commission `0.5/0.2 bps` + realistic spread/impact vs Crypto VIP0) and risk-preserving causal `min_hold_bars`.
+   - **Supervisor & Release CI Fixes (`ops/init_supervisor.py`, `ops/supervisor.py`, `.github/workflows/release.yml`)**: Forced `--venue schwab/ibkr` for `paper` under `pquant up --all-markets` preventing lock contention with `crypto_paper`; recognized HTTP `401` admin-auth responses as live in `probe_http()`; automated `CHANGELOG.md` extraction into GitHub Release notes.
+
+### 中文核心更新亮点 (v0.33.0)
+1. **集六大顶级私募核心数学核于一体（`research_os/institutional_math.py`）**
+   - **CSCV / PBO 回测过拟合概率与 CPCV 路径检验（`compute_cscv_pbo_and_cpcv`）**：实现 Bailey-Borwein-López de Prado-Zhu (2017) 全组合 $\binom{S}{S/2}$ 切分，所有训练/测试相邻块边界强制剔除 `purge_bars + embargo_bars` 过渡样本，输出精确 `pbo`、中位 OOS Sharpe、P5 尾部路径及平坦高原透明诊断（不改原 `pbo` 公式）。
+   - **HRP 零逆矩阵层次风险平价（`compute_hrp_weights`）**：López de Prado (2016) 层次聚类 + 准对角化 + 递归二分逆方差分配，含随 `N/T` 自适应对角收缩、停牌零方差保护与盒约束精确单纯形投影。
+   - **Two Sigma / WorldQuant 逐期因果截面正交化（`causal_cross_sectional_orthogonalize`）**：逐 bar 独立截面 OLS 残差剥离，零跨时间借用（美股 54 股实仓将因子平均相关性从 `0.2687` 精确归零至 `0.0000`）。
+   - **López de Prado 因果 Meta-Labeling（`fit_predict_causal_meta_sizer`）**：严格锁定历史训练集 `s <= t - horizon_bars - embargo_bars` 与训练集内标准化，仅缩仓位 `bet_size ∈ [0.15, 1.0]` 永不翻转一阶方向。
+2. **多机构组合回测引擎、全天候避风港与共同重叠期正交母组合（`institutional_portfolio_engine.py`、`multi_pod_service.py`）**
+   - **4 套低自由度（`<= 4` 参数）跨机构预设**：内置 `aqr_man_hrp_vol_trend`、`twosigma_ortho_multi_alpha`、`lopez_meta_crypto_carry_trend` 及全新 **`bridgewater_antonacci_allweather`**（风险资产纯多头跨速钟形趋势 × HRP × 波动率目标，闲置预算自动因果泊入 `SHY / IEF / TLT / GLD` 避风港），全部通过未来篡改黄金零前视回归（`max abs diff == 0.0`）。
+   - **真实执行摩擦口径与四重严审**：新增 `resolve_execution_fee_bps()` 支持 `"taker"` 与 `"maker_mixed"`（对齐 Post-Only + 35% 追价：加密 `3.05 bps` / 2× 压测 `6.10 bps`），统一执行 **80/20 盲测 + 跨频率纯 OOS DSR + 9 邻域 CSCV/PBO + 2× 摩擦压测**。
+   - **正统 Choueifaty-Coignard `DR >= 1.0` 与去共线双核蓝图**：修复异步跨期补零导致的分散度失真，严格在全 Pod 共同重叠期计算半正定协方差 `DR >= 1.0` 与独立 `overlap_only_audit`（消除 10 年美股 + 2 年加密拼接 OOS 错位偏差）；新增 `select_orthogonal_pods(max_corr=0.55)` 自动剔除冗余共线 Pod，上线 `GET /api/research/multi-pod/blueprint`（强制 `paper_only=True, live_unlock_allowed=False`）。
+3. **10 大跨机构预注册假说库、EDFS 试错记账与零信任影跑晋级桥（`configs/hypothesis_registry.yaml`、`hypothesis_registry.py`、`routes_research_os.py`、`research_os.js`）**
+   - 预注册 10 条涵盖高盛 QIS / AQR / Man AHL / Bridgewater / Two Sigma / López de Prado / Crypto Desk 的结构性假说（强制经济学机理、对手盘、证伪红线与 `1 <= free_params <= 4`），诚实累加全局 `n_trials_audit`、支持 `record_audit_to_edfs_ledger()` 幂等记账至 EDFS 试验账本，并上线零信任服务端重算的 `POST /api/research/hypotheses/promote`（拒绝前端伪造 `SURVIVED`，仅真全绿过关才产出 `paper_only=True`, `required_paper_days=90` 影跑草案）。
+   - 前端紧凑升级机构流派徽标、`Maker-Mix` / `All-Weather` 标签、Multi-Pod 分散栏与正交双核蓝图卡片（总 JS `1,728,820 B < 1,750,000 B`，`0` 未定义 i18n 键）。
+4. **美股全天候模拟盘同源实装、OPRA 自动采集、域解耦与运维守护修复**
+   - **美股模拟盘新主力策略 `allweather_hrp_dual_mom`**（`strategy/registry.py`、`strategy_executors.py`、`risk/gate.py`）：100% 同源复用 `compute_live_allweather_hrp_target_weights()`（`llm_required=False`，免受残留 `yellow` 黄灯误截半，保留 `KILL_SWITCH`、保护性 `SELL` 与 90 天实盘门禁）。
+   - **嘉信 OPRA 期权曲面每日自动同步与历史回灌**（`options/schwab_chain.py`、`autopilot_orchestrator.py`）：新增 PIT 安全的 `backfill_options_snapshots_to_warehouse()`，注册 `tradfi_opra_options_sync` 美东盘中定时采集（3h 去重、无凭证优雅跳过、入库自动推 EDFS `DATA_INGESTED`）。
+   - **战场解耦与美股零佣金摩擦口径**（`ai_central_dispatcher.py`、`two_stage_sim.py`、`service.py`）：`both` 模式解耦为 `tradfi_50 × 1d` 与 `crypto_broad × 1h` 并按域过滤专享配方；快速回测新增市场自适应摩擦（美股 `0.5/0.2 bps` + 真实点差/冲击滑点）与严守止损/熔断优先权的因果 `min_hold_bars`。
+   - **守护进程防抢锁与自动化 Release 修复**（`ops/init_supervisor.py`、`ops/supervisor.py`、`.github/workflows/release.yml`）：`pquant up --all-markets` 下美股 `paper` 强制 `--venue schwab/ibkr` 根治与 `crypto_paper` 抢锁互杀；`probe_http()` 正确将本地管理员认证 `HTTP 401` 视为存活；发版工作流自动提取 `CHANGELOG.md` 写入 GitHub Release 正文。
+
+---
+
 ## [v0.32.0] — 2026-12-16 · `[Dual-Layer Alpha & Schwab OPRA GEX Bridge, Research OS P0/P1 Fixes & Full-Repo 28-Item Red-Team Hardening · 双层解耦盈利架构 × 嘉信 OPRA 期权链路 × 全仓 28 项红队清零]` · **Lumen OS 1.5**
 
 > [!NOTE]

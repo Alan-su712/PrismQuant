@@ -1,0 +1,443 @@
+# PrismQuant 多机构量化科研预注册经济学假说库 (Multi-Fund Pre-Registered Economic Hypothesis Registry)
+# 核心铁律：
+# 1. 先立经济学机制、对手盘与证伪标准（Kill Criteria），再动代码与数据检验，严禁事后看图编故事；
+# 2. 自由参数个数严格受限于 1 <= free_params <= 4，与 EDFS L0 静态门禁物理对齐；
+# 3. 样本或另类数据（如 OPRA 期权曲面 60 交易日）未达标时严格标记 DATA_BUILDING，绝不伪造回测；
+# 4. 多机构组合假说（institutional_portfolio）强制执行 80/20 盲测 + DSR + CSCV/PBO + 2x 滑点压力三重防过拟合门禁。
+
+version: "2.0"
+registry_name: "prismquant_multi_fund_institutional"
+policy_alignment: "configs/scheduler_policy.yaml"
+
+hypotheses:
+  - hypothesis_id: "H_GS01_CRYPTO_FUNDING_CROWDING"
+    title_cn: "加密永续慢周期资金费率拥挤反转与套息"
+    title_en: "Crypto Slow Funding Crowding Reversal & Carry"
+    institution_lineage: "Goldman Sachs QIS"
+    market_track: "crypto"
+    universe: "crypto_broad"
+    interval: "1h"
+    evaluation_mode: "cross_sectional"
+    load_limit: 6000
+    economic_mechanism: >-
+      永续合约在牛市与题材脉冲中由高杠杆多头持续支付高额正资金费率，24h-72h 慢周期累计费率极端正偏
+      对应拥挤度透支与多头爆仓脆弱性；做多低拥挤/负费率标的、回避或做空高正费率透支标的，同时获取
+      结构性套息顺风与拥挤出清收益。
+    counterparty: >-
+      追涨加杠杆并机械支付高额正资金费率的永续合约方向性散户与动量追高账户。
+    required_data:
+      - "rich_bars(market=crypto, interval=1h): o, h, l, c, v, qv, funding_rate"
+      - "min_symbols >= 6 (target crypto_broad 36 perpetuals)"
+      - "min_bars_per_symbol >= 160 (80/20 OOS + HAC Newey-West)"
+    formula_or_factor: "funding_carry_slow"
+    signal_direction: 1
+    expected_half_life_bars: 48
+    free_params: 2
+    forward_horizon: 16
+    min_symbols: 6
+    min_bars_per_symbol: 160
+    default_params:
+      funding_window_bars: 48
+      forward_horizon: 16
+    kill_criteria:
+      min_oos_rank_ic: 0.015
+      min_oos_t_stat: 1.65
+      min_oos_sharpe: 0.30
+      min_cta_net_return_pct: 0.0
+      rebalance_mode: "gp_dynamic"
+      rule_summary: >-
+        80/20 样本外盲测（GP 动态平滑调仓 + Newey-West HAC）若 OOS RankIC < 0.015、
+        HAC t-stat < 1.65、GP 净夏普 < 0.30 或 CTA 净收益 <= 0%，立即证伪淘汰。
+    status: "READY_FOR_AUDIT"
+
+  - hypothesis_id: "H_GS02_CRYPTO_OI_DELEVERAGE"
+    title_cn: "加密永续慢周期 OI 杠杆背离与去杠杆趋势"
+    title_en: "Crypto Slow OI De-Leveraging & Price Divergence"
+    institution_lineage: "Goldman Sachs QIS"
+    market_track: "crypto"
+    universe: "crypto_broad"
+    interval: "1h"
+    evaluation_mode: "cross_sectional"
+    load_limit: 6000
+    economic_mechanism: >-
+      在 24h-72h 维度，价格滞涨却伴随未平仓合约（OI）急剧扩张往往意味着隐性多空扛单堆积，
+      极易触发链式强平；相反，价格呈现稳健风险调节趋势且经历过 OI 去杠杆出清的标的筹码结构更轻，
+      后续趋势延续的夏普显著占优。
+    counterparty: >-
+      在价格滞涨/震荡区间逆势加杠杆扛单、最终在波动放大时被动强平的永续合约交易者。
+    required_data:
+      - "rich_bars(market=crypto, interval=1h): o, h, l, c, v, oi, oi_usd"
+      - "min_symbols >= 6 (target crypto_broad 36 perpetuals)"
+      - "min_bars_per_symbol >= 160 (80/20 OOS + HAC Newey-West)"
+    formula_or_factor: "oi_price_divergence_slow"
+    signal_direction: 1
+    expected_half_life_bars: 36
+    free_params: 3
+    forward_horizon: 16
+    min_symbols: 6
+    min_bars_per_symbol: 160
+    default_params:
+      oi_window_bars: 48
+      ret_window_bars: 24
+      forward_horizon: 16
+    kill_criteria:
+      min_oos_rank_ic: 0.015
+      min_oos_t_stat: 1.65
+      min_oos_sharpe: 0.30
+      min_cta_net_return_pct: 0.0
+      rebalance_mode: "gp_dynamic"
+      rule_summary: >-
+        80/20 样本外盲测（GP 动态平滑调仓 + Newey-West HAC）若 OOS RankIC < 0.015、
+        HAC t-stat < 1.65、GP 净夏普 < 0.30 或 CTA 净收益 <= 0%，立即证伪淘汰。
+    status: "READY_FOR_AUDIT"
+
+  - hypothesis_id: "H_GS03_TRADFI_VOL_MANAGED_MOM"
+    title_cn: "美股日频波动率管理特质残差动量"
+    title_en: "US Equities Daily Vol-Managed Residual Momentum"
+    institution_lineage: "Goldman Sachs QIS"
+    market_track: "tradfi"
+    universe: "tradfi_50"
+    interval: "1d"
+    evaluation_mode: "cross_sectional"
+    load_limit: 4000
+    economic_mechanism: >-
+      剥离大盘系统性 Beta 后的特质残差动量（Residual Momentum）叠加波动率目标管理，
+      在美股 50 股机构宽池日频维度既能捕捉基本面盈余漂移与机构慢速调仓惯性，
+      又能大幅削弱传统动量在市场反转期的崩盘尾部风险。
+    counterparty: >-
+      受基准跟踪误差约束而分批缓慢建仓的传统公募机构，以及受处置效应驱动过早止盈、过晚止损的散户。
+    required_data:
+      - "rich_bars(market=tradfi, interval=1d): o, h, l, c, v (adjusted for splits)"
+      - "min_symbols >= 8 (target tradfi_50 institutional universe)"
+      - "min_bars_per_symbol >= 160 (80/20 OOS + HAC Newey-West)"
+    formula_or_factor: "residual_momentum"
+    signal_direction: 1
+    expected_half_life_bars: 20
+    free_params: 3
+    forward_horizon: 5
+    min_symbols: 8
+    min_bars_per_symbol: 160
+    default_params:
+      lookback_days: 20
+      vol_window_days: 14
+      forward_horizon: 5
+    kill_criteria:
+      min_oos_rank_ic: 0.015
+      min_oos_t_stat: 1.65
+      min_oos_sharpe: 0.30
+      min_cta_net_return_pct: 0.0
+      rebalance_mode: "gp_dynamic"
+      rule_summary: >-
+        80/20 样本外盲测（GP 动态平滑调仓 + 美股 0 佣金/真实点差滑点 + Newey-West HAC）
+        若 OOS RankIC < 0.015、HAC t-stat < 1.65、GP 净夏普 < 0.30 或 CTA 净收益 <= 0%，立即证伪淘汰。
+    status: "READY_FOR_AUDIT"
+
+  - hypothesis_id: "H_GS04_TRADFI_OPRA_SKEW_DEFENSE"
+    title_cn: "美股 OPRA 期权偏度与做市商 GEX 尾部防御"
+    title_en: "US Equities OPRA Vol Skew & Dealer GEX Tail Defense"
+    institution_lineage: "Goldman Sachs QIS"
+    market_track: "tradfi"
+    universe: "tradfi_50"
+    interval: "1d"
+    evaluation_mode: "cross_sectional"
+    load_limit: 4000
+    economic_mechanism: >-
+      当 OPRA 实时期权链呈现 25-Delta 左偏陡峭、IV 30d/90d 期限结构倒挂且做市商净 Gamma（GEX）
+      跌入负值加速区时，做市商为维持 Delta 中性被迫顺势追卖，显著放大美股下行尾部波动；
+      利用该结构性脆弱窗口执行防御降仓与风险预算收缩，可改善净值卡玛比与最大回撤。
+    counterparty: >-
+      被迫执行顺周期动态 Delta 对冲的期权做市商与恐慌期机械买入保护性看跌期权的机构组合。
+    required_data:
+      - "options_surface_snapshots(OPRA): iv_30d, iv_90d, term_ratio_30_90, skew_25d, total_net_gex_m, left_tail_prob"
+      - "opra_consecutive_trading_days >= 60 (mandatory before L3 formal significance testing)"
+      - "rich_bars(market=tradfi, interval=1d): o, h, l, c, v"
+    formula_or_factor: "opra_skew_gex_defense"
+    signal_direction: -1
+    expected_half_life_bars: 10
+    free_params: 3
+    forward_horizon: 5
+    min_opra_days: 60
+    min_symbols: 8
+    min_bars_per_symbol: 120
+    default_params:
+      skew_z_threshold: 1.5
+      gex_negative_floor_m: 0.0
+      defense_scale: 0.35
+    kill_criteria:
+      min_opra_days: 60
+      min_oos_sharpe: 0.40
+      min_dd_reduction_pct: 15.0
+      rule_summary: >-
+        必须沉淀 >= 60 交易日连续 OPRA 期权曲面快照后方可进入 L3 正式显著性检验；
+        未满 60 天严格标为 DATA_BUILDING 拒绝强行回测。达标后若样本外防御夏普 < 0.40 或
+        最大回撤缩减 < 15%，直接证伪淘汰。
+    status: "DATA_BUILDING"
+    notes_cn: "需 >= 60 交易日连续 OPRA 曲面快照后方可进入 L3 正式显著性检验。"
+    notes_en: "Requires >= 60 consecutive trading days of OPRA surface snapshots before entering L3 formal significance testing."
+
+  - hypothesis_id: "H_GS05_PRED_DERIBIT_MISPRICING"
+    title_cn: "预测市场 Deribit 期权隐含概率与 CLOB 盘口错价"
+    title_en: "Prediction Market Deribit Implied Prob vs CLOB Mid Mispricing"
+    institution_lineage: "Goldman Sachs QIS"
+    market_track: "prediction"
+    universe: "polymarket_route_a"
+    interval: "1h"
+    evaluation_mode: "cross_sectional"
+    economic_mechanism: >-
+      Deribit 加密期权曲面聚合了机构做市商的实时风险中性概率定价，而 Polymarket CLOB 事件合约
+      受零售情绪与跨平台流动性割裂影响存在显著报价滞后；将 Deribit 隐含概率作为外部概率锚，
+      叠加组合套利腿一致性和在线 Brier 校准门禁，捕获概率收敛的结构性净价差。
+    counterparty: >-
+      Polymarket CLOB 盘口中忽略衍生品隐含概率结构的情绪化事件押注者与更新缓慢的被动挂单者。
+    required_data:
+      - "deribit_surface_scan: risk_neutral_implied_prob"
+      - "polymarket_clob_l2: mid_price, bid_ask_spread, depth_usd"
+      - "online_brier_calibration_gate (settled_samples >= 30, brier <= 0.20)"
+      - "combinatorial_arb_leg_validator (sum_probs <= 1.0 - fee_buffer)"
+    formula_or_factor: "deribit_implied_vs_clob_mid"
+    signal_direction: 1
+    expected_half_life_bars: 12
+    free_params: 2
+    forward_horizon: 8
+    min_symbols: 1
+    min_bars_per_symbol: 1
+    default_params:
+      min_prob_edge_bps: 150
+      max_spread_bps: 120
+    kill_criteria:
+      require_online_brier_gate: true
+      max_brier_score: 0.20
+      require_combinatorial_arb_leg_check: true
+      min_net_edge_bps: 80.0
+      rule_summary: >-
+        强依赖在线 Brier 校准门禁（Brier <= 0.20）与组合套利腿一致性校验；
+        离线研究仓不具备完整 CLOB 成交回放时严格标为 DATA_BUILDING，达标后若实盘/纸盘扣费净边际 < 80 bps 即证伪。
+    status: "DATA_BUILDING"
+    notes_cn: "依赖在线 Brier 校准门禁与组合套利腿校验，严禁在无在线校准样本时伪造历史回测。"
+    notes_en: "Depends on online Brier calibration gate and combinatorial arb leg verification."
+
+  - hypothesis_id: "H_MS01_AQR_MAN_HRP_VOL_TREND"
+    title_cn: "多私募跨速波动率趋势与 HRP 层次风险平价"
+    title_en: "Multi-Speed Vol-Managed Trend & HRP Risk Parity"
+    institution_lineage: "AQR / Man AHL / Bridgewater / López de Prado"
+    market_track: "tradfi"
+    universe: "tradfi_50"
+    interval: "1d"
+    evaluation_mode: "institutional_portfolio"
+    strategy_preset: "aqr_man_hrp_vol_trend"
+    economic_mechanism: >-
+      融合 AQR 跨周期时间序列动量（20/60/120/252 日）、Man AHL 钟形防过热趋势响应、
+      Bridgewater / Moreira-Muir 波动率目标管理与 López de Prado 零逆矩阵 HRP 层次风险平价；
+      趋势为负时严格归零退守现金绝不裸空大盘龙头，在捕获机构慢速配置漂移的同时大幅压缩尾部相关性集中度风险。
+    counterparty: >-
+      因行为偏差反应滞后、受基准权重束缚而未能及时缩减高波动风险敞口的传统市值加权配置者与追高抛低散户。
+    required_data:
+      - "rich_bars(market=tradfi, interval=1d): o, h, l, c, v (PIT-aligned, zero pre-listing bfill)"
+      - "min_symbols >= 8 (target tradfi_50 institutional universe)"
+      - "min_bars_per_symbol >= 160 (80/20 OOS + DSR + CSCV/PBO + 2x friction stress)"
+    formula_or_factor: "aqr_man_hrp_vol_trend"
+    signal_direction: 1
+    expected_half_life_bars: 60
+    free_params: 3
+    forward_horizon: 5
+    min_symbols: 8
+    min_bars_per_symbol: 160
+    load_limit: 4000
+    default_params:
+      rebalance_bars: 5
+      vol_target_ann: 0.12
+      hrp_window_bars: 60
+    kill_criteria:
+      min_oos_sharpe: 0.40
+      min_dsr_prob: 0.50
+      max_pbo: 0.35
+      require_stress_2x_positive: true
+      max_oos_dd_pct: 25.0
+      rule_summary: >-
+        80/20 样本外盲测 + DSR 缩水夏普 + CSCV/PBO 回测过拟合概率 + 2x 滑点压力三重防过拟合大考：
+        要求 OOS 夏普 >= 0.40、DSR 置信度 >= 50%、PBO <= 35%、2x 滑点 OOS 净收益 > 0%、
+        OOS 最大回撤 <= 25% 且零破产；任意一项不达标立即证伪淘汰。
+    status: "READY_FOR_AUDIT"
+
+  - hypothesis_id: "H_MS02_TWOSIGMA_ORTHO_MULTI_ALPHA"
+    title_cn: "Two Sigma 逐期因果正交多因子与 HRP 组合"
+    title_en: "Two Sigma Causal Orthogonal Multi-Alpha & HRP Portfolio"
+    institution_lineage: "Two Sigma / WorldQuant / López de Prado"
+    market_track: "tradfi"
+    universe: "tradfi_50"
+    interval: "1d"
+    evaluation_mode: "institutional_portfolio"
+    strategy_preset: "twosigma_ortho_multi_alpha"
+    economic_mechanism: >-
+      将波动率调节中期动量、低波防御与短期过度反应反转三类低频截面信号按逐期 Gram-Schmidt
+      严格因果截面正交化（零跨时信息借用），彻底消除因子共线性与隐性风格重复下注；再通过
+      HRP 层次风险平价底座与 GP-2013 平滑调仓控制换手摩擦，获取多源正交风险溢价。
+    counterparty: >-
+      在单一风格因子拥挤交易、忽略因子共线性叠加与换手侵蚀的传统单因子主题策略与情绪追涨资金。
+    required_data:
+      - "rich_bars(market=tradfi, interval=1d): o, h, l, c, v (PIT-aligned, zero pre-listing bfill)"
+      - "min_symbols >= 8 (target tradfi_50 institutional universe)"
+      - "min_bars_per_symbol >= 160 (80/20 OOS + Causal Gram-Schmidt + DSR + CSCV/PBO + 2x stress)"
+    formula_or_factor: "twosigma_ortho_multi_alpha"
+    signal_direction: 1
+    expected_half_life_bars: 20
+    free_params: 3
+    forward_horizon: 5
+    min_symbols: 8
+    min_bars_per_symbol: 160
+    load_limit: 4000
+    default_params:
+      rebalance_bars: 5
+      vol_target_ann: 0.12
+      ortho_factors: 3
+    kill_criteria:
+      min_oos_sharpe: 0.40
+      min_dsr_prob: 0.50
+      max_pbo: 0.35
+      require_stress_2x_positive: true
+      max_oos_dd_pct: 25.0
+      rule_summary: >-
+        80/20 样本外盲测 + 逐期因果正交化 + DSR + CSCV/PBO + 2x 滑点压力三重防过拟合大考：
+        要求 OOS 夏普 >= 0.40、DSR 置信度 >= 50%、PBO <= 35%、2x 滑点 OOS 净收益 > 0%、
+        OOS 最大回撤 <= 25% 且零破产；任意一项不达标立即证伪淘汰。
+    status: "READY_FOR_AUDIT"
+
+  - hypothesis_id: "H_MS03_LP_META_CRYPTO_CARRY_TREND"
+    title_cn: "López de Prado 因果元标签加密套息趋势组合"
+    title_en: "López de Prado Causal Meta-Labeling Crypto Carry & Trend"
+    institution_lineage: "López de Prado / Crypto Desk"
+    market_track: "crypto"
+    universe: "crypto_broad"
+    interval: "1h"
+    evaluation_mode: "institutional_portfolio"
+    strategy_preset: "lopez_meta_crypto_carry_trend"
+    economic_mechanism: >-
+      一阶组合融合加密永续慢周期资金费率拥挤反转（Carry）与多速时间序列趋势（24/72/168h），
+      二阶采用严格 Purged + Embargo 因果 Meta-Labeling 元模型（特征标准化与拟合均严格限定历史窗口），
+      在不篡改一阶方向的前提下，于高相关震荡逆风期主动压缩下注尺寸并结合 HRP 与 GP-2013 降换手，
+      计入真实方向敏感资金费率与 VIP0 Taker 滑点。
+    counterparty: >-
+      在永续合约极端正费率与剧烈震荡期无差别满杠杆追涨杀跌、持续支付资金费率与双向止损磨损的散户杠杆盘。
+    required_data:
+      - "rich_bars(market=crypto, interval=1h): o, h, l, c, v, funding_rate, oi_usd"
+      - "min_symbols >= 6 (target crypto_broad 36 perpetuals)"
+      - "min_bars_per_symbol >= 160 (80/20 OOS + Purged Meta-Labeling + DSR + CSCV/PBO + 2x stress)"
+    formula_or_factor: "lopez_meta_crypto_carry_trend"
+    signal_direction: 1
+    expected_half_life_bars: 48
+    free_params: 4
+    forward_horizon: 16
+    min_symbols: 6
+    min_bars_per_symbol: 160
+    load_limit: 6000
+    default_params:
+      rebalance_bars: 6
+      vol_target_ann: 0.18
+      embargo_bars: 6
+      min_bet_size: 0.15
+    kill_criteria:
+      min_oos_sharpe: 0.40
+      min_dsr_prob: 0.50
+      max_pbo: 0.35
+      require_stress_2x_positive: true
+      max_oos_dd_pct: 30.0
+      rule_summary: >-
+        80/20 样本外盲测 + Purged/Embargo 因果元标签 + DSR + CSCV/PBO + 2x 滑点压力三重防过拟合大考：
+        要求 OOS 夏普 >= 0.40、DSR 置信度 >= 50%、PBO <= 35%、2x 滑点 OOS 净收益 > 0%、
+        OOS 最大回撤 <= 30% 且零破产；任意一项不达标立即证伪淘汰。
+    status: "READY_FOR_AUDIT"
+
+  - hypothesis_id: "H_MS04_CRYPTO_4H_SETTLEMENT_CARRY_META"
+    title_cn: "加密永续 4H 结算周期套息趋势与因果元标签（Maker 混合）"
+    title_en: "Crypto 4h Settlement-Cycle Carry & Trend Meta (Maker-Mixed)"
+    institution_lineage: "López de Prado / Wintermute / Crypto Desk"
+    market_track: "crypto"
+    universe: "crypto_broad"
+    interval: "4h"
+    evaluation_mode: "institutional_portfolio"
+    strategy_preset: "lopez_meta_crypto_carry_trend"
+    economic_mechanism: >-
+      加密永续合约每 8h 结算一次资金费率，采用 4h 采样叠加 rebalance_bars=4（16h = 2× 永续资金费率结算周期）
+      使调仓节律与真实资金费率结算周期严格对齐，过滤 1h 盘口微观噪声并显著压低换手磨损；
+      一阶融合慢周期资金费率拥挤反转（Carry）与多速趋势，二阶采用 Purged + Embargo 因果 Meta-Labeling
+      于逆风高相关期压缩下注尺寸，结合 HRP 层次风险平价与限价优先混合执行（Maker-Mixed）获取稳健净收益。
+    counterparty: >-
+      在永续合约 8h 资金费率结算前后情绪化追涨加杠杆、高频市价单吃单支付高额 Taker 费率与正资金费率的杠杆散户。
+    required_data:
+      - "rich_bars(market=crypto, interval=4h): o, h, l, c, v, funding_rate, oi_usd"
+      - "min_symbols >= 12 (target crypto_broad perpetuals)"
+      - "min_bars_per_symbol >= 300 (80/20 OOS + Purged Meta-Labeling + DSR + CSCV/PBO + 2x Maker-Mixed stress)"
+    formula_or_factor: "lopez_meta_crypto_carry_trend"
+    signal_direction: 1
+    expected_half_life_bars: 12
+    free_params: 4
+    forward_horizon: 4
+    min_symbols: 12
+    min_bars_per_symbol: 300
+    load_limit: 4500
+    rebalance_bars: 4
+    vol_target_ann: 0.12
+    execution_fee_mode: "maker_mixed"
+    default_params:
+      rebalance_bars: 4
+      vol_target_ann: 0.12
+      embargo_bars: 4
+      min_bet_size: 0.15
+    kill_criteria:
+      min_oos_sharpe: 0.40
+      min_dsr_prob: 0.50
+      max_pbo: 0.35
+      require_stress_2x_positive: true
+      max_oos_dd_pct: 25.0
+      rule_summary: >-
+        80/20 样本外盲测 + 4h 结算周期对齐 + Purged/Embargo 因果元标签 + DSR + CSCV/PBO +
+        Maker-Mixed 2x 滑点压力（6.10 bps）三重防过拟合大考：要求 OOS 夏普 >= 0.40、DSR 置信度 >= 50%、
+        PBO <= 35%、2x 滑点 OOS 净收益 > 0%、OOS 最大回撤 <= 25% 且零破产；任意一项不达标立即证伪淘汰。
+    status: "READY_FOR_AUDIT"
+
+  - hypothesis_id: "H_MS05_BRIDGEWATER_ALLWEATHER_DUAL_MOM"
+    title_cn: "桥水全天候避风港与 Antonacci 双动量 HRP 组合"
+    title_en: "Bridgewater All-Weather Safe-Haven & Antonacci Dual Momentum HRP"
+    institution_lineage: "Bridgewater / Antonacci / AQR / López de Prado"
+    market_track: "tradfi"
+    universe: "tradfi_50"
+    interval: "1d"
+    evaluation_mode: "institutional_portfolio"
+    strategy_preset: "bridgewater_antonacci_allweather"
+    economic_mechanism: >-
+      融合 Bridgewater 全天候多资产风险平衡、Antonacci 绝对/相对双动量避风港泊车、AQR 跨速波动率目标管理与
+      López de Prado 零逆矩阵 HRP 层次风险平价；双周频（10 交易日）机构 ETF 再平衡下，风险资产趋势为正时按
+      HRP 分配纯多头风险预算（总杠杆 <= 1.0），风险资产转弱或高波动降仓时将闲置预算严格因果泊入正绝对动量的
+      避风港资产（SHY/IEF/TLT/GLD）或短期美债 SHY，在熊市与滞胀周期获取防御票息并严控回撤。
+    counterparty: >-
+      受静态 60/40 固定比例或纯股票基准束缚、在宏观紧缩与危机期无法动态降仓切换避风港的传统配置者与追涨杀跌散户。
+    required_data:
+      - "rich_bars(market=tradfi, interval=1d): o, h, l, c, v (PIT-aligned, incl. safe-haven ETFs SHY/IEF/TLT/GLD)"
+      - "min_symbols >= 8 (target tradfi_50 institutional universe)"
+      - "min_bars_per_symbol >= 250 (80/20 OOS + DSR + CSCV/PBO + 2x friction stress)"
+    formula_or_factor: "bridgewater_antonacci_allweather"
+    signal_direction: 1
+    expected_half_life_bars: 20
+    free_params: 3
+    forward_horizon: 5
+    min_symbols: 8
+    min_bars_per_symbol: 250
+    load_limit: 4000
+    rebalance_bars: 10
+    vol_target_ann: 0.10
+    execution_fee_mode: "taker"
+    default_params:
+      rebalance_bars: 10
+      vol_target_ann: 0.10
+      hrp_window_bars: 60
+    kill_criteria:
+      min_oos_sharpe: 0.40
+      min_dsr_prob: 0.50
+      max_pbo: 0.35
+      require_stress_2x_positive: true
+      max_oos_dd_pct: 15.0
+      rule_summary: >-
+        80/20 样本外盲测 + 双周频避风港安全泊车 + DSR + CSCV/PBO + 2x 滑点压力三重防过拟合大考：
+        要求 OOS 夏普 >= 0.40、DSR 置信度 >= 50%、PBO <= 35%、2x 滑点 OOS 净收益 > 0%、
+        OOS 最大回撤 <= 15% 且零破产；任意一项不达标立即证伪淘汰。
+    status: "READY_FOR_AUDIT"

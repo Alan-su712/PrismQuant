@@ -1,7 +1,7 @@
 # Maintainers
 
 **Originally adopted:** PrismQuant `0.11.0` (2026-12-06)
-**Current for:** PrismQuant `v0.32.0` (`Lumen OS 1.5`, PyPI `prismquant-os`, 2026-12-16)
+**Current for:** PrismQuant `v0.33.0` (`Lumen OS 1.5`, PyPI `prismquant-os`, 2026-12-16)
 **Last reviewed:** 2026-12-16
 **Scope:** This file is the source of truth for who maintains PrismQuant, what each role owns, and how maintainer status is granted, renewed, or retired. Governance rules live in [`GOVERNANCE.md`](GOVERNANCE.md).
 
@@ -15,7 +15,7 @@ PrismQuant is an independent, self-funded open-source project. Maintainer status
 | --- | --- | --- | --- |
 | Alan | [@Alan-su712](https://github.com/Alan-su712) | Lead maintainer (interim BDFL) | Release signing and verification, security response, core architecture, `research_os`, `prism_core` |
 
-At `0.11.0` and currently at `v0.32.0` (2026-12-16), this is a single-maintainer project. That is a real bus-factor risk, and it is stated here rather than hidden: growing the roster is an explicit project goal (see [`GOVERNANCE.md`](GOVERNANCE.md) §2), not a claim of institutional backing. No company, foundation, or sponsor currently governs the project.
+At `0.11.0` and currently at `v0.33.0` (2026-12-16), this is a single-maintainer project. That is a real bus-factor risk, and it is stated here rather than hidden: growing the roster is an explicit project goal (see [`GOVERNANCE.md`](GOVERNANCE.md) §2), not a claim of institutional backing. No company, foundation, or sponsor currently governs the project.
 
 There are no emeritus maintainers yet.
 
@@ -23,8 +23,8 @@ There are no emeritus maintainers yet.
 
 - **Lead maintainer** — Final decision-maker during the BDFL phase (see `GOVERNANCE.md` §2). Owns repository administration, the offline release-signing key ceremony, security coordination, and maintenance of the governance files. May delegate any duty in writing (issue, PR, or this file) but remains accountable for it.
 - **Maintainer** — Reviews and merges pull requests, triages issues, mentors contributors, enforces the Code of Conduct, keeps documentation and the claims ledger honest, and participates in release sign-off. All maintainers are expected to be able to run the release checklist.
-- **Release manager** — Named per release. Runs the release checklist, builds and signs `prismquant-os` artifacts, verifies them from a clean machine, publishes, and writes release notes. From `0.11.0` through `v0.32.0`, this is the lead maintainer; once a council exists, the role rotates by release or quarter.
-- **Security responder** — Owns private vulnerability reports, coordinates fixes and disclosure, and maintains the supported-version table in [`SECURITY.md`](SECURITY.md). From `0.11.0` through `v0.32.0`, this is the lead maintainer. The responder may pull in any maintainer with relevant expertise under a private need-to-know arrangement.
+- **Release manager** — Named per release. Runs the release checklist, builds and signs `prismquant-os` artifacts, verifies them from a clean machine, publishes, and writes release notes. From `0.11.0` through `v0.33.0`, this is the lead maintainer; once a council exists, the role rotates by release or quarter.
+- **Security responder** — Owns private vulnerability reports, coordinates fixes and disclosure, and maintains the supported-version table in [`SECURITY.md`](SECURITY.md). From `0.11.0` through `v0.33.0`, this is the lead maintainer. The responder may pull in any maintainer with relevant expertise under a private need-to-know arrangement.
 - **Area reviewer** — A trusted, non-maintainer contributor who regularly reviews a specific area. Area reviewers are credited in release notes but do not gain merge rights, release-key access, or a vote unless they become maintainers through §3.
 
 ---
@@ -44,7 +44,7 @@ All times are best-effort community targets. They are **not** a commercial servi
 ### What every maintainer is expected to do
 
 1. **Review for correctness and truthfulness.** A pull request that changes a public number, performance claim, or compatibility statement must update [`docs/CLAIMS.md`](docs/CLAIMS.md) or explain why no update is needed.
-2. **Keep CI green on `master`.** Do not merge with known failing required checks (including the `v0.32.0` **942**-test offline baseline across `142` test files and `scripts/check_module_contracts.py` at `216` modules / `0` violations); revert first, diagnose second.
+2. **Keep CI green on `master`.** Do not merge with known failing required checks (including the `v0.33.0` **942**-test offline baseline across `142` test files and `scripts/check_module_contracts.py` at `216` modules / `0` violations); revert first, diagnose second.
 3. **Triage, don't just close.** Label, reproduce, and either accept, request information, or decline with a reason.
 4. **Enforce the Code of Conduct.** Maintainers are community leaders under the Contributor Covenant.
 5. **Protect user safety.** Security and live-trading guardrails are fail-closed by default; a convenience change must never silently weaken a risk gate.

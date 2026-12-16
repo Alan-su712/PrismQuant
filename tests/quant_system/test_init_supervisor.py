@@ -134,12 +134,21 @@ def test_build_default_specs_flags():
     assert specs["paper"].argv[-1].endswith("paper")
 
 
-def test_build_default_specs_all_markets():
-    specs = {spec.name: spec for spec in svc.build_default_specs(port=8770, all_markets=True)}
+def test_build_default_specs_all_markets(tmp_path):
+    (tmp_path / "user_config.json").write_text('{"venue": "binance"}', encoding="utf-8")
+    specs = {spec.name: spec for spec in svc.build_default_specs(port=8770, all_markets=True, app_dir=tmp_path)}
     assert set(specs) == {"dashboard", "paper", "crypto_paper"}
     assert specs["paper"].restartable is True
     assert specs["crypto_paper"].restartable is True
     assert "crypto-paper" in specs["crypto_paper"].argv
+    # 主渠道为加密所时，--all-markets 的美股模拟盘必须强制 --venue schwab，避免与 crypto_paper 抢锁互杀
+    assert "--venue" in specs["paper"].argv
+    v_idx = specs["paper"].argv.index("--venue")
+    assert specs["paper"].argv[v_idx + 1] == "schwab"
+
+    (tmp_path / "user_config.json").write_text('{"venue": "ibkr"}', encoding="utf-8")
+    specs_ibkr = {spec.name: spec for spec in svc.build_default_specs(port=8770, all_markets=True, app_dir=tmp_path)}
+    assert specs_ibkr["paper"].argv[specs_ibkr["paper"].argv.index("--venue") + 1] == "ibkr"
 
 
 def test_healthy_and_restart_persists_count_and_started_at(tmp_path):

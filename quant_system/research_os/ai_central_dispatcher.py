@@ -19,7 +19,7 @@ import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
 from quant_system.io_utils import atomic_write_json, safe_read_json
 from quant_system.paths import RUNTIME
@@ -79,10 +79,12 @@ STAGE_SPECS: tuple[tuple[str, str], ...] = (
     ("llm_audit", "7. 红队审讯×24h托管"),
 )
 
-# 基础 4 套 + 受控配方寻优小网格（含时空近期度门控与不公平精英因子动态注入变体；严守 80% 样本内选参 → 20% 硬锁 OOS）
+# 基础 4 套 + 受控配方寻优小网格（含高盛 QIS 慢变量专域配方、时空近期度门控与不公平精英因子动态注入变体；严守 80% 样本内选参 → 20% 硬锁 OOS）
 _CTA_RECIPES: tuple[dict[str, Any], ...] = (
     {"id": "gp2013_dynamic_cta", "label_cn": "Gârleanu-Pedersen 动态降换手 CTA", "label_en": "GP-2013 Dynamic Rebal CTA", "w_csmom": 0.35, "w_tsmom": 0.35, "w_orderflow": 0.20, "w_oi_fr": 0.10, "w_carry": 0.15, "top_k": 3, "rebalance_bars": 6, "no_trade_band": 0.0, "mtf_trend_filter": True, "recency_gate": False, "use_elite_factors": False, "rebalance_mode": "gp_dynamic", "trend_response_mode": "tanh"},
     {"id": "gp2013_man_ahl_cta", "label_cn": "GP-2013 × Man AHL 钟形防过热 CTA", "label_en": "GP-2013 × Man AHL Bell CTA", "w_csmom": 0.35, "w_tsmom": 0.35, "w_orderflow": 0.20, "w_oi_fr": 0.10, "w_carry": 0.15, "top_k": 3, "rebalance_bars": 6, "no_trade_band": 0.0, "mtf_trend_filter": True, "recency_gate": False, "use_elite_factors": False, "rebalance_mode": "gp_dynamic", "trend_response_mode": "man_ahl_bell"},
+    {"id": "crypto_slow_carry_gp", "label_cn": "高盛QIS·加密慢变量Carry×GP动态", "label_en": "GS QIS Crypto Slow Carry × GP", "allowed_markets": ("crypto",), "w_csmom": 0.15, "w_tsmom": 0.15, "w_orderflow": 0.05, "w_oi_fr": 0.25, "w_carry": 0.40, "top_k": 4, "rebalance_bars": 16, "no_trade_band": 0.06, "mtf_trend_filter": True, "recency_gate": False, "use_elite_factors": False, "rebalance_mode": "gp_dynamic", "trend_response_mode": "man_ahl_bell"},
+    {"id": "tradfi_slow_vol_managed_gp", "label_cn": "高盛QIS·美股慢变量波控动量×GP", "label_en": "GS QIS TradFi Slow Vol-Managed × GP", "allowed_markets": ("tradfi",), "w_csmom": 0.45, "w_tsmom": 0.45, "w_orderflow": 0.05, "w_oi_fr": 0.0, "w_carry": 0.0, "top_k": 5, "rebalance_bars": 5, "no_trade_band": 0.08, "mtf_trend_filter": True, "recency_gate": False, "use_elite_factors": False, "rebalance_mode": "gp_dynamic", "trend_response_mode": "man_ahl_bell"},
     {"id": "balanced", "label_cn": "均衡全维配方", "label_en": "Balanced Multi-Factor", "w_csmom": 0.35, "w_tsmom": 0.35, "w_orderflow": 0.20, "w_oi_fr": 0.10, "w_carry": 0.15, "top_k": 3, "rebalance_bars": 6, "no_trade_band": 0.0, "mtf_trend_filter": False, "recency_gate": False, "use_elite_factors": False},
     {"id": "momentum_lead", "label_cn": "截面×时序动量主导", "label_en": "CS × TSMOM Momentum Lead", "w_csmom": 0.45, "w_tsmom": 0.40, "w_orderflow": 0.10, "w_oi_fr": 0.05, "w_carry": 0.12, "top_k": 3, "rebalance_bars": 6, "no_trade_band": 0.0, "mtf_trend_filter": False, "recency_gate": False, "use_elite_factors": False},
     {"id": "orderflow_micro", "label_cn": "微观订单流主导", "label_en": "Micro Orderflow Lead", "w_csmom": 0.20, "w_tsmom": 0.25, "w_orderflow": 0.40, "w_oi_fr": 0.15, "w_carry": 0.15, "top_k": 3, "rebalance_bars": 6, "no_trade_band": 0.0, "mtf_trend_filter": False, "recency_gate": False, "use_elite_factors": False},
@@ -92,6 +94,20 @@ _CTA_RECIPES: tuple[dict[str, Any], ...] = (
     {"id": "recency_elite_v1", "label_cn": "不公平精英因子×近期度门控", "label_en": "Asymmetric Elite × Recency Gate", "w_csmom": 0.35, "w_tsmom": 0.35, "w_orderflow": 0.20, "w_oi_fr": 0.10, "w_carry": 0.15, "top_k": 3, "rebalance_bars": 10, "no_trade_band": 0.04, "mtf_trend_filter": True, "recency_gate": True, "use_elite_factors": True},
     {"id": "recency_defensive_v2", "label_cn": "近期度防退潮×深度缓冲", "label_en": "Recency Anti-Fade × Deep Buffer", "w_csmom": 0.30, "w_tsmom": 0.35, "w_orderflow": 0.20, "w_oi_fr": 0.15, "w_carry": 0.18, "top_k": 4, "rebalance_bars": 14, "no_trade_band": 0.07, "mtf_trend_filter": True, "recency_gate": True, "use_elite_factors": True},
 )
+
+
+def _recipe_allowed_for_market(rcp: Mapping[str, Any], db_market: str) -> bool:
+    """按配方元数据 allowed_markets 过滤市场域（未标注则默认双域通用，避免浪费 DSR 试验预算）。"""
+    allowed = rcp.get("allowed_markets")
+    if not allowed:
+        return True
+    norm_db = "tradfi" if str(db_market or "").strip().lower().startswith("tradfi") else "crypto"
+    allowed_set = {
+        ("tradfi" if str(m).strip().lower().startswith("tradfi") else "crypto")
+        for m in allowed
+        if str(m).strip()
+    }
+    return (not allowed_set) or (norm_db in allowed_set)
 
 
 def _recipe_fingerprint(rcp: dict[str, Any], market: str, interval: str) -> str:
@@ -177,6 +193,10 @@ class ResearchCentralDispatcher:
             "auto_enabled": False,
             "market_mode": "tradfi",  # tradfi | crypto | both | tradfi_50 | crypto_broad
             "interval": "1h",
+            "tradfi_market_pool": "tradfi_50",  # tradfi | tradfi_50
+            "tradfi_interval": "1d",  # 5m | 15m | 1h | 4h | 1d
+            "crypto_market_pool": "crypto_broad",  # crypto | crypto_broad
+            "crypto_interval": "1h",  # 5m | 15m | 1h | 4h | 1d
             "limit": 4500,
             "cycle_minutes": 60,
             "auto_sync_if_stale": True,
@@ -207,6 +227,18 @@ class ResearchCentralDispatcher:
             if "interval" in patch:
                 iv = str(patch["interval"] or "1h").strip().lower()
                 cfg["interval"] = iv if iv in {"5m", "15m", "1h", "4h", "1d"} else "1h"
+            if "tradfi_market_pool" in patch:
+                tp = str(patch["tradfi_market_pool"] or "tradfi_50").strip().lower()
+                cfg["tradfi_market_pool"] = tp if tp in {"tradfi", "tradfi_50"} else "tradfi_50"
+            if "tradfi_interval" in patch:
+                tiv = str(patch["tradfi_interval"] or "1d").strip().lower()
+                cfg["tradfi_interval"] = tiv if tiv in {"5m", "15m", "1h", "4h", "1d"} else "1d"
+            if "crypto_market_pool" in patch:
+                cp = str(patch["crypto_market_pool"] or "crypto_broad").strip().lower()
+                cfg["crypto_market_pool"] = cp if cp in {"crypto", "crypto_broad"} else "crypto_broad"
+            if "crypto_interval" in patch:
+                civ = str(patch["crypto_interval"] or "1h").strip().lower()
+                cfg["crypto_interval"] = civ if civ in {"5m", "15m", "1h", "4h", "1d"} else "1h"
             if "limit" in patch:
                 try:
                     cfg["limit"] = max(500, min(5000, int(patch["limit"])))
@@ -321,6 +353,55 @@ class ResearchCentralDispatcher:
     # ------------------------------------------------------------------
     # 异步触发 & 同步执行 7 阶段全自动闭环
     # ------------------------------------------------------------------
+    def _resolve_domain_profile(
+        self,
+        *,
+        market_mode: str,
+        interval_override: str | None,
+        trigger: str,
+    ) -> tuple[str, str, str]:
+        """解析本轮域级战场与周期（both 模式偶数代走美股宽池×日频，奇数代走加密宽池×小时频）。
+
+        返回: (primary_market, db_market, resolved_interval)
+        """
+        valid_ivs = {"5m", "15m", "1h", "4h", "1d"}
+        explicit_iv = str(interval_override).strip().lower() if interval_override else ""
+        has_explicit_iv = explicit_iv in valid_ivs
+        with self._lock:
+            gen_cursor = int(self._evolution.get("generation", 0))
+            cfg = dict(self._config)
+
+        if market_mode == "both":
+            if gen_cursor % 2 == 1:
+                cp = str(cfg.get("crypto_market_pool") or "crypto_broad").strip().lower()
+                primary_market = cp if cp in {"crypto", "crypto_broad"} else "crypto_broad"
+                civ = str(cfg.get("crypto_interval") or "1h").strip().lower()
+                domain_iv = civ if civ in valid_ivs else "1h"
+            else:
+                tp = str(cfg.get("tradfi_market_pool") or "tradfi_50").strip().lower()
+                primary_market = tp if tp in {"tradfi", "tradfi_50"} else "tradfi_50"
+                tiv = str(cfg.get("tradfi_interval") or "1d").strip().lower()
+                domain_iv = tiv if tiv in valid_ivs else "1d"
+            resolved_iv = (
+                explicit_iv
+                if (has_explicit_iv and str(trigger) != "scheduled_autopilot")
+                else domain_iv
+            )
+        else:
+            if market_mode == "crypto_broad":
+                primary_market = "crypto_broad"
+            elif market_mode == "crypto":
+                primary_market = "crypto"
+            elif market_mode == "tradfi_50":
+                primary_market = "tradfi_50"
+            else:
+                primary_market = "tradfi"
+            cfg_iv = str(cfg.get("interval") or "1h").strip().lower()
+            resolved_iv = explicit_iv if has_explicit_iv else (cfg_iv if cfg_iv in valid_ivs else "1h")
+
+        db_market = "crypto" if primary_market in {"crypto", "crypto_broad"} else "tradfi"
+        return primary_market, db_market, resolved_iv
+
     def run_now_async(
         self,
         *,
@@ -339,11 +420,17 @@ class ResearchCentralDispatcher:
                     "status": self.get_status(),
                 }
             run_id = f"ros-auto-{uuid.uuid4().hex[:8]}"
+            mkt_mode = market or str(self._config.get("market_mode", "tradfi"))
+            _pm, _dbm, resolved_iv = self._resolve_domain_profile(
+                market_mode=mkt_mode,
+                interval_override=interval,
+                trigger=trigger,
+            )
             self._running = True
             self._active_run = self._init_run_skeleton(
                 run_id=run_id,
-                market=market or str(self._config.get("market_mode", "tradfi")),
-                interval=interval or str(self._config.get("interval", "15m")),
+                market=mkt_mode,
+                interval=resolved_iv,
                 trigger=trigger,
             )
 
@@ -351,8 +438,8 @@ class ResearchCentralDispatcher:
             try:
                 self._execute_cycle_internal(
                     run_id=run_id,
-                    market_mode=market or str(self._config.get("market_mode", "tradfi")),
-                    interval=interval or str(self._config.get("interval", "15m")),
+                    market_mode=mkt_mode,
+                    interval=interval,
                     force_sync=force_sync,
                     use_llm=bool(self._config.get("use_llm", True)) if use_llm is None else bool(use_llm),
                     trigger=trigger,
@@ -380,14 +467,18 @@ class ResearchCentralDispatcher:
                 return {"ok": False, "error": "LLM大模型中央调度台正在执行中，请稍候完成当前轮次"}
             run_id = f"ros-auto-{uuid.uuid4().hex[:8]}"
             mkt_mode = market or str(self._config.get("market_mode", "tradfi"))
-            iv = interval or str(self._config.get("interval", "15m"))
+            _pm, _dbm, resolved_iv = self._resolve_domain_profile(
+                market_mode=mkt_mode,
+                interval_override=interval,
+                trigger=trigger,
+            )
             self._running = True
-            self._active_run = self._init_run_skeleton(run_id=run_id, market=mkt_mode, interval=iv, trigger=trigger)
+            self._active_run = self._init_run_skeleton(run_id=run_id, market=mkt_mode, interval=resolved_iv, trigger=trigger)
         try:
             return self._execute_cycle_internal(
                 run_id=run_id,
                 market_mode=mkt_mode,
-                interval=iv,
+                interval=interval,
                 force_sync=force_sync,
                 use_llm=bool(self._config.get("use_llm", True)) if use_llm is None else bool(use_llm),
                 trigger=trigger,
@@ -493,9 +584,19 @@ class ResearchCentralDispatcher:
                 )
                 synced_flag = bool(sync_res.get("ok"))
                 if market_mode == "both":
+                    opp_pool = (
+                        str(self._config.get("crypto_market_pool") or "crypto_broad")
+                        if db_market == "tradfi"
+                        else str(self._config.get("tradfi_market_pool") or "tradfi_50")
+                    )
+                    opp_iv = (
+                        str(self._config.get("crypto_interval") or "1h")
+                        if db_market == "tradfi"
+                        else str(self._config.get("tradfi_interval") or "1d")
+                    )
                     run_warehouse_sync_service(
-                        market="crypto",
-                        interval=interval,
+                        market=opp_pool,
+                        interval=opp_iv,
                         target_bars=max(3000, limit),
                         include_derivatives=True,
                         warehouse_path=self.warehouse_path,
@@ -504,16 +605,46 @@ class ResearchCentralDispatcher:
                 synced_flag = False
                 self._record_stage_warning(stage_warnings, "warehouse_sync", exc)
 
-        panel, panel_meta = resolve_universe_panel(
-            market=primary_market,
-            interval=interval,
-            limit=limit,
-            warehouse_path=self.warehouse_path,
-        )
+        effective_primary_market = primary_market
+        pool_fallback = False
+        if primary_market in {"tradfi_50", "crypto_broad"}:
+            broad_panel, broad_meta = resolve_universe_panel(
+                market=primary_market,
+                interval=interval,
+                limit=limit,
+                warehouse_path=self.warehouse_path,
+                allow_synthetic_fallback=False,
+            )
+            # 区分 both 自动解耦路由（按宽池门槛 20/16 不足即回退核心池）与显式指定宽池（仓内 >=4 有效标的即保留显式池标识）
+            fallback_threshold = min_needed if market_mode == "both" else 4
+            if len(broad_panel) >= fallback_threshold:
+                panel, panel_meta = broad_panel, broad_meta
+            else:
+                fallback_market = "tradfi" if primary_market == "tradfi_50" else "crypto"
+                effective_primary_market = fallback_market
+                pool_fallback = True
+                self._record_stage_warning(
+                    stage_warnings,
+                    "warehouse_pool_fallback",
+                    f"{primary_market} ({interval}) 仓内可用标的仅 {len(broad_panel)} 只（低于最低门槛 {fallback_threshold} 只），已安全回退至 {fallback_market} 核心池",
+                )
+                panel, panel_meta = resolve_universe_panel(
+                    market=effective_primary_market,
+                    interval=interval,
+                    limit=limit,
+                    warehouse_path=self.warehouse_path,
+                )
+        else:
+            panel, panel_meta = resolve_universe_panel(
+                market=effective_primary_market,
+                interval=interval,
+                limit=limit,
+                warehouse_path=self.warehouse_path,
+            )
         data_snapshot_id = self._build_panel_snapshot_id(db_market, interval, panel)
         rich_info = panel_meta.get("richness") or {}
         anchor_bars, anchor_meta = resolve_research_candles(
-            market=primary_market,
+            market=effective_primary_market,
             symbol=anchor_sym,
             interval=interval,
             limit=limit,
@@ -530,6 +661,8 @@ class ResearchCentralDispatcher:
         )
         return {
             "synced_flag": synced_flag,
+            "effective_primary_market": effective_primary_market,
+            "pool_fallback": pool_fallback,
             "panel": panel,
             "panel_meta": panel_meta,
             "data_snapshot_id": data_snapshot_id,
@@ -546,7 +679,7 @@ class ResearchCentralDispatcher:
         *,
         run_id: str,
         market_mode: str,
-        interval: str,
+        interval: str | None,
         force_sync: bool,
         use_llm: bool,
         trigger: str,
@@ -557,20 +690,14 @@ class ResearchCentralDispatcher:
         auto_sync = bool(self._config.get("auto_sync_if_stale", True))
         auto_propose = bool(self._config.get("auto_propose_if_pass", True))
 
-        # 若选择 both，按进化代数在 tradfi 与 crypto 间交替作为主市场深度进化；支持 tradfi_50 (50股) 与 crypto_broad (36币) 机构宽池
-        with self._lock:
-            _gen_cursor = int(self._evolution.get("generation", 0))
-        if market_mode == "crypto_broad":
-            primary_market = "crypto_broad"
-        elif market_mode == "crypto":
-            primary_market = "crypto"
-        elif market_mode == "tradfi_50":
-            primary_market = "tradfi_50"
-        elif market_mode == "both":
-            primary_market = "crypto" if (_gen_cursor % 2 == 1) else "tradfi"
-        else:
-            primary_market = "tradfi"
-        db_market = "crypto" if primary_market in {"crypto", "crypto_broad"} else "tradfi"
+        # 若选择 both，按进化代数在美股域（默认 tradfi_50×1d）与加密域（默认 crypto_broad×1h）解耦交替深度进化
+        requested_primary_market, db_market, resolved_interval = self._resolve_domain_profile(
+            market_mode=market_mode,
+            interval_override=interval,
+            trigger=trigger,
+        )
+        interval = resolved_interval
+        primary_market = requested_primary_market
         anchor_sym = "BTCUSDT" if db_market == "crypto" else "SPY"
 
         # --------------------------------------------------------------
@@ -587,6 +714,15 @@ class ResearchCentralDispatcher:
             auto_sync=auto_sync,
             stage_warnings=stage_warnings,
         )
+        primary_market = str(s1.get("effective_primary_market") or primary_market)
+        pool_fallback = bool(s1.get("pool_fallback", False))
+        resolved_domain_profile = {
+            "primary_market": primary_market,
+            "db_market": db_market,
+            "interval": interval,
+            "requested_market": requested_primary_market,
+            "pool_fallback": pool_fallback,
+        }
         synced_flag = s1["synced_flag"]
         panel = s1["panel"]
         panel_meta = s1["panel_meta"]
@@ -907,18 +1043,22 @@ class ResearchCentralDispatcher:
             cur_champ = self._evolution.get("champions", {}).get(evo_key)
             base_trials = int(self._evolution.get("cumulative_trials") or 0)
 
-        # 生成本轮受控候选池：基础配方 + 换手死区/MTF 进化变体（自动跳过近期失败指纹，但始终保留至少 3 个基线）
+        # 生成本轮受控候选池：按 db_market 过滤 allowed_markets（避免浪费 DSR 试验预算），自动跳过近期失败指纹并保留至少 2 个基线
         candidates: list[dict[str, Any]] = []
         skipped_failed = 0
-        for idx_r, rcp in enumerate(_CTA_RECIPES):
+        for rcp in _CTA_RECIPES:
+            if not _recipe_allowed_for_market(rcp, db_market):
+                continue
             fp_key = _recipe_fingerprint(rcp, primary_market, interval)
-            if idx_r >= 2 and fp_key in failed_set:
+            if len(candidates) >= 2 and fp_key in failed_set:
                 skipped_failed += 1
                 continue
             candidates.append(dict(rcp))
         if cur_champ and isinstance(cur_champ.get("recipe"), dict):
             champ_rcp = dict(cur_champ["recipe"])
-            if not any(c.get("id") == champ_rcp.get("id") for c in candidates):
+            if _recipe_allowed_for_market(champ_rcp, db_market) and not any(
+                c.get("id") == champ_rcp.get("id") for c in candidates
+            ):
                 candidates.insert(0, champ_rcp)
 
         # 闭环 ②：将上一轮 Stage 7 LLM 审稿官提出的受控实验单自动投入本轮 Stage 6 公平验毒赛马
@@ -933,7 +1073,12 @@ class ResearchCentralDispatcher:
             and not extra_llm_blueprints
         )
         llm_dir_tested: dict[str, Any] | None = None
-        if (not same_snapshot_autopilot) and isinstance(pending_llm_exp, dict) and pending_llm_exp.get("id"):
+        if (
+            (not same_snapshot_autopilot)
+            and isinstance(pending_llm_exp, dict)
+            and pending_llm_exp.get("id")
+            and _recipe_allowed_for_market(pending_llm_exp, db_market)
+        ):
             llm_cand = dict(pending_llm_exp)
             if not any(c.get("id") == llm_cand.get("id") for c in candidates):
                 candidates.insert(0, llm_cand)
@@ -1321,6 +1466,7 @@ class ResearchCentralDispatcher:
             "market": primary_market,
             "market_mode": market_mode,
             "interval": interval,
+            "resolved_domain_profile": resolved_domain_profile,
             "anchor_symbol": anchor_sym,
             "data_snapshot_id": data_snapshot_id,
             "started_utc": self._active_run["started_utc"] if self._active_run else finished_iso,

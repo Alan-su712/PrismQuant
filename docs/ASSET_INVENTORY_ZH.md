@@ -1,9 +1,9 @@
-# PrismQuant v0.32.0 — 资产与模块盘点
+# PrismQuant v0.33.0 — 资产与模块盘点
 
 > [<- 返回首页](../README_ZH_CN.md) | [English](ASSET_INVENTORY.md) · **简体中文**  
 > 关联文档：[快速开始指南](QUICK_START_ZH.md) · [新手量化知识科普手册](QUANT_BEGINNER_GUIDE.md) · [AI Agent 与 MCP 接入指南](AGENT_INTEGRATION_ZH.md) · [数据说明与 PIT 边界](DATA_SPECIFICATION_ZH.md) · [系统架构](../ARCHITECTURE_ZH.md) · [声明与证据账本](CLAIMS_ZH.md)
 
-本文档系统盘点 **PrismQuant v0.32.0** 随仓库交付的后端模块、前端资产、命令行子命令、交易渠道客户端、安全底座与质量验收资产。所有数量、路径、命令与边界均直接核验自真实源码与只读审计脚本。
+本文档系统盘点 **PrismQuant v0.33.0** 随仓库交付的后端模块、前端资产、命令行子命令、交易渠道客户端、安全底座与质量验收资产。所有数量、路径、命令与边界均直接核验自真实源码与只读审计脚本。
 
 ---
 
@@ -11,20 +11,20 @@
 
 | 维度 | 真实核验值 | 核验来源 |
 | --- | --- | --- |
-| **当前版本** | `0.32.0`（`Lumen OS 1.5`，2026-12-16） | [`pyproject.toml`](../pyproject.toml) / `pquant --version` |
+| **当前版本** | `0.33.0`（`Lumen OS 1.5`，2026-12-16） | [`pyproject.toml`](../pyproject.toml) / `pquant --version` |
 | **PyPI 包名** | `prismquant-os` | [`pyproject.toml`](../pyproject.toml) |
 | **CLI 入口命令** | `pquant`、`prismquant`（入口 `quant_system.__main__:main`） | [`pyproject.toml`](../pyproject.toml) |
 | **运行环境要求** | Python `>= 3.11`（CI 覆盖 Ubuntu & Windows × Python 3.11 / 3.12） | [`pyproject.toml`](../pyproject.toml) |
 | **开源协议** | **Apache License 2.0** | [`LICENSE`](../LICENSE) |
-| **后端 Python 模块** | `quant_system/` 下 **25** 个子包 + **15** 个根模块（**216** 个受控模块，**727** 条模块级依赖边，**0** 违规） | `python scripts/check_module_contracts.py` |
-| **前端 JS 与页面资产** | **9** 个零构建有序加载 JS（总计 `1,714,905 B`，约 `1.63 MiB`，`30,702` 行）+ `index.html`（`376 KB` / `4,757` 行）+ `styles.css`（`499 KB` / `20,677` 行）+ **5** 个外语语言包（**8** 语种，**1,124** 个 DOM i18n 键，**0** 未定义） | `python scripts/frontend_audit.py` |
+| **后端 Python 模块** | `quant_system/` 下 **25** 个子包 + **15** 个根模块（**220** 个受控模块，**743** 条模块级依赖边，**0** 违规） | `python scripts/check_module_contracts.py` |
+| **前端 JS 与页面资产** | **9** 个零构建有序加载 JS（总计 `1,728,820 B`，约 `1.63 MiB`，`30,702` 行）+ `index.html`（`376 KB` / `4,757` 行）+ `styles.css`（`499 KB` / `20,677` 行）+ **5** 个外语语言包（**8** 语种，**1,124** 个 DOM i18n 键，**0** 未定义） | `python scripts/frontend_audit.py` |
 | **CLI 子命令** | **42** 条顶层子命令（按 6 大功能域分组，含 **13** 客户端 MCP 一键导出 `pquant agent init`） | `quant_system/__main__.py` |
 | **券商/交易所客户端** | `venues/` 下 **11** 家美股/加密客户端 + `venues/perps/`（7 家永续适配器）+ **Polymarket CLOB Route A**（`prediction/`，17 模块） | `quant_system/venues/factory.py`, `quant_system/runtime_config.py` |
-| **自动化回归测试** | **1,028** 项离线自动化测试（分布于 **149** 个测试文件；仓库全量 `371` 个 Python 文件，共 `169,101` 行） | `pytest tests --collect-only -q` |
+| **自动化回归测试** | **1,099** 项离线自动化测试（分布于 **161** 个测试文件；仓库全量 `371` 个 Python 文件，共 `169,101` 行） | `pytest tests --collect-only -q` |
 
 ---
 
-## 2. 后端资产：25 个 Python 子包 + 15 个根模块（216 个受控模块）
+## 2. 后端资产：25 个 Python 子包 + 15 个根模块（220 个受控模块）
 
 PrismQuant 通过 [`scripts/check_module_contracts.py`](../scripts/check_module_contracts.py) 在 CI 中强制执行 6 层单向模块依赖契约（详见 [`docs/MODULE_CONTRACTS.md`](MODULE_CONTRACTS.md)）：
 
@@ -67,7 +67,7 @@ PrismQuant 通过 [`scripts/check_module_contracts.py`](../scripts/check_module_
 | `trading_terminal` | 2 | L4 · 交易终端 | `service.py` — 经 `LiveBroker` 统一共享 `live_ledger.json` 的独立交易终端下单服务、Schwab 23H 扩展时段实时报价合并、会话级一键极速实盘下单（`fast_order: true` 审计 + 4 层硬门禁）与渠道隔离 |
 | `venues` | 22 | L1 · 交易通道 | `base.py`, `factory.py`, `crypto_protocol.py`, `schwab_venue.py`, `ibkr_client.py`, `alpaca_client.py`, `tradier_client.py`, `binance_client.py`, `bybit_client.py`, `okx_client.py`, `perps/{base,binance_perp,bybit_perp,okx_perp,alt_perps,registry}.py` — 统一券商/交易所工厂与 7 家永续适配器（`KILL_SWITCH` 撤开仓保 `reduceOnly`、OKX `ct_val` 换算） |
 | `(root)` | 15 | 根包模块 | `__init__.py`, `__main__.py`, `paths.py`, `runtime_config.py`, `secrets_store.py`, `settings_service.py` 等位于 `quant_system/` 顶层的共享运行时与配置模块 |
-| **合计** | **216** | **25 子包 + 15 根模块** | 经 `scripts/check_module_contracts.py` 实测通过（`216 modules · 727 module-level edges · 0 violations`） |
+| **合计** | **216** | **25 子包 + 15 根模块** | 经 `scripts/check_module_contracts.py` 实测通过（`216 modules · 743 module-level edges · 0 violations`） |
 
 ### 协同顶层目录与内置科普手册资产
 
@@ -100,7 +100,7 @@ Web 监控看板（`quant_system/dashboard/`）采用**零 npm 构建、零外�
 | 7 | `settings_extras.js` | 107 KB（`109,388 B`） | 2,265 | 13 客户端 Agent Hub、自定义 `.py` 6 关 AST 策略工作台与源码查看器、56 项开发者参数中心、交易所延迟测速、GitHub 更新与设置即时搜索 |
 | 8 | `app_panels.js` | 450 KB（`461,162 B`） | 8,335 | 核心业务面板（总览、设置抽屉、5 套主力策略 + 自定义插件指南、内置新手量化科普手册、美股/加密模拟盘、预测市场三支柱、16 项全自动调度中心） |
 | 9 | `onboarding.js` | 51 KB（`52,582 B`） | 1,128 | 60fps 纯 Canvas 3D 光学三棱镜登录门户、首次启动 5 步交互式引导向导、TOTP 在线重置与恢复出厂设置 |
-| **合计** | **9 个模块化 JS** | **1,714,905 B（约 1.64 MiB）** | **30,702** | `frontend_audit.py` 实测：**1,124** 个 DOM i18n 键、**0** 未定义 |
+| **合计** | **9 个模块化 JS** | **1,728,820 B（约 1.65 MiB）** | **30,702** | `frontend_audit.py` 实测：**1,124** 个 DOM i18n 键、**0** 未定义 |
 
 ### 8 语种资源包、认证路由与现代 Web 传输能力
 
@@ -226,4 +226,4 @@ Web 监控看板（`quant_system/dashboard/`）采用**零 npm 构建、零外�
 | **EDFS 进程级气隙与 OS 级隔离沙箱** | `quant_system/research_os/edfs/models.py`, `edfs/sandbox.py` | 不可清除的进程级 `permanent_ctx` 气隙围栏（阻断子线程绕过 `_audit_hook` / `_guarded_duckdb_connect`）+ Windows **AppContainer + Job Object**（`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`）与 POSIX **隔离进程组**（`start_new_session` / `os.killpg`）严格零 `pickle` JSON IPC 沙箱，经 **69** 项 EDFS 专项测试验证。 |
 | **子进程插件沙箱（M2）与自定义 `.py` 6 关 AST** | `quant_system/harness/plugin_sandbox.py`, `sandbox_worker.py`, `strategy/custom_loader.py` | 外部插件运行于独立子进程，采用行分隔 JSON IPC 与 `plugin.json` 权限上界（`KNOWN_PLUGIN_PERMISSIONS`），挂载 `sys.addaudithook` 并支持超时强杀；自定义 `.py` 策略导入前强制通过 6 关静态 AST 安检。`.prismquant/plugins/` 下用户插件默认绝不自动执行（需 `PRISMQUANT_TRUST_USER_PLUGINS=1`）。详见 [`docs/SANDBOX.md`](SANDBOX.md) 与 [`docs/PLUGIN_SECURITY.md`](PLUGIN_SECURITY.md)。 |
 | **Ed25519 发布签名清单** | `quant_system/security/release_manifest.py`, `release_keys.json` | 纯 Python 实现 RFC 8032 Ed25519 验签 + 规范化 JSON + 产物 SHA-256 校验（`pquant verify-release`）；内置受信任公钥锚，无锚时默认 Fail-Closed 拒绝；私钥离线保存。详见 [`docs/RELEASE_SIGNING.md`](RELEASE_SIGNING.md)。 |
-| **自动化测试与 CI 质量门禁** | `tests/`（`142` 个测试文件，`942` 项测试）、`scripts/` | 离线隔离 Pytest 回归测试套件（**942** 项测试 / **142** 个测试文件；仓库全量 **371** 个 Python 文件 / **169,101** 行）；配合 `ruff`、`check_module_contracts.py`（**216** 模块、**727** 条边、**0** 违规）、`frontend_audit.py`（**9** 个 JS、**1,124** 键、**0** 未定义）、`pquant release-audit` 与 `examples/quickstart_demo.py`。 |
+| **自动化测试与 CI 质量门禁** | `tests/`（`142` 个测试文件，`942` 项测试）、`scripts/` | 离线隔离 Pytest 回归测试套件（**942** 项测试 / **142** 个测试文件；仓库全量 **371** 个 Python 文件 / **169,101** 行）；配合 `ruff`、`check_module_contracts.py`（**216** 模块、**743** 条边、**0** 违规）、`frontend_audit.py`（**9** 个 JS、**1,124** 键、**0** 未定义）、`pquant release-audit` 与 `examples/quickstart_demo.py`。 |

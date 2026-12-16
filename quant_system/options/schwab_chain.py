@@ -7,8 +7,9 @@
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import asdict, dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +22,7 @@ from quant_system.paths import RUNTIME
 
 OPTIONS_SNAPSHOT_DIR = RUNTIME / "options_snapshots"
 DEFAULT_OPTION_WATCHLIST: tuple[str, ...] = ("SPY", "QQQ", "IWM", "NVDA", "AAPL", "MSFT", "GOOGL", "AVGO", "MU")
+_SNAPSHOT_DATE_DIR_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
 @dataclass(frozen=True)
@@ -479,3 +481,129 @@ def collect_live_option_snapshots(
             pass
 
     return summaries
+
+
+def backfill_options_snapshots_to_warehouse(
+    snapshot_dir: Path = OPTIONS_SNAPSHOT_DIR,
+    warehouse_db_path: Path | None = None,
+    force_recompute: bool = False,
+) -> dict[str, Any]:
+    """幂等离线扫描历史 OPRA .parquet 快照并补全 summary.json 与 DuckDB options_surface_snapshots。
+
+    严格 PIT 守卫：仅处理匹配 ``^\\d{4}-\\d{2}-\\d{2}$`` 的合法日历目录，且拒绝写入大于当前 UTC 日期的未来目录。
+    """
+    root = Path(snapshot_dir)
+    if not root.is_dir():
+        return {
+            "ok": True,
+            "days_scanned": 0,
+            "days_backfilled": 0,
+            "rows_upserted": 0,
+            "latest_date": None,
+            "future_days_rejected": 0,
+        }
+
+    from quant_system.research_os.data_warehouse import (
+        DEFAULT_WAREHOUSE_PATH,
+        upsert_options_surface_snapshot,
+    )
+
+    db_target = warehouse_db_path if warehouse_db_path is not None else DEFAULT_WAREHOUSE_PATH
+    today_utc: date = datetime.now(timezone.utc).date()
+
+    day_dirs: list[tuple[str, Path]] = []
+    future_days_rejected = 0
+    for child in sorted(root.iterdir(), key=lambda p: p.name):
+        if not child.is_dir():
+            continue
+        day_str = child.name
+        if not _SNAPSHOT_DATE_DIR_RE.match(day_str):
+            continue
+        try:
+            dir_date = datetime.strptime(day_str, "%Y-%m-%d").date()
+        except ValueError:
+            continue
+        if dir_date > today_utc:
+            future_days_rejected += 1
+            continue
+        day_dirs.append((day_str, child))
+
+    days_scanned = len(day_dirs)
+    days_backfilled = 0
+    rows_upserted = 0
+    latest_date: str | None = None
+
+    for day_str, day_dir in day_dirs:
+        summary_path = day_dir / "summary.json"
+        raw_existing = safe_read_json(summary_path, default={})
+        summary_map: dict[str, dict[str, Any]] = (
+            {
+                str(k).strip().upper(): dict(v)
+                for k, v in raw_existing.items()
+                if str(k).strip() and isinstance(v, dict)
+            }
+            if isinstance(raw_existing, dict)
+            else {}
+        )
+        summary_dirty = False
+
+        for pq_path in sorted(day_dir.glob("*.parquet"), key=lambda p: p.name):
+            sym = pq_path.stem.strip().upper()
+            if not sym:
+                continue
+            if (not force_recompute) and (sym in summary_map) and not summary_map[sym].get("error"):
+                continue
+            try:
+                df = pd.read_parquet(pq_path)
+            except Exception:  # noqa: BLE001
+                continue
+            if df is None or df.empty:
+                continue
+            surf = summarize_surface(df)
+            gex_tail = compute_chain_gex_and_tail(df)
+            cands = scan_put_credit_spreads(df, max_collateral_usd=1000.0)
+            rec: dict[str, Any] = {
+                **asdict(surf),
+                **gex_tail,
+                "symbol": sym,
+                "captured_utc": surf.captured_utc or f"{day_str}T20:00:00+00:00",
+                "as_of_date": day_str,
+                "data_source": "schwab_opra_parquet_backfill",
+                "top_spread": asdict(cands[0]) if cands else None,
+            }
+            summary_map[sym] = rec
+            summary_dirty = True
+
+        if summary_dirty and summary_map:
+            atomic_write_json(summary_path, summary_map)
+
+        day_rows: list[dict[str, Any]] = []
+        for sym, rec in sorted(summary_map.items()):
+            if not isinstance(rec, dict) or rec.get("error"):
+                continue
+            if str(rec.get("data_source") or "") == "unavailable":
+                continue
+            row = dict(rec)
+            row["symbol"] = str(row.get("symbol") or sym).strip().upper()
+            row["as_of_date"] = day_str
+            if not row.get("captured_utc"):
+                row["captured_utc"] = f"{day_str}T20:00:00+00:00"
+            day_rows.append(row)
+
+        if not day_rows:
+            continue
+
+        n_up = int(upsert_options_surface_snapshot(day_rows, as_of_date=day_str, db_path=db_target))
+        if n_up > 0:
+            rows_upserted += n_up
+            days_backfilled += 1
+            latest_date = day_str
+
+    return {
+        "ok": True,
+        "days_scanned": days_scanned,
+        "days_backfilled": days_backfilled,
+        "rows_upserted": rows_upserted,
+        "latest_date": latest_date,
+        "future_days_rejected": future_days_rejected,
+    }
