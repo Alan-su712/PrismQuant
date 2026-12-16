@@ -48,6 +48,18 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# 纯数学无 LLM 策略集合：不依赖 LLM 新闻情绪门控，也不受残留 yellow 黄灯误截半
+_PURE_MATH_NO_LLM_STRATEGIES: frozenset[str] = frozenset({
+    "pure_math_cta",
+    "allweather_hrp_dual_mom",
+})
+# 防御安全港（defensive_symbol，如 SHY）允许全仓泊车的策略集合
+_DEFENSIVE_FULL_CAP_STRATEGIES: frozenset[str] = frozenset({
+    "etf_dual_momentum",
+    "pure_math_cta",
+    "allweather_hrp_dual_mom",
+})
+
 
 def fallback_calm_bull_multiplier(
     regime,
@@ -568,7 +580,7 @@ def execute_alpha_swing_intents(
             light = llm_lights.get(sym, "missing")
             q = quotes[sym]
             micro_c = micro_map.get(sym)
-            llm_active = bool(s.llm_required) and s.strategy_mode != "pure_math_cta"
+            llm_active = bool(s.llm_required) and s.strategy_mode not in _PURE_MATH_NO_LLM_STRATEGIES
             size_mult = 0.5 if (llm_active and light == "yellow") else 1.0
             if use_margin_bp:
                 margin_eq = max(equity, s.capital_usd)
@@ -954,13 +966,13 @@ def execute_swing_intents(
     def blocked(sym: str) -> bool:
         if sym in stopped_out:
             return True
-        if not s.llm_required or s.strategy_mode == "pure_math_cta":
+        if not s.llm_required or s.strategy_mode in _PURE_MATH_NO_LLM_STRATEGIES:
             return False
         return (not llm_fresh) or (llm_lights.get(sym, "missing") not in {"green", "yellow"})
 
     base_eq = equity if equity > 0 else s.capital_usd
     rem_cash = max(0.0, float(cash))
-    llm_active = bool(s.llm_required) and s.strategy_mode != "pure_math_cta"
+    llm_active = bool(s.llm_required) and s.strategy_mode not in _PURE_MATH_NO_LLM_STRATEGIES
 
     settled = True
     for sym, weight in sorted(target.items(), key=lambda kv: (-kv[1], kv[0])):
@@ -985,7 +997,7 @@ def execute_swing_intents(
 
         light = llm_lights.get(sym, "missing")
         full_cap = (
-            s.strategy_mode in {"etf_dual_momentum", "pure_math_cta"}
+            s.strategy_mode in _DEFENSIVE_FULL_CAP_STRATEGIES
             and sym == s.defensive_symbol
         )
         pos_cap = (
@@ -1446,7 +1458,7 @@ def execute_intraday_pulse_intents(
                 continue
             # 严格对齐 gate.py 单仓上限与黄灯半仓规则，留 1.5% 缓冲覆盖限价偏移确保 100% 放行成交
             pos_cap = equity * float(s.max_position_pct)
-            if light == "yellow" and s.llm_required and s.strategy_mode != "pure_math_cta":
+            if light == "yellow" and s.llm_required and s.strategy_mode not in _PURE_MATH_NO_LLM_STRATEGIES:
                 pos_cap *= 0.5
             desired = min(
                 float(s.max_order_notional_usd),

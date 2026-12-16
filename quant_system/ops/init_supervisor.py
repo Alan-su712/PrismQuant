@@ -444,6 +444,21 @@ def stop_from_state(app_dir: str | Path | None = None, *, force: bool = False) -
     return {"alive": alive, "stopped": stopped, "services": services}
 
 
+def _resolve_all_markets_us_venue(app_dir: Path | None = None) -> str:
+    """`--all-markets` 模式下为美股模拟盘选定传统美股券商，避免主渠道为加密所时与 `crypto_paper` 抢同一把锁。"""
+    cfg_path = (Path(app_dir) if app_dir is not None else default_app_dir()) / "user_config.json"
+    if cfg_path.is_file():
+        try:
+            raw = json.loads(cfg_path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                v = str(raw.get("venue") or "").strip().lower()
+                if v in {"schwab", "ibkr"}:
+                    return v
+        except (OSError, json.JSONDecodeError):
+            pass
+    return "schwab"
+
+
 def build_default_specs(
     *,
     port: int = 8770,
@@ -453,6 +468,7 @@ def build_default_specs(
     capital: float | None = None,
     open_browser: bool = False,
     python: str | None = None,
+    app_dir: Path | None = None,
 ) -> list[ServiceSpec]:
     """`pquant up` 的默认角色集合（看板 + 模拟盘；all_markets=True 时同时守护美股与 7×24 加密模拟盘）。"""
     exe = python or sys.executable
@@ -460,6 +476,8 @@ def build_default_specs(
     if open_browser:
         dash_argv.append("--open")
     us_paper_argv = [exe, "-m", "prismquant", "paper"]
+    if all_markets:
+        us_paper_argv.extend(["--venue", _resolve_all_markets_us_venue(app_dir)])
     if strategy:
         us_paper_argv.extend(["--strategy", str(strategy)])
     if capital is not None:

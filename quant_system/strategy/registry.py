@@ -48,6 +48,12 @@ BROAD_QUANT_50_UNIVERSE: tuple[str, ...] = (
     "WMT", "COST", "PG", "KO", "XOM", "CVX",
 )
 
+# 全天候双动量避风港 HRP 股票池：50 只美股核心龙头 + 四大避风港 ETF（SHY/IEF/TLT/GLD）
+ALLWEATHER_SAFE_HAVEN_SYMBOLS: tuple[str, ...] = ("SHY", "IEF", "TLT", "GLD")
+ALLWEATHER_HRP_UNIVERSE: tuple[str, ...] = tuple(
+    dict.fromkeys((*BROAD_QUANT_50_UNIVERSE, *ALLWEATHER_SAFE_HAVEN_SYMBOLS))
+)
+
 DEFAULT_UNIVERSE: tuple[str, ...] = (
     "SPY", "QQQ", "IWM", "DIA", "AAPL", "MSFT", "NVDA", "AMZN", "META", "GOOGL",
 )
@@ -73,6 +79,9 @@ class StrategySpec:
     is_custom: bool = False
     source_file: str = ""
     summary: str = ""
+    label_en: str = ""
+    llm_required: bool = True
+    rebalance_mode: str = "monthly"
 
 
 def _baa_target(bars: dict, _held: list[str]) -> dict[str, float]:
@@ -307,6 +316,160 @@ def _pure_math_cta_target(bars: dict, held: list[str]) -> dict[str, float]:
         return {"SHY": 1.0}
 
 
+def _bars_to_ohlcv_panel(
+    bars: dict,
+    *,
+    max_bars: int = 120,
+    exclude_symbols: set[str] | None = None,
+) -> dict[str, list[dict[str, float | int]]]:
+    """将 dict 或 Bar 对象行情序列规范化为风控叠加层兼容的 OHLCV dict 面板。"""
+    excluded = {s.upper() for s in (exclude_symbols or set())}
+    panel: dict[str, list[dict[str, float | int]]] = {}
+    for raw_sym, seq in (bars or {}).items():
+        sym = str(raw_sym).strip().upper()
+        if not sym or sym in excluded or not seq:
+            continue
+        rows: list[dict[str, float | int]] = []
+        for idx, b in enumerate(seq[-max_bars:]):
+            if isinstance(b, dict):
+                raw_t = b.get("t") if "t" in b else (b.get("ts") if "ts" in b else b.get("time"))
+                try:
+                    t_val = int(float(raw_t)) if raw_t is not None else (idx + 1) * 86400
+                except (TypeError, ValueError):
+                    t_val = (idx + 1) * 86400
+                o = float(b.get("o") or b.get("open") or 0.0)
+                h = float(b.get("h") or b.get("high") or o)
+                l = float(b.get("l") or b.get("low") or o)
+                c = float(b.get("c") or b.get("close") or o)
+                v = float(b.get("v") or b.get("volume") or 0.0)
+            else:
+                ts_obj = getattr(b, "timestamp", None)
+                t_val = int(ts_obj.timestamp()) if hasattr(ts_obj, "timestamp") else (idx + 1) * 86400
+                o = float(getattr(b, "open", 0.0) or 0.0)
+                h = float(getattr(b, "high", o) or o)
+                l = float(getattr(b, "low", o) or o)
+                c = float(getattr(b, "close", o) or o)
+                v = float(getattr(b, "volume", 0.0) or 0.0)
+            if math.isfinite(c) and c > 0.0:
+                o_val = o if (math.isfinite(o) and o > 0.0) else c
+                h_val = max(h, c) if math.isfinite(h) else c
+                l_val = min(l, c) if (math.isfinite(l) and l > 0.0) else c
+                v_val = max(0.0, v) if math.isfinite(v) else 0.0
+                rows.append({"t": t_val, "o": o_val, "h": h_val, "l": l_val, "c": c, "v": v_val})
+        if rows:
+            panel[sym] = rows
+    return panel
+
+
+def _allweather_hrp_dual_mom_target(bars: dict, held: list[str]) -> dict[str, float]:
+    """美股全天候双动量避风港 HRP：同源直连研究台 bridgewater_antonacci_allweather 实时权重引擎。
+
+    降杠保真红线：
+    - 若上游已返回低总敞口防御权重（0 < sum(raw) <= 1.0），绝不强行归一拉满 100%；
+    - 经由 `apply_tradfi_lab_risk_overlay` 叠加 RMT / 流形 / GEX-8K 纯数学风控保护；
+    - 数据不足返回空权重时优雅降级泊入 `{"SHY": 1.0}`（若 `SHY` 不在输入行情池中则返回 `{}`）。
+    """
+    del held
+    non_empty = {
+        str(sym).strip().upper(): seq
+        for sym, seq in (bars or {}).items()
+        if str(sym).strip() and seq
+    }
+    has_shy = "SHY" in non_empty
+    fallback: dict[str, float] = {"SHY": 1.0} if has_shy else {}
+    if len(non_empty) < 2:
+        return fallback
+
+    try:
+        from quant_system.research_os.institutional_portfolio_engine import (
+            compute_live_allweather_hrp_target_weights,
+        )
+        from quant_system.strategy.lab_risk_overlay import apply_tradfi_lab_risk_overlay
+    except Exception:  # noqa: BLE001
+        return fallback
+
+    try:
+        raw = compute_live_allweather_hrp_target_weights(
+            non_empty,
+            vol_target_ann=0.10,
+            max_positions=12,
+            rebalance_bars=10,
+        )
+    except Exception:  # noqa: BLE001
+        return fallback
+
+    clean_raw: dict[str, float] = {
+        str(k).strip().upper(): float(v)
+        for k, v in (raw or {}).items()
+        if str(k).strip()
+        and isinstance(v, (int, float))
+        and not isinstance(v, bool)
+        and math.isfinite(float(v))
+        and float(v) > 1e-4
+    }
+    if not clean_raw:
+        return fallback
+
+    raw_tot = sum(clean_raw.values())
+    if raw_tot > 1.0 + 1e-9:
+        clean_raw = {k: round(v / raw_tot, 6) for k, v in clean_raw.items() if v / raw_tot > 1e-4}
+
+    panel = _bars_to_ohlcv_panel(non_empty, max_bars=120, exclude_symbols={"SHY"})
+    overlaid = dict(clean_raw)
+    try:
+        ov_weights, _diag = apply_tradfi_lab_risk_overlay(clean_raw, panel)
+        if isinstance(ov_weights, dict) and ov_weights:
+            parsed_ov = {
+                str(k).strip().upper(): float(v)
+                for k, v in ov_weights.items()
+                if str(k).strip()
+                and isinstance(v, (int, float))
+                and not isinstance(v, bool)
+                and math.isfinite(float(v))
+                and float(v) > 1e-4
+            }
+            if parsed_ov:
+                overlaid = parsed_ov
+    except Exception:  # noqa: BLE001
+        overlaid = dict(clean_raw)
+
+    if not has_shy:
+        overlaid.pop("SHY", None)
+    if not overlaid:
+        return fallback
+
+    # SHY 作为避风港泊车资产允许最高 1.0；其余标的遵守 max_position_pct=0.50；绝不放大低总敞口
+    capped: dict[str, float] = {}
+    for sym, w in overlaid.items():
+        cap_sym = 1.0 if sym == "SHY" else 0.50
+        cw = round(min(cap_sym, max(0.0, float(w))), 6)
+        if cw > 1e-4:
+            capped[sym] = cw
+    if not capped:
+        return fallback
+
+    # 若风控叠加层新引入 SHY 导致标的数超过 max_positions=12，则优先保留 SHY 与权重最大的标的，且绝不放大总敞口
+    if len(capped) > 12:
+        items_sorted = sorted(
+            capped.items(),
+            key=lambda kv: (0 if kv[0] == "SHY" else 1, -kv[1], kv[0]),
+        )
+        capped = dict(items_sorted[:12])
+
+    tot = sum(capped.values())
+    if tot > 1.0 + 1e-9:
+        scale = 1.0 / tot
+        capped = {k: round(v * scale, 6) for k, v in capped.items() if v * scale > 1e-4}
+    while capped and sum(capped.values()) > 1.0:
+        top_sym = max(capped.keys(), key=lambda s: (capped[s], s))
+        adj = round(max(0.0, capped[top_sym] - 1e-6), 6)
+        if adj > 1e-4:
+            capped[top_sym] = adj
+        else:
+            capped.pop(top_sym, None)
+    return capped if capped else fallback
+
+
 STRATEGY_REGISTRY: dict[str, StrategySpec] = {
     "pure_math_cta": StrategySpec(
         name="pure_math_cta",
@@ -322,6 +485,25 @@ STRATEGY_REGISTRY: dict[str, StrategySpec] = {
         paper_only=True,
         target_fn=_pure_math_cta_target,
         asset_kind="broad_equities",
+    ),
+    "allweather_hrp_dual_mom": StrategySpec(
+        name="allweather_hrp_dual_mom",
+        label_cn="全天候双动量避风港 HRP (Bridgewater×AQR)",
+        label_en="All-Weather Dual-Mom HRP (Bridgewater×AQR)",
+        universe=ALLWEATHER_HRP_UNIVERSE,
+        max_positions=12,
+        max_position_pct=0.50,
+        defensive_symbol="SHY",
+        intraday_stop_loss_pct=0.075,
+        history_days=300,
+        validated=False,
+        research_id="p4-allweather-hrp-dual-mom",
+        paper_only=True,
+        target_fn=_allweather_hrp_dual_mom_target,
+        asset_kind="broad_equities",
+        llm_required=False,
+        rebalance_mode="monthly",
+        summary="Bridgewater 全天候风险平价 × Antonacci 双动量避风港（SHY/IEF/TLT/GLD）× 严格因果 HRP 与波动率目标（仅模拟盘）",
     ),
     "intraday_pulse": StrategySpec(
         name="intraday_pulse",

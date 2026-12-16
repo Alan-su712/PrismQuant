@@ -2,12 +2,19 @@
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 from typing import Any
 
 from quant_system.engine.journal import sanitize_text
 from quant_system.research_os.ai_central_dispatcher import get_research_dispatcher
 from quant_system.research_os.data_warehouse import DEFAULT_WAREHOUSE_PATH, get_warehouse_status, maintain_warehouse
+from quant_system.research_os.hypothesis_registry import (
+    get_hypothesis_registry_snapshot,
+    promote_survivor_to_shadow_proposal,
+    run_registry_falsification_audit,
+)
+from quant_system.research_os.multi_pod_service import build_orthogonal_dual_pod_blueprint
 from quant_system.research_os.shadow_paper_bridge import get_shadow_paper_bridge
 from quant_system.research_os.factor_lab import (
     SAVED_RUNS_LOCK,
@@ -31,6 +38,18 @@ from quant_system.research_os.service import (
     run_two_stage_simulation_service,
     run_warehouse_sync_service,
 )
+
+RESEARCH_OS_GET_PATHS: frozenset[str] = frozenset({
+    "/api/research/overview",
+    "/api/research/dispatcher/status",
+    "/api/research/dispatcher/asymmetric",
+    "/api/research/shadow/status",
+    "/api/research/shadow/live-candidates",
+    "/api/research/saved-runs",
+    "/api/research/warehouse/status",
+    "/api/research/hypotheses",
+    "/api/research/multi-pod/blueprint",
+})
 
 RESEARCH_OS_POST_PATHS: frozenset[str] = frozenset({
     "/api/research/dispatcher/run-now",
@@ -58,7 +77,32 @@ RESEARCH_OS_POST_PATHS: frozenset[str] = frozenset({
     "/api/research/factor/delete",
     "/api/research/regime",
     "/api/research/simulate",
+    "/api/research/hypotheses/run",
+    "/api/research/hypotheses/promote",
 })
+
+_HEAVY_RESEARCH_ARRAY_KEYS: frozenset[str] = frozenset({
+    "target_weights_history",
+    "net_returns_series",
+    "timestamps_series",
+    "portfolio_returns",
+    "equity_curve",
+    "pod_weights_history",
+    "aligned_timestamps",
+})
+
+
+def _strip_heavy_research_arrays(obj: Any) -> Any:
+    """递归剥离严禁通过 HTTP JSON 暴露的大收益/时间戳/权重数组键。"""
+    if isinstance(obj, dict):
+        return {
+            k: _strip_heavy_research_arrays(v)
+            for k, v in obj.items()
+            if k not in _HEAVY_RESEARCH_ARRAY_KEYS
+        }
+    if isinstance(obj, list):
+        return [_strip_heavy_research_arrays(item) for item in obj]
+    return obj
 
 
 def _research_paths(srv: Any) -> tuple[Path, Path, Path]:
@@ -96,6 +140,14 @@ def _opt_float(body: dict[str, Any], key: str, default: float) -> float:
     return float(default) if val in (None, "") else float(val)
 
 
+def _opt_float_or_none(body: dict[str, Any], key: str) -> float | None:
+    """提取可选浮点参数：未传或传 None/空串时返回 None（交由服务层按市场解析），严格保留合法 0.0。"""
+    if key not in body:
+        return None
+    val = body.get(key)
+    return None if val in (None, "") else float(val)
+
+
 def _opt_int(body: dict[str, Any], key: str, default: int) -> int:
     """安全提取整型参数：仅在缺失或空串时回退默认值，严格保留合法 0。"""
     val = body.get(key)
@@ -120,6 +172,8 @@ def _shadow_for(srv: Any) -> Any:
 
 
 def handle_research_os_get(handler: Any, srv: Any, path: str, qs: dict[str, list[str]]) -> bool:
+    if path not in RESEARCH_OS_GET_PATHS:
+        return False
     runs_path, _, wh_path = _research_paths(srv)
     if path == "/api/research/overview":
         handler._send_json(get_research_overview(saved_runs_path=runs_path, warehouse_path=wh_path))
@@ -143,6 +197,57 @@ def handle_research_os_get(handler: Any, srv: Any, path: str, qs: dict[str, list
         mkt = (qs.get("market") or [None])[0]
         iv = (qs.get("interval") or [None])[0]
         handler._send_json(get_warehouse_status(market=mkt, interval=iv, db_path=wh_path))
+        return True
+    if path == "/api/research/hypotheses":
+        track = (qs.get("market_track") or [None])[0]
+        eval_mode = (qs.get("evaluation_mode") or [None])[0]
+        try:
+            handler._send_json(
+                get_hypothesis_registry_snapshot(
+                    warehouse_path=wh_path,
+                    market_track=track,
+                    evaluation_mode=eval_mode,
+                )
+            )
+        except Exception as err:  # noqa: BLE001
+            handler._send_json({"ok": False, "error": sanitize_text(f"{type(err).__name__}: {err}")}, 400)
+        return True
+    if path == "/api/research/multi-pod/blueprint":
+        raw_mc = (qs.get("max_corr") or [None])[0]
+        max_corr = 0.55
+        if raw_mc not in (None, ""):
+            try:
+                parsed_mc = float(raw_mc)
+                if math.isfinite(parsed_mc):
+                    max_corr = max(0.20, min(0.95, parsed_mc))
+            except (TypeError, ValueError):
+                max_corr = 0.55
+        try:
+            raw_bp = build_orthogonal_dual_pod_blueprint(
+                warehouse_path=wh_path,
+                max_corr=max_corr,
+            )
+            payload = (
+                dict(raw_bp)
+                if isinstance(raw_bp, dict)
+                else {"ok": False, "error": "蓝图服务返回格式异常"}
+            )
+            out = _strip_heavy_research_arrays(payload)
+            out["paper_only"] = True
+            out["live_unlock_allowed"] = False
+            out.setdefault("required_paper_days", 90)
+            handler._send_json(out, 200)
+        except Exception as err:  # noqa: BLE001
+            handler._send_json(
+                {
+                    "ok": False,
+                    "paper_only": True,
+                    "live_unlock_allowed": False,
+                    "required_paper_days": 90,
+                    "error": sanitize_text(f"{type(err).__name__}: {err}"),
+                },
+                200,
+            )
         return True
     return False
 
@@ -472,6 +577,123 @@ def handle_research_os_post(handler: Any, srv: Any, path: str, body: dict[str, A
             handler._send_json(res, 200 if res.get("ok") else 400)
             return True
 
+        if path == "/api/research/hypotheses/run":
+            raw_track = str(body.get("market_track") or "").strip().lower() or None
+            raw_mode = str(body.get("evaluation_mode") or "").strip().lower() or None
+            raw_hid = str(body.get("hypothesis_id") or "").strip()
+            raw_hids = body.get("hypothesis_ids")
+            hyp_ids: list[str] | None = None
+            if isinstance(raw_hids, list):
+                hyp_ids = [str(x).strip() for x in raw_hids if str(x).strip()]
+            elif raw_hid:
+                hyp_ids = [raw_hid]
+            raw_inc_mp = body.get("include_multi_pod", True)
+            include_multi_pod = True if raw_inc_mp is None else bool(raw_inc_mp)
+            record_edfs_ledger = bool(body.get("record_edfs_ledger", False))
+            res = _strip_heavy_research_arrays(
+                run_registry_falsification_audit(
+                    warehouse_path=wh_path,
+                    market_track=raw_track,
+                    hypothesis_ids=hyp_ids,
+                    evaluation_mode=raw_mode,
+                    include_multi_pod=include_multi_pod,
+                    record_edfs_ledger=record_edfs_ledger,
+                )
+            )
+            handler._send_json(res, 200 if isinstance(res, dict) and res.get("ok") else 400)
+            return True
+
+        if path == "/api/research/hypotheses/promote":
+            # 零信任 Fail-Closed：严禁读取或信任请求体中的 verdict / metrics / audit_entry
+            hypothesis_id = str(body.get("hypothesis_id") or "").strip()
+            if not hypothesis_id:
+                handler._send_json(
+                    {
+                        "ok": False,
+                        "error": "FAIL_CLOSED_NOT_SURVIVED",
+                        "reason": "缺少有效的 hypothesis_id",
+                    },
+                    400,
+                )
+                return True
+
+            audit = run_registry_falsification_audit(
+                warehouse_path=wh_path,
+                hypothesis_ids=[hypothesis_id],
+            )
+            results = audit.get("results") if isinstance(audit, dict) else None
+            entry: dict[str, Any] | None = None
+            if isinstance(audit, dict) and audit.get("ok") and isinstance(results, list):
+                for item in results:
+                    if isinstance(item, dict) and str(item.get("hypothesis_id") or "") == hypothesis_id:
+                        entry = item
+                        break
+
+            if entry is None:
+                handler._send_json(
+                    {
+                        "ok": False,
+                        "error": "FAIL_CLOSED_NOT_SURVIVED",
+                        "hypothesis_id": hypothesis_id,
+                        "reason": f"预注册假说不存在或服务端核验失败: {hypothesis_id}",
+                    },
+                    400,
+                )
+                return True
+
+            promo_kwargs: dict[str, Any] = {}
+            if isinstance(rt_cfg_path, Path):
+                promo_kwargs["proposals_path"] = wh_path.parent / "survivor_shadow_proposals.json"
+            promo = promote_survivor_to_shadow_proposal(entry, **promo_kwargs)
+
+            if isinstance(promo, dict) and promo.get("ok") is True:
+                prop = promo.get("proposal")
+                if isinstance(prop, dict) and (
+                    prop.get("paper_only") is not True or prop.get("live_unlock_allowed") is not False
+                ):
+                    handler._send_json(
+                        {
+                            "ok": False,
+                            "error": "FAIL_CLOSED_NOT_SURVIVED",
+                            "hypothesis_id": hypothesis_id,
+                            "reason": "提案违反 Paper-Only 安全红线，强制拒绝",
+                        },
+                        400,
+                    )
+                    return True
+                out = _strip_heavy_research_arrays(dict(promo))
+                out.setdefault("hypothesis_id", hypothesis_id)
+                out.setdefault("verdict", str(entry.get("verdict") or "SURVIVED"))
+                out["paper_only"] = True
+                out["live_unlock_allowed"] = False
+                handler._send_json(out, 200)
+                return True
+
+            err_code = (
+                str(promo.get("error") or "FAIL_CLOSED_NOT_SURVIVED")
+                if isinstance(promo, dict)
+                else "FAIL_CLOSED_NOT_SURVIVED"
+            )
+            err_reason = (
+                str(promo.get("reason") or entry.get("reason") or "服务端重算未通过证伪门禁")
+                if isinstance(promo, dict)
+                else "服务端重算未通过证伪门禁"
+            )
+            handler._send_json(
+                _strip_heavy_research_arrays(
+                    {
+                        "ok": False,
+                        "error": err_code,
+                        "hypothesis_id": hypothesis_id,
+                        "verdict": str(entry.get("verdict") or "FALSIFIED"),
+                        "reason": err_reason,
+                        "failed_checks": list(entry.get("failed_checks") or []),
+                    }
+                ),
+                400,
+            )
+            return True
+
         if path == "/api/research/simulate":
             market = _clean_market(body.get("market"))
             symbol = _clean_symbol(body.get("symbol"), market)
@@ -495,12 +717,13 @@ def handle_research_os_post(handler: Any, srv: Any, path: str, body: dict[str, A
                 exit_z=_opt_float(body, "exit_z", 0.25),
                 allow_short=bool(body.get("allow_short", True)),
                 signal_direction=sig_dir,
-                taker_fee_bps=_opt_float(body, "taker_fee_bps", 5.0),
-                maker_fee_bps=_opt_float(body, "maker_fee_bps", 2.0),
-                base_spread_bps=_opt_float(body, "base_spread_bps", 2.0),
-                impact_coeff=_opt_float(body, "impact_coeff", 1.6),
+                taker_fee_bps=_opt_float_or_none(body, "taker_fee_bps"),
+                maker_fee_bps=_opt_float_or_none(body, "maker_fee_bps"),
+                base_spread_bps=_opt_float_or_none(body, "base_spread_bps"),
+                impact_coeff=_opt_float_or_none(body, "impact_coeff"),
                 queue_fill_prob=_opt_float(body, "queue_fill_prob", 0.80),
-                funding_annual_bps=_opt_float(body, "funding_annual_bps", 900.0),
+                funding_annual_bps=_opt_float_or_none(body, "funding_annual_bps"),
+                min_hold_bars=max(0, _opt_int(body, "min_hold_bars", 0)),
                 target_vol_ann=_opt_float(body, "target_vol_ann", 0.25),
                 high_vol_scale=_opt_float(body, "high_vol_scale", 0.35),
                 max_dd_halt_pct=_opt_float(body, "max_dd_halt_pct", 20.0),

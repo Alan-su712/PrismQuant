@@ -32,11 +32,13 @@ def should_restart(exit_code: int | None, *, attempts: int = 0, max_restarts: in
 
 
 def probe_http(url: str, *, timeout: float = 1.5) -> bool:
-    """探测本机看板是否仍能响应（任何 HTTP 响应都视为存活；强制直连绕过系统代理）。"""
+    """探测本机看板是否仍能响应（任何 HTTP 响应——含本地管理员认证 401——均视为存活；强制直连绕过系统代理）。"""
     try:
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         with opener.open(url, timeout=max(0.1, float(timeout))) as resp:  # noqa: S310 - 仅本机回环地址
             return 100 <= int(getattr(resp, "status", 200)) < 600
+    except urllib.error.HTTPError as exc:
+        return 100 <= int(getattr(exc, "code", 0)) < 600
     except (urllib.error.URLError, OSError, ValueError):
         return False
 

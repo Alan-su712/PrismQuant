@@ -67,6 +67,28 @@ def test_probe_http_true_for_live_server() -> None:
         thread.join(timeout=3.0)
 
 
+def test_probe_http_true_for_401_admin_auth_server() -> None:
+    class _Auth401Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802
+            self.send_response(401)
+            self.end_headers()
+            self.wfile.write(b'{"error":"ADMIN_AUTH_REQUIRED"}')
+
+        def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Auth401Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        port = server.server_address[1]
+        assert probe_http(f"http://127.0.0.1:{port}/api/status", timeout=2.0) is True
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=3.0)
+
+
 def test_probe_http_false_for_closed_port() -> None:
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     sock.bind(("127.0.0.1", 0))

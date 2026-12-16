@@ -2,7 +2,7 @@
 
 > **English** | [简体中文](DATA_SOURCES_ZH.md) | [Back to README](../README.md)
 >
-> **Applies to**: PrismQuant `v0.32.0` (`runtime_config.py`, `dashboard/kline_service.py`, `prism_core/realtime/mtm_service.py`, `broker/schwab_oauth.py`, `research_os/data_warehouse.py`, `venues/factory.py`)
+> **Applies to**: PrismQuant `v0.33.0` (`runtime_config.py`, `dashboard/kline_service.py`, `prism_core/realtime/mtm_service.py`, `broker/schwab_oauth.py`, `research_os/data_warehouse.py`, `venues/factory.py`)
 
 ---
 
@@ -49,8 +49,8 @@ Three core engineering invariants govern every data feed:
 | Venue ID | Default Endpoint | Auth / Env Vars | Role & Current Scope |
 | :--- | :--- | :--- | :--- |
 | `ibkr` | `https://127.0.0.1:5000/v1/api` | Local Client Portal Gateway + optional `IBKR_ACCOUNT_ID` (`ibkr_verify_ssl=False` default for local self-signed cert) | Institutional-grade US equity/options routing via local IBKR Gateway. Requires active local Gateway session; no keyless public quotes. |
-| `alpaca` | `https://paper-api.alpaca.markets` | `ALPACA_API_KEY`, `ALPACA_API_SECRET` | Zero-commission REST US equity broker connector. **Client-level integration only** in v0.32.0 (paper/quotes/adapter ready; not yet hardened for unattended live production). |
-| `tradier` | `https://sandbox.tradier.com` | `TRADIER_ACCESS_TOKEN`, optional `TRADIER_ACCOUNT_ID` | Native REST US equity & options broker connector. **Client-level integration only** in v0.32.0. |
+| `alpaca` | `https://paper-api.alpaca.markets` | `ALPACA_API_KEY`, `ALPACA_API_SECRET` | Zero-commission REST US equity broker connector. **Client-level integration only** in v0.33.0 (paper/quotes/adapter ready; not yet hardened for unattended live production). |
+| `tradier` | `https://sandbox.tradier.com` | `TRADIER_ACCESS_TOKEN`, optional `TRADIER_ACCOUNT_ID` | Native REST US equity & options broker connector. **Client-level integration only** in v0.33.0. |
 
 ### 2.3 Zero-Key Fallback: Yahoo Finance + BVC Microstructure Approximation
 
@@ -83,7 +83,7 @@ When no TradFi broker key is configured (or when `tradfi_kline_source = "yahoo"`
 
 ### 3.1 Primary Exchanges First & Geo-Resilient Mirrors (`Binance fapi` / `Bybit V5` / `OKX V5` / `data-api.binance.vision`)
 
-- **Primary Exchanges First (v0.32.0)**: Warehouse sync prioritizes primary perpetual exchanges (`Binance fapi`, `Bybit V5`, `OKX V5`) whenever reachable and automatically purges legacy `binance_vision_rich` mixed-source rows upon switching back to primary official feeds.
+- **Primary Exchanges First (v0.33.0)**: Warehouse sync prioritizes primary perpetual exchanges (`Binance fapi`, `Bybit V5`, `OKX V5`) whenever reachable and automatically purges legacy `binance_vision_rich` mixed-source rows upon switching back to primary official feeds.
 - **Geo-Resilient Failover**: When regional HTTP `451` restrictions block `fapi.binance.com` / `api.binance.com`, `omni_scanner` automatically fails over to **OKX** over a TLS-hardened path, while public charting and read-only fallback can leverage Binance's global mirror (`https://data-api.binance.vision/api/v3/klines` and `/api/v3/aggTrades`).
 - Returns full **12-field rich order-flow candles** (`t`, `o`, `h`, `l`, `c`, `v`, quote volume `qv`, trade count `n`, taker buy base volume `tbv`, taker buy quote volume `tbqv`) and tick-level `aggTrades` (with true `is_buyer_maker` aggressor flags for Lumen OS Footprint & Value Area Migration).
 - **Boundary**: `data-api.binance.vision` is **strictly read-only public market data**; it never handles order execution or private account streams.
@@ -122,9 +122,9 @@ Every point is strictly causally forward-filled (`funding_ts <= bar_t`, `oi_ts <
 
 ## 4. Complete 11-Venue Summary & Live Readiness Matrix
 
-All 11 configured venues in `VENUE_PRESETS` (`quant_system/runtime_config.py` and `quant_system/venues/factory.py`) and their honest production readiness as of `v0.32.0`:
+All 11 configured venues in `VENUE_PRESETS` (`quant_system/runtime_config.py` and `quant_system/venues/factory.py`) and their honest production readiness as of `v0.33.0`:
 
-| # | Venue ID | Market Track | Default Base URL | Keyless Public Quotes | Required Credentials / Env Vars | Live Readiness Level (`v0.32.0`) |
+| # | Venue ID | Market Track | Default Base URL | Keyless Public Quotes | Required Credentials / Env Vars | Live Readiness Level (`v0.33.0`) |
 | :---: | :--- | :--- | :--- | :---: | :--- | :--- |
 | 1 | `schwab` | US Equity & Options | *(OAuth2 `api.schwabapi.com`)* | No (falls back to Yahoo) | `SCHWAB_CLIENT_ID`, `SCHWAB_CLIENT_SECRET` + OAuth2 | **Tier A — Primary TradFi Live-Capable** (OAuth2 + 7d health watch + live gate) |
 | 2 | `ibkr` | US Equity | `https://127.0.0.1:5000/v1/api` | No (falls back to Yahoo) | Local Client Portal Gateway + optional `IBKR_ACCOUNT_ID` | **Tier B — Local Gateway Integration** (requires active IBKR Gateway) |
@@ -133,9 +133,9 @@ All 11 configured venues in `VENUE_PRESETS` (`quant_system/runtime_config.py` an
 | 5 | `binance` | Crypto Spot & USDT-M Perp | `https://api.binance.com` (`fapi` / `data-api.binance.vision`) | Yes | `BINANCE_API_KEY`, `BINANCE_API_SECRET` | **Tier A — Live-Hardened** (adversarially tested + remote API withdrawal-scope audit + server-side stops) |
 | 6 | `bybit` | Crypto Spot & Linear Perp | `https://api.bybit.com` | Yes | `BYBIT_API_KEY`, `BYBIT_API_SECRET` (or OAuth) | **Tier A — Live-Hardened** (adversarially tested + remote API withdrawal-scope audit + server-side stops) |
 | 7 | `okx` | Crypto Spot & USDT-SWAP | `https://www.okx.com` | Yes | `OKX_API_KEY`, `OKX_API_SECRET`, `OKX_API_PASSPHRASE` | **Tier A — Live-Hardened** (adversarially tested + remote API withdrawal-scope audit + server-side stops) |
-| 8 | `bitget` | Crypto Spot & USDT-M Perp | `https://api.bitget.com` | Yes | `BITGET_API_KEY`, `BITGET_API_SECRET`, `BITGET_API_PASSPHRASE` | **Tier C — Paper / Quotes Only (Live Blocked)** (v0.32.0 adds native `client_order_id`, `reduce_position()` & isolated margin, but remote withdrawal-scope audit is unavailable so live unlock stays locked by default) |
-| 9 | `gateio` | Crypto Spot & USDT Perp | `https://api.gateio.ws` | Yes | `GATEIO_API_KEY`, `GATEIO_API_SECRET` (v4) | **Tier C — Paper / Quotes Only (Live Disabled)** (v0.32.0 adds native `client_order_id` & open-order/kill cancel parity; exchange-side stop orders not yet wired) |
-| 10 | `kucoin` | Crypto Spot & Futures | `https://api.kucoin.com` | Yes | `KUCOIN_API_KEY`, `KUCOIN_API_SECRET`, `KUCOIN_API_PASSPHRASE` | **Tier C — Paper / Quotes Only (Live Disabled)** (v0.32.0 adds native `client_order_id` & open-order/kill cancel parity; exchange-side stop orders not yet wired) |
+| 8 | `bitget` | Crypto Spot & USDT-M Perp | `https://api.bitget.com` | Yes | `BITGET_API_KEY`, `BITGET_API_SECRET`, `BITGET_API_PASSPHRASE` | **Tier C — Paper / Quotes Only (Live Blocked)** (v0.33.0 adds native `client_order_id`, `reduce_position()` & isolated margin, but remote withdrawal-scope audit is unavailable so live unlock stays locked by default) |
+| 9 | `gateio` | Crypto Spot & USDT Perp | `https://api.gateio.ws` | Yes | `GATEIO_API_KEY`, `GATEIO_API_SECRET` (v4) | **Tier C — Paper / Quotes Only (Live Disabled)** (v0.33.0 adds native `client_order_id` & open-order/kill cancel parity; exchange-side stop orders not yet wired) |
+| 10 | `kucoin` | Crypto Spot & Futures | `https://api.kucoin.com` | Yes | `KUCOIN_API_KEY`, `KUCOIN_API_SECRET`, `KUCOIN_API_PASSPHRASE` | **Tier C — Paper / Quotes Only (Live Disabled)** (v0.33.0 adds native `client_order_id` & open-order/kill cancel parity; exchange-side stop orders not yet wired) |
 | 11 | `hyperliquid` | On-Chain Perp DEX | `https://api.hyperliquid.xyz` | Yes | Optional `HYPERLIQUID_WALLET_ADDRESS`, `HYPERLIQUID_PRIVATE_KEY` | **Tier D — Read-Only & Paper** (geo-block-free DEX quotes/account inspection; live execution not armed) |
 
 > **Remember**: All live order execution across every venue is **disabled by default** (`execution_mode = "paper"`). Test any venue with `$0` zero-order read-only probing via `pquant health` or **Settings -> Test Connection**.
@@ -208,7 +208,7 @@ Set `tradfi_kline_source = "custom"` or `crypto_kline_source = "custom"` along w
 
 ### 6.4 One-Click DuckDB Rich Data Warehouse Sync (`pquant data`)
 
-Lumen OS and Pure-Math CTA backtests read from a local **DuckDB rich data warehouse** (`quant_system/research_os/data_warehouse.py`), which in `v0.32.0` maintains `rich_bars`, `warehouse_sync_log`, and **`corporate_actions`** tables alongside an automatic **mixed-source purger** (purging stale `yahoo_*` rows on official broker sync and stale `binance_vision_rich` rows on primary exchange sync; see [`DATA_SPECIFICATION.md`](DATA_SPECIFICATION.md)):
+Lumen OS and Pure-Math CTA backtests read from a local **DuckDB rich data warehouse** (`quant_system/research_os/data_warehouse.py`), which in `v0.33.0` maintains `rich_bars`, `warehouse_sync_log`, and **`corporate_actions`** tables alongside an automatic **mixed-source purger** (purging stale `yahoo_*` rows on official broker sync and stale `binance_vision_rich` rows on primary exchange sync; see [`DATA_SPECIFICATION.md`](DATA_SPECIFICATION.md)):
 
 ```bash
 # Sync real public market bars (Crypto: primary Binance fapi / Bybit V5 / OKX V5 + Funding & OI; TradFi: official broker first, Yahoo fallback + BVC + VIX/TNX)

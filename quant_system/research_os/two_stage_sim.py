@@ -68,6 +68,26 @@ from quant_system.research_os.orderflow_features import extract_microstructure_f
 from quant_system.research_os.overfit_metrics import compute_deflated_sharpe_ratio
 
 
+def resolve_market_friction_defaults(market: str) -> dict[str, float]:
+    """按市场域返回真实微观摩擦默认值（美股 0 佣金+微监管费+真实盘口点差/冲击；加密 VIP0+资金费率）。"""
+    canon = canonicalize_market(market)
+    if canon == "tradfi":
+        return {
+            "taker_fee_bps": 0.5,
+            "maker_fee_bps": 0.2,
+            "base_spread_bps": 1.5,
+            "impact_coeff": 1.2,
+            "funding_annual_bps": 0.0,
+        }
+    return {
+        "taker_fee_bps": 5.0,
+        "maker_fee_bps": 2.0,
+        "base_spread_bps": 2.0,
+        "impact_coeff": 1.6,
+        "funding_annual_bps": 900.0,
+    }
+
+
 def _norm_cdf(x: float) -> float:
     return 0.5 * (1.0 + math.erf(x / math.sqrt(2.0)))
 
@@ -700,6 +720,7 @@ def _run_stage_b_sim_core(
     initial_position: float = 0.0,
     liquidate_end: bool = True,
     funding_rates: np.ndarray | None = None,
+    min_hold_bars: int = 0,
 ) -> dict[str, Any]:
     """Stage B 高保真微结构仿真核心（独立可复用于主仿真与嵌套 Walk-Forward 折边界重置）。
 
@@ -803,6 +824,9 @@ def _run_stage_b_sim_core(
     dd_halted = False
     halt_cooldown_rem = 0
     cooldown_bars = 10 if str(interval).lower() in {"4h", "1d"} else 24
+    min_hold = max(0, int(min_hold_bars))
+    hold_bars = 0
+    min_hold_suppressed = 0
 
     for i in range(lo, hi):
         c_prev = closes_l[i - 1] if closes_l[i - 1] > 1e-12 else 1e-12
@@ -847,6 +871,22 @@ def _run_stage_b_sim_core(
         diff_rt = raw_target - target_pending
         if diff_rt > 1e-6 or diff_rt < -1e-6:
             risk_scale_drag_acc += diff_rt * intraday_ret
+
+        # 3.5) 严格因果最小持仓期（min_hold_bars > 0）：仅抑制常规信号微弱回落触发的平仓/换手，
+        #      绝不阻断任何风控平仓（破产防线 eq_open <= 0.05、回撤熔断 dd_halted、波动率/HMM 强制降杠杆）
+        prev_side = 1 if w_open_pre > 1e-12 else (-1 if w_open_pre < -1e-12 else 0)
+        if min_hold > 0 and (not dd_halted) and eq_open > 0.05 and prev_side != 0 and hold_bars < min_hold:
+            risk_cap = vol_scale_l[i - 1] * reg_scale_l[i - 1]
+            abs_w_pre = w_open_pre if w_open_pre >= 0.0 else -w_open_pre
+            if abs_w_pre > risk_cap + 1e-12:
+                # 波动率或高波体制要求降杠杆时，允许减仓至风控上限，但仍不因普通信号回落平到 0 或反手
+                guarded_target = float(prev_side) * risk_cap
+                if (target_pending * float(prev_side)) < risk_cap - 1e-12:
+                    target_pending = guarded_target
+                    min_hold_suppressed += 1
+            elif abs(target_pending - w_open_pre) > 1e-12:
+                target_pending = w_open_pre
+                min_hold_suppressed += 1
 
         # 4) 风险降低 / 归零 / 熔断平仓绕过 4% 死区（P1-9）；开盘撮合基于实际盯市权重 w_open_pre 且仅用 <=i-1 信息与 open[i]
         delta_req = target_pending - w_open_pre
@@ -980,6 +1020,14 @@ def _run_stage_b_sim_core(
         eq_sim = eq_close
         if eq_sim > peak_sim:
             peak_sim = eq_sim
+        if min_hold > 0:
+            new_side = 1 if cur_sim > 1e-12 else (-1 if cur_sim < -1e-12 else 0)
+            if new_side == 0:
+                hold_bars = 0
+            elif new_side != prev_side:
+                hold_bars = 1
+            else:
+                hold_bars += 1
 
     return {
         "pos_sim": np.asarray(pos_sim_list, dtype=np.float64),
@@ -1003,6 +1051,8 @@ def _run_stage_b_sim_core(
         "bars_per_year": bpy,
         "canonical_market": canon_mkt,
         "vol_scale_arr": vol_scale_arr,
+        "min_hold_bars": min_hold,
+        "min_hold_suppressed_bars": min_hold_suppressed,
     }
 
 
@@ -1016,16 +1066,17 @@ def run_two_stage_simulation(
     exit_z: float = 0.25,
     allow_short: bool = True,
     signal_direction: int = 1,
-    taker_fee_bps: float = 5.0,
-    maker_fee_bps: float = 2.0,
-    base_spread_bps: float = 2.0,
-    impact_coeff: float = 1.6,
+    taker_fee_bps: float | None = None,
+    maker_fee_bps: float | None = None,
+    base_spread_bps: float | None = None,
+    impact_coeff: float | None = None,
     queue_fill_prob: float = 0.80,
-    funding_annual_bps: float = 900.0,
+    funding_annual_bps: float | None = None,
     target_vol_ann: float = 0.25,
     high_vol_scale: float = 0.35,
     max_dd_halt_pct: float = 20.0,
     n_trials_audit: int = 15,
+    min_hold_bars: int = 0,
     precomputed_extracted: Mapping[str, Any] | None = None,
     precomputed_hmm: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
@@ -1036,6 +1087,24 @@ def run_two_stage_simulation(
         return {"ok": False, "error": f"两阶段仿真至少需要 60 根 K 线，当前仅 {n} 根"}
 
     canon_mkt = canonicalize_market(market)
+    friction_defaults = resolve_market_friction_defaults(canon_mkt)
+    eff_taker_fee_bps = float(friction_defaults["taker_fee_bps"] if taker_fee_bps is None else taker_fee_bps)
+    eff_maker_fee_bps = float(friction_defaults["maker_fee_bps"] if maker_fee_bps is None else maker_fee_bps)
+    eff_base_spread_bps = float(friction_defaults["base_spread_bps"] if base_spread_bps is None else base_spread_bps)
+    eff_impact_coeff = float(friction_defaults["impact_coeff"] if impact_coeff is None else impact_coeff)
+    eff_funding_annual_bps = float(
+        friction_defaults["funding_annual_bps"] if funding_annual_bps is None else funding_annual_bps
+    )
+    eff_min_hold_bars = max(0, int(min_hold_bars))
+    applied_friction = {
+        "market": canon_mkt,
+        "taker_fee_bps": eff_taker_fee_bps,
+        "maker_fee_bps": eff_maker_fee_bps,
+        "base_spread_bps": eff_base_spread_bps,
+        "impact_coeff": eff_impact_coeff,
+        "funding_annual_bps": eff_funding_annual_bps,
+        "min_hold_bars": eff_min_hold_bars,
+    }
     extracted = precomputed_extracted if precomputed_extracted is not None else extract_microstructure_features(candles)
     fields = extracted["fields"]
     ts = extracted["ts"]
@@ -1086,7 +1155,7 @@ def run_two_stage_simulation(
     # Stage A: Fast Backtest（Next-Bar Open 统一执行规则，与 Stage B 同信号/同成交 bar 对齐）
     # =========================================================================
     pos_target = _vectorized_hysteresis_pos(sig_z, ez, xz, allow_short)
-    fast_fee = (float(maker_fee_bps) * 0.5) * 1e-4  # 粗筛常低估摩擦
+    fast_fee = (eff_maker_fee_bps * 0.5) * 1e-4  # 粗筛常低估摩擦
     pos_fast, ret_fast, fast_trades, fast_turnover = _simulate_stage_a_next_open(
         opens,
         closes,
@@ -1111,12 +1180,12 @@ def run_two_stage_simulation(
         regimes,
         interval=interval,
         market=canon_mkt,
-        taker_fee_bps=taker_fee_bps,
-        maker_fee_bps=maker_fee_bps,
-        base_spread_bps=base_spread_bps,
-        impact_coeff=impact_coeff,
+        taker_fee_bps=eff_taker_fee_bps,
+        maker_fee_bps=eff_maker_fee_bps,
+        base_spread_bps=eff_base_spread_bps,
+        impact_coeff=eff_impact_coeff,
         queue_fill_prob=queue_fill_prob,
-        funding_annual_bps=funding_annual_bps,
+        funding_annual_bps=eff_funding_annual_bps,
         target_vol_ann=target_vol_ann,
         high_vol_scale=high_vol_scale,
         max_dd_halt_pct=max_dd_halt_pct,
@@ -1124,6 +1193,7 @@ def run_two_stage_simulation(
         end_idx=n,
         liquidate_end=True,
         funding_rates=real_funding_arr,
+        min_hold_bars=eff_min_hold_bars,
     )
     pos_sim = sim_core["pos_sim"]
     ret_sim = sim_core["ret_sim"]
@@ -1197,12 +1267,12 @@ def run_two_stage_simulation(
                 fold_regimes,
                 interval=interval,
                 market=canon_mkt,
-                taker_fee_bps=taker_fee_bps,
-                maker_fee_bps=maker_fee_bps,
-                base_spread_bps=base_spread_bps,
-                impact_coeff=impact_coeff,
+                taker_fee_bps=eff_taker_fee_bps,
+                maker_fee_bps=eff_maker_fee_bps,
+                base_spread_bps=eff_base_spread_bps,
+                impact_coeff=eff_impact_coeff,
                 queue_fill_prob=queue_fill_prob,
-                funding_annual_bps=funding_annual_bps,
+                funding_annual_bps=eff_funding_annual_bps,
                 target_vol_ann=target_vol_ann,
                 high_vol_scale=high_vol_scale,
                 max_dd_halt_pct=max_dd_halt_pct,
@@ -1211,6 +1281,7 @@ def run_two_stage_simulation(
                 initial_position=0.0,
                 liquidate_end=True,
                 funding_rates=real_funding_arr[:s1] if real_funding_arr is not None else None,
+                min_hold_bars=eff_min_hold_bars,
             )
             f_st = _compute_perf_stats(
                 fold_sim["ret_sim"][s0:s1],
@@ -1328,6 +1399,7 @@ def run_two_stage_simulation(
         "interval": interval,
         "market": market,
         "canonical_market": canon_mkt,
+        "applied_friction": applied_friction,
         "bars_per_year": bpy,
         "execution_rule": "next_bar_open",
         "oos_split_idx": oos_split,
@@ -1369,6 +1441,8 @@ def run_two_stage_simulation(
                 "terminal_position": sim_core["terminal_position"],
                 "terminal_liquidation_delta": round(sim_core["terminal_liquidation_delta"], 6),
                 "total_cost_pct": total_friction_pct,
+                "min_hold_bars": eff_min_hold_bars,
+                "min_hold_suppressed_bars": int(sim_core.get("min_hold_suppressed_bars", 0)),
             },
             "regime_breakdown": decompose_strategy_by_regime(
                 ret_sim, regimes, interval=interval, market=canon_mkt, positions=pos_sim, timestamps=ts

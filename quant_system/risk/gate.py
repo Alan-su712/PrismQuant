@@ -16,6 +16,18 @@ from quant_system.calendar import (
 )
 from quant_system.config import Settings
 
+# 纯数学无 LLM 策略集合：不依赖 LLM 新闻情绪门控，也不受残留 yellow 黄灯误截半
+_PURE_MATH_NO_LLM_STRATEGIES: frozenset[str] = frozenset({
+    "pure_math_cta",
+    "allweather_hrp_dual_mom",
+})
+# 防御安全港（defensive_symbol，如 SHY）允许全仓泊车的策略集合
+_DEFENSIVE_FULL_CAP_STRATEGIES: frozenset[str] = frozenset({
+    "etf_dual_momentum",
+    "pure_math_cta",
+    "allweather_hrp_dual_mom",
+})
+
 
 @dataclass(frozen=True)
 class OrderIntent:
@@ -237,7 +249,7 @@ def check_order(
             return Rejected(sym, side, f"持仓数已达上限 ({settings.max_positions})")
 
         light = state.llm_lights.get(sym, "missing")
-        if settings.llm_required and settings.strategy_mode != "pure_math_cta":
+        if settings.llm_required and settings.strategy_mode not in _PURE_MATH_NO_LLM_STRATEGIES:
             if not state.llm_fresh:
                 return Rejected(sym, side, "LLM 风险评估已过期或不可用，禁止开新仓")
             if light == "red":
@@ -259,7 +271,7 @@ def check_order(
             return Rejected(sym, side, f"限价偏离中间价 {dev_pct:.2f}% 超限")
 
         is_defensive_leg = (
-            settings.strategy_mode in {"etf_dual_momentum", "pure_math_cta"}
+            settings.strategy_mode in _DEFENSIVE_FULL_CAP_STRATEGIES
             and sym == settings.defensive_symbol
         )
         pos_pct = 1.0 if is_defensive_leg else settings.max_position_pct
@@ -279,7 +291,7 @@ def check_order(
         if eff_lev <= 1.0 + 1e-9:
             base_eq = state.equity if state.equity > 0 else settings.capital_usd
             target_pos_cap = base_eq * pos_pct * session_scale
-            if light == "yellow" and settings.llm_required and settings.strategy_mode != "pure_math_cta":
+            if light == "yellow" and settings.llm_required and settings.strategy_mode not in _PURE_MATH_NO_LLM_STRATEGIES:
                 target_pos_cap *= 0.5
             max_pos_notional = (
                 max(0.0, target_pos_cap - current_pos_notional)
@@ -297,7 +309,7 @@ def check_order(
         else:
             base_eq = max(state.equity, settings.capital_usd)
             target_pos_cap = base_eq * pos_pct * eff_lev * session_scale
-            if light == "yellow" and settings.llm_required and settings.strategy_mode != "pure_math_cta":
+            if light == "yellow" and settings.llm_required and settings.strategy_mode not in _PURE_MATH_NO_LLM_STRATEGIES:
                 target_pos_cap *= 0.5
             max_pos_notional = max(0.0, target_pos_cap - current_pos_notional)
             buying_power = max(

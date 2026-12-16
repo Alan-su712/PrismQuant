@@ -1,6 +1,6 @@
-# PrismQuant Plugin Harness SDK（开放式开发者插件开发手册 · v0.32.0）
+# PrismQuant Plugin Harness SDK（开放式开发者插件开发手册 · v0.33.0）
 
-PrismQuant（`v0.32.0` · **Lumen OS 1.5**）采用 **Everything-is-a-Plugin 微内核架构**：后续任何开发者无需修改 PrismQuant 核心源码，只需编写独立插件包，就能将自己的 **新策略/因子、风控钩子、K 线/行情数据源、交易所适配器、算力后端，或全新的本地 AI Agent MCP 工具** 无缝接入系统与 Web 看板。
+PrismQuant（`v0.33.0` · **Lumen OS 1.5**）采用 **Everything-is-a-Plugin 微内核架构**：后续任何开发者无需修改 PrismQuant 核心源码，只需编写独立插件包，就能将自己的 **新策略/因子、风控钩子、K 线/行情数据源、交易所适配器、算力后端，或全新的本地 AI Agent MCP 工具** 无缝接入系统与 Web 看板。
 
 > 若只需编写独立 `.py` 量化策略，亦可在看板直接上传并经过 **6 门 AST 静态沙箱审计**（`quant_system/strategy/custom_loader.py`）接入 5 大核心策略并列运行的自定义策略体系。
 
