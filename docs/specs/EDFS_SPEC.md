@@ -43,7 +43,7 @@ PrismQuant/
 │           ├── breakers.py                         # 四道硬熔断 + 双轨气隙锁（绝对封存日 + 尾部滚动窗）
 │           ├── funnel.py                           # L0–L3 四级漏斗早停执行器
 │           ├── adapters.py                         # Phase 4 薄适配层（接现有 AST / 快速回测 / DSR / Dispatcher）
-│           ├── sandbox.py                          # v0.31.5 跨平台 OS 级隔离执行沙箱（AppContainer/Job Object & POSIX 进程组）
+│           ├── sandbox.py                          # v0.32.0 跨平台 OS 级隔离执行沙箱（AppContainer/Job Object & POSIX 进程组）
 │           └── scheduler.py                        # 状态机主控 + 运行态持久化 (edfs_state.json)
 └── tests/quant_system/
     ├── test_edfs_ledger_and_policy.py              # Phase 1 验收
@@ -67,9 +67,9 @@ PrismQuant/
 
 ---
 
-## 4. v0.31.5 进程级气隙加固与跨平台 OS 隔离沙箱（`edfs/sandbox.py`）
+## 4. v0.32.0 进程级气隙加固与跨平台 OS 隔离沙箱（`edfs/sandbox.py`）
 
-为防止不可信评估器通过子线程、DuckDB 原生连接、反序列化钩子或伪造返回值绕过气隙与 DSR 门禁，v0.31.5 在 `quant_system/research_os/edfs/` 内落地纵深隔离架构：
+为防止不可信评估器通过子线程、DuckDB 原生连接、反序列化钩子或伪造返回值绕过气隙与 DSR 门禁，v0.32.0 在 `quant_system/research_os/edfs/` 内落地纵深隔离架构：
 
 1. **进程级不可卸载守卫与子线程防绕过**：
    - 注册进程级不可卸载的 `permanent_ctx` 与全局活跃上下文集合 `active_guard_ctxs`，彻底阻断在子线程中绕过 `_audit_hook` 与 `_guarded_duckdb_connect` 读取未授权路径或封存留出集的行为；
@@ -82,7 +82,7 @@ PrismQuant/
 
 ---
 
-## 5. 强制验收门槛（69 项 EDFS pytest 用例 · v0.31.5）
+## 5. 强制验收门槛（69 项 EDFS pytest 用例 · v0.32.0）
 
 - **Phase 1 (`test_edfs_ledger_and_policy.py`)**：配置拒绝空转轮询、气隙不可开放、Append-Only 无删改接口、`KILLED_L0=0.0`、`KILLED_L1=1.0`、变异惩罚 `1.5×`、语义指纹防换皮家族追认、原 `trials.csv` 零破坏。
 - **Phase 2 (`test_edfs_triggers_and_breakers.py`)**：无事件保持 `SLEEPING`、同类事件冷却防抖、`PAPER_DRIFT` P0 抢占暂停探索、绝对日期气隙拦截 `2025-01-01+`、滚动尾窗气隙拦截、每日 50 次 L1+ 熔断、变异深度 `>2` 冻结家族、连续 3 次报错熔断、重启后 `TRIPPED` 与冷却期持久化不丢失。

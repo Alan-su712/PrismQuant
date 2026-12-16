@@ -861,18 +861,46 @@ class ConvexityExecutionFSM:
 
             # 1) 逐仓强平
             if (side == "LONG" and px <= liq) or (side == "SHORT" and px >= liq):
-                events.append(self._close_full(sym, exit_price=liq, reason="ISOLATED_LIQUIDATION", liquidated=True, ts=ts))
+                events.append(
+                    self._close_full(
+                        sym,
+                        exit_price=liq,
+                        reason="ISOLATED_LIQUIDATION",
+                        liquidated=True,
+                        ts=ts,
+                        trigger_price=liq,
+                    )
+                )
                 continue
 
-            # 2) 服务端硬止损 / 保本止损 / 追踪止损触发
+            # 2) 服务端硬止损 / 保本止损 / 追踪止损触发（市价止损须按真实穿损市价成交，不得抹掉跳空亏损）
             if (side == "LONG" and px <= stop) or (side == "SHORT" and px >= stop):
                 reason = "TRAILING_STOP_PROFIT" if pos.get("partial_tp_taken") else ("BREAKEVEN_STOP" if pos.get("breakeven_armed") else "SERVER_STOP_MARKET")
-                events.append(self._close_full(sym, exit_price=stop, reason=reason, liquidated=False, ts=ts))
+                fill_px = min(stop, px) if side == "LONG" else max(stop, px)
+                events.append(
+                    self._close_full(
+                        sym,
+                        exit_price=fill_px,
+                        reason=reason,
+                        liquidated=False,
+                        ts=ts,
+                        trigger_price=stop,
+                    )
+                )
                 continue
 
-            # 3) 达到最终大目标止盈
+            # 3) 达到最终大目标止盈（限价止盈保持挂单成交价）
             if (side == "LONG" and px >= tp) or (side == "SHORT" and px <= tp):
-                events.append(self._close_full(sym, exit_price=tp, reason="TARGET_TP_FULL", liquidated=False, ts=ts))
+                events.append(
+                    self._close_full(
+                        sym,
+                        exit_price=tp,
+                        reason="TARGET_TP_FULL",
+                        liquidated=False,
+                        ts=ts,
+                        trigger_price=tp,
+                    )
+                )
                 continue
 
             # 3b) 僵死持仓时间止损 (TIME_STOP_STALE)：释放横盘死资金槽位
@@ -1034,6 +1062,7 @@ class ConvexityExecutionFSM:
                         "closed_quantity": close_qty,
                         "remaining_quantity": new_qty,
                         "realized_usd": round(net, 3),
+                        "fee_usd": round(fee, 4),
                         "r": round(cur_r, 2),
                     })
 
@@ -1068,7 +1097,16 @@ class ConvexityExecutionFSM:
         self.save()
         return events
 
-    def _close_full(self, symbol: str, *, exit_price: float, reason: str, liquidated: bool, ts: str) -> dict[str, Any]:
+    def _close_full(
+        self,
+        symbol: str,
+        *,
+        exit_price: float,
+        reason: str,
+        liquidated: bool,
+        ts: str,
+        trigger_price: float | None = None,
+    ) -> dict[str, Any]:
         pos = self.state["positions"].pop(symbol)
         qty = float(pos["quantity"])
         entry = float(pos["entry_price"])
@@ -1099,13 +1137,32 @@ class ConvexityExecutionFSM:
         entry_fee = float(pos.get("entry_fee_usd") or 0.0)
         total_trade_pnl = round(partial_pnl + net - entry_fee, 4)
         total_trade_fee = round(entry_fee + partial_fee + fee, 4)
+        entry_notional = abs(qty * entry)
+        exit_notional = abs(qty * exit_price)
+        entry_fee_mode = str(pos.get("entry_fee_mode") or "MAKER").upper()
+        eff_trigger = (
+            float(trigger_price)
+            if (trigger_price is not None and math.isfinite(float(trigger_price)) and float(trigger_price) > 0.0)
+            else float(exit_price)
+        )
+        realized_slippage_bps = (
+            round(max(0.0, abs(float(exit_price) - eff_trigger) / max(1e-12, eff_trigger) * 10_000.0), 4)
+            if eff_trigger > 0.0
+            else 0.0
+        )
         rec = {
             "symbol": symbol,
             "side": side,
             "regime": pos.get("regime"),
             "leverage": pos.get("leverage"),
+            "quantity": round(qty, 6),
             "entry_price": entry,
             "exit_price": round(exit_price, 6),
+            "trigger_price": round(eff_trigger, 6),
+            "realized_slippage_bps": realized_slippage_bps,
+            "notional_usd": round(entry_notional, 4),
+            "exit_notional_usd": round(exit_notional, 4),
+            "entry_fee_mode": entry_fee_mode,
             "partial_pnl_usd": round(partial_pnl, 4),
             "final_leg_pnl_usd": round(net, 4),
             "pnl_usd": total_trade_pnl,

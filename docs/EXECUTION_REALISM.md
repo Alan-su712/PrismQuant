@@ -1,4 +1,4 @@
-# 执行真实性模型（Execution Realism · v0.31.5）
+# 执行真实性模型（Execution Realism · v0.32.0）
 
 > 本文说明 Alpha-X / PrismPulse 的**队列感知（Queue-Position Aware）撮合仿真**到底建模了什么、没建模什么，以及它与 CTA 组合回测引擎的边界关系。凡是回测/看板里出现“含排队成交”“真实滑点”的表述，都必须以本文的假设为边界。
 
@@ -25,10 +25,10 @@
 
 因此该模型适合做**压力推演与相对比较**，不能当作真实成交回报的精确预测。
 
-## 3. 与现有回测的关系（v0.31.5）
+## 3. 与现有回测的关系（v0.32.0）
 
 - **CTA 组合回测与统计保真（`quant_system/backtest/runner.py` / `research_os/cta_engine.py` / `research_os/overfit_metrics.py`）**：
-  - 已在 `v0.31.5` 升级为包含手续费、滑点 bps、逐 bar 因果资金费率、t+1 成交假设、**GP-2013 精确闭式动态调仓**（$w_{\text{aim}} = \frac{1}{1 + \phi a}$）、**Man AHL (2015)** 钟形防过热趋势响应、**盯市漂移换手核算（mark-to-market drift turnover）**、**破产熔断停机（bankruptcy halt）**、**DSR 按 $\sqrt{\text{eff\_ppy}}$ 统一频率归一化** 与 **Newey-West HAC 自相关稳健估计**；
+  - 已在 `v0.32.0` 升级为包含手续费、滑点 bps、逐 bar 因果资金费率、t+1 成交假设、**GP-2013 精确闭式动态调仓**（$w_{\text{aim}} = \frac{1}{1 + \phi a}$）、**Man AHL (2015)** 钟形防过热趋势响应、**盯市漂移换手核算（mark-to-market drift turnover）**、**破产熔断停机（bankruptcy halt）**、**DSR 按 $\sqrt{\text{eff\_ppy}}$ 统一频率归一化** 与 **Newey-West HAC 自相关稳健估计**；
   - 上述属于组合层换手成本与统计保真加固，**尚未接入**本文的 `queue_sim.py` 盘口队列模型；
 - **零密钥示例与测试**（`examples/quickstart_demo.py`）与 `tests/quant_system/test_queue_realism.py` 使用本文队列仿真模型；
 - 在两套引擎完成口径统一之前，文档中不应写“CTA 回测已包含排队成交”。

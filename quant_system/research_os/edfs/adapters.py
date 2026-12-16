@@ -34,7 +34,13 @@ if TYPE_CHECKING:
 
 _FORBIDDEN_CALLS = frozenset({"eval", "exec", "compile", "__import__", "open", "system", "popen"})
 _FORBIDDEN_LOOKAHEAD_ATTRS = frozenset({"bfill", "backfill", "lookahead"})
+_FORBIDDEN_FILLNA_METHODS = frozenset({"bfill", "backfill"})
+_ALLOWED_FILLNA_METHODS = frozenset({"ffill", "pad"})
 _RESERVED_PARAM_PREFIXES = ("_l1_", "_l2_", "_l3_")
+_L3_MIN_PPY = 12.0
+_L3_MAX_PPY = 525_600.0
+_L3_MIN_SCALAR_TRIAL_STD = 0.10
+_L3_MAX_N_OBS = 2_000_000
 
 
 def _require_optional_spec(spec: Any, *, field_name: str) -> SandboxEvaluatorSpec | None:
@@ -127,6 +133,147 @@ def _check_shift_call_pit_safe(call_node: ast.Call) -> tuple[bool, str]:
     return True, ""
 
 
+def _is_numpy_attr_call(call_node: ast.Call, attr_name: str) -> bool:
+    return (
+        isinstance(call_node.func, ast.Attribute)
+        and call_node.func.attr == attr_name
+        and isinstance(call_node.func.value, ast.Name)
+        and call_node.func.value.id in ("np", "numpy")
+    )
+
+
+def _check_nonneg_periods_call_pit_safe(call_node: ast.Call, *, fn_name: str) -> tuple[bool, str]:
+    """校验 pct_change(...) / diff(...) 的 periods 参数，禁止负数未来差分/收益率及动态不确定平移。"""
+    for kw in call_node.keywords:
+        if kw.arg is None:
+            return False, f"检测到 {fn_name}(**kwargs) 动态参数，无法证明无未来差分"
+
+    periods_kws = [kw for kw in call_node.keywords if kw.arg == "periods"]
+
+    # 特判 np.diff(arr, n=...)：首位置参数是数组而非 periods
+    if fn_name == "diff" and _is_numpy_attr_call(call_node, "diff"):
+        if periods_kws:
+            val = _eval_static_numeric_const(periods_kws[0].value)
+            if val is None or val < 0.0:
+                return False, f"检测到 np.diff(periods={val}) 非法/负数差分参数"
+        n_kws = [kw for kw in call_node.keywords if kw.arg == "n"]
+        if n_kws:
+            n_val = _eval_static_numeric_const(n_kws[0].value)
+            if n_val is None or n_val < 0.0:
+                return False, f"检测到 np.diff(n={n_val}) 非法/负数差分阶数"
+        return True, ""
+
+    if call_node.args and periods_kws:
+        return False, f"检测到 {fn_name}() 同时传入位置与 periods 关键字参数，拒绝歧义调用"
+
+    periods_expr: ast.AST | None = None
+    if call_node.args:
+        periods_expr = call_node.args[0]
+    elif periods_kws:
+        periods_expr = periods_kws[0].value
+    else:
+        # 裸调用默认 periods=1（严格向后滞后，安全）
+        return True, ""
+
+    val = _eval_static_numeric_const(periods_expr)
+    if val is None:
+        return False, f"检测到 {fn_name}() 使用动态/非字面量 periods，无法静态证明非负"
+    if val < 0.0:
+        return False, f"检测到 {fn_name}({val}) 负数未来平移（未来函数）"
+    return True, ""
+
+
+def _check_fillna_call_pit_safe(call_node: ast.Call) -> tuple[bool, str]:
+    """校验 fillna(...) 禁止 method='bfill' / 'backfill' 或动态 method/kwargs 导致未来回填。"""
+    for kw in call_node.keywords:
+        if kw.arg is None:
+            return False, "检测到 fillna(**kwargs) 动态参数，无法证明无未来回填"
+
+    method_exprs: list[ast.AST] = [kw.value for kw in call_node.keywords if kw.arg == "method"]
+    if len(call_node.args) >= 2:
+        method_exprs.append(call_node.args[1])
+
+    for expr in method_exprs:
+        if isinstance(expr, ast.Constant) and expr.value is None:
+            continue
+        if isinstance(expr, ast.Constant) and isinstance(expr.value, str):
+            low = expr.value.strip().lower()
+            if low in _FORBIDDEN_FILLNA_METHODS:
+                return False, f"检测到 fillna(method={expr.value!r}) 未来向后填充（未来函数）"
+            if low not in _ALLOWED_FILLNA_METHODS:
+                return False, f"检测到 fillna(method={expr.value!r}) 未知填充方式，fail-closed 拒绝"
+            continue
+        return False, "检测到 fillna() 使用动态/非字面量 method，无法静态证明无未来回填"
+    return True, ""
+
+
+def _check_roll_shift_expr_nonneg(expr: ast.AST) -> tuple[bool, str]:
+    if isinstance(expr, (ast.Tuple, ast.List)):
+        if not expr.elts:
+            return False, "检测到 roll() 空 shift 序列，fail-closed 拒绝"
+        for el in expr.elts:
+            val = _eval_static_numeric_const(el)
+            if val is None:
+                return False, "检测到 roll() 使用动态/非字面量 shift，无法静态证明非负"
+            if val < 0.0:
+                return False, f"检测到 roll(..., {val}) 负数未来滚动平移（未来函数）"
+        return True, ""
+    val = _eval_static_numeric_const(expr)
+    if val is None:
+        return False, "检测到 roll() 使用动态/非字面量 shift，无法静态证明非负"
+    if val < 0.0:
+        return False, f"检测到 roll(..., {val}) 负数未来滚动平移（未来函数）"
+    return True, ""
+
+
+def _check_roll_call_pit_safe(call_node: ast.Call) -> tuple[bool, str]:
+    """校验 np.roll(x, shift) / roll(...)，禁止负数向未来滚动及动态 shift。"""
+    for kw in call_node.keywords:
+        if kw.arg is None:
+            return False, "检测到 roll(**kwargs) 动态参数，无法证明无未来平移"
+
+    shift_kws = [kw for kw in call_node.keywords if kw.arg in ("shift", "shifts")]
+    if shift_kws:
+        return _check_roll_shift_expr_nonneg(shift_kws[0].value)
+
+    is_func_style = isinstance(call_node.func, ast.Name) or _is_numpy_attr_call(call_node, "roll")
+    if is_func_style:
+        if len(call_node.args) < 2:
+            return False, "检测到 roll() 缺少静态 shift 参数，fail-closed 拒绝"
+        return _check_roll_shift_expr_nonneg(call_node.args[1])
+
+    # 方法风格（如 obj.roll(-1) 或 helper.roll(x, -1)）
+    if len(call_node.args) == 1:
+        return _check_roll_shift_expr_nonneg(call_node.args[0])
+    if len(call_node.args) >= 2:
+        # 若首参为静态数值/元组（如 tensor.roll(-1, 0)），首参即 shift；否则次参为 shift（如 mod.roll(x, -1)）
+        if isinstance(call_node.args[0], (ast.Tuple, ast.List)) or _eval_static_numeric_const(call_node.args[0]) is not None:
+            return _check_roll_shift_expr_nonneg(call_node.args[0])
+        return _check_roll_shift_expr_nonneg(call_node.args[1])
+    return False, "检测到 roll() 缺少静态 shift 参数，fail-closed 拒绝"
+
+
+def _check_rolling_call_pit_safe(call_node: ast.Call) -> tuple[bool, str]:
+    """校验 rolling(..., center=...)，严格禁止 center=True 或动态 center 引入双边未来窗口。"""
+    for kw in call_node.keywords:
+        if kw.arg is None:
+            return False, "检测到 rolling(**kwargs) 动态参数，无法证明 center=False"
+
+    center_exprs: list[ast.AST] = [kw.value for kw in call_node.keywords if kw.arg == "center"]
+    if len(call_node.args) >= 3:
+        center_exprs.append(call_node.args[2])
+
+    for expr in center_exprs:
+        if isinstance(expr, ast.Constant) and (
+            expr.value is False or (type(expr.value) is int and expr.value == 0)
+        ):
+            continue
+        if isinstance(expr, ast.Constant) and bool(expr.value):
+            return False, "检测到 rolling(..., center=True) 双边居中窗口（未来函数）"
+        return False, "检测到 rolling(..., center=...) 使用动态/非 False 参数，无法静态证明因果窗口"
+    return True, ""
+
+
 def _moments_from_returns(returns: Sequence[float]) -> tuple[int, float, float] | None:
     """从真实收益序列计算 (n_obs, skewness, raw_kurtosis [正态=3.0])；样本不足返回 None。"""
     arr = np.asarray(
@@ -204,11 +351,27 @@ class PrismQuantL0Adapter:
                     return StageResult(FunnelStage.L0_STATIC, False, "SANDBOX_VIOLATION", detail=f"禁止调用: {fn_name}")
                 if fn_name in _FORBIDDEN_LOOKAHEAD_ATTRS:
                     return StageResult(FunnelStage.L0_STATIC, False, "PIT_VIOLATION", detail=f"检测到未来函数算子: {fn_name}")
-                # P0-2: 严查 shift(...) 位置参数、periods= 关键字、常量折叠负值与动态表达式
+                # P0-2 & 红队 L0 加固: 严查 shift/pct_change/diff/fillna/roll/rolling 未来函数算子
                 if fn_name == "shift":
                     ok_shift, shift_msg = _check_shift_call_pit_safe(node)
                     if not ok_shift:
                         return StageResult(FunnelStage.L0_STATIC, False, "PIT_VIOLATION", detail=shift_msg)
+                elif fn_name in ("pct_change", "diff"):
+                    ok_per, per_msg = _check_nonneg_periods_call_pit_safe(node, fn_name=fn_name)
+                    if not ok_per:
+                        return StageResult(FunnelStage.L0_STATIC, False, "PIT_VIOLATION", detail=per_msg)
+                elif fn_name == "fillna":
+                    ok_fill, fill_msg = _check_fillna_call_pit_safe(node)
+                    if not ok_fill:
+                        return StageResult(FunnelStage.L0_STATIC, False, "PIT_VIOLATION", detail=fill_msg)
+                elif fn_name == "roll":
+                    ok_roll, roll_msg = _check_roll_call_pit_safe(node)
+                    if not ok_roll:
+                        return StageResult(FunnelStage.L0_STATIC, False, "PIT_VIOLATION", detail=roll_msg)
+                elif fn_name == "rolling":
+                    ok_rolling, rolling_msg = _check_rolling_call_pit_safe(node)
+                    if not ok_rolling:
+                        return StageResult(FunnelStage.L0_STATIC, False, "PIT_VIOLATION", detail=rolling_msg)
 
         return StageResult(FunnelStage.L0_STATIC, True, detail="L0 静态与防未来函数门禁通过")
 
@@ -423,9 +586,12 @@ class PrismQuantL3Adapter:
         if periods_per_year is not None and (
             type(periods_per_year) not in (int, float)
             or not math.isfinite(float(periods_per_year))
-            or float(periods_per_year) <= 0.0
+            or float(periods_per_year) < _L3_MIN_PPY
+            or float(periods_per_year) > _L3_MAX_PPY
         ):
-            raise HoldoutAirGapError("periods_per_year 必须为正有限数值或 None")
+            raise HoldoutAirGapError(
+                f"periods_per_year 必须为 [{_L3_MIN_PPY}, {_L3_MAX_PPY}] 范围内的有限数值或 None"
+            )
         object.__setattr__(self, "_evaluator_spec", spec)
         object.__setattr__(self, "_min_dsr", float(min_dsr))
         object.__setattr__(self, "_market", market.strip() if market is not None else None)
@@ -486,21 +652,61 @@ class PrismQuantL3Adapter:
             )
         raw_sr = float(sr_val)
 
-        # 2) 真实观测数、偏度、原始峰度（支持从 returns 序列计算或显式提供，严禁回退正态缺省）
+        # 2) 真实观测数、偏度、原始峰度：
+        #    若 ev 提供 returns 列表，父进程必须优先以 returns 实算 (ret_n, ret_skew, ret_kurt) 为准，
+        #    严禁不可信标量覆盖实算矩；若同时提供 n_obs 且与 returns 有效长度不一致则直接 fail-closed 拒绝。
         n_obs_val = ev.get("n_obs")
         skew_val = ev.get("skewness")
         kurt_val = ev.get("kurtosis")
         raw_rets = ev.get("returns")
-        if type(raw_rets) is list:
+        has_returns_verified = False
+        if "returns" in ev and raw_rets is not None:
+            if type(raw_rets) is not list:
+                return StageResult(
+                    stage=FunnelStage.L3_REDTEAM,
+                    passed=False,
+                    kill_reason_code="L3_MISSING_MOMENTS",
+                    metrics={"sharpe_raw": raw_sr},
+                    token_cost=token_cost,
+                    detail="L3 returns 字段非有效 list，fail-closed 拒绝",
+                )
+            valid_ret_count = sum(
+                1 for x in raw_rets if type(x) in (int, float) and math.isfinite(float(x))
+            )
+            if n_obs_val is not None:
+                if type(n_obs_val) is not int or int(n_obs_val) != valid_ret_count:
+                    return StageResult(
+                        stage=FunnelStage.L3_REDTEAM,
+                        passed=False,
+                        kill_reason_code="L3_OBS_MISMATCH",
+                        metrics={"sharpe_raw": raw_sr},
+                        token_cost=token_cost,
+                        detail=f"L3 报告 n_obs={n_obs_val!r} 与 returns 实算样本数 ({valid_ret_count}) 冲突，fail-closed 拒绝",
+                    )
             mom = _moments_from_returns(raw_rets)
-            if mom is not None:
-                ret_n, ret_skew, ret_kurt = mom
-                if n_obs_val is None:
-                    n_obs_val = ret_n
-                if skew_val is None:
-                    skew_val = ret_skew
-                if kurt_val is None:
-                    kurt_val = ret_kurt
+            if mom is None:
+                return StageResult(
+                    stage=FunnelStage.L3_REDTEAM,
+                    passed=False,
+                    kill_reason_code="L3_INSUFFICIENT_OBS" if valid_ret_count < 4 else "L3_MISSING_MOMENTS",
+                    metrics={"sharpe_raw": raw_sr},
+                    token_cost=token_cost,
+                    detail=f"L3 returns 序列无法计算有效高阶矩 (valid_returns={valid_ret_count})，禁止不可信标量覆盖",
+                )
+            ret_n, ret_skew, ret_kurt = mom
+            if n_obs_val is not None and int(n_obs_val) != ret_n:
+                return StageResult(
+                    stage=FunnelStage.L3_REDTEAM,
+                    passed=False,
+                    kill_reason_code="L3_OBS_MISMATCH",
+                    metrics={"sharpe_raw": raw_sr},
+                    token_cost=token_cost,
+                    detail=f"L3 报告 n_obs={n_obs_val} 与 returns 实算样本数 ({ret_n}) 冲突，fail-closed 拒绝",
+                )
+            n_obs_val = ret_n
+            skew_val = ret_skew
+            kurt_val = ret_kurt
+            has_returns_verified = True
 
         if n_obs_val is None or type(n_obs_val) is not int:
             return StageResult(
@@ -520,6 +726,15 @@ class PrismQuantL3Adapter:
                 metrics={"sharpe_raw": raw_sr},
                 token_cost=token_cost,
                 detail=f"L3 真实观测样本数不足 (n_obs={n_obs} < 2)",
+            )
+        if not has_returns_verified and n_obs > _L3_MAX_N_OBS:
+            return StageResult(
+                stage=FunnelStage.L3_REDTEAM,
+                passed=False,
+                kill_reason_code="L3_INVALID_OBS",
+                metrics={"sharpe_raw": raw_sr},
+                token_cost=token_cost,
+                detail=f"L3 无 returns 序列佐证时 n_obs={n_obs} 超出合理上限 ({_L3_MAX_N_OBS})，fail-closed 拒绝",
             )
 
         if (
@@ -542,23 +757,48 @@ class PrismQuantL3Adapter:
         skewness = float(skew_val)
         kurtosis = float(kurt_val)
 
-        # 3) 真实试验夏普离散度 trials_sharpe_std（严禁使用固定 0.45 冒充真实分布）
+        # 3) 真实试验夏普离散度 trials_sharpe_std（优先由 >=2 条真实 trial_sharpes 分布实算；
+        #    无分布佐证时严禁沙箱提交 < 0.10 的超小标量刷高 DSR）
         std_val = ev.get("trials_sharpe_std")
         raw_t_srs = ev.get("trial_sharpes")
-        if std_val is None and type(raw_t_srs) is list:
+        t_srs: list[float] = []
+        if type(raw_t_srs) is list:
             t_srs = [float(x) for x in raw_t_srs if type(x) in (int, float) and math.isfinite(float(x))]
-            if len(t_srs) >= 2:
-                std_val = float(np.std(t_srs, ddof=1))
-        if std_val is None or type(std_val) not in (int, float) or not math.isfinite(float(std_val)) or float(std_val) <= 0.0:
-            return StageResult(
-                stage=FunnelStage.L3_REDTEAM,
-                passed=False,
-                kill_reason_code="L3_MISSING_TRIAL_STD",
-                metrics={"sharpe_raw": raw_sr},
-                token_cost=token_cost,
-                detail="L3 缺少真实 trials_sharpe_std（或 >=2 条 trial_sharpes 分布），禁止使用固定 0.45 放行",
-            )
-        trials_sr_std = float(std_val)
+        if len(t_srs) >= 2:
+            dist_std = float(np.std(t_srs, ddof=1))
+            if not math.isfinite(dist_std) or dist_std <= 0.0:
+                return StageResult(
+                    stage=FunnelStage.L3_REDTEAM,
+                    passed=False,
+                    kill_reason_code="L3_INVALID_TRIAL_STD",
+                    metrics={"sharpe_raw": raw_sr},
+                    token_cost=token_cost,
+                    detail="L3 trial_sharpes 分布方差退化 (std <= 0)，fail-closed 拒绝",
+                )
+            trials_sr_std = dist_std
+        else:
+            if std_val is None or type(std_val) not in (int, float) or not math.isfinite(float(std_val)) or float(std_val) <= 0.0:
+                return StageResult(
+                    stage=FunnelStage.L3_REDTEAM,
+                    passed=False,
+                    kill_reason_code="L3_MISSING_TRIAL_STD",
+                    metrics={"sharpe_raw": raw_sr},
+                    token_cost=token_cost,
+                    detail="L3 缺少真实 trials_sharpe_std（或 >=2 条 trial_sharpes 分布），禁止使用固定 0.45 放行",
+                )
+            if float(std_val) < _L3_MIN_SCALAR_TRIAL_STD:
+                return StageResult(
+                    stage=FunnelStage.L3_REDTEAM,
+                    passed=False,
+                    kill_reason_code="L3_INVALID_TRIAL_STD",
+                    metrics={"sharpe_raw": raw_sr},
+                    token_cost=token_cost,
+                    detail=(
+                        f"L3 无 >=2 条真实 trial_sharpes 分布佐证时，标量 trials_sharpe_std={float(std_val):.4f} "
+                        f"低于最小合理下限 ({_L3_MIN_SCALAR_TRIAL_STD})，fail-closed 拒绝"
+                    ),
+                )
+            trials_sr_std = float(std_val)
 
         # 4) 跨市场盲测标记必须来自受信任评估结果且显式为 True，缺失即失败
         blind_ok = ev.get("cross_market_passed") is True
@@ -570,9 +810,26 @@ class PrismQuantL3Adapter:
             raw_mkt = ev.get("market")
             if type(raw_mkt) is str and raw_mkt.strip() and len(raw_mkt) <= 64:
                 eff_market = raw_mkt.strip()
-        if eff_ppy is None:
+        if "periods_per_year" in ev and ev.get("periods_per_year") is not None:
             raw_ppy = ev.get("periods_per_year")
-            if type(raw_ppy) in (int, float) and math.isfinite(float(raw_ppy)) and float(raw_ppy) > 0.0:
+            if (
+                type(raw_ppy) not in (int, float)
+                or not math.isfinite(float(raw_ppy))
+                or float(raw_ppy) < _L3_MIN_PPY
+                or float(raw_ppy) > _L3_MAX_PPY
+            ):
+                return StageResult(
+                    stage=FunnelStage.L3_REDTEAM,
+                    passed=False,
+                    kill_reason_code="L3_INVALID_PPY",
+                    metrics={"sharpe_raw": raw_sr},
+                    token_cost=token_cost,
+                    detail=(
+                        f"L3 沙箱返回非法 periods_per_year={raw_ppy!r}，"
+                        f"允许范围 [{_L3_MIN_PPY}, {_L3_MAX_PPY}]，fail-closed 拒绝"
+                    ),
+                )
+            if eff_ppy is None:
                 eff_ppy = float(raw_ppy)
         dsr_out = compute_deflated_sharpe_ratio(
             raw_sr,
@@ -642,6 +899,8 @@ def create_default_edfs_scheduler(
     l2_perturbation_fn: SandboxEvaluatorSpec | None = None,
     l3_evaluator: SandboxEvaluatorSpec | None = None,
     data_evidence: VerifiedDataset | None = None,
+    l3_market: str | None = None,
+    l3_periods_per_year: float | None = None,
 ) -> EDFSScheduler:
     """构建标准可运行 EDFS 状态机实例（未注入 SandboxEvaluatorSpec 或无实数据气隙证明时一律 fail-closed）。"""
     from quant_system.research_os.edfs.funnel import FalsificationFunnel
@@ -671,7 +930,11 @@ def create_default_edfs_scheduler(
         l0_runner=PrismQuantL0Adapter(),
         l1_runner=PrismQuantL1Adapter(evaluator=l1_evaluator),
         l2_runner=PrismQuantL2Adapter(perturbation_fn=l2_perturbation_fn),
-        l3_runner=PrismQuantL3Adapter(evaluator=l3_evaluator),
+        l3_runner=PrismQuantL3Adapter(
+            evaluator=l3_evaluator,
+            market=l3_market,
+            periods_per_year=l3_periods_per_year,
+        ),
         data_evidence=data_evidence,
     )
     return EDFSScheduler(policy=pol, ledger=ledger, breakers=breakers, funnel=funnel)

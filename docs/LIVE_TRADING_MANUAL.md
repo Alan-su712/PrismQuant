@@ -4,7 +4,7 @@
 
 ---
 
-## 一、实盘前置核心原则与硬门禁（v0.31.5）
+## 一、实盘前置核心原则与硬门禁（v0.32.0）
 
 1. **先浸泡、再过门禁、后小额试跑（M3 上线闸门）**：
    - 所有渠道与策略默认锁定在 **模拟盘（Paper Mode）**，绝不静默发真实委托。
@@ -21,7 +21,7 @@
 4. **LLM 物理隔离与毫秒级 `KILL` 急停**：
    - 大模型（Ollama / DeepSeek / OpenAI / Gemini 等）与 MCP AI 客户端在架构上**物理隔绝实盘下单权限**，仅做只读科研复盘与风险摘要；真正控制开平仓与止损的始终是确定性数学与执行状态机。
    - 任何时刻点击顶栏红色 **`KILL`**（或执行 `pquant kill`），都会在毫秒内冻结一切新开仓、强制切回模拟盘并清零内存解密密钥（保留止损/平仓逃生路径）。`TradingRunner` 在最终发单层会二次复核 `KILL_SWITCH`，并配有独立 `<= 1s` 急停巡检器（清零后带退避），加密永续侧则对未成交开仓挂单重试撤单直至终态，同时**严格保留 `reduceOnly` 保护止损单**。
-5. **全局硬杠杆天花板（v0.31.5）**：
+5. **全局硬杠杆天花板（v0.32.0）**：
    - 加密货币永续合约全局硬上限为 **`<= 30x`**（常规默认上限 `20x`；即使显式开启 `allow_high_leverage_sandbox=True` 也硬封顶在 `30x`，历史高倍档位已被永久物理封禁）；
    - 美股 TradFi 杠杆上限 **`<= 10x`**，非盘中/盘外时段自动收紧至 **`<= 3x`**；
    - 凡设定 **`>= 5x`** 固定杠杆时，界面强制弹出高杠杆风险确认弹窗，未经确认禁止保存生效。
@@ -34,7 +34,7 @@
 - **默认核心策略（`pure_math_cta`）**：采用纯数学多资产 CTA（Ledoit-Wolf 协方差收缩 + QP 权重优化 + 波动率目标），**无本地 LLM 硬依赖**；防御国债腿（如 `SHY`）在避险切换时豁免单股 2% 仓位上限，避免防线被误裁。
 - **嘉信 OAuth 7 天强制续签**：Charles Schwab Refresh Token 每 7 天过期一次；请在过期前通过网页看板「系统设置 → 交易渠道与向导 → Charles Schwab 重新授权」或终端运行 `pquant connect` 刷新，并用 `pquant smoke` 做只读报价校验。
 - **日内防抖、杠杆上限与账户交割**：日内策略内置美东 `09:30–09:35` 开盘前 5 分钟防插针观察期与止损冷静期；TradFi 杠杆硬上限 `<= 10x`（盘外时段 `<= 3x`）；请按自身现金/保证金账户可用购买力与 T+1 交割规则合理设置单笔与总资金上限。
-- **v0.31.5 美股实盘账本与意图加固（`LiveBroker` / `TradingRunner` / `TradingTerminalService`）**：
+- **v0.32.0 美股实盘账本与意图加固（`LiveBroker` / `TradingRunner` / `TradingTerminalService`）**：
   - 下单前先执行 `fsync` 预写订单意图（`PREPARED` / `SUBMITTING` / `UNKNOWN`），并透传原生 `client_order_id`（Alpaca / IBKR / Tradier 原生透传；Schwab 采用本地预写 + 对账确认）；
   - 账本 `_save()` 遇到 `OSError` 时立即执行**内存 + 磁盘双锁**防止失控重发；
   - `sync()` 绝不在 15 秒后静默将 `WORKING`/未知单升级为终态，借助单调递增 `_mutation_seq` + `_inflight_intent_ids` 杜绝并发竞态，严格仅按已确认 `filled` 结算（阻断 `CANCELED, filled=0` 幽灵清仓），自 `fill_detected_at` 起保留 30 秒宽限窗口，且**保护性 `SELL` 平仓豁免由 `BUY` 引发的标的锁定**。
@@ -45,7 +45,7 @@
   - 强制使用 **逐仓模式（`ISOLATED`）** 隔离单仓风险，全局杠杆硬上限 **`<= 30x`**（默认常规 `<= 20x`，`>= 5x` 弹出固定杠杆风险确认），内置强平安全距离核算、单笔净值风险反推合约张数与服务端 ATR 硬止损；
   - 持仓浮盈达到保本阈值后才允许触发 `+1.80R` 区间内的赢家安全加仓，加仓后实时重算组合强平价与保护止损；高倍杠杆下仍需高度警惕极端插针穿仓与滑点风险。
 - **降费与资金费成本**：优先使用 `Maker Post-Only (0.02%)` 降低往返手续费磨损，并计入 8 小时方向性资金费率成本与拥挤度防线。
-- **v0.31.5 7 所永续安全加固（Binance / Bybit / OKX / Bitget / GateIO / KuCoin / Hyperliquid）**：
+- **v0.32.0 7 所永续安全加固（Binance / Bybit / OKX / Bitget / GateIO / KuCoin / Hyperliquid）**：
   - 真实挂单查询（含 Bybit 分页查询）与 `KILL_SWITCH` 重试直至终态的开仓挂单撤单，**严格保留 `reduceOnly` 保护止损单**；
   - 确定性 `client_order_id` 预写与超时对账（覆盖 Bitget / GateIO / KuCoin 原生透传；追踪 `-5022` `_R1` 重试后缀，**`NOT_FOUND` 绝不视为未成交终态证明**）；Binance 配备基准增量封顶回滚（baseline-delta capped rollback）；
   - `live_reconcile` 在接口不健康时执行安全降级，补齐 OKX `ct_val` 基础币换算与 `alt_perps` `"quantity"` 字段口径对齐，Bitget 补齐 `reduce_position()` 与逐仓隔离；引入 `pending_reconcile` 占位隔离与 `alpha_x_state_lock` 锁超时 fail-closed 保护。
@@ -59,7 +59,7 @@
 
 ## 三、独立下单终端四重实盘安全门
 
-通过顶部导航进入 **「独立交易（Trading Terminal）」** 进行手工下单时，默认锁定为 **模拟盘（Paper）**；v0.31.5 起美股手工实盘委托统一路由至共享 `LiveBroker` 预写账本，杜绝自动化引擎与手工终端账本分裂。切换至 **实盘（Live）** 委托必须依次通过以下四重硬门禁：
+通过顶部导航进入 **「独立交易（Trading Terminal）」** 进行手工下单时，默认锁定为 **模拟盘（Paper）**；v0.32.0 起美股手工实盘委托统一路由至共享 `LiveBroker` 预写账本，杜绝自动化引擎与手工终端账本分裂。切换至 **实盘（Live）** 委托必须依次通过以下四重硬门禁：
 1. **全局急停核验**：确认当前未触发 `KILL_SWITCH`；
 2. **金库解封核验**：`PrismVault` 已初始化且处于解封状态；
 3. **单笔资金硬帽**：订单名义金额不得超过你在风控配置中设定的实盘单笔上限；

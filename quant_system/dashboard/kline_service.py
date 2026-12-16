@@ -647,11 +647,40 @@ def _build_crypto_overlays(
     return {"position": pos_overlay, "markers": markers[-30:]}
 
 
+def _resolve_tradfi_default_stop_pct(
+    runtime_config_path: Path | None = None,
+    default_stop_loss_pct: float | None = None,
+) -> float:
+    """解析美股模拟盘默认追踪止损比例（兼容 risk_overrides / strategy_overrides，兜底 8.5%）。"""
+    raw = default_stop_loss_pct
+    if raw is None:
+        try:
+            rt_cfg = load_runtime_config(runtime_config_path)
+            ro = rt_cfg.risk_overrides if isinstance(rt_cfg.risk_overrides, dict) else {}
+            so = rt_cfg.strategy_overrides if isinstance(rt_cfg.strategy_overrides, dict) else {}
+            raw = ro.get("intraday_stop_loss_pct")
+            if raw is None:
+                raw = so.get("hard_stop_max_pct")
+        except Exception:  # noqa: BLE001
+            raw = None
+    try:
+        pct = float(raw) if raw is not None else 0.085
+    except (TypeError, ValueError):
+        pct = 0.085
+    if pct > 1.0:
+        pct = pct / 100.0
+    if pct <= 0.0:
+        pct = 0.085
+    return min(0.50, max(0.005, pct))
+
+
 def _build_tradfi_overlays(
     symbol: str,
     *,
     paper_ledger_path: Path | None = None,
     alpha_state_path: Path | None = None,
+    runtime_config_path: Path | None = None,
+    default_stop_loss_pct: float | None = None,
 ) -> dict[str, Any]:
     """从传统美股模拟盘账本与策略状态提取持仓均价/止损线与历史买卖成交箭头。"""
     led = safe_read_json(paper_ledger_path or PAPER_LEDGER_PATH, default={})
@@ -662,22 +691,63 @@ def _build_tradfi_overlays(
 
     if isinstance(led, dict):
         pos_raw = (led.get("positions") or {}).get(sym_u)
-        if isinstance(pos_raw, dict) and float(pos_raw.get("quantity") or 0.0) > 0.0:
-            entry = float(pos_raw.get("avg_cost") or pos_raw.get("entry_price") or 0.0)
+        qty_val = (
+            float(pos_raw.get("quantity") if pos_raw.get("quantity") is not None else (pos_raw.get("qty") or 0.0))
+            if isinstance(pos_raw, dict)
+            else 0.0
+        )
+        if isinstance(pos_raw, dict) and qty_val > 0.0:
+            entry = float(
+                pos_raw.get("avg_price")
+                or pos_raw.get("avg_cost")
+                or pos_raw.get("entry_price")
+                or 0.0
+            )
             stop_px = 0.0
+            stop_label = "SL"
             tp_px = 0.0
-            if isinstance(ast, dict):
-                apos = (ast.get("positions") or {}).get(sym_u)
-                if isinstance(apos, dict):
-                    stop_px = float(apos.get("stop_price") or apos.get("trailing_stop") or 0.0)
-                    tp_px = float(apos.get("target_price") or apos.get("take_profit") or 0.0)
+            apos = (ast.get("positions") or {}).get(sym_u) if isinstance(ast, dict) else None
+            if isinstance(apos, dict):
+                explicit_sl = float(apos.get("stop_price") or 0.0)
+                explicit_trail = float(apos.get("trailing_stop") or 0.0)
+                if explicit_sl > 0.0:
+                    stop_px = explicit_sl
+                    stop_label = "SL"
+                elif explicit_trail > 0.0:
+                    stop_px = explicit_trail
+                    stop_label = "TRAIL"
+                tp_px = float(apos.get("target_price") or apos.get("take_profit") or 0.0)
+            if stop_px <= 0.0:
+                explicit_sl = float(pos_raw.get("stop_price") or 0.0)
+                explicit_trail = float(pos_raw.get("trailing_stop") or 0.0)
+                if explicit_sl > 0.0:
+                    stop_px = explicit_sl
+                    stop_label = "SL"
+                elif explicit_trail > 0.0:
+                    stop_px = explicit_trail
+                    stop_label = "TRAIL"
+            if stop_px <= 0.0:
+                hwm_raw = (
+                    (apos.get("high_water_mark") if isinstance(apos, dict) else None)
+                    or pos_raw.get("high_water_mark")
+                    or 0.0
+                )
+                hwm = float(hwm_raw or 0.0)
+                if hwm > 0.0:
+                    stop_pct = _resolve_tradfi_default_stop_pct(
+                        runtime_config_path=runtime_config_path,
+                        default_stop_loss_pct=default_stop_loss_pct,
+                    )
+                    anchor = max(hwm, entry) if entry > 0.0 else hwm
+                    stop_px = max(0.01, anchor * (1.0 - stop_pct))
+                    stop_label = "TRAIL"
             pos_overlay = {
                 "side": "LONG",
                 "leverage": 1,
-                "quantity": float(pos_raw.get("quantity") or 0.0),
+                "quantity": qty_val,
                 "entry": round(entry, 4),
                 "stop": round(stop_px, 4) if stop_px > 0 else 0.0,
-                "stop_label": "SL",
+                "stop_label": stop_label,
                 "tp": round(tp_px, 4) if tp_px > 0 else 0.0,
                 "liq": 0.0,
                 "unrealized_pnl_usd": 0.0,
@@ -1069,7 +1139,12 @@ def fetch_market_klines(
     overlays = (
         _build_crypto_overlays(eff_venue, sym, alpha_state_path=crypto_state_path)
         if mkt == "crypto"
-        else _build_tradfi_overlays(sym, paper_ledger_path=paper_ledger_path, alpha_state_path=alpha_state_path)
+        else _build_tradfi_overlays(
+            sym,
+            paper_ledger_path=paper_ledger_path,
+            alpha_state_path=alpha_state_path,
+            runtime_config_path=runtime_config_path,
+        )
     )
 
     last_px = float(candles[-1]["c"]) if candles else 0.0

@@ -161,6 +161,7 @@ class ResearchCentralDispatcher:
             "promotions": list(evo_raw.get("promotions") or [])[-20:],
             "pending_llm_experiment": dict(evo_raw.get("pending_llm_experiment") or {}) or None,
             "llm_experiments_tested": int(evo_raw.get("llm_experiments_tested") or 0),
+            "last_data_snapshot_ids": dict(evo_raw.get("last_data_snapshot_ids") or {}),
         }
         self._running: bool = False
         self._active_run: dict[str, Any] | None = None
@@ -556,12 +557,19 @@ class ResearchCentralDispatcher:
         auto_sync = bool(self._config.get("auto_sync_if_stale", True))
         auto_propose = bool(self._config.get("auto_propose_if_pass", True))
 
-        # 若选择 both，主跑 tradfi 并顺手做 crypto 增量巡检；支持 tradfi_50 (50股) 与 crypto_broad (36币) 机构宽池
-        primary_market = (
-            "crypto_broad"
-            if market_mode == "crypto_broad"
-            else ("crypto" if market_mode == "crypto" else ("tradfi_50" if market_mode == "tradfi_50" else "tradfi"))
-        )
+        # 若选择 both，按进化代数在 tradfi 与 crypto 间交替作为主市场深度进化；支持 tradfi_50 (50股) 与 crypto_broad (36币) 机构宽池
+        with self._lock:
+            _gen_cursor = int(self._evolution.get("generation", 0))
+        if market_mode == "crypto_broad":
+            primary_market = "crypto_broad"
+        elif market_mode == "crypto":
+            primary_market = "crypto"
+        elif market_mode == "tradfi_50":
+            primary_market = "tradfi_50"
+        elif market_mode == "both":
+            primary_market = "crypto" if (_gen_cursor % 2 == 1) else "tradfi"
+        else:
+            primary_market = "tradfi"
         db_market = "crypto" if primary_market in {"crypto", "crypto_broad"} else "tradfi"
         anchor_sym = "BTCUSDT" if db_market == "crypto" else "SPY"
 
@@ -705,10 +713,39 @@ class ResearchCentralDispatcher:
         # --------------------------------------------------------------
         # Stage 4: 动态不公平 4 梯队因子进化 2.0（体制分槽防误杀 + 置信度收缩 + 多标的联合体检 + AI 受控孵化）
         # --------------------------------------------------------------
-        # 提前静默计算 HMM 四体制供 Stage 4 体制分槽保底使用，Stage 5 直接复用零重复耗时
+        # 严守 80/20 因果边界：Stage 5 HMM 仅在 80% 样本内拟合（train_end=oos_split, causal_only=True），
+        # 喂给 Stage 4 / Stage 6 的体制与高波缩放严格取自 IS 截止点 oos_split-1，禁止任何 OOS 期末信息反喂！
+        n_anchor = len(anchor_bars)
+        oos_split = max(24, min(n_anchor - 1, int(n_anchor * 0.80))) if n_anchor > 24 else n_anchor
+        is_anchor_bars = list(anchor_bars[:oos_split])
+
         s5_pre_t0 = time.time()
-        hmm_res = fit_hmm_regimes(anchor_bars, interval=interval, market=db_market)
-        cur_regime = str(hmm_res.get("current_regime") or "range")
+        if n_anchor > 24:
+            hmm_res = fit_hmm_regimes(
+                anchor_bars,
+                interval=interval,
+                market=db_market,
+                train_end=oos_split,
+                causal_only=True,
+            )
+        else:
+            hmm_res = fit_hmm_regimes(anchor_bars, interval=interval, market=db_market)
+
+        hmm_regimes = list(hmm_res.get("regimes") or [])
+        hmm_posteriors = list(hmm_res.get("posteriors") or [])
+        is_end_idx = max(0, min(len(hmm_regimes) - 1, oos_split - 1)) if hmm_regimes else -1
+        cur_regime = (
+            str(hmm_regimes[is_end_idx])
+            if is_end_idx >= 0
+            else str(hmm_res.get("current_regime") or "range")
+        )
+        raw_prob = hmm_res.get("current_prob")
+        if raw_prob is None:
+            raw_prob = hmm_res.get("current_confidence", 0.5)
+        if 0 <= is_end_idx < len(hmm_posteriors) and isinstance(hmm_posteriors[is_end_idx], dict):
+            hmm_prob_val = float(hmm_posteriors[is_end_idx].get(cur_regime, raw_prob))
+        else:
+            hmm_prob_val = float(raw_prob)
         reg_meta = REGIME_META.get(cur_regime, REGIME_META["range"])
         rec_hv_scale = 0.25 if cur_regime == "high_vol" else (0.35 if cur_regime == "trend_down" else 0.45)
         s5_pre_ms = int((time.time() - s5_pre_t0) * 1000)
@@ -725,7 +762,7 @@ class ResearchCentralDispatcher:
             try:
                 from quant_system.research_os.llm_analyst import propose_llm_factor_blueprints
 
-                prev_asym = self.asymmetric_scheduler.get_status()
+                prev_asym = self.asymmetric_scheduler.get_snapshot()
                 prev_factors = list(prev_asym.get("factors") or [])
                 existing_fmls = [str(x.get("formula") or "") for x in prev_factors if x.get("formula")]
                 pruned_ctx = [
@@ -774,17 +811,22 @@ class ResearchCentralDispatcher:
         elite_factors = list(asymmetric_res.get("elite_factors") or [])
         dyn_tel = asymmetric_res.get("dynamic_telemetry") or {}
         dyn_blend_w = float(dyn_tel.get("recommended_elite_blend", 0.28))
-        tree_res = evaluate_factor_library_with_tree(anchor_bars, forward_horizon=4, n_splits=4)
+        # 树评估、相关性去重与自动保存严格限定在 80% IS 窗口内，彻底杜绝跨代 OOS 泄漏
+        tree_res = evaluate_factor_library_with_tree(is_anchor_bars, forward_horizon=4, n_splits=4)
         ranking = tree_res.get("ranking") or [] if tree_res.get("ok") else []
         top_formulas = [e["formula"] for e in elite_factors] + [r["formula"] for r in ranking[:4] if r["formula"] not in {e["formula"] for e in elite_factors}]
         top_formulas = top_formulas[:6]
         kept_formulas: list[str] = []
         pruned_pairs: int = 0
         if len(top_formulas) >= 2:
-            corr_res = compute_factor_correlation_matrix(anchor_bars, top_formulas)
+            corr_res = compute_factor_correlation_matrix(is_anchor_bars, top_formulas)
             red = corr_res.get("redundant_pairs") or [] if corr_res.get("ok") else []
             pruned_pairs = len(red)
-            drop_set = {p["b"] for p in red if "b" in p}
+            drop_set = {
+                str(p.get("b_formula") or p.get("b") or "").strip()
+                for p in red
+                if isinstance(p, dict) and (p.get("b_formula") or p.get("b"))
+            }
             kept_formulas = [f for f in top_formulas if f not in drop_set]
         else:
             kept_formulas = top_formulas
@@ -792,7 +834,13 @@ class ResearchCentralDispatcher:
         best_factor_eval: dict[str, Any] = {}
         auto_saved_count = 0
         if kept_formulas:
-            best_factor_eval = evaluate_factor_expression(anchor_bars, kept_formulas[0], forward_horizon=4, interval=interval)
+            best_factor_eval = evaluate_factor_expression(
+                is_anchor_bars,
+                kept_formulas[0],
+                forward_horizon=4,
+                interval=interval,
+                market=db_market,
+            )
             if best_factor_eval.get("ok"):
                 comp = best_factor_eval.get("compass") or {}
                 if float(comp.get("score") or 0.0) >= 55.0:
@@ -830,12 +878,12 @@ class ResearchCentralDispatcher:
         )
 
         # --------------------------------------------------------------
-        # Stage 5: HMM 四体制状态诊断与动态风险预算（复用预计算结果）
+        # Stage 5: HMM 四体制状态诊断与动态风险预算（复用 80% IS 因果拟合结果）
         # --------------------------------------------------------------
         self._set_stage(
             "regime",
             "done",
-            f"当前体制：{reg_meta['label_cn']} (置信 {round(float(hmm_res.get('current_confidence', 0.5)) * 100)}%) · 推荐高波降杠 {rec_hv_scale}",
+            f"当前体制(IS因果)：{reg_meta['label_cn']} (置信 {round(float(hmm_prob_val) * 100)}%) · 推荐高波降杠 {rec_hv_scale}",
             max(1, s5_pre_ms),
         )
 
@@ -874,10 +922,18 @@ class ResearchCentralDispatcher:
                 candidates.insert(0, champ_rcp)
 
         # 闭环 ②：将上一轮 Stage 7 LLM 审稿官提出的受控实验单自动投入本轮 Stage 6 公平验毒赛马
-        llm_dir_tested: dict[str, Any] | None = None
+        # （定时后台同快照空转且无新挖因子时暂留待新数据到达再测，避免静态快照重复试参膨胀 cumulative_trials）
         with self._lock:
+            last_snaps = dict(self._evolution.get("last_data_snapshot_ids") or {})
             pending_llm_exp = self._evolution.get("pending_llm_experiment")
-        if isinstance(pending_llm_exp, dict) and pending_llm_exp.get("id"):
+        same_snapshot_autopilot = (
+            str(trigger) == "scheduled_autopilot"
+            and bool(data_snapshot_id)
+            and last_snaps.get(evo_key) == data_snapshot_id
+            and not extra_llm_blueprints
+        )
+        llm_dir_tested: dict[str, Any] | None = None
+        if (not same_snapshot_autopilot) and isinstance(pending_llm_exp, dict) and pending_llm_exp.get("id"):
             llm_cand = dict(pending_llm_exp)
             if not any(c.get("id") == llm_cand.get("id") for c in candidates):
                 candidates.insert(0, llm_cand)
@@ -890,7 +946,9 @@ class ResearchCentralDispatcher:
         best_cta: dict[str, Any] = {}
         best_is_score = -1e9
         recipe_leaderboard: list[dict[str, Any]] = []
-        round_trials = len(candidates) + 6  # 统一计入 Stage 2 评估的 6 个截面因子与本轮全部候选配方
+        is_idle_autopilot_rerun = bool(same_snapshot_autopilot and llm_dir_tested is None)
+        # 定时后台循环在底层数据快照未推进且无新 LLM 实验/配方时，不重复刷增 cumulative_trials（防止空转膨胀至数千次锁死 DSR）
+        round_trials = 0 if is_idle_autopilot_rerun else (len(candidates) + max(6, len(cs_board)))
         uniform_n_trials_dsr = max(12, base_trials + round_trials)
         incumbent_id = str(((cur_champ or {}).get("recipe") or {}).get("id") or "")
         incumbent_same_win: dict[str, float] | None = None
@@ -1034,19 +1092,24 @@ class ResearchCentralDispatcher:
         except Exception as err:
             cross_market_blind["error"] = f"{type(err).__name__}: {err}"
 
-        # 受控配方冠军裁决（叠加全流程统一试验台账反窥探 + 同窗成对比较 + 空间盲测门禁）
+        # 受控配方冠军裁决（叠加全流程统一试验台账反窥探 + 同窗成对比较 + 空间盲测门禁；严格禁止负 OOS Sharpe 登顶）
         promoted = False
         evo_verdict = "保持现任冠军"
         cand_sr = float(cta_oos.get("sharpe", 0.0))
         cand_dd = float(cta_oos.get("max_drawdown_pct", 99.0))
         cand_ret = float(cta_oos.get("total_return_pct", 0.0))
-        cand_dsr = float(cta_full.get("dsr_prob", 0.0))
+        cand_oos_dsr = float(cta_oos.get("dsr_prob", 0.0))
+        cand_full_dsr = float(cta_full.get("dsr_prob", 0.0))
         cand_fp = _recipe_fingerprint(best_recipe, primary_market, interval)
         cumulative_trials_now = base_trials + round_trials
 
         with self._lock:
             self._evolution["generation"] = int(self._evolution.get("generation", 0)) + 1
             self._evolution["cumulative_trials"] = cumulative_trials_now
+            if data_snapshot_id:
+                snap_map = dict(self._evolution.get("last_data_snapshot_ids") or {})
+                snap_map[evo_key] = str(data_snapshot_id)
+                self._evolution["last_data_snapshot_ids"] = snap_map
             gen_now = self._evolution["generation"]
             blind_failed = (
                 cross_market_blind.get("status") == "evaluated"
@@ -1064,8 +1127,16 @@ class ResearchCentralDispatcher:
                 else:
                     evo_verdict = f"跨市场空间盲测失败（{db_market.upper()}→{opp_mkt.upper()} 崩溃），疑似单市场过拟合，拒绝晋级"
             elif cur_champ is None:
-                promoted = True
-                evo_verdict = f"确立初代基准 (Gen #{gen_now} · 累计试验 {cumulative_trials_now} 次)"
+                if cand_sr > 0.0:
+                    promoted = True
+                    evo_verdict = f"确立初代基准 (Gen #{gen_now} · OOS SR {cand_sr:.2f} · 累计试验 {cumulative_trials_now} 次)"
+                else:
+                    promoted = False
+                    fps = list(self._evolution.get("failed_fingerprints") or [])
+                    if cand_fp not in fps:
+                        fps.append(cand_fp)
+                        self._evolution["failed_fingerprints"] = fps[-80:]
+                    evo_verdict = f"初代候选 OOS Sharpe {cand_sr:.2f} <= 0.0，拒绝确立负夏普基准 (Gen #{gen_now})"
             else:
                 ref_sr = (
                     incumbent_same_win["oos_sharpe"]
@@ -1078,9 +1149,18 @@ class ResearchCentralDispatcher:
                     else float(cur_champ.get("oos_max_dd_pct", 99.0))
                 )
                 same_recipe = bool(incumbent_id and best_recipe.get("id") == incumbent_id)
-                if (not same_recipe) and cand_sr > ref_sr + 0.05 and cand_dd <= ref_dd + 1.5 and cand_dsr >= 0.40:
+                oos_dsr_ok = (cand_oos_dsr >= 0.40) or (
+                    bool(cta_audit.get("passed_oos_gate")) and cand_sr >= 0.50
+                )
+                if (
+                    (not same_recipe)
+                    and cand_sr > 0.0
+                    and cand_sr > ref_sr + 0.05
+                    and cand_dd <= ref_dd + 1.5
+                    and oos_dsr_ok
+                ):
                     promoted = True
-                    evo_verdict = f"新王晋级 (Gen #{gen_now} · 同窗 OOS SR {ref_sr:.2f} → {cand_sr:.2f})"
+                    evo_verdict = f"新王晋级 (Gen #{gen_now} · 同窗 OOS SR {ref_sr:.2f} → {cand_sr:.2f} · OOS DSR {cand_oos_dsr:.2f})"
                 else:
                     if cand_fp != (cur_champ.get("fingerprint") if cur_champ else "") and cand_sr < 0.0:
                         fps = list(self._evolution.get("failed_fingerprints") or [])
@@ -1105,7 +1185,9 @@ class ResearchCentralDispatcher:
                     "oos_sharpe": round(cand_sr, 3),
                     "oos_return_pct": round(cand_ret, 2),
                     "oos_max_dd_pct": round(cand_dd, 2),
-                    "dsr_prob": round(cand_dsr, 3),
+                    "oos_dsr_prob": round(cand_oos_dsr, 3),
+                    "dsr_prob": round(cand_oos_dsr, 3),
+                    "full_dsr_prob": round(cand_full_dsr, 3),
                     "cross_market_passed": cross_market_blind.get("cross_market_passed"),
                 }
                 self._evolution.setdefault("champions", {})[evo_key] = champ_rec
@@ -1164,7 +1246,7 @@ class ResearchCentralDispatcher:
                     pq = ProposalQueue(path=self.proposals_path)
                     proposal_created = pq.create(
                         actor="agent:research_ai_dispatcher",
-                        venue="schwab" if primary_market == "tradfi" else "binance",
+                        venue="schwab" if db_market == "tradfi" else "binance",
                         symbol=str(top_pos["symbol"]),
                         side="BUY" if top_pos["side"] == "LONG" else "SELL",
                         notional_usd=200.0,
@@ -1184,12 +1266,17 @@ class ResearchCentralDispatcher:
                 from quant_system.research_os.shadow_paper_bridge import get_shadow_paper_bridge
 
                 sb = get_shadow_paper_bridge(base_dir=self.base_dir, warehouse_path=self.warehouse_path)
-                deploy_res = sb.deploy_recipe({
+                flat_recipe_payload = {
+                    **dict(best_recipe),
+                    "recipe_id": str(best_recipe.get("id") or "custom_math_cta"),
                     "market": primary_market,
                     "interval": interval,
-                    "recipe": dict(best_recipe, high_vol_scale=rec_hv_scale),
+                    "high_vol_scale": rec_hv_scale,
+                    "expected_oos_return_pct": float(cta_oos.get("total_return_pct", 0.0)),
+                    "expected_oos_sharpe": float(cta_oos.get("sharpe", 0.0)),
                     "source": "ai_asymmetric_autopilot",
-                })
+                }
+                deploy_res = sb.deploy_recipe(flat_recipe_payload)
                 shadow_synced = bool(deploy_res.get("ok"))
             except Exception:
                 shadow_synced = False
@@ -1277,7 +1364,10 @@ class ResearchCentralDispatcher:
                 "current_regime": cur_regime,
                 "label_cn": reg_meta["label_cn"],
                 "color": reg_meta["color"],
-                "confidence_pct": round(float(hmm_res.get("current_confidence", 0.5)) * 100.0, 1),
+                "confidence_pct": round(float(hmm_prob_val) * 100.0, 1),
+                "current_prob": round(float(hmm_prob_val), 4),
+                "causal_mode": bool(hmm_res.get("causal_mode", False)),
+                "train_end_idx": int(hmm_res.get("train_end_idx", oos_split)),
                 "recommended_high_vol_scale": rec_hv_scale,
             },
             "cta_optimization": {

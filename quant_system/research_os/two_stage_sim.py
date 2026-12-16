@@ -466,7 +466,6 @@ def _compute_perf_stats(
     n = rets.size
     canon_mkt = canonicalize_market(market)
     bpy = _bars_per_year(interval, market=canon_mkt)
-    ann_days = annual_trading_days(canon_mkt)
     eq = np.cumprod(1.0 + np.clip(rets, -0.95, 5.0))
     total_ret = float((eq[-1] - 1.0) * 100.0) if n > 0 else 0.0
     years = max(n / max(bpy, 1.0), 1e-4)
@@ -496,6 +495,29 @@ def _compute_perf_stats(
     losses = float(abs(np.sum(active[active < 0]))) if active.size else 0.0
     profit_factor = gains / max(losses, 1e-9) if losses > 1e-9 else (3.0 if gains > 0 else 0.0)
 
+    raw_rets_arr = np.asarray(bar_returns, dtype=np.float64)
+    finite_rets = raw_rets_arr[np.isfinite(raw_rets_arr)]
+    n_obs_dsr = int(finite_rets.size)
+    real_skew = 0.0
+    real_kurt = 3.0
+    if n_obs_dsr >= 8:
+        mu_f = float(np.mean(finite_rets))
+        centered_f = finite_rets - mu_f
+        var_f = float(np.mean(centered_f * centered_f))
+        if var_f > 1e-18:
+            sd_f = math.sqrt(var_f)
+            z_f = centered_f / sd_f
+            sk_f = float(np.mean(z_f ** 3))
+            ku_f = float(np.mean(z_f ** 4))
+            if math.isfinite(sk_f):
+                real_skew = sk_f
+            if math.isfinite(ku_f) and ku_f >= 1.0:
+                real_kurt = ku_f
+
+    # 保守单侧尾部高阶矩：严格计入真实负偏与超额峰度惩罚，不因正偏/轻尾抽样噪声放松过拟合门禁
+    dsr_skew = min(0.0, real_skew)
+    dsr_kurt = max(3.0, real_kurt)
+
     return {
         "total_return_pct": round(total_ret, 3),
         "cagr_pct": round(max(-99.9, min(999.0, cagr)), 2),
@@ -510,15 +532,34 @@ def _compute_perf_stats(
         "profit_factor": round(min(99.0, profit_factor), 2),
         "trade_count": trades,
         "total_turnover": round(turnover, 2),
+        "n_obs": n_obs_dsr,
+        "skewness": round(real_skew, 3),
+        "kurtosis": round(real_kurt, 3),
         "dsr_prob": _deflated_sharpe_ratio(
             sharpe,
-            max(1, int(round(sample_days))),
+            n_obs_dsr,
             n_trials=n_trials,
+            skewness=dsr_skew,
+            kurtosis=dsr_kurt,
             market=canon_mkt,
-            periods_per_year=ann_days,
+            periods_per_year=bpy,
         ),
         "equity_curve": eq,
     }
+
+
+def _has_outer_standardizer(formula: str) -> bool:
+    """纯静态语法前缀检测：识别外层已做过因果标准化/截尾的公式，避免强套第二层 Z-score 引发换手爆炸。"""
+    s = str(formula or "").strip()
+    while s.startswith(("+", "-", "(")) and len(s) > 1:
+        if s.startswith("(") and s.endswith(")"):
+            s = s[1:-1].strip()
+        elif s[0] in ("+", "-"):
+            s = s[1:].strip()
+        else:
+            break
+    low = s.lower()
+    return low.startswith(("ts_zscore(", "winsorize(", "clip("))
 
 
 def _build_signal_z(formula: str, fields: dict[str, np.ndarray], signal_direction: int) -> np.ndarray:
@@ -526,9 +567,15 @@ def _build_signal_z(formula: str, fields: dict[str, np.ndarray], signal_directio
     n = raw.size
     if n == 0:
         return np.zeros(0, dtype=np.float64)
-    w = 36
-    # 向量化因果滚动 36 根 Z-score（左填 NaN 后零拷贝滑动窗口视图，与逐元素循环 1e-12 精度等价，提速 30x+）
     arr = np.asarray(raw, dtype=np.float64)
+    sign_mult = float(1 if signal_direction >= 0 else -1)
+    if _has_outer_standardizer(formula):
+        # 外层已是因果标准化/限幅量纲：温和截尾保留原半衰期，杜绝 Double Z-score 制造高频洗仓
+        z = np.where(np.isfinite(arr), np.clip(arr, -4.5, 4.5), 0.0)
+        return z * sign_mult
+
+    w = 60
+    # 向量化因果滚动 60 根 Z-score（固定窗口不依赖样本总长，保证严格 OOS 前缀不变性）
     padded = np.concatenate([np.full(w - 1, np.nan, dtype=np.float64), arr])
     win = np.lib.stride_tricks.sliding_window_view(padded, w)
     fin = np.isfinite(win)
@@ -541,7 +588,7 @@ def _build_signal_z(formula: str, fields: dict[str, np.ndarray], signal_directio
     z = np.zeros(n, dtype=np.float64)
     valid = np.isfinite(arr) & (cnt >= 8) & (sd > 1e-12)
     z[valid] = np.clip((arr[valid] - mu[valid]) / sd[valid], -4.5, 4.5)
-    return z * float(1 if signal_direction >= 0 else -1)
+    return z * sign_mult
 
 
 def _simulate_stage_a_next_open(
@@ -652,6 +699,7 @@ def _run_stage_b_sim_core(
     end_idx: int | None = None,
     initial_position: float = 0.0,
     liquidate_end: bool = True,
+    funding_rates: np.ndarray | None = None,
 ) -> dict[str, Any]:
     """Stage B 高保真微结构仿真核心（独立可复用于主仿真与嵌套 Walk-Forward 折边界重置）。
 
@@ -699,6 +747,27 @@ def _run_stage_b_sim_core(
     funding_per_bar = (float(funding_annual_bps) * 1e-4) / max(bpy, 1.0)
     if canon_mkt == "tradfi":
         funding_per_bar *= 0.35
+    _iv_sec_map = {
+        "1m": 60.0,
+        "3m": 180.0,
+        "5m": 300.0,
+        "15m": 900.0,
+        "30m": 1800.0,
+        "1h": 3600.0,
+        "2h": 7200.0,
+        "4h": 14400.0,
+        "1d": 86400.0,
+        "1w": 604800.0,
+        "1mo": 2592000.0,
+    }
+    bar_fr_scale = _iv_sec_map.get(str(interval or "1h").strip().lower(), 3600.0) / 28800.0
+    use_real_fr = (
+        is_crypto
+        and funding_rates is not None
+        and len(funding_rates) >= hi
+        and abs(float(funding_annual_bps)) > 1e-12
+    )
+    fr_arr_l = [float(x) if math.isfinite(float(x)) else 0.0 for x in funding_rates[:hi]] if use_real_fr else None
 
     sqrt_bpy = math.sqrt(bpy)
     ann_vol_arr = np.maximum(0.05, rv_14 * sqrt_bpy)
@@ -839,7 +908,12 @@ def _run_stage_b_sim_core(
         #      在 close[i] 先将旧仓位权重按收盘价与 hold_cost 盯市为 w_ret，再基于 delta_close = target_pending - w_ret
         #      计算 65% 追价成交量 abs_fd 与收盘权益计费，并将收盘实际权重 w_ret + filled_delta 存入 cur_sim。
         if is_chase_miss:
-            hold_cost = (abs(w_open_pre) * funding_per_bar) if (is_crypto or w_open_pre < 0.0) else 0.0
+            if is_crypto:
+                bar_fr = (fr_arr_l[i - 1] * bar_fr_scale) if fr_arr_l is not None else funding_per_bar
+                # 永续方向敏感资金费率：正费率时多头支付、空头收取 Carry（负成本=正收益）
+                hold_cost = w_open_pre * bar_fr
+            else:
+                hold_cost = (-w_open_pre * funding_per_bar) if w_open_pre < 0.0 else 0.0
             cost_funding_acc += hold_cost
             denom_chase = max(0.05, 1.0 + w_open_pre * intraday_ret - hold_cost)
             eq_before_chase = eq_open * denom_chase
@@ -873,7 +947,11 @@ def _run_stage_b_sim_core(
             if abs(w_open_post) < 1e-12:
                 w_open_post = 0.0
             eq_after_cost = eq_open * max(0.05, 1.0 - trade_fee - trade_slip)
-            hold_cost = (abs(w_open_post) * funding_per_bar) if (is_crypto or w_open_post < 0.0) else 0.0
+            if is_crypto:
+                bar_fr = (fr_arr_l[i - 1] * bar_fr_scale) if fr_arr_l is not None else funding_per_bar
+                hold_cost = w_open_post * bar_fr
+            else:
+                hold_cost = (-w_open_post * funding_per_bar) if w_open_post < 0.0 else 0.0
             cost_funding_acc += hold_cost
             denom_close = max(0.05, 1.0 + w_open_post * intraday_ret - hold_cost)
             eq_close = eq_after_cost * denom_close
@@ -934,19 +1012,19 @@ def run_two_stage_simulation(
     formula: str = "ts_zscore(ts_ema(orderflow_imbalance, 6), 20)",
     interval: str = "15m",
     market: str = "crypto",
-    entry_z: float = 0.85,
-    exit_z: float = 0.15,
+    entry_z: float = 1.15,
+    exit_z: float = 0.25,
     allow_short: bool = True,
     signal_direction: int = 1,
     taker_fee_bps: float = 5.0,
     maker_fee_bps: float = 2.0,
     base_spread_bps: float = 2.0,
     impact_coeff: float = 1.6,
-    queue_fill_prob: float = 0.72,
+    queue_fill_prob: float = 0.80,
     funding_annual_bps: float = 900.0,
     target_vol_ann: float = 0.25,
     high_vol_scale: float = 0.35,
-    max_dd_halt_pct: float = 12.0,
+    max_dd_halt_pct: float = 20.0,
     n_trials_audit: int = 15,
     precomputed_extracted: Mapping[str, Any] | None = None,
     precomputed_hmm: Mapping[str, Any] | None = None,
@@ -967,6 +1045,13 @@ def run_two_stage_simulation(
     lows = fields["low"]
     vols = fields["volume"]
     rv_14 = fields["rv_14"]
+    raw_fr_arr = np.array(
+        [float(c.get("funding_rate") or 0.0) if isinstance(c, Mapping) else 0.0 for c in candles],
+        dtype=np.float64,
+    )
+    real_funding_arr: np.ndarray | None = (
+        raw_fr_arr if (canon_mkt == "crypto" and int(np.sum(np.abs(raw_fr_arr) > 1e-10)) >= 3) else None
+    )
 
     try:
         sig_z = _build_signal_z(formula, fields, signal_direction)
@@ -1038,6 +1123,7 @@ def run_two_stage_simulation(
         start_idx=1,
         end_idx=n,
         liquidate_end=True,
+        funding_rates=real_funding_arr,
     )
     pos_sim = sim_core["pos_sim"]
     ret_sim = sim_core["ret_sim"]
@@ -1124,6 +1210,7 @@ def run_two_stage_simulation(
                 end_idx=s1,
                 initial_position=0.0,
                 liquidate_end=True,
+                funding_rates=real_funding_arr[:s1] if real_funding_arr is not None else None,
             )
             f_st = _compute_perf_stats(
                 fold_sim["ret_sim"][s0:s1],
@@ -1166,12 +1253,15 @@ def run_two_stage_simulation(
         "wf_passed": bool(len(wf_folds) >= 3 and wf_pos >= max(2, len(wf_folds) - 1)),
     }
 
-    # 降采样两条净值曲线（上限 300 点）
+    # 降采样两条净值曲线（上限 300 点；若未命中末点则补入最后一个点保真期末净值与清仓状态）
     eq_f = stats_fast.pop("equity_curve")
     eq_s = stats_sim.pop("equity_curve")
     stride = max(1, int(math.ceil(n / 300)))
+    sample_indices = list(range(0, n, stride))
+    if n > 0 and (n - 1) % stride != 0:
+        sample_indices.append(n - 1)
     curves: list[dict[str, Any]] = []
-    for i in range(0, n, stride):
+    for i in sample_indices:
         curves.append({
             "idx": i,
             "t": int(ts[i]),
@@ -1196,12 +1286,35 @@ def run_two_stage_simulation(
         {"key": "risk_guard", "label_cn": "风控降杠杆 / 熔断效应", "label_en": "Vol & Regime Risk Guard", "drag_pct": round(-risk_scale_drag_acc * 100.0, 3)},
     ]
 
-    # 准入判定：模拟盘是否通过专业红线
-    passed_sim = (
+    # 纯 20% OOS 区间独立绩效统计（彻底杜绝 80% IS 狂赚掩盖 20% OOS 全亏）
+    oos_rets_slice = ret_sim[oos_split:n] if oos_split < n else np.zeros(0, dtype=np.float64)
+    oos_pos_slice = pos_sim[oos_split:n] if oos_split < n else np.zeros(0, dtype=np.float64)
+    oos_ts_slice = ts[oos_split:n] if oos_split < n else None
+    stats_oos = _compute_perf_stats(
+        oos_rets_slice,
+        oos_pos_slice,
+        interval,
+        n_trials=n_trials_audit,
+        market=canon_mkt,
+        timestamps=oos_ts_slice,
+    )
+    stats_oos.pop("equity_curve", None)
+
+    # 准入判定：模拟盘必须同时通过全样本红线、严格嵌套 OOS Walk-Forward 门禁与纯 OOS 正向表现
+    wf_gate_ok = bool(wf_summary.get("wf_passed") is True)
+    oos_gate_ok = (
+        float(stats_oos["sharpe"]) > 0.0
+        and float(stats_oos["total_return_pct"]) > 0.0
+        and float(wf_summary.get("mean_oos_sharpe", 0.0)) > 0.0
+        and float(wf_summary.get("median_oos_return_pct", 0.0)) > 0.0
+    )
+    passed_sim = bool(
         stats_sim["sharpe"] >= 0.8
         and stats_sim["max_drawdown_pct"] <= 20.0
         and stats_sim["dsr_prob"] >= 0.60
         and stats_sim["trade_count"] >= 8
+        and wf_gate_ok
+        and oos_gate_ok
     )
 
     start_ts_actual = int(ts[0]) if n > 0 else 0
@@ -1243,6 +1356,7 @@ def run_two_stage_simulation(
             "gate_verdict_cn": "通过高保真仿真门槛，可送入纸盘前向验收" if passed_sim else "未通过高保真仿真门槛（需优化因子/降换手/调风控）",
             "gate_verdict_en": "Passed High-Fidelity Simulation gate — eligible for paper forward validation" if passed_sim else "Failed High-Fidelity Simulation gate (improve factor, lower turnover, or tune risk controls)",
             "metrics": stats_sim,
+            "oos_metrics": stats_oos,
             "execution_diagnostics": {
                 "canonical_market": canon_mkt,
                 "bars_per_year": bpy,

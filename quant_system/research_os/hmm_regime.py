@@ -682,6 +682,49 @@ def fit_hmm_regimes(
             "causal_mode": bool(causal_only or train_end is not None),
         }
 
+    if causal_only and train_end is not None and not (24 <= int(train_end) < n):
+        labels = ["range"] * n
+        return {
+            "ok": False,
+            "error": (
+                f"causal_only=True 要求 24 <= train_end < len(candles)"
+                f"（当前 train_end={int(train_end)}, n={n}），禁止静默退化为全样本非因果 HMM"
+            ),
+            "count": n,
+            "market": canon_mkt,
+            "interval": str(interval or "15m").strip().lower(),
+            "current_regime": "range",
+            "current_prob": 1.0,
+            "regimes": labels,
+            "posteriors": [],
+            "segments": [],
+            "transition_matrix": {"labels": list(REGIME_LABELS), "matrix": []},
+            "regime_stats": [],
+            "regime_meta": REGIME_META,
+            "causal_mode": False,
+            "train_end_idx": int(train_end),
+        }
+
+    if causal_only and train_end is None and n <= 24:
+        labels = ["range"] * n
+        return {
+            "ok": False,
+            "error": f"causal_only=True 至少需要 25 根 K 线以切分严格样本内窗口，当前仅 {n} 根",
+            "count": n,
+            "market": canon_mkt,
+            "interval": str(interval or "15m").strip().lower(),
+            "current_regime": "range",
+            "current_prob": 1.0,
+            "regimes": labels,
+            "posteriors": [],
+            "segments": [],
+            "transition_matrix": {"labels": list(REGIME_LABELS), "matrix": []},
+            "regime_stats": [],
+            "regime_meta": REGIME_META,
+            "causal_mode": False,
+            "train_end_idx": n,
+        }
+
     if train_end is not None and 24 <= int(train_end) < n:
         fit_end = int(train_end)
         use_causal = True

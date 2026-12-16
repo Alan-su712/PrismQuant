@@ -76,7 +76,7 @@ def test_developer_repl_commands_tuning_strategy_universe_and_dual_mode(tmp_path
     assert console.execute_line("help") == 0
     assert console.execute_line("status --json") == 0
     st_json = json.loads(lines[-1])
-    assert st_json["version"] == "v0.31.5"
+    assert st_json["version"] == "v0.32.0"
     assert st_json["status"]["equity"] == 10520.5
 
     assert console.execute_line("positions") == 0
@@ -230,7 +230,7 @@ def test_web_api_exposes_strategies_guides_and_persists_developer_overrides(tmp_
         assert len(strats["strategies"]) >= 11
 
         snap = json.loads(urllib.request.urlopen(base + "/api/settings").read().decode("utf-8"))
-        assert snap["version"] == "v0.31.5"
+        assert snap["version"] == "v0.32.0"
         assert "binance" in snap["venue_guides"]
         assert "deepseek" in snap["llm_guides"]
         assert "experimental_mode" not in snap["param_specs"]
@@ -673,15 +673,15 @@ def test_2026_models_settings_radii_and_guide_bottom_layout(tmp_path: Path):
 
 
 def test_logo_size_beginner_equity_curve_and_paper_launcher_v090():
-    """验证顶栏 Logo 放大、新手权益曲线全宽自适应且清理 .empty 残留、模拟盘启动脚本与版本号均为 v0.31.5。"""
+    """验证顶栏 Logo 放大、新手权益曲线全宽自适应且清理 .empty 残留、模拟盘启动脚本与版本号均为 v0.32.0。"""
     import re
     import quant_system
     from quant_system.engine.runner import format_startup_banner
 
     root = Path(__file__).resolve().parents[2]
 
-    # 1. quant_system.__version__ 与启动横幅统一为 v0.31.5
-    assert quant_system.__version__ == "0.31.5"
+    # 1. quant_system.__version__ 与启动横幅统一为 v0.32.0
+    assert quant_system.__version__ == "0.32.0"
     banner = format_startup_banner(
         mode="paper",
         venue="schwab",
@@ -693,7 +693,7 @@ def test_logo_size_beginner_equity_curve_and_paper_launcher_v090():
         llm_provider="deepseek",
         llm_model="deepseek-flash",
     )
-    assert "PrismQuant v0.31.5" in banner
+    assert "PrismQuant v0.32.0" in banner
     assert "deepseek / deepseek-flash" in banner
     assert "SCHWAB" in banner
 
@@ -801,7 +801,7 @@ def test_cli_english_default_trilingual_logo_new_commands_and_zero_cn_brand(tmp_
 
     # 启动头含 PrismQuant CLI 与 ASCII Logo，无中文泄露
     cli.render_startup_header()
-    assert any("PrismQuant CLI v0.31.5 [en]" in x for x in out)
+    assert any("PrismQuant CLI v0.32.0 [en]" in x for x in out)
     assert any("/_/" in x for x in out)
 
     # 模糊拼写纠错 + ? 快捷键

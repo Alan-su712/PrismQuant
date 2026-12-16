@@ -264,3 +264,146 @@ def step_carry_shadow_ledger(
     finally:
         if lock_ctx is not None:
             lock_ctx.__exit__(None, None, None)
+
+
+def score_carry_opportunities(
+    market_snapshots: Mapping[str, Mapping[str, Any]],
+    *,
+    holding_days: float = 14.0,
+    roundtrip_cost_bps: float = DEFAULT_ROUNDTRIP_COST_BPS,
+    capital_multiplier: float = DEFAULT_CAPITAL_MULTIPLIER,
+    risk_free_apy_pct: float = 4.5,
+    safety_margin_pct: float = 2.5,
+) -> list[dict[str, Any]]:
+    """按真实资金费率周期、VIP0 双边成本与 1.5x 资本占用对期现 Carry 标的做净年化与回本天数排序。"""
+    hurdle_apy = float(risk_free_apy_pct) + float(safety_margin_pct)
+    rt_bps = max(0.0, float(roundtrip_cost_bps))
+    rows: list[dict[str, Any]] = []
+    for sym, snap in market_snapshots.items():
+        su = str(sym or "").strip().upper()
+        if not su or not isinstance(snap, Mapping):
+            continue
+        spot_px = float(snap.get("spot_price") or snap.get("mark_price") or 0.0)
+        perp_px = float(snap.get("perp_price") or snap.get("mark_price") or spot_px)
+        if spot_px <= 0.0 or perp_px <= 0.0:
+            continue
+        fr_dec = float(snap.get("funding_rate") or 0.0)
+        raw_iv = int(snap.get("funding_interval_sec") or 28_800)
+        iv_sec = raw_iv if raw_iv in {3600, 7200, 14400, 28800} else 28_800
+        apy = compute_carry_net_apy_pct(
+            funding_rate_dec=fr_dec,
+            funding_interval_sec=iv_sec,
+            holding_days=holding_days,
+            roundtrip_cost_bps=rt_bps,
+            capital_multiplier=capital_multiplier,
+        )
+        slots_per_day = 86_400.0 / float(iv_sec)
+        daily_funding_bps = fr_dec * slots_per_day * 10_000.0
+        breakeven_days: float | None = (
+            round(rt_bps / daily_funding_bps, 2) if daily_funding_bps > 1e-9 else None
+        )
+        basis_bps = ((perp_px - spot_px) / spot_px) * 10_000.0
+        eligible = fr_dec > 0.0 and apy["net_apy_on_capital_pct"] >= hurdle_apy
+        rows.append(
+            {
+                "symbol": su,
+                "spot_price": round(spot_px, 6),
+                "perp_price": round(perp_px, 6),
+                "basis_bps": round(basis_bps, 2),
+                "funding_rate_dec": round(fr_dec, 8),
+                "funding_interval_sec": iv_sec,
+                "daily_funding_bps": round(daily_funding_bps, 3),
+                "gross_apy_notional_pct": apy["gross_apy_notional_pct"],
+                "amortized_fee_apy_pct": apy["amortized_fee_apy_pct"],
+                "net_apy_on_capital_pct": apy["net_apy_on_capital_pct"],
+                "breakeven_days": breakeven_days,
+                "hurdle_apy_pct": round(hurdle_apy, 2),
+                "eligible": eligible,
+            }
+        )
+    rows.sort(
+        key=lambda r: (
+            -float(r["net_apy_on_capital_pct"]),
+            float(r["breakeven_days"]) if r["breakeven_days"] is not None else float("inf"),
+            str(r["symbol"]),
+        )
+    )
+    return rows
+
+
+def build_carry_health_report(state: Mapping[str, Any]) -> dict[str, Any]:
+    """输出期现 Carry 影子账本健康诊断报告（净资金费、基差回撤、资本利用率与单仓状态）。"""
+    init_cap = max(100.0, float(state.get("initial_capital_usd") or 10_000.0))
+    equity = float(state.get("equity_usd") or init_cap)
+    cash = float(state.get("cash_usd") or equity)
+    funding_earned = float(state.get("funding_earned_usd") or 0.0)
+    fees_paid = float(state.get("fees_paid_usd") or 0.0)
+    net_funding = funding_earned - fees_paid
+    basis_pnl = float(state.get("basis_pnl_usd") or 0.0)
+    realized_pnl = float(state.get("realized_pnl_usd") or 0.0)
+    max_basis_dd = float(state.get("max_basis_drawdown_usd") or 0.0)
+    positions = state.get("positions") if isinstance(state.get("positions"), Mapping) else {}
+    closed = state.get("closed_positions") if isinstance(state.get("closed_positions"), list) else []
+
+    locked_total = 0.0
+    pos_health: list[dict[str, Any]] = []
+    any_warning = False
+    for sym, pos in positions.items():
+        if not isinstance(pos, Mapping):
+            continue
+        locked = max(0.0, float(pos.get("capital_locked_usd") or 0.0))
+        locked_total += locked
+        neg_streak = int(pos.get("neg_funding_streak") or 0)
+        b_bps = float(pos.get("basis_bps") or 0.0)
+        b_pnl = float(pos.get("basis_pnl_usd") or 0.0)
+        if neg_streak >= 1:
+            p_status = "WATCH_NEG_FUNDING"
+            any_warning = True
+        elif abs(b_bps) >= 60.0 or b_pnl < -locked * 0.015:
+            p_status = "WATCH_BASIS_DRIFT"
+            any_warning = True
+        else:
+            p_status = "HEALTHY"
+        pos_health.append(
+            {
+                "symbol": str(sym).upper(),
+                "capital_locked_usd": round(locked, 2),
+                "funding_earned_usd": round(float(pos.get("funding_earned_usd") or 0.0), 4),
+                "basis_bps": round(b_bps, 2),
+                "basis_pnl_usd": round(b_pnl, 4),
+                "expected_net_apy_pct": round(float(pos.get("expected_net_apy_pct") or 0.0), 2),
+                "neg_funding_streak": neg_streak,
+                "status": p_status,
+            }
+        )
+
+    util_pct = (locked_total / max(equity, 1.0)) * 100.0
+    total_ret_pct = ((equity - init_cap) / init_cap) * 100.0
+    if not pos_health and not closed:
+        health_grade = "IDLE"
+    elif any_warning or max_basis_dd < -init_cap * 0.02:
+        health_grade = "DEGRADED"
+    else:
+        health_grade = "HEALTHY"
+
+    return {
+        "shadow_only": bool(state.get("shadow_only", True)),
+        "health_grade": health_grade,
+        "cycles": int(state.get("cycles") or 0),
+        "initial_capital_usd": round(init_cap, 2),
+        "equity_usd": round(equity, 4),
+        "cash_usd": round(cash, 4),
+        "capital_locked_usd": round(locked_total, 2),
+        "capital_utilization_pct": round(util_pct, 2),
+        "funding_earned_usd": round(funding_earned, 4),
+        "fees_paid_usd": round(fees_paid, 4),
+        "net_funding_usd": round(net_funding, 4),
+        "basis_pnl_usd": round(basis_pnl, 4),
+        "realized_pnl_usd": round(realized_pnl, 4),
+        "total_return_pct": round(total_ret_pct, 4),
+        "max_basis_drawdown_usd": round(max_basis_dd, 4),
+        "open_pairs_count": len(pos_health),
+        "closed_pairs_count": len(closed),
+        "active_positions_health": pos_health,
+        "updated_utc": str(state.get("updated_utc") or ""),
+    }

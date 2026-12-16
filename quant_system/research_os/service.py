@@ -878,6 +878,7 @@ def run_factor_lab_service(
         rolling_window=rolling_window,
         quantiles=quantiles,
         interval=interval,
+        market=market,
     )
     res["data_meta"] = data_meta
     return res
@@ -988,8 +989,12 @@ def run_regime_analysis_service(
         secrets_path=secrets_path,
         warehouse_path=warehouse_path,
     )
-    # 用副本避免把 data_meta/candles 等请求级字段写进缓存
-    hmm = copy.deepcopy(_fit_hmm_cached(candles, interval=interval, market=market))
+    # 用副本避免把 data_meta/candles 等请求级字段写进缓存；统一使用严格因果 HMM 对齐 buy_hold_breakdown 与 strategy_breakdown
+    n_c = len(candles)
+    hmm_kwargs: dict[str, Any] = {"causal_only": True}
+    if n_c > 24:
+        hmm_kwargs["train_end"] = max(24, min(n_c - 1, int(n_c * 0.80)))
+    hmm = copy.deepcopy(_fit_hmm_cached(candles, interval=interval, market=market, **hmm_kwargs))
     if not hmm.get("ok"):
         hmm["data_meta"] = data_meta
         return hmm
@@ -1001,7 +1006,13 @@ def run_regime_analysis_service(
 
     strategy_breakdown: list[dict[str, Any]] = []
     if formula:
-        sim_res = run_two_stage_simulation(candles, formula=formula, interval=interval, market=market)
+        sim_res = run_two_stage_simulation(
+            candles,
+            formula=formula,
+            interval=interval,
+            market=market,
+            precomputed_hmm=hmm,
+        )
         if sim_res.get("ok"):
             strategy_breakdown = sim_res["stage_b_simulation"]["regime_breakdown"]
 

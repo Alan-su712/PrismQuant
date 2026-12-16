@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import threading
 import time
@@ -108,6 +109,7 @@ class AutopilotOrchestrator:
         hypothesis_registry_path: Path | None = None,
         superforecaster_arena_path: Path | None = None,
         market_narrative_arena_path: Path | None = None,
+        edfs_scheduler: Any | None = None,
         auto_register_defaults: bool = True,
     ) -> None:
         self.runtime_config_path = runtime_config_path
@@ -130,6 +132,7 @@ class AutopilotOrchestrator:
         self.market_narrative_arena_path = (
             Path(market_narrative_arena_path) if market_narrative_arena_path else None
         )
+        self.edfs_scheduler: Any | None = edfs_scheduler
 
         self._lock = threading.Lock()
         self._stop_evt = threading.Event()
@@ -896,11 +899,24 @@ class AutopilotOrchestrator:
             },
         }
 
+    def _resolve_edfs_scheduler(self) -> Any | None:
+        """安全获取 EDFS 调度器实例（优先复用外部注入实例，缺失时 lazy 初始化默认实例）。"""
+        if self.edfs_scheduler is not None:
+            return self.edfs_scheduler
+        try:
+            from quant_system.research_os.edfs import create_default_edfs_scheduler
+
+            self.edfs_scheduler = create_default_edfs_scheduler()
+            return self.edfs_scheduler
+        except Exception:  # noqa: BLE001
+            return None
+
     def _job_crypto_paper_drift_audit(self) -> dict[str, Any]:
         vid, _ = self._resolve_crypto_autopilot_venue()
         from quant_system.prism_core.alpha_x.paper_drift_audit import audit_alpha_x_paper_drift
 
-        report = audit_alpha_x_paper_drift(venue=vid, persist=True)
+        edfs_sched = self._resolve_edfs_scheduler()
+        report = audit_alpha_x_paper_drift(venue=vid, persist=True, edfs_scheduler=edfs_sched)
         drifted = bool(report.get("drift_detected"))
         n_tr = int(report.get("total_closed_trades") or 0)
         reasons = report.get("drift_reasons") or []
@@ -914,13 +930,31 @@ class AutopilotOrchestrator:
             "payload": report if isinstance(report, dict) else {},
         }
 
-    def _job_crypto_carry_shadow(self) -> dict[str, Any]:
-        vid, _ = self._resolve_crypto_autopilot_venue()
-        from quant_system.paths import crypto_alpha_state_path
-        from quant_system.prism_core.alpha_x.carry_shadow_ledger import step_carry_shadow_ledger
-        from quant_system.prism_core.alpha_x.execution_fsm import load_alpha_x_state
+    @staticmethod
+    def _build_carry_market_snapshots(
+        ax_state: dict[str, Any],
+        *,
+        prem_map: dict[str, Any] | None = None,
+        ws_snapshots: dict[str, Any] | None = None,
+        scan_rows: list[dict[str, Any]] | None = None,
+    ) -> dict[str, dict[str, Any]]:
+        """构造 Carry 影子账本行情快照：严格区分独立现货参考价(index/spot)与永续价(mark/perp)。"""
 
-        ax_state = load_alpha_x_state(vid, state_path=crypto_alpha_state_path(vid))
+        def _pos_px(val: Any) -> float:
+            try:
+                f = float(val)
+                return f if math.isfinite(f) and f > 0.0 else 0.0
+            except (TypeError, ValueError):
+                return 0.0
+
+        def _as_dict(obj: Any) -> dict[str, Any]:
+            if isinstance(obj, dict):
+                return obj
+            if hasattr(obj, "to_dict") and callable(obj.to_dict):
+                d = obj.to_dict()
+                return d if isinstance(d, dict) else {}
+            return {}
+
         cta_meta = ax_state.get("cta_meta") if isinstance(ax_state, dict) else {}
         if not isinstance(cta_meta, dict):
             cta_meta = {}
@@ -929,52 +963,206 @@ class AutopilotOrchestrator:
         pos_map = ax_state.get("positions") if isinstance(ax_state, dict) else {}
         sig_list = ax_state.get("last_signals") if isinstance(ax_state, dict) else []
 
-        px_map: dict[str, float] = {}
+        # 汇总各源按 symbol 索引的快照（不修改原始结构）
+        prem_by_sym: dict[str, dict[str, Any]] = {}
+        if isinstance(prem_map, dict):
+            for k, v in prem_map.items():
+                d = _as_dict(v)
+                if d:
+                    prem_by_sym[str(k).strip().upper()] = d
+
+        meta_snap_by_sym: dict[str, dict[str, Any]] = {}
+        for snap_key in ("premium_snapshots", "market_snapshots", "tickers"):
+            raw_snaps = cta_meta.get(snap_key)
+            if isinstance(raw_snaps, dict):
+                for k, v in raw_snaps.items():
+                    su = str(k).strip().upper()
+                    d = _as_dict(v)
+                    if su and d and su not in meta_snap_by_sym:
+                        meta_snap_by_sym[su] = d
+
+        ws_by_sym: dict[str, dict[str, Any]] = {}
+        if isinstance(ws_snapshots, dict):
+            for k, v in ws_snapshots.items():
+                d = _as_dict(v)
+                if d:
+                    ws_by_sym[str(k).strip().upper()] = d
+
+        scan_by_sym: dict[str, dict[str, Any]] = {}
+        if isinstance(scan_rows, list):
+            for row in scan_rows:
+                if isinstance(row, dict):
+                    su = str(row.get("symbol") or "").strip().upper()
+                    if su and su not in scan_by_sym:
+                        scan_by_sym[su] = row
+
+        pos_by_sym: dict[str, dict[str, Any]] = {}
         if isinstance(pos_map, dict):
-            for sym, p in pos_map.items():
-                if isinstance(p, dict):
-                    mp = float(p.get("mark_price") or p.get("entry_price") or 0.0)
-                    if mp > 0.0:
-                        px_map[str(sym).upper()] = mp
+            for k, v in pos_map.items():
+                if isinstance(v, dict):
+                    pos_by_sym[str(k).strip().upper()] = v
+
+        sig_by_sym: dict[str, dict[str, Any]] = {}
         if isinstance(sig_list, list):
             for s in sig_list:
                 if isinstance(s, dict):
-                    sym = str(s.get("symbol") or "").upper()
-                    ep = float(s.get("entry_price") or 0.0)
-                    if sym and ep > 0.0 and sym not in px_map:
-                        px_map[sym] = ep
+                    su = str(s.get("symbol") or "").strip().upper()
+                    if su and su not in sig_by_sym:
+                        sig_by_sym[su] = s
 
-        snaps: dict[str, dict[str, float | int]] = {}
-        if isinstance(fr_pct_map, dict):
-            for sym_raw, fr_pct in fr_pct_map.items():
-                sym = str(sym_raw).upper()
-                px = float(px_map.get(sym) or 0.0)
-                if px <= 0.0:
+        def _meta_price_from_maps(sym: str, map_keys: tuple[str, ...]) -> float:
+            for mk in map_keys:
+                mp = cta_meta.get(mk)
+                if isinstance(mp, dict):
+                    px = _pos_px(mp.get(sym))
+                    if px > 0.0:
+                        return px
+            return 0.0
+
+        snaps: dict[str, dict[str, Any]] = {}
+        if not isinstance(fr_pct_map, dict):
+            return snaps
+
+        for sym_raw, fr_pct in fr_pct_map.items():
+            sym = str(sym_raw).strip().upper()
+            if not sym:
+                continue
+            try:
+                fr_dec = float(fr_pct) / 100.0
+                if not math.isfinite(fr_dec):
                     continue
-                try:
-                    fr_dec = float(fr_pct) / 100.0
-                except (TypeError, ValueError):
-                    continue
-                iv_sec = int(iv_map.get(sym) or 28_800) if isinstance(iv_map, dict) else 28_800
-                snaps[sym] = {
-                    "spot_price": px,
-                    "perp_price": px,
-                    "mark_price": px,
-                    "funding_rate": fr_dec,
-                    "funding_interval_sec": iv_sec,
-                }
+            except (TypeError, ValueError):
+                continue
+
+            sources = [
+                src
+                for src in (
+                    prem_by_sym.get(sym),
+                    meta_snap_by_sym.get(sym),
+                    ws_by_sym.get(sym),
+                    scan_by_sym.get(sym),
+                    pos_by_sym.get(sym),
+                    sig_by_sym.get(sym),
+                )
+                if isinstance(src, dict)
+            ]
+
+            # 1) 优先读取独立现货参考价 index_price / spot_price
+            spot_px = 0.0
+            for src in sources:
+                spot_px = _pos_px(src.get("index_price")) or _pos_px(src.get("spot_price"))
+                if spot_px > 0.0:
+                    break
+            if spot_px <= 0.0:
+                spot_px = _meta_price_from_maps(sym, ("live_index_prices", "index_prices", "spot_prices"))
+
+            # 2) 优先读取永续价 mark_price / perp_price
+            perp_px = 0.0
+            has_independent_perp = False
+            for src in sources:
+                perp_px = _pos_px(src.get("mark_price")) or _pos_px(src.get("perp_price"))
+                if perp_px > 0.0:
+                    has_independent_perp = True
+                    break
+            if perp_px <= 0.0:
+                perp_px = _meta_price_from_maps(sym, ("live_mark_prices", "mark_prices", "perp_prices"))
+                if perp_px > 0.0:
+                    has_independent_perp = True
+            if perp_px <= 0.0:
+                for src in sources:
+                    perp_px = _pos_px(src.get("last_price")) or _pos_px(src.get("mid")) or _pos_px(src.get("entry_price"))
+                    if perp_px > 0.0:
+                        break
+
+            # 3) 若未直接提供 index_price，但行情快照带有真实非零 basis_bps 与 mark_price，则按基差公式还原独立现货价
+            if spot_px <= 0.0 and perp_px > 0.0:
+                for src in sources:
+                    raw_bps = src.get("basis_bps")
+                    if raw_bps is None:
+                        continue
+                    try:
+                        bps_f = float(raw_bps)
+                    except (TypeError, ValueError):
+                        continue
+                    if math.isfinite(bps_f) and abs(bps_f) > 1e-9:
+                        denom = 1.0 + bps_f / 10_000.0
+                        if denom > 0.1:
+                            ref_mark = _pos_px(src.get("mark_price")) or perp_px
+                            spot_px = ref_mark / denom
+                            break
+
+            has_independent_spot = spot_px > 0.0
+            if not has_independent_spot and perp_px <= 0.0:
+                continue
+
+            if not has_independent_spot:
+                spot_px = perp_px
+                basis_estimated = False
+            elif perp_px <= 0.0:
+                perp_px = spot_px
+                basis_estimated = False
+            else:
+                basis_estimated = bool(has_independent_spot and (has_independent_perp or abs(perp_px - spot_px) > 1e-12))
+
+            iv_sec = int(iv_map.get(sym) or 28_800) if isinstance(iv_map, dict) else 28_800
+            snaps[sym] = {
+                "spot_price": round(spot_px, 6),
+                "perp_price": round(perp_px, 6),
+                "index_price": round(spot_px, 6) if has_independent_spot else 0.0,
+                "mark_price": round(perp_px, 6),
+                "funding_rate": fr_dec,
+                "funding_interval_sec": iv_sec,
+                "basis_estimated": basis_estimated,
+            }
+        return snaps
+
+    def _job_crypto_carry_shadow(self) -> dict[str, Any]:
+        vid, rt_cfg = self._resolve_crypto_autopilot_venue()
+        from quant_system.paths import crypto_alpha_state_path, crypto_scan_path
+        from quant_system.prism_core.alpha_x.carry_shadow_ledger import step_carry_shadow_ledger
+        from quant_system.prism_core.alpha_x.execution_fsm import load_alpha_x_state
+
+        ax_state = load_alpha_x_state(vid, state_path=crypto_alpha_state_path(vid))
+        ws_snaps: dict[str, Any] = {}
+        try:
+            from quant_system.prism_core.realtime.ws_stream import get_realtime_feed
+
+            feed = get_realtime_feed(vid, auto_start=False)
+            if feed is not None and hasattr(feed, "snapshots"):
+                raw_ws = feed.snapshots()
+                if isinstance(raw_ws, dict):
+                    ws_snaps = raw_ws
+        except Exception:  # noqa: BLE001
+            pass
+
+        scan_rows: list[dict[str, Any]] = []
+        pool_mode = str(getattr(rt_cfg, "crypto_scan_pool", None) or "crypto_major").strip().lower()
+        for pm in dict.fromkeys((pool_mode, "crypto_major")):
+            try:
+                doc = safe_read_json(crypto_scan_path(vid, pm))
+                if isinstance(doc, dict) and isinstance(doc.get("rows"), list):
+                    scan_rows.extend(r for r in doc["rows"] if isinstance(r, dict))
+            except Exception:  # noqa: BLE001
+                continue
+
+        snaps = self._build_carry_market_snapshots(
+            ax_state if isinstance(ax_state, dict) else {},
+            ws_snapshots=ws_snaps,
+            scan_rows=scan_rows,
+        )
         if not snaps:
             return {"skipped": True, "summary": f"{vid.upper()} 暂无期现套息资金费快照"}
 
         res = step_carry_shadow_ledger(market_snapshots=snaps, persist=True)
         st = res.get("state") or {}
+        payload = {**res, "market_snapshots": snaps} if isinstance(res, dict) else res
         return {
             "ok": True,
             "summary": (
                 f"{vid.upper()} 期现套息影子净值 ${float(st.get('equity_usd') or 10000.0):,.2f} · "
                 f"在手 {len(st.get('positions') or {})} 对 · 累计收息 ${float(st.get('funding_earned_usd') or 0.0):.2f}"
             ),
-            "payload": res,
+            "payload": payload,
         }
 
     def _should_skip_tradfi(self, *, require_tradfi_venue: bool = False) -> tuple[bool, Any]:
