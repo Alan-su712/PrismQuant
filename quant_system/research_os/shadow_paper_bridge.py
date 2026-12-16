@@ -18,8 +18,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping
 
-import numpy as np
-
 from quant_system.broker.base import Quote
 from quant_system.broker.paper_broker import PaperBroker
 from quant_system.io_utils import atomic_write_json, safe_read_json
@@ -33,6 +31,7 @@ from quant_system.research_os.service import (
     resolve_research_candles,
     resolve_universe_panel,
 )
+from quant_system.research_os.two_stage_sim import _build_signal_z
 
 
 def _utc_now_iso() -> str:
@@ -138,30 +137,38 @@ class ShadowPaperBridge:
         )
 
     def deploy_recipe(self, payload: Mapping[str, Any]) -> dict[str, Any]:
-        """将研究台/AI 调度台选出的纯数学 CTA 配方一键热部署至隔离模拟盘影跑。"""
+        """将研究台/AI 调度台选出的纯数学 CTA 配方一键热部署至隔离模拟盘影跑（兼容扁平或嵌套 recipe 载荷与 crypto_broad）。"""
         with self._lock:
-            raw_mkt = str(payload.get("market") or "tradfi").strip().lower()
-            mkt = raw_mkt if raw_mkt in {"tradfi", "tradfi_50", "crypto"} else "tradfi"
-            iv = str(payload.get("interval") or "15m").strip().lower()
+            nested = payload.get("recipe") if isinstance(payload.get("recipe"), Mapping) else {}
+            src: dict[str, Any] = {
+                **dict(nested),
+                **{k: v for k, v in payload.items() if k != "recipe"},
+            }
+            raw_mkt = str(src.get("market") or "tradfi").strip().lower()
+            mkt = raw_mkt if raw_mkt in {"tradfi", "tradfi_50", "crypto", "crypto_broad"} else "tradfi"
+            iv = str(src.get("interval") or "15m").strip().lower()
             recipe = {
-                "id": str(payload.get("recipe_id") or payload.get("id") or "custom_math_cta"),
-                "label_cn": str(payload.get("label_cn") or "研究台优选纯数学 CTA"),
+                "id": str(src.get("recipe_id") or src.get("id") or "custom_math_cta"),
+                "label_cn": str(src.get("label_cn") or "研究台优选纯数学 CTA"),
                 "market": mkt,
                 "interval": iv,
-                "w_csmom": float(payload.get("w_csmom", 0.35)),
-                "w_tsmom": float(payload.get("w_tsmom", 0.35)),
-                "w_orderflow": float(payload.get("w_orderflow", 0.20)),
-                "w_oi_fr": float(payload.get("w_oi_fr", 0.10)),
-                "w_carry": float(payload.get("w_carry", 0.15)),
-                "corr_cluster_threshold": float(payload.get("corr_cluster_threshold", 0.70)),
-                "top_k": max(1, min(15, int(payload.get("top_k", 3)))),
-                "rebalance_bars": max(1, min(48, int(payload.get("rebalance_bars", 12)))),
-                "no_trade_band": max(0.0, min(0.20, float(payload.get("no_trade_band", 0.04)))),
-                "mtf_trend_filter": bool(payload.get("mtf_trend_filter", True)),
-                "high_vol_scale": max(0.1, min(1.0, float(payload.get("high_vol_scale", 0.35)))),
+                "w_csmom": float(src.get("w_csmom", 0.35)),
+                "w_tsmom": float(src.get("w_tsmom", 0.35)),
+                "w_orderflow": float(src.get("w_orderflow", 0.20)),
+                "w_oi_fr": float(src.get("w_oi_fr", 0.10)),
+                "w_carry": float(src.get("w_carry", 0.15)),
+                "corr_cluster_threshold": float(src.get("corr_cluster_threshold", 0.70)),
+                "top_k": max(1, min(15, int(src.get("top_k", 3)))),
+                "rebalance_bars": max(1, min(48, int(src.get("rebalance_bars", 12)))),
+                "no_trade_band": max(0.0, min(0.20, float(src.get("no_trade_band", 0.04)))),
+                "mtf_trend_filter": bool(src.get("mtf_trend_filter", True)),
+                "recency_gate": bool(src.get("recency_gate", False)),
+                "rebalance_mode": str(src.get("rebalance_mode") or "qp_static"),
+                "trend_response_mode": str(src.get("trend_response_mode") or "tanh"),
+                "high_vol_scale": max(0.1, min(1.0, float(src.get("high_vol_scale", 0.35)))),
                 "allow_short": False,  # PaperBroker 为严格现货/多头无裸卖空隔离账本
             }
-            reset_book = bool(payload.get("reset_ledger", False))
+            reset_book = bool(src.get("reset_ledger", False))
             if reset_book and self.ledger_path.is_file():
                 try:
                     self.ledger_path.unlink()
@@ -174,9 +181,9 @@ class ShadowPaperBridge:
             self._state["deployed_utc"] = _utc_now_iso()
             self._state["recipe"] = recipe
             self._state["expected_benchmarks"] = {
-                "oos_return_pct": round(float(payload.get("expected_oos_return_pct", 0.0)), 2),
-                "oos_sharpe": round(float(payload.get("expected_oos_sharpe", 0.0)), 2),
-                "expected_slippage_bps": round(float(payload.get("expected_slippage_bps", 3.0)), 2),
+                "oos_return_pct": round(float(src.get("expected_oos_return_pct", 0.0)), 2),
+                "oos_sharpe": round(float(src.get("expected_oos_sharpe", 0.0)), 2),
+                "expected_slippage_bps": round(float(src.get("expected_slippage_bps", 3.0)), 2),
             }
             # 确保独立账本立即初始化
             self._broker()
@@ -198,10 +205,10 @@ class ShadowPaperBridge:
                 return {"ok": False, "error": f"因子公式语法校验未通过: {exc}"}
 
             raw_mkt = str(payload.get("market") or "tradfi").strip().lower()
-            mkt = raw_mkt if raw_mkt in {"tradfi", "tradfi_50", "crypto"} else "tradfi"
+            mkt = raw_mkt if raw_mkt in {"tradfi", "tradfi_50", "crypto", "crypto_broad"} else "tradfi"
             sym = "".join(ch for ch in str(payload.get("symbol") or "").strip().upper() if ch.isalnum() or ch in {"_", "-", "."})
             if not sym:
-                sym = "BTCUSDT" if mkt == "crypto" else "SPY"
+                sym = "BTCUSDT" if mkt.startswith("crypto") else "SPY"
             iv = str(payload.get("interval") or "15m").strip().lower()
             direction = -1 if int(payload.get("signal_direction", 1)) < 0 else 1
             entry_z = max(0.1, min(4.0, float(payload.get("entry_z", 0.75))))
@@ -251,10 +258,12 @@ class ShadowPaperBridge:
         recipe: Mapping[str, Any],
         *,
         panel_override: Mapping[str, list[dict[str, Any]]] | None = None,
-    ) -> tuple[dict[str, float], dict[str, float], float | None, str | None]:
-        """按与 two_stage_sim.py 同源的 AST 滚动 Z-score 规则计算最新前向仓位权重。"""
+        as_of_ts: int | None = None,
+        return_last_ts: bool = False,
+    ) -> tuple[Any, ...]:
+        """按与 two_stage_sim.py 100% 同源的 _build_signal_z 规则计算最新前向仓位权重（杜绝 Double Z-score，支持 PIT 截断）。"""
         mkt = str(recipe.get("market") or "tradfi")
-        sym = str(recipe.get("symbol") or ("BTCUSDT" if mkt == "crypto" else "SPY")).upper()
+        sym = str(recipe.get("symbol") or ("BTCUSDT" if mkt.startswith("crypto") else "SPY")).upper()
         iv = str(recipe.get("interval") or "15m")
         formula = str(recipe.get("formula") or "").strip()
         direction = -1 if int(recipe.get("signal_direction", 1)) < 0 else 1
@@ -272,18 +281,20 @@ class ShadowPaperBridge:
                 limit=400,
                 warehouse_path=self.warehouse_path,
             )
+        if as_of_ts is not None and int(as_of_ts) > 0:
+            cutoff_ts = int(as_of_ts)
+            bars = [b for b in bars if int(b.get("t") or 0) <= cutoff_ts]
         if not bars or len(bars) < 40:
-            return {}, {}, None, f"标的 {sym} 可用 K 线不足（{len(bars) if bars else 0} < 40）"
+            err_res = ({}, {}, None, f"标的 {sym} 可用 K 线不足（{len(bars) if bars else 0} < 40）")
+            return (*err_res, 0) if return_last_ts else err_res
 
+        last_ts_bar = int(bars[-1].get("t") or 0)
         fields = extract_microstructure_features(bars)["fields"]
-        raw = compile_and_eval_factor(formula, fields)
-        fin_tail = raw[-36:]
-        fin_vals = fin_tail[np.isfinite(fin_tail)]
-        if fin_vals.size < 8 or not math.isfinite(float(raw[-1])):
-            return {}, {sym: float(bars[-1]["c"])}, 0.0, None
-        mu = float(np.mean(fin_vals))
-        sd = float(np.std(fin_vals))
-        z_now = float(np.clip((float(raw[-1]) - mu) / sd, -4.5, 4.5)) * float(direction) if sd > 1e-12 else 0.0
+        sig_z = _build_signal_z(formula, fields, direction)
+        if sig_z.size == 0 or not math.isfinite(float(sig_z[-1])):
+            empty_res = ({}, {sym: float(bars[-1]["c"])}, 0.0, None)
+            return (*empty_res, last_ts_bar) if return_last_ts else empty_res
+        z_now = float(sig_z[-1])
 
         # 滞回信号（隔离纸盘采用多头现货口径，保留 10% 现金缓冲）
         broker = self._broker()
@@ -296,7 +307,8 @@ class ShadowPaperBridge:
             tgt_w = 0.0
         target_weights = {sym: tgt_w} if tgt_w > 0 else {}
         fallback_px = {sym: float(bars[-1]["c"])}
-        return target_weights, fallback_px, round(z_now, 3), None
+        out = (target_weights, fallback_px, round(z_now, 3), None)
+        return (*out, last_ts_bar) if return_last_ts else out
 
     def evaluate_live_alpha_decay(
         self,
@@ -368,7 +380,7 @@ class ShadowPaperBridge:
             "steps_ok": step_count >= min_steps,
             "drawdown_ok": max_dd_pct <= max_dd_limit,
             "slippage_ok": slip_drift <= max_slip_drift,
-            "parity_clean": parity_verdict != "POISON_DETECTED_BLOCK",
+            "parity_clean": parity_verdict in {"VERIFIED_CLEAN", "DRIFT_WARNING"},
             "decay_clean": not bool(alpha_decay["decay_alert"]),
         }
         ready = all(checks.values())
@@ -404,11 +416,14 @@ class ShadowPaperBridge:
             promo = status.get("live_promotion") or {}
             if not force and not promo.get("ready"):
                 checks = promo.get("checks") or {}
-                if not checks.get("parity_clean", True):
-                    err_msg = f"模拟盘与回测重放逐笔验毒未通过（{promo.get('parity_verdict')}，存在信号漂移或滑点失真风险），已拦截实盘候选包导出"
+                p_verdict = str(promo.get("parity_verdict") or "UNAUDITED")
+                if p_verdict == "POISON_DETECTED_BLOCK":
+                    err_msg = f"模拟盘与回测重放逐笔验毒未通过（{p_verdict}，存在信号漂移或滑点失真风险），已拦截实盘候选包导出"
                 elif not checks.get("decay_clean", True):
                     d_reasons = "；".join(((promo.get("alpha_decay") or {}).get("reasons_cn") or []))
                     err_msg = f"触发反向 Alpha 衰减降级哨兵（DECAY_DEMOTE）：{d_reasons}，已冻结实盘晋级"
+                elif not checks.get("parity_clean", True):
+                    err_msg = f"尚未完成模拟盘与回测重放逐笔验毒（当前状态 {p_verdict}），请先执行验毒核验通过后再导出实盘候选包"
                 else:
                     err_msg = f"前向影跑尚未达标（当前步数 {promo.get('step_count', 0)}/{promo.get('min_steps', 5)}，回撤 {promo.get('max_drawdown_pct', 0)}%），请继续影跑核验或使用预览导出"
                 return {
@@ -500,19 +515,24 @@ class ShadowPaperBridge:
             sig_parts: list[str] = []
 
             if str(recipe.get("strategy_type") or "") == "factor_ast":
-                target_weights, fallback_px, last_z, err = self._compute_factor_target_weights(
+                target_weights, fallback_px, last_z, err, fac_last_ts = self._compute_factor_target_weights(
                     recipe,
                     panel_override=panel_override,
+                    return_last_ts=True,
                 )
                 if err:
                     return {"ok": False, "error": err}
                 self._state["last_signal_z"] = last_z
                 panel_syms = list(fallback_px.keys())
+                latest_bar_ts = max(latest_bar_ts, int(fac_last_ts or 0))
                 if panel_override:
                     for s_k, rows in panel_override.items():
                         if rows:
                             latest_bar_ts = max(latest_bar_ts, int(rows[-1].get("t") or 0))
                             sig_parts.append(f"{s_k}:{rows[-1].get('t')}:{rows[-1].get('c')}")
+                elif fallback_px:
+                    for s_k, px_v in sorted(fallback_px.items()):
+                        sig_parts.append(f"{s_k}:{latest_bar_ts}:{px_v}")
             else:
                 panel, _ = resolve_universe_panel(
                     market=mkt,
@@ -540,6 +560,9 @@ class ShadowPaperBridge:
                     rebalance_bars=int(recipe.get("rebalance_bars", 12)),
                     no_trade_band=float(recipe.get("no_trade_band", 0.04)),
                     mtf_trend_filter=bool(recipe.get("mtf_trend_filter", True)),
+                    recency_gate=bool(recipe.get("recency_gate", False)),
+                    rebalance_mode=str(recipe.get("rebalance_mode") or "qp_static"),
+                    trend_response_mode=str(recipe.get("trend_response_mode") or "tanh"),
                     high_vol_scale=float(recipe.get("high_vol_scale", 0.35)),
                 )
                 if not cta.get("ok"):
@@ -777,10 +800,14 @@ class ShadowPaperBridge:
             iv = str(recipe.get("interval") or "15m")
             last_ts = int(last_rec.get("last_bar_ts") or 0)
 
-            # 用完全相同的代码重放模拟盘快照对应的历史 K 线窗口
+            # 用完全相同的代码重放模拟盘快照对应的历史 K 线窗口（严格按 last_ts PIT 截断，绝不偷看未来 bar）
             replay_w: dict[str, float] = {}
             if str(recipe.get("strategy_type") or "") == "factor_ast":
-                r_w, _, _, r_err = self._compute_factor_target_weights(recipe, panel_override=panel_override)
+                r_w, _, _, r_err = self._compute_factor_target_weights(
+                    recipe,
+                    panel_override=panel_override,
+                    as_of_ts=(last_ts if last_ts > 0 else None),
+                )
                 if r_err:
                     return {"ok": False, "error": f"回测重放数据不足: {r_err}"}
                 replay_w = {str(k).upper(): round(float(v), 4) for k, v in r_w.items()}
@@ -815,6 +842,9 @@ class ShadowPaperBridge:
                     rebalance_bars=int(recipe.get("rebalance_bars", 12)),
                     no_trade_band=float(recipe.get("no_trade_band", 0.04)),
                     mtf_trend_filter=bool(recipe.get("mtf_trend_filter", True)),
+                    recency_gate=bool(recipe.get("recency_gate", False)),
+                    rebalance_mode=str(recipe.get("rebalance_mode") or "qp_static"),
+                    trend_response_mode=str(recipe.get("trend_response_mode") or "tanh"),
                     high_vol_scale=float(recipe.get("high_vol_scale", 0.35)),
                 )
                 if not cta.get("ok"):

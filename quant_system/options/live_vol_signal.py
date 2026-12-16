@@ -86,16 +86,18 @@ def compute_vol_signal(
     vix_ratio = (vix_c / vix3m_c) if (vix_c is not None and vix3m_c is not None) else None
     eff_ratio = opt_tr if opt_tr is not None else vix_ratio
 
+    is_high_skew = skew is not None and skew >= 0.08
     is_backwardation = eff_ratio is not None and eff_ratio >= 1.06
     is_elevated = (
         (eff_ratio is not None and eff_ratio >= 1.00)
         or (vvix_c is not None and vvix_c >= 115.0)
         or (vix_c is not None and vix_c >= 22.0)
+        or is_high_skew
     )
 
     if is_backwardation:
         panic_level = "BACKWARDATION"
-        size_mult = 0.78
+        size_mult = 0.68 if is_high_skew else 0.78
     elif is_elevated:
         panic_level = "ELEVATED"
         size_mult = 1.0

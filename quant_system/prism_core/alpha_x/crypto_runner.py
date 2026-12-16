@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import inspect
 import logging
@@ -291,7 +292,155 @@ def sync_live_fsm_events(
                     err_out.append(f"partial_tp {sym}: {type(r_err).__name__}: {r_err}")
             else:
                 err_out.append(f"partial_tp {sym}: adapter missing reduce_position")
+        elif ev_type.startswith("PYRAMID_ADD"):
+            err_out.append(f"pyramid_add {sym}: live pyramid execution sync unsupported")
     return True
+
+
+def _recover_failed_live_sync_positions(
+    fsm: ConvexityExecutionFSM,
+    *,
+    venue_id: str,
+    step_events: Sequence[dict[str, Any]],
+    pre_positions_snap: dict[str, dict[str, Any]],
+    pre_cooldowns_snap: dict[str, Any],
+    live_executions: Sequence[dict[str, Any]],
+    live_errors: Sequence[str],
+    ref_ts: str,
+) -> list[str]:
+    """当实盘平仓/减仓/加仓同步出错时，在锁内按标的恢复原持仓快照并标 pending_reconcile=True，防止状态脱节裸奔。"""
+    succeeded_flattens = {
+        str(it.get("symbol") or "").strip().upper()
+        for it in live_executions
+        if isinstance(it, dict) and str(it.get("action") or "").upper() == "FLATTEN"
+    }
+    succeeded_partials = {
+        str(it.get("symbol") or "").strip().upper()
+        for it in live_executions
+        if isinstance(it, dict) and str(it.get("action") or "").upper() == "PARTIAL_TP"
+    }
+
+    action_events_by_sym: dict[str, list[dict[str, Any]]] = {}
+    failed_events_by_sym: dict[str, list[dict[str, Any]]] = {}
+    for ev in step_events:
+        if not isinstance(ev, dict):
+            continue
+        sym = str(ev.get("symbol") or "").strip().upper()
+        if not sym:
+            continue
+        ev_type = str(ev.get("event") or "").upper()
+        ev_status = str(ev.get("status") or "").upper()
+        if ev_type == "CLOSED" or ev_status == "CLOSED":
+            action_events_by_sym.setdefault(sym, []).append(ev)
+            if sym not in succeeded_flattens:
+                failed_events_by_sym.setdefault(sym, []).append(ev)
+        elif ev_type.startswith("PARTIAL_TP"):
+            action_events_by_sym.setdefault(sym, []).append(ev)
+            if sym not in succeeded_partials:
+                failed_events_by_sym.setdefault(sym, []).append(ev)
+        elif ev_type.startswith("PYRAMID_ADD"):
+            action_events_by_sym.setdefault(sym, []).append(ev)
+            failed_events_by_sym.setdefault(sym, []).append(ev)
+
+    if live_errors and not failed_events_by_sym:
+        failed_events_by_sym = dict(action_events_by_sym)
+
+    if not failed_events_by_sym:
+        return []
+
+    err_summary = "; ".join(str(e) for e in live_errors)[:400] or "live_sync_failed"
+    positions = fsm.state.setdefault("positions", {})
+    closed_trades = fsm.state.setdefault("closed_trades", [])
+    pending_map = fsm.state.setdefault("pending_live_intents", {})
+    cd_map = fsm.state.get("symbol_stop_cooldowns")
+    recovered_syms: list[str] = []
+
+    for sym, f_evs in failed_events_by_sym.items():
+        pre_pos = pre_positions_snap.get(sym)
+        if isinstance(pre_pos, dict):
+            restored = copy.deepcopy(pre_pos)
+            restored["pending_reconcile"] = True
+            restored["unprotected_warning"] = True
+            restored["last_live_sync_error"] = err_summary
+            restored["live_sync_failed_utc"] = ref_ts
+            positions[sym] = restored
+        elif isinstance(positions.get(sym), dict):
+            positions[sym]["pending_reconcile"] = True
+            positions[sym]["unprotected_warning"] = True
+            positions[sym]["last_live_sync_error"] = err_summary
+            positions[sym]["live_sync_failed_utc"] = ref_ts
+
+        # 精确逆转本轮失败标的在 FSM 本地提前写入的平仓/减仓/加仓账本变动
+        for ev in f_evs:
+            ev_type = str(ev.get("event") or "").upper()
+            ev_status = str(ev.get("status") or "").upper()
+            if ev_type == "CLOSED" or ev_status == "CLOSED":
+                ev_ts = str(ev.get("closed_utc") or "")
+                for idx in range(len(closed_trades) - 1, -1, -1):
+                    rec = closed_trades[idx]
+                    if (
+                        isinstance(rec, dict)
+                        and str(rec.get("symbol") or "").upper() == sym
+                        and (not ev_ts or str(rec.get("closed_utc") or "") == ev_ts)
+                    ):
+                        closed_trades.pop(idx)
+                        break
+                final_net = float(ev.get("final_leg_pnl_usd") or 0.0)
+                pre_entry_fee = float((pre_pos or {}).get("entry_fee_usd") or 0.0)
+                pre_partial_fee = float((pre_pos or {}).get("partial_fees_usd") or 0.0)
+                final_fee = max(0.0, float(ev.get("fee_usd") or 0.0) - pre_entry_fee - pre_partial_fee)
+                fsm.state["wallet_balance_usd"] = round(
+                    max(0.0, float(fsm.state.get("wallet_balance_usd") or 0.0) - final_net), 4
+                )
+                fsm.state["realized_pnl_usd"] = round(
+                    float(fsm.state.get("realized_pnl_usd") or 0.0) - final_net, 4
+                )
+                fsm.state["fees_paid_usd"] = round(
+                    max(0.0, float(fsm.state.get("fees_paid_usd") or 0.0) - final_fee), 4
+                )
+                if isinstance(cd_map, dict) and sym not in pre_cooldowns_snap:
+                    cd_map.pop(sym, None)
+            elif ev_type.startswith("PARTIAL_TP"):
+                p_net = float(ev.get("realized_usd") or 0.0)
+                p_fee = float(ev.get("fee_usd") or 0.0)
+                fsm.state["wallet_balance_usd"] = round(
+                    max(0.0, float(fsm.state.get("wallet_balance_usd") or 0.0) - p_net), 4
+                )
+                fsm.state["realized_pnl_usd"] = round(
+                    float(fsm.state.get("realized_pnl_usd") or 0.0) - p_net, 4
+                )
+                fsm.state["fees_paid_usd"] = round(
+                    max(0.0, float(fsm.state.get("fees_paid_usd") or 0.0) - p_fee), 4
+                )
+            elif ev_type.startswith("PYRAMID_ADD"):
+                a_fee = float(ev.get("fee_usd") or 0.0)
+                fsm.state["wallet_balance_usd"] = round(
+                    max(0.0, float(fsm.state.get("wallet_balance_usd") or 0.0) + a_fee), 4
+                )
+                fsm.state["realized_pnl_usd"] = round(
+                    float(fsm.state.get("realized_pnl_usd") or 0.0) + a_fee, 4
+                )
+                fsm.state["fees_paid_usd"] = round(
+                    max(0.0, float(fsm.state.get("fees_paid_usd") or 0.0) - a_fee), 4
+                )
+
+        if sym not in pending_map:
+            pending_map[sym] = {
+                "intent_type": "EXIT_SYNC_FAILED",
+                "venue": str(venue_id or "").strip().lower(),
+                "symbol": sym,
+                "side": str((pre_pos or {}).get("side") or "").upper(),
+                "quantity": float((pre_pos or {}).get("quantity") or 0.0),
+                "failed_events": [str(fe.get("event") or fe.get("status") or "") for fe in f_evs],
+                "status": "PENDING_RECONCILE",
+                "last_error": err_summary,
+                "created_utc": ref_ts,
+                "updated_utc": ref_ts,
+            }
+        recovered_syms.append(sym)
+
+    fsm.save()
+    return sorted(recovered_syms)
 
 
 def step_ws_fast_positions(
@@ -364,12 +513,12 @@ def step_ws_fast_positions(
         return {"events": [], "live_executions": [], "live_errors": [], "live_armed": fast_live_armed}
     snaps = ws_feed.all_snapshots()
 
-    with alpha_x_state_lock(eff_state_path):
+    def _build_fast_fsm() -> ConvexityExecutionFSM:
         if is_cta_mode:
             from quant_system.prism_core.alpha_x.pure_math_cta_crypto import resolve_cta_fsm_params
 
             cta_p = resolve_cta_fsm_params(cur_rt)
-            fsm_fast = ConvexityExecutionFSM(
+            return ConvexityExecutionFSM(
                 vid,
                 state_path=eff_state_path,
                 attribution_path=attribution_path or crypto_attribution_path(vid),
@@ -386,25 +535,29 @@ def step_ws_fast_positions(
                 pyramid_trigger_r=1.80,
                 pyramid_add_ratio=0.25,
             )
-        else:
-            fsm_fast = ConvexityExecutionFSM(
-                vid,
-                state_path=eff_state_path,
-                attribution_path=attribution_path or crypto_attribution_path(vid),
-                initial_capital_usd=eff_cap,
-                capital_cap_usd=float(cur_rt.futures_live_capital_cap_usd) if fast_live_armed else None,
-                risk_profile=eff_prof,
-                breakeven_r=float(ax_p["breakeven_r"]),
-                trailing_atr_mult=float(ax_p["trailing_atr_mult"]),
-                maker_only_entry=cur_rt.crypto_maker_only_entry,
-                max_dd_stop_pct=cur_rt.crypto_live_max_dd_stop_pct,
-                stop_cooldown_seconds=float(ax_p["stop_cooldown_seconds"]),
-                half_risk_r=float(ax_p["half_risk_r"]),
-                breakeven_lock_r=float(ax_p["breakeven_lock_r"]),
-                partial_tp_r=float(ax_p["partial_tp_r"]),
-                stale_tradfi_hours=float(ax_p["tradfi_stale_hours"]),
-                stale_crypto_hours=float(ax_p["crypto_stale_hours"]),
-            )
+        return ConvexityExecutionFSM(
+            vid,
+            state_path=eff_state_path,
+            attribution_path=attribution_path or crypto_attribution_path(vid),
+            initial_capital_usd=eff_cap,
+            capital_cap_usd=float(cur_rt.futures_live_capital_cap_usd) if fast_live_armed else None,
+            risk_profile=eff_prof,
+            breakeven_r=float(ax_p["breakeven_r"]),
+            trailing_atr_mult=float(ax_p["trailing_atr_mult"]),
+            maker_only_entry=cur_rt.crypto_maker_only_entry,
+            max_dd_stop_pct=cur_rt.crypto_live_max_dd_stop_pct,
+            stop_cooldown_seconds=float(ax_p["stop_cooldown_seconds"]),
+            half_risk_r=float(ax_p["half_risk_r"]),
+            breakeven_lock_r=float(ax_p["breakeven_lock_r"]),
+            partial_tp_r=float(ax_p["partial_tp_r"]),
+            stale_tradfi_hours=float(ax_p["tradfi_stale_hours"]),
+            stale_crypto_hours=float(ax_p["crypto_stale_hours"]),
+        )
+
+    pre_positions_snap: dict[str, dict[str, Any]] = {}
+    pre_cooldowns_snap: dict[str, Any] = {}
+    with alpha_x_state_lock(eff_state_path):
+        fsm_fast = _build_fast_fsm()
         open_pos = fsm_fast.state.get("positions") or {}
         if not open_pos:
             return {"events": [], "live_executions": [], "live_errors": [], "live_armed": fast_live_armed}
@@ -415,6 +568,9 @@ def step_ws_fast_positions(
         }
         if not live_marks:
             return {"events": [], "live_executions": [], "live_errors": [], "live_armed": fast_live_armed}
+        if fast_live_armed:
+            pre_positions_snap = copy.deepcopy(open_pos)
+            pre_cooldowns_snap = dict(fsm_fast.state.get("symbol_stop_cooldowns") or {})
         cached_atrs = fsm_fast.state.get("last_atr_pcts") or {}
         cta_meta = fsm_fast.state.get("cta_meta") if isinstance(fsm_fast.state.get("cta_meta"), dict) else {}
         live_funding_rates_pct = (
@@ -422,16 +578,28 @@ def step_ws_fast_positions(
             if isinstance(cta_meta.get("live_funding_rates_pct"), dict)
             else None
         )
+        raw_iv_map = cta_meta.get("live_funding_intervals_sec")
+        live_funding_intervals_sec: dict[str, int] = {}
+        if isinstance(raw_iv_map, dict):
+            for k_iv, v_iv in raw_iv_map.items():
+                try:
+                    iv_int = int(v_iv or 0)
+                except (TypeError, ValueError):
+                    continue
+                if iv_int in {3600, 7200, 14400, 28800}:
+                    live_funding_intervals_sec[str(k_iv).upper()] = iv_int
         evs = fsm_fast.update_positions(
             live_marks,
             cached_atrs,
             funding_rates_pct=live_funding_rates_pct or None,
+            funding_intervals_sec=live_funding_intervals_sec or None,
             now=now,
         )
     live_execs: list[dict[str, Any]] = []
     live_errs: list[str] = []
+    reconcile_pending_syms: list[str] = []
     if evs and fast_live_armed and ex is not None:
-        sync_live_fsm_events(
+        sync_ok = sync_live_fsm_events(
             ex,
             evs,
             live_armed=True,
@@ -439,7 +607,27 @@ def step_ws_fast_positions(
             live_executions=live_execs,
             live_errors=live_errs,
         )
-    return {"events": evs, "live_executions": live_execs, "live_errors": live_errs, "live_armed": fast_live_armed}
+        if (not sync_ok) or live_errs:
+            ref_ts = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat(timespec="seconds")
+            with alpha_x_state_lock(eff_state_path):
+                fsm_rec = _build_fast_fsm()
+                reconcile_pending_syms = _recover_failed_live_sync_positions(
+                    fsm_rec,
+                    venue_id=vid,
+                    step_events=evs,
+                    pre_positions_snap=pre_positions_snap,
+                    pre_cooldowns_snap=pre_cooldowns_snap,
+                    live_executions=live_execs,
+                    live_errors=live_errs,
+                    ref_ts=ref_ts,
+                )
+    return {
+        "events": evs,
+        "live_executions": live_execs,
+        "live_errors": live_errs,
+        "live_armed": fast_live_armed,
+        "reconcile_pending_symbols": reconcile_pending_syms,
+    }
 
 
 def _rollback_opened_position(
@@ -866,6 +1054,32 @@ def _reconcile_crypto_pending_intent(
         else:
             fsm.save()
         return True
+
+    if str(intent.get("intent_type") or "").upper() == "EXIT_SYNC_FAILED":
+        try:
+            chk_acct = ex.account_summary()
+            if not isinstance(chk_acct, dict):
+                return _keep_pending("平仓/减仓失败待对账：account_summary 返回格式异常")
+            acct_st = str(chk_acct.get("status") or "ready").lower()
+            if acct_st not in {"ready", "ok"}:
+                return _keep_pending(f"平仓/减仓失败待对账：account_summary 状态异常 ({acct_st})")
+            cur_sides = _crypto_position_sides(chk_acct, sym_check)
+        except Exception as chk_err:  # noqa: BLE001
+            return _keep_pending(f"平仓/减仓失败待对账核查异常: {type(chk_err).__name__}: {chk_err}")
+        if cur_sides["LONG"] <= tol and cur_sides["SHORT"] <= tol:
+            pending_map.pop(sym_check, None)
+            pos_map.pop(sym_check, None)
+            step_events.append({
+                "event": "PENDING_EXIT_RECONCILED_FLAT",
+                "level": "INFO",
+                "symbol": sym_check,
+                "reason": "exchange_confirmed_flat",
+            })
+            fsm.save()
+            return True
+        return _keep_pending(
+            f"交易所仍持有 {sym_check} 真实仓位 (LONG={cur_sides['LONG']:.6g}, SHORT={cur_sides['SHORT']:.6g})，禁止清除本地持仓"
+        )
 
     if not cid:
         return _keep_pending("未决意图缺 client_order_id，无法证明原单终态")
@@ -1595,22 +1809,56 @@ def _run_alpha_x_cycle_locked(
             max_hawkes_intensity = max(max_hawkes_intensity, float(diag.hawkes_intensity))
 
             sig = route_regime_signal(feat, risk_profile=prof)
-            if sig.action in {"LONG", "SHORT"} and plan.maker_offset_bps > 3.0:
-                if sig.action == "LONG":
-                    widened_px = round(sig.entry_price * (1.0 - plan.maker_offset_bps / 10_000.0), 6)
-                    if widened_px <= sig.stop_price < sig.entry_price:
-                        widened_px = round(sig.stop_price + (sig.entry_price - sig.stop_price) * 0.25, 6)
-                    if widened_px > sig.stop_price:
-                        sig = replace(sig, maker_limit_price=widened_px)
-                else:
-                    widened_px = round(sig.entry_price * (1.0 + plan.maker_offset_bps / 10_000.0), 6)
-                    if widened_px >= sig.stop_price > sig.entry_price:
-                        widened_px = round(sig.stop_price - (sig.stop_price - sig.entry_price) * 0.25, 6)
-                    if widened_px < sig.stop_price:
-                        sig = replace(sig, maker_limit_price=widened_px)
+            micro_offset_mult = 1.0
+            micro_anchor_applied = False
+            micro_toxic_flow = False
+            if sig.action in {"LONG", "SHORT"}:
+                from quant_system.research_os.cta_execution import plan_cta_execution_slices
+
+                micro_ctx = {
+                    "vpin_toxicity": float(diag.vpin_toxicity),
+                    "ofi_z": float(diag.ofi_zscore),
+                    "sweep_detected": bool(diag.shield_active and float(diag.hawkes_intensity) >= 1.8),
+                }
+                exec_plan = plan_cta_execution_slices(
+                    symbol=sym,
+                    side="BUY" if sig.action == "LONG" else "SELL",
+                    order_notional_usd=max(100.0, float(cap) * 0.10),
+                    ref_price=float(sig.entry_price),
+                    bid=bid_px if has_real_book else None,
+                    ask=ask_px if has_real_book else None,
+                    bar_dollar_volume=max(0.0, float(feat.volume_24h_usd or 0.0) / 96.0),
+                    market="crypto",
+                    is_protective_exit=False,
+                    base_maker_offset_bps=max(1.8, float(plan.maker_offset_bps)),
+                    ts=ref_now,
+                    microstructure_context=micro_ctx,
+                )
+                micro_adj = exec_plan.get("microstructure_adjustment") or {}
+                micro_offset_mult = float(micro_adj.get("micro_offset_mult") or 1.0)
+                micro_anchor_applied = bool(micro_adj.get("micro_anchor_applied", False))
+                micro_toxic_flow = bool(micro_adj.get("toxic_flow_detected", False))
+                if plan.maker_offset_bps > 3.0 or micro_offset_mult > 1.0 or micro_anchor_applied:
+                    widened_px = float(exec_plan["limit_price"])
+                    if sig.action == "LONG":
+                        if widened_px <= sig.stop_price < sig.entry_price:
+                            widened_px = round(sig.stop_price + (sig.entry_price - sig.stop_price) * 0.25, 6)
+                        if widened_px > sig.stop_price:
+                            sig = replace(sig, maker_limit_price=widened_px)
+                    else:
+                        if widened_px >= sig.stop_price > sig.entry_price:
+                            widened_px = round(sig.stop_price - (sig.stop_price - sig.entry_price) * 0.25, 6)
+                        if widened_px < sig.stop_price:
+                            sig = replace(sig, maker_limit_price=widened_px)
 
             plan_dict = plan.to_dict()
-            per_symbol_pulse[sym] = {**diag.to_dict(), "plan": plan_dict}
+            per_symbol_pulse[sym] = {
+                **diag.to_dict(),
+                "plan": plan_dict,
+                "micro_offset_mult": round(micro_offset_mult, 4),
+                "micro_anchor_applied": micro_anchor_applied,
+                "micro_toxic_flow": micro_toxic_flow,
+            }
             pulse_records.append((
                 1 if sig.action in {"LONG", "SHORT"} else 0,
                 float(sig.conviction),
@@ -1625,6 +1873,9 @@ def _run_alpha_x_cycle_locked(
                 "min_notional_usd": feat.min_notional_usd,
                 "pulse_tactic": plan.execution_tactic,
                 "pulse_maker_offset_bps": plan.maker_offset_bps,
+                "micro_offset_mult": round(micro_offset_mult, 4),
+                "micro_anchor_applied": micro_anchor_applied,
+                "micro_toxic_flow": micro_toxic_flow,
             })
             if sig.action in {"LONG", "SHORT"}:
                 candidates.append((sig, feat.min_notional_usd))

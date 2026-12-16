@@ -191,45 +191,60 @@ def _rolling_shannon_entropy(ret: np.ndarray, w: int = 20, bins: int = 6) -> np.
 
 
 def _estimate_taker_split(candles: Sequence[dict[str, Any]]) -> tuple[np.ndarray, np.ndarray, np.ndarray, str]:
-    """拆分每根 K 线的主动买量/主动卖量与成交笔数；严格因果，零前视泄漏。"""
+    """拆分每根 K 线的主动买量/主动卖量与成交笔数；逐 bar 严格因果判定，零全局前视泄漏。"""
     o, h, l, c, vol = _parse_clean_ohlcv(candles)
+    n_bars = len(candles)
 
-    has_exact = any((x.get("tbv") is not None or x.get("taker_buy_vol") is not None) for x in candles)
-    if has_exact:
-        buy_vol = np.array(
-            [
-                max(0.0, min(vol[i], _safe_float(x.get("tbv") if x.get("tbv") is not None else x.get("taker_buy_vol"), 0.0)))
-                for i, x in enumerate(candles)
-            ],
-            dtype=np.float64,
-        )
+    # 先预计算纯因果 BVC/CLV 拆分作为无真实 tbv 时的逐 bar 兜底
+    hl = np.maximum(h - l, 1e-12)
+    clv = np.clip((c - l) / hl, 0.05, 0.95)
+    body = np.clip(0.5 + 0.45 * np.tanh((c - o) / hl * 2.2), 0.05, 0.95)
+    buy_frac = 0.6 * clv + 0.4 * body
+    buy_vol_bvc = vol * buy_frac
+
+    buy_vol = np.empty(n_bars, dtype=np.float64)
+    exact_cnt = 0
+    pos_vol_cnt = 0
+    for i, x in enumerate(candles):
+        if vol[i] > 0.0:
+            pos_vol_cnt += 1
+        raw_tbv = x.get("tbv") if x.get("tbv") is not None else x.get("taker_buy_vol")
+        tbv_val = _safe_float(raw_tbv, -1.0) if raw_tbv is not None else -1.0
+        if tbv_val > 0.0:
+            buy_vol[i] = max(0.0, min(vol[i], tbv_val))
+            exact_cnt += 1
+        else:
+            buy_vol[i] = buy_vol_bvc[i]
+
+    if exact_cnt == 0:
+        mode = "bvc_ohlcv"
+    elif pos_vol_cnt > 0 and exact_cnt >= pos_vol_cnt:
         mode = "taker_exact"
     else:
-        # 结合 CLV（收盘位置）与实体方向做平滑 Bulk Volume Classification
-        hl = np.maximum(h - l, 1e-12)
-        clv = np.clip((c - l) / hl, 0.05, 0.95)
-        body = np.clip(0.5 + 0.45 * np.tanh((c - o) / hl * 2.2), 0.05, 0.95)
-        buy_frac = 0.6 * clv + 0.4 * body
-        buy_vol = vol * buy_frac
-        mode = "bvc_ohlcv"
+        mode = "hybrid_taker_bvc"
 
     sell_vol = np.maximum(0.0, vol - buy_vol)
 
-    has_trades = any((x.get("n") is not None or x.get("trades") is not None) for x in candles)
-    if has_trades:
-        trade_cnt = np.array(
-            [max(1.0, _safe_float(x.get("n") if x.get("n") is not None else x.get("trades"), 1.0)) for x in candles],
-            dtype=np.float64,
-        )
-    else:
-        # 无逐笔笔数时以严格因果滚动中位数代理活跃笔数，彻底消除全样本前视泄漏
-        med_v = _causal_rolling_positive_median(vol, window=60, fallback=1.0)
-        hl_pct = (h - l) / np.maximum(c, 1e-12)
-        med_hl = _causal_rolling_positive_median(hl_pct, window=60, fallback=1e-3)
-        trade_cnt = np.maximum(
-            1.0,
-            np.round(40.0 * np.sqrt(np.maximum(vol / np.maximum(med_v, 1e-12), 0.05)) * (0.6 + 0.4 * hl_pct / np.maximum(med_hl, 1e-12))),
-        )
+    # 成交笔数同样逐 bar 严格因果判定：当期有真实 n/trades > 0 用真实值，否则用因果滚动代理，杜绝 OOS 出现 trades 回溯改变 IS
+    med_v = _causal_rolling_positive_median(vol, window=60, fallback=1.0)
+    hl_pct = (h - l) / np.maximum(c, 1e-12)
+    med_hl = _causal_rolling_positive_median(hl_pct, window=60, fallback=1e-3)
+    trade_cnt_proxy = np.maximum(
+        1.0,
+        np.round(
+            40.0
+            * np.sqrt(np.maximum(vol / np.maximum(med_v, 1e-12), 0.05))
+            * (0.6 + 0.4 * hl_pct / np.maximum(med_hl, 1e-12))
+        ),
+    )
+    trade_cnt = np.empty(n_bars, dtype=np.float64)
+    for i, x in enumerate(candles):
+        raw_n = x.get("n") if x.get("n") is not None else x.get("trades")
+        n_val = _safe_float(raw_n, 0.0) if raw_n is not None else 0.0
+        if n_val > 0.0:
+            trade_cnt[i] = max(1.0, n_val)
+        else:
+            trade_cnt[i] = trade_cnt_proxy[i]
 
     return buy_vol, sell_vol, trade_cnt, mode
 
@@ -521,7 +536,11 @@ def compute_extended_volume_profile(
         "orderflow_mode_note": (
             "交易所逐笔主动买卖精确拆分"
             if extracted["orderflow_mode"] == "taker_exact"
-            else "基于 OHLCV 柱体结构 BVC/CLV 统计拆分（非逐笔成交）"
+            else (
+                "逐 bar 混合模式（有真实主动买量区间用精确拆分，缺失区间用因果 BVC/CLV）"
+                if extracted["orderflow_mode"] == "hybrid_taker_bvc"
+                else "基于 OHLCV 柱体结构 BVC/CLV 统计拆分（非逐笔成交）"
+            )
         ),
         "price_min": round(p_min, 4),
         "price_max": round(p_max, 4),
@@ -740,6 +759,8 @@ def _safe_spearman(a: np.ndarray, b: np.ndarray) -> float:
         return 0.0
     x = a[mask]
     y = b[mask]
+    if float(np.std(x)) <= 1e-12 or float(np.std(y)) <= 1e-12:
+        return 0.0
     rx = _rankdata(x)
     ry = _rankdata(y)
     sx = float(np.std(rx))
@@ -750,7 +771,22 @@ def _safe_spearman(a: np.ndarray, b: np.ndarray) -> float:
 
 
 def _rankdata(arr: np.ndarray) -> np.ndarray:
-    order = np.argsort(arr, kind="mergesort")
-    ranks = np.empty_like(order, dtype=np.float64)
-    ranks[order] = np.arange(1, arr.size + 1, dtype=np.float64)
+    """标准平局中位秩（average/midrank，1-based），避免相等/全零值按索引顺位伪造排序。"""
+    a = np.asarray(arr, dtype=np.float64)
+    n = a.size
+    if n == 0:
+        return np.empty(0, dtype=np.float64)
+    order = np.argsort(a, kind="mergesort")
+    sorted_a = a[order]
+    diff = np.empty(n + 1, dtype=bool)
+    diff[0] = True
+    diff[1:n] = sorted_a[1:] != sorted_a[:-1]
+    diff[n] = True
+    idx = np.flatnonzero(diff)
+    ranks_sorted = np.empty(n, dtype=np.float64)
+    for k in range(idx.size - 1):
+        s, e = int(idx[k]), int(idx[k + 1])
+        ranks_sorted[s:e] = 0.5 * (s + 1 + e)
+    ranks = np.empty(n, dtype=np.float64)
+    ranks[order] = ranks_sorted
     return ranks

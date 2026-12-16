@@ -174,6 +174,25 @@ CREATE TABLE IF NOT EXISTS corporate_actions (
     detected_utc VARCHAR DEFAULT '',
     PRIMARY KEY (market, symbol, effective_ts)
 );
+CREATE TABLE IF NOT EXISTS options_surface_snapshots (
+    as_of_date VARCHAR NOT NULL,
+    symbol VARCHAR NOT NULL,
+    captured_utc VARCHAR NOT NULL,
+    spot DOUBLE DEFAULT 0.0,
+    iv_30d DOUBLE,
+    iv_90d DOUBLE,
+    term_ratio_30_90 DOUBLE,
+    skew_25d DOUBLE,
+    put_call_vol_ratio DOUBLE,
+    put_call_oi_ratio DOUBLE,
+    total_net_gex_m DOUBLE DEFAULT 0.0,
+    zero_gamma_flip DOUBLE,
+    gamma_regime VARCHAR DEFAULT 'TRANSITION_ZONE',
+    left_tail_prob DOUBLE DEFAULT 0.0,
+    n_contracts BIGINT DEFAULT 0,
+    data_source VARCHAR DEFAULT 'schwab_opra_live',
+    PRIMARY KEY (as_of_date, symbol)
+);
 """
 
 
@@ -1542,27 +1561,87 @@ def _enrich_tradfi_macro_fields(
     bars: list[dict[str, Any]],
     vix_pts: Sequence[tuple[int, float]],
     tnx_pts: Sequence[tuple[int, float]],
+    *,
+    interval: str | None = None,
 ) -> list[dict[str, Any]]:
-    """将真实 VIX 隐含波动率与 TNX 美债收益率严格因果前向对齐至每根美股 K 线。"""
+    """将真实 VIX 隐含波动率与 TNX 美债收益率严格因果前向对齐至每根美股 K 线。
+
+    防盘中前视规则（P1-14）：
+    - 当美股盘中周期（15m/1h/4h 等）对齐日线级 VIX/TNX 时，日线收盘价在美东 16:00 才产生，
+      必须严格滞后至次日开盘生效（macro_ts < bar_day_start，即仅使用前一日及更早收盘值），
+      杜绝盘中提前 6.5 小时偷看当天 16:00 收盘 VIX/TNX；
+    - 日线 1d 周期或高频盘中宏观序列对齐时保持同日/同刻 <= t 因果对齐。
+    """
     if not bars:
         return bars
+
+    def _to_sec(raw_ts: int) -> int:
+        return raw_ts // 1000 if raw_ts > 10_000_000_000 else raw_ts
+
+    def _min_pos_step(ts_seq: Sequence[int]) -> float | None:
+        diffs = [
+            b - a
+            for a, b in zip(ts_seq[:-1], ts_seq[1:])
+            if b > a
+        ]
+        return float(min(diffs)) if diffs else None
+
+    bar_ts_sec = [_to_sec(int(b["t"])) for b in bars]
+    norm_iv = str(interval or "").strip().lower()
+    if norm_iv:
+        is_intraday_bars = norm_iv in {"1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h"}
+    else:
+        # 美股 4h 等盘中周期相邻步长会在同日(14400s)与隔夜(72000s)之间交替，中位数可 >= 43200s；
+        # 只要存在同日内相邻步长 < 43200s（最小正步长 < 12h）即严格判定为盘中 K 线，日线 1d 最小步长恒 >= 86400s
+        min_bar_step = _min_pos_step(bar_ts_sec)
+        is_intraday_bars = bool(min_bar_step is not None and min_bar_step < 43_200.0)
+
+    def _is_daily_macro(pts: Sequence[tuple[int, float]]) -> bool:
+        if not pts:
+            return False
+        if len(pts) >= 2:
+            pts_ts = sorted(_to_sec(int(p[0])) for p in pts)
+            min_step = _min_pos_step(pts_ts)
+            if min_step is not None:
+                return min_step >= 43_200.0
+        # 单点或同刻点：在盘中周期无法证明其为盘中实时快照，保守按日线前日收盘滞后处理
+        return is_intraday_bars
+
+    vix_sorted = sorted(((_to_sec(int(p[0])), float(p[1])) for p in vix_pts), key=lambda x: x[0])
+    tnx_sorted = sorted(((_to_sec(int(p[0])), float(p[1])) for p in tnx_pts), key=lambda x: x[0])
+    lag_vix_prev_day = is_intraday_bars and _is_daily_macro(vix_sorted)
+    lag_tnx_prev_day = is_intraday_bars and _is_daily_macro(tnx_sorted)
+
     vi, ti = 0, 0
-    cur_vix = float(vix_pts[0][1]) if vix_pts else 0.0
-    cur_tnx = float(tnx_pts[0][1]) if tnx_pts else 0.0
-    for b in bars:
-        t = int(b["t"])
-        while vi < len(vix_pts) and vix_pts[vi][0] <= t:
-            cur_vix = vix_pts[vi][1]
-            vi += 1
-        while ti < len(tnx_pts) and tnx_pts[ti][0] <= t:
-            cur_tnx = tnx_pts[ti][1]
-            ti += 1
+    cur_vix = 0.0
+    cur_tnx = 0.0
+    for b, t_sec in zip(bars, bar_ts_sec):
+        bar_day_start = (t_sec // 86400) * 86400
+        if lag_vix_prev_day:
+            while vi < len(vix_sorted) and vix_sorted[vi][0] < bar_day_start:
+                cur_vix = vix_sorted[vi][1]
+                vi += 1
+        else:
+            while vi < len(vix_sorted) and vix_sorted[vi][0] <= t_sec:
+                cur_vix = vix_sorted[vi][1]
+                vi += 1
+
+        if lag_tnx_prev_day:
+            while ti < len(tnx_sorted) and tnx_sorted[ti][0] < bar_day_start:
+                cur_tnx = tnx_sorted[ti][1]
+                ti += 1
+        else:
+            while ti < len(tnx_sorted) and tnx_sorted[ti][0] <= t_sec:
+                cur_tnx = tnx_sorted[ti][1]
+                ti += 1
+
         if cur_vix > 0:
             b["oi"] = round(cur_vix, 4)
             b["oi_usd"] = round(cur_vix * float(b.get("qv") or 0.0) / 100.0, 2)
         if cur_tnx > 0:
-            # 将 10Y 美债年化利率换算为日化融资/资金成本标度（保留完整变动信号）
-            b["funding_rate"] = round((cur_tnx / 100.0) / 252.0, 6)
+            # CBOE $TNX/^TNX 报价为收益率百分比×10（如 4.35% 报 43.5），超过 15 按 /1000 还原真实小数年化利率
+            tnx_ann_dec = (cur_tnx / 1000.0) if cur_tnx > 15.0 else (cur_tnx / 100.0)
+            b["funding_rate"] = round(tnx_ann_dec / 252.0, 6)
     return bars
 
 
@@ -1678,6 +1757,19 @@ def _fetch_tradfi_deep_bars(
             else:
                 bars = bars_1h
                 src = "yahoo_1h_bvc"
+    elif interval == "4h":
+        # 4h 盘中合成线：优先用券商 30m 盘中子柱聚合真实 4h，绝不落入日线分支冒充 4h
+        if allow_live_broker:
+            for v_name, v_cli in venue_chain:
+                v_30m = _try_fetch_tradfi_broker_bars(v_name, sym, frequency_minutes=30, days=270, broker_client=v_cli)
+                if v_30m:
+                    bars = _aggregate_bvc_subbars(v_30m, "4h", source=f"{v_name}_30m_4h_bvc")
+                    src = f"{v_name}_30m_4h_bvc"
+                    break
+        if not bars:
+            raw_1h = _fetch_yahoo_raw_bars(sym, "60m", "730d", http_get_json=http_get_json)
+            bars = _aggregate_bvc_subbars(raw_1h, "4h", source="yahoo_1h_4h_bvc") if raw_1h else []
+            src = "yahoo_1h_4h_bvc"
     else:
         # 1d 日线：按活跃券商优先拉多年官方日线，最后 Yahoo 兜底
         if allow_live_broker:
@@ -1701,7 +1793,7 @@ def _fetch_tradfi_deep_bars(
             http_get_json=http_get_json,
             schwab_client=schwab_client,
         )
-    bars = _enrich_tradfi_macro_fields(bars, vix_pts or [], tnx_pts or [])
+    bars = _enrich_tradfi_macro_fields(bars, vix_pts or [], tnx_pts or [], interval=interval)
     for b in bars:
         if not b.get("source"):
             b["source"] = src
@@ -2562,6 +2654,19 @@ def maintain_warehouse(
                   )
                 """
             )
+            # 清除历史误把日线贴上 tradfi 4h 标签的冒充行及其同步日志
+            con.execute(
+                """
+                DELETE FROM rich_bars
+                WHERE market = 'tradfi' AND interval = '4h' AND source LIKE '%_1d_bvc'
+                """
+            )
+            con.execute(
+                """
+                DELETE FROM warehouse_sync_log
+                WHERE market = 'tradfi' AND interval = '4h' AND source LIKE '%_1d_bvc'
+                """
+            )
             c_after = int(con.execute("SELECT COUNT(*) FROM rich_bars").fetchone()[0])
             purged_mixed = max(0, c_before - c_after)
         except Exception:
@@ -2594,3 +2699,135 @@ def maintain_warehouse(
         "size_after_mb": size_after,
         "maintained_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     }
+
+
+def _opt_finite_float(val: Any) -> float | None:
+    if val is None:
+        return None
+    try:
+        x = float(val)
+        return x if math.isfinite(x) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def upsert_options_surface_snapshot(
+    records: Mapping[str, Any] | Sequence[Mapping[str, Any]],
+    *,
+    as_of_date: str | None = None,
+    db_path: Path = DEFAULT_WAREHOUSE_PATH,
+) -> int:
+    """幂等写入每日 OPRA 期权曲面与做市商 GEX 快照至 DuckDB options_surface_snapshots 表。"""
+    if isinstance(records, Mapping):
+        rec_list: list[Mapping[str, Any]] = [records]
+    else:
+        rec_list = [r for r in records if isinstance(r, Mapping)]
+    if not rec_list:
+        return 0
+
+    default_day = str(as_of_date or datetime.now(timezone.utc).strftime("%Y-%m-%d")).strip()
+    rows: list[tuple[Any, ...]] = []
+    for rec in rec_list:
+        sym = str(rec.get("symbol") or "").strip().upper()
+        if not sym:
+            continue
+        captured = str(rec.get("captured_utc") or datetime.now(timezone.utc).isoformat(timespec="seconds"))
+        day_val = str(rec.get("as_of_date") or default_day or captured[:10]).strip()[:10]
+        rnd = rec.get("rnd") if isinstance(rec.get("rnd"), Mapping) else {}
+        spot = _opt_finite_float(rec.get("spot"))
+        if spot is None:
+            spot = _opt_finite_float(rec.get("underlying_price"))
+        left_tail = _opt_finite_float(rec.get("left_tail_prob"))
+        if left_tail is None:
+            left_tail = _opt_finite_float(rnd.get("left_tail_prob"))
+        if left_tail is None:
+            left_tail = _opt_finite_float(rnd.get("crash_prob_10pct"))
+        rows.append(
+            (
+                day_val,
+                sym,
+                captured,
+                float(spot or 0.0),
+                _opt_finite_float(rec.get("iv_30d")),
+                _opt_finite_float(rec.get("iv_90d")),
+                _opt_finite_float(rec.get("term_ratio_30_90")),
+                _opt_finite_float(rec.get("skew_25d")),
+                _opt_finite_float(rec.get("put_call_vol_ratio")),
+                _opt_finite_float(rec.get("put_call_oi_ratio")),
+                float(_opt_finite_float(rec.get("total_net_gex_m")) or 0.0),
+                _opt_finite_float(rec.get("zero_gamma_flip")),
+                str(rec.get("gamma_regime") or "TRANSITION_ZONE"),
+                float(left_tail or 0.0),
+                int(rec.get("n_contracts") or 0),
+                str(rec.get("data_source") or "schwab_opra_live"),
+            )
+        )
+    if not rows:
+        return 0
+
+    with warehouse_connection(db_path) as con:
+        con.executemany(
+            """
+            INSERT OR REPLACE INTO options_surface_snapshots (
+                as_of_date, symbol, captured_utc, spot,
+                iv_30d, iv_90d, term_ratio_30_90, skew_25d,
+                put_call_vol_ratio, put_call_oi_ratio,
+                total_net_gex_m, zero_gamma_flip, gamma_regime,
+                left_tail_prob, n_contracts, data_source
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            rows,
+        )
+    return len(rows)
+
+
+def query_options_surface_history(
+    symbol: str,
+    *,
+    start_date: str | None = None,
+    end_date: str | None = None,
+    limit: int = 365,
+    db_path: Path = DEFAULT_WAREHOUSE_PATH,
+) -> list[dict[str, Any]]:
+    """按 PIT 升序查询本地已沉淀的期权曲面与做市商 GEX 历史快照。"""
+    sym = str(symbol or "").strip().upper()
+    if not sym or not Path(db_path).is_file():
+        return []
+    clauses = ["symbol = ?"]
+    params: list[Any] = [sym]
+    if start_date:
+        clauses.append("as_of_date >= ?")
+        params.append(str(start_date).strip()[:10])
+    if end_date:
+        clauses.append("as_of_date <= ?")
+        params.append(str(end_date).strip()[:10])
+    lim = max(1, min(5000, int(limit)))
+    sql = (
+        "SELECT as_of_date, symbol, captured_utc, spot, iv_30d, iv_90d, "
+        "term_ratio_30_90, skew_25d, put_call_vol_ratio, put_call_oi_ratio, "
+        "total_net_gex_m, zero_gamma_flip, gamma_regime, left_tail_prob, "
+        "n_contracts, data_source "
+        f"FROM options_surface_snapshots WHERE {' AND '.join(clauses)} "
+        f"ORDER BY as_of_date ASC LIMIT {lim}"
+    )
+    cols = (
+        "as_of_date",
+        "symbol",
+        "captured_utc",
+        "spot",
+        "iv_30d",
+        "iv_90d",
+        "term_ratio_30_90",
+        "skew_25d",
+        "put_call_vol_ratio",
+        "put_call_oi_ratio",
+        "total_net_gex_m",
+        "zero_gamma_flip",
+        "gamma_regime",
+        "left_tail_prob",
+        "n_contracts",
+        "data_source",
+    )
+    with warehouse_connection(db_path) as con:
+        fetched = con.execute(sql, params).fetchall()
+    return [dict(zip(cols, row)) for row in fetched]

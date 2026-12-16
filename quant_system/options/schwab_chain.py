@@ -10,9 +10,11 @@ import math
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 import pandas as pd
 
+from quant_system.io_utils import atomic_write_json, safe_read_json
 from quant_system.paths import RUNTIME
 
 # re-exports restored after lint autofix
@@ -159,6 +161,128 @@ def summarize_surface(df: pd.DataFrame) -> SurfaceSummary:
     )
 
 
+def compute_chain_gex_and_tail(df: pd.DataFrame) -> dict[str, Any]:
+    """基于嘉信 OPRA 期权链计算做市商净 Gamma (GEX)、Zero-Gamma Flip、Put/Call OI 比与 30D 左尾概率。
+
+    所有计算 100% 确定性且严格只读：
+    - 单合约 GEX ($M / 1% 现货变动) = sign * gamma * OI * 100 * spot^2 * 0.01 / 1e6（Call 为正，Put 为负）；
+    - Zero-Gamma Flip：按行权价升序累计净 GEX 的最近过零线性插值点；
+    - 30D 左尾概率 (跌幅 >= 10%)：基于 30D ATM IV 与 25D Skew 校准的对数正态风险中性尾概率估计。
+    """
+    if df is None or df.empty:
+        return {
+            "spot": 0.0,
+            "total_net_gex_m": 0.0,
+            "zero_gamma_flip": None,
+            "gamma_regime": "TRANSITION_ZONE",
+            "put_call_oi_ratio": None,
+            "gex_contract_count": 0,
+            "rnd": {
+                "left_tail_prob": 0.0,
+                "crash_prob_10pct": 0.0,
+                "method": "unavailable",
+            },
+        }
+
+    spot = _f(df["underlying_price"].iloc[0], 0.0)
+    if not (math.isfinite(spot) and spot > 0.0):
+        return {
+            "spot": 0.0,
+            "total_net_gex_m": 0.0,
+            "zero_gamma_flip": None,
+            "gamma_regime": "TRANSITION_ZONE",
+            "put_call_oi_ratio": None,
+            "gex_contract_count": 0,
+            "rnd": {
+                "left_tail_prob": 0.0,
+                "crash_prob_10pct": 0.0,
+                "method": "unavailable",
+            },
+        }
+
+    put_oi = int(df.loc[df["put_call"] == "PUT", "open_interest"].fillna(0).sum())
+    call_oi = int(df.loc[df["put_call"] == "CALL", "open_interest"].fillna(0).sum())
+    put_call_oi_ratio = round(float(put_oi) / float(call_oi), 4) if call_oi > 0 else None
+
+    valid = df[
+        df["gamma"].notna()
+        & df["strike"].notna()
+        & (df["strike"] > 0)
+        & (df["open_interest"] > 0)
+        & df["put_call"].isin(["CALL", "PUT"])
+    ].copy()
+
+    total_net_gex_m = 0.0
+    zero_gamma_flip: float | None = None
+    gamma_regime = "TRANSITION_ZONE"
+    gex_contract_count = int(len(valid))
+
+    if not valid.empty:
+        signs = valid["put_call"].map({"CALL": 1.0, "PUT": -1.0}).astype(float)
+        gex_m = signs * valid["gamma"].astype(float) * valid["open_interest"].astype(float) * (spot * spot) * 1e-6
+        valid = valid.assign(_gex_m=gex_m)
+        valid = valid[valid["_gex_m"].map(lambda x: math.isfinite(float(x)))]
+        gex_contract_count = int(len(valid))
+
+    if not valid.empty:
+        total_net_gex_m = float(valid["_gex_m"].sum())
+        if total_net_gex_m >= 1.0:
+            gamma_regime = "POSITIVE_GAMMA"
+        elif total_net_gex_m <= -1.0:
+            gamma_regime = "NEGATIVE_GAMMA"
+        else:
+            gamma_regime = "TRANSITION_ZONE"
+
+        by_strike = valid.groupby("strike", sort=True)["_gex_m"].sum()
+        strikes = [float(k) for k in by_strike.index.tolist()]
+        cum_vals = by_strike.cumsum().tolist()
+        flips: list[float] = []
+        for idx in range(len(strikes) - 1):
+            v0 = float(cum_vals[idx])
+            v1 = float(cum_vals[idx + 1])
+            if v0 == 0.0:
+                flips.append(strikes[idx])
+            elif (v0 < 0.0 <= v1) or (v0 > 0.0 >= v1):
+                denom = v1 - v0
+                frac = (0.0 - v0) / denom if abs(denom) > 1e-12 else 0.5
+                flips.append(strikes[idx] + frac * (strikes[idx + 1] - strikes[idx]))
+        if strikes and float(cum_vals[-1]) == 0.0:
+            flips.append(strikes[-1])
+
+        if flips:
+            zero_gamma_flip = round(min(flips, key=lambda k: abs(k - spot)), 4)
+        else:
+            # 全链累计 GEX 同号：退化为距现货最近的绝对累计 GEX 最小行权价
+            min_idx = min(range(len(strikes)), key=lambda i: (abs(float(cum_vals[i])), abs(strikes[i] - spot)))
+            zero_gamma_flip = round(strikes[min_idx], 4)
+
+    surf = summarize_surface(df)
+    left_tail_prob = 0.0
+    rnd_method = "unavailable"
+    if surf.iv_30d is not None and math.isfinite(surf.iv_30d) and surf.iv_30d > 0.0:
+        t_30d = 30.0 / 365.0
+        skew_adj = max(0.0, float(surf.skew_25d or 0.0)) * 1.25
+        sigma_left = max(0.05, min(3.5, float(surf.iv_30d) + skew_adj))
+        denom = sigma_left * math.sqrt(t_30d)
+        z = (math.log(0.90) + 0.5 * sigma_left * sigma_left * t_30d) / max(denom, 1e-9)
+        left_tail_prob = max(0.0, min(1.0, 0.5 * (1.0 + math.erf(z / math.sqrt(2.0)))))
+        rnd_method = "lognormal_skew_adjusted"
+
+    return {
+        "spot": round(spot, 4),
+        "total_net_gex_m": round(total_net_gex_m, 4),
+        "zero_gamma_flip": zero_gamma_flip,
+        "gamma_regime": gamma_regime,
+        "put_call_oi_ratio": put_call_oi_ratio,
+        "gex_contract_count": gex_contract_count,
+        "rnd": {
+            "left_tail_prob": round(left_tail_prob, 6),
+            "crash_prob_10pct": round(left_tail_prob, 6),
+            "method": rnd_method,
+        },
+    }
+
+
 def scan_put_credit_spreads(
     df: pd.DataFrame,
     min_dte: int = 25,
@@ -286,16 +410,23 @@ def collect_live_option_snapshots(
     symbols: list[str] | tuple[str, ...] = DEFAULT_OPTION_WATCHLIST,
     strike_count: int = 24,
     snapshot_dir: Path = OPTIONS_SNAPSHOT_DIR,
+    *,
+    persist_warehouse: bool = True,
+    warehouse_db_path: Path | None = None,
 ) -> list[dict]:
-    """只读拉取嘉信实时期权链快照，保存至本地 Parquet，并返回每个标的的波动率曲面摘要。"""
+    """只读拉取嘉信实时期权链快照，落盘 Parquet + summary.json（含 GEX/Flip/25D Skew/左尾概率）并可选沉淀至 DuckDB。"""
     from quant_system.broker import schwab_oauth
 
     client = schwab_oauth.client()
     day_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     out_dir = snapshot_dir / day_str
     out_dir.mkdir(parents=True, exist_ok=True)
+    summary_path = out_dir / "summary.json"
+    existing_summary = safe_read_json(summary_path, default={})
+    summary_map: dict[str, dict[str, Any]] = dict(existing_summary) if isinstance(existing_summary, dict) else {}
 
     summaries: list[dict] = []
+    warehouse_rows: list[dict[str, Any]] = []
     for sym in symbols:
         s = str(sym).strip().upper()
         resp = None
@@ -319,8 +450,32 @@ def collect_live_option_snapshots(
         if not df.empty:
             df.to_parquet(out_dir / f"{s}.parquet", index=False)
         surf = summarize_surface(df)
+        gex_tail = compute_chain_gex_and_tail(df)
         cands = scan_put_credit_spreads(df, max_collateral_usd=1000.0)
-        rec = asdict(surf)
-        rec["top_spread"] = asdict(cands[0]) if cands else None
+        rec: dict[str, Any] = {
+            **asdict(surf),
+            **gex_tail,
+            "symbol": s,
+            "as_of_date": day_str,
+            "data_source": "schwab_opra_live" if not df.empty else "unavailable",
+            "top_spread": asdict(cands[0]) if cands else None,
+        }
         summaries.append(rec)
+        if not df.empty:
+            summary_map[s] = rec
+            warehouse_rows.append(rec)
+
+    if summary_map:
+        atomic_write_json(summary_path, summary_map)
+
+    if persist_warehouse and warehouse_rows:
+        try:
+            from quant_system.research_os.data_warehouse import DEFAULT_WAREHOUSE_PATH, upsert_options_surface_snapshot
+
+            db_target = warehouse_db_path if warehouse_db_path is not None else DEFAULT_WAREHOUSE_PATH
+            upsert_options_surface_snapshot(warehouse_rows, as_of_date=day_str, db_path=db_target)
+        except Exception:  # noqa: BLE001
+            # 仓库写入降级绝不阻断期权链采集主流程
+            pass
+
     return summaries

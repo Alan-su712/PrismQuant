@@ -129,7 +129,7 @@ def score_parameter_plateau(
     center_index: int = 2,
 ) -> dict[str, Any]:
     """根据 [-20%, -10%, 0%, +10%, +20%] 邻域夏普波动计算参数高原稳健度得分 [0, 100]。"""
-    vals = [float(x) for x in sharpes]
+    vals = [float(x) for x in sharpes if math.isfinite(float(x))]
     if not vals:
         return {"plateau_score": 0.0, "status": "FRAGILE_CLIFF", "min_sharpe": 0.0, "max_sharpe": 0.0, "retention_pct": 0.0}
     idx0 = max(0, min(len(vals) - 1, int(center_index)))
@@ -139,16 +139,19 @@ def score_parameter_plateau(
     mean_s = float(np.mean(vals))
     std_s = float(np.std(vals, ddof=1)) if len(vals) > 1 else 0.0
 
-    if max(base, mean_s) <= 0.05:
+    if base <= 0.0 or mean_s <= 0.0:
+        # 中心夏普 <= 0 或邻域均值 <= 0：严禁因全负零波动 cv_penalty=1.0 拿到 35.0 高分
         retention = 0.0
-        cv_penalty = 1.0
+        score = 0.0
     else:
         denom = max(base, 0.20)
         retention = max(0.0, min(1.05, min_s / denom))
         cv = std_s / max(mean_s, 0.20)
         cv_penalty = max(0.0, 1.0 - min(1.0, cv * 2.5))
-
-    score = max(0.0, min(100.0, 100.0 * (0.65 * min(1.0, retention) + 0.35 * cv_penalty)))
+        raw_score = 100.0 * (0.65 * min(1.0, retention) + 0.35 * cv_penalty)
+        # 极微弱正夏普 (0, 0.20) 线性连续衰减至 0，避免在 0 边界出现跳变高分
+        strength_scale = min(1.0, min(base, mean_s) / 0.20)
+        score = max(0.0, min(100.0, raw_score * strength_scale))
     if score >= 80.0:
         status = "ROBUST_PLATEAU"
     elif score >= 60.0:

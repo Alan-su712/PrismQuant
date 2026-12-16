@@ -1,8 +1,8 @@
-# 内核模块契约（Kernel Module Contracts · v0.31.5）
+# 内核模块契约（Kernel Module Contracts · v0.32.0）
 
 > 目的：把“不要架构倒流 / 不要未知模块引用 / 入口不可 import”从口头约定变成 **CI 可执行的门禁**。
 > 检查器：`scripts/check_module_contracts.py`；CI 步骤：`python scripts/check_module_contracts.py`。
-> **v0.31.5 实测基线**：**216 个受控 Python 模块**（25 个子包 + 15 个顶层模块）、**725 条模块级依赖边**、**0 违规**。
+> **v0.32.0 实测基线**：**216 个受控 Python 模块**（25 个子包 + 15 个顶层模块）、**727 条模块级依赖边**、**0 违规**。
 > 只检查**模块级 import**：函数内 `import` 视为“可选依赖 / 懒加载”的合法写法（例如重量级 numba/可选 SDK、避免循环依赖的运行时桥接）。
 
 ## 分层与允许方向

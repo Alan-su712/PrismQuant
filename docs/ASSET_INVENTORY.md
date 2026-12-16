@@ -1,9 +1,9 @@
-# PrismQuant v0.31.5 — Asset & Module Inventory
+# PrismQuant v0.32.0 — Asset & Module Inventory
 
 > [<- Back to README](../README.md) | **English** · [简体中文](ASSET_INVENTORY_ZH.md)  
 > Related Docs: [Quick Start Guide](QUICK_START.md) · [Quant Beginner Handbook](QUANT_BEGINNER_GUIDE.md) · [Agent & MCP Integration](AGENT_INTEGRATION.md) · [Data Specification & PIT Boundaries](DATA_SPECIFICATION.md) · [Architecture](../ARCHITECTURE.md) · [Claims & Evidence Ledger](CLAIMS.md)
 
-This inventory catalogs the verified software, frontend, CLI, execution-venue, security, and verification assets shipped in **PrismQuant v0.31.5**. Every count, path, command, and boundary below is grounded directly in the repository source and reproducible audit scripts.
+This inventory catalogs the verified software, frontend, CLI, execution-venue, security, and verification assets shipped in **PrismQuant v0.32.0**. Every count, path, command, and boundary below is grounded directly in the repository source and reproducible audit scripts.
 
 ---
 
@@ -11,16 +11,16 @@ This inventory catalogs the verified software, frontend, CLI, execution-venue, s
 
 | Attribute | Verified Value | Source of Truth |
 | --- | --- | --- |
-| **Version** | `0.31.5` (`Lumen OS 1.5`, 2026-12-16) | [`pyproject.toml`](../pyproject.toml) / `pquant --version` |
+| **Version** | `0.32.0` (`Lumen OS 1.5`, 2026-12-16) | [`pyproject.toml`](../pyproject.toml) / `pquant --version` |
 | **PyPI Distribution** | `prismquant-os` | [`pyproject.toml`](../pyproject.toml) |
 | **CLI Entry Points** | `pquant`, `prismquant` (`quant_system.__main__:main`) | [`pyproject.toml`](../pyproject.toml) |
 | **Runtime Requirement** | Python `>= 3.11` (CI verified on 3.11 & 3.12, Ubuntu & Windows) | [`pyproject.toml`](../pyproject.toml) |
 | **Open-Source License** | **Apache License 2.0** | [`LICENSE`](../LICENSE) |
-| **Backend Python Modules** | **25** subpackages + **15** root modules under `quant_system/` (**216** governed modules, **725** module-level edges, **0** violations) | `python scripts/check_module_contracts.py` |
-| **Frontend JS & Web Assets** | **9** zero-build ordered JS files (`1,712,375 B`, ~1.63 MiB, `30,702` lines) + `index.html` (`376 KB` / `4,757` lines) + `styles.css` (`499 KB` / `20,677` lines) + **5** locale packs (**8** UI languages, **1,124** DOM i18n keys, **0** undefined) | `python scripts/frontend_audit.py` |
+| **Backend Python Modules** | **25** subpackages + **15** root modules under `quant_system/` (**216** governed modules, **727** module-level edges, **0** violations) | `python scripts/check_module_contracts.py` |
+| **Frontend JS & Web Assets** | **9** zero-build ordered JS files (`1,714,905 B`, ~1.64 MiB, `30,702` lines) + `index.html` (`376 KB` / `4,757` lines) + `styles.css` (`499 KB` / `20,677` lines) + **5** locale packs (**8** UI languages, **1,124** DOM i18n keys, **0** undefined) | `python scripts/frontend_audit.py` |
 | **CLI Subcommands** | **42** top-level subcommands across 6 functional groups (including **13**-client MCP exporter `pquant agent init`) | `quant_system/__main__.py` |
 | **Execution Venue Clients** | **11** brokerage/exchange clients + `venues/perps/` (7 perp adapters) + **Polymarket CLOB Route A** (`prediction/`, 17 modules) | `quant_system/venues/factory.py`, `quant_system/runtime_config.py` |
-| **Automated Test Suite** | **942** automated offline tests across **142** test files (`371` Python files, `169,101` lines repo-wide) | `pytest tests --collect-only -q` |
+| **Automated Test Suite** | **1,028** automated offline tests across **149** test files (`371` Python files, `169,101` lines repo-wide) | `pytest tests --collect-only -q` |
 
 ---
 
@@ -67,7 +67,7 @@ No module may import `quant_system.__main__`, and reverse edges from lower layer
 | `trading_terminal` | 2 | L4 · Terminal | `service.py` — Independent manual/assisted order ticket unified via `LiveBroker` (`live_ledger.json`), Schwab 23H extended-hours live quote merging, 1-Click Fast Live Order (`fast_order: true` audit + 4 hard gates), venue isolation |
 | `venues` | 22 | L1 · Venues | `base.py`, `factory.py`, `crypto_protocol.py`, `schwab_venue.py`, `ibkr_client.py`, `alpaca_client.py`, `tradier_client.py`, `binance_client.py`, `bybit_client.py`, `okx_client.py`, `perps/{base,binance_perp,bybit_perp,okx_perp,alt_perps,registry}.py` — Unified venue client factory & 7 consolidated perpetual adapters (`KILL_SWITCH` entry cancel preserving `reduceOnly`, OKX `ct_val` conversion) |
 | `(root)` | 15 | Root Package | `__init__.py`, `__main__.py`, `paths.py`, `runtime_config.py`, `secrets_store.py`, `settings_service.py`, and core shared runtime/config modules directly under `quant_system/` |
-| **Total** | **216** | **25 Subpackages + 15 Root** | Verified by `scripts/check_module_contracts.py` (`216 modules · 725 module-level edges · 0 violations`) |
+| **Total** | **216** | **25 Subpackages + 15 Root** | Verified by `scripts/check_module_contracts.py` (`216 modules · 727 module-level edges · 0 violations`) |
 
 ### Companion Top-Level Directories & Handbooks
 
@@ -100,7 +100,7 @@ The Web Dashboard (`quant_system/dashboard/`) ships with **zero npm build steps 
 | 7 | `settings_extras.js` | 107 KB (`109,388 B`) | 2,265 | 13-client Agent Hub, Custom `.py` 6-gate AST Strategy Studio & source inspector, 56-parameter developer tuning center, latency bench, GitHub updater, instant settings search |
 | 8 | `app_panels.js` | 450 KB (`461,162 B`) | 8,335 | Core operational views (Overview, Settings Drawer, 5 Core Strategies + Custom Plugins guide, embedded Quant Beginner Handbook, Paper/Crypto/Prediction 3-pillar panels, Autopilot 16-job center) |
 | 9 | `onboarding.js` | 51 KB (`52,582 B`) | 1,128 | 60fps pure-Canvas 3D optical prism login portal, first-run 5-step interactive onboarding wizard, TOTP reset & factory reset flows |
-| **Total** | **9 Modular JS Files** | **1,712,375 B (~1.63 MiB)** | **30,702** | Audited by `frontend_audit.py`: **1,124** DOM i18n keys, **0** undefined |
+| **Total** | **9 Modular JS Files** | **1,714,905 B (~1.64 MiB)** | **30,702** | Audited by `frontend_audit.py`: **1,124** DOM i18n keys, **0** undefined |
 
 ### Localization Packs, Auth Routes & Modern Web Transport
 
@@ -226,4 +226,4 @@ PrismQuant registers **11** brokerage/exchange clients in `quant_system/venues/f
 | **EDFS Process-Wide Air-Gap & OS-Level Sandbox** | `quant_system/research_os/edfs/models.py`, `edfs/sandbox.py` | Irreversible process-wide `permanent_ctx` air-gap guard (blocking child-thread bypass of `_audit_hook` / `_guarded_duckdb_connect`) + isolated subprocess execution using Windows **AppContainer + Job Object** (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) and POSIX **isolated process groups** (`start_new_session` / `os.killpg`) over strict zero-pickle JSON IPC, verified by **69** EDFS tests. |
 | **Subprocess Plugin Sandbox (M2) & Custom `.py` 6-Gate AST** | `quant_system/harness/plugin_sandbox.py`, `sandbox_worker.py`, `strategy/custom_loader.py` | Runs external plugins in isolated worker subprocesses over line-delimited JSON IPC with `plugin.json` permission ceilings (`KNOWN_PLUGIN_PERMISSIONS`), CPython `sys.addaudithook`, and per-call timeout kill; custom `.py` strategies enforce mandatory 6-gate static AST audit before load. User plugins under `.prismquant/plugins/` never auto-run unless `PRISMQUANT_TRUST_USER_PLUGINS=1`. See [`docs/SANDBOX.md`](SANDBOX.md) and [`docs/PLUGIN_SECURITY.md`](PLUGIN_SECURITY.md). |
 | **Ed25519 Release Signing** | `quant_system/security/release_manifest.py`, `release_keys.json` | Pure-Python RFC 8032 Ed25519 signature verifier + canonical JSON + artifact SHA-256 checks (`pquant verify-release`). Pinned keys fail closed when empty; signing seed stays offline. See [`docs/RELEASE_SIGNING.md`](RELEASE_SIGNING.md). |
-| **Automated Regression & Contract Gates** | `tests/` (`142` files, `942` offline tests), `scripts/` | Hermetic offline Pytest regression suite (**942** tests across **142** test files; **371** Python files, **169,101** lines repo-wide); paired with `ruff`, `check_module_contracts.py` (**216** modules, **725** edges, **0** violations), `frontend_audit.py` (**9** JS files, **1,124** keys, **0** undefined), `pquant release-audit`, and `examples/quickstart_demo.py`. |
+| **Automated Regression & Contract Gates** | `tests/` (`142` files, `942` offline tests), `scripts/` | Hermetic offline Pytest regression suite (**942** tests across **142** test files; **371** Python files, **169,101** lines repo-wide); paired with `ruff`, `check_module_contracts.py` (**216** modules, **727** edges, **0** violations), `frontend_audit.py` (**9** JS files, **1,124** keys, **0** undefined), `pquant release-audit`, and `examples/quickstart_demo.py`. |

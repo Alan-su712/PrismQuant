@@ -1,8 +1,8 @@
-# 前端可维护性说明（Dashboard · Lumen OS 1.5 / `v0.31.5`）
+# 前端可维护性说明（Dashboard · Lumen OS 1.5 / `v0.32.0`）
 
 > 适用目录：`quant_system/dashboard/`。本文件是开发者本地约定，不是宣传材料。
 > 只读审计：`python scripts/frontend_audit.py`（CI 也会跑，体积/翻译键超出预算会失败）。
-> 当前基线（`v0.31.5`，2026-12-16 实测）：9 个零构建外链 JS 共 **`1,712,375 B`**（**`30,702`** 行），`index.html` 约 **376 KB**，`styles.css` 约 **499 KB**，8 语种共 **`1,124`** 个 DOM 绑定 i18n 键（字典定义 1,327 键，**0 未定义**）。
+> 当前基线（`v0.32.0`，2026-12-16 实测）：9 个零构建外链 JS 共 **`1,714,905 B`**（**`30,702`** 行），`index.html` 约 **376 KB**，`styles.css` 约 **499 KB**，8 语种共 **`1,124`** 个 DOM 绑定 i18n 键（字典定义 1,327 键，**0 未定义**）。
 
 ## 1. 文件职责与加载顺序
 
@@ -38,7 +38,7 @@
 4. **JS 启动必须兼容测试沙箱**：不要使用 `window.setTimeout` / `window.fetch` 等只在真实浏览器挂载的成员；
    直接用全局 `setTimeout` / `fetch`。Node 测试沙箱没有这些 `window` 成员。
 5. **体积预算**：单文件建议 `<= 520,000 B`（~520 KB）、硬上限 `650,000 B`（~650 KB）；dashboard JS 总量建议 `<= 1,550,000 B`（~1.55 MB）、硬上限 `1,750,000 B`（~1.75 MB）。
-   预算由 `scripts/frontend_audit.py` 在 CI 检查（当前总量 `1,712,375 B` 位于 warn 区间、低于硬上限，新增代码应优先复用或瘦身）。
+   预算由 `scripts/frontend_audit.py` 在 CI 检查（当前总量 `1,714,905 B` 位于 warn 区间、低于硬上限，新增代码应优先复用或瘦身）。
 6. 提交前至少跑：`pytest tests/quant_system/test_frontend_static_linker.py tests/quant_system/test_dev_cli_and_tuning.py tests/quant_system/test_live_security_e2e.py tests/quant_system/test_ui_sovereignty_and_quant_v4.py -q`。
 
 ## 3. 为什么暂不拆分 `app_panels.js`

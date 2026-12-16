@@ -429,7 +429,13 @@ def compute_cta_vol_target_leverage(
         dd_scale = 1.0 - ((dd - 6.0) / 10.0) * 0.55
 
     l_raw = float(target_vol_ann) / max(sigma_p_ann, 0.12)
-    l_eff = max(float(min_leverage), min(float(max_leverage), l_raw * hmm_scale * dd_scale * float(tail_res["tail_scale"])))
+    defense_mult = hmm_scale * dd_scale * float(tail_res["tail_scale"])
+    l_clamped = min(float(max_leverage), l_raw)
+    if defense_mult < 0.9999:
+        # 高波/相关性危机/回撤防卫降杠激活时，禁止 min_leverage 地板反向架空降杠
+        l_eff = max(0.05, min(float(max_leverage), l_clamped * defense_mult))
+    else:
+        l_eff = max(float(min_leverage), l_clamped)
 
     return {
         "gross_leverage": round(l_eff, 3),
@@ -768,13 +774,18 @@ def run_crypto_pure_math_cta_cycle(
                     continue
                 # PrismChronos 强平级联势能场反挡车保护：超临界雪崩踩踏态严禁逆势开新仓接飞刀
                 sym_fr_pct = float(live_funding_rates_pct.get(sym) or 0.01)
-                sym_oi = float((panel[sym][-1].get("oi") if panel.get(sym) else 0.0) or 0.0)
+                last_bar_sym = panel[sym][-1] if panel.get(sym) else {}
+                sym_oi_usd = float(last_bar_sym.get("oi_usd") or 0.0)
+                if sym_oi_usd <= 0.0:
+                    sym_oi_base = float(last_bar_sym.get("oi") or 0.0)
+                    mark_px_oi = float(marks.get(sym) or last_bar_sym.get("c") or 0.0)
+                    sym_oi_usd = sym_oi_base * mark_px_oi if (sym_oi_base > 0.0 and mark_px_oi > 0.0) else 0.0
                 chr_chk = evaluate_chronos_cascade_guard(
                     sym,
                     panel[sym],
                     side,
                     funding_8h_pct=sym_fr_pct,
-                    open_interest_usd=sym_oi,
+                    open_interest_usd=sym_oi_usd,
                 )
                 if not chr_chk.get("allow_open", True):
                     chronos_blocked.append({
@@ -793,11 +804,15 @@ def run_crypto_pure_math_cta_cycle(
                 }
                 signed_weights_for_vol[sym] = adj_wt if side == "LONG" else -adj_wt
 
-        # 归一化后叠加强相关性簇去拥挤缩放（保持总权重 <= 1.0，防止同涨同跌币种抱团满仓）
+        # 仅当总权重 > 1.0 时压缩归一化至 1.0；当降杠将 tot_adj 压低至 < 1.0 时严禁强行归一化拉回 1.0 抹平降杠
         tot_adj = sum(v["adj_weight_raw"] for v in raw_desired.values())
-        if tot_adj > 1e-9:
+        exposure_scale = min(1.0, tot_adj) if tot_adj > 1e-9 else 0.0
+        if tot_adj > 1.0:
             for info in raw_desired.values():
                 info["norm_weight"] = info["adj_weight_raw"] / tot_adj
+        elif tot_adj > 1e-9:
+            for info in raw_desired.values():
+                info["norm_weight"] = info["adj_weight_raw"]
         else:
             for info in raw_desired.values():
                 info["norm_weight"] = 0.0
@@ -846,15 +861,14 @@ def run_crypto_pure_math_cta_cycle(
             current_drawdown_pct=cur_dd_pct,
             bars_per_year=_bars_per_year_for(interval),
         )
-        # 叠加 RMT 随机矩阵去噪 × SPD Fisher-Rao 测地距离体制漂移降杠杆阀
+        # 叠加 RMT 随机矩阵去噪 × SPD Fisher-Rao 测地距离体制漂移降杠杆阀（禁止 min_gross_leverage 地板覆盖防卫降杠）
         rmt_overlay = evaluate_rmt_regime_valve(panel, recent_window=20, baseline_window=60)
         rmt_mult = float(rmt_overlay.get("de_risk_multiplier") or 1.0)
-        gross_lev = max(
-            float(recipe["min_gross_leverage"]),
-            round(float(vol_lev_info["gross_leverage"]) * rmt_mult, 4),
-        )
+        base_gross_lev = round(float(vol_lev_info["gross_leverage"]) * rmt_mult, 4)
         if leverage_override is not None and leverage_override > 0:
-            gross_lev = min(float(recipe["max_gross_leverage"]), max(0.30, float(leverage_override) * 0.5))
+            base_gross_lev = min(float(recipe["max_gross_leverage"]), max(0.30, float(leverage_override) * 0.5))
+        final_gross_weight = sum(float(v["norm_weight"]) for v in raw_desired.values())
+        gross_lev = round(base_gross_lev * final_gross_weight, 4)
 
         # 4) 按纯数学 CTA × Alpha-X 精确目标名义仓位执行调仓（含持仓粘性滞回，防止边缘排名抖动频繁砍仓）
         opened: list[dict[str, Any]] = []
@@ -908,11 +922,11 @@ def run_crypto_pure_math_cta_cycle(
                 side = info["side"]
                 norm_w = float(info["norm_weight"])
                 ax_ov = info["alpha_x"]
-                target_notional = round(equity_now * norm_w * gross_lev, 2)
+                target_notional = round(equity_now * norm_w * base_gross_lev, 2)
                 if target_notional < 10.0:
                     continue
                 # 逐仓合约杠杆仅做保证金安全垫（硬上限 <=3x），把强平线推到 >30% 以外，与真实风险彻底解耦
-                iso_lev = min(CTA_HARD_LEVERAGE_CAP, 3 if (norm_w * gross_lev) > 0.65 else 2)
+                iso_lev = min(CTA_HARD_LEVERAGE_CAP, 3 if (norm_w * base_gross_lev) > 0.65 else 2)
 
                 atr_pct = float(atr_pcts.get(sym) or 0.012)
                 stop_dist = max(0.012, min(0.045, atr_pct * 2.2))
@@ -1047,6 +1061,10 @@ def run_crypto_pure_math_cta_cycle(
             "maker_only_entry": True,
             "live_funding_rates_pct": live_funding_rates_pct,
             "live_funding_intervals_sec": live_funding_intervals_sec,
+            "exposure_scale": round(exposure_scale, 4),
+            "final_gross_weight": round(final_gross_weight, 4),
+            "base_gross_leverage": base_gross_lev,
+            "effective_gross_leverage": gross_lev,
             "vol_targeting": vol_lev_info,
             "cluster_risk_budget": live_cluster_summary,
             "orthogonal_carry": cta_res.get("orthogonal_carry_attribution") or {},

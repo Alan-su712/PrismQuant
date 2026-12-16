@@ -30,6 +30,8 @@ CS_FACTOR_SPECS: list[dict[str, str]] = [
         "name_cn": "波动率调节截面动量 (CSMOM)",
         "name_en": "Vol-Adjusted Cross-Sectional Momentum",
         "family": "cross_sectional",
+        "horizon_tier": "medium_trend",
+        "recommended_role": "alpha_core",
         "desc_cn": "横跨全标的池比较 24 期风险调整动量排名，做多领涨强者、避开弱势拖油瓶。",
     },
     {
@@ -37,6 +39,8 @@ CS_FACTOR_SPECS: list[dict[str, str]] = [
         "name_cn": "多周期共振时序动量 (TSMOM)",
         "name_en": "Multi-Horizon Time-Series Momentum",
         "family": "momentum",
+        "horizon_tier": "medium_trend",
+        "recommended_role": "alpha_core",
         "desc_cn": "融合 8 / 24 / 72 三周期波动率归一化趋势动量，经典纯数学 CTA 核心引擎。",
     },
     {
@@ -44,13 +48,17 @@ CS_FACTOR_SPECS: list[dict[str, str]] = [
         "name_cn": "真实订单流驱动动量 (OFI-Mom)",
         "name_en": "Order-Flow Confirmed Momentum",
         "family": "orderflow",
-        "desc_cn": "用真实主动买卖失衡与净买额确认趋势动量，过滤裸 K 假突破诱多。",
+        "horizon_tier": "fast_microstructure",
+        "recommended_role": "execution_timing",
+        "desc_cn": "用真实主动买卖失衡与净买额确认短期冲击，适合下沉执行层做 Maker 挂单择时与毒流过滤。",
     },
     {
         "id": "oi_funding_momentum",
         "name_cn": "持仓量 + 资金费率健康动量 (OI-FR)",
         "name_en": "OI-Expansion & Healthy Funding Momentum",
         "family": "derivatives",
+        "horizon_tier": "medium_trend",
+        "recommended_role": "alpha_core",
         "desc_cn": "奖励“价格走强 + 真实持仓量增仓 + 资金费率未过度拥挤”的持续性趋势。",
     },
     {
@@ -58,6 +66,8 @@ CS_FACTOR_SPECS: list[dict[str, str]] = [
         "name_cn": "剔除大盘 Beta 残差动量 (Resid-Mom)",
         "name_en": "Market-Neutral Residual Momentum",
         "family": "cross_sectional",
+        "horizon_tier": "medium_trend",
+        "recommended_role": "alpha_core",
         "desc_cn": "剥离市场整体涨跌（Beta）后的特质 Alpha 动量，显著降低大盘系统性回撤。",
     },
     {
@@ -65,15 +75,56 @@ CS_FACTOR_SPECS: list[dict[str, str]] = [
         "name_cn": "成交笔数脉冲 × 熵压缩 (Micro-Pulse)",
         "name_en": "Trade-Count Surge × Entropy Compression",
         "family": "microstructure",
-        "desc_cn": "结合逐笔活跃度脉冲与收益香农熵压缩，捕捉主力吸筹后的方向爆发。",
+        "horizon_tier": "fast_microstructure",
+        "recommended_role": "execution_timing",
+        "desc_cn": "结合逐笔活跃度脉冲与收益香农熵压缩，半衰期短，建议作为执行层扫损与择时滤网。",
+    },
+    {
+        "id": "funding_carry_slow",
+        "name_cn": "慢周期资金费率拥挤/套息 (Slow-Carry)",
+        "name_en": "Slow Funding Carry & Crowding Reversal",
+        "family": "derivatives",
+        "horizon_tier": "slow_structural",
+        "recommended_role": "alpha_core",
+        "desc_cn": "基于 24–72 期因果累计资金费率拥挤度反向排序，奖励低拥挤/负费率标的、回避长期高正费率透支山寨，自带低换手费率顺风。",
+    },
+    {
+        "id": "oi_price_divergence_slow",
+        "name_cn": "慢周期 OI 杠杆背离 (Slow-OI-Div)",
+        "name_en": "Slow OI De-Leveraging & Price Divergence",
+        "family": "derivatives",
+        "horizon_tier": "slow_structural",
+        "recommended_role": "alpha_core",
+        "desc_cn": "衡量 24–72 期风险调节趋势与慢周期 OI 杠杆扩张背离度，奖励去杠杆出清后的健康趋势、惩罚滞涨堆杠杆雷区。",
     },
 ]
 
+_CRYPTO_ONLY_CS_FACTORS: frozenset[str] = frozenset({
+    "oi_funding_momentum",
+    "funding_carry_slow",
+    "oi_price_divergence_slow",
+})
+
 
 def _rank_1d(arr: np.ndarray) -> np.ndarray:
-    order = np.argsort(arr, kind="mergesort")
-    ranks = np.empty_like(order, dtype=np.float64)
-    ranks[order] = np.arange(1, arr.size + 1, dtype=np.float64)
+    """标准平局中位秩（average/midrank，1-based），避免相等/全零值按索引顺位伪造排序。"""
+    a = np.asarray(arr, dtype=np.float64)
+    n = a.size
+    if n == 0:
+        return np.empty(0, dtype=np.float64)
+    order = np.argsort(a, kind="mergesort")
+    sorted_a = a[order]
+    diff = np.empty(n + 1, dtype=bool)
+    diff[0] = True
+    diff[1:n] = sorted_a[1:] != sorted_a[:-1]
+    diff[n] = True
+    idx = np.flatnonzero(diff)
+    ranks_sorted = np.empty(n, dtype=np.float64)
+    for k in range(idx.size - 1):
+        s, e = int(idx[k]), int(idx[k + 1])
+        ranks_sorted[s:e] = 0.5 * (s + 1 + e)
+    ranks = np.empty(n, dtype=np.float64)
+    ranks[order] = ranks_sorted
     return ranks
 
 
@@ -81,8 +132,12 @@ def _spearman_1d(a: np.ndarray, b: np.ndarray) -> float:
     m = np.isfinite(a) & np.isfinite(b)
     if int(np.sum(m)) < 4:
         return math.nan
-    rx = _rank_1d(a[m])
-    ry = _rank_1d(b[m])
+    xa = a[m]
+    xb = b[m]
+    if float(np.std(xa)) <= 1e-12 or float(np.std(xb)) <= 1e-12:
+        return 0.0
+    rx = _rank_1d(xa)
+    ry = _rank_1d(xb)
     sx, sy = float(np.std(rx)), float(np.std(ry))
     if sx <= 1e-12 or sy <= 1e-12:
         return 0.0
@@ -116,7 +171,8 @@ def cs_zscore(mat: np.ndarray) -> np.ndarray:
         vals = row[m]
         mu = float(np.mean(vals))
         sd = float(np.std(vals))
-        if sd > 1e-12:
+        # 相对方差守卫：防止跨标的同步宏观字段的极微小浮点残差被放大成虚假二值分组信号
+        if sd > max(1e-9, abs(mu) * 1e-6):
             out[t, m] = np.clip((vals - mu) / sd, -3.5, 3.5)
         else:
             out[t, m] = 0.0
@@ -712,6 +768,40 @@ def compute_cs_momentum_factors(panel: dict[str, Any], *, oos_split: int | None 
     micro_raw = cs_zscore(trd_ema * (1.0 - ent) * np.sign(ofi_ema + 1e-6))
     micro_raw = np.where(obs_mask, micro_raw, np.nan)
 
+    # 7) 慢周期资金费率拥挤/套息因子（严格因果 24–72 期 EMA，反向排序奖励低拥挤/负费率标的，自带低换手费率顺风）
+    fr_ema_24 = _ema_2d(fr_bps, 24, listed_mask=obs_mask)
+    fr_ema_72 = _ema_2d(fr_bps, 72, listed_mask=obs_mask)
+    fr_slow_crowd = 0.55 * np.nan_to_num(fr_ema_24, nan=0.0) + 0.45 * np.nan_to_num(fr_ema_72, nan=0.0)
+    funding_carry_slow_raw = np.where(obs_mask & (bar_age > 24), -fr_slow_crowd, np.nan)
+    funding_carry_slow = cs_zscore(funding_carry_slow_raw)
+    funding_carry_slow = np.where(obs_mask & (bar_age > 24), funding_carry_slow, np.nan)
+
+    # 8) 慢周期 OI 杠杆背离因子（严格因果 24–72 期趋势 vs 慢周期 OI 杠杆扩张，惩罚滞涨堆杠杆、奖励去杠杆后的健康趋势）
+    r24_norm = np.where(obs_mask & np.isfinite(r24), r24 / (rv_safe * math.sqrt(24.0)), np.nan)
+    r72_norm = np.where(obs_mask & np.isfinite(r72), r72 / (rv_safe * math.sqrt(72.0)), np.nan)
+    slow_trend_raw = np.where(
+        obs_mask & np.isfinite(r24),
+        np.where(has_r72, 0.55 * np.nan_to_num(r24_norm, nan=0.0) + 0.45 * np.nan_to_num(r72_norm, nan=0.0), r24_norm),
+        np.nan,
+    )
+    oi_slow_24 = _ema_2d(oi_z, 24, listed_mask=obs_mask)
+    oi_slow_72 = _ema_2d(oi_z, 72, listed_mask=obs_mask)
+    oi_slow_exp = np.where(
+        obs_mask & (bar_age > 24),
+        0.55 * np.nan_to_num(oi_slow_24, nan=0.0) + 0.45 * np.nan_to_num(oi_slow_72, nan=0.0),
+        np.nan,
+    )
+    slow_trend_z = cs_zscore(slow_trend_raw)
+    oi_slow_z = cs_zscore(oi_slow_exp)
+    oi_div_comb = np.where(
+        use_oi_t,
+        slow_trend_z - 0.65 * np.nan_to_num(oi_slow_z, nan=0.0),
+        slow_trend_z,
+    )
+    oi_div_comb = np.where(obs_mask & (bar_age > 24), oi_div_comb, np.nan)
+    oi_price_divergence_slow = cs_zscore(oi_div_comb)
+    oi_price_divergence_slow = np.where(obs_mask & (bar_age > 24), oi_price_divergence_slow, np.nan)
+
     return {
         "csmom_vol_adj": csmom_vol_adj,
         "tsmom_multi": tsmom_raw,
@@ -719,7 +809,44 @@ def compute_cs_momentum_factors(panel: dict[str, Any], *, oos_split: int | None 
         "oi_funding_momentum": oi_fr_raw,
         "residual_momentum": residual_momentum,
         "micro_entropy_pulse": micro_raw,
+        "funding_carry_slow": funding_carry_slow,
+        "oi_price_divergence_slow": oi_price_divergence_slow,
     }
+
+
+def _estimate_panel_signal_half_life(fm: np.ndarray, start_idx: int, end_idx: int) -> float | None:
+    """严格基于样本内区间 [start_idx, end_idx) 的一阶滞后自相关估计因子信号半衰期（单位：bar）。"""
+    s0 = max(0, int(start_idx))
+    s1 = min(int(fm.shape[0]), int(end_idx))
+    if s1 - s0 < 10:
+        return None
+    sub = fm[s0:s1]
+    rhos: list[float] = []
+    for j in range(sub.shape[1]):
+        col = sub[:, j]
+        x0 = col[:-1]
+        x1 = col[1:]
+        valid = np.isfinite(x0) & np.isfinite(x1)
+        if int(np.sum(valid)) < 8:
+            continue
+        a = x0[valid]
+        b = x1[valid]
+        sa = float(np.std(a))
+        sb = float(np.std(b))
+        if sa <= 1e-12 or sb <= 1e-12:
+            continue
+        rho = float(np.corrcoef(a, b)[0, 1])
+        if math.isfinite(rho):
+            rhos.append(rho)
+    if not rhos:
+        return None
+    med_rho = float(np.median(rhos))
+    if med_rho <= 0.0:
+        return 0.5
+    if med_rho >= 0.995:
+        return 250.0
+    hl = -math.log(2.0) / math.log(med_rho)
+    return round(max(0.5, min(250.0, hl)), 2)
 
 
 def run_cross_sectional_momentum_analysis(
@@ -892,12 +1019,16 @@ def run_cross_sectional_momentum_analysis(
         direction_by_fid[fid] = (sign, dir_label)
         is_s = _orient_stats(raw_is, sign)
         oos_s = _orient_stats(raw_oos, sign)
-        applicable = not (is_tradfi and fid == "oi_funding_momentum")
+        applicable = not (is_tradfi and fid in _CRYPTO_ONLY_CS_FACTORS)
+        half_life_bars = _estimate_panel_signal_half_life(fm, 25, oos_split)
         leaderboard.append({
             "id": fid,
             "name_cn": spec["name_cn"],
             "name_en": spec["name_en"],
             "family": spec["family"],
+            "horizon_tier": spec.get("horizon_tier", "medium_trend"),
+            "recommended_role": spec.get("recommended_role", "alpha_core"),
+            "signal_half_life_bars": half_life_bars,
             "desc_cn": spec["desc_cn"],
             "applicable": applicable,
             "direction": dir_label,
@@ -1056,7 +1187,97 @@ def run_cross_sectional_momentum_analysis(
     gp_aim_disc = float(gp_params["aim_discount"])
 
     tsmom_mat = all_factors["tsmom_multi"]
+    is_step_count = len(is_rebal_indices)
+    has_is_oos_purge_gap = bool(
+        is_step_count > 0
+        and len(oos_rebal_indices) > 0
+        and (int(is_rebal_indices[-1]) + h) < int(oos_rebal_indices[0])
+    )
     for step_i, t in enumerate(rebal_indices):
+        # IS 末步与 oos_split 之间存在 purge 空白期时，在进入 OOS 首步前强制清仓归零权重，
+        # 防止断层漂移权重跨界继承（并将 IS 期末平仓换手与费率计入 IS 末步而非白嫖免手费）
+        if has_is_oos_purge_gap and step_i == is_step_count:
+            for q in range(q_slots):
+                if (not q_bankrupt[q]) and q_eq[step_i, q] > 0.0:
+                    pt_q = float(np.sum(np.abs(cur_q_w[q])))
+                    if pt_q > 1e-12:
+                        next_q_val = q_eq[step_i, q] * (1.0 - pt_q * fee_one_way)
+                        if (not math.isfinite(next_q_val)) or next_q_val <= 0.0:
+                            q_bankrupt[q] = True
+                            q_eq[step_i, q] = 0.0
+                        else:
+                            q_eq[step_i, q] = next_q_val
+                        if q_turnovers[q]:
+                            q_turnovers[q][-1] += pt_q
+                cur_q_w[q] = 0.0
+
+            if (not ls_bankrupt) and ls_eq[step_i] > 0.0:
+                pt_ls = float(np.sum(np.abs(cur_ls_w)))
+                if pt_ls > 1e-12:
+                    pt_ls_cost = pt_ls * fee_one_way
+                    next_ls_val = ls_eq[step_i] * (1.0 - pt_ls_cost)
+                    if (not math.isfinite(next_ls_val)) or next_ls_val <= 0.0:
+                        ls_bankrupt = True
+                        ls_eq[step_i] = 0.0
+                        if ls_rets_is:
+                            ls_rets_is[-1] = -1.0
+                    else:
+                        ls_eq[step_i] = next_ls_val
+                        if ls_rets_is:
+                            ls_rets_is[-1] = (1.0 + ls_rets_is[-1]) * (1.0 - pt_ls_cost) - 1.0
+                    if ls_turnovers:
+                        ls_turnovers[-1] += pt_ls
+            cur_ls_w = np.zeros(N, dtype=np.float64)
+
+            if (not gp_ref_bankrupt) and gp_ref_eq[step_i] > 0.0:
+                pt_gr = float(np.sum(np.abs(cur_gp_ref_w)))
+                if pt_gr > 1e-12:
+                    pt_gr_cost = pt_gr * fee_one_way
+                    next_gr_val = gp_ref_eq[step_i] * (1.0 - pt_gr_cost)
+                    if (not math.isfinite(next_gr_val)) or next_gr_val <= 0.0:
+                        gp_ref_bankrupt = True
+                        gp_ref_eq[step_i] = 0.0
+                        if gp_ref_rets_is:
+                            gp_ref_rets_is[-1] = -1.0
+                    else:
+                        gp_ref_eq[step_i] = next_gr_val
+                        if gp_ref_rets_is:
+                            gp_ref_rets_is[-1] = (1.0 + gp_ref_rets_is[-1]) * (1.0 - pt_gr_cost) - 1.0
+                    if gp_ref_turnovers:
+                        gp_ref_turnovers[-1] += pt_gr
+            cur_gp_ref_w = np.zeros(N, dtype=np.float64)
+
+            if (not gp_ls_bankrupt) and gp_ls_eq[step_i] > 0.0:
+                pt_gl = float(np.sum(np.abs(cur_gp_ls_w)))
+                if pt_gl > 1e-12:
+                    pt_gl_cost = pt_gl * fee_one_way
+                    next_gl_val = gp_ls_eq[step_i] * (1.0 - pt_gl_cost)
+                    if (not math.isfinite(next_gl_val)) or next_gl_val <= 0.0:
+                        gp_ls_bankrupt = True
+                        gp_ls_eq[step_i] = 0.0
+                        if gp_ls_rets_is:
+                            gp_ls_rets_is[-1] = -1.0
+                    else:
+                        gp_ls_eq[step_i] = next_gl_val
+                        if gp_ls_rets_is:
+                            gp_ls_rets_is[-1] = (1.0 + gp_ls_rets_is[-1]) * (1.0 - pt_gl_cost) - 1.0
+                    if gp_ls_turnovers:
+                        gp_ls_turnovers[-1] += pt_gl
+            cur_gp_ls_w = np.zeros(N, dtype=np.float64)
+
+            if (not cta_bankrupt) and cta_top_eq[step_i] > 0.0:
+                pt_cta = float(np.sum(np.abs(cur_cta_w)))
+                if pt_cta > 1e-12:
+                    next_cta_val = cta_top_eq[step_i] * (1.0 - pt_cta * fee_one_way)
+                    if (not math.isfinite(next_cta_val)) or next_cta_val <= 0.0:
+                        cta_bankrupt = True
+                        cta_top_eq[step_i] = 0.0
+                    else:
+                        cta_top_eq[step_i] = next_cta_val
+                    if cta_turnovers:
+                        cta_turnovers[-1] += pt_cta
+            cur_cta_w = np.zeros(N, dtype=np.float64)
+
         is_step_strict_is = (t + h) < oos_split
         is_step_strict_oos = t >= oos_split
         sig_t = t - 1
@@ -1301,10 +1522,11 @@ def run_cross_sectional_momentum_analysis(
             gp_ls_liq_cnt += 1
         gp_ls_turnovers.append(turn_gp_ls)
 
-        # 「截面优选 Top + TSMOM 趋势过滤」纯多头 CTA（严格用 t-1 时刻 TSMOM 信号）
+        # 「截面优选 Top + 体制适配趋势过滤」纯多头 CTA（严格用 t-1 时刻 TSMOM 信号）
+        # 当因子样本内定向为 reversal 时，反转多头天然偏超卖，仅剔除极端自由落体（>-0.75），避免与追涨阈值 >0.05 互斥错杀
         top_syms = chunks[-1]
         ts_scores = np.nan_to_num(tsmom_mat[sig_t, top_syms], nan=0.0)
-        long_mask = ts_scores > 0.05
+        long_mask = (ts_scores > -0.75) if target_direction == "reversal" else (ts_scores > 0.05)
         w_cta = np.zeros(N, dtype=np.float64)
         if (not cta_bankrupt) and np.any(long_mask):
             sel = top_syms[long_mask]
@@ -1465,10 +1687,13 @@ def run_cross_sectional_momentum_analysis(
         })
     latest_ranking.sort(key=lambda r: r["factor_score"], reverse=True)
 
-    # 降采样曲线至 <= 260 点
+    # 降采样曲线至 <= 260 点（严格补入末点保真，确保曲线终点与期末净值一致）
     stride = max(1, int(math.ceil(len(curve_ts) / 260)))
+    sample_idx = list(range(0, len(curve_ts), stride))
+    if curve_ts and sample_idx[-1] != len(curve_ts) - 1:
+        sample_idx.append(len(curve_ts) - 1)
     curves = []
-    for i in range(0, len(curve_ts), stride):
+    for i in sample_idx:
         curves.append({
             "t": curve_ts[i],
             "is_oos": curve_is_oos[i],
@@ -1481,25 +1706,28 @@ def run_cross_sectional_momentum_analysis(
             "cta_top_eq": round(float(cta_top_eq[i]), 5),
         })
 
-    # 计算多空组合样本内 / 样本外夏普
+    # 计算多空组合样本内 / 样本外夏普（无偏样本标准差 ddof=1）
     rebal_per_year = bpy / max(1, h)
     def _sharpe(arr_list: list[float]) -> float:
         if len(arr_list) < 5:
             return 0.0
         a = np.array(arr_list, dtype=np.float64)
-        sd = float(np.std(a))
+        sd = float(np.std(a, ddof=1))
         return round(float((np.mean(a) / sd) * math.sqrt(rebal_per_year)) if sd > 1e-12 else 0.0, 2)
 
     full_is = _score_factor(fmat, 25, oos_split)
     full_oos = _score_factor(fmat, oos_split, T)
 
-    # 滚动截面 IC（最近 200 点；先算全序列前缀累计 IC 再按 ic_stride 抽样，避免累计 IC 被缩小约 ic_stride 倍）
+    # 滚动截面 IC（最近 200 点；先算全序列前缀累计 IC 再按 ic_stride 抽样并补入末点保真）
     all_ics = full_is["ics"] + full_oos["ics"]
     all_ic_ts = full_is["ts"] + full_oos["ts"]
     ic_stride = max(1, int(math.ceil(len(all_ics) / 220)))
     cum_ics = np.cumsum(np.asarray(all_ics, dtype=np.float64)) if all_ics else np.zeros(0, dtype=np.float64)
+    ic_sample_idx = list(range(0, len(all_ics), ic_stride))
+    if all_ics and ic_sample_idx[-1] != len(all_ics) - 1:
+        ic_sample_idx.append(len(all_ics) - 1)
     rolling_cs_ic = []
-    for i in range(0, len(all_ics), ic_stride):
+    for i in ic_sample_idx:
         w_seg = all_ics[max(0, i - 19) : i + 1]
         mv = float(np.mean(w_seg))
         rolling_cs_ic.append({

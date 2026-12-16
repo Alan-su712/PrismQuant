@@ -1,6 +1,6 @@
-# PrismQuant `v0.31.5` · Lumen OS 1.5 新人从零使用教程 (Beginner's Guide)
+# PrismQuant `v0.32.0` · Lumen OS 1.5 新人从零使用教程 (Beginner's Guide)
 
-> **欢迎使用 PrismQuant `v0.31.5`（PyPI 包名 `prismquant-os`，基于 Lumen OS 1.5）**：这是一套完全运行在你本机电脑上的开源多市场量化研究与交易操作系统，原生支持 **传统美股（Charles Schwab / IBKR）**、**7×24 加密永续合约（Binance / Bybit / OKX）** 以及 **Polymarket 预测市场**。  
+> **欢迎使用 PrismQuant `v0.32.0`（PyPI 包名 `prismquant-os`，基于 Lumen OS 1.5）**：这是一套完全运行在你本机电脑上的开源多市场量化研究与交易操作系统，原生支持 **传统美股（Charles Schwab / IBKR）**、**7×24 加密永续合约（Binance / Bybit / OKX）** 以及 **Polymarket 预测市场**。  
 > 全系统默认运行在 **模拟盘（Paper Mode）**，不触碰真实资金；Web 看板（默认 Android 16 Material You M3 Expressive / 可一键切换 Classic Aurora Glass）与 CLI 均原生支持 **8 种语言零刷新实时切换**（简中 / 繁中 / English / 日本語 / 한국어 / Deutsch / Français / Español），无需付费大模型 API 即可零成本跑通全部核心数学引擎。
 
 ---
@@ -16,7 +16,7 @@
 方式 A（PyPI 快速体验）：
 ```powershell
 pip install prismquant-os
-pquant --version   # 预期输出: pquant 0.31.5
+pquant --version   # 预期输出: pquant 0.32.0
 ```
 
 方式 B（源码开发安装，进入项目根目录，例如 `C:\Projects\PrismQuant`）：

@@ -90,6 +90,18 @@ def _clean_interval(raw: Any) -> str:
     return iv if iv in {"1m", "5m", "15m", "1h", "4h", "1d", "1w"} else "15m"
 
 
+def _opt_float(body: dict[str, Any], key: str, default: float) -> float:
+    """安全提取浮点参数：仅在缺失或空串时回退默认值，严格保留合法 0.0。"""
+    val = body.get(key)
+    return float(default) if val in (None, "") else float(val)
+
+
+def _opt_int(body: dict[str, Any], key: str, default: int) -> int:
+    """安全提取整型参数：仅在缺失或空串时回退默认值，严格保留合法 0。"""
+    val = body.get(key)
+    return int(default) if val in (None, "") else int(val)
+
+
 def _dispatcher_for(srv: Any) -> Any:
     runs_path, lock_path, wh_path = _research_paths(srv)
     return get_research_dispatcher(
@@ -214,7 +226,7 @@ def handle_research_os_post(handler: Any, srv: Any, path: str, body: dict[str, A
         if path == "/api/research/warehouse/maintain":
             res = maintain_warehouse(
                 db_path=wh_path,
-                max_agg_age_days=int(body.get("max_agg_age_days") or 7),
+                max_agg_age_days=_opt_int(body, "max_agg_age_days", 7),
             )
             handler._send_json(res, 200 if res.get("ok") else 400)
             return True
@@ -223,7 +235,7 @@ def handle_research_os_post(handler: Any, srv: Any, path: str, body: dict[str, A
             market = _clean_market(body.get("market"))
             interval = _clean_interval(body.get("interval"))
             symbols = body.get("symbols") if isinstance(body.get("symbols"), list) else None
-            target_bars = int(body.get("target_bars") or 3000)
+            target_bars = _opt_int(body, "target_bars", 3000)
             include_derivs = bool(body.get("include_derivatives", True))
             res = run_warehouse_sync_service(
                 market=market,
@@ -244,11 +256,11 @@ def handle_research_os_post(handler: Any, srv: Any, path: str, body: dict[str, A
                 market=market,
                 symbols=symbols,
                 interval=interval,
-                limit=int(body.get("limit") or 2000),
+                limit=_opt_int(body, "limit", 2000),
                 factor_id=str(body.get("factor_id") or "csmom_vol_adj"),
-                forward_horizon=max(4, min(48, int(body.get("forward_horizon") or 8))),
-                oos_ratio=float(body.get("oos_ratio") or 0.20),
-                fee_bps_one_way=float(body.get("fee_bps_one_way") or 4.0),
+                forward_horizon=max(4, min(48, _opt_int(body, "forward_horizon", 8))),
+                oos_ratio=_opt_float(body, "oos_ratio", 0.20),
+                fee_bps_one_way=_opt_float(body, "fee_bps_one_way", 4.0),
                 warehouse_path=wh_path,
             )
             handler._send_json(res, 200 if res.get("ok") else 400)
@@ -262,25 +274,25 @@ def handle_research_os_post(handler: Any, srv: Any, path: str, body: dict[str, A
                 market=market,
                 symbols=symbols,
                 interval=interval,
-                limit=int(body.get("limit") or 2000),
-                top_k=int(body.get("top_k") or 3),
+                limit=_opt_int(body, "limit", 2000),
+                top_k=_opt_int(body, "top_k", 3),
                 allow_short=bool(body.get("allow_short", True)),
-                w_csmom=float(body.get("w_csmom") if body.get("w_csmom") is not None else 0.35),
-                w_tsmom=float(body.get("w_tsmom") if body.get("w_tsmom") is not None else 0.35),
-                w_orderflow=float(body.get("w_orderflow") if body.get("w_orderflow") is not None else 0.20),
-                w_oi_fr=float(body.get("w_oi_fr") if body.get("w_oi_fr") is not None else 0.10),
-                w_carry=float(body.get("w_carry") if body.get("w_carry") is not None else 0.15),
-                corr_cluster_threshold=float(body.get("corr_cluster_threshold") if body.get("corr_cluster_threshold") is not None else 0.70),
-                rebalance_bars=int(body.get("rebalance_bars") or 6),
-                no_trade_band=float(body.get("no_trade_band") or 0.0),
+                w_csmom=_opt_float(body, "w_csmom", 0.35),
+                w_tsmom=_opt_float(body, "w_tsmom", 0.35),
+                w_orderflow=_opt_float(body, "w_orderflow", 0.20),
+                w_oi_fr=_opt_float(body, "w_oi_fr", 0.10),
+                w_carry=_opt_float(body, "w_carry", 0.15),
+                corr_cluster_threshold=_opt_float(body, "corr_cluster_threshold", 0.70),
+                rebalance_bars=_opt_int(body, "rebalance_bars", 6),
+                no_trade_band=_opt_float(body, "no_trade_band", 0.0),
                 mtf_trend_filter=bool(body.get("mtf_trend_filter", False)),
-                target_vol_ann=float(body.get("target_vol_ann") or 0.22),
-                high_vol_scale=float(body.get("high_vol_scale") or 0.35),
-                taker_fee_bps=float(body.get("taker_fee_bps") or 5.0),
-                slippage_bps=float(body.get("slippage_bps") or 3.0),
-                funding_annual_bps=float(body.get("funding_annual_bps") or 900.0),
-                max_dd_halt_pct=float(body.get("max_dd_halt_pct") or 15.0),
-                oos_ratio=float(body.get("oos_ratio") or 0.20),
+                target_vol_ann=_opt_float(body, "target_vol_ann", 0.22),
+                high_vol_scale=_opt_float(body, "high_vol_scale", 0.35),
+                taker_fee_bps=_opt_float(body, "taker_fee_bps", 5.0),
+                slippage_bps=_opt_float(body, "slippage_bps", 3.0),
+                funding_annual_bps=_opt_float(body, "funding_annual_bps", 900.0),
+                max_dd_halt_pct=_opt_float(body, "max_dd_halt_pct", 15.0),
+                oos_ratio=_opt_float(body, "oos_ratio", 0.20),
                 rebalance_mode=str(body.get("rebalance_mode") or "qp_static"),
                 trend_response_mode=str(body.get("trend_response_mode") or "tanh"),
                 warehouse_path=wh_path,
@@ -298,7 +310,7 @@ def handle_research_os_post(handler: Any, srv: Any, path: str, body: dict[str, A
                 source_market=src_mkt,
                 target_market=tgt_mkt,
                 interval=interval,
-                limit=int(body.get("limit") or 1500),
+                limit=_opt_int(body, "limit", 1500),
                 recipe=recipe,
                 warehouse_path=wh_path,
             )
@@ -321,8 +333,8 @@ def handle_research_os_post(handler: Any, srv: Any, path: str, body: dict[str, A
             symbol = _clean_symbol(body.get("symbol"), market)
             res = run_footprint_service(
                 symbol=symbol,
-                limit=int(body.get("limit") or 3000),
-                num_bars=int(body.get("num_bars") or 16),
+                limit=_opt_int(body, "limit", 3000),
+                num_bars=_opt_int(body, "num_bars", 16),
                 force_fetch=bool(body.get("force_fetch", False)),
                 warehouse_path=wh_path,
             )
@@ -339,9 +351,9 @@ def handle_research_os_post(handler: Any, srv: Any, path: str, body: dict[str, A
                 market=market,
                 symbol=symbol,
                 interval=interval,
-                limit=int(body.get("limit") or 1500),
-                forward_horizon=int(body.get("forward_horizon") or 4),
-                embargo_bars=int(body["embargo_bars"]) if body.get("embargo_bars") is not None else None,
+                limit=_opt_int(body, "limit", 1500),
+                forward_horizon=_opt_int(body, "forward_horizon", 4),
+                embargo_bars=int(body["embargo_bars"]) if body.get("embargo_bars") not in (None, "") else None,
                 runtime_config_path=rt_cfg_path,
                 secrets_path=sec_path,
                 warehouse_path=wh_path,
@@ -354,11 +366,11 @@ def handle_research_os_post(handler: Any, srv: Any, path: str, body: dict[str, A
             symbol = _clean_symbol(body.get("symbol"), market)
             interval = _clean_interval(body.get("interval"))
             venue = str(body.get("venue") or "").strip() or None
-            limit = int(body.get("limit") or 1500)
-            num_bins = int(body.get("num_bins") or 28)
-            forward_horizon = int(body.get("forward_horizon") or 4)
+            limit = _opt_int(body, "limit", 1500)
+            num_bins = _opt_int(body, "num_bins", 28)
+            forward_horizon = _opt_int(body, "forward_horizon", 4)
             embargo_raw = body.get("embargo_bars")
-            embargo_bars = int(embargo_raw) if embargo_raw is not None else None
+            embargo_bars = int(embargo_raw) if embargo_raw not in (None, "") else None
             res = run_features_research_service(
                 market=market,
                 symbol=symbol,
@@ -381,10 +393,10 @@ def handle_research_os_post(handler: Any, srv: Any, path: str, body: dict[str, A
             interval = _clean_interval(body.get("interval"))
             venue = str(body.get("venue") or "").strip() or None
             formula = str(body.get("formula") or "").strip()
-            limit = int(body.get("limit") or 1500)
-            forward_horizon = int(body.get("forward_horizon") or 4)
-            rolling_window = int(body.get("rolling_window") or 40)
-            quantiles = int(body.get("quantiles") or 5)
+            limit = _opt_int(body, "limit", 1500)
+            forward_horizon = _opt_int(body, "forward_horizon", 4)
+            rolling_window = _opt_int(body, "rolling_window", 40)
+            quantiles = _opt_int(body, "quantiles", 5)
             res = run_factor_lab_service(
                 formula=formula,
                 market=market,
@@ -411,8 +423,8 @@ def handle_research_os_post(handler: Any, srv: Any, path: str, body: dict[str, A
             if not isinstance(formulas, list):
                 handler._send_json({"ok": False, "error": "formulas 必须为数组"}, 400)
                 return True
-            limit = int(body.get("limit") or 1500)
-            threshold = float(body.get("redundancy_threshold") or 0.70)
+            limit = _opt_int(body, "limit", 1500)
+            threshold = _opt_float(body, "redundancy_threshold", 0.70)
             res = run_factor_correlation_service(
                 formulas=formulas,
                 market=market,
@@ -444,7 +456,7 @@ def handle_research_os_post(handler: Any, srv: Any, path: str, body: dict[str, A
             symbol = _clean_symbol(body.get("symbol"), market)
             interval = _clean_interval(body.get("interval"))
             venue = str(body.get("venue") or "").strip() or None
-            limit = int(body.get("limit") or 1500)
+            limit = _opt_int(body, "limit", 1500)
             formula = str(body.get("formula") or "").strip() or None
             res = run_regime_analysis_service(
                 market=market,
@@ -468,29 +480,31 @@ def handle_research_os_post(handler: Any, srv: Any, path: str, body: dict[str, A
             formula = str(body.get("formula") or "ts_zscore(ts_ema(orderflow_imbalance, 6), 20)").strip()
             start_date = body.get("start_date")
             end_date = body.get("end_date")
+            raw_dir = body.get("signal_direction")
+            sig_dir = 1 if raw_dir in (None, "", "auto") else (1 if int(raw_dir) >= 0 else -1)
             res = run_two_stage_simulation_service(
                 formula=formula,
                 market=market,
                 symbol=symbol,
                 interval=interval,
                 venue=venue,
-                limit=int(body.get("limit") or 1500),
+                limit=_opt_int(body, "limit", 1500),
                 start_date=start_date if start_date not in ("", None) else None,
                 end_date=end_date if end_date not in ("", None) else None,
-                entry_z=float(body.get("entry_z") or 0.85),
-                exit_z=float(body.get("exit_z") or 0.15),
+                entry_z=_opt_float(body, "entry_z", 1.15),
+                exit_z=_opt_float(body, "exit_z", 0.25),
                 allow_short=bool(body.get("allow_short", True)),
-                signal_direction=int(body.get("signal_direction") or 1),
-                taker_fee_bps=float(body.get("taker_fee_bps") or 5.0),
-                maker_fee_bps=float(body.get("maker_fee_bps") or 2.0),
-                base_spread_bps=float(body.get("base_spread_bps") or 2.0),
-                impact_coeff=float(body.get("impact_coeff") or 1.6),
-                queue_fill_prob=float(body.get("queue_fill_prob") or 0.72),
-                funding_annual_bps=float(body.get("funding_annual_bps") or 900.0),
-                target_vol_ann=float(body.get("target_vol_ann") or 0.25),
-                high_vol_scale=float(body.get("high_vol_scale") or 0.35),
-                max_dd_halt_pct=float(body.get("max_dd_halt_pct") or 12.0),
-                n_trials_audit=int(body.get("n_trials_audit") or 15),
+                signal_direction=sig_dir,
+                taker_fee_bps=_opt_float(body, "taker_fee_bps", 5.0),
+                maker_fee_bps=_opt_float(body, "maker_fee_bps", 2.0),
+                base_spread_bps=_opt_float(body, "base_spread_bps", 2.0),
+                impact_coeff=_opt_float(body, "impact_coeff", 1.6),
+                queue_fill_prob=_opt_float(body, "queue_fill_prob", 0.80),
+                funding_annual_bps=_opt_float(body, "funding_annual_bps", 900.0),
+                target_vol_ann=_opt_float(body, "target_vol_ann", 0.25),
+                high_vol_scale=_opt_float(body, "high_vol_scale", 0.35),
+                max_dd_halt_pct=_opt_float(body, "max_dd_halt_pct", 20.0),
+                n_trials_audit=_opt_int(body, "n_trials_audit", 15),
                 runtime_config_path=rt_cfg_path,
                 secrets_path=sec_path,
                 warehouse_path=wh_path,

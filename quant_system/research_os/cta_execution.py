@@ -15,7 +15,7 @@ from __future__ import annotations
 import math
 from collections import deque
 from datetime import datetime, timedelta, timezone
-from typing import Any, Sequence
+from typing import Any, Mapping, Sequence
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import numpy as np
@@ -287,6 +287,16 @@ def evaluate_execution_timing_window(
     }
 
 
+def _opt_micro_float(val: Any) -> float | None:
+    if val is None:
+        return None
+    try:
+        x = float(val)
+        return x if math.isfinite(x) else None
+    except (TypeError, ValueError):
+        return None
+
+
 def plan_cta_execution_slices(
     *,
     symbol: str,
@@ -304,8 +314,9 @@ def plan_cta_execution_slices(
     base_maker_offset_bps: float = 1.8,
     max_participation_rate: float = 0.02,
     ts: datetime | int | float | None = None,
+    microstructure_context: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """智能 Maker / Post-Only 限价 + TWAP / VWAP 大单拆分与确定性磨损节省计算器。"""
+    """智能 Maker / Post-Only 限价 + TWAP / VWAP 大单拆分 + L3 微结构择时锚定与确定性磨损节省计算器。"""
     notional = max(0.0, float(order_notional_usd))
     px = max(1e-9, float(ref_price))
     side_u = "BUY" if str(side).strip().upper() in {"BUY", "LONG"} else "SELL"
@@ -319,7 +330,7 @@ def plan_cta_execution_slices(
     half_spread_bps = max(0.5, ((eff_ask - eff_bid) / max(mid, 1e-9)) * 0.5 * 1e4)
 
     if is_protective_exit:
-        # 止损/熔断保护单不拆单、不延迟，优先保证第一时间成交离场
+        # 止损/熔断保护单不拆单、不延迟，绝不受 L3 微结构过滤影响，优先保证第一时间成交离场
         exec_px = round(eff_bid * 0.9995, 6) if side_u == "SELL" else round(eff_ask * 1.0005, 6)
         return {
             "symbol": str(symbol).upper(),
@@ -330,21 +341,104 @@ def plan_cta_execution_slices(
             "slice_count": 1,
             "slices": [{"slice_idx": 1, "notional_usd": round(notional, 2), "weight": 1.0, "delay_sec": 0}],
             "timing_guard": timing,
+            "microstructure_adjustment": {
+                "applied": False,
+                "bypassed_protective": True,
+                "micro_offset_mult": 1.0,
+                "micro_anchor_applied": False,
+                "anchor_price": None,
+                "toxic_flow_detected": False,
+                "reasons": ["protective_exit_bypass"],
+            },
             "expected_cost_bps": round(float(taker_fee_bps) + half_spread_bps, 2),
             "taker_baseline_cost_bps": round(float(taker_fee_bps) + half_spread_bps, 2),
             "saved_friction_bps": 0.0,
         }
 
-    # 非紧急单：严格生成绝不立即吃单的 Post-Only Maker 被动挂单价
+    # 非紧急单：结合时段护栏与 L3 快微结构上下文生成绝不跨盘口的 Post-Only Maker 被动挂单价
+    micro_offset_mult = 1.0
+    micro_anchor_applied = False
+    anchor_used: float | None = None
+    micro_reasons: list[str] = []
+    micro_ctx = microstructure_context if isinstance(microstructure_context, Mapping) else None
+
+    if micro_ctx is not None:
+        vpin = _opt_micro_float(micro_ctx.get("vpin_toxicity")) or 0.0
+        ofi_z = _opt_micro_float(micro_ctx.get("ofi_z"))
+        if ofi_z is None:
+            ofi_z = _opt_micro_float(micro_ctx.get("ofi_zscore")) or 0.0
+        sweep_detected = bool(micro_ctx.get("sweep_detected", False))
+
+        if vpin >= 0.65:
+            micro_offset_mult += min(0.80, 0.35 + (vpin - 0.65) * 1.5)
+            micro_reasons.append("high_vpin_toxicity")
+        if (side_u == "BUY" and ofi_z <= -1.5) or (side_u == "SELL" and ofi_z >= 1.5):
+            micro_offset_mult += min(0.70, 0.30 + (abs(ofi_z) - 1.5) * 0.25)
+            micro_reasons.append("adverse_ofi_imbalance")
+        if sweep_detected:
+            micro_offset_mult += 0.45
+            micro_reasons.append("stop_sweep_detected")
+        micro_offset_mult = round(min(2.5, max(1.0, micro_offset_mult)), 4)
+
     offset_mult = float(timing.get("maker_offset_mult") or 1.0)
-    eff_offset_bps = max(0.6, float(base_maker_offset_bps) * offset_mult)
+    eff_offset_bps = max(0.6, float(base_maker_offset_bps) * offset_mult * micro_offset_mult)
     tick_guard = max(1e-6, px * 1e-5)
+    buy_cap = min(eff_bid, eff_ask - tick_guard)
+    sell_floor = max(eff_ask, eff_bid + tick_guard)
     if side_u == "BUY":
         raw_lim = px * (1.0 - eff_offset_bps * 1e-4)
-        limit_price = round(min(eff_bid, eff_ask - tick_guard, raw_lim), 6)
+        limit_price = min(buy_cap, raw_lim)
     else:
         raw_lim = px * (1.0 + eff_offset_bps * 1e-4)
-        limit_price = round(max(eff_ask, eff_bid + tick_guard, raw_lim), 6)
+        limit_price = max(sell_floor, raw_lim)
+
+    # Footprint 价值区支撑/阻力锚定（<= 45 bps 内向价值区靠拢，严守 Post-Only 绝不跨盘口）
+    if micro_ctx is not None:
+        fp_val = _opt_micro_float(micro_ctx.get("footprint_val"))
+        fp_vah = _opt_micro_float(micro_ctx.get("footprint_vah"))
+        fp_poc = _opt_micro_float(micro_ctx.get("footprint_poc"))
+        if side_u == "BUY":
+            cands = [
+                lvl
+                for lvl in (fp_val, fp_poc)
+                if lvl is not None and 0.0 < lvl < px and ((px - lvl) / px) * 1e4 <= 45.0
+            ]
+            if cands:
+                best_anchor = max(cands)
+                if best_anchor < limit_price:
+                    limit_price = min(buy_cap, best_anchor)
+                    micro_anchor_applied = True
+                    anchor_used = round(best_anchor, 6)
+                    micro_reasons.append("footprint_support_anchor")
+        else:
+            cands = [
+                lvl
+                for lvl in (fp_vah, fp_poc)
+                if lvl is not None and lvl > px and ((lvl - px) / px) * 1e4 <= 45.0
+            ]
+            if cands:
+                best_anchor = min(cands)
+                if best_anchor > limit_price:
+                    limit_price = max(sell_floor, best_anchor)
+                    micro_anchor_applied = True
+                    anchor_used = round(best_anchor, 6)
+                    micro_reasons.append("footprint_resistance_anchor")
+
+    # 最终二次校验 Post-Only 铁律
+    if side_u == "BUY":
+        limit_price = round(min(buy_cap, limit_price), 6)
+    else:
+        limit_price = round(max(sell_floor, limit_price), 6)
+
+    micro_diag = {
+        "applied": bool(micro_ctx is not None and (micro_offset_mult > 1.0 or micro_anchor_applied)),
+        "bypassed_protective": False,
+        "micro_offset_mult": micro_offset_mult,
+        "micro_anchor_applied": micro_anchor_applied,
+        "anchor_price": anchor_used,
+        "toxic_flow_detected": micro_offset_mult > 1.0,
+        "reasons": micro_reasons,
+    }
 
     # TWAP / VWAP 大单拆分逻辑（参与度上限约束）
     bar_dv = max(0.0, float(bar_dollar_volume or 0.0))
@@ -399,6 +493,7 @@ def plan_cta_execution_slices(
         "slice_count": k_slices,
         "slices": slices,
         "timing_guard": timing,
+        "microstructure_adjustment": micro_diag,
         "expected_cost_bps": round(maker_cost_bps, 2),
         "taker_baseline_cost_bps": round(taker_cost_bps, 2),
         "saved_friction_bps": round(saved_bps, 2),

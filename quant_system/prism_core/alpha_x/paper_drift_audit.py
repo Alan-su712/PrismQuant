@@ -62,10 +62,13 @@ def audit_alpha_x_paper_drift(
         if dt is None or dt >= cutoff:
             window_trades.append(tr)
 
-    # 1) 汇总窗口内实际手续费与理论模型手续费（入场 Maker 2bp + 止损/轮动 Taker 5bp）
+    # 1) 汇总窗口内实际手续费与理论模型手续费（严禁用 actual_fee 反推 notional 制造 0% 恒等假象）
     actual_fee_usd = 0.0
-    expected_fee_usd = 0.0
+    verified_actual_fee_usd = 0.0
+    verified_expected_fee_usd = 0.0
     est_turnover_usd = 0.0
+    verified_trades = 0
+    unverified_trades = 0
     actual_slip_samples_bps: list[float] = []
     leverage_vals: list[int] = []
     for tr in window_trades:
@@ -74,62 +77,130 @@ def audit_alpha_x_paper_drift(
         lev = int(tr.get("leverage") or 2)
         leverage_vals.append(lev)
 
-        # 若记录包含 notional_usd 直接用；否则按手续费反推双边名义或由 pnl/价格保守估算
-        notional = float(tr.get("notional_usd") or 0.0)
-        if notional <= 0.0:
-            # 双边默认费率 = (maker + taker) * 1e-4 = 7bps
-            notional = (fee / max(1e-6, (model_maker_bps + model_taker_bps) * 1e-4)) if fee > 0 else 0.0
-        est_turnover_usd += notional * 2.0
+        # 独立名义额来源：优先 notional_usd，其次 abs(qty * entry_price)；缺失时计为 unverified_trades
+        entry_notional = float(tr.get("notional_usd") or 0.0)
+        qty_raw = tr.get("quantity") if tr.get("quantity") is not None else tr.get("qty")
+        entry_px_raw = tr.get("entry_price")
+        exit_px_raw = tr.get("exit_price")
+        qty_val = abs(float(qty_raw)) if qty_raw is not None else 0.0
+        entry_px_val = abs(float(entry_px_raw)) if entry_px_raw is not None else 0.0
+        exit_px_val = abs(float(exit_px_raw)) if exit_px_raw is not None else 0.0
 
-        # 根据实际出场类型判断模型理论费率：所有出场按 Taker 5bp，入场默认 Maker 2bp
-        in_bps = model_maker_bps if str(tr.get("entry_fee_mode") or "MAKER").upper() == "MAKER" else model_taker_bps
-        expected_fee_usd += notional * (in_bps + model_taker_bps) * 1e-4
+        if entry_notional <= 0.0 and qty_val > 0.0 and entry_px_val > 0.0:
+            entry_notional = abs(qty_val * entry_px_val)
+
+        if entry_notional > 0.0:
+            exit_notional = float(tr.get("exit_notional_usd") or 0.0)
+            if exit_notional <= 0.0 and qty_val > 0.0 and exit_px_val > 0.0:
+                exit_notional = abs(qty_val * exit_px_val)
+            if exit_notional <= 0.0:
+                exit_notional = entry_notional
+
+            verified_trades += 1
+            verified_actual_fee_usd += fee
+            est_turnover_usd += entry_notional + exit_notional
+
+            # 根据实际入场模式判断理论费率：出场按 Taker 5bp，入场默认 Maker 2bp
+            in_bps = model_maker_bps if str(tr.get("entry_fee_mode") or "MAKER").upper() == "MAKER" else model_taker_bps
+            verified_expected_fee_usd += (
+                entry_notional * float(in_bps) * 1e-4 + exit_notional * float(model_taker_bps) * 1e-4
+            )
+        else:
+            unverified_trades += 1
 
         if tr.get("realized_slippage_bps") is not None:
             actual_slip_samples_bps.append(abs(float(tr["realized_slippage_bps"])))
 
     # 若外部传入同期回测重放结果，直接使用其权威理论费用/资金费/信号对齐率
     replay = dict(backtest_replay) if isinstance(backtest_replay, Mapping) else {}
-    if replay.get("expected_fee_usd") is not None:
+    has_replay_fee = replay.get("expected_fee_usd") is not None
+    expected_fee_usd: float | None
+    fee_drift_pct: float | None
+    if has_replay_fee:
         expected_fee_usd = max(0.0, float(replay["expected_fee_usd"]))
+        fee_verified = True
+        fee_drift_pct = (
+            abs(actual_fee_usd - expected_fee_usd) / max(0.50, expected_fee_usd) * 100.0
+            if (actual_fee_usd > 0.0 or expected_fee_usd > 0.0)
+            else 0.0
+        )
+    elif not window_trades:
+        expected_fee_usd = 0.0
+        fee_verified = True
+        fee_drift_pct = 0.0
+    elif verified_trades > 0:
+        expected_fee_usd = verified_expected_fee_usd
+        fee_verified = unverified_trades == 0
+        fee_drift_pct = (
+            abs(verified_actual_fee_usd - verified_expected_fee_usd) / max(0.50, verified_expected_fee_usd) * 100.0
+            if (verified_actual_fee_usd > 0.0 or verified_expected_fee_usd > 0.0)
+            else 0.0
+        )
+    else:
+        # 全部旧账本记录均缺少名义额且无 backtest_replay：严禁伪造 expected_fee_usd == actual_fee_usd
+        expected_fee_usd = None
+        fee_verified = False
+        fee_drift_pct = None
 
     actual_funding_usd = float(src_state.get("funding_net_usd") or 0.0)
-    expected_funding_usd = (
-        float(replay["expected_funding_usd"])
-        if replay.get("expected_funding_usd") is not None
-        else actual_funding_usd
-    )
+    expected_funding_usd: float | None
+    funding_drift_pct: float | None
+    if replay.get("expected_funding_usd") is not None:
+        expected_funding_usd = float(replay["expected_funding_usd"])
+        funding_verified = True
+        funding_drift_pct = (
+            abs(actual_funding_usd - expected_funding_usd) / max(0.50, abs(expected_funding_usd)) * 100.0
+            if (abs(expected_funding_usd) >= 0.50 or abs(actual_funding_usd) >= 0.50)
+            else 0.0
+        )
+    else:
+        funding_verified = False
+        if abs(actual_funding_usd) < 1e-9:
+            expected_funding_usd = 0.0
+            funding_drift_pct = 0.0
+        else:
+            expected_funding_usd = None
+            funding_drift_pct = None
 
-    fee_drift_pct = (
-        abs(actual_fee_usd - expected_fee_usd) / max(0.50, expected_fee_usd) * 100.0
-        if (actual_fee_usd > 0.0 or expected_fee_usd > 0.0)
-        else 0.0
-    )
-    funding_drift_pct = (
-        abs(actual_funding_usd - expected_funding_usd) / max(0.50, abs(expected_funding_usd)) * 100.0
-        if abs(expected_funding_usd) >= 0.50
-        else 0.0
-    )
-    avg_slip_bps = (
-        sum(actual_slip_samples_bps) / len(actual_slip_samples_bps)
-        if actual_slip_samples_bps
-        else float(replay.get("actual_slippage_bps") or model_slippage_bps)
-    )
-    slippage_multiplier = avg_slip_bps / max(0.5, float(model_slippage_bps))
+    avg_slip_bps: float | None
+    slippage_multiplier: float | None
+    if actual_slip_samples_bps:
+        avg_slip_bps = sum(actual_slip_samples_bps) / len(actual_slip_samples_bps)
+        slippage_verified = True
+        slippage_multiplier = avg_slip_bps / max(0.5, float(model_slippage_bps))
+    elif replay.get("actual_slippage_bps") is not None:
+        avg_slip_bps = abs(float(replay["actual_slippage_bps"]))
+        slippage_verified = True
+        slippage_multiplier = avg_slip_bps / max(0.5, float(model_slippage_bps))
+    else:
+        avg_slip_bps = None
+        slippage_verified = False
+        slippage_multiplier = None
+
     signal_mismatch_ratio = float(replay.get("signal_mismatch_ratio") or 0.0)
 
     # 2) 判定偏差门禁
     drift_reasons: list[str] = []
-    if fee_drift_pct > float(cost_drift_tolerance_pct):
+    if fee_drift_pct is not None and fee_drift_pct > float(cost_drift_tolerance_pct):
         drift_reasons.append(f"FEE_DRIFT:{fee_drift_pct:.1f}%>{cost_drift_tolerance_pct:.0f}%")
-    if funding_drift_pct > float(cost_drift_tolerance_pct):
+    if funding_drift_pct is not None and funding_drift_pct > float(cost_drift_tolerance_pct):
         drift_reasons.append(f"FUNDING_DRIFT:{funding_drift_pct:.1f}%>{cost_drift_tolerance_pct:.0f}%")
-    if slippage_multiplier > float(slippage_multiplier_threshold):
+    if slippage_multiplier is not None and slippage_multiplier > float(slippage_multiplier_threshold):
         drift_reasons.append(f"SLIPPAGE_MULT:{slippage_multiplier:.2f}x>{slippage_multiplier_threshold:.2f}x")
     if signal_mismatch_ratio > 0.25:
         drift_reasons.append(f"SIGNAL_MISMATCH:{signal_mismatch_ratio*100:.1f}%>25%")
 
     drift_detected = bool(drift_reasons)
+    telemetry_complete = bool(
+        fee_verified
+        and (slippage_verified or not window_trades)
+        and (funding_verified or abs(actual_funding_usd) < 1e-9)
+    )
+    audit_status = (
+        "DRIFT_DETECTED"
+        if drift_detected
+        else ("ALIGNED" if telemetry_complete else "INSUFFICIENT_TELEMETRY")
+    )
     edfs_event_dict: dict[str, Any] | None = None
     edfs_enqueued = False
     edfs_note = ""
@@ -146,9 +217,9 @@ def audit_alpha_x_paper_drift(
             payload={
                 "venue": venue,
                 "reasons": drift_reasons,
-                "fee_drift_pct": round(fee_drift_pct, 2),
-                "funding_drift_pct": round(funding_drift_pct, 2),
-                "slippage_multiplier": round(slippage_multiplier, 3),
+                "fee_drift_pct": round(fee_drift_pct, 2) if fee_drift_pct is not None else None,
+                "funding_drift_pct": round(funding_drift_pct, 2) if funding_drift_pct is not None else None,
+                "slippage_multiplier": round(slippage_multiplier, 3) if slippage_multiplier is not None else None,
                 "signal_mismatch_ratio": round(signal_mismatch_ratio, 4),
             },
         )
@@ -174,16 +245,23 @@ def audit_alpha_x_paper_drift(
         "frozen_param_hash": str(cta_meta.get("frozen_param_hash") or ""),
         "window_closed_trades": len(window_trades),
         "total_closed_trades": len(closed_all),
+        "verified_trades": verified_trades,
+        "unverified_trades": unverified_trades,
+        "fee_verified": fee_verified,
+        "funding_verified": funding_verified,
+        "slippage_verified": slippage_verified,
+        "telemetry_complete": telemetry_complete,
+        "audit_status": audit_status,
         "actual_avg_leverage": round(sum(leverage_vals) / len(leverage_vals), 2) if leverage_vals else 2.0,
         "est_turnover_usd": round(est_turnover_usd, 2),
         "actual_fee_usd": round(actual_fee_usd, 4),
-        "expected_fee_usd": round(expected_fee_usd, 4),
-        "fee_drift_pct": round(fee_drift_pct, 2),
+        "expected_fee_usd": round(expected_fee_usd, 4) if expected_fee_usd is not None else None,
+        "fee_drift_pct": round(fee_drift_pct, 2) if fee_drift_pct is not None else None,
         "actual_funding_usd": round(actual_funding_usd, 4),
-        "expected_funding_usd": round(expected_funding_usd, 4),
-        "funding_drift_pct": round(funding_drift_pct, 2),
-        "avg_slippage_bps": round(avg_slip_bps, 2),
-        "slippage_multiplier": round(slippage_multiplier, 3),
+        "expected_funding_usd": round(expected_funding_usd, 4) if expected_funding_usd is not None else None,
+        "funding_drift_pct": round(funding_drift_pct, 2) if funding_drift_pct is not None else None,
+        "avg_slippage_bps": round(avg_slip_bps, 2) if avg_slip_bps is not None else None,
+        "slippage_multiplier": round(slippage_multiplier, 3) if slippage_multiplier is not None else None,
         "signal_mismatch_ratio": round(signal_mismatch_ratio, 4),
         "tolerances": {
             "cost_drift_tolerance_pct": float(cost_drift_tolerance_pct),

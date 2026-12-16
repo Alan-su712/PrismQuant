@@ -568,7 +568,8 @@ def execute_alpha_swing_intents(
             light = llm_lights.get(sym, "missing")
             q = quotes[sym]
             micro_c = micro_map.get(sym)
-            size_mult = 0.5 if light == "yellow" else 1.0
+            llm_active = bool(s.llm_required) and s.strategy_mode != "pure_math_cta"
+            size_mult = 0.5 if (llm_active and light == "yellow") else 1.0
             if use_margin_bp:
                 margin_eq = max(equity, s.capital_usd)
                 cap = margin_eq * s.max_position_pct * max(1.0, target_gross_mult) * size_mult
@@ -887,7 +888,54 @@ def execute_swing_intents(
             False,
         ))
         signals[sym] = {"action": "SELL", "reason": "月度调仓轮出"}
-    pending_exit = bool(non_target) or bool(open_sell) or bool(stop_syms)
+
+    # 在池超配标的减仓路径：如 100% SHY -> 25% SHY + 75% 股票，先部分卖出超配持仓释放现金再建仓
+    trimmed_syms: list[str] = []
+    unresolved_overweight: list[str] = []
+    if equity > 0.0:
+        for sym, pos in held.items():
+            if sym not in target or sym in stop_syms:
+                continue
+            eff_weight = float(target[sym]) * session_scale
+            q = quotes.get(sym)
+            px = q.mid if (q is not None and q.mid > 0) else pos.avg_price
+            if px <= 0:
+                continue
+            cur_mv = pos.quantity * px
+            cur_weight = cur_mv / equity
+            if cur_weight <= eff_weight + 0.05:
+                continue
+            if sym in open_sell:
+                unresolved_overweight.append(sym)
+                continue
+            if q is None or q.bid <= 0:
+                unresolved_overweight.append(sym)
+                continue
+            excess_notional = max(0.0, cur_mv - equity * eff_weight)
+            raw_trim_qty = min(float(pos.quantity), excess_notional / px)
+            if s.allow_fractional:
+                scale = 10 ** int(s.qty_decimals)
+                trim_qty = min(float(pos.quantity), math.floor(raw_trim_qty * scale + 1e-9) / scale)
+            else:
+                trim_qty = float(math.floor(raw_trim_qty + 1e-9))
+            if trim_qty <= 0.0 or trim_qty * q.bid < s.min_order_notional_usd:
+                unresolved_overweight.append(sym)
+                continue
+            exits.append((
+                OrderIntent(
+                    symbol=sym,
+                    side="SELL",
+                    quote=q,
+                    desired_quantity=trim_qty,
+                    sell_quantity=trim_qty,
+                    reason="月度调仓超配减仓",
+                ),
+                False,
+            ))
+            signals[sym] = {"action": "SELL", "reason": "月度调仓超配减仓"}
+            trimmed_syms.append(sym)
+
+    pending_exit = bool(non_target) or bool(trimmed_syms) or bool(open_sell) or bool(stop_syms)
     if pending_exit:
         _populate_swing_universe_signals(
             runner,
@@ -912,6 +960,7 @@ def execute_swing_intents(
 
     base_eq = equity if equity > 0 else s.capital_usd
     rem_cash = max(0.0, float(cash))
+    llm_active = bool(s.llm_required) and s.strategy_mode != "pure_math_cta"
 
     settled = True
     for sym, weight in sorted(target.items(), key=lambda kv: (-kv[1], kv[0])):
@@ -943,7 +992,7 @@ def execute_swing_intents(
             base_eq
             * (1.0 if full_cap else s.max_position_pct)
             * session_scale
-            * (0.5 if light == "yellow" else 1.0)
+            * (0.5 if (llm_active and light == "yellow") else 1.0)
         )
         rem_pos_cap = max(0.0, pos_cap - cur_mv) if is_topup else pos_cap
         target_delta = max(0.0, equity * eff_weight - cur_mv)
@@ -951,6 +1000,8 @@ def execute_swing_intents(
         desired = math.floor(desired * 100 + 1e-9) / 100
         if desired < s.min_order_notional_usd:
             if session_scale < 1.0 - 1e-6 and (weight * equity - cur_mv) >= s.min_order_notional_usd:
+                settled = False
+            elif unresolved_overweight and min(target_delta, rem_pos_cap, s.max_order_notional_usd) >= s.min_order_notional_usd:
                 settled = False
             continue  # 差额或可用额度低于最小下单门槛，视为该标的当前时段已处理
         rem_cash = max(0.0, rem_cash - desired)
@@ -1395,7 +1446,7 @@ def execute_intraday_pulse_intents(
                 continue
             # 严格对齐 gate.py 单仓上限与黄灯半仓规则，留 1.5% 缓冲覆盖限价偏移确保 100% 放行成交
             pos_cap = equity * float(s.max_position_pct)
-            if light == "yellow":
+            if light == "yellow" and s.llm_required and s.strategy_mode != "pure_math_cta":
                 pos_cap *= 0.5
             desired = min(
                 float(s.max_order_notional_usd),

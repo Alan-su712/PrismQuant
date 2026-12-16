@@ -45,6 +45,8 @@ DEFAULT_TRADFI_WATCH_SYMBOLS: tuple[str, ...] = (
     "XLU",
     "XLB",
     "XLRE",
+    "GLD",
+    "TLT",
     "NVDA",
     "AAPL",
     "MSFT",

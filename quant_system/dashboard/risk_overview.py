@@ -82,6 +82,51 @@ def _extract_event_message(ev: dict[str, Any]) -> str:
     return str(ev.get("event") or "risk_event")
 
 
+def _extract_pos_qty(pos: dict[str, Any]) -> float:
+    """兼容 PaperBroker/Runner/FuturesPaperBroker 的 quantity 与旧字段 qty。"""
+    val = _safe_float(pos.get("quantity"), None)
+    if val is None:
+        val = _safe_float(pos.get("qty"), 0.0)
+    return float(val or 0.0)
+
+
+def _extract_pos_avg_price(pos: dict[str, Any]) -> float:
+    """兼容 PaperBroker/Runner 的 avg_price 与旧字段 avg_cost。"""
+    val = _safe_float(pos.get("avg_price"), None)
+    if val is None or val <= 0:
+        fallback = _safe_float(pos.get("avg_cost"), None)
+        if fallback is not None and fallback > 0:
+            val = fallback
+    return float(val or 0.0)
+
+
+def _resolve_paper_equity(status_d: dict[str, Any], ledger_d: dict[str, Any]) -> float:
+    """按 status.equity -> ledger.equity -> ledger.cash + positions_mv 顺序解析当前模拟盘权益。"""
+    eq = _safe_float(status_d.get("equity"), None)
+    if eq is not None and eq > 0:
+        return float(eq)
+    eq_led = _safe_float(ledger_d.get("equity"), None)
+    if eq_led is not None and eq_led > 0:
+        return float(eq_led)
+    cash = float(_safe_float(ledger_d.get("cash"), 0.0) or 0.0)
+    pos_mv = 0.0
+    led_pos = ledger_d.get("positions")
+    if isinstance(led_pos, dict):
+        for p in led_pos.values():
+            if not isinstance(p, dict):
+                continue
+            qty = _extract_pos_qty(p)
+            if abs(qty) <= 1e-12:
+                continue
+            mv = _safe_float(p.get("market_value"), None)
+            if mv is None:
+                mk_p = _safe_float(p.get("mark_price"), None)
+                px = float(mk_p) if (mk_p is not None and mk_p > 0) else _extract_pos_avg_price(p)
+                mv = abs(qty * px)
+            pos_mv += abs(float(mv))
+    return max(0.0, cash + pos_mv)
+
+
 def _extract_exposures(
     status_data: dict[str, Any] | None,
     paper_ledger: dict[str, Any] | None,
@@ -98,9 +143,7 @@ def _extract_exposures(
     rows_by_sym: dict[str, dict[str, Any]] = {}
 
     # 1) 纸盘持仓（或状态快照中的当前策略持仓）
-    equity = _safe_float(status_d.get("equity"), None)
-    if equity is None or equity <= 0:
-        equity = _safe_float(ledger_d.get("equity"), None) or _safe_float(ledger_d.get("cash"), 0.0) or 0.0
+    equity = _resolve_paper_equity(status_d, ledger_d)
 
     pos_map = status_d.get("positions") if isinstance(status_d.get("positions"), dict) else {}
     if not pos_map and isinstance(ledger_d.get("positions"), dict):
@@ -110,22 +153,23 @@ def _extract_exposures(
     for sym_raw, p in pos_map.items():
         if not isinstance(p, dict):
             continue
-        qty = _safe_float(p.get("qty"), 0.0) or 0.0
+        qty = _extract_pos_qty(p)
         if abs(qty) <= 1e-12:
             continue
         paper_slot_count += 1
         sym = str(sym_raw).strip().upper()
+        avg_c = _extract_pos_avg_price(p)
+        mk_p = _safe_float(p.get("mark_price"), None)
         mv = _safe_float(p.get("market_value"), None)
         if mv is None:
-            px = _safe_float(p.get("mark_price"), None) or _safe_float(p.get("avg_cost"), 0.0) or 0.0
+            px = float(mk_p) if (mk_p is not None and mk_p > 0) else avg_c
             mv = abs(qty * px)
         wt_pct = round((abs(mv) / equity * 100.0), 2) if equity > 0 else 0.0
         pnl_pct = _safe_float(p.get("unrealized_pnl_pct"), None)
         if pnl_pct is None:
-            avg_c = _safe_float(p.get("avg_cost"), 0.0) or 0.0
-            mk_p = _safe_float(p.get("mark_price"), 0.0) or 0.0
-            if avg_c > 0 and mk_p > 0:
-                pnl_pct = round((mk_p - avg_c) / avg_c * 100.0, 2)
+            mk_val = float(mk_p or 0.0)
+            if avg_c > 0 and mk_val > 0:
+                pnl_pct = round((mk_val - avg_c) / avg_c * 100.0, 2)
         rows_by_sym[sym] = {
             "symbol": sym,
             "source": "paper",
@@ -160,7 +204,7 @@ def _extract_exposures(
             rows_by_sym[sym] = {
                 "symbol": sym,
                 "source": "live_readonly",
-                "qty": _safe_float(rp.get("qty"), 0.0) or 0.0,
+                "qty": round(_extract_pos_qty(rp), 6),
                 "market_value_usd": round(abs(mv), 2),
                 "weight_pct": round(wt, 2),
                 "unrealized_pnl_pct": round(pnl_pct, 2) if pnl_pct is not None else None,
@@ -281,15 +325,31 @@ def build_risk_center_payload(
 
     daily_pnl_pct = _safe_float(status_d.get("daily_return_pct"), None)
     if daily_pnl_pct is None:
-        daily_pnl_pct = _safe_float(status_d.get("day_pnl_pct"), 0.0) or 0.0
+        daily_pnl_pct = _safe_float(status_d.get("day_pnl_pct"), None)
+    if daily_pnl_pct is None:
+        daily_pnl_usd = _safe_float(status_d.get("daily_pnl"), None)
+        if daily_pnl_usd is not None:
+            cur_equity = _resolve_paper_equity(status_d, paper_ledger)
+            if cur_equity > 0:
+                start_equity = max(1.0, cur_equity - float(daily_pnl_usd))
+                daily_pnl_pct = (float(daily_pnl_usd) / start_equity) * 100.0
+            else:
+                daily_pnl_pct = 0.0
+        else:
+            daily_pnl_pct = 0.0
     daily_dd_pct = round(max(0.0, -float(daily_pnl_pct)), 2)
 
     # L2 加密合约保命锁 + 杠杆审计快照
     fut_ledger = _read_json(Path(futures_ledger_path or FUTURES_PAPER_LEDGER_PATH)) or {}
     lev_audit = _read_json(Path(leverage_audit_path or LEVERAGE_AUDIT_PATH)) or {}
     fut_positions = fut_ledger.get("positions") if isinstance(fut_ledger.get("positions"), dict) else {}
-    fut_open_cnt = sum(1 for v in fut_positions.values() if isinstance(v, dict) and abs(_safe_float(v.get("qty"), 0.0) or 0.0) > 1e-12)
-    fut_equity = _safe_float(fut_ledger.get("equity"), None) or _safe_float(fut_ledger.get("cash"), 0.0) or 0.0
+    fut_open_cnt = sum(1 for v in fut_positions.values() if isinstance(v, dict) and abs(_extract_pos_qty(v)) > 1e-12)
+    fut_equity = 0.0
+    for eq_key in ("equity_usd", "equity", "wallet_balance_usd", "cash"):
+        eq_val = _safe_float(fut_ledger.get(eq_key), None)
+        if eq_val is not None:
+            fut_equity = float(eq_val)
+            break
     cur_lev = int(getattr(rt_cfg, "crypto_futures_leverage", DEFAULT_RECOMMENDED_LEVERAGE) or DEFAULT_RECOMMENDED_LEVERAGE)
     lev_mode = str(getattr(rt_cfg, "crypto_leverage_mode", "auto") or "auto")
     crypto_profile = str(getattr(rt_cfg, "crypto_risk_profile", "standard") or "standard")

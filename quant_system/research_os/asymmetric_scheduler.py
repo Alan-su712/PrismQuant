@@ -25,7 +25,7 @@ from quant_system.research_os.factor_lab import (
     compute_distribution_audit,
     evaluate_factor_expression,
 )
-from quant_system.research_os.orderflow_features import extract_microstructure_features
+from quant_system.research_os.orderflow_features import _rankdata, extract_microstructure_features
 
 DEFAULT_ASYMMETRIC_LEDGER_PATH = RUNTIME / "research_os" / "asymmetric_evolution_ledger.json"
 
@@ -92,8 +92,10 @@ def _safe_spearman(a: np.ndarray, b: np.ndarray) -> float:
         return 0.0
     xa = a[mask]
     xb = b[mask]
-    ra = np.argsort(np.argsort(xa)).astype(np.float64)
-    rb = np.argsort(np.argsort(xb)).astype(np.float64)
+    if float(np.std(xa)) <= 1e-12 or float(np.std(xb)) <= 1e-12:
+        return 0.0
+    ra = _rankdata(xa)
+    rb = _rankdata(xb)
     ra -= float(np.mean(ra))
     rb -= float(np.mean(rb))
     denom = float(np.sqrt(np.sum(ra * ra) * np.sum(rb * rb)))
@@ -124,18 +126,22 @@ def _classify_regime_slot(fid: str, formula: str, category: str = "") -> str:
     return "universal"
 
 
-def _bar_last_ts(bars: Sequence[dict[str, Any]]) -> int:
-    if not bars:
-        return 0
-    last = bars[-1]
+def _bar_ts(bar: Mapping[str, Any]) -> int | None:
     for k in ("ts", "timestamp", "open_time", "t", "time"):
-        v = last.get(k)
+        v = bar.get(k)
         if v is not None:
             try:
                 return int(float(v))
             except Exception:
                 continue
-    return len(bars)
+    return None
+
+
+def _bar_last_ts(bars: Sequence[dict[str, Any]]) -> int:
+    if not bars:
+        return 0
+    ts_val = _bar_ts(bars[-1])
+    return ts_val if ts_val is not None else len(bars)
 
 
 def _compute_dynamic_budgets(
@@ -373,14 +379,27 @@ class AsymmetricFactorScheduler:
         fields_is = extracted_is["fields"]
         last_ts_now = _bar_last_ts(is_bars)
 
-        # P1：准备多标的池样本内切片（最多 6 只高覆盖标的，均严守前 80% 样本内隔离）
+        # P1：准备多标的池样本内切片（最多 6 只高覆盖标的，严格按锚定标的 IS 截止时间戳截断防跨标的 OOS 泄漏）
+        anchor_is_cutoff_ts = _bar_ts(is_bars[-1]) if is_bars else None
         panel_is_slices: list[tuple[str, list[dict[str, Any]]]] = []
         if panel and isinstance(panel, Mapping):
             for sym_k, s_bars in panel.items():
-                if not s_bars or len(s_bars) < 80:
+                if not s_bars:
                     continue
-                s_split = max(65, int(len(s_bars) * 0.80))
-                panel_is_slices.append((str(sym_k), list(s_bars[:s_split])))
+                if anchor_is_cutoff_ts is not None:
+                    has_ts = any(_bar_ts(b) is not None for b in s_bars[:5])
+                    if has_ts:
+                        sub_is = [
+                            b for b in s_bars
+                            if (_bar_ts(b) is not None and int(_bar_ts(b) or 0) <= anchor_is_cutoff_ts)
+                        ]
+                    else:
+                        sub_is = list(s_bars[: min(len(s_bars), split_idx)])
+                else:
+                    sub_is = list(s_bars[: min(len(s_bars), split_idx)])
+                if len(sub_is) < 65:
+                    continue
+                panel_is_slices.append((str(sym_k), sub_is))
                 if len(panel_is_slices) >= 6:
                     break
         panel_assets_checked = max(1, len(panel_is_slices))
@@ -630,7 +649,11 @@ class AsymmetricFactorScheduler:
                 "priority_score": 0.0,
                 "tier": "challenger",
                 "skipped_saved_compute": False,
-                "direction": str(ev.get("direction") or "positive"),
+                "direction": (
+                    ("positive" if ric >= 0.0 else "negative")
+                    if checked_cnt >= 2
+                    else str(ev.get("direction") or ("positive" if ric >= 0.0 else "negative"))
+                ),
                 "reason_cn": "",
                 "reason_en": "",
             })

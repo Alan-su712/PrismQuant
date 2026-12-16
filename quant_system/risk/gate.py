@@ -279,7 +279,7 @@ def check_order(
         if eff_lev <= 1.0 + 1e-9:
             base_eq = state.equity if state.equity > 0 else settings.capital_usd
             target_pos_cap = base_eq * pos_pct * session_scale
-            if light == "yellow":
+            if light == "yellow" and settings.llm_required and settings.strategy_mode != "pure_math_cta":
                 target_pos_cap *= 0.5
             max_pos_notional = (
                 max(0.0, target_pos_cap - current_pos_notional)
@@ -297,7 +297,7 @@ def check_order(
         else:
             base_eq = max(state.equity, settings.capital_usd)
             target_pos_cap = base_eq * pos_pct * eff_lev * session_scale
-            if light == "yellow":
+            if light == "yellow" and settings.llm_required and settings.strategy_mode != "pure_math_cta":
                 target_pos_cap *= 0.5
             max_pos_notional = max(0.0, target_pos_cap - current_pos_notional)
             buying_power = max(

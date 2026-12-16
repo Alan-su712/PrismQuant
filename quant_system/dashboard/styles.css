@@ -15138,6 +15138,15 @@ html:not([data-ui-style="classic"]) .ros-vp-canvas-box {
   border-radius: 18px;
   background: var(--m3-tonal-surface);
 }
+html:not([data-ui-style="classic"]) .ros-metric-cell {
+  border-radius: 18px;
+  padding: 14px 16px;
+  background: var(--m3-tonal-surface);
+  border: 1px solid var(--divider);
+}
+#rosCsSummaryCard:has(#rosCsSummary:empty) {
+  display: none;
+}
 html:not([data-ui-style="classic"]) .ros-ai-stage-detail {
   border: none;
   border-radius: 16px;

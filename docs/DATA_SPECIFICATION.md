@@ -1,9 +1,9 @@
-# PrismQuant v0.31.5 — Data Specification & PIT Boundaries
+# PrismQuant v0.32.0 — Data Specification & PIT Boundaries
 
 > [<- Back to README](../README.md) | **English** · [简体中文](DATA_SPECIFICATION_ZH.md)  
 > Related Docs: [Asset & Module Inventory](ASSET_INVENTORY.md) · [Quick Start Guide](QUICK_START.md) · [Historical Data-Layer Acceptance](research/DATA_LAYER_ACCEPTANCE.md) · [Execution Realism](EXECUTION_REALISM.md) · [Claims & Evidence Ledger](CLAIMS.md)
 
-This document specifies the local storage schemas, microstructure richness tiers, Point-in-Time (PIT) anti-lookahead guards, synthetic-data isolation red lines, WAL event indexing, and local-first privacy boundaries enforced in **PrismQuant v0.31.5**.
+This document specifies the local storage schemas, microstructure richness tiers, Point-in-Time (PIT) anti-lookahead guards, synthetic-data isolation red lines, WAL event indexing, and local-first privacy boundaries enforced in **PrismQuant v0.32.0**.
 
 ---
 
@@ -69,7 +69,7 @@ Primary key: `PRIMARY KEY (market, symbol, interval)`
 | `source` | `VARCHAR NOT NULL` | Data provenance tag recorded at sync time |
 | `synced_utc` | `VARCHAR NOT NULL` | ISO-8601 UTC timestamp of last upsert |
 
-### Table 3: `corporate_actions` (v0.31.5)
+### Table 3: `corporate_actions` (v0.32.0)
 
 Primary key: `PRIMARY KEY (market, symbol, effective_ts)`
 
@@ -87,7 +87,7 @@ Primary key: `PRIMARY KEY (market, symbol, effective_ts)`
 | `note` | `VARCHAR` | `''` | Audit note |
 | `detected_utc` | `VARCHAR` | `''` | ISO-8601 UTC detection timestamp |
 
-### Platform-First Official Provenance & Mixed-Source Purger (v0.31.5)
+### Platform-First Official Provenance & Mixed-Source Purger (v0.32.0)
 
 - **US Equities**: Official broker feeds (`Schwab` / `IBKR` / `Alpaca` / `Tradier`) are prioritized for both intraday and daily bars, with Yahoo Finance strictly as fallback. When official broker bars are written for a `(market, symbol, interval)` slice, the mixed-source purger automatically removes stale `yahoo_*` rows so adjusted/unadjusted feeds never mix.
 - **Crypto**: Primary exchange feeds (`Binance fapi` / `Bybit V5` / `OKX V5`) take priority over public mirrors; switching to official primary feeds automatically purges stale `binance_vision_rich` rows. `omni_scanner` automatically fails over from Binance HTTP `451` to OKX over a TLS-hardened path.
@@ -120,7 +120,7 @@ Primary key: `PRIMARY KEY (market, symbol, effective_ts)`
 
 ## 4. Point-in-Time (PIT) Guards, Historical Cutoff & Anti-Lookahead Boundaries
 
-### 4.1 Dynamic Universe PIT Retention, Overfitting Metrics & Portfolio Math (v0.31.5)
+### 4.1 Dynamic Universe PIT Retention, Overfitting Metrics & Portfolio Math (v0.32.0)
 
 In `quant_system/strategy/dynamic_universe.py`, `quant_system/research_os/overfit_metrics.py`, and `quant_system/research_os/cta_engine.py`:
 
@@ -133,7 +133,7 @@ In `quant_system/strategy/dynamic_universe.py`, `quant_system/research_os/overfi
 In `quant_system/data/pit_guard.py`:
 
 - Hard ceiling constant: `SAMPLE_END = date(2024, 12, 31)`.
-- **Uniform Date Normalization & Anti-Tamper Cache Invalidation (v0.31.5)**: `_normalize_date()` normalizes `datetime`, `pd.Timestamp`, `date`, and `.date()`-bearing objects uniformly before ceiling comparisons; `_file_identity()` keys the validation cache on `(mtime_ns, size, ino, streaming SHA-256)` for both single files and recursive globs so mid-run overwrites or forged mtimes immediately invalidate cached approvals.
+- **Uniform Date Normalization & Anti-Tamper Cache Invalidation (v0.32.0)**: `_normalize_date()` normalizes `datetime`, `pd.Timestamp`, `date`, and `.date()`-bearing objects uniformly before ceiling comparisons; `_file_identity()` keys the validation cache on `(mtime_ns, size, ino, streaming SHA-256)` for both single files and recursive globs so mid-run overwrites or forged mtimes immediately invalidate cached approvals.
 - **Fail-Closed Exception (`OutOfRange`)**: If any Parquet file (`ensure_parquet_max`, `ensure_glob_max`), CSV event table (`ensure_csv_dates`), price bundle (`ensure_price_dataset`), or SEC `companyfacts` JSON (`assert_payload_dates` checking both `end` and `filed`) contains a date strictly greater than `2024-12-31`, loaders **raise `OutOfRange` immediately**—they never silently drop post-ceiling rows and continue.
 - **Sealed Holdout Isolation**: `reject_holdout(path)` refuses any path inside `holdout/` by default so out-of-sample 2025+ data cannot be touched inadvertently during research iteration.
 - **Public vs. Private Historical Boundary**: Raw historical PIT US equities/options archives (`data_clean/pre2025/`) are excluded from the public repository due to third-party redistribution licenses; all 35 pre-registered hypotheses (`0/35` survived), 7,977 trial logs (`research/trials.csv`), and full field-level coverage audits ([`docs/research/DATA_LAYER_ACCEPTANCE.md`](research/DATA_LAYER_ACCEPTANCE.md)) are published openly.

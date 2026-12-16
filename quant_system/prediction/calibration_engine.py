@@ -503,6 +503,7 @@ def run_crypto_5m_walkforward_backtest(
 
         entered_th: set[float] = set()
         win_cal_records: list[tuple[float, float, float]] = []
+        cal_120s_sample: tuple[float, float, float] | None = None
 
         for k_pos, sec_rem in slice_specs:
             # 严格已闭合 K 线（seg[k_pos] 在 300 - sec_rem 秒时已完整收盘）
@@ -538,6 +539,8 @@ def run_crypto_5m_walkforward_backtest(
             s_mm = 0.90 * spot_now + 0.10 * prev_spot
             z_mm = math.log(max(1e-9, s_mm) / max(1e-9, open_px)) / max(1e-6, (sig_mm / math.sqrt(60.0)) * math.sqrt(float(sec_rem + 5)))
             p_mkt = max(0.03, min(0.97, round(_norm_cdf(z_mm), 4)))
+            if sec_rem == 120:
+                cal_120s_sample = (p_t_raw, p_mkt, outcome_up)
 
             p_t = apply_online_bayesian_calibration(p_t_raw, p_mkt, kappa=online_kappa)
 
@@ -623,9 +626,9 @@ def run_crypto_5m_walkforward_backtest(
         # 严格在本 5m 窗口全部结束后才把结果送入滚动校准历史（零未来）
         if win_cal_records:
             past_settled_cal.extend(win_cal_records)
-        else:
-            # 即使未建仓，也按收盘后 120s 切片记录客观概率样本供在线 kappa 学习
-            past_settled_cal.append((p_t_raw, p_mkt, outcome_up))
+        elif cal_120s_sample is not None:
+            # 即使未建仓，也按 120s 切片记录客观概率样本供在线 kappa 学习（避免被末尾 60s 切片覆盖）
+            past_settled_cal.append(cal_120s_sample)
 
     n_eval = max(1, len(t_briers))
     brier_t = round(sum(t_briers) / n_eval, 4)
@@ -713,11 +716,54 @@ def run_crypto_5m_walkforward_backtest(
             "return_pct": round((pnl_sum / init_cap) * 100.0, 2),
         }
 
-    dsr_report = compute_deflated_sharpe_ratio(
-        observed_sharpe=float(main_sim.get("trade_sharpe") or 0.0),
-        n_obs=max(10, int(main_sim.get("trades") or 0)),
-        n_trials=max(1, len(thresholds)),
-    )
+    main_tr_state = sim_trackers[round(edge_th, 1)]
+    main_pnls = list(main_tr_state["pnls"])
+    n_main_tr = len(main_pnls)
+    n_trials_cal = max(1, len(thresholds))
+    if n_main_tr >= 3:
+        # 严格与 _summarize_sim 中 trade_sharpe 的 sqrt(ann_factor) 缩放口径一致，彻底消除默认 252 还原错配
+        ann_factor = float(min(n_main_tr, 100))
+        mu_p = sum(main_pnls) / n_main_tr
+        var_p = sum((x - mu_p) ** 2 for x in main_pnls) / (n_main_tr - 1)
+        sd_p = math.sqrt(max(var_p, 1e-9))
+        sr_ann_exact = (mu_p / sd_p) * math.sqrt(ann_factor)
+        pnl_skew = 0.0
+        pnl_kurt = 3.0
+        if n_main_tr >= 8:
+            pop_var = sum((x - mu_p) ** 2 for x in main_pnls) / n_main_tr
+            if pop_var > 1e-18:
+                pop_sd = math.sqrt(pop_var)
+                sk_p = sum(((x - mu_p) / pop_sd) ** 3 for x in main_pnls) / n_main_tr
+                ku_p = sum(((x - mu_p) / pop_sd) ** 4 for x in main_pnls) / n_main_tr
+                if math.isfinite(sk_p):
+                    pnl_skew = sk_p
+                if math.isfinite(ku_p) and ku_p >= 1.0:
+                    pnl_kurt = ku_p
+        dsr_report = compute_deflated_sharpe_ratio(
+            observed_sharpe=sr_ann_exact,
+            n_obs=n_main_tr,
+            n_trials=n_trials_cal,
+            skewness=pnl_skew,
+            kurtosis=pnl_kurt,
+            periods_per_year=ann_factor,
+            is_annualized=True,
+        )
+    else:
+        dsr_report = {
+            "dsr_prob": 0.0,
+            "dsr_pct": 0.0,
+            "z_score": 0.0,
+            "observed_sharpe": 0.0,
+            "observed_per_obs_sharpe": 0.0,
+            "expected_max_null_sharpe": 0.0,
+            "periods_per_year": float(max(1, n_main_tr)),
+            "n_trials": n_trials_cal,
+            "trials_sharpe_std": 0.45,
+            "n_obs": n_main_tr,
+            "skewness": 0.0,
+            "kurtosis": 3.0,
+            "verdict": "UNRELIABLE_OVERFIT",
+        }
 
     ref_now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     report = {

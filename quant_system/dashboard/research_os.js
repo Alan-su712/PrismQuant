@@ -30,7 +30,7 @@
     formula: 'clip(ts_ret(close, 12) / (rv_14 + 0.0005), -4.0, 4.0)',
     forwardHorizon: 8,
     rollingWindow: 48,
-    csFactorId: 'residual_momentum',
+    csFactorId: 'csmom_vol_adj',
     csHorizon: 8,
     overview: null,
     warehouse: null,
@@ -96,6 +96,8 @@
     oi_funding_momentum: 'Open Interest + Funding Momentum (OI-FR)',
     residual_momentum: 'Market-Neutral Residual Momentum (Resid-Mom)',
     micro_entropy_pulse: 'Trade-Count Pulse × Entropy Compression (Micro-Pulse)',
+    funding_carry_slow: 'Slow Funding Carry & Crowding Reversal (Slow-Carry)',
+    oi_price_divergence_slow: 'Slow OI De-Leveraging & Price Divergence (Slow-OI-Div)',
   };
 
   function _csFactorLabel(id, cnFallback) {
@@ -105,6 +107,8 @@
       if (cn.includes('CSMOM') || cn.includes('截面动量')) en = _CS_FACTOR_EN.csmom_vol_adj;
       else if (cn.includes('TSMOM') || cn.includes('时序动量')) en = _CS_FACTOR_EN.tsmom_multi;
       else if (cn.includes('订单流') || cn.includes('OFI')) en = _CS_FACTOR_EN.orderflow_momentum;
+      else if (cn.includes('Slow-Carry') || cn.includes('慢周期资金费')) en = _CS_FACTOR_EN.funding_carry_slow;
+      else if (cn.includes('Slow-OI-Div') || cn.includes('杠杆背离')) en = _CS_FACTOR_EN.oi_price_divergence_slow;
       else if (cn.includes('持仓量') || cn.includes('资金费')) en = _CS_FACTOR_EN.oi_funding_momentum;
       else if (cn.includes('残差')) en = _CS_FACTOR_EN.residual_momentum;
       else if (cn.includes('熵') || cn.includes('脉冲')) en = _CS_FACTOR_EN.micro_entropy_pulse;
@@ -469,11 +473,13 @@
 
     pqSelectInit('pqRosCsFactor', [
       { value: 'csmom_vol_adj', label: _L('波动率调节截面动量 (CSMOM)', 'Vol-Adj Cross-Sectional Mom (CSMOM)') },
+      { value: 'funding_carry_slow', label: _L('慢周期资金费率拥挤/套息 (Slow-Carry · 加密)', 'Slow Funding Carry/Crowding (Crypto)') },
+      { value: 'oi_price_divergence_slow', label: _L('慢周期 OI 杠杆背离 (Slow-OI-Div · 加密)', 'Slow OI De-Leveraging Div (Crypto)') },
       { value: 'tsmom_multi', label: _L('多周期共振时序动量 (TSMOM)', 'Multi-Horizon Time-Series Mom (TSMOM)') },
-      { value: 'orderflow_momentum', label: _L('真实订单流驱动动量 (OFI-Mom)', 'Real Orderflow Momentum (OFI-Mom)') },
-      { value: 'oi_funding_momentum', label: _L('持仓量+资金费率动量 (OI-FR)', 'OI + Funding Momentum (OI-FR)') },
+      { value: 'orderflow_momentum', label: _L('真实订单流驱动动量 (OFI-Mom · 执行择时)', 'Real Orderflow Momentum (Exec Timing)') },
+      { value: 'oi_funding_momentum', label: _L('持仓量+资金费率动量 (OI-FR · 加密)', 'OI + Funding Momentum (Crypto)') },
       { value: 'residual_momentum', label: _L('剔除大盘Beta残差动量', 'Residual Momentum (Beta-Neutral)') },
-      { value: 'micro_entropy_pulse', label: _L('成交笔数脉冲×香农熵压缩', 'Trade Pulse × Entropy Compression') },
+      { value: 'micro_entropy_pulse', label: _L('成交笔数脉冲×香农熵压缩 (执行择时)', 'Trade Pulse × Entropy (Exec Timing)') },
     ], _ROS.csFactorId, (val) => {
       _ROS.csFactorId = val || 'csmom_vol_adj';
       rosRunCrossSectional();
@@ -501,9 +507,10 @@
     pqSelectInit('pqRosRollWin', [
       { value: '24', label: _L('滚动 24 期', 'Roll 24') },
       { value: '40', label: _L('滚动 40 期', 'Roll 40') },
+      { value: '48', label: _L('滚动 48 期', 'Roll 48') },
       { value: '60', label: _L('滚动 60 期', 'Roll 60') },
     ], String(_ROS.rollingWindow), (val) => {
-      _ROS.rollingWindow = Number(val) || 40;
+      _ROS.rollingWindow = Number(val) || 48;
     });
 
     pqSelectInit('pqRosCtaShort', [
@@ -756,6 +763,8 @@
     if (mktEl) mktEl.textContent = mktMap[_ROS.market] || _ROS.market;
     if (symEl) symEl.textContent = _ROS.symbol || '--';
     if (freqEl) freqEl.textContent = _L(`${_ROS.interval} · ${_ROS.limit} 根`, `${_ROS.interval} · ${_ROS.limit} bars`);
+    const featEl = document.querySelector('#rosSideUniverse [data-i18n="ros_side_v_features"]');
+    if (featEl) featEl.textContent = _L('17 维特征 · 8 截面因子', '17 Microstructure · 8 CS');
 
     const heroTitle = document.getElementById('rosHeroTitle');
     const heroSub = document.getElementById('rosHeroSub');
@@ -3276,20 +3285,29 @@
     }
 
     if (lbEl && Array.isArray(data.leaderboard)) {
-      let html = `<table class="ros-split-table"><thead><tr><th>${_L('因子名称', 'Factor')}</th><th>${_L('80% 样本内定向', 'IS Direction')}</th><th>${_L('80% IC', '80% IS IC')}</th><th>${_L('20% 盲测 IC', '20% OOS IC')}</th><th>${_L('盲测 ICIR', 'OOS ICIR')}</th><th>${_L('盲测 t值', 'OOS t-stat')}</th></tr></thead><tbody>`;
+      let html = `<table class="ros-split-table"><thead><tr><th>${_L('因子名称', 'Factor')}</th><th>${_L('角色 / 半衰期', 'Role / Half-Life')}</th><th>${_L('80% 样本内定向', 'IS Direction')}</th><th>${_L('80% IC', '80% IS IC')}</th><th>${_L('20% 盲测 IC', '20% OOS IC')}</th><th>${_L('盲测 ICIR', 'OOS ICIR')}</th><th>${_L('盲测 t值', 'OOS t-stat')}</th></tr></thead><tbody>`;
       data.leaderboard.forEach((r) => {
+        const isApp = r.applicable !== false;
         const act = r.id === data.factor_id ? ' active' : '';
         const isRev = r.direction === 'reversal' || Number(r.direction_sign) < 0;
-        const dirTag = isRev
-          ? `<span class="pill pill-warn">${_esc(_L('短线反转', 'Reversal'))}</span>`
-          : `<span class="pill pill-info">${_esc(_L('正向动量', 'Momentum'))}</span>`;
-        html += `<tr class="ros-lb-row${act}" onclick="rosSelectCsFactor('${_esc(r.id)}')">` +
+        const dirTag = !isApp
+          ? `<span class="pill pill-muted">${_esc(_L('仅加密衍生品', 'Crypto Only'))}</span>`
+          : (isRev
+            ? `<span class="pill pill-warn">${_esc(_L('短线反转', 'Reversal'))}</span>`
+            : `<span class="pill pill-info">${_esc(_L('正向动量', 'Momentum'))}</span>`);
+        const roleTag = r.recommended_role === 'execution_timing'
+          ? _L('执行择时', 'Exec')
+          : (r.horizon_tier === 'slow_structural' ? _L('慢结构主仓', 'Slow Core') : _L('主仓趋势', 'Alpha Core'));
+        const hlTxt = r.signal_half_life_bars != null ? `${_fmtNum(r.signal_half_life_bars, 1)}b` : '--';
+        const rowStyle = isApp ? '' : ' style="opacity:0.48;"';
+        html += `<tr class="ros-lb-row${act}"${rowStyle} onclick="rosSelectCsFactor('${_esc(r.id)}')">` +
           `<td style="text-align:left"><b>${_esc(_csFactorLabel(r.id, r.name_cn))}</b></td>` +
+          `<td><span style="font-size:11px;opacity:0.85;">${_esc(roleTag)} · ${_esc(hlTxt)}</span></td>` +
           `<td>${dirTag}</td>` +
-          `<td>${r.is_mean_ic >= 0 ? '+' : ''}${_fmtNum(r.is_mean_ic, 4)}</td>` +
-          `<td class="${r.oos_mean_ic >= 0 ? 'pos' : 'neg'}">${r.oos_mean_ic >= 0 ? '+' : ''}${_fmtNum(r.oos_mean_ic, 4)}</td>` +
-          `<td class="${r.oos_icir >= 0 ? 'pos' : 'neg'}">${_fmtNum(r.oos_icir, 3)}</td>` +
-          `<td>${_fmtNum(r.oos_t_stat, 2)}</td>` +
+          `<td>${isApp ? `${r.is_mean_ic >= 0 ? '+' : ''}${_fmtNum(r.is_mean_ic, 4)}` : '--'}</td>` +
+          `<td class="${isApp ? (r.oos_mean_ic >= 0 ? 'pos' : 'neg') : ''}">${isApp ? `${r.oos_mean_ic >= 0 ? '+' : ''}${_fmtNum(r.oos_mean_ic, 4)}` : '--'}</td>` +
+          `<td class="${isApp ? (r.oos_icir >= 0 ? 'pos' : 'neg') : ''}">${isApp ? _fmtNum(r.oos_icir, 3) : '--'}</td>` +
+          `<td>${isApp ? _fmtNum(r.oos_t_stat, 2) : '--'}</td>` +
           `</tr>`;
       });
       html += `</tbody></table>`;
@@ -4314,6 +4332,13 @@
         rolling_window: rollWin,
       });
       _ROS.factorData = data;
+      // 因子体检完成后自动将显著因子的真实经济方向同步至快速回测方向选择器，避免反向有效因子被按 +1 硬跑成巨亏
+      if (data && data.ok && typeof pqSelectSetValue === 'function') {
+        const ric = Number((data.metrics && data.metrics.rank_ic) || data.rank_ic || 0);
+        if (Math.abs(ric) >= 0.015) {
+          pqSelectSetValue('pqRosSimDir', ric < 0 ? '-1' : '1');
+        }
+      }
       _setStatusBanner(data.data_meta, data.ok ? '' : data.error);
       renderRosFactorLab(data);
     } catch (err) {
@@ -4516,17 +4541,17 @@
         start_date: _ROS.simStartDate || null,
         end_date: _ROS.simEndDate || null,
         formula: _ROS.formula,
-        entry_z: num('rosSimEntryZ', 0.85),
-        exit_z: num('rosSimExitZ', 0.15),
+        entry_z: num('rosSimEntryZ', 1.15),
+        exit_z: num('rosSimExitZ', 0.25),
         signal_direction: dir,
         allow_short: allowShort,
         taker_fee_bps: num('rosSimTakerBps', 5.0),
         maker_fee_bps: num('rosSimMakerBps', 2.0),
         base_spread_bps: num('rosSimSpreadBps', 2.0),
-        queue_fill_prob: num('rosSimQueueFill', 0.72),
+        queue_fill_prob: num('rosSimQueueFill', 0.80),
         funding_annual_bps: num('rosSimFundingBps', 900),
         high_vol_scale: num('rosSimHighVolScale', 0.35),
-        max_dd_halt_pct: num('rosSimMaxDdHalt', 12.0),
+        max_dd_halt_pct: num('rosSimMaxDdHalt', 20.0),
       });
       _ROS.simLastRttMs = Math.round(performance.now() - t0);
       _ROS.simData = data;
@@ -4624,7 +4649,7 @@
 
     const stages = (st.active_run && st.active_run.stages) || (st.latest_report && st.latest_report.stages) || [
       { id: 'warehouse', label_cn: '1. 富数据仓自检', label_en: '1. Warehouse Self-Check', status: 'pending', summary_cn: '自动巡检并补齐 L3 美股/加密富数据仓', summary_en: 'Inspect and replenish local L3 US/Crypto DuckDB warehouse' },
-      { id: 'cross_sectional', label_cn: '2. 截面动量赛马', label_en: '2. Cross-Sectional Race', status: 'pending', summary_cn: '6 因子 80/20 盲测自动选强', summary_en: 'Rank 6 CS factors across 80/20 OOS split' },
+      { id: 'cross_sectional', label_cn: '2. 截面动量赛马', label_en: '2. Cross-Sectional Race', status: 'pending', summary_cn: '8 截面因子 80/20 盲测自动选强', summary_en: 'Rank 8 CS factors across 80/20 OOS split' },
       { id: 'footprint', label_cn: '3. 高频 Footprint', label_en: '3. Tick Footprint', status: 'pending', summary_cn: '1m/逐笔价值区偏移与扫止损检测', summary_en: 'Value Area migration & stop-sweep absorption scan' },
       { id: 'factor_tree', label_cn: '4. 因子树与去重', label_en: '4. Factor Tree & Dedup', status: 'pending', summary_cn: 'Embargo 树评估 + 自动剔除高相关冗余因子', summary_en: 'Embargo tree evaluation + collinearity pruning' },
       { id: 'regime', label_cn: '5. HMM 四体制', label_en: '5. HMM 4-State Regime', status: 'pending', summary_cn: '自动识别牛/熊/震荡/高波与推荐降杠杆', summary_en: 'Cluster Trend Up/Down/Range/High-Vol & scale risk' },
@@ -5188,6 +5213,8 @@
         w_tsmom: rcp.w_tsmom != null ? rcp.w_tsmom : 0.35,
         w_orderflow: rcp.w_orderflow != null ? rcp.w_orderflow : 0.20,
         w_oi_fr: rcp.w_oi_fr != null ? rcp.w_oi_fr : 0.10,
+        w_carry: rcp.w_carry != null ? rcp.w_carry : 0.15,
+        corr_cluster_threshold: rcp.corr_cluster_threshold != null ? rcp.corr_cluster_threshold : 0.70,
         top_k: rcp.top_k != null ? rcp.top_k : 3,
         rebalance_bars: rcp.rebalance_bars != null ? rcp.rebalance_bars : 12,
         no_trade_band: rcp.no_trade_band != null ? rcp.no_trade_band : 0.04,
@@ -5234,16 +5261,16 @@
         return Number.isFinite(v) ? v : def;
       };
       const dir = Number(typeof pqSelectGetValue === 'function' ? pqSelectGetValue('pqRosSimDir') : '1') < 0 ? -1 : 1;
-      const simB = (_ROS.simData && _ROS.simData.stage_b_hifi_simulation) || {};
+      const simB = (_ROS.simData && _ROS.simData.stage_b_simulation && _ROS.simData.stage_b_simulation.metrics) || {};
       const payload = {
         formula,
         market: _ROS.market,
         symbol: _ROS.symbol,
         interval: _ROS.interval,
         signal_direction: dir,
-        entry_z: num('rosSimEntryZ', 0.85),
-        exit_z: num('rosSimExitZ', 0.15),
-        max_dd_halt_pct: num('rosSimMaxDdHalt', 12.0),
+        entry_z: num('rosSimEntryZ', 1.15),
+        exit_z: num('rosSimExitZ', 0.25),
+        max_dd_halt_pct: num('rosSimMaxDdHalt', 20.0),
         expected_oos_return_pct: Number(simB.total_return_pct || 0),
         expected_oos_sharpe: Number(simB.sharpe || 0),
         expected_slippage_bps: num('rosSimSpreadBps', 2.0) + 1.0,

@@ -119,9 +119,34 @@ def test_shadow_paper_bridge_deploy_step_and_reality_gap(tmp_path: Path) -> None
 def test_ai_dispatcher_self_evolution_and_shadow_http_endpoints(tmp_path: Path) -> None:
     base = tmp_path / "research_os"
     db_path = base / "market_warehouse.duckdb"
-    panel = generate_correlated_universe_benchmark(["SPY", "QQQ", "NVDA", "AAPL", "MSFT", "AMZN"], interval="15m", count=380)
+    # 构造带确定性正向趋势与清晰截面强弱分化的离线面板，使 IS 最优配方具备真实正 OOS Sharpe 以检验 Gen 1 晋级与 Gen 2 纪律
+    syms = ["SPY", "QQQ", "NVDA", "AAPL", "MSFT", "AMZN"]
+    panel = generate_correlated_universe_benchmark(syms, interval="15m", count=380)
+    drift_by_sym = {"NVDA": 0.0024, "MSFT": 0.0020, "QQQ": 0.0014, "SPY": 0.0008, "AMZN": 0.0002, "AAPL": -0.0004}
     for sym, bars in panel.items():
-        upsert_rich_bars("tradfi", sym, "15m", bars, db_path=db_path, source="yahoo_5m_bvc")
+        d_rate = drift_by_sym[sym]
+        mult = 1.0
+        enriched: list[dict] = []
+        for b in bars:
+            prev_mult = mult
+            mult *= 1.0 + d_rate
+            o = round(float(b["o"]) * prev_mult, 4)
+            c = round(float(b["c"]) * mult, 4)
+            h = round(max(float(b["h"]) * mult, o, c), 4)
+            lo = round(min(float(b["l"]) * mult, o, c), 4)
+            v = float(b["v"])
+            tb_ratio = 0.68 if d_rate >= 0.0014 else (0.54 if d_rate > 0.0 else 0.42)
+            enriched.append({
+                **b,
+                "o": o,
+                "h": h,
+                "l": lo,
+                "c": c,
+                "qv": round(v * c, 2),
+                "tbv": round(v * tb_ratio, 3),
+                "tbqv": round(v * c * tb_ratio, 2),
+            })
+        upsert_rich_bars("tradfi", sym, "15m", enriched, db_path=db_path, source="yahoo_5m_bvc")
 
     disp = ResearchCentralDispatcher(base_dir=base, warehouse_path=db_path)
     r1 = disp.run_cycle_sync(market="tradfi", interval="15m", force_sync=False, use_llm=False, trigger="evo_g1")

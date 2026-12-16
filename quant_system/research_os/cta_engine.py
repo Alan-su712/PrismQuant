@@ -27,7 +27,6 @@ from quant_system.research_os.cta_execution import (
 )
 from quant_system.research_os.hmm_regime import (
     _bars_per_year,
-    annual_trading_days,
     canonicalize_market,
     decompose_strategy_by_regime,
     fit_hmm_regimes,
@@ -79,22 +78,37 @@ def _segment_metrics(
     )
     nz = r[np.abs(r) > 1e-10]
     win = float(np.mean(nz > 0) * 100.0) if nz.size else 0.0
+    sd_r = float(np.std(r))
+    if n >= 4 and sd_r > 1e-12:
+        z_r = (r - float(np.mean(r))) / sd_r
+        skew_r = float(np.clip(np.mean(z_r ** 3), -10.0, 10.0))
+        kurt_r = float(np.clip(np.mean(z_r ** 4), 1.0, 50.0))
+    else:
+        skew_r = 0.0
+        kurt_r = 3.0
+    canon_mkt = canonicalize_market(market)
+    bpy_m = _bars_per_year(interval, market=canon_mkt)
     return {
         "total_return_pct": round(tot, 2),
         "sharpe": round(sharpe, 2),
         "raw_bar_sharpe": round(raw_bar_sr, 2),
         "sample_days": sample_days,
+        "n_obs": int(n),
+        "skewness": round(skew_r, 3),
+        "kurtosis": round(kurt_r, 3),
         "short_window_warning": short_warn,
         "max_drawdown_pct": round(mdd, 2),
         "win_rate_pct": round(win, 1),
         "turnover": round(float(np.sum(turnover_arr)), 2),
-        # 日频校准夏普的独立观测数≈样本天数；同步透传规范化市场口径与年化天数（P1-5）。
+        # 传入真实 bar 观测数 n_obs、真实偏度/峰度与对应 bar 级年化频率 bpy（量纲自洽，不再拿 sample_days 冒充 n_obs）
         "dsr_prob": _deflated_sharpe_ratio(
             sharpe,
-            max(1, int(round(sample_days))),
+            int(n),
             n_trials=n_trials,
-            market=canonicalize_market(market),
-            periods_per_year=annual_trading_days(market),
+            skewness=skew_r,
+            kurtosis=kurt_r,
+            market=canon_mkt,
+            periods_per_year=bpy_m,
         ),
     }
 
@@ -660,8 +674,9 @@ def _run_subset_cta_eval(
     fund_per_bar: float,
     timestamps: np.ndarray | Sequence[int] | None = None,
     max_gross_leverage: float = 1.0,
+    active_mask: np.ndarray | None = None,
 ) -> dict[str, Any]:
-    """在给定资产子集（如 BTC 单跑 vs 非 BTC 多资产）上运行同一套纯数学 CTA 规则用于公平对照。"""
+    """在给定资产子集（如 BTC 单跑 vs 非 BTC 多资产）上运行同一套纯数学 CTA 规则用于公平对照（严格遵守 listed/active 掩码）。"""
     T = bar_ret.shape[0]
     idx = list(sub_indices)
     if not idx:
@@ -681,23 +696,37 @@ def _run_subset_cta_eval(
             sc = composite[t - 2, idx]
             ofi_now = ofi_mat[t - 2, idx]
             reg = regimes[t - 2]
-            # 微观结构 CTA 择时确认：要求信号强度过门槛且订单流未剧烈反向
-            thr = 0.35 if reg == "range" else 0.22
-            raw_a = np.where((sc > thr) & (ofi_now > -0.15), sc, np.where((sc < -thr) & (ofi_now < 0.15) & allow_short, sc, 0.0))
-            ret_win = bar_ret[max(0, t - 60) : t - 1, idx]
-            tgt = _solve_math_risk_bridge_weights(
-                raw_a,
-                cur_w,
-                ret_win,
-                allow_short=allow_short,
-                max_single_weight=1.0 if m == 1 else 0.40,
+            sub_act = (
+                np.asarray(active_mask[t - 2, idx], dtype=bool)
+                if active_mask is not None
+                else np.ones(m, dtype=bool)
             )
-            cov_lw = _estimate_lw_cov(ret_win, m, shrinkage=0.35)
-            port_var = float(tgt @ cov_lw @ tgt)
-            port_rv = math.sqrt(max(port_var, 1e-10) * bpy)
-            vol_sc = min(float(max_gross_leverage), max(0.30, 0.25 / max(port_rv, 0.06)))
-            reg_sc = float(high_vol_scale) if reg == "high_vol" else (0.72 if reg == "range" else 1.0)
-            tgt *= vol_sc * reg_sc
+            act_local = np.where(sub_act)[0]
+            tgt = np.zeros(m, dtype=np.float64)
+            if act_local.size > 0:
+                # 微观结构 CTA 择时确认：要求信号强度过门槛且订单流未剧烈反向（仅在已上市活跃子空间计算）
+                thr = 0.35 if reg == "range" else 0.22
+                sc_a = sc[act_local]
+                ofi_a = ofi_now[act_local]
+                raw_a = np.where(
+                    (sc_a > thr) & (ofi_a > -0.15),
+                    sc_a,
+                    np.where((sc_a < -thr) & (ofi_a < 0.15) & allow_short, sc_a, 0.0),
+                )
+                ret_win_a = bar_ret[max(0, t - 60) : t - 1, [idx[k] for k in act_local]]
+                tgt_a = _solve_math_risk_bridge_weights(
+                    raw_a,
+                    cur_w[act_local],
+                    ret_win_a,
+                    allow_short=allow_short,
+                    max_single_weight=1.0 if act_local.size == 1 else 0.40,
+                )
+                cov_lw = _estimate_lw_cov(ret_win_a, act_local.size, shrinkage=0.35)
+                port_var = float(tgt_a @ cov_lw @ tgt_a)
+                port_rv = math.sqrt(max(port_var, 1e-10) * bpy)
+                vol_sc = min(float(max_gross_leverage), max(0.30, 0.25 / max(port_rv, 0.06)))
+                reg_sc = float(high_vol_scale) if reg == "high_vol" else (0.72 if reg == "range" else 1.0)
+                tgt[act_local] = tgt_a * (vol_sc * reg_sc)
             th = float(np.sum(np.abs(tgt - cur_w)))
             cur_w = tgt
         cost = hold_c + th * (fee_rate + slip_rate)
@@ -886,25 +915,43 @@ def run_pure_math_cta_pipeline(
                 sym_bars = panel["aligned_bars"].get(sym) or []
                 if len(sym_bars) != T:
                     continue
+                # 严格过滤未上市 _unlisted (c=0.0) 占位行，避免 extract_microstructure_features 制造首根上市 log(price/1.0) 尖峰，
+                # 且不在未上市前计入 cumsum 标准化分母
+                listed_idx = [
+                    i_t
+                    for i_t, b in enumerate(sym_bars)
+                    if bool(listed_mask[i_t, j])
+                    and not bool(b.get("_unlisted"))
+                    and float(b.get("c") or 0.0) > 0.0
+                ]
+                if len(listed_idx) < 2:
+                    continue
+                listed_bars = [sym_bars[i_t] for i_t in listed_idx]
                 try:
-                    sym_fields = extract_microstructure_features(sym_bars)["fields"]
+                    sym_fields = extract_microstructure_features(listed_bars)["fields"]
                 except Exception:
                     continue
+                idx_arr_j = np.asarray(listed_idx, dtype=np.int64)
                 acc_j = np.zeros(T, dtype=np.float64)
                 for ef in valid_elites:
                     try:
                         raw_ef = compile_and_eval_factor(str(ef["formula"]), sym_fields)
                         sign_ef = 1.0 if float(ef.get("sign", 1.0)) >= 0.0 else -1.0
                         w_ef = float(ef.get("weight", 0.0)) / w_e_sum
-                        # 严格因果滚动均值/标准差标准化（仅使用 [:t+1] 历史）
-                        arr_c = np.nan_to_num(raw_ef, nan=0.0)
-                        csum = np.cumsum(arr_c)
-                        csum2 = np.cumsum(arr_c * arr_c)
-                        idx_arr = np.arange(1, T + 1, dtype=np.float64)
-                        rmean = csum / idx_arr
-                        rvar = np.maximum(csum2 / idx_arr - rmean * rmean, 1e-8)
-                        z_ef = np.clip((arr_c - rmean) / np.sqrt(rvar), -3.0, 3.0)
-                        acc_j += sign_ef * w_ef * z_ef
+                        # 严格因果滚动均值/标准差标准化（仅在已上市有效观测点 [:k+1] 累加，绝不计入未上市占位行）
+                        fin_ef = np.isfinite(raw_ef)
+                        safe_ef = np.where(fin_ef, raw_ef, 0.0)
+                        cnt_ef = np.cumsum(fin_ef.astype(np.float64))
+                        csum = np.cumsum(safe_ef)
+                        csum2 = np.cumsum(safe_ef * safe_ef)
+                        rmean = np.divide(csum, np.maximum(cnt_ef, 1.0))
+                        rvar = np.maximum(np.divide(csum2, np.maximum(cnt_ef, 1.0)) - rmean * rmean, 1e-8)
+                        z_sub = np.where(
+                            fin_ef & (cnt_ef >= 2.0),
+                            np.clip((safe_ef - rmean) / np.sqrt(rvar), -3.0, 3.0),
+                            0.0,
+                        )
+                        acc_j[idx_arr_j] += sign_ef * w_ef * z_sub
                         eid = str(ef.get("id") or ef["formula"][:24])
                         if eid not in elite_injected_ids:
                             elite_injected_ids.append(eid)
@@ -914,15 +961,18 @@ def run_pure_math_cta_pipeline(
             if elite_injected_ids:
                 composite = (1.0 - eff_elite_blend) * composite + eff_elite_blend * elite_mat
 
-    # 可选：时空成交量近期度真趋势门控（对应 sig_0522 泛化；资金重心退潮时自动减速，加速启动时放行）
+    # 可选：时空成交量近期度真趋势门控（对应 sig_0522 泛化；仅在已上市区间计算避免未上市零成交污染）
     if recency_gate:
         from quant_system.research_os.factor_lab import _op_ts_recency
 
         vol_mat = np.nan_to_num(panel["tensors"].get("volume", np.ones((T, N))), nan=0.0)
         gate_mat = np.ones((T, N), dtype=np.float64)
         for j in range(N):
-            rec8 = np.nan_to_num(_op_ts_recency(vol_mat[:, j], 8), nan=3.5)
-            gate_mat[:, j] = np.clip(0.55 + 0.16 * rec8, 0.55, 1.20)
+            l_idx = np.where(listed_mask[:, j])[0]
+            if l_idx.size == 0:
+                continue
+            rec8 = np.nan_to_num(_op_ts_recency(vol_mat[l_idx, j], 8), nan=3.5)
+            gate_mat[l_idx, j] = np.clip(0.55 + 0.16 * rec8, 0.55, 1.20)
         composite = composite * gate_mat
 
     composite = np.where(listed_mask, composite, 0.0)
@@ -1102,6 +1152,7 @@ def run_pure_math_cta_pipeline(
         prev_w_hifi = cur_w_hifi.copy()
         hifi_bar_ret_vec = bar_ret[t].copy()
         stop_turnover = 0.0
+        stopped_out_this_bar = np.zeros(N, dtype=bool)
         if enable_alphax_tactical:
             for j in range(N):
                 wj = prev_w_hifi[j]
@@ -1113,15 +1164,15 @@ def run_pure_math_cta_pipeline(
                 dir_sign = 1.0 if wj > 0.0 else -1.0
                 atr_stop = max(0.012, min(0.065, float(rv[t - 1, j]) * 2.4))
                 signed_r = dir_sign * float(hifi_bar_ret_vec[j])
-                # 单根剧烈逆行击穿 ATR 硬止损：本根 bar 必须真实吃满至 -atr_stop 的止损亏，并平仓离场
+                # 单根剧烈逆行击穿 ATR 硬止损：按真实跳空/穿损收盘价计入全额真实损失（不再免费封顶在 -atr_stop），
+                # 平仓离场并标记 stopped_out_this_bar 禁止当根 bar 按滞后信号同柱重开原仓
                 if entry_pnl_acc[j] + signed_r <= -atr_stop:
-                    capped = max(signed_r, -atr_stop - entry_pnl_acc[j])
-                    hifi_bar_ret_vec[j] = dir_sign * capped
                     stop_turnover += abs(wj)
                     cur_w_hifi[j] = 0.0
                     entry_pnl_acc[j] = 0.0
                     peak_pnl_acc[j] = 0.0
                     pyramided_flags[j] = False
+                    stopped_out_this_bar[j] = True
                     ax_stops_triggered += 1
                     continue
                 entry_pnl_acc[j] += signed_r
@@ -1141,13 +1192,14 @@ def run_pure_math_cta_pipeline(
                         stop_turnover += add_w * 0.45  # Maker 限价加仓折算摩擦
                         pyramided_flags[j] = True
                         pyramiding_adds += 1
-                # 盈利达到 1.65R 后回撤超过 0.9R 触发移动止盈离场（本根按实际 bar_ret 结算，下根清仓）
+                # 盈利达到 1.65R 后回撤超过 0.9R 触发移动止盈离场（本根按实际 bar_ret 结算，清仓且同柱禁止重开）
                 if peak_pnl_acc[j] >= atr_stop * 1.65 and entry_pnl_acc[j] <= peak_pnl_acc[j] - atr_stop * 0.9:
                     stop_turnover += abs(cur_w_hifi[j])
                     cur_w_hifi[j] = 0.0
                     entry_pnl_acc[j] = 0.0
                     peak_pnl_acc[j] = 0.0
                     pyramided_flags[j] = False
+                    stopped_out_this_bar[j] = True
                     ax_stops_triggered += 1
         g_hifi = float(np.sum(prev_w_hifi * hifi_bar_ret_vec))
         if canon_mkt == "crypto" and fr_on_prev:
@@ -1192,8 +1244,8 @@ def run_pure_math_cta_pipeline(
                 prev_vec = cur_w_hifi if is_hifi else cur_w_bridge
                 deriv_on_sig = bool(deriv_active_causal[sig_t])
 
-                # L1 截面选强弱候选池（严格遵守时点 PIT + listed_mask 活跃合约掩码）
-                active_row = eff_active_mask[sig_t]
+                # L1 截面选强弱候选池（严格遵守时点 PIT + listed_mask 活跃合约掩码；Hi-Fi 触发止损当根 bar 禁止同柱重开原仓）
+                active_row = (eff_active_mask[sig_t] & (~stopped_out_this_bar)) if is_hifi else eff_active_mask[sig_t]
                 active_indices = [j for j in range(N) if bool(active_row[j])]
                 k_slots_l = (
                     max(1, min((len(active_indices) // 2) if allow_short else len(active_indices), int(top_k)))
@@ -1460,29 +1512,311 @@ def run_pure_math_cta_pipeline(
     m_hifi_is = _segment_metrics(ret_hifi[26:oos_split], turn_hifi[26:oos_split], interval, n_trials=eff_trials_dsr, market=canon_mkt, timestamps=ts_is)
     m_hifi_oos = _segment_metrics(ret_hifi[oos_split:], turn_hifi[oos_split:], interval, n_trials=eff_trials_dsr, market=canon_mkt, timestamps=ts_oos)
 
-    # 4 折滚动前进验证（Walk-Forward 多折盲测切片，避免只看最后单一 20% 切分的运气波动）
+    # 4 折滚动前进验证（Walk-Forward 多折独立盲测：仅用纯 OOS 区间，每折独立重置高水位/回撤/熔断状态，不足样本绝不拿全样本冒充）
+    def _simulate_hifi_fold(fold_start: int, fold_end: int) -> tuple[np.ndarray, np.ndarray]:
+        f_len = max(0, int(fold_end) - int(fold_start))
+        f_rets = np.zeros(f_len, dtype=np.float64)
+        f_turns = np.zeros(f_len, dtype=np.float64)
+        if f_len == 0:
+            return f_rets, f_turns
+        f_w = np.zeros(N, dtype=np.float64)
+        f_eq = 1.0
+        f_peak = 1.0
+        f_halted = False
+        f_halt_cd = 0
+        f_in_rec = False
+        f_reentry_peak = 1.0
+        f_reentry_cnt = 0
+        f_entry_pnl = np.zeros(N, dtype=np.float64)
+        f_peak_pnl = np.zeros(N, dtype=np.float64)
+        f_pyr = np.zeros(N, dtype=bool)
+        for fi_off, t_f in enumerate(range(fold_start, fold_end)):
+            if t_f < 26:
+                continue
+            if f_halted and f_halt_cd > 0:
+                f_halt_cd -= 1
+            fr_on_f = bool(fr_active_causal[t_f - 1])
+            fr_iv_f = fr_iv_mat[t_f - 1]
+            prev_w_f = f_w.copy()
+            f_bar_ret = bar_ret[t_f].copy()
+            f_stop_turn = 0.0
+            f_stopped = np.zeros(N, dtype=bool)
+            if enable_alphax_tactical:
+                for j in range(N):
+                    wj = prev_w_f[j]
+                    if abs(wj) < 1e-6:
+                        f_entry_pnl[j] = 0.0
+                        f_peak_pnl[j] = 0.0
+                        f_pyr[j] = False
+                        continue
+                    dir_sign = 1.0 if wj > 0.0 else -1.0
+                    atr_stop = max(0.012, min(0.065, float(rv[t_f - 1, j]) * 2.4))
+                    signed_r = dir_sign * float(f_bar_ret[j])
+                    if f_entry_pnl[j] + signed_r <= -atr_stop:
+                        f_stop_turn += abs(wj)
+                        f_w[j] = 0.0
+                        f_entry_pnl[j] = 0.0
+                        f_peak_pnl[j] = 0.0
+                        f_pyr[j] = False
+                        f_stopped[j] = True
+                        continue
+                    f_entry_pnl[j] += signed_r
+                    if f_entry_pnl[j] > f_peak_pnl[j]:
+                        f_peak_pnl[j] = f_entry_pnl[j]
+                    if (
+                        enable_pyramiding
+                        and (not f_pyr[j])
+                        and f_entry_pnl[j] >= atr_stop * 1.80
+                        and float(ax_mult[t_f - 1, j]) >= 1.0
+                    ):
+                        add_w = abs(wj) * 0.25
+                        cur_gross = float(np.sum(np.abs(f_w)))
+                        if cur_gross + add_w <= eff_max_lev and abs(wj) + add_w <= 0.55:
+                            f_w[j] = wj + dir_sign * add_w
+                            f_stop_turn += add_w * 0.45
+                            f_pyr[j] = True
+                    if f_peak_pnl[j] >= atr_stop * 1.65 and f_entry_pnl[j] <= f_peak_pnl[j] - atr_stop * 0.9:
+                        f_stop_turn += abs(f_w[j])
+                        f_w[j] = 0.0
+                        f_entry_pnl[j] = 0.0
+                        f_peak_pnl[j] = 0.0
+                        f_pyr[j] = False
+                        f_stopped[j] = True
+            g_f = float(np.sum(prev_w_f * f_bar_ret))
+            if canon_mkt == "crypto" and fr_on_f:
+                hold_f = float(np.sum(prev_w_f * (fr_bps_mat[t_f - 1] * 1e-4) * (float(bar_sec) / fr_iv_f)))
+            else:
+                hold_f = (
+                    float(np.sum(np.abs(prev_w_f))) * fund_per_bar
+                    if canon_mkt == "crypto"
+                    else float(np.sum(np.maximum(0.0, -prev_w_f))) * fund_per_bar
+                )
+            t_f_turn = f_stop_turn
+            f_rebal_turn = 0.0
+            f_pin_hit = False
+            f_maker_disc = 1.0
+            if fi_off == 0 or (t_f - 26) % rebal_step == 0:
+                sig_t = t_f - 2
+                sc_l = composite[sig_t]
+                ofi_l = ofi_mat[sig_t]
+                reg_l = regimes[sig_t]
+                deriv_on_sig = bool(deriv_active_causal[sig_t])
+                active_row = eff_active_mask[sig_t] & (~f_stopped)
+                active_indices = [j for j in range(N) if bool(active_row[j])]
+                k_slots_l = (
+                    max(1, min((len(active_indices) // 2) if allow_short else len(active_indices), int(top_k)))
+                    if active_indices
+                    else 1
+                )
+                ord_l = sorted(active_indices, key=lambda idx: float(sc_l[idx]))
+                cand_long = set(ord_l[-max(k_slots_l + 1, 2):]) if ord_l else set()
+                cand_short = set(ord_l[:max(k_slots_l + 1, 2)]) if (allow_short and ord_l) else set()
+                thr = 0.35 if reg_l == "range" else 0.20
+                alpha_eff = np.zeros(N, dtype=np.float64)
+                fr_l = fr_bps_mat[sig_t]
+                oi_l = oi_z_mat[sig_t]
+                for j in active_indices:
+                    if j in cand_long and sc_l[j] > thr and ofi_l[j] > -0.18:
+                        if fo_filter_mode == "breakout_moderate_oi_cool_fr" and deriv_on_sig:
+                            if fr_l[j] >= 4.0 or oi_l[j] < -0.25 or oi_l[j] > 2.5:
+                                continue
+                        raw_a = sc_l[j] * (1.0 + 0.25 * max(0.0, ofi_l[j]))
+                        if use_mtf:
+                            if mtf_dir[sig_t, j] < 0:
+                                raw_a *= 0.75
+                            else:
+                                raw_a *= 1.0 + 0.18 * max(0.0, float(mtf_score[sig_t, j]))
+                        if deriv_on_sig:
+                            if fr_l[j] >= 5.0:
+                                raw_a *= 0.55
+                            elif fr_l[j] <= -2.0:
+                                raw_a *= 1.12
+                            if oi_l[j] > 0.6:
+                                raw_a *= 1.10
+                            elif oi_l[j] < -1.0:
+                                raw_a *= 0.85
+                        alpha_eff[j] = raw_a
+                    elif j in cand_short and sc_l[j] < -thr and ofi_l[j] < 0.18:
+                        if fo_filter_mode == "breakout_moderate_oi_cool_fr" and deriv_on_sig:
+                            if fr_l[j] <= -4.0 or oi_l[j] < -0.25 or oi_l[j] > 2.5:
+                                continue
+                        raw_a = sc_l[j] * (1.0 + 0.25 * max(0.0, -ofi_l[j]))
+                        if use_mtf:
+                            if mtf_dir[sig_t, j] > 0:
+                                raw_a *= 0.75
+                            else:
+                                raw_a *= 1.0 + 0.18 * max(0.0, float(-mtf_score[sig_t, j]))
+                        if deriv_on_sig:
+                            if fr_l[j] <= -5.0:
+                                raw_a *= 0.55
+                            elif fr_l[j] >= 2.0:
+                                raw_a *= 1.12
+                            if oi_l[j] > 0.6:
+                                raw_a *= 1.10
+                            elif oi_l[j] < -1.0:
+                                raw_a *= 0.85
+                        alpha_eff[j] = raw_a
+                carry_l = np.where(active_row, carry_mat[sig_t], 0.0)
+                if not allow_short:
+                    carry_l = np.maximum(0.0, carry_l)
+                if eff_w_carry > 0.0:
+                    c_blend = min(0.40, max(0.0, eff_w_carry * (1.25 if reg_l == "range" else (0.70 if reg_l == "high_vol" else 0.90))))
+                    alpha_eff = (1.0 - c_blend) * alpha_eff + c_blend * carry_l
+                ret_win_full = bar_ret[max(0, t_f - 60) : sig_t + 1]
+                tgt_q = np.zeros(N, dtype=np.float64)
+                c_diag_f: dict[str, Any] = {"mean_abs_corr": 0.0}
+                if active_indices:
+                    act_arr = np.array(active_indices, dtype=np.int64)
+                    ret_win_act = ret_win_full[:, act_arr]
+                    tgt_act, c_diag_f = _solve_math_risk_bridge_weights(
+                        alpha_eff[act_arr],
+                        f_w[act_arr],
+                        ret_win_act,
+                        allow_short=allow_short,
+                        risk_aversion=4.5,
+                        turnover_penalty=0.90,
+                        shrinkage=0.35,
+                        max_single_weight=0.35,
+                        corr_cluster_threshold=eff_cluster_thr,
+                        enable_cluster_decrowd=True,
+                        return_diagnostics=True,
+                        gp_alpha=cta_gp_alpha,
+                        gp_aim_discount=cta_gp_aim_disc,
+                    )
+                    tgt_q[act_arr] = tgt_act
+                if enable_alphax_tactical:
+                    tac_w = tgt_q * ax_mult[sig_t]
+                    g_orig = float(np.sum(np.abs(tgt_q)))
+                    g_new = float(np.sum(np.abs(tac_w)))
+                    if g_orig > 1e-6 and g_new > 1e-6:
+                        tgt_q = tac_w * (g_orig / g_new)
+                if active_indices:
+                    act_arr = np.array(active_indices, dtype=np.int64)
+                    ret_win_act = ret_win_full[:, act_arr]
+                    tgt_act_v = tgt_q[act_arr]
+                    cov_lw = _estimate_lw_cov(ret_win_act, act_arr.size, shrinkage=0.35)
+                    port_var = float(tgt_act_v @ cov_lw @ tgt_act_v)
+                    g_unit = float(np.sum(np.abs(tgt_act_v)))
+                    port_ret_win = ret_win_act @ (tgt_act_v / g_unit) if g_unit > 1e-9 else np.zeros(ret_win_act.shape[0], dtype=np.float64)
+                else:
+                    port_var = 0.0
+                    port_ret_win = np.zeros(ret_win_full.shape[0], dtype=np.float64)
+                port_rv = math.sqrt(max(port_var, 1e-10) * bpy)
+                vol_sc = min(eff_max_lev, max(0.30, float(target_vol_ann) / max(port_rv, 0.06)))
+                s_vol = float(np.std(port_ret_win[-12:])) if port_ret_win.size >= 12 else float(np.std(port_ret_win))
+                b_vol = max(1e-8, float(np.std(port_ret_win)))
+                tail_res = compute_extreme_vol_deleverage_scale(
+                    port_rv,
+                    float(target_vol_ann),
+                    short_long_vol_ratio=(s_vol / b_vol) if port_ret_win.size >= 12 else 1.0,
+                    mean_abs_corr=float(c_diag_f.get("mean_abs_corr", 0.0)),
+                )
+                reg_sc = float(high_vol_scale) if reg_l == "high_vol" else (0.70 if reg_l == "range" else 1.0)
+                dd_now_sc = (1.0 - f_eq / max(f_peak, 1e-12)) * 100.0
+                dd_sc = max(0.35, 1.0 - max(0.0, dd_now_sc - 6.0) / 14.0)
+                tgt_q *= vol_sc * reg_sc * dd_sc * float(tail_res["tail_scale"])
+                tgt_q = np.where(active_row, tgt_q, 0.0)
+                if band_thr > 0.0:
+                    for j in range(N):
+                        if not bool(active_row[j]):
+                            continue
+                        if abs(tgt_q[j] - f_w[j]) < band_thr:
+                            tgt_q[j] = f_w[j]
+                dd_now = (1.0 - f_eq / max(f_peak, 1e-12)) * 100.0
+                if f_halted:
+                    if f_halt_cd <= 0:
+                        f_halted = False
+                        f_in_rec = True
+                        f_reentry_peak = f_eq
+                        f_reentry_cnt += 1
+                elif f_in_rec:
+                    if f_eq > f_reentry_peak:
+                        f_reentry_peak = f_eq
+                    if dd_now < float(max_dd_halt_pct) * 0.55:
+                        f_in_rec = False
+                    else:
+                        reentry_dd = (1.0 - f_eq / max(f_reentry_peak, 1e-12)) * 100.0
+                        if reentry_dd >= float(max_dd_halt_pct) * 0.50:
+                            f_halted = True
+                            f_halt_cd = halt_cooldown_base * min(4, 1 << min(2, f_reentry_cnt))
+                elif dd_now >= float(max_dd_halt_pct):
+                    f_halted = True
+                    f_halt_cd = halt_cooldown_base
+                if f_halted:
+                    tgt_q[:] = 0.0
+                elif f_in_rec:
+                    tgt_q *= 0.50
+                dw = np.abs(tgt_q - f_w)
+                f_rebal_turn = float(np.sum(dw))
+                if f_rebal_turn > 1e-9:
+                    timing_check = evaluate_execution_timing_window(
+                        int(ts[t_f]), market=canon_mkt, is_protective_exit=False
+                    )
+                    if not timing_check.get("allow_immediate", True):
+                        f_pin_hit = True
+                if enable_alphax_tactical and f_rebal_turn > 1e-9:
+                    maker_share = float(np.sum(dw[ax_maker[sig_t]])) / f_rebal_turn
+                    f_maker_disc = 1.0 - 0.55 * maker_share
+                for j in range(N):
+                    if np.sign(tgt_q[j]) != np.sign(f_w[j]):
+                        f_entry_pnl[j] = 0.0
+                        f_peak_pnl[j] = 0.0
+                        f_pyr[j] = False
+                t_f_turn += f_rebal_turn
+                f_w = tgt_q
+            rv_listed_f = rv[t_f - 1][listed_mask[t_f - 1]]
+            avg_rv_bps_f = float(np.mean(rv_listed_f)) * 1e4 if rv_listed_f.size > 0 else 30.0
+            slip_unit_f = slip_rate + max(0.0, avg_rv_bps_f - 25.0) * 0.08 * 1e-4
+            if maker_execution_mode and f_rebal_turn > 1e-9:
+                if fee_rate <= 8e-4:
+                    eff_rebal_fee_f = min(fee_rate, 0.25 * fee_rate + 0.75 * maker_rate)
+                else:
+                    eff_rebal_fee_f = min(fee_rate, maker_rate * (fee_rate / 5e-4) * 0.40 + 0.45 * fee_rate)
+                fee_f = f_rebal_turn * (eff_rebal_fee_f * f_maker_disc) + f_stop_turn * fee_rate
+                pin_pen_f = 1.12 if f_pin_hit else 1.0
+                slip_f = f_rebal_turn * (slip_unit_f * 0.88 * pin_pen_f) + f_stop_turn * slip_unit_f
+            else:
+                fee_f = t_f_turn * (fee_rate * f_maker_disc)
+                slip_f = t_f_turn * slip_unit_f
+            f_rets[fi_off] = g_f - hold_f - fee_f - slip_f
+            f_turns[fi_off] = t_f_turn
+            f_eq *= max(0.05, 1.0 + f_rets[fi_off])
+            if f_eq > f_peak:
+                f_peak = f_eq
+        return f_rets, f_turns
+
     wf_folds: list[dict[str, Any]] = []
     n_wf = 4
-    # Walk-Forward 必须只用样本外切片：OOS 段不足 4 窗×16 根时退回全样本滚动回放并显式标注。
+    # Walk-Forward 严格只用样本外切片：OOS 段不足 4 窗×16 根时绝不用含 IS 全样本冒充
     oos_wf_bars = int(T - oos_split)
     oos_region_sufficient = bool(oos_wf_bars >= n_wf * 16)
-    wf_start = int(oos_split) if oos_region_sufficient else max(40, int(T * 0.35))
-    wf_span = max(1, (T - wf_start) // n_wf)
-    for fi in range(n_wf):
-        s0 = wf_start + fi * wf_span
-        s1 = T if fi == n_wf - 1 else min(T, s0 + wf_span)
-        if s1 - s0 < 16:
-            continue
-        fm = _segment_metrics(ret_hifi[s0:s1], turn_hifi[s0:s1], interval, market=canon_mkt, timestamps=ts[s0:s1])
-        wf_folds.append({
-            "fold": fi + 1,
-            "bars": int(s1 - s0),
-            "sample_days": fm["sample_days"],
-            "return_pct": fm["total_return_pct"],
-            "sharpe": fm["sharpe"],
-            "max_drawdown_pct": fm["max_drawdown_pct"],
-            "turnover": fm["turnover"],
-        })
+    if oos_region_sufficient:
+        wf_start = int(oos_split)
+        wf_span = max(1, (T - wf_start) // n_wf)
+        for fi in range(n_wf):
+            s0 = wf_start + fi * wf_span
+            s1 = T if fi == n_wf - 1 else min(T, s0 + wf_span)
+            if s1 - s0 < 16:
+                continue
+            fold_rets, fold_turns = _simulate_hifi_fold(s0, s1)
+            fm = _segment_metrics(
+                fold_rets,
+                fold_turns,
+                interval,
+                n_trials=eff_trials_dsr,
+                market=canon_mkt,
+                timestamps=ts[s0:s1],
+            )
+            wf_folds.append({
+                "fold": fi + 1,
+                "bars": int(s1 - s0),
+                "sample_days": fm["sample_days"],
+                "return_pct": fm["total_return_pct"],
+                "sharpe": fm["sharpe"],
+                "max_drawdown_pct": fm["max_drawdown_pct"],
+                "turnover": fm["turnover"],
+                "dsr_prob": fm["dsr_prob"],
+            })
     wf_pos = sum(1 for f in wf_folds if f["sharpe"] > 0)
     walk_forward = {
         "folds": wf_folds,
@@ -1491,17 +1825,18 @@ def run_pure_math_cta_pipeline(
         "mean_oos_sharpe": round(float(np.mean([f["sharpe"] for f in wf_folds])), 2) if wf_folds else 0.0,
         "median_oos_return_pct": round(float(np.median([f["return_pct"] for f in wf_folds])), 2) if wf_folds else 0.0,
         "sample_region": "oos_20" if oos_region_sufficient else "full_range_fallback",
+        "independent_fold_state": True,
         "note_cn": (
-            "仅使用 80/20 盲测切分后的最近 20% 样本外区间做 4 窗滚动前向验证"
+            "仅使用 80/20 盲测切分后的最近 20% 样本外区间做 4 窗独立重置状态滚动前向验证"
             if oos_region_sufficient
-            else f"样本外仅 {oos_wf_bars} 根（< {n_wf * 16} 根），退回全样本滚动回放，非严格 Walk-Forward，仅作参考"
+            else f"样本外仅 {oos_wf_bars} 根（< {n_wf * 16} 根），拒绝用含样本内全样本冒充（非严格 Walk-Forward，已清空折指标并标 wf_passed=False）"
         ),
         "wf_passed": bool(
             oos_region_sufficient and len(wf_folds) >= 3 and wf_pos >= max(2, len(wf_folds) - 1)
         ),
     }
 
-    # BTC / 主锚定资产单跑 vs 非 BTC 多资产对照实验
+    # BTC / 主锚定资产单跑 vs 非 BTC 多资产对照实验（严格遵守 eff_active_mask / listed_mask）
     non_anchor_indices = [j for j in range(N) if j != anchor_idx]
     if fast_mode:
         # 轻量模式：跳过两次子集回放（报告增强项），主回测指标完全不受影响
@@ -1513,20 +1848,20 @@ def run_pure_math_cta_pipeline(
             oos_split=oos_split, interval=interval, market=canon_mkt,
             allow_short=allow_short, rebal_step=rebal_step, high_vol_scale=high_vol_scale,
             fee_rate=fee_rate, slip_rate=slip_rate, fund_per_bar=fund_per_bar,
-            timestamps=ts, max_gross_leverage=eff_max_lev,
+            timestamps=ts, max_gross_leverage=eff_max_lev, active_mask=eff_active_mask,
         )
         non_btc_multi = _run_subset_cta_eval(
             non_anchor_indices, bar_ret, composite, ofi_mat, rv, regimes,
             oos_split=oos_split, interval=interval, market=canon_mkt,
             allow_short=allow_short, rebal_step=rebal_step, high_vol_scale=high_vol_scale,
             fee_rate=fee_rate, slip_rate=slip_rate, fund_per_bar=fund_per_bar,
-            timestamps=ts, max_gross_leverage=eff_max_lev,
+            timestamps=ts, max_gross_leverage=eff_max_lev, active_mask=eff_active_mask,
         )
 
     is_sr = m_hifi_is["sharpe"]
     oos_sr = m_hifi_oos["sharpe"]
     oos_retention_pct = round(max(-100.0, min(200.0, (oos_sr / is_sr) * 100.0)), 1) if is_sr > 0.3 else (100.0 if oos_sr >= is_sr else 0.0)
-    # OOS 闸门必须先验样本量，并随周期参数化（15m>=20天 / 1h>=25天 / 4h>=35天 / 1d>=60天）
+    # OOS 闸门必须先验样本量、检验纯 OOS DSR（非全样本 DSR）并要求独立 Walk-Forward 通过
     min_oos_days = _min_required_oos_days(interval)
     oos_days = float(m_hifi_oos.get("sample_days") or 0.0)
     oos_sample_sufficient = bool(oos_days >= min_oos_days and not bool(m_hifi_oos.get("short_window_warning")))
@@ -1534,15 +1869,20 @@ def run_pure_math_cta_pipeline(
         oos_sample_sufficient
         and oos_sr >= 0.5
         and float(m_hifi_oos["max_drawdown_pct"]) <= 18.0
-        and float(m_hifi_full["dsr_prob"]) >= 0.55
+        and float(m_hifi_oos["dsr_prob"]) >= 0.55
+        and walk_forward["sample_region"] == "oos_20"
+        and bool(walk_forward["wf_passed"])
     )
 
     eq_raw = np.cumprod(1.0 + np.clip(ret_raw, -0.9, 5.0))
     eq_brg = np.cumprod(1.0 + np.clip(ret_bridge, -0.9, 5.0))
     eq_hifi = np.cumprod(1.0 + np.clip(ret_hifi, -0.9, 5.0))
     stride = max(1, int(math.ceil((T - 26) / 280)))
+    sample_indices = list(range(26, T, stride))
+    if T > 26 and (not sample_indices or sample_indices[-1] != T - 1):
+        sample_indices.append(T - 1)
     curves = []
-    for i in range(26, T, stride):
+    for i in sample_indices:
         curves.append({
             "t": int(ts[i]),
             "is_oos": i >= oos_split,
@@ -1589,6 +1929,9 @@ def run_pure_math_cta_pipeline(
     alpha_live = np.zeros(N, dtype=np.float64)
     for j in live_active_indices:
         if j in cand_long_live and sc_live[j] > thr_live and ofi_live[j] > -0.18:
+            if fo_filter_mode == "breakout_moderate_oi_cool_fr" and deriv_live_on:
+                if fr_live[j] >= 4.0 or oi_live[j] < -0.25 or oi_live[j] > 2.5:
+                    continue
             raw_a = sc_live[j] * (1.0 + 0.25 * max(0.0, ofi_live[j]))
             if use_mtf:
                 if mtf_dir[sig_idx, j] < 0:
@@ -1606,6 +1949,9 @@ def run_pure_math_cta_pipeline(
                     raw_a *= 0.85
             alpha_live[j] = raw_a
         elif j in cand_short_live and sc_live[j] < -thr_live and ofi_live[j] < 0.18:
+            if fo_filter_mode == "breakout_moderate_oi_cool_fr" and deriv_live_on:
+                if fr_live[j] <= -4.0 or oi_live[j] < -0.25 or oi_live[j] > 2.5:
+                    continue
             raw_a = sc_live[j] * (1.0 + 0.25 * max(0.0, -ofi_live[j]))
             if use_mtf:
                 if mtf_dir[sig_idx, j] > 0:
@@ -1676,20 +2022,39 @@ def run_pure_math_cta_pipeline(
             live_w = tac_live * (g_orig_l / g_new_l)
     if live_active_indices:
         live_act_arr = np.array(live_active_indices, dtype=np.int64)
-        cov_lw_live = _estimate_lw_cov(ret_win_live_full[:, live_act_arr], live_act_arr.size, shrinkage=0.35)
+        ret_win_live_act_v = ret_win_live_full[:, live_act_arr]
+        cov_lw_live = _estimate_lw_cov(ret_win_live_act_v, live_act_arr.size, shrinkage=0.35)
         lw_act = live_w[live_act_arr]
         port_var_live = float(lw_act @ cov_lw_live @ lw_act)
+        g_unit_live = float(np.sum(np.abs(lw_act)))
+        port_ret_win_live = (
+            ret_win_live_act_v @ (lw_act / g_unit_live)
+            if g_unit_live > 1e-9
+            else np.zeros(ret_win_live_act_v.shape[0], dtype=np.float64)
+        )
     else:
         port_var_live = 0.0
+        port_ret_win_live = np.zeros(ret_win_live_full.shape[0], dtype=np.float64)
     port_rv_live = math.sqrt(max(port_var_live, 1e-10) * bpy)
     vol_sc_live = min(eff_max_lev, max(0.30, float(target_vol_ann) / max(port_rv_live, 0.06)))
+    s_vol_live = float(np.std(port_ret_win_live[-12:])) if port_ret_win_live.size >= 12 else float(np.std(port_ret_win_live))
+    b_vol_live = max(1e-8, float(np.std(port_ret_win_live)))
     tail_live = compute_extreme_vol_deleverage_scale(
         port_rv_live,
         float(target_vol_ann),
+        short_long_vol_ratio=(s_vol_live / b_vol_live) if port_ret_win_live.size >= 12 else 1.0,
         mean_abs_corr=float(live_cluster_diag.get("mean_abs_corr", 0.0)),
     )
     reg_sc_live = float(high_vol_scale) if reg_live == "high_vol" else (0.70 if reg_live == "range" else 1.0)
     live_w *= vol_sc_live * reg_sc_live * float(tail_live["tail_scale"])
+    live_w = np.where(live_active_row, live_w, 0.0)
+    # 对齐回测换手死区缓冲（No-Trade Band）：单标的变动低于阈值时维持上一期持仓
+    if band_thr > 0.0:
+        for j in range(N):
+            if not bool(live_active_row[j]):
+                continue
+            if abs(live_w[j] - live_prev_vec[j]) < band_thr:
+                live_w[j] = live_prev_vec[j]
     live_gross_after = float(np.sum(np.abs(live_w)))
     if eff_max_lev > 0.0 and live_gross_after > eff_max_lev:
         live_w *= eff_max_lev / live_gross_after
@@ -1860,6 +2225,8 @@ def run_pure_math_cta_pipeline(
         },
         "oos_audit": {
             "passed_oos_gate": passed_oos_gate,
+            "oos_dsr_prob": float(m_hifi_oos["dsr_prob"]),
+            "wf_passed": bool(walk_forward["wf_passed"]),
             "sharpe_retention_pct": oos_retention_pct,
             "oos_sample_days": round(oos_days, 1),
             "min_required_oos_days": min_oos_days,

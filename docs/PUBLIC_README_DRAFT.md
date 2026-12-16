@@ -1,5 +1,5 @@
 <!--
-  PUBLIC README DRAFT — synchronized with v0.31.5 · Lumen OS 1.5 (2026-12-16).
+  PUBLIC README DRAFT — synchronized with v0.32.0 · Lumen OS 1.5 (2026-12-16).
 
   Package on PyPI: `prismquant-os` (CLI `pquant` / `prismquant`), Apache-2.0, Python >= 3.11.
   Keep the claims section linked to docs/CLAIMS.md, and keep the "What we do NOT claim"
@@ -14,7 +14,7 @@
 
 Research, backtest, reconcile, and verify your work on your own machine — with every claim traceable to evidence.
 
-![PyPI](https://img.shields.io/badge/PyPI-prismquant--os%20v0.31.5-2563EB)
+![PyPI](https://img.shields.io/badge/PyPI-prismquant--os%20v0.32.0-2563EB)
 ![CI](https://github.com/prismquant-studio/PrismQuant/actions/workflows/ci.yml/badge.svg)
 ![License](https://img.shields.io/badge/license-Apache--2.0-blue)
 ![OpenSSF Scorecard](https://img.shields.io/ossf-scorecard/github.com/prismquant-studio/PrismQuant)
@@ -23,7 +23,7 @@ Research, backtest, reconcile, and verify your work on your own machine — with
 
 PrismQuant (product surface: **Lumen OS 1.5**) is a local-first research and trading operating system for independent quants. It runs locally, keeps your data on your disk, needs no API keys for the demo, and ships with a public ledger of what it can and cannot prove.
 
-Current status: **v0.31.5 · Lumen OS 1.5** (2026-12-16) — PyPI package **`prismquant-os`** (`pquant` / `prismquant` CLI, 42 subcommands), **216 governed Python modules** (25 subpackages, 725 module-level edges, 0 violations), **9 zero-build JS modules** (1,712,375 B, 8 languages, 1,124 DOM i18n keys), **13 local AI MCP clients**, and **942 automated tests** (142 test files). See [`ROADMAP.md`](../ROADMAP.md) for what comes next; a roadmap is not a commitment.
+Current status: **v0.32.0 · Lumen OS 1.5** (2026-12-16) — PyPI package **`prismquant-os`** (`pquant` / `prismquant` CLI, 42 subcommands), **216 governed Python modules** (25 subpackages, 727 module-level edges, 0 violations), **9 zero-build JS modules** (1,714,905 B, 8 languages, 1,124 DOM i18n keys), **13 local AI MCP clients**, and **942 automated tests** (142 test files). See [`ROADMAP.md`](../ROADMAP.md) for what comes next; a roadmap is not a commitment.
 
 ## Why another quant repository?
 
@@ -87,7 +87,7 @@ A local stack with explicit boundaries. Nothing here requires a hosted backend.
 | `research_os` | EDFS + Dual-Loop autonomous LLM research, process-wide air-gap guard, EDFS OS-level evaluator sandbox (`edfs/sandbox.py`: Windows AppContainer/Job Object & POSIX isolated subprocess, zero `pickle`, strict JSON IPC), Gârleanu & Pedersen (2013) + Man AHL (2015) kernels, 5 Core Strategies & custom `.py` 6-gate AST sandbox plugins | Local process |
 | `prism_core` | Data models, platform-first official market data (US 4 brokers & Crypto primary exchanges; Binance HTTP 451 auto-fallback to OKX), signing/security primitives, execution abstractions | Local process / library |
 | `backtest` | Deterministic engine, CTA × Alpha-X execution FSM, cost/fill realism, reconciliation surfaces | Local process |
-| `dashboard` | 9 zero-build JS modules (1,712,375 B), 8 languages (1,124 DOM i18n keys), `/evidence` protected by local admin auth when enabled | Local web server |
+| `dashboard` | 9 zero-build JS modules (1,714,905 B), 8 languages (1,124 DOM i18n keys), `/evidence` protected by local admin auth when enabled | Local web server |
 | `MCP` | Native STDIO tool bridge for **13 local AI clients** (`antigravity`, `claude-code`, `cursor`, `codex`, `opencode`, `openclaw`, `hermes`, `pi`, `deepseek-harness`, `zcode`, `workbuddy`, `qoder`, `kimi-code`); zero live order-routing privilege | Local stdio transport |
 
 The design rule is simple: **the report must be reproducible from data, code, and configuration**. If a result cannot be reproduced, it is an anecdote, not evidence.
@@ -98,7 +98,7 @@ We publish a claims ledger: each claim, the evidence behind it, and the boundary
 
 - Read it: [`docs/CLAIMS.md`](CLAIMS.md).
 - The current headline is a negative result: **35 registered hypotheses, 0 passed**, with the holdout sealed and the multiple-testing correction documented.
-- The verified codebase & test baseline at **v0.31.5** is **942 automated tests across 142 test files**, **216 governed Python modules** (25 subpackages, 725 module-level edges, 0 violations), **42 CLI subcommands**, and **13 local AI MCP clients**.
+- The verified codebase & test baseline at **v0.32.0** is **942 automated tests across 142 test files**, **216 governed Python modules** (25 subpackages, 727 module-level edges, 0 violations), **42 CLI subcommands**, and **13 local AI MCP clients**.
 - Execution realism is modeled, not clairvoyant. Where a metric is modeled rather than observed, the ledger says so.
 
 If you find a claim that does not reproduce, that is a bug. Open an issue with the command and the environment; we will narrow or remove the claim.
@@ -107,7 +107,7 @@ If you find a claim that does not reproduce, that is a bug. Open an issue with t
 
 1. **No returns, no profitability, no investment advice.** A backtest is a historical simulation under assumptions, not a forecast. PrismQuant does not recommend securities, size positions for you, or manage money.
 2. **No claim that a backtest predicts live results.** Fills, queue position, latency, and costs are modeled with documented assumptions, and the model is not reality. Treat every simulated number as conditional on those assumptions.
-3. **Paper-first default and honest venue live-verification tiers at v0.31.5.** Live order routing stays disabled by default behind multi-layer safety gates (7 crypto perp venues real `KILL_SWITCH` open-entry cancellation preserving `reduceOnly` stops, deterministic `client_order_id` write-ahead + timeout reconcile, hard `<= 30x` global leverage cap blocking `40x`/`125x` even in sandbox, TradFi `<= 10x`/off-hours `<= 3x`, US `LiveBroker` fsync write-ahead intents, concurrency generation protection, confirmed-fill settlement, protective `SELL` exemption, and independent `<= 1s` kill monitor). Only **Tier 1 (Charles Schwab, Binance, Bybit)** are maintainer live-verified; **Tier 2 (OKX, IBKR, Polymarket CLOB live routing)** are experimental (mock/paper tested only); Bitget, Gate.io, KuCoin, Hyperliquid, Alpaca, and Tradier remain code-locked paper/read-only/sandbox by default. Do not point live keys at an account you cannot afford to lose.
+3. **Paper-first default and honest venue live-verification tiers at v0.32.0.** Live order routing stays disabled by default behind multi-layer safety gates (7 crypto perp venues real `KILL_SWITCH` open-entry cancellation preserving `reduceOnly` stops, deterministic `client_order_id` write-ahead + timeout reconcile, hard `<= 30x` global leverage cap blocking `40x`/`125x` even in sandbox, TradFi `<= 10x`/off-hours `<= 3x`, US `LiveBroker` fsync write-ahead intents, concurrency generation protection, confirmed-fill settlement, protective `SELL` exemption, and independent `<= 1s` kill monitor). Only **Tier 1 (Charles Schwab, Binance, Bybit)** are maintainer live-verified; **Tier 2 (OKX, IBKR, Polymarket CLOB live routing)** are experimental (mock/paper tested only); Bitget, Gate.io, KuCoin, Hyperliquid, Alpaca, and Tradier remain code-locked paper/read-only/sandbox by default. Do not point live keys at an account you cannot afford to lose.
 4. **No data redistribution, no commercial support, no SLA.** The demo data is synthetic or redistributable; importing your own data does not grant redistribution rights. The project is volunteer-maintained and does not sell support or promise dates.
 
 ## Contributing

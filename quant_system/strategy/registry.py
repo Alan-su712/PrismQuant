@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 from typing import Callable
 
 from quant_system.strategy.alpha_stock_swing import ALPHA_STOCK_UNIVERSE
@@ -117,17 +118,33 @@ def _causal_leader_target(bars: dict, held: list[str]) -> dict[str, float]:
 
 
 def _cap_and_normalize_weights(raw: dict[str, float], *, max_weight: float = 0.03) -> dict[str, float]:
-    """迭代截断单票上限并再分配，确保每只股票严格 <= max_weight（如 3%）、总权重 <= 1.0。"""
-    clean = {str(k).upper(): float(v) for k, v in raw.items() if float(v) > 1e-8}
+    """迭代截断单票上限并在超满仓时压缩归一，确保每只股票严格 <= max_weight、总权重 <= 1.0。
+
+    降杠保真红线（P0-13）：
+    - 当上游（如 pure_math_cta / apply_tradfi_lab_risk_overlay）已给出低总敞口防御权重
+      （0 < sum(raw) <= 1.0）时，严禁除以 sum(raw) 强行拉回 100% 满仓！仅按单票 max_weight
+      截断，剩余权重自然留作现金。
+    - 仅当 sum(raw) > 1.0（例如原始正打分或超满仓权重）时，才按比例归一并迭代截断至 <= 1.0。
+    """
+    clean = {
+        str(k).upper(): float(v)
+        for k, v in raw.items()
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v)) and float(v) > 1e-8
+    }
     if not clean:
         return {}
     cap = max(0.01, min(1.0, float(max_weight)))
-    # 若标的数 * cap <= 1.0，每只直接受 cap 限制（剩余自然留现金）
-    if len(clean) * cap <= 1.0 + 1e-9:
-        tot = sum(clean.values())
-        return {k: round(min(cap, v / tot), 6) for k, v in clean.items()}
+    tot = sum(clean.values())
 
-    weights = {k: v / sum(clean.values()) for k, v in clean.items()}
+    # 已缩仓 / 合法低敞口权重（tot <= 1.0）：绝不放大总敞口，仅截断单票上限，剩余留现金
+    if tot <= 1.0 + 1e-9:
+        return {k: round(min(cap, v), 6) for k, v in clean.items() if min(cap, v) > 1e-5}
+
+    # 总和 > 1.0（原始正打分或超满仓权重）：归一压缩至 <= 1.0
+    if len(clean) * cap <= 1.0 + 1e-9:
+        return {k: round(min(cap, v / tot), 6) for k, v in clean.items() if min(cap, v / tot) > 1e-5}
+
+    weights = {k: v / tot for k, v in clean.items()}
     for _ in range(12):
         over = {k for k, w in weights.items() if w > cap + 1e-9}
         if not over:

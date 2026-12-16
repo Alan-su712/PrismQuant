@@ -216,10 +216,17 @@ def rank_causal_dynamic_universe(
         vol_126 = max(float(np.std(dr_126, ddof=1)) * math.sqrt(252.0) if len(dr_126) > 1 else 0.25, 0.18)
         mom126_ir = ret_126 / vol_126
 
-        # Frog-in-the-Pan (Da, Gurun, Warachka 2014): 稳步连贯上涨得分高于暴涨暴跌投机
+        # 纯多头有向 Frog-in-the-Pan (基于 Da, Gurun, Warachka 2014 适配纯多头选股)：
+        # 正收益股按上涨连贯性落于 [0, +1]（稳步慢牛最高、急涨跳空次之）；
+        # 负收益股一律负向惩罚落于 [-1, 0)（连贯阴跌最低，彻底消除 (-1)*(-1)=+1 符号误用）。
         pos_frac = float(np.mean(dr_63 > 0.0)) if len(dr_63) > 0 else 0.5
         neg_frac = float(np.mean(dr_63 < 0.0)) if len(dr_63) > 0 else 0.5
-        fip_63 = (1.0 if ret_63 >= 0.0 else -1.0) * (pos_frac - neg_frac)
+        if ret_63 > 0.0:
+            fip_63 = max(0.0, 0.5 * (1.0 + (pos_frac - neg_frac)))
+        elif ret_63 < 0.0:
+            fip_63 = -max(0.0, 0.5 * (1.0 + (neg_frac - pos_frac)))
+        else:
+            fip_63 = 0.5 * (pos_frac - neg_frac)
 
         min_ret_63 = float(np.min(dr_63)) if len(dr_63) > 0 else 0.0
         crash_gap_pen = max(0.0, -min_ret_63 - 0.08)

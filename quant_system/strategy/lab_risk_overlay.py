@@ -172,13 +172,26 @@ def evaluate_manifold_crisis_valve(
         as_of = str(telem.get("as_of_date") or raw.get("last_processed_date") or "").strip()
         ref_now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
         if as_of:
-            try:
-                dt_as = datetime.fromisoformat(as_of[:10]).replace(tzinfo=timezone.utc)
-                age_days = (ref_now - dt_as).total_seconds() / 86400.0
-                if age_days > float(max_age_days):
-                    return {**default_out, "as_of_date": as_of, "stale": True}
-            except ValueError:
-                pass
+            dt_as: datetime | None = None
+            raw_iso = as_of[:-1] + "+00:00" if as_of.endswith("Z") else as_of
+            for candidate in (raw_iso, as_of[:10]):
+                try:
+                    parsed = datetime.fromisoformat(candidate)
+                    dt_as = (
+                        parsed.astimezone(timezone.utc)
+                        if parsed.tzinfo is not None
+                        else parsed.replace(tzinfo=timezone.utc)
+                    )
+                    break
+                except ValueError:
+                    continue
+            if dt_as is None:
+                return {**default_out, "as_of_date": as_of, "stale": True}
+            age_days = (ref_now - dt_as).total_seconds() / 86400.0
+            if age_days < 0.0:
+                return {**default_out, "as_of_date": as_of, "future_snapshot": True}
+            if age_days > float(max_age_days):
+                return {**default_out, "as_of_date": as_of, "stale": True}
 
         hawkes_eta = float(telem.get("hawkes_eta") or 0.0)
         wass_frag = float(telem.get("wasserstein_fragility") or 0.0)

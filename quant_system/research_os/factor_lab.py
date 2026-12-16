@@ -10,6 +10,7 @@ from __future__ import annotations
 import ast
 import hashlib
 import math
+import statistics
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Sequence
@@ -18,7 +19,7 @@ import numpy as np
 
 from quant_system.io_utils import FileLock, atomic_write_json, safe_read_json
 from quant_system.paths import RUNTIME
-from quant_system.research_os.hmm_regime import fit_hmm_regimes
+from quant_system.research_os.hmm_regime import canonicalize_market, fit_hmm_regimes
 from quant_system.research_os.orderflow_features import extract_microstructure_features
 
 SAVED_RUNS_PATH = RUNTIME / "research_os" / "saved_factor_runs.json"
@@ -560,9 +561,24 @@ def compile_and_eval_factor(formula: str, fields: dict[str, np.ndarray]) -> np.n
 # 2. 统计体检与 Result Compass 6 维综合罗盘
 # ---------------------------------------------------------------------------
 def _rankdata(arr: np.ndarray) -> np.ndarray:
-    order = np.argsort(arr, kind="mergesort")
-    ranks = np.empty_like(order, dtype=np.float64)
-    ranks[order] = np.arange(1, arr.size + 1, dtype=np.float64)
+    """标准平局中位秩（average/midrank，1-based），防止全零或大量截断平局值凭空造出假单调序列。"""
+    a = np.asarray(arr, dtype=np.float64)
+    n = a.size
+    if n == 0:
+        return np.empty(0, dtype=np.float64)
+    order = np.argsort(a, kind="mergesort")
+    sorted_a = a[order]
+    diff = np.empty(n + 1, dtype=bool)
+    diff[0] = True
+    diff[1:n] = sorted_a[1:] != sorted_a[:-1]
+    diff[n] = True
+    idx = np.flatnonzero(diff)
+    ranks_sorted = np.empty(n, dtype=np.float64)
+    for k in range(idx.size - 1):
+        s, e = int(idx[k]), int(idx[k + 1])
+        ranks_sorted[s:e] = 0.5 * (s + 1 + e)
+    ranks = np.empty(n, dtype=np.float64)
+    ranks[order] = ranks_sorted
     return ranks
 
 
@@ -581,12 +597,52 @@ def _spearman(a: np.ndarray, b: np.ndarray) -> float:
     m = np.isfinite(a) & np.isfinite(b)
     if int(np.sum(m)) < 6:
         return 0.0
-    rx = _rankdata(a[m])
-    ry = _rankdata(b[m])
+    xa, xb = a[m], b[m]
+    if float(np.std(xa)) <= 1e-12 or float(np.std(xb)) <= 1e-12:
+        return 0.0
+    rx = _rankdata(xa)
+    ry = _rankdata(xb)
     sx, sy = float(np.std(rx)), float(np.std(ry))
     if sx <= 1e-12 or sy <= 1e-12:
         return 0.0
     return float(np.corrcoef(rx, ry)[0, 1])
+
+
+def _spearman_newey_west_hac(a: np.ndarray, b: np.ndarray, horizon: int) -> tuple[float, float]:
+    """全样本标准化秩乘积 Newey-West HAC 有效样本量与 t-stat（替代双重压缩的 (N/h)*(1-ac)/(1+ac)）。"""
+    m = np.isfinite(a) & np.isfinite(b)
+    n = int(np.sum(m))
+    if n < 8:
+        return max(6.0, float(n)), 0.0
+    xa, xb = a[m], b[m]
+    if float(np.std(xa)) <= 1e-12 or float(np.std(xb)) <= 1e-12:
+        return max(6.0, float(n)), 0.0
+    rx = _rankdata(xa)
+    ry = _rankdata(xb)
+    sx, sy = float(np.std(rx)), float(np.std(ry))
+    if sx <= 1e-12 or sy <= 1e-12:
+        return max(6.0, float(n)), 0.0
+    zx = (rx - float(np.mean(rx))) / sx
+    zy = (ry - float(np.mean(ry))) / sy
+    prod = zx * zy
+    mean_ic = float(np.mean(prod))
+    u = prod - mean_ic
+    gamma0 = float(np.dot(u, u) / float(n))
+    if gamma0 <= 1e-12:
+        return max(6.0, float(n)), 0.0
+    auto_lag = int(math.floor(4.0 * ((float(n) / 100.0) ** (2.0 / 9.0))))
+    max_lag = min(n - 2, max(1, int(horizon) - 1, auto_lag))
+    omega = gamma0
+    for lag in range(1, max_lag + 1):
+        w = 1.0 - float(lag) / float(max_lag + 1)
+        cov_l = float(np.dot(u[lag:], u[:-lag]) / float(n))
+        omega += 2.0 * w * cov_l
+    # 方差下界保护：防止极短样本负自相关导致 HAC 方差塌缩虚高 t 值
+    eff_omega = max(omega, gamma0 * 0.25, 1e-12)
+    se = math.sqrt(eff_omega / float(n))
+    t_nw = mean_ic / se if se > 1e-12 else 0.0
+    neff = max(6.0, min(float(n), float(n) * (gamma0 / eff_omega)))
+    return neff, t_nw
 
 
 def _compute_factor_risk_layer(
@@ -681,7 +737,8 @@ def _compute_factor_lifecycle(
         raw_ratio = (dom_sign * recent_ic) / max(abs(early_ic), 0.01)
         decay_ratio = round(max(-2.0, min(2.5, raw_ratio)), 2)
     else:
-        decay_ratio = 1.0
+        # 早期无显著基线信号时不给 1.0 满分保持率，归入中性 0.50 避免噪声白拿稳定性高分
+        decay_ratio = 0.50
 
     abs_ac = abs(float(autocorr))
     if 0.05 < abs_ac < 0.995:
@@ -926,9 +983,34 @@ def _compute_factor_recommendation(
     rank_icir: float,
     lifecycle: dict[str, Any],
     correlation_profile: dict[str, Any],
+    *,
+    n_trials: int | None = None,
 ) -> dict[str, Any]:
-    """Compute statistical recommendation tier (S/A/B/C/D) and actionable deployment guidance."""
-    dsr_raw = math.erf(abs(float(neff_t_stat)) / math.sqrt(2.0)) * 100.0
+    """Compute statistical recommendation tier (S/A/B/C/D) with multiple-testing DSR adjustment."""
+    abs_t = abs(float(neff_t_stat))
+    single_raw = math.erf(abs_t / math.sqrt(2.0)) * 100.0 if math.isfinite(abs_t) else 0.0
+    single_test_conf_pct = round(max(0.0, min(99.9, single_raw)), 1)
+
+    n_tr = max(1, int(n_trials if n_trials is not None else len(PRESET_FACTORS)))
+    std_norm = statistics.NormalDist(0.0, 1.0)
+    if n_tr >= 2:
+        euler_gamma = 0.5772156649015329
+        p1 = min(1.0 - 1e-12, max(1e-12, 1.0 - 1.0 / n_tr))
+        p2 = min(1.0 - 1e-12, max(1e-12, 1.0 - 1.0 / (n_tr * math.e)))
+        expected_max_null_t = float(
+            (1.0 - euler_gamma) * std_norm.inv_cdf(p1)
+            + euler_gamma * std_norm.inv_cdf(p2)
+        )
+    else:
+        expected_max_null_t = 0.0
+
+    if not math.isfinite(abs_t) or abs_t <= 1e-12:
+        dsr_raw = 0.0
+    elif n_tr >= 2:
+        # Bailey & López de Prado 极值零假设多重试验校正：绝不把单次未校正 1-p 直接冒充 DSR
+        dsr_raw = min(single_raw, float(std_norm.cdf(abs_t - expected_max_null_t)) * 100.0)
+    else:
+        dsr_raw = single_raw
     if abs(float(rank_icir)) < 0.3:
         dsr_raw *= 0.85
     dsr_proxy_pct = round(max(0.0, min(99.9, dsr_raw)), 1)
@@ -968,8 +1050,8 @@ def _compute_factor_recommendation(
         action_code = "deploy_candidate"
         action_cn = "推荐晋升实盘候选"
         action_en = "Deploy Candidate"
-        sum_cn = f"综合质量 {quality_score}/100（{tier} 级），统计置信度 {dsr_proxy_pct}% 且正交度达 {ortho_score}%，建议纳入模拟验证池。"
-        sum_en = f"Quality {quality_score}/100 (Tier {tier}) with {dsr_proxy_pct}% DSR confidence & {ortho_score}% orthogonality — ready for paper promotion."
+        sum_cn = f"综合质量 {quality_score}/100（{tier} 级），多重试验校正 DSR 置信度 {dsr_proxy_pct}%（单次 t 显著性 {single_test_conf_pct}%）且正交度达 {ortho_score}%，建议纳入模拟验证池。"
+        sum_en = f"Quality {quality_score}/100 (Tier {tier}) with {dsr_proxy_pct}% multi-trial adjusted DSR ({single_test_conf_pct}% single-test) & {ortho_score}% orthogonality — ready for paper promotion."
     elif is_redundant and compass_score >= 52.0:
         action_code = "orthogonalize_first"
         action_cn = "先正交去重后入池"
@@ -989,13 +1071,16 @@ def _compute_factor_recommendation(
         action_code = "reject_noise"
         action_cn = "建议作为噪声剔除"
         action_en = "Reject as Noise"
-        sum_cn = f"综合推荐仅 {quality_score}/100（置信度 {dsr_proxy_pct}%），样本外与近端保持度不足，不建议接入组合。"
-        sum_en = f"Quality {quality_score}/100 ({dsr_proxy_pct}% confidence); insufficient out-of-sample persistence — reject from production."
+        sum_cn = f"综合推荐仅 {quality_score}/100（多重试验校正 DSR {dsr_proxy_pct}% / 单次 {single_test_conf_pct}%），样本外与近端保持度不足，不建议接入组合。"
+        sum_en = f"Quality {quality_score}/100 ({dsr_proxy_pct}% adjusted DSR / {single_test_conf_pct}% single-test); insufficient out-of-sample persistence — reject from production."
 
     return {
         "quality_score": quality_score,
         "tier": tier,
         "dsr_proxy_pct": dsr_proxy_pct,
+        "single_test_confidence_pct": single_test_conf_pct,
+        "multiple_testing_trials": n_tr,
+        "expected_max_null_t": round(expected_max_null_t, 3),
         "is_oos_retention_pct": is_oos_retention_pct,
         "action_code": action_code,
         "action_label_cn": action_cn,
@@ -1013,6 +1098,8 @@ def evaluate_factor_expression(
     rolling_window: int = 40,
     quantiles: int = 5,
     interval: str = "15m",
+    market: str = "crypto",
+    n_trials: int | None = None,
     include_hmm: bool = True,
     include_correlation_profile: bool = True,
 ) -> dict[str, Any]:
@@ -1114,10 +1201,8 @@ def evaluate_factor_expression(
     spread_bps = (q_means[-1] - q_means[0]) * dom_sign if len(q_means) >= 2 else 0.0
     hit_spread_pct = (q_hits[-1] - q_hits[0]) * dom_sign if len(q_hits) >= 2 else 0.0
 
-    # 时序自相关修正的有效独立样本量 Neff 与修正 t-stat（时序自相关通常高于截面，须采用更严修正 t 值标尺）
-    pos_ac = max(0.0, min(0.95, float(autocorr)))
-    neff = max(6.0, (float(valid_idx.size) / max(1.0, float(horizon))) * ((1.0 - pos_ac) / (1.0 + pos_ac)))
-    neff_t_stat = rank_ic_full * math.sqrt(max(1.0, neff - 2.0) / max(1e-6, 1.0 - rank_ic_full * rank_ic_full))
+    # 全样本秩乘积 Newey-West HAC 有效样本量 Neff 与无偏 t-stat（消除重叠期与自相关双重压扁）
+    neff, neff_t_stat = _spearman_newey_west_hac(f_val, r_val, horizon=horizon)
 
     # 尾部稳健性：去极值前后 RankIC 保持率
     f_clip = np.clip(f_val, np.quantile(f_val, 0.05), np.quantile(f_val, 0.95))
@@ -1163,9 +1248,14 @@ def evaluate_factor_expression(
         {"key": "tail_robust", "label_cn": "抗极值性", "label_en": "Tail Robust", "score": round(score_tail, 1)},
     ]
 
-    # 对齐 HMM 体制并计算分体制 RankIC（调度器批量筛选模式可跳过重复 HMM 拟合）
+    # 对齐严格因果 HMM 体制并计算分体制 RankIC（透传规范化 market 与 causal_only=True，零前视泄漏）
     if include_hmm:
-        hmm_res = fit_hmm_regimes(candles, interval=interval)
+        hmm_res = fit_hmm_regimes(
+            candles,
+            interval=interval,
+            market=canonicalize_market(market),
+            causal_only=True,
+        )
         regimes = hmm_res.get("regimes") or ["range"] * n
         regime_ic_breakdown: list[dict[str, Any]] = []
         for reg_key in ("trend_up", "trend_down", "range", "high_vol"):
@@ -1238,6 +1328,7 @@ def evaluate_factor_expression(
         rank_icir=rank_icir,
         lifecycle=lifecycle,
         correlation_profile=correlation_profile,
+        n_trials=n_trials,
     )
 
     return {
@@ -1418,9 +1509,7 @@ def save_factor_run(
         if key in raw_metrics:
             metrics[key] = str(raw_metrics.get(key) or "")[:240]
 
-    market = str(record.get("market") or "crypto").strip().lower()
-    if market not in {"crypto", "tradfi"}:
-        market = "crypto"
+    market = canonicalize_market(str(record.get("market") or "crypto"))
     symbol = str(record.get("symbol") or "BTCUSDT").strip().upper()[:24]
     interval = str(record.get("interval") or "15m").strip()[:12]
 
