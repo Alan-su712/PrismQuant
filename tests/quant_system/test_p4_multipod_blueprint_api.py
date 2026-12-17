@@ -166,7 +166,7 @@ def test_build_orthogonal_dual_pod_blueprint_offline_end_to_end(tmp_path: Path) 
     candidates = bp["candidate_pod_ids"]
     selected = bp["selected_pod_ids"]
     dropped = bp["dropped_collinear_pods"]
-    assert len(candidates) == 5
+    assert len(candidates) == 6
     assert len(selected) >= 2
     assert len(dropped) >= 1, f"应自动剔除高相关冗余美股 Pod，实际 dropped={dropped}"
     assert len(selected) + len(dropped) == len(candidates)

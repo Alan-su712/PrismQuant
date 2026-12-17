@@ -5,6 +5,45 @@ All notable changes to **PrismQuant** are documented in this file.
 
 ---
 
+## [v0.34.0] — 2026-12-17 · `[Full-Stack PIT Non-Kline AltData Base, TradFi 7x24 Shadow-Perp L2 Probe, Dual-Core Orthogonal Paper Parity & Daily Paper-vs-Backtest Drift Monitor · 五大 PIT 非 K 线数据底座 × 币安美股永续 7×24 L2 探针 × 正交双核同源模拟盘合体 × 双域执行漂移监控]` · **Lumen OS 1.5**
+
+> [!NOTE]
+> **Five PIT-Safe Non-Kline Data Sources + TradFi 7x24 Shadow-Perp L2 Overnight Probe + Single-Venue Continuous 4h OI Backfill (`3.9% -> 90.9%`) + Live-Paper `meta_carry_4h` Parity + Dual-Domain Paper-vs-Backtest Drift Monitoring / 五大严格零前视非 K 线数据源全线贯通 + 币安 12 只美股永续 7×24 L2 隔夜探针 + 单所连续多年 OI 补齐与跨所拼接台阶根治 + 加密 `meta_carry_4h` 同源模拟盘实装与美股/加密双域每日漂移监控**：补齐正交双核右半边大脑并固化纯加密正交池隔离，扩容预注册先验假说库至 12 条（新增 `H_MS06` 影子永续探针与 `H_MS07` 宏观曲线全天候），上线 3 项只读定时同步任务与 2 条科研遥测端点，4 套全新离线 Phase V 回归测试全部通过。
+
+### English Highlights (v0.34.0)
+1. **Five PIT-Safe Non-Kline Data Pipelines & Single-Venue OI Continuity (`research_os/data_warehouse.py`, `altdata/pit_non_kline_sync.py`, `altdata/sec_8k_reader.py`, `research_os/tradfi_alt_factors.py`)**
+   - **Single-Venue Continuous Historical OI Backfill**: Fixed the Binance 30-day `openInterestHist` truncation (`3.9%` coverage on 750-day 4h panels) with automatic multi-venue historical fallback (Bybit V5 / OKX) while strictly preferring a single-venue continuous series when the secondary venue covers the full span — eliminating artificial `2x–4x` cross-exchange OI step jumps inside OOS windows while enforcing `oi_ts <= bar_ts`.
+   - **FRED Macro Yield-Curve & Credit Spreads (`macro_pit_series`)**: Added zero-key public FRED CSV ingestion (`DGS2`, `DGS10`, `BAMLH0A0HYM2`, `VIXCLS`) with mandatory `T+1` `available_date = obs_date + 1 day` enforcement to prevent intraday lookahead.
+   - **SEC EDGAR PIT Filings (`sec_pit_filings`)**: Fixed default Fair Access `User-Agent` format and gzip response decoding; added strict `filed_date <= as_of_date` ingestion of material 8-K and Form 4 filings.
+   - **TradFi 7×24 Shadow-Perp L2 Probe (`tradfi_shadow_perp_snapshots`)**: Added 15-minute read-only capture of Top-20 L2 orderbook imbalance (`l2_ofi_top20`), bid/ask depth, basis bps, funding rate, and OI across 12 Binance/OKX TradFi perpetuals (`SPY/QQQ/NVDA/TSLA/AAPL/COIN/MSTR/SOXL/SOXS/GLD/SNDK/ANT`) with exact US Eastern DST/EST session classification (`WEEKEND`, `PRE_MARKET`, `RTH`, `AFTER_HOURS`). Strictly enforces `policy="SHADOW_RTH_FOLLOWER_INFO_ONLY"` during regular US trading hours so shadow books never substitute for NYSE/NASDAQ L2, using non-RTH snapshots solely as read-only overnight/weekend crowding probes.
+   - **Unified AltData Telemetry**: Exported `get_altdata_warehouse_summary()` aggregating OPRA days, shadow-perp snapshots, FRED 2s10s / HY OAS, SEC filings, and Crypto 4h/1h OI/Funding coverage.
+2. **Institutional Engine Upgrade, Live Crypto `H_MS04` Parity & 12-Hypothesis Registry (`research_os/institutional_portfolio_engine.py`, `configs/hypothesis_registry.yaml`, `research_os/hypothesis_registry.py`)**
+   - **100% Live-Paper Parity for Crypto `H_MS04` (`compute_live_crypto_meta_carry_weights`)**: Exposed an exact same-code real-time target weight solver reusing the backtest pipeline bit-for-bit (`max abs diff == 0.0`, fail-closed on insufficient data).
+   - **Optional PIT Macro Risk-Parity Filter & Controlled OI Crowding Switch**: Upgraded `bridgewater_antonacci_allweather` to accept optional `macro_pit_series` (`available_ts <= bar_ts`, compressing equity risk cap to `0.60×` into `SHY/IEF/TLT/GLD` safe havens under `2s10s < -25 bps` or causal 90th-percentile `HY OAS > 4.5%`, bit-identical when `None`); kept 48-bar causal `oi_crowding_z` behind an explicit `use_oi_crowding=False` flag after clean 90.9% single-venue OI falsification showed small-sample feature overfitting when forced into the 3-feature meta-labeler.
+   - **Pre-Registered Registry Expanded `10 -> 12`**: Preserved all 10 existing entries verbatim and added `H_MS06_TRADFI_SHADOW_PERP_L2_BASIS` (`DATA_BUILDING`, 60 trading days required) and `H_MS07_BRIDGEWATER_MACRO_ALLWEATHER_HRP` (`use_macro_pit=True`, `free_params=4`), with honest cumulative `n_trials_audit` accounting.
+3. **Live-Paper `meta_carry_4h` Integration & Dual-Domain Paper-vs-Backtest Drift Monitor (`runtime_config.py`, `prism_core/alpha_x/crypto_runner.py`, `research_os/dual_paper_drift.py`)**
+   - **Crypto `meta_carry_4h` Strategy Mode**: Added official `crypto_strategy_mode="meta_carry_4h"` executing 4h settlement-aligned long/short rebalancing through `FuturesRiskGuard` (ISOLATED + 30x/10x hard caps), `ConvexityExecutionFSM`, atomic `STOP_MARKET` protection, and `KILL_SWITCH` gates. Automatically excludes `tradfi_set` equity perpetuals when `symbols` is unset to preserve strict cross-market orthogonality ($\rho \approx 0.01$) against the US equity paper track.
+   - **Dual-Domain Execution Drift Engine (`compute_dual_domain_paper_drift`)**: Reconciles US equity live paper holdings against same-day theoretical `allweather_hrp_dual_mom` weights (L1 weight drift, safe-haven gap, 90-day live gate progress) alongside Crypto `meta_carry_4h` fee/slippage/drawdown drift (`paper_only=True`, honest `WARMING_UP` when cold-started, zero heavy arrays leaked).
+4. **Autopilot Jobs, Research OS APIs, UI Strip & Process Caching (`dashboard/{autopilot_orchestrator.py,routes_research_os.py,research_os.js}`, `research_os/service.py`)**
+   - Registered 3 read-only Autopilot jobs (`tradfi_shadow_perp_l2_probe`, `tradfi_macro_sec_pit_sync`, `dual_domain_paper_drift_daily`; total `24` jobs), exposed `GET /api/research/altdata/status` and `GET /api/research/paper-drift/dual`, added a compact `+4.7 KB` bilingual AltData & Dual-Drift bar in `research_os.js` (total JS `1,733,612 B < 1,750,000 B`, `0` undefined i18n/CSS tokens), and added 90-second cache invalidation in `research_os/service.py` for cross-sectional/CTA queries.
+
+### 中文核心更新亮点 (v0.34.0)
+1. **五大严格零前视（PIT）非 K 线数据底座与跨所 OI 台阶根治（`data_warehouse.py`, `altdata/pit_non_kline_sync.py`, `sec_8k_reader.py`, `tradfi_alt_factors.py`）**
+   - **加密多年连续 OI 补齐与单所同口径优先**：修复 Binance 历史 OI 仅限近 30 天（导致 750 天 4h 面板覆盖率仅 `3.9%`）的问题，自动回退 Bybit V5 / OKX 补齐多年历史并优先整段采用单一交易所同口径连续序列，彻底根除跨所拼接在 OOS 区间制造 `2×~4×` 虚假量纲台阶的隐患（本机实测 4h 真实 OI 覆盖率升至 **`90.93%`**），严格遵循 `oi_ts <= bar_ts`。
+   - **FRED 免费宏观收益率曲线与信用利差（`macro_pit_series`）**：零密钥同步 `DGS2` / `DGS10` / `BAMLH0A0HYM2` / `VIXCLS` 多年历史，强制 `available_date = obs_date + 1 天` 防美东盘中偷看。
+   - **SEC EDGAR 法定公告入库（`sec_pit_filings`）**：修复 SEC Fair Access 默认 `User-Agent` 被 403 拦截及 gzip 解压问题，按法定 `filed_date <= as_of_date` 严格入库重大 8-K 与 Form 4 公告。
+   - **币安 12 只美股永续 7×24 L2 盘口隔夜探针（`tradfi_shadow_perp_snapshots`）**：每 15 分钟只读采集 12 只美股/黄金永续的 Top-20 盘口失衡（OFI）、深度、基差、资金费率与 OI 并精准区分美东 `WEEKEND / PRE_MARKET / RTH / AFTER_HOURS` 时段；美股常规盘（RTH）强制 `SHADOW_RTH_FOLLOWER_INFO_ONLY` 绝不误当正股 L2，仅非 RTH 休市/盘前窗口作为只读隔夜风险探针。
+2. **机构引擎升级、加密 `H_MS04` 同源出口与 12 条先验假说库（`institutional_portfolio_engine.py`, `configs/hypothesis_registry.yaml`, `hypothesis_registry.py`）**
+   - 新增 **`compute_live_crypto_meta_carry_weights()`** 与回测逐位同源（`max abs diff == 0.0`）；为美股全天候新增可选 `macro_pit_series` 宏观风险平价滤网（2s10s 深度倒挂或 HY 利差突破因果 90 分位时自动将股票预算压至 `0.60×` 并泊入 `SHY/IEF/TLT/GLD`）；将 48 期 OI 拥挤度特征设为显式开关 `use_oi_crowding=False`（保护既有 `H_MS04` 基准与生产模拟盘不被小样本过拟合特征静默污染）。
+   - 严格保留既有 10 条假说记录不动，扩容至 **12 条**（新增 `H_MS06` 影子永续探针 `DATA_BUILDING` 与 `H_MS07` 宏观全天候），诚实累加全局 `n_trials_audit`。
+3. **加密模拟盘同源实装 `meta_carry_4h`（含纯加密正交池隔离）与双域执行漂移监控（`runtime_config.py`, `crypto_runner.py`, `dual_paper_drift.py`）**
+   - 正式支持 `crypto_strategy_mode="meta_carry_4h"`，按 4h 结算节拍运行并 100% 经过 `FuturesRiskGuard`（30x/10x 硬封顶）、`ConvexityExecutionFSM`、`STOP_MARKET` 保护单与 `KILL_SWITCH` 监控；默认模式下自动剔除 `tradfi_set` 美股永续，确保加密右侧与美股左侧保持跨市场零相关（$\rho \approx 0.01$）。
+   - 新增跨市场双域 **`compute_dual_domain_paper_drift()`**，逐日对账美股全天候 L1 权重偏离、避风港占比落差与加密费用/滑点/回撤漂移（冷启动诚实标 `WARMING_UP`，强制 `paper_only=True`，0 重型数组泄漏）。
+4. **Autopilot 定时任务、看板 API/监控条与研究服务缓存（`autopilot_orchestrator.py`, `routes_research_os.py`, `research_os.js`, `service.py`）**
+   - 新增 3 项只读定时同步任务（总计 `24` 项）、上线 `GET /api/research/altdata/status` 与 `GET /api/research/paper-drift/dual`，并在研究台挂载紧凑双语「非 K 线 PIT 底座 & 双域漂移」监控条（总 JS `1,733,612 B < 1,750,000 B`，0 未定义 i18n/CSS 变量），同时为截面/CTA 服务增加 90s 进程内缓存及同步自动失效。
+
+---
+
 ## [v0.33.0] — 2026-12-16 · `[Multi-Fund Institutional Quant Core: CSCV/PBO, HRP, Causal Orthogonalization, Meta-Labeling, All-Weather Dual-Mom & Multi-Pod Risk Parity · 集六大顶级私募量化内核 × 共同重叠期正交母组合 × 全天候避风港模拟盘实装]` · **Lumen OS 1.5**
 
 > [!NOTE]

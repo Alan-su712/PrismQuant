@@ -30,7 +30,7 @@ from quant_system.prism_core.alpha_x.execution_fsm import (
     build_attribution_report,
 )
 from quant_system.prism_core.alpha_x.feature_bus import fetch_symbol_features
-from quant_system.prism_core.alpha_x.regime_router import route_regime_signal
+from quant_system.prism_core.alpha_x.regime_router import AlphaXSignal, route_regime_signal
 from quant_system.venues.perps.base import (
     PERP_TERMINAL_ORDER_STATUSES,
     OmniExchangeAdapter,
@@ -1603,6 +1603,1028 @@ def run_alpha_x_cycle(
         )
 
 
+def _coerce_4h_bar_dict(bar: Any) -> dict[str, Any] | None:
+    """将 Bar 对象或 dict 标准化为 4h 闭盘 K 线字典（秒级时间戳，透传衍生品字段）。"""
+    if isinstance(bar, dict):
+        raw_t = bar.get("t", bar.get("ts", bar.get("timestamp")))
+        raw_o = bar.get("o", bar.get("open"))
+        raw_h = bar.get("h", bar.get("high"))
+        raw_l = bar.get("l", bar.get("low"))
+        raw_c = bar.get("c", bar.get("close"))
+        raw_v = bar.get("v", bar.get("volume", 0.0))
+        extras = {
+            k: bar[k]
+            for k in ("qv", "trades", "tbv", "tbqv", "oi", "oi_usd", "funding_rate", "taker_ls_ratio", "source")
+            if k in bar and bar[k] is not None
+        }
+    else:
+        raw_t = getattr(bar, "timestamp", getattr(bar, "ts", getattr(bar, "t", None)))
+        raw_o = getattr(bar, "open", getattr(bar, "o", None))
+        raw_h = getattr(bar, "high", getattr(bar, "h", None))
+        raw_l = getattr(bar, "low", getattr(bar, "l", None))
+        raw_c = getattr(bar, "close", getattr(bar, "c", None))
+        raw_v = getattr(bar, "volume", getattr(bar, "v", 0.0))
+        extras = {}
+        for k in ("qv", "trades", "tbv", "tbqv", "oi", "oi_usd", "funding_rate", "taker_ls_ratio", "source"):
+            val = getattr(bar, k, None)
+            if val is not None:
+                extras[k] = val
+
+    t_sec: int | None = None
+    if isinstance(raw_t, datetime):
+        dt_val = raw_t if raw_t.tzinfo is not None else raw_t.replace(tzinfo=timezone.utc)
+        t_sec = int(dt_val.timestamp())
+    elif isinstance(raw_t, (int, float)) and math.isfinite(float(raw_t)):
+        tv = float(raw_t)
+        t_sec = int(tv / 1000.0) if tv > 1e11 else int(tv)
+    elif isinstance(raw_t, str) and raw_t.strip():
+        s_t = raw_t.strip()
+        try:
+            tv = float(s_t)
+            if math.isfinite(tv):
+                t_sec = int(tv / 1000.0) if tv > 1e11 else int(tv)
+        except ValueError:
+            try:
+                dt_val = datetime.fromisoformat(s_t.replace("Z", "+00:00"))
+                if dt_val.tzinfo is None:
+                    dt_val = dt_val.replace(tzinfo=timezone.utc)
+                t_sec = int(dt_val.timestamp())
+            except ValueError:
+                t_sec = None
+
+    if t_sec is None or t_sec <= 0:
+        return None
+    try:
+        c_val = float(raw_c)
+        o_val = float(raw_o if raw_o is not None else c_val)
+        h_val = float(raw_h if raw_h is not None else max(o_val, c_val))
+        l_val = float(raw_l if raw_l is not None else min(o_val, c_val))
+        v_val = max(0.0, float(raw_v if raw_v is not None else 0.0))
+    except (TypeError, ValueError):
+        return None
+    if not (math.isfinite(c_val) and c_val > 0.0 and math.isfinite(o_val) and math.isfinite(h_val) and math.isfinite(l_val)):
+        return None
+
+    out: dict[str, Any] = {
+        "t": int(t_sec),
+        "o": float(o_val),
+        "h": float(max(h_val, o_val, c_val)),
+        "l": float(min(l_val, o_val, c_val)),
+        "c": float(c_val),
+        "v": float(v_val),
+    }
+    for k, val in extras.items():
+        if k == "source":
+            out[k] = str(val)
+        else:
+            try:
+                fv = float(val)
+                if math.isfinite(fv):
+                    out[k] = fv
+            except (TypeError, ValueError):
+                continue
+    return out
+
+
+def _calc_4h_atr_pct(bars: Sequence[dict[str, Any]], period: int = 14) -> float:
+    """基于 4h 闭盘 K 线计算近 N 根真实波幅百分比（返回百分数，如 2.5 代表 2.5%）。"""
+    if len(bars) < 3:
+        return 2.0
+    use = bars[-max(3, period + 1) :]
+    trs: list[float] = []
+    for i in range(1, len(use)):
+        cur = use[i]
+        pc = float(use[i - 1]["c"])
+        tr = max(float(cur["h"]) - float(cur["l"]), abs(float(cur["h"]) - pc), abs(float(cur["l"]) - pc))
+        if math.isfinite(tr) and tr >= 0.0:
+            trs.append(tr)
+    last_c = float(use[-1]["c"])
+    if not trs or last_c <= 1e-12:
+        return 2.0
+    return round(max(0.6, min(12.0, (sum(trs) / len(trs)) / last_c * 100.0)), 4)
+
+
+def _collect_meta_carry_4h_panel(
+    ex: Any,
+    *,
+    symbols: Sequence[str],
+    meta_cache: dict[str, Any],
+    prem_cache: dict[str, Any],
+    tik_cache: dict[str, Any],
+    ws_ticks: dict[str, dict[str, Any]],
+    use_warehouse_backfill: bool,
+) -> tuple[
+    dict[str, list[dict[str, Any]]],
+    dict[str, float],
+    dict[str, float],
+    dict[str, float],
+    dict[str, float],
+]:
+    """收集 4h 闭盘 K 线面板并附加实时资金费率/持仓量，支持离线 fake adapter 确定性运行。"""
+    bars_map_4h: dict[str, list[dict[str, Any]]] = {}
+    marks: dict[str, float] = {}
+    atr_pcts: dict[str, float] = {}
+    funding_rates_pct: dict[str, float] = {}
+    min_notionals: dict[str, float] = {}
+
+    accepts_closed_only = _callable_accepts_kwarg(getattr(ex, "klines", None), "closed_only")
+    default_min_not = float(getattr(getattr(ex, "profile", None), "default_min_notional_usd", 5.0) or 5.0)
+
+    wh_loader = None
+    if use_warehouse_backfill:
+        try:
+            from quant_system.research_os.data_warehouse import load_rich_bars_from_warehouse
+
+            wh_loader = load_rich_bars_from_warehouse
+        except Exception:  # noqa: BLE001
+            wh_loader = None
+
+    for raw_sym in symbols:
+        sym = str(raw_sym or "").strip().upper()
+        if not sym:
+            continue
+        if meta_cache and sym not in meta_cache:
+            continue
+
+        raw_klines: Sequence[Any] = ()
+        try:
+            if accepts_closed_only:
+                raw_klines = ex.klines(sym, interval="4h", limit=180, closed_only=True) or ()
+            else:
+                raw_klines = ex.klines(sym, interval="4h", limit=180) or ()
+        except Exception:  # noqa: BLE001
+            raw_klines = ()
+
+        ex_bars_by_ts: dict[int, dict[str, Any]] = {}
+        for item in raw_klines:
+            norm = _coerce_4h_bar_dict(item)
+            if norm is not None:
+                ex_bars_by_ts[int(norm["t"])] = norm
+
+        merged_by_ts: dict[int, dict[str, Any]] = {}
+        if wh_loader is not None:
+            try:
+                wh_rows = wh_loader("crypto", sym, interval="4h", limit=360) or []
+            except Exception:  # noqa: BLE001
+                wh_rows = []
+            max_ex_ts = max(ex_bars_by_ts.keys()) if ex_bars_by_ts else None
+            for wbar in wh_rows:
+                norm_w = _coerce_4h_bar_dict(wbar)
+                if norm_w is None:
+                    continue
+                if max_ex_ts is not None and int(norm_w["t"]) > max_ex_ts:
+                    continue
+                merged_by_ts[int(norm_w["t"])] = norm_w
+
+        for ts_k, ex_b in ex_bars_by_ts.items():
+            prev_w = merged_by_ts.get(ts_k)
+            if prev_w is not None:
+                combined = dict(prev_w)
+                combined.update(ex_b)
+                merged_by_ts[ts_k] = combined
+            else:
+                merged_by_ts[ts_k] = dict(ex_b)
+
+        ordered_bars = [merged_by_ts[t_k] for t_k in sorted(merged_by_ts.keys())][-360:]
+        if not ordered_bars:
+            continue
+
+        prem = (prem_cache or {}).get(sym) if isinstance(prem_cache, dict) else None
+        prem = prem if isinstance(prem, dict) else {}
+        tik = (tik_cache or {}).get(sym) if isinstance(tik_cache, dict) else None
+        tik = tik if isinstance(tik, dict) else {}
+        meta = (meta_cache or {}).get(sym) if isinstance(meta_cache, dict) else None
+        meta = meta if isinstance(meta, dict) else {}
+
+        wt = ws_ticks.get(sym)
+        fresh_wt = wt if (isinstance(wt, dict) and is_tick_fresh(wt, max_age_ms=15_000)) else None
+
+        mark_px = 0.0
+        for cand_px in (
+            fresh_wt.get("mark_price") if fresh_wt else None,
+            prem.get("mark_price"),
+            tik.get("last_price"),
+            ordered_bars[-1]["c"],
+        ):
+            try:
+                fv = float(cand_px or 0.0)
+                if math.isfinite(fv) and fv > 0.0:
+                    mark_px = fv
+                    break
+            except (TypeError, ValueError):
+                continue
+        if mark_px <= 0.0:
+            continue
+
+        fr_pct = 0.0
+        has_prem_fr = False
+        if prem.get("last_funding_pct") is not None:
+            try:
+                fv = float(prem["last_funding_pct"])
+                if math.isfinite(fv):
+                    fr_pct = fv
+                    has_prem_fr = True
+            except (TypeError, ValueError):
+                pass
+        elif prem.get("funding_rate") is not None:
+            try:
+                fv = float(prem["funding_rate"])
+                if math.isfinite(fv):
+                    fr_pct = fv * 100.0
+                    has_prem_fr = True
+            except (TypeError, ValueError):
+                pass
+        elif ordered_bars[-1].get("funding_rate") is not None:
+            try:
+                fv = float(ordered_bars[-1]["funding_rate"])
+                if math.isfinite(fv):
+                    fr_pct = fv * 100.0
+            except (TypeError, ValueError):
+                pass
+
+        # 将实时资金费率与持仓量信息因果附加到末根闭盘 bar（不伪造缺失 OI）
+        last_bar = dict(ordered_bars[-1])
+        if has_prem_fr or "funding_rate" not in last_bar:
+            last_bar["funding_rate"] = float(fr_pct) / 100.0
+
+        oi_usd_val: float | None = None
+        oi_val: float | None = None
+        for k_oi_usd in ("oi_usd", "open_interest_usd"):
+            if prem.get(k_oi_usd) is not None:
+                try:
+                    fv = float(prem[k_oi_usd])
+                    if math.isfinite(fv) and fv > 0.0:
+                        oi_usd_val = fv
+                        break
+                except (TypeError, ValueError):
+                    pass
+        for k_oi in ("oi", "open_interest"):
+            if prem.get(k_oi) is not None:
+                try:
+                    fv = float(prem[k_oi])
+                    if math.isfinite(fv) and fv > 0.0:
+                        oi_val = fv
+                        break
+                except (TypeError, ValueError):
+                    pass
+
+        if oi_val is None and oi_usd_val is None and "oi" not in last_bar and "oi_usd" not in last_bar:
+            if hasattr(ex, "open_interest_change"):
+                try:
+                    oi_snap = ex.open_interest_change(sym, period="4h", limit=4) or {}
+                    if isinstance(oi_snap, dict):
+                        for k_oi_usd in ("oi_usd", "open_interest_usd"):
+                            if oi_snap.get(k_oi_usd) is not None:
+                                fv = float(oi_snap[k_oi_usd])
+                                if math.isfinite(fv) and fv > 0.0:
+                                    oi_usd_val = fv
+                                    break
+                        for k_oi in ("oi", "open_interest"):
+                            if oi_snap.get(k_oi) is not None:
+                                fv = float(oi_snap[k_oi])
+                                if math.isfinite(fv) and fv > 0.0:
+                                    oi_val = fv
+                                    break
+                except Exception:  # noqa: BLE001
+                    pass
+
+        if oi_val is not None:
+            last_bar["oi"] = oi_val
+        if oi_usd_val is not None:
+            last_bar["oi_usd"] = oi_usd_val
+        elif oi_val is not None and mark_px > 0.0 and "oi_usd" not in last_bar:
+            last_bar["oi_usd"] = round(oi_val * mark_px, 2)
+
+        ordered_bars[-1] = last_bar
+        bars_map_4h[sym] = ordered_bars
+        marks[sym] = mark_px
+        atr_pcts[sym] = _calc_4h_atr_pct(ordered_bars, period=14)
+        funding_rates_pct[sym] = round(fr_pct, 5)
+        try:
+            mn = float(meta.get("min_notional") or default_min_not)
+            min_notionals[sym] = max(5.0, mn) if math.isfinite(mn) else max(5.0, default_min_not)
+        except (TypeError, ValueError):
+            min_notionals[sym] = max(5.0, default_min_not)
+
+    return bars_map_4h, marks, atr_pcts, funding_rates_pct, min_notionals
+
+
+def _run_meta_carry_4h_cycle_locked(
+    *,
+    fsm: ConvexityExecutionFSM,
+    rt_cfg: Any,
+    vid: str,
+    prof: str,
+    cap: float,
+    ex: Any,
+    ref_now: datetime,
+    eff_kill_path: Path,
+    kill_active: bool,
+    vault: Any,
+    live_requested: bool,
+    live_armed: bool,
+    effective_live_cap: float | None,
+    live_executions: list[dict[str, Any]],
+    live_errors: list[str],
+    kill_cancel_incomplete: bool,
+    kill_cancel_res: dict[str, Any] | None,
+    symbols: Sequence[str] | None,
+    target_syms: list[str],
+    eff_scope: str,
+    tradfi_set: set[str],
+    meta_cache: dict[str, Any],
+    prem_cache: dict[str, Any],
+    tik_cache: dict[str, Any],
+    ws_ticks: dict[str, dict[str, Any]],
+    eff_lev_mode: str,
+    leverage_override: int | None,
+    adapter: OmniExchangeAdapter | None,
+    secrets_path: Path | None,
+    ax_p: dict[str, Any],
+) -> dict[str, Any]:
+    """执行 crypto_strategy_mode='meta_carry_4h' 的 4h 同源多空 Carry+Trend 纸面/受控周期。"""
+    # 跨市场正交池隔离：未显式传 symbols 时严格排除美股永续（tradfi_set），仅使用纯加密永续宽池，
+    # 防止加密右侧买入 SPY/QQQ/NVDA 等美股永续破坏与美股左侧模拟盘的零相关性（rho ~ 0.01）。
+    tradfi_upper = {str(s).strip().upper() for s in (tradfi_set or set()) if str(s).strip()}
+    try:
+        from quant_system.research_os.data_warehouse import CRYPTO_BROAD_UNIVERSE as _CRYPTO_BROAD
+    except Exception:  # noqa: BLE001
+        _CRYPTO_BROAD = ()
+
+    signal_syms: list[str] = []
+    if symbols:
+        for s_raw in target_syms:
+            s_up = str(s_raw).strip().upper()
+            if s_up and s_up not in signal_syms:
+                signal_syms.append(s_up)
+    else:
+        for s_raw in target_syms:
+            s_up = str(s_raw).strip().upper()
+            if s_up and s_up not in tradfi_upper and s_up not in signal_syms:
+                signal_syms.append(s_up)
+        for u_sym in list(getattr(rt_cfg, "crypto_universe", ()) or ()) + list(_CRYPTO_BROAD):
+            u_up = str(u_sym).strip().upper()
+            if (
+                u_up
+                and u_up not in tradfi_upper
+                and u_up not in signal_syms
+                and (not meta_cache or u_up in meta_cache)
+            ):
+                signal_syms.append(u_up)
+            if len(signal_syms) >= 36:
+                break
+
+    panel_syms: list[str] = list(signal_syms)
+    for held_s in list((fsm.state.get("positions") or {}).keys()):
+        h_up = str(held_s).strip().upper()
+        if h_up and h_up not in panel_syms:
+            panel_syms.append(h_up)
+
+    bars_map_4h, marks, atr_pcts, funding_rates_pct, min_notionals = _collect_meta_carry_4h_panel(
+        ex,
+        symbols=panel_syms,
+        meta_cache=meta_cache,
+        prem_cache=prem_cache,
+        tik_cache=tik_cache,
+        ws_ticks=ws_ticks,
+        use_warehouse_backfill=(adapter is None),
+    )
+    signal_sym_set = set(signal_syms)
+    signal_bars_map_4h = {k: v for k, v in bars_map_4h.items() if k in signal_sym_set}
+
+    step_events: list[dict[str, Any]] = []
+    pending_at_start = fsm.state.setdefault("pending_live_intents", {})
+    if live_armed:
+        for p_sym in list(pending_at_start.keys()):
+            p_intent = pending_at_start.get(p_sym)
+            if isinstance(p_intent, dict):
+                _reconcile_crypto_pending_intent(
+                    ex,
+                    fsm,
+                    p_sym,
+                    p_intent,
+                    rt_cfg=rt_cfg,
+                    live_executions=live_executions,
+                    live_errors=live_errors,
+                    step_events=step_events,
+                    source_error="cycle_start_pending_reconcile",
+                )
+    else:
+        pos_map_start = fsm.state.get("positions") or {}
+        for p_sym in pending_at_start.keys():
+            p_pos = pos_map_start.get(p_sym)
+            if isinstance(p_pos, dict):
+                p_pos["pending_reconcile"] = True
+
+    step_events.extend(
+        fsm.update_positions(marks, atr_pcts, funding_rates_pct=funding_rates_pct, now=ref_now)
+    )
+    if kill_cancel_incomplete and isinstance(kill_cancel_res, dict):
+        step_events.append({
+            "event": "KILL_CANCEL_INCOMPLETE",
+            "level": "WARNING",
+            "venue": vid,
+            "errors": kill_cancel_res.get("errors") or [],
+            "remaining_entry_orders": kill_cancel_res.get("remaining_entry_orders") or [],
+        })
+    fsm.state["last_atr_pcts"] = {k: round(v, 4) for k, v in atr_pcts.items()}
+
+    if live_armed:
+        live_armed = sync_live_fsm_events(
+            ex,
+            step_events,
+            live_armed=live_armed,
+            vault=vault,
+            live_executions=live_executions,
+            live_errors=live_errors,
+        )
+
+    # 函数内 lazy import 同源 4h Meta-Carry 权重求解器（严格 0 架构倒流）
+    mc_res: dict[str, Any]
+    try:
+        from quant_system.research_os.institutional_portfolio_engine import (
+            compute_live_crypto_meta_carry_weights,
+        )
+
+        raw_mc = compute_live_crypto_meta_carry_weights(
+            signal_bars_map_4h,
+            interval="4h",
+            rebalance_bars=4,
+            vol_target_ann=0.15,
+            max_gross=1.0,
+            gp_alpha=0.35,
+            use_meta_sizer=True,
+        )
+        mc_res = dict(raw_mc) if isinstance(raw_mc, dict) else {"ok": False, "error": "invalid_weights_response"}
+    except Exception as mc_err:  # noqa: BLE001
+        mc_res = {"ok": False, "error": f"{type(mc_err).__name__}: {mc_err}"}
+
+    raw_tw = mc_res.get("target_weights") if isinstance(mc_res.get("target_weights"), dict) else {}
+    target_weights: dict[str, float] = {}
+    for s_k, w_v in raw_tw.items():
+        try:
+            fw = float(w_v)
+            if math.isfinite(fw):
+                target_weights[str(s_k).strip().upper()] = fw
+        except (TypeError, ValueError):
+            continue
+
+    weights_ok = bool(mc_res.get("ok")) and bool(target_weights)
+    mc_error = str(mc_res.get("error") or "") if not weights_ok else None
+    if not weights_ok and not mc_error:
+        mc_error = "empty_target_weights"
+
+    as_of_ts_raw = mc_res.get("as_of_ts")
+    latest_bar_ts = 0
+    if as_of_ts_raw is not None:
+        try:
+            latest_bar_ts = int(as_of_ts_raw)
+        except (TypeError, ValueError):
+            latest_bar_ts = 0
+    if latest_bar_ts <= 0:
+        latest_bar_ts = max((int(b[-1]["t"]) for b in bars_map_4h.values() if b), default=0)
+
+    prev_mc_meta = fsm.state.get("meta_carry_meta") if isinstance(fsm.state.get("meta_carry_meta"), dict) else {}
+    last_rebal_bar_ts = int(prev_mc_meta.get("last_rebalance_bar_ts") or 0)
+
+    has_direction_flip = False
+    if weights_ok:
+        for held_sym, held_pos in (fsm.state.get("positions") or {}).items():
+            if not isinstance(held_pos, dict) or held_pos.get("pending_reconcile"):
+                continue
+            cur_side = str(held_pos.get("side") or "").upper()
+            tw_h = float(target_weights.get(str(held_sym).upper(), 0.0) or 0.0)
+            if (cur_side == "LONG" and tw_h <= -0.02) or (cur_side == "SHORT" and tw_h >= 0.02):
+                has_direction_flip = True
+                break
+
+    same_bar_window = bool(last_rebal_bar_ts > 0 and latest_bar_ts > 0 and latest_bar_ts <= last_rebal_bar_ts)
+    should_rebalance = bool(weights_ok and ((not same_bar_window) or has_direction_flip))
+    rebalance_skipped_same_bar = bool(weights_ok and same_bar_window and not has_direction_flip)
+
+    signals_out: list[dict[str, Any]] = []
+    rebalance_actions: list[dict[str, Any]] = []
+    opened: list[dict[str, Any]] = []
+    guard_rejects: list[str] = []
+    guard_checks_count = 0
+    guard_approved_count = 0
+    guard_rejected_count = 0
+
+    allow_new_opens = (not kill_active) and ((not live_requested) or live_armed)
+    cfg_max_tf_slots = int(ax_p.get("max_tradfi_slots", 1))
+    eff_max_tradfi_slots: int | None = (cfg_max_tf_slots if cfg_max_tf_slots > 0 else None) if eff_scope == "both" else None
+
+    if weights_ok:
+        now_iso = ref_now.isoformat(timespec="seconds")
+        # 1) 已有持仓若与目标方向相反或目标权重归零 (abs(w) < 0.015)，在允许调仓时安全平仓（不破坏保护单安全规则）
+        if should_rebalance and allow_new_opens:
+            for sym_held, pos_held in list((fsm.state.get("positions") or {}).items()):
+                if not isinstance(pos_held, dict) or pos_held.get("pending_reconcile"):
+                    continue
+                sym_up = str(sym_held).strip().upper()
+                cur_side = str(pos_held.get("side") or "").upper()
+                tw = float(target_weights.get(sym_up, 0.0) or 0.0)
+                is_opposite = (cur_side == "LONG" and tw < 0.0) or (cur_side == "SHORT" and tw > 0.0)
+                is_zeroed = abs(tw) < 0.015
+                if not (is_opposite or is_zeroed):
+                    continue
+                mark_px = float(marks.get(sym_up) or pos_held.get("mark_price") or 0.0)
+                if mark_px <= 0.0:
+                    continue
+                close_reason = "META_CARRY_DIRECTION_FLIP" if is_opposite else "META_CARRY_ZERO_TARGET"
+                if live_armed:
+                    try:
+                        flat_ack = ex.flatten_position(sym_up)
+                        live_executions.append(
+                            {"action": "META_CARRY_FLATTEN", "symbol": sym_up, "reason": close_reason, "ack": flat_ack}
+                        )
+                    except Exception as fl_err:  # noqa: BLE001
+                        live_errors.append(f"meta_carry flatten {sym_up}: {type(fl_err).__name__}: {fl_err}")
+                        continue
+                closed_ev = fsm._close_full(
+                    sym_up,
+                    exit_price=mark_px,
+                    reason=close_reason,
+                    liquidated=False,
+                    ts=now_iso,
+                )
+                act_rec = {
+                    "event": "META_CARRY_REBALANCE_CLOSE",
+                    "action": "CLOSE",
+                    "symbol": sym_up,
+                    "side": cur_side,
+                    "target_weight": round(tw, 6),
+                    "price": round(mark_px, 6),
+                    "reason": close_reason,
+                    "pnl_usd": closed_ev.get("pnl_usd", 0.0) if isinstance(closed_ev, dict) else 0.0,
+                }
+                step_events.append(act_rec)
+                rebalance_actions.append(act_rec)
+
+        # 2) 对 abs(w) >= 0.02 的多空目标标的构造标准 AlphaXSignal
+        ranked_targets = sorted(
+            ((s, w) for s, w in target_weights.items() if abs(w) >= 0.02 and float(marks.get(s) or 0.0) > 0.0),
+            key=lambda kv: (-abs(kv[1]), kv[0]),
+        )
+        mc_candidates: list[tuple[AlphaXSignal, float, float]] = []
+        for sym_t, w_t in ranked_targets:
+            mark_px = float(marks[sym_t])
+            side_t = "LONG" if w_t > 0.0 else "SHORT"
+            conviction = round(min(92.0, max(60.0, 60.0 + min(abs(w_t), 0.40) / 0.40 * 32.0)), 1)
+            rec_lev = 3 if abs(w_t) >= 0.20 else 2
+            atr_frac = max(0.012, min(0.045, float(atr_pcts.get(sym_t, 2.0)) / 100.0))
+            stop_dist = max(0.015, min(0.050, atr_frac * 2.0))
+            expected_rr = 2.5
+            maker_off = 0.0002
+            if side_t == "LONG":
+                maker_px = round(mark_px * (1.0 - maker_off), 6)
+                stop_px = round(mark_px * (1.0 - stop_dist), 6)
+                tp_px = round(mark_px * (1.0 + stop_dist * expected_rr), 6)
+            else:
+                maker_px = round(mark_px * (1.0 + maker_off), 6)
+                stop_px = round(mark_px * (1.0 + stop_dist), 6)
+                tp_px = round(mark_px * (1.0 - stop_dist * expected_rr), 6)
+            sig = AlphaXSignal(
+                symbol=sym_t,
+                venue_id=vid,
+                regime="META_CARRY_4H",
+                action=side_t,
+                conviction=conviction,
+                expected_rr=expected_rr,
+                entry_price=round(mark_px, 6),
+                maker_limit_price=maker_px,
+                stop_price=stop_px,
+                take_profit_price=tp_px,
+                stop_dist_pct=round(stop_dist * 100.0, 3),
+                recommended_leverage=rec_lev,
+                rationale=(
+                    f"Meta-Carry 4h 同源目标权重 {w_t * 100.0:+.2f}% "
+                    f"(eff_n={float(mc_res.get('effective_n') or 0.0):.2f}, "
+                    f"gross={float(mc_res.get('gross_exposure') or 0.0):.2f}, "
+                    f"oi_cov={float(mc_res.get('oi_coverage_pct') or 0.0):.1f}%)"
+                ),
+            )
+            signals_out.append({
+                **sig.to_dict(),
+                "signal": side_t,
+                "target_weight": round(float(w_t), 6),
+                "min_notional_usd": float(min_notionals.get(sym_t, 5.0)),
+            })
+            mc_candidates.append((sig, float(w_t), float(min_notionals.get(sym_t, 5.0))))
+
+        # 3) 100% 经过 FuturesRiskGuard.evaluate_entry + ConvexityExecutionFSM + STOP_MARKET + KILL_SWITCH 执行开仓
+        if should_rebalance and allow_new_opens:
+            raw_eq_risk = fsm.state.get("equity_usd")
+            cur_eq_for_risk = max(0.0, float(raw_eq_risk)) if raw_eq_risk is not None else float(cap or 10_000.0)
+            if effective_live_cap is not None:
+                cur_eq_for_risk = min(cur_eq_for_risk, float(effective_live_cap))
+            if prof == "micro_challenge":
+                max_risk = 4.5 if cur_eq_for_risk < 500.0 else (3.0 if cur_eq_for_risk < 1000.0 else 2.2)
+            else:
+                max_risk = min(2.5, max(0.5, float(rt_cfg.futures_max_risk_per_trade_pct or 1.5)))
+
+            for sig, w_t, min_not in mc_candidates:
+                if kill_active or eff_kill_path.exists() or (live_requested and not live_armed):
+                    if eff_kill_path.exists():
+                        kill_active = True
+                    break
+                if sig.symbol in (fsm.state.get("positions") or {}):
+                    continue
+
+                is_tf_sym = str(sig.symbol).upper() in tradfi_set
+                asset_cls = "TRADFI_PERP" if is_tf_sym else "CRYPTO_PERP"
+                if leverage_override is not None:
+                    eff_req_lev = int(leverage_override)
+                else:
+                    eff_req_lev = min(3, max(1, int(sig.recommended_leverage)))
+
+                pending_intents = fsm.state.setdefault("pending_live_intents", {})
+                if live_armed and sig.symbol in pending_intents:
+                    resolved_prev = _reconcile_crypto_pending_intent(
+                        ex,
+                        fsm,
+                        sig.symbol,
+                        pending_intents[sig.symbol],
+                        rt_cfg=rt_cfg,
+                        live_executions=live_executions,
+                        live_errors=live_errors,
+                        step_events=step_events,
+                        source_error="pre_open_reconcile",
+                    )
+                    if not resolved_prev:
+                        continue
+
+                # 无论纸面或实盘，100% 先过 FuturesRiskGuard.evaluate_entry 闸门（唯一最终风控权威）
+                fsm._recompute()
+                raw_eq_val = fsm.state.get("equity_usd")
+                raw_cur_eq = max(0.0, float(raw_eq_val)) if raw_eq_val is not None else max(0.0, float(cap))
+                raw_init_val = fsm.state.get("initial_capital_usd")
+                raw_peak_val = fsm.state.get("peak_equity_usd")
+                peak_candidates = [raw_cur_eq]
+                if raw_init_val is not None and float(raw_init_val) > 0.0:
+                    peak_candidates.append(float(raw_init_val))
+                if raw_peak_val is not None and float(raw_peak_val) > 0.0:
+                    peak_candidates.append(float(raw_peak_val))
+                raw_peak_eq = max(peak_candidates)
+                raw_dd_frac = max(0.0, (raw_peak_eq - raw_cur_eq) / raw_peak_eq) if raw_peak_eq > 1e-9 else 0.0
+
+                cur_eq = raw_cur_eq
+                cur_avail = max(0.0, float(fsm.state.get("available_balance_usd") or 0.0))
+                if effective_live_cap is not None:
+                    other_used = sum(
+                        float(p.get("isolated_margin_usd") or 0.0)
+                        for p in (fsm.state.get("positions") or {}).values()
+                        if isinstance(p, dict)
+                    )
+                    cur_eq = min(cur_eq, float(effective_live_cap))
+                    cur_avail = min(cur_avail, max(0.0, float(effective_live_cap) - other_used))
+                guard_daily_pnl_usd = -cur_eq * raw_dd_frac
+                guard_entry_px = float(sig.maker_limit_price if fsm.maker_only_entry else sig.entry_price)
+
+                guard_checks_count += 1
+                guard_chk = fsm.guard.evaluate_entry(
+                    symbol=str(sig.symbol),
+                    side=str(sig.action),
+                    entry_price=guard_entry_px,
+                    stop_price=float(sig.stop_price),
+                    requested_leverage=int(eff_req_lev),
+                    margin_mode="ISOLATED",
+                    equity_usd=cur_eq,
+                    available_balance_usd=cur_avail,
+                    daily_pnl_usd=guard_daily_pnl_usd,
+                    funding_rate_pct=float(funding_rates_pct.get(str(sig.symbol), 0.0)),
+                    max_risk_per_trade_pct=max_risk,
+                    allow_high_leverage_sandbox=bool(rt_cfg.futures_allow_high_leverage_sandbox),
+                    is_tradfi_perp=is_tf_sym,
+                    conviction=float(sig.conviction),
+                    kill_switch_path=eff_kill_path,
+                    now=ref_now,
+                )
+                if (
+                    not guard_chk.approved
+                    or int(guard_chk.effective_leverage) < 1
+                    or int(guard_chk.effective_leverage) > HARD_MAX_LEVERAGE
+                ):
+                    guard_rejected_count += 1
+                    rej_msg = f"risk_guard {sig.symbol}: {guard_chk.reason}"
+                    guard_rejects.append(rej_msg)
+                    if live_armed:
+                        live_errors.append(rej_msg)
+                    continue
+                guard_approved_count += 1
+
+                capped_lev = min(int(eff_req_lev), int(guard_chk.effective_leverage), HARD_MAX_LEVERAGE)
+                desired_notional = cur_eq * abs(float(w_t))
+                bounded_notional = min(desired_notional, float(guard_chk.notional_usd))
+                res = fsm.try_open_from_signal(
+                    sig,
+                    leverage_override=capped_lev,
+                    max_risk_pct=max_risk,
+                    min_notional_usd=min_not,
+                    target_notional_usd=bounded_notional if bounded_notional > 0.0 else None,
+                    allow_high_leverage_sandbox=bool(rt_cfg.futures_allow_high_leverage_sandbox),
+                    asset_class=asset_cls,
+                    max_tradfi_slots=eff_max_tradfi_slots,
+                    now=ref_now,
+                )
+                if not res.get("ok"):
+                    continue
+                pos = res["position"]
+                if (
+                    int(pos["leverage"]) > int(guard_chk.effective_leverage)
+                    or float(pos["quantity"]) > float(guard_chk.quantity) + 1e-6
+                ):
+                    target_lev = min(int(pos["leverage"]), int(guard_chk.effective_leverage))
+                    rec_guard = fsm.reconcile_position_to_guard(
+                        sig.symbol,
+                        effective_leverage=target_lev,
+                        guard_quantity=float(guard_chk.quantity),
+                        guard_liquidation_price=(
+                            float(guard_chk.liquidation_price)
+                            if target_lev == int(guard_chk.effective_leverage)
+                            else None
+                        ),
+                        min_notional_usd=min_not,
+                    )
+                    if not rec_guard.get("ok"):
+                        _rollback_opened_position(fsm, sig.symbol, pos, rt_cfg)
+                        rej_msg = f"risk_guard_reconcile {sig.symbol}: {rec_guard.get('reason')}"
+                        guard_rejects.append(rej_msg)
+                        if live_armed:
+                            live_errors.append(rej_msg)
+                        continue
+                    pos = rec_guard["position"]
+                if (
+                    int(pos["leverage"]) > int(guard_chk.effective_leverage)
+                    or int(pos["leverage"]) > HARD_MAX_LEVERAGE
+                    or float(pos["quantity"]) > float(guard_chk.quantity) + 1e-5
+                ):
+                    _rollback_opened_position(fsm, sig.symbol, pos, rt_cfg)
+                    rej_msg = (
+                        f"risk_guard_invariant {sig.symbol}: FSM ({pos['leverage']}x, qty={pos['quantity']}) "
+                        f"超出 guard ({guard_chk.effective_leverage}x, qty={guard_chk.quantity})"
+                    )
+                    guard_rejects.append(rej_msg)
+                    if live_armed:
+                        live_errors.append(rej_msg)
+                    continue
+
+                pos["asset_class"] = asset_cls
+                pos["strategy_mode"] = "meta_carry_4h"
+                pos["target_weight"] = round(float(w_t), 6)
+                pos["guard_effective_leverage"] = int(guard_chk.effective_leverage)
+                pos["guard_approved"] = True
+                pos["leverage_mode"] = "fixed" if leverage_override is not None else "meta_carry_capped"
+
+                if live_armed:
+                    if eff_kill_path.exists():
+                        _rollback_opened_position(fsm, sig.symbol, pos, rt_cfg)
+                        kill_active = True
+                        live_armed = False
+                        live_errors.append(f"open {sig.symbol}: 检测到 KILL_SWITCH 激活，已阻断实盘开仓")
+                        continue
+                    cur_vst = vault.status()
+                    if cur_vst.get("enrolled") and cur_vst.get("sealed"):
+                        _rollback_opened_position(fsm, sig.symbol, pos, rt_cfg)
+                        live_errors.append(f"open {sig.symbol}: 安全金库处于加密封存态，禁止实盘下单")
+                        live_armed = False
+                        continue
+                    _ORDER_VELOCITY_BREAKER.kill_switch_path = eff_kill_path
+                    _ORDER_VELOCITY_BREAKER.audit_chain = TamperEvidentAuditChain(
+                        eff_kill_path.parent / "security_audit_chain.jsonl"
+                    )
+                    ref_mid = float(marks.get(str(pos["symbol"])) or pos["entry_price"])
+                    ok_vel, vel_reason = _ORDER_VELOCITY_BREAKER.check_and_record_order(
+                        str(pos["symbol"]),
+                        float(pos["entry_price"]),
+                        ref_mid,
+                        now=ref_now.timestamp(),
+                        venue=vid,
+                    )
+                    if not ok_vel:
+                        _rollback_opened_position(fsm, sig.symbol, pos, rt_cfg)
+                        live_errors.append(f"breaker {sig.symbol}: {vel_reason}")
+                        if vel_reason == "RUNAWAY_ORDER_LOOP" or eff_kill_path.exists():
+                            if not eff_kill_path.exists():
+                                eff_kill_path.parent.mkdir(parents=True, exist_ok=True)
+                                eff_kill_path.write_text(f"{ref_now.isoformat()} {vel_reason}\n", encoding="utf-8")
+                            vault.seal_and_zeroize(emergency=True, reason="order_velocity_breaker")
+                            kill_active = True
+                            live_armed = False
+                        continue
+                    if eff_kill_path.exists():
+                        _rollback_opened_position(fsm, sig.symbol, pos, rt_cfg)
+                        kill_active = True
+                        live_armed = False
+                        live_errors.append(f"open {sig.symbol}: 下单前复查 KILL_SWITCH 已激活，已阻断发单")
+                        continue
+                    try:
+                        base_acct = ex.account_summary()
+                        base_st = str(base_acct.get("status") or "ready").lower() if isinstance(base_acct, dict) else "invalid"
+                        if not isinstance(base_acct, dict) or base_st not in {"ready", "ok"}:
+                            raise RuntimeError(f"account_summary status={base_st}")
+                        base_sides = _crypto_position_sides(base_acct, str(pos["symbol"]))
+                    except Exception as base_err:  # noqa: BLE001
+                        _rollback_opened_position(fsm, sig.symbol, pos, rt_cfg)
+                        live_errors.append(
+                            f"open {sig.symbol}: 发单前真实仓位基线获取失败，禁止实盘下单: {type(base_err).__name__}: {base_err}"
+                        )
+                        continue
+                    if eff_kill_path.exists():
+                        _rollback_opened_position(fsm, sig.symbol, pos, rt_cfg)
+                        kill_active = True
+                        live_armed = False
+                        live_errors.append(f"open {sig.symbol}: 获取仓位基线后检测到 KILL_SWITCH 激活，已阻断发单")
+                        continue
+                    client_intent_id = _deterministic_crypto_client_order_id(
+                        venue=vid,
+                        symbol=str(pos["symbol"]),
+                        side=str(pos["side"]),
+                        ref_now=ref_now,
+                        quantity=float(pos["quantity"]),
+                        limit_price=float(pos["entry_price"]),
+                    )
+                    intent_rec: dict[str, Any] = {
+                        "client_order_id": client_intent_id,
+                        "venue": vid,
+                        "symbol": str(pos["symbol"]),
+                        "side": str(pos["side"]),
+                        "quantity": float(pos["quantity"]),
+                        "entry_price": float(pos["entry_price"]),
+                        "stop_price": float(pos["initial_stop_price"]),
+                        "leverage": int(pos["leverage"]),
+                        "baseline_position_known": True,
+                        "baseline_position_long": float(base_sides["LONG"]),
+                        "baseline_position_short": float(base_sides["SHORT"]),
+                        "status": "SUBMITTING",
+                        "created_utc": ref_now.isoformat(timespec="seconds"),
+                    }
+                    pending_intents[str(pos["symbol"]).upper()] = intent_rec
+                    pos["client_order_id"] = client_intent_id
+                    pos["pending_reconcile"] = True
+                    fsm.save()
+                    try:
+                        place_kwargs: dict[str, Any] = {
+                            "symbol": str(pos["symbol"]),
+                            "side": str(pos["side"]),
+                            "quantity": float(pos["quantity"]),
+                            "leverage": int(pos["leverage"]),
+                            "limit_price": float(pos["entry_price"]),
+                            "stop_price": float(pos["initial_stop_price"]),
+                            "take_profit_price": float(pos["take_profit_price"]) if float(pos.get("take_profit_price") or 0) > 0 else None,
+                        }
+                        if _callable_accepts_kwarg(ex.place_maker_protected_entry, "client_order_id"):
+                            place_kwargs["client_order_id"] = client_intent_id
+                        ord_ack = ex.place_maker_protected_entry(**place_kwargs)
+                        pending_intents.pop(str(pos["symbol"]).upper(), None)
+                        pos.pop("pending_reconcile", None)
+                        pos.pop("unprotected_warning", None)
+                        pos["live_order_synced"] = True
+                        if isinstance(ord_ack, dict) and ord_ack.get("client_order_id"):
+                            pos["client_order_id"] = str(ord_ack["client_order_id"])
+                        fsm.save()
+                        live_executions.append({
+                            "action": "OPEN_PROTECTED",
+                            "client_intent_id": client_intent_id,
+                            "symbol": pos["symbol"],
+                            "ack": ord_ack,
+                        })
+                    except Exception as l_err:  # noqa: BLE001
+                        sym_check = str(pos["symbol"]).strip().upper()
+                        err_txt = f"{type(l_err).__name__}: {l_err}"
+                        intent_rec["status"] = "UNKNOWN"
+                        intent_rec["last_error"] = err_txt
+                        pending_intents[sym_check] = intent_rec
+                        fsm.save()
+                        resolved_safe = _reconcile_crypto_pending_intent(
+                            ex,
+                            fsm,
+                            sym_check,
+                            intent_rec,
+                            rt_cfg=rt_cfg,
+                            live_executions=live_executions,
+                            live_errors=live_errors,
+                            step_events=step_events,
+                            source_error=err_txt,
+                        )
+                        live_errors.append(f"open {sig.symbol}: {err_txt}")
+                        if not resolved_safe and sym_check in (fsm.state.get("positions") or {}):
+                            opened.append(fsm.state["positions"][sym_check])
+                        continue
+
+                opened.append(pos)
+
+    if live_armed and bool(getattr(rt_cfg, "crypto_reconcile_enabled", False)):
+        try:
+            from quant_system.prism_core.alpha_x.live_reconcile import maybe_reconcile_live_positions
+
+            pw_enabled = bool(getattr(rt_cfg, "crypto_private_ws_enabled", False))
+            pw_key = get_secret("binance_api_key", path=secrets_path) if pw_enabled else ""
+            pw_secret = get_secret("binance_api_secret", path=secrets_path) if pw_enabled else ""
+            rec_report = maybe_reconcile_live_positions(
+                venue=vid,
+                account_summary=ex.account_summary(),
+                local_positions=fsm.state.get("positions") or {},
+                kill_switch_path=eff_kill_path,
+                enabled=True,
+                interval_seconds=float(getattr(rt_cfg, "crypto_reconcile_interval_seconds", 30.0)),
+                kill_on_critical=bool(getattr(rt_cfg, "crypto_reconcile_kill_on_critical", True)),
+                private_ws=pw_enabled,
+                api_key=pw_key,
+                api_secret=pw_secret,
+                private_ws_stale_seconds=float(
+                    getattr(rt_cfg, "crypto_private_ws_stale_seconds", 60.0)
+                ),
+                now=ref_now.timestamp(),
+            )
+            if rec_report is not None:
+                step_events.append({
+                    "event": "LIVE_POSITION_RECONCILIATION",
+                    "level": "INFO" if rec_report.get("in_sync") else "WARNING",
+                    "venue": vid,
+                    "in_sync": bool(rec_report.get("in_sync")),
+                    "critical_drifts": int(rec_report.get("critical_drifts") or 0),
+                    "total_drifts": int(rec_report.get("total_drifts") or 0),
+                    "kill_switch_triggered": bool(rec_report.get("kill_switch_triggered")),
+                    "drifts": rec_report.get("drifts") or [],
+                })
+                if rec_report.get("kill_switch_triggered"):
+                    kill_active = True
+                    live_armed = False
+                    live_errors.append("周期性持仓对账检测到严重漂移，已触发 KILL_SWITCH 熔断")
+        except Exception as rec_err:  # noqa: BLE001
+            live_errors.append(f"periodic reconcile: {type(rec_err).__name__}: {rec_err}")
+
+    rebalanced_this_cycle = bool(should_rebalance and allow_new_opens and weights_ok)
+    recorded_rebal_ts = latest_bar_ts if (rebalanced_this_cycle and latest_bar_ts > 0) else last_rebal_bar_ts
+    active_target_count = sum(1 for w in target_weights.values() if abs(w) >= 0.02)
+
+    meta_carry_summary: dict[str, Any] = {
+        "ok": weights_ok,
+        "preset": str(mc_res.get("preset") or "lopez_meta_crypto_carry_trend"),
+        "interval": "4h",
+        "effective_n": round(float(mc_res.get("effective_n") or 0.0), 4),
+        "gross_exposure": round(float(mc_res.get("gross_exposure") or 0.0), 4),
+        "net_exposure": round(float(mc_res.get("net_exposure") or 0.0), 4),
+        "target_count": int(active_target_count),
+        "oi_coverage_pct": round(float(mc_res.get("oi_coverage_pct") or 0.0), 2),
+        "meta_active": bool(mc_res.get("meta_active", False)),
+        "bars_used": int(mc_res.get("bars_used") or 0),
+        "symbols_evaluated": int(mc_res.get("symbols_evaluated") or len(bars_map_4h)),
+        "as_of_ts": int(latest_bar_ts) if latest_bar_ts > 0 else None,
+        "rebalanced": rebalanced_this_cycle,
+        "rebalance_skipped_same_bar": rebalance_skipped_same_bar,
+        "guard_checks_count": guard_checks_count,
+        "guard_approved_count": guard_approved_count,
+        "guard_rejected_count": guard_rejected_count,
+        "error": mc_error,
+    }
+
+    fsm.state["engine"] = "meta_carry_4h_alphax"
+    fsm.state["strategy_mode"] = "meta_carry_4h"
+    fsm.state["cycles_run"] = int(fsm.state.get("cycles_run") or 0) + 1
+    fsm.state["execution_mode"] = "live" if live_armed else "paper"
+    fsm.state["kill_switch"] = kill_active
+    fsm.state["trade_scope"] = eff_scope
+    fsm.state["leverage_mode"] = eff_lev_mode
+    fsm.state["active_universe"] = list(bars_map_4h.keys())
+    fsm.state["last_signals"] = signals_out[:12]
+    fsm.state["meta_carry_summary"] = meta_carry_summary
+    fsm.state["meta_carry_meta"] = {
+        "preset": meta_carry_summary["preset"],
+        "interval": "4h",
+        "last_rebalance_bar_ts": int(recorded_rebal_ts),
+        "last_rebalance_utc": (
+            ref_now.isoformat(timespec="seconds")
+            if rebalanced_this_cycle
+            else str(prev_mc_meta.get("last_rebalance_utc") or "")
+        ),
+        "rebalance_skipped_same_bar": rebalance_skipped_same_bar,
+        "target_weights": {k: round(v, 6) for k, v in target_weights.items()},
+        "rebalance_actions": rebalance_actions,
+        "guard_rejects": guard_rejects,
+        "error": mc_error,
+        "updated_utc": ref_now.isoformat(timespec="seconds"),
+    }
+    fsm.save()
+    report = build_attribution_report(fsm.state)
+    return {
+        "ok": True,
+        "venue": vid,
+        "strategy_mode": "meta_carry_4h",
+        "execution_mode": "live" if live_armed else "paper",
+        "kill_switch": kill_active,
+        "meta_carry_summary": meta_carry_summary,
+        "exchange_profile": ex.profile.to_dict(),
+        "state": fsm.state,
+        "attribution": report,
+        "step_events": step_events,
+        "opened": opened,
+        "live_executions": live_executions,
+        "live_errors": live_errors,
+    }
+
+
 def _run_alpha_x_cycle_locked(
     *,
     rt_cfg: Any,
@@ -1699,6 +2721,40 @@ def _run_alpha_x_cycle_locked(
 
     # 周期伊始先基于现有净值重算实时回撤 current_drawdown_pct，确保旧版状态文件也能立即解冻
     fsm._recompute()
+    crypto_strat_mode = str(getattr(rt_cfg, "crypto_strategy_mode", "pure_math_cta") or "pure_math_cta").strip().lower()
+    if crypto_strat_mode == "meta_carry_4h":
+        return _run_meta_carry_4h_cycle_locked(
+            fsm=fsm,
+            rt_cfg=rt_cfg,
+            vid=vid,
+            prof=prof,
+            cap=cap,
+            ex=ex,
+            ref_now=ref_now,
+            eff_kill_path=eff_kill_path,
+            kill_active=kill_active,
+            vault=vault,
+            live_requested=live_requested,
+            live_armed=live_armed,
+            effective_live_cap=effective_live_cap,
+            live_executions=live_executions,
+            live_errors=live_errors,
+            kill_cancel_incomplete=kill_cancel_incomplete,
+            kill_cancel_res=kill_cancel_res,
+            symbols=symbols,
+            target_syms=target_syms,
+            eff_scope=eff_scope,
+            tradfi_set=tradfi_set,
+            meta_cache=meta_cache,
+            prem_cache=prem_cache,
+            tik_cache=tik_cache,
+            ws_ticks=ws_ticks,
+            eff_lev_mode=eff_lev_mode,
+            leverage_override=leverage_override,
+            adapter=adapter,
+            secrets_path=secrets_path,
+            ax_p=ax_p,
+        )
     cur_dd_pct = float(fsm.state.get("current_drawdown_pct") or 0.0)
     eff_dd_stop = max(12.0, float(getattr(fsm, "max_dd_stop_pct", 20.0) or 20.0))
     # 若处于空仓回撤爬坑期（且净值仍健康），向 Pulse 编排器传受限预算回撤，避免 0% 现金永久锁死

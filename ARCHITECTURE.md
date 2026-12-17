@@ -2,13 +2,13 @@
 
 > **English** · [简体中文](ARCHITECTURE_ZH.md)
 >
-> **PrismQuant v0.33.0 · Lumen OS 1.5 · Dual-Domain Physical Isolation · EDFS AppContainer/POSIX Air-Gap Sandbox · GP-2013 & Man AHL 2015 Kernels · Custom `.py` 6-Gate AST Plugins · 6-Layer Risk Command Center · Zero-Bypass 3D Prism Auth · 13-Client Local MCP**
+> **PrismQuant v0.34.0 · Lumen OS 1.5 · Dual-Domain Physical Isolation · EDFS AppContainer/POSIX Air-Gap Sandbox · GP-2013 & Man AHL 2015 Kernels · Custom `.py` 6-Gate AST Plugins · 6-Layer Risk Command Center · Zero-Bypass 3D Prism Auth · 13-Client Local MCP**
 
 ---
 
 ## 1. Executive Overview
 
-**PrismQuant (`v0.33.0`, powered by Lumen OS 1.5)** is a **local-first**, **evidence-first** quantitative research and execution operating system built around **Dual-Domain Physical Isolation**. It strictly decouples **Traditional Finance (TradFi: US equities, ETFs, OPRA options, SEC alternative data)**, **Cryptocurrency Derivatives (Crypto: 24/7 spot & USD-M perpetuals)**, and **Prediction Markets (Polymarket Route A)** across data ingestion, ledger state, math kernels, and fail-closed risk gates.
+**PrismQuant (`v0.34.0`, powered by Lumen OS 1.5)** is a **local-first**, **evidence-first** quantitative research and execution operating system built around **Dual-Domain Physical Isolation**. It strictly decouples **Traditional Finance (TradFi: US equities, ETFs, OPRA options, SEC alternative data)**, **Cryptocurrency Derivatives (Crypto: 24/7 spot & USD-M perpetuals)**, and **Prediction Markets (Polymarket Route A)** across data ingestion, ledger state, math kernels, and fail-closed risk gates.
 
 At the product layer, **Lumen OS 1.5** provides the unified research and control plane:
 - **Six-step Research Workbench** backed by platform-first official data sources (US 4 brokers: Schwab / IBKR / Alpaca / Tradier + Crypto primary exchanges, with Yahoo / `binance.vision` strictly as fallback and Binance HTTP 451 auto-failover to OKX), a local DuckDB L2/L3 rich data warehouse, Point-in-Time (PIT) anti-lookahead guards, a 2×6 12-KPI hero diagnostic matrix, a 4-dimensional causal AST factor lab, a strictly causal 4-state HMM filter, a custom-date accelerated two-stage Fast Backtest (`Stage A vs Stage B` with Reality Gap friction waterfall), and a Shadow-Paper-to-Live Candidate queue;
@@ -257,9 +257,9 @@ Enforced in CI via AST structural contracts (`scripts/check_module_contracts.py`
 
 ---
 
-## 8. `v0.12.0` – `v0.33.0` Generational Architecture Upgrades
+## 8. `v0.12.0` – `v0.34.0` Generational Architecture Upgrades
 
-1. **Structural Slimming, Contract Governance & Test Baseline (`v0.20.0 – v0.33.0`)**:
+1. **Structural Slimming, Contract Governance & Test Baseline (`v0.20.0 – v0.34.0`)**:
    - Enforced strict unidirectional layer contracts across **220 governed Python modules** (**25** subpackages + **15** root modules, **743** module-level edges, **0** violations via `scripts/check_module_contracts.py`) backed by **1,099** automated offline tests across **161** test files (`371` Python files, `169,101` lines repo-wide).
    - Zero-bypass local admin authentication (`dashboard/auth.py`: salted `scrypt` + `HttpOnly` cookies + 5-attempt lockout + `.pq_admin_seal.json` `AUTH_TAMPER_LOCKED` anti-tamper seal + TOTP reset / `RESET-PRISMQUANT` factory reset) paired with a 60fps pure-Canvas 3D optical prism portal, 5-step onboarding wizard, and the built-in [`docs/QUANT_BEGINNER_GUIDE.md`](docs/QUANT_BEGINNER_GUIDE.md).
 2. **`v0.30.0` — Lumen OS 1.5 (Razor): EDFS, Crypto Alpha-X Phase 0–2, Prediction 3-Pillar & 13-Client MCP**:
@@ -282,7 +282,7 @@ Enforced in CI via AST structural contracts (`scripts/check_module_contracts.py`
    - **Dual-Layer Alpha & Free Schwab OPRA Options Surface**: Added `compute_chain_gex_and_tail()` atomic `summary.json` + DuckDB `options_surface_snapshots` time-series bridge (`schwab_chain.py`, `tradfi_alt_factors.py`, `live_vol_signal.py`); sunk fast L3 orderflow (`microstructure_context`: VPIN/OFI/Footprint) to `plan_cta_execution_slices()` with zero-delay protective-stop pass-through; added slow orthogonal cross-sectional factors (`funding_carry_slow`, `oi_price_divergence_slow`) and Carry opportunity scoring/health reports.
    - **Research OS Full-Chain P0/P1 Hardening**: Mid-rank tie handling, Newey-West HAC in `factor_lab`, fixed `get_snapshot()` dispatcher crash & idle snapshot dedup, removed Double Z-score, added direction-sensitive real crypto funding rates, fixed `$TNX` 10× scaling & true intraday `tradfi 4h` aggregation, and aligned `#rosCsSummaryCard` Material You corner radius.
    - **Full-Repo 14 P0 + 14 P1 Red-Team Resolution**: Blocked forged EDFS L3 parameters (recomputed moments, `L3_OBS_MISMATCH`, `periods_per_year` & `trials_sharpe_std` floors) and L0 AST lookahead operators (`bfill`/`pct_change(-k)`/`diff(-k)`/`np.roll(-k)`/`rolling(center=True)`); enforced 80% IS causal HMM, pure-OOS DSR + per-fold WF resets, true stop-gap execution, prior-day intraday macro lag, and SEC Form 4 `dollar_value` PIT; preserved TradFi defensive de-leveraging and broke 100% `SHY` monthly rebalance deadlocks; eliminated circular `0.0%` crypto drift audit & `open_interest_usd` unit bug; and revived the 6-Layer Risk Center (`risk_overview.py`), K-line position/stop overlays, and Carry spot/perp basis separation.
-8. **`v0.33.0` — Multi-Fund Institutional Quant Core, Overlap-Exact Multi-Pod Blueprint & All-Weather Paper Parity**:
+8. **`v0.34.0` — Multi-Fund Institutional Quant Core, Overlap-Exact Multi-Pod Blueprint & All-Weather Paper Parity**:
    - **Multi-Fund Math Core (`research_os/institutional_math.py`)**: Shipped Bailey-Borwein-López de Prado-Zhu (2017) **CSCV/PBO** with boundary `purge_bars + embargo_bars` exclusion and flat-plateau diagnostics, López de Prado (2016) zero-inversion **HRP** (adaptive $N/T$ shrinkage + exact simplex projection), Two Sigma per-bar **causal cross-sectional orthogonalization**, and strictly causal **Meta-Labeling** (`s <= t - horizon - embargo`, never flipping primary direction).
    - **Institutional Portfolio Engine & Overlap-Exact Multi-Pod (`institutional_portfolio_engine.py`, `multi_pod_service.py`)**: Delivered 4 low-parameter (`<= 4`) institutional presets (`aqr_man_hrp_vol_trend`, `twosigma_ortho_multi_alpha`, `lopez_meta_crypto_carry_trend`, `bridgewater_antonacci_allweather` with `SHY/IEF/TLT/GLD` safe-haven parking), `"maker_mixed"` execution parity + mandatory `2.0×` friction stress testing, Choueifaty-Coignard common-overlap `DR >= 1.0`, independent `overlap_only_audit`, collinear pruning `select_orthogonal_pods()`, and `GET /api/research/multi-pod/blueprint` (`paper_only=True`).
    - **10-Hypothesis Registry, Live-Paper All-Weather Parity & Ops Hardening**: Expanded `configs/hypothesis_registry.yaml` to 10 schema-enforced hypotheses with cumulative `n_trials_audit`, EDFS trial ledger recording, and zero-trust server-recomputed `POST /api/research/hypotheses/promote`; registered `allweather_hrp_dual_mom` in `STRATEGY_REGISTRY` sharing identical math via `compute_live_allweather_hrp_target_weights()`; added automated `tradfi_opra_options_sync` + historical Parquet backfill, domain-decoupled `both` research (`tradfi_50 × 1d` / `crypto_broad × 1h`) + US zero-commission friction defaults, `pquant up --all-markets` venue lock isolation, and HTTP `401`-aware `probe_http()`.

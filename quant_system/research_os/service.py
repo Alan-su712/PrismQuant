@@ -83,6 +83,26 @@ _CANDLE_SLICE_CACHE_LOCK = threading.Lock()
 _CANDLE_SLICE_CACHE_TTL_S = 60.0
 _CANDLE_SLICE_CACHE_MAX = 48
 
+_CS_RESULT_CACHE: dict[tuple[Any, ...], tuple[float, dict[str, Any]]] = {}
+_CS_RESULT_CACHE_LOCK = threading.Lock()
+_CS_RESULT_CACHE_TTL_S = 90.0
+_CS_RESULT_CACHE_MAX = 24
+
+_CTA_RESULT_CACHE: dict[tuple[Any, ...], tuple[float, dict[str, Any]]] = {}
+_CTA_RESULT_CACHE_LOCK = threading.Lock()
+_CTA_RESULT_CACHE_TTL_S = 90.0
+_CTA_RESULT_CACHE_MAX = 24
+
+
+def clear_research_result_caches() -> None:
+    """数据仓库同步后立即清空进程内截面/CTA 计算缓存。"""
+    with _CS_RESULT_CACHE_LOCK:
+        _CS_RESULT_CACHE.clear()
+    with _CTA_RESULT_CACHE_LOCK:
+        _CTA_RESULT_CACHE.clear()
+    with _CANDLE_SLICE_CACHE_LOCK:
+        _CANDLE_SLICE_CACHE.clear()
+
 
 def _candles_fingerprint(candles: Sequence[Mapping[str, Any]]) -> str:
     n = len(candles)
@@ -619,7 +639,7 @@ def run_warehouse_sync_service(
     include_derivatives: bool = True,
     warehouse_path: Path = DEFAULT_WAREHOUSE_PATH,
 ) -> dict[str, Any]:
-    return sync_rich_universe_to_warehouse(
+    res = sync_rich_universe_to_warehouse(
         market=market,
         symbols=symbols,
         interval=interval,
@@ -627,6 +647,8 @@ def run_warehouse_sync_service(
         include_derivatives=include_derivatives,
         db_path=warehouse_path,
     )
+    clear_research_result_caches()
+    return res
 
 
 def run_cross_sectional_service(
@@ -642,6 +664,26 @@ def run_cross_sectional_service(
     warehouse_path: Path = DEFAULT_WAREHOUSE_PATH,
     panel_override: Mapping[str, Sequence[dict[str, Any]]] | None = None,
 ) -> dict[str, Any]:
+    cache_key: tuple[Any, ...] | None = None
+    if panel_override is None:
+        sym_key = tuple(sorted(str(s).upper() for s in symbols)) if symbols else None
+        cache_key = (
+            str(market).lower(),
+            sym_key,
+            str(interval).lower(),
+            int(limit),
+            str(factor_id),
+            int(forward_horizon),
+            round(float(oos_ratio), 4),
+            round(float(fee_bps_one_way), 4),
+            str(warehouse_path),
+        )
+        now_t = time.monotonic()
+        with _CS_RESULT_CACHE_LOCK:
+            hit = _CS_RESULT_CACHE.get(cache_key)
+            if hit is not None and (now_t - hit[0]) <= _CS_RESULT_CACHE_TTL_S:
+                return copy.deepcopy(hit[1])
+
     panel, data_meta = resolve_universe_panel(
         market=market,
         symbols=symbols,
@@ -660,6 +702,12 @@ def run_cross_sectional_service(
         fee_bps_one_way=fee_bps_one_way,
     )
     res["data_meta"] = data_meta
+    if cache_key is not None and res.get("ok"):
+        with _CS_RESULT_CACHE_LOCK:
+            if len(_CS_RESULT_CACHE) >= _CS_RESULT_CACHE_MAX:
+                oldest = min(_CS_RESULT_CACHE.items(), key=lambda kv: kv[1][0])[0]
+                _CS_RESULT_CACHE.pop(oldest, None)
+            _CS_RESULT_CACHE[cache_key] = (time.monotonic(), copy.deepcopy(res))
     return res
 
 
@@ -695,6 +743,44 @@ def run_pure_math_cta_service(
     trend_response_mode: str = "tanh",
     fast_mode: bool = False,
 ) -> dict[str, Any]:
+    cta_key: tuple[Any, ...] | None = None
+    if panel_override is None:
+        sym_key = tuple(sorted(str(s).upper() for s in symbols)) if symbols else None
+        cta_key = (
+            str(market).lower(),
+            sym_key,
+            str(interval).lower(),
+            int(limit),
+            int(top_k),
+            bool(allow_short),
+            round(float(w_csmom), 4),
+            round(float(w_tsmom), 4),
+            round(float(w_orderflow), 4),
+            round(float(w_oi_fr), 4),
+            round(float(w_carry), 4),
+            bool(enable_orthogonal_carry),
+            round(float(corr_cluster_threshold), 4),
+            int(rebalance_bars),
+            round(float(no_trade_band), 4),
+            bool(mtf_trend_filter),
+            round(float(target_vol_ann), 4),
+            round(float(high_vol_scale), 4),
+            round(float(taker_fee_bps), 4),
+            round(float(slippage_bps), 4),
+            round(float(funding_annual_bps), 4),
+            round(float(max_dd_halt_pct), 4),
+            round(float(oos_ratio), 4),
+            str(rebalance_mode),
+            str(trend_response_mode),
+            bool(fast_mode),
+            str(warehouse_path),
+        )
+        now_t = time.monotonic()
+        with _CTA_RESULT_CACHE_LOCK:
+            hit = _CTA_RESULT_CACHE.get(cta_key)
+            if hit is not None and (now_t - hit[0]) <= _CTA_RESULT_CACHE_TTL_S:
+                return copy.deepcopy(hit[1])
+
     panel, data_meta = resolve_universe_panel(
         market=market,
         symbols=symbols,
@@ -742,6 +828,12 @@ def run_pure_math_cta_service(
         fast_mode=fast_mode,
     )
     res["data_meta"] = data_meta
+    if cta_key is not None and res.get("ok"):
+        with _CTA_RESULT_CACHE_LOCK:
+            if len(_CTA_RESULT_CACHE) >= _CTA_RESULT_CACHE_MAX:
+                oldest = min(_CTA_RESULT_CACHE.items(), key=lambda kv: kv[1][0])[0]
+                _CTA_RESULT_CACHE.pop(oldest, None)
+            _CTA_RESULT_CACHE[cta_key] = (time.monotonic(), copy.deepcopy(res))
     return res
 
 

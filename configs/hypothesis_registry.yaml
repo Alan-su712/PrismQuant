@@ -441,3 +441,96 @@ hypotheses:
         要求 OOS 夏普 >= 0.40、DSR 置信度 >= 50%、PBO <= 35%、2x 滑点 OOS 净收益 > 0%、
         OOS 最大回撤 <= 15% 且零破产；任意一项不达标立即证伪淘汰。
     status: "READY_FOR_AUDIT"
+
+  - hypothesis_id: "H_MS06_TRADFI_SHADOW_PERP_L2_BASIS"
+    title_cn: "美股 7x24 影子永续隔夜 L2 盘口失衡与基差探针"
+    title_en: "TradFi 7x24 Shadow-Perp Overnight L2 & Basis Probe"
+    institution_lineage: "Cross-Venue Microstructure / Crypto-TradFi Desk"
+    market_track: "tradfi_shadow_perp"
+    universe: "tradfi_shadow_perp"
+    interval: "1d"
+    evaluation_mode: "cross_sectional"
+    economic_mechanism: >-
+      币安/OKX 挂牌的 12 只美股影子永续合约（SPY/QQQ/NVDA/TSLA/AAPL/COIN/MSTR/SOXL/SOXS/GLD/SNDK/ANT）
+      在美股非正常交易时段（周末、盘前、盘后隔夜）提供连续 7x24 价格发现；其非 RTH 期间的 Top-20 L2 盘口订单流
+      失衡（l2_ofi_top20）与永续基差偏离（basis_bps）提前反映亚欧时段机构与散户的隔夜冲击预期，对次日美股开盘
+      风险预算调节与隔夜跳空防御具有先验增量信息；而在 RTH 盘中仅作只读跟随探针，绝不驱动盘中微观下单。
+    counterparty: >-
+      仅在美股常规交易时段（RTH）被动反应隔夜跳空、忽视 7x24 离岸影子永续盘口与基差极端偏离的传统单市场交易者。
+    required_data:
+      - "tradfi_shadow_perp_snapshots(binance/okx): l2_ofi_top20, basis_bps, funding_rate_pct, oi_usd, session_phase"
+      - "tradfi_shadow_perp distinct trading days >= 60 (mandatory before L3 formal significance testing)"
+      - "non-RTH overnight/weekend snapshot isolation (RTH strictly SHADOW_RTH_FOLLOWER_INFO_ONLY)"
+    formula_or_factor: "tradfi_shadow_perp_overnight_l2_basis"
+    signal_direction: 1
+    expected_half_life_bars: 5
+    free_params: 3
+    forward_horizon: 1
+    min_required_days: 60
+    min_symbols: 6
+    min_bars_per_symbol: 60
+    default_params:
+      ofi_abs_threshold: 0.35
+      basis_abs_bps_threshold: 25.0
+      holding_days: 1
+    kill_criteria:
+      min_required_days: 60
+      min_oos_rank_ic: 0.015
+      min_oos_sharpe: 0.40
+      rule_summary: >-
+        必须沉淀 >= 60 个独立交易日的 12 只美股 7x24 影子永续 L2 与基差探针快照后方可进入 L3 正式显著性检验；
+        未满 60 天一律诚实标为 DATA_BUILDING 严禁伪造回测。达标后若样本外 RankIC < 0.015 或夏普 < 0.40 直接证伪淘汰。
+    status_hint: "DATA_BUILDING"
+    status: "DATA_BUILDING"
+    notes_cn: "专门跟踪币安/OKX 12 只美股永续非 RTH 隔夜 L2 失衡/基差探针，未满 60 个交易日诚实输出 DATA_BUILDING 绝不伪造回测。"
+    notes_en: "Tracks Binance/OKX 12 US-equity shadow perpetuals non-RTH L2 imbalance & basis; stays DATA_BUILDING until >= 60 distinct days are collected."
+
+  - hypothesis_id: "H_MS07_BRIDGEWATER_MACRO_ALLWEATHER_HRP"
+    title_cn: "桥水宏观信用曲线与全天候避风港 HRP 组合"
+    title_en: "Bridgewater Macro Credit-Curve x All-Weather HRP"
+    institution_lineage: "Bridgewater / Antonacci / FRED Macro PIT"
+    market_track: "tradfi"
+    universe: "tradfi_50"
+    interval: "1d"
+    evaluation_mode: "institutional_portfolio"
+    strategy_preset: "bridgewater_antonacci_allweather"
+    economic_mechanism: >-
+      在桥水全天候避风港与 Antonacci 双动量 HRP 框架基础上，融入 FRED T+1 严格因果 PIT 宏观信用与利率周期滤网
+      （DGS10-DGS2 美债 2Y-10Y 收益率曲线利差与 BAMLH0A0HYM2 高收益债信用利差滚动 252 期因果 90 分位）；
+      当曲线深度倒挂 (< -0.25%) 或高收益债信用利差突破因果 90 分位且 > 4.5% 时，前置将风险股票预算上限平滑压缩至
+      60%，并将释放出的 40% 风险预算无缝交由 Antonacci 避风港逻辑泊入 SHY/IEF/TLT/GLD，在衰退与信用紧缩初期压降回撤。
+    counterparty: >-
+      忽视宏观利率倒挂与信用利差飙升先导信号、在衰退与紧缩初期仍维持满额权益暴露的顺周期市值加权配置者。
+    required_data:
+      - "rich_bars(market=tradfi, interval=1d): o, h, l, c, v (PIT-aligned, incl. safe-haven ETFs SHY/IEF/TLT/GLD)"
+      - "macro_pit_series(FRED T+1 available_date <= bar_date): DGS2, DGS10, BAMLH0A0HYM2"
+      - "min_symbols >= 8 (target tradfi_50 institutional universe)"
+      - "min_bars_per_symbol >= 250 (80/20 OOS + DSR + CSCV/PBO + 2x friction stress)"
+    formula_or_factor: "bridgewater_antonacci_allweather"
+    signal_direction: 1
+    expected_half_life_bars: 20
+    free_params: 4
+    forward_horizon: 5
+    min_symbols: 8
+    min_bars_per_symbol: 250
+    load_limit: 4000
+    rebalance_bars: 10
+    vol_target_ann: 0.10
+    execution_fee_mode: "taker"
+    use_macro_pit: true
+    default_params:
+      rebalance_bars: 10
+      vol_target_ann: 0.10
+      hrp_window_bars: 60
+      use_macro_pit: true
+    kill_criteria:
+      min_oos_sharpe: 0.40
+      min_dsr_prob: 0.50
+      max_pbo: 0.35
+      require_stress_2x_positive: true
+      max_oos_dd_pct: 15.0
+      rule_summary: >-
+        80/20 样本外盲测 + FRED T+1 严格因果宏观滤网 + 双周频避风港安全泊车 + DSR + CSCV/PBO + 2x 滑点压力大考：
+        要求 OOS 夏普 >= 0.40、DSR 置信度 >= 50%、PBO <= 35%、2x 滑点 OOS 净收益 > 0%、
+        OOS 最大回撤 <= 15% 且零破产；任意一项不达标立即证伪淘汰。
+    status: "READY_FOR_AUDIT"

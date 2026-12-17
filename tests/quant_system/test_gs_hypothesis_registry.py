@@ -145,10 +145,10 @@ def _seed_offline_warehouse(
 
 
 def test_default_hypothesis_registry_loads_and_validates_all_five() -> None:
-    """默认 configs/hypothesis_registry.yaml 的 10 条跨机构预注册假说（5 高盛 QIS + 5 多私募融合）必须全量校验通过。"""
+    """默认 configs/hypothesis_registry.yaml 的 12 条跨机构预注册假说（5 高盛 QIS + 7 多私募融合）必须全量校验通过。"""
     assert DEFAULT_REGISTRY_PATH.is_file()
     hyps = load_hypothesis_registry()
-    assert len(hyps) == 10
+    assert len(hyps) == 12
     assert all(isinstance(h, PreRegisteredHypothesis) for h in hyps)
 
     by_id = {h.hypothesis_id: h for h in hyps}
@@ -163,6 +163,8 @@ def test_default_hypothesis_registry_loads_and_validates_all_five() -> None:
         "H_MS03_LP_META_CRYPTO_CARRY_TREND": ("crypto", "crypto_broad", "1h", "lopez_meta_crypto_carry_trend", 4),
         "H_MS04_CRYPTO_4H_SETTLEMENT_CARRY_META": ("crypto", "crypto_broad", "4h", "lopez_meta_crypto_carry_trend", 4),
         "H_MS05_BRIDGEWATER_ALLWEATHER_DUAL_MOM": ("tradfi", "tradfi_50", "1d", "bridgewater_antonacci_allweather", 3),
+        "H_MS06_TRADFI_SHADOW_PERP_L2_BASIS": ("tradfi_shadow_perp", "tradfi_shadow_perp", "1d", "tradfi_shadow_perp_overnight_l2_basis", 3),
+        "H_MS07_BRIDGEWATER_MACRO_ALLWEATHER_HRP": ("tradfi", "tradfi_50", "1d", "bridgewater_antonacci_allweather", 4),
     }
     assert set(by_id.keys()) == set(expected.keys())
 
@@ -243,7 +245,7 @@ def test_invalid_hypothesis_entries_are_strictly_rejected() -> None:
 def test_build_edfs_tasks_from_registry_passes_strict_and_l0_gate() -> None:
     """编译产出的 EDFS HypothesisTask 必须通过严格契约校验和 PrismQuantL0Adapter 静态物理门禁。"""
     all_tasks = build_edfs_tasks_from_registry(air_gap_mode=AirGapMode.ROLLING)
-    assert len(all_tasks) == 10
+    assert len(all_tasks) == 12
 
     l0 = PrismQuantL0Adapter()
     for task in all_tasks:
@@ -307,9 +309,9 @@ def test_assess_readiness_and_falsification_audit_on_offline_duckdb(
     assert audit["ok"] is True
     assert audit["rebalance_mode"] == "gp_dynamic"
     summary = audit["summary"]
-    assert summary["total"] == 10
-    assert summary["survived"] + summary["falsified"] + summary["data_building"] == 10
-    assert summary["data_building"] == 4
+    assert summary["total"] == 12
+    assert summary["survived"] + summary["falsified"] + summary["data_building"] == 12
+    assert summary["data_building"] == 6
 
     res_by_id = {r["hypothesis_id"]: r for r in audit["results"]}
     assert res_by_id["H_GS04_TRADFI_OPRA_SKEW_DEFENSE"]["verdict"] == "DATA_BUILDING"
@@ -393,11 +395,11 @@ def test_routes_hypotheses_get_post_and_simulate_tradfi_friction_defaults(
     assert handled is True
     assert h_get.status == 200
     assert h_get.payload is not None and h_get.payload["ok"] is True
-    assert h_get.payload["total"] == 10
+    assert h_get.payload["total"] == 12
     assert h_get.payload["opra_progress"]["opra_days"] == 6
     assert h_get.payload["opra_progress"]["target_days"] == 60
     assert h_get.payload["opra_progress"]["progress_pct"] == 10.0
-    assert len(h_get.payload["hypotheses"]) == 10
+    assert len(h_get.payload["hypotheses"]) == 12
     for item in h_get.payload["hypotheses"]:
         assert "hypothesis_id" in item
         assert "readiness" in item

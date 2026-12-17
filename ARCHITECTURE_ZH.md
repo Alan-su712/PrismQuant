@@ -2,16 +2,16 @@
 
 > [English](ARCHITECTURE.md) · **简体中文**
 >
-> **PrismQuant v0.33.0 · Lumen OS 1.5 · Dual-Domain Physical Isolation · EDFS AppContainer/POSIX Air-Gap Sandbox · GP-2013 & Man AHL 2015 Kernels · Custom `.py` 6-Gate AST Plugins · 6-Layer Risk Command Center · Zero-Bypass 3D Prism Auth · 13-Client Local MCP**  
-> **PrismQuant v0.33.0 · Lumen OS 1.5 · 双顶级域物理隔离 · EDFS AppContainer/POSIX 气隙沙箱 · GP-2013 与 Man AHL 2015 顶刊内核 · 自定义 `.py` 6 关 AST 插件 · 六层纵深风控中心 · 零绕过 3D 光学三棱镜认证 · 13 端本地 AI MCP**
+> **PrismQuant v0.34.0 · Lumen OS 1.5 · Dual-Domain Physical Isolation · EDFS AppContainer/POSIX Air-Gap Sandbox · GP-2013 & Man AHL 2015 Kernels · Custom `.py` 6-Gate AST Plugins · 6-Layer Risk Command Center · Zero-Bypass 3D Prism Auth · 13-Client Local MCP**  
+> **PrismQuant v0.34.0 · Lumen OS 1.5 · 双顶级域物理隔离 · EDFS AppContainer/POSIX 气隙沙箱 · GP-2013 与 Man AHL 2015 顶刊内核 · 自定义 `.py` 6 关 AST 插件 · 六层纵深风控中心 · 零绕过 3D 光学三棱镜认证 · 13 端本地 AI MCP**
 
 ---
 
 ## 1. Executive Overview（架构总览）
 
-**PrismQuant（当前版本 `v0.33.0` · 搭载 Lumen OS 1.5 工作台）**采用**本地优先（Local-First）**与**双顶级域物理隔离（Dual-Domain Physical Isolation）**架构，将 **传统金融（TradFi：美股、ETF、OPRA 期权、SEC 另类数据）** 与 **加密货币（Crypto：现货、U 本位永续合约、7×24 全天候微结构执行）** 以及 **预测市场（Prediction：Polymarket）** 在数据路径、账本状态、自研内核与风控闸门层面彻底解耦。
+**PrismQuant（当前版本 `v0.34.0` · 搭载 Lumen OS 1.5 工作台）**采用**本地优先（Local-First）**与**双顶级域物理隔离（Dual-Domain Physical Isolation）**架构，将 **传统金融（TradFi：美股、ETF、OPRA 期权、SEC 另类数据）** 与 **加密货币（Crypto：现货、U 本位永续合约、7×24 全天候微结构执行）** 以及 **预测市场（Prediction：Polymarket）** 在数据路径、账本状态、自研内核与风控闸门层面彻底解耦。
 
-在软件栈层面，**Lumen OS 1.5** 是 PrismQuant `v0.33.0` 的统一研究与控制操作面，涵盖全平台官方数据源优先（美股 4 大券商 Schwab / IBKR / Alpaca / Tradier 与加密主力所优先，Yahoo / `binance.vision` 仅作回退，Binance HTTP 451 自动安全降级 OKX）、6 步研究工作台（本地 DuckDB L2/L3 富微观数据仓、2×6 12-KPI 诊断条、Point-in-Time 防未来泄漏闸门、四维因果 AST 因子工坊、严格因果 4-State HMM、自定义日期两阶段极速回测 `Stage A vs Stage B` 及影跑实盘候选闭环）、**Gârleanu & Pedersen (2013) 精确闭式动态调仓 ($w_{\text{aim}} = 1/(1+\phi a)$) + Man AHL (2015) 钟形防过热内核**、**5 套主力策略 + 自定义 `.py` 6 关 AST 安全沙箱插件**（退役 `prismflow_ast_rmt`）、**EDFS 进程级气隙围栏（`permanent_ctx`）+ Windows AppContainer/Job Object 与 POSIX 隔离进程组零 `pickle` 沙箱**、全局硬杠杆红线 `<= 30x`、独立 **3×2 六层风控中心**、受本地管理员 `401` 认证保护的 `/evidence` 证伪账本、**Android 16 Material You + 经典双 UI 风格**、8 语种零刷新 Web（`1,124` 个 DOM i18n 键）/ 42 子命令 CLI 控制台、**零绕过本地管理员认证（防删文件篡改锁 + 60fps 3D 光学三棱镜门户 + 5 步新手引导）**、PrismVault 零信任密钥金库，以及对接 **13 大本地 AI 编程客户端** 的原生 STDIO MCP 接口。
+在软件栈层面，**Lumen OS 1.5** 是 PrismQuant `v0.34.0` 的统一研究与控制操作面，涵盖全平台官方数据源优先（美股 4 大券商 Schwab / IBKR / Alpaca / Tradier 与加密主力所优先，Yahoo / `binance.vision` 仅作回退，Binance HTTP 451 自动安全降级 OKX）、6 步研究工作台（本地 DuckDB L2/L3 富微观数据仓、2×6 12-KPI 诊断条、Point-in-Time 防未来泄漏闸门、四维因果 AST 因子工坊、严格因果 4-State HMM、自定义日期两阶段极速回测 `Stage A vs Stage B` 及影跑实盘候选闭环）、**Gârleanu & Pedersen (2013) 精确闭式动态调仓 ($w_{\text{aim}} = 1/(1+\phi a)$) + Man AHL (2015) 钟形防过热内核**、**5 套主力策略 + 自定义 `.py` 6 关 AST 安全沙箱插件**（退役 `prismflow_ast_rmt`）、**EDFS 进程级气隙围栏（`permanent_ctx`）+ Windows AppContainer/Job Object 与 POSIX 隔离进程组零 `pickle` 沙箱**、全局硬杠杆红线 `<= 30x`、独立 **3×2 六层风控中心**、受本地管理员 `401` 认证保护的 `/evidence` 证伪账本、**Android 16 Material You + 经典双 UI 风格**、8 语种零刷新 Web（`1,124` 个 DOM i18n 键）/ 42 子命令 CLI 控制台、**零绕过本地管理员认证（防删文件篡改锁 + 60fps 3D 光学三棱镜门户 + 5 步新手引导）**、PrismVault 零信任密钥金库，以及对接 **13 大本地 AI 编程客户端** 的原生 STDIO MCP 接口。
 
 ---
 
@@ -273,9 +273,9 @@ flowchart TB
 
 ---
 
-## 8. `v0.12.0` – `v0.33.0` 跨代际架构升级全景
+## 8. `v0.12.0` – `v0.34.0` 跨代际架构升级全景
 
-1. **全仓契约治理、零绕过认证与测试基线（`v0.20.0 – v0.33.0`）**：
+1. **全仓契约治理、零绕过认证与测试基线（`v0.20.0 – v0.34.0`）**：
    - 通过 `scripts/check_module_contracts.py` 将全仓严格收敛至 **220 个受控 Python 模块**（**25** 个子包 + **15** 个根模块、**743** 条模块级依赖边、**0** 层级违规），配套 **942** 项离线自动化回归测试（`142` 个测试文件，`371` 个 Python 文件 / `169,101` 行）。
    - 落地可选本地管理员认证（`dashboard/auth.py`：`scrypt` 随机盐哈希 + `HttpOnly` Cookie + 5 次失败锁定 + `.pq_admin_seal.json` 防删文件篡改锁 `AUTH_TAMPER_LOCKED` + TOTP 在线重置 / `RESET-PRISMQUANT` 恢复出厂设置），配 60fps 纯 Canvas **3D 光学三棱镜门户**、5 步新手引导与内置《[新手量化知识科普手册](docs/QUANT_BEGINNER_GUIDE.md)》。
 2. **`v0.30.0` — Lumen OS 1.5 (Razor)：EDFS 不规则调度、Alpha-X Phase 0–2、预测市场三支柱与 13 端 MCP**：
@@ -298,7 +298,7 @@ flowchart TB
    - **双层解耦盈利架构与免费嘉信 OPRA 期权曲面**：`schwab_chain.py` 新增 `compute_chain_gex_and_tail()` 原子落盘 `summary.json` 并持久化至 DuckDB `options_surface_snapshots`；`tradfi_alt_factors.py` 与 `live_vol_signal.py` 消费 `skew_25d` / `term_ratio_30_90` / `put_call_oi_ratio`；L3 快微结构下沉至 `plan_cta_execution_slices()`（保护性止损永远零延迟直通）；横截面补齐慢变量正交因子 `funding_carry_slow`、`oi_price_divergence_slow` 与 Carry 机会评分/健康报告。
    - **Research OS 全链路 P0/P1 修复**：补齐平局中位秩、Newey-West HAC、调度器 `get_snapshot()` 与空转去重、移除 Double Z-score、接入方向敏感真实加密资金费率、修正 `$TNX` 10× 量纲与美股 `4h` 真实盘中聚合，并完成 `#rosCsSummaryCard` Material You 大圆角适配。
    - **全仓 14 项 P0 + 14 项 P1 红队清零**：封死 EDFS L3 伪造参数绕过 DSR 与 L0 AST 前视算子；锁死 80% IS 因果 HMM、纯 OOS DSR + 独立折边界重置 WF、真实穿损止损、盘中宏观前日收盘滞后与 SEC Form 4 `dollar_value` PIT；保留美股防御降杠并新增在池超配减仓解除 100% `SHY` 整月死锁；拆除加密反推 `0.0%` 自欺漂移审计并修复 `open_interest_usd` 量纲；彻底救活六层风控中心（`risk_overview.py`）、美股 K 线持仓/止损线与 Carry 真实 spot/perp 基差。
-8. **`v0.33.0` — 六大私募多机构数学内核、共同重叠期正交母组合与全天候模拟盘同源实装**：
+8. **`v0.34.0` — 六大私募多机构数学内核、共同重叠期正交母组合与全天候模拟盘同源实装**：
    - **多机构纯数学核（`research_os/institutional_math.py`）**：落地 Bailey-Borwein-López de Prado-Zhu (2017) **CSCV/PBO**（边界强制 `purge_bars + embargo_bars` + 平坦高原透明诊断）、López de Prado (2016) 零逆矩阵 **HRP 层次风险平价**、Two Sigma **逐期因果截面正交化** 与严格因果 **Meta-Labeling 元标签下注缩放**（`s <= t - horizon - embargo` 永不翻转一阶方向）。
    - **多机构组合引擎与共同重叠期正交母组合（`institutional_portfolio_engine.py`、`multi_pod_service.py`）**：内置 4 套低自由度（`<= 4`）机构预设（含 `bridgewater_antonacci_allweather` 负趋势自动泊入 `SHY/IEF/TLT/GLD` 避风港），支持 `"maker_mixed"` 混合摩擦 + 强制 `2.0×` 压测 + 80/20 + 纯 OOS DSR + 9 邻域 CSCV/PBO；修复正统 Choueifaty-Coignard 共同重叠期 `DR >= 1.0` 与独立 `overlap_only_audit`，新增 `select_orthogonal_pods()` 去共线精选及只读 `GET /api/research/multi-pod/blueprint`（`paper_only=True`）。
    - **10 大预注册假说、美股全天候模拟盘同源实装与运维守护修复**：扩容 `configs/hypothesis_registry.yaml` 至 10 条强 Schema 假说，诚实累加 `n_trials_audit`、打通 EDFS 试错记账与零信任服务端重算 `POST /api/research/hypotheses/promote`；美股模拟盘 `STRATEGY_REGISTRY` 同源注册 `allweather_hrp_dual_mom`；新增 `tradfi_opra_options_sync` 每日 OPRA 自动同步与历史回灌、美股 `tradfi_50 × 1d` / 加密 `crypto_broad × 1h` 域解耦与美股 0 佣金摩擦口径，并根治 `pquant up --all-markets` 抢锁互杀与 `probe_http()` 误报 `401` 故障。

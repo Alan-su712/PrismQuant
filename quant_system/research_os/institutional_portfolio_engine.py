@@ -61,6 +61,13 @@ _SAFE_HAVEN_MOM_WINDOW_BARS: int = 60
 _SAFE_HAVEN_VOL_WINDOW_BARS: int = 20
 _SAFE_HAVEN_VOL_FLOOR: float = 1e-4
 _MIN_ALIGNED_BARS: int = 60
+_OI_CROWDING_WINDOW_BARS: int = 48
+_OI_CROWDING_MIN_COVERAGE: float = 0.30
+_MACRO_HY_WINDOW_BARS: int = 252
+_MACRO_HY_MIN_PERIODS: int = 60
+_MACRO_CURVE_INVERSION_THRESHOLD: float = -0.25
+_MACRO_HY_OAS_FLOOR: float = 4.5
+_MACRO_STRESS_RISK_CAP_RATIO: float = 0.60
 
 _INTERVAL_SECONDS: dict[str, int] = {
     "1m": 60,
@@ -571,12 +578,166 @@ def _compute_meta_regime_features(
     return np.nan_to_num(feats, nan=0.0, posinf=0.0, neginf=0.0)
 
 
+def _compute_causal_oi_crowding_feature(
+    oi_usd: np.ndarray,
+    listed_mask: np.ndarray,
+    primary_score: np.ndarray,
+    *,
+    window_bars: int = _OI_CROWDING_WINDOW_BARS,
+) -> np.ndarray:
+    """构造严格因果 48 期对数 OI 变化截面 Z-Score 组合拥挤度特征 `(T,)`（仅使用 `<= t` 数据，0 新增超参）。"""
+    t_len, n_cols = oi_usd.shape
+    oi_pos = listed_mask & np.isfinite(oi_usd) & (oi_usd > 0.0)
+    log_oi = np.where(oi_pos, np.log(np.where(oi_pos, oi_usd, 1.0)), np.nan)
+    oi_chg = np.full((t_len, n_cols), np.nan, dtype=np.float64)
+    w = max(1, int(window_bars))
+    if t_len > w:
+        valid_pair = oi_pos[w:] & oi_pos[:-w]
+        oi_chg[w:] = np.where(valid_pair, log_oi[w:] - log_oi[:-w], np.nan)
+    oi_cs_z = _cs_zscore_matrix(oi_chg)
+
+    oi_crowding_z = np.zeros(t_len, dtype=np.float64)
+    for t in range(t_len):
+        z_row = oi_cs_z[t]
+        s_row = primary_score[t]
+        both = listed_mask[t] & np.isfinite(z_row) & np.isfinite(s_row)
+        if int(np.sum(both)) >= 2:
+            s_v = s_row[both]
+            z_v = z_row[both]
+            denom = float(np.sum(np.abs(s_v)))
+            if denom > 1e-12:
+                oi_crowding_z[t] = float(np.clip(float(np.dot(s_v, z_v)) / denom, -4.0, 4.0))
+    return np.nan_to_num(oi_crowding_z, nan=0.0, posinf=0.0, neginf=0.0)
+
+
+def _parse_macro_pit_points(
+    records: Sequence[Mapping[str, Any]] | None,
+) -> list[tuple[int, float]]:
+    """解析宏观 PIT 观测序列为按 `available_ts` 升序排列的 `(available_ts, value)` 列表（防同日盘中前视）。"""
+    if not records or isinstance(records, (str, bytes)):
+        return []
+    by_ts: dict[int, float] = {}
+    for rec in records:
+        if not isinstance(rec, Mapping):
+            continue
+        val = _safe_float(rec.get("value"), math.nan)
+        if not math.isfinite(val):
+            continue
+        avail_ts: int | None = None
+        if rec.get("available_ts") is not None:
+            avail_ts = _parse_bar_timestamp_utc(rec.get("available_ts"))
+        elif rec.get("available_date") is not None:
+            avail_ts = _parse_bar_timestamp_utc(rec.get("available_date"))
+        elif rec.get("obs_date") is not None:
+            # 仅提供 obs_date 时严格追加 T+1 天（+86400s）至次日 UTC 00:00，杜绝美东收盘前视
+            obs_ts = _parse_bar_timestamp_utc(rec.get("obs_date"))
+            if obs_ts is not None:
+                avail_ts = int(obs_ts) + 86400
+        if avail_ts is None:
+            continue
+        by_ts[int(avail_ts)] = float(val)
+    if not by_ts:
+        return []
+    return sorted(by_ts.items(), key=lambda kv: kv[0])
+
+
+def _forward_align_macro_pit_series(
+    bar_timestamps: np.ndarray,
+    points: Sequence[tuple[int, float]],
+) -> np.ndarray:
+    """按严格因果 `available_ts <= bar_ts` 前向对齐宏观观测序列至面板时间轴 `(T,)`。"""
+    t_len = int(bar_timestamps.shape[0])
+    out = np.full(t_len, np.nan, dtype=np.float64)
+    if not points or t_len == 0:
+        return out
+    ptr = 0
+    n_pts = len(points)
+    last_val = math.nan
+    for i in range(t_len):
+        bar_ts = int(bar_timestamps[i])
+        while ptr < n_pts and points[ptr][0] <= bar_ts:
+            last_val = float(points[ptr][1])
+            ptr += 1
+        out[i] = last_val
+    return out
+
+
+def _compute_macro_pit_stress_schedule(
+    bar_timestamps: np.ndarray,
+    macro_pit_series: Mapping[str, Sequence[Mapping[str, Any]]] | None,
+) -> dict[str, Any]:
+    """计算严格因果 PIT 宏观风险平价压力掩码（仅使用 `available_ts <= bar_ts` 与历史滚动窗口）。
+
+    触发条件（0 新增可调超参）：
+    - 收益率曲线深度倒挂：`DGS10 - DGS2 < -0.25`（百分点）；或
+    - 高收益债信用利差压力：`BAMLH0A0HYM2` 突破其过去 252 期（`min_periods=60`）严格因果 90 分位且 `> 4.5%`。
+    """
+    t_len = int(bar_timestamps.shape[0])
+    if not isinstance(macro_pit_series, Mapping) or not macro_pit_series or t_len == 0:
+        return {
+            "macro_pit_active": False,
+            "macro_stress_mask": None,
+            "macro_stress_bar_ratio": 0.0,
+        }
+
+    norm_map: dict[str, Sequence[Mapping[str, Any]]] = {
+        str(k).strip().upper(): v
+        for k, v in macro_pit_series.items()
+        if isinstance(v, Sequence) and not isinstance(v, (str, bytes))
+    }
+
+    dgs2_pts = _parse_macro_pit_points(norm_map.get("DGS2"))
+    dgs10_pts = _parse_macro_pit_points(norm_map.get("DGS10"))
+    hy_pts = _parse_macro_pit_points(norm_map.get("BAMLH0A0HYM2"))
+
+    dgs2 = _forward_align_macro_pit_series(bar_timestamps, dgs2_pts)
+    dgs10 = _forward_align_macro_pit_series(bar_timestamps, dgs10_pts)
+    hy = _forward_align_macro_pit_series(bar_timestamps, hy_pts)
+
+    curve_valid = np.isfinite(dgs2) & np.isfinite(dgs10)
+    hy_valid = np.isfinite(hy)
+    has_any_valid = bool(np.any(curve_valid) or np.any(hy_valid))
+    if not has_any_valid:
+        return {
+            "macro_pit_active": False,
+            "macro_stress_mask": None,
+            "macro_stress_bar_ratio": 0.0,
+        }
+
+    stress_mask = np.zeros(t_len, dtype=bool)
+    # 1) 2Y-10Y 利差深度倒挂 (< -0.25%)
+    curve_stress = curve_valid & ((dgs10 - dgs2) < _MACRO_CURVE_INVERSION_THRESHOLD)
+    stress_mask |= curve_stress
+
+    # 2) HY OAS 突破严格因果 252 期（min_periods=60）90 分位且 > 4.5%
+    if np.any(hy_valid):
+        for t in range(t_len):
+            hy_t = float(hy[t])
+            if not math.isfinite(hy_t) or hy_t <= _MACRO_HY_OAS_FLOOR:
+                continue
+            lo = max(0, t - _MACRO_HY_WINDOW_BARS + 1)
+            hist_slice = hy[lo : t + 1]
+            fin_hist = hist_slice[np.isfinite(hist_slice)]
+            if fin_hist.size >= _MACRO_HY_MIN_PERIODS:
+                q90 = float(np.quantile(fin_hist, 0.90))
+                if hy_t >= q90:
+                    stress_mask[t] = True
+
+    return {
+        "macro_pit_active": True,
+        "macro_stress_mask": stress_mask,
+        "macro_stress_bar_ratio": round(float(np.mean(stress_mask)), 4),
+    }
+
+
 def _prepare_preset_signals(
     aligned: Mapping[str, Any],
     *,
     strategy_preset: str,
     db_market: str,
     interval: str,
+    macro_pit_series: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
+    use_oi_crowding: bool = False,
 ) -> dict[str, Any]:
     """预计算指定策略预设的全部严格因果因子/信号矩阵（可在 PBO 邻域间零开销复用）。"""
     close_ff: np.ndarray = aligned["close_ff"]
@@ -586,6 +747,11 @@ def _prepare_preset_signals(
     funding_rate: np.ndarray = aligned["funding_rate"]
     oi_usd: np.ndarray = aligned["oi_usd"]
     t_len, n_cols = close_ff.shape
+
+    listed_total = int(np.sum(listed_mask))
+    oi_valid_total = int(np.sum(listed_mask & np.isfinite(oi_usd) & (oi_usd > 0.0)))
+    oi_coverage_ratio = (float(oi_valid_total) / float(listed_total)) if listed_total > 0 else 0.0
+    oi_coverage_pct = round(oi_coverage_ratio * 100.0, 2)
 
     if strategy_preset == "aqr_man_hrp_vol_trend":
         horizons = (20, 60, 120, 252) if _is_daily_or_slower(interval) else (24, 72, 168, 336)
@@ -600,6 +766,10 @@ def _prepare_preset_signals(
             "ortho_corr_after": None,
             "meta_features": None,
             "allweather_ctx": None,
+            "oi_coverage_pct": oi_coverage_pct,
+            "oi_crowding_enabled": False,
+            "macro_pit_active": False,
+            "macro_stress_bar_ratio": 0.0,
         }
 
     if strategy_preset == "bridgewater_antonacci_allweather":
@@ -626,6 +796,7 @@ def _prepare_preset_signals(
             min_periods=5,
             valid_mask=listed_mask,
         )
+        macro_info = _compute_macro_pit_stress_schedule(aligned["ts"], macro_pit_series)
         return {
             "mode": "allweather_safe_haven",
             "long_only": True,
@@ -639,7 +810,12 @@ def _prepare_preset_signals(
                 "shy_col_mask": shy_col_mask,
                 "safe_mom60": safe_mom60,
                 "safe_vol20": safe_vol20,
+                "macro_stress_mask": macro_info["macro_stress_mask"],
             },
+            "oi_coverage_pct": oi_coverage_pct,
+            "oi_crowding_enabled": False,
+            "macro_pit_active": bool(macro_info["macro_pit_active"]),
+            "macro_stress_bar_ratio": float(macro_info["macro_stress_bar_ratio"]),
         }
 
     if strategy_preset == "twosigma_ortho_multi_alpha":
@@ -702,6 +878,10 @@ def _prepare_preset_signals(
             "ortho_corr_after": float(ortho.get("mean_abs_corr_after", 0.0)),
             "meta_features": None,
             "allweather_ctx": None,
+            "oi_coverage_pct": oi_coverage_pct,
+            "oi_crowding_enabled": False,
+            "macro_pit_active": False,
+            "macro_stress_bar_ratio": 0.0,
         }
 
     # strategy_preset == "lopez_meta_crypto_carry_trend"
@@ -730,6 +910,15 @@ def _prepare_preset_signals(
             primary_score[t] = zc
 
     meta_features = _compute_meta_regime_features(ret_1, listed_mask, primary_score)
+    oi_crowding_enabled = bool(use_oi_crowding and oi_coverage_ratio >= _OI_CROWDING_MIN_COVERAGE)
+    if oi_crowding_enabled:
+        oi_crowding_z = _compute_causal_oi_crowding_feature(
+            oi_usd,
+            listed_mask,
+            primary_score,
+            window_bars=_OI_CROWDING_WINDOW_BARS,
+        )
+        meta_features = np.column_stack([meta_features, oi_crowding_z]).astype(np.float64)
 
     return {
         "mode": "meta_carry_trend",
@@ -739,6 +928,10 @@ def _prepare_preset_signals(
         "ortho_corr_after": None,
         "meta_features": meta_features,
         "allweather_ctx": None,
+        "oi_coverage_pct": oi_coverage_pct,
+        "oi_crowding_enabled": oi_crowding_enabled,
+        "macro_pit_active": False,
+        "macro_stress_bar_ratio": 0.0,
     }
 
 
@@ -768,8 +961,11 @@ def _compute_aim_weights_at_bar(
         shy_col_mask: np.ndarray = allweather_ctx["shy_col_mask"]
         safe_mom60_t: np.ndarray = allweather_ctx["safe_mom60"][t]
         safe_vol20_t: np.ndarray = allweather_ctx["safe_vol20"][t]
+        macro_stress_mask = allweather_ctx.get("macro_stress_mask")
+        is_macro_stress = bool(macro_stress_mask is not None and macro_stress_mask[t])
+        risk_budget_cap = (_MACRO_STRESS_RISK_CAP_RATIO * max_gross) if is_macro_stress else max_gross
 
-        # 1) 风险资产篮子：跨速钟形趋势 × 风险资产 HRP × Moreira-Muir 20 期组合波动率目标缩放（纯多头 <= 1.0）
+        # 1) 风险资产篮子：跨速钟形趋势 × 风险资产 HRP × Moreira-Muir 20 期组合波动率目标缩放（纯多头 <= risk_budget_cap）
         w_risk = np.zeros(n_cols, dtype=np.float64)
         risk_tradable = risk_col_mask & tradable
         if np.any(risk_tradable):
@@ -798,8 +994,8 @@ def _compute_aim_weights_at_bar(
                             vol_scale = max(0.05, min(1.5, float(vol_target_ann) / sigma_unit_ann))
                 w_risk = np.maximum(0.0, w_risk_base * vol_scale)
                 gross_risk = float(np.sum(w_risk))
-                if gross_risk > max_gross and gross_risk > 1e-12:
-                    w_risk *= max_gross / gross_risk
+                if gross_risk > risk_budget_cap and gross_risk > 1e-12:
+                    w_risk *= risk_budget_cap / gross_risk
 
         gross_risk = float(np.sum(w_risk))
         idle = max(0.0, max_gross - gross_risk)
@@ -932,6 +1128,7 @@ def _simulate_portfolio_ledger(
     vol_target_ann: float,
     gp_alpha: float,
     exec_fee_rate: float,
+    max_gross: float = 1.0,
     bet_sizes: np.ndarray | None = None,
     allweather_ctx: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
@@ -950,7 +1147,7 @@ def _simulate_portfolio_ledger(
     rebal = max(1, int(rebalance_bars))
     alpha = max(0.0, min(1.0, float(gp_alpha)))
     fee_rate = max(0.0, float(exec_fee_rate))
-    max_gross = 1.0
+    max_gross = max(0.05, float(max_gross))
 
     weights_hist = np.zeros((t_len, n_cols), dtype=np.float64)
     net_returns = np.zeros(t_len, dtype=np.float64)
@@ -1170,6 +1367,7 @@ def _run_meta_sizer_for_variant(
     vol_target_ann: float,
     gp_alpha: float,
     exec_fee_rate: float,
+    max_gross: float = 1.0,
     allweather_ctx: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """基于一阶策略组合收益执行严格因果 López de Prado Meta-Labeling 下注缩放。"""
@@ -1186,6 +1384,7 @@ def _run_meta_sizer_for_variant(
         vol_target_ann=vol_target_ann,
         gp_alpha=gp_alpha,
         exec_fee_rate=exec_fee_rate,
+        max_gross=max_gross,
         bet_sizes=None,
         allweather_ctx=allweather_ctx,
     )
@@ -1280,6 +1479,10 @@ def run_institutional_portfolio_backtest(
     run_pbo_audit: bool = True,
     run_stress_2x: bool = True,
     n_trials_audit: int = 12,
+    macro_pit_series: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
+    use_oi_crowding: bool = False,
+    gp_alpha: float | None = None,
+    max_gross: float = 1.0,
 ) -> dict[str, Any]:
     """执行多机构融合组合回测与三重防过拟合审计（80/20 OOS + DSR + CSCV/PBO + 2× 摩擦压测）。
 
@@ -1333,7 +1536,13 @@ def run_institutional_portfolio_backtest(
 
     # GP-2013 闭式平滑系数仅由名义单边费率确定（零未来函数且独立于 slippage_mult，确保 2x 滑点单调性）
     gp_kappa = float(derive_kappa_from_fee_bps(eff_fee_bps))
-    gp_alpha, _gp_a = compute_gp_trading_rate(gp_kappa)
+    derived_gp_alpha, _gp_a = compute_gp_trading_rate(gp_kappa)
+    eff_gp_alpha = (
+        max(0.0, min(1.0, float(gp_alpha)))
+        if gp_alpha is not None and math.isfinite(float(gp_alpha))
+        else float(derived_gp_alpha)
+    )
+    eff_max_gross = max(0.05, float(max_gross))
     nominal_fee_rate = eff_fee_bps * 1e-4
     exec_fee_rate = nominal_fee_rate * eff_slippage_mult
 
@@ -1343,12 +1552,18 @@ def run_institutional_portfolio_backtest(
         strategy_preset=preset,
         db_market=db_market,
         interval=eff_interval,
+        macro_pit_series=macro_pit_series,
+        use_oi_crowding=bool(use_oi_crowding),
     )
     mode = str(sig_bundle["mode"])
     long_only = bool(sig_bundle["long_only"])
     primary_score: np.ndarray = sig_bundle["primary_score"]
     meta_features: np.ndarray | None = sig_bundle["meta_features"]
     allweather_ctx: Mapping[str, Any] | None = sig_bundle.get("allweather_ctx")
+    oi_coverage_pct = float(sig_bundle.get("oi_coverage_pct", 0.0))
+    oi_crowding_enabled = bool(sig_bundle.get("oi_crowding_enabled", False))
+    macro_pit_active = bool(sig_bundle.get("macro_pit_active", False))
+    macro_stress_bar_ratio = float(sig_bundle.get("macro_stress_bar_ratio", 0.0))
     if effective_meta and meta_features is None:
         meta_features = _compute_meta_regime_features(
             aligned["ret_1"],
@@ -1386,8 +1601,9 @@ def run_institutional_portfolio_backtest(
             ppy=ppy,
             rebalance_bars=eff_rebal,
             vol_target_ann=eff_vol_target,
-            gp_alpha=gp_alpha,
+            gp_alpha=eff_gp_alpha,
             exec_fee_rate=nominal_fee_rate,
+            max_gross=eff_max_gross,
             allweather_ctx=allweather_ctx,
         )
         main_bet_sizes = np.asarray(main_meta_res["bet_sizes"], dtype=np.float64)
@@ -1404,8 +1620,9 @@ def run_institutional_portfolio_backtest(
         ppy=ppy,
         rebalance_bars=eff_rebal,
         vol_target_ann=eff_vol_target,
-        gp_alpha=gp_alpha,
+        gp_alpha=eff_gp_alpha,
         exec_fee_rate=exec_fee_rate,
+        max_gross=eff_max_gross,
         bet_sizes=main_bet_sizes,
         allweather_ctx=allweather_ctx,
     )
@@ -1445,8 +1662,9 @@ def run_institutional_portfolio_backtest(
                         ppy=ppy,
                         rebalance_bars=r_v,
                         vol_target_ann=eff_vol_target,
-                        gp_alpha=gp_alpha,
+                        gp_alpha=eff_gp_alpha,
                         exec_fee_rate=nominal_fee_rate,
+                        max_gross=eff_max_gross,
                         allweather_ctx=allweather_ctx,
                     )
                     meta_cache_by_rebal[r_v] = np.asarray(m_res["bet_sizes"], dtype=np.float64)
@@ -1463,8 +1681,9 @@ def run_institutional_portfolio_backtest(
                 ppy=ppy,
                 rebalance_bars=r_v,
                 vol_target_ann=v_v,
-                gp_alpha=gp_alpha,
+                gp_alpha=eff_gp_alpha,
                 exec_fee_rate=exec_fee_rate,
+                max_gross=eff_max_gross,
                 bet_sizes=bet_v,
                 allweather_ctx=allweather_ctx,
             )
@@ -1527,8 +1746,9 @@ def run_institutional_portfolio_backtest(
             ppy=ppy,
             rebalance_bars=eff_rebal,
             vol_target_ann=eff_vol_target,
-            gp_alpha=gp_alpha,
+            gp_alpha=eff_gp_alpha,
             exec_fee_rate=exec_fee_rate_2x,
+            max_gross=eff_max_gross,
             bet_sizes=main_bet_sizes,
             allweather_ctx=allweather_ctx,
         )
@@ -1610,8 +1830,12 @@ def run_institutional_portfolio_backtest(
         "min_weight_actual": round(float(np.min(weights_hist)), 6),
         "max_weight_actual": round(float(np.max(weights_hist)), 6),
         "hrp_avg_effective_n": round(float(main_hrp_eff_n), 3),
-        "gp_alpha": round(float(gp_alpha), 4),
+        "gp_alpha": round(float(eff_gp_alpha), 4),
         "gp_kappa": round(float(gp_kappa), 4),
+        "oi_coverage_pct": round(oi_coverage_pct, 2),
+        "oi_crowding_enabled": oi_crowding_enabled,
+        "macro_pit_active": macro_pit_active,
+        "macro_stress_bar_ratio": round(macro_stress_bar_ratio, 4),
         "ortho_corr_before": (
             round(float(sig_bundle["ortho_corr_before"]), 4)
             if sig_bundle["ortho_corr_before"] is not None
@@ -1662,6 +1886,10 @@ def run_institutional_portfolio_backtest(
         "vol_target_ann": round(eff_vol_target, 4),
         "use_hrp": bool(use_hrp),
         "use_meta_labeling": effective_meta,
+        "oi_coverage_pct": round(oi_coverage_pct, 2),
+        "oi_crowding_enabled": oi_crowding_enabled,
+        "macro_pit_active": macro_pit_active,
+        "macro_stress_bar_ratio": round(macro_stress_bar_ratio, 4),
         "bankrupt": bool(main_ledger["bankrupt"]),
         "summary": summary,
         "dsr": dsr_res,
@@ -2576,7 +2804,27 @@ def _normalize_live_bars_map(
                 continue
             raw_v = _extract_live_bar_field(bar, ("v", "volume"))
             v_val = max(0.0, _safe_float(raw_v, 0.0))
-            rows.append({"t": int(t_sec), "c": float(c_val), "v": float(v_val)})
+            row: dict[str, Any] = {"t": int(t_sec), "c": float(c_val), "v": float(v_val)}
+
+            raw_fr = _extract_live_bar_field(bar, ("funding_rate", "fr", "fundingRate"))
+            if raw_fr is not None:
+                fr_val = _safe_float(raw_fr, math.nan)
+                if math.isfinite(fr_val):
+                    row["funding_rate"] = float(fr_val)
+
+            raw_oi_usd = _extract_live_bar_field(bar, ("oi_usd", "open_interest_usd", "openInterestUsd"))
+            if raw_oi_usd is not None:
+                oi_usd_val = _safe_float(raw_oi_usd, math.nan)
+                if math.isfinite(oi_usd_val) and oi_usd_val >= 0.0:
+                    row["oi_usd"] = float(oi_usd_val)
+
+            raw_oi = _extract_live_bar_field(bar, ("oi", "open_interest", "openInterest"))
+            if raw_oi is not None:
+                oi_val = _safe_float(raw_oi, math.nan)
+                if math.isfinite(oi_val) and oi_val >= 0.0:
+                    row["oi"] = float(oi_val)
+
+            rows.append(row)
         if rows:
             panel[sym] = rows
     return panel
@@ -2588,13 +2836,14 @@ def compute_live_allweather_hrp_target_weights(
     vol_target_ann: float = 0.10,
     max_positions: int = 12,
     rebalance_bars: int = 10,
+    macro_pit_series: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
 ) -> dict[str, float]:
     """同源实时计算 Bridgewater × Antonacci All-Weather 避风港 HRP 目标权重（纯多头、零未来函数）。
 
     特点：
     - 同时兼容美股执行器传入的 `dict` K 线与 `Bar` dataclass 对象（自动解析 `date`/`timestamp`/`t`/`ts`）；
     - 100% 复用 `bridgewater_antonacci_allweather` 的严格因果信号、风险篮子 HRP、波动率目标与
-      `SHY/IEF/TLT/GLD` 避风港泊车，提取最后一期 `weights_hist[-1]`；
+      `SHY/IEF/TLT/GLD` 避风港泊车（以及可选 PIT 宏观信用曲线滤网），提取最后一期 `weights_hist[-1]`；
     - 仅保留 `w > 1e-4` 的正多头标的；若超 `max_positions` 则取权重最大的 `max_positions` 只并维持
       原目标总敞口不变且硬封顶 `<= 1.0`（低敞口防御权重绝不强行拉回 1.0）。
     """
@@ -2618,6 +2867,7 @@ def compute_live_allweather_hrp_target_weights(
         use_meta_labeling=False,
         run_pbo_audit=False,
         run_stress_2x=False,
+        macro_pit_series=macro_pit_series,
     )
     if not res.get("ok"):
         return {}
@@ -2687,3 +2937,216 @@ def compute_live_allweather_hrp_target_weights(
                 break
 
     return out
+
+
+def _empty_live_crypto_meta_carry_result(
+    error: str,
+    *,
+    bars_used: int = 0,
+    symbols_evaluated: int = 0,
+    as_of_ts: int | None = None,
+    oi_coverage_pct: float = 0.0,
+    oi_crowding_enabled: bool = False,
+) -> dict[str, Any]:
+    return {
+        "ok": False,
+        "target_weights": {},
+        "long_weights": {},
+        "short_weights": {},
+        "gross_exposure": 0.0,
+        "net_exposure": 0.0,
+        "effective_n": 0.0,
+        "oi_coverage_pct": round(float(oi_coverage_pct), 2),
+        "oi_crowding_enabled": bool(oi_crowding_enabled),
+        "meta_active": False,
+        "bars_used": int(bars_used),
+        "symbols_evaluated": int(symbols_evaluated),
+        "as_of_ts": int(as_of_ts) if as_of_ts is not None else None,
+        "preset": "lopez_meta_crypto_carry_trend",
+        "error": str(error),
+    }
+
+
+def compute_live_crypto_meta_carry_weights(
+    bars_map: Mapping[str, Sequence[Mapping[str, Any]]],
+    *,
+    interval: str = "4h",
+    rebalance_bars: int = 4,
+    vol_target_ann: float = 0.15,
+    max_gross: float = 1.0,
+    gp_alpha: float | None = 0.35,
+    use_meta_sizer: bool = True,
+    use_oi_crowding: bool = False,
+) -> dict[str, Any]:
+    """加密 H_MS04 (`lopez_meta_crypto_carry_trend`) 100% 同源实时权重出口函数（零未来函数）。
+
+    100% 复用回测主引擎流水线：
+    `_normalize_live_bars_map -> _align_institutional_panel -> _prepare_preset_signals("lopez_meta_crypto_carry_trend") ->`
+    `_compute_hrp_schedule -> (_run_meta_sizer_for_variant) -> _simulate_portfolio_ledger`，
+    确保末期权重与 `run_institutional_portfolio_backtest` 在同等参数下逐位严格一致。
+    """
+    try:
+        panel = _normalize_live_bars_map(bars_map)
+        if len(panel) < 2:
+            return _empty_live_crypto_meta_carry_result(
+                f"有效加密标的仅 {len(panel)} 个，至少需要 2 个",
+                symbols_evaluated=len(panel),
+            )
+
+        aligned = _align_institutional_panel(panel)
+        if not aligned.get("ok"):
+            return _empty_live_crypto_meta_carry_result(
+                str(aligned.get("error") or "面板对齐失败"),
+                symbols_evaluated=len(panel),
+            )
+
+        eff_interval = str(interval or "4h").strip().lower()
+        eff_rebal = max(1, int(rebalance_bars))
+        eff_vol_target = max(0.02, _safe_float(vol_target_ann, 0.15))
+        raw_max_gross = _safe_float(max_gross, math.nan)
+        if not math.isfinite(raw_max_gross) or raw_max_gross <= 0.0:
+            return _empty_live_crypto_meta_carry_result(
+                f"无效 max_gross={max_gross!r}，必须为正有限数值",
+                bars_used=int(aligned["T"]),
+                symbols_evaluated=int(aligned["N"]),
+                as_of_ts=int(aligned["ts"][-1]) if int(aligned["T"]) > 0 else None,
+            )
+        eff_max_gross = max(0.05, float(raw_max_gross))
+
+        db_market = "crypto"
+        ppy = float(_bars_per_year(eff_interval, market=db_market))
+        eff_fee_bps = resolve_execution_fee_bps(db_market, "maker_mixed")
+        nominal_fee_rate = eff_fee_bps * 1e-4
+
+        if gp_alpha is None:
+            gp_kappa = float(derive_kappa_from_fee_bps(eff_fee_bps))
+            eff_gp_alpha, _ = compute_gp_trading_rate(gp_kappa)
+        else:
+            raw_alpha = _safe_float(gp_alpha, math.nan)
+            if not math.isfinite(raw_alpha):
+                return _empty_live_crypto_meta_carry_result(
+                    f"无效 gp_alpha={gp_alpha!r}",
+                    bars_used=int(aligned["T"]),
+                    symbols_evaluated=int(aligned["N"]),
+                    as_of_ts=int(aligned["ts"][-1]) if int(aligned["T"]) > 0 else None,
+                )
+            eff_gp_alpha = max(0.0, min(1.0, float(raw_alpha)))
+
+        sig_bundle = _prepare_preset_signals(
+            aligned,
+            strategy_preset="lopez_meta_crypto_carry_trend",
+            db_market=db_market,
+            interval=eff_interval,
+            use_oi_crowding=bool(use_oi_crowding),
+        )
+        mode = str(sig_bundle["mode"])
+        long_only = bool(sig_bundle["long_only"])
+        primary_score: np.ndarray = sig_bundle["primary_score"]
+        meta_features: np.ndarray | None = sig_bundle["meta_features"]
+        oi_coverage_pct = float(sig_bundle.get("oi_coverage_pct", 0.0))
+        oi_crowding_enabled = bool(sig_bundle.get("oi_crowding_enabled", False))
+
+        hrp_sched, _hrp_eff_n = _compute_hrp_schedule(
+            aligned["ret_1"],
+            aligned["listed_mask"],
+            aligned["observed_mask"],
+            rebalance_bars=eff_rebal,
+            use_hrp=True,
+            asset_mask=None,
+        )
+
+        meta_res: dict[str, Any] | None = None
+        bet_sizes: np.ndarray | None = None
+        if bool(use_meta_sizer) and meta_features is not None:
+            meta_res = _run_meta_sizer_for_variant(
+                aligned,
+                mode=mode,
+                long_only=long_only,
+                primary_score=primary_score,
+                meta_features=meta_features,
+                hrp_sched=hrp_sched,
+                db_market=db_market,
+                interval=eff_interval,
+                ppy=ppy,
+                rebalance_bars=eff_rebal,
+                vol_target_ann=eff_vol_target,
+                gp_alpha=eff_gp_alpha,
+                exec_fee_rate=nominal_fee_rate,
+                max_gross=eff_max_gross,
+                allweather_ctx=None,
+            )
+            bet_sizes = np.asarray(meta_res["bet_sizes"], dtype=np.float64)
+
+        ledger = _simulate_portfolio_ledger(
+            aligned,
+            mode=mode,
+            long_only=long_only,
+            primary_score=primary_score,
+            hrp_sched=hrp_sched,
+            db_market=db_market,
+            interval=eff_interval,
+            ppy=ppy,
+            rebalance_bars=eff_rebal,
+            vol_target_ann=eff_vol_target,
+            gp_alpha=eff_gp_alpha,
+            exec_fee_rate=nominal_fee_rate,
+            max_gross=eff_max_gross,
+            bet_sizes=bet_sizes,
+            allweather_ctx=None,
+        )
+
+        symbols: list[str] = list(aligned["symbols"])
+        t_len = int(aligned["T"])
+        as_of_ts = int(aligned["ts"][-1]) if t_len > 0 else None
+        if ledger.get("bankrupt"):
+            return _empty_live_crypto_meta_carry_result(
+                "模拟账本触发破产保护防线，目标权重已安全归零",
+                bars_used=t_len,
+                symbols_evaluated=len(symbols),
+                as_of_ts=as_of_ts,
+                oi_coverage_pct=oi_coverage_pct,
+                oi_crowding_enabled=oi_crowding_enabled,
+            )
+
+        w_last = np.asarray(ledger["weights_hist"][-1], dtype=np.float64)
+        target_weights: dict[str, float] = {}
+        long_weights: dict[str, float] = {}
+        short_weights: dict[str, float] = {}
+        for j, sym in enumerate(symbols):
+            w_val = float(w_last[j])
+            if not math.isfinite(w_val) or abs(w_val) <= 1e-9:
+                continue
+            target_weights[sym] = w_val
+            if w_val > 0.0:
+                long_weights[sym] = w_val
+            else:
+                short_weights[sym] = w_val
+
+        gross_exposure = float(sum(abs(w) for w in target_weights.values()))
+        net_exposure = float(sum(target_weights.values()))
+        if gross_exposure > 1e-12:
+            hhi = float(sum((abs(w) / gross_exposure) ** 2 for w in target_weights.values()))
+            effective_n = (1.0 / hhi) if hhi > 1e-12 else 0.0
+        else:
+            effective_n = 0.0
+
+        meta_active = bool(meta_res is not None and int(meta_res.get("n_refits", 0)) > 0)
+        return {
+            "ok": True,
+            "target_weights": target_weights,
+            "long_weights": long_weights,
+            "short_weights": short_weights,
+            "gross_exposure": round(gross_exposure, 6),
+            "net_exposure": round(net_exposure, 6),
+            "effective_n": round(effective_n, 4),
+            "oi_coverage_pct": round(oi_coverage_pct, 2),
+            "oi_crowding_enabled": oi_crowding_enabled,
+            "meta_active": meta_active,
+            "bars_used": t_len,
+            "symbols_evaluated": len(symbols),
+            "as_of_ts": as_of_ts,
+            "preset": "lopez_meta_crypto_carry_trend",
+            "error": None,
+        }
+    except Exception as exc:  # noqa: BLE001
+        return _empty_live_crypto_meta_carry_result(f"{type(exc).__name__}: {exc}")

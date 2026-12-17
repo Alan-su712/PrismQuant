@@ -22,7 +22,7 @@ from quant_system.paths import CACHE_DIR, ROOT
 SEC_TICKERS_URL = "https://www.sec.gov/files/company_tickers.json"
 SEC_SUBMISSIONS_URL = "https://data.sec.gov/submissions/CIK{cik}.json"
 SEC_ARCHIVES_URL = "https://www.sec.gov/Archives/edgar/data/{cik_int}/{acc_nodash}/{doc}"
-DEFAULT_SEC_USER_AGENT = "PrismQuantResearch/1.0 (https://github.com/prismquant; set SEC_USER_AGENT=Name email@domain.com)"
+DEFAULT_SEC_USER_AGENT = "PrismQuant Research contact@prismquant.org"
 SEC_TICKERS_CACHE = CACHE_DIR / "sec_company_tickers.json"
 MATERIAL_ITEMS = ("2.02", "7.01", "8.01", "1.01", "5.02", "2.06", "4.02")
 _MATERIAL_SET = frozenset(MATERIAL_ITEMS)

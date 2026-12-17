@@ -1,6 +1,6 @@
 # Trademark Policy
 
-**Status:** Adopted for PrismQuant `0.11.0` (2026-12-06) · Current for PrismQuant `v0.33.0` (`Lumen OS 1.5`, PyPI `prismquant-os`, last reviewed 2026-12-16)
+**Status:** Adopted for PrismQuant `0.11.0` (2026-12-06) · Current for PrismQuant `v0.34.0` (`Lumen OS 1.5`, PyPI `prismquant-os`, last reviewed 2026-12-16)
 **Marks covered:** **PrismQuant** and **Lumen OS**, together with the PrismQuant logo and any stylized wordmark derived from them (the "Marks").
 
 **Contact:** GitHub Issues at https://github.com/Alan-su712/PrismQuant/issues (label `trademark`)
@@ -25,10 +25,10 @@ The goal is narrow: prevent confusion about **who made what**, while leaving wri
 ## 3. Allowed uses (no permission needed)
 
 - **Unmodified references in text.** Writing about PrismQuant, comparing it with other tools, teaching it, reviewing it, or citing it in research. Use the name as a proper noun and do not alter it.
-- **Factual, nominative use.** "This tutorial uses PrismQuant", "compatible with PrismQuant `v0.33.0`", "built on PrismQuant" (when true), "a PrismQuant-based workflow".
+- **Factual, nominative use.** "This tutorial uses PrismQuant", "compatible with PrismQuant `v0.34.0`", "built on PrismQuant" (when true), "a PrismQuant-based workflow".
 - **Truthful relationship statements** that do not imply endorsement: "PrismQuant is a trademark of the PrismQuant project" or "This project is not affiliated with the PrismQuant maintainers."
 - **Unmodified screenshots and logo copies** in articles, talks, documentation, course materials, and issue reports, when the surrounding text does not suggest that the project endorses you, your product, or your service.
-- **Package and repository metadata** that accurately identifies a dependency, for example "requires `prismquant-os` ≥ 0.11.0" (current release `v0.33.0`).
+- **Package and repository metadata** that accurately identifies a dependency, for example "requires `prismquant-os` ≥ 0.11.0" (current release `v0.34.0`).
 - **Forks**: see §5. Forks may state factually that they are "a fork of PrismQuant", but must not present themselves as the official project.
 
 When you use the logo, use the unmodified file, keep clear space around it, and do not recolor, crop, distort, animate, or combine it with other marks.
@@ -51,7 +51,7 @@ Forks are welcome under Apache-2.0, and the project does not require you to hide
 
 1. **Choose a different name and logo**, so users can tell the fork apart from the official project. Do not use "PrismQuant" or "Lumen OS" as the fork's product name, nor a confusingly similar variant (for example, "PrismQuantX", "LumenOS Pro", or "PrismQuant-Community" used as the project's own identity).
 2. **Remove or replace the project logos** in the fork's README, UI, icons, metadata, and release artifacts.
-3. **State the relationship factually**: "This is a fork of PrismQuant, based on version `0.33.0`. It is not affiliated with or endorsed by the PrismQuant maintainers."
+3. **State the relationship factually**: "This is a fork of PrismQuant, based on version `0.34.0`. It is not affiliated with or endorsed by the PrismQuant maintainers."
 4. **Keep the Apache-2.0 notices and attribution** required by the license. This is a copyright obligation and is separate from trademark.
 5. **Not imply endorsement** of the fork, its operators, or its claims by the original project.
 
@@ -80,4 +80,4 @@ Counter-notices and good-faith disputes are welcome. If you believe your use is 
 
 This policy may be updated as the project grows, for example to record a registration or to permit a community use that has become common. Material changes are announced in release notes and discussed in an issue. Changes are not retroactive, and existing permissions granted in writing remain valid for their stated term unless the grant says otherwise. The current version is the one in the default branch.
 
-*Originally adopted: 2026-12-06 (PrismQuant `0.11.0`) · Last reviewed: 2026-12-16 (PrismQuant `v0.33.0`, PyPI `prismquant-os`, 942-test baseline).*
+*Originally adopted: 2026-12-06 (PrismQuant `0.11.0`) · Last reviewed: 2026-12-16 (PrismQuant `v0.34.0`, PyPI `prismquant-os`, 942-test baseline).*
