@@ -49,6 +49,8 @@ RESEARCH_OS_GET_PATHS: frozenset[str] = frozenset({
     "/api/research/warehouse/status",
     "/api/research/hypotheses",
     "/api/research/multi-pod/blueprint",
+    "/api/research/altdata/status",
+    "/api/research/paper-drift/dual",
 })
 
 RESEARCH_OS_POST_PATHS: frozenset[str] = frozenset({
@@ -93,16 +95,28 @@ _HEAVY_RESEARCH_ARRAY_KEYS: frozenset[str] = frozenset({
 
 
 def _strip_heavy_research_arrays(obj: Any) -> Any:
-    """递归剥离严禁通过 HTTP JSON 暴露的大收益/时间戳/权重数组键。"""
+    """递归剥离严禁通过 HTTP JSON 暴露的大收益/时间戳/权重/全量成交数组键。"""
     if isinstance(obj, dict):
         return {
             k: _strip_heavy_research_arrays(v)
             for k, v in obj.items()
             if k not in _HEAVY_RESEARCH_ARRAY_KEYS
+            and not (k in {"trades", "closed_trades"} and isinstance(v, list))
         }
     if isinstance(obj, list):
         return [_strip_heavy_research_arrays(item) for item in obj]
     return obj
+
+
+def _extract_macro_float(entry: Any) -> float | None:
+    raw = entry.get("value") if isinstance(entry, dict) else entry
+    if raw is None:
+        return None
+    try:
+        val = float(raw)
+        return val if math.isfinite(val) else None
+    except (TypeError, ValueError):
+        return None
 
 
 def _research_paths(srv: Any) -> tuple[Path, Path, Path]:
@@ -232,6 +246,103 @@ def handle_research_os_get(handler: Any, srv: Any, path: str, qs: dict[str, list
                 if isinstance(raw_bp, dict)
                 else {"ok": False, "error": "蓝图服务返回格式异常"}
             )
+            out = _strip_heavy_research_arrays(payload)
+            out["paper_only"] = True
+            out["live_unlock_allowed"] = False
+            out.setdefault("required_paper_days", 90)
+            handler._send_json(out, 200)
+        except Exception as err:  # noqa: BLE001
+            handler._send_json(
+                {
+                    "ok": False,
+                    "paper_only": True,
+                    "live_unlock_allowed": False,
+                    "required_paper_days": 90,
+                    "error": sanitize_text(f"{type(err).__name__}: {err}"),
+                },
+                200,
+            )
+        return True
+    if path == "/api/research/altdata/status":
+        try:
+            from quant_system.research_os.data_warehouse import get_altdata_warehouse_summary
+
+            raw_alt = get_altdata_warehouse_summary(db_path=wh_path)
+            payload = (
+                dict(raw_alt)
+                if isinstance(raw_alt, dict)
+                else {"ok": False, "error": "另类数据仓摘要返回格式异常"}
+            )
+            payload.setdefault("ok", True)
+            macro_latest = payload.get("macro_latest")
+            if isinstance(macro_latest, dict):
+                dgs2 = _extract_macro_float(macro_latest.get("DGS2"))
+                dgs10 = _extract_macro_float(macro_latest.get("DGS10"))
+                hy = _extract_macro_float(macro_latest.get("BAMLH0A0HYM2"))
+                if dgs2 is not None and dgs10 is not None:
+                    payload.setdefault("yield_curve_2s10s_bps", round((dgs10 - dgs2) * 100.0, 2))
+                if hy is not None:
+                    payload.setdefault("hy_oas_pct", round(hy, 3))
+            by_sym = payload.get("shadow_perp_latest_by_symbol")
+            if isinstance(by_sym, dict) and by_sym:
+                phases: list[str] = []
+                ofis: list[float] = []
+                for snap in by_sym.values():
+                    if isinstance(snap, dict):
+                        ph = str(snap.get("session_phase") or "").strip()
+                        if ph:
+                            phases.append(ph)
+                        ofi_v = _extract_macro_float(snap.get("l2_ofi_top20"))
+                        if ofi_v is not None:
+                            ofis.append(ofi_v)
+                if phases:
+                    payload.setdefault("shadow_perp_latest_phase", phases[0])
+                if ofis:
+                    avg_ofi = sum(ofis) / len(ofis)
+                    payload.setdefault("shadow_perp_avg_ofi", round(avg_ofi, 4))
+                    sentiment = (
+                        "BULLISH_L2" if avg_ofi >= 0.15 else ("BEARISH_L2" if avg_ofi <= -0.15 else "NEUTRAL")
+                    )
+                    payload.setdefault("shadow_perp_overnight_sentiment", sentiment)
+            out = _strip_heavy_research_arrays(payload)
+            handler._send_json(out, 200)
+        except Exception as err:  # noqa: BLE001
+            handler._send_json(
+                {
+                    "ok": False,
+                    "error": sanitize_text(f"{type(err).__name__}: {err}"),
+                },
+                200,
+            )
+        return True
+    if path == "/api/research/paper-drift/dual":
+        raw_lb = (qs.get("lookback_days") or [None])[0]
+        lookback_days = 7
+        if raw_lb not in (None, ""):
+            try:
+                lookback_days = max(1, min(90, int(raw_lb)))
+            except (TypeError, ValueError):
+                lookback_days = 7
+        raw_venue = str((qs.get("venue") or ["binance"])[0] or "binance").strip().lower()
+        venue = raw_venue if raw_venue in {"binance", "okx", "bybit"} else "binance"
+        rt_cfg = getattr(srv, "runtime_config_path", None)
+        rt_dir = rt_cfg.parent if isinstance(rt_cfg, Path) else None
+        try:
+            from quant_system.research_os.dual_paper_drift import compute_dual_domain_paper_drift
+
+            raw_drift = compute_dual_domain_paper_drift(
+                runtime_dir=rt_dir,
+                db_path=wh_path,
+                venue=venue,
+                lookback_days=lookback_days,
+                persist=False,
+            )
+            payload = (
+                dict(raw_drift)
+                if isinstance(raw_drift, dict)
+                else {"ok": False, "error": "双域模拟盘漂移审计返回格式异常"}
+            )
+            payload.setdefault("ok", True)
             out = _strip_heavy_research_arrays(payload)
             out["paper_only"] = True
             out["live_unlock_allowed"] = False

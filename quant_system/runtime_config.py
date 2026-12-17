@@ -35,6 +35,13 @@ from quant_system.config_defaults import (
     VENUE_PRESETS as VENUE_PRESETS,
 )
 
+VALID_CRYPTO_STRATEGY_MODES: tuple[str, ...] = (
+    "pure_math_cta",
+    "alpha_x",
+    "alpha_x_regime",
+    "meta_carry_4h",
+)
+
 def is_tradfi_venue(venue_id: str | None) -> bool:
     """判断给定渠道 ID 是否属于传统金融（美股）渠道。"""
     return str(venue_id or "").strip().lower() in TRADFI_VENUE_IDS
@@ -409,6 +416,9 @@ class UserRuntimeConfig:
         if strat == "prismflow_ast_rmt":
             strat = "pure_math_cta"
         self.strategy_mode = strat[:64] if strat else "core_index"
+
+        cstrat = str(self.crypto_strategy_mode or "pure_math_cta").strip().lower()
+        self.crypto_strategy_mode = cstrat if cstrat in VALID_CRYPTO_STRATEGY_MODES else "pure_math_cta"
 
         from quant_system.calendar import normalize_us_session_mode
 

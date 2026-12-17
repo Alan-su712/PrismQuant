@@ -4009,6 +4009,7 @@
     rosRefreshAiDispatcherStatus();
     rosRefreshShadowStatus();
     rosRefreshHypotheses();
+    rosRefreshAltAndDrift();
     rosRunActiveStep();
   };
 
@@ -5818,6 +5819,66 @@
     } catch (e) { hp[id] = { b: 0, ok: 0, m: String(e?.message || 'Failed') }; } finally { draw(); }
   };
 
+  /* === 非K线PIT数据底座 & 双域模拟盘漂移 === */
+  function _ensureAltDriftBar() {
+    let b = document.getElementById('rosAltDriftBar');
+    if (b) return b;
+    const a = document.getElementById('rosHypRegistryBox') || document.getElementById('rosShadowTrackBox');
+    if (!a || !a.parentElement) return null;
+    b = document.createElement('div');
+    b.id = 'rosAltDriftBar';
+    b.style.cssText = 'margin-top:8px;padding:7px 10px;border-radius:8px;border:1px solid var(--border);background:var(--sub-bg);font-size:11px;';
+    a.parentElement.insertBefore(b, a.nextSibling);
+    return b;
+  }
+
+  function _renderRosAltDriftBar() {
+    const box = _ensureAltDriftBar();
+    if (!box) return;
+    const alt = _ROS._alt, dr = _ROS._drift, busy = !!_ROS._adBusy;
+    const ov = dr?.ok ? String(dr.overall_status || 'WARMING_UP').toUpperCase() : 'WARMING_UP';
+    const cls = ov === 'ALIGNED' ? 'pill-gain' : (ov === 'DRIFT_ALERT' ? 'pill-loss' : 'pill-warn');
+    const c = 'font-family:var(--font-code);';
+    let aHtml = _L('点击刷新拉取非 K 线 PIT 状态', 'Click refresh for PIT status');
+    if (alt) {
+      if (alt.ok === false) aHtml = `<span style="color:#fbbf24;">${_esc(alt.error || '--')}</span>`;
+      else {
+        const oi = alt.crypto_4h_oi_coverage_pct != null ? `${_fmtNum(alt.crypto_4h_oi_coverage_pct, 1)}%` : '--';
+        const s0 = Object.values(alt.shadow_perp_latest_by_symbol || {}).find((x) => x && typeof x === 'object') || {};
+        const ph = alt.shadow_perp_latest_phase || s0.session_phase || '--';
+        const ml = alt.macro_latest || {}, mv = (k) => (ml[k] && typeof ml[k] === 'object' ? ml[k].value : ml[k]);
+        const yc = alt.yield_curve_2s10s_bps ?? (mv('DGS10') != null && mv('DGS2') != null ? (mv('DGS10') - mv('DGS2')) * 100 : null);
+        const hy = alt.hy_oas_pct ?? mv('BAMLH0A0HYM2');
+        aHtml = `<span style="${c}">4h OI ${_esc(oi)} · OPRA ${alt.opra_days || 0}/60d · 7x24 L2 ${alt.shadow_perp_days || 0}d (${_esc(ph)}) · FRED 2s10s ${_esc(yc != null ? _fmtNum(yc, 0) + 'bp' : '--')} / HY ${_esc(hy != null ? _fmtNum(hy, 2) + '%' : '--')} · SEC ${alt.sec_filings_count || 0}</span>`;
+      }
+    }
+    let dHtml = _L('双域模拟盘漂移待拉取 (Paper-Only)', 'Dual-domain paper drift pending');
+    if (dr) {
+      if (dr.ok === false) dHtml = `<span style="color:#fbbf24;">${_esc(dr.error || '--')}</span>`;
+      else {
+        const tf = dr.tradfi || {}, cr = dr.crypto || {};
+        const l1 = tf.weight_l1_drift != null ? _fmtNum(tf.weight_l1_drift, 2) : '--';
+        const fee = cr.fee_drift_pct != null ? `${_fmtNum(cr.fee_drift_pct, 2)}%` : '--';
+        const dd = cr.max_drawdown_pct != null ? `${_fmtNum(cr.max_drawdown_pct, 1)}%` : '--';
+        const g = `${tf.paper_days ?? 0}/${tf.live_gate_target_days || dr.live_gate?.target_days || dr.required_paper_days || 90}d`;
+        dHtml = `<span style="${c}">${_L('美股', 'US')}: ${_esc(tf.strategy_mode || '--')} [${_esc(tf.status || 'WARMING_UP')}] L1 ${_esc(l1)} (${_esc(g)}) · ${_L('加密', 'Crypto')}: ${_esc(cr.strategy_mode || '--')} [${_esc(cr.status || 'WARMING_UP')}] Fee ${_esc(fee)} DD ${_esc(dd)}</span>`;
+      }
+    }
+    box.innerHTML = `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:3px;"><div style="display:flex;align-items:center;gap:6px;"><span class="ros-shadow-kicker">${_L('非 K 线 PIT 数据底座 & 双域模拟盘漂移监控', 'PIT Altdata & Dual-Domain Paper Drift')}</span><span class="pill ${cls}" style="font-size:10px;padding:1px 6px;">${_esc(ov)}</span></div><button id="btnRosAltDriftRefresh" type="button" class="btn btn-sm ros-btn-subtle" style="font-size:10px;padding:1px 7px;"${busy ? ' disabled' : ''} onclick="rosRefreshAltAndDrift()">${busy ? '…' : _L('刷新', 'Refresh')}</button></div><div style="opacity:.9;line-height:1.5;"><div><b>PIT</b> ${aHtml}</div><div><b>${_L('漂移', 'Drift')}</b> ${dHtml}</div></div>`;
+  }
+
+  window.rosRefreshAltAndDrift = async function rosRefreshAltAndDrift() {
+    _ROS._adBusy = 1; _renderRosAltDriftBar();
+    try {
+      const [a, d] = await Promise.allSettled([
+        fetch('/api/research/altdata/status', { cache: 'no-store' }).then((r) => r.json()),
+        fetch('/api/research/paper-drift/dual', { cache: 'no-store' }).then((r) => r.json()),
+      ]);
+      _ROS._alt = a.status === 'fulfilled' ? a.value : { ok: false, error: 'Fetch failed' };
+      _ROS._drift = d.status === 'fulfilled' ? d.value : { ok: false, error: 'Fetch failed' };
+    } finally { _ROS._adBusy = 0; _renderRosAltDriftBar(); }
+  };
+
   window.refreshResearchOsI18n = function refreshResearchOsI18n() {
     if (_ROS.initialized) {
       _initPqSelects();
@@ -5829,6 +5890,7 @@
     if (_ROS.dispatcherStatus) _renderRosAiDispatcher(_ROS.dispatcherStatus);
     if (_ROS.shadowStatus) _renderRosShadowTrack(_ROS.shadowStatus);
     if (_ROS.hypothesesData) _renderRosHypothesisRegistry(_ROS.hypothesesData, _ROS.hypothesesAuditData);
+    if (document.getElementById('rosAltDriftBar')) _renderRosAltDriftBar();
     if (_ROS.csData) {
       if (_ROS.step === 'cross_sectional') {
         _setStatusBanner(_ROS.csData.data_meta, _ROS.csData.ok ? '' : _ROS.csData.error);

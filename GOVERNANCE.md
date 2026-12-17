@@ -1,6 +1,6 @@
 # Governance
 
-**Status:** Adopted for PrismQuant `0.11.0` (2026-12-06) · Current for PrismQuant `v0.33.0` (`Lumen OS 1.5`, PyPI `prismquant-os`, last reviewed 2026-12-16)
+**Status:** Adopted for PrismQuant `0.11.0` (2026-12-06) · Current for PrismQuant `v0.34.0` (`Lumen OS 1.5`, PyPI `prismquant-os`, last reviewed 2026-12-16)
 **Supersedes:** None — this is the first written governance model.
 **See also:** [`MAINTAINERS.md`](MAINTAINERS.md) · [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md) · [`SECURITY.md`](SECURITY.md) · [`ROADMAP.md`](ROADMAP.md) · [`TRADEMARK.md`](TRADEMARK.md)
 
@@ -224,7 +224,7 @@ Internal modules, private functions prefixed with `_`, experimental modules mark
 
 ### 6.4 Python and platform support
 
-- Supported Python versions are listed in `pyproject.toml` and the README (`>= 3.11` from `0.11.0` through `v0.33.0`, distributed on PyPI as `prismquant-os`).
+- Supported Python versions are listed in `pyproject.toml` and the README (`>= 3.11` from `0.11.0` through `v0.34.0`, distributed on PyPI as `prismquant-os`).
 - Dropping a supported Python minor version is a compatibility change: it requires a minor release in the `0.x` series and a major release after `1.0`, with at least one release of notice in the changelog.
 - Windows and Linux are the CI-supported platforms. macOS is best-effort unless CI coverage is added. Platform-specific behavior must be documented, not assumed.
 
@@ -253,7 +253,7 @@ Security fixes are shipped for the latest minor release. Older versions receive 
 
 Every release, including patches, must satisfy the following before tagging:
 
-1. The full test suite passes (the current `v0.33.0` baseline is **942 automated offline tests across 142 test files**, alongside `python scripts/check_module_contracts.py` at **220 governed modules / 743 edges / 0 violations** and `python scripts/frontend_audit.py` at **1,124 DOM i18n keys / 0 undefined**; the original `0.11.0` launch baseline was 868 passed, 1 skipped, 14 deselected).
+1. The full test suite passes (the current `v0.34.0` baseline is **942 automated offline tests across 142 test files**, alongside `python scripts/check_module_contracts.py` at **220 governed modules / 743 edges / 0 violations** and `python scripts/frontend_audit.py` at **1,124 DOM i18n keys / 0 undefined**; the original `0.11.0` launch baseline was 868 passed, 1 skipped, 14 deselected).
 2. `python -m ruff check` passes on the changed surface, and the repository's fatal-error lint gate is green.
 3. `pquant release-audit` passes: no proprietary data, model weights, credentials, or private keys in the tree or artifacts.
 4. The `prismquant-os` wheel and sdist build, install into a clean virtual environment, and pass the zero-key demo (`pquant data init --demo`, `pquant backtest --mode cta`).
@@ -295,7 +295,7 @@ Security work is the one area where a small group may act before public discussi
 
 ### 9.1 Current financial position
 
-At `0.11.0` and through `v0.33.0` (2026-12-16), PrismQuant has no company, foundation, grant, or sponsor. Infrastructure, domains, and signing media are paid for by the maintainers. There is no revenue, no token, and no paid tier.
+At `0.11.0` and through `v0.34.0` (2026-12-16), PrismQuant has no company, foundation, grant, or sponsor. Infrastructure, domains, and signing media are paid for by the maintainers. There is no revenue, no token, and no paid tier.
 
 ### 9.2 If sponsorship is accepted
 

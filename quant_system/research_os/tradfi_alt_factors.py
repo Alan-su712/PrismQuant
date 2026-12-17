@@ -14,6 +14,8 @@ from typing import Any, Sequence
 from quant_system.io_utils import safe_read_json
 from quant_system.paths import CACHE_DIR, ROOT
 
+_ORIG_ROOT = ROOT
+
 
 def _normalize_as_of_date(as_of_date: str | None) -> str | None:
     """规范化 PIT 截断日期为 YYYY-MM-DD（空值返回 None 表示不截断）。"""
@@ -194,21 +196,374 @@ def _safe_opt_float(val: Any) -> float | None:
         return None
 
 
+def _resolve_warehouse_db_path(db_path: Path | None) -> Path:
+    if db_path is not None:
+        return Path(db_path)
+    if ROOT != _ORIG_ROOT:
+        return ROOT / ".runtime" / "quant_system" / "research_os" / "market_warehouse.duckdb"
+    from quant_system.research_os.data_warehouse import DEFAULT_WAREHOUSE_PATH
+
+    return Path(DEFAULT_WAREHOUSE_PATH)
+
+
+def _load_macro_regime_pit(
+    *,
+    as_of_date: str | None = None,
+    db_path: Path,
+) -> dict[str, Any]:
+    """只读读取 DuckDB macro_pit_series（严格 available_date <= as_of_date），输出收益率曲线、HY 利差与宏观风控刻度。"""
+    empty: dict[str, Any] = {
+        "available": False,
+        "read_only": True,
+        "as_of_date": as_of_date,
+        "regime": "UNAVAILABLE",
+        "dgs2_pct": None,
+        "dgs10_pct": None,
+        "yield_curve_2s10s_bps": None,
+        "hy_oas_pct": None,
+        "vix_close": None,
+        "macro_risk_scale": 1.0,
+        "latest_available_dates": {},
+        "source": "unavailable",
+    }
+    if not db_path.is_file():
+        return empty
+    try:
+        from quant_system.research_os.data_warehouse import query_macro_pit_series
+
+        series_map = query_macro_pit_series(
+            ("DGS2", "DGS10", "BAMLH0A0HYM2", "VIXCLS"),
+            as_of_date=as_of_date,
+            limit=500,
+            db_path=db_path,
+        )
+    except Exception:  # noqa: BLE001
+        return empty
+    if not series_map:
+        return empty
+
+    latest_vals: dict[str, float] = {}
+    latest_avail: dict[str, str] = {}
+    for sid, pts in series_map.items():
+        if pts:
+            last = pts[-1]
+            v = _safe_opt_float(last.get("value"))
+            if v is not None:
+                latest_vals[sid] = v
+                latest_avail[sid] = str(last.get("available_date") or "")
+
+    if not latest_vals:
+        return empty
+
+    dgs2 = latest_vals.get("DGS2")
+    dgs10 = latest_vals.get("DGS10")
+    hy_oas = latest_vals.get("BAMLH0A0HYM2")
+    vix_close = latest_vals.get("VIXCLS")
+    curve_bps = round((dgs10 - dgs2) * 100.0, 2) if (dgs2 is not None and dgs10 is not None) else None
+
+    scale = 1.0
+    stress_flags: list[str] = []
+    if curve_bps is not None and curve_bps < -25.0:
+        scale *= 0.80
+        stress_flags.append("curve_inverted_deep")
+    elif curve_bps is not None and curve_bps < 0.0:
+        scale *= 0.92
+        stress_flags.append("curve_inverted_mild")
+    if hy_oas is not None and hy_oas >= 5.5:
+        scale *= 0.70
+        stress_flags.append("hy_oas_extreme")
+    elif hy_oas is not None and hy_oas >= 4.5:
+        scale *= 0.78
+        stress_flags.append("hy_oas_elevated")
+    if vix_close is not None and vix_close >= 30.0:
+        scale *= 0.85
+        stress_flags.append("vix_elevated")
+
+    scale = round(max(0.50, min(1.0, scale)), 3)
+    if scale <= 0.65:
+        regime = "STRESS_DEFENSIVE"
+    elif scale < 0.90:
+        regime = "CAUTIOUS_TIGHTENING"
+    else:
+        regime = "EXPANSION_NORMAL"
+
+    return {
+        "available": True,
+        "read_only": True,
+        "as_of_date": as_of_date,
+        "regime": regime,
+        "dgs2_pct": round(dgs2, 4) if dgs2 is not None else None,
+        "dgs10_pct": round(dgs10, 4) if dgs10 is not None else None,
+        "yield_curve_2s10s_bps": curve_bps,
+        "hy_oas_pct": round(hy_oas, 4) if hy_oas is not None else None,
+        "vix_close": round(vix_close, 4) if vix_close is not None else None,
+        "macro_risk_scale": scale,
+        "stress_flags": stress_flags,
+        "latest_available_dates": latest_avail,
+        "source": "fred_macro_pit_duckdb",
+    }
+
+
+def _load_shadow_perp_overnight_pit(
+    symbols: Sequence[str],
+    *,
+    as_of_date: str | None = None,
+    db_path: Path,
+) -> dict[str, Any]:
+    """只读融合美股 7x24 影子永续最新快照：RTH 盘中仅作只读跟随信息，非 RTH 极端失衡/基差输出只读隔夜风险提示。"""
+    empty: dict[str, Any] = {
+        "available": False,
+        "read_only": True,
+        "as_of_date": as_of_date,
+        "distinct_dates": 0,
+        "non_rth_rows": 0,
+        "latest_captured_utc": None,
+        "alert_count": 0,
+        "alerts": [],
+        "by_symbol": {},
+        "source": "unavailable",
+    }
+    if not db_path.is_file():
+        return empty
+    try:
+        from quant_system.research_os.data_warehouse import query_tradfi_shadow_perp_snapshots
+
+        snap = query_tradfi_shadow_perp_snapshots(
+            symbols,
+            as_of_date=as_of_date,
+            limit=500,
+            db_path=db_path,
+        )
+    except Exception:  # noqa: BLE001
+        return empty
+
+    rows = snap.get("rows") if isinstance(snap, dict) else []
+    if not rows:
+        return empty
+
+    by_symbol: dict[str, dict[str, Any]] = {}
+    alerts: list[dict[str, Any]] = []
+    for row in rows:
+        us_sym = str(row.get("us_symbol") or "").strip().upper()
+        if not us_sym or us_sym in by_symbol:
+            continue
+        phase = str(row.get("session_phase") or "").strip().upper() or "AFTER_HOURS"
+        l2_ofi = float(_safe_opt_float(row.get("l2_ofi_top20")) or 0.0)
+        basis_bps = float(_safe_opt_float(row.get("basis_bps")) or 0.0)
+        funding_pct = float(_safe_opt_float(row.get("funding_rate_pct")) or 0.0)
+        mark_price = float(_safe_opt_float(row.get("mark_price")) or 0.0)
+        spread_bps = float(_safe_opt_float(row.get("spread_bps")) or 0.0)
+        oi_usd = float(_safe_opt_float(row.get("oi_usd")) or 0.0)
+
+        if phase == "RTH":
+            policy = "SHADOW_RTH_FOLLOWER_INFO_ONLY"
+            risk_alert = False
+            alert_level = "NONE"
+            direction = "INFO_ONLY"
+            advisory = "美股 RTH 常规交易时段，影子永续仅为跟随定价，仅供信息展示，严禁干预盘中决策。"
+        else:
+            ofi_trig = abs(l2_ofi) >= 0.35
+            basis_trig = abs(basis_bps) >= 25.0
+            if ofi_trig or basis_trig:
+                policy = "OVERNIGHT_READONLY_RISK_ALERT"
+                risk_alert = True
+                alert_level = "ELEVATED"
+                pos_vote = (1 if l2_ofi >= 0.35 else 0) + (1 if basis_bps >= 25.0 else 0)
+                neg_vote = (1 if l2_ofi <= -0.35 else 0) + (1 if basis_bps <= -25.0 else 0)
+                if pos_vote > 0 and neg_vote == 0:
+                    direction = "BULLISH_SKEW"
+                elif neg_vote > 0 and pos_vote == 0:
+                    direction = "BEARISH_SKEW"
+                else:
+                    direction = "MIXED_DISLOCATION"
+                advisory = (
+                    f"非RTH({phase})只读隔夜风险提示：L2 OFI={l2_ofi:+.2f}, "
+                    f"Basis={basis_bps:+.1f}bps（只读风控提示，不自动下单）。"
+                )
+            else:
+                policy = "OVERNIGHT_MONITOR_NORMAL"
+                risk_alert = False
+                alert_level = "NORMAL"
+                direction = "NEUTRAL"
+                advisory = f"非RTH({phase})影子永续盘口与基差平稳（只读观察）。"
+
+        entry = {
+            "us_symbol": us_sym,
+            "perp_symbol": str(row.get("perp_symbol") or ""),
+            "venue": str(row.get("venue") or ""),
+            "captured_utc": str(row.get("captured_utc") or ""),
+            "as_of_date": str(row.get("as_of_date") or ""),
+            "session_phase": phase,
+            "policy": policy,
+            "overnight_risk_alert": risk_alert,
+            "alert_level": alert_level,
+            "direction": direction,
+            "advisory": advisory,
+            "mark_price": round(mark_price, 6),
+            "basis_bps": round(basis_bps, 2),
+            "funding_rate_pct": round(funding_pct, 4),
+            "oi_usd": round(oi_usd, 2),
+            "l2_ofi_top20": round(l2_ofi, 4),
+            "spread_bps": round(spread_bps, 2),
+        }
+        by_symbol[us_sym] = entry
+        if risk_alert:
+            alerts.append(
+                {
+                    "us_symbol": us_sym,
+                    "perp_symbol": entry["perp_symbol"],
+                    "session_phase": phase,
+                    "policy": policy,
+                    "direction": direction,
+                    "l2_ofi_top20": entry["l2_ofi_top20"],
+                    "basis_bps": entry["basis_bps"],
+                    "advisory": advisory,
+                }
+            )
+
+    return {
+        "available": len(by_symbol) > 0,
+        "read_only": True,
+        "as_of_date": as_of_date,
+        "distinct_dates": int(snap.get("distinct_dates", 0)),
+        "non_rth_rows": int(snap.get("non_rth_rows", 0)),
+        "latest_captured_utc": snap.get("latest_captured_utc"),
+        "alert_count": len(alerts),
+        "alerts": alerts,
+        "by_symbol": by_symbol,
+        "source": "tradfi_shadow_perp_duckdb",
+    }
+
+
+def _load_sec_pit_events(
+    symbols: Sequence[str],
+    *,
+    as_of_date: str | None = None,
+    db_path: Path,
+    sec_8k_cache: dict[str, dict[str, Any]],
+    sec_f4_cache: dict[str, dict[str, Any]],
+) -> dict[str, Any]:
+    """优先查询 DuckDB sec_pit_filings（严格 filed_date <= as_of_date），空库时优雅降级至本地缓存摘要。"""
+    rows: list[dict[str, Any]] = []
+    if db_path.is_file():
+        try:
+            from quant_system.research_os.data_warehouse import query_sec_pit_filings
+
+            rows = query_sec_pit_filings(
+                symbols,
+                as_of_date=as_of_date,
+                limit=200,
+                db_path=db_path,
+            )
+        except Exception:  # noqa: BLE001
+            rows = []
+
+    if rows:
+        by_symbol: dict[str, dict[str, Any]] = {}
+        mat_8k_syms: set[str] = set()
+        for r in rows:
+            sym = str(r.get("symbol") or "").strip().upper()
+            if not sym:
+                continue
+            bucket = by_symbol.setdefault(
+                sym,
+                {
+                    "symbol": sym,
+                    "filings_count": 0,
+                    "has_material_8k": False,
+                    "latest_filed_date": None,
+                    "forms": [],
+                    "net_insider_usd": None,
+                    "source": "sec_pit_filings_duckdb",
+                },
+            )
+            bucket["filings_count"] += 1
+            fdate = str(r.get("filed_date") or "")
+            if fdate and (bucket["latest_filed_date"] is None or fdate > bucket["latest_filed_date"]):
+                bucket["latest_filed_date"] = fdate
+            ftype = str(r.get("form_type") or "").upper()
+            if ftype and ftype not in bucket["forms"]:
+                bucket["forms"].append(ftype)
+            stag = str(r.get("sentiment_tag") or "").lower()
+            if ftype.startswith("8-K") and ("material" in stag or bool(str(r.get("items") or "").strip())):
+                bucket["has_material_8k"] = True
+                mat_8k_syms.add(sym)
+            net_usd = _safe_opt_float(r.get("net_insider_usd"))
+            if net_usd is not None:
+                bucket["net_insider_usd"] = round(float(bucket["net_insider_usd"] or 0.0) + net_usd, 2)
+
+        return {
+            "available": True,
+            "read_only": True,
+            "as_of_date": as_of_date,
+            "source": "sec_pit_filings_duckdb",
+            "filings_count": len(rows),
+            "material_8k_symbols": sorted(mat_8k_syms),
+            "by_symbol": by_symbol,
+            "recent_filings": rows[:20],
+        }
+
+    # DuckDB 无记录时降级展示本地缓存摘要
+    by_sym_fallback: dict[str, dict[str, Any]] = {}
+    mat_syms_fb: list[str] = []
+    for sym in sorted(set(sec_8k_cache) | set(sec_f4_cache)):
+        c8 = sec_8k_cache.get(sym) or {}
+        c4 = sec_f4_cache.get(sym) or {}
+        has_mat = bool(c8.get("has_material_8k", False))
+        if has_mat:
+            mat_syms_fb.append(sym)
+        by_sym_fallback[sym] = {
+            "symbol": sym,
+            "filings_count": int(c8.get("recent_8k_count") or 0),
+            "has_material_8k": has_mat,
+            "latest_filed_date": None,
+            "forms": (["8-K"] if c8 else []) + (["4"] if c4 else []),
+            "net_insider_usd": (
+                round(float(c4.get("insider_buy_usd", 0.0)) - float(c4.get("insider_sell_usd", 0.0)), 2)
+                if c4
+                else None
+            ),
+            "source": "local_cache_fallback",
+        }
+    return {
+        "available": len(by_sym_fallback) > 0,
+        "read_only": True,
+        "as_of_date": as_of_date,
+        "source": "local_cache_fallback" if by_sym_fallback else "unavailable",
+        "filings_count": sum(int(v["filings_count"]) for v in by_sym_fallback.values()),
+        "material_8k_symbols": sorted(mat_syms_fb),
+        "by_symbol": by_sym_fallback,
+        "recent_filings": [],
+    }
+
+
 def compute_tradfi_alt_overlay(
     symbols: Sequence[str],
     *,
     options_snapshots_dir: Path | None = None,
     max_gex_symbols: int = 8,
     as_of_date: str | None = None,
+    db_path: Path | None = None,
 ) -> dict[str, Any]:
-    """汇总美股 OPRA 期权做市商 GEX + 曲面偏度/期限结构 + SEC Form 4/8-K 另类信号，输出标准化截面增强分 alt_score ∈ [-1, 1]。"""
+    """汇总美股 OPRA 期权做市商 GEX + 曲面偏度/期限结构 + SEC Form 4/8-K + 只读 FRED 宏观与影子永续隔夜探针。"""
     clean_syms = [str(s).strip().upper() for s in symbols if str(s).strip()]
     if not clean_syms:
         return {"ok": False, "error": "empty_symbols", "items": []}
 
     cutoff = _normalize_as_of_date(as_of_date)
+    eff_db = _resolve_warehouse_db_path(db_path)
     sec_8k = _load_sec_8k_cache_flags(clean_syms, as_of_date=cutoff)
     sec_f4 = _load_sec_form4_local_summary(clean_syms, as_of_date=cutoff)
+    macro_regime = _load_macro_regime_pit(as_of_date=cutoff, db_path=eff_db)
+    shadow_perp_overnight = _load_shadow_perp_overnight_pit(clean_syms, as_of_date=cutoff, db_path=eff_db)
+    sec_pit_events = _load_sec_pit_events(
+        clean_syms,
+        as_of_date=cutoff,
+        db_path=eff_db,
+        sec_8k_cache=sec_8k,
+        sec_f4_cache=sec_f4,
+    )
+    sec_pit_by_sym = sec_pit_events.get("by_symbol") if isinstance(sec_pit_events.get("by_symbol"), dict) else {}
 
     items: list[dict[str, Any]] = []
     real_opra_cnt = 0
@@ -236,6 +591,10 @@ def compute_tradfi_alt_overlay(
         f4_info = sec_f4.get(sym) or {}
         insider_component = float(f4_info.get("insider_net_ratio", 0.0)) * 0.35
         e8k_info = sec_8k.get(sym) or {}
+        db_sec_info = sec_pit_by_sym.get(sym) or {}
+        has_mat_8k = bool(e8k_info.get("has_material_8k", False)) or (
+            sec_pit_events.get("source") == "sec_pit_filings_duckdb" and bool(db_sec_info.get("has_material_8k", False))
+        )
         alt_score = max(-1.0, min(1.0, gex_component + tail_penalty + skew_penalty + term_penalty + insider_component))
 
         items.append({
@@ -251,7 +610,7 @@ def compute_tradfi_alt_overlay(
             "gex_source": gex_src,
             "snapshot_date": gex.get("snapshot_date"),
             "insider_net_ratio": f4_info.get("insider_net_ratio"),
-            "has_material_8k": bool(e8k_info.get("has_material_8k", False)),
+            "has_material_8k": has_mat_8k,
         })
 
     anchor = items[0] if items else {}
@@ -267,4 +626,7 @@ def compute_tradfi_alt_overlay(
         "anchor_net_gex_m": anchor.get("net_gex_m", 0.0),
         "anchor_gex_source": anchor.get("gex_source", "unavailable"),
         "items": items,
+        "macro_regime": macro_regime,
+        "shadow_perp_overnight": shadow_perp_overnight,
+        "sec_pit_events": sec_pit_events,
     }

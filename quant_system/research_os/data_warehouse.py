@@ -19,7 +19,7 @@ import threading
 import time
 import urllib.parse
 import urllib.request
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping, Sequence
 
@@ -192,6 +192,44 @@ CREATE TABLE IF NOT EXISTS options_surface_snapshots (
     n_contracts BIGINT DEFAULT 0,
     data_source VARCHAR DEFAULT 'schwab_opra_live',
     PRIMARY KEY (as_of_date, symbol)
+);
+CREATE TABLE IF NOT EXISTS macro_pit_series (
+    series_id TEXT NOT NULL,
+    obs_date TEXT NOT NULL,
+    available_date TEXT NOT NULL,
+    value DOUBLE NOT NULL,
+    source TEXT DEFAULT '',
+    updated_utc TEXT DEFAULT '',
+    PRIMARY KEY (series_id, obs_date)
+);
+CREATE TABLE IF NOT EXISTS sec_pit_filings (
+    symbol TEXT NOT NULL,
+    form_type TEXT NOT NULL,
+    filed_date TEXT NOT NULL,
+    accession_no TEXT NOT NULL,
+    items TEXT DEFAULT '',
+    net_insider_usd DOUBLE,
+    sentiment_tag TEXT DEFAULT '',
+    source TEXT DEFAULT '',
+    updated_utc TEXT DEFAULT '',
+    PRIMARY KEY (symbol, form_type, accession_no)
+);
+CREATE TABLE IF NOT EXISTS tradfi_shadow_perp_snapshots (
+    captured_utc TEXT NOT NULL,
+    as_of_date TEXT NOT NULL,
+    us_symbol TEXT NOT NULL,
+    perp_symbol TEXT NOT NULL,
+    venue TEXT NOT NULL,
+    session_phase TEXT DEFAULT '',
+    mark_price DOUBLE DEFAULT 0.0,
+    basis_bps DOUBLE DEFAULT 0.0,
+    funding_rate_pct DOUBLE DEFAULT 0.0,
+    oi_usd DOUBLE DEFAULT 0.0,
+    l2_ofi_top20 DOUBLE DEFAULT 0.0,
+    bid_depth_usd DOUBLE DEFAULT 0.0,
+    ask_depth_usd DOUBLE DEFAULT 0.0,
+    spread_bps DOUBLE DEFAULT 0.0,
+    PRIMARY KEY (captured_utc, perp_symbol, venue)
 );
 """
 
@@ -1046,7 +1084,7 @@ def _enrich_crypto_derivatives_fields(
     span_hours = max(1.0, (end_ts - start_ts) / 3600.0)
     need_fr_pages = max(1, min(24, int(math.ceil((span_hours / 4.0 + 16.0) / 200.0))))
     need_fr_pages_okx = max(1, min(36, int(math.ceil((span_hours / 4.0 + 16.0) / 100.0))))
-    need_oi_pages = max(1, min(26, int(math.ceil((len(bars) + 24) / 200.0))))
+    need_oi_pages = max(1, min(36, int(math.ceil((len(bars) + 24) / 200.0))))
 
     venue = _resolve_active_crypto_venue(preferred_venue)
     if venue == "bybit":
@@ -1086,12 +1124,20 @@ def _enrich_crypto_derivatives_fields(
                 break
     inferred_iv_sec = infer_funding_interval_sec(funding_pts)
 
-    # 2) 历史持仓量 OI（按当前活跃平台优先）
-    oi_pts: list[tuple[int, float, float]] = []
-    for dv in deriv_order:
+    # 2) 历史持仓量 OI（按当前活跃平台优先；仅当主所为空或早期历史被截断如 Binance 30 天上限时才跨所补齐）
+    span_ts = max(1, end_ts - start_ts)
+    oi_earliest_cutoff = start_ts + int(0.35 * span_ts)
+
+    def _is_oi_sufficient(pts_map: dict[int, tuple[float, float]]) -> bool:
+        if not pts_map:
+            return False
+        return min(pts_map) <= oi_earliest_cutoff
+
+    def _fetch_venue_oi(dv: str) -> tuple[list[tuple[int, float, float]], str]:
         if dv == "binance":
             if not prefer_fapi:
-                continue
+                return [], ""
+            pts_bin: list[tuple[int, float, float]] = []
             try:
                 url = f"https://fapi.binance.com/futures/data/openInterestHist?{urllib.parse.urlencode({'symbol': sym, 'period': period, 'limit': 500})}"
                 rows = getter(url, 6.0)
@@ -1101,28 +1147,74 @@ def _enrich_crypto_derivatives_fields(
                         oi = float(r.get("sumOpenInterest", 0.0))
                         oi_usd = float(r.get("sumOpenInterestValue", 0.0))
                         if ts > 0 and oi > 0:
-                            oi_pts.append((ts, oi, oi_usd))
-                    oi_pts.sort(key=lambda x: x[0])
-                    if oi_pts:
-                        if "binance_fapi" not in deriv_sources:
-                            deriv_sources.append("binance_fapi")
-                        break
+                            pts_bin.append((ts, oi, oi_usd))
+                    pts_bin.sort(key=lambda x: x[0])
             except Exception:
-                pass
-        elif dv == "bybit":
-            oi_pts = _fetch_bybit_oi_history(
+                return [], ""
+            return pts_bin, "binance_fapi"
+        if dv == "bybit":
+            pts_byb = _fetch_bybit_oi_history(
                 sym, period, start_ts=start_ts, max_pages=need_oi_pages, http_get_json=getter
             )
-            if oi_pts:
-                if "bybit_v5" not in deriv_sources:
-                    deriv_sources.append("bybit_v5")
+            return pts_byb, "bybit_v5"
+        if dv == "okx":
+            pts_okx = _fetch_okx_oi_history(sym, period, http_get_json=getter)
+            return pts_okx, "okx_v5"
+        return [], ""
+
+    merged_oi: dict[int, tuple[float, float]] = {}
+    covered_ranges: list[tuple[int, int]] = []
+    oi_primary_tag = ""
+    for dv in deriv_order:
+        cand_pts, src_tag = _fetch_venue_oi(dv)
+        if not cand_pts:
+            continue
+        if not merged_oi:
+            for ts, oi_val, oi_usd_val in cand_pts:
+                merged_oi[ts] = (oi_val, oi_usd_val)
+            covered_ranges.append((cand_pts[0][0], cand_pts[-1][0]))
+            oi_primary_tag = src_tag
+            if src_tag and src_tag not in deriv_sources:
+                deriv_sources.append(src_tag)
+        else:
+            cand_map = {ts: (oi_val, oi_usd_val) for ts, oi_val, oi_usd_val in cand_pts}
+            cur_min_ts = min(merged_oi)
+            cur_max_ts = max(merged_oi)
+            # 若次所自身已提供覆盖更早且同样触达最新窗口的完整单所连续序列（例如 Bybit V5 全 750 天 OI，
+            # 而主所 Binance API 仅限近 30 天），必须整体采用单所同口径连续序列，严禁在 30 天接缝处
+            # 把两家交易所不同绝对规模的 OI 生硬拼接（否则会在 OOS 窗口制造 2x~4x 虚假跨所量纲台阶）！
+            if (
+                _is_oi_sufficient(cand_map)
+                and cand_pts[0][0] < cur_min_ts
+                and cand_pts[-1][0] >= cur_max_ts - 86_400
+            ):
+                merged_oi = cand_map
+                covered_ranges = [(cand_pts[0][0], cand_pts[-1][0])]
+                if oi_primary_tag and oi_primary_tag in deriv_sources and oi_primary_tag != src_tag:
+                    # 仅保留真实构成 OI/FR 的溯源标签，追加单所 OI 标签
+                    pass
+                if src_tag and src_tag not in deriv_sources:
+                    deriv_sources.append(src_tag)
                 break
-        elif dv == "okx":
-            oi_pts = _fetch_okx_oi_history(sym, period, http_get_json=getter)
-            if oi_pts:
-                if "okx_v5" not in deriv_sources:
-                    deriv_sources.append("okx_v5")
-                break
+
+            added_ts: list[int] = []
+            for ts, oi_val, oi_usd_val in cand_pts:
+                if ts in merged_oi:
+                    continue
+                if any(r_min <= ts <= r_max for r_min, r_max in covered_ranges):
+                    continue
+                merged_oi[ts] = (oi_val, oi_usd_val)
+                added_ts.append(ts)
+            if added_ts:
+                covered_ranges.append((min(added_ts), max(added_ts)))
+                if src_tag and src_tag not in deriv_sources:
+                    deriv_sources.append(src_tag)
+        if _is_oi_sufficient(merged_oi):
+            break
+
+    oi_pts: list[tuple[int, float, float]] = [
+        (ts, pair[0], pair[1]) for ts, pair in sorted(merged_oi.items(), key=lambda x: x[0])
+    ]
 
     # 3) 主动买卖多空比（仅活跃源为 Binance 且 fapi 可达时拉取，避免选 Bybit/OKX 时跨所误打 Binance）
     ls_pts: list[tuple[int, float]] = []
@@ -2831,3 +2923,566 @@ def query_options_surface_history(
     with warehouse_connection(db_path) as con:
         fetched = con.execute(sql, params).fetchall()
     return [dict(zip(cols, row)) for row in fetched]
+
+
+def _normalize_iso_date(raw: Any) -> str | None:
+    """严格规范化为 YYYY-MM-DD 日期字符串；非法输入返回 None。"""
+    if raw is None:
+        return None
+    txt = str(raw).strip()
+    if len(txt) < 10:
+        return None
+    head = txt[:10]
+    try:
+        return date.fromisoformat(head).isoformat()
+    except ValueError:
+        return None
+
+
+def _iso_date_to_utc_ts(iso_day: str) -> int:
+    """将 YYYY-MM-DD 转为当日 00:00:00 UTC 秒级整数时间戳。"""
+    d = date.fromisoformat(iso_day)
+    return int(datetime(d.year, d.month, d.day, tzinfo=timezone.utc).timestamp())
+
+
+def _normalize_filter_tokens(values: str | Sequence[str] | None) -> list[str] | None:
+    if values is None:
+        return None
+    if isinstance(values, str):
+        tok = values.strip().upper()
+        return [tok] if tok else []
+    seen: set[str] = set()
+    out: list[str] = []
+    for v in values:
+        tok = str(v or "").strip().upper()
+        if tok and tok not in seen:
+            seen.add(tok)
+            out.append(tok)
+    return out
+
+
+def upsert_macro_pit_series(
+    records: Mapping[str, Any] | Sequence[Mapping[str, Any]],
+    *,
+    db_path: Path = DEFAULT_WAREHOUSE_PATH,
+) -> dict[str, Any]:
+    """幂等写入宏观 PIT 序列（缺省 available_date 严格设为 obs_date + 1 天，杜绝美东盘中前视）。"""
+    if isinstance(records, Mapping):
+        rec_list: list[Mapping[str, Any]] = [records]
+    else:
+        rec_list = [r for r in records if isinstance(r, Mapping)]
+    eff_db = Path(db_path)
+    if not rec_list:
+        return {"ok": True, "upserted": 0, "series_ids": [], "db_path": str(eff_db)}
+
+    now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    rows: list[tuple[Any, ...]] = []
+    series_set: set[str] = set()
+    for rec in rec_list:
+        sid = str(rec.get("series_id") or "").strip().upper()
+        obs_day = _normalize_iso_date(rec.get("obs_date"))
+        val = _opt_finite_float(rec.get("value"))
+        if not sid or obs_day is None or val is None:
+            continue
+        avail_day = _normalize_iso_date(rec.get("available_date"))
+        if avail_day is None:
+            avail_day = (date.fromisoformat(obs_day) + timedelta(days=1)).isoformat()
+        source = str(rec.get("source") or "fred_csv").strip()
+        updated = str(rec.get("updated_utc") or now_iso).strip()
+        rows.append((sid, obs_day, avail_day, float(val), source, updated))
+        series_set.add(sid)
+
+    if not rows:
+        return {"ok": True, "upserted": 0, "series_ids": [], "db_path": str(eff_db)}
+
+    with warehouse_connection(eff_db) as con:
+        con.executemany(
+            """
+            INSERT OR REPLACE INTO macro_pit_series (
+                series_id, obs_date, available_date, value, source, updated_utc
+            ) VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            rows,
+        )
+    return {
+        "ok": True,
+        "upserted": len(rows),
+        "series_ids": sorted(series_set),
+        "db_path": str(eff_db),
+    }
+
+
+def query_macro_pit_series(
+    series_ids: str | Sequence[str] | None = None,
+    *,
+    as_of_date: str | None = None,
+    limit: int = 5000,
+    db_path: Path = DEFAULT_WAREHOUSE_PATH,
+) -> dict[str, list[dict[str, Any]]]:
+    """严格 PIT 查询宏观时间序列（若指定 as_of_date 强制 WHERE available_date <= ?）。"""
+    eff_db = Path(db_path)
+    if not eff_db.is_file():
+        return {}
+    sids = _normalize_filter_tokens(series_ids)
+    if sids is not None and len(sids) == 0:
+        return {}
+    cutoff = _normalize_iso_date(as_of_date) if as_of_date is not None else None
+    lim = max(1, min(50000, int(limit)))
+
+    clauses: list[str] = []
+    params: list[Any] = []
+    if sids:
+        placeholders = ", ".join(["?"] * len(sids))
+        clauses.append(f"series_id IN ({placeholders})")
+        params.extend(sids)
+    if cutoff is not None:
+        clauses.append("available_date <= ?")
+        params.append(cutoff)
+    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    sql = (
+        "SELECT series_id, obs_date, available_date, value, source "
+        f"FROM macro_pit_series {where_sql} "
+        "QUALIFY ROW_NUMBER() OVER (PARTITION BY series_id ORDER BY obs_date DESC) <= ? "
+        "ORDER BY series_id ASC, obs_date ASC"
+    )
+    params.append(lim)
+
+    with warehouse_connection(eff_db) as con:
+        fetched = con.execute(sql, params).fetchall()
+
+    out: dict[str, list[dict[str, Any]]] = {}
+    for sid, obs_day, avail_day, val, src in fetched:
+        avail_norm = _normalize_iso_date(avail_day) or str(avail_day)[:10]
+        try:
+            avail_ts = _iso_date_to_utc_ts(avail_norm)
+        except ValueError:
+            avail_ts = 0
+        out.setdefault(str(sid), []).append(
+            {
+                "obs_date": str(obs_day),
+                "available_date": avail_norm,
+                "available_ts": avail_ts,
+                "value": float(val),
+                "source": str(src or ""),
+            }
+        )
+    return out
+
+
+def upsert_sec_pit_filings(
+    records: Mapping[str, Any] | Sequence[Mapping[str, Any]],
+    *,
+    db_path: Path = DEFAULT_WAREHOUSE_PATH,
+) -> dict[str, Any]:
+    """幂等写入 SEC EDGAR PIT 公告记录（8-K / Form 4，以精确 filed_date 落地）。"""
+    if isinstance(records, Mapping):
+        rec_list: list[Mapping[str, Any]] = [records]
+    else:
+        rec_list = [r for r in records if isinstance(r, Mapping)]
+    eff_db = Path(db_path)
+    if not rec_list:
+        return {"ok": True, "upserted": 0, "symbols": [], "db_path": str(eff_db)}
+
+    now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    rows: list[tuple[Any, ...]] = []
+    sym_set: set[str] = set()
+    for rec in rec_list:
+        sym = str(rec.get("symbol") or "").strip().upper()
+        form_type = str(rec.get("form_type") or "").strip().upper()
+        filed_day = _normalize_iso_date(rec.get("filed_date") or rec.get("filing_date"))
+        acc_no = str(rec.get("accession_no") or rec.get("accession") or "").strip()
+        if not sym or not form_type or filed_day is None or not acc_no:
+            continue
+        raw_items = rec.get("items")
+        if isinstance(raw_items, (list, tuple, set)):
+            items_str = ",".join(str(x).strip() for x in raw_items if str(x).strip())
+        else:
+            items_str = str(raw_items or "").strip()
+        net_insider = _opt_finite_float(rec.get("net_insider_usd"))
+        sentiment = str(rec.get("sentiment_tag") or "").strip()
+        source = str(rec.get("source") or "sec_edgar").strip()
+        updated = str(rec.get("updated_utc") or now_iso).strip()
+        rows.append((sym, form_type, filed_day, acc_no, items_str, net_insider, sentiment, source, updated))
+        sym_set.add(sym)
+
+    if not rows:
+        return {"ok": True, "upserted": 0, "symbols": [], "db_path": str(eff_db)}
+
+    with warehouse_connection(eff_db) as con:
+        con.executemany(
+            """
+            INSERT OR REPLACE INTO sec_pit_filings (
+                symbol, form_type, filed_date, accession_no,
+                items, net_insider_usd, sentiment_tag, source, updated_utc
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            rows,
+        )
+    return {
+        "ok": True,
+        "upserted": len(rows),
+        "symbols": sorted(sym_set),
+        "db_path": str(eff_db),
+    }
+
+
+def query_sec_pit_filings(
+    symbols: str | Sequence[str] | None = None,
+    *,
+    as_of_date: str | None = None,
+    limit: int = 500,
+    db_path: Path = DEFAULT_WAREHOUSE_PATH,
+) -> list[dict[str, Any]]:
+    """严格 PIT 查询 SEC 公告记录（若指定 as_of_date 强制 WHERE filed_date <= ?）。"""
+    eff_db = Path(db_path)
+    if not eff_db.is_file():
+        return []
+    syms = _normalize_filter_tokens(symbols)
+    if syms is not None and len(syms) == 0:
+        return []
+    cutoff = _normalize_iso_date(as_of_date) if as_of_date is not None else None
+    lim = max(1, min(10000, int(limit)))
+
+    clauses: list[str] = []
+    params: list[Any] = []
+    if syms:
+        placeholders = ", ".join(["?"] * len(syms))
+        clauses.append(f"symbol IN ({placeholders})")
+        params.extend(syms)
+    if cutoff is not None:
+        clauses.append("filed_date <= ?")
+        params.append(cutoff)
+    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    sql = (
+        "SELECT symbol, form_type, filed_date, accession_no, "
+        "items, net_insider_usd, sentiment_tag, source, updated_utc "
+        f"FROM sec_pit_filings {where_sql} "
+        "ORDER BY filed_date DESC, symbol ASC, accession_no DESC "
+        "LIMIT ?"
+    )
+    params.append(lim)
+
+    cols = (
+        "symbol",
+        "form_type",
+        "filed_date",
+        "accession_no",
+        "items",
+        "net_insider_usd",
+        "sentiment_tag",
+        "source",
+        "updated_utc",
+    )
+    with warehouse_connection(eff_db) as con:
+        fetched = con.execute(sql, params).fetchall()
+    return [dict(zip(cols, row)) for row in fetched]
+
+
+def upsert_tradfi_shadow_perp_snapshots(
+    records: Mapping[str, Any] | Sequence[Mapping[str, Any]],
+    *,
+    db_path: Path = DEFAULT_WAREHOUSE_PATH,
+) -> dict[str, Any]:
+    """幂等写入美股 7x24 加密影子永续 L2/基差/费率探针快照。"""
+    if isinstance(records, Mapping):
+        rec_list: list[Mapping[str, Any]] = [records]
+    else:
+        rec_list = [r for r in records if isinstance(r, Mapping)]
+    eff_db = Path(db_path)
+    if not rec_list:
+        return {"ok": True, "upserted": 0, "symbols": [], "db_path": str(eff_db)}
+
+    now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    rows: list[tuple[Any, ...]] = []
+    sym_set: set[str] = set()
+    for rec in rec_list:
+        captured = str(rec.get("captured_utc") or now_iso).strip()
+        day_val = _normalize_iso_date(rec.get("as_of_date")) or _normalize_iso_date(captured)
+        us_sym = str(rec.get("us_symbol") or "").strip().upper()
+        perp_sym = str(rec.get("perp_symbol") or "").strip().upper()
+        venue = str(rec.get("venue") or "binance").strip().lower()
+        if not captured or day_val is None or not us_sym or not perp_sym or not venue:
+            continue
+        phase = str(rec.get("session_phase") or "").strip().upper()
+        rows.append(
+            (
+                captured,
+                day_val,
+                us_sym,
+                perp_sym,
+                venue,
+                phase,
+                float(_opt_finite_float(rec.get("mark_price")) or 0.0),
+                float(_opt_finite_float(rec.get("basis_bps")) or 0.0),
+                float(_opt_finite_float(rec.get("funding_rate_pct")) or 0.0),
+                float(_opt_finite_float(rec.get("oi_usd")) or 0.0),
+                float(_opt_finite_float(rec.get("l2_ofi_top20")) or 0.0),
+                float(_opt_finite_float(rec.get("bid_depth_usd")) or 0.0),
+                float(_opt_finite_float(rec.get("ask_depth_usd")) or 0.0),
+                float(_opt_finite_float(rec.get("spread_bps")) or 0.0),
+            )
+        )
+        sym_set.add(us_sym)
+
+    if not rows:
+        return {"ok": True, "upserted": 0, "symbols": [], "db_path": str(eff_db)}
+
+    with warehouse_connection(eff_db) as con:
+        con.executemany(
+            """
+            INSERT OR REPLACE INTO tradfi_shadow_perp_snapshots (
+                captured_utc, as_of_date, us_symbol, perp_symbol, venue, session_phase,
+                mark_price, basis_bps, funding_rate_pct, oi_usd,
+                l2_ofi_top20, bid_depth_usd, ask_depth_usd, spread_bps
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            rows,
+        )
+    return {
+        "ok": True,
+        "upserted": len(rows),
+        "symbols": sorted(sym_set),
+        "db_path": str(eff_db),
+    }
+
+
+def query_tradfi_shadow_perp_snapshots(
+    us_symbols: str | Sequence[str] | None = None,
+    *,
+    as_of_date: str | None = None,
+    limit: int = 500,
+    db_path: Path = DEFAULT_WAREHOUSE_PATH,
+) -> dict[str, Any]:
+    """严格 PIT 查询美股 7x24 加密影子永续 L2 探针快照（as_of_date 严格 <=）。"""
+    empty: dict[str, Any] = {
+        "ok": True,
+        "rows": [],
+        "distinct_dates": 0,
+        "latest_captured_utc": None,
+        "symbols": [],
+        "non_rth_rows": 0,
+    }
+    eff_db = Path(db_path)
+    if not eff_db.is_file():
+        return empty
+    syms = _normalize_filter_tokens(us_symbols)
+    if syms is not None and len(syms) == 0:
+        return empty
+    cutoff = _normalize_iso_date(as_of_date) if as_of_date is not None else None
+    lim = max(1, min(10000, int(limit)))
+
+    clauses: list[str] = []
+    params: list[Any] = []
+    if syms:
+        placeholders = ", ".join(["?"] * len(syms))
+        clauses.append(f"us_symbol IN ({placeholders})")
+        params.extend(syms)
+    if cutoff is not None:
+        clauses.append("as_of_date <= ?")
+        params.append(cutoff)
+    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+
+    agg_sql = (
+        "SELECT COUNT(DISTINCT as_of_date), MAX(captured_utc), "
+        "COALESCE(SUM(CASE WHEN UPPER(COALESCE(session_phase, '')) <> 'RTH' THEN 1 ELSE 0 END), 0) "
+        f"FROM tradfi_shadow_perp_snapshots {where_sql}"
+    )
+    syms_sql = f"SELECT DISTINCT us_symbol FROM tradfi_shadow_perp_snapshots {where_sql} ORDER BY us_symbol ASC"
+    rows_sql = (
+        "SELECT captured_utc, as_of_date, us_symbol, perp_symbol, venue, session_phase, "
+        "mark_price, basis_bps, funding_rate_pct, oi_usd, "
+        "l2_ofi_top20, bid_depth_usd, ask_depth_usd, spread_bps "
+        f"FROM tradfi_shadow_perp_snapshots {where_sql} "
+        "ORDER BY captured_utc DESC, us_symbol ASC "
+        "LIMIT ?"
+    )
+    cols = (
+        "captured_utc",
+        "as_of_date",
+        "us_symbol",
+        "perp_symbol",
+        "venue",
+        "session_phase",
+        "mark_price",
+        "basis_bps",
+        "funding_rate_pct",
+        "oi_usd",
+        "l2_ofi_top20",
+        "bid_depth_usd",
+        "ask_depth_usd",
+        "spread_bps",
+    )
+
+    with warehouse_connection(eff_db) as con:
+        agg_row = con.execute(agg_sql, params).fetchone()
+        sym_rows = con.execute(syms_sql, params).fetchall()
+        fetched = con.execute(rows_sql, [*params, lim]).fetchall()
+
+    distinct_dates = int(agg_row[0] or 0) if agg_row else 0
+    latest_utc = str(agg_row[1]) if (agg_row and agg_row[1]) else None
+    non_rth_rows = int(agg_row[2] or 0) if agg_row else 0
+    return {
+        "ok": True,
+        "rows": [dict(zip(cols, row)) for row in fetched],
+        "distinct_dates": distinct_dates,
+        "latest_captured_utc": latest_utc,
+        "symbols": [str(r[0]) for r in sym_rows if r and r[0]],
+        "non_rth_rows": non_rth_rows,
+    }
+
+
+def get_altdata_warehouse_summary(
+    *,
+    db_path: Path = DEFAULT_WAREHOUSE_PATH,
+) -> dict[str, Any]:
+    """只读汇总非 K 线 PIT 数据底座（OPRA 期权、美股影子永续 L2、FRED 宏观、SEC 公告、加密真实 OI/FR 覆盖率）。"""
+    eff_db = Path(db_path)
+    base: dict[str, Any] = {
+        "ok": True,
+        "db_exists": eff_db.is_file(),
+        "db_path": str(eff_db),
+        "opra_days": 0,
+        "opra_rows": 0,
+        "opra_latest_date": None,
+        "shadow_perp_days": 0,
+        "shadow_perp_rows": 0,
+        "shadow_perp_non_rth_rows": 0,
+        "shadow_perp_latest_utc": None,
+        "shadow_perp_latest_phase": None,
+        "shadow_perp_latest_by_symbol": {},
+        "macro_series_counts": {},
+        "macro_latest": {},
+        "yield_curve_2s10s_bps": None,
+        "hy_oas_pct": None,
+        "vix_close": None,
+        "sec_filings_count": 0,
+        "sec_latest_filed_date": None,
+        "crypto_4h_oi_coverage_pct": 0.0,
+        "crypto_4h_fr_coverage_pct": 0.0,
+        "crypto_1h_oi_coverage_pct": 0.0,
+    }
+    if not eff_db.is_file():
+        return base
+
+    with warehouse_connection(eff_db) as con:
+        opra_row = con.execute(
+            "SELECT COUNT(DISTINCT as_of_date), COUNT(*), MAX(as_of_date) FROM options_surface_snapshots"
+        ).fetchone()
+        if opra_row:
+            base["opra_days"] = int(opra_row[0] or 0)
+            base["opra_rows"] = int(opra_row[1] or 0)
+            base["opra_latest_date"] = str(opra_row[2]) if opra_row[2] else None
+
+        sp_agg = con.execute(
+            "SELECT COUNT(DISTINCT as_of_date), COUNT(*), MAX(captured_utc), "
+            "COALESCE(SUM(CASE WHEN UPPER(COALESCE(session_phase, '')) <> 'RTH' THEN 1 ELSE 0 END), 0) "
+            "FROM tradfi_shadow_perp_snapshots"
+        ).fetchone()
+        if sp_agg:
+            base["shadow_perp_days"] = int(sp_agg[0] or 0)
+            base["shadow_perp_rows"] = int(sp_agg[1] or 0)
+            base["shadow_perp_latest_utc"] = str(sp_agg[2]) if sp_agg[2] else None
+            base["shadow_perp_non_rth_rows"] = int(sp_agg[3] or 0)
+
+        sp_latest_rows = con.execute(
+            """
+            SELECT us_symbol, perp_symbol, venue, captured_utc, as_of_date, session_phase,
+                   mark_price, basis_bps, funding_rate_pct, oi_usd,
+                   l2_ofi_top20, bid_depth_usd, ask_depth_usd, spread_bps
+            FROM tradfi_shadow_perp_snapshots
+            QUALIFY ROW_NUMBER() OVER (PARTITION BY us_symbol ORDER BY captured_utc DESC, venue ASC) = 1
+            ORDER BY us_symbol ASC
+            """
+        ).fetchall()
+        sp_cols = (
+            "us_symbol",
+            "perp_symbol",
+            "venue",
+            "captured_utc",
+            "as_of_date",
+            "session_phase",
+            "mark_price",
+            "basis_bps",
+            "funding_rate_pct",
+            "oi_usd",
+            "l2_ofi_top20",
+            "bid_depth_usd",
+            "ask_depth_usd",
+            "spread_bps",
+        )
+        latest_by_sym: dict[str, dict[str, Any]] = {}
+        latest_phase: str | None = None
+        latest_ts_seen = ""
+        for r in sp_latest_rows:
+            item = dict(zip(sp_cols, r))
+            us_sym = str(item["us_symbol"])
+            latest_by_sym[us_sym] = item
+            cap = str(item.get("captured_utc") or "")
+            if cap >= latest_ts_seen:
+                latest_ts_seen = cap
+                latest_phase = str(item.get("session_phase") or "") or None
+        base["shadow_perp_latest_by_symbol"] = latest_by_sym
+        base["shadow_perp_latest_phase"] = latest_phase
+
+        macro_cnt_rows = con.execute(
+            "SELECT series_id, COUNT(*) FROM macro_pit_series GROUP BY series_id ORDER BY series_id ASC"
+        ).fetchall()
+        base["macro_series_counts"] = {str(r[0]): int(r[1] or 0) for r in macro_cnt_rows if r and r[0]}
+
+        macro_latest_rows = con.execute(
+            """
+            SELECT series_id, obs_date, available_date, value, source
+            FROM macro_pit_series
+            QUALIFY ROW_NUMBER() OVER (PARTITION BY series_id ORDER BY obs_date DESC) = 1
+            ORDER BY series_id ASC
+            """
+        ).fetchall()
+        macro_latest: dict[str, dict[str, Any]] = {}
+        for sid, obs_d, avail_d, val, src in macro_latest_rows:
+            macro_latest[str(sid)] = {
+                "obs_date": str(obs_d),
+                "available_date": str(avail_d),
+                "value": float(val),
+                "source": str(src or ""),
+            }
+        base["macro_latest"] = macro_latest
+        if "DGS10" in macro_latest and "DGS2" in macro_latest:
+            base["yield_curve_2s10s_bps"] = round(
+                (float(macro_latest["DGS10"]["value"]) - float(macro_latest["DGS2"]["value"])) * 100.0,
+                2,
+            )
+        if "BAMLH0A0HYM2" in macro_latest:
+            base["hy_oas_pct"] = round(float(macro_latest["BAMLH0A0HYM2"]["value"]), 4)
+        if "VIXCLS" in macro_latest:
+            base["vix_close"] = round(float(macro_latest["VIXCLS"]["value"]), 4)
+
+        sec_row = con.execute("SELECT COUNT(*), MAX(filed_date) FROM sec_pit_filings").fetchone()
+        if sec_row:
+            base["sec_filings_count"] = int(sec_row[0] or 0)
+            base["sec_latest_filed_date"] = str(sec_row[1]) if sec_row[1] else None
+
+        cov_rows = con.execute(
+            """
+            SELECT interval,
+                   COUNT(*) AS total_bars,
+                   COALESCE(SUM(CASE WHEN oi_usd > 0 OR oi > 0 THEN 1 ELSE 0 END), 0) AS oi_bars,
+                   COALESCE(SUM(CASE WHEN ABS(funding_rate) > 1e-9 THEN 1 ELSE 0 END), 0) AS fr_bars
+            FROM rich_bars
+            WHERE market = 'crypto' AND interval IN ('4h', '1h')
+            GROUP BY interval
+            """
+        ).fetchall()
+        for iv, tot, oi_b, fr_b in cov_rows:
+            total_n = int(tot or 0)
+            if total_n <= 0:
+                continue
+            iv_s = str(iv).lower()
+            oi_pct = round(100.0 * float(oi_b or 0) / float(total_n), 2)
+            fr_pct = round(100.0 * float(fr_b or 0) / float(total_n), 2)
+            if iv_s == "4h":
+                base["crypto_4h_oi_coverage_pct"] = oi_pct
+                base["crypto_4h_fr_coverage_pct"] = fr_pct
+            elif iv_s == "1h":
+                base["crypto_1h_oi_coverage_pct"] = oi_pct
+
+    return base

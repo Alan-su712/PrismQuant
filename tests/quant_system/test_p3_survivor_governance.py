@@ -230,16 +230,17 @@ def _make_valid_survived_inst_entry(
 
 
 def test_ten_hypotheses_schema_new_fields_validation_and_edfs_l0() -> None:
-    """验证 10 条假说 Schema、H_MS04/H_MS05 精确配置、新字段边界校验与 EDFS L0 全通。"""
+    """验证 12 条假说 Schema（含既有 10 条完整保留 + H_MS06/H_MS07）、H_MS04/H_MS05 精确配置、新字段边界校验与 EDFS L0 全通。"""
     hyps = load_hypothesis_registry()
-    assert len(hyps) == 10
+    assert len(hyps) == 12
     by_id = {h.hypothesis_id: h for h in hyps}
 
     # 按赛道与模式计数核对
     assert sum(1 for h in hyps if h.market_track == "crypto") == 4
-    assert sum(1 for h in hyps if h.market_track == "tradfi") == 5
+    assert sum(1 for h in hyps if h.market_track == "tradfi") == 6
     assert sum(1 for h in hyps if h.market_track == "prediction") == 1
-    assert sum(1 for h in hyps if h.evaluation_mode == "institutional_portfolio") == 5
+    assert sum(1 for h in hyps if h.market_track == "tradfi_shadow_perp") == 1
+    assert sum(1 for h in hyps if h.evaluation_mode == "institutional_portfolio") == 6
     assert all(1 <= h.free_params <= 4 for h in hyps)
 
     # H_MS04 精准契约
@@ -336,9 +337,9 @@ def test_ten_hypotheses_schema_new_fields_validation_and_edfs_l0() -> None:
         with pytest.raises(ValueError, match="execution_fee_mode"):
             validate_hypothesis_entry(c)
 
-    # 全部 10 条编译为 EDFS 任务并通过 L0 物理门禁
+    # 全部 12 条编译为 EDFS 任务并通过 L0 物理门禁
     tasks = build_edfs_tasks_from_registry(air_gap_mode=AirGapMode.ROLLING)
-    assert len(tasks) == 10
+    assert len(tasks) == 12
     l0 = PrismQuantL0Adapter()
     for t in tasks:
         validate_hypothesis_task_strict(t, allow_none_params=False)
@@ -429,7 +430,7 @@ def test_passthrough_params_honest_n_trials_audit_and_multipod_lightweight(
     monkeypatch.setattr(hr_mod, "run_institutional_portfolio_backtest", _stub_bt)
     monkeypatch.setattr(hr_mod, "run_multi_pod_risk_parity_allocator", _stub_mp)
 
-    # 1) 不带历史大账本（空路径）单跑 1 条假说 -> 仍必须至少取 max(12, 10*3) == 30
+    # 1) 不带历史大账本（空路径）单跑 1 条假说 -> 仍必须至少取 max(12, 12*3) == 36
     empty_ledger = tmp_path / "nonexistent_ledger.csv"
     single_audit = run_registry_falsification_audit(
         warehouse_path=db_path,
@@ -437,9 +438,9 @@ def test_passthrough_params_honest_n_trials_audit_and_multipod_lightweight(
         ledger_path=empty_ledger,
     )
     assert single_audit["ok"] is True
-    assert single_audit["n_trials_audit"] == 30
+    assert single_audit["n_trials_audit"] == 36
     assert not empty_ledger.exists()  # 只读核查绝不副作用创建账本文件
-    assert captured_bt_calls[0]["n_trials_audit"] == 30
+    assert captured_bt_calls[0]["n_trials_audit"] == 36
     assert captured_bt_calls[0]["rebalance_bars"] == 10
     assert captured_bt_calls[0]["vol_target_ann"] == pytest.approx(0.10)
     assert captured_bt_calls[0]["execution_fee_mode"] == "taker"
@@ -460,9 +461,9 @@ def test_passthrough_params_honest_n_trials_audit_and_multipod_lightweight(
     )
     assert audit_full["ok"] is True
     assert audit_full["n_trials_audit"] == 48
-    assert audit_full["summary"] == {"total": 5, "survived": 5, "falsified": 0, "data_building": 0}
+    assert audit_full["summary"] == {"total": 6, "survived": 6, "falsified": 0, "data_building": 0}
 
-    # 精准透传核对（重点 H_MS04 与 H_MS05）
+    # 精准透传核对（重点 H_MS04 与 H_MS05/H_MS07）
     by_preset_iv = {(c["strategy_preset"], c["interval"]): c for c in captured_bt_calls}
     c_ms04 = by_preset_iv[("lopez_meta_crypto_carry_trend", "4h")]
     assert c_ms04["rebalance_bars"] == 4
@@ -479,10 +480,10 @@ def test_passthrough_params_honest_n_trials_audit_and_multipod_lightweight(
     # Multi-Pod 轻量摘要校验 & 严格禁止大序列泄漏
     assert len(captured_mp_calls) == 1
     assert captured_mp_calls[0]["n_trials_audit"] == 48
-    assert len(captured_mp_calls[0]["pods"]) == 5
+    assert len(captured_mp_calls[0]["pods"]) == 6
     mp = audit_full["multi_pod_portfolio"]
     assert mp["ok"] is True
-    assert len(mp["pod_ids"]) == 5
+    assert len(mp["pod_ids"]) == 6
     assert mp["summary"]["diversification_ratio"] == pytest.approx(1.42)
     assert mp["summary"]["oos_sharpe"] == pytest.approx(1.28)
     assert mp["dsr"]["dsr_prob"] == pytest.approx(0.91)
@@ -492,12 +493,12 @@ def test_passthrough_params_honest_n_trials_audit_and_multipod_lightweight(
     for forbidden in ("net_returns_series", "timestamps_series", "target_weights_history"):
         assert forbidden not in serialized
 
-    # EDFS 账本记录统计（48 原有 + 5 新记录 = 53）
+    # EDFS 账本记录统计（48 原有 + 6 新记录 = 54）
     edfs_stat = audit_full["edfs_ledger_recorded"]
     assert edfs_stat["ok"] is True
-    assert edfs_stat["recorded"] == 5
+    assert edfs_stat["recorded"] == 6
     assert edfs_stat["skipped_duplicate"] == 0
-    assert edfs_stat["cumulative_effective_n"] == pytest.approx(53.0)
+    assert edfs_stat["cumulative_effective_n"] == pytest.approx(54.0)
 
 
 def test_edfs_ledger_recording_skips_data_building_and_is_idempotent(tmp_path: Path) -> None:

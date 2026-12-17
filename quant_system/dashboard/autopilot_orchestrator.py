@@ -187,6 +187,7 @@ class AutopilotOrchestrator:
         self._llm_max_auto_calls_per_day: int = 12      # 后台自动任务全天最多 12 次云端 LLM 调用
         self._llm_max_consecutive_failures: int = 3     # 连续失败 3 次进入临时退避冷却（不覆写用户持久化偏好）
         self._crypto_sec_pool_idx: int = 0
+        self._macro_sec_last_sync_day: str = ""
         self._manual_ctx = threading.local()
         self._recent_events: deque[dict[str, Any]] = deque(maxlen=60)
         self.prefs_path: Path = (
@@ -450,6 +451,28 @@ class AutopilotOrchestrator:
             group="tradfi_core",
             domain="tradfi",
         )
+        # 6b) Phase V：币安/OKX 12 只美股永续 7×24 影子 L2 失衡/基差/费率探针（每 15 分钟只读录制）
+        self.register_job(
+            job_id="tradfi_shadow_perp_l2_probe",
+            label_cn="美股永续 7×24 影子 L2 探针",
+            label_en="TradFi 7x24 Shadow-Perp L2 Probe",
+            interval_sec=900.0,
+            initial_delay_sec=35.0,
+            fn=self._job_tradfi_shadow_perp_l2_probe,
+            group="tradfi_core",
+            domain="tradfi",
+        )
+        # 6c) Phase V：FRED T+1 宏观曲线/HY 利差与 SEC EDGAR 8-K/Form4 PIT 每日只读同步（同日去重）
+        self.register_job(
+            job_id="tradfi_macro_sec_pit_sync",
+            label_cn="FRED 宏观曲线 & SEC PIT 同步",
+            label_en="FRED Macro & SEC EDGAR PIT Sync",
+            interval_sec=21600.0,
+            initial_delay_sec=70.0,
+            fn=self._job_tradfi_macro_sec_pit_sync,
+            group="tradfi_core",
+            domain="tradfi",
+        )
         # 7) PrismMake 双路 WebSocket 常驻拉起与活跃合约自动换绑（每 20s）
         self.register_job(
             job_id="prism_make_ws_sync",
@@ -510,8 +533,172 @@ class AutopilotOrchestrator:
             fn=self._job_research_os_warehouse_maintain,
             group="research_os",
         )
+        # 13) Phase V：美股 + 加密双域模拟盘 Paper-vs-Backtest 漂移审计与缓存（每小时只读对账）
+        self.register_job(
+            job_id="dual_domain_paper_drift_daily",
+            label_cn="美股+加密双域模拟盘漂移审计",
+            label_en="Dual-Domain Paper Drift Audit",
+            interval_sec=3600.0,
+            initial_delay_sec=50.0,
+            fn=self._job_dual_domain_paper_drift_daily,
+            group="research_os",
+            domain="research",
+        )
 
     # ---------- 后台自动化作业实现 ----------
+
+    def _resolve_warehouse_path(self) -> Path:
+        from quant_system.research_os.data_warehouse import DEFAULT_WAREHOUSE_PATH
+
+        if self.runtime_config_path:
+            return Path(self.runtime_config_path).parent / "research_os" / "market_warehouse.duckdb"
+        return DEFAULT_WAREHOUSE_PATH
+
+    def _job_tradfi_shadow_perp_l2_probe(self) -> dict[str, Any]:
+        """7×24 只读录制 12 只美股永续 L2 OFI、基差与费率快照至 DuckDB（异常优雅降级）。"""
+        try:
+            from quant_system.altdata.pit_non_kline_sync import capture_tradfi_shadow_perp_l2_snapshot
+
+            db_path = self._resolve_warehouse_path()
+            now_utc = self._current_utc_now()
+            if now_utc.tzinfo is None:
+                now_utc = now_utc.replace(tzinfo=timezone.utc)
+            res = capture_tradfi_shadow_perp_l2_snapshot(
+                venue="binance",
+                db_path=db_path,
+                now_utc=now_utc,
+            )
+            payload = dict(res) if isinstance(res, dict) else {"ok": False, "error": "invalid_probe_result"}
+            ok = bool(payload.get("ok", True))
+            n_rows = int(
+                payload.get("upserted")
+                or payload.get("rows_upserted")
+                or payload.get("captured_count")
+                or payload.get("captured")
+                or payload.get("count")
+                or 0
+            )
+            phase = str(payload.get("session_phase") or "UNKNOWN")
+            venue = str(payload.get("venue") or "binance").upper()
+            if not ok:
+                err_txt = sanitize_text(str(payload.get("error") or "capture_failed"))[:100]
+                return {
+                    "ok": False,
+                    "summary": f"{venue} 美股永续 L2 探针降级 ({phase}) · {err_txt}",
+                    "payload": payload,
+                }
+            return {
+                "ok": True,
+                "summary": f"{venue} 美股永续 L2 探针入库 {n_rows} 条 · 相位 {phase}",
+                "payload": payload,
+            }
+        except Exception as err:  # noqa: BLE001
+            err_txt = sanitize_text(f"{type(err).__name__}: {err}")[:120]
+            return {
+                "ok": False,
+                "summary": f"美股永续 L2 探针降级跳过: {err_txt}",
+                "payload": {"ok": False, "error": err_txt},
+            }
+
+    def _job_tradfi_macro_sec_pit_sync(self) -> dict[str, Any]:
+        """FRED T+1 宏观利率/HY 利差与 SEC EDGAR PIT 公告只读同步（同日去重，手动触发可穿透）。"""
+        now_utc = self._current_utc_now()
+        if now_utc.tzinfo is None:
+            now_utc = now_utc.replace(tzinfo=timezone.utc)
+        day_str = now_utc.strftime("%Y-%m-%d")
+        manual = self._is_manual_trigger()
+        if (not manual) and self._macro_sec_last_sync_day == day_str:
+            return {
+                "skipped": True,
+                "summary": f"今日 ({day_str}) FRED 宏观与 SEC PIT 已同步，跳过重复拉取",
+                "payload": {"skipped": True, "day": day_str, "reason": "same_day_dedup"},
+            }
+
+        try:
+            db_path = self._resolve_warehouse_path()
+        except Exception as err:  # noqa: BLE001
+            err_txt = sanitize_text(f"{type(err).__name__}: {err}")[:120]
+            return {
+                "ok": False,
+                "summary": f"FRED/SEC PIT 同步降级: {err_txt}",
+                "payload": {"ok": False, "day": day_str, "error": err_txt},
+            }
+
+        fred_res: dict[str, Any]
+        try:
+            from quant_system.altdata.pit_non_kline_sync import sync_fred_macro_pit_to_warehouse
+
+            raw_fred = sync_fred_macro_pit_to_warehouse(db_path=db_path)
+            fred_res = dict(raw_fred) if isinstance(raw_fred, dict) else {"ok": False, "error": "invalid_fred_result"}
+        except Exception as err:  # noqa: BLE001
+            fred_res = {"ok": False, "error": sanitize_text(f"{type(err).__name__}: {err}")[:120]}
+
+        sec_res: dict[str, Any]
+        try:
+            from quant_system.altdata.pit_non_kline_sync import sync_sec_edgar_pit_to_warehouse
+
+            raw_sec = sync_sec_edgar_pit_to_warehouse(db_path=db_path)
+            sec_res = dict(raw_sec) if isinstance(raw_sec, dict) else {"ok": False, "error": "invalid_sec_result"}
+        except Exception as err:  # noqa: BLE001
+            sec_res = {"ok": False, "error": sanitize_text(f"{type(err).__name__}: {err}")[:120]}
+
+        fred_ok = bool(fred_res.get("ok", "error" not in fred_res))
+        sec_ok = bool(sec_res.get("ok", "error" not in sec_res))
+        if fred_ok and sec_ok:
+            self._macro_sec_last_sync_day = day_str
+
+        fred_rows = int(fred_res.get("rows_upserted") or fred_res.get("upserted") or fred_res.get("total_rows") or 0)
+        sec_rows = int(sec_res.get("rows_upserted") or sec_res.get("upserted") or sec_res.get("filings_upserted") or 0)
+        overall_ok = bool(fred_ok or sec_ok)
+        return {
+            "ok": overall_ok,
+            "summary": (
+                f"FRED PIT {fred_rows} 条 ({'OK' if fred_ok else '降级'}) · "
+                f"SEC PIT {sec_rows} 条 ({'OK' if sec_ok else '降级'}) · {day_str}"
+            ),
+            "payload": {
+                "ok": bool(fred_ok and sec_ok),
+                "day": day_str,
+                "manual": manual,
+                "fred": fred_res,
+                "sec": sec_res,
+            },
+        }
+
+    def _job_dual_domain_paper_drift_daily(self) -> dict[str, Any]:
+        """美股 + 加密双域模拟盘 Paper-vs-Backtest 只读漂移审计与落盘缓存（异常优雅降级）。"""
+        try:
+            from quant_system.research_os.dual_paper_drift import compute_dual_domain_paper_drift
+
+            rt_dir = Path(self.runtime_config_path).parent if self.runtime_config_path else None
+            db_path = (rt_dir / "research_os" / "market_warehouse.duckdb") if rt_dir is not None else None
+            try:
+                vid, _ = self._resolve_crypto_autopilot_venue()
+            except Exception:  # noqa: BLE001
+                vid = "binance"
+            report = compute_dual_domain_paper_drift(
+                runtime_dir=rt_dir,
+                db_path=db_path,
+                venue=vid,
+                persist=True,
+            )
+            payload = dict(report) if isinstance(report, dict) else {"ok": False, "error": "invalid_drift_result"}
+            payload["paper_only"] = True
+            overall = str(payload.get("overall_status") or "WARMING_UP")
+            tf_st = str((payload.get("tradfi") or {}).get("status") or "WARMING_UP")
+            cr_st = str((payload.get("crypto") or {}).get("status") or "WARMING_UP")
+            return {
+                "ok": bool(payload.get("ok", True)),
+                "summary": f"双域模拟盘漂移 {overall} · 美股 {tf_st} / 加密 {cr_st} (Paper-Only)",
+                "payload": payload,
+            }
+        except Exception as err:  # noqa: BLE001
+            err_txt = sanitize_text(f"{type(err).__name__}: {err}")[:120]
+            return {
+                "ok": False,
+                "summary": f"双域模拟盘漂移审计降级: {err_txt}",
+                "payload": {"ok": False, "paper_only": True, "error": err_txt},
+            }
 
     def _job_research_os_shadow_paper(self) -> dict[str, Any]:
         from quant_system.research_os.shadow_paper_bridge import get_shadow_paper_bridge

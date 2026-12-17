@@ -153,9 +153,9 @@ def _make_passing_institutional_report(
 
 
 def test_eight_multi_fund_hypotheses_schema_lineage_and_edfs_l0() -> None:
-    """验证 10 条跨机构假说（5 GS QIS + 5 多私募融合）Schema、流派、模式、load_limit 与 EDFS L0 全通过。"""
+    """验证 12 条跨机构假说（5 GS QIS + 7 多私募融合，含既有 10 条完整保留 + H_MS06/H_MS07）Schema、流派、模式、load_limit 与 EDFS L0 全通过。"""
     hyps = load_hypothesis_registry()
-    assert len(hyps) == 10
+    assert len(hyps) == 12
     by_id = {h.hypothesis_id: h for h in hyps}
 
     # 1) 5 条高盛 QIS 保留且标注流派
@@ -213,9 +213,9 @@ def test_eight_multi_fund_hypotheses_schema_lineage_and_edfs_l0() -> None:
         assert kc["require_stress_2x_positive"] is True
         assert kc["max_oos_dd_pct"] == pytest.approx(max_dd)
 
-    # 3) 全部 10 条假说编译为 EDFS HypothesisTask 均通过严格契约与 L0 静态物理门禁
+    # 3) 全部 12 条假说编译为 EDFS HypothesisTask 均通过严格契约与 L0 静态物理门禁
     tasks = build_edfs_tasks_from_registry(air_gap_mode=AirGapMode.ROLLING)
-    assert len(tasks) == 10
+    assert len(tasks) == 12
     l0 = PrismQuantL0Adapter()
     for t in tasks:
         validate_hypothesis_task_strict(t, allow_none_params=False)
@@ -281,13 +281,13 @@ def test_institutional_portfolio_triple_overfit_gates_strictly_enforce_all_redli
 
     monkeypatch.setattr(hr_mod, "run_institutional_portfolio_backtest", _stub_passing)
 
-    # 1) 全达标 -> 3 条就绪假说全部 SURVIVED（缺 4h 与不足 250 根的 H_MS04/H_MS05 诚实标为 DATA_BUILDING），校验调用参数与剥离 target_weights_history
+    # 1) 全达标 -> 3 条就绪假说全部 SURVIVED（缺 4h 与不足 250 根的 H_MS04/H_MS05/H_MS07 诚实标为 DATA_BUILDING），校验调用参数与剥离 target_weights_history
     audit_ok = run_registry_falsification_audit(
         warehouse_path=db_path,
         evaluation_mode="institutional_portfolio",
     )
     assert audit_ok["ok"] is True
-    assert audit_ok["summary"] == {"total": 5, "survived": 3, "falsified": 0, "data_building": 2}
+    assert audit_ok["summary"] == {"total": 6, "survived": 3, "falsified": 0, "data_building": 3}
     assert "target_weights_history" not in json.dumps(audit_ok, ensure_ascii=False)
 
     call_by_preset = {c["strategy_preset"]: c for c in captured_calls}
@@ -371,13 +371,13 @@ def test_http_routes_return_eight_hypotheses_and_end_to_end_real_engine_audit(
 
     srv = _FakeSrv()
 
-    # 1) GET /api/research/hypotheses 全量返回 10 条与流派/模式字段
+    # 1) GET /api/research/hypotheses 全量返回 12 条与流派/模式字段
     h_all = _FakeHandler()
     assert routes_research_os.handle_research_os_get(h_all, srv, "/api/research/hypotheses", {}) is True
     assert h_all.status == 200
     assert h_all.payload is not None and h_all.payload["ok"] is True
-    assert h_all.payload["total"] == 10
-    assert len(h_all.payload["hypotheses"]) == 10
+    assert h_all.payload["total"] == 12
+    assert len(h_all.payload["hypotheses"]) == 12
     for item in h_all.payload["hypotheses"]:
         assert item.get("institution_lineage")
         assert item.get("evaluation_mode") in {"cross_sectional", "institutional_portfolio"}
@@ -390,13 +390,14 @@ def test_http_routes_return_eight_hypotheses_and_end_to_end_real_engine_audit(
         h_inst, srv, "/api/research/hypotheses", {"evaluation_mode": ["institutional_portfolio"]}
     ) is True
     assert h_inst.status == 200
-    assert h_inst.payload is not None and h_inst.payload["total"] == 5
+    assert h_inst.payload is not None and h_inst.payload["total"] == 6
     assert {x["hypothesis_id"] for x in h_inst.payload["hypotheses"]} == {
         "H_MS01_AQR_MAN_HRP_VOL_TREND",
         "H_MS02_TWOSIGMA_ORTHO_MULTI_ALPHA",
         "H_MS03_LP_META_CRYPTO_CARRY_TREND",
         "H_MS04_CRYPTO_4H_SETTLEMENT_CARRY_META",
         "H_MS05_BRIDGEWATER_ALLWEATHER_DUAL_MOM",
+        "H_MS07_BRIDGEWATER_MACRO_ALLWEATHER_HRP",
     }
 
     h_crypto = _FakeHandler()
@@ -411,7 +412,7 @@ def test_http_routes_return_eight_hypotheses_and_end_to_end_real_engine_audit(
         h_tradfi, srv, "/api/research/hypotheses", {"market_track": ["tradfi"]}
     ) is True
     assert h_tradfi.status == 200
-    assert h_tradfi.payload is not None and h_tradfi.payload["total"] == 5
+    assert h_tradfi.payload is not None and h_tradfi.payload["total"] == 6
 
     # 3) POST /api/research/hypotheses/run 端到端实跑多机构组合假说（真实调用 institutional_portfolio_engine）
     assert hr_mod.run_institutional_portfolio_backtest is not None, (
@@ -426,14 +427,14 @@ def test_http_routes_return_eight_hypotheses_and_end_to_end_real_engine_audit(
     ) is True
     assert h_run.status == 200
     assert h_run.payload is not None and h_run.payload["ok"] is True
-    assert h_run.payload["summary"]["total"] == 5
+    assert h_run.payload["summary"]["total"] == 6
     assert h_run.payload["summary"]["data_building"] == 1
     assert "target_weights_history" not in json.dumps(h_run.payload, ensure_ascii=False)
 
     executed_recs = [r for r in h_run.payload["results"] if r["verdict"] != "DATA_BUILDING"]
     building_recs = [r for r in h_run.payload["results"] if r["verdict"] == "DATA_BUILDING"]
     assert {r["hypothesis_id"] for r in building_recs} == {"H_MS04_CRYPTO_4H_SETTLEMENT_CARRY_META"}
-    assert len(executed_recs) == 4
+    assert len(executed_recs) == 5
     for rec in executed_recs:
         assert rec["verdict"] in {"SURVIVED", "FALSIFIED"}
         assert rec["evaluation_mode"] == "institutional_portfolio"

@@ -60,12 +60,13 @@ from quant_system.research_os.institutional_portfolio_engine import (
 DEFAULT_REGISTRY_PATH: Path = ROOT / "configs" / "hypothesis_registry.yaml"
 DEFAULT_EDFS_LEDGER_PATH: Path = ROOT / "research" / "edfs_trials.csv"
 DEFAULT_SHADOW_PROPOSALS_PATH: Path = RUNTIME / "research_os" / "survivor_shadow_proposals.json"
-ALLOWED_MARKET_TRACKS: frozenset[str] = frozenset({"tradfi", "crypto", "prediction"})
+ALLOWED_MARKET_TRACKS: frozenset[str] = frozenset({"tradfi", "crypto", "prediction", "tradfi_shadow_perp"})
 ALLOWED_EVALUATION_MODES: frozenset[str] = frozenset({"cross_sectional", "institutional_portfolio"})
 ALLOWED_EXECUTION_FEE_MODES: frozenset[str] = frozenset({"taker", "maker_mixed"})
 ALLOWED_SIGNAL_DIRECTIONS: frozenset[int] = frozenset({-1, 1})
 MAX_FREE_PARAMS: int = 4
 OPRA_REQUIRED_DAYS: int = 60
+SHADOW_PERP_REQUIRED_DAYS: int = 60
 DEFAULT_LOAD_LIMIT: int = 6000
 DEFAULT_REBALANCE_BARS: int = 5
 MIN_REBALANCE_BARS: int = 1
@@ -121,6 +122,9 @@ class PreRegisteredHypothesis:
     rebalance_bars: int = DEFAULT_REBALANCE_BARS
     vol_target_ann: float = DEFAULT_VOL_TARGET_ANN
     execution_fee_mode: str = DEFAULT_EXECUTION_FEE_MODE
+    use_macro_pit: bool = False
+    min_required_days: int = 0
+    status_hint: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -137,6 +141,9 @@ class PreRegisteredHypothesis:
             "rebalance_bars": int(self.rebalance_bars),
             "vol_target_ann": float(self.vol_target_ann),
             "execution_fee_mode": self.execution_fee_mode,
+            "use_macro_pit": bool(self.use_macro_pit),
+            "min_required_days": int(self.min_required_days),
+            "status_hint": self.status_hint,
             "economic_mechanism": self.economic_mechanism,
             "counterparty": self.counterparty,
             "required_data": list(self.required_data),
@@ -263,7 +270,14 @@ def validate_hypothesis_entry(raw: Mapping[str, Any]) -> PreRegisteredHypothesis
     counterparty = _require_non_empty_str(raw, "counterparty")
     required_data = _normalize_required_data(raw.get("required_data"))
     formula_or_factor = _require_non_empty_str(raw, "formula_or_factor")
-    status = _require_non_empty_str(raw, "status").upper()
+    raw_status_hint = raw.get("status_hint")
+    if raw_status_hint is not None and not isinstance(raw_status_hint, str):
+        raise ValueError(f"假说 {hypothesis_id}: status_hint 必须为字符串")
+    status_hint = str(raw_status_hint or "").strip().upper()
+    if raw.get("status") is None and status_hint:
+        status = status_hint
+    else:
+        status = _require_non_empty_str(raw, "status").upper()
 
     signal_direction = _require_strict_int(raw, "signal_direction")
     if signal_direction not in ALLOWED_SIGNAL_DIRECTIONS:
@@ -417,6 +431,35 @@ def validate_hypothesis_entry(raw: Mapping[str, Any]) -> PreRegisteredHypothesis
                 f"仅允许 {sorted(ALLOWED_EXECUTION_FEE_MODES)}"
             )
 
+    raw_use_macro = raw.get("use_macro_pit")
+    if raw_use_macro is None:
+        use_macro_pit = False
+    elif isinstance(raw_use_macro, bool):
+        use_macro_pit = raw_use_macro
+    else:
+        raise ValueError(f"假说 {hypothesis_id}: use_macro_pit 必须为布尔值，收到 {raw_use_macro!r}")
+
+    raw_min_req_days = raw.get("min_required_days")
+    if raw_min_req_days is None:
+        raw_min_req_days = kill_criteria.get("min_required_days")
+    if raw_min_req_days is None:
+        min_required_days = SHADOW_PERP_REQUIRED_DAYS if market_track == "tradfi_shadow_perp" else 0
+    elif isinstance(raw_min_req_days, (bool, str)):
+        raise ValueError(f"假说 {hypothesis_id}: min_required_days 必须为非负整数，拒绝布尔值或字符串")
+    else:
+        try:
+            min_required_days = int(raw_min_req_days)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                f"假说 {hypothesis_id}: min_required_days 无法解析为整数: {raw_min_req_days!r}"
+            ) from exc
+        if isinstance(raw_min_req_days, float) and not raw_min_req_days.is_integer():
+            raise ValueError(
+                f"假说 {hypothesis_id}: min_required_days 必须为整数，拒绝小数: {raw_min_req_days!r}"
+            )
+        if min_required_days < 0:
+            raise ValueError(f"假说 {hypothesis_id}: min_required_days={min_required_days} 必须 >= 0")
+
     return PreRegisteredHypothesis(
         hypothesis_id=hypothesis_id,
         title_cn=title_cn,
@@ -447,6 +490,9 @@ def validate_hypothesis_entry(raw: Mapping[str, Any]) -> PreRegisteredHypothesis
         rebalance_bars=rebalance_bars,
         vol_target_ann=vol_target_ann,
         execution_fee_mode=execution_fee_mode,
+        use_macro_pit=use_macro_pit,
+        min_required_days=min_required_days,
+        status_hint=status_hint,
     )
 
 
@@ -634,6 +680,90 @@ def assess_hypothesis_data_readiness(
 ) -> dict[str, Any]:
     """只读检查单条预注册假说在本地 DuckDB 中的真实数据就绪度。"""
     db_path = Path(warehouse_path) if warehouse_path is not None else DEFAULT_WAREHOUSE_PATH
+
+    if hyp.market_track == "tradfi_shadow_perp" or hyp.universe == "tradfi_shadow_perp":
+        required_days = max(
+            1,
+            int(
+                hyp.min_required_days
+                or hyp.kill_criteria.get("min_required_days")
+                or SHADOW_PERP_REQUIRED_DAYS
+            ),
+        )
+        warehouse_exists = db_path.is_file()
+        collected_days = 0
+        shadow_rows = 0
+        shadow_non_rth_rows = 0
+        shadow_symbols = 0
+        latest_captured_utc: str | None = None
+        if warehouse_exists:
+            try:
+                from quant_system.research_os import data_warehouse as _dw_mod
+
+                query_fn = getattr(_dw_mod, "query_tradfi_shadow_perp_snapshots", None)
+                if callable(query_fn):
+                    snap = query_fn(db_path=db_path)
+                    if isinstance(snap, Mapping) and snap.get("ok") is not False:
+                        collected_days = max(0, int(snap.get("distinct_dates") or 0))
+                        raw_rows = snap.get("rows")
+                        shadow_rows = len(raw_rows) if isinstance(raw_rows, Sequence) and not isinstance(raw_rows, (str, bytes)) else 0
+                        shadow_non_rth_rows = max(0, int(snap.get("non_rth_rows") or 0))
+                        raw_syms = snap.get("symbols")
+                        shadow_symbols = len(raw_syms) if isinstance(raw_syms, Sequence) and not isinstance(raw_syms, (str, bytes)) else 0
+                        if snap.get("latest_captured_utc"):
+                            latest_captured_utc = str(snap.get("latest_captured_utc"))
+            except Exception:  # noqa: BLE001
+                collected_days = 0
+
+        ready = bool(collected_days >= required_days)
+        progress_pct = round(min(100.0, (float(collected_days) / float(required_days)) * 100.0), 1)
+        gap_cn = (
+            ""
+            if ready
+            else (
+                f"美股 7x24 影子永续 L2/基差探针仅沉淀 {collected_days}/{required_days} 个独立交易日"
+                f" ({progress_pct}%)，未满 {required_days} 天严格保持 DATA_BUILDING 绝不伪造回测"
+            )
+        )
+        gap_en = (
+            ""
+            if ready
+            else (
+                f"TradFi 7x24 shadow-perp L2/basis snapshots collected {collected_days}/{required_days} distinct days"
+                f" ({progress_pct}%); stays DATA_BUILDING until >= {required_days} days."
+            )
+        )
+        return {
+            "ready": ready,
+            "status": "READY" if ready else "DATA_BUILDING",
+            "market_track": hyp.market_track,
+            "db_market": "tradfi_shadow_perp",
+            "interval": hyp.interval,
+            "warehouse_exists": warehouse_exists,
+            "symbols_count": shadow_symbols,
+            "qualified_symbols": shadow_symbols if ready else 0,
+            "min_symbols_required": int(hyp.min_symbols),
+            "min_bars_required": required_days,
+            "min_bars": collected_days,
+            "median_bars": collected_days,
+            "max_bars": collected_days,
+            "total_bars": shadow_rows,
+            "latest_bar_date": latest_captured_utc[:10] if latest_captured_utc else None,
+            "opra_required": False,
+            "opra_days": 0,
+            "opra_target_days": 0,
+            "opra_progress_pct": 0.0,
+            "opra_symbols": 0,
+            "opra_latest_date": None,
+            "collected_days": collected_days,
+            "required_days": required_days,
+            "shadow_perp_rows": shadow_rows,
+            "shadow_perp_non_rth_rows": shadow_non_rth_rows,
+            "latest_captured_utc": latest_captured_utc,
+            "readiness_pct": progress_pct,
+            "gap_reason": gap_cn,
+            "gap_reason_en": gap_en,
+        }
 
     if hyp.market_track == "prediction":
         opra_stats = _query_warehouse_readiness_stats(db_path)
@@ -1175,7 +1305,60 @@ def _evaluate_institutional_kill_criteria(
     if meta_avg_bet_size is not None:
         metrics["meta_avg_bet_size"] = round(meta_avg_bet_size, 3)
 
+    oi_cov = _finite_float_or_none(
+        summary.get("oi_coverage_pct")
+        if "oi_coverage_pct" in summary
+        else report.get("oi_coverage_pct")
+    )
+    if oi_cov is not None:
+        metrics["oi_coverage_pct"] = round(oi_cov, 2)
+    if "oi_crowding_enabled" in report or "oi_crowding_enabled" in summary:
+        metrics["oi_crowding_enabled"] = bool(
+            summary.get("oi_crowding_enabled")
+            if "oi_crowding_enabled" in summary
+            else report.get("oi_crowding_enabled")
+        )
+    if "macro_pit_active" in report or "macro_pit_active" in summary:
+        metrics["macro_pit_active"] = bool(
+            summary.get("macro_pit_active")
+            if "macro_pit_active" in summary
+            else report.get("macro_pit_active")
+        )
+    macro_ratio = _finite_float_or_none(
+        summary.get("macro_stress_bar_ratio")
+        if "macro_stress_bar_ratio" in summary
+        else report.get("macro_stress_bar_ratio")
+    )
+    if macro_ratio is not None:
+        metrics["macro_stress_bar_ratio"] = round(macro_ratio, 4)
+
     return verdict, checks, failed, metrics
+
+
+def _load_macro_pit_series_readonly(
+    db_path: Path,
+) -> dict[str, list[dict[str, Any]]] | None:
+    """只读懒导入查询 DuckDB macro_pit_series；表缺失、为空或查询异常时优雅降级返回 None。"""
+    if not db_path.is_file():
+        return None
+    try:
+        from quant_system.research_os import data_warehouse as _dw_mod
+
+        query_fn = getattr(_dw_mod, "query_macro_pit_series", None)
+        if not callable(query_fn):
+            return None
+        raw = query_fn(db_path=db_path)
+        if not isinstance(raw, Mapping):
+            return None
+        cleaned: dict[str, list[dict[str, Any]]] = {}
+        for sid, rows in raw.items():
+            if isinstance(rows, Sequence) and not isinstance(rows, (str, bytes)):
+                valid_rows = [dict(r) for r in rows if isinstance(r, Mapping)]
+                if valid_rows:
+                    cleaned[str(sid)] = valid_rows
+        return cleaned if cleaned else None
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def _resolve_honest_n_trials_audit(
@@ -1670,22 +1853,30 @@ def run_registry_falsification_audit(
             "rebalance_bars": int(hyp.rebalance_bars),
             "vol_target_ann": float(hyp.vol_target_ann),
             "execution_fee_mode": hyp.execution_fee_mode,
+            "use_macro_pit": bool(hyp.use_macro_pit),
             "rebalance_mode": "gp_dynamic",
             "readiness": readiness,
         }
 
         if not readiness["ready"]:
             counts["data_building"] += 1
-            results.append(
-                {
-                    **base_entry,
-                    "verdict": "DATA_BUILDING",
-                    "metrics": {},
-                    "kill_checks": [],
-                    "failed_checks": [],
-                    "reason": readiness.get("gap_reason") or "数据尚未达标，严禁强行回测",
+            building_entry: dict[str, Any] = {
+                **base_entry,
+                "status": "DATA_BUILDING",
+                "verdict": "DATA_BUILDING",
+                "metrics": {},
+                "kill_checks": [],
+                "failed_checks": [],
+                "reason": readiness.get("gap_reason") or "数据尚未达标，严禁强行回测",
+            }
+            if "collected_days" in readiness and "required_days" in readiness:
+                building_entry["collected_days"] = int(readiness["collected_days"])
+                building_entry["required_days"] = int(readiness["required_days"])
+                building_entry["metrics"] = {
+                    "collected_days": int(readiness["collected_days"]),
+                    "required_days": int(readiness["required_days"]),
                 }
-            )
+            results.append(building_entry)
             continue
 
         if hyp.evaluation_mode == "institutional_portfolio":
@@ -1720,20 +1911,22 @@ def run_registry_falsification_audit(
                 if hyp.universe in {"tradfi", "tradfi_50", "crypto", "crypto_broad"}
                 else hyp.market_track
             )
-            report = run_institutional_portfolio_backtest(
-                panel,
-                strategy_preset=preset,
-                market=eff_market,
-                interval=hyp.interval,
-                rebalance_bars=hyp.rebalance_bars,
-                vol_target_ann=hyp.vol_target_ann,
-                execution_fee_mode=hyp.execution_fee_mode,
-                use_hrp=True,
-                use_meta_labeling=(preset == "lopez_meta_crypto_carry_trend"),
-                run_pbo_audit=True,
-                run_stress_2x=True,
-                n_trials_audit=honest_n_trials,
-            )
+            bt_kwargs: dict[str, Any] = {
+                "strategy_preset": preset,
+                "market": eff_market,
+                "interval": hyp.interval,
+                "rebalance_bars": hyp.rebalance_bars,
+                "vol_target_ann": hyp.vol_target_ann,
+                "execution_fee_mode": hyp.execution_fee_mode,
+                "use_hrp": True,
+                "use_meta_labeling": (preset == "lopez_meta_crypto_carry_trend"),
+                "run_pbo_audit": True,
+                "run_stress_2x": True,
+                "n_trials_audit": honest_n_trials,
+            }
+            if hyp.use_macro_pit:
+                bt_kwargs["macro_pit_series"] = _load_macro_pit_series_readonly(db_path)
+            report = run_institutional_portfolio_backtest(panel, **bt_kwargs)
             if not isinstance(report, Mapping) or not report.get("ok"):
                 counts["data_building"] += 1
                 err_msg = (
@@ -1792,19 +1985,24 @@ def run_registry_falsification_audit(
             continue
 
         if hyp.formula_or_factor not in _VALID_CS_FACTORS:
-            # 诸如 H_GS04 未来满 60 天 OPRA 后进入独立期权曲面防御审计，若尚未实现专用 L3 回放仍保持透明数据建设态
+            # 诸如 H_GS04 未来满 60 天 OPRA 或 H_MS06 满 60 天影子永续后进入独立专用 L3 评估器，未实现前保持透明数据建设态
             counts["data_building"] += 1
+            extra_metrics: dict[str, Any] = {
+                "opra_days": readiness.get("opra_days", 0),
+                "opra_target_days": readiness.get("opra_target_days", OPRA_REQUIRED_DAYS),
+            }
+            if "collected_days" in readiness and "required_days" in readiness:
+                extra_metrics["collected_days"] = int(readiness["collected_days"])
+                extra_metrics["required_days"] = int(readiness["required_days"])
             results.append(
                 {
                     **base_entry,
+                    "status": "DATA_BUILDING",
                     "verdict": "DATA_BUILDING",
-                    "metrics": {
-                        "opra_days": readiness.get("opra_days", 0),
-                        "opra_target_days": readiness.get("opra_target_days", OPRA_REQUIRED_DAYS),
-                    },
+                    "metrics": extra_metrics,
                     "kill_checks": [],
                     "failed_checks": [],
-                    "reason": f"因子 {hyp.formula_or_factor} 需专用期权/预测轨道 L3 评估器，当前仅完成基础数据核验",
+                    "reason": f"因子 {hyp.formula_or_factor} 需专用期权/影子永续/预测轨道 L3 评估器，当前仅完成基础数据核验",
                 }
             )
             continue

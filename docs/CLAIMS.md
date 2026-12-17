@@ -2,7 +2,7 @@
 
 > **English** · [简体中文](CLAIMS_ZH.md)
 >
-> **Baseline**: PrismQuant `v0.33.0` (`Lumen OS 1.5`, PyPI `prismquant-os`, 2026-12-16) — **220** governed modules / **743** dependency edges / **1,099** automated tests across **161** test files / **42** top-level CLI commands.
+> **Baseline**: PrismQuant `v0.34.0` (`Lumen OS 1.5`, PyPI `prismquant-os`, 2026-12-16) — **220** governed modules / **743** dependency edges / **1,099** automated tests across **161** test files / **42** top-level CLI commands.
 > **Purpose**: Every performance, correctness, security, and research claim across the README, Web Dashboard, and documentation is paired with its reproducible evidence (code path, test, command, artifact) and explicit boundary where it stops applying. **If a claim cannot be verified, it must be narrowed or removed.**
 >
 > **Measurement Discipline**: Run commands from the repository root inside the project virtualenv. Timing figures are **single-machine measurements** that vary with CPU, disk, data size, and network—never universal SLA guarantees.

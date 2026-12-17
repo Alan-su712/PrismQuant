@@ -352,7 +352,7 @@ def test_run_hypotheses_route_multipod_and_zero_heavy_series_leak(
     assert h_real.status == 200
     assert h_real.payload is not None
     assert h_real.payload["ok"] is True
-    assert h_real.payload["summary"]["total"] == 5
+    assert h_real.payload["summary"]["total"] == 6
 
     mp = h_real.payload.get("multi_pod_portfolio")
     assert isinstance(mp, dict) and mp.get("ok") is True, f"unexpected multi_pod_portfolio: {mp}"
