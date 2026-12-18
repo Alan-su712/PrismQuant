@@ -123,6 +123,7 @@ STATIC_ASSET_MAP: dict[str, tuple[Path, str]] = {
     "/static/locales/de.json": (DASHBOARD_DIR / "locales" / "de.json", "json"),
     "/static/locales/fr.json": (DASHBOARD_DIR / "locales" / "fr.json", "json"),
     "/static/locales/es.json": (DASHBOARD_DIR / "locales" / "es.json", "json"),
+    "/static/locales/en_backend_rules.json": (DASHBOARD_DIR / "locales" / "en_backend_rules.json", "json"),
 }
 
 _STATIC_CACHE_LOCK = threading.RLock()
@@ -402,6 +403,7 @@ class DashboardServer(ThreadingHTTPServer):
         enable_background_feeds: bool | None = None,
     ) -> None:
         self.csrf_token = secrets.token_urlsafe(24)
+        self.pre_auth_token = secrets.token_urlsafe(24)
         self.allow_test_permissions_payload: bool = bool(allow_test_permissions_payload)
         self.allow_non_loopback: bool = bool(allow_non_loopback)
         raw_dash_token = (
@@ -545,6 +547,7 @@ class _Handler(BaseHTTPRequestHandler):
                 "Set-Cookie",
                 f"pq_dash_session={cookie_val}; Path=/; HttpOnly; SameSite=Strict",
             )
+            self._pending_auth_cookie = ""
 
     def _accepts_gzip(self) -> bool:
         hdrs = getattr(self, "headers", None)
@@ -827,6 +830,8 @@ class _Handler(BaseHTTPRequestHandler):
         return parsed, None
 
     def do_GET(self) -> None:
+        self._pending_auth_cookie = ""
+        self._pending_admin_cookie = None
         srv: DashboardServer = self.server  # type: ignore[assignment]
         parsed_url = urlparse(self.path)
         qs = parse_qs(parsed_url.query)
@@ -852,14 +857,20 @@ class _Handler(BaseHTTPRequestHandler):
             )
             return
 
+        path = parsed_url.path
         sec_site = str(self.headers.get("Sec-Fetch-Site") or "").strip().lower()
-        if sec_site == "cross-site" and self.path.startswith("/api/"):
+        if sec_site == "cross-site" and path.startswith("/api/"):
             self._send_json({"error": "禁止跨站页面读取本机看板 API"}, 403)
             return
 
-        path = parsed_url.path
+        admin_tok = extract_session_cookie(self.headers.get("Cookie"))
         if path in {"/", "/index.html"}:
-            raw_html, gz_html = _load_index_html_cached(srv.csrf_token)
+            bootstrap_tok = (
+                srv.pre_auth_token
+                if (srv.auth_manager.is_enabled() and not srv.auth_manager.is_authenticated(admin_tok))
+                else srv.csrf_token
+            )
+            raw_html, gz_html = _load_index_html_cached(bootstrap_tok)
             self._send_payload_bytes(
                 raw_html,
                 content_type="text/html; charset=utf-8",
@@ -868,7 +879,6 @@ class _Handler(BaseHTTPRequestHandler):
                 precompressed_gz=gz_html,
             )
             return
-        admin_tok = extract_session_cookie(self.headers.get("Cookie"))
         if path == "/api/auth/status":
             is_fresh = not (
                 (srv.runtime_config_path is not None and srv.runtime_config_path.is_file())
@@ -882,7 +892,10 @@ class _Handler(BaseHTTPRequestHandler):
                 totp_on = False
             st_payload = srv.auth_manager.status(admin_tok, is_fresh_workspace=is_fresh, totp_enrolled=totp_on)
             if isinstance(st_payload, dict):
-                st_payload["csrf_token"] = srv.csrf_token
+                if srv.auth_manager.is_enabled() and not srv.auth_manager.is_authenticated(admin_tok):
+                    st_payload["pre_auth_token"] = srv.pre_auth_token
+                else:
+                    st_payload["csrf_token"] = srv.csrf_token
             self._send_json(st_payload, 200)
             return
         if path.startswith("/api/") and srv.auth_manager.is_enabled() and not srv.auth_manager.is_authenticated(admin_tok):
@@ -1017,6 +1030,8 @@ class _Handler(BaseHTTPRequestHandler):
         self._send_json({"error": "未找到接口"}, 404)
 
     def do_POST(self) -> None:
+        self._pending_auth_cookie = ""
+        self._pending_admin_cookie = None
         srv: DashboardServer = self.server  # type: ignore[assignment]
         parsed_url = urlparse(self.path)
         qs = parse_qs(parsed_url.query)
@@ -1085,7 +1100,14 @@ class _Handler(BaseHTTPRequestHandler):
             return
 
         token = self.headers.get("X-PrismQuant-Token") or self.headers.get("X-AIQ-Token") or ""
-        if not token or not secrets.compare_digest(token, srv.csrf_token):
+        allow_pre_auth_token = path in {"/api/auth/login", "/api/auth/reset-totp", "/api/auth/factory-reset"} or (
+            path == "/api/auth/setup" and not srv.auth_manager.is_enabled()
+        )
+        token_ok = bool(token) and (
+            secrets.compare_digest(token, srv.csrf_token)
+            or (allow_pre_auth_token and secrets.compare_digest(token, srv.pre_auth_token))
+        )
+        if not token_ok:
             self._send_json({"ok": False, "code": "CSRF_INVALID", "error": "安全令牌缺失或无效"}, 403)
             return
 
@@ -1100,8 +1122,11 @@ class _Handler(BaseHTTPRequestHandler):
                 username=str(body.get("username", "")),
                 password=str(body.get("password", "")),
             )
-            if st_code == 200 and new_tok:
-                self._pending_admin_cookie = build_session_cookie_header(new_tok)
+            if st_code == 200:
+                if new_tok:
+                    self._pending_admin_cookie = build_session_cookie_header(new_tok)
+                if isinstance(payload, dict):
+                    payload["csrf_token"] = srv.csrf_token
             self._send_json(payload, st_code)
             return
         if path == "/api/auth/logout":
@@ -1118,6 +1143,8 @@ class _Handler(BaseHTTPRequestHandler):
             )
             if st_code == 200 and new_tok:
                 self._pending_admin_cookie = build_session_cookie_header(new_tok)
+                if isinstance(payload, dict):
+                    payload["csrf_token"] = srv.csrf_token
                 try:
                     srv.security_audit.record("ADMIN_PASSWORD_RESET_TOTP", "WARN", {"username": payload.get("username", "")})
                 except Exception:
@@ -1125,17 +1152,26 @@ class _Handler(BaseHTTPRequestHandler):
             self._send_json(payload, st_code)
             return
         if path == "/api/auth/factory-reset":
-            # 先激活 KILL 并清零内存金库，再彻底清除所有敏感密钥与配置文件（绝不允许保留密钥绕过管理员锁）
+            # 认证守卫与短语校验全部通过后，再激活 KILL 并清零内存金库、清空敏感密钥与配置
             confirm_phrase = str(body.get("confirm_phrase", ""))
-            if confirm_phrase.strip().upper() == "RESET-PRISMQUANT":
+            totp_code = str(body.get("totp_code", "")).strip()
+            recovery_key = str(body.get("recovery_key", "")).strip()
+
+            def _pre_wipe_hook() -> None:
                 try:
-                    enable_kill_switch("管理员密码遗忘触发恢复出厂设置", path=srv.kill_switch_path)
+                    enable_kill_switch("管理员触发恢复出厂设置", path=srv.kill_switch_path)
                 except Exception:
                     pass
                 try:
                     srv.security_vault.seal_and_zeroize(reason="admin_factory_reset")
                 except Exception:
                     pass
+
+            def _verify_recovery_key(rk: str) -> bool:
+                if not rk or not srv.security_vault.is_enrolled():
+                    return False
+                return bool(srv.security_vault.verify_wipe_credentials(recovery_key=rk))
+
             wipe_list = [
                 srv.secrets_path,
                 srv.vault_path,
@@ -1146,11 +1182,31 @@ class _Handler(BaseHTTPRequestHandler):
             st_code, payload = srv.auth_manager.factory_reset(
                 confirm_phrase=confirm_phrase,
                 wipe_paths=[p for p in wipe_list if p is not None],
+                session_token=admin_tok,
+                totp_code=totp_code,
+                recovery_key=recovery_key,
+                verify_totp_fn=(
+                    (lambda code: srv.security_vault.verify_totp_for_admin_reset(code))
+                    if srv.security_vault.is_enrolled()
+                    else None
+                ),
+                verify_recovery_fn=_verify_recovery_key if srv.security_vault.is_enrolled() else None,
+                require_auth=srv.auth_manager.is_enabled(),
+                pre_wipe_hook=_pre_wipe_hook,
             )
             if st_code == 200:
                 self._pending_admin_cookie = build_session_cookie_header("", clear=True)
                 try:
                     srv.security_audit.record("ADMIN_FACTORY_RESET", "CRITICAL", {"wiped": payload.get("wiped_files", [])})
+                except Exception:
+                    pass
+            elif st_code in {403, 429}:
+                try:
+                    srv.security_audit.record(
+                        "ADMIN_FACTORY_RESET_DENIED",
+                        "WARNING",
+                        {"code": payload.get("code", ""), "status": st_code},
+                    )
                 except Exception:
                     pass
             self._send_json(payload, st_code)
@@ -1248,7 +1304,7 @@ def serve(
         return 1
     display_host = DEFAULT_HOST if host == "0.0.0.0" else host
     url = f"http://{display_host}:{server.server_port}/"
-    print(f"PrismQuant v0.34.0 看板与操作台已启动：{url} (bind={host})", flush=True)
+    print(f"PrismQuant v0.35.0 看板与操作台已启动：{url} (bind={host})", flush=True)
     try:
         from quant_system.broker import schwab_oauth
 

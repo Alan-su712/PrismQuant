@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 
 from quant_system.dashboard import routes_research_os
+from quant_system.research_os import multi_pod_service
 from quant_system.research_os.data_warehouse import warehouse_connection
 from quant_system.research_os.multi_pod_service import build_orthogonal_dual_pod_blueprint
 
@@ -145,10 +146,170 @@ def _seed_p4_cross_market_warehouse(
         )
 
 
-def test_build_orthogonal_dual_pod_blueprint_offline_end_to_end(tmp_path: Path) -> None:
-    """端到端离线验证：去共线剔除冗余美股 Pod、DR >= 1.0、共同重叠期审计完整、零大数组泄漏。"""
+def _install_deterministic_p4_pod_reports(monkeypatch: pytest.MonkeyPatch) -> None:
+    """注入确定性机构回测报告夹具（保留真实 DuckDB 读取、真实 kill_criteria 证伪筛选与真实 IS-only 正交去共线）。
+
+    - H_MS05 (bridgewater_antonacci_allweather, tradfi) 与 H_MS01 (aqr_man_hrp_vol_trend, tradfi) 均通过真实 kill_criteria
+      且收益高度共线 (r > 0.9)，用于验证 IS-only 去共线剔除低 IS 分冗余美股 Pod；
+    - H_MS04 (lopez_meta_crypto_carry_trend, crypto 4h) 通过真实 kill_criteria 且与美股正交，用于验证跨市场保留双轨；
+    - 其余机构策略返回真实未通过证伪/破产报告，用于验证 P0-Q2 门禁将其诚实拦入 excluded_pods 绝不进入候选池。
+    """
+    from quant_system.research_os import delta_neutral_carry_engine as dn_mod
+
+    rng_us = np.random.default_rng(2026121801)
+    rng_cr = np.random.default_rng(2026121802)
+
+    n_us = 260
+    base_ts_us = int(datetime(2025, 3, 1, tzinfo=timezone.utc).timestamp())
+    ts_us = [base_ts_us + i * 86400 for i in range(n_us)]
+    rets_us_main = (0.00095 + rng_us.normal(0.0, 0.0055, size=n_us)).tolist()
+    # 与主美股高度共线（r > 0.92）但 IS Sharpe 更低
+    rets_us_collinear = [
+        float(0.95 * r + float(rng_us.normal(-0.00015, 0.0014))) for r in rets_us_main
+    ]
+
+    # 加密 4h 序列：尾部与美股形成 ~95 天共同重叠期且与美股收益近零相关
+    n_cr_bars = 570  # 95 天 * 6 根/天
+    base_ts_cr = base_ts_us + (n_us - 95) * 86400
+    ts_cr = [base_ts_cr + i * 14400 for i in range(n_cr_bars)]
+    rets_cr = (0.00028 + rng_cr.normal(0.0, 0.0032, size=n_cr_bars)).tolist()
+
+    def _survived_report(
+        *,
+        preset: str,
+        is_sharpe: float,
+        oos_sharpe: float,
+        rets: list[float],
+        ts_list: list[int],
+        periods_per_year: float,
+        fee_mode: str,
+    ) -> dict[str, Any]:
+        return {
+            "ok": True,
+            "strategy_preset": preset,
+            "execution_fee_mode": fee_mode,
+            "periods_per_year": periods_per_year,
+            "oos_split_idx": int(len(rets) * 0.8),
+            "net_returns_series": list(rets),
+            "timestamps_series": list(ts_list),
+            "bankrupt": False,
+            "summary": {
+                "is_sharpe": is_sharpe,
+                "oos_sharpe": oos_sharpe,
+                "oos_net_return_pct": 14.5,
+                "oos_max_dd_pct": 7.5,
+                "oos_calmar": 1.8,
+                "hrp_avg_effective_n": 6.2,
+                "ortho_corr_before": 0.45,
+                "ortho_corr_after": 0.12,
+                "meta_avg_bet_size": 0.65,
+                "avg_safe_haven_weight": 0.28,
+                "bankrupt": False,
+            },
+            "dsr": {"ok": True, "dsr_prob": 0.96, "dsr_pct": 96.0},
+            "cscv_pbo": {"ok": True, "pbo": 0.12, "pbo_pct": 12.0},
+            "stress_2x": {
+                "passed": True,
+                "bankrupt": False,
+                "oos_net_return_pct": 10.2,
+                "oos_sharpe": max(0.8, oos_sharpe - 0.25),
+            },
+        }
+
+    def _falsified_report(
+        *,
+        preset: str,
+        rets: list[float],
+        ts_list: list[int],
+        bankrupt: bool = False,
+    ) -> dict[str, Any]:
+        return {
+            "ok": True,
+            "strategy_preset": preset,
+            "execution_fee_mode": "taker",
+            "periods_per_year": 252.0,
+            "oos_split_idx": int(len(rets) * 0.8),
+            "net_returns_series": list(rets),
+            "timestamps_series": list(ts_list),
+            "bankrupt": bankrupt,
+            "summary": {
+                "is_sharpe": 0.4,
+                "oos_sharpe": -0.35,
+                "oos_net_return_pct": -12.0,
+                "oos_max_dd_pct": 38.0,
+                "oos_calmar": -0.3,
+                "bankrupt": bankrupt,
+            },
+            "dsr": {"ok": True, "dsr_prob": 0.18, "dsr_pct": 18.0},
+            "cscv_pbo": {"ok": True, "pbo": 0.85, "pbo_pct": 85.0},
+            "stress_2x": {
+                "passed": False,
+                "bankrupt": bankrupt,
+                "oos_net_return_pct": -28.0,
+                "oos_sharpe": -0.8,
+            },
+        }
+
+    def _fake_inst_bt(panel: Any, **kwargs: Any) -> dict[str, Any]:
+        preset = str(kwargs.get("strategy_preset") or "")
+        fee_mode = str(kwargs.get("execution_fee_mode") or "maker_mixed")
+        if preset == "bridgewater_antonacci_allweather":
+            return _survived_report(
+                preset=preset,
+                is_sharpe=1.95,
+                oos_sharpe=1.55,
+                rets=rets_us_main,
+                ts_list=ts_us,
+                periods_per_year=252.0,
+                fee_mode=fee_mode,
+            )
+        if preset == "aqr_man_hrp_vol_trend":
+            return _survived_report(
+                preset=preset,
+                is_sharpe=1.35,
+                oos_sharpe=1.25,
+                rets=rets_us_collinear,
+                ts_list=ts_us,
+                periods_per_year=252.0,
+                fee_mode=fee_mode,
+            )
+        if preset == "lopez_meta_crypto_carry_trend":
+            return _survived_report(
+                preset=preset,
+                is_sharpe=1.70,
+                oos_sharpe=1.40,
+                rets=rets_cr,
+                ts_list=ts_cr,
+                periods_per_year=365.0,
+                fee_mode=fee_mode,
+            )
+        return _falsified_report(
+            preset=preset,
+            rets=rets_us_collinear,
+            ts_list=ts_us,
+            bankrupt=(preset == "twosigma_ortho_multi_alpha"),
+        )
+
+    def _fake_dn_bt(panel: Any, **kwargs: Any) -> dict[str, Any]:
+        return _falsified_report(
+            preset="delta_neutral_funding_carry",
+            rets=rets_cr,
+            ts_list=ts_cr,
+            bankrupt=False,
+        )
+
+    monkeypatch.setattr(multi_pod_service, "run_institutional_portfolio_backtest", _fake_inst_bt)
+    monkeypatch.setattr(dn_mod, "run_delta_neutral_carry_backtest", _fake_dn_bt)
+
+
+def test_build_orthogonal_dual_pod_blueprint_offline_end_to_end(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """端到端离线验证：严格 SURVIVED 证伪/偿付拦截进 excluded_pods、IS-only 去共线剔除冗余美股 Pod、DR >= 1.0、零大数组泄漏。"""
     db_path = tmp_path / "p4_cross_market.duckdb"
     _seed_p4_cross_market_warehouse(db_path)
+    _install_deterministic_p4_pod_reports(monkeypatch)
 
     bp = build_orthogonal_dual_pod_blueprint(
         warehouse_path=db_path,
@@ -166,7 +327,10 @@ def test_build_orthogonal_dual_pod_blueprint_offline_end_to_end(tmp_path: Path) 
     candidates = bp["candidate_pod_ids"]
     selected = bp["selected_pod_ids"]
     dropped = bp["dropped_collinear_pods"]
-    assert len(candidates) == 6
+    excluded = bp.get("excluded_pods") or []
+    assert len(excluded) >= 1, "未通过证伪或破产 Pod 必须诚实拦入 excluded_pods"
+    assert all(e.get("verdict") != "SURVIVED" or e.get("bankrupt") for e in excluded)
+    assert len(candidates) >= 3
     assert len(selected) >= 2
     assert len(dropped) >= 1, f"应自动剔除高相关冗余美股 Pod，实际 dropped={dropped}"
     assert len(selected) + len(dropped) == len(candidates)
@@ -179,6 +343,7 @@ def test_build_orthogonal_dual_pod_blueprint_offline_end_to_end(tmp_path: Path) 
     # 验证跨市场正交精选同时保留了 tradfi 与 crypto 轨道
     tracks = {card["market_track"] for card in bp["pod_details"]}
     assert "tradfi" in tracks and "crypto" in tracks
+    assert all(card.get("verdict") == "SURVIVED" and card.get("bankrupt") is False for card in bp["pod_details"])
 
     # 精选相关矩阵非对角元素严格满足 |r| <= max_corr
     corr_mat = bp["pod_correlation_matrix"]
@@ -266,8 +431,9 @@ def test_get_blueprint_route_http_200_clamp_and_strip_heavy_arrays(
     assert h_empty.payload["paper_only"] is True
     assert h_empty.payload["live_unlock_allowed"] is False
 
-    # 2) 真实离线 DuckDB 端到端 HTTP 200 验证
+    # 2) 真实离线 DuckDB + 确定性机构报告端到端 HTTP 200 验证
     _seed_p4_cross_market_warehouse(db_path)
+    _install_deterministic_p4_pod_reports(monkeypatch)
     h_real = _FakeHandler()
     assert routes_research_os.handle_research_os_get(
         h_real, srv, "/api/research/multi-pod/blueprint", {"max_corr": ["0.55"]}
@@ -348,7 +514,7 @@ def test_get_blueprint_route_http_200_clamp_and_strip_heavy_arrays(
 
 
 def test_research_os_js_blueprint_ui_contract_and_xss_safety() -> None:
-    """前端静态契约：正交双核母组合蓝图按钮/条、GET 路由、_esc 防 XSS 与零实盘开关。"""
+    """前端静态契约：正交多核母组合蓝图按钮/条、GET 路由、_esc 防 XSS 与零实盘开关。"""
     js_path = Path(routes_research_os.__file__).resolve().parent / "research_os.js"
     src = js_path.read_text(encoding="utf-8")
     for token in (
@@ -356,7 +522,7 @@ def test_research_os_js_blueprint_ui_contract_and_xss_safety() -> None:
         "rosLoadMultiPodBlueprint",
         "/api/research/multi-pod/blueprint",
         "rosHypBlueprintBar",
-        "正交双核母组合蓝图 (Paper-Only)",
+        "正交多核母组合蓝图 (Paper-Only)",
         "overlap_only_audit",
         "current_causal_pod_weights",
         "dropped_collinear_pods",

@@ -674,9 +674,9 @@ def test_twelve_hypotheses_schema_h_ms06_data_building_h_ms07_macro_pit_and_hone
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """验证 12 条假说完整契约（保留既有 10 条 + H_MS06 DATA_BUILDING + H_MS07 宏观滤网透传与优雅降级 + 诚实试错计数）。"""
+    """验证 14 条假说完整契约（保留既有 12 条 + H_MS06 DATA_BUILDING + H_MS07 宏观滤网透传与优雅降级 + H_MS08/H_MS09 + 诚实试错计数）。"""
     hyps = load_hypothesis_registry()
-    assert len(hyps) == 12
+    assert len(hyps) == 14
     by_id = {h.hypothesis_id: h for h in hyps}
 
     # 1) 既有 10 条完整保留
@@ -720,9 +720,9 @@ def test_twelve_hypotheses_schema_h_ms06_data_building_h_ms07_macro_pit_and_hone
     assert h7.free_params == 4
     assert h7.to_dict()["use_macro_pit"] is True
 
-    # 4) 全部 12 条编译为 EDFS HypothesisTask 通过严格契约与 L0 静态物理门禁
+    # 4) 全部 14 条编译为 EDFS HypothesisTask 通过严格契约与 L0 静态物理门禁
     tasks = build_edfs_tasks_from_registry(air_gap_mode=AirGapMode.ROLLING)
-    assert len(tasks) == 12
+    assert len(tasks) == 14
     l0 = PrismQuantL0Adapter()
     for t in tasks:
         validate_hypothesis_task_strict(t, allow_none_params=False)
@@ -787,7 +787,7 @@ def test_twelve_hypotheses_schema_h_ms06_data_building_h_ms07_macro_pit_and_hone
         ledger_path=tmp_path / "empty_edfs.csv",
     )
     assert audit_h6["ok"] is True
-    assert audit_h6["n_trials_audit"] == 36  # 12 * 3 诚实试错下限
+    assert audit_h6["n_trials_audit"] == 42  # 14 * 3 诚实试错下限
     rec6 = audit_h6["results"][0]
     assert rec6["verdict"] == "DATA_BUILDING"
     assert rec6["status"] == "DATA_BUILDING"

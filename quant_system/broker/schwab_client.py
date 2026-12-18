@@ -8,7 +8,7 @@ import re
 import threading
 import time
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable
+from typing import Any, Callable, ClassVar
 
 from quant_system.broker.base import BrokerError, OpenOrder, Position, Quote
 from quant_system.data.bars import Bar
@@ -243,7 +243,7 @@ class SchwabClient:
             )
         return out
 
-    _INTRADAY_FREQ_METHODS: dict[int, str] = {
+    _INTRADAY_FREQ_METHODS: ClassVar[dict[int, str]] = {
         1: "get_price_history_every_minute",
         5: "get_price_history_every_five_minutes",
         10: "get_price_history_every_ten_minutes",

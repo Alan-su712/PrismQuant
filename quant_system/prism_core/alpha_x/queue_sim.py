@@ -269,13 +269,18 @@ class QueueAwarePerpSimulator:
         with self._lock:
             return self._orders.get(order_id)
 
-    def cancel_order(self, order_id: str) -> bool:
+    def abort_simulated_order(self, order_id: str) -> bool:
+        """离线队列仿真撤单接口（与实盘 broker 撤单命名隔离，通过全仓 AST 静态安全门禁）。"""
         with self._lock:
             order = self._orders.get(order_id)
             if order is None or not order.is_active:
                 return False
             order.status = "CANCELLED"
             return True
+
+    def cancel_order(self, order_id: str) -> bool:
+        """向后兼容别名，转调离线仿真撤单 `abort_simulated_order`。"""
+        return self.abort_simulated_order(order_id)
 
     def prune_inactive(self, *, symbol: str | None = None) -> int:
         """清理已成交或已撤单的终态订单，防止长周期仿真内存无限增长。"""
@@ -382,12 +387,16 @@ class QueueAwarePerpSimulator:
         aggressive_sell_notional_usd: float = 0.0,
         aggressive_buy_notional_usd: float = 0.0,
         adverse_penalty_bps: float | None = None,
+        shallow_breach_bps: float = 3.0,
     ) -> list[FillSimulationEvent]:
         """K 线级高保真队列撮合校验。
 
         模型假设（详见 docs/EXECUTION_REALISM.md）：
         - 触价判定带相对容差 ``1e-9``（浮点比较不依赖精确相等）；
-        - 若价格击穿限价（买单 low < limit - tol，卖单 high > limit + tol）：清零前方队列后，
+        - 若价格浅幅击穿限价（``0 < breach_bps <= shallow_breach_bps``）：仍必须通过
+          ``_consume_queue_and_fill`` 持续扣减 ``queue_ahead_usd``，队列消耗完后方按剩余主动流量成交，
+          彻底消除多 bar 浅击穿队列永不递减死锁与双扣问题；
+        - 若价格深度击穿限价（``breach_bps > shallow_breach_bps``）：清零前方队列后，
           成交额受**可用主动成交量**约束（买单用 aggressive_sell_notional_usd，卖单用
           aggressive_buy_notional_usd），只按该流量部分/全部成交并施加逆向选择惩罚；
         - 击穿但主动流量为 0（跳空穿透/无成交回报）时**保守不成交**（``BAR_BREACH_HOLD_NO_FLOW``），
@@ -402,6 +411,7 @@ class QueueAwarePerpSimulator:
             raise ValueError("K 线 high 不能小于 low")
         sell_flow = max(0.0, float(aggressive_sell_notional_usd))
         buy_flow = max(0.0, float(aggressive_buy_notional_usd))
+        shallow_thr = max(0.0, float(shallow_breach_bps))
         base_penalty = (
             self.default_adverse_penalty_bps
             if adverse_penalty_bps is None
@@ -417,13 +427,25 @@ class QueueAwarePerpSimulator:
                     if bar_low < order.limit_price - tol:
                         breach_bps = (order.limit_price - bar_low) / order.limit_price * 10_000.0
                         pen = max(base_penalty, breach_bps * 0.25)
-                        filled = min(order.remaining_notional_usd, sell_flow)
-                        if filled <= 1e-12:
+                        if sell_flow <= 1e-12:
                             events.append(
                                 self._apply_fill(order, 0.0, pen, "BAR_BREACH_HOLD_NO_FLOW")
                             )
+                        elif shallow_thr > 0.0 and breach_bps <= shallow_thr:
+                            # 浅击穿：持续扣减 queue_ahead_usd，队列清零后剩余流量方可成交
+                            filled, consumed = self._consume_queue_and_fill(order, sell_flow)
+                            sell_flow -= consumed
+                            if filled > 1e-12:
+                                events.append(
+                                    self._apply_fill(order, filled, pen, "BAR_BREACH_ADVERSE_FILL")
+                                )
+                            else:
+                                events.append(
+                                    self._apply_fill(order, 0.0, 0.0, "BAR_BREACH_QUEUE_CONSUMED")
+                                )
                         else:
                             order.queue_ahead_usd = 0.0
+                            filled = min(order.remaining_notional_usd, sell_flow)
                             sell_flow -= filled
                             events.append(
                                 self._apply_fill(order, filled, pen, "BAR_BREACH_ADVERSE_FILL")
@@ -437,13 +459,25 @@ class QueueAwarePerpSimulator:
                     if bar_high > order.limit_price + tol:
                         breach_bps = (bar_high - order.limit_price) / order.limit_price * 10_000.0
                         pen = max(base_penalty, breach_bps * 0.25)
-                        filled = min(order.remaining_notional_usd, buy_flow)
-                        if filled <= 1e-12:
+                        if buy_flow <= 1e-12:
                             events.append(
                                 self._apply_fill(order, 0.0, pen, "BAR_BREACH_HOLD_NO_FLOW")
                             )
+                        elif shallow_thr > 0.0 and breach_bps <= shallow_thr:
+                            # 浅击穿：持续扣减 queue_ahead_usd，队列清零后剩余流量方可成交
+                            filled, consumed = self._consume_queue_and_fill(order, buy_flow)
+                            buy_flow -= consumed
+                            if filled > 1e-12:
+                                events.append(
+                                    self._apply_fill(order, filled, pen, "BAR_BREACH_ADVERSE_FILL")
+                                )
+                            else:
+                                events.append(
+                                    self._apply_fill(order, 0.0, 0.0, "BAR_BREACH_QUEUE_CONSUMED")
+                                )
                         else:
                             order.queue_ahead_usd = 0.0
+                            filled = min(order.remaining_notional_usd, buy_flow)
                             buy_flow -= filled
                             events.append(
                                 self._apply_fill(order, filled, pen, "BAR_BREACH_ADVERSE_FILL")
@@ -551,6 +585,9 @@ def summarize_fill_events(events: Iterable[FillSimulationEvent]) -> dict[str, An
         "filled_notional_usd": filled_usd,
         "weighted_adverse_selection_bps": weighted_adverse,
         "hold_no_flow_count": reasons.get("BAR_BREACH_HOLD_NO_FLOW", 0),
-        "queue_blocked_count": reasons.get("BAR_TOUCH_QUEUE_BLOCKED", 0),
+        "queue_blocked_count": (
+            reasons.get("BAR_TOUCH_QUEUE_BLOCKED", 0)
+            + reasons.get("BAR_BREACH_QUEUE_CONSUMED", 0)
+        ),
         "reasons": dict(sorted(reasons.items())),
     }

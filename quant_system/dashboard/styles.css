@@ -20684,3 +20684,339 @@ html[data-theme="light"] .pq-matrix-loading-pill {
   color: var(--loss);
   font-weight: 700;
 }
+
+/* ==================== Material You Expressive (Android 类原生) 科研底座 / 双域漂移 / A 路线卡片 ==================== */
+.ros-m3-surface {
+  margin-top: 14px;
+  padding: 18px 20px;
+  border-radius: 24px;
+  border: 1px solid var(--border);
+  background: var(--card-bg);
+  box-shadow: var(--shadow-card);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  transition: border-color 0.22s var(--ease-m3-spring), box-shadow 0.22s var(--ease-m3-spring);
+}
+.ros-m3-surface:hover {
+  border-color: var(--border-strong);
+}
+.ros-m3-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+.ros-m3-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.ros-m3-title {
+  font-size: 14.5px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: var(--ink);
+}
+.ros-m3-sub {
+  font-size: 12px;
+  color: var(--muted);
+}
+.ros-m3-acts {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.ros-m3-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 32px;
+  padding: 0 14px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--sub-bg);
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: transform 0.18s var(--ease-m3-spring), background 0.18s ease, border-color 0.18s ease;
+}
+.ros-m3-btn:hover:not(:disabled) {
+  background: var(--btn-hover);
+  border-color: var(--border-strong);
+  transform: translateY(-1px);
+}
+.ros-m3-btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+.ros-m3-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.ros-m3-btn.is-primary {
+  background: var(--brand-bg);
+  border-color: var(--brand-bd);
+  color: var(--brand);
+}
+.ros-m3-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  border: 1px solid var(--border);
+  background: var(--sub-bg);
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+.ros-m3-chip.is-gain { background: var(--gain-bg); border-color: var(--gain-bd); color: var(--gain); }
+.ros-m3-chip.is-loss { background: var(--loss-bg); border-color: var(--loss-bd); color: var(--loss); }
+.ros-m3-chip.is-warn { background: var(--warn-bg); border-color: var(--warn-bd); color: var(--warn); }
+.ros-m3-chip.is-brand { background: var(--brand-bg); border-color: var(--brand-bd); color: var(--brand); }
+.ros-m3-chip.is-mono { font-family: var(--font-code); font-size: 10.5px; }
+
+.ros-m3-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 16px;
+  margin-bottom: 12px;
+  border-radius: 18px;
+  background: var(--sub-bg);
+  border: 1px solid var(--brand-bd);
+  font-size: 12px;
+  color: var(--ink-2);
+}
+.ros-m3-banner.is-gain {
+  background: var(--gain-bg);
+  border-color: var(--gain-bd);
+}
+.ros-m3-banner.is-warn {
+  background: var(--warn-bg);
+  border-color: var(--warn-bd);
+  color: var(--warn);
+}
+.ros-m3-banner b {
+  color: var(--ink);
+  font-size: 12.5px;
+}
+
+.ros-m3-hyp-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ros-m3-hyp-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border-radius: 14px;
+  background: var(--sub-bg);
+  border: 1px solid var(--divider);
+  transition: background 0.16s ease, border-color 0.16s ease, transform 0.18s var(--ease-m3-spring);
+}
+.ros-m3-hyp-row:hover {
+  background: var(--row-hover);
+  border-color: var(--border-strong);
+  transform: translateX(2px);
+}
+.ros-m3-hyp-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+  flex-wrap: wrap;
+}
+.ros-m3-hyp-id {
+  font-family: var(--font-code);
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--ink);
+}
+.ros-m3-hyp-title {
+  font-size: 12.5px;
+  color: var(--ink-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ros-m3-hyp-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  font-family: var(--font-code);
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.ros-m3-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 10px;
+}
+.ros-m3-kpi-grid.is-4 {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.ros-m3-kpi-grid.is-2 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.ros-m3-kpi-tile {
+  padding: 13px 15px;
+  border-radius: 18px;
+  background: var(--sub-bg);
+  border: 1px solid var(--divider);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  transition: border-color 0.18s ease, transform 0.18s var(--ease-m3-spring);
+}
+.ros-m3-kpi-tile:hover {
+  border-color: var(--border-strong);
+  transform: translateY(-1px);
+}
+.ros-m3-tile-lbl {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.ros-m3-tile-val {
+  font-family: var(--font-num);
+  font-variant-numeric: tabular-nums;
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1.15;
+  color: var(--ink);
+  letter-spacing: -0.02em;
+}
+.ros-m3-tile-val.is-gain { color: var(--gain); }
+.ros-m3-tile-val.is-loss { color: var(--loss); }
+.ros-m3-tile-val.is-warn { color: var(--warn); }
+.ros-m3-tile-val.is-brand { color: var(--brand); }
+.ros-m3-tile-sub {
+  font-family: var(--font-code);
+  font-size: 11px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ros-m3-prog {
+  height: 5px;
+  border-radius: 999px;
+  background: var(--track);
+  overflow: hidden;
+  margin-top: 2px;
+}
+.ros-m3-prog > i {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--brand);
+  transition: width 0.35s var(--ease-m3-spring);
+}
+.ros-m3-prog.is-gain > i { background: var(--gain); }
+.ros-m3-prog.is-warn > i { background: var(--warn); }
+
+.ros-m3-split {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 12px;
+}
+.ros-m3-pane {
+  padding: 15px 16px;
+  border-radius: 20px;
+  background: var(--sub-bg);
+  border: 1px solid var(--divider);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+.ros-m3-pane-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ros-m3-pane-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink);
+}
+.ros-m3-event-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.ros-m3-event-item {
+  padding: 9px 12px;
+  border-radius: 14px;
+  background: var(--card-bg);
+  border: 1px solid var(--divider);
+  border-left: 3px solid var(--brand);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.ros-m3-event-item.is-gain { border-left-color: var(--gain); }
+.ros-m3-event-item.is-loss { border-left-color: var(--loss); }
+.ros-m3-event-item.is-warn { border-left-color: var(--warn); }
+.ros-m3-event-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+.ros-m3-event-sym {
+  font-family: var(--font-code);
+  font-weight: 700;
+  color: var(--ink);
+}
+.ros-m3-event-sum {
+  font-size: 11.5px;
+  color: var(--muted);
+  line-height: 1.4;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ros-m3-arb-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 13px;
+  background: var(--card-bg);
+  border: 1px solid var(--divider);
+  font-family: var(--font-code);
+  font-size: 11.5px;
+}
+
+@media (max-width: 1180px) {
+  .ros-m3-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ros-m3-kpi-grid.is-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ros-m3-split { grid-template-columns: 1fr; }
+  .ros-m3-hyp-row { flex-direction: column; align-items: flex-start; }
+}

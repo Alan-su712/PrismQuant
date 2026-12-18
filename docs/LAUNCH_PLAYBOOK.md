@@ -1,11 +1,11 @@
-# Launch Playbook — Historical v0.11.0 Public Launch Archive & Current v0.34.0 Release-Gate Summary
+# Launch Playbook — Historical v0.11.0 Public Launch Archive & Current v0.35.0 Release-Gate Summary
 
 > **Status: Historical / Completed (2026-12-08)** — The `v0.11.0` public launch covered by the playbook below has **completed**. This document is preserved as the historical launch archive and open-source messaging discipline reference.  
 > For current release history and active milestones, see [`CHANGELOG.md`](../CHANGELOG.md), [`ROADMAP.md`](../ROADMAP.md), and [`docs/CLAIMS.md`](CLAIMS.md).
 
-## Current Release-Gate Status Summary (`v0.34.0` · `Lumen OS 1.5`, 2026-12-16)
+## Current Release-Gate Status Summary (`v0.35.0` · `Lumen OS 1.5`, 2026-12-16)
 
-| Release Gate Dimension | Verified `v0.34.0` Baseline | Reference |
+| Release Gate Dimension | Verified `v0.35.0` Baseline | Reference |
 | --- | --- | --- |
 | **Distribution & CLI** | PyPI package `prismquant-os` (`pquant` / `prismquant`), **42** top-level CLI commands (including `scheduler`, `perp`, `predict`, `survival`, `evidence`, `data`, `agent`, `mcp`, `plugin`, `vault`, `go-live`, `soak`, `up`, `service`) | [`docs/QUICK_START.md`](QUICK_START.md) · [`CHANGELOG.md`](../CHANGELOG.md) |
 | **Code & Test Baseline** | **220** governed modules / **743** edges / **1,099** automated tests across **161** test files | [`docs/CLAIMS.md`](CLAIMS.md) |
@@ -19,7 +19,7 @@
 
 This historical playbook served as the operating manual for taking PrismQuant from a private, source-distributed repository to a public project that a stranger could install, inspect, extend, and trust.
 
-- **Historical launch target:** v0.11.0 (completed 2026-12-08; see [`ROADMAP.md`](../ROADMAP.md) & [`CHANGELOG.md`](../CHANGELOG.md) for subsequent releases through `v0.34.0`).
+- **Historical launch target:** v0.11.0 (completed 2026-12-08; see [`ROADMAP.md`](../ROADMAP.md) & [`CHANGELOG.md`](../CHANGELOG.md) for subsequent releases through `v0.35.0`).
 - **Owner:** lead maintainer, with named backups for each channel.
 - **Timezone:** all times are **Asia/Shanghai (UTC+8)**. Convert for your own audience; the US East Coast is 13 hours behind in December (08:00 ET = 21:00 Beijing).
 - **Launch is a project, not a moment.** The checklist below is the gate; the day is choreography; the 30 days after decide whether the launch was worth anything.
@@ -275,7 +275,7 @@ Triage means every new issue gets a type, an area, and a priority within 7 days.
 
 - **No return promises.** Never say or imply "profitable", "alpha", "beats the market", "risk-free", or an expected annualized return. Backtests are historical simulations under assumptions, not forecasts.
 - **No investment advice.** The project is research software. It does not recommend securities, sizes positions for users, or manage money. Nothing in the docs or posts is personalized advice; users are responsible for their own decisions and local regulations.
-- **No live-trading readiness claim.** The historical v0.11.0 launch did not claim unattended production live execution, and `v0.34.0` continues to default strictly to Paper Mode with human-in-the-loop live gates (`KILL_SWITCH`, `PrismVault`, `pquant go-live check`, and `<= 30x` leverage cap; see [`docs/CLAIMS.md`](CLAIMS.md) §4 for exact live venue boundaries).
+- **No live-trading readiness claim.** The historical v0.11.0 launch did not claim unattended production live execution, and `v0.35.0` continues to default strictly to Paper Mode with human-in-the-loop live gates (`KILL_SWITCH`, `PrismVault`, `pquant go-live check`, and `<= 30x` leverage cap; see [`docs/CLAIMS.md`](CLAIMS.md) §4 for exact live venue boundaries).
 - **No "battle-tested by thousands".** State what has actually been tested: the test baseline, the demo, and the validation record.
 - **No unverified comparisons.** If we compare with another tool, link the method and date-stamp it; if we have not run it, say so.
 

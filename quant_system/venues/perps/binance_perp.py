@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
@@ -45,8 +46,10 @@ DEFAULT_BINANCE_EAPI_URL = "https://eapi.binance.com"
 DEFAULT_BINANCE_ALPHA_URL = (
     "https://www.binance.com/bapi/defi/v1/public/wallet-direct/buw/wallet/cex/alpha/all/token/list"
 )
-MAX_HARD_LEVERAGE = 125
+MAX_HARD_LEVERAGE = 30
+HARD_MAX_LEVERAGE = MAX_HARD_LEVERAGE
 _ANNUALIZED_FUNDING_MULT = 3.0 * 365.0 * 100.0
+_FUNDING_INFO_TTL_SEC = 900.0
 
 BINANCE_PROFILE = ExchangeProfile(
     venue_id="binance",
@@ -105,6 +108,8 @@ class BinanceFuturesClient(BaseOmniPerpAdapter):
         cached_off = get_cached_time_offset_ms("binance_futures") if self._auto_sync_time else None
         self._time_offset_ms = cached_off if cached_off is not None else 0
         self._time_synced = cached_off is not None
+        self._funding_interval_cache: dict[str, int] = {}
+        self._funding_interval_cache_ts: float = 0.0
 
     def sync_server_time(self) -> int:
         self._time_offset_ms = sync_binance_server_time(
@@ -215,10 +220,40 @@ class BinanceFuturesClient(BaseOmniPerpAdapter):
             "symbols": symbols_meta,
         }
 
+    def _get_funding_intervals_map(self) -> dict[str, int]:
+        """拉取并轻量缓存 Binance /fapi/v1/fundingInfo 的单标的资金费周期（秒）；失败降级不崩溃且绝不伪造。"""
+        now_m = time.monotonic()
+        if self._funding_interval_cache and (now_m - self._funding_interval_cache_ts) < _FUNDING_INFO_TTL_SEC:
+            return dict(self._funding_interval_cache)
+        try:
+            rows = self._public_request("/fapi/v1/fundingInfo")
+            if isinstance(rows, list):
+                parsed: dict[str, int] = {}
+                for row in rows:
+                    if not isinstance(row, dict):
+                        continue
+                    sym = str(row.get("symbol") or "").strip().upper()
+                    raw_h = row.get("fundingIntervalHours")
+                    if not sym or raw_h is None or raw_h == "":
+                        continue
+                    iv_h = _safe_float(raw_h, 0.0)
+                    if math.isfinite(iv_h) and iv_h > 0.0:
+                        iv_sec = int(round(iv_h * 3600.0))
+                        if iv_sec > 0:
+                            parsed[sym] = iv_sec
+                if parsed:
+                    self._funding_interval_cache = parsed
+                    self._funding_interval_cache_ts = now_m
+                    return dict(parsed)
+        except Exception:  # noqa: BLE001
+            pass
+        return dict(self._funding_interval_cache)
+
     def premium_index(self, symbol: str | None = None) -> dict[str, dict[str, Any]]:
         params = {"symbol": _norm_fapi_symbol(symbol)} if symbol else None
         payload = self._public_request("/fapi/v1/premiumIndex", params)
         rows = [payload] if isinstance(payload, dict) else (payload if isinstance(payload, list) else [])
+        iv_map = self._get_funding_intervals_map()
         out: dict[str, dict[str, Any]] = {}
         for row in rows:
             if not isinstance(row, dict):
@@ -230,6 +265,8 @@ class BinanceFuturesClient(BaseOmniPerpAdapter):
             index = _safe_float(row.get("indexPrice"), mark)
             fr = _safe_float(row.get("lastFundingRate"), 0.0)
             basis_bps = ((mark - index) / index * 10000.0) if index > 1e-12 else 0.0
+            iv_sec = iv_map.get(sym)
+            ann_mult = (86400.0 / float(iv_sec) * 365.0 * 100.0) if (iv_sec and iv_sec > 0) else _ANNUALIZED_FUNDING_MULT
             out[sym] = {
                 "symbol": sym,
                 "mark_price": mark,
@@ -237,8 +274,9 @@ class BinanceFuturesClient(BaseOmniPerpAdapter):
                 "basis_bps": round(basis_bps, 2),
                 "last_funding_rate": fr,
                 "last_funding_pct": round(fr * 100.0, 4),
-                "annualized_funding_pct": round(fr * _ANNUALIZED_FUNDING_MULT, 2),
+                "annualized_funding_pct": round(fr * ann_mult, 2),
                 "next_funding_ms": int(_safe_float(row.get("nextFundingTime"), 0.0)),
+                "funding_interval_sec": iv_sec,
             }
         return out
 
@@ -902,8 +940,8 @@ class BinanceFuturesClient(BaseOmniPerpAdapter):
         return rec
 
     def flatten_position(self, symbol: str) -> dict[str, Any]:
+        """先查仓并提交 reduceOnly 市价平仓单，全部平仓成功后才撤销残留保护单（严防平仓失败致止损被撤光裸奔）。"""
         sym = _norm_fapi_symbol(symbol)
-        self._signed_request("DELETE", "/fapi/v1/allOpenOrders", {"symbol": sym})
         risks = self._signed_request("GET", "/fapi/v2/positionRisk", {"symbol": sym})
         step_sz = float((self._meta_cache.get(sym) or {}).get("step_size") or 0.0)
         closed = []
@@ -923,6 +961,7 @@ class BinanceFuturesClient(BaseOmniPerpAdapter):
                 {"symbol": sym, "side": close_side, "type": "MARKET", "quantity": qty_str, "reduceOnly": "true", "newClientOrderId": generate_client_order_id("PQFL")},
             )
             closed.append(res)
+        self._signed_request("DELETE", "/fapi/v1/allOpenOrders", {"symbol": sym})
         return {"symbol": sym, "closed_orders": closed}
 
 

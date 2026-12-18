@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import math
@@ -19,7 +20,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Sequence
+from typing import Any, Callable, Iterator, Sequence
 
 import duckdb
 import numpy as np
@@ -49,11 +50,12 @@ CREATE TABLE IF NOT EXISTS agg_trades (
 """
 
 
-def _connect_agg(db_path: Path = DEFAULT_WAREHOUSE_PATH) -> duckdb.DuckDBPyConnection:
-    db_path.parent.mkdir(parents=True, exist_ok=True)
-    con = duckdb.connect(str(db_path))
-    con.execute(_CREATE_AGG_SQL)
-    return con
+@contextlib.contextmanager
+def _connect_agg(db_path: Path = DEFAULT_WAREHOUSE_PATH) -> Iterator[duckdb.DuckDBPyConnection]:
+    """重定向至带跨进程文件锁的 warehouse_connection，杜绝 Windows DuckDB 并发文件锁崩溃。"""
+    with warehouse_connection(db_path) as con:
+        con.execute(_CREATE_AGG_SQL)
+        yield con
 
 
 def _http_get_json(url: str, timeout: float = 8.0) -> Any:
@@ -96,7 +98,7 @@ def fetch_tradfi_intraday_bvc_ticks(
     max_mins = max(80, min(len(bars_1m), int(limit // 2)))
     classified = _bvc_classify_subbars(bars_1m[-max_mins:])
     ticks: list[dict[str, Any]] = []
-    for idx, b in enumerate(classified):
+    for b in classified:
         ts_ms = int(b["t"]) * 1000
         h, l, c = float(b["h"]), float(b["l"]), float(b["c"])
         buy_v = float(b.get("tbv") or 0.0)
@@ -271,7 +273,7 @@ def fetch_real_agg_trades(
         if not isinstance(first_rows, list) or not first_rows:
             continue
 
-        def _ingest(rows: list[Any]) -> int | None:
+        def _ingest(rows: list[Any], target_map: dict[int, dict[str, Any]]) -> int | None:
             min_id: int | None = None
             for r in rows:
                 if not isinstance(r, dict):
@@ -288,7 +290,7 @@ def fetch_real_agg_trades(
                     continue
                 if min_id is None or aid < min_id:
                     min_id = aid
-                by_id[aid] = {
+                target_map[aid] = {
                     "agg_id": aid,
                     "ts_ms": ts_ms,
                     "price": px,
@@ -298,7 +300,7 @@ def fetch_real_agg_trades(
                 }
             return min_id
 
-        cur_min_id = _ingest(first_rows)
+        cur_min_id = _ingest(first_rows, by_id)
         pages = int(math.ceil(target / 1000.0)) - 1
         for _ in range(max(0, min(pages, 7))):
             if cur_min_id is None or cur_min_id <= 1000 or len(by_id) >= target:
@@ -313,7 +315,7 @@ def fetch_real_agg_trades(
                 break
             if not isinstance(rows, list) or not rows:
                 break
-            next_min = _ingest(rows)
+            next_min = _ingest(rows, by_id)
             if next_min is None or next_min >= cur_min_id:
                 break
             cur_min_id = next_min
@@ -349,8 +351,7 @@ def upsert_agg_trades_to_warehouse(
         )
         for t in trades
     ]
-    with warehouse_connection(db_path) as con:
-        con.execute(_CREATE_AGG_SQL)
+    with _connect_agg(db_path) as con:
         con.execute("BEGIN TRANSACTION")
         try:
             try:
@@ -391,8 +392,7 @@ def load_agg_trades_from_warehouse(
 ) -> list[dict[str, Any]]:
     if not db_path.is_file():
         return []
-    with warehouse_connection(db_path) as con:
-        con.execute(_CREATE_AGG_SQL)
+    with _connect_agg(db_path) as con:
         rows = con.execute(
             """
             SELECT agg_id, ts_ms, price, qty, quote_qty, is_buyer_maker, source

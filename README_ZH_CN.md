@@ -61,17 +61,17 @@ python examples/quickstart_demo.py
 
 ---
 
-## 界面预览（Lumen OS · v0.34.0）
+## 界面预览（Lumen OS · v0.35.0）
 
-**PrismQuant v0.34.0** 零配置脱敏演示界面预览（合成模拟盘展示数据，**仅用于界面交互展示，不代表实盘或回测收益**；真实策略检验结果见下方 `0/35` 证伪账本）：
+**PrismQuant v0.35.0** 零配置脱敏演示界面预览（合成模拟盘展示数据，**仅用于界面交互展示，不代表实盘或回测收益**；真实策略检验结果见下方 `0/35` 证伪账本）：
 
 | 3D 光学三棱镜零信任登录门户（Android 16 Material You · EN） | 深色 Material You · 美股总览、三大指数与 12 板块热力条（EN） |
 | :---: | :---: |
-| <img src="docs/assets/preview_v020_login_3d_prism.png" alt="PrismQuant v0.34.0 3D 光学三棱镜零信任登录门户" width="100%" /> | <img src="docs/assets/preview_v020_overview_dark_en.png" alt="PrismQuant v0.34.0 深色 Material You 美股总览与 12 板块热力条" width="100%" /> |
+| <img src="docs/assets/preview_v020_login_3d_prism.png" alt="PrismQuant v0.35.0 3D 光学三棱镜零信任登录门户" width="100%" /> | <img src="docs/assets/preview_v020_overview_dark_en.png" alt="PrismQuant v0.35.0 深色 Material You 美股总览与 12 板块热力条" width="100%" /> |
 | **独立一级风控中心 · 3×2 全对称 6 层防御矩阵（Risk Center · EN）** | **研究台 · 12-KPI 诊断矩阵与自定义日期快速回测（Stage A vs Stage B · EN）** |
-| <img src="docs/assets/preview_v020_risk_center.png" alt="PrismQuant v0.34.0 独立一级风控中心" width="100%" /> | <img src="docs/assets/preview_v020_fast_backtest.png" alt="PrismQuant v0.34.0 两阶段快速回测与 12-KPI 矩阵" width="100%" /> |
+| <img src="docs/assets/preview_v020_risk_center.png" alt="PrismQuant v0.35.0 独立一级风控中心" width="100%" /> | <img src="docs/assets/preview_v020_fast_backtest.png" alt="PrismQuant v0.35.0 两阶段快速回测与 12-KPI 矩阵" width="100%" /> |
 | **设置中心 · 自定义 / 第三方 `.py` 策略插件（AST 沙箱 · EN）** | **5 步交互式新手引导向导 · 0 API 沙盒与 CTA 起步（EN）** |
-| <img src="docs/assets/preview_v020_custom_strategy_settings.png" alt="PrismQuant v0.34.0 自定义 Python 策略插件与 AST 沙箱" width="100%" /> | <img src="docs/assets/preview_v020_onboarding_wizard.png" alt="PrismQuant v0.34.0 5 步交互式新手引导向导" width="100%" /> |
+| <img src="docs/assets/preview_v020_custom_strategy_settings.png" alt="PrismQuant v0.35.0 自定义 Python 策略插件与 AST 沙箱" width="100%" /> | <img src="docs/assets/preview_v020_onboarding_wizard.png" alt="PrismQuant v0.35.0 5 步交互式新手引导向导" width="100%" /> |
 
 ---
 
@@ -193,8 +193,8 @@ flowchart TB
 
 ### 2. 多市场双核引擎与独立下单终端
 - **Web 多标签页渠道隔离（`http://127.0.0.1:8770/`）**：Web 看板与 CLI 原生支持 **8 语种实时切换**（简体中文 / 繁體中文 / English / 日本語 / 한국어 / Deutsch / Français / Español）；内置清透珠光白 & 深邃极光双主题与双层动态流光背景、真毛玻璃通知中心、光学旗舰「关于系统」面板；可同时打开 `?venue=schwab` 盯美股与 `?venue=binance` 跑加密，状态彻底隔离。
-- **美股传统金融（TradFi · 平台优先与 LiveBroker 安全加固）**：平台优先接入 4 大美股券商官方数据（Schwab / IBKR / Alpaca / Tradier，Yahoo 仅兜底），支持 **5×23 全时段交易与微结构风控护栏**（盘前/常规/盘后/夜盘、20:00–21:00 ET 清算窗硬阻断、非 RTH 强制限价、开收盘竞价缓冲、独立点差熔断与 `0.75×/0.50×` 薄流动性仓位折减，保护性止损平仓不打折）；v0.34.0 加固美股 **`LiveBroker`**（fsync 预写意图日志、并发代次保护、确认成交结算、保护性 `SELL` 豁免、独立 `<= 1s` 急停监视器，TradFi 杠杆 `<= 10×`/盘外 `<= 3×`）；内置 **5 套核心策略**（`pure_math_cta`、`broad_quant_50`、`intraday_pulse`、`alpha_stock_swing` 等）+ 自定义 `.py` 6 关 AST 沙箱插件（9 个学术基线折叠）。
-- **7×24 加密衍生品（Crypto Omni · Alpha-X Phase 0–2 与实盘安全加固）**：平台优先接入主流交易所官方行情与资金费率/OI（Binance / Bybit V5 / OKX V5，**Binance HTTP 451 自动降级 OKX**，`binance.vision` 镜像仅兜底）；内置 **TradingView Lightweight Charts 专业 K 线引擎**、CTA 冻结版本（`alpha_x_cta_v3_frozen_202612` · 硬顶 `<= 3×`）、逐币真实资金费率周期（1h/2h/4h/8h）、**模拟盘 vs 回测漂移审计（`pquant perp drift`，超阈值自动触发 EDFS P0）**、**含退市合约 PIT 归档与乘数校正（`pquant perp pit`）**、**零下单现期套息影子账本（`pquant perp carry`）**；v0.34.0 实盘执行全面加固（7 大加密永续渠道真实 `KILL_SWITCH` 撤销开仓挂单并保留 `reduceOnly` 止损、确定性 `client_order_id` 预写与超时对账、硬性 `<= 30×` 全局杠杆封顶且 `40×`/`125×` 即使在沙盒也永久封禁、`>= 5×` 强制 8 语种风险弹窗）；同步配齐加密复盘与日志及 `PrismChronos` 64B 定长 HLC WAL 内核。
+- **美股传统金融（TradFi · 平台优先与 LiveBroker 安全加固）**：平台优先接入 4 大美股券商官方数据（Schwab / IBKR / Alpaca / Tradier，Yahoo 仅兜底），支持 **5×23 全时段交易与微结构风控护栏**（盘前/常规/盘后/夜盘、20:00–21:00 ET 清算窗硬阻断、非 RTH 强制限价、开收盘竞价缓冲、独立点差熔断与 `0.75×/0.50×` 薄流动性仓位折减，保护性止损平仓不打折）；v0.35.0 加固美股 **`LiveBroker`**（fsync 预写意图日志、并发代次保护、确认成交结算、保护性 `SELL` 豁免、独立 `<= 1s` 急停监视器，TradFi 杠杆 `<= 10×`/盘外 `<= 3×`）；内置 **5 套核心策略**（`pure_math_cta`、`broad_quant_50`、`intraday_pulse`、`alpha_stock_swing` 等）+ 自定义 `.py` 6 关 AST 沙箱插件（9 个学术基线折叠）。
+- **7×24 加密衍生品（Crypto Omni · Alpha-X Phase 0–2 与实盘安全加固）**：平台优先接入主流交易所官方行情与资金费率/OI（Binance / Bybit V5 / OKX V5，**Binance HTTP 451 自动降级 OKX**，`binance.vision` 镜像仅兜底）；内置 **TradingView Lightweight Charts 专业 K 线引擎**、CTA 冻结版本（`alpha_x_cta_v3_frozen_202612` · 硬顶 `<= 3×`）、逐币真实资金费率周期（1h/2h/4h/8h）、**模拟盘 vs 回测漂移审计（`pquant perp drift`，超阈值自动触发 EDFS P0）**、**含退市合约 PIT 归档与乘数校正（`pquant perp pit`）**、**零下单现期套息影子账本（`pquant perp carry`）**；v0.35.0 实盘执行全面加固（7 大加密永续渠道真实 `KILL_SWITCH` 撤销开仓挂单并保留 `reduceOnly` 止损、确定性 `client_order_id` 预写与超时对账、硬性 `<= 30×` 全局杠杆封顶且 `40×`/`125×` 即使在沙盒也永久封禁、`>= 5×` 强制 8 语种风险弹窗）；同步配齐加密复盘与日志及 `PrismChronos` 64B 定长 HLC WAL 内核。
 - **独立下单终端（Trading Terminal）**：TradingView 风格交互式多周期 K 线（SMA/EMA/BOLL/VWAP/MACD/RSI）、全市场即时搜索、加密直连公开 WS 盘口（L2 depth10 + aggTrade）、美股明示 `feed_source` 的 L1 代理报价；实盘下单由 `KILL_SWITCH` + `PrismVault` + 单笔限额 + 手输标的二次确认四重门禁把守。
 - **预测市场三支柱（Prediction Markets）**：剥离盲目赌方向，聚焦 **支柱 1 组合/逻辑约束套利（`pquant predict arb`）**、**支柱 2 Deribit 期权曲面隐含概率对齐与超级复制评估（`pquant predict deribit`）**、**支柱 3 CLOB 实盘 5 重门禁与配对 Brier 统计效力检验（`pquant predict gates`）**，按 Material You 分区重构界面。
 
@@ -442,14 +442,14 @@ PrismQuant 能帮你省掉数月重复造轮子与踩工程深坑的弯路，但
 ## 诚实成熟度披露
 
 - **可用于研究与模拟盘**：PIT 防前视加载器与进程级气隙守卫、H1–H35 证伪账本、**Lumen OS 1.5** 6 步量化研究流水线（含 **EDFS** + 双循环自主 LLM 研究、Gârleanu & Pedersen 2013 + Man AHL 2015 顶刊量化内核、2×6 12-KPI 诊断条、自定义日期极速 Stage A vs Stage B 回测、因子四维深度诊断矩阵与影跑实盘候选队列）+ DuckDB L2/L3 富数据仓（平台优先接入美股 4 券商与加密主流交易所，Yahoo/vision 仅兜底，Binance HTTP 451 自动降级 OKX）、美股/加密双市场 **Pure-Math CTA × Alpha-X v3** 模拟盘 + **5 套核心策略** + **自定义 / 第三方 `.py` 策略插件体系（强制 6 关 AST 安全沙箱 + 防未来函数扫描；9 个学术基线折叠）**、**9 个零构建 JS 模块（1,728,820 B）**、**8 语种（1,124 个 DOM i18n 键）** Web 与 **42 个 CLI 子命令**、**双 UI 设计风格（Android 16 Material You / 经典流光玻璃）**、60fps 3D 光学三棱镜零信任登录门户（防删文件篡改锁、启用认证时保护 `/evidence`、Authenticator 在线重置 / 恢复出厂设置）、5 步新手引导与《量化科普手册》、**3×2 全对称 6 层风控中心**、独立下单终端（美股 23H 夜盘实时合并 + 实盘 1 键快速下单）、PrismVault 零信任金库、M2 协作式审计钩子插件子进程沙箱（`plugin_sandbox.py`）与 EDFS OS 级评估器沙箱（`edfs/sandbox.py`：Windows AppContainer/Job Object & POSIX，零 `pickle`、严格 JSON IPC）、原生 MCP Server + **13 端本地 AI 客户端**（`antigravity`/`claude-code`/`cursor`/`codex`/`opencode`/`openclaw`/`hermes`/`pi`/`deepseek-harness`/`zcode`/`workbuddy`/`qoder`/`kimi-code`）、SQLite WAL 审计事件索引、**220 个受控 Python 模块（25 子包、725 条模块级边、0 违规）** 与 **1,099 项自动化测试（161 个测试文件）**。
-- **实盘路由（实验阶段，默认关闭）**：所有实盘委托路径默认锁定为模拟盘，背后由 v0.34.0 实盘安全加固兜底（7 大加密永续渠道真实 `KILL_SWITCH` 撤销开仓挂单并保留 `reduceOnly` 止损、确定性 `client_order_id` 预写与超时对账、全局 `<= 30×` 硬杠杆封顶且 `40×`/`125×` 沙盒亦永久封禁、TradFi `<= 10×`/盘外 `<= 3×`、美股 `LiveBroker` fsync 预写意图、并发代次保护、确认成交结算、保护性 `SELL` 豁免及独立 `<= 1s` 急停监视器）。投入真金白银前请至少连续运行 **30–90 天**模拟盘前向浸泡（`pquant soak status`），核验真实滑点与回撤，并通过 `pquant go-live check` 全项门禁。
-- **v0.34.0 已知边界与渠道实盘验证分级（诚实披露）**：(1) **Tier 1（作者真账号实测验证）**：**Charles Schwab（嘉信理财）**、**Binance（币安）**、**Bybit** 已由作者真实账号实机跑通验证；**Tier 2（实验级 · 仅过模拟盘与 Mock 对抗单测）**：**OKX**、**IBKR（盈透）** 与 **Polymarket CLOB 实盘** 已按官方协议实现并过单测，但**尚未经作者真人实盘资金验货**，请务必先在模拟盘或极小额自测并欢迎提交实盘反馈；**Tier 3（代码默认硬锁模拟/只读）**：Bitget 因不支持远端校验提现权限默认硬禁实盘解锁；Gate.io / KuCoin 未实现交易所端止损默认禁实盘新开仓；Hyperliquid 为纯只读；Alpaca / Tradier 默认指向 Paper/Sandbox 客户端级接入。(2) Binance 私有用户数据流（只读对账，绝不发单）与定期交易所-本地仓位对账已实现且默认关闭（可在配置中开启）。(3) `deploy/cloud-executor/` 仅提供部署脚手架与签名控制面模板，未随包发布云端执行守护进程。(4) 无本地 DuckDB 真实数据时 Lumen OS 降级为合成演示数据，该模式下严禁晋级冠军配方或发出实盘提案。(5) 工作区 `.prismquant/plugins/` 下用户插件默认不自动执行，需显式设置 `PRISMQUANT_TRUST_USER_PLUGINS=1`；`runtime/user_strategies/` 下自定义 `.py` 策略须通过 6 关 AST 安全与防未来函数安检且默认 `paper_only`。
+- **实盘路由（实验阶段，默认关闭）**：所有实盘委托路径默认锁定为模拟盘，背后由 v0.35.0 实盘安全加固兜底（7 大加密永续渠道真实 `KILL_SWITCH` 撤销开仓挂单并保留 `reduceOnly` 止损、确定性 `client_order_id` 预写与超时对账、全局 `<= 30×` 硬杠杆封顶且 `40×`/`125×` 沙盒亦永久封禁、TradFi `<= 10×`/盘外 `<= 3×`、美股 `LiveBroker` fsync 预写意图、并发代次保护、确认成交结算、保护性 `SELL` 豁免及独立 `<= 1s` 急停监视器）。投入真金白银前请至少连续运行 **30–90 天**模拟盘前向浸泡（`pquant soak status`），核验真实滑点与回撤，并通过 `pquant go-live check` 全项门禁。
+- **v0.35.0 已知边界与渠道实盘验证分级（诚实披露）**：(1) **Tier 1（作者真账号实测验证）**：**Charles Schwab（嘉信理财）**、**Binance（币安）**、**Bybit** 已由作者真实账号实机跑通验证；**Tier 2（实验级 · 仅过模拟盘与 Mock 对抗单测）**：**OKX**、**IBKR（盈透）** 与 **Polymarket CLOB 实盘** 已按官方协议实现并过单测，但**尚未经作者真人实盘资金验货**，请务必先在模拟盘或极小额自测并欢迎提交实盘反馈；**Tier 3（代码默认硬锁模拟/只读）**：Bitget 因不支持远端校验提现权限默认硬禁实盘解锁；Gate.io / KuCoin 未实现交易所端止损默认禁实盘新开仓；Hyperliquid 为纯只读；Alpaca / Tradier 默认指向 Paper/Sandbox 客户端级接入。(2) Binance 私有用户数据流（只读对账，绝不发单）与定期交易所-本地仓位对账已实现且默认关闭（可在配置中开启）。(3) `deploy/cloud-executor/` 仅提供部署脚手架与签名控制面模板，未随包发布云端执行守护进程。(4) 无本地 DuckDB 真实数据时 Lumen OS 降级为合成演示数据，该模式下严禁晋级冠军配方或发出实盘提案。(5) 工作区 `.prismquant/plugins/` 下用户插件默认不自动执行，需显式设置 `PRISMQUANT_TRUST_USER_PLUGINS=1`；`runtime/user_strategies/` 下自定义 `.py` 策略须通过 6 关 AST 安全与防未来函数安检且默认 `paper_only`。
 
 ---
 
 ## 文档索引
 
-### 核心阅读文件（v0.34.0 · 中英双语）
+### 核心阅读文件（v0.35.0 · 中英双语）
 
 | # | 文档主题 | 中文版 | English | 内容摘要 |
 | :-: | :--- | :--- | :--- | :--- |

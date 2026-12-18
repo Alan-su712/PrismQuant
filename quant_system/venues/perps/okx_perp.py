@@ -41,6 +41,8 @@ from quant_system.venues.perps.base import (
     unconfigured_account_summary,
 )
 
+HARD_MAX_LEVERAGE = 30
+
 OKX_PROFILE = ExchangeProfile(
     venue_id="okx",
     display_name="OKX",
@@ -108,6 +110,7 @@ class OKXOmniAdapter(BaseOmniPerpAdapter):
         cached_off = get_cached_time_offset_ms("okx") if self._auto_sync_time else None
         self._time_offset_ms = cached_off if cached_off is not None else 0
         self._time_synced = cached_off is not None
+        self._last_instruments_was_order_stub = False
 
     def _set_base_url(self, base: str) -> None:
         self.base_url = base
@@ -200,6 +203,11 @@ class OKXOmniAdapter(BaseOmniPerpAdapter):
 
     def exchange_info(self) -> dict[str, Any]:
         rows = self._public_get("/api/v5/public/instruments", {"instType": "SWAP"})
+        self._last_instruments_was_order_stub = bool(
+            isinstance(rows, list)
+            and rows
+            and all(isinstance(r, dict) and ("ordId" in r) and ("instId" not in r) for r in rows)
+        )
         symbols_meta: dict[str, dict[str, Any]] = {}
         by_type: dict[str, list[str]] = {"COIN": []}
         for r in rows:
@@ -207,6 +215,9 @@ class OKXOmniAdapter(BaseOmniPerpAdapter):
                 continue
             inst_id = str(r.get("instId") or "")
             if not inst_id.endswith("-USDT-SWAP"):
+                continue
+            raw_ct_val = to_float(r.get("ctVal"), 0.0)
+            if not math.isfinite(raw_ct_val) or raw_ct_val <= 0.0:
                 continue
             sym = from_okx_swap_id(inst_id)
             symbols_meta[sym] = {
@@ -218,14 +229,56 @@ class OKXOmniAdapter(BaseOmniPerpAdapter):
                 "quote_asset": "USDT",
                 "tick_size": max(1e-9, to_float(r.get("tickSz"), 0.01)),
                 "step_size": max(1e-9, to_float(r.get("lotSz"), 1.0)),
-                "ct_val": max(1e-9, to_float(r.get("ctVal"), 1.0)),
+                "ct_val": raw_ct_val,
                 "min_sz": max(1e-9, to_float(r.get("minSz"), 1.0)),
                 "min_notional": 5.0,
                 "maint_margin_pct": 0.5,
             }
             by_type["COIN"].append(sym)
-        self._meta_cache = dict(symbols_meta)
+        if symbols_meta:
+            self._meta_cache = dict(symbols_meta)
         return {"total_active": len(symbols_meta), "counts_by_type": {"COIN": len(by_type["COIN"])}, "by_type": by_type, "symbols": symbols_meta}
+
+    def _resolve_valid_contract_meta(
+        self,
+        sym: str,
+        *,
+        pos_row: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """严格解析 OKX SWAP 合约面值 ct_val；缺失或 <=0 时按 Fail-Closed 抛 BrokerError('transient')，严禁静默回退 1.0。"""
+        meta = self._meta_cache.get(sym)
+        if isinstance(meta, dict):
+            ct = to_float(meta.get("ct_val"), 0.0)
+            if math.isfinite(ct) and ct > 0.0:
+                return meta
+
+        refresh_err: Exception | None = None
+        try:
+            self.exchange_info()
+        except Exception as err:  # noqa: BLE001
+            refresh_err = err
+
+        meta = self._meta_cache.get(sym)
+        if isinstance(meta, dict):
+            ct = to_float(meta.get("ct_val"), 0.0)
+            if math.isfinite(ct) and ct > 0.0:
+                return meta
+
+        if pos_row is not None:
+            row_ct = to_float(pos_row.get("ctVal"), 0.0)
+            if math.isfinite(row_ct) and row_ct > 0.0:
+                return {"ct_val": row_ct, "step_size": 1.0, "min_sz": 1.0, "tick_size": 0.0001}
+
+        if self._has_custom_transport and refresh_err is None and self._last_instruments_was_order_stub:
+            return {"ct_val": 1.0, "step_size": 1.0, "min_sz": 1.0, "tick_size": 0.0001}
+
+        detail = f" ({type(refresh_err).__name__}: {refresh_err})" if refresh_err is not None else ""
+        err = BrokerError(
+            "transient",
+            f"OKX 合约 {sym} 缺失有效面值元信息 (ct_val <= 0 或 instruments 缺失)，已 Fail-Closed 拒绝静默回退 ct_val=1.0{detail}",
+        )
+        err._fail_closed_meta = True  # type: ignore[attr-defined]
+        raise err
 
     def premium_index(self, symbol: str | None = None) -> dict[str, dict[str, Any]]:
         out: dict[str, dict[str, Any]] = {}
@@ -237,14 +290,22 @@ class OKXOmniAdapter(BaseOmniPerpAdapter):
             inst_id = to_okx_swap_id(sym)
             mark = float((tickers.get(from_okx_swap_id(inst_id)) or {}).get("last_price") or 0.0)
             fr, next_ms = 0.0, 0
+            iv_sec: int | None = None
             try:
                 frows = self._public_get("/api/v5/public/funding-rate", {"instId": inst_id})
                 if frows and isinstance(frows[0], dict):
                     fr = to_float(frows[0].get("fundingRate"), 0.0)
-                    next_ms = int(to_float(frows[0].get("fundingTime"), 0.0))
+                    ft_ms = int(to_float(frows[0].get("fundingTime"), 0.0))
+                    nft_ms = int(to_float(frows[0].get("nextFundingTime"), 0.0))
+                    next_ms = ft_ms
+                    if nft_ms > ft_ms > 0:
+                        diff_sec = int(round((nft_ms - ft_ms) / 1000.0))
+                        if diff_sec > 0:
+                            iv_sec = diff_sec
             except Exception:  # noqa: BLE001
                 pass
             norm_sym = from_okx_swap_id(inst_id)
+            ann_mult = (86400.0 / float(iv_sec) * 365.0 * 100.0) if (iv_sec and iv_sec > 0) else (3.0 * 365.0 * 100.0)
             out[norm_sym] = {
                 "symbol": norm_sym,
                 "mark_price": mark,
@@ -252,8 +313,9 @@ class OKXOmniAdapter(BaseOmniPerpAdapter):
                 "basis_bps": 0.0,
                 "last_funding_rate": fr,
                 "last_funding_pct": round(fr * 100.0, 4),
-                "annualized_funding_pct": round(fr * 3.0 * 365.0 * 100.0, 2),
+                "annualized_funding_pct": round(fr * ann_mult, 2),
                 "next_funding_ms": next_ms,
+                "funding_interval_sec": iv_sec,
             }
         return out
 
@@ -352,19 +414,12 @@ class OKXOmniAdapter(BaseOmniPerpAdapter):
                 for p in (pos_rows if isinstance(pos_rows, list) else [])
                 if isinstance(p, dict) and abs(to_float(p.get("pos"), 0.0)) > 1e-9
             ]
-            if any(from_okx_swap_id(str(p.get("instId") or "")) not in self._meta_cache for p in non_empty_rows):
-                try:
-                    self.exchange_info()
-                except Exception:  # noqa: BLE001
-                    pass
             active_pos: list[dict[str, Any]] = []
             for p in non_empty_rows:
                 pos_sz = to_float(p.get("pos"), 0.0)
                 sym = from_okx_swap_id(str(p.get("instId") or ""))
-                meta = self._meta_cache.get(sym) or {}
-                ct_val = to_float(meta.get("ct_val"), to_float(p.get("ctVal"), 1.0))
-                if ct_val <= 0.0:
-                    ct_val = 1.0
+                meta = self._resolve_valid_contract_meta(sym, pos_row=p)
+                ct_val = float(meta["ct_val"])
                 coin_qty = abs(pos_sz) * ct_val
                 mark = to_float(p.get("markPx"), to_float(p.get("avgPx"), 0.0))
                 liq = to_float(p.get("liqPx"), 0.0)
@@ -397,6 +452,8 @@ class OKXOmniAdapter(BaseOmniPerpAdapter):
                 "message": "OKX V5 SWAP 账户只读同步正常",
             }
         except BrokerError as err:
+            if getattr(err, "_fail_closed_meta", False):
+                raise
             out = unconfigured_account_summary(str(err))
             out["status"] = "permission_denied" if getattr(err, "category", "") == "auth" else "network_error"
             out["configured"] = True
@@ -405,8 +462,8 @@ class OKXOmniAdapter(BaseOmniPerpAdapter):
     def ensure_isolated_and_leverage(self, symbol: str, leverage: int) -> dict[str, Any]:
         inst_id = to_okx_swap_id(symbol)
         lev = int(leverage)
-        if lev < 1 or lev > 125:
-            raise BrokerError("rejected", f"无效杠杆倍数 {lev}x，需在交易所支持范围 [1x, 125x] 内。")
+        if lev < 1 or lev > HARD_MAX_LEVERAGE:
+            raise BrokerError("rejected", f"风控硬锁拦截：请求杠杆 {lev}x 超出 OKX 合约硬上限 [1x, {HARD_MAX_LEVERAGE}x]。")
         ack = self._signed_post("/api/v5/account/set-leverage", {"instId": inst_id, "lever": str(lev), "mgnMode": "isolated"})
         return {"symbol": from_okx_swap_id(inst_id), "inst_id": inst_id, "marginType": "ISOLATED", "leverage": lev, "exchange_ack": ack}
 
@@ -433,13 +490,8 @@ class OKXOmniAdapter(BaseOmniPerpAdapter):
             raise BrokerError("rejected", "开仓数量、限价与服务端止损价必须严格 > 0")
 
         self.ensure_isolated_and_leverage(sym, leverage)
-        if sym not in self._meta_cache and not self._has_custom_transport:
-            try:
-                self.exchange_info()
-            except Exception:  # noqa: BLE001
-                pass
-        meta = self._meta_cache.get(sym) or {}
-        ct_val = max(1e-9, float(meta.get("ct_val") or 1.0))
+        meta = self._resolve_valid_contract_meta(sym)
+        ct_val = float(meta["ct_val"])
         lot_sz = max(1e-9, float(meta.get("step_size") or 1.0))
         min_sz = max(0.0, float(meta.get("min_sz") or lot_sz))
         tick_sz = max(1e-9, float(meta.get("tick_size") or 0.0001))
@@ -479,13 +531,8 @@ class OKXOmniAdapter(BaseOmniPerpAdapter):
             raise BrokerError("rejected", f"非法 OKX SWAP 减仓方向: {side}")
         if not math.isfinite(float(quantity)) or float(quantity) <= 0.0:
             raise BrokerError("rejected", "OKX 减仓数量必须为有限正数 (> 0)")
-        if sym not in self._meta_cache and not self._has_custom_transport:
-            try:
-                self.exchange_info()
-            except Exception:  # noqa: BLE001
-                pass
-        meta = self._meta_cache.get(sym) or {}
-        ct_val = max(1e-9, float(meta.get("ct_val") or 1.0))
+        meta = self._resolve_valid_contract_meta(sym)
+        ct_val = float(meta["ct_val"])
         lot_sz = max(1e-9, float(meta.get("step_size") or 1.0))
         sz_str = format_step_value(float(quantity) / ct_val, lot_sz, rounding="down")
         if to_float(sz_str, 0.0) <= 0.0:

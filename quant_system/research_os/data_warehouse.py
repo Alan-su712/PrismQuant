@@ -31,28 +31,127 @@ from quant_system.paths import RUNTIME
 
 DEFAULT_WAREHOUSE_PATH = RUNTIME / "research_os" / "market_warehouse.duckdb"
 _DUCKDB_LOCK = threading.RLock()
+_SCHEMA_VERSION = 2
+_SCHEMA_INIT_LOCK = threading.Lock()
+_INITIALIZED_SCHEMAS: set[tuple[str, int]] = set()
+
+
+def _invalidate_research_caches(db_path: Path) -> None:
+    """数据仓写操作提交后立即失效对应仓库的 L1/L2 研究计算缓存。"""
+    try:
+        from quant_system.research_os.service import clear_research_result_caches
+
+        clear_research_result_caches(Path(db_path))
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _migrate_sec_structured_events_pk_if_needed(con: duckdb.DuckDBPyConnection) -> None:
+    """兼容已有旧版 DuckDB 库：若 sec_structured_events 主键未包含 event_type，安全迁移扩展主键。"""
+    try:
+        rows = con.execute(
+            "SELECT constraint_text FROM duckdb_constraints() "
+            "WHERE table_name = 'sec_structured_events' AND constraint_type = 'PRIMARY KEY'"
+        ).fetchall()
+    except Exception:  # noqa: BLE001
+        return
+    if not rows:
+        return
+    pk_text = " ".join(str(r[0] or "") for r in rows).lower()
+    if "event_type" in pk_text:
+        return
+    con.execute("BEGIN TRANSACTION")
+    try:
+        con.execute("DROP TABLE IF EXISTS sec_structured_events__v2")
+        con.execute(
+            """
+            CREATE TABLE sec_structured_events__v2 (
+                symbol TEXT NOT NULL,
+                form_type TEXT NOT NULL,
+                filed_date TEXT NOT NULL,
+                available_date TEXT NOT NULL,
+                accession_no TEXT NOT NULL,
+                event_type TEXT NOT NULL,
+                polarity DOUBLE NOT NULL,
+                confidence DOUBLE NOT NULL,
+                net_insider_usd DOUBLE,
+                insider_role TEXT,
+                extractor TEXT,
+                summary TEXT,
+                updated_utc TEXT NOT NULL,
+                PRIMARY KEY (symbol, form_type, accession_no, event_type)
+            )
+            """
+        )
+        con.execute(
+            """
+            INSERT OR REPLACE INTO sec_structured_events__v2 (
+                symbol, form_type, filed_date, available_date, accession_no,
+                event_type, polarity, confidence, net_insider_usd, insider_role,
+                extractor, summary, updated_utc
+            )
+            SELECT
+                symbol, form_type, filed_date, available_date, accession_no,
+                event_type, polarity, confidence, net_insider_usd, insider_role,
+                extractor, summary, updated_utc
+            FROM sec_structured_events
+            """
+        )
+        con.execute("DROP TABLE sec_structured_events")
+        con.execute("ALTER TABLE sec_structured_events__v2 RENAME TO sec_structured_events")
+        con.execute("COMMIT")
+    except Exception:
+        try:
+            con.execute("ROLLBACK")
+        except Exception:
+            pass
+        raise
+
+
+def _ensure_warehouse_schema(
+    con: duckdb.DuckDBPyConnection,
+    db_path: Path,
+    *,
+    existed_nonempty: bool,
+) -> None:
+    """按 (resolved_path, schema_version) 缓存已初始化集合，避免每次只读连接重跑 9 张表 DDL 拖慢持锁。"""
+    resolved_key = (str(Path(db_path).resolve()), _SCHEMA_VERSION)
+    if existed_nonempty:
+        with _SCHEMA_INIT_LOCK:
+            if resolved_key in _INITIALIZED_SCHEMAS:
+                return
+    con.execute(_CREATE_SCHEMA_SQL)
+    _migrate_sec_structured_events_pk_if_needed(con)
+    with _SCHEMA_INIT_LOCK:
+        _INITIALIZED_SCHEMAS.add(resolved_key)
 
 
 @contextlib.contextmanager
 def warehouse_connection(db_path: Path = DEFAULT_WAREHOUSE_PATH) -> Iterator[duckdb.DuckDBPyConnection]:
     """跨进程文件锁 + 进程内可重入锁保护的 DuckDB 短连接上下文，彻底消除 Windows 文件锁 IOException。"""
-    db_path.parent.mkdir(parents=True, exist_ok=True)
-    lock_path = db_path.with_suffix(db_path.suffix + ".lock")
+    eff_path = Path(db_path)
+    eff_path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = eff_path.with_suffix(eff_path.suffix + ".lock")
     with _DUCKDB_LOCK:
         with FileLock(lock_path, timeout_s=20.0):
+            existed_nonempty = False
+            try:
+                existed_nonempty = eff_path.is_file() and eff_path.stat().st_size > 0
+            except OSError:
+                existed_nonempty = False
             last_err: Exception | None = None
             con: duckdb.DuckDBPyConnection | None = None
             for attempt in range(8):
                 try:
-                    con = duckdb.connect(str(db_path))
+                    con = duckdb.connect(str(eff_path))
                     break
                 except Exception as err:  # noqa: BLE001
                     last_err = err
                     time.sleep(0.12 * (attempt + 1))
             if con is None:
-                raise last_err or RuntimeError(f"无法打开 DuckDB 文件: {db_path}")
+                raise last_err or RuntimeError(f"无法打开 DuckDB 文件: {eff_path}")
             try:
-                con.execute(_CREATE_SCHEMA_SQL)
+                _ensure_warehouse_schema(con, eff_path, existed_nonempty=existed_nonempty)
                 yield con
             finally:
                 try:
@@ -231,23 +330,45 @@ CREATE TABLE IF NOT EXISTS tradfi_shadow_perp_snapshots (
     spread_bps DOUBLE DEFAULT 0.0,
     PRIMARY KEY (captured_utc, perp_symbol, venue)
 );
+CREATE TABLE IF NOT EXISTS sec_structured_events (
+    symbol TEXT NOT NULL,
+    form_type TEXT NOT NULL,
+    filed_date TEXT NOT NULL,
+    available_date TEXT NOT NULL,
+    accession_no TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    polarity DOUBLE NOT NULL,
+    confidence DOUBLE NOT NULL,
+    net_insider_usd DOUBLE,
+    insider_role TEXT,
+    extractor TEXT,
+    summary TEXT,
+    updated_utc TEXT NOT NULL,
+    PRIMARY KEY (symbol, form_type, accession_no, event_type)
+);
 """
 
 
 def _connect(db_path: Path = DEFAULT_WAREHOUSE_PATH) -> duckdb.DuckDBPyConnection:
-    db_path.parent.mkdir(parents=True, exist_ok=True)
+    eff_path = Path(db_path)
+    eff_path.parent.mkdir(parents=True, exist_ok=True)
+    existed_nonempty = False
+    try:
+        existed_nonempty = eff_path.is_file() and eff_path.stat().st_size > 0
+    except OSError:
+        existed_nonempty = False
     last_err: Exception | None = None
     con: duckdb.DuckDBPyConnection | None = None
     for attempt in range(8):
         try:
-            con = duckdb.connect(str(db_path))
+            con = duckdb.connect(str(eff_path))
             break
         except Exception as err:  # noqa: BLE001
             last_err = err
             time.sleep(0.10 * (attempt + 1))
     if con is None:
-        raise last_err or RuntimeError(f"无法打开 DuckDB 文件: {db_path}")
-    con.execute(_CREATE_SCHEMA_SQL)
+        raise last_err or RuntimeError(f"无法打开 DuckDB 文件: {eff_path}")
+    _ensure_warehouse_schema(con, eff_path, existed_nonempty=existed_nonempty)
     return con
 
 
@@ -2117,6 +2238,7 @@ def upsert_rich_bars(
             except Exception:
                 pass
             raise
+    _invalidate_research_caches(Path(db_path))
     return {"ok": True, "symbol": sym, "inserted": len(rows), "total_bars": tot_cnt, "richness": richness}
 
 
@@ -2481,6 +2603,7 @@ def sync_rich_universe_to_warehouse(
                 except Exception:
                     pass
                 raise
+        _invalidate_research_caches(Path(db_path))
 
     ok_cnt = sum(1 for r in results if r.get("ok"))
     status = get_warehouse_status(db_path=db_path)
@@ -2780,6 +2903,7 @@ def maintain_warehouse(
             pass
         total_bars = int(con.execute("SELECT COUNT(*) FROM rich_bars").fetchone()[0])
 
+    _invalidate_research_caches(Path(db_path))
     size_after = round(db_path.stat().st_size / (1024 * 1024), 2)
     return {
         "ok": True,
@@ -2870,6 +2994,7 @@ def upsert_options_surface_snapshot(
             """,
             rows,
         )
+    _invalidate_research_caches(Path(db_path))
     return len(rows)
 
 
@@ -3004,6 +3129,7 @@ def upsert_macro_pit_series(
             """,
             rows,
         )
+    _invalidate_research_caches(eff_db)
     return {
         "ok": True,
         "upserted": len(rows),
@@ -3118,6 +3244,7 @@ def upsert_sec_pit_filings(
             """,
             rows,
         )
+    _invalidate_research_caches(eff_db)
     return {
         "ok": True,
         "upserted": len(rows),
@@ -3176,6 +3303,177 @@ def query_sec_pit_filings(
     with warehouse_connection(eff_db) as con:
         fetched = con.execute(sql, params).fetchall()
     return [dict(zip(cols, row)) for row in fetched]
+
+
+def upsert_sec_structured_events(
+    records: Mapping[str, Any] | Sequence[Mapping[str, Any]],
+    *,
+    db_path: Path = DEFAULT_WAREHOUSE_PATH,
+) -> dict[str, Any]:
+    """幂等写入 SEC 结构化 PIT 事件（Form 4 真买入/卖出与 8-K 结构化事件，缺 available_date 强制 filed_date + 1 天防前视）。"""
+    if isinstance(records, Mapping):
+        rec_list: list[Mapping[str, Any]] = [records]
+    else:
+        rec_list = [r for r in records if isinstance(r, Mapping)]
+    eff_db = Path(db_path)
+    if not rec_list:
+        return {"ok": True, "upserted": 0, "symbols": [], "db_path": str(eff_db)}
+
+    now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    rows: list[tuple[Any, ...]] = []
+    sym_set: set[str] = set()
+    for rec in rec_list:
+        sym = str(rec.get("symbol") or "").strip().upper()
+        form_type = str(rec.get("form_type") or "").strip().upper()
+        filed_day = _normalize_iso_date(rec.get("filed_date") or rec.get("filing_date"))
+        acc_no = str(rec.get("accession_no") or rec.get("accession") or "").strip()
+        event_type = str(rec.get("event_type") or "").strip().upper()
+        if not sym or not form_type or filed_day is None or not acc_no or not event_type:
+            continue
+
+        avail_day = _normalize_iso_date(rec.get("available_date"))
+        if avail_day is None or avail_day <= filed_day:
+            avail_day = (date.fromisoformat(filed_day) + timedelta(days=1)).isoformat()
+
+        raw_pol = _opt_finite_float(rec.get("polarity"))
+        polarity = max(-1.0, min(1.0, float(raw_pol))) if raw_pol is not None else 0.0
+        raw_conf = _opt_finite_float(rec.get("confidence"))
+        confidence = max(0.0, min(1.0, float(raw_conf))) if raw_conf is not None else 0.5
+        net_insider = _opt_finite_float(rec.get("net_insider_usd"))
+        raw_role = rec.get("insider_role")
+        insider_role = str(raw_role).strip()[:80] if raw_role is not None and str(raw_role).strip() else None
+        raw_ext = rec.get("extractor")
+        extractor = str(raw_ext).strip()[:64] if raw_ext is not None and str(raw_ext).strip() else "rule_deterministic"
+        raw_sum = rec.get("summary")
+        summary = str(raw_sum).strip()[:500] if raw_sum is not None and str(raw_sum).strip() else ""
+        updated = str(rec.get("updated_utc") or now_iso).strip()
+
+        rows.append(
+            (
+                sym,
+                form_type,
+                filed_day,
+                avail_day,
+                acc_no,
+                event_type,
+                polarity,
+                confidence,
+                net_insider,
+                insider_role,
+                extractor,
+                summary,
+                updated,
+            )
+        )
+        sym_set.add(sym)
+
+    if not rows:
+        return {"ok": True, "upserted": 0, "symbols": [], "db_path": str(eff_db)}
+
+    with warehouse_connection(eff_db) as con:
+        con.executemany(
+            """
+            INSERT OR REPLACE INTO sec_structured_events (
+                symbol, form_type, filed_date, available_date, accession_no,
+                event_type, polarity, confidence, net_insider_usd, insider_role,
+                extractor, summary, updated_utc
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            rows,
+        )
+    _invalidate_research_caches(eff_db)
+    return {
+        "ok": True,
+        "upserted": len(rows),
+        "symbols": sorted(sym_set),
+        "db_path": str(eff_db),
+    }
+
+
+def query_sec_structured_events(
+    symbols: str | Sequence[str] | None = None,
+    *,
+    as_of_date: str | None = None,
+    event_types: str | Sequence[str] | None = None,
+    limit: int = 2000,
+    db_path: Path = DEFAULT_WAREHOUSE_PATH,
+) -> list[dict[str, Any]]:
+    """严格 PIT 查询 SEC 结构化事件（as_of_date 非空时强制 WHERE available_date <= ?；返回含 available_ts UTC 整秒）。"""
+    eff_db = Path(db_path)
+    if not eff_db.is_file():
+        return []
+    syms = _normalize_filter_tokens(symbols)
+    if syms is not None and len(syms) == 0:
+        return []
+    etypes = _normalize_filter_tokens(event_types)
+    if etypes is not None and len(etypes) == 0:
+        return []
+
+    cutoff: str | None = None
+    if as_of_date is not None:
+        cutoff = _normalize_iso_date(as_of_date)
+        if cutoff is None:
+            return []
+    lim = max(1, min(50000, int(limit)))
+
+    clauses: list[str] = []
+    params: list[Any] = []
+    if syms:
+        placeholders = ", ".join(["?"] * len(syms))
+        clauses.append(f"symbol IN ({placeholders})")
+        params.extend(syms)
+    if etypes:
+        placeholders = ", ".join(["?"] * len(etypes))
+        clauses.append(f"UPPER(event_type) IN ({placeholders})")
+        params.extend(etypes)
+    if cutoff is not None:
+        clauses.append("available_date <= ?")
+        params.append(cutoff)
+    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    sql = (
+        "SELECT symbol, form_type, filed_date, available_date, accession_no, "
+        "event_type, polarity, confidence, net_insider_usd, insider_role, "
+        "extractor, summary, updated_utc "
+        f"FROM sec_structured_events {where_sql} "
+        "ORDER BY available_date DESC, filed_date DESC, symbol ASC, accession_no DESC "
+        "LIMIT ?"
+    )
+    params.append(lim)
+
+    cols = (
+        "symbol",
+        "form_type",
+        "filed_date",
+        "available_date",
+        "accession_no",
+        "event_type",
+        "polarity",
+        "confidence",
+        "net_insider_usd",
+        "insider_role",
+        "extractor",
+        "summary",
+        "updated_utc",
+    )
+    with warehouse_connection(eff_db) as con:
+        fetched = con.execute(sql, params).fetchall()
+
+    out: list[dict[str, Any]] = []
+    for row in fetched:
+        item = dict(zip(cols, row))
+        avail_norm = _normalize_iso_date(item.get("available_date")) or str(item.get("available_date") or "")[:10]
+        try:
+            avail_ts = _iso_date_to_utc_ts(avail_norm)
+        except ValueError:
+            avail_ts = 0
+        item["available_date"] = avail_norm
+        item["available_ts"] = int(avail_ts)
+        item["polarity"] = float(item["polarity"])
+        item["confidence"] = float(item["confidence"])
+        if item["net_insider_usd"] is not None:
+            item["net_insider_usd"] = float(item["net_insider_usd"])
+        out.append(item)
+    return out
 
 
 def upsert_tradfi_shadow_perp_snapshots(
@@ -3238,6 +3536,7 @@ def upsert_tradfi_shadow_perp_snapshots(
             """,
             rows,
         )
+    _invalidate_research_caches(eff_db)
     return {
         "ok": True,
         "upserted": len(rows),
@@ -3357,6 +3656,8 @@ def get_altdata_warehouse_summary(
         "vix_close": None,
         "sec_filings_count": 0,
         "sec_latest_filed_date": None,
+        "sec_structured_events_count": 0,
+        "sec_structured_latest_date": None,
         "crypto_4h_oi_coverage_pct": 0.0,
         "crypto_4h_fr_coverage_pct": 0.0,
         "crypto_1h_oi_coverage_pct": 0.0,
@@ -3460,6 +3761,13 @@ def get_altdata_warehouse_summary(
         if sec_row:
             base["sec_filings_count"] = int(sec_row[0] or 0)
             base["sec_latest_filed_date"] = str(sec_row[1]) if sec_row[1] else None
+
+        sec_ev_row = con.execute(
+            "SELECT COUNT(*), MAX(available_date) FROM sec_structured_events"
+        ).fetchone()
+        if sec_ev_row:
+            base["sec_structured_events_count"] = int(sec_ev_row[0] or 0)
+            base["sec_structured_latest_date"] = str(sec_ev_row[1]) if sec_ev_row[1] else None
 
         cov_rows = con.execute(
             """

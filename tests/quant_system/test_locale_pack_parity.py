@@ -9,11 +9,18 @@ LOCALES_DIR = Path(__file__).resolve().parents[2] / "quant_system" / "dashboard"
 EXPECTED_LANGS = ("de", "es", "fr", "ja", "ko")
 
 
+NON_PACK_RULE_FILES = frozenset({"en_backend_rules"})
+
+
 def test_locale_packs_have_identical_keys_and_non_empty_values() -> None:
-    files = sorted(LOCALES_DIR.glob("*.json"))
+    files = sorted(p for p in LOCALES_DIR.glob("*.json") if p.stem not in NON_PACK_RULE_FILES)
     assert [p.stem for p in files] == list(EXPECTED_LANGS), (
         f"expected locale packs {EXPECTED_LANGS}, found {[p.stem for p in files]}"
     )
+    en_rules = LOCALES_DIR / "en_backend_rules.json"
+    assert en_rules.is_file()
+    rules_payload = json.loads(en_rules.read_text(encoding="utf-8"))
+    assert isinstance(rules_payload, dict) and isinstance(rules_payload.get("steps"), list) and len(rules_payload["steps"]) > 0
 
     loaded: dict[str, dict] = {}
     for path in files:

@@ -188,6 +188,8 @@ class AutopilotOrchestrator:
         self._llm_max_consecutive_failures: int = 3     # 连续失败 3 次进入临时退避冷却（不覆写用户持久化偏好）
         self._crypto_sec_pool_idx: int = 0
         self._macro_sec_last_sync_day: str = ""
+        self._sec_structured_last_sync_day: str = ""
+        self._exec_alpha_last_bench_day: str = ""
         self._manual_ctx = threading.local()
         self._recent_events: deque[dict[str, Any]] = deque(maxlen=60)
         self.prefs_path: Path = (
@@ -306,7 +308,7 @@ class AutopilotOrchestrator:
             label_cn="组合套利雷达",
             label_en="Combinatorial Arb Radar",
             interval_sec=90.0,
-            initial_delay_sec=6.0,
+            initial_delay_sec=7.0,
             fn=self._job_pred_arb_radar,
             group="prediction",
         )
@@ -316,7 +318,7 @@ class AutopilotOrchestrator:
             label_cn="Deribit 期权曲面定价",
             label_en="Deribit Option Surface",
             interval_sec=90.0,
-            initial_delay_sec=8.0,
+            initial_delay_sec=9.0,
             fn=self._job_pred_deribit_surface,
             group="prediction",
         )
@@ -326,7 +328,7 @@ class AutopilotOrchestrator:
             label_cn="慢盘官方 LP 双边做市",
             label_en="Slow-Event LP Market Maker",
             interval_sec=60.0,
-            initial_delay_sec=10.0,
+            initial_delay_sec=11.0,
             fn=self._job_pred_slow_lp_maker,
             group="prediction",
         )
@@ -336,17 +338,17 @@ class AutopilotOrchestrator:
             label_cn="尾盘债息搬砖雷达",
             label_en="Tail Bond Carry Radar",
             interval_sec=120.0,
-            initial_delay_sec=12.0,
+            initial_delay_sec=15.0,
             fn=self._job_pred_tail_carry,
             group="prediction",
         )
-        # 2) 5m Walk-Forward 概率校准实验室（启动 14s 首跑，此后每 15 分钟自动重算）
+        # 2) 5m Walk-Forward 概率校准实验室（启动 23s 首跑，此后每 15 分钟自动重算）
         self.register_job(
             job_id="pred_calibration_lab",
             label_cn="5m 校准回测实验室",
             label_en="5m Walk-Forward Lab",
             interval_sec=900.0,
-            initial_delay_sec=14.0,
+            initial_delay_sec=23.0,
             fn=self._job_pred_calibration_lab,
             group="prediction",
         )
@@ -366,7 +368,7 @@ class AutopilotOrchestrator:
             label_cn="衍生品矩阵与 Alpha-X",
             label_en="Crypto Matrix & Alpha-X",
             interval_sec=75.0,
-            initial_delay_sec=18.0,
+            initial_delay_sec=19.0,
             fn=self._job_crypto_omni_autopilot,
             group="crypto",
         )
@@ -376,7 +378,7 @@ class AutopilotOrchestrator:
             label_cn="杠杆压力测试矩阵",
             label_en="Leverage Stress Matrix",
             interval_sec=600.0,
-            initial_delay_sec=38.0,
+            initial_delay_sec=39.0,
             fn=self._job_crypto_lev_audit,
             group="crypto",
         )
@@ -386,7 +388,7 @@ class AutopilotOrchestrator:
             label_cn="合约宇宙 PIT 每日快照",
             label_en="Crypto PIT Universe Snapshot",
             interval_sec=86400.0,
-            initial_delay_sec=45.0,
+            initial_delay_sec=47.0,
             fn=self._job_crypto_pit_snapshot,
             group="crypto",
         )
@@ -396,7 +398,7 @@ class AutopilotOrchestrator:
             label_cn="模拟盘偏差与成本对账",
             label_en="Paper-vs-Backtest Drift Audit",
             interval_sec=21600.0,
-            initial_delay_sec=35.0,
+            initial_delay_sec=43.0,
             fn=self._job_crypto_paper_drift_audit,
             group="crypto",
         )
@@ -406,7 +408,7 @@ class AutopilotOrchestrator:
             label_cn="期现套息零下单影子账本",
             label_en="Spot-Perp Carry Shadow Ledger",
             interval_sec=900.0,
-            initial_delay_sec=25.0,
+            initial_delay_sec=27.0,
             fn=self._job_crypto_carry_shadow,
             group="crypto",
         )
@@ -416,7 +418,7 @@ class AutopilotOrchestrator:
             label_cn="嘉信实盘持仓风控雷达 & 期权曲面",
             label_en="Schwab Risk Radar & Vol Surface",
             interval_sec=300.0,
-            initial_delay_sec=8.0,
+            initial_delay_sec=13.0,
             fn=self._job_tradfi_risk_radar,
             group="tradfi_core",
             domain="tradfi",
@@ -426,7 +428,7 @@ class AutopilotOrchestrator:
             label_cn="20 股动态选股宇宙重扫",
             label_en="20-Stock Dynamic Universe Scan",
             interval_sec=900.0,
-            initial_delay_sec=16.0,
+            initial_delay_sec=17.0,
             fn=self._job_tradfi_dynamic_universe,
             group="tradfi_core",
             domain="tradfi",
@@ -436,7 +438,7 @@ class AutopilotOrchestrator:
             label_cn="嘉信 OPRA 期权曲面每日同步",
             label_en="Schwab OPRA Vol & GEX Daily Sync",
             interval_sec=3600.0,
-            initial_delay_sec=22.0,
+            initial_delay_sec=25.0,
             fn=self._job_tradfi_opra_options_sync,
             group="tradfi_core",
             domain="tradfi",
@@ -446,7 +448,7 @@ class AutopilotOrchestrator:
             label_cn="H19 月度基本面+动量观察清单",
             label_en="H19 Monthly Fundamental Watchlist",
             interval_sec=1800.0,
-            initial_delay_sec=28.0,
+            initial_delay_sec=30.0,
             fn=self._job_tradfi_h19_watchlist,
             group="tradfi_core",
             domain="tradfi",
@@ -473,6 +475,17 @@ class AutopilotOrchestrator:
             group="tradfi_core",
             domain="tradfi",
         )
+        # 6d) Phase VI (Route A)：SEC Form 4 XML 高管真买入 & 8-K 结构化事件每日只读同步（同日去重，零 LLM 费用）
+        self.register_job(
+            job_id="sec_structured_events_sync",
+            label_cn="SEC Form 4 / 8-K 结构化事件同步",
+            label_en="SEC Form 4 & 8-K Structured Events Sync",
+            interval_sec=21600.0,
+            initial_delay_sec=85.0,
+            fn=self._job_sec_structured_events_sync,
+            group="tradfi_core",
+            domain="tradfi",
+        )
         # 7) PrismMake 双路 WebSocket 常驻拉起与活跃合约自动换绑（每 20s）
         self.register_job(
             job_id="prism_make_ws_sync",
@@ -489,7 +502,7 @@ class AutopilotOrchestrator:
             label_cn="PrismMake 实时做市与跨期套利",
             label_en="PrismMake Quotes & Cross-Arb",
             interval_sec=15.0,
-            initial_delay_sec=4.0,
+            initial_delay_sec=5.5,
             fn=self._job_prism_make_quotes_and_arb,
             group="prism_make",
         )
@@ -499,7 +512,7 @@ class AutopilotOrchestrator:
             label_cn="PrismMake 真实 L2 因果回测",
             label_en="PrismMake Causal L2 Audit",
             interval_sec=300.0,
-            initial_delay_sec=12.0,
+            initial_delay_sec=21.0,
             fn=self._job_prism_make_causal_backtest,
             group="prism_make",
         )
@@ -509,7 +522,7 @@ class AutopilotOrchestrator:
             label_cn="AI 中央科研调度闭环 (7 步全自动)",
             label_en="Research OS AI Central Dispatcher",
             interval_sec=3600.0,
-            initial_delay_sec=90.0,
+            initial_delay_sec=92.0,
             fn=self._job_research_os_central_cycle,
             group="research_os",
         )
@@ -519,7 +532,7 @@ class AutopilotOrchestrator:
             label_cn="研究台模拟盘前向影跑 (Shadow Track)",
             label_en="Research OS Shadow Paper Track",
             interval_sec=300.0,
-            initial_delay_sec=35.0,
+            initial_delay_sec=56.0,
             fn=self._job_research_os_shadow_paper,
             group="research_os",
         )
@@ -544,6 +557,17 @@ class AutopilotOrchestrator:
             group="research_os",
             domain="research",
         )
+        # 14) Phase VII (B 路线)：双域四算法 Execution Alpha 执行降本只读基准（每 6 小时同日去重，缓存 JSON）
+        self.register_job(
+            job_id="execution_alpha_shadow_bench",
+            label_cn="右轨 B · Execution Alpha 执行降本基准",
+            label_en="Route B Execution Alpha Benchmark",
+            interval_sec=21600.0,
+            initial_delay_sec=100.0,
+            fn=self._job_execution_alpha_shadow_bench,
+            group="research_os",
+            domain="research",
+        )
 
     # ---------- 后台自动化作业实现 ----------
 
@@ -553,6 +577,16 @@ class AutopilotOrchestrator:
         if self.runtime_config_path:
             return Path(self.runtime_config_path).parent / "research_os" / "market_warehouse.duckdb"
         return DEFAULT_WAREHOUSE_PATH
+
+    def _resolve_cross_venue_scan_cache_path(self) -> Path:
+        if self.runtime_config_path:
+            return Path(self.runtime_config_path).parent / "research_os" / "cross_venue_carry_scan_cache.json"
+        return RUNTIME / "research_os" / "cross_venue_carry_scan_cache.json"
+
+    def _resolve_execution_alpha_report_path(self) -> Path:
+        if self.runtime_config_path:
+            return Path(self.runtime_config_path).parent / "research_os" / "execution_alpha_report.json"
+        return RUNTIME / "research_os" / "execution_alpha_report.json"
 
     def _job_tradfi_shadow_perp_l2_probe(self) -> dict[str, Any]:
         """7×24 只读录制 12 只美股永续 L2 OFI、基差与费率快照至 DuckDB（异常优雅降级）。"""
@@ -665,6 +699,75 @@ class AutopilotOrchestrator:
             },
         }
 
+    def _job_sec_structured_events_sync(self) -> dict[str, Any]:
+        """SEC Form 4 XML 高管真买入与 8-K 结构化事件只读同步（同日去重，手动触发可穿透，默认关闭 LLM）。"""
+        now_utc = self._current_utc_now()
+        if now_utc.tzinfo is None:
+            now_utc = now_utc.replace(tzinfo=timezone.utc)
+        day_str = now_utc.strftime("%Y-%m-%d")
+        manual = self._is_manual_trigger()
+        if (not manual) and self._sec_structured_last_sync_day == day_str:
+            return {
+                "skipped": True,
+                "summary": f"今日 ({day_str}) SEC Form 4 / 8-K 结构化事件已同步，跳过重复拉取",
+                "payload": {"skipped": True, "day": day_str, "reason": "same_day_dedup"},
+            }
+
+        try:
+            db_path = self._resolve_warehouse_path()
+            from quant_system.altdata.sec_event_extractor import sync_sec_structured_events_to_warehouse
+
+            raw_res = sync_sec_structured_events_to_warehouse(db_path=db_path, enable_llm=False)
+            payload = (
+                dict(raw_res)
+                if isinstance(raw_res, dict)
+                else {"ok": False, "error": "invalid_sec_structured_result"}
+            )
+            ok = bool(payload.get("ok", "error" not in payload))
+            if ok:
+                self._sec_structured_last_sync_day = day_str
+            n_rows = int(
+                payload.get("rows_upserted")
+                or payload.get("upserted")
+                or payload.get("events_upserted")
+                or payload.get("total_events")
+                or payload.get("count")
+                or 0
+            )
+            payload["ok"] = ok
+            payload["day"] = day_str
+            payload["manual"] = manual
+            payload["enable_llm"] = False
+            payload["paper_only"] = True
+            payload["shadow_only"] = True
+            if not ok:
+                err_txt = sanitize_text(str(payload.get("error") or "sync_failed"))[:100]
+                return {
+                    "ok": False,
+                    "summary": f"SEC 结构化事件同步降级 ({day_str}) · {err_txt}",
+                    "payload": payload,
+                }
+            return {
+                "ok": True,
+                "summary": f"SEC Form 4 / 8-K 结构化事件入库 {n_rows} 条 · {day_str}",
+                "payload": payload,
+            }
+        except Exception as err:  # noqa: BLE001
+            err_txt = sanitize_text(f"{type(err).__name__}: {err}")[:120]
+            return {
+                "ok": False,
+                "summary": f"SEC 结构化事件同步降级: {err_txt}",
+                "payload": {
+                    "ok": False,
+                    "day": day_str,
+                    "manual": manual,
+                    "enable_llm": False,
+                    "paper_only": True,
+                    "shadow_only": True,
+                    "error": err_txt,
+                },
+            }
+
     def _job_dual_domain_paper_drift_daily(self) -> dict[str, Any]:
         """美股 + 加密双域模拟盘 Paper-vs-Backtest 只读漂移审计与落盘缓存（异常优雅降级）。"""
         try:
@@ -698,6 +801,97 @@ class AutopilotOrchestrator:
                 "ok": False,
                 "summary": f"双域模拟盘漂移审计降级: {err_txt}",
                 "payload": {"ok": False, "paper_only": True, "error": err_txt},
+            }
+
+    def _job_execution_alpha_shadow_bench(self) -> dict[str, Any]:
+        """双域四算法 Execution Alpha 执行降本只读基准与落盘缓存（同日去重，手动触发可穿透，异常不锁去重）。"""
+        now_utc = self._current_utc_now()
+        if now_utc.tzinfo is None:
+            now_utc = now_utc.replace(tzinfo=timezone.utc)
+        day_str = now_utc.strftime("%Y-%m-%d")
+        manual = self._is_manual_trigger()
+        if (not manual) and self._exec_alpha_last_bench_day == day_str:
+            return {
+                "skipped": True,
+                "summary": f"今日 ({day_str}) Execution Alpha 执行降本基准已生成，跳过重复计算",
+                "payload": {
+                    "skipped": True,
+                    "day": day_str,
+                    "reason": "same_day_dedup",
+                    "paper_only": True,
+                    "shadow_only": True,
+                    "live_unlock_allowed": False,
+                },
+            }
+
+        try:
+            db_path = self._resolve_warehouse_path()
+            report_path = self._resolve_execution_alpha_report_path()
+            from quant_system.research_os.execution_alpha_bench import run_warehouse_execution_alpha_report
+
+            raw_res = run_warehouse_execution_alpha_report(
+                db_path=db_path,
+                persist_path=report_path,
+                persist=True,
+            )
+            payload = (
+                dict(raw_res)
+                if isinstance(raw_res, dict)
+                else {"ok": False, "error": "invalid_execution_alpha_result"}
+            )
+            ok = bool(payload.get("ok", "error" not in payload))
+            if ok:
+                self._exec_alpha_last_bench_day = day_str
+            payload["ok"] = ok
+            payload["day"] = day_str
+            payload["manual"] = manual
+            payload["paper_only"] = True
+            payload["shadow_only"] = True
+            payload["live_unlock_allowed"] = False
+
+            if not ok:
+                err_txt = sanitize_text(str(payload.get("error") or payload.get("reason") or "benchmark_failed"))[:100]
+                return {
+                    "ok": False,
+                    "summary": f"Execution Alpha 基准降级 ({day_str}) · {err_txt}",
+                    "payload": payload,
+                }
+
+            algos = payload.get("algorithms") if isinstance(payload.get("algorithms"), dict) else {}
+            if not algos and isinstance(payload.get("overall"), dict):
+                algos = payload["overall"].get("algorithms") or {}
+            adaptive = algos.get("ADAPTIVE_AS_OFI_MAKER") if isinstance(algos.get("ADAPTIVE_AS_OFI_MAKER"), dict) else {}
+            saved_bps = payload.get("adaptive_vs_taker_saved_bps")
+            if saved_bps is None:
+                saved_bps = adaptive.get("saved_vs_taker_bps")
+            ann_gain = payload.get("estimated_annual_alpha_gain_pct")
+            if ann_gain is None:
+                ann_gain = adaptive.get("estimated_annual_alpha_gain_pct")
+            metric_bits: list[str] = []
+            if isinstance(saved_bps, (int, float)):
+                metric_bits.append(f"省 {float(saved_bps):+.2f} bps")
+            if isinstance(ann_gain, (int, float)):
+                metric_bits.append(f"预估年化 {float(ann_gain):+.2f}%")
+            tail = f" · {' / '.join(metric_bits)}" if metric_bits else ""
+            return {
+                "ok": True,
+                "summary": f"Execution Alpha 双域四算法基准已刷新 ({day_str}){tail} (Shadow)",
+                "payload": payload,
+            }
+        except Exception as err:  # noqa: BLE001
+            err_txt = sanitize_text(f"{type(err).__name__}: {err}")[:120]
+            return {
+                "ok": False,
+                "summary": f"Execution Alpha 基准降级: {err_txt}",
+                "payload": {
+                    "ok": False,
+                    "day": day_str,
+                    "manual": manual,
+                    "paper_only": True,
+                    "shadow_only": True,
+                    "live_unlock_allowed": False,
+                    "error": err_txt,
+                },
             }
 
     def _job_research_os_shadow_paper(self) -> dict[str, Any]:
@@ -1343,6 +1537,11 @@ class AutopilotOrchestrator:
             }
         return snaps
 
+    def _resolve_carry_shadow_path(self) -> Path | None:
+        if self.runtime_config_path is not None:
+            return Path(self.runtime_config_path).parent / "crypto" / "carry_shadow_ledger.json"
+        return None
+
     def _job_crypto_carry_shadow(self) -> dict[str, Any]:
         vid, rt_cfg = self._resolve_crypto_autopilot_venue()
         from quant_system.paths import crypto_alpha_state_path, crypto_scan_path
@@ -1377,17 +1576,110 @@ class AutopilotOrchestrator:
             ws_snapshots=ws_snaps,
             scan_rows=scan_rows,
         )
-        if not snaps:
-            return {"skipped": True, "summary": f"{vid.upper()} 暂无期现套息资金费快照"}
+        carry_state_path = self._resolve_carry_shadow_path()
+        st: dict[str, Any] = {}
+        payload: dict[str, Any]
+        if snaps:
+            step_kwargs: dict[str, Any] = {"market_snapshots": snaps, "persist": True}
+            if carry_state_path is not None:
+                step_kwargs["state_path"] = carry_state_path
+            res = step_carry_shadow_ledger(**step_kwargs)
+            st = res.get("state") or {} if isinstance(res, dict) else {}
+            payload = {**res, "market_snapshots": snaps} if isinstance(res, dict) else {"market_snapshots": snaps}
+        else:
+            payload = {
+                "ok": True,
+                "shadow_only": True,
+                "ledger_skipped": True,
+                "market_snapshots": {},
+            }
 
-        res = step_carry_shadow_ledger(market_snapshots=snaps, persist=True)
-        st = res.get("state") or {}
-        payload = {**res, "market_snapshots": snaps} if isinstance(res, dict) else res
+        cross_venue_scan: dict[str, Any] | None = None
+        cv_suffix = ""
+        try:
+            from quant_system.prism_core.alpha_x.cross_venue_funding_arb import (
+                scan_cross_venue_funding_opportunities,
+            )
+
+            raw_cv = scan_cross_venue_funding_opportunities(top_n=5)
+            if isinstance(raw_cv, dict):
+                cc_top = [r for r in (raw_cv.get("cash_and_carry_top") or []) if isinstance(r, dict)][:5]
+                sp_top = [r for r in (raw_cv.get("cross_venue_spread_top") or []) if isinstance(r, dict)][:5]
+                cc_elig = int(
+                    raw_cv["cash_and_carry_eligible_count"]
+                    if raw_cv.get("cash_and_carry_eligible_count") is not None
+                    else sum(1 for r in cc_top if bool(r.get("eligible")))
+                )
+                sp_elig = int(
+                    raw_cv["cross_venue_spread_eligible_count"]
+                    if raw_cv.get("cross_venue_spread_eligible_count") is not None
+                    else sum(1 for r in sp_top if bool(r.get("eligible")))
+                )
+                now_dt = self._current_utc_now()
+                if now_dt.tzinfo is None:
+                    now_dt = now_dt.replace(tzinfo=timezone.utc)
+                else:
+                    now_dt = now_dt.astimezone(timezone.utc)
+                cross_venue_scan = {
+                    "ok": bool(raw_cv.get("ok", True)),
+                    "shadow_only": True,
+                    "scanned_utc": str(raw_cv.get("scanned_utc") or now_dt.isoformat(timespec="seconds")),
+                    "cash_and_carry_top": cc_top,
+                    "cross_venue_spread_top": sp_top,
+                    "cash_and_carry_count": len(cc_top),
+                    "cross_venue_spread_count": len(sp_top),
+                    "eligible_cash_and_carry_count": cc_elig,
+                    "eligible_cross_venue_count": sp_elig,
+                    "venue_errors": dict(raw_cv.get("venue_errors") or {}),
+                }
+                cv_suffix = f" · 跨所套息 现永{cc_elig}/{len(cc_top)} 价差{sp_elig}/{len(sp_top)}"
+                try:
+                    from quant_system.io_utils import atomic_write_json
+
+                    cache_p = self._resolve_cross_venue_scan_cache_path()
+                    cache_p.parent.mkdir(parents=True, exist_ok=True)
+                    atomic_write_json(cache_p, cross_venue_scan)
+                except Exception:  # noqa: BLE001
+                    pass
+        except Exception as err:  # noqa: BLE001
+            cross_venue_scan = {
+                "ok": False,
+                "shadow_only": True,
+                "error": sanitize_text(f"{type(err).__name__}: {err}")[:120],
+                "cash_and_carry_top": [],
+                "cross_venue_spread_top": [],
+                "cash_and_carry_count": 0,
+                "cross_venue_spread_count": 0,
+                "eligible_cash_and_carry_count": 0,
+                "eligible_cross_venue_count": 0,
+                "venue_errors": {},
+            }
+
+        if isinstance(payload, dict) and cross_venue_scan is not None:
+            payload["cross_venue_scan"] = cross_venue_scan
+
+        if not snaps:
+            cv_ok = bool(isinstance(cross_venue_scan, dict) and cross_venue_scan.get("ok"))
+            if cv_ok:
+                return {
+                    "ok": True,
+                    "summary": f"{vid.upper()} 暂无本地资金费快照，已完成跨所扫盘{cv_suffix}",
+                    "payload": payload,
+                }
+            err_msg = str((cross_venue_scan or {}).get("error") or "跨所套息扫盘失败")
+            return {
+                "ok": False,
+                "error": err_msg,
+                "summary": f"{vid.upper()} 暂无本地资金费快照且跨所扫盘失败：{err_msg[:80]}",
+                "payload": payload,
+            }
+
         return {
             "ok": True,
             "summary": (
                 f"{vid.upper()} 期现套息影子净值 ${float(st.get('equity_usd') or 10000.0):,.2f} · "
                 f"在手 {len(st.get('positions') or {})} 对 · 累计收息 ${float(st.get('funding_earned_usd') or 0.0):.2f}"
+                f"{cv_suffix}"
             ),
             "payload": payload,
         }
@@ -1971,7 +2263,33 @@ class AutopilotOrchestrator:
         try:
             res = job.fn() or {}
             dur_ms = int((time.monotonic() - t0) * 1000)
-            skipped = bool(res.get("skipped"))
+            skipped = bool(res.get("skipped")) if isinstance(res, dict) else False
+            biz_failed = isinstance(res, dict) and (res.get("ok") is False) and (not skipped)
+            if biz_failed:
+                err_src = res.get("error") or res.get("summary") or "作业返回 ok=False"
+                err_msg = sanitize_text(str(err_src))[:160]
+                summary_txt = sanitize_text(str(res.get("summary") or err_msg))[:160]
+                with self._lock:
+                    job.running = False
+                    job.run_count += 1
+                    job.fail_streak += 1
+                    job.last_run_utc = ts_iso
+                    job.last_duration_ms = dur_ms
+                    job.last_summary = summary_txt
+                    job.last_error = err_msg
+                    if isinstance(res.get("payload"), dict):
+                        job.last_payload = res["payload"]
+                    backoff = min(job.interval_sec * 3.0, job.interval_sec * (1.5 ** min(job.fail_streak, 3)))
+                    job.next_run_mono = time.monotonic() + backoff
+                    self._recent_events.appendleft({
+                        "ts_utc": ts_iso,
+                        "job_id": job.job_id,
+                        "domain": job.domain,
+                        "duration_ms": dur_ms,
+                        "level": "err",
+                        "message": f"{job.label_cn} 失败：{err_msg}",
+                    })
+                return {"ok": False, "skipped": False, "error": err_msg, "summary": summary_txt}
             with self._lock:
                 job.running = False
                 job.last_run_utc = ts_iso
@@ -2036,20 +2354,23 @@ class AutopilotOrchestrator:
 
     def stop(self) -> None:
         self._stop_evt.set()
-        th = self._thread
+        with self._lock:
+            th = self._thread
         if th is not None and th.is_alive():
             th.join(timeout=2.0)
-        pool = self._pool
+        with self._lock:
+            pool = self._pool
+            self._pool = None
         if pool is not None:
             pool.shutdown(wait=False, cancel_futures=True)
-            self._pool = None
 
     def _loop(self) -> None:
         while not self._stop_evt.is_set():
             now_m = time.monotonic()
             due: list[_AutopilotJob] = []
             with self._lock:
-                if not self._global_paused:
+                pool = self._pool
+                if not self._global_paused and pool is not None:
                     for job in self._jobs.values():
                         if (
                             job.enabled
@@ -2059,17 +2380,21 @@ class AutopilotOrchestrator:
                         ):
                             job.running = True
                             due.append(job)
-            pool = self._pool
-            for job in due:
-                if self._stop_evt.is_set() or pool is None:
+            for idx, job in enumerate(due):
+                with self._lock:
+                    cur_pool = self._pool
+                if self._stop_evt.is_set() or cur_pool is None:
                     with self._lock:
-                        job.running = False
+                        for rem in due[idx:]:
+                            rem.running = False
                     break
                 try:
-                    pool.submit(self._execute_job, job)
+                    cur_pool.submit(self._execute_job, job)
                 except RuntimeError:
                     with self._lock:
-                        job.running = False
+                        for rem in due[idx:]:
+                            rem.running = False
+                    break
             self._stop_evt.wait(timeout=1.5)
 
     def get_cached_payload(self, job_id: str) -> dict[str, Any] | None:
@@ -2169,6 +2494,15 @@ class AutopilotOrchestrator:
 
 _ORCH_LOCK = threading.Lock()
 _ORCH_INSTANCES: dict[str, AutopilotOrchestrator] = {}
+
+
+def peek_existing_orchestrator(
+    runtime_config_path: Path | str | None = None,
+) -> AutopilotOrchestrator | None:
+    """只读探测已创建的 AutopilotOrchestrator 实例（绝不懒创建新实例）。"""
+    key = str(Path(runtime_config_path).resolve()) if runtime_config_path else "__default__"
+    with _ORCH_LOCK:
+        return _ORCH_INSTANCES.get(key)
 
 
 def get_autopilot_orchestrator(

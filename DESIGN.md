@@ -168,7 +168,7 @@ components:
 
 ## Overview
 
-**Lumen OS 1.5** (`v0.34.0`) is the local-first quantitative research and multi-venue execution surface of **PrismQuant**. Its visual language combines institutional precision with calm, frosted-surface legibility across two first-class themes (Deep Obsidian Dark and Daylight Mist Light) and two zero-reload UI design styles (**Android 16 Material You M3 Expressive** by default, switchable to **Classic Aurora Glass**).
+**Lumen OS 1.5** (`v0.35.0`) is the local-first quantitative research and multi-venue execution surface of **PrismQuant**. Its visual language combines institutional precision with calm, frosted-surface legibility across two first-class themes (Deep Obsidian Dark and Daylight Mist Light) and two zero-reload UI design styles (**Android 16 Material You M3 Expressive** by default, switchable to **Classic Aurora Glass**).
 
 - **Tone**: Analytical, calm, verifiable, and dense without clutter. Every pixel prioritizes live prices, risk boundaries, kill-switch readiness, and falsification evidence over decorative marketing chrome.
 - **Immediacy**: As an operational terminal, Lumen OS 1.5 opens directly into live telemetry, market canvases, and execution controls rather than a marketing hero banner.

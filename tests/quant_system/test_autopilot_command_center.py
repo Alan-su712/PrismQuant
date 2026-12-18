@@ -23,8 +23,8 @@ def test_autopilot_registers_all_core_jobs_and_domain_isolation(tmp_path: Path) 
     )
     st = orch.get_status()
     assert st["ok"] is True
-    assert st["job_count"] == 24
-    assert st["enabled_count"] == 24
+    assert st["job_count"] == 26
+    assert st["enabled_count"] == 26
     assert st["global_paused"] is False
 
     ids = {j["id"] for j in st["jobs"]}
@@ -35,6 +35,7 @@ def test_autopilot_registers_all_core_jobs_and_domain_isolation(tmp_path: Path) 
         "tradfi_h19_watchlist",
         "tradfi_shadow_perp_l2_probe",
         "tradfi_macro_sec_pit_sync",
+        "sec_structured_events_sync",
     }
     expected_crypto = {
         "crypto_omni_autopilot",
@@ -59,12 +60,13 @@ def test_autopilot_registers_all_core_jobs_and_domain_isolation(tmp_path: Path) 
         "research_os_shadow_paper",
         "research_os_warehouse_maintain",
         "dual_domain_paper_drift_daily",
+        "execution_alpha_shadow_bench",
     }
     assert ids == (expected_tradfi | expected_crypto | expected_pred | expected_research)
 
     st_tf = orch.get_status(domain="tradfi")
     assert st_tf["domain"] == "tradfi"
-    assert st_tf["job_count"] == 6
+    assert st_tf["job_count"] == 7
     assert {j["id"] for j in st_tf["jobs"]} == expected_tradfi
     assert all(j["domain"] == "tradfi" for j in st_tf["jobs"])
 
@@ -75,6 +77,7 @@ def test_autopilot_registers_all_core_jobs_and_domain_isolation(tmp_path: Path) 
     st_pr = orch.get_status(domain="prediction")
     assert st_pr["job_count"] == 9
     assert {j["id"] for j in st_pr["jobs"]} == expected_pred
+    assert orch._jobs["execution_alpha_shadow_bench"].domain == "research"
 
     # 分区独立暂停/恢复：暂停美股绝不影响加密与预测市场
     pd = orch.pause_domain("tradfi")
@@ -86,11 +89,11 @@ def test_autopilot_registers_all_core_jobs_and_domain_isolation(tmp_path: Path) 
     # 单任务暂停 / 恢复
     p_res = orch.pause_job("tradfi_risk_radar")
     assert p_res["ok"] is True and p_res["enabled"] is False
-    assert orch.get_status(domain="tradfi")["enabled_count"] == 5
+    assert orch.get_status(domain="tradfi")["enabled_count"] == 6
 
     r_res = orch.resume_job("tradfi_risk_radar")
     assert r_res["ok"] is True and r_res["enabled"] is True
-    assert orch.get_status(domain="tradfi")["enabled_count"] == 6
+    assert orch.get_status(domain="tradfi")["enabled_count"] == 7
 
     # 全局暂停 / 恢复
     assert orch.pause_all()["global_paused"] is True
@@ -127,7 +130,7 @@ def test_autopilot_http_routes_and_cli_json(tmp_path: Path, capsys) -> None:
         with urllib.request.urlopen(f"{base}/api/autopilot/center", timeout=5) as resp:
             center = json.loads(resp.read().decode("utf-8"))
         assert center["ok"] is True
-        assert center["job_count"] == 24
+        assert center["job_count"] == 26
         assert "dual_ws" in center
         assert {"tradfi", "crypto", "prediction"}.issubset(set((center.get("domains") or {}).keys()))
 
@@ -136,7 +139,7 @@ def test_autopilot_http_routes_and_cli_json(tmp_path: Path, capsys) -> None:
             tf_center = json.loads(resp.read().decode("utf-8"))
         assert tf_center["ok"] is True
         assert tf_center["domain"] == "tradfi"
-        assert tf_center["job_count"] == 6
+        assert tf_center["job_count"] == 7
         assert all(j["domain"] == "tradfi" for j in tf_center["jobs"])
 
         def _post(body: dict) -> tuple[int, dict]:
@@ -158,7 +161,7 @@ def test_autopilot_http_routes_and_cli_json(tmp_path: Path, capsys) -> None:
 
         code, res = _post({"action": "pause_domain", "domain": "tradfi"})
         assert code == 200 and res["ok"] is True and res["domain_paused"] is True
-        assert res["center"]["domain"] == "tradfi" and res["center"]["job_count"] == 6
+        assert res["center"]["domain"] == "tradfi" and res["center"]["job_count"] == 7
 
         code, res = _post({"action": "resume_domain", "domain": "tradfi"})
         assert code == 200 and res["ok"] is True and res["domain_paused"] is False
@@ -186,4 +189,4 @@ def test_autopilot_http_routes_and_cli_json(tmp_path: Path, capsys) -> None:
     assert rc == 0
     out = json.loads(capsys.readouterr().out)
     assert out["ok"] is True
-    assert out["job_count"] == 24
+    assert out["job_count"] == 26

@@ -153,6 +153,47 @@ def pid_alive(pid: int | None) -> bool:
         return True
 
 
+def _is_prismquant_process_pid(pid: int | None) -> bool:
+    """防 OS PID 复用误认/误杀：当内核能读出映像名且明显非 Python/pquant 时返回 False。"""
+    try:
+        value = int(pid or 0)
+    except (TypeError, ValueError):
+        return False
+    if value <= 0:
+        return False
+    allowed_prefixes = ("python", "py.exe", "pquant", "prismquant")
+    if os.name == "nt":
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+            handle = kernel32.OpenProcess(0x1000, False, value)
+            if not handle:
+                return True  # 仅在确实读到他进程映像名时否决，兼容测试假 PID mock
+            try:
+                buf_len = wintypes.DWORD(1024)
+                buf = ctypes.create_unicode_buffer(1024)
+                ok = kernel32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(buf_len))
+                if not ok or not buf.value:
+                    return True
+                exe_name = Path(buf.value).name.lower()
+                return exe_name.startswith(allowed_prefixes)
+            finally:
+                kernel32.CloseHandle(handle)
+        except Exception:  # noqa: BLE001
+            return True
+    try:
+        comm_path = Path(f"/proc/{value}/comm")
+        if comm_path.is_file():
+            comm = comm_path.read_text(encoding="utf-8", errors="ignore").strip().lower()
+            if comm:
+                return comm.startswith(allowed_prefixes)
+    except OSError:
+        return True
+    return True
+
+
 def _read_pid(path: Path) -> int | None:
     try:
         return int(path.read_text(encoding="utf-8").strip())
@@ -223,7 +264,7 @@ class InitSupervisor:
             return self._states[spec.name]
         if attach:
             existing = _read_pid(role_pid_path(self.app_dir, spec.name))
-            if existing and pid_alive(existing):
+            if existing and pid_alive(existing) and _is_prismquant_process_pid(existing):
                 state = ServiceState(
                     name=spec.name,
                     pid=existing,
@@ -426,7 +467,7 @@ def stop_from_state(app_dir: str | Path | None = None, *, force: bool = False) -
         if not isinstance(info, dict):
             continue
         pid = info.get("pid")
-        if pid and pid_alive(int(pid)):
+        if pid and pid_alive(int(pid)) and _is_prismquant_process_pid(int(pid)):
             alive.append(str(name))
             if terminate_pid(int(pid), force=force):
                 stopped.append(str(name))

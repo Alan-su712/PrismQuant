@@ -226,7 +226,7 @@ class _ConfigurablePerpAdapter:
         return {"symbol": symbol, "side": side, "quantity": quantity, "status": "FILLED", "client_order_id": client_order_id}
 
 
-def _write_rt_cfg(path: Path, **overrides: Any) -> Path:
+def _write_rt_cfg(path: Path, *, seed_paper_ledger: bool = True, **overrides: Any) -> Path:
     base = {
         "active_domain": "crypto",
         "venue": "binance",
@@ -243,6 +243,18 @@ def _write_rt_cfg(path: Path, **overrides: Any) -> Path:
     }
     base.update(overrides)
     atomic_write_json(path, base)
+    if seed_paper_ledger:
+        ledger_p = path.parent / "futures_paper_ledger.json"
+        if not ledger_p.is_file():
+            atomic_write_json(
+                ledger_p,
+                {
+                    "fills": [
+                        {"symbol": "SOLUSDT", "side": "LONG", "pnl_usd": 1.0, "idx": i}
+                        for i in range(5)
+                    ]
+                },
+            )
     return path
 
 
@@ -848,10 +860,10 @@ def test_fix6_runner_live_lock_unified_crypto_lock_isolated_sell_errors_and_bybi
     )
     st = tr.run_cycle(force_active=True)
     assert pf_broker.sell_attempts == ["AAPL", "MSFT"]
-    assert st["consecutive_errors"] == 0
+    assert st["consecutive_errors"] >= 1
     assert "AAPL" in st["last_error"]
 
-    # 4) Bybit UTA 已有其他仓位时绝不强切全局 set-margin-mode，拒绝切换时也优雅降级
+    # 4) Bybit UTA 已有其他仓位或切逐仓被拒时，必须 Fail-Closed 抛 BrokerError('rejected') 拒绝静默全仓下单
     uta_calls: list[str] = []
 
     def _uta_existing_pos_tr(method: str, url: str, _h: dict, _b: bytes | None, _t: float) -> Any:
@@ -866,10 +878,11 @@ def test_fix6_runner_live_lock_unified_crypto_lock_isolated_sell_errors_and_bybi
         return {"retCode": 0, "retMsg": "OK", "result": {}}
 
     by_uta = BybitOmniAdapter(api_key="k", api_secret="s", transport=_uta_existing_pos_tr)
-    uta_res = by_uta.ensure_isolated_and_leverage("SOLUSDT", 5)
-    assert uta_res["uta_fallback"] == "existing_positions_preserved"
+    with pytest.raises(BrokerError) as uta_err1:
+        by_uta.ensure_isolated_and_leverage("SOLUSDT", 5)
+    assert uta_err1.value.category == "rejected"
     assert "/v5/account/set-margin-mode" not in uta_calls
-    assert "/v5/position/set-leverage" in uta_calls
+    assert "/v5/position/set-leverage" not in uta_calls
 
     def _uta_reject_tr(method: str, url: str, _h: dict, _b: bytes | None, _t: float) -> Any:
         path = urllib.parse.urlparse(url).path
@@ -882,8 +895,9 @@ def test_fix6_runner_live_lock_unified_crypto_lock_isolated_sell_errors_and_bybi
         return {"retCode": 0, "retMsg": "OK", "result": {}}
 
     by_uta2 = BybitOmniAdapter(api_key="k", api_secret="s", transport=_uta_reject_tr)
-    uta_res2 = by_uta2.ensure_isolated_and_leverage("SOLUSDT", 5)
-    assert "account_mode_switch_rejected" in uta_res2["uta_fallback"]
+    with pytest.raises(BrokerError) as uta_err2:
+        by_uta2.ensure_isolated_and_leverage("SOLUSDT", 5)
+    assert uta_err2.value.category == "rejected"
     assert callable(binance_hmac_sha256) and callable(bybit_v5_hmac_sha256)
 
 

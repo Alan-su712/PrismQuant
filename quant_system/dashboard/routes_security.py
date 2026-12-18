@@ -10,6 +10,7 @@ from typing import Any
 
 from quant_system.engine.journal import sanitize_text
 from quant_system.engine.runner import disable_kill_switch, enable_kill_switch, is_kill_switch_active
+from quant_system.paths import RUNTIME
 from quant_system.runtime_config import load_runtime_config, update_runtime_config_atomic
 from quant_system.secrets_store import (
     default_secrets_path,
@@ -48,6 +49,95 @@ SECURITY_POST_PATHS: frozenset[str] = frozenset({
     "/api/schwab/oauth/start",
     "/api/schwab/oauth/complete",
 })
+
+ALLOWED_TLS_AUDIT_HOSTS: frozenset[str] = frozenset({
+    "api.schwabapi.com",
+    "api.binance.com",
+    "api1.binance.com",
+    "api2.binance.com",
+    "api3.binance.com",
+    "api4.binance.com",
+    "fapi.binance.com",
+    "api.binance.us",
+    "api.bybit.com",
+    "api.bytick.com",
+    "www.okx.com",
+    "aws.okx.com",
+    "okx.com",
+    "api.bitget.com",
+    "api.gateio.ws",
+    "api-futures.kucoin.com",
+    "api.hyperliquid.xyz",
+    "clob.polymarket.com",
+})
+
+
+def _check_paper_freeze_guard(runtime_config_path: Path | None, *, now_utc: datetime | None = None) -> tuple[bool, dict[str, Any]]:
+    """读取对应运行目录下的 paper_freeze_baseline.json；若冻结期未满则返回 (True, status_dict) 阻断切 live。"""
+    rt_dir = Path(runtime_config_path).resolve().parent if runtime_config_path is not None else RUNTIME
+    baseline_path = rt_dir / "paper_freeze_baseline.json"
+    if not baseline_path.is_file():
+        return False, {"frozen": False, "remaining_days": 0}
+    try:
+        doc = json.loads(baseline_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as err:
+        # 冻结基线文件存在但损坏：按 Fail-Closed 阻断切 live
+        return True, {
+            "frozen": True,
+            "remaining_days": 90,
+            "error": f"paper_freeze_baseline.json 读取失败: {type(err).__name__}",
+        }
+    if not isinstance(doc, dict):
+        return True, {"frozen": True, "remaining_days": 90, "error": "paper_freeze_baseline.json 格式无效"}
+    if doc.get("frozen") is False:
+        return False, {"frozen": False, "remaining_days": 0}
+
+    now = now_utc if now_utc is not None else datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    else:
+        now = now.astimezone(timezone.utc)
+
+    def _parse_iso(raw: Any) -> datetime | None:
+        txt = str(raw or "").strip()
+        if not txt:
+            return None
+        if txt.endswith("Z"):
+            txt = txt[:-1] + "+00:00"
+        try:
+            dt = datetime.fromisoformat(txt)
+        except ValueError:
+            return None
+        return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+
+    target_dt = _parse_iso(doc.get("gate_90d_target_utc") or doc.get("gate_target_utc"))
+    frozen_dt = _parse_iso(doc.get("frozen_utc"))
+    if target_dt is None and frozen_dt is not None:
+        from datetime import timedelta
+
+        target_dt = frozen_dt + timedelta(days=90)
+    if target_dt is None:
+        return True, {
+            "frozen": True,
+            "remaining_days": 90,
+            "error": "paper_freeze_baseline.json 缺少有效解冻时间戳",
+        }
+    remaining_sec = (target_dt - now).total_seconds()
+    if remaining_sec > 0.0:
+        remaining_days = max(1, int(math.ceil(remaining_sec / 86400.0)))
+        return True, {
+            "frozen": True,
+            "release_version": str(doc.get("release_version") or ""),
+            "frozen_utc": str(doc.get("frozen_utc") or ""),
+            "gate_90d_target_utc": target_dt.isoformat(),
+            "remaining_days": remaining_days,
+        }
+    return False, {
+        "frozen": False,
+        "release_version": str(doc.get("release_version") or ""),
+        "gate_90d_target_utc": target_dt.isoformat(),
+        "remaining_days": 0,
+    }
 
 
 def _parse_security_qa_input(raw_qa: Any) -> list[tuple[str, str]]:
@@ -115,8 +205,8 @@ def _extract_unsealed_venue_creds(venue: str, *, secrets_path: Path | None) -> t
             ready = False
         return ready, {}
     if v == "ibkr":
-        acc = get_secret("ibkr_account_id", env_var="IBKR_ACCOUNT_ID", path=secrets_path)
-        return True, {"account_id": acc}
+        acc = str(get_secret("ibkr_account_id", env_var="IBKR_ACCOUNT_ID", path=secrets_path) or "").strip()
+        return bool(acc), {"account_id": acc}
     return False, {}
 
 
@@ -413,10 +503,8 @@ def handle_security_post(handler: Any, srv: Any, path: str, body: dict[str, Any]
                 return True
             with srv._security_lock:
                 pending = dict(srv._pending_enroll or {})
-            totp_secret = str(
-                body.get("totp_secret") or body.get("totp_secret_b32") or pending.get("totp_secret") or ""
-            ).strip()
-            recovery_key = str(body.get("recovery_key") or pending.get("recovery_key") or "").strip()
+            totp_secret = str(pending.get("totp_secret") or "").strip()
+            recovery_key = str(pending.get("recovery_key") or "").strip()
             if not totp_secret or not recovery_key:
                 handler._send_json(
                     {"ok": False, "error": "未检测到待绑定的 TOTP 密钥或恢复密钥，请先执行初始化生成步骤。"},
@@ -627,16 +715,44 @@ def handle_security_post(handler: Any, srv: Any, path: str, body: dict[str, Any]
         try:
             seal_res = srv.security_vault.seal_and_zeroize(emergency=False, reason="manual_lock")
             reverted = False
-            eff_mode = "paper"
+            eff_mode = "unknown"
+            downgrade_err: str | None = None
             try:
                 reverted, eff_mode = _downgrade_to_paper_atomic(srv.runtime_config_path)
+            except Exception as dg_err:  # noqa: BLE001
+                downgrade_err = sanitize_text(f"{type(dg_err).__name__}: {dg_err}")
+                try:
+                    eff_mode = str(load_runtime_config(srv.runtime_config_path).execution_mode or "unknown")
+                except Exception:  # noqa: BLE001
+                    eff_mode = "unknown"
+            try:
+                srv.security_audit.record(
+                    "VAULT_SEALED",
+                    "CRITICAL" if downgrade_err else "INFO",
+                    {
+                        "reason": "manual_lock",
+                        "reverted_to_paper": reverted,
+                        "execution_mode": eff_mode,
+                        **({"downgrade_error": downgrade_err} if downgrade_err else {}),
+                    },
+                )
             except Exception:  # noqa: BLE001
                 pass
-            srv.security_audit.record(
-                "VAULT_SEALED",
-                "INFO",
-                {"reason": "manual_lock", "reverted_to_paper": reverted},
-            )
+            if downgrade_err is not None:
+                handler._send_json(
+                    {
+                        "ok": False,
+                        "code": "DOWNGRADE_TO_PAPER_FAILED",
+                        "sealed": True,
+                        "execution_mode": eff_mode,
+                        "reverted_to_paper": False,
+                        "error": f"金库已封存清零，但降级运行模式至 paper 失败：{downgrade_err}",
+                        "vault": srv.security_vault.status(),
+                        "detail": seal_res,
+                    },
+                    500,
+                )
+                return True
             handler._send_json(
                 {
                     "ok": True,
@@ -671,7 +787,20 @@ def handle_security_post(handler: Any, srv: Any, path: str, body: dict[str, Any]
             if bool(body.get("check_tls", False)):
                 raw_hosts = body.get("tls_hosts")
                 if isinstance(raw_hosts, list) and raw_hosts:
-                    targets = [str(h).strip() for h in raw_hosts if str(h).strip()][:6]
+                    targets = [str(h).strip().lower() for h in raw_hosts if str(h).strip()][:6]
+                    disallowed = [h for h in targets if h not in ALLOWED_TLS_AUDIT_HOSTS]
+                    if disallowed:
+                        handler._send_json(
+                            {
+                                "ok": False,
+                                "code": "INVALID_TLS_HOST",
+                                "error": sanitize_text(
+                                    f"安全拦截：TLS 巡检仅允许官方交易所主机名白名单，已拒绝非法目标 ({', '.join(disallowed)})"
+                                ),
+                            },
+                            400,
+                        )
+                        return True
                 else:
                     rt_cfg = load_runtime_config(srv.runtime_config_path)
                     v_map = {
@@ -780,10 +909,17 @@ def handle_security_post(handler: Any, srv: Any, path: str, body: dict[str, Any]
 
     if path == "/api/kill":
         enable_kill_switch("网页看板手动触发紧急停止", path=srv.kill_switch_path)
+        reverted = False
+        eff_mode = "unknown"
+        downgrade_err: str | None = None
         try:
-            _downgrade_to_paper_atomic(srv.runtime_config_path)
-        except Exception:  # noqa: BLE001
-            pass
+            reverted, eff_mode = _downgrade_to_paper_atomic(srv.runtime_config_path)
+        except Exception as dg_err:  # noqa: BLE001
+            downgrade_err = sanitize_text(f"{type(dg_err).__name__}: {dg_err}")
+            try:
+                eff_mode = str(load_runtime_config(srv.runtime_config_path).execution_mode or "unknown")
+            except Exception:  # noqa: BLE001
+                eff_mode = "unknown"
         srv.security_vault.seal_and_zeroize(
             emergency=True,
             reason="kill_switch_activated",
@@ -792,15 +928,35 @@ def handle_security_post(handler: Any, srv: Any, path: str, body: dict[str, Any]
             srv.security_audit.record(
                 "KILL_SWITCH_ACTIVATED",
                 "CRITICAL",
-                {"source": "dashboard", "vault_emergency_sealed": True},
+                {
+                    "source": "dashboard",
+                    "vault_emergency_sealed": True,
+                    "reverted_to_paper": reverted,
+                    "execution_mode": eff_mode,
+                    **({"downgrade_error": downgrade_err} if downgrade_err else {}),
+                },
             )
         except Exception:  # noqa: BLE001
             pass
+        if downgrade_err is not None:
+            handler._send_json(
+                {
+                    "ok": False,
+                    "code": "DOWNGRADE_TO_PAPER_FAILED",
+                    "kill_switch": True,
+                    "execution_mode": eff_mode,
+                    "reverted_to_paper": False,
+                    "error": f"紧急停止 (KILL) 与金库封存已生效，但降级运行模式至 paper 失败：{downgrade_err}",
+                    "vault": srv.security_vault.status(),
+                },
+                500,
+            )
+            return True
         handler._send_json(
             {
                 "ok": True,
                 "kill_switch": True,
-                "execution_mode": "paper",
+                "execution_mode": eff_mode,
                 "vault": srv.security_vault.status(),
             },
             200,
@@ -940,7 +1096,30 @@ def handle_security_post(handler: Any, srv: Any, path: str, body: dict[str, Any]
                 )
                 return True
 
-            # 1. 双保险校验：急停、风险声明、确认短语
+            # 1. 双保险校验：90天模拟盘冻结期守卫、急停、风险声明、确认短语
+            freeze_blocked, freeze_info = _check_paper_freeze_guard(srv.runtime_config_path)
+            if freeze_blocked:
+                try:
+                    srv.security_audit.record(
+                        "LIVE_UNLOCK_DENIED",
+                        "WARNING",
+                        {"reason": "PAPER_FREEZE_ACTIVE", "venue": cur_cfg.venue, "freeze": freeze_info},
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
+                handler._send_json(
+                    {
+                        "ok": False,
+                        "code": "PAPER_FREEZE_ACTIVE",
+                        "error": (
+                            f"模拟盘验证冻结期尚未届满（剩余 {freeze_info.get('remaining_days', 90)} 天，"
+                            f"解冻目标 {freeze_info.get('gate_90d_target_utc') or '未知'}），禁止切换至实盘模式。"
+                        ),
+                        "paper_freeze": freeze_info,
+                    },
+                    403,
+                )
+                return True
             if is_kill_switch_active(srv.kill_switch_path):
                 handler._send_json(
                     {"ok": False, "error": "紧急停止开关 (KILL) 处于激活状态，请先点击「恢复」再开启实盘。"},
@@ -1252,6 +1431,29 @@ def handle_security_post(handler: Any, srv: Any, path: str, body: dict[str, Any]
                 secrets_path=srv.secrets_path,
                 provider=effective_prov,
             )
+            if not bool(live_gate.get("live_unlocked")):
+                try:
+                    srv.security_audit.record(
+                        "PREDICTION_LIVE_UNLOCK_DENIED",
+                        "WARNING",
+                        {
+                            "source": "/api/prediction/live-mode",
+                            "prediction_live_provider": effective_prov,
+                            "live_gate": live_gate,
+                        },
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
+                handler._send_json(
+                    {
+                        "ok": False,
+                        "code": "PREDICTION_LIVE_GATE_BLOCKED",
+                        "error": "预测市场实盘准入门禁尚未解锁（请先满足模拟盘校准、Brier/盈亏及凭据要求），严禁开启预测实盘。",
+                        "live_gate": live_gate,
+                    },
+                    403,
+                )
+                return True
 
             # 若用户主动启用了安全金库 MFA，强制执行解封与 Step-Up TOTP 校验；否则允许本机基础加密模式直接解锁
             if srv.security_vault.is_enrolled():

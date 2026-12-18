@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import inspect
 import json
+import math
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
@@ -120,9 +121,9 @@ class LiveBroker(LedgerBookkeepingMixin):
             try:
                 with FileLock(self.ledger_path.with_suffix(".lock")):
                     atomic_write_json(self.ledger_path, payload)
-            except OSError as error:
-                reason = f"无法写入实盘账本（已立即封停交易）：{error}"
-                # FIX-5: _save 失败必须立即在内存置 blocked 并停止所有交易；若还能写盘则持久化阻断态
+            except (OSError, TypeError, ValueError) as error:
+                reason = f"无法写入实盘账本（已立即封停交易）：{type(error).__name__}: {error}"
+                # FIX-5: _save 失败（含 I/O 与非有限/不可序列化异常）必须立即在内存置 blocked 并停止所有交易
                 if hasattr(self, "_ledger") and isinstance(self._ledger, dict):
                     self._ledger["blocked"] = True
                     self._ledger["blocked_reason"] = reason
@@ -137,7 +138,7 @@ class LiveBroker(LedgerBookkeepingMixin):
                     )
                     with FileLock(self.ledger_path.with_suffix(".lock")):
                         atomic_write_json(self.ledger_path, target_payload)
-                except OSError:
+                except (OSError, TypeError, ValueError):
                     pass
                 raise BrokerError("blocked", reason) from None
 
@@ -202,6 +203,22 @@ class LiveBroker(LedgerBookkeepingMixin):
     def cash(self) -> float:
         with self._lock:
             return round(self._cash, 4)
+
+    def available_cash(self) -> float:
+        """扣减全部在途 BUY 挂单与未决 BUY 意图冻结额后的真实可用现金。"""
+        with self._lock:
+            reserved = 0.0
+            for o in self.open_orders():
+                if str(o.side).upper() != "BUY":
+                    continue
+                rem_qty = max(0.0, float(o.quantity) - float(o.filled_quantity))
+                px = float(o.limit_price)
+                if math.isfinite(rem_qty) and math.isfinite(px) and rem_qty > 0.0 and px > 0.0:
+                    reserved += rem_qty * px
+            base_cash = float(self._cash)
+            if not math.isfinite(base_cash):
+                return 0.0
+            return round(max(0.0, base_cash - reserved), 4)
 
     def positions(self) -> dict[str, Position]:
         with self._lock:
@@ -356,14 +373,17 @@ class LiveBroker(LedgerBookkeepingMixin):
         with self._lock:
             intents = self._ledger.setdefault("pending_intents", {})
             snapshot: list[tuple[str, dict[str, Any]]] = []
+            mutated = False
             for cid, rec in list(intents.items()):
                 if cid in self._inflight_intent_ids:
                     continue
                 if not isinstance(rec, dict):
                     intents.pop(cid, None)
+                    mutated = True
                     continue
                 if str(rec.get("status") or "").strip().upper() not in _UNRESOLVED_INTENT_STATUSES:
                     intents.pop(cid, None)
+                    mutated = True
                     continue
                 snapshot.append((cid, dict(rec)))
 
@@ -386,6 +406,7 @@ class LiveBroker(LedgerBookkeepingMixin):
                 st = str(rec.get("status") or "").strip().upper()
                 if st not in _UNRESOLVED_INTENT_STATUSES:
                     intents.pop(cid, None)
+                    mutated = True
                     continue
                 outcome, match = outcomes.get(cid, ("not_found", None))
                 if outcome == "found" and isinstance(match, dict):
@@ -395,6 +416,7 @@ class LiveBroker(LedgerBookkeepingMixin):
                     if m_status in (PROVEN_TERMINAL_ORDER_STATUSES - {"FILLED"}) and m_filled <= 1e-6:
                         # 明确证明已撤单/拒单/过期且零成交 -> 安全解除意图
                         intents.pop(cid, None)
+                        mutated = True
                     else:
                         if oid not in pending:
                             pending[oid] = {
@@ -409,16 +431,20 @@ class LiveBroker(LedgerBookkeepingMixin):
                                 orders_map = self._ledger.setdefault("orders_by_day", {})
                                 orders_map[day_key] = int(orders_map.get(day_key, 0)) + 1
                         intents.pop(cid, None)
+                        mutated = True
                 else:
                     # 短时看不到或查单出错：严格保持 UNKNOWN 阻断，绝不删除意图或重放 POST
                     rec["status"] = "UNKNOWN"
                     rec["last_checked_at"] = now_dt.isoformat()
                     rec["last_lookup_outcome"] = outcome
+                    mutated = True
                     if rec.get("recovered_on_restart"):
                         unresolved_restart_cids.append(cid)
 
             if not unresolved_restart_cids:
                 self._startup_unresolved_intents = False
+            if mutated:
+                self._save()
         return unresolved_restart_cids
 
     def _update_daily_equity(self, cash_val: float, broker_positions: dict[str, Position]) -> None:
@@ -681,6 +707,19 @@ class LiveBroker(LedgerBookkeepingMixin):
         session_phase: str | None = None,
         client_intent_id: str | None = None,
     ) -> str:
+        # 入口严格校验 qty / limit_price 为有限正数，杜绝 NaN/Inf/<=0 污染 WAL 或进入券商
+        if (
+            isinstance(qty, bool)
+            or isinstance(limit_price, bool)
+            or not isinstance(qty, (int, float))
+            or not isinstance(limit_price, (int, float))
+            or not math.isfinite(float(qty))
+            or not math.isfinite(float(limit_price))
+            or float(qty) <= 0.0
+            or float(limit_price) <= 0.0
+        ):
+            raise BrokerError("rejected", f"委托数量 ({qty}) 与限价 ({limit_price}) 必须为有限正数 (> 0)")
+
         # 初始只读同步在锁外执行，其内部所有券商 I/O 同样不持有 self._lock。
         self.sync()
         with self._lock:
@@ -689,6 +728,8 @@ class LiveBroker(LedgerBookkeepingMixin):
             acct_hash = self._account_hash
             norm_sym = symbol.strip().upper()
             norm_side = side.strip().upper()
+            if norm_side not in {"BUY", "SELL"}:
+                raise BrokerError("rejected", f"非法委托方向：{side}")
 
             # FIX-3 & FIX-5: 若该标的存在未决意图 (UNKNOWN/SUBMITTING) 或未确认终态挂单，严格阻断新单；
             # 保护性 SELL 仅在存在同标的未决/不确定 SELL 时才阻断，绝不因未决 BUY 阻塞止损/止盈平仓。
@@ -707,6 +748,8 @@ class LiveBroker(LedgerBookkeepingMixin):
                 clean_price = round(raw_lp, 4) if raw_lp < 1.0 else round(raw_lp, 2)
                 if clean_price >= 1.0:
                     clean_price = round(clean_price, 2)
+            if clean_qty <= 0.0 or clean_price <= 0.0:
+                raise BrokerError("rejected", f"规整后委托数量 ({clean_qty}) 或限价 ({clean_price}) 必须严格 > 0")
 
             now = self._clock()
             cid = str(client_intent_id or "").strip() or _deterministic_equity_intent_id(

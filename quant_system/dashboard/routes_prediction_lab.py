@@ -111,11 +111,12 @@ def handle_prediction_lab_get(handler: Any, srv: Any, path: str, qs: dict[str, l
             from quant_system.prediction.combinatorial_arb import load_combinatorial_arb_scan
             from quant_system.prediction.prediction_ledger import load_prediction_paper_ledger
             from quant_system.prediction.slow_lp_maker import load_slow_lp_state
+            from quant_system.prediction.superforecaster import refresh_scan_rows_zh
             from quant_system.prediction.tail_carry import load_tail_carry_scan
             from quant_system.secrets_store import get_secret_masked
 
             rt_cfg = load_runtime_config(srv.runtime_config_path)
-            p_scan = _read_json(_resolved_pred_scan_path())
+            p_scan = refresh_scan_rows_zh(_read_json(_resolved_pred_scan_path()))
             p_ledger = load_prediction_paper_ledger(
                 _resolved_pred_ledger_override(),
                 initial_capital=rt_cfg.prediction_paper_capital_usd,

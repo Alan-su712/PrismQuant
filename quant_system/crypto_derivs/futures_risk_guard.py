@@ -46,6 +46,12 @@ MAX_DAILY_DRAWDOWN_PCT = 5.0
 EXTREME_FUNDING_8H_PCT = 0.15  # 0.15% / 8h ≈ 164% APR
 
 
+def _is_finite_real(val: Any) -> bool:
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        return False
+    return math.isfinite(float(val))
+
+
 def estimate_isolated_liquidation_price(
     *,
     entry_price: float,
@@ -55,6 +61,8 @@ def estimate_isolated_liquidation_price(
     symbol: str = "",
 ) -> float:
     """精确估算逐仓模式下的强平触发价格（含一级/标准维持保证金率与单边强平手续费预留）。"""
+    if not (_is_finite_real(entry_price) and _is_finite_real(maint_margin_rate)):
+        return 0.0
     e = float(entry_price)
     lev = max(1, int(leverage))
     if e <= 0.0:
@@ -82,12 +90,21 @@ def size_futures_position(
     conviction: float = 65.0,
 ) -> dict[str, float]:
     """根据 1/4 凯利缩放 + 止损距反推合约张数，确保即便开到 20x，打掉止损总账户最多亏 1.5%~3.0%。"""
+    if not (
+        _is_finite_real(equity_usd)
+        and _is_finite_real(entry_price)
+        and _is_finite_real(stop_price)
+        and _is_finite_real(max_risk_per_trade_pct)
+        and _is_finite_real(kelly_fraction)
+        and _is_finite_real(conviction)
+    ):
+        return {"quantity": 0.0, "notional_usd": 0.0, "initial_margin_usd": 0.0, "risk_usd": 0.0, "risk_pct": 0.0}
     eq = max(0.0, float(equity_usd))
     entry = float(entry_price)
     stop = float(stop_price)
     lev = max(1, min(MAX_ALLOWED_LEVERAGE, int(leverage)))
     if eq <= 0.0 or entry <= 0.0 or stop <= 0.0 or abs(entry - stop) <= 1e-12:
-        return {"quantity": 0.0, "notional_usd": 0.0, "initial_margin_usd": 0.0, "risk_usd": 0.0}
+        return {"quantity": 0.0, "notional_usd": 0.0, "initial_margin_usd": 0.0, "risk_usd": 0.0, "risk_pct": 0.0}
 
     stop_dist_per_unit = abs(entry - stop)
     round_trip_fee_per_unit = entry * (TAKER_FEE_RATE * 2.0)
@@ -167,11 +184,12 @@ class FuturesRiskGuard:
         triggered: list[str] = []
 
         def _reject(msg: str, eff_lev: int = 1, liq: float = 0.0, sd: float = 0.0, ld: float = 0.0, buf: float = 0.0) -> FuturesOrderCheck:
+            safe_req_lev = int(requested_leverage) if _is_finite_real(requested_leverage) else 0
             return FuturesOrderCheck(
                 approved=False,
                 symbol=sym,
                 side=s_norm,
-                requested_leverage=int(requested_leverage),
+                requested_leverage=safe_req_lev,
                 effective_leverage=eff_lev,
                 margin_mode=str(margin_mode or "").upper(),
                 quantity=0.0,
@@ -184,6 +202,21 @@ class FuturesRiskGuard:
                 reason=msg,
                 triggered_locks=tuple(triggered),
             )
+
+        # Fail-Closed 入口全量有限实数校验（严防 NaN/Inf 绕过权益、回撤、资金费率或保证金比较）
+        if not (
+            _is_finite_real(entry_price)
+            and (stop_price is None or _is_finite_real(stop_price))
+            and _is_finite_real(requested_leverage)
+            and _is_finite_real(equity_usd)
+            and _is_finite_real(available_balance_usd)
+            and _is_finite_real(daily_pnl_usd)
+            and _is_finite_real(funding_rate_pct)
+            and _is_finite_real(max_risk_per_trade_pct)
+            and _is_finite_real(conviction)
+        ):
+            triggered.append("NON_FINITE_INPUT")
+            return _reject("风控锁拦截：合约风控输入包含非有限数值 (NaN/Inf)，Fail-Closed 拒绝开仓")
 
         # Lock 0: Kill Switch & Daily Drawdown Circuit Breaker
         if is_kill_switch_active(kill_switch_path or KILL_SWITCH_PATH):
@@ -354,6 +387,7 @@ class CryptoLiveGate:
     def check(
         *,
         futures_paper_ledger_path: Path | None = None,
+        paper_state_path: Path | None = None,
         kill_switch_path: Path | None = None,
         requested_capital_usd: float = 100.0,
         live_capital_cap_usd: float = 100.0,
@@ -374,33 +408,53 @@ class CryptoLiveGate:
             HARD_MAX_LEVERAGE,
             HARD_MAX_LEVERAGE if allow_high_leverage_sandbox else SANDBOX_DEFAULT_MAX_LEVERAGE,
         )
-        if int(requested_leverage) > max_lev or int(requested_leverage) > HARD_MAX_LEVERAGE or int(requested_leverage) < 1:
+        if (
+            not _is_finite_real(requested_leverage)
+            or int(requested_leverage) > max_lev
+            or int(requested_leverage) > HARD_MAX_LEVERAGE
+            or int(requested_leverage) < 1
+        ):
             reasons.append(f"实盘杠杆 {requested_leverage}x 超出当前允许上限 {max_lev}x（绝对硬上限 {HARD_MAX_LEVERAGE}x）")
 
-        if float(live_capital_cap_usd) <= 0.0:
+        cap_ok = _is_finite_real(live_capital_cap_usd)
+        req_ok = _is_finite_real(requested_capital_usd)
+        if not cap_ok or not req_ok:
+            reasons.append("加密实盘本金或请求保证金参数包含非有限数值 (NaN/Inf)")
+        elif float(live_capital_cap_usd) <= 0.0:
             reasons.append("加密实盘本金上限锁必须大于 $0")
+        elif float(requested_capital_usd) <= 0.0:
+            reasons.append("拟投入实盘保证金必须大于 $0")
         elif float(requested_capital_usd) > float(live_capital_cap_usd) + 1e-9:
             reasons.append(
-                f"拟投入实盘保证金 ${requested_capital_usd:.2f} 超过当前加密实盘本金上限锁 ${live_capital_cap_usd:.2f}"
+                f"拟投入实盘保证金 ${float(requested_capital_usd):.2f} 超过当前加密实盘本金上限锁 ${float(live_capital_cap_usd):.2f}"
             )
 
         ledger_p = Path(futures_paper_ledger_path or FUTURES_PAPER_LEDGER_PATH)
+        state_p = Path(paper_state_path) if paper_state_path is not None else None
         fills_count = 0
+        any_valid_source = False
+        corrupt_sources = 0
+
+        for src_p in (ledger_p, state_p):
+            if src_p is None or not src_p.is_file():
+                continue
+            data = safe_read_json(src_p, default=None)
+            if not isinstance(data, dict):
+                corrupt_sources += 1
+                continue
+            any_valid_source = True
+            src_fills = len(data.get("fills") or data.get("closed_trades") or [])
+            if src_fills > fills_count:
+                fills_count = src_fills
+
         if int(min_paper_trades) > 0:
-            if not ledger_p.is_file():
-                reasons.append(f"尚未在合约模拟盘完成对账运行（请至少先跑通 {min_paper_trades} 笔合约模拟成交）")
-            else:
-                data = safe_read_json(ledger_p, default=None)
-                if not isinstance(data, dict):
+            if not any_valid_source:
+                if corrupt_sources > 0:
                     reasons.append("合约模拟盘账本损坏，需重新生成验证")
                 else:
-                    fills_count = len(data.get("fills") or data.get("closed_trades") or [])
-                    if fills_count < min_paper_trades:
-                        reasons.append(f"合约模拟盘有效成交笔数不足 ({fills_count} / {min_paper_trades})")
-        elif ledger_p.is_file():
-            data = safe_read_json(ledger_p, default=None)
-            if isinstance(data, dict):
-                fills_count = len(data.get("fills") or data.get("closed_trades") or [])
+                    reasons.append(f"尚未在合约模拟盘完成对账运行（请至少先跑通 {min_paper_trades} 笔合约模拟成交）")
+            elif fills_count < int(min_paper_trades):
+                reasons.append(f"合约模拟盘有效成交笔数不足 ({fills_count} / {min_paper_trades})")
 
         return {
             "passed": len(reasons) == 0,
@@ -408,7 +462,7 @@ class CryptoLiveGate:
             "paper_fills": fills_count,
             "min_paper_trades": min_paper_trades,
             "margin_mode": norm_mode or "UNKNOWN",
-            "live_capital_cap_usd": round(float(live_capital_cap_usd), 2),
+            "live_capital_cap_usd": round(float(live_capital_cap_usd), 2) if cap_ok else 0.0,
             "max_allowed_leverage": max_lev,
         }
 

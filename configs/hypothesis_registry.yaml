@@ -534,3 +534,91 @@ hypotheses:
         要求 OOS 夏普 >= 0.40、DSR 置信度 >= 50%、PBO <= 35%、2x 滑点 OOS 净收益 > 0%、
         OOS 最大回撤 <= 15% 且零破产；任意一项不达标立即证伪淘汰。
     status: "READY_FOR_AUDIT"
+
+  - hypothesis_id: "H_MS08_CRYPTO_DELTA_NEUTRAL_CARRY"
+    title_cn: "加密现永 1:1 Delta 中性资金费率收租组合"
+    title_en: "Crypto 1:1 Delta-Neutral Spot-Perp Funding Carry"
+    institution_lineage: "Wintermute / Jump / Crypto Delta-Neutral Desk"
+    market_track: "crypto"
+    universe: "crypto_broad"
+    interval: "4h"
+    evaluation_mode: "institutional_portfolio"
+    strategy_preset: "delta_neutral_funding_carry"
+    economic_mechanism: "Delta-neutral 1:1 spot-long + perpetual-short funding rate harvest under 1.5x capital utilization, realistic 24bps/48bps VIP0 roundtrip costs, and negative-funding exit protection."
+    counterparty: "Leveraged crypto retail long traders paying persistent positive funding premium during bull/momentum regimes."
+    required_data:
+      - "rich_bars(market=crypto, interval=4h): o, h, l, c, v, funding_rate"
+      - "min_symbols >= 6 (target crypto_broad perpetuals with spot-perp liquidity)"
+      - "min_bars_per_symbol >= 240 (80/20 OOS + DSR + CSCV/PBO + 2x 48bps VIP0 stress)"
+    formula_or_factor: "delta_neutral_funding_carry"
+    signal_direction: 1
+    expected_half_life_bars: 24
+    free_params: 4
+    forward_horizon: 6
+    min_symbols: 6
+    min_bars_per_symbol: 240
+    load_limit: 4500
+    rebalance_bars: 6
+    vol_target_ann: 0.10
+    execution_fee_mode: "taker"
+    default_params:
+      max_open_pairs: 6
+      safety_margin_pct: 2.5
+      funding_ma_bars: 24
+      neg_exit_streak: 2
+    kill_criteria:
+      min_oos_sharpe: 0.40
+      min_dsr_prob: 0.50
+      max_pbo: 0.35
+      require_stress_2x_positive: true
+      max_oos_dd_pct: 15.0
+      rule_summary: >-
+        80/20 样本外盲测 + 1.5x 资本硬约束 + 24bps/48bps VIP0 真实双边摩擦 + 负费率连续退场保护 +
+        DSR + CSCV/PBO + 2x 滑点压力大考：要求 OOS 夏普 >= 0.40、DSR 置信度 >= 50%、PBO <= 35%、
+        2x 滑点 OOS 净收益 > 0%、OOS 最大回撤 <= 15% 且零破产；任意一项不达标立即证伪淘汰。
+    status: "READY_FOR_AUDIT"
+
+  - hypothesis_id: "H_MS09_TRADFI_SEC_EVENT_PEAD_INSIDER"
+    title_cn: "美股严格 PIT SEC Form 4 高管集群真买入与 8-K 盈余漂移事件组合"
+    title_en: "US Equities Strict PIT SEC Form 4 Insider Cluster & 8-K PEAD Event Alpha"
+    institution_lineage: "Point72 / Citadel / Academic Event-Driven PEAD & Insider Desk"
+    market_track: "tradfi"
+    universe: "tradfi_50"
+    interval: "1d"
+    evaluation_mode: "institutional_portfolio"
+    strategy_preset: "sec_event_pead_insider"
+    economic_mechanism: "Strictly PIT (filed_date+1) US equity event-driven alpha combining Form 4 open-market cluster insider buying ('P' code) and 8-K post-earnings announcement drift (PEAD) with negative-event exclusion."
+    counterparty: "Slow institutional analyst coverage updates and behavioral underreaction to verifiable corporate insider/8-K disclosures."
+    required_data:
+      - "rich_bars(market=tradfi, interval=1d): o, h, l, c, v (PIT-aligned, zero pre-listing bfill)"
+      - "sec_structured_events(DuckDB PIT available_date = filed_date + 1): Form 4 open-market 'P'/'S' & 8-K events"
+      - "min_required_events >= 20 (strict DATA_BUILDING below threshold, zero fabricated events)"
+    formula_or_factor: "sec_event_pead_insider"
+    signal_direction: 1
+    expected_half_life_bars: 20
+    free_params: 4
+    forward_horizon: 20
+    min_symbols: 8
+    min_bars_per_symbol: 160
+    min_required_events: 20
+    load_limit: 4000
+    rebalance_bars: 5
+    vol_target_ann: 0.12
+    execution_fee_mode: "taker"
+    default_params:
+      hold_bars: 20
+      cluster_window_days: 30
+      min_cluster_buyers: 2
+      min_single_buy_usd: 250000.0
+    kill_criteria:
+      min_oos_sharpe: 0.40
+      min_dsr_prob: 0.50
+      max_pbo: 0.35
+      require_stress_2x_positive: true
+      max_oos_dd_pct: 25.0
+      rule_summary: >-
+        80/20 样本外盲测 + 严格 PIT (filed_date+1) SEC Form 4 高管集群买入与 8-K PEAD 事件驱动 +
+        DSR + CSCV/PBO + 2x 滑点压力大考：有效事件数 < 20 时诚实标为 DATA_BUILDING；达标后要求
+        OOS 夏普 >= 0.40、DSR 置信度 >= 50%、PBO <= 35%、2x 滑点 OOS 净收益 > 0%、
+        OOS 最大回撤 <= 25% 且零破产；任意一项不达标立即证伪淘汰。
+    status: "READY_FOR_AUDIT"
