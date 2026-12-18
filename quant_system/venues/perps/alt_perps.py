@@ -40,6 +40,8 @@ from quant_system.venues.perps.base import (
     unconfigured_account_summary,
 )
 
+HARD_MAX_LEVERAGE = 30
+
 # ---------------------------------------------------------------------------
 # 1. Bitget USDT-M Mix Futures V2
 # ---------------------------------------------------------------------------
@@ -308,8 +310,8 @@ class BitgetOmniAdapter(BaseOmniPerpAdapter):
         if float(quantity) <= 0.0 or float(limit_price) <= 0.0 or float(stop_price) <= 0.0:
             raise BrokerError("rejected", "Bitget 开仓数量、限价与服务端止损价必须严格 > 0")
         lev = int(leverage)
-        if lev < 1 or lev > 125:
-            raise BrokerError("rejected", f"无效 Bitget 杠杆倍数 {lev}x，需位于 [1x, 125x]")
+        if lev < 1 or lev > HARD_MAX_LEVERAGE:
+            raise BrokerError("rejected", f"风控硬锁拦截：无效 Bitget 杠杆倍数 {lev}x，超出硬上限 [1x, {HARD_MAX_LEVERAGE}x]")
 
         if sym not in self._meta_cache and not self._has_custom_transport:
             try:

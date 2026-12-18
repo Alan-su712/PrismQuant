@@ -15,7 +15,7 @@ This roadmap describes the direction of PrismQuant (product surface: **Lumen OS*
 | [v0.30.0](#v0300--lumen-os-15-razor-edfs-alpha-x-phase-02-prediction-3-pillar--project-razor) | **Lumen OS 1.5 (Razor)**: EDFS irregular unfair LLM scheduling, Crypto Alpha-X Phase 0–2 (PIT archive, drift audit, carry shadow ledger, hard `<= 30x` cap & `>= 5x` risk modal), Prediction 3-Pillar, Project Razor (`16.6×` warm HTML speedup), 42-command CLI & 13-client MCP | **Released** 2026-12-13 | Done |
 | [v0.30.1 – v0.30.2](#v0301--v0302--platform-first-official-data-custom-py-6-gate-studio--institutional-quant-hardening) | Platform-first official data (US 4 brokers + Crypto primary exchanges), 5 Core Strategies + Custom `.py` 6-gate AST Studio (`prismflow_ast_rmt` retired), turnover-proportional cost, 80% IS lock, Newey-West HAC, monotonic LLM governance lock & Crypto 36-perp broad pool | **Released** 2026-12-13 | Done |
 | [v0.31.0](#v0310--top-journal-math-kernels--dual-loop-autonomous-llm-research) | Gârleanu & Pedersen (2013) dynamic rebalancing, Man AHL (2015) bell-curve response, Stage 4 LLM AST factor mining + Stage 7→6 experiment loop, Liquid Glass date picker & Shadow Paper alpha-decay sentinel | **Released** 2026-12-13 | Done |
-| [v0.34.0](#v0315--institutional-red-team-live-safety-edfs-appcontainerposix-sandbox--6-round-quant-math-hardening) | Institutional red-team hardening: 7-venue crypto & US `LiveBroker` live safety parity, `<= 30x` hard global leverage gate, EDFS process-wide `permanent_ctx` + Windows AppContainer/Job Object & POSIX zero-pickle sandbox (69 tests), 6-round quant math hardening, `/evidence` admin `401` auth (220 governed modules / 743 edges / 942 tests) | **Released (Latest)** 2026-12-16 | Done |
+| [v0.35.0](#v0315--institutional-red-team-live-safety-edfs-appcontainerposix-sandbox--6-round-quant-math-hardening) | Institutional red-team hardening: 7-venue crypto & US `LiveBroker` live safety parity, `<= 30x` hard global leverage gate, EDFS process-wide `permanent_ctx` + Windows AppContainer/Job Object & POSIX zero-pickle sandbox (69 tests), 6-round quant math hardening, `/evidence` admin `401` auth (220 governed modules / 743 edges / 942 tests) | **Released (Latest)** 2026-12-16 | Done |
 | [v1.0.0](#v100--isolation-and-live-adversarial-validation) | Runtime-revocable plugin capabilities, Binance private WebSocket write path, 30-day multi-venue live adversarial validation & SemVer API freeze | Planned, criteria-gated | Criteria-gated |
 
 Status meanings:
@@ -25,7 +25,7 @@ Status meanings:
 - **Planned** — accepted as direction, not started.
 - **Criteria-gated** — no date is meaningful until the exit criteria pass; the version number is reserved, not promised.
 
-## v0.34.0 — Institutional Red-Team Live Safety, EDFS AppContainer/POSIX Sandbox & 6-Round Quant Math Hardening
+## v0.35.0 — Institutional Red-Team Live Safety, EDFS AppContainer/POSIX Sandbox & 6-Round Quant Math Hardening
 
 **Released 2026-12-16 (Latest).** Delivered (`216` governed Python modules across `25` subpackages + `15` root modules, `725` module-level edges, `0` violations; `942` automated offline tests across `142` test files; `1,124` DOM i18n keys across `8` languages):
 - **Live Execution Safety Parity (Crypto 7 Perp Venues & US Equities)**: Real `KILL_SWITCH` open-entry cancellation preserving `reduceOnly` stops across all 7 perpetual adapters (**Binance, Bybit, OKX, Bitget, GateIO, KuCoin, Hyperliquid**); deterministic `client_order_id` write-ahead intents + timeout order verification (`NOT_FOUND` never treated as terminal proof); Binance pre-entry position baseline-delta rollback; OKX `ct_val` conversion; **hard global leverage ceiling `<= 30x`** enforced across both `evaluate_entry` and `CryptoLiveGate.check` (even under `sandbox=True`; TradFi `<= 10x` / off-hours `<= 3x`); Binance HTTP 451 automatic OKX fallback; US `LiveBroker` `fsync` write-ahead intents, monotonic `_mutation_seq` concurrency guard, `confirmed_filled` settlement, protective `SELL` exemption, independent `<= 1s` kill-monitor backoff, and unified manual terminal `LiveBroker` ledger routing.
@@ -106,7 +106,7 @@ Delivered:
 
 ## v0.12.0 — Execution realism in the loop
 
-**Released 2026-12-09 (followed by `v0.13.0` and hardened through `v0.34.0`).** Brought Stage A vs Stage B friction/Reality Gap waterfalls, standalone 6-Layer Risk Command Center, Shadow-to-Live candidate promotion, queue-position simulation (`QueueAwarePerpSimulator`), and bilingual documentation parity into the standard workflow (with honest execution-realism boundaries maintained in [`docs/EXECUTION_REALISM.md`](docs/EXECUTION_REALISM.md) and [`docs/CLAIMS.md`](docs/CLAIMS.md)).
+**Released 2026-12-09 (followed by `v0.13.0` and hardened through `v0.35.0`).** Brought Stage A vs Stage B friction/Reality Gap waterfalls, standalone 6-Layer Risk Command Center, Shadow-to-Live candidate promotion, queue-position simulation (`QueueAwarePerpSimulator`), and bilingual documentation parity into the standard workflow (with honest execution-realism boundaries maintained in [`docs/EXECUTION_REALISM.md`](docs/EXECUTION_REALISM.md) and [`docs/CLAIMS.md`](docs/CLAIMS.md)).
 
 Scope delivered & ongoing boundaries:
 
@@ -118,9 +118,9 @@ Scope delivered & ongoing boundaries:
 
 The 1.0 line is about not trusting plugins, strategy code, or a single exchange with the machine or the money. It is a safety milestone, not a feature milestone.
 
-**Progress shipped as of `v0.34.0`:**
-- **EDFS & Strategy Process Isolation (Shipped in `v0.30.1` / `v0.34.0`)**: Process-wide unremovable `permanent_ctx` air-gap guard, Windows **AppContainer + Job Object** (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) and POSIX **isolated process-group** zero-pickle JSON IPC sandbox (`edfs/sandbox.py`, 69 EDFS tests), M2 subprocess plugin sandbox (`plugin_sandbox.py`), and 6-gate static AST audit for custom `.py` strategies (`custom_loader.py`).
-- **REST Live Execution Hardening (Shipped in `v0.34.0`)**: US `LiveBroker` `fsync` write-ahead intents, monotonic `_mutation_seq` concurrency protection, `confirmed_filled` settlement, independent `<= 1s` kill-monitor backoff, and 7-venue crypto `KILL_SWITCH` open-entry cancellation preserving `reduceOnly` + deterministic `client_order_id` reconciliation + hard `<= 30x` leverage ceiling.
+**Progress shipped as of `v0.35.0`:**
+- **EDFS & Strategy Process Isolation (Shipped in `v0.30.1` / `v0.35.0`)**: Process-wide unremovable `permanent_ctx` air-gap guard, Windows **AppContainer + Job Object** (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) and POSIX **isolated process-group** zero-pickle JSON IPC sandbox (`edfs/sandbox.py`, 69 EDFS tests), M2 subprocess plugin sandbox (`plugin_sandbox.py`), and 6-gate static AST audit for custom `.py` strategies (`custom_loader.py`).
+- **REST Live Execution Hardening (Shipped in `v0.35.0`)**: US `LiveBroker` `fsync` write-ahead intents, monotonic `_mutation_seq` concurrency protection, `confirmed_filled` settlement, independent `<= 1s` kill-monitor backoff, and 7-venue crypto `KILL_SWITCH` open-entry cancellation preserving `reduceOnly` + deterministic `client_order_id` reconciliation + hard `<= 30x` leverage ceiling.
 
 **Remaining scope & exit criteria for `v1.0.0` (criteria-gated):**
 

@@ -327,11 +327,15 @@ def test_static_no_place_order_outside_broker_modules():
     allowed = {"live_broker.py", "schwab_client.py"}
     # Terminal HTTP routes / facade are allowed to delegate order actions to the TradingTerminalService only:
     # routes -> `svc.<method>()`, service -> `self.<method>()`. Broker client objects are never touched directly.
-    facade_files = {"routes_trading_terminal.py", "service.py"}
+    facade_rel_paths = {
+        "quant_system/dashboard/routes_trading_terminal.py",
+        "quant_system/trading_terminal/service.py",
+    }
     facade_receivers = {"svc", "self", "service"}
     for path in (ROOT / "quant_system").rglob("*.py"):
         if path.name in allowed:
             continue
+        rel_posix = path.relative_to(ROOT).as_posix()
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
@@ -340,7 +344,7 @@ def test_static_no_place_order_outside_broker_modules():
                     continue
                 recv = node.func.value
                 delegated = (
-                    path.name in facade_files
+                    rel_posix in facade_rel_paths
                     and isinstance(recv, ast.Name)
                     and recv.id in facade_receivers
                 )

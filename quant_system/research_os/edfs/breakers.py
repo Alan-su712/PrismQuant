@@ -737,9 +737,11 @@ def _scan_json_obj_dates(obj: Any, *, key_hint: str = "") -> date | None:
             return dt_txt
         try:
             num = float(s)
-        except ValueError:
+        except ValueError as err:
             if is_tkey:
-                raise HoldoutAirGapError(f"JSON 时间字段 {key_hint!r} 包含无法解析的日期/时间值 {obj!r}，fail-closed 拒绝放行")
+                raise HoldoutAirGapError(
+                    f"JSON 时间字段 {key_hint!r} 包含无法解析的日期/时间值 {obj!r}，fail-closed 拒绝放行"
+                ) from err
             return None
         dt_num = _parse_epoch_number_to_utc_date(num, allow_seconds=is_tkey)
         if dt_num is None and is_tkey and num != 0.0:

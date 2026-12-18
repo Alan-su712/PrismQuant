@@ -1,0 +1,4355 @@
+{
+  "version": 1,
+  "steps": [
+    {
+      "type": "regex",
+      "pattern": "LLM\\s*风险评估已过期或不可用[，,]\\s*禁止开新仓",
+      "flags": "g",
+      "replacement": "LLM risk assessment expired or unavailable; new entries blocked"
+    },
+    {
+      "type": "regex",
+      "pattern": "LLM\\s*红灯[^，,。;；]*禁止开新仓",
+      "flags": "g",
+      "replacement": "LLM red-light alert; new entries blocked"
+    },
+    {
+      "type": "regex",
+      "pattern": "([a-zA-Z0-9_-]+)\\s*请求失败\\s*HTTP\\s*(\\d+)",
+      "flags": "g",
+      "replacement": "$1 request failed (HTTP $2)"
+    },
+    {
+      "type": "regex",
+      "pattern": "单日亏损达到熔断上限[^。]*",
+      "flags": "g",
+      "replacement": "Daily loss limit reached; circuit breaker triggered"
+    },
+    {
+      "type": "regex",
+      "pattern": "最大持仓(?:数)?已满[^。]*",
+      "flags": "g",
+      "replacement": "Max open positions reached"
+    },
+    {
+      "type": "regex",
+      "pattern": "冷却期内禁止重复开仓[^。]*",
+      "flags": "g",
+      "replacement": "Cooldown active; duplicate entry blocked"
+    },
+    {
+      "type": "regex",
+      "pattern": "当前处于美股休市或盘前盘后[^。]*",
+      "flags": "g",
+      "replacement": "US market closed or extended hours; entry skipped"
+    },
+    {
+      "type": "regex",
+      "pattern": "触发风控保护拦截",
+      "flags": "g",
+      "replacement": "Blocked by risk guard"
+    },
+    {
+      "type": "regex",
+      "pattern": "传统金融域跳过杠杆压测",
+      "flags": "g",
+      "replacement": "Skipped leverage stress test in TradFi domain"
+    },
+    {
+      "type": "regex",
+      "pattern": "当前为传统金融域[，,]\\s*暂跳过\\s*Polymarket\\s*套利雷达",
+      "flags": "g",
+      "replacement": "TradFi domain active; skipped Polymarket arb radar"
+    },
+    {
+      "type": "regex",
+      "pattern": "当前为传统金融域[，,]\\s*跳过\\s*5m\\s*校准实验室",
+      "flags": "g",
+      "replacement": "TradFi domain active; skipped 5m calibration lab"
+    },
+    {
+      "type": "regex",
+      "pattern": "当前为传统金融域[，,]\\s*跳过\\s*CLOB\\s*演练预览",
+      "flags": "g",
+      "replacement": "TradFi domain active; skipped CLOB preview"
+    },
+    {
+      "type": "regex",
+      "pattern": "盯盘(?:正常|Normal)\\s*·\\s*扫描\\s*(\\d+)\\s*场\\s*5m\\/15m\\s*[（(]CLOB:\\s*(\\d+)[）)]\\s*·\\s*持仓\\s*(\\d+)\\/(\\d+)\\s*·\\s*T=([\\d.]+)",
+      "flags": "g",
+      "replacement": "Live · Scanned $1 5m/15m (CLOB: $2) · Open $3/$4 · T=$5"
+    },
+    {
+      "type": "regex",
+      "pattern": "盯盘(?:正常|Normal)\\s*·\\s*扫描\\s*(\\d+)\\s*场\\s*5m\\/15m(?:\\s*盘口)?[（(]CLOB(?:\\s*L2)?:\\s*(\\d+)[）)]\\s*·\\s*持仓\\s*(\\d+)\\/(\\d+)",
+      "flags": "g",
+      "replacement": "Live · Scanned $1 5m/15m (CLOB: $2) · Open $3/$4"
+    },
+    {
+      "type": "regex",
+      "pattern": "【(\\d+)分钟涨跌】[^（(]*[（(]([A-Z0-9]+)[）)]\\s*([\\d:–\\-]+)\\s*UTC\\s*收盘高于开盘[?？]?",
+      "flags": "g",
+      "replacement": "[$1m Up/Down] $2 $3 UTC Close > Open?"
+    },
+    {
+      "type": "regex",
+      "pattern": "【(\\d+)分钟涨跌】\\s*([A-Z0-9]+)\\s*([\\d:–\\-]+)\\s*UTC\\s*收盘高于开盘[?？]?",
+      "flags": "g",
+      "replacement": "[$1m Up/Down] $2 $3 UTC Close > Open?"
+    },
+    {
+      "type": "regex",
+      "pattern": "卖一\\s*",
+      "flags": "g",
+      "replacement": "Bid "
+    },
+    {
+      "type": "regex",
+      "pattern": "买一\\s*",
+      "flags": "g",
+      "replacement": "Ask "
+    },
+    {
+      "type": "regex",
+      "pattern": "截断止损",
+      "flags": "g",
+      "replacement": "EV Stop"
+    },
+    {
+      "type": "regex",
+      "pattern": "模型胜率",
+      "flags": "g",
+      "replacement": "Model P "
+    },
+    {
+      "type": "regex",
+      "pattern": "预测自动建仓\\s*·\\s*",
+      "flags": "g",
+      "replacement": "Auto Entry · "
+    },
+    {
+      "type": "regex",
+      "pattern": "预测盘中平仓\\s*·\\s*",
+      "flags": "g",
+      "replacement": "Early Exit · "
+    },
+    {
+      "type": "regex",
+      "pattern": "预测到期结算\\s*·\\s*",
+      "flags": "g",
+      "replacement": "Market Settled · "
+    },
+    {
+      "type": "regex",
+      "pattern": "预测单日熔断",
+      "flags": "g",
+      "replacement": "Daily Loss Halted"
+    },
+    {
+      "type": "regex",
+      "pattern": "预测市场风控提示",
+      "flags": "g",
+      "replacement": "Prediction Risk Alert"
+    },
+    {
+      "type": "regex",
+      "pattern": "\\[Deribit期权\\]",
+      "flags": "g",
+      "replacement": "[Deribit Surface]"
+    },
+    {
+      "type": "regex",
+      "pattern": "\\[PrismMind研投\\]",
+      "flags": "g",
+      "replacement": "[PrismMind Research]"
+    },
+    {
+      "type": "regex",
+      "pattern": "\\[加密门槛\\]",
+      "flags": "g",
+      "replacement": "[Crypto Strike]"
+    },
+    {
+      "type": "regex",
+      "pattern": "\\[宏观慢盘\\]",
+      "flags": "g",
+      "replacement": "[Macro Event]"
+    },
+    {
+      "type": "regex",
+      "pattern": "\\[慢盘LP\\]",
+      "flags": "g",
+      "replacement": "[Slow LP]"
+    },
+    {
+      "type": "regex",
+      "pattern": "\\[期权曲面\\]",
+      "flags": "g",
+      "replacement": "[Option Surface]"
+    },
+    {
+      "type": "regex",
+      "pattern": "\\[跨支柱套利\\]",
+      "flags": "g",
+      "replacement": "[Multi-Pillar Arb]"
+    },
+    {
+      "type": "regex",
+      "pattern": "\\[完备集套利\\]",
+      "flags": "g",
+      "replacement": "[Complete-Set Arb]"
+    },
+    {
+      "type": "regex",
+      "pattern": "「允许后台自动调大模型」设置已更改为[：:]\\s*已开启",
+      "flags": "g",
+      "replacement": "Setting \"Auto-LLM Debate\" changed to: Enabled"
+    },
+    {
+      "type": "regex",
+      "pattern": "「允许后台自动调大模型」设置已更改为[：:]\\s*已关闭[（(]使用 \\$0 本地引擎[）)]",
+      "flags": "g",
+      "replacement": "Setting \"Auto-LLM Debate\" changed to: Disabled ($0 local engine)"
+    },
+    {
+      "type": "regex",
+      "pattern": "「5-Agent 研投使用云端\\/Ollama 大模型」设置已更改为[：:]\\s*已开启",
+      "flags": "g",
+      "replacement": "Setting \"5-Agent Cloud/Ollama LLM\" changed to: Enabled"
+    },
+    {
+      "type": "regex",
+      "pattern": "「5-Agent 研投使用云端\\/Ollama 大模型」设置已更改为[：:]\\s*已关闭[（(]使用 \\$0 本地引擎[）)]",
+      "flags": "g",
+      "replacement": "Setting \"5-Agent Cloud/Ollama LLM\" changed to: Disabled ($0 local engine)"
+    },
+    {
+      "type": "regex",
+      "pattern": "「全自动调度总开关」已更改为[：:]\\s*全部暂停",
+      "flags": "g",
+      "replacement": "Global Autopilot switch changed to: Paused"
+    },
+    {
+      "type": "regex",
+      "pattern": "「全自动调度总开关」已更改为[：:]\\s*全部恢复运行",
+      "flags": "g",
+      "replacement": "Global Autopilot switch changed to: Running"
+    },
+    {
+      "type": "regex",
+      "pattern": "作业「([^」]+)」状态已更改为[：:]\\s*已暂停",
+      "flags": "g",
+      "replacement": "Job \"$1\" changed to: Paused"
+    },
+    {
+      "type": "regex",
+      "pattern": "作业「([^」]+)」状态已更改为[：:]\\s*全自动运行中",
+      "flags": "g",
+      "replacement": "Job \"$1\" changed to: Running"
+    },
+    {
+      "type": "regex",
+      "pattern": "调度设置已更改",
+      "flags": "g",
+      "replacement": "Autopilot Setting Updated"
+    },
+    {
+      "type": "regex",
+      "pattern": "设置已更改",
+      "flags": "g",
+      "replacement": "Setting Updated"
+    },
+    {
+      "type": "regex",
+      "pattern": "全自动调度中心已执行",
+      "flags": "g",
+      "replacement": "Autopilot Updated"
+    },
+    {
+      "type": "regex",
+      "pattern": "PrismMake 双路 WS 已启动",
+      "flags": "g",
+      "replacement": "PrismMake Dual-WS Started"
+    },
+    {
+      "type": "regex",
+      "pattern": "PrismMake 因果 L2 回测完成",
+      "flags": "g",
+      "replacement": "PrismMake Causal L2 Backtest Done"
+    },
+    {
+      "type": "regex",
+      "pattern": "已验证\\s*(\\d+)\\s*个真实市场\\s*\\((\\d+)\\s*帧\\s*L2\\)\\s*·\\s*零未来函数",
+      "flags": "g",
+      "replacement": "Audited $1 real markets ($2 L2 frames) · Zero-Lookahead"
+    },
+    {
+      "type": "regex",
+      "pattern": "已后台拉起 Binance \\+ Polymarket CLOB 毫秒级流引擎。?",
+      "flags": "g",
+      "replacement": "Binance + Polymarket CLOB WebSocket streams started."
+    },
+    {
+      "type": "regex",
+      "pattern": "策略工坊审计[：:]\\s*",
+      "flags": "g",
+      "replacement": "Strategy Forge Audit: "
+    },
+    {
+      "type": "regex",
+      "pattern": "PrismMind 5-Agent 裁决[：:]\\s*",
+      "flags": "g",
+      "replacement": "PrismMind 5-Agent Verdict: "
+    },
+    {
+      "type": "regex",
+      "pattern": "跨市场假设演化完成",
+      "flags": "g",
+      "replacement": "Hypothesis Evolution Done"
+    },
+    {
+      "type": "regex",
+      "pattern": "新假设已完成隔离沙盒审计",
+      "flags": "g",
+      "replacement": "New Hypothesis Audited"
+    },
+    {
+      "type": "regex",
+      "pattern": "部分批次失败[：:]\\s*",
+      "flags": "g",
+      "replacement": "Partial batch failure: "
+    },
+    {
+      "type": "regex",
+      "pattern": "LLM 刷新未返回有效结果",
+      "flags": "g",
+      "replacement": "LLM refresh returned no valid result"
+    },
+    {
+      "type": "regex",
+      "pattern": "本地服务未启动[（(]([^）)]+)[）)]",
+      "flags": "g",
+      "replacement": "Local service offline ($1)"
+    },
+    {
+      "type": "regex",
+      "pattern": "本地服务未启动",
+      "flags": "g",
+      "replacement": "Local service offline"
+    },
+    {
+      "type": "regex",
+      "pattern": "网络连接失败[：:]\\s*",
+      "flags": "g",
+      "replacement": "Network connection failed: "
+    },
+    {
+      "type": "regex",
+      "pattern": "网络连接失败",
+      "flags": "g",
+      "replacement": "Network connection failed"
+    },
+    {
+      "type": "dedup_semicolon"
+    },
+    {
+      "type": "regex",
+      "pattern": "^成交$",
+      "flags": "g",
+      "replacement": "Order Filled"
+    },
+    {
+      "type": "regex",
+      "pattern": "^下单$",
+      "flags": "g",
+      "replacement": "Order Placed"
+    },
+    {
+      "type": "regex",
+      "pattern": "^异常$",
+      "flags": "g",
+      "replacement": "Error"
+    },
+    {
+      "type": "regex",
+      "pattern": "^信号$",
+      "flags": "g",
+      "replacement": "Signal"
+    },
+    {
+      "type": "regex",
+      "pattern": "^风控拦截$",
+      "flags": "g",
+      "replacement": "Risk Blocked"
+    },
+    {
+      "type": "regex",
+      "pattern": "无有效边际机会",
+      "flags": "g",
+      "replacement": "No actionable edge available"
+    },
+    {
+      "type": "regex",
+      "pattern": "当前无满足净优势门槛的盘口机会",
+      "flags": "g",
+      "replacement": "No markets currently meet the net edge threshold"
+    },
+    {
+      "type": "regex",
+      "pattern": "选择性贝叶斯融合后概率\\s*([\\d.]+%)\\s*vs\\s*市场\\s*([\\d.]+%)[（(]净优势\\s*([+\\-\\d.]+%)\\s*·\\s*一致性\\s*([\\d.]+%)\\s*·\\s*幻觉率\\s*([\\d.]+%)[）)]\\s*->\\s*裁决\\s*([A-Z_]+)。?",
+      "flags": "g",
+      "replacement": "Selective Bayesian fused prob $1 vs market $2 (Net Edge $3 · Agreement $4 · Hallucination $5) -> Verdict $6."
+    },
+    {
+      "type": "regex",
+      "pattern": "已扫描\\s*(\\d+)\\s*场实时盘口，当前最高扣费净优势为\\s*([A-Z0-9]+)\\s*([+\\-\\d.]+%)[^。]*。?",
+      "flags": "g",
+      "replacement": "Scanned $1 live markets; top fee-adjusted net edge is $2 $3 (below entry threshold)."
+    },
+    {
+      "type": "regex",
+      "pattern": "(\\d{4}-\\d{2}-\\d{2})\\s*为美股法定休市日",
+      "flags": "g",
+      "replacement": "$1 US Market Holiday"
+    },
+    {
+      "type": "regex",
+      "pattern": "(\\d{4}-\\d{2}-\\d{2})\\s*为半日市（美东\\s*13:00\\s*收盘）",
+      "flags": "g",
+      "replacement": "$1 Early Close (13:00 ET)"
+    },
+    {
+      "type": "regex",
+      "pattern": "(\\d{4}-\\d{2}-\\d{2})\\s*为半日市",
+      "flags": "g",
+      "replacement": "$1 Early Close"
+    },
+    {
+      "type": "regex",
+      "pattern": "单票极端集中[：:]\\s*([A-Z0-9.\\-]+)\\s*占比\\s*([\\d.]+%)",
+      "flags": "g",
+      "replacement": "Extreme Single-Stock Concentration: $1 ($2)"
+    },
+    {
+      "type": "regex",
+      "pattern": "([A-Z0-9.\\-]+)\\s*市值\\s*(\\$[\\d,.]+)（浮盈亏\\s*([^）]+)），单票超过总权益\\s*50%，整个账户有效分散度仅\\s*([\\d.]+)\\s*只股票。?",
+      "flags": "g",
+      "replacement": "$1 market value $2 (Open PnL $3) exceeds 50% of equity; effective portfolio diversification is only $4 stocks."
+    },
+    {
+      "type": "regex",
+      "pattern": "单票偏高集中[：:]\\s*([A-Z0-9.\\-]+)\\s*占比\\s*([\\d.]+%)",
+      "flags": "g",
+      "replacement": "High Single-Stock Concentration: $1 ($2)"
+    },
+    {
+      "type": "regex",
+      "pattern": "([A-Z0-9.\\-]+)\\s*市值\\s*(\\$[\\d,.]+)，超过单票\\s*25%\\s*警戒线。?",
+      "flags": "g",
+      "replacement": "$1 market value $2 exceeds the 25% single-name warning limit."
+    },
+    {
+      "type": "regex",
+      "pattern": "检测到已动用融资借款",
+      "flags": "g",
+      "replacement": "Active Margin Borrowing Detected"
+    },
+    {
+      "type": "regex",
+      "pattern": "当前现金余额\\s*(\\$[\\d,.]+)、融资余额\\s*(\\$[\\d,.]+)，嘉信融资利率约年化\\s*11%[–\\-]13%，请立刻核查并优先归还融资。?",
+      "flags": "g",
+      "replacement": "Cash balance $1, margin balance $2 (~11%–13% APR); review and prioritize repaying margin debt."
+    },
+    {
+      "type": "regex",
+      "pattern": "零自有现金（(\\$[\\d,.]+)）[：:]\\s*(\\$[\\d,.]+)\\s*可用额为融资借贷",
+      "flags": "g",
+      "replacement": "Zero Own Cash ($1): $2 Available Is Margin Credit"
+    },
+    {
+      "type": "regex",
+      "pattern": "嘉信显示的可用资金\\s*(\\$[\\d,.]+)（购买力\\s*(\\$[\\d,.]+)）几乎全部是年化\\s*~?11%[–\\-]13%\\s*的保证金借款，绝不可当作自有现金开新仓或买期权。?",
+      "flags": "g",
+      "replacement": "Available funds $1 (buying power $2) are almost entirely ~11%–13% APR margin credit. Never treat margin credit as own cash for new entries or options."
+    },
+    {
+      "type": "regex",
+      "pattern": "PDT 日内交易受限（权益\\s*(\\$[\\d,.]+)\\s*<\\s*\\$25,000，roundTrips=(\\d+)）",
+      "flags": "g",
+      "replacement": "PDT Day-Trading Restricted (Equity $1 < $25,000, roundTrips=$2)"
+    },
+    {
+      "type": "regex",
+      "pattern": "当前日内购买力\\s*(\\$[\\d,.]+)，严禁做当天买入当天卖出的日内当冲交易，否则将触发\\s*90\\s*天账户限制。?",
+      "flags": "g",
+      "replacement": "Day-trading buying power is $1. Do NOT make same-day round-trip trades or risk a 90-day account restriction."
+    },
+    {
+      "type": "regex",
+      "pattern": "波动率期限倒挂风暴（(\\d+)\\s*个标的近月 IV > 远月 IV）",
+      "flags": "g",
+      "replacement": "Volatility Term-Structure Inversion Storm ($1 Tickers: Front IV > Back IV)"
+    },
+    {
+      "type": "regex",
+      "pattern": "倒挂标的（30D\\/90D 比 > 1\\.0）[：:]\\s*([^。]+)。?市场正在为近期大波动定价，严禁此时裸卖期权或加杠杆抄底。?",
+      "flags": "g",
+      "replacement": "Inverted tickers (30D/90D > 1.0): $1. Market is pricing severe near-term turbulence; avoid naked short options or leveraged dip-buying."
+    },
+    {
+      "type": "regex",
+      "pattern": "持仓极端高隐波（30D IV ≥ 60%）[：:]\\s*(.+)",
+      "flags": "g",
+      "replacement": "Extreme Holding IV (30D IV >= 60%): $1"
+    },
+    {
+      "type": "regex",
+      "pattern": "高隐波意味短期大幅跳空风险，请严控单票权重。?",
+      "flags": "g",
+      "replacement": "High implied volatility signals sharp near-term gap risk; keep single-name weights tightly controlled."
+    },
+    {
+      "type": "regex",
+      "pattern": "全部持仓均不足\\s*100\\s*股，暂不可做备兑看涨 \\(Covered Call\\)",
+      "flags": "g",
+      "replacement": "All Positions Below 100 Shares — Covered Calls Unavailable"
+    },
+    {
+      "type": "regex",
+      "pattern": "美股每张标准期权对应\\s*100\\s*股正股，当前所有持仓均不满足备兑卖权门槛。?",
+      "flags": "g",
+      "replacement": "Each standard US equity option contract covers 100 shares; none of your current holdings qualify for Covered Calls."
+    },
+    {
+      "type": "regex",
+      "pattern": "由嘉信实时已收盘日线 \\+ SEC EDGAR 公开财报实时计算，绝不碰 holdout\\/，仅作月度前向观察清单，绝不自动下单。?",
+      "flags": "g",
+      "replacement": "Computed live from closed Schwab daily bars + public SEC EDGAR filings. Never touches holdout/; read-only monthly forward watchlist (zero auto-orders)."
+    },
+    {
+      "type": "regex",
+      "pattern": "基于 2024-12-31 封口 PIT 标普 500 基线生成，仅供对照参考，绝不碰 holdout\\/，绝不自动下单。?",
+      "flags": "g",
+      "replacement": "Generated from the 2024-12-31 sealed PIT S&P 500 baseline for reference only. Never touches holdout/; zero auto-orders."
+    },
+    {
+      "type": "regex",
+      "pattern": "当前模拟盘尚无已平仓完整交易记录（开仓并平仓后将自动生成胜率与盈亏归因）。?",
+      "flags": "g",
+      "replacement": "No closed round-trip paper trades yet (win rate & PnL attribution will populate automatically after positions close)."
+    },
+    {
+      "type": "regex",
+      "pattern": "继续保持模拟盘运行；累计至少\\s*10\\s*笔已平仓交易后再结合样本外回测评估\\s*V2\\s*迭代参数。?",
+      "flags": "g",
+      "replacement": "Keep paper trading running; accumulate at least 10 closed trades before evaluating parameter iterations alongside OOS backtests."
+    },
+    {
+      "type": "regex",
+      "pattern": "已闭环\\s*(\\d+)\\s*笔交易[：:]胜率\\s*([\\d.]+%)，盈亏比（Profit Factor）([\\d.]+)，单笔期望收益\\s*([+\\-\\d.]+%)，累计已实现盈亏\\s*(\\$[+\\-\\d,.]+)。?",
+      "flags": "g",
+      "replacement": "Closed $1 trades: Win Rate $2, Profit Factor $3, Expectancy $4/trade, Realized PnL $5."
+    },
+    {
+      "type": "regex",
+      "pattern": "硬止损占比偏高（(\\d+)\\/(\\d+)\\s*笔），提示入场择时或止损宽度偏紧。?",
+      "flags": "g",
+      "replacement": "Elevated hard-stop ratio ($1/$2 trades), suggesting entry timing or stop width may be too tight."
+    },
+    {
+      "type": "regex",
+      "pattern": "复查追高位置是否离 EMA20 过远，或适当降低高波动标的仓位倍率。?",
+      "flags": "g",
+      "replacement": "Review whether entries are extended far above EMA20 or reduce sizing on high-volatility names."
+    },
+    {
+      "type": "regex",
+      "pattern": "抄底反转模块近期均值为负（([+\\-\\d.]+%)，(\\d+)\\s*笔）。?",
+      "flags": "g",
+      "replacement": "Dip-reversal bucket average return is negative recently ($1 across $2 trades)."
+    },
+    {
+      "type": "regex",
+      "pattern": "保持熊市禁止抄飞刀护栏，必要时提高右侧 VWAP 反弹确认门槛。?",
+      "flags": "g",
+      "replacement": "Keep bear-market anti-falling-knife guards active and tighten right-side VWAP bounce confirmation if needed."
+    },
+    {
+      "type": "regex",
+      "pattern": "当前实测盈亏比健康（>= 1\\.5），可保持观察并等待满足\\s*3\\s*个月（90\\s*日历天\\s*\\/\\s*60\\s*交易日）验收门槛。?",
+      "flags": "g",
+      "replacement": "Observed Profit Factor is healthy (>= 1.5); continue paper monitoring toward the 3-month (90 cal / 60 trading day) validation gate."
+    },
+    {
+      "type": "regex",
+      "pattern": "样本量尚有限，继续积累闭环交易并用样本外对照验证，绝不在盘中无监督自动调参。?",
+      "flags": "g",
+      "replacement": "Sample size is still limited; continue accumulating closed trades with OOS validation—never auto-tune parameters intraday."
+    },
+    {
+      "type": "regex",
+      "pattern": "深熊恐慌盾牌[：:]",
+      "flags": "g",
+      "replacement": "Secular Bear Panic Shield: "
+    },
+    {
+      "type": "regex",
+      "pattern": "熊市防御[：:]",
+      "flags": "g",
+      "replacement": "Bear Defense: "
+    },
+    {
+      "type": "regex",
+      "pattern": "熊市盾牌[：:]",
+      "flags": "g",
+      "replacement": "Bear Shield: "
+    },
+    {
+      "type": "regex",
+      "pattern": "熊市反弹防诱多[：:]",
+      "flags": "g",
+      "replacement": "Bear Rally Bull-Trap Guard: "
+    },
+    {
+      "type": "regex",
+      "pattern": "牛市全攻（FastBull极速切牛）[：:]",
+      "flags": "g",
+      "replacement": "Bull Offense (FastBull): "
+    },
+    {
+      "type": "regex",
+      "pattern": "牛市全攻[：:]",
+      "flags": "g",
+      "replacement": "Bull Offense: "
+    },
+    {
+      "type": "regex",
+      "pattern": "深熊震荡限仓[：:]",
+      "flags": "g",
+      "replacement": "Secular Bear Cautious Cap: "
+    },
+    {
+      "type": "regex",
+      "pattern": "震荡过渡[：:]",
+      "flags": "g",
+      "replacement": "Cautious Transition: "
+    },
+    {
+      "type": "regex",
+      "pattern": "抄底反转\\(右\\)[：:]",
+      "flags": "g",
+      "replacement": "Dip Reversal (Right-Side): "
+    },
+    {
+      "type": "regex",
+      "pattern": "趋势突破放量[：:]",
+      "flags": "g",
+      "replacement": "Trend Volume Breakout: "
+    },
+    {
+      "type": "regex",
+      "pattern": "趋势回踩起涨[：:]",
+      "flags": "g",
+      "replacement": "Trend Pullback Resume: "
+    },
+    {
+      "type": "regex",
+      "pattern": "趋势主升龙头[：:]",
+      "flags": "g",
+      "replacement": "Trend Leader: "
+    },
+    {
+      "type": "regex",
+      "pattern": "高位过热观望[：:]",
+      "flags": "g",
+      "replacement": "Overbought Watch: "
+    },
+    {
+      "type": "regex",
+      "pattern": "触发紧止损[：:]",
+      "flags": "g",
+      "replacement": "Tight Hard Stop Triggered: "
+    },
+    {
+      "type": "regex",
+      "pattern": "触发移动止盈[：:]",
+      "flags": "g",
+      "replacement": "Trailing Stop Triggered: "
+    },
+    {
+      "type": "regex",
+      "pattern": "熊市超跌反弹快跑止盈[：:]",
+      "flags": "g",
+      "replacement": "Bear Bounce Quick Profit-Take: "
+    },
+    {
+      "type": "regex",
+      "pattern": "高位动能衰竭逃顶[：:]",
+      "flags": "g",
+      "replacement": "Momentum Exhaustion Top Exit: "
+    },
+    {
+      "type": "regex",
+      "pattern": "盘中冲高跌破VWAP放量逃顶[：:]",
+      "flags": "g",
+      "replacement": "Intraday VWAP Reversal Exit: "
+    },
+    {
+      "type": "regex",
+      "pattern": "趋势破位快切[：:]",
+      "flags": "g",
+      "replacement": "Trend Breakdown Exit: "
+    },
+    {
+      "type": "regex",
+      "pattern": "(?:AI|LLM大模型)红灯突发利空保护[：:]",
+      "flags": "g",
+      "replacement": "LLM Red-Light Risk Exit: "
+    },
+    {
+      "type": "regex",
+      "pattern": "工作区根目录未发现明文\\s*\\.env\\s*\\/\\s*私钥\\s*\\/\\s*secret\\s*文件",
+      "flags": "g",
+      "replacement": "No plaintext .env / private key / secret files found in workspace root"
+    },
+    {
+      "type": "regex",
+      "pattern": "工作区根目录存在高危明文敏感文件[：:]\\s*([^；]+)；请立即迁入加密金库并清理明文文件",
+      "flags": "g",
+      "replacement": "Plaintext secret files found in workspace root: $1; migrate into Vault and remove plaintext copies"
+    },
+    {
+      "type": "regex",
+      "pattern": "当前进程环境变量暴露了明文交易所私钥\\s*\\(([^)]+)\\)[：:]建议迁入金库后清除明文环境变量",
+      "flags": "g",
+      "replacement": "Process environment exposes plaintext exchange secret ($1): migrate into Vault and unset env vars"
+    },
+    {
+      "type": "regex",
+      "pattern": "当前进程环境变量存在明文接口密钥\\s*\\(([^)]+)\\)[：:]建议迁入金库后清除明文环境变量",
+      "flags": "g",
+      "replacement": "Process environment contains plaintext API key ($1): consider migrating into Vault"
+    },
+    {
+      "type": "regex",
+      "pattern": "进程环境变量未暴露明文交易所私钥",
+      "flags": "g",
+      "replacement": "No plaintext exchange secrets exposed in process environment"
+    },
+    {
+      "type": "regex",
+      "pattern": "TLS OpenSSL 基线安全[：:]\\s*",
+      "flags": "g",
+      "replacement": "TLS OpenSSL baseline secure: "
+    },
+    {
+      "type": "regex",
+      "pattern": "TLS OpenSSL 基线过低或不支持 TLSv1\\.2\\+[：:]\\s*",
+      "flags": "g",
+      "replacement": "TLS OpenSSL baseline outdated or missing TLSv1.2+: "
+    },
+    {
+      "type": "regex",
+      "pattern": "金库目录状态正常[：:]\\s*",
+      "flags": "g",
+      "replacement": "Vault directory status healthy: "
+    },
+    {
+      "type": "regex",
+      "pattern": "金库目录存在非加密明文敏感文件[：:]\\s*",
+      "flags": "g",
+      "replacement": "Unencrypted secret files found in Vault directory: "
+    },
+    {
+      "type": "regex",
+      "pattern": "本机时钟偏差正常\\s*\\(([^)]+)\\)",
+      "flags": "g",
+      "replacement": "Host clock skew healthy ($1)"
+    },
+    {
+      "type": "regex",
+      "pattern": "本机系统时钟与网络时间偏差过大\\s*\\(([^)]+)\\)，可能影响 HMAC 签名",
+      "flags": "g",
+      "replacement": "Host clock drift too large ($1), may break HMAC signatures"
+    },
+    {
+      "type": "regex",
+      "pattern": "网络授时探测跳过（网络不可达或超时）[：:]\\s*",
+      "flags": "g",
+      "replacement": "Network clock probe skipped (unreachable or timeout): "
+    },
+    {
+      "type": "regex",
+      "pattern": "配置或保存交易渠道实盘 API 凭据前，必须先在「安全金库与 MFA」中完成交易密码、安全问题、本地 \\.pqkey 与 Authenticator 绑定。?",
+      "flags": "g",
+      "replacement": "You must initialize Security Vault & MFA (master password, security Q&A, local .pqkey, and Authenticator) before saving exchange/broker live API credentials."
+    },
+    {
+      "type": "regex",
+      "pattern": "100x\\s*杠杆单次双边手续费即占本金\\s*([\\d.]+%)\\s*且反向\\s*([\\d.]+%)\\s*毛刺即强制爆仓[（(]模拟破产率\\s*([\\d.]+%)[）)][；;]\\s*3x\\s*逐仓\\s*\\+\\s*服务端\\s*STOP_MARKET\\s*定容止损兼具高资金效率与\\s*0\\s*破产存活优势。?",
+      "flags": "g",
+      "replacement": "100x leverage burns $1 of margin in round-trip fees and liquidates on a $2 adverse wick (simulated ruin $3); 3x ISOLATED + server STOP_MARKET maximizes capital efficiency with 0% tail ruin."
+    },
+    {
+      "type": "regex",
+      "pattern": "盯盘正常\\s*·\\s*扫描\\s*(\\d+)\\s*场\\s*5m\\/15m\\s*盘口[（(]CLOB L2:\\s*(\\d+)[）)]\\s*·\\s*持仓\\s*(\\d+)\\/(\\d+)\\s*·\\s*Brier风控\\s*([\\d.]+)[×x]",
+      "flags": "g",
+      "replacement": "Live · Scanned $1 5m/15m markets (CLOB L2: $2) · Open $3/$4 · Brier Guard $5x"
+    },
+    {
+      "type": "regex",
+      "pattern": "Brier\\s*风控\\s*([\\d.]+)[×x]",
+      "flags": "g",
+      "replacement": "Brier Guard $1x"
+    },
+    {
+      "type": "regex",
+      "pattern": "Polymarket CLOB L2 暂不可达\\s*·\\s*真度铁闸已暂停自动开仓[（(]已拦\\s*(\\d+)\\s*笔滞后 Gamma 快照\\s*·\\s*持仓\\s*(\\d+)\\/(\\d+)[）)]",
+      "flags": "g",
+      "replacement": "Polymarket CLOB L2 unreachable · Truth gate paused new entries (blocked $1 stale Gamma · Open $2/$3)"
+    },
+    {
+      "type": "regex",
+      "pattern": "本轮动作[：:]\\s*建仓\\s*(\\d+)\\s*·\\s*提前平仓\\s*(\\d+)\\s*·\\s*到期结算\\s*(\\d+)",
+      "flags": "g",
+      "replacement": "Cycle actions: Entries $1 · Early Exits $2 · Settled $3"
+    },
+    {
+      "type": "regex",
+      "pattern": "已触发单日亏损熔断[（(]([^）)]+)[）)]，仅保留盯市与平仓结算",
+      "flags": "g",
+      "replacement": "Daily loss circuit breaker triggered ($1) — mark-to-market & exits only"
+    },
+    {
+      "type": "regex",
+      "pattern": "预测自治引擎待命中[（(]可一键开启 7×24 5m\\/15m 自动盯盘[）)]",
+      "flags": "g",
+      "replacement": "Auto-pilot standing by (1-click 7x24 5m/15m live monitoring)"
+    },
+    {
+      "type": "regex",
+      "pattern": "预测自治引擎已安全暂停[（(]现有持仓可随时手动平仓或等待结算[）)]",
+      "flags": "g",
+      "replacement": "Auto-pilot safely paused (existing positions remain closable or settle at expiry)"
+    },
+    {
+      "type": "regex",
+      "pattern": "费率([+\\-\\d.]+%)[（(]([+\\-\\d.]+%)\\/年[）)]",
+      "flags": "g",
+      "replacement": "Fund $1($2/yr)"
+    },
+    {
+      "type": "regex",
+      "pattern": "CVD量比\\s*",
+      "flags": "g",
+      "replacement": "CVD Ratio "
+    },
+    {
+      "type": "regex",
+      "pattern": "CLOB L2 掉线已暂停新开仓[（(]已开启无 L2 深度禁下单真度铁闸[）)]\\s*·\\s*扫描\\s*(\\d+)\\s*场",
+      "flags": "g",
+      "replacement": "CLOB L2 offline — new entries paused (L2 truth gate active) · Scanned $1 markets"
+    },
+    {
+      "type": "regex",
+      "pattern": "单日亏损已触及熔断线[（(]([^）)]+)[）)]，暂停自动建仓",
+      "flags": "g",
+      "replacement": "Daily loss circuit breaker triggered ($1); auto-entries paused"
+    },
+    {
+      "type": "regex",
+      "pattern": "预测自治引擎已暂停",
+      "flags": "g",
+      "replacement": "Prediction auto-pilot paused"
+    },
+    {
+      "type": "regex",
+      "pattern": "实盘门禁锁定中[（(]已通过\\s*(\\d+)\\/(\\d+)\\s*项，当前安全运行于模拟盘\\s*\\+\\s*EIP-712\\s*演练预览模式[）)]",
+      "flags": "g",
+      "replacement": "Live Gate Locked ($1/$2 passed — safely running in Paper + EIP-712 Dry-Run mode)"
+    },
+    {
+      "type": "regex",
+      "pattern": "全部\\s*(\\d+)\\s*重实盘门禁已通过[（(]仍需人工确认方可广播签名[）)]",
+      "flags": "g",
+      "replacement": "All $1 live gate checks passed (manual confirmation still required to broadcast)"
+    },
+    {
+      "type": "regex",
+      "pattern": "(\\d+)\\s*\\/\\s*(\\d+)\\s*笔",
+      "flags": "g",
+      "replacement": "$1 / $2 settled"
+    },
+    {
+      "type": "regex",
+      "pattern": ">=\\s*(\\d+)\\s*笔标准到期结算",
+      "flags": "g",
+      "replacement": ">= $1 standard expiry settlements"
+    },
+    {
+      "type": "regex",
+      "pattern": "Brier\\s*([\\d.]+)\\s*vs\\s*市场\\s*([\\d.]+)\\s*·\\s*已实现\\s*(\\$[+\\-\\d,.]+)",
+      "flags": "g",
+      "replacement": "Brier $1 vs Market $2 · Realized $3"
+    },
+    {
+      "type": "regex",
+      "pattern": "待结算\\s*·\\s*已实现\\s*(\\$[+\\-\\d,.]+)",
+      "flags": "g",
+      "replacement": "Pending settlement · Realized $1"
+    },
+    {
+      "type": "regex",
+      "pattern": "Brier_model < Brier_market 且 Realized PnL > \\$0",
+      "flags": "g",
+      "replacement": "Brier_model < Brier_market & Realized PnL > $0"
+    },
+    {
+      "type": "regex",
+      "pattern": "\\$?([\\d.]+)\\s*\\/\\s*笔\\s*·\\s*Post-Only Maker",
+      "flags": "g",
+      "replacement": "$$$1 / bet · Post-Only Maker"
+    },
+    {
+      "type": "regex",
+      "pattern": "<=\\s*\\$50\\/笔\\s*且强制\\s*Post-Only\\s*挂单",
+      "flags": "g",
+      "replacement": "<= $50/bet & mandatory Post-Only Maker"
+    },
+    {
+      "type": "pairs",
+      "name": "predAndCryptoPairs",
+      "items": [
+        [
+          "样本外到期校准满 100 笔",
+          "100+ Out-of-Sample Expiry Settlements"
+        ],
+        [
+          "模型 Brier 跑赢市场且模拟盈利",
+          "Model Brier Beats Market & Profitable"
+        ],
+        [
+          "PrismVault MFA 金库与 Polygon 私钥托管",
+          "PrismVault MFA & Polygon Key Custody"
+        ],
+        [
+          "急停开关与单日亏损熔断护栏",
+          "Kill-Switch & Daily Loss Circuit Breaker"
+        ],
+        [
+          "Maker Post-Only 与单笔硬上限 ($50)",
+          "Maker Post-Only & Per-Bet Hard Cap ($50)"
+        ],
+        [
+          "强制先通过足够多的独立到期结算检验统计显著性，拒绝小样本盲目上实盘",
+          "Requires statistically significant expiry settlements before arming live execution."
+        ],
+        [
+          "只有概率校准真能长期打赢 Polymarket 市场共识才具备正期望实盘资格",
+          "Live eligibility requires outperforming Polymarket consensus with positive realized PnL."
+        ],
+        [
+          "polymarket_private_key 已纳入 LIVE_TRADING_SECRET_KEYS，封存/急停自动内存原地清零",
+          "polymarket_private_key is hosted under LIVE_TRADING_SECRET_KEYS with zeroization on seal/kill."
+        ],
+        [
+          "急停、金库急停锁死或超日亏上限时立即物理阻断全部实盘签署与广播",
+          "Physically blocks live signing/broadcast whenever KILL_SWITCH, vault emergency lock, or daily stop triggers."
+        ],
+        [
+          "强制挂单做市赚取点差与返佣，严禁市价盲扫吃滑点",
+          "Enforces resting Post-Only Maker quotes to capture spread instead of crossing taker slippage."
+        ],
+        [
+          "基础加密托管 · 私钥就绪",
+          "Standard Encryption · Key Ready"
+        ],
+        [
+          "基础加密模式 · 待录入私钥",
+          "Standard Mode · Private Key Missing"
+        ],
+        [
+          "基础加密托管 · 币安 API 就绪",
+          "Standard Encryption · Binance API Ready"
+        ],
+        [
+          "基础加密模式 · 待配置币安 API",
+          "Standard Mode · Binance API Missing"
+        ],
+        [
+          "安全托管与币安预测 API",
+          "Secure Custody & Binance Prediction API"
+        ],
+        [
+          "安全托管与 Polygon 私钥",
+          "Secure Custody & Polygon Private Key"
+        ],
+        [
+          "金库已解封 · 私钥就绪",
+          "Vault Unsealed · Key Ready"
+        ],
+        [
+          "金库已解封 · 待录入私钥",
+          "Vault Unsealed · Private Key Missing"
+        ],
+        [
+          "金库已解封 · 币安 API 就绪",
+          "Vault Unsealed · Binance API Ready"
+        ],
+        [
+          "金库已解封 · 待配置币安 API",
+          "Vault Unsealed · Binance API Missing"
+        ],
+        [
+          "安全金库与币安预测 API",
+          "Security Vault & Binance Prediction API"
+        ],
+        [
+          "安全金库与 Polygon 私钥",
+          "Security Vault & Polygon Private Key"
+        ],
+        [
+          "模拟盘到期校准样本参考",
+          "Paper Expiry Calibration Samples"
+        ],
+        [
+          "模型 Brier 与模拟盈亏参考",
+          "Model Brier & Paper PnL Reference"
+        ],
+        [
+          "急停开关与单日熔断状态",
+          "Kill-Switch & Daily Circuit Breaker"
+        ],
+        [
+          "Maker 挂单与自设单笔上限",
+          "Maker Post-Only & Per-Order Cap"
+        ],
+        [
+          "运行正常",
+          "Healthy"
+        ],
+        [
+          "币安 Web3 预测交易 (SAPI)",
+          "Binance Web3 Prediction (SAPI)"
+        ],
+        [
+          "金库已解封 · 私钥已托管",
+          "Vault Unsealed · Key Hosted"
+        ],
+        [
+          "金库已解封 · 尚未录入 polymarket_private_key",
+          "Vault Unsealed · polymarket_private_key Missing"
+        ],
+        [
+          "金库已封存",
+          "Vault Sealed"
+        ],
+        [
+          "金库未初始化",
+          "Vault Not Enrolled"
+        ],
+        [
+          "MFA 金库已解封 + 私钥加密托管于 SovereignVault",
+          "MFA Vault unsealed + private key hosted in SovereignVault"
+        ],
+        [
+          "风控绿灯正常",
+          "Risk Controls Clear"
+        ],
+        [
+          "KILL_SWITCH 已激活",
+          "KILL_SWITCH Active"
+        ],
+        [
+          "金库处于急停锁死状态",
+          "Vault Emergency-Locked"
+        ],
+        [
+          "单日亏损熔断已触发",
+          "Daily Loss Breaker Triggered"
+        ],
+        [
+          "KILL_SWITCH 与金库急停均解除 且 未触及单日熔断线",
+          "KILL_SWITCH & Vault Emergency Lock cleared, daily stop unhit"
+        ],
+        [
+          "完备集全包买 YES",
+          "Complete-Set Buy YES"
+        ],
+        [
+          "完备集全包买 NO",
+          "Complete-Set Buy NO"
+        ],
+        [
+          "行权价单调倒挂",
+          "Strike Monotonicity Arb"
+        ],
+        [
+          "跨期限单调倒挂",
+          "Calendar Monotonicity Arb"
+        ],
+        [
+          "官方 NegRisk 互斥完备集（规则确保严格互斥）",
+          "Official NegRisk mutually exclusive complete set"
+        ],
+        [
+          "含 Other 兜底选项，请核对结算互斥条款",
+          "Includes Other bucket — verify exclusivity rules"
+        ],
+        [
+          "非 NegRisk 标记多候选盘，执行前需核对选项是否严格互斥穷尽",
+          "Non-NegRisk multi-outcome market — verify strict mutual exclusivity"
+        ],
+        [
+          "多头清算",
+          "Long Liq"
+        ],
+        [
+          "空头清算",
+          "Short Liq"
+        ],
+        [
+          "空头回补",
+          "Short Cover"
+        ],
+        [
+          "多头回补",
+          "Long Unwind"
+        ],
+        [
+          "多头增仓",
+          "Long Build"
+        ],
+        [
+          "空头增仓",
+          "Short Build"
+        ],
+        [
+          "震荡换手",
+          "Neutral Chop"
+        ],
+        [
+          "主动买盘",
+          "Buy Flow"
+        ],
+        [
+          "主动卖盘",
+          "Sell Flow"
+        ],
+        [
+          "正费率过热",
+          "High Pos Funding"
+        ],
+        [
+          "负费率逼空",
+          "Neg Funding Squeeze"
+        ],
+        [
+          "中性费率",
+          "Neutral Funding"
+        ],
+        [
+          "资金费率",
+          "Funding"
+        ],
+        [
+          "期权偏度",
+          "Options Skew"
+        ],
+        [
+          "未触发强信号",
+          "No Strong Signal"
+        ],
+        [
+          "观望等待",
+          "Wait"
+        ]
+      ]
+    },
+    {
+      "type": "regex",
+      "pattern": "作业「([^」]+)」状态已更改为[：:]\\s*已暂停",
+      "flags": "g",
+      "replacement": "Job \"$1\" status changed to: Paused"
+    },
+    {
+      "type": "regex",
+      "pattern": "作业「([^」]+)」状态已更改为[：:]\\s*全自动运行中",
+      "flags": "g",
+      "replacement": "Job \"$1\" status changed to: Auto Running"
+    },
+    {
+      "type": "regex",
+      "pattern": "「([^」]+)自动化调度」已更改为[：:]\\s*已暂停",
+      "flags": "g",
+      "replacement": "\"$1 Autopilot\" changed to: Paused"
+    },
+    {
+      "type": "regex",
+      "pattern": "「([^」]+)自动化调度」已更改为[：:]\\s*全自动运行中",
+      "flags": "g",
+      "replacement": "\"$1 Autopilot\" changed to: Auto Running"
+    },
+    {
+      "type": "regex",
+      "pattern": "「([^」]+)」已触发全区点火[（(]并发调度\\s*(\\d+)\\s*项引擎[）)]",
+      "flags": "g",
+      "replacement": "\"$1\" domain ignited ($2 engines dispatched concurrently)"
+    },
+    {
+      "type": "regex",
+      "pattern": "「全自动调度总开关」已更改为[：:]\\s*全部暂停",
+      "flags": "g",
+      "replacement": "Global Autopilot master switch changed to: All Paused"
+    },
+    {
+      "type": "regex",
+      "pattern": "「全自动调度总开关」已更改为[：:]\\s*全部恢复运行",
+      "flags": "g",
+      "replacement": "Global Autopilot master switch changed to: All Running"
+    },
+    {
+      "type": "regex",
+      "pattern": "「允许后台自动调大模型」设置已更改为[：:]\\s*已开启",
+      "flags": "g",
+      "replacement": "Setting \"Auto-LLM Debate\" changed to: Enabled"
+    },
+    {
+      "type": "regex",
+      "pattern": "「允许后台自动调大模型」设置已更改为[：:]\\s*已关闭[（(]使用\\s*\\$0\\s*本地引擎[）)]",
+      "flags": "g",
+      "replacement": "Setting \"Auto-LLM Debate\" changed to: Disabled ($0 local engine)"
+    },
+    {
+      "type": "regex",
+      "pattern": "「5-Agent 研投使用云端\\/Ollama 大模型」设置已更改为[：:]\\s*已开启",
+      "flags": "g",
+      "replacement": "Setting \"5-Agent Cloud/Ollama LLM\" changed to: Enabled"
+    },
+    {
+      "type": "regex",
+      "pattern": "「5-Agent 研投使用云端\\/Ollama 大模型」设置已更改为[：:]\\s*已关闭[（(]使用\\s*\\$0\\s*本地引擎[）)]",
+      "flags": "g",
+      "replacement": "Setting \"5-Agent Cloud/Ollama LLM\" changed to: Disabled ($0 local engine)"
+    },
+    {
+      "type": "regex",
+      "pattern": "已扫描\\s*(\\d+)\\s*事件\\s*·\\s*CLOB\\s*(\\d+)\\s*·\\s*真套利\\s*(\\d+)",
+      "flags": "g",
+      "replacement": "Scanned $1 events · CLOB $2 · Live Arb $3"
+    },
+    {
+      "type": "regex",
+      "pattern": "BTCUSDT\\s*(\\d+)场\\s*Walk-Forward\\s*已更新\\s*·\\s*Brier\\s*([\\d.\\-]+)\\s*·\\s*胜率\\s*([\\d.\\-]+%)",
+      "flags": "g",
+      "replacement": "BTCUSDT $1-market Walk-Forward updated · Brier $2 · Win $3"
+    },
+    {
+      "type": "regex",
+      "pattern": "5重门禁已自动核验\\s*\\((\\d+)\\/(\\d+)\\)\\s*·\\s*EIP-712\\s*预览已就绪",
+      "flags": "g",
+      "replacement": "5-layer gate verified ($1/$2) · EIP-712 preview ready"
+    },
+    {
+      "type": "regex",
+      "pattern": "([A-Z]+)\\s*行情矩阵\\s*(\\d+)\\s*标的已只读刷新[（(]交易执行由独立模拟\\/实盘进程托管[）)]",
+      "flags": "g",
+      "replacement": "$1 matrix refreshed ($2 contracts read-only; execution hosted by paper/live daemon)"
+    },
+    {
+      "type": "regex",
+      "pattern": "三所费率套利雷达已更新\\s*·\\s*发现\\s*(\\d+)\\s*组跨所基差[（(]可执行\\s*(\\d+)\\s*·\\s*最优\\s*([A-Z0-9]+)\\s*([+\\-\\d.]+%)\\/年[）)]",
+      "flags": "g",
+      "replacement": "3-venue funding arb updated · $1 spreads ($2 actionable · Top $3 $4/yr)"
+    },
+    {
+      "type": "regex",
+      "pattern": "三所费率套利雷达已更新\\s*·\\s*发现\\s*(\\d+)\\s*组跨所基差",
+      "flags": "g",
+      "replacement": "3-venue funding arb updated · $1 cross-exchange spreads found"
+    },
+    {
+      "type": "regex",
+      "pattern": "([A-Z]+)\\s*BTCUSDT\\s*杠杆压力测试矩阵已自动刷新",
+      "flags": "g",
+      "replacement": "$1 BTCUSDT leverage stress matrix refreshed"
+    },
+    {
+      "type": "regex",
+      "pattern": "([A-Z]+)\\s*只读雷达已刷新\\s*·\\s*净资产\\s*(\\$[\\d,.]+)\\s*·\\s*(\\d+)\\s*持仓\\s*·\\s*(\\d+)\\s*条警报",
+      "flags": "g",
+      "replacement": "$1 read-only radar refreshed · Net Liq $2 · $3 positions · $4 alerts"
+    },
+    {
+      "type": "regex",
+      "pattern": "嘉信未就绪或待重新授权[：:]\\s*",
+      "flags": "g",
+      "replacement": "Schwab not ready or needs re-auth: "
+    },
+    {
+      "type": "regex",
+      "pattern": "动态宇宙已重扫\\s*·\\s*有效标的\\s*(\\d+)\\s*只\\s*·\\s*Top3:\\s*",
+      "flags": "g",
+      "replacement": "Dynamic universe rescanned · $1 active stocks · Top3: "
+    },
+    {
+      "type": "regex",
+      "pattern": "H19\\s*观察清单校验就绪\\s*·\\s*([\\d\\-]+)\\s*·\\s*(\\d+)\\s*只入选\\s*·\\s*Top3:\\s*",
+      "flags": "g",
+      "replacement": "H19 watchlist verified · $1 · $2 selected · Top3: "
+    },
+    {
+      "type": "regex",
+      "pattern": "H19\\s*观察清单已生成\\s*·\\s*([\\d\\-]+)\\s*·\\s*(\\d+)\\s*只入选\\s*·\\s*Top3:\\s*",
+      "flags": "g",
+      "replacement": "H19 watchlist generated · $1 · $2 selected · Top3: "
+    },
+    {
+      "type": "regex",
+      "pattern": "雷曼\\s*(\\d+)\\s*路径推演完成\\s*·\\s*CVaR99\\s*([+\\-\\d.]+%)\\s*·\\s*止损挽回\\s*([+\\-\\d.]+%)\\s*·\\s*存活率\\s*([\\d.]+%)",
+      "flags": "g",
+      "replacement": "Lehman $1-path stress done · CVaR99 $2 · Stop saved $3 · Survival $4"
+    },
+    {
+      "type": "regex",
+      "pattern": "([A-Z]+)\\s*GEX\\s*已刷新\\s*·\\s*Spot\\s*(\\$[\\d,.]+)\\s*·\\s*翻转位\\s*([^\\s·]+)\\s*·\\s*体制\\s*(\\S+)",
+      "flags": "g",
+      "replacement": "$1 GEX refreshed · Spot $2 · Flip $3 · Regime $4"
+    },
+    {
+      "type": "regex_map",
+      "pattern": "([A-Z]+)\\s*红蓝投委会\\s*\\((LLM|\\$0\\s*规则)\\)\\s*·\\s*裁决\\s*(\\S+)\\s*·\\s*校准胜率\\s*([\\d.]+%)\\s*·\\s*仓位\\s*([\\d.]+)[×x]",
+      "flags": "g",
+      "template": "$1 IC Debate ($2) · Verdict $3 · Calib $4 · Scale $5x",
+      "maps": {
+        "2": {
+          "LLM": "LLM",
+          "*": "$0 Rules"
+        }
+      }
+    },
+    {
+      "type": "regex",
+      "pattern": "RMT\\s*谱去噪与黎曼测地刷新\\s*·\\s*Fisher-Rao\\s*([\\d.]+)\\s*·\\s*状态\\s*(\\S+)",
+      "flags": "g",
+      "replacement": "RMT spectral & Fisher-Rao refreshed · Dist $1 · State $2"
+    },
+    {
+      "type": "regex",
+      "pattern": "抗过拟合审计已刷新\\s*·\\s*PBO\\s*([^\\s·]+)\\s*·\\s*DSR\\s*(\\S+)",
+      "flags": "g",
+      "replacement": "Anti-overfit audit refreshed · PBO $1 · DSR $2"
+    },
+    {
+      "type": "regex",
+      "pattern": "抗过拟合审计已刷新\\s*·\\s*DSR\\s*([^\\s·]+)\\s*·\\s*夏普保留\\s*([^\\s·]+)\\s*·\\s*高原稳健\\s*(\\S+)",
+      "flags": "g",
+      "replacement": "Anti-overfit audit refreshed · DSR $1 · Sharpe Ret $2 · Plateau $3"
+    },
+    {
+      "type": "regex",
+      "pattern": "PrismFlow\\s*3\\s*代进化完成\\s*·\\s*OOS IC\\s*([+\\-\\d.]+)\\s*\\(t=([+\\-\\d.]+)\\)\\s*·\\s*DSR\\s*([\\d.]+%)\\s*·\\s*通过\\s*(\\d+)\\s*因子",
+      "flags": "g",
+      "replacement": "PrismFlow 3-gen evolution done · OOS IC $1 (t=$2) · DSR $3 · $4 factors passed"
+    },
+    {
+      "type": "regex",
+      "pattern": "美股演化\\s*(\\d+)\\s*条假设\\s*·\\s*晋升\\s*(\\d+)\\s*·\\s*孵化\\s*(\\d+)\\s*·\\s*淘汰\\s*(\\d+)",
+      "flags": "g",
+      "replacement": "US evolved $1 hypotheses · Promoted $2 · Incubating $3 · Retired $4"
+    },
+    {
+      "type": "regex",
+      "pattern": "三市场演化\\s*(\\d+)\\s*条假设\\s*·\\s*晋升\\s*(\\d+)\\s*·\\s*孵化\\s*(\\d+)\\s*·\\s*淘汰\\s*(\\d+)\\s*·\\s*违规拦截\\s*(\\d+)",
+      "flags": "g",
+      "replacement": "3-market evolved $1 hypotheses · Promoted $2 · Incubating $3 · Retired $4 · Blocked $5"
+    },
+    {
+      "type": "regex_map",
+      "pattern": "Binance WS=(在线|重连中)\\s*·\\s*CLOB WS=(在线|等待订阅)\\s*\\((\\d+)\\s*资产\\)",
+      "flags": "g",
+      "template": "Binance WS=$1 · CLOB WS=$2 ($3 assets)",
+      "maps": {
+        "1": {
+          "在线": "Online",
+          "*": "Reconnecting"
+        },
+        "2": {
+          "在线": "Online",
+          "*": "Subscribing"
+        }
+      }
+    },
+    {
+      "type": "regex",
+      "pattern": "自动报价\\s*(\\d+)\\s*场[（(]双边活跃\\s*(\\d+)[）)]\\s*·\\s*跨期套利\\s*(\\d+)\\s*组",
+      "flags": "g",
+      "replacement": "Auto-quoted $1 markets ($2 two-sided) · $3 cross-duration arbs"
+    },
+    {
+      "type": "regex",
+      "pattern": "因果\\s*L2\\s*审计\\s*(\\d+)\\s*场\\s*\\((\\d+)\\s*帧\\)\\s*·\\s*纯点差\\s*(\\$[+\\-\\d,.]+)\\s*·\\s*含返佣\\s*(\\$[+\\-\\d,.]+)",
+      "flags": "g",
+      "replacement": "Causal L2 audit $1 markets ($2 frames) · Spread $3 · w/ Rebate $4"
+    },
+    {
+      "type": "regex_map",
+      "pattern": "自动研投\\s*Top\\s*(\\d+)\\s*候选[（(]可执行\\s*(\\d+)\\s*·\\s*模式\\s*(LLM(?:\\(\\d+\\/\\d+\\))?|回退\\$0本地|\\$0本地)\\s*·\\s*0幻觉[）)]",
+      "flags": "g",
+      "template": "Auto-debated Top $1 ($2 actionable · Mode $3 · 0% hallucination)",
+      "maps": {
+        "3": {
+          "prefix:LLM": "__KEEP__",
+          "includes:回退": "$0 Local Fallback",
+          "*": "$0 Local"
+        }
+      }
+    },
+    {
+      "type": "regex_map",
+      "pattern": "Critic\\s*新增\\s*(\\d+)\\s*条因果记忆[（(]累计\\s*(\\d+)[）)]\\s*·\\s*策略工坊零未来验证=(通过|告警)",
+      "flags": "g",
+      "template": "Critic added $1 causal records ($2 total) · Forge zero-lookahead=$3",
+      "maps": {
+        "3": {
+          "通过": "PASS",
+          "*": "WARN"
+        }
+      }
+    },
+    {
+      "type": "regex",
+      "pattern": "(CRYPTO|US_EQUITY)\\s*新结\\s*(\\d+)\\s*笔[（(]待结\\s*(\\d+)\\s*\\/\\s*已结\\s*(\\d+)[）)]\\s*·\\s*",
+      "flags": "g",
+      "replacement": "$1 newly settled $2 (Pending $3 / Settled $4) · "
+    },
+    {
+      "type": "regex",
+      "pattern": "(CRYPTO|US_EQUITY)\\s*新结\\s*(\\d+)\\s*笔[（(]待结\\s*(\\d+)\\s*\\/\\s*已结\\s*(\\d+)[）)]",
+      "flags": "g",
+      "replacement": "$1 newly settled $2 (Pending $3 / Settled $4)"
+    },
+    {
+      "type": "regex",
+      "pattern": "核心标的\\s*([A-Za-z0-9,_\\-./ ]+?)\\s*均在\\s*(\\d+)h\\s*冷却内",
+      "flags": "g",
+      "replacement": "Core symbols $1 are within $2h cooldown"
+    },
+    {
+      "type": "regex",
+      "pattern": "Route A\\s*多支柱模式运行中[（(]已停用\\s*5m\\s*负期望盲扫\\s*·\\s*仅盯市\\/官方结算\\/L2\\s*观测[）)]\\s*·\\s*持仓\\s*(\\d+\\/\\d+)\\s*·\\s*CLOB:\\s*(\\d+)",
+      "flags": "g",
+      "replacement": "Route A Multi-Alpha running (5m negative-EV sweep disabled · Mark/Settlement/L2 only) · Positions $1 · CLOB: $2"
+    },
+    {
+      "type": "regex",
+      "pattern": "Route A\\s*多支柱模式运行中[（(]已停用\\s*5m\\s*负期望盲扫\\s*·\\s*仅盯市\\/官方结算\\/L2\\s*观测[）)]",
+      "flags": "g",
+      "replacement": "Route A Multi-Alpha running (5m negative-EV sweep disabled · Mark/Settlement/L2 only)"
+    },
+    {
+      "type": "regex",
+      "pattern": "币安官方预测市场已连通[，,]?\\s*拉取\\s*(\\d+)\\s*个事件合约",
+      "flags": "g",
+      "replacement": "Binance Official Prediction connected — fetched $1 event contracts"
+    },
+    {
+      "type": "regex",
+      "pattern": "连续\\s*(\\d+)\\s*轮样本外衰减\\s*\\(([^)]+)\\)",
+      "flags": "g",
+      "replacement": "Decayed OOS for $1 consecutive rounds ($2)"
+    },
+    {
+      "type": "regex",
+      "pattern": "审计一票否决[：:]\\s*",
+      "flags": "g",
+      "replacement": "Audit Veto: "
+    },
+    {
+      "type": "regex",
+      "pattern": "延迟免疫型策略[：:]\\s*本地\\s*(\\d+)ms\\s*下保留\\s*([\\d.]+)%\\s*夏普[（(]([^）)]+)[）)][，,]?\\s*适合本地终端稳健执行。?",
+      "flags": "g",
+      "replacement": "Latency-immune strategy: retains $2% Sharpe at $1ms local latency ($3); well-suited for local terminal execution."
+    },
+    {
+      "type": "regex",
+      "pattern": "延迟可容忍[：:]\\s*本地\\s*(\\d+)ms\\s*下保留\\s*([\\d.]+)%\\s*夏普[（(]([^）)]+)[）)][，,]?\\s*需控单边换手与滑点。?",
+      "flags": "g",
+      "replacement": "Latency-tolerable: retains $2% Sharpe at $1ms local latency ($3); monitor one-way turnover and slippage."
+    },
+    {
+      "type": "regex",
+      "pattern": "一票否决[：:]\\s*0ms\\s*理想夏普\\s*([\\d.-]+)[，,]?\\s*但在本地\\s*(\\d+)ms\\s*延迟下衰减至\\s*([\\d.-]+)[，,]?\\s*该策略强依赖托管级低延迟\\s*Infra[，,]?\\s*本地运行必亏滑点。?",
+      "flags": "g",
+      "replacement": "Vetoed: 0ms ideal Sharpe $1 decays to $3 at $2ms local latency; requires colocation infra and loses to slippage locally."
+    },
+    {
+      "type": "regex",
+      "pattern": "严重衰减警示[：:]\\s*本地\\s*(\\d+)ms\\s*下夏普保留率仅\\s*([\\d.]+)%[（(]([^）)]+)[）)][，,]?\\s*半衰期约\\s*(\\d+)ms[，,]?\\s*建议降频或放弃。?",
+      "flags": "g",
+      "replacement": "Severe decay warning: only $2% Sharpe retained at $1ms ($3), half-life ~$4ms; slow down frequency or discard."
+    },
+    {
+      "type": "regex",
+      "pattern": "判定为\\s*RANGE\\s*震荡盘整体制[（(]20日收益\\s*([+\\-\\d.]+%)[，,]?\\s*效率比\\s*ER=([\\d.]+)[，,]?\\s*年化波动\\s*([\\d.]+%)[）)][：:]\\s*市场中性协整配对与慢盘官方\\s*LP\\s*全速放行[，,]?\\s*海龟趋势收缩至\\s*45%\\s*减少震荡磨损。?",
+      "flags": "g",
+      "replacement": "Regime: RANGE consolidation (20d Ret $1, ER=$2, Ann Vol $3) — Pairs Stat-Arb & Slow LP at 100%, Turtle CTA capped at 45% to cut whipsaw."
+    },
+    {
+      "type": "regex",
+      "pattern": "判定为\\s*TREND_UP\\s*顺风趋势体制[（(]20日收益\\s*([+\\-\\d.]+%)[，,]?\\s*效率比\\s*ER=([\\d.]+)[）)][：:]\\s*海龟\\s*CTA\\s*100%\\s*放行[，,]?\\s*均值回归配对限额\\s*55%\\s*以免误空强势领涨腿。?",
+      "flags": "g",
+      "replacement": "Regime: TREND_UP tailwind (20d Ret $1, ER=$2) — Turtle CTA at 100%, Pairs Mean-Rev capped at 55% to avoid shorting leaders."
+    },
+    {
+      "type": "regex",
+      "pattern": "判定为\\s*TREND_DOWN\\s*单边下行趋势[（(]20日收益\\s*([+\\-\\d.]+%)[，,]?\\s*效率比\\s*ER=([\\d.]+)[）)][：:]\\s*放行海龟趋势\\/防守机制[，,]?\\s*并将均值回归\\/配对套利权限收缩至\\s*15%[，,]?\\s*防止逆势接飞刀。?",
+      "flags": "g",
+      "replacement": "Regime: TREND_DOWN selloff (20d Ret $1, ER=$2) — Turtle CTA/defense active, Mean-Rev/Pairs capped at 15% to prevent catching falling knives."
+    },
+    {
+      "type": "regex",
+      "pattern": "触发\\s*CRISIS\\s*危机防守体制[（(]60日回撤\\s*([+\\-\\d.]+%)[，,]?\\s*20日年化波动\\s*([\\d.]+%)[）)][：:]\\s*已将均值回归\\/配对套利上限强制归零[，,]?\\s*物理阻断暴跌接飞刀[，,]?\\s*强制保留\\s*>=65%\\s*现金缓冲。?",
+      "flags": "g",
+      "replacement": "Regime: CRISIS defense (60d DD $1, 20d Ann Vol $2) — Mean-Rev/Pairs hard-zeroed against crash knives; >=65% cash buffer enforced."
+    },
+    {
+      "type": "regex",
+      "pattern": "受\\s*L1\\s*生存宪法约束[：:]\\s*Regime Gate\\s*仅有降风险与体制切换建议权[，,]?\\s*严禁自动加杠杆或越权下实盘单。?",
+      "flags": "g",
+      "replacement": "Bound by L1 Survival Constitution: Regime Gate is de-risk & advisory only — never auto-leverages or bypasses live order gates."
+    },
+    {
+      "type": "regex_map",
+      "pattern": "([A-Za-z0-9._\\-/]+)\\s*当前判定为[「\"]([^」\"]+)[」\"][（(]狂热指数\\s*(\\d+)\\/100[，,]?\\s*未来\\s*(\\d+)\\s*日下行风险\\s*(\\d+%)[）)][，,]?\\s*建议仓位上限乘数\\s*(\\d+%)[、,]\\s*均值回归上限\\s*(\\d+%)。?",
+      "flags": "g",
+      "template": "$1 assessed as \"$2\" (Mania $3/100, $4d Downside Risk $5); suggested risk cap $6, mean-rev cap $7.",
+      "recurse": [
+        2
+      ]
+    },
+    {
+      "type": "regex_map",
+      "pattern": "基于\\s*([A-Za-z0-9, ]+?)\\s*的客观量价与情绪锚点[，,]?\\s*([A-Za-z0-9._\\-/]+)\\s*当前狂热指数约\\s*(\\d+)\\/100[，,]?\\s*若无新增系统性流动性冲击[，,]?\\s*下行风险可控制在\\s*(\\d+%)\\s*附近。?",
+      "flags": "g",
+      "template": "Grounded in objective price/sentiment anchors ($1), $2 crowd mania sits near $3/100; absent fresh systemic liquidity shocks, downside risk stays bounded near $4.",
+      "trim": [
+        1
+      ]
+    },
+    {
+      "type": "regex_map",
+      "pattern": "反方魔鬼代言人结合\\s*([A-Za-z0-9, ]+?)\\s*警示[：:]\\s*市场叙事切换往往先于均线拐头[，,]?\\s*当前客观判定为\\s*([A-Z_]+)[（(]下行风险\\s*(\\d+%)[）)][，,]?\\s*须严防逆势接飞刀或高位追泡沫。?",
+      "flags": "g",
+      "template": "Devil's advocate citing $1 warns narrative regime shifts often precede MA turns; current regime $2 (downside risk $3) warrants strict defense against falling knives or late-cycle bubbles.",
+      "trim": [
+        1
+      ]
+    },
+    {
+      "type": "regex",
+      "pattern": "若\\s*([A-Za-z0-9._\\-/]+)\\s*未来\\s*(\\d+)\\s*日收复关键均线且\\s*VIX\\s*回落至\\s*18\\s*以下[（(]或加密恐慌指数回到\\s*40\\+\\s*且散户多空比回归\\s*1\\.4\\s*以下[）)][，,]?\\s*则本次防守预警失效。?",
+      "flags": "g",
+      "replacement": "Invalidated if $1 reclaims key MAs within $2d while VIX drops below 18 (or Crypto Fear & Greed rebounds above 40 with Retail L/S below 1.4)."
+    },
+    {
+      "type": "pairs",
+      "name": "autopilotJobPrefixPairs",
+      "items": [
+        [
+          "非理性狂热泡沫",
+          "Irrational Euphoria Bubble"
+        ],
+        [
+          "基本面健康趋势",
+          "Healthy Fundamental Trend"
+        ],
+        [
+          "理性震荡均衡",
+          "Rational Range Equilibrium"
+        ],
+        [
+          "恐慌情绪错杀",
+          "Fear-Driven Oversold"
+        ],
+        [
+          "系统性危机踩踏",
+          "Systemic Crisis Stampede"
+        ],
+        [
+          "海龟交易与 ATR 波动率定容法则",
+          "Turtle CTA & ATR Volatility Sizing Rules"
+        ],
+        [
+          "协整配对与防单边接飞刀铁律",
+          "Cointegrated Pairs & Anti-Falling-Knife Law"
+        ],
+        [
+          "Infra > Data > Model 与波动率风险溢价",
+          "Infra > Data > Model & Volatility Risk Premium"
+        ],
+        [
+          "加密人性情绪与杠杆拥挤侦探",
+          "Crypto Crowd & Leverage Agent"
+        ],
+        [
+          "美股人性情绪与宏观叙事侦探",
+          "US Macro Narrative & Mania Agent"
+        ],
+        [
+          "嘉信实盘持仓风控雷达 & 期权曲面",
+          "Schwab Risk Radar & Vol Surface"
+        ],
+        [
+          "20 股动态选股宇宙重扫",
+          "20-Stock Dynamic Universe Scan"
+        ],
+        [
+          "H19 月度基本面+动量观察清单",
+          "H19 Monthly Fundamental Watchlist"
+        ],
+        [
+          "黑天鹅反事实压力沙盒",
+          "Black-Swan Counterfactual Sandbox"
+        ],
+        [
+          "期权 GEX 与左尾密度",
+          "Options GEX & Left-Tail Density"
+        ],
+        [
+          "红蓝对抗投委会",
+          "Red/Blue IC Debate Committee"
+        ],
+        [
+          "RMT 黎曼测地突变检测",
+          "RMT Fisher-Rao Regime Shift"
+        ],
+        [
+          "抗过拟合审计 (PBO / DSR)",
+          "Anti-Overfit Audit (PBO / DSR)"
+        ],
+        [
+          "PrismFlow 因子评估与符号进化",
+          "PrismFlow AST & Symbolic Evolution"
+        ],
+        [
+          "美股假设演化与衰减淘汰",
+          "US Equity Hypothesis Evolution"
+        ],
+        [
+          "组合套利雷达",
+          "Combinatorial Arb Radar"
+        ],
+        [
+          "5m 校准回测实验室",
+          "5m Walk-Forward Lab"
+        ],
+        [
+          "CLOB 门禁与 EIP-712 预览",
+          "CLOB Gate & EIP-712 Preview"
+        ],
+        [
+          "衍生品矩阵与 Alpha-X",
+          "Crypto Matrix & Alpha-X"
+        ],
+        [
+          "跨三所费率套利雷达",
+          "3-Venue Funding Arb Radar"
+        ],
+        [
+          "杠杆压力测试矩阵",
+          "Leverage Stress Matrix"
+        ],
+        [
+          "PrismMake 双路 WS 流同步",
+          "PrismMake Dual-WS Sync"
+        ],
+        [
+          "PrismMake 实时做市与跨期套利",
+          "PrismMake Quotes & Cross-Arb"
+        ],
+        [
+          "PrismMake 真实 L2 因果回测",
+          "PrismMake Causal L2 Audit"
+        ],
+        [
+          "PrismMind 5-Agent 自动研投",
+          "PrismMind 5-Agent Auto Debate"
+        ],
+        [
+          "PrismMind 记忆进化与策略体检",
+          "PrismMind Critic & Forge Watch"
+        ],
+        [
+          "三市场假设演化与衰减淘汰",
+          "Cross-Market Hypothesis Evolution"
+        ],
+        [
+          "加密永续唐奇安通道突破 + 极端波动熔断（严格因果）",
+          "Crypto Perps Donchian Breakout + Extreme Vol Breaker (Causal)"
+        ],
+        [
+          "双均线动量突破 + 低波动率过滤器（严格因果）",
+          "Dual-MA Momentum Breakout + Low-Vol Filter (Causal)"
+        ],
+        [
+          "滚动 Z-Score 均值回归 + 趋势保护（严格因果）",
+          "Rolling Z-Score Mean Reversion + Trend Guard (Causal)"
+        ],
+        [
+          "美股长短周期趋势跟随 + 波动率回撤盾（严格因果）",
+          "US Equity Dual-Horizon Trend + Vol Drawdown Shield (Causal)"
+        ],
+        [
+          "预测市场 L2 概率漂移滤波 + 极端赔率回归（严格因果）",
+          "Prediction L2 Prob-Drift Filter + Tail Reversion (Causal)"
+        ],
+        [
+          "预测市场二元概率过度反应均值回归（严格因果）",
+          "Prediction Binary Overreaction Mean Reversion (Causal)"
+        ],
+        [
+          "传统金融 · 美股",
+          "TradFi · US Equities"
+        ],
+        [
+          "加密货币衍生品",
+          "Crypto Derivatives"
+        ],
+        [
+          "预测市场",
+          "Prediction Markets"
+        ]
+      ]
+    },
+    {
+      "type": "pairs",
+      "name": "autopilotStandbyPairs",
+      "items": [
+        [
+          "当前为传统金融域，暂跳过 Polymarket 套利雷达",
+          "Active venue is TradFi; Polymarket arb radar standing by"
+        ],
+        [
+          "当前为传统金融域，跳过 5m 校准实验室",
+          "Active venue is TradFi; 5m calibration lab standing by"
+        ],
+        [
+          "当前为传统金融域，跳过 CLOB 演练预览",
+          "Active venue is TradFi; CLOB preview standing by"
+        ],
+        [
+          "传统金融域跳过衍生品矩阵",
+          "Active venue is TradFi; crypto matrix standing by"
+        ],
+        [
+          "传统金融域跳过跨三所费率套利",
+          "Active venue is TradFi; 3-venue funding arb standing by"
+        ],
+        [
+          "传统金融域跳过杠杆压测",
+          "Active venue is TradFi; leverage stress standing by"
+        ],
+        [
+          "当前处于加密通道，点击「立即执行」或切回美股即可实时拉取嘉信雷达",
+          "Active venue is Crypto; click Run or switch to US Equities to fetch Schwab radar live"
+        ],
+        [
+          "暂无盘口候选，待下轮自动研投",
+          "No market candidates yet; waiting for next auto-debate cycle"
+        ],
+        [
+          " 异常：",
+          " Error: "
+        ],
+        [
+          "：",
+          ": "
+        ]
+      ]
+    },
+    {
+      "type": "pairs",
+      "name": "mapPairs",
+      "items": [
+        [
+          "空仓防守、防熊市死猫跳诱多",
+          "Flat cash defense against dead-cat bounce"
+        ],
+        [
+          "空仓防守、绝不接下跌飞刀",
+          "Flat cash defense, no catching falling knives"
+        ],
+        [
+          "且均线空头，禁追高，仅狙击极值超跌",
+          " & bearish MAs; no chasing, extreme dips only"
+        ],
+        [
+          "且均线空头，",
+          " & bearish MAs, "
+        ],
+        [
+          "站稳EMA20/EMA50多头，",
+          " above bullish EMA20/EMA50, "
+        ],
+        [
+          "槽满火力狙击",
+          " slots full offense"
+        ],
+        [
+          "处于EMA20/EMA50分歧带，精选超跌反转与强龙头",
+          " in EMA20/EMA50 transition zone; selective entries"
+        ],
+        [
+          "止跌企稳，",
+          " stabilizing, "
+        ],
+        [
+          "基准日线不足 52 根，默认谨慎进攻",
+          "Fewer than 52 benchmark bars; defaulting to cautious mode"
+        ],
+        [
+          "待活跃截面",
+          "Pending Cross-Section"
+        ],
+        [
+          "仅限价单",
+          "Limit-Only"
+        ],
+        [
+          "实盘零融资",
+          "Zero-Margin Live"
+        ],
+        [
+          "顺风加速",
+          "Calm-Bull Turbo"
+        ],
+        [
+          "期限防卫",
+          "Term Defense"
+        ],
+        [
+          "高弹性美股波段",
+          "High-Beta US Swing"
+        ],
+        [
+          "核心指数",
+          "Core Index"
+        ],
+        [
+          "趋势龙头",
+          "Trend Leader"
+        ],
+        [
+          "抄底反转",
+          "Dip Reversal"
+        ],
+        [
+          "持仓追踪",
+          "Holding"
+        ],
+        [
+          "偏离EMA20=",
+          "DistEMA20="
+        ],
+        [
+          "63日=",
+          "63d="
+        ],
+        [
+          "量比=",
+          "VolRatio="
+        ],
+        [
+          "量比 ",
+          "VolRatio "
+        ],
+        [
+          "观望 ",
+          "Watch "
+        ],
+        [
+          "观望",
+          "Watch"
+        ],
+        [
+          "防卫",
+          "Defense"
+        ],
+        [
+          "正常",
+          "Normal"
+        ],
+        [
+          "浮盈 ",
+          "Gain "
+        ],
+        [
+          "盈亏 ",
+          "PnL "
+        ],
+        [
+          "现价 ",
+          "Price "
+        ],
+        [
+          "止损线 ",
+          "Stop "
+        ],
+        [
+          "追踪线 ",
+          "Trail "
+        ],
+        [
+          "高点 ",
+          "High "
+        ],
+        [
+          "回撤至 ",
+          "pulled back to "
+        ],
+        [
+          "跌破EMA20",
+          "below EMA20"
+        ],
+        [
+          "且5日",
+          " & 5d "
+        ],
+        [
+          "跑输大盘",
+          "lagging benchmark"
+        ],
+        [
+          "主动规避暴雷",
+          "proactive event protection"
+        ],
+        [
+          "落袋为安",
+          "profit locked"
+        ],
+        [
+          "锁定收益",
+          "profit locked"
+        ]
+      ]
+    }
+  ],
+  "i18n_en": {
+    "connecting_local": "Connecting to local service...",
+    "loading_sysbar": "Loading runtime telemetry...",
+    "kill_banner_txt": "KILL SWITCH ACTIVE: All new entries and automated orders are halted.",
+    "theme_light": "Light",
+    "theme_dark": "Dark",
+    "btn_settings": "Settings",
+    "btn_resume": "Resume",
+    "beginner_banner_txt": "<b>Beginner Mode active</b>: Low-level scheduler parameters and expert controls are hidden for a clean account overview.",
+    "btn_open_guide": "Broker / LLM Setup Guide",
+    "btn_switch_dev": "Switch to Pro Mode",
+    "sec_paper_account": "Paper Trading Account",
+    "sec_paper_sub": "High-Beta US 20-Stock Swing 1.0 · Auto-Sync Every 5s",
+    "kpi_equity": "Paper Equity",
+    "pill_cap_init": "Cap $10,000",
+    "kpi_avail_cash": "Available Cash",
+    "kpi_open_pnl": "Unrealized PnL",
+    "pill_flat": "Flat",
+    "kpi_open_sub_empty": "No open positions; updates live once invested",
+    "kpi_daily_pnl": "Daily PnL",
+    "pill_hard_stop": "-8% Hard Stop",
+    "kpi_rule_default": "Dual-Speed Engine · Zero Margin · Limit-Only",
+    "kpi_val_progress": "3-Month Validation Progress",
+    "kpi_val_nums_zero": "Cal 0/90d · Trad 0/60d",
+    "card_eq_title": "Paper Equity Curve",
+    "card_eq_sub": "vs SPY Benchmark · Hover points for breakdown",
+    "pill_pending": "Pending",
+    "empty_eq_curve": "Waiting for daily paper equity snapshots...",
+    "card_race_title": "CSEvo Parallel Track Race",
+    "card_race_sub": "Track A / B / C Live NAV net of slippage & interest",
+    "pill_syncing": "Syncing",
+    "empty_csevo_race": "Waiting for counterfactual shadow ledger...",
+    "card_v45_title": "Quant Scheduler & Strategy Health",
+    "card_v45_sub": "LLM-Driven Dispatch · Market Health + Strategy Diagnostics (100% Read-Only)",
+    "empty_v45": "Waiting for paper engine or scheduler to emit strategy health snapshot...",
+    "btn_refresh_manifold": "Refresh Health",
+    "card_pos_title": "Paper Positions & Open Orders",
+    "card_pos_sub": "Limit orders only · Trailing TP / Hard Stop",
+    "pill_pos_zero": "0 pos",
+    "card_sig_title": "LLM Risk Lights & Signal Pool",
+    "card_sig_sub": "Ranked by composite quant score · Scroll vertically to inspect all tickers",
+    "pill_eval": "Pending",
+    "empty_signals": "Waiting for strategy evaluation data...",
+    "sec_radar_title": "Live Portfolio Risk Radar",
+    "pill_radar_readonly": "100% Read-Only · Zero Orders · Zero Margin",
+    "radar_not_scanned": "Not scanned",
+    "btn_refresh_radar": "Refresh Radar ($0)",
+    "empty_radar": "No live portfolio risk snapshot yet: click \"Refresh Radar ($0)\" or run `python -m prismquant radar`.",
+    "sec_research_title": "Forward Watchlist & Options Surface",
+    "sec_research_sub": "H19 4-Pillar Factors · Free Schwab OPRA Vol Surface",
+    "card_h19_title": "H19 Monthly Selection Watchlist",
+    "tab_h19_held": "My Holdings",
+    "empty_h19": "No H19 watchlist generated yet: run `python -m prismquant watchlist`.",
+    "card_opt_title": "OPRA Option Chain Snapshots",
+    "card_opt_sub": "Front vs Back Month IV (Term Ratio > 1.0 indicates near-term panic)",
+    "opt_zero_days": "0 days",
+    "empty_opt": "No option chain snapshots yet: run `python -m prismquant options` before market close.",
+    "card_evo_title": "Trade Attribution & Evolution Report",
+    "card_evo_sub": "FIFO Closed-Loop Stats · Never alters params intraday unsupervised",
+    "pill_evo_pending": "Pending",
+    "empty_evo": "No closed-loop attribution report yet: run `python -m prismquant review`.",
+    "sec_events_title": "Recent Engine Events",
+    "sec_events_sub": "Latest 50 entries · Full view · Hover row for raw JSON",
+    "tab_ev_all": "All",
+    "tab_ev_trade": "Trades & Rebal",
+    "tab_ev_llm": "LLM Lights",
+    "tab_ev_warn": "Risk & Errors",
+    "empty_events": "No runtime events logged",
+    "nav_settings_head": "Settings",
+    "nav_general": "General",
+    "nav_grp_security": "Security & Auth",
+    "nav_grp_conn": "1 · External Gateways",
+    "nav_venue": "Venues & Guides",
+    "nav_llm": "LLM Models",
+    "nav_grp_quant": "Quant Lab",
+    "nav_strategy": "Strategies & Universe",
+    "nav_manifold": "CTA Tuning",
+    "nav_risk": "Execution & Risk",
+    "nav_grp_ops": "3 · Extensions, Compute & Ops",
+    "nav_alerts": "Alerts & Webhooks",
+    "nav_system": "Diagnostics & CLI",
+    "nav_developer": "Developer Settings",
+    "gen_title": "General",
+    "gen_sub": "Configure workspace layout, display language, visual theme, and live telemetry polling.",
+    "gen_layout": "Workspace Layout",
+    "mode_beg_title": "Beginner Mode",
+    "mode_beg_desc": "Streamlined overview focused on equity, positions, and guided broker/LLM setup.",
+    "mode_dev_title": "Pro Mode",
+    "mode_dev_desc": "Full quantitative trading workbench displaying the LLM dispatch research studio, pure-math CTA strategy catalog, and execution risk gates.",
+    "gen_lang_theme": "Language & Appearance",
+    "lbl_language": "Interface Language",
+    "desc_language": "Instant zero-reload switching across 8 languages: ZH-CN, ZH-TW, EN, JA, KO, DE, FR, and ES.",
+    "lbl_theme": "Appearance Theme",
+    "desc_theme": "Choose crisp light porcelain, deep carbon dark, or follow OS appearance.",
+    "lbl_ui_style": "Interface Design Style",
+    "desc_ui_style": "Switch live between Android Material You native style and the previous Classic Aurora Glass style without reloading.",
+    "lbl_chart_engine": "Candlestick Chart Engine",
+    "desc_chart_engine": "Bundles TradingView Lightweight Charts v5.4.0 (Apache-2.0 offline) by default; also supports local BYOL mounting of official TradingView Advanced Charts.",
+    "lbl_tv_byol": "TradingView Advanced Charts (Local BYOL License)",
+    "tv_byol_checking": "Checking local TradingView chart engine status...",
+    "btn_tv_byol_recheck": "Re-check Local Library",
+    "tt_fast_live_lbl": "Fast Live Order (1-Click)",
+    "tt_fast_live_desc": "Skip the 2-step confirmation modal for instant routing (single-order cap & 4-gate hard locks stay enforced).",
+    "gen_onboarding_group": "Onboarding & Quant Academy",
+    "lbl_reopen_onboarding": "Interactive Setup Wizard",
+    "desc_reopen_onboarding": "Re-run the 5-step onboarding wizard anytime to switch Zero-API Sandbox, broker APIs, or your first CTA strategy.",
+    "btn_reopen_onboarding": "Launch Setup Wizard",
+    "lbl_quant_academy": "Quant Beginner Knowledge Handbook",
+    "desc_quant_academy": "Written for beginners: learn cross-sectional analysis, orderbook/Footprint data, factor extraction, CTA strategies, and 6-layer risk.",
+    "btn_open_quant_academy": "Open Quant Handbook",
+    "strat_cta_guide_group": "CTA Strategy Core Parameters & Setup Guide",
+    "btn_save_cta_guide": "Save CTA Parameters",
+    "sv_grp_admin_auth": "Local Admin Account & Login Lock (Optional)",
+    "lbl_admin_auth_enable": "Enable Admin Username & Password Lock",
+    "desc_admin_auth_enable": "Protect dashboard access with salted scrypt password hashing and HttpOnly session cookies (optional for solo localhost use).",
+    "btn_save_admin_auth": "Save Admin Account",
+    "btn_lock_now": "Lock & Sign Out",
+    "man_tab_quant_guide": "Quant Knowledge Handbook",
+    "man_quant_path_hint": "Docs: docs/QUANT_BEGINNER_GUIDE.md · Beginner handbook for cross-section, data, factors & CTA",
+    "auth_eyebrow": "SECURE ACCESS · LOCAL ZERO-TRUST",
+    "auth_welcome_title": "Welcome back to PrismQuant",
+    "auth_welcome_sub": "Sign in with your local admin credentials to continue strategy research and execution.",
+    "auth_tab_login": "Password Login",
+    "auth_tab_recovery": "Reset Help",
+    "auth_btn_submit": "Sign In to Desk",
+    "auth_disclaimer_prefix": "I have read and acknowledge the",
+    "auth_disclaimer_link": "Legal Risk & Disclaimer",
+    "ob_skip_top": "Skip Setup",
+    "auth_hero_tagline": "Turn uncertain market volatility into verifiable trading discipline.",
+    "admin_pwd_warn_title": "CRITICAL WARNING: Remember Your Admin Password",
+    "admin_pwd_warn_desc": "This password protects both dashboard access and high-risk live-trading controls. Forgotten passwords cannot be bypassed — recovery requires your bound Authenticator (TOTP) or a full Factory Reset (wiping all broker secrets and settings). While MFA remains optional and toggleable at your discretion, we strongly recommend binding an Authenticator app in \"Security Vault & MFA\" right after setting your admin password to prevent accidental lockout.",
+    "auth_rec_totp_title": "Option 1: Reset via Authenticator (TOTP)",
+    "auth_rec_totp_desc": "If you enrolled an Authenticator app in PrismVault, enter a fresh 6-digit code to reset your admin password while keeping all configurations.",
+    "ph_rec_totp_code": "6-digit Authenticator code",
+    "ph_rec_new_pwd": "New admin password (min 6 chars)",
+    "ph_rec_new_pwd2": "Confirm new admin password",
+    "btn_rec_totp_submit": "Verify Code & Reset Password",
+    "auth_rec_factory_summary": "Option 2: No Authenticator? Factory Reset System (Irreversible)",
+    "auth_rec_factory_warn": "Factory reset immediately triggers KILL switch and permanently wipes all local broker/LLM secrets, PrismVault keys, runtime config, and admin credentials to prevent unauthorized live access.",
+    "ph_rec_factory_phrase": "Type RESET-PRISMQUANT to confirm",
+    "btn_rec_factory_submit": "Confirm Wipe & Factory Reset",
+    "auth_tamper_banner": "SECURITY ALERT: Auth file deletion or tampering detected. All sensitive endpoints are locked! Reset via Authenticator or perform a Factory Reset.",
+    "ros_kpi_foot_note": "80% In-Sample R&D / 20% Strict Holdout Blind-Test Isolation · Ready",
+    "tt_fast_confirm_txt": "Enable 1-click live orders for this session? (Instant send without dialog; per-order caps & 4-layer locks remain active)",
+    "tt_fast_confirm_enable": "Confirm Enable",
+    "tt_fast_confirm_cancel": "Cancel",
+    "btn_view_cta_academy": "View CTA Academy Guide",
+    "strat_cta_preset_lbl": "Starter Baseline Templates (auto-fill risk defaults for backtesting & custom iteration)",
+    "custom_strat_group": "Custom / Third-Party Strategy Plugins (.py)",
+    "custom_strat_badge": "AST Sandbox + Anti-Lookahead",
+    "custom_strat_title": "Import Your Own or Third-Party Quant Strategy (.py)",
+    "custom_strat_desc": "Upload a .py file, paste code online, or drop files into runtime/user_strategies/ and rescan to hot-load. Every file passes mandatory AST security sandbox & anti-lookahead checks, starts paper-only, and stays guarded by 6-layer hard risk locks.",
+    "btn_custom_strat_upload": "Upload .py Strategy",
+    "btn_custom_strat_template": "Download Template",
+    "btn_custom_strat_reload": "Rescan Folder",
+    "btn_custom_strat_editor": "Paste Code Online",
+    "custom_strat_fname_lbl": "Strategy Filename (alphanumeric & underscores, .py auto-appended)",
+    "ph_custom_strat_fname": "e.g. my_cta_strategy.py",
+    "btn_custom_strat_fill_tpl": "Fill Demo Template",
+    "ph_custom_strat_code": "Paste Python strategy source with STRATEGY_META and compute_target_weights(bars, held)...",
+    "btn_custom_strat_save": "AST Audit & Import",
+    "btn_custom_strat_cancel": "Close Editor",
+    "cta_preset_cons_title": "Conservative Defensive CTA",
+    "cta_preset_cons_tag": "Drawdown-First",
+    "cta_preset_cons_desc": "40D trend window · 10% target vol · 12-bar low-freq rebalance · strong correlation damping (ideal for choppy regimes & steady starts)",
+    "cta_preset_bal_title": "Balanced All-Weather CTA",
+    "cta_preset_bal_tag": "Recommended",
+    "cta_preset_bal_desc": "20D trend window · 15% target vol · 8-bar rebalance + 0.30 turnover buffer (balances trend fat tails & fee control)",
+    "cta_preset_agg_title": "Aggressive Momentum CTA",
+    "cta_preset_agg_tag": "High-Beta",
+    "cta_preset_agg_desc": "12D agile window · 24% target vol · 4-bar fast rotation (targets high-beta leaders & strong trends)",
+    "lbl_cta_primary_strat": "Primary Execution Strategy Engine",
+    "desc_cta_primary_strat": "Select the primary CTA / cross-sectional engine driving paper trading and signal radar, paired with the dynamic risk parameters below.",
+    "lbl_cta_lookback_vol": "Trend Momentum Lookback (Days) / Target Annualized Volatility (%)",
+    "desc_cta_lookback_vol": "Classic CTA trend window (5–252 days) and inverse-volatility weighted annualized target volatility baseline.",
+    "unit_days_slash": "D /",
+    "lbl_cta_rebal_buf": "Rebalance Step (Bars) / Turnover Buffer (0–0.8)",
+    "desc_cta_rebal_buf": "Extending rebalance cadence with exit_z < entry_z × buffer cuts 40%+ of slippage and fee drag first.",
+    "unit_bars_slash": "bars /",
+    "lbl_cta_corr_damping": "Cross-Asset Correlation Cluster Damping (0–1.0)",
+    "desc_cta_corr_damping": "Higher values more strictly cap overlapping exposure across highly correlated co-moving assets to improve real portfolio Sharpe.",
+    "btn_open_cta_wizard": "Open Step-by-Step CTA Wizard",
+    "admin_auth_pill_open": "Passwordless (Local)",
+    "lbl_admin_username": "Admin Username",
+    "ph_admin_username": "e.g. admin / quant_lead",
+    "lbl_admin_display_name": "Admin Display Name",
+    "ph_admin_display_name": "e.g. Lead / Admin",
+    "ph_admin_new_pwd": "Set or change admin password (min 6 chars; leave blank to keep)",
+    "ph_admin_new_pwd2": "Confirm new admin password",
+    "ph_admin_cur_pwd": "Verify current admin password (required to change password or disable lock)",
+    "man_btn_reopen_ob": "Reopen 5-Step Setup Wizard",
+    "man_btn_go_research": "Open Research Studio →",
+    "man_loading_quant_guide": "Loading Quant Beginner Knowledge Handbook…",
+    "auth_hero_badge": "LLM-Driven Institutional Quant Infrastructure",
+    "auth_hero_desc": "One local-first workbench unifying DuckDB rich data warehouse, leak-proof factor research, two-stage high-fidelity backtesting, 6-layer defense-in-depth risk control, and gated live trading.",
+    "auth_hero_chip_sandbox": "Zero-API Instant Sandbox",
+    "auth_hero_chip_holdout": "80/20 Anti-Leak Holdout",
+    "auth_hero_chip_vault": "4-Factor Zero-Trust Vault",
+    "portal_theme_lbl": "Dark / Light",
+    "portal_lang_lbl": "EN / Lang",
+    "ph_auth_login_user": "Admin username (e.g. admin)",
+    "ph_auth_login_pwd": "Enter admin password",
+    "auth_disclaimer_body": "PrismQuant is self-hosted local quantitative research and execution software and does not constitute investment advice. Historical backtest or paper trading returns do not guarantee future live performance; users bear full trading and capital risk.",
+    "auth_rec_title": "Local Zero-Cloud Password Reset Guide",
+    "auth_rec_p1": "PrismQuant never uploads your admin password to any remote server (stored locally using salted",
+    "auth_rec_p2": "hashes only). If forgotten, an administrator with local filesystem access can reset via either option:",
+    "auth_rec_li1_a": "Delete the local file",
+    "auth_rec_li1_b": "and reload the page to restore local passwordless access, then reconfigure under Settings → Security Vault & MFA;",
+    "auth_rec_li2_a": "Or run",
+    "auth_rec_li2_b": "in your project terminal to confirm the local runtime directory path.",
+    "auth_rec_back_btn": "Back to Password Login",
+    "ob_hero_eyebrow_s1": "STEP 1 OF 5 · Launch Mode",
+    "ob_hero_title_s1": "Set up your local quantitative research desk in 1 minute.",
+    "ob_hero_desc_s1": "Launch the Zero-API Sandbox with no keys to explore factor research, backtesting, and paper trading — or connect real brokers with 6-layer risk defense.",
+    "ob_rail_s1_title": "Launch Mode",
+    "ob_rail_s1_sub": "Zero-API sandbox or brokers",
+    "ob_rail_s2_title": "Account Security",
+    "ob_rail_s2_sub": "Optional local admin lock",
+    "ob_rail_s3_title": "Venues & LLM Gateway",
+    "ob_rail_s3_sub": "5 brokers & 11 MCP clients",
+    "ob_rail_s4_title": "First CTA Strategy",
+    "ob_rail_s4_sub": "Trend window & risk caps",
+    "ob_rail_s5_title": "Quant Knowledge",
+    "ob_rail_s5_sub": "Cross-Sec / Data / Factors / CTA",
+    "ob_s1_title": "Choose Your Launch Mode",
+    "ob_s1_sub": "Switch seamlessly between both modes anytime in Settings — zero lock-in, zero risk.",
+    "ob_s1_zero_badge": "Beginner Friendly · Zero Setup",
+    "ob_s1_zero_title": "Zero-API Instant Sandbox",
+    "ob_s1_zero_desc": "No broker or exchange API keys needed. Immediately access public market feeds, local DuckDB data warehouse, full factor research, fast backtests, and a $10,000 paper sandbox.",
+    "ob_s1_broker_badge": "Pro / Live Ready",
+    "ob_s1_broker_title": "Broker & Live API Mode",
+    "ob_s1_broker_desc": "Connect Charles Schwab, IBKR, Binance, Bybit, or OKX live quotes and accounts, backed by 90-day paper soak verification and 4-factor vault live protection.",
+    "ob_s2_title": "Optional: Local Admin Login Protection",
+    "ob_s2_sub": "Keep passwordless access for solo localhost use; if deployed on a remote host, shared LAN, or safeguarding live keys, create a local admin account now.",
+    "ob_s2_skip_badge": "Default · Frictionless",
+    "ob_s2_skip_title": "No Lock for Now (127.0.0.1 Direct Entry)",
+    "ob_s2_skip_desc": "Loopback-only access; enable admin username/password screen lock anytime in Settings → Security Vault & MFA.",
+    "ob_s2_enable_badge": "High Security",
+    "ob_s2_enable_title": "Create Admin Account & Password Now",
+    "ob_s2_enable_desc": "Uses local salted scrypt hashing + HttpOnly session cookies, enabling the full-screen login portal and one-click topbar lock.",
+    "ob_s2_lbl_user": "Admin Username",
+    "ob_s2_ph_user": "e.g. admin",
+    "ob_s2_lbl_display": "Admin Display Name",
+    "ob_s2_ph_display": "e.g. Lead",
+    "ob_s2_lbl_pwd": "Set Admin Password (min 6 chars)",
+    "ob_s2_ph_pwd": "Enter admin password",
+    "ob_s2_lbl_pwd2": "Confirm Admin Password",
+    "ob_s2_ph_pwd2": "Re-enter admin password",
+    "ob_s3_title": "Broker API & LLM Gateway Setup Guide",
+    "ob_s3_sub": "All API keys are isolated in your local encrypted vault and never uploaded to any third-party cloud.",
+    "ob_s3_zero_title": "Zero-API Instant Sandbox Enabled",
+    "ob_s3_zero_desc": "Automatically routed to keyless public market feeds (US equities Yahoo/public data + Binance public crypto + local DuckDB archive) with a built-in $10,000 paper ledger. Click Next to build your first CTA strategy!",
+    "ob_s3_pill_quotes": "Public Feeds Ready",
+    "ob_s3_pill_duckdb": "DuckDB Rich Warehouse",
+    "ob_s3_pill_paper": "$10,000 Paper Sandbox",
+    "ob_s3_broker_title": "Broker & LLM Gateway Connectivity Checklist",
+    "ob_s3_broker_intro": "PrismQuant supports 5 trading venues plus local and cloud LLM gateways:",
+    "ob_s3_li1_b": "US Equities (TradFi)",
+    "ob_s3_li1_txt": ": Charles Schwab (OAuth2 with 23H overnight L1 NBBO) or Interactive Brokers (local Client Portal Gateway).",
+    "ob_s3_li2_b": "24/7 Crypto Markets",
+    "ob_s3_li2_txt": ": Binance, Bybit, OKX (isolated spot & perpetual risk rails with low-latency public WebSocket orderbooks).",
+    "ob_s3_li3_b": "LLM Risk Traffic Light & Agent Copilot",
+    "ob_s3_li3_txt": ": Supports $0 local Ollama, DeepSeek, OpenAI, and 13 local MCP clients (Antigravity / Claude Code / Cursor / OpenClaw / Hermes / ZCode / WorkBuddy / Qoder / Kimi Code, etc.).",
+    "ob_s3_broker_note": "After finishing this wizard, Settings → Venues & Onboarding Guides will open automatically for key entry and 1-click connectivity tests.",
+    "ob_s4_title": "Create Your First CTA Trend Strategy",
+    "ob_s4_sub": "Pick a risk recipe to auto-configure trend lookback, volatility-target weighting, correlation damping, and hard stop-loss caps.",
+    "ob_s4_cons_badge": "Low-Vol Steady",
+    "ob_s4_cons_desc": "40D window · 10% target vol · 6% stop-loss for defensive multi-asset diversification.",
+    "ob_s4_bal_badge": "Top Pick",
+    "ob_s4_bal_desc": "20D window · 15% target vol · 8.5% stop-loss balancing trend tails and turnover costs.",
+    "ob_s4_agg_badge": "Growth-Focused",
+    "ob_s4_agg_desc": "12D window · 24% target vol · 10% stop-loss focusing on strong-trend tech leader rotation.",
+    "ob_s4_lbl_uni": "Watchlist Universe (comma-separated)",
+    "ob_s4_lbl_lookback": "Trend Lookback Window (Days)",
+    "ob_s4_lbl_tvol": "Annualized Target Volatility (%)",
+    "ob_s4_lbl_sl": "Per-Symbol Hard Stop-Loss (%)",
+    "ob_s5_title": "Quant Starter Map: Understand the Whole System in 5 Minutes",
+    "ob_s5_sub": "We built in the Quant Beginner Knowledge Handbook to walk you through institutional quant research from scratch:",
+    "ob_s5_c1_title": "01 · Cross-Sectional Analysis",
+    "ob_s5_c1_desc": "Compare a basket of assets side-by-side at the same moment (long Top Q5, avoid weak Q1) and read rank boards and Q5-Q1 spreads.",
+    "ob_s5_c2_title": "02 · Market Data & Orderflow (Footprint / OFI)",
+    "ob_s5_c2_desc": "Read candlesticks, L1/L2 bid-ask spreads, order flow imbalance (OFI), and value-area shifts to spot fake breakouts.",
+    "ob_s5_c3_title": "03 · Factor Extraction & Anti-Leakage (IC / t-stat)",
+    "ob_s5_c3_desc": "Master 80% R&D / 20% blind holdout splits, RankIC, ICIR, decay half-life, and why blind parameter tuning fails.",
+    "ob_s5_c4_title": "04 · CTA Evolution & 6-Layer Risk Defense",
+    "ob_s5_c4_desc": "Learn inverse-volatility target sizing, correlation damping, two-stage high-fidelity backtesting, and paper-soak alignment loops.",
+    "ob_btn_prev": "← Back",
+    "ob_btn_next": "Next →",
+    "ob_btn_finish_guide": "Save & Open Quant Handbook",
+    "ob_btn_finish_desk": "Save & Enter Desk",
+    "lbl_compact": "Compact Table Density",
+    "desc_compact": "Tighter row padding to display more quotes, positions, and logs on one screen.",
+    "lbl_show_core_bars": "Show Top Core Status Bars",
+    "desc_show_core_bars": "Toggle the top Survival Discipline & Industrial Quant Core strips to free up vertical viewport space.",
+    "btn_show_core_bars": "Show Core Bars",
+    "btn_hide_bar": "Hide",
+    "gen_telemetry": "Polling & Timezone",
+    "lbl_poll": "Dashboard Poll Interval",
+    "desc_poll": "Refresh cadence against local 127.0.0.1 API; choose 2s for active monitoring.",
+    "lbl_tz": "Display Timezone",
+    "desc_tz": "Timezone format for sync heartbeat and event journal timestamps.",
+    "venue_title": "Venues & Onboarding Guides",
+    "venue_sub": "US Equities (Schwab / IBKR) and 24/7 Spot Crypto (Binance / Bybit / OKX) run on isolated tracks; margin & futures are strictly blocked.",
+    "venue_select": "Active Market & Execution Venue",
+    "venue_track_us": "US Equities Track",
+    "venue_cred_title": "Credentials & Endpoints",
+    "desc_ibkr_gw": "Local IBKR Client Portal Gateway REST URL (default https://127.0.0.1:5000/v1/api).",
+    "lbl_ibkr_ssl": "Strict SSL Verification",
+    "desc_ibkr_ssl": "Keep disabled for the self-signed local IBKR loopback gateway.",
+    "lbl_crypto_uni": "24/7 Spot Crypto Universe (comma-separated; paper mode streams free public quotes)",
+    "lbl_venue_base": "Custom REST Gateway URL (Optional)",
+    "desc_venue_base": "Leave blank for official mainnet endpoints, or specify an alternate mirror.",
+    "ph_venue_base": "Leave blank for official endpoint",
+    "btn_test_venue": "Test Market / Auth ($0)",
+    "btn_save_venue": "Save Venue Config",
+    "llm_title": "LLM Model Gateway",
+    "llm_sub": "Connect any of 8 OpenAI-compatible providers or local Ollama ($0). LLM acts solely as a risk-light filter and never blocks hard stops.",
+    "llm_conn": "Provider & Credentials",
+    "pill_loading": "Loading...",
+    "lbl_llm_en": "Enable LLM Risk-Light Filter",
+    "desc_llm_en": "Disable for zero network calls and zero token spend (pure quant rules).",
+    "lbl_llm_prov": "Provider Preset (8 Compatible Gateways)",
+    "desc_llm_prov": "Switching provider automatically fills official endpoint and recommended model.",
+    "desc_llm_model": "Custom model identifier (e.g. deepseek-flash / gpt-6.2-astra / claude-fable-5.2, or click a chip below).",
+    "desc_llm_url": "Leave blank for preset endpoint; custom gateways require full /chat/completions URL.",
+    "lbl_llm_apikey": "API Key (Encrypted locally via Windows DPAPI, never echoed)",
+    "btn_clear_key": "Clear Stored Key",
+    "ph_llm_apikey": "Leave blank to keep existing key; paste new key to overwrite",
+    "lbl_llm_cap": "Cumulative Budget Cap (USD)",
+    "desc_llm_cap": "Local atomic ledger blocks calls once cumulative spend hits cap.",
+    "llm_inf_group": "Inference Controls",
+    "desc_llm_temp": "Sampling temperature; 0.0-0.2 recommended for deterministic risk JSON.",
+    "desc_llm_tokens": "Max completion tokens per call; also bounds reserved ledger budget.",
+    "lbl_llm_refresh": "Refresh / Cache TTL (Minutes)",
+    "desc_llm_refresh": "Cadence for news re-evaluation and maximum acceptable cache staleness.",
+    "lbl_llm_timeout": "HTTP Timeout (s) / News Window (h)",
+    "desc_llm_timeout": "Per-request network timeout and RSS news lookback horizon.",
+    "lbl_llm_fallback": "JSON Mode Auto-Fallback",
+    "desc_llm_fallback": "Automatically retries without response_format if a third-party/local endpoint rejects it.",
+    "btn_test_llm": "Test Connection",
+    "btn_save_llm": "Save LLM Gateway",
+    "strat_title": "Strategies & Universe",
+    "strat_sub": "Inspect all registered strategies, research IDs, live-gate locks, and customize paper trading universes.",
+    "strat_uni_group": "Dynamic Rolling Pool, Custom Universe & Benchmark",
+    "lbl_dyn_uni": "Zero-Hindsight Monthly Dynamic Rolling Pool",
+    "desc_dyn_uni": "On each month open, selects Top-20 strictly from prior-day closed dollar volume, risk-adjusted momentum, and FIP continuity across all US sectors to eliminate survivorship bias.",
+    "lbl_bench": "Regime & Equity Benchmark",
+    "desc_bench": "Used for bear-shield regime checks and excess-return curve comparison.",
+    "lbl_us_uni": "Custom US Equity Universe Override (comma-separated; leave empty for strategy default)",
+    "ph_us_uni": "e.g. NVDA, MU, AVGO, TSM, PLTR, META, AMZN",
+    "btn_save_uni": "Save Universe & Benchmark",
+    "btn_reset_uni": "Reset to Strategy Default",
+    "strat_catalog_group": "Registered Strategy Catalog (Built-in + Custom)",
+    "mani_title": "Strategy & CTA Controls",
+    "mani_sub": "Tune volatility thresholds, adaptive ATR stop bands, and trailing take-profit parameters for the pure-math CTA engine.",
+    "mani_core_group": "Core Risk Orchestration",
+    "lbl_exp_mode": "Baseline Mode",
+    "desc_exp_mode": "Runs the pure-math causal CTA baseline rules engine.",
+    "lbl_calm_lev": "Calm-Bull Paper Leverage Cap (1.00 - 1.35x)",
+    "desc_calm_lev": "Applies to paper low-vol bull markets only; live track is hard-locked to 1.00x.",
+    "lbl_vix_group": "Calm VIX Max / Backw. Ratio / Backw. Mult",
+    "desc_vix_group": "Implied volatility term-structure de-risking thresholds.",
+    "mani_evo_group": "Stops, Power & Genome Evolution Controls",
+    "lbl_atr_stop": "ATR Tight Stop Floor / Cap (Decimal)",
+    "desc_atr_stop": "e.g. 0.045 - 0.085 maps to adaptive 4.5% to 8.5% hard stop-losses.",
+    "lbl_trail_pow": "Trailing TP Activation / ScorePower",
+    "desc_trail_pow": "Gain threshold to engage chandelier trailing stop and leader concentration exponent.",
+    "lbl_symevo": "SE-SymEvo Promotion t-stat / Min Steps",
+    "desc_symevo": "Candidate genes remain in nursery until exceeding both OOS t-stat and min steps.",
+    "lbl_wdro_hawkes": "WDRO Radius Scale / Hawkes Damping",
+    "desc_wdro_hawkes": "Controls distributionally robust conservatism and crash contagion de-leveraging.",
+    "btn_save_manifold": "Save Strategy & Risk Params",
+    "btn_reset_factory": "Reset to Factory Defaults",
+    "risk_title": "Execution & Risk Gates",
+    "risk_sub": "Fine-tune paper slots, daily loss circuit breaker, quote freshness, limit offsets, TIF, and friction simulation.",
+    "live_lock_bar_html": "<b>Live Hard Gates Locked in Code</b>: <=$100 Cap · 1.0x Zero-Margin · Whole Shares Only · 3-Month (90/60d) Paper Validation",
+    "risk_pos_group": "Position Slots & Loss Circuit Breakers (Paper)",
+    "lbl_paper_cap": "Initial Paper Capital (USD)",
+    "desc_paper_cap": "Applies to new paper ledgers or after running reset-paper.",
+    "lbl_max_slots": "Max Positions / Single-Name Weight Cap",
+    "desc_max_slots": "Supports 1–200 slots and 0.01–1.00 per-stock cap (e.g. 50 slots × 0.02 for broad dispersion).",
+    "lbl_quick_slots": "Custom Position Slots / Single-Stock Cap (1–200 slots · 1%–100%)",
+    "desc_quick_slots": "Override strategy defaults: 3–10 slots for small capital, or 20 / 50 / 100 slots × 2% for institutional dispersion.",
+    "unit_slots_x": "slots ×",
+    "btn_save_slots": "Save Slots",
+    "lbl_quick_presets": "Quick Presets:",
+    "preset_slot_3": "3 × 58%",
+    "preset_slot_10": "10 × 12%",
+    "preset_slot_20": "20 × 5%",
+    "preset_slot_50": "Broad 50 × 2%",
+    "preset_slot_100": "Ultra 100 × 1%",
+    "btn_agent_hub_top": "Agents · Plugins",
+    "nav_agent_hub": "Agent Hub & Plugins",
+    "ah_title": "Local LLM Agent Co-Pilot & Harness Plugin Hub",
+    "ah_sub": "Connect 11 local LLM Agents via STDIO MCP, test tools live, approve trade proposals, and drop custom plugins into plugins/ without touching core code.",
+    "ah_btn_refresh": "Refresh",
+    "ah_kpi_agents": "Local LLM Agents",
+    "ah_kpi_tools": "MCP Tools",
+    "ah_kpi_plugins": "Harness Plugins",
+    "ah_kpi_hw": "Local Compute",
+    "ah_sec_clients": "1 · Local LLM Agent One-Click Setup (STDIO MCP Server)",
+    "ah_lbl_allow_pw": "Allow Paper Param Tuning (Tier-1)",
+    "ah_btn_export_all": "Export All 11 Configs & SKILL.md",
+    "ah_btn_copy_cfg": "Copy MCP Config",
+    "ah_btn_export_one": "Export Active Client",
+    "ah_sec_workbench": "3 · MCP Tool Live Workbench & Human Approval Proposals",
+    "ah_btn_run_tool": "Run Read-Only Tool",
+    "ah_ph_tool_args": "{\"focus_symbol\": \"NVDA\"}",
+    "ah_lbl_proposals": "Agent Live Trade Proposal Queue (Human-in-the-Loop)",
+    "ah_empty_proposals": "No pending trade proposals submitted by LLM Agents yet.",
+    "ah_sec_plugins": "2 · Open Harness Plugin Center (Everything-is-a-Plugin)",
+    "ah_btn_rescan": "Hot-Rescan plugins/",
+    "ah_scaffold_title": "Scaffold a New Developer Plugin Package (Zero Core Edits)",
+    "ah_ph_scaff_name": "Plugin name, e.g. my_alpha_factor",
+    "ah_ph_scaff_desc": "Short description of what this plugin does (optional)",
+    "ah_btn_scaffold": "Generate Package & Hot-Load",
+    "ah_sec_hw": "4 · Local CPU / GPU Budget Governor & Recent Agent Audit",
+    "ah_btn_bench": "Run Throttled Benchmark",
+    "ah_lbl_audit": "Recent Agent MCP Audit Chain (HMAC-SHA256 Tamper-Evident)",
+    "devp_group_title": "Zero-Dogma Developer Parameter Studio (Free Tuning · Soft Warnings Only)",
+    "devp_ph_search": "Filter by key or description…",
+    "devp_btn_save": "Save Group Changes",
+    "devp_btn_reset_grp": "Reset Group Defaults",
+    "cld_bench_title": "Global 5-Venue Latency Benchmark (TCP + TLS RTT & Co-Region Advisor)",
+    "cld_btn_bench": "Benchmark 5 Venues",
+    "cld_bench_desc": "Measures real TCP RTT & TLS handshake latency from this machine to Binance, Bybit, OKX, Schwab, and Polymarket gateways with low-cost co-region VPS hints.",
+    "cld_bench_idle": "Click \"Benchmark 5 Venues\" to measure real network round-trip latency (read-only handshake, zero orders).",
+    "cld_node_title": "Co-Located <5ms Cloud Executor & HMAC Signed Remote Control",
+    "cld_secret_unset": "Secret Unset",
+    "cld_lbl_en": "Enable Local Control Plane ↔ Cloud Executor Bridge",
+    "cld_desc_en": "Keep UI, research, LLM Agents, and SovereignVault locally; send HMAC-signed config sync and emergency KILL commands over SSH tunnel or Tailscale.",
+    "cld_lbl_url": "Cloud Control Endpoint URL (SSH Tunnel or Tailscale Preferred)",
+    "cld_ph_url": "http://127.0.0.1:18770 or https://tokyo-exec.ts.net",
+    "cld_lbl_region": "Target Co-Located Cloud Region ($10–$18/mo VPS)",
+    "cld_ph_secret": "Enter >=16-char shared HMAC-SHA256 secret (leave blank to keep encrypted)",
+    "cld_btn_gen_secret": "Generate 256-bit Secret & Docker Cmd",
+    "cld_btn_save": "Save Cloud Node",
+    "cld_btn_ping": "HMAC Ping",
+    "cld_btn_push": "Push Signed Params",
+    "cld_btn_kill": "Remote KILL",
+    "cld_deploy_bar": "One-Time Cloud Docker Deploy Snippet (save now; plaintext secret is never echoed again)",
+    "cld_btn_copy_deploy": "Copy Deploy Cmd",
+    "ss_ph": "Search settings…",
+    "lbl_stops": "Intraday Hard Stop / Daily Loss Limit (Decimal)",
+    "desc_stops": "Per-position immediate exit stop and account-level daily new-entry breaker.",
+    "lbl_orders_loop": "Max Orders per Day (0=Unlimited) / Loop Interval (s)",
+    "desc_orders_loop": "0 disables daily order cap (enter a positive integer to cap); right sets strategy cadence.",
+    "risk_micro_group": "Execution Microstructure & Friction",
+    "lbl_spread_offset": "Max Spread (bps) / Limit Offset (bps)",
+    "desc_spread_offset": "Rejects wide illiquid spreads and sets limit order price aggression.",
+    "lbl_dev_quote": "Max Limit Deviation (%) / Max Quote Age (s)",
+    "desc_dev_quote": "Fat-finger price deviation guard and stale quote rejection threshold.",
+    "lbl_tif_stale": "Time in Force (TIF) / Stale Order Cancel Cycles",
+    "desc_tif_stale": "Controls limit order TIF policy and cancel cycles for unfilled resting orders.",
+    "lbl_fee_slip": "Paper One-Way Fee / Stress Slippage (bps)",
+    "desc_fee_slip": "Simulate stricter execution transaction friction in forward paper runs.",
+    "risk_us23h_group": "US 5×23 Extended Hours & Microstructure Guard",
+    "lbl_us_session_mode": "US Market Session Mode",
+    "desc_us_session_mode": "5×23 covers Overnight (21:00–04:00) / Pre / Regular / After-Hours while skipping the 20:00–21:00 ET maintenance window; Limit-only outside RTH.",
+    "lbl_ext_spread": "Pre/Post & Overnight Max Spread (bps)",
+    "desc_ext_spread": "Dedicated off-hours spread circuit breakers (left: pre/after-hours, right: overnight).",
+    "lbl_ext_scale": "Pre/Post & Overnight Entry Size Scale",
+    "desc_ext_scale": "Scales down new entries in thin liquidity (default 0.75 / 0.50) and tops up to 100% at RTH open; protective exits never scale down.",
+    "lbl_ext_offset_buf": "Extended Limit Offset Cap (bps) / Auction Buffer",
+    "desc_ext_offset_buf": "Caps aggressive limit offsets off-hours and pauses new entries during open/close auction spikes.",
+    "btn_save_risk": "Save Execution & Risk Params",
+    "alert_title": "Alerts & Webhooks",
+    "alert_sub": "Push real-time fills, stop-losses, and system alerts to Discord, Slack, Feishu, DingTalk, or custom HTTP webhooks.",
+    "wh_channel_group": "Notification Channel",
+    "pill_unconfigured": "Not Set",
+    "lbl_wh_en": "Enable Real-Time Webhook Alerts",
+    "desc_wh_en": "Dispatches asynchronous HTTP JSON alerts for checked event types.",
+    "lbl_wh_url": "Webhook URL (Encrypted via Windows DPAPI, never echoed)",
+    "btn_clear_url": "Clear URL",
+    "ph_wh_url": "https://discord.com/api/webhooks/... or Slack/Feishu/DingTalk webhook URL",
+    "lbl_wh_events": "Trigger Event Types",
+    "wh_ev_fill": "Order Fill",
+    "wh_ev_stop": "Hard Stop-Loss",
+    "wh_ev_reject": "Risk Gate Reject",
+    "wh_ev_crash": "Crash / Safe-Pause",
+    "wh_ev_daily": "Daily NAV Summary",
+    "btn_test_wh": "Send Test Alert",
+    "btn_save_wh": "Save Alert Config",
+    "sys_title": "Diagnostics & Developer CLI",
+    "sys_sub": "Manage log verbosity, retention window, config export, kill-switch actions, and interactive developer CLI commands.",
+    "sys_log_group": "Logging & Default Strategy",
+    "lbl_def_strat": "Default Startup Strategy",
+    "desc_def_strat": "Fallback strategy when launched without explicit --strategy CLI flag.",
+    "lbl_log_lvl": "Log Verbosity (Log Level)",
+    "desc_log_lvl": "Switch to DEBUG during troubleshooting for granular quote and risk traces.",
+    "lbl_retention": "Event Journal Retention",
+    "desc_retention": "Retention horizon for local JSONL event logs (>=90d recommended for validation).",
+    "btn_save_engine": "Save Diagnostics & Defaults",
+    "btn_export_cfg": "Export Config JSON",
+    "sys_ops_group": "Risk Controls & Developer CLI",
+    "btn_sys_radar": "Refresh Live Radar ($0)",
+    "btn_sys_resume": "Clear Kill-Switch",
+    "btn_sys_kill": "Activate Kill-Switch",
+    "desc_cli_console": "Interactive developer quant terminal (Tab autocomplete / watch live TUI / daemon lifecycle / live parameter tuning):",
+    "sys_raw_json_title": "Live Runtime Config Snapshot (user_config.json · Zero Secrets)",
+    "dev_title": "Developer Settings",
+    "dev_sub": "Configure loopback ports, outbound network proxy, CLI language, paper dry-run debugging, live REST API explorer, and raw config JSON editor.",
+    "dev_net_group": "Local Server, Network & Proxy",
+    "lbl_dash_port": "Dashboard Loopback Port (127.0.0.1)",
+    "desc_dash_port": "Default 8770 (range 1024-65535); takes effect after restarting the dashboard server (strictly loopback-bound).",
+    "lbl_http_proxy": "Outbound HTTP / SOCKS5 Proxy URL (Optional)",
+    "desc_http_proxy": "Accelerate external broker or LLM gateway requests (supports http://, https://, socks5://; leave blank for direct).",
+    "lbl_api_net": "Global REST Timeout (s) / Max Retries",
+    "desc_api_net": "Controls per-request broker/data timeout and exponential backoff retries on HTTP 429/5xx.",
+    "dev_engine_group": "CLI Runtime & Engine Debug Controls",
+    "lbl_cli_lang": "CLI Default Language",
+    "desc_cli_lang": "Independent of Web UI language (defaults to en); stays in two-way sync with the CLI `lang` command.",
+    "lbl_dry_run": "Paper Dry-Run Mode (Shadow Intents Only)",
+    "desc_dry_run": "Evaluates strategy & risk gates and logs dry_run_intent without filling paper orders (live hard gate remains locked).",
+    "lbl_debug_trace": "Sanitized Payload & Decision Trace (Debug)",
+    "desc_debug_trace": "Logs granular request timings and decision context with all secrets strictly redacted.",
+    "btn_save_dev": "Save Developer Settings",
+    "btn_clear_cache": "Clear Browser Cache",
+    "dev_env_group": "Runtime Environment & Local Paths",
+    "dev_api_group": "Local REST API Explorer",
+    "btn_copy_resp": "Copy Response",
+    "dev_api_idle": "Click any endpoint above to run a live read-only probe and inspect HTTP status, latency, and formatted JSON.",
+    "dev_json_group": "Raw user_config.json Live Editor (Zero Secrets)",
+    "btn_apply_json": "Validate & Apply JSON",
+    "btn_fmt_json": "Format",
+    "btn_copy_json": "Copy JSON",
+    "nav_lab": "Lab",
+    "card_lab_title": "Lab",
+    "card_lab_sub": "Experimental features in testing — use with caution · Black-Swan Sandbox · Dealer GEX & RND · Adversarial IC · RMT Fisher-Rao · Anti-Overfitting",
+    "lab_tab_stress": "Black-Swan Sandbox",
+    "lab_tab_gex": "Dealer GEX & RND",
+    "lab_tab_debate": "Adversarial IC",
+    "lab_tab_rmt": "RMT & Fisher-Rao",
+    "lab_tab_overfit": "Anti-Overfitting",
+    "lab_tab_prismflow": "PrismFlow Alpha Evolution",
+    "lab_tab_hypotheses": "Hypothesis Registry",
+    "empty_tradfi_hyp": "Syncing US equities zero-lookahead hypothesis registry...",
+    "lbl_pf_formula": "AST Alpha Formula",
+    "btn_pf_eval": "Compile & Eval ($0)",
+    "btn_pf_evolve": "Run Symbolic Evolution ($0)",
+    "lab_loading_pf_eval": "Click \"Compile & Eval ($0)\" to compile the AST expression and compute cross-sectional Alpha ranks and RMT-denoised target weights.",
+    "lab_loading_pf_evolve": "Click \"Run Symbolic Evolution ($0)\" to launch IS/Purge/OOS zero-leakage symbolic evolution and DSR anti-overfitting gating.",
+    "btn_lab_switches": "Lab Switches",
+    "lbl_crisis_scenario": "Crisis Regime",
+    "btn_run_stress": "Run Counterfactual ($0)",
+    "lab_loading_stress": "Initializing 1,000 Monte Carlo counterfactual stress paths...",
+    "lbl_gex_symbol": "Options Underlying",
+    "btn_run_gex": "Solve GEX & RND ($0)",
+    "lab_loading_gex": "Solving Dealer Gamma Magnet Walls and Breeden-Litzenberger RND...",
+    "lbl_debate_sym": "Target Ticker",
+    "btn_debate_heur": "Quant Debate ($0)",
+    "btn_debate_llm": "Live LLM Debate",
+    "lab_loading_debate": "Convening Bull Researcher, Bear Short-Seller, and CRO...",
+    "lab_loading_rmt": "Computing Marchenko-Pastur RMT spectrum and SPD Fisher-Rao geodesic...",
+    "pill_dyn_loading": "Zero-Hindsight Dynamic Pool",
+    "btn_run_overfit": "Re-Run Plateau & DSR ($0)",
+    "lab_loading_overfit": "Loading zero-hindsight rolling pool comparison and parameter plateau matrix...",
+    "lab_pane_title": "Lab",
+    "lab_pane_sub": "Experimental features currently in beta testing — use with caution (recommended for research and paper validation only).",
+    "lab_grp_switches": "Experimental Module Toggles (Auto-Saved)",
+    "lbl_exp_bs": "Black-Swan Counterfactual Crisis Sandbox",
+    "desc_exp_bs": "Merton Jump-Diffusion + Stationary Block Bootstrap simulating hard-stop tail protection across 2008 Lehman, 2020 COVID, and flash-crash regimes.",
+    "lbl_exp_gex": "OPRA Dealer GEX Walls & Breeden-Litzenberger RND",
+    "desc_exp_gex": "Extracts Zero-Gamma Flip, Call/Put Magnet Walls, and model-free 30D left-tail crash probability from free local OPRA snapshots.",
+    "lbl_exp_debate": "Adversarial Bull / Bear / CRO Investment Committee",
+    "desc_exp_debate": "3-agent Bayesian log-odds calibration with Shannon disagreement entropy sizing (live LLM auto-calls off by default; manual sandbox always available).",
+    "lbl_exp_rmt": "RMT Eigenvalue Denoising & SPD Fisher-Rao Changepoint",
+    "desc_exp_rmt": "Clips Marchenko-Pastur noise eigenvalues and measures affine-invariant Riemannian geodesic shifts before volatility spikes.",
+    "part_us": "TradFi",
+    "part_crypto": "Derivatives & Spot",
+    "part_pred": "Prediction Markets",
+    "part_crypto_deriv": "Derivatives & Spot",
+    "part_crypto_tradfi": "TradFi Perps",
+    "part_tradfi_badge": "TradFi",
+    "nav_tf_overview": "Overview",
+    "nav_tf_signals": "Signals & Radar",
+    "nav_risk_center": "Risk Center",
+    "nav_tf_lab": "Lab",
+    "nav_research_os": "Research",
+    "nav_trading": "Trading",
+    "nav_tf_logs": "Logs",
+    "ros_title": "PrismQuant Research Workbench",
+    "ros_btn_run_step": "Run Active Stage",
+    "kline_ind_regime": "HMM Regime",
+    "boot_loading_title": "PrismQuant Research & Execution OS",
+    "boot_loading_sub": "Connecting to local quant engine and live market feeds…",
+    "ros_tab_overview": "Overview",
+    "ros_tab_features": "Features",
+    "ros_tab_factor": "Factor",
+    "ros_tab_simulation": "Fast Backtest",
+    "ros_tab_regime": "Regime",
+    "ros_tab_strategy": "Strategy",
+    "ros_fac_btn_fast_bt": "Fast Backtest →",
+    "ros_sim_title": "Two-Stage Fast Backtest (Stage A Screen vs Stage B Hi-Fi Microstructure Sim)",
+    "ros_sim_sub": "Contrast zero-friction vectorized screening against 1-bar delayed order-queue, slippage, carry & risk simulation.",
+    "ros_sim_formula_ph": "Enter signal AST formula e.g. ts_zscore(ts_ema(orderflow_imbalance, 6), 20)",
+    "ros_sim_friction_btn": "Microstructure Friction Settings",
+    "ros_sim_run_btn": "Run Fast Backtest",
+    "ros_sim_entry_z": "Entry Z Threshold",
+    "ros_sim_step1_title": "Choose a Trading Signal (Pick a Factor Card or Edit Formula)",
+    "ros_sim_step1_sub": "Grouped by economic intuition; clicking a card fills the formula below. Adjust direction & shorting on the right.",
+    "ros_sim_formula_lbl": "Formula",
+    "ros_sim_step2_title": "Set Entry / Exit Buffers & Capital Protection",
+    "ros_sim_step2_sub": "Leaving a buffer between entry and exit saves trading fees; hitting max drawdown forces a flat halt.",
+    "ros_sim_entry_z_desc": "Enter only when signal strength exceeds this level (0.7–1.2 recommended).",
+    "ros_sim_exit_z_desc": "Close position once signal drops below this line to cut churn.",
+    "ros_sim_max_dd_desc": "Flatten and halt simulation if equity draws down by this percentage.",
+    "ros_sim_exit_z": "Exit Z Threshold",
+    "ros_sim_max_dd": "Max DD Halt (%)",
+    "ros_sim_taker": "Taker Fee (bps)",
+    "ros_sim_maker": "Maker Fee (bps)",
+    "ros_sim_spread": "Bid-Ask Spread (bps)",
+    "ros_sim_queue": "Limit Queue Fill Prob",
+    "ros_sim_funding": "Annual Funding / Borrow (bps)",
+    "ros_sim_hv_scale": "High-Vol Scale Multiplier",
+    "ros_sim_empty": "Click \"Run Fast Backtest\" to evaluate Stage A fast screen vs Stage B microstructure simulation…",
+    "ros_sim_curve_title": "Dual-Stage Equity Curves (Stage A Dashed vs Stage B Solid)",
+    "ros_sim_curve_sub": "The shaded area quantifies the Reality Gap between idealized signals and executable returns.",
+    "ros_sim_gap_title": "Reality Gap Friction & Execution Waterfall",
+    "ros_sim_gap_sub": "Per-source drag across fees, spread/impact slippage, queue misses, funding carry, and vol guards.",
+    "ros_sim_wf_title": "Walk-Forward Out-of-Sample Folds",
+    "ros_sim_wf_sub": "Sequential OOS Stage B folds to prevent single-window overfitting.",
+    "ros_sim_reg_title": "4-State HMM Regime Simulation Attribution",
+    "ros_sim_reg_sub": "Decomposes Hi-Fi PnL across Trend Up, Trend Down, Range, and High-Vol regimes.",
+    "ros_chip_ai": "LLM Dispatcher",
+    "ros_chip_trading": "Trading →",
+    "ros_chip_l3": "L3 Warehouse",
+    "ros_cfg_title": "Research Configuration",
+    "ros_cfg_sub": "Configure market, symbol, frequency, and lookback depth across all research modules.",
+    "ros_lbl_market": "MARKET",
+    "ros_lbl_symbol": "SYMBOL",
+    "ros_lbl_freq": "FREQUENCY",
+    "ros_lbl_bars": "LOOKBACK BARS",
+    "ros_btn_switch": "Apply",
+    "ros_adv_summary": "Advanced Settings · Quick Universe & DuckDB Maintenance",
+    "ros_side_pool_title": "UNIVERSE & DATA QUALITY",
+    "ros_side_k_market": "Active Market",
+    "ros_side_k_symbol": "Focus Symbol",
+    "ros_side_k_features": "Features Pool",
+    "ros_side_k_tier": "Richness Tier",
+    "ros_side_k_rows": "Warehouse Rows",
+    "ros_side_k_freq": "Frequency",
+    "ros_side_k_missing": "Missing Ratio",
+    "ros_side_v_features": "17 Microstructure · 6 CS",
+    "ros_side_contract_title": "METHOD CONTRACT",
+    "ros_side_k_split": "Split",
+    "ros_side_v_split": "80% IS / 20% OOS",
+    "ros_side_k_val": "Validation",
+    "ros_side_v_val": "Walk-Forward + Embargo",
+    "ros_side_k_bridge": "Risk Bridge",
+    "ros_side_v_bridge": "LW-Shrink + QP + HMM",
+    "ros_side_b1": "• No shuffle · No full-sample leak",
+    "ros_side_b2": "• Shadow-validated & human-unlocked before live",
+    "ros_sim_deploy_shadow_btn": "Deploy to Shadow Paper →",
+    "lab_btn_to_research": "Open Research Pipeline →",
+    "ros_cs_factor_lbl": "CS Factor",
+    "ros_cs_horizon_lbl": "Horizon",
+    "ros_cs_refresh": "Refresh CS",
+    "ros_vp_title": "Order-Flow Volume Profile",
+    "ros_vp_bins": "Price Bins",
+    "ros_vp_refresh": "Refresh VP",
+    "ros_vp_ch_buy_not": "buy notional",
+    "ros_vp_ch_sell_not": "sell notional",
+    "ros_vp_ch_buy_cnt": "buy count",
+    "ros_vp_ch_sell_cnt": "sell count",
+    "ros_vp_ch_dur": "duration",
+    "ros_vp_ch_tot": "total notional",
+    "ros_vp_hv_price": "BUCKET_PRICE",
+    "ros_vp_hv_buy": "ACTIVE_BUY_NOTIONAL",
+    "ros_vp_hv_sell": "ACTIVE_SELL_NOTIONAL",
+    "ros_vp_hv_dur": "PRICE_DURATION",
+    "ros_vp_rows_title": "Daily VP Rows",
+    "ros_vp_rows_sub": "Core price buckets ranked by notional density, buy/sell flow, net delta, and duration",
+    "ros_cs_curves_title": "5-Quintile Cross-Sectional Equity & Pure-Math CTA Curves",
+    "ros_cs_curves_sub": "Green=Top(Q5), Red=Bottom(Q1), Blue=Long-Short(Q5-Q1), Purple=CS+TSMOM CTA; shaded right = 20% locked OOS.",
+    "ros_cs_ic_title": "Rolling Cross-Sectional RankIC & Cumulative IC",
+    "ros_cs_ic_sub": "Period-by-period Spearman cross-sectional correlation; shaded right = 20% hard-locked out-of-sample.",
+    "ros_cs_lb_title": "6 Cross-Sectional & Momentum Factors Leaderboard (80% IS vs 20% OOS)",
+    "ros_cs_lb_sub": "Click any factor row to switch its quintile curves and live universe rankings immediately.",
+    "ros_cs_rank_title": "Latest Universe Cross-Sectional Ranking (Research Reference Only)",
+    "ros_cs_rank_sub": "Displays cross-sectional score, time-series momentum (TSMOM), and live order-flow imbalance (OFI).",
+    "ros_fp_title": "True Tick Footprint (ATAS-Grade) & Value Area Migration",
+    "ros_fp_sub": "Built from live aggTrades ticks: green/red cells = aggressive buy/sell imbalance, gold = bar POC, orange = stop sweep absorption.",
+    "ros_fp_ready": "Ticks Ready",
+    "ros_fp_btn": "Fetch Latest Footprint",
+    "ros_tree_title": "Leak-Free Tree Feature Importance (17 Orderflow / OI / Funding Features)",
+    "ros_tree_sub": "Time-ordered purged walk-forward splits with embargo; longer green bars indicate higher OOS predictive contribution.",
+    "ros_tree_loading": "Running leak-free tree feature screening…",
+    "ros_tree_pdp_cap": "Top 3 Features · Partial Dependence Impact on Forward Return (bps)",
+    "ros_fac_ast_title": "Single-Factor AST Expression Workbench (Orderflow / OI / Funding)",
+    "ros_fac_ast_sub": "Compass >= 70 indicates strong candidate; |RankIC| > 0.03 shows predictive edge; deduplicate pairs with |Corr| >= 0.70.",
+    "ros_fac_btn_save": "Save Run",
+    "ros_fac_btn_cta": "Send to Pure CTA →",
+    "ros_fac_btn_run": "Run Audit",
+    "ros_fac_ph": "Enter AST formula e.g. ts_zscore(oi_change_z, 20) or pick a preset below",
+    "ros_fac_preset_lbl": "Quick Presets:",
+    "ros_fac_compass_loading": "Computing factor compass score…",
+    "ros_fac_scorecard_title": "Core Factor Scorecard & Regime Breakdown",
+    "ros_fac_scorecard_sub": "Diagnose true alpha vs noise and see whether the factor works in trends or mean-reverting regimes.",
+    "ros_fac_regime_ic_cap": "Mean RankIC Across 4 Market Regimes",
+    "ros_fac_rolling_title": "Rolling Predictive Power (Rolling RankIC)",
+    "ros_fac_rolling_sub": "Consistent green bars and smooth upward cumulative curve confirm non-decaying alpha.",
+    "ros_fac_quant_title": "5-Quintile Return Monotonicity & Hit Rate Curve (Q1 → Q5)",
+    "ros_fac_quant_sub": "Bars = mean return (bps), orange line = positive hit rate (%): healthy alpha shows monotonic hit-rate climb.",
+    "ros_fac_triple_title": "Triple-Axis Diagnostics (Top: Price + Regime / Mid: Factor Z / Bot: Forward Return bps)",
+    "ros_fac_triple_sub": "Time-aligned view of factor signals against actual forward moves to spot working vs failing windows.",
+    "ros_fac_corr_title": "Multi-Factor Correlation & Deduplication Matrix",
+    "ros_fac_corr_sub": "Red = positive, blue = negative correlation; pairs with |r| >= 0.70 are flagged for pruning.",
+    "ros_fac_corr_btn": "Compute Matrix",
+    "ros_fac_corr_ph": "One AST formula per line…",
+    "ros_fac_saved_title": "Saved Factor Runs",
+    "ros_fac_saved_sub": "Archive high-scoring factors for instant recall and reproducibility.",
+    "ros_ftree_title": "Factor-Library Nonlinear Evaluator (Purged GBDT + Embargo)",
+    "ros_ftree_sub": "Feeds the candidate factor library into shallow purged GBDT to test OOS nonlinear lift vs best single factor.",
+    "ros_ftree_btn": "Run Factor-Library Tree Eval",
+    "ros_ftree_empty": "Click \"Run Factor-Library Tree Eval\" to measure OOS nonlinear lift across candidate factors…",
+    "ros_reg_title": "4-State HMM Market Regime Identification",
+    "ros_reg_sub": "Segments price history into 4 regimes (Green=Trend Up, Red=Trend Down, Gray=Range, Amber=High Vol). De-lever in High Vol.",
+    "ros_reg_btn": "Re-Identify Regimes",
+    "ros_reg_trans_title": "Regime Transition Probability Matrix",
+    "ros_reg_trans_sub": "Higher diagonal values indicate regime persistence; off-diagonals show transition likelihood.",
+    "ros_reg_split_title": "Strategy PnL Attribution by Market Regime",
+    "ros_reg_split_sub": "Pinpoint whether performance comes from trend regimes or suffers chop decay in range markets.",
+    "ros_cta_title": "Pure-Math Multi-Asset CTA Engine (Zero LLM Orders · 80% IS vs 20% Locked OOS)",
+    "ros_cta_sub": "Blends Cross-Sectional + TSMOM + Orderflow + OI/FR with inverse-vol sizing and HMM de-leveraging under strict 80/20 OOS.",
+    "ros_cta_btn_llm": "Run LLM Research Reviewer",
+    "ros_cta_btn_run": "Run Pure-Math CTA Backtest",
+    "ros_cta_p_wcs": "CS Momentum Weight (CSMOM)",
+    "ros_cta_p_wts": "TS Momentum Weight (TSMOM)",
+    "ros_cta_p_wof": "Orderflow Weight (OFI)",
+    "ros_cta_p_woi": "OI / Funding Weight (OI-FR)",
+    "ros_cta_p_topk": "Top-K Long / Short Symbols",
+    "ros_cta_p_rebal": "Rebalance Interval (Bars)",
+    "ros_cta_p_mode": "Direction Mode",
+    "ros_cta_p_hv": "High-Vol De-Lever Scale",
+    "ros_cta_p_band": "No-Trade Band (Turnover Deadzone)",
+    "ros_cta_p_mtf": "Multi-Timeframe Filter (MTF)",
+    "ros_cta_3t_title": "Pro vs Amateur Gap: Raw Signal → Math Risk Bridge → Hi-Fi Sim (3-Tier)",
+    "ros_cta_3t_sub": "Ledoit-Wolf shrinkage + QP turnover penalty + HMM risk budget quantifying drawdown and churn reduction.",
+    "ros_cta_btc_title": "BTC-Only vs Non-BTC Multi-Asset vs Combined Universe Benchmark",
+    "ros_cta_btc_sub": "Identical micro-CTA rules compared across BTC anchor vs diversified high-beta multi-asset universe.",
+    "ros_cta_curve_title": "Pure-Math CTA 3-Tier Equity Curves (Amber=Raw · Green=+Risk Bridge · Blue=+Hi-Fi Sim · Shaded=20% OOS)",
+    "ros_llm_title": "LLM Research Reviewer Report (Read-Only Analysis · Never Places Orders)",
+    "ros_llm_sub": "Feeds real data richness, cross-sectional IC, 80/20 OOS decay and cost breakdown to your LLM to spot overfitting.",
+    "ros_llm_btn": "Generate / Refresh LLM Review",
+    "ros_llm_empty": "Click \"Generate / Refresh LLM Review\" to run a read-only statistical & LLM audit.",
+    "ros_disp_title": "LLM Autonomous Research Dispatcher",
+    "ros_disp_idle": "Standby · 24/7 Unattended Research Cruise",
+    "ros_disp_auto": "24/7 Cruise",
+    "ros_disp_run": "Run Now",
+    "ros_disp_collapse": "Hide",
+    "ros_disp_toggle_incubate": "LLM Factor Incubation",
+    "ros_disp_toggle_shadow": "Auto Paper Shadow Sync",
+    "ros_disp_live_guard": "Live Human Gate · LLM Never Places Live Orders",
+    "ros_fac_dist_title": "Pre-Admission Distribution Audit (Histogram · PSI Drift · 0.5 Half-Life)",
+    "ros_fac_dist_sub": "Inspect distribution & half-life before IC: PSI < 0.10 means stable; half-life sets rebalance cadence, ultra-short signals fit gating only.",
+    "ros_fac_hist_title": "24-Bin Value Histogram (P01–P99 Winsorized)",
+    "ros_fac_psi_title": "Cross-Period Stability (PSI Drift Audit)",
+    "ros_fac_acf_title": "Multi-Lag Autocorrelation & 0.5 Half-Life Decay",
+    "ros_fac_dist_loading": "Pending",
+    "ros_btn_sync_wh": "Sync Warehouse",
+    "ros_btn_compact_wh": "Compact DB",
+    "ros_wh_loading": "Loading DuckDB…",
+    "ros_cta_cost_title": "Friction Cost Breakdown & Latest Simulated CTA Allocation",
+    "ros_cta_reg_title": "Pure-Math CTA · 4-Regime Performance Split",
+    "tt_mkt_crypto": "Crypto",
+    "tt_mkt_tradfi": "US Equities",
+    "tt_mode_paper": "Paper",
+    "tt_mode_live": "Live",
+    "tt_btn_reset": "Reset Paper",
+    "tt_btn_refresh": "Refresh",
+    "tt_pane_price": "PRICE",
+    "tt_pane_vol": "VOLUME",
+    "tt_pane_ind": "INDICATORS",
+    "tt_ticket_title": "Order Ticket",
+    "tt_side_buy": "Buy",
+    "tt_side_sell": "Sell",
+    "tt_type_limit": "Limit",
+    "tt_type_market": "Market",
+    "tt_ph_price": "Limit Price",
+    "tt_ph_amount": "Order Size",
+    "tt_tab_orders": "Orders",
+    "tt_tab_positions": "Positions",
+    "tt_tab_fills": "Fills",
+    "tt_ob_title": "Order Book",
+    "tt_tr_title": "Recent Trades",
+    "tt_col_price": "PRICE",
+    "tt_col_amount": "AMOUNT",
+    "tt_col_total": "TOTAL",
+    "tt_col_time": "TIME",
+    "tt_live_modal_title": "Live Order Safety Confirmation",
+    "tt_live_modal_desc": "Real funds will be committed. Please verify symbol and quantity.",
+    "tt_live_modal_ph": "Enter symbol to confirm (e.g. NVDA / BTCUSDT)",
+    "tt_live_modal_chk": "I confirm this is a real-money live order and have verified side, price, and risk cap.",
+    "tt_live_modal_cancel": "Cancel",
+    "tt_live_modal_confirm": "Confirm Live Order",
+    "part_crypto_trade": "Trade & Chart",
+    "part_crypto_quant": "Quant & Risk",
+    "nav_grp_tradfi": "TradFi (Schwab / IBKR)",
+    "nav_grp_crypto": "Crypto Exchanges (Binance / Bybit / OKX)",
+    "nav_crypto_ops": "Perps Risk & Alpha-X",
+    "nav_grp_pred": "Prediction Markets (Polymarket / Binance)",
+    "nav_grp_start": "0 · Overview & Start",
+    "nav_overview": "Settings Overview",
+    "nav_grp_markets": "2 · 3-Market Strategy & Risk",
+    "set_hub_title": "Settings Overview & Configuration Map",
+    "set_hub_sub": "Manage your entire quant terminal across 4 logical stages (Security -> Gateways -> 3-Market Strategy & Risk -> Compute & Ops) with one-click cross-links.",
+    "set_related_lbl": "Related Settings:",
+    "set_rel_hw_quota": "Tune CPU / GPU Quotas",
+    "nav_prediction": "Prediction Strategy & Risk",
+    "pred_sec_markets": "Events & Pricing",
+    "pred_sec_ledger": "Ledger & Positions",
+    "pred_sec_engine": "Multi-Alpha & Arb",
+    "pred_sec_livegate": "Live Gate & Risk",
+    "btn_pred_open_settings": "Pred Settings",
+    "pred_gate_card_title": "CLOB 5-Layer Live Gate & EIP-712 Risk Check",
+    "pred_gate_card_sub": "Requires 100 calibrated paper trades, Brier target pass, and unsealed vault before live execution",
+    "pred_pillar_card_title": "Five-Pillar Isolated Accounting & Statistical Power",
+    "pred_pillar_card_sub": "Isolates arb and tail carry from directional Brier while reporting paired Bootstrap CI and required sample power",
+    "btn_pred_view_full_gate": "View Full EIP-712 Gate Details",
+    "lbl_pred_rf_rate": "Risk-Free Hurdle APY (%)",
+    "desc_pred_rf_rate": "Arb, Deribit, and tail carry must beat this annualized hurdle after slippage and dispute haircuts.",
+    "lbl_pred_short_shadow": "Demote 5m/15m Crypto Short Markets to Zero-Cash Shadow Control",
+    "desc_pred_short_shadow": "Recommended: tracks 5m/15m model vs market Brier without risking paper capital under Route A.",
+    "crypto_logs_title": "Crypto Trade Attribution & Live Runtime Logs",
+    "crypto_logs_sub": "Alpha-X closed-trade attribution · Live risk intercept records · LLM traffic-light audit stream",
+    "btn_refresh_logs": "Refresh Logs",
+    "pred_cfg_title": "Prediction Market Strategy & Risk Settings",
+    "pred_cfg_sub": "Manage Polymarket CLOB and Binance Prediction strategy modes, net Edge thresholds, fractional Kelly sizing, 24/7 auto-cruise, and daily loss caps.",
+    "pred_cfg_grp_engine": "1 · Venue & Core Strategy Engine",
+    "lbl_pred_provider": "Active Prediction Venue",
+    "desc_pred_provider": "Select quote and execution channel (Polymarket on-chain CLOB or Binance Prediction events).",
+    "lbl_pred_alpha_mode": "Pricing & Alpha Engine Mode",
+    "desc_pred_alpha_mode": "Recommended: Route A Multi-Alpha (Deribit option surface + macro LP + cross-pillar risk caps).",
+    "lbl_pred_profile": "Risk & Selectivity Profile",
+    "desc_pred_profile": "Sniper 85 enforces tighter win-rate and odds filters; Balanced broadens coverage across macro & option events.",
+    "lbl_pred_horizon": "Default Event Horizon",
+    "desc_pred_horizon": "Controls the default maturity window when entering the Prediction Market workbench.",
+    "pred_cfg_grp_sizing": "2 · Capital Pool, Edge Gate & Kelly Sizing",
+    "lbl_pred_paper_cap": "Prediction Paper Initial Capital (USD)",
+    "desc_pred_paper_cap": "Starting virtual equity for the isolated prediction paper ledger (default $1,000; applies on ledger reset).",
+    "lbl_pred_max_stake": "Max Stake Per Event Order (USD)",
+    "desc_pred_max_stake": "Hard notional cap per event bet to prevent single-event black-swan drawdowns.",
+    "pred_cfg_grp_auto": "3 · 24/7 Auto-Cruise & Take-Profit Risk Gates",
+    "lbl_pred_auto_en": "Enable 24/7 Prediction Auto-Cruise",
+    "desc_pred_auto_en": "Continuously scans option surfaces and CLOB depth, routing orders automatically when Edge and gates pass.",
+    "lbl_pred_auto_cadence": "Auto-Scan Interval (sec) / Auto Min Edge (%)",
+    "desc_pred_auto_cadence": "Sets background scan cadence (1–300s) and minimum net Edge required for autonomous entries.",
+    "lbl_pred_limits": "Max Concurrent Events / Daily Loss Halt (%)",
+    "desc_pred_limits": "Caps simultaneous open unsettled events and halts trading if daily drawdown hits the limit.",
+    "lbl_pred_early_tp": "Early Take-Profit Probability (0.55–0.99)",
+    "desc_pred_early_tp": "Automatically locks in profit once implied win probability reaches this threshold (e.g. 0.95 = 95c).",
+    "lbl_pred_req_clob": "Require Live CLOB L2 Orderbook Depth",
+    "desc_pred_req_clob": "Recommended ON: requires real CLOB L2 fill depth before placing orders to prevent stale-quote slippage.",
+    "lbl_pred_mid_sl": "Allow Pre-Settlement Intraday Stop-Loss",
+    "desc_pred_mid_sl": "Off by default (hold to resolution or early TP); enable to cut positions early on sharp adverse odds moves.",
+    "btn_save_pred_cfg": "Save Prediction Strategy & Risk",
+    "btn_pred_goto_venue": "Configure Polymarket / Binance Keys",
+    "btn_pred_reset_cfg": "Restore Prediction Defaults",
+    "cops_title": "Derivatives Risk & Alpha-X Configuration",
+    "cops_sub": "Physically isolated from TradFi equities; governs isolated leverage, Maker Post-Only execution, trailing stops, and prediction sizing for Binance / Bybit / OKX.",
+    "cops_grp_profile": "Risk Profile & Capital Allocation",
+    "lbl_cops_profile": "Execution Risk Profile",
+    "desc_cops_profile": "Standard (default) caps per-trade risk at 1.5%; Aggressive unlocks high-convexity payoff sizing and higher leverage elasticity.",
+    "lbl_cops_cap": "Alpha-X Paper Capital / Live Margin Cap (USDT)",
+    "desc_cops_cap": "Customize paper capital freely (default $10,000, range $20–$1,000,000); right field sets the live hard cap.",
+    "lbl_crypto_cap_short": "Init Capital $",
+    "lbl_cops_lev": "Isolated Leverage Cap / Max Risk per Trade (%)",
+    "desc_cops_lev": "Prefers ISOLATED margin and server-side mark-price stops (3x recommended, 10x sandbox default; up to exchange 125x ceiling when high-leverage sandbox is enabled, with >=2.2x liq buffer).",
+    "cops_grp_exec": "Maker Fee Optimization, Trailing Stops & Prediction",
+    "lbl_cops_maker": "Prioritize Maker Post-Only Entry",
+    "desc_cops_maker": "Uses Maker fee tier (0.02%) over Taker (0.05%), reducing round-trip friction by ~60%.",
+    "lbl_cops_trail": "Breakeven Trigger (R) / Trailing Stop ATR Mult",
+    "desc_cops_trail": "Moves stop to breakeven at target R; trims 40% at 2.2R and trails remaining size via ATR.",
+    "lbl_cops_pred": "Prediction Min Edge (%) / Kelly Fraction",
+    "desc_cops_pred": "Filters Polymarket entries strictly above net edge threshold with fractional Kelly capped at 0.50.",
+    "btn_save_cops": "Save Derivatives & Alpha-X Config",
+    "sec_crypto_title": "Derivatives & Long/Short Execution Engine",
+    "pill_iso_lock": "ISOLATED Margin · Server Mark-Price Stop",
+    "lbl_lev_short": "Lev",
+    "btn_100x_blocked": "Restricted",
+    "pill_zero_liq": "Maker-First",
+    "btn_crypto_scan": "Refresh Matrix",
+    "btn_crypto_scan_ai": "LLM Catalyst",
+    "btn_crypto_paper_step": "Run Cycle",
+    "btn_crypto_paper_reset": "Reset Account",
+    "kpi_fut_eq": "Alpha-X Equity (USDT)",
+    "kpi_fut_upnl": "Unrealized PnL / Return",
+    "kpi_fut_fee": "Fee Friction / Win Attribution",
+    "kpi_fut_universe": "Active Exchange Contracts",
+    "card_omni_scan_title": "Derivatives Microstructure & Quant Matrix",
+    "card_omni_scan_sub": "Funding Rate · OI Quadrant · Taker CVD · Options Skew · Zero-Lookahead",
+    "pool_crypto_major": "Major Perpetuals",
+    "pool_tradfi_perps": "TradFi Equity/Commodity Perps",
+    "pool_binance_alpha": "On-Chain Alpha Pool",
+    "lbl_scope_short": "Pool",
+    "scope_crypto_only": "Crypto",
+    "scope_tradfi_only": "TradFi",
+    "scope_both": "Crypto + TradFi",
+    "btn_lev_auto": "Auto",
+    "empty_crypto_scan": "Click \"Refresh Matrix\" to fetch live funding rates, open interest, and microstructure scores for the active exchange.",
+    "card_tradfi_kline_title": "US Equities Multi-Timeframe K-Line Terminal",
+    "card_tradfi_kline_sub": "Wheel zoom / drag pan / crosshair · Auto-overlays entry, stop-loss lines & live fill markers",
+    "card_crypto_kline_title": "Crypto Derivatives Pro K-Line Terminal",
+    "card_crypto_kline_sub": "1s WS live ticks · Overlays Alpha-X Entry / SL / BE / TP / Liquidation lines & fill arrows",
+    "kline_loading": "Loading...",
+    "kline_btn_refresh": "Refresh",
+    "kline_btn_fullscreen": "Fullscreen",
+    "kline_btn_go": "View",
+    "kline_ind_pos": "Pos / Fills",
+    "kline_ind_pos_crypto": "SL / Liq Lines",
+    "kline_ph_tradfi": "Symbol e.g. NVDA",
+    "kline_ph_crypto": "Perp e.g. ETHUSDT",
+    "ksrc_group_title": "K-Line Data Sources & Custom Feeds",
+    "ksrc_group_badge": "Dual-Market",
+    "ksrc_fallback_lbl": "Auto-Fallback on Primary Failure",
+    "ksrc_fallback_desc": "Automatically fall back to backup public mirrors if the primary source times out or is geo-restricted; disable to strictly lock the chosen source.",
+    "ksrc_tradfi_title": "US Equities K-Line Source",
+    "ksrc_crypto_title": "Crypto Perps K-Line Source",
+    "ksrc_select_lbl": "Market Data Source",
+    "ksrc_opt_tradfi_auto": "Auto (Broker Live -> Yahoo Dual-Host)",
+    "ksrc_opt_schwab": "Charles Schwab API",
+    "ksrc_opt_ibkr": "IBKR Client Portal Gateway",
+    "ksrc_opt_yahoo": "Yahoo Finance v8 (No Key)",
+    "ksrc_opt_twelvedata": "Twelve Data API (Key Required)",
+    "ksrc_opt_polygon": "Polygon.io API (Key Required)",
+    "ksrc_opt_crypto_auto": "Auto (Exchange -> Global Mirror -> Perp Underlying)",
+    "ksrc_opt_bn_fut": "Binance USD-M Futures (fapi)",
+    "ksrc_opt_bn_vision": "Binance Global Public Mirror (451-Free)",
+    "ksrc_opt_bybit": "Bybit V5 Linear Perps",
+    "ksrc_opt_okx": "OKX V5 Perpetual Swaps",
+    "ksrc_opt_custom": "Custom HTTP JSON Endpoint",
+    "ksrc_url_lbl": "Custom Endpoint URL Template",
+    "ksrc_url_hint": "Supports {symbol}, {interval}, {limit}. Allows HTTPS or local loopback (127.0.0.1 / localhost) only.",
+    "ksrc_fmt_lbl": "JSON Response Format",
+    "ksrc_fmt_auto": "Auto-Detect (4 Major Formats)",
+    "ksrc_fmt_ohlcv": "Object Array ({t,o,h,l,c,v})",
+    "ksrc_fmt_array": "Exchange 2D Array ([ts,o,h,l,c,v])",
+    "ksrc_fmt_udf": "TradingView UDF Columns ({t:[],c:[]})",
+    "ksrc_auth_lbl": "Auth Header / Query Param",
+    "ksrc_key_lbl": "API Key / Token (Encrypted)",
+    "ksrc_key_ph": "Leave blank to keep saved key",
+    "ksrc_btn_test_tradfi": "Test US Source",
+    "ksrc_btn_test_crypto": "Test Crypto Source",
+    "ksrc_btn_clear_key": "Clear Key",
+    "ksrc_btn_save": "Save K-Line Sources & Refresh Charts",
+    "card_fut_pos_title": "Alpha-X Positions, 1.2R Breakeven & MFE/MAE Attribution",
+    "card_fut_pos_sub": "4-Regime Router · Server Mark-Price Stop · 2.2R Trailing Exit",
+    "empty_fut_pos": "Flat. Waiting for high-R:R regime trigger for Maker limit entry.",
+    "card_lev_audit_title": "Leverage Stress & Friction Matrix",
+    "card_lev_audit_sub": "Empirical volatility stress across liquidation distance, round-trip fees, and tail ruin probability",
+    "btn_run_lev_audit": "Recalculate Stress Matrix",
+    "empty_lev_audit": "Loading leverage stress matrix...",
+    "card_crypto_hyp_title": "Crypto Perps Auto Hypothesis Registry",
+    "card_crypto_hyp_sub": "Closed 1h klines · Isolated Sandbox + Prefix Invariance Zero-Lookahead · Benchmark Zoo + DSR Decay Audit",
+    "btn_evolve_hyp": "Re-Evolve Now ($0)",
+    "empty_crypto_hyp": "Syncing crypto perpetuals hypothesis registry...",
+    "card_pulse_arb_title": "PrismPulse 3-Venue Arb & Microstructure Execution Desk",
+    "card_pulse_arb_sub": "Binance / Bybit / OKX Funding & Basis Arbitrage · Almgren-Chriss Optimal Slicing & Micro-Price",
+    "lbl_pulse_notional": "Notional $",
+    "btn_run_pulse_arb": "Scan 3-Venue Arb ($0)",
+    "empty_pulse_arb": "Click \"Scan 3-Venue Arb ($0)\" to scan funding spreads across Binance / Bybit / OKX and build an Almgren-Chriss execution schedule.",
+    "sec_pred_title": "Polymarket Markets",
+    "pill_pred_method": "Blind Prior · Bayesian Brier Calibration · Binary Fractional Kelly",
+    "btn_pred_scan": "Refresh",
+    "btn_pred_scan_ai": "LLM Calibrate",
+    "btn_pred_best_bet": "Best Entry",
+    "kpi_pred_eq": "Paper Bankroll",
+    "kpi_pred_brier": "Accuracy (Brier)",
+    "kpi_pred_edges": "Actionable Signals",
+    "kpi_pred_live_cap": "Live Unlock Progress",
+    "card_pred_table_title": "Polymarket Active Contract Calibration Matrix",
+    "card_pred_table_sub": "Blind prior probability vs market-implied odds dislocation (delta = p_hat - m)",
+    "empty_pred_scan": "Click \"Scan Pricing Dislocations\" to fetch liquid binary markets and fractional Kelly sizing.",
+    "card_pred_pos_title": "Prediction Paper Positions & Brier Resolution Ledger",
+    "card_pred_pos_sub": "Physically isolated ledger · Out-of-sample Brier Score tracking",
+    "empty_pred_pos": "No active prediction contract positions.",
+    "pill_exec_paper": "PAPER · Virtual Funds",
+    "desc_exec_paper": "Simulated execution only; real brokerage funds are untouched.",
+    "btn_arm_live": "Enable Live Auto-Trade",
+    "btn_view_simple": "Simple View",
+    "btn_quick_guide": "30s Quick Guide",
+    "btn_hide": "Hide",
+    "qg_title": "30-Second PrismQuant Quick Guide",
+    "qg_1_t": "1. Pick Market (Top-Right Settings)",
+    "qg_1_d": "Select Schwab/IBKR for TradFi equities, or Binance/Bybit/OKX for crypto perps, TradFi perps & prediction markets.",
+    "qg_2_t": "2. Track Funds (Paper vs Live)",
+    "qg_2_d": "Paper mode trades virtual funds safely; the Live Risk Radar below is 100% read-only monitoring of your real account.",
+    "qg_3_t": "3. Arm Live Auto-Trade",
+    "qg_3_d": "Once validated, click \"Enable Live Auto-Trade\", set a hard capital cap ($55/$100), and type the confirmation phrase.",
+    "qg_4_t": "4. Instant Kill-Switch (Red KILL)",
+    "qg_4_d": "Click KILL anytime to halt all automated entries and revert to Paper mode immediately; unlock all registered strategies in Settings.",
+    "pred_hor_near": "Near-Term (<=60d)",
+    "pred_hor_all": "All Markets",
+    "pred_hor_5m15m": "5m/15m Crypto Up/Down",
+    "pred_hor_binance": "Binance Prediction",
+    "pred_clob_badge": "CLOB L2 Live Depth · Student-t / LLM Calibrated",
+    "pred_auto_standby": "Auto-Trade Off",
+    "pred_auto_start": "Start Auto-Trade",
+    "pred_search_ph": "Search BTC / 5m / ETH / Fed...",
+    "pred_auto_summary": "Auto-trade off: turn on to scan 5m/15m orderbooks every 1s, enter on CLOB slippage-adjusted Edge, and manage exits automatically.",
+    "btn_manuals": "Manuals & CLI",
+    "nav_manuals": "CLI & Live Manual",
+    "nav_updates": "Updates (GitHub)",
+    "nav_about": "About System",
+    "lbl_aurora_style": "Dynamic Aurora Background",
+    "desc_aurora_style": "Switch across 6 optical aurora palettes or a clean minimal backdrop instantly (auto-tuned for both Light & Dark themes).",
+    "aurora_prism": "Prism Aurora",
+    "aurora_ocean": "Glacier Ocean",
+    "aurora_emerald": "Emerald Forest",
+    "aurora_sunset": "Sunset Amber",
+    "aurora_violet": "Nebula Violet",
+    "aurora_minimal": "Pure Minimal",
+    "pred_hor_events": "Event Markets · Surface",
+    "pred_flt_all": "All Matched Events",
+    "pred_flt_edge": "Positive Edge Only",
+    "about_update_active": "GitHub Update channel active · Releases/Commits dual-track checks, zero-quota ETag polling & safe fast-forward pull.",
+    "about_upd_section": "Software Update · GitHub Channel",
+    "about_upd_card_title": "Version Check & Safe Fast-Forward Upgrade",
+    "about_upd_btn_check": "Check for Updates",
+    "about_upd_btn_apply": "Safe Fast-Forward Pull",
+    "about_upd_btn_release": "View Release ↗",
+    "about_upd_btn_cfg": "Channel & Config ▾",
+    "about_upd_private_tip": "Public repos work without any token; optionally save an encrypted read-only GitHub PAT (Contents: Read-only) below for higher API limits or restricted repos.",
+    "about_upd_lbl_repo": "GitHub Repository (owner/repo)",
+    "about_upd_lbl_branch": "Tracked Branch",
+    "about_upd_lbl_channel": "Update Channel",
+    "about_upd_lbl_poll": "Auto-Check Interval (min)",
+    "about_upd_lbl_token": "GitHub Access Token (PAT · Optional)",
+    "about_upd_btn_clear_tok": "Clear Token",
+    "about_upd_tok_ph": "Paste github_pat_... (leave blank to keep stored token)",
+    "about_upd_sw_auto": "Enable background ETag auto-check (zero quota)",
+    "about_upd_sw_notify": "Push update alerts to Notification Center",
+    "about_upd_btn_save": "Save Encrypted Update Settings",
+    "about_title": "About System",
+    "about_sub": "Local-first open-source quantitative research & execution OS · architecture, repository, copyright, and legal risk disclosures.",
+    "about_powered_by": "Powered by Lumen OS 1.5",
+    "about_tagline": "Local-First · Pure-Math CTA × Alpha-X Execution Core · PrismVault Zero-Trust Vault · Read-Only LLM Research Co-Pilot",
+    "about_repo_section": "Repository & System Information",
+    "about_lbl_repo": "Official Repository (GitHub)",
+    "about_btn_copy_repo": "Copy URL",
+    "about_btn_evidence": "Evidence Ledger ↗",
+    "about_lbl_org": "Organization",
+    "about_lbl_arch": "Core Architecture",
+    "about_lbl_license": "Open-Source License",
+    "about_lbl_update_plan": "Software Updates",
+    "about_update_later": "Built-in auto-update is deferred and will be redesigned in a future stable release.",
+    "about_copyright_section": "Copyright & Open-Source Boundary",
+    "about_copyright_body": "The system engineering stack, Lumen OS 1.5 research workbench, and generic mathematical skeleton are open-sourced under the Apache License 2.0; redistributions and modifications must retain the original copyright notice and license terms. Private live model fingerprints, training records, and proprietary strategy parameter fingerprints are excluded from public distribution and remain independently reserved.",
+    "about_legal_section": "Legal & Financial Risk Disclaimer",
+    "about_legal_head": "Important Risk Notice (Please Read Carefully)",
+    "about_legal_body_1": "1. No Investment Advice: PrismQuant, Lumen OS 1.5, its backtesting engines, and read-only LLM research tools are provided strictly for quantitative finance research, software engineering education, and paper simulation. Nothing herein constitutes investment advice, profit guarantees, or solicitation to trade any security or derivative.",
+    "about_legal_body_2": "2. Market & Leverage Risk: Equities, perpetual crypto derivatives, and prediction markets carry severe volatility, liquidity droughts, execution slippage, and the risk of total principal loss. Historical backtests, out-of-sample audits, and paper trading results do not guarantee future performance.",
+    "about_legal_body_3": "3. Limitation of Liability & Compliance: This software is provided \"AS IS\" without warranties of any kind. Operators are solely responsible for complying with applicable financial and tax laws in their jurisdiction. All API authorizations, risk parameters, and live trading decisions are executed solely at the operator's own risk; authors and contributors accept no liability for any direct, indirect, or consequential losses.",
+    "upd_title": "Software Updates & GitHub Live Feed",
+    "upd_sub": "Full opt-in control over GitHub update checks, notifications, and live HMAC Webhook push; zero outbound requests when off, and hard-blocked from overwriting code in live trading mode.",
+    "upd_status_title": "Local Version & Remote Update Status",
+    "upd_btn_check": "Check for Updates Now",
+    "upd_btn_apply": "Safe Fast-Forward Pull (git pull --ff-only)",
+    "upd_btn_open_gh": "Open on GitHub ↗",
+    "upd_toggles_title": "Update & Notification Preferences (Opt-In Controls)",
+    "upd_lbl_enabled": "Enable Background GitHub Update Checks",
+    "upd_hint_enabled": "Zero external network traffic when off; uses ETag conditional requests when enabled to preserve API quota.",
+    "upd_lbl_notify": "Receive Real-Time Update Notifications",
+    "upd_hint_notify": "When off, detected updates will never pop up in the Notification Center and remain visible only here.",
+    "upd_lbl_webhook": "Enable Real-Time GitHub Webhook Endpoint",
+    "upd_hint_webhook": "Disabled by default; requires a Webhook Secret below to enforce HMAC-SHA256 verification on release / push events.",
+    "upd_source_title": "GitHub Repository, Channel & Encrypted Credentials",
+    "upd_lbl_channel": "Update Tracking Channel",
+    "upd_hint_channel": "Switch freely between stable Releases and latest branch Commits.",
+    "upd_lbl_repo": "GitHub Repository (owner/repo)",
+    "upd_hint_repo": "Paste full GitHub URL or owner/repo; leave blank to infer from local git origin.",
+    "upd_lbl_branch": "Target Branch (Commits Channel)",
+    "upd_hint_branch": "Branch name to track when Commits channel is active (e.g. master / main).",
+    "upd_lbl_poll": "Check Interval (Minutes · 5~1440)",
+    "upd_hint_poll": "Background polling interval; ETag 304 hits consume zero API quota.",
+    "upd_lbl_token": "GitHub Personal Token (Optional · Encrypted)",
+    "upd_lbl_wh_secret": "Webhook HMAC Secret (Required for Push)",
+    "upd_btn_clear": "Clear",
+    "upd_wh_endpoint_lbl": "Webhook Receiver Path:",
+    "upd_btn_copy_wh": "Copy Endpoint URL",
+    "upd_btn_save": "Save Update Settings",
+    "btn_close": "Close",
+    "pred_mode_paper_pill": "Paper Mode · Virtual ($1,000)",
+    "pred_mode_paper_desc": "Running Polymarket paper trading (live CLOB L2 slippage sim, zero real USDC spent).",
+    "btn_pred_live_on": "Enable Prediction Live",
+    "btn_open_live_manual": "Live Trading Manual",
+    "schwab_oauth_title": "Charles Schwab OAuth2 Re-Authorization / 7-Day Renewal",
+    "schwab_oauth_s1_lbl": "Step 1: Generate Official Schwab OAuth Login URL",
+    "schwab_oauth_s1_desc": "Generates a one-time OAuth URL from your encrypted Client ID / Secret and opens it in a new tab. After approval, copy the https://127.0.0.1/?code=... URL (connection refused is expected; do not refresh).",
+    "schwab_oauth_s1_btn": "Generate & Open Schwab Login",
+    "schwab_oauth_open_link": "Open OAuth Link Manually ↗",
+    "schwab_oauth_s2_lbl": "Step 2: Paste Full Callback URL to Encrypt & Save Token",
+    "schwab_oauth_s2_desc": "Paste the full https://127.0.0.1/?code=... URL below (masked, never logged) to save your DPAPI token and verify SPY read-only connectivity.",
+    "schwab_oauth_cb_ph": "Paste full https://127.0.0.1/?code=... callback URL",
+    "schwab_oauth_s2_btn": "Complete Auth & Verify SPY",
+    "pred_cred_title": "Prediction Live Track & Credentials (Polymarket / Binance)",
+    "pred_prov_poly": "Polymarket CLOB (Polygon)",
+    "pred_prov_binance": "Binance Web3 Prediction (SAPI)",
+    "pred_poly_key_lbl": "Polymarket Polygon Private Key (polymarket_private_key)",
+    "pred_poly_key_desc": "Used for Polygon CLOB EIP-712 order signing. Hosted strictly inside local PrismVault and zeroized on seal or KILL.",
+    "pred_poly_funder_lbl": "Polymarket Proxy / Funder Address (Optional)",
+    "pred_poly_funder_desc": "Fill in your Polymarket Proxy/Funder address if holding USDC in an email/proxy account; leave blank for direct EOA.",
+    "pred_poly_funder_ph": "0x... (optional for direct EOA)",
+    "pred_cred_save": "Save Track & Private Key",
+    "pred_cred_clear": "Clear Stored Key",
+    "pred_bn_title": "Reuse Binance API Keys (PREDICTION_TRADE permission required)",
+    "pred_bn_desc": "Reuses your Binance API Key / Secret above to access /sapi/v1/w3w/wallet/prediction/* without importing a Polygon private key. Run the read-only probe below to inspect your prediction wallets and markets.",
+    "pred_bn_probe_btn": "Probe Binance Prediction Wallets & Markets ($0)",
+    "pred_bn_save_track": "Set as Default Prediction Track",
+    "pred_bn_go_venue": "Configure Binance API",
+    "man_title": "CLI Reference & Live Trading Manual",
+    "man_sub": "Standard cross-platform CLI commands (zero .bat scripts) with one-click copy, plus mandatory Live Trading Manual before arming live execution.",
+    "man_tab_cli": "CLI Launch & Ops Manual",
+    "man_tab_live": "Live Trading Manual (Mandatory)",
+    "man_cli_path_hint": "Docs: docs/USER_MANUAL.md · CLI Console supports commands / schwab auth / live-manual",
+    "man_btn_go_schwab": "Re-Authorize Schwab (OAuth2)",
+    "man_loading_cli": "Loading CLI command manual...",
+    "man_tab_tutorial": "Beginner's Guide",
+    "man_tut_path_hint": "Docs: docs/BEGINNER_TUTORIAL.md · CLI console supports `tutorial`",
+    "man_btn_go_venue": "Configure Venues",
+    "man_btn_go_vault": "Setup Security Vault",
+    "man_loading_tut": "Loading Beginner's Guide...",
+    "man_live_path_hint": "Docs: docs/LIVE_TRADING_MANUAL.md",
+    "man_ack_pending": "Not Acknowledged",
+    "man_loading_live": "Loading Live Trading Manual...",
+    "live_man_gate_title": "Live Risk Disclosure & Manual",
+    "live_man_gate_desc": "Read the risk disclosure and safety mechanisms before arming live execution.",
+    "live_man_pill_wait": "Unread",
+    "live_man_btn_read": "Read Manual",
+    "live_man_ack_chk": "I have read and understood the Live Trading Manual",
+    "live_man_modal_title": "Live Trading Manual",
+    "live_man_scroll_hint": "Scroll to the bottom to enable confirmation.",
+    "live_man_btn_confirm": "Confirm Read & Understood",
+    "pred_resolved_zero": "0 Resolved",
+    "pred_gate_zero": "0 / 100 Calibrated",
+    "pred_tab_positions": "Positions",
+    "pred_tab_settled": "Settled",
+    "pred_tab_autolog": "Auto Log",
+    "pred_tab_calibration": "5m Lab",
+    "pred_tab_arbitrage": "Arb Radar",
+    "pred_tab_routea": "Route A Alpha",
+    "survival_card_title": "Survival First · Room for Error & Discipline",
+    "survival_loading": "Auditing tri-market barbell & friction tax...",
+    "survival_collapse": "Collapse",
+    "survival_expand": "Expand",
+    "industrial_card_title": "Industrial Quant Core · L2 Ensemble · L3 Vault · L4 Regime Gate",
+    "industrial_hint_collapsed": "Collapsed by default for zero poll overhead · Click to inspect Turtle CTA, Pairs, Latency Gate & Vault",
+    "pred_tab_prismmake": "PrismMake",
+    "pred_tab_prismmind": "PrismMind",
+    "pred_tab_autopilot": "Autopilot",
+    "pred_tab_livegate": "Live Gate",
+    "btn_autopilot_top": "Autopilot",
+    "card_pred_engine_title": "Prediction Quant Engines & Live Gate",
+    "card_pred_engine_sub": "High-Freq Maker · Anti-Hallucination 5-Agent · Walk-Forward Lab · Arb Radar · 5-Layer Live Gate",
+    "empty_pred_engine": "Syncing PrismMake Market Maker and PrismMind 5-Agent OS...",
+    "btn_lab_autopilot": "TradFi Autopilot",
+    "autopilot_modal_title": "Domain Autopilot Command Center",
+    "autopilot_modal_sub": "Domain-isolated 7x24 automated orchestration scoped to the active market",
+    "autopilot_modal_loading": "Connecting to Domain Autopilot Orchestrator...",
+    "pred_strat_sniper": "85%+ Sniper",
+    "pred_strat_balanced": "Balanced Arb",
+    "btn_pred_reset": "Reset",
+    "lbl_unlock_all_strat": "Unlock All Registered Strategies for Live Trading",
+    "desc_unlock_all_strat": "Lifts the default paper-only restriction across all registered strategies so any strategy can drive live orders under your capital cap and hard stop-loss.",
+    "lbl_cops_ws": "1s WebSocket Live Orderbook & Stop Monitor",
+    "desc_cops_ws": "Streams exchange public WebSocket ticks and trades for sub-second breakeven/stop checks without REST rate-limit overhead.",
+    "live_modal_title": "Arm Live Trading",
+    "live_modal_warn": "Live mode submits real orders with your account funds. Click KILL in the top bar anytime to halt and revert to Paper.",
+    "live_modal_cap_lbl": "Live Capital Limit (USD / USDT, customizable)",
+    "live_modal_unlock_all": "Also unlock all registered strategies for live execution",
+    "live_modal_ack_risk": "I understand live trading carries real capital loss risk and have verified stop-loss & caps",
+    "live_modal_phrase_lbl": "Type \"CONFIRM LIVE\" to unlock",
+    "live_modal_phrase_ph": "CONFIRM LIVE",
+    "btn_cancel": "Cancel",
+    "btn_confirm_live": "Confirm & Arm Live Auto-Trade",
+    "vault_badge_unset": "Standard Enc",
+    "vault_badge_locked": "Vault · Locked",
+    "vault_badge_sealed": "Vault · Sealed",
+    "vault_badge_unsealed": "Live · Ready",
+    "nav_security_vault": "Security Vault & MFA",
+    "sv_title": "Security Vault & MFA",
+    "sv_sub": "Zero-trust 4-factor cryptographic vault: offline Authenticator QR MFA + 3-slot key wrapping (Master Password / Security Q&A / local .pqkey key), memory zeroization when sealed, MFA emergency recovery, and tamper-evident audit chain.",
+    "sv_grp_vault": "4-Factor Live Vault Wizard & State Control",
+    "sv_step1_title": "1. Set Live Master Password (>= 10 chars with letters & digits)",
+    "sv_step1_desc": "Wraps the primary live-key slot; paper trading and read-only views remain unrestricted.",
+    "sv_ph_pwd": "Master password (>=10 chars, letters + digits)",
+    "sv_ph_pwd2": "Confirm master password",
+    "sv_step2_title": "2. Configure Two Security Questions (Editable Prompts)",
+    "sv_step2_desc": "Backup cryptographic unseal slot if master password is forgotten or during KILL recovery; supports Unicode/Chinese answers with eye-toggle masking.",
+    "sv_ph_q1": "Security Question 1",
+    "sv_ph_ans1": "Answer 1 (Unicode supported, trimmed)",
+    "sv_ph_q2": "Security Question 2",
+    "sv_ph_ans2": "Answer 2 (Unicode supported, trimmed)",
+    "sv_step3_title": "3. Generate Offline Authenticator QR & .pqkey Recovery Key",
+    "sv_step3_desc": "Rendered offline as pure local SVG (secrets never leave localhost). Scan with Google/Microsoft Authenticator and download your .pqkey file.",
+    "sv_btn_gen_qr": "Generate Offline Authenticator QR & .pqkey Key",
+    "sv_lbl_b32": "Authenticator Base32 Secret (Manual Entry Fallback)",
+    "sv_btn_copy": "Copy",
+    "sv_lbl_pqkey": "Local High-Entropy Recovery Key (PQSK)",
+    "sv_btn_dl_pqkey": "Download .pqkey Recovery File",
+    "sv_ack_saved": "I have scanned the Authenticator QR code and saved the .pqkey file offline",
+    "sv_step4_title": "4. Enter 6-Digit MFA Code to Activate Zero-Trust Vault",
+    "sv_step4_desc": "Activation migrates existing live API keys into the 3-slot vault and zeroizes memory whenever sealed.",
+    "sv_ph_totp": "6-digit TOTP code",
+    "sv_btn_activate": "Verify MFA & Activate Vault",
+    "sv_active_state_lbl": "Vault Encryption State & Remaining Unseal Lease",
+    "sv_btn_make_perm": "Switch to Permanent",
+    "sv_btn_seal_now": "Zeroize Memory & Seal Vault Now",
+    "sv_masked_keys_lbl": "Vault-Protected Live API Keys (Plaintext Never Echoed)",
+    "sv_unseal_box_title": "MFA + 1-of-3 Factor Unseal Panel",
+    "sv_unseal_box_desc": "Verify a fresh 6-digit Authenticator code plus one primary credential slot to unseal live credentials.",
+    "sv_tab_pwd": "Password",
+    "sv_tab_qa": "Security Q&A",
+    "sv_tab_pqkey": "Local .pqkey File",
+    "sv_ph_unseal_pwd": "Enter master password",
+    "sv_ph_pqkey": "Paste PQSK-... or full .pqkey file contents",
+    "sv_btn_upload_pqkey": "Load .pqkey File",
+    "sv_btn_unseal": "Verify MFA & Unseal Vault",
+    "sv_grp_sentinel": "Host Security Sentinel & Tamper-Evident Audit Chain",
+    "sv_btn_verify": "Run Host Posture & Audit Chain Check ($0)",
+    "sv_audit_idle": "Click \"Run Host Posture & Audit Chain Check ($0)\" to inspect plaintext exposure, TLS baseline, and SHA-256 audit chain integrity.",
+    "sv_grp_wipe": "Emergency Factory Wipe & Reset",
+    "sv_wipe_title": "Last-Resort Reset When All Credentials Are Lost",
+    "sv_wipe_desc": "If Authenticator, password, security Q&A, and .pqkey are all lost, the vault ciphertext is cryptographically unrecoverable. Factory wipe erases vault ciphertext and hosted live keys and reverts to Paper mode.",
+    "sv_ph_wipe": "WIPE VAULT",
+    "sv_btn_wipe": "Factory Wipe & Reset",
+    "live_modal_need_vault": "Using local OS hardware encryption — you can arm live trading directly without MFA. Optionally upgrade to Security Vault & MFA anytime for extra isolation.",
+    "live_modal_go_enroll": "Optional: Upgrade to MFA Vault",
+    "live_modal_totp_lbl": "Authenticator 6-Digit Code (Step-Up MFA)",
+    "live_modal_sealed_hint": "Vault is currently sealed; provide 1-of-3 unseal factors below:",
+    "kr_modal_title": "Kill-Switch MFA Recovery",
+    "kr_modal_warn": "KILL switch engaged emergency lock & memory zeroization. Verify a 6-digit Authenticator code plus 1-of-3 recovery factors to resume.",
+    "kr_totp_lbl": "Authenticator 6-Digit Code",
+    "kr_factor_lbl": "Select 1-of-3 Recovery Factor",
+    "kr_btn_lost_creds": "Lost all credentials? Go to Factory Wipe",
+    "kr_btn_confirm": "Verify & Resume Engine",
+    "kc_modal_title": "Confirm Emergency Stop (KILL)",
+    "kc_modal_warn": "This action immediately halts all automated trading and seals the cryptographic vault. Please confirm:",
+    "kc_modal_warn_plain": "This action immediately halts all automated trading and reverts to Paper mode. Please confirm:",
+    "kc_bullet_1": "Activate global KILL_SWITCH and freeze all new US equity & crypto entries/orders immediately;",
+    "kc_bullet_2": "Force immediate fallback to Paper mode if Live auto-trading is active;",
+    "kc_bullet_3": "Zeroize in-memory live vault decryption keys immediately (live API credentials become unreadable);",
+    "kc_bullet_4": "Resuming later requires 6-digit Authenticator MFA + Master Password / Security Q&A / .pqkey verification.",
+    "kc_bullet_4_plain": "Click \"Resume\" later to clear the emergency stop directly (Vault/MFA not enabled).",
+    "kc_btn_confirm": "Confirm KILL & Seal Vault",
+    "kc_btn_confirm_plain": "Confirm Emergency Stop",
+    "lev_risk_modal_title": "High Fixed Leverage Risk Warning",
+    "lev_risk_modal_warn": "You are enabling high fixed isolated leverage (>=5x), which sharply narrows your liquidation buffer. Review before confirming:",
+    "lev_risk_bullet_1": "Sudden wicks and thin liquidity at high leverage can gap straight through conditional stops into forced liquidation faster than local risk polling;",
+    "lev_risk_bullet_2": "40x+ extreme tiers have been permanently removed, and the Pure-Math Alpha-X CTA strategy remains hard-capped at 3x leverage;",
+    "lev_risk_bullet_3": "Unless you strictly manage tight stops, keep Adaptive mode or 2x-3x isolated leverage.",
+    "lev_risk_btn_confirm": "I Understand the Risk, Enable",
+    "card_chronos_title": "PrismChronos Deterministic Kernel & Reflexive Tensor Desk",
+    "card_chronos_sub": "64B Zero-Copy HLC WAL · 3x3 Cross-Venue Hawkes TE · Bayesian Liq Cascade R_cas · Jump-Diffusion OU Control",
+    "btn_chronos_refresh": "Refresh Tensor",
+    "btn_chronos_bench": "Run OOS Ablation & WAL Bench ($0)",
+    "empty_chronos_box": "Loading PrismChronos cross-venue transfer entropy and liquidation cascade field telemetry...",
+    "notif_title": "Notifications",
+    "notif_dnd_off": "Popups On",
+    "notif_dnd_on": "Muted",
+    "notif_clear": "Clear",
+    "notif_f_all": "All",
+    "notif_f_trade": "Trade",
+    "notif_f_risk": "Risk",
+    "notif_f_system": "System",
+    "notif_empty": "No notifications yet. New fills, risk guards, and system alerts appear here in real time.",
+    "top_vault_title": "Vault + API Status",
+    "btn_autopilot_title": "Autopilot Mission Control",
+    "btn_agenthub_title": "Agent + Plugin Hub",
+    "top_kill_title": "Emergency KILL Switch",
+    "ven_tab_only_title": "Switch this browser tab only to the selected venue; other opened tabs are unaffected",
+    "ven_new_tab_title": "Open this trading venue in its own browser tab for multi-venue side-by-side monitoring",
+    "ven_tab_only_btn": "Switch This Tab",
+    "ven_new_tab_btn": "Open in New Tab ↗",
+    "tt_sym_search_title": "Search any symbol across markets",
+    "tt_sym_search_ph": "Search ticker / Chinese or English name, Enter to jump…",
+    "tt_market_spot": "/ Spot",
+    "tt_venue_default": "Schwab · US Equities",
+    "tt_health_ok": "Healthy",
+    "tt_stream_label": "Stream",
+    "tt_stream_connecting": "Connecting…",
+    "tt_price_loading": "Loading live quotes…",
+    "tt_submit_default": "Buy BTC",
+    "tt_sz_asset": "By BTC",
+    "tt_sz_usd": "By USDT",
+    "tt_order_est_placeholder": "Est. --",
+    "ros_hero_sub": "Rich data warehouse (no bare candles) · strict 80% in-sample research + 20% hard-locked OOS blind test, fully reproducible transparent math.",
+    "ros_badge_ready": "Ready",
+    "ros_kpi_universe": "Universe Depth",
+    "ros_kpi_ic": "In-Sample IC",
+    "ros_kpi_oos_ic": "Blind OOS IC",
+    "ros_kpi_oos_t": "Blind OOS t",
+    "ros_kpi_ls": "Long-Short Return",
+    "ros_kpi_cta": "CTA Net Return",
+    "ros_sync_warehouse_title": "Sync latest L3 rich data warehouse",
+    "ah_plugins_sub": "plugins/ hot-plug",
+    "ah_hw_sub": "CPU / GPU throttling guard",
+    "idx_nasdaq_name": "NASDAQ Composite",
+    "idx_sp500_name": "S&P 500 Index",
+    "idx_dow_name": "Dow Jones Industrial",
+    "us_sectors_title": "US 12 Equity Sectors Live",
+    "us_sectors_sort_chg": "Sort by %",
+    "us_sectors_sort_grp": "Sort by GICS",
+    "us_sectors_collapse": "Collapse",
+    "us_sectors_expand": "Expand Sectors",
+    "sec_xlk": "Technology",
+    "sec_smh": "Semiconductors",
+    "sec_xlf": "Financials",
+    "sec_xlv": "Health Care",
+    "sec_xly": "Cons. Discret.",
+    "sec_xlc": "Comm. Services",
+    "sec_xli": "Industrials",
+    "sec_xle": "Energy",
+    "sec_xlp": "Cons. Staples",
+    "sec_xlu": "Utilities",
+    "sec_xlb": "Materials",
+    "sec_xlre": "Real Estate",
+    "ft_lbl_venue": "Active Venue",
+    "ft_lbl_datasource": "Market & Bar Feed",
+    "ft_lbl_aigateway": "LLM Risk Gateway",
+    "ft_lbl_security": "Cryptographic Vault",
+    "ft_copyright_txt": "Open-Source Multi-Market Quantitative Research & Execution Engine (Apache License 2.0 · Zero-Telemetry Local-First)",
+    "ft_legal_disclaimer": "Legal & Risk Disclosure: This software is provided strictly for quantitative research, historical backtesting, and simulated paper trading, and does not constitute investment advice, brokerage solicitation, or financial guarantees. Equities, options, crypto derivatives, and prediction markets carry substantial risk of capital loss. Past or out-of-sample performance does not guarantee future results; users assume full legal, tax, and compliance responsibility."
+  },
+  "i18n_zh_tw_overrides": {
+    "nav_general": "一般與外觀",
+    "gen_title": "一般與外觀",
+    "gen_sub": "設定工作台檢視模式、多語言介面、外觀主題與即時輪詢策略。",
+    "gen_layout": "介面佈局",
+    "lbl_language": "介面語言 (Language)",
+    "desc_language": "支援簡體中文、繁體中文、English、日本語、한국어、Deutsch、Français 與 Español 即時無重新整理切換。",
+    "desc_show_core_bars": "控制是否顯示「生存優先」與「工業量化底座」兩條頂部條幅，關閉可釋放更多首屏行情與 K 線空間。",
+    "btn_refresh_manifold": "刷新體檢",
+    "part_tradfi_badge": "傳統金融 · TradFi",
+    "nav_tf_signals": "訊號與雷達",
+    "nav_tf_logs": "復盤與日誌",
+    "kline_ind_regime": "HMM體制",
+    "boot_loading_title": "PrismQuant 量化研究與執行終端",
+    "boot_loading_sub": "正在連線本機量化引擎與即時行情通道…",
+    "ros_tab_regime": "市場體制",
+    "ros_sim_sub": "同一條因子公式同屏對比無摩擦快速回測與 1-Bar 延遲/費率/滑點/佇列/資金費率仿真，精準辨識偽正向收益",
+    "ros_sim_formula_ph": "輸入回測訊號因子公式，如 ts_zscore(ts_ema(orderflow_imbalance, 6), 20)",
+    "ros_sim_step1_title": "選擇交易訊號（點選現成因子，或直接修改公式）",
+    "ros_sim_step1_sub": "按經濟學邏輯分好類，選中即自動填入下方公式；右側可切換做多方向與是否允許做空",
+    "ros_sim_formula_lbl": "訊號公式",
+    "ros_sim_step2_sub": "開倉與平倉之間留出死區可大幅省手續費；觸發最大回撤即強制停機空倉",
+    "ros_sim_entry_z_desc": "訊號強於該值才入場，越高出手越謹慎（推薦 0.7–1.2）",
+    "ros_sim_exit_z_desc": "訊號回落至此線下方才平倉，減少來回打臉與磨損",
+    "ros_sim_max_dd_desc": "淨值從高點回撤觸及該比例即強制平倉停機護盤",
+    "ros_sim_max_dd": "回撤熔斷停機 (%)",
+    "ros_sim_wf_title": "Walk-Forward 多折樣本外滾動檢驗",
+    "ros_sim_reg_title": "4-State HMM 分市場體制仿真盈虧拆帳",
+    "ros_cfg_title": "研究全域設定",
+    "ros_cfg_sub": "統一設定市場、標的、週期與樣本深度，全域科研引擎即時聯動。",
+    "ros_adv_summary": "進階設定 · 快捷標的池與 DuckDB 資料倉維護",
+    "ros_side_pool_title": "樣本池與資料品質",
+    "ros_side_k_features": "微結構特徵",
+    "ros_side_k_freq": "採樣深度",
+    "ros_side_v_features": "17 維特徵 · 6 截面因子",
+    "ros_side_v_val": "滾動時序 + 隔離帶",
+    "ros_side_v_bridge": "共變異數收縮 + QP + HMM",
+    "ros_cs_refresh": "刷新截面",
+    "ros_vp_title": "訂單流籌碼分佈 (Volume Profile)",
+    "ros_vp_refresh": "刷新分佈",
+    "ros_cs_ic_title": "滾動橫截面 RankIC 與累積 IC（檢驗截面選股/選幣穩定性）",
+    "ros_cs_lb_sub": "點擊任意一行可立刻切換查看該因子的分組淨值與全池排名",
+    "ros_fp_sub": "直接讀取真實逐筆 aggTrades：每檔紅綠熱力塊=主動賣/主動買失衡，金框=柱內 POC，橙點=止損掃單吸收區；右側量化前期→近期價值區偏移方向。",
+    "ros_tree_title": "樹模型特徵篩查（含真實訂單流 / OI / 資金費率 17 維特徵）",
+    "ros_tree_sub": "按時間順序滾動切分並硬隔離窗口，絕不偷看未來數據；綠條越長代表對預測越有貢獻",
+    "ros_tree_loading": "正在運行防洩漏樹模型特徵篩查…",
+    "ros_tree_pdp_cap": "排名前 3 特徵 · 數值變化對未來收益的邊際影響（bps）",
+    "ros_fac_rolling_title": "滾動預測力趨勢（Rolling RankIC）",
+    "ros_fac_quant_sub": "柱體=平均收益(bps)，橙色折線=上漲概率(Hit Rate %)：健康因子應呈現 Q1 → Q5 平均收益與上漲機率同步單調遞增",
+    "ros_fac_saved_sub": "把高分因子存下來留底，隨時一鍵回看復現",
+    "ros_ftree_sub": "把整組候選因子同時餵給防洩漏淺層 GBDT，檢驗多因子非線性融合相比最強單因子是否真的有樣本外正向增益",
+    "ros_ftree_btn": "運行因子庫樹模型評估",
+    "ros_ftree_empty": "點擊「運行因子庫樹模型評估」檢驗整組預置/自定義因子的非線性協同貢獻…",
+    "ros_reg_split_title": "不同市場狀態下的策略盈虧拆賬",
+    "ros_cta_btn_run": "運行純數學 CTA 盲測",
+    "ros_cta_p_hv": "高波降槓桿係數",
+    "ros_cta_3t_sub": "Ledoit-Wolf 協方差收縮 + QP 換手懲罰 + HMM 條件風險預算，看清數學風控橋到底砍掉了多少回撤與無效換手",
+    "ros_cta_btc_sub": "同一套微觀 CTA 規則橫向實測：驗證主錨定資產與高彈性多資產分散池的真實收益回撤差異",
+    "ros_llm_sub": "把上面的真實數據富度、截面 IC、80/20 盲測衰減與損耗拆解餵給已配置的大模型，幫你揪出過擬合與改進方向",
+    "ros_llm_btn": "生成 / 刷新 LLM大模型診斷書",
+    "ros_llm_empty": "點擊「生成 / 刷新 LLM大模型診斷書」，調用你已配置的 LLM（或內置統計審稿專家）輸出只讀復盤報告。",
+    "ros_disp_run": "立即運行",
+    "ros_fac_dist_title": "單因子入庫前分佈體檢（直方圖 · 跨期 PSI 漂移 · 0.5 半衰期持續性）",
+    "ros_fac_dist_sub": "先看分佈健康度與半衰期再看 IC：PSI < 0.10 才穩健；半衰期直接決定策略調倉步長，超短訊號僅宜做門控或交互",
+    "ros_fac_hist_title": "24 柱數值分佈直方圖（P01–P99 截尾）",
+    "ros_fac_psi_title": "跨期分佈穩定性（PSI 漂移審計）",
+    "ros_btn_sync_wh": "同步富數據倉",
+    "ros_cta_reg_title": "純數學 CTA · 4 種市場狀態分賬表",
+    "tt_mode_live": "實盤通道",
+    "tt_btn_reset": "重置模擬金",
+    "tt_btn_refresh": "刷新",
+    "tt_ob_title": "即時買賣盤口",
+    "tt_live_modal_ph": "請輸入標的代碼確認（如 NVDA / BTCUSDT）",
+    "set_hub_title": "設定總覽與全鏈路配置地圖",
+    "set_hub_sub": "依「安全防線 → 外部通道 → 三大市場策略風控 → 算力與維運」四階段直覺管理整套量化終端，所有關聯設定一鍵直達。",
+    "set_rel_hw_quota": "調整 CPU / GPU 算力配額",
+    "pred_pillar_card_sub": "物理隔離套利/尾盤債息與方向性 Brier，即時輸出配對 Bootstrap 信賴區間與所需樣本數",
+    "btn_pred_view_full_gate": "查看完整 EIP-712 門禁明細",
+    "desc_pred_rf_rate": "套利、Deribit 與尾盤債息策略扣除滑點與爭議貼水後的年化收益率，必須嚴格跑贏該門檻。",
+    "crypto_logs_title": "加密貨幣復盤歸因與即時執行日誌",
+    "crypto_logs_sub": "Alpha-X 合約成交歸因 · 即時風控攔截紀錄 · LLM大模型風險燈事件稽核",
+    "btn_refresh_logs": "刷新日誌",
+    "pred_cfg_grp_engine": "1 · 通道與核心策略引擎",
+    "lbl_pred_provider": "活躍預測交易通道",
+    "desc_pred_provider": "選擇預測市場的行情與實盤通道（Polymarket CLOB 鏈上盤口或 Binance 預測事件通道）。",
+    "desc_pred_profile": "狙擊精選檔提高勝率與賠率過濾門檻；均衡分散檔適度放寬以涵蓋更多宏觀與期權事件。",
+    "lbl_pred_horizon": "預設事件週期視圖",
+    "desc_pred_horizon": "控制進入預測工作台時預設聚焦的事件到期視窗。",
+    "desc_pred_paper_cap": "用於獨立預測模擬帳本初始資金（預設 $1,000，重置帳本後立即生效）。",
+    "desc_pred_max_stake": "硬性限制單場事件單次建倉名義本金，防止極端黑天鵝事件單筆重創。",
+    "pred_cfg_grp_auto": "3 · 7×24 自動巡航與止盈風控閘門",
+    "desc_pred_auto_cadence": "控制背景自動巡航輪詢間隔（1–300 秒）及自動建倉觸發的最低淨優勢門檻。",
+    "lbl_pred_limits": "最大併發持倉事件數 / 單日虧損熔斷 (%)",
+    "desc_pred_limits": "限制同時持有的未結算事件總數，以及當日虧損觸及該比例時強制停單。",
+    "lbl_pred_early_tp": "提前止盈機率閾值 (0.55–0.99)",
+    "lbl_pred_req_clob": "強制要求 CLOB L2 真實盤口深度",
+    "desc_pred_req_clob": "推薦開啟：僅在讀取到即時 CLOB L2 吃單深度後才允許建倉，杜絕脫離真實流動性的虛高定價。",
+    "lbl_pred_mid_sl": "允許事件結算前盤中提前止損",
+    "desc_pred_mid_sl": "預設關閉（持有至結算或提前止盈）；開啟後賠率劇烈反向時觸發盤中減損。",
+    "btn_pred_goto_venue": "配置 Polymarket / Binance 憑證",
+    "btn_pred_reset_cfg": "恢復預測預設參數",
+    "desc_cops_profile": "標準穩健檔限制單筆風險 ≤ 1.5%；積極進取檔開啟高凸性盈虧比與更大倉位彈性。",
+    "desc_cops_cap": "模擬初始本金由用戶自主設定（預設 $10,000，支援 $20–$1,000,000）；右側為實盤資金硬上限。",
+    "desc_cops_lev": "優先 ISOLATED 逐倉隔離與伺服器端標記價停損，預設推薦 3x / 沙盒 10x，開啟高倍沙盒後遵守交易所 1x–125x 合規上限（強平緩衝 >=2.2x）。",
+    "cops_grp_exec": "Maker 費率最佳化、保本追蹤與預測參數",
+    "lbl_cops_pred": "預測市場最小 Edge (%) / 凱利縮放係數",
+    "pill_iso_lock": "ISOLATED 逐倉隔離 · 伺服器端標記價停損",
+    "btn_crypto_scan_ai": "LLM大模型催化覆核",
+    "empty_crypto_scan": "點擊上方「重新整理行情矩陣」即時拉取目前交易所永續資金費率、持倉量與微觀結構指標。",
+    "card_tradfi_kline_title": "美股多週期專業 K 線終端",
+    "card_tradfi_kline_sub": "支援滾輪縮放 / 拖曳平移 / 十字準星 · 自動疊畫持倉均價、停損線與真實買賣點",
+    "card_crypto_kline_title": "加密衍生品專業 K 線終端",
+    "card_crypto_kline_sub": "1s WS 即時跳動 · 即時疊畫 Alpha-X 入場均價 / 停損 / 保本 / 停利 / 逐倉強平線與開平倉箭頭",
+    "kline_loading": "載入中…",
+    "kline_btn_refresh": "重整",
+    "kline_btn_fullscreen": "全螢幕",
+    "kline_ph_tradfi": "輸入美股代碼 如 NVDA",
+    "ksrc_group_title": "K 線資料源與自訂行情接入",
+    "ksrc_opt_tradfi_auto": "自動優選（券商即時 → Yahoo 雙主機）",
+    "ksrc_opt_custom": "自訂 HTTP JSON 端點",
+    "ksrc_url_lbl": "自訂端點 URL 範本",
+    "ksrc_url_hint": "支援佔位符 {symbol}、{interval}、{limit}；僅放行 HTTPS 或本機 127.0.0.1 / localhost。",
+    "ksrc_fmt_lbl": "JSON 回應格式",
+    "ksrc_fmt_ohlcv": "標準物件陣列 ({t,o,h,l,c,v})",
+    "ksrc_fmt_array": "交易所二維陣列 ([ts,o,h,l,c,v])",
+    "ksrc_auth_lbl": "鑑權 Header / 參數",
+    "ksrc_btn_save": "儲存 K 線資料源並重整圖表",
+    "card_fut_pos_sub": "四體制路由 · 伺服器端標記價停損 · 2.2R 階梯追蹤停利",
+    "empty_fut_pos": "目前空倉，等待滿足高盈虧比體制訊號後自動按 Maker 限價入場。",
+    "card_lev_audit_sub": "基於實盤歷史波動率測算強平距離、雙邊交易費率與尾部破產機率",
+    "empty_lev_audit": "正在載入槓桿壓力測試矩陣…",
+    "lab_loading_pf_eval": "點擊「編譯求值 ($0)」即時編譯 AST 表達式並輸出截面 Alpha 排名與 RMT 去噪目標權重。",
+    "card_chronos_sub": "64B 零拷貝 HLC WAL · 3x3 跨所互激 Hawkes 傳遞熵 · 貝葉斯強平級聯場 R_cas · 跳躍擴散 OU 最優控制",
+    "empty_chronos_box": "正在載入 PrismChronos 跨所因果傳遞熵與強平級聯勢能場遙測…",
+    "empty_pulse_arb": "點擊「掃描三所費率套利 ($0)」即時掃描 Binance / Bybit / OKX 費率差並產生 Almgren-Chriss 最優分片拆單時間表。",
+    "kpi_pred_edges": "當前可出手訊號",
+    "empty_pred_scan": "點擊「掃描市場定價偏差」即時拉取高流動性二元合約與分數凱利配置。",
+    "empty_pred_pos": "目前無活躍預測合約持倉。",
+    "vault_badge_unset": "基礎加密",
+    "aurora_prism": "稜鏡極光",
+    "pred_hor_events": "事件預測 · 選擇權曲面",
+    "pred_flt_all": "全部符合事件",
+    "about_update_active": "已接入 GitHub 更新通道 · 支援 Releases/Commits 雙軌檢測、ETag 零配額輪詢與安全快進拉取。",
+    "about_upd_section": "軟體更新 · GitHub 通道",
+    "about_upd_btn_cfg": "通道與進階設定 ▾",
+    "about_upd_private_tip": "公開倉庫免 Token 即可檢測與拉取；如需提高 API 速率配額或存取受限倉庫，可在下方加密託管唯讀 GitHub PAT（僅需 Contents: Read-only）。",
+    "about_upd_lbl_channel": "更新追蹤通道",
+    "about_upd_lbl_poll": "背景自動檢測間隔（分鐘）",
+    "about_upd_lbl_token": "GitHub 存取 Token (PAT · 選填)",
+    "about_upd_sw_auto": "啟用背景定時 ETag 自動檢測（零配額）",
+    "about_sub": "本地優先的開源量化研究與交易作業系統 · 架構聲明、倉庫資訊與法律風險告知。",
+    "about_tagline": "本地優先 · 純數學 CTA × Alpha-X 執行核心 · 零信任金庫 PrismVault · 唯讀 LLM大模型科研共駕",
+    "about_btn_copy_repo": "複製網址",
+    "about_lbl_license": "開源授權條款",
+    "about_copyright_body": "本軟體的系統工程框架、Lumen OS 1.5 研究台與通用數學骨架依據 Apache License 2.0 協議開源分發，二次分發或修改須保留原始版權聲明與授權條款。私有實盤模型指紋、訓練紀錄與專屬策略參數指紋不隨公開倉庫分發，並保留全部獨立智慧財產權。",
+    "about_legal_body_1": "1. 非投資建議聲明：PrismQuant 及其內建的 Lumen OS 1.5、回測引擎與 LLM大模型唯讀分析工具僅供定量金融研究、軟體工程學習與模擬盤測試之用，不構成任何形式的投資建議、收益保證、交易邀約或證券/衍生品推銷。",
+    "about_legal_body_3": "3. 責任邊界與合規義務：本軟體按「現狀 (AS IS)」提供，不作任何明示或默示擔保。使用者應自行確認並遵守所在司法轄區的金融與稅務法律法規；所有 API 金鑰授權、風控參數設定及實盤交易決策均由使用者獨立做出並自行承擔全部財務與法律後果，開發者及貢獻者不對任何直接、間接或附帶損失承擔責任。",
+    "upd_title": "軟體更新與 GitHub 即時介面",
+    "upd_sub": "完全由你自主控制是否開啟 GitHub 更新偵測、是否接收通知提醒及是否啟用即時 Webhook 推送；關閉後零外網請求，實盤模式下硬攔截自動覆蓋程式碼。",
+    "upd_status_title": "目前版本與遠端更新狀態",
+    "upd_lbl_enabled": "啟用 GitHub 背景自動更新偵測",
+    "upd_hint_enabled": "關閉時完全零外網請求；開啟後按設定間隔採用 ETag 條件請求低配額偵測。",
+    "upd_lbl_notify": "接收新版本即時通知提醒",
+    "upd_hint_notify": "關閉後即使偵測到更新也不會向通知中心彈窗打擾，僅保留在此頁面手動查閱。",
+    "upd_lbl_webhook": "啟用 GitHub Webhook 秒級即時推送入口",
+    "upd_hint_webhook": "預設關閉；開啟並設定下方 Webhook Secret 後，可強制 HMAC-SHA256 驗簽接收 release / push 事件。",
+    "upd_source_title": "GitHub 倉庫、雙通道與加密憑證",
+    "upd_lbl_channel": "更新追蹤通道",
+    "upd_hint_repo": "支援直接貼上倉庫位址或 owner/repo；留空自動讀取本機 git origin。",
+    "upd_lbl_branch": "追蹤分支 (Commits 通道)",
+    "upd_hint_branch": "選擇 Commits 通道時監測的目標分支名稱（如 master / main）。",
+    "upd_hint_poll": "背景低頻輪詢週期，命中 ETag 304 零配額消耗。",
+    "upd_btn_copy_wh": "複製接收位址",
+    "pred_mode_paper_desc": "目前為 Polymarket 模擬盤（CLOB L2 實盤深度扣滑點撮合，絕不消耗真實 USDC）。",
+    "schwab_oauth_s1_lbl": "第 1 步：產生嘉信官方登入授權連結",
+    "schwab_oauth_s1_desc": "系統將自動使用已加密儲存的 Client ID / Secret 產生一次性授權網址並於新分頁開啟，完成登入後瀏覽器將跳轉至 https://127.0.0.1/?code=...（無法連線屬正常現象，切勿重新整理）。",
+    "schwab_oauth_s1_btn": "產生並開啟嘉信登入頁",
+    "schwab_oauth_open_link": "手動開啟授權連結 ↗",
+    "schwab_oauth_s2_desc": "將網址列完整的 https://127.0.0.1/?code=... 貼到下方（密碼遮罩保護，絕不寫入明文日誌），點擊完成授權並自動驗證 SPY 連通性。",
+    "pred_poly_key_desc": "用於 Polygon 鏈上 Polymarket CLOB 的 EIP-712 訂單簽名。僅加密託管於本機 PrismVault，封存或點擊 KILL 時自動原地清零記憶體。",
+    "pred_poly_funder_desc": "若使用 Polymarket 郵箱/代理合約帳戶存放 USDC，請填寫 Proxy/Funder 地址；EOA 錢包直連可留空。",
+    "pred_bn_desc": "直接複用上方 Binance 渠道的 API Key / Secret 存取 /sapi/v1/w3w/wallet/prediction/*，無需匯入任何 Polygon 私鑰。先點擊下方唯讀探針核實帳號下的預測錢包、餘額與盤口。",
+    "pred_bn_probe_btn": "唯讀探測幣安預測錢包與市場 ($0)",
+    "man_title": "命令列速查與實盤交易手冊",
+    "man_sub": "全站已全面轉向跨平台標準 CLI 命令（零 .bat 腳本殘留）；每條命令支援一鍵複製，開啟任何渠道實盤前必須先閱讀《實盤交易手冊》。",
+    "man_tab_cli": "命令列啟動與維運手冊",
+    "man_cli_path_hint": "專案文件：docs/USER_MANUAL.md · CLI 操作台內支援 commands / schwab auth / live-manual",
+    "man_loading_cli": "正在載入命令列速查手冊…",
+    "man_tab_tutorial": "新手從零教學",
+    "man_tut_path_hint": "專案文件：docs/BEGINNER_TUTORIAL.md · CLI 操作台支援 tutorial 指令",
+    "man_btn_go_venue": "去設定交易渠道",
+    "man_loading_tut": "正在載入《新人從零使用教學》…",
+    "man_live_path_hint": "專案文件：docs/LIVE_TRADING_MANUAL.md",
+    "man_loading_live": "正在載入《實盤交易手冊》…",
+    "live_man_gate_title": "實盤風險說明與交易手冊",
+    "live_man_gate_desc": "開啟實盤前請先完整閱讀風險揭露與風控機制。",
+    "live_man_ack_chk": "我已完整閱讀並理解《實盤交易手冊》全部內容",
+    "live_man_modal_title": "實盤交易手冊",
+    "live_man_scroll_hint": "向下捲動至底部後即可確認已閱讀。",
+    "live_man_btn_confirm": "確認已閱讀並理解",
+    "sv_sub": "四要素零信任密碼學金庫：離線 Authenticator 二維碼 MFA + 交易密碼 / 安全問題 / 本地 .pqkey 安全金鑰三槽獨立封裝，實盤 API Key 封存態記憶體清零、急停強認證恢復與防竄改雜湊鏈審計。",
+    "sv_grp_vault": "四要素實盤金庫精靈與狀態管控",
+    "sv_step1_desc": "用於加密封裝實盤金鑰主槽；不會影響模擬盤與唯讀看板使用。",
+    "sv_step2_title": "2. 設定兩道交易安全問題（支援自訂修改題幹）",
+    "sv_step2_desc": "用於忘記主密碼或急停強鎖恢復時的備選認證槽；支援中英文答案，點擊右側眼睛圖示可隨時隱藏防肩窺。",
+    "sv_ph_ans1": "問題 1 答案（支援中文/英文，不區分首尾空白）",
+    "sv_ph_ans2": "問題 2 答案（支援中文/英文，不區分首尾空白）",
+    "sv_step3_title": "3. 產生離線 Authenticator 二維碼與 .pqkey 安全金鑰",
+    "sv_step3_desc": "二維碼由本地 SVG 離線產生，金鑰絕不經過外網；請使用 Google Authenticator / Microsoft Authenticator 掃碼，並下載保存 .pqkey 恢復檔案。",
+    "sv_btn_gen_qr": "產生離線 Authenticator 二維碼與 .pqkey 安全金鑰",
+    "sv_lbl_pqkey": "本地高熵恢復金鑰 (PQSK)",
+    "sv_ack_saved": "我已完成手機 Authenticator 掃碼並離線保存了 .pqkey 安全金鑰檔案",
+    "sv_step4_desc": "啟用後已有交易所/券商實盤金鑰將自動遷入三槽加密金庫並在封存態徹底清零記憶體。",
+    "sv_btn_seal_now": "立即清零記憶體並鎖死金庫",
+    "sv_tab_pqkey": "本地 .pqkey 金鑰",
+    "sv_grp_sentinel": "宿主系統安全哨兵與防竄改雜湊鏈審計",
+    "sv_audit_idle": "點擊上方「執行宿主環境與審計鏈體檢 ($0)」立即核查宿主環境明文風險、TLS 基線與防竄改 SHA-256 雜湊鏈。",
+    "sv_grp_wipe": "緊急銷毀與重設系統 (Factory Wipe)",
+    "sv_wipe_desc": "若同時遺失 Authenticator、主密碼、安全問題與 .pqkey 恢復檔案，金庫密文在密碼學上不可破解。執行銷毀重設將永久擦除金庫密文及已託管的實盤金鑰並切回模擬盤（審計鏈保留歷史紀錄）。",
+    "sv_ph_wipe": "銷毀實盤金庫並重設 / WIPE VAULT",
+    "sv_btn_wipe": "銷毀金庫並重設",
+    "live_modal_need_vault": "目前使用本機硬體加密模式，可直接開啟實盤（免 MFA）。如需更高隔離與急停記憶體清零，可隨時自願升級「安全金庫與 MFA」。",
+    "live_modal_sealed_hint": "金庫目前處於加密封存態，請同時選擇三選一憑證完成解封：",
+    "kr_modal_title": "急停強認證恢復 (MFA + 恢復因子)",
+    "kr_modal_warn": "緊急停止已觸發強鎖與記憶體清零。必須同時驗證 Authenticator 6 位動態碼與三選一恢復因子，方可解除急停恢復運行。",
+    "kr_factor_lbl": "選擇三選一恢復因子",
+    "kr_btn_confirm": "驗證並解除急停恢復",
+    "kc_bullet_1": "立即啟用全域 KILL_SWITCH，凍結美股與加密引擎全部新開倉與自動委託；",
+    "kc_bullet_2": "若目前處於實盤模式，立即強制切回安全模擬盤；",
+    "kc_bullet_3": "瞬時原地清零記憶體中的實盤安全金庫解密金鑰（實盤 API 密文即刻不可用）；",
+    "kc_bullet_4": "後續點擊「恢復」必須通過 Authenticator 6 位動態碼 + 主密碼 / 安全問題 / .pqkey 強認證。",
+    "kc_bullet_4_plain": "後續點擊「恢復」即可直接解除緊急停止（未啟用安全金庫，無需 MFA 認證）。",
+    "lev_risk_bullet_1": "高倍槓桿下瞬時插針與流動性真空可能直接擊穿條件止損觸發強平，本機風控鏈路無法覆蓋毫秒級滑點穿倉；",
+    "lev_risk_bullet_3": "若無極端止損紀律需求，建議保持「自適應」或 2×–3× 逐倉倍率。",
+    "notif_empty": "暫無通知事件，新成交、風控與系統動態將即時推送至此。",
+    "idx_dow_name": "道瓊工業指數",
+    "us_sectors_title": "美股 12 大板塊即時風向",
+    "ft_lbl_venue": "接入交易渠道",
+    "ft_lbl_datasource": "行情與 K 線數據源",
+    "ft_lbl_aigateway": "LLM大模型風控閘道",
+    "ft_copyright_txt": "開源多市場量化研究與執行終端（Apache License 2.0 · 零遙測純本地架構）",
+    "ft_legal_disclaimer": "法律與風險聲明：本軟體僅供量化演算法研究、歷史數據回測與模擬盤演練使用，不構成任何證券投資建議、經紀招攬或財務承諾。金融證券、期權、加密貨幣衍生品與預測市場交易具有高波動與本金虧損風險；歷史回測與樣本外檢驗不代表未來收益，使用者須獨立承擔全部交易決策與合規責任。"
+  },
+  "venue_guides_en": {
+    "schwab": {
+      "title": "Charles Schwab US Equities API Setup Guide",
+      "portal_label": "Schwab Developer Portal",
+      "summary": "For US equities & ETF real-time quotes, OPRA options surface collection, and OAuth2 trading (tokens require browser re-auth every 7 days).",
+      "steps": [
+        "Register a developer account at developer.schwab.com and link your Charles Schwab brokerage account.",
+        "Open Dashboard -> Create App and enable both \"Accounts and Trading Production\" and \"Market Data Production\".",
+        "Set Callback URL strictly to https://127.0.0.1:8182 (must match the local loopback callback listener).",
+        "Wait for app status to become Approved / Ready for Use, then paste App Key and App Secret above and save.",
+        "Run `python -m prismquant connect` for initial OAuth login and every 7 days on expiry."
+      ],
+      "permissions_allow": [
+        "Accounts and Trading Production (read-only + limit orders; live track is hard-capped at <=$100)",
+        "Market Data Production (US equity quotes, daily/minute bars, and free OPRA option chains)"
+      ],
+      "permissions_deny": [
+        "NEVER upload your App Secret or local token files to GitHub, cloud drives, or chat apps"
+      ],
+      "tips": "If app status stays Approved-Pending, wait for Schwab provisioning activation before OAuth login. Paper mode never sends live orders to Schwab."
+    },
+    "ibkr": {
+      "title": "Interactive Brokers (IBKR) Client Portal Gateway Guide",
+      "portal_label": "IBKR Client Portal Web API",
+      "summary": "Connects via IBKR local Client Portal Gateway (default https://127.0.0.1:5000) without storing plaintext brokerage passwords.",
+      "steps": [
+        "Download the official \"Client Portal Web API Gateway\" lightweight Java bundle from IBKR (no full TWS install required).",
+        "Unzip and run `bin/run.bat root/conf.yaml` to launch the local HTTPS gateway on https://127.0.0.1:5000.",
+        "Open https://127.0.0.1:5000 in your browser and complete 2FA login with your Paper (DUxxxxxx) or Live account.",
+        "Verify Gateway URL above is https://127.0.0.1:5000/v1/api (keep Strict SSL off for the self-signed loopback cert).",
+        "Leave Account ID blank for auto-detection or enter DUxxxxxx / Uxxxxxx, then click Test Market / Auth."
+      ],
+      "permissions_allow": [
+        "Local 127.0.0.1 loopback gateway session auth (recommend DUxxxxxx Paper Trading account first)",
+        "US Equities real-time market data subscription (unsubscribed accounts receive delayed quotes)"
+      ],
+      "permissions_deny": [
+        "NEVER expose local port 5000 to the public internet or 0.0.0.0",
+        "NEVER enable margin borrowing in live mode (hard-locked to 1.0x cash only)"
+      ],
+      "tips": "The IBKR gateway times out after ~10 minutes idle; PrismQuant sends keep-alive ticks during market hours. Refresh browser login at https://127.0.0.1:5000 if unauthenticated."
+    },
+    "binance": {
+      "title": "Binance Spot 24/7 API Setup Guide",
+      "portal_label": "Binance API Management",
+      "summary": "Supports zero-key public 24/7 spot market quotes & klines for paper trading; API keys are only needed for balance checks or live spot execution.",
+      "steps": [
+        "[Optional for Paper] Public spot quotes require zero API keys—simply select Binance, save, and start 24/7 paper trading.",
+        "For authenticated spot balance/live orders: log in to Binance -> Profile -> Account -> API Management -> Create API.",
+        "Choose \"System generated (HMAC-SHA256)\", enter a label (e.g. PrismQuant-Spot), and complete security verification.",
+        "Copy the API Key and one-time Secret Key into the fields above and save (encrypted locally via Windows DPAPI).",
+        "Strongly enable \"Restrict access to trusted IPs only\" in Binance API settings with your public IP."
+      ],
+      "permissions_allow": [
+        "Enable Reading (account balances and spot orderbook)",
+        "Enable Spot Trading (limit orders only; margin endpoints /sapi/v1/margin are hard-blocked in code)"
+      ],
+      "permissions_deny": [
+        "NEVER enable Withdrawals",
+        "NEVER enable Futures / Perpetuals (/fapi and /dapi are strictly blocked in code)",
+        "NEVER enable Internal or Universal Transfers"
+      ],
+      "tips": "If api.binance.com is unreachable on your network, set Custom REST Gateway URL to https://api1.binance.com or https://data-api.binance.vision (quotes only)."
+    },
+    "bybit": {
+      "title": "Bybit V5 Spot 24/7 API Setup Guide",
+      "portal_label": "Bybit V5 API Management",
+      "summary": "Uses Bybit V5 unified spot endpoints with zero-key paper quotes; hard-locks category=\"spot\" and isLeverage=0 in code.",
+      "steps": [
+        "[Optional for Paper] Public V5 spot quotes work without keys—click Test Market / Auth to verify latency.",
+        "For authenticated access: log in to Bybit -> Profile -> API -> Create New Key -> \"System-generated API Keys\".",
+        "Select \"API Transaction\", set Read-Write permissions, and bind your static IP whenever possible.",
+        "Under Unified Trading, check ONLY \"Spot\" trade & read permissions and uncheck all derivatives/transfers.",
+        "Paste API Key and API Secret above and save (DPAPI-encrypted, never echoed in plaintext)."
+      ],
+      "permissions_allow": [
+        "Spot Trade (spot limit placement, cancellation, and fill queries)",
+        "Read-Only Wallet Balance (spot USDT balance queries)"
+      ],
+      "permissions_deny": [
+        "NEVER enable Withdraw or Internal Transfer",
+        "NEVER enable Contract / Derivatives / Options / USDC Perpetual"
+      ],
+      "tips": "Bybit HMAC verification uses recv_window=5000ms; ensure Windows system time auto-sync is enabled."
+    },
+    "okx": {
+      "title": "OKX V5 Spot 24/7 API Setup Guide",
+      "portal_label": "OKX V5 API Management",
+      "summary": "Uses OKX V5 spot endpoints with zero-key public quotes; live auth requires API Key, Secret, and Passphrase, hard-locked to tdMode=\"cash\".",
+      "steps": [
+        "[Optional for Paper] Public OKX spot quotes (e.g. BTC-USDT) need zero keys—just save & switch to run paper mode.",
+        "For live/account auth: log in to OKX -> Profile -> API -> Apply for V5 API -> Purpose: API Trading.",
+        "Create a strong Passphrase and save it carefully—OKX will not display it again after creation.",
+        "Enable ONLY \"Read\" and \"Trade\" permissions and bind your outbound IP address.",
+        "Enter API Key, API Secret, and Passphrase above, save (DPAPI-encrypted), and click Test Market / Auth."
+      ],
+      "permissions_allow": [
+        "Read (balances and open order status)",
+        "Trade (hard-locked in code to instType=\"SPOT\" and tdMode=\"cash\" pure spot)"
+      ],
+      "permissions_deny": [
+        "NEVER enable Withdraw permission",
+        "NEVER enable cross-currency margin or futures trading on the account"
+      ],
+      "tips": "Use unified BTCUSDT / ETHUSDT symbols in PrismQuant; the OKX adapter automatically maps them to BTC-USDT."
+    },
+    "alpaca": {
+      "title": "Alpaca Markets US Equities API Setup Guide",
+      "portal_label": "Alpaca Developer Dashboard",
+      "summary": "Developer-first zero-commission US equity broker with free Paper sandbox (paper-api.alpaca.markets), fractional shares, and unified Market Data v2.",
+      "steps": [
+        "Sign up at app.alpaca.markets (free Paper Trading account requires zero funding).",
+        "Keep default Paper URL https://paper-api.alpaca.markets or switch to https://api.alpaca.markets for Live trading.",
+        "Generate API Key ID and Secret Key in the dashboard, paste above, and save.",
+        "Market Data v2 (data.alpaca.markets) automatically supplies quotes, daily bars, and 1m bars."
+      ],
+      "permissions_allow": [
+        "Paper Trading API (recommended first) and Market Data v2 (IEX/SIP)"
+      ],
+      "permissions_deny": [
+        "NEVER mix or expose Live Trading Secret Keys in public repositories"
+      ],
+      "tips": "To switch from Paper to Live, change the gateway URL to https://api.alpaca.markets and enter your Live keys."
+    },
+    "tradier": {
+      "title": "Tradier Brokerage REST v1 Setup Guide",
+      "portal_label": "Tradier Developer Portal",
+      "summary": "Simple Bearer Token US equities & options REST API with Sandbox (sandbox.tradier.com) and Live (api.tradier.com) endpoints.",
+      "steps": [
+        "Log in to dash.tradier.com -> Settings -> API Access.",
+        "Copy your Sandbox Access Token (default https://sandbox.tradier.com) or Production Token (https://api.tradier.com).",
+        "Leave Account ID blank for auto-discovery via /v1/user/profile, or enter it explicitly."
+      ],
+      "permissions_allow": [
+        "Market Data & Brokerage Read/Trade via Bearer Token"
+      ],
+      "permissions_deny": [
+        "Keep Production Bearer Tokens private and never commit them"
+      ],
+      "tips": "Tradier Sandbox provides free simulated order routing and market data."
+    },
+    "bitget": {
+      "title": "Bitget V2 Spot & USDT-M Perps 24/7 Setup Guide",
+      "portal_label": "Bitget API Management",
+      "summary": "Zero-key public quotes, klines, funding rates, and L2 depth with global access (no HTTP 451 restriction); live trading requires Key + Secret + Passphrase.",
+      "steps": [
+        "[Optional for Paper] Public spot & USDT-M futures feeds need zero keys—save & switch directly.",
+        "For live trading: Bitget -> Profile -> API Management -> Create System-Generated API Key.",
+        "Enable Read + Spot/Futures Trade only and bind your outbound IP."
+      ],
+      "permissions_allow": [
+        "Read-Only balances/positions and Spot / USDT-M Futures limit orders"
+      ],
+      "permissions_deny": [
+        "NEVER enable Withdraw or Internal Transfer permissions"
+      ],
+      "tips": "Bitget public endpoints are globally accessible and ideal as a 451-free primary or fallback crypto source."
+    },
+    "gateio": {
+      "title": "Gate.io APIv4 Spot & USDT Perps 24/7 Setup Guide",
+      "portal_label": "Gate.io APIv4 Console",
+      "summary": "Zero-key APIv4 public market data across wide coin coverage with HMAC-SHA512 live signing.",
+      "steps": [
+        "[Optional for Paper] Public APIv4 tickers, klines, OI, and funding need zero keys.",
+        "For live trading: Gate.io -> Security -> API Management -> Create APIv4 Key with Spot/Futures Trade only."
+      ],
+      "permissions_allow": [
+        "Spot & USDT Futures Read/Trade permissions"
+      ],
+      "permissions_deny": [
+        "NEVER enable Wallet Withdraw permission"
+      ],
+      "tips": "PrismQuant automatically maps BTCUSDT to Gate.io native BTC_USDT symbols."
+    },
+    "kucoin": {
+      "title": "KuCoin Spot & Futures 24/7 Setup Guide",
+      "portal_label": "KuCoin API Management",
+      "summary": "Zero-key Spot v1 & Futures v1 public market data with automatic XBTUSDTM <-> BTCUSDT contract mapping.",
+      "steps": [
+        "[Optional for Paper] Public Spot & Futures quotes, klines, and funding rates need zero keys.",
+        "For live trading: KuCoin -> API Management -> Create API v2 Key with General + Trade permissions."
+      ],
+      "permissions_allow": [
+        "General Read and Spot/Futures Trade permissions"
+      ],
+      "permissions_deny": [
+        "NEVER enable Transfer or Withdraw permissions"
+      ],
+      "tips": "KuCoin Futures BTC perpetual (XBTUSDTM) is transparently mapped to BTCUSDT."
+    },
+    "hyperliquid": {
+      "title": "Hyperliquid DEX On-Chain Perps Setup Guide",
+      "portal_label": "Hyperliquid API Wallet",
+      "summary": "Leading on-chain perpetual orderbook DEX: zero KYC, zero geo-blocking, sub-second L2/funding/OI/klines via /info, plus read-only portfolio audit using any 0x wallet address.",
+      "steps": [
+        "[Optional for Paper] Leave all fields blank to stream live on-chain quotes, klines, funding, and run 24/7 paper trading.",
+        "[Read-Only Portfolio Audit] Paste your 42-char 0x wallet address (no private key needed!) to audit on-chain positions and margin.",
+        "[Optional Live] Only use a restricted Hyperliquid Agent API Wallet (no withdrawal rights)."
+      ],
+      "permissions_allow": [
+        "Public /info JSON-RPC and read-only 0x clearinghouseState portfolio audit"
+      ],
+      "permissions_deny": [
+        "NEVER enter a main wallet seed phrase or main private key"
+      ],
+      "tips": "Supports testnet endpoint https://api.hyperliquid-testnet.xyz out of the box."
+    }
+  },
+  "llm_guides_en": {
+    "deepseek": {
+      "portal_label": "DeepSeek Platform",
+      "cost_hint": "deepseek-flash (DeepSeek-V4.1-Flash-1017, 1M ctx): $0.15/$0.60 off-peak, $0.30/$1.20 peak / 1M tokens",
+      "steps": [
+        "Open platform.deepseek.com, sign in, and confirm account balance > $1.",
+        "Go to API keys -> Create API key, paste your `sk-...` key above, and save.",
+        "Recommended models: `deepseek-flash` (DeepSeek-V4.1-Flash, strict JSON, lowest cost) or `deepseek-v4-pro` (DeepSeek-V4-Pro-0813)."
+      ]
+    },
+    "openai": {
+      "portal_label": "OpenAI Platform",
+      "cost_hint": "gpt-6-luna ~$0.10/$0.50, gpt-6.2-sol $2/$10, gpt-6.2-astra $8/$40 / 1M tokens",
+      "steps": [
+        "Sign in to platform.openai.com -> Settings -> API Keys -> Create new secret key.",
+        "Save your `sk-proj-...` key above; recommended: `gpt-6-luna` (high-frequency risk filter), `gpt-6.1-terra`, `gpt-6.2-sol`, or flagship `gpt-6.2-astra`."
+      ]
+    },
+    "openrouter": {
+      "portal_label": "OpenRouter Keys",
+      "cost_hint": "Single key routing Claude 5.5 / Fable 5.2 / GPT-6.2 / Gemini 4 / DeepSeek V4.1, pay-as-you-go",
+      "steps": [
+        "Sign in to openrouter.ai -> Keys -> Create Key (set an optional hard spend cap there too).",
+        "Paste `sk-or-v1-...` above; recommended: `anthropic/claude-haiku-5.5`, `anthropic/claude-sonnet-5.5`, `anthropic/claude-fable-5.2`, `anthropic/claude-opus-5.5`, or `openai/gpt-6.2-astra`."
+      ]
+    },
+    "gemini": {
+      "portal_label": "Google AI Studio",
+      "cost_hint": "gemini-3.8-flash / gemini-3.5-flash-lite offer a free tier; flagship gemini-4-hydrogen & gemini-4-neon supported",
+      "steps": [
+        "Visit aistudio.google.com/app/apikey and click \"Create API key\".",
+        "Connects via Google official OpenAI-compatible gateway; recommended: `gemini-3.8-flash`, `gemini-3.5-flash-lite`, `gemini-4-hydrogen`, or `gemini-4-neon`."
+      ]
+    },
+    "qwen": {
+      "portal_label": "Alibaba Cloud DashScope",
+      "cost_hint": "qwen3.8-flash ultra-low cost (~$0.05 / 1M input); flagship qwen3.8-max / qwen4-max supported",
+      "steps": [
+        "Sign in to Alibaba Cloud Bailian (DashScope) console -> API-KEY -> Create API-KEY.",
+        "Connects via OpenAI-compatible endpoint; recommended: `qwen3.8-flash`, `qwen3.7-plus`, `qwen3.8-max`, or `qwen4-max`."
+      ]
+    },
+    "siliconflow": {
+      "portal_label": "SiliconFlow Console",
+      "cost_hint": "Hosted DeepSeek-V4.1-Flash ~$0.15/$0.60 / 1M tokens with starter trial credits",
+      "steps": [
+        "Sign in to cloud.siliconflow.cn -> API Keys -> Create Key.",
+        "Recommended models: `deepseek-ai/DeepSeek-V4.1-Flash`, `deepseek-ai/DeepSeek-V4-Pro`, or `Qwen/Qwen3.8-27B`."
+      ]
+    },
+    "ollama": {
+      "portal_label": "Ollama Local Engine",
+      "cost_hint": "100% local offline execution — $0 cost, zero cloud egress, no API key required",
+      "steps": [
+        "Install Ollama and pull a model in terminal: `ollama pull qwen3.5:9b` (or `qwen3.8:27b` / `qwen3.6:27b`).",
+        "Ensure Ollama is listening at `http://127.0.0.1:11434`, then click Test Connection."
+      ]
+    },
+    "custom": {
+      "portal_label": "Any OpenAI-Compatible Gateway (vLLM / OneAPI / LiteLLM / DeepInfra)",
+      "cost_hint": "Billed per your self-hosted or third-party gateway rules",
+      "steps": [
+        "Enter the full `/v1/chat/completions` URL in Custom Endpoint URL (e.g. `http://127.0.0.1:8000/v1/chat/completions`).",
+        "Fill in your Model ID and optional API Key, then run Test Connection to verify JSON output."
+      ]
+    }
+  },
+  "strategy_names_en": {
+    "pure_math_cta": "Pure-Math CTA Momentum Engine (Cross-Sectional x TSMOM x Ledoit-Wolf QP x HMM)",
+    "intraday_pulse": "PrismPulse-US 20-Stock 1s Micro-Momentum & VWAP Intraday Engine",
+    "broad_quant_50": "Institutional Broad-50 Dispersed Multi-Factor 1.0 (~2%/stock · 3% Hard Cap · RMT Denoised)",
+    "alpha_stock_swing": "High-Beta US 20-Stock Swing (Pure-Math Causal · Momentum & Risk)",
+    "core_index": "Core Index SPY/QQQ 50/50",
+    "causal_leader_80_20": "Causal Leader 80/20 SPY/QQQ + SHY (Forward Paper)",
+    "ml_etf_allocator": "ML ETF Meta-Allocator (Unvalidated)",
+    "core_satellite_etf": "Core-Satellite Regime Adaptive ETF (Unvalidated)",
+    "prior_ml_etf": "Prior-Anchored 31-ETF ML (Unvalidated)",
+    "etf_dual_momentum": "ETF Dual Momentum (Unvalidated)",
+    "baa_canary": "BAA Canary Defensive Momentum (Unvalidated)",
+    "us_vol_managed_core": "US Volatility-Managed Core (Unvalidated)",
+    "us_industry_momentum": "US Industry Sector Momentum (Unvalidated)",
+    "intraday": "1-Min Intraday Momentum (Unvalidated)"
+  },
+  "strategy_short_en": {
+    "pure_math_cta": "Pure-Math CTA",
+    "intraday_pulse": "1s US Pulse",
+    "broad_quant_50": "Broad 50 (~2%)",
+    "alpha_stock_swing": "US Swing 1.0",
+    "core_index": "Core Index",
+    "causal_leader_80_20": "Causal 80/20"
+  },
+  "event_names_en": {
+    "heartbeat": "Heartbeat",
+    "loop": "Loop Scan",
+    "llm": "LLM Light",
+    "signal": "Signal",
+    "order": "Order",
+    "fill": "Fill",
+    "risk_reject": "Risk Reject",
+    "rebalance": "Rebalance",
+    "error": "Error",
+    "crash": "Crash",
+    "CLOUD_EXECUTOR_PING": "Cloud Ping",
+    "CLOUD_EXECUTOR_PUSH_CONFIG": "Cloud Config Sync",
+    "CLOUD_EXECUTOR_REMOTE_KILL": "Cloud Remote Kill",
+    "AGENT_MCP_TOOL_CALL": "Agent MCP Tool",
+    "API_SCOPE_AUDIT": "API Scope Audit",
+    "VAULT_UNSEAL": "Vault Unseal",
+    "VAULT_SEAL": "Vault Seal"
+  },
+  "venue_label_en": {
+    "schwab": "Charles Schwab (US Equities)",
+    "ibkr": "Interactive Brokers (IBKR US Equities)",
+    "alpaca": "Alpaca Markets (Zero-Fee US API Broker)",
+    "tradier": "Tradier Brokerage (US Equities & Options REST)",
+    "binance": "Binance Spot (24/7 Crypto)",
+    "bybit": "Bybit V5 Spot (24/7 Crypto)",
+    "okx": "OKX V5 Spot (24/7 Crypto)",
+    "bitget": "Bitget V2 (Spot & USDT-M Perps)",
+    "gateio": "Gate.io v4 (Spot & USDT Perps)",
+    "kucoin": "KuCoin (Spot & Futures Perps)",
+    "hyperliquid": "Hyperliquid DEX (On-Chain Perps)"
+  },
+  "llm_label_en": {
+    "deepseek": "DeepSeek Official",
+    "openai": "OpenAI",
+    "openrouter": "OpenRouter (Multi-Model)",
+    "gemini": "Google Gemini",
+    "qwen": "Alibaba Qwen (DashScope)",
+    "siliconflow": "SiliconFlow",
+    "ollama": "Ollama Local ($0)",
+    "custom": "Custom OpenAI-Compatible Endpoint"
+  },
+  "secret_label_en": {
+    "schwab_app_key": "Schwab App Key",
+    "schwab_app_secret": "Schwab App Secret",
+    "schwab_api_key": "Schwab App Key",
+    "schwab_api_secret": "Schwab App Secret",
+    "ibkr_account_id": "IBKR Account ID (DUxxxx Paper / Uxxxx Live)",
+    "binance_api_key": "Binance Spot API Key",
+    "binance_api_secret": "Binance Spot Secret Key",
+    "bybit_api_key": "Bybit V5 API Key",
+    "bybit_api_secret": "Bybit V5 API Secret",
+    "okx_api_key": "OKX V5 API Key",
+    "okx_api_secret": "OKX V5 Secret Key",
+    "okx_api_passphrase": "OKX V5 Passphrase",
+    "alpaca_api_key": "Alpaca API Key ID",
+    "alpaca_api_secret": "Alpaca API Secret Key",
+    "tradier_access_token": "Tradier Bearer Access Token",
+    "tradier_account_id": "Tradier Account ID (Optional)",
+    "bitget_api_key": "Bitget V2 API Key",
+    "bitget_api_secret": "Bitget V2 Secret Key",
+    "bitget_api_passphrase": "Bitget V2 Passphrase",
+    "gateio_api_key": "Gate.io APIv4 Key",
+    "gateio_api_secret": "Gate.io APIv4 Secret",
+    "kucoin_api_key": "KuCoin API Key",
+    "kucoin_api_secret": "KuCoin API Secret",
+    "kucoin_api_passphrase": "KuCoin API Passphrase",
+    "hyperliquid_wallet_address": "Hyperliquid Wallet Address 0x... (Read-Only · Optional)",
+    "hyperliquid_private_key": "Hyperliquid Agent API Private Key (Live · Optional)"
+  },
+  "zhtw_phrases": [
+    [
+      "模拟盘",
+      "模擬盤"
+    ],
+    [
+      "实盘",
+      "實盤"
+    ],
+    [
+      "默认",
+      "預設"
+    ],
+    [
+      "配置",
+      "設定"
+    ],
+    [
+      "设置",
+      "設定"
+    ],
+    [
+      "刷新",
+      "重新整理"
+    ],
+    [
+      "保存",
+      "儲存"
+    ],
+    [
+      "密钥",
+      "金鑰"
+    ],
+    [
+      "凭据",
+      "憑證"
+    ],
+    [
+      "凭证",
+      "憑證"
+    ],
+    [
+      "缓存",
+      "快取"
+    ],
+    [
+      "止损",
+      "停損"
+    ],
+    [
+      "止盈",
+      "停利"
+    ],
+    [
+      "滑点",
+      "滑價"
+    ],
+    [
+      "账户",
+      "帳戶"
+    ],
+    [
+      "账号",
+      "帳號"
+    ],
+    [
+      "余额",
+      "餘額"
+    ],
+    [
+      "数据",
+      "資料"
+    ],
+    [
+      "日志",
+      "日誌"
+    ],
+    [
+      "网络",
+      "網路"
+    ],
+    [
+      "软件",
+      "軟體"
+    ],
+    [
+      "硬件",
+      "硬體"
+    ],
+    [
+      "接口",
+      "介面"
+    ],
+    [
+      "通道",
+      "管道"
+    ],
+    [
+      "渠道",
+      "管道"
+    ],
+    [
+      "延迟",
+      "延遲"
+    ],
+    [
+      "令牌",
+      "權杖"
+    ],
+    [
+      "点击",
+      "點擊"
+    ],
+    [
+      "查看",
+      "檢視"
+    ],
+    [
+      "英伟达",
+      "輝達"
+    ],
+    [
+      "美东",
+      "美東"
+    ],
+    [
+      "北京时间",
+      "北京時間"
+    ],
+    [
+      "世界协调时",
+      "世界協調時間"
+    ],
+    [
+      "纳指",
+      "那指"
+    ],
+    [
+      "纳斯达克",
+      "那斯達克"
+    ],
+    [
+      "标普",
+      "標普"
+    ],
+    [
+      "飞书",
+      "飛書"
+    ],
+    [
+      "钉钉",
+      "釘釘"
+    ],
+    [
+      "欧易",
+      "歐易"
+    ],
+    [
+      "币安",
+      "幣安"
+    ],
+    [
+      "嘉信理财",
+      "嘉信理財"
+    ],
+    [
+      "盈透证券",
+      "盈透證券"
+    ],
+    [
+      "高弹性",
+      "高彈性"
+    ],
+    [
+      "无监督",
+      "無監督"
+    ],
+    [
+      "在线",
+      "線上"
+    ],
+    [
+      "离线",
+      "離線"
+    ],
+    [
+      "异步",
+      "非同步"
+    ],
+    [
+      "信息",
+      "資訊"
+    ],
+    [
+      "并发",
+      "並行"
+    ],
+    [
+      "兼容",
+      "相容"
+    ],
+    [
+      "客户端",
+      "用戶端"
+    ],
+    [
+      "服务端",
+      "伺服端"
+    ],
+    [
+      "本地",
+      "本機"
+    ],
+    [
+      "运行",
+      "執行"
+    ],
+    [
+      "启动",
+      "啟動"
+    ],
+    [
+      "激活",
+      "啟用"
+    ],
+    [
+      "切换",
+      "切換"
+    ],
+    [
+      "退出",
+      "離開"
+    ],
+    [
+      "通过",
+      "通過"
+    ],
+    [
+      "失败",
+      "失敗"
+    ],
+    [
+      "状态",
+      "狀態"
+    ],
+    [
+      "周期",
+      "週期"
+    ],
+    [
+      "循环",
+      "迴圈"
+    ],
+    [
+      "比例",
+      "比率"
+    ],
+    [
+      "复盘",
+      "覆盤"
+    ],
+    [
+      "筛选",
+      "篩選"
+    ],
+    [
+      "扫描",
+      "掃描"
+    ],
+    [
+      "预览",
+      "預覽"
+    ],
+    [
+      "导出",
+      "匯出"
+    ],
+    [
+      "连接",
+      "連線"
+    ],
+    [
+      "连通",
+      "連通"
+    ],
+    [
+      "链接",
+      "連結"
+    ],
+    [
+      "勾选",
+      "勾選"
+    ],
+    [
+      "填写",
+      "填入"
+    ],
+    [
+      "粘贴",
+      "貼上"
+    ],
+    [
+      "复制",
+      "複製"
+    ],
+    [
+      "悬停",
+      "懸停"
+    ],
+    [
+      "滚动",
+      "捲動"
+    ],
+    [
+      "代码",
+      "程式碼"
+    ],
+    [
+      "程序",
+      "程式"
+    ],
+    [
+      "文件",
+      "檔案"
+    ],
+    [
+      "目录",
+      "目錄"
+    ],
+    [
+      "路径",
+      "路徑"
+    ],
+    [
+      "后台",
+      "後台"
+    ],
+    [
+      "控制台",
+      "主控台"
+    ],
+    [
+      "终端",
+      "終端機"
+    ],
+    [
+      "数字",
+      "數字"
+    ],
+    [
+      "整数",
+      "整數"
+    ],
+    [
+      "小数",
+      "小數"
+    ],
+    [
+      "阈值",
+      "閾值"
+    ],
+    [
+      "窗口",
+      "視窗"
+    ],
+    [
+      "视图",
+      "檢視"
+    ],
+    [
+      "队列",
+      "佇列"
+    ],
+    [
+      "超时",
+      "逾時"
+    ],
+    [
+      "重试",
+      "重試"
+    ],
+    [
+      "重置",
+      "重設"
+    ],
+    [
+      "还原",
+      "還原"
+    ],
+    [
+      "回测",
+      "回測"
+    ],
+    [
+      "净值",
+      "淨值"
+    ],
+    [
+      "回撤",
+      "回檔"
+    ],
+    [
+      "盈亏",
+      "盈虧"
+    ],
+    [
+      "持仓",
+      "持倉"
+    ],
+    [
+      "挂单",
+      "掛單"
+    ],
+    [
+      "撤单",
+      "撤單"
+    ],
+    [
+      "委托",
+      "委託"
+    ],
+    [
+      "限价",
+      "限價"
+    ],
+    [
+      "开盘",
+      "開盤"
+    ],
+    [
+      "收盘",
+      "收盤"
+    ],
+    [
+      "日历",
+      "日曆"
+    ],
+    [
+      "采样",
+      "取樣"
+    ],
+    [
+      "稳健",
+      "穩健"
+    ],
+    [
+      "鲁棒",
+      "穩健"
+    ],
+    [
+      "倒挂",
+      "倒掛"
+    ],
+    [
+      "避飞刀",
+      "避飛刀"
+    ],
+    [
+      "其余",
+      "其餘"
+    ],
+    [
+      "硅基流动",
+      "矽基流動"
+    ],
+    [
+      "铿腾",
+      "鏗騰"
+    ],
+    [
+      "杠杆",
+      "槓桿"
+    ],
+    [
+      "账本",
+      "帳本"
+    ]
+  ],
+  "s2t_src": "万与专业东丝两严丧个丰临为丽举么义乌乐乔习乡书买乱争于亏云亚产亲亿仅从仑仓仪们价众优伙会伟传伤伦伪体余佣侠侦侧侨俩倾偿储儿党兰关兴兹养内册写军农冲决况准减凑几凤凭凯击凿划则刚创删别制刹剂剑剥剧劝办务动励劲劳势区医华协单卖占卫却厂厅历压厌厕县参双发变叙叶号叹后吓吕吗听启吴员咨响哑唤喷团园围国图圆场坏块坚坛垒垫堕壮声壳处备复够头夸夹奋奥奖妈娱孙学宁宝实宠审宫宽宾对寻导寿将尔尘尝尽层属岁岂岗岛岭币帅师帐带帮并广庄庆库应庙开异弃张弥弯弹强归当录彻忆忧怀态总恋恶悦惊惧惨惯愿懒战户托执扩扫扬抢护报担抛拥拦拨择挂损换据携摆摇摊撑数断无旧时显晒晓暂术机杀杂权条来杨极构标样档桥梦检横欧残气汇汉汤没浅测济浓涛涨渐湾满潜灭灯灵灾灿炉点炼烂烟烦烧热爱爷牵牺状独狭猪献环现电画疗疯监盖盘着矿码确离种积称税稳穷笔简类紧纠红纤约级纪纯纲纳纵纷纸纹纽线练组细织终经结绕绘给络绝统继绩维绵综绿缓编缘缩缝网罗罚罢职联聪胜脑脱脸腾舰艺节荣药获营萧蓝虑虚虫补装裤见观规视览觉触计订认讨让训议讯记讲许论设访证评识诉词译试诗话该详语误说请诸诺读课谁调谈谋谐谢谨贝负贡财责贤败货质贪购贯贴贵贷贸费贺资赌赏赐赔赖赚赛赞赠赢车轨转轮软轰轻载较辅辆辉辈输辞边达迁过迈运还这进远违连迟选逻遗邮邻采释鉴针钓铃铁银链销锁锅锋错锡锦键镜长门闪闭问闲间闷闹闻阅阐阴阵阶际险随隐难雾静页顶项顺须顽顾顿颁预领颇频颗题额风飘飞饭饮饰饱馆马驱驳驾骂验骑骗鱼鲜鸟鸡鸣鸭麦黄齐齿龄龙龟签槛舱荡涡滞幂谱锚闸钩韦礼涂铸铜陈陆阳霉颠骤鲁鸿兑废庞悬扑扰抚拟拢拧挣挤挥摄敌敛楼欢毕沟沪泄泽洁湿睁矫窝竞笼筑筛筹粮脉脏莱萨赶赵趋跃递遥邓郁郑酿钉钙钟钢钠钥钦钱钻铝铺镇韩韵顷松苏斗净卤叠圣坝坟坠垦墙壶夺妆妇尧届冈峡帘帜庐彦径怂怜恳恼惩惫惭愤慑戏扪抠挡捞捡捣撵撷搅揽斋斩旷旸晋晕杰枢枣枪枫柜柠栈栋栏树栖桦桨桩椭樱歼毡氢汹沦沧泻泼洒洼浆浇浊浏浑涌凉淀渔渗溃滤滥滨滩澜炽烁烛犹狮猎猫琐琼畅瘾皱瞒砖砚秃筝篮篱粘耸耻肤肾脚肠胶芦苍阈债温滚玛硅绑绪续胀苹荐诊询账踪轴迹适逊铿队驰鹅杠",
+  "s2t_dst": "萬與專業東絲兩嚴喪個豐臨為麗舉麼義烏樂喬習鄉書買亂爭於虧雲亞產親億僅從侖倉儀們價眾優夥會偉傳傷倫偽體餘傭俠偵側僑倆傾償儲兒黨蘭關興茲養內冊寫軍農衝決況準減湊幾鳳憑凱擊鑿劃則剛創刪別製剎劑劍剝劇勸辦務動勵勁勞勢區醫華協單賣佔衛卻廠廳歷壓厭廁縣參雙發變敘葉號嘆後嚇呂嗎聽啟吳員諮響啞喚噴團園圍國圖圓場壞塊堅壇壘墊墮壯聲殼處備複夠頭誇夾奮奧獎媽娛孫學寧寶實寵審宮寬賓對尋導壽將爾塵嚐盡層屬歲豈崗島嶺幣帥師帳帶幫並廣莊慶庫應廟開異棄張彌彎彈強歸當錄徹憶憂懷態總戀惡悅驚懼慘慣願懶戰戶託執擴掃揚搶護報擔拋擁攔撥擇掛損換據攜擺搖攤撐數斷無舊時顯曬曉暫術機殺雜權條來楊極構標樣檔橋夢檢橫歐殘氣匯漢湯沒淺測濟濃濤漲漸灣滿潛滅燈靈災燦爐點煉爛煙煩燒熱愛爺牽犧狀獨狹豬獻環現電畫療瘋監蓋盤著礦碼確離種積稱稅穩窮筆簡類緊糾紅纖約級紀純綱納縱紛紙紋紐線練組細織終經結繞繪給絡絕統繼績維綿綜綠緩編緣縮縫網羅罰罷職聯聰勝腦脫臉騰艦藝節榮藥獲營蕭藍慮虛蟲補裝褲見觀規視覽覺觸計訂認討讓訓議訊記講許論設訪證評識訴詞譯試詩話該詳語誤說請諸諾讀課誰調談謀諧謝謹貝負貢財責賢敗貨質貪購貫貼貴貸貿費賀資賭賞賜賠賴賺賽贊贈贏車軌轉輪軟轟輕載較輔輛輝輩輸辭邊達遷過邁運還這進遠違連遲選邏遺郵鄰採釋鑒針釣鈴鐵銀鏈銷鎖鍋鋒錯錫錦鍵鏡長門閃閉問閒間悶鬧聞閱闡陰陣階際險隨隱難霧靜頁頂項順須頑顧頓頒預領頗頻顆題額風飄飛飯飲飾飽館馬驅駁駕罵驗騎騙魚鮮鳥雞鳴鴨麥黃齊齒齡龍龜簽檻艙盪渦滯冪譜錨閘鉤韋禮塗鑄銅陳陸陽黴顛驟魯鴻兌廢龐懸撲擾撫擬攏擰掙擠揮攝敵斂樓歡畢溝滬洩澤潔濕睜矯窩競籠築篩籌糧脈臟萊薩趕趙趨躍遞遙鄧鬱鄭釀釘鈣鐘鋼鈉鑰欽錢鑽鋁鋪鎮韓韻頃鬆蘇鬥淨滷疊聖壩墳墜墾牆壺奪妝婦堯屆岡峽簾幟廬彥徑慫憐懇惱懲憊慚憤懾戲捫摳擋撈撿搗攆擷攪攬齋斬曠暘晉暈傑樞棗槍楓櫃檸棧棟欄樹棲樺槳樁橢櫻殲氈氫洶淪滄瀉潑灑窪漿澆濁瀏渾湧涼澱漁滲潰濾濫濱灘瀾熾爍燭猶獅獵貓瑣瓊暢癮皺瞞磚硯禿箏籃籬黏聳恥膚腎腳腸膠蘆蒼閾債溫滾瑪矽綁緒續脹蘋薦診詢帳蹤軸跡適遜鏗隊馳鵝槓"
+}

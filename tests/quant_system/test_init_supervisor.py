@@ -168,3 +168,41 @@ def test_healthy_and_restart_persists_count_and_started_at(tmp_path):
         supervisor.stop_all()
 
 
+def test_reused_non_python_pid_is_not_attached_or_killed(tmp_path, monkeypatch):
+    """OS PID 复用给非 Python 进程（如 IDE/浏览器）时，既不能误附着，也不能误杀。"""
+    svc.role_pid_path(tmp_path, "paper").parent.mkdir(parents=True, exist_ok=True)
+    svc.role_pid_path(tmp_path, "paper").write_text("999991", encoding="utf-8")
+    monkeypatch.setattr(svc, "pid_alive", lambda pid: int(pid or 0) == 999991)
+    monkeypatch.setattr(svc, "_is_prismquant_process_pid", lambda pid: False)
+
+    spawned: list[list[str]] = []
+
+    class _FakeProc:
+        pid = 424242
+
+        def poll(self):
+            return None
+
+    def _fake_popen(argv, **kwargs):
+        spawned.append(list(argv))
+        return _FakeProc()
+
+    sup = svc.InitSupervisor(app_dir=tmp_path, popen=_fake_popen)
+    st = sup.start(svc.ServiceSpec(name="paper", argv=["python", "-m", "prismquant", "paper"]), attach=True)
+    assert st.attached is False
+    assert st.pid == 424242
+    assert len(spawned) == 1
+
+    # stop_from_state 也必须拒绝强杀非 Python 复用的 PID
+    killed: list[int] = []
+    svc._atomic_write_json(
+        svc.state_path(tmp_path),
+        {"schema": 1, "services": {"paper": {"name": "paper", "pid": 999991, "status": "running"}}},
+    )
+    monkeypatch.setattr(svc, "terminate_pid", lambda pid, force=False: killed.append(int(pid)) or True)
+    res = svc.stop_from_state(tmp_path)
+    assert res["alive"] == []
+    assert killed == []
+
+
+

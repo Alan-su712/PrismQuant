@@ -670,6 +670,11 @@ def test_step_ws_fast_positions_funding_intervals_and_fail_closed_recovery(tmp_p
     )
     st_live = tmp_path / "ws_live_fail.json"
     att_live = tmp_path / "ws_live_fail_att.json"
+    # 满足 Phase VIII CryptoLiveGate >= 5 笔闭环模拟盘门槛（绝不放松生产门禁）
+    (tmp_path / "futures_paper_ledger.json").write_text(
+        json.dumps({"closed_trades": [{"id": i, "pnl_usd": 1.0} for i in range(5)]}),
+        encoding="utf-8",
+    )
     fsm_l = ConvexityExecutionFSM("binance", state_path=st_live, attribution_path=att_live, initial_capital_usd=500.0)
     op_l = fsm_l.try_open_from_signal(
         _make_signal("SOLUSDT", "LONG", entry=100.0, stop=98.0, tp=110.0, leverage=5),

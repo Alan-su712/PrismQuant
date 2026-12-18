@@ -352,15 +352,24 @@ def test_run_hypotheses_route_multipod_and_zero_heavy_series_leak(
     assert h_real.status == 200
     assert h_real.payload is not None
     assert h_real.payload["ok"] is True
-    assert h_real.payload["summary"]["total"] == 6
+    assert h_real.payload["summary"]["total"] == 8
 
     mp = h_real.payload.get("multi_pod_portfolio")
-    assert isinstance(mp, dict) and mp.get("ok") is True, f"unexpected multi_pod_portfolio: {mp}"
-    pod_ids = mp.get("pod_ids") or []
-    assert len(pod_ids) >= 2
-    mp_sum = mp.get("summary") or mp
-    assert math.isfinite(float(mp_sum["diversification_ratio"]))
-    assert math.isfinite(float(mp_sum["oos_sharpe"]))
+    assert isinstance(mp, dict), f"unexpected multi_pod_portfolio: {mp}"
+    survived_n = int(h_real.payload["summary"]["survived"])
+    falsified_n = int(h_real.payload["summary"]["falsified"])
+    if survived_n >= 2:
+        assert mp.get("ok") is True, f"unexpected multi_pod_portfolio: {mp}"
+        pod_ids = mp.get("pod_ids") or []
+        assert len(pod_ids) >= 2
+        mp_sum = mp.get("summary") or mp
+        assert math.isfinite(float(mp_sum["diversification_ratio"]))
+        assert math.isfinite(float(mp_sum["oos_sharpe"]))
+    else:
+        # P2-1 严格门禁：未通过证伪的 FALSIFIED Pod 严禁混入母组合，必须诚实拦截并记入 excluded_pods
+        assert mp.get("ok") is False
+        assert len(mp.get("pod_ids") or []) == survived_n
+        assert len(mp.get("excluded_pods") or []) == falsified_n
 
     dumped_real = json.dumps(h_real.payload, ensure_ascii=False)
     for bad_key in FORBIDDEN_HEAVY_KEYS:

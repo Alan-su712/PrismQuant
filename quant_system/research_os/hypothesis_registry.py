@@ -55,6 +55,7 @@ from quant_system.research_os.institutional_portfolio_engine import (
     INSTITUTIONAL_STRATEGY_PRESETS,
     run_institutional_portfolio_backtest,
     run_multi_pod_risk_parity_allocator,
+    select_orthogonal_pods,
 )
 
 DEFAULT_REGISTRY_PATH: Path = ROOT / "configs" / "hypothesis_registry.yaml"
@@ -63,10 +64,23 @@ DEFAULT_SHADOW_PROPOSALS_PATH: Path = RUNTIME / "research_os" / "survivor_shadow
 ALLOWED_MARKET_TRACKS: frozenset[str] = frozenset({"tradfi", "crypto", "prediction", "tradfi_shadow_perp"})
 ALLOWED_EVALUATION_MODES: frozenset[str] = frozenset({"cross_sectional", "institutional_portfolio"})
 ALLOWED_EXECUTION_FEE_MODES: frozenset[str] = frozenset({"taker", "maker_mixed"})
+EXTRA_INSTITUTIONAL_STRATEGY_PRESETS: tuple[str, ...] = (
+    "delta_neutral_funding_carry",
+    "sec_event_pead_insider",
+)
+# H_MS08 (delta_neutral_funding_carry) 与 H_MS09 (sec_event_pead_insider) 专用引擎不消费 rebalance_bars / vol_target_ann，
+# 严禁在审计结果与指标中回显未消费的幽灵参数
+_NON_REBAL_VOL_PRESETS: frozenset[str] = frozenset(EXTRA_INSTITUTIONAL_STRATEGY_PRESETS)
+ALLOWED_INSTITUTIONAL_STRATEGY_PRESETS: tuple[str, ...] = (
+    *INSTITUTIONAL_STRATEGY_PRESETS,
+    *EXTRA_INSTITUTIONAL_STRATEGY_PRESETS,
+)
+_ALLOWED_INSTITUTIONAL_PRESET_SET: frozenset[str] = frozenset(ALLOWED_INSTITUTIONAL_STRATEGY_PRESETS)
 ALLOWED_SIGNAL_DIRECTIONS: frozenset[int] = frozenset({-1, 1})
 MAX_FREE_PARAMS: int = 4
 OPRA_REQUIRED_DAYS: int = 60
 SHADOW_PERP_REQUIRED_DAYS: int = 60
+SEC_EVENT_REQUIRED_EVENTS: int = 20
 DEFAULT_LOAD_LIMIT: int = 6000
 DEFAULT_REBALANCE_BARS: int = 5
 MIN_REBALANCE_BARS: int = 1
@@ -124,6 +138,7 @@ class PreRegisteredHypothesis:
     execution_fee_mode: str = DEFAULT_EXECUTION_FEE_MODE
     use_macro_pit: bool = False
     min_required_days: int = 0
+    min_required_events: int = 0
     status_hint: str = ""
 
     def to_dict(self) -> dict[str, Any]:
@@ -143,6 +158,7 @@ class PreRegisteredHypothesis:
             "execution_fee_mode": self.execution_fee_mode,
             "use_macro_pit": bool(self.use_macro_pit),
             "min_required_days": int(self.min_required_days),
+            "min_required_events": int(self.min_required_events),
             "status_hint": self.status_hint,
             "economic_mechanism": self.economic_mechanism,
             "counterparty": self.counterparty,
@@ -362,6 +378,17 @@ def validate_hypothesis_entry(raw: Mapping[str, Any]) -> PreRegisteredHypothesis
     strategy_preset = str(raw_preset or "").strip()
     if evaluation_mode == "institutional_portfolio" and not strategy_preset:
         strategy_preset = formula_or_factor
+    if evaluation_mode == "institutional_portfolio":
+        if strategy_preset not in _ALLOWED_INSTITUTIONAL_PRESET_SET:
+            raise ValueError(
+                f"假说 {hypothesis_id}: strategy_preset={strategy_preset!r} 非法，"
+                f"仅允许 {list(ALLOWED_INSTITUTIONAL_STRATEGY_PRESETS)}"
+            )
+    elif strategy_preset and strategy_preset not in _ALLOWED_INSTITUTIONAL_PRESET_SET:
+        raise ValueError(
+            f"假说 {hypothesis_id}: strategy_preset={strategy_preset!r} 非法，"
+            f"仅允许 {list(ALLOWED_INSTITUTIONAL_STRATEGY_PRESETS)}"
+        )
 
     raw_load_limit = raw.get("load_limit")
     if raw_load_limit is None:
@@ -460,6 +487,33 @@ def validate_hypothesis_entry(raw: Mapping[str, Any]) -> PreRegisteredHypothesis
         if min_required_days < 0:
             raise ValueError(f"假说 {hypothesis_id}: min_required_days={min_required_days} 必须 >= 0")
 
+    raw_min_req_events = raw.get("min_required_events")
+    if raw_min_req_events is None:
+        raw_min_req_events = kill_criteria.get("min_required_events")
+    if raw_min_req_events is None:
+        min_required_events = (
+            SEC_EVENT_REQUIRED_EVENTS if strategy_preset == "sec_event_pead_insider" else 0
+        )
+    elif isinstance(raw_min_req_events, (bool, str)):
+        raise ValueError(
+            f"假说 {hypothesis_id}: min_required_events 必须为非负整数，拒绝布尔值或字符串"
+        )
+    else:
+        try:
+            min_required_events = int(raw_min_req_events)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                f"假说 {hypothesis_id}: min_required_events 无法解析为整数: {raw_min_req_events!r}"
+            ) from exc
+        if isinstance(raw_min_req_events, float) and not raw_min_req_events.is_integer():
+            raise ValueError(
+                f"假说 {hypothesis_id}: min_required_events 必须为整数，拒绝小数: {raw_min_req_events!r}"
+            )
+        if min_required_events < 0:
+            raise ValueError(
+                f"假说 {hypothesis_id}: min_required_events={min_required_events} 必须 >= 0"
+            )
+
     return PreRegisteredHypothesis(
         hypothesis_id=hypothesis_id,
         title_cn=title_cn,
@@ -492,6 +546,7 @@ def validate_hypothesis_entry(raw: Mapping[str, Any]) -> PreRegisteredHypothesis
         execution_fee_mode=execution_fee_mode,
         use_macro_pit=use_macro_pit,
         min_required_days=min_required_days,
+        min_required_events=min_required_events,
         status_hint=status_hint,
     )
 
@@ -838,6 +893,33 @@ def assess_hypothesis_data_readiness(
             f"{db_market}/{hyp.interval} qualified symbols {qualified_symbols}/{hyp.min_symbols} (need >= {hyp.min_bars_per_symbol} bars, max {max_bars})"
         )
 
+    sec_events_required = bool(
+        hyp.strategy_preset == "sec_event_pead_insider" or int(hyp.min_required_events) > 0
+    )
+    collected_events = 0
+    required_events = (
+        max(1, int(hyp.min_required_events or SEC_EVENT_REQUIRED_EVENTS))
+        if sec_events_required
+        else 0
+    )
+    if sec_events_required:
+        sec_rows = _load_sec_structured_events_readonly(db_path)
+        collected_events = len(sec_rows)
+        events_ready = collected_events >= required_events
+        ev_progress = min(1.0, float(collected_events) / float(max(1, required_events)))
+        if not events_ready:
+            gaps_cn.append(
+                f"SEC 结构化事件仅沉淀 {collected_events}/{required_events} 条，"
+                f"未满 {required_events} 条严格保持 DATA_BUILDING 绝不伪造回测"
+            )
+            gaps_en.append(
+                f"SEC structured events collected {collected_events}/{required_events}; "
+                f"stays DATA_BUILDING until >= {required_events} events."
+            )
+    else:
+        events_ready = True
+        ev_progress = 1.0
+
     if opra_required:
         opra_ready = opra_days >= opra_target
         if not opra_ready:
@@ -847,14 +929,18 @@ def assess_hypothesis_data_readiness(
             gaps_en.append(
                 f"OPRA surface snapshots {opra_days}/{opra_target} trading days ({opra_progress_pct}%), need {opra_target} days for L3 testing"
             )
-        ready = bool(bars_ready and opra_ready)
+        ready = bool(bars_ready and opra_ready and events_ready)
         readiness_pct = round(min(100.0, (0.7 * (opra_progress_pct / 100.0) + 0.3 * sym_ratio) * 100.0), 1)
+    elif sec_events_required:
+        ready = bool(bars_ready and events_ready)
+        readiness_pct = round(min(100.0, (0.6 * ev_progress + 0.4 * sym_ratio) * 100.0), 1)
     else:
         ready = bars_ready
         readiness_pct = round(min(100.0, (0.6 * sym_ratio + 0.4 * bar_ratio) * 100.0), 1)
 
-    return {
+    readiness_payload: dict[str, Any] = {
         "ready": ready,
+        "bars_ready": bars_ready,
         "status": "READY" if ready else "DATA_BUILDING",
         "market_track": hyp.market_track,
         "db_market": db_market,
@@ -879,6 +965,10 @@ def assess_hypothesis_data_readiness(
         "gap_reason": "；".join(gaps_cn) if gaps_cn else "",
         "gap_reason_en": "; ".join(gaps_en) if gaps_en else "",
     }
+    if sec_events_required:
+        readiness_payload["collected_events"] = collected_events
+        readiness_payload["required_events"] = required_events
+    return readiness_payload
 
 
 def _load_warehouse_panel_readonly(
@@ -1253,14 +1343,22 @@ def _evaluate_institutional_kill_criteria(
     verdict = "SURVIVED" if (checks and not failed) else "FALSIFIED"
 
     # 显式构建轻量标量 metrics，物理剥离 target_weights_history / net_returns_series / timestamps_series 等大序列
+    eff_preset = str(
+        report.get("strategy_preset") or hyp.strategy_preset or hyp.formula_or_factor or ""
+    ).strip().lower()
+    uses_rebal_vol = eff_preset not in _NON_REBAL_VOL_PRESETS
     eff_fee_mode = str(report.get("execution_fee_mode") or hyp.execution_fee_mode).strip().lower()
     eff_rebal = (
         int(report.get("rebalance_bars"))
         if report.get("rebalance_bars") is not None and not isinstance(report.get("rebalance_bars"), bool)
-        else int(hyp.rebalance_bars)
+        else (int(hyp.rebalance_bars) if uses_rebal_vol else None)
     )
     raw_rep_vol = _finite_float_or_none(report.get("vol_target_ann"))
-    eff_vol_target = raw_rep_vol if raw_rep_vol is not None else float(hyp.vol_target_ann)
+    eff_vol_target = (
+        raw_rep_vol
+        if raw_rep_vol is not None
+        else (float(hyp.vol_target_ann) if uses_rebal_vol else None)
+    )
     raw_dsr_trials = dsr.get("n_trials")
     eff_n_trials_val = (
         int(raw_dsr_trials)
@@ -1291,9 +1389,25 @@ def _evaluate_institutional_kill_criteria(
         "universe_size": int(report.get("universe_size") or fallback_universe_size),
         "fee_bps_one_way": _finite_float_or_none(report.get("fee_bps_one_way")),
         "execution_fee_mode": eff_fee_mode,
-        "rebalance_bars": eff_rebal,
-        "vol_target_ann": round(eff_vol_target, 4),
     }
+    if eff_rebal is not None:
+        metrics["rebalance_bars"] = eff_rebal
+    if eff_vol_target is not None:
+        metrics["vol_target_ann"] = round(eff_vol_target, 4)
+    # 诚实回显 H_MS08 / H_MS09 专用引擎实际消费的参数
+    for engine_param_key in (
+        "max_open_pairs",
+        "safety_margin_pct",
+        "funding_ma_bars",
+        "neg_exit_streak",
+        "capital_multiplier",
+        "hold_bars",
+        "cluster_window_days",
+        "min_cluster_buyers",
+        "min_single_buy_usd",
+    ):
+        if engine_param_key in report and report[engine_param_key] is not None:
+            metrics[engine_param_key] = _to_lightweight_json(report[engine_param_key])
     if eff_n_trials_val is not None:
         metrics["n_trials_audit"] = eff_n_trials_val
     if avg_safe_haven_weight is not None:
@@ -1331,8 +1445,37 @@ def _evaluate_institutional_kill_criteria(
     )
     if macro_ratio is not None:
         metrics["macro_stress_bar_ratio"] = round(macro_ratio, 4)
+    if report.get("strategy_family"):
+        metrics["strategy_family"] = str(report["strategy_family"])
+    if "collected_events" in report and not isinstance(report.get("collected_events"), bool):
+        try:
+            metrics["collected_events"] = int(report["collected_events"])
+        except (TypeError, ValueError):
+            pass
 
     return verdict, checks, failed, metrics
+
+
+def _load_sec_structured_events_readonly(
+    db_path: Path,
+    *,
+    limit: int = 5000,
+) -> list[dict[str, Any]]:
+    """只读懒导入查询 DuckDB sec_structured_events；文件/表缺失或查询异常时优雅返回空列表。"""
+    if not db_path.is_file():
+        return []
+    try:
+        from quant_system.research_os import data_warehouse as _dw_mod
+
+        query_fn = getattr(_dw_mod, "query_sec_structured_events", None)
+        if not callable(query_fn):
+            return []
+        raw = query_fn(limit=limit, db_path=db_path)
+        if not isinstance(raw, Sequence) or isinstance(raw, (str, bytes)):
+            return []
+        return [dict(r) for r in raw if isinstance(r, Mapping)]
+    except Exception:  # noqa: BLE001
+        return []
 
 
 def _load_macro_pit_series_readonly(
@@ -1508,6 +1651,205 @@ def _extract_valid_int_series(raw: Any, expected_len: int) -> list[int] | None:
     return out
 
 
+def _infer_dynamic_periods_per_year(
+    pod_timestamps_map: Mapping[str, Sequence[int]] | None,
+    *,
+    market_tracks: Sequence[str] = (),
+) -> float:
+    """根据对齐后日历是否包含周六/周日动态判定年化周期数：含周末（7日/加密日历）返回 365.0，纯交易日返回 252.0。"""
+    saw_valid_ts = False
+    if isinstance(pod_timestamps_map, Mapping):
+        for ts_seq in pod_timestamps_map.values():
+            if not isinstance(ts_seq, Sequence) or isinstance(ts_seq, (str, bytes)):
+                continue
+            for raw_ts in ts_seq:
+                if isinstance(raw_ts, bool):
+                    continue
+                try:
+                    ts_sec = int(raw_ts)
+                except (TypeError, ValueError):
+                    continue
+                if abs(ts_sec) >= 1_000_000_000_000:
+                    ts_sec //= 1000
+                if ts_sec <= 0:
+                    continue
+                saw_valid_ts = True
+                if datetime.fromtimestamp(ts_sec, tz=timezone.utc).weekday() >= 5:
+                    return 365.0
+    if saw_valid_ts:
+        return 252.0
+    for track in market_tracks:
+        if "crypto" in str(track or "").strip().lower():
+            return 365.0
+    return 252.0
+
+
+def _compute_is_only_sharpe(
+    rets: Sequence[float],
+    *,
+    oos_ratio: float = 0.20,
+    periods_per_year: float = 252.0,
+    oos_split_idx: int | None = None,
+) -> float:
+    """严格仅基于前 (1 - oos_ratio) 样本内片段计算年化 Sharpe，零 OOS 泄漏。"""
+    n = len(rets)
+    if n < 2:
+        return 0.0
+    default_cut = max(2, min(n - 1, int(n * (1.0 - max(0.05, min(0.50, float(oos_ratio)))))))
+    cut = (
+        min(default_cut, max(2, int(oos_split_idx)))
+        if (oos_split_idx is not None and not isinstance(oos_split_idx, bool) and int(oos_split_idx) > 0)
+        else default_cut
+    )
+    sample = [float(x) for x in rets[:cut] if isinstance(x, (int, float)) and math.isfinite(float(x))]
+    if len(sample) < 2:
+        return 0.0
+    mean_r = sum(sample) / float(len(sample))
+    var_r = sum((x - mean_r) ** 2 for x in sample) / float(len(sample) - 1)
+    if not math.isfinite(var_r) or var_r <= 1e-24:
+        return 0.0
+    sd = math.sqrt(var_r)
+    if sd <= 1e-12:
+        return 0.0
+    ppy = float(periods_per_year) if math.isfinite(float(periods_per_year)) and float(periods_per_year) > 0.0 else 252.0
+    val = (mean_r / sd) * math.sqrt(ppy)
+    return float(val) if math.isfinite(val) else 0.0
+
+
+def _slice_pods_to_is_only(
+    pod_returns_map: Mapping[str, Sequence[float]],
+    pod_timestamps_map: Mapping[str, Sequence[int]] | None,
+    *,
+    oos_ratio: float = 0.20,
+    pod_oos_split_map: Mapping[str, int] | None = None,
+) -> tuple[dict[str, list[float]], dict[str, list[int]] | None]:
+    """将各 Pod 收益与时间戳严格截断至前 (1 - oos_ratio) IS 样本，供正交去共线选择使用，彻底阻断 OOS 前视。"""
+    eff_oos = max(0.05, min(0.50, float(oos_ratio)))
+    split_lookup = pod_oos_split_map or {}
+
+    if pod_timestamps_map is not None and len(pod_returns_map) >= 2:
+        # 复现 _align_multi_pod_returns 的并集对齐日历 [sorted_starts[1], sorted_ends[-2]]，
+        # 按母组合对齐后前 (1 - oos_ratio) 天的最后一日作为统一 IS 截止日，防止异步跨市场（如 340d 美股 + 70d 加密）
+        # 各自独立切 80% 时把真实跨市场 IS 重叠期误砍至 < 10 天，同时对母组合 OOS 期绝对零窥视。
+        pod_day_sets: dict[str, set[int]] = {}
+        first_days: list[int] = []
+        last_days: list[int] = []
+        for pid, rets in pod_returns_map.items():
+            tss = pod_timestamps_map.get(pid)
+            if not tss or len(tss) != len(rets):
+                continue
+            dset: set[int] = set()
+            for raw_ts in tss:
+                ts_int = int(raw_ts)
+                if abs(ts_int) >= 1_000_000_000_000:
+                    ts_int //= 1000
+                dset.add(ts_int // 86400)
+            if dset:
+                pod_day_sets[pid] = dset
+                first_days.append(min(dset))
+                last_days.append(max(dset))
+
+        if len(first_days) >= 2:
+            start_day = sorted(first_days)[1]
+            end_day = sorted(last_days)[-2]
+            if start_day <= end_day:
+                aligned_days = sorted(
+                    {d for dset in pod_day_sets.values() for d in dset if start_day <= d <= end_day}
+                )
+                if len(aligned_days) >= 2:
+                    mp_split = max(1, min(len(aligned_days) - 1, int(len(aligned_days) * (1.0 - eff_oos))))
+                    is_cutoff_day = aligned_days[mp_split - 1]
+                    is_rets_aligned: dict[str, list[float]] = {}
+                    is_ts_aligned: dict[str, list[int]] = {}
+                    all_ok = True
+                    for pid, rets in pod_returns_map.items():
+                        tss = pod_timestamps_map.get(pid)
+                        if tss is None or len(tss) != len(rets):
+                            all_ok = False
+                            break
+                        kept_r: list[float] = []
+                        kept_t: list[int] = []
+                        for raw_t, raw_r in zip(tss, rets):
+                            t_sec = int(raw_t)
+                            t_norm = t_sec // 1000 if abs(t_sec) >= 1_000_000_000_000 else t_sec
+                            if (t_norm // 86400) <= is_cutoff_day:
+                                kept_r.append(float(raw_r))
+                                kept_t.append(t_sec)
+                        if not kept_r:
+                            all_ok = False
+                            break
+                        is_rets_aligned[pid] = kept_r
+                        is_ts_aligned[pid] = kept_t
+                    if all_ok:
+                        return is_rets_aligned, is_ts_aligned
+
+    is_rets: dict[str, list[float]] = {}
+    is_ts: dict[str, list[int]] | None = {} if pod_timestamps_map is not None else None
+    for pid, rets in pod_returns_map.items():
+        n = len(rets)
+        default_cut = max(2, min(n - 1, int(n * (1.0 - eff_oos)))) if n >= 3 else n
+        raw_split = split_lookup.get(pid)
+        cut = (
+            min(default_cut, max(2, int(raw_split)))
+            if (raw_split is not None and not isinstance(raw_split, bool) and int(raw_split) > 0)
+            else default_cut
+        )
+        is_rets[pid] = [float(x) for x in rets[:cut]]
+        if is_ts is not None and pod_timestamps_map is not None and pid in pod_timestamps_map:
+            is_ts[pid] = [int(t) for t in pod_timestamps_map[pid][:cut]]
+    return is_rets, is_ts
+
+
+def _compute_audit_item_params_hash(item: Mapping[str, Any]) -> str:
+    """对审计条目的策略参数与代码指纹做规范化哈希，杜绝同日换参重跑被吞 trial_id 的 DSR 刷分漏洞。"""
+    metrics = item.get("metrics") if isinstance(item.get("metrics"), Mapping) else {}
+    canonical: dict[str, Any] = {}
+    for key in (
+        "evaluation_mode",
+        "strategy_preset",
+        "formula_or_factor",
+        "market_track",
+        "universe",
+        "interval",
+        "rebalance_bars",
+        "vol_target_ann",
+        "execution_fee_mode",
+        "use_macro_pit",
+        "rebalance_mode",
+        "free_params",
+        "forward_horizon",
+        "default_params",
+        "params",
+        "code_hash",
+        "code_fingerprint",
+    ):
+        if key in item and item[key] is not None:
+            canonical[key] = _to_lightweight_json(item[key])
+    metrics_params: dict[str, Any] = {}
+    for mkey in (
+        "execution_fee_mode",
+        "rebalance_bars",
+        "vol_target_ann",
+        "fee_bps_one_way",
+        "slippage_mult",
+        "max_open_pairs",
+        "safety_margin_pct",
+        "funding_ma_bars",
+        "neg_exit_streak",
+        "capital_multiplier",
+        "hold_bars",
+        "cluster_window_days",
+        "min_cluster_buyers",
+        "min_single_buy_usd",
+    ):
+        if mkey in metrics and metrics[mkey] is not None:
+            metrics_params[mkey] = _to_lightweight_json(metrics[mkey])
+    if metrics_params:
+        canonical["metrics_params"] = metrics_params
+    encoded = json.dumps(canonical, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()[:16]
+
+
 def record_audit_to_edfs_ledger(
     audit_report: Mapping[str, Any],
     *,
@@ -1517,8 +1859,8 @@ def record_audit_to_edfs_ledger(
 
     铁律：
     - 仅记账真实执行过的 SURVIVED / FALSIFIED 条目（跳过 DATA_BUILDING）；
-    - 使用 (hypothesis_id + audit_utc[:10] + aligned_bars) 的确定性哈希作为幂等 trial_id，
-      重复调用绝不重复计数；
+    - 使用 (hypothesis_id + audit_day + aligned_bars + params_hash) 的确定性哈希作为幂等 trial_id，
+      相同配置同日重复写入幂等去重，但同日换参/改代码重跑必生成独立 trial_id 绝不吞并计数；
     - 复用 TrialLedgerStore / AppendOnlyTrialLedger，严禁删除或覆写历史试错。
     """
     eff_path = Path(ledger_path) if ledger_path is not None else DEFAULT_EDFS_LEDGER_PATH
@@ -1551,7 +1893,8 @@ def record_audit_to_edfs_ledger(
         except (TypeError, ValueError):
             aligned_bars = 0
 
-        seed = f"{hypothesis_id}|{audit_day}|{aligned_bars}"
+        params_hash = _compute_audit_item_params_hash(item)
+        seed = f"{hypothesis_id}|{audit_day}|{aligned_bars}|{params_hash}"
         digest = hashlib.sha256(seed.encode("utf-8")).hexdigest()[:16]
         trial_id = f"reg_{digest}"
 
@@ -1574,7 +1917,7 @@ def record_audit_to_edfs_ledger(
         dsr_score = _finite_float_or_none(metrics.get("dsr_prob"))
         fp_src = (
             f"{hypothesis_id}|{item.get('evaluation_mode', '')}|"
-            f"{item.get('strategy_preset', '')}|{item.get('formula_or_factor', '')}"
+            f"{item.get('strategy_preset', '')}|{item.get('formula_or_factor', '')}|{params_hash}"
         )
         code_fp = hashlib.sha256(fp_src.encode("utf-8")).hexdigest()[:16]
 
@@ -1615,16 +1958,78 @@ def _fail_closed_promotion(reason: str) -> dict[str, Any]:
     }
 
 
+def _reverify_metrics_against_kill_criteria(
+    reg_hyp: PreRegisteredHypothesis,
+    metrics: Mapping[str, Any],
+) -> str | None:
+    """独立回查预注册假说 kill_criteria，对 metrics 数值做 Fail-Closed 硬核重验。"""
+    kc = reg_hyp.kill_criteria
+    if not isinstance(kc, Mapping) or not kc:
+        return f"注册表假说 {reg_hyp.hypothesis_id} 缺少 kill_criteria，拒绝晋级"
+
+    if "min_oos_sharpe" in kc:
+        thr = float(kc["min_oos_sharpe"])
+        actual = _finite_float_or_none(metrics.get("oos_sharpe"))
+        if actual is None or actual < thr:
+            return f"注册表重验失败: oos_sharpe ({actual}) < min_oos_sharpe ({thr})"
+
+    if "min_dsr_prob" in kc:
+        thr = float(kc["min_dsr_prob"])
+        actual = _finite_float_or_none(metrics.get("dsr_prob"))
+        if actual is None or actual < thr:
+            return f"注册表重验失败: dsr_prob ({actual}) < min_dsr_prob ({thr})"
+
+    if "max_pbo" in kc:
+        thr = float(kc["max_pbo"])
+        actual = _finite_float_or_none(metrics.get("pbo"))
+        if actual is None or actual > thr:
+            return f"注册表重验失败: pbo ({actual}) > max_pbo ({thr})"
+
+    if bool(kc.get("require_stress_2x_positive")):
+        if metrics.get("stress_2x_passed") is not True:
+            return "注册表重验失败: require_stress_2x_positive 要求 stress_2x_passed=True"
+        s2_ret = _finite_float_or_none(metrics.get("stress_2x_oos_net_return_pct"))
+        if s2_ret is not None and s2_ret <= 0.0:
+            return f"注册表重验失败: stress_2x_oos_net_return_pct ({s2_ret}) <= 0.0"
+
+    if "max_oos_dd_pct" in kc:
+        thr = float(kc["max_oos_dd_pct"])
+        raw_dd = _finite_float_or_none(metrics.get("oos_max_dd_pct"))
+        if raw_dd is None or abs(raw_dd) > thr:
+            return f"注册表重验失败: oos_max_dd_pct ({raw_dd}) > max_oos_dd_pct ({thr})"
+
+    if "min_oos_rank_ic" in kc:
+        thr = float(kc["min_oos_rank_ic"])
+        actual = _finite_float_or_none(metrics.get("oos_rank_ic"))
+        if actual is None or actual < thr:
+            return f"注册表重验失败: oos_rank_ic ({actual}) < min_oos_rank_ic ({thr})"
+
+    if "min_oos_t_stat" in kc:
+        thr = float(kc["min_oos_t_stat"])
+        actual = _finite_float_or_none(metrics.get("oos_t_stat"))
+        if actual is None or actual < thr or metrics.get("oos_t_stat_valid") is False:
+            return f"注册表重验失败: oos_t_stat ({actual}) < min_oos_t_stat ({thr})"
+
+    if "min_cta_net_return_pct" in kc:
+        thr = float(kc["min_cta_net_return_pct"])
+        actual = _finite_float_or_none(metrics.get("cta_net_return_pct"))
+        if actual is None or actual <= thr:
+            return f"注册表重验失败: cta_net_return_pct ({actual}) <= min_cta_net_return_pct ({thr})"
+
+    return None
+
+
 def promote_survivor_to_shadow_proposal(
     audit_entry: Mapping[str, Any],
     *,
     proposals_path: Path | None = None,
+    registry_path: Path | None = None,
 ) -> dict[str, Any]:
     """Fail-Closed 幸存者影跑晋级桥：仅允许真 SURVIVED 假说生成只读 Paper-Only 影跑观察草案。
 
     绝对红线：
     - 严守 Fail-Closed：verdict、kill_checks 全绿、failed_checks 为空、未破产，
-      且 institutional_portfolio 必须同时具备 stress_2x_passed=True、有限 pbo 与有限 dsr_prob；
+      且回查预注册假说库独立重验 pbo <= max_pbo / dsr_prob >= min_dsr_prob / oos_sharpe / 回撤 / 2× 压测硬门槛；
     - 任何一条门禁未通过立即返回 {"ok": False, "error": "FAIL_CLOSED_NOT_SURVIVED", "reason": ...}；
     - 仅原子写入 paper_only=True, live_unlock_allowed=False, status="PENDING_PAPER_SOAK",
       required_paper_days=90 的影跑观察草案，绝不触发任何实盘下单。
@@ -1667,7 +2072,8 @@ def promote_survivor_to_shadow_proposal(
     eval_mode = str(audit_entry.get("evaluation_mode") or "").strip().lower()
     if eval_mode and eval_mode not in ALLOWED_EVALUATION_MODES:
         return _fail_closed_promotion(f"无效 evaluation_mode={eval_mode!r}，拒绝晋级影跑")
-    has_inst_preset = bool(str(audit_entry.get("strategy_preset") or "").strip())
+    preset_str = str(audit_entry.get("strategy_preset") or "").strip()
+    has_inst_preset = bool(preset_str)
     if eval_mode == "institutional_portfolio" or (not eval_mode and has_inst_preset):
         if metrics.get("stress_2x_passed") is not True:
             return _fail_closed_promotion("institutional_portfolio 缺少有效 2× 滑点压力通过证明 (stress_2x_passed != True)")
@@ -1675,6 +2081,19 @@ def promote_survivor_to_shadow_proposal(
             return _fail_closed_promotion("institutional_portfolio 缺少有效有限 CSCV/PBO 指标 (pbo is None)")
         if _finite_float_or_none(metrics.get("dsr_prob")) is None:
             return _fail_closed_promotion("institutional_portfolio 缺少有效有限 DSR 置信度 (dsr_prob is None)")
+
+    # 强制回查预注册假说库，独立重验 kill_criteria 硬门槛（堵死伪造 kill_checks 绕过 PBO/DSR/夏普/回撤红线）
+    try:
+        reg_hyps = load_hypothesis_registry(path=registry_path)
+    except Exception as err:  # noqa: BLE001
+        return _fail_closed_promotion(f"预注册假说库加载失败，无法校验 kill_criteria: {type(err).__name__}")
+    reg_by_id = {h.hypothesis_id: h for h in reg_hyps}
+    reg_hyp = reg_by_id.get(hypothesis_id)
+    if reg_hyp is None:
+        return _fail_closed_promotion(f"未在预注册假说库中找到 hypothesis_id={hypothesis_id!r}，拒绝晋级影跑")
+    reverify_err = _reverify_metrics_against_kill_criteria(reg_hyp, metrics)
+    if reverify_err is not None:
+        return _fail_closed_promotion(reverify_err)
 
     now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
     clean_metrics: dict[str, Any] = {}
@@ -1686,16 +2105,8 @@ def promote_survivor_to_shadow_proposal(
             continue
         clean_metrics[ks] = _to_lightweight_json(v)
 
-    raw_rebal = metrics.get("rebalance_bars") if "rebalance_bars" in metrics else audit_entry.get("rebalance_bars")
-    eff_rebal = (
-        int(raw_rebal)
-        if raw_rebal is not None and not isinstance(raw_rebal, bool)
-        else DEFAULT_REBALANCE_BARS
-    )
-    raw_vol = _finite_float_or_none(
-        metrics.get("vol_target_ann") if "vol_target_ann" in metrics else audit_entry.get("vol_target_ann")
-    )
-    eff_vol = round(raw_vol, 4) if raw_vol is not None else DEFAULT_VOL_TARGET_ANN
+    eff_preset_l = (preset_str or reg_hyp.strategy_preset or "").strip().lower()
+    uses_rebal_vol = eff_preset_l not in _NON_REBAL_VOL_PRESETS
     eff_fee_mode = str(
         metrics.get("execution_fee_mode")
         or audit_entry.get("execution_fee_mode")
@@ -1711,12 +2122,10 @@ def promote_survivor_to_shadow_proposal(
         "market_track": str(audit_entry.get("market_track") or ""),
         "universe": str(audit_entry.get("universe") or ""),
         "interval": str(audit_entry.get("interval") or ""),
-        "evaluation_mode": eval_mode or "cross_sectional",
-        "strategy_preset": str(audit_entry.get("strategy_preset") or ""),
-        "formula_or_factor": str(audit_entry.get("formula_or_factor") or ""),
+        "evaluation_mode": eval_mode or reg_hyp.evaluation_mode or "cross_sectional",
+        "strategy_preset": preset_str or reg_hyp.strategy_preset,
+        "formula_or_factor": str(audit_entry.get("formula_or_factor") or reg_hyp.formula_or_factor),
         "execution_fee_mode": eff_fee_mode,
-        "rebalance_bars": eff_rebal,
-        "vol_target_ann": eff_vol,
         "verdict": "SURVIVED",
         "paper_only": True,
         "live_unlock_allowed": False,
@@ -1727,6 +2136,19 @@ def promote_survivor_to_shadow_proposal(
         "updated_utc": now_iso,
         "metrics_snapshot": clean_metrics,
     }
+    if uses_rebal_vol:
+        raw_rebal = metrics.get("rebalance_bars") if "rebalance_bars" in metrics else audit_entry.get("rebalance_bars")
+        eff_rebal = (
+            int(raw_rebal)
+            if raw_rebal is not None and not isinstance(raw_rebal, bool)
+            else DEFAULT_REBALANCE_BARS
+        )
+        raw_vol = _finite_float_or_none(
+            metrics.get("vol_target_ann") if "vol_target_ann" in metrics else audit_entry.get("vol_target_ann")
+        )
+        eff_vol = round(raw_vol, 4) if raw_vol is not None else DEFAULT_VOL_TARGET_ANN
+        proposal["rebalance_bars"] = eff_rebal
+        proposal["vol_target_ann"] = eff_vol
 
     target = Path(proposals_path) if proposals_path is not None else DEFAULT_SHADOW_PROPOSALS_PATH
     lock_path = target.with_suffix(target.suffix + ".lock")
@@ -1834,10 +2256,16 @@ def run_registry_falsification_audit(
     counts = {"total": 0, "survived": 0, "falsified": 0, "data_building": 0}
     pod_returns_map: dict[str, list[float]] = {}
     pod_timestamps_map: dict[str, list[int]] = {}
+    pod_is_scores: dict[str, float] = {}
+    pod_oos_split_map: dict[str, int] = {}
+    pod_tracks_map: dict[str, str] = {}
+    excluded_multi_pods: list[dict[str, Any]] = []
 
     for hyp in hyps:
         counts["total"] += 1
         readiness = assess_hypothesis_data_readiness(hyp, warehouse_path=db_path)
+        preset_eff = hyp.strategy_preset or hyp.formula_or_factor
+        uses_rebal_vol = str(preset_eff or "").strip().lower() not in _NON_REBAL_VOL_PRESETS
         base_entry: dict[str, Any] = {
             "hypothesis_id": hyp.hypothesis_id,
             "title_cn": hyp.title_cn,
@@ -1850,15 +2278,22 @@ def run_registry_falsification_audit(
             "strategy_preset": hyp.strategy_preset,
             "formula_or_factor": hyp.formula_or_factor,
             "free_params": int(hyp.free_params),
-            "rebalance_bars": int(hyp.rebalance_bars),
-            "vol_target_ann": float(hyp.vol_target_ann),
+            "default_params": copy.deepcopy(dict(hyp.default_params)),
             "execution_fee_mode": hyp.execution_fee_mode,
             "use_macro_pit": bool(hyp.use_macro_pit),
             "rebalance_mode": "gp_dynamic",
             "readiness": readiness,
         }
+        if uses_rebal_vol:
+            base_entry["rebalance_bars"] = int(hyp.rebalance_bars)
+            base_entry["vol_target_ann"] = float(hyp.vol_target_ann)
 
-        if not readiness["ready"]:
+        defer_sec_event_to_engine = (
+            hyp.evaluation_mode == "institutional_portfolio"
+            and preset_eff == "sec_event_pead_insider"
+            and bool(readiness.get("bars_ready"))
+        )
+        if not readiness["ready"] and not defer_sec_event_to_engine:
             counts["data_building"] += 1
             building_entry: dict[str, Any] = {
                 **base_entry,
@@ -1876,11 +2311,19 @@ def run_registry_falsification_audit(
                     "collected_days": int(readiness["collected_days"]),
                     "required_days": int(readiness["required_days"]),
                 }
+            if "collected_events" in readiness and "required_events" in readiness:
+                building_entry["collected_events"] = int(readiness["collected_events"])
+                building_entry["required_events"] = int(readiness["required_events"])
+                building_entry["metrics"] = {
+                    **building_entry["metrics"],
+                    "collected_events": int(readiness["collected_events"]),
+                    "required_events": int(readiness["required_events"]),
+                }
             results.append(building_entry)
             continue
 
         if hyp.evaluation_mode == "institutional_portfolio":
-            preset = hyp.strategy_preset or hyp.formula_or_factor
+            preset = preset_eff
             db_market = "tradfi" if hyp.market_track == "tradfi" else "crypto"
             panel = _load_warehouse_panel_readonly(
                 db_market=db_market,
@@ -1894,6 +2337,7 @@ def run_registry_falsification_audit(
                 results.append(
                     {
                         **base_entry,
+                        "status": "DATA_BUILDING",
                         "verdict": "DATA_BUILDING",
                         "metrics": {},
                         "kill_checks": [],
@@ -1906,58 +2350,117 @@ def run_registry_falsification_audit(
                 )
                 continue
 
-            eff_market = (
-                hyp.universe
-                if hyp.universe in {"tradfi", "tradfi_50", "crypto", "crypto_broad"}
-                else hyp.market_track
+            if preset == "delta_neutral_funding_carry":
+                from quant_system.research_os import delta_neutral_carry_engine as _dn_mod
+
+                dn_kwargs: dict[str, Any] = {
+                    "interval": hyp.interval,
+                    "run_pbo_audit": True,
+                    "run_stress_2x": True,
+                    "n_trials_audit": honest_n_trials,
+                }
+                if "max_open_pairs" in hyp.default_params:
+                    dn_kwargs["max_open_pairs"] = int(hyp.default_params["max_open_pairs"])
+                if "safety_margin_pct" in hyp.default_params:
+                    dn_kwargs["safety_margin_pct"] = float(hyp.default_params["safety_margin_pct"])
+                if "funding_ma_bars" in hyp.default_params:
+                    dn_kwargs["funding_ma_bars"] = int(hyp.default_params["funding_ma_bars"])
+                if "neg_exit_streak" in hyp.default_params:
+                    dn_kwargs["neg_exit_streak"] = int(hyp.default_params["neg_exit_streak"])
+                report = _dn_mod.run_delta_neutral_carry_backtest(panel, **dn_kwargs)
+            elif preset == "sec_event_pead_insider":
+                from quant_system.research_os import sec_event_alpha_engine as _sec_mod
+
+                eff_min_events = max(1, int(hyp.min_required_events or SEC_EVENT_REQUIRED_EVENTS))
+                sec_events = _load_sec_structured_events_readonly(db_path)
+                sec_kwargs: dict[str, Any] = {
+                    "interval": hyp.interval,
+                    "min_required_events": eff_min_events,
+                    "run_pbo_audit": True,
+                    "run_stress_2x": True,
+                    "n_trials_audit": honest_n_trials,
+                }
+                if "hold_bars" in hyp.default_params:
+                    sec_kwargs["hold_bars"] = int(hyp.default_params["hold_bars"])
+                if "cluster_window_days" in hyp.default_params:
+                    sec_kwargs["cluster_window_days"] = int(hyp.default_params["cluster_window_days"])
+                if "min_cluster_buyers" in hyp.default_params:
+                    sec_kwargs["min_cluster_buyers"] = int(hyp.default_params["min_cluster_buyers"])
+                if "min_single_buy_usd" in hyp.default_params:
+                    sec_kwargs["min_single_buy_usd"] = float(hyp.default_params["min_single_buy_usd"])
+                report = _sec_mod.run_sec_event_alpha_backtest(panel, sec_events, **sec_kwargs)
+            else:
+                eff_market = (
+                    hyp.universe
+                    if hyp.universe in {"tradfi", "tradfi_50", "crypto", "crypto_broad"}
+                    else hyp.market_track
+                )
+                bt_kwargs: dict[str, Any] = {
+                    "strategy_preset": preset,
+                    "market": eff_market,
+                    "interval": hyp.interval,
+                    "rebalance_bars": hyp.rebalance_bars,
+                    "vol_target_ann": hyp.vol_target_ann,
+                    "execution_fee_mode": hyp.execution_fee_mode,
+                    "use_hrp": True,
+                    "use_meta_labeling": (preset == "lopez_meta_crypto_carry_trend"),
+                    "run_pbo_audit": True,
+                    "run_stress_2x": True,
+                    "n_trials_audit": honest_n_trials,
+                }
+                if hyp.use_macro_pit:
+                    bt_kwargs["macro_pit_series"] = _load_macro_pit_series_readonly(db_path)
+                report = run_institutional_portfolio_backtest(panel, **bt_kwargs)
+
+            report_status = (
+                str(report.get("status") or "").strip().upper()
+                if isinstance(report, Mapping)
+                else ""
             )
-            bt_kwargs: dict[str, Any] = {
-                "strategy_preset": preset,
-                "market": eff_market,
-                "interval": hyp.interval,
-                "rebalance_bars": hyp.rebalance_bars,
-                "vol_target_ann": hyp.vol_target_ann,
-                "execution_fee_mode": hyp.execution_fee_mode,
-                "use_hrp": True,
-                "use_meta_labeling": (preset == "lopez_meta_crypto_carry_trend"),
-                "run_pbo_audit": True,
-                "run_stress_2x": True,
-                "n_trials_audit": honest_n_trials,
-            }
-            if hyp.use_macro_pit:
-                bt_kwargs["macro_pit_series"] = _load_macro_pit_series_readonly(db_path)
-            report = run_institutional_portfolio_backtest(panel, **bt_kwargs)
-            if not isinstance(report, Mapping) or not report.get("ok"):
+            if not isinstance(report, Mapping) or not report.get("ok") or report_status == "DATA_BUILDING":
                 counts["data_building"] += 1
                 err_msg = (
                     str(report.get("error") or "多机构组合样本不足，无法执行三重防过拟合审计")
                     if isinstance(report, Mapping)
                     else "多机构组合引擎返回异常格式"
                 )
-                results.append(
-                    {
-                        **base_entry,
-                        "verdict": "DATA_BUILDING",
-                        "metrics": {},
-                        "kill_checks": [],
-                        "failed_checks": [],
-                        "reason": err_msg,
+                building_rec: dict[str, Any] = {
+                    **base_entry,
+                    "status": "DATA_BUILDING",
+                    "verdict": "DATA_BUILDING",
+                    "metrics": {},
+                    "kill_checks": [],
+                    "failed_checks": [],
+                    "reason": err_msg,
+                }
+                if isinstance(report, Mapping) and (
+                    "collected_events" in report or "required_events" in report
+                ):
+                    c_ev = int(report.get("collected_events") or 0)
+                    r_ev = int(
+                        report.get("required_events")
+                        or (hyp.min_required_events or SEC_EVENT_REQUIRED_EVENTS)
+                    )
+                    building_rec["collected_events"] = c_ev
+                    building_rec["required_events"] = r_ev
+                    building_rec["metrics"] = {
+                        "collected_events": c_ev,
+                        "required_events": r_ev,
                     }
-                )
+                elif preset == "sec_event_pead_insider":
+                    c_ev = int(readiness.get("collected_events") or 0)
+                    r_ev = int(
+                        readiness.get("required_events")
+                        or (hyp.min_required_events or SEC_EVENT_REQUIRED_EVENTS)
+                    )
+                    building_rec["collected_events"] = c_ev
+                    building_rec["required_events"] = r_ev
+                    building_rec["metrics"] = {
+                        "collected_events": c_ev,
+                        "required_events": r_ev,
+                    }
+                results.append(building_rec)
                 continue
-
-            if include_multi_pod:
-                raw_pod_rets = (
-                    report.get("net_returns_series")
-                    if report.get("net_returns_series") is not None
-                    else report.get("net_returns")
-                )
-                pod_rets = _extract_valid_float_series(raw_pod_rets)
-                if pod_rets is not None:
-                    pod_returns_map[hyp.hypothesis_id] = pod_rets
-                    pod_ts = _extract_valid_int_series(report.get("timestamps_series"), len(pod_rets))
-                    if pod_ts is not None:
-                        pod_timestamps_map[hyp.hypothesis_id] = pod_ts
 
             verdict, kill_checks, failed_checks, metrics = _evaluate_institutional_kill_criteria(
                 hyp,
@@ -1971,6 +2474,50 @@ def run_registry_falsification_audit(
             else:
                 counts["falsified"] += 1
                 reason = "证伪淘汰: " + "; ".join(failed_checks)
+
+            if include_multi_pod:
+                if verdict == "SURVIVED" and not bool(metrics.get("bankrupt")):
+                    raw_pod_rets = (
+                        report.get("net_returns_series")
+                        if report.get("net_returns_series") is not None
+                        else report.get("net_returns")
+                    )
+                    pod_rets = _extract_valid_float_series(raw_pod_rets)
+                    if pod_rets is not None:
+                        pod_returns_map[hyp.hypothesis_id] = pod_rets
+                        pod_tracks_map[hyp.hypothesis_id] = str(hyp.market_track)
+                        pod_ts = _extract_valid_int_series(report.get("timestamps_series"), len(pod_rets))
+                        if pod_ts is not None:
+                            pod_timestamps_map[hyp.hypothesis_id] = pod_ts
+                        raw_split = report.get("oos_split_idx")
+                        split_int = (
+                            int(raw_split)
+                            if raw_split is not None and not isinstance(raw_split, bool)
+                            else None
+                        )
+                        if split_int is not None and split_int > 0:
+                            pod_oos_split_map[hyp.hypothesis_id] = split_int
+                        # 严格 IS-only 排序分（绝不偷看 oos_sharpe / full_sharpe）
+                        is_sh = _finite_float_or_none(metrics.get("is_sharpe"))
+                        if is_sh is None:
+                            pod_ppy = _finite_float_or_none(report.get("periods_per_year")) or (
+                                365.0 if hyp.market_track == "crypto" else 252.0
+                            )
+                            is_sh = _compute_is_only_sharpe(
+                                pod_rets,
+                                oos_ratio=0.20,
+                                periods_per_year=pod_ppy,
+                                oos_split_idx=split_int,
+                            )
+                        pod_is_scores[hyp.hypothesis_id] = float(is_sh)
+                else:
+                    excluded_multi_pods.append({
+                        "hypothesis_id": hyp.hypothesis_id,
+                        "verdict": verdict,
+                        "bankrupt": bool(metrics.get("bankrupt")),
+                        "failed_checks": list(failed_checks),
+                        "reason": reason,
+                    })
 
             results.append(
                 {
@@ -2079,19 +2626,24 @@ def run_registry_falsification_audit(
 
     if include_multi_pod:
         if len(pod_timestamps_map) >= 2:
-            selected_pods = list(pod_timestamps_map.keys())
-            sel_rets = {pid: pod_returns_map[pid] for pid in selected_pods}
-            sel_ts: dict[str, list[int]] | None = {pid: pod_timestamps_map[pid] for pid in selected_pods}
+            usable_pods = [pid for pid in pod_returns_map if pid in pod_timestamps_map]
+            usable_rets = {pid: pod_returns_map[pid] for pid in usable_pods}
+            usable_ts: dict[str, list[int]] | None = {pid: pod_timestamps_map[pid] for pid in usable_pods}
+            usable_scores = {pid: pod_is_scores.get(pid, 0.0) for pid in usable_pods}
         else:
-            selected_pods = list(pod_returns_map.keys())
-            sel_rets = dict(pod_returns_map)
-            sel_ts = None
+            usable_pods = list(pod_returns_map.keys())
+            usable_rets = dict(pod_returns_map)
+            usable_ts = None
+            usable_scores = {pid: pod_is_scores.get(pid, 0.0) for pid in usable_pods}
 
-        if len(selected_pods) < 2:
+        if len(usable_pods) < 2:
             audit_report["multi_pod_portfolio"] = {
                 "ok": False,
-                "pod_ids": selected_pods,
-                "error": f"有效机构组合 Pod 仅 {len(selected_pods)} 个（至少需要 2 个）",
+                "pod_ids": usable_pods,
+                "excluded_pods": excluded_multi_pods,
+                "dropped_collinear_pods": [],
+                "selection_sample_mode": "is_only",
+                "error": f"通过证伪与偿付校验的幸存机构组合 Pod 仅 {len(usable_pods)} 个（至少需要 2 个）",
                 "summary": {},
                 "dsr": {},
                 "cscv_pbo": {},
@@ -2099,7 +2651,10 @@ def run_registry_falsification_audit(
         elif run_multi_pod_risk_parity_allocator is None:
             audit_report["multi_pod_portfolio"] = {
                 "ok": False,
-                "pod_ids": selected_pods,
+                "pod_ids": usable_pods,
+                "excluded_pods": excluded_multi_pods,
+                "dropped_collinear_pods": [],
+                "selection_sample_mode": "is_only",
                 "error": "Multi-Pod 风险平价母组合引擎尚未就绪",
                 "summary": {},
                 "dsr": {},
@@ -2107,23 +2662,89 @@ def run_registry_falsification_audit(
             }
         else:
             try:
-                mp_raw = run_multi_pod_risk_parity_allocator(
-                    sel_rets,
-                    pod_timestamps_map=sel_ts,
-                    rebalance_bars=5,
-                    vol_window=30,
+                is_rets, is_ts = _slice_pods_to_is_only(
+                    usable_rets,
+                    usable_ts,
                     oos_ratio=0.20,
-                    periods_per_year=252.0,
-                    n_trials_audit=honest_n_trials,
+                    pod_oos_split_map=pod_oos_split_map,
                 )
-                audit_report["multi_pod_portfolio"] = _sanitize_multi_pod_summary(
-                    mp_raw,
-                    selected_pods,
+                ortho = select_orthogonal_pods(
+                    is_rets,
+                    pod_timestamps_map=is_ts,
+                    pod_scores=usable_scores,
+                    max_corr=0.55,
                 )
+                if not isinstance(ortho, Mapping) or not ortho.get("ok"):
+                    audit_report["multi_pod_portfolio"] = {
+                        "ok": False,
+                        "pod_ids": [],
+                        "excluded_pods": excluded_multi_pods,
+                        "dropped_collinear_pods": [],
+                        "selection_sample_mode": "is_only",
+                        "error": str(ortho.get("error") or "IS-only 正交去共线筛选失败")
+                        if isinstance(ortho, Mapping)
+                        else "IS-only 正交去共线筛选返回异常格式",
+                        "summary": {},
+                        "dsr": {},
+                        "cscv_pbo": {},
+                    }
+                else:
+                    raw_sel = ortho.get("selected_pod_ids")
+                    selected_pods = (
+                        [str(pid) for pid in raw_sel if str(pid) in usable_rets]
+                        if isinstance(raw_sel, Sequence) and not isinstance(raw_sel, (str, bytes))
+                        else []
+                    )
+                    dropped_collinear = (
+                        _to_lightweight_json(list(ortho.get("dropped_collinear_pods") or []))
+                        if isinstance(ortho.get("dropped_collinear_pods"), Sequence)
+                        else []
+                    )
+                    if len(selected_pods) < 2:
+                        audit_report["multi_pod_portfolio"] = {
+                            "ok": False,
+                            "pod_ids": selected_pods,
+                            "excluded_pods": excluded_multi_pods,
+                            "dropped_collinear_pods": dropped_collinear,
+                            "selection_sample_mode": "is_only",
+                            "error": f"IS-only 正交去共线后剩余幸存 Pod 仅 {len(selected_pods)} 个（至少需要 2 个）",
+                            "summary": {},
+                            "dsr": {},
+                            "cscv_pbo": {},
+                        }
+                    else:
+                        sel_rets = {pid: usable_rets[pid] for pid in selected_pods}
+                        sel_ts = (
+                            {pid: usable_ts[pid] for pid in selected_pods}
+                            if usable_ts is not None
+                            else None
+                        )
+                        dynamic_ppy = _infer_dynamic_periods_per_year(
+                            sel_ts,
+                            market_tracks=[pod_tracks_map.get(pid, "") for pid in selected_pods],
+                        )
+                        mp_raw = run_multi_pod_risk_parity_allocator(
+                            sel_rets,
+                            pod_timestamps_map=sel_ts,
+                            rebalance_bars=5,
+                            vol_window=30,
+                            oos_ratio=0.20,
+                            periods_per_year=dynamic_ppy,
+                            n_trials_audit=honest_n_trials,
+                        )
+                        mp_clean = _sanitize_multi_pod_summary(mp_raw, selected_pods)
+                        mp_clean["periods_per_year"] = round(float(dynamic_ppy), 2)
+                        mp_clean["selection_sample_mode"] = "is_only"
+                        mp_clean["dropped_collinear_pods"] = dropped_collinear
+                        mp_clean["excluded_pods"] = excluded_multi_pods
+                        audit_report["multi_pod_portfolio"] = mp_clean
             except Exception as exc:  # noqa: BLE001
                 audit_report["multi_pod_portfolio"] = {
                     "ok": False,
-                    "pod_ids": selected_pods,
+                    "pod_ids": usable_pods,
+                    "excluded_pods": excluded_multi_pods,
+                    "dropped_collinear_pods": [],
+                    "selection_sample_mode": "is_only",
                     "error": f"{type(exc).__name__}: {exc}",
                     "summary": {},
                     "dsr": {},
@@ -2187,7 +2808,7 @@ def get_hypothesis_registry_snapshot(
         "registry_path": str(target_path),
         "warehouse_path": str(db_path),
         "total": len(items),
-        "institutional_presets": list(INSTITUTIONAL_STRATEGY_PRESETS),
+        "institutional_presets": list(ALLOWED_INSTITUTIONAL_STRATEGY_PRESETS),
         "opra_progress": {
             "opra_days": opra_days,
             "target_days": OPRA_REQUIRED_DAYS,

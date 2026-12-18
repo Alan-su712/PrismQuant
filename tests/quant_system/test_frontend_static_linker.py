@@ -268,12 +268,24 @@ def test_manuals_api_schwab_oauth_prediction_live_and_manual_gate(tmp_path: Path
         )
         assert c_m == 400 and d_m["code"] == "LIVE_MANUAL_REQUIRED"
 
-        # 3) /api/prediction/live-mode 未读手册 -> 400；已读手册后在未开安全金库的基础加密模式下可直接解锁实盘 -> 200；切回模拟盘 -> 200
+        # 3) /api/prediction/live-mode 未读手册 -> 400；未达标 Live Gate -> 403；达标后解锁 -> 200；切回模拟盘 -> 200
         c_p1, d_p1 = _post(
             "/api/prediction/live-mode",
             {"mode": "live", "acknowledge_risk": True, "confirm_phrase": "确认实盘", "live_manual_read": False},
         )
         assert c_p1 == 400 and d_p1["code"] == "LIVE_MANUAL_REQUIRED"
+        c_p_blk, d_p_blk = _post(
+            "/api/prediction/live-mode",
+            {"mode": "live", "acknowledge_risk": True, "confirm_phrase": "确认实盘", "live_manual_read": True},
+        )
+        assert c_p_blk == 403 and d_p_blk["code"] == "PREDICTION_LIVE_GATE_BLOCKED"
+        from quant_system.prediction import clob_live_executor as _pred_cle
+
+        monkeypatch.setattr(
+            _pred_cle,
+            "evaluate_prediction_live_gate",
+            lambda **kw: {"live_unlocked": True, "passed_count": 5, "total_count": 5, "checks": []},
+        )
         c_p2, d_p2 = _post(
             "/api/prediction/live-mode",
             {"mode": "live", "acknowledge_risk": True, "confirm_phrase": "确认实盘", "live_manual_read": True},
@@ -320,6 +332,8 @@ def test_dashboard_modular_assets_served_over_http(tmp_path: Path) -> None:
         status_path=tmp_path / "status.json",
         paper_ledger_path=tmp_path / "paper_ledger.json",
         live_ledger_path=tmp_path / "live_ledger.json",
+        runtime_config_path=tmp_path / "user_config.json",
+        secrets_path=tmp_path / "secrets.json",
     )
     thread = threading.Thread(target=srv.serve_forever, daemon=True)
     thread.start()

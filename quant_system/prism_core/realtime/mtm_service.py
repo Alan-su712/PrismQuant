@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import math
 import threading
 import time
@@ -23,6 +24,9 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Sequence
 
 from quant_system.security.host_sentinel import HostSecuritySentinel
+
+_logger = logging.getLogger(__name__)
+_LAST_MARKET_SESSION_DIAG: dict[str, Any] = {"ok": True, "error": "", "updated_utc": ""}
 
 # re-exports restored after lint autofix
 
@@ -55,6 +59,16 @@ DEFAULT_TRADFI_WATCH_SYMBOLS: tuple[str, ...] = (
     "META",
     "GOOGL",
     "AMD",
+    "AVGO",
+    "MU",
+    "PLTR",
+    "COIN",
+    "ORCL",
+    "NFLX",
+    "JPM",
+    "V",
+    "LLY",
+    "BRK-B",
 )
 
 _YAHOO_SYMBOL_ALIAS: dict[str, str] = {
@@ -774,7 +788,24 @@ def overlay_tradfi_realtime_mtm(
     open_pnl_total = round(new_mv_total - total_cost, 2) if total_cost > 0.0 else 0.0
     open_pnl_pct = round((open_pnl_total / total_cost) * 100.0, 2) if total_cost > 0.0 else 0.0
 
+    market_session_error = ""
+    try:
+        from quant_system.calendar import us_session_phase
+
+        market_session = str(us_session_phase(datetime.now(timezone.utc)) or "closed")
+        _LAST_MARKET_SESSION_DIAG["ok"] = True
+        _LAST_MARKET_SESSION_DIAG["error"] = ""
+        _LAST_MARKET_SESSION_DIAG["updated_utc"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    except Exception as err:  # noqa: BLE001
+        market_session = "closed"
+        market_session_error = f"{type(err).__name__}: {err}"[:160]
+        _LAST_MARKET_SESSION_DIAG["ok"] = False
+        _LAST_MARKET_SESSION_DIAG["error"] = market_session_error
+        _LAST_MARKET_SESSION_DIAG["updated_utc"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        _logger.warning("overlay_tradfi_realtime_mtm failed to resolve us_session_phase: %s", market_session_error)
+
     summary = {
+        "market_session": market_session,
         "equity_usd": round(new_eq, 2),
         "cash_usd": round(cash, 2),
         "daily_pnl_usd": round(float(st_out.get("daily_pnl") or 0.0), 2),
@@ -788,6 +819,8 @@ def overlay_tradfi_realtime_mtm(
         "indices": build_us_market_indices(ticks),
         "sectors": build_us_sector_heatmap(ticks),
     }
+    if market_session_error:
+        summary["market_session_error"] = market_session_error
     return (st_out if status_data is not None else None), summary
 
 

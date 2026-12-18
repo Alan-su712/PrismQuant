@@ -32,6 +32,7 @@ from quant_system.paths import (
     CRYPTO_OMNI_SCAN_PATH,
     LEVERAGE_AUDIT_PATH,
     PAPER_LEDGER_PATH,
+    RUNTIME,
     STATUS_PATH,
 )
 from quant_system.runtime_config import (
@@ -98,6 +99,137 @@ TRADING_POST_PATHS: frozenset[str] = frozenset({
     "/api/system/update/apply",
     "/api/system/github-webhook",
 })
+
+
+def _parse_iso_utc_safe(raw: Any) -> datetime | None:
+    txt = str(raw or "").strip()
+    if not txt:
+        return None
+    if txt.endswith("Z"):
+        txt = txt[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(txt)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+_PAPER_COST_ZERO_GUARD_KEYS: frozenset[str] = frozenset({
+    "paper_fee_bps",
+    "paper_slippage_bps",
+    "extended_paper_extra_slip_bps",
+    "overnight_paper_extra_slip_bps",
+    "taker_fee_bps",
+    "maker_fee_bps",
+    "slippage_bps",
+    "commission_bps",
+})
+
+
+def _check_left_track_freeze_guard(
+    body: dict[str, Any],
+    *,
+    config_path: Path | None = None,
+    now_utc: datetime | None = None,
+) -> tuple[bool, str]:
+    """只读检查 paper_freeze_baseline.json：90 天左轨冻结期内禁止改锁定策略、切 live 或将模拟盘成本归零。"""
+    if not isinstance(body, dict):
+        return True, ""
+    cfg_patch = body.get("config") if isinstance(body.get("config"), dict) else body
+    if not isinstance(cfg_patch, dict):
+        cfg_patch = {}
+
+    # 显式测试/紧急覆盖标放行
+    for override_key in ("override_left_track_freeze", "allow_freeze_override", "emergency_freeze_override"):
+        if bool(body.get(override_key)) or bool(cfg_patch.get(override_key)):
+            return True, ""
+
+    rt_dir = Path(config_path).resolve().parent if config_path is not None else RUNTIME
+    baseline_path = rt_dir / "paper_freeze_baseline.json"
+    if not baseline_path.is_file():
+        return True, ""
+    try:
+        doc = json.loads(baseline_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return True, ""
+    if not isinstance(doc, dict):
+        return True, ""
+
+    now_dt = now_utc if now_utc is not None else datetime.now(timezone.utc)
+    if now_dt.tzinfo is None:
+        now_dt = now_dt.replace(tzinfo=timezone.utc)
+    else:
+        now_dt = now_dt.astimezone(timezone.utc)
+
+    frozen_dt = _parse_iso_utc_safe(doc.get("frozen_utc"))
+    target_dt = _parse_iso_utc_safe(doc.get("gate_90d_target_utc"))
+    if target_dt is None and frozen_dt is not None:
+        from datetime import timedelta
+
+        target_dt = frozen_dt + timedelta(days=90)
+    if target_dt is None or now_dt >= target_dt:
+        return True, ""
+
+    rem_days = max(1, int(math.ceil((target_dt - now_dt).total_seconds() / 86400.0)))
+    target_txt = str(doc.get("gate_90d_target_utc") or target_dt.isoformat(timespec="seconds"))
+
+    # 1) 禁止 paper -> live 或开启实盘自动交易
+    req_exec = str(cfg_patch.get("execution_mode") or "").strip().lower()
+    if req_exec == "live" or bool(cfg_patch.get("live_auto_trade_enabled")) or bool(cfg_patch.get("prediction_live_enabled")):
+        return (
+            False,
+            f"左轨 90 天实盘模拟冻结期生效中（剩余约 {rem_days} 天，解冻目标 {target_txt}），"
+            "禁止由 paper 切换至 live 或开启实盘自动下单。",
+        )
+
+    # 2) 禁止修改被锁定的美股/加密左轨策略
+    tradfi_locked = str(doc.get("tradfi_strategy_locked") or "").strip()
+    if tradfi_locked and "strategy_mode" in cfg_patch:
+        req_strat = str(cfg_patch.get("strategy_mode") or "").strip()
+        if req_strat and req_strat != tradfi_locked:
+            return (
+                False,
+                f"左轨冻结期禁止修改美股锁定策略：当前锁定 {tradfi_locked}，拒绝改为 {req_strat}"
+                f"（剩余约 {rem_days} 天，解冻目标 {target_txt}）。",
+            )
+
+    crypto_locked = str(doc.get("crypto_strategy_locked") or "").strip().lower()
+    if crypto_locked and "crypto_strategy_mode" in cfg_patch:
+        req_cstrat = str(cfg_patch.get("crypto_strategy_mode") or "").strip().lower()
+        if req_cstrat and req_cstrat != crypto_locked:
+            return (
+                False,
+                f"左轨冻结期禁止修改加密锁定策略：当前锁定 {crypto_locked}，拒绝改为 {req_cstrat}"
+                f"（剩余约 {rem_days} 天，解冻目标 {target_txt}）。",
+            )
+
+    # 3) 禁止将模拟盘摩擦成本（手续费/滑点）归零或设为负数
+    containers: list[dict[str, Any]] = [cfg_patch]
+    for ov_field in ("risk_overrides", "strategy_overrides", "alpha_x_overrides"):
+        sub = cfg_patch.get(ov_field)
+        if isinstance(sub, dict):
+            containers.append(sub)
+    for container in containers:
+        for k in _PAPER_COST_ZERO_GUARD_KEYS:
+            if k not in container:
+                continue
+            raw_v = container.get(k)
+            if raw_v in (None, "") or isinstance(raw_v, bool):
+                continue
+            try:
+                fval = float(raw_v)
+            except (TypeError, ValueError):
+                continue
+            if not math.isfinite(fval) or fval <= 0.0:
+                return (
+                    False,
+                    f"左轨冻结期禁止将模拟盘摩擦成本参数 {k} 归零或设为非正值（收到 {raw_v!r}），"
+                    f"以防虚增纸面净值（剩余约 {rem_days} 天，解冻目标 {target_txt}）。",
+                )
+
+    return True, ""
 
 
 def _custom_strategies_dir_for_server(srv: Any) -> Path | None:
@@ -276,6 +408,7 @@ def handle_trading_get(handler: Any, srv: Any, path: str, qs: dict[str, list[str
                         for row in scan_data["rows"][:12]:
                             if isinstance(row, dict) and row.get("symbol"):
                                 sub_syms.append(str(row["symbol"]).upper())
+                    sub_syms = list(dict.fromkeys(s for s in sub_syms if s))[:120]
                     feed = get_realtime_feed(
                         req_venue,
                         symbols=sub_syms if sub_syms else None,
@@ -479,6 +612,12 @@ def handle_trading_get(handler: Any, srv: Any, path: str, qs: dict[str, list[str
             domain = str((qs.get("domain") or [""])[0] or rt_cfg.active_domain or "tradfi").strip().lower()
             raw_kline_sym = str((qs.get("kline_sym") or [""])[0] or "").strip().upper()
             kline_sym = raw_kline_sym if (raw_kline_sym and all(ch.isalnum() or ch in "._-" for ch in raw_kline_sym) and len(raw_kline_sym) <= 24) else ""
+            raw_extra_syms = str((qs.get("symbols") or [""])[0] or "").strip()
+            extra_syms = [
+                s.strip().upper()
+                for s in raw_extra_syms.split(",")
+                if s.strip() and all(ch.isalnum() or ch in "._-" for ch in s.strip()) and len(s.strip()) <= 24
+            ][:40]
             now_iso = datetime.now(timezone.utc).isoformat()
 
             if domain == "crypto":
@@ -510,6 +649,8 @@ def handle_trading_get(handler: Any, srv: Any, path: str, qs: dict[str, list[str
                 sub_syms_mtm: list[str] = []
                 if kline_sym:
                     sub_syms_mtm.append(kline_sym)
+                if extra_syms:
+                    sub_syms_mtm.extend(extra_syms)
                 if isinstance(ax_state, dict) and isinstance(ax_state.get("positions"), dict):
                     sub_syms_mtm.extend(str(k).upper() for k in ax_state["positions"].keys())
                 sub_syms_mtm.extend(str(s).upper() for s in list(rt_cfg.crypto_universe)[:6])
@@ -517,6 +658,7 @@ def handle_trading_get(handler: Any, srv: Any, path: str, qs: dict[str, list[str
                     for row in scan_data["rows"][:12]:
                         if isinstance(row, dict) and row.get("symbol"):
                             sub_syms_mtm.append(str(row["symbol"]).upper())
+                sub_syms_mtm = list(dict.fromkeys(s for s in sub_syms_mtm if s))[:120]
                 feed = get_realtime_feed(
                     vid,
                     symbols=sub_syms_mtm if sub_syms_mtm else None,
@@ -563,7 +705,7 @@ def handle_trading_get(handler: Any, srv: Any, path: str, qs: dict[str, list[str
                 if isinstance(status_data, dict) and isinstance(status_data.get("signals"), dict):
                     sig_syms.extend(str(k).upper() for k in list(status_data["signals"].keys())[:12])
                 lead_syms = [kline_sym] if kline_sym else []
-                watch_syms = list(dict.fromkeys([*lead_syms, *pos_syms, *sig_syms, *DEFAULT_TRADFI_WATCH_SYMBOLS]))[:200]
+                watch_syms = list(dict.fromkeys([*lead_syms, *extra_syms, *pos_syms, *sig_syms, *DEFAULT_TRADFI_WATCH_SYMBOLS]))[:200]
                 t_feed = get_tradfi_realtime_feed(vid, symbols=watch_syms, auto_start=bg_feeds)
                 t_ticks = t_feed.all_snapshots()
                 _, mtm = overlay_tradfi_realtime_mtm(status_data, paper_ledger, t_ticks)
@@ -669,6 +811,18 @@ def handle_trading_get(handler: Any, srv: Any, path: str, qs: dict[str, list[str
 def handle_trading_post(handler: Any, srv: Any, path: str, body: dict[str, Any]) -> bool:
     if path == "/api/settings":
         try:
+            # 0) 90 天左轨冻结期只读守卫：禁止篡改锁定策略、paper -> live 或将模拟盘成本归零
+            freeze_ok, freeze_reason = _check_left_track_freeze_guard(
+                body,
+                config_path=srv.runtime_config_path,
+            )
+            if not freeze_ok:
+                handler._send_json(
+                    {"ok": False, "code": "LEFT_TRACK_FROZEN", "error": sanitize_text(freeze_reason)},
+                    403,
+                )
+                return True
+
             # 安全金库 MFA 改为自愿可选增强：
             # - 未注册金库时，实盘凭据通过本机 OS 硬件加密（DPAPI）保存；
             # - 一旦用户主动初始化了安全金库，则由 secrets_store.set_secret() 强制校验解封态（封存时抛 SecretStoreError -> 403 VAULT_SEALED）。

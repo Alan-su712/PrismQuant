@@ -386,11 +386,31 @@ class DashboardAuthManager:
                 if self._failed_attempts >= MAX_FAILED_ATTEMPTS:
                     self._lockout_until = now + LOCKOUT_SECONDS
                     self._failed_attempts = 0
+                    return 429, {
+                        "ok": False,
+                        "code": "AUTH_LOCKED",
+                        "error": f"连续校验失败达到上限，已临时锁定 {LOCKOUT_SECONDS} 秒",
+                        "lockout_remaining_sec": LOCKOUT_SECONDS,
+                    }, None
                 return 403, {"ok": False, "code": "TOTP_INVALID", "error": str(err)}, None
 
             if not ok_mfa:
                 self._failed_attempts += 1
-                return 403, {"ok": False, "code": "TOTP_INVALID", "error": "Authenticator 6 位动态验证码无效"}, None
+                if self._failed_attempts >= MAX_FAILED_ATTEMPTS:
+                    self._lockout_until = now + LOCKOUT_SECONDS
+                    self._failed_attempts = 0
+                    return 429, {
+                        "ok": False,
+                        "code": "AUTH_LOCKED",
+                        "error": f"连续校验失败达到上限，已临时锁定 {LOCKOUT_SECONDS} 秒",
+                        "lockout_remaining_sec": LOCKOUT_SECONDS,
+                    }, None
+                return 403, {
+                    "ok": False,
+                    "code": "TOTP_INVALID",
+                    "error": "Authenticator 6 位动态验证码无效",
+                    "remaining_attempts": max(0, MAX_FAILED_ATTEMPTS - self._failed_attempts),
+                }, None
 
             self._failed_attempts = 0
             self._lockout_until = 0.0
@@ -419,15 +439,69 @@ class DashboardAuthManager:
         *,
         confirm_phrase: str,
         wipe_paths: list[Path] | None = None,
+        session_token: str | None = None,
+        totp_code: str = "",
+        recovery_key: str = "",
+        verify_totp_fn: Any = None,
+        verify_recovery_fn: Any = None,
+        require_auth: bool = False,
+        pre_wipe_hook: Any = None,
     ) -> tuple[int, dict[str, Any]]:
-        """恢复出厂设置：忘记密码且无验证器时的唯一兜底路径——清空所有密钥、金库、配置与管理员账户。"""
+        """恢复出厂设置：当管理员锁启用且 require_auth=True 时，禁止未认证仅凭硬编码短语销毁金库与配置。"""
         with self._lock:
+            now = time.time()
+            if require_auth and self.is_enabled():
+                authed = bool(session_token and self.is_authenticated(session_token))
+                if not authed:
+                    if now < self._lockout_until:
+                        rem = max(1, int(round(self._lockout_until - now)))
+                        return 429, {
+                            "ok": False,
+                            "code": "AUTH_LOCKED",
+                            "error": f"连续校验失败次数过多，请 {rem} 秒后重试",
+                            "lockout_remaining_sec": rem,
+                        }
+                    clean_totp = str(totp_code or "").strip()
+                    clean_rk = str(recovery_key or "").strip()
+                    attempted_factor = False
+                    if clean_totp and callable(verify_totp_fn):
+                        attempted_factor = True
+                        try:
+                            authed = bool(verify_totp_fn(clean_totp))
+                        except Exception:  # noqa: BLE001
+                            authed = False
+                    if not authed and clean_rk and callable(verify_recovery_fn):
+                        attempted_factor = True
+                        try:
+                            authed = bool(verify_recovery_fn(clean_rk))
+                        except Exception:  # noqa: BLE001
+                            authed = False
+                    if not authed:
+                        if attempted_factor:
+                            self._failed_attempts += 1
+                            if self._failed_attempts >= MAX_FAILED_ATTEMPTS:
+                                self._lockout_until = now + LOCKOUT_SECONDS
+                                self._failed_attempts = 0
+                                return 429, {
+                                    "ok": False,
+                                    "code": "AUTH_LOCKED",
+                                    "error": f"连续校验失败达到上限，已临时锁定 {LOCKOUT_SECONDS} 秒",
+                                    "lockout_remaining_sec": LOCKOUT_SECONDS,
+                                }
+                        return 403, {
+                            "ok": False,
+                            "code": "FACTORY_RESET_AUTH_REQUIRED",
+                            "error": "管理员登录保护已启用，恢复出厂设置必须提供有效管理员会话、TOTP 动态码或离线恢复密钥",
+                        }
+
             if str(confirm_phrase or "").strip().upper() != FACTORY_RESET_PHRASE:
                 return 400, {
                     "ok": False,
                     "code": "CONFIRM_PHRASE_MISMATCH",
                     "error": f"请准确输入确认短语 `{FACTORY_RESET_PHRASE}` 后再执行恢复出厂设置",
                 }
+            if callable(pre_wipe_hook):
+                pre_wipe_hook()
             wiped: list[str] = []
             targets: list[Path] = [self.path, self.seal_path]
             for p in (wipe_paths or []):

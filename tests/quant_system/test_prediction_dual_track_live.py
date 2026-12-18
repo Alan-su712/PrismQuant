@@ -209,7 +209,7 @@ def test_dual_track_live_gate_and_vault_settings(tmp_path: Path) -> None:
     assert "私钥就绪" in poly_c3_after["current"]
 
 
-def test_dashboard_routes_binance_probe_and_dual_track_live_mode(tmp_path: Path) -> None:
+def test_dashboard_routes_binance_probe_and_dual_track_live_mode(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import types
 
     from quant_system.dashboard.routes_prediction_lab import handle_prediction_lab_post
@@ -245,22 +245,34 @@ def test_dashboard_routes_binance_probe_and_dual_track_live_mode(tmp_path: Path)
     assert captured[-1][1]["ok"] is True
     assert captured[-1][1]["market_count"] == 3
 
-    # 2. /api/prediction/live-mode 路由测试：携带 prediction_live_provider="binance_prediction" 持久化
+    # 2. /api/prediction/live-mode 路由测试：未达标先拦截 403，达标后携带 prediction_live_provider="binance_prediction" 持久化
     captured.clear()
     totp_code = compute_totp(totp_secret)
+    live_body = {
+        "mode": "live",
+        "live_manual_read": True,
+        "acknowledge_risk": True,
+        "confirm_phrase": "CONFIRM LIVE",
+        "prediction_max_stake_usd": 25,
+        "prediction_live_provider": "binance_prediction",
+        "totp_code": totp_code,
+    }
+    assert handle_security_post(_DummyHandler(), srv, "/api/prediction/live-mode", live_body) is True
+    assert captured[-1][0] == 403 and captured[-1][1]["code"] == "PREDICTION_LIVE_GATE_BLOCKED"
+
+    from quant_system.prediction import clob_live_executor as _pred_cle
+
+    monkeypatch.setattr(
+        _pred_cle,
+        "evaluate_prediction_live_gate",
+        lambda **kw: {"live_unlocked": True, "passed_count": 5, "total_count": 5, "checks": []},
+    )
+    captured.clear()
     handled_live = handle_security_post(
         _DummyHandler(),
         srv,
         "/api/prediction/live-mode",
-        {
-            "mode": "live",
-            "live_manual_read": True,
-            "acknowledge_risk": True,
-            "confirm_phrase": "CONFIRM LIVE",
-            "prediction_max_stake_usd": 25,
-            "prediction_live_provider": "binance_prediction",
-            "totp_code": totp_code,
-        },
+        live_body,
     )
     assert handled_live is True
     status, resp = captured[-1]
@@ -271,7 +283,7 @@ def test_dashboard_routes_binance_probe_and_dual_track_live_mode(tmp_path: Path)
     assert load_runtime_config(cfg_path).prediction_live_provider == "binance_prediction"
 
 
-def test_prediction_live_gate_and_unlock_without_vault_enrollment(tmp_path: Path) -> None:
+def test_prediction_live_gate_and_unlock_without_vault_enrollment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """安全金库 MFA 为自愿可选：未注册金库时通过基础硬件加密托管凭据同样绿灯放行并允许免 MFA 解锁实盘。"""
     import types
 
@@ -314,6 +326,13 @@ def test_prediction_live_gate_and_unlock_without_vault_enrollment(tmp_path: Path
         security_vault=vault,
         security_audit=types.SimpleNamespace(record=lambda *a, **k: None),
         kill_switch_path=tmp_path / "KILL_SWITCH",
+    )
+    from quant_system.prediction import clob_live_executor as _pred_cle
+
+    monkeypatch.setattr(
+        _pred_cle,
+        "evaluate_prediction_live_gate",
+        lambda **kw: {"live_unlocked": True, "passed_count": 5, "total_count": 5, "checks": []},
     )
     handled = handle_security_post(
         _DummyHandler(),

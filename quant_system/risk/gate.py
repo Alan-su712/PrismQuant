@@ -123,6 +123,10 @@ class Rejected:
     reason: str
 
 
+def _is_finite_num(value: object) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(float(value))
+
+
 def check_order(
     intent: OrderIntent,
     state: RiskState,
@@ -134,6 +138,41 @@ def check_order(
 
     if side not in {"BUY", "SELL"}:
         return Rejected(sym, side, f"非法委托方向：{intent.side}")
+
+    # 入口浮点参数全量 Fail-Closed 有限性检查（杜绝 NaN/Inf 绕过任何比较分支）
+    if not (
+        _is_finite_num(state.cash)
+        and _is_finite_num(state.daily_pnl)
+        and _is_finite_num(state.max_gross_leverage)
+        and _is_finite_num(state.gross_position_notional)
+        and (state.account_equity is None or _is_finite_num(state.account_equity))
+    ):
+        return Rejected(sym, side, "风控账户状态包含非有限数值 (NaN/Inf)，Fail-Closed 拒单")
+    if not (
+        _is_finite_num(intent.desired_notional)
+        and _is_finite_num(intent.desired_quantity)
+        and (intent.sell_quantity is None or _is_finite_num(intent.sell_quantity))
+        and (intent.reference_price is None or _is_finite_num(intent.reference_price))
+    ):
+        return Rejected(sym, side, f"{sym} 委托意图参数包含非有限数值 (NaN/Inf)，Fail-Closed 拒单")
+    if not (
+        _is_finite_num(settings.max_spread_bps)
+        and _is_finite_num(settings.max_quote_age_s)
+        and _is_finite_num(settings.limit_offset_bps)
+        and _is_finite_num(settings.max_limit_deviation_pct)
+        and _is_finite_num(settings.max_position_pct)
+        and _is_finite_num(settings.max_order_notional_usd)
+        and _is_finite_num(settings.min_order_notional_usd)
+        and _is_finite_num(settings.daily_loss_limit_usd)
+        and _is_finite_num(settings.capital_usd)
+    ):
+        return Rejected(sym, side, "风控配置参数包含非有限数值 (NaN/Inf)，Fail-Closed 拒单")
+    for o in state.open_orders:
+        if not (_is_finite_num(o.quantity) and _is_finite_num(o.limit_price)):
+            return Rejected(sym, side, f"在途挂单 {o.order_id} 包含非有限数值 (NaN/Inf)，Fail-Closed 拒单")
+    for p_sym, p in state.positions.items():
+        if not (_is_finite_num(p.quantity) and _is_finite_num(p.avg_price) and _is_finite_num(p.market_value)):
+            return Rejected(sym, side, f"持仓 {p_sym} 包含非有限数值 (NaN/Inf)，Fail-Closed 拒单")
 
     if state.kill_switch_active and side == "BUY":
         return Rejected(sym, side, "紧急停止开关 (KILL_SWITCH) 已激活，禁止开新仓")
@@ -180,7 +219,7 @@ def check_order(
         return Rejected(sym, side, f"{sym} 缺少有效买卖盘报价")
 
     age = quote.age_seconds(state.now)
-    if age > settings.max_quote_age_s or age < -5.0:
+    if not math.isfinite(age) or age > settings.max_quote_age_s or age < -5.0:
         return Rejected(sym, side, f"{sym} 报价已过期 ({age:.1f}s)")
 
     if is_non_rth_us and not settings.allow_extended_hours_orders:
@@ -193,7 +232,7 @@ def check_order(
     else:
         base_spread_limit = float(settings.max_spread_bps)
     spread_limit = base_spread_limit if side == "BUY" else max(base_spread_limit * 2.0, 50.0)
-    if quote.spread_bps > spread_limit:
+    if not math.isfinite(quote.spread_bps) or quote.spread_bps > spread_limit:
         return Rejected(sym, side, f"{sym} 买卖点差过大 ({quote.spread_bps:.1f} bps)")
 
     mid = quote.mid
@@ -287,9 +326,13 @@ def check_order(
             else 1.0
         )
 
+        cur_equity = state.equity
+        if not math.isfinite(cur_equity) or cur_equity <= 0.0:
+            return Rejected(sym, side, f"账户净值无效或已归零 ({cur_equity})，禁止开新仓")
+
         current_pos_notional = float(held_sym.quantity) * mid if has_active_pos else 0.0
         if eff_lev <= 1.0 + 1e-9:
-            base_eq = state.equity if state.equity > 0 else settings.capital_usd
+            base_eq = cur_equity
             target_pos_cap = base_eq * pos_pct * session_scale
             if light == "yellow" and settings.llm_required and settings.strategy_mode not in _PURE_MATH_NO_LLM_STRATEGIES:
                 target_pos_cap *= 0.5
@@ -298,23 +341,19 @@ def check_order(
                 if intent.allow_topup
                 else target_pos_cap
             )
-            avail_cash = (
-                max(0.0, state.cash)
-                if state.account_equity is not None
-                else max(0.0, state.cash - state.open_buy_notional)
-            )
+            avail_cash = max(0.0, float(state.cash) - state.open_buy_notional)
             eff_max_order = settings.max_order_notional_usd
             allowed_cap = min(eff_max_order, max_pos_notional, avail_cash)
             final_bp_limit = avail_cash
         else:
-            base_eq = max(state.equity, settings.capital_usd)
+            base_eq = max(cur_equity, settings.capital_usd)
             target_pos_cap = base_eq * pos_pct * eff_lev * session_scale
             if light == "yellow" and settings.llm_required and settings.strategy_mode not in _PURE_MATH_NO_LLM_STRATEGIES:
                 target_pos_cap *= 0.5
             max_pos_notional = max(0.0, target_pos_cap - current_pos_notional)
             buying_power = max(
                 0.0,
-                state.equity * eff_lev - float(state.gross_position_notional) - state.open_buy_notional,
+                cur_equity * eff_lev - float(state.gross_position_notional) - state.open_buy_notional,
             )
             eff_max_order = max(settings.max_order_notional_usd, base_eq * pos_pct * eff_lev)
             allowed_cap = min(eff_max_order, max_pos_notional, buying_power)
@@ -369,8 +408,8 @@ def check_order(
         return Rejected(sym, side, f"未持有 {sym}，严禁裸卖空")
 
     if intent.sell_quantity is not None:
-        if float(intent.sell_quantity) <= 0:
-            return Rejected(sym, side, "卖出数量必须大于 0")
+        if not _is_finite_num(intent.sell_quantity) or float(intent.sell_quantity) <= 0:
+            return Rejected(sym, side, "卖出数量必须为有限正数 (> 0)")
         req_qty = min(held.quantity, float(intent.sell_quantity))
     else:
         req_qty = float(intent.desired_quantity) if intent.desired_quantity > 0 else held.quantity

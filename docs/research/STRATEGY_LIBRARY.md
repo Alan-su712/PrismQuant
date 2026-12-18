@@ -113,9 +113,9 @@
 
 ---
 
-## 四、`v0.34.0` 当前策略目录与研究内核现状（2026-12-16）
+## 四、`v0.35.0` 当前策略目录与研究内核现状（2026-12-16）
 
-在严格保留上述 **0/35** 历史证伪结论与 `2025+` `holdout/` 封存纪律的前提下，PrismQuant `v0.34.0`（`Lumen OS 1.5`）的当前线上策略目录与科研基础设施如下：
+在严格保留上述 **0/35** 历史证伪结论与 `2025+` `holdout/` 封存纪律的前提下，PrismQuant `v0.35.0`（`Lumen OS 1.5`）的当前线上策略目录与科研基础设施如下：
 
 1. **5 大核心内置策略 + 9 项折叠基线**：
    - **5 Core Strategies**：`pure_math_cta`、`broad_quant_50`、`intraday_pulse`、`core_index`、`alpha_stock_swing`（其中 `alpha_stock_swing` 保持 `paper_only=True, validated=False`）。

@@ -94,12 +94,12 @@ def test_binance_futures_client_tradfi_parsing_and_atomic_stop_rollback() -> Non
     assert info["counts_by_type"]["COIN"] == 1
     assert info["counts_by_type"]["EQUITY"] == 1
 
-    # 超过交易所法定最大档位 125x 在客户端前置即遭阻断
+    # 超过全局安全硬顶 30x 在客户端前置即遭阻断
     try:
         cli.ensure_isolated_and_leverage("BTCUSDT", 150)
-        assert False, "should reject >125x"
+        assert False, "should reject >30x"
     except Exception as err:
-        assert "125x" in str(err)
+        assert "30x" in str(err)
 
     # 服务端 STOP_MARKET 失败时自动市价回滚平仓，绝不留裸奔仓位
     try:

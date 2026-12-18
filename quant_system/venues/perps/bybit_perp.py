@@ -44,6 +44,8 @@ from quant_system.venues.perps.base import (
     unconfigured_account_summary,
 )
 
+HARD_MAX_LEVERAGE = 30
+
 BYBIT_PROFILE = ExchangeProfile(
     venue_id="bybit",
     display_name="Bybit",
@@ -232,6 +234,13 @@ class BybitOmniAdapter(BaseOmniPerpAdapter):
             index = to_float(r.get("indexPrice"), mark)
             fr = to_float(r.get("fundingRate"), 0.0)
             basis_bps = ((mark - index) / index * 10000.0) if index > 1e-12 else 0.0
+            iv_sec: int | None = None
+            raw_iv_h = r.get("fundingIntervalHour")
+            if raw_iv_h is not None and str(raw_iv_h).strip() != "":
+                iv_h = to_float(raw_iv_h, 0.0)
+                if math.isfinite(iv_h) and iv_h > 0.0:
+                    iv_sec = int(round(iv_h * 3600.0))
+            ann_mult = (86400.0 / float(iv_sec) * 365.0 * 100.0) if (iv_sec and iv_sec > 0) else (3.0 * 365.0 * 100.0)
             out[sym] = {
                 "symbol": sym,
                 "mark_price": mark,
@@ -239,8 +248,9 @@ class BybitOmniAdapter(BaseOmniPerpAdapter):
                 "basis_bps": round(basis_bps, 2),
                 "last_funding_rate": fr,
                 "last_funding_pct": round(fr * 100.0, 4),
-                "annualized_funding_pct": round(fr * 3.0 * 365.0 * 100.0, 2),
+                "annualized_funding_pct": round(fr * ann_mult, 2),
                 "next_funding_ms": int(to_float(r.get("nextFundingTime"), 0.0)),
+                "funding_interval_sec": iv_sec,
             }
         return out
 
@@ -406,9 +416,8 @@ class BybitOmniAdapter(BaseOmniPerpAdapter):
     def ensure_isolated_and_leverage(self, symbol: str, leverage: int) -> dict[str, Any]:
         sym = _norm_bybit_symbol(symbol)
         lev = int(leverage)
-        if lev < 1 or lev > 125:
-            raise BrokerError("rejected", f"无效杠杆倍数 {lev}x，需在交易所支持范围 [1x, 125x] 内。")
-        uta_fallback: str | None = None
+        if lev < 1 or lev > HARD_MAX_LEVERAGE:
+            raise BrokerError("rejected", f"风控硬锁拦截：请求杠杆 {lev}x 超出 Bybit 合约硬上限 [1x, {HARD_MAX_LEVERAGE}x]。")
         try:
             self._signed_request(
                 "POST",
@@ -425,20 +434,28 @@ class BybitOmniAdapter(BaseOmniPerpAdapter):
                         if isinstance(row, dict) and to_float(row.get("size"), 0.0) > 1e-9 and str(row.get("symbol") or "").upper() != sym:
                             has_other_positions = True
                             break
-                except Exception:  # noqa: BLE001
-                    has_other_positions = False
+                except Exception as pos_err:  # noqa: BLE001
+                    raise BrokerError(
+                        "rejected",
+                        f"Bybit UTA 查询账户其他活跃持仓失败，无法安全切换逐仓隔离，已 Fail-Closed 拒绝开仓 ({sym}): {pos_err}",
+                    ) from None
                 if has_other_positions:
-                    uta_fallback = "existing_positions_preserved"
                     logging.getLogger(__name__).warning(
-                        "Bybit UTA 检测到账户存在其他活跃合约持仓，已跳过全局 set-margin-mode (%s)", sym
+                        "Bybit UTA 检测到账户存在其他活跃合约持仓，无法切换全局逐仓，已 Fail-Closed 拒绝开仓 (%s)", sym
                     )
-                else:
-                    try:
-                        self._signed_request("POST", "/v5/account/set-margin-mode", {"setMarginMode": "ISOLATED_MARGIN"})
-                    except BrokerError as uta_err:
-                        uta_msg = str(uta_err).lower()
-                        if "not modified" not in uta_msg and "same" not in uta_msg and "already" not in uta_msg:
-                            uta_fallback = f"account_mode_switch_rejected: {uta_err}"
+                    raise BrokerError(
+                        "rejected",
+                        f"Bybit UTA 检测到账户存在其他活跃合约持仓，无法安全切换至逐仓 ISOLATED_MARGIN，严禁降级全仓下单 ({sym})",
+                    ) from None
+                try:
+                    self._signed_request("POST", "/v5/account/set-margin-mode", {"setMarginMode": "ISOLATED_MARGIN"})
+                except BrokerError as uta_err:
+                    uta_msg = str(uta_err).lower()
+                    if "not modified" not in uta_msg and "same" not in uta_msg and "already" not in uta_msg:
+                        raise BrokerError(
+                            "rejected",
+                            f"Bybit UTA 切换逐仓 ISOLATED_MARGIN 失败，严禁降级全仓下单 ({sym}): {uta_err}",
+                        ) from None
             elif not any(code in msg_l for code in ("110026", "110043", "not modified")):
                 raise
         try:
@@ -452,15 +469,12 @@ class BybitOmniAdapter(BaseOmniPerpAdapter):
                 lev_res = {"note": "leverage_unchanged"}
             else:
                 raise
-        out: dict[str, Any] = {
+        return {
             "symbol": sym,
-            "marginType": "UTA_ACCOUNT_MARGIN" if uta_fallback else "ISOLATED",
+            "marginType": "ISOLATED",
             "leverage": lev,
             "exchange_ack": lev_res,
         }
-        if uta_fallback:
-            out["uta_fallback"] = uta_fallback
-        return out
 
     def place_maker_protected_entry(
         self,
@@ -703,8 +717,8 @@ class BybitOmniAdapter(BaseOmniPerpAdapter):
         }
 
     def flatten_position(self, symbol: str) -> dict[str, Any]:
+        """先查仓并提交 reduceOnly 市价平仓单，全部平仓成功后才撤销残留保护单（严防平仓失败致止损被撤光裸奔）。"""
         sym = _norm_bybit_symbol(symbol)
-        self._signed_request("POST", "/v5/order/cancel-all", {"category": "linear", "symbol": sym})
         pos_res = self._signed_request("GET", "/v5/position/list", {"category": "linear", "symbol": sym})
         step_sz = float((self._meta_cache.get(sym) or {}).get("step_size") or 0.0)
         closed = []
@@ -729,4 +743,5 @@ class BybitOmniAdapter(BaseOmniPerpAdapter):
                 },
             )
             closed.append(r)
+        self._signed_request("POST", "/v5/order/cancel-all", {"category": "linear", "symbol": sym})
         return {"symbol": sym, "closed_orders": closed}

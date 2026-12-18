@@ -290,32 +290,32 @@ def test_precision_micro_snipe_30x_40x_corridor_and_bybit_okx_parity(tmp_path: P
     assert any(e.get("event") == "BREAKEVEN_ARMED" for e in evs)
     assert float(fsm.state["positions"]["BTCUSDT"]["server_stop_price"]) > entry
 
-    # 3) Bybit & OKX 适配器均允许至交易所合规 125x 且拦截超限 150x
+    # 3) Bybit & OKX 适配器全线统一全局硬顶 30x，并拦截 >30x（40x/150x）
     def _mock_bybit(_m: str, url: str, _h: dict, _b: bytes | None, _t: float):
         if "switch-isolated" in url or "set-leverage" in url:
             return {"retCode": 0, "retMsg": "OK", "result": {}}
         return {"retCode": 0, "result": {}}
 
     bybit = BybitOmniAdapter(api_key="k", api_secret="s", transport=_mock_bybit)
-    assert bybit.ensure_isolated_and_leverage("BTCUSDT", 40)["leverage"] == 40
-    assert bybit.ensure_isolated_and_leverage("BTCUSDT", 50)["leverage"] == 50
-    try:
-        bybit.ensure_isolated_and_leverage("BTCUSDT", 150)
-        assert False, "bybit must reject 150x"
-    except Exception as err:
-        assert "125x" in str(err)
+    assert bybit.ensure_isolated_and_leverage("BTCUSDT", 30)["leverage"] == 30
+    for bad_lev in (31, 40, 150):
+        try:
+            bybit.ensure_isolated_and_leverage("BTCUSDT", bad_lev)
+            assert False, f"bybit must reject {bad_lev}x"
+        except Exception as err:
+            assert "30x" in str(err)
 
     def _mock_okx(_m: str, url: str, _h: dict, _b: bytes | None, _t: float):
-        return {"code": "0", "msg": "", "data": [{"lever": "40"}]}
+        return {"code": "0", "msg": "", "data": [{"lever": "30"}]}
 
     okx = OKXOmniAdapter(api_key="k", api_secret="s", passphrase="p", transport=_mock_okx)
-    assert okx.ensure_isolated_and_leverage("BTCUSDT", 40)["leverage"] == 40
-    assert okx.ensure_isolated_and_leverage("BTCUSDT", 50)["leverage"] == 50
-    try:
-        okx.ensure_isolated_and_leverage("BTCUSDT", 150)
-        assert False, "okx must reject 150x"
-    except Exception as err:
-        assert "125x" in str(err)
+    assert okx.ensure_isolated_and_leverage("BTCUSDT", 30)["leverage"] == 30
+    for bad_lev in (31, 40, 150):
+        try:
+            okx.ensure_isolated_and_leverage("BTCUSDT", bad_lev)
+            assert False, f"okx must reject {bad_lev}x"
+        except Exception as err:
+            assert "30x" in str(err)
 
     # 4) 1m 现货 K 线多源容灾：币安失败 -> Bybit V5 现货成功；若 Bybit 也失败 -> OKX V5 现货成功
     def _mock_bybit_only(_m: str, url: str, _h: dict, _b: bytes | None, _t: float):

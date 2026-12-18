@@ -826,6 +826,10 @@ def test_fix6_unified_leverage_gate_30x_redline_and_tradfi_guard_authority(tmp_p
         ),
         cfg_tf,
     )
+    (tmp_path / "futures_paper_ledger.json").write_text(
+        json.dumps({"fills": [{"symbol": "NVDAUSDT", "side": "LONG", "idx": i} for i in range(5)]}),
+        encoding="utf-8",
+    )
 
     # 2a) 美股正常交易时段：固定请求 30x NVDAUSDT -> 实际下发与 FSM 均 <= 10x 且保证金/名义额完全一致
     ad_reg = _TradFiLiveAdapter()
@@ -1098,10 +1102,10 @@ def test_p0_5_binance_protected_entry_safe_rollback_preserves_existing_and_oppos
         )
     assert err4.value.category == "fatal"
 
-    # 场景 5: 杠杆超限报错文案不再自相矛盾（无 "严禁 50x/100x"）
+    # 场景 5: 杠杆超限统一强制 30x 硬顶红线拒单
     with pytest.raises(BrokerError) as err_lev:
         cli4.ensure_isolated_and_leverage("BTCUSDT", 150)
-    assert "125x" in str(err_lev.value)
+    assert "30x" in str(err_lev.value)
     assert "严禁 50x/100x" not in str(err_lev.value)
 
 
@@ -1214,6 +1218,10 @@ def test_p0_6_pending_reconcile_positions_skipped_and_reconciled_before_update(
             crypto_ws_fast_mode=False,
         ),
         cfg_p,
+    )
+    (tmp_path / "futures_paper_ledger.json").write_text(
+        json.dumps({"fills": [{"symbol": "BTCUSDT", "side": "LONG", "idx": i} for i in range(5)]}),
+        encoding="utf-8",
     )
     ad = _PendingCycleAdapter()
     run_alpha_x_cycle(

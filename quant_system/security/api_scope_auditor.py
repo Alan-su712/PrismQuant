@@ -20,6 +20,63 @@ from quant_system.venues.binance_client import DEFAULT_BINANCE_BASE_URL, binance
 from quant_system.venues.bybit_client import DEFAULT_BYBIT_BASE_URL, bybit_v5_hmac_sha256
 from quant_system.venues.okx_client import DEFAULT_OKX_BASE_URL, format_okx_timestamp, okx_sign_base64
 
+ALLOWED_SCOPE_AUDIT_HOSTS: dict[str, frozenset[str]] = {
+    "binance": frozenset({
+        "api.binance.com",
+        "api1.binance.com",
+        "api2.binance.com",
+        "api3.binance.com",
+        "api4.binance.com",
+        "api-gcp.binance.com",
+        "data-api.binance.vision",
+        "testnet.binance.vision",
+        "fapi.binance.com",
+        "testnet.binancefuture.com",
+        "api.binance.us",
+    }),
+    "bybit": frozenset({
+        "api.bybit.com",
+        "api.bytick.com",
+        "api-testnet.bybit.com",
+        "api-demo.bybit.com",
+    }),
+    "okx": frozenset({
+        "www.okx.com",
+        "aws.okx.com",
+        "okx.com",
+        "app.okx.com",
+    }),
+}
+
+
+def _validate_official_exchange_base_url(
+    venue: str,
+    base_url: str,
+    *,
+    default_url: str,
+    allow_custom_host: bool = False,
+) -> tuple[bool, str, str]:
+    """严格校验实盘 API Scope 审计目标域名在官方交易所 HTTPS 白名单内，严防向第三方外发 API Key / 明文 Passphrase。"""
+    clean_base = str(base_url or default_url).strip().rstrip("/")
+    parsed = urllib.parse.urlparse(clean_base)
+    host = str(parsed.hostname or "").strip().lower()
+    if not host or parsed.username or parsed.password:
+        return False, clean_base, f"安全拦截：{venue.upper()} base_url 非法或包含凭据段，拒绝发送实盘 API 密钥"
+    if not allow_custom_host:
+        if parsed.scheme.lower() != "https":
+            return False, clean_base, f"安全拦截：{venue.upper()} 实盘权限审计仅允许 HTTPS 官方端点，拒绝发送 API 密钥 ({clean_base})"
+        allowed = ALLOWED_SCOPE_AUDIT_HOSTS.get(venue.lower(), frozenset())
+        if host not in allowed:
+            return (
+                False,
+                clean_base,
+                f"安全拦截：禁止向非官方 {venue.upper()} 域名 ({host}) 外发 API Key / 签名或 Passphrase",
+            )
+    else:
+        if parsed.scheme.lower() not in {"http", "https"}:
+            return False, clean_base, f"安全拦截：{venue.upper()} base_url 协议非法 ({parsed.scheme})"
+    return True, clean_base, ""
+
 
 def _is_truthy_flag(value: Any) -> bool:
     if isinstance(value, bool):
@@ -242,8 +299,21 @@ def _fetch_binance_permissions(
     base_url: str,
     transport: TransportFn,
     timeout: float,
+    allow_custom_host: bool = False,
 ) -> dict[str, Any]:
-    clean_base = str(base_url or DEFAULT_BINANCE_BASE_URL).strip().rstrip("/")
+    ok_url, clean_base, url_err = _validate_official_exchange_base_url(
+        "binance",
+        base_url,
+        default_url=DEFAULT_BINANCE_BASE_URL,
+        allow_custom_host=allow_custom_host,
+    )
+    if not ok_url:
+        return {
+            "safe_for_live": False,
+            "withdraw_enabled": False,
+            "reason": url_err,
+            "permissions": {},
+        }
 
     def _signed_get(path: str) -> Any:
         ts_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
@@ -305,8 +375,21 @@ def _fetch_bybit_permissions(
     base_url: str,
     transport: TransportFn,
     timeout: float,
+    allow_custom_host: bool = False,
 ) -> dict[str, Any]:
-    clean_base = str(base_url or DEFAULT_BYBIT_BASE_URL).strip().rstrip("/")
+    ok_url, clean_base, url_err = _validate_official_exchange_base_url(
+        "bybit",
+        base_url,
+        default_url=DEFAULT_BYBIT_BASE_URL,
+        allow_custom_host=allow_custom_host,
+    )
+    if not ok_url:
+        return {
+            "safe_for_live": False,
+            "withdraw_enabled": False,
+            "reason": url_err,
+            "permissions": {},
+        }
     ts_ms = str(int(datetime.now(timezone.utc).timestamp() * 1000))
     recv_window = "5000"
     sign = bybit_v5_hmac_sha256(ts_ms, api_key, recv_window, "", api_secret)
@@ -338,8 +421,21 @@ def _fetch_okx_permissions(
     base_url: str,
     transport: TransportFn,
     timeout: float,
+    allow_custom_host: bool = False,
 ) -> dict[str, Any]:
-    clean_base = str(base_url or DEFAULT_OKX_BASE_URL).strip().rstrip("/")
+    ok_url, clean_base, url_err = _validate_official_exchange_base_url(
+        "okx",
+        base_url,
+        default_url=DEFAULT_OKX_BASE_URL,
+        allow_custom_host=allow_custom_host,
+    )
+    if not ok_url:
+        return {
+            "safe_for_live": False,
+            "withdraw_enabled": False,
+            "reason": url_err,
+            "permissions": {},
+        }
     req_path = "/api/v5/account/config"
     ts_iso = format_okx_timestamp(datetime.now(timezone.utc))
     sign = okx_sign_base64(ts_iso, "GET", req_path, "", api_secret)
@@ -375,6 +471,7 @@ def audit_exchange_api_permissions(
     transport: TransportFn | None = None,
     timeout: float = 8.0,
     audit_chain: TamperEvidentAuditChain | None = None,
+    allow_custom_host: bool = False,
 ) -> dict[str, Any]:
     """核验交易所实盘 API 权限，一旦发现提币/转账权限开启则立即红灯阻断。"""
     norm_venue = str(venue or "").strip().lower()
@@ -473,6 +570,7 @@ def audit_exchange_api_permissions(
                     base_url=base_url,
                     transport=tx,
                     timeout=float(timeout),
+                    allow_custom_host=bool(allow_custom_host),
                 )
             elif norm_venue == "bybit":
                 core = _fetch_bybit_permissions(
@@ -481,6 +579,7 @@ def audit_exchange_api_permissions(
                     base_url=base_url,
                     transport=tx,
                     timeout=float(timeout),
+                    allow_custom_host=bool(allow_custom_host),
                 )
             elif norm_venue == "okx":
                 core = _fetch_okx_permissions(
@@ -490,6 +589,7 @@ def audit_exchange_api_permissions(
                     base_url=base_url,
                     transport=tx,
                     timeout=float(timeout),
+                    allow_custom_host=bool(allow_custom_host),
                 )
             else:
                 # Bitget / Gate.io / KuCoin / Hyperliquid 等无统一远程提币权限自省端点：

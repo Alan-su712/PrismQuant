@@ -17,8 +17,10 @@ from typing import Any, Sequence
 
 from quant_system.crypto_derivs.futures_risk_guard import HARD_MAX_LEVERAGE, CryptoLiveGate
 from quant_system.paths import (
+    FUTURES_PAPER_LEDGER_PATH,
     KILL_SWITCH_PATH,
     PAPER_LOCK_PATH,
+    RUNTIME,
     crypto_alpha_state_path,
     crypto_attribution_path,
 )
@@ -233,7 +235,63 @@ class _LocalPulseOrchestrator:
 _PULSE_SHIELDS: dict[str, _LocalPulseShield] = {}
 _PULSE_ORCHESTRATOR = _LocalPulseOrchestrator()
 _ORDER_VELOCITY_BREAKER = OrderVelocityBreaker(audit_chain=TamperEvidentAuditChain())
+_ORDER_VELOCITY_BREAKERS_LOCK = threading.Lock()
+_ORDER_VELOCITY_BREAKERS: dict[tuple[str, str], OrderVelocityBreaker] = {}
 logger = logging.getLogger(__name__)
+
+
+def _get_order_velocity_breaker(venue: str, kill_switch_path: Path) -> OrderVelocityBreaker:
+    """按 (venue, kill_switch_path) 缓存独立熔断器实例，消除多场馆并发原地改写共享属性的竞态。"""
+    norm_venue = str(venue or "default").strip().lower() or "default"
+    ks_path = Path(kill_switch_path)
+    try:
+        ks_key = str(ks_path.resolve())
+    except OSError:
+        ks_key = str(ks_path)
+    cache_key = (norm_venue, ks_key)
+    with _ORDER_VELOCITY_BREAKERS_LOCK:
+        breaker = _ORDER_VELOCITY_BREAKERS.get(cache_key)
+        if breaker is None:
+            breaker = OrderVelocityBreaker(
+                venue=norm_venue,
+                kill_switch_path=ks_path,
+                audit_chain=TamperEvidentAuditChain(ks_path.parent / "security_audit_chain.jsonl"),
+            )
+            _ORDER_VELOCITY_BREAKERS[cache_key] = breaker
+        return breaker
+
+
+def _resolve_crypto_live_gate_paper_paths(
+    venue_id: str,
+    *,
+    runtime_config_path: Path | None = None,
+    futures_paper_ledger_path: Path | None = None,
+    paper_state_path: Path | None = None,
+) -> tuple[Path, Path | None]:
+    """解析 CryptoLiveGate 校验用的合约模拟账本与 Alpha-X 模拟状态路径（严格隔离沙盒与本机 .runtime）。"""
+    if futures_paper_ledger_path is not None:
+        return Path(futures_paper_ledger_path), Path(paper_state_path) if paper_state_path is not None else None
+    if runtime_config_path is not None:
+        try:
+            rt_dir = Path(runtime_config_path).resolve().parent
+            is_sandbox = True
+            try:
+                rt_dir.relative_to(RUNTIME.resolve())
+                is_sandbox = False
+            except ValueError:
+                is_sandbox = True
+            if is_sandbox:
+                sandbox_ledger = rt_dir / "futures_paper_ledger.json"
+                sandbox_state = (
+                    Path(paper_state_path)
+                    if paper_state_path is not None
+                    else (rt_dir / f"{str(venue_id or 'binance').strip().lower()}_paper_state.json")
+                )
+                return sandbox_ledger, sandbox_state
+        except OSError:
+            pass
+    eff_paper_state = Path(paper_state_path) if paper_state_path is not None else crypto_alpha_state_path(venue_id, mode="paper")
+    return FUTURES_PAPER_LEDGER_PATH, eff_paper_state
 
 
 def crypto_paper_lock_path(venue_id: str, *, base_lock_path: Path | None = None) -> Path:
@@ -456,6 +514,8 @@ def step_ws_fast_positions(
     adapter: OmniExchangeAdapter | None = None,
     state_path: Path | None = None,
     attribution_path: Path | None = None,
+    futures_paper_ledger_path: Path | None = None,
+    min_paper_trades: int | None = None,
     max_tick_age_ms: int = 15_000,
     now: datetime | None = None,
 ) -> dict[str, Any]:
@@ -479,20 +539,31 @@ def step_ws_fast_positions(
     if fast_live_requested and (not kill_active) and (not vault_sealed):
         ex = ex or get_omni_adapter(vid, secrets_path=secrets_path, timeout=float(cur_rt.api_timeout_seconds))
         if ex.has_credentials():
-            gate = CryptoLiveGate.check(
-                kill_switch_path=eff_kill_path,
-                requested_capital_usd=min(
-                    float(capital_usd if capital_usd is not None else cur_rt.futures_live_capital_cap_usd),
-                    float(cur_rt.futures_live_capital_cap_usd),
-                )
-                if float(cur_rt.futures_live_capital_cap_usd) > 0
-                else 1.0,
-                live_capital_cap_usd=float(cur_rt.futures_live_capital_cap_usd),
-                requested_leverage=int(cur_rt.futures_leverage),
-                allow_high_leverage_sandbox=bool(cur_rt.futures_allow_high_leverage_sandbox),
-                margin_mode=str(getattr(cur_rt, "futures_margin_mode", "ISOLATED")),
-                min_paper_trades=0,
+            gate_ledger_p, gate_paper_state_p = _resolve_crypto_live_gate_paper_paths(
+                vid,
+                runtime_config_path=runtime_config_path,
+                futures_paper_ledger_path=futures_paper_ledger_path,
             )
+            gate_kwargs: dict[str, Any] = {
+                "futures_paper_ledger_path": gate_ledger_p,
+                "paper_state_path": gate_paper_state_p,
+                "kill_switch_path": eff_kill_path,
+                "requested_capital_usd": (
+                    min(
+                        float(capital_usd if capital_usd is not None else cur_rt.futures_live_capital_cap_usd),
+                        float(cur_rt.futures_live_capital_cap_usd),
+                    )
+                    if float(cur_rt.futures_live_capital_cap_usd) > 0
+                    else 1.0
+                ),
+                "live_capital_cap_usd": float(cur_rt.futures_live_capital_cap_usd),
+                "requested_leverage": int(cur_rt.futures_leverage),
+                "allow_high_leverage_sandbox": bool(cur_rt.futures_allow_high_leverage_sandbox),
+                "margin_mode": str(getattr(cur_rt, "futures_margin_mode", "ISOLATED")),
+            }
+            if min_paper_trades is not None:
+                gate_kwargs["min_paper_trades"] = int(min_paper_trades)
+            gate = CryptoLiveGate.check(**gate_kwargs)
             fast_live_armed = bool(gate["passed"])
 
     eff_cap = float(
@@ -1453,6 +1524,8 @@ def run_alpha_x_cycle(
     adapter: OmniExchangeAdapter | None = None,
     state_path: Path | None = None,
     attribution_path: Path | None = None,
+    futures_paper_ledger_path: Path | None = None,
+    min_paper_trades: int | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
     """执行一轮完整的 Alpha-X 多周期特征抓取 -> 四体制路由 -> 状态机盯市与开平仓闭环。"""
@@ -1526,15 +1599,24 @@ def run_alpha_x_cycle(
         live_cap_limit = float(rt_cfg.futures_live_capital_cap_usd)
         req_lev_check = int(leverage_override if leverage_override is not None else rt_cfg.futures_leverage)
         req_cap_check = min(cap, live_cap_limit) if live_cap_limit > 0.0 else max(1.0, cap)
-        gate_res = CryptoLiveGate.check(
-            kill_switch_path=eff_kill_path,
-            requested_capital_usd=req_cap_check,
-            live_capital_cap_usd=live_cap_limit,
-            requested_leverage=req_lev_check,
-            allow_high_leverage_sandbox=bool(rt_cfg.futures_allow_high_leverage_sandbox),
-            margin_mode=str(getattr(rt_cfg, "futures_margin_mode", "ISOLATED")),
-            min_paper_trades=0,
+        gate_ledger_p, gate_paper_state_p = _resolve_crypto_live_gate_paper_paths(
+            vid,
+            runtime_config_path=runtime_config_path,
+            futures_paper_ledger_path=futures_paper_ledger_path,
         )
+        gate_kwargs_cycle: dict[str, Any] = {
+            "futures_paper_ledger_path": gate_ledger_p,
+            "paper_state_path": gate_paper_state_p,
+            "kill_switch_path": eff_kill_path,
+            "requested_capital_usd": req_cap_check,
+            "live_capital_cap_usd": live_cap_limit,
+            "requested_leverage": req_lev_check,
+            "allow_high_leverage_sandbox": bool(rt_cfg.futures_allow_high_leverage_sandbox),
+            "margin_mode": str(getattr(rt_cfg, "futures_margin_mode", "ISOLATED")),
+        }
+        if min_paper_trades is not None:
+            gate_kwargs_cycle["min_paper_trades"] = int(min_paper_trades)
+        gate_res = CryptoLiveGate.check(**gate_kwargs_cycle)
         if not gate_res["passed"]:
             live_armed = False
             gate_msg = f"CryptoLiveGate 拦截实盘激活: {'; '.join(gate_res['reasons'])}"
@@ -2016,9 +2098,14 @@ def _run_meta_carry_4h_cycle_locked(
             if isinstance(p_pos, dict):
                 p_pos["pending_reconcile"] = True
 
-    step_events.extend(
-        fsm.update_positions(marks, atr_pcts, funding_rates_pct=funding_rates_pct, now=ref_now)
-    )
+    pre_positions_snap: dict[str, dict[str, Any]] = {}
+    pre_cooldowns_snap: dict[str, Any] = {}
+    if live_armed:
+        pre_positions_snap = copy.deepcopy(fsm.state.get("positions") or {})
+        pre_cooldowns_snap = dict(fsm.state.get("symbol_stop_cooldowns") or {})
+
+    update_events = fsm.update_positions(marks, atr_pcts, funding_rates_pct=funding_rates_pct, now=ref_now)
+    step_events.extend(update_events)
     if kill_cancel_incomplete and isinstance(kill_cancel_res, dict):
         step_events.append({
             "event": "KILL_CANCEL_INCOMPLETE",
@@ -2029,15 +2116,31 @@ def _run_meta_carry_4h_cycle_locked(
         })
     fsm.state["last_atr_pcts"] = {k: round(v, 4) for k, v in atr_pcts.items()}
 
-    if live_armed:
-        live_armed = sync_live_fsm_events(
+    recovered_sync_failed_syms: set[str] = set()
+    if live_armed and update_events:
+        errs_before = len(live_errors)
+        execs_before = len(live_executions)
+        sync_ok = sync_live_fsm_events(
             ex,
-            step_events,
+            update_events,
             live_armed=live_armed,
             vault=vault,
             live_executions=live_executions,
             live_errors=live_errors,
         )
+        if (not sync_ok) or (len(live_errors) > errs_before):
+            rec_syms = _recover_failed_live_sync_positions(
+                fsm,
+                venue_id=vid,
+                step_events=update_events,
+                pre_positions_snap=pre_positions_snap,
+                pre_cooldowns_snap=pre_cooldowns_snap,
+                live_executions=live_executions[execs_before:],
+                live_errors=live_errors[errs_before:],
+                ref_ts=ref_now.astimezone(timezone.utc).isoformat(timespec="seconds"),
+            )
+            recovered_sync_failed_syms.update(s.upper() for s in rec_syms)
+        live_armed = sync_ok
 
     # 函数内 lazy import 同源 4h Meta-Carry 权重求解器（严格 0 架构倒流）
     mc_res: dict[str, Any]
@@ -2228,6 +2331,8 @@ def _run_meta_carry_4h_cycle_locked(
                     if eff_kill_path.exists():
                         kill_active = True
                     break
+                if str(sig.symbol).upper() in recovered_sync_failed_syms:
+                    continue
                 if sig.symbol in (fsm.state.get("positions") or {}):
                     continue
 
@@ -2389,12 +2494,9 @@ def _run_meta_carry_4h_cycle_locked(
                         live_errors.append(f"open {sig.symbol}: 安全金库处于加密封存态，禁止实盘下单")
                         live_armed = False
                         continue
-                    _ORDER_VELOCITY_BREAKER.kill_switch_path = eff_kill_path
-                    _ORDER_VELOCITY_BREAKER.audit_chain = TamperEvidentAuditChain(
-                        eff_kill_path.parent / "security_audit_chain.jsonl"
-                    )
+                    vel_breaker = _get_order_velocity_breaker(vid, eff_kill_path)
                     ref_mid = float(marks.get(str(pos["symbol"])) or pos["entry_price"])
-                    ok_vel, vel_reason = _ORDER_VELOCITY_BREAKER.check_and_record_order(
+                    ok_vel, vel_reason = vel_breaker.check_and_record_order(
                         str(pos["symbol"]),
                         float(pos["entry_price"]),
                         ref_mid,
@@ -2964,9 +3066,14 @@ def _run_alpha_x_cycle_locked(
                 p_pos["pending_reconcile"] = True
 
     # 再执行已有持仓的 8h 资金费结算/强平/止损/1.2R保本/2.2R追踪更新（pending_reconcile 占位仓位会被 FSM 自动跳过）
-    step_events.extend(
-        fsm.update_positions(marks, atr_pcts, funding_rates_pct=funding_rates_pct, now=ref_now)
-    )
+    pre_positions_snap: dict[str, dict[str, Any]] = {}
+    pre_cooldowns_snap: dict[str, Any] = {}
+    if live_armed:
+        pre_positions_snap = copy.deepcopy(fsm.state.get("positions") or {})
+        pre_cooldowns_snap = dict(fsm.state.get("symbol_stop_cooldowns") or {})
+
+    update_events = fsm.update_positions(marks, atr_pcts, funding_rates_pct=funding_rates_pct, now=ref_now)
+    step_events.extend(update_events)
     if kill_cancel_incomplete and isinstance(kill_cancel_res, dict):
         step_events.append({
             "event": "KILL_CANCEL_INCOMPLETE",
@@ -2977,15 +3084,31 @@ def _run_alpha_x_cycle_locked(
         })
     fsm.state["last_atr_pcts"] = {k: round(v, 4) for k, v in atr_pcts.items()}
 
-    if live_armed:
-        live_armed = sync_live_fsm_events(
+    recovered_sync_failed_syms: set[str] = set()
+    if live_armed and update_events:
+        errs_before = len(live_errors)
+        execs_before = len(live_executions)
+        sync_ok = sync_live_fsm_events(
             ex,
-            step_events,
+            update_events,
             live_armed=live_armed,
             vault=vault,
             live_executions=live_executions,
             live_errors=live_errors,
         )
+        if (not sync_ok) or (len(live_errors) > errs_before):
+            rec_syms = _recover_failed_live_sync_positions(
+                fsm,
+                venue_id=vid,
+                step_events=update_events,
+                pre_positions_snap=pre_positions_snap,
+                pre_cooldowns_snap=pre_cooldowns_snap,
+                live_executions=live_executions[execs_before:],
+                live_errors=live_errors[errs_before:],
+                ref_ts=ref_now.astimezone(timezone.utc).isoformat(timespec="seconds"),
+            )
+            recovered_sync_failed_syms.update(s.upper() for s in rec_syms)
+        live_armed = sync_ok
 
     # 按确信度排序尝试开新仓（KILL_SWITCH 激活时强制冻结新开仓）
     # 宏观/微观震荡软门禁：若本轮加密池中位效率比偏低（震荡市），自动抬高 SQUEEZE_BREAKOUT 确信度门槛至 >=72
@@ -3017,6 +3140,8 @@ def _run_alpha_x_cycle_locked(
         for sig, min_not in candidates:
             if kill_active or (live_requested and not live_armed):
                 break
+            if str(sig.symbol).upper() in recovered_sync_failed_syms:
+                continue
             if choppy_market_guard and sig.regime == "SQUEEZE_BREAKOUT" and float(sig.conviction) < chop_min_conv:
                 continue
             is_tf_sym = str(sig.symbol).upper() in tradfi_set
@@ -3182,12 +3307,9 @@ def _run_alpha_x_cycle_locked(
                     )
                     continue
 
-                _ORDER_VELOCITY_BREAKER.kill_switch_path = eff_kill_path
-                _ORDER_VELOCITY_BREAKER.audit_chain = TamperEvidentAuditChain(
-                    eff_kill_path.parent / "security_audit_chain.jsonl"
-                )
+                vel_breaker = _get_order_velocity_breaker(vid, eff_kill_path)
                 ref_mid = float(marks.get(str(pos["symbol"])) or pos["entry_price"])
-                ok_vel, vel_reason = _ORDER_VELOCITY_BREAKER.check_and_record_order(
+                ok_vel, vel_reason = vel_breaker.check_and_record_order(
                     str(pos["symbol"]),
                     float(pos["entry_price"]),
                     ref_mid,
@@ -3259,19 +3381,20 @@ def _run_alpha_x_cycle_locked(
                 pos["pending_reconcile"] = True
                 fsm.save()
 
-                _ORDER_VELOCITY_BREAKER.audit_chain.record(
-                    "CRYPTO_LIVE_ORDER_INTENT",
-                    "INFO",
-                    {
-                        "client_intent_id": client_intent_id,
-                        "venue": vid,
-                        "symbol": str(pos["symbol"]),
-                        "side": str(pos["side"]),
-                        "quantity": float(pos["quantity"]),
-                        "entry_price": float(pos["entry_price"]),
-                        "leverage": int(pos["leverage"]),
-                    },
-                )
+                if vel_breaker.audit_chain is not None:
+                    vel_breaker.audit_chain.record(
+                        "CRYPTO_LIVE_ORDER_INTENT",
+                        "INFO",
+                        {
+                            "client_intent_id": client_intent_id,
+                            "venue": vid,
+                            "symbol": str(pos["symbol"]),
+                            "side": str(pos["side"]),
+                            "quantity": float(pos["quantity"]),
+                            "entry_price": float(pos["entry_price"]),
+                            "leverage": int(pos["leverage"]),
+                        },
+                    )
                 try:
                     place_kwargs: dict[str, Any] = {
                         "symbol": str(pos["symbol"]),
@@ -3417,7 +3540,7 @@ def _run_alpha_x_cycle_locked(
 
 
 class _CryptoKillMonitor:
-    """独立于交易周期轮询 KILL_SWITCH，在周期阻塞/等待期间也持续撤销未成交的开仓挂单。"""
+    """独立于交易周期轮询 KILL_SWITCH，在周期阻塞/等待期间也持续撤销未成交的开仓挂单（清空后优雅退避防 429/418）。"""
 
     def __init__(
         self,
@@ -3428,6 +3551,8 @@ class _CryptoKillMonitor:
         allow_live_execution: bool,
         poll_seconds: float = 0.1,
         rescan_seconds: float = 0.25,
+        clean_rescan_seconds: float = 4.0,
+        rate_limit_max_backoff_seconds: float = 30.0,
     ) -> None:
         self._exchange = exchange
         self._venue = str(venue)
@@ -3435,9 +3560,17 @@ class _CryptoKillMonitor:
         self._allow_live_execution = bool(allow_live_execution)
         self._poll_seconds = max(0.02, float(poll_seconds))
         self._rescan_seconds = max(0.0, float(rescan_seconds))
+        self._clean_rescan_seconds = max(3.0, min(5.0, float(clean_rescan_seconds)))
+        self._rate_limit_max_backoff_seconds = max(self._clean_rescan_seconds, float(rate_limit_max_backoff_seconds))
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
         self._last_warn_at = 0.0
+        self._current_interval_seconds: float = self._rescan_seconds
+
+    @staticmethod
+    def _is_rate_limited(errors_or_msg: Any) -> bool:
+        text = str(errors_or_msg or "").lower()
+        return any(tok in text for tok in ("429", "418", "rate_limit", "rate limit", "too many requests", "-1003"))
 
     def start(self) -> bool:
         if not self._allow_live_execution or self._exchange is None:
@@ -3467,6 +3600,8 @@ class _CryptoKillMonitor:
 
     def _run(self) -> None:
         last_scan = 0.0
+        next_rescan_interval = self._rescan_seconds
+        rate_backoff = 0.0
         while not self._stop_event.is_set():
             try:
                 kill_active = self._kill_switch_path.exists()
@@ -3476,10 +3611,13 @@ class _CryptoKillMonitor:
                 continue
             if not kill_active:
                 last_scan = 0.0
+                next_rescan_interval = self._rescan_seconds
+                rate_backoff = 0.0
+                self._current_interval_seconds = self._rescan_seconds
                 self._stop_event.wait(self._poll_seconds)
                 continue
             now = time.monotonic()
-            if last_scan and (now - last_scan) < self._rescan_seconds:
+            if last_scan and (now - last_scan) < next_rescan_interval:
                 self._stop_event.wait(self._poll_seconds)
                 continue
             last_scan = now
@@ -3490,7 +3628,17 @@ class _CryptoKillMonitor:
                     max_verify_attempts=4,
                 )
             except Exception as err:  # noqa: BLE001
+                if self._is_rate_limited(err):
+                    rate_backoff = min(
+                        self._rate_limit_max_backoff_seconds,
+                        max(self._clean_rescan_seconds * 1.5, (rate_backoff * 2.0) if rate_backoff > 0 else 6.0),
+                    )
+                    next_rescan_interval = rate_backoff
+                else:
+                    next_rescan_interval = max(self._rescan_seconds, 1.0)
+                self._current_interval_seconds = next_rescan_interval
                 logger.warning("[Alpha-X KILL_SWITCH] 后台急停撤单异常 (%s): %s", self._venue, err)
+                self._stop_event.wait(self._poll_seconds)
                 continue
             clean = (
                 bool(res.get("ok"))
@@ -3499,7 +3647,19 @@ class _CryptoKillMonitor:
                 and not res.get("errors")
                 and not res.get("unsupported")
             )
-            if not clean:
+            if clean:
+                rate_backoff = 0.0
+                next_rescan_interval = self._clean_rescan_seconds
+            else:
+                if self._is_rate_limited(res.get("errors")):
+                    rate_backoff = min(
+                        self._rate_limit_max_backoff_seconds,
+                        max(self._clean_rescan_seconds * 1.5, (rate_backoff * 2.0) if rate_backoff > 0 else 6.0),
+                    )
+                    next_rescan_interval = rate_backoff
+                else:
+                    rate_backoff = 0.0
+                    next_rescan_interval = self._rescan_seconds
                 now = time.monotonic()
                 if (now - self._last_warn_at) >= 5.0:
                     self._last_warn_at = now
@@ -3508,7 +3668,8 @@ class _CryptoKillMonitor:
                         self._venue,
                         res.get("errors") or res.get("remaining_entry_orders"),
                     )
-            # 即使本轮确认已清空也继续扫描：KILL 前已有在途 POST 仍可能在下一毫秒才挂到盘口。
+            self._current_interval_seconds = next_rescan_interval
+            # 即使本轮确认已清空也继续按退避周期扫描：防 KILL 前在途 POST 延迟挂单，同时绝不刷爆 429/418。
             self._stop_event.wait(self._poll_seconds)
 
 

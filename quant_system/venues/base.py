@@ -629,6 +629,8 @@ def make_json_transport(
                 cat = "auth"
             elif resp.status_code == 429:
                 cat = "rate_limit"
+            elif resp.status_code == 408 or resp.status_code >= 500:
+                cat = "network"
             else:
                 cat = "rejected"
             detail = f" ({snippet})" if snippet else ""
@@ -685,10 +687,13 @@ def make_json_transport(
                     cat = "auth"
                 elif err.code == 429:
                     cat = "rate_limit"
+                elif err.code == 408 or err.code >= 500:
+                    cat = "network"
                 else:
                     cat = "rejected"
                 detail = f" ({snippet})" if snippet else ""
                 last_err = BrokerError(cat, f"{venue_label} HTTP {err.code}{detail}")
+                last_err._http_status = err.code  # type: ignore[attr-defined]
                 if is_idempotent and err.code in {429, 502, 503, 504} and attempt + 1 < max_attempts:
                     time.sleep(0.4 * (attempt + 1))
                     continue

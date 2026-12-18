@@ -27,6 +27,13 @@ from quant_system.research_os.edfs.ledger import AppendOnlyTrialLedger, TrialLed
 from quant_system.research_os.hypothesis_registry import (
     DEFAULT_EDFS_LEDGER_PATH,
     REQUIRED_PAPER_SOAK_DAYS,
+    SEC_EVENT_REQUIRED_EVENTS,
+    _compute_is_only_sharpe,
+    _evaluate_institutional_kill_criteria,
+    _infer_dynamic_periods_per_year,
+    _load_macro_pit_series_readonly,
+    _load_sec_structured_events_readonly,
+    _slice_pods_to_is_only,
     assess_hypothesis_data_readiness,
     load_hypothesis_registry,
 )
@@ -39,6 +46,38 @@ from quant_system.research_os.institutional_portfolio_engine import (
 DEFAULT_MAX_CORR: float = 0.55
 MIN_SERVICE_MAX_CORR: float = 0.05
 MAX_SERVICE_MAX_CORR: float = 0.99
+
+STRATEGY_FAMILY_MAP: dict[str, str] = {
+    "bridgewater_antonacci_allweather": "TREND_ALLWEATHER",
+    "aqr_man_hrp_vol_trend": "TREND_ALLWEATHER",
+    "twosigma_ortho_multi_alpha": "ORTHO_EQUITY",
+    "lopez_meta_crypto_carry_trend": "CRYPTO_META_CARRY",
+    "delta_neutral_funding_carry": "DELTA_NEUTRAL_CARRY",
+    "sec_event_pead_insider": "SEC_EVENT_ALPHA",
+}
+
+
+def resolve_strategy_family(
+    strategy_preset: str,
+    report_family: str | None = None,
+) -> str:
+    """将机构策略预设稳定映射为跨家族 Multi-Pod 家族标签。"""
+    key = str(strategy_preset or "").strip().lower()
+    if key in STRATEGY_FAMILY_MAP:
+        return STRATEGY_FAMILY_MAP[key]
+    if report_family and str(report_family).strip():
+        return str(report_family).strip().upper()
+    if "allweather" in key or "aqr" in key or "trend" in key:
+        return "TREND_ALLWEATHER"
+    if "twosigma" in key or "ortho" in key:
+        return "ORTHO_EQUITY"
+    if "delta_neutral" in key:
+        return "DELTA_NEUTRAL_CARRY"
+    if "sec_event" in key:
+        return "SEC_EVENT_ALPHA"
+    if "crypto" in key or "carry" in key:
+        return "CRYPTO_META_CARRY"
+    return "OTHER_INSTITUTIONAL"
 
 _HEAVY_BLUEPRINT_KEYS: frozenset[str] = frozenset({
     "net_returns_series",
@@ -191,18 +230,22 @@ def _load_warehouse_panel_readonly(
 def _extract_pod_card(
     hyp: Any,
     report: Mapping[str, Any],
+    *,
+    pod_rets: Sequence[float] | None = None,
+    verdict: str = "SURVIVED",
+    bankrupt: bool = False,
 ) -> tuple[dict[str, Any], float]:
-    """构建单个入选 Pod 的精简纯标量详情卡，并返回排序得分（优先 oos_sharpe）。"""
+    """构建单个入选 Pod 的精简纯标量详情卡，并严格仅基于 IS（前 80%）样本计算排序得分（零 OOS 前视）。"""
     summary = report.get("summary") if isinstance(report.get("summary"), Mapping) else {}
     dsr = report.get("dsr") if isinstance(report.get("dsr"), Mapping) else {}
     cscv_pbo = report.get("cscv_pbo") if isinstance(report.get("cscv_pbo"), Mapping) else {}
     stress_2x = report.get("stress_2x") if isinstance(report.get("stress_2x"), Mapping) else {}
 
+    is_sharpe = _finite_float_or_none(
+        summary.get("is_sharpe") if "is_sharpe" in summary else report.get("is_sharpe")
+    )
     oos_sharpe = _finite_float_or_none(
         summary.get("oos_sharpe") if "oos_sharpe" in summary else report.get("oos_sharpe")
-    )
-    full_sharpe = _finite_float_or_none(
-        summary.get("full_sharpe") if "full_sharpe" in summary else report.get("full_sharpe")
     )
     raw_dd = _finite_float_or_none(
         summary.get("oos_max_dd_pct") if "oos_max_dd_pct" in summary else report.get("oos_max_dd_pct")
@@ -233,18 +276,47 @@ def _extract_pod_card(
         )
 
     eff_fee_mode = str(report.get("execution_fee_mode") or hyp.execution_fee_mode).strip().lower()
-    score = (
-        float(oos_sharpe)
-        if oos_sharpe is not None
-        else (float(full_sharpe) if full_sharpe is not None else 0.0)
+    preset = str(
+        report.get("strategy_preset") or hyp.strategy_preset or hyp.formula_or_factor or ""
+    ).strip()
+    raw_report_family = (
+        str(report.get("strategy_family")).strip()
+        if report.get("strategy_family") is not None
+        else None
     )
+    strategy_family = resolve_strategy_family(preset, raw_report_family)
+
+    # 铁律：select_orthogonal_pods 的排序分严格仅来自 IS（前 80%）样本，绝不使用 oos_sharpe 或 full_sharpe！
+    if is_sharpe is not None:
+        score = float(is_sharpe)
+    elif pod_rets is not None and len(pod_rets) >= 2:
+        pod_ppy = _finite_float_or_none(report.get("periods_per_year")) or (
+            365.0 if str(hyp.market_track).strip().lower() == "crypto" else 252.0
+        )
+        raw_split = report.get("oos_split_idx")
+        split_int = int(raw_split) if raw_split is not None and not isinstance(raw_split, bool) else None
+        score = _compute_is_only_sharpe(
+            pod_rets,
+            oos_ratio=0.20,
+            periods_per_year=pod_ppy,
+            oos_split_idx=split_int,
+        )
+        is_sharpe = score
+    else:
+        score = 0.0
 
     card: dict[str, Any] = {
         "hypothesis_id": str(hyp.hypothesis_id),
         "institution_lineage": str(hyp.institution_lineage),
         "market_track": str(hyp.market_track),
         "interval": str(hyp.interval),
+        "strategy_preset": preset,
+        "strategy_family": strategy_family,
         "execution_fee_mode": eff_fee_mode,
+        "verdict": str(verdict),
+        "bankrupt": bool(bankrupt),
+        "is_sharpe": _finite_round(is_sharpe, 3),
+        "selection_score_is": _finite_round(score, 3),
         "oos_sharpe": _finite_round(oos_sharpe, 3),
         "oos_max_dd_pct": _finite_round(oos_max_dd_pct, 2),
         "dsr_pct": _finite_round(dsr_pct, 2),
@@ -275,6 +347,9 @@ def _failure_blueprint(
     max_corr_threshold: float,
     n_trials_audit: int,
     pod_details: Sequence[Mapping[str, Any]],
+    skipped_pods: Sequence[Mapping[str, Any]] = (),
+    excluded_pods: Sequence[Mapping[str, Any]] = (),
+    selected_families: Sequence[str] = (),
 ) -> dict[str, Any]:
     return _to_lightweight_json({
         "ok": False,
@@ -283,9 +358,13 @@ def _failure_blueprint(
         "live_unlock_allowed": False,
         "required_paper_days": REQUIRED_PAPER_SOAK_DAYS,
         "error": error,
+        "selection_sample_mode": "is_only",
         "candidate_pod_ids": [str(x) for x in candidate_pod_ids],
         "selected_pod_ids": [str(x) for x in selected_pod_ids],
+        "selected_families": [str(x) for x in selected_families],
         "dropped_collinear_pods": list(dropped_collinear_pods),
+        "skipped_pods": [dict(x) for x in skipped_pods],
+        "excluded_pods": [dict(x) for x in excluded_pods],
         "max_corr_threshold": round(float(max_corr_threshold), 4),
         "n_trials_audit": int(n_trials_audit),
         "pod_details": [dict(x) for x in pod_details],
@@ -323,13 +402,35 @@ def build_orthogonal_dual_pod_blueprint(
 
     pod_returns_map: dict[str, list[float]] = {}
     pod_timestamps_map: dict[str, list[int]] = {}
+    pod_oos_split_map: dict[str, int] = {}
     pod_scores: dict[str, float] = {}
     pod_cards: dict[str, dict[str, Any]] = {}
+    skipped_pods: list[dict[str, Any]] = []
+    excluded_pods: list[dict[str, Any]] = []
     panel_cache: dict[tuple[str, str, int, int], dict[str, list[dict[str, Any]]]] = {}
+    macro_pit_cache: tuple[bool, dict[str, list[dict[str, Any]]] | None] = (False, None)
+    sec_events_cache: tuple[bool, list[dict[str, Any]]] = (False, [])
 
     for hyp in inst_hyps:
+        preset = hyp.strategy_preset or hyp.formula_or_factor
+        family = resolve_strategy_family(preset)
         readiness = assess_hypothesis_data_readiness(hyp, warehouse_path=db_path)
-        if not readiness.get("ready"):
+        defer_sec_event_to_engine = (
+            preset == "sec_event_pead_insider" and bool(readiness.get("bars_ready"))
+        )
+        if not readiness.get("ready") and not defer_sec_event_to_engine:
+            skip_item: dict[str, Any] = {
+                "hypothesis_id": str(hyp.hypothesis_id),
+                "strategy_preset": preset,
+                "strategy_family": family,
+                "market_track": str(hyp.market_track),
+                "status": "DATA_BUILDING",
+                "reason": str(readiness.get("gap_reason") or "数据尚未达标，跳过该 Pod"),
+            }
+            if "collected_events" in readiness and "required_events" in readiness:
+                skip_item["collected_events"] = int(readiness["collected_events"])
+                skip_item["required_events"] = int(readiness["required_events"])
+            skipped_pods.append(skip_item)
             continue
 
         db_market = "tradfi" if hyp.market_track == "tradfi" else "crypto"
@@ -344,29 +445,115 @@ def build_orthogonal_dual_pod_blueprint(
             )
         panel = panel_cache[cache_key]
         if len(panel) < int(hyp.min_symbols):
+            skipped_pods.append({
+                "hypothesis_id": str(hyp.hypothesis_id),
+                "strategy_preset": preset,
+                "strategy_family": family,
+                "market_track": str(hyp.market_track),
+                "status": "DATA_BUILDING",
+                "reason": (
+                    f"本地仓 {db_market}/{hyp.interval} 有效标的仅 {len(panel)} 个"
+                    f"（要求 >= {int(hyp.min_symbols)} 个）"
+                ),
+            })
             continue
 
-        preset = hyp.strategy_preset or hyp.formula_or_factor
-        eff_market = (
-            hyp.universe
-            if hyp.universe in {"tradfi", "tradfi_50", "crypto", "crypto_broad"}
-            else hyp.market_track
+        if preset == "delta_neutral_funding_carry":
+            from quant_system.research_os import delta_neutral_carry_engine as _dn_mod
+
+            dn_kwargs: dict[str, Any] = {
+                "interval": hyp.interval,
+                "run_pbo_audit": True,
+                "run_stress_2x": True,
+                "n_trials_audit": honest_n_trials,
+            }
+            if "max_open_pairs" in hyp.default_params:
+                dn_kwargs["max_open_pairs"] = int(hyp.default_params["max_open_pairs"])
+            if "safety_margin_pct" in hyp.default_params:
+                dn_kwargs["safety_margin_pct"] = float(hyp.default_params["safety_margin_pct"])
+            if "funding_ma_bars" in hyp.default_params:
+                dn_kwargs["funding_ma_bars"] = int(hyp.default_params["funding_ma_bars"])
+            if "neg_exit_streak" in hyp.default_params:
+                dn_kwargs["neg_exit_streak"] = int(hyp.default_params["neg_exit_streak"])
+            report = _dn_mod.run_delta_neutral_carry_backtest(panel, **dn_kwargs)
+        elif preset == "sec_event_pead_insider":
+            from quant_system.research_os import sec_event_alpha_engine as _sec_mod
+
+            if not sec_events_cache[0]:
+                sec_events_cache = (True, _load_sec_structured_events_readonly(db_path))
+            eff_min_events = max(
+                1, int(getattr(hyp, "min_required_events", 0) or SEC_EVENT_REQUIRED_EVENTS)
+            )
+            sec_kwargs: dict[str, Any] = {
+                "interval": hyp.interval,
+                "min_required_events": eff_min_events,
+                "run_pbo_audit": True,
+                "run_stress_2x": True,
+                "n_trials_audit": honest_n_trials,
+            }
+            if "hold_bars" in hyp.default_params:
+                sec_kwargs["hold_bars"] = int(hyp.default_params["hold_bars"])
+            if "cluster_window_days" in hyp.default_params:
+                sec_kwargs["cluster_window_days"] = int(hyp.default_params["cluster_window_days"])
+            if "min_cluster_buyers" in hyp.default_params:
+                sec_kwargs["min_cluster_buyers"] = int(hyp.default_params["min_cluster_buyers"])
+            if "min_single_buy_usd" in hyp.default_params:
+                sec_kwargs["min_single_buy_usd"] = float(hyp.default_params["min_single_buy_usd"])
+            report = _sec_mod.run_sec_event_alpha_backtest(
+                panel, sec_events_cache[1], **sec_kwargs
+            )
+        else:
+            eff_market = (
+                hyp.universe
+                if hyp.universe in {"tradfi", "tradfi_50", "crypto", "crypto_broad"}
+                else hyp.market_track
+            )
+            bt_kwargs: dict[str, Any] = {
+                "strategy_preset": preset,
+                "market": eff_market,
+                "interval": hyp.interval,
+                "rebalance_bars": int(hyp.rebalance_bars),
+                "vol_target_ann": float(hyp.vol_target_ann),
+                "execution_fee_mode": hyp.execution_fee_mode,
+                "use_hrp": True,
+                "use_meta_labeling": (preset == "lopez_meta_crypto_carry_trend"),
+                "run_pbo_audit": True,
+                "run_stress_2x": True,
+                "n_trials_audit": honest_n_trials,
+            }
+            if getattr(hyp, "use_macro_pit", False):
+                if not macro_pit_cache[0]:
+                    macro_pit_cache = (True, _load_macro_pit_series_readonly(db_path))
+                bt_kwargs["macro_pit_series"] = macro_pit_cache[1]
+            report = run_institutional_portfolio_backtest(panel, **bt_kwargs)
+
+        report_status = (
+            str(report.get("status") or "").strip().upper()
+            if isinstance(report, Mapping)
+            else ""
         )
-        report = run_institutional_portfolio_backtest(
-            panel,
-            strategy_preset=preset,
-            market=eff_market,
-            interval=hyp.interval,
-            rebalance_bars=int(hyp.rebalance_bars),
-            vol_target_ann=float(hyp.vol_target_ann),
-            execution_fee_mode=hyp.execution_fee_mode,
-            use_hrp=True,
-            use_meta_labeling=(preset == "lopez_meta_crypto_carry_trend"),
-            run_pbo_audit=True,
-            run_stress_2x=True,
-            n_trials_audit=honest_n_trials,
-        )
-        if not isinstance(report, Mapping) or not report.get("ok"):
+        if not isinstance(report, Mapping) or not report.get("ok") or report_status == "DATA_BUILDING":
+            skip_rec: dict[str, Any] = {
+                "hypothesis_id": str(hyp.hypothesis_id),
+                "strategy_preset": preset,
+                "strategy_family": family,
+                "market_track": str(hyp.market_track),
+                "status": "DATA_BUILDING" if report_status == "DATA_BUILDING" or preset == "sec_event_pead_insider" else "SKIPPED",
+                "reason": (
+                    str(report.get("error") or "样本或事件不足，跳过该 Pod")
+                    if isinstance(report, Mapping)
+                    else "回测引擎返回异常格式，跳过该 Pod"
+                ),
+            }
+            if isinstance(report, Mapping) and (
+                "collected_events" in report or "required_events" in report
+            ):
+                skip_rec["collected_events"] = int(report.get("collected_events") or 0)
+                skip_rec["required_events"] = int(
+                    report.get("required_events")
+                    or (getattr(hyp, "min_required_events", 0) or SEC_EVENT_REQUIRED_EVENTS)
+                )
+            skipped_pods.append(skip_rec)
             continue
 
         raw_rets = (
@@ -376,28 +563,84 @@ def build_orthogonal_dual_pod_blueprint(
         )
         pod_rets = _extract_valid_float_series(raw_rets)
         if pod_rets is None:
+            skipped_pods.append({
+                "hypothesis_id": str(hyp.hypothesis_id),
+                "strategy_preset": preset,
+                "strategy_family": family,
+                "market_track": str(hyp.market_track),
+                "status": "SKIPPED",
+                "reason": "未产出有效净值收益序列，跳过该 Pod",
+            })
             continue
 
         hid = str(hyp.hypothesis_id)
+        # 纳入候选池之前强制执行预注册 kill_criteria 证伪审核与破产偿付检验：严禁破产或被证伪策略进入实仓母组合分配
+        verdict, _kill_checks, failed_checks, eval_metrics = _evaluate_institutional_kill_criteria(
+            hyp,
+            report,
+            fallback_universe_size=len(panel),
+            n_trials_audit=honest_n_trials,
+        )
+        is_bankrupt = bool(eval_metrics.get("bankrupt")) or bool(report.get("bankrupt"))
+        if is_bankrupt or verdict != "SURVIVED":
+            excl_reason = (
+                "策略触发破产(bankrupt=True)，严禁纳入母组合实仓分配"
+                if is_bankrupt
+                else ("证伪淘汰: " + "; ".join(failed_checks) if failed_checks else "未通过机构防过拟合证伪门禁")
+            )
+            excluded_pods.append({
+                "hypothesis_id": hid,
+                "strategy_preset": preset,
+                "strategy_family": family,
+                "market_track": str(hyp.market_track),
+                "verdict": verdict,
+                "bankrupt": is_bankrupt,
+                "failed_checks": list(failed_checks),
+                "reason": excl_reason,
+            })
+            continue
+
         pod_returns_map[hid] = pod_rets
         pod_ts = _extract_valid_int_series(report.get("timestamps_series"), len(pod_rets))
         if pod_ts is not None:
             pod_timestamps_map[hid] = pod_ts
-        card, score = _extract_pod_card(hyp, report)
+        raw_split = report.get("oos_split_idx")
+        if raw_split is not None and not isinstance(raw_split, bool):
+            try:
+                split_int = int(raw_split)
+                if split_int > 0:
+                    pod_oos_split_map[hid] = split_int
+            except (TypeError, ValueError):
+                pass
+        card, score = _extract_pod_card(
+            hyp,
+            report,
+            pod_rets=pod_rets,
+            verdict=verdict,
+            bankrupt=is_bankrupt,
+        )
         pod_cards[hid] = card
         pod_scores[hid] = score
 
     candidate_pod_ids = list(pod_returns_map.keys())
     if len(candidate_pod_ids) < 2:
+        insufficient_err = (
+            f"通过证伪与偿付校验的幸存机构 Pod 不足 2 个（当前 {len(candidate_pod_ids)} 个，"
+            f"已拦截淘汰 {len(excluded_pods)} 个），无法构建跨市场正交双核蓝图"
+            if excluded_pods
+            else "本地仓可用机构 Pod 不足 2 个，无法构建跨市场正交双核蓝图"
+        )
         return _failure_blueprint(
             generated_utc=generated_utc,
-            error="本地仓可用机构 Pod 不足 2 个，无法构建跨市场正交双核蓝图",
+            error=insufficient_err,
             candidate_pod_ids=candidate_pod_ids,
             selected_pod_ids=[],
             dropped_collinear_pods=[],
             max_corr_threshold=eff_max_corr,
             n_trials_audit=honest_n_trials,
             pod_details=[pod_cards[pid] for pid in candidate_pod_ids],
+            skipped_pods=skipped_pods,
+            excluded_pods=excluded_pods,
         )
 
     if len(pod_timestamps_map) >= 2:
@@ -421,11 +664,20 @@ def build_orthogonal_dual_pod_blueprint(
             max_corr_threshold=eff_max_corr,
             n_trials_audit=honest_n_trials,
             pod_details=[pod_cards[pid] for pid in candidate_pod_ids],
+            skipped_pods=skipped_pods,
+            excluded_pods=excluded_pods,
         )
 
-    ortho = select_orthogonal_pods(
+    # 严格仅使用 IS（前 80%）样本收益与 IS 排序分执行正交去共线选择，彻底斩断 OOS 选择前视
+    is_rets_for_ortho, is_ts_for_ortho = _slice_pods_to_is_only(
         usable_rets,
-        pod_timestamps_map=usable_ts,
+        usable_ts,
+        oos_ratio=0.20,
+        pod_oos_split_map=pod_oos_split_map,
+    )
+    ortho = select_orthogonal_pods(
+        is_rets_for_ortho,
+        pod_timestamps_map=is_ts_for_ortho,
         pod_scores=usable_scores,
         max_corr=eff_max_corr,
     )
@@ -444,6 +696,8 @@ def build_orthogonal_dual_pod_blueprint(
             max_corr_threshold=eff_max_corr,
             n_trials_audit=honest_n_trials,
             pod_details=[pod_cards[pid] for pid in usable_ids],
+            skipped_pods=skipped_pods,
+            excluded_pods=excluded_pods,
         )
 
     raw_selected = ortho.get("selected_pod_ids")
@@ -460,6 +714,8 @@ def build_orthogonal_dual_pod_blueprint(
     )
 
     if len(selected_pod_ids) < 2:
+        sel_details = [pod_cards[pid] for pid in selected_pod_ids if pid in pod_cards]
+        sel_fams = list(dict.fromkeys(str(c["strategy_family"]) for c in sel_details if c.get("strategy_family")))
         return _failure_blueprint(
             generated_utc=generated_utc,
             error=(
@@ -471,11 +727,18 @@ def build_orthogonal_dual_pod_blueprint(
             dropped_collinear_pods=dropped_collinear_pods,
             max_corr_threshold=eff_max_corr,
             n_trials_audit=honest_n_trials,
-            pod_details=[pod_cards[pid] for pid in selected_pod_ids if pid in pod_cards],
+            pod_details=sel_details,
+            skipped_pods=skipped_pods,
+            excluded_pods=excluded_pods,
+            selected_families=sel_fams,
         )
 
     sel_rets = {pid: usable_rets[pid] for pid in selected_pod_ids}
     sel_ts = {pid: usable_ts[pid] for pid in selected_pod_ids} if usable_ts is not None else None
+    dynamic_ppy = _infer_dynamic_periods_per_year(
+        sel_ts,
+        market_tracks=[str(pod_cards[pid].get("market_track") or "") for pid in selected_pod_ids if pid in pod_cards],
+    )
 
     mp_raw = run_multi_pod_risk_parity_allocator(
         sel_rets,
@@ -483,7 +746,7 @@ def build_orthogonal_dual_pod_blueprint(
         rebalance_bars=5,
         vol_window=30,
         oos_ratio=0.20,
-        periods_per_year=252.0,
+        periods_per_year=dynamic_ppy,
         n_trials_audit=honest_n_trials,
     )
     if not isinstance(mp_raw, Mapping) or not mp_raw.get("ok"):
@@ -492,6 +755,8 @@ def build_orthogonal_dual_pod_blueprint(
             if isinstance(mp_raw, Mapping)
             else "Multi-Pod 风险平价母组合返回异常格式"
         )
+        sel_details = [pod_cards[pid] for pid in selected_pod_ids if pid in pod_cards]
+        sel_fams = list(dict.fromkeys(str(c["strategy_family"]) for c in sel_details if c.get("strategy_family")))
         return _failure_blueprint(
             generated_utc=generated_utc,
             error=err_msg,
@@ -500,7 +765,10 @@ def build_orthogonal_dual_pod_blueprint(
             dropped_collinear_pods=dropped_collinear_pods,
             max_corr_threshold=eff_max_corr,
             n_trials_audit=honest_n_trials,
-            pod_details=[pod_cards[pid] for pid in selected_pod_ids if pid in pod_cards],
+            pod_details=sel_details,
+            skipped_pods=skipped_pods,
+            excluded_pods=excluded_pods,
+            selected_families=sel_fams,
         )
 
     raw_overlap = (
@@ -566,6 +834,7 @@ def build_orthogonal_dual_pod_blueprint(
 
     full_union_summary: dict[str, Any] = {
         "alignment_mode": str(mp_raw.get("alignment_mode") or raw_summary.get("alignment_mode") or ""),
+        "periods_per_year": round(float(dynamic_ppy), 2),
         "aligned_bars": int(mp_raw.get("aligned_bars") or raw_summary.get("aligned_bars") or 0),
         "oos_bars": int(mp_raw.get("oos_bars") or raw_summary.get("oos_bars") or 0),
         "is_sharpe": _finite_round(raw_summary.get("is_sharpe"), 3),
@@ -588,6 +857,14 @@ def build_orthogonal_dual_pod_blueprint(
     }
 
     pod_details = [pod_cards[pid] for pid in selected_pod_ids if pid in pod_cards]
+    selected_families = list(
+        dict.fromkeys(str(card["strategy_family"]) for card in pod_details if card.get("strategy_family"))
+    )
+    is_sel_corr = (
+        _to_lightweight_json(ortho.get("selected_correlation_matrix"))
+        if isinstance(ortho.get("selected_correlation_matrix"), Mapping)
+        else {}
+    )
 
     return _to_lightweight_json({
         "ok": True,
@@ -596,13 +873,19 @@ def build_orthogonal_dual_pod_blueprint(
         "live_unlock_allowed": False,
         "required_paper_days": REQUIRED_PAPER_SOAK_DAYS,
         "n_trials_audit": int(honest_n_trials),
+        "periods_per_year": round(float(dynamic_ppy), 2),
+        "selection_sample_mode": "is_only",
         "candidate_pod_ids": list(usable_ids),
         "selected_pod_ids": list(selected_pod_ids),
+        "selected_families": selected_families,
         "dropped_collinear_pods": dropped_collinear_pods,
+        "skipped_pods": skipped_pods,
+        "excluded_pods": excluded_pods,
         "max_corr_threshold": round(eff_max_corr, 4),
         "current_causal_pod_weights": current_weights,
         "diversification_ratio": round(float(div_ratio), 4),
         "pod_correlation_matrix": pod_corr_matrix,
+        "is_selection_correlation_matrix": is_sel_corr,
         "overlap_only_audit": overlap_only_audit,
         "full_union_summary": full_union_summary,
         "pod_details": pod_details,

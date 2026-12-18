@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import json
 import math
 import os
+import tempfile
 import threading
 import time
 from datetime import datetime, timezone
@@ -85,23 +87,249 @@ _CANDLE_SLICE_CACHE_MAX = 48
 
 _CS_RESULT_CACHE: dict[tuple[Any, ...], tuple[float, dict[str, Any]]] = {}
 _CS_RESULT_CACHE_LOCK = threading.Lock()
-_CS_RESULT_CACHE_TTL_S = 90.0
+_CS_RESULT_CACHE_TTL_S = 180.0
 _CS_RESULT_CACHE_MAX = 24
 
 _CTA_RESULT_CACHE: dict[tuple[Any, ...], tuple[float, dict[str, Any]]] = {}
 _CTA_RESULT_CACHE_LOCK = threading.Lock()
-_CTA_RESULT_CACHE_TTL_S = 90.0
+_CTA_RESULT_CACHE_TTL_S = 180.0
 _CTA_RESULT_CACHE_MAX = 24
 
+_INFLIGHT_LOCK = threading.Lock()
+_INFLIGHT_EVENTS: dict[str, threading.Event] = {}
 
-def clear_research_result_caches() -> None:
-    """数据仓库同步后立即清空进程内截面/CTA 计算缓存。"""
+_GENERIC_RESULT_CACHE: dict[tuple[Any, ...], tuple[float, dict[str, Any]]] = {}
+_GENERIC_RESULT_CACHE_LOCK = threading.Lock()
+_GENERIC_RESULT_CACHE_TTL_S = 180.0
+_GENERIC_RESULT_CACHE_MAX = 64
+
+
+_DISK_CACHE_TTL_S = 86400.0
+_TRACKED_CACHE_DIRS_LOCK = threading.Lock()
+_TRACKED_CACHE_DIRS: set[Path] = set()
+_CACHE_META_KEY = "__pq_cache_meta__"
+
+
+def _warehouse_fingerprint(warehouse_path: Path) -> tuple[str, int, int]:
+    """返回规范化仓库路径与 DuckDB 文件指纹 (resolved_path, mtime_ns, size)；不存在则为 (resolved_path, 0, 0)。"""
+    resolved = Path(warehouse_path).resolve()
+    resolved_str = str(resolved)
+    try:
+        if resolved.is_file():
+            st = resolved.stat()
+            return resolved_str, int(st.st_mtime_ns), int(st.st_size)
+    except OSError:
+        pass
+    return resolved_str, 0, 0
+
+
+def _track_cache_dir(cache_dir: Path) -> None:
+    try:
+        resolved_dir = Path(cache_dir).resolve()
+    except OSError:
+        resolved_dir = Path(cache_dir)
+    with _TRACKED_CACHE_DIRS_LOCK:
+        _TRACKED_CACHE_DIRS.add(resolved_dir)
+
+
+def _disk_cache_path(kind: str, cache_key: tuple[Any, ...], warehouse_path: Path) -> Path:
+    resolved_wh = Path(warehouse_path).resolve()
+    cache_dir = resolved_wh.parent / "research_cache"
+    _track_cache_dir(cache_dir)
+    sig = hashlib.sha256(repr((kind, str(resolved_wh), cache_key)).encode("utf-8")).hexdigest()[:24]
+    return cache_dir / f"{kind}_{sig}.json"
+
+
+def _read_disk_cache(
+    path: Path,
+    *,
+    expected_fingerprint: tuple[str, int, int] | None = None,
+) -> dict[str, Any] | None:
+    try:
+        if not path.is_file():
+            return None
+        age = time.time() - path.stat().st_mtime
+        if age > _DISK_CACHE_TTL_S:
+            return None
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict) or not data.get("ok"):
+            return None
+        meta = data.pop(_CACHE_META_KEY, None)
+        if expected_fingerprint is not None:
+            if not isinstance(meta, dict):
+                return None
+            if (
+                str(meta.get("wh") or "") != expected_fingerprint[0]
+                or int(meta.get("mtime_ns", -1)) != expected_fingerprint[1]
+                or int(meta.get("size", -1)) != expected_fingerprint[2]
+            ):
+                return None
+        return data
+    except Exception:
+        return None
+
+
+def _write_disk_cache(
+    path: Path,
+    payload: dict[str, Any],
+    *,
+    wh_fingerprint: tuple[str, int, int] | None = None,
+) -> None:
+    tmp_path: str | None = None
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _track_cache_dir(path.parent)
+        to_write = dict(payload)
+        if wh_fingerprint is not None:
+            to_write[_CACHE_META_KEY] = {
+                "wh": wh_fingerprint[0],
+                "mtime_ns": int(wh_fingerprint[1]),
+                "size": int(wh_fingerprint[2]),
+            }
+        serialized = json.dumps(to_write, ensure_ascii=False)
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=f".{path.stem}.",
+            suffix=".tmp",
+            delete=False,
+        ) as tf:
+            tmp_path = tf.name
+            tf.write(serialized)
+            tf.flush()
+        os.replace(tmp_path, path)
+        tmp_path = None
+    except Exception:
+        pass
+    finally:
+        if tmp_path:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+
+
+def _evict_oldest_if_full(cache: dict[Any, tuple[Any, ...]], max_size: int) -> None:
+    while len(cache) >= max_size:
+        oldest = min(cache.items(), key=lambda kv: kv[1][0])[0]
+        cache.pop(oldest, None)
+
+
+def clear_research_result_caches(warehouse_path: Path | None = None) -> None:
+    """数据仓库更新后立即清空进程内 L1 缓存与对应仓库（或全部已追踪仓库）的 L2 磁盘研究缓存。"""
     with _CS_RESULT_CACHE_LOCK:
         _CS_RESULT_CACHE.clear()
     with _CTA_RESULT_CACHE_LOCK:
         _CTA_RESULT_CACHE.clear()
+    with _GENERIC_RESULT_CACHE_LOCK:
+        _GENERIC_RESULT_CACHE.clear()
     with _CANDLE_SLICE_CACHE_LOCK:
         _CANDLE_SLICE_CACHE.clear()
+    with _HMM_CACHE_LOCK:
+        _HMM_CACHE.clear()
+    with _FEATURES_CACHE_LOCK:
+        _FEATURES_CACHE.clear()
+    target_dirs: set[Path] = set()
+    if warehouse_path is not None:
+        target_dirs.add(Path(warehouse_path).resolve().parent / "research_cache")
+    else:
+        target_dirs.add(DEFAULT_WAREHOUSE_PATH.resolve().parent / "research_cache")
+        with _TRACKED_CACHE_DIRS_LOCK:
+            target_dirs.update(_TRACKED_CACHE_DIRS)
+    for cdir in target_dirs:
+        try:
+            if cdir.is_dir():
+                for p in cdir.glob("*.json"):
+                    try:
+                        p.unlink()
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+
+
+def _run_cached_research_op(
+    kind: str,
+    cache_key: tuple[Any, ...],
+    warehouse_path: Path,
+    compute_fn: Any,
+    *,
+    refresh_fingerprint_after_compute: bool = False,
+) -> dict[str, Any]:
+    """统一 L1 内存 + L2 磁盘持久化（含仓库路径与 DuckDB 文件指纹校验）+ 循环重竞争单飞锁封装。"""
+    wh_fp = _warehouse_fingerprint(warehouse_path)
+    resolved_wh, mtime_ns, size = wh_fp
+    mem_key = (kind, resolved_wh, (mtime_ns, size), cache_key)
+    disk_path = _disk_cache_path(kind, cache_key, warehouse_path)
+    inflight_key = f"{kind}:{resolved_wh}:{mtime_ns}:{size}:{repr(cache_key)}"
+
+    own_ev: threading.Event | None = None
+    max_wait_rounds = 4
+    for _round in range(max_wait_rounds):
+        now = time.monotonic()
+        with _GENERIC_RESULT_CACHE_LOCK:
+            hit = _GENERIC_RESULT_CACHE.get(mem_key)
+            if hit is not None and (now - hit[0]) <= _GENERIC_RESULT_CACHE_TTL_S:
+                return copy.deepcopy(hit[1])
+
+        disk_hit = _read_disk_cache(disk_path, expected_fingerprint=wh_fp)
+        if disk_hit is not None:
+            with _GENERIC_RESULT_CACHE_LOCK:
+                _evict_oldest_if_full(_GENERIC_RESULT_CACHE, _GENERIC_RESULT_CACHE_MAX)
+                _GENERIC_RESULT_CACHE[mem_key] = (time.monotonic(), copy.deepcopy(disk_hit))
+            return copy.deepcopy(disk_hit)
+
+        wait_ev: threading.Event | None = None
+        with _INFLIGHT_LOCK:
+            existing = _INFLIGHT_EVENTS.get(inflight_key)
+            if existing is not None:
+                wait_ev = existing
+            else:
+                own_ev = threading.Event()
+                _INFLIGHT_EVENTS[inflight_key] = own_ev
+                break
+
+        if wait_ev is not None:
+            signaled = wait_ev.wait(timeout=90.0)
+            if not signaled:
+                # 超时后再尝试一次缓存读取；仍未命中则在下一轮重竞争或直接回退计算，避免无限阻塞
+                with _GENERIC_RESULT_CACHE_LOCK:
+                    hit_t = _GENERIC_RESULT_CACHE.get(mem_key)
+                    if hit_t is not None and (time.monotonic() - hit_t[0]) <= _GENERIC_RESULT_CACHE_TTL_S:
+                        return copy.deepcopy(hit_t[1])
+                disk_t = _read_disk_cache(disk_path, expected_fingerprint=wh_fp)
+                if disk_t is not None:
+                    with _GENERIC_RESULT_CACHE_LOCK:
+                        _evict_oldest_if_full(_GENERIC_RESULT_CACHE, _GENERIC_RESULT_CACHE_MAX)
+                        _GENERIC_RESULT_CACHE[mem_key] = (time.monotonic(), copy.deepcopy(disk_t))
+                    return copy.deepcopy(disk_t)
+                break
+
+    # 若历经等待循环仍未抢到 leader，最后一次尝试抢注 leader，确保不会出现惊群
+    if own_ev is None:
+        with _INFLIGHT_LOCK:
+            existing = _INFLIGHT_EVENTS.get(inflight_key)
+            if existing is None:
+                own_ev = threading.Event()
+                _INFLIGHT_EVENTS[inflight_key] = own_ev
+
+    try:
+        res = compute_fn()
+        if isinstance(res, dict) and res.get("ok"):
+            store_fp = _warehouse_fingerprint(warehouse_path) if refresh_fingerprint_after_compute else wh_fp
+            store_mem_key = (kind, store_fp[0], (store_fp[1], store_fp[2]), cache_key)
+            with _GENERIC_RESULT_CACHE_LOCK:
+                _evict_oldest_if_full(_GENERIC_RESULT_CACHE, _GENERIC_RESULT_CACHE_MAX)
+                _GENERIC_RESULT_CACHE[store_mem_key] = (time.monotonic(), copy.deepcopy(res))
+            _write_disk_cache(disk_path, res, wh_fingerprint=store_fp)
+        return res
+    finally:
+        if own_ev is not None:
+            with _INFLIGHT_LOCK:
+                if _INFLIGHT_EVENTS.get(inflight_key) is own_ev:
+                    _INFLIGHT_EVENTS.pop(inflight_key, None)
+            own_ev.set()
 
 
 def _candles_fingerprint(candles: Sequence[Mapping[str, Any]]) -> str:
@@ -362,14 +590,9 @@ def resolve_research_candles(
 
     lim = max(120, min(20000 if custom_filtered else 10000, int(limit)))
 
-    # 1) 优先命中进程内 DuckDB 切片缓存（按文件 mtime_ns 失效，零脏读）
-    db_mtime = 0
-    if warehouse_path.is_file():
-        try:
-            db_mtime = int(warehouse_path.stat().st_mtime_ns)
-        except OSError:
-            db_mtime = 0
-    slice_key = (str(warehouse_path), db_mtime, str(market).lower(), str(symbol).upper(), str(interval).lower(), lim, s_ts, e_ts)
+    # 1) 优先命中进程内 DuckDB 切片缓存（按规范化路径 + mtime_ns + size 失效，零脏读）
+    resolved_wh_s, db_mtime, db_size = _warehouse_fingerprint(warehouse_path)
+    slice_key = (resolved_wh_s, db_mtime, db_size, str(market).lower(), str(symbol).upper(), str(interval).lower(), lim, s_ts, e_ts)
     if db_mtime > 0:
         now_m = time.monotonic()
         with _CANDLE_SLICE_CACHE_LOCK:
@@ -647,7 +870,7 @@ def run_warehouse_sync_service(
         include_derivatives=include_derivatives,
         db_path=warehouse_path,
     )
-    clear_research_result_caches()
+    clear_research_result_caches(warehouse_path)
     return res
 
 
@@ -665,9 +888,16 @@ def run_cross_sectional_service(
     panel_override: Mapping[str, Sequence[dict[str, Any]]] | None = None,
 ) -> dict[str, Any]:
     cache_key: tuple[Any, ...] | None = None
+    disk_path: Path | None = None
+    flight_key: str | None = None
+    my_event: threading.Event | None = None
+    wh_fp: tuple[str, int, int] | None = None
+
     if panel_override is None:
+        wh_fp = _warehouse_fingerprint(warehouse_path)
+        resolved_wh, mtime_ns, size = wh_fp
         sym_key = tuple(sorted(str(s).upper() for s in symbols)) if symbols else None
-        cache_key = (
+        base_key = (
             str(market).lower(),
             sym_key,
             str(interval).lower(),
@@ -676,39 +906,79 @@ def run_cross_sectional_service(
             int(forward_horizon),
             round(float(oos_ratio), 4),
             round(float(fee_bps_one_way), 4),
-            str(warehouse_path),
+            resolved_wh,
         )
-        now_t = time.monotonic()
-        with _CS_RESULT_CACHE_LOCK:
-            hit = _CS_RESULT_CACHE.get(cache_key)
-            if hit is not None and (now_t - hit[0]) <= _CS_RESULT_CACHE_TTL_S:
-                return copy.deepcopy(hit[1])
+        cache_key = (*base_key, (mtime_ns, size))
+        disk_path = _disk_cache_path("cs", base_key, warehouse_path)
+        flight_key = f"cs:{resolved_wh}:{mtime_ns}:{size}:{disk_path.name}"
 
-    panel, data_meta = resolve_universe_panel(
-        market=market,
-        symbols=symbols,
-        interval=interval,
-        limit=limit,
-        warehouse_path=warehouse_path,
-        panel_override=panel_override,
-    )
-    res = run_cross_sectional_momentum_analysis(
-        panel,
-        factor_id=factor_id,
-        forward_horizon=forward_horizon,
-        interval=interval,
-        market=market,
-        oos_ratio=oos_ratio,
-        fee_bps_one_way=fee_bps_one_way,
-    )
-    res["data_meta"] = data_meta
-    if cache_key is not None and res.get("ok"):
-        with _CS_RESULT_CACHE_LOCK:
-            if len(_CS_RESULT_CACHE) >= _CS_RESULT_CACHE_MAX:
-                oldest = min(_CS_RESULT_CACHE.items(), key=lambda kv: kv[1][0])[0]
-                _CS_RESULT_CACHE.pop(oldest, None)
-            _CS_RESULT_CACHE[cache_key] = (time.monotonic(), copy.deepcopy(res))
-    return res
+        for _attempt in range(4):
+            now_t = time.monotonic()
+            with _CS_RESULT_CACHE_LOCK:
+                hit = _CS_RESULT_CACHE.get(cache_key)
+                if hit is not None and (now_t - hit[0]) <= _CS_RESULT_CACHE_TTL_S:
+                    return copy.deepcopy(hit[1])
+            disk_hit = _read_disk_cache(disk_path, expected_fingerprint=wh_fp)
+            if disk_hit is not None:
+                with _CS_RESULT_CACHE_LOCK:
+                    _evict_oldest_if_full(_CS_RESULT_CACHE, _CS_RESULT_CACHE_MAX)
+                    _CS_RESULT_CACHE[cache_key] = (time.monotonic(), copy.deepcopy(disk_hit))
+                return copy.deepcopy(disk_hit)
+
+            # 单飞循环重竞争：若另一线程正在算同一参数，等待其算完直接复用；leader 失败时仅一个 waiter 重竞争接棒
+            wait_evt: threading.Event | None = None
+            with _INFLIGHT_LOCK:
+                existing = _INFLIGHT_EVENTS.get(flight_key)
+                if existing is not None:
+                    wait_evt = existing
+                else:
+                    my_event = threading.Event()
+                    _INFLIGHT_EVENTS[flight_key] = my_event
+                    break
+            if wait_evt is not None:
+                signaled = wait_evt.wait(timeout=90.0)
+                if not signaled:
+                    break
+                continue
+
+        if my_event is None and flight_key is not None:
+            with _INFLIGHT_LOCK:
+                if _INFLIGHT_EVENTS.get(flight_key) is None:
+                    my_event = threading.Event()
+                    _INFLIGHT_EVENTS[flight_key] = my_event
+
+    try:
+        panel, data_meta = resolve_universe_panel(
+            market=market,
+            symbols=symbols,
+            interval=interval,
+            limit=limit,
+            warehouse_path=warehouse_path,
+            panel_override=panel_override,
+        )
+        res = run_cross_sectional_momentum_analysis(
+            panel,
+            factor_id=factor_id,
+            forward_horizon=forward_horizon,
+            interval=interval,
+            market=market,
+            oos_ratio=oos_ratio,
+            fee_bps_one_way=fee_bps_one_way,
+        )
+        res["data_meta"] = data_meta
+        if cache_key is not None and res.get("ok"):
+            with _CS_RESULT_CACHE_LOCK:
+                _evict_oldest_if_full(_CS_RESULT_CACHE, _CS_RESULT_CACHE_MAX)
+                _CS_RESULT_CACHE[cache_key] = (time.monotonic(), copy.deepcopy(res))
+            if disk_path is not None:
+                _write_disk_cache(disk_path, res, wh_fingerprint=wh_fp)
+        return res
+    finally:
+        if my_event is not None and flight_key is not None:
+            with _INFLIGHT_LOCK:
+                if _INFLIGHT_EVENTS.get(flight_key) is my_event:
+                    _INFLIGHT_EVENTS.pop(flight_key, None)
+            my_event.set()
 
 
 def run_pure_math_cta_service(
@@ -744,9 +1014,17 @@ def run_pure_math_cta_service(
     fast_mode: bool = False,
 ) -> dict[str, Any]:
     cta_key: tuple[Any, ...] | None = None
+    cta_disk: Path | None = None
+    flight_key: str | None = None
+    my_event: threading.Event | None = None
+    wh_fp: tuple[str, int, int] | None = None
+
     if panel_override is None:
+        wh_fp = _warehouse_fingerprint(warehouse_path)
+        resolved_wh, mtime_ns, size = wh_fp
         sym_key = tuple(sorted(str(s).upper() for s in symbols)) if symbols else None
-        cta_key = (
+        dsr_key = int(n_trials_dsr) if n_trials_dsr is not None else None
+        base_cta_key = (
             str(market).lower(),
             sym_key,
             str(interval).lower(),
@@ -770,71 +1048,111 @@ def run_pure_math_cta_service(
             round(float(funding_annual_bps), 4),
             round(float(max_dd_halt_pct), 4),
             round(float(oos_ratio), 4),
+            dsr_key,
             str(rebalance_mode),
             str(trend_response_mode),
             bool(fast_mode),
-            str(warehouse_path),
+            resolved_wh,
         )
-        now_t = time.monotonic()
-        with _CTA_RESULT_CACHE_LOCK:
-            hit = _CTA_RESULT_CACHE.get(cta_key)
-            if hit is not None and (now_t - hit[0]) <= _CTA_RESULT_CACHE_TTL_S:
-                return copy.deepcopy(hit[1])
+        cta_key = (*base_cta_key, (mtime_ns, size))
+        cta_disk = _disk_cache_path("cta", base_cta_key, warehouse_path)
+        flight_key = f"cta:{resolved_wh}:{mtime_ns}:{size}:{cta_disk.name}"
 
-    panel, data_meta = resolve_universe_panel(
-        market=market,
-        symbols=symbols,
-        interval=interval,
-        limit=limit,
-        warehouse_path=warehouse_path,
-        panel_override=panel_override,
-    )
-    eff_mkt = "tradfi" if str(market).lower().startswith("tradfi") else "crypto"
-    pit_wins = None
-    if eff_mkt == "crypto":
-        try:
-            pit_wins = build_pit_active_windows(
-                load_pit_contract_snapshots(), include_delisted_registry=True
-            )
-        except Exception:
-            pit_wins = None
-    res = run_pure_math_cta_pipeline(
-        panel,
-        market=eff_mkt,
-        interval=interval,
-        top_k=top_k,
-        allow_short=allow_short,
-        w_csmom=w_csmom,
-        w_tsmom=w_tsmom,
-        w_orderflow=w_orderflow,
-        w_oi_fr=w_oi_fr,
-        w_carry=w_carry,
-        enable_orthogonal_carry=enable_orthogonal_carry,
-        corr_cluster_threshold=corr_cluster_threshold,
-        rebalance_bars=rebalance_bars,
-        no_trade_band=no_trade_band,
-        mtf_trend_filter=mtf_trend_filter,
-        target_vol_ann=target_vol_ann,
-        high_vol_scale=high_vol_scale,
-        taker_fee_bps=taker_fee_bps,
-        slippage_bps=slippage_bps,
-        funding_annual_bps=funding_annual_bps,
-        max_dd_halt_pct=max_dd_halt_pct,
-        oos_ratio=oos_ratio,
-        n_trials_dsr=n_trials_dsr,
-        pit_active_windows=pit_wins,
-        rebalance_mode=rebalance_mode,
-        trend_response_mode=trend_response_mode,
-        fast_mode=fast_mode,
-    )
-    res["data_meta"] = data_meta
-    if cta_key is not None and res.get("ok"):
-        with _CTA_RESULT_CACHE_LOCK:
-            if len(_CTA_RESULT_CACHE) >= _CTA_RESULT_CACHE_MAX:
-                oldest = min(_CTA_RESULT_CACHE.items(), key=lambda kv: kv[1][0])[0]
-                _CTA_RESULT_CACHE.pop(oldest, None)
-            _CTA_RESULT_CACHE[cta_key] = (time.monotonic(), copy.deepcopy(res))
-    return res
+        for _attempt in range(4):
+            now_t = time.monotonic()
+            with _CTA_RESULT_CACHE_LOCK:
+                hit = _CTA_RESULT_CACHE.get(cta_key)
+                if hit is not None and (now_t - hit[0]) <= _CTA_RESULT_CACHE_TTL_S:
+                    return copy.deepcopy(hit[1])
+            disk_hit = _read_disk_cache(cta_disk, expected_fingerprint=wh_fp)
+            if disk_hit is not None:
+                with _CTA_RESULT_CACHE_LOCK:
+                    _evict_oldest_if_full(_CTA_RESULT_CACHE, _CTA_RESULT_CACHE_MAX)
+                    _CTA_RESULT_CACHE[cta_key] = (time.monotonic(), copy.deepcopy(disk_hit))
+                return copy.deepcopy(disk_hit)
+
+            wait_evt: threading.Event | None = None
+            with _INFLIGHT_LOCK:
+                existing = _INFLIGHT_EVENTS.get(flight_key)
+                if existing is not None:
+                    wait_evt = existing
+                else:
+                    my_event = threading.Event()
+                    _INFLIGHT_EVENTS[flight_key] = my_event
+                    break
+            if wait_evt is not None:
+                signaled = wait_evt.wait(timeout=90.0)
+                if not signaled:
+                    break
+                continue
+
+        if my_event is None and flight_key is not None:
+            with _INFLIGHT_LOCK:
+                if _INFLIGHT_EVENTS.get(flight_key) is None:
+                    my_event = threading.Event()
+                    _INFLIGHT_EVENTS[flight_key] = my_event
+
+    try:
+        panel, data_meta = resolve_universe_panel(
+            market=market,
+            symbols=symbols,
+            interval=interval,
+            limit=limit,
+            warehouse_path=warehouse_path,
+            panel_override=panel_override,
+        )
+        eff_mkt = "tradfi" if str(market).lower().startswith("tradfi") else "crypto"
+        pit_wins = None
+        if eff_mkt == "crypto":
+            try:
+                pit_wins = build_pit_active_windows(
+                    load_pit_contract_snapshots(), include_delisted_registry=True
+                )
+            except Exception:
+                pit_wins = None
+        res = run_pure_math_cta_pipeline(
+            panel,
+            market=eff_mkt,
+            interval=interval,
+            top_k=top_k,
+            allow_short=allow_short,
+            w_csmom=w_csmom,
+            w_tsmom=w_tsmom,
+            w_orderflow=w_orderflow,
+            w_oi_fr=w_oi_fr,
+            w_carry=w_carry,
+            enable_orthogonal_carry=enable_orthogonal_carry,
+            corr_cluster_threshold=corr_cluster_threshold,
+            rebalance_bars=rebalance_bars,
+            no_trade_band=no_trade_band,
+            mtf_trend_filter=mtf_trend_filter,
+            target_vol_ann=target_vol_ann,
+            high_vol_scale=high_vol_scale,
+            taker_fee_bps=taker_fee_bps,
+            slippage_bps=slippage_bps,
+            funding_annual_bps=funding_annual_bps,
+            max_dd_halt_pct=max_dd_halt_pct,
+            oos_ratio=oos_ratio,
+            n_trials_dsr=n_trials_dsr,
+            pit_active_windows=pit_wins,
+            rebalance_mode=rebalance_mode,
+            trend_response_mode=trend_response_mode,
+            fast_mode=fast_mode,
+        )
+        res["data_meta"] = data_meta
+        if cta_key is not None and res.get("ok"):
+            with _CTA_RESULT_CACHE_LOCK:
+                _evict_oldest_if_full(_CTA_RESULT_CACHE, _CTA_RESULT_CACHE_MAX)
+                _CTA_RESULT_CACHE[cta_key] = (time.monotonic(), copy.deepcopy(res))
+            if cta_disk is not None:
+                _write_disk_cache(cta_disk, res, wh_fingerprint=wh_fp)
+        return res
+    finally:
+        if my_event is not None and flight_key is not None:
+            with _INFLIGHT_LOCK:
+                if _INFLIGHT_EVENTS.get(flight_key) is my_event:
+                    _INFLIGHT_EVENTS.pop(flight_key, None)
+            my_event.set()
 
 
 def run_cross_market_blind_service(
@@ -914,26 +1232,32 @@ def run_features_research_service(
     secrets_path: Path | None = None,
     warehouse_path: Path = DEFAULT_WAREHOUSE_PATH,
 ) -> dict[str, Any]:
-    candles, data_meta = resolve_research_candles(
-        market=market,
-        symbol=symbol,
-        interval=interval,
-        venue=venue,
-        limit=limit,
-        candles_override=candles_override,
-        runtime_config_path=runtime_config_path,
-        secrets_path=secrets_path,
-        warehouse_path=warehouse_path,
-    )
-    vp = compute_extended_volume_profile(candles, num_bins=num_bins)
-    tree = run_tree_feature_research(candles, forward_horizon=forward_horizon, embargo_bars=embargo_bars)
-    return {
-        "ok": bool(vp.get("ok") and tree.get("ok")),
-        "data_meta": data_meta,
-        "volume_profile": vp,
-        "tree_research": tree,
-        "disclaimer": "Research outputs are not trading signals",
-    }
+    def _compute() -> dict[str, Any]:
+        candles, data_meta = resolve_research_candles(
+            market=market,
+            symbol=symbol,
+            interval=interval,
+            venue=venue,
+            limit=limit,
+            candles_override=candles_override,
+            runtime_config_path=runtime_config_path,
+            secrets_path=secrets_path,
+            warehouse_path=warehouse_path,
+        )
+        vp = compute_extended_volume_profile(candles, num_bins=num_bins)
+        tree = run_tree_feature_research(candles, forward_horizon=forward_horizon, embargo_bars=embargo_bars)
+        return {
+            "ok": bool(vp.get("ok") and tree.get("ok")),
+            "data_meta": data_meta,
+            "volume_profile": vp,
+            "tree_research": tree,
+            "disclaimer": "Research outputs are not trading signals",
+        }
+
+    if candles_override is not None:
+        return _compute()
+    ck = (str(market), str(symbol).upper(), str(interval), str(venue or ""), int(limit), int(num_bins), int(forward_horizon), embargo_bars)
+    return _run_cached_research_op("feat", ck, warehouse_path, _compute)
 
 
 def run_factor_lab_service(
@@ -952,28 +1276,34 @@ def run_factor_lab_service(
     secrets_path: Path | None = None,
     warehouse_path: Path = DEFAULT_WAREHOUSE_PATH,
 ) -> dict[str, Any]:
-    candles, data_meta = resolve_research_candles(
-        market=market,
-        symbol=symbol,
-        interval=interval,
-        venue=venue,
-        limit=limit,
-        candles_override=candles_override,
-        runtime_config_path=runtime_config_path,
-        secrets_path=secrets_path,
-        warehouse_path=warehouse_path,
-    )
-    res = evaluate_factor_expression(
-        candles,
-        formula,
-        forward_horizon=forward_horizon,
-        rolling_window=rolling_window,
-        quantiles=quantiles,
-        interval=interval,
-        market=market,
-    )
-    res["data_meta"] = data_meta
-    return res
+    def _compute() -> dict[str, Any]:
+        candles, data_meta = resolve_research_candles(
+            market=market,
+            symbol=symbol,
+            interval=interval,
+            venue=venue,
+            limit=limit,
+            candles_override=candles_override,
+            runtime_config_path=runtime_config_path,
+            secrets_path=secrets_path,
+            warehouse_path=warehouse_path,
+        )
+        res = evaluate_factor_expression(
+            candles,
+            formula,
+            forward_horizon=forward_horizon,
+            rolling_window=rolling_window,
+            quantiles=quantiles,
+            interval=interval,
+            market=market,
+        )
+        res["data_meta"] = data_meta
+        return res
+
+    if candles_override is not None:
+        return _compute()
+    ck = (str(formula).strip(), str(market), str(symbol).upper(), str(interval), str(venue or ""), int(limit), int(forward_horizon), int(rolling_window), int(quantiles))
+    return _run_cached_research_op("fac", ck, warehouse_path, _compute)
 
 
 def run_factor_library_tree_service(
@@ -1018,12 +1348,33 @@ def run_footprint_service(
     force_fetch: bool = False,
     warehouse_path: Path = DEFAULT_WAREHOUSE_PATH,
 ) -> dict[str, Any]:
-    return run_footprint_analysis_service(
-        symbol=symbol,
-        limit=limit,
-        num_bars=num_bars,
-        force_fetch=force_fetch,
-        db_path=warehouse_path,
+    def _compute() -> dict[str, Any]:
+        return run_footprint_analysis_service(
+            symbol=symbol,
+            limit=limit,
+            num_bars=num_bars,
+            force_fetch=force_fetch,
+            db_path=warehouse_path,
+        )
+
+    ck = (str(symbol).upper(), int(limit), int(num_bars))
+    if force_fetch:
+        res = _compute()
+        if isinstance(res, dict) and res.get("ok"):
+            post_fp = _warehouse_fingerprint(warehouse_path)
+            mem_key = ("fp", post_fp[0], (post_fp[1], post_fp[2]), ck)
+            disk_path = _disk_cache_path("fp", ck, warehouse_path)
+            with _GENERIC_RESULT_CACHE_LOCK:
+                _evict_oldest_if_full(_GENERIC_RESULT_CACHE, _GENERIC_RESULT_CACHE_MAX)
+                _GENERIC_RESULT_CACHE[mem_key] = (time.monotonic(), copy.deepcopy(res))
+            _write_disk_cache(disk_path, res, wh_fingerprint=post_fp)
+        return res
+    return _run_cached_research_op(
+        "fp",
+        ck,
+        warehouse_path,
+        _compute,
+        refresh_fingerprint_after_compute=True,
     )
 
 
@@ -1070,56 +1421,60 @@ def run_regime_analysis_service(
     secrets_path: Path | None = None,
     warehouse_path: Path = DEFAULT_WAREHOUSE_PATH,
 ) -> dict[str, Any]:
-    candles, data_meta = resolve_research_candles(
-        market=market,
-        symbol=symbol,
-        interval=interval,
-        venue=venue,
-        limit=limit,
-        candles_override=candles_override,
-        runtime_config_path=runtime_config_path,
-        secrets_path=secrets_path,
-        warehouse_path=warehouse_path,
-    )
-    # 用副本避免把 data_meta/candles 等请求级字段写进缓存；统一使用严格因果 HMM 对齐 buy_hold_breakdown 与 strategy_breakdown
-    n_c = len(candles)
-    hmm_kwargs: dict[str, Any] = {"causal_only": True}
-    if n_c > 24:
-        hmm_kwargs["train_end"] = max(24, min(n_c - 1, int(n_c * 0.80)))
-    hmm = copy.deepcopy(_fit_hmm_cached(candles, interval=interval, market=market, **hmm_kwargs))
-    if not hmm.get("ok"):
+    def _compute() -> dict[str, Any]:
+        candles, data_meta = resolve_research_candles(
+            market=market,
+            symbol=symbol,
+            interval=interval,
+            venue=venue,
+            limit=limit,
+            candles_override=candles_override,
+            runtime_config_path=runtime_config_path,
+            secrets_path=secrets_path,
+            warehouse_path=warehouse_path,
+        )
+        n_c = len(candles)
+        hmm_kwargs: dict[str, Any] = {"causal_only": True}
+        if n_c > 24:
+            hmm_kwargs["train_end"] = max(24, min(n_c - 1, int(n_c * 0.80)))
+        hmm = copy.deepcopy(_fit_hmm_cached(candles, interval=interval, market=market, **hmm_kwargs))
+        if not hmm.get("ok"):
+            hmm["data_meta"] = data_meta
+            return hmm
+
+        closes = np.array([max(float(c.get("c") or 0.0), 1e-12) for c in candles], dtype=np.float64)
+        bh_ret = np.zeros(len(candles), dtype=np.float64)
+        bh_ret[1:] = (closes[1:] - closes[:-1]) / closes[:-1]
+        bh_breakdown = decompose_strategy_by_regime(bh_ret, hmm["regimes"], interval=interval, market=market)
+
+        strategy_breakdown: list[dict[str, Any]] = []
+        if formula:
+            sim_res = run_two_stage_simulation(
+                candles,
+                formula=formula,
+                interval=interval,
+                market=market,
+                precomputed_hmm=hmm,
+            )
+            if sim_res.get("ok"):
+                strategy_breakdown = sim_res["stage_b_simulation"]["regime_breakdown"]
+
+        stride = max(1, int(math.ceil(len(candles) / 600)))
+        chart_candles = [
+            {"t": int(c["t"]), "o": c["o"], "h": c["h"], "l": c["l"], "c": c["c"], "v": c.get("v", 0)}
+            for c in candles[::stride]
+        ]
         hmm["data_meta"] = data_meta
+        hmm["candles"] = chart_candles
+        hmm["chart_stride"] = stride
+        hmm["buy_hold_breakdown"] = bh_breakdown
+        hmm["strategy_breakdown"] = strategy_breakdown
         return hmm
 
-    closes = np.array([max(float(c.get("c") or 0.0), 1e-12) for c in candles], dtype=np.float64)
-    bh_ret = np.zeros(len(candles), dtype=np.float64)
-    bh_ret[1:] = (closes[1:] - closes[:-1]) / closes[:-1]
-    bh_breakdown = decompose_strategy_by_regime(bh_ret, hmm["regimes"], interval=interval, market=market)
-
-    strategy_breakdown: list[dict[str, Any]] = []
-    if formula:
-        sim_res = run_two_stage_simulation(
-            candles,
-            formula=formula,
-            interval=interval,
-            market=market,
-            precomputed_hmm=hmm,
-        )
-        if sim_res.get("ok"):
-            strategy_breakdown = sim_res["stage_b_simulation"]["regime_breakdown"]
-
-    # 抽样保留最多 600 根绘制大样本 HMM K 线避免前端过载
-    stride = max(1, int(math.ceil(len(candles) / 600)))
-    chart_candles = [
-        {"t": int(c["t"]), "o": c["o"], "h": c["h"], "l": c["l"], "c": c["c"], "v": c.get("v", 0)}
-        for c in candles[::stride]
-    ]
-    hmm["data_meta"] = data_meta
-    hmm["candles"] = chart_candles
-    hmm["chart_stride"] = stride
-    hmm["buy_hold_breakdown"] = bh_breakdown
-    hmm["strategy_breakdown"] = strategy_breakdown
-    return hmm
+    if candles_override is not None:
+        return _compute()
+    ck = (str(market), str(symbol).upper(), str(interval), str(venue or ""), int(limit), str(formula or "").strip())
+    return _run_cached_research_op("reg", ck, warehouse_path, _compute)
 
 
 def run_two_stage_simulation_service(
@@ -1152,78 +1507,107 @@ def run_two_stage_simulation_service(
     secrets_path: Path | None = None,
     warehouse_path: Path = DEFAULT_WAREHOUSE_PATH,
 ) -> dict[str, Any]:
-    t0 = time.perf_counter()
     s_ts = _parse_date_bound(start_date, is_end=False)
     e_ts = _parse_date_bound(end_date, is_end=True)
     if s_ts is not None and e_ts is not None and s_ts > e_ts:
         return {"ok": False, "error": f"回测起始日期 ({start_date}) 不能晚于结束日期 ({end_date})"}
 
-    candles, data_meta = resolve_research_candles(
-        market=market,
-        symbol=symbol,
-        interval=interval,
-        venue=venue,
-        limit=limit,
-        start_date=start_date,
-        end_date=end_date,
-        candles_override=candles_override,
-        runtime_config_path=runtime_config_path,
-        secrets_path=secrets_path,
-        warehouse_path=warehouse_path,
-    )
-    if len(candles) < 60:
-        avail = data_meta.get("available_range") or {}
-        avail_hint = (
-            f"（本地仓可用日期：{avail['min_date']} ~ {avail['max_date']}，共 {avail['total_bars']} 根）"
-            if avail.get("available")
-            else ""
+    def _compute() -> dict[str, Any]:
+        t0 = time.perf_counter()
+        candles, data_meta = resolve_research_candles(
+            market=market,
+            symbol=symbol,
+            interval=interval,
+            venue=venue,
+            limit=limit,
+            start_date=start_date,
+            end_date=end_date,
+            candles_override=candles_override,
+            runtime_config_path=runtime_config_path,
+            secrets_path=secrets_path,
+            warehouse_path=warehouse_path,
         )
-        return {
-            "ok": False,
-            "error": f"选定回测区间仅 {len(candles)} 根 K 线，至少需要 60 根{avail_hint}",
-            "data_meta": data_meta,
-        }
+        if len(candles) < 60:
+            avail = data_meta.get("available_range") or {}
+            avail_hint = (
+                f"（本地仓可用日期：{avail['min_date']} ~ {avail['max_date']}，共 {avail['total_bars']} 根）"
+                if avail.get("available")
+                else ""
+            )
+            return {
+                "ok": False,
+                "error": f"选定回测区间仅 {len(candles)} 根 K 线，至少需要 60 根{avail_hint}",
+                "data_meta": data_meta,
+            }
 
-    # 极速三级缓存复用：K线切片缓存 + 微结构特征缓存 + 严格因果 HMM 缓存
-    extracted, feat_hit = _extract_features_cached(candles)
-    oos_split = max(36, int(len(candles) * 0.80))
-    hmm_res, hmm_hit = _fit_hmm_cached_with_status(
-        candles,
-        interval=interval,
-        market=market,
-        train_end=oos_split,
-        causal_only=True,
+        extracted, feat_hit = _extract_features_cached(candles)
+        oos_split = max(36, int(len(candles) * 0.80))
+        hmm_res, hmm_hit = _fit_hmm_cached_with_status(
+            candles,
+            interval=interval,
+            market=market,
+            train_end=oos_split,
+            causal_only=True,
+        )
+        res = run_two_stage_simulation(
+            candles,
+            formula=formula,
+            interval=interval,
+            market=market,
+            entry_z=entry_z,
+            exit_z=exit_z,
+            allow_short=allow_short,
+            signal_direction=signal_direction,
+            taker_fee_bps=taker_fee_bps,
+            maker_fee_bps=maker_fee_bps,
+            base_spread_bps=base_spread_bps,
+            impact_coeff=impact_coeff,
+            queue_fill_prob=queue_fill_prob,
+            funding_annual_bps=funding_annual_bps,
+            target_vol_ann=target_vol_ann,
+            high_vol_scale=high_vol_scale,
+            max_dd_halt_pct=max_dd_halt_pct,
+            n_trials_audit=n_trials_audit,
+            min_hold_bars=min_hold_bars,
+            precomputed_extracted=extracted,
+            precomputed_hmm=hmm_res if hmm_res.get("ok") else None,
+        )
+        total_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        res["data_meta"] = data_meta
+        res["perf"] = {
+            "total_ms": total_ms,
+            "compute_ms": float(res.get("compute_ms") or total_ms),
+            "candle_cache_hit": bool(data_meta.get("candle_cache_hit", False)),
+            "feature_cache_hit": bool(feat_hit),
+            "hmm_cache_hit": bool(hmm_hit),
+        }
+        return res
+
+    if candles_override is not None:
+        return _compute()
+    ck = (
+        str(formula).strip(),
+        str(market),
+        str(symbol).upper(),
+        str(interval),
+        str(venue or ""),
+        int(limit),
+        s_ts,
+        e_ts,
+        round(float(entry_z), 4),
+        round(float(exit_z), 4),
+        bool(allow_short),
+        int(signal_direction),
+        taker_fee_bps,
+        maker_fee_bps,
+        base_spread_bps,
+        impact_coeff,
+        round(float(queue_fill_prob), 4),
+        funding_annual_bps,
+        round(float(target_vol_ann), 4),
+        round(float(high_vol_scale), 4),
+        round(float(max_dd_halt_pct), 3),
+        int(n_trials_audit),
+        int(min_hold_bars),
     )
-    res = run_two_stage_simulation(
-        candles,
-        formula=formula,
-        interval=interval,
-        market=market,
-        entry_z=entry_z,
-        exit_z=exit_z,
-        allow_short=allow_short,
-        signal_direction=signal_direction,
-        taker_fee_bps=taker_fee_bps,
-        maker_fee_bps=maker_fee_bps,
-        base_spread_bps=base_spread_bps,
-        impact_coeff=impact_coeff,
-        queue_fill_prob=queue_fill_prob,
-        funding_annual_bps=funding_annual_bps,
-        target_vol_ann=target_vol_ann,
-        high_vol_scale=high_vol_scale,
-        max_dd_halt_pct=max_dd_halt_pct,
-        n_trials_audit=n_trials_audit,
-        min_hold_bars=min_hold_bars,
-        precomputed_extracted=extracted,
-        precomputed_hmm=hmm_res if hmm_res.get("ok") else None,
-    )
-    total_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-    res["data_meta"] = data_meta
-    res["perf"] = {
-        "total_ms": total_ms,
-        "compute_ms": float(res.get("compute_ms") or total_ms),
-        "candle_cache_hit": bool(data_meta.get("candle_cache_hit", False)),
-        "feature_cache_hit": bool(feat_hit),
-        "hmm_cache_hit": bool(hmm_hit),
-    }
-    return res
+    return _run_cached_research_op("sim", ck, warehouse_path, _compute)

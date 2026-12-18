@@ -16,32 +16,165 @@ from quant_system.runtime_config import load_runtime_config
 # re-exports restored after lint autofix
 
 
-_TERM_ZH_REPLACEMENTS: tuple[tuple[str, str], ...] = (
-    (r"\bUS Presidential Election\b", "美国总统大选"),
-    (r"\bU\.S\. Presidential Election\b", "美国总统大选"),
+_TERM_ZH_REPLACEMENTS: tuple[tuple[str, Any], ...] = (
+    # 完整常见高发短语优先替换
+    (r"\bUS Presidential Election\b|\bU\.S\. Presidential Election\b", "美国总统大选"),
+    (r"\bFrench Presidential Election Winner\b", "法国总统大选最终胜者"),
+    (r"\bFrench Presidential Election\b", "法国总统大选"),
     (r"\bpresidential election\b", "总统大选"),
+    (r"\bRepublican Presidential Nominee\b", "共和党总统候选人提名"),
+    (r"\bDemocratic Presidential Nominee\b", "民主党总统候选人提名"),
     (r"\bDemocratic presidential nomination\b", "民主党总统候选人提名"),
     (r"\bRepublican presidential nomination\b", "共和党总统候选人提名"),
+    (r"\bFed Decision\b", "美联储利率决议"),
     (r"\bFederal Reserve\b|\bthe Fed\b|\bFed\b", "美联储"),
+    (r"\bWhich company has (?:the )?best AI model\b", "哪家公司拥有最强 AI 模型"),
+    (r"\bElon Musk # tweets\b|\bElon Musk tweets\b", "马斯克推文发布条数"),
+    (r"\bthe price of\b", ""),
+    (r"\bdrop below\b|\bfall below\b|\bdip below\b", "跌破"),
+    (r"\bdip to\b", "跌至"),
+    (r"\bbelow\b", "低于"),
+    (r"\breach\b", "触及"),
+    (r"\bHigher Bracket\b", "高档区间"),
     (r"\binterest rates?\b", "基准利率"),
     (r"\bcut rates?\b|\bcut interest rates?\b", "降息"),
     (r"\braise rates?\b|\bhike rates?\b", "加息"),
+    (r"\brates\b", "利率"),
+    (r"\bopening weekend box office\b", "首周末票房"),
+    (r"\bdomestic box office\b", "北美票房"),
+    (r"\bworldwide box office\b", "全球票房"),
+    (r"\bbox office\b", "票房"),
+    (r"\b(?:the\s+)?(?:top|highest)[- ]grossing movie of\s+(\d{4})\b", r"\1 年票房冠军电影"),
+    (r"\bthe top grossing movie of\b|\btop grossing movie of\b|\bhighest-grossing movie of\b", "年度票房冠军电影"),
+    (r"\btop grossing\b|\bhighest grossing\b", "票房最高"),
+    (r"\bcontinues through\b", "延续至"),
+    (r"\bhold through\b|\bholds through\b", "维持至"),
+    (r"\bremain in effect through\b", "持续生效至"),
+    (r"\bthe average Ornn H100 rental price in\s+(\w+)\s+(\d{4})\b", r"\2 年 \1 Ornn H100 平均算力租金"),
+    (r"\bthe average\b|\baverage\b", "平均"),
+    (r"\brental price\b", "租金价格"),
+    (r"\b(?:the\s+)?leader of Venezuela\s+(?:by the\s+)?end of\s+(\d{4})\b", r"\1 年底前委内瑞拉领导人"),
+    (r"\bthe leader of\b|\bleader of\b", "最高领导人"),
+    (r"\bthe president of\b|\bpresident of\b", "总统"),
+    (r"\bprime minister of\b", "总理"),
+    (r"\b(?:by the\s+)?end of\s+(\d{4})\b", r"\1 年底前"),
+    (r"\bby the end of\b|\bend of\b", "底前"),
+    (r"\bat least\b", "至少达到"),
+    (r"\bmore than\b|\bover\b", "超过"),
+    (r"\bless than\b|\bunder\b", "低于"),
+    (r"\bor more\b", "及以上"),
+    (r"\bor less\b", "及以下"),
+    (r"\bbefore\b", "之前"),
+    (r"\bafter\b", "之后"),
+    (r"\bthrough\b", "截至"),
+    (r"\bNicol[aá]s Maduro\b", "尼古拉斯·马杜罗"),
+    (r"\bVenezuela\b", "委内瑞拉"),
+    (r"\bIsrael\s*x\s*Iran\b", "以色列与伊朗"),
+    (r"\bIran\s*x\s*Israel\b", "伊朗与以色列"),
+    (r"\bIsrael\b", "以色列"),
+    (r"\bIran\b", "伊朗"),
+    (r"\bUkraine\b", "乌克兰"),
+    (r"\bRussia\b", "俄罗斯"),
+    (r"\bChina\b", "中国"),
+    (r"\bTaiwan\b", "台湾"),
+    (r"\bUnited States\b|\bU\.S\.\b|\bUSA\b", "美国"),
+    (r"\bDonald Trump\b|\bTrump\b", "特朗普"),
+    (r"\bElon Musk\b", "马斯克"),
+    (r"\bOpenAI\b", "OpenAI"),
+    (r"\bOrnn H100\b", "Ornn H100 算力"),
     (r"\bBitcoin\b|\bBTC\b", "比特币 (BTC)"),
     (r"\bEthereum\b|\bETH\b", "以太坊 (ETH)"),
     (r"\bSolana\b|\bSOL\b", "Solana (SOL)"),
     (r"\bNvidia\b|\bNVDA\b", "英伟达 (NVDA)"),
     (r"\bTesla\b|\bTSLA\b", "特斯拉 (TSLA)"),
     (r"\bApple\b|\bAAPL\b", "苹果 (AAPL)"),
+    (r"\bGold\b", "黄金"),
+    (r"\bCrude Oil\b|\bWTI\b", "原油"),
     (r"\bRecession\b|\brecession\b", "经济衰退"),
     (r"\binflation\b|\bCPI\b", "通胀/CPI"),
+    (r"\bGDP\b", "GDP"),
     (r"\bChampions League\b", "欧冠联赛"),
     (r"\bPremier League\b", "英超联赛"),
     (r"\bWorld Cup\b", "世界杯"),
     (r"\bSuper Bowl\b", "超级碗"),
     (r"\bNBA Finals\b", "NBA 总决赛"),
+    (r"\bAcademy Awards\b|\bOscars?\b", "奥斯卡"),
     (r"\bceasefire\b", "停火协议"),
+    (r"\bpeace deal\b", "和平协议"),
     (r"\btariffs?\b", "关税"),
+    (r"\bsanctions?\b", "制裁"),
+    (r"\bgovernment shutdown\b", "政府停摆"),
+    (r"\bapprove\b", "批准"),
+    (r"\bmillion\b", "百万"),
+    (r"\bbillion\b", "十亿"),
+    (r"\$(\d+(?:\.\d+)?)m\b", r"\1 百万美元"),
+    (r"\$(\d+(?:\.\d+)?)b\b", r"\1 十亿美元"),
+    (r"\bin January\s+(\d{4})\b", r"\1 年 1 月"),
+    (r"\bin February\s+(\d{4})\b", r"\1 年 2 月"),
+    (r"\bin March\s+(\d{4})\b", r"\1 年 3 月"),
+    (r"\bin April\s+(\d{4})\b", r"\1 年 4 月"),
+    (r"\bin May\s+(\d{4})\b", r"\1 年 5 月"),
+    (r"\bin June\s+(\d{4})\b", r"\1 年 6 月"),
+    (r"\bin July\s+(\d{4})\b", r"\1 年 7 月"),
+    (r"\bin August\s+(\d{4})\b", r"\1 年 8 月"),
+    (r"\bin September\s+(\d{4})\b", r"\1 年 9 月"),
+    (r"\bin October\s+(\d{4})\b", r"\1 年 10 月"),
+    (r"\bin November\s+(\d{4})\b", r"\1 年 11 月"),
+    (r"\bin December\s+(\d{4})\b", r"\1 年 12 月"),
+    (r"\bJanuary\s+(\d{1,2})\b", r"1 月 \1 日"),
+    (r"\bFebruary\s+(\d{1,2})\b", r"2 月 \1 日"),
+    (r"\bMarch\s+(\d{1,2})\b", r"3 月 \1 日"),
+    (r"\bApril\s+(\d{1,2})\b", r"4 月 \1 日"),
+    (r"\bMay\s+(\d{1,2})\b", r"5 月 \1 日"),
+    (r"\bJune\s+(\d{1,2})\b", r"6 月 \1 日"),
+    (r"\bJuly\s+(\d{1,2})\b", r"7 月 \1 日"),
+    (r"\bAugust\s+(\d{1,2})\b", r"8 月 \1 日"),
+    (r"\bSeptember\s+(\d{1,2})\b", r"9 月 \1 日"),
+    (r"\bOctober\s+(\d{1,2})\b", r"10 月 \1 日"),
+    (r"\bNovember\s+(\d{1,2})\b", r"11 月 \1 日"),
+    (r"\bDecember\s+(\d{1,2})\b", r"12 月 \1 日"),
+    (r"\bJanuary\b", "1 月"),
+    (r"\bFebruary\b", "2 月"),
+    (r"\bMarch\b", "3 月"),
+    (r"\bApril\b", "4 月"),
+    (r"\bMay\b", "5 月"),
+    (r"\bJune\b", "6 月"),
+    (r"\bJuly\b", "7 月"),
+    (r"\bAugust\b", "8 月"),
+    (r"\bSeptember\b", "9 月"),
+    (r"\bOctober\b", "10 月"),
+    (r"\bNovember\b", "11 月"),
+    (r"\bDecember\b", "12 月"),
+    (r"\bmovie\b|\bfilm\b", "电影"),
+    (r"\bgame\b", "比赛"),
+    (r"\bprice\b", "价格"),
+    (r"\bin\s+(\d{4})\b", r"\1 年"),
+    (r"\bof\s+(\d{4})\b", r"\1 年"),
 )
+
+
+def _tidy_zh_question(text: str) -> str:
+    out = re.sub(r"\s{2,}", " ", str(text or "")).strip()
+    out = out.replace("?", "？").replace("？ ?", "？").replace("？？", "？")
+    out = out.replace("是否会达到/成为 至少达到", "是否至少达到")
+    out = out.replace("是否会达到/成为 超过", "是否超过")
+    out = out.replace("是否会达到/成为 低于", "是否低于")
+    out = out.replace("是否会达到/成为 跌破", "是否跌破")
+    out = out.replace("是否会达到/成为 被", "是否会被")
+    out = out.replace("是否会达到/成为 获", "是否会获")
+    out = out.replace("是否会达到/成为 批准", "是否会获批")
+    out = out.replace("是否会达到/成为 ", "是否为 ")
+    out = out.replace("跌至 低于", "跌破")
+    out = out.replace("算力 租金价格", "算力租金")
+    out = out.replace("算力 平均算力租金", "平均算力租金")
+    out = re.sub(r"\bby\s+(\d+\s*月\s*\d+\s*日),?\s*(\d{4})\b", r"于 \2 年 \1 前", out, flags=re.IGNORECASE)
+    out = re.sub(r"\bby\s+(\d+\s*月\s*\d+\s*日)\b", r"于 \1 前", out, flags=re.IGNORECASE)
+    out = re.sub(r"\bon\s+(\d+\s*月\s*\d+\s*日),?\s*(\d{4})\b", r"于 \2 年 \1", out, flags=re.IGNORECASE)
+    out = re.sub(r"\bon\s+(\d+\s*月\s*\d+\s*日)\b", r"于 \1", out, flags=re.IGNORECASE)
+    out = re.sub(r"\bin\s+(\d+\s*月)\b", r"于 \1", out, flags=re.IGNORECASE)
+    out = re.sub(r"(?<=\d)\s*年\s*(?=\d)", " 年 ", out)
+    out = re.sub(r"\bthe\s+", "", out, flags=re.IGNORECASE)
+    return out.strip()
 
 
 def translate_market_question_zh(market: dict[str, Any]) -> tuple[str, str]:
@@ -56,7 +189,7 @@ def translate_market_question_zh(market: dict[str, Any]) -> tuple[str, str]:
         out = text
         for pat, rep in _TERM_ZH_REPLACEMENTS:
             out = re.sub(pat, rep, out, flags=re.IGNORECASE)
-        return out.strip()
+        return _tidy_zh_question(out)
 
     zh_q = ""
     if market.get("is_crypto_short"):
@@ -82,24 +215,91 @@ def translate_market_question_zh(market: dict[str, Any]) -> tuple[str, str]:
         )
         return zh_q, summary_zh
 
-    m_win = re.match(r"^Will\s+(.+?)\s+win\s+(?:the\s+)?(.+?)\??$", q, flags=re.IGNORECASE)
-    m_hit = re.match(r"^Will\s+(.+?)\s+(?:reach|hit|exceed|trade above|close above|be above)\s+(.+?)\??$", q, flags=re.IGNORECASE)
-    m_drop = re.match(r"^Will\s+(.+?)\s+(?:dip|drop|fall|close below|be below)\s+(.+?)\??$", q, flags=re.IGNORECASE)
-    m_will = re.match(r"^Will\s+(.+?)\s+(be|cut|raise|approve|launch|announce|sign|pass|happen|occur)\s+(.+?)\??$", q, flags=re.IGNORECASE)
+    # 保留前置来源标签（如 [Deribit期权] / [PrismMind研投] [加密门槛]），单独翻译正文句型
+    prefix_tags = ""
+    q_body = q
+    m_pref = re.match(r"^((?:\[[^\]]+\]\s*)+)(.+)$", q)
+    if m_pref:
+        prefix_tags = m_pref.group(1).strip() + " "
+        q_body = m_pref.group(2).strip()
+
+    m_win = re.match(r"^Will\s+(.+?)\s+win\s+(?:the\s+)?(.+?)\??$", q_body, flags=re.IGNORECASE)
+    m_hit = re.match(r"^Will\s+(.+?)\s+(?:reach|hit|exceed|trade above|close above|be above)\s+(.+?)\??$", q_body, flags=re.IGNORECASE)
+    m_drop_below = re.match(
+        r"^Will\s+(.+?)\s+(?:dip below|drop below|fall below|trade below|close below|be below)\s+(.+?)\??$",
+        q_body,
+        flags=re.IGNORECASE,
+    )
+    m_drop = re.match(r"^Will\s+(.+?)\s+(?:dip to|dip|drop to|drop|fall to|fall)\s+(.+?)\??$", q_body, flags=re.IGNORECASE)
+    m_cont = re.match(r"^(.+?)\s+continues?\s+through\s+(.+?)\??$", q_body, flags=re.IGNORECASE)
+    m_passive = re.match(
+        r"^Will\s+(.+?)\s+be\s+(approved|rejected|passed|signed|banned|impeached|indicted|arrested|convicted|"
+        r"fired|removed|replaced|elected|nominated|re-elected|released|launched|delayed|canceled|cancelled|"
+        r"postponed|extended|reached|lifted|repealed|acquired|merged|listed|delisted)\b(.*?)\??$",
+        q_body,
+        flags=re.IGNORECASE,
+    )
+    m_will = re.match(r"^Will\s+(.+?)\s+(be|become|stay|remain|cut|raise|approve|launch|announce|sign|pass|happen|occur|release|strike|invade|resign|leave)\s+(.+?)\??$", q_body, flags=re.IGNORECASE)
 
     if m_win:
         subj, target = _sub_terms(m_win.group(1)), _sub_terms(m_win.group(2))
-        zh_q = f"【竞猜胜者】{subj} 能否赢得「{target}」？"
+        zh_q = f"{prefix_tags}【竞猜胜者】{subj} 能否赢得「{target}」？"
     elif m_hit:
         subj, target = _sub_terms(m_hit.group(1)), _sub_terms(m_hit.group(2))
-        zh_q = f"【看涨达标】{subj} 能否涨破 / 触及 {target}？"
+        zh_q = f"{prefix_tags}【看涨达标】{subj} 能否高于/触及 {target}？"
+    elif m_drop_below:
+        subj, target = _sub_terms(m_drop_below.group(1)), _sub_terms(m_drop_below.group(2))
+        zh_q = f"{prefix_tags}【下跌触发】{subj} 是否会跌破 {target}？"
     elif m_drop:
         subj, target = _sub_terms(m_drop.group(1)), _sub_terms(m_drop.group(2))
-        zh_q = f"【下跌触发】{subj} 是否会跌破 {target}？"
+        zh_q = f"{prefix_tags}【下跌触发】{subj} 是否会跌至 {target}？"
+    elif m_cont:
+        subj, until = _sub_terms(m_cont.group(1)), _sub_terms(m_cont.group(2))
+        zh_q = f"{prefix_tags}【持续性预测】{subj} 能否延续至 {until}？"
+    elif m_passive:
+        subj = _sub_terms(m_passive.group(1))
+        passive_map = {
+            "approved": "获批",
+            "rejected": "被否决",
+            "passed": "获得通过",
+            "signed": "获签署",
+            "banned": "被禁止",
+            "impeached": "遭到弹劾",
+            "indicted": "被起诉",
+            "arrested": "被逮捕",
+            "convicted": "被定罪",
+            "fired": "被解雇",
+            "removed": "被免职",
+            "replaced": "被撤换",
+            "elected": "当选",
+            "nominated": "获得提名",
+            "re-elected": "获得连任",
+            "released": "发布/获释",
+            "launched": "上线发布",
+            "delayed": "被推迟",
+            "canceled": "被取消",
+            "cancelled": "被取消",
+            "postponed": "被延期",
+            "extended": "获延期",
+            "reached": "达成",
+            "lifted": "被解除",
+            "repealed": "被废除",
+            "acquired": "被收购",
+            "merged": "完成合并",
+            "listed": "上市",
+            "delisted": "退市",
+        }
+        p_zh = passive_map.get(m_passive.group(2).lower(), m_passive.group(2))
+        tail_zh = _sub_terms(m_passive.group(3)).strip()
+        tail_part = f" {tail_zh}" if tail_zh else ""
+        zh_q = f"{prefix_tags}【事件预测】{subj} 是否会{p_zh}{tail_part}？"
     elif m_will:
         subj = _sub_terms(m_will.group(1))
         verb_map = {
-            "be": "是否会成为/处于",
+            "be": "是否会达到/成为",
+            "become": "是否会成为",
+            "stay": "是否会继续担任/维持",
+            "remain": "是否会继续维持",
             "cut": "是否会下调",
             "raise": "是否会上调",
             "approve": "是否会批准",
@@ -109,22 +309,49 @@ def translate_market_question_zh(market: dict[str, Any]) -> tuple[str, str]:
             "pass": "是否会通过",
             "happen": "是否会发生",
             "occur": "是否会发生",
+            "release": "是否会发布",
+            "strike": "是否会发动打击",
+            "invade": "是否会发动军事行动",
+            "resign": "是否会辞职",
+            "leave": "是否会离任",
         }
         verb_zh = verb_map.get(m_will.group(2).lower(), "是否会")
         rest = _sub_terms(m_will.group(3))
-        zh_q = f"【事件预测】{subj} {verb_zh} {rest}？"
+        zh_q = f"{prefix_tags}【事件预测】{subj} {verb_zh} {rest}？"
     else:
-        zh_q = f"【预测合约】{_sub_terms(q)}"
+        zh_q = f"{prefix_tags}【预测合约】{_sub_terms(q_body)}"
 
+    zh_q = _tidy_zh_question(zh_q)
     time_txt = f"预计 {end_d} 结算（约 {days:.0f} 天后）" if end_d else f"距结算约 {days:.0f} 天"
     if days > 180:
         time_txt += " · 远期长锁仓盘"
     elif days <= 14:
         time_txt += " · 近期高波动事件"
-    summary_zh = f"{time_txt} · 买 YES=赌事件成真(当前成本 {m_yes*100:.1f}¢/份，赢赚 $1)，买 NO=赌不会发生({(1-m_yes)*100:.1f}¢/份)"
+    summary_zh = f"{time_txt} · 买 YES=事件成立({m_yes*100:.1f}¢/份)，买 NO=事件不成立({(1-m_yes)*100:.1f}¢/份)"
     if cat:
         summary_zh = f"[{cat}] {summary_zh}"
     return zh_q, summary_zh
+
+
+def refresh_scan_rows_zh(scan_doc: dict[str, Any] | None) -> dict[str, Any] | None:
+    """读取历史扫描缓存时，对仍含大段英文单词的 question_zh 自动使用最新词典重译。"""
+    if not isinstance(scan_doc, dict):
+        return scan_doc
+    rows = scan_doc.get("rows")
+    if not isinstance(rows, list):
+        return scan_doc
+    for r in rows:
+        if not isinstance(r, dict):
+            continue
+        cur_zh = str(r.get("question_zh") or "")
+        # 若尚未有中文译文，或译文中仍包含连续 2+ 个英文单词（旧版半翻译缓存），立即用新引擎重译
+        if (not cur_zh) or re.search(r"[A-Za-z]{3,}\s+[A-Za-z]{2,}", cur_zh):
+            new_zh, new_sum = translate_market_question_zh(r)
+            if new_zh:
+                r["question_zh"] = new_zh
+            if new_sum and (not r.get("summary_zh") or re.search(r"[A-Za-z]{4,}\s+[A-Za-z]{4,}", str(r.get("summary_zh") or ""))):
+                r["summary_zh"] = new_sum
+    return scan_doc
 
 
 def binary_fractional_kelly(

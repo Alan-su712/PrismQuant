@@ -2,21 +2,37 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+import json
 import math
 from pathlib import Path
+import threading
+import time
 from typing import Any
 
 from quant_system.engine.journal import sanitize_text
 from quant_system.research_os.ai_central_dispatcher import get_research_dispatcher
-from quant_system.research_os.data_warehouse import DEFAULT_WAREHOUSE_PATH, get_warehouse_status, maintain_warehouse
+from quant_system.research_os.cross_sectional import CS_FACTOR_SPECS
+from quant_system.research_os.data_warehouse import (
+    CRYPTO_BROAD_36_UNIVERSE,
+    CRYPTO_RICH_UNIVERSE,
+    DEFAULT_WAREHOUSE_PATH,
+    TRADFI_BROAD_50_UNIVERSE,
+    TRADFI_RICH_UNIVERSE,
+    get_warehouse_status,
+    maintain_warehouse,
+)
+from quant_system.research_os.hmm_regime import REGIME_META
 from quant_system.research_os.hypothesis_registry import (
     get_hypothesis_registry_snapshot,
     promote_survivor_to_shadow_proposal,
     run_registry_falsification_audit,
 )
 from quant_system.research_os.multi_pod_service import build_orthogonal_dual_pod_blueprint
+from quant_system.research_os.orderflow_features import FEATURE_CATALOG
 from quant_system.research_os.shadow_paper_bridge import get_shadow_paper_bridge
 from quant_system.research_os.factor_lab import (
+    PRESET_FACTORS,
     SAVED_RUNS_LOCK,
     SAVED_RUNS_PATH,
     delete_saved_factor_run,
@@ -51,6 +67,8 @@ RESEARCH_OS_GET_PATHS: frozenset[str] = frozenset({
     "/api/research/multi-pod/blueprint",
     "/api/research/altdata/status",
     "/api/research/paper-drift/dual",
+    "/api/research/route-a/alpha-board",
+    "/api/research/route-b/execution-alpha",
 })
 
 RESEARCH_OS_POST_PATHS: frozenset[str] = frozenset({
@@ -81,6 +99,9 @@ RESEARCH_OS_POST_PATHS: frozenset[str] = frozenset({
     "/api/research/simulate",
     "/api/research/hypotheses/run",
     "/api/research/hypotheses/promote",
+    "/api/research/route-a/live-scan",
+    "/api/research/route-b/execution-alpha/refresh",
+    "/api/research/route-b/execution-alpha/simulate",
 })
 
 _HEAVY_RESEARCH_ARRAY_KEYS: frozenset[str] = frozenset({
@@ -119,9 +140,17 @@ def _extract_macro_float(entry: Any) -> float | None:
         return None
 
 
+def _as_path(raw: Any) -> Path | None:
+    if isinstance(raw, Path):
+        return raw
+    if isinstance(raw, str) and raw.strip():
+        return Path(raw.strip())
+    return None
+
+
 def _research_paths(srv: Any) -> tuple[Path, Path, Path]:
-    rt = getattr(srv, "runtime_config_path", None)
-    if isinstance(rt, Path):
+    rt = _as_path(getattr(srv, "runtime_config_path", None))
+    if rt is not None:
         base = rt.parent / "research_os"
         return base / "saved_factor_runs.json", base / "saved_factor_runs.lock", base / "market_warehouse.duckdb"
     return SAVED_RUNS_PATH, SAVED_RUNS_LOCK, DEFAULT_WAREHOUSE_PATH
@@ -149,23 +178,43 @@ def _clean_interval(raw: Any) -> str:
 
 
 def _opt_float(body: dict[str, Any], key: str, default: float) -> float:
-    """安全提取浮点参数：仅在缺失或空串时回退默认值，严格保留合法 0.0。"""
+    """安全提取有限浮点参数：严格保留合法 0.0，过滤 bool / NaN / Inf / 非法类型。"""
     val = body.get(key)
-    return float(default) if val in (None, "") else float(val)
+    if val in (None, "") or isinstance(val, bool):
+        return float(default)
+    try:
+        num = float(val)
+    except (TypeError, ValueError):
+        return float(default)
+    return num if math.isfinite(num) else float(default)
 
 
 def _opt_float_or_none(body: dict[str, Any], key: str) -> float | None:
-    """提取可选浮点参数：未传或传 None/空串时返回 None（交由服务层按市场解析），严格保留合法 0.0。"""
+    """提取可选有限浮点参数：未传、空串、bool 或非有限数返回 None，严格保留合法 0.0。"""
     if key not in body:
         return None
     val = body.get(key)
-    return None if val in (None, "") else float(val)
+    if val in (None, "") or isinstance(val, bool):
+        return None
+    try:
+        num = float(val)
+    except (TypeError, ValueError):
+        return None
+    return num if math.isfinite(num) else None
 
 
 def _opt_int(body: dict[str, Any], key: str, default: int) -> int:
-    """安全提取整型参数：仅在缺失或空串时回退默认值，严格保留合法 0。"""
+    """安全提取有限整型参数：严格保留合法 0，过滤 bool / NaN / Inf / 非法类型。"""
     val = body.get(key)
-    return int(default) if val in (None, "") else int(val)
+    if val in (None, "") or isinstance(val, bool):
+        return int(default)
+    try:
+        fval = float(val)
+    except (TypeError, ValueError):
+        return int(default)
+    if not math.isfinite(fval):
+        return int(default)
+    return int(round(fval))
 
 
 def _dispatcher_for(srv: Any) -> Any:
@@ -185,32 +234,842 @@ def _shadow_for(srv: Any) -> Any:
     return get_shadow_paper_bridge(base_dir=wh_path.parent, warehouse_path=wh_path)
 
 
+def _parse_iso_utc(raw: Any) -> datetime | None:
+    txt = str(raw or "").strip()
+    if not txt:
+        return None
+    if txt.endswith("Z"):
+        txt = txt[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(txt)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def _read_left_track_freeze_status(rt_dir: Path, *, now_utc: datetime | None = None) -> dict[str, Any]:
+    """只读读取 .runtime/quant_system/paper_freeze_baseline.json，计算 90 天冻结进度。"""
+    baseline_path = rt_dir / "paper_freeze_baseline.json"
+    if not baseline_path.is_file():
+        return {
+            "frozen": False,
+            "release_version": "",
+            "tradfi_strategy_locked": "",
+            "crypto_strategy_locked": "",
+            "frozen_utc": "",
+            "gate_90d_target_utc": "",
+            "elapsed_days": 0,
+            "remaining_days": 90,
+            "gate_target_days": 90,
+        }
+    try:
+        doc = json.loads(baseline_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as err:
+        return {
+            "frozen": False,
+            "release_version": "",
+            "tradfi_strategy_locked": "",
+            "crypto_strategy_locked": "",
+            "frozen_utc": "",
+            "gate_90d_target_utc": "",
+            "elapsed_days": 0,
+            "remaining_days": 90,
+            "gate_target_days": 90,
+            "error": sanitize_text(f"{type(err).__name__}: {err}"),
+        }
+    if not isinstance(doc, dict):
+        return {
+            "frozen": False,
+            "release_version": "",
+            "tradfi_strategy_locked": "",
+            "crypto_strategy_locked": "",
+            "frozen_utc": "",
+            "gate_90d_target_utc": "",
+            "elapsed_days": 0,
+            "remaining_days": 90,
+            "gate_target_days": 90,
+        }
+
+    now = now_utc if now_utc is not None else datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    else:
+        now = now.astimezone(timezone.utc)
+
+    frozen_utc_str = str(doc.get("frozen_utc") or "").strip()
+    target_utc_str = str(doc.get("gate_90d_target_utc") or "").strip()
+    frozen_dt = _parse_iso_utc(frozen_utc_str)
+    target_dt = _parse_iso_utc(target_utc_str)
+
+    if frozen_dt is not None and target_dt is not None:
+        gate_days = max(1, int(round((target_dt - frozen_dt).total_seconds() / 86400.0)))
+    else:
+        gate_days = 90
+    elapsed_days = max(0, int((now - frozen_dt).total_seconds() // 86400)) if frozen_dt is not None else 0
+    remaining_days = max(0, gate_days - elapsed_days)
+
+    return {
+        "frozen": True,
+        "release_version": str(doc.get("release_version") or ""),
+        "tradfi_strategy_locked": str(doc.get("tradfi_strategy_locked") or ""),
+        "crypto_strategy_locked": str(doc.get("crypto_strategy_locked") or ""),
+        "frozen_utc": frozen_utc_str,
+        "gate_90d_target_utc": target_utc_str,
+        "elapsed_days": elapsed_days,
+        "remaining_days": remaining_days,
+        "gate_target_days": gate_days,
+    }
+
+
+def _normalize_cross_venue_scan(
+    raw: Any,
+    *,
+    source: str,
+    cached: bool,
+    live_scan: bool,
+) -> dict[str, Any]:
+    if not isinstance(raw, dict):
+        return {
+            "ok": True,
+            "shadow_only": True,
+            "source": source,
+            "cached": cached,
+            "live_scan": live_scan,
+            "scanned_utc": "",
+            "cash_and_carry_top": [],
+            "cross_venue_spread_top": [],
+            "cash_and_carry_count": 0,
+            "cross_venue_spread_count": 0,
+            "eligible_cash_and_carry_count": 0,
+            "eligible_cross_venue_count": 0,
+            "venue_errors": {},
+        }
+    cc_top: list[dict[str, Any]] = []
+    for row in (raw.get("cash_and_carry_top") or [])[:5]:
+        if not isinstance(row, dict):
+            continue
+        cc_top.append(
+            {
+                "venue": str(row.get("venue") or ""),
+                "symbol": str(row.get("symbol") or "").upper(),
+                "funding_rate_dec": _extract_macro_float(row.get("funding_rate_dec")),
+                "net_apy_on_capital_pct": _extract_macro_float(row.get("net_apy_on_capital_pct")),
+                "breakeven_days": _extract_macro_float(row.get("breakeven_days")),
+                "eligible": bool(row.get("eligible")),
+            }
+        )
+    sp_top: list[dict[str, Any]] = []
+    for row in (raw.get("cross_venue_spread_top") or [])[:5]:
+        if not isinstance(row, dict):
+            continue
+        sp_top.append(
+            {
+                "symbol": str(row.get("symbol") or "").upper(),
+                "long_venue": str(row.get("long_venue") or ""),
+                "short_venue": str(row.get("short_venue") or ""),
+                "spread_fr_dec": _extract_macro_float(row.get("spread_fr_dec")),
+                "gross_spread_apy_pct": _extract_macro_float(row.get("gross_spread_apy_pct")),
+                "net_spread_apy_pct": _extract_macro_float(row.get("net_spread_apy_pct")),
+                "breakeven_days": _extract_macro_float(row.get("breakeven_days")),
+                "eligible": bool(row.get("eligible")),
+            }
+        )
+    cc_elig = (
+        int(raw["cash_and_carry_eligible_count"])
+        if raw.get("cash_and_carry_eligible_count") is not None
+        else (
+            int(raw["eligible_cash_and_carry_count"])
+            if raw.get("eligible_cash_and_carry_count") is not None
+            else sum(1 for r in cc_top if r["eligible"])
+        )
+    )
+    sp_elig = (
+        int(raw["cross_venue_spread_eligible_count"])
+        if raw.get("cross_venue_spread_eligible_count") is not None
+        else (
+            int(raw["eligible_cross_venue_count"])
+            if raw.get("eligible_cross_venue_count") is not None
+            else sum(1 for r in sp_top if r["eligible"])
+        )
+    )
+    out: dict[str, Any] = {
+        "ok": bool(raw.get("ok", True)),
+        "shadow_only": True,
+        "source": source,
+        "cached": cached,
+        "live_scan": live_scan,
+        "scanned_utc": str(raw.get("scanned_utc") or ""),
+        "cash_and_carry_top": cc_top,
+        "cross_venue_spread_top": sp_top,
+        "cash_and_carry_count": len(cc_top),
+        "cross_venue_spread_count": len(sp_top),
+        "eligible_cash_and_carry_count": cc_elig,
+        "eligible_cross_venue_count": sp_elig,
+        "venue_errors": dict(raw.get("venue_errors") or {}) if isinstance(raw.get("venue_errors"), dict) else {},
+    }
+    if raw.get("error"):
+        out["error"] = sanitize_text(str(raw["error"]))[:160]
+    return out
+
+
+def _load_cached_cross_venue_scan(srv: Any, wh_path: Path) -> dict[str, Any]:
+    """只读读取最近一次跨所费率扫描缓存（绝不打外网，无缓存时返回空榜）。"""
+    cache_path = wh_path.parent / "cross_venue_carry_scan_cache.json"
+    if cache_path.is_file():
+        try:
+            raw_doc = json.loads(cache_path.read_text(encoding="utf-8"))
+            if isinstance(raw_doc, dict):
+                return _normalize_cross_venue_scan(raw_doc, source="cache_file", cached=True, live_scan=False)
+        except (OSError, json.JSONDecodeError):
+            pass
+
+    # 若尚未落盘缓存文件，通过公开只读接口探测已存在的 Autopilot 内存缓存（不新建实例）
+    try:
+        from quant_system.dashboard.autopilot_orchestrator import peek_existing_orchestrator
+
+        rt_cfg = _as_path(getattr(srv, "runtime_config_path", None))
+        inst = peek_existing_orchestrator(rt_cfg)
+        if inst is not None:
+            cached_payload = inst.get_cached_payload("crypto_carry_shadow")
+            if isinstance(cached_payload, dict) and isinstance(cached_payload.get("cross_venue_scan"), dict):
+                return _normalize_cross_venue_scan(
+                    cached_payload["cross_venue_scan"],
+                    source="autopilot_memory",
+                    cached=True,
+                    live_scan=False,
+                )
+    except Exception:  # noqa: BLE001
+        pass
+
+    return _normalize_cross_venue_scan(None, source="empty", cached=False, live_scan=False)
+
+
+_ROUTE_A_SCAN_LOCK = threading.Lock()
+_ROUTE_A_SCAN_INFLIGHT: dict[str, threading.Event] = {}
+_ROUTE_A_LAST_SCAN_MONO: dict[str, float] = {}
+_ROUTE_A_SCAN_COOLDOWN_SEC = 20.0
+
+_ROUTE_B_REFRESH_LOCK = threading.Lock()
+_ROUTE_B_REFRESH_INFLIGHT: dict[tuple[str, float], threading.Event] = {}
+_ROUTE_B_LAST_REFRESH_MONO: dict[tuple[str, str], float] = {}
+_ROUTE_B_REFRESH_COOLDOWN_SEC = 20.0
+_ROUTE_B_DEFAULT_NOTIONAL = 5000.0
+
+
+def _persist_cross_venue_scan_cache(wh_path: Path, normalized_scan: dict[str, Any]) -> None:
+    try:
+        from quant_system.io_utils import atomic_write_json
+
+        cache_path = wh_path.parent / "cross_venue_carry_scan_cache.json"
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write_json(cache_path, normalized_scan)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _build_route_a_alpha_board(
+    srv: Any,
+    wh_path: Path,
+    *,
+    live_scan: bool = False,
+    cross_venue_override: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    rt_cfg = _as_path(getattr(srv, "runtime_config_path", None))
+    if rt_cfg is not None:
+        rt_dir = rt_cfg.parent
+        carry_path: Path | None = rt_dir / "crypto" / "carry_shadow_ledger.json"
+    else:
+        from quant_system.paths import RUNTIME
+
+        rt_dir = RUNTIME
+        carry_path = None
+
+    left_track_freeze = _read_left_track_freeze_status(rt_dir)
+    errors: list[str] = []
+
+    # 1) Delta-Neutral Carry 影子账本健康度 + 跨所费率扫描摘要（默认读缓存，仅 ?live_scan=1 按需扫描）
+    carry_ok = True
+    health_summary: dict[str, Any] = {}
+    try:
+        from quant_system.prism_core.alpha_x.carry_shadow_ledger import (
+            build_carry_health_report,
+            load_carry_shadow_state,
+        )
+
+        raw_state = load_carry_shadow_state(carry_path) if carry_path is not None else load_carry_shadow_state()
+        raw_health = build_carry_health_report(raw_state if isinstance(raw_state, dict) else {})
+        if not isinstance(raw_health, dict):
+            raise ValueError("invalid_carry_health_report")
+        health_summary = dict(raw_health)
+        if isinstance(health_summary.get("active_positions_health"), list):
+            health_summary["active_positions_health"] = health_summary["active_positions_health"][:8]
+        health_summary["shadow_only"] = True
+    except Exception as err:  # noqa: BLE001
+        carry_ok = False
+        err_txt = sanitize_text(f"{type(err).__name__}: {err}")[:160]
+        errors.append(f"carry: {err_txt}")
+        health_summary = {"shadow_only": True, "health_grade": "ERROR", "error": err_txt}
+
+    if cross_venue_override is not None:
+        cross_venue = dict(cross_venue_override)
+    elif live_scan:
+        try:
+            from quant_system.prism_core.alpha_x.cross_venue_funding_arb import (
+                scan_cross_venue_funding_opportunities,
+            )
+
+            raw_cv = scan_cross_venue_funding_opportunities(top_n=5)
+            cross_venue = _normalize_cross_venue_scan(raw_cv, source="live_scan", cached=False, live_scan=True)
+            if cross_venue.get("ok"):
+                _persist_cross_venue_scan_cache(wh_path, cross_venue)
+        except Exception as err:  # noqa: BLE001
+            err_txt = sanitize_text(f"{type(err).__name__}: {err}")[:160]
+            cross_venue = _normalize_cross_venue_scan(
+                {"ok": False, "error": err_txt},
+                source="live_scan",
+                cached=False,
+                live_scan=True,
+            )
+    else:
+        cross_venue = _load_cached_cross_venue_scan(srv, wh_path)
+
+    delta_neutral_carry: dict[str, Any] = {
+        "ok": carry_ok,
+        "shadow_only": True,
+        "paper_only": True,
+        "health_grade": str(health_summary.get("health_grade") or "IDLE"),
+        "equity_usd": _extract_macro_float(health_summary.get("equity_usd")),
+        "net_funding_usd": _extract_macro_float(health_summary.get("net_funding_usd")),
+        "funding_earned_usd": _extract_macro_float(health_summary.get("funding_earned_usd")),
+        "fees_paid_usd": _extract_macro_float(health_summary.get("fees_paid_usd")),
+        "capital_utilization_pct": _extract_macro_float(health_summary.get("capital_utilization_pct")),
+        "open_pairs_count": int(health_summary.get("open_pairs_count") or 0),
+        "closed_pairs_count": int(health_summary.get("closed_pairs_count") or 0),
+        "cash_and_carry_opportunities": int(cross_venue.get("eligible_cash_and_carry_count") or 0),
+        "cross_venue_spread_opportunities": int(cross_venue.get("eligible_cross_venue_count") or 0),
+        "health": health_summary,
+        "cross_venue": cross_venue,
+    }
+    if not carry_ok and health_summary.get("error"):
+        delta_neutral_carry["error"] = health_summary["error"]
+
+    # 2) SEC Form 4 高管真买入 & 8-K 结构化事件流（全量统计 + 高价值事件置顶 + 截断 summary <= 160 字）
+    sec_ok = True
+    sec_events_all: list[dict[str, Any]] = []
+    sec_error = ""
+    try:
+        from quant_system.research_os.data_warehouse import query_sec_structured_events
+
+        raw_events = query_sec_structured_events(limit=500, db_path=wh_path)
+        if not isinstance(raw_events, list):
+            raise ValueError("invalid_sec_structured_events")
+        for ev in raw_events:
+            if not isinstance(ev, dict):
+                continue
+            raw_sum = str(ev.get("summary") or "").strip()
+            if len(raw_sum) > 160:
+                raw_sum = raw_sum[:157].rstrip() + "..."
+            sec_events_all.append(
+                {
+                    "symbol": str(ev.get("symbol") or "").upper(),
+                    "form_type": str(ev.get("form_type") or ""),
+                    "filed_date": str(ev.get("filed_date") or ""),
+                    "available_date": str(ev.get("available_date") or ""),
+                    "event_type": str(ev.get("event_type") or ""),
+                    "polarity": _extract_macro_float(ev.get("polarity")) or 0.0,
+                    "confidence": _extract_macro_float(ev.get("confidence")) or 0.0,
+                    "net_insider_usd": _extract_macro_float(ev.get("net_insider_usd")),
+                    "insider_role": str(ev.get("insider_role") or "")[:48],
+                    "extractor": str(ev.get("extractor") or "")[:32],
+                    "summary": raw_sum,
+                }
+            )
+    except Exception as err:  # noqa: BLE001
+        sec_ok = False
+        sec_error = sanitize_text(f"{type(err).__name__}: {err}")[:160]
+        errors.append(f"sec: {sec_error}")
+
+    def _sec_event_rank(e: dict[str, Any]) -> tuple[int, str]:
+        et = str(e.get("event_type") or "")
+        ft = str(e.get("form_type") or "").upper()
+        if et == "INSIDER_OPEN_BUY":
+            pri = 0
+        elif ft.startswith("8-K") and et != "NEUTRAL":
+            pri = 1
+        elif et == "INSIDER_OPEN_SELL":
+            pri = 2
+        elif ft.startswith("8-K"):
+            pri = 3
+        else:
+            pri = 4
+        return (pri, str(e.get("filed_date") or ""))
+
+    # 保持高价值信号置顶，同优先级按 filed_date 降序
+    sec_events_prioritized = sorted(sec_events_all, key=lambda e: str(e.get("filed_date") or ""), reverse=True)
+    sec_events_prioritized.sort(key=lambda e: _sec_event_rank(e)[0])
+    sec_events = sec_events_prioritized[:12]
+
+    sec_event_alpha: dict[str, Any] = {
+        "ok": sec_ok,
+        "total_count": len(sec_events_all),
+        "insider_open_buy_count": sum(1 for e in sec_events_all if e["event_type"] == "INSIDER_OPEN_BUY"),
+        "insider_open_sell_count": sum(1 for e in sec_events_all if e["event_type"] == "INSIDER_OPEN_SELL"),
+        "form8k_count": sum(1 for e in sec_events_all if e["form_type"].upper().startswith("8-K")),
+        "form4_count": sum(
+            1
+            for e in sec_events_all
+            if str(e.get("form_type") or "").upper().strip() in {"4", "4/A", "FORM 4"}
+        ),
+        "positive_event_count": sum(1 for e in sec_events_all if float(e["polarity"]) > 0.0),
+        "negative_event_count": sum(1 for e in sec_events_all if float(e["polarity"]) < 0.0),
+        "latest_filed_date": max((str(e.get("filed_date") or "") for e in sec_events_all), default=""),
+        "events": sec_events,
+    }
+    if not sec_ok:
+        sec_event_alpha["error"] = sec_error
+
+    payload: dict[str, Any] = {
+        "ok": bool(carry_ok and sec_ok),
+        "paper_only": True,
+        "shadow_only": True,
+        "live_unlock_allowed": False,
+        "delta_neutral_carry": delta_neutral_carry,
+        "sec_event_alpha": sec_event_alpha,
+        "left_track_freeze": left_track_freeze,
+    }
+    if errors:
+        payload["error"] = "; ".join(errors)
+    return payload
+
+
+def _clamp_finite_float(raw: Any, default: float, lo: float, hi: float) -> float:
+    """安全解析并钳制有限浮点参数（忽略 bool / NaN / Inf / 非法类型）。"""
+    if raw in (None, "") or isinstance(raw, bool):
+        return float(default)
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return float(default)
+    if not math.isfinite(val):
+        return float(default)
+    return max(lo, min(hi, val))
+
+
+def _clamp_int(raw: Any, default: int, lo: int, hi: int) -> int:
+    """安全解析并钳制整型参数（忽略 bool / NaN / Inf / 非法类型）。"""
+    if raw in (None, "") or isinstance(raw, bool):
+        return int(default)
+    try:
+        fval = float(raw)
+        if not math.isfinite(fval):
+            return int(default)
+        val = int(round(fval))
+    except (TypeError, ValueError):
+        return int(default)
+    return max(lo, min(hi, val))
+
+
+def _execution_alpha_cache_path(wh_path: Path) -> Path:
+    return wh_path.parent / "execution_alpha_report.json"
+
+
+def _load_cached_execution_alpha_report(cache_path: Path) -> dict[str, Any] | None:
+    """只读读取本地缓存的 Execution Alpha 报告 JSON（无文件或损坏返回 None）。"""
+    if not cache_path.is_file():
+        return None
+    try:
+        raw_doc = json.loads(cache_path.read_text(encoding="utf-8"))
+        return dict(raw_doc) if isinstance(raw_doc, dict) else None
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+def _load_optional_l2_context(wh_path: Path, market: str, symbol: str) -> dict[str, Any] | None:
+    """尝试从本地 DuckDB 查询最新 shadow-perp L2 深度快照（只读，缺失优雅返回 None）。"""
+    if not wh_path.is_file():
+        return None
+    try:
+        from quant_system.research_os.data_warehouse import query_tradfi_shadow_perp_snapshots
+
+        snap = query_tradfi_shadow_perp_snapshots(us_symbols=[symbol], limit=1, db_path=wh_path)
+        rows = snap.get("rows") if isinstance(snap, dict) else None
+        if not isinstance(rows, list) or not rows or not isinstance(rows[0], dict):
+            return None
+        row = rows[0]
+        ctx: dict[str, Any] = {"source": "tradfi_shadow_perp_snapshots", "market": market}
+        for key in (
+            "l2_ofi_top20",
+            "bid_depth_usd",
+            "ask_depth_usd",
+            "spread_bps",
+            "basis_bps",
+            "mark_price",
+            "session_phase",
+            "captured_utc",
+            "us_symbol",
+            "perp_symbol",
+            "venue",
+        ):
+            val = row.get(key)
+            if val is not None:
+                ctx[key] = val
+        if "l2_ofi_top20" in ctx and "ofi" not in ctx:
+            ctx["ofi"] = ctx["l2_ofi_top20"]
+        return ctx if len(ctx) > 2 else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _build_route_b_execution_alpha_report(
+    wh_path: Path,
+    *,
+    refresh: bool = False,
+    notional: float = _ROUTE_B_DEFAULT_NOTIONAL,
+    notional_explicit: bool = False,
+    allow_persist: bool = False,
+) -> dict[str, Any]:
+    """只读读取本地缓存或按需计算 Execution Alpha 报告；仅显式 allow_persist=True 且默认 notional 时允许落盘共享缓存。"""
+    cache_path = _execution_alpha_cache_path(wh_path)
+    is_default_notional = abs(float(notional) - _ROUTE_B_DEFAULT_NOTIONAL) <= 1e-6
+    if not refresh:
+        cached_doc = _load_cached_execution_alpha_report(cache_path)
+        if isinstance(cached_doc, dict):
+            cached_notional = cached_doc.get("order_notional_usd")
+            notional_match = (not notional_explicit) or (
+                isinstance(cached_notional, (int, float))
+                and math.isfinite(float(cached_notional))
+                and abs(float(cached_notional) - notional) <= 1e-6
+            )
+            if notional_match:
+                cached_doc.setdefault("ok", True)
+                cached_doc["cached"] = True
+                cached_doc["cache_source"] = "file"
+                cached_doc["refreshed"] = False
+                cached_doc["persisted"] = False
+                return cached_doc
+
+    from quant_system.research_os.execution_alpha_bench import run_warehouse_execution_alpha_report
+
+    # 铁律：仅允许写盘（POST 刷新路径）且使用默认 notional (5000.0) 时才写入默认共享缓存，自定义 notional 绝不污染共享缓存
+    should_persist = bool(allow_persist and is_default_notional)
+    raw_report = run_warehouse_execution_alpha_report(
+        db_path=wh_path,
+        order_notional_usd=notional,
+        persist_path=cache_path if should_persist else None,
+        persist=should_persist,
+    )
+    payload = (
+        dict(raw_report)
+        if isinstance(raw_report, dict)
+        else {"ok": False, "error": "invalid_execution_alpha_report"}
+    )
+    payload.setdefault("ok", "error" not in payload)
+    payload["cached"] = False
+    payload["cache_source"] = "computed" if allow_persist else "readonly_preview"
+    payload["refreshed"] = bool(refresh and allow_persist)
+    payload["persisted"] = bool(should_persist and payload.get("ok"))
+    payload.setdefault("order_notional_usd", round(notional, 2))
+    return payload
+
+
+def _run_route_a_live_scan_post(srv: Any, wh_path: Path) -> tuple[int, dict[str, Any]]:
+    """受 POST Origin + CSRF 保护的 3 所实时扫盘（带 singleflight 锁与最小 20s 冷却）。"""
+    wh_key = str(wh_path.resolve())
+    own_ev: threading.Event | None = None
+    wait_ev: threading.Event | None = None
+    cooldown_rem = 0.0
+
+    with _ROUTE_A_SCAN_LOCK:
+        existing = _ROUTE_A_SCAN_INFLIGHT.get(wh_key)
+        if existing is not None:
+            wait_ev = existing
+        else:
+            last_mono = _ROUTE_A_LAST_SCAN_MONO.get(wh_key, 0.0)
+            elapsed = time.monotonic() - last_mono if last_mono > 0.0 else (_ROUTE_A_SCAN_COOLDOWN_SEC + 1.0)
+            if last_mono > 0.0 and elapsed < _ROUTE_A_SCAN_COOLDOWN_SEC:
+                cooldown_rem = round(max(0.1, _ROUTE_A_SCAN_COOLDOWN_SEC - elapsed), 2)
+            else:
+                own_ev = threading.Event()
+                _ROUTE_A_SCAN_INFLIGHT[wh_key] = own_ev
+
+    if wait_ev is not None:
+        wait_ev.wait(timeout=45.0)
+        board = _strip_heavy_research_arrays(_build_route_a_alpha_board(srv, wh_path, live_scan=False))
+        board["paper_only"] = True
+        board["shadow_only"] = True
+        board["live_unlock_allowed"] = False
+        board["singleflight_reused"] = True
+        board["cooldown_active"] = False
+        board["cooldown_remaining_sec"] = 0.0
+        return 200, board
+
+    if cooldown_rem > 0.0:
+        board = _strip_heavy_research_arrays(_build_route_a_alpha_board(srv, wh_path, live_scan=False))
+        board["paper_only"] = True
+        board["shadow_only"] = True
+        board["live_unlock_allowed"] = False
+        board["cooldown_active"] = True
+        board["cooldown_remaining_sec"] = cooldown_rem
+        return 200, board
+
+    try:
+        raw_board = _build_route_a_alpha_board(srv, wh_path, live_scan=True)
+        with _ROUTE_A_SCAN_LOCK:
+            _ROUTE_A_LAST_SCAN_MONO[wh_key] = time.monotonic()
+        out = _strip_heavy_research_arrays(raw_board)
+        out["paper_only"] = True
+        out["shadow_only"] = True
+        out["live_unlock_allowed"] = False
+        out["cooldown_active"] = False
+        out["cooldown_remaining_sec"] = 0.0
+        return 200, out
+    finally:
+        if own_ev is not None:
+            with _ROUTE_A_SCAN_LOCK:
+                if _ROUTE_A_SCAN_INFLIGHT.get(wh_key) is own_ev:
+                    _ROUTE_A_SCAN_INFLIGHT.pop(wh_key, None)
+            own_ev.set()
+
+
+def _run_route_b_refresh_post(
+    wh_path: Path,
+    *,
+    notional: float,
+    notional_explicit: bool,
+) -> tuple[int, dict[str, Any]]:
+    """受 POST Origin + CSRF 保护的 Execution Alpha 刷新重算（singleflight + 最小 20s 冷却 + 默认 notional 才落盘）。"""
+    wh_key = str(wh_path.resolve())
+    is_default_notional = abs(float(notional) - _ROUTE_B_DEFAULT_NOTIONAL) <= 1e-6
+    flight_key = (wh_key, round(float(notional), 2))
+    cool_key = (wh_key, "default" if is_default_notional else "custom")
+    own_ev: threading.Event | None = None
+    wait_ev: threading.Event | None = None
+    cooldown_rem = 0.0
+
+    with _ROUTE_B_REFRESH_LOCK:
+        existing = _ROUTE_B_REFRESH_INFLIGHT.get(flight_key)
+        if existing is not None:
+            wait_ev = existing
+        else:
+            last_mono = _ROUTE_B_LAST_REFRESH_MONO.get(cool_key, 0.0)
+            elapsed = time.monotonic() - last_mono if last_mono > 0.0 else (_ROUTE_B_REFRESH_COOLDOWN_SEC + 1.0)
+            if last_mono > 0.0 and elapsed < _ROUTE_B_REFRESH_COOLDOWN_SEC:
+                cooldown_rem = round(max(0.1, _ROUTE_B_REFRESH_COOLDOWN_SEC - elapsed), 2)
+            else:
+                own_ev = threading.Event()
+                _ROUTE_B_REFRESH_INFLIGHT[flight_key] = own_ev
+
+    if wait_ev is not None:
+        wait_ev.wait(timeout=60.0)
+        cache_path = _execution_alpha_cache_path(wh_path)
+        if is_default_notional:
+            cached_doc = _load_cached_execution_alpha_report(cache_path)
+            if isinstance(cached_doc, dict):
+                out = _strip_heavy_research_arrays(cached_doc)
+                out.setdefault("ok", True)
+                out["cached"] = True
+                out["cache_source"] = "file"
+                out["refreshed"] = False
+                out["singleflight_reused"] = True
+                out["cooldown_active"] = False
+                out["cooldown_remaining_sec"] = 0.0
+                out["paper_only"] = True
+                out["shadow_only"] = True
+                out["live_unlock_allowed"] = False
+                out.setdefault("order_notional_usd", round(notional, 2))
+                return 200, out
+        return 429, {
+            "ok": False,
+            "error": "refresh_in_progress",
+            "cooldown_active": True,
+            "cooldown_remaining_sec": 1.0,
+            "order_notional_usd": round(notional, 2),
+            "paper_only": True,
+            "shadow_only": True,
+            "live_unlock_allowed": False,
+        }
+
+    if cooldown_rem > 0.0:
+        if is_default_notional:
+            cached_doc = _load_cached_execution_alpha_report(_execution_alpha_cache_path(wh_path))
+            if isinstance(cached_doc, dict):
+                out = _strip_heavy_research_arrays(cached_doc)
+                out.setdefault("ok", True)
+                out["cached"] = True
+                out["cache_source"] = "file"
+                out["refreshed"] = False
+                out["cooldown_active"] = True
+                out["cooldown_remaining_sec"] = cooldown_rem
+                out["paper_only"] = True
+                out["shadow_only"] = True
+                out["live_unlock_allowed"] = False
+                out.setdefault("order_notional_usd", round(notional, 2))
+                return 200, out
+        return 429, {
+            "ok": False,
+            "error": "cooldown_active",
+            "message": f"刷新冷却中，请 {cooldown_rem:.1f}s 后重试",
+            "cooldown_active": True,
+            "cooldown_remaining_sec": cooldown_rem,
+            "order_notional_usd": round(notional, 2),
+            "paper_only": True,
+            "shadow_only": True,
+            "live_unlock_allowed": False,
+        }
+
+    try:
+        raw_rep = _build_route_b_execution_alpha_report(
+            wh_path,
+            refresh=True,
+            notional=notional,
+            notional_explicit=notional_explicit,
+            allow_persist=True,
+        )
+        with _ROUTE_B_REFRESH_LOCK:
+            _ROUTE_B_LAST_REFRESH_MONO[cool_key] = time.monotonic()
+        out = _strip_heavy_research_arrays(raw_rep)
+        out["paper_only"] = True
+        out["shadow_only"] = True
+        out["live_unlock_allowed"] = False
+        out["cooldown_active"] = False
+        out["cooldown_remaining_sec"] = 0.0
+        if notional_explicit or "order_notional_usd" not in out:
+            out["order_notional_usd"] = round(notional, 2)
+        return 200, out
+    finally:
+        if own_ev is not None:
+            with _ROUTE_B_REFRESH_LOCK:
+                if _ROUTE_B_REFRESH_INFLIGHT.get(flight_key) is own_ev:
+                    _ROUTE_B_REFRESH_INFLIGHT.pop(flight_key, None)
+            own_ev.set()
+
+
+_OVERVIEW_CACHE_LOCK = threading.Lock()
+_OVERVIEW_CACHE: dict[tuple[str, str], tuple[float, float, dict[str, Any]]] = {}
+_OVERVIEW_CACHE_TTL_SEC = 20.0
+
+
+def _invalidate_overview_cache() -> None:
+    with _OVERVIEW_CACHE_LOCK:
+        _OVERVIEW_CACHE.clear()
+
+
+def _get_overview_safe(runs_path: Path, wh_path: Path) -> dict[str, Any]:
+    """带短时快照与锁忙降级的 /api/research/overview 读取，避免后台 DuckDB 写锁拖死研究台与 LLM 调度台首屏。"""
+    key = (str(runs_path), str(wh_path))
+    now_m = time.monotonic()
+    wh_mtime = wh_path.stat().st_mtime if wh_path.is_file() else -1.0
+    stale_snap: dict[str, Any] | None = None
+    with _OVERVIEW_CACHE_LOCK:
+        hit = _OVERVIEW_CACHE.get(key)
+        if hit is not None:
+            ts_m, cached_mtime, cached_payload = hit
+            stale_snap = cached_payload
+            if (now_m - ts_m) <= _OVERVIEW_CACHE_TTL_SEC and cached_mtime == wh_mtime:
+                return dict(cached_payload)
+    try:
+        payload = get_research_overview(saved_runs_path=runs_path, warehouse_path=wh_path)
+        if isinstance(payload, dict) and payload.get("ok"):
+            new_mtime = wh_path.stat().st_mtime if wh_path.is_file() else -1.0
+            with _OVERVIEW_CACHE_LOCK:
+                _OVERVIEW_CACHE[key] = (time.monotonic(), new_mtime, payload)
+        return payload
+    except Exception as err:  # noqa: BLE001
+        err_msg = sanitize_text(f"{type(err).__name__}: {err}")[:160]
+        if stale_snap is not None:
+            out = dict(stale_snap)
+            wh_obj = dict(out.get("warehouse") or {})
+            wh_obj["busy"] = True
+            wh_obj["busy_reason"] = err_msg
+            out["warehouse"] = wh_obj
+            return out
+        return {
+            "ok": True,
+            "version": "2.0",
+            "disclaimer": "Research outputs are not trading signals",
+            "preset_factors": PRESET_FACTORS,
+            "cs_factor_specs": CS_FACTOR_SPECS,
+            "feature_catalog": FEATURE_CATALOG,
+            "regime_meta": REGIME_META,
+            "default_symbols": {
+                "crypto": list(CRYPTO_RICH_UNIVERSE),
+                "crypto_broad": list(CRYPTO_BROAD_36_UNIVERSE),
+                "tradfi": list(TRADFI_RICH_UNIVERSE),
+                "tradfi_50": list(TRADFI_BROAD_50_UNIVERSE),
+            },
+            "warehouse": {
+                "ok": False,
+                "busy": True,
+                "db_path": str(wh_path),
+                "db_size_mb": round(wh_path.stat().st_size / (1024 * 1024), 2) if wh_path.is_file() else 0.0,
+                "total_rows": 0,
+                "symbol_count": 0,
+                "datasets": [],
+                "error": err_msg,
+            },
+            "saved_runs": list_saved_factor_runs(runs_path),
+        }
+
+
 def handle_research_os_get(handler: Any, srv: Any, path: str, qs: dict[str, list[str]]) -> bool:
     if path not in RESEARCH_OS_GET_PATHS:
         return False
     runs_path, _, wh_path = _research_paths(srv)
     if path == "/api/research/overview":
-        handler._send_json(get_research_overview(saved_runs_path=runs_path, warehouse_path=wh_path))
+        try:
+            handler._send_json(_get_overview_safe(runs_path, wh_path))
+        except Exception as err:  # noqa: BLE001
+            handler._send_json({"ok": False, "error": sanitize_text(f"{type(err).__name__}: {err}")}, 200)
         return True
     if path == "/api/research/dispatcher/status":
-        handler._send_json(_dispatcher_for(srv).get_status())
+        try:
+            handler._send_json(_dispatcher_for(srv).get_status())
+        except Exception as err:  # noqa: BLE001
+            handler._send_json({"ok": False, "error": sanitize_text(f"{type(err).__name__}: {err}")}, 200)
         return True
     if path == "/api/research/dispatcher/asymmetric":
-        handler._send_json(_dispatcher_for(srv).get_asymmetric_snapshot())
+        try:
+            handler._send_json(_dispatcher_for(srv).get_asymmetric_snapshot())
+        except Exception as err:  # noqa: BLE001
+            handler._send_json({"ok": False, "error": sanitize_text(f"{type(err).__name__}: {err}")}, 200)
         return True
     if path == "/api/research/shadow/status":
-        handler._send_json(_shadow_for(srv).get_status())
+        try:
+            handler._send_json(_shadow_for(srv).get_status())
+        except Exception as err:  # noqa: BLE001
+            handler._send_json({"ok": False, "error": sanitize_text(f"{type(err).__name__}: {err}")}, 200)
         return True
     if path == "/api/research/shadow/live-candidates":
-        handler._send_json({"ok": True, "live_candidates": _shadow_for(srv).list_live_candidates()})
+        try:
+            handler._send_json({"ok": True, "live_candidates": _shadow_for(srv).list_live_candidates()})
+        except Exception as err:  # noqa: BLE001
+            handler._send_json({"ok": False, "live_candidates": [], "error": sanitize_text(f"{type(err).__name__}: {err}")}, 200)
         return True
     if path == "/api/research/saved-runs":
-        handler._send_json({"ok": True, "runs": list_saved_factor_runs(runs_path)})
+        try:
+            handler._send_json({"ok": True, "runs": list_saved_factor_runs(runs_path)})
+        except Exception as err:  # noqa: BLE001
+            handler._send_json({"ok": False, "runs": [], "error": sanitize_text(f"{type(err).__name__}: {err}")}, 200)
         return True
     if path == "/api/research/warehouse/status":
         mkt = (qs.get("market") or [None])[0]
         iv = (qs.get("interval") or [None])[0]
-        handler._send_json(get_warehouse_status(market=mkt, interval=iv, db_path=wh_path))
+        try:
+            handler._send_json(get_warehouse_status(market=mkt, interval=iv, db_path=wh_path))
+        except Exception as err:  # noqa: BLE001
+            handler._send_json(
+                {
+                    "ok": False,
+                    "db_path": str(wh_path),
+                    "total_rows": 0,
+                    "symbol_count": 0,
+                    "datasets": [],
+                    "error": sanitize_text(f"{type(err).__name__}: {err}"),
+                },
+                200,
+            )
         return True
     if path == "/api/research/hypotheses":
         track = (qs.get("market_track") or [None])[0]
@@ -325,8 +1184,8 @@ def handle_research_os_get(handler: Any, srv: Any, path: str, qs: dict[str, list
                 lookback_days = 7
         raw_venue = str((qs.get("venue") or ["binance"])[0] or "binance").strip().lower()
         venue = raw_venue if raw_venue in {"binance", "okx", "bybit"} else "binance"
-        rt_cfg = getattr(srv, "runtime_config_path", None)
-        rt_dir = rt_cfg.parent if isinstance(rt_cfg, Path) else None
+        rt_cfg = _as_path(getattr(srv, "runtime_config_path", None))
+        rt_dir = rt_cfg.parent if rt_cfg is not None else None
         try:
             from quant_system.research_os.dual_paper_drift import compute_dual_domain_paper_drift
 
@@ -360,6 +1219,82 @@ def handle_research_os_get(handler: Any, srv: Any, path: str, qs: dict[str, list
                 200,
             )
         return True
+    if path == "/api/research/route-a/alpha-board":
+        raw_live = str((qs.get("live_scan") or [""])[0] or "").strip().lower()
+        requested_live = raw_live in {"1", "true", "yes"}
+        try:
+            # 严格保持 GET 只读幂等：绝不在 GET 里无保护触发 3 所外网扫盘或写磁盘缓存
+            raw_board = _build_route_a_alpha_board(srv, wh_path, live_scan=False)
+            out = _strip_heavy_research_arrays(raw_board)
+            out["paper_only"] = True
+            out["shadow_only"] = True
+            out["live_unlock_allowed"] = False
+            out["read_only_get"] = True
+            out["live_scan_endpoint"] = "POST /api/research/route-a/live-scan"
+            if requested_live:
+                out["readonly_notice"] = (
+                    "GET /api/research/route-a/alpha-board 仅提供只读缓存视图；"
+                    "实时 3 所扫盘请使用受 CSRF 保护的 POST /api/research/route-a/live-scan"
+                )
+            handler._send_json(out, 200)
+        except Exception as err:  # noqa: BLE001
+            handler._send_json(
+                {
+                    "ok": False,
+                    "paper_only": True,
+                    "shadow_only": True,
+                    "live_unlock_allowed": False,
+                    "read_only_get": True,
+                    "live_scan_endpoint": "POST /api/research/route-a/live-scan",
+                    "error": sanitize_text(f"{type(err).__name__}: {err}"),
+                },
+                200,
+            )
+        return True
+    if path == "/api/research/route-b/execution-alpha":
+        raw_refresh = str((qs.get("refresh") or [""])[0] or "").strip().lower()
+        requested_refresh = raw_refresh in {"1", "true", "yes"}
+        raw_notional = (qs.get("notional") or qs.get("order_notional_usd") or [None])[0]
+        notional_explicit = raw_notional not in (None, "")
+        notional = _clamp_finite_float(raw_notional, _ROUTE_B_DEFAULT_NOTIONAL, 100.0, 1_000_000.0)
+        try:
+            # 严格保持 GET 只读幂等：绝不因 GET ?refresh=1 或自定义 notional 覆写共享磁盘缓存
+            raw_rep = _build_route_b_execution_alpha_report(
+                wh_path,
+                refresh=False,
+                notional=notional,
+                notional_explicit=notional_explicit,
+                allow_persist=False,
+            )
+            out = _strip_heavy_research_arrays(raw_rep)
+            out["paper_only"] = True
+            out["shadow_only"] = True
+            out["live_unlock_allowed"] = False
+            out["read_only_get"] = True
+            out["refresh_endpoint"] = "POST /api/research/route-b/execution-alpha/refresh"
+            if requested_refresh:
+                out["readonly_notice"] = (
+                    "GET /api/research/route-b/execution-alpha 严格只读且不覆写共享缓存；"
+                    "触发重算与缓存更新请使用 POST /api/research/route-b/execution-alpha/refresh"
+                )
+            if notional_explicit or "order_notional_usd" not in out:
+                out["order_notional_usd"] = round(notional, 2)
+            handler._send_json(out, 200)
+        except Exception as err:  # noqa: BLE001
+            handler._send_json(
+                {
+                    "ok": False,
+                    "paper_only": True,
+                    "shadow_only": True,
+                    "live_unlock_allowed": False,
+                    "read_only_get": True,
+                    "refresh_endpoint": "POST /api/research/route-b/execution-alpha/refresh",
+                    "order_notional_usd": round(notional, 2),
+                    "error": sanitize_text(f"{type(err).__name__}: {err}"),
+                },
+                200,
+            )
+        return True
     return False
 
 
@@ -368,8 +1303,8 @@ def handle_research_os_post(handler: Any, srv: Any, path: str, body: dict[str, A
         return False
 
     runs_path, lock_path, wh_path = _research_paths(srv)
-    rt_cfg_path = getattr(srv, "runtime_config_path", None)
-    sec_path = getattr(srv, "secrets_path", None)
+    rt_cfg_path = _as_path(getattr(srv, "runtime_config_path", None))
+    sec_path = _as_path(getattr(srv, "secrets_path", None))
 
     try:
         if path == "/api/research/dispatcher/run-now":
@@ -461,6 +1396,7 @@ def handle_research_os_post(handler: Any, srv: Any, path: str, body: dict[str, A
                 include_derivatives=include_derivs,
                 warehouse_path=wh_path,
             )
+            _invalidate_overview_cache()
             handler._send_json(res, 200 if res.get("ok") else 400)
             return True
 
@@ -658,12 +1594,14 @@ def handle_research_os_post(handler: Any, srv: Any, path: str, body: dict[str, A
 
         if path == "/api/research/factor/save":
             entry = save_factor_run(body, path=runs_path, lock_path=lock_path)
+            _invalidate_overview_cache()
             handler._send_json({"ok": True, "entry": entry, "runs": list_saved_factor_runs(runs_path)})
             return True
 
         if path == "/api/research/factor/delete":
             run_id = str(body.get("run_id") or "").strip()
             deleted = delete_saved_factor_run(run_id, path=runs_path, lock_path=lock_path)
+            _invalidate_overview_cache()
             handler._send_json({"ok": True, "deleted": deleted, "runs": list_saved_factor_runs(runs_path)})
             return True
 
@@ -753,7 +1691,7 @@ def handle_research_os_post(handler: Any, srv: Any, path: str, body: dict[str, A
                 return True
 
             promo_kwargs: dict[str, Any] = {}
-            if isinstance(rt_cfg_path, Path):
+            if rt_cfg_path is not None:
                 promo_kwargs["proposals_path"] = wh_path.parent / "survivor_shadow_proposals.json"
             promo = promote_survivor_to_shadow_proposal(entry, **promo_kwargs)
 
@@ -844,6 +1782,151 @@ def handle_research_os_post(handler: Any, srv: Any, path: str, body: dict[str, A
                 warehouse_path=wh_path,
             )
             handler._send_json(res, 200 if res.get("ok") else 400)
+            return True
+
+        if path == "/api/research/route-a/live-scan":
+            try:
+                status_code, payload = _run_route_a_live_scan_post(srv, wh_path)
+                handler._send_json(payload, status_code)
+            except Exception as err:  # noqa: BLE001
+                handler._send_json(
+                    {
+                        "ok": False,
+                        "paper_only": True,
+                        "shadow_only": True,
+                        "live_unlock_allowed": False,
+                        "error": sanitize_text(f"{type(err).__name__}: {err}"),
+                    },
+                    200,
+                )
+            return True
+
+        if path == "/api/research/route-b/execution-alpha/refresh":
+            req_body = body if isinstance(body, dict) else {}
+            raw_notional = req_body.get("order_notional_usd", req_body.get("notional"))
+            notional_explicit = raw_notional not in (None, "")
+            notional = _clamp_finite_float(raw_notional, _ROUTE_B_DEFAULT_NOTIONAL, 100.0, 1_000_000.0)
+            try:
+                status_code, payload = _run_route_b_refresh_post(
+                    wh_path,
+                    notional=notional,
+                    notional_explicit=notional_explicit,
+                )
+                handler._send_json(payload, status_code)
+            except Exception as err:  # noqa: BLE001
+                handler._send_json(
+                    {
+                        "ok": False,
+                        "paper_only": True,
+                        "shadow_only": True,
+                        "live_unlock_allowed": False,
+                        "order_notional_usd": round(notional, 2),
+                        "error": sanitize_text(f"{type(err).__name__}: {err}"),
+                    },
+                    200,
+                )
+            return True
+
+        if path == "/api/research/route-b/execution-alpha/simulate":
+            req_body = body if isinstance(body, dict) else {}
+            raw_mkt = _clean_market(req_body.get("market"))
+            market = "tradfi" if raw_mkt.startswith("tradfi") else "crypto"
+            symbol = _clean_symbol(req_body.get("symbol"), market)
+            interval = _clean_interval(req_body.get("interval"))
+            order_notional_usd = _clamp_finite_float(
+                req_body.get("order_notional_usd", req_body.get("notional")),
+                5000.0,
+                100.0,
+                1_000_000.0,
+            )
+            horizon_bars = _clamp_int(req_body.get("horizon_bars"), 6, 2, 24)
+            urgency = _clamp_finite_float(req_body.get("urgency"), 0.5, 0.0, 1.0)
+            try:
+                from quant_system.research_os.data_warehouse import load_rich_bars_from_warehouse
+
+                bars = load_rich_bars_from_warehouse(
+                    market,
+                    symbol,
+                    interval,
+                    limit=2000,
+                    db_path=wh_path,
+                )
+                min_required = 20 + horizon_bars
+                if len(bars) < min_required:
+                    handler._send_json(
+                        {
+                            "ok": False,
+                            "error": "insufficient_bars",
+                            "reason": "insufficient_bars",
+                            "message": (
+                                f"本地数据仓 {market}/{symbol}/{interval} 仅 {len(bars)} 根 K 线"
+                                f"（至少需 {min_required} 根），暂无法运行 Execution Alpha 离线回放"
+                            ),
+                            "market": market,
+                            "symbol": symbol,
+                            "interval": interval,
+                            "bars_count": len(bars),
+                            "min_required_bars": min_required,
+                            "order_notional_usd": round(order_notional_usd, 2),
+                            "horizon_bars": horizon_bars,
+                            "urgency": round(urgency, 4),
+                            "paper_only": True,
+                            "shadow_only": True,
+                            "live_unlock_allowed": False,
+                        },
+                        200,
+                    )
+                    return True
+
+                l2_context = _load_optional_l2_context(wh_path, market, symbol)
+                from quant_system.research_os.execution_alpha_bench import run_execution_alpha_ab_benchmark
+
+                raw_sim = run_execution_alpha_ab_benchmark(
+                    bars,
+                    symbol=symbol,
+                    market=market,
+                    interval=interval,
+                    order_notional_usd=order_notional_usd,
+                    horizon_bars=horizon_bars,
+                    urgency=urgency,
+                    l2_context=l2_context,
+                )
+                payload = (
+                    dict(raw_sim)
+                    if isinstance(raw_sim, dict)
+                    else {"ok": False, "error": "invalid_execution_alpha_sim_result"}
+                )
+                payload.setdefault("ok", "error" not in payload)
+                out = _strip_heavy_research_arrays(payload)
+                out["market"] = market
+                out["symbol"] = symbol
+                out["interval"] = interval
+                out["order_notional_usd"] = round(order_notional_usd, 2)
+                out["horizon_bars"] = horizon_bars
+                out["urgency"] = round(urgency, 4)
+                out["bars_count"] = len(bars)
+                out["l2_context_used"] = bool(l2_context)
+                out["paper_only"] = True
+                out["shadow_only"] = True
+                out["live_unlock_allowed"] = False
+                handler._send_json(out, 200)
+            except Exception as err:  # noqa: BLE001
+                handler._send_json(
+                    {
+                        "ok": False,
+                        "market": market,
+                        "symbol": symbol,
+                        "interval": interval,
+                        "order_notional_usd": round(order_notional_usd, 2),
+                        "horizon_bars": horizon_bars,
+                        "urgency": round(urgency, 4),
+                        "paper_only": True,
+                        "shadow_only": True,
+                        "live_unlock_allowed": False,
+                        "error": sanitize_text(f"{type(err).__name__}: {err}"),
+                    },
+                    200,
+                )
             return True
 
     except Exception as err:  # noqa: BLE001

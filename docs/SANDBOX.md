@@ -1,10 +1,10 @@
-# 插件沙箱（M2）与沙箱边界说明（v0.34.0）
+# 插件沙箱（M2）与沙箱边界说明（v0.35.0）
 
 > 目标：把外部插件放进**独立子进程**运行，父进程按权限清单放行能力，
 > 单次调用有超时、崩溃不拖垮主进程。本文档描述的**插件沙箱（`plugin_sandbox.py`）**
 > 仍是“进程隔离 + 合作式审计钩子”，**不是**操作系统级沙箱（插件侧的内核/容器隔离仍属 v1.0.0 路线图）。
 >
-> **v0.34.0 双沙箱边界区分**：Research OS 的 **EDFS 评估器隔离沙箱**（`quant_system/research_os/edfs/sandbox.py`）
+> **v0.35.0 双沙箱边界区分**：Research OS 的 **EDFS 评估器隔离沙箱**（`quant_system/research_os/edfs/sandbox.py`）
 > 已独立落地 OS 级进程隔离——Windows 上采用 **AppContainer + Win32 Job Object（`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`）**
 > 与 6 句柄零泄漏清理、Base64 引导及 `0.5s` 关闭看门狗；Linux/macOS 上采用 **POSIX 隔离进程组（`start_new_session` + `os.killpg`）**
 > 与只读快照，全链路 4 字节长度前缀严格 JSON IPC（零 `pickle`）并配 36 项安全回归测试（详见 [`specs/EDFS_SPEC.md`](specs/EDFS_SPEC.md)）。

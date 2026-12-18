@@ -204,7 +204,8 @@ class TradingRunner:
         self._exp_cache_key: tuple | None = None
         # FIX-4: 线程安全 broker 锁与独立于 run_cycle 返回的秒级急停监控线程
         self._broker_lock = threading.RLock()
-        self._kill_monitor_lock = threading.Lock()
+        self._kill_monitor_lock = threading.RLock()
+        self._kill_state_lock = threading.RLock()
         self._kill_monitor_stop = threading.Event()
         self._kill_monitor_thread: threading.Thread | None = None
         self._kill_cancel_verified = False
@@ -264,13 +265,22 @@ class TradingRunner:
                     except BrokerError as cancel_err:
                         logger.warning("撤销超时未成交买单 %s 失败：%s", order.order_id, cancel_err)
 
+    def _get_kill_state_lock(self) -> threading.RLock:
+        lock = getattr(self, "_kill_state_lock", None)
+        if lock is None:
+            lock = threading.RLock()
+            self._kill_state_lock = lock
+        return lock
+
     def _fetch_real_open_orders_for_kill(self) -> tuple[bool, list[Any]]:
         """急停核对用实时开放挂单 + 本地未决挂单/意图占位；本地未知 BUY 绝不能被当成“已清空”。"""
+        state_lock = self._get_kill_state_lock()
         refresh_fn = getattr(self.broker, "refresh_open_orders", None)
         if callable(refresh_fn):
             try:
                 raw_orders = list(refresh_fn() or [])
-                self._last_kill_venue_order_ids = {str(getattr(o, "order_id", "")) for o in raw_orders}
+                with state_lock:
+                    self._last_kill_venue_order_ids = {str(getattr(o, "order_id", "")) for o in raw_orders}
                 # LiveBroker.open_orders 会在刷新后的真实挂单上合并尚未确认终态的 pending_orders
                 # 与 pending_intents 占位（INTENT:<cid>）；急停核对必须看到这些本地记录，
                 # 否则接口短暂漏单会把仍可能成交的 BUY 误判为已撤销。
@@ -285,10 +295,12 @@ class TradingRunner:
                     combined.append(order)
                 return True, combined
             except Exception as err:  # noqa: BLE001
-                self._last_kill_venue_order_ids = None
+                with state_lock:
+                    self._last_kill_venue_order_ids = None
                 logger.warning("KILL Switch 刷新真实开放挂单失败：%s", err)
                 return False, []
-        self._last_kill_venue_order_ids = None
+        with state_lock:
+            self._last_kill_venue_order_ids = None
         try:
             raw_orders = list(self.broker.open_orders() or [])
             return True, raw_orders
@@ -305,16 +317,19 @@ class TradingRunner:
         """KILL Switch 激活时刷新真实挂单并立即撤销全部未成交 BUY（绝不撤保护性 SELL），撤后核对且失败自动重试。"""
         eff_now = now or self._clock()
         cancelled_ids: set[str] = set()
-        session_cancelled = getattr(self, "_kill_cancelled_order_ids", None)
-        if not isinstance(session_cancelled, set):
-            session_cancelled = set()
-            self._kill_cancelled_order_ids = session_cancelled
+        state_lock = self._get_kill_state_lock()
+        with state_lock:
+            session_cancelled = getattr(self, "_kill_cancelled_order_ids", None)
+            if not isinstance(session_cancelled, set):
+                session_cancelled = set()
+                self._kill_cancelled_order_ids = session_cancelled
 
         def _is_settled_local_only(oid: str) -> bool:
-            if oid not in session_cancelled:
-                return False
-            venue_ids = getattr(self, "_last_kill_venue_order_ids", None)
-            return venue_ids is not None and oid not in venue_ids
+            with state_lock:
+                if oid not in session_cancelled:
+                    return False
+                venue_ids = getattr(self, "_last_kill_venue_order_ids", None)
+                return venue_ids is not None and oid not in venue_ids
 
         verified_clean = False
         attempts = max(1, int(max_attempts))
@@ -344,7 +359,8 @@ class TradingRunner:
                 oid_str = str(getattr(order, "order_id", ""))
                 try:
                     self.broker.cancel(order.order_id)
-                    session_cancelled.add(oid_str)
+                    with state_lock:
+                        session_cancelled.add(oid_str)
                     if oid_str not in cancelled_ids:
                         cancelled_ids.add(oid_str)
                         self.journal.record(
@@ -384,28 +400,34 @@ class TradingRunner:
                 # 等待下一轮监控重新查单，而不是在同一轮空转或误判清空。
                 break
 
-        self._kill_cancel_verified = verified_clean
+        with state_lock:
+            self._kill_cancel_verified = verified_clean
         return len(cancelled_ids)
 
     def _kill_monitor_loop(self, poll_interval_s: float) -> None:
         base_interval = max(0.05, min(0.5, float(poll_interval_s)))
         verified_backoff = max(2.0, base_interval * 10.0)
         wait_s = base_interval
+        state_lock = self._get_kill_state_lock()
         while not self._kill_monitor_stop.wait(wait_s):
             try:
                 if not is_kill_switch_active(self.kill_switch_path):
-                    self._kill_cancel_verified = False
-                    session_cancelled = getattr(self, "_kill_cancelled_order_ids", None)
-                    if isinstance(session_cancelled, set):
-                        session_cancelled.clear()
+                    with state_lock:
+                        self._kill_cancel_verified = False
+                        session_cancelled = getattr(self, "_kill_cancelled_order_ids", None)
+                        if isinstance(session_cancelled, set):
+                            session_cancelled.clear()
                     wait_s = base_interval
                     continue
                 # KILL 持续激活时定期复查防迟到在途挂单；一旦核对清空后退避至 2.0s，
                 # 绝不覆盖 _kill_cancel_verified 或以 0.15s 频率轰炸券商限流。
                 self.cancel_open_buy_orders_on_kill(max_attempts=2)
-                wait_s = verified_backoff if self._kill_cancel_verified else base_interval
+                with state_lock:
+                    is_verified = bool(self._kill_cancel_verified)
+                wait_s = verified_backoff if is_verified else base_interval
             except Exception as err:  # noqa: BLE001
-                self._kill_cancel_verified = False
+                with state_lock:
+                    self._kill_cancel_verified = False
                 wait_s = base_interval
                 logger.warning("KILL Switch 独立监控线程异常（将继续重试）：%s", err)
 
@@ -415,8 +437,10 @@ class TradingRunner:
             if self._kill_monitor_thread is not None and self._kill_monitor_thread.is_alive():
                 return False
             self._kill_monitor_stop.clear()
-            self._kill_cancel_verified = False
-            self._kill_cancelled_order_ids.clear()
+            with self._get_kill_state_lock():
+                self._kill_cancel_verified = False
+                self._kill_cancelled_order_ids.clear()
+                self._last_kill_venue_order_ids = None
             t = threading.Thread(
                 target=self._kill_monitor_loop,
                 args=(poll_interval_s,),
@@ -447,8 +471,6 @@ class TradingRunner:
         urgent_signals: dict[str, dict] = {}
         stop_pct = float(self.settings.intraday_stop_loss_pct)
         if stop_pct <= 0.0:
-            return urgent_signals
-        if alpha_mode and not self.risk_filter.needs_refresh(now):
             return urgent_signals
 
         cur_positions = self.broker.positions()
@@ -818,7 +840,7 @@ class TradingRunner:
                     self.cancel_open_buy_orders_on_kill(now)
                 except Exception as err:  # noqa: BLE001
                     logger.warning("KILL Switch 入场前撤买单异常：%s", err)
-            if not self.safe_paused and not kill_active:
+            if not self.safe_paused and not kill_active and not cycle_exit_error:
                 entry_intents.sort(key=lambda item: (-item[0], item[1].symbol))
                 for _strength, intent in entry_intents:
                     if is_kill_switch_active(self.kill_switch_path):
@@ -840,7 +862,7 @@ class TradingRunner:
                             - risk_state.open_buy_notional,
                         )
                     else:
-                        avail_cap = risk_state.cash
+                        avail_cap = max(0.0, float(risk_state.cash) - risk_state.open_buy_notional)
                     clamped = min(intent.desired_notional, avail_cap)
                     if clamped < intent.desired_notional:
                         intent = replace(
@@ -850,10 +872,21 @@ class TradingRunner:
                     self._execute_intent(intent, risk_state, now, stopped_out=False)
                     kill_active = is_kill_switch_active(self.kill_switch_path)
                     risk_state = self._refresh_risk_state(now, kill_active, llm_fresh, llm_lights, quotes=quotes)
+            elif cycle_exit_error and entry_intents:
+                logger.warning(
+                    "本周期存在保护性卖出失败 (%s)，已阻断 %d 笔新开仓意图",
+                    cycle_exit_error,
+                    len(entry_intents),
+                )
 
             kill_active = is_kill_switch_active(self.kill_switch_path)
-            self.consecutive_errors = 0
-            self.safe_paused = False
+            if cycle_exit_error:
+                self.consecutive_errors += 1
+                if self.consecutive_errors >= 5:
+                    self.safe_paused = True
+            else:
+                self.consecutive_errors = 0
+                self.safe_paused = False
             self._last_error = cycle_exit_error
             self._last_heartbeat_at = now
             self.journal.record(
@@ -993,7 +1026,6 @@ class TradingRunner:
         q_map = quotes or {}
         positions = self.broker.positions()
         open_orders = self.broker.open_orders()
-        avail_cash = self.broker.available_cash() if hasattr(self.broker, "available_cash") else self.broker.cash()
         raw_cash = float(self.broker.cash())
         gross_pos = round(
             sum(
@@ -1020,7 +1052,7 @@ class TradingRunner:
         return RiskState(
             now=now,
             kill_switch_active=kill_active,
-            cash=avail_cash,
+            cash=raw_cash,
             positions=positions,
             open_orders=open_orders,
             orders_today=orders_today,
@@ -1392,6 +1424,31 @@ def _attach_parallel_sidecars(
     return started
 
 
+def _resolve_hot_reload_target(
+    latest: Any,
+    *,
+    pinned_venue: str | None = None,
+) -> tuple[str, str, str]:
+    """根据最新配置与绑定的 pinned_venue 解析热切换对比目标 (latest_venue, latest_strategy, latest_crypto_exec_mode)。
+
+    若 pinned_venue 非空，轨道类型 (is_crypto) 必须按 pinned_venue 判断，绝不能拿看板切换到的跨轨道 venue
+    把美股策略误改写成 'alpha_stock_swing' 或把加密执行模式误判为 'tradfi' 引发无限热切换死循环。
+    """
+    from quant_system.runtime_config import VENUE_PRESETS
+
+    latest_v = str(getattr(latest, "venue", None) or "schwab").strip().lower()
+    if latest_v not in VENUE_PRESETS:
+        latest_v = "schwab"
+    pinned_v = str(pinned_venue or "").strip().lower()
+    track_v = pinned_v if (pinned_v and pinned_v in VENUE_PRESETS) else latest_v
+    latest_is_cry = VENUE_PRESETS[track_v]["market_track"] == "crypto_spot"
+    latest_exec_m = str(getattr(latest, "crypto_exec_mode", None) or "spot").strip().lower() if latest_is_cry else ""
+    latest_s = str(getattr(latest, "strategy_mode", None) or DEFAULT_STRATEGY_MODE)
+    if latest_is_cry and latest_s not in {"core_index", "alpha_stock_swing"}:
+        latest_s = "alpha_stock_swing"
+    return latest_v, latest_s, latest_exec_m
+
+
 def _acquire_lock_with_handoff(lock_path: Path, *, is_hot_reload: bool) -> Any:
     """获取单实例文件锁；热切换场景允许等待同进程伴生线程优雅收尾释放锁（最多 25s），防自杀。"""
     fh = _acquire_single_instance_lock(lock_path)
@@ -1539,11 +1596,11 @@ def run(
                                 last_reload_check = time.monotonic()
                                 try:
                                     latest = load_runtime_config()
-                                    latest_v = (latest.venue or "schwab").strip().lower()
-                                    if latest_v not in VENUE_PRESETS:
-                                        latest_v = "schwab"
-                                    latest_is_cry = VENUE_PRESETS[latest_v]["market_track"] == "crypto_spot"
-                                    latest_exec_m = str(latest.crypto_exec_mode or "spot").strip().lower() if latest_is_cry else "tradfi"
+                                    latest_v, _latest_s, raw_exec_m = _resolve_hot_reload_target(
+                                        latest,
+                                        pinned_venue=venue,
+                                    )
+                                    latest_exec_m = raw_exec_m or "tradfi"
                                     if should_hot_reload_paper(
                                         mode=mode,
                                         fake_data=fake_data,
@@ -1819,14 +1876,10 @@ def run(
                             last_reload_check = time.monotonic()
                             try:
                                 latest = load_runtime_config()
-                                latest_v = (latest.venue or "schwab").strip().lower()
-                                if latest_v not in VENUE_PRESETS:
-                                    latest_v = "schwab"
-                                latest_is_cry = VENUE_PRESETS[latest_v]["market_track"] == "crypto_spot"
-                                latest_exec_m = str(latest.crypto_exec_mode or "spot").strip().lower() if latest_is_cry else ""
-                                latest_s = latest.strategy_mode or DEFAULT_STRATEGY_MODE
-                                if latest_is_cry and latest_s not in {"core_index", "alpha_stock_swing"}:
-                                    latest_s = "alpha_stock_swing"
+                                latest_v, latest_s, latest_exec_m = _resolve_hot_reload_target(
+                                    latest,
+                                    pinned_venue=venue,
+                                )
                                 latest_llm_sig: tuple[object, ...] = (
                                     str(latest.llm_provider or "").strip().lower(),
                                     str(latest.resolved_llm_model() or "").strip(),

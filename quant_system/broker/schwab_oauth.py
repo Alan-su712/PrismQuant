@@ -411,7 +411,6 @@ def app_credentials() -> tuple[str, str]:
 
 
 def save_app_credentials(client_id: str, client_secret: str) -> None:
-    global _CLIENT
     client_id = client_id.strip()
     client_secret = client_secret.strip()
     if not client_id or not client_secret:
