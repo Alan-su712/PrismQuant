@@ -67,8 +67,30 @@ def find_prismquant_hwnd(target_pid: int | None = None) -> tuple[int, str]:
     return found[0] if found else (0, "")
 
 
-def capture_window(hwnd: int, out_path: Path) -> tuple[int, int]:
+def capture_window(hwnd: int, out_path: Path, use_screen: bool = False) -> tuple[int, int]:
     rect = wintypes.RECT()
+    if use_screen:
+        try:
+            dwmapi = ctypes.windll.dwmapi
+            DWMWA_EXTENDED_FRAME_BOUNDS = 9
+            hr = dwmapi.DwmGetWindowAttribute(
+                wintypes.HWND(hwnd),
+                wintypes.DWORD(DWMWA_EXTENDED_FRAME_BOUNDS),
+                ctypes.byref(rect),
+                ctypes.sizeof(rect),
+            )
+            if hr != 0:
+                user32.GetWindowRect(hwnd, ctypes.byref(rect))
+        except Exception:
+            user32.GetWindowRect(hwnd, ctypes.byref(rect))
+        from PIL import ImageGrab
+
+        bbox = (rect.left, rect.top, rect.right, rect.bottom)
+        img = ImageGrab.grab(bbox=bbox, all_screens=True)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        img.save(out_path, format="PNG")
+        return img.width, img.height
+
     user32.GetWindowRect(hwnd, ctypes.byref(rect))
     w = max(1, rect.right - rect.left)
     h = max(1, rect.bottom - rect.top)
@@ -100,11 +122,27 @@ def capture_window(hwnd: int, out_path: Path) -> tuple[int, int]:
 
 
 def main() -> int:
-    args = [a for a in sys.argv[1:] if a != "--restore"]
-    restore = "--restore" in sys.argv[1:]
+    raw_args = sys.argv[1:]
+    restore = "--restore" in raw_args
+    use_screen = "--screen" in raw_args
+    explicit_hwnd = 0
+    args: list[str] = []
+    i = 0
+    while i < len(raw_args):
+        if raw_args[i] in ("--restore", "--screen"):
+            i += 1
+        elif raw_args[i] == "--hwnd" and i + 1 < len(raw_args):
+            explicit_hwnd = int(raw_args[i + 1])
+            i += 2
+        else:
+            args.append(raw_args[i])
+            i += 1
     out_file = Path(args[0]) if len(args) > 0 else Path("desktop_audit.png")
     target_pid = int(args[1]) if len(args) > 1 and args[1].isdigit() else None
-    hwnd, title = find_prismquant_hwnd(target_pid)
+    if explicit_hwnd:
+        hwnd, title = explicit_hwnd, "explicit_hwnd"
+    else:
+        hwnd, title = find_prismquant_hwnd(target_pid)
     if not hwnd:
         print("NO_PRISMQUANT_WINDOW")
         return 1
@@ -117,7 +155,7 @@ def main() -> int:
         else:
             print(f"MINIMIZED hwnd={hwnd} title={title!r} (pass --restore to restore before capture)")
             return 2
-    w, h = capture_window(hwnd, out_file)
+    w, h = capture_window(hwnd, out_file, use_screen=use_screen)
     print(f"CAPTURED hwnd={hwnd} title={title!r} size={w}x{h} path={out_file}")
     return 0
 

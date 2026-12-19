@@ -2,21 +2,20 @@
 
 > **English** · [简体中文](ARCHITECTURE_ZH.md)
 >
-> **PrismQuant v0.35.0 · Lumen OS 1.5 · Dual-Domain Physical Isolation · EDFS AppContainer/POSIX Air-Gap Sandbox · GP-2013 & Man AHL 2015 Kernels · Custom `.py` 6-Gate AST Plugins · 6-Layer Risk Command Center · Zero-Bypass 3D Prism Auth · 13-Client Local MCP**
+> **PrismQuant v0.40.0 · Lumen OS 2.0 · Windows 11 Native Desktop Public Preview (.NET 10 + Avalonia 11 + Skia 120fps) · Institutional Desktop APIs · Prediction Phase 9 Full-Stack Rebuild · Dual-Domain Physical Isolation · EDFS AppContainer/POSIX Air-Gap Sandbox · 12 Venues (+Moomoo) · 13-Client Local MCP**
 
 ---
 
 ## 1. Executive Overview
 
-**PrismQuant (`v0.35.0`, powered by Lumen OS 1.5)** is a **local-first**, **evidence-first** quantitative research and execution operating system built around **Dual-Domain Physical Isolation**. It strictly decouples **Traditional Finance (TradFi: US equities, ETFs, OPRA options, SEC alternative data)**, **Cryptocurrency Derivatives (Crypto: 24/7 spot & USD-M perpetuals)**, and **Prediction Markets (Polymarket Route A)** across data ingestion, ledger state, math kernels, and fail-closed risk gates.
+**PrismQuant (`v0.40.0`, powered by Lumen OS 2.0)** is a **local-first**, **evidence-first** quantitative research and execution operating system built around **Dual-Domain Physical Isolation**. It strictly decouples **Traditional Finance (TradFi: US equities, ETFs, OPRA options, SEC alternative data)**, **Cryptocurrency Derivatives (Crypto: 24/7 spot & USD-M perpetuals)**, and **Prediction Markets (Polymarket Route A + Binance Prediction SAPI)** across data ingestion, ledger state, math kernels, and fail-closed risk gates.
 
-At the product layer, **Lumen OS 1.5** provides the unified research and control plane:
-- **Six-step Research Workbench** backed by platform-first official data sources (US 4 brokers: Schwab / IBKR / Alpaca / Tradier + Crypto primary exchanges, with Yahoo / `binance.vision` strictly as fallback and Binance HTTP 451 auto-failover to OKX), a local DuckDB L2/L3 rich data warehouse, Point-in-Time (PIT) anti-lookahead guards, a 2×6 12-KPI hero diagnostic matrix, a 4-dimensional causal AST factor lab, a strictly causal 4-state HMM filter, a custom-date accelerated two-stage Fast Backtest (`Stage A vs Stage B` with Reality Gap friction waterfall), and a Shadow-Paper-to-Live Candidate queue;
-- **Top-Journal Math Kernels, 5 Core Strategies & Custom `.py` 6-Gate AST Plugins**: Deterministic portfolio construction powered by **Gârleanu & Pedersen (2013)** exact closed-form dynamic rebalancing ($w_{\text{aim}} = 1/(1+\phi a)$) and **Man AHL (2015)** bell-curve anti-overheat response, organized into **5 Core Strategies + Custom `.py` Plugins** (`quant_system/strategy/custom_loader.py`, retiring legacy `prismflow_ast_rmt`) guarded by a mandatory 6-gate AST security & anti-lookahead sandbox;
-- **EDFS Air-Gap & Cross-Platform Isolated Subprocess Sandbox (`quant_system/research_os/edfs/`)**: Event-Driven Falsification Scheduler protected by a process-wide unremovable `permanent_ctx` air-gap guard (blocking child-thread bypass) and OS-level Windows AppContainer + Job Object / POSIX isolated process-group execution (`edfs/sandbox.py`, strict zero-pickle JSON IPC, 69 EDFS tests);
-- **Standalone 3×2 6-Layer Risk Command Center** (`risk_overview.py`, `risk_center.js`), **Independent Multi-Venue Trading Terminal** (Schwab 23H extended-hours quote merging + unified `LiveBroker` ledger + session-scoped 1-click fast live order behind 4 hard backend gates), and hard global leverage ceiling **`<= 30x`** (TradFi perps `<= 10x` / off-hours `<= 3x`, `>= 5x` 8-language risk modal);
-- **Evidence & Falsification Ledger** (`/evidence` protected by local admin `401` auth when enabled & `pquant evidence`), exposing all 35 pre-registered hypotheses (`0/35` survived), 7,977 logged research trials, Deflated Sharpe Ratio (DSR) decay, and pinned Ed25519 signing keys;
-- **Android 16 Material You + Classic Dual UI Styles**, **8-language zero-reload Web UI (1,124 DOM i18n keys) & 42-subcommand Lumen OS CLI**, **zero-bypass local admin auth (`scrypt` + anti-tamper seal `AUTH_TAMPER_LOCKED` + 60fps 3D optical prism portal + 5-step onboarding)**, **PrismVault** zero-trust local credential vault, isolated subprocess plugin sandbox (M2), and a native STDIO **MCP Server** supporting **13 local AI coding clients** (strictly read-only by default; LLMs never touch live order routing).
+At the product layer, **Lumen OS 2.0** spans both a **native Windows 11 desktop flagship workstation (Public Preview)** and a **zero-build offline Web & CLI control plane**:
+- **Windows 11 Native Desktop Client (`v0.40.0 Preview`, `desktop-win/PrismQuantDesktop/`)**: Built natively on **.NET 10 + Avalonia 11.3.23 + Skia GPU 120fps + FluentAvaloniaUI** (`71` source files / `31,991` LOC / `17` embedded assets, zero web-shell). Ships PerMonitorV2 4K vector rendering, calibrated dark/light Win11 Acrylic & Mica backdrops, acrylic-adapted TradingView Lightweight Charts v5, **Lumen OS 2.0 exclusives** (Tri-Market Resonance Mission Control Wall, live-context Copilot Drawer, Spotlight Command & Order Preview, pure-PCM Trading Floor Audio Radar, Monte Carlo Empirical Block Bootstrap Stress Lab), 17-section Settings Studio with Scoped Patch saving, **12 authentic official venue PNG logos**, Schwab 7-day OAuth2 token countdown, dynamic 2026 flagship LLM presets, Windows native `.py` strategy file picker, 69 Developer Control Center parameters, persistent Notification Center, 5-step Onboarding Wizard, and Inno Setup 6 self-contained Windows Setup `.exe` distribution;
+- **Institutional Desktop Backend & Shadow Approval (`dashboard/routes_institutional.py`, `research_os/shadow_paper_bridge.py`, `trading_terminal/service.py`)**: Exposes 6 institutional endpoints (`/api/risk/portfolio-analytics` zero-synthetic ledger exposure, `/api/reconcile/{status,run}`, `/api/options/chain` real OPRA Greeks/skew, `/api/crypto/carry-overview`, `/api/copilot/chat`) plus CSRF-protected `POST /api/research/shadow/decide-candidate` human approval gates (never bypassing 6-layer hard risk);
+- **Prediction Market Phase 9 Full-Stack Rebuild (`quant_system/prediction/`)**: Zero-trust CLOB live execution (`$50` hard cap, EIP-712 maker/tick/fee validation, PrismVault-only key isolation), Deribit BGK one-touch option surface pricing, Barrier L2 Top-5 tick recorder, v2 ledger accounting for authentic taker fees/gas/early-exit slippage, Cross-Coin High-Beta Hard Lock, combinatorial arb locked-profit verification, and Binance Prediction WAL tamper protection;
+- **Six-Step Research OS, Top-Journal Math Kernels & EDFS Air-Gap Sandbox**: Backed by platform-first official data sources (**5 US brokers**: Schwab / IBKR / Alpaca / Tradier / Moomoo OpenD + **7 Crypto exchanges**), local DuckDB L2/L3 warehouse, PIT guards, CSCV/PBO, HRP, GP-2013 & Man AHL 2015 kernels, 14 pre-registered hypotheses, Route A/B (Delta-Neutral Carry, SEC Form 4/8-K, Almgren-Chriss × AS-OFI Execution Alpha), and OS-level Windows AppContainer/Job Object & POSIX zero-pickle EDFS sandbox;
+- **Dual-Track Execution Parity & Zero-Trust Local Security**: `meta_carry_4h` 6-slot long/short parity (`eff_n ≈ 6`) alongside directional `3`-slot / recovery `1`-slot hard caps, `allweather_hrp_dual_mom` native `12`-slot preservation, `<= 30x` global leverage ceiling, `PrismVault` (scrypt + AES-256-GCM + TOTP + HMAC audit chain), `pre_auth_token`/`csrf_token` separation, 8-language Web UI (`9` pure-LF JS modules totaling `1,502,011 B`, `1,124` DOM i18n keys) + `42`-subcommand CLI + `13`-client native STDIO MCP Server (strictly read-only; LLMs never touch live order routing).
 
 ---
 
@@ -26,48 +25,55 @@ At the product layer, **Lumen OS 1.5** provides the unified research and control
 
 ```mermaid
 flowchart TB
-    subgraph UI["Control Plane & Zero-Trust Boundary (127.0.0.1:8770)"]
+    subgraph CLIENTS["Client Presentation Tier — Lumen OS 2.0 (Local-First Loopback)"]
         direction LR
+        WIN["PrismQuant Desktop (v0.40.0 Preview)<br/>.NET 10 · Avalonia 11 · Skia 120fps Acrylic<br/>Mission Wall · Copilot · Spotlight · 17 Settings"]:::desktop
+        DASH["Lumen OS 2.0 Web Console<br/>9 LF JS Modules (1.50 MB) · 8 Languages · /evidence"]:::ctrl
         CLI["pquant CLI (42 Commands)<br/>8-Language Interactive REPL"]:::ctrl
-        DASH["Lumen OS 1.5 Web Console<br/>3x2 6-Layer Risk · /evidence 401"]:::ctrl
-        VAULT["PrismVault Secret Vault<br/>DPAPI · AES-256-GCM · TOTP"]:::guard
         MCP["Native STDIO MCP Server<br/>13 Local AI Clients · Zero Order Privilege"]:::ctrl
     end
 
-    subgraph RESEARCH["Lumen OS Research & EDFS Air-Gap Sandbox (quant_system/research_os/)"]
+    subgraph GATEWAY["Local API Gateway & Zero-Trust Control Plane (127.0.0.1:8770)"]
         direction LR
-        RO_DATA["DuckDB Rich Warehouse<br/>pit_guard.py · corporate_actions"]:::data
-        RO_KERN["Top-Journal Math Kernels<br/>GP-2013 · Man AHL · Causal HMM"]:::research
-        RO_EDFS["EDFS Process Air-Gap Sandbox<br/>permanent_ctx · AppContainer/POSIX<br/>Zero-Pickle JSON · DSR & HAC"]:::guard
-        RO_AI["Read-Only AI & Monotonic Lock<br/>Dual-Loop Research · News Traffic-Light"]:::research
+        API["Modular HTTP / SSE / WS Server<br/>pre_auth_token · csrf_token · Scoped Patch"]:::ctrl
+        INST["Institutional Desktop APIs (routes_institutional.py)<br/>Actual-Ledger Risk · Reconcile · OPRA Chain · Carry · Copilot"]:::research
+        VAULT["PrismVault Secret Vault<br/>DPAPI · scrypt · AES-256-GCM · TOTP · HMAC Chain"]:::guard
+    end
+
+    subgraph RESEARCH["Lumen OS Research OS & EDFS Air-Gap Sandbox (quant_system/research_os/)"]
+        direction LR
+        RO_DATA["DuckDB Rich Warehouse<br/>pit_guard · FRED/SEC/OPRA · Shadow-Perp L2"]:::data
+        RO_KERN["Institutional Math Kernels<br/>CSCV/PBO · HRP · GP-2013 · Man AHL · Causal HMM"]:::research
+        RO_EDFS["EDFS Process Air-Gap Sandbox<br/>permanent_ctx · AppContainer/POSIX · Zero-Pickle"]:::guard
+        RO_SHAD["Shadow-to-Live Approval Bridge<br/>decide_live_candidate · Audit Trail · 90d Freeze Guard"]:::guard
     end
 
     subgraph DOMAINS["Tri-Domain Physical Isolation & Deterministic Execution"]
         direction LR
         subgraph TRADFI["Domain 1: TradFi (US Equities / Options)"]
             direction TB
-            T_DATA["4 US Brokers First (Yahoo Fallback)<br/>backtest/ · options/ · altdata/"]:::data
-            T_KERN["Pure-Math CTA × 5 Core Strategies<br/>Custom .py 6-Gate AST Sandbox"]:::exec
+            T_DATA["5 US Brokers First (Yahoo Fallback)<br/>backtest/ · options/ · altdata/"]:::data
+            T_KERN["All-Weather HRP (12-Slot) × Pure-Math CTA<br/>5 Core Strategies + Custom .py 6-Gate AST"]:::exec
             T_RISK["risk/gate.py + LiveBroker WAL<br/>_mutation_seq · <=1s Kill Monitor"]:::guard
-            T_VENUE["Schwab · IBKR · Alpaca · Tradier"]:::store
+            T_VENUE["Schwab · IBKR · Alpaca · Tradier · Moomoo"]:::store
             T_DATA --> T_KERN --> T_RISK --> T_VENUE
         end
 
         subgraph CRYPTO["Domain 2: Crypto (7x24 Perps)"]
             direction TB
             C_CORE["Exchange-First (451->OKX)<br/>RFC 6455 TLS WS · 7 Perp Adapters"]:::data
-            C_KERN["Alpha-X ConvexityExecutionFSM<br/>VPIN/Hawkes · QueueSimulator"]:::crypto
+            C_KERN["Meta-Carry 4h (6-Slot) × Alpha-X FSM<br/>AS-OFI / Almgren-Chriss · QueueSimulator"]:::crypto
             C_RISK["FuturesRiskGuard (7 Hard Locks)<br/>ISOLATED · <=30x · Deterministic CID"]:::guard
-            C_VENUE["Binance · Bybit · OKX + 4 Alt Perps"]:::store
+            C_VENUE["Binance · Bybit · OKX · Bitget · Gate · KuCoin · HL"]:::store
             C_CORE --> C_KERN --> C_RISK --> C_VENUE
         end
 
-        subgraph PRED["Domain 3: Prediction (Events)"]
+        subgraph PRED["Domain 3: Prediction (Phase 9)"]
             direction TB
-            P_DATA["Polymarket CLOB L2 Books<br/>Deribit Implied Vol Surface"]:::data
-            P_KERN["Combinatorial Arb · Calibration<br/>Route A Slow-Book LP"]:::pred
-            P_RISK["5-Layer CLOB Live Gate<br/>Paired Brier Significance"]:::guard
-            P_VENUE["Polymarket CLOB (Route A)"]:::store
+            P_DATA["Polymarket CLOB L2 + Barrier L2 Recorder<br/>Deribit BGK One-Touch Vol Surface"]:::data
+            P_KERN["v2 Real-Fee/Gas Ledger · Comb Arb<br/>Route A Slow-Book LP · Calibration"]:::pred
+            P_RISK["Zero-Trust CLOB Gate ($50 Cap · EIP-712)<br/>High-Beta Lock · Binance WAL Guard"]:::guard
+            P_VENUE["Polymarket CLOB · Binance Prediction SAPI"]:::store
             P_DATA --> P_KERN --> P_RISK --> P_VENUE
         end
     end
@@ -76,16 +82,17 @@ flowchart TB
         direction LR
         RT_T[("tradfi/<venue>/")]:::store
         RT_C[("crypto/<venue>/")]:::store
-        RT_P[("prediction/")]:::store
+        RT_P[("prediction/ (v2 + archives)")]:::store
         KS{{"KILL_SWITCH<br/>Cancel Entries · Preserve reduceOnly/SELL"}}:::guard
     end
 
-    UI --> DOMAINS
+    CLIENTS --> GATEWAY
+    GATEWAY --> DOMAINS
+    GATEWAY --> RESEARCH
     MCP -.->|"Read-Only Audit / Research / Ops"| RESEARCH
-    RO_DATA --> RO_KERN --> RO_EDFS
-    RO_AI -.-> RO_EDFS
-    RESEARCH -->|"80/20 Audited Recipes"| T_KERN
-    RESEARCH -->|"80/20 Audited Recipes"| C_KERN
+    RO_DATA --> RO_KERN --> RO_EDFS --> RO_SHAD
+    RO_SHAD -->|"Human-Approved Recipes Only"| T_KERN
+    RO_SHAD -->|"Human-Approved Recipes Only"| C_KERN
     TRADFI --> RT_T
     CRYPTO --> RT_C
     PRED --> RT_P
@@ -93,6 +100,7 @@ flowchart TB
     KS -.->|"Fail-Closed <=1s"| C_RISK
     KS -.->|"Fail-Closed"| P_RISK
 
+    classDef desktop fill:#0f2942,stroke:#38bdf8,stroke-width:2px,color:#f8fafc
     classDef ctrl fill:#1e3a5f,stroke:#60a5fa,stroke-width:1.5px,color:#f8fafc
     classDef data fill:#134e4a,stroke:#2dd4bf,stroke-width:1.5px,color:#f8fafc
     classDef research fill:#1e3a4c,stroke:#38bdf8,stroke-width:1.5px,color:#f8fafc
@@ -107,8 +115,9 @@ flowchart TB
 
 ```text
 +-----------------------------------------------------------------------------------------------------------+
-|                         PrismQuant / Lumen OS 1.5 Control Plane (127.0.0.1:8770)                          |
-|     [42 CLI / REPL] <-> [Web | 6-Layer Risk | /evidence 401] <-> [PrismVault] <-> [13 Read-Only MCP]      |
+|                        PrismQuant / Lumen OS 2.0 Presentation & Control Plane                             |
+| [Win11 Native Desktop Preview (.NET 10 + Avalonia + Skia 120fps)] <-> [Web 8-Lang] <-> [42 CLI] <-> [MCP] |
+| [127.0.0.1:8770 Gateway | pre_auth/csrf | routes_institutional.py | Shadow Decide | PrismVault Zero-Trust]|
 +-----------------------------------------------------------------------------------------------------------+
                                                       |
                           +---------------------------+---------------------------+
@@ -117,27 +126,26 @@ flowchart TB
 +---------------------------------------------------+   +---------------------------------------------------+
 |  DOMAIN A: TradFi (US Equities / Options / SEC)   |   |    DOMAIN B: Crypto (7x24 Spot / USD-M Perps)     |
 |---------------------------------------------------|   |---------------------------------------------------|
-| Engine: Pure-Math CTA & Research OS (research_os/)|   | Kernel: Alpha-X Core (prism_core/alpha_x/)        |
-|  - 4 US Brokers Platform-First (Yahoo Fallback)   |   |  - Exchange-First Feed (Binance 451 -> OKX)       |
-|  - Causal pit_guard + EDFS Process Air-Gap Sandbox|   |  - Local Pure-Math VPIN / Hawkes ReflexShield     |
-|  - GP-2013 Closed-Form + Man AHL 2015 Bell Curve  |   |  - QueueAwarePerpSimulator (Queue-Position Fill)  |
-|  - Causal HMM + MTM Drift Turnover + Solvency Halt|   |  - Deterministic client_order_id + Baseline Delta |
-|  - 5 Core Strategies + Custom .py 6-Gate AST      |   |  - Zero-Dep RFC 6455 TLS WS + ConvexityFSM        |
+| Engine: All-Weather HRP (12-Slot) & Pure-Math CTA |   | Kernel: Meta-Carry 4h (6-Slot) & Alpha-X Core     |
+|  - 5 US Brokers First (Yahoo Fallback) + OPRA GEX |   |  - Exchange-First Feed (Binance 451 -> OKX)       |
+|  - PIT FRED/SEC Form 4 & 8-K + EDFS Air-Gap       |   |  - AS-OFI / Almgren-Chriss Execution Alpha Lab    |
+|  - CSCV/PBO + HRP + GP-2013 + Man AHL 2015        |   |  - QueueAwarePerpSimulator (Single-Deduction Fill)|
+|  - 5 Core Strategies + Custom .py 6-Gate AST      |   |  - Deterministic client_order_id + Baseline Delta |
 |---------------------------------------------------|   |---------------------------------------------------|
 | Risk Guard: risk/gate.py + LiveBroker fsync WAL   |   | Risk Guard: FuturesRiskGuard (7 Hard Locks)       |
-| Live Gate : 90d/60td | <=$100 | <=1s Kill Monitor |   | Hard Cap  : ISOLATED | 3x Rec | Global Cap <=30x  |
-| Venues    : Schwab | IBKR | Alpaca | Tradier      |   | Venues    : Binance | Bybit | OKX + 4 Alt Perps   |
+| Live Gate : 90d Freeze | <=$100 | <=1s Kill Watch |   | Hard Cap  : ISOLATED | 3-Slot Dir / 6-Slot Hedge  |
+| Venues    : Schwab | IBKR | Alpaca | Tradier | MM |   | Venues    : Binance | Bybit | OKX + 4 Alt Perps   |
 | Storage   : .runtime/quant_system/tradfi/<venue>/ |   | Storage   : .runtime/quant_system/crypto/<venue>/ |
 +---------------------------------------------------+   +---------------------------------------------------+
                           ^                                                       ^
                           +---------------------------+---------------------------+
                                                       |
 +-----------------------------------------------------------------------------------------------------------+
-|               DOMAIN C: Prediction (Polymarket Route A) + Lumen OS Research & EDFS Sandbox                |
+|            DOMAIN C: Prediction (Phase 9 Full-Stack) + Lumen OS 2.0 Research OS & EDFS Sandbox            |
 |-----------------------------------------------------------------------------------------------------------|
-| [Prediction ] Polymarket L2 + Deribit Surface | Comb Arb / Calib | 5-Gate -> .runtime/.../prediction/     |
-| [Research OS] DuckDB Warehouse | GP-2013 & Man AHL 2015 | 4D Factor Lab | Stage A/B | Causal HMM          |
-| [EDFS / Safe] permanent_ctx + AppContainer/POSIX Zero-Pickle Sandbox | DSR/HAC | RMT/GEX Overlays         |
+| [Prediction ] CLOB ($50 Cap / EIP-712) | Deribit BGK | Barrier L2 | v2 Real-Fee Ledger | High-Beta Lock   |
+| [Research OS] DuckDB + 14 Hypotheses | Route A/B (Carry / SEC / IS Lab) | Shadow-to-Live Human Approval   |
+| [EDFS / Safe] permanent_ctx + AppContainer/POSIX Zero-Pickle Sandbox | DSR/HAC | 1,282 Tests / 230 Mods   |
 +-----------------------------------------------------------------------------------------------------------+
 ```
 
@@ -245,19 +253,22 @@ Built under `quant_system/security/`:
 
 ---
 
-## 7. Clean Modular Engineering & Zero-Build Frontend Architecture
+## 7. Clean Modular Engineering, Native Desktop Preview & Zero-Build Web Architecture
 
-Enforced in CI via AST structural contracts (`scripts/check_module_contracts.py` — **220** governed modules across **25** subpackages + **15** root modules, **743** module-level edges, **0** violations), read-only frontend audits (`scripts/frontend_audit.py`), and **1,099** automated offline tests across **161** test files (`371` Python files, `169,101` lines repo-wide):
+Enforced in CI via AST structural contracts (`scripts/check_module_contracts.py` — **230** governed modules, **771** module-level edges, **0** violations), read-only frontend audits (`scripts/frontend_audit.py` — **9 pure-LF JS modules totaling `1,502,011 B`**, **1,124** DOM i18n keys, **0 WARN / 0 FAIL**), and **1,282** automated offline tests passing across Windows/Linux × Python 3.11/3.12:
 
-1. **Unified Crypto Protocol Primitive (`quant_system/venues/crypto_protocol.py`)**: Consolidates HMAC-SHA256 signing, process-level clock-drift calibration, and idempotent `GET` failover (strictly prohibiting blind cross-node replay on `POST`/`DELETE`) across Binance, Bybit V5, and OKX V5.
-2. **Domain Settings Service & CLI Subpackage (`settings_service.py`, `quant_system/cli/`)**: Keeps configuration snapshots, URL validation, and redacted persistence strictly independent of CLI/Web UI layers.
-3. **Modular Dashboard & Zero-Build Offline Frontend (`quant_system/dashboard/`)**:
-   - Backend split cleanly across `server.py`, `auth.py`, `status_builder.py`, `risk_overview.py`, `routes_security.py`, `routes_trading_settings.py`, `routes_prediction_lab.py`, `routes_research_os.py`, `routes_agent_harness.py`, and `routes_trading_terminal.py`, plus the standalone `/evidence` & `/api/evidence/ledger` endpoints (protected by local admin `401 ADMIN_AUTH_REQUIRED` auth when admin auth is enabled), pre-compressed `gzip` / `ETag` `304`, `?v=<mtime_hash>` cache busting, unified SSE (`/api/stream/events`), and SQLite WAL incremental audit indexing (`engine/event_index.py`).
-   - Frontend uses **zero npm build toolchain and zero third-party CDNs**: semantic `index.html` (`376 KB` / `4,757` lines), dual-style (`Android 16 Material You` + `Classic Aurora Glass`) `styles.css` (`499 KB` / `20,677` lines), 8-language `i18n.js` + `locales/{de,es,fr,ja,ko}.json` (**1,124 DOM i18n keys, 0 undefined**), `kline_chart.js`, `research_os.js`, `trading_terminal.js`, `risk_center.js`, `app_core.js`, `settings_extras.js`, `app_panels.js`, and `onboarding.js` (**9 deterministic modules totaling `1,728,820 B` / `30,702` lines**), served through strict `STATIC_ASSET_MAP` whitelisting and `Content-Security-Policy`.
+1. **Native Windows 11 Desktop Client (`desktop-win/PrismQuantDesktop/`, Public Preview)**:
+   - Built on **.NET 10 + Avalonia 11.3.23 + Skia GPU + FluentAvaloniaUI** (`71` source files / `31,991` LOC / `17` embedded assets, zero web-shell). Organized cleanly into `Views/` (`12` screens including `LumenMissionControlView`, `HomeView`, `MarketView`, `TradeView`, `CryptoView`, `ResearchView`, `PredictionView`, `RiskVaultView`, `JournalView`, `SettingsView`), `Controls/` (`19` custom Skia & UI controls), `Services/` (`27` services including `PrismApiClient`, `MotionEngine`, `DesktopCacheService`, `NotificationCenterService`, `VenueBrandLogos`, `AudioRadarService`, `BackendHostService`), and `Dialogs/` (`6` frosted modal dialogs including `OnboardingWindow` & `LoginWindow`).
+   - Packaged as both a self-contained **Inno Setup 6 Windows Installer (`PrismQuant-Setup-v0.40.0-Preview-win-x64.exe`, zero prerequisites)** and a portable ZIP (`PrismQuant-Windows-x64-Preview.zip`) via `release.yml`.
+2. **Unified Crypto Protocol Primitive (`quant_system/venues/crypto_protocol.py`)**: Consolidates HMAC-SHA256 signing, `sha256_hex` idempotency digests, process-level clock-drift calibration, and idempotent `GET` failover across Binance, Bybit V5, OKX V5, and Binance Prediction SAPI.
+3. **Domain Settings Service & CLI Subpackage (`settings_service.py`, `quant_system/cli/`)**: Keeps configuration snapshots, 12-venue URL exfiltration guards (including Moomoo OpenD), and redacted persistence strictly independent of UI layers.
+4. **Modular Dashboard & Zero-Build Offline Frontend (`quant_system/dashboard/`)**:
+   - Backend split cleanly across `server.py`, `auth.py`, `status_builder.py`, `risk_overview.py`, `routes_institutional.py`, `routes_security.py`, `routes_trading_settings.py`, `routes_prediction_lab.py`, `routes_research_os.py`, `routes_agent_harness.py`, and `routes_trading_terminal.py`, with `pre_auth_token`/`csrf_token` separation, pre-compressed `gzip` / `ETag` `304`, SSE (`/api/stream/events`), and SQLite WAL incremental audit indexing (`engine/event_index.py`).
+   - Frontend uses **zero npm build toolchain and zero third-party CDNs**: `index.html`, `styles.css`, lazy-loaded `locales/en_backend_rules.json` + 8-language `i18n.js` (`1,124` DOM i18n keys, `0` undefined), and `9` deterministic LF-locked JS modules (`1,502,011 B`), served through `STATIC_ASSET_MAP` whitelisting and `Content-Security-Policy`.
 
 ---
 
-## 8. `v0.12.0` – `v0.35.0` Generational Architecture Upgrades
+## 8. `v0.12.0` – `v0.40.0` Generational Architecture Upgrades
 
 1. **Structural Slimming, Contract Governance & Test Baseline (`v0.20.0 – v0.35.0`)**:
    - Enforced strict unidirectional layer contracts across **220 governed Python modules** (**25** subpackages + **15** root modules, **743** module-level edges, **0** violations via `scripts/check_module_contracts.py`) backed by **1,099** automated offline tests across **161** test files (`371` Python files, `169,101` lines repo-wide).
@@ -286,3 +297,7 @@ Enforced in CI via AST structural contracts (`scripts/check_module_contracts.py`
    - **Multi-Fund Math Core (`research_os/institutional_math.py`)**: Shipped Bailey-Borwein-López de Prado-Zhu (2017) **CSCV/PBO** with boundary `purge_bars + embargo_bars` exclusion and flat-plateau diagnostics, López de Prado (2016) zero-inversion **HRP** (adaptive $N/T$ shrinkage + exact simplex projection), Two Sigma per-bar **causal cross-sectional orthogonalization**, and strictly causal **Meta-Labeling** (`s <= t - horizon - embargo`, never flipping primary direction).
    - **Institutional Portfolio Engine & Overlap-Exact Multi-Pod (`institutional_portfolio_engine.py`, `multi_pod_service.py`)**: Delivered 4 low-parameter (`<= 4`) institutional presets (`aqr_man_hrp_vol_trend`, `twosigma_ortho_multi_alpha`, `lopez_meta_crypto_carry_trend`, `bridgewater_antonacci_allweather` with `SHY/IEF/TLT/GLD` safe-haven parking), `"maker_mixed"` execution parity + mandatory `2.0×` friction stress testing, Choueifaty-Coignard common-overlap `DR >= 1.0`, independent `overlap_only_audit`, collinear pruning `select_orthogonal_pods()`, and `GET /api/research/multi-pod/blueprint` (`paper_only=True`).
    - **10-Hypothesis Registry, Live-Paper All-Weather Parity & Ops Hardening**: Expanded `configs/hypothesis_registry.yaml` to 10 schema-enforced hypotheses with cumulative `n_trials_audit`, EDFS trial ledger recording, and zero-trust server-recomputed `POST /api/research/hypotheses/promote`; registered `allweather_hrp_dual_mom` in `STRATEGY_REGISTRY` sharing identical math via `compute_live_allweather_hrp_target_weights()`; added automated `tradfi_opra_options_sync` + historical Parquet backfill, domain-decoupled `both` research (`tradfi_50 × 1d` / `crypto_broad × 1h`) + US zero-commission friction defaults, `pquant up --all-markets` venue lock isolation, and HTTP `401`-aware `probe_http()`.
+9. **`v0.40.0` — Lumen OS 2.0: Windows 11 Native Desktop Public Preview, Institutional Backend APIs, Prediction Phase 9 & Dual-Track Execution Parity**:
+   - **Windows 11 Native Desktop Public Preview (`desktop-win/PrismQuantDesktop/`, `71` files / `31,991` LOC)**: Debuted the zero-web-shell `.NET 10 + Avalonia 11.3.23 + Skia GPU 120fps + FluentAvaloniaUI` client with calibrated dark/light Win11 Acrylic backdrops, PerMonitorV2 4K rendering, acrylic-adapted TradingView Lightweight Charts v5, **Lumen OS 2.0 exclusives** (Tri-Market Resonance Mission Control Wall, Copilot Drawer, Spotlight Order Preview, PCM Audio Radar, Monte Carlo Block Bootstrap Lab), 12 official venue PNG logos, Schwab 7-day OAuth2 health bar, dynamic 2026 flagship LLM presets, native `.py` strategy file picker, 69 Developer Control Center parameters, persistent Notification Center, 5-step Onboarding Wizard, and Inno Setup 6 self-contained `PrismQuant-Setup-v0.40.0-Preview-win-x64.exe` CI packaging.
+   - **Institutional Desktop Backend, Shadow Approval & 12th Venue (`routes_institutional.py`, `shadow_paper_bridge.py`, `trading_terminal/service.py`, `venues/moomoo_client.py`)**: Delivered 6 institutional endpoints (actual-ledger portfolio exposure & PnL explain with zero synthetic covariance priors, live-vs-paper reconciliation, real OPRA Greeks/skew chain, Crypto Carry radar, live-context Quant Copilot), `ShadowPaperBridge.decide_live_candidate()` human approval workflow, Fail-Closed terminal order validation, and Moomoo / Futu OpenD broker registration (`12` total venues).
+   - **Prediction Market Phase 9 Full-Stack Rebuild & Execution-Layer Slot Parity (`quant_system/prediction/`, `execution_fsm.py`, `crypto_runner.py`, `runtime_config.py`)**: Rebuilt 13 prediction engines (`+4,000+` LOC) with hard `$50` CLOB caps, EIP-712 hardening, Deribit BGK one-touch pricing, Barrier L2 recording, v2 real-fee/gas/slippage ledger, Cross-Coin High-Beta Hard Lock, and Binance WAL tamper protection; aligned `meta_carry_4h` hedged execution to `6` slots (`eff_n ≈ 6`) while preserving `3`-slot directional caps, and restored `allweather_hrp_dual_mom`'s native `12`-slot allocation (`230` governed modules / `771` edges / `1,282` passing tests).

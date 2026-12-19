@@ -53,7 +53,13 @@ public sealed class SkiaResonanceCanvas : Control
     public SkiaResonanceCanvas()
     {
         ClipToBounds = true;
-        _animTimer = new DispatcherTimer(TimeSpan.FromMilliseconds(33), DispatcherPriority.Render, (_, _) => InvalidateVisual());
+        _animTimer = new DispatcherTimer(TimeSpan.FromMilliseconds(33), DispatcherPriority.Render, (_, _) =>
+        {
+            // 剃刀计划：视图隐藏或主窗最小化时 0% GPU/CPU 重绘消耗
+            if (!IsEffectivelyVisible) return;
+            if (TopLevel.GetTopLevel(this) is Window w && (!w.IsVisible || w.WindowState == WindowState.Minimized)) return;
+            InvalidateVisual();
+        });
         AttachedToVisualTree += (_, _) => _animTimer.Start();
         DetachedFromVisualTree += (_, _) => _animTimer.Stop();
     }

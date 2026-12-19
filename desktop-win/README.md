@@ -1,24 +1,43 @@
-# PrismQuant Institutional Windows Desktop (`PrismQuant.exe`)
+# PrismQuant Native Windows 11 Desktop (`v0.40.0 Preview` · Lumen OS 2.0)
 
-**100% pure native Windows 11 institutional multi-asset quant workstation** built with **C# .NET 10 + Avalonia 11 + Skia GPU + Fluent 2** — **zero HTML, zero CSS, zero JavaScript, zero WebView2/Electron wrapper**.
+> **Public Preview**: The Windows 11 native desktop client ships alongside `PrismQuant v0.40.0` as an actively evolving **Public Preview** (not final GA). Feedback and issue reports are welcomed!
 
-## Highlights
-- **True Windows 11 Native Skia GPU Architecture**: Win32 DWM Acrylic/Mica backdrop (`WinUIComposition`), PerMonitorV2 4K DPI, zero-copy `ISkiaSharpApiLeaseFeature` charts & market grids, native system tray resident, and single-instance `Mutex`.
-- **Multi-Asset Institutional Coverage**:
-  - **US Equities & Options**: Multi-broker routing (Schwab / IBKR / Alpaca / Tradier), L1 NBBO, Options Chain & Greeks / IV Skew / VRP surface, SEC Form 4 & 8-K AltData monitor.
-  - **Crypto Spot, Perps & Delta-Neutral Carry**: Multi-venue WebSocket feeds (Binance USD-M Perps / OKX / Bybit / Hyperliquid) with proxy passthrough, Funding Rate & Basis Carry workbench, Alpha-X execution engine.
-  - **Prediction Markets (Polymarket CLOB + Deribit)**: Real CLOB depth & effective-edge preview (`/api/prediction/clob-preview`), historical calibration backtest & reliability curve, combinatorial arbitrage scanner, and EIP-712 live gates.
-- **Institutional EMS, PMS & RMS**:
-  - Advanced Order Ticket (`MARKET`, `LIMIT`, `STOP_LIMIT`, `POST_ONLY`, `TWAP`, `VWAP`, `TIF`, `Reduce-Only`, `Bracket TP/SL`, USD / Qty / %NAV / 1R sizing, pre-trade slippage & fat-finger preview).
-  - Real Covariance / Euler Risk Contribution, Portfolio VaR & CVaR, Stress Testing, Cross-Market Correlation Heatmap, and Live Reconciliation Center.
-  - Full Research OS integration: Cross-Sectional, Factor Lab, Two-Stage Backtest, HMM Regime, Multi-Pod Blueprint (HRP), Hypothesis Registry, Execution Alpha / TCA, Dual Paper Drift, and AI Dispatcher.
-- **Multi-Monitor Tear-Off Workspaces & SSE Event Bus**:
-  - Detachable acrylic sub-windows with saved multi-screen workspace presets and color-coded Symbol Linking.
-  - Real-time backend SSE (`/api/stream/events`), configurable Local / Remote Cloud Executor profiles, and atomic `%LocalAppData%\PrismQuant\config\` storage.
+**100% native Windows 11 institutional multi-asset quant workstation** built with **C# .NET 10 + Avalonia 11.3.23 + Skia GPU 120fps + FluentAvaloniaUI** — **zero web-shell wrapper** (`71` source files / `31,991` LOC / `17` embedded assets).
 
-## Build & Publish `.exe` Locally (Windows, .NET 10 SDK)
+## Download & Install (Recommended)
+
+Download directly from [GitHub Releases (`v0.40.0`)](https://github.com/Alan-su712/PrismQuant/releases/tag/v0.40.0):
+
+| Package | Audience | Notes |
+| --- | --- | --- |
+| **`PrismQuant-Setup-v0.40.0-Preview-win-x64.exe`** *(Recommended)* | Standard Windows 10/11 x64 users | Self-contained Inno Setup 6 installer (**zero .NET 10 runtime prerequisite**), Start Menu & Desktop shortcuts, clean uninstall |
+| **`PrismQuant-Windows-x64-Preview.zip`** | Developers / portable setups | Lightweight framework-dependent portable archive (requires .NET 10 Desktop Runtime) |
+
+## Highlights (`v0.40.0 Preview` · Lumen OS 2.0)
+- **Win11 Fluent 2 & Calibrated Acrylic / Mica**: PerMonitorV2 4K vector rendering, selectable typography (`Segoe UI Variable` / `MiSans` / `Microsoft YaHei UI`), high-contrast dark & translucent light acrylic themes, 120fps Skia GPU motion engine, `ModalBlurHost` glass dialogs, native system tray persistence, and single-instance `Mutex`.
+- **Lumen OS 2.0 Desktop Exclusives**:
+  - **Tri-Market Resonance Mission Control Wall** (`LumenMissionControlView` + `SkiaResonanceCanvas`)
+  - **Live-Context AI Copilot Drawer** (`LumenCopilotDrawer` → `POST /api/copilot/chat`)
+  - **Spotlight Command & Order Preview** (`LumenSpotlightWindow`, `Ctrl+K`)
+  - **Zero-Dependency PCM Trading Floor Audio Radar** (`AudioRadarService`)
+  - **Monte Carlo Empirical Block Bootstrap Stress Lab** (`MonteCarloLabPanel`)
+- **Full-Parity Multi-Asset Modules**:
+  - **Overview & Market Analytics**: Domain-isolated US/Crypto status (`PAPER` / `LIVE` pills), US 12-sector heatmap, Crypto sector matrix, H19 Top-20 leaderboard.
+  - **Charts & Trading Terminal**: Acrylic-adapted **TradingView Lightweight Charts v5**, 160+ US/Crypto symbol annotations (including `SPCX -> SpaceX` and tokenized equity perps), US L1 NBBO vs Crypto L2 order books, right-click customizable watchlist.
+  - **Quant Research OS & Shadow Approval**: 6 research sub-modules with parameter-keyed local pre-warm caching, 7-stage live progress polling, and **Shadow-to-Live candidate human approval** (`POST /api/research/shadow/decide-candidate`).
+  - **17-Section Settings Studio**: Scoped Patch saving (90-day left-track freeze safe), **12 authentic official venue PNG logos** (5 US brokers incl. Moomoo OpenD + 7 Crypto exchanges + Polymarket), **Charles Schwab 7-day OAuth2 token countdown**, dynamic 2026 flagship LLM presets, Windows native `.py` strategy file picker, 69 Developer Control Center parameters, and native Markdown manual & changelog viewer.
+
+## Build Installer & Portable Binary Locally (Windows, .NET 10 SDK)
 ```powershell
 cd desktop-win
+
+# Portable build (framework-dependent)
 dotnet publish PrismQuantDesktop\PrismQuantDesktop.csproj -c Release -r win-x64 --self-contained false -o publish
+
+# Self-contained build + Inno Setup 6 Installer (.exe)
+dotnet publish PrismQuantDesktop\PrismQuantDesktop.csproj -c Release -r win-x64 --self-contained true -o publish-selfcontained
+iscc installer\PrismQuant.iss
 ```
-Output executable: `desktop-win\publish\PrismQuant.exe`
+Output:
+- Portable executable: `desktop-win\publish\PrismQuant.exe`
+- Windows Setup installer: `desktop-win\installer\out\PrismQuant-Setup-v0.40.0-Preview-win-x64.exe`

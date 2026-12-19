@@ -4,21 +4,22 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/banner_dark.svg" />
     <source media="(prefers-color-scheme: light)" srcset="docs/assets/banner_light.svg" />
-    <img src="docs/assets/banner_light.svg" width="100%" alt="PrismQuant · Lumen OS 1.5" />
+    <img src="docs/assets/banner_light.svg" width="100%" alt="PrismQuant · Lumen OS 2.0" />
   </picture>
 </p>
 
-# PrismQuant · Lumen OS 1.5
+# PrismQuant · Lumen OS 2.0
 
 ### ローカルファーストのオープンソース・クオンツ研究＆執行 OS
 
-**A [PRISM Studio](https://github.com/prismquant-studio) project · Lumen OS 1.5 搭載 · 独立系クオンツトレーダーのための機関投資家グレード研究・執行基盤**
+**A [PRISM Studio](https://github.com/prismquant-studio) project · Lumen OS 2.0 (`v0.40.0`) 搭載 · 独立系クオンツトレーダーのための機関投資家グレード研究・執行基盤**
 
 [English](README.md) · [简体中文](README_ZH_CN.md) · [繁體中文](README_ZH_TW.md) · **日本語** · [한국어](README_KO.md) · [Deutsch](README_DE.md) · [Français](README_FR.md) · [Español](README_ES.md)
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-2563EB.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg?logo=python&logoColor=white)](pyproject.toml)
-[![Lumen OS 1.5: Pure-Math CTA × Alpha-X v3](https://img.shields.io/badge/Lumen%20OS%201.5-Pure--Math%20CTA%20%C3%97%20Alpha--X%20v3-0A9EDC.svg)](ARCHITECTURE.md)
+[![Windows 11 Desktop: v0.40.0 Preview](https://img.shields.io/badge/Windows%2011%20Desktop-v0.40.0%20Preview%20(.exe)-0078D4.svg?logo=windows11&logoColor=white)](https://github.com/Alan-su712/PrismQuant/releases/tag/v0.40.0)
+[![Lumen OS 2.0: Pure-Math CTA × Alpha-X v3](https://img.shields.io/badge/Lumen%20OS%202.0-Pure--Math%20CTA%20%C3%97%20Alpha--X%20v3-0A9EDC.svg)](ARCHITECTURE.md)
 [![i18n: 8 Languages Web & CLI](https://img.shields.io/badge/i18n-8%20Languages%20(Web%20%26%20CLI)-6366F1.svg)](docs/BEGINNER_TUTORIAL_EN.md)
 [![LLM Agents: MCP + 13 Clients](https://img.shields.io/badge/LLM%20Agents-MCP%20%C2%B7%2013%20Clients-7C3AED.svg)](ARCHITECTURE.md)
 [![Local-First: PrismVault](https://img.shields.io/badge/Local--First-PrismVault-10B981.svg)](SECURITY.md)
@@ -35,7 +36,13 @@
 </div>
 
 > [!IMPORTANT]
-> **v0.35.0 · Lumen OS 1.5（PyPI `prismquant-os`）ハイライト**：**LLM 不規則・動的・不公平スケジューリング（EDFS + プロセス全体 2025+ エアギャップガード + Dual-Loop 自律リサーチ）**、**トップジャーナル準拠クオンツカーネル**（Gârleanu & Pedersen 2013 閉形式動的リバランス + Man AHL 2015 ベルカーブ応答）、**5 コア戦略＆カスタム `.py` 6 関門 AST サンドボックスプラグイン**、プラットフォーム優先公式データ（Binance HTTP 451 時は OKX へ自動フォールバック）、**v0.35.0 ライブ執行セキュリティ強化**（暗号資産無期限 7 取引所での `reduceOnly` ストップ保持付き実 `KILL_SWITCH`、決定的 `client_order_id` Write-Ahead＋タイムアウト突合、グローバル上限 `<= 30x`・`40x`/`125x` サンドボックス含め永久禁止、米国株 `LiveBroker` fsync Write-Ahead＆`<= 1s` 独立キルモニター、ローカル管理者認証時の `/evidence` 保護）、EDFS OS レベル評価サンドボックス（`edfs/sandbox.py`：Windows AppContainer/Job Object & POSIX、`pickle` ゼロ・厳格 JSON IPC）、および **216 統制 Python モジュール（25 サブパッケージ・725 エッジ・0 違反）、9 ゼロビルド JS モジュール（1,124 DOM i18n キー）、42 CLI サブコマンド、13 ローカル MCP クライアント、942 自動テスト（142 ファイル）**（詳細は [CHANGELOG.md](CHANGELOG.md)）。
+> **v0.40.0 · Lumen OS 2.0（PyPI `prismquant-os`）ハイライト**：**Windows 11 ネイティブデスクトップ・パブリックプレビュー**（`.NET 10 + Avalonia 11 + Skia 120fps`、ランタイム不要の Inno Setup 標準インストーラー [`PrismQuant-Setup-v0.40.0-Preview-win-x64.exe`](https://github.com/Alan-su712/PrismQuant/releases/tag/v0.40.0) ＆ポータブル ZIP）、**6 種の機関ミドルオフィス API（`routes_institutional.py`）** とシャドウ盤・人間承認ワークフロー、**12 ブローカー／取引所対応（Moomoo 追加）**、**予測市場 Phase 9 防衛ライン**、**EDFS＋2025+ エアギャップガード＋OS レベル評価サンドボックス**、および **230 統制 Python モジュール（25 サブパッケージ・771 エッジ・0 違反）、9 ゼロビルド Web JS モジュール（`1,502,011 B` LF）、42 CLI サブコマンド、13 ローカル MCP クライアント、1,282 自動テスト（188 ファイル）**（詳細は [CHANGELOG.md](CHANGELOG.md) および [desktop-win/README.md](desktop-win/README.md)）。
+
+| Windows 11 Desktop Preview · Overview & 12-Sector Heatmap | Windows 11 Desktop Preview · Skia K-Line & Order Ticket |
+| :---: | :---: |
+| <img src="docs/assets/preview_v040_desktop_overview.png" alt="PrismQuant v0.40.0 Preview Windows 11 Desktop Overview" width="100%" /> | <img src="docs/assets/preview_v040_desktop_trade.png" alt="PrismQuant v0.40.0 Preview Windows 11 Trading Terminal" width="100%" /> |
+| **Lumen Mission Wall · Tri-Market Resonance** | **Research OS · DuckDB Cross-Section & Rolling IC** |
+| <img src="docs/assets/preview_v040_desktop_mission.png" alt="PrismQuant v0.40.0 Preview Windows 11 Mission Wall" width="100%" /> | <img src="docs/assets/preview_v040_desktop_research.png" alt="PrismQuant v0.40.0 Preview Windows 11 Research OS" width="100%" /> |
 
 ---
 

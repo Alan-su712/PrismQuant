@@ -16,6 +16,15 @@
     <Company>Prism Studio</Company>
     <Authors>Alan Su (@Alan-su712) · Prism Studio</Authors>
     <Description>PrismQuant Native Windows 11 Institutional Multi-Asset Quant Workstation (Avalonia 11 + Skia + Fluent 2)</Description>
+    <!-- 剃刀计划 (Project Razor): .NET 10 ReadyToRun AOT 预编译 + TieredPGO + 低内存桌面 GC -->
+    <PublishReadyToRun>true</PublishReadyToRun>
+    <TieredCompilation>true</TieredCompilation>
+    <TieredPGO>true</TieredPGO>
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
+    <RetainVMGarbageCollection>false</RetainVMGarbageCollection>
+    <DebugType Condition="'$(Configuration)'=='Release'">none</DebugType>
+    <DebugSymbols Condition="'$(Configuration)'=='Release'">false</DebugSymbols>
     <NoWarn>$(NoWarn);NU1701;AVLN2000;CS0169;MSB3277;CS0618;WFO0003</NoWarn>
   </PropertyGroup>
 

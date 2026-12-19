@@ -4,25 +4,26 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/banner_dark.svg" />
     <source media="(prefers-color-scheme: light)" srcset="docs/assets/banner_light.svg" />
-    <img src="docs/assets/banner_light.svg" width="100%" alt="PrismQuant · Lumen OS 1.5" />
+    <img src="docs/assets/banner_light.svg" width="100%" alt="PrismQuant · Lumen OS 2.0" />
   </picture>
 </p>
 
-# PrismQuant · Lumen OS 1.5
+# PrismQuant · Lumen OS 2.0
 
 ### 本地優先的開源量化研究與交易作業系統
 
-**A [PRISM Studio](https://github.com/prismquant-studio) project · 基於 Lumen OS 1.5 · 專為獨立量化交易者打造的機構級研究與執行底座**
+**A [PRISM Studio](https://github.com/prismquant-studio) project · 基於 Lumen OS 2.0 (`v0.40.0`) · 專為獨立量化交易者打造的機構級研究與執行底座**
 
 [English](README.md) · [简体中文](README_ZH_CN.md) · **繁體中文** · [日本語](README_JA.md) · [한국어](README_KO.md) · [Deutsch](README_DE.md) · [Français](README_FR.md) · [Español](README_ES.md)
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-2563EB.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg?logo=python&logoColor=white)](pyproject.toml)
-[![Lumen OS 1.5: Pure-Math CTA × Alpha-X v3](https://img.shields.io/badge/Lumen%20OS%201.5-Pure--Math%20CTA%20%C3%97%20Alpha--X%20v3-0A9EDC.svg)](ARCHITECTURE.md)
+[![Windows 11 桌面端: v0.40.0 預覽版](https://img.shields.io/badge/Windows%2011%20Desktop-v0.40.0%20Preview%20(.exe)-0078D4.svg?logo=windows11&logoColor=white)](https://github.com/Alan-su712/PrismQuant/releases/tag/v0.40.0)
+[![Lumen OS 2.0: Pure-Math CTA × Alpha-X v3](https://img.shields.io/badge/Lumen%20OS%202.0-Pure--Math%20CTA%20%C3%97%20Alpha--X%20v3-0A9EDC.svg)](ARCHITECTURE_ZH.md)
 [![i18n: 8 Languages Web & CLI](https://img.shields.io/badge/i18n-8%20Languages%20(Web%20%26%20CLI)-6366F1.svg)](docs/BEGINNER_TUTORIAL.md)
-[![LLM Agents: MCP + 13 Clients](https://img.shields.io/badge/LLM%20Agents-MCP%20%C2%B7%2013%20Clients-7C3AED.svg)](ARCHITECTURE.md)
+[![LLM Agents: MCP + 13 Clients](https://img.shields.io/badge/LLM%20Agents-MCP%20%C2%B7%2013%20Clients-7C3AED.svg)](ARCHITECTURE_ZH.md)
 [![Local-First: PrismVault](https://img.shields.io/badge/Local--First-PrismVault-10B981.svg)](SECURITY.md)
-[![Markets: US Equities · Crypto · Prediction](https://img.shields.io/badge/Markets-US%20Equities%20%C2%B7%20Crypto%20%C2%B7%20Prediction-F59E0B.svg)](ARCHITECTURE.md)
+[![Markets: US Equities · Crypto · Prediction](https://img.shields.io/badge/Markets-US%20Equities%20%C2%B7%20Crypto%20%C2%B7%20Prediction-F59E0B.svg)](ARCHITECTURE_ZH.md)
 
 [這是什麼](#prismquant-是什麼) · [系統架構](#系統架構) · [核心能力](#核心能力) · [快速開始](#快速開始) · [造船指南](#造船指南如何打造您的專屬策略) · [設計哲學與開源紅線](#設計哲學與開源紅線) · [成熟度揭露](#誠實成熟度揭露) · [文件索引](#文件索引)
 
@@ -35,7 +36,13 @@
 </div>
 
 > [!IMPORTANT]
-> **v0.35.0 · Lumen OS 1.5（PyPI `prismquant-os`）重點更新**：**LLM 不規則動態不公平調度機制（EDFS + 進程級 2025+ 物理氣隙守衛 + 雙循環自主研究）**、**頂刊量化核心**（Gârleanu & Pedersen 2013 精確閉式動態再平衡 + Man AHL 2015 鐘形響應）、**5 套核心策略與自訂 `.py` 6 關 AST 沙盒外掛**、平台優先官方行情（Binance HTTP 451 自動降級 OKX）、**v0.35.0 實盤執行安全加固**（7 大加密永續渠道真實 `KILL_SWITCH` 撤開倉保留 `reduceOnly` 止損、確定性 `client_order_id` 預寫與超時對帳、全域硬性 `<= 30x` 槓桿封頂永久封禁 `40x`/`125x`、美股 `LiveBroker` fsync 預寫意圖與獨立 `<= 1s` 急停監視器、啟用本地管理員認證時保護 `/evidence`）、EDFS OS 級評估器沙盒（`edfs/sandbox.py`：Windows AppContainer/Job Object & POSIX、零 `pickle`、嚴格 JSON IPC），以及 **216 個受控 Python 模組（25 子包、725 邊、0 違規）、9 個零建置 JS 模組（1,124 DOM i18n 鍵）、42 個 CLI 子指令、13 端本地 MCP 與 942 項自動化測試（142 個測試檔）**（詳見 [CHANGELOG.md](CHANGELOG.md)）。
+> **v0.40.0 · Lumen OS 2.0（PyPI `prismquant-os`）重點更新**：全新發布 **Windows 11 原生桌面端公開預覽版**（`.NET 10 + Avalonia 11 + Skia 120fps`，提供免裝運行時的標準 Inno Setup 安裝程式 [`PrismQuant-Setup-v0.40.0-Preview-win-x64.exe`](https://github.com/Alan-su712/PrismQuant/releases/tag/v0.40.0) 與可攜包 `PrismQuant-Windows-x64-Preview.zip`）、**6 條機構級中台 API（`routes_institutional.py`）** 與影子盤晉級人工審批閉環、**12 家官方券商與交易所（新增 Moomoo）**、**預測市場 Phase 9 全端防線**、**EDFS + 進程級 2025+ 物理氣隙守衛 + OS 級評估器沙盒**，以及 **230 個受控 Python 模組（25 子包、771 邊、0 違規）、9 個零建置 Web JS 模組（`1,502,011 B` LF）、42 個 CLI 子指令、13 端本地 MCP 與 1,282 項自動化測試（188 個測試檔）**（詳見 [CHANGELOG.md](CHANGELOG.md) 與 [desktop-win/README.md](desktop-win/README.md)）。
+
+| Windows 11 桌面端預覽 · 總覽與 12 板塊熱力圖 | Windows 11 桌面端預覽 · 交易終端與 K 線盤口 |
+| :---: | :---: |
+| <img src="docs/assets/preview_v040_desktop_overview.png" alt="PrismQuant v0.40.0 Preview Windows 11 桌面端總覽" width="100%" /> | <img src="docs/assets/preview_v040_desktop_trade.png" alt="PrismQuant v0.40.0 Preview Windows 11 桌面端交易終端" width="100%" /> |
+| **Lumen 作戰牆 · 三市場共振星圖** | **量化研究台 · DuckDB 截面與滾動 IC** |
+| <img src="docs/assets/preview_v040_desktop_mission.png" alt="PrismQuant v0.40.0 Preview Windows 11 作戰牆" width="100%" /> | <img src="docs/assets/preview_v040_desktop_research.png" alt="PrismQuant v0.40.0 Preview Windows 11 量化研究台" width="100%" /> |
 
 ---
 

@@ -4,29 +4,30 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/banner_dark.svg" />
     <source media="(prefers-color-scheme: light)" srcset="docs/assets/banner_light.svg" />
-    <img src="docs/assets/banner_light.svg" width="100%" alt="PrismQuant · Lumen OS 1.5" />
+    <img src="docs/assets/banner_light.svg" width="100%" alt="PrismQuant · Lumen OS 2.0" />
   </picture>
 </p>
 
-# PrismQuant · Lumen OS 1.5
+# PrismQuant · Lumen OS 2.0
 
 ### Evidence-First, Local-First Quantitative Research & Execution OS
 
 **An open-source quant OS that publishes its own `0/35` failed hypotheses, `7,977` logged research trials, and Ed25519-signed falsification evidence.**
 
-A [PRISM Studio](https://github.com/prismquant-studio) project · Powered by **Lumen OS 1.5** · Zero cloud custody · Zero API keys required to verify
+A [PRISM Studio](https://github.com/prismquant-studio) project · Powered by **Lumen OS 2.0 (`v0.40.0`)** · Zero cloud custody · Zero API keys required to verify
 
 **English** · [简体中文](README_ZH_CN.md) · [繁體中文](README_ZH_TW.md) · [日本語](README_JA.md) · [한국어](README_KO.md) · [Deutsch](README_DE.md) · [Français](README_FR.md) · [Español](README_ES.md)
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-2563EB.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg?logo=python&logoColor=white)](pyproject.toml)
+[![Windows 11 Desktop: v0.40.0 Preview](https://img.shields.io/badge/Windows%2011%20Desktop-v0.40.0%20Preview%20(.exe)-0078D4.svg?logo=windows11&logoColor=white)](https://github.com/Alan-su712/PrismQuant/releases/tag/v0.40.0)
 [![Falsification Ledger: 0/35 Passed](https://img.shields.io/badge/Falsification%20Ledger-0%2F35%20Survived-E11D48.svg)](docs/CLAIMS.md)
 [![Supply Chain: Ed25519 Signed](https://img.shields.io/badge/Releases-Ed25519%20Signed-10B981.svg)](docs/RELEASE_SIGNING.md)
 [![i18n: 8 Languages Web & CLI](https://img.shields.io/badge/i18n-8%20Languages%20(Web%20%26%20CLI)-6366F1.svg)](docs/BEGINNER_TUTORIAL_EN.md)
 [![LLM Agents: MCP + 13 Clients](https://img.shields.io/badge/LLM%20Agents-MCP%20%C2%B7%2013%20Clients-7C3AED.svg)](docs/AGENT_INTEGRATION.md)
 [![H1-H35 Archive: 35 Sanitized Strategies](https://img.shields.io/badge/H1--H35%20Archive-35%20Strategies%20Open-F59E0B.svg)](https://github.com/Alan-su712/PrismQuant-H1-H35-Archive)
 
-[60s Zero-Key Evidence](#60-second-zero-key-evidence-chain) · [H1–H35 Source Archive](https://github.com/Alan-su712/PrismQuant-H1-H35-Archive) · [Reproducibility Matrix](#public-vs-private-reproducibility-matrix) · [Architecture](#system-architecture) · [Core Capabilities](#core-capabilities) · [Quick Start](#quick-start) · [Claims Ledger](docs/CLAIMS.md) · [Documentation](#documentation)
+[Windows Desktop Preview](#windows-11-native-desktop-app-v0400-public-preview) · [60s Zero-Key Evidence](#60-second-zero-key-evidence-chain) · [H1–H35 Source Archive](https://github.com/Alan-su712/PrismQuant-H1-H35-Archive) · [Reproducibility Matrix](#public-vs-private-reproducibility-matrix) · [Architecture](#system-architecture) · [Core Capabilities](#core-capabilities) · [Quick Start](#quick-start) · [Documentation](#documentation)
 
 <p>
   <a href="docs/CLAIMS.md">
@@ -64,25 +65,37 @@ pip install prismquant-os
 # 2. Export the interactive 0/35 Evidence & Falsification Ledger + seed local offline demo warehouse
 pquant evidence --html evidence.html
 pquant data init --demo --market all && pquant dashboard --port 8770
-# Open http://127.0.0.1:8770/ (Lumen OS 1.5) and http://127.0.0.1:8770/evidence (0/35 Ledger)
+# Open http://127.0.0.1:8770/ (Lumen OS 2.0) and http://127.0.0.1:8770/evidence (0/35 Ledger)
 
 # 3. Optional (from cloned source): verify math operators, PitGate(lag>=1), DSR collapse (99.5% -> 10.5%) & queue fills (~3s)
 python examples/quickstart_demo.py
 ```
 
+### Windows 11 Native Desktop App (`v0.40.0` Public Preview)
+
+Prefer a native Windows 11 desktop experience with Acrylic/Mica glass, GPU-accelerated 120fps Skia charts, system tray daemon supervision, and multi-monitor workspace windows? Download directly from [**GitHub Releases (`v0.40.0`)**](https://github.com/Alan-su712/PrismQuant/releases/tag/v0.40.0):
+
+| Package | File Name | Description |
+| :--- | :--- | :--- |
+| **Windows Setup Installer (Recommended)** | [`PrismQuant-Setup-v0.40.0-Preview-win-x64.exe`](https://github.com/Alan-su712/PrismQuant/releases/tag/v0.40.0) | Standard Inno Setup wizard (`.NET 10` self-contained — zero runtime prerequisite, Start Menu / Desktop shortcuts & clean uninstall) |
+| **Portable Archive** | [`PrismQuant-Windows-x64-Preview.zip`](https://github.com/Alan-su712/PrismQuant/releases/tag/v0.40.0) | Unzip-and-run portable bundle (requires [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/en-us/download/dotnet/10.0)) |
+
+> [!NOTE]
+> The Windows 11 Native Desktop Workstation (`desktop-win/`, built with **.NET 10 + Avalonia 11 + Skia + FluentAvalonia 2**) is currently released as a **Public Preview (`v0.40.0 Preview`)**. See [`desktop-win/README.md`](desktop-win/README.md) for source builds, keyboard shortcuts, and preview boundaries.
+
 ---
 
-## Interface Preview (Lumen OS · v0.35.0)
+## Interface Preview (Windows 11 Native Desktop · Lumen OS 2.0 · v0.40.0 Preview)
 
-Sanitized showcase screenshots of **PrismQuant v0.35.0** (zero-config paper-mode demonstration fixtures for visual layout preview only — **not live trading returns**; see the `0/35` falsification ledger below):
+Sanitized real-device `2880×1800` captures of the **PrismQuant v0.40.0 Preview Windows 11 Native Workstation** (paper-mode demonstration fixtures for visual layout preview only — **not live trading returns**; see the `0/35` falsification ledger below):
 
-| 3D Optical Prism Zero-Trust Login Portal (Material You · EN) | Dark Material You · US Equities Overview, Indices & 12-Sector Heatmap (EN) |
+| Overview · Portfolio Equity, Risk Redlines & US 12-Sector Heatmap | Market Analytics · Indices, 12-Sector Heatmap, Waterfall & H19 Top-20 |
 | :---: | :---: |
-| <img src="docs/assets/preview_v020_login_3d_prism.png" alt="PrismQuant v0.35.0 3D Optical Prism Zero-Trust Login Portal" width="100%" /> | <img src="docs/assets/preview_v020_overview_dark_en.png" alt="PrismQuant v0.35.0 Material You US Equities Overview with 12-Sector Heatmap" width="100%" /> |
-| **Standalone 3×2 Full-Symmetry 6-Layer Risk Command Center (`Risk Center` · EN)** | **Research Desk · 12-KPI Matrix & Custom-Date Fast Backtest (`Stage A vs Stage B` · EN)** |
-| <img src="docs/assets/preview_v020_risk_center.png" alt="PrismQuant v0.35.0 Standalone 6-Layer Risk Center" width="100%" /> | <img src="docs/assets/preview_v020_fast_backtest.png" alt="PrismQuant v0.35.0 Two-Stage Fast Backtest and 12-KPI Strip" width="100%" /> |
-| **Settings · Custom / Third-Party `.py` Strategy Plugins (AST Sandbox · EN)** | **5-Step Interactive Onboarding Wizard · Zero-API Sandbox & CTA Setup (EN)** |
-| <img src="docs/assets/preview_v020_custom_strategy_settings.png" alt="PrismQuant v0.35.0 Custom Python Strategy Plugins with AST Sandbox" width="100%" /> | <img src="docs/assets/preview_v020_onboarding_wizard.png" alt="PrismQuant v0.35.0 5-Step Interactive Onboarding Wizard" width="100%" /> |
+| <img src="docs/assets/preview_v040_desktop_overview.png" alt="PrismQuant v0.40.0 Preview Windows 11 Desktop Overview with Portfolio Equity and 12-Sector Heatmap" width="100%" /> | <img src="docs/assets/preview_v040_desktop_market.png" alt="PrismQuant v0.40.0 Preview Windows 11 Market Analytics with 12-Sector Heatmap and H19 Ranking" width="100%" /> |
+| **Lumen Mission Wall · 120fps Tri-Market Resonance Star Map & Live Tape** | **Trading Terminal · GPU Skia K-Line, MACD, L1 NBBO & Fast Order Ticket** |
+| <img src="docs/assets/preview_v040_desktop_mission.png" alt="PrismQuant v0.40.0 Preview Windows 11 Lumen Mission Wall Tri-Market Resonance Star Map" width="100%" /> | <img src="docs/assets/preview_v040_desktop_trade.png" alt="PrismQuant v0.40.0 Preview Windows 11 Trading Terminal with Skia K-Line and L1 NBBO" width="100%" /> |
+| **Research OS · DuckDB 648K-Row Cross-Section, GP-2013 OOS & Rolling IC** | **Settings Studio · 16 Sections, Official Broker Logos & Schwab 7-Day OAuth** |
+| <img src="docs/assets/preview_v040_desktop_research.png" alt="PrismQuant v0.40.0 Preview Windows 11 Research OS with DuckDB Cross-Section and Rolling IC" width="100%" /> | <img src="docs/assets/preview_v040_desktop_settings.png" alt="PrismQuant v0.40.0 Preview Windows 11 Settings Studio with Official Broker Cards" width="100%" /> |
 
 ---
 
@@ -95,10 +108,10 @@ We explicitly separate what any reader can reproduce offline right now from hist
 | **Math Operators, PitGate AST, DSR Collapse & Queue Simulator** | **YES (3s)** | `python examples/quickstart_demo.py` | Deterministic synthetic series; zero network or API keys |
 | **0/35 Falsification Ledger & 7,977 Trial Audit** | **YES (5s)** | `pquant evidence --json` / `python examples/falsification_cases/run_5_failure_modes.py` | 5 offline failure-mode demos live in [`examples/falsification_cases/`](examples/falsification_cases/); all 35 sanitized strategy audit scripts & configs are publicly archived at [**`PrismQuant-H1-H35-Archive`**](https://github.com/Alan-su712/PrismQuant-H1-H35-Archive) |
 | **Lumen OS Demo Warehouse & CTA Backtest** | **YES (60s)** | `pquant data init --demo --market all && pquant backtest --mode cta` | Uses `offline_deterministic_benchmark` synthetic bars (never promoted live) |
-| **1,099 Automated Tests (161 Files), 216-Module Contracts & Release Audit** | **YES (CI)** | `pytest tests -q && pquant release-audit --json` | Hermetic cross-platform CI (Ubuntu/Windows × Python 3.11/3.12); 25 subpackages, 743 edges, 0 violations |
+| **1,282 Automated Tests (188 Files), 230-Module Contracts & Release Audit** | **YES (CI)** | `pytest tests -q && pquant release-audit --json` | Hermetic cross-platform CI (Ubuntu/Windows × Python 3.11/3.12); 25 subpackages, 771 edges, 0 violations |
 | **H1–H35 Historical US Equity & Options Re-Runs (2010–2024)** | **Code: Public / Raw Data: Private** | [**`PrismQuant-H1-H35-Archive`**](https://github.com/Alan-su712/PrismQuant-H1-H35-Archive) · [`docs/research/STRATEGY_LIBRARY.md`](docs/research/STRATEGY_LIBRARY.md) | All 35 strategy/audit scripts & configs are open in the dedicated archive repo; raw PIT price/SEC/options datasets are excluded due to license & size |
 
-> **What We Do NOT Claim**: No guaranteed returns or investment advice; backtests do not predict live PnL; v0.35.0 is **research & paper ready** (live trading stays disabled by default behind multi-layer safety gates); demo data is synthetic and never promoted to live proposals.
+> **What We Do NOT Claim**: No guaranteed returns or investment advice; backtests do not predict live PnL; v0.40.0 is **research & paper ready** (live trading stays disabled by default behind multi-layer safety gates; Windows Desktop is a **Public Preview**); demo data is synthetic and never promoted to live proposals.
 
 ---
 
@@ -106,49 +119,49 @@ We explicitly separate what any reader can reproduce offline right now from hist
 
 **PrismQuant** is a self-hosted, **local-first open-source quantitative research and execution operating system** that runs entirely on your own machine.
 
-It unifies the five pillars of systematic trading inside one cohesive local engineering stack: a **DuckDB L2/L3 rich data warehouse**, the **Lumen OS 5-module research workbench**, a **Pure-Math Multi-Asset CTA × Alpha-X convexity execution engine**, an **independent multi-venue trading terminal**, and a **PrismVault zero-trust credential vault + native MCP interface for AI coding agents**. Your data, strategy code, API keys, and execution state never leave your machine—no cloud custody, no VIP paywalls, and no black-box "AI trading bot" theater.
+It unifies the five pillars of systematic trading inside one cohesive local engineering stack: a **DuckDB L2/L3 rich data warehouse**, the **Lumen OS 2.0 research workbench & institutional mid-office**, a **Pure-Math Multi-Asset CTA × Alpha-X convexity execution engine**, **dual interactive terminals (8-language Web Console + Windows 11 Native Desktop Preview)**, and a **PrismVault zero-trust credential vault + native MCP interface for AI coding agents**. Your data, strategy code, API keys, and execution state never leave your machine—no cloud custody, no VIP paywalls, and no black-box "AI trading bot" theater.
 
 | Pillar | What PrismQuant Ships |
 | :--- | :--- |
-| **Markets** | Platform-first US Equities & ETFs (Schwab / IBKR / Alpaca / Tradier; Yahoo fallback only), 24/7 Crypto Perpetuals (Binance / Bybit / OKX / Bitget / Gate.io / KuCoin / Hyperliquid; Binance HTTP 451 auto-fallback to OKX), On-Chain Prediction Markets (Polymarket Route A) |
+| **Markets (12 Venues)** | Platform-first US Equities & ETFs (5 brokers: **Schwab / IBKR / Alpaca / Tradier / Moomoo**; Yahoo fallback only), 24/7 Crypto Perpetuals (7 exchanges: **Binance / Bybit / OKX / Bitget / Gate.io / KuCoin / Hyperliquid**; Binance HTTP 451 auto-fallback to OKX), On-Chain Prediction Markets (**Polymarket Route A Phase 9**) |
 | **Decision × Execution** | **Pure-Math CTA × Alpha-X v3** (`1h/4h/1d` soft multi-horizon trend + cross-sectional momentum + **Gârleanu & Pedersen (2013)** exact closed-form dynamic rebalancing + **Man AHL (2015)** bell-curve response + Bybit/OKX real Funding/OI + Ledoit-Wolf QP + Volatility Targeting) × **`ConvexityExecutionFSM`** (Maker 0.02% entry + server ATR stops + post-breakeven `+1.80R` winner pyramiding + trailing profit lock) + **5 Core Strategies** & Custom `.py` 6-gate AST sandbox plugins (9 academic baselines collapsed) |
-| **Research OS** | **Lumen OS 1.5**: local DuckDB L2/L3 warehouse, **EDFS** + **Dual-Loop autonomous LLM research** + process-wide air-gap guard, 2×6 12-KPI telemetry strip, Point-in-Time anti-lookahead guard, safe AST factor lab, tick Footprint, strictly causal 4-State HMM, hard-locked 80/20 OOS, custom date range & accelerated two-stage Fast Backtest (`Stage A vs Stage B`), and multi-fold Walk-Forward |
-| **8-Language UI & CLI** | **9 zero-build JS modules (1,728,820 B)** with instant zero-reload switching across **8 languages (1,124 DOM i18n keys)** (ZH-CN, ZH-TW, EN, JA, KO, DE, FR, ES) in both Web & **42 CLI subcommands**, **Dual UI Design Style Switcher** (**Android 16 Material You · M3 Expressive** default ↔ **Classic Aurora Glass**, persisted across tabs), first-run **5-Step Interactive Onboarding Wizard**, embedded Quant Beginner Handbook, and per-tab venue isolation |
-| **Security & Ops** | **PrismVault** (scrypt + AES-256-GCM + TOTP + HMAC audit chain), **Optional Local Admin Account & Login Lock** (zero-login default on localhost; protects `/evidence` when enabled), **3×2 Full-Symmetry 6-Layer Risk Command Center**, cooperative-hook subprocess plugin sandbox (`plugin_sandbox.py`), **EDFS OS-level evaluator sandbox (`edfs/sandbox.py`: Windows AppContainer/Job Object & POSIX isolated subprocess, zero `pickle`, strict JSON IPC)**, global `KILL_SWITCH` (7 crypto perp venues cancel open entries while preserving `reduceOnly` stops), hard `<= 30x` global leverage cap (`40x`/`125x` permanently blocked even in sandbox; TradFi `<= 10x`/off-hours `<= 3x`), US `LiveBroker` fsync write-ahead intents & independent `<= 1s` kill monitor, M1 supervisor, M3 30-day paper soak & go-live gate |
-| **AI Co-Piloting** | Native **STDIO MCP Server** (one-click setup for **13 local AI clients**: `antigravity`, `claude-code`, `cursor`, `codex`, `opencode`, `openclaw`, `hermes`, `pi`, `deepseek-harness`, `zcode`, `workbuddy`, `qoder`, `kimi-code`) + EDFS event-driven AI research dispatcher; **LLMs have zero access to live order routing** |
+| **Research OS & Mid-Office** | **Lumen OS 2.0**: local DuckDB L2/L3 warehouse, **EDFS** + **Dual-Loop autonomous LLM research** + process-wide air-gap guard, **6 Institutional Mid-Office APIs (`routes_institutional.py`)** (Portfolio Risk/VaR/Stress, Multi-Strategy TCA, Monte Carlo Block Bootstrap, Bar-by-Bar Replay, Options GEX/IV Surface, AI Copilot Diagnostics), **Shadow-to-Live human approval workflow** (`approve` / `reject`), Point-in-Time anti-lookahead guard, safe AST factor lab, tick Footprint, strictly causal 4-State HMM, hard-locked 80/20 OOS & Stage A/B Fast Backtest |
+| **Native Desktop + 8-Lang Web & CLI** | **Windows 11 Native Desktop Preview (`desktop-win/`, .NET 10 + Avalonia 11 + Skia 120fps, 71 files / 31,991 LOC)** with Win11 Acrylic/Mica glass, Lumen Mission Wall star map, system tray daemon, 12 official broker logo cards & standard Inno Setup `.exe` installer; paired with **9 zero-build Web JS modules (`1,502,011 B` LF)** across **8 languages** & **42 CLI subcommands** |
+| **Security & Ops** | **PrismVault** (scrypt + AES-256-GCM + TOTP + HMAC audit chain), **Optional Local Admin Account & Login Lock** (protects `/evidence` when enabled), **3×2 Full-Symmetry 6-Layer Risk Command Center**, cooperative-hook subprocess plugin sandbox (`plugin_sandbox.py`), **EDFS OS-level evaluator sandbox (`edfs/sandbox.py`: Windows AppContainer/Job Object & POSIX, zero `pickle`, strict JSON IPC)**, global `KILL_SWITCH` (7 crypto perp venues cancel open entries while preserving `reduceOnly` stops), hard `<= 30x` global leverage cap (`40x`/`125x` permanently blocked; TradFi `<= 10x`/off-hours `<= 3x`), US `LiveBroker` fsync WAL & `<= 1s` kill monitor, M1 supervisor, M3 30-day soak & go-live gate |
+| **AI Co-Piloting** | Native **STDIO MCP Server** (one-click setup for **13 local AI clients**: `antigravity`, `claude-code`, `cursor`, `codex`, `opencode`, `openclaw`, `hermes`, `pi`, `deepseek-harness`, `zcode`, `workbuddy`, `qoder`, `kimi-code`) + EDFS event-driven AI research dispatcher + 2026 frontier LLM catalog; **LLMs have zero access to live order routing** |
 
 ---
 
 ## System Architecture
 
-PrismQuant enforces strict layer isolation between data, research, deterministic math execution, zero-trust security, and read-only AI tooling:
+PrismQuant enforces strict layer isolation between data, research, deterministic math execution, zero-trust security, and dual interactive / read-only AI surfaces (see full whitepaper in [`ARCHITECTURE.md`](ARCHITECTURE.md)):
 
 ```mermaid
 flowchart TB
-    subgraph L1["1. Platform-First Data Ingestion & DuckDB Rich Warehouse (PIT-Locked)"]
+    subgraph L1["1. Platform-First Data Ingestion & DuckDB Rich Warehouse (PIT-Locked · 12 Venues)"]
         direction LR
-        D1["US Equities (Platform-First)<br/>Schwab · IBKR · Alpaca · Tradier<br/>Yahoo Fallback Only"]:::data
-        D2["Crypto Spot & Perps (Platform-First)<br/>Binance · Bybit · OKX<br/>HTTP 451 -> OKX · Vision Fallback"]:::data
-        D3["Prediction & Volatility<br/>Polymarket L2 CLOB<br/>Deribit Options Surface"]:::data
+        D1["US Equities (5 Brokers · Platform-First)<br/>Schwab · IBKR · Alpaca · Tradier · Moomoo<br/>Yahoo Fallback Only"]:::data
+        D2["Crypto Spot & Perps (7 Venues)<br/>Binance · Bybit · OKX · Bitget · Gate · KuCoin · HL<br/>HTTP 451 -> OKX · Vision Fallback"]:::data
+        D3["Prediction & Volatility<br/>Polymarket L2 CLOB · Chainlink<br/>Deribit Options Surface"]:::data
         W[("DuckDB L2/L3 Local Warehouse<br/>pit_guard.py · corporate_actions")]:::store
         D1 --> W
         D2 --> W
         D3 --> W
     end
 
-    subgraph L2["2. Lumen OS 1.5 Research Workbench & EDFS Air-Gap Sandbox (80/20 Blind OOS)"]
+    subgraph L2["2. Lumen OS 2.0 Research Workbench, Institutional Mid-Office & EDFS Sandbox"]
         direction LR
-        R1["Cross-Sectional & Footprint<br/>6-Factor Race · Tick Footprint"]:::research
-        R2["4D Factor Lab & Causal HMM<br/>AST Sandbox · 4-State Filter"]:::research
-        R3["Top-Journal Math Kernels<br/>GP-2013 · Man AHL 2015 · Stage A/B"]:::research
-        R4["EDFS OS-Level Evaluator Sandbox<br/>permanent_ctx · AppContainer/POSIX<br/>Zero-Pickle JSON · DSR & HAC"]:::guard
+        R1["Cross-Section, Factor Lab & HMM<br/>6-Factor Race · AST Sandbox · 4-State Filter"]:::research
+        R2["Top-Journal Math & Fast Backtest<br/>GP-2013 · Man AHL 2015 · Stage A/B"]:::research
+        R3["Institutional Mid-Office (6 APIs)<br/>VaR/Stress · TCA · Monte Carlo<br/>Replay · Options GEX · AI Copilot"]:::research
+        R4["EDFS OS-Level Evaluator Sandbox<br/>AppContainer/POSIX · Zero-Pickle JSON<br/>Shadow-to-Live Human Approval"]:::guard
     end
 
     subgraph L3["3. Tri-Domain Deterministic Decision & Live Execution Core"]
         direction LR
         CTA["TradFi Pure-Math CTA<br/>5 Core + Custom .py 6-Gate AST<br/>LiveBroker fsync WAL · _mutation_seq"]:::exec
         FSM["Crypto Alpha-X FSM (7 Perp Venues)<br/>VPIN/Hawkes · Deterministic CID<br/>ISOLATED · Global Hard Cap <=30x"]:::crypto
-        PRED["Prediction Market Route A<br/>Combinatorial Arb · Implied Prob<br/>5-Layer CLOB Live Gate"]:::pred
+        PRED["Prediction Market Route A (Phase 9)<br/>Combinatorial Arb · Deribit IV Surface<br/>5-Layer CLOB Live Gate · Brier Score"]:::pred
     end
 
     subgraph L4["4. Zero-Trust Security, 6-Layer Risk Center & Operations"]
@@ -158,21 +171,22 @@ flowchart TB
         OPS["M1 InitSupervisor · M3 Soak/Go-Live<br/>Global KILL_SWITCH (<=1s)<br/>Cancel Entries · Preserve reduceOnly/SELL"]:::guard
     end
 
-    subgraph L5["5. Interactive Surfaces & Read-Only AI Co-Piloting"]
+    subgraph L5["5. Dual Interactive Workstations & Read-Only AI Co-Piloting"]
         direction LR
-        WEB["Web Console :8770 & 42 CLI<br/>8-Language UI · M3 / Aurora<br/>Liquid-Glass K-Line & Date Picker"]:::ctrl
-        TERM["Independent Trading Terminal<br/>Schwab 23H · L2/L1 Book<br/>4-Layer Hard Gate -> LiveBroker"]:::ctrl
-        MCP["Native STDIO MCP + EDFS Dispatcher<br/>13 Local AI Clients<br/>Zero Order-Routing Privilege"]:::ctrl
+        WIN["Windows 11 Native Desktop (v0.40.0 Preview)<br/>.NET 10 · Avalonia 11 · Skia 120fps<br/>Win11 Acrylic · Mission Wall · Setup .exe"]:::ctrl
+        WEB["Web Console :8770 & 42 CLI<br/>9 Zero-Build JS (1.50 MB) · 8-Language<br/>Independent Terminal · Schwab 23H"]:::ctrl
+        MCP["Native STDIO MCP + EDFS Dispatcher<br/>13 Local AI Clients · 2026 LLM Catalog<br/>Zero Order-Routing Privilege"]:::ctrl
     end
 
     W --> R1
     W --> R2
     W --> R3
     R1 & R2 & R3 --> R4
-    R4 -->|"80/20 Audited Recipes"| CTA
-    R4 -->|"80/20 Audited Recipes"| FSM
+    R4 -->|"80/20 Audited + Human-Approved"| CTA
+    R4 -->|"80/20 Audited + Human-Approved"| FSM
     L4 -.->|"Fail-Closed Hard Gates"| L3
-    WEB & TERM <--> L3
+    WIN & WEB <--> L3
+    WIN & WEB <--> R3
     MCP -.->|"Read-Only Audit / Research / Ops"| L2
 
     classDef ctrl fill:#1e3a5f,stroke:#60a5fa,stroke-width:1.5px,color:#f8fafc
@@ -195,7 +209,7 @@ flowchart TB
 
 ## Core Capabilities
 
-### 1. Lumen OS 1.5: Irregular Dynamic Unfair LLM Scheduling (`EDFS`) & Five Research Labs
+### 1. Lumen OS 2.0: Irregular Dynamic Unfair LLM Scheduling (`EDFS`), Institutional Mid-Office & Windows 11 Native Desktop Preview
 - **Flagship Innovation — Irregular Dynamic Unfair LLM Scheduling (`EDFS: Event-Driven Falsification Scheduler`) & Dual-Loop Autonomous Research**: Eliminates wasteful 24/7 polling on static history and adaptive-tuning overfitting via **Zero Idle Polling** (`PAPER_DRIFT / DATA_INGESTED / REGIME_SHIFT / ALPHA_DECAY / MANUAL_HYPOTHESIS` event state machine) + **Reverse-Biased 4-Stage Unfair Funnel** (L0/L1 kill 85–90% of weak ideas at **0 LLM tokens**, directing **85% of frontier LLM compute** strictly toward delisted-inclusive PIT / `2×` slippage / cross-market red-team torture on the Top 5% survivors) + **Append-Only Unbiased Denominator Ledger** (`L0=0.0`, `L1+=1.0`, adaptive mutation `1.5×` penalty) + **4 Hard Circuit Breakers & Process-Wide `2025+` Holdout Air-Gap Guard** (`pquant scheduler status|tick|reset`), backed by top-journal quant kernels (**Gârleanu & Pedersen (2013)** exact closed-form dynamic rebalancing + **Man AHL (2015)** bell-curve response).
 - **Project Razor (`剃刀计划`) Performance Architecture**: Warm `GET /` latency cut **16.6× (`28.3ms → 1.70ms`)**, HTTP/1.1 `Keep-Alive`, 1-year `immutable` caching on fingerprinted static assets, cross-second `304 Not Modified` (0 bytes) on `/api/status`, `document.hidden` tab throttling, hidden-domain DOM pruning, and **0ms memory / ~10ms disk-snapshot** crypto pool switching with frosted-glass loading veils.
 - **Overview — Cross-Sectional & Momentum Race**: Evaluates 6 core factors (`CSMOM`, `TSMOM`, `OFI-Mom`, `OI-FR`, `Resid-Mom`, `Micro-Pulse`) across a hard-locked **80% In-Sample / 20% Out-of-Sample** split with 5-quintile equity curves and rolling RankIC.
@@ -386,9 +400,9 @@ Built for engineers who write deterministic alpha engines, custom risk overlays,
    - **Crypto & MFT Research**: Wire directly into [`cta_engine.py`](quant_system/research_os/cta_engine.py) × [`ConvexityExecutionFSM`](quant_system/prism_core/alpha_x/execution_fsm.py), and stress-test latency sensitivity and Maker queue fills via [`queue_sim.py`](quant_system/prism_core/alpha_x/queue_sim.py) (strict Price-Time Priority) + [`two_stage_sim.py`](quant_system/research_os/two_stage_sim.py).
 3. **Mandatory Engineering & Statistical CI Pipeline**
    ```bash
-   python scripts/check_module_contracts.py                               # 216-module AST layer contract (25 subpackages, 743 edges, 0 violations)
+   python scripts/check_module_contracts.py                               # 230-module AST layer contract (25 subpackages, 771 edges, 0 violations)
    ruff check --select F,E9 quant_system prismquant tests examples        # Zero fatal static defects
-   pytest -q -m "not slow" tests/quant_system/                            # 942 automated tests across 142 test files
+   pytest -q -m "not slow" tests/quant_system/                            # 1,282 automated tests across 188 test files
    pquant plugin audit && pquant release-audit                            # Least-privilege + anti-leak check
    ```
 
@@ -455,20 +469,21 @@ PrismQuant focuses 100% of its engineering effort on open-API, `T+0`, two-sided 
 
 ## Honest Maturity Disclosure
 
-- **Ready for Research & Paper Trading**: PIT anti-lookahead loader + process-wide air-gap guard, H1–H35 falsification ledger, **Lumen OS 1.5** 6-step research workbench (including **EDFS** + Dual-Loop autonomous LLM research, Gârleanu & Pedersen 2013 + Man AHL 2015 quant kernels, 2×6 12-KPI telemetry strip, custom date range & accelerated Stage A vs Stage B Fast Backtest, 4D Factor Diagnostics, and Shadow-to-Live Candidate Queue) + DuckDB L2/L3 warehouse (platform-first US 4 brokers & Crypto primary exchanges; Yahoo/vision fallback only; Binance HTTP 451 auto-fallback to OKX), dual-market **Pure-Math CTA × Alpha-X v3** paper engines + **5 Core Strategies** + **Custom / Third-Party `.py` Strategy Plugins (6-gate AST security sandbox + anti-lookahead audit; 9 academic baselines collapsed)**, **9 zero-build JS modules (1,728,820 B)** with **8-language (1,124 DOM i18n keys)** Web & **42 CLI subcommands** + **Dual UI Design Styles (Android 16 Material You / Classic Aurora Glass)**, 3D optical prism login portal with **anti-tamper seal (`AUTH_TAMPER_LOCKED`), `/evidence` auth guard & Authenticator TOTP / Factory Reset**, 5-step onboarding wizard, **3×2 full-symmetry 6-Layer Risk Command Center**, Independent Trading Terminal (with Schwab 23H extended-hours live quote merging & 1-Click Fast Live Order), PrismVault zero-trust vault, M2 cooperative-hook subprocess plugin sandbox (`plugin_sandbox.py`) + EDFS OS-level evaluator sandbox (`edfs/sandbox.py`: Windows AppContainer/Job Object & POSIX, zero `pickle`, strict JSON IPC), native MCP Server + **13-client** skill packs (`antigravity`, `claude-code`, `cursor`, `codex`, `opencode`, `openclaw`, `hermes`, `pi`, `deepseek-harness`, `zcode`, `workbuddy`, `qoder`, `kimi-code`), SQLite WAL audit event indexing, **220 governed Python modules (25 subpackages, 743 edges, 0 violations)**, and **1,099 automated tests (161 test files)**.
-- **Live Execution Paths (Experimental, Off by Default)**: All live order routing stays disabled by default behind v0.35.0 safety hardening (7 crypto perp venues real `KILL_SWITCH` open-entry cancellation preserving `reduceOnly` stops, deterministic `client_order_id` write-ahead + timeout reconcile, hard `<= 30x` global leverage cap blocking `40x`/`125x` even in sandbox, TradFi `<= 10x`/off-hours `<= 3x`, US `LiveBroker` fsync write-ahead intents, concurrency generation protection, confirmed-fill settlement, protective `SELL` exemption, and independent `<= 1s` kill monitor). Run paper forward-testing continuously for **30–90 days** (`pquant soak status`), inspect realized slippage and drawdowns, and pass `pquant go-live check` before risking real capital.
-- **Known Boundaries & Honest Venue Verification Tiers (v0.35.0)**: (1) **Tier 1 (Maintainer Live-Verified)**: **Charles Schwab**, **Binance**, and **Bybit** have been directly verified by the maintainer on real accounts. **Tier 2 (Experimental · Mock/Paper Tested Only)**: **OKX**, **IBKR**, and **Polymarket CLOB live routing** implement the official protocols and pass adversarial unit tests, but have **not yet been verified by the maintainer with real live funds** — please validate in paper/tiny size first and report any field/precision differences via GitHub Issues. **Tier 3 (Code-Locked Paper/Read-Only)**: Bitget live unlock stays blocked because withdrawal permissions cannot be verified remotely; Gate.io / KuCoin live entries stay disabled without exchange-side stops; Hyperliquid is read-only; Alpaca / Tradier default to Paper/Sandbox client-level only. (2) Binance read-only private user-data WS and periodic exchange-vs-local position reconciliation are implemented and off by default (never place orders). (3) `deploy/cloud-executor/` ships deployment templates and signed control-plane scaffolding only; no cloud daemon is shipped. (4) Without real DuckDB warehouse data, Lumen OS falls back to synthetic demo data where champion promotion and live proposals are disabled. (5) Workspace plugins under `.prismquant/plugins/` never auto-execute unless `PRISMQUANT_TRUST_USER_PLUGINS=1` is explicitly set; custom `.py` strategies in `runtime/user_strategies/` must pass mandatory 6-gate AST security & anti-lookahead checks and default to `paper_only`.
+- **Ready for Research & Paper Trading (`v0.40.0 · Lumen OS 2.0`)**: PIT anti-lookahead loader + process-wide air-gap guard, H1–H35 falsification ledger, **Lumen OS 2.0** research workbench & institutional mid-office (`routes_institutional.py`: 6 institutional analytics APIs + Shadow-to-Live human `approve`/`reject` workflow + **EDFS** + Dual-Loop autonomous LLM research + Gârleanu & Pedersen 2013 + Man AHL 2015 quant kernels + Stage A/B Fast Backtest) + DuckDB L2/L3 warehouse (platform-first 5 US brokers including Moomoo & 7 Crypto venues; Binance HTTP 451 auto-fallback to OKX), dual-market **Pure-Math CTA × Alpha-X v3** paper engines + **5 Core Strategies** + Custom `.py` 6-gate AST sandbox plugins, **Windows 11 Native Desktop Workstation (`v0.40.0 Public Preview`, .NET 10 + Avalonia 11 + Skia 120fps, Inno Setup `.exe` installer + portable `.zip`)**, **9 zero-build Web JS modules (`1,502,011 B` LF)** with **8-language** Web & **42 CLI subcommands**, **3×2 full-symmetry 6-Layer Risk Command Center**, Independent Trading Terminal (Schwab 23H live quotes & 1-Click Fast Live Order), Prediction Markets Phase 9 (CLOB 5-Layer Live Gate + Deribit IV Surface + Paired Brier), PrismVault zero-trust vault, M2 subprocess plugin sandbox (`plugin_sandbox.py`) + EDFS OS-level evaluator sandbox (`edfs/sandbox.py`), native MCP Server + **13-client** skill packs, SQLite WAL audit indexing, **230 governed Python modules (25 subpackages, 771 edges, 0 violations)**, and **1,282 automated tests (188 test files)**.
+- **Live Execution Paths (Experimental, Off by Default)**: All live order routing stays disabled by default behind multi-layer safety hardening (7 crypto perp venues real `KILL_SWITCH` open-entry cancellation preserving `reduceOnly` stops, deterministic `client_order_id` write-ahead + timeout reconcile, hard `<= 30x` global leverage cap blocking `40x`/`125x` even in sandbox, TradFi `<= 10x`/off-hours `<= 3x`, US `LiveBroker` fsync write-ahead intents, concurrency generation protection, confirmed-fill settlement, protective `SELL` exemption, and independent `<= 1s` kill monitor). Run paper forward-testing continuously for **30–90 days** (`pquant soak status`), inspect realized slippage and drawdowns, and pass `pquant go-live check` before risking real capital.
+- **Known Boundaries & Honest Venue Verification Tiers (`v0.40.0`)**: (1) **Tier 1 (Maintainer Live-Verified)**: **Charles Schwab**, **Binance**, and **Bybit** have been directly verified by the maintainer on real accounts. **Tier 2 (Experimental · Mock/Paper Tested Only)**: **OKX**, **IBKR**, **Moomoo**, and **Polymarket CLOB live routing** implement the official protocols and pass adversarial unit tests, but have **not yet been verified by the maintainer with real live funds** — please validate in paper/tiny size first and report any field/precision differences via GitHub Issues. **Tier 3 (Code-Locked Paper/Read-Only)**: Bitget live unlock stays blocked because withdrawal permissions cannot be verified remotely; Gate.io / KuCoin live entries stay disabled without exchange-side stops; Hyperliquid is read-only; Alpaca / Tradier default to Paper/Sandbox client-level only. (2) **Windows Desktop Public Preview**: `PrismQuant-Setup-v0.40.0-Preview-win-x64.exe` is an unsigned open-source Preview build (Windows SmartScreen may display an unknown-publisher warning; verify via SHA-256 / GitHub Actions provenance). (3) `deploy/cloud-executor/` ships deployment templates and signed control-plane scaffolding only; no cloud daemon is shipped. (4) Without real DuckDB warehouse data, Lumen OS falls back to synthetic demo data where champion promotion and live proposals are disabled. (5) Workspace plugins under `.prismquant/plugins/` never auto-execute unless `PRISMQUANT_TRUST_USER_PLUGINS=1` is explicitly set; custom `.py` strategies in `runtime/user_strategies/` must pass mandatory 6-gate AST security & anti-lookahead checks and default to `paper_only`.
 
 ---
 
 ## Documentation
 
-### Core Reading Guides (v0.35.0 · Bilingual EN / ZH-CN)
+### Core Reading Guides (v0.40.0 · Bilingual EN / ZH-CN)
 
 | # | Guide | English | 中文版 | Summary |
 | :-: | :--- | :--- | :--- | :--- |
-| 1 | **Asset Inventory** | [`docs/ASSET_INVENTORY.md`](docs/ASSET_INVENTORY.md) | [`docs/ASSET_INVENTORY_ZH.md`](docs/ASSET_INVENTORY_ZH.md) | 25 subpackages, 220 governed Python modules (743 edges, 0 violations), 9 zero-build JS modules (1,728,820 B), 1,124 DOM i18n keys, 5 Core Strategies + custom `.py` 6-gate AST plugins, 42 CLI subcommands & `/api/auth/*` |
-| 2 | **Quick Start** | [`docs/QUICK_START.md`](docs/QUICK_START.md) | [`docs/QUICK_START_ZH.md`](docs/QUICK_START_ZH.md) | 5-minute zero-key setup, 5-step onboarding wizard, Fast Backtest, Shadow deploy & 13-client MCP export |
+| 1 | **Asset Inventory** | [`docs/ASSET_INVENTORY.md`](docs/ASSET_INVENTORY.md) | [`docs/ASSET_INVENTORY_ZH.md`](docs/ASSET_INVENTORY_ZH.md) | 25 subpackages, 230 governed Python modules (771 edges, 0 violations), 9 zero-build JS modules (`1,502,011 B` LF), `desktop-win/` (71 files / 31,991 LOC), 12 venues, 42 CLI subcommands & 1,282 tests |
+| 2 | **Windows 11 Desktop Preview** | [`desktop-win/README.md`](desktop-win/README.md) | [`desktop-win/README.md`](desktop-win/README.md) | Native `.NET 10 + Avalonia 11 + Skia 120fps` workstation, Inno Setup `.exe` installer, Win11 Acrylic/Mica, Mission Wall & source build guide |
+| 3 | **Quick Start** | [`docs/QUICK_START.md`](docs/QUICK_START.md) | [`docs/QUICK_START_ZH.md`](docs/QUICK_START_ZH.md) | 5-minute zero-key setup, 5-step onboarding wizard, Fast Backtest, Shadow deploy & 13-client MCP export |
 | 3 | **Data Specification** | [`docs/DATA_SPECIFICATION.md`](docs/DATA_SPECIFICATION.md) | [`docs/DATA_SPECIFICATION_ZH.md`](docs/DATA_SPECIFICATION_ZH.md) | DuckDB `rich_bars` schema, L0–L3 richness tiers, PIT embargo, synthetic isolation & SQLite WAL index |
 | 4 | **Agent Integration** | [`docs/AGENT_INTEGRATION.md`](docs/AGENT_INTEGRATION.md) | [`docs/AGENT_INTEGRATION_ZH.md`](docs/AGENT_INTEGRATION_ZH.md) | Native STDIO MCP server (`pquant mcp`), 10 tools, 13 local AI clients (`pquant agent init`) & Proposal Queue |
 | 5 | **Disclaimer** | [`docs/DISCLAIMER.md`](docs/DISCLAIMER.md) | [`docs/DISCLAIMER_ZH.md`](docs/DISCLAIMER_ZH.md) | Apache-2.0 AS-IS notice, non-advice policy, multi-market/oracle/leverage risks & compliance boundaries |

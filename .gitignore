@@ -74,6 +74,7 @@ desktop-win/**/bin/
 desktop-win/**/obj/
 desktop-win/**/publish*/
 desktop-win/publish*/
+desktop-win/installer/out/
 desktop-win/PrismQuantDesktop/Assets/Fonts/*.ttf
 
 # Accidental non-dot runtime scratch directory

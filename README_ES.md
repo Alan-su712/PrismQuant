@@ -4,21 +4,22 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/banner_dark.svg" />
     <source media="(prefers-color-scheme: light)" srcset="docs/assets/banner_light.svg" />
-    <img src="docs/assets/banner_light.svg" width="100%" alt="PrismQuant · Lumen OS 1.5" />
+    <img src="docs/assets/banner_light.svg" width="100%" alt="PrismQuant · Lumen OS 2.0" />
   </picture>
 </p>
 
-# PrismQuant · Lumen OS 1.5
+# PrismQuant · Lumen OS 2.0
 
 ### Sistema operativo de código abierto local-first para investigación cuantitativa y ejecución
 
-**Un proyecto de [PRISM Studio](https://github.com/prismquant-studio) · Impulsado por Lumen OS 1.5 · Maquinaria de investigación y ejecución de grado institucional creada para traders independientes**
+**Un proyecto de [PRISM Studio](https://github.com/prismquant-studio) · Impulsado por Lumen OS 2.0 (`v0.40.0`) · Maquinaria de investigación y ejecución de grado institucional creada para traders independientes**
 
 [English](README.md) · [简体中文](README_ZH_CN.md) · [繁體中文](README_ZH_TW.md) · [日本語](README_JA.md) · [한국어](README_KO.md) · [Deutsch](README_DE.md) · [Français](README_FR.md) · **Español**
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-2563EB.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg?logo=python&logoColor=white)](pyproject.toml)
-[![Lumen OS 1.5: Pure-Math CTA × Alpha-X v3](https://img.shields.io/badge/Lumen%20OS%201.5-Pure--Math%20CTA%20%C3%97%20Alpha--X%20v3-0A9EDC.svg)](ARCHITECTURE.md)
+[![Windows 11 Desktop: v0.40.0 Preview](https://img.shields.io/badge/Windows%2011%20Desktop-v0.40.0%20Preview%20(.exe)-0078D4.svg?logo=windows11&logoColor=white)](https://github.com/Alan-su712/PrismQuant/releases/tag/v0.40.0)
+[![Lumen OS 2.0: Pure-Math CTA × Alpha-X v3](https://img.shields.io/badge/Lumen%20OS%202.0-Pure--Math%20CTA%20%C3%97%20Alpha--X%20v3-0A9EDC.svg)](ARCHITECTURE.md)
 [![i18n: 8 Languages Web & CLI](https://img.shields.io/badge/i18n-8%20Languages%20(Web%20%26%20CLI)-6366F1.svg)](docs/BEGINNER_TUTORIAL_EN.md)
 [![LLM Agents: MCP + 13 Clients](https://img.shields.io/badge/LLM%20Agents-MCP%20%C2%B7%2013%20Clients-7C3AED.svg)](ARCHITECTURE.md)
 [![Local-First: PrismVault](https://img.shields.io/badge/Local--First-PrismVault-10B981.svg)](SECURITY.md)
@@ -35,7 +36,13 @@
 </div>
 
 > [!IMPORTANT]
-> **Novedades de v0.35.0 · Lumen OS 1.5 (PyPI `prismquant-os`)**: **Planificación LLM irregular, dinámica y asimétrica (EDFS + guarda air-gap a nivel de proceso 2025+ + investigación autónoma Dual-Loop)**, **núcleos cuantitativos de revistas de primer nivel** (rebalanceo dinámico exacto cerrado de Gârleanu & Pedersen 2013 + curva campana Man AHL 2015), **5 estrategias núcleo y plugins `.py` personalizados con sandbox AST de 6 puertas**, datos oficiales platform-first (respaldo automático de Binance HTTP 451 a OKX), **endurecimiento de seguridad en ejecución real v0.35.0** (`KILL_SWITCH` en 7 plataformas cripto preservando stops `reduceOnly`, `client_order_id` determinista con write-ahead + reconciliación, tope global estricto `<= 30x` bloqueando `40x`/`125x`, `LiveBroker` EE. UU. con fsync write-ahead y monitor de corte `<= 1s`, protección de `/evidence` con autenticación local), sandbox de evaluador EDFS a nivel de SO (`edfs/sandbox.py`: Windows AppContainer/Job Object y POSIX, cero `pickle`, JSON IPC estricto), y **216 módulos Python gobernados (25 subpaquetes, 725 aristas, 0 violaciones), 9 módulos JS zero-build (1.124 claves DOM i18n), 42 subcomandos CLI, 13 clientes MCP locales y 942 pruebas automatizadas (142 archivos)** (ver [CHANGELOG.md](CHANGELOG.md)).
+> **Novedades de v0.40.0 · Lumen OS 2.0 (PyPI `prismquant-os`)**: Estreno de la **Vista Previa Pública de Windows 11 Native Desktop** (`.NET 10 + Avalonia 11 + Skia 120fps`, instalador estándar Inno Setup autocontenido [`PrismQuant-Setup-v0.40.0-Preview-win-x64.exe`](https://github.com/Alan-su712/PrismQuant/releases/tag/v0.40.0) sin requisitos de .NET + archivo portable ZIP), **6 APIs institucionales de mid-office (`routes_institutional.py`)** con aprobación humana Shadow-to-Live, **12 brókeres/exchanges (nuevo: Moomoo)**, **Mercados de predicción Phase 9**, **EDFS + guarda air-gap 2025+ + sandbox OS**, y **230 módulos Python gobernados (25 subpaquetes, 771 aristas, 0 violaciones), 9 módulos Web JS zero-build (`1,502,011 B` LF), 42 subcomandos CLI, 13 clientes MCP locales y 1,282 pruebas automatizadas (188 archivos)** (ver [CHANGELOG.md](CHANGELOG.md) y [desktop-win/README.md](desktop-win/README.md)).
+
+| Windows 11 Desktop Preview · Overview & 12-Sector Heatmap | Windows 11 Desktop Preview · Skia K-Line & Order Ticket |
+| :---: | :---: |
+| <img src="docs/assets/preview_v040_desktop_overview.png" alt="PrismQuant v0.40.0 Preview Windows 11 Desktop Overview" width="100%" /> | <img src="docs/assets/preview_v040_desktop_trade.png" alt="PrismQuant v0.40.0 Preview Windows 11 Trading Terminal" width="100%" /> |
+| **Lumen Mission Wall · Tri-Market Resonance** | **Research OS · DuckDB Cross-Section & Rolling IC** |
+| <img src="docs/assets/preview_v040_desktop_mission.png" alt="PrismQuant v0.40.0 Preview Windows 11 Mission Wall" width="100%" /> | <img src="docs/assets/preview_v040_desktop_research.png" alt="PrismQuant v0.40.0 Preview Windows 11 Research OS" width="100%" /> |
 
 ---
 

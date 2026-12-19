@@ -1634,7 +1634,7 @@ internal static class LocaleDictionary
         (" · 活跃敞口 ", " · Active "),
         (" · 成交 ", " · Fills "),
         ("观察期已", "Observation gate "),
-        ("Windows 11 原生量化研究与执行工作台 · Lumen OS 1.5", "Windows 11 Native Quant Workstation · Lumen OS 1.5"),
+        ("Windows 11 原生量化研究与执行工作台 · Lumen OS 2.0", "Windows 11 Native Quant Workstation · Lumen OS 2.0"),
         ("已清除 ", "Cleared "),
         ("生成失败：", "Generate failed: "),
         ("授权失败：", "Auth failed: "),

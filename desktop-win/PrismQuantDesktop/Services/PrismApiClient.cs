@@ -33,6 +33,7 @@ public sealed class PrismApiClient
 {
     private readonly CookieContainer _cookies = new();
     private readonly HttpClient _http;
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, Task<ApiResult>> _inflightGets = new(StringComparer.Ordinal);
     private readonly object _latLock = new();
     private readonly Queue<long> _engineRttWindow = new(24);
     private string _csrfToken = string.Empty;
@@ -87,8 +88,10 @@ public sealed class PrismApiClient
             AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate,
             UseProxy = true,
             Proxy = new LoopbackBypassProxy(),
-            PooledConnectionLifetime = TimeSpan.FromMinutes(2),
-            PooledConnectionIdleTimeout = TimeSpan.FromSeconds(10),
+            MaxConnectionsPerServer = 16,
+            ConnectTimeout = TimeSpan.FromSeconds(5),
+            PooledConnectionLifetime = TimeSpan.FromMinutes(5),
+            PooledConnectionIdleTimeout = TimeSpan.FromMinutes(2),
         };
         _http = new HttpClient(handler)
         {
@@ -144,7 +147,32 @@ public sealed class PrismApiClient
     }
 
     public Task<ApiResult> GetAsync(string path, bool suppressAuthEvent = false, int timeoutSec = 45)
-        => SendAsync(HttpMethod.Get, path, null, suppressAuthEvent, allowCsrfRetry: false, timeoutSec: timeoutSec);
+    {
+        // 剃刀计划 Single-Flight GET 去重合并：同一时刻多个视图/心跳并发请求相同 GET 接口时自动复用单次请求，
+        // 彻底消除冷启与切页期间 /api/status、/api/realtime/mtm、/api/crypto/omni 的重复请求风暴！
+        if (path.Equals("/api/ping", StringComparison.OrdinalIgnoreCase))
+            return SendAsync(HttpMethod.Get, path, null, suppressAuthEvent, allowCsrfRetry: false, timeoutSec: timeoutSec);
+
+        string key = $"{BaseUrl}|{path}";
+        if (_inflightGets.TryGetValue(key, out var existing) && !existing.IsCompleted)
+            return existing;
+
+        var task = SendGetCoalescedAsync(key, path, suppressAuthEvent, timeoutSec);
+        _inflightGets[key] = task;
+        return task;
+    }
+
+    private async Task<ApiResult> SendGetCoalescedAsync(string key, string path, bool suppressAuthEvent, int timeoutSec)
+    {
+        try
+        {
+            return await SendAsync(HttpMethod.Get, path, null, suppressAuthEvent, allowCsrfRetry: false, timeoutSec: timeoutSec);
+        }
+        finally
+        {
+            _inflightGets.TryRemove(key, out _);
+        }
+    }
 
     public async Task<ApiResult> PostAsync(string path, object? payload = null, bool suppressAuthEvent = false, int timeoutSec = 45)
     {

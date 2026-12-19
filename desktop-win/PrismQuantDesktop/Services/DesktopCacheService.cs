@@ -14,8 +14,59 @@ public static class DesktopCacheService
 {
     public sealed record CacheSnapshot(JsonElement Data, DateTime SavedUtc);
 
+    private const int MaxMemEntries = 128;
     private static readonly ConcurrentDictionary<string, CacheSnapshot> Mem = new(StringComparer.Ordinal);
     private static string CacheDir => DesktopPaths.CacheDir;
+    private static int _preloaded;
+
+    private static readonly string[] HotBootKeys =
+    [
+        "home_status_v1",
+        "home_autopilot_v1",
+        "mkt_mtm_tradfi_v1",
+        "mkt_mtm_crypto_v1",
+        "mkt_status_v1",
+        "cr_omni_binance_all",
+        "cr_attr_v1",
+        "cr_carry_v1",
+        "pred_overview_v1",
+        "pred_route_a_v1",
+        "rv_overview_v1",
+        "rv_sec_v1",
+        "rv_surv_v1",
+        "rv_pa_v1",
+        "rv_rec_v1",
+        "jnl_ledger_v1",
+        "opt_chain_SPY_30",
+        "opt_chain_QQQ_30",
+        "opt_chain_NVDA_30",
+        "kline_tradfi_NVDA_1h",
+        "kline_crypto_BTCUSDT_1h",
+    ];
+
+    /// <summary>冷启动时在后台线程池并行将高频磁盘缓存预热至内存，杜绝 UI 线程同步读盘卡顿。</summary>
+    public static void PreloadHotDiskKeysAsync()
+    {
+        if (Interlocked.Exchange(ref _preloaded, 1) != 0) return;
+        _ = Task.Run(() =>
+        {
+            Parallel.ForEach(HotBootKeys, new ParallelOptions { MaxDegreeOfParallelism = 4 }, key =>
+            {
+                try
+                {
+                    if (Mem.ContainsKey(key)) return;
+                    string path = KeyToPath(key);
+                    if (!File.Exists(path)) return;
+                    DateTime mtime = File.GetLastWriteTimeUtc(path);
+                    string raw = File.ReadAllText(path, Encoding.UTF8);
+                    if (string.IsNullOrWhiteSpace(raw)) return;
+                    using var doc = JsonDocument.Parse(raw);
+                    Mem[key] = new CacheSnapshot(doc.RootElement.Clone(), mtime);
+                }
+                catch { }
+            });
+        });
+    }
 
     private static string KeyToPath(string key)
     {
@@ -73,6 +124,12 @@ public static class DesktopCacheService
         if (data.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null) return;
         var cloned = data.Clone();
         var now = DateTime.UtcNow;
+        if (Mem.Count >= MaxMemEntries && !Mem.ContainsKey(key))
+        {
+            // 有界淘汰最旧 24 条，确保 7×24 运行内存不泄漏
+            foreach (var oldKey in Mem.OrderBy(kv => kv.Value.SavedUtc).Take(24).Select(kv => kv.Key).ToList())
+                Mem.TryRemove(oldKey, out _);
+        }
         Mem[key] = new CacheSnapshot(cloned, now);
 
         string raw;
