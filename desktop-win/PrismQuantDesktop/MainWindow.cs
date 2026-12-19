@@ -301,7 +301,7 @@ public sealed class MainWindow : Window
         brandCenter.Children.Add(UiFactory.MakePrismLogo(21));
         brandCenter.Children.Add(new TextBlock { Text = "PrismQuant", FontSize = 13.5, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center });
         brandCenter.Children.Add(UiFactory.Badge("Preview", out _, "#FDE68A", "#2AF59E0B"));
-        brandCenter.Children.Add(UiFactory.Badge("Lumen OS 1.5", out _));
+        brandCenter.Children.Add(UiFactory.Badge("Lumen OS 2.0", out _));
         Grid.SetColumn(brandCenter, 1);
 
         // 右：通知中心铃铛 + 迷你悬浮盯盘条 + 主题切换 + 锁屏 + Win11 三键
@@ -810,6 +810,8 @@ public sealed class MainWindow : Window
         _pollTimer.Tick += async (_, _) =>
         {
             if (_pollInFlight) return;
+            // 剃刀计划：隐藏在系统托盘或最小化时跳过重量级 3 路盯市与视图刷新，仅保留低功耗存活守护
+            if (!IsVisible || WindowState == WindowState.Minimized) return;
             _pollInFlight = true;
             try
             {
@@ -870,11 +872,17 @@ public sealed class MainWindow : Window
 
     private async Task RunMainWindowOpenedCoreAsync()
     {
+        MemoryRazorService.MarkMilestone("MainWindowOpened");
         ApplyTheme(IsDarkTheme, persist: false);
-        InitializeViews();
+        // 剃刀计划：冷启仅实例化首页 HomeView（其余 9 大重型视图全部按需懒加载，冷启耗时与内存暴降！）
+        var homeView = (HomeView)GetOrCreateView("home");
+        homeView.HydrateFromCacheSync();
+        _viewHost.Content = homeView;
         ApplyFontSettings(FontManagerService.CurrentFontPreset, FontManagerService.CurrentRenderMode, persist: false);
         BuildQuickSearchItems();
         SelectNavVisuals("home", animateIcon: false);
+        MemoryRazorService.MarkMilestone("FirstFrameMounted");
+
         LocaleService.LocaleChanged += _ => Dispatcher.UIThread.Post(() =>
         {
             LocaleService.ApplyToTree(this);
@@ -882,26 +890,21 @@ public sealed class MainWindow : Window
             {
                 if (v is Visual vis) LocaleService.ApplyToTree(vis);
             }
-            if (_views.TryGetValue("home", out var hv) && hv is HomeView homeView)
-                homeView.OnLocaleChanged();
-            if (_views.TryGetValue("trade", out var tv) && tv is TradeView tradeView)
-                tradeView.OnLocaleChanged();
-            if (_views.TryGetValue("prediction", out var pv) && pv is PredictionView predView)
-                predView.OnLocaleChanged();
-            if (_views.TryGetValue("settings", out var sv) && sv is SettingsView settingsView)
-                settingsView.OnLocaleChanged();
+            if (_views.TryGetValue("home", out var hv) && hv is HomeView hvObj)
+                hvObj.OnLocaleChanged();
+            if (_views.TryGetValue("trade", out var tv) && tv is TradeView tvObj)
+                tvObj.OnLocaleChanged();
+            if (_views.TryGetValue("prediction", out var pv) && pv is PredictionView pvObj)
+                pvObj.OnLocaleChanged();
+            if (_views.TryGetValue("settings", out var sv) && sv is SettingsView svObj)
+                svObj.OnLocaleChanged();
             RefreshNotificationCenterUi();
             LocaleService.ApplyToTree(_notifPanelBorder);
             if (_miniTicker is Visual mtVis)
                 LocaleService.ApplyToTree(mtVis);
         });
         if (LocaleService.IsEnglish)
-        {
             LocaleService.ApplyToTree(this);
-            foreach (var v in _views.Values) { if (v is Visual vis) LocaleService.ApplyToTree(vis); }
-            if (_views.TryGetValue("settings", out var sv0) && sv0 is SettingsView settingsView0)
-                settingsView0.OnLocaleChanged();
-        }
 
         bool ok = _preBackendReady;
         if (!ok)
@@ -915,9 +918,10 @@ public sealed class MainWindow : Window
 
         if (ok)
         {
-            var auth = await Api.GetAsync("/api/auth/status", suppressAuthEvent: true);
+            ApiResult auth = new() { Ok = true };
             if (!_preAuthenticated)
             {
+                auth = await Api.GetAsync("/api/auth/status", suppressAuthEvent: true);
                 bool needLogin = auth.Ok && auth.Data.GetBool("enabled") && !auth.Data.GetBool("authenticated");
                 if (needLogin)
                 {
@@ -925,38 +929,20 @@ public sealed class MainWindow : Window
                     return;
                 }
             }
-            // 启动先同步用户当前美股/加密主交易渠道（保证总览与底栏分域拉取 /api/status?venue= 100% 准确）
-            try
-            {
-                var setRes = await Api.GetAsync("/api/settings", suppressAuthEvent: true, timeoutSec: 10);
-                if (setRes.Ok)
-                {
-                    var cfg0 = setRes.Data.GetObj("config").ValueKind == JsonValueKind.Object ? setRes.Data.GetObj("config") : setRes.Data;
-                    string v0 = cfg0.GetStr("venue", "broker");
-                    string cv0 = cfg0.GetStr("crypto_venue");
-                    if (v0 is "schwab" or "ibkr" or "alpaca" or "tradier") _host.ActiveTradfiVenue = v0;
-                    if (!string.IsNullOrWhiteSpace(cv0)) _host.ActiveCryptoVenue = cv0;
-                    else if (v0 is "binance" or "bybit" or "okx" or "bitget" or "gateio" or "kucoin" or "hyperliquid") _host.ActiveCryptoVenue = v0;
-                    string proxyUrl = cfg0.GetStr("proxy_url", "http_proxy", "https_proxy");
-                    if (!string.IsNullOrWhiteSpace(proxyUrl))
-                        BackendEndpointService.SetProxyUrl(proxyUrl);
-                }
-            }
-            catch { }
 
-            _viewHost.Content = _views[_activeKey];
-            if (LocaleService.IsEnglish) LocaleService.ApplyToTree(this);
+            // 剃刀计划：将渠道同步、心跳与首页刷新并行触发（Single-Flight 自动合并重复 GET），告别串行瀑布等待！
+            var tCfg = SyncInitialVenueConfigAsync();
             RefreshNotificationCenterUi();
             NotificationCenterService.Push("工作台已连接", "本地 8770 量化引擎与实时行情通道已上线", "system", "ok", dedupKey: "boot:online", dedupSeconds: 300);
-            await RefreshHeartbeatAndTickerAsync();
-            await RefreshCurrentViewAsync();
             Guardian.Start();
             _sse.Start();
             _warmup.StartOnce();
             if (TrayHostService.AutoShowMiniTicker) ToggleMiniTicker(true);
 
-            // 首次全新工作区自动弹出 5 步出厂引导向导
-            if (!_onboardingChecked && auth.Ok && auth.Data.GetBool("should_show_onboarding"))
+            await Task.WhenAll(tCfg, RefreshHeartbeatAndTickerAsync(), RefreshCurrentViewAsync(silent: true));
+            MemoryRazorService.MarkMilestone("HomeLiveSynced", flushToDisk: true);
+
+            if (!_onboardingChecked && auth.Ok && auth.Data.ValueKind == System.Text.Json.JsonValueKind.Object && auth.Data.GetBool("should_show_onboarding"))
             {
                 _onboardingChecked = true;
                 _ = ShowOnboardingWizardAsync(0);
@@ -964,24 +950,79 @@ public sealed class MainWindow : Window
         }
         else
         {
-            _viewHost.Content = _views[_activeKey];
             Guardian.Start();
+            MemoryRazorService.MarkMilestone("OfflineBootReady", flushToDisk: true);
             ShowToast(LocaleService.T("后端暂未就绪，桌面端已独立启动并在后台自动拉起引擎与看板", "Backend offline; desktop started independently and is auto-healing engine in background"), "warn");
         }
     }
 
-    private void InitializeViews()
+    private async Task SyncInitialVenueConfigAsync()
     {
-        _views["home"] = new HomeView(_host);
-        _views["mission"] = new LumenMissionControlView(_host, ToggleWallboardMode);
-        _views["market"] = new MarketView(_host);
-        _views["trade"] = new TradeView(_host);
-        _views["crypto"] = new CryptoView(_host);
-        _views["research"] = new ResearchView(_host);
-        _views["prediction"] = new PredictionView(_host);
-        _views["risk"] = new RiskVaultView(_host);
-        _views["journal"] = new JournalView(_host);
-        _views["settings"] = new SettingsView(_host);
+        try
+        {
+            var setRes = await Api.GetAsync("/api/settings", suppressAuthEvent: true, timeoutSec: 8);
+            if (!setRes.Ok) return;
+            var cfg0 = setRes.Data.GetObj("config").ValueKind == System.Text.Json.JsonValueKind.Object ? setRes.Data.GetObj("config") : setRes.Data;
+            string v0 = cfg0.GetStr("venue", "broker");
+            string cv0 = cfg0.GetStr("crypto_venue");
+            if (v0 is "schwab" or "ibkr" or "alpaca" or "tradier" or "moomoo") _host.ActiveTradfiVenue = v0;
+            if (!string.IsNullOrWhiteSpace(cv0)) _host.ActiveCryptoVenue = cv0;
+            else if (v0 is "binance" or "bybit" or "okx" or "bitget" or "gateio" or "kucoin" or "hyperliquid") _host.ActiveCryptoVenue = v0;
+            string proxyUrl = cfg0.GetStr("proxy_url", "http_proxy", "https_proxy");
+            if (!string.IsNullOrWhiteSpace(proxyUrl))
+                BackendEndpointService.SetProxyUrl(proxyUrl);
+        }
+        catch { }
+    }
+
+    /// <summary>剃刀计划 · 按需懒加载视图工厂：冷启仅创建首页，其余 9 大工作区首次点击时毫秒级创建并同步主题/字体/语言。</summary>
+    private IWorkstationView GetOrCreateView(string key)
+    {
+        string norm = (key ?? "home").Trim().ToLowerInvariant();
+        if (_views.TryGetValue(norm, out var cached)) return cached;
+
+        IWorkstationView created = norm switch
+        {
+            "mission" => new LumenMissionControlView(_host, ToggleWallboardMode),
+            "market" => new MarketView(_host),
+            "trade" => new TradeView(_host),
+            "crypto" => new CryptoView(_host),
+            "research" => new ResearchView(_host),
+            "prediction" => new PredictionView(_host),
+            "risk" => new RiskVaultView(_host),
+            "journal" => new JournalView(_host),
+            "settings" => new SettingsView(_host),
+            _ => new HomeView(_host),
+        };
+        string targetKey = norm is "mission" or "market" or "trade" or "crypto" or "research" or "prediction" or "risk" or "journal" or "settings" ? norm : "home";
+        _views[targetKey] = created;
+
+        // 首次构建即同步当前主题、亚克力、字体与语言，零闪烁
+        bool glass = NativeWindowChrome.ParseBackdrop(BackdropMode) is WindowBackdropKind.Acrylic or WindowBackdropKind.Mica;
+        string cssFont = FontManagerService.ResolveCssFontFamily(FontManagerService.CurrentFontPreset);
+        try
+        {
+            switch (created)
+            {
+                case HomeView h: h.ApplyTheme(!IsDarkTheme, glass); h.ApplyFont(cssFont); break;
+                case MarketView m: m.ApplyTheme(!IsDarkTheme, glass); m.ApplyFont(cssFont); break;
+                case TradeView t: t.ApplyTheme(!IsDarkTheme, glass); t.ApplyFont(cssFont); break;
+                case CryptoView c: c.ApplyTheme(!IsDarkTheme, glass); c.ApplyFont(cssFont); break;
+                case ResearchView r: r.ApplyTheme(!IsDarkTheme, glass); r.ApplyFont(cssFont); break;
+                case RiskVaultView rk: rk.ApplyTheme(!IsDarkTheme, glass); break;
+                case LumenMissionControlView ms: ms.ApplyTheme(!IsDarkTheme); break;
+            }
+            if (LocaleService.IsEnglish && created is Visual vis)
+            {
+                LocaleService.ApplyToTree(vis);
+                if (created is SettingsView sv) sv.OnLocaleChanged();
+                else if (created is TradeView tv) tv.OnLocaleChanged();
+                else if (created is PredictionView pv) pv.OnLocaleChanged();
+            }
+        }
+        catch { }
+
+        return created;
     }
 
     private const string AppearanceConfigFile = "desktop_appearance.json";
@@ -1138,12 +1179,12 @@ public sealed class MainWindow : Window
 
     public void NavigateTo(string key)
     {
-        if (!_views.ContainsKey(key)) key = "home";
-        bool samePage = string.Equals(_activeKey, key, StringComparison.OrdinalIgnoreCase) && _viewHost.Content != null;
-        _activeKey = key;
+        string targetKey = key is "home" or "mission" or "market" or "trade" or "crypto" or "research" or "prediction" or "risk" or "journal" or "settings" ? key : "home";
+        bool samePage = string.Equals(_activeKey, targetKey, StringComparison.OrdinalIgnoreCase) && _viewHost.Content != null;
+        _activeKey = targetKey;
         if (_navExpanded) SetNavDrawerOpen(false);
-        SelectNavVisuals(key, animateIcon: !samePage);
-        var view = _views[key];
+        SelectNavVisuals(targetKey, animateIcon: !samePage);
+        var view = GetOrCreateView(targetKey);
         if (!samePage)
         {
             _viewHost.Content = view;
@@ -1151,13 +1192,13 @@ public sealed class MainWindow : Window
         }
         if (LocaleService.IsEnglish && view is Visual vis)
             Dispatcher.UIThread.Post(() => LocaleService.ApplyToTree(vis));
-        _ = RefreshCurrentViewAsync(silent: key == "research");
+        _ = RefreshCurrentViewAsync(silent: targetKey == "research");
     }
 
     public void NavigateToSettingsSection(string sectionKey)
     {
         NavigateTo("settings");
-        if (_views["settings"] is SettingsView sv) sv.SelectSection(sectionKey);
+        if (GetOrCreateView("settings") is SettingsView sv) sv.SelectSection(sectionKey);
     }
 
     private void SelectNavVisuals(string key, bool animateIcon)
@@ -1261,6 +1302,9 @@ public sealed class MainWindow : Window
     {
         ShowInTaskbar = false;
         Hide();
+        // 剃刀计划：托盘驻留时暂停 1s 时钟渲染并温和回收未用物理内存页
+        _clockTimer.Stop();
+        MemoryRazorService.ScheduleTrayMemoryTrim();
         string title = LocaleService.T("PrismQuant 已留存在后台运行", "PrismQuant Minimized to System Tray");
         string msg = LocaleService.T("已最小化至右下角系统托盘继续守护引擎与盯盘，点击此处或托盘图标可随时恢复窗口。", "Running in the background with 24/7 Engine Guardian & alerts. Click here or the tray icon to restore.");
         App.ShowTrayBalloon(title, msg);
@@ -1290,9 +1334,11 @@ public sealed class MainWindow : Window
     public void RestoreFromTray()
     {
         if (_isLocked) return;
+        MemoryRazorService.CancelPendingTrim();
         ShowInTaskbar = true;
         Show();
         if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+        if (!_clockTimer.IsEnabled) _clockTimer.Start();
         Activate();
     }
 
@@ -1594,7 +1640,7 @@ public sealed class MainWindow : Window
     {
         WorkspaceManagerService.BroadcastSymbol("red", market, symbol);
         NavigateTo("trade");
-        if (_views["trade"] is TradeView tv) tv.SelectMarketAndSymbol(market, symbol);
+        if (GetOrCreateView("trade") is TradeView tv) tv.SelectMarketAndSymbol(market, symbol);
     }
 
     private void ShowWorkspaceMenu(Control anchor)

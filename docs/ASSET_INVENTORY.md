@@ -1,9 +1,9 @@
-# PrismQuant v0.35.0 — Asset & Module Inventory
+# PrismQuant v0.40.0 — Asset & Module Inventory
 
 > [<- Back to README](../README.md) | **English** · [简体中文](ASSET_INVENTORY_ZH.md)  
 > Related Docs: [Quick Start Guide](QUICK_START.md) · [Quant Beginner Handbook](QUANT_BEGINNER_GUIDE.md) · [Agent & MCP Integration](AGENT_INTEGRATION.md) · [Data Specification & PIT Boundaries](DATA_SPECIFICATION.md) · [Architecture](../ARCHITECTURE.md) · [Claims & Evidence Ledger](CLAIMS.md)
 
-This inventory catalogs the verified software, frontend, CLI, execution-venue, security, and verification assets shipped in **PrismQuant v0.35.0**. Every count, path, command, and boundary below is grounded directly in the repository source and reproducible audit scripts.
+This inventory catalogs the verified software, Windows 11 native desktop preview, frontend, CLI, execution-venue, security, and verification assets shipped in **PrismQuant v0.40.0 (Lumen OS 2.0)**. Every count, path, command, and boundary below is grounded directly in the repository source and reproducible audit scripts.
 
 ---
 
@@ -11,16 +11,17 @@ This inventory catalogs the verified software, frontend, CLI, execution-venue, s
 
 | Attribute | Verified Value | Source of Truth |
 | --- | --- | --- |
-| **Version** | `0.35.0` (`Lumen OS 1.5`, 2026-12-16) | [`pyproject.toml`](../pyproject.toml) / `pquant --version` |
+| **Version** | `0.40.0` (`Lumen OS 2.0`, 2026-12-19) | [`pyproject.toml`](../pyproject.toml) / `pquant --version` |
 | **PyPI Distribution** | `prismquant-os` | [`pyproject.toml`](../pyproject.toml) |
+| **Windows 11 Desktop (Public Preview)** | **71** native C#/AXAML files (`31,991` LOC, `.NET 10 + Avalonia 11.3.23 + Skia GPU + FluentAvaloniaUI`) + **17** embedded assets (`12` official venue PNG logos) + Inno Setup 6 installer (`PrismQuant-Setup-v0.40.0-Preview-win-x64.exe`) | [`desktop-win/PrismQuantDesktop/`](../desktop-win/README.md) |
 | **CLI Entry Points** | `pquant`, `prismquant` (`quant_system.__main__:main`) | [`pyproject.toml`](../pyproject.toml) |
 | **Runtime Requirement** | Python `>= 3.11` (CI verified on 3.11 & 3.12, Ubuntu & Windows) | [`pyproject.toml`](../pyproject.toml) |
 | **Open-Source License** | **Apache License 2.0** | [`LICENSE`](../LICENSE) |
-| **Backend Python Modules** | **25** subpackages + **15** root modules under `quant_system/` (**220** governed modules, **743** module-level edges, **0** violations) | `python scripts/check_module_contracts.py` |
-| **Frontend JS & Web Assets** | **9** zero-build ordered JS files (`1,728,820 B`, ~1.65 MiB, `30,702` lines) + `index.html` (`376 KB` / `4,757` lines) + `styles.css` (`499 KB` / `20,677` lines) + **5** locale packs (**8** UI languages, **1,124** DOM i18n keys, **0** undefined) | `python scripts/frontend_audit.py` |
+| **Backend Python Modules** | **230** governed modules under `quant_system/` (**771** module-level edges, **0** violations) | `python scripts/check_module_contracts.py` |
+| **Frontend JS & Web Assets** | **9** zero-build pure-LF ordered JS files (`1,502,011 B`, **0 WARN / 0 FAIL**) + lazy-loaded `locales/en_backend_rules.json` + **5** locale packs (**8** UI languages, **1,124** DOM i18n keys, **0** undefined) | `python scripts/frontend_audit.py` |
 | **CLI Subcommands** | **42** top-level subcommands across 6 functional groups (including **13**-client MCP exporter `pquant agent init`) | `quant_system/__main__.py` |
-| **Execution Venue Clients** | **11** brokerage/exchange clients + `venues/perps/` (7 perp adapters) + **Polymarket CLOB Route A** (`prediction/`, 17 modules) | `quant_system/venues/factory.py`, `quant_system/runtime_config.py` |
-| **Automated Test Suite** | **1,099** automated offline tests across **161** test files (`371` Python files, `169,101` lines repo-wide) | `pytest tests --collect-only -q` |
+| **Execution Venue Clients** | **12** brokerage/exchange clients (5 US brokers incl. Moomoo OpenD + 7 Crypto exchanges) + `venues/perps/` (7 perp adapters) + **Polymarket CLOB Route A & Binance Prediction SAPI** (`prediction/`) | `quant_system/venues/factory.py`, `quant_system/runtime_config.py` |
+| **Automated Test Suite** | **1,282** automated offline tests passing across Windows & Linux CI (incl. `6` new suites / `43` tests for Desktop Preview, Institutional APIs & Prediction Phase 9) | `pytest tests -q` |
 
 ---
 

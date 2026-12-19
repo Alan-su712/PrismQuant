@@ -821,9 +821,34 @@ public sealed class HomeView : UserControl, IWorkstationView
         finally { _host.SetBusy(false, null); }
     }
 
+    private bool _homeHydratedOnce;
+
+    /// <summary>冷启首帧 0ms 瞬时缓存注水：从内存/磁盘快照即刻绘制净值曲线、热力图与策略卡，零白屏等待。</summary>
+    public void HydrateFromCacheSync()
+    {
+        if (_homeHydratedOnce) return;
+        bool hasAny = false;
+        if (DesktopCacheService.TryGet("home_status_v1", out var cSt, out _)) { _lastStatus = cSt; _lastTradfiStatus = cSt; hasAny = true; }
+        if (DesktopCacheService.TryGet("cr_omni_binance_all", out var cCr, out _)) { _lastCryptoOmni = cCr; hasAny = true; }
+        if (DesktopCacheService.TryGet("mkt_mtm_tradfi_v1", out var cMtm, out _)) { _lastMtmTradfi = cMtm; hasAny = true; }
+        if (DesktopCacheService.TryGet("mkt_mtm_crypto_v1", out var cMtmCr, out _)) { _lastMtmCrypto = cMtmCr; hasAny = true; }
+        DesktopCacheService.TryGet("pred_overview_v1", out var cPred, out _);
+        DesktopCacheService.TryGet("home_autopilot_v1", out var cAuto, out _);
+        if (!hasAny) return;
+        _homeHydratedOnce = true;
+        if (_lastStatus.ValueKind == JsonValueKind.Object) RenderStatus(_lastStatus, _lastCryptoOmni);
+        RenderActiveMarketPulse();
+        RenderStrategyCards(
+            _lastTradfiStatus.ValueKind == JsonValueKind.Object ? _lastTradfiStatus : _lastStatus,
+            _lastCryptoOmni,
+            cPred,
+            cAuto);
+    }
+
     public async Task RefreshAsync(bool silent = false)
     {
-        if (!silent) _host.SetBusy(true, "同步工作台、策略监控与美股板块…");
+        if (!_homeHydratedOnce) HydrateFromCacheSync();
+        if (!silent && !_homeHydratedOnce) _host.SetBusy(true, "同步工作台、策略监控与美股板块…");
         try
         {
             string usVenue = string.IsNullOrWhiteSpace(_host.ActiveTradfiVenue) ? "schwab" : _host.ActiveTradfiVenue;
@@ -841,11 +866,14 @@ public sealed class HomeView : UserControl, IWorkstationView
             var tAuto = _host.Api.GetAsync("/api/autopilot/center", suppressAuthEvent: true);
             await Task.WhenAll(tSt, tUsSt, tCr, tMtm, tMtmCr, tPred, tAuto);
 
-            if (tSt.Result.Ok) _lastStatus = tSt.Result.Data;
-            if (tUsSt.Result.Ok) _lastTradfiStatus = tUsSt.Result.Data;
-            if (tCr.Result.Ok) _lastCryptoOmni = tCr.Result.Data;
-            if (tMtm.Result.Ok) _lastMtmTradfi = tMtm.Result.Data;
-            if (tMtmCr.Result.Ok) _lastMtmCrypto = tMtmCr.Result.Data;
+            if (tSt.Result.Ok) { _lastStatus = tSt.Result.Data; if (!_isCryptoMode) DesktopCacheService.Set("home_status_v1", tSt.Result.Data); }
+            if (tUsSt.Result.Ok) { _lastTradfiStatus = tUsSt.Result.Data; DesktopCacheService.Set("home_status_v1", tUsSt.Result.Data); }
+            if (tCr.Result.Ok) { _lastCryptoOmni = tCr.Result.Data; DesktopCacheService.Set("cr_omni_binance_all", tCr.Result.Data); }
+            if (tMtm.Result.Ok) { _lastMtmTradfi = tMtm.Result.Data; DesktopCacheService.Set("mkt_mtm_tradfi_v1", tMtm.Result.Data); }
+            if (tMtmCr.Result.Ok) { _lastMtmCrypto = tMtmCr.Result.Data; DesktopCacheService.Set("mkt_mtm_crypto_v1", tMtmCr.Result.Data); }
+            if (tPred.Result.Ok) DesktopCacheService.Set("pred_overview_v1", tPred.Result.Data);
+            if (tAuto.Result.Ok) DesktopCacheService.Set("home_autopilot_v1", tAuto.Result.Data);
+            _homeHydratedOnce = true;
 
             if (tSt.Result.Ok) RenderStatus(_lastStatus, _lastCryptoOmni);
             RenderActiveMarketPulse();

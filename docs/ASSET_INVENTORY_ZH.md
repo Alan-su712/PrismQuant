@@ -1,9 +1,9 @@
-# PrismQuant v0.35.0 — 资产与模块盘点
+# PrismQuant v0.40.0 — 资产与模块盘点
 
 > [<- 返回首页](../README_ZH_CN.md) | [English](ASSET_INVENTORY.md) · **简体中文**  
 > 关联文档：[快速开始指南](QUICK_START_ZH.md) · [新手量化知识科普手册](QUANT_BEGINNER_GUIDE.md) · [AI Agent 与 MCP 接入指南](AGENT_INTEGRATION_ZH.md) · [数据说明与 PIT 边界](DATA_SPECIFICATION_ZH.md) · [系统架构](../ARCHITECTURE_ZH.md) · [声明与证据账本](CLAIMS_ZH.md)
 
-本文档系统盘点 **PrismQuant v0.35.0** 随仓库交付的后端模块、前端资产、命令行子命令、交易渠道客户端、安全底座与质量验收资产。所有数量、路径、命令与边界均直接核验自真实源码与只读审计脚本。
+本文档系统盘点 **PrismQuant v0.40.0（Lumen OS 2.0）** 随仓库交付的 Windows 11 原生桌面端预览版、后端模块、前端资产、命令行子命令、交易渠道客户端、安全底座与质量验收资产。所有数量、路径、命令与边界均直接核验自真实源码与只读审计脚本。
 
 ---
 
@@ -11,16 +11,17 @@
 
 | 维度 | 真实核验值 | 核验来源 |
 | --- | --- | --- |
-| **当前版本** | `0.35.0`（`Lumen OS 1.5`，2026-12-16） | [`pyproject.toml`](../pyproject.toml) / `pquant --version` |
+| **当前版本** | `0.40.0`（`Lumen OS 2.0`，2026-12-19） | [`pyproject.toml`](../pyproject.toml) / `pquant --version` |
 | **PyPI 包名** | `prismquant-os` | [`pyproject.toml`](../pyproject.toml) |
+| **Windows 11 原生桌面端（公开预览版）** | **71** 份 C#/AXAML 原生源码（`31,991` 行，`.NET 10 + Avalonia 11.3.23 + Skia GPU + FluentAvaloniaUI`）+ **17** 项内嵌资产（12 家官方高清券商 Logo）+ Inno Setup 6 标准安装向导（`PrismQuant-Setup-v0.40.0-Preview-win-x64.exe`） | [`desktop-win/PrismQuantDesktop/`](../desktop-win/README.md) |
 | **CLI 入口命令** | `pquant`、`prismquant`（入口 `quant_system.__main__:main`） | [`pyproject.toml`](../pyproject.toml) |
 | **运行环境要求** | Python `>= 3.11`（CI 覆盖 Ubuntu & Windows × Python 3.11 / 3.12） | [`pyproject.toml`](../pyproject.toml) |
 | **开源协议** | **Apache License 2.0** | [`LICENSE`](../LICENSE) |
-| **后端 Python 模块** | `quant_system/` 下 **25** 个子包 + **15** 个根模块（**220** 个受控模块，**743** 条模块级依赖边，**0** 违规） | `python scripts/check_module_contracts.py` |
-| **前端 JS 与页面资产** | **9** 个零构建有序加载 JS（总计 `1,728,820 B`，约 `1.63 MiB`，`30,702` 行）+ `index.html`（`376 KB` / `4,757` 行）+ `styles.css`（`499 KB` / `20,677` 行）+ **5** 个外语语言包（**8** 语种，**1,124** 个 DOM i18n 键，**0** 未定义） | `python scripts/frontend_audit.py` |
+| **后端 Python 模块** | `quant_system/` 下 **230** 个受控模块（**771** 条模块级依赖边，**0** 违规） | `python scripts/check_module_contracts.py` |
+| **前端 JS 与页面资产** | **9** 个零构建纯 LF 有序加载 JS（总计 **`1,502,011 B`**，**0 WARN / 0 FAIL**）+ 懒加载 `locales/en_backend_rules.json` + **5** 个外语语言包（**8** 语种，**1,124** 个 DOM i18n 键，**0** 未定义） | `python scripts/frontend_audit.py` |
 | **CLI 子命令** | **42** 条顶层子命令（按 6 大功能域分组，含 **13** 客户端 MCP 一键导出 `pquant agent init`） | `quant_system/__main__.py` |
-| **券商/交易所客户端** | `venues/` 下 **11** 家美股/加密客户端 + `venues/perps/`（7 家永续适配器）+ **Polymarket CLOB Route A**（`prediction/`，17 模块） | `quant_system/venues/factory.py`, `quant_system/runtime_config.py` |
-| **自动化回归测试** | **1,099** 项离线自动化测试（分布于 **161** 个测试文件；仓库全量 `371` 个 Python 文件，共 `169,101` 行） | `pytest tests --collect-only -q` |
+| **券商/交易所客户端** | `venues/` 下 **12** 家美股/加密客户端（美股 5 券商含 Moomoo OpenD + 加密 7 平台）+ `venues/perps/`（7 家永续适配器）+ **Polymarket CLOB Route A & 币安预测 SAPI**（`prediction/`） | `quant_system/venues/factory.py`, `quant_system/runtime_config.py` |
+| **自动化回归测试** | **1,282** 项离线自动化测试全绿通过（含 6 套全新桌面契约、机构级 API 与预测 Phase 9 测试套件） | `pytest tests -q` |
 
 ---
 

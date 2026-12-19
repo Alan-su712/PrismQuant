@@ -73,11 +73,11 @@
     <!-- ExtraBold Wordmark: PrismQuant -->
     <text x="156" y="109" fill="#F8FAFC" stroke="#F8FAFC" stroke-width="2.4" stroke-linejoin="round" paint-order="stroke fill" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="102" font-weight="800" letter-spacing="-2.6">PrismQuant</text>
 
-    <!-- Lumen OS 1.5 sleek pill badge -->
+    <!-- Lumen OS 2.0 sleek pill badge -->
     <g transform="translate(716, 40)">
       <rect x="0" y="0" width="136" height="32" rx="16" fill="url(#pillBgDark)" stroke="#38BDF8" stroke-opacity="0.50" stroke-width="1.2"/>
       <circle cx="18" cy="16" r="4" fill="#38BDF8"/>
-      <text x="30" y="21" fill="#BAE6FD" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif" font-size="14" font-weight="700" letter-spacing="0.2">Lumen OS 1.5</text>
+      <text x="30" y="21" fill="#BAE6FD" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif" font-size="14" font-weight="700" letter-spacing="0.2">Lumen OS 2.0</text>
     </g>
 
     <!-- Crisp tagline aligned underneath -->
